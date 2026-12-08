@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::bundle::VerifiedBundle;
-use crate::target::{DesiredKind, ResourcePlan};
+use crate::target::{DesiredKind, ResourceKind, ResourcePlan};
 
 const APPLY_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS managed_resource_declarations (
@@ -264,6 +264,7 @@ impl<'a> ApplyStore<'a> {
         &mut self,
         run: i64,
         resource: &ResourcePlan,
+        fingerprint: Option<&str>,
     ) -> Result<(), ReadBindingError> {
         let path = resource.desired.path.to_str().expect("resolved UTF-8 path");
         let kind = resource.desired.kind.kind().as_str();
@@ -288,6 +289,16 @@ impl<'a> ApplyStore<'a> {
         self.transaction(|tx| {
             tx.execute("INSERT INTO managed_resources (path, kind) VALUES (?1, ?2) ON CONFLICT(path) DO UPDATE SET kind = excluded.kind", params![path, kind])?;
             tx.execute("INSERT INTO managed_resource_declarations (path, attributes) VALUES (?1, ?2) ON CONFLICT(path) DO UPDATE SET attributes = excluded.attributes", params![path, attributes])?;
+            if let Some(fingerprint) = fingerprint {
+                tx.execute(
+                    "INSERT INTO managed_resource_fingerprints (path, fingerprint) VALUES (?1, ?2)
+                     ON CONFLICT(path) DO UPDATE SET fingerprint = excluded.fingerprint",
+                    params![path, fingerprint],
+                )?;
+            } else {
+                tx.execute("DELETE FROM managed_resource_fingerprints WHERE path = ?1", [path])?;
+            }
+            tx.execute("DELETE FROM pending_withdrawals WHERE path = ?1", [path])?;
             tx.execute("INSERT INTO apply_run_resources (run_id, path, kind, status) VALUES (?1, ?2, ?3, 'completed')", params![run, path, kind])?;
             Ok(())
         })
@@ -296,15 +307,46 @@ impl<'a> ApplyStore<'a> {
     pub(crate) fn record_failed(
         &mut self,
         run: i64,
-        resource: Option<&ResourcePlan>,
+        resource: Option<(&Path, ResourceKind)>,
         error: &str,
     ) -> Result<(), ReadBindingError> {
         self.transaction(|tx| {
-            if let Some(resource) = resource {
+            if let Some((path, kind)) = resource {
                 tx.execute("INSERT INTO apply_run_resources (run_id, path, kind, status, error) VALUES (?1, ?2, ?3, 'failed', ?4)",
-                    params![run, resource.desired.path.to_str(), resource.desired.kind.kind().as_str(), error])?;
+                    params![run, path.to_str(), kind.as_str(), error])?;
             }
             tx.execute("UPDATE apply_runs SET status = 'failed', finished_at = CURRENT_TIMESTAMP, error = ?2 WHERE id = ?1", params![run, error])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn defer_withdrawal(&mut self, path: &Path) -> Result<(), ReadBindingError> {
+        self.transaction(|tx| {
+            tx.execute(
+                "INSERT INTO pending_withdrawals (path) VALUES (?1) ON CONFLICT DO NOTHING",
+                [path.to_str()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn finish_withdrawal(
+        &mut self,
+        run: i64,
+        path: &Path,
+        kind: ResourceKind,
+        deleted: bool,
+    ) -> Result<(), ReadBindingError> {
+        let path = path.to_str().expect("managed UTF-8 path");
+        self.transaction(|tx| {
+            tx.execute("DELETE FROM managed_resources WHERE path = ?1", [path])?;
+            tx.execute(
+                "INSERT INTO apply_run_resources (run_id, path, kind, status) VALUES (?1, ?2, ?3, 'completed')",
+                params![run, path, kind.as_str()],
+            )?;
+            if deleted {
+                tx.execute("INSERT INTO deletion_events (run_id, path) VALUES (?1, ?2)", params![run, path])?;
+            }
             Ok(())
         })
     }
@@ -352,6 +394,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
     schema.execute_batch(HOST_BINDING_SCHEMA)?;
     schema.execute_batch(MANAGED_RESOURCES_SCHEMA)?;
     schema.execute_batch(APPLY_SCHEMA)?;
+    schema.execute_batch(super::withdrawal::SCHEMA)?;
     schema.commit()?;
     Ok(connection)
 }

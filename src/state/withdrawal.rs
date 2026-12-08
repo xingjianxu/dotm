@@ -1,0 +1,94 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use rusqlite::{Connection, Result};
+
+use super::{ManagedResources, ReadBindingError, StatePaths, table_exists};
+use crate::target::withdrawal::PreviousAttributes;
+
+pub(super) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS managed_resource_fingerprints (
+        path TEXT PRIMARY KEY NOT NULL REFERENCES managed_resources(path) ON DELETE CASCADE,
+        fingerprint TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS pending_withdrawals (
+        path TEXT PRIMARY KEY NOT NULL REFERENCES managed_resources(path) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS deletion_events (
+        run_id INTEGER NOT NULL REFERENCES apply_runs(id),
+        path TEXT NOT NULL,
+        PRIMARY KEY (run_id, path)
+    );";
+
+#[derive(Default)]
+pub struct ManagedSnapshot {
+    pub(crate) resources: ManagedResources,
+    pub(crate) withdrawals: WithdrawalRecords,
+}
+
+#[derive(Default)]
+pub(crate) struct WithdrawalRecords {
+    pub fingerprints: BTreeMap<PathBuf, String>,
+    pub pending: BTreeSet<PathBuf>,
+    pub previous: BTreeMap<PathBuf, PreviousAttributes>,
+}
+
+impl StatePaths {
+    /// Take one read-only snapshot, including when opening a database created by an older dotm.
+    pub fn read_managed_snapshot(&self) -> Result<ManagedSnapshot, ReadBindingError> {
+        let Some(connection) = self.open_read_only()? else {
+            return Ok(ManagedSnapshot::default());
+        };
+        let read = || -> Result<_> {
+            let transaction = connection.unchecked_transaction()?;
+            let resources = Self::managed_resources(&transaction)?;
+            let withdrawals = WithdrawalRecords::read(&transaction)?;
+            transaction.commit()?;
+            Ok(ManagedSnapshot {
+                resources,
+                withdrawals,
+            })
+        };
+        read().map_err(|error| self.read_sqlite_error(error))
+    }
+}
+
+impl WithdrawalRecords {
+    fn read(connection: &Connection) -> Result<Self> {
+        let mut records = Self::default();
+        if table_exists(connection, "pending_withdrawals")? {
+            let mut statement = connection.prepare("SELECT path FROM pending_withdrawals")?;
+            records.pending = statement
+                .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?
+                .collect::<Result<_>>()?;
+        }
+        if table_exists(connection, "managed_resource_fingerprints")? {
+            let mut statement = connection
+                .prepare("SELECT path, fingerprint FROM managed_resource_fingerprints")?;
+            records.fingerprints = statement
+                .query_map([], |row| {
+                    Ok((PathBuf::from(row.get::<_, String>(0)?), row.get(1)?))
+                })?
+                .collect::<Result<_>>()?;
+        }
+        if table_exists(connection, "managed_resource_declarations")? {
+            let mut statement =
+                connection.prepare("SELECT path, attributes FROM managed_resource_declarations")?;
+            records.previous = statement
+                .query_map([], |row| {
+                    let path = PathBuf::from(row.get::<_, String>(0)?);
+                    let attributes: String = row.get(1)?;
+                    let previous = serde_json::from_str(&attributes).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            1,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?;
+                    Ok((path, previous))
+                })?
+                .collect::<Result<_>>()?;
+        }
+        Ok(records)
+    }
+}

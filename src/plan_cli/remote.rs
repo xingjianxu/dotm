@@ -8,9 +8,12 @@ use serde_json::Value;
 
 use dotm::bundle::{BundleError, Cache, LocatedBundle};
 use dotm::target::Plan;
+use dotm::target::withdrawal::{Candidate, Decisions, Resolution};
 use dotm::transport::{self, ssh};
 
-use super::{Options, Outcome, Report, current_package, host_report, workspace};
+use super::{
+    Options, Outcome, Report, Terminal, current_package, host_report, workspace, write_candidate,
+};
 
 #[derive(Deserialize)]
 struct Response {
@@ -58,6 +61,7 @@ pub(super) fn write_apply_preview(
 pub(super) fn run(
     options: Options<'_>,
     apply: bool,
+    mut terminal: Option<&mut Terminal>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> io::Result<u8> {
@@ -78,11 +82,11 @@ pub(super) fn run(
     for &host in &options.hosts {
         let result = match &workspace {
             Ok((root, addresses, cache)) => run_host(
-                host,
-                addresses.get(host).copied(),
+                (host, addresses.get(host).copied()),
                 (root, cache),
                 &options,
                 command,
+                terminal.as_deref_mut(),
                 (apply && !options.json).then_some(&mut *stdout as &mut dyn Write),
                 stderr,
             ),
@@ -111,16 +115,25 @@ pub(super) fn run(
 }
 
 fn run_host(
-    host: &str,
-    address: Option<IpAddr>,
+    target: (&str, Option<IpAddr>),
     workspace: (&Path, &Cache),
     options: &Options<'_>,
     command: &str,
+    terminal: Option<&mut Terminal>,
     display: Option<&mut dyn Write>,
     stderr: &mut impl Write,
 ) -> Result<(u8, Value, bool), (u8, String)> {
     let (root, cache) = workspace;
-    let mut ssh = ssh::command(host, address).map_err(|error| (2, error.to_string()))?;
+    let (host, address) = target;
+    let connect = |command: &str| {
+        let mut ssh = ssh::command(host, address).map_err(|error| (2, error.to_string()))?;
+        if options.sudo {
+            ssh.args(["sudo", "-n", "--"]);
+        }
+        ssh.args(["/usr/bin/dotm", command, "--bundle", "-", "--json"]);
+        Ok(ssh)
+    };
+    let ssh = connect(command)?;
     let package =
         current_package(cache, root, host, options.selector, stderr).map_err(|error| {
             if let BundleError::Build(error) = &error {
@@ -128,11 +141,32 @@ fn run_host(
             }
             (error.exit_code(), error.to_string())
         })?;
-    if options.sudo {
-        ssh.args(["sudo", "-n", "--"]);
-    }
-    ssh.args(["/usr/bin/dotm", command, "--bundle", "-", "--json"]);
-    exchange(ssh, host, command, &package, display, stderr)
+    let decisions = if let Some(terminal) = terminal {
+        let (code, preview, showed_plan) =
+            exchange(connect("plan")?, host, "plan", &package, None, None, stderr)?;
+        if code != 0 {
+            return Ok((code, preview, showed_plan));
+        }
+        let candidates: Vec<Candidate> =
+            serde_json::from_value(preview["delete_candidates"].clone())
+                .map_err(|error| (1, format!("invalid SSH withdrawal preflight: {error}")))?;
+        Some(
+            terminal
+                .confirm(host, &package.info.sha256, &candidates)
+                .map_err(|error| (1, error.to_string()))?,
+        )
+    } else {
+        None
+    };
+    exchange(
+        ssh,
+        host,
+        command,
+        &package,
+        decisions.as_ref(),
+        display,
+        stderr,
+    )
 }
 
 fn exchange(
@@ -140,6 +174,7 @@ fn exchange(
     host: &str,
     command: &str,
     package: &LocatedBundle,
+    decisions: Option<&Decisions>,
     display: Option<&mut dyn Write>,
     stderr: &mut impl Write,
 ) -> Result<(u8, Value, bool), (u8, String)> {
@@ -156,7 +191,13 @@ fn exchange(
     // Keep both output pipes flowing during authentication, send, and execution.
     let (status, response, diagnostics, sent) = std::thread::scope(|scope| {
         let sender = scope.spawn(move || {
-            transport::send_request(input, &package.bytes, &package.info.sha256, show_apply_plan)
+            transport::send_with_decisions(
+                input,
+                &package.bytes,
+                &package.info.sha256,
+                show_apply_plan,
+                decisions,
+            )
         });
         let diagnostic_reader = scope.spawn(move || {
             let mut bytes = Vec::new();
@@ -336,6 +377,20 @@ fn write_text(
                         writeln!(stdout, "  {attribute} from {path}:{line}")?;
                     }
                 }
+            }
+        }
+    }
+    if !showed_plan && let Some(candidates) = result["delete_candidates"].as_array() {
+        for candidate in candidates {
+            if let Ok(candidate) = serde_json::from_value(candidate.clone()) {
+                write_candidate(stdout, &candidate)?;
+            }
+        }
+    }
+    if let Some(withdrawals) = result["withdrawal_results"].as_object() {
+        for (path, result) in withdrawals {
+            if let Ok(result) = serde_json::from_value::<Resolution>(result.clone()) {
+                writeln!(stdout, "{path}: {}", result.description())?;
             }
         }
     }

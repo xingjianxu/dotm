@@ -3,6 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use nix::errno::Errno;
@@ -15,6 +16,7 @@ use nix::unistd::{
     symlinkat, unlinkat,
 };
 
+use crate::target::withdrawal::{self, Candidate, Observed};
 use crate::target::{
     DesiredKind, DesiredResource, Issue, ResourceKind, ResourcePlan, backup_candidates,
 };
@@ -185,6 +187,154 @@ pub(super) fn execute(
         },
         report_backup,
     )
+}
+
+pub(super) fn check_withdrawal_access(candidate: &Candidate) -> io::Result<()> {
+    let Some(observed) = withdrawal::observe(&candidate.path)? else {
+        return Ok(());
+    };
+    let name = candidate
+        .path
+        .file_name()
+        .expect("candidate path has a file name");
+    if let Some(stat) = stat_at(&observed.parent, name)? {
+        check_entry_write(&observed.parent, None, Some(&stat))?;
+    }
+    Ok(())
+}
+
+/// Claim the entry before checking its identity at the removal point. A check
+/// followed by unlinking the public name could remove a concurrent replacement.
+pub(super) fn remove_withdrawn(path: &Path, observed: &Observed) -> io::Result<bool> {
+    if !matches!(observed.kind(), ResourceKind::File | ResourceKind::Symlink) {
+        return Ok(false);
+    }
+    let name = path.file_name().expect("candidate path has a file name");
+    let directory = open_child(
+        &observed.parent,
+        OsStr::new("."),
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY,
+    )?;
+    let inode = match open_child(&directory, name, OBJECT_FLAGS) {
+        Ok(inode) => inode,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let actual = fstat(&inode)?;
+    let expected = &observed.metadata;
+    if actual.st_dev != expected.dev()
+        || actual.st_ino != expected.ino()
+        || actual.st_ctime != expected.ctime()
+        || actual.st_ctime_nsec != expected.ctime_nsec()
+    {
+        return Ok(false);
+    }
+    let stage = RemovalStage::new(&directory)?;
+    let entry = OsStr::new("entry");
+    // An open descriptor pins the checked inode, even if the name is replaced.
+    if !stat_at(&directory, name)?.is_some_and(|stat| same_state(&stat, &actual)) {
+        return Ok(false);
+    }
+    match renameat2(
+        &directory,
+        name,
+        &stage.private,
+        entry,
+        RenameFlags::RENAME_NOREPLACE,
+    ) {
+        Ok(()) => {}
+        Err(Errno::ENOENT) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    let restore = || {
+        renameat2(
+            &stage.private,
+            entry,
+            &directory,
+            name,
+            RenameFlags::RENAME_NOREPLACE,
+        )
+        .map_err(|error| {
+            io::Error::other(format!(
+                "cannot restore the staged entry automatically: {error}; inspect {}",
+                path.with_file_name(&stage.name).join(entry).display()
+            ))
+        })
+    };
+    let still_confirmed = match stat_at(&stage.private, entry) {
+        Ok(moved) => moved.is_some_and(|moved| {
+            // Linux changes ctime when renaming. Check the other inode data.
+            same_inode(&moved, &actual)
+                && moved.st_mtime == actual.st_mtime
+                && moved.st_mtime_nsec == actual.st_mtime_nsec
+                && moved.st_size == actual.st_size
+                && moved.st_mode == actual.st_mode
+                && moved.st_uid == actual.st_uid
+                && moved.st_gid == actual.st_gid
+        }),
+        Err(error) => {
+            restore()?;
+            return Err(error);
+        }
+    };
+    if !still_confirmed {
+        restore()?;
+        return Ok(false);
+    }
+    if let Err(error) = unlinkat(&stage.private, entry, UnlinkatFlags::NoRemoveDir) {
+        restore()?;
+        return Err(error.into());
+    }
+    drop(stage);
+    directory.sync_all()?;
+    Ok(true)
+}
+
+struct RemovalStage<'a> {
+    parent: &'a File,
+    name: OsString,
+    private: File,
+}
+
+impl<'a> RemovalStage<'a> {
+    fn new(parent: &'a File) -> io::Result<Self> {
+        let staged = tempfile::Builder::new()
+            .prefix(".dotm-delete-")
+            .disable_cleanup(true)
+            .make_in(fd_path(parent), |path| {
+                let name = path.file_name().expect("temporary path has a file name");
+                mkdirat(parent, name, Mode::S_IRWXU)?;
+                open_child(parent, name, DIRECTORY_FLAGS)
+            })?;
+        let (private, path) = staged.into_parts();
+        let name = path
+            .file_name()
+            .expect("temporary path has a file name")
+            .to_owned();
+        let private_mode = fstat(&private)?;
+        if private_mode.st_uid != geteuid().as_raw() || private_mode.st_mode & 0o077 != 0 {
+            return Err(conflict(
+                "withdrawal staging directory changed during creation",
+            ));
+        }
+        Ok(Self {
+            parent,
+            name,
+            private,
+        })
+    }
+}
+
+impl Drop for RemovalStage<'_> {
+    fn drop(&mut self) {
+        if let (Ok(private), Ok(Some(current))) =
+            (fstat(&self.private), stat_at(self.parent, &self.name))
+            && same_inode(&private, &current)
+        {
+            // An entry that could not be restored must remain for recovery.
+            let _ = unlinkat(self.parent, self.name.as_os_str(), UnlinkatFlags::RemoveDir);
+        }
+    }
 }
 
 fn split_path(path: &Path) -> io::Result<(&Path, &OsStr)> {

@@ -11,17 +11,18 @@ use std::path::{Component, Path, PathBuf};
 use nix::fcntl::{OFlag, open, openat};
 use nix::libc::{O_DIRECTORY, O_NOFOLLOW};
 use nix::sys::stat::Mode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::build::{ContentOrigin, FeatureCall};
 use crate::bundle::VerifiedBundle;
-use crate::state::ManagedResources;
+use crate::state::{ManagedResources, ManagedSnapshot};
 
 mod resolve;
+pub mod withdrawal;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceKind {
     File,
@@ -173,6 +174,9 @@ pub struct ResourcePlan {
 #[derive(Debug, Default)]
 pub struct Plan {
     pub resources: Vec<ResourcePlan>,
+    pub delete_candidates: Vec<withdrawal::Candidate>,
+    pub(crate) retired: ManagedResources,
+    pub(crate) changed_withdrawals: ManagedResources,
     pub incomplete_reasons: Vec<Issue>,
     pub errors: Vec<Issue>,
     permission_blockers: usize,
@@ -201,6 +205,22 @@ enum PlannedParent {
 /// with a known managed snapshot. Pass `None` to retain partial filesystem findings if
 /// the caller could not read managed state.
 pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan {
+    plan_resources(bundle, managed, None)
+}
+
+pub fn plan_with_snapshot(bundle: &VerifiedBundle, managed: Option<&ManagedSnapshot>) -> Plan {
+    plan_resources(
+        bundle,
+        managed.map(|snapshot| &snapshot.resources),
+        managed.map(|snapshot| &snapshot.withdrawals),
+    )
+}
+
+fn plan_resources(
+    bundle: &VerifiedBundle,
+    managed: Option<&ManagedResources>,
+    withdrawals: Option<&crate::state::WithdrawalRecords>,
+) -> Plan {
     let mut report = Plan::default();
     let desired = resolve::resources(bundle, &mut report);
     // Also reserve paths whose declarations could not be resolved.
@@ -282,6 +302,18 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
                 parents.insert(path, PlannedParent::Unresolved { permission_denied });
             }
         }
+    }
+    if let Some(managed) = managed
+        && report.errors.is_empty()
+        && report.incomplete_reasons.is_empty()
+    {
+        withdrawal::collect(
+            &mut report,
+            &declared,
+            managed,
+            withdrawals,
+            bundle.sha256(),
+        );
     }
     report
 }

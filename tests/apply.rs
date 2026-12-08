@@ -371,3 +371,71 @@ fn hot_journal_worker() {
     println!("transaction spilled");
     std::thread::park();
 }
+
+#[test]
+fn withdrawing_last_declaration_defers_until_a_matching_confirmation() {
+    use dotm::target::withdrawal::{Decision, Decisions};
+
+    let fixture = Fixture::new();
+    let path = fixture.path("managed");
+    let link = fixture.path("dangling");
+    let directory = fixture.path("preserved");
+    let first = fixture.package(format!(
+        "file {:?}, content: 'first'\nsymlink {:?}, to: 'missing'\ndirectory {:?}\n",
+        path, link, directory,
+    ));
+    assert_eq!(fixture.prepare(&first).execute().exit_code, 0);
+    let empty = fixture.package("# empty\n".into());
+    let deferred = fixture.prepare(&empty).execute();
+    assert_eq!(deferred.exit_code, 0);
+    assert_eq!(deferred.plan.delete_candidates.len(), 2);
+    let db = Connection::open(&fixture.state.database).unwrap();
+    let count = |table: &str| {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get::<_, u64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count("pending_withdrawals"), 2);
+    assert_eq!(count("deletion_events"), 0);
+
+    let prepared = fixture.prepare(&empty);
+    let decisions = Decisions::for_bundle(
+        empty.sha256(),
+        prepared
+            .plan()
+            .delete_candidates
+            .iter()
+            .map(|candidate| candidate.confirm(Decision::Delete))
+            .collect(),
+    )
+    .unwrap();
+    drop(prepared);
+    fs::write(&path, b"user edit").unwrap();
+    let result = fixture.prepare(&empty).execute_with_decisions(&decisions);
+    assert_eq!(result.exit_code, 0, "{:?}", result.plan);
+    assert_eq!(fs::read(&path).unwrap(), b"user edit");
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert!(directory.is_dir());
+    assert_eq!(count("pending_withdrawals"), 1);
+    assert_eq!(count("deletion_events"), 1);
+
+    let new = fixture.package("# new package\n".into());
+    assert_eq!(
+        fixture
+            .prepare(&new)
+            .execute_with_decisions(&decisions)
+            .exit_code,
+        4
+    );
+    let prepared = fixture.prepare(&empty);
+    let candidate = &prepared.plan().delete_candidates[0];
+    assert!(candidate.locally_modified.unwrap());
+    let decisions =
+        Decisions::for_bundle(empty.sha256(), vec![candidate.confirm(Decision::Keep)]).unwrap();
+    assert_eq!(prepared.execute_with_decisions(&decisions).exit_code, 0);
+    assert!(path.is_file());
+    assert_eq!(count("pending_withdrawals"), 0);
+    assert_eq!(count("deletion_events"), 1);
+    assert!(fixture.prepare(&empty).plan().delete_candidates.is_empty());
+}
