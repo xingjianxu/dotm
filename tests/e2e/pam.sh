@@ -182,6 +182,8 @@ ssh -F "$config" -l pam-fish b 'echo ready; sleep 3; echo retained' > "$out/prio
 prior=$!
 for _ in {1..20}; do grep -q '^ready$' "$out/prior-session.log" && break; sleep .1; done
 grep -q '^ready$' "$out/prior-session.log"
+expect 0 plan-text from_a plan --host lab --sudo
+rg -q 'PAM login environment is available to new sessions' "$out/plan-text.stdout"
 expect 0 plan from_a plan --host lab --sudo --json
 rg -q 'PAM login environment is available to new sessions' "$out/plan.stdout"
 expect 0 apply from_a apply --host lab --sudo --json

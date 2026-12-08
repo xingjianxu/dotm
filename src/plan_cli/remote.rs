@@ -2,11 +2,13 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Sender};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use dotm::bundle::{BundleError, Cache, LocatedBundle};
+use dotm::bundle::{BundleError, BundleSelector, Cache, LocatedBundle};
 use dotm::target::Plan;
 use dotm::target::withdrawal::{Candidate, Decisions, Resolution};
 use dotm::transport::{self, ssh};
@@ -61,15 +63,15 @@ pub(super) fn write_apply_preview(
 pub(super) fn run(
     options: Options<'_>,
     apply: bool,
-    mut terminal: Option<&mut Terminal>,
+    terminal: Option<&mut Terminal>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> io::Result<u8> {
     let command = if apply { "apply" } else { "plan" };
-    let workspace = workspace().and_then(|(_, root)| {
+    let workspace = workspace().and_then(|(settings, root)| {
         let addresses = ssh::addresses(&root, stderr)?;
         let cache = Cache::from_environment().map_err(dotm::config::Error::Io)?;
-        Ok((root, addresses, cache))
+        Ok((root, addresses, cache, settings.user.jobs()))
     });
     let mut report = Report {
         schema_version: 1,
@@ -78,33 +80,56 @@ pub(super) fn run(
         incomplete_reasons: &[],
         errors: &[],
     };
-    let mut exit_code = 0;
-    for &host in &options.hosts {
-        let result = match &workspace {
-            Ok((root, addresses, cache)) => run_host(
-                (host, addresses.get(host).copied()),
-                (root, cache),
+    let results = match workspace {
+        Ok((root, addresses, cache, jobs)) => {
+            let hosts = options.hosts.iter().map(|&name| HostRun {
+                name,
+                address: addresses.get(name).copied(),
+                diagnostics: Vec::new(),
+                connection: Connection::Normal,
+            });
+            run_hosts(
+                hosts.collect(),
+                jobs,
+                (&root, &cache),
                 &options,
-                command,
-                terminal.as_deref_mut(),
-                (apply && !options.json).then_some(&mut *stdout as &mut dyn Write),
-                stderr,
-            ),
-            Err(error) => Err((error.exit_code(), error.to_string())),
-        };
+                apply,
+                terminal,
+                stdout,
+            )?
+        }
+        Err(error) => options
+            .hosts
+            .iter()
+            .map(|&name| {
+                (
+                    HostRun {
+                        name,
+                        address: None,
+                        diagnostics: Vec::new(),
+                        connection: Connection::Normal,
+                    },
+                    Err((error.exit_code(), error.to_string())),
+                )
+            })
+            .collect(),
+    };
+    let mut exit_code = 0;
+    for (host, result) in results {
+        stderr.write_all(&host.diagnostics)?;
+        let name = host.name;
         let (code, host_result, showed_plan) = match result {
             Ok(result) => result,
             Err((code, reason)) => {
-                writeln!(stderr, "dotm: SSH {host:?}: {reason}")?;
-                let result = failed_host(host, code, &reason, apply);
-                (code, result, false)
+                writeln!(stderr, "dotm: SSH {name:?}: {reason}")?;
+                (code, failed_host(name, code, &reason, apply), false)
             }
         };
         exit_code = exit_code.max(code);
         if options.json {
             report.hosts.push(host_result);
         } else {
-            write_text(stdout, host, &host_result, showed_plan)?;
+            write_text(stdout, name, &host_result, showed_plan)?;
         }
     }
     if options.json {
@@ -114,86 +139,302 @@ pub(super) fn run(
     Ok(exit_code)
 }
 
-enum Exchange<'d, 'w> {
+type HostResult = Result<(u8, Value, bool), (u8, String)>;
+
+struct HostRun<'a> {
+    name: &'a str,
+    address: Option<IpAddr>,
+    diagnostics: Vec<u8>,
+    connection: Connection,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Connection {
+    Normal,
+    Batch,
+    NeedsPrompt,
+}
+
+enum Exchange<'a> {
     Plan,
     Apply {
-        decisions: Option<&'d Decisions>,
-        display: Option<&'w mut dyn Write>,
+        decisions: Option<&'a Decisions>,
+        show_plan: bool,
     },
     WithdrawalPreview,
 }
 
-fn run_host(
-    target: (&str, Option<IpAddr>),
+fn run_hosts<'a>(
+    hosts: Vec<HostRun<'a>>,
+    jobs: usize,
     workspace: (&Path, &Cache),
     options: &Options<'_>,
-    command: &str,
+    apply: bool,
     terminal: Option<&mut Terminal>,
-    display: Option<&mut dyn Write>,
-    stderr: &mut impl Write,
-) -> Result<(u8, Value, bool), (u8, String)> {
-    let (root, cache) = workspace;
-    let (host, address) = target;
-    let connect = || {
-        let mut ssh = ssh::command(host, address).map_err(|error| (2, error.to_string()))?;
-        if options.sudo {
+    stdout: &mut impl Write,
+) -> io::Result<Vec<(HostRun<'a>, HostResult)>> {
+    let label_preview = hosts.len() > 1;
+    let show_plan = apply && !options.json;
+    let hosts = if label_preview && jobs > 1 && ssh::may_prompt() {
+        run_jobs(
+            hosts,
+            jobs,
+            |_| false,
+            |mut host, _| {
+                host.check_connection(options.sudo, apply);
+                host
+            },
+            |_| Ok(()),
+        )?
+    } else {
+        hosts
+    };
+    let ready = if let Some(terminal) = terminal {
+        let checked = run_jobs(
+            hosts,
+            jobs,
+            HostRun::needs_prompt,
+            |mut host, _| {
+                let preview = host.preflight(workspace, options);
+                (host, preview)
+            },
+            |_| Ok(()),
+        )?;
+        checked
+            .into_iter()
+            .map(|(host, preview)| {
+                let confirmed = preview.and_then(|(sha256, candidates)| {
+                    terminal
+                        .confirm(host.name, &sha256, &candidates)
+                        .map(Some)
+                        .map_err(|error| Err((1, error.to_string())))
+                });
+                (host, confirmed)
+            })
+            .collect()
+    } else {
+        hosts.into_iter().map(|host| (host, Ok(None))).collect()
+    };
+    run_jobs(
+        ready,
+        jobs,
+        |(host, _)| host.needs_prompt(),
+        |(mut host, ready), events| {
+            let name = host.name;
+            let result = match ready {
+                Err(result) => result,
+                Ok(approval) => host.request(
+                    workspace,
+                    options,
+                    apply,
+                    approval.as_ref(),
+                    show_plan,
+                    |plan| {
+                        let text = if label_preview {
+                            format!("Host {name}: apply preview\n{plan}")
+                        } else {
+                            plan.to_owned()
+                        };
+                        events
+                            .send(Event::Preview(text))
+                            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+                    },
+                ),
+            };
+            (host, result)
+        },
+        |preview| writeln!(stdout, "{preview}").and_then(|()| stdout.flush()),
+    )
+}
+
+enum Event<R> {
+    Preview(String),
+    Finished(usize, R),
+}
+
+// A worker handles one host at a time. Keep previews live on the stdout owner
+// and retain the input index for the final report, regardless of finish order.
+fn run_jobs<T: Send, R: Send>(
+    inputs: Vec<T>,
+    jobs: usize,
+    needs_prompt: impl Fn(&T) -> bool,
+    work: impl Fn(T, &Sender<Event<R>>) -> R + Sync,
+    mut display: impl FnMut(String) -> io::Result<()>,
+) -> io::Result<Vec<R>> {
+    let mut results: Vec<_> = (0..inputs.len()).map(|_| None).collect();
+    let (parallel, interactive): (Vec<_>, Vec<_>) = inputs
+        .into_iter()
+        .enumerate()
+        .partition(|(_, input)| !needs_prompt(input));
+    run_queue(parallel, jobs, &work, &mut display, &mut results)?;
+    run_queue(interactive, 1, &work, &mut display, &mut results)?;
+    Ok(results
+        .into_iter()
+        .map(|result| result.expect("host result"))
+        .collect())
+}
+
+fn run_queue<T: Send, R: Send>(
+    inputs: Vec<(usize, T)>,
+    jobs: usize,
+    work: &(impl Fn(T, &Sender<Event<R>>) -> R + Sync),
+    display: &mut impl FnMut(String) -> io::Result<()>,
+    results: &mut [Option<R>],
+) -> io::Result<()> {
+    let count = inputs.len();
+    let queue = Mutex::new(inputs.into_iter());
+    std::thread::scope(|scope| {
+        let (send, receive) = mpsc::channel();
+        for _ in 0..jobs.min(count) {
+            let send = send.clone();
+            let queue = &queue;
+            scope.spawn(move || {
+                loop {
+                    let next = queue.lock().expect("batch queue").next();
+                    let Some((index, input)) = next else { break };
+                    let result = work(input, &send);
+                    if send.send(Event::Finished(index, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(send);
+        let mut displayed = Ok(());
+        for event in receive {
+            match event {
+                Event::Preview(text) if displayed.is_ok() => displayed = display(text),
+                Event::Preview(_) => {}
+                Event::Finished(index, result) => results[index] = Some(result),
+            }
+        }
+        displayed
+    })
+}
+
+impl HostRun<'_> {
+    fn connect(&self, sudo: bool, command: &str) -> Result<Command, (u8, String)> {
+        let mut ssh = if self.connection == Connection::Batch {
+            ssh::batch_command(self.name, self.address)
+        } else {
+            ssh::command(self.name, self.address)
+        }
+        .map_err(|error| (2, error.to_string()))?;
+        if sudo {
             ssh.args(["sudo", "-n", "--"]);
         }
         ssh.args(["/usr/bin/dotm", command, "--bundle", "-", "--json"]);
         Ok(ssh)
-    };
-    let ssh = connect()?;
-    let package =
-        current_package(cache, root, host, options.selector, stderr).map_err(|error| {
+    }
+
+    fn needs_prompt(&self) -> bool {
+        self.connection == Connection::NeedsPrompt
+    }
+
+    fn check_connection(&mut self, sudo: bool, apply: bool) {
+        self.connection = Connection::Batch;
+        let command = if apply { "apply" } else { "plan" };
+        if let Ok(mut ssh) = self.connect(sudo, command)
+            // EOF before the control frame can never apply a package. Only the
+            // SSH-layer status matters here; discard the target's rejection.
+            && ssh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .status().is_ok_and(|status| status.code() == Some(255))
+        {
+            self.connection = Connection::NeedsPrompt;
+        }
+    }
+
+    fn package(
+        &mut self,
+        (root, cache): (&Path, &Cache),
+        selector: Option<BundleSelector<'_>>,
+    ) -> Result<LocatedBundle, (u8, String)> {
+        current_package(cache, root, self.name, selector, &mut self.diagnostics).map_err(|error| {
             if let BundleError::Build(error) = &error {
-                let _ = stderr.write_all(&error.logs);
+                self.diagnostics.extend_from_slice(&error.logs);
             }
             (error.exit_code(), error.to_string())
-        })?;
-    let decisions = if let Some(terminal) = terminal {
-        let (code, preview, showed_plan) = exchange(
-            connect()?,
-            host,
+        })
+    }
+
+    fn preflight(
+        &mut self,
+        workspace: (&Path, &Cache),
+        options: &Options<'_>,
+    ) -> Result<(String, Vec<Candidate>), HostResult> {
+        let ssh = self.connect(options.sudo, "apply").map_err(Err)?;
+        let package = self.package(workspace, options.selector).map_err(Err)?;
+        let result = exchange(
+            ssh,
+            self.name,
             &package,
             Exchange::WithdrawalPreview,
-            stderr,
-        )?;
-        if code != 0 {
-            return Ok((code, preview, showed_plan));
-        }
-        let candidates: Vec<Candidate> =
-            serde_json::from_value(preview["delete_candidates"].clone())
-                .map_err(|error| (1, format!("invalid SSH withdrawal preflight: {error}")))?;
-        Some(
-            terminal
-                .confirm(host, &package.info.sha256, &candidates)
-                .map_err(|error| (1, error.to_string()))?,
+            |_| Ok(()),
+            &mut self.diagnostics,
         )
-    } else {
-        None
-    };
-    let request = if command == "apply" {
-        Exchange::Apply {
-            decisions: decisions.as_ref(),
-            display,
+        .map_err(Err)?;
+        if result.0 != 0 {
+            return Err(Ok(result));
         }
-    } else {
-        Exchange::Plan
-    };
-    exchange(ssh, host, &package, request, stderr)
+        let candidates = serde_json::from_value(result.1["delete_candidates"].clone())
+            .map_err(|error| Err((1, format!("invalid SSH withdrawal preflight: {error}"))))?;
+        Ok((package.info.sha256, candidates))
+    }
+
+    fn request(
+        &mut self,
+        workspace: (&Path, &Cache),
+        options: &Options<'_>,
+        apply: bool,
+        approval: Option<&Decisions>,
+        show_plan: bool,
+        display: impl FnOnce(&str) -> io::Result<()>,
+    ) -> HostResult {
+        let ssh = self.connect(options.sudo, if apply { "apply" } else { "plan" })?;
+        let selector = approval
+            .map(|approved| BundleSelector::Digest(approved.bundle_sha256()))
+            .or(options.selector);
+        let package = self.package(workspace, selector)?;
+        if approval.is_some_and(|approved| approved.bundle_sha256() != package.info.sha256) {
+            return Err((
+                1,
+                "configuration changed since withdrawal preflight; retry apply".to_owned(),
+            ));
+        }
+        let request = if apply {
+            Exchange::Apply {
+                decisions: approval,
+                show_plan,
+            }
+        } else {
+            Exchange::Plan
+        };
+        exchange(
+            ssh,
+            self.name,
+            &package,
+            request,
+            display,
+            &mut self.diagnostics,
+        )
+    }
 }
 
 fn exchange(
     mut ssh: Command,
     host: &str,
     package: &LocatedBundle,
-    request: Exchange<'_, '_>,
+    request: Exchange<'_>,
+    display: impl FnOnce(&str) -> io::Result<()>,
     stderr: &mut impl Write,
 ) -> Result<(u8, Value, bool), (u8, String)> {
     let withdrawal_preview = matches!(request, Exchange::WithdrawalPreview);
-    let (command, decisions, display) = match request {
-        Exchange::Apply { decisions, display } => ("apply", decisions, display),
-        Exchange::Plan | Exchange::WithdrawalPreview => ("plan", None, None),
+    let (command, decisions, show_apply_plan) = match request {
+        Exchange::Apply {
+            decisions,
+            show_plan,
+        } => ("apply", decisions, show_plan),
+        Exchange::Plan | Exchange::WithdrawalPreview => ("plan", None, false),
     };
     let mut child = ssh
         .stdin(Stdio::piped())
@@ -204,7 +445,6 @@ fn exchange(
     let input = child.stdin.take().expect("piped stdin");
     let output = child.stdout.take().expect("piped stdout");
     let mut diagnostics = child.stderr.take().expect("piped stderr");
-    let show_apply_plan = display.is_some();
     // Keep both output pipes flowing during authentication, send, and execution.
     let (status, response, diagnostics, sent) = std::thread::scope(|scope| {
         let sender = scope.spawn(move || {
@@ -224,7 +464,12 @@ fn exchange(
             let mut bytes = Vec::new();
             diagnostics.read_to_end(&mut bytes).map(|_| bytes)
         });
-        let response = read_response(output, display, host, &package.info.sha256);
+        let response = read_response(
+            output,
+            show_apply_plan.then_some(display),
+            host,
+            &package.info.sha256,
+        );
         (
             child.wait(),
             response,
@@ -302,7 +547,7 @@ fn exchange(
 
 fn read_response(
     output: impl Read,
-    display: Option<&mut dyn Write>,
+    display: Option<impl FnOnce(&str) -> io::Result<()>>,
     host: &str,
     digest: &str,
 ) -> io::Result<(Vec<u8>, bool)> {
@@ -313,8 +558,7 @@ fn read_response(
         output.read_until(b'\n', &mut response)?;
         if let Ok(frame) = serde_json::from_slice::<ApplyPreview<'_>>(&response) {
             preview = Some(if frame.host == host && frame.bundle_sha256 == digest {
-                writeln!(display, "{}", frame.apply_plan.trim_end_matches('\n'))
-                    .and_then(|()| display.flush())
+                display(frame.apply_plan.trim_end_matches('\n'))
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -359,6 +603,9 @@ fn write_text(
         && let Ok(packages) = dotm::target::PackagePlan::deserialize(value)
     {
         super::write_packages(stdout, &packages)?;
+    }
+    if !showed_plan && let Some(stage) = result["pam_login"].as_str() {
+        writeln!(stdout, "{stage}")?;
     }
     for change in result["changes"].as_array().into_iter().flatten() {
         let backup_label = if change["encrypted_backup"] == true {
