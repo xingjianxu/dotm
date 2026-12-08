@@ -109,6 +109,7 @@ pub fn prepare_with_decisions<'a>(
     }
     let managed_known = managed.is_ok();
     let mut plan = target::plan_with_snapshot(bundle, managed.as_ref().ok());
+    target::packages::plan(bundle, &machine, &mut plan, true);
     if let Err(error) = managed {
         plan.incomplete(
             Issue::message(format!("cannot read managed resources: {error}")),
@@ -247,6 +248,8 @@ impl PreparedApply<'_> {
         )
         .map_err(state_error)?;
         let run = store.start(self.bundle).map_err(state_error)?;
+        target::packages::install(&self.plan.packages)
+            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         if self.plan.accounts.iter().any(|account| account.create) {
             for account in self
                 .plan

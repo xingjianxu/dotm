@@ -354,6 +354,12 @@ fn write_text(
     if result["will_bind"] == true && status == "complete" {
         writeln!(stdout, "First apply will bind this machine to {host}.")?;
     }
+    if !showed_plan
+        && let Some(value) = result.get("packages")
+        && let Ok(packages) = dotm::target::PackagePlan::deserialize(value)
+    {
+        super::write_packages(stdout, &packages)?;
+    }
     for change in result["changes"].as_array().into_iter().flatten() {
         let backup_label = if change["encrypted_backup"] == true {
             "encrypted backup"

@@ -10,7 +10,7 @@ use tar::{Archive, Builder, EntryType, Header};
 use crate::build::{
     BuildError, ContentOrigin, Declaration, Evaluation, FileData, FileFragment, Inputs, Priority,
 };
-
+use crate::packages::{self, Declarations};
 use crate::secrets::workspace::{self as secrets, SecretItem};
 
 mod cache;
@@ -20,6 +20,7 @@ const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
 const ACTION_CAPABILITY: &str = "action";
 const ENV_CAPABILITY: &str = "env";
+const PACKAGES_CAPABILITY: &str = "packages";
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Manifest {
@@ -34,16 +35,28 @@ pub struct Manifest {
     pub declarations: Vec<Declaration<BlobContent>>,
 }
 
+impl Manifest {
+    fn is_current_format(&self) -> bool {
+        self.format_version != FORMAT_VERSION
+            || required_capabilities(&self.declarations).is_empty()
+    }
+}
+
 fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
-    [ACTION_CAPABILITY, ENV_CAPABILITY]
-        .into_iter()
-        .filter(|kind| {
-            declarations
-                .iter()
-                .any(|declaration| declaration.kind == *kind)
-        })
-        .map(str::to_owned)
-        .collect()
+    let declared = |kind| {
+        declarations
+            .iter()
+            .any(|declaration| declaration.kind == kind)
+    };
+    [
+        declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
+        declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
+        packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::to_owned)
+    .collect()
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -199,6 +212,16 @@ fn encode(
     workspace: &Path,
     workspace_id: &str,
 ) -> Result<EncodedBundle, BundleError> {
+    Declarations::read(&evaluation.declarations).map_err(invalid)?;
+    let required_capabilities = required_capabilities(&evaluation.declarations);
+    let default_user = if required_capabilities
+        .iter()
+        .any(|cap| cap == PACKAGES_CAPABILITY)
+    {
+        evaluation.default_user.take()
+    } else {
+        None
+    };
     let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
     evaluation.inputs.missing_paths.sort_unstable();
     evaluation.inputs.missing_paths.dedup();
@@ -261,7 +284,6 @@ fn encode(
             }
         })
         .collect();
-    let required_capabilities = required_capabilities(&declarations);
     let mut manifest = Manifest {
         format_version: if required_capabilities.is_empty() {
             FORMAT_VERSION
@@ -272,7 +294,7 @@ fn encode(
         workspace_id: workspace_id.to_owned(),
         workspace_fingerprint: String::new(),
         required_capabilities,
-        default_user: None,
+        default_user,
         declarations,
     };
     manifest.workspace_fingerprint = fingerprint(&evaluation.inputs, &manifest)?;
@@ -495,15 +517,35 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     if !is_sha256(&manifest.workspace_id) || !is_sha256(&manifest.workspace_fingerprint) {
         return Err(invalid("invalid workspace identity or fingerprint"));
     }
+    Declarations::read(&manifest.declarations).map_err(invalid)?;
     let required = required_capabilities(&manifest.declarations);
-    if manifest.required_capabilities != required
-        || (manifest.format_version == FORMAT_VERSION) != required.is_empty()
-        || manifest.default_user.is_some()
-    {
+    let valid = match manifest.format_version {
+        FORMAT_VERSION => {
+            manifest.required_capabilities.is_empty()
+                && !required.iter().any(|capability| {
+                    matches!(capability.as_str(), ACTION_CAPABILITY | ENV_CAPABILITY)
+                })
+        }
+        CAPABILITY_FORMAT_VERSION => {
+            !required.is_empty() && manifest.required_capabilities == required
+        }
+        _ => false,
+    };
+    if !valid {
         return Err(invalid(format!(
             "unsupported or inconsistent manifest capabilities {:?}",
             manifest.required_capabilities
         )));
+    }
+    if let Some(user) = &manifest.default_user
+        && (user.is_empty()
+            || user.contains(['/', '\0'])
+            || !manifest
+                .required_capabilities
+                .iter()
+                .any(|capability| capability == PACKAGES_CAPABILITY))
+    {
+        return Err(invalid("invalid manifest default_user"));
     }
     Ok(manifest)
 }
