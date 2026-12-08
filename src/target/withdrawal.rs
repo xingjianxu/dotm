@@ -116,6 +116,7 @@ impl Resolution {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct PreviousAttributes {
+    pub(crate) target_user: Option<String>,
     content_sha256: Option<String>,
     to: Option<PathBuf>,
     mode: Option<u32>,

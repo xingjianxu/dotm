@@ -122,6 +122,10 @@ struct HostReport<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     withdrawal_results: &'a BTreeMap<PathBuf, Resolution>,
     actions: Vec<&'a target::actions::Action>,
+    #[serde(skip_serializing_if = "<[target::systemd::Unit]>::is_empty")]
+    systemd_units: &'a [target::systemd::Unit],
+    #[serde(skip_serializing_if = "<[target::environment::EnvironmentPlan]>::is_empty")]
+    environment: &'a [target::environment::EnvironmentPlan],
     incomplete_reasons: &'a [Issue],
     errors: &'a [Issue],
 }
@@ -204,7 +208,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                     && request.frame == Frame::LocalWithdrawalPreflight
                 {
                     outcome.set_bundle(&request.bundle, &request.sha256);
-                    preview_target(&mut outcome, &state, &request.bundle);
+                    preview_target(&mut outcome, &state, &request.bundle, false);
                     if outcome.exit_code == 0 {
                         sudo::write_preflight(&mut stdout, &outcome)?;
                         match transport::receive(&mut input, &[Frame::Standard]) {
@@ -255,7 +259,12 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                                 false,
                             )?;
                         } else {
-                            preview_target(&mut outcome, &state, &request.bundle);
+                            preview_target(
+                                &mut outcome,
+                                &state,
+                                &request.bundle,
+                                request.frame != Frame::WithdrawalPreview,
+                            );
                         }
                     }
                     Some(Err(())) | None => {}
@@ -471,7 +480,7 @@ fn run_workspace(
     } else if apply {
         if let Some(terminal) = &mut terminal {
             let mut preflight = Outcome::default();
-            preview(&mut preflight, state, &package.verified, &machine);
+            preview(&mut preflight, state, &package.verified, &machine, false);
             if preflight.exit_code == 0 {
                 decisions = Some(terminal.confirm(
                     &package.verified.manifest.host,
@@ -503,7 +512,7 @@ fn run_workspace(
         outcome.plan = Plan::default();
         outcome.exit_code = 0;
     } else {
-        preview(outcome, state, &package.verified, &machine);
+        preview(outcome, state, &package.verified, &machine, true);
         return Ok(None);
     }
 
@@ -665,7 +674,12 @@ fn prepare_package(
     Ok(Some(located))
 }
 
-fn preview_target(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBundle) {
+fn preview_target(
+    outcome: &mut Outcome,
+    state: &StatePaths,
+    bundle: &VerifiedBundle,
+    standalone: bool,
+) {
     let machine = match config::load_machine(Path::new(ConfigPaths::MACHINE)) {
         Ok(machine) => machine,
         Err(error) => {
@@ -692,7 +706,7 @@ fn preview_target(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBu
             }
         }
     }
-    preview(outcome, state, bundle, &machine);
+    preview(outcome, state, bundle, &machine, standalone);
 }
 
 fn preview(
@@ -700,6 +714,7 @@ fn preview(
     state: &StatePaths,
     bundle: &VerifiedBundle,
     machine: &config::MachineSettings,
+    standalone: bool,
 ) {
     let managed = state.read_managed_snapshot();
     let mut plan = target::plan_with_snapshot(bundle, managed.as_ref().ok());
@@ -708,6 +723,17 @@ fn preview(
     outcome.plan.resources = plan.resources;
     outcome.plan.accounts = plan.accounts;
     outcome.plan.actions = plan.actions;
+    outcome.plan.systemd_units = plan.systemd_units;
+    for unit in &outcome.plan.systemd_units {
+        if standalone && unit.unavailable_running() {
+            outcome.plan.incomplete_reasons.push(Issue::message(format!(
+                "systemd unit {} ({}): user manager is offline",
+                unit.name,
+                unit.account.as_deref().unwrap_or_default(),
+            )));
+        }
+    }
+    outcome.plan.environment = plan.environment;
     outcome.plan.deferred_resources = plan.deferred_resources;
     outcome.plan.delete_candidates = plan.delete_candidates;
     outcome.plan.errors.extend(plan.errors);
@@ -742,7 +768,7 @@ fn apply_package(
         Path::new(ConfigPaths::MACHINE),
         decisions,
     ) {
-        Ok(prepared) => prepared,
+        Ok(prepared) => prepared.with_action_executable(std::env::current_exe()?),
         Err(error) => {
             outcome.failure(error.code, error.issue);
             outcome.will_bind = false;
@@ -844,10 +870,12 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
             })
             .collect(),
         accounts: &outcome.plan.accounts,
+        systemd_units: &outcome.plan.systemd_units,
         packages: &outcome.plan.packages,
         deferred_resources: &outcome.plan.deferred_resources,
         delete_candidates: &outcome.plan.delete_candidates,
         withdrawal_results: &outcome.withdrawals,
+        environment: &outcome.plan.environment,
         actions: outcome
             .plan
             .actions
@@ -923,6 +951,40 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
         for (attribute, sources) in &resource.desired.sources {
             for source in sources {
                 writeln!(stdout, "  {attribute} from {}:{}", source.path, source.line)?;
+            }
+        }
+    }
+    for unit in &plan.systemd_units {
+        let account = unit.account.as_deref().unwrap_or("system");
+        for (attribute, setting) in [("enabled", &unit.enabled), ("running", &unit.running)] {
+            if let Some(setting) = setting {
+                let before = setting
+                    .before
+                    .map_or("unknown", |value| if value { "true" } else { "false" });
+                writeln!(
+                    stdout,
+                    "Systemd unit {} ({account}): {attribute} {before} -> {}",
+                    unit.name, setting.after
+                )?;
+            }
+        }
+    }
+    for environment in &plan.environment {
+        let account = environment.account.as_deref().unwrap_or("system");
+        writeln!(
+            stdout,
+            "Environment ({account}), used on the next env exec or user action:"
+        )?;
+        for variable in &environment.variables {
+            writeln!(
+                stdout,
+                "  {}: {} -> {}",
+                variable.name,
+                variable.before.as_ref().unwrap_or(&serde_json::Value::Null),
+                variable.after.as_ref().unwrap_or(&serde_json::Value::Null)
+            )?;
+            for source in &variable.sources {
+                writeln!(stdout, "    {}:{}", source.path, source.line)?;
             }
         }
     }

@@ -19,6 +19,7 @@ pub struct PreparedApply<'a> {
     bundle: &'a VerifiedBundle,
     state: &'a StatePaths,
     lock: Option<ApplyLock>,
+    action_executable: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -118,6 +119,7 @@ pub fn prepare_with_decisions<'a>(
     if plan.errors.is_empty() && managed_known {
         accounts::preflight(&mut plan);
         actions::preflight(&mut plan, decisions);
+        check_unit_permissions(&mut plan);
         if let Err((code, issue, permission_denied)) = files::preflight(&plan.resources) {
             if code == 4 {
                 plan.errors.push(issue);
@@ -165,10 +167,16 @@ pub fn prepare_with_decisions<'a>(
         bundle,
         state,
         lock,
+        action_executable: None,
     })
 }
 
 impl PreparedApply<'_> {
+    pub fn with_action_executable(mut self, executable: PathBuf) -> Self {
+        self.action_executable = Some(executable);
+        self
+    }
+
     pub fn plan(&self) -> &Plan {
         &self.plan
     }
@@ -270,6 +278,8 @@ impl PreparedApply<'_> {
             let refreshed = target::plan_with_snapshot(self.bundle, Some(&managed));
             self.plan.resources = refreshed.resources;
             self.plan.actions = refreshed.actions;
+            self.plan.systemd_units = refreshed.systemd_units;
+            self.plan.environment = refreshed.environment;
             self.plan.deferred_resources = refreshed.deferred_resources;
             self.plan.delete_candidates = refreshed.delete_candidates;
             self.plan.retired = refreshed.retired;
@@ -448,11 +458,62 @@ impl PreparedApply<'_> {
                 }
             }
         }
-        actions::run(&mut self.plan.actions, &mut store, run)
+        for unit in &mut self.plan.systemd_units {
+            let path = unit.manager.unit_dir().join(&unit.name);
+            let account = unit.account.clone().unwrap_or_default();
+            unit.change_enablement(|| {
+                store
+                    .queue_reload(&account, &path)
+                    .map_err(io::Error::other)
+            })
+            .map_err(|error| record_failure(&mut store, run, None, unit.issue("enabled", error)))?;
+        }
+        actions::run(&mut self.plan.actions, &mut store, run, true, None)
             .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        for unit in &mut self.plan.systemd_units {
+            unit.change_running().map_err(|error| {
+                record_failure(&mut store, run, None, unit.issue("running", error))
+            })?;
+        }
+        actions::run(
+            &mut self.plan.actions,
+            &mut store,
+            run,
+            false,
+            self.action_executable.as_deref(),
+        )
+        .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         store
             .record_success(run)
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))
+    }
+}
+
+fn check_unit_permissions(plan: &mut Plan) {
+    let issues: Vec<_> = plan
+        .systemd_units
+        .iter()
+        .filter(|unit| !unit.manager.can_write())
+        .flat_map(|unit| {
+            [("enabled", &unit.enabled), ("running", &unit.running)]
+                .into_iter()
+                .filter_map(|(attribute, setting)| {
+                    setting
+                        .as_ref()
+                        .filter(|setting| {
+                            setting.before.is_some() && setting.before != Some(setting.after)
+                        })
+                        .map(|_| {
+                            unit.issue(
+                                attribute,
+                                "changing this unit requires the target account or root",
+                            )
+                        })
+                })
+        })
+        .collect();
+    for issue in issues {
+        plan.incomplete(issue, true);
     }
 }
 

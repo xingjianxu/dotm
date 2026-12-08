@@ -2,6 +2,7 @@ use std::ffi::CString;
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -99,11 +100,16 @@ pub(super) fn run(
     actions: &mut [Action],
     store: &mut ApplyStore<'_>,
     run: i64,
+    reloads: bool,
+    executable: Option<&Path>,
 ) -> Result<(), Issue> {
     let pending = store
         .pending_actions()
         .map_err(|error| Issue::message(error.to_string()))?;
-    for action in actions.iter_mut() {
+    for action in actions
+        .iter_mut()
+        .filter(|action| action.systemd_manager.is_some() == reloads)
+    {
         action.paths.clear();
         action.status = None;
         for entry in &pending {
@@ -113,16 +119,27 @@ pub(super) fn run(
         }
     }
     // If a command fails, unrelated pending actions remain queued for the next apply.
-    for action in actions.iter_mut().filter(|action| action.status.is_some()) {
+    for action in actions
+        .iter_mut()
+        .filter(|action| action.status.is_some() && action.systemd_manager.is_some() == reloads)
+    {
         store
             .start_action(run, action)
             .map_err(|error| issue(action, error))?;
-        let result = execute(action);
-        action.status = Some(if result.is_ok() {
-            ActionStatus::Succeeded
-        } else {
-            ActionStatus::Failed
-        });
+        let result = match &action.systemd_manager {
+            Some(manager) => manager
+                .reload()
+                .map(|called| {
+                    if called {
+                        ActionStatus::Succeeded
+                    } else {
+                        ActionStatus::SkippedOffline
+                    }
+                })
+                .map_err(|error| error.to_string()),
+            None => execute(action, executable).map(|()| ActionStatus::Succeeded),
+        };
+        action.status = Some(result.as_ref().copied().unwrap_or(ActionStatus::Failed));
         store
             .finish_action(run, action, result.as_ref().err().map(String::as_str))
             .map_err(|error| {
@@ -136,9 +153,20 @@ pub(super) fn run(
     Ok(())
 }
 
-fn execute(action: &Action) -> Result<(), String> {
+fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
     let credentials = credentials(action).map_err(|error| error.to_string())?;
-    let mut command = Command::new(&action.command[0]);
+    // The helper reads the user's deployed snapshot only after dropping to
+    // that account. It execs the real action in the same monitored process.
+    let mut command = match (action.user.as_ref(), executable) {
+        (Some(_), Some(executable)) => {
+            let mut command = Command::new(executable);
+            command
+                .args(["__action-env-exec", "--"])
+                .arg(&action.command[0]);
+            command
+        }
+        _ => Command::new(&action.command[0]),
+    };
     let (home, user, cwd) = action.user.as_ref().map_or_else(
         || {
             (

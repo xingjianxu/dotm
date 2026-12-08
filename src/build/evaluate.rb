@@ -340,6 +340,51 @@ module Dotm
       declare("aur_packages", names)
     end
 
+    def env(name, value = UNSET, scope: target_user.nil? ? :system : :user, prepend: UNSET, append: UNSET)
+      unless String === name && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(name)
+        raise EvaluationError, "invalid environment name #{name.inspect}"
+      end
+      unless scope == :system || (scope == :user && target_user)
+        raise EvaluationError, "environment #{name} requires :system or :user with a target account"
+      end
+      if UNSET.equal?(prepend) && UNSET.equal?(append)
+        body, = priority_value(value)
+        valid = if name == "PATH"
+          Array === body && body.all? { |dir| valid_environment_directory?(dir) }
+        else
+          String === body && !body.match?(/[\x00\r\n]/)
+        end
+        raise EvaluationError, "invalid environment value for #{name}" unless valid
+
+        attribute = {value: value}
+      else
+        unless name == "PATH" && UNSET.equal?(value)
+          raise EvaluationError, "environment #{name}: prepend and append require PATH without a replacement"
+        end
+        attribute = {}
+        {prepend: prepend, append: append}.each do |kind, entries|
+          next if UNSET.equal?(entries)
+
+          valid = Array === entries && entries.all? do |entry|
+            directory = Modifier === entry && ["first", "last"].include?(entry.kind) ? entry.value : entry
+            valid_environment_directory?(directory)
+          end
+          raise EvaluationError, "invalid PATH #{kind} directory" unless valid
+
+          attribute[kind] = entries
+        end
+      end
+      declare("env", [name], attribute.merge(scope: scope))
+    end
+
+    def mkfirst(value)
+      Modifier.new("first", value)
+    end
+
+    def mklast(value)
+      Modifier.new("last", value)
+    end
+
     def action(name, watch:, command:, timeout: 120)
       unless name.is_a?(String) && !name.empty? && !name.include?("\0")
         raise EvaluationError, "action name must be a nonempty string"
@@ -362,6 +407,29 @@ module Dotm
         raise EvaluationError, "action timeout must be a positive number of seconds"
       end
       declare("action", [name], watch: watch, command: command, timeout: timeout)
+    end
+
+    def systemd_unit(name, scope: nil, enabled: UNSET, running: UNSET)
+      unless name.is_a?(String) && name.bytesize <= 255 &&
+          name.match?(/\A(?:[A-Za-z0-9_.:@-]|\\x[0-9A-Fa-f]{2})+\.(?:service|timer)\z/) &&
+          !name.start_with?("@") && name.count("@") <= 1
+        raise EvaluationError, "systemd_unit requires a service or timer name"
+      end
+      scope = target_user ? :user : :system if scope.nil?
+      unless [:system, :user].include?(scope) && (scope != :user || target_user)
+        raise EvaluationError, "systemd_unit requires system scope or a target user"
+      end
+      attributes = {scope: scope.to_s}
+      {enabled: enabled, running: running}.each do |key, value|
+        next if value.equal?(UNSET)
+
+        boolean, = priority_value(value)
+        unless boolean.equal?(true) || boolean.equal?(false)
+          raise EvaluationError, "systemd_unit #{key} must be true or false"
+        end
+        attributes[key] = value
+      end
+      declare("systemd_unit", [name], attributes)
     end
 
     def ensure_user(user, **attributes)
@@ -523,6 +591,10 @@ module Dotm
       if value.start_with?("~") && target_user.nil?
         raise EvaluationError, "target path #{value.inspect} requires a target user"
       end
+    end
+
+    def valid_environment_directory?(value)
+      String === value && value.start_with?("/") && !value.match?(/[:\x00\r\n]/)
     end
 
     def priority_value(value)
