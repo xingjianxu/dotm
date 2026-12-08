@@ -4,8 +4,9 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use nix::fcntl::{AT_FDCWD, AtFlags};
 use nix::libc::{O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
-use nix::unistd::{Group, Uid, fchown, geteuid};
+use nix::unistd::{AccessFlags, Group, Uid, faccessat, fchown, geteuid};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::build::valid_host_name;
@@ -78,22 +79,27 @@ impl StatePaths {
             path: self.database.clone(),
             source,
         };
-        match fs::symlink_metadata(&self.database) {
-            Ok(_) => {}
+        let metadata = match fs::symlink_metadata(&self.database) {
+            Ok(metadata) if metadata.is_symlink() => {
+                fs::metadata(&self.database).map_err(io_error)?
+            }
+            Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io_error(error)),
-        }
-        // Keep permission errors distinguishable from a damaged SQLite database.
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(O_NONBLOCK)
-            .open(&self.database)
-            .map_err(io_error)?;
-        if !file.metadata().map_err(io_error)?.is_file() {
+        };
+        if !metadata.is_file() {
             return Err(io_error(io::Error::other(
                 "state database is not a regular file",
             )));
         }
+        // Closing an independently opened descriptor could release SQLite's POSIX locks.
+        faccessat(
+            AT_FDCWD,
+            &self.database,
+            AccessFlags::R_OK,
+            AtFlags::AT_EACCESS,
+        )
+        .map_err(|error| io_error(error.into()))?;
         let sqlite_error = |source| ReadBindingError::Sqlite {
             path: self.database.clone(),
             source,
@@ -153,14 +159,35 @@ fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
         .open(parent)?;
     set_lock_permissions(&directory, 0o2775, group.as_ref())?;
 
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o660)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(path)?;
+    let open_existing = || {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+            .open(path)
+    };
+    let file = match open_existing() {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && privileged => {
+            let temporary = tempfile::NamedTempFile::new_in(parent)?;
+            set_lock_permissions(temporary.as_file(), 0o660, group.as_ref())?;
+            // Publish a ready inode without replacing a lock another caller may already hold.
+            match temporary.persist_noclobber(path) {
+                Ok(file) => file,
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    open_existing()?
+                }
+                Err(error) => return Err(error.error),
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "apply lock must be initialized by the system installer or root",
+            ));
+        }
+        Err(error) => return Err(error),
+    };
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("apply lock is not a regular file"));
     }

@@ -12,6 +12,10 @@ fn fixtures(root: &Path) -> (ConfigPaths, StatePaths) {
         .unwrap()
         .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o2775))
         .unwrap();
+    File::create(run.join("apply.lock"))
+        .unwrap()
+        .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o660))
+        .unwrap();
     (
         ConfigPaths {
             machine: root.join("etc/dotm/config.toml"),
@@ -132,4 +136,42 @@ fn apply_lock_conflicts_with_an_independently_opened_descriptor() {
     ));
     drop(lock);
     assert!(competing_file.try_lock().is_ok());
+}
+
+#[test]
+fn read_binding_preserves_other_sqlite_transaction_locks() {
+    // Ask a second process, since SQLite coordinates locks between connections in one process.
+    const CONTENDER_DATABASE: &str = "DOTM_TEST_SQLITE_CONTENDER_DATABASE";
+    if let Some(database) = std::env::var_os(CONTENDER_DATABASE) {
+        let contender = Connection::open(database).unwrap();
+        contender.busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert!(matches!(
+            contender.execute_batch("BEGIN IMMEDIATE"),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::DatabaseBusy
+        ));
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let (_, state) = fixtures(root.path());
+    seed_binding(&state, "lab");
+    let writer = Connection::open(&state.database).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(state.read_binding().unwrap().as_deref(), Some("lab"));
+
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "read_binding_preserves_other_sqlite_transaction_locks",
+        ])
+        .env(CONTENDER_DATABASE, &state.database)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    writer.execute_batch("ROLLBACK").unwrap();
 }
