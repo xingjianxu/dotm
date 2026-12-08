@@ -175,20 +175,10 @@ enum RubyResponse {
     Error { diagnostic: String },
 }
 
-/// Run the shipped declaration API in a fresh system Ruby process for one host.
-pub fn evaluate(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> {
-    let entry = find_host_entry(workspace, host)?;
+pub(crate) fn ruby_command(workspace: &Path) -> Command {
     let mut ruby = Command::new("ruby");
     ruby.current_dir(workspace)
-        .args([
-            "--disable-gems",
-            "-e",
-            RUBY_API,
-            "--",
-            host,
-            &entry.path,
-            &entry.missing_alternate,
-        ])
+        .arg("--disable-gems")
         .env_remove("RUBYOPT")
         .env_remove("GEM_HOME")
         .env_remove("GEM_PATH");
@@ -197,6 +187,21 @@ pub fn evaluate(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> 
             ruby.env_remove(key);
         }
     }
+    ruby
+}
+
+/// Run the shipped declaration API in a fresh system Ruby process for one host.
+pub fn evaluate(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> {
+    let entry = find_host_entry(workspace, host)?;
+    let mut ruby = ruby_command(workspace);
+    ruby.args([
+        "-e",
+        RUBY_API,
+        "--",
+        host,
+        &entry.path,
+        &entry.missing_alternate,
+    ]);
 
     let error = |kind, diagnostic, logs| BuildError {
         kind,

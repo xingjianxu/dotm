@@ -7,6 +7,8 @@ use serde_json::Value;
 
 use crate::bundle::{self, BundleError, VerifiedBundle};
 
+pub mod ssh;
+
 const FRAME_VERSION: u32 = 1;
 
 #[derive(Deserialize, Serialize)]
