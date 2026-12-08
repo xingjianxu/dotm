@@ -17,6 +17,8 @@ mod cache;
 pub use cache::{BuildOutput, BundleInfo, BundleSelector, Cache, LocatedBundle};
 
 const FORMAT_VERSION: u32 = 1;
+const CAPABILITY_FORMAT_VERSION: u32 = 2;
+const ACTION_CAPABILITY: &str = "action";
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Manifest {
@@ -24,7 +26,20 @@ pub struct Manifest {
     pub host: String,
     pub workspace_id: String,
     pub workspace_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_user: Option<String>,
     pub declarations: Vec<Declaration<BlobContent>>,
+}
+
+fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
+    declarations
+        .iter()
+        .any(|declaration| declaration.kind == "action")
+        .then(|| ACTION_CAPABILITY.to_owned())
+        .into_iter()
+        .collect()
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -159,9 +174,19 @@ struct EncodedBundle {
     logs: Vec<u8>,
 }
 
-fn fingerprint(inputs: &Inputs, declarations: &[Declaration<BlobContent>]) -> io::Result<String> {
+fn fingerprint(inputs: &Inputs, manifest: &Manifest) -> io::Result<String> {
     // Include emitted candidates so an uncaptured Ruby input can still change the fingerprint.
-    let evidence = serde_json::to_vec(&(inputs, declarations)).map_err(io::Error::other)?;
+    let evidence = if manifest.format_version == FORMAT_VERSION {
+        serde_json::to_vec(&(inputs, &manifest.declarations))
+    } else {
+        serde_json::to_vec(&(
+            inputs,
+            &manifest.declarations,
+            &manifest.required_capabilities,
+            &manifest.default_user,
+        ))
+    }
+    .map_err(io::Error::other)?;
     Ok(sha256(&evidence))
 }
 
@@ -232,14 +257,21 @@ fn encode(
             }
         })
         .collect();
-    let workspace_fingerprint = fingerprint(&evaluation.inputs, &declarations)?;
-    let manifest = Manifest {
-        format_version: FORMAT_VERSION,
+    let required_capabilities = required_capabilities(&declarations);
+    let mut manifest = Manifest {
+        format_version: if required_capabilities.is_empty() {
+            FORMAT_VERSION
+        } else {
+            CAPABILITY_FORMAT_VERSION
+        },
         host: evaluation.host,
         workspace_id: workspace_id.to_owned(),
-        workspace_fingerprint,
+        workspace_fingerprint: String::new(),
+        required_capabilities,
+        default_user: None,
         declarations,
     };
+    manifest.workspace_fingerprint = fingerprint(&evaluation.inputs, &manifest)?;
     verify_blob_references(&manifest, &blobs)?;
     let encoder = zstd::stream::Encoder::new(Vec::new(), 3)?;
     let mut archive = Builder::new(encoder);
@@ -439,7 +471,10 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
 
     let version: ManifestVersion = serde_json::from_slice(data)
         .map_err(|error| invalid(format!("cannot parse manifest.json: {error}")))?;
-    if version.format_version != FORMAT_VERSION {
+    if !matches!(
+        version.format_version,
+        FORMAT_VERSION | CAPABILITY_FORMAT_VERSION
+    ) {
         return Err(invalid(format!(
             "unsupported manifest format version {}",
             version.format_version
@@ -455,6 +490,16 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     }
     if !is_sha256(&manifest.workspace_id) || !is_sha256(&manifest.workspace_fingerprint) {
         return Err(invalid("invalid workspace identity or fingerprint"));
+    }
+    let required = required_capabilities(&manifest.declarations);
+    if manifest.required_capabilities != required
+        || (manifest.format_version == FORMAT_VERSION) != required.is_empty()
+        || manifest.default_user.is_some()
+    {
+        return Err(invalid(format!(
+            "unsupported or inconsistent manifest capabilities {:?}",
+            manifest.required_capabilities
+        )));
     }
     Ok(manifest)
 }

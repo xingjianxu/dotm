@@ -119,7 +119,7 @@ struct HostReport<'a> {
     delete_candidates: &'a [Candidate],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     withdrawal_results: &'a BTreeMap<PathBuf, Resolution>,
-    actions: [(); 0],
+    actions: Vec<&'a target::actions::Action>,
     incomplete_reasons: &'a [Issue],
     errors: &'a [Issue],
 }
@@ -681,6 +681,7 @@ fn preview(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBundle) {
     let plan = target::plan_with_snapshot(bundle, managed.as_ref().ok());
     outcome.plan.resources = plan.resources;
     outcome.plan.accounts = plan.accounts;
+    outcome.plan.actions = plan.actions;
     outcome.plan.deferred_resources = plan.deferred_resources;
     outcome.plan.delete_candidates = plan.delete_candidates;
     outcome.plan.errors.extend(plan.errors);
@@ -820,7 +821,12 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
         deferred_resources: &outcome.plan.deferred_resources,
         delete_candidates: &outcome.plan.delete_candidates,
         withdrawal_results: &outcome.withdrawals,
-        actions: [],
+        actions: outcome
+            .plan
+            .actions
+            .iter()
+            .filter(|action| action.status.is_some())
+            .collect(),
         incomplete_reasons: &outcome.plan.incomplete_reasons,
         errors: &outcome.plan.errors,
     })
@@ -884,6 +890,20 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
         for (attribute, sources) in &resource.desired.sources {
             for source in sources {
                 writeln!(stdout, "  {attribute} from {}:{}", source.path, source.line)?;
+            }
+        }
+    }
+    for action in &plan.actions {
+        if let Some(status) = action.status {
+            let account = action.account.as_deref().unwrap_or("system");
+            writeln!(
+                stdout,
+                "Action {} ({account}): {}",
+                action.name,
+                status.as_str()
+            )?;
+            for path in &action.paths {
+                writeln!(stdout, "  {}", path.display())?;
             }
         }
     }

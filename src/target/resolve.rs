@@ -714,7 +714,7 @@ pub(super) fn invalid(
     });
 }
 
-fn absolute_path(raw: &str, user: Option<&TargetUser>) -> Option<PathBuf> {
+pub(super) fn absolute_path(raw: &str, user: Option<&TargetUser>) -> Option<PathBuf> {
     if raw.is_empty() || raw.contains('\0') {
         return None;
     }
