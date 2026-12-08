@@ -50,6 +50,29 @@ pub fn addresses(
 /// Start with an OpenSSH alias, optionally overriding just its network address.
 /// Callers must supply a fixed remote command or quote each remote argument.
 pub fn command(alias: &str, address: Option<IpAddr>) -> io::Result<Command> {
+    command_with_prompts(alias, address, true)
+}
+
+/// Start a worker that cannot prompt, including OpenSSH clients used by ProxyJump.
+pub fn batch_command(alias: &str, address: Option<IpAddr>) -> io::Result<Command> {
+    command_with_prompts(alias, address, false)
+}
+
+pub fn may_prompt() -> bool {
+    let askpass = std::env::var("SSH_ASKPASS_REQUIRE").unwrap_or_default();
+    std::fs::File::open("/dev/tty").is_ok()
+        || askpass.eq_ignore_ascii_case("force")
+        || (!askpass.eq_ignore_ascii_case("never")
+            && ["DISPLAY", "WAYLAND_DISPLAY"]
+                .iter()
+                .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())))
+}
+
+fn command_with_prompts(
+    alias: &str,
+    address: Option<IpAddr>,
+    prompts: bool,
+) -> io::Result<Command> {
     if !valid_alias(alias) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -58,6 +81,13 @@ pub fn command(alias: &str, address: Option<IpAddr>) -> io::Result<Command> {
     }
     let mut ssh = Command::new("ssh");
     ssh.arg("-T");
+    if !prompts {
+        // OpenSSH does not forward BatchMode to the client it starts for ProxyJump.
+        // Force a failed askpass there too, keeping the user's terminal untouched.
+        ssh.args(["-o", "BatchMode=yes"])
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env("SSH_ASKPASS", "");
+    }
     if let Some(ip) = address {
         // A fixed alias ControlPath can refer to a connection to the old address.
         ssh.args(["-o", &format!("HostName={ip}"), "-o", "ControlPath=none"]);

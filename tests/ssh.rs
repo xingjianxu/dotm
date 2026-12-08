@@ -115,9 +115,11 @@ puts File.read('target-report.json')
     assert!(report["hosts"][1]["bundle_sha256"].is_null());
     let argv: Vec<String> =
         serde_json::from_slice(&fs::read(workspace.join("ssh-argv-denied.json")).unwrap()).unwrap();
-    assert_eq!(&argv[..3], ["-T", "--", "denied"]);
+    let alias = argv.iter().position(|argument| argument == "--").unwrap() + 1;
+    assert_eq!(argv[0], "-T");
+    assert_eq!(argv[alias], "denied");
     assert_eq!(
-        argv[3..].join(" "),
+        argv[alias + 1..].join(" "),
         "sudo -n -- /usr/bin/dotm plan --bundle - --json"
     );
 
@@ -314,5 +316,63 @@ puts JSON.generate(schema_version: 1, command: 'apply', hosts: [
             .map(|item| item["host"].as_str().unwrap())
             .collect();
         assert_eq!(reported, hosts);
+    }
+}
+
+#[test]
+fn lost_ssh_connection_after_sending_a_bundle_does_not_repeat_apply() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path();
+    fs::create_dir(workspace.join("hosts")).unwrap();
+    for host in ["node-a", "node-b"] {
+        fs::write(
+            workspace.join("hosts").join(format!("{host}.rb")),
+            "# empty\n",
+        )
+        .unwrap();
+        let built = run(workspace, &["build", "--host", host]);
+        assert!(built.status.success(), "{built:?}");
+        fs::write(workspace.join(format!("{host}.json")), built.stdout).unwrap();
+    }
+    fs::write(
+        workspace.join("ssh"),
+        r#"#!/usr/bin/env ruby
+require 'json'
+separator = ARGV.index('--')
+host = ARGV[separator + 1]
+abort 'wrong target command' unless ARGV[separator + 2..] == ['/usr/bin/dotm', 'apply', '--bundle', '-', '--json']
+abort 'worker could prompt' unless ARGV.include?('BatchMode=yes') && ENV['SSH_ASKPASS'] == ''
+header = STDIN.gets
+File.open(host + '-calls', 'a') { |out| out.puts(header.nil? ? 'probe' : 'apply') }
+exit 4 if header.nil?
+header = JSON.parse(header)
+STDIN.read
+exit 255 if host == 'node-a'
+build = JSON.parse(File.read(host + '.json'))
+puts JSON.generate(schema_version: 1, command: 'apply', hosts: [
+  {host: host, status: 'succeeded', exit_code: 0, bundle_sha256: header['expect_sha256'],
+   workspace_fingerprint: build['workspace_fingerprint'], changes: [], delete_candidates: [],
+   actions: [], incomplete_reasons: [], errors: []}
+])
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(workspace.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let output = dotm(
+        workspace,
+        &["apply", "--host", "node-a", "--host", "node-b", "--json"],
+    )
+    .env("SSH_ASKPASS_REQUIRE", "force")
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["hosts"][0]["exit_code"], 1);
+    assert_eq!(report["hosts"][1]["exit_code"], 0);
+    for host in ["node-a", "node-b"] {
+        assert_eq!(
+            fs::read_to_string(workspace.join(format!("{host}-calls"))).unwrap(),
+            "probe\napply\n"
+        );
     }
 }

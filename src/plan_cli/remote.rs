@@ -86,6 +86,7 @@ pub(super) fn run(
                 name,
                 address: addresses.get(name).copied(),
                 diagnostics: Vec::new(),
+                connection: Connection::Normal,
             });
             run_hosts(
                 hosts.collect(),
@@ -106,6 +107,7 @@ pub(super) fn run(
                         name,
                         address: None,
                         diagnostics: Vec::new(),
+                        connection: Connection::Normal,
                     },
                     Err((error.exit_code(), error.to_string())),
                 )
@@ -143,6 +145,14 @@ struct HostRun<'a> {
     name: &'a str,
     address: Option<IpAddr>,
     diagnostics: Vec<u8>,
+    connection: Connection,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Connection {
+    Normal,
+    Batch,
+    NeedsPrompt,
 }
 
 enum Exchange<'a> {
@@ -165,10 +175,25 @@ fn run_hosts<'a>(
 ) -> io::Result<Vec<(HostRun<'a>, HostResult)>> {
     let label_preview = hosts.len() > 1;
     let show_plan = apply && !options.json;
+    let hosts = if label_preview && jobs > 1 && ssh::may_prompt() {
+        run_jobs(
+            hosts,
+            jobs,
+            |_| false,
+            |mut host, _| {
+                host.check_connection(options.sudo, apply);
+                host
+            },
+            |_| Ok(()),
+        )?
+    } else {
+        hosts
+    };
     let ready = if let Some(terminal) = terminal {
         let checked = run_jobs(
             hosts,
             jobs,
+            HostRun::needs_prompt,
             |mut host, _| {
                 let preview = host.preflight(workspace, options);
                 (host, preview)
@@ -193,6 +218,7 @@ fn run_hosts<'a>(
     run_jobs(
         ready,
         jobs,
+        |(host, _)| host.needs_prompt(),
         |(mut host, ready), events| {
             let name = host.name;
             let result = match ready {
@@ -231,16 +257,37 @@ enum Event<R> {
 fn run_jobs<T: Send, R: Send>(
     inputs: Vec<T>,
     jobs: usize,
+    needs_prompt: impl Fn(&T) -> bool,
     work: impl Fn(T, &Sender<Event<R>>) -> R + Sync,
     mut display: impl FnMut(String) -> io::Result<()>,
 ) -> io::Result<Vec<R>> {
+    let mut results: Vec<_> = (0..inputs.len()).map(|_| None).collect();
+    let (parallel, interactive): (Vec<_>, Vec<_>) = inputs
+        .into_iter()
+        .enumerate()
+        .partition(|(_, input)| !needs_prompt(input));
+    run_queue(parallel, jobs, &work, &mut display, &mut results)?;
+    run_queue(interactive, 1, &work, &mut display, &mut results)?;
+    Ok(results
+        .into_iter()
+        .map(|result| result.expect("host result"))
+        .collect())
+}
+
+fn run_queue<T: Send, R: Send>(
+    inputs: Vec<(usize, T)>,
+    jobs: usize,
+    work: &(impl Fn(T, &Sender<Event<R>>) -> R + Sync),
+    display: &mut impl FnMut(String) -> io::Result<()>,
+    results: &mut [Option<R>],
+) -> io::Result<()> {
     let count = inputs.len();
-    let queue = Mutex::new(inputs.into_iter().enumerate());
+    let queue = Mutex::new(inputs.into_iter());
     std::thread::scope(|scope| {
         let (send, receive) = mpsc::channel();
         for _ in 0..jobs.min(count) {
             let send = send.clone();
-            let (queue, work) = (&queue, &work);
+            let queue = &queue;
             scope.spawn(move || {
                 loop {
                     let next = queue.lock().expect("batch queue").next();
@@ -253,7 +300,6 @@ fn run_jobs<T: Send, R: Send>(
             });
         }
         drop(send);
-        let mut results: Vec<_> = (0..count).map(|_| None).collect();
         let mut displayed = Ok(());
         for event in receive {
             match event {
@@ -262,23 +308,40 @@ fn run_jobs<T: Send, R: Send>(
                 Event::Finished(index, result) => results[index] = Some(result),
             }
         }
-        displayed?;
-        Ok(results
-            .into_iter()
-            .map(|result| result.expect("host result"))
-            .collect())
+        displayed
     })
 }
 
 impl HostRun<'_> {
     fn connect(&self, sudo: bool, command: &str) -> Result<Command, (u8, String)> {
-        let mut ssh =
-            ssh::command(self.name, self.address).map_err(|error| (2, error.to_string()))?;
+        let mut ssh = if self.connection == Connection::Batch {
+            ssh::batch_command(self.name, self.address)
+        } else {
+            ssh::command(self.name, self.address)
+        }
+        .map_err(|error| (2, error.to_string()))?;
         if sudo {
             ssh.args(["sudo", "-n", "--"]);
         }
         ssh.args(["/usr/bin/dotm", command, "--bundle", "-", "--json"]);
         Ok(ssh)
+    }
+
+    fn needs_prompt(&self) -> bool {
+        self.connection == Connection::NeedsPrompt
+    }
+
+    fn check_connection(&mut self, sudo: bool, apply: bool) {
+        self.connection = Connection::Batch;
+        let command = if apply { "apply" } else { "plan" };
+        if let Ok(mut ssh) = self.connect(sudo, command)
+            // EOF before the control frame can never apply a package. Only the
+            // SSH-layer status matters here; discard the target's rejection.
+            && ssh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .status().is_ok_and(|status| status.code() == Some(255))
+        {
+            self.connection = Connection::NeedsPrompt;
+        }
     }
 
     fn package(

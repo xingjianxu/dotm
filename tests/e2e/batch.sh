@@ -89,6 +89,90 @@ manifest() {
 batch() { on_a 'dotm apply --host node-a --host node-b --sudo --json'; }
 manifest a initial normal
 manifest b initial normal
+cat > "$out/ssh-auth.py" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shlex
+import subprocess
+import sys
+import time
+
+config, repo, command, mode, report_path = sys.argv[1:]
+remote = f"cd {shlex.quote(repo)} && LC_ALL=C dotm {command} --host node-a --host node-b --sudo --json"
+if mode == "redirected":
+    remote += " </dev/null"
+remote += f" >{mode}.json 2>{mode}.err"
+args = ["ssh", "-F", config]
+pty = subprocess.Popen([*args, "-tt", "a", remote], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT)
+text = b""
+answered = 0
+prompt_at = None
+deadline = time.monotonic() + 25
+prompt = b"Are you sure you want to continue connecting"
+try:
+    while pty.poll() is None or select.select([pty.stdout], [], [], 0)[0]:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(text.decode(errors="replace"))
+        if select.select([pty.stdout], [], [], 0.05)[0]:
+            chunk = os.read(pty.stdout.fileno(), 4096)
+            if not chunk:
+                break
+            text += chunk
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.flush()
+        count = text.count(prompt)
+        assert count <= answered + 1, text.decode(errors="replace")
+        if count > answered:
+            now = time.monotonic()
+            if prompt_at is None:
+                prompt_at = now
+            if now - prompt_at >= 0.6:
+                pty.stdin.write(b"yes\n")
+                pty.stdin.flush()
+                answered += 1
+                prompt_at = None
+    assert pty.wait() == 0, text.decode(errors="replace")
+    assert answered == 2, text.decode(errors="replace")
+    assert re.findall(rb"authenticity of host '(dotm-(?:control|target))", text) == [b"dotm-control", b"dotm-target"], text
+finally:
+    if pty.poll() is None:
+        pty.kill()
+        pty.wait()
+response = subprocess.check_output([*args, "-T", "a", f"cd {shlex.quote(repo)} && cat {mode}.json"])
+report = json.loads(response)
+assert report["command"] == command, report
+assert [(r["host"], r["exit_code"]) for r in report["hosts"]] == [("node-a", 0), ("node-b", 0)], report
+Path(report_path).write_bytes(response)
+PY
+ssh_auth_config() {
+    sed -e 's/^Host dotm-control$/Host node-a dotm-control/' \
+        -e 's/^Host dotm-target$/Host node-b wrong-b dotm-target/' \
+        -e 's/BatchMode yes/BatchMode no/' \
+        -e 's/StrictHostKeyChecking yes/StrictHostKeyChecking ask/' \
+        -e "s@~/.ssh/dotm-lab-known_hosts@$repo/$1-known-hosts@" \
+        "$run/current/guest-ssh/config" | on_a 'cat > ~/.ssh/config'
+}
+authenticate() {
+    local command=$1 mode=$2
+    ssh_auth_config "$mode"
+    expect 0 "auth-$mode" python3 "$out/ssh-auth.py" "$config" "$repo" "$command" "$mode" "$out/$mode.json"
+}
+on_a 'dotm config set jobs 1'
+authenticate plan serial-plan
+on_a 'dotm config unset jobs'
+authenticate plan parallel-plan
+[[ $(sql a 'SELECT count(*) FROM apply_runs') == 0 && $(sql b 'SELECT count(*) FROM apply_runs') == 0 ]]
+authenticate apply tty-apply
+authenticate apply redirected
+[[ $(sql a 'SELECT count(*) FROM apply_runs') == 2 && $(sql b 'SELECT count(*) FROM apply_runs') == 2 ]]
+sed -e 's/^Host dotm-control$/Host node-a dotm-control/' \
+    -e 's/^Host dotm-target$/Host node-b wrong-b dotm-target/' \
+    "$run/current/guest-ssh/config" | on_a 'cat > ~/.ssh/config'
+
 expect 0 initial-plan on_a 'dotm plan --host node-a --host node-b --sudo --json'
 expect 0 initial-apply batch
 
