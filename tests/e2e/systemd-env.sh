@@ -242,7 +242,7 @@ on_a 'cat > hosts/lab.rb' <<'RUBY'
 file '/run/dotm-env22/untouched', content: 'must never be written'
 systemd_unit 'dotm22-system.service', environment: { 'DOTM22_BAD' => "\uFEFF" }
 RUBY
-record 2 rejected-encoding on_a 'dotm apply --host lab --sudo --json'
+record 4 rejected-encoding on_a 'dotm apply --host lab --sudo --json'
 record 0 no-write root b 'test ! -e /run/dotm-env22/untouched'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd_unit 'dotm22-system.service', environment: { 'PATH' => { append: ['/bad'] } }
