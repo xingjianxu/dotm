@@ -371,3 +371,200 @@ fn hot_journal_worker() {
     println!("transaction spilled");
     std::thread::park();
 }
+
+#[test]
+fn withdrawing_last_declaration_defers_until_a_matching_confirmation() {
+    use dotm::target::withdrawal::{Decision, Decisions};
+
+    let fixture = Fixture::new();
+    let path = fixture.path("managed");
+    let link = fixture.path("dangling");
+    let directory = fixture.path("preserved");
+    let first = fixture.package(format!(
+        "file {:?}, content: 'first'\nsymlink {:?}, to: 'missing'\ndirectory {:?}\n",
+        path, link, directory,
+    ));
+    assert_eq!(fixture.prepare(&first).execute().exit_code, 0);
+    let empty = fixture.package("# empty\n".into());
+    let deferred = fixture.prepare(&empty).execute();
+    assert_eq!(deferred.exit_code, 0);
+    assert_eq!(deferred.plan.delete_candidates.len(), 2);
+    let db = Connection::open(&fixture.state.database).unwrap();
+    let count = |table: &str| {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get::<_, u64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count("pending_withdrawals"), 2);
+    assert_eq!(count("deletion_events"), 0);
+
+    let prepared = fixture.prepare(&empty);
+    let decisions = Decisions::for_bundle(
+        empty.sha256(),
+        prepared
+            .plan()
+            .delete_candidates
+            .iter()
+            .map(|candidate| candidate.confirm(Decision::Delete))
+            .collect(),
+    )
+    .unwrap();
+    drop(prepared);
+    fs::write(&path, b"user edit").unwrap();
+    let result = fixture.prepare(&empty).execute_with_decisions(&decisions);
+    assert_eq!(result.exit_code, 0, "{:?}", result.plan);
+    assert_eq!(fs::read(&path).unwrap(), b"user edit");
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert!(directory.is_dir());
+    assert_eq!(count("pending_withdrawals"), 1);
+    assert_eq!(count("deletion_events"), 1);
+
+    let new = fixture.package("# new package\n".into());
+    assert_eq!(
+        fixture
+            .prepare(&new)
+            .execute_with_decisions(&decisions)
+            .exit_code,
+        4
+    );
+    let prepared = fixture.prepare(&empty);
+    let candidate = &prepared.plan().delete_candidates[0];
+    assert!(candidate.locally_modified.unwrap());
+    let decisions =
+        Decisions::for_bundle(empty.sha256(), vec![candidate.confirm(Decision::Keep)]).unwrap();
+    assert_eq!(prepared.execute_with_decisions(&decisions).exit_code, 0);
+    assert!(path.is_file());
+    assert_eq!(count("pending_withdrawals"), 0);
+    assert_eq!(count("deletion_events"), 1);
+    assert!(fixture.prepare(&empty).plan().delete_candidates.is_empty());
+}
+
+#[test]
+fn recovers_a_staged_deletion_after_its_event_transaction_fails() {
+    use dotm::target::withdrawal::{Decision, Decisions};
+
+    let fixture = Fixture::new();
+    let parent = fixture.path("initial-parent");
+    let moved = fixture.path("moved-parent");
+    fs::create_dir(&parent).unwrap();
+    let path = parent.join("withdrawn");
+    let before = fixture.package(format!("file {path:?}, content: 'managed'\n"));
+    assert_eq!(fixture.prepare(&before).execute().exit_code, 0);
+    let withdrawn = fixture.package("# withdraw\n".to_owned());
+    let prepared = fixture.prepare(&withdrawn);
+    let decisions = Decisions::for_bundle(
+        withdrawn.sha256(),
+        vec![prepared.plan().delete_candidates[0].confirm(Decision::Delete)],
+    )
+    .unwrap();
+    let db = Connection::open(&fixture.state.database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_deletion_event BEFORE INSERT ON deletion_events
+         BEGIN SELECT RAISE(ABORT, 'injected deletion event recording failure'); END;",
+    )
+    .unwrap();
+    let outcome = prepared.execute_with_decisions(&decisions);
+    assert_eq!(outcome.exit_code, 1, "{:?}", outcome.plan);
+    assert!(!path.exists());
+    let (run, stage): (i64, String) = db
+        .query_row("SELECT run_id, stage FROM deletion_intents", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    let stage_name = stage;
+    let stage = parent.join(&stage_name);
+    assert_eq!(fs::read(stage.join("entry")).unwrap(), b"managed");
+    let events = || {
+        db.query_row("SELECT count(*) FROM deletion_events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let last_success = || {
+        db.query_row("SELECT bundle_sha256 FROM last_success", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(events(), 0);
+    assert_eq!(last_success(), before.sha256());
+
+    db.execute_batch("DROP TRIGGER fail_deletion_event")
+        .unwrap();
+    fs::rename(&parent, &moved).unwrap();
+    for replacement_parent in [false, true] {
+        if replacement_parent {
+            fs::create_dir(&parent).unwrap();
+        }
+        let error = apply::prepare(
+            &withdrawn,
+            &fixture.state,
+            Path::new("/nonexistent/dotm/config.toml"),
+        )
+        .err()
+        .expect("lost staging location must block recovery");
+        assert_eq!(error.code, 1);
+        assert!(error.issue.message.contains("cannot recover withdrawal"));
+        assert_eq!(events(), 0);
+        assert_eq!(last_success(), before.sha256());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM deletion_intents", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            fs::read(moved.join(&stage_name).join("entry")).unwrap(),
+            b"managed"
+        );
+    }
+    fs::remove_dir(&parent).unwrap();
+    fs::rename(&moved, &parent).unwrap();
+
+    // Simulate an intent persisted before the rename, with the original
+    // still in place. A database error clearing it must retain the empty stage.
+    let parked = stage.join("entry");
+    fs::rename(&parked, &path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_intent_cleanup BEFORE DELETE ON deletion_intents
+         BEGIN SELECT RAISE(ABORT, 'injected intent cleanup failure'); END;",
+    )
+    .unwrap();
+    let error = apply::prepare(
+        &withdrawn,
+        &fixture.state,
+        Path::new("/nonexistent/dotm/config.toml"),
+    )
+    .err()
+    .expect("intent cleanup failed");
+    assert!(
+        error
+            .issue
+            .message
+            .contains("injected intent cleanup failure")
+    );
+    assert!(stage.is_dir());
+    assert_eq!(events(), 0);
+    assert_eq!(last_success(), before.sha256());
+    assert_eq!(fs::read(&path).unwrap(), b"managed");
+    db.execute_batch("DROP TRIGGER fail_intent_cleanup")
+        .unwrap();
+    fs::rename(&path, &parked).unwrap();
+
+    let retry = fixture.prepare(&withdrawn);
+    assert!(retry.plan().delete_candidates.is_empty());
+    assert_eq!(retry.execute().exit_code, 0);
+    assert_eq!(events(), 1);
+    assert_eq!(last_success(), withdrawn.sha256());
+    assert!(!stage.exists());
+    assert_eq!(
+        db.query_row("SELECT run_id FROM deletion_events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        run,
+    );
+    assert_eq!(fixture.prepare(&withdrawn).execute().exit_code, 0);
+    assert_eq!(events(), 1);
+}

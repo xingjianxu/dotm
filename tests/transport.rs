@@ -23,6 +23,8 @@ fn target_rejects_incomplete_or_invalid_frames_before_reading_workspace() {
         (frame(1, 3, digest, "abx"), "SHA-256 mismatch"),
         (frame(1, 3, digest, "abcd"), "trailing"),
         (frame(2, 3, digest, "abx"), "SHA-256 mismatch"),
+        (frame(4, 3, digest, "abx"), "SHA-256 mismatch"),
+        (frame(4, 3, digest, "abcd"), "trailing"),
     ];
     for (input, explanation) in cases {
         let mut child = Command::new(env!("CARGO_BIN_EXE_dotm"))

@@ -2,69 +2,81 @@
 
 use std::io::{BufRead, Read, Write};
 
+use crate::target::withdrawal::{Confirmation, Decisions};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::bundle::{self, BundleError, VerifiedBundle};
 
 pub mod ssh;
 
-const STANDARD_FRAME_VERSION: u32 = 1;
-// A receiver that lacks preview support must reject this before applying anything.
-const APPLY_PLAN_FRAME_VERSION: u32 = 2;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frame {
+    Standard = 1,
+    ApplyPlan = 2,
+    LocalWithdrawalPreflight = 3,
+    WithdrawalPreview = 4,
+}
 
 #[derive(Deserialize, Serialize)]
-struct Header<'a> {
+struct Header<'a, T> {
     frame_version: u32,
     expect_sha256: std::borrow::Cow<'a, str>,
     bundle_size: u64,
-    delete_decisions: Vec<Value>,
+    delete_decisions: T,
 }
 
 pub struct Request {
     pub sha256: String,
     pub bundle: VerifiedBundle,
-    pub show_apply_plan: bool,
+    pub frame: Frame,
+    pub decisions: Decisions,
 }
 
-pub fn receive(mut input: impl BufRead) -> Result<Request, BundleError> {
+pub fn receive(mut input: impl BufRead, allowed: &[Frame]) -> Result<Request, BundleError> {
     let invalid = |message: &str| BundleError::Invalid(format!("stdin: {message}"));
     let mut line = Vec::new();
     input.read_until(b'\n', &mut line)?;
     if line.pop() != Some(b'\n') {
         return Err(invalid("missing newline after the control frame"));
     }
-    let header: Header<'_> = serde_json::from_slice(&line)
+    let header: Header<'_, Vec<Confirmation>> = serde_json::from_slice(&line)
         .map_err(|error| BundleError::Invalid(format!("stdin control frame: {error}")))?;
-    let show_apply_plan = match header.frame_version {
-        STANDARD_FRAME_VERSION => false,
-        APPLY_PLAN_FRAME_VERSION => true,
-        _ => return Err(invalid("unsupported frame_version")),
-    };
+    let frame = allowed
+        .iter()
+        .copied()
+        .find(|frame| *frame as u32 == header.frame_version)
+        .ok_or_else(|| invalid("unsupported frame_version"))?;
     if !bundle::is_sha256(&header.expect_sha256) {
         return Err(invalid(
             "expect_sha256 must be 64 lowercase hexadecimal characters",
         ));
     }
-    if !header.delete_decisions.is_empty() {
+    if matches!(
+        frame,
+        Frame::LocalWithdrawalPreflight | Frame::WithdrawalPreview
+    ) && !header.delete_decisions.is_empty()
+    {
         return Err(invalid(
-            "deletion decisions are not supported by this target",
+            "withdrawal preflight does not accept deletion decisions",
         ));
     }
+    let decisions =
+        Decisions::for_bundle(&header.expect_sha256, header.delete_decisions).map_err(invalid)?;
     let mut bytes = Vec::new();
     let mut payload = input.by_ref().take(header.bundle_size);
     payload.read_to_end(&mut bytes)?;
     if payload.limit() != 0 {
         return Err(invalid("truncated bundle payload"));
     }
-    if !input.fill_buf()?.is_empty() {
+    if frame != Frame::LocalWithdrawalPreflight && !input.fill_buf()?.is_empty() {
         return Err(invalid("trailing bytes after the bundle payload"));
     }
     let bundle = bundle::read_verified(&bytes, &header.expect_sha256)?;
     Ok(Request {
         sha256: header.expect_sha256.into_owned(),
         bundle,
-        show_apply_plan,
+        frame,
+        decisions,
     })
 }
 
@@ -73,22 +85,71 @@ pub fn send(output: impl Write, bytes: &[u8], sha256: &str) -> std::io::Result<(
 }
 
 pub fn send_request(
-    mut output: impl Write,
+    output: impl Write,
     bytes: &[u8],
     sha256: &str,
     show_apply_plan: bool,
 ) -> std::io::Result<()> {
+    send_with_decisions(output, bytes, sha256, show_apply_plan, None)
+}
+
+pub fn send_with_decisions(
+    output: impl Write,
+    bytes: &[u8],
+    sha256: &str,
+    show_apply_plan: bool,
+    decisions: Option<&Decisions>,
+) -> std::io::Result<()> {
+    if decisions.is_some_and(|decisions| decisions.bundle_sha256() != sha256) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "deletion decisions belong to a different bundle",
+        ));
+    }
+    let frame_version = if show_apply_plan {
+        Frame::ApplyPlan
+    } else {
+        Frame::Standard
+    };
+    send_frame(
+        output,
+        bytes,
+        sha256,
+        frame_version,
+        decisions.map_or(&[], Decisions::entries),
+    )
+}
+
+pub fn send_withdrawal_preflight(
+    output: impl Write,
+    bytes: &[u8],
+    sha256: &str,
+) -> std::io::Result<()> {
+    send_frame(output, bytes, sha256, Frame::LocalWithdrawalPreflight, &[])
+}
+
+pub fn send_withdrawal_preview(
+    output: impl Write,
+    bytes: &[u8],
+    sha256: &str,
+) -> std::io::Result<()> {
+    send_frame(output, bytes, sha256, Frame::WithdrawalPreview, &[])
+}
+
+fn send_frame(
+    mut output: impl Write,
+    bytes: &[u8],
+    sha256: &str,
+    frame: Frame,
+    decisions: &[Confirmation],
+) -> std::io::Result<()> {
     serde_json::to_writer(
         &mut output,
         &Header {
-            frame_version: if show_apply_plan {
-                APPLY_PLAN_FRAME_VERSION
-            } else {
-                STANDARD_FRAME_VERSION
-            },
+            frame_version: frame as u32,
             expect_sha256: sha256.into(),
             bundle_size: bytes.len() as u64,
-            delete_decisions: Vec::new(),
+            delete_decisions: decisions,
         },
     )?;
     output.write_all(b"\n")?;

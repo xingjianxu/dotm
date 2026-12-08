@@ -89,7 +89,7 @@ jobs = 4
 | `3` | 预览不完整（如缺少必需权限、无法读取状态库或无法解开必要密文）。 |
 | `4` | 声明冲突、host 绑定冲突、包校验失败或敏感项授权过期需要 `rekey`。 |
 
-批量执行多台主机时，所有主机成功返回 `0`；部分或全部失败时按严重程度返回对应非零码，并逐台输出结果。`plan --json` 与 `apply --json` 在标准输出写入单个 JSON 对象，顶层包含 `schema_version`、`command`、`hosts`（按逻辑 host 组织的数组，每项含 `host`、`status`、`exit_code`、`bundle_sha256`、`workspace_fingerprint`、`changes`、`delete_candidates`、`actions`、`incomplete_reasons`、`errors`）。诊断日志始终写入标准错误。
+批量执行多台主机时，所有主机成功返回 `0`；部分或全部失败时按严重程度返回对应非零码，并逐台输出结果。`plan --json` 与 `apply --json` 在标准输出写入单个 JSON 对象，顶层包含 `schema_version`、`command`、`hosts`（按逻辑 host 组织的数组，每项含 `host`、`status`、`exit_code`、`bundle_sha256`、`workspace_fingerprint`、`changes`、`delete_candidates`、`actions`、`incomplete_reasons`、`errors`）。诊断日志始终写入标准错误。 各 `delete_candidates` 条目包含最终路径、对象类型、预检指纹、本地修改提示和是否已有待决定记录。`apply` 在有撤回处置结果时同时列出 `withdrawal_results`。交互提示使用发起端终端，`--json` 的标准输出格式一致。
 
 <a id="hosts"></a>
 
