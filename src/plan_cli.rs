@@ -7,12 +7,13 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use dotm::apply;
 use dotm::bundle::{self, BundleSelector, Cache, LocatedBundle};
 use dotm::config::{self, ConfigPaths};
 use dotm::state::StatePaths;
 use dotm::target::{self, Change, Difference, Issue, Plan, ResourceKind, ResourcePlan, Source};
 
-pub const USAGE: &str = "dotm plan [--json] [--bundle <sha256-or-path>]";
+const OPTIONS: &str = "[--json] [--bundle <sha256-or-path>]";
 
 #[derive(Default)]
 struct Outcome {
@@ -23,6 +24,7 @@ struct Outcome {
     workspace_fingerprint: Option<String>,
     plan: Plan,
     exit_code: u8,
+    completed: Option<usize>,
 }
 
 impl Outcome {
@@ -42,8 +44,9 @@ impl Outcome {
         self.will_bind = will_bind;
     }
 
-    fn status(&self) -> &'static str {
+    fn status(&self, apply: bool) -> &'static str {
         match self.exit_code {
+            0 if apply => "succeeded",
             0 => "complete",
             3 => "incomplete",
             4 => "conflict",
@@ -87,6 +90,8 @@ struct ResourceReport<'a> {
     diff: &'a [Difference],
     sources: &'a BTreeMap<&'static str, Vec<Source>>,
     backup_path: Option<&'a Path>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<&'static str>,
 }
 
 impl<'a> From<&'a ResourcePlan> for ResourceReport<'a> {
@@ -98,29 +103,61 @@ impl<'a> From<&'a ResourcePlan> for ResourceReport<'a> {
             diff: &resource.diff,
             sources: &resource.desired.sources,
             backup_path: resource.backup_path.as_deref(),
+            result: None,
         }
     }
 }
 
-pub fn run(arguments: &[OsString]) -> io::Result<u8> {
+pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
     let json = arguments.iter().any(|arg| arg == "--json");
+    let command = if apply { "apply" } else { "plan" };
     let mut outcome = Outcome::default();
     let mut stderr = io::stderr().lock();
+    let mut stdout = io::stdout().lock();
     match parse_options(arguments) {
-        Ok(selector) => preview(&mut outcome, selector, &mut stderr)?,
-        Err(()) => outcome.failure(2, format!("Usage: {USAGE}")),
+        Ok(selector) => {
+            if let Some(package) = prepare_package(&mut outcome, selector, apply, &mut stderr)? {
+                let state = StatePaths::default();
+                if apply {
+                    apply_package(
+                        &mut outcome,
+                        &state,
+                        &package,
+                        (!json).then_some(&mut stdout),
+                    )?;
+                } else {
+                    preview(&mut outcome, &state, &package);
+                }
+            }
+        }
+        Err(()) => outcome.failure(2, format!("Usage: dotm {command} {OPTIONS}")),
     }
     for reason in &outcome.plan.incomplete_reasons {
-        writeln!(stderr, "dotm: preview incomplete: {reason}")?;
+        let stage = if apply {
+            "application preflight"
+        } else {
+            "preview"
+        };
+        writeln!(stderr, "dotm: {stage} incomplete: {reason}")?;
     }
     for error in &outcome.plan.errors {
         writeln!(stderr, "dotm: {error}")?;
     }
-    let mut stdout = io::stdout().lock();
     if json {
-        write_json(&mut stdout, &outcome)?;
+        write_json(&mut stdout, &outcome, apply)?;
+    } else if let Some(completed) = outcome.completed {
+        let status = if outcome.exit_code == 0 {
+            "succeeded"
+        } else {
+            "failed"
+        };
+        writeln!(
+            stdout,
+            "Apply {status}. Completed {completed} of {} resources.",
+            outcome.plan.resources.len()
+        )?;
     } else {
-        write_text(&mut stdout, &outcome)?;
+        write_text(&mut stdout, &outcome, &outcome.plan)?;
     }
     Ok(outcome.exit_code)
 }
@@ -152,11 +189,12 @@ fn parse_options(arguments: &[OsString]) -> Result<Option<BundleSelector<'_>>, (
     Ok(selector)
 }
 
-fn preview(
+fn prepare_package(
     outcome: &mut Outcome,
     selector: Option<BundleSelector<'_>>,
+    apply: bool,
     stderr: &mut impl Write,
-) -> io::Result<()> {
+) -> io::Result<Option<LocatedBundle>> {
     let prepare = || -> Result<_, config::Error> {
         let settings = ConfigPaths::from_environment()?.load()?;
         let cwd = env::current_dir().map_err(config::Error::Io)?;
@@ -170,18 +208,23 @@ fn preview(
         Ok(value) => value,
         Err(error) => {
             outcome.failure(error.exit_code(), error);
-            return Ok(());
+            return Ok(None);
         }
     };
     let state = StatePaths::default();
     outcome.host = machine.host.clone();
-    let (binding, binding_known) = match state.read_binding() {
+    let binding = if apply {
+        state.read_binding_before_apply()
+    } else {
+        state.read_binding()
+    };
+    let (binding, binding_known) = match binding {
         Ok(binding) => (binding, true),
         Err(error) => {
             let error = config::Error::State(error);
             outcome.failure(error.exit_code(), error);
-            if machine.host.is_none() {
-                return Ok(());
+            if apply || machine.host.is_none() {
+                return Ok(None);
             }
             // The preset still identifies which declarations can be compared.
             (None, false)
@@ -193,10 +236,10 @@ fn preview(
         config::select_host_entry(&root, host)
     });
     match selection {
-        Ok(selection) => outcome.apply_selection(selection, will_bind),
+        Ok(selection) => outcome.apply_selection(selection, !apply && will_bind),
         Err(error) => {
             outcome.failure(error.exit_code(), error);
-            return Ok(());
+            return Ok(None);
         }
     }
 
@@ -211,16 +254,20 @@ fn preview(
                 stderr.write_all(&error.logs)?;
             }
             outcome.failure(error.exit_code(), error);
-            return Ok(());
+            return Ok(None);
         }
     };
     let manifest = &located.verified.manifest;
     if let Err(error) = config::check_target_host(&manifest.host, Some(host), None) {
         outcome.failure(error.exit_code(), error);
-        return Ok(());
+        return Ok(None);
     }
-    outcome.bundle_sha256 = Some(located.info.sha256);
+    outcome.bundle_sha256 = Some(located.info.sha256.clone());
     outcome.workspace_fingerprint = Some(manifest.workspace_fingerprint.clone());
+    Ok(Some(located))
+}
+
+fn preview(outcome: &mut Outcome, state: &StatePaths, located: &LocatedBundle) {
     let managed = state.read_managed_resources();
     let plan = target::plan(&located.verified, managed.as_ref().ok());
     outcome.plan.resources = plan.resources;
@@ -230,7 +277,7 @@ fn preview(
         .incomplete_reasons
         .extend(plan.incomplete_reasons);
     if let Err(error) = managed
-        && binding_known
+        && outcome.exit_code == 0
     {
         outcome.failure(3, format!("cannot read managed resources: {error}"));
     }
@@ -240,6 +287,32 @@ fn preview(
     if !outcome.plan.errors.is_empty() {
         outcome.exit_code = 4;
     }
+}
+
+fn apply_package(
+    outcome: &mut Outcome,
+    state: &StatePaths,
+    located: &LocatedBundle,
+    display: Option<&mut impl Write>,
+) -> io::Result<()> {
+    let prepared = match apply::prepare(&located.verified, state, Path::new(ConfigPaths::MACHINE)) {
+        Ok(prepared) => prepared,
+        Err((code, issue)) => {
+            outcome.failure(code, issue);
+            outcome.will_bind = false;
+            return Ok(());
+        }
+    };
+    outcome.will_bind = prepared.will_bind;
+    let ready = prepared.exit_code() == 0;
+    if ready && let Some(stdout) = display {
+        write_text(stdout, outcome, prepared.plan())?;
+        stdout.flush()?;
+    }
+    let result = prepared.execute();
+    outcome.plan = result.plan;
+    outcome.exit_code = result.exit_code;
+    outcome.completed = ready.then_some(result.completed);
     Ok(())
 }
 
@@ -266,10 +339,10 @@ fn current_package(
     })
 }
 
-fn write_json(stdout: &mut impl Write, outcome: &Outcome) -> io::Result<()> {
+fn write_json(stdout: &mut impl Write, outcome: &Outcome, apply: bool) -> io::Result<()> {
     let mut report = Report {
         schema_version: 1,
-        command: "plan",
+        command: if apply { "apply" } else { "plan" },
         hosts: Vec::new(),
         incomplete_reasons: &[],
         errors: &[],
@@ -277,7 +350,7 @@ fn write_json(stdout: &mut impl Write, outcome: &Outcome) -> io::Result<()> {
     if let Some(host) = outcome.host.as_deref() {
         report.hosts.push(HostReport {
             host,
-            status: outcome.status(),
+            status: outcome.status(apply),
             exit_code: outcome.exit_code,
             bundle_sha256: outcome.bundle_sha256.as_deref(),
             workspace_fingerprint: outcome.workspace_fingerprint.as_deref(),
@@ -287,7 +360,26 @@ fn write_json(stdout: &mut impl Write, outcome: &Outcome) -> io::Result<()> {
                 .plan
                 .resources
                 .iter()
-                .map(ResourceReport::from)
+                .enumerate()
+                .map(|(position, resource)| {
+                    let mut report = ResourceReport::from(resource);
+                    if let Some(completed) = outcome.completed {
+                        report.result = Some(if position < completed {
+                            "completed"
+                        } else if position == completed
+                            && outcome
+                                .plan
+                                .errors
+                                .iter()
+                                .any(|issue| issue.path.as_deref() == Some(report.path))
+                        {
+                            "failed"
+                        } else {
+                            "pending"
+                        });
+                    }
+                    report
+                })
                 .collect(),
             delete_candidates: [],
             actions: [],
@@ -302,7 +394,7 @@ fn write_json(stdout: &mut impl Write, outcome: &Outcome) -> io::Result<()> {
     writeln!(stdout)
 }
 
-fn write_text(stdout: &mut impl Write, outcome: &Outcome) -> io::Result<()> {
+fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Result<()> {
     if let Some(host) = &outcome.host
         && let Some(entry) = &outcome.entry
     {
@@ -311,7 +403,7 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome) -> io::Result<()> {
             writeln!(stdout, "First apply will bind this machine to {host}.")?;
         }
     }
-    for resource in &outcome.plan.resources {
+    for resource in &plan.resources {
         let change = match resource.change {
             Change::Add => "add",
             Change::Update => "update",

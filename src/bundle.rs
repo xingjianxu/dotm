@@ -33,8 +33,15 @@ pub struct BlobContent {
 
 #[derive(Debug)]
 pub struct VerifiedBundle {
+    sha256: String,
     pub manifest: Manifest,
     pub blobs: BTreeMap<String, Vec<u8>>,
+}
+
+impl VerifiedBundle {
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
 }
 
 #[derive(Debug)]
@@ -262,7 +269,11 @@ pub fn read_verified(bytes: &[u8], expected: &str) -> Result<VerifiedBundle, Bun
         return Err(invalid("archive contains unreferenced blobs"));
     }
 
-    Ok(VerifiedBundle { manifest, blobs })
+    Ok(VerifiedBundle {
+        sha256: digest,
+        manifest,
+        blobs,
+    })
 }
 
 fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {

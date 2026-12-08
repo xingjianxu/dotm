@@ -13,6 +13,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use crate::build::valid_host_name;
 use crate::target::ResourceKind;
 
+mod apply;
+pub(crate) use apply::ApplyStore;
+
 /// Create the singleton table as part of apply's state schema transaction.
 pub const HOST_BINDING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS host_binding (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -76,6 +79,13 @@ impl fmt::Display for ReadBindingError {
 
 impl std::error::Error for ReadBindingError {}
 
+impl ReadBindingError {
+    fn needs_rollback(&self) -> bool {
+        matches!(self, Self::Sqlite { source: rusqlite::Error::SqliteFailure(error, _), .. }
+            if error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
+    }
+}
+
 /// An exclusive host-wide flock. Dropping the guard releases the lock.
 #[derive(Debug)]
 pub struct ApplyLock {
@@ -88,7 +98,46 @@ impl StatePaths {
         let Some(connection) = self.open_read_only()? else {
             return Ok(None);
         };
+        self.binding(&connection)
+    }
+
+    /// The local apply command needs a binding even before it knows which package to build.
+    /// On an interrupted rollback journal, recover under the same lock used by execution.
+    pub fn read_binding_before_apply(&self) -> Result<Option<String>, ReadBindingError> {
+        match self.read_binding() {
+            Err(error) if error.needs_rollback() => {
+                let lock = self.lock_apply().map_err(|source| ReadBindingError::Io {
+                    path: self.apply_lock.clone(),
+                    source,
+                })?;
+                self.read_apply_binding(&lock)
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) fn read_apply_binding(
+        &self,
+        _lock: &ApplyLock,
+    ) -> Result<Option<String>, ReadBindingError> {
+        match self.read_binding() {
+            Err(error) if error.needs_rollback() => {
+                let recovered = Connection::open_with_flags(
+                    &self.database,
+                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                )
+                .map_err(|error| self.read_sqlite_error(error))?;
+                self.binding(&recovered)
+            }
+            result => result,
+        }
+    }
+
+    fn binding(&self, connection: &Connection) -> Result<Option<String>, ReadBindingError> {
         let sqlite_error = |source| self.read_sqlite_error(source);
+        if !table_exists(connection, "host_binding").map_err(sqlite_error)? {
+            return Ok(None);
+        }
         let host: Option<String> = connection
             .query_row(
                 "SELECT host FROM host_binding WHERE singleton = 1",
@@ -116,12 +165,7 @@ impl StatePaths {
 
     /// Read from an already open SQLite connection, including apply's lock-protected snapshot.
     pub fn managed_resources(connection: &Connection) -> rusqlite::Result<ManagedResources> {
-        let exists: bool = connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'managed_resources')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !exists {
+        if !table_exists(connection, "managed_resources")? {
             return Ok(ManagedResources::new());
         }
         let mut statement = connection.prepare("SELECT path, kind FROM managed_resources")?;
@@ -198,6 +242,14 @@ impl StatePaths {
             )
         })
     }
+}
+
+fn table_exists(connection: &Connection, table: &str) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )
 }
 
 fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {

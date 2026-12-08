@@ -1,0 +1,925 @@
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::path::{Component, Path, PathBuf};
+
+use nix::errno::Errno;
+use nix::fcntl::{AtFlags, OFlag, RenameFlags, open, openat, readlinkat, renameat2};
+use nix::libc;
+use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat, mkdirat};
+use nix::sys::statvfs::{FsFlags, fstatvfs};
+use nix::unistd::{
+    AccessFlags, Gid, Uid, UnlinkatFlags, faccessat, fchownat, getegid, geteuid, getgroups,
+    symlinkat, unlinkat,
+};
+
+use crate::target::{DesiredKind, DesiredResource, Issue, ResourceKind, ResourcePlan};
+
+const DIRECTORY_FLAGS: OFlag = OFlag::O_PATH
+    .union(OFlag::O_DIRECTORY)
+    .union(OFlag::O_NOFOLLOW);
+const OBJECT_FLAGS: OFlag = OFlag::O_PATH.union(OFlag::O_NOFOLLOW);
+
+#[derive(Clone, Copy)]
+struct Attributes {
+    mode: Option<u32>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+}
+
+impl Attributes {
+    fn requested(resource: &DesiredResource) -> Self {
+        Self {
+            mode: resource.mode,
+            uid: resource.uid,
+            gid: resource.gid,
+        }
+    }
+
+    fn new(kind: ResourceKind, requested: Self, preserve: Option<&FileStat>) -> Self {
+        Self {
+            mode: requested.mode.or_else(|| match kind {
+                ResourceKind::File => Some(preserve.map_or(0o644, |stat| stat.st_mode & 0o7777)),
+                ResourceKind::Directory => Some(0o755),
+                _ => None,
+            }),
+            uid: requested.uid.or_else(|| preserve.map(|stat| stat.st_uid)),
+            gid: requested.gid.or_else(|| preserve.map(|stat| stat.st_gid)),
+        }
+    }
+
+    fn changes(self, stat: &FileStat) -> bool {
+        self.uid.is_some_and(|uid| uid != stat.st_uid)
+            || self.gid.is_some_and(|gid| gid != stat.st_gid)
+            || self.mode.is_some_and(|mode| mode != stat.st_mode & 0o7777)
+    }
+
+    fn with_current(self, stat: &FileStat) -> Self {
+        Self {
+            mode: self.mode.or(Some(stat.st_mode & 0o7777)),
+            uid: self.uid.or(Some(stat.st_uid)),
+            gid: self.gid.or(Some(stat.st_gid)),
+        }
+    }
+}
+
+pub(super) fn preflight(resources: &[ResourcePlan]) -> Result<(), (u8, Issue)> {
+    let declared: BTreeMap<_, _> = resources
+        .iter()
+        .map(|resource| (resource.desired.path.as_path(), resource))
+        .collect();
+    let mut incomplete = None;
+    for resource in resources {
+        if let Err(error) = check_resource(resource, &declared) {
+            let issue = Issue {
+                path: Some(resource.desired.path.clone()),
+                attribute: Some("filesystem"),
+                message: error.to_string(),
+                sources: resource
+                    .desired
+                    .sources
+                    .get("type")
+                    .cloned()
+                    .unwrap_or_default(),
+            };
+            if error.kind() == io::ErrorKind::InvalidInput {
+                return Err((4, issue));
+            }
+            incomplete.get_or_insert((3, issue));
+        }
+    }
+    incomplete.map_or(Ok(()), Err)
+}
+
+fn check_resource(
+    resource: &ResourcePlan,
+    declared: &BTreeMap<&Path, &ResourcePlan>,
+) -> io::Result<()> {
+    if let Some(path) = &resource.backup_path {
+        return Err(protected_file_with_backup(path));
+    }
+    let desired = &resource.desired;
+    let (parent, name) = split_path(&desired.path)?;
+    validate_link(&desired.kind)?;
+    match check_parent(parent, desired, declared)? {
+        CheckedParent::Pending(attributes) => {
+            virtual_access(attributes, 0o7)?;
+            check_ownership(Attributes::requested(desired), None)?;
+        }
+        CheckedParent::Existing(directory, planned) => {
+            let current = stat_at(&directory, name)?;
+            if let Some(stat) = &current {
+                let replace = needs_replacement(resource, &directory, name, stat)?;
+                if replace {
+                    check_entry_write(&directory, planned, Some(stat))?;
+                    check_ownership(replacement_attributes(desired, Some(stat)), None)?;
+                } else {
+                    let attrs = Attributes::requested(desired);
+                    if attrs.changes(stat) {
+                        let file = open_child(&directory, name, OBJECT_FLAGS)?;
+                        ensure_current(&file, stat)?;
+                        check_attribute_target(desired, &directory, &file, attrs, stat)?;
+                    }
+                }
+            } else {
+                check_entry_write(&directory, planned, None)?;
+                check_ownership(Attributes::requested(desired), None)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Revalidate each resource against the filesystem at the point of writing. All operations on
+/// the final name are relative to the verified parent directory, including temporary names.
+pub(super) fn execute(resource: &ResourcePlan) -> io::Result<()> {
+    if let Some(path) = &resource.backup_path {
+        return Err(protected_file_with_backup(path));
+    }
+    let desired = &resource.desired;
+    let (parent, name) = split_path(&desired.path)?;
+    validate_link(&desired.kind)?;
+    let directory = open_parent(parent, desired)?;
+    let current = stat_at(&directory, name)?;
+    if let Some(stat) = &current
+        && !needs_replacement(resource, &directory, name, stat)?
+    {
+        let attrs = Attributes::requested(desired);
+        if attrs.changes(stat) {
+            let file = open_child(&directory, name, OBJECT_FLAGS)?;
+            ensure_current(&file, stat)?;
+            check_attribute_target(desired, &directory, &file, attrs, stat)?;
+            set_attributes(&file, attrs)?;
+        }
+        return Ok(());
+    }
+    replace(
+        &directory,
+        name,
+        &desired.kind,
+        replacement_attributes(desired, current.as_ref()),
+        current.as_ref(),
+    )
+}
+
+fn split_path(path: &Path) -> io::Result<(&Path, &OsStr)> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err(conflict(
+            "destination must be an absolute path without '..'",
+        ));
+    }
+    path.parent()
+        .zip(path.file_name())
+        .ok_or_else(|| conflict("cannot manage the filesystem root"))
+}
+
+fn validate_link(kind: &DesiredKind) -> io::Result<()> {
+    if let DesiredKind::Symlink { to } = kind
+        && (to.as_os_str().is_empty() || to.as_os_str().as_encoded_bytes().contains(&0))
+    {
+        return Err(conflict(
+            "symbolic link target must be nonempty and free of NUL bytes",
+        ));
+    }
+    Ok(())
+}
+
+fn open_root() -> io::Result<File> {
+    Ok(open("/", DIRECTORY_FLAGS | OFlag::O_CLOEXEC, Mode::empty())?.into())
+}
+
+fn open_child(parent: &File, name: &OsStr, flags: OFlag) -> io::Result<File> {
+    Ok(openat(parent, name, flags | OFlag::O_CLOEXEC, Mode::empty())?.into())
+}
+
+fn open_directory(parent: &File, name: &OsStr, path: &Path) -> io::Result<File> {
+    open_child(parent, name, DIRECTORY_FLAGS).map_err(|err| {
+        if err.raw_os_error() == Some(libc::ENOTDIR) || err.raw_os_error() == Some(libc::ELOOP) {
+            conflict(format!(
+                "{}: ancestor is not a directory or is a symbolic link",
+                path.display()
+            ))
+        } else {
+            err
+        }
+    })
+}
+
+fn implicit_directory(desired: &DesiredResource, path: &Path) -> Attributes {
+    let user = desired
+        .user
+        .as_ref()
+        .filter(|user| path.starts_with(&user.home));
+    Attributes {
+        mode: Some(0o755),
+        uid: user.map(|user| user.uid),
+        gid: user.map(|user| user.gid),
+    }
+}
+
+fn open_parent(parent: &Path, desired: &DesiredResource) -> io::Result<File> {
+    let mut directory = open_root()?;
+    let mut path = PathBuf::from("/");
+    for part in parent.components() {
+        let Component::Normal(name) = part else {
+            continue;
+        };
+        path.push(name);
+        directory = match open_directory(&directory, name, &path) {
+            Ok(child) => child,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                replace(
+                    &directory,
+                    name,
+                    &DesiredKind::Directory,
+                    implicit_directory(desired, &path),
+                    None,
+                )?;
+                open_directory(&directory, name, &path)?
+            }
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(directory)
+}
+
+enum CheckedParent {
+    Existing(File, Option<Attributes>),
+    Pending(Attributes),
+}
+
+fn check_parent(
+    parent: &Path,
+    desired: &DesiredResource,
+    declared: &BTreeMap<&Path, &ResourcePlan>,
+) -> io::Result<CheckedParent> {
+    let mut directory = CheckedParent::Existing(open_root()?, None);
+    let mut path = PathBuf::from("/");
+    for part in parent.components() {
+        let Component::Normal(name) = part else {
+            continue;
+        };
+        path.push(name);
+        let planned = declared.get(path.as_path()).copied();
+        let planned_directory =
+            planned.filter(|plan| plan.desired.kind.kind() == ResourceKind::Directory);
+        let attributes = planned_directory.map_or_else(
+            || implicit_directory(desired, &path),
+            |plan| replacement_attributes(&plan.desired, None),
+        );
+        directory = match directory {
+            CheckedParent::Pending(parent) => {
+                virtual_access(parent, 0o7)?;
+                check_ownership(attributes, None)?;
+                CheckedParent::Pending(attributes)
+            }
+            CheckedParent::Existing(dir, future) => {
+                if let Some(plan) = planned_directory
+                    && plan.existing != Some(ResourceKind::Directory)
+                    && plan.existing.is_some()
+                {
+                    // The earlier resource replaces this entry without following it.
+                    CheckedParent::Pending(attributes)
+                } else {
+                    match open_directory(&dir, name, &path) {
+                        Ok(child) => {
+                            let future = if let Some(plan) = planned_directory {
+                                let stat = fstat(&child)?;
+                                let attrs = Attributes::requested(&plan.desired);
+                                if attrs.changes(&stat) {
+                                    let attrs = attrs.with_current(&stat);
+                                    virtual_access(attrs, 0o1)?;
+                                    Some(attrs)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            CheckedParent::Existing(child, future)
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            check_entry_write(&dir, future, None)?;
+                            check_ownership(attributes, None)?;
+                            CheckedParent::Pending(attributes)
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        };
+    }
+    Ok(directory)
+}
+
+fn current_kind(stat: &FileStat) -> ResourceKind {
+    match SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT {
+        SFlag::S_IFREG => ResourceKind::File,
+        SFlag::S_IFDIR => ResourceKind::Directory,
+        SFlag::S_IFLNK => ResourceKind::Symlink,
+        _ => ResourceKind::Other,
+    }
+}
+
+fn stat_at(parent: &File, name: &OsStr) -> io::Result<Option<FileStat>> {
+    match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(stat)),
+        Err(Errno::ENOENT) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn file_bytes(directory: &File, name: &OsStr, stat: &FileStat) -> io::Result<Vec<u8>> {
+    let inode = open_child(directory, name, OBJECT_FLAGS)?;
+    let actual = fstat(&inode)?;
+    if current_kind(&actual) != ResourceKind::File || !same_state(&actual, stat) {
+        return Err(conflict("regular file changed during apply"));
+    }
+    // Opening the pinned regular inode cannot accidentally open a newly substituted device.
+    let mut file = File::open(fd_path(&inode))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    ensure_current(&file, stat)?;
+    Ok(bytes)
+}
+
+fn needs_replacement(
+    resource: &ResourcePlan,
+    directory: &File,
+    name: &OsStr,
+    stat: &FileStat,
+) -> io::Result<bool> {
+    let kind = current_kind(stat);
+    let desired = &resource.desired.kind;
+    if kind == ResourceKind::Other {
+        return Err(conflict("refusing to replace a special filesystem object"));
+    }
+    let replace = match (desired, kind) {
+        (
+            DesiredKind::File {
+                content: Some(bytes),
+            },
+            ResourceKind::File,
+        ) => file_bytes(directory, name, stat)? != *bytes,
+        (DesiredKind::File { content: None }, ResourceKind::File) => false,
+        (DesiredKind::File { content: None }, _) => {
+            return Err(conflict("creating or replacing a file requires content"));
+        }
+        (DesiredKind::Directory, ResourceKind::Directory) => false,
+        (DesiredKind::Symlink { to }, ResourceKind::Symlink) => {
+            readlinkat(directory, name)? != to.as_os_str()
+        }
+        _ => true,
+    };
+    if replace && kind == ResourceKind::File && resource.managed != Some(ResourceKind::File) {
+        return Err(conflict(
+            "refusing to replace an unmanaged ordinary file before in-place backups are supported",
+        ));
+    }
+    if replace && kind == ResourceKind::Directory {
+        let file = open_child(directory, name, DIRECTORY_FLAGS)?;
+        ensure_current(&file, stat)?;
+        if fs::read_dir(fd_path(&file))?.next().transpose()?.is_some() {
+            return Err(conflict("refusing to replace a nonempty directory"));
+        }
+    }
+    Ok(replace)
+}
+
+fn replacement_attributes(desired: &DesiredResource, old: Option<&FileStat>) -> Attributes {
+    let kind = desired.kind.kind();
+    let preserve = old.filter(|old| kind == ResourceKind::File && current_kind(old) == kind);
+    Attributes::new(kind, Attributes::requested(desired), preserve)
+}
+
+fn check_entry_write(
+    directory: &File,
+    planned: Option<Attributes>,
+    current: Option<&FileStat>,
+) -> io::Result<()> {
+    let effective = geteuid();
+    if !effective.is_root()
+        && let Some(current) = current
+    {
+        let parent = fstat(directory)?;
+        let mode = planned
+            .and_then(|attrs| attrs.mode)
+            .unwrap_or(parent.st_mode);
+        let owner = planned.and_then(|attrs| attrs.uid).unwrap_or(parent.st_uid);
+        if mode & 0o1000 != 0 && effective.as_raw() != owner && effective.as_raw() != current.st_uid
+        {
+            return Err(permission(
+                "only the file or directory owner can replace this sticky-directory entry",
+            ));
+        }
+    }
+    if let Some(planned) = planned {
+        virtual_access(planned, 0o7)?;
+    }
+    // Opening the containing directory for fsync requires read and search access in addition to writes.
+    let access = faccessat(
+        directory,
+        ".",
+        AccessFlags::R_OK | AccessFlags::W_OK | AccessFlags::X_OK,
+        AtFlags::AT_EACCESS,
+    );
+    if access == Err(Errno::EACCES)
+        && !effective.is_root()
+        && planned.is_some_and(|attrs| attrs.uid == Some(effective.as_raw()))
+    {
+        let parent = fstat(directory)?;
+        // POSIX ACLs use the owner mode bits for the owning user. Earlier chmod will
+        // grant the access already validated above, subject to filesystem writability.
+        if parent.st_uid == effective.as_raw() && parent.st_mode & 0o700 != 0o700 {
+            return check_writable_filesystem(directory);
+        }
+    }
+    access.map_err(Into::into)
+}
+
+fn check_attribute_target(
+    desired: &DesiredResource,
+    directory: &File,
+    target: &File,
+    attrs: Attributes,
+    stat: &FileStat,
+) -> io::Result<()> {
+    if geteuid().is_root() && current_kind(stat) == ResourceKind::File && stat.st_nlink > 1 {
+        let parent = fstat(directory)?;
+        if desired.user.as_ref().is_some_and(|user| user.uid != 0)
+            || parent.st_uid != 0
+            || parent.st_mode & 0o022 != 0
+        {
+            return Err(conflict(
+                "refusing to change attributes of a multiply linked user file",
+            ));
+        }
+    }
+    check_writable_filesystem(target)?;
+    check_ownership(attrs, Some(stat))
+}
+
+fn check_writable_filesystem(target: &File) -> io::Result<()> {
+    if fstatvfs(target)?.flags().contains(FsFlags::ST_RDONLY) {
+        return Err(permission("target filesystem is read-only"));
+    }
+    Ok(())
+}
+
+fn check_ownership(attrs: Attributes, stat: Option<&FileStat>) -> io::Result<()> {
+    let uid = geteuid();
+    if uid.is_root() {
+        return Ok(());
+    }
+    if stat.is_some_and(|stat| stat.st_uid != uid.as_raw())
+        || attrs.uid.is_some_and(|wanted| wanted != uid.as_raw())
+    {
+        return Err(permission(
+            "target owner change or attributes require administrator privileges",
+        ));
+    }
+    if let Some(gid) = attrs.gid
+        && stat.is_none_or(|stat| stat.st_gid != gid)
+        && !in_group(gid)?
+    {
+        return Err(permission(
+            "target group change requires administrator privileges",
+        ));
+    }
+    Ok(())
+}
+
+fn in_group(gid: u32) -> io::Result<bool> {
+    let gid = Gid::from_raw(gid);
+    Ok(getegid() == gid || getgroups()?.contains(&gid))
+}
+
+fn virtual_access(attrs: Attributes, mask: u32) -> io::Result<()> {
+    let uid = geteuid();
+    if uid.is_root() {
+        return Ok(());
+    }
+    let mode = attrs.mode.unwrap_or(0o755);
+    let shift = if attrs.uid.unwrap_or(uid.as_raw()) == uid.as_raw() {
+        6
+    } else if in_group(attrs.gid.unwrap_or_else(|| getegid().as_raw()))? {
+        3
+    } else {
+        0
+    };
+    if (mode >> shift) & mask != mask {
+        return Err(permission(
+            "planned directory permissions prevent access to a descendant",
+        ));
+    }
+    Ok(())
+}
+
+fn fd_path(file: &File) -> PathBuf {
+    Path::new("/proc/self/fd").join(file.as_raw_fd().to_string())
+}
+
+fn same_inode(left: &FileStat, right: &FileStat) -> bool {
+    left.st_dev == right.st_dev && left.st_ino == right.st_ino
+}
+
+fn same_state(left: &FileStat, right: &FileStat) -> bool {
+    same_inode(left, right)
+        && left.st_ctime == right.st_ctime
+        && left.st_ctime_nsec == right.st_ctime_nsec
+}
+
+fn ensure_current(file: &File, expected: &FileStat) -> io::Result<()> {
+    if !same_state(&fstat(file)?, expected) {
+        return Err(conflict("target changed during apply"));
+    }
+    Ok(())
+}
+
+fn set_attributes(file: &File, attrs: Attributes) -> io::Result<()> {
+    let stat = fstat(file)?;
+    let owner = attrs
+        .uid
+        .filter(|uid| *uid != stat.st_uid)
+        .map(Uid::from_raw);
+    let group = attrs
+        .gid
+        .filter(|gid| *gid != stat.st_gid)
+        .map(Gid::from_raw);
+    if owner.is_some() || group.is_some() {
+        fchownat(
+            file,
+            "",
+            owner,
+            group,
+            AtFlags::AT_EMPTY_PATH | AtFlags::AT_SYMLINK_NOFOLLOW,
+        )?;
+    }
+    let mode = attrs.mode.unwrap_or(stat.st_mode & 0o7777);
+    if current_kind(&stat) != ResourceKind::Symlink && mode != fstat(file)?.st_mode & 0o7777 {
+        // SAFETY: the file descriptor is held by `file` and the path is a valid empty C string.
+        // AT_EMPTY_PATH applies chmod to the pinned inode, including an O_PATH descriptor.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_fchmodat2,
+                file.as_raw_fd(),
+                c"".as_ptr(),
+                mode,
+                libc::AT_EMPTY_PATH,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if mode != fstat(file)?.st_mode & 0o7777 {
+            return Err(permission("could not set all requested permission bits"));
+        }
+    }
+    Ok(())
+}
+
+fn replace(
+    directory: &File,
+    name: &OsStr,
+    kind: &DesiredKind,
+    attrs: Attributes,
+    current: Option<&FileStat>,
+) -> io::Result<()> {
+    if let DesiredKind::File { content: None } = kind {
+        return Err(conflict("creating or replacing a file requires content"));
+    }
+    let synced_directory = open_child(
+        directory,
+        OsStr::new("."),
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY,
+    )?;
+    let mut staged = Staged::prepare(directory, kind)?;
+    match kind {
+        DesiredKind::File {
+            content: Some(bytes),
+        } => {
+            staged.file.write_all(bytes)?;
+            set_attributes(&staged.file, attrs)?;
+            staged.file.sync_all()?;
+        }
+        DesiredKind::Directory | DesiredKind::Symlink { .. } => {
+            set_attributes(&staged.file, attrs)?
+        }
+        DesiredKind::File { content: None } => unreachable!(),
+    }
+    staged.publish(name, current)?;
+    synced_directory.sync_all()
+}
+
+struct Staged<'a> {
+    directory: &'a File,
+    name: OsString,
+    file: File,
+    active: bool,
+}
+
+impl<'a> Staged<'a> {
+    fn prepare(directory: &'a File, kind: &DesiredKind) -> io::Result<Self> {
+        let temporary = tempfile::Builder::new()
+            .prefix(".dotm-")
+            .disable_cleanup(true)
+            .make_in(fd_path(directory), |path| {
+                let name = path
+                    .file_name()
+                    .ok_or_else(|| io::Error::other("temporary file has no name"))?;
+                Ok(match kind {
+                    DesiredKind::File { .. } => openat(
+                        directory,
+                        name,
+                        OFlag::O_NOFOLLOW
+                            | OFlag::O_CREAT
+                            | OFlag::O_EXCL
+                            | OFlag::O_CLOEXEC
+                            | OFlag::O_WRONLY,
+                        Mode::S_IRUSR | Mode::S_IWUSR,
+                    )?
+                    .into(),
+                    DesiredKind::Directory => {
+                        mkdirat(directory, name, Mode::S_IRWXU)?;
+                        open_child(directory, name, DIRECTORY_FLAGS)?
+                    }
+                    DesiredKind::Symlink { to } => {
+                        symlinkat(to, directory, name)?;
+                        open_child(directory, name, OBJECT_FLAGS)?
+                    }
+                })
+            })?;
+        let (file, path) = temporary.into_parts();
+        let name = path
+            .file_name()
+            .expect("temporary file has a name")
+            .to_owned();
+        let stat = fstat(&file)?;
+        if current_kind(&stat) != kind.kind() || stat.st_uid != geteuid().as_raw() {
+            return Err(conflict("temporary object changed after creation"));
+        }
+        Ok(Self {
+            directory,
+            name,
+            file,
+            active: true,
+        })
+    }
+
+    fn publish(&mut self, target: &OsStr, current: Option<&FileStat>) -> io::Result<()> {
+        let staged = fstat(&self.file)?;
+        if !stat_at(self.directory, self.name.as_os_str())?
+            .is_some_and(|stat| same_state(&stat, &staged))
+        {
+            return Err(conflict("temporary object was moved during apply"));
+        }
+        if let Some(current) = current {
+            if !stat_at(self.directory, target)?.is_some_and(|stat| same_state(&stat, current)) {
+                return Err(conflict("target changed during apply"));
+            }
+            self.exchange(target, current, &staged)?;
+        } else {
+            renameat2(
+                self.directory,
+                self.name.as_os_str(),
+                self.directory,
+                target,
+                RenameFlags::RENAME_NOREPLACE,
+            )?;
+            if !stat_at(self.directory, target)?.is_some_and(|stat| same_inode(&stat, &staged)) {
+                return Err(conflict(
+                    "target changed while publishing the temporary object",
+                ));
+            }
+        }
+        self.active = false;
+        Ok(())
+    }
+
+    fn exchange(
+        &mut self,
+        target: &OsStr,
+        current: &FileStat,
+        staged: &FileStat,
+    ) -> io::Result<()> {
+        let temporary = self.name.as_os_str();
+        let swap = || {
+            renameat2(
+                self.directory,
+                temporary,
+                self.directory,
+                target,
+                RenameFlags::RENAME_EXCHANGE,
+            )
+        };
+        swap()?;
+        let published = stat_at(self.directory, target)?;
+        let previous = stat_at(self.directory, temporary)?;
+        if !published.is_some_and(|stat| same_inode(&stat, staged))
+            || !previous.is_some_and(|stat| same_inode(&stat, current))
+        {
+            // If either entry was displaced, leave any concurrently created object intact.
+            if published.is_some_and(|stat| same_inode(&stat, staged)) && previous.is_some() {
+                swap()?;
+            }
+            return Err(conflict(format!(
+                "target changed during replacement (inspect temporary entry {:?})",
+                temporary
+            )));
+        }
+        let flags = if current_kind(current) == ResourceKind::Directory {
+            UnlinkatFlags::RemoveDir
+        } else {
+            UnlinkatFlags::NoRemoveDir
+        };
+        // rmdir refuses a directory that acquired children even if the preflight saw it empty.
+        if let Err(error) = unlinkat(self.directory, temporary, flags) {
+            if stat_at(self.directory, target)?.is_some_and(|stat| same_inode(&stat, staged)) {
+                swap()?;
+            }
+            return Err(error.into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        if self.active
+            && let (Ok(ours), Ok(Some(found))) = (
+                fstat(&self.file),
+                stat_at(self.directory, self.name.as_os_str()),
+            )
+            && same_inode(&ours, &found)
+        {
+            let flags = if current_kind(&ours) == ResourceKind::Directory {
+                UnlinkatFlags::RemoveDir
+            } else {
+                UnlinkatFlags::NoRemoveDir
+            };
+            let _ = unlinkat(self.directory, self.name.as_os_str(), flags);
+        }
+    }
+}
+
+fn conflict(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn permission(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, message)
+}
+
+fn protected_file_with_backup(path: &Path) -> io::Error {
+    conflict(format!(
+        "refusing to replace an unmanaged ordinary file before in-place backups are supported (would back up to {})",
+        path.display()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::target::{Change, DesiredResource};
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    fn file(path: PathBuf, existing: Option<ResourceKind>) -> ResourcePlan {
+        ResourcePlan {
+            desired: DesiredResource {
+                path,
+                kind: DesiredKind::File {
+                    content: Some(b"desired".to_vec()),
+                },
+                user: None,
+                mode: Some(0o640),
+                uid: None,
+                gid: None,
+                sources: BTreeMap::new(),
+            },
+            existing,
+            managed: None,
+            change: Change::Add,
+            diff: Vec::new(),
+            backup_path: None,
+        }
+    }
+
+    #[test]
+    fn identical_file_gets_attributes_without_changing_inode_or_mtime() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config");
+        fs::write(&path, b"desired").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let before = fs::metadata(&path).unwrap();
+        let resource = file(path.clone(), Some(ResourceKind::File));
+        preflight(std::slice::from_ref(&resource)).unwrap();
+        execute(&resource).unwrap();
+        let after = fs::metadata(path).unwrap();
+        assert_eq!(after.ino(), before.ino());
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        assert_eq!(after.mode() & 0o777, 0o640);
+    }
+
+    #[test]
+    fn prospective_target_under_a_symlink_is_rejected_before_and_during_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), root.path().join("jump")).unwrap();
+        let resource = file(root.path().join("jump/config"), None);
+        assert_eq!(preflight(std::slice::from_ref(&resource)).unwrap_err().0, 4);
+        assert!(execute(&resource).is_err());
+        assert!(!outside.path().join("config").exists());
+    }
+
+    #[test]
+    fn planned_directory_replaces_a_link_before_creating_a_descendant() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let parent = root.path().join("config-dir");
+        symlink(outside.path(), &parent).unwrap();
+        let mut directory = file(parent.clone(), Some(ResourceKind::Symlink));
+        directory.desired.kind = DesiredKind::Directory;
+        directory.desired.mode = Some(0o755);
+        let resources = [directory, file(parent.join("config"), None)];
+        preflight(&resources).unwrap();
+        for resource in &resources {
+            execute(resource).unwrap();
+        }
+        assert_eq!(fs::read(parent.join("config")).unwrap(), b"desired");
+        assert!(!outside.path().join("config").exists());
+    }
+
+    #[test]
+    fn preflight_checks_the_planned_permissions_of_an_existing_parent() {
+        if geteuid().is_root() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("config-dir");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut directory = file(parent.clone(), Some(ResourceKind::Directory));
+        directory.desired.kind = DesiredKind::Directory;
+        directory.desired.mode = Some(0o555);
+        let resources = [directory, file(parent.join("config"), None)];
+        assert_eq!(preflight(&resources).unwrap_err().0, 3);
+        assert_eq!(fs::metadata(&parent).unwrap().mode() & 0o777, 0o755);
+        assert!(!parent.join("config").exists());
+    }
+
+    #[test]
+    fn owner_can_make_an_existing_parent_writable_before_adding_a_file() {
+        // Root can write the fixture before chmod and cannot reproduce this failure.
+        if geteuid().is_root() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("config-dir");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
+        let mut directory = file(parent.clone(), Some(ResourceKind::Directory));
+        directory.desired.kind = DesiredKind::Directory;
+        directory.desired.mode = Some(0o700);
+        let resources = [directory, file(parent.join("config"), None)];
+        preflight(&resources).unwrap();
+        assert_eq!(fs::metadata(&parent).unwrap().mode() & 0o777, 0o500);
+        for resource in &resources {
+            execute(resource).unwrap();
+        }
+        assert_eq!(fs::metadata(&parent).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(fs::read(parent.join("config")).unwrap(), b"desired");
+    }
+
+    #[test]
+    fn refuses_new_unmanaged_file_between_preflight_and_execution() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config");
+        let resource = file(path.clone(), None);
+        preflight(std::slice::from_ref(&resource)).unwrap();
+        fs::write(&path, b"intervening bytes").unwrap();
+        assert!(execute(&resource).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"intervening bytes");
+    }
+
+    #[test]
+    fn empty_directory_can_be_replaced_and_nonempty_directory_is_preserved() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config");
+        fs::create_dir(&path).unwrap();
+        let resource = file(path.clone(), Some(ResourceKind::Directory));
+        preflight(std::slice::from_ref(&resource)).unwrap();
+        fs::write(path.join("keep"), b"original").unwrap();
+        assert!(execute(&resource).is_err());
+        assert_eq!(fs::read(path.join("keep")).unwrap(), b"original");
+        fs::remove_file(path.join("keep")).unwrap();
+        execute(&resource).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"desired");
+    }
+}
