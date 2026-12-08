@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use dotm::build::{self, BuildErrorKind, ContentOrigin, Declaration, Evaluation};
+use dotm::build::{self, BuildErrorKind, ContentOrigin, Declaration, Evaluation, FileData};
 use dotm::config::{self, ConfigPaths};
 use dotm::state::StatePaths;
 use dotm::transport::ssh;
@@ -174,12 +174,12 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     managed::ensure_parents(&workspace, &directory, false)?;
     let mut managed = Managed::open(directory.join("imports.rb"))?;
 
-    let effective = match (options.owner, options.host) {
-        (Owner::Host(name), _) | (_, Some(name)) => name.to_owned(),
-        (_, None) => config::effective_host(&settings.machine, &StatePaths::default())?.name,
+    let source_host = match options.host {
+        Some(name) => name.to_owned(),
+        None => config::effective_host(&settings.machine, &StatePaths::default())?.name,
     };
     let mut diagnostics = io::stderr().lock();
-    let evaluations = evaluate(&workspace, &effective, &options, &mut diagnostics)?;
+    let evaluations = evaluate(&workspace, &source_host, &options, &mut diagnostics)?;
     let host = if let Some(alias) = options.host {
         let addresses = ssh::addresses(&workspace, &mut diagnostics)?;
         Some((alias.to_owned(), addresses.get(alias).copied()))
@@ -191,8 +191,15 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         host,
         sudo: options.sudo,
     };
+    let path =
+        if options.host.is_none() && !(options.source == "~" || options.source.starts_with("~/")) {
+            let absolute = std::env::current_dir()?.join(options.source);
+            source::utf8(&absolute)?.to_owned()
+        } else {
+            options.source.to_owned()
+        };
     let inv: Inventory = reader.request(Request::Inventory {
-        path: options.source.to_owned(),
+        path,
         user: options.user.map(str::to_owned),
         local_home: options.host.is_none(),
         accounts: evaluations
@@ -253,18 +260,18 @@ fn evaluate(
     diagnostics: &mut impl Write,
 ) -> Result<Vec<Evaluation>, Error> {
     let mut evaluations = Vec::new();
+    if let Owner::Host(owner) = options.owner {
+        evaluations.push(with_diagnostics(
+            build::evaluate_for_import(workspace, owner),
+            diagnostics,
+        )?);
+        if owner == host {
+            return Ok(evaluations);
+        }
+    }
     match build::evaluate_for_import(workspace, host) {
-        Ok(result) => {
-            diagnostics.write_all(&result.logs)?;
-            evaluations.push(result);
-        }
-        Err(error)
-            if matches!(options.owner, Owner::Feature(_))
-                && error.kind == BuildErrorKind::MissingHostEntry => {}
-        Err(error) => {
-            diagnostics.write_all(&error.logs)?;
-            return Err(error.into());
-        }
+        Err(error) if error.kind == BuildErrorKind::MissingHostEntry => {}
+        result => evaluations.push(with_diagnostics(result, diagnostics)?),
     }
     if let Owner::Feature(name) = options.owner
         && !evaluations.iter().any(|evaluation| {
@@ -277,18 +284,28 @@ fn evaluate(
         // A feature in isolation needs a context for its relative declarations.
         // No user name from this synthetic context is persisted in the workspace.
         let user = options.user.unwrap_or("dotm-import");
-        match build::evaluate_feature(workspace, host, name, user) {
-            Ok(result) => {
-                diagnostics.write_all(&result.logs)?;
-                evaluations.push(result);
-            }
-            Err(error) => {
-                diagnostics.write_all(&error.logs)?;
-                return Err(error.into());
-            }
-        }
+        evaluations.push(with_diagnostics(
+            build::evaluate_feature(workspace, host, name, user),
+            diagnostics,
+        )?);
     }
     Ok(evaluations)
+}
+
+fn with_diagnostics(
+    result: Result<Evaluation, build::BuildError>,
+    diagnostics: &mut impl Write,
+) -> Result<Evaluation, Error> {
+    match result {
+        Ok(result) => {
+            diagnostics.write_all(&result.logs)?;
+            Ok(result)
+        }
+        Err(error) => {
+            diagnostics.write_all(&error.logs)?;
+            Err(error.into())
+        }
+    }
 }
 
 struct Plan<'a> {
@@ -407,10 +424,10 @@ impl Plan<'_> {
         }
         let target = existing_target.unwrap_or_else(|| target.clone());
         let existing = self.managed.records.get(&target);
-        let generated = handwritten
-            .iter()
-            .copied()
-            .find_map(generated_at)
+        let generated = declarations
+            .clone()
+            .find_map(sensitive_at)
+            .or_else(|| handwritten.iter().copied().find_map(generated_at))
             .or_else(|| {
                 let check_inherited = matches!(self.options.owner, Owner::Feature(_))
                     && existing.is_none()
@@ -605,5 +622,16 @@ fn generated_at(declaration: &Declaration) -> Option<String> {
         Some(ContentOrigin::Template { path }) => Some(format!("{path} ({})", location())),
         Some(ContentOrigin::Literal) => Some(location()),
         _ => None,
+    }
+}
+
+fn sensitive_at(declaration: &Declaration) -> Option<String> {
+    if matches!(
+        declaration.content.as_ref().map(|content| &content.data),
+        Some(FileData::Sensitive { .. })
+    ) {
+        generated_at(declaration)
+    } else {
+        None
     }
 }

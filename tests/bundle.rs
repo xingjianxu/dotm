@@ -74,12 +74,12 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
     assert_eq!(file.feature_calls[0].name, "demo");
     assert_eq!(file.attributes["mode"]["$dotm"], "force");
     assert_eq!(
-        file.content.as_ref().unwrap().blob,
+        file.content.as_ref().unwrap().data,
         verified.manifest.declarations[1]
             .content
             .as_ref()
             .unwrap()
-            .blob
+            .data
     );
     assert!(read_verified(&compressed[..compressed.len() / 2], &first.sha256).is_err());
     assert!(read_verified(&compressed, &"0".repeat(64)).is_err());
@@ -112,7 +112,10 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
         let bytes = fs::read(&current.path).unwrap();
         let verified = read_verified(&bytes, &current.sha256).unwrap();
         let content = verified.manifest.declarations[0].content.as_ref().unwrap();
-        assert_eq!(verified.blobs[&content.blob], latest.as_bytes());
+        let dotm::bundle::BlobData::Plain { blob } = &content.data else {
+            panic!("expected ordinary file content");
+        };
+        assert_eq!(verified.blobs[blob], latest.as_bytes());
         previous = current;
     }
 

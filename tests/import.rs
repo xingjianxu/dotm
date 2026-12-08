@@ -163,3 +163,29 @@ fn restores_the_existing_source_when_the_companion_file_is_missing() {
         handwritten
     );
 }
+
+#[test]
+fn skips_an_inherited_sensitive_file_even_when_importing_into_the_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = &temp.path().join("repo");
+    let origin = temp.path().join("opaque");
+    let fixture = b"synthetic target plaintext";
+    fs::write(&origin, fixture).unwrap();
+    let key = age::pq::Identity::generate().to_public();
+    put(
+        repo,
+        "hosts/lab.rb",
+        format!("host_age_key '{key}'\nfeature 'demo'\n"),
+    );
+    put(
+        repo,
+        "features/demo.rb",
+        format!("file {:?}, content: secret('fixture')\n", origin),
+    );
+    let output = import(repo, &origin, &["--to-host", "lab"]);
+    let stdout = success(output);
+    assert!(stdout.contains("Skipped ") && stdout.contains("features/demo.rb:1"));
+    assert!(!stdout.contains(std::str::from_utf8(fixture).unwrap()));
+    assert!(!repo.join("hosts/lab/opaque").exists());
+    assert!(!repo.join("hosts/lab/imports.rb").exists());
+}
