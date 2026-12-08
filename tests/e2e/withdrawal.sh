@@ -344,11 +344,22 @@ SQL
     [[ $(target cat "'$path-moved/$stage/entry'") == lower ]]
     target "mkdir '$path'"
     result 1 "$scope-stage-missing" on_a "dotm apply --sudo --json ${args[*]}"
-    rg -F 'cannot locate uncommitted staged entry' "$out/$scope-stage-missing.err"
+    rg -F 'cannot locate withdrawal staging directory' "$out/$scope-stage-missing.err"
     [[ $(sql "$scope" 'SELECT stage FROM deletion_intents') == "$stage" ]]
     [[ $(sql "$scope" 'SELECT run_id FROM last_success') == "$before" ]]
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 3 ]]
     target "rmdir '$path' && sudo -n mv '$path-moved' '$path'"
+    remote "admin-$scope" "sudo -n sqlite3 '$db'" <<'SQL'
+CREATE TRIGGER fail_intent_cleanup BEFORE DELETE ON deletion_intents
+BEGIN SELECT RAISE(ABORT, 'acceptance intent cleanup'); END;
+SQL
+    result 1 "$scope-intent-cleanup" on_a "dotm apply --sudo --json ${args[*]}"
+    rg -F 'acceptance intent cleanup' "$out/$scope-intent-cleanup.err"
+    [[ $(sql "$scope" 'SELECT run_id FROM last_success') == "$before" ]]
+    [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 4 ]]
+    [[ $(sql "$scope" 'SELECT stage FROM deletion_intents') == "$stage" ]]
+    target "test -d '$path/$stage' && sudo -n test ! -e '$path/$stage/entry'"
+    remote "admin-$scope" "sudo -n sqlite3 '$db' 'DROP TRIGGER fail_intent_cleanup'"
     result 0 "$scope-recovered-event" on_a "dotm apply --sudo --json ${args[*]}"
     target "test ! -e '$(home "$scope")/$base/$stage'"
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_intents') == 0 ]]

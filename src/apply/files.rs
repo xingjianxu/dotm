@@ -232,7 +232,7 @@ pub(super) fn remove_withdrawn(
     {
         return Ok(false);
     }
-    let stage = RemovalStage::new(&directory)?;
+    let mut stage = RemovalStage::new(&directory)?;
     let intent = DeletionIntent {
         run,
         path: path.to_owned(),
@@ -246,11 +246,15 @@ pub(super) fn remove_withdrawn(
         object_identity: renamed_identity(&actual),
         committed: false,
     };
+    // SQLite must not commit an intent before its stage has a durable name.
+    // An error after this point can leave a live intent even if the stage is empty.
+    stage.sync()?;
+    stage.remove_empty_on_drop = false;
     store.start_deletion(&intent).map_err(io::Error::other)?;
 
     // An open descriptor pins the checked inode, even if the name is replaced.
     if !stat_at(&directory, name)?.is_some_and(|stat| same_state(&stat, &actual)) {
-        store.clear_deletion(path).map_err(io::Error::other)?;
+        stage.clear_intent(store, path)?;
         return Ok(false);
     }
     match renameat2(
@@ -262,7 +266,7 @@ pub(super) fn remove_withdrawn(
     ) {
         Ok(()) => {}
         Err(error) => {
-            store.clear_deletion(path).map_err(io::Error::other)?;
+            stage.clear_intent(store, path)?;
             return if error == Errno::ENOENT {
                 Ok(false)
             } else {
@@ -306,7 +310,7 @@ fn renamed_identity(stat: &FileStat) -> String {
 fn complete_removal(
     store: &mut ApplyStore<'_>,
     intent: &DeletionIntent,
-    stage: RemovalStage<'_>,
+    mut stage: RemovalStage<'_>,
 ) -> io::Result<bool> {
     let staged = stat_at(&stage.private, OsStr::new(STAGED_ENTRY))?;
     if let Some(staged) = staged {
@@ -340,23 +344,20 @@ fn complete_removal(
             if !intent.committed {
                 // At this point the confirmed entry has left its final path. Keep
                 // it in the staging directory until SQLite commits the event.
-                stage.private.sync_all()?;
-                stage.parent.sync_all()?;
+                stage.sync()?;
                 store
                     .finish_withdrawal(intent.run, &intent.path, intent.kind, true)
                     .map_err(io::Error::other)?;
             }
             unlinkat(&stage.private, STAGED_ENTRY, UnlinkatFlags::NoRemoveDir)?;
-            stage.private.sync_all()?;
         }
     }
     let removed = staged.is_some_and(|stat| renamed_identity(&stat) == intent.object_identity);
+    stage.sync()?;
+    stage.clear_intent(store, &intent.path)?;
     let parent = stage.parent;
     drop(stage);
     parent.sync_all()?;
-    store
-        .clear_deletion(&intent.path)
-        .map_err(io::Error::other)?;
     Ok(removed)
 }
 
@@ -396,12 +397,9 @@ fn recover_withdrawal(store: &mut ApplyStore<'_>, intent: &DeletionIntent) -> io
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW,
     ) {
         Ok(private) => private,
-        Err(error) if error.kind() == io::ErrorKind::NotFound && intent.committed => {
-            return store.clear_deletion(&intent.path).map_err(io::Error::other);
-        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Err(io::Error::other(format!(
-                "cannot locate uncommitted staged entry at {}",
+                "cannot locate withdrawal staging directory at {}",
                 intent.path.with_file_name(name).display()
             )));
         }
@@ -421,6 +419,7 @@ fn recover_withdrawal(store: &mut ApplyStore<'_>, intent: &DeletionIntent) -> io
             parent: &parent,
             name: name.to_owned(),
             private,
+            remove_empty_on_drop: false,
         },
     )?;
     Ok(())
@@ -430,6 +429,7 @@ struct RemovalStage<'a> {
     parent: &'a File,
     name: OsString,
     private: File,
+    remove_empty_on_drop: bool,
 }
 
 impl<'a> RemovalStage<'a> {
@@ -461,14 +461,27 @@ impl<'a> RemovalStage<'a> {
             parent,
             name,
             private,
+            remove_empty_on_drop: true,
         })
+    }
+
+    fn sync(&self) -> io::Result<()> {
+        self.private.sync_all()?;
+        self.parent.sync_all()
+    }
+
+    fn clear_intent(&mut self, store: &mut ApplyStore<'_>, path: &Path) -> io::Result<()> {
+        store.clear_deletion(path).map_err(io::Error::other)?;
+        self.remove_empty_on_drop = true;
+        Ok(())
     }
 }
 
 impl Drop for RemovalStage<'_> {
     fn drop(&mut self) {
-        if let (Ok(private), Ok(Some(current))) =
-            (fstat(&self.private), stat_at(self.parent, &self.name))
+        if self.remove_empty_on_drop
+            && let (Ok(private), Ok(Some(current))) =
+                (fstat(&self.private), stat_at(self.parent, &self.name))
             && same_inode(&private, &current)
         {
             // An entry that could not be restored must remain for recovery.

@@ -521,6 +521,37 @@ fn recovers_a_staged_deletion_after_its_event_transaction_fails() {
     }
     fs::remove_dir(&parent).unwrap();
     fs::rename(&moved, &parent).unwrap();
+
+    // Simulate an intent persisted before the rename, with the original
+    // still in place. A database error clearing it must retain the empty stage.
+    let parked = stage.join("entry");
+    fs::rename(&parked, &path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_intent_cleanup BEFORE DELETE ON deletion_intents
+         BEGIN SELECT RAISE(ABORT, 'injected intent cleanup failure'); END;",
+    )
+    .unwrap();
+    let error = apply::prepare(
+        &withdrawn,
+        &fixture.state,
+        Path::new("/nonexistent/dotm/config.toml"),
+    )
+    .err()
+    .expect("intent cleanup failed");
+    assert!(
+        error
+            .issue
+            .message
+            .contains("injected intent cleanup failure")
+    );
+    assert!(stage.is_dir());
+    assert_eq!(events(), 0);
+    assert_eq!(last_success(), before.sha256());
+    assert_eq!(fs::read(&path).unwrap(), b"managed");
+    db.execute_batch("DROP TRIGGER fail_intent_cleanup")
+        .unwrap();
+    fs::rename(&path, &parked).unwrap();
+
     let retry = fixture.prepare(&withdrawn);
     assert!(retry.plan().delete_candidates.is_empty());
     assert_eq!(retry.execute().exit_code, 0);
