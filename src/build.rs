@@ -1,0 +1,251 @@
+use std::collections::BTreeMap;
+use std::env;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const RUBY_API: &str = include_str!("build/evaluate.rb");
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Evaluation {
+    pub host: String,
+    pub declarations: Vec<Declaration>,
+    pub inputs: Inputs,
+    #[serde(skip)]
+    pub logs: Vec<u8>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Declaration {
+    pub kind: String,
+    pub arguments: Vec<Value>,
+    // Ruby priority modifiers appear as {"$dotm": "default" | "force", "value": ...}.
+    pub attributes: BTreeMap<String, Value>,
+    pub target_user: Option<String>,
+    pub source: SourceLocation,
+    pub feature_calls: Vec<FeatureCall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<FileContent>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SourceLocation {
+    pub path: String,
+    pub line: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct FeatureCall {
+    pub name: String,
+    pub site: SourceLocation,
+    // A unique, increasing index in this host's depth-first expansion.
+    pub order: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Inputs {
+    // Paths are relative to the workspace. Values are SHA-256 of the bytes read.
+    pub read_files: BTreeMap<String, String>,
+    pub missing_paths: Vec<String>,
+    // Known Ruby input operations outside the DSL prevent reuse without evaluation.
+    pub reusable: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct FileContent {
+    #[serde(with = "base64_bytes")]
+    pub bytes: Vec<u8>,
+    pub origin: ContentOrigin,
+    pub priority: Priority,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ContentOrigin {
+    Literal,
+    Source { path: String },
+    Template { path: String },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Default,
+    Normal,
+    Force,
+}
+
+#[derive(Debug)]
+pub struct BuildError {
+    pub kind: BuildErrorKind,
+    pub logs: Vec<u8>,
+    host: String,
+    diagnostic: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildErrorKind {
+    MissingHostEntry,
+    DuplicateHostEntry,
+    InvalidHostName,
+    Io,
+    Ruby,
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "host {:?}: {}", self.host, self.diagnostic)
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+#[derive(Debug)]
+pub struct HostEntry {
+    pub path: String,
+    missing_alternate: String,
+}
+
+/// Find the selected host's entry without starting Ruby or reading its code.
+pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildError> {
+    let error = |kind, diagnostic| BuildError {
+        kind,
+        host: host.to_owned(),
+        diagnostic,
+        logs: Vec::new(),
+    };
+    if host.is_empty() || matches!(host, "." | "..") || host.contains(['/', '\0']) {
+        return Err(error(
+            BuildErrorKind::InvalidHostName,
+            "invalid logical host name".to_owned(),
+        ));
+    }
+
+    let flat = format!("hosts/{host}.rb");
+    let nested = format!("hosts/{host}/host.rb");
+    let exists = |path: &str| match fs::symlink_metadata(workspace.join(path)) {
+        Ok(_) => Ok(true),
+        Err(cause)
+            if matches!(
+                cause.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(cause) => Err(error(
+            BuildErrorKind::Io,
+            format!("cannot check {path}: {cause}"),
+        )),
+    };
+
+    match (exists(&flat)?, exists(&nested)?) {
+        (true, false) => Ok(HostEntry {
+            path: flat,
+            missing_alternate: nested,
+        }),
+        (false, true) => Ok(HostEntry {
+            path: nested,
+            missing_alternate: flat,
+        }),
+        (false, false) => Err(error(
+            BuildErrorKind::MissingHostEntry,
+            format!("no host entry; checked {flat} and {nested}"),
+        )),
+        (true, true) => Err(error(
+            BuildErrorKind::DuplicateHostEntry,
+            format!("two host entries: {flat} and {nested}"),
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum RubyResponse {
+    Success { evaluation: Evaluation },
+    Error { diagnostic: String },
+}
+
+/// Run the shipped declaration API in a fresh system Ruby process for one host.
+pub fn evaluate(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> {
+    let entry = find_host_entry(workspace, host)?;
+    let mut ruby = Command::new("ruby");
+    ruby.current_dir(workspace)
+        .args([
+            "--disable-gems",
+            "-e",
+            RUBY_API,
+            "--",
+            host,
+            &entry.path,
+            &entry.missing_alternate,
+        ])
+        .env_remove("RUBYOPT")
+        .env_remove("GEM_HOME")
+        .env_remove("GEM_PATH");
+    for (key, _) in env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"BUNDLE_") {
+            ruby.env_remove(key);
+        }
+    }
+
+    let error = |kind, diagnostic, logs| BuildError {
+        kind,
+        host: host.to_owned(),
+        diagnostic,
+        logs,
+    };
+    let output = ruby.output().map_err(|cause| {
+        error(
+            BuildErrorKind::Io,
+            format!(
+                "could not start system Ruby 3.2+ in {}: {cause}",
+                workspace.display()
+            ),
+            Vec::new(),
+        )
+    })?;
+
+    match serde_json::from_slice(&output.stdout) {
+        Ok(RubyResponse::Success { mut evaluation }) if output.status.success() => {
+            evaluation.logs = output.stderr;
+            Ok(evaluation)
+        }
+        Ok(RubyResponse::Error { diagnostic }) => {
+            Err(error(BuildErrorKind::Ruby, diagnostic, output.stderr))
+        }
+        Ok(RubyResponse::Success { .. }) => Err(error(
+            BuildErrorKind::Ruby,
+            format!("Ruby exited with {}", output.status),
+            output.stderr,
+        )),
+        Err(cause) => Err(error(
+            BuildErrorKind::Ruby,
+            format!(
+                "Ruby returned no valid evaluation ({}): {cause}",
+                output.status
+            ),
+            output.stderr,
+        )),
+    }
+}
+
+mod base64_bytes {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD
+            .decode(String::deserialize(deserializer)?)
+            .map_err(de::Error::custom)
+    }
+}
