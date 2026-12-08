@@ -2,7 +2,8 @@ use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use dotm::build;
+use dotm::build::BuildErrorKind;
+use dotm::bundle::{BundleError, Cache};
 
 const USAGE: &str = "Usage: dotm build --host <name> [--host <name> ...]";
 
@@ -42,24 +43,31 @@ fn run() -> io::Result<u8> {
     }
 
     let workspace = env::current_dir()?;
+    let cache = Cache::from_environment()?;
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     let mut exit_code = 0;
     for host in hosts {
-        match build::evaluate(&workspace, host) {
-            Ok(evaluation) => {
-                stderr.write_all(&evaluation.logs)?;
-                serde_json::to_writer(&mut stdout, &evaluation)?;
+        match cache.build(&workspace, host) {
+            Ok(output) => {
+                stderr.write_all(&output.logs)?;
+                serde_json::to_writer(&mut stdout, &output.info)?;
                 writeln!(stdout)?;
             }
             Err(error) => {
-                stderr.write_all(&error.logs)?;
-                writeln!(stderr, "{error}")?;
-                let host_exit_code = if error.kind == build::BuildErrorKind::Io {
-                    1
-                } else {
-                    2
+                let host_exit_code = match &error {
+                    BundleError::Build(error) => {
+                        stderr.write_all(&error.logs)?;
+                        if error.kind == BuildErrorKind::Io {
+                            1
+                        } else {
+                            2
+                        }
+                    }
+                    BundleError::Invalid(_) => 4,
+                    BundleError::Io(_) | BundleError::WorkspaceChanged(_) => 1,
                 };
+                writeln!(stderr, "{error}")?;
                 exit_code = exit_code.max(host_exit_code);
             }
         }
