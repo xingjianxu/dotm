@@ -46,6 +46,7 @@ pub(crate) struct DeletionIntent {
 #[derive(Default)]
 pub struct ManagedSnapshot {
     pub(crate) resources: ManagedResources,
+    pub(crate) pending_actions: Vec<crate::target::actions::PendingAction>,
     pub(crate) withdrawals: WithdrawalRecords,
     pub(crate) has_deletion_intents: bool,
 }
@@ -74,9 +75,11 @@ impl StatePaths {
                     [],
                     |row| row.get(0),
                 )?;
+            let pending_actions = super::actions::read(&transaction)?;
             transaction.commit()?;
             Ok(ManagedSnapshot {
                 resources,
+                pending_actions,
                 withdrawals,
                 has_deletion_intents,
             })

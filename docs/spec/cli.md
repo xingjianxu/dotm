@@ -91,6 +91,8 @@ jobs = 4
 
 批量执行多台主机时，所有主机成功返回 `0`；部分或全部失败时按严重程度返回对应非零码，并逐台输出结果。`plan --json` 与 `apply --json` 在标准输出写入单个 JSON 对象，顶层包含 `schema_version`、`command`、`hosts`（按逻辑 host 组织的数组，每项含 `host`、`status`、`exit_code`、`bundle_sha256`、`workspace_fingerprint`、`changes`、`delete_candidates`、`actions`、`incomplete_reasons`、`errors`）。诊断日志始终写入标准错误。 各 `delete_candidates` 条目包含最终路径、对象类型、预检指纹、本地修改提示和是否已有待决定记录。`apply` 在有撤回处置结果时同时列出 `withdrawal_results`。交互提示使用发起端终端，`--json` 的标准输出格式一致。
 
+`actions` 列出本轮预计执行、待重试或已经执行的动作。每项给出名称、账号（系统动作为 `null`）、状态、路径、超时秒数和声明来源。预览中的路径来自内容差异或已登记触发，应用结果中的路径来自实际变化及待重试记录。之前执行中断且未记录结果时显示 `unknown`，明确失败显示 `failed`。
+
 <a id="hosts"></a>
 
 ## 配置仓库、连接与主机绑定

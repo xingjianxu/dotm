@@ -51,8 +51,8 @@ const APPLY_SCHEMA: &str = "
     );";
 
 pub(crate) struct ApplyStore<'a> {
-    connection: Connection,
-    paths: &'a StatePaths,
+    pub(super) connection: Connection,
+    pub(super) paths: &'a StatePaths,
     _lock: &'a ApplyLock,
 }
 
@@ -299,6 +299,7 @@ impl<'a> ApplyStore<'a> {
         run: i64,
         resource: &ResourcePlan,
         fingerprint: Option<&str>,
+        action_write: bool,
     ) -> Result<(), ReadBindingError> {
         let path = resource.desired.path.to_str().expect("resolved UTF-8 path");
         let kind = resource.desired.kind.kind().as_str();
@@ -349,6 +350,9 @@ impl<'a> ApplyStore<'a> {
             }
             tx.execute("DELETE FROM pending_withdrawals WHERE path = ?1", [path])?;
             tx.execute("INSERT INTO apply_run_resources (run_id, path, kind, status) VALUES (?1, ?2, ?3, 'completed')", params![run, path, kind])?;
+            if action_write {
+                super::actions::complete_write(tx, run, path, true)?;
+            }
             Ok(())
         })
     }
@@ -417,6 +421,7 @@ impl<'a> ApplyStore<'a> {
             )?;
             if deleted {
                 tx.execute("INSERT INTO deletion_events (run_id, path) VALUES (?1, ?2)", params![run, path])?;
+                super::actions::trigger(tx, run, path)?;
             }
             Ok(())
         })
@@ -491,7 +496,7 @@ impl<'a> ApplyStore<'a> {
         })
     }
 
-    fn transaction<T>(
+    pub(super) fn transaction<T>(
         &mut self,
         update: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T>,
     ) -> Result<T, ReadBindingError> {
@@ -520,6 +525,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
     schema.execute_batch(MANAGED_RESOURCES_SCHEMA)?;
     schema.execute_batch(APPLY_SCHEMA)?;
     schema.execute_batch(super::withdrawal::SCHEMA)?;
+    schema.execute_batch(super::actions::SCHEMA)?;
     schema.commit()?;
     Ok(connection)
 }
