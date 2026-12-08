@@ -96,3 +96,31 @@ fn rejects_invalid_literals_in_ruby_and_conflicting_forced_values_in_target() {
     assert!(plan.errors[0].message.contains("EDITOR"));
     assert_eq!(plan.errors[0].sources.len(), 2);
 }
+
+#[test]
+fn selects_path_mode_and_rejects_malformed_target_candidates() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    fs::write(
+        root.join("hosts/lab.rb"),
+        "env 'PATH', prepend: ['/fragment']\nenv 'PATH', mkforce(['/replacement'])\n",
+    )
+    .unwrap();
+    let cache = Cache::at(root.join("cache"));
+    let mut package = build(&cache, root);
+    let plan = target::plan(&package, None);
+    assert_eq!(
+        plan.environment[0].variables[0].after,
+        Some(json!({"replace": ["/replacement"]}))
+    );
+
+    // Independently validate manifest data even when it did not come from Ruby.
+    package.manifest.declarations[0]
+        .attributes
+        .insert("prepend".to_owned(), json!(["/unsafe:directory"]));
+    let plan = target::plan(&package, None);
+    assert_eq!(plan.errors.len(), 1);
+    assert!(plan.errors[0].message.contains("PATH"));
+    assert_eq!(plan.errors[0].sources[0].path, "hosts/lab.rb");
+}

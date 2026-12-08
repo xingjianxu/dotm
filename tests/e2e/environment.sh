@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Remote shell assignments are expanded by the Arch guest.
+# shellcheck disable=SC2016
 set -euo pipefail
 umask 077
 
@@ -14,9 +16,11 @@ remote() { ssh -T -F "$config" -o ControlPath=none "$@"; }
 expect() {
     local wanted=$1 label=$2 code=0
     shift 2
-    printf '%s\t' "$label" >> "$out/commands.tsv"
-    printf '%q ' "$@" >> "$out/commands.tsv"
-    printf '\n' >> "$out/commands.tsv"
+    {
+        printf '%s\t' "$label"
+        printf '%q ' "$@"
+        printf '\n'
+    } >> "$out/commands.tsv"
     "$@" > "$out/$label.stdout" 2> "$out/$label.stderr" || code=$?
     printf '%s\t%s\t%s\n' "$label" "$wanted" "$code" >> "$out/exits.tsv"
     if [[ $wanted != "$code" ]]; then
@@ -95,7 +99,7 @@ SETUP
 
 for node in a b; do
     expect 0 "${node}-missing-inherits" remote "admin-$node" \
-        "sudo -n -u alice /usr/bin/env PATH=/before:/usr/bin UNCHECKED=untouched /usr/bin/dotm env exec -- /usr/bin/python3 '$fixture/probe.py'"
+        "sudo -n /usr/bin/runuser -u alice -- /usr/bin/env PATH=/before:/usr/bin UNCHECKED=untouched /usr/bin/dotm env exec -- /usr/bin/python3 '$fixture/probe.py'"
 done
 expect 0 build from_a 'dotm build --host lab'
 expect 0 plan-b from_a 'dotm plan --host lab --sudo --json'
@@ -118,11 +122,11 @@ done
 CHECK
     for user in alice bob; do
         expect 0 "$node-$user" remote "admin-$node" \
-            "sudo -n -u $user /usr/bin/env HOME=/fake USER=fake XDG_STATE_HOME=/wrong PATH=/usr/local/sbin:/usr/local/bin:/usr/bin UNCHECKED=untouched /usr/bin/dotm env exec -- /usr/bin/python3 '$fixture/probe.py' '' 'two words' '半'"
+            "sudo -n /usr/bin/runuser -u $user -- /usr/bin/env HOME=/fake USER=fake XDG_STATE_HOME=/wrong PATH=/usr/local/sbin:/usr/local/bin:/usr/bin UNCHECKED=untouched /usr/bin/dotm env exec -- /usr/bin/python3 '$fixture/probe.py' '' 'two words' '半'"
     done
     expect 0 "$node-action" remote "admin-$node" \
-        'home=$(getent passwd alice | cut -d: -f6); sudo -n -u alice cat "$home/env21-action.json"'
-    expect 0 "$node-exit-signal" remote "admin-$node" 'sudo -n -u alice /usr/bin/python3 -c '\''import signal,subprocess; c=["/usr/bin/dotm","env","exec","--","/usr/bin/python3","-c"]; assert subprocess.run(c+["raise SystemExit(19)"]).returncode == 19; assert subprocess.run(c+["import os,signal; os.kill(os.getpid(),signal.SIGTERM)"]).returncode == -signal.SIGTERM'\'''
+        'home=$(getent passwd alice | cut -d: -f6); sudo -n /usr/bin/runuser -u alice -- cat "$home/env21-action.json"'
+    expect 0 "$node-exit-signal" remote "admin-$node" 'sudo -n /usr/bin/runuser -u alice -- /usr/bin/python3 -c '\''import signal,subprocess; c=["/usr/bin/dotm","env","exec","--","/usr/bin/python3","-c"]; assert subprocess.run(c+["raise SystemExit(19)"]).returncode == 19; assert subprocess.run(c+["import os,signal; os.kill(os.getpid(),signal.SIGTERM)"]).returncode == -signal.SIGTERM'\'''
 done
 
 remote admin-b "sudo -n bash -s -- '$fixture'" <<'FAULT'
@@ -132,9 +136,9 @@ file="$home/.local/state/dotm/environment.json"
 mv "$file" "$file.good"
 FAULT
 expect 0 b-missing-user remote admin-b \
-    "sudo -n -u alice /usr/bin/env PATH=/usr/bin /usr/bin/dotm env exec -- /usr/bin/python3 '$fixture/probe.py'"
-remote admin-b 'home=$(getent passwd alice | cut -d: -f6); sudo -n -u alice sh -c '\''umask 077; printf invalid > "$1"'\'' sh "$home/.local/state/dotm/environment.json"'
-expect 1 b-bad-user remote admin-b 'sudo -n -u alice /usr/bin/dotm env exec -- /usr/bin/true'
+    "sudo -n /usr/bin/runuser -u alice -- /usr/bin/env PATH=/usr/bin /usr/bin/dotm env exec -- /usr/bin/python3 '$fixture/probe.py'"
+remote admin-b 'home=$(getent passwd alice | cut -d: -f6); sudo -n /usr/bin/runuser -u alice -- sh -c '\''umask 077; printf invalid > "$1"'\'' sh "$home/.local/state/dotm/environment.json"'
+expect 1 b-bad-user remote admin-b 'sudo -n /usr/bin/runuser -u alice -- /usr/bin/dotm env exec -- /usr/bin/true'
 remote admin-b 'home=$(getent passwd alice | cut -d: -f6); sudo -n mv -- "$home/.local/state/dotm/environment.json.good" "$home/.local/state/dotm/environment.json"'
 expect 0 b-pure-after remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 

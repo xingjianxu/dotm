@@ -29,7 +29,9 @@ pub enum PathRule {
         replace: Vec<String>,
     },
     Modify {
+        #[serde(default)]
         prepend: Vec<String>,
+        #[serde(default)]
         append: Vec<String>,
     },
 }
@@ -142,6 +144,7 @@ struct ScopeCandidates<'a> {
 pub(super) fn resources<'a>(
     bundle: &'a VerifiedBundle,
     desired: &mut BTreeMap<PathBuf, Option<ResolvedResource>>,
+    history: Option<&crate::state::WithdrawalRecords>,
     report: &mut Plan,
 ) {
     let mut scopes = BTreeMap::<Scope, ScopeCandidates<'a>>::new();
@@ -243,9 +246,13 @@ pub(super) fn resources<'a>(
         }
         let user = scope_candidates.user;
         let (uid, gid) = user.as_ref().map_or((0, 0), |user| (user.uid, user.gid));
-        report
-            .environment
-            .push(summarize(&file, user.as_ref(), &layer, sources));
+        report.environment.push(summarize(
+            &file,
+            user.as_ref(),
+            &layer,
+            sources,
+            history.is_some_and(|history| !history.sensitive.contains_key(&file)),
+        ));
         desired.insert(
             file.clone(),
             Some(ResolvedResource::Complete(DesiredResource {
@@ -345,9 +352,10 @@ fn summarize(
     user: Option<&TargetUser>,
     layer: &Layer,
     mut sources: BTreeMap<String, Vec<Source>>,
+    show_current: bool,
 ) -> EnvironmentPlan {
-    let before = open_snapshot(path)
-        .ok()
+    let before = show_current
+        .then(|| open_snapshot(path).ok().flatten())
         .flatten()
         .and_then(|file| serde_json::from_reader::<_, Layer>(io::BufReader::new(file)).ok())
         .map_or_else(BTreeMap::new, |current| current.values());

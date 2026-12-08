@@ -281,7 +281,7 @@ fn plan_resources(
     let mut report = Plan::default();
     accounts::plan(bundle, &mut report);
     let mut desired = resolve::resources(bundle, &mut report);
-    environment::resources(bundle, &mut desired, &mut report);
+    environment::resources(bundle, &mut desired, withdrawals, &mut report);
     // Also reserve paths whose declarations could not be resolved.
     let declared = desired
         .keys()
