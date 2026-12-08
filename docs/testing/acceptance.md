@@ -40,6 +40,20 @@ greeting=<%= params[:greeting] %>
 
 首次应用后，配置内容应当是三行 `host=lab`、`user=alice` 和 `greeting=hello`。修改发起端工作区中的问候语，即可检验旧预览的失效与重新构建。
 
+### 复跑首个里程碑
+
+按 [KVM 实验室规程](kvm.md#kvm)准备一个已有构建记录的 Arch 包。为本次运行新建一组双机覆盖盘，以及一台用于直接按 hostname 应用和原盘故障恢复的独立 VM-A。先将变量 `arch_package` 和 `product_commit` 设为此次构建的包路径和 Git 提交。
+
+```bash
+scripts/kvm/lab.sh up milestone-1
+scripts/kvm/lab.sh up milestone-1-hostname --a-only
+tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$product_commit"
+```
+
+入口会检查客体角色，在三台客体安装同一份 Arch 包，并将 [三文件 demo](../../tests/e2e/milestone/) 复制到两台 VM-A。双机中的 A 使用预设 `lab`，先在本机应用，再通过 SSH 向 B 发送同一摘要的配置包。独立 VM-A 以 hostname `lab` 执行首次应用，并通过限制 tmpfs 容量让第二个文件写入触发 `ENOSPC`。用例在同一覆盖盘解除故障后重试。
+
+每次运行的命令、退出码、输入指纹、包摘要及目标状态写入 `/data/dotm/runs/<双机运行 ID>/milestone.*/`。客体和覆盖盘保留现场。复跑用新的两个运行 ID，或按 [实验室复位规程](kvm.md#实验室入口)复位本用例的两个运行后再执行。
+
 <a id="environment-tests"></a>
 
 ## 环境变量的实施与验收顺序
