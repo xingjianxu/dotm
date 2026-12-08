@@ -216,7 +216,17 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
     accounts::plan(bundle, &mut report);
     let desired = resolve::resources(bundle, &mut report);
     // Also reserve paths whose declarations could not be resolved.
-    let declared = desired.keys().cloned().collect();
+    let declared = desired
+        .keys()
+        .cloned()
+        .chain(
+            report
+                .deferred_resources
+                .iter()
+                .filter(|resource| resource.path.is_absolute())
+                .map(|resource| resource.path.clone()),
+        )
+        .collect();
     let deferred_paths: BTreeMap<_, _> = report
         .deferred_resources
         .iter()

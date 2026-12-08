@@ -389,3 +389,82 @@ fn plan_reports_known_filesystem_conflict_before_creating_its_target_account() {
     assert_eq!(report.errors[0].path.as_deref(), Some(directory.as_path()));
     assert_eq!(report.errors[0].attribute, Some("type"));
 }
+
+#[test]
+fn plan_rejects_non_directory_parent_for_same_pending_account() {
+    let root = workspace();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/dir', content: 'file'\n  file '~/dir/child', content: 'child'\nend\n",
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(
+        report.errors[0].path.as_deref(),
+        Some(Path::new("~/dir/child"))
+    );
+    assert_eq!(report.errors[0].attribute, Some("type"));
+    assert_eq!(report.errors[0].sources.len(), 2);
+}
+
+#[test]
+fn plan_defers_merging_attributes_when_absolute_path_may_override_pending_type() {
+    let root = workspace();
+    let possible = root.path().join("config");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/config', content: mkforce('one')\n  file '~/config', content: mkforce('two')\nend\nsymlink mkforce({possible:?}), to: 'real'\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert!(
+        report
+            .deferred_resources
+            .iter()
+            .any(|item| item.account == "dotm-preview-new-account")
+    );
+}
+
+#[test]
+fn plan_defers_absolute_parent_when_pending_relative_directory_may_replace_it() {
+    let root = workspace();
+    let parent = root.path().join("settings");
+    let child = parent.join("child");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\nfile {parent:?}, content: 'file'\nfile {child:?}, content: 'child'\nfor_user('dotm-preview-new-account') {{ directory mkforce('~/settings') }}\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert!(report.resources.is_empty(), "{report:?}");
+}
+
+#[test]
+fn plan_rejects_absolute_child_when_pending_alias_cannot_make_parent_a_directory() {
+    let root = workspace();
+    let parent = root.path().join("settings");
+    let child = parent.join("child");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\nfile {parent:?}, content: 'file'\nfile {child:?}, content: 'child'\nfor_user('dotm-preview-new-account') {{ symlink mkforce('~/settings'), to: 'elsewhere' }}\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(report.errors[0].path.as_deref(), Some(child.as_path()));
+}

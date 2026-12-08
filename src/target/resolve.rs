@@ -109,7 +109,7 @@ pub(super) fn resources(
     report: &mut Plan,
 ) -> BTreeMap<PathBuf, Option<DesiredResource>> {
     let mut by_path = BTreeMap::<_, Vec<_>>::new();
-    let mut by_pending_path = BTreeMap::<_, Vec<_>>::new();
+    let mut by_pending_user = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
     for declaration in &bundle.manifest.declarations {
         let kind = match declaration.kind.as_str() {
             "file" => ResourceKind::File,
@@ -150,8 +150,10 @@ pub(super) fn resources(
             let Some(user) = resolve_user(declaration, Path::new(path), report) else {
                 if let Some(dependency) = report.deferred_resources.get(deferred_before) {
                     let path: PathBuf = Path::new(path).components().collect();
-                    by_pending_path
-                        .entry((dependency.account.clone(), path))
+                    by_pending_user
+                        .entry(dependency.account.clone())
+                        .or_default()
+                        .entry(path)
                         .or_default()
                         .push(Located {
                             declaration,
@@ -183,27 +185,132 @@ pub(super) fn resources(
             user,
         });
     }
-    // Compare declarations for the same relative path before creation. Any
-    // collision with an absolute path can only be checked against the actual home.
-    for ((_, path), candidates) in by_pending_path {
-        merge(bundle, &path, &candidates, false, report);
-    }
+    let deferred_paths = check_pending_paths(bundle, &by_pending_user, &by_path, report);
     by_path
         .into_iter()
-        .map(|(path, candidates)| {
+        .filter_map(|(path, candidates)| {
+            let non_directory = path
+                .ancestors()
+                .skip(1)
+                .find(|parent| matches!(deferred_paths.get(*parent), Some((_, false))));
+            if let Some(parent) = non_directory {
+                let mut issue = Issue::at(
+                    &path,
+                    "type",
+                    format!("declared parent {} is not a directory", parent.display()),
+                );
+                issue.sources = candidates
+                    .iter()
+                    .map(|item| source(item.declaration, None))
+                    .collect();
+                report.errors.push(issue);
+                return None;
+            }
+            let pending = path
+                .ancestors()
+                .find_map(|path| deferred_paths.get_key_value(path));
+            if let Some((ancestor, &(account, _))) = pending {
+                // Forced type conflicts within this group survive any additional declarations.
+                if let Err(issue) = select_type(&path, &candidates) {
+                    report.errors.push(issue);
+                }
+                report.deferred_resources.push(DeferredResource {
+                    account: account.to_owned(),
+                    attribute: if ancestor == &path { "path" } else { "parent" },
+                    path,
+                    sources: candidates
+                        .iter()
+                        .map(|item| source(item.declaration, None))
+                        .collect(),
+                });
+                return None;
+            }
             let resource = merge(bundle, &path, &candidates, true, report);
-            (path, resource)
+            Some((path, resource))
         })
         .collect()
 }
 
-fn merge(
+// Until a home is known, an absolute path ending in the relative components may
+// merge with those declarations. Compare properties only once that type can be
+// determined, and defer its absolute path and descendants as well.
+fn check_pending_paths<'a>(
     bundle: &VerifiedBundle,
-    path: &Path,
-    all: &[Located<'_>],
-    locate_user: bool,
+    by_user: &'a BTreeMap<String, BTreeMap<PathBuf, Vec<Located<'_>>>>,
+    absolute: &BTreeMap<PathBuf, Vec<Located<'_>>>,
     report: &mut Plan,
-) -> Option<DesiredResource> {
+) -> BTreeMap<PathBuf, (&'a str, bool)> {
+    let mut deferred = BTreeMap::new();
+    for (user, resources) in by_user {
+        let mut non_directories = BTreeMap::<PathBuf, Vec<Source>>::new();
+        for (path, candidates) in resources {
+            if let Some((parent, sources)) = path
+                .ancestors()
+                .skip(1)
+                .find_map(|parent| non_directories.get_key_value(parent))
+            {
+                let mut issue = Issue::at(
+                    path,
+                    "type",
+                    format!("declared parent {} is not a directory", parent.display()),
+                );
+                issue.sources.clone_from(sources);
+                issue
+                    .sources
+                    .extend(candidates.iter().map(|item| source(item.declaration, None)));
+                report.errors.push(issue);
+            }
+
+            let relative = path
+                .strip_prefix("~")
+                .expect("pending path is home-relative");
+            let mut may_alias = false;
+            let mut may_be_directory = false;
+            let relative_directory = candidates
+                .iter()
+                .any(|item| item.kind == ResourceKind::Directory);
+            for (absolute_path, items) in
+                absolute.iter().filter(|(path, _)| path.ends_with(relative))
+            {
+                let absolute_directory = items
+                    .iter()
+                    .any(|item| item.kind == ResourceKind::Directory);
+                let directory_possible = relative_directory || absolute_directory;
+                deferred
+                    .entry(absolute_path.clone())
+                    .and_modify(|(_, possible)| *possible |= directory_possible)
+                    .or_insert((user.as_str(), directory_possible));
+                may_alias = true;
+                may_be_directory |= absolute_directory;
+            }
+
+            if may_alias {
+                match select_type(path, candidates) {
+                    Ok(Some(selected))
+                        if selected.value != ResourceKind::Directory && !may_be_directory =>
+                    {
+                        non_directories.insert(path.to_owned(), selected.sources);
+                    }
+                    Err(issue) => report.errors.push(issue),
+                    _ => {}
+                }
+            } else if let Some(mut resource) = merge(bundle, path, candidates, false, report)
+                && resource.kind.kind() != ResourceKind::Directory
+            {
+                non_directories.insert(
+                    path.to_owned(),
+                    resource
+                        .sources
+                        .remove("type")
+                        .expect("selected resource type has sources"),
+                );
+            }
+        }
+    }
+    deferred
+}
+
+fn select_type(path: &Path, all: &[Located<'_>]) -> Result<Option<Selection<ResourceKind>>, Issue> {
     let types: Vec<_> = all
         .iter()
         .map(|candidate| Candidate {
@@ -213,12 +320,28 @@ fn merge(
             origin: None,
         })
         .collect();
-    let selected = choose(&types, path, "type")
+    choose(&types, path, "type").map(|selected| {
+        selected.map(|selected| Selection {
+            value: *selected.value,
+            index: selected.index,
+            sources: selected.sources,
+        })
+    })
+}
+
+fn merge(
+    bundle: &VerifiedBundle,
+    path: &Path,
+    all: &[Located<'_>],
+    locate_user: bool,
+    report: &mut Plan,
+) -> Option<DesiredResource> {
+    let selected = select_type(path, all)
         .map_err(|issue| report.errors.push(issue))
         .ok()??;
     let winner = selected.index;
     let mut sources = BTreeMap::from([("type", selected.sources)]);
-    let selected = *selected.value;
+    let selected = selected.value;
 
     let errors_before = report.errors.len();
     let incomplete_before = report.incomplete_reasons.len();
@@ -330,15 +453,14 @@ fn merge(
         let gid = select(&groups, path, "group", &mut sources, report).copied();
         (mode, uid, gid)
     };
-    if !locate_user
-        || report.errors.len() != errors_before
-        || report.incomplete_reasons.len() != incomplete_before
+    if report.errors.len() != errors_before || report.incomplete_reasons.len() != incomplete_before
     {
         return None;
     }
     // An absolute target is already located. Only the winning type needs an account.
     let user = match &all[winner].user {
         Some(user) => Some(user.clone()),
+        None if !locate_user => None,
         None => {
             let deferred_before = report.deferred_resources.len();
             match resolve_user(all[winner].declaration, path, report) {

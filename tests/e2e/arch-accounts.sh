@@ -15,6 +15,7 @@ operator=dotm_member
 new=dotm_new15
 missing=dotm_missing15
 late=dotm_late15
+merged=dotm_merge15
 alice_home=/srv/home/alice
 db=/var/lib/dotm/state.db
 sudo_log=/var/log/dotm-arch-accounts.log
@@ -66,6 +67,7 @@ pacman -Q dotm shadow systemd sudo
 account_missing "$new"
 account_missing "$missing"
 account_missing "$late"
+account_missing "$merged"
 install -d -m 0755 /srv/home
 usermod --move-home --home "$alice_home" alice
 chmod 0755 "$alice_home"
@@ -100,6 +102,19 @@ grep -q 'dotm_missing15.*does not exist' "$base/unensured.err"
 account_missing "$new"
 account_missing "$missing"
 printf 'An unensured account stopped writes, binding and sudo.\n'
+
+manifest <<'RUBY'
+ensure_user 'dotm_new15'
+for_user 'dotm_new15' do
+  file '~/dir', content: 'not a directory'
+  file '~/dir/child', content: 'cannot write'
+end
+RUBY
+invoke 4 parent-conflict apply
+grep -q 'declared parent ~/dir is not a directory' "$base/parent-conflict.err"
+[[ $(attempts) == "$before" && $(sql 'SELECT count(*) FROM apply_runs') == 0 ]]
+account_missing "$new"
+printf 'The known relative parent conflict stopped account creation before sudo.\n'
 
 manifest <<'RUBY'
 default_user 'alice'
@@ -216,3 +231,88 @@ invoke 0 late-retry apply
 [[ $(< "$prospective_home/.dotm-late15") == recovered ]]
 [[ $(sql "SELECT count(*) FROM apply_run_accounts WHERE name='$late' AND operation='create'") == 1 ]]
 printf 'Late conflict preserved the new account and prior successful run. Retry applied without recreating it.\n'
+
+merged_home=$(useradd -D | sed -n 's/^HOME=//p')/$merged
+manifest <<RUBY
+ensure_user '$merged'
+for_user('$merged') do
+  file '~/.dotm-merged15', content: mkforce('first')
+  file '~/.dotm-merged15', content: mkforce('second')
+end
+symlink mkforce('$merged_home/.dotm-merged15'), to: 'selected'
+RUBY
+invoke 0 merge-plan plan
+account_missing "$merged"
+invoke 0 merge-apply apply
+[[ $(readlink "$merged_home/.dotm-merged15") == selected ]]
+printf 'The absolute forced link selected the final type after resolving the new home.\n'
+
+if command -v pkcheck >/dev/null; then
+    action=org.freedesktop.login1.set-self-linger
+    self_marker=/var/lib/systemd/linger/$operator
+    rule=/etc/polkit-1/rules.d/20-dotm-issue15-linger-test.rules
+
+    check_self_policy() {
+        # shellcheck disable=SC2016
+        runuser -u "$operator" -- bash -c '
+            stat=$(cat "/proc/$$/stat")
+            read -ra fields <<< "$(printf "%s" "$stat" | sed "s/^.*) //")"
+            exec pkcheck --action-id "$1" --process "$$,${fields[19]},$UID"
+        ' check-policy "$action"
+    }
+
+    wait_for_policy() {
+        local expected=$1 code
+        for _ in {1..30}; do
+            code=0
+            check_self_policy > "$base/polkit-policy-$expected.log" 2>&1 || code=$?
+            if [[ $code == "$expected" ]]; then
+                return 0
+            fi
+            sleep 0.2
+        done
+        cat "$base/polkit-policy-$expected.log" >&2
+        return 1
+    }
+
+    wait_for_policy 0
+    before=$(attempts)
+    printf "ensure_user '%s', linger: true\n" "$operator" | manifest
+    invoke 0 allow-self-linger apply
+    [[ $(attempts) == "$before" && -e $self_marker ]]
+    [[ $(loginctl show-user --property=Linger --value "$operator") == yes ]]
+    printf 'The default polkit policy authorized self linger without sudo.\n'
+
+    [[ ! -e $rule ]]
+    trap 'rm -f "$rule"' EXIT
+    cat > "$base/polkit-rule" <<'POLKIT'
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.freedesktop.login1.set-self-linger" &&
+        subject.user === "dotm_member") {
+        return polkit.Result.NO;
+    }
+});
+POLKIT
+    install -m 0644 "$base/polkit-rule" "$rule"
+    wait_for_policy 1
+    printf "ensure_user '%s', linger: false\n" "$operator" | manifest
+    invoke 0 deny-self-linger apply
+    [[ $(attempts) == $((before + 1)) && ! -e $self_marker ]]
+    printf 'Explicit policy denial requested one sudo before changing linger.\n'
+
+    rm -f "$rule"
+    trap - EXIT
+    wait_for_policy 0
+    # An unexpected directory at the marker makes the real logind write fail.
+    mkdir "$self_marker"
+    trap 'rmdir "$self_marker"' EXIT
+    before=$(attempts)
+    last_success=$(sql 'SELECT run_id FROM last_success')
+    invoke 1 fail-at-logind apply
+    grep -q 'disable-linger failed' "$base/fail-at-logind.err"
+    [[ $(attempts) == "$before" && -d $self_marker ]]
+    [[ $(sql 'SELECT run_id FROM last_success') == "$last_success" ]]
+    printf 'A logind write failure was reported without retrying with sudo.\n'
+    rmdir "$self_marker"
+    trap - EXIT
+fi

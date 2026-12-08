@@ -1,14 +1,16 @@
-use std::io;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::{fs, io};
 
-use nix::unistd::{AccessFlags, faccessat, geteuid};
+use nix::unistd::{AccessFlags, faccessat, geteuid, getuid};
 
 use crate::target::accounts::{AccountPlan, LingerPlan, account_issue, linger_enabled};
 use crate::target::{Issue, Plan, TargetUser};
 
 const USERADD: &str = "/usr/bin/useradd";
 const LOGINCTL: &str = "/usr/bin/loginctl";
+const PKCHECK: &str = "/usr/bin/pkcheck";
+const SELF_LINGER: &str = "org.freedesktop.login1.set-self-linger";
 
 pub(super) fn preflight(plan: &mut Plan) {
     for index in 0..plan.accounts.len() {
@@ -38,8 +40,8 @@ pub(super) fn preflight(plan: &mut Plan) {
             .as_ref()
             .filter(|linger| linger.needs_change())
         {
-            let check = usable_login_manager();
-            let permission = check.is_ok() && !geteuid().is_root();
+            let check = usable_login_manager().and_then(|()| can_set_linger(account.user.as_ref()));
+            let permission = matches!(check, Ok(false));
             if check.is_err() || permission {
                 let message = check.err().map_or_else(
                     || "changing linger requires administrator privileges".to_owned(),
@@ -136,6 +138,46 @@ fn usable_login_manager() -> io::Result<()> {
             "query login manager",
             &output,
         )))
+    }
+}
+
+fn can_set_linger(user: Option<&TargetUser>) -> io::Result<bool> {
+    let uid = geteuid();
+    if uid.is_root() {
+        return Ok(true);
+    }
+    if !user.is_some_and(|user| user.uid == uid.as_raw()) {
+        return Ok(false);
+    }
+
+    // pkcheck requires all three fields to identify this process without a PID reuse race.
+    let stat = fs::read_to_string("/proc/self/stat")?;
+    let start_time = stat
+        .rsplit_once(") ")
+        .and_then(|(_, fields)| fields.split_whitespace().nth(19))
+        .and_then(|field| field.parse::<u64>().ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cannot determine process start time for linger authorization",
+            )
+        })?;
+    let process = format!("{},{start_time},{}", std::process::id(), getuid().as_raw());
+    let output = match command(PKCHECK)
+        .args(["--action-id", SELF_LINGER, "--process", &process])
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1..=3) => Ok(false),
+        _ => Err(io::Error::other(command_error(
+            "check linger authorization",
+            &output,
+        ))),
     }
 }
 
