@@ -11,7 +11,7 @@ use crate::state::WithdrawalRecords;
 
 use super::environment::{PathRule, ResolvedLayer};
 use super::resolve::ResolvedResource;
-use super::{DesiredKind, DesiredResource, Issue, Plan, Source, resolve};
+use super::{DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, resolve};
 
 const SERVICES: [&str; 5] = ["login", "sshd", "lightdm", "sddm", "gdm-password"];
 const LOCAL: &str = "/etc/pam.d";
@@ -29,6 +29,7 @@ pub(crate) struct Edit {
     pub service: String,
     pub expected: Option<String>,
     vendor: Option<(PathBuf, String)>,
+    references: BTreeSet<PathBuf>,
     pub block: String,
 }
 
@@ -95,7 +96,16 @@ pub(super) fn resources(
                 .cloned(),
         );
     }
+    let mut protected = reserved.clone();
+    if !desired.is_empty()
+        && let Some(history) = history
+    {
+        for path in history.pam_blocks.keys() {
+            retained_references(path, &mut protected);
+        }
+    }
     if services.is_empty() {
+        check_planned_paths(&protected, desired, report);
         return reserved;
     }
     let sources: Vec<_> = services.values().flatten().cloned().collect();
@@ -114,6 +124,8 @@ pub(super) fn resources(
         match prepare_service(service, history) {
             Ok((path, bytes, edit)) => {
                 add_generated(&path, bytes, &sources, desired, report);
+                protected.insert(path.clone());
+                protected.extend(edit.references.iter().cloned());
                 report.pam_edits.insert(path, edit);
             }
             Err((path, error)) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -132,7 +144,7 @@ pub(super) fn resources(
         .find(|layer| layer.user.is_none())
         .and_then(|layer| layer.layer.path.as_ref());
     for layer in layers {
-        add_layer(layer, system_path, &mut session, desired, report);
+        protected.extend(add_layer(layer, system_path, &mut session, desired, report));
     }
     add_generated(
         Path::new(SESSION),
@@ -141,6 +153,8 @@ pub(super) fn resources(
         desired,
         report,
     );
+    protected.insert(PathBuf::from(SESSION));
+    check_planned_paths(&protected, desired, report);
     reserved
 }
 
@@ -150,7 +164,8 @@ fn add_layer(
     session: &mut String,
     desired: &mut BTreeMap<PathBuf, Option<ResolvedResource>>,
     report: &mut Plan,
-) {
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
     let stem = layer.user.as_ref().map_or_else(
         || "system".to_owned(),
         |account| format!("users/{}", account.uid),
@@ -210,6 +225,7 @@ fn add_layer(
             env_path.display()
         ));
         add_generated(&env_path, plain.into_bytes(), &sources, desired, report);
+        paths.push(env_path);
     }
     if !dynamic.is_empty() {
         let path = Path::new(DATA).join(format!("{stem}.conf"));
@@ -218,6 +234,7 @@ fn add_layer(
             path.display()
         ));
         add_generated(&path, dynamic.into_bytes(), &sources, desired, report);
+        paths.push(path);
     }
     if let Some(account) = &layer.user
         && !rules.is_empty()
@@ -233,6 +250,7 @@ fn add_layer(
     for rule in rules {
         session.push_str(&rule);
     }
+    paths
 }
 
 fn write_literal(out: &mut String, name: &str, value: &str) -> bool {
@@ -324,6 +342,97 @@ fn add_generated(
     );
 }
 
+fn retained_references(path: &Path, protected: &mut BTreeSet<PathBuf>) {
+    let Ok(Some(bytes)) = read_trusted(path) else {
+        return;
+    };
+    let Ok(mut text) = String::from_utf8(bytes) else {
+        return;
+    };
+    if let Ok(Some((start, end))) = marker_range(&text) {
+        text.replace_range(start..end, "");
+    }
+    // Retain dependencies of existing session stacks even when the current
+    // bundle no longer mentions login_env. A later withdrawal removes them.
+    let Some(service) = path.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let _ = locate(
+        &text,
+        false,
+        &mut BTreeSet::from([service.to_owned()]),
+        protected,
+    );
+}
+
+fn check_planned_paths(
+    protected: &BTreeSet<PathBuf>,
+    desired: &BTreeMap<PathBuf, Option<ResolvedResource>>,
+    report: &mut Plan,
+) {
+    let mut required = BTreeMap::new();
+    for file in protected {
+        required.insert(file.as_path(), ResourceKind::File);
+        for parent in file.ancestors().skip(1) {
+            required.entry(parent).or_insert(ResourceKind::Directory);
+        }
+    }
+    for (path, kind) in required {
+        let Some(resource) = desired.get(path) else {
+            continue;
+        };
+        let (result, sources) = match resource {
+            Some(ResolvedResource::Complete(resource)) => (
+                trusted_final_attributes(resource, kind),
+                resource.sources.values().flatten().cloned().collect(),
+            ),
+            Some(ResolvedResource::TypeOnly(shape)) => (Ok(false), shape.sources.clone()),
+            None => continue, // An unresolved declaration already has a diagnostic.
+        };
+        match result {
+            Ok(true) => (),
+            Ok(false) => {
+                let detail = if kind == ResourceKind::Directory {
+                    "PAM path requires a root-owned directory without group or other write access"
+                } else {
+                    "PAM path requires a root-owned regular file without group or other write access"
+                };
+                report.errors.push(issue(path, detail, &sources));
+            }
+            Err(error) => report.incomplete(
+                issue(path, &error.to_string(), &sources),
+                error.kind() == io::ErrorKind::PermissionDenied,
+            ),
+        }
+    }
+}
+
+fn trusted_final_attributes(
+    resource: &DesiredResource,
+    expected: ResourceKind,
+) -> io::Result<bool> {
+    if resource.kind.kind() != expected {
+        return Ok(false);
+    }
+    // Omitted properties preserve an existing entry of the same type. A new
+    // managed directory uses the usual root/0755 defaults in the PAM apply.
+    let current = super::observe_path(&resource.path, false)?
+        .metadata
+        .filter(|metadata| ResourceKind::from_metadata(metadata) == expected);
+    let uid = resource
+        .uid
+        .or_else(|| current.as_ref().map(MetadataExt::uid))
+        .unwrap_or(0);
+    let mode = resource
+        .mode
+        .or_else(|| current.as_ref().map(MetadataExt::mode))
+        .unwrap_or(0o755);
+    let gid = resource
+        .gid
+        .or_else(|| current.as_ref().map(MetadataExt::gid));
+    Ok(uid == 0 && mode & 0o022 == 0 && (expected == ResourceKind::Directory || gid == Some(0)))
+}
+
 fn issue(path: &Path, message: &str, sources: &[Source]) -> Issue {
     let mut issue = Issue::at(
         path,
@@ -374,8 +483,14 @@ fn prepare_service(
     if let Some((start, end)) = block {
         text.replace_range(start..end, "");
     }
-    let anchors = locate(&text, true, &mut BTreeSet::from([service.to_owned()]))
-        .map_err(|error| (source.clone(), error))?;
+    let mut references = BTreeSet::from([source.clone()]);
+    let anchors = locate(
+        &text,
+        true,
+        &mut BTreeSet::from([service.to_owned()]),
+        &mut references,
+    )
+    .map_err(|error| (source.clone(), error))?;
     let offset = anchors.systemd.or(anchors.environment).ok_or_else(|| {
         (
             source,
@@ -395,6 +510,7 @@ fn prepare_service(
             service: service.to_owned(),
             expected,
             vendor,
+            references,
             block: digest,
         },
     ))
@@ -511,7 +627,12 @@ struct Anchors {
     environment: Option<usize>,
 }
 
-fn locate(text: &str, top: bool, visited: &mut BTreeSet<String>) -> io::Result<Anchors> {
+fn locate(
+    text: &str,
+    top: bool,
+    visited: &mut BTreeSet<String>,
+    references: &mut BTreeSet<PathBuf>,
+) -> io::Result<Anchors> {
     let mut anchors = Anchors::default();
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
@@ -561,8 +682,10 @@ fn locate(text: &str, top: bool, visited: &mut BTreeSet<String>) -> io::Result<A
                 let (path, bytes) = read_stack(module).map_err(|(path, error)| {
                     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
                 })?;
+                references.insert(path.clone());
+                references.insert(Path::new(LOCAL).join(module));
                 let nested = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-                let nested = locate(nested, false, visited).map_err(|error| {
+                let nested = locate(nested, false, visited, references).map_err(|error| {
                     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
                 })?;
                 visited.remove(module);
@@ -617,14 +740,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_untrusted_final_ancestors_and_keeps_narrow_root_permissions() {
+        let base = tempfile::tempdir().unwrap();
+        let ancestor = base.path().join("pam");
+        let protected = BTreeSet::from([ancestor.join("users/1000.env")]);
+        for (kind, uid, mode, rejected) in [
+            (DesiredKind::Directory, Some(1000), Some(0o755), true),
+            (DesiredKind::Directory, Some(0), Some(0o775), true),
+            (
+                DesiredKind::File { content: None },
+                Some(0),
+                Some(0o600),
+                true,
+            ),
+            (DesiredKind::Directory, Some(0), Some(0o700), false),
+        ] {
+            let desired = BTreeMap::from([(
+                ancestor.clone(),
+                Some(ResolvedResource::Complete(DesiredResource {
+                    path: ancestor.clone(),
+                    kind,
+                    user: None,
+                    uid,
+                    mode,
+                    gid: None,
+                    sources: BTreeMap::new(),
+                })),
+            )]);
+            let mut plan = Plan::default();
+            check_planned_paths(&protected, &desired, &mut plan);
+            assert_eq!(!plan.errors.is_empty(), rejected);
+            if rejected {
+                assert_eq!(plan.errors[0].path.as_ref(), Some(&ancestor));
+            }
+        }
+    }
+
+    #[test]
     fn retains_session_boundaries_and_refuses_complex_controls() {
         let direct = "# session note\nauth required pam_unix.so\nsession required pam_env.so\n-session optional pam_systemd.so\n";
-        let anchors = locate(direct, true, &mut BTreeSet::new()).unwrap();
+        let anchors = locate(direct, true, &mut BTreeSet::new(), &mut BTreeSet::new()).unwrap();
         assert_eq!(anchors.systemd, direct.find("-session"));
         assert_eq!(anchors.environment, anchors.systemd);
         let complex =
             "session [success=1 default=ignore] pam_permit.so\nsession required pam_env.so\n";
-        assert!(locate(complex, true, &mut BTreeSet::new()).is_err());
+        assert!(locate(complex, true, &mut BTreeSet::new(), &mut BTreeSet::new()).is_err());
         let managed = format!("{BLOCK}{direct}");
         assert_eq!(marker_range(&managed).unwrap(), Some((0, BLOCK.len())));
         assert!(marker_range(&format!("{managed}{BLOCK}")).is_err());

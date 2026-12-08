@@ -63,7 +63,7 @@ Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋
 
 | 用途 | 写入及读取约定 |
 |---|---|
-| PAM 登录环境 | 普通字面变量生成 `/etc/dotm/environment/pam/system.env` 和 `users/<uid>.env`；涉及 `PATH` 的 `prepend`/`append` 动态拼接时，另生成符合 `pam_env.conf` 语法的 `/etc/dotm/environment/pam/system.conf` 和 `users/<uid>.conf`（利用 `PATH OVERRIDE=...:${PATH}:...` 叠加既有值）。所有文件及父目录由 root 管理，普通账号不能改写，PAM 引用路径绝不指向用户家目录。 |
+| PAM 登录环境 | 普通字面变量生成 `/etc/dotm/environment/pam/system.env` 和 `users/<uid>.env`；涉及 `PATH` 的 `prepend`/`append` 动态拼接时，另生成符合 `pam_env.conf` 语法的 `/etc/dotm/environment/pam/system.conf` 和 `users/<uid>.conf`（利用 `PATH OVERRIDE=...:${PATH}:...` 叠加既有值）。所有文件及父目录由 root 管理，普通账号不能改写，PAM 引用路径绝不指向用户家目录。预检同时核对当前包对活动或仍被引用路径及其祖先所声明的最终类型和权限，避免由同包的目录声明放宽保护。 |
 | systemd 用户服务 | 按上表生成 `60-dotm-system.conf` 和 `70-dotm-user.conf`。用户片段只含该账号的覆盖项。`PATH` 的 `prepend`/`append` 使用 systemd `environment.d` 原生支持的 `${PATH:+:${PATH}}` 语法安全拼接。按目标用户管理器启动时采用的 XDG 配置目录定位，避免使用发起端或 sudo 进程自己的 XDG 值。报告其他优先级更高的配置文件对同名键的已知覆盖。 |
 | 指定的服务 | 在对应系统或用户 unit 配置目录写 `<unit>.d/60-dotm-environment.conf`。其 `[Service]` 段通过 `EnvironmentFile=` 指向独立的值文件。系统服务的值文件在 `/etc/dotm/environment/units/`；用户服务的值文件在该账号实际配置目录下的 `dotm/environment/units/`。文件名由经校验的 unit 标识编码得到，路径按 systemd 规则转义。由于 `EnvironmentFile=` 不支持运行期变量展开，unit 专用 `PATH` 仅接受完整替换，或在预检时基于已知基准拼接；遇到不支持的动态 `prepend`/`append` 直接在预检报错。只接受适用的 `.service`，定时任务的环境写到被触发的服务。 |
 | 显式启动程序 | 系统默认值另写 `/etc/dotm/environment/exec.json`。有覆盖项的用户另有一份仅自己可读写的 `~/.local/state/dotm/environment.json`，固定相对路径以目标账号的实际家目录为准。两份 JSON 均含格式版本、普通变量映射和结构化的 `path` 规则（`replace` 或 `prepend`/`append` 数组），由 `env exec` 在进程启动时直接叠加到继承环境。用户文件只供该账号的 `env exec` 使用，PAM、提权过程和系统服务均不读取它。 |
