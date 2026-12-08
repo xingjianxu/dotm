@@ -7,7 +7,11 @@ use serde_json::Value;
 
 use crate::bundle::{self, BundleError, VerifiedBundle};
 
-const FRAME_VERSION: u32 = 1;
+pub mod ssh;
+
+const STANDARD_FRAME_VERSION: u32 = 1;
+// A receiver that lacks preview support must reject this before applying anything.
+const APPLY_PLAN_FRAME_VERSION: u32 = 2;
 
 #[derive(Deserialize, Serialize)]
 struct Header<'a> {
@@ -20,6 +24,7 @@ struct Header<'a> {
 pub struct Request {
     pub sha256: String,
     pub bundle: VerifiedBundle,
+    pub show_apply_plan: bool,
 }
 
 pub fn receive(mut input: impl BufRead) -> Result<Request, BundleError> {
@@ -31,9 +36,11 @@ pub fn receive(mut input: impl BufRead) -> Result<Request, BundleError> {
     }
     let header: Header<'_> = serde_json::from_slice(&line)
         .map_err(|error| BundleError::Invalid(format!("stdin control frame: {error}")))?;
-    if header.frame_version != FRAME_VERSION {
-        return Err(invalid("unsupported frame_version"));
-    }
+    let show_apply_plan = match header.frame_version {
+        STANDARD_FRAME_VERSION => false,
+        APPLY_PLAN_FRAME_VERSION => true,
+        _ => return Err(invalid("unsupported frame_version")),
+    };
     if !bundle::is_sha256(&header.expect_sha256) {
         return Err(invalid(
             "expect_sha256 must be 64 lowercase hexadecimal characters",
@@ -57,14 +64,28 @@ pub fn receive(mut input: impl BufRead) -> Result<Request, BundleError> {
     Ok(Request {
         sha256: header.expect_sha256.into_owned(),
         bundle,
+        show_apply_plan,
     })
 }
 
-pub fn send(mut output: impl Write, bytes: &[u8], sha256: &str) -> std::io::Result<()> {
+pub fn send(output: impl Write, bytes: &[u8], sha256: &str) -> std::io::Result<()> {
+    send_request(output, bytes, sha256, false)
+}
+
+pub fn send_request(
+    mut output: impl Write,
+    bytes: &[u8],
+    sha256: &str,
+    show_apply_plan: bool,
+) -> std::io::Result<()> {
     serde_json::to_writer(
         &mut output,
         &Header {
-            frame_version: FRAME_VERSION,
+            frame_version: if show_apply_plan {
+                APPLY_PLAN_FRAME_VERSION
+            } else {
+                STANDARD_FRAME_VERSION
+            },
             expect_sha256: sha256.into(),
             bundle_size: bytes.len() as u64,
             delete_decisions: Vec::new(),
