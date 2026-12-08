@@ -1,0 +1,330 @@
+# Keep the protocol on the original stdout descriptor. Ruby scripts and their
+# own subprocesses can use stdout normally without writing into the protocol.
+protocol = STDOUT.dup
+STDOUT.reopen(STDERR)
+
+require "json"
+
+if (RUBY_VERSION.split(".").first(2).map(&:to_i) <=> [3, 2]) < 0
+  protocol.puts JSON.generate(status: "error", diagnostic: "requires system Ruby 3.2 or newer; found #{RUBY_VERSION}")
+  exit 2
+end
+
+module Dotm
+  class EvaluationError < StandardError; end
+
+  Entry = Data.define(:path, :resources)
+  Modifier = Data.define(:kind, :value)
+
+  class Template < String
+    attr_reader :path
+
+    def initialize(path, bytes)
+      super(bytes)
+      @path = path
+    end
+  end
+
+  class Evaluation
+    attr_reader :host
+
+    def initialize(host, host_path, missing_host_path)
+      @host = host
+      @host_entry = Entry.new(host_path, "hosts/#{host}")
+      @workspace = Dir.pwd
+      @declarations = []
+      @file_bytes = {}
+      @read_files = {}
+      @missing_paths = {missing_host_path => true}
+      @next_order = 0
+    end
+
+    def run
+      Context.new(self, @host_entry).evaluate
+      {
+        host: host,
+        declarations: @declarations,
+        inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort}
+      }
+    end
+
+    def feature_entry(name)
+      unless name.is_a?(String) && !name.empty? && !name.include?("/") &&
+          !name.include?("\0") && ![".", ".."].include?(name)
+        raise EvaluationError, "invalid feature name: #{name.inspect}"
+      end
+
+      resources = "features/#{name}"
+      candidates = ["#{resources}.rb", "#{resources}/feature.rb"]
+      present = candidates.select { |path| present?(path) }
+      case present.size
+      when 0
+        raise EvaluationError, "no feature #{name.inspect}; checked #{candidates.join(' and ')}"
+      when 2
+        raise EvaluationError, "two entries for feature #{name.inspect}: #{candidates.join(' and ')}"
+      end
+      Entry.new(present.first, resources)
+    end
+
+    def present?(path)
+      return true if @file_bytes.key?(path)
+      return false if @missing_paths.key?(path)
+
+      File.lstat(File.join(@workspace, path))
+      true
+    rescue Errno::ENOENT, Errno::ENOTDIR
+      @missing_paths[path] = true
+      false
+    end
+
+    def read(path)
+      @file_bytes.fetch(path) do
+        absolute = File.join(@workspace, path)
+        raise EvaluationError, "not a regular input file: #{path}" unless File.stat(absolute).file?
+
+        bytes = File.binread(absolute).freeze
+        @read_files[path] = Digest::SHA256.hexdigest(bytes)
+        @file_bytes[path] = bytes
+      rescue SystemCallError => error
+        raise EvaluationError, "cannot read #{path}: #{error.message}"
+      end
+    end
+
+    def resource_path(entry, name)
+      unless name.is_a?(String) && !name.empty? && !name.start_with?("/")
+        raise EvaluationError, "resource path must be relative to #{entry.resources}: #{name.inspect}"
+      end
+
+      directory = File.join(@workspace, entry.resources)
+      absolute = File.absolute_path(name, directory)
+      unless absolute.start_with?("#{directory}/")
+        raise EvaluationError, "resource path leaves #{entry.resources}: #{name.inspect}"
+      end
+
+      "#{entry.resources}/#{absolute.delete_prefix("#{directory}/")}"
+    end
+
+    def feature_call(name, site)
+      order = @next_order
+      @next_order += 1
+      {name: name, site: site, order: order}
+    end
+
+    def declare(declaration)
+      @declarations << declaration
+    end
+  end
+
+  class Context
+    UNSET = Object.new.freeze
+
+    attr_reader :params
+
+    def initialize(evaluation, entry, feature_calls = [], user = nil, arguments = {})
+      @evaluation = evaluation
+      @entry = entry
+      @feature_calls = feature_calls
+      @default_user = user
+      @arguments = arguments
+      @params = {}
+    end
+
+    def evaluate
+      evaluate_file(@entry.path)
+      imports = "#{@entry.resources}/imports.rb"
+      evaluate_file(imports) if @evaluation.present?(imports)
+
+      unknown = @arguments.keys - params.keys
+      unless unknown.empty?
+        raise EvaluationError, "#{@entry.path}: unknown feature parameter(s): #{unknown.join(', ')}"
+      end
+    end
+
+    def host_id
+      @evaluation.host
+    end
+
+    def target_user
+      @user_override || @default_user
+    end
+
+    def default_user(user)
+      raise EvaluationError, "default_user is only available in host declarations" unless @feature_calls.empty?
+
+      @default_user = validate_user(user)
+    end
+
+    def for_user(user)
+      previous = @user_override
+      @user_override = validate_user(user)
+      yield
+    ensure
+      @user_override = previous
+    end
+
+    def param(name, required: false, default: UNSET)
+      unless !@feature_calls.empty? && name.is_a?(Symbol)
+        raise EvaluationError, "param requires a symbol in a feature"
+      end
+      raise EvaluationError, "duplicate feature parameter #{name.inspect}" if params.key?(name)
+
+      params[name] = if @arguments.key?(name)
+        @arguments[name]
+      elsif !default.equal?(UNSET)
+        default
+      elsif required
+        raise EvaluationError, "missing required feature parameter #{name.inspect}"
+      end
+    end
+
+    def feature(name, **arguments)
+      site = source_location
+      call = @evaluation.feature_call(name, site)
+      calls = @feature_calls + [call]
+      if @feature_calls.any? { |ancestor| ancestor[:name] == name }
+        trace = calls.map { |item| "#{item[:name]} (#{item[:site].values.join(':')})" }
+        raise EvaluationError, "feature cycle: #{trace.join(' -> ')}"
+      end
+
+      entry = @evaluation.feature_entry(name)
+      Context.new(@evaluation, entry, calls, target_user, arguments).evaluate
+    end
+
+    def packages(*names)
+      declare("packages", names)
+    end
+
+    def aur_packages(*names)
+      declare("aur_packages", names)
+    end
+
+    def ensure_user(user, **attributes)
+      declare("ensure_user", [validate_user(user)], attributes)
+    end
+
+    def file(path, source: UNSET, content: UNSET, **attributes)
+      if !source.equal?(UNSET) && !content.equal?(UNSET)
+        raise EvaluationError, "file accepts only one of source and content"
+      end
+
+      validate_target_path(path)
+      body = if !source.equal?(UNSET)
+        resource, priority = priority_value(source)
+        resource = @evaluation.resource_path(@entry, resource)
+        file_content(@evaluation.read(resource), {kind: "source", path: resource}, priority)
+      elsif !content.equal?(UNSET)
+        value, priority = priority_value(content)
+        if value.is_a?(Template)
+          file_content(value, {kind: "template", path: value.path}, priority)
+        else
+          file_content(value.to_s, {kind: "literal"}, priority)
+        end
+      end
+      declare("file", [path], attributes, body)
+    end
+
+    def directory(path, **attributes)
+      validate_target_path(path)
+      declare("directory", [path], attributes)
+    end
+
+    def symlink(path, to:, **attributes)
+      validate_target_path(path)
+      declare("symlink", [path], attributes.merge(to: to))
+    end
+
+    def template(name)
+      path = @evaluation.resource_path(@entry, name)
+      erb = ERB.new(@evaluation.read(path).dup.force_encoding(Encoding::UTF_8))
+      erb.filename = path
+      Template.new(path, erb.result(binding))
+    end
+
+    def mkdefault(value)
+      Modifier.new("default", value)
+    end
+
+    def mkforce(value)
+      Modifier.new("force", value)
+    end
+
+    private
+
+    def evaluate_file(path)
+      code = @evaluation.read(path).dup.force_encoding(Encoding::UTF_8)
+      instance_eval(code, path, 1)
+    end
+
+    def validate_user(user)
+      unless user.is_a?(String) && !user.empty?
+        raise EvaluationError, "target user must be a nonempty string"
+      end
+      user.dup.freeze
+    end
+
+    def validate_target_path(path)
+      value, = priority_value(path)
+      unless value.is_a?(String) && !value.empty? && !value.include?("\0")
+        raise EvaluationError, "target path must be a nonempty path string"
+      end
+      if value.start_with?("~") && target_user.nil?
+        raise EvaluationError, "target path #{value.inspect} requires a target user"
+      end
+    end
+
+    def priority_value(value)
+      return [value, "normal"] unless value.is_a?(Modifier)
+
+      unless ["default", "force"].include?(value.kind) && !value.value.is_a?(Modifier)
+        raise EvaluationError, "expected one default or force priority"
+      end
+      [value.value, value.kind]
+    end
+
+    def file_content(bytes, origin, priority)
+      {bytes: [bytes].pack("m0"), origin: origin, priority: priority}
+    end
+
+    def source_location
+      location = caller_locations.find { |frame| frame.path != __FILE__ }
+      {path: location.path, line: location.lineno}
+    end
+
+    def declare(kind, arguments, attributes = {}, content = nil)
+      @evaluation.declare({
+        kind: kind,
+        arguments: encode(arguments),
+        attributes: encode(attributes),
+        target_user: target_user,
+        source: source_location,
+        feature_calls: @feature_calls,
+        content: content
+      })
+    end
+
+    def encode(value)
+      case value
+      when Modifier then {"$dotm" => value.kind, "value" => encode(value.value)}
+      when Array then value.map { |item| encode(item) }
+      when Hash then value.transform_values { |item| encode(item) }
+      when String then value.dup
+      else value
+      end
+    end
+  end
+end
+
+begin
+  require "digest/sha2"
+  require "erb"
+  evaluation = Dotm::Evaluation.new(*ARGV).run
+  protocol.puts JSON.generate(status: "success", evaluation: evaluation)
+rescue StandardError, ScriptError => error
+  locations = error.backtrace_locations.to_a
+    .reject { |frame| frame.path == __FILE__ || frame.path.start_with?("<internal:") }
+    .map { |frame| "#{frame.path}:#{frame.lineno}" }
+    .uniq
+  diagnostic = ([error.message] + locations.map { |location| "  at #{location}" }).join("\n")
+  protocol.puts JSON.generate(status: "error", diagnostic: diagnostic)
+  exit 2
+end

@@ -1,0 +1,317 @@
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+fn put(workspace: &Path, path: &str, content: impl AsRef<[u8]>) {
+    let path = workspace.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn build(workspace: &Path, hosts: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    command
+        .current_dir(workspace)
+        .env("RUBYOPT", "-rdoes_not_exist")
+        .env("GEM_HOME", "/invalid-gem-home")
+        .env("GEM_PATH", "/invalid-gem-path")
+        .env("BUNDLE_GEMFILE", "/invalid-gemfile")
+        .env("BUNDLE_DOTM_TEST", "also-scrubbed")
+        .arg("build");
+    for host in hosts {
+        command.args(["--host", host]);
+    }
+    command.output().unwrap()
+}
+
+fn evaluation(output: &Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn renders_mixed_entrypoints_for_each_user_and_tracks_inputs() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let host = "default_user 'alice'\nfeature 'parent', greeting: 'hello'\nfor_user 'bob' do\n  feature 'parent', greeting: 'bye'\nend\n";
+    let parent = "param :greeting, required: true\nfeature 'demo', greeting: params[:greeting]\n";
+    let demo = "param :greeting, required: true\ndirectory '~/.config/dotm-demo', mode: 0o700\nfile '~/.config/dotm-demo/config', content: template('config.erb'), mode: 0o600\nfile '~/.local/bin/demo', source: 'demo.bin'\n";
+    let erb = "host=<%= host_id %>\nuser=<%= target_user %>\ngreeting=<%= params[:greeting] %>\n";
+    put(root, "hosts/lab.rb", host);
+    put(root, "features/parent/feature.rb", parent);
+    put(root, "features/demo.rb", demo);
+    put(root, "features/demo/config.erb", erb);
+    put(root, "features/demo/demo.bin", [0, 255, 10]);
+    put(
+        root,
+        "features/demo/imports.rb",
+        "symlink '~/.local/bin/alias', to: 'demo'\n",
+    );
+
+    let result = evaluation(&build(root, &["lab"]));
+    assert_eq!(result["host"], "lab");
+    let declarations = result["declarations"].as_array().unwrap();
+    assert_eq!(declarations.len(), 8);
+    for (offset, user, greeting) in [(0, "alice", "hello"), (4, "bob", "bye")] {
+        let file = &declarations[offset + 1];
+        assert_eq!(file["kind"], "file");
+        assert_eq!(file["target_user"], user);
+        assert_eq!(
+            file["source"],
+            serde_json::json!({"path":"features/demo.rb","line":3})
+        );
+        assert_eq!(file["feature_calls"][0]["name"], "parent");
+        assert_eq!(
+            file["feature_calls"][1]["site"]["path"],
+            "features/parent/feature.rb"
+        );
+        assert_eq!(file["attributes"]["mode"], 0o600);
+        assert_eq!(
+            file["content"]["origin"],
+            serde_json::json!({"kind":"template","path":"features/demo/config.erb"}),
+        );
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let bytes = STANDARD
+            .decode(file["content"]["bytes"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            bytes,
+            format!("host=lab\nuser={user}\ngreeting={greeting}\n").as_bytes()
+        );
+        assert_eq!(declarations[offset + 2]["content"]["bytes"], "AP8K");
+        assert_eq!(declarations[offset + 3]["attributes"]["to"], "demo");
+    }
+    assert!(
+        declarations[1]["feature_calls"][0]["order"].as_u64()
+            < declarations[5]["feature_calls"][0]["order"].as_u64()
+    );
+    assert_eq!(
+        result["inputs"]["read_files"]["features/demo/demo.bin"],
+        "712450d3c4a79eea9509e75dc1dacdeff58034df538536cfae2da882bd8a0c50",
+    );
+    for missing in [
+        "hosts/lab/host.rb",
+        "hosts/lab/imports.rb",
+        "features/demo/feature.rb",
+        "features/parent.rb",
+        "features/parent/imports.rb",
+    ] {
+        assert!(
+            result["inputs"]["missing_paths"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(missing))
+        );
+    }
+
+    fs::rename(root.join("hosts/lab.rb"), {
+        fs::create_dir_all(root.join("hosts/lab")).unwrap();
+        root.join("hosts/lab/host.rb")
+    })
+    .unwrap();
+    fs::rename(
+        root.join("features/demo.rb"),
+        root.join("features/demo/feature.rb"),
+    )
+    .unwrap();
+    let migrated = evaluation(&build(root, &["lab"]));
+    assert_eq!(migrated["host"], result["host"]);
+    for (before, after) in declarations
+        .iter()
+        .zip(migrated["declarations"].as_array().unwrap())
+    {
+        for field in ["kind", "target_user", "arguments", "attributes", "content"] {
+            assert_eq!(before[field], after[field]);
+        }
+    }
+    assert_ne!(migrated["inputs"], result["inputs"]);
+}
+
+#[test]
+fn separates_ruby_logs_and_scrubs_environment_for_each_host() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let script = "raise 'gems enabled' if defined?(Gem)\nraise 'environment leaked' if ENV.keys.any? { |key| %w[RUBYOPT GEM_HOME GEM_PATH].include?(key) || key.start_with?('BUNDLE_') }\nraise 'Ruby was reused' if defined?($dotm_test_evaluated)\n$dotm_test_evaluated = true\nputs \"puts #{host_id}\"\nSTDOUT.puts \"STDOUT #{host_id}\"\nwarn \"warn #{host_id}\"\npackages 'git'\n";
+    put(root, "hosts/lab.rb", script);
+    put(root, "hosts/other/host.rb", script);
+    let output = build(root, &["lab", "other"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let results: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for (i, host) in ["lab", "other"].into_iter().enumerate() {
+        assert_eq!(results[i]["host"], host);
+        assert_eq!(results[i]["declarations"][0]["arguments"][0], "git");
+        for prefix in ["puts", "STDOUT", "warn"] {
+            assert!(stderr.contains(&format!("{prefix} {host}")));
+        }
+    }
+}
+
+#[test]
+fn reports_ruby_errors_with_host_and_source_and_continues_other_hosts() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/duplicate.rb", "");
+    put(root, "hosts/duplicate/host.rb", "");
+    put(root, "hosts/missing.rb", "feature 'required'\n");
+    put(
+        root,
+        "features/required.rb",
+        "param :value, required: true\n",
+    );
+    put(root, "hosts/cycle.rb", "feature 'a'\n");
+    put(root, "features/a.rb", "feature 'b'\n");
+    put(root, "features/b/feature.rb", "feature 'a'\n");
+    put(
+        root,
+        "hosts/no-user.rb",
+        "file '~/.config/demo', content: 'hello'\n",
+    );
+    put(root, "hosts/feature-duplicate.rb", "feature 'a'\n");
+    put(
+        root,
+        "hosts/good.rb",
+        "file '/tmp/hello', content: 'hello'\n",
+    );
+
+    for (host, expected) in [
+        (
+            "duplicate",
+            vec!["hosts/duplicate.rb", "hosts/duplicate/host.rb"],
+        ),
+        (
+            "missing",
+            vec!["features/required.rb:1", "hosts/missing.rb:1", "value"],
+        ),
+        (
+            "cycle",
+            vec![
+                "hosts/cycle.rb:1",
+                "features/a.rb:1",
+                "features/b/feature.rb:1",
+                "cycle",
+            ],
+        ),
+        ("no-user", vec!["hosts/no-user.rb:1", "target user"]),
+    ] {
+        let output = build(root, &[host, "good"]);
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(host), "{stderr}");
+        for part in expected {
+            assert!(stderr.contains(part), "missing {part:?}: {stderr}");
+        }
+        let good: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(good["host"], "good");
+    }
+
+    put(root, "features/a/feature.rb", "");
+    let output = build(root, &["feature-duplicate"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for part in [
+        "feature-duplicate",
+        "features/a.rb",
+        "features/a/feature.rb",
+        "hosts/feature-duplicate.rb:1",
+    ] {
+        assert!(stderr.contains(part), "missing {part:?}: {stderr}");
+    }
+}
+
+#[test]
+fn looks_up_host_entries_without_treating_resource_directories_as_entries() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab/config.erb", "hello");
+    let missing = dotm::build::find_host_entry(root, "lab")
+        .unwrap_err()
+        .to_string();
+    for path in ["hosts/lab.rb", "hosts/lab/host.rb"] {
+        assert!(missing.contains(path), "{missing}");
+    }
+
+    put(
+        root,
+        "hosts/lab.rb",
+        "file '/tmp/demo', content: template('config.erb')",
+    );
+    let entry = dotm::build::find_host_entry(root, "lab").unwrap();
+    assert_eq!(entry.path, "hosts/lab.rb");
+    let result = evaluation(&build(root, &["lab"]));
+    assert_eq!(result["declarations"][0]["source"]["path"], entry.path);
+    assert_eq!(result["inputs"]["missing_paths"][0], "hosts/lab/host.rb");
+
+    put(root, "hosts/lab/host.rb", "");
+    let duplicate = dotm::build::find_host_entry(root, "lab")
+        .unwrap_err()
+        .to_string();
+    let output = build(root, &["lab"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), duplicate);
+}
+
+#[test]
+fn reports_template_errors_at_the_template_and_declaration() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "file '/tmp/demo', content: template('config.erb')\n",
+    );
+    put(
+        root,
+        "hosts/lab/config.erb",
+        "first line\n<%= raise 'template failed' %>\n",
+    );
+
+    let output = build(root, &["lab"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for part in [
+        "host \"lab\"",
+        "template failed",
+        "hosts/lab/config.erb:2",
+        "hosts/lab.rb:1",
+    ] {
+        assert!(stderr.contains(part), "missing {part:?}: {stderr}");
+    }
+}
+
+#[test]
+fn applies_parameter_defaults_and_preserves_content_and_attribute_priorities() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab.rb", "feature 'demo'\n");
+    put(
+        root,
+        "features/demo.rb",
+        "param :greeting, default: 'hello'\nfile '/tmp/demo', content: mkdefault(template('config.erb').strip), mode: mkforce(0o600)\n",
+    );
+    put(
+        root,
+        "features/demo/config.erb",
+        " <%= params[:greeting] %> \n",
+    );
+
+    let result = evaluation(&build(root, &["lab"]));
+    let file = &result["declarations"][0];
+    assert_eq!(file["content"]["bytes"], "aGVsbG8=");
+    assert_eq!(file["content"]["priority"], "default");
+    assert_eq!(
+        file["attributes"]["mode"],
+        serde_json::json!({"$dotm":"force","value":0o600})
+    );
+}
