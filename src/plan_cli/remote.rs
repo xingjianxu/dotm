@@ -114,11 +114,11 @@ pub(super) fn run(
     Ok(exit_code)
 }
 
-enum Exchange<'a> {
+enum Exchange<'d, 'w> {
     Plan,
     Apply {
-        decisions: Option<&'a Decisions>,
-        display: Option<&'a mut dyn Write>,
+        decisions: Option<&'d Decisions>,
+        display: Option<&'w mut dyn Write>,
     },
     WithdrawalPreview,
 }
@@ -187,7 +187,7 @@ fn exchange(
     mut ssh: Command,
     host: &str,
     package: &LocatedBundle,
-    request: Exchange<'_>,
+    request: Exchange<'_, '_>,
     stderr: &mut impl Write,
 ) -> Result<(u8, Value, bool), (u8, String)> {
     let withdrawal_preview = matches!(request, Exchange::WithdrawalPreview);
