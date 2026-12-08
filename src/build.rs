@@ -19,6 +19,8 @@ pub struct Evaluation {
     pub host: String,
     pub(crate) default_user: Option<String>,
     pub declarations: Vec<Declaration>,
+    #[serde(default)]
+    pub active_features: Vec<String>,
     pub inputs: Inputs,
     #[serde(skip_serializing)]
     pub(crate) authorizations: Authorizations,
@@ -202,6 +204,19 @@ pub(crate) fn valid_host_name(host: &str) -> bool {
 
 /// Find the selected host's entry without starting Ruby or reading its code.
 pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildError> {
+    find_entry(workspace, host, "hosts", "host")
+}
+
+pub fn find_feature_entry(workspace: &Path, feature: &str) -> Result<HostEntry, BuildError> {
+    find_entry(workspace, feature, "features", "feature")
+}
+
+fn find_entry(
+    workspace: &Path,
+    host: &str,
+    collection: &str,
+    kind: &str,
+) -> Result<HostEntry, BuildError> {
     let error = |kind, diagnostic| BuildError {
         kind,
         host: host.to_owned(),
@@ -211,12 +226,12 @@ pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildE
     if !valid_host_name(host) {
         return Err(error(
             BuildErrorKind::InvalidHostName,
-            "invalid logical host name".to_owned(),
+            format!("invalid logical {kind} name"),
         ));
     }
 
-    let flat = format!("hosts/{host}.rb");
-    let nested = format!("hosts/{host}/host.rb");
+    let flat = format!("{collection}/{host}.rb");
+    let nested = format!("{collection}/{host}/{kind}.rb");
     let exists = |path: &str| match fs::symlink_metadata(workspace.join(path)) {
         Ok(_) => Ok(true),
         Err(cause) if missing(&cause) => Ok(false),
@@ -237,11 +252,11 @@ pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildE
         }),
         (false, false) => Err(error(
             BuildErrorKind::MissingHostEntry,
-            format!("no host entry; checked {flat} and {nested}"),
+            format!("no {kind} entry; checked {flat} and {nested}"),
         )),
         (true, true) => Err(error(
             BuildErrorKind::DuplicateHostEntry,
-            format!("two host entries: {flat} and {nested}"),
+            format!("two {kind} entries: {flat} and {nested}"),
         )),
     }
 }
@@ -271,6 +286,34 @@ pub(crate) fn ruby_command(workspace: &Path) -> Command {
 /// Run the shipped declaration API in a fresh system Ruby process for one host.
 pub fn evaluate(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> {
     let entry = find_host_entry(workspace, host)?;
+    evaluate_entry(workspace, host, entry, false, None)
+}
+
+/// Inspect declarations without reading ordinary companion source files.
+pub fn evaluate_for_import(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> {
+    let entry = find_host_entry(workspace, host)?;
+    evaluate_entry(workspace, host, entry, true, None)
+}
+
+/// Inspect a feature that is not enabled by a source host. Its required
+/// parameters can only be supplied by a real host invocation.
+pub fn evaluate_feature(
+    workspace: &Path,
+    host: &str,
+    feature: &str,
+    user: &str,
+) -> Result<Evaluation, BuildError> {
+    let entry = find_feature_entry(workspace, feature)?;
+    evaluate_entry(workspace, host, entry, true, Some((feature, user)))
+}
+
+fn evaluate_entry(
+    workspace: &Path,
+    host: &str,
+    entry: HostEntry,
+    inspecting: bool,
+    feature: Option<(&str, &str)>,
+) -> Result<Evaluation, BuildError> {
     let mut ruby = ruby_command(workspace);
     ruby.args([
         "-e",
@@ -279,7 +322,11 @@ pub fn evaluate(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> 
         host,
         &entry.path,
         &entry.missing_alternate,
+        if inspecting { "import" } else { "build" },
     ]);
+    if let Some((name, user)) = feature {
+        ruby.args([name, user]);
+    }
 
     let error = |kind, diagnostic, logs| BuildError {
         kind,
