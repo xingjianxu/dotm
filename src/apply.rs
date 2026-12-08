@@ -346,6 +346,18 @@ impl PreparedApply<'_> {
             .map(|resource| resource.desired.path.clone())
             .collect();
         for resource in &self.plan.resources {
+            if let target::DesiredKind::Sensitive(contents) = &resource.desired.kind {
+                store
+                    .protect_sensitive(&resource.desired.path, &contents.backup_recipients)
+                    .map_err(|error| {
+                        record_failure(
+                            &mut store,
+                            run,
+                            Some((&resource.desired.path, resource.desired.kind.kind())),
+                            resource_error(resource, error),
+                        )
+                    })?;
+            }
             let mut action_write = false;
             let result = files::execute(
                 resource,

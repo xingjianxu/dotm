@@ -361,6 +361,11 @@ fn write_text(
         super::write_packages(stdout, &packages)?;
     }
     for change in result["changes"].as_array().into_iter().flatten() {
+        let backup_label = if change["encrypted_backup"] == true {
+            "encrypted backup"
+        } else {
+            "backup"
+        };
         let Some(path) = change["path"].as_str() else {
             continue;
         };
@@ -369,7 +374,11 @@ fn write_text(
                 writeln!(stdout, "{path}: {result}")?;
             }
             if let Some(backup) = change["actual_backup_path"].as_str() {
-                writeln!(stdout, "  backed up to {backup}")?;
+                if change["encrypted_backup"] == true {
+                    writeln!(stdout, "  encrypted backup: {backup}")?;
+                } else {
+                    writeln!(stdout, "  backed up to {backup}")?;
+                }
             }
             continue;
         }
@@ -384,7 +393,7 @@ fn write_text(
             .as_str()
             .or_else(|| change["backup_path"].as_str())
         {
-            writeln!(stdout, "  backup: {backup}")?;
+            writeln!(stdout, "  {backup_label}: {backup}")?;
         }
         if let Some(result) = change["result"].as_str() {
             writeln!(stdout, "  result: {result}")?;

@@ -14,6 +14,10 @@ use super::{MetadataEntry, SecretItem, Snapshot, encryptor, read_metadata, sha25
 
 pub enum SecretWrite<'a> {
     Set(Option<&'a Path>),
+    Ciphertext {
+        bytes: &'a [u8],
+        recipients: &'a [String],
+    },
     Edit(Option<&'a Path>),
     Rekey(Option<&'a Path>),
 }
@@ -73,6 +77,18 @@ pub fn write_secret(
     let previous = snapshot.read(&relative_ciphertext)?;
     let ciphertext = match method {
         SecretWrite::Set(_) => new_from_input.expect("set encrypted its input"),
+        SecretWrite::Ciphertext {
+            bytes,
+            recipients: used,
+        } => {
+            if used != recipients {
+                return Err(io::Error::other(
+                    "age authorization changed during import; retry",
+                ));
+            }
+            super::verify_ciphertext(bytes)?;
+            bytes.to_vec()
+        }
         SecretWrite::Edit(identity) => {
             let mut initial = Zeroizing::new(Vec::new());
             if let Some(previous) = previous {
@@ -128,11 +144,19 @@ fn identities(path: Option<&Path>) -> io::Result<Vec<crate::secrets::Identity>> 
     path.map_or_else(local_decryption_identities, load_identities)
 }
 
-fn encrypt(mut input: impl Read, encryptor: age::Encryptor) -> io::Result<Vec<u8>> {
+fn encrypt(input: impl Read, encryptor: age::Encryptor) -> io::Result<Vec<u8>> {
     let mut ciphertext = Vec::new();
-    let mut output = encryptor
-        .wrap_output(&mut ciphertext)
-        .map_err(io::Error::other)?;
+    encrypt_into(input, &mut ciphertext, encryptor)?;
+    Ok(ciphertext)
+}
+
+/// Stream plaintext into an age writer without putting it in ordinary buffers.
+pub fn encrypt_into(
+    mut input: impl Read,
+    output: impl Write,
+    encryptor: age::Encryptor,
+) -> io::Result<()> {
+    let mut output = encryptor.wrap_output(output).map_err(io::Error::other)?;
     let mut buffer = Zeroizing::new([0; 8192]);
     loop {
         match input.read(buffer.as_mut()) {
@@ -142,8 +166,7 @@ fn encrypt(mut input: impl Read, encryptor: age::Encryptor) -> io::Result<Vec<u8
             Err(error) => return Err(error),
         }
     }
-    output.finish()?;
-    Ok(ciphertext)
+    output.finish().map(|_| ())
 }
 
 fn stage(parent: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {

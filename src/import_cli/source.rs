@@ -25,6 +25,11 @@ pub(super) enum Request {
         path: String,
         files: BTreeMap<String, FileStamp>,
     },
+    Encrypt {
+        path: String,
+        stamp: FileStamp,
+        recipients: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,6 +140,21 @@ fn handle(request: Request) -> io::Result<serde_json::Value> {
             accounts,
         } => serde_json::to_value(inventory(&path, user.as_deref(), local_home, accounts)?),
         Request::Read { path, files } => serde_json::to_value(read(&path, files)?),
+        Request::Encrypt {
+            path,
+            stamp,
+            recipients,
+        } => {
+            use dotm::secrets::workspace::{encrypt_into, encryptor};
+            let path = absolute(Path::new(&path))
+                .ok_or_else(|| io::Error::other("invalid source path"))?;
+            let mut ciphertext = Vec::new();
+            with_source_file(&path, &stamp, |file| {
+                encrypt_into(file, &mut ciphertext, encryptor(&recipients)?)
+            })
+            .map_err(|error| at(&path, error))?;
+            serde_json::to_value(STANDARD.encode(ciphertext))
+        }
     }
     .map_err(io::Error::other)
 }
@@ -269,8 +289,17 @@ fn read(root: &str, files: BTreeMap<String, FileStamp>) -> io::Result<BTreeMap<S
 }
 
 fn read_file(path: &Path, expected: &FileStamp) -> io::Result<Vec<u8>> {
-    let fd = open_path(path)?;
-    let metadata = File::from(fd);
+    let mut bytes = Vec::new();
+    with_source_file(path, expected, |file| file.read_to_end(&mut bytes))?;
+    Ok(bytes)
+}
+
+fn with_source_file<T>(
+    path: &Path,
+    expected: &FileStamp,
+    read: impl FnOnce(&mut File) -> io::Result<T>,
+) -> io::Result<T> {
+    let metadata = File::from(open_path(path)?);
     let unchanged = |file: &File| -> io::Result<()> {
         let current = file.metadata()?;
         if current.is_file() && FileStamp::from(&current) == *expected {
@@ -283,10 +312,9 @@ fn read_file(path: &Path, expected: &FileStamp) -> io::Result<Vec<u8>> {
     };
     unchanged(&metadata)?;
     let mut file = File::open(descriptor_path(&metadata))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let contents = read(&mut file)?;
     unchanged(&file)?;
-    Ok(bytes)
+    Ok(contents)
 }
 
 const PATH_FLAGS: OFlag = OFlag::O_PATH
