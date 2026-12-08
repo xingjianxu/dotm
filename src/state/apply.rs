@@ -1,6 +1,7 @@
-use std::fs::OpenOptions;
+use std::fs::{Metadata, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 
+use nix::sys::statvfs::{FsFlags, statvfs};
 use rusqlite::{TransactionBehavior, params};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -49,32 +50,87 @@ pub(crate) struct ApplyStore<'a> {
 
 impl StatePaths {
     pub(crate) fn check_apply_writable(&self) -> io::Result<()> {
+        let privileged = geteuid().is_root();
+        let system_database = self.database == Path::new(SYSTEM_DATABASE);
         let parent = self.database_directory()?;
-        let directory = fs::symlink_metadata(parent);
-        match directory {
-            Ok(metadata) if metadata.is_dir() => check_writable(parent, AccessFlags::X_OK)?,
+        let directory = match fs::symlink_metadata(parent) {
+            Ok(metadata) if metadata.is_dir() => Some(metadata),
             Ok(_) => return Err(io::Error::other("state directory is not a directory")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && geteuid().is_root() => {
-                let ancestor = parent.parent().ok_or(error)?;
-                check_writable(ancestor, AccessFlags::X_OK)?;
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound && (privileged || system_database) =>
+            {
+                None
             }
             Err(error) => return Err(error),
+        };
+        let database = match fs::symlink_metadata(&self.database) {
+            Ok(metadata) if metadata.is_file() => Some(metadata),
+            Ok(_) => return Err(io::Error::other("state database is not a regular file")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if let Some(directory) = &directory {
+            self.check_system_database_owner(directory, false)?;
         }
-        match fs::symlink_metadata(&self.database) {
-            Ok(metadata) if metadata.is_file() => check_writable(&self.database, AccessFlags::R_OK),
-            Ok(_) => Err(io::Error::other("state database is not a regular file")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && geteuid().is_root() => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::new(
+        if let Some(database) = &database {
+            self.check_system_database_owner(database, true)?;
+            check_writable_mount(&self.database)?;
+        }
+
+        let writable_directory = if directory.is_some() {
+            parent
+        } else {
+            parent
+                .parent()
+                .ok_or_else(|| io::Error::other("state directory has no parent"))?
+        };
+        check_writable_mount(writable_directory)?;
+        if system_database && !privileged {
+            let group = Group::from_name("dotm")?;
+            let supplementary_groups = getgroups()?;
+            if group.as_ref().is_none_or(|group| {
+                getegid() != group.gid && !supplementary_groups.contains(&group.gid)
+            }) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the current account is not a member of the dotm group",
+                ));
+            }
+            if let Some(directory) = &directory {
+                check_installed_permissions(directory, 0o2775, group.as_ref(), false)?;
+            }
+            if let Some(database) = &database {
+                check_installed_permissions(database, 0o664, group.as_ref(), true)?;
+            }
+        }
+        check_writable(writable_directory, AccessFlags::X_OK)?;
+        if database.is_some() {
+            check_writable(&self.database, AccessFlags::R_OK)
+        } else if privileged {
+            Ok(())
+        } else {
+            Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "state database must be initialized by the system installer or root",
-            )),
-            Err(error) => Err(error),
+            ))
         }
     }
 
     /// Initialize the system database when the installer holds the same lock as apply.
     pub fn initialize_database(&self, lock: &ApplyLock) -> Result<(), ReadBindingError> {
+        self.read_apply_binding(lock)?;
         ApplyStore::open(self, lock).map(drop)
+    }
+
+    fn check_system_database_owner(
+        &self,
+        metadata: &Metadata,
+        regular_file: bool,
+    ) -> io::Result<()> {
+        if self.database == Path::new(SYSTEM_DATABASE) {
+            check_system_owner(metadata, regular_file)?;
+        }
+        Ok(())
     }
 
     fn database_directory(&self) -> io::Result<&Path> {
@@ -89,6 +145,17 @@ impl StatePaths {
             source,
         }
     }
+}
+
+fn check_writable_mount(path: &Path) -> io::Result<()> {
+    let info = statvfs(path).map_err(io::Error::from)?;
+    if info.flags().contains(FsFlags::ST_RDONLY) {
+        return Err(io::Error::new(
+            io::ErrorKind::ReadOnlyFilesystem,
+            format!("{} is on a read-only mount", path.display()),
+        ));
+    }
+    Ok(())
 }
 
 fn check_writable(path: &Path, additional: AccessFlags) -> io::Result<()> {
@@ -127,6 +194,9 @@ impl<'a> ApplyStore<'a> {
             .custom_flags(O_DIRECTORY | O_NOFOLLOW)
             .open(parent)
             .map_err(io_error)?;
+        paths
+            .check_system_database_owner(&directory.metadata().map_err(io_error)?, false)
+            .map_err(io_error)?;
         set_lock_permissions(&directory, 0o2775, group.as_ref()).map_err(io_error)?;
 
         match fs::symlink_metadata(&paths.database) {
@@ -137,11 +207,15 @@ impl<'a> ApplyStore<'a> {
                     .custom_flags(O_NOFOLLOW | O_NONBLOCK)
                     .open(&paths.database)
                     .map_err(io_error)?;
-                if !file.metadata().map_err(io_error)?.is_file() {
+                let metadata = file.metadata().map_err(io_error)?;
+                if !metadata.is_file() {
                     return Err(io_error(io::Error::other(
                         "state database is not a regular file",
                     )));
                 }
+                paths
+                    .check_system_database_owner(&metadata, true)
+                    .map_err(io_error)?;
                 set_lock_permissions(&file, 0o664, group.as_ref()).map_err(io_error)?;
             }
             Ok(_) => {

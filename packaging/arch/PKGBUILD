@@ -1,0 +1,33 @@
+# Run makepkg from this directory inside a dotm source checkout.
+pkgname=dotm
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Build and apply host configuration bundles'
+arch=('x86_64')
+url='https://github.com/xingjianxu/dotm'
+depends=('glibc' 'libgcc' 'systemd' 'sudo')
+makedepends=('rust')
+optdepends=('ruby: evaluate configuration on the initiating machine'
+            'ruby-erb: render templates on the initiating machine')
+# rustc's linker cannot read GCC LTO objects from bundled SQLite and zstd.
+options=('!debug' '!lto')
+
+prepare() {
+    cd "$startdir/../.."
+    cargo fetch --locked
+}
+
+build() {
+    cd "$startdir/../.."
+    cargo build --release --frozen --target-dir "$srcdir/target"
+}
+
+package() {
+    install -Dm755 "$srcdir/target/release/dotm" "$pkgdir/usr/bin/dotm"
+    install -Dm644 "$startdir/sysusers.conf" \
+        "$pkgdir/usr/lib/sysusers.d/dotm.conf"
+    install -Dm644 "$startdir/tmpfiles.conf" \
+        "$pkgdir/usr/lib/tmpfiles.d/dotm.conf"
+    install -Dm644 "$startdir/state.hook" \
+        "$pkgdir/usr/share/libalpm/hooks/22-dotm-state.hook"
+}

@@ -8,7 +8,7 @@ use dotm::state::StatePaths;
 
 mod plan_cli;
 
-const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--json] [--bundle <sha256-or-path>]\n       dotm apply [--json] [--bundle <sha256-or-path>]";
+const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm apply [--json] [--sudo] [--bundle <sha256-or-path|->]";
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
@@ -30,6 +30,18 @@ fn run() -> io::Result<u8> {
     };
     if command == "config" {
         return handle_config(run_config(options));
+    }
+    if command == "__initialize-state" && options.is_empty() {
+        if !nix::unistd::geteuid().is_root() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "state installation requires root",
+            ));
+        }
+        let state = StatePaths::default();
+        let lock = state.lock_apply()?;
+        state.initialize_database(&lock).map_err(io::Error::other)?;
+        return Ok(0);
     }
     if command == "plan" || command == "apply" {
         return plan_cli::run(options, command == "apply");

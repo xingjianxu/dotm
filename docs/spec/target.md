@@ -83,6 +83,8 @@
 | `/run/dotm` | `root:dotm` | `2775`（setgid） | 存放主机级锁文件。 |
 | `/run/dotm/apply.lock` | `root:dotm` | `0660` | `root` 与 `dotm` 组成员在执行 `apply` 或 `config set/unset host` 时持有排他 `flock` 锁。 |
 
+Arch 包安装时由 sysusers 建组、tmpfiles 创建目录和应用锁，随后在同一把锁内初始化 SQLite 表。初始化完成时尚无 host 绑定及应用记录。系统启动时 tmpfiles 重建 `/run/dotm/apply.lock`。
+
 dotm 在创建或打开上述目录、数据库、journal 文件及锁文件时，显式保证组读写位（按需校正 `fchmod`），避免不同 `dotm` 组成员或 `root` 交叉执行后因默认 `umask` 导致同组写失败。管理员须知：加入 `dotm` 组的本机账号共享状态库写权限，应仅授予受信任用户；未加入该组的普通用户仍可只读运行 `plan`，执行 `apply` 时按[本机按需提权](#sudo)提示触发 `sudo`。
 
 ### 持久化内容

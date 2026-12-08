@@ -243,5 +243,9 @@ as_user dotm_member "$dotm" apply --json > "$base/member.json"
 [[ $(cat /home/dotm_member/reopen/demo) == member ]]
 [[ $(stat -c '%U %a' /home/dotm_member/reopen/demo) == 'dotm_member 600' ]]
 [[ $(sql "SELECT kind FROM managed_resources WHERE path='/home/dotm_member/reopen/demo'") == file ]]
-reject 3 outside as_user dotm_outside "$dotm" apply --json
-printf '%s\n' 'Non-root dotm group member wrote and recorded its own file. An outside account was refused.'
+install -d /etc/sudoers.d
+printf '%s\n' 'dotm_outside ALL=(root) !/usr/bin/dotm' > /etc/sudoers.d/zz-dotm-local-apply
+chmod 0440 /etc/sudoers.d/zz-dotm-local-apply
+reject 1 outside as_user dotm_outside "$dotm" apply --json </dev/null
+grep -q 'sudo needed for local application' "$base/outside.err"
+printf '%s\n' 'Non-root dotm group member wrote and recorded its own file. Sudo denied the outside account.'
