@@ -114,6 +114,15 @@ pub(super) fn run(
     Ok(exit_code)
 }
 
+enum Exchange<'a> {
+    Plan,
+    Apply {
+        decisions: Option<&'a Decisions>,
+        display: Option<&'a mut dyn Write>,
+    },
+    WithdrawalPreview,
+}
+
 fn run_host(
     target: (&str, Option<IpAddr>),
     workspace: (&Path, &Cache),
@@ -125,7 +134,7 @@ fn run_host(
 ) -> Result<(u8, Value, bool), (u8, String)> {
     let (root, cache) = workspace;
     let (host, address) = target;
-    let connect = |command: &str| {
+    let connect = || {
         let mut ssh = ssh::command(host, address).map_err(|error| (2, error.to_string()))?;
         if options.sudo {
             ssh.args(["sudo", "-n", "--"]);
@@ -133,7 +142,7 @@ fn run_host(
         ssh.args(["/usr/bin/dotm", command, "--bundle", "-", "--json"]);
         Ok(ssh)
     };
-    let ssh = connect(command)?;
+    let ssh = connect()?;
     let package =
         current_package(cache, root, host, options.selector, stderr).map_err(|error| {
             if let BundleError::Build(error) = &error {
@@ -142,8 +151,13 @@ fn run_host(
             (error.exit_code(), error.to_string())
         })?;
     let decisions = if let Some(terminal) = terminal {
-        let (code, preview, showed_plan) =
-            exchange(connect("plan")?, host, "plan", &package, None, None, stderr)?;
+        let (code, preview, showed_plan) = exchange(
+            connect()?,
+            host,
+            &package,
+            Exchange::WithdrawalPreview,
+            stderr,
+        )?;
         if code != 0 {
             return Ok((code, preview, showed_plan));
         }
@@ -158,26 +172,29 @@ fn run_host(
     } else {
         None
     };
-    exchange(
-        ssh,
-        host,
-        command,
-        &package,
-        decisions.as_ref(),
-        display,
-        stderr,
-    )
+    let request = if command == "apply" {
+        Exchange::Apply {
+            decisions: decisions.as_ref(),
+            display,
+        }
+    } else {
+        Exchange::Plan
+    };
+    exchange(ssh, host, &package, request, stderr)
 }
 
 fn exchange(
     mut ssh: Command,
     host: &str,
-    command: &str,
     package: &LocatedBundle,
-    decisions: Option<&Decisions>,
-    display: Option<&mut dyn Write>,
+    request: Exchange<'_>,
     stderr: &mut impl Write,
 ) -> Result<(u8, Value, bool), (u8, String)> {
+    let withdrawal_preview = matches!(request, Exchange::WithdrawalPreview);
+    let (command, decisions, display) = match request {
+        Exchange::Apply { decisions, display } => ("apply", decisions, display),
+        Exchange::Plan | Exchange::WithdrawalPreview => ("plan", None, None),
+    };
     let mut child = ssh
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -191,13 +208,17 @@ fn exchange(
     // Keep both output pipes flowing during authentication, send, and execution.
     let (status, response, diagnostics, sent) = std::thread::scope(|scope| {
         let sender = scope.spawn(move || {
-            transport::send_with_decisions(
-                input,
-                &package.bytes,
-                &package.info.sha256,
-                show_apply_plan,
-                decisions,
-            )
+            if withdrawal_preview {
+                transport::send_withdrawal_preview(input, &package.bytes, &package.info.sha256)
+            } else {
+                transport::send_with_decisions(
+                    input,
+                    &package.bytes,
+                    &package.info.sha256,
+                    show_apply_plan,
+                    decisions,
+                )
+            }
         });
         let diagnostic_reader = scope.spawn(move || {
             let mut bytes = Vec::new();
@@ -236,10 +257,12 @@ fn exchange(
             },
         ));
     };
-    if response.schema_version == 1 && response.command == command {
-        // Rejections before the manifest is read have no target-side host name.
+    if response.schema_version == 1 {
+        // A receiver that rejects the new preview version reports the apply
+        // argv it received before it has read the manifest or any package data.
         if response.hosts.is_empty()
             && code != 0
+            && (response.command == command || withdrawal_preview && response.command == "apply")
             && (!response.errors.is_empty() || !response.incomplete_reasons.is_empty())
         {
             let mut result = failed_host(
@@ -252,7 +275,7 @@ fn exchange(
             result["incomplete_reasons"] = response.incomplete_reasons.into();
             return Ok((code, result, showed_plan));
         }
-        if response.hosts.len() == 1 {
+        if response.command == command && response.hosts.len() == 1 {
             let result = response.hosts.remove(0);
             if result["host"] == host
                 && result["exit_code"] == code

@@ -445,7 +445,10 @@ fn recovers_a_staged_deletion_after_its_event_transaction_fails() {
     use dotm::target::withdrawal::{Decision, Decisions};
 
     let fixture = Fixture::new();
-    let path = fixture.path("withdrawn");
+    let parent = fixture.path("initial-parent");
+    let moved = fixture.path("moved-parent");
+    fs::create_dir(&parent).unwrap();
+    let path = parent.join("withdrawn");
     let before = fixture.package(format!("file {path:?}, content: 'managed'\n"));
     assert_eq!(fixture.prepare(&before).execute().exit_code, 0);
     let withdrawn = fixture.package("# withdraw\n".to_owned());
@@ -469,7 +472,8 @@ fn recovers_a_staged_deletion_after_its_event_transaction_fails() {
             Ok((row.get(0)?, row.get(1)?))
         })
         .unwrap();
-    let stage = fixture.path(&stage);
+    let stage_name = stage;
+    let stage = parent.join(&stage_name);
     assert_eq!(fs::read(stage.join("entry")).unwrap(), b"managed");
     let events = || {
         db.query_row("SELECT count(*) FROM deletion_events", [], |row| {
@@ -488,6 +492,35 @@ fn recovers_a_staged_deletion_after_its_event_transaction_fails() {
 
     db.execute_batch("DROP TRIGGER fail_deletion_event")
         .unwrap();
+    fs::rename(&parent, &moved).unwrap();
+    for replacement_parent in [false, true] {
+        if replacement_parent {
+            fs::create_dir(&parent).unwrap();
+        }
+        let error = apply::prepare(
+            &withdrawn,
+            &fixture.state,
+            Path::new("/nonexistent/dotm/config.toml"),
+        )
+        .err()
+        .expect("lost staging location must block recovery");
+        assert_eq!(error.code, 1);
+        assert!(error.issue.message.contains("cannot recover withdrawal"));
+        assert_eq!(events(), 0);
+        assert_eq!(last_success(), before.sha256());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM deletion_intents", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            fs::read(moved.join(&stage_name).join("entry")).unwrap(),
+            b"managed"
+        );
+    }
+    fs::remove_dir(&parent).unwrap();
+    fs::rename(&moved, &parent).unwrap();
     let retry = fixture.prepare(&withdrawn);
     assert!(retry.plan().delete_candidates.is_empty());
     assert_eq!(retry.execute().exit_code, 0);

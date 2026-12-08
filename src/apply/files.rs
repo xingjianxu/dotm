@@ -385,7 +385,9 @@ fn recover_withdrawal(store: &mut ApplyStore<'_>, intent: &DeletionIntent) -> io
         return Err(conflict("invalid stored withdrawal intent"));
     }
     let Some(parent) = crate::target::open_parent(&intent.path)? else {
-        return store.clear_deletion(&intent.path).map_err(io::Error::other);
+        return Err(io::Error::other(
+            "withdrawal parent is missing; restore the directory to recover the staged entry",
+        ));
     };
     let parent = readable_parent(&parent)?;
     let private = match open_child(
@@ -394,8 +396,14 @@ fn recover_withdrawal(store: &mut ApplyStore<'_>, intent: &DeletionIntent) -> io
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW,
     ) {
         Ok(private) => private,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == io::ErrorKind::NotFound && intent.committed => {
             return store.clear_deletion(&intent.path).map_err(io::Error::other);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(io::Error::other(format!(
+                "cannot locate uncommitted staged entry at {}",
+                intent.path.with_file_name(name).display()
+            )));
         }
         Err(error) => return Err(error),
     };

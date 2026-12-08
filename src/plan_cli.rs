@@ -16,7 +16,7 @@ use dotm::target::{
     self, AccountPlan, AccountResult, Change, DeferredResource, Difference, Issue, Plan,
     ResourceKind, ResourcePlan, Source,
 };
-use dotm::transport;
+use dotm::transport::{self, Frame};
 
 mod remote;
 mod sudo;
@@ -157,6 +157,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
     let json = arguments.iter().any(|arg| arg == "--json");
     let command = if apply { "apply" } else { "plan" };
     let mut outcome = Outcome::default();
+    let mut report_apply = apply;
     let mut stderr = io::stderr().lock();
     let mut stdout = io::stdout().lock();
     let state = StatePaths::default();
@@ -180,16 +181,28 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                 true
             };
             if ready {
-                let request =
-                    transport::receive_initial(&mut input, apply && options.withdrawal_preflight);
+                let frames: &[Frame] = match (apply, json, options.withdrawal_preflight) {
+                    (true, true, true) => &[
+                        Frame::Standard,
+                        Frame::ApplyPlan,
+                        Frame::LocalWithdrawalPreflight,
+                    ],
+                    (true, false, true) => &[Frame::Standard, Frame::LocalWithdrawalPreflight],
+                    (true, true, false) if !options.host_probe => {
+                        &[Frame::Standard, Frame::ApplyPlan, Frame::WithdrawalPreview]
+                    }
+                    (true, true, false) => &[Frame::Standard, Frame::ApplyPlan],
+                    _ => &[Frame::Standard],
+                };
+                let request = transport::receive(&mut input, frames);
                 let request = if let Ok(request) = &request
-                    && request.withdrawal_preflight
+                    && request.frame == Frame::LocalWithdrawalPreflight
                 {
                     outcome.set_bundle(&request.bundle, &request.sha256);
                     preview_target(&mut outcome, &state, &request.bundle);
                     if outcome.exit_code == 0 {
                         sudo::write_preflight(&mut stdout, &outcome)?;
-                        match transport::receive(&mut input) {
+                        match transport::receive(&mut input, &[Frame::Standard]) {
                             Ok(next) if next.sha256 == request.sha256 => Some(Ok(next)),
                             Ok(_) => {
                                 outcome.failure(
@@ -210,22 +223,22 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                     Some(request.map_err(|error| outcome.failure(error.exit_code(), error)))
                 };
                 match request {
-                    Some(Ok(request)) if request.show_apply_plan && !(apply && json) => {
-                        outcome.failure(4, "stdin: frame_version 2 requires apply --json");
-                    }
                     Some(Ok(request)) if !apply && !request.decisions.entries().is_empty() => {
                         outcome.failure(4, "stdin: deletion decisions require apply");
                     }
                     Some(Ok(request)) => {
                         outcome.set_bundle(&request.bundle, &request.sha256);
-                        if apply {
+                        if request.frame == Frame::WithdrawalPreview {
+                            report_apply = false;
+                        }
+                        if report_apply {
                             apply_package(
                                 &mut outcome,
                                 &state,
                                 &request.bundle,
                                 Some(&request.decisions),
                                 |outcome, plan| {
-                                    if request.show_apply_plan {
+                                    if request.frame == Frame::ApplyPlan {
                                         remote::write_apply_preview(&mut stdout, outcome, plan)?;
                                         stdout.flush()?;
                                     } else if !json {
@@ -257,7 +270,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
         Err(()) => outcome.failure(2, format!("Usage: dotm {command} {OPTIONS}")),
     }
     for reason in &outcome.plan.incomplete_reasons {
-        let stage = if apply {
+        let stage = if report_apply {
             "application preflight"
         } else {
             "preview"
@@ -268,7 +281,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
         writeln!(stderr, "dotm: {error}")?;
     }
     if json {
-        write_json(&mut stdout, &outcome, apply)?;
+        write_json(&mut stdout, &outcome, report_apply)?;
     } else if let Some(completed) = outcome.completed {
         for account in &outcome.plan.accounts {
             if let Some(AccountResult::Completed) = account.creation_result {
