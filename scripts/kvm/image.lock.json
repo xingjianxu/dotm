@@ -1,0 +1,11 @@
+{
+  "filename": "Arch-Linux-x86_64-cloudimg-20261201.633489.qcow2",
+  "url": "https://geo.mirror.pkgbuild.com/images/v20261201.633489/Arch-Linux-x86_64-cloudimg-20261201.633489.qcow2",
+  "sha256": "5f4797b16fa8a3eb8a0fcb1bb14ba779e5f229122a23c605715ad43a4d57f361",
+  "checksum_signer": "656E4C5AC1CC3B86E539D97E343635A6859A9174",
+  "primary_key": "1B9A16984A4E8CB448712D2AE0B78BF4326C6F8F",
+  "key_source": "https://gitlab.archlinux.org/archlinux/arch-boxes/-/raw/master/README.md",
+  "key_url": "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x1B9A16984A4E8CB448712D2AE0B78BF4326C6F8F",
+  "archive_date": "2026-12-01",
+  "archive_server": "https://archive.archlinux.org/repos/2026/12/01/$repo/os/$arch"
+}

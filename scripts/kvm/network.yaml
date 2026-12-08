@@ -1,0 +1,12 @@
+version: 2
+ethernets:
+  wan:
+    match:
+      macaddress: "${wan_mac}"
+    dhcp4: true
+  lab:
+    match:
+      macaddress: "${lab_mac}"
+    addresses:
+      - ${lab_ip}/24
+    optional: true

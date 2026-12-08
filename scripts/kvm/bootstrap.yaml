@@ -1,0 +1,9 @@
+#cloud-config
+disable_root: false
+ssh_pwauth: false
+ssh_deletekeys: true
+users:
+  - name: root
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${admin_key}

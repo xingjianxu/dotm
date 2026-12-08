@@ -1,0 +1,8 @@
+  - name: dotm_member
+    shell: /bin/bash
+    lock_passwd: true
+    groups: [dotm]
+  - name: dotm_outside
+    shell: /bin/bash
+    lock_passwd: true
+groups: [dotm]
