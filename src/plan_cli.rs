@@ -986,6 +986,9 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
                 notice.name,
                 notice.path.display()
             )?;
+            for source in &notice.sources {
+                writeln!(stdout, "    {}:{}", source.path, source.line)?;
+            }
         }
         for variable in &environment.variables {
             writeln!(

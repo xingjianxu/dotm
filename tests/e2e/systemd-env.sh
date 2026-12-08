@@ -43,7 +43,10 @@ bob_uid=$(id -u bob)
 xdg="$alice_home/xdg % 22 [local]"
 printf '%s\n' "$alice_home" "$bob_home" "$alice_uid" "$bob_uid" "$xdg"
 install -d -m 0755 "$base" /usr/local/libexec /etc/environment.d "/etc/systemd/system/user@$alice_uid.service.d"
-install -d -m 0755 -o alice -g "$(id -gn alice)" "$xdg"
+install -d -m 0755 -o alice -g "$(id -gn alice)" "$xdg" "$xdg/environment.d"
+install -d -m 0755 -o bob -g "$(id -gn bob)" "$bob_home/.config" "$bob_home/.config/environment.d"
+printf 'DOTM22_SYSTEM_ONLY=alice-manual\nDOTM22_SHARED=too-early-for-alice\n' > "$xdg/environment.d/65-dotm-env22-fixture.conf"
+printf 'DOTM22_SYSTEM_ONLY=bob-manual\n' > "$bob_home/.config/environment.d/65-dotm-env22-fixture.conf"
 root_xdg=${xdg//%/%%}
 printf '[Service]\nEnvironment="XDG_CONFIG_HOME=%s"\n' "$root_xdg" > "/etc/systemd/system/user@$alice_uid.service.d/50-dotm-env22-fixture.conf"
 printf 'DOTM22_OVERRIDE=manual\n' > /etc/environment.d/99-dotm-env22-fixture.conf
@@ -98,6 +101,7 @@ manifest() {
         printf 'env "DOTM22_REV", "%s"\n' "$revision"
         cat <<'RUBY'
 env 'DOTM22_SHARED', 'system'
+env 'DOTM22_SYSTEM_ONLY', 'inherited'
 env 'DOTM22_EMPTY', ''
 env 'DOTM22_LITERAL', %q!  alpha # = \ " ' $HOME ${PATH} 中文  !
 env 'DOTM22_OVERRIDE', 'managed'
@@ -131,8 +135,8 @@ for_user 'alice' do
 end
 
 for_user 'bob' do
-  env 'DOTM22_BOB', 'only-bob'
   probe '~/.config/systemd/user/dotm22-bob.service', '%h/.dotm22-bob.json'
+  systemd_unit 'dotm22-bob.service'
 end
 RUBY
     } | on_a 'cat > hosts/lab.rb'
@@ -169,6 +173,7 @@ probe = {name: json.loads(path.read_text()) for name, path in checks.items()}
 a, special, system, unrelated = (probe[name] for name in ("alice", "special", "system", "unrelated"))
 assert a["uid"] == special["uid"] == alice.pw_uid
 assert a["DOTM22_SHARED"] == special["DOTM22_SHARED"] == "alice"
+assert a["DOTM22_SYSTEM_ONLY"] == special["DOTM22_SYSTEM_ONLY"] == "alice-manual"
 assert a["DOTM22_LITERAL"] == special["DOTM22_LITERAL"] == literal
 assert a["DOTM22_EMPTY"] == "" and a["DOTM22_OVERRIDE"] == "manual"
 assert a["PATH"].startswith("/opt/dotm22/alice:/opt/dotm22/global:") and a["PATH"].endswith(":/opt/dotm22/last"), a
@@ -184,10 +189,10 @@ xdg = home / "xdg % 22 [local]"
 assert (xdg / "environment.d/70-dotm-user.conf").is_file()
 assert (xdg / "systemd/user/dotm22-special.service.d/60-dotm-environment.conf").is_file()
 assert not (home / ".config/environment.d/70-dotm-user.conf").exists()
-assert (bob_home / ".config/environment.d/70-dotm-user.conf").is_file()
+assert not (bob_home / ".config/environment.d/70-dotm-user.conf").exists()
 if phase != "first":
     b = probe["bob"]
-    assert b["uid"] == bob.pw_uid and b["DOTM22_BOB"] == "only-bob"
+    assert b["uid"] == bob.pw_uid and b["DOTM22_SYSTEM_ONLY"] == "bob-manual"
     assert b["DOTM22_SHARED"] == "system" and b["DOTM22_REV"] == "first"
     assert b["DOTM22_LITERAL"] == literal and "DOTM22_ALICE_UNIT" not in b
     assert b["PATH"].startswith("/opt/dotm22/global:") and "/opt/dotm22/alice" not in b["PATH"]
@@ -213,6 +218,23 @@ for path in sys.argv[1:]:
         and any(item["name"] == "DOTM22_OVERRIDE" and item["path"].endswith("99-dotm-env22-fixture.conf") for item in entry.get("overrides", []))
         for entry in report["environment"]
     ), report["environment"]
+    for account in ("alice", "bob"):
+        overrides = [
+            item for entry in report["environment"] if entry["account"] == account
+            for item in entry.get("overrides", [])
+        ]
+        assert any(
+            item["name"] == "DOTM22_SYSTEM_ONLY"
+            and item["path"].endswith("65-dotm-env22-fixture.conf")
+            and any(source["path"] == "hosts/lab.rb" for source in item["sources"])
+            for item in overrides
+        ), (account, report["environment"])
+        if account == "alice":
+            assert not any(
+                item["name"] == "DOTM22_SHARED"
+                and item["path"].endswith("65-dotm-env22-fixture.conf")
+                for item in overrides
+            ), overrides
 PY
 record 0 apply-a apply_a
 record 0 apply-b apply_b

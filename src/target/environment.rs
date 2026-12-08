@@ -119,6 +119,7 @@ pub struct EnvironmentPlan {
 pub struct EnvironmentOverride {
     pub name: String,
     pub path: PathBuf,
+    pub sources: Vec<Source>,
 }
 
 pub(super) fn record_systemd(

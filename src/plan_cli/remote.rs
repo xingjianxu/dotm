@@ -696,6 +696,13 @@ fn write_text(
                 {
                     writeln!(stdout, "  {name} may be overridden by {path}")?;
                 }
+                for source in notice["sources"].as_array().into_iter().flatten() {
+                    if let (Some(path), Some(line)) =
+                        (source["path"].as_str(), source["line"].as_u64())
+                    {
+                        writeln!(stdout, "    {path}:{line}")?;
+                    }
+                }
             }
             for variable in environment["variables"].as_array().into_iter().flatten() {
                 if let Some(name) = variable["name"].as_str() {

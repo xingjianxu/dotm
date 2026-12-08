@@ -24,6 +24,8 @@ pub(in crate::target) fn resources(
     desired: &mut BTreeMap<PathBuf, Option<ResolvedResource>>,
     report: &mut Plan,
 ) {
+    let system = layers.iter().find(|layer| layer.user.is_none());
+    let mut environment_accounts = BTreeSet::new();
     for resolved in layers {
         let ResolvedLayer {
             user,
@@ -31,6 +33,7 @@ pub(in crate::target) fn resources(
             sources,
         } = resolved;
         let path = if let Some(user) = user {
+            environment_accounts.insert(user.uid);
             let manager = Manager::for_user(user.clone());
             if !usable_config_home(&manager, sources, report) {
                 continue;
@@ -42,18 +45,39 @@ pub(in crate::target) fn resources(
         let Some(content) = encode(layer, sources, &path, true, report) else {
             continue;
         };
-        environment::record_systemd(
-            report,
-            &path,
-            user.as_ref(),
-            layer,
-            sources,
-            known_overrides(&path, sources),
-        );
+        let system_path = Path::new(SYSTEM_ENVIRONMENT);
+        let overrides = if user.is_some() {
+            known_overrides(
+                system.map(|layer| (system_path, &layer.sources)),
+                Some((&path, sources)),
+                path.parent(),
+            )
+        } else {
+            known_overrides(Some((&path, sources)), None, None)
+        };
+        environment::record_systemd(report, &path, user.as_ref(), layer, sources, overrides);
         publish(desired, report, path, content, user.as_ref(), sources);
     }
 
     for ((_, name), (manager, declarations)) in units {
+        if let Some(system) = system
+            && let Some(user) = &manager.user
+            && environment_accounts.insert(user.uid)
+        {
+            let path = Path::new(SYSTEM_ENVIRONMENT);
+            let directory = manager.config_home().join("environment.d");
+            let overrides = known_overrides(Some((path, &system.sources)), None, Some(&directory));
+            if !overrides.is_empty() {
+                environment::record_systemd(
+                    report,
+                    path,
+                    Some(user),
+                    &Layer::default(),
+                    &system.sources,
+                    overrides,
+                );
+            }
+        }
         let mut candidates = BTreeMap::<String, Vec<Candidate<'_, _>>>::new();
         for declaration in declarations {
             let Some(values) = declaration
@@ -324,69 +348,98 @@ fn environment_file(path: &Path) -> Option<String> {
     Some(literal)
 }
 
+type PublishedLayer<'a> = (&'a Path, &'a BTreeMap<String, Vec<Source>>);
+
 fn known_overrides(
-    path: &Path,
-    sources: &BTreeMap<String, Vec<Source>>,
+    system: Option<PublishedLayer<'_>>,
+    user: Option<PublishedLayer<'_>>,
+    user_directory: Option<&Path>,
 ) -> Vec<environment::EnvironmentOverride> {
-    let Some(name) = path.file_name() else {
-        return Vec::new();
-    };
-    let directories = [
+    let layers = system.into_iter().chain(user);
+    // A user declaration supersedes its system default. Keep each key's
+    // actual publication path: an inherited key comes from 60-*, even when
+    // the same account also publishes unrelated keys in 70-*.
+    let origins: BTreeMap<_, _> = layers
+        .clone()
+        .flat_map(|(path, keys)| {
+            keys.iter()
+                .map(move |(key, sources)| (key.as_str(), (path, sources)))
+        })
+        .collect();
+    let mut effective = BTreeMap::<OsString, PathBuf>::new();
+    for directory in [
         Path::new("/usr/lib/environment.d"),
         Path::new("/usr/local/lib/environment.d"),
         Path::new("/run/environment.d"),
         Path::new("/etc/environment.d"),
-    ];
-    let user_directory = path
-        .parent()
-        .filter(|directory| *directory != directories[3]);
-    let mut effective = BTreeMap::<OsString, PathBuf>::new();
-    for directory in directories.into_iter().chain(user_directory) {
-        let Ok(Some(dir)) = open_parent(&directory.join("probe.conf")) else {
-            continue;
-        };
-        let Ok(entries) = std::fs::read_dir(descriptor_path(&dir)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let file_name = entry.file_name();
-            if file_name.as_os_str() > name
-                && Path::new(&file_name)
+    ]
+    .into_iter()
+    .chain(user_directory)
+    {
+        if let Ok(Some(dir)) = open_parent(&directory.join("probe.conf"))
+            && let Ok(entries) = std::fs::read_dir(descriptor_path(&dir))
+        {
+            for entry in entries.flatten() {
+                let file_name = entry.file_name();
+                if Path::new(&file_name)
                     .extension()
                     .is_some_and(|ext| ext == "conf")
-            {
-                effective.insert(file_name.clone(), directory.join(file_name));
+                {
+                    effective.insert(file_name.clone(), directory.join(file_name));
+                }
             }
         }
+        for (path, _) in layers
+            .clone()
+            .filter(|(path, _)| path.parent() == Some(directory))
+        {
+            effective.insert(
+                path.file_name().expect("published filename").to_owned(),
+                path.to_owned(),
+            );
+        }
     }
-    let mut overrides = Vec::new();
-    for file in effective.values() {
-        let Ok(Some(parent)) = open_parent(file) else {
+
+    let mut overrides = BTreeMap::new();
+    for (name, file) in &effective {
+        if layers.clone().any(|(managed, _)| file == managed) {
             continue;
-        };
-        let Ok(opened) = open_regular(
-            &descriptor_path(&parent).join(file.file_name().expect("environment filename")),
-        ) else {
-            continue;
-        };
-        for line in BufReader::new(opened).lines().map_while(Result::ok) {
-            let Some((key, _)) = line.split_once('=') else {
-                continue;
-            };
-            let key = key.trim();
-            if sources.contains_key(key)
-                && !overrides
-                    .iter()
-                    .any(|item: &environment::EnvironmentOverride| {
-                        item.name == key && item.path == *file
-                    })
-            {
-                overrides.push(environment::EnvironmentOverride {
-                    name: key.to_owned(),
+        }
+        let mut keys = BTreeSet::new();
+        // The user directory can also shadow the entire system file by
+        // supplying the same basename, independently of its assignments.
+        keys.extend(origins.iter().filter_map(|(&key, (managed, _))| {
+            (managed.file_name() == Some(name)).then_some(key.to_owned())
+        }));
+        if let Ok(Some(parent)) = open_parent(file)
+            && let Ok(opened) = open_regular(&descriptor_path(&parent).join(name))
+        {
+            for line in BufReader::new(opened).lines().map_while(Result::ok) {
+                let Some((key, value)) = line.split_once('=') else {
+                    continue;
+                };
+                let key = key.trim();
+                if let Some((managed, _)) = origins.get(key)
+                    && managed
+                        .file_name()
+                        .is_some_and(|managed| name.as_os_str() > managed)
+                    && !matches!(value.trim(), "" | "''" | "\"\"")
+                {
+                    keys.insert(key.to_owned());
+                }
+            }
+        }
+        for key in keys {
+            let (_, sources) = origins[key.as_str()];
+            overrides.insert(
+                key.clone(),
+                environment::EnvironmentOverride {
+                    name: key,
                     path: file.clone(),
-                });
-            }
+                    sources: sources.clone(),
+                },
+            );
         }
     }
-    overrides
+    overrides.into_values().collect()
 }
