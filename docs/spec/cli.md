@@ -1,0 +1,154 @@
+# 命令行、本地设置与主机选择
+
+<a id="commands"></a>
+
+## 使用方式与配置来源
+
+**每次操作以发起端当前工作区为准，包含未提交修改。** 用户既可以在管理机上集中维护多台主机，也可以在目标机上以本机作为发起端独立更新。第一版不提供按历史 Git 提交或快照部署、回滚配置的功能。
+
+```bash
+# 可选：本机要使用的配置名与系统 hostname 不同时，先指定一次
+dotm config set host lab
+
+# 在本机配置工作区执行。未手动指定且尚未绑定时，按系统 hostname 查找
+dotm plan
+dotm apply
+
+# 从管理机通过 SSH 部署
+dotm apply --host lab
+dotm apply --host lab --host workstation
+
+# 只想查看变更或只需要构建包时，可单独执行
+dotm plan --host lab
+dotm build
+dotm build --host lab
+```
+
+| 命令或选项 | 行为 |
+|---|---|
+| `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录，输出路径和 SHA-256。省略 `--host` 时按本机配置选择规则构建当前主机。 |
+| `plan` | 在目标端比较声明与实际状态，展示差异、来源、待处理动作及删除候选。完整预览无论有无变化都返回 0。 |
+| `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
+| `config` | 显示 dotm 的有效设置、来源与配置文件路径。用 `set` 或 `unset` 修改指定项。 |
+| `--host <名称>` | `plan`、`apply` 和 `import` 省略此选项时操作本机，显式指定时通过 SSH 访问指定主机，即使名称与本机配置名相同。`plan` 和 `apply` 可重复指定多个 host。`build --host <名称>` 仅在发起端构建该主机的配置包。 |
+| `--bundle <摘要或路径>` | 定位已构建的包以供复用（传入摘要时从本地包缓存目录检索）；发起端在部署前核对它是否仍对应当前工作区。 |
+| `--bundle -` | 目标端从标准输入按两段式帧协议接收控制请求头与完整包，核对整包摘要后，从清单读取逻辑 host，在接收端执行。 |
+| `--sudo` | 显式要求以提升后的权限在目标端预览、应用或导入。本机 `apply` 省略时按需提权；单独运行的 `plan`、`import` 及通过 SSH 发起的操作仅在显式指定时提权。 |
+| `import` | 从本机或远程目标导入文件、目录或符号链接到配置仓库；[导入现有配置](import.md#import)规定参数与回写方式。 |
+| `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
+| `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
+| `key init`、`key edit`、`key public` | 在本机生成或编辑 age 私钥文件，或从中导出公钥。默认操作当前用户的密钥。 |
+| `secret set`、`secret edit`、`secret rekey` | 按当前公钥授权创建、编辑或重新加密指定的敏感项，并同步更新主机敏感项授权元数据。 |
+
+### dotm 自身的本地设置
+
+第一版提供以下可选设置。程序用 Rust 直接读取 TOML，纯目标机也能读取自己的设置。配置仓库中的主机和 feature 继续使用 Ruby。默认值足够时，两个 TOML 文件均可省略。
+
+| 键 | 写入位置 | 取值与用途 |
+|---|---|---|
+| `host` | 机器级 `/etc/dotm/config.toml` | 本机预设的逻辑 host 名，对所有账号和 SSH 部署生效。缺省时沿用已建立的绑定，尚未绑定时按系统 hostname 选择本机配置。 |
+| `aur_user` | 机器级 `/etc/dotm/config.toml` | 本机调用 `paru` 构建 AUR 软件包时使用的非 `root` 账号（可选；未设置时按[软件包管理](system.md#packages)规则回退）。 |
+| `repo` | 当前账号的用户配置 | 发起端默认使用的配置仓库绝对路径。在 dotm 仓库或其子目录中执行时优先使用所在工作区，离开仓库时才使用此项。两处都没有可用工作区时，提示进入仓库或设置 `repo`。 |
+| `jobs` | 当前账号的用户配置 | 一次批量操作中同时处理的主机数上限，取正整数，默认 4，设为 1 时依次处理。 |
+
+用户配置位于 `$XDG_CONFIG_HOME/dotm/config.toml`，未设置或为空时使用 `~/.config/dotm/config.toml`。每个键有固定归属。读取配置时若发现键写错文件、名称未知或值无效，指出文件和键。部署时只有目标端可由 sudo 启动，读取配置仓库和用户设置的进程始终使用发起账号。SSH 收包的目标端只需机器级设置。
+
+```toml
+# /etc/dotm/config.toml
+host = "lab"
+aur_user = "alice"
+```
+
+```toml
+# ~/.config/dotm/config.toml
+repo = "/home/alice/dotfiles"
+jobs = 4
+```
+
+直接运行 `dotm config` 显示有效值及其来源，包括 host 是手工预设、已绑定还是取自系统 hostname。`dotm config set <键> <值>` 和 `dotm config unset <键>` 按键选择文件，在成功校验后原子保存该项，保留同文件内的其他设置。写入 `/etc/dotm/config.toml` 需要相应权限，用户级设置由当前账号自行维护。
+
+系统文件保存 host 预设，SQLite 保存首次实际应用建立的绑定。`config unset host` 只在应用锁保护下清除 TOML 中的键，不因机器已绑定而拒绝。手工编辑 TOML 后若预设与绑定冲突，`plan` 和 `apply` 报告两个名称并停止。SSH 地址继续由仓库根目录的 `hosts.rb` 管理，默认编辑器沿用 `VISUAL` 和 `EDITOR`。
+
+### 直接执行 apply
+
+`dotm apply --host lab` 可以作为一台新主机的第一条操作命令。发起端按当前工作区自动构建；如果已有配置包且工作区指纹校验仍一致，可以直接复用。目标端验证包，在应用锁内读取实际状态，调用与独立 `plan` 共用的差异计算逻辑。普通交互输出先列出将要进行的变更，再报告执行结果；常规变更无需额外确认。此前手工运行过 `plan` 也要重新检查实机状态。
+
+构建失败、host 绑定冲突或必需项目预检不完整时，该主机在写入前停止。首次接管、待重试动作、撤回声明后的删除决定仍按[目标端应用](target.md#apply)、[动作重试](system.md#actions)、[状态与恢复](target.md#state)处理。通过 SSH 以 `--bundle -` 接收本轮包时，构建已由发起端完成，远程目标只负责校验、计划和应用。
+
+<a id="exit-codes"></a>
+
+## 退出码与 `--json` 契约
+
+命令行统一按以下退出码分类，便于脚本与自动化验收判定：
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 成功完成（包括 `plan` 完整检查后发现待变更项，或 `apply` 存在“稍后决定”的删除候选但其余操作均成功）。 |
+| `1` | 一般运行时失败、I/O 错误或应用阶段写入/动作失败。 |
+| `2` | 命令行参数错误、本地 TOML 配置无效或 Ruby 构建求值错误。 |
+| `3` | 预览不完整（如缺少必需权限、无法读取状态库或无法解开必要密文）。 |
+| `4` | 声明冲突、host 绑定冲突、包校验失败或敏感项授权过期需要 `rekey`。 |
+
+批量执行多台主机时，所有主机成功返回 `0`；部分或全部失败时按严重程度返回对应非零码，并逐台输出结果。`plan --json` 与 `apply --json` 在标准输出写入单个 JSON 对象，顶层包含 `schema_version`、`command`、`hosts`（按逻辑 host 组织的数组，每项含 `host`、`status`、`exit_code`、`bundle_sha256`、`workspace_fingerprint`、`changes`、`delete_candidates`、`actions`、`incomplete_reasons`、`errors`）。诊断日志始终写入标准错误。
+
+<a id="hosts"></a>
+
+## 配置仓库、连接与主机绑定
+
+| 仓库相对路径 | 用途 |
+|---|---|
+| `hosts.rb` | 可选的 SSH 地址表。 |
+| `hosts/<host>.rb` 或 `hosts/<host>/host.rb` | 主机入口。两种写法使用同一个逻辑 host 名。 |
+| `features/<名称>.rb` 或 `features/<名称>/feature.rb` | feature 入口。两种写法都通过 `feature "名称"` 启用。 |
+| 主机或 feature 目录下的 `imports.rb` | 由 dotm 自动生成并全权托管的导入声明文件，存在时自动加载。 |
+| `hosts/<host>/secrets/` | 主机级和用户级敏感项的独立密文，以及集中记录授权指纹的 `metadata.json`。密钥位置见[age 敏感配置与密钥](secrets.md#secrets)。 |
+
+```ruby
+# hosts.rb
+host "lab", ip: "192.0.2.20"
+```
+
+### 简单配置的单文件写法
+
+例如，一台主机只需启用常用工具，仓库里写两个 Ruby 文件即可：
+
+```ruby
+# hosts/lab.rb
+feature "tools"
+```
+
+```ruby
+# features/tools.rb
+packages "git", "ripgrep"
+```
+
+执行 `dotm apply --host lab` 时按逻辑名查找入口。主机和 feature 分别选择写法，同一仓库可以混用。对同一个名字，如果单文件和目录内的入口文件同时存在，构建时报错并列出两条路径。根目录的 `hosts.rb` 仍只负责 SSH 地址映射。
+
+配套资源统一以同名目录为基准。比如在 `features/tools.rb` 中写 `template("config.erb")`，会读取 `features/tools/config.erb`；`source:` 遵循相同规则。仅有声明的配置无需创建同名目录。以后可以将 `features/tools.rb` 移至 `features/tools/feature.rb`，模板路径、导入记录和调用处均可沿用。入口移动会更新工作区指纹，逻辑 host、feature 身份及主机绑定保持一致。
+
+### 本机配置如何选择
+
+从配置工作区直接运行 `dotm plan`、`dotm apply` 或 `dotm build` 即按本机规则选择配置。首次部署有两种用法：
+
+* **手动指定。** 在本机运行一次 `dotm config set host lab`，将 `lab` 写入 `/etc/dotm/config.toml` 的 `host` 项。命令只保存名称。首次应用建立绑定前，可以再次运行命令更正名称。
+* **按系统主机名选择。** 没有预设或既有绑定时，直接使用操作系统返回的完整 hostname 作为逻辑 host 名。例如 hostname 为 `arch-lab` 时，从当前工作区查找 `hosts/arch-lab.rb` 或 `hosts/arch-lab/host.rb`。按原名精确匹配，保留域名部分。
+
+两种用法均要求恰好存在一个配置入口。找不到时，报错列出选用的名称和查找过的两条路径。尚未绑定时提示可用 `dotm config set host <名称>` 指定配置；已绑定时提示检查当前工作区中该名称的入口。若两份入口同时存在，则列出冲突路径，提示只保留一份。已显式指定名称时，即使用系统 hostname 可以找到其他配置，也要报告指定入口的问题。
+
+`plan` 显示选中的名称和入口路径，只做预览。首次 `apply` 通过预检后固定本机绑定，以后沿用该逻辑 host；系统改名也不会使已部署的机器切换配置。由于 `/var/lib/dotm/state.db` 按[SQLite 状态、锁与权限模型](target.md#state)约定对本地用户可读，常规情况下选择本机 host 读取绑定记录无需提权；仅当站点主动收紧了状态库读权限时，本机 `apply` 才按[本机按需提权](target.md#sudo)提示需要通过 sudo 读取绑定，再由发起账号构建。状态库损坏、入口冲突等错误直接报告。
+
+<a id="ssh-host"></a>
+
+### SSH 连接与绑定
+
+定义 IP 时，发起端可用 `ssh -o HostName=192.0.2.20 lab` 连接，以便继续使用 SSH 别名 `lab` 的登录用户、端口和跳板设置。未指定 IP 时直接使用 `ssh lab`，由发起端的 OpenSSH 客户端配置解析。省略 `--host` 的本机操作直接访问本机，跳过 SSH 地址查找。包中记录逻辑 host 名；IP 留在发起端连接配置中。目标端从校验过的包读取发起端选定的逻辑 host。已有本机预设或绑定时必须与之相符，系统 hostname 仅用于从工作区自动选择本机配置。
+
+**同一台目标机只接受一个逻辑 host 管理，逻辑名称可以不同于系统 hostname。**
+
+| 状态 | `plan` | `apply` |
+|---|---|---|
+| 尚未绑定，且本机预设与本次选择相符或无预设 | 正常预览，提示首次应用将绑定，不写绑定记录。 | 在主机锁内重新核对并完成预检；通过后将逻辑 host 写入 SQLite，再修改系统。 |
+| 已绑定同名 host | 正常检查。 | 正常应用。 |
+| 已预设或绑定其他 host | 报告冲突并列出两个名称。 | 在修改前停止。 |
+
+首次应用中途失败也保留绑定。两个首次应用并发时，后取得锁的一方重新读取绑定。本机和 SSH 使用同一份状态。绑定以目标机保留的 SQLite 状态库为依据；系统重装并丢失状态库后，按首次接管处理。

@@ -1,0 +1,85 @@
+# Ruby 声明、模板与资源合并
+
+<a id="ruby"></a>
+
+## Ruby 声明、feature 与模板
+
+### 主机与功能组合
+
+```ruby
+# hosts/lab/host.rb
+default_user "alice"
+packages "firefox"
+aur_packages "visual-studio-code-bin"
+feature "development", git_email: "alice@example.org"
+
+ensure_user "backup", linger: true
+for_user "backup" do
+  feature "backup-client", endpoint: "https://backup.example.org"
+end
+
+# 本机专用文件也可以直接声明
+file "~/.config/editor/init.lua", source: "lab-init.lua"
+```
+
+```ruby
+# features/development/feature.rb
+param :git_email, required: true
+feature "git", email: params[:git_email]
+feature "editor"
+```
+
+feature 可以定义参数及其默认值。每次启用都按当次参数和目标用户独立展开。子 feature 默认沿用当前目标用户，父 feature 可以向其传参。只有在**当前调用路径**上再次进入同一 feature 才报循环引用错误，并列出相关调用位置。其他分支再次启用相同 feature 属于正常复用。
+
+<a id="templates"></a>
+
+### 普通文件与 ERB
+
+```ruby
+# features/backup-client/feature.rb
+param :endpoint, required: true
+
+directory "~/.config/backup", mode: 0o700
+file "~/.config/backup/client.conf", content: template("client.conf.erb"), mode: 0o600
+file "~/.local/bin/backup", source: "backup.sh", mode: 0o755
+symlink "~/.local/bin/run-backup", to: "backup"
+```
+
+```erb
+host = <%= host_id %>
+user = <%= target_user %>
+endpoint = <%= params[:endpoint] %>
+token = <%= secret("backup.token") %>
+```
+
+`file` 的 `source` 与 `content` 二选一。`source` 路径以主机或 feature 的同名资源目录为基准（两种入口的定位方法见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(...)`、单个 `secret(...)` 或 `parts(...)`。例如 `parts("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
+
+ERB 在发起端求值，可以使用条件、循环和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:` 或 `parts(...)`，最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
+
+目标路径中的 `~` 在目标端按对应账号的实际家目录展开。若既未设置 `default_user` 也不在 `for_user` 块内，声明以 `~` 开头的目标路径必须在构建阶段报错，绝不默认展开为 `root` 家目录。`symlink` 的 `to` 按原值保留，包括相对路径。文件、目录可以声明 `mode`、`owner`、`group`。用户配置默认归目标用户；已有资源的其他未声明属性保持原样。
+
+<a id="merge"></a>
+
+## 声明合并与目标端判定
+
+发起端记录声明来源、目标用户、feature 调用位置、嵌套关系、同级启用顺序和优先级。`build` 保留依赖实机信息的候选项。例如，`~/.config/editor/init.lua` 和绝对路径 `/srv/home/alice/.config/editor/init.lua` 是否为同一目标，取决于目标机上 Alice 的实际家目录。`plan` 和 `apply` 复用同一个 Rust 解析器。
+
+1. **定位资源。** 展开目标路径，按最终路径归并文件类资源。systemd unit 还要区分系统或用户作用域及目标用户。
+2. **确定类型。** 同一路径先决定是普通文件、目录还是符号链接，再仅合并最终类型的声明。主机可以将 feature 提供的文件覆盖为相对链接。
+3. **独立合并属性。** 文件按内容、`mode`、`owner`、`group` 分别合并。主机只指定新 `source` 时，可沿用 feature 的执行权限。目录按权限和归属合并。符号链接保留最终生效的链接目标。
+4. **比较实机。** 得到最终期望状态后才判定新增、内容变化、属性变化、首次接管或已符合声明。敏感内容的相等性只在目标端判定。
+
+```ruby
+# 优先级与排序修饰符语法示意
+file "~/.config/app.conf", content: mkdefault("mode=basic\n"), mode: mkforce(0o600)
+env "PATH", prepend: [mkfirst("/opt/override/bin"), "/opt/tools/bin"], append: [mklast("/opt/fallback/bin")]
+```
+
+| 规则 | 具体语义 |
+|---|---|
+| 普通优先级 | 主机直接声明优先于 feature；组合内部父 feature 直接声明优先于子 feature；同级以后启用者优先。这些规则应用于实际声明的属性。 |
+| `mkdefault` | 提供兜底值；有普通声明或强制声明时由后两者决定。 |
+| `mkforce` | 可跨层覆盖普通值和默认值。对同一属性的多个强制值，最终值相同则合并并保留来源，值不同则报错，主机也无例外。两个强制声明要求不同资源类型同样报错。 |
+| `mkfirst`、`mklast` | 控制有序可合并列表（第一版即 `PATH` 的 `prepend` 与 `append` 目录列表）中条目的先后。排序分为“前置组（`mkfirst`）→ 普通组 → 后置组（`mklast`）”，同一排序组内保持原有声明的相对顺序并按首次出现去重。官方包与 AUR 包仍各自取无序并集，普通文件内容按整体择一。 |
+
+预览冲突时列出目标、发生冲突的属性及有关 Ruby 文件和行号。目标路径原本为非空目录且要替换成普通文件或符号链接时，报告错误并在修改前停止该主机，保留目录内容。

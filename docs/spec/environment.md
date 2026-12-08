@@ -1,0 +1,92 @@
+# 系统与用户的环境变量
+
+<a id="environment"></a>
+
+在主机或 feature 中以变量名和值声明环境。系统作用域给登录用户和 systemd 用户服务提供共同默认值，用户作用域只影响指定账号。某个服务专用的变量声明在实际启动进程的 `.service` 上。目标端将同一份声明分别写成对应入口可读的格式。
+
+```ruby
+# hosts/lab.rb
+login_env "login", "sshd"               # 为这两个白名单 PAM 登录入口启用会话环境
+env "EDITOR", "vim", scope: :system
+env "PATH", prepend: ["/opt/lab/bin"], scope: :system
+
+for_user "alice" do
+  env "EDITOR", "nvim"
+  env "PATH", prepend: [mkfirst("/home/alice/.local/bin")], append: ["/opt/alice/tools"]
+end
+
+systemd_unit "backup.service", scope: :system,
+             environment: { "RUST_LOG" => "info" }
+```
+
+有目标用户时，省略 scope 的 `env` 属于该用户；没有目标用户时属于系统。普通环境变量先在同一作用域内按变量名执行[声明合并与目标端判定](declarations.md#merge)的普通优先级、`mkdefault` 和 `mkforce` 规则，再将账号自身的值覆盖到系统默认值上。unit 的 `environment` 同样逐键合并。
+
+`PATH` 支持三种声明模式：
+
+* **完整替换**：`env "PATH", ["/opt/lab/bin", "/usr/bin"]`，按单个整体值参与普通优先级、`mkdefault` 和 `mkforce` 裁决。
+* **前插与后插**：`env "PATH", prepend: [...]` 和 `env "PATH", append: [...]`（可同时指定），允许不同 feature 各自贡献目录片段，通过[声明合并与目标端判定](declarations.md#merge)的 `mkfirst` / `mklast` 控制前后顺序，并自动去除重复目录项（保留首次出现位置）。
+* **模式合并规则**：同一作用域内，若生效的是完整替换，则仅采用该完整列表（与普通声明冲突按[声明合并与目标端判定](declarations.md#merge)优先级处理，与 `mkforce` 冲突按强制规则报错）；若仅存在 `prepend` / `append` 片段，则在运行入口继承的基础 `PATH` 前后依次拼接。用户作用域的 `prepend` / `append` 叠加在系统作用域结果之上。所有目录项必须为不含冒号的绝对路径，当前发起端进程的 `PATH` 不参与构建。
+
+首版普通变量使用名称合法的单行字面值，写入各后端时分别编码；无法无损表示的值在预检时报错。不得把字面值交给 shell 求值，也不把普通变量中的 `$HOME`、`$PATH` 解释为通用插值。敏感凭据继续通过目标端的敏感文件或服务凭据交付。
+
+| 生效入口 | 目标端的处理方式 |
+|---|---|
+| TTY、SSH 和显示管理器的 PAM 登录会话 | 主机用 `login_env` 列出接入的标准 Arch 白名单 PAM 服务名。为每个受支持服务接入 dotm 管理的 `session` 规则，用 `pam_env` 按登录账号装载 root 管理的系统和用户值。使用独立文件和可辨识的标记块，保留既有登录及认证规则；不启用读取用户可写的 PAM 环境文件。对 Arch 系统需注意，TTY `login`（`/etc/login.defs`）和 `/etc/profile` 在后续阶段可能改写或重置 `PATH`，`plan` 与验收需区分 PAM 会话阶段值与登录 shell 启动后的最终值。 |
+| Bash、Zsh、Fish 及其他 shell | 从已接入的登录会话继承环境，同一会话中换 shell 也沿用父进程传入的值。dotm 不需要改动 `.bashrc`、`.zshrc` 或 Fish 配置。shell 自己的启动文件仍可能覆盖同名值。 |
+| systemd 用户服务 | 系统默认值生成 `/etc/environment.d/60-dotm-system.conf`；用户覆盖值写入该用户服务管理器实际配置目录的 `environment.d/70-dotm-user.conf`，缺省位于 `~/.config` 下。使用不同文件名以保留系统的其他键。重载可用的受影响用户管理器，新启动的服务继承新值；尚未启动的管理器在启动时读取。 |
+| 系统服务和 unit 专用值 | 为指定系统或用户服务写入 unit drop-in 和专用 `EnvironmentFile=`。复用[systemd 管理](system.md#systemd)的重载、显式重启规则。系统作用域的登录默认值不自动注入所有系统守护进程。 |
+| GUI 启动器、非交互 SSH 命令、cron、自定义启动器 | 检查实际启动程序的父进程。经已接入 PAM 或导入了 systemd 用户环境的桌面程序可继承相应值；SSH 远程命令需核实 SSH 会话环境。另提供目标机命令 `dotm env exec -- <程序> [参数...]`，将已应用的系统和当前账号变量（含 `PATH` 的完整替换或前插/后插）叠加到继承环境，直接启动指定程序。这个入口只读取已发布的数据，可在无 Ruby、无仓库的机器上使用。 |
+
+`plan` 按作用域和变量名显示增删改、声明来源、受影响的入口和生效时间。已运行的 shell、桌面和服务继续持有原环境，用户可开新会话或用 `env exec` 立即启动单个程序。撤回变量时只移除 dotm 管理的条目，保留其他来源的设置。首次接管、文件冲突、原子写入及备份沿用[声明合并](declarations.md#merge)与[目标端应用](target.md#apply)规则。
+
+## 配置包与 Rust 数据结构
+
+Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋值，`login_env` 发出一组主机允许接入的 PAM 服务名，`systemd_unit` 的 `environment:` 按键拆为 unit 属性。发起端把候选项及现有优先级、排序元数据放入 `manifest.json`。普通变量用 UTF-8 字符串，`PATH` 使用独立的值类型（区分 `replace`、`prepend`、`append`）。以下是单个候选项的字段示例，实际清单还要带上已有的 feature 调用栈和启用顺序：
+
+```json
+{
+  "kind": "env",
+  "scope": "user",
+  "user": "alice",
+  "name": "EDITOR",
+  "value": { "kind": "literal", "text": "nvim" },
+  "priority": "normal",
+  "source": { "file": "hosts/lab.rb", "line": 6 }
+}
+```
+
+* 名称使用 `[A-Za-z_][A-Za-z0-9_]*`。空字符串是一个有效值，撤回声明表示恢复到下层值。拒绝 NUL、CR、LF 和敏感引用。`PATH` 列表项必须为不含冒号的绝对路径。
+* 目标端在 `target::environment` 中将候选项分别按“系统＋键”“账号＋键”“管理器＋账号（若有）＋服务名＋键”归并，调用[声明合并与目标端判定](declarations.md#merge)的同一套优先级与排序解析器。用户名通过目标端账号库解析为 UID、GID 和实际家目录。已声明 `ensure_user` 的新用户在预检中保留对账号的依赖，创建后复核实际身份再写入。通过 NSS 解析到同一账号的多个名字按同一对象检查冲突。
+* 解析器输出系统默认表、各账号覆盖表和各 unit 专用表，使用按键排序的映射保证同一输入重复生成相同字节。CLI、PAM、systemd 都复用这些表。`plan` 输出来源、覆盖关系、入口和生效时点；`apply` 在主机锁内使用同一解析器重新检查。新种类在清单版本中显式标识，旧目标端遇到无法识别的必需声明应在写入前说明所需能力。
+
+## 目标端的文件与调用入口
+
+| 用途 | 写入及读取约定 |
+|---|---|
+| PAM 登录环境 | 普通字面变量生成 `/etc/dotm/environment/pam/system.env` 和 `users/<uid>.env`；涉及 `PATH` 的 `prepend`/`append` 动态拼接时，另生成符合 `pam_env.conf` 语法的 `/etc/dotm/environment/pam/system.conf` 和 `users/<uid>.conf`（利用 `PATH OVERRIDE=...:${PATH}:...` 叠加既有值）。所有文件及父目录由 root 管理，普通账号不能改写，PAM 引用路径绝不指向用户家目录。 |
+| systemd 用户服务 | 按上表生成 `60-dotm-system.conf` 和 `70-dotm-user.conf`。用户片段只含该账号的覆盖项。`PATH` 的 `prepend`/`append` 使用 systemd `environment.d` 原生支持的 `${PATH:+:${PATH}}` 语法安全拼接。按目标用户管理器启动时采用的 XDG 配置目录定位，避免使用发起端或 sudo 进程自己的 XDG 值。报告其他优先级更高的配置文件对同名键的已知覆盖。 |
+| 指定的服务 | 在对应系统或用户 unit 配置目录写 `<unit>.d/60-dotm-environment.conf`。其 `[Service]` 段通过 `EnvironmentFile=` 指向独立的值文件。系统服务的值文件在 `/etc/dotm/environment/units/`；用户服务的值文件在该账号实际配置目录下的 `dotm/environment/units/`。文件名由经校验的 unit 标识编码得到，路径按 systemd 规则转义。由于 `EnvironmentFile=` 不支持运行期变量展开，unit 专用 `PATH` 仅接受完整替换，或在预检时基于已知基准拼接；遇到不支持的动态 `prepend`/`append` 直接在预检报错。只接受适用的 `.service`，定时任务的环境写到被触发的服务。 |
+| 显式启动程序 | 系统默认值另写 `/etc/dotm/environment/exec.json`。有覆盖项的用户另有一份仅自己可读写的 `~/.local/state/dotm/environment.json`，固定相对路径以目标账号的实际家目录为准。两份 JSON 均含格式版本、普通变量映射和结构化的 `path` 规则（`replace` 或 `prepend`/`append` 数组），由 `env exec` 在进程启动时直接叠加到继承环境。用户文件只供该账号的 `env exec` 使用，PAM、提权过程和系统服务均不读取它。 |
+
+沿用上例，系统的 `environment.d` 文件包含 `EDITOR=vim` 及系统的 `PATH` 前插规则，Alice 的文件只含 `EDITOR=nvim` 及她的 `PATH` 前插/后插规则。她的显式启动数据为 `{"version":1,"vars":{"EDITOR":"nvim"},"path":{"prepend":["/home/alice/.local/bin"],"append":["/opt/alice/tools"]}}`；Bob 没有个人声明时无需生成这份文件。备份服务的值文件只有 `RUST_LOG=info`。
+
+每个后端独立编码。`environment.d` 会展开美元符号，`pam_env` 的简单值文件、`pam_env.conf` 和 systemd 的 `EnvironmentFile=` 各自使用其支持的语法。对固定的 Arch 基线，用真实解析器核对空值、空格、等号、井号、反斜杠、引号、美元符号和中文值。实现只采用验证过的编码；遇到某个已选入口不能无损表示的值，在该主机写入前标出变量名、入口及 Ruby 来源。生成内容不经过 shell。若最终路径与手写 `file`、目录导入或其他生成项重合，进入同一份资源计划；不能由两套写入逻辑先后覆盖。
+
+<a id="pam"></a>
+
+## PAM 登录入口接入规范（第一版 Arch 白名单）
+
+1. **白名单与只读厂商文件处理。** 第一版仅对 Arch Linux 标准布局的白名单 PAM 服务执行自动接入（包含 `login`、`sshd` 以及常见标准显示管理器如 `sddm`、`gdm-password`、`lightdm`）。按 PAM 查找顺序先查 `/etc/pam.d/<服务>`，若仅存在 `/usr/lib/pam.d/<服务>` 中的发行版厂商只读文件，则先将其完整复制到 `/etc/pam.d/<服务>`（属 `root:root`、模式 `0644`）再插入受管标记块，绝不修改 `/usr/lib/pam.d/` 下的厂商文件，也不改动公共 `system-login`。
+2. **明确落点与 `pam_env` 安全参数。** 在受支持服务的 `session` 段中，将带标记的 `session optional substack dotm-env-session` 置于 `pam_systemd.so` 之前（或无 `pam_systemd` 时置于 `session` 段既有 `pam_env` 之后），确保 systemd 用户会话初始化及后续登录 shell 均可见新变量，且 `optional` 保证环境变量加载异常不会锁死登录。独立片段 `/etc/pam.d/dotm-env-session` 中的每条 `pam_env.so` 均显式指定 `conffile=/dev/null readenv=1 user_readenv=0 envfile=...`（使用 `pam_env.conf` 处理 `PATH` 拼接时则显式指定 `conffile=/etc/dotm/environment/pam/... readenv=0 user_readenv=0`），杜绝二次导入系统默认 `/etc/security/pam_env.conf` 或读取用户可写文件。对 SSH 核对服务端有效配置的 `UsePAM yes`。
+3. **非标准布局保护。** 预检核对目标服务是否匹配标准 Arch 布局模板（包括文件归属、所需模块与插入锚点）。遇到不在白名单内的服务、包含复杂跳转或提前返回逻辑的自定义 PAM 栈、或无法确认锚点的配置时，**拒绝自动修改**，在错误报告中列出发现的实际文件路径，并直接输出供管理员参考的手工接入配置片段。
+4. **修改、冲突与撤回。** 独立片段稳定落盘后才接入各登录服务。现有文件只管理标记块，修改前复核原文，首次修改 `/etc/pam.d/` 既有文件按[首次覆盖备份](target.md#backups)备份。发现块内被手工改动或存在重复标记时报告冲突并停止，绝不将整个登录入口列入删除候选。撤回单个登录入口时只移除其标记块；最后一个引用解除后，才可清理私有规则与数据文件。整个过程无需重启 sshd，也不中断已有会话。
+
+## 服务生效、撤回与 env exec
+
+* **写入顺序。** 将值文件、JSON、用户片段和 drop-in 列入统一计划。先准备被引用的数据，再更新其引用；撤回时顺序相反。对单文件使用原子替换，只写发生变化的内容。分别记录已完成写入和待执行的管理器重载；发生中途失败按[目标端应用](target.md#apply)、[动作重试](system.md#actions)、[状态与恢复](target.md#state)恢复。用户目录中的写入严格遵循[安全写入](target.md#writes)防符号链接攻击规范。
+* **局部受管记录。** SQLite 为 PAM 标记块保存服务名、文件路径及上次写入的块摘要，为独立生成文件沿用[SQLite 状态、锁与权限模型](target.md#state)的受管文件记录。比较共享文件时以实机最新正文为基底，只替换自己的块。保留块外手工调整；发现块本身已变或归属不明时列出差异，停止修改该入口。
+* **生效时间。** 按受影响的管理器合并重载。系统默认用户环境变化时覆盖当前需要更新且在线的用户管理器；离线管理器下次启动时读取。unit 的值文件随服务进程下次启动读取，drop-in 变化要重载。已经运行的服务只在声明重启动作时重启。对桌面仅报告能验证的启动路径。生成器、其他来源的导入或 shell 启动文件也可能覆盖变量，`plan` 区分“已部署到入口”和“已从进程验证”。
+* **撤回。** 撤回用户声明时删除该用户各生效入口中的对应键，系统值继续存在。若独立生成文件的最后一项撤回，先使 dotm 的内容或引用失效，再按[声明撤回](target.md#withdrawal)处理空的自有文件；保留文件也不会重新激活该项。共享 PAM 文件只撤销自己的块，从手写文件或其他环境来源继承的变量继续有效。
+* **显式启动。** `dotm env exec -- <程序> [参数...]` 根据实际调用账号解析家目录，读取系统与该账号的已部署 JSON，在继承环境上依次叠加普通变量并按 `replace` 或 `prepend`/`append` 规则重组 `PATH`。缺少某一层表示该层没有配置；格式错误或权限不足则报出对应路径。Rust 通过 `std::process::Command` 设置环境，以 Unix `CommandExt::exec` 交接进程并保留参数边界、信号与程序退出状态。该命令不启动登录 shell、不执行变量中的文本，也不读取其他账号的快照。
+
+技术参考见 [Linux 进程环境](https://man.archlinux.org/man/environ.7.en)、[PAM 环境模块](https://man.archlinux.org/man/pam_env.8.en)、[PAM 账号条件](https://man.archlinux.org/man/pam_succeed_if.8.en)、[OpenSSH 服务端配置](https://man.archlinux.org/man/sshd_config.5.en)、[systemd 用户环境](https://man.archlinux.org/man/environment.d.5.en)、[PAM 服务栈](https://man.archlinux.org/man/pam.d.5.en)、[systemd 环境生成器](https://man.archlinux.org/man/systemd.environment-generator.7.en)及 [systemd 服务执行环境](https://man.archlinux.org/man/systemd.exec.5.en)。

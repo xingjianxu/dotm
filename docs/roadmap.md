@@ -1,0 +1,73 @@
+# dotm v1 任务路线图
+
+首个里程碑用同一份包在本机和远程 Arch 客体生成相同配置。其余任务扩展到文件撤回、软件包与服务、敏感配置和环境变量，最后在同一构建上运行整版验收。
+
+从下表进入 GitHub Issue 查看任务正文和验收记录。直接前置按卡内所需结果放行；无依赖关系的任务可分别领取，领取前按 [AGENTS.md](../AGENTS.md) 核对共同写入点。
+
+## 首个里程碑
+
+| 任务卡 | 直接前置 |
+| --- | --- |
+| [#1 在 KVM 上重建两个隔离的 Arch 验收客体](https://github.com/xingjianxu/dotm/issues/1) | 无 |
+| [#2 从主机与 feature 入口求值 Ruby 并渲染 ERB](https://github.com/xingjianxu/dotm/issues/2) | 无 |
+| [#3 构建离线配置包并识别工作区缓存失效](https://github.com/xingjianxu/dotm/issues/3) | [#2](https://github.com/xingjianxu/dotm/issues/2) |
+| [#4 读取 dotm 本地设置并按预设、绑定或 hostname 选择主机](https://github.com/xingjianxu/dotm/issues/4) | [#2](https://github.com/xingjianxu/dotm/issues/2) |
+| [#5 按实机状态解析声明并输出只读 plan](https://github.com/xingjianxu/dotm/issues/5) | [#3](https://github.com/xingjianxu/dotm/issues/3)、[#4](https://github.com/xingjianxu/dotm/issues/4) |
+| [#6 在锁内完成本机应用并从部分写入失败恢复](https://github.com/xingjianxu/dotm/issues/6) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#5](https://github.com/xingjianxu/dotm/issues/5) |
+| [#7 安装 Arch 目标端并按本机资源权限选择 sudo](https://github.com/xingjianxu/dotm/issues/7) | [#6](https://github.com/xingjianxu/dotm/issues/6) |
+| [#8 通过 SSH 校验并应用两段式标准输入中的配置包](https://github.com/xingjianxu/dotm/issues/8) | [#7](https://github.com/xingjianxu/dotm/issues/7) |
+| [#9 验收同一份配置包在本机和远程 Arch 的完整应用](https://github.com/xingjianxu/dotm/issues/9) | [#8](https://github.com/xingjianxu/dotm/issues/8) |
+
+## 文件与多机管理
+
+| 任务卡 | 直接前置 |
+| --- | --- |
+| [#10 首次覆盖未受管普通文件时保存原位备份](https://github.com/xingjianxu/dotm/issues/10) | [#6](https://github.com/xingjianxu/dotm/issues/6) |
+| [#11 撤回最后一条文件声明后处理保留、删除或延期](https://github.com/xingjianxu/dotm/issues/11) | [#8](https://github.com/xingjianxu/dotm/issues/8) |
+| [#12 按 jobs 并行应用多台主机并汇总各自结果](https://github.com/xingjianxu/dotm/issues/12) | [#11](https://github.com/xingjianxu/dotm/issues/11) |
+| [#13 从本机或 SSH 导入文件、目录和链接并维护 imports.rb](https://github.com/xingjianxu/dotm/issues/13) | [#8](https://github.com/xingjianxu/dotm/issues/8) |
+
+## Arch 系统资源
+
+| 任务卡 | 直接前置 |
+| --- | --- |
+| [#14 用 pacman 与非 root 的 paru 补装缺失软件包](https://github.com/xingjianxu/dotm/issues/14) | [#7](https://github.com/xingjianxu/dotm/issues/7) |
+| [#15 创建显式声明的账号并校正 linger](https://github.com/xingjianxu/dotm/issues/15) | [#7](https://github.com/xingjianxu/dotm/issues/7) |
+| [#16 按管理器应用 systemd 服务和定时器并合并重载](https://github.com/xingjianxu/dotm/issues/16) | [#15](https://github.com/xingjianxu/dotm/issues/15)、[#11](https://github.com/xingjianxu/dotm/issues/11) |
+| [#17 按最终路径执行变更动作并在中断后重试](https://github.com/xingjianxu/dotm/issues/17) | [#11](https://github.com/xingjianxu/dotm/issues/11)、[#15](https://github.com/xingjianxu/dotm/issues/15) |
+
+## 敏感配置
+
+| 任务卡 | 直接前置 |
+| --- | --- |
+| [#18 在纯目标机管理 age 密钥并独立解密文件](https://github.com/xingjianxu/dotm/issues/18) | [#7](https://github.com/xingjianxu/dotm/issues/7) |
+| [#19 创建、编辑和重新加密敏感项并离线检查授权](https://github.com/xingjianxu/dotm/issues/19) | [#18](https://github.com/xingjianxu/dotm/issues/18)、[#3](https://github.com/xingjianxu/dotm/issues/3) |
+| [#20 在目标端应用敏感内容并验证加密备份与导入](https://github.com/xingjianxu/dotm/issues/20) | [#19](https://github.com/xingjianxu/dotm/issues/19)、[#10](https://github.com/xingjianxu/dotm/issues/10)、[#13](https://github.com/xingjianxu/dotm/issues/13) |
+
+## 环境变量与整版验收
+
+| 任务卡 | 直接前置 |
+| --- | --- |
+| [#21 合并系统与用户环境并通过 env exec 执行程序](https://github.com/xingjianxu/dotm/issues/21) | [#17](https://github.com/xingjianxu/dotm/issues/17)、[#3](https://github.com/xingjianxu/dotm/issues/3) |
+| [#22 让系统服务与用户 systemd 服务读取各自的受管环境](https://github.com/xingjianxu/dotm/issues/22) | [#21](https://github.com/xingjianxu/dotm/issues/21)、[#16](https://github.com/xingjianxu/dotm/issues/16) |
+| [#23 在 Arch 白名单 PAM 登录入口验证新会话环境](https://github.com/xingjianxu/dotm/issues/23) | [#21](https://github.com/xingjianxu/dotm/issues/21)、[#10](https://github.com/xingjianxu/dotm/issues/10) |
+| [#24 撤回环境声明并恢复中断的写入、PAM 接入与重载](https://github.com/xingjianxu/dotm/issues/24) | [#22](https://github.com/xingjianxu/dotm/issues/22)、[#23](https://github.com/xingjianxu/dotm/issues/23)、[#11](https://github.com/xingjianxu/dotm/issues/11) |
+| [#25 在同一 Arch 构建上完成 v1 双机集成验收](https://github.com/xingjianxu/dotm/issues/25) | [#9](https://github.com/xingjianxu/dotm/issues/9)、[#12](https://github.com/xingjianxu/dotm/issues/12)、[#14](https://github.com/xingjianxu/dotm/issues/14)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#24](https://github.com/xingjianxu/dotm/issues/24) |
+
+## 跨卡验收
+
+复用[实施顺序与验收](testing/acceptance.md)中的数据、命令和断言，按[KVM 双机验收顺序](testing/kvm.md#two-vms)分配覆盖盘。取得同一构建的实测证据后，在验收卡回写版本、运行记录、结果与完成日期。
+
+| 验收场景 | 关联任务 |
+| --- | --- |
+| 首个里程碑六步、同一份包在两个真实家目录应用 | [#9](https://github.com/xingjianxu/dotm/issues/9) |
+| 两种入口迁移、配置来源、绑定与缓存最新性 | [#2](https://github.com/xingjianxu/dotm/issues/2)、[#3](https://github.com/xingjianxu/dotm/issues/3)、[#4](https://github.com/xingjianxu/dotm/issues/4)、[#9](https://github.com/xingjianxu/dotm/issues/9) |
+| 功能组合、属性合并、强制值与列表排序 | [#2](https://github.com/xingjianxu/dotm/issues/2)、[#5](https://github.com/xingjianxu/dotm/issues/5)、[#21](https://github.com/xingjianxu/dotm/issues/21) |
+| 组权限与按需提权、安全写入、故障与恢复 | [#6](https://github.com/xingjianxu/dotm/issues/6)、[#7](https://github.com/xingjianxu/dotm/issues/7)、[#10](https://github.com/xingjianxu/dotm/issues/10) |
+| 多机绑定、同机锁、两段式传输与交互删除 | [#8](https://github.com/xingjianxu/dotm/issues/8)、[#11](https://github.com/xingjianxu/dotm/issues/11)、[#12](https://github.com/xingjianxu/dotm/issues/12) |
+| pacman、paru、账号、linger、系统与用户服务 | [#14](https://github.com/xingjianxu/dotm/issues/14)、[#15](https://github.com/xingjianxu/dotm/issues/15)、[#16](https://github.com/xingjianxu/dotm/issues/16) |
+| 导入普通与敏感文件、托管声明及源冲突 | [#13](https://github.com/xingjianxu/dotm/issues/13)、[#20](https://github.com/xingjianxu/dotm/issues/20) |
+| 密钥与授权、纯目标机解密、首次覆盖及加密备份 | [#10](https://github.com/xingjianxu/dotm/issues/10)、[#18](https://github.com/xingjianxu/dotm/issues/18)、[#19](https://github.com/xingjianxu/dotm/issues/19)、[#20](https://github.com/xingjianxu/dotm/issues/20) |
+| 删除决定、确认后变化、动作失败或未知结果的重试 | [#11](https://github.com/xingjianxu/dotm/issues/11)、[#12](https://github.com/xingjianxu/dotm/issues/12)、[#17](https://github.com/xingjianxu/dotm/issues/17) |
+| 环境四步：显式执行、systemd、PAM、撤回与恢复 | [#21](https://github.com/xingjianxu/dotm/issues/21)、[#22](https://github.com/xingjianxu/dotm/issues/22)、[#23](https://github.com/xingjianxu/dotm/issues/23)、[#24](https://github.com/xingjianxu/dotm/issues/24) |
+| 同一构建的整版回归与结果归档 | [#25](https://github.com/xingjianxu/dotm/issues/25) |

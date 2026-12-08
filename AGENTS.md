@@ -1,0 +1,34 @@
+# dotm 项目工作指南
+
+dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ruby 生成配置包，目标端在 Arch Linux 上按包预览和应用。查产品行为从[设计索引](design.md)进入，查开发顺序从[任务路线图](docs/roadmap.md)进入。
+
+## 从 Issue 开始工作
+
+1. **建卡、领取、实施、交接和交付时启用项目技能 `github-issue-delivery`。** 先读[技能规程](.agents/skills/github-issue-delivery/SKILL.md)。GitHub Issue 正文是唯一的任务卡，在正文维护范围、规则依据、直接前置、验收场景和结项条件。规格变更时同步修改权威规范、任务正文和受影响的验收场景，在原 Issue 评论说明影响。
+
+   **每张 Issue 建卡时都要设置 GitHub 原生 Type。** 按主要交付结果选择：新增或扩展产品能力用 `Feature`，修复已有行为与预期的偏差用 `Bug`，环境准备、独立验收、文档或维护工作用 `Task`。用 `gh issue create --type <类型>` 随卡设置，回读核对编号和 Type。复用缺少类型的旧卡时，用 `gh issue edit <编号> --type <类型>` 补齐。
+2. 领取前核对 `origin`、实际默认分支、直接前置的验收结果、已有领取评论、PR 和 Worktree。新任务使用独立的实施 Worktree，接续已有任务时按规程交接。领取、进度、交接和交付证据写回原 Issue。[仓库 Issues](https://github.com/xingjianxu/dotm/issues)
+3. 从卡内规定的实际入口验证。记录构建标识、环境、命令、观测结果和未覆盖项。PR 记录本次变更与审查证据。按当前委托的停止点交付，按卡内结项条件和授权回写、关单。[交付与恢复规程](.agents/skills/github-issue-delivery/references/delivery.md)
+4. **起草或审查提交消息时启用项目技能 `git-commit`。** 中文摘要、真实 Issue 编号、Agent 署名和模型尾注按[提交消息规程](.agents/skills/git-commit/SKILL.md)填写。
+
+上下文较长时，主 Agent 可以把边界清楚的子任务派发给 subagent。例如，一位核对规范与用例，另一位检查实际运行记录。派发时给出原 Issue、相关章节、工作范围和预期结果；涉及修改时分清各自负责的文件。主 Agent 汇总结果、核对证据，并按原 Issue 的验收场景完成交付。
+
+## 工具链与安装位置
+
+缺少任务所需工具时，直接在使用该工具的机器上安装并核对版本。仓库只维护 dotm 与 Arch 验收所需的源码、文档、模板和脚本。请勿向项目加入 NixOS flake 配置，包括 `flake.nix` 和 `flake.lock`。
+
+| 环境 | 准备与检查 |
+| --- | --- |
+| 文档与建卡 | Git、GitHub CLI、已获授权的 GitHub 账号。用 `git remote -v` 和 `gh repo view xingjianxu/dotm` 核对目标。仅处理文档和建卡时，这些工具已足够。 |
+| Rust 开发与发起端测试 | 在开发账号安装 Rust/Cargo、rustfmt、Clippy、C 工具链和 OpenSSH。求值测试需要 Ruby 3.2+ 与 ERB。分别用 `rustc -V`、`cargo -V`、`cargo fmt --version`、`cargo clippy -V` 和 `ruby --disable-gems -rerb -e 'puts RUBY_VERSION'` 检查。 |
+| KVM 宿主机 | 运行双机用例时准备 KVM、QEMU（含 `qemu-img`）、libvirt（含 `virsh`）与 NoCloud 种子盘制作工具。用 `virsh -c qemu:///system list` 检查本地服务及连接权限，用 `qemu-img --version` 检查磁盘工具。宿主机负责编排，dotm 的系统写入用例在客体内运行。 |
+| Arch VM-A，发起端兼目标端 | 在锁定日期的 Arch 仓库快照内用 pacman 安装 Ruby/ERB、Git、OpenSSH、sudo、base-devel 及用例依赖；用非 root 构建账号安装 paru，安装本轮 dotm 的 Arch 包。验证 Ruby/ERB、SSH 和 `paru --version`。 |
+| Arch VM-B，纯目标端 | 用相同基线安装 dotm 及目标运行依赖、OpenSSH 服务端、sudo。按用例准备带或缺少 paru 的覆盖盘。验收前后核对无 Ruby、无测试配置仓库、无宿主工作树挂载。 |
+
+NixOS 开发机上可用 `nix profile add` 给当前账号补齐缺少的工具。例如缺 GitHub CLI 时运行 `nix profile add nixpkgs#gh`；KVM 任务可按需选用 `nixpkgs#qemu`、`nixpkgs#libvirt` 和 `nixpkgs#xorriso`。安装客户端后仍须核验宿主机的 libvirt 服务。2026-12-08 在当前开发机核验过 Rust/Cargo 1.99.1、Ruby 3.4.13（含 ERB）和 gh 2.106.1；产品对发起端 Ruby 的版本下限为 3.2。
+
+## 构建和验收
+
+- 从开发工作树读取源码。Cargo 编译输出设置为 `CARGO_TARGET_DIR=/data/dotm/build/target`，Cargo 下载缓存放在 `/data/dotm/cache/`。Cargo 包落地后，从包根目录运行 `cargo fmt --check`、`cargo clippy --all-targets` 和 `cargo test`，再执行卡内的实际入口。
+- 镜像与角色基线放在 `/data/dotm/images/`，测试包和二进制放在 `/data/dotm/build/`，每次运行的覆盖盘、日志与报告放在 `/data/dotm/runs/<run-id>/`。脚本与测试夹具随源码维护。实际交付的实验室入口由路线图中的 KVM 环境卡跟踪。[KVM 环境与产物约定](docs/testing/kvm.md)
+- 首个里程碑在两个独立 Arch 目标上应用同一摘要的包。后续按卡核对实际生效的文件、进程、权限及状态记录。端到端用例和预期结果见[实施顺序与验收](docs/testing/acceptance.md)。

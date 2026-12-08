@@ -1,0 +1,93 @@
+# age 敏感配置与密钥
+
+<a id="secrets"></a>
+
+单个敏感值与整份敏感文件均使用 age 加密。每项独立保存为 `.age` 文件。`backup.token` 的默认查找如下。
+
+| 引用场景 | 仓库中的密文 |
+|---|---|
+| 主机级 `secret("backup.token")` | `hosts/<host>/secrets/host/backup.token.age` |
+| 用户 Alice 的 `secret("backup.token")` | `hosts/<host>/secrets/users/alice/backup.token.age` |
+| 用户配置内显式使用 `secret("backup.token", scope: :host)` | `hosts/<host>/secrets/host/backup.token.age` |
+
+有目标用户时默认查找该用户的值，缺失即在构建时报错，列出主机、目标用户和引用位置。只有显式 `scope: :host` 才读取共享凭据。敏感项的归属和接收方选择独立：即使 Alice 采用主机公钥，她引用的仍是自己的敏感项。
+
+| 密钥用途 | 省略路径时的约定 |
+|---|---|
+| 主机公钥 | `hosts/<host>/keys/host.pub` |
+| 用户独立公钥 | `hosts/<host>/keys/users/<用户名>.pub` |
+| 管理员公钥 | 仓库根目录的 `keys/admins/<管理员名>.pub` |
+| 主机私钥 | 目标机的 `/etc/dotm/age/keys.txt` |
+| 用户私钥（目标端部署时） | 该目标账号真实家目录下的 `~/.config/dotm/age/keys.txt`（避免受发起端或 sudo 进程的环境变量干扰） |
+| 用户私钥（本机交互 `key` / `decrypt` 命令） | 当前账号的 `$XDG_CONFIG_HOME/dotm/age/keys.txt`，未设置或为空时为 `~/.config/dotm/age/keys.txt` |
+
+授权关系在所选主机入口中声明，公钥可以指定值或覆盖默认路径，私钥位置由解密端本地覆盖。显式声明的公钥缺失即报错。用户未指定独立公钥时使用主机公钥；指定后仅使用该用户的公钥，主机不会自动成为额外接收方。管理员公钥可以逐项显式加入。仅将公钥文件放入仓库不会产生授权。
+
+```ruby
+# hosts/lab/host.rb 中的授权示意
+host_age_key
+user_age_key "alice"
+grant_age_recipient "backup.token", user: "alice", admin: "ops"
+```
+
+<a id="recipients"></a>
+
+## 敏感项写入与授权元数据
+
+由于 age 的 X25519 密文头本身不暴露接收方公钥，dotm 在每台主机目录维护一份集中的授权元数据文件 `hosts/<host>/secrets/metadata.json`，按条目相对路径记录该密文上次加密时使用的排序后的接收方公钥集合。该文件纳入工作区指纹，提交到配置仓库。
+
+提供三条敏感项管理命令，统一按主机当前声明解析出的授权公钥集合完成加密，并在密文原子写入成功后同步更新 `metadata.json`：
+
+```bash
+# 从标准输入或文件创建/覆盖敏感项（适合二进制文件或脚本导入）
+dotm secret set --host lab --user alice backup.token < token.txt
+dotm secret set --host lab --system db.password --from-file ./db.pass
+
+# 在安全临时目录中调用默认编辑器新建或修改文本敏感项
+dotm secret edit --host lab --user alice backup.token
+
+# 授权变更后，使用能解开旧密文的私钥按当前公钥集合重新加密
+dotm secret rekey --host lab --user alice backup.token
+```
+
+* `secret edit` 复用与 `key edit` 相同的编辑器选择（`$VISUAL`、`$EDITOR`、`vi`）和安全临时文件机制（`0600` 权限、退出即清理、不留 `.bak`、不写日志）。
+* 构建阶段（`build`/`plan`/`apply`）对本次引用的每项密文比对 `metadata.json` 中记录的接收方集合与当前配置解析出的接收方集合。若缺少元数据记录或接收方集合发生变化，构建报错并列出受影响条目及需执行的 `dotm secret rekey` 命令。`plan` 和 `apply` 绝不改写仓库中的密文或元数据。
+
+解密与最终内容填入在目标端完成。无法解密时在修改前报告。对整份敏感文件和引用了敏感值的模板，预览只展示目标路径、属性差异和内容是否变化；冲突可以指出声明来源，正文和敏感值均不得进入预览、日志或 SQLite 记录。
+
+<a id="keys"></a>
+
+## 本地密钥管理
+
+`dotm key edit` 打开默认编辑器，让用户直接修改本地 age 私钥文件的内容。三个子命令采用相同的路径规则：无选项时只操作当前账号的用户私钥，`--system` 选择本机的 `/etc/dotm/age/keys.txt`，`-i <路径>` 或 `--identity <路径>` 选择指定文件。`--system` 与 `-i` 互斥。命令使用调用账号的文件权限，可在没有配置仓库、Ruby 和状态库的机器上运行。
+
+```bash
+dotm key init                          # 生成当前用户的密钥，输出公钥
+dotm key edit                          # 用默认编辑器修改当前用户的私钥文件
+dotm key edit --system                 # 编辑本机的主机私钥，需要相应文件权限
+VISUAL=nvim dotm key edit -i ~/.config/dotm/age/ops.txt  # 编辑指定的管理员私钥
+dotm key public                        # 导出当前用户的公钥，每行一个
+```
+
+* **生成。** `key init` 生成一对 age 密钥，按需创建密钥目录，以 `0600` 新建私钥文件，并将公钥写到标准输出。目标路径已存在时返回非零，保留原文件。
+* **编辑。** 依次选用非空的 `$VISUAL`、`$EDITOR`，均未设置时使用 `vi`。支持带参数的编辑器命令，如 `VISUAL='code --wait'`。dotm 在密钥文件所在目录建立仅调用者可访问的临时目录，将当前内容写入权限为 `0600` 的编辑副本，然后启动编辑器并等待退出。密钥文件尚不存在时用空白副本打开，可直接粘贴已有私钥。
+* **保存。** 编辑器正常退出后，dotm 校验每个有效条目，并要求至少有一把可用私钥。文件可以包含多把私钥、空行和注释。有效内容发生变化时才原子写回，保留已有文件的属主和属组，并限制访问权限。编辑器异常退出、内容无效或原文件在编辑期间被其他进程修改时返回非零，保留磁盘上的文件。退出时清理编辑副本，dotm 不为私钥创建 `.bak` 备份，也不把私钥写入日志。
+* **导出与换钥。** `key public` 从选定的私钥文件派生公钥，每行输出一个接收方。需要换钥时，先保留旧私钥，将新公钥配置给相应的敏感项，再显式运行 `dotm secret rekey`。用新私钥验证解密成功后，再决定何时移除旧私钥；仍需恢复的历史加密备份可能继续使用旧密钥。
+
+<a id="decrypt"></a>
+
+## 独立文件解密命令
+
+`dotm decrypt <输入文件> [-i <私钥文件>] [-o <输出文件>]` 是顶层本地子命令。它直接按 age 文件格式读取输入，包括仓库里的 `.age` 文件和原位备份的 `.bak`、`.bak.1` 等密文。即使目标机只有 dotm、密文与相应私钥，也可以执行。该命令独立于 Ruby、配置仓库、host 绑定及 SQLite，多次运行不会建立受管记录。
+
+```bash
+# 用当前账号的默认私钥解密，明文输出到标准输出
+dotm decrypt backup.token.age
+
+# 用指定私钥将加密备份恢复成一个新文件
+dotm decrypt client.conf.bak.1 -i ~/.config/dotm/age/keys.txt -o client.conf.restored
+```
+
+* **选取私钥。** 省略 `-i` 时，按顺序尝试当前账号的默认用户私钥和当前账号可读的主机私钥，使用本节约定的本地路径。显式指定 `-i` 或 `--identity` 后只用给定私钥文件；缺失、不可读或没有匹配身份时返回非零。管理员可以使用加密该条目时已被列为接收方的管理员私钥。
+* **明文输出。** 默认将原始字节写到标准输出，包括二进制内容和原有换行；诊断写标准错误。使用 `-o` 或 `--output` 时，在目标目录中以仅当前用户可读写的权限暂存，完整解密成功后才创建指定的输出文件。输出路径已存在时报告错误并保留它。输入密文始终保留，明文不进入日志或状态库。
+* **失败处理。** 普通明文备份、损坏或截断的密文、不能解密的私钥以及输出写入失败均返回非零；使用 `-o` 时失败不会留下部分解密的输出文件。输出到管道的调用方应检查退出状态。
