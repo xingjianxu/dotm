@@ -25,11 +25,11 @@
 
 | 位置 | 保存内容 |
 |---|---|
-| Git：`scripts/kvm/` | 一个环境管理入口及其模板。实现初始化、启动、就绪检查、运行测试、收集结果、复位和销毁；保存 QEMU 编排、cloud-init 模板及镜像锁定清单。 |
+| Git：`scripts/kvm/` | 一个环境管理入口及其模板。实现初始化、启动、就绪检查、运行测试、收集结果、复位和关闭；保存 QEMU 编排、cloud-init 模板及镜像锁定清单。 |
 | Git：`tests/e2e/` | 固定的 Ruby 配置、ERB 模板、故障注入用例、断言及预期结果。修改工作区的测试先复制用例到本轮运行目录。 |
 | `/data/dotm/images/`、`/data/dotm/cache/` | 基础镜像、角色基线、包缓存、Cargo 下载缓存及其他可复用依赖。 |
 | `/data/dotm/build/` | Cargo 编译输出、测试构建的二进制和 Arch 安装包。开发脚本设置 `CARGO_TARGET_DIR=/data/dotm/build/target`。 |
-| `/data/dotm/runs/<run-id>/` | 本轮覆盖盘、种子盘、渲染后的 XML、测试仓库副本、SSH 配置与测试凭据、dotm 配置包、临时文件、标准输出、日志、报告和失败现场。临时路径如 `TMPDIR` 指向本轮子目录。 |
+| `/data/dotm/runs/<run-id>/` | 本轮覆盖盘、种子盘、QEMU/NoCloud 配置和日志、测试仓库副本、SSH 配置与测试凭据、dotm 配置包、临时文件、标准输出、日志、报告和失败现场。临时路径如 `TMPDIR` 指向本轮子目录。 |
 
 开发者工作树托管源代码、模板和文档；生成器直接把输出写入上述数据根目录。目录不可写时给出诊断，避免工具回落到仓库中的 `target/`、`tmp/` 或默认镜像池。客体中的应用仍使用产品真实路径，例如 `/var/lib/dotm/state.db`、`/run/dotm/apply.lock`、`/etc/dotm/age/keys.txt` 和目标账号的家目录；这些写入物理上保存在 `/data/dotm` 下的覆盖盘，取回宿主机的副本也归入对应运行目录。失败现场保存到本轮目录便于复现，清理操作以运行 ID 为边界，基础镜像和其他批次继续保留。
 
@@ -51,7 +51,7 @@ scripts/kvm/lab.sh down milestone-1
 
 `test` 校验角色、主机密钥、家目录、网络和 SSH。 `collect` 在本轮目录写入 `report.json`，包含镜像与覆盖盘链、QEMU/KVM 状态、可用的客体日志和已安装的 dotm 版本。启动失败时，先查看本轮 `bootstrap/` 或 `current/` 内的 QEMU、串口和初始化日志。
 
-`down` 关闭本轮 QEMU 进程并保留覆盖盘和日志。再次运行 `up` 可复用该覆盖盘。 `reset` 先关机，将旧覆盖盘和日志归档到本轮的 `previous/`，再从角色基线启动新覆盖盘。不同批次可并行执行，复位或关闭只影响指定批次。
+`down` 先请求客体关机。如果 QMP 失去响应，脚本核对进程身份，再通过 Linux pidfd 停止对应的 QEMU。成功停止后保留覆盖盘和日志。再次运行 `up` 可复用该覆盖盘。 `reset` 先关机，将旧覆盖盘和日志归档到本轮的 `previous/`，再从角色基线启动新覆盖盘。不同批次可并行执行，复位或关闭只影响指定批次。
 
 <a id="two-vms"></a>
 

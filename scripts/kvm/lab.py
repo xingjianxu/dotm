@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -88,11 +89,21 @@ def render(name, **values):
     return Template((SOURCE / name).read_text()).substitute(values)
 
 
-def fetch(url, path):
+@contextmanager
+def staged_file(path):
     temporary = path.with_name(path.name + ".partial")
-    command("curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3",
-            "--output", temporary, url)
-    temporary.replace(path)
+    temporary.unlink(missing_ok=True)
+    try:
+        yield temporary
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def fetch(url, path):
+    with staged_file(path) as temporary:
+        command("curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3",
+                "--output", temporary, url)
 
 
 def sha256(path):
@@ -247,13 +258,29 @@ def stop(machine):
         return
     def exited():
         return not process_matches(machine / "qemu.pid", pid)
-    qmp(machine / "qmp.sock", "system_powerdown")
     try:
+        qmp(machine / "qmp.sock", "system_powerdown")
         wait_until(exited, f"{machine.name} shutdown", seconds=30)
-    except LabError:
-        print(f"Guest shutdown timed out. Stopping QEMU for {machine}.", file=sys.stderr)
-        qmp(machine / "qmp.sock", "quit")
-        wait_until(exited, f"{machine.name} QEMU exit", seconds=10)
+        return
+    except (LabError, OSError) as error:
+        if exited():
+            return
+        print(f"QMP shutdown of {machine} failed ({error}). Stopping the verified QEMU process.",
+              file=sys.stderr)
+
+    # A pidfd prevents signalling an unrelated process after PID reuse.
+    try:
+        process = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return
+    try:
+        if not exited():
+            signal.pidfd_send_signal(process, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    finally:
+        os.close(process)
+    wait_until(exited, f"{machine.name} QEMU exit", seconds=10)
 
 
 def host_check():
@@ -275,8 +302,14 @@ def host_check():
 
 def make_key(path):
     if not path.is_file():
-        command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path)
-    return path.with_suffix(".pub").read_text().strip()
+        with tempfile.TemporaryDirectory(prefix="key-", dir=path.parent) as directory:
+            generated = Path(directory) / path.name
+            command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", generated)
+            generated.replace(path)
+    public_key = output("ssh-keygen", "-y", "-f", path, stdin=subprocess.DEVNULL)
+    with staged_file(path.with_suffix(".pub")) as temporary:
+        temporary.write_text(public_key + "\n")
+    return public_key
 
 
 def seed_disk(machine, instance, hostname, cloud_data, network=None):
@@ -287,9 +320,10 @@ def seed_disk(machine, instance, hostname, cloud_data, network=None):
     (data / "user-data").write_text(cloud_data)
     if network is not None:
         (data / "network-config").write_text(network)
-    command("xorriso", "-as", "mkisofs", "-quiet", "-volid", "cidata",
-            "-joliet", "-rock", "-output", seed, data, stderr=subprocess.PIPE)
-    seed.chmod(0o400)
+    with staged_file(seed) as temporary:
+        command("xorriso", "-as", "mkisofs", "-quiet", "-volid", "cidata",
+                "-joliet", "-rock", "-output", temporary, data, stderr=subprocess.PIPE)
+        temporary.chmod(0o400)
     return seed
 
 
@@ -332,10 +366,12 @@ def wait_ssh(config, alias, log):
 
 def overlay(path, backing, size=None):
     if not path.exists():
-        args = ["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", backing, path]
-        if size:
-            args.append(size)
-        command(*args, stderr=subprocess.PIPE)
+        with staged_file(path) as temporary:
+            args = ["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2",
+                    "-b", backing, temporary]
+            if size:
+                args.append(size)
+            command(*args, stderr=subprocess.PIPE)
 
 
 def build_role(run, image, role, baseline):
@@ -376,6 +412,7 @@ def build_role(run, image, role, baseline):
 
 def baseline_key():
     digest = hashlib.sha256()
+    digest.update(json.dumps(ROLES, sort_keys=True).encode())
     for name in ("image.lock.json", "bootstrap.yaml", "provision.sh"):
         digest.update((SOURCE / name).read_bytes())
     return digest.hexdigest()
@@ -565,24 +602,35 @@ def collect(run, state):
     config = current / "ssh_config"
     for role in state["roles"]:
         machine = current / role
+        pid = running_pid(machine)
+        guest = {"running": pid is not None}
+        report["guests"][role] = guest
         disk = machine / "disk.qcow2"
         if disk.exists():
-            report["images"][role] = json.loads(output(
-                "qemu-img", "info", "--force-share", "--backing-chain", "--output=json", disk))
-        pid = running_pid(machine)
+            try:
+                report["images"][role] = json.loads(output(
+                    "qemu-img", "info", "--force-share", "--backing-chain", "--output=json", disk))
+            except (OSError, subprocess.SubprocessError, ValueError) as error:
+                guest["image_error"] = str(error)
         if pid is None:
-            report["guests"][role] = {"running": False}
             continue
-        report["guests"][role] = {"running": True, "pid": pid, "kvm": require_kvm(machine),
-                                  "name": qmp(machine / "qmp.sock", "query-name")["name"]}
+        guest["pid"] = pid
+        try:
+            guest["kvm"] = require_kvm(machine)
+            guest["name"] = qmp(machine / "qmp.sock", "query-name")["name"]
+        except (LabError, OSError) as error:
+            guest["qmp_error"] = str(error)
         if config.is_file():
-            with (machine / "collect.log").open("w") as log:
-                result = ssh(config, f"admin-{role}",
-                             "cat /proc/sys/kernel/hostname; cloud-init status --long; ip -br addr; "
-                             "sudo -n cat /var/log/cloud-init-output.log; "
-                             "if command -v dotm; then dotm --version; fi",
-                             stdout=log, stderr=log, timeout=30)
-            report["guests"][role]["ssh_status"] = result.returncode
+            try:
+                with (machine / "collect.log").open("w") as log:
+                    result = ssh(config, f"admin-{role}",
+                                 "cat /proc/sys/kernel/hostname; cloud-init status --long; ip -br addr; "
+                                 "sudo -n cat /var/log/cloud-init-output.log; "
+                                 "if command -v dotm; then dotm --version; fi",
+                                 stdout=log, stderr=log, timeout=30)
+                guest["ssh_status"] = result.returncode
+            except (OSError, subprocess.SubprocessError) as error:
+                guest["ssh_error"] = str(error)
     report["logs"] = sorted(str(path.relative_to(run)) for path in run.rglob("*.log"))
     path = run / "report.json"
     write_json(path, report)
@@ -590,9 +638,15 @@ def collect(run, state):
 
 
 def down(run, state):
+    errors = []
     for role in reversed(state["roles"]):
         for machine in (run / "current" / role, run / "bootstrap" / role):
-            stop(machine)
+            try:
+                stop(machine)
+            except (LabError, OSError) as error:
+                errors.append(f"{machine}: {error}")
+    if errors:
+        raise LabError("could not stop every guest; disks retained:\n" + "\n".join(errors))
     print(f"{run.name}: QEMU stopped, disks and logs retained")
 
 
