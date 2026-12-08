@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, Result, Transaction, params};
 
+use crate::target::actions::identity::{self, Identity};
 use crate::target::actions::{Action, ActionStatus, PendingAction};
 
 use super::{ApplyStore, ReadBindingError, table_exists};
@@ -129,18 +131,25 @@ impl ApplyStore<'_> {
         &mut self,
         run: i64,
         path: &Path,
-        identity: &str,
+        identity: &Identity,
     ) -> std::result::Result<(), ReadBindingError> {
+        let recorded = serde_json::to_string(identity).map_err(|error| {
+            self.paths
+                .read_sqlite_error(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+        })?;
         self.transaction(|tx| {
             tx.execute(
                 "INSERT INTO action_write_intents (run_id, path, identity) VALUES (?1, ?2, ?3)",
-                params![run, path.to_str(), identity],
+                params![run, path.to_str(), recorded],
             )?;
             Ok(())
         })
     }
 
-    pub(crate) fn recover_action_writes(&mut self) -> std::result::Result<(), ReadBindingError> {
+    pub(crate) fn recover_action_writes(
+        &mut self,
+        actions: &[Action],
+    ) -> std::result::Result<(), ReadBindingError> {
         let intents = || -> Result<Vec<(i64, String, String)>> {
             let mut statement = self
                 .connection
@@ -149,17 +158,26 @@ impl ApplyStore<'_> {
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                 .collect()
         };
-        for (run, path, identity) in
+        let watched: BTreeSet<_> = self
+            .pending_actions()?
+            .into_iter()
+            .filter_map(|entry| {
+                (entry.identity.is_some() && actions.iter().any(|action| action.matches(&entry)))
+                    .then_some(entry.path)
+            })
+            .collect();
+        for (run, path, recorded) in
             intents().map_err(|error| self.paths.read_sqlite_error(error))?
         {
-            let actual = crate::target::withdrawal::replacement_identity(Path::new(&path))
-                .map_err(|source| ReadBindingError::Io {
-                    path: PathBuf::from(&path),
-                    source,
+            // Removed declarations and watches do not need publication evidence.
+            let published = watched.contains(Path::new(&path))
+                && identity::published(Path::new(&path), &recorded).map_err(|source| {
+                    ReadBindingError::Io {
+                        path: PathBuf::from(&path),
+                        source,
+                    }
                 })?;
-            self.transaction(|tx| {
-                complete_write(tx, run, &path, actual.as_deref() == Some(&identity))
-            })?;
+            self.transaction(|tx| complete_write(tx, run, &path, published))?;
         }
         Ok(())
     }

@@ -196,6 +196,16 @@ result 1 write-checkpoint apply_a
 [[ $(sql a 'SELECT COUNT(*) FROM action_write_intents') == 1 ]]
 [[ $(remote admin-a "wc -l < '$system_log'") == 6 ]]
 inode=$(remote admin-a "stat -c %i '$base/input'")
+remote admin-a "stat -c '%i %y %w' '$base/input'" > "$out/mtime-before"
+remote admin-a "sudo -n touch -m -d '2001-01-01 UTC' '$base/input'"
+remote admin-a "stat -c '%i %y %w' '$base/input'" > "$out/mtime-after"
+if cmp -s "$out/mtime-before" "$out/mtime-after"; then
+    echo 'Fixture modification time did not change.' >&2
+    exit 1
+fi
+[[ $(remote admin-a "stat -c %i '$base/input'") == "$inode" ]]
+[[ $(remote admin-a "sudo -n cat '$base/input'") == six ]]
+result 0 plan-after-mtime plan_a
 remote admin-a "sudo -n sqlite3 '$db' 'DROP TRIGGER fail_action_file_record'"
 result 0 write-recovery apply_a
 [[ $(remote admin-a "stat -c %i '$base/input'") == "$inode" ]]
@@ -266,6 +276,7 @@ out, watched, base = Path(sys.argv[1]), sys.argv[2].split(), sys.argv[3]
 for name, status, path in [
     ("plan-failed", "failed", watched[0]),
     ("plan-unknown", "unknown", watched[0]),
+    ("plan-after-mtime", "pending", watched[0]),
     ("plan-deleted-failure", "failed", base + "/delete-me"),
 ]:
     actions = json.loads((out / (name + ".json")).read_text())["hosts"][0]["actions"]

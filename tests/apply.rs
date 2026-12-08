@@ -669,3 +669,73 @@ fn conflicting_actions_for_a_new_account_fail_before_binding() {
     assert_eq!(fixture.state.read_binding().unwrap(), None);
     assert!(!path.exists());
 }
+
+#[test]
+fn recovers_only_the_published_inode_after_an_action_write_checkpoint() {
+    for replace_externally in [false, true] {
+        let fixture = Fixture::new();
+        let target = fixture.path("watched");
+        let marker = fixture.path("ran");
+        let baseline = fixture.package(format!("file {target:?}, content: 'before'\n"));
+        assert_eq!(fixture.prepare(&baseline).execute().exit_code, 0);
+        let account = nix::unistd::User::from_uid(geteuid())
+            .unwrap()
+            .unwrap()
+            .name;
+        let action = format!(
+            "action 'reload', watch: [{target:?}], command: ['/bin/sh', '-c', 'printf ran > {}']",
+            marker.display()
+        );
+        let action = if geteuid().is_root() {
+            action
+        } else {
+            format!("for_user {account:?} do\n{action}\nend")
+        };
+        let bundle = fixture.package(format!("file {target:?}, content: 'after'\n{action}\n"));
+        let db = Connection::open(&fixture.state.database).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER file_record_failure BEFORE INSERT ON apply_run_resources
+             WHEN NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'file checkpoint'); END",
+        )
+        .unwrap();
+        let prepared = fixture.prepare(&bundle);
+        if prepared.needs_privilege() {
+            assert!(!geteuid().is_root());
+            assert_eq!(prepared.exit_code(), 3);
+            return;
+        }
+        assert_eq!(prepared.execute().exit_code, 1);
+        assert_eq!(fs::read(&target).unwrap(), b"after");
+        assert!(!marker.exists());
+        let before = fs::metadata(&target).unwrap();
+        if replace_externally {
+            // Keep the published inode linked, so the substitute cannot reuse it.
+            fs::rename(&target, fixture.path("parked")).unwrap();
+            fs::write(&target, b"after").unwrap();
+            assert_ne!(fs::metadata(&target).unwrap().ino(), before.ino());
+        } else {
+            let times = fs::FileTimes::new()
+                .set_modified(before.modified().unwrap() + std::time::Duration::from_secs(3));
+            fs::File::options()
+                .write(true)
+                .open(&target)
+                .unwrap()
+                .set_times(times)
+                .unwrap();
+            let after = fs::metadata(&target).unwrap();
+            assert_eq!(before.ino(), after.ino());
+            assert_ne!(before.modified().unwrap(), after.modified().unwrap());
+        }
+        db.execute("DROP TRIGGER file_record_failure", []).unwrap();
+        let prepared = fixture.prepare(&bundle);
+        assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
+        assert_eq!(prepared.execute().exit_code, 0);
+        assert_eq!(marker.exists(), !replace_externally);
+        let remaining = db
+            .query_row("SELECT COUNT(*) FROM action_write_intents", [], |row| {
+                row.get::<_, usize>(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+}

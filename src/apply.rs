@@ -333,7 +333,7 @@ impl PreparedApply<'_> {
             recorded.map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
         }
         store
-            .recover_action_writes()
+            .recover_action_writes(&self.plan.actions)
             .and_then(|()| store.register_actions(run, &self.plan.actions))
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
         let declared = self
@@ -350,7 +350,7 @@ impl PreparedApply<'_> {
                 |path| {
                     backups.insert(resource.desired.path.clone(), path);
                 },
-                |identity| {
+                |staged| {
                     let path = &resource.desired.path;
                     for action in self
                         .plan
@@ -362,8 +362,9 @@ impl PreparedApply<'_> {
                         action_write = true;
                     }
                     if action_write {
+                        let identity = target::actions::identity::Identity::from_file(staged)?;
                         store
-                            .start_action_write(run, path, identity)
+                            .start_action_write(run, path, &identity)
                             .map_err(io::Error::other)?;
                     }
                     Ok(())

@@ -8,6 +8,8 @@ use serde_json::Value;
 use super::{Issue, Plan, ResourceKind, Source, TargetUser, resolve};
 use crate::bundle::VerifiedBundle;
 
+pub(crate) mod identity;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionStatus {
@@ -146,9 +148,9 @@ pub(super) fn plan(bundle: &VerifiedBundle, pending: &[PendingAction], report: &
             continue;
         };
         if let Some(identity) = &entry.identity {
-            match super::withdrawal::replacement_identity(&entry.path) {
-                Ok(actual) if actual.as_deref() == Some(identity) => (),
-                Ok(_) => continue,
+            match identity::published(&entry.path, identity) {
+                Ok(true) => (),
+                Ok(false) => continue,
                 Err(error) => {
                     unavailable(
                         report,

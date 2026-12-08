@@ -147,7 +147,7 @@ pub(super) fn execute(
     resource: &ResourcePlan,
     declared: &BTreeSet<PathBuf>,
     report_backup: impl FnOnce(PathBuf),
-    record_replacement: impl FnOnce(&str) -> io::Result<()>,
+    record_replacement: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<()> {
     let desired = &resource.desired;
     let (parent, name) = split_path(&desired.path)?;
@@ -195,14 +195,7 @@ pub(super) fn execute(
                     )
                 })
             {
-                record_replacement(&format!(
-                    "{}:{}:{}:{}:{}",
-                    staged.st_dev,
-                    staged.st_ino,
-                    staged.st_mtime,
-                    staged.st_mtime_nsec,
-                    staged.st_size
-                ))?;
+                record_replacement(staged)?;
             }
             Ok(backup)
         },
@@ -1037,7 +1030,7 @@ fn replace<'a>(
     kind: &DesiredKind,
     attrs: Attributes,
     current: Option<&FileStat>,
-    prepare_publish: impl FnOnce(&File, &FileStat) -> io::Result<Option<SavedBackup<'a>>>,
+    prepare_publish: impl FnOnce(&File, &File) -> io::Result<Option<SavedBackup<'a>>>,
     report_backup: impl FnOnce(PathBuf),
 ) -> io::Result<()> {
     if let DesiredKind::File { content: None } = kind {
@@ -1062,7 +1055,7 @@ fn replace<'a>(
         }
         DesiredKind::File { content: None } => unreachable!(),
     }
-    let backup = prepare_publish(&synced_directory, &fstat(&staged.file)?)?;
+    let backup = prepare_publish(&synced_directory, &staged.file)?;
     let result = staged.publish(name, current, backup.as_ref());
     if let Some(backup) = backup
         && (result.is_ok() || backup.verify().is_ok())
