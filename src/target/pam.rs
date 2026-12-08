@@ -527,6 +527,7 @@ fn prepare_service(
         &mut references,
     )
     .map_err(|error| (source.clone(), error))?;
+    references.extend(retained_environment_references(&text));
     let offset = anchors.systemd.or(anchors.environment).ok_or_else(|| {
         (
             source,
@@ -591,22 +592,7 @@ fn prepare_removal(
         None if !record.installed => (),
         _ => return Err(error()),
     }
-    let mut references = BTreeSet::new();
-    let _ = locate(
-        &text,
-        false,
-        &mut BTreeSet::from([service.to_owned()]),
-        &mut references,
-    );
-    if references
-        .iter()
-        .any(|dependency| dependency == Path::new(SESSION))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the PAM service also references dotm-env-session outside the managed marker",
-        ));
-    }
+    let references = retained_environment_references(&text);
     Ok(Some((
         text.into_bytes(),
         Edit {
@@ -618,6 +604,134 @@ fn prepare_removal(
             remove: true,
         },
     )))
+}
+
+// A manually maintained stack may use controls outside the supported insertion
+// templates. Look for its references without requiring those templates.
+fn retained_environment_references(text: &str) -> BTreeSet<PathBuf> {
+    let mut references = BTreeSet::new();
+    for line in text.lines() {
+        let mut tokens = line
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .split_ascii_whitespace();
+        if !tokens
+            .next()
+            .is_some_and(|kind| kind.trim_start_matches('-') == "session")
+        {
+            continue;
+        }
+        let control = tokens.next();
+        if matches!(control, Some("include" | "substack")) {
+            if tokens.next() == Some("dotm-env-session") {
+                references.insert(PathBuf::from(SESSION));
+            }
+        } else {
+            references.extend(
+                tokens
+                    .filter_map(|token| {
+                        token
+                            .strip_prefix("envfile=")
+                            .or_else(|| token.strip_prefix("conffile="))
+                    })
+                    .map(Path::new)
+                    .filter(|path| path.starts_with(DATA))
+                    .map(Path::to_owned),
+            );
+        }
+    }
+    references
+}
+
+pub(super) fn check_retirement_references(
+    desired: &BTreeMap<PathBuf, Option<ResolvedResource>>,
+    report: &mut Plan,
+) {
+    let retiring: BTreeSet<_> = report
+        .neutral_environment_files
+        .keys()
+        .chain(report.inert_environment_files.iter())
+        .filter(|path| *path == Path::new(SESSION) || path.starts_with(DATA))
+        .cloned()
+        .collect();
+    if retiring.is_empty() {
+        return;
+    }
+    let mut services = BTreeMap::new();
+    for root in [VENDOR, LOCAL] {
+        match fs::read_dir(root) {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry {
+                        Ok(entry) => {
+                            let name = entry.file_name();
+                            if name.to_str().is_some_and(valid_service_name) {
+                                services.insert(name, entry.path());
+                            }
+                        }
+                        Err(error) => report.incomplete(
+                            issue(Path::new(root), &error.to_string(), &[]),
+                            error.kind() == io::ErrorKind::PermissionDenied,
+                        ),
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => report.incomplete(
+                issue(Path::new(root), &error.to_string(), &[]),
+                error.kind() == io::ErrorKind::PermissionDenied,
+            ),
+        }
+    }
+    for path in services.into_values() {
+        if path == Path::new(SESSION) {
+            // The planned session fragment itself drops its old references before
+            // retirement. It is not an independent consumer of the old data.
+            continue;
+        }
+        let planned = desired
+            .get(&path)
+            .and_then(|resource| resource.as_ref())
+            .and_then(|resource| match resource {
+                ResolvedResource::Complete(resource) => match &resource.kind {
+                    DesiredKind::File {
+                        content: Some(content),
+                    } => Some(content.clone()),
+                    _ => None,
+                },
+                _ => None,
+            });
+        let read = || -> io::Result<Option<String>> {
+            let content = match planned {
+                Some(content) => Some(content),
+                None => read_trusted(&path)?,
+            };
+            content
+                .map(|bytes| String::from_utf8(bytes).map_err(io::Error::other))
+                .transpose()
+        };
+        match read() {
+            Ok(Some(text)) => {
+                let references = retained_environment_references(&text);
+                for target in references.intersection(&retiring) {
+                    report.errors.push(issue(
+                        &path,
+                        &format!(
+                            "a PAM rule outside the managed marker still references {}",
+                            target.display()
+                        ),
+                        &[],
+                    ));
+                }
+            }
+            Ok(None) => (),
+            Err(error) => report.incomplete(
+                issue(&path, &error.to_string(), &[]),
+                error.kind() == io::ErrorKind::PermissionDenied,
+            ),
+        }
+    }
 }
 
 fn read_stack(service: &str) -> Result<(PathBuf, Vec<u8>), (PathBuf, io::Error)> {
@@ -878,6 +992,12 @@ mod tests {
                 assert_eq!(plan.errors[0].path.as_ref(), Some(&ancestor));
             }
         }
+    }
+
+    #[test]
+    fn detects_a_manual_reference_after_a_complex_control() {
+        let text = "session [success=1 default=ignore] pam_succeed_if.so quiet uid = 1000\nsession substack dotm-env-session\n";
+        assert!(retained_environment_references(text).contains(Path::new(SESSION)));
     }
 
     #[test]

@@ -309,6 +309,7 @@ fn plan_resources(
     let excluded = withdrawals.map_or_else(BTreeSet::new, |history| {
         environment::withdrawal::plan(&mut desired, history, pending_actions, &mut report)
     });
+    pam::check_retirement_references(&desired, &mut report);
     // Also reserve paths whose declarations could not be resolved.
     let declared = desired
         .keys()

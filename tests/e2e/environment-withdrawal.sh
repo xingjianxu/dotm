@@ -231,7 +231,18 @@ record 4 duplicate-conflict-b apply_b
 identity b /etc/pam.d/login > "$out/duplicate-after"
 cmp "$out/duplicate-before" "$out/duplicate-after"
 [[ $(root b 'sha256sum /var/lib/dotm/state.db') == "$db_before" ]]
+root b "cp -p /run/dotm-env24/whole-login /etc/pam.d/login; printf 'session substack dotm-env-session\n' >> /etc/pam.d/login"
+manifest empty
+pam_snapshot() {
+    root b 'sha256sum /etc/pam.d/login /etc/pam.d/sshd /etc/pam.d/dotm-env-session /etc/dotm/environment/pam/system.env /var/lib/dotm/state.db'
+}
+pam_snapshot > "$out/manual-reference-before"
+record 4 manual-reference-conflict-b apply_b
+grep -F 'outside the managed marker still references' "$out/manual-reference-conflict-b.err"
+pam_snapshot > "$out/manual-reference-after"
+cmp "$out/manual-reference-before" "$out/manual-reference-after"
 root b 'cp -p /run/dotm-env24/whole-login /etc/pam.d/login'
+manifest lower
 record 0 lower-a apply_a
 record 0 lower-b apply_b
 for node in a b; do
