@@ -50,6 +50,9 @@ for arg; do
     case "$arg" in
         enable|disable|start|stop|daemon-reload)
             printf '%s %s\n' "$EUID" "$arg" >> "$base/commands"
+            if [[ $arg == daemon-reload && $EUID != 0 && -e $base/verify-environment ]]; then
+                /usr/bin/python3 -c 'import json, os, pathlib; path = pathlib.Path(os.environ["HOME"], ".local/state/dotm/environment.json"); assert json.loads(path.read_text())["vars"]["DOTM_ENV_SYSTEMD_16"] == "combined"'
+            fi
             if [[ $arg == daemon-reload && $EUID == 0 && -e $base/fail-reload ]]; then
                 echo 'injected manager reload failure' >&2
                 exit 77
@@ -258,5 +261,34 @@ uid=$(id -u alice)
 home=$(getent passwd alice | cut -d: -f6)
 if runuser -u alice -- env HOME="$home" XDG_RUNTIME_DIR=/run/user/$uid systemctl --user is-enabled dotm-alice16.timer; then exit 1; fi
 ! runuser -u alice -- env HOME="$home" XDG_RUNTIME_DIR=/run/user/$uid systemctl --user is-active dotm-alice16.timer'
+record 0 explicitly-disabled-b apply_b
+on_a 'cat >> hosts/lab.rb' <<'RUBY'
+for_user 'alice' do
+  env 'DOTM_ENV_SYSTEMD_16', 'combined'
+  file '~/.config/environment.d/dotm-16-combined.conf', content: "DOTM_MANAGER_16=combined\n"
+  action 'dotm-combined16', watch: ['~/.config/environment.d/dotm-16-combined.conf'], command: [
+    '/usr/bin/python3', '-c',
+    %q{import json, os, pathlib; log = pathlib.Path('/run/dotm-systemd16/commands').read_text(); pathlib.Path('dotm-combined16.json').write_text(json.dumps([os.getuid(), os.getenv('DOTM_ENV_SYSTEMD_16'), log]))}
+  ]
+end
+RUBY
+for node in a b; do
+    reset_log "$node"
+    root "$node" 'touch /run/dotm-systemd16/verify-environment'
+    record 0 "combined-$node" "apply_$node"
+    verify_log "$node" 0 1 "$out/$node-combined.trace"
+    # shellcheck disable=SC2016
+    record 0 "combined-action-$node" root "$node" 'set -e
+home=$(getent passwd alice | cut -d: -f6)
+uid=$(id -u alice)
+python3 - "$home" "$uid" <<"PYTHON"
+import json, pathlib, sys
+uid, value, log = json.loads(pathlib.Path(sys.argv[1], "dotm-combined16.json").read_text())
+assert uid == int(sys.argv[2]) and value == "combined" and f"{uid} daemon-reload" in log.splitlines()
+print(uid, value, log.strip())
+PYTHON
+'
+    root "$node" 'rm /run/dotm-systemd16/verify-environment'
+done
 record 0 role-after-b remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 printf 'Both direct QEMU/KVM guests remain running.\n'

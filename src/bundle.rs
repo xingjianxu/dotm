@@ -20,6 +20,7 @@ const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
 const ACTION_CAPABILITY: &str = "action";
 const SYSTEMD_CAPABILITY: &str = "systemd_unit";
+const ENV_CAPABILITY: &str = "env";
 const PACKAGES_CAPABILITY: &str = "packages";
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -43,16 +44,16 @@ impl Manifest {
 }
 
 fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
-    let action = declarations
-        .iter()
-        .any(|declaration| declaration.kind == "action");
-    [
-        action.then_some(ACTION_CAPABILITY),
-        packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
+    let declared = |kind| {
         declarations
             .iter()
-            .any(|declaration| declaration.kind == SYSTEMD_CAPABILITY)
-            .then_some(SYSTEMD_CAPABILITY),
+            .any(|declaration| declaration.kind == kind)
+    };
+    [
+        declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
+        declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
+        packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
+        declared(SYSTEMD_CAPABILITY).then_some(SYSTEMD_CAPABILITY),
     ]
     .into_iter()
     .flatten()

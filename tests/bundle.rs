@@ -347,21 +347,21 @@ fn package_bundle_requires_package_support_and_preserves_host_default_user() {
 }
 
 #[test]
-fn bundle_requires_both_actions_and_packages_in_one_manifest() {
+fn bundle_requires_actions_environment_and_packages_in_one_manifest() {
     let workspace = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
     let root = workspace.path();
     put(
         root,
         "hosts/lab.rb",
-        "default_user 'alice'\naur_packages 'hello'\naction 'refresh', watch: ['/tmp/dotm-capability'], command: ['/bin/true']\n",
+        "default_user 'alice'\naur_packages 'hello'\nenv 'EDITOR', 'vim'\naction 'refresh', watch: ['/tmp/dotm-capability'], command: ['/bin/true']\n",
     );
     let result = info(build(root, home.path(), false));
     let verified = read_verified(&fs::read(result.path).unwrap(), &result.sha256).unwrap();
     assert_eq!(verified.manifest.format_version, 2);
     assert_eq!(
         verified.manifest.required_capabilities,
-        ["action", "packages"]
+        ["action", "env", "packages"]
     );
     assert_eq!(verified.manifest.default_user.as_deref(), Some("alice"));
 }
@@ -370,16 +370,26 @@ fn bundle_requires_both_actions_and_packages_in_one_manifest() {
 fn systemd_units_require_the_systemd_capability() {
     let workspace = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
-    put(
-        workspace.path(),
-        "hosts/lab.rb",
-        "systemd_unit 'backup.timer', enabled: mkforce(true)\nfor_user('alice') { systemd_unit 'backup.timer', running: true }\n",
-    );
+    let units = "systemd_unit 'backup.timer', enabled: mkforce(true)\nfor_user('alice') { systemd_unit 'backup.timer', running: true }\n";
+    put(workspace.path(), "hosts/lab.rb", units);
     let built = info(build(workspace.path(), home.path(), false));
     let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
     assert_eq!(bundle.manifest.required_capabilities, ["systemd_unit"]);
     assert_eq!(
         bundle.manifest.declarations[1].target_user.as_deref(),
         Some("alice")
+    );
+    put(
+        workspace.path(),
+        "hosts/lab.rb",
+        format!(
+            "{units}env 'DOTM_SYSTEMD_CAP', 'value'\npackages 'hello'\naction 'service', watch: ['/tmp/probe'], command: ['/usr/bin/true']\n"
+        ),
+    );
+    let built = info(build(workspace.path(), home.path(), false));
+    let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
+    assert_eq!(
+        bundle.manifest.required_capabilities,
+        ["action", "env", "packages", "systemd_unit"]
     );
 }
