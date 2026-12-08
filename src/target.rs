@@ -23,6 +23,7 @@ pub(crate) mod accounts;
 pub mod actions;
 mod resolve;
 pub(crate) mod sensitive;
+pub mod systemd;
 pub mod withdrawal;
 
 pub use accounts::{AccountPlan, AccountResult, DeferredResource, LingerPlan};
@@ -206,6 +207,7 @@ impl ResourcePlan {
 pub struct Plan {
     pub accounts: Vec<AccountPlan>,
     pub actions: Vec<actions::Action>,
+    pub systemd_units: Vec<systemd::Unit>,
     pub deferred_resources: Vec<DeferredResource>,
     pub resources: Vec<ResourcePlan>,
     pub delete_candidates: Vec<withdrawal::Candidate>,
@@ -413,6 +415,7 @@ fn plan_resources(
         );
     }
     actions::plan(bundle, pending_actions, &mut report);
+    systemd::plan(bundle, withdrawals, pending_actions, &mut report);
     report
 }
 

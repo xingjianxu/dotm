@@ -34,11 +34,14 @@ pub struct Manifest {
 }
 
 fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
-    declarations
-        .iter()
-        .any(|declaration| declaration.kind == "action")
-        .then(|| ACTION_CAPABILITY.to_owned())
+    [ACTION_CAPABILITY, "systemd_unit"]
         .into_iter()
+        .filter(|kind| {
+            declarations
+                .iter()
+                .any(|declaration| &declaration.kind == kind)
+        })
+        .map(str::to_owned)
         .collect()
 }
 

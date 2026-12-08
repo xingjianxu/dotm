@@ -99,11 +99,15 @@ pub(super) fn run(
     actions: &mut [Action],
     store: &mut ApplyStore<'_>,
     run: i64,
+    reloads: bool,
 ) -> Result<(), Issue> {
     let pending = store
         .pending_actions()
         .map_err(|error| Issue::message(error.to_string()))?;
-    for action in actions.iter_mut() {
+    for action in actions
+        .iter_mut()
+        .filter(|action| action.systemd_manager.is_some() == reloads)
+    {
         action.paths.clear();
         action.status = None;
         for entry in &pending {
@@ -113,11 +117,17 @@ pub(super) fn run(
         }
     }
     // If a command fails, unrelated pending actions remain queued for the next apply.
-    for action in actions.iter_mut().filter(|action| action.status.is_some()) {
+    for action in actions
+        .iter_mut()
+        .filter(|action| action.status.is_some() && action.systemd_manager.is_some() == reloads)
+    {
         store
             .start_action(run, action)
             .map_err(|error| issue(action, error))?;
-        let result = execute(action);
+        let result = match &action.systemd_manager {
+            Some(manager) => manager.reload().map_err(|error| error.to_string()),
+            None => execute(action),
+        };
         action.status = Some(if result.is_ok() {
             ActionStatus::Succeeded
         } else {

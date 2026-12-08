@@ -44,6 +44,8 @@ pub struct Action {
     pub(crate) command: Vec<String>,
     #[serde(skip)]
     pub(crate) user: Option<TargetUser>,
+    #[serde(skip)]
+    pub(crate) systemd_manager: Option<super::systemd::Manager>,
 }
 
 pub(crate) struct PendingAction {
@@ -57,13 +59,21 @@ pub(crate) struct PendingAction {
 }
 
 impl Action {
+    pub(crate) fn key(&self) -> &str {
+        if self.systemd_manager.is_some() {
+            super::systemd::RELOAD_KEY
+        } else {
+            &self.name
+        }
+    }
+
     pub(crate) fn account_key(&self) -> &str {
         self.account.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn matches(&self, pending: &PendingAction) -> bool {
         self.account_key() == pending.account
-            && self.name == pending.name
+            && self.key() == pending.name
             && self.watch.contains(&pending.path)
             && self
                 .sources
@@ -275,6 +285,7 @@ fn resolve_action(
         watch,
         command: first.command,
         user,
+        systemd_manager: None,
     })
 }
 

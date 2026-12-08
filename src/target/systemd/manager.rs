@@ -1,0 +1,239 @@
+use std::ffi::{CString, OsStr};
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use nix::unistd::{Gid, Uid, User, geteuid, getgrouplist, setgid, setgroups, setuid};
+
+use crate::target::TargetUser;
+
+#[derive(Clone, Debug)]
+pub struct Manager {
+    pub user: Option<TargetUser>,
+    config_home: PathBuf,
+}
+
+impl Manager {
+    pub fn system() -> Self {
+        Self {
+            user: None,
+            config_home: PathBuf::from("/etc"),
+        }
+    }
+
+    pub fn for_user(user: TargetUser) -> Self {
+        let config_home =
+            manager_config_home(user.uid).unwrap_or_else(|| user.home.join(".config"));
+        Self {
+            user: Some(user),
+            config_home,
+        }
+    }
+
+    pub fn account(name: &str) -> io::Result<Option<Self>> {
+        Ok(User::from_name(name)?.map(|user| {
+            Self::for_user(TargetUser {
+                name: user.name,
+                home: user.dir,
+                uid: user.uid.as_raw(),
+                gid: user.gid.as_raw(),
+            })
+        }))
+    }
+
+    pub fn config_home(&self) -> &Path {
+        &self.config_home
+    }
+
+    pub fn unit_dir(&self) -> PathBuf {
+        self.config_home.join(if self.user.is_some() {
+            "systemd/user"
+        } else {
+            "systemd/system"
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        self.user.as_ref().map_or("system", |user| &user.name)
+    }
+
+    pub fn can_write(&self) -> bool {
+        let uid = geteuid();
+        uid.is_root()
+            || self
+                .user
+                .as_ref()
+                .is_some_and(|user| user.uid == uid.as_raw())
+    }
+
+    pub fn online(&self) -> io::Result<bool> {
+        if self.user.is_none() {
+            return Ok(true);
+        }
+        let output = self.command(false)?.arg("show-environment").output()?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        let error = String::from_utf8_lossy(&output.stderr);
+        if error.contains("No such file or directory")
+            || error.contains("Connection refused")
+            || error.contains("No medium found")
+        {
+            return Ok(false);
+        }
+        Err(command_error("connect to user manager", &output))
+    }
+
+    pub fn command(&self, offline: bool) -> io::Result<Command> {
+        let mut command = systemctl();
+        if let Some(user) = &self.user {
+            let uid = Uid::from_raw(user.uid);
+            let gid = Gid::from_raw(user.gid);
+            let caller = geteuid();
+            if caller.is_root() && caller != uid {
+                let name = CString::new(user.name.as_bytes()).map_err(io::Error::other)?;
+                let groups = getgrouplist(&name, gid)?;
+                // These are identity syscalls, executed after fork and before exec.
+                unsafe {
+                    command.pre_exec(move || {
+                        setgroups(&groups)?;
+                        setgid(gid)?;
+                        setuid(uid)?;
+                        Ok(())
+                    });
+                }
+            } else if caller != uid {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "requires the target user or root",
+                ));
+            }
+            command
+                .arg("--user")
+                .env("HOME", &user.home)
+                .env("USER", &user.name)
+                .env("LOGNAME", &user.name)
+                .env("XDG_CONFIG_HOME", &self.config_home)
+                .env("XDG_RUNTIME_DIR", format!("/run/user/{}", user.uid));
+        }
+        if offline {
+            command.arg("--root=/");
+        }
+        Ok(command)
+    }
+
+    pub fn reload(&self) -> io::Result<()> {
+        if !self.online()? {
+            // At the next login the manager starts from the current files.
+            return Ok(());
+        }
+        checked(
+            "daemon-reload",
+            self.command(false)?.arg("daemon-reload").output()?,
+        )
+    }
+
+    pub(super) fn enabled(&self, name: &str) -> io::Result<bool> {
+        let output = self
+            .command(true)?
+            .args(["is-enabled", "--", name])
+            .output()?;
+        let state = String::from_utf8_lossy(&output.stdout);
+        match state.trim() {
+            "enabled" | "enabled-runtime" | "alias" => Ok(true),
+            "disabled" | "static" | "indirect" | "masked" | "masked-runtime" | "generated"
+            | "transient" | "linked" | "linked-runtime" | "not-found" | "bad" => Ok(false),
+            "" if output.status.code() == Some(1)
+                && String::from_utf8_lossy(&output.stderr)
+                    .contains("No such file or directory") =>
+            {
+                Ok(false)
+            }
+            _ => Err(command_error("read unit enablement", &output)),
+        }
+    }
+
+    pub(super) fn running(&self, name: &str) -> io::Result<bool> {
+        let output = self
+            .command(false)?
+            .args(["is-active", "--", name])
+            .output()?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(3 | 4) => Ok(false),
+            _ => Err(command_error("read unit active state", &output)),
+        }
+    }
+}
+
+fn systemctl() -> Command {
+    let mut command = Command::new("/usr/bin/systemctl");
+    command
+        .args(["--no-pager", "--no-ask-password"])
+        .stdin(Stdio::null())
+        .env_clear()
+        .env("LC_ALL", "C")
+        .env("PATH", "/usr/bin");
+    command
+}
+
+fn manager_config_home(uid: u32) -> Option<PathBuf> {
+    let output = systemctl()
+        .args([
+            "show",
+            "--property=MainPID",
+            "--value",
+            "--",
+            &format!("user@{uid}.service"),
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let pid = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    if pid == 0 {
+        return None;
+    }
+    let environment = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let value = environment
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"XDG_CONFIG_HOME="))?;
+    let path = Path::new(OsStr::from_bytes(value));
+    path.is_absolute().then(|| path.to_owned())
+}
+
+pub(super) fn checked(operation: &str, output: Output) -> io::Result<()> {
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(command_error(operation, &output))
+    }
+}
+
+fn command_error(operation: &str, output: &Output) -> io::Error {
+    let error = String::from_utf8_lossy(&output.stderr);
+    let kind = if error.contains("Access denied")
+        || error.contains("Permission denied")
+        || error.contains("Interactive authentication required")
+    {
+        io::ErrorKind::PermissionDenied
+    } else {
+        io::ErrorKind::Other
+    };
+    io::Error::new(
+        kind,
+        format!(
+            "systemctl {operation}: {} ({})",
+            error.trim(),
+            output.status
+        ),
+    )
+}

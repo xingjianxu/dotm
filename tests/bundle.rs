@@ -308,3 +308,21 @@ fn reuses_bundles_whose_ruby_only_joins_path_components() {
     let first = info(build(root, home.path(), false));
     assert_eq!(info(build(root, home.path(), true)).sha256, first.sha256);
 }
+
+#[test]
+fn systemd_units_require_the_systemd_capability() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    put(
+        workspace.path(),
+        "hosts/lab.rb",
+        "systemd_unit 'backup.timer', enabled: mkforce(true)\nfor_user('alice') { systemd_unit 'backup.timer', running: true }\n",
+    );
+    let built = info(build(workspace.path(), home.path(), false));
+    let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
+    assert_eq!(bundle.manifest.required_capabilities, ["systemd_unit"]);
+    assert_eq!(
+        bundle.manifest.declarations[1].target_user.as_deref(),
+        Some("alice")
+    );
+}
