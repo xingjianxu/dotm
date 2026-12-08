@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use crate::bundle::VerifiedBundle;
 use crate::config;
 use crate::state::{ApplyLock, ApplyStore, StatePaths};
+use crate::target::accounts::AccountResult;
 use crate::target::withdrawal::{self, Candidate, Decision, Decisions, Resolution};
 use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan};
 
+mod accounts;
 mod files;
 
 pub struct PreparedApply<'a> {
@@ -111,14 +113,14 @@ pub fn prepare_with_decisions<'a>(
             error.permission_denied(),
         );
     }
-    if plan.errors.is_empty()
-        && managed_known
-        && let Err((code, issue, permission_denied)) = files::preflight(&plan.resources)
-    {
-        if code == 4 {
-            plan.errors.push(issue);
-        } else {
-            plan.incomplete(issue, permission_denied);
+    if plan.errors.is_empty() && managed_known {
+        accounts::preflight(&mut plan);
+        if let Err((code, issue, permission_denied)) = files::preflight(&plan.resources) {
+            if code == 4 {
+                plan.errors.push(issue);
+            } else {
+                plan.incomplete(issue, permission_denied);
+            }
         }
     }
     let permission_issue = decisions.and_then(|decisions| {
@@ -217,7 +219,7 @@ impl PreparedApply<'_> {
     }
 
     fn run(
-        &self,
+        &mut self,
         decisions: Option<&Decisions>,
         completed: &mut usize,
         backups: &mut BTreeMap<PathBuf, PathBuf>,
@@ -232,6 +234,97 @@ impl PreparedApply<'_> {
         )
         .map_err(state_error)?;
         let run = store.start(self.bundle).map_err(state_error)?;
+        if self.plan.accounts.iter().any(|account| account.create) {
+            for account in self
+                .plan
+                .accounts
+                .iter_mut()
+                .filter(|account| account.create)
+            {
+                let result = accounts::create(account);
+                account.creation_result = Some(if result.is_ok() {
+                    AccountResult::Completed
+                } else {
+                    AccountResult::Failed
+                });
+                let recorded =
+                    store.record_account(run, &account.name, "create", result.as_ref().err());
+                account.user =
+                    Some(result.map_err(|issue| record_failure(&mut store, run, None, issue))?);
+                recorded
+                    .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+            }
+            let managed = self
+                .state
+                .read_managed_snapshot()
+                .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+            let refreshed = target::plan_with_snapshot(self.bundle, Some(&managed));
+            self.plan.resources = refreshed.resources;
+            self.plan.deferred_resources = refreshed.deferred_resources;
+            self.plan.delete_candidates = refreshed.delete_candidates;
+            self.plan.retired = refreshed.retired;
+            self.plan.changed_withdrawals = refreshed.changed_withdrawals;
+            if let Some(issue) = refreshed
+                .errors
+                .into_iter()
+                .chain(refreshed.incomplete_reasons)
+                .next()
+            {
+                return Err(record_failure(&mut store, run, None, issue));
+            }
+            if !self.plan.deferred_resources.is_empty()
+                || refreshed.accounts.iter().any(|account| account.create)
+            {
+                return Err(record_failure(
+                    &mut store,
+                    run,
+                    None,
+                    Issue::message(
+                        "account database changed while resolving resources after account creation",
+                    ),
+                ));
+            }
+            if let Err((_, issue, _)) = files::preflight(&self.plan.resources) {
+                return Err(record_failure(&mut store, run, None, issue));
+            }
+            // Preserve the results of the original creation operations while using the
+            // newly resolved identities and linger states for the remaining work.
+            for account in &mut self.plan.accounts {
+                if let Some(current) = refreshed
+                    .accounts
+                    .iter()
+                    .find(|current| current.name == account.name)
+                {
+                    account.user = current.user.clone();
+                    if let (Some(linger), Some(current)) = (&mut account.linger, &current.linger) {
+                        linger.before = current.before;
+                    }
+                }
+            }
+        }
+        for account in &mut self.plan.accounts {
+            let Some(linger) = account
+                .linger
+                .as_mut()
+                .filter(|linger| linger.needs_change())
+            else {
+                continue;
+            };
+            let user = account
+                .user
+                .as_ref()
+                .expect("account resolved before changing linger");
+            let result = accounts::set_linger(user, linger);
+            linger.result = Some(if result.is_ok() {
+                AccountResult::Completed
+            } else {
+                AccountResult::Failed
+            });
+            let recorded =
+                store.record_account(run, &account.name, "linger", result.as_ref().err());
+            result.map_err(|issue| record_failure(&mut store, run, None, issue))?;
+            recorded.map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+        }
         let declared = self
             .plan
             .resources
@@ -384,19 +477,17 @@ fn resolve_withdrawal(
     {
         return Ok(Some(Resolution::SkippedChanged));
     }
-    let deleted = matches!(confirmation.action, Decision::Delete);
-    if deleted
-        && !files::remove_withdrawn(path, &current)
-            .map_err(|error| withdrawal_issue(path, error))?
-    {
-        return Ok(Some(Resolution::SkippedChanged));
+    if matches!(confirmation.action, Decision::Delete) {
+        let removed = files::remove_withdrawn(store, run, path, &current)
+            .map_err(|error| withdrawal_issue(path, error))?;
+        return Ok(Some(if removed {
+            Resolution::Deleted
+        } else {
+            Resolution::SkippedChanged
+        }));
     }
     store
-        .finish_withdrawal(run, path, candidate.kind, deleted)
+        .finish_withdrawal(run, path, candidate.kind, false)
         .map_err(state_error)?;
-    Ok(Some(if deleted {
-        Resolution::Deleted
-    } else {
-        Resolution::Kept
-    }))
+    Ok(Some(Resolution::Kept))
 }

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::bundle::VerifiedBundle;
-use crate::target::{DesiredKind, ResourceKind, ResourcePlan};
+use crate::target::{DesiredKind, Issue, ResourceKind, ResourcePlan};
 
 const APPLY_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS managed_resource_declarations (
@@ -33,6 +33,14 @@ const APPLY_SCHEMA: &str = "
         status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
         error TEXT,
         PRIMARY KEY (run_id, path)
+    );
+    CREATE TABLE IF NOT EXISTS apply_run_accounts (
+        run_id INTEGER NOT NULL REFERENCES apply_runs(id),
+        name TEXT NOT NULL,
+        operation TEXT NOT NULL CHECK (operation IN ('create', 'linger')),
+        status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
+        error TEXT,
+        PRIMARY KEY (run_id, name, operation)
     );
     CREATE TABLE IF NOT EXISTS last_success (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -300,6 +308,27 @@ impl<'a> ApplyStore<'a> {
             }
             tx.execute("DELETE FROM pending_withdrawals WHERE path = ?1", [path])?;
             tx.execute("INSERT INTO apply_run_resources (run_id, path, kind, status) VALUES (?1, ?2, ?3, 'completed')", params![run, path, kind])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn record_account(
+        &mut self,
+        run: i64,
+        name: &str,
+        operation: &str,
+        failure: Option<&Issue>,
+    ) -> Result<(), ReadBindingError> {
+        let status = if failure.is_none() {
+            "completed"
+        } else {
+            "failed"
+        };
+        self.transaction(|tx| {
+            tx.execute(
+                "INSERT INTO apply_run_accounts (run_id, name, operation, status, error) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![run, name, operation, status, failure.map(|issue| &issue.message)],
+            )?;
             Ok(())
         })
     }

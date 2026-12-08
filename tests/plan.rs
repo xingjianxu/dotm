@@ -288,3 +288,266 @@ fn absolute_path_types_are_compared_before_resolving_the_target_user() {
     assert_eq!(report.errors[0].attribute, Some("content"));
     assert_eq!(report.errors[0].sources.len(), 2);
 }
+
+#[test]
+fn plan_defers_resources_for_a_missing_explicitly_ensured_account() {
+    let root = workspace();
+    let name = "dotm-preview-new-account";
+    assert!(User::from_name(name).unwrap().is_none());
+    let known = root.path().join("independent");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "for_user({name:?}) {{ file '~/.dotm-config', content: 'new' }}\nensure_user {name:?}\nfile {known:?}, content: 'independent'\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert_eq!(report.resources.len(), 1);
+    assert_eq!(report.resources[0].desired.path, known);
+    assert!(User::from_name(name).unwrap().is_none());
+}
+
+#[test]
+fn plan_reports_a_missing_unensured_account_even_with_another_ensure() {
+    let root = workspace();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        "ensure_user 'dotm-preview-ensured'\nfor_user('dotm-preview-missing') { file '~/.dotm-config', content: 'new' }\n",
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(report.incomplete_reasons.len(), 1, "{report:?}");
+    let reason = &report.incomplete_reasons[0];
+    assert!(reason.message.contains("dotm-preview-missing"));
+    assert_eq!(reason.sources[0].line, 2);
+}
+
+#[test]
+fn plan_rejects_invalid_linger_and_conflicting_forced_values() {
+    let root = workspace();
+    let host = root.path().join("hosts/preview.rb");
+    fs::write(
+        &host,
+        "ensure_user 'dotm-preview-new-account', linger: 'yes'\n",
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(report.errors[0].attribute, Some("linger"));
+
+    fs::write(
+        host,
+        "ensure_user 'dotm-preview-new-account', linger: mkforce(true)\nensure_user 'dotm-preview-new-account', linger: mkforce(false)\n",
+    )
+    .unwrap();
+    let report = preview(&root);
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(report.errors[0].attribute, Some("linger"));
+    assert_eq!(report.errors[0].sources.len(), 2);
+}
+
+#[test]
+fn plan_detects_known_conflict_for_a_deferred_home_path() {
+    let root = workspace();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/.dotm-config', content: mkforce('one')\n  file '~/./.dotm-config', content: mkforce('two')\nend\n",
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(report.errors[0].attribute, Some("content"));
+    assert_eq!(report.errors[0].sources.len(), 2);
+}
+
+#[test]
+fn plan_reports_known_filesystem_conflict_before_creating_its_target_account() {
+    let root = workspace();
+    let directory = root.path().join("existing-directory");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("file"), "keep").unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') {{ file {directory:?}, content: 'replacement' }}\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(report.errors[0].path.as_deref(), Some(directory.as_path()));
+    assert_eq!(report.errors[0].attribute, Some("type"));
+}
+
+#[test]
+fn plan_rejects_non_directory_parent_for_same_pending_account() {
+    let root = workspace();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/dir', content: 'file'\n  file '~/dir/child', content: 'child'\nend\n",
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(
+        report.errors[0].path.as_deref(),
+        Some(Path::new("~/dir/child"))
+    );
+    assert_eq!(report.errors[0].attribute, Some("type"));
+    assert_eq!(report.errors[0].sources.len(), 2);
+}
+
+#[test]
+fn plan_defers_merging_attributes_when_absolute_path_may_override_pending_type() {
+    let root = workspace();
+    let possible = root.path().join("config");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/config', content: mkforce('one')\n  file '~/config', content: mkforce('two')\nend\nsymlink mkforce({possible:?}), to: 'real'\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert!(
+        report
+            .deferred_resources
+            .iter()
+            .any(|item| item.account == "dotm-preview-new-account")
+    );
+}
+
+#[test]
+fn plan_defers_absolute_parent_when_pending_relative_directory_may_replace_it() {
+    let root = workspace();
+    let parent = root.path().join("settings");
+    let child = parent.join("child");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\nfile {parent:?}, content: 'file'\nfile {child:?}, content: 'child'\nfor_user('dotm-preview-new-account') {{ directory mkforce('~/settings') }}\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert!(report.resources.is_empty(), "{report:?}");
+}
+
+#[test]
+fn plan_rejects_absolute_child_when_pending_alias_cannot_make_parent_a_directory() {
+    let root = workspace();
+    let parent = root.path().join("settings");
+    let child = parent.join("child");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\nfile {parent:?}, content: 'file'\nfile {child:?}, content: 'child'\nfor_user('dotm-preview-new-account') {{ symlink mkforce('~/settings'), to: 'elsewhere' }}\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(report.errors[0].path.as_deref(), Some(child.as_path()));
+}
+
+#[test]
+fn plan_rejects_known_nonempty_directory_for_aliases_of_the_same_type() {
+    let root = workspace();
+    let directory = root.path().join("settings");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("keep"), "data").unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\nfile {directory:?}, content: 'absolute'\nfor_user('dotm-preview-new-account') {{ file '~/settings', content: 'relative' }}\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(report.errors[0].path.as_deref(), Some(directory.as_path()));
+    assert!(report.errors[0].message.contains("nonempty directory"));
+}
+
+#[test]
+fn plan_rejects_forced_content_conflict_when_alias_does_not_change_type() {
+    let root = workspace();
+    let file = root.path().join("settings");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\nfile {file:?}, content: 'absolute'\nfor_user('dotm-preview-new-account') do\n  file '~/settings', content: mkforce('one')\n  file '~/settings', content: mkforce('two')\nend\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(
+        report.errors[0].path.as_deref(),
+        Some(Path::new("~/settings"))
+    );
+    assert_eq!(report.errors[0].attribute, Some("content"));
+}
+
+#[test]
+fn plan_rejects_child_of_forced_file_when_possible_directory_is_default() {
+    let root = workspace();
+    let directory = root.path().join("settings");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\ndirectory mkdefault({directory:?})\nfor_user('dotm-preview-new-account') do\n  file mkforce('~/settings'), content: 'parent'\n  file '~/settings/child', content: 'child'\nend\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(
+        report.errors[0].path.as_deref(),
+        Some(Path::new("~/settings/child"))
+    );
+    assert_eq!(report.errors[0].attribute, Some("type"));
+}
+
+#[test]
+fn plan_preserves_declaration_order_when_checking_a_possible_type_alias() {
+    let root = workspace();
+    let directory = root.path().join("settings");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\ndirectory {directory:?}\nfor_user('dotm-preview-new-account') do\n  file '~/settings', content: 'parent'\n  file '~/settings/child', content: 'child'\nend\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(
+        report.errors[0].path.as_deref(),
+        Some(Path::new("~/settings/child"))
+    );
+    assert_eq!(report.errors[0].attribute, Some("type"));
+}
