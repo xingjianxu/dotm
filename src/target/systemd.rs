@@ -14,7 +14,9 @@ use crate::state::WithdrawalRecords;
 use super::actions::{Action, ActionStatus, PendingAction, identity};
 use super::{DeferredResource, Issue, Plan, ResourceKind, Source, TargetUser, resolve};
 
+mod environment;
 mod manager;
+pub(super) use environment::resources as environment_resources;
 pub use manager::Manager;
 
 // A private journal key. User action names cannot contain NUL.
@@ -129,16 +131,15 @@ impl Unit {
     }
 }
 
-type UnitDeclarations<'a> =
+pub(super) type UnitDeclarations<'a> =
     BTreeMap<(Option<u32>, String), (Manager, Vec<&'a Declaration<BlobContent>>)>;
 
 pub(super) fn plan(
-    bundle: &VerifiedBundle,
+    units: UnitDeclarations<'_>,
     withdrawals: Option<&WithdrawalRecords>,
     pending: &[PendingAction],
     report: &mut Plan,
 ) {
-    let units = collect_units(bundle, report);
     let mut managers = BTreeMap::from([(None, Manager::system())]);
     managers.extend(
         units
@@ -170,6 +171,38 @@ pub(super) fn plan(
                 .map(|entry| entry.account.as_str()),
         )
         .collect();
+    let system_environment = Path::new(environment::SYSTEM_ENVIRONMENT);
+    let refresh_user_environment = report.resources.iter().any(|item| {
+        item.desired.path == system_environment
+            && item
+                .diff
+                .iter()
+                .any(|diff| matches!(diff.attribute, "type" | "content" | "to"))
+    }) || report
+        .delete_candidates
+        .iter()
+        .any(|item| item.path == system_environment);
+    if refresh_user_environment {
+        // User instances with no per-user declarations also consume the
+        // system environment.d layer.
+        if let Ok(entries) = std::fs::read_dir("/run/user") {
+            for entry in entries.flatten() {
+                let Some(uid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.parse().ok())
+                else {
+                    continue;
+                };
+                if let std::collections::btree_map::Entry::Vacant(slot) = managers.entry(Some(uid))
+                    && let Ok(Some(account)) = User::from_uid(Uid::from_raw(uid))
+                    && let Ok(Some(manager)) = Manager::account(&account.name)
+                {
+                    slot.insert(manager);
+                }
+            }
+        }
+    }
     for name in user_names {
         if let Ok(Some(user)) = TargetUser::lookup(name) {
             managers
@@ -236,7 +269,10 @@ pub(super) fn plan(
     report.actions.extend(reloads.into_values());
 }
 
-fn collect_units<'a>(bundle: &'a VerifiedBundle, report: &mut Plan) -> UnitDeclarations<'a> {
+pub(super) fn collect_units<'a>(
+    bundle: &'a VerifiedBundle,
+    report: &mut Plan,
+) -> UnitDeclarations<'a> {
     let mut units = BTreeMap::new();
     let mut users = BTreeMap::new();
     for declaration in bundle
@@ -258,13 +294,42 @@ fn collect_units<'a>(bundle: &'a VerifiedBundle, report: &mut Plan) -> UnitDecla
             continue;
         };
         if !valid_name(name)
-            || declaration
-                .attributes
-                .keys()
-                .any(|key| !matches!(key.as_str(), "scope" | "enabled" | "running"))
+            || declaration.attributes.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "scope" | "enabled" | "running" | "environment"
+                )
+            })
         {
             invalid(report, "invalid systemd unit name or attribute");
             continue;
+        }
+        if let Some(values) = declaration.attributes.get("environment") {
+            if !name.ends_with(".service") || name.len() > 253 {
+                invalid(
+                    report,
+                    "systemd environment requires a .service with a valid drop-in name",
+                );
+                continue;
+            }
+            let Some(values) = values.as_object() else {
+                invalid(report, "systemd environment must be a map of named values");
+                continue;
+            };
+            if let Some(key) = values.iter().find_map(|(key, raw)| {
+                super::environment::literal(key, raw)
+                    .is_none()
+                    .then_some(key)
+            }) {
+                report.errors.push(Issue {
+                    attribute: Some("systemd_unit"),
+                    sources: vec![source],
+                    ..Issue::message(format!(
+                        "invalid systemd environment value for {key:?} in {name}"
+                    ))
+                });
+                continue;
+            }
         }
         let account = declaration.target_user.as_deref();
         let manager = match declaration.attributes.get("scope").and_then(Value::as_str) {
@@ -474,6 +539,7 @@ fn could_be_user_path(path: &Path) -> bool {
     path.parent().is_some_and(|parent| {
         parent.ends_with("systemd/user")
             || parent.ends_with("environment.d")
+            || parent.ends_with("dotm/environment/units")
             || parent
                 .parent()
                 .is_some_and(|path| path.ends_with("systemd/user"))
@@ -481,6 +547,18 @@ fn could_be_user_path(path: &Path) -> bool {
 }
 
 fn affects(manager: &Manager, path: &Path) -> bool {
+    if path == Path::new(environment::SYSTEM_ENVIRONMENT) {
+        return manager.user.is_some();
+    }
+    let values_dir = if manager.user.is_some() {
+        manager.config_home().join("dotm/environment/units")
+    } else {
+        PathBuf::from("/etc/dotm/environment/units")
+    };
+    if path.parent() == Some(values_dir.as_path()) {
+        return true;
+    }
+
     if manager.user.is_some()
         && path.parent() == Some(manager.config_home().join("environment.d").as_path())
     {

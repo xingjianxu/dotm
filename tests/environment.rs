@@ -124,3 +124,103 @@ fn selects_path_mode_and_rejects_malformed_target_candidates() {
     assert!(plan.errors[0].message.contains("PATH"));
     assert_eq!(plan.errors[0].sources[0].path, "hosts/lab.rb");
 }
+
+#[test]
+fn publishes_systemd_environment_and_resolves_service_keys_independently() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    fs::create_dir(root.join("features")).unwrap();
+    fs::write(
+        root.join("features/services.rb"),
+        "systemd_unit 'demo22.service', environment: { 'SHARED' => mkdefault('fallback'), 'OTHER' => 'service' }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("hosts/lab.rb"),
+        "feature 'services'\nenv 'SHARED', '$HOME # 中文'\nsystemd_unit 'demo22.service', environment: { 'SHARED' => 'explicit', 'PATH' => ['/bin', '/opt/custom'] }\n",
+    )
+    .unwrap();
+    let verified = build(&Cache::at(root.join("cache")), root);
+    assert_eq!(
+        verified.manifest.required_capabilities,
+        ["env", "systemd_environment", "systemd_unit"]
+    );
+    let plan = target::plan(&verified, None);
+    // The development machine may place its unit directory behind a symlink.
+    // Arch exercises publication of the actual drop-in in the dual-machine test.
+    let drop_in_path = "/etc/systemd/system/demo22.service.d/60-dotm-environment.conf";
+    let unit_directory_is_symlink =
+        fs::symlink_metadata("/etc/systemd/system").is_ok_and(|metadata| metadata.is_symlink());
+    if unit_directory_is_symlink {
+        assert!(
+            plan.errors.iter().all(|error| {
+                error.path.as_deref() == Some(std::path::Path::new(drop_in_path))
+                    && error.message.contains("symbolic link")
+            }),
+            "{:?}",
+            plan.errors
+        );
+    } else {
+        assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+    }
+    let files = plan
+        .resources
+        .iter()
+        .map(|resource| {
+            let target::DesiredKind::File {
+                content: Some(bytes),
+            } = &resource.desired.kind
+            else {
+                panic!("expected a generated file");
+            };
+            (
+                resource.desired.path.to_str().unwrap(),
+                std::str::from_utf8(bytes).unwrap(),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        files["/etc/environment.d/60-dotm-system.conf"],
+        "SHARED=\"$$HOME # 中文\"\n"
+    );
+    let service = files
+        .iter()
+        .find(|(path, _)| path.starts_with("/etc/dotm/environment/units/"))
+        .unwrap();
+    assert_eq!(
+        *service.1,
+        "OTHER=\"service\"\nPATH=\"/bin:/opt/custom\"\nSHARED=\"explicit\"\n"
+    );
+    if !unit_directory_is_symlink {
+        assert_eq!(
+            files[drop_in_path],
+            format!("[Service]\nEnvironmentFile={}\n", service.0)
+        );
+    }
+}
+
+#[test]
+fn rejects_environment_for_timers_and_dynamic_service_path() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    let cache = Cache::at(root.join("cache"));
+    for (declaration, message) in [
+        (
+            "systemd_unit 'demo22.timer', environment: { 'EDITOR' => 'vim' }",
+            ".service",
+        ),
+        (
+            "systemd_unit 'demo22.service', environment: { 'PATH' => { prepend: ['/opt/a'] } }",
+            "PATH",
+        ),
+    ] {
+        fs::write(root.join("hosts/lab.rb"), declaration).unwrap();
+        let error = cache.build(root, "lab").unwrap_err().to_string();
+        assert!(
+            error.contains(message) && error.contains("hosts/lab.rb:1"),
+            "{error}"
+        );
+    }
+}

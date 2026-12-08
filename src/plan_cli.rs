@@ -970,10 +970,22 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
     }
     for environment in &plan.environment {
         let account = environment.account.as_deref().unwrap_or("system");
+        let entry = environment
+            .entry
+            .unwrap_or("the next env exec or user action");
         writeln!(
             stdout,
-            "Environment ({account}), used on the next env exec or user action:"
+            "Environment ({account}), used on {entry} at {}:",
+            environment.path.display()
         )?;
+        for notice in &environment.overrides {
+            writeln!(
+                stdout,
+                "  {} may be overridden by {}",
+                notice.name,
+                notice.path.display()
+            )?;
+        }
         for variable in &environment.variables {
             writeln!(
                 stdout,

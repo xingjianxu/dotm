@@ -68,6 +68,10 @@ Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋
 | 指定的服务 | 在对应系统或用户 unit 配置目录写 `<unit>.d/60-dotm-environment.conf`。其 `[Service]` 段通过 `EnvironmentFile=` 指向独立的值文件。系统服务的值文件在 `/etc/dotm/environment/units/`；用户服务的值文件在该账号实际配置目录下的 `dotm/environment/units/`。文件名由经校验的 unit 标识编码得到，路径按 systemd 规则转义。由于 `EnvironmentFile=` 不支持运行期变量展开，unit 专用 `PATH` 仅接受完整替换，或在预检时基于已知基准拼接；遇到不支持的动态 `prepend`/`append` 直接在预检报错。只接受适用的 `.service`，定时任务的环境写到被触发的服务。 |
 | 显式启动程序 | 系统默认值另写 `/etc/dotm/environment/exec.json`。有覆盖项的用户另有一份仅自己可读写的 `~/.local/state/dotm/environment.json`，固定相对路径以目标账号的实际家目录为准。两份 JSON 均含格式版本、普通变量映射和结构化的 `path` 规则（`replace` 或 `prepend`/`append` 数组），由 `env exec` 在进程启动时直接叠加到继承环境。用户文件只供该账号的 `env exec` 使用，PAM、提权过程和系统服务均不读取它。 |
 
+声明 `systemd_unit ... environment: { "PATH" => ["/opt/service/bin", "/usr/bin"] }` 时，路径列表为该服务的完整替换。该入口的动态前插或后插在构建或目标端预检时拒绝，并指出变量与声明来源。普通变量值独立适用 `mkdefault`、`mkforce`。服务专用值的清单额外要求 `systemd_environment`；尚未实现该能力的目标端会在写入前拒绝。既有 v2 `env` 清单仍可读取。升级到发布 systemd 环境的目标版本后，同一 `env` 声明也生成 `environment.d`，较早目标仍按其支持范围发布显式运行和动作环境。
+
+固定 Arch 基线的环境生成器会忽略右侧直接为空的赋值。dotm 将空值写成恒为空的展开式，并转义普通字面值中的美元符号。服务使用独立的 `EnvironmentFile=` 编码。每个已运行的服务进程继续持有启动时获得的环境。
+
 沿用上例，系统的 `environment.d` 文件包含 `EDITOR=vim` 及系统的 `PATH` 前插规则，Alice 的文件只含 `EDITOR=nvim` 及她的 `PATH` 前插/后插规则。她的显式启动数据为 `{"version":1,"vars":{"EDITOR":"nvim"},"path":{"prepend":["/home/alice/.local/bin"],"append":["/opt/alice/tools"]}}`；Bob 没有个人声明时无需生成这份文件。备份服务的值文件只有 `RUST_LOG=info`。
 
 每个后端独立编码。`environment.d` 会展开美元符号，`pam_env` 的简单值文件、`pam_env.conf` 和 systemd 的 `EnvironmentFile=` 各自使用其支持的语法。对固定的 Arch 基线，用真实解析器核对空值、空格、等号、井号、反斜杠、引号、美元符号和中文值。实现只采用验证过的编码；遇到某个已选入口不能无损表示的值，在该主机写入前标出变量名、入口及 Ruby 来源。生成内容不经过 shell。若最终路径与手写 `file`、目录导入或其他生成项重合，进入同一份资源计划；不能由两套写入逻辑先后覆盖。
