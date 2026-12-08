@@ -148,6 +148,7 @@ pub(super) fn execute(
     resource: &ResourcePlan,
     declared: &BTreeSet<PathBuf>,
     pam_edit: Option<&crate::target::pam::Edit>,
+    expected_environment: Option<&str>,
     report_backup: impl FnOnce(PathBuf),
     record_replacement: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -156,6 +157,18 @@ pub(super) fn execute(
     validate_link(&desired.kind)?;
     let directory = open_parent(parent, desired)?;
     let current = stat_at(&directory, name)?;
+    if let Some(expected) = expected_environment {
+        let stat = current
+            .as_ref()
+            .ok_or_else(|| conflict("generated environment file disappeared after preflight"))?;
+        let file = open_child(&directory, name, OBJECT_FLAGS)?;
+        ensure_current(&file, stat)?;
+        if withdrawal::metadata_fingerprint(&file.metadata()?) != expected {
+            return Err(conflict(
+                "generated environment file changed after preflight",
+            ));
+        }
+    }
     if let Some(edit) = pam_edit {
         edit.check_vendor()?;
         let actual = current
@@ -1297,7 +1310,7 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     fn execute(resource: &ResourcePlan) -> io::Result<()> {
-        super::execute(resource, &BTreeSet::new(), None, |_| {}, |_| Ok(()))
+        super::execute(resource, &BTreeSet::new(), None, None, |_| {}, |_| Ok(()))
     }
 
     fn file(path: PathBuf, existing: Option<ResourceKind>) -> ResourcePlan {

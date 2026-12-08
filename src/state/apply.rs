@@ -294,12 +294,47 @@ impl<'a> ApplyStore<'a> {
         })
     }
 
+    pub(crate) fn stage_environment_file(
+        &mut self,
+        path: &Path,
+        pending: &crate::target::environment::withdrawal::Pending,
+    ) -> Result<(), ReadBindingError> {
+        self.transaction(|tx| {
+            let pending = serde_json::to_string(pending)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            tx.execute(
+                "INSERT INTO environment_files (path, pending) VALUES (?1, ?2)
+                 ON CONFLICT(path) DO UPDATE SET pending = excluded.pending",
+                params![path.to_str(), pending],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn finish_pam_retirement(&mut self, path: &Path) -> Result<(), ReadBindingError> {
+        self.transaction(|tx| {
+            tx.execute("DELETE FROM pam_blocks WHERE path = ?1", [path.to_str()])?;
+            tx.execute(
+                "DELETE FROM managed_resources WHERE path = ?1",
+                [path.to_str()],
+            )?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn stage_pam_block(
         &mut self,
         path: &Path,
         edit: &crate::target::pam::Edit,
     ) -> Result<(), ReadBindingError> {
         self.transaction(|tx| {
+            if edit.remove {
+                tx.execute(
+                    "UPDATE pam_blocks SET installed = 0 WHERE path = ?1",
+                    [path.to_str()],
+                )?;
+                return Ok(());
+            }
             tx.execute(
                 "INSERT INTO pam_blocks (path, service, digest, installed) VALUES (?1, ?2, ?3, 0)
                  ON CONFLICT(path) DO NOTHING",
@@ -316,6 +351,7 @@ impl<'a> ApplyStore<'a> {
         fingerprint: Option<&str>,
         action_write: bool,
         pam_edit: Option<&crate::target::pam::Edit>,
+        environment: Option<&crate::target::environment::withdrawal::Published>,
     ) -> Result<(), ReadBindingError> {
         let path = resource.desired.path.to_str().expect("resolved UTF-8 path");
         let kind = resource.desired.kind.kind().as_str();
@@ -346,6 +382,7 @@ impl<'a> ApplyStore<'a> {
             };
             let attributes = json!({
                 "content_sha256": content_sha256,
+                "environment_origin_recorded": true,
                 "target_user": resource.desired.user.as_ref().map(|user| &user.name),
                 "sensitive": sensitive,
                 "to": to,
@@ -371,7 +408,20 @@ impl<'a> ApplyStore<'a> {
                 super::actions::complete_write(tx, run, path, true)?;
             }
             if let Some(edit) = pam_edit {
-                tx.execute("UPDATE pam_blocks SET digest = ?1, installed = 1 WHERE path = ?2", params![edit.block, path])?;
+                if edit.remove {
+                    tx.execute("DELETE FROM pam_blocks WHERE path = ?1", [path])?;
+                    tx.execute("DELETE FROM managed_resources WHERE path = ?1", [path])?;
+                } else {
+                    tx.execute("UPDATE pam_blocks SET digest = ?1, installed = 1 WHERE path = ?2", params![edit.block, path])?;
+                }
+            }
+            if let Some(environment) = environment {
+                let published = serde_json::to_string(environment)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+                tx.execute("INSERT INTO environment_files (path, published) VALUES (?1, ?2)
+                    ON CONFLICT(path) DO UPDATE SET published = excluded.published, pending = NULL", params![path, published])?;
+            } else {
+                tx.execute("DELETE FROM environment_files WHERE path = ?1", [path])?;
             }
             Ok(())
         })
@@ -434,6 +484,7 @@ impl<'a> ApplyStore<'a> {
     ) -> Result<(), ReadBindingError> {
         let path = path.to_str().expect("managed UTF-8 path");
         self.transaction(|tx| {
+            tx.execute("DELETE FROM environment_files WHERE path = ?1", [path])?;
             tx.execute("DELETE FROM managed_resources WHERE path = ?1", [path])?;
             tx.execute(
                 "INSERT INTO apply_run_resources (run_id, path, kind, status) VALUES (?1, ?2, ?3, 'completed') ON CONFLICT DO NOTHING",

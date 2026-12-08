@@ -222,6 +222,18 @@ fn publish(
         return;
     }
     let (uid, gid, mode) = user.map_or((0, 0, 0o644), |user| (user.uid, user.gid, 0o600));
+    use crate::target::environment::withdrawal::Artifact;
+    let artifact = if path.file_name().is_some_and(|name| name == DROP_IN) {
+        Artifact::UnitDropIn
+    } else if path
+        .parent()
+        .is_some_and(|parent| parent.ends_with("dotm/environment/units"))
+    {
+        Artifact::UnitValues
+    } else {
+        Artifact::Assignments
+    };
+    report.environment_files.insert(path.clone(), artifact);
     desired.insert(
         path.clone(),
         Some(ResolvedResource::Complete(DesiredResource {

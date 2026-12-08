@@ -178,10 +178,9 @@ pub(super) fn plan(
                 .diff
                 .iter()
                 .any(|diff| matches!(diff.attribute, "type" | "content" | "to"))
-    }) || report
-        .delete_candidates
-        .iter()
-        .any(|item| item.path == system_environment);
+    }) || report.delete_candidates.iter().any(|item| {
+        item.path == system_environment && !report.inert_environment_files.contains(&item.path)
+    });
     if refresh_user_environment {
         // User instances with no per-user declarations also consume the
         // system environment.d layer.
@@ -218,7 +217,16 @@ pub(super) fn plan(
     let mut reloads = BTreeMap::new();
     for resource in &report.resources {
         let path = &resource.desired.path;
-        if resource.desired.kind.kind() != ResourceKind::Directory {
+        // A retired EnvironmentFile stays present until the manager has
+        // reloaded the drop-in removal. Clearing it then needs no reload.
+        if resource.desired.kind.kind() != ResourceKind::Directory
+            && !report
+                .neutral_environment_files
+                .get(path)
+                .is_some_and(|(artifact, _)| {
+                    *artifact == super::environment::withdrawal::Artifact::UnitValues
+                })
+        {
             let changed = resource
                 .diff
                 .iter()
@@ -227,6 +235,9 @@ pub(super) fn plan(
         }
     }
     for candidate in &report.delete_candidates {
+        if report.inert_environment_files.contains(&candidate.path) {
+            continue;
+        }
         watch(&mut reloads, &mut managers, &candidate.path, false);
     }
     for unit in &report.systemd_units {
@@ -503,7 +514,10 @@ fn watch(
     path: &Path,
     changed: bool,
 ) {
-    if could_be_user_path(path) && !managers.values().any(|manager| affects(manager, path)) {
+    if path != Path::new(environment::SYSTEM_ENVIRONMENT)
+        && could_be_user_path(path)
+        && !managers.values().any(|manager| affects(manager, path))
+    {
         // An absolute file declaration can supply a user unit. Match it to the
         // account's real home or an existing owner, then check its config dir.
         let home_owner = path

@@ -117,7 +117,9 @@ impl Resolution {
 #[derive(Debug, Deserialize)]
 pub(crate) struct PreviousAttributes {
     pub(crate) target_user: Option<String>,
-    content_sha256: Option<String>,
+    pub(crate) content_sha256: Option<String>,
+    #[serde(default)]
+    pub(crate) environment_origin_recorded: bool,
     to: Option<PathBuf>,
     mode: Option<u32>,
     uid: Option<u32>,
@@ -148,7 +150,7 @@ impl Observed {
     }
 }
 
-fn metadata_fingerprint(stat: &Metadata) -> String {
+pub(crate) fn metadata_fingerprint(stat: &Metadata) -> String {
     // ctime detects data or attribute edits even if the user restores mtime.
     // Exclude atime so inspecting the candidate does not invalidate a confirmation.
     let mut hash = Sha256::new();

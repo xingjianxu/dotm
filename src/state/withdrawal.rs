@@ -5,9 +5,15 @@ use rusqlite::{Connection, Result};
 
 use super::{ManagedResources, ReadBindingError, StatePaths, table_exists};
 use crate::target::ResourceKind;
+use crate::target::environment::withdrawal as environment;
 use crate::target::withdrawal::PreviousAttributes;
 
 pub(super) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS environment_files (
+        path TEXT PRIMARY KEY NOT NULL,
+        published TEXT,
+        pending TEXT
+    );
     CREATE TABLE IF NOT EXISTS pam_blocks (
         path TEXT PRIMARY KEY NOT NULL,
         service TEXT NOT NULL,
@@ -68,6 +74,7 @@ pub(crate) struct WithdrawalRecords {
     pub pending: BTreeSet<PathBuf>,
     pub previous: BTreeMap<PathBuf, PreviousAttributes>,
     pub sensitive: BTreeMap<PathBuf, Vec<String>>,
+    pub environment_files: BTreeMap<PathBuf, environment::History>,
     pub pam_blocks: BTreeMap<PathBuf, PamBlock>,
 }
 
@@ -103,6 +110,21 @@ impl StatePaths {
 impl WithdrawalRecords {
     fn read(connection: &Connection) -> Result<Self> {
         let mut records = Self::default();
+        if table_exists(connection, "environment_files")? {
+            let mut statement =
+                connection.prepare("SELECT path, published, pending FROM environment_files")?;
+            records.environment_files = statement
+                .query_map([], |row| {
+                    Ok((
+                        PathBuf::from(row.get::<_, String>(0)?),
+                        environment::History {
+                            published: decode_json(row.get(1)?, 1)?,
+                            pending: decode_json(row.get(2)?, 2)?,
+                        },
+                    ))
+                })?
+                .collect::<Result<_>>()?;
+        }
         if table_exists(connection, "pam_blocks")? {
             let mut statement =
                 connection.prepare("SELECT path, digest, installed FROM pam_blocks")?;
@@ -171,4 +193,21 @@ impl WithdrawalRecords {
         }
         Ok(records)
     }
+}
+
+fn decode_json<T: serde::de::DeserializeOwned>(
+    value: Option<String>,
+    index: usize,
+) -> Result<Option<T>> {
+    value
+        .map(|value| {
+            serde_json::from_str(&value).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    index,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()
 }
