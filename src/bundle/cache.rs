@@ -1,0 +1,314 @@
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+
+use crate::build::{self, Inputs};
+
+use super::{
+    BundleError, EncodedBundle, VerifiedBundle, encode, fingerprint, invalid, is_sha256,
+    read_verified, sha256,
+};
+
+const INDEX_VERSION: u32 = 1;
+const BUNDLES_PER_HOST: usize = 5;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BundleInfo {
+    pub host: String,
+    pub path: PathBuf,
+    pub sha256: String,
+    pub workspace_fingerprint: String,
+}
+
+#[derive(Debug)]
+pub struct BuildOutput {
+    pub info: BundleInfo,
+    pub logs: Vec<u8>,
+}
+
+pub enum BundleSelector<'a> {
+    Digest(&'a str),
+    Path(&'a Path),
+}
+
+#[derive(Debug)]
+pub struct LocatedBundle {
+    pub info: BundleInfo,
+    pub bytes: Vec<u8>,
+    pub verified: VerifiedBundle,
+}
+
+#[derive(Debug)]
+pub struct Cache {
+    root: PathBuf,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Index {
+    version: u32,
+    entries: Vec<IndexEntry>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct IndexEntry {
+    sha256: String,
+    workspace_id: String,
+    host: String,
+    workspace_fingerprint: String,
+    inputs: Inputs,
+}
+
+impl Cache {
+    pub fn at(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    pub fn from_environment() -> io::Result<Self> {
+        let base = match env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => PathBuf::from(
+                env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::NotFound, "XDG_CACHE_HOME and HOME are unset")
+                    })?,
+            )
+            .join(".cache"),
+        };
+        Ok(Self::at(base.join("dotm/bundles")))
+    }
+
+    /// Produce a package for the current workspace and logical host, reusing a valid cached package.
+    pub fn build(&self, workspace: &Path, host: &str) -> Result<BuildOutput, BundleError> {
+        let workspace = fs::canonicalize(workspace)?;
+        let workspace_id = workspace_id(&workspace);
+        {
+            let _lock = self.lock()?;
+            let index = self.read_index()?;
+            for entry in index.entries.iter().rev() {
+                if entry.is_current(&workspace, &workspace_id, host) {
+                    let path = self.bundle_path(&entry.sha256);
+                    if let Ok(bytes) = fs::read(&path)
+                        && let Ok(located) = entry.locate(path, bytes)
+                    {
+                        return Ok(BuildOutput {
+                            info: located.info,
+                            logs: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut evaluation = build::evaluate(&workspace, host).map_err(BundleError::Build)?;
+        evaluation.inputs.missing_paths.sort_unstable();
+        evaluation.inputs.missing_paths.dedup();
+        let EncodedBundle {
+            manifest,
+            bytes,
+            inputs,
+            logs,
+        } = encode(evaluation, &workspace_id)?;
+        let entry = IndexEntry {
+            sha256: sha256(&bytes),
+            workspace_id,
+            host: manifest.host,
+            workspace_fingerprint: manifest.workspace_fingerprint,
+            inputs,
+        };
+        let _lock = self.lock()?;
+        if !matches_snapshot(&workspace, &entry.inputs) {
+            return Err(BundleError::WorkspaceChanged(host.to_owned()));
+        }
+        let mut index = self.read_index()?;
+        let info = entry.info(self.bundle_path(&entry.sha256));
+        write_atomic(&info.path, &bytes)?;
+        index.entries.retain(|old| old.sha256 != entry.sha256);
+        index.entries.push(entry);
+        let expired = index.expire(host);
+        let data = serde_json::to_vec(&index).map_err(io::Error::other)?;
+        write_atomic(&self.root.join("index.json"), &data)?;
+
+        for digest in expired {
+            match fs::remove_file(self.bundle_path(&digest)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+                _ => {}
+            }
+        }
+        Ok(BuildOutput { info, logs })
+    }
+
+    /// Find an explicitly selected artifact that still represents this workspace and host.
+    /// A missing or stale index entry is a cache miss and requires a fresh evaluation.
+    pub fn find_current(
+        &self,
+        workspace: &Path,
+        host: &str,
+        selector: BundleSelector<'_>,
+    ) -> Result<Option<LocatedBundle>, BundleError> {
+        let workspace = fs::canonicalize(workspace)?;
+        let workspace_id = workspace_id(&workspace);
+        let _lock = self.lock()?;
+        let index = self.read_index()?;
+        let (digest, path, bytes) = match selector {
+            BundleSelector::Digest(digest) if is_sha256(digest) => {
+                (digest.to_owned(), self.bundle_path(digest), None)
+            }
+            BundleSelector::Digest(_) => return Err(invalid("invalid cache lookup SHA-256")),
+            BundleSelector::Path(path) => match fs::read(path) {
+                Ok(bytes) => (sha256(&bytes), path.to_path_buf(), Some(bytes)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            },
+        };
+        let Some(entry) = index.entries.iter().find(|entry| entry.sha256 == digest) else {
+            return Ok(None);
+        };
+        if !entry.is_current(&workspace, &workspace_id, host) {
+            return Ok(None);
+        }
+        let bytes = match bytes {
+            Some(bytes) => bytes,
+            None => match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            },
+        };
+        entry.locate(path, bytes).map(Some)
+    }
+
+    fn bundle_path(&self, sha256: &str) -> PathBuf {
+        self.root.join(format!("{sha256}.tar.zst"))
+    }
+
+    fn read_index(&self) -> io::Result<Index> {
+        match fs::read(self.root.join("index.json")) {
+            Ok(data) => Ok(serde_json::from_slice::<Index>(&data)
+                .ok()
+                .filter(|index| {
+                    index.version == INDEX_VERSION
+                        && index.entries.iter().all(|entry| is_sha256(&entry.sha256))
+                })
+                .unwrap_or_default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Index::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn lock(&self) -> io::Result<File> {
+        fs::create_dir_all(&self.root)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.root.join("index.lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+}
+
+impl Default for Index {
+    fn default() -> Self {
+        Self {
+            version: INDEX_VERSION,
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl Index {
+    fn expire(&mut self, host: &str) -> Vec<String> {
+        let mut expired = Vec::new();
+        let mut remaining = self
+            .entries
+            .iter()
+            .filter(|entry| entry.host == host)
+            .count();
+        self.entries.retain(|entry| {
+            if entry.host == host && remaining > BUNDLES_PER_HOST {
+                expired.push(entry.sha256.clone());
+                remaining -= 1;
+                return false;
+            }
+            true
+        });
+        expired
+    }
+}
+
+impl IndexEntry {
+    fn info(&self, path: PathBuf) -> BundleInfo {
+        BundleInfo {
+            host: self.host.clone(),
+            path,
+            sha256: self.sha256.clone(),
+            workspace_fingerprint: self.workspace_fingerprint.clone(),
+        }
+    }
+
+    fn is_current(&self, workspace: &Path, workspace_id: &str, host: &str) -> bool {
+        self.workspace_id == workspace_id
+            && self.host == host
+            && self.inputs.reusable
+            && matches_snapshot(workspace, &self.inputs)
+    }
+
+    fn locate(&self, path: PathBuf, bytes: Vec<u8>) -> Result<LocatedBundle, BundleError> {
+        let verified = read_verified(&bytes, &self.sha256)?;
+        let manifest = &verified.manifest;
+        if manifest.workspace_id != self.workspace_id
+            || manifest.workspace_fingerprint != self.workspace_fingerprint
+            || manifest.host != self.host
+            || manifest.workspace_fingerprint != fingerprint(&self.inputs, &manifest.declarations)?
+        {
+            return Err(invalid("manifest does not match cache index"));
+        }
+        Ok(LocatedBundle {
+            info: self.info(path),
+            bytes,
+            verified,
+        })
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().expect("cache path has a parent directory");
+    let mut temp = NamedTempFile::new_in(parent)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
+}
+
+fn workspace_id(workspace: &Path) -> String {
+    sha256(workspace.as_os_str().as_encoded_bytes())
+}
+
+fn matches_snapshot(workspace: &Path, inputs: &Inputs) -> bool {
+    inputs.read_files.iter().all(|(path, digest)| {
+        relative_path(path)
+            && fs::metadata(workspace.join(path)).is_ok_and(|meta| meta.is_file())
+            && fs::read(workspace.join(path)).is_ok_and(|bytes| sha256(&bytes) == *digest)
+    }) && inputs.missing_paths.iter().all(|path| {
+        relative_path(path)
+            && fs::symlink_metadata(workspace.join(path)).is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                )
+            })
+    })
+}
+
+fn relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+}

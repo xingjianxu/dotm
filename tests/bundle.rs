@@ -1,0 +1,259 @@
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use dotm::bundle::{BundleInfo, BundleSelector, Cache, read_verified};
+use tempfile::TempDir;
+
+fn put(workspace: &Path, path: &str, content: impl AsRef<[u8]>) {
+    let path = workspace.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn build(root: &Path, home: &Path, fail_if_ruby_runs: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    command
+        .current_dir(root)
+        .env("HOME", home)
+        .env_remove("XDG_CACHE_HOME")
+        .args(["build", "--host", "lab"]);
+    if fail_if_ruby_runs {
+        command.env("PATH", "");
+    }
+    command.output().unwrap()
+}
+
+fn info(output: Output) -> BundleInfo {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "default_user 'alice'\nfeature 'demo'\n",
+    );
+    put(
+        root,
+        "features/demo.rb",
+        "file '~/one', content: mkdefault(template('value.erb')), mode: mkforce(0o600)\nfile '~/two', source: 'value.bin'\n",
+    );
+    put(root, "features/demo/value.erb", "first");
+    put(root, "features/demo/value.bin", b"first");
+    let cache_path = home.path().join(".cache/dotm/bundles");
+    let cache = Cache::at(cache_path.clone());
+
+    let first = info(build(root, home.path(), false));
+    assert_eq!(
+        first.path,
+        cache_path.join(format!("{}.tar.zst", first.sha256))
+    );
+    let compressed = fs::read(&first.path).unwrap();
+    let verified = read_verified(&compressed, &first.sha256).unwrap();
+    assert_eq!(verified.manifest.format_version, 1);
+    assert_eq!(verified.manifest.host, "lab");
+    assert_eq!(
+        verified.manifest.workspace_fingerprint,
+        first.workspace_fingerprint
+    );
+    assert_eq!(verified.blobs.len(), 1);
+    assert_eq!(verified.blobs.values().next().unwrap(), b"first");
+    let file = &verified.manifest.declarations[0];
+    assert_eq!(file.source.path, "features/demo.rb");
+    assert_eq!(file.target_user.as_deref(), Some("alice"));
+    assert_eq!(file.feature_calls[0].name, "demo");
+    assert_eq!(file.attributes["mode"]["$dotm"], "force");
+    assert_eq!(
+        file.content.as_ref().unwrap().blob,
+        verified.manifest.declarations[1]
+            .content
+            .as_ref()
+            .unwrap()
+            .blob
+    );
+    assert!(read_verified(&compressed[..compressed.len() / 2], &first.sha256).is_err());
+    assert!(read_verified(&compressed, &"0".repeat(64)).is_err());
+
+    for selector in [
+        BundleSelector::Digest(&first.sha256),
+        BundleSelector::Path(&first.path),
+    ] {
+        let located = cache.find_current(root, "lab", selector).unwrap().unwrap();
+        assert_eq!(located.info.sha256, first.sha256);
+        assert_eq!(located.bytes, compressed);
+    }
+    assert_eq!(info(build(root, home.path(), true)).sha256, first.sha256);
+
+    let mut previous = first;
+    for latest in ["other", "third"] {
+        put(root, "features/demo/value.erb", latest);
+        assert!(
+            cache
+                .find_current(root, "lab", BundleSelector::Digest(&previous.sha256))
+                .unwrap()
+                .is_none()
+        );
+        let current = info(build(root, home.path(), false));
+        assert_ne!(current.sha256, previous.sha256);
+        assert_ne!(
+            current.workspace_fingerprint,
+            previous.workspace_fingerprint
+        );
+        let bytes = fs::read(&current.path).unwrap();
+        let verified = read_verified(&bytes, &current.sha256).unwrap();
+        let content = verified.manifest.declarations[0].content.as_ref().unwrap();
+        assert_eq!(verified.blobs[&content.blob], latest.as_bytes());
+        previous = current;
+    }
+
+    put(
+        root,
+        "features/demo/imports.rb",
+        "symlink '~/alias', to: 'one'\n",
+    );
+    let with_import = info(build(root, home.path(), false));
+    let bytes = fs::read(&with_import.path).unwrap();
+    let verified = read_verified(&bytes, &with_import.sha256).unwrap();
+    assert_eq!(
+        verified.manifest.declarations[2].source.path,
+        "features/demo/imports.rb"
+    );
+
+    for path in ["hosts/lab/host.rb", "features/demo/feature.rb"] {
+        put(root, path, "");
+        assert!(
+            cache
+                .find_current(root, "lab", BundleSelector::Path(&with_import.path))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!build(root, home.path(), false).status.success());
+        fs::remove_file(root.join(path)).unwrap();
+    }
+    fs::remove_file(root.join("features/demo/value.bin")).unwrap();
+    assert!(
+        cache
+            .find_current(root, "lab", BundleSelector::Digest(&with_import.sha256))
+            .unwrap()
+            .is_none()
+    );
+    assert!(!build(root, home.path(), false).status.success());
+}
+
+#[test]
+fn reevaluates_ruby_io_that_was_not_captured_by_the_dsl() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "file '/tmp/demo', content: File.read('value')\n",
+    );
+    put(root, "value", "first");
+    let first = info(build(root, home.path(), false));
+    assert!(!build(root, home.path(), true).status.success());
+    put(root, "value", "second");
+    let second = info(build(root, home.path(), false));
+    assert_ne!(first.sha256, second.sha256);
+    assert_ne!(first.workspace_fingerprint, second.workspace_fingerprint);
+    let bytes = fs::read(second.path).unwrap();
+    assert_eq!(
+        read_verified(&bytes, &second.sha256)
+            .unwrap()
+            .blobs
+            .values()
+            .next()
+            .unwrap(),
+        b"second"
+    );
+}
+
+#[test]
+fn repairs_damaged_cache_and_keeps_only_recent_packages_per_host() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab.rb", "file '/tmp/demo', source: 'value'\n");
+    put(root, "hosts/other.rb", "packages 'git'\n");
+    put(root, "hosts/lab/value", "zero");
+
+    let cache = Cache::at(home.path().join(".cache/dotm/bundles"));
+    let other = cache.build(root, "other").unwrap().info;
+    let first = info(build(root, home.path(), false));
+    fs::write(&first.path, b"damaged").unwrap();
+    let rejected = cache.find_current(root, "lab", BundleSelector::Digest(&first.sha256));
+    assert!(
+        rejected
+            .unwrap_err()
+            .to_string()
+            .contains("SHA-256 mismatch")
+    );
+    let repaired = info(build(root, home.path(), false));
+    assert_eq!(repaired.sha256, first.sha256);
+    let mut retained = Vec::new();
+    for latest in ["one", "two", "three", "four", "five"] {
+        put(root, "hosts/lab/value", latest);
+        retained.push(info(build(root, home.path(), false)));
+    }
+    assert!(!first.path.exists());
+    assert!(other.path.exists());
+    assert!(retained.iter().all(|bundle| bundle.path.exists()));
+}
+
+#[test]
+fn validates_archive_members_and_format_after_verifying_the_outer_digest() {
+    use sha2::{Digest, Sha256};
+    use tar::{Builder, Header};
+
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "file '/tmp/demo', content: 'original'\n",
+    );
+    let built = info(build(root, home.path(), false));
+    let bytes = fs::read(built.path).unwrap();
+    let verified = read_verified(&bytes, &built.sha256).unwrap();
+    let manifest = serde_json::to_vec(&verified.manifest).unwrap();
+    let digest = verified.blobs.keys().next().unwrap();
+    let blob = format!("blobs/{digest}");
+
+    let verify = |entries: &[(&str, &[u8])]| {
+        let compressor = zstd::stream::Encoder::new(Vec::new(), 3).unwrap();
+        let mut archive = Builder::new(compressor);
+        for (path, data) in entries {
+            let mut header = Header::new_ustar();
+            header.set_size(data.len() as u64);
+            archive.append_data(&mut header, path, *data).unwrap();
+        }
+        let bytes = archive.into_inner().unwrap().finish().unwrap();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        read_verified(&bytes, &digest).unwrap_err().to_string()
+    };
+    assert!(
+        verify(&[("manifest.json", &manifest), (&blob, b"altered")])
+            .contains("SHA-256 mismatch for blob")
+    );
+    assert!(verify(&[("manifest.json", &manifest)]).contains("missing blob"));
+    assert!(
+        verify(&[("manifest.json", &manifest), ("manifest.json", &manifest)])
+            .contains("duplicate manifest")
+    );
+    assert!(
+        verify(&[("manifest.json", br#"{"format_version":93}"#)])
+            .contains("unsupported manifest format version 93")
+    );
+}

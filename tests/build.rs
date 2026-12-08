@@ -15,6 +15,7 @@ fn build(workspace: &Path, hosts: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
     command
         .current_dir(workspace)
+        .env("XDG_CACHE_HOME", workspace.join(".test-cache"))
         .env("RUBYOPT", "-rdoes_not_exist")
         .env("GEM_HOME", "/invalid-gem-home")
         .env("GEM_PATH", "/invalid-gem-path")
@@ -27,13 +28,9 @@ fn build(workspace: &Path, hosts: &[&str]) -> Output {
     command.output().unwrap()
 }
 
-fn evaluation(output: &Output) -> Value {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
+fn evaluation(workspace: &Path, host: &str) -> Value {
+    let evaluation = dotm::build::evaluate(workspace, host).unwrap();
+    serde_json::to_value(evaluation).unwrap()
 }
 
 #[test]
@@ -55,7 +52,7 @@ fn renders_mixed_entrypoints_for_each_user_and_tracks_inputs() {
         "symlink '~/.local/bin/alias', to: 'demo'\n",
     );
 
-    let result = evaluation(&build(root, &["lab"]));
+    let result = evaluation(root, "lab");
     assert_eq!(result["host"], "lab");
     assert_eq!(result["inputs"]["reusable"], true);
     let declarations = result["declarations"].as_array().unwrap();
@@ -122,7 +119,7 @@ fn renders_mixed_entrypoints_for_each_user_and_tracks_inputs() {
         root.join("features/demo/feature.rb"),
     )
     .unwrap();
-    let migrated = evaluation(&build(root, &["lab"]));
+    let migrated = evaluation(root, "lab");
     assert_eq!(migrated["host"], result["host"]);
     for (before, after) in declarations
         .iter()
@@ -152,7 +149,10 @@ fn separates_ruby_logs_and_scrubs_environment_for_each_host() {
         .collect();
     for (i, host) in ["lab", "other"].into_iter().enumerate() {
         assert_eq!(results[i]["host"], host);
-        assert_eq!(results[i]["declarations"][0]["arguments"][0], "git");
+        let info: dotm::bundle::BundleInfo = serde_json::from_value(results[i].clone()).unwrap();
+        let bytes = fs::read(info.path).unwrap();
+        let bundle = dotm::bundle::read_verified(&bytes, &info.sha256).unwrap();
+        assert_eq!(bundle.manifest.declarations[0].arguments[0], "git");
         for prefix in ["puts", "STDOUT", "warn"] {
             assert!(stderr.contains(&format!("{prefix} {host}")));
         }
@@ -250,7 +250,7 @@ fn looks_up_host_entries_without_treating_resource_directories_as_entries() {
     );
     let entry = dotm::build::find_host_entry(root, "lab").unwrap();
     assert_eq!(entry.path, "hosts/lab.rb");
-    let result = evaluation(&build(root, &["lab"]));
+    let result = evaluation(root, "lab");
     assert_eq!(result["declarations"][0]["source"]["path"], entry.path);
     assert_eq!(result["inputs"]["missing_paths"][0], "hosts/lab/host.rb");
 
@@ -307,7 +307,7 @@ fn applies_parameter_defaults_and_preserves_content_and_attribute_priorities() {
         " <%= params[:greeting] %> \n",
     );
 
-    let result = evaluation(&build(root, &["lab"]));
+    let result = evaluation(root, "lab");
     let file = &result["declarations"][0];
     assert_eq!(file["content"]["bytes"], "aGVsbG8=");
     assert_eq!(file["content"]["priority"], "default");
@@ -327,9 +327,9 @@ fn marks_untracked_ruby_reads_as_uncacheable() {
         "file '/tmp/demo', content: File.read('value')\n",
     );
     put(root, "value", "first");
-    let first = evaluation(&build(root, &["lab"]));
+    let first = evaluation(root, "lab");
     put(root, "value", "second");
-    let second = evaluation(&build(root, &["lab"]));
+    let second = evaluation(root, "lab");
 
     assert_ne!(
         first["declarations"][0]["content"],
@@ -347,7 +347,7 @@ fn marks_untracked_ruby_reads_as_uncacheable() {
     ] {
         put(root, "hosts/lab.rb", script);
         put(root, "hosts/lab/config.erb", "<%= File.read('value') %>");
-        let result = evaluation(&build(root, &["lab"]));
+        let result = evaluation(root, "lab");
         assert_eq!(result["inputs"]["reusable"], false, "{script}");
     }
 }
@@ -363,7 +363,7 @@ fn snapshots_feature_names_at_each_call() {
     );
     put(root, "features/demo.rb", "packages 'git'\n");
 
-    let result = evaluation(&build(root, &["lab"]));
+    let result = evaluation(root, "lab");
     let declaration = &result["declarations"][0];
     assert_eq!(declaration["source"]["path"], "features/demo.rb");
     assert_eq!(declaration["feature_calls"][0]["name"], "demo");

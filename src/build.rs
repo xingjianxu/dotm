@@ -21,7 +21,7 @@ pub struct Evaluation {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-pub struct Declaration {
+pub struct Declaration<C = FileContent> {
     pub kind: String,
     pub arguments: Vec<Value>,
     // Ruby priority modifiers appear as {"$dotm": "default" | "force", "value": ...}.
@@ -30,7 +30,7 @@ pub struct Declaration {
     pub source: SourceLocation,
     pub feature_calls: Vec<FeatureCall>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub content: Option<FileContent>,
+    pub content: Option<C>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
