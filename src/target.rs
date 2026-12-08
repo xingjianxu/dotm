@@ -20,6 +20,7 @@ use crate::bundle::VerifiedBundle;
 use crate::state::{ManagedResources, ManagedSnapshot};
 
 pub(crate) mod accounts;
+pub mod actions;
 pub(crate) mod packages;
 mod resolve;
 pub mod withdrawal;
@@ -186,6 +187,7 @@ pub struct ResourcePlan {
 pub struct Plan {
     pub packages: PackagePlan,
     pub accounts: Vec<AccountPlan>,
+    pub actions: Vec<actions::Action>,
     pub deferred_resources: Vec<DeferredResource>,
     pub resources: Vec<ResourcePlan>,
     pub delete_candidates: Vec<withdrawal::Candidate>,
@@ -246,7 +248,7 @@ impl ObservedPath {
 /// with a known managed snapshot. Pass `None` to retain partial filesystem findings if
 /// the caller could not read managed state.
 pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan {
-    plan_resources(bundle, managed, None)
+    plan_resources(bundle, managed, None, &[])
 }
 
 pub fn plan_with_snapshot(bundle: &VerifiedBundle, managed: Option<&ManagedSnapshot>) -> Plan {
@@ -254,6 +256,7 @@ pub fn plan_with_snapshot(bundle: &VerifiedBundle, managed: Option<&ManagedSnaps
         bundle,
         managed.map(|snapshot| &snapshot.resources),
         managed.map(|snapshot| &snapshot.withdrawals),
+        managed.map_or(&[], |snapshot| snapshot.pending_actions.as_slice()),
     )
 }
 
@@ -261,6 +264,7 @@ fn plan_resources(
     bundle: &VerifiedBundle,
     managed: Option<&ManagedResources>,
     withdrawals: Option<&crate::state::WithdrawalRecords>,
+    pending_actions: &[actions::PendingAction],
 ) -> Plan {
     let mut report = Plan::default();
     accounts::plan(bundle, &mut report);
@@ -388,6 +392,7 @@ fn plan_resources(
             bundle.sha256(),
         );
     }
+    actions::plan(bundle, pending_actions, &mut report);
     report
 }
 

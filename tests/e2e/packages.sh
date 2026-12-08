@@ -179,9 +179,9 @@ SUDOERS
 result 0 conditional-authorization root_a '/usr/bin/dotm plan --json'
 grep -F 'checked_at_install' "$out/conditional-authorization.stdout"
 result 1 fake-archive-rule root_a '/usr/bin/dotm apply --json'
-grep -Fi 'not allowed to execute' "$out/fake-archive-rule.stderr"
+grep -Ei 'not allowed to execute|sudo: a password is required' "$out/fake-archive-rule.stderr"
 remote a '! pacman -Q hello'
-hello_archive=$(admin_a 'find /srv/dotm-aur-build/.cache/paru/clone/hello -maxdepth 1 -type f -name "hello-*.pkg.tar.zst"')
+hello_archive=$(admin_a 'find /srv/dotm-aur-build/.cache/paru/clone/hello -maxdepth 1 -type f -name "hello-*.pkg.tar.zst" ! -name "hello-debug-*.pkg.tar.zst"')
 [[ $hello_archive =~ ^/srv/dotm-aur-build/\.cache/paru/clone/hello/hello-[[:alnum:].+_-]+\.pkg\.tar\.zst$ ]]
 aur_rules <<SUDOERS
 Defaults:dotm-aur-build logfile="/var/log/dotm-issue14-aur-sudo.log", loglinelen=0

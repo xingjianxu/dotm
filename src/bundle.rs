@@ -11,7 +11,6 @@ use crate::build::{
     BuildError, ContentOrigin, Declaration, Evaluation, FileData, FileFragment, Inputs, Priority,
 };
 use crate::packages::{self, Declarations};
-
 use crate::secrets::workspace::{self as secrets, SecretItem};
 
 mod cache;
@@ -19,6 +18,7 @@ pub use cache::{BuildOutput, BundleInfo, BundleSelector, Cache, LocatedBundle};
 
 const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
+const ACTION_CAPABILITY: &str = "action";
 const PACKAGES_CAPABILITY: &str = "packages";
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -42,10 +42,17 @@ impl Manifest {
 }
 
 fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
-    packages::has_packages(declarations)
-        .then(|| PACKAGES_CAPABILITY.to_owned())
-        .into_iter()
-        .collect()
+    let action = declarations
+        .iter()
+        .any(|declaration| declaration.kind == "action");
+    [
+        action.then_some(ACTION_CAPABILITY),
+        packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::to_owned)
+    .collect()
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -507,25 +514,32 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
         return Err(invalid("invalid workspace identity or fingerprint"));
     }
     Declarations::read(&manifest.declarations).map_err(invalid)?;
-    if !manifest.required_capabilities.is_empty()
-        || manifest.format_version == CAPABILITY_FORMAT_VERSION
-    {
-        if manifest.format_version != CAPABILITY_FORMAT_VERSION
-            || manifest.required_capabilities.is_empty()
-            || manifest.required_capabilities != required_capabilities(&manifest.declarations)
-        {
-            return Err(invalid(format!(
-                "unsupported or inconsistent manifest capabilities {:?}",
-                manifest.required_capabilities
-            )));
+    let required = required_capabilities(&manifest.declarations);
+    let valid = match manifest.format_version {
+        FORMAT_VERSION => {
+            manifest.required_capabilities.is_empty()
+                && !required
+                    .iter()
+                    .any(|capability| capability == ACTION_CAPABILITY)
         }
-    } else if manifest.default_user.is_some() {
-        return Err(invalid("default_user requires an extended manifest"));
+        CAPABILITY_FORMAT_VERSION => {
+            !required.is_empty() && manifest.required_capabilities == required
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(invalid(format!(
+            "unsupported or inconsistent manifest capabilities {:?}",
+            manifest.required_capabilities
+        )));
     }
-    if manifest
-        .default_user
-        .as_ref()
-        .is_some_and(|user| user.is_empty() || user.contains(['/', '\0']))
+    if let Some(user) = &manifest.default_user
+        && (user.is_empty()
+            || user.contains(['/', '\0'])
+            || !manifest
+                .required_capabilities
+                .iter()
+                .any(|capability| capability == PACKAGES_CAPABILITY))
     {
         return Err(invalid("invalid manifest default_user"));
     }

@@ -340,6 +340,30 @@ module Dotm
       declare("aur_packages", names)
     end
 
+    def action(name, watch:, command:, timeout: 120)
+      unless name.is_a?(String) && !name.empty? && !name.include?("\0")
+        raise EvaluationError, "action name must be a nonempty string"
+      end
+      unless watch.is_a?(Array) && !watch.empty?
+        raise EvaluationError, "action watch must be a nonempty array of paths"
+      end
+      watch.each do |path|
+        validate_target_path(path)
+        unless path.is_a?(String) && (path.start_with?("/") || path.start_with?("~/")) &&
+            !path.split("/").include?("..")
+          raise EvaluationError, "action watch requires absolute or home-relative paths without '..'"
+        end
+      end
+      unless command.is_a?(Array) && !command.empty? && command.first.is_a?(String) &&
+          !command.first.empty? && command.all? { |arg| arg.is_a?(String) && !arg.include?("\0") }
+        raise EvaluationError, "action command must be a nonempty array of strings"
+      end
+      unless timeout.is_a?(Integer) && timeout.between?(1, (1 << 63) - 1)
+        raise EvaluationError, "action timeout must be a positive number of seconds"
+      end
+      declare("action", [name], watch: watch, command: command, timeout: timeout)
+    end
+
     def ensure_user(user, **attributes)
       declare("ensure_user", [validate_user(user)], attributes)
     end

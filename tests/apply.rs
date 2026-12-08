@@ -568,3 +568,174 @@ fn recovers_a_staged_deletion_after_its_event_transaction_fails() {
     assert_eq!(fixture.prepare(&withdrawn).execute().exit_code, 0);
     assert_eq!(events(), 1);
 }
+
+#[test]
+fn coalesces_action_paths_and_retries_with_the_current_command() {
+    let fixture = Fixture::new();
+    let first = fixture.path("first-action-input");
+    let second = fixture.path("second-action-input");
+    let log = fixture.path("calls");
+    fs::write(&first, b"one").unwrap();
+    fs::write(&second, b"two").unwrap();
+    let account = nix::unistd::User::from_uid(geteuid())
+        .unwrap()
+        .unwrap()
+        .name;
+    let root = geteuid().is_root();
+    let declarations = |first_content, second_content, mode, command: &str, watch| {
+        format!(
+            "{}file {:?}, content: {:?}, mode: {}\nfile {:?}, content: {:?}\n{}\n{}",
+            if root {
+                String::new()
+            } else {
+                format!("for_user {account:?} do\n")
+            },
+            first,
+            first_content,
+            mode,
+            second,
+            second_content,
+            if watch {
+                format!(
+                    "action 'refresh', watch: [{:?}, {:?}], command: ['/bin/sh', '-c', {:?}]",
+                    first, second, command
+                )
+            } else {
+                String::new()
+            },
+            if root { "" } else { "end\n" }
+        )
+    };
+    let ok = format!("printf 'ok\\n' >> '{}'", log.display());
+    let fails = "printf 'action stdout'; printf 'action stderr' >&2; exit 7";
+    let first_apply = fixture.package(declarations("one", "two", "0o600", &ok, true));
+    assert_eq!(first_apply.manifest.format_version, 2);
+    assert_eq!(first_apply.manifest.required_capabilities, ["action"]);
+    assert_eq!(fixture.prepare(&first_apply).execute().exit_code, 0);
+    assert!(
+        !log.exists(),
+        "adopting matching bytes must not run an action"
+    );
+
+    let changed = fixture.package(declarations("ONE", "TWO", "0o640", fails, true));
+    let prepared = fixture.prepare(&changed);
+    if prepared.needs_privilege() {
+        // A login's inherited groups can differ from NSS after an account update.
+        assert!(!root);
+        assert_eq!(prepared.exit_code(), 3, "{:?}", prepared.plan());
+        assert!(
+            prepared.plan().incomplete_reasons[0]
+                .message
+                .contains("and its groups")
+        );
+        return;
+    }
+    let result = prepared.execute();
+    assert_eq!(result.exit_code, 1, "{:?}", result.plan);
+    let diagnostic = format!("{:?}", result.plan.errors);
+    assert!(diagnostic.contains("action stdout") && diagnostic.contains("action stderr"));
+    assert_eq!(fs::read(&first).unwrap(), b"ONE");
+    assert_eq!(fs::read(&second).unwrap(), b"TWO");
+
+    let retry = fixture.package(declarations("ONE", "TWO", "0o600", &ok, true));
+    let prepared = fixture.prepare(&retry);
+    assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
+    assert_eq!(prepared.execute().exit_code, 0);
+    assert_eq!(fs::read_to_string(&log).unwrap(), "ok\n");
+    assert_eq!(fixture.prepare(&retry).execute().exit_code, 0);
+    assert_eq!(fs::read_to_string(&log).unwrap(), "ok\n");
+
+    let mode_only = fixture.package(declarations("ONE", "TWO", "0o640", &ok, true));
+    assert_eq!(fixture.prepare(&mode_only).execute().exit_code, 0);
+    assert_eq!(fs::read_to_string(&log).unwrap(), "ok\n");
+}
+
+#[test]
+fn conflicting_actions_for_a_new_account_fail_before_binding() {
+    let fixture = Fixture::new();
+    let account = format!("dotm-uncreated-{}", std::process::id());
+    let path = fixture.path("watched");
+    let bundle = fixture.package(format!(
+        "ensure_user {account:?}\nfor_user {account:?} do\n\
+         action 'update', watch: [{path:?}], command: ['/bin/true']\n\
+         action 'update', watch: [{path:?}], command: ['/bin/false']\nend\n"
+    ));
+    let prepared = fixture.prepare(&bundle);
+    assert_eq!(prepared.exit_code(), 4, "{:?}", prepared.plan());
+    let issue = &prepared.plan().errors[0];
+    assert!(issue.message.contains("conflicting definitions"));
+    assert_eq!(issue.sources.len(), 2);
+    assert_eq!(prepared.execute().exit_code, 4);
+    assert_eq!(fixture.state.read_binding().unwrap(), None);
+    assert!(!path.exists());
+}
+
+#[test]
+fn recovers_only_the_published_inode_after_an_action_write_checkpoint() {
+    for replace_externally in [false, true] {
+        let fixture = Fixture::new();
+        let target = fixture.path("watched");
+        let marker = fixture.path("ran");
+        let baseline = fixture.package(format!("file {target:?}, content: 'before'\n"));
+        assert_eq!(fixture.prepare(&baseline).execute().exit_code, 0);
+        let account = nix::unistd::User::from_uid(geteuid())
+            .unwrap()
+            .unwrap()
+            .name;
+        let action = format!(
+            "action 'reload', watch: [{target:?}], command: ['/bin/sh', '-c', 'printf ran > {}']",
+            marker.display()
+        );
+        let action = if geteuid().is_root() {
+            action
+        } else {
+            format!("for_user {account:?} do\n{action}\nend")
+        };
+        let bundle = fixture.package(format!("file {target:?}, content: 'after'\n{action}\n"));
+        let db = Connection::open(&fixture.state.database).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER file_record_failure BEFORE INSERT ON apply_run_resources
+             WHEN NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'file checkpoint'); END",
+        )
+        .unwrap();
+        let prepared = fixture.prepare(&bundle);
+        if prepared.needs_privilege() {
+            assert!(!geteuid().is_root());
+            assert_eq!(prepared.exit_code(), 3);
+            return;
+        }
+        assert_eq!(prepared.execute().exit_code, 1);
+        assert_eq!(fs::read(&target).unwrap(), b"after");
+        assert!(!marker.exists());
+        let before = fs::metadata(&target).unwrap();
+        if replace_externally {
+            // Keep the published inode linked, so the substitute cannot reuse it.
+            fs::rename(&target, fixture.path("parked")).unwrap();
+            fs::write(&target, b"after").unwrap();
+            assert_ne!(fs::metadata(&target).unwrap().ino(), before.ino());
+        } else {
+            let times = fs::FileTimes::new()
+                .set_modified(before.modified().unwrap() + std::time::Duration::from_secs(3));
+            fs::File::options()
+                .write(true)
+                .open(&target)
+                .unwrap()
+                .set_times(times)
+                .unwrap();
+            let after = fs::metadata(&target).unwrap();
+            assert_eq!(before.ino(), after.ino());
+            assert_ne!(before.modified().unwrap(), after.modified().unwrap());
+        }
+        db.execute("DROP TRIGGER file_record_failure", []).unwrap();
+        let prepared = fixture.prepare(&bundle);
+        assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
+        assert_eq!(prepared.execute().exit_code, 0);
+        assert_eq!(marker.exists(), !replace_externally);
+        let remaining = db
+            .query_row("SELECT COUNT(*) FROM action_write_intents", [], |row| {
+                row.get::<_, usize>(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+}
