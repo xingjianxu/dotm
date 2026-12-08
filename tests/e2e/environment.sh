@@ -99,7 +99,7 @@ SETUP
 
 for node in a b; do
     expect 0 "${node}-missing-inherits" remote "admin-$node" \
-        "sudo -n /usr/bin/runuser -u alice -- /usr/bin/env PATH=/before:/usr/bin UNCHECKED=untouched /usr/bin/dotm env exec -- /usr/bin/python3 '$fixture/probe.py'"
+        "sudo -n /usr/bin/runuser -u alice -- /usr/bin/env PATH=:/before::/usr/bin:/before: UNCHECKED=untouched /usr/bin/dotm env exec -- /usr/bin/python3 '$fixture/probe.py'"
 done
 expect 0 build from_a 'dotm build --host lab'
 expect 0 plan-b from_a 'dotm plan --host lab --sudo --json'
@@ -148,6 +148,34 @@ from_a 'mv hosts/lab.valid hosts/lab.rb; cp hosts/lab.rb hosts/lab.valid; printf
 expect 2 invalid-build from_a 'dotm build --host lab'
 from_a 'mv hosts/lab.valid hosts/lab.rb'
 
+expect 0 b-path-inherited-empty-entries remote admin-b \
+    'sudo -n /usr/bin/runuser -u alice -- /usr/bin/env PATH=:/usr/bin:: /usr/bin/dotm env exec -- /usr/bin/printenv PATH'
+remote a "bash -s -- '$repo'" <<'EDGE'
+set -euo pipefail
+cd "$1"
+cp hosts/lab.rb hosts/lab.valid
+sed -i -e '/\/alice\/pre/d' -e 's/action trigger/append trigger/' hosts/lab.rb
+cat >> hosts/lab.rb <<'RUBY'
+env "PATH", []
+for_user "alice" do
+  env "PATH", append: ["/edge/only"]
+end
+RUBY
+EDGE
+expect 0 apply-empty-system-append from_a 'dotm apply --host lab --sudo --json'
+expect 0 b-path-append-after-empty-system remote admin-b \
+    'sudo -n /usr/bin/runuser -u alice -- /usr/bin/dotm env exec -- /usr/bin/printenv PATH'
+expect 0 b-action-append-after-empty-system remote admin-b \
+    'home=$(getent passwd alice | cut -d: -f6); sudo -n /usr/bin/runuser -u alice -- cat "$home/env21-action.json"'
+from_a 'sed -i -e "s/append trigger/prepend trigger/" -e "s@append: \[\"/edge/only\"\]@prepend: [\"/edge/before\"]@" hosts/lab.rb'
+expect 0 apply-empty-system-prepend from_a 'dotm apply --host lab --sudo --json'
+expect 0 b-path-prepend-before-empty-system remote admin-b \
+    'sudo -n /usr/bin/runuser -u alice -- /usr/bin/dotm env exec -- /usr/bin/printenv PATH'
+expect 0 b-action-prepend-before-empty-system remote admin-b \
+    'home=$(getent passwd alice | cut -d: -f6); sudo -n /usr/bin/runuser -u alice -- cat "$home/env21-action.json"'
+from_a 'mv hosts/lab.valid hosts/lab.rb'
+expect 0 restore-original-environment from_a 'dotm apply --host lab --sudo --json'
+
 python3 - "$out" <<'PY'
 import json, pathlib, sys
 out = pathlib.Path(sys.argv[1])
@@ -157,7 +185,7 @@ path = ':'.join(['/alice/pre', '/same', '/first', '/ordinary', '/tail', *base, '
 for node in ('a', 'b'):
     nss = [line.split(':') for line in (out / (node+'-nss.stdout')).read_text().splitlines()]
     before = read(node+'-missing-inherits')['variables']
-    assert (before['PATH'], before['EDITOR'], before['UNCHECKED']) == ('/before:/usr/bin', None, 'untouched')
+    assert (before['PATH'], before['EDITOR'], before['UNCHECKED']) == (':/before::/usr/bin:/before:', None, 'untouched')
     alice, bob = (read(f'{node}-{name}') for name in ('alice', 'bob'))
     assert [alice['uid'], bob['uid']] == [int(account[2]) for account in nss]
     assert alice['argv'] == bob['argv'] == ['', 'two words', '半']
@@ -185,5 +213,11 @@ assert missing['EDITOR'] == 'vim' and missing['DOTM_ALICE'] is None
 assert '/srv/home/alice/.local/state/dotm/environment.json' in (out/'b-bad-user.stderr').read_text()
 assert len(read('conflict-b')['hosts'][0]['errors'][0]['sources']) == 2
 assert 'invalid PATH' in (out/'invalid-build.stderr').read_text()
+inherited = '/alice/pre:/same:/first:/ordinary:/tail::/usr/bin:::/post:/alice/post'
+assert (out/'b-path-inherited-empty-entries.stdout').read_text() == inherited + '\n'
+assert (out/'b-path-append-after-empty-system.stdout').read_text() == '/edge/only\n'
+assert (out/'b-path-prepend-before-empty-system.stdout').read_text() == '/edge/before\n'
+assert read('b-action-append-after-empty-system')['variables']['PATH'] == '/edge/only'
+assert read('b-action-prepend-before-empty-system')['variables']['PATH'] == '/edge/before'
 PY
 printf 'Verified system and per-UID snapshots, argv, literal bytes, PATH, user actions, diagnostics, and direct signal propagation. Both Arch guests remain active.\n'

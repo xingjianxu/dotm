@@ -556,15 +556,23 @@ pub fn exec(program: &std::ffi::OsStr, args: &[OsString], action: bool) -> io::E
         };
         let mut command = Command::new(program);
         command.args(args);
-        let mut path = env::var_os("PATH");
+        let mut paths = None;
         for layer in system.iter().chain(user.iter()) {
             command.envs(&layer.vars);
             if let Some(rule) = &layer.path {
-                path = Some(join_path(rule, path.as_deref())?);
+                let inherited = paths.take().unwrap_or_else(|| {
+                    env::var_os("PATH")
+                        .as_deref()
+                        .into_iter()
+                        .flat_map(env::split_paths)
+                        .map(PathBuf::into_os_string)
+                        .collect()
+                });
+                paths = Some(apply_path_rule(rule, inherited));
             }
         }
-        if let Some(path) = path {
-            command.env("PATH", path);
+        if let Some(paths) = paths {
+            command.env("PATH", env::join_paths(paths).map_err(io::Error::other)?);
         }
         if action {
             command
@@ -577,21 +585,19 @@ pub fn exec(program: &std::ffi::OsStr, args: &[OsString], action: bool) -> io::E
     run().expect_err("exec only returns on failure")
 }
 
-fn join_path(rule: &PathRule, inherited: Option<&std::ffi::OsStr>) -> io::Result<OsString> {
-    let paths = match rule {
-        PathRule::Replace { replace } => replace.iter().map(PathBuf::from).collect::<Vec<_>>(),
+// Keep zero directories distinct from a genuine empty inherited segment until
+// every layer has been applied. Both serialize as an empty string when alone.
+fn apply_path_rule(rule: &PathRule, inherited: Vec<OsString>) -> Vec<OsString> {
+    let mut paths = match rule {
+        PathRule::Replace { replace } => replace.iter().map(OsString::from).collect(),
         PathRule::Modify { prepend, append } => prepend
             .iter()
-            .map(PathBuf::from)
-            .chain(inherited.into_iter().flat_map(env::split_paths))
-            .chain(append.iter().map(PathBuf::from))
-            .collect(),
+            .map(OsString::from)
+            .chain(inherited)
+            .chain(append.iter().map(OsString::from))
+            .collect::<Vec<_>>(),
     };
     let mut seen = BTreeSet::new();
-    env::join_paths(
-        paths
-            .into_iter()
-            .filter(|part| seen.insert(part.as_os_str().to_owned())),
-    )
-    .map_err(io::Error::other)
+    paths.retain(|part| part.is_empty() || seen.insert(part.clone()));
+    paths
 }
