@@ -388,14 +388,14 @@ fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
     Ok(options)
 }
 
-fn workspace() -> Result<(config::MachineSettings, std::path::PathBuf), config::Error> {
+fn workspace() -> Result<(config::Settings, std::path::PathBuf), config::Error> {
     let settings = ConfigPaths::from_environment()?.load()?;
     let cwd = env::current_dir().map_err(config::Error::Io)?;
     let workspace = settings
         .user
         .workspace(&cwd)?
         .ok_or(config::Error::NoWorkspace)?;
-    Ok((settings.machine, workspace.root))
+    Ok((settings, workspace.root))
 }
 
 fn run_workspace(
@@ -409,13 +409,14 @@ fn run_workspace(
         apply,
         state,
     } = request;
-    let (machine, root) = match workspace() {
+    let (settings, root) = match workspace() {
         Ok(value) => value,
         Err(error) => {
             outcome.failure(error.exit_code(), error);
             return Ok(None);
         }
     };
+    let machine = settings.machine;
     let mut terminal = apply.then(Terminal::open).flatten();
     let unprivileged = !nix::unistd::geteuid().is_root();
     let consider_sudo = unprivileged && (apply || options.sudo);

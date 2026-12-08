@@ -38,8 +38,8 @@ fn ssh_uses_current_address_and_package_and_reports_each_target() {
         r#"#!/usr/bin/env ruby
 require 'json'
 require 'digest'
-File.write('ssh-argv.json', JSON.generate(ARGV))
 host = ARGV[ARGV.index('--') + 1]
+File.write("ssh-argv-#{host}.json", JSON.generate(ARGV))
 if host == 'denied'
   warn 'sudo: a password is required'
   exit 1
@@ -82,7 +82,7 @@ puts File.read('target-report.json')
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report, target);
     let argv: Vec<String> =
-        serde_json::from_slice(&fs::read(workspace.join("ssh-argv.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(workspace.join("ssh-argv-lab.json")).unwrap()).unwrap();
     assert_eq!(
         &argv[..7],
         [
@@ -114,7 +114,7 @@ puts File.read('target-report.json')
     assert_eq!(report["hosts"][1]["exit_code"], 1);
     assert!(report["hosts"][1]["bundle_sha256"].is_null());
     let argv: Vec<String> =
-        serde_json::from_slice(&fs::read(workspace.join("ssh-argv.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(workspace.join("ssh-argv-denied.json")).unwrap()).unwrap();
     assert_eq!(&argv[..3], ["-T", "--", "denied"]);
     assert_eq!(
         argv[3..].join(" "),
@@ -224,4 +224,95 @@ puts JSON.generate(report)
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
         report
     );
+}
+
+#[test]
+fn batch_obeys_jobs_and_reports_hosts_in_request_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path();
+    fs::create_dir(workspace.join("hosts")).unwrap();
+    let hosts = ["node-a", "node-b", "node-c", "node-d", "node-e", "node-f"];
+    for host in hosts {
+        fs::write(
+            workspace.join("hosts").join(format!("{host}.rb")),
+            "# empty\n",
+        )
+        .unwrap();
+        let built = run(workspace, &["build", "--host", host]);
+        assert!(built.status.success(), "{built:?}");
+        fs::write(workspace.join(format!("{host}.json")), built.stdout).unwrap();
+    }
+    fs::write(
+        workspace.join("ssh"),
+        r#"#!/usr/bin/env ruby
+require 'json'
+host = ARGV[ARGV.index('--') + 1]
+header = JSON.parse(STDIN.gets)
+STDIN.read
+limit = File.read('expected-jobs').to_i
+File.open('workers.lock', 'a+') do |lock|
+  lock.flock(File::LOCK_EX)
+  active = File.exist?('active') ? File.read('active').to_i : 0
+  peak = File.exist?('peak') ? File.read('peak').to_i : 0
+  File.write('active', active + 1)
+  File.write('peak', [peak, active + 1].max)
+end
+deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+loop do
+  break if File.read('peak').to_i >= limit
+  break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+  sleep 0.01
+end
+sleep(host == 'node-a' ? 0.25 : 0.1)
+File.open('workers.lock', 'a+') do |lock|
+  lock.flock(File::LOCK_EX)
+  File.write('active', File.read('active').to_i - 1)
+  File.open('finished', 'a') { |out| out.puts host }
+end
+build = JSON.parse(File.read(host + '.json'))
+puts JSON.generate(schema_version: 1, command: 'apply', hosts: [
+  {host: host, status: 'succeeded', exit_code: 0, bundle_sha256: header['expect_sha256'],
+   workspace_fingerprint: build['workspace_fingerprint'], changes: [], delete_candidates: [],
+   actions: [], incomplete_reasons: [], errors: []}
+])
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(workspace.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut arguments = vec!["apply", "--json"];
+    for host in hosts {
+        arguments.extend(["--host", host]);
+    }
+    for limit in [1, 4] {
+        if limit == 1 {
+            let configured = run(workspace, &["config", "set", "jobs", "1"]);
+            assert!(configured.status.success(), "{configured:?}");
+        } else {
+            let configured = run(workspace, &["config", "unset", "jobs"]);
+            assert!(configured.status.success(), "{configured:?}");
+        }
+        fs::write(workspace.join("expected-jobs"), limit.to_string()).unwrap();
+        fs::write(workspace.join("peak"), "0").unwrap();
+        fs::write(workspace.join("finished"), "").unwrap();
+        let output = run(workspace, &arguments);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            fs::read_to_string(workspace.join("peak")).unwrap(),
+            limit.to_string()
+        );
+        let finished = fs::read_to_string(workspace.join("finished")).unwrap();
+        if limit == 1 {
+            assert_eq!(finished.lines().collect::<Vec<_>>(), hosts);
+        } else {
+            assert_ne!(finished.lines().next(), Some(hosts[0]));
+        }
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let reported: Vec<_> = report["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["host"].as_str().unwrap())
+            .collect();
+        assert_eq!(reported, hosts);
+    }
 }
