@@ -133,6 +133,8 @@ struct ResourceReport<'a> {
     sources: &'a BTreeMap<&'static str, Vec<Source>>,
     backup_path: Option<&'a Path>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    encrypted_backup: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     actual_backup_path: Option<&'a Path>,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<&'static str>,
@@ -147,6 +149,7 @@ impl<'a> From<&'a ResourcePlan> for ResourceReport<'a> {
             diff: &resource.diff,
             sources: &resource.desired.sources,
             backup_path: resource.backup_path.as_deref(),
+            encrypted_backup: resource.encrypted_backup().then_some(true),
             actual_backup_path: None,
             result: None,
         }
@@ -300,8 +303,15 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
         for (original, backup) in &outcome.backups {
             writeln!(
                 stdout,
-                "{}: backed up to {}",
+                "{}: {} {}",
                 original.display(),
+                if outcome.plan.resources.iter().any(|resource| {
+                    resource.desired.path == *original && resource.encrypted_backup()
+                }) {
+                    "encrypted backup at"
+                } else {
+                    "backed up to"
+                },
                 backup.display()
             )?;
         }
@@ -876,7 +886,12 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
         if let Some(backup) = &resource.backup_path {
             writeln!(
                 stdout,
-                "  back up in place before replacing: {}",
+                "  {} before replacing: {}",
+                if resource.encrypted_backup() {
+                    "encrypt backup in place"
+                } else {
+                    "back up in place"
+                },
                 backup.display()
             )?;
         }

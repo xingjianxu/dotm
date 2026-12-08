@@ -483,7 +483,7 @@ fn blocks_apply_if_a_pending_home_path_may_select_sensitive_content() {
     let prepared = dotm::apply::prepare(&bundle, &state, &site.path("machine.toml")).unwrap();
     assert!(
         prepared.plan().incomplete_reasons.iter().any(|issue| {
-            issue.message.contains("sensitive file materialization")
+            issue.message.contains("cannot decrypt age item")
                 && issue.sources.iter().any(|source| source.path == HOST_ENTRY)
         }),
         "{:?}",
@@ -520,7 +520,71 @@ fn blocks_apply_if_a_pending_home_path_may_select_sensitive_content() {
         report
             .incomplete_reasons
             .iter()
-            .any(|issue| issue.message.contains("sensitive file materialization")),
+            .any(|issue| issue.message.contains("cannot decrypt age item")),
         "{report:?}"
     );
+}
+
+#[test]
+fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
+    let site = Workspace::new();
+    site.key("host.id", HOST_KEY);
+    let source = tempfile::NamedTempFile::new().unwrap();
+    fs::write(source.path(), SECRET).unwrap();
+    let source = source.path().to_str().unwrap().to_owned();
+    let options = ["import", &source, "--to-host", "lab", "--secret", "token"];
+    let imported = site.ok(&options);
+    assert!(
+        !imported
+            .stdout
+            .windows(SECRET.len())
+            .any(|bytes| bytes == SECRET)
+    );
+    let declaration = site.path("hosts/lab/imports.rb");
+    let initial = fs::read_to_string(&declaration).unwrap();
+    assert!(initial.contains("content: secret(\"token\", scope: :host)"));
+    let first = site.verified_bundle();
+    assert!(
+        first
+            .blobs
+            .values()
+            .all(|blob| !blob.windows(SECRET.len()).any(|window| window == SECRET))
+    );
+    assert_eq!(
+        site.ok(&["decrypt", HOST_SECRET, "-i", "host.id"]).stdout,
+        SECRET
+    );
+    assert!(
+        !site
+            .path("hosts/lab")
+            .join(Path::new(&source).file_name().unwrap())
+            .exists()
+    );
+
+    let replacement = b"second-synthetic-value\0";
+    fs::write(&source, replacement).unwrap();
+    site.ok(&options);
+    assert_eq!(fs::read_to_string(declaration).unwrap(), initial);
+    assert_ne!(site.verified_bundle().sha256(), first.sha256());
+    assert_eq!(
+        site.ok(&["decrypt", HOST_SECRET, "-i", "host.id"]).stdout,
+        replacement
+    );
+}
+
+#[test]
+fn refuses_to_write_imported_ciphertext_outside_the_workspace() {
+    use std::os::unix::fs::symlink;
+
+    let site = Workspace::new();
+    site.key("host.id", HOST_KEY);
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), site.path("hosts/lab/secrets")).unwrap();
+    let source = tempfile::NamedTempFile::new().unwrap();
+    fs::write(source.path(), SECRET).unwrap();
+    let source = source.path().to_str().unwrap();
+    let outcome = site.run(&["import", source, "--to-host", "lab", "--secret", "token"]);
+    assert_eq!(outcome.status.code(), Some(4));
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert!(!site.path("hosts/lab/imports.rb").exists());
 }

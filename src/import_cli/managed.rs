@@ -5,6 +5,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use dotm::secrets::workspace::SecretItem;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -26,6 +28,7 @@ pub(super) struct Target {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Resource {
     File { source: PathBuf, mode: u32 },
+    Secret { item: SecretItem, mode: u32 },
     Directory { mode: u32 },
     Symlink { to: String },
 }
@@ -82,7 +85,7 @@ impl Managed {
         })
     }
 
-    fn stage(&self) -> Result<Option<Staged>, Error> {
+    pub fn stage(&self) -> Result<Option<Staged>, Error> {
         if self.before.is_none() && self.records.is_empty() {
             return Ok(None);
         }
@@ -130,17 +133,20 @@ impl Record<'_> {
         let home = target == "~" || target.starts_with("~/");
         if target.contains('\0')
             || !(home || source::absolute(Path::new(target)).is_some())
-            || self
-                .target
-                .user
-                .as_ref()
-                .is_some_and(|user| !home || user.is_empty() || user.contains('\0'))
+            || self.target.user.as_ref().is_some_and(|user| {
+                (!home && !matches!(self.item.as_ref(), Resource::Secret { .. }))
+                    || user.is_empty()
+                    || user.contains('\0')
+            })
         {
             return false;
         }
         match self.item.as_ref() {
             Resource::File { source, mode } => {
                 source::safe_relative(source).is_some() && *mode <= 0o7777
+            }
+            Resource::Secret { item, mode } => {
+                item.valid() && item.user == self.target.user && *mode <= 0o7777
             }
             Resource::Directory { mode } => *mode <= 0o7777,
             Resource::Symlink { to } => !to.is_empty() && !to.contains('\0'),
@@ -153,6 +159,15 @@ impl Record<'_> {
             Resource::File { source, mode } => {
                 let resource = ruby_string(source.to_str().expect("UTF-8 resource"));
                 format!("file({path}, source: {resource}, mode: 0o{mode:o})")
+            }
+            Resource::Secret { item, mode } => {
+                let name = ruby_string(&item.name);
+                let scope = if item.user.is_none() {
+                    ", scope: :host"
+                } else {
+                    ""
+                };
+                format!("file({path}, content: secret({name}{scope}), mode: 0o{mode:o})")
             }
             Resource::Directory { mode } => format!("directory({path}, mode: 0o{mode:o})"),
             Resource::Symlink { to } => format!("symlink({path}, to: {})", ruby_string(to)),
@@ -240,7 +255,7 @@ pub(super) fn commit(
     Ok(())
 }
 
-struct Staged {
+pub(super) struct Staged {
     file: NamedTempFile,
     path: PathBuf,
     replace: bool,
@@ -262,7 +277,7 @@ impl Staged {
         })
     }
 
-    fn install(self) -> Result<(), Error> {
+    pub fn install(self) -> Result<(), Error> {
         let Self {
             file,
             path,
