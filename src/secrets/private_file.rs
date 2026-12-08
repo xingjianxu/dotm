@@ -123,7 +123,7 @@ pub fn edit_private<T>(
     edit_with_cancellation(directory, initial, &cancellation, finish)
 }
 
-fn edit_with_cancellation<T>(
+pub(super) fn edit_with_cancellation<T>(
     directory: &File,
     initial: &[u8],
     cancellation: &Cancellation,

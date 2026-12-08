@@ -8,8 +8,9 @@ use dotm::state::StatePaths;
 
 mod key_cli;
 mod plan_cli;
+mod secret_cli;
 
-const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm key <init|edit|public> [--system | -i <identity>]\n       dotm decrypt <input> [-i <identity>] [-o <output>]";
+const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm key <init|edit|public> [--system | -i <identity>]\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm secret <set|edit|rekey> --host <name> (--system | --user <account>) <name>";
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
@@ -31,6 +32,9 @@ fn run() -> io::Result<u8> {
     };
     if command == "key" {
         return key_cli::key(options);
+    }
+    if command == "secret" {
+        return secret_cli::run(options);
     }
     if command == "decrypt" {
         return key_cli::decrypt(options);

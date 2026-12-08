@@ -6,7 +6,7 @@ use nix::unistd::{Group, User};
 use serde_json::Value;
 
 use crate::build::{ContentOrigin, Declaration, Priority};
-use crate::bundle::{BlobContent, VerifiedBundle};
+use crate::bundle::{BlobContent, BlobData, VerifiedBundle};
 
 use super::{
     DeferredResource, DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, TargetUser,
@@ -434,26 +434,36 @@ fn merge(
                 .iter()
                 .filter_map(|&declaration| {
                     let content = declaration.content.as_ref()?;
-                    let Some(bytes) = bundle.blobs.get(&content.blob) else {
-                        invalid(
-                            report,
-                            declaration,
-                            Some(path),
-                            "content",
-                            "missing verified content",
-                        );
-                        return None;
-                    };
                     Some(Candidate {
                         declaration,
                         rank: (&content.priority).into(),
-                        value: bytes.as_slice(),
+                        value: &content.data,
                         origin: Some(&content.origin),
                     })
                 })
                 .collect::<Vec<_>>();
-            let content = select(&contents, path, "content", &mut sources, report)
-                .map(|bytes| bytes.to_vec());
+            let content = match select(&contents, path, "content", &mut sources, report).copied() {
+                Some(BlobData::Plain { blob }) => {
+                    let Some(bytes) = bundle.blobs.get(blob) else {
+                        let mut issue = Issue::at(path, "content", "missing verified content");
+                        issue.sources = sources["content"].clone();
+                        report.errors.push(issue);
+                        return None;
+                    };
+                    Some(bytes.clone())
+                }
+                Some(BlobData::Sensitive { .. }) => {
+                    let mut issue = Issue::at(
+                        path,
+                        "content",
+                        "sensitive file materialization is unavailable",
+                    );
+                    issue.sources = sources["content"].clone();
+                    report.incomplete(issue, false);
+                    return None;
+                }
+                None => None,
+            };
             DesiredKind::File { content }
         }
         ResourceKind::Directory => DesiredKind::Directory,

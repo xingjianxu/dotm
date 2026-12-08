@@ -101,7 +101,7 @@ jobs = 4
 | `hosts/<host>.rb` 或 `hosts/<host>/host.rb` | 主机入口。两种写法使用同一个逻辑 host 名。 |
 | `features/<名称>.rb` 或 `features/<名称>/feature.rb` | feature 入口。两种写法都通过 `feature "名称"` 启用。 |
 | 主机或 feature 目录下的 `imports.rb` | 由 dotm 自动生成并全权托管的导入声明文件，存在时自动加载。 |
-| `hosts/<host>/secrets/` | 主机级和用户级敏感项的独立密文，以及集中记录授权指纹的 `metadata.json`。密钥位置见[age 敏感配置与密钥](secrets.md#secrets)。 |
+| `hosts/<host>/secrets/` | 主机级和用户级敏感项的独立密文，以及集中记录授权公钥和密文摘要的 `metadata.json`。密钥位置见[age 敏感配置与密钥](secrets.md#secrets)。 |
 
 ```ruby
 # hosts.rb

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -110,15 +110,13 @@ impl Cache {
             }
         }
 
-        let mut evaluation = build::evaluate(&workspace, host).map_err(BundleError::Build)?;
-        evaluation.inputs.missing_paths.sort_unstable();
-        evaluation.inputs.missing_paths.dedup();
+        let evaluation = build::evaluate(&workspace, host).map_err(BundleError::Build)?;
         let EncodedBundle {
             manifest,
             bytes,
             inputs,
             mut logs,
-        } = encode(evaluation, &workspace_id)?;
+        } = encode(evaluation, &workspace, &workspace_id)?;
         let entry = IndexEntry {
             sha256: sha256(&bytes),
             workspace_id,
@@ -127,7 +125,7 @@ impl Cache {
             inputs,
         };
         let _lock = self.lock()?;
-        if !matches_snapshot(&workspace, &entry.inputs) {
+        if !entry.inputs.matches_workspace(&workspace) {
             return Err(BundleError::WorkspaceChanged(host.to_owned()));
         }
         let mut index = self.read_index()?;
@@ -292,7 +290,7 @@ impl IndexEntry {
         self.workspace_id == workspace_id
             && self.host == host
             && self.inputs.reusable
-            && matches_snapshot(workspace, &self.inputs)
+            && self.inputs.matches_workspace(workspace)
     }
 
     fn locate(&self, path: PathBuf, bytes: Vec<u8>) -> Result<LocatedBundle, BundleError> {
@@ -332,27 +330,4 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 fn workspace_id(workspace: &Path) -> String {
     sha256(workspace.as_os_str().as_encoded_bytes())
-}
-
-fn matches_snapshot(workspace: &Path, inputs: &Inputs) -> bool {
-    inputs.read_files.iter().all(|(path, digest)| {
-        relative_path(path)
-            && fs::metadata(workspace.join(path)).is_ok_and(|meta| meta.is_file())
-            && fs::read(workspace.join(path)).is_ok_and(|bytes| sha256(&bytes) == *digest)
-    }) && inputs.missing_paths.iter().all(|path| {
-        relative_path(path)
-            && fs::symlink_metadata(workspace.join(path)).is_err_and(|error| {
-                matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                )
-            })
-    })
-}
-
-fn relative_path(path: &str) -> bool {
-    !path.is_empty()
-        && Path::new(path)
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
 }

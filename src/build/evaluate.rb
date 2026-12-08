@@ -10,6 +10,13 @@ if (RUBY_VERSION.split(".").first(2).map(&:to_i) <=> [3, 2]) < 0
   exit 2
 end
 
+begin
+  require "erb"
+rescue LoadError
+  protocol.puts JSON.generate(status: "error", diagnostic: "system Ruby is missing ERB")
+  exit 2
+end
+
 module Dotm
   class EvaluationError < StandardError; end
 
@@ -22,6 +29,78 @@ module Dotm
     def initialize(path, bytes)
       super(bytes)
       @path = path
+    end
+  end
+
+  class OpaqueContent < BasicObject
+    def initialize(parts)
+      @parts = parts
+    end
+
+    def dotm_parts
+      @parts
+    end
+
+    def method_missing(method, *, **)
+      ::Kernel.raise EvaluationError, "opaque secret content cannot use #{method}; place the secret directly in ERB, content: or parts"
+    end
+  end
+
+  class Secret < OpaqueContent; end
+  class Parts < OpaqueContent; end
+
+  class SensitiveTemplate < OpaqueContent
+    def initialize(path, parts)
+      super(parts)
+      @path = path
+    end
+
+    def dotm_path
+      @path
+    end
+  end
+
+  class TemplateOutput
+    attr_reader :parts
+
+    def initialize
+      @parts = []
+    end
+
+    def <<(literal)
+      if String === parts.last
+        parts.last << literal
+      elsif !literal.empty?
+        parts << ((+"") << literal)
+      end
+      self
+    end
+
+    def append_expression(value)
+      if Secret === value
+        parts.concat(value.dotm_parts)
+      else
+        self << value.to_s
+      end
+    end
+  end
+
+  class TemplateERB < ERB
+    class Compiler < ERB::Compiler
+      # Only a direct <%= expression %> may emit an opaque placeholder.
+      def add_insert_cmd(out, content)
+        out.push("#{@insert_cmd}((#{content}))")
+      end
+    end
+
+    def make_compiler(trim_mode)
+      Compiler.new(trim_mode)
+    end
+
+    def set_eoutvar(compiler, output = "_erbout")
+      super
+      compiler.pre_cmd = ["#{output} = ::Dotm::TemplateOutput.new"]
+      compiler.insert_cmd = "#{output}.append_expression"
     end
   end
 
@@ -44,6 +123,7 @@ module Dotm
       @host_entry = Entry.new(host_path, "hosts/#{host}")
       @workspace = Dir.pwd
       @declarations = []
+      @authorizations = {host_key: nil, user_keys: {}, grants: []}
       @file_bytes = {}
       @read_files = {}
       @missing_paths = {missing_host_path => true}
@@ -55,6 +135,7 @@ module Dotm
       {
         host: host,
         declarations: @declarations,
+        authorizations: @authorizations,
         inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort, reusable: reusable}
       }
     end
@@ -119,6 +200,22 @@ module Dotm
       order = @next_order
       @next_order += 1
       {name: name.dup.freeze, site: site, order: order}
+    end
+
+    def authorize_host(key)
+      raise EvaluationError, "duplicate host_age_key" if @authorizations[:host_key]
+      @authorizations[:host_key] = key
+    end
+
+    def authorize_user(user, key)
+      if @authorizations[:user_keys].key?(user)
+        raise EvaluationError, "duplicate user_age_key for #{user.inspect}"
+      end
+      @authorizations[:user_keys][user] = key
+    end
+
+    def grant(item, key)
+      @authorizations[:grants] << {item: item, key: key}
     end
 
     def declare(declaration)
@@ -235,6 +332,42 @@ module Dotm
       declare("ensure_user", [validate_user(user)], attributes)
     end
 
+    def host_age_key(value = UNSET, path: UNSET)
+      validate_authorization_context
+      @evaluation.authorize_host(key_declaration(value, path, "#{@entry.resources}/keys/host.pub"))
+    end
+
+    def user_age_key(user, value = UNSET, path: UNSET)
+      validate_authorization_context
+      user = secret_component(user, "user")
+      @evaluation.authorize_user(user, key_declaration(value, path, "#{@entry.resources}/keys/users/#{user}.pub"))
+    end
+
+    def grant_age_recipient(name, user: nil, admin:, key: UNSET, path: UNSET)
+      validate_authorization_context
+      admin = secret_component(admin, "administrator")
+      item = secret_item(name, user)
+      @evaluation.grant(item, key_declaration(key, path, "keys/admins/#{admin}.pub"))
+    end
+
+    def secret(name, scope: nil)
+      unless scope.nil? || scope == :host
+        raise EvaluationError, "secret scope must be :host when specified"
+      end
+      item = secret_item(name, scope == :host ? nil : target_user)
+      Secret.new([{kind: "secret", item: item, source: source_location}])
+    end
+
+    def parts(*values)
+      result = TemplateOutput.new
+      values.each { |value| result.append_expression(value) }
+      if result.parts.any? { |part| Hash === part }
+        Parts.new(result.parts)
+      else
+        result.parts.join
+      end
+    end
+
     def file(path, source: UNSET, content: UNSET, **attributes)
       if !source.equal?(UNSET) && !content.equal?(UNSET)
         raise EvaluationError, "file accepts only one of source and content"
@@ -247,7 +380,19 @@ module Dotm
         file_content(@evaluation.read(resource), {kind: "source", path: resource}, priority)
       elsif !content.equal?(UNSET)
         value, priority = priority_value(content)
-        if value.is_a?(Template)
+        if OpaqueContent === value
+          origin = SensitiveTemplate === value ? {kind: "template", path: value.dotm_path} : {kind: "literal"}
+          fragments = value.dotm_parts.map do |part|
+            if String === part
+              {kind: "literal", bytes: [part].pack("m0")}
+            elsif part[:item][:user].nil? || part[:item][:user] == target_user
+              part
+            else
+              raise EvaluationError, "opaque secret content belongs to a different target user"
+            end
+          end
+          {fragments: fragments, origin: origin, priority: priority}
+        elsif value.is_a?(Template)
           file_content(value, {kind: "template", path: value.path}, priority)
         else
           file_content(value.to_s, {kind: "literal"}, priority)
@@ -268,9 +413,14 @@ module Dotm
 
     def template(name)
       path = @evaluation.resource_path(@entry, name)
-      erb = ERB.new(@evaluation.read(path).dup.force_encoding(Encoding::UTF_8))
+      erb = TemplateERB.new(@evaluation.read(path).dup.force_encoding(Encoding::UTF_8))
       erb.filename = path
-      Template.new(path, erb.result(binding))
+      output = erb.result(binding).parts
+      if output.any? { |part| Hash === part }
+        SensitiveTemplate.new(path, output)
+      else
+        Template.new(path, output.join)
+      end
     end
 
     def mkdefault(value)
@@ -282,6 +432,40 @@ module Dotm
     end
 
     private
+
+    def validate_authorization_context
+      unless @feature_calls.empty?
+        raise EvaluationError, "secret authorizations belong to the host entry"
+      end
+    end
+
+    def key_declaration(value, path, default_path)
+      if !UNSET.equal?(value) && !UNSET.equal?(path)
+        raise EvaluationError, "specify a public age key or its path"
+      end
+      source = source_location
+      unless UNSET.equal?(value)
+        raise EvaluationError, "age public key must be a string" unless String === value
+        return {value: value.dup, source: source}
+      end
+      path = default_path if UNSET.equal?(path)
+      unless String === path
+        raise EvaluationError, "age public key path must be a workspace-relative string"
+      end
+      {path: path.dup, source: source}
+    end
+
+    def secret_component(value, label)
+      unless String === value && !value.empty? && !value.include?("/") &&
+          !value.include?("\0") && ![".", ".."].include?(value)
+        raise EvaluationError, "invalid secret #{label}; expected one path component"
+      end
+      value.dup.freeze
+    end
+
+    def secret_item(name, user)
+      {name: secret_component(name, "name"), user: user.nil? ? nil : secret_component(user, "user")}
+    end
 
     def evaluate_file(path)
       code = @evaluation.read(path).dup.force_encoding(Encoding::UTF_8)
@@ -297,7 +481,7 @@ module Dotm
 
     def validate_target_path(path)
       value, = priority_value(path)
-      unless value.is_a?(String) && !value.empty? && !value.include?("\0")
+      unless String === value && !value.empty? && !value.include?("\0")
         raise EvaluationError, "target path must be a nonempty path string"
       end
       if value.start_with?("~") && target_user.nil?
@@ -306,9 +490,9 @@ module Dotm
     end
 
     def priority_value(value)
-      return [value, "normal"] unless value.is_a?(Modifier)
+      return [value, "normal"] unless Modifier === value
 
-      unless ["default", "force"].include?(value.kind) && !value.value.is_a?(Modifier)
+      unless ["default", "force"].include?(value.kind) && !(Modifier === value.value)
         raise EvaluationError, "expected one default or force priority"
       end
       [value.value, value.kind]
@@ -337,6 +521,7 @@ module Dotm
 
     def encode(value)
       case value
+      when OpaqueContent then raise EvaluationError, "opaque secret content belongs in ERB, content: or parts"
       when Modifier then {"$dotm" => value.kind, "value" => encode(value.value)}
       when Array then value.map { |item| encode(item) }
       when Hash then value.transform_values { |item| encode(item) }
@@ -349,7 +534,6 @@ end
 
 begin
   require "digest/sha2"
-  require "erb"
   evaluation = Dotm::Evaluation.new(*ARGV).run
   protocol.puts JSON.generate(status: "success", evaluation: evaluation)
 rescue StandardError, ScriptError => error

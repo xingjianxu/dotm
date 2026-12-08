@@ -1,14 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, EntryType, Header};
 
 use crate::build::{
-    BuildError, BuildErrorKind, ContentOrigin, Declaration, Evaluation, Inputs, Priority,
+    BuildError, ContentOrigin, Declaration, Evaluation, FileData, FileFragment, Inputs, Priority,
 };
+
+use crate::secrets::workspace::{self as secrets, SecretItem};
 
 mod cache;
 pub use cache::{BuildOutput, BundleInfo, BundleSelector, Cache, LocatedBundle};
@@ -25,10 +28,58 @@ pub struct Manifest {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(try_from = "ContentFields")]
 pub struct BlobContent {
-    pub blob: String,
+    #[serde(flatten)]
+    pub data: BlobData,
     pub origin: ContentOrigin,
     pub priority: Priority,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum BlobData {
+    Plain { blob: String },
+    Sensitive { secret_parts: Vec<BlobFragment> },
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BlobFragment {
+    Literal {
+        blob: String,
+    },
+    Secret {
+        blob: String,
+        item: SecretItem,
+        recipients: Vec<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContentFields {
+    blob: Option<String>,
+    secret_parts: Option<Vec<BlobFragment>>,
+    origin: ContentOrigin,
+    priority: Priority,
+}
+
+impl TryFrom<ContentFields> for BlobContent {
+    type Error = &'static str;
+
+    fn try_from(fields: ContentFields) -> Result<Self, Self::Error> {
+        let data = match (fields.blob, fields.secret_parts) {
+            (Some(blob), None) => BlobData::Plain { blob },
+            (None, Some(secret_parts)) => BlobData::Sensitive { secret_parts },
+            _ => return Err("file content requires exactly one of blob and secret_parts"),
+        };
+        Ok(Self {
+            data,
+            origin: fields.origin,
+            priority: fields.priority,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -55,9 +106,9 @@ pub enum BundleError {
 impl BundleError {
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Build(error) if error.kind != BuildErrorKind::Io => 2,
+            Self::Build(error) => error.exit_code(),
             Self::Invalid(_) => 4,
-            Self::Build(_) | Self::Io(_) | Self::WorkspaceChanged(_) => 1,
+            Self::Io(_) | Self::WorkspaceChanged(_) => 1,
         }
     }
 }
@@ -90,7 +141,7 @@ fn invalid(message: impl Into<String>) -> BundleError {
     BundleError::Invalid(message.into())
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -114,8 +165,20 @@ fn fingerprint(inputs: &Inputs, declarations: &[Declaration<BlobContent>]) -> io
     Ok(sha256(&evidence))
 }
 
-fn encode(evaluation: Evaluation, workspace_id: &str) -> Result<EncodedBundle, BundleError> {
+fn encode(
+    mut evaluation: Evaluation,
+    workspace: &Path,
+    workspace_id: &str,
+) -> Result<EncodedBundle, BundleError> {
+    let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
+    evaluation.inputs.missing_paths.sort_unstable();
+    evaluation.inputs.missing_paths.dedup();
     let mut blobs = BTreeMap::new();
+    let mut secret_digests = BTreeMap::new();
+    for (item, secret) in authorized {
+        let blob = insert_blob(&mut blobs, secret.bytes);
+        secret_digests.insert(item, (blob, secret.recipients));
+    }
     let declarations: Vec<_> = evaluation
         .declarations
         .into_iter()
@@ -137,10 +200,31 @@ fn encode(evaluation: Evaluation, workspace_id: &str) -> Result<EncodedBundle, B
                 source,
                 feature_calls,
                 content: content.map(|content| {
-                    let blob = sha256(&content.bytes);
-                    blobs.entry(blob.clone()).or_insert(content.bytes);
+                    let data = match content.data {
+                        FileData::Plain { bytes } => BlobData::Plain {
+                            blob: insert_blob(&mut blobs, bytes),
+                        },
+                        FileData::Sensitive { fragments } => BlobData::Sensitive {
+                            secret_parts: fragments
+                                .into_iter()
+                                .map(|fragment| match fragment {
+                                    FileFragment::Literal { bytes } => BlobFragment::Literal {
+                                        blob: insert_blob(&mut blobs, bytes),
+                                    },
+                                    FileFragment::Secret { item, .. } => {
+                                        let (blob, recipients) = &secret_digests[&item];
+                                        BlobFragment::Secret {
+                                            blob: blob.clone(),
+                                            recipients: recipients.clone(),
+                                            item,
+                                        }
+                                    }
+                                })
+                                .collect(),
+                        },
+                    };
                     BlobContent {
-                        blob,
+                        data,
                         origin: content.origin,
                         priority: content.priority,
                     }
@@ -156,6 +240,7 @@ fn encode(evaluation: Evaluation, workspace_id: &str) -> Result<EncodedBundle, B
         workspace_fingerprint,
         declarations,
     };
+    verify_blob_references(&manifest, &blobs)?;
     let encoder = zstd::stream::Encoder::new(Vec::new(), 3)?;
     let mut archive = Builder::new(encoder);
     let manifest_bytes = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
@@ -169,6 +254,12 @@ fn encode(evaluation: Evaluation, workspace_id: &str) -> Result<EncodedBundle, B
         inputs: evaluation.inputs,
         logs: evaluation.logs,
     })
+}
+
+fn insert_blob(blobs: &mut BTreeMap<String, Vec<u8>>, bytes: Vec<u8>) -> String {
+    let digest = sha256(&bytes);
+    blobs.entry(digest.clone()).or_insert(bytes);
+    digest
 }
 
 fn append(archive: &mut Builder<impl io::Write>, path: &str, bytes: &[u8]) -> io::Result<()> {
@@ -255,25 +346,89 @@ pub fn read_verified(bytes: &[u8], expected: &str) -> Result<VerifiedBundle, Bun
         return Err(invalid("missing tar end marker"));
     }
     let manifest = manifest.ok_or_else(|| invalid("missing manifest.json"))?;
-    let references: BTreeSet<_> = manifest
-        .declarations
-        .iter()
-        .filter_map(|declaration| declaration.content.as_ref().map(|content| &content.blob))
-        .collect();
-    for digest in &references {
-        if !blobs.contains_key(*digest) {
-            return Err(invalid(format!("missing blob {digest}")));
-        }
-    }
-    if references.len() != blobs.len() {
-        return Err(invalid("archive contains unreferenced blobs"));
-    }
+    verify_blob_references(&manifest, &blobs)?;
 
     Ok(VerifiedBundle {
         sha256: digest,
         manifest,
         blobs,
     })
+}
+
+fn verify_blob_references(
+    manifest: &Manifest,
+    blobs: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), BundleError> {
+    let mut used = BTreeSet::new();
+    let mut secret_items = BTreeMap::new();
+    for declaration in &manifest.declarations {
+        let Some(content) = &declaration.content else {
+            continue;
+        };
+        match &content.data {
+            BlobData::Plain { blob } => {
+                used.insert(blob);
+            }
+            BlobData::Sensitive { secret_parts } => {
+                if declaration.kind != "file"
+                    || !secret_parts
+                        .iter()
+                        .any(|part| matches!(part, BlobFragment::Secret { .. }))
+                {
+                    return Err(invalid(
+                        "sensitive file content requires a secret reference",
+                    ));
+                }
+                for part in secret_parts {
+                    match part {
+                        BlobFragment::Literal { blob } => {
+                            used.insert(blob);
+                        }
+                        BlobFragment::Secret {
+                            blob,
+                            item,
+                            recipients,
+                        } => {
+                            if !item.valid()
+                                || item.user.as_ref().is_some_and(|user| {
+                                    Some(user) != declaration.target_user.as_ref()
+                                })
+                            {
+                                return Err(invalid(
+                                    "secret reference has an invalid name or account scope",
+                                ));
+                            }
+                            let value = (blob, recipients);
+                            if let Some(earlier) = secret_items.insert(item, value) {
+                                if earlier != value {
+                                    return Err(invalid(
+                                        "inconsistent references to the same secret item",
+                                    ));
+                                }
+                            } else {
+                                let bytes = blobs
+                                    .get(blob)
+                                    .ok_or_else(|| invalid(format!("missing blob {blob}")))?;
+                                secrets::validate_recipients(recipients)
+                                    .and_then(|()| secrets::verify_ciphertext(bytes))
+                                    .map_err(|error| invalid(error.to_string()))?;
+                            }
+                            used.insert(blob);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for digest in &used {
+        if !blobs.contains_key(*digest) {
+            return Err(invalid(format!("missing blob {digest}")));
+        }
+    }
+    if used.len() != blobs.len() {
+        return Err(invalid("archive contains unreferenced blobs"));
+    }
+    Ok(())
 }
 
 fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
