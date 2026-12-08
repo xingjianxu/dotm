@@ -61,6 +61,7 @@ for shell in bash zsh fish; do
             if [[ $shell == bash ]]; then profile=.bash_profile; else profile=.zprofile; fi
             cat > "$home/$profile" <<'PROFILE'
 if test "$(tty)" = /dev/tty3; then
+    case "$SHELL" in */bash) export PATH="$PATH:/opt/dotm/bash-profile" ;; esac
     /usr/local/bin/dotm-login-probe tty
     exit
 fi
@@ -157,8 +158,11 @@ remote admin-b 'sudo -n rm /etc/pam.d/login'
 
 printf "login_env 'sshd'\n" | write_config
 remote admin-b 'sudo -n cp /etc/ssh/sshd_config /var/lib/dotm-pam-fixture/sshd_config; printf "UsePAM no\n" | sudo -n tee /etc/ssh/sshd_config >/dev/null; sudo -n /usr/bin/sshd -T | grep -iqx "usepam no"'
+expect 0 usepam-before snapshot
 expect 4 rejected-usepam from_a apply --host lab --sudo --json
 rg -q 'effective sshd UsePAM' "$out/rejected-usepam.stdout"
+expect 0 usepam-after snapshot
+cmp "$out/usepam-before.stdout" "$out/usepam-after.stdout"
 remote admin-b 'sudo -n cp /var/lib/dotm-pam-fixture/sshd_config /etc/ssh/sshd_config'
 
 write_config <<'RUBY'
@@ -268,10 +272,14 @@ for shell, editor in [('bash','bash-editor'),('zsh','zsh-editor'),('fish','defau
         assert data['DOTM_EMPTY'] == '' and data['DOTM_SPACES'] == '  space = 中文  ', data
         assert data['DOTM_DOLLAR'] == '$HOME ${PATH}' and data['DOTM_QUOTES'] == '\'quote\' "double" back\\slash', data
     item=next(entry for entry in stage if entry['PAM_SERVICE'] == 'login' and entry['PAM_USER'] == f'pam-{shell}')
-    assert item['EDITOR'] == editor and item['PATH'].startswith('/opt/dotm/system:'), item
+    assert item['PAM_TTY'] == '/dev/tty3' and item['EDITOR'] == editor, item
+    assert item['PATH'].startswith('/opt/dotm/system:'), item
     assert item['PATH'].endswith(':/opt/dotm/bash') == (shell=='bash'), item
-    print(shell, 'PAM PATH',item['PATH'],'shell PATH',json.loads((root/f'tty-{shell}.stdout').read_text())['PATH'])
-    assert item['PATH'] != json.loads((root/f'tty-{shell}.stdout').read_text())['PATH']
+    shell_path=json.loads((root/f'tty-{shell}.stdout').read_text())['PATH']
+    print(shell, 'PAM PATH',item['PATH'],'shell PATH',shell_path)
+    if shell == 'bash':
+        assert '/opt/dotm/bash-profile' not in item['PATH'].split(':')
+        assert shell_path.endswith(':/opt/dotm/bash-profile'), shell_path
 desktop=json.loads((root/'desktop-probe.stdout').read_text())
 assert desktop['EDITOR']=='bash-editor' and desktop['XDG_SESSION_TYPE']=='x11' and desktop['uid']==int((root/'uid-bash.stdout').read_text()),desktop
 PY
