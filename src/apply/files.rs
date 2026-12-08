@@ -147,6 +147,7 @@ pub(super) fn execute(
     resource: &ResourcePlan,
     declared: &BTreeSet<PathBuf>,
     report_backup: impl FnOnce(PathBuf),
+    record_replacement: impl FnOnce(&str) -> io::Result<()>,
 ) -> io::Result<()> {
     let desired = &resource.desired;
     let (parent, name) = split_path(&desired.path)?;
@@ -171,8 +172,8 @@ pub(super) fn execute(
         &desired.kind,
         replacement_attributes(desired, current.as_ref()),
         current.as_ref(),
-        |synced_directory| {
-            current
+        |synced_directory, staged| {
+            let backup = current
                 .as_ref()
                 .filter(|stat| needs_backup(resource, stat))
                 .map(|stat| {
@@ -185,7 +186,25 @@ pub(super) fn execute(
                         declared,
                     )
                 })
-                .transpose()
+                .transpose()?;
+            if desired.kind.kind() != ResourceKind::Directory
+                || current.as_ref().is_some_and(|stat| {
+                    matches!(
+                        current_kind(stat),
+                        ResourceKind::File | ResourceKind::Symlink
+                    )
+                })
+            {
+                record_replacement(&format!(
+                    "{}:{}:{}:{}:{}",
+                    staged.st_dev,
+                    staged.st_ino,
+                    staged.st_mtime,
+                    staged.st_mtime_nsec,
+                    staged.st_size
+                ))?;
+            }
+            Ok(backup)
         },
         report_backup,
     )
@@ -566,7 +585,7 @@ fn open_parent(parent: &Path, desired: &DesiredResource) -> io::Result<File> {
                     &DesiredKind::Directory,
                     implicit_directory(desired, &path),
                     None,
-                    |_| Ok(None),
+                    |_, _| Ok(None),
                     |_| {},
                 )?;
                 open_directory(&directory, name, &path)?
@@ -1018,7 +1037,7 @@ fn replace<'a>(
     kind: &DesiredKind,
     attrs: Attributes,
     current: Option<&FileStat>,
-    create_backup: impl FnOnce(&File) -> io::Result<Option<SavedBackup<'a>>>,
+    prepare_publish: impl FnOnce(&File, &FileStat) -> io::Result<Option<SavedBackup<'a>>>,
     report_backup: impl FnOnce(PathBuf),
 ) -> io::Result<()> {
     if let DesiredKind::File { content: None } = kind {
@@ -1043,7 +1062,7 @@ fn replace<'a>(
         }
         DesiredKind::File { content: None } => unreachable!(),
     }
-    let backup = create_backup(&synced_directory)?;
+    let backup = prepare_publish(&synced_directory, &fstat(&staged.file)?)?;
     let result = staged.publish(name, current, backup.as_ref());
     if let Some(backup) = backup
         && (result.is_ok() || backup.verify().is_ok())
@@ -1257,7 +1276,7 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     fn execute(resource: &ResourcePlan) -> io::Result<()> {
-        super::execute(resource, &BTreeSet::new(), |_| {})
+        super::execute(resource, &BTreeSet::new(), |_| {}, |_| Ok(()))
     }
 
     fn file(path: PathBuf, existing: Option<ResourceKind>) -> ResourcePlan {
@@ -1395,7 +1414,7 @@ mod tests {
             &plan.desired.kind,
             replacement_attributes(&plan.desired, Some(&original)),
             Some(&original),
-            |synced_directory| {
+            |synced_directory, _| {
                 let backup = save_backup(
                     &directory,
                     synced_directory,

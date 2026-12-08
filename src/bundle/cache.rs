@@ -299,7 +299,7 @@ impl IndexEntry {
         if manifest.workspace_id != self.workspace_id
             || manifest.workspace_fingerprint != self.workspace_fingerprint
             || manifest.host != self.host
-            || manifest.workspace_fingerprint != fingerprint(&self.inputs, &manifest.declarations)?
+            || manifest.workspace_fingerprint != fingerprint(&self.inputs, manifest)?
         {
             return Err(invalid("manifest does not match cache index"));
         }

@@ -174,6 +174,20 @@ pub(crate) fn valid_path(path: &Path) -> bool {
             .any(|part| part == std::path::Component::ParentDir)
 }
 
+pub(crate) fn replacement_identity(path: &Path) -> io::Result<Option<String>> {
+    Ok(observe(path)?.map(|object| {
+        let metadata = object.metadata;
+        format!(
+            "{}:{}:{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.size()
+        )
+    }))
+}
+
 pub(crate) fn observe(path: &Path) -> io::Result<Option<Observed>> {
     if !valid_path(path) {
         return Err(io::Error::new(

@@ -13,6 +13,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use crate::build::valid_host_name;
 use crate::target::ResourceKind;
 
+mod actions;
 mod apply;
 mod withdrawal;
 pub(crate) use apply::ApplyStore;

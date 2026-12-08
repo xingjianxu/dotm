@@ -10,6 +10,7 @@ use crate::target::withdrawal::{self, Candidate, Decision, Decisions, Resolution
 use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan};
 
 mod accounts;
+mod actions;
 mod files;
 
 pub struct PreparedApply<'a> {
@@ -115,6 +116,7 @@ pub fn prepare_with_decisions<'a>(
     }
     if plan.errors.is_empty() && managed_known {
         accounts::preflight(&mut plan);
+        actions::preflight(&mut plan, decisions);
         if let Err((code, issue, permission_denied)) = files::preflight(&plan.resources) {
             if code == 4 {
                 plan.errors.push(issue);
@@ -200,6 +202,10 @@ impl PreparedApply<'_> {
             ));
             exit_code = 4;
         }
+        if exit_code == 0 && decisions.is_some() {
+            actions::preflight(&mut self.plan, decisions);
+            exit_code = self.exit_code();
+        }
         let mut completed = 0;
         let mut backups = BTreeMap::new();
         let mut withdrawals = BTreeMap::new();
@@ -260,6 +266,7 @@ impl PreparedApply<'_> {
                 .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
             let refreshed = target::plan_with_snapshot(self.bundle, Some(&managed));
             self.plan.resources = refreshed.resources;
+            self.plan.actions = refreshed.actions;
             self.plan.deferred_resources = refreshed.deferred_resources;
             self.plan.delete_candidates = refreshed.delete_candidates;
             self.plan.retired = refreshed.retired;
@@ -325,6 +332,10 @@ impl PreparedApply<'_> {
             result.map_err(|issue| record_failure(&mut store, run, None, issue))?;
             recorded.map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
         }
+        store
+            .recover_action_writes()
+            .and_then(|()| store.register_actions(run, &self.plan.actions))
+            .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
         let declared = self
             .plan
             .resources
@@ -332,9 +343,32 @@ impl PreparedApply<'_> {
             .map(|resource| resource.desired.path.clone())
             .collect();
         for resource in &self.plan.resources {
-            let result = files::execute(resource, &declared, |path| {
-                backups.insert(resource.desired.path.clone(), path);
-            })
+            let mut action_write = false;
+            let result = files::execute(
+                resource,
+                &declared,
+                |path| {
+                    backups.insert(resource.desired.path.clone(), path);
+                },
+                |identity| {
+                    let path = &resource.desired.path;
+                    for action in self
+                        .plan
+                        .actions
+                        .iter()
+                        .filter(|action| action.watch.contains(path))
+                    {
+                        actions::check_privilege(action)?;
+                        action_write = true;
+                    }
+                    if action_write {
+                        store
+                            .start_action_write(run, path, identity)
+                            .map_err(io::Error::other)?;
+                    }
+                    Ok(())
+                },
+            )
             .map_err(|error| resource_error(resource, error))
             .and_then(|()| {
                 let fingerprint = if resource.desired.kind.kind() == ResourceKind::Directory {
@@ -346,7 +380,7 @@ impl PreparedApply<'_> {
                         .map(|object| object.metadata_fingerprint())
                 };
                 store
-                    .record_completed(run, resource, fingerprint.as_deref())
+                    .record_completed(run, resource, fingerprint.as_deref(), action_write)
                     .map_err(|error| resource_error(resource, error))
             });
             if let Err(issue) = result {
@@ -398,6 +432,8 @@ impl PreparedApply<'_> {
                 }
             }
         }
+        actions::run(&mut self.plan.actions, &mut store, run)
+            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         store
             .record_success(run)
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))
