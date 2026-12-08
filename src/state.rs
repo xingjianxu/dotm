@@ -1,0 +1,211 @@
+use std::fmt;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use nix::fcntl::{AT_FDCWD, AtFlags};
+use nix::libc::{O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
+use nix::unistd::{AccessFlags, Group, Uid, faccessat, fchown, geteuid};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+
+use crate::build::valid_host_name;
+
+/// Create the singleton table as part of apply's state schema transaction.
+pub const HOST_BINDING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS host_binding (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    host TEXT NOT NULL
+)";
+
+#[derive(Debug)]
+pub struct StatePaths {
+    pub database: PathBuf,
+    pub apply_lock: PathBuf,
+}
+
+impl Default for StatePaths {
+    fn default() -> Self {
+        Self {
+            database: PathBuf::from("/var/lib/dotm/state.db"),
+            apply_lock: PathBuf::from("/run/dotm/apply.lock"),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ReadBindingError {
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
+    Sqlite {
+        path: PathBuf,
+        source: rusqlite::Error,
+    },
+    InvalidHost {
+        path: PathBuf,
+        host: String,
+    },
+}
+
+impl fmt::Display for ReadBindingError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
+            Self::Sqlite { path, source } => write!(formatter, "{}: {source}", path.display()),
+            Self::InvalidHost { path, host } => {
+                write!(
+                    formatter,
+                    "{}: invalid stored host {host:?}",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReadBindingError {}
+
+/// An exclusive host-wide flock. Dropping the guard releases the lock.
+#[derive(Debug)]
+pub struct ApplyLock {
+    _file: File,
+}
+
+impl StatePaths {
+    /// Read an existing binding without creating or changing the state database.
+    pub fn read_binding(&self) -> Result<Option<String>, ReadBindingError> {
+        let io_error = |source| ReadBindingError::Io {
+            path: self.database.clone(),
+            source,
+        };
+        let metadata = match fs::symlink_metadata(&self.database) {
+            Ok(metadata) if metadata.is_symlink() => {
+                fs::metadata(&self.database).map_err(io_error)?
+            }
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(error)),
+        };
+        if !metadata.is_file() {
+            return Err(io_error(io::Error::other(
+                "state database is not a regular file",
+            )));
+        }
+        // Closing an independently opened descriptor could release SQLite's POSIX locks.
+        faccessat(
+            AT_FDCWD,
+            &self.database,
+            AccessFlags::R_OK,
+            AtFlags::AT_EACCESS,
+        )
+        .map_err(|error| io_error(error.into()))?;
+        let sqlite_error = |source| ReadBindingError::Sqlite {
+            path: self.database.clone(),
+            source,
+        };
+        let connection =
+            Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(sqlite_error)?;
+        let host: Option<String> = connection
+            .query_row(
+                "SELECT host FROM host_binding WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_error)?;
+        if let Some(host) = host.as_ref().filter(|host| !valid_host_name(host)) {
+            return Err(ReadBindingError::InvalidHost {
+                path: self.database.clone(),
+                host: host.clone(),
+            });
+        }
+        Ok(host)
+    }
+
+    /// Acquire the same host lock used by apply and config changes to host.
+    pub fn lock_apply(&self) -> io::Result<ApplyLock> {
+        let result = open_apply_lock(&self.apply_lock);
+        result.map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("{}: {error}", self.apply_lock.display()),
+            )
+        })
+    }
+}
+
+fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("lock has no parent directory"))?;
+    let privileged = geteuid().is_root();
+    let group = if privileged {
+        Group::from_name("dotm")?
+    } else {
+        None
+    };
+    if privileged {
+        match DirBuilder::new().mode(0o2775).create(parent) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_DIRECTORY | O_NOFOLLOW)
+        .open(parent)?;
+    set_lock_permissions(&directory, 0o2775, group.as_ref())?;
+
+    let open_existing = || {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+            .open(path)
+    };
+    let file = match open_existing() {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && privileged => {
+            let temporary = tempfile::NamedTempFile::new_in(parent)?;
+            set_lock_permissions(temporary.as_file(), 0o660, group.as_ref())?;
+            // Publish a ready inode without replacing a lock another caller may already hold.
+            match temporary.persist_noclobber(path) {
+                Ok(file) => file,
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    open_existing()?
+                }
+                Err(error) => return Err(error.error),
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "apply lock must be initialized by the system installer or root",
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("apply lock is not a regular file"));
+    }
+    set_lock_permissions(&file, 0o660, group.as_ref())?;
+    file.lock()?;
+    Ok(ApplyLock { _file: file })
+}
+
+fn set_lock_permissions(file: &File, mode: u32, group: Option<&Group>) -> io::Result<()> {
+    let metadata = file.metadata()?;
+    if let Some(group) = group
+        && (metadata.uid() != 0 || metadata.gid() != group.gid.as_raw())
+    {
+        fchown(file, Some(Uid::from_raw(0)), Some(group.gid))?;
+        return file.set_permissions(fs::Permissions::from_mode(mode));
+    }
+    if metadata.mode() & 0o7777 != mode {
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}

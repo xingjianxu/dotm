@@ -111,6 +111,10 @@ pub struct HostEntry {
     missing_alternate: String,
 }
 
+pub(crate) fn valid_host_name(host: &str) -> bool {
+    !host.is_empty() && !matches!(host, "." | "..") && !host.contains(['/', '\0'])
+}
+
 /// Find the selected host's entry without starting Ruby or reading its code.
 pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildError> {
     let error = |kind, diagnostic| BuildError {
@@ -119,7 +123,7 @@ pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildE
         diagnostic,
         logs: Vec::new(),
     };
-    if host.is_empty() || matches!(host, "." | "..") || host.contains(['/', '\0']) {
+    if !valid_host_name(host) {
         return Err(error(
             BuildErrorKind::InvalidHostName,
             "invalid logical host name".to_owned(),
