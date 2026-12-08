@@ -57,6 +57,7 @@ for guest in a b; do
     remote "admin-$guest" 'pacman --version; cat /etc/pacman.d/mirrorlist' > "$out/environment-$guest"
 done
 scp -q -F "$config" "$previous" admin-b:issue14-old-dotm.pkg.tar.zst
+scp -q -F "$config" "$previous" a:issue14-old-dotm.pkg.tar.zst
 result 0 install-new-a admin_a 'pacman -U --noconfirm /home/labadmin/issue14-dotm.pkg.tar.zst'
 result 0 install-old-b remote admin-b 'sudo -n pacman -U --noconfirm ~/issue14-old-dotm.pkg.tar.zst'
 remote a 'paru --version; makepkg --version | head -2; pacman -Q base-devel' >> "$out/environment-a"
@@ -83,6 +84,14 @@ on_a 'cat > features/repeat.rb' <<'RUBY'
 packages 'xorg-fonts', 'awk'
 aur_packages 'hello'
 RUBY
+on_a 'bsdtar -xOf ~/issue14-old-dotm.pkg.tar.zst usr/bin/dotm > old-dotm; chmod 0755 old-dotm'
+result 0 legacy-cache on_a './old-dotm build --host lab'
+result 0 rebuilt-cache on_a '/usr/bin/dotm build --host lab'
+python3 - "$out/legacy-cache.stdout" "$out/rebuilt-cache.stdout" <<'PY'
+import json, sys
+with open(sys.argv[1]) as old, open(sys.argv[2]) as new:
+    assert json.load(old)['sha256'] != json.load(new)['sha256']
+PY
 before_b=$(db_sha b)
 result 4 old-receiver on_a '/usr/bin/dotm apply --host lab --sudo --json'
 grep -F 'unsupported manifest format version 2' "$out/old-receiver.stderr"
@@ -113,9 +122,9 @@ package() {
 PKGBUILD
 result 0 build-foreign-provider on_a 'cd local-package && makepkg --force --noconfirm'
 result 0 install-foreign-provider root_a 'pacman -U --noconfirm local-package/dotm-issue14-foreign-1-1-any.pkg.tar.zst'
-remote a 'pacman -T -- sh awk xorg-font-util; pacman -Qm dotm-issue14-foreign; ! pacman -Q xorg-font-util' > "$out/foreign-provider"
+remote a 'pacman -T -- sh awk xorg-font-util && pacman -Qm dotm-issue14-foreign && ! pacman -Qq | grep -Fxq xorg-font-util' > "$out/foreign-provider"
 on_a 'printf "aur_packages '\''dotm-issue14-foreign'\''\n" >> features/repeat.rb'
-remote a 'pacman -T -- sh awk; ! pacman -Q xorg-font-util; ! pacman -Q hello'
+remote a 'pacman -T -- sh awk && ! pacman -Qq | grep -Fxq xorg-font-util && ! pacman -Q hello'
 root_a 'cp /var/log/pacman.log /var/tmp/dotm-issue14-pacman-before'
 before_a=$(db_sha a)
 remote admin-a 'sudo -n tee /etc/sudoers.d/dotm-issue14-aur >/dev/null && sudo -n chmod 0440 /etc/sudoers.d/dotm-issue14-aur' <<'SUDOERS'
@@ -126,7 +135,7 @@ result 3 denied-build-account root_a '/usr/bin/dotm apply --json'
 package_plan denied-build-account 'xorg-font-util' hello alice
 grep -F 'lacks non-interactive sudo permission' "$out/denied-build-account.stderr"
 [[ $(db_sha a) == "$before_a" ]]
-remote a '! pacman -Q xorg-font-util'
+remote a '! pacman -Qq | grep -Fxq xorg-font-util'
 remote admin-a 'sudo -n tee /etc/sudoers.d/dotm-issue14-aur >/dev/null && sudo -n chmod 0440 /etc/sudoers.d/dotm-issue14-aur && sudo -n visudo -cf /etc/sudoers.d/dotm-issue14-aur' <<'SUDOERS'
 Defaults:alice,dotm-aur-build logfile="/var/log/dotm-issue14-aur-sudo.log", loglinelen=0
 alice ALL=(root) NOPASSWD: /usr/bin/pacman
@@ -155,7 +164,7 @@ TOML
 result 3 invalid-build-account root_a '/usr/bin/dotm apply --json'
 grep -F 'non-root build account' "$out/invalid-build-account.stderr"
 [[ $(db_sha a) == "$before_a" ]]
-remote a '! pacman -Q xorg-font-util'
+remote a '! pacman -Qq | grep -Fxq xorg-font-util'
 write_machine <<'TOML'
 host = "lab"
 aur_user = "dotm-aur-build"
@@ -204,6 +213,7 @@ on_a 'printf "packages '\''tree'\''\n" > hosts/lab.rb'
 remote admin-a 'cp /etc/pacman.d/mirrorlist ~/dotm-issue14-mirrorlist; mkdir ~/dotm-issue14-empty
     nohup python3 -m http.server 18414 --bind 127.0.0.1 --directory ~/dotm-issue14-empty > ~/dotm-issue14-http.log 2>&1 < /dev/null &
     echo "$!" > ~/dotm-issue14-http.pid'
+remote admin-a 'for _ in {1..20}; do if curl --silent --head http://127.0.0.1:18414/ >/dev/null; then exit 0; fi; sleep 0.2; done; exit 1'
 remote admin-a 'printf "Server = http://127.0.0.1:18414\n" | sudo -n tee /etc/pacman.d/mirrorlist >/dev/null'
 last_success() { admin_a "sqlite3 -readonly /var/lib/dotm/state.db 'SELECT run_id FROM last_success'"; }
 last=$(last_success)
