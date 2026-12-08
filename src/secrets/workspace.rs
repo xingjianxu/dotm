@@ -97,7 +97,7 @@ pub(crate) struct ResolvedSecret {
 
 type ResolvingError = (BuildErrorKind, String);
 
-/// Read only the public keys and age ciphertext referenced by emitted file candidates.
+/// Check explicitly declared keys and resolve ciphertext referenced by emitted file candidates.
 pub(crate) fn resolve(
     workspace: &Path,
     evaluation: &mut Evaluation,
@@ -114,10 +114,6 @@ pub(crate) fn resolve(
             }
         }
     }
-    if references.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-
     let mut snapshot = Snapshot {
         workspace,
         inputs: &mut evaluation.inputs,
@@ -126,9 +122,13 @@ pub(crate) fn resolve(
     let host = &evaluation.host;
     let directory = format!("hosts/{host}/secrets");
     let metadata_path = format!("{directory}/metadata.json");
-    let metadata = snapshot
-        .read(&metadata_path)
-        .and_then(|bytes| read_metadata(bytes, &metadata_path));
+    let metadata = if references.is_empty() {
+        Ok(Metadata::new())
+    } else {
+        snapshot
+            .read(&metadata_path)
+            .and_then(|bytes| read_metadata(bytes, &metadata_path))
+    };
     let mut resolved = BTreeMap::new();
     let mut diagnostics = Vec::new();
     let mut worst = BuildErrorKind::Ruby;
@@ -157,6 +157,26 @@ pub(crate) fn resolve(
                     source.path, source.line
                 ));
             }
+        }
+    }
+    // Keys of unused entries still belong to this host's declarations and
+    // their absence or modification must invalidate the workspace snapshot.
+    let keys = evaluation
+        .authorizations
+        .host_key
+        .iter()
+        .chain(evaluation.authorizations.user_keys.values())
+        .chain(
+            evaluation
+                .authorizations
+                .grants
+                .iter()
+                .map(|grant| &grant.key),
+        );
+    for key in keys {
+        if let Err(error) = snapshot.public_key(key) {
+            worst = BuildErrorKind::SecretAuthorization;
+            diagnostics.push(error.to_string());
         }
     }
     if diagnostics.is_empty() {

@@ -428,3 +428,99 @@ fn uses_only_the_explicit_declarations_and_tracks_overridden_key_paths() {
     fs::remove_file(site.path("public/lab.age")).unwrap();
     failure(site.build(), 4, &["public/lab.age", "dotm secret rekey"]);
 }
+
+#[test]
+fn validates_and_tracks_explicit_public_keys_without_secret_references() {
+    let site = Workspace::new();
+    site.key("host.id", HOST_KEY);
+    success(site.set(&["--system"]));
+    const USER_KEY: &str = "hosts/lab/keys/users/unused.pub";
+    const ADMIN_KEY: &str = "keys/admins/unused.pub";
+    site.put(
+        HOST_ENTRY,
+        "host_age_key\nuser_age_key 'unused'\ngrant_age_recipient 'unused', admin: 'unused'\nfile '/tmp/site', content: secret('token')\n",
+    );
+    failure(site.build(), 4, &[USER_KEY, "hosts/lab.rb:2"]);
+    site.key("user.id", USER_KEY);
+    failure(site.build(), 4, &[ADMIN_KEY, "hosts/lab.rb:3"]);
+    site.key("admin.id", ADMIN_KEY);
+    let first = site.verified_bundle();
+    site.key("new-user.id", USER_KEY);
+    assert_ne!(site.verified_bundle().sha256(), first.sha256());
+    fs::remove_file(site.path(ADMIN_KEY)).unwrap();
+    failure(site.build(), 4, &[ADMIN_KEY, "hosts/lab.rb:3"]);
+
+    site.put(HOST_ENTRY, "host_age_key path: 'unused/host.pub'\n");
+    failure(site.build(), 4, &["unused/host.pub", "hosts/lab.rb:1"]);
+    site.put("unused/host.pub", b"invalid age public key");
+    failure(
+        site.build(),
+        4,
+        &["unused/host.pub", "expected one native age public key"],
+    );
+}
+
+#[test]
+fn blocks_apply_if_a_pending_home_path_may_select_sensitive_content() {
+    use dotm::state::StatePaths;
+    use nix::unistd::User;
+
+    let site = Workspace::new();
+    let account = "dotm-pr39-pending-fixture";
+    assert!(User::from_name(account).unwrap().is_none());
+    site.key("host.id", HOST_KEY);
+    success(site.set(&["--system"]));
+    let absolute = site.path("config");
+    let declarations = format!(
+        "host_age_key\nensure_user {account:?}\nfor_user({account:?}) {{ file '~/config', content: secret('token', scope: :host) }}\nfile {absolute:?}, content: 'ordinary'\n",
+    );
+    site.put(HOST_ENTRY, &declarations);
+    let bundle = site.verified_bundle();
+    let state = StatePaths {
+        database: site.path("state.db"),
+        apply_lock: site.path("apply.lock"),
+    };
+    let prepared = dotm::apply::prepare(&bundle, &state, &site.path("machine.toml")).unwrap();
+    assert!(
+        prepared.plan().incomplete_reasons.iter().any(|issue| {
+            issue.message.contains("sensitive file materialization")
+                && issue.sources.iter().any(|source| source.path == HOST_ENTRY)
+        }),
+        "{:?}",
+        prepared.plan()
+    );
+    assert_eq!(prepared.exit_code(), 3);
+    assert!(!prepared.will_bind);
+    assert_eq!(prepared.execute().exit_code, 3);
+    assert!(!state.database.exists());
+    assert!(User::from_name(account).unwrap().is_none());
+    assert!(!absolute.exists());
+
+    site.put(
+        HOST_ENTRY,
+        format!(
+            "{declarations}for_user({account:?}) {{ file '~/config', content: mkforce('ordinary') }}\n",
+        ),
+    );
+    let bundle = site.verified_bundle();
+    let report = dotm::target::plan(&bundle, Some(&Default::default()));
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+
+    // The file wins only if the absolute declaration aliases the pending home.
+    site.put(
+        HOST_ENTRY,
+        format!(
+            "host_age_key\nensure_user {account:?}\nfor_user({account:?}) do\n  file '~/config', content: mkforce(secret('token', scope: :host))\n  directory '~/config'\nend\nfile {absolute:?}, content: 'ordinary'\n",
+        ),
+    );
+    let alias_only = site.verified_bundle();
+    let report = dotm::target::plan(&alias_only, Some(&Default::default()));
+    assert!(
+        report
+            .incomplete_reasons
+            .iter()
+            .any(|issue| issue.message.contains("sensitive file materialization")),
+        "{report:?}"
+    );
+}
