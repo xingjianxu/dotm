@@ -18,10 +18,11 @@ fn target_rejects_incomplete_or_invalid_frames_before_reading_workspace() {
     };
     let cases = [
         ("{".to_owned(), "control frame"),
-        (frame(2, 3, digest, "abc"), "frame_version"),
+        (frame(3, 3, digest, "abc"), "frame_version"),
         (frame(1, 4, digest, "abc"), "truncated"),
         (frame(1, 3, digest, "abx"), "SHA-256 mismatch"),
         (frame(1, 3, digest, "abcd"), "trailing"),
+        (frame(2, 3, digest, "abx"), "SHA-256 mismatch"),
     ];
     for (input, explanation) in cases {
         let mut child = Command::new(env!("CARGO_BIN_EXE_dotm"))

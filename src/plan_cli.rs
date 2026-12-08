@@ -166,7 +166,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
             if ready {
                 match transport::receive(input) {
                     Ok(request) if request.show_apply_plan && !(apply && json) => {
-                        outcome.failure(4, "stdin: show_apply_plan requires apply --json");
+                        outcome.failure(4, "stdin: frame_version 2 requires apply --json");
                     }
                     Ok(request) => {
                         outcome.set_bundle(&request.bundle, &request.sha256);

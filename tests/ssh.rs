@@ -149,7 +149,15 @@ abort 'expected a single apply request' unless ARGV == ['-T', '--', 'lab', 'sudo
 header = JSON.parse(STDIN.gets)
 STDIN.read
 report = JSON.parse(File.read('target-report.json'))
-if header['show_apply_plan']
+if File.exist?('legacy-receiver')
+  if header['frame_version'] != 1
+    warn 'dotm: invalid bundle: stdin: unsupported frame_version'
+    puts JSON.generate(schema_version: 1, command: 'apply', hosts: [], errors: [{message: 'unsupported frame_version'}])
+    exit 4
+  end
+  File.write('legacy-applied', 'yes')
+end
+if header['frame_version'] == 2
   STDOUT.sync = true
   puts JSON.generate(apply_plan: '/target/demo: add', host: 'lab', bundle_sha256: header.fetch('expect_sha256'))
   200.times do
@@ -177,6 +185,13 @@ puts JSON.generate(report)
         }]
     });
     fs::write(workspace.join("target-report.json"), report.to_string()).unwrap();
+    let legacy = workspace.join("legacy-receiver");
+    fs::write(&legacy, "").unwrap();
+    let output = run(workspace, &["apply", "--host", "lab", "--sudo"]);
+    assert!(!workspace.join("legacy-applied").exists(), "{output:?}");
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported frame_version"));
+    fs::remove_file(legacy).unwrap();
     let mut child = dotm(workspace, &["apply", "--host", "lab", "--sudo"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
