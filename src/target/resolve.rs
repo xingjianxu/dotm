@@ -6,13 +6,15 @@ use nix::unistd::{Group, User};
 use serde_json::Value;
 
 use crate::build::{ContentOrigin, Declaration, Priority};
-use crate::bundle::{BlobContent, VerifiedBundle};
+use crate::bundle::{BlobContent, BlobData, VerifiedBundle};
 
 use super::{
     DeferredResource, DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, TargetUser,
 };
 
 type FileDeclaration = Declaration<BlobContent>;
+
+const SENSITIVE_CONTENT_UNAVAILABLE: &str = "sensitive file materialization is unavailable";
 
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
 enum Rank {
@@ -342,8 +344,10 @@ fn check_possible_types<'group, 'declaration: 'group>(
     };
     let mut probe = Plan::default();
     merge(bundle, path, candidates, false, &mut probe);
-    // Check declaration errors in the no-alias case and retain only errors
-    // that remain even if an alias is added. The probes do not compare files.
+    // Keep declaration errors only when they persist across valid type choices.
+    // A sensitive winner in any possible home layout must block writes before
+    // the account exists and can give us its actual home.
+    let mut sensitive_blocker = take_sensitive_blocker(&mut probe);
     for alias in aliases {
         let mut combined = candidates.to_vec();
         combined.extend_from_slice(alias);
@@ -356,9 +360,11 @@ fn check_possible_types<'group, 'declaration: 'group>(
             shape.kind = None;
         }
         shape.directory_possible |= other.value == ResourceKind::Directory;
-        if !probe.errors.is_empty() {
+        if sensitive_blocker.is_none() || !probe.errors.is_empty() {
             let mut alternative = Plan::default();
             merge(bundle, path, &combined, false, &mut alternative);
+            sensitive_blocker =
+                sensitive_blocker.or_else(|| take_sensitive_blocker(&mut alternative));
             probe.errors.retain(|error| {
                 alternative.errors.iter().any(|other| {
                     other.attribute == error.attribute && other.message == error.message
@@ -367,7 +373,21 @@ fn check_possible_types<'group, 'declaration: 'group>(
         }
     }
     report.errors.extend(probe.errors);
+    if let Some(issue) = sensitive_blocker {
+        report.incomplete(issue, false);
+    }
     Some(shape)
+}
+
+fn take_sensitive_blocker(probe: &mut Plan) -> Option<Issue> {
+    if !probe.errors.is_empty() {
+        return None;
+    }
+    let index = probe
+        .incomplete_reasons
+        .iter()
+        .position(|issue| issue.message == SENSITIVE_CONTENT_UNAVAILABLE)?;
+    Some(probe.incomplete_reasons.swap_remove(index))
 }
 
 fn select_type(path: &Path, all: &[Located<'_>]) -> Result<Option<Selection<ResourceKind>>, Issue> {
@@ -434,26 +454,32 @@ fn merge(
                 .iter()
                 .filter_map(|&declaration| {
                     let content = declaration.content.as_ref()?;
-                    let Some(bytes) = bundle.blobs.get(&content.blob) else {
-                        invalid(
-                            report,
-                            declaration,
-                            Some(path),
-                            "content",
-                            "missing verified content",
-                        );
-                        return None;
-                    };
                     Some(Candidate {
                         declaration,
                         rank: (&content.priority).into(),
-                        value: bytes.as_slice(),
+                        value: &content.data,
                         origin: Some(&content.origin),
                     })
                 })
                 .collect::<Vec<_>>();
-            let content = select(&contents, path, "content", &mut sources, report)
-                .map(|bytes| bytes.to_vec());
+            let content = match select(&contents, path, "content", &mut sources, report).copied() {
+                Some(BlobData::Plain { blob }) => {
+                    let Some(bytes) = bundle.blobs.get(blob) else {
+                        let mut issue = Issue::at(path, "content", "missing verified content");
+                        issue.sources = sources["content"].clone();
+                        report.errors.push(issue);
+                        return None;
+                    };
+                    Some(bytes.clone())
+                }
+                Some(BlobData::Sensitive { .. }) => {
+                    let mut issue = Issue::at(path, "content", SENSITIVE_CONTENT_UNAVAILABLE);
+                    issue.sources = sources["content"].clone();
+                    report.incomplete(issue, false);
+                    return None;
+                }
+                None => None,
+            };
             DesiredKind::File { content }
         }
         ResourceKind::Directory => DesiredKind::Directory,

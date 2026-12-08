@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 mod cancel;
 mod private_file;
+pub mod workspace;
 
 pub use private_file::edit_private;
 

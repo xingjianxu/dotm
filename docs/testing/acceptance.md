@@ -82,7 +82,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 强制值与排序 | 两个相同 `mkforce` 值合并；不同属性可分别强制；同属性或类型的不同强制值在修改前报错。`PATH` 的 `prepend`/`append` 配合 `mkfirst`/`mklast` 保持同组相对顺序并去重。 |
 | pacman、paru（AUR）、账号、systemd | 验证官方包只补装缺少项、不触发 `-Sy` 和全系统升级，正确识别 package group 与 `provides`，索引过期或包冲突时报错提示执行 `pacman -Syu`。验证 `aur_packages` 降权至 `aur_user` 调用 `paru` 补装缺失 AUR 包、已安装外部包跳过、缺少 `paru` 或无有效非 `root` 构建账号时预检报错，且与 `packages` 重名时构建报错。只创建显式声明的用户，复用已有用户时仍校正 `linger`。独立核实 `systemd_unit` 省略 `scope` 的推断、unit/drop-in 路径变更触发按管理器合并 `daemon-reload` 及运行状态。 |
 | 导入 | 验证静态源回写、ERB 跳过、整目录逐文件导入、相对链接原样保留、权限保留、`--sudo` 读取受保护文件。验证 `imports.rb` 全托管重写及手改冲突报错；验证同名源文件冲突时直接报错停止，传入 `--as` 后成功导入。 |
-| 敏感数据与授权元数据 | 使用 `secret set`、`secret edit` 写入密文并核对 `hosts/<host>/secrets/metadata.json` 自动更新；增删接收方后验证 `build` 离线检测授权变化并报错要求 `rekey`，`rekey` 后通过。用户作用域缺少值时构建报错；显式用户公钥缺失不回退；对 `secret(...)` 调用字符串方法构建期报错。远程预览、冲突及失败结果均不输出敏感正文。 |
+| 敏感数据与授权元数据 | 使用 `secret set`、`secret edit` 写入密文并核对 `hosts/<host>/secrets/metadata.json` 的排序公钥和密文摘要。混用经典 X25519 与原生后量子接收方时，写入失败并保留原文件。修改授权或使用不匹配的密文摘要后验证 `build` 离线检测授权变化并报错要求 `rekey`，`rekey` 后通过。用户作用域缺少值时构建报错；显式用户公钥缺失不回退；对 `secret(...)` 调用字符串方法构建期报错。远程预览、冲突及失败结果均不输出敏感正文。 |
 | 首次覆盖与原位备份 | 预置未受管的 `app.conf`，分别验证备份名为 `.bak`、已占用时顺延为 `.bak.1`、前两者均占用时使用 `.bak.2`。核对原内容及既有备份；单独预览不写盘，后续常规应用不增加备份。备份失败保留原件；敏感文件使用随包公钥在目标端加密备份，解密后与原始字节相同。 |
 | 本地密钥管理与独立解密 | 在无仓库的 KVM 客体中验证 `key init`/`edit`/`public` 及 `decrypt`（普通 `.age` 密文和加密 `.bak.1`）。核对多用户部署时目标端从真实家目录 `~/.config/dotm/age/keys.txt` 读取私钥，不受 `sudo` 环境影响；本机交互命令沿用 `$XDG_CONFIG_HOME`。 |
 | 删除与动作重试 | 三种删除选择分别验证（含远程两段式 stdin 帧传递确认及锁内指纹复核）。确认后文件变化时跳过；非交互待决定也可记录本轮成功；目录始终保留。验证用户作用域 `action` 降权到目标用户执行、超时控制与 stderr 捕获。删除后重载失败仅重试动作，执行结果未知时显示状态并按当前声明处理。 |

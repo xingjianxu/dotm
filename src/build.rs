@@ -3,11 +3,14 @@ use std::env;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::bundle::sha256;
+use crate::secrets::workspace::{Authorizations, SecretItem};
 
 const RUBY_API: &str = include_str!("build/evaluate.rb");
 
@@ -16,6 +19,8 @@ pub struct Evaluation {
     pub host: String,
     pub declarations: Vec<Declaration>,
     pub inputs: Inputs,
+    #[serde(skip_serializing)]
+    pub(crate) authorizations: Authorizations,
     #[serde(skip)]
     pub logs: Vec<u8>,
 }
@@ -56,12 +61,66 @@ pub struct Inputs {
     pub reusable: bool,
 }
 
+impl Inputs {
+    /// Verify the bytes and absences used by the current evaluation.
+    pub fn matches_workspace(&self, workspace: &Path) -> bool {
+        self.read_files.iter().all(|(path, digest)| {
+            relative_path(path)
+                && fs::metadata(workspace.join(path)).is_ok_and(|meta| meta.is_file())
+                && fs::read(workspace.join(path)).is_ok_and(|bytes| sha256(&bytes) == *digest)
+        }) && self.missing_paths.iter().all(|path| {
+            relative_path(path)
+                && fs::symlink_metadata(workspace.join(path)).is_err_and(|error| missing(&error))
+        })
+    }
+}
+
+pub(crate) fn relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\0')
+        && Path::new(path)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+}
+
+pub(crate) fn missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct FileContent {
-    #[serde(with = "base64_bytes")]
-    pub bytes: Vec<u8>,
+    #[serde(flatten)]
+    pub data: FileData,
     pub origin: ContentOrigin,
     pub priority: Priority,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum FileData {
+    Plain {
+        #[serde(with = "base64_bytes")]
+        bytes: Vec<u8>,
+    },
+    Sensitive {
+        fragments: Vec<FileFragment>,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileFragment {
+    Literal {
+        #[serde(with = "base64_bytes")]
+        bytes: Vec<u8>,
+    },
+    Secret {
+        item: SecretItem,
+        source: SourceLocation,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -95,6 +154,31 @@ pub enum BuildErrorKind {
     InvalidHostName,
     Io,
     Ruby,
+    SecretAuthorization,
+}
+
+impl BuildError {
+    pub fn exit_code(&self) -> u8 {
+        match self.kind {
+            BuildErrorKind::Io => 1,
+            BuildErrorKind::SecretAuthorization => 4,
+            _ => 2,
+        }
+    }
+
+    pub(crate) fn with_diagnostic(
+        kind: BuildErrorKind,
+        host: String,
+        diagnostic: String,
+        logs: Vec<u8>,
+    ) -> Self {
+        Self {
+            kind,
+            host,
+            diagnostic,
+            logs,
+        }
+    }
 }
 
 impl fmt::Display for BuildError {
@@ -134,14 +218,7 @@ pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildE
     let nested = format!("hosts/{host}/host.rb");
     let exists = |path: &str| match fs::symlink_metadata(workspace.join(path)) {
         Ok(_) => Ok(true),
-        Err(cause)
-            if matches!(
-                cause.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(false)
-        }
+        Err(cause) if missing(&cause) => Ok(false),
         Err(cause) => Err(error(
             BuildErrorKind::Io,
             format!("cannot check {path}: {cause}"),
@@ -171,7 +248,7 @@ pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildE
 #[derive(Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum RubyResponse {
-    Success { evaluation: Evaluation },
+    Success { evaluation: Box<Evaluation> },
     Error { diagnostic: String },
 }
 
@@ -223,7 +300,7 @@ pub fn evaluate(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> 
     match serde_json::from_slice(&output.stdout) {
         Ok(RubyResponse::Success { mut evaluation }) if output.status.success() => {
             evaluation.logs = output.stderr;
-            Ok(evaluation)
+            Ok(*evaluation)
         }
         Ok(RubyResponse::Error { diagnostic }) => {
             Err(error(BuildErrorKind::Ruby, diagnostic, output.stderr))
