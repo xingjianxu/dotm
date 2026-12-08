@@ -208,6 +208,25 @@ enum PlannedParent {
     Unresolved { permission_denied: bool },
 }
 
+struct Comparison {
+    resource: Option<ResourcePlan>,
+    existing: Option<ResourceKind>,
+    directory_possible: bool,
+    kind: Option<ResourceKind>,
+}
+
+struct ObservedPath {
+    parent: Option<fs::File>,
+    lookup: Option<PathBuf>,
+    metadata: Option<Metadata>,
+}
+
+impl ObservedPath {
+    fn kind(&self) -> Option<ResourceKind> {
+        self.metadata.as_ref().map(ResourceKind::from_metadata)
+    }
+}
+
 /// Compare a verified package to the target. Apply calls this again under its host lock
 /// with a known managed snapshot. Pass `None` to retain partial filesystem findings if
 /// the caller could not read managed state.
@@ -277,33 +296,31 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
             Some((_, PlannedParent::NewDirectory)) => true,
             None => false,
         };
-        match compare(resource, &declared, managed, beneath_new_directory) {
+        match compare_resource(&path, resource, &declared, managed, beneath_new_directory) {
             Ok(Ok(result)) => {
-                let dependency = path
-                    .ancestors()
-                    .find_map(|path| deferred_paths.get(path).map(|account| (path, account)));
-                let is_deferred = dependency.is_some();
-                if let Some((parent, account)) = dependency
-                    && parent != path
+                if let Some(resource) = result.resource {
+                    let dependency = path
+                        .ancestors()
+                        .find_map(|path| deferred_paths.get(path).map(|account| (path, account)));
+                    if let Some((parent, account)) = dependency {
+                        if parent != path {
+                            report.deferred_resources.push(DeferredResource {
+                                account: account.clone(),
+                                path: path.clone(),
+                                attribute: "parent",
+                                sources: resource.desired.sources["type"].clone(),
+                            });
+                        }
+                    } else {
+                        report.resources.push(resource);
+                    }
+                }
+                if !result.directory_possible {
+                    parents.insert(path, PlannedParent::NonDirectory);
+                } else if result.kind == Some(ResourceKind::Directory)
+                    && result.existing != result.kind
                 {
-                    report.deferred_resources.push(DeferredResource {
-                        account: account.clone(),
-                        path: path.clone(),
-                        attribute: "parent",
-                        sources: result.desired.sources["type"].clone(),
-                    });
-                }
-                match result.desired.kind {
-                    DesiredKind::Directory if result.existing != Some(ResourceKind::Directory) => {
-                        parents.insert(path, PlannedParent::NewDirectory);
-                    }
-                    DesiredKind::Directory => {}
-                    _ => {
-                        parents.insert(path, PlannedParent::NonDirectory);
-                    }
-                }
-                if !is_deferred {
-                    report.resources.push(result);
+                    parents.insert(path, PlannedParent::NewDirectory);
                 }
             }
             Ok(Err(issue)) => {
@@ -330,13 +347,70 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
     report
 }
 
-fn compare(
-    resource: DesiredResource,
+fn compare_resource(
+    path: &Path,
+    resource: resolve::ResolvedResource,
     declared: &BTreeSet<PathBuf>,
     managed: Option<&ManagedResources>,
     beneath_new_directory: bool,
-) -> io::Result<Result<ResourcePlan, Issue>> {
-    let path = &resource.path;
+) -> io::Result<Result<Comparison, Issue>> {
+    let observed = observe_path(path, beneath_new_directory)?;
+    let existing = observed.kind();
+    let (kind, directory_possible, sources) = match &resource {
+        resolve::ResolvedResource::Complete(resource) => {
+            let kind = resource.kind.kind();
+            (
+                Some(kind),
+                kind == ResourceKind::Directory,
+                &resource.sources["type"],
+            )
+        }
+        resolve::ResolvedResource::TypeOnly(shape) => {
+            (shape.kind, shape.directory_possible, &shape.sources)
+        }
+    };
+    let is_directory = existing == Some(ResourceKind::Directory);
+    if existing == Some(ResourceKind::Other)
+        || (is_directory
+            && !directory_possible
+            && directory_has_entries(
+                observed
+                    .lookup
+                    .as_deref()
+                    .expect("observed directory has a path"),
+            )?)
+    {
+        let mut issue = Issue::at(
+            path,
+            "type",
+            if is_directory {
+                "refusing to replace a nonempty directory"
+            } else {
+                "refusing to replace a special filesystem object"
+            },
+        );
+        issue.sources.clone_from(sources);
+        return Ok(Err(issue));
+    }
+
+    let resource = match resource {
+        resolve::ResolvedResource::Complete(resource) => {
+            match compare(resource, declared, managed, observed)? {
+                Ok(resource) => Some(resource),
+                Err(issue) => return Ok(Err(issue)),
+            }
+        }
+        resolve::ResolvedResource::TypeOnly(_) => None,
+    };
+    Ok(Ok(Comparison {
+        resource,
+        existing,
+        directory_possible,
+        kind,
+    }))
+}
+
+fn observe_path(path: &Path, beneath_new_directory: bool) -> io::Result<ObservedPath> {
     let parent = if beneath_new_directory {
         None
     } else {
@@ -345,36 +419,33 @@ fn compare(
     let lookup = parent
         .as_ref()
         .map(|parent| descriptor_path(parent).join(path.file_name().unwrap_or(OsStr::new("."))));
-    let metadata = lookup.as_ref().map(fs::symlink_metadata).transpose();
-    let metadata = match metadata {
+    let metadata = match lookup.as_ref().map(fs::symlink_metadata).transpose() {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let existing = metadata.as_ref().map(ResourceKind::from_metadata);
+    Ok(ObservedPath {
+        parent,
+        lookup,
+        metadata,
+    })
+}
+
+fn compare(
+    resource: DesiredResource,
+    declared: &BTreeSet<PathBuf>,
+    managed: Option<&ManagedResources>,
+    observed: ObservedPath,
+) -> io::Result<Result<ResourcePlan, Issue>> {
+    let path = &resource.path;
+    let existing = observed.kind();
     let wanted = resource.kind.kind();
     let current_path = || {
-        lookup
+        observed
+            .lookup
             .as_deref()
             .expect("existing resource has an open parent")
     };
-    if existing == Some(ResourceKind::Other)
-        || (existing == Some(ResourceKind::Directory)
-            && wanted != ResourceKind::Directory
-            && directory_has_entries(current_path())?)
-    {
-        let mut issue = Issue::at(
-            path,
-            "type",
-            if existing == Some(ResourceKind::Directory) {
-                "refusing to replace a nonempty directory"
-            } else {
-                "refusing to replace a special filesystem object"
-            },
-        );
-        issue.sources = resource.sources["type"].clone();
-        return Ok(Err(issue));
-    }
 
     let mut diff = Vec::new();
     if existing != Some(wanted) {
@@ -440,7 +511,10 @@ fn compare(
         }
         _ => {}
     }
-    let comparable = metadata.as_ref().filter(|_| existing == Some(wanted));
+    let comparable = observed
+        .metadata
+        .as_ref()
+        .filter(|_| existing == Some(wanted));
     for (attribute, before, after) in [
         (
             "mode",
@@ -481,7 +555,13 @@ fn compare(
         Change::TakeOver
     };
     let backup_path = backup_required
-        .then(|| first_backup_path(path, &descriptor_path(parent.as_ref().unwrap()), declared))
+        .then(|| {
+            first_backup_path(
+                path,
+                &descriptor_path(observed.parent.as_ref().unwrap()),
+                declared,
+            )
+        })
         .transpose()?;
     Ok(Ok(ResourcePlan {
         desired: resource,

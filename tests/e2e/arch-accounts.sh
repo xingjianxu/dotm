@@ -116,6 +116,44 @@ grep -q 'declared parent ~/dir is not a directory' "$base/parent-conflict.err"
 account_missing "$new"
 printf 'The known relative parent conflict stopped account creation before sudo.\n'
 
+protected=$base/.dotm-protected15
+install -d -m 0755 "$protected"
+printf 'preserve' > "$protected/keep"
+manifest <<RUBY
+ensure_user 'dotm_new15'
+file '$protected', content: 'absolute'
+for_user('dotm_new15') { file '~/.dotm-protected15', content: 'relative' }
+RUBY
+invoke 4 known-directory plan
+invoke 4 blocked-directory apply
+grep -q 'refusing to replace a nonempty directory' "$base/blocked-directory.err"
+[[ $(< "$protected/keep") == preserve ]]
+
+manifest <<RUBY
+ensure_user 'dotm_new15'
+file '$base/.dotm-forced15', content: 'absolute'
+for_user('dotm_new15') do
+  file '~/.dotm-forced15', content: mkforce('first')
+  file '~/.dotm-forced15', content: mkforce('second')
+end
+RUBY
+invoke 4 blocked-forced-contents apply
+grep -q 'content: conflicting forced values' "$base/blocked-forced-contents.err"
+
+manifest <<RUBY
+ensure_user 'dotm_new15'
+directory mkdefault('$base/.dotm-default15')
+for_user('dotm_new15') do
+  file mkforce('~/.dotm-default15'), content: 'not a directory'
+  file '~/.dotm-default15/child', content: 'cannot write'
+end
+RUBY
+invoke 4 blocked-parent apply
+grep -q 'declared parent ~/.dotm-default15 is not a directory' "$base/blocked-parent.err"
+[[ $(attempts) == "$before" && $(sql 'SELECT count(*) FROM apply_runs') == 0 ]]
+account_missing "$new"
+printf 'Possible aliases did not hide known target or declaration conflicts.\n'
+
 manifest <<'RUBY'
 default_user 'alice'
 file '~/.dotm-file15', content: target_user
@@ -315,4 +353,15 @@ POLKIT
     printf 'A logind write failure was reported without retrying with sudo.\n'
     rmdir "$self_marker"
     trap - EXIT
+else
+    self_marker=/var/lib/systemd/linger/$operator
+    before=$(attempts)
+    code=0
+    runuser -u "$operator" -- loginctl --no-ask-password enable-linger "$operator" > "$base/logind-no-polkit.log" 2>&1 || code=$?
+    [[ $code != 0 && ! -e $self_marker ]]
+    printf "ensure_user '%s', linger: true\n" "$operator" | manifest
+    invoke 0 no-polkit-self-linger apply
+    [[ $(attempts) == $((before + 1)) && -e $self_marker ]]
+    [[ $(loginctl show-user --property=Linger --value "$operator") == yes ]]
+    printf 'Without polkit, direct self linger was refused and apply used one sudo.\n'
 fi
