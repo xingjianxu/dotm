@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+role=$1
+alice_home=$2
+address=$3
+expected_mirror=$4
+
+[[ $(id -un) == runner ]]
+[[ $(getent passwd alice | cut -d: -f6) == "$alice_home" ]]
+[[ -d $alice_home ]]
+ip -o -4 addr show | grep -F " $address/24 "
+if findmnt -rn -o FSTYPE | grep -Ex '9p|virtiofs'; then
+    echo "unexpected host filesystem mount" >&2
+    exit 1
+fi
+grep -Fx "Server = $expected_mirror" /etc/pacman.d/mirrorlist
+printf 'hostname=%s runner=%s alice_home=%s\n' "$(cat /proc/sys/kernel/hostname)" "$(id -un)" "$alice_home"
+pacman -Q openssh sudo cloud-init
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+if [[ $role == a ]]; then
+    getent group dotm
+    id dotm_member
+    id dotm_outside
+    id -Gn dotm_member | tr ' ' '\n' | grep -Fx dotm
+    if id -Gn dotm_outside | tr ' ' '\n' | grep -Fx dotm; then
+        echo "dotm_outside belongs to dotm" >&2
+        exit 1
+    fi
+    pacman -Q git base-devel ruby ruby-erb
+    ruby --disable-gems -rerb -e 'abort "Ruby 3.2+ required" if (RUBY_VERSION.split(".").first(2).map(&:to_i) <=> [3,2]) < 0; puts ERB.new("ruby_erb=<%= RUBY_VERSION %>").result'
+else
+    if command -v ruby; then
+        echo "Ruby found on target" >&2
+        exit 1
+    fi
+    printf 'ruby=absent\n'
+fi

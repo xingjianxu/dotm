@@ -21,11 +21,11 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 | --- | --- |
 | 文档与建卡 | Git、GitHub CLI、已获授权的 GitHub 账号。用 `git remote -v` 和 `gh repo view xingjianxu/dotm` 核对目标。仅处理文档和建卡时，这些工具已足够。 |
 | Rust 开发与发起端测试 | 在开发账号安装 Rust/Cargo、rustfmt、Clippy、C 工具链和 OpenSSH。求值测试需要 Ruby 3.2+ 与 ERB。分别用 `rustc -V`、`cargo -V`、`cargo fmt --version`、`cargo clippy -V` 和 `ruby --disable-gems -rerb -e 'puts RUBY_VERSION'` 检查。 |
-| KVM 宿主机 | 运行双机用例时准备 KVM、QEMU（含 `qemu-img`）、libvirt（含 `virsh`）与 NoCloud 种子盘制作工具。用 `virsh -c qemu:///system list` 检查本地服务及连接权限，用 `qemu-img --version` 检查磁盘工具。宿主机负责编排，dotm 的系统写入用例在客体内运行。 |
+| KVM 宿主机 | 运行双机用例时准备 KVM、支持 Unix socket SSH 转发和 stream 网卡的 QEMU（含 `qemu-img`）、Python 3.11+、OpenSSH、socat、curl、GnuPG 与 xorriso。用 `scripts/kvm/lab.sh check` 检查当前账号的 KVM、QEMU 和数据目录。宿主机负责编排，dotm 的系统写入用例在客体内运行。 |
 | Arch VM-A，发起端兼目标端 | 在锁定日期的 Arch 仓库快照内用 pacman 安装 Ruby/ERB、Git、OpenSSH、sudo、base-devel 及用例依赖；用非 root 构建账号安装 paru，安装本轮 dotm 的 Arch 包。验证 Ruby/ERB、SSH 和 `paru --version`。 |
 | Arch VM-B，纯目标端 | 用相同基线安装 dotm 及目标运行依赖、OpenSSH 服务端、sudo。按用例准备带或缺少 paru 的覆盖盘。验收前后核对无 Ruby、无测试配置仓库、无宿主工作树挂载。 |
 
-NixOS 开发机上可用 `nix profile add` 给当前账号补齐缺少的工具。例如缺 GitHub CLI 时运行 `nix profile add nixpkgs#gh`；KVM 任务可按需选用 `nixpkgs#qemu`、`nixpkgs#libvirt` 和 `nixpkgs#xorriso`。安装客户端后仍须核验宿主机的 libvirt 服务。2026-12-08 在当前开发机核验过 Rust/Cargo 1.99.1、Ruby 3.4.13（含 ERB）和 gh 2.106.1；产品对发起端 Ruby 的版本下限为 3.2。
+NixOS 开发机上可用 `nix profile add` 给当前账号补齐缺少的工具。例如缺 GitHub CLI 时运行 `nix profile add nixpkgs#gh`；KVM 任务可按需选用 `nixpkgs#qemu`、`nixpkgs#xorriso` 和 `nixpkgs#gnupg`。2026-12-08 在当前开发机核验过 Rust/Cargo 1.99.1、Ruby 3.4.13（含 ERB）和 gh 2.106.1；产品对发起端 Ruby 的版本下限为 3.2。
 
 ## 构建和验收
 
