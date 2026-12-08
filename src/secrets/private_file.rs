@@ -15,7 +15,9 @@ use nix::sys::signal::{Signal, killpg};
 use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat};
 use nix::sys::termios::{SetArg, Termios, tcgetattr, tcsetattr};
 use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
-use nix::unistd::{Gid, Pid, Uid, fchown, geteuid, getpgrp, tcgetpgrp, tcsetpgrp};
+use nix::unistd::{
+    Gid, Pid, Uid, fchown, geteuid, getpgid, getpgrp, getppid, getsid, tcgetpgrp, tcsetpgrp,
+};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
@@ -187,16 +189,28 @@ fn run_editor(mut command: Command, cancellation: &Cancellation) -> io::Result<(
 
     let mut foreground = EditorForeground::new(terminal);
     let mut editor = Editor::start(&mut command)?;
-    foreground.give_to(editor.group)?;
+    foreground.give_to(editor.group, None)?;
     loop {
         cancellation.check()?;
-        // Observe exit without reaping so the process group ID stays reserved
-        // until we finish any cancellation or failure cleanup.
+        // Keep the editor waitable until cancellation or failure cleanup
+        // finishes, so the kernel cannot reuse the process group ID.
         match waitid(
             Id::Pid(editor.group),
-            WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
+            WaitPidFlag::WEXITED
+                | WaitPidFlag::WSTOPPED
+                | WaitPidFlag::WNOHANG
+                | WaitPidFlag::WNOWAIT,
         )? {
             WaitStatus::StillAlive => cancellation.wait_briefly()?,
+            WaitStatus::Stopped(_, _) => {
+                // Consume only the stop. An exit racing this event stays waitable.
+                if let WaitStatus::Stopped(_, signal) = waitid(
+                    Id::Pid(editor.group),
+                    WaitPidFlag::WSTOPPED | WaitPidFlag::WNOHANG,
+                )? {
+                    foreground.suspend(editor.group, signal, cancellation)?;
+                }
+            }
             WaitStatus::Exited(_, 0) => {
                 cancellation.check()?;
                 editor.child.wait()?;
@@ -246,28 +260,72 @@ impl EditorForeground {
         Self { tty, editor: None }
     }
 
-    fn give_to(&mut self, group: Pid) -> io::Result<()> {
+    fn give_to(&mut self, group: Pid, resume_settings: Option<&Termios>) -> io::Result<()> {
         if let Some(tty) = &self.tty
             && tcgetpgrp(tty)? == getpgrp()
         {
             let settings = tcgetattr(tty)?;
             tcsetpgrp(tty, group)?;
             self.editor = Some((group, settings));
+            if let Some(settings) = resume_settings {
+                tcsetattr(tty, SetArg::TCSANOW, settings)?;
+            }
             // The editor may have attempted a terminal read before tcsetpgrp.
             let _ = killpg(group, Signal::SIGCONT);
         }
         Ok(())
     }
+
+    fn reclaim(&mut self) -> io::Result<()> {
+        if let (Some(tty), Some((editor, settings))) = (&self.tty, &self.editor)
+            && tcgetpgrp(tty)? == *editor
+        {
+            tcsetpgrp(tty, getpgrp())?;
+            tcsetattr(tty, SetArg::TCSANOW, settings)?;
+        }
+        self.editor = None;
+        Ok(())
+    }
+
+    fn suspend(
+        &mut self,
+        editor: Pid,
+        signal: Signal,
+        cancellation: &Cancellation,
+    ) -> io::Result<()> {
+        let stopped_without_job = || io::Error::other("editor stopped without shell job control");
+        let tty = self.tty.as_ref().ok_or_else(stopped_without_job)?;
+        let editor_has_terminal = tcgetpgrp(tty)? == editor;
+        if editor_has_terminal && matches!(signal, Signal::SIGTTIN | Signal::SIGTTOU) {
+            // The editor tried to use the tty before the initial foreground handoff.
+            killpg(editor, Signal::SIGCONT)?;
+            return Ok(());
+        }
+        let job = getpgrp();
+        let parent = Some(getppid());
+        if getpgid(parent)? == job || getsid(parent)? != getsid(None)? {
+            return Err(stopped_without_job());
+        }
+        let resume_settings = editor_has_terminal.then(|| tcgetattr(tty)).transpose()?;
+        self.reclaim()?;
+        cancellation.check()?;
+        // Stop our shell job only after restoring its terminal modes.
+        killpg(job, Signal::SIGSTOP)?;
+
+        // A background continuation leaves the tty with the shell. Wait for
+        // fg to grant the job the terminal before resuming the editor.
+        let tty = self.tty.as_ref().expect("editor terminal remains open");
+        while tcgetpgrp(tty)? != job {
+            cancellation.wait_briefly()?;
+        }
+        cancellation.check()?;
+        self.give_to(editor, resume_settings.as_ref())
+    }
 }
 
 impl Drop for EditorForeground {
     fn drop(&mut self) {
-        if let (Some(tty), Some((editor, settings))) = (&self.tty, &self.editor)
-            && tcgetpgrp(tty) == Ok(*editor)
-        {
-            let _ = tcsetpgrp(tty, getpgrp());
-            let _ = tcsetattr(tty, SetArg::TCSANOW, settings);
-        }
+        let _ = self.reclaim();
     }
 }
 
