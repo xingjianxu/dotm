@@ -324,7 +324,7 @@ pub(super) fn validate_copies(workspace: &Path, copies: &mut [Copy]) -> Result<(
             .is_none_or(|metadata| copy.replace && metadata.is_file());
         if !allowed || !occupied.insert(&copy.path) {
             return Err(Error::conflict(format!(
-                "{}: source name collision; choose another name with --as",
+                "{}: source name collision. Choose another name with --as",
                 path.display()
             )));
         }
@@ -338,7 +338,7 @@ pub(super) fn validate_copies(workspace: &Path, copies: &mut [Copy]) -> Result<(
             .any(|parent| occupied.contains(parent))
         {
             return Err(Error::conflict(format!(
-                "{}: source name collision; choose another name with --as",
+                "{}: source name collision. Choose another name with --as",
                 workspace.join(path).display()
             )));
         }

@@ -11,14 +11,18 @@ use dotm::apply;
 use dotm::bundle::{self, BundleSelector, Cache, LocatedBundle, VerifiedBundle};
 use dotm::config::{self, ConfigPaths};
 use dotm::state::{ReadBindingError, StatePaths};
+use dotm::target::withdrawal::{Candidate, Decisions, Resolution};
 use dotm::target::{
     self, AccountPlan, AccountResult, Change, DeferredResource, Difference, Issue, Plan,
     ResourceKind, ResourcePlan, Source,
 };
-use dotm::transport;
+use dotm::transport::{self, Frame};
 
 mod remote;
 mod sudo;
+mod withdrawal;
+
+use withdrawal::Terminal;
 
 const OPTIONS: &str = "[--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]";
 
@@ -29,6 +33,7 @@ struct Options<'a> {
     stdin: bool,
     sudo: bool,
     host_probe: bool,
+    withdrawal_preflight: bool,
     json: bool,
 }
 
@@ -49,6 +54,7 @@ struct Outcome {
     exit_code: u8,
     completed: Option<usize>,
     backups: BTreeMap<PathBuf, PathBuf>,
+    withdrawals: BTreeMap<PathBuf, Resolution>,
 }
 
 impl Outcome {
@@ -110,7 +116,9 @@ struct HostReport<'a> {
     accounts: &'a [AccountPlan],
     #[serde(skip_serializing_if = "<[DeferredResource]>::is_empty")]
     deferred_resources: &'a [DeferredResource],
-    delete_candidates: [(); 0],
+    delete_candidates: &'a [Candidate],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    withdrawal_results: &'a BTreeMap<PathBuf, Resolution>,
     actions: [(); 0],
     incomplete_reasons: &'a [Issue],
     errors: &'a [Issue],
@@ -149,12 +157,14 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
     let json = arguments.iter().any(|arg| arg == "--json");
     let command = if apply { "apply" } else { "plan" };
     let mut outcome = Outcome::default();
+    let mut report_apply = apply;
     let mut stderr = io::stderr().lock();
     let mut stdout = io::stdout().lock();
     let state = StatePaths::default();
     match parse_options(arguments) {
         Ok(options) if !options.hosts.is_empty() => {
-            return remote::run(options, apply, &mut stdout, &mut stderr);
+            let mut terminal = apply.then(Terminal::open).flatten();
+            return remote::run(options, apply, terminal.as_mut(), &mut stdout, &mut stderr);
         }
         Ok(options) if options.stdin => {
             let mut input = io::stdin().lock();
@@ -171,19 +181,64 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                 true
             };
             if ready {
-                match transport::receive(input) {
-                    Ok(request) if request.show_apply_plan && !(apply && json) => {
-                        outcome.failure(4, "stdin: frame_version 2 requires apply --json");
+                let frames: &[Frame] = match (apply, json, options.withdrawal_preflight) {
+                    (true, true, true) => &[
+                        Frame::Standard,
+                        Frame::ApplyPlan,
+                        Frame::LocalWithdrawalPreflight,
+                    ],
+                    (true, false, true) => &[Frame::Standard, Frame::LocalWithdrawalPreflight],
+                    (true, true, false) if !options.host_probe => {
+                        &[Frame::Standard, Frame::ApplyPlan, Frame::WithdrawalPreview]
                     }
-                    Ok(request) => {
+                    (true, true, false) => &[Frame::Standard, Frame::ApplyPlan],
+                    _ => &[Frame::Standard],
+                };
+                let request = transport::receive(&mut input, frames);
+                let request = if let Ok(request) = &request
+                    && request.frame == Frame::LocalWithdrawalPreflight
+                {
+                    outcome.set_bundle(&request.bundle, &request.sha256);
+                    preview_target(&mut outcome, &state, &request.bundle);
+                    if outcome.exit_code == 0 {
+                        sudo::write_preflight(&mut stdout, &outcome)?;
+                        match transport::receive(&mut input, &[Frame::Standard]) {
+                            Ok(next) if next.sha256 == request.sha256 => Some(Ok(next)),
+                            Ok(_) => {
+                                outcome.failure(
+                                    4,
+                                    "stdin: apply bundle differs from withdrawal preflight",
+                                );
+                                Some(Err(()))
+                            }
+                            Err(error) => {
+                                outcome.failure(error.exit_code(), error);
+                                Some(Err(()))
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(request.map_err(|error| outcome.failure(error.exit_code(), error)))
+                };
+                match request {
+                    Some(Ok(request)) if !apply && !request.decisions.entries().is_empty() => {
+                        outcome.failure(4, "stdin: deletion decisions require apply");
+                    }
+                    Some(Ok(request)) => {
                         outcome.set_bundle(&request.bundle, &request.sha256);
-                        if apply {
+                        if request.frame == Frame::WithdrawalPreview {
+                            report_apply = false;
+                        }
+                        if report_apply {
                             apply_package(
                                 &mut outcome,
                                 &state,
                                 &request.bundle,
+                                Some(&request.decisions),
                                 |outcome, plan| {
-                                    if request.show_apply_plan {
+                                    if request.frame == Frame::ApplyPlan {
                                         remote::write_apply_preview(&mut stdout, outcome, plan)?;
                                         stdout.flush()?;
                                     } else if !json {
@@ -198,7 +253,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                             preview_target(&mut outcome, &state, &request.bundle);
                         }
                     }
-                    Err(error) => outcome.failure(error.exit_code(), error),
+                    Some(Err(())) | None => {}
                 }
             }
         }
@@ -215,7 +270,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
         Err(()) => outcome.failure(2, format!("Usage: dotm {command} {OPTIONS}")),
     }
     for reason in &outcome.plan.incomplete_reasons {
-        let stage = if apply {
+        let stage = if report_apply {
             "application preflight"
         } else {
             "preview"
@@ -226,7 +281,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
         writeln!(stderr, "dotm: {error}")?;
     }
     if json {
-        write_json(&mut stdout, &outcome, apply)?;
+        write_json(&mut stdout, &outcome, report_apply)?;
     } else if let Some(completed) = outcome.completed {
         for account in &outcome.plan.accounts {
             if let Some(AccountResult::Completed) = account.creation_result {
@@ -249,6 +304,9 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                 original.display(),
                 backup.display()
             )?;
+        }
+        for (path, result) in &outcome.withdrawals {
+            writeln!(stdout, "{}: {}", path.display(), result.description())?;
         }
         let status = if outcome.exit_code == 0 {
             "succeeded"
@@ -283,6 +341,8 @@ fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
             options.sudo = true;
         } else if flag == sudo::HOST_PROBE && !options.host_probe {
             options.host_probe = true;
+        } else if flag == sudo::WITHDRAWAL_PREFLIGHT && !options.withdrawal_preflight {
+            options.withdrawal_preflight = true;
         } else if flag == "--bundle" && !options.stdin && options.selector.is_none() {
             let value = arguments
                 .next()
@@ -309,7 +369,7 @@ fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
         }
     }
     if options.stdin && (options.sudo || !options.hosts.is_empty())
-        || options.host_probe && !options.stdin
+        || (options.host_probe || options.withdrawal_preflight) && !options.stdin
     {
         return Err(());
     }
@@ -344,6 +404,7 @@ fn run_workspace(
             return Ok(None);
         }
     };
+    let mut terminal = apply.then(Terminal::open).flatten();
     let unprivileged = !nix::unistd::geteuid().is_root();
     let consider_sudo = unprivileged && (apply || options.sudo);
     let mut binding = if apply {
@@ -360,11 +421,13 @@ fn run_workspace(
             stderr,
             "dotm: sudo needed to read the machine's host binding: {error}"
         )?;
-        let Some(mut privileged) = start_sudo(outcome, apply, options.json, true) else {
+        let Some(mut privileged) =
+            start_sudo(outcome, apply, options.json, true, terminal.is_some())
+        else {
             return Ok(None);
         };
         let Some(probe) = privileged.binding()? else {
-            return finish_sudo(privileged, None, outcome, stdout);
+            return finish_sudo(privileged, None, None, outcome, stdout);
         };
         binding = Ok(probe.binding);
         target = Some(privileged);
@@ -382,20 +445,33 @@ fn run_workspace(
     )?;
     let Some(package) = package else {
         if let Some(target) = target {
-            target.finish(None, &mut io::sink())?;
+            target.finish(None, None, &mut io::sink())?;
         }
         return Ok(None);
     };
     if let Some(target) = target {
-        return finish_sudo(target, Some(&package), outcome, stdout);
+        return apply_via_sudo(target, &package, None, terminal.as_mut(), outcome, stdout);
     }
+    let mut decisions = None;
     if options.sudo && unprivileged {
         writeln!(stderr, "dotm: sudo requested for the local target")?;
     } else if apply {
+        if let Some(terminal) = &mut terminal {
+            let mut preflight = Outcome::default();
+            preview(&mut preflight, state, &package.verified);
+            if preflight.exit_code == 0 {
+                decisions = Some(terminal.confirm(
+                    &package.verified.manifest.host,
+                    &package.info.sha256,
+                    &preflight.plan.delete_candidates,
+                )?);
+            }
+        }
         let needs_sudo = apply_package(
             outcome,
             state,
             &package.verified,
+            decisions.as_ref(),
             |outcome, plan| {
                 if !options.json {
                     write_text(stdout, outcome, plan)?;
@@ -418,14 +494,28 @@ fn run_workspace(
         return Ok(None);
     }
 
-    match start_sudo(outcome, apply, options.json, false) {
-        Some(target) => finish_sudo(target, Some(&package), outcome, stdout),
+    let interactive_preflight = decisions.is_none() && terminal.is_some();
+    match start_sudo(outcome, apply, options.json, false, interactive_preflight) {
+        Some(target) => apply_via_sudo(
+            target,
+            &package,
+            decisions.as_ref(),
+            terminal.as_mut(),
+            outcome,
+            stdout,
+        ),
         None => Ok(None),
     }
 }
 
-fn start_sudo(outcome: &mut Outcome, apply: bool, json: bool, probe: bool) -> Option<sudo::Target> {
-    match sudo::Target::start(apply, json, probe) {
+fn start_sudo(
+    outcome: &mut Outcome,
+    apply: bool,
+    json: bool,
+    probe: bool,
+    withdrawal_preflight: bool,
+) -> Option<sudo::Target> {
+    match sudo::Target::start(apply, json, probe, withdrawal_preflight) {
         Ok(target) => Some(target),
         Err(error) => {
             outcome.failure(
@@ -437,13 +527,41 @@ fn start_sudo(outcome: &mut Outcome, apply: bool, json: bool, probe: bool) -> Op
     }
 }
 
-fn finish_sudo(
-    target: sudo::Target,
-    package: Option<&LocatedBundle>,
+fn apply_via_sudo(
+    mut target: sudo::Target,
+    package: &LocatedBundle,
+    decisions: Option<&Decisions>,
+    terminal: Option<&mut Terminal>,
     outcome: &mut Outcome,
     stdout: &mut impl Write,
 ) -> io::Result<Option<u8>> {
-    let (code, reported) = target.finish(package, stdout)?;
+    if let (None, Some(terminal)) = (decisions, terminal) {
+        let collected = match target.confirm(package, terminal) {
+            Ok(collected) => collected,
+            Err(error) => {
+                let _ = target.finish(None, None, &mut io::sink());
+                return Err(error);
+            }
+        };
+        return finish_sudo(
+            target,
+            collected.as_ref().map(|_| package),
+            collected.as_ref(),
+            outcome,
+            stdout,
+        );
+    }
+    finish_sudo(target, Some(package), decisions, outcome, stdout)
+}
+
+fn finish_sudo(
+    target: sudo::Target,
+    package: Option<&LocatedBundle>,
+    decisions: Option<&Decisions>,
+    outcome: &mut Outcome,
+    stdout: &mut impl Write,
+) -> io::Result<Option<u8>> {
+    let (code, reported) = target.finish(package, decisions, stdout)?;
     if !reported && code != 0 {
         outcome.failure(code, "sudo target stopped before reporting a result");
         Ok(None)
@@ -559,11 +677,12 @@ fn preview_target(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBu
 }
 
 fn preview(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBundle) {
-    let managed = state.read_managed_resources();
-    let plan = target::plan(bundle, managed.as_ref().ok());
+    let managed = state.read_managed_snapshot();
+    let plan = target::plan_with_snapshot(bundle, managed.as_ref().ok());
     outcome.plan.resources = plan.resources;
     outcome.plan.accounts = plan.accounts;
     outcome.plan.deferred_resources = plan.deferred_resources;
+    outcome.plan.delete_candidates = plan.delete_candidates;
     outcome.plan.errors.extend(plan.errors);
     outcome
         .plan
@@ -586,10 +705,16 @@ fn apply_package(
     outcome: &mut Outcome,
     state: &StatePaths,
     bundle: &VerifiedBundle,
+    decisions: Option<&Decisions>,
     display: impl FnOnce(&Outcome, &Plan) -> io::Result<()>,
     consider_sudo: bool,
 ) -> io::Result<bool> {
-    let prepared = match apply::prepare(bundle, state, Path::new(ConfigPaths::MACHINE)) {
+    let prepared = match apply::prepare_with_decisions(
+        bundle,
+        state,
+        Path::new(ConfigPaths::MACHINE),
+        decisions,
+    ) {
         Ok(prepared) => prepared,
         Err(error) => {
             outcome.failure(error.code, error.issue);
@@ -603,11 +728,15 @@ fn apply_package(
     if ready {
         display(outcome, prepared.plan())?;
     }
-    let result = prepared.execute();
+    let result = match decisions {
+        Some(decisions) => prepared.execute_with_decisions(decisions),
+        None => prepared.execute(),
+    };
     outcome.plan = result.plan;
     outcome.exit_code = result.exit_code;
     outcome.completed = ready.then_some(result.completed);
     outcome.backups = result.backups;
+    outcome.withdrawals = result.withdrawals;
     Ok(needs_sudo)
 }
 
@@ -689,7 +818,8 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
             .collect(),
         accounts: &outcome.plan.accounts,
         deferred_resources: &outcome.plan.deferred_resources,
-        delete_candidates: [],
+        delete_candidates: &outcome.plan.delete_candidates,
+        withdrawal_results: &outcome.withdrawals,
         actions: [],
         incomplete_reasons: &outcome.plan.incomplete_reasons,
         errors: &outcome.plan.errors,
@@ -757,5 +887,22 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
             }
         }
     }
+    for candidate in &plan.delete_candidates {
+        write_candidate(stdout, candidate)?;
+    }
     Ok(())
+}
+
+fn write_candidate(stdout: &mut impl Write, candidate: &Candidate) -> io::Result<()> {
+    writeln!(
+        stdout,
+        "{}: delete candidate{}{}",
+        candidate.path.display(),
+        withdrawal::candidate_note(candidate),
+        if candidate.pending {
+            " (pending decision)"
+        } else {
+            ""
+        },
+    )
 }

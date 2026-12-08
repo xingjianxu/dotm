@@ -246,4 +246,4 @@ expect 0 a-no-sensitive-copy on_a "
 expect 0 b-after snapshot_b
 cmp "$out/b-before.stdout" "$out/b-after.stdout"
 expect 0 b-final-role remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
-printf 'Import acceptance passed; both QEMU guests remain active.\n'
+printf 'Import acceptance passed. Both QEMU guests remain active.\n'

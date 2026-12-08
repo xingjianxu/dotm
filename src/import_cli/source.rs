@@ -257,7 +257,11 @@ fn read(root: &str, files: BTreeMap<String, FileStamp>) -> io::Result<BTreeMap<S
         if !relative.is_empty() && safe_relative(file).is_none() {
             return Err(io::Error::other("invalid relative source path"));
         }
-        let path = root.join(file);
+        let path = if relative.is_empty() {
+            root.clone()
+        } else {
+            root.join(file)
+        };
         let bytes = read_file(&path, &expected).map_err(|error| at(&path, error))?;
         result.insert(relative, STANDARD.encode(bytes));
     }
@@ -272,7 +276,9 @@ fn read_file(path: &Path, expected: &FileStamp) -> io::Result<Vec<u8>> {
         if current.is_file() && FileStamp::from(&current) == *expected {
             Ok(())
         } else {
-            Err(io::Error::other("source changed during import; retry"))
+            Err(io::Error::other(
+                "source changed during import. Retry the import",
+            ))
         }
     };
     unchanged(&metadata)?;

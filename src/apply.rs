@@ -6,7 +6,8 @@ use crate::bundle::VerifiedBundle;
 use crate::config;
 use crate::state::{ApplyLock, ApplyStore, StatePaths};
 use crate::target::accounts::AccountResult;
-use crate::target::{self, Issue, Plan, ResourcePlan};
+use crate::target::withdrawal::{self, Candidate, Decision, Decisions, Resolution};
+use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan};
 
 mod accounts;
 mod files;
@@ -32,6 +33,7 @@ pub struct ApplyOutcome {
     pub exit_code: u8,
     pub completed: usize,
     pub backups: BTreeMap<PathBuf, PathBuf>,
+    pub withdrawals: BTreeMap<PathBuf, Resolution>,
 }
 
 /// Prepare an application from verified bytes. The lock remains held through execution
@@ -41,6 +43,22 @@ pub fn prepare<'a>(
     state: &'a StatePaths,
     machine_path: &Path,
 ) -> Result<PreparedApply<'a>, PreflightError> {
+    prepare_with_decisions(bundle, state, machine_path, None)
+}
+
+pub fn prepare_with_decisions<'a>(
+    bundle: &'a VerifiedBundle,
+    state: &'a StatePaths,
+    machine_path: &Path,
+    decisions: Option<&Decisions>,
+) -> Result<PreparedApply<'a>, PreflightError> {
+    if decisions.is_some_and(|decisions| decisions.bundle_sha256() != bundle.sha256()) {
+        return Err(PreflightError {
+            code: 4,
+            issue: Issue::message("deletion decisions belong to a different bundle"),
+            permission_denied: false,
+        });
+    }
     let (lock, lock_issue) = match state.lock_apply() {
         Ok(lock) => (Some(lock), None),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -67,9 +85,28 @@ pub fn prepare<'a>(
         binding.as_deref(),
     )
     .map_err(config_error)?;
-    let managed = state.read_managed_resources();
+    let mut managed = state.read_managed_snapshot();
+    if let Some(lock) = &lock
+        && managed
+            .as_ref()
+            .is_ok_and(|snapshot| snapshot.has_deletion_intents)
+    {
+        let recovery_error = |error: io::Error| {
+            let permission_denied = error.kind() == io::ErrorKind::PermissionDenied;
+            PreflightError {
+                code: if permission_denied { 3 } else { 1 },
+                issue: Issue::message(error.to_string()),
+                permission_denied,
+            }
+        };
+        state.check_apply_writable().map_err(recovery_error)?;
+        let mut store = ApplyStore::open(state, lock)
+            .map_err(|error| config_error(config::Error::State(error)))?;
+        files::recover_withdrawals(&mut store).map_err(recovery_error)?;
+        managed = state.read_managed_snapshot();
+    }
     let managed_known = managed.is_ok();
-    let mut plan = target::plan(bundle, managed.as_ref().ok());
+    let mut plan = target::plan_with_snapshot(bundle, managed.as_ref().ok());
     if let Err(error) = managed {
         plan.incomplete(
             Issue::message(format!("cannot read managed resources: {error}")),
@@ -85,6 +122,23 @@ pub fn prepare<'a>(
                 plan.incomplete(issue, permission_denied);
             }
         }
+    }
+    let permission_issue = decisions.and_then(|decisions| {
+        plan.delete_candidates.iter().find_map(|candidate| {
+            let entry = decisions.get(&candidate.path)?;
+            if matches!(entry.action, Decision::Delete)
+                && entry.fingerprint == candidate.fingerprint
+            {
+                let error = files::check_withdrawal_access(candidate).err()?;
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    return Some(withdrawal_issue(&candidate.path, error));
+                }
+            }
+            None
+        })
+    });
+    if let Some(issue) = permission_issue {
+        plan.incomplete(issue, true);
     }
     if plan.errors.is_empty()
         && let Err(error) = state.check_apply_writable()
@@ -130,12 +184,27 @@ impl PreparedApply<'_> {
         self.plan.needs_privilege()
     }
 
-    pub fn execute(mut self) -> ApplyOutcome {
+    pub fn execute(self) -> ApplyOutcome {
+        self.execute_decisions(None)
+    }
+
+    pub fn execute_with_decisions(self, decisions: &Decisions) -> ApplyOutcome {
+        self.execute_decisions(Some(decisions))
+    }
+
+    fn execute_decisions(mut self, decisions: Option<&Decisions>) -> ApplyOutcome {
         let mut exit_code = self.exit_code();
+        if decisions.is_some_and(|decisions| decisions.bundle_sha256() != self.bundle.sha256()) {
+            self.plan.errors.push(Issue::message(
+                "deletion decisions belong to a different bundle",
+            ));
+            exit_code = 4;
+        }
         let mut completed = 0;
         let mut backups = BTreeMap::new();
+        let mut withdrawals = BTreeMap::new();
         if exit_code == 0
-            && let Err(issue) = self.run(&mut completed, &mut backups)
+            && let Err(issue) = self.run(decisions, &mut completed, &mut backups, &mut withdrawals)
         {
             self.plan.errors.push(issue);
             exit_code = 1;
@@ -145,13 +214,16 @@ impl PreparedApply<'_> {
             exit_code,
             completed,
             backups,
+            withdrawals,
         }
     }
 
     fn run(
         &mut self,
+        decisions: Option<&Decisions>,
         completed: &mut usize,
         backups: &mut BTreeMap<PathBuf, PathBuf>,
+        withdrawals: &mut BTreeMap<PathBuf, Resolution>,
     ) -> Result<(), Issue> {
         let state_error = |error: crate::state::ReadBindingError| Issue::message(error.to_string());
         let mut store = ApplyStore::open(
@@ -184,11 +256,14 @@ impl PreparedApply<'_> {
             }
             let managed = self
                 .state
-                .read_managed_resources()
+                .read_managed_snapshot()
                 .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
-            let refreshed = target::plan(self.bundle, Some(&managed));
+            let refreshed = target::plan_with_snapshot(self.bundle, Some(&managed));
             self.plan.resources = refreshed.resources;
             self.plan.deferred_resources = refreshed.deferred_resources;
+            self.plan.delete_candidates = refreshed.delete_candidates;
+            self.plan.retired = refreshed.retired;
+            self.plan.changed_withdrawals = refreshed.changed_withdrawals;
             if let Some(issue) = refreshed
                 .errors
                 .into_iter()
@@ -262,14 +337,66 @@ impl PreparedApply<'_> {
             })
             .map_err(|error| resource_error(resource, error))
             .and_then(|()| {
+                let fingerprint = if resource.desired.kind.kind() == ResourceKind::Directory {
+                    None
+                } else {
+                    withdrawal::observe(&resource.desired.path)
+                        .map_err(|error| resource_error(resource, error))?
+                        .filter(|object| object.kind() == resource.desired.kind.kind())
+                        .map(|object| object.metadata_fingerprint())
+                };
                 store
-                    .record_completed(run, resource)
+                    .record_completed(run, resource, fingerprint.as_deref())
                     .map_err(|error| resource_error(resource, error))
             });
             if let Err(issue) = result {
-                return Err(record_failure(&mut store, run, Some(resource), issue));
+                return Err(record_failure(
+                    &mut store,
+                    run,
+                    Some((&resource.desired.path, resource.desired.kind.kind())),
+                    issue,
+                ));
             }
             *completed += 1;
+        }
+        for (path, &kind) in &self.plan.retired {
+            if let Err(error) = store.finish_withdrawal(run, path, kind, false) {
+                return Err(record_failure(
+                    &mut store,
+                    run,
+                    Some((path, kind)),
+                    withdrawal_issue(path, error),
+                ));
+            }
+        }
+        for (path, &kind) in &self.plan.changed_withdrawals {
+            if let Err(error) = store.defer_withdrawal(path) {
+                return Err(record_failure(
+                    &mut store,
+                    run,
+                    Some((path, kind)),
+                    withdrawal_issue(path, error),
+                ));
+            }
+            withdrawals.insert(path.clone(), Resolution::SkippedChanged);
+        }
+        for candidate in &self.plan.delete_candidates {
+            let path = &candidate.path;
+            match resolve_withdrawal(&mut store, run, candidate, decisions, self.bundle.sha256()) {
+                Ok(Some(result)) => {
+                    withdrawals.insert(path.clone(), result);
+                }
+                Ok(None) => {}
+                Err(issue) => {
+                    withdrawals.insert(path.clone(), Resolution::Failed);
+                    return Err(record_failure(
+                        &mut store,
+                        run,
+                        Some((path, candidate.kind)),
+                        issue,
+                    ));
+                }
+            }
         }
         store
             .record_success(run)
@@ -297,7 +424,7 @@ fn resource_error(resource: &ResourcePlan, error: impl std::fmt::Display) -> Iss
 fn record_failure(
     store: &mut ApplyStore<'_>,
     run: i64,
-    resource: Option<&ResourcePlan>,
+    resource: Option<(&Path, ResourceKind)>,
     mut issue: Issue,
 ) -> Issue {
     if let Err(error) = store.record_failed(run, resource, &issue.message) {
@@ -306,4 +433,61 @@ fn record_failure(
             .push_str(&format!("; cannot record application failure: {error}"));
     }
     issue
+}
+
+fn withdrawal_issue(path: &Path, error: impl std::fmt::Display) -> Issue {
+    Issue {
+        path: Some(path.to_owned()),
+        attribute: Some("withdrawal"),
+        ..Issue::message(error.to_string())
+    }
+}
+
+fn resolve_withdrawal(
+    store: &mut ApplyStore<'_>,
+    run: i64,
+    candidate: &Candidate,
+    decisions: Option<&Decisions>,
+    bundle_sha256: &str,
+) -> Result<Option<Resolution>, Issue> {
+    let path = &candidate.path;
+    let state_error = |error| withdrawal_issue(path, error);
+    store.defer_withdrawal(path).map_err(state_error)?;
+    let Some(confirmation) = decisions.and_then(|decisions| decisions.get(path)) else {
+        return Ok(Some(Resolution::Deferred));
+    };
+    if matches!(confirmation.action, Decision::Defer) {
+        return Ok(Some(Resolution::Deferred));
+    }
+    let current = match withdrawal::observe(path) {
+        Ok(Some(current)) => current,
+        Ok(None) => {
+            store
+                .finish_withdrawal(run, path, candidate.kind, false)
+                .map_err(state_error)?;
+            return Ok(None);
+        }
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            return Ok(Some(Resolution::SkippedChanged));
+        }
+        Err(error) => return Err(withdrawal_issue(path, error)),
+    };
+    if confirmation.fingerprint != candidate.fingerprint
+        || confirmation.fingerprint != current.confirmation_fingerprint(path, bundle_sha256)
+    {
+        return Ok(Some(Resolution::SkippedChanged));
+    }
+    if matches!(confirmation.action, Decision::Delete) {
+        let removed = files::remove_withdrawn(store, run, path, &current)
+            .map_err(|error| withdrawal_issue(path, error))?;
+        return Ok(Some(if removed {
+            Resolution::Deleted
+        } else {
+            Resolution::SkippedChanged
+        }));
+    }
+    store
+        .finish_withdrawal(run, path, candidate.kind, false)
+        .map_err(state_error)?;
+    Ok(Some(Resolution::Kept))
 }

@@ -344,7 +344,11 @@ impl Plan<'_> {
             {
                 return Err(io::Error::other("invalid source inventory path").into());
             }
-            let path = root.join(relative);
+            let path = if item.relative.is_empty() {
+                root.clone()
+            } else {
+                root.join(relative)
+            };
             let scope_home = self
                 .inv
                 .scope_user
@@ -515,7 +519,7 @@ impl Plan<'_> {
                         })
                 {
                     return Err(Error::conflict(format!(
-                        "{}: source name is already declared; choose another name with --as",
+                        "{}: source name is already declared. Choose another name with --as",
                         companion.display()
                     )));
                 }
@@ -525,7 +529,7 @@ impl Plan<'_> {
                 });
                 if let Some((other, _)) = other_record {
                     return Err(Error::conflict(format!(
-                        "{}: source name is already used by {}; choose another name with --as",
+                        "{}: source name is already used by {}. Choose another name with --as",
                         self.resources.join(&name).display(),
                         other.path
                     )));
@@ -601,7 +605,7 @@ impl Plan<'_> {
             });
         if source::safe_relative(path).is_none() || reserved {
             return Err(Error::conflict(format!(
-                "{}: reserved or invalid source name; choose another name with --as",
+                "{}: reserved or invalid source name. Choose another name with --as",
                 self.resources.join(path).display()
             )));
         }

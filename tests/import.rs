@@ -110,6 +110,10 @@ fn rejects_collisions_and_manual_imports_without_changing_any_files() {
         &["--to-host", "lab", "--as", "renamed"],
     ));
     assert_eq!(fs::read(repo.join("hosts/lab/renamed")).unwrap(), b"fresh");
+    let evaluation = build::evaluate(repo, "lab").unwrap();
+    let imported = &evaluation.declarations[0];
+    assert_eq!(imported.arguments[0], origin.to_str().unwrap());
+
     assert_eq!(
         fs::read(repo.join("hosts/lab.rb")).unwrap(),
         b"# handwritten\n"
