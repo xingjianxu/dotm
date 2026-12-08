@@ -158,7 +158,7 @@ fn reevaluates_ruby_io_that_was_not_captured_by_the_dsl() {
     put(
         root,
         "hosts/lab.rb",
-        "file '/tmp/demo', content: File.read('value')\n",
+        "file '/tmp/demo', content: File.read(File.join('.', 'value'))\n",
     );
     put(root, "value", "first");
     let first = info(build(root, home.path(), false));
@@ -256,4 +256,52 @@ fn validates_archive_members_and_format_after_verifying_the_outer_digest() {
         verify(&[("manifest.json", br#"{"format_version":93}"#)])
             .contains("unsupported manifest format version 93")
     );
+}
+
+#[test]
+fn commits_packages_and_retries_pruning_when_an_expired_path_is_blocked() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab.rb", "file '/tmp/demo', source: 'value'\n");
+    put(root, "hosts/lab/value", "zero");
+    let first = info(build(root, home.path(), false));
+    let first_bytes = fs::read(&first.path).unwrap();
+    fs::remove_file(&first.path).unwrap();
+    fs::create_dir(&first.path).unwrap();
+    fs::write(first.path.join("keep"), b"third-party content").unwrap();
+
+    let mut latest = first.sha256.clone();
+    for value in ["one", "two", "three", "four", "five"] {
+        put(root, "hosts/lab/value", value);
+        latest = info(build(root, home.path(), false)).sha256;
+    }
+    assert!(first.path.join("keep").exists());
+
+    let index_path = first.path.parent().unwrap().join("index.json");
+    let index =
+        || serde_json::from_slice::<serde_json::Value>(&fs::read(&index_path).unwrap()).unwrap();
+    assert_eq!(index()["pending_prune"][0], first.sha256);
+    fs::remove_file(first.path.join("keep")).unwrap();
+    fs::remove_dir(&first.path).unwrap();
+    fs::write(&first.path, first_bytes).unwrap();
+
+    assert_eq!(info(build(root, home.path(), true)).sha256, latest);
+    assert!(!first.path.exists());
+    assert_eq!(index()["pending_prune"], serde_json::json!([]));
+}
+
+#[test]
+fn reuses_bundles_whose_ruby_only_joins_path_components() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "file '/tmp/demo', content: File.join('a', 'b')\n",
+    );
+
+    let first = info(build(root, home.path(), false));
+    assert_eq!(info(build(root, home.path(), true)).sha256, first.sha256);
 }

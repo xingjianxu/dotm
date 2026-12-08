@@ -133,6 +133,9 @@ module Dotm
         next if event.path == __FILE__
 
         owner = event.defined_class
+        # Built-in File.join only combines path components; Ruby callbacks are still traced.
+        next if event.event == :c_call && owner == File.singleton_class && event.method_id == :join
+
         if INPUT_CLASSES.include?(owner) || INPUT_METHODS[owner]&.include?(event.method_id) || event.self.equal?(ENV)
           # The snapshot covers the DSL's own reads. A path and the bytes read
           # are unavailable here for arbitrary Ruby and subprocess inputs.

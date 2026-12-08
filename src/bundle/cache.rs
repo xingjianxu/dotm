@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -51,6 +52,8 @@ pub struct Cache {
 struct Index {
     version: u32,
     entries: Vec<IndexEntry>,
+    #[serde(default)]
+    pending_prune: BTreeSet<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -88,16 +91,18 @@ impl Cache {
         let workspace_id = workspace_id(&workspace);
         {
             let _lock = self.lock()?;
-            let index = self.read_index()?;
+            let mut index = self.read_index()?;
             for entry in index.entries.iter().rev() {
                 if entry.is_current(&workspace, &workspace_id, host) {
                     let path = self.bundle_path(&entry.sha256);
                     if let Ok(bytes) = fs::read(&path)
                         && let Ok(located) = entry.locate(path, bytes)
                     {
+                        let mut logs = Vec::new();
+                        self.retry_prune(&mut index, &mut logs);
                         return Ok(BuildOutput {
                             info: located.info,
-                            logs: Vec::new(),
+                            logs,
                         });
                     }
                 }
@@ -111,7 +116,7 @@ impl Cache {
             manifest,
             bytes,
             inputs,
-            logs,
+            mut logs,
         } = encode(evaluation, &workspace_id)?;
         let entry = IndexEntry {
             sha256: sha256(&bytes),
@@ -128,17 +133,11 @@ impl Cache {
         let info = entry.info(self.bundle_path(&entry.sha256));
         write_atomic(&info.path, &bytes)?;
         index.entries.retain(|old| old.sha256 != entry.sha256);
+        index.pending_prune.remove(&entry.sha256);
         index.entries.push(entry);
-        let expired = index.expire(host);
-        let data = serde_json::to_vec(&index).map_err(io::Error::other)?;
-        write_atomic(&self.root.join("index.json"), &data)?;
-
-        for digest in expired {
-            match fs::remove_file(self.bundle_path(&digest)) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-                _ => {}
-            }
-        }
+        index.expire(host);
+        self.write_index(&index)?;
+        self.retry_prune(&mut index, &mut logs);
         Ok(BuildOutput { info, logs })
     }
 
@@ -192,11 +191,48 @@ impl Cache {
                 .ok()
                 .filter(|index| {
                     index.version == INDEX_VERSION
-                        && index.entries.iter().all(|entry| is_sha256(&entry.sha256))
+                        && index.entries.iter().all(|entry| {
+                            is_sha256(&entry.sha256) && !index.pending_prune.contains(&entry.sha256)
+                        })
+                        && index.pending_prune.iter().all(|digest| is_sha256(digest))
                 })
                 .unwrap_or_default()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Index::default()),
             Err(error) => Err(error),
+        }
+    }
+
+    fn write_index(&self, index: &Index) -> io::Result<()> {
+        let data = serde_json::to_vec(index).map_err(io::Error::other)?;
+        write_atomic(&self.root.join("index.json"), &data)
+    }
+
+    fn retry_prune(&self, index: &mut Index, logs: &mut Vec<u8>) {
+        // Keep pending work on disk until cleanup completes. Missing files are already pruned.
+        let pending = index.pending_prune.len();
+        index.pending_prune.retain(|digest| {
+            let path = self.bundle_path(digest);
+            match remove_expired(&path) {
+                Ok(()) => false,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => {
+                    logs.extend_from_slice(
+                        format!(
+                            "dotm: cannot prune cached package {}: {error}\n",
+                            path.display()
+                        )
+                        .as_bytes(),
+                    );
+                    true
+                }
+            }
+        });
+        if index.pending_prune.len() != pending
+            && let Err(error) = self.write_index(index)
+        {
+            logs.extend_from_slice(
+                format!("dotm: cannot save cache cleanup results: {error}\n").as_bytes(),
+            );
         }
     }
 
@@ -218,13 +254,13 @@ impl Default for Index {
         Self {
             version: INDEX_VERSION,
             entries: Vec::new(),
+            pending_prune: BTreeSet::new(),
         }
     }
 }
 
 impl Index {
-    fn expire(&mut self, host: &str) -> Vec<String> {
-        let mut expired = Vec::new();
+    fn expire(&mut self, host: &str) {
         let mut remaining = self
             .entries
             .iter()
@@ -232,13 +268,12 @@ impl Index {
             .count();
         self.entries.retain(|entry| {
             if entry.host == host && remaining > BUNDLES_PER_HOST {
-                expired.push(entry.sha256.clone());
+                self.pending_prune.insert(entry.sha256.clone());
                 remaining -= 1;
                 return false;
             }
             true
         });
-        expired
     }
 }
 
@@ -274,6 +309,14 @@ impl IndexEntry {
             bytes,
             verified,
         })
+    }
+}
+
+fn remove_expired(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.file_type().is_file() {
+        fs::remove_file(path)
+    } else {
+        Err(io::Error::other("cache path is not a regular file"))
     }
 }
 
