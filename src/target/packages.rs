@@ -273,6 +273,14 @@ fn check_aur_sudo(account: &User) -> io::Result<()> {
         // The same policy rule applies to every pacman argument list in this case.
         // The list operation reports its tag without running pacman.
         let matched = list().args(["-u", "root", "--", PACMAN]).output()?;
+        // A denied sudoers command listing exits 1 without printing a rule.
+        // Diagnostic output may instead indicate a problem listing the policy.
+        if matched.status.code() == Some(1)
+            && matched.stdout.is_empty()
+            && matched.stderr.is_empty()
+        {
+            return Err(error());
+        }
         let details = String::from_utf8_lossy(&matched.stdout);
         let password_required = details.lines().any(|line| {
             line.trim_start()

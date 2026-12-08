@@ -130,6 +130,14 @@ root_a 'cp /var/log/pacman.log /var/tmp/dotm-issue14-pacman-before'
 before_a=$(db_sha a)
 aur_rules <<'SUDOERS'
 alice ALL=(root) NOPASSWD: /usr/bin/true
+SUDOERS
+result 3 no-pacman-permission root_a '/usr/bin/dotm apply --json'
+package_plan no-pacman-permission 'xorg-font-util' hello alice
+grep -F 'lacks non-interactive sudo permission' "$out/no-pacman-permission.stderr"
+[[ $(db_sha a) == "$before_a" ]]
+admin_a 'cmp /var/log/pacman.log /var/tmp/dotm-issue14-pacman-before'
+aur_rules <<'SUDOERS'
+alice ALL=(root) NOPASSWD: /usr/bin/true
 alice ALL=(root) PASSWD: /usr/bin/pacman
 SUDOERS
 result 3 denied-build-account root_a '/usr/bin/dotm apply --json'
