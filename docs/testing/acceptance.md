@@ -71,6 +71,8 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 
 ## 第一版其余能力的集成验收
 
+用 [`tests/e2e/packages.sh`](../../tests/e2e/packages.sh) 单独复跑软件包补装。在新建的 Arch 双机组准备两份 dotm 原生包（一份为本次构建，一份为软件包能力实现前的构建），在 A 安装 `paru`，确认 A 有 `base-devel`，A、B 均有 `sqlite`。脚本使用实际 pacman 本地库、快照同步库和 AUR 的 `hello`，并在本机镜像替身返回 404 时核对失败和 SQLite 记录。运行在 `/data/dotm/runs/<run-id>/package-acceptance/` 保存包摘要、命令退出码、软件包日志和无 Ruby 的 B 核验。双机保留用于复查。
+
 | 场景 | 通过条件 |
 |---|---|
 | dotm 本地设置 | 两份 TOML 都不存在时验证默认行为。以两个账号验证共用一个 host、各自使用自己的 repo 和 jobs。验证仓库内优先选当前工作区、仓库外按 repo 查找、jobs 为 1 时串行。删除 host 预设后绑定仍有效，手工改成异名时本地和 SSH 的预览与应用均报错。 |
