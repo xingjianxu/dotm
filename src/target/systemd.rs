@@ -1,0 +1,566 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use nix::unistd::{Uid, User};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::build::Declaration;
+use crate::bundle::{BlobContent, VerifiedBundle};
+use crate::state::WithdrawalRecords;
+
+use super::actions::{Action, ActionStatus, PendingAction, identity};
+use super::{DeferredResource, Issue, Plan, ResourceKind, Source, TargetUser, resolve};
+
+mod manager;
+pub use manager::Manager;
+
+// A private journal key. User action names cannot contain NUL.
+pub(crate) const RELOAD_KEY: &str = "\0systemd-daemon-reload";
+
+#[derive(Debug, Serialize)]
+pub struct Setting {
+    pub before: Option<bool>,
+    pub after: bool,
+    pub sources: Vec<Source>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Unit {
+    pub name: String,
+    pub account: Option<String>,
+    pub enabled: Option<Setting>,
+    pub running: Option<Setting>,
+    pub manager_online: Option<bool>,
+    #[serde(skip)]
+    pub(crate) manager: Manager,
+}
+
+impl Unit {
+    pub(crate) fn issue(&self, attribute: &'static str, message: impl std::fmt::Display) -> Issue {
+        Issue {
+            path: None,
+            attribute: Some(attribute),
+            message: format!(
+                "systemd unit {} ({}): {message}",
+                self.name,
+                self.manager.name()
+            ),
+            sources: match attribute {
+                "enabled" => self.enabled.as_ref(),
+                "running" => self.running.as_ref(),
+                _ => None,
+            }
+            .map_or_else(Vec::new, |setting| setting.sources.clone()),
+        }
+    }
+
+    pub fn unavailable_running(&self) -> bool {
+        self.manager_online == Some(false)
+            && self.running.as_ref().is_some_and(|setting| setting.after)
+    }
+
+    pub(crate) fn change_enablement(
+        &mut self,
+        prepare: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(setting) = &mut self.enabled else {
+            return Ok(());
+        };
+        let enabled = self.manager.enabled(&self.name)?;
+        setting.before = Some(enabled);
+        if enabled == setting.after {
+            return Ok(());
+        }
+        prepare()?;
+        let operation = if setting.after { "enable" } else { "disable" };
+        manager::checked(
+            operation,
+            self.manager
+                .command(true)?
+                .args(["--no-reload", operation, "--", &self.name])
+                .output()?,
+        )?;
+        if self.manager.enabled(&self.name)? != setting.after {
+            return Err(io::Error::other(
+                "systemctl did not attain requested enablement",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn change_running(&mut self) -> io::Result<()> {
+        let Some(setting) = &mut self.running else {
+            return Ok(());
+        };
+        let online = self.manager.online()?;
+        self.manager_online = Some(online);
+        if !online {
+            setting.before = Some(false);
+            return if setting.after {
+                Err(io::Error::other(
+                    "user manager is offline; start a login session or explicitly configure linger",
+                ))
+            } else {
+                Ok(())
+            };
+        }
+        let running = self.manager.running(&self.name)?;
+        setting.before = Some(running);
+        if running == setting.after {
+            return Ok(());
+        }
+        let operation = if setting.after { "start" } else { "stop" };
+        manager::checked(
+            operation,
+            self.manager
+                .command(false)?
+                .args([operation, "--", &self.name])
+                .output()?,
+        )?;
+        if self.manager.running(&self.name)? != setting.after {
+            return Err(io::Error::other(
+                "systemctl did not attain requested active state",
+            ));
+        }
+        Ok(())
+    }
+}
+
+type UnitDeclarations<'a> =
+    BTreeMap<(Option<u32>, String), (Manager, Vec<&'a Declaration<BlobContent>>)>;
+
+pub(super) fn plan(
+    bundle: &VerifiedBundle,
+    withdrawals: Option<&WithdrawalRecords>,
+    pending: &[PendingAction],
+    report: &mut Plan,
+) {
+    let units = collect_units(bundle, report);
+    let mut managers = BTreeMap::from([(None, Manager::system())]);
+    managers.extend(
+        units
+            .iter()
+            .map(|((uid, _), (manager, _))| (*uid, manager.clone())),
+    );
+    let user_names: BTreeSet<_> = report
+        .resources
+        .iter()
+        .filter(|resource| could_be_user_path(&resource.desired.path))
+        .filter_map(|resource| {
+            resource
+                .desired
+                .user
+                .as_ref()
+                .map(|user| user.name.as_str())
+        })
+        .chain(withdrawals.into_iter().flat_map(|previous| {
+            previous
+                .previous
+                .iter()
+                .filter(|(path, _)| could_be_user_path(path))
+                .filter_map(|(_, attrs)| attrs.target_user.as_deref())
+        }))
+        .chain(
+            pending
+                .iter()
+                .filter(|entry| entry.name == RELOAD_KEY && !entry.account.is_empty())
+                .map(|entry| entry.account.as_str()),
+        )
+        .collect();
+    for name in user_names {
+        if let Ok(Some(user)) = TargetUser::lookup(name) {
+            managers
+                .entry(Some(user.uid))
+                .or_insert_with(|| Manager::for_user(user));
+        }
+    }
+    for ((_, name), (manager, declarations)) in units {
+        if let Some(unit) = observe(name, manager, &declarations, report) {
+            report.systemd_units.push(unit);
+        }
+    }
+    let mut reloads = BTreeMap::new();
+    for resource in &report.resources {
+        let path = &resource.desired.path;
+        if resource.desired.kind.kind() != ResourceKind::Directory {
+            let changed = resource
+                .diff
+                .iter()
+                .any(|diff| matches!(diff.attribute, "type" | "content" | "to"));
+            watch(&mut reloads, &mut managers, path, changed);
+        }
+    }
+    for candidate in &report.delete_candidates {
+        watch(&mut reloads, &mut managers, &candidate.path, false);
+    }
+    for unit in &report.systemd_units {
+        if let Some(setting) = &unit.enabled {
+            let action = reload(&mut reloads, &unit.manager);
+            let path = unit.manager.unit_dir().join(&unit.name);
+            action.watch.insert(path.clone());
+            if setting.before != Some(setting.after) {
+                action.add_trigger(&path, ActionStatus::Pending);
+            }
+        }
+    }
+    for entry in pending.iter().filter(|entry| entry.name == RELOAD_KEY) {
+        let Some(manager) = managers.values().find(|manager| {
+            manager.user.as_ref().map_or("", |user| user.name.as_str()) == entry.account
+        }) else {
+            continue;
+        };
+        let action = reload(&mut reloads, manager);
+        action.watch.insert(entry.path.clone());
+        if let Some(recorded) = &entry.identity {
+            match identity::published(&entry.path, recorded) {
+                Ok(true) => (),
+                Ok(false) => continue,
+                Err(error) => {
+                    report.incomplete(
+                        Issue::message(format!(
+                            "cannot recover systemd reload of {} after writing {}: {error}",
+                            manager.name(),
+                            entry.path.display()
+                        )),
+                        error.kind() == io::ErrorKind::PermissionDenied,
+                    );
+                    continue;
+                }
+            }
+        }
+        action.add_trigger(&entry.path, entry.status);
+    }
+    report.actions.extend(reloads.into_values());
+}
+
+fn collect_units<'a>(bundle: &'a VerifiedBundle, report: &mut Plan) -> UnitDeclarations<'a> {
+    let mut units = BTreeMap::new();
+    let mut users = BTreeMap::new();
+    for declaration in bundle
+        .manifest
+        .declarations
+        .iter()
+        .filter(|declaration| declaration.kind == "systemd_unit")
+    {
+        let source = resolve::source(declaration, None);
+        let invalid = |report: &mut Plan, message| {
+            report.errors.push(Issue {
+                attribute: Some("systemd_unit"),
+                sources: vec![source.clone()],
+                ..Issue::message(message)
+            })
+        };
+        let [Value::String(name)] = declaration.arguments.as_slice() else {
+            invalid(report, "systemd_unit requires one service or timer name");
+            continue;
+        };
+        if !valid_name(name)
+            || declaration
+                .attributes
+                .keys()
+                .any(|key| !matches!(key.as_str(), "scope" | "enabled" | "running"))
+        {
+            invalid(report, "invalid systemd unit name or attribute");
+            continue;
+        }
+        let account = declaration.target_user.as_deref();
+        let manager = match declaration.attributes.get("scope").and_then(Value::as_str) {
+            Some("system") => Some(Manager::system()),
+            Some("user")
+                if account.is_some_and(|name| !name.is_empty() && !name.contains('\0')) =>
+            {
+                let account = account.expect("user unit has an account");
+                if !users.contains_key(account) {
+                    match Manager::account(account) {
+                        Ok(found) => {
+                            users.insert(account, found);
+                        }
+                        Err(error) => {
+                            report.incomplete(
+                                Issue {
+                                    attribute: Some("systemd_unit"),
+                                    sources: vec![source.clone()],
+                                    ..Issue::message(format!(
+                                        "cannot resolve account {account:?} for {name}: {error}"
+                                    ))
+                                },
+                                error.kind() == io::ErrorKind::PermissionDenied,
+                            );
+                            continue;
+                        }
+                    }
+                }
+                match users[account].clone() {
+                    Some(manager) => Some(manager),
+                    None if report
+                        .accounts
+                        .iter()
+                        .any(|pending| pending.name == account && pending.create) =>
+                    {
+                        report.deferred_resources.push(DeferredResource {
+                            account: account.to_owned(),
+                            path: PathBuf::from(name),
+                            attribute: "systemd_unit",
+                            sources: vec![source],
+                        });
+                        None
+                    }
+                    None => {
+                        report.incomplete(
+                            Issue {
+                                attribute: Some("systemd_unit"),
+                                sources: vec![source],
+                                ..Issue::message(format!(
+                                    "account {account:?} for unit {name} does not exist"
+                                ))
+                            },
+                            false,
+                        );
+                        None
+                    }
+                }
+            }
+            _ => {
+                invalid(
+                    report,
+                    "systemd_unit requires system scope or a target user",
+                );
+                None
+            }
+        };
+        if let Some(manager) = manager {
+            units
+                .entry((manager.user.as_ref().map(|user| user.uid), name.clone()))
+                .or_insert_with(|| (manager, Vec::new()))
+                .1
+                .push(declaration);
+        }
+    }
+    units
+}
+
+fn observe(
+    name: String,
+    manager: Manager,
+    declarations: &[&Declaration<BlobContent>],
+    report: &mut Plan,
+) -> Option<Unit> {
+    let mut sources = BTreeMap::new();
+    let path = Path::new(&name);
+    let mut select = |attribute| {
+        let candidates = resolve::attributes(
+            declarations,
+            path,
+            attribute,
+            |value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| "expected true or false".into())
+            },
+            report,
+        );
+        let after = *resolve::select(&candidates, path, attribute, &mut sources, report)?;
+        Some(Setting {
+            before: None,
+            after,
+            sources: sources.remove(attribute).unwrap_or_default(),
+        })
+    };
+    let enabled = select("enabled");
+    let running = select("running");
+    if enabled.is_none() && running.is_none() {
+        return None;
+    }
+    let mut unit = Unit {
+        name,
+        account: manager.user.as_ref().map(|user| user.name.clone()),
+        enabled,
+        running,
+        manager_online: None,
+        manager,
+    };
+    if let Some(setting) = &mut unit.enabled {
+        match unit.manager.enabled(&unit.name) {
+            Ok(enabled) => setting.before = Some(enabled),
+            Err(error) => report.incomplete(
+                unit.issue("enabled", &error),
+                error.kind() == io::ErrorKind::PermissionDenied,
+            ),
+        }
+    }
+    if let Some(setting) = &mut unit.running {
+        match unit.manager.online().and_then(|online| {
+            unit.manager_online = Some(online);
+            if online {
+                unit.manager.running(&unit.name)
+            } else {
+                Ok(false)
+            }
+        }) {
+            Ok(running) => setting.before = Some(running),
+            Err(error) => report.incomplete(
+                unit.issue("running", &error),
+                error.kind() == io::ErrorKind::PermissionDenied,
+            ),
+        }
+    }
+    Some(unit)
+}
+
+fn reload<'a>(reloads: &'a mut BTreeMap<Option<u32>, Action>, manager: &Manager) -> &'a mut Action {
+    reloads
+        .entry(manager.user.as_ref().map(|user| user.uid))
+        .or_insert_with(|| Action {
+            name: "daemon-reload".to_owned(),
+            account: manager.user.as_ref().map(|user| user.name.clone()),
+            paths: BTreeSet::new(),
+            status: None,
+            timeout: 120,
+            sources: vec![Source {
+                path: String::new(),
+                line: 0,
+                feature_calls: Vec::new(),
+                content_origin: None,
+            }],
+            watch: BTreeSet::new(),
+            command: vec![],
+            user: manager.user.clone(),
+            systemd_manager: Some(manager.clone()),
+        })
+}
+
+fn watch(
+    reloads: &mut BTreeMap<Option<u32>, Action>,
+    managers: &mut BTreeMap<Option<u32>, Manager>,
+    path: &Path,
+    changed: bool,
+) {
+    if could_be_user_path(path) && !managers.values().any(|manager| affects(manager, path)) {
+        // An absolute file declaration can supply a user unit. Match it to the
+        // account's real home or an existing owner, then check its config dir.
+        let home_owner = path
+            .ancestors()
+            .find(|part| part.file_name().is_some_and(|name| name == ".config"))
+            .and_then(Path::parent)
+            .and_then(|home| std::fs::metadata(home).ok())
+            .map(|metadata| metadata.uid());
+        let file_owner = || {
+            super::withdrawal::observe(path)
+                .ok()
+                .flatten()
+                .map(|object| object.metadata.uid())
+        };
+        if let Some(uid) = home_owner.or_else(file_owner)
+            && let std::collections::btree_map::Entry::Vacant(slot) = managers.entry(Some(uid))
+            && let Ok(Some(user)) = User::from_uid(Uid::from_raw(uid))
+            && let Ok(Some(manager)) = Manager::account(&user.name)
+        {
+            slot.insert(manager);
+        }
+    }
+    for manager in managers.values().filter(|manager| affects(manager, path)) {
+        let action = reload(reloads, manager);
+        action.watch.insert(path.to_owned());
+        if changed {
+            action.add_trigger(path, ActionStatus::Pending);
+        }
+    }
+}
+
+fn could_be_user_path(path: &Path) -> bool {
+    path.parent().is_some_and(|parent| {
+        parent.ends_with("systemd/user")
+            || parent.ends_with("environment.d")
+            || parent
+                .parent()
+                .is_some_and(|path| path.ends_with("systemd/user"))
+    })
+}
+
+fn affects(manager: &Manager, path: &Path) -> bool {
+    if manager.user.is_some()
+        && path.parent() == Some(manager.config_home().join("environment.d").as_path())
+    {
+        return path
+            .extension()
+            .is_some_and(|extension| extension == "conf");
+    }
+    let unit_dir = manager.unit_dir();
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if parent == unit_dir {
+        return path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(unit_suffix);
+    }
+    if parent.parent() != Some(unit_dir.as_path()) {
+        return false;
+    }
+    let Some((unit, directory_type)) = parent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.rsplit_once('.'))
+    else {
+        return false;
+    };
+    if !unit_suffix(unit.rsplit('.').next().unwrap_or(unit)) {
+        return false;
+    }
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    match directory_type {
+        "d" => extension == Some("conf"),
+        "wants" | "requires" | "upholds" => extension.is_some_and(unit_suffix),
+        _ => false,
+    }
+}
+
+fn unit_suffix(suffix: &str) -> bool {
+    matches!(
+        suffix,
+        "service"
+            | "timer"
+            | "socket"
+            | "target"
+            | "mount"
+            | "automount"
+            | "swap"
+            | "slice"
+            | "scope"
+            | "path"
+            | "device"
+    )
+}
+
+fn valid_name(name: &str) -> bool {
+    let Some((base, suffix)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if !matches!(suffix, "service" | "timer")
+        || name.len() > 255
+        || base.is_empty()
+        || base.starts_with('@')
+        || base.bytes().filter(|byte| *byte == b'@').count() > 1
+    {
+        return false;
+    }
+    let mut bytes = base.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'\\' {
+            if bytes.next() != Some(b'x')
+                || !bytes.next().is_some_and(|byte| byte.is_ascii_hexdigit())
+                || !bytes.next().is_some_and(|byte| byte.is_ascii_hexdigit())
+            {
+                return false;
+            }
+        } else if !byte.is_ascii_alphanumeric() && !matches!(byte, b'.' | b'_' | b':' | b'@' | b'-')
+        {
+            return false;
+        }
+    }
+    true
+}

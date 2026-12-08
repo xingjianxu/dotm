@@ -19,6 +19,7 @@ pub use cache::{BuildOutput, BundleInfo, BundleSelector, Cache, LocatedBundle};
 const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
 const ACTION_CAPABILITY: &str = "action";
+const SYSTEMD_CAPABILITY: &str = "systemd_unit";
 const ENV_CAPABILITY: &str = "env";
 const PACKAGES_CAPABILITY: &str = "packages";
 
@@ -52,6 +53,7 @@ fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
         declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
+        declared(SYSTEMD_CAPABILITY).then_some(SYSTEMD_CAPABILITY),
     ]
     .into_iter()
     .flatten()
@@ -522,9 +524,9 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     let valid = match manifest.format_version {
         FORMAT_VERSION => {
             manifest.required_capabilities.is_empty()
-                && !required.iter().any(|capability| {
-                    matches!(capability.as_str(), ACTION_CAPABILITY | ENV_CAPABILITY)
-                })
+                && required
+                    .iter()
+                    .all(|capability| capability == PACKAGES_CAPABILITY)
         }
         CAPABILITY_FORMAT_VERSION => {
             !required.is_empty() && manifest.required_capabilities == required
