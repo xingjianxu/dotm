@@ -63,7 +63,7 @@ Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋
 
 | 用途 | 写入及读取约定 |
 |---|---|
-| PAM 登录环境 | 普通字面变量生成 `/etc/dotm/environment/pam/system.env` 和 `users/<uid>.env`；涉及 `PATH` 的 `prepend`/`append` 动态拼接时，另生成符合 `pam_env.conf` 语法的 `/etc/dotm/environment/pam/system.conf` 和 `users/<uid>.conf`（利用 `PATH OVERRIDE=...:${PATH}:...` 叠加既有值）。所有文件及父目录由 root 管理，普通账号不能改写，PAM 引用路径绝不指向用户家目录。 |
+| PAM 登录环境 | 普通字面变量生成 `/etc/dotm/environment/pam/system.env` 和 `users/<uid>.env`；涉及 `PATH` 的 `prepend`/`append` 动态拼接时，另生成符合 `pam_env.conf` 语法的 `/etc/dotm/environment/pam/system.conf` 和 `users/<uid>.conf`（利用 `PATH OVERRIDE=...:${PATH}:...` 叠加既有值）。所有文件及父目录由 root 管理，普通账号不能改写，PAM 引用路径绝不指向用户家目录。预检同时核对当前包对活动或仍被引用路径及其祖先所声明的最终类型和权限，避免由同包的目录声明放宽保护。 |
 | systemd 用户服务 | 按上表生成 `60-dotm-system.conf` 和 `70-dotm-user.conf`。用户片段只含该账号的覆盖项。`PATH` 的 `prepend`/`append` 使用 systemd `environment.d` 原生支持的 `${PATH:+:${PATH}}` 语法安全拼接。按目标用户管理器启动时采用的 XDG 配置目录定位，避免使用发起端或 sudo 进程自己的 XDG 值。预览按每个键实际所属的文件优先级，报告较高优先级的配置对已知账号的覆盖及其声明来源。已知账号包括声明了用户环境或 systemd 用户单元的账号，覆盖检查也包含这些账号继承的系统键。 |
 | 指定的服务 | 在对应系统或用户 unit 配置目录写 `<unit>.d/60-dotm-environment.conf`。其 `[Service]` 段通过 `EnvironmentFile=` 指向独立的值文件。系统服务的值文件在 `/etc/dotm/environment/units/`；用户服务的值文件在该账号实际配置目录下的 `dotm/environment/units/`。文件名由经校验的 unit 标识编码得到，路径按 systemd 规则转义。由于 `EnvironmentFile=` 不支持运行期变量展开，unit 专用 `PATH` 仅接受完整替换，或在预检时基于已知基准拼接；遇到不支持的动态 `prepend`/`append` 直接在预检报错。只接受适用的 `.service`，定时任务的环境写到被触发的服务。 |
 | 显式启动程序 | 系统默认值另写 `/etc/dotm/environment/exec.json`。有覆盖项的用户另有一份仅自己可读写的 `~/.local/state/dotm/environment.json`，固定相对路径以目标账号的实际家目录为准。两份 JSON 均含格式版本、普通变量映射和结构化的 `path` 规则（`replace` 或 `prepend`/`append` 数组），由 `env exec` 在进程启动时直接叠加到继承环境。用户文件只供该账号的 `env exec` 使用，PAM、提权过程和系统服务均不读取它。 |
@@ -81,9 +81,9 @@ Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋
 ## PAM 登录入口接入规范（第一版 Arch 白名单）
 
 1. **白名单与只读厂商文件处理。** 第一版仅对 Arch Linux 标准布局的白名单 PAM 服务执行自动接入（包含 `login`、`sshd` 以及常见标准显示管理器如 `sddm`、`gdm-password`、`lightdm`）。按 PAM 查找顺序先查 `/etc/pam.d/<服务>`，若仅存在 `/usr/lib/pam.d/<服务>` 中的发行版厂商只读文件，则先将其完整复制到 `/etc/pam.d/<服务>`（属 `root:root`、模式 `0644`）再插入受管标记块，绝不修改 `/usr/lib/pam.d/` 下的厂商文件，也不改动公共 `system-login`。
-2. **明确落点与 `pam_env` 安全参数。** 在受支持服务的 `session` 段中，将带标记的 `session optional substack dotm-env-session` 置于 `pam_systemd.so` 之前（或无 `pam_systemd` 时置于 `session` 段既有 `pam_env` 之后），确保 systemd 用户会话初始化及后续登录 shell 均可见新变量，且 `optional` 保证环境变量加载异常不会锁死登录。独立片段 `/etc/pam.d/dotm-env-session` 中的每条 `pam_env.so` 均显式指定 `conffile=/dev/null readenv=1 user_readenv=0 envfile=...`（使用 `pam_env.conf` 处理 `PATH` 拼接时则显式指定 `conffile=/etc/dotm/environment/pam/... readenv=0 user_readenv=0`），杜绝二次导入系统默认 `/etc/security/pam_env.conf` 或读取用户可写文件。对 SSH 核对服务端有效配置的 `UsePAM yes`。
+2. **明确落点与 `pam_env` 安全参数。** 在受支持服务的 `session` 段中，将带标记的 `session substack dotm-env-session` 置于 `pam_systemd.so` 之前（或无 `pam_systemd` 时置于 `session` 段既有 `pam_env` 之后），确保 systemd 用户会话初始化及后续登录 shell 均可见新变量。Linux-PAM 的 `substack` 本身占用控制字段，片段内环境读取规则使用 `optional`。标准公共栈通过 `include` 间接调用 `pam_systemd` 时，在登录入口的对应 `include` 前插入，不改动公共栈。独立片段 `/etc/pam.d/dotm-env-session` 中的每条 `pam_env.so` 均显式指定 `conffile=/dev/null readenv=1 user_readenv=0 envfile=...`（使用 `pam_env.conf` 处理 `PATH` 拼接时则显式指定 `conffile=/etc/dotm/environment/pam/... readenv=0 user_readenv=0`），杜绝二次导入系统默认 `/etc/security/pam_env.conf` 或读取用户可写文件。对 SSH 核对服务端有效配置的 `UsePAM yes`。Arch 基线的 `pam_env` 会在井号处截断字面值，PAM 启用时在预检中拒绝该变量和来源。若动态 PATH 叠加前 PAM 句柄没有可用 PATH，先使用 `/usr/local/sbin:/usr/local/bin:/usr/bin` 作为登录阶段的基础值，避免引入空搜索项；声明的完整替换不使用该缺省。
 3. **非标准布局保护。** 预检核对目标服务是否匹配标准 Arch 布局模板（包括文件归属、所需模块与插入锚点）。遇到不在白名单内的服务、包含复杂跳转或提前返回逻辑的自定义 PAM 栈、或无法确认锚点的配置时，**拒绝自动修改**，在错误报告中列出发现的实际文件路径，并直接输出供管理员参考的手工接入配置片段。
-4. **修改、冲突与撤回。** 独立片段稳定落盘后才接入各登录服务。现有文件只管理标记块，修改前复核原文，首次修改 `/etc/pam.d/` 既有文件按[首次覆盖备份](target.md#backups)备份。发现块内被手工改动或存在重复标记时报告冲突并停止，绝不将整个登录入口列入删除候选。撤回单个登录入口时只移除其标记块；最后一个引用解除后，才可清理私有规则与数据文件。整个过程无需重启 sshd，也不中断已有会话。
+4. **修改、冲突与撤回。** 独立片段稳定落盘后才接入各登录服务。现有文件只管理标记块，保留权限模式并在修改前复核原文，首次修改 `/etc/pam.d/` 既有文件按[首次覆盖备份](target.md#backups)备份。发现块内被手工改动或存在重复标记时报告冲突并停止，绝不将整个登录入口列入删除候选。撤回单个登录入口时只移除其标记块；最后一个引用解除后，才可清理私有规则与数据文件。整个过程无需重启 sshd，也不中断已有会话。
 
 ## 服务生效、撤回与 env exec
 

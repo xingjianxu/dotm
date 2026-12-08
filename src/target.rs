@@ -23,6 +23,7 @@ pub(crate) mod accounts;
 pub mod actions;
 pub mod environment;
 pub(crate) mod packages;
+pub(crate) mod pam;
 mod resolve;
 pub(crate) mod sensitive;
 pub mod systemd;
@@ -213,6 +214,8 @@ pub struct Plan {
     pub actions: Vec<actions::Action>,
     pub systemd_units: Vec<systemd::Unit>,
     pub environment: Vec<environment::EnvironmentPlan>,
+    pub(crate) pam_edits: BTreeMap<PathBuf, pam::Edit>,
+    pub pam_login: Option<&'static str>,
     pub deferred_resources: Vec<DeferredResource>,
     pub resources: Vec<ResourcePlan>,
     pub delete_candidates: Vec<withdrawal::Candidate>,
@@ -297,10 +300,12 @@ fn plan_resources(
     let layers = environment::resources(bundle, &mut desired, withdrawals, &mut report);
     let units = systemd::collect_units(bundle, &mut report);
     systemd::environment_resources(&layers, &units, &mut desired, &mut report);
+    let reserved = pam::resources(bundle, &layers, &mut desired, withdrawals, &mut report);
     // Also reserve paths whose declarations could not be resolved.
     let declared = desired
         .keys()
         .cloned()
+        .chain(reserved)
         .chain(
             report
                 .deferred_resources
@@ -429,6 +434,12 @@ fn plan_resources(
             withdrawals,
             bundle.sha256(),
         );
+    }
+    if !report.pam_edits.is_empty() {
+        report.pam_login = Some(pam::STAGE_DESCRIPTION);
+        report.resources.sort_by_key(|resource| {
+            pam::publication_order(&resource.desired.path, &report.pam_edits)
+        });
     }
     actions::plan(bundle, pending_actions, &mut report);
     systemd::plan(units, withdrawals, pending_actions, &mut report);

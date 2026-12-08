@@ -8,6 +8,12 @@ use crate::target::ResourceKind;
 use crate::target::withdrawal::PreviousAttributes;
 
 pub(super) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS pam_blocks (
+        path TEXT PRIMARY KEY NOT NULL,
+        service TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        installed INTEGER NOT NULL CHECK (installed IN (0, 1))
+    );
     CREATE TABLE IF NOT EXISTS managed_resource_fingerprints (
         path TEXT PRIMARY KEY NOT NULL REFERENCES managed_resources(path) ON DELETE CASCADE,
         fingerprint TEXT NOT NULL
@@ -51,12 +57,18 @@ pub struct ManagedSnapshot {
     pub(crate) has_deletion_intents: bool,
 }
 
+pub(crate) struct PamBlock {
+    pub digest: String,
+    pub installed: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct WithdrawalRecords {
     pub fingerprints: BTreeMap<PathBuf, String>,
     pub pending: BTreeSet<PathBuf>,
     pub previous: BTreeMap<PathBuf, PreviousAttributes>,
     pub sensitive: BTreeMap<PathBuf, Vec<String>>,
+    pub pam_blocks: BTreeMap<PathBuf, PamBlock>,
 }
 
 impl StatePaths {
@@ -91,6 +103,21 @@ impl StatePaths {
 impl WithdrawalRecords {
     fn read(connection: &Connection) -> Result<Self> {
         let mut records = Self::default();
+        if table_exists(connection, "pam_blocks")? {
+            let mut statement =
+                connection.prepare("SELECT path, digest, installed FROM pam_blocks")?;
+            records.pam_blocks = statement
+                .query_map([], |row| {
+                    Ok((
+                        PathBuf::from(row.get::<_, String>(0)?),
+                        PamBlock {
+                            digest: row.get(1)?,
+                            installed: row.get(2)?,
+                        },
+                    ))
+                })?
+                .collect::<Result<_>>()?;
+        }
         if table_exists(connection, "pending_withdrawals")? {
             let mut statement = connection.prepare("SELECT path FROM pending_withdrawals")?;
             records.pending = statement

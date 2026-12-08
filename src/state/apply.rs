@@ -294,12 +294,28 @@ impl<'a> ApplyStore<'a> {
         })
     }
 
+    pub(crate) fn stage_pam_block(
+        &mut self,
+        path: &Path,
+        edit: &crate::target::pam::Edit,
+    ) -> Result<(), ReadBindingError> {
+        self.transaction(|tx| {
+            tx.execute(
+                "INSERT INTO pam_blocks (path, service, digest, installed) VALUES (?1, ?2, ?3, 0)
+                 ON CONFLICT(path) DO NOTHING",
+                params![path.to_str(), edit.service, edit.block],
+            )?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn record_completed(
         &mut self,
         run: i64,
         resource: &ResourcePlan,
         fingerprint: Option<&str>,
         action_write: bool,
+        pam_edit: Option<&crate::target::pam::Edit>,
     ) -> Result<(), ReadBindingError> {
         let path = resource.desired.path.to_str().expect("resolved UTF-8 path");
         let kind = resource.desired.kind.kind().as_str();
@@ -353,6 +369,9 @@ impl<'a> ApplyStore<'a> {
             tx.execute("INSERT INTO apply_run_resources (run_id, path, kind, status) VALUES (?1, ?2, ?3, 'completed')", params![run, path, kind])?;
             if action_write {
                 super::actions::complete_write(tx, run, path, true)?;
+            }
+            if let Some(edit) = pam_edit {
+                tx.execute("UPDATE pam_blocks SET digest = ?1, installed = 1 WHERE path = ?2", params![edit.block, path])?;
             }
             Ok(())
         })

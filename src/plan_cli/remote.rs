@@ -604,6 +604,9 @@ fn write_text(
     {
         super::write_packages(stdout, &packages)?;
     }
+    if !showed_plan && let Some(stage) = result["pam_login"].as_str() {
+        writeln!(stdout, "{stage}")?;
+    }
     for change in result["changes"].as_array().into_iter().flatten() {
         let backup_label = if change["encrypted_backup"] == true {
             "encrypted backup"

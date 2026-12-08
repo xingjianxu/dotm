@@ -1,0 +1,792 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::bundle::VerifiedBundle;
+use crate::state::WithdrawalRecords;
+
+use super::environment::{PathRule, ResolvedLayer};
+use super::resolve::ResolvedResource;
+use super::{DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, resolve};
+
+const SERVICES: [&str; 5] = ["login", "sshd", "lightdm", "sddm", "gdm-password"];
+const LOCAL: &str = "/etc/pam.d";
+const VENDOR: &str = "/usr/lib/pam.d";
+const DATA: &str = "/etc/dotm/environment/pam";
+const SESSION: &str = "/etc/pam.d/dotm-env-session";
+pub(crate) const STAGE_DESCRIPTION: &str = "PAM login environment is available to new sessions; login.defs and shell startup may override PATH";
+const BEGIN: &str = "# BEGIN dotm login environment";
+const END: &str = "# END dotm login environment";
+const INCLUDE: &str = "session substack dotm-env-session";
+const BLOCK: &str = "# BEGIN dotm login environment\nsession substack dotm-env-session\n# END dotm login environment\n";
+
+#[derive(Debug)]
+pub(crate) struct Edit {
+    pub service: String,
+    pub expected: Option<String>,
+    vendor: Option<(PathBuf, String)>,
+    references: BTreeSet<PathBuf>,
+    pub block: String,
+}
+
+pub(super) fn resources(
+    bundle: &VerifiedBundle,
+    layers: &[ResolvedLayer],
+    desired: &mut BTreeMap<PathBuf, Option<ResolvedResource>>,
+    history: Option<&WithdrawalRecords>,
+    report: &mut Plan,
+) -> BTreeSet<PathBuf> {
+    let mut reserved = BTreeSet::new();
+    let mut services = BTreeMap::<&str, Vec<Source>>::new();
+    for declaration in &bundle.manifest.declarations {
+        if declaration.kind != "login_env" {
+            continue;
+        }
+        let source = resolve::source(declaration, None);
+        if declaration.target_user.is_some() || declaration.arguments.is_empty() {
+            report.errors.push(issue(
+                Path::new(LOCAL),
+                "login_env requires host scope and named services",
+                &[source],
+            ));
+            continue;
+        }
+        for argument in &declaration.arguments {
+            if let Some(service) = argument.as_str().filter(|name| SERVICES.contains(name)) {
+                services.entry(service).or_default().push(source.clone());
+            } else {
+                let label = argument.as_str().unwrap_or_default();
+                let path = if valid_service_name(label) {
+                    Path::new(LOCAL).join(label)
+                } else {
+                    PathBuf::from(LOCAL)
+                };
+                report.errors.push(issue(
+                    &path,
+                    &format!("unsupported PAM service {label:?}"),
+                    std::slice::from_ref(&source),
+                ));
+            }
+        }
+    }
+    if let Some(history) = history {
+        for path in history.pam_blocks.keys() {
+            reserved.insert(path.clone());
+            if desired.contains_key(path) {
+                report.errors.push(issue(
+                    path,
+                    "a file declaration conflicts with a managed PAM service",
+                    &[],
+                ));
+            }
+        }
+    }
+    if !reserved.is_empty() {
+        // Preserve live references until login environment withdrawal removes them.
+        reserved.insert(PathBuf::from(SESSION));
+        reserved.extend(
+            history
+                .into_iter()
+                .flat_map(|history| history.previous.keys())
+                .filter(|path| path.starts_with(DATA))
+                .cloned(),
+        );
+    }
+    let mut protected = reserved.clone();
+    if !desired.is_empty()
+        && let Some(history) = history
+    {
+        for path in history.pam_blocks.keys() {
+            retained_references(path, &mut protected);
+        }
+    }
+    if services.is_empty() {
+        check_planned_paths(&protected, desired, report);
+        return reserved;
+    }
+    let sources: Vec<_> = services.values().flatten().cloned().collect();
+    if !fs::read_to_string("/etc/os-release").is_ok_and(|data| {
+        data.lines()
+            .any(|line| matches!(line, "ID=arch" | "ID=\"arch\""))
+    }) {
+        report.errors.push(issue(
+            Path::new("/etc/os-release"),
+            "PAM automatic integration requires an Arch Linux target",
+            &sources,
+        ));
+        return reserved;
+    }
+    for (service, sources) in services {
+        match prepare_service(service, history) {
+            Ok((path, bytes, edit)) => {
+                add_generated(&path, bytes, &sources, desired, report);
+                protected.insert(path.clone());
+                protected.extend(edit.references.iter().cloned());
+                report.pam_edits.insert(path, edit);
+            }
+            Err((path, error)) if error.kind() == io::ErrorKind::PermissionDenied => {
+                report.incomplete(issue(&path, &error.to_string(), &sources), true);
+            }
+            Err((path, error)) => report
+                .errors
+                .push(issue(&path, &error.to_string(), &sources)),
+        }
+    }
+    let mut session = String::from("# dotm managed PAM login environment\n");
+    // A PAM substack with no environment values still needs a harmless session rule.
+    session.push_str("session optional pam_env.so conffile=/dev/null readenv=0 user_readenv=0\n");
+    let system_path = layers
+        .iter()
+        .find(|layer| layer.user.is_none())
+        .and_then(|layer| layer.layer.path.as_ref());
+    for layer in layers {
+        protected.extend(add_layer(layer, system_path, &mut session, desired, report));
+    }
+    add_generated(
+        Path::new(SESSION),
+        session.into_bytes(),
+        &sources,
+        desired,
+        report,
+    );
+    protected.insert(PathBuf::from(SESSION));
+    check_planned_paths(&protected, desired, report);
+    reserved
+}
+
+fn add_layer(
+    layer: &ResolvedLayer,
+    system_path: Option<&PathRule>,
+    session: &mut String,
+    desired: &mut BTreeMap<PathBuf, Option<ResolvedResource>>,
+    report: &mut Plan,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let stem = layer.user.as_ref().map_or_else(
+        || "system".to_owned(),
+        |account| format!("users/{}", account.uid),
+    );
+    let mut plain = String::new();
+    let mut sources = Vec::new();
+    let env_path = Path::new(DATA).join(format!("{stem}.env"));
+    for (name, value) in &layer.layer.vars {
+        sources.extend_from_slice(&layer.sources[name]);
+        if !write_literal(&mut plain, name, value) {
+            report.errors.push(issue(
+                &env_path,
+                &format!("{name} cannot be represented losslessly by pam_env"),
+                &layer.sources[name],
+            ));
+        }
+    }
+    let mut dynamic = String::new();
+    if let Some(rule) = &layer.layer.path {
+        sources.extend_from_slice(&layer.sources["PATH"]);
+        let flat = match (layer.user.is_some(), system_path, rule) {
+            (true, Some(PathRule::Replace { replace }), PathRule::Modify { prepend, append }) => {
+                let mut seen = BTreeSet::new();
+                Some(
+                    prepend
+                        .iter()
+                        .chain(replace)
+                        .chain(append)
+                        .filter(|value| seen.insert(*value))
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(":"),
+                )
+            }
+            (_, _, PathRule::Replace { replace }) => Some(replace.join(":")),
+            _ => None,
+        };
+        let encoded = if let Some(flat) = flat {
+            write_literal(&mut plain, "PATH", &flat)
+        } else if let PathRule::Modify { prepend, append } = rule {
+            write_dynamic(&mut dynamic, prepend, append)
+        } else {
+            unreachable!()
+        };
+        if !encoded {
+            report.errors.push(issue(
+                &env_path,
+                "PATH cannot be represented losslessly by pam_env",
+                &layer.sources["PATH"],
+            ));
+        }
+    }
+    let mut rules = Vec::new();
+    if !plain.is_empty() {
+        rules.push(format!(
+            "session optional pam_env.so conffile=/dev/null readenv=1 user_readenv=0 envfile={}\n",
+            env_path.display()
+        ));
+        add_generated(&env_path, plain.into_bytes(), &sources, desired, report);
+        paths.push(env_path);
+    }
+    if !dynamic.is_empty() {
+        let path = Path::new(DATA).join(format!("{stem}.conf"));
+        rules.push(format!(
+            "session optional pam_env.so conffile={} readenv=0 user_readenv=0\n",
+            path.display()
+        ));
+        add_generated(&path, dynamic.into_bytes(), &sources, desired, report);
+        paths.push(path);
+    }
+    if let Some(account) = &layer.user
+        && !rules.is_empty()
+    {
+        writeln!(
+            session,
+            "session [success=ignore default={}] pam_succeed_if.so quiet uid = {}",
+            rules.len(),
+            account.uid
+        )
+        .unwrap();
+    }
+    for rule in rules {
+        session.push_str(&rule);
+    }
+    paths
+}
+
+fn write_literal(out: &mut String, name: &str, value: &str) -> bool {
+    // Linux-PAM strips inline comments even inside quotes. Quoting the entire
+    // value otherwise preserves whitespace and literal quotes, backslashes and dollars.
+    if value.contains('#') {
+        return false;
+    }
+    writeln!(out, "{name}=\"{value}\"").unwrap();
+    true
+}
+
+fn write_dynamic(out: &mut String, prepend: &[String], append: &[String]) -> bool {
+    if prepend
+        .iter()
+        .chain(append)
+        .any(|part| part.contains(['#', '"', '\\', '$', '@']))
+    {
+        return false;
+    }
+    if prepend.is_empty() && append.is_empty() {
+        return true;
+    }
+    // The PAM handle can lack PATH on entry, including with stock Arch sshd.
+    // Avoid generating an empty search element in that case.
+    out.push_str("PATH DEFAULT=\"/usr/local/sbin:/usr/local/bin:/usr/bin\" OVERRIDE=\"${PATH}\"\n");
+    writeln!(
+        out,
+        "PATH OVERRIDE=\"{}\"",
+        prepend
+            .iter()
+            .map(String::as_str)
+            .chain(["${PATH}"])
+            .chain(append.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(":")
+    )
+    .unwrap();
+    true
+}
+
+fn add_generated(
+    path: &Path,
+    bytes: Vec<u8>,
+    sources: &[Source],
+    desired: &mut BTreeMap<PathBuf, Option<ResolvedResource>>,
+    report: &mut Plan,
+) {
+    if let Some(existing) = desired.get(path) {
+        let mut conflict = issue(
+            path,
+            "generated PAM resource conflicts with a file declaration",
+            sources,
+        );
+        if let Some(ResolvedResource::Complete(resource)) = existing {
+            conflict
+                .sources
+                .extend(resource.sources.values().flatten().cloned());
+        }
+        report.errors.push(conflict);
+        return;
+    }
+    let exists = match read_trusted(path) {
+        Ok(contents) => contents.is_some(),
+        Err(error) => {
+            let issue = issue(path, &error.to_string(), sources);
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                report.incomplete(issue, true);
+            } else {
+                report.errors.push(issue);
+            }
+            return;
+        }
+    };
+    let shared = exists && path.parent() == Some(Path::new(LOCAL)) && path != Path::new(SESSION);
+    desired.insert(
+        path.to_owned(),
+        Some(ResolvedResource::Complete(DesiredResource {
+            path: path.to_owned(),
+            kind: DesiredKind::File {
+                content: Some(bytes),
+            },
+            mode: (!shared).then_some(0o644),
+            uid: Some(0),
+            gid: Some(0),
+            user: None,
+            sources: BTreeMap::from([("type", sources.to_vec()), ("content", sources.to_vec())]),
+        })),
+    );
+}
+
+fn retained_references(path: &Path, protected: &mut BTreeSet<PathBuf>) {
+    let Ok(Some(bytes)) = read_trusted(path) else {
+        return;
+    };
+    let Ok(mut text) = String::from_utf8(bytes) else {
+        return;
+    };
+    if let Ok(Some((start, end))) = marker_range(&text) {
+        text.replace_range(start..end, "");
+    }
+    // Retain dependencies of existing session stacks even when the current
+    // bundle no longer mentions login_env. A later withdrawal removes them.
+    let Some(service) = path.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let _ = locate(
+        &text,
+        false,
+        &mut BTreeSet::from([service.to_owned()]),
+        protected,
+    );
+}
+
+fn check_planned_paths(
+    protected: &BTreeSet<PathBuf>,
+    desired: &BTreeMap<PathBuf, Option<ResolvedResource>>,
+    report: &mut Plan,
+) {
+    let mut required = BTreeMap::new();
+    for file in protected {
+        required.insert(file.as_path(), ResourceKind::File);
+        for parent in file.ancestors().skip(1) {
+            required.entry(parent).or_insert(ResourceKind::Directory);
+        }
+    }
+    for (path, kind) in required {
+        let Some(resource) = desired.get(path) else {
+            continue;
+        };
+        let (result, sources) = match resource {
+            Some(ResolvedResource::Complete(resource)) => (
+                trusted_final_attributes(resource, kind),
+                resource.sources.values().flatten().cloned().collect(),
+            ),
+            Some(ResolvedResource::TypeOnly(shape)) => (Ok(false), shape.sources.clone()),
+            None => continue, // An unresolved declaration already has a diagnostic.
+        };
+        match result {
+            Ok(true) => (),
+            Ok(false) => {
+                let detail = if kind == ResourceKind::Directory {
+                    "PAM path requires a root-owned directory without group or other write access"
+                } else {
+                    "PAM path requires a root-owned regular file without group or other write access"
+                };
+                report.errors.push(issue(path, detail, &sources));
+            }
+            Err(error) => report.incomplete(
+                issue(path, &error.to_string(), &sources),
+                error.kind() == io::ErrorKind::PermissionDenied,
+            ),
+        }
+    }
+}
+
+fn trusted_final_attributes(
+    resource: &DesiredResource,
+    expected: ResourceKind,
+) -> io::Result<bool> {
+    if resource.kind.kind() != expected {
+        return Ok(false);
+    }
+    // Omitted properties preserve an existing entry of the same type. A new
+    // managed directory uses the usual root/0755 defaults in the PAM apply.
+    let current = super::observe_path(&resource.path, false)?
+        .metadata
+        .filter(|metadata| ResourceKind::from_metadata(metadata) == expected);
+    let uid = resource
+        .uid
+        .or_else(|| current.as_ref().map(MetadataExt::uid))
+        .unwrap_or(0);
+    let mode = resource
+        .mode
+        .or_else(|| current.as_ref().map(MetadataExt::mode))
+        .unwrap_or(0o755);
+    let gid = resource
+        .gid
+        .or_else(|| current.as_ref().map(MetadataExt::gid));
+    Ok(uid == 0 && mode & 0o022 == 0 && (expected == ResourceKind::Directory || gid == Some(0)))
+}
+
+fn issue(path: &Path, message: &str, sources: &[Source]) -> Issue {
+    let mut issue = Issue::at(
+        path,
+        "pam",
+        format!("{message}; manual integration: {INCLUDE}"),
+    );
+    issue.sources = sources.to_vec();
+    issue
+}
+
+fn valid_service_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn prepare_service(
+    service: &str,
+    history: Option<&WithdrawalRecords>,
+) -> Result<(PathBuf, Vec<u8>, Edit), (PathBuf, io::Error)> {
+    let path = Path::new(LOCAL).join(service);
+    let (source, before) = read_stack(service)?;
+    let before =
+        std::str::from_utf8(&before).map_err(|error| (source.clone(), io::Error::other(error)))?;
+    let digest = crate::bundle::sha256(BLOCK.as_bytes());
+    let source_digest = crate::bundle::sha256(before.as_bytes());
+    let expected = (source == path).then(|| source_digest.clone());
+    let vendor = (source != path).then(|| (source.clone(), source_digest));
+    let record = history.and_then(|entries| entries.pam_blocks.get(&path));
+    let block = marker_range(before).map_err(|error| (source.clone(), error))?;
+    if block.is_some_and(|(start, end)| {
+        source != path
+            || record.is_none_or(|entry| {
+                entry.digest != crate::bundle::sha256(&before.as_bytes()[start..end])
+            })
+    }) || block.is_none() && record.is_some_and(|entry| entry.installed)
+    {
+        return Err((
+            source,
+            io::Error::other("PAM managed marker is modified, missing or unowned"),
+        ));
+    }
+    if service == "sshd" {
+        check_ssh().map_err(|error| (source.clone(), error))?;
+    }
+    let mut text = before.to_owned();
+    if let Some((start, end)) = block {
+        text.replace_range(start..end, "");
+    }
+    let mut references = BTreeSet::from([source.clone()]);
+    let anchors = locate(
+        &text,
+        true,
+        &mut BTreeSet::from([service.to_owned()]),
+        &mut references,
+    )
+    .map_err(|error| (source.clone(), error))?;
+    let offset = anchors.systemd.or(anchors.environment).ok_or_else(|| {
+        (
+            source,
+            io::Error::other("PAM session anchor could not be confirmed"),
+        )
+    })?;
+    if offset != 0 && text.as_bytes().get(offset - 1) != Some(&b'\n') {
+        text.insert(offset, '\n');
+        text.insert_str(offset + 1, BLOCK);
+    } else {
+        text.insert_str(offset, BLOCK);
+    }
+    Ok((
+        path,
+        text.into_bytes(),
+        Edit {
+            service: service.to_owned(),
+            expected,
+            vendor,
+            references,
+            block: digest,
+        },
+    ))
+}
+
+fn read_stack(service: &str) -> Result<(PathBuf, Vec<u8>), (PathBuf, io::Error)> {
+    for root in [LOCAL, VENDOR] {
+        let path = Path::new(root).join(service);
+        if let Some(bytes) = read_trusted(&path).map_err(|error| (path.clone(), error))? {
+            return Ok((path, bytes));
+        }
+    }
+    Err((
+        Path::new(LOCAL).join(service),
+        io::Error::other(format!("no PAM stack found in {LOCAL} or {VENDOR}")),
+    ))
+}
+
+fn read_trusted(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    for ancestor in path.parent().into_iter().flat_map(Path::ancestors) {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata)
+                if metadata.is_dir() && metadata.uid() == 0 && metadata.mode() & 0o022 == 0 => {}
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "{} is not a trusted root-owned directory",
+                    ancestor.display()
+                )));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    let Some(parent) = super::open_parent(path)? else {
+        return Ok(None);
+    };
+    let mut file =
+        match super::open_regular(&super::descriptor_path(&parent).join(path.file_name().unwrap()))
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+    let metadata = file.metadata()?;
+    if metadata.uid() != 0 || metadata.gid() != 0 || metadata.mode() & 0o022 != 0 {
+        return Err(io::Error::other(
+            "PAM file must be root-owned and protected against non-root writes",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn check_ssh() -> io::Result<()> {
+    let output = Command::new("/usr/bin/sshd")
+        .arg("-T")
+        .env("LC_ALL", "C")
+        .output()?;
+    if !output.status.success() {
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        if !nix::unistd::geteuid().is_root() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "read effective sshd UsePAM with target privileges",
+            ));
+        }
+        return Err(io::Error::other(format!(
+            "could not read effective sshd configuration: {}",
+            diagnostic.trim()
+        )));
+    }
+    if !String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case("UsePAM yes"))
+    {
+        return Err(io::Error::other("effective sshd UsePAM is not enabled"));
+    }
+    Ok(())
+}
+
+fn marker_range(text: &str) -> io::Result<Option<(usize, usize)>> {
+    let mut offset = 0;
+    let mut begin = None;
+    let mut end = None;
+    for line in text.split_inclusive('\n') {
+        let line_end = offset + line.len();
+        let trim = line.trim();
+        if trim.contains(BEGIN) {
+            if trim != BEGIN || begin.replace(offset).is_some() || end.is_some() {
+                return Err(io::Error::other(
+                    "duplicate or malformed PAM managed markers",
+                ));
+            }
+        } else if trim.contains(END)
+            && (trim != END || begin.is_none() || end.replace(line_end).is_some())
+        {
+            return Err(io::Error::other(
+                "duplicate or malformed PAM managed markers",
+            ));
+        }
+        offset = line_end;
+    }
+    match (begin, end) {
+        (Some(begin), Some(end)) => Ok(Some((begin, end))),
+        (None, None) => Ok(None),
+        _ => Err(io::Error::other("missing closing PAM managed marker")),
+    }
+}
+
+#[derive(Default)]
+struct Anchors {
+    systemd: Option<usize>,
+    environment: Option<usize>,
+}
+
+fn locate(
+    text: &str,
+    top: bool,
+    visited: &mut BTreeSet<String>,
+    references: &mut BTreeSet<PathBuf>,
+) -> io::Result<Anchors> {
+    let mut anchors = Anchors::default();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut tokens = line.split_ascii_whitespace();
+        let kind = tokens.next().unwrap().trim_start_matches('-');
+        if !top && kind != "session" {
+            continue;
+        }
+        if line.ends_with('\\') {
+            return Err(io::Error::other(
+                "continued PAM rules require manual integration",
+            ));
+        }
+        let control = tokens.next().unwrap_or_default();
+        let module = tokens.next().unwrap_or_default();
+        if !matches!(kind, "auth" | "account" | "password" | "session")
+            || !matches!(
+                control,
+                "optional" | "required" | "requisite" | "include" | "substack"
+            )
+            || module.is_empty()
+        {
+            return Err(io::Error::other(
+                "complex or malformed PAM controls require manual integration",
+            ));
+        }
+        if kind != "session" {
+            continue;
+        }
+        match control {
+            "include" | "substack" => {
+                if !valid_service_name(module)
+                    || module == "dotm-env-session"
+                    || !visited.insert(module.to_owned())
+                    || visited.len() > 8
+                {
+                    return Err(io::Error::other(
+                        "unrecognized or recursive PAM session inclusion",
+                    ));
+                }
+                let (path, bytes) = read_stack(module).map_err(|(path, error)| {
+                    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+                })?;
+                references.insert(path.clone());
+                references.insert(Path::new(LOCAL).join(module));
+                let nested = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
+                let nested = locate(nested, false, visited, references).map_err(|error| {
+                    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+                })?;
+                visited.remove(module);
+                if nested.systemd.is_some() {
+                    anchors.systemd.get_or_insert(start);
+                }
+                if nested.environment.is_some() {
+                    anchors.environment = Some(offset);
+                }
+            }
+            _ => match Path::new(module).file_name().and_then(|name| name.to_str()) {
+                Some("pam_systemd.so") => {
+                    anchors.systemd.get_or_insert(start);
+                }
+                Some("pam_env.so") => anchors.environment = Some(offset),
+                _ => (),
+            },
+        }
+    }
+    Ok(anchors)
+}
+
+pub(crate) fn publication_order(path: &Path, edits: &BTreeMap<PathBuf, Edit>) -> u8 {
+    if edits.contains_key(path) {
+        3
+    } else if path == Path::new(SESSION) {
+        2
+    } else if path.starts_with(DATA) {
+        1
+    } else {
+        0
+    }
+}
+
+impl Edit {
+    pub(crate) fn check_vendor(&self) -> io::Result<()> {
+        if let Some((path, expected)) = &self.vendor {
+            let actual = read_trusted(path)?.map(|bytes| crate::bundle::sha256(&bytes));
+            if actual.as_ref() != Some(expected) {
+                return Err(io::Error::other(format!(
+                    "{}: vendor PAM stack changed since preflight",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_untrusted_final_ancestors_and_keeps_narrow_root_permissions() {
+        let base = tempfile::tempdir().unwrap();
+        let ancestor = base.path().join("pam");
+        let protected = BTreeSet::from([ancestor.join("users/1000.env")]);
+        for (kind, uid, mode, rejected) in [
+            (DesiredKind::Directory, Some(1000), Some(0o755), true),
+            (DesiredKind::Directory, Some(0), Some(0o775), true),
+            (
+                DesiredKind::File { content: None },
+                Some(0),
+                Some(0o600),
+                true,
+            ),
+            (DesiredKind::Directory, Some(0), Some(0o700), false),
+        ] {
+            let desired = BTreeMap::from([(
+                ancestor.clone(),
+                Some(ResolvedResource::Complete(DesiredResource {
+                    path: ancestor.clone(),
+                    kind,
+                    user: None,
+                    uid,
+                    mode,
+                    gid: None,
+                    sources: BTreeMap::new(),
+                })),
+            )]);
+            let mut plan = Plan::default();
+            check_planned_paths(&protected, &desired, &mut plan);
+            assert_eq!(!plan.errors.is_empty(), rejected);
+            if rejected {
+                assert_eq!(plan.errors[0].path.as_ref(), Some(&ancestor));
+            }
+        }
+    }
+
+    #[test]
+    fn retains_session_boundaries_and_refuses_complex_controls() {
+        let direct = "# session note\nauth required pam_unix.so\nsession required pam_env.so\n-session optional pam_systemd.so\n";
+        let anchors = locate(direct, true, &mut BTreeSet::new(), &mut BTreeSet::new()).unwrap();
+        assert_eq!(anchors.systemd, direct.find("-session"));
+        assert_eq!(anchors.environment, anchors.systemd);
+        let complex =
+            "session [success=1 default=ignore] pam_permit.so\nsession required pam_env.so\n";
+        assert!(locate(complex, true, &mut BTreeSet::new(), &mut BTreeSet::new()).is_err());
+        let managed = format!("{BLOCK}{direct}");
+        assert_eq!(marker_range(&managed).unwrap(), Some((0, BLOCK.len())));
+        assert!(marker_range(&format!("{managed}{BLOCK}")).is_err());
+    }
+}

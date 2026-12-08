@@ -280,6 +280,8 @@ impl PreparedApply<'_> {
             self.plan.actions = refreshed.actions;
             self.plan.systemd_units = refreshed.systemd_units;
             self.plan.environment = refreshed.environment;
+            self.plan.pam_edits = refreshed.pam_edits;
+            self.plan.pam_login = refreshed.pam_login;
             self.plan.deferred_resources = refreshed.deferred_resources;
             self.plan.delete_candidates = refreshed.delete_candidates;
             self.plan.retired = refreshed.retired;
@@ -368,10 +370,24 @@ impl PreparedApply<'_> {
                         )
                     })?;
             }
+            let pam_edit = self.plan.pam_edits.get(&resource.desired.path);
+            if let Some(edit) = pam_edit {
+                store
+                    .stage_pam_block(&resource.desired.path, edit)
+                    .map_err(|error| {
+                        record_failure(
+                            &mut store,
+                            run,
+                            Some((&resource.desired.path, resource.desired.kind.kind())),
+                            resource_error(resource, error),
+                        )
+                    })?;
+            }
             let mut action_write = false;
             let result = files::execute(
                 resource,
                 &declared,
+                pam_edit,
                 |path| {
                     backups.insert(resource.desired.path.clone(), path);
                 },
@@ -406,7 +422,13 @@ impl PreparedApply<'_> {
                         .map(|object| object.metadata_fingerprint())
                 };
                 store
-                    .record_completed(run, resource, fingerprint.as_deref(), action_write)
+                    .record_completed(
+                        run,
+                        resource,
+                        fingerprint.as_deref(),
+                        action_write,
+                        pam_edit,
+                    )
                     .map_err(|error| resource_error(resource, error))
             });
             if let Err(issue) = result {

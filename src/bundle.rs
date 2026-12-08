@@ -22,6 +22,7 @@ const ACTION_CAPABILITY: &str = "action";
 const SYSTEMD_ENVIRONMENT_CAPABILITY: &str = "systemd_environment";
 const SYSTEMD_CAPABILITY: &str = "systemd_unit";
 const ENV_CAPABILITY: &str = "env";
+const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const PACKAGES_CAPABILITY: &str = "packages";
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -53,6 +54,7 @@ fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
     [
         declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
+        declared(LOGIN_ENV_CAPABILITY).then_some(LOGIN_ENV_CAPABILITY),
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
         declarations
             .iter()

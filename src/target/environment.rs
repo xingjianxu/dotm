@@ -130,7 +130,7 @@ pub(super) fn record_systemd(
     sources: &BTreeMap<String, Vec<Source>>,
     overrides: Vec<EnvironmentOverride>,
 ) {
-    let mut entry = summarize(path, user, layer, sources.clone(), false);
+    let mut entry = summarize(path, user, layer, sources, false);
     entry.entry = Some("the next systemd service start");
     entry.overrides = overrides;
     report.environment.push(entry);
@@ -282,7 +282,7 @@ pub(super) fn resources<'a>(
             &file,
             user.as_ref(),
             &layer,
-            sources.clone(),
+            &sources,
             history.is_some_and(|history| !history.sensitive.contains_key(&file)),
         ));
         desired.insert(
@@ -389,7 +389,7 @@ fn summarize(
     path: &Path,
     user: Option<&TargetUser>,
     layer: &Layer,
-    mut sources: BTreeMap<String, Vec<Source>>,
+    sources: &BTreeMap<String, Vec<Source>>,
     show_current: bool,
 ) -> EnvironmentPlan {
     let before = show_current
@@ -405,7 +405,7 @@ fn summarize(
             name: key.clone(),
             before: before.get(key).cloned(),
             after: after.get(key).cloned(),
-            sources: sources.remove(key).unwrap_or_default(),
+            sources: sources.get(key).cloned().unwrap_or_default(),
         })
         .collect();
     EnvironmentPlan {

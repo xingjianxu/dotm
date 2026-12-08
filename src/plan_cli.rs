@@ -126,6 +126,8 @@ struct HostReport<'a> {
     systemd_units: &'a [target::systemd::Unit],
     #[serde(skip_serializing_if = "<[target::environment::EnvironmentPlan]>::is_empty")]
     environment: &'a [target::environment::EnvironmentPlan],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pam_login: Option<&'static str>,
     incomplete_reasons: &'a [Issue],
     errors: &'a [Issue],
 }
@@ -734,6 +736,7 @@ fn preview(
         }
     }
     outcome.plan.environment = plan.environment;
+    outcome.plan.pam_login = plan.pam_login;
     outcome.plan.deferred_resources = plan.deferred_resources;
     outcome.plan.delete_candidates = plan.delete_candidates;
     outcome.plan.errors.extend(plan.errors);
@@ -876,6 +879,7 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
         delete_candidates: &outcome.plan.delete_candidates,
         withdrawal_results: &outcome.withdrawals,
         environment: &outcome.plan.environment,
+        pam_login: outcome.plan.pam_login,
         actions: outcome
             .plan
             .actions
@@ -918,6 +922,9 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
             dependency.attribute,
             dependency.account
         )?;
+    }
+    if let Some(stage) = plan.pam_login {
+        writeln!(stdout, "{stage}")?;
     }
     for resource in &plan.resources {
         let change = match resource.change {
