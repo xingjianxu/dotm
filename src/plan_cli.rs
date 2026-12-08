@@ -3,7 +3,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -25,6 +25,7 @@ struct Outcome {
     plan: Plan,
     exit_code: u8,
     completed: Option<usize>,
+    backups: BTreeMap<PathBuf, PathBuf>,
 }
 
 impl Outcome {
@@ -91,6 +92,8 @@ struct ResourceReport<'a> {
     sources: &'a BTreeMap<&'static str, Vec<Source>>,
     backup_path: Option<&'a Path>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    actual_backup_path: Option<&'a Path>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<&'static str>,
 }
 
@@ -103,6 +106,7 @@ impl<'a> From<&'a ResourcePlan> for ResourceReport<'a> {
             diff: &resource.diff,
             sources: &resource.desired.sources,
             backup_path: resource.backup_path.as_deref(),
+            actual_backup_path: None,
             result: None,
         }
     }
@@ -146,6 +150,14 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
     if json {
         write_json(&mut stdout, &outcome, apply)?;
     } else if let Some(completed) = outcome.completed {
+        for (original, backup) in &outcome.backups {
+            writeln!(
+                stdout,
+                "{}: backed up to {}",
+                original.display(),
+                backup.display()
+            )?;
+        }
         let status = if outcome.exit_code == 0 {
             "succeeded"
         } else {
@@ -313,6 +325,7 @@ fn apply_package(
     outcome.plan = result.plan;
     outcome.exit_code = result.exit_code;
     outcome.completed = ready.then_some(result.completed);
+    outcome.backups = result.backups;
     Ok(())
 }
 
@@ -363,6 +376,8 @@ fn write_json(stdout: &mut impl Write, outcome: &Outcome, apply: bool) -> io::Re
                 .enumerate()
                 .map(|(position, resource)| {
                     let mut report = ResourceReport::from(resource);
+                    report.actual_backup_path =
+                        outcome.backups.get(report.path).map(PathBuf::as_path);
                     if let Some(completed) = outcome.completed {
                         report.result = Some(if position < completed {
                             "completed"

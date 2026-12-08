@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -15,7 +15,9 @@ use nix::unistd::{
     symlinkat, unlinkat,
 };
 
-use crate::target::{DesiredKind, DesiredResource, Issue, ResourceKind, ResourcePlan};
+use crate::target::{
+    DesiredKind, DesiredResource, Issue, ResourceKind, ResourcePlan, backup_candidates,
+};
 
 const DIRECTORY_FLAGS: OFlag = OFlag::O_PATH
     .union(OFlag::O_DIRECTORY)
@@ -97,9 +99,6 @@ fn check_resource(
     resource: &ResourcePlan,
     declared: &BTreeMap<&Path, &ResourcePlan>,
 ) -> io::Result<()> {
-    if let Some(path) = &resource.backup_path {
-        return Err(protected_file_with_backup(path));
-    }
     let desired = &resource.desired;
     let (parent, name) = split_path(&desired.path)?;
     validate_link(&desired.kind)?;
@@ -115,6 +114,9 @@ fn check_resource(
                 if replace {
                     check_entry_write(&directory, planned, Some(stat))?;
                     check_ownership(replacement_attributes(desired, Some(stat)), None)?;
+                    if needs_backup(resource, stat) {
+                        check_ownership(backup_attributes(stat), None)?;
+                    }
                 } else {
                     let attrs = Attributes::requested(desired);
                     if attrs.changes(stat) {
@@ -134,10 +136,11 @@ fn check_resource(
 
 /// Revalidate each resource against the filesystem at the point of writing. All operations on
 /// the final name are relative to the verified parent directory, including temporary names.
-pub(super) fn execute(resource: &ResourcePlan) -> io::Result<()> {
-    if let Some(path) = &resource.backup_path {
-        return Err(protected_file_with_backup(path));
-    }
+pub(super) fn execute(
+    resource: &ResourcePlan,
+    declared: &BTreeSet<PathBuf>,
+    report_backup: impl FnOnce(PathBuf),
+) -> io::Result<()> {
     let desired = &resource.desired;
     let (parent, name) = split_path(&desired.path)?;
     validate_link(&desired.kind)?;
@@ -161,6 +164,23 @@ pub(super) fn execute(resource: &ResourcePlan) -> io::Result<()> {
         &desired.kind,
         replacement_attributes(desired, current.as_ref()),
         current.as_ref(),
+        |synced_directory| {
+            current
+                .as_ref()
+                .filter(|stat| needs_backup(resource, stat))
+                .map(|stat| {
+                    save_backup(
+                        &directory,
+                        synced_directory,
+                        name,
+                        stat,
+                        &desired.path,
+                        declared,
+                    )
+                })
+                .transpose()
+        },
+        report_backup,
     )
 }
 
@@ -240,6 +260,8 @@ fn open_parent(parent: &Path, desired: &DesiredResource) -> io::Result<File> {
                     &DesiredKind::Directory,
                     implicit_directory(desired, &path),
                     None,
+                    |_| Ok(None),
+                    |_| {},
                 )?;
                 open_directory(&directory, name, &path)?
             }
@@ -335,14 +357,18 @@ fn stat_at(parent: &File, name: &OsStr) -> io::Result<Option<FileStat>> {
     }
 }
 
-fn file_bytes(directory: &File, name: &OsStr, stat: &FileStat) -> io::Result<Vec<u8>> {
+fn open_regular(directory: &File, name: &OsStr, stat: &FileStat) -> io::Result<File> {
     let inode = open_child(directory, name, OBJECT_FLAGS)?;
     let actual = fstat(&inode)?;
     if current_kind(&actual) != ResourceKind::File || !same_state(&actual, stat) {
         return Err(conflict("regular file changed during apply"));
     }
     // Opening the pinned regular inode cannot accidentally open a newly substituted device.
-    let mut file = File::open(fd_path(&inode))?;
+    File::open(fd_path(&inode))
+}
+
+fn file_bytes(directory: &File, name: &OsStr, stat: &FileStat) -> io::Result<Vec<u8>> {
+    let mut file = open_regular(directory, name, stat)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     ensure_current(&file, stat)?;
@@ -377,10 +403,15 @@ fn needs_replacement(
         }
         _ => true,
     };
-    if replace && kind == ResourceKind::File && resource.managed != Some(ResourceKind::File) {
-        return Err(conflict(
-            "refusing to replace an unmanaged ordinary file before in-place backups are supported",
-        ));
+    if replace && needs_backup(resource, stat) {
+        if resource.backup_path.is_none() {
+            return Err(conflict(
+                "an unplanned ordinary file would require a backup",
+            ));
+        }
+        if !matches!(desired, DesiredKind::File { .. }) {
+            drop(open_regular(directory, name, stat)?);
+        }
     }
     if replace && kind == ResourceKind::Directory {
         let file = open_child(directory, name, DIRECTORY_FLAGS)?;
@@ -390,6 +421,89 @@ fn needs_replacement(
         }
     }
     Ok(replace)
+}
+
+fn needs_backup(resource: &ResourcePlan, stat: &FileStat) -> bool {
+    current_kind(stat) == ResourceKind::File && resource.managed != Some(ResourceKind::File)
+}
+
+fn backup_attributes(original: &FileStat) -> Attributes {
+    // Keep access with the original owner. Group bits on the backup could enable
+    // access granted by a default ACL that the original file did not inherit.
+    Attributes {
+        mode: Some(original.st_mode & 0o600),
+        uid: Some(original.st_uid),
+        gid: None,
+    }
+}
+
+struct SavedBackup<'a> {
+    path: PathBuf,
+    directory: &'a File,
+    // Pin the inode until replacement has finished.
+    _file: File,
+    state: FileStat,
+}
+
+impl SavedBackup<'_> {
+    fn verify(&self) -> io::Result<()> {
+        let name = self.path.file_name().expect("backup has a file name");
+        if !stat_at(self.directory, name)?.is_some_and(|stat| same_state(&stat, &self.state)) {
+            return Err(conflict(format!(
+                "backup {} changed before replacement",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn save_backup<'a>(
+    directory: &'a File,
+    synced_directory: &File,
+    name: &OsStr,
+    original: &FileStat,
+    path: &Path,
+    declared: &BTreeSet<PathBuf>,
+) -> io::Result<SavedBackup<'a>> {
+    let mut source = open_regular(directory, name, original)?;
+    for candidate in backup_candidates(path, declared) {
+        let name = candidate
+            .file_name()
+            .expect("backup candidate has a file name");
+        let error_at = |error: io::Error| {
+            io::Error::new(
+                error.kind(),
+                format!("cannot save backup {}: {error}", candidate.display()),
+            )
+        };
+        let mut file = match create_exclusive_file(directory, name, Mode::empty()) {
+            Ok(file) => file,
+            Err(Errno::EEXIST) => continue,
+            Err(error) => return Err(error_at(error.into())),
+        };
+        // A failed attempt can leave an occupied name. Unlinking a name in a
+        // writable directory could remove another writer's replacement entry.
+        let state = (|| {
+            io::copy(&mut source, &mut file)?;
+            ensure_current(&source, original)?;
+            set_attributes(&file, backup_attributes(original))?;
+            let ready = fstat(&file)?;
+            file.sync_all()?;
+            synced_directory.sync_all()?;
+            Ok(ready)
+        })()
+        .map_err(error_at)?;
+        let saved = SavedBackup {
+            path: candidate,
+            directory,
+            _file: file,
+            state,
+        };
+        saved.verify()?;
+        return Ok(saved);
+    }
+    unreachable!()
 }
 
 fn replacement_attributes(desired: &DesiredResource, old: Option<&FileStat>) -> Attributes {
@@ -584,12 +698,14 @@ fn set_attributes(file: &File, attrs: Attributes) -> io::Result<()> {
     Ok(())
 }
 
-fn replace(
-    directory: &File,
+fn replace<'a>(
+    directory: &'a File,
     name: &OsStr,
     kind: &DesiredKind,
     attrs: Attributes,
     current: Option<&FileStat>,
+    create_backup: impl FnOnce(&File) -> io::Result<Option<SavedBackup<'a>>>,
+    report_backup: impl FnOnce(PathBuf),
 ) -> io::Result<()> {
     if let DesiredKind::File { content: None } = kind {
         return Err(conflict("creating or replacing a file requires content"));
@@ -613,7 +729,14 @@ fn replace(
         }
         DesiredKind::File { content: None } => unreachable!(),
     }
-    staged.publish(name, current)?;
+    let backup = create_backup(&synced_directory)?;
+    let result = staged.publish(name, current, backup.as_ref());
+    if let Some(backup) = backup
+        && (result.is_ok() || backup.verify().is_ok())
+    {
+        report_backup(backup.path);
+    }
+    result?;
     synced_directory.sync_all()
 }
 
@@ -634,17 +757,9 @@ impl<'a> Staged<'a> {
                     .file_name()
                     .ok_or_else(|| io::Error::other("temporary file has no name"))?;
                 Ok(match kind {
-                    DesiredKind::File { .. } => openat(
-                        directory,
-                        name,
-                        OFlag::O_NOFOLLOW
-                            | OFlag::O_CREAT
-                            | OFlag::O_EXCL
-                            | OFlag::O_CLOEXEC
-                            | OFlag::O_WRONLY,
-                        Mode::S_IRUSR | Mode::S_IWUSR,
-                    )?
-                    .into(),
+                    DesiredKind::File { .. } => {
+                        create_exclusive_file(directory, name, Mode::S_IRUSR | Mode::S_IWUSR)?
+                    }
                     DesiredKind::Directory => {
                         mkdirat(directory, name, Mode::S_IRWXU)?;
                         open_child(directory, name, DIRECTORY_FLAGS)?
@@ -672,7 +787,12 @@ impl<'a> Staged<'a> {
         })
     }
 
-    fn publish(&mut self, target: &OsStr, current: Option<&FileStat>) -> io::Result<()> {
+    fn publish(
+        &mut self,
+        target: &OsStr,
+        current: Option<&FileStat>,
+        backup: Option<&SavedBackup<'_>>,
+    ) -> io::Result<()> {
         let staged = fstat(&self.file)?;
         if !stat_at(self.directory, self.name.as_os_str())?
             .is_some_and(|stat| same_state(&stat, &staged))
@@ -683,7 +803,10 @@ impl<'a> Staged<'a> {
             if !stat_at(self.directory, target)?.is_some_and(|stat| same_state(&stat, current)) {
                 return Err(conflict("target changed during apply"));
             }
-            self.exchange(target, current, &staged)?;
+            if let Some(backup) = backup {
+                backup.verify()?;
+            }
+            self.exchange(target, current, &staged, backup)?;
         } else {
             renameat2(
                 self.directory,
@@ -707,6 +830,7 @@ impl<'a> Staged<'a> {
         target: &OsStr,
         current: &FileStat,
         staged: &FileStat,
+        backup: Option<&SavedBackup<'_>>,
     ) -> io::Result<()> {
         let temporary = self.name.as_os_str();
         let swap = || {
@@ -732,6 +856,31 @@ impl<'a> Staged<'a> {
                 "target changed during replacement (inspect temporary entry {:?})",
                 temporary
             )));
+        }
+        if let Some(backup) = backup {
+            // The exchange updates ctime. Check the fields it leaves intact before
+            // removing the original entry, and keep the recovery copy in place.
+            let original = previous.expect("the exchange preserved the original inode");
+            let result = if original.st_mtime != current.st_mtime
+                || original.st_mtime_nsec != current.st_mtime_nsec
+                || original.st_size != current.st_size
+                || original.st_mode != current.st_mode
+                || original.st_uid != current.st_uid
+                || original.st_gid != current.st_gid
+            {
+                Err(conflict("original changed during replacement"))
+            } else {
+                backup.verify()
+            };
+            if let Err(error) = result {
+                if stat_at(self.directory, target)?.is_some_and(|stat| same_inode(&stat, staged))
+                    && stat_at(self.directory, temporary)?
+                        .is_some_and(|stat| same_inode(&stat, current))
+                {
+                    swap()?;
+                }
+                return Err(error);
+            }
         }
         let flags = if current_kind(current) == ResourceKind::Directory {
             UnlinkatFlags::RemoveDir
@@ -776,11 +925,14 @@ fn permission(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
 
-fn protected_file_with_backup(path: &Path) -> io::Error {
-    conflict(format!(
-        "refusing to replace an unmanaged ordinary file before in-place backups are supported (would back up to {})",
-        path.display()
-    ))
+fn create_exclusive_file(directory: &File, name: &OsStr, mode: Mode) -> nix::Result<File> {
+    Ok(openat(
+        directory,
+        name,
+        OFlag::O_NOFOLLOW | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC | OFlag::O_WRONLY,
+        mode,
+    )?
+    .into())
 }
 
 #[cfg(test)]
@@ -789,6 +941,10 @@ mod tests {
     use crate::target::{Change, DesiredResource};
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    fn execute(resource: &ResourcePlan) -> io::Result<()> {
+        super::execute(resource, &BTreeSet::new(), |_| {})
+    }
 
     fn file(path: PathBuf, existing: Option<ResourceKind>) -> ResourcePlan {
         ResourcePlan {
@@ -906,6 +1062,44 @@ mod tests {
         fs::write(&path, b"intervening bytes").unwrap();
         assert!(execute(&resource).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"intervening bytes");
+    }
+
+    #[test]
+    fn displaced_backup_prevents_replacing_the_original() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config");
+        let moved = root.path().join("moved-backup");
+        fs::write(&path, b"original").unwrap();
+        let plan = file(path.clone(), Some(ResourceKind::File));
+        let directory = open_parent(root.path(), &plan.desired).unwrap();
+        let name = path.file_name().unwrap();
+        let original = stat_at(&directory, name).unwrap().unwrap();
+        let mut reported = None;
+        let result = replace(
+            &directory,
+            name,
+            &plan.desired.kind,
+            replacement_attributes(&plan.desired, Some(&original)),
+            Some(&original),
+            |synced_directory| {
+                let backup = save_backup(
+                    &directory,
+                    synced_directory,
+                    name,
+                    &original,
+                    &path,
+                    &BTreeSet::new(),
+                )?;
+                fs::rename(&backup.path, &moved)?;
+                Ok(Some(backup))
+            },
+            |actual| reported = Some(actual),
+        );
+        assert!(result.is_err());
+        assert!(reported.is_none());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::metadata(&path).unwrap().ino(), original.st_ino);
+        assert_eq!(fs::read(moved).unwrap(), b"original");
     }
 
     #[test]

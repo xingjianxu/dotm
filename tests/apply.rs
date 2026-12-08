@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
 
@@ -82,6 +82,8 @@ fn applies_and_adopts_without_replacing_existing_content() {
         Some("lab")
     );
     assert_eq!(fixture.state.read_managed_resources().unwrap().len(), 2);
+    assert!(!fixture.path("matching.bak").exists());
+    assert!(!fixture.path("new.bak").exists());
     let new_before = fs::metadata(&new).unwrap();
     assert_eq!(fixture.prepare(&bundle).execute().exit_code, 0);
     assert_eq!(fs::metadata(&new).unwrap().ino(), new_before.ino());
@@ -94,22 +96,75 @@ fn applies_and_adopts_without_replacing_existing_content() {
 }
 
 #[test]
-fn backup_required_rejects_all_operations_before_binding() {
+fn first_overwrite_backs_up_binary_bytes_and_skips_names_that_become_occupied() {
     let fixture = Fixture::new();
-    let first = fixture.path("a-first");
-    let original = fixture.path("z-existing");
-    fs::write(&original, b"original").unwrap();
+    let original = fixture.path("app.conf");
+    let previous_backup = fixture.path("app.conf.bak");
+    let declared_child = fixture.path("app.conf.bak.1/child");
+    let dangling = fixture.path("app.conf.bak.2");
+    let predicted = fixture.path("app.conf.bak.3");
+    let actual = fixture.path("app.conf.bak.4");
+    let original_bytes = b"original\0\xff\n";
+    fs::write(&original, original_bytes).unwrap();
+    fs::set_permissions(&original, fs::Permissions::from_mode(0o440)).unwrap();
+    fs::write(&previous_backup, b"previous").unwrap();
+    symlink("absent", &dangling).unwrap();
     let bundle = fixture.package(format!(
-        "file {:?}, content: 'skip'\nfile {:?}, content: 'replacement'\n",
-        first, original,
+        "file {:?}, content: 'replacement'\nfile {:?}, content: 'declared'\n",
+        original, declared_child,
     ));
 
     let prepared = fixture.prepare(&bundle);
-    assert_eq!(prepared.exit_code(), 4);
-    assert_eq!(prepared.execute().exit_code, 4);
-    assert!(!first.exists());
-    assert_eq!(fs::read(&original).unwrap(), b"original");
+    assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
+    assert_eq!(
+        prepared.plan().resources[0].backup_path,
+        Some(predicted.clone())
+    );
+    assert!(!predicted.exists());
     assert_eq!(fixture.state.read_binding().unwrap(), None);
+    fs::create_dir(&predicted).unwrap();
+    let outcome = prepared.execute();
+    assert_eq!(outcome.exit_code, 0, "{:?}", outcome.plan);
+    assert_eq!(outcome.backups.get(&original), Some(&actual));
+    assert_eq!(fs::read(&original).unwrap(), b"replacement");
+    assert_eq!(fs::read(&actual).unwrap(), original_bytes);
+    let mode = fs::metadata(&actual).unwrap().mode() & 0o7777;
+    assert_eq!(mode & !0o440, 0);
+    assert_ne!(mode & 0o400, 0);
+    assert_eq!(fs::read(&previous_backup).unwrap(), b"previous");
+    assert_eq!(fs::read_link(&dangling).unwrap(), Path::new("absent"));
+    assert!(predicted.is_dir());
+    let managed = fixture.state.read_managed_resources().unwrap();
+    assert!(managed.contains_key(&original));
+    assert!(!managed.contains_key(&actual));
+
+    let update = fixture.package(format!("file {:?}, content: 'updated'\n", original));
+    assert_eq!(fixture.prepare(&update).execute().exit_code, 0);
+    assert_eq!(fs::read(&original).unwrap(), b"updated");
+    assert_eq!(fs::read(&actual).unwrap(), original_bytes);
+    assert!(!fixture.path("app.conf.bak.5").exists());
+}
+
+#[test]
+fn exclusive_creation_failure_leaves_original_inode_and_registration_untouched() {
+    let fixture = Fixture::new();
+    let name = "x".repeat(251);
+    let original = fixture.path(&name);
+    let candidate = fixture.path(&format!("{name}.bak"));
+    fs::write(&original, b"original").unwrap();
+    let before = fs::metadata(&original).unwrap();
+    let bundle = fixture.package(format!("file {:?}, content: 'replacement'\n", original));
+    let prepared = fixture.prepare(&bundle);
+    assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
+    // The initial suffix fits NAME_MAX, while a numbered suffix cannot fit.
+    fs::write(&candidate, b"intervening entry").unwrap();
+    let outcome = prepared.execute();
+    assert_eq!((outcome.exit_code, outcome.completed), (1, 0));
+    assert!(outcome.backups.is_empty());
+    assert_eq!(fs::read(&original).unwrap(), b"original");
+    assert_eq!(fs::metadata(&original).unwrap().ino(), before.ino());
+    assert_eq!(fs::read(&candidate).unwrap(), b"intervening entry");
+    assert!(fixture.state.read_managed_resources().unwrap().is_empty());
 }
 
 #[test]
@@ -143,6 +198,63 @@ fn preflight_does_not_preview_bytes_through_symlink_ancestors() {
     assert!(!format!("{:?}", prepared.plan()).contains("sentinel"));
     assert_eq!(prepared.execute().exit_code, 4);
     assert_eq!(fs::read(outside.join("secret")).unwrap(), b"sentinel");
+}
+
+#[test]
+fn retries_first_takeover_without_another_backup_after_sqlite_failure() {
+    let fixture = Fixture::new();
+    let original = fixture.path("app.conf");
+    let backup = fixture.path("app.conf.bak");
+    fs::write(&original, b"original").unwrap();
+    let old = fixture.package(format!(
+        "file {:?}, content: 'old'\n",
+        fixture.path("other")
+    ));
+    assert_eq!(fixture.prepare(&old).execute().exit_code, 0);
+    let db = Connection::open(&fixture.state.database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_record BEFORE INSERT ON apply_run_resources
+        WHEN NEW.path LIKE '%/app.conf' AND NEW.status = 'completed'
+        BEGIN SELECT RAISE(ABORT, 'injected recording failure'); END;",
+    )
+    .unwrap();
+    let last_success = || {
+        db.query_row("SELECT bundle_sha256 FROM last_success", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    let bundle = fixture.package(format!("file {:?}, content: 'replacement'\n", original));
+    let failed = fixture.prepare(&bundle).execute();
+    assert_eq!((failed.exit_code, failed.completed), (1, 0));
+    assert_eq!(failed.backups.get(&original), Some(&backup));
+    assert_eq!(fs::read(&backup).unwrap(), b"original");
+    assert_eq!(fs::read(&original).unwrap(), b"replacement");
+    assert!(
+        !fixture
+            .state
+            .read_managed_resources()
+            .unwrap()
+            .contains_key(&original)
+    );
+    assert_eq!(last_success(), old.sha256());
+
+    let before = fs::metadata(&original).unwrap();
+    db.execute_batch("DROP TRIGGER fail_record").unwrap();
+    let retried = fixture.prepare(&bundle).execute();
+    assert_eq!((retried.exit_code, retried.completed), (0, 1));
+    assert!(retried.backups.is_empty());
+    assert_eq!(fs::metadata(&original).unwrap().ino(), before.ino());
+    assert_eq!(fs::read(&backup).unwrap(), b"original");
+    assert!(!fixture.path("app.conf.bak.1").exists());
+    assert!(
+        fixture
+            .state
+            .read_managed_resources()
+            .unwrap()
+            .contains_key(&original)
+    );
+    assert_eq!(last_success(), bundle.sha256());
 }
 
 #[test]

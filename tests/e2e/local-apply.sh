@@ -75,11 +75,7 @@ printf 'keep' > "$base/nonempty/child"
 printf 'file %s, content: "replacement"\n' "\"$base/nonempty\"" > "$manifest"
 reject 4 nonempty "$dotm" apply --json
 [[ $(cat "$base/nonempty/child") == keep && ! -e $db ]]
-printf 'original' > "$base/unmanaged"
-printf 'file %s, content: "replacement"\n' "\"$base/unmanaged\"" > "$manifest"
-reject 4 unbacked "$dotm" apply --json
-[[ $(cat "$base/unmanaged") == original && ! -e $base/unmanaged.bak && ! -e $db ]]
-printf '%s\n' 'Symlink, unsafe type and unbacked-file preflights preserved existing objects before binding'
+printf '%s\n' 'Symlink and unsafe type preflights preserved existing objects before binding'
 
 install -d -o alice -g alice -m 0700 /home/alice/.config/demo
 printf 'same' > "$base/matching"
@@ -112,6 +108,65 @@ json 'abort unless x.fetch("host") == "lab" && x.fetch("entry") == "hosts/lab.rb
 [[ $(stamp "$new") == "$new_before" && $(stat -c %a "$new") == 600 ]]
 reject 4 rebind "$dotm" config set host renamed
 printf '%s\n' 'First apply adopted the matching inode, repeat made no file changes, and mode repair after rename used the binding'
+[[ ! -e $matching.bak && ! -e $new.bak ]]
+
+app=/home/alice/.config/demo/app.conf
+race=/home/alice/.config/demo/race.conf
+printf 'binary\000\377\n' > "$base/original"
+install -o alice -g alice -m 0440 "$base/original" "$app"
+printf 'previous backup' > "$app.bak"
+mkdir "$app.bak.1"
+printf 'race original' > "$race"
+cat > "$manifest" <<'RUBY'
+default_user "alice"
+file "~/.config/demo/app.conf", content: "new app", mode: 0o644
+file "~/.config/demo/race.conf", content: "new race"
+file "~/.config/demo/race.conf.bak.1", content: "declared"
+RUBY
+app_before=$(stamp "$app")
+"$dotm" plan --json > "$base/backup-plan.json"
+json 'abort unless x.fetch("changes").map { |r| r.fetch("backup_path")&.split("/")&.last } == ["app.conf.bak.2", "race.conf.bak", nil]' < "$base/backup-plan.json"
+[[ $(stamp "$app") == "$app_before" && ! -e $app.bak.2 && ! -e $race.bak ]]
+[[ $(sql "SELECT count(*) FROM managed_resources WHERE path IN ('$app', '$race')") == 0 ]]
+ln -s "$outside/absent" "$race.bak"
+"$dotm" apply --json > "$base/backup-apply.json"
+json 'abort unless x.fetch("changes").map { |r| r["actual_backup_path"]&.split("/")&.last } == ["app.conf.bak.2", "race.conf.bak.2", nil]' < "$base/backup-apply.json"
+cmp "$base/original" "$app.bak.2"
+[[ $(stat -c '%U %a' "$app.bak.2") == 'alice 400' ]]
+[[ $(cat "$app") == 'new app' && $(cat "$app.bak") == 'previous backup' && -d $app.bak.1 ]]
+[[ $(readlink "$race.bak") == "$outside/absent" && ! -e $outside/absent ]]
+[[ $(cat "$race.bak.1") == declared && $(cat "$race.bak.2") == 'race original' ]]
+[[ $(sql "SELECT count(*) FROM managed_resources WHERE path IN ('$app.bak.2', '$race.bak.2')") == 0 ]]
+sed -i 's/new app/newer app/' "$manifest"
+"$dotm" apply --json > "$base/backup-repeat.json"
+json 'abort if x.fetch("changes").any? { |r| r.key?("actual_backup_path") }' < "$base/backup-repeat.json"
+[[ $(cat "$app") == 'newer app' && ! -e $app.bak.3 && ! -e $race.bak.3 ]]
+printf '%s\n' 'Read-only plan predicted names. Apply preserved old entries, binary bytes, original owner and declared paths. Repeat made no backup.'
+
+mkdir "$base/backup-disk"
+mount -t tmpfs -o size=64k,mode=0755 tmpfs "$base/backup-disk"
+full_backup=$base/backup-disk/file
+dd if=/dev/zero of="$full_backup" bs=4096 count=10 status=none
+dd if=/dev/zero of="$base/backup-disk/filler" bs=4096 count=3 status=none
+backup_inode=$(stamp "$full_backup")
+backup_hash=$(sha256sum "$full_backup")
+before_backup_failure=$(sql 'SELECT bundle_sha256 FROM last_success')
+printf 'file "%s", content: "small replacement"\n' "$full_backup" > "$manifest"
+reject 1 backup-full "$dotm" apply --json
+grep -q 'cannot save backup.*No space left on device' "$base/backup-full.err"
+[[ $(stamp "$full_backup") == "$backup_inode" && $(sha256sum "$full_backup") == "$backup_hash" ]]
+[[ $(stat -c %a "$full_backup.bak") == 0 ]]
+[[ $(find "$base/backup-disk" -mindepth 1 -maxdepth 1 -type f | wc -l) == 3 ]]
+[[ $(sql "SELECT count(*) FROM managed_resources WHERE path='$full_backup'") == 0 ]]
+[[ $(sql 'SELECT bundle_sha256 FROM last_success') == "$before_backup_failure" ]]
+json 'abort if x.fetch("changes").first.key?("actual_backup_path")' < "$base/backup-full.json"
+mount -o remount,size=1m "$base/backup-disk"
+"$dotm" apply | tee "$base/backup-recovered.txt"
+grep -Fq "backed up to $full_backup.bak.1" "$base/backup-recovered.txt"
+[[ $(cat "$full_backup") == 'small replacement' ]]
+[[ $(sha256sum "$full_backup.bak.1" | cut -d' ' -f1) == "${backup_hash%% *}" ]]
+[[ $(sql "SELECT count(*) FROM managed_resources WHERE path='$full_backup'") == 1 ]]
+printf '%s\n' 'Real ENOSPC while copying a backup preserved the original inode and success record. Retry saved the full backup and applied.'
 
 mkdir "$base/disk"
 mount -t tmpfs -o size=64k,mode=0755 tmpfs "$base/disk"

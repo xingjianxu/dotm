@@ -1,5 +1,6 @@
+use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::bundle::VerifiedBundle;
 use crate::config;
@@ -21,6 +22,7 @@ pub struct ApplyOutcome {
     pub plan: Plan,
     pub exit_code: u8,
     pub completed: usize,
+    pub backups: BTreeMap<PathBuf, PathBuf>,
 }
 
 /// Prepare an application from verified bytes. The lock remains held through execution
@@ -104,8 +106,9 @@ impl PreparedApply<'_> {
     pub fn execute(mut self) -> ApplyOutcome {
         let mut exit_code = self.exit_code();
         let mut completed = 0;
+        let mut backups = BTreeMap::new();
         if exit_code == 0
-            && let Err(issue) = self.run(&mut completed)
+            && let Err(issue) = self.run(&mut completed, &mut backups)
         {
             self.plan.errors.push(issue);
             exit_code = 1;
@@ -114,21 +117,34 @@ impl PreparedApply<'_> {
             plan: self.plan,
             exit_code,
             completed,
+            backups,
         }
     }
 
-    fn run(&self, completed: &mut usize) -> Result<(), Issue> {
+    fn run(
+        &self,
+        completed: &mut usize,
+        backups: &mut BTreeMap<PathBuf, PathBuf>,
+    ) -> Result<(), Issue> {
         let state_error = |error: crate::state::ReadBindingError| Issue::message(error.to_string());
         let mut store = ApplyStore::open(self.state, &self.lock).map_err(state_error)?;
         let run = store.start(self.bundle).map_err(state_error)?;
+        let declared = self
+            .plan
+            .resources
+            .iter()
+            .map(|resource| resource.desired.path.clone())
+            .collect();
         for resource in &self.plan.resources {
-            let result = files::execute(resource)
-                .map_err(|error| resource_error(resource, error))
-                .and_then(|()| {
-                    store
-                        .record_completed(run, resource)
-                        .map_err(|error| resource_error(resource, error))
-                });
+            let result = files::execute(resource, &declared, |path| {
+                backups.insert(resource.desired.path.clone(), path);
+            })
+            .map_err(|error| resource_error(resource, error))
+            .and_then(|()| {
+                store
+                    .record_completed(run, resource)
+                    .map_err(|error| resource_error(resource, error))
+            });
             if let Err(issue) = result {
                 return Err(record_failure(&mut store, run, Some(resource), issue));
             }
