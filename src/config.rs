@@ -244,6 +244,13 @@ pub fn effective_host(
     state: &StatePaths,
 ) -> Result<EffectiveHost, Error> {
     let bound = state.read_binding().map_err(Error::State)?;
+    effective_host_with_binding(machine, bound)
+}
+
+pub fn effective_host_with_binding(
+    machine: &MachineSettings,
+    bound: Option<String>,
+) -> Result<EffectiveHost, Error> {
     if let Some(preset) = &machine.host {
         check_target_host(preset, None, bound.as_deref())?;
         Ok(EffectiveHost {
@@ -272,7 +279,10 @@ pub fn select_local_host(
     machine: &MachineSettings,
     state: &StatePaths,
 ) -> Result<HostSelection, Error> {
-    let host = effective_host(machine, state)?;
+    select_host_entry(workspace, effective_host(machine, state)?)
+}
+
+pub fn select_host_entry(workspace: &Path, host: EffectiveHost) -> Result<HostSelection, Error> {
     let entry = build::find_host_entry(workspace, &host.name).map_err(|source| {
         let hint = match source.kind {
             BuildErrorKind::MissingHostEntry if host.source == HostSource::Binding => {

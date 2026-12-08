@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
@@ -10,12 +11,21 @@ use nix::unistd::{AccessFlags, Group, Uid, faccessat, fchown, geteuid};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::build::valid_host_name;
+use crate::target::ResourceKind;
 
 /// Create the singleton table as part of apply's state schema transaction.
 pub const HOST_BINDING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS host_binding (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     host TEXT NOT NULL
 )";
+
+/// Create alongside the host binding schema when apply initializes the database.
+pub const MANAGED_RESOURCES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS managed_resources (
+    path TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('file', 'directory', 'symlink'))
+)";
+
+pub type ManagedResources = BTreeMap<PathBuf, ResourceKind>;
 
 #[derive(Debug)]
 pub struct StatePaths {
@@ -75,6 +85,79 @@ pub struct ApplyLock {
 impl StatePaths {
     /// Read an existing binding without creating or changing the state database.
     pub fn read_binding(&self) -> Result<Option<String>, ReadBindingError> {
+        let Some(connection) = self.open_read_only()? else {
+            return Ok(None);
+        };
+        let sqlite_error = |source| self.read_sqlite_error(source);
+        let host: Option<String> = connection
+            .query_row(
+                "SELECT host FROM host_binding WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_error)?;
+        if let Some(host) = host.as_ref().filter(|host| !valid_host_name(host)) {
+            return Err(ReadBindingError::InvalidHost {
+                path: self.database.clone(),
+                host: host.clone(),
+            });
+        }
+        Ok(host)
+    }
+
+    /// Read managed paths without creating a database, tables, or a journal.
+    pub fn read_managed_resources(&self) -> Result<ManagedResources, ReadBindingError> {
+        let Some(connection) = self.open_read_only()? else {
+            return Ok(ManagedResources::new());
+        };
+        Self::managed_resources(&connection).map_err(|source| self.read_sqlite_error(source))
+    }
+
+    /// Read from an already open SQLite connection, including apply's lock-protected snapshot.
+    pub fn managed_resources(connection: &Connection) -> rusqlite::Result<ManagedResources> {
+        let exists: bool = connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'managed_resources')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(ManagedResources::new());
+        }
+        let mut statement = connection.prepare("SELECT path, kind FROM managed_resources")?;
+        statement
+            .query_map([], |row| {
+                let path: String = row.get(0)?;
+                let kind: String = row.get(1)?;
+                let kind = match kind.as_str() {
+                    "file" => ResourceKind::File,
+                    "directory" => ResourceKind::Directory,
+                    "symlink" => ResourceKind::Symlink,
+                    _ => {
+                        return Err(rusqlite::Error::InvalidColumnType(
+                            1,
+                            kind,
+                            rusqlite::types::Type::Text,
+                        ));
+                    }
+                };
+                let path = PathBuf::from(path);
+                if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) {
+                    return Err(rusqlite::Error::InvalidPath(path));
+                }
+                Ok((path, kind))
+            })?
+            .collect()
+    }
+
+    fn read_sqlite_error(&self, source: rusqlite::Error) -> ReadBindingError {
+        ReadBindingError::Sqlite {
+            path: self.database.clone(),
+            source,
+        }
+    }
+
+    fn open_read_only(&self) -> Result<Option<Connection>, ReadBindingError> {
         let io_error = |source| ReadBindingError::Io {
             path: self.database.clone(),
             source,
@@ -100,28 +183,9 @@ impl StatePaths {
             AtFlags::AT_EACCESS,
         )
         .map_err(|error| io_error(error.into()))?;
-        let sqlite_error = |source| ReadBindingError::Sqlite {
-            path: self.database.clone(),
-            source,
-        };
-        let connection =
-            Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(sqlite_error)?;
-        let host: Option<String> = connection
-            .query_row(
-                "SELECT host FROM host_binding WHERE singleton = 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sqlite_error)?;
-        if let Some(host) = host.as_ref().filter(|host| !valid_host_name(host)) {
-            return Err(ReadBindingError::InvalidHost {
-                path: self.database.clone(),
-                host: host.clone(),
-            });
-        }
-        Ok(host)
+        Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map(Some)
+            .map_err(|source| self.read_sqlite_error(source))
     }
 
     /// Acquire the same host lock used by apply and config changes to host.

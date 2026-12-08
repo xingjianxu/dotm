@@ -2,13 +2,13 @@ use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use dotm::build::BuildErrorKind;
 use dotm::bundle::{BundleError, Cache};
 use dotm::config::{self, ConfigPaths, HostSource, WorkspaceSource};
 use dotm::state::StatePaths;
 
-const USAGE: &str =
-    "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]";
+mod plan_cli;
+
+const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--json] [--bundle <sha256-or-path>]";
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
@@ -30,6 +30,9 @@ fn run() -> io::Result<u8> {
     };
     if command == "config" {
         return handle_config(run_config(options));
+    }
+    if command == "plan" {
+        return plan_cli::run(options);
     }
     let (host_options, remainder) = options.as_chunks::<2>();
     if command != "build" || !remainder.is_empty() {
@@ -67,20 +70,11 @@ fn run() -> io::Result<u8> {
                 writeln!(stdout)?;
             }
             Err(error) => {
-                let host_exit_code = match &error {
-                    BundleError::Build(error) => {
-                        stderr.write_all(&error.logs)?;
-                        if error.kind == BuildErrorKind::Io {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    BundleError::Invalid(_) => 4,
-                    BundleError::Io(_) | BundleError::WorkspaceChanged(_) => 1,
-                };
+                if let BundleError::Build(error) = &error {
+                    stderr.write_all(&error.logs)?;
+                }
                 writeln!(stderr, "{error}")?;
-                exit_code = exit_code.max(host_exit_code);
+                exit_code = exit_code.max(error.exit_code());
             }
         }
     }
