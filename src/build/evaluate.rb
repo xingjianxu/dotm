@@ -39,22 +39,27 @@ module Dotm
 
     attr_reader :host
 
-    def initialize(host, host_path, missing_host_path)
+    def initialize(host, entry_path, missing_entry_path, mode, feature = nil, user = nil)
       @host = host
-      @host_entry = Entry.new(host_path, "hosts/#{host}")
+      @entry = Entry.new(entry_path, feature ? "features/#{feature}" : "hosts/#{host}")
+      @initial_user = user
+      @initial_calls = feature ? [{name: feature, site: {path: entry_path, line: 1}, order: 0}] : []
+      @active_features = {}
+      @inspect_imports = mode == "import"
       @workspace = Dir.pwd
       @declarations = []
       @file_bytes = {}
       @read_files = {}
-      @missing_paths = {missing_host_path => true}
-      @next_order = 0
+      @missing_paths = {missing_entry_path => true}
+      @next_order = @initial_calls.length
     end
 
     def run
-      reusable = track_external_inputs { Context.new(self, @host_entry).evaluate }
+      reusable = track_external_inputs { Context.new(self, @entry, @initial_calls, @initial_user).evaluate }
       {
         host: host,
         declarations: @declarations,
+        active_features: @active_features.keys,
         inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort, reusable: reusable}
       }
     end
@@ -74,6 +79,7 @@ module Dotm
       when 2
         raise EvaluationError, "two entries for feature #{name.inspect}: #{candidates.join(' and ')}"
       end
+      @active_features[name.dup.freeze] = true
       Entry.new(present.first, resources)
     end
 
@@ -99,6 +105,10 @@ module Dotm
       rescue SystemCallError => error
         raise EvaluationError, "cannot read #{path}: #{error.message}"
       end
+    end
+
+    def source_bytes(path)
+      @inspect_imports ? "".b : read(path)
     end
 
     def resource_path(entry, name)
@@ -244,7 +254,7 @@ module Dotm
       body = if !source.equal?(UNSET)
         resource, priority = priority_value(source)
         resource = @evaluation.resource_path(@entry, resource)
-        file_content(@evaluation.read(resource), {kind: "source", path: resource}, priority)
+        file_content(@evaluation.source_bytes(resource), {kind: "source", path: resource}, priority)
       elsif !content.equal?(UNSET)
         value, priority = priority_value(content)
         if value.is_a?(Template)
