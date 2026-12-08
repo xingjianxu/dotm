@@ -9,12 +9,13 @@ use dotm::state::StatePaths;
 use dotm::transport::ssh;
 
 mod managed;
+mod secret;
 mod source;
 
 use managed::{Copy, Managed, Resource, Target};
 use source::{EntryKind, Inventory, Reader, Request};
 
-pub(super) const USAGE: &str = "dotm import <path> (--to-host <name> | --to-feature <name>) [--host <name>] [--user <account>] [--as <relative-name>] [--sudo]";
+pub(super) const USAGE: &str = "dotm import <path> (--to-host <name> | --to-feature <name>) [--host <name>] [--user <account>] [--as <relative-name> | --secret <name>] [--sudo]";
 
 pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
     let result =
@@ -102,6 +103,7 @@ struct Options<'a> {
     host: Option<&'a str>,
     user: Option<&'a str>,
     name: Option<PathBuf>,
+    secret: Option<&'a str>,
     sudo: bool,
 }
 
@@ -112,6 +114,7 @@ impl<'a> Options<'a> {
         let mut host = None;
         let mut user = None;
         let mut name = None;
+        let mut secret = None;
         let mut sudo = false;
         let mut arguments = arguments.iter();
         while let Some(argument) = arguments.next() {
@@ -135,6 +138,7 @@ impl<'a> Options<'a> {
                         Error::usage("--as must be relative and contain no '..' components")
                     })?);
                 }
+                "--secret" if secret.is_none() => secret = Some(value()?),
                 "--sudo" if !sudo => sudo = true,
                 "--" if source.is_none() => {
                     source = Some(value()?);
@@ -148,13 +152,30 @@ impl<'a> Options<'a> {
                 _ => return Err(Error::usage("unexpected or repeated import option")),
             }
         }
+        let owner =
+            owner.ok_or_else(|| Error::usage("select one host or feature as the import owner"))?;
+        if let Some(item) = secret {
+            if !matches!(owner, Owner::Host(_)) || name.is_some() {
+                return Err(Error::usage(
+                    "--secret requires --to-host and cannot be combined with --as",
+                ));
+            }
+            if !(dotm::secrets::workspace::SecretItem {
+                name: item.to_owned(),
+                user: user.map(str::to_owned),
+            })
+            .valid()
+            {
+                return Err(Error::usage("invalid secret item name or user"));
+            }
+        }
         Ok(Self {
             source: source.ok_or_else(|| Error::usage("missing source path"))?,
-            owner: owner
-                .ok_or_else(|| Error::usage("select one host or feature as the import owner"))?,
+            owner,
             host,
             user,
             name,
+            secret,
             sudo,
         })
     }
@@ -179,7 +200,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         None => config::effective_host(&settings.machine, &StatePaths::default())?.name,
     };
     let mut diagnostics = io::stderr().lock();
-    let evaluations = evaluate(&workspace, &source_host, &options, &mut diagnostics)?;
+    let mut evaluations = evaluate(&workspace, &source_host, &options, &mut diagnostics)?;
     let host = if let Some(alias) = options.host {
         let addresses = ssh::addresses(&workspace, &mut diagnostics)?;
         Some((alias.to_owned(), addresses.get(alias).copied()))
@@ -219,6 +240,9 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         copies: Vec::new(),
         skipped: Vec::new(),
     };
+    if options.secret.is_some() {
+        return plan.import_secret(&workspace, &reader, &mut evaluations, output);
+    }
     plan.prepare(&evaluations)?;
     let Plan {
         mut copies,
@@ -349,12 +373,20 @@ impl Plan<'_> {
             } else {
                 root.join(relative)
             };
-            let scope_home = self
-                .inv
-                .scope_user
-                .as_ref()
-                .and_then(|user| self.inv.homes.get(user));
-            let target = match scope_home.and_then(|home| path.strip_prefix(home).ok()) {
+            let target = self.resolve_target(&path)?;
+            self.plan_entry(target, &path, item, &basename, evaluations)?;
+        }
+        Ok(())
+    }
+
+    fn resolve_target(&self, path: &Path) -> Result<Target, Error> {
+        let scope_home = self
+            .inv
+            .scope_user
+            .as_ref()
+            .and_then(|user| self.inv.homes.get(user));
+        Ok(
+            match scope_home.and_then(|home| path.strip_prefix(home).ok()) {
                 Some(relative) => Target {
                     path: if relative.as_os_str().is_empty() {
                         "~".to_owned()
@@ -368,13 +400,11 @@ impl Plan<'_> {
                     },
                 },
                 None => Target {
-                    path: source::utf8(&path)?.to_owned(),
+                    path: source::utf8(path)?.to_owned(),
                     user: None,
                 },
-            };
-            self.plan_entry(target, &path, item, &basename, evaluations)?;
-        }
-        Ok(())
+            },
+        )
     }
 
     fn plan_entry(

@@ -23,6 +23,7 @@ pub(crate) mod accounts;
 pub mod actions;
 pub mod environment;
 mod resolve;
+pub(crate) mod sensitive;
 pub mod withdrawal;
 
 pub use accounts::{AccountPlan, AccountResult, DeferredResource, LingerPlan};
@@ -115,6 +116,7 @@ impl Issue {
 #[derive(Debug)]
 pub enum DesiredKind {
     File { content: Option<Vec<u8>> },
+    Sensitive(sensitive::SensitiveFile),
     Directory,
     Symlink { to: PathBuf },
 }
@@ -122,10 +124,22 @@ pub enum DesiredKind {
 impl DesiredKind {
     pub fn kind(&self) -> ResourceKind {
         match self {
-            Self::File { .. } => ResourceKind::File,
+            Self::File { .. } | Self::Sensitive(_) => ResourceKind::File,
             Self::Directory => ResourceKind::Directory,
             Self::Symlink { .. } => ResourceKind::Symlink,
         }
+    }
+
+    pub(crate) fn file_contents(&self) -> Option<&[u8]> {
+        match self {
+            Self::File { content } => content.as_deref(),
+            Self::Sensitive(contents) => Some(contents.bytes()),
+            _ => None,
+        }
+    }
+
+    pub fn is_sensitive(&self) -> bool {
+        matches!(self, Self::Sensitive(_))
     }
 }
 
@@ -180,6 +194,13 @@ pub struct ResourcePlan {
     pub change: Change,
     pub diff: Vec<Difference>,
     pub backup_path: Option<PathBuf>,
+    pub(crate) backup_recipients: Option<Vec<String>>,
+}
+
+impl ResourcePlan {
+    pub fn encrypted_backup(&self) -> bool {
+        self.backup_recipients.is_some()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -323,7 +344,17 @@ fn plan_resources(
             Some((_, PlannedParent::NewDirectory)) => true,
             None => false,
         };
-        match compare_resource(&path, resource, &declared, managed, beneath_new_directory) {
+        let prior_recipients = withdrawals
+            .and_then(|entries| entries.sensitive.get(&path))
+            .map(Vec::as_slice);
+        match compare_resource(
+            &path,
+            resource,
+            &declared,
+            managed,
+            beneath_new_directory,
+            prior_recipients,
+        ) {
             Ok(Ok(result)) => {
                 if let Some(resource) = result.resource {
                     let dependency = path
@@ -394,6 +425,7 @@ fn compare_resource(
     declared: &BTreeSet<PathBuf>,
     managed: Option<&ManagedResources>,
     beneath_new_directory: bool,
+    prior_recipients: Option<&[String]>,
 ) -> io::Result<Result<Comparison, Issue>> {
     let observed = observe_path(path, beneath_new_directory)?;
     let existing = observed.kind();
@@ -436,7 +468,7 @@ fn compare_resource(
 
     let resource = match resource {
         resolve::ResolvedResource::Complete(resource) => {
-            match compare(resource, declared, managed, observed)? {
+            match compare(resource, declared, managed, observed, prior_recipients)? {
                 Ok(resource) => Some(resource),
                 Err(issue) => return Ok(Err(issue)),
             }
@@ -477,6 +509,7 @@ fn compare(
     declared: &BTreeSet<PathBuf>,
     managed: Option<&ManagedResources>,
     observed: ObservedPath,
+    prior_recipients: Option<&[String]>,
 ) -> io::Result<Result<ResourcePlan, Issue>> {
     let path = &resource.path;
     let existing = observed.kind();
@@ -507,6 +540,25 @@ fn compare(
         open_regular(current_path())?;
     }
     match &resource.kind {
+        kind if (kind.is_sensitive() || prior_recipients.is_some())
+            && kind.file_contents().is_some() =>
+        {
+            let after = kind.file_contents().expect("file contents known");
+            let same = existing == Some(ResourceKind::File)
+                && sensitive::matches_bytes(open_regular(current_path())?, after)?;
+            if !same {
+                diff.push(Difference {
+                    attribute: "content",
+                    before: if existing == Some(ResourceKind::File) {
+                        json!("redacted")
+                    } else {
+                        Value::Null
+                    },
+                    after: json!("redacted"),
+                });
+                backup_required = unmanaged_file;
+            }
+        }
         DesiredKind::File {
             content: Some(after),
         } => {
@@ -595,6 +647,34 @@ fn compare(
     } else {
         Change::TakeOver
     };
+    let mut backup_recipients = None;
+    if backup_required {
+        let desired_recipients = match &resource.kind {
+            DesiredKind::Sensitive(contents) => Some(contents.backup_recipients.as_slice()),
+            _ => None,
+        };
+        backup_recipients = match (prior_recipients, desired_recipients) {
+            (Some(prior), Some(desired)) => Some(
+                prior
+                    .iter()
+                    .filter(|key| desired.binary_search(key).is_ok())
+                    .cloned()
+                    .collect(),
+            ),
+            (recipients, None) | (None, recipients) => recipients.map(<[String]>::to_vec),
+        };
+        if let Some(recipients) = &backup_recipients
+            && let Err(error) = crate::secrets::workspace::encryptor(recipients)
+        {
+            let mut issue = Issue::at(
+                path,
+                "backup",
+                format!("cannot encrypt backup for the file's common age recipients: {error}"),
+            );
+            issue.sources = resource.sources.get("content").cloned().unwrap_or_default();
+            return Ok(Err(issue));
+        }
+    }
     let backup_path = backup_required
         .then(|| {
             first_backup_path(
@@ -611,6 +691,7 @@ fn compare(
         change,
         diff,
         backup_path,
+        backup_recipients,
     }))
 }
 

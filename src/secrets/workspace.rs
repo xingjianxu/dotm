@@ -13,7 +13,7 @@ use crate::build::{
 use crate::bundle::sha256;
 
 mod write;
-pub use write::{SecretWrite, write_secret};
+pub use write::{SecretWrite, encrypt_into, write_secret};
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct SecretItem {
@@ -189,6 +189,20 @@ pub(crate) fn resolve(
             std::mem::take(&mut evaluation.logs),
         ))
     }
+}
+
+/// Resolve and fingerprint the authorization used before asking the source to encrypt.
+pub fn authorized_recipients(
+    workspace: &Path,
+    evaluation: &mut Evaluation,
+    item: &SecretItem,
+) -> io::Result<Vec<String>> {
+    Snapshot {
+        workspace,
+        inputs: &mut evaluation.inputs,
+        files: BTreeMap::new(),
+    }
+    .recipients(item, &evaluation.authorizations)
 }
 
 struct Snapshot<'a> {
