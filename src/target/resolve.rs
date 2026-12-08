@@ -8,7 +8,9 @@ use serde_json::Value;
 use crate::build::{ContentOrigin, Declaration, Priority};
 use crate::bundle::{BlobContent, VerifiedBundle};
 
-use super::{DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, TargetUser};
+use super::{
+    DeferredResource, DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, TargetUser,
+};
 
 type FileDeclaration = Declaration<BlobContent>;
 
@@ -36,7 +38,7 @@ struct Located<'a> {
     user: Option<TargetUser>,
 }
 
-struct Candidate<'a, T> {
+pub(super) struct Candidate<'a, T> {
     declaration: &'a FileDeclaration,
     rank: Rank,
     value: T,
@@ -107,6 +109,7 @@ pub(super) fn resources(
     report: &mut Plan,
 ) -> BTreeMap<PathBuf, Option<DesiredResource>> {
     let mut by_path = BTreeMap::<_, Vec<_>>::new();
+    let mut by_pending_path = BTreeMap::<_, Vec<_>>::new();
     for declaration in &bundle.manifest.declarations {
         let kind = match declaration.kind.as_str() {
             "file" => ResourceKind::File,
@@ -129,13 +132,37 @@ pub(super) fn resources(
             continue;
         };
         let user = if path == "~" || path.starts_with("~/") {
-            match resolve_user(declaration, Path::new(path)) {
-                Ok(user) => user,
-                Err(issue) => {
-                    report.incomplete_reasons.push(issue);
-                    continue;
-                }
+            if path.contains('\0')
+                || Path::new(path)
+                    .components()
+                    .any(|part| part == Component::ParentDir)
+            {
+                invalid(
+                    report,
+                    declaration,
+                    Some(Path::new(path)),
+                    "path",
+                    "invalid home-relative path",
+                );
+                continue;
             }
+            let deferred_before = report.deferred_resources.len();
+            let Some(user) = resolve_user(declaration, Path::new(path), report) else {
+                if let Some(dependency) = report.deferred_resources.get(deferred_before) {
+                    let path: PathBuf = Path::new(path).components().collect();
+                    by_pending_path
+                        .entry((dependency.account.clone(), path))
+                        .or_default()
+                        .push(Located {
+                            declaration,
+                            kind,
+                            rank,
+                            user: None,
+                        });
+                }
+                continue;
+            };
+            user
         } else {
             None
         };
@@ -156,10 +183,15 @@ pub(super) fn resources(
             user,
         });
     }
+    // Compare declarations for the same relative path before creation. Any
+    // collision with an absolute path can only be checked against the actual home.
+    for ((_, path), candidates) in by_pending_path {
+        merge(bundle, &path, &candidates, false, report);
+    }
     by_path
         .into_iter()
         .map(|(path, candidates)| {
-            let resource = merge(bundle, &path, &candidates, report);
+            let resource = merge(bundle, &path, &candidates, true, report);
             (path, resource)
         })
         .collect()
@@ -169,6 +201,7 @@ fn merge(
     bundle: &VerifiedBundle,
     path: &Path,
     all: &[Located<'_>],
+    locate_user: bool,
     report: &mut Plan,
 ) -> Option<DesiredResource> {
     let types: Vec<_> = all
@@ -297,16 +330,24 @@ fn merge(
         let gid = select(&groups, path, "group", &mut sources, report).copied();
         (mode, uid, gid)
     };
-    if report.errors.len() != errors_before || report.incomplete_reasons.len() != incomplete_before
+    if !locate_user
+        || report.errors.len() != errors_before
+        || report.incomplete_reasons.len() != incomplete_before
     {
         return None;
     }
     // An absolute target is already located. Only the winning type needs an account.
     let user = match &all[winner].user {
         Some(user) => Some(user.clone()),
-        None => resolve_user(all[winner].declaration, path)
-            .map_err(|issue| report.incomplete_reasons.push(issue))
-            .ok()?,
+        None => {
+            let deferred_before = report.deferred_resources.len();
+            match resolve_user(all[winner].declaration, path, report) {
+                Some(user) => user,
+                // The path and type are known even without the future ownership.
+                None if report.deferred_resources.len() != deferred_before => None,
+                None => return None,
+            }
+        }
     };
     let uid = uid.or_else(|| user.as_ref().map(|user| user.uid));
     Some(DesiredResource {
@@ -320,7 +361,7 @@ fn merge(
     })
 }
 
-fn attributes<'a, T>(
+pub(super) fn attributes<'a, T>(
     declarations: &[&'a FileDeclaration],
     path: &Path,
     attribute: &'static str,
@@ -379,10 +420,17 @@ fn attributes<'a, T>(
                     invalid(report, declaration, Some(path), attribute, reason);
                     None
                 }
-                Err(AttributeError::Unavailable(reason)) => {
-                    let mut issue = Issue::at(path, attribute, reason);
+                Err(AttributeError::Missing(name)) => {
+                    missing_account(report, path, attribute, &name, candidate.source());
+                    None
+                }
+                Err(AttributeError::Unavailable(reason, error)) => {
+                    let mut issue = Issue::at(path, attribute, format!("{reason}: {error}"));
                     issue.sources.push(candidate.source());
-                    report.incomplete_reasons.push(issue);
+                    report.incomplete(
+                        issue,
+                        error == nix::errno::Errno::EACCES || error == nix::errno::Errno::EPERM,
+                    );
                     None
                 }
             }
@@ -391,9 +439,10 @@ fn attributes<'a, T>(
 }
 
 #[derive(Debug)]
-enum AttributeError {
+pub(super) enum AttributeError {
     Invalid(String),
-    Unavailable(String),
+    Missing(String),
+    Unavailable(String, nix::errno::Errno),
 }
 
 impl From<&str> for AttributeError {
@@ -402,7 +451,7 @@ impl From<&str> for AttributeError {
     }
 }
 
-fn select<'a, T: Eq>(
+pub(super) fn select<'a, T: Eq>(
     candidates: &'a [Candidate<'_, T>],
     path: &Path,
     attribute: &'static str,
@@ -433,7 +482,7 @@ fn prioritized(value: &Value) -> Option<(&Value, Rank)> {
     }
 }
 
-fn source(declaration: &FileDeclaration, origin: Option<&ContentOrigin>) -> Source {
+pub(super) fn source(declaration: &FileDeclaration, origin: Option<&ContentOrigin>) -> Source {
     Source {
         path: declaration.source.path.clone(),
         line: declaration.source.line,
@@ -442,7 +491,7 @@ fn source(declaration: &FileDeclaration, origin: Option<&ContentOrigin>) -> Sour
     }
 }
 
-fn invalid(
+pub(super) fn invalid(
     report: &mut Plan,
     declaration: &FileDeclaration,
     path: Option<&Path>,
@@ -479,29 +528,71 @@ fn absolute_path(raw: &str, user: Option<&TargetUser>) -> Option<PathBuf> {
     Some(path.components().collect())
 }
 
-fn resolve_user(declaration: &FileDeclaration, path: &Path) -> Result<Option<TargetUser>, Issue> {
-    declaration
-        .target_user
-        .as_deref()
-        .map(load_user)
-        .transpose()
-        .map_err(|reason| {
-            let mut issue = Issue::at(path, "target_user", reason);
+fn resolve_user(
+    declaration: &FileDeclaration,
+    path: &Path,
+    report: &mut Plan,
+) -> Option<Option<TargetUser>> {
+    let Some(name) = declaration.target_user.as_deref() else {
+        return Some(None);
+    };
+    if name.is_empty() || name.contains('\0') {
+        invalid(
+            report,
+            declaration,
+            Some(path),
+            "target_user",
+            "invalid target account name",
+        );
+        return None;
+    }
+    match TargetUser::lookup(name) {
+        Ok(Some(user)) => Some(Some(user)),
+        Ok(None) => {
+            missing_account(report, path, "target_user", name, source(declaration, None));
+            None
+        }
+        Err(error) => {
+            let mut issue = Issue::at(
+                path,
+                "target_user",
+                format!("cannot read account {name:?}: {error}"),
+            );
             issue.sources.push(source(declaration, None));
-            issue
-        })
+            report.incomplete(issue, error.kind() == std::io::ErrorKind::PermissionDenied);
+            None
+        }
+    }
 }
 
-fn load_user(name: &str) -> Result<TargetUser, String> {
-    let user = User::from_name(name)
-        .map_err(|error| format!("cannot read account {name:?}: {error}"))?
-        .ok_or_else(|| format!("account {name:?} does not exist"))?;
-    Ok(TargetUser {
-        name: user.name,
-        home: user.dir,
-        uid: user.uid.as_raw(),
-        gid: user.gid.as_raw(),
-    })
+fn missing_account(
+    report: &mut Plan,
+    path: &Path,
+    attribute: &'static str,
+    name: &str,
+    source: Source,
+) {
+    if report
+        .accounts
+        .iter()
+        .any(|account| account.create && account.name == name)
+    {
+        report.deferred_resources.push(DeferredResource {
+            account: name.to_owned(),
+            path: path.to_owned(),
+            attribute,
+            sources: vec![source],
+        });
+    } else {
+        let kind = if attribute == "group" {
+            "group"
+        } else {
+            "account"
+        };
+        let mut issue = Issue::at(path, attribute, format!("{kind} {name:?} does not exist"));
+        issue.sources.push(source);
+        report.incomplete(issue, false);
+    }
 }
 
 fn owner(value: &Value) -> Result<u32, AttributeError> {
@@ -536,7 +627,7 @@ fn account_id(
         })?;
     lookup(name)
         .map_err(|error| {
-            AttributeError::Unavailable(format!("cannot read {attribute} {name:?}: {error}"))
+            AttributeError::Unavailable(format!("cannot read {attribute} {name:?}"), error)
         })?
-        .ok_or_else(|| AttributeError::Unavailable(format!("{attribute} {name:?} does not exist")))
+        .ok_or_else(|| AttributeError::Missing(name.to_owned()))
 }

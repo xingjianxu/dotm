@@ -19,7 +19,10 @@ use crate::build::{ContentOrigin, FeatureCall};
 use crate::bundle::VerifiedBundle;
 use crate::state::ManagedResources;
 
+pub(crate) mod accounts;
 mod resolve;
+
+pub use accounts::{AccountPlan, AccountResult, DeferredResource, LingerPlan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -123,7 +126,7 @@ impl DesiredKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TargetUser {
     pub name: String,
     pub home: PathBuf,
@@ -140,6 +143,12 @@ pub struct DesiredResource {
     pub uid: Option<u32>,
     pub gid: Option<u32>,
     pub sources: BTreeMap<&'static str, Vec<Source>>,
+}
+
+impl DesiredResource {
+    pub(crate) fn new_entry_gid(&self) -> Option<u32> {
+        self.gid.or_else(|| self.user.as_ref().map(|user| user.gid))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -172,6 +181,8 @@ pub struct ResourcePlan {
 
 #[derive(Debug, Default)]
 pub struct Plan {
+    pub accounts: Vec<AccountPlan>,
+    pub deferred_resources: Vec<DeferredResource>,
     pub resources: Vec<ResourcePlan>,
     pub incomplete_reasons: Vec<Issue>,
     pub errors: Vec<Issue>,
@@ -202,9 +213,16 @@ enum PlannedParent {
 /// the caller could not read managed state.
 pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan {
     let mut report = Plan::default();
+    accounts::plan(bundle, &mut report);
     let desired = resolve::resources(bundle, &mut report);
     // Also reserve paths whose declarations could not be resolved.
     let declared = desired.keys().cloned().collect();
+    let deferred_paths: BTreeMap<_, _> = report
+        .deferred_resources
+        .iter()
+        .filter(|resource| resource.path.is_absolute())
+        .map(|resource| (resource.path.clone(), resource.account.clone()))
+        .collect();
     let mut parents = BTreeMap::new();
     for (path, resource) in desired {
         let Some(resource) = resource else {
@@ -251,6 +269,20 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
         };
         match compare(resource, &declared, managed, beneath_new_directory) {
             Ok(Ok(result)) => {
+                let dependency = path
+                    .ancestors()
+                    .find_map(|path| deferred_paths.get(path).map(|account| (path, account)));
+                let is_deferred = dependency.is_some();
+                if let Some((parent, account)) = dependency
+                    && parent != path
+                {
+                    report.deferred_resources.push(DeferredResource {
+                        account: account.clone(),
+                        path: path.clone(),
+                        attribute: "parent",
+                        sources: result.desired.sources["type"].clone(),
+                    });
+                }
                 match result.desired.kind {
                     DesiredKind::Directory if result.existing != Some(ResourceKind::Directory) => {
                         parents.insert(path, PlannedParent::NewDirectory);
@@ -260,7 +292,9 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
                         parents.insert(path, PlannedParent::NonDirectory);
                     }
                 }
-                report.resources.push(result);
+                if !is_deferred {
+                    report.resources.push(result);
+                }
             }
             Ok(Err(issue)) => {
                 report.errors.push(issue);
@@ -404,7 +438,15 @@ fn compare(
             resource.mode,
         ),
         ("owner", comparable.map(MetadataExt::uid), resource.uid),
-        ("group", comparable.map(MetadataExt::gid), resource.gid),
+        (
+            "group",
+            comparable.map(MetadataExt::gid),
+            if comparable.is_some() {
+                resource.gid
+            } else {
+                resource.new_entry_gid()
+            },
+        ),
     ] {
         if let Some(after) = after
             && before != Some(after)

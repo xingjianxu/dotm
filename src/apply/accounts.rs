@@ -1,0 +1,160 @@
+use std::io;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use nix::unistd::{AccessFlags, faccessat, geteuid};
+
+use crate::target::accounts::{AccountPlan, LingerPlan, account_issue, linger_enabled};
+use crate::target::{Issue, Plan, TargetUser};
+
+const USERADD: &str = "/usr/bin/useradd";
+const LOGINCTL: &str = "/usr/bin/loginctl";
+
+pub(super) fn preflight(plan: &mut Plan) {
+    for index in 0..plan.accounts.len() {
+        let account = &plan.accounts[index];
+        let mut blockers = Vec::new();
+        if account.create {
+            let check = executable(USERADD);
+            let permission = check.is_ok() && !geteuid().is_root();
+            if check.is_err() || permission {
+                let message = check.err().map_or_else(
+                    || "creating the account requires administrator privileges".to_owned(),
+                    |error| format!("cannot run {USERADD}: {error}"),
+                );
+                blockers.push((
+                    account_issue(
+                        &account.name,
+                        "ensure_user",
+                        message,
+                        account.sources.clone(),
+                    ),
+                    permission,
+                ));
+            }
+        }
+        if let Some(linger) = account
+            .linger
+            .as_ref()
+            .filter(|linger| linger.needs_change())
+        {
+            let check = usable_login_manager();
+            let permission = check.is_ok() && !geteuid().is_root();
+            if check.is_err() || permission {
+                let message = check.err().map_or_else(
+                    || "changing linger requires administrator privileges".to_owned(),
+                    |error| error.to_string(),
+                );
+                blockers.push((
+                    account_issue(&account.name, "linger", message, linger.sources.clone()),
+                    permission,
+                ));
+            }
+        }
+        for (issue, permission) in blockers {
+            plan.incomplete(issue, permission);
+        }
+    }
+}
+
+pub(super) fn create(account: &AccountPlan) -> Result<TargetUser, Issue> {
+    let name = &account.name;
+    let error =
+        |message: String| account_issue(name, "ensure_user", message, account.sources.clone());
+    let lookup = || {
+        TargetUser::lookup(name)
+            .map_err(|cause| error(format!("cannot read account database: {cause}")))
+    };
+    if let Some(user) = lookup()? {
+        return Ok(user);
+    }
+
+    let output = command(USERADD)
+        .args(["--create-home", "--", name])
+        .output()
+        .map_err(|cause| error(format!("cannot run {USERADD}: {cause}")))?;
+    if !output.status.success() {
+        // shadow reports 9 for a duplicate name. Only a real NSS entry satisfies the declaration.
+        if output.status.code() == Some(9)
+            && let Some(user) = lookup()?
+        {
+            return Ok(user);
+        }
+        return Err(error(command_error("useradd", &output)));
+    }
+    lookup()?.ok_or_else(|| {
+        error("useradd succeeded but the account is absent from the account database".to_owned())
+    })
+}
+
+pub(super) fn set_linger(user: &TargetUser, linger: &LingerPlan) -> Result<(), Issue> {
+    let error =
+        |message: String| account_issue(&user.name, "linger", message, linger.sources.clone());
+    let read =
+        || linger_enabled(user).map_err(|cause| error(format!("cannot read linger: {cause}")));
+    if read()? == linger.after {
+        return Ok(());
+    }
+    let verb = if linger.after {
+        "enable-linger"
+    } else {
+        "disable-linger"
+    };
+    let output = command(LOGINCTL)
+        .args(["--no-ask-password", verb, "--", &user.uid.to_string()])
+        .output()
+        .map_err(|cause| error(format!("cannot run {LOGINCTL}: {cause}")))?;
+    if !output.status.success() {
+        return Err(error(command_error(verb, &output)));
+    }
+    if read()? != linger.after {
+        return Err(error(format!(
+            "{verb} succeeded but the requested linger state was not observed"
+        )));
+    }
+    Ok(())
+}
+
+fn executable(program: &str) -> io::Result<()> {
+    faccessat(
+        nix::fcntl::AT_FDCWD,
+        Path::new(program),
+        AccessFlags::X_OK,
+        nix::fcntl::AtFlags::AT_EACCESS,
+    )
+    .map_err(Into::into)
+}
+
+fn usable_login_manager() -> io::Result<()> {
+    let output = command(LOGINCTL)
+        .args(["--no-ask-password", "--no-pager", "list-users"])
+        .output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(command_error(
+            "query login manager",
+            &output,
+        )))
+    }
+}
+
+fn command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null());
+    command
+}
+
+fn command_error(operation: &str, output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    if stderr.is_empty() {
+        format!("{operation} failed ({})", output.status)
+    } else {
+        format!("{operation} failed ({}): {stderr}", output.status)
+    }
+}

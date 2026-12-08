@@ -288,3 +288,104 @@ fn absolute_path_types_are_compared_before_resolving_the_target_user() {
     assert_eq!(report.errors[0].attribute, Some("content"));
     assert_eq!(report.errors[0].sources.len(), 2);
 }
+
+#[test]
+fn plan_defers_resources_for_a_missing_explicitly_ensured_account() {
+    let root = workspace();
+    let name = "dotm-preview-new-account";
+    assert!(User::from_name(name).unwrap().is_none());
+    let known = root.path().join("independent");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "for_user({name:?}) {{ file '~/.dotm-config', content: 'new' }}\nensure_user {name:?}\nfile {known:?}, content: 'independent'\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert_eq!(report.resources.len(), 1);
+    assert_eq!(report.resources[0].desired.path, known);
+    assert!(User::from_name(name).unwrap().is_none());
+}
+
+#[test]
+fn plan_reports_a_missing_unensured_account_even_with_another_ensure() {
+    let root = workspace();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        "ensure_user 'dotm-preview-ensured'\nfor_user('dotm-preview-missing') { file '~/.dotm-config', content: 'new' }\n",
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(report.incomplete_reasons.len(), 1, "{report:?}");
+    let reason = &report.incomplete_reasons[0];
+    assert!(reason.message.contains("dotm-preview-missing"));
+    assert_eq!(reason.sources[0].line, 2);
+}
+
+#[test]
+fn plan_rejects_invalid_linger_and_conflicting_forced_values() {
+    let root = workspace();
+    let host = root.path().join("hosts/preview.rb");
+    fs::write(
+        &host,
+        "ensure_user 'dotm-preview-new-account', linger: 'yes'\n",
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(report.errors[0].attribute, Some("linger"));
+
+    fs::write(
+        host,
+        "ensure_user 'dotm-preview-new-account', linger: mkforce(true)\nensure_user 'dotm-preview-new-account', linger: mkforce(false)\n",
+    )
+    .unwrap();
+    let report = preview(&root);
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(report.errors[0].attribute, Some("linger"));
+    assert_eq!(report.errors[0].sources.len(), 2);
+}
+
+#[test]
+fn plan_detects_known_conflict_for_a_deferred_home_path() {
+    let root = workspace();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/.dotm-config', content: mkforce('one')\n  file '~/./.dotm-config', content: mkforce('two')\nend\n",
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(report.errors[0].attribute, Some("content"));
+    assert_eq!(report.errors[0].sources.len(), 2);
+}
+
+#[test]
+fn plan_reports_known_filesystem_conflict_before_creating_its_target_account() {
+    let root = workspace();
+    let directory = root.path().join("existing-directory");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("file"), "keep").unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') {{ file {directory:?}, content: 'replacement' }}\n",
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(report.errors[0].path.as_deref(), Some(directory.as_path()));
+    assert_eq!(report.errors[0].attribute, Some("type"));
+}

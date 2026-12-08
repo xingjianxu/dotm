@@ -108,7 +108,7 @@ fn check_resource(
     match check_parent(parent, desired, declared)? {
         CheckedParent::Pending(attributes) => {
             virtual_access(attributes, 0o7)?;
-            check_ownership(Attributes::requested(desired), None)?;
+            check_ownership(replacement_attributes(desired, None), None)?;
         }
         CheckedParent::Existing(directory, planned) => {
             let current = stat_at(&directory, name)?;
@@ -130,7 +130,7 @@ fn check_resource(
                 }
             } else {
                 check_entry_write(&directory, planned, None)?;
-                check_ownership(Attributes::requested(desired), None)?;
+                check_ownership(replacement_attributes(desired, None), None)?;
             }
         }
     }
@@ -512,7 +512,11 @@ fn save_backup<'a>(
 fn replacement_attributes(desired: &DesiredResource, old: Option<&FileStat>) -> Attributes {
     let kind = desired.kind.kind();
     let preserve = old.filter(|old| kind == ResourceKind::File && current_kind(old) == kind);
-    Attributes::new(kind, Attributes::requested(desired), preserve)
+    let mut requested = Attributes::requested(desired);
+    if old.is_none_or(|stat| current_kind(stat) != kind) {
+        requested.gid = desired.new_entry_gid();
+    }
+    Attributes::new(kind, requested, preserve)
 }
 
 fn check_entry_write(

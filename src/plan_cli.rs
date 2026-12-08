@@ -11,7 +11,10 @@ use dotm::apply;
 use dotm::bundle::{self, BundleSelector, Cache, LocatedBundle, VerifiedBundle};
 use dotm::config::{self, ConfigPaths};
 use dotm::state::{ReadBindingError, StatePaths};
-use dotm::target::{self, Change, Difference, Issue, Plan, ResourceKind, ResourcePlan, Source};
+use dotm::target::{
+    self, AccountPlan, AccountResult, Change, DeferredResource, Difference, Issue, Plan,
+    ResourceKind, ResourcePlan, Source,
+};
 use dotm::transport;
 
 mod sudo;
@@ -101,6 +104,10 @@ struct HostReport<'a> {
     entry: Option<&'a str>,
     will_bind: bool,
     changes: Vec<ResourceReport<'a>>,
+    #[serde(skip_serializing_if = "<[AccountPlan]>::is_empty")]
+    accounts: &'a [AccountPlan],
+    #[serde(skip_serializing_if = "<[DeferredResource]>::is_empty")]
+    deferred_resources: &'a [DeferredResource],
     delete_candidates: [(); 0],
     actions: [(); 0],
     incomplete_reasons: &'a [Issue],
@@ -204,6 +211,20 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
     if json {
         write_json(&mut stdout, &outcome, apply)?;
     } else if let Some(completed) = outcome.completed {
+        for account in &outcome.plan.accounts {
+            if let Some(AccountResult::Completed) = account.creation_result {
+                writeln!(stdout, "Account {}: created", account.name)?;
+            }
+            if let Some(linger) = &account.linger
+                && let Some(AccountResult::Completed) = linger.result
+            {
+                writeln!(
+                    stdout,
+                    "Account {}: set linger to {}",
+                    account.name, linger.after
+                )?;
+            }
+        }
         for (original, backup) in &outcome.backups {
             writeln!(
                 stdout,
@@ -509,6 +530,8 @@ fn preview(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBundle) {
     let managed = state.read_managed_resources();
     let plan = target::plan(bundle, managed.as_ref().ok());
     outcome.plan.resources = plan.resources;
+    outcome.plan.accounts = plan.accounts;
+    outcome.plan.deferred_resources = plan.deferred_resources;
     outcome.plan.errors.extend(plan.errors);
     outcome
         .plan
@@ -624,6 +647,8 @@ fn write_json(stdout: &mut impl Write, outcome: &Outcome, apply: bool) -> io::Re
                     report
                 })
                 .collect(),
+            accounts: &outcome.plan.accounts,
+            deferred_resources: &outcome.plan.deferred_resources,
             delete_candidates: [],
             actions: [],
             incomplete_reasons: &outcome.plan.incomplete_reasons,
@@ -647,6 +672,26 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
         if outcome.will_bind {
             writeln!(stdout, "First apply will bind this machine to {host}.")?;
         }
+    }
+    for account in &plan.accounts {
+        let status = if account.create { "create" } else { "reuse" };
+        writeln!(stdout, "Account {}: {status}", account.name)?;
+        if let Some(linger) = &account.linger {
+            if let Some(before) = linger.before {
+                writeln!(stdout, "  linger: {before} -> {}", linger.after)?;
+            } else {
+                writeln!(stdout, "  linger after creation: {}", linger.after)?;
+            }
+        }
+    }
+    for dependency in &plan.deferred_resources {
+        writeln!(
+            stdout,
+            "{}: resolve {} after creating account {}",
+            dependency.path.display(),
+            dependency.attribute,
+            dependency.account
+        )?;
     }
     for resource in &plan.resources {
         let change = match resource.change {

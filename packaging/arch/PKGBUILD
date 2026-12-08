@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc='Build and apply host configuration bundles'
 arch=('x86_64')
 url='https://github.com/xingjianxu/dotm'
-depends=('glibc' 'libgcc' 'systemd' 'sudo')
+depends=('glibc' 'libgcc' 'systemd' 'shadow' 'sudo')
 makedepends=('rust')
 optdepends=('ruby: evaluate configuration on the initiating machine'
             'ruby-erb: render templates on the initiating machine')
