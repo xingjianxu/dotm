@@ -89,4 +89,26 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 本地密钥管理与独立解密 | 在无仓库的 KVM 客体中验证 `key init`/`edit`/`public` 及 `decrypt`（普通 `.age` 密文和加密 `.bak.1`）。核对多用户部署时目标端从真实家目录 `~/.config/dotm/age/keys.txt` 读取私钥，不受 `sudo` 环境影响；本机交互命令沿用 `$XDG_CONFIG_HOME`。 |
 | 删除与动作重试 | 三种删除选择分别验证（含远程两段式 stdin 帧传递确认及锁内指纹复核）。确认后文件变化时跳过；非交互待决定也可记录本轮成功；目录始终保留。验证用户作用域 `action` 降权到目标用户执行、超时控制与 stderr 捕获。删除后重载失败仅重试动作，执行结果未知时显示状态并按当前声明处理。 |
 
+### 复跑第一版双机集成验收
+
+从待验收的产品提交在锁定日期的 Arch VM-A 上构建一个原生安装包，并记录完整提交、源码归档、安装包和包内 `/usr/bin/dotm` 的 SHA-256。准备一份仅供旧接收端兼容性对照的原生包，以及与 Arch 快照 libalpm 匹配的 `paru` release 归档。按 [KVM 实验室规程](kvm.md#kvm)准备宿主工具和可写的 `/data/dotm`。使用尚未分配的实验网段，`DOTM_V1_NETWORK_PREFIX` 选择这些独立 `/24` 的前两个八位组。
+
+```bash
+DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
+    "$arch_package" "$legacy_archive" "$product_commit" "$paru_archive"
+```
+
+入口用同一安装包执行首个里程碑、环境四步及其余场景，并按场景启动专用覆盖盘。每个场景使用独立运行 ID，故障与复跑发生在同一覆盖盘。PAM 场景使用带私有 VNC 的 VM-B 和真实 LightDM/Xfce 桌面。所有运行继续保留。需要单独复测时，在命令末尾列出案例名称，并使用新的运行前缀及未分配网段。前缀最长为九个字符。
+
+| 案例参数 | 对应验收 |
+| --- | --- |
+| `milestone` | 六步、真实 `ENOSPC` 恢复、双机同摘要、声明外 `File.read` 的重新求值 |
+| `environment`、`systemd-env`、`pam`、`environment-withdrawal` | 环境四步，分别观察实际进程、真实服务与登录，以及中断后的原盘恢复 |
+| `config`、`sudo`、`ssh`、`batch` | 本机设置、入口迁移、声明合并、备份及路径保护、提权与传输、多机部分失败和逐机恢复 |
+| `packages`、`accounts`、`systemd` | 实际 pacman/paru、系统账号及系统和用户服务 |
+| `import`、`keys`、`sensitive` | 普通导入、目标端密钥和独立解密、敏感项授权与故障恢复 |
+| `withdrawal`、`actions` | 撤回决定、按实际变更触发动作及重试 |
+
+每个案例在 `/data/dotm/runs/<run-prefix>-v1/` 保存产品树、包摘要、退出码、前后 Git 状态、双机 ELF 指纹和 SQLite 摘要，详细命令与证据保存在对应实验室运行目录。分发后核对每台机器实际运行的 ELF；B 在验收前后都检查无 Ruby、Git、测试配置仓库或宿主工作树挂载。加密测试只使用合成凭据，详细输出由脚本核对不包含测试秘密。
+
 **贯穿验收的三个问题**：本轮实际使用的是当前工作区生成的哪份包？目标机已成功处理了哪些资源？下一次应用需要补做哪些操作？预览、应用结果和 SQLite 记录应能分别回答，并对敏感内容遵循同一套显示规则。

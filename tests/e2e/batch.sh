@@ -24,8 +24,10 @@ sql() { printf '%s\n' "$2" | remote "admin-$1" "sqlite3 -readonly -batch '$db'";
 last() { sql "$1" 'SELECT bundle_sha256 FROM last_success'; }
 sha() { remote "admin-$1" "sha256sum '$db'"; }
 expect() {
-    local wanted=$1 label=$2 actual=0
+    local wanted=$1 label=$2 actual=0 invocation
     shift 2
+    printf -v invocation '%q ' "$@"
+    printf '%s\t%s\n' "$label" "$invocation" >> "$out/commands.tsv"
     "$@" > "$out/$label.json" 2> "$out/$label.err" || actual=$?
     printf '%s\t%s\t%s\n' "$label" "$wanted" "$actual" >> "$out/exits.tsv"
     if [[ $actual != "$wanted" ]]; then
@@ -308,6 +310,48 @@ on_a 'cat stale.json' > "$out/stale.json"
 grep -F 'configuration changed since withdrawal preflight' "$out/stale.json" >/dev/null
 [[ $(admin a "cat '$base/victim'") == 'managed victim' && $(last a) == "$a_success" && $(sha a) == "$a_db" ]]
 admin b "test ! -e '$base/victim'"
+
+# Fail after B records its first replacement, with A succeeding independently.
+# Grow the same tmpfs for the retry and require the completed inode to survive.
+first="$base/partial-first"
+second="$base/partial-z/second"
+admin b "mkdir '$base/partial-z'; mount -t tmpfs -o size=64k,mode=0755 tmpfs '$base/partial-z'"
+manifest a seed-partial normal
+manifest b seed-partial normal
+on_a "cat >> hosts/node-b.rb" <<RUBY
+file '$first', content: 'old first'
+file '$second', content: 'old second'
+RUBY
+expect 0 partial-seed batch
+last a > "$out/partial-a-before.sha"
+last b > "$out/partial-b-before.sha"
+when_old=$(admin b "stat -c '%i %y' '$second'")
+manifest a partial-success normal
+manifest b partial-failure normal
+on_a "cat >> hosts/node-b.rb" <<RUBY
+file '$first', content: 'new first'
+file '$second', content: ('z' * 131072)
+RUBY
+expect 1 partial-fail batch
+last a > "$out/partial-a-failed.sha"
+last b > "$out/partial-b-failed.sha"
+[[ $(< "$out/partial-a-before.sha") != "$(< "$out/partial-a-failed.sha")" ]]
+cmp "$out/partial-b-before.sha" "$out/partial-b-failed.sha"
+[[ $(admin a "cat '$base/step'") == partial-success ]]
+[[ $(admin b "cat '$first'") == 'new first' && $(admin b "cat '$second'") == 'old second' ]]
+[[ $(admin b "stat -c '%i %y' '$second'") == "$when_old" ]]
+sql b "SELECT path, status FROM apply_run_resources WHERE run_id = (SELECT max(id) FROM apply_runs) AND path IN ('$first', '$second') ORDER BY path" > "$out/partial-b-failed-resources"
+printf '%s|completed\n%s|failed\n' "$first" "$second" | diff - "$out/partial-b-failed-resources"
+completed_stamp=$(admin b "stat -c '%i %y' '$first'")
+expect 0 partial-retry-plan on_a 'dotm plan --host node-a --host node-b --sudo --json'
+admin b "mount -o remount,size=1m '$base/partial-z'"
+expect 0 partial-retry batch
+last a > "$out/partial-a-retry.sha"
+last b > "$out/partial-b-retry.sha"
+[[ $(admin b "stat -c '%i %y' '$first'") == "$completed_stamp" ]]
+[[ $(admin b "stat -c %s '$second'") == 131072 ]]
+admin b "sha256sum '$first' '$second'" > "$out/partial-b-retry-files"
+sql b "SELECT path, status FROM apply_run_resources WHERE run_id = (SELECT max(id) FROM apply_runs) AND path IN ('$first', '$second') ORDER BY path" > "$out/partial-b-retry-resources"
 role_b
 [[ $(last a) && $(last b) ]]
 for guest in a b; do
@@ -346,5 +390,16 @@ assert a["withdrawal_results"][base + "/victim"].startswith("delete"), a
 assert b["withdrawal_results"][base + "/clean"].startswith("delete"), b
 assert b["withdrawal_results"][base + "/victim"] == "skipped_changed", b
 result("stale", hosts, [1, 0])
+a, b = result("partial-fail", hosts, [0, 1])
+assert a["bundle_sha256"] == (out / "partial-a-failed.sha").read_text().strip(), a
+assert len(b["bundle_sha256"]) == 64, b
+assert b["bundle_sha256"] != (out / "partial-b-before.sha").read_text().strip(), b
+_, plan_b = result("partial-retry-plan", hosts, [0, 0], "plan")
+changes = {item["path"]: item["change"] for item in plan_b["changes"]}
+assert changes[base + "/partial-first"] == "unchanged", changes
+assert changes[base + "/partial-z/second"] != "unchanged", changes
+again_a, again_b = result("partial-retry", hosts, [0, 0])
+assert again_a["bundle_sha256"] == a["bundle_sha256"], again_a
+assert again_b["bundle_sha256"] == b["bundle_sha256"] == (out / "partial-b-retry.sha").read_text().strip(), again_b
 PY
 printf 'Verified jobs, same-machine locking, ordered confirmations, and per-host failure isolation on Arch A/B. Evidence %s\n' "$out"
