@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, EntryType, Header};
 
-use crate::build::{BuildError, ContentOrigin, Declaration, Evaluation, Inputs, Priority};
+use crate::build::{
+    BuildError, BuildErrorKind, ContentOrigin, Declaration, Evaluation, Inputs, Priority,
+};
 
 mod cache;
 pub use cache::{BuildOutput, BundleInfo, BundleSelector, Cache, LocatedBundle};
@@ -41,6 +43,16 @@ pub enum BundleError {
     Build(BuildError),
     Invalid(String),
     WorkspaceChanged(String),
+}
+
+impl BundleError {
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Build(error) if error.kind != BuildErrorKind::Io => 2,
+            Self::Invalid(_) => 4,
+            Self::Build(_) | Self::Io(_) | Self::WorkspaceChanged(_) => 1,
+        }
+    }
 }
 
 impl fmt::Display for BundleError {

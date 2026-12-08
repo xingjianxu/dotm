@@ -33,13 +33,13 @@ pub struct Declaration<C = FileContent> {
     pub content: Option<C>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SourceLocation {
     pub path: String,
     pub line: u64,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct FeatureCall {
     pub name: String,
     pub site: SourceLocation,
@@ -64,7 +64,7 @@ pub struct FileContent {
     pub priority: Priority,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContentOrigin {
     Literal,

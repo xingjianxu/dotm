@@ -1,0 +1,290 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::process::Command;
+
+use dotm::bundle::{Cache, read_verified};
+use dotm::state::{HOST_BINDING_SCHEMA, MANAGED_RESOURCES_SCHEMA, StatePaths};
+use dotm::target::{Change, Plan, plan};
+use nix::unistd::{User, geteuid};
+use rusqlite::Connection;
+use serde_json::Value;
+use tempfile::TempDir;
+
+fn workspace() -> TempDir {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("hosts")).unwrap();
+    fs::create_dir(root.path().join("features")).unwrap();
+    root
+}
+
+fn preview(root: &TempDir) -> Plan {
+    let cache = Cache::at(root.path().join("cache"));
+    let output = cache.build(root.path(), "preview").unwrap();
+    let bundle = read_verified(&fs::read(output.info.path).unwrap(), &output.info.sha256).unwrap();
+    let state = state_paths(root.path());
+    plan(&bundle, Some(&state.read_managed_resources().unwrap()))
+}
+
+fn state_paths(root: &Path) -> StatePaths {
+    StatePaths {
+        database: root.join("state.db"),
+        apply_lock: root.join("apply.lock"),
+    }
+}
+
+#[test]
+fn plan_merges_sources_and_leaves_live_files_untouched() {
+    let root = workspace();
+    let user = User::from_uid(geteuid()).unwrap().unwrap();
+    let path = root.path().join("existing");
+    let missing = root.path().join("missing");
+    fs::write(&path, b"old\n").unwrap();
+    fs::write(
+        root.path().join("features/mode.rb"),
+        format!(
+            "file {:?}, content: \"feature\\n\", mode: mkforce(0o755)\nfile {:?}, mode: mkforce(0o755)\n",
+            path, path,
+        ),
+    ).unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "default_user {:?}\nfeature 'mode'\nfile {:?}, content: \"host\\n\"\nfile {:?}, content: 'new'\n",
+            user.name, path, missing,
+        ),
+    ).unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert_eq!(report.resources[0].change, Change::Update);
+    let update = &report.resources[0];
+    assert_eq!(update.desired.sources["mode"].len(), 2);
+    assert_eq!(
+        update.desired.sources["content"][0].path,
+        "hosts/preview.rb"
+    );
+    assert_eq!(update.diff[0].before, "old\n");
+    assert_eq!(update.diff[0].after, "host\n");
+    assert_eq!(update.backup_path, Some(path.with_extension("bak")));
+    assert_eq!(report.resources[1].change, Change::Add);
+    assert_eq!(fs::read(path).unwrap(), b"old\n");
+    assert!(!missing.exists());
+    assert!(!state_paths(root.path()).database.exists());
+}
+
+#[test]
+fn plan_reports_conflicts_with_sources_and_retains_other_results() {
+    let root = workspace();
+    let protected = root.path().join("protected");
+    fs::create_dir(&protected).unwrap();
+    fs::write(protected.join("keep"), b"untouched").unwrap();
+    let other = root.path().join("other");
+    let forced = root.path().join("forced");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "file {:?}, content: 'replace'\nfile {:?}, content: 'new'\nfile {:?}, content: mkforce('a')\nfile {:?}, content: mkforce('b')\n",
+            protected, other, forced, forced,
+        ),
+    ).unwrap();
+
+    let result = preview(&root);
+    assert_eq!(result.resources[0].desired.path, other);
+    assert_eq!(result.errors.len(), 2);
+    assert_eq!(result.errors[0].attribute, Some("content"));
+    assert_eq!(result.errors[0].sources[0].line, 3);
+    assert_eq!(result.errors[0].sources[1].line, 4);
+    assert_eq!(result.errors[1].attribute, Some("type"));
+    assert_eq!(fs::read(protected.join("keep")).unwrap(), b"untouched");
+}
+
+#[test]
+fn plan_compares_children_against_the_directory_it_will_create() {
+    let root = workspace();
+    let existing = root.path().join("existing-target");
+    let link = root.path().join("replaced-link");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("child"), "desired").unwrap();
+    symlink(&existing, &link).unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "directory {:?}\nfile {:?}, content: 'desired'\n",
+            link,
+            link.join("child")
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert_eq!(report.resources[0].change, Change::Update);
+    assert_eq!(report.resources[1].change, Change::Add);
+    assert_eq!(fs::read_link(&link).unwrap(), existing);
+}
+
+#[test]
+fn plan_previews_backup_for_unmanaged_file_replaced_by_symlink() {
+    let root = workspace();
+    let original = root.path().join("original");
+    let declared_backup = root.path().join("original.bak.1");
+    fs::write(&original, "original data").unwrap();
+    symlink("absent", root.path().join("original.bak")).unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "symlink {:?}, to: './new'\nfile {:?}, content: 'reserved'\n",
+            original, declared_backup
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    let resource = &report.resources[0];
+    assert_eq!(resource.diff[1].after, "./new");
+    assert_eq!(
+        resource.backup_path,
+        Some(root.path().join("original.bak.2"))
+    );
+    assert_eq!(fs::read_to_string(original).unwrap(), "original data");
+}
+
+#[test]
+fn plan_uses_managed_kind_and_real_disk_contents_without_writing_the_database() {
+    let root = workspace();
+    let state = state_paths(root.path());
+    let matching = root.path().join("matching");
+    let wrong_type = root.path().join("wrong-type");
+    fs::write(&matching, "same").unwrap();
+    fs::write(&wrong_type, "unexpected replacement").unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "file {:?}, content: 'same'\nfile {:?}, content: 'desired'\n",
+            matching, wrong_type
+        ),
+    )
+    .unwrap();
+    let connection = Connection::open(&state.database).unwrap();
+    connection.execute_batch(HOST_BINDING_SCHEMA).unwrap();
+    assert_eq!(preview(&root).resources[0].change, Change::TakeOver);
+    connection.execute_batch(MANAGED_RESOURCES_SCHEMA).unwrap();
+    connection
+        .execute(
+            "INSERT INTO managed_resources VALUES (?1, 'file')",
+            [matching.to_str().unwrap()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO managed_resources VALUES (?1, 'symlink')",
+            [wrong_type.to_str().unwrap()],
+        )
+        .unwrap();
+    let before = fs::read(&state.database).unwrap();
+
+    let report = preview(&root);
+    assert_eq!(report.resources[0].change, Change::Unchanged);
+    assert_eq!(report.resources[1].change, Change::Update);
+    assert_eq!(
+        report.resources[1].backup_path,
+        Some(wrong_type.with_extension("bak"))
+    );
+    assert_eq!(fs::read(&state.database).unwrap(), before);
+    assert!(!state.apply_lock.exists());
+}
+
+#[test]
+fn invalid_plan_arguments_keep_json_and_diagnostics_separate() {
+    let output = Command::new(env!("CARGO_BIN_EXE_dotm"))
+        .args(["plan", "--json", "--missing-option"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["command"], "plan");
+    assert_eq!(report["hosts"].as_array().unwrap().len(), 0);
+    assert!(!report["errors"].as_array().unwrap().is_empty());
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn overridden_owner_and_group_do_not_require_account_lookups() {
+    let root = workspace();
+    let user = User::from_uid(geteuid()).unwrap().unwrap();
+    let path = root.path().join("owned");
+    let uid = user.uid.as_raw();
+    let gid = user.gid.as_raw();
+    fs::write(
+        root.path().join("features/fallback.rb"),
+        format!(
+            "file {:?}, content: 'fallback', owner: mkdefault('dotm-absent-owner'), group: 'dotm-absent-group'\n",
+            path,
+        ),
+    ).unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "feature 'fallback'\nfile {:?}, content: 'new', owner: {uid}, group: {gid}\n",
+            path
+        ),
+    )
+    .unwrap();
+
+    let report = preview(&root);
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+    let desired = &report.resources[0].desired;
+    assert_eq!(desired.uid, Some(uid));
+    assert_eq!(desired.gid, Some(gid));
+    assert_eq!(desired.sources["owner"][0].path, "hosts/preview.rb");
+    assert_eq!(desired.sources["group"][0].path, "hosts/preview.rb");
+}
+
+#[test]
+fn absolute_path_types_are_compared_before_resolving_the_target_user() {
+    let root = workspace();
+    let path = root.path().join("target");
+    let feature = root.path().join("features/other.rb");
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "for_user('dotm-absent-target') {{ feature 'other' }}\nsymlink mkforce({:?}), to: './new'\n",
+            path,
+        ),
+    ).unwrap();
+    fs::write(&feature, format!("file {:?}, content: 'data'\n", path)).unwrap();
+
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert_eq!(report.resources[0].change, Change::Add);
+
+    fs::write(
+        &feature,
+        format!("file mkforce({:?}), content: 'data'\n", path),
+    )
+    .unwrap();
+    let report = preview(&root);
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert!(report.resources.is_empty());
+    assert_eq!(report.errors[0].attribute, Some("type"));
+    assert_eq!(report.errors[0].sources.len(), 2);
+
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!(
+            "file {:?}, content: mkforce('other')\nfor_user('dotm-absent-target') {{ file {:?}, content: mkforce('data') }}\n",
+            path, path,
+        ),
+    ).unwrap();
+    let report = preview(&root);
+    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+    assert!(report.resources.is_empty());
+    assert_eq!(report.errors[0].attribute, Some("content"));
+    assert_eq!(report.errors[0].sources.len(), 2);
+}
