@@ -13,8 +13,8 @@ use dotm::config::{self, ConfigPaths};
 use dotm::state::{ReadBindingError, StatePaths};
 use dotm::target::withdrawal::{Candidate, Decisions, Resolution};
 use dotm::target::{
-    self, AccountPlan, AccountResult, Change, DeferredResource, Difference, Issue, Plan,
-    ResourceKind, ResourcePlan, Source,
+    self, AccountPlan, AccountResult, Change, DeferredResource, Difference, Issue, PackagePlan,
+    Plan, ResourceKind, ResourcePlan, Source,
 };
 use dotm::transport::{self, Frame};
 
@@ -112,6 +112,8 @@ struct HostReport<'a> {
     entry: Option<&'a str>,
     will_bind: bool,
     changes: Vec<ResourceReport<'a>>,
+    #[serde(skip_serializing_if = "PackagePlan::is_empty")]
+    packages: &'a PackagePlan,
     #[serde(skip_serializing_if = "<[AccountPlan]>::is_empty")]
     accounts: &'a [AccountPlan],
     #[serde(skip_serializing_if = "<[DeferredResource]>::is_empty")]
@@ -475,7 +477,7 @@ fn run_workspace(
     } else if apply {
         if let Some(terminal) = &mut terminal {
             let mut preflight = Outcome::default();
-            preview(&mut preflight, state, &package.verified, false);
+            preview(&mut preflight, state, &package.verified, &machine, false);
             if preflight.exit_code == 0 {
                 decisions = Some(terminal.confirm(
                     &package.verified.manifest.host,
@@ -507,7 +509,7 @@ fn run_workspace(
         outcome.plan = Plan::default();
         outcome.exit_code = 0;
     } else {
-        preview(outcome, state, &package.verified, true);
+        preview(outcome, state, &package.verified, &machine, true);
         return Ok(None);
     }
 
@@ -675,8 +677,14 @@ fn preview_target(
     bundle: &VerifiedBundle,
     standalone: bool,
 ) {
+    let machine = match config::load_machine(Path::new(ConfigPaths::MACHINE)) {
+        Ok(machine) => machine,
+        Err(error) => {
+            outcome.failure(error.exit_code(), error);
+            return;
+        }
+    };
     let checked = (|| {
-        let machine = config::load_machine(Path::new(ConfigPaths::MACHINE))?;
         let binding = state.read_binding().map_err(config::Error::State)?;
         config::check_target_host(
             &bundle.manifest.host,
@@ -695,12 +703,20 @@ fn preview_target(
             }
         }
     }
-    preview(outcome, state, bundle, standalone);
+    preview(outcome, state, bundle, &machine, standalone);
 }
 
-fn preview(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBundle, standalone: bool) {
+fn preview(
+    outcome: &mut Outcome,
+    state: &StatePaths,
+    bundle: &VerifiedBundle,
+    machine: &config::MachineSettings,
+    standalone: bool,
+) {
     let managed = state.read_managed_snapshot();
-    let plan = target::plan_with_snapshot(bundle, managed.as_ref().ok());
+    let mut plan = target::plan_with_snapshot(bundle, managed.as_ref().ok());
+    plan.preview_packages(bundle, machine);
+    outcome.plan.packages = plan.packages;
     outcome.plan.resources = plan.resources;
     outcome.plan.accounts = plan.accounts;
     outcome.plan.actions = plan.actions;
@@ -851,6 +867,7 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
             .collect(),
         accounts: &outcome.plan.accounts,
         systemd_units: &outcome.plan.systemd_units,
+        packages: &outcome.plan.packages,
         deferred_resources: &outcome.plan.deferred_resources,
         delete_candidates: &outcome.plan.delete_candidates,
         withdrawal_results: &outcome.withdrawals,
@@ -876,6 +893,7 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
             writeln!(stdout, "First apply will bind this machine to {host}.")?;
         }
     }
+    write_packages(stdout, &plan.packages)?;
     for account in &plan.accounts {
         let status = if account.create { "create" } else { "reuse" };
         writeln!(stdout, "Account {}: {status}", account.name)?;
@@ -962,6 +980,31 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
     }
     for candidate in &plan.delete_candidates {
         write_candidate(stdout, candidate)?;
+    }
+    Ok(())
+}
+
+fn write_packages(stdout: &mut impl Write, packages: &PackagePlan) -> io::Result<()> {
+    if !packages.official.is_empty() {
+        writeln!(
+            stdout,
+            "Official packages to install: {}",
+            packages.official.join(", ")
+        )?;
+    }
+    if !packages.aur.is_empty() {
+        let user = packages.aur_user.as_deref().unwrap_or("unavailable");
+        writeln!(
+            stdout,
+            "AUR packages to install with paru as {user}: {}",
+            packages.aur.join(", ")
+        )?;
+        if packages.aur_authorization.is_some() {
+            writeln!(
+                stdout,
+                "  sudo checks each actual pacman command at install time."
+            )?;
+        }
     }
     Ok(())
 }

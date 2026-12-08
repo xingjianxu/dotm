@@ -17,6 +17,7 @@ const RUBY_API: &str = include_str!("build/evaluate.rb");
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Evaluation {
     pub host: String,
+    pub(crate) default_user: Option<String>,
     pub declarations: Vec<Declaration>,
     #[serde(default)]
     pub active_features: Vec<String>,

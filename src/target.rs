@@ -21,12 +21,14 @@ use crate::state::{ManagedResources, ManagedSnapshot};
 
 pub(crate) mod accounts;
 pub mod actions;
+pub(crate) mod packages;
 mod resolve;
 pub(crate) mod sensitive;
 pub mod systemd;
 pub mod withdrawal;
 
 pub use accounts::{AccountPlan, AccountResult, DeferredResource, LingerPlan};
+pub use packages::PackagePlan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -205,6 +207,7 @@ impl ResourcePlan {
 
 #[derive(Debug, Default)]
 pub struct Plan {
+    pub packages: PackagePlan,
     pub accounts: Vec<AccountPlan>,
     pub actions: Vec<actions::Action>,
     pub systemd_units: Vec<systemd::Unit>,
@@ -219,6 +222,14 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn preview_packages(
+        &mut self,
+        bundle: &VerifiedBundle,
+        machine: &crate::config::MachineSettings,
+    ) {
+        packages::plan(bundle, machine, self, false);
+    }
+
     pub(crate) fn incomplete(&mut self, issue: Issue, permission_denied: bool) {
         self.permission_blockers += usize::from(permission_denied);
         self.incomplete_reasons.push(issue);

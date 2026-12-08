@@ -310,6 +310,63 @@ fn reuses_bundles_whose_ruby_only_joins_path_components() {
 }
 
 #[test]
+fn package_sources_must_not_disagree_across_feature_expansions() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab.rb", "feature 'one'\nfeature 'two'\n");
+    put(root, "features/one.rb", "packages 'cowsay'\n");
+    put(root, "features/two.rb", "aur_packages 'cowsay'\n");
+    let output = build(root, home.path(), false);
+    assert_eq!(output.status.code(), Some(4));
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("cowsay"), "{message}");
+    assert!(message.contains("features/one.rb:1"), "{message}");
+    assert!(message.contains("features/two.rb:1"), "{message}");
+}
+
+#[test]
+fn package_bundle_requires_package_support_and_preserves_host_default_user() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "default_user 'alice'\naur_packages 'hello'\n",
+    );
+    let result = info(build(root, home.path(), false));
+    let verified = read_verified(&fs::read(result.path).unwrap(), &result.sha256).unwrap();
+    let manifest = serde_json::to_value(&verified.manifest).unwrap();
+    assert_eq!(manifest["format_version"], 2);
+    assert_eq!(
+        manifest["required_capabilities"],
+        serde_json::json!(["packages"])
+    );
+    assert_eq!(manifest["default_user"], "alice");
+}
+
+#[test]
+fn bundle_requires_both_actions_and_packages_in_one_manifest() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "default_user 'alice'\naur_packages 'hello'\naction 'refresh', watch: ['/tmp/dotm-capability'], command: ['/bin/true']\n",
+    );
+    let result = info(build(root, home.path(), false));
+    let verified = read_verified(&fs::read(result.path).unwrap(), &result.sha256).unwrap();
+    assert_eq!(verified.manifest.format_version, 2);
+    assert_eq!(
+        verified.manifest.required_capabilities,
+        ["action", "packages"]
+    );
+    assert_eq!(verified.manifest.default_user.as_deref(), Some("alice"));
+}
+
+#[test]
 fn systemd_units_require_the_systemd_capability() {
     let workspace = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
