@@ -8,7 +8,7 @@ use dotm::state::StatePaths;
 
 mod plan_cli;
 
-const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm apply [--json] [--sudo] [--bundle <sha256-or-path|->]";
+const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]";
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();

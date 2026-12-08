@@ -14,13 +14,15 @@ use dotm::state::{ReadBindingError, StatePaths};
 use dotm::target::{self, Change, Difference, Issue, Plan, ResourceKind, ResourcePlan, Source};
 use dotm::transport;
 
+mod remote;
 mod sudo;
 
-const OPTIONS: &str = "[--json] [--sudo] [--bundle <sha256-or-path|->]";
+const OPTIONS: &str = "[--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]";
 
 #[derive(Default)]
 struct Options<'a> {
     selector: Option<BundleSelector<'a>>,
+    hosts: Vec<&'a str>,
     stdin: bool,
     sudo: bool,
     host_probe: bool,
@@ -69,8 +71,8 @@ impl Outcome {
         self.workspace_fingerprint = Some(package.manifest.workspace_fingerprint.clone());
     }
 
-    fn status(&self, apply: bool) -> &'static str {
-        match self.exit_code {
+    fn status(exit_code: u8, apply: bool) -> &'static str {
+        match exit_code {
             0 if apply => "succeeded",
             0 => "complete",
             3 => "incomplete",
@@ -81,10 +83,10 @@ impl Outcome {
 }
 
 #[derive(Serialize)]
-struct Report<'a> {
+struct Report<'a, Host> {
     schema_version: u32,
     command: &'static str,
-    hosts: Vec<HostReport<'a>>,
+    hosts: Vec<Host>,
     #[serde(skip_serializing_if = "<[Issue]>::is_empty")]
     incomplete_reasons: &'a [Issue],
     #[serde(skip_serializing_if = "<[Issue]>::is_empty")]
@@ -144,6 +146,9 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
     let mut stdout = io::stdout().lock();
     let state = StatePaths::default();
     match parse_options(arguments) {
+        Ok(options) if !options.hosts.is_empty() => {
+            return remote::run(options, apply, &mut stdout, &mut stderr);
+        }
         Ok(options) if options.stdin => {
             let mut input = io::stdin().lock();
             let ready = if options.host_probe {
@@ -160,6 +165,9 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
             };
             if ready {
                 match transport::receive(input) {
+                    Ok(request) if request.show_apply_plan && !(apply && json) => {
+                        outcome.failure(4, "stdin: frame_version 2 requires apply --json");
+                    }
                     Ok(request) => {
                         outcome.set_bundle(&request.bundle, &request.sha256);
                         if apply {
@@ -167,7 +175,16 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                                 &mut outcome,
                                 &state,
                                 &request.bundle,
-                                (!json).then_some(&mut stdout),
+                                |outcome, plan| {
+                                    if request.show_apply_plan {
+                                        remote::write_apply_preview(&mut stdout, outcome, plan)?;
+                                        stdout.flush()?;
+                                    } else if !json {
+                                        write_text(&mut stdout, outcome, plan)?;
+                                        stdout.flush()?;
+                                    }
+                                    Ok(())
+                                },
                                 false,
                             )?;
                         } else {
@@ -232,7 +249,14 @@ fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
     let mut options = Options::default();
     let mut arguments = arguments.iter();
     while let Some(flag) = arguments.next() {
-        if flag == "--json" && !options.json {
+        if flag == "--host" {
+            let host = arguments
+                .next()
+                .and_then(|value| value.to_str())
+                .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                .ok_or(())?;
+            options.hosts.push(host);
+        } else if flag == "--json" && !options.json {
             options.json = true;
         } else if flag == "--sudo" && !options.sudo {
             options.sudo = true;
@@ -263,7 +287,9 @@ fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
             return Err(());
         }
     }
-    if options.stdin && options.sudo || options.host_probe && !options.stdin {
+    if options.stdin && (options.sudo || !options.hosts.is_empty())
+        || options.host_probe && !options.stdin
+    {
         return Err(());
     }
     Ok(options)
@@ -349,7 +375,13 @@ fn run_workspace(
             outcome,
             state,
             &package.verified,
-            (!options.json).then_some(&mut *stdout),
+            |outcome, plan| {
+                if !options.json {
+                    write_text(stdout, outcome, plan)?;
+                    stdout.flush()?;
+                }
+                Ok(())
+            },
             consider_sudo,
         )?;
         if !needs_sudo {
@@ -531,7 +563,7 @@ fn apply_package(
     outcome: &mut Outcome,
     state: &StatePaths,
     bundle: &VerifiedBundle,
-    display: Option<&mut impl Write>,
+    display: impl FnOnce(&Outcome, &Plan) -> io::Result<()>,
     consider_sudo: bool,
 ) -> io::Result<bool> {
     let prepared = match apply::prepare(bundle, state, Path::new(ConfigPaths::MACHINE)) {
@@ -545,9 +577,8 @@ fn apply_package(
     outcome.will_bind = prepared.will_bind;
     let needs_sudo = consider_sudo && prepared.needs_privilege();
     let ready = prepared.exit_code() == 0;
-    if ready && let Some(stdout) = display {
-        write_text(stdout, outcome, prepared.plan())?;
-        stdout.flush()?;
+    if ready {
+        display(outcome, prepared.plan())?;
     }
     let result = prepared.execute();
     outcome.plan = result.plan;
@@ -588,53 +619,56 @@ fn write_json(stdout: &mut impl Write, outcome: &Outcome, apply: bool) -> io::Re
         incomplete_reasons: &[],
         errors: &[],
     };
-    if let Some(host) = outcome.host.as_deref() {
-        report.hosts.push(HostReport {
-            host,
-            status: outcome.status(apply),
-            exit_code: outcome.exit_code,
-            bundle_sha256: outcome.bundle_sha256.as_deref(),
-            workspace_fingerprint: outcome.workspace_fingerprint.as_deref(),
-            entry: outcome.entry.as_deref(),
-            will_bind: outcome.will_bind,
-            changes: outcome
-                .plan
-                .resources
-                .iter()
-                .enumerate()
-                .map(|(position, resource)| {
-                    let mut report = ResourceReport::from(resource);
-                    report.actual_backup_path =
-                        outcome.backups.get(report.path).map(PathBuf::as_path);
-                    if let Some(completed) = outcome.completed {
-                        report.result = Some(if position < completed {
-                            "completed"
-                        } else if position == completed
-                            && outcome
-                                .plan
-                                .errors
-                                .iter()
-                                .any(|issue| issue.path.as_deref() == Some(report.path))
-                        {
-                            "failed"
-                        } else {
-                            "pending"
-                        });
-                    }
-                    report
-                })
-                .collect(),
-            delete_candidates: [],
-            actions: [],
-            incomplete_reasons: &outcome.plan.incomplete_reasons,
-            errors: &outcome.plan.errors,
-        });
+    if let Some(host) = host_report(outcome, apply) {
+        report.hosts.push(host);
     } else {
         report.incomplete_reasons = &outcome.plan.incomplete_reasons;
         report.errors = &outcome.plan.errors;
     }
     serde_json::to_writer(&mut *stdout, &report)?;
     writeln!(stdout)
+}
+
+fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
+    Some(HostReport {
+        host: outcome.host.as_deref()?,
+        status: Outcome::status(outcome.exit_code, apply),
+        exit_code: outcome.exit_code,
+        bundle_sha256: outcome.bundle_sha256.as_deref(),
+        workspace_fingerprint: outcome.workspace_fingerprint.as_deref(),
+        entry: outcome.entry.as_deref(),
+        will_bind: outcome.will_bind,
+        changes: outcome
+            .plan
+            .resources
+            .iter()
+            .enumerate()
+            .map(|(position, resource)| {
+                let mut report = ResourceReport::from(resource);
+                report.actual_backup_path = outcome.backups.get(report.path).map(PathBuf::as_path);
+                if let Some(completed) = outcome.completed {
+                    report.result = Some(if position < completed {
+                        "completed"
+                    } else if position == completed
+                        && outcome
+                            .plan
+                            .errors
+                            .iter()
+                            .any(|issue| issue.path.as_deref() == Some(report.path))
+                    {
+                        "failed"
+                    } else {
+                        "pending"
+                    });
+                }
+                report
+            })
+            .collect(),
+        delete_candidates: [],
+        actions: [],
+        incomplete_reasons: &outcome.plan.incomplete_reasons,
+        errors: &outcome.plan.errors,
+    })
 }
 
 fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Result<()> {

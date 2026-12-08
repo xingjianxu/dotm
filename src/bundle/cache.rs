@@ -31,6 +31,7 @@ pub struct BuildOutput {
     pub logs: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
 pub enum BundleSelector<'a> {
     Digest(&'a str),
     Path(&'a Path),
