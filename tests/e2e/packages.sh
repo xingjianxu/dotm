@@ -35,12 +35,13 @@ expected = {'official': [p for p in sys.argv[2].split() if p],
 if sys.argv[4]:
     expected['aur_user'] = sys.argv[4]
 if expected['official'] or expected['aur']:
-    assert host['packages'] == expected, host
+    assert {k: v for k, v in host['packages'].items() if k != 'aur_authorization'} == expected, host
 else:
     assert 'packages' not in host, host
 PY
 }
 write_machine() { remote admin-a 'sudo -n install -d -m755 /etc/dotm && sudo -n tee /etc/dotm/config.toml >/dev/null'; }
+aur_rules() { remote admin-a 'sudo -n tee /etc/sudoers.d/dotm-issue14-aur >/dev/null && sudo -n chmod 0440 /etc/sudoers.d/dotm-issue14-aur && sudo -n visudo -cf /etc/sudoers.d/dotm-issue14-aur'; }
 admin_a() { remote admin-a "sudo -n $1"; }
 db_sha() { remote "admin-$1" 'sudo -n sha256sum /var/lib/dotm/state.db'; }
 cleanup() {
@@ -127,7 +128,7 @@ on_a 'printf "aur_packages '\''dotm-issue14-foreign'\''\n" >> features/repeat.rb
 remote a 'pacman -T -- sh awk && ! pacman -Qq | grep -Fxq xorg-font-util && ! pacman -Q hello'
 root_a 'cp /var/log/pacman.log /var/tmp/dotm-issue14-pacman-before'
 before_a=$(db_sha a)
-remote admin-a 'sudo -n tee /etc/sudoers.d/dotm-issue14-aur >/dev/null && sudo -n chmod 0440 /etc/sudoers.d/dotm-issue14-aur' <<'SUDOERS'
+aur_rules <<'SUDOERS'
 alice ALL=(root) NOPASSWD: /usr/bin/true
 alice ALL=(root) PASSWD: /usr/bin/pacman
 SUDOERS
@@ -136,7 +137,7 @@ package_plan denied-build-account 'xorg-font-util' hello alice
 grep -F 'lacks non-interactive sudo permission' "$out/denied-build-account.stderr"
 [[ $(db_sha a) == "$before_a" ]]
 remote a '! pacman -Qq | grep -Fxq xorg-font-util'
-remote admin-a 'sudo -n tee /etc/sudoers.d/dotm-issue14-aur >/dev/null && sudo -n chmod 0440 /etc/sudoers.d/dotm-issue14-aur && sudo -n visudo -cf /etc/sudoers.d/dotm-issue14-aur' <<'SUDOERS'
+aur_rules <<'SUDOERS'
 Defaults:alice,dotm-aur-build logfile="/var/log/dotm-issue14-aur-sudo.log", loglinelen=0
 alice ALL=(root) NOPASSWD: /usr/bin/pacman
 dotm-aur-build ALL=(root) NOPASSWD: /usr/bin/pacman
@@ -169,6 +170,27 @@ write_machine <<'TOML'
 host = "lab"
 aur_user = "dotm-aur-build"
 TOML
+on_a 'cp hosts/lab.rb hosts/lab.saved; printf "aur_packages '\''hello'\''\n" > hosts/lab.rb'
+aur_rules <<'SUDOERS'
+Defaults:dotm-aur-build logfile="/var/log/dotm-issue14-aur-sudo.log", loglinelen=0
+dotm-aur-build ALL=(root) NOPASSWD: /usr/bin/pacman --upgrade --noconfirm --noconfirm -- /srv/dotm-aur-build/.cache/paru/clone/hello/hello-0-1-x86_64.pkg.tar.zst
+dotm-aur-build ALL=(root) NOPASSWD: /usr/bin/pacman --database --noconfirm --asexplicit -- hello
+SUDOERS
+result 0 conditional-authorization root_a '/usr/bin/dotm plan --json'
+grep -F 'checked_at_install' "$out/conditional-authorization.stdout"
+result 1 fake-archive-rule root_a '/usr/bin/dotm apply --json'
+grep -Fi 'not allowed to execute' "$out/fake-archive-rule.stderr"
+remote a '! pacman -Q hello'
+hello_archive=$(admin_a 'find /srv/dotm-aur-build/.cache/paru/clone/hello -maxdepth 1 -type f -name "hello-*.pkg.tar.zst"')
+[[ $hello_archive =~ ^/srv/dotm-aur-build/\.cache/paru/clone/hello/hello-[[:alnum:].+_-]+\.pkg\.tar\.zst$ ]]
+aur_rules <<SUDOERS
+Defaults:dotm-aur-build logfile="/var/log/dotm-issue14-aur-sudo.log", loglinelen=0
+dotm-aur-build ALL=(root) NOPASSWD: /usr/bin/pacman --upgrade --noconfirm --noconfirm -- $hello_archive
+dotm-aur-build ALL=(root) NOPASSWD: /usr/bin/pacman --database --noconfirm --asexplicit -- hello
+SUDOERS
+on_a 'mv hosts/lab.saved hosts/lab.rb'
+result 0 exact-archive-rule root_a '/usr/bin/dotm plan --json'
+grep -F 'checked_at_install' "$out/exact-archive-rule.stdout"
 result 0 install-official-and-aur root_a '/usr/bin/dotm apply --json'
 package_plan install-official-and-aur 'xorg-font-util' hello dotm-aur-build
 remote admin-a 'pacman -Q xorg-fonts-encodings xorg-font-util hello; pacman -Qm hello; hello; sudo -n stat -c "%U:%G %n" /srv/dotm-aur-build/.cache/paru/clone/hello/PKGBUILD' > "$out/installed-a"

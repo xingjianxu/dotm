@@ -925,6 +925,12 @@ fn write_packages(stdout: &mut impl Write, packages: &PackagePlan) -> io::Result
             "AUR packages to install with paru as {user}: {}",
             packages.aur.join(", ")
         )?;
+        if packages.aur_authorization.is_some() {
+            writeln!(
+                stdout,
+                "  sudo checks each actual pacman command at install time."
+            )?;
+        }
     }
     Ok(())
 }

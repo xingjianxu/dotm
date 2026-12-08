@@ -26,10 +26,18 @@ pub struct PackagePlan {
     pub aur: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aur_user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aur_authorization: Option<AurAuthorization>,
     #[serde(skip)]
     group_members: BTreeSet<String>,
     #[serde(skip)]
     account: Option<User>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AurAuthorization {
+    CheckedAtInstall,
 }
 
 impl PackagePlan {
@@ -97,9 +105,11 @@ pub(crate) fn plan(
                 true,
             );
         }
-    } else if let Err(error) = aur_authorized(&account, &report.packages.aur) {
+    } else if let Err(error) = check_aur_sudo(&account) {
         report.incomplete(Issue::message(error.to_string()), false);
+        return;
     }
+    report.packages.aur_authorization = Some(AurAuthorization::CheckedAtInstall);
     report.packages.account = Some(account);
 }
 
@@ -228,59 +238,100 @@ fn aur_prerequisites(official: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-fn aur_authorized(account: &User, packages: &[String]) -> io::Result<()> {
-    for package in packages {
-        if !aur_install_permitted(account, package)? {
-            return Err(io::Error::other(format!(
-                "AUR build account {:?} lacks non-interactive sudo permission to install packages with pacman ({package})",
-                account.name
-            )));
+fn check_aur_sudo(account: &User) -> io::Result<()> {
+    let error = || {
+        io::Error::other(format!(
+            "AUR build account {:?} lacks non-interactive sudo permission to install packages with pacman",
+            account.name
+        ))
+    };
+    let list = || {
+        let mut sudo = if geteuid().is_root() {
+            let mut sudo = command(SUDO);
+            sudo.args(["-U", &account.name]);
+            sudo
+        } else {
+            run_as(account, SUDO)
+        };
+        sudo.args(["-n", "-N", "-ll"]);
+        sudo
+    };
+    let output = list().output()?;
+    if !output.status.success() {
+        let denied = format!("User {} is not allowed to run sudo on ", account.name);
+        if [&output.stdout, &output.stderr].iter().any(|stream| {
+            String::from_utf8_lossy(stream)
+                .lines()
+                .any(|line| line.starts_with(&denied))
+        }) {
+            return Err(error());
+        }
+        return Ok(());
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    if unqualified_sudo_rules(&listing) {
+        // The same policy rule applies to every pacman argument list in this case.
+        // The list operation reports its tag without running pacman.
+        let matched = list().args(["-u", "root", "--", PACMAN]).output()?;
+        let details = String::from_utf8_lossy(&matched.stdout);
+        let password_required = details.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("Options:")
+                .is_some_and(|options| {
+                    options
+                        .split(',')
+                        .any(|option| option.trim() == "authenticate")
+                })
+        });
+        if matched.status.success() && password_required {
+            let validation = run_as(account, SUDO)
+                .args(["-n", "-N", "-u", "root", "-v"])
+                .output()?;
+            if !validation.status.success()
+                && String::from_utf8_lossy(&validation.stderr).contains("a password is required")
+            {
+                return Err(error());
+            }
         }
     }
     Ok(())
 }
 
-fn aur_install_permitted(account: &User, package: &str) -> io::Result<bool> {
-    let probe = account
-        .dir
-        .join(".cache/paru/clone")
-        .join(package)
-        .join(format!("{package}-0-1-x86_64.pkg.tar.zst"));
-    Ok(sudo_permitted(
-        account,
-        &["--upgrade", "--noconfirm", "--noconfirm", "--"],
-        probe.as_os_str(),
-    )? && sudo_permitted(
-        account,
-        &["--database", "--noconfirm", "--asexplicit", "--"],
-        OsStr::new(package),
-    )?)
-}
-
-fn sudo_permitted(account: &User, arguments: &[&str], target: &OsStr) -> io::Result<bool> {
-    // Listing permission alone can succeed when the matched rule for this
-    // command still requires authentication. Inspect the matched rule's tag.
-    let output = run_as(account, SUDO)
-        .args(["-n", "-ll", "-u", "root", "--", PACMAN])
-        .args(arguments)
-        .arg(target)
-        .output()?;
-    let listing = String::from_utf8_lossy(&output.stdout);
-    let permitted = listing
-        .rsplit("Sudoers entry:")
-        .next()
-        .is_some_and(|entry| {
-            entry.lines().any(|line| {
-                line.trim_start()
-                    .strip_prefix("Options:")
-                    .is_some_and(|options| {
-                        options
-                            .split(',')
-                            .any(|option| option.trim() == "!authenticate")
-                    })
+fn unqualified_sudo_rules(listing: &str) -> bool {
+    let Some((defaults, _)) = listing.split_once("\nSudoers entry:") else {
+        return false;
+    };
+    // Defaults can override authentication, even for an explicitly tagged rule.
+    if [
+        "authenticate",
+        "exempt_group",
+        "timestamp_",
+        "rootpw",
+        "runaspw",
+        "targetpw",
+    ]
+    .iter()
+    .any(|name| defaults.contains(name))
+    {
+        return false;
+    }
+    listing.split("\nSudoers entry:").skip(1).all(|entry| {
+        let Some((_, commands)) = entry.split_once("\n    Commands:\n") else {
+            return false;
+        };
+        commands
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .all(|line| {
+                line == "ALL"
+                    || line.starts_with('/')
+                        && line.bytes().all(|b| {
+                            b.is_ascii_alphanumeric()
+                                || matches!(b, b'/' | b'-' | b'_' | b'.' | b'+')
+                        })
             })
-        });
-    Ok(output.status.success() && permitted)
+    })
 }
 
 pub(crate) fn install(plan: &PackagePlan) -> Result<(), Issue> {
@@ -318,6 +369,9 @@ fn install_missing(plan: &PackagePlan) -> io::Result<()> {
                 "--needed",
                 "--noconfirm",
                 "--skipreview",
+                "--sudo=/usr/bin/sudo",
+                "--sudoflags=-n -u root",
+                "--pacman=/usr/bin/pacman",
                 "--",
             ])
             .args(&aur)
