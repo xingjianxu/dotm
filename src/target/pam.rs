@@ -295,15 +295,19 @@ fn add_generated(
         report.errors.push(conflict);
         return;
     }
-    if let Err(error) = read_trusted(path) {
-        let issue = issue(path, &error.to_string(), sources);
-        if error.kind() == io::ErrorKind::PermissionDenied {
-            report.incomplete(issue, true);
-        } else {
-            report.errors.push(issue);
+    let exists = match read_trusted(path) {
+        Ok(contents) => contents.is_some(),
+        Err(error) => {
+            let issue = issue(path, &error.to_string(), sources);
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                report.incomplete(issue, true);
+            } else {
+                report.errors.push(issue);
+            }
+            return;
         }
-        return;
-    }
+    };
+    let shared = exists && path.parent() == Some(Path::new(LOCAL)) && path != Path::new(SESSION);
     desired.insert(
         path.to_owned(),
         Some(ResolvedResource::Complete(DesiredResource {
@@ -311,7 +315,7 @@ fn add_generated(
             kind: DesiredKind::File {
                 content: Some(bytes),
             },
-            mode: Some(0o644),
+            mode: (!shared).then_some(0o644),
             uid: Some(0),
             gid: Some(0),
             user: None,

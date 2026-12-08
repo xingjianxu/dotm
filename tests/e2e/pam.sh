@@ -46,6 +46,7 @@ password=$1
 key=$2
 install -d -m 0700 /var/lib/dotm-pam-fixture
 install -d -m 0755 /usr/lib/pam.d
+chmod 0600 /etc/pam.d/sshd
 cp -a /etc/pam.d/{login,sshd,system-login} /var/lib/dotm-pam-fixture/
 cp -a /etc/pam.d/login /usr/lib/pam.d/login
 rm /etc/pam.d/login
@@ -201,6 +202,9 @@ cmp "$fixture/sshd" /etc/pam.d/sshd.bak
 cmp "$fixture/system-login" /etc/pam.d/system-login
 sed '/^# BEGIN dotm login environment$/,/^# END dotm login environment$/d' /etc/pam.d/login | cmp "$fixture/login"
 test "$(stat -c '%u:%g %a' /etc/pam.d/login)" = '0:0 644'
+for file in /etc/pam.d/sshd /etc/pam.d/sshd.bak; do
+    test "$(stat -c '%u:%g %a' "$file")" = '0:0 600'
+done
 for file in /etc/pam.d/dotm-env-session /etc/dotm/environment/pam/{system.env,system.conf,users/*.env,users/*.conf}; do
     test "$(stat -c '%u:%g %a' "$file")" = '0:0 644'
 done
