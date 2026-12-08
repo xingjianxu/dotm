@@ -340,6 +340,13 @@ module Dotm
       declare("aur_packages", names)
     end
 
+    def login_env(*services)
+      unless target_user.nil? && !services.empty? && services.all? { |name| String === name && !name.empty? }
+        raise EvaluationError, "login_env requires one or more PAM service names in host scope"
+      end
+      declare("login_env", services)
+    end
+
     def env(name, value = UNSET, scope: target_user.nil? ? :system : :user, prepend: UNSET, append: UNSET)
       unless String === name && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(name)
         raise EvaluationError, "invalid environment name #{name.inspect}"

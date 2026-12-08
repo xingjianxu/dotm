@@ -209,10 +209,10 @@ def require_kvm(machine):
     return result
 
 
-def start_qemu(machine, role=None, disk=None, seed=None, lan=None, macs=None):
+def start_qemu(machine, role=None, disk=None, seed=None, lan=None, macs=None, desktop=False):
     if running(machine):
         return require_kvm(machine)
-    for name in ("qmp.sock", "ssh.sock"):
+    for name in ("qmp.sock", "ssh.sock", "vnc.sock"):
         (machine / name).unlink(missing_ok=True)
     name = f"{machine.parents[1].name}-{role}" if role else machine.name
     args = [
@@ -225,6 +225,9 @@ def start_qemu(machine, role=None, disk=None, seed=None, lan=None, macs=None):
         "-netdev", f"user,id=wan,ipv6=off,hostfwd=unix:{machine / 'ssh.sock'}-:22",
         "-device", f"virtio-net-pci,netdev=wan,mac={macs[0] if macs else '52:54:00:00:00:01'}",
     ]
+    if desktop:
+        args += ["-device", "VGA", "-device", "qemu-xhci", "-device", "usb-tablet",
+                 "-vnc", f"unix:{machine / 'vnc.sock'}"]
     if disk:
         args += [
             "-drive", f"file={disk},if=virtio,format=qcow2",
@@ -448,16 +451,20 @@ def allocate_network(requested):
     raise LabError("all default lab subnets are allocated; choose an unused private /24 with --subnet")
 
 
-def machine_config(run, roles, subnet):
+def machine_config(run, roles, subnet, desktop=None):
     path = run / "run.json"
     with locked(RUNS / ".subnets.lock"):
         if path.exists():
             state = json.loads(path.read_text())
             if subnet and subnet != state["subnet"]:
                 raise LabError(f"run already uses {state['subnet']}")
+            if desktop and desktop != state.get("desktop"):
+                raise LabError("run already exists with a different desktop role")
             if roles and roles != state["roles"]:
                 raise LabError(f"run already uses roles {', '.join(state['roles'])}")
         else:
+            if desktop and desktop not in (roles or ["a", "b"]):
+                raise LabError("desktop role must be present in the run")
             state = {
                 "run_id": run.name,
                 "roles": roles or ["a", "b"],
@@ -465,6 +472,8 @@ def machine_config(run, roles, subnet):
                 "image": LOCK,
                 "baseline": baseline_key(),
             }
+            if desktop:
+                state["desktop"] = desktop
             write_json(path, state)
     return state
 
@@ -548,7 +557,8 @@ def up(run, state):
                              lab_ip=role_ip(state, role))
             seed_disk(machine, f"dotm-{generation}-{role}", variant["name"], data, network)
         lan = current / "lab.sock" if "b" in state["roles"] else None
-        kvm[role] = start_qemu(machine, role, disk, seed, lan, macs)
+        kvm[role] = start_qemu(machine, role, disk, seed, lan, macs,
+                               desktop=state.get("desktop") == role)
         for alias, user, key in ((role, "runner", "runner"), (f"admin-{role}", "labadmin", "admin")):
             entries[alias] = host_ssh_options(machine, variant["name"], current / key,
                                               current / "known_hosts", user)
@@ -692,6 +702,7 @@ def main():
         if name == "up":
             subparser.add_argument("--a-only", action="store_true", help="omit VM-B for a local smoke test")
             subparser.add_argument("--subnet", type=parse_subnet, help="select a private test network")
+            subparser.add_argument("--desktop", choices=("a", "b"), help="enable a private VNC desktop for this role")
     args = parser.parse_args()
 
     os.umask(0o077)
@@ -713,7 +724,7 @@ def main():
     with locked(run / ".lock"):
         roles = ["a"] if getattr(args, "a_only", False) else None
         subnet = getattr(args, "subnet", None)
-        state = machine_config(run, roles, subnet)
+        state = machine_config(run, roles, subnet, getattr(args, "desktop", None))
         handlers[args.command](run, state)
 
 

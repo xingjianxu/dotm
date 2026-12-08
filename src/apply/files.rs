@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -147,6 +147,7 @@ fn check_resource(
 pub(super) fn execute(
     resource: &ResourcePlan,
     declared: &BTreeSet<PathBuf>,
+    pam_edit: Option<&crate::target::pam::Edit>,
     report_backup: impl FnOnce(PathBuf),
     record_replacement: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -155,6 +156,33 @@ pub(super) fn execute(
     validate_link(&desired.kind)?;
     let directory = open_parent(parent, desired)?;
     let current = stat_at(&directory, name)?;
+    if let Some(edit) = pam_edit {
+        edit.check_vendor()?;
+        let actual = current
+            .as_ref()
+            .map(|stat| -> io::Result<String> {
+                if current_kind(stat) != ResourceKind::File
+                    || stat.st_uid != 0
+                    || stat.st_gid != 0
+                    || stat.st_mode & 0o022 != 0
+                {
+                    return Err(conflict("PAM service is not a trusted root-owned file"));
+                }
+                let handle = open_child(&directory, name, OBJECT_FLAGS)?;
+                ensure_current(&handle, stat)?;
+                let mut file = File::open(fd_path(&handle))?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                ensure_current(&handle, stat)?;
+                Ok(crate::bundle::sha256(&bytes))
+            })
+            .transpose()?;
+        if actual != edit.expected {
+            return Err(conflict(
+                "PAM service changed since preflight; rerun the operation",
+            ));
+        }
+    }
     if let Some(stat) = &current
         && !needs_replacement(resource, &directory, name, stat)?
     {
@@ -1269,7 +1297,7 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     fn execute(resource: &ResourcePlan) -> io::Result<()> {
-        super::execute(resource, &BTreeSet::new(), |_| {}, |_| Ok(()))
+        super::execute(resource, &BTreeSet::new(), None, |_| {}, |_| Ok(()))
     }
 
     fn file(path: PathBuf, existing: Option<ResourceKind>) -> ResourcePlan {

@@ -141,12 +141,19 @@ struct ScopeCandidates<'a> {
     values: BTreeMap<String, Vec<Candidate<'a, Setting>>>,
 }
 
+pub(super) struct ResolvedLayer {
+    pub user: Option<TargetUser>,
+    pub layer: Layer,
+    pub sources: BTreeMap<String, Vec<Source>>,
+}
+
 pub(super) fn resources<'a>(
     bundle: &'a VerifiedBundle,
     desired: &mut BTreeMap<PathBuf, Option<ResolvedResource>>,
     history: Option<&crate::state::WithdrawalRecords>,
     report: &mut Plan,
-) {
+) -> Vec<ResolvedLayer> {
+    let mut layers = Vec::new();
     let mut scopes = BTreeMap::<Scope, ScopeCandidates<'a>>::new();
     for declaration in &bundle.manifest.declarations {
         if declaration.kind != "env" {
@@ -250,7 +257,7 @@ pub(super) fn resources<'a>(
             &file,
             user.as_ref(),
             &layer,
-            sources,
+            &sources,
             history.is_some_and(|history| !history.sensitive.contains_key(&file)),
         ));
         desired.insert(
@@ -263,11 +270,17 @@ pub(super) fn resources<'a>(
                 mode: Some(if user.is_some() { 0o600 } else { 0o644 }),
                 uid: Some(uid),
                 gid: Some(gid),
-                user,
+                user: user.clone(),
                 sources: BTreeMap::from([("type", all_sources.clone()), ("content", all_sources)]),
             })),
         );
+        layers.push(ResolvedLayer {
+            user,
+            layer,
+            sources,
+        });
     }
+    layers
 }
 
 fn canonical_account(user: &TargetUser) -> io::Result<TargetUser> {
@@ -351,7 +364,7 @@ fn summarize(
     path: &Path,
     user: Option<&TargetUser>,
     layer: &Layer,
-    mut sources: BTreeMap<String, Vec<Source>>,
+    sources: &BTreeMap<String, Vec<Source>>,
     show_current: bool,
 ) -> EnvironmentPlan {
     let before = show_current
@@ -367,7 +380,7 @@ fn summarize(
             name: key.clone(),
             before: before.get(key).cloned(),
             after: after.get(key).cloned(),
-            sources: sources.remove(key).unwrap_or_default(),
+            sources: sources.get(key).cloned().unwrap_or_default(),
         })
         .collect();
     EnvironmentPlan {

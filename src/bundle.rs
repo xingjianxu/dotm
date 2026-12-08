@@ -20,6 +20,7 @@ const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
 const ACTION_CAPABILITY: &str = "action";
 const ENV_CAPABILITY: &str = "env";
+const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const PACKAGES_CAPABILITY: &str = "packages";
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -51,6 +52,7 @@ fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
     [
         declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
+        declared(LOGIN_ENV_CAPABILITY).then_some(LOGIN_ENV_CAPABILITY),
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
     ]
     .into_iter()
@@ -523,7 +525,10 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
         FORMAT_VERSION => {
             manifest.required_capabilities.is_empty()
                 && !required.iter().any(|capability| {
-                    matches!(capability.as_str(), ACTION_CAPABILITY | ENV_CAPABILITY)
+                    matches!(
+                        capability.as_str(),
+                        ACTION_CAPABILITY | ENV_CAPABILITY | LOGIN_ENV_CAPABILITY
+                    )
                 })
         }
         CAPABILITY_FORMAT_VERSION => {
