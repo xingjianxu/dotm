@@ -31,6 +31,7 @@ pub(crate) struct Edit {
     vendor: Option<(PathBuf, String)>,
     references: BTreeSet<PathBuf>,
     pub block: String,
+    pub remove: bool,
 }
 
 pub(super) fn resources(
@@ -104,8 +105,8 @@ pub(super) fn resources(
             retained_references(path, &mut protected);
         }
     }
-    if services.is_empty() {
-        check_planned_paths(&protected, desired, report);
+    let has_retained_blocks = history.is_some_and(|history| !history.pam_blocks.is_empty());
+    if services.is_empty() && !has_retained_blocks {
         return reserved;
     }
     let sources: Vec<_> = services.values().flatten().cloned().collect();
@@ -118,6 +119,31 @@ pub(super) fn resources(
             "PAM automatic integration requires an Arch Linux target",
             &sources,
         ));
+        return reserved;
+    }
+    if let Some(history) = history {
+        for (path, record) in &history.pam_blocks {
+            let service = path.file_name().and_then(|name| name.to_str());
+            if service.is_some_and(|service| services.contains_key(service)) {
+                continue;
+            }
+            match prepare_removal(path, record) {
+                Ok(Some((bytes, edit))) => {
+                    add_generated(path, bytes, &[], desired, report);
+                    report.pam_edits.insert(path.clone(), edit);
+                }
+                Ok(None) => {
+                    report.pam_retired.insert(path.clone());
+                }
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    report.incomplete(issue(path, &error.to_string(), &[]), true);
+                }
+                Err(error) => report.errors.push(issue(path, &error.to_string(), &[])),
+            }
+        }
+    }
+    if services.is_empty() {
+        check_planned_paths(&protected, desired, report);
         return reserved;
     }
     for (service, sources) in services {
@@ -325,7 +351,17 @@ fn add_generated(
             return;
         }
     };
+    use crate::target::environment::withdrawal::Artifact;
     let shared = exists && path.parent() == Some(Path::new(LOCAL)) && path != Path::new(SESSION);
+    if path == Path::new(SESSION) {
+        report
+            .environment_files
+            .insert(path.to_owned(), Artifact::PamSession);
+    } else if path.starts_with(DATA) {
+        report
+            .environment_files
+            .insert(path.to_owned(), Artifact::PamValues);
+    }
     desired.insert(
         path.to_owned(),
         Some(ResolvedResource::Complete(DesiredResource {
@@ -512,8 +548,76 @@ fn prepare_service(
             vendor,
             references,
             block: digest,
+            remove: false,
         },
     ))
+}
+
+fn prepare_removal(
+    path: &Path,
+    record: &crate::state::PamBlock,
+) -> io::Result<Option<(Vec<u8>, Edit)>> {
+    let service = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| SERVICES.contains(name) && path.parent() == Some(Path::new(LOCAL)))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid managed PAM service path",
+            )
+        })?;
+    let error = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "PAM managed marker is modified, missing or unowned",
+        )
+    };
+    let Some(bytes) = read_trusted(path)? else {
+        return if record.installed {
+            Err(error())
+        } else {
+            Ok(None)
+        };
+    };
+    let mut text = String::from_utf8(bytes).map_err(io::Error::other)?;
+    let expected = crate::bundle::sha256(text.as_bytes());
+    match marker_range(&text)? {
+        Some((start, end))
+            if record.digest == crate::bundle::sha256(&text.as_bytes()[start..end]) =>
+        {
+            text.replace_range(start..end, "");
+        }
+        None if !record.installed => (),
+        _ => return Err(error()),
+    }
+    let mut references = BTreeSet::new();
+    let _ = locate(
+        &text,
+        false,
+        &mut BTreeSet::from([service.to_owned()]),
+        &mut references,
+    );
+    if references
+        .iter()
+        .any(|dependency| dependency == Path::new(SESSION))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the PAM service also references dotm-env-session outside the managed marker",
+        ));
+    }
+    Ok(Some((
+        text.into_bytes(),
+        Edit {
+            service: service.to_owned(),
+            expected: Some(expected),
+            vendor: None,
+            references,
+            block: record.digest.clone(),
+            remove: true,
+        },
+    )))
 }
 
 fn read_stack(service: &str) -> Result<(PathBuf, Vec<u8>), (PathBuf, io::Error)> {
@@ -709,8 +813,8 @@ fn locate(
 }
 
 pub(crate) fn publication_order(path: &Path, edits: &BTreeMap<PathBuf, Edit>) -> u8 {
-    if edits.contains_key(path) {
-        3
+    if let Some(edit) = edits.get(path) {
+        if edit.remove { 0 } else { 5 }
     } else if path == Path::new(SESSION) {
         2
     } else if path.starts_with(DATA) {

@@ -1,3 +1,5 @@
+pub(crate) mod withdrawal;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
@@ -285,6 +287,9 @@ pub(super) fn resources<'a>(
             &sources,
             history.is_some_and(|history| !history.sensitive.contains_key(&file)),
         ));
+        report
+            .environment_files
+            .insert(file.clone(), withdrawal::Artifact::Snapshot);
         desired.insert(
             file.clone(),
             Some(ResolvedResource::Complete(DesiredResource {

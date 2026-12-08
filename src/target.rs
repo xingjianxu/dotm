@@ -214,6 +214,11 @@ pub struct Plan {
     pub actions: Vec<actions::Action>,
     pub systemd_units: Vec<systemd::Unit>,
     pub environment: Vec<environment::EnvironmentPlan>,
+    pub(crate) environment_files: BTreeMap<PathBuf, environment::withdrawal::Artifact>,
+    pub(crate) neutral_environment_files:
+        BTreeMap<PathBuf, (environment::withdrawal::Artifact, String)>,
+    pub(crate) inert_environment_files: BTreeSet<PathBuf>,
+    pub(crate) pam_retired: BTreeSet<PathBuf>,
     pub(crate) pam_edits: BTreeMap<PathBuf, pam::Edit>,
     pub pam_login: Option<&'static str>,
     pub deferred_resources: Vec<DeferredResource>,
@@ -301,11 +306,20 @@ fn plan_resources(
     let units = systemd::collect_units(bundle, &mut report);
     systemd::environment_resources(&layers, &units, &mut desired, &mut report);
     let reserved = pam::resources(bundle, &layers, &mut desired, withdrawals, &mut report);
+    let excluded = withdrawals.map_or_else(BTreeSet::new, |history| {
+        environment::withdrawal::plan(&mut desired, history, pending_actions, &mut report)
+    });
     // Also reserve paths whose declarations could not be resolved.
     let declared = desired
         .keys()
         .cloned()
-        .chain(reserved)
+        .chain(
+            reserved
+                .into_iter()
+                .filter(|path| !report.inert_environment_files.contains(path)),
+        )
+        .chain(excluded)
+        .chain(report.pam_retired.iter().cloned())
         .chain(
             report
                 .deferred_resources
@@ -364,6 +378,7 @@ fn plan_resources(
             Some((_, PlannedParent::NewDirectory)) => true,
             None => false,
         };
+        let neutral = report.neutral_environment_files.contains_key(&path);
         let prior_recipients = withdrawals
             .and_then(|entries| entries.sensitive.get(&path))
             .map(Vec::as_slice);
@@ -376,7 +391,11 @@ fn plan_resources(
             prior_recipients,
         ) {
             Ok(Ok(result)) => {
-                if let Some(resource) = result.resource {
+                if let Some(mut resource) = result.resource {
+                    if neutral {
+                        resource.backup_path = None;
+                        resource.managed = Some(ResourceKind::File);
+                    }
                     let dependency = path
                         .ancestors()
                         .find_map(|path| deferred_paths.get(path).map(|account| (path, account)));
@@ -437,8 +456,14 @@ fn plan_resources(
     }
     if !report.pam_edits.is_empty() {
         report.pam_login = Some(pam::STAGE_DESCRIPTION);
+    }
+    if !report.pam_edits.is_empty() || !report.neutral_environment_files.is_empty() {
         report.resources.sort_by_key(|resource| {
-            pam::publication_order(&resource.desired.path, &report.pam_edits)
+            let path = &resource.desired.path;
+            report.neutral_environment_files.get(path).map_or_else(
+                || pam::publication_order(path, &report.pam_edits),
+                |(artifact, _)| artifact.cleanup_order(),
+            )
         });
     }
     actions::plan(bundle, pending_actions, &mut report);

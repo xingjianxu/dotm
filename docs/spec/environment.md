@@ -91,6 +91,8 @@ Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋
 * **局部受管记录。** SQLite 为 PAM 标记块保存服务名、文件路径及上次写入的块摘要，为独立生成文件沿用[SQLite 状态、锁与权限模型](target.md#state)的受管文件记录。比较共享文件时以实机最新正文为基底，只替换自己的块。保留块外手工调整；发现块本身已变或归属不明时列出差异，停止修改该入口。
 * **生效时间。** 按受影响的管理器合并重载。系统默认用户环境变化时覆盖当前需要更新且在线的用户管理器；离线管理器下次启动时读取。unit 的值文件随服务进程下次启动读取，drop-in 变化要重载。已经运行的服务只在声明重启动作时重启。对桌面仅报告能验证的启动路径。生成器、其他来源的导入或 shell 启动文件也可能覆盖变量，`plan` 区分“已部署到入口”和“已从进程验证”。
 * **撤回。** 撤回用户声明时删除该用户各生效入口中的对应键，系统值继续存在。若独立生成文件的最后一项撤回，先使 dotm 的内容或引用失效，再按[声明撤回](target.md#withdrawal)处理空的自有文件；保留文件也不会重新激活该项。共享 PAM 文件只撤销自己的块，从手写文件或其他环境来源继承的变量继续有效。
+* **撤回与重试顺序。** 共享 PAM 入口在锁内核对局部标记，移除块后保留完整文件。最后一条受管引用解除后，移除其私有片段中的赋值。先移除 systemd drop-in 中的引用，受影响的在线管理器完成重载后，再中和对应的值文件；离线管理器在下次启动时读取。已经中和的自有文件从后续预览进入普通删除候选。无论保留、延期还是确认指纹变化，已中和的文件都不恢复旧值。普通手写文件按其自身声明及普通撤回规则处理。
+* **已发布文件的来源。** 在替换生成文件前记录待发布对象的身份，在落库时记录实际生成类型和摘要。恢复按原盘上的对象及当前声明继续处理。旧目标数据库若只有普通文件摘要，且相关专用路径无法判定来源，预检报告具体路径并保持现状。先用新版重应用原环境声明记录来源，再撤回；普通手写声明重应用后也会记录其普通来源。
 * **显式启动。** `dotm env exec -- <程序> [参数...]` 根据实际调用账号解析家目录，读取系统与该账号的已部署 JSON，在继承环境上依次叠加普通变量并按 `replace` 或 `prepend`/`append` 规则重组 `PATH`。缺少某一层表示该层没有配置；格式错误或权限不足则报出对应路径。Rust 通过 `std::process::Command` 设置环境，以 Unix `CommandExt::exec` 交接进程并保留参数边界、信号与程序退出状态。该命令不启动登录 shell、不执行变量中的文本，也不读取其他账号的快照。
 
 技术参考见 [Linux 进程环境](https://man.archlinux.org/man/environ.7.en)、[PAM 环境模块](https://man.archlinux.org/man/pam_env.8.en)、[PAM 账号条件](https://man.archlinux.org/man/pam_succeed_if.8.en)、[OpenSSH 服务端配置](https://man.archlinux.org/man/sshd_config.5.en)、[systemd 用户环境](https://man.archlinux.org/man/environment.d.5.en)、[PAM 服务栈](https://man.archlinux.org/man/pam.d.5.en)、[systemd 环境生成器](https://man.archlinux.org/man/systemd.environment-generator.7.en)及 [systemd 服务执行环境](https://man.archlinux.org/man/systemd.exec.5.en)。

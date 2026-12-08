@@ -280,6 +280,9 @@ impl PreparedApply<'_> {
             self.plan.actions = refreshed.actions;
             self.plan.systemd_units = refreshed.systemd_units;
             self.plan.environment = refreshed.environment;
+            self.plan.environment_files = refreshed.environment_files;
+            self.plan.neutral_environment_files = refreshed.neutral_environment_files;
+            self.plan.pam_retired = refreshed.pam_retired;
             self.plan.pam_edits = refreshed.pam_edits;
             self.plan.pam_login = refreshed.pam_login;
             self.plan.deferred_resources = refreshed.deferred_resources;
@@ -351,95 +354,11 @@ impl PreparedApply<'_> {
             .recover_action_writes(&self.plan.actions)
             .and_then(|()| store.register_actions(run, &self.plan.actions))
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
-        let declared = self
-            .plan
-            .resources
-            .iter()
-            .map(|resource| resource.desired.path.clone())
-            .collect();
-        for resource in &self.plan.resources {
-            if let target::DesiredKind::Sensitive(contents) = &resource.desired.kind {
-                store
-                    .protect_sensitive(&resource.desired.path, &contents.backup_recipients)
-                    .map_err(|error| {
-                        record_failure(
-                            &mut store,
-                            run,
-                            Some((&resource.desired.path, resource.desired.kind.kind())),
-                            resource_error(resource, error),
-                        )
-                    })?;
-            }
-            let pam_edit = self.plan.pam_edits.get(&resource.desired.path);
-            if let Some(edit) = pam_edit {
-                store
-                    .stage_pam_block(&resource.desired.path, edit)
-                    .map_err(|error| {
-                        record_failure(
-                            &mut store,
-                            run,
-                            Some((&resource.desired.path, resource.desired.kind.kind())),
-                            resource_error(resource, error),
-                        )
-                    })?;
-            }
-            let mut action_write = false;
-            let result = files::execute(
-                resource,
-                &declared,
-                pam_edit,
-                |path| {
-                    backups.insert(resource.desired.path.clone(), path);
-                },
-                |staged| {
-                    let path = &resource.desired.path;
-                    for action in self
-                        .plan
-                        .actions
-                        .iter()
-                        .filter(|action| action.watch.contains(path))
-                    {
-                        actions::check_privilege(action)?;
-                        action_write = true;
-                    }
-                    if action_write {
-                        let identity = target::actions::identity::Identity::from_file(staged)?;
-                        store
-                            .start_action_write(run, path, &identity)
-                            .map_err(io::Error::other)?;
-                    }
-                    Ok(())
-                },
-            )
-            .map_err(|error| resource_error(resource, error))
-            .and_then(|()| {
-                let fingerprint = if resource.desired.kind.kind() == ResourceKind::Directory {
-                    None
-                } else {
-                    withdrawal::observe(&resource.desired.path)
-                        .map_err(|error| resource_error(resource, error))?
-                        .filter(|object| object.kind() == resource.desired.kind.kind())
-                        .map(|object| object.metadata_fingerprint())
-                };
-                store
-                    .record_completed(
-                        run,
-                        resource,
-                        fingerprint.as_deref(),
-                        action_write,
-                        pam_edit,
-                    )
-                    .map_err(|error| resource_error(resource, error))
-            });
-            if let Err(issue) = result {
-                return Err(record_failure(
-                    &mut store,
-                    run,
-                    Some((&resource.desired.path, resource.desired.kind.kind())),
-                    issue,
-                ));
-            }
-            *completed += 1;
+        self.apply_resources(&mut store, run, completed, backups, false)?;
+        for path in &self.plan.pam_retired {
+            store
+                .finish_pam_retirement(path)
+                .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
         }
         for (path, &kind) in &self.plan.retired {
             if let Err(error) = store.finish_withdrawal(run, path, kind, false) {
@@ -492,6 +411,7 @@ impl PreparedApply<'_> {
         }
         actions::run(&mut self.plan.actions, &mut store, run, true, None)
             .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        self.apply_resources(&mut store, run, completed, backups, true)?;
         for unit in &mut self.plan.systemd_units {
             unit.change_running().map_err(|error| {
                 record_failure(&mut store, run, None, unit.issue("running", error))
@@ -508,6 +428,143 @@ impl PreparedApply<'_> {
         store
             .record_success(run)
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))
+    }
+
+    fn apply_resources(
+        &self,
+        store: &mut ApplyStore<'_>,
+        run: i64,
+        completed: &mut usize,
+        backups: &mut BTreeMap<PathBuf, PathBuf>,
+        retiring_unit_values: bool,
+    ) -> Result<(), Issue> {
+        let declared = self
+            .plan
+            .resources
+            .iter()
+            .map(|resource| resource.desired.path.clone())
+            .collect();
+        for resource in &self.plan.resources {
+            let after_reload = self
+                .plan
+                .neutral_environment_files
+                .get(&resource.desired.path)
+                .is_some_and(|(artifact, _)| {
+                    *artifact == target::environment::withdrawal::Artifact::UnitValues
+                });
+            if after_reload != retiring_unit_values {
+                continue;
+            }
+            if let target::DesiredKind::Sensitive(contents) = &resource.desired.kind {
+                store
+                    .protect_sensitive(&resource.desired.path, &contents.backup_recipients)
+                    .map_err(|error| {
+                        record_failure(
+                            store,
+                            run,
+                            Some((&resource.desired.path, resource.desired.kind.kind())),
+                            resource_error(resource, error),
+                        )
+                    })?;
+            }
+            let pam_edit = self.plan.pam_edits.get(&resource.desired.path);
+            if let Some(edit) = pam_edit {
+                store
+                    .stage_pam_block(&resource.desired.path, edit)
+                    .map_err(|error| {
+                        record_failure(
+                            store,
+                            run,
+                            Some((&resource.desired.path, resource.desired.kind.kind())),
+                            resource_error(resource, error),
+                        )
+                    })?;
+            }
+            let environment =
+                self.plan
+                    .environment_files
+                    .get(&resource.desired.path)
+                    .map(|artifact| {
+                        target::environment::withdrawal::Published::new(
+                            *artifact,
+                            &resource.desired,
+                        )
+                    });
+            let expected_environment = self
+                .plan
+                .neutral_environment_files
+                .get(&resource.desired.path)
+                .map(|(_, fingerprint)| fingerprint.as_str());
+            let mut action_write = false;
+            let result = files::execute(
+                resource,
+                &declared,
+                pam_edit,
+                expected_environment,
+                |path| {
+                    backups.insert(resource.desired.path.clone(), path);
+                },
+                |staged| {
+                    let path = &resource.desired.path;
+                    if let Some(publication) = &environment {
+                        let pending = target::environment::withdrawal::Pending::new(
+                            publication.clone(),
+                            staged,
+                        )?;
+                        store
+                            .stage_environment_file(path, &pending)
+                            .map_err(io::Error::other)?;
+                    }
+                    for action in self
+                        .plan
+                        .actions
+                        .iter()
+                        .filter(|action| action.watch.contains(path))
+                    {
+                        actions::check_privilege(action)?;
+                        action_write = true;
+                    }
+                    if action_write {
+                        let identity = target::actions::identity::Identity::from_file(staged)?;
+                        store
+                            .start_action_write(run, path, &identity)
+                            .map_err(io::Error::other)?;
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|error| resource_error(resource, error))
+            .and_then(|()| {
+                let fingerprint = if resource.desired.kind.kind() == ResourceKind::Directory {
+                    None
+                } else {
+                    withdrawal::observe(&resource.desired.path)
+                        .map_err(|error| resource_error(resource, error))?
+                        .filter(|object| object.kind() == resource.desired.kind.kind())
+                        .map(|object| object.metadata_fingerprint())
+                };
+                store
+                    .record_completed(
+                        run,
+                        resource,
+                        fingerprint.as_deref(),
+                        action_write,
+                        pam_edit,
+                        environment.as_ref(),
+                    )
+                    .map_err(|error| resource_error(resource, error))
+            });
+            if let Err(issue) = result {
+                return Err(record_failure(
+                    store,
+                    run,
+                    Some((&resource.desired.path, resource.desired.kind.kind())),
+                    issue,
+                ));
+            }
+            *completed += 1;
+        }
+        Ok(())
     }
 }
 
