@@ -210,15 +210,24 @@ record 0 keeps-running-a verify_unit a
 record 0 unchanged-b apply_b
 verify_log b 0 0 "$out/b-unchanged.trace"
 record 0 keeps-running-b verify_unit b
+reset_log a
+on_a 'sed -i s/DOTM_TEST_16=second/DOTM_TEST_16=environment-only/ hosts/lab.rb'
+record 0 environment-only apply_a
+verify_log a 0 1 "$out/a-env-only.trace"
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
 ensure_user 'dotm_offline16'
 for_user 'dotm_offline16' do
-  file '~/.config/systemd/user/dotm-offline16.service', content: "[Service]\\nType=oneshot\\nExecStart=/usr/bin/true\\n"
+  file '~/.config/systemd/user/dotm-offline16.service', content: "[Service]\nType=oneshot\nExecStart=/usr/bin/true\n"
   file '~/.config/systemd/user/dotm-offline16.timer', content: "[Timer]\nOnActiveSec=1h\n[Install]\nWantedBy=timers.target\n"
   systemd_unit 'dotm-offline16.timer', enabled: true
 end
 RUBY
 record 0 offline-enable apply_a
+python3 - "$out/offline-enable.stdout" <<'PYTEST'
+import json, sys
+host = json.load(open(sys.argv[1]))['hosts'][0]
+assert any(a['account'] == 'dotm_offline16' and a['name'] == 'daemon-reload' and a['status'] == 'skipped_offline' for a in host['actions']), host
+PYTEST
 # shellcheck disable=SC2016
 record 0 offline-observed root a 'set -e
 home=$(getent passwd dotm_offline16 | cut -d: -f6)
@@ -243,11 +252,11 @@ RUBY
 record 0 explicitly-disabled apply_a
 # shellcheck disable=SC2016
 record 0 disabled-and-stopped root a 'set -e
-! systemctl is-enabled dotm-main16.timer
-! systemctl is-active dotm-main16.timer
+if systemctl is-enabled dotm-main16.timer; then exit 1; fi
+if systemctl is-active dotm-main16.timer; then exit 1; fi
 uid=$(id -u alice)
 home=$(getent passwd alice | cut -d: -f6)
-! runuser -u alice -- env HOME="$home" XDG_RUNTIME_DIR=/run/user/$uid systemctl --user is-enabled dotm-alice16.timer
+if runuser -u alice -- env HOME="$home" XDG_RUNTIME_DIR=/run/user/$uid systemctl --user is-enabled dotm-alice16.timer; then exit 1; fi
 ! runuser -u alice -- env HOME="$home" XDG_RUNTIME_DIR=/run/user/$uid systemctl --user is-active dotm-alice16.timer'
 record 0 role-after-b remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 printf 'Both direct QEMU/KVM guests remain running.\n'

@@ -17,6 +17,7 @@ pub enum ActionStatus {
     Failed,
     Unknown,
     Succeeded,
+    SkippedOffline,
 }
 
 impl ActionStatus {
@@ -26,6 +27,7 @@ impl ActionStatus {
             Self::Failed => "failed",
             Self::Unknown => "unknown",
             Self::Succeeded => "succeeded",
+            Self::SkippedOffline => "skipped_offline",
         }
     }
 }

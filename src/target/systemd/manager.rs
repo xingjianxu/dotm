@@ -125,15 +125,16 @@ impl Manager {
         Ok(command)
     }
 
-    pub fn reload(&self) -> io::Result<()> {
+    pub fn reload(&self) -> io::Result<bool> {
         if !self.online()? {
             // At the next login the manager starts from the current files.
-            return Ok(());
+            return Ok(false);
         }
         checked(
             "daemon-reload",
             self.command(false)?.arg("daemon-reload").output()?,
         )
+        .map(|()| true)
     }
 
     pub(super) fn enabled(&self, name: &str) -> io::Result<bool> {

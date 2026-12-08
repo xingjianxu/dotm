@@ -498,15 +498,25 @@ fn affects(manager: &Manager, path: &Path) -> bool {
             .and_then(|extension| extension.to_str())
             .is_some_and(unit_suffix);
     }
-    parent.parent() == Some(unit_dir.as_path())
-        && path
-            .extension()
-            .is_some_and(|extension| extension == "conf")
-        && parent
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".d"))
-            .is_some_and(|name| unit_suffix(name.rsplit('.').next().unwrap_or(name)))
+    if parent.parent() != Some(unit_dir.as_path()) {
+        return false;
+    }
+    let Some((unit, directory_type)) = parent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.rsplit_once('.'))
+    else {
+        return false;
+    };
+    if !unit_suffix(unit.rsplit('.').next().unwrap_or(unit)) {
+        return false;
+    }
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    match directory_type {
+        "d" => extension == Some("conf"),
+        "wants" | "requires" | "upholds" => extension.is_some_and(unit_suffix),
+        _ => false,
+    }
 }
 
 fn unit_suffix(suffix: &str) -> bool {

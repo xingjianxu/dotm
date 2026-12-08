@@ -125,14 +125,19 @@ pub(super) fn run(
             .start_action(run, action)
             .map_err(|error| issue(action, error))?;
         let result = match &action.systemd_manager {
-            Some(manager) => manager.reload().map_err(|error| error.to_string()),
-            None => execute(action),
+            Some(manager) => manager
+                .reload()
+                .map(|called| {
+                    if called {
+                        ActionStatus::Succeeded
+                    } else {
+                        ActionStatus::SkippedOffline
+                    }
+                })
+                .map_err(|error| error.to_string()),
+            None => execute(action).map(|()| ActionStatus::Succeeded),
         };
-        action.status = Some(if result.is_ok() {
-            ActionStatus::Succeeded
-        } else {
-            ActionStatus::Failed
-        });
+        action.status = Some(result.as_ref().copied().unwrap_or(ActionStatus::Failed));
         store
             .finish_action(run, action, result.as_ref().err().map(String::as_str))
             .map_err(|error| {
