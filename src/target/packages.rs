@@ -1,0 +1,415 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use nix::fcntl::{AT_FDCWD, AtFlags};
+use nix::libc;
+use nix::unistd::{AccessFlags, User, faccessat, geteuid};
+use serde::{Deserialize, Serialize};
+
+use crate::bundle::VerifiedBundle;
+use crate::config::MachineSettings;
+use crate::packages::{Declarations, valid_name};
+
+use super::{Issue, Plan};
+
+const PACMAN: &str = "/usr/bin/pacman";
+const PARU: &str = "/usr/bin/paru";
+const SUDO: &str = "/usr/bin/sudo";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct PackagePlan {
+    pub official: Vec<String>,
+    pub aur: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aur_user: Option<String>,
+    #[serde(skip)]
+    group_members: BTreeSet<String>,
+    #[serde(skip)]
+    account: Option<User>,
+}
+
+impl PackagePlan {
+    pub fn is_empty(&self) -> bool {
+        self.official.is_empty() && self.aur.is_empty()
+    }
+}
+
+pub(crate) fn plan(
+    bundle: &VerifiedBundle,
+    machine: &MachineSettings,
+    report: &mut Plan,
+    applying: bool,
+) {
+    let requests = match Declarations::read(&bundle.manifest.declarations) {
+        Ok(requests) => requests,
+        Err(error) => {
+            report.errors.push(Issue::message(error));
+            return;
+        }
+    };
+    if requests.is_empty() {
+        return;
+    }
+    report.packages = match missing(&requests) {
+        Ok(missing) => missing,
+        Err(error) => {
+            report.incomplete(Issue::message(error.to_string()), false);
+            return;
+        }
+    };
+    if applying && !report.packages.official.is_empty() && !geteuid().is_root() {
+        report.incomplete(
+            Issue::message("installing official packages requires administrator privileges"),
+            true,
+        );
+    }
+    if report.packages.aur.is_empty() {
+        return;
+    }
+    let name = machine
+        .aur_user
+        .as_deref()
+        .or(bundle.manifest.default_user.as_deref());
+    let account = match aur_account(name) {
+        Ok(account) => account,
+        Err(error) => {
+            report.incomplete(Issue::message(error.to_string()), false);
+            return;
+        }
+    };
+    report.packages.aur_user = Some(account.name.clone());
+    let access = can_run_as(&account);
+    if let Err(error) = aur_prerequisites(&report.packages.official) {
+        report.incomplete(Issue::message(error.to_string()), false);
+        return;
+    }
+    if !access {
+        if applying {
+            report.incomplete(
+                Issue::message(format!(
+                    "switching to AUR build account {:?} requires administrator privileges",
+                    account.name
+                )),
+                true,
+            );
+        }
+    } else if let Err(error) = aur_authorized(&account, &report.packages.aur) {
+        report.incomplete(Issue::message(error.to_string()), false);
+    }
+    report.packages.account = Some(account);
+}
+
+fn missing(requests: &Declarations<'_>) -> io::Result<PackagePlan> {
+    let mut official = BTreeSet::new();
+    let mut group_members = BTreeSet::new();
+    if !requests.official.is_empty() {
+        let output = command(PACMAN).arg("-Sgg").output()?;
+        if !output.status.success() {
+            return Err(failed("read pacman package groups", &output));
+        }
+        let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let listing = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
+        for row in listing.lines() {
+            let (group, member) = row
+                .split_once(' ')
+                .ok_or_else(|| io::Error::other("invalid pacman group list"))?;
+            if !valid_name(group) || !valid_name(member) {
+                return Err(io::Error::other("invalid name in pacman group list"));
+            }
+            groups.entry(group).or_default().push(member);
+        }
+        for &name in requests.official.keys() {
+            match groups.get(name) {
+                Some(members) => {
+                    group_members.extend(members.iter().map(|name| (*name).to_owned()))
+                }
+                None => {
+                    official.insert(name.to_owned());
+                }
+            }
+        }
+    }
+    let everything = official
+        .iter()
+        .map(String::as_str)
+        .chain(requests.aur.keys().copied());
+    let unsatisfied = unmet(everything)?;
+    let group_members = uninstalled(group_members)?;
+    Ok(PackagePlan {
+        official: unsatisfied
+            .iter()
+            .filter(|name| official.contains(*name))
+            .cloned()
+            .chain(group_members.iter().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        aur: unsatisfied
+            .into_iter()
+            .filter(|name| requests.aur.contains_key(name.as_str()))
+            .collect(),
+        group_members,
+        ..PackagePlan::default()
+    })
+}
+
+fn uninstalled(mut names: BTreeSet<String>) -> io::Result<BTreeSet<String>> {
+    if !names.is_empty() {
+        let output = command(PACMAN).arg("-Qq").output()?;
+        if !output.status.success() {
+            return Err(failed("read pacman installed package names", &output));
+        }
+        let installed = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
+        for name in installed.lines() {
+            names.remove(name);
+        }
+    }
+    Ok(names)
+}
+
+fn unmet<'a>(names: impl IntoIterator<Item = &'a str>) -> io::Result<Vec<String>> {
+    let names: BTreeSet<_> = names.into_iter().collect();
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let output = command(PACMAN).args(["-T", "--"]).args(&names).output()?;
+    match output.status.code() {
+        Some(0) => Ok(Vec::new()),
+        // libalpm's dependency test returns 127 and the unmet targets on stdout.
+        Some(127) => {
+            let text = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
+            let missing: BTreeSet<_> = text.lines().collect();
+            if missing.is_empty() || !missing.is_subset(&names) {
+                return Err(failed("read pacman installed state", &output));
+            }
+            Ok(missing.into_iter().map(str::to_owned).collect())
+        }
+        _ => Err(failed("read pacman installed state", &output)),
+    }
+}
+
+fn aur_account(name: Option<&str>) -> io::Result<User> {
+    let account = match name {
+        Some(name) => User::from_name(name)?,
+        None => User::from_uid(geteuid())?,
+    };
+    account.filter(|user| !user.uid.is_root() && user.dir.is_absolute()).ok_or_else(|| {
+        let selected = name.map_or_else(|| "current UID".to_owned(), |name| format!("{name:?}"));
+        io::Error::other(format!("AUR packages require an existing non-root build account with an absolute home ({selected}); set aur_user or default_user"))
+    })
+}
+
+fn aur_prerequisites(official: &[String]) -> io::Result<()> {
+    for program in [PARU, SUDO, "/usr/bin/makepkg", "/usr/bin/git"] {
+        if program == "/usr/bin/git" && official.iter().any(|name| name == "git") {
+            continue;
+        }
+        faccessat(
+            AT_FDCWD,
+            Path::new(program),
+            AccessFlags::X_OK,
+            AtFlags::AT_EACCESS,
+        )
+        .map_err(|error| {
+            io::Error::other(format!(
+                "AUR packages require executable {program}: {error}"
+            ))
+        })?;
+    }
+    if !official.iter().any(|name| name == "base-devel") && !unmet(["base-devel"])?.is_empty() {
+        return Err(io::Error::other(
+            "AUR packages require base-devel on this target",
+        ));
+    }
+    Ok(())
+}
+
+fn aur_authorized(account: &User, packages: &[String]) -> io::Result<()> {
+    for package in packages {
+        if !aur_install_permitted(account, package)? {
+            return Err(io::Error::other(format!(
+                "AUR build account {:?} lacks non-interactive sudo permission to install packages with pacman ({package})",
+                account.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn aur_install_permitted(account: &User, package: &str) -> io::Result<bool> {
+    let probe = account
+        .dir
+        .join(".cache/paru/clone")
+        .join(package)
+        .join(format!("{package}-0-1-x86_64.pkg.tar.zst"));
+    Ok(sudo_permitted(
+        account,
+        &["--upgrade", "--noconfirm", "--noconfirm", "--"],
+        probe.as_os_str(),
+    )? && sudo_permitted(
+        account,
+        &["--database", "--noconfirm", "--asexplicit", "--"],
+        OsStr::new(package),
+    )?)
+}
+
+fn sudo_permitted(account: &User, arguments: &[&str], target: &OsStr) -> io::Result<bool> {
+    // Listing permission alone can succeed when the matched rule for this
+    // command still requires authentication. Inspect the matched rule's tag.
+    let output = run_as(account, SUDO)
+        .args(["-n", "-ll", "-u", "root", "--", PACMAN])
+        .args(arguments)
+        .arg(target)
+        .output()?;
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let permitted = listing
+        .rsplit("Sudoers entry:")
+        .next()
+        .is_some_and(|entry| {
+            entry.lines().any(|line| {
+                line.trim_start()
+                    .strip_prefix("Options:")
+                    .is_some_and(|options| {
+                        options
+                            .split(',')
+                            .any(|option| option.trim() == "!authenticate")
+                    })
+            })
+        });
+    Ok(output.status.success() && permitted)
+}
+
+pub(crate) fn install(plan: &PackagePlan) -> Result<(), Issue> {
+    install_missing(plan).map_err(|error| Issue::message(error.to_string()))
+}
+
+fn install_missing(plan: &PackagePlan) -> io::Result<()> {
+    if plan.is_empty() {
+        return Ok(());
+    }
+    let official = remaining_official(plan)?;
+    if !official.is_empty() {
+        let output = command(PACMAN)
+            .args(["-S", "--needed", "--noconfirm", "--"])
+            .args(&official)
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "{}; check the mirror and package conflicts, then run pacman -Syu on the target before retrying",
+                failed("install official packages", &output)
+            )));
+        }
+        check_installed("pacman", &remaining_official(plan)?)?;
+    }
+    let aur = unmet(plan.aur.iter().map(String::as_str))?;
+    if !aur.is_empty() {
+        let account = plan
+            .account
+            .as_ref()
+            .expect("AUR preflight set the build account");
+        let output = run_as(account, PARU)
+            .args([
+                "-S",
+                "--aur",
+                "--needed",
+                "--noconfirm",
+                "--skipreview",
+                "--",
+            ])
+            .args(&aur)
+            .output()?;
+        if !output.status.success() {
+            return Err(failed("install AUR packages with paru", &output));
+        }
+        check_installed("paru", &unmet(aur.iter().map(String::as_str))?)?;
+    }
+    Ok(())
+}
+
+fn remaining_official(plan: &PackagePlan) -> io::Result<Vec<String>> {
+    let packages = plan
+        .official
+        .iter()
+        .filter(|name| !plan.group_members.contains(*name));
+    let mut missing = uninstalled(plan.group_members.clone())?;
+    missing.extend(unmet(packages.map(String::as_str))?);
+    Ok(missing.into_iter().collect())
+}
+
+fn check_installed(program: &str, still_missing: &[String]) -> io::Result<()> {
+    if still_missing.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{program} exited successfully but these packages are still missing: {}",
+            still_missing.join(", ")
+        )))
+    }
+}
+
+fn can_run_as(account: &User) -> bool {
+    let uid = geteuid();
+    uid.is_root() || uid == account.uid
+}
+
+fn run_as(account: &User, program: &str) -> Command {
+    let mut command = if geteuid() == account.uid {
+        command(program)
+    } else {
+        let mut drop = command("/usr/bin/setpriv");
+        drop.arg("--reuid")
+            .arg(account.uid.to_string())
+            .arg("--regid")
+            .arg(account.gid.to_string())
+            .args(["--init-groups", "--", program]);
+        drop
+    };
+    command
+        .current_dir(&account.dir)
+        .env("HOME", &account.dir)
+        .env("USER", &account.name)
+        .env("LOGNAME", &account.name)
+        .env("SHELL", &account.shell);
+    // Package tools run without a controlling terminal even inside an interactive
+    // local dotm invocation. Never let paru or sudo consume dotm terminal input.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        })
+    };
+    command
+}
+
+fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null());
+    command
+}
+
+fn failed(operation: &str, output: &Output) -> io::Error {
+    let message = [
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout),
+    ];
+    let detail = message
+        .iter()
+        .map(|text| text.trim())
+        .find(|text| !text.is_empty());
+    io::Error::other(format!(
+        "{operation} failed ({}): {}",
+        output.status,
+        detail.unwrap_or("no diagnostic")
+    ))
+}

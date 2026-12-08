@@ -105,6 +105,7 @@ module Dotm
   end
 
   class Evaluation
+    attr_accessor :default_user
     KERNEL_INPUT = %i[` exec fork load open rand require require_relative spawn syscall system test].freeze
     IO_INPUT = %i[each each_byte each_char each_codepoint each_line eof eof? getbyte getc gets pread
       read read_nonblock readbyte readchar readline readlines readpartial sysread].freeze
@@ -134,6 +135,7 @@ module Dotm
       reusable = track_external_inputs { Context.new(self, @host_entry).evaluate }
       {
         host: host,
+        default_user: default_user,
         declarations: @declarations,
         authorizations: @authorizations,
         inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort, reusable: reusable}
@@ -281,7 +283,7 @@ module Dotm
     def default_user(user)
       raise EvaluationError, "default_user is only available in host declarations" unless @feature_calls.empty?
 
-      @default_user = validate_user(user)
+      @evaluation.default_user = @default_user = validate_user(user)
     end
 
     def for_user(user)

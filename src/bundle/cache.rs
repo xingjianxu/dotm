@@ -98,6 +98,7 @@ impl Cache {
                     let path = self.bundle_path(&entry.sha256);
                     if let Ok(bytes) = fs::read(&path)
                         && let Ok(located) = entry.locate(path, bytes)
+                        && located.verified.manifest.is_current_format()
                     {
                         let mut logs = Vec::new();
                         self.retry_prune(&mut index, &mut logs);
@@ -177,7 +178,12 @@ impl Cache {
                 Err(error) => return Err(error.into()),
             },
         };
-        entry.locate(path, bytes).map(Some)
+        let located = entry.locate(path, bytes)?;
+        Ok(located
+            .verified
+            .manifest
+            .is_current_format()
+            .then_some(located))
     }
 
     fn bundle_path(&self, sha256: &str) -> PathBuf {
@@ -299,7 +305,7 @@ impl IndexEntry {
         if manifest.workspace_id != self.workspace_id
             || manifest.workspace_fingerprint != self.workspace_fingerprint
             || manifest.host != self.host
-            || manifest.workspace_fingerprint != fingerprint(&self.inputs, &manifest.declarations)?
+            || manifest.workspace_fingerprint != fingerprint(&self.inputs, manifest)?
         {
             return Err(invalid("manifest does not match cache index"));
         }
