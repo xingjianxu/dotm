@@ -14,7 +14,14 @@ pub struct PreparedApply<'a> {
     pub will_bind: bool,
     bundle: &'a VerifiedBundle,
     state: &'a StatePaths,
-    lock: ApplyLock,
+    lock: Option<ApplyLock>,
+}
+
+#[derive(Debug)]
+pub struct PreflightError {
+    pub code: u8,
+    pub issue: Issue,
+    pub permission_denied: bool,
 }
 
 #[derive(Debug)]
@@ -31,19 +38,27 @@ pub fn prepare<'a>(
     bundle: &'a VerifiedBundle,
     state: &'a StatePaths,
     machine_path: &Path,
-) -> Result<PreparedApply<'a>, (u8, Issue)> {
-    let lock = state.lock_apply().map_err(|error| {
-        let code = if error.kind() == io::ErrorKind::PermissionDenied {
-            3
-        } else {
-            1
-        };
-        (code, Issue::message(error.to_string()))
-    })?;
+) -> Result<PreparedApply<'a>, PreflightError> {
+    let (lock, lock_issue) = match state.lock_apply() {
+        Ok(lock) => (Some(lock), None),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            // Still detect known conflicts before the caller considers privilege.
+            (None, Some(Issue::message(error.to_string())))
+        }
+        Err(error) => {
+            return Err(PreflightError {
+                code: 1,
+                issue: Issue::message(error.to_string()),
+                permission_denied: false,
+            });
+        }
+    };
     let machine = config::load_machine(machine_path).map_err(config_error)?;
-    let binding = state
-        .read_apply_binding(&lock)
-        .map_err(|error| config_error(config::Error::State(error)))?;
+    let binding = match &lock {
+        Some(lock) => state.read_apply_binding(lock),
+        None => state.read_binding(),
+    }
+    .map_err(|error| config_error(config::Error::State(error)))?;
     config::check_target_host(
         &bundle.manifest.host,
         machine.host.as_deref(),
@@ -54,28 +69,34 @@ pub fn prepare<'a>(
     let managed_known = managed.is_ok();
     let mut plan = target::plan(bundle, managed.as_ref().ok());
     if let Err(error) = managed {
-        plan.incomplete_reasons.push(Issue::message(format!(
-            "cannot read managed resources: {error}"
-        )));
+        plan.incomplete(
+            Issue::message(format!("cannot read managed resources: {error}")),
+            error.permission_denied(),
+        );
     }
     if plan.errors.is_empty()
         && managed_known
-        && let Err((code, issue)) = files::preflight(&plan.resources)
+        && let Err((code, issue, permission_denied)) = files::preflight(&plan.resources)
     {
         if code == 4 {
             plan.errors.push(issue);
         } else {
-            plan.incomplete_reasons.push(issue);
+            plan.incomplete(issue, permission_denied);
         }
     }
     if plan.errors.is_empty()
-        && plan.incomplete_reasons.is_empty()
         && let Err(error) = state.check_apply_writable()
     {
-        plan.incomplete_reasons.push(Issue::message(format!(
-            "cannot write state at {}: {error}",
-            state.database.display()
-        )));
+        plan.incomplete(
+            Issue::message(format!(
+                "cannot write state at {}: {error}",
+                state.database.display()
+            )),
+            error.kind() == io::ErrorKind::PermissionDenied,
+        );
+    }
+    if let Some(issue) = lock_issue {
+        plan.incomplete(issue, true);
     }
     let will_bind =
         binding.is_none() && plan.errors.is_empty() && plan.incomplete_reasons.is_empty();
@@ -103,6 +124,10 @@ impl PreparedApply<'_> {
         }
     }
 
+    pub fn needs_privilege(&self) -> bool {
+        self.plan.needs_privilege()
+    }
+
     pub fn execute(mut self) -> ApplyOutcome {
         let mut exit_code = self.exit_code();
         let mut completed = 0;
@@ -127,7 +152,13 @@ impl PreparedApply<'_> {
         backups: &mut BTreeMap<PathBuf, PathBuf>,
     ) -> Result<(), Issue> {
         let state_error = |error: crate::state::ReadBindingError| Issue::message(error.to_string());
-        let mut store = ApplyStore::open(self.state, &self.lock).map_err(state_error)?;
+        let mut store = ApplyStore::open(
+            self.state,
+            self.lock
+                .as_ref()
+                .expect("write preflight held the host lock"),
+        )
+        .map_err(state_error)?;
         let run = store.start(self.bundle).map_err(state_error)?;
         let declared = self
             .plan
@@ -156,8 +187,12 @@ impl PreparedApply<'_> {
     }
 }
 
-fn config_error(error: config::Error) -> (u8, Issue) {
-    (error.exit_code(), Issue::message(error.to_string()))
+fn config_error(error: config::Error) -> PreflightError {
+    PreflightError {
+        code: error.exit_code(),
+        issue: Issue::message(error.to_string()),
+        permission_denied: matches!(&error, config::Error::State(error) if error.permission_denied()),
+    }
 }
 
 fn resource_error(resource: &ResourcePlan, error: impl std::fmt::Display) -> Issue {

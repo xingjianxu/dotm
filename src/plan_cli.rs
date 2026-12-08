@@ -2,18 +2,36 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use dotm::apply;
-use dotm::bundle::{self, BundleSelector, Cache, LocatedBundle};
+use dotm::bundle::{self, BundleSelector, Cache, LocatedBundle, VerifiedBundle};
 use dotm::config::{self, ConfigPaths};
-use dotm::state::StatePaths;
+use dotm::state::{ReadBindingError, StatePaths};
 use dotm::target::{self, Change, Difference, Issue, Plan, ResourceKind, ResourcePlan, Source};
+use dotm::transport;
 
-const OPTIONS: &str = "[--json] [--bundle <sha256-or-path>]";
+mod sudo;
+
+const OPTIONS: &str = "[--json] [--sudo] [--bundle <sha256-or-path|->]";
+
+#[derive(Default)]
+struct Options<'a> {
+    selector: Option<BundleSelector<'a>>,
+    stdin: bool,
+    sudo: bool,
+    host_probe: bool,
+    json: bool,
+}
+
+struct WorkspaceRequest<'a> {
+    options: Options<'a>,
+    apply: bool,
+    state: &'a StatePaths,
+}
 
 #[derive(Default)]
 struct Outcome {
@@ -43,6 +61,12 @@ impl Outcome {
         self.host = Some(selection.host.name);
         self.entry = Some(selection.entry);
         self.will_bind = will_bind;
+    }
+
+    fn set_bundle(&mut self, package: &VerifiedBundle, sha256: &str) {
+        self.host = Some(package.manifest.host.clone());
+        self.bundle_sha256 = Some(sha256.to_owned());
+        self.workspace_fingerprint = Some(package.manifest.workspace_fingerprint.clone());
     }
 
     fn status(&self, apply: bool) -> &'static str {
@@ -118,20 +142,50 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
     let mut outcome = Outcome::default();
     let mut stderr = io::stderr().lock();
     let mut stdout = io::stdout().lock();
+    let state = StatePaths::default();
     match parse_options(arguments) {
-        Ok(selector) => {
-            if let Some(package) = prepare_package(&mut outcome, selector, apply, &mut stderr)? {
-                let state = StatePaths::default();
-                if apply {
-                    apply_package(
-                        &mut outcome,
-                        &state,
-                        &package,
-                        (!json).then_some(&mut stdout),
-                    )?;
-                } else {
-                    preview(&mut outcome, &state, &package);
+        Ok(options) if options.stdin => {
+            let mut input = io::stdin().lock();
+            let ready = if options.host_probe {
+                match probe_binding(&mut stdout, &state, apply) {
+                    Ok(()) if input.fill_buf()?.is_empty() => return Ok(0),
+                    Ok(()) => true,
+                    Err(error) => {
+                        outcome.failure(error.exit_code(), error);
+                        false
+                    }
                 }
+            } else {
+                true
+            };
+            if ready {
+                match transport::receive(input) {
+                    Ok(request) => {
+                        outcome.set_bundle(&request.bundle, &request.sha256);
+                        if apply {
+                            apply_package(
+                                &mut outcome,
+                                &state,
+                                &request.bundle,
+                                (!json).then_some(&mut stdout),
+                                false,
+                            )?;
+                        } else {
+                            preview_target(&mut outcome, &state, &request.bundle);
+                        }
+                    }
+                    Err(error) => outcome.failure(error.exit_code(), error),
+                }
+            }
+        }
+        Ok(options) => {
+            let request = WorkspaceRequest {
+                options,
+                apply,
+                state: &state,
+            };
+            if let Some(code) = run_workspace(&mut outcome, request, &mut stdout, &mut stderr)? {
+                return Ok(code);
             }
         }
         Err(()) => outcome.failure(2, format!("Usage: dotm {command} {OPTIONS}")),
@@ -174,62 +228,211 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
     Ok(outcome.exit_code)
 }
 
-fn parse_options(arguments: &[OsString]) -> Result<Option<BundleSelector<'_>>, ()> {
-    let mut json = false;
-    let mut selector = None;
+fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
+    let mut options = Options::default();
     let mut arguments = arguments.iter();
     while let Some(flag) = arguments.next() {
-        if flag == "--json" && !json {
-            json = true;
-        } else if flag == "--bundle" && selector.is_none() {
+        if flag == "--json" && !options.json {
+            options.json = true;
+        } else if flag == "--sudo" && !options.sudo {
+            options.sudo = true;
+        } else if flag == sudo::HOST_PROBE && !options.host_probe {
+            options.host_probe = true;
+        } else if flag == "--bundle" && !options.stdin && options.selector.is_none() {
             let value = arguments
                 .next()
-                .filter(|value| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-"))
+                .filter(|value| {
+                    *value == "-"
+                        || !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-")
+                })
                 .ok_or(())?;
-            selector = Some(match value.to_str() {
-                Some(value)
-                    if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-                {
-                    BundleSelector::Digest(value)
-                }
-                _ => BundleSelector::Path(Path::new(value)),
-            });
+            if value == "-" {
+                options.stdin = true;
+            } else {
+                options.selector = Some(match value.to_str() {
+                    Some(value)
+                        if value.len() == 64
+                            && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+                    {
+                        BundleSelector::Digest(value)
+                    }
+                    _ => BundleSelector::Path(Path::new(value)),
+                });
+            }
         } else {
             return Err(());
         }
     }
-    Ok(selector)
+    if options.stdin && options.sudo || options.host_probe && !options.stdin {
+        return Err(());
+    }
+    Ok(options)
 }
 
-fn prepare_package(
+fn workspace() -> Result<(config::MachineSettings, std::path::PathBuf), config::Error> {
+    let settings = ConfigPaths::from_environment()?.load()?;
+    let cwd = env::current_dir().map_err(config::Error::Io)?;
+    let workspace = settings
+        .user
+        .workspace(&cwd)?
+        .ok_or(config::Error::NoWorkspace)?;
+    Ok((settings.machine, workspace.root))
+}
+
+fn run_workspace(
     outcome: &mut Outcome,
-    selector: Option<BundleSelector<'_>>,
-    apply: bool,
+    request: WorkspaceRequest<'_>,
+    stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> io::Result<Option<LocatedBundle>> {
-    let prepare = || -> Result<_, config::Error> {
-        let settings = ConfigPaths::from_environment()?.load()?;
-        let cwd = env::current_dir().map_err(config::Error::Io)?;
-        let workspace = settings
-            .user
-            .workspace(&cwd)?
-            .ok_or(config::Error::NoWorkspace)?;
-        Ok((settings.machine, workspace.root))
-    };
-    let (machine, root) = match prepare() {
+) -> io::Result<Option<u8>> {
+    let WorkspaceRequest {
+        options,
+        apply,
+        state,
+    } = request;
+    let (machine, root) = match workspace() {
         Ok(value) => value,
         Err(error) => {
             outcome.failure(error.exit_code(), error);
             return Ok(None);
         }
     };
-    let state = StatePaths::default();
-    outcome.host = machine.host.clone();
-    let binding = if apply {
+    let unprivileged = !nix::unistd::geteuid().is_root();
+    let consider_sudo = unprivileged && (apply || options.sudo);
+    let mut binding = if apply {
         state.read_binding_before_apply()
     } else {
         state.read_binding()
     };
+    let mut target = None;
+    if consider_sudo
+        && let Err(error) = &binding
+        && error.permission_denied()
+    {
+        writeln!(
+            stderr,
+            "dotm: sudo needed to read the machine's host binding: {error}"
+        )?;
+        let Some(mut privileged) = start_sudo(outcome, apply, options.json, true) else {
+            return Ok(None);
+        };
+        let Some(probe) = privileged.binding()? else {
+            return finish_sudo(privileged, None, outcome, stdout);
+        };
+        binding = Ok(probe.binding);
+        target = Some(privileged);
+    }
+
+    outcome.host = machine.host.clone();
+    let package = prepare_package(
+        outcome,
+        options.selector,
+        apply,
+        &machine,
+        &root,
+        binding,
+        stderr,
+    )?;
+    let Some(package) = package else {
+        if let Some(target) = target {
+            target.finish(None, &mut io::sink())?;
+        }
+        return Ok(None);
+    };
+    if let Some(target) = target {
+        return finish_sudo(target, Some(&package), outcome, stdout);
+    }
+    if options.sudo && unprivileged {
+        writeln!(stderr, "dotm: sudo requested for the local target")?;
+    } else if apply {
+        let needs_sudo = apply_package(
+            outcome,
+            state,
+            &package.verified,
+            (!options.json).then_some(&mut *stdout),
+            consider_sudo,
+        )?;
+        if !needs_sudo {
+            return Ok(None);
+        }
+        for reason in &outcome.plan.incomplete_reasons {
+            writeln!(stderr, "dotm: sudo needed for local application: {reason}")?;
+        }
+        outcome.plan = Plan::default();
+        outcome.exit_code = 0;
+    } else {
+        preview(outcome, state, &package.verified);
+        return Ok(None);
+    }
+
+    match start_sudo(outcome, apply, options.json, false) {
+        Some(target) => finish_sudo(target, Some(&package), outcome, stdout),
+        None => Ok(None),
+    }
+}
+
+fn start_sudo(outcome: &mut Outcome, apply: bool, json: bool, probe: bool) -> Option<sudo::Target> {
+    match sudo::Target::start(apply, json, probe) {
+        Ok(target) => Some(target),
+        Err(error) => {
+            outcome.failure(
+                1,
+                format!("cannot start sudo for the local target: {error}"),
+            );
+            None
+        }
+    }
+}
+
+fn finish_sudo(
+    target: sudo::Target,
+    package: Option<&LocatedBundle>,
+    outcome: &mut Outcome,
+    stdout: &mut impl Write,
+) -> io::Result<Option<u8>> {
+    let (code, reported) = target.finish(package, stdout)?;
+    if !reported && code != 0 {
+        outcome.failure(code, "sudo target stopped before reporting a result");
+        Ok(None)
+    } else {
+        Ok(Some(code))
+    }
+}
+
+fn probe_binding(
+    stdout: &mut impl Write,
+    state: &StatePaths,
+    apply: bool,
+) -> Result<(), config::Error> {
+    if !nix::unistd::geteuid().is_root() {
+        return Err(config::Error::Io(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "local host probe requires root",
+        )));
+    }
+    let binding = if apply {
+        state.read_binding_before_apply()
+    } else {
+        state.read_binding()
+    }
+    .map_err(config::Error::State)?;
+    serde_json::to_writer(&mut *stdout, &sudo::HostProbe { binding })
+        .map_err(|error| config::Error::Io(error.into()))?;
+    stdout
+        .write_all(b"\n")
+        .and_then(|()| stdout.flush())
+        .map_err(config::Error::Io)
+}
+
+fn prepare_package(
+    outcome: &mut Outcome,
+    selector: Option<BundleSelector<'_>>,
+    apply: bool,
+    machine: &config::MachineSettings,
+    root: &Path,
+    binding: Result<Option<String>, ReadBindingError>,
+    stderr: &mut impl Write,
+) -> io::Result<Option<LocatedBundle>> {
     let (binding, binding_known) = match binding {
         Ok(binding) => (binding, true),
         Err(error) => {
@@ -243,9 +446,9 @@ fn prepare_package(
         }
     };
     let will_bind = binding_known && binding.is_none();
-    let selection = config::effective_host_with_binding(&machine, binding).and_then(|host| {
+    let selection = config::effective_host_with_binding(machine, binding).and_then(|host| {
         outcome.host = Some(host.name.clone());
-        config::select_host_entry(&root, host)
+        config::select_host_entry(root, host)
     });
     match selection {
         Ok(selection) => outcome.apply_selection(selection, !apply && will_bind),
@@ -258,7 +461,7 @@ fn prepare_package(
     let host = outcome.host.as_deref().unwrap();
     let built = Cache::from_environment()
         .map_err(bundle::BundleError::Io)
-        .and_then(|cache| current_package(&cache, &root, host, selector, stderr));
+        .and_then(|cache| current_package(&cache, root, host, selector, stderr));
     let located = match built {
         Ok(located) => located,
         Err(error) => {
@@ -274,14 +477,37 @@ fn prepare_package(
         outcome.failure(error.exit_code(), error);
         return Ok(None);
     }
-    outcome.bundle_sha256 = Some(located.info.sha256.clone());
-    outcome.workspace_fingerprint = Some(manifest.workspace_fingerprint.clone());
+    outcome.set_bundle(&located.verified, &located.info.sha256);
     Ok(Some(located))
 }
 
-fn preview(outcome: &mut Outcome, state: &StatePaths, located: &LocatedBundle) {
+fn preview_target(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBundle) {
+    let checked = (|| {
+        let machine = config::load_machine(Path::new(ConfigPaths::MACHINE))?;
+        let binding = state.read_binding().map_err(config::Error::State)?;
+        config::check_target_host(
+            &bundle.manifest.host,
+            machine.host.as_deref(),
+            binding.as_deref(),
+        )?;
+        Ok::<_, config::Error>(binding.is_none())
+    })();
+    match checked {
+        Ok(will_bind) => outcome.will_bind = will_bind,
+        Err(error) => {
+            let code = error.exit_code();
+            outcome.failure(code, error);
+            if code != 3 {
+                return;
+            }
+        }
+    }
+    preview(outcome, state, bundle);
+}
+
+fn preview(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBundle) {
     let managed = state.read_managed_resources();
-    let plan = target::plan(&located.verified, managed.as_ref().ok());
+    let plan = target::plan(bundle, managed.as_ref().ok());
     outcome.plan.resources = plan.resources;
     outcome.plan.errors.extend(plan.errors);
     outcome
@@ -304,18 +530,20 @@ fn preview(outcome: &mut Outcome, state: &StatePaths, located: &LocatedBundle) {
 fn apply_package(
     outcome: &mut Outcome,
     state: &StatePaths,
-    located: &LocatedBundle,
+    bundle: &VerifiedBundle,
     display: Option<&mut impl Write>,
-) -> io::Result<()> {
-    let prepared = match apply::prepare(&located.verified, state, Path::new(ConfigPaths::MACHINE)) {
+    consider_sudo: bool,
+) -> io::Result<bool> {
+    let prepared = match apply::prepare(bundle, state, Path::new(ConfigPaths::MACHINE)) {
         Ok(prepared) => prepared,
-        Err((code, issue)) => {
-            outcome.failure(code, issue);
+        Err(error) => {
+            outcome.failure(error.code, error.issue);
             outcome.will_bind = false;
-            return Ok(());
+            return Ok(consider_sudo && error.permission_denied);
         }
     };
     outcome.will_bind = prepared.will_bind;
+    let needs_sudo = consider_sudo && prepared.needs_privilege();
     let ready = prepared.exit_code() == 0;
     if ready && let Some(stdout) = display {
         write_text(stdout, outcome, prepared.plan())?;
@@ -326,7 +554,7 @@ fn apply_package(
     outcome.exit_code = result.exit_code;
     outcome.completed = ready.then_some(result.completed);
     outcome.backups = result.backups;
-    Ok(())
+    Ok(needs_sudo)
 }
 
 fn current_package(
@@ -410,10 +638,12 @@ fn write_json(stdout: &mut impl Write, outcome: &Outcome, apply: bool) -> io::Re
 }
 
 fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Result<()> {
-    if let Some(host) = &outcome.host
-        && let Some(entry) = &outcome.entry
-    {
-        writeln!(stdout, "Host {host}: {entry}")?;
+    if let Some(host) = &outcome.host {
+        if let Some(entry) = &outcome.entry {
+            writeln!(stdout, "Host {host}: {entry}")?;
+        } else if outcome.bundle_sha256.is_some() {
+            writeln!(stdout, "Host {host}")?;
+        }
         if outcome.will_bind {
             writeln!(stdout, "First apply will bind this machine to {host}.")?;
         }

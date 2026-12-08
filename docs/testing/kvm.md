@@ -47,6 +47,10 @@ scripts/kvm/lab.sh down milestone-1
 
 首次启动时，从 [image.lock.json](../../scripts/kvm/image.lock.json) 读取精确镜像、签名密钥、SHA-256 与 Arch 快照日期。脚本校验 Arch 签署的摘要，再构建只读的角色基线。空白基线启动后，A 有 Ruby/ERB、Git 与 `base-devel`，B 有 OpenSSH 和 sudo。产品用例通过 `admin-a`、`admin-b` 安装本轮 dotm Arch 包，并按需要准备 `paru` 和测试包。
 
+### 构建和安装 dotm Arch 包
+
+将待验收的 Git 树复制到 VM-A，由非 root 构建账号使用快照里的 Rust 和 `base-devel` 打包。从检出的 `packaging/arch` 目录运行 `makepkg`。用 `BUILDDIR` 和 `PKGDEST` 指定客体内的构建及产物目录，并记录 Git 提交与包的 SHA-256。在 A、B 上分别用 `sudo pacman -U <dotm 包路径>` 安装同一份包。包安装后，可在全新 A 上用 root 运行 `tests/e2e/arch-sudo.sh`，验证本机权限与两段式收包并生成供 B 使用的帧。运行脚本需要 `sqlite` 和 `python`。
+
 `up` 等待 SSH 和 cloud-init 完成。生成的宿主 SSH 配置中，`a`、`b` 使用 `runner`，`admin-a`、`admin-b` 用于测试环境管理。从 A 可运行 `ssh lab` 访问 B，`dotm-control` 与 `dotm-target` 别名对应各自的测试 IP。使用 `up <run-id> --a-only` 运行单机冒烟。使用 `up <run-id> --subnet <私有 IPv4 /24>` 指定测试网段。
 
 `test` 校验角色、主机密钥、家目录、网络和 SSH。 `collect` 在本轮目录写入 `report.json`，包含镜像与覆盖盘链、QEMU/KVM 状态、可用的客体日志和已安装的 dotm 版本。启动失败时，先查看本轮 `bootstrap/` 或 `current/` 内的 QEMU、串口和初始化日志。

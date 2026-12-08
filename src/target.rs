@@ -175,12 +175,26 @@ pub struct Plan {
     pub resources: Vec<ResourcePlan>,
     pub incomplete_reasons: Vec<Issue>,
     pub errors: Vec<Issue>,
+    permission_blockers: usize,
+}
+
+impl Plan {
+    pub(crate) fn incomplete(&mut self, issue: Issue, permission_denied: bool) {
+        self.permission_blockers += usize::from(permission_denied);
+        self.incomplete_reasons.push(issue);
+    }
+
+    pub(crate) fn needs_privilege(&self) -> bool {
+        self.errors.is_empty()
+            && self.permission_blockers != 0
+            && self.permission_blockers == self.incomplete_reasons.len()
+    }
 }
 
 enum PlannedParent {
     NewDirectory,
     NonDirectory,
-    Unresolved,
+    Unresolved { permission_denied: bool },
 }
 
 /// Compare a verified package to the target. Apply calls this again under its host lock
@@ -194,7 +208,12 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
     let mut parents = BTreeMap::new();
     for (path, resource) in desired {
         let Some(resource) = resource else {
-            parents.insert(path, PlannedParent::Unresolved);
+            parents.insert(
+                path,
+                PlannedParent::Unresolved {
+                    permission_denied: false,
+                },
+            );
             continue;
         };
         let parent = path
@@ -210,12 +229,21 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
                 ));
                 continue;
             }
-            Some((parent, PlannedParent::Unresolved)) => {
-                report.incomplete_reasons.push(Issue::at(
-                    &path,
-                    "filesystem",
-                    format!("could not resolve declared parent {}", parent.display()),
-                ));
+            Some((parent, PlannedParent::Unresolved { permission_denied })) => {
+                report.incomplete(
+                    Issue::at(
+                        &path,
+                        "filesystem",
+                        format!("could not resolve declared parent {}", parent.display()),
+                    ),
+                    *permission_denied,
+                );
+                parents.insert(
+                    path,
+                    PlannedParent::Unresolved {
+                        permission_denied: *permission_denied,
+                    },
+                );
                 continue;
             }
             Some((_, PlannedParent::NewDirectory)) => true,
@@ -236,16 +264,22 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
             }
             Ok(Err(issue)) => {
                 report.errors.push(issue);
-                parents.insert(path, PlannedParent::Unresolved);
+                parents.insert(
+                    path,
+                    PlannedParent::Unresolved {
+                        permission_denied: false,
+                    },
+                );
             }
             Err(error) => {
                 let issue = Issue::at(&path, "filesystem", error.to_string());
+                let permission_denied = error.kind() == io::ErrorKind::PermissionDenied;
                 if error.kind() == io::ErrorKind::InvalidInput {
                     report.errors.push(issue);
                 } else {
-                    report.incomplete_reasons.push(issue);
+                    report.incomplete(issue, permission_denied);
                 }
-                parents.insert(path, PlannedParent::Unresolved);
+                parents.insert(path, PlannedParent::Unresolved { permission_denied });
             }
         }
     }

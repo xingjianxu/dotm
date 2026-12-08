@@ -67,7 +67,7 @@ impl Attributes {
     }
 }
 
-pub(super) fn preflight(resources: &[ResourcePlan]) -> Result<(), (u8, Issue)> {
+pub(super) fn preflight(resources: &[ResourcePlan]) -> Result<(), (u8, Issue, bool)> {
     let declared: BTreeMap<_, _> = resources
         .iter()
         .map(|resource| (resource.desired.path.as_path(), resource))
@@ -86,10 +86,13 @@ pub(super) fn preflight(resources: &[ResourcePlan]) -> Result<(), (u8, Issue)> {
                     .cloned()
                     .unwrap_or_default(),
             };
+            let permission_denied = error.kind() == io::ErrorKind::PermissionDenied;
             if error.kind() == io::ErrorKind::InvalidInput {
-                return Err((4, issue));
+                return Err((4, issue, false));
             }
-            incomplete.get_or_insert((3, issue));
+            if incomplete.is_none() || !permission_denied {
+                incomplete = Some((3, issue, permission_denied));
+            }
         }
     }
     incomplete.map_or(Ok(()), Err)
@@ -517,6 +520,7 @@ fn check_entry_write(
     planned: Option<Attributes>,
     current: Option<&FileStat>,
 ) -> io::Result<()> {
+    check_writable_filesystem(directory)?;
     let effective = geteuid();
     if !effective.is_root()
         && let Some(current) = current
@@ -549,9 +553,9 @@ fn check_entry_write(
     {
         let parent = fstat(directory)?;
         // POSIX ACLs use the owner mode bits for the owning user. Earlier chmod will
-        // grant the access already validated above, subject to filesystem writability.
+        // grant the access already validated above.
         if parent.st_uid == effective.as_raw() && parent.st_mode & 0o700 != 0o700 {
-            return check_writable_filesystem(directory);
+            return Ok(());
         }
     }
     access.map_err(Into::into)
@@ -581,7 +585,10 @@ fn check_attribute_target(
 
 fn check_writable_filesystem(target: &File) -> io::Result<()> {
     if fstatvfs(target)?.flags().contains(FsFlags::ST_RDONLY) {
-        return Err(permission("target filesystem is read-only"));
+        return Err(io::Error::new(
+            io::ErrorKind::ReadOnlyFilesystem,
+            "target filesystem is read-only",
+        ));
     }
     Ok(())
 }

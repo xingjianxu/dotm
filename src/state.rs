@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use nix::fcntl::{AT_FDCWD, AtFlags};
 use nix::libc::{O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
-use nix::unistd::{AccessFlags, Group, Uid, faccessat, fchown, geteuid};
+use nix::unistd::{AccessFlags, Group, Uid, faccessat, fchown, getegid, geteuid, getgroups};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::build::valid_host_name;
@@ -30,6 +30,9 @@ pub const MANAGED_RESOURCES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS managed_r
 
 pub type ManagedResources = BTreeMap<PathBuf, ResourceKind>;
 
+const SYSTEM_DATABASE: &str = "/var/lib/dotm/state.db";
+const SYSTEM_APPLY_LOCK: &str = "/run/dotm/apply.lock";
+
 #[derive(Debug)]
 pub struct StatePaths {
     pub database: PathBuf,
@@ -39,8 +42,8 @@ pub struct StatePaths {
 impl Default for StatePaths {
     fn default() -> Self {
         Self {
-            database: PathBuf::from("/var/lib/dotm/state.db"),
-            apply_lock: PathBuf::from("/run/dotm/apply.lock"),
+            database: PathBuf::from(SYSTEM_DATABASE),
+            apply_lock: PathBuf::from(SYSTEM_APPLY_LOCK),
         }
     }
 }
@@ -80,6 +83,10 @@ impl fmt::Display for ReadBindingError {
 impl std::error::Error for ReadBindingError {}
 
 impl ReadBindingError {
+    pub fn permission_denied(&self) -> bool {
+        matches!(self, Self::Io { source, .. } if source.kind() == io::ErrorKind::PermissionDenied)
+    }
+
     fn needs_rollback(&self) -> bool {
         matches!(self, Self::Sqlite { source: rusqlite::Error::SqliteFailure(error, _), .. }
             if error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
@@ -122,6 +129,11 @@ impl StatePaths {
     ) -> Result<Option<String>, ReadBindingError> {
         match self.read_binding() {
             Err(error) if error.needs_rollback() => {
+                self.check_apply_writable()
+                    .map_err(|source| ReadBindingError::Io {
+                        path: self.database.clone(),
+                        source,
+                    })?;
                 let recovered = Connection::open_with_flags(
                     &self.database,
                     OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -136,6 +148,20 @@ impl StatePaths {
     fn binding(&self, connection: &Connection) -> Result<Option<String>, ReadBindingError> {
         let sqlite_error = |source| self.read_sqlite_error(source);
         if !table_exists(connection, "host_binding").map_err(sqlite_error)? {
+            if self.database == Path::new(SYSTEM_DATABASE)
+                && connection
+                    .pragma_query_value(None, "page_count", |row| row.get::<_, u64>(0))
+                    .map_err(sqlite_error)?
+                    != 0
+            {
+                return Err(ReadBindingError::Io {
+                    path: self.database.clone(),
+                    source: io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "state schema is missing the host_binding table",
+                    ),
+                });
+            }
             return Ok(None);
         }
         let host: Option<String> = connection
@@ -207,9 +233,6 @@ impl StatePaths {
             source,
         };
         let metadata = match fs::symlink_metadata(&self.database) {
-            Ok(metadata) if metadata.is_symlink() => {
-                fs::metadata(&self.database).map_err(io_error)?
-            }
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io_error(error)),
@@ -227,9 +250,12 @@ impl StatePaths {
             AtFlags::AT_EACCESS,
         )
         .map_err(|error| io_error(error.into()))?;
-        Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map(Some)
-            .map_err(|source| self.read_sqlite_error(source))
+        Connection::open_with_flags(
+            &self.database,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map(Some)
+        .map_err(|source| self.read_sqlite_error(source))
     }
 
     /// Acquire the same host lock used by apply and config changes to host.
@@ -257,7 +283,8 @@ fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
         .parent()
         .ok_or_else(|| io::Error::other("lock has no parent directory"))?;
     let privileged = geteuid().is_root();
-    let group = if privileged {
+    let system_lock = path == Path::new(SYSTEM_APPLY_LOCK);
+    let group = if privileged || system_lock {
         Group::from_name("dotm")?
     } else {
         None
@@ -269,11 +296,21 @@ fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
             Err(error) => return Err(error),
         }
     }
-    let directory = OpenOptions::new()
+    let directory = match OpenOptions::new()
         .read(true)
         .custom_flags(O_DIRECTORY | O_NOFOLLOW)
-        .open(parent)?;
-    set_lock_permissions(&directory, 0o2775, group.as_ref())?;
+        .open(parent)
+    {
+        Err(error) if system_lock && !privileged && error.kind() == io::ErrorKind::NotFound => {
+            return Err(uninitialized_lock());
+        }
+        result => result?,
+    };
+    if system_lock {
+        check_system_permissions(&directory, 0o2775, group.as_ref(), false)?;
+    } else {
+        set_lock_permissions(&directory, 0o2775, group.as_ref())?;
+    }
 
     let open_existing = || {
         OpenOptions::new()
@@ -297,19 +334,69 @@ fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "apply lock must be initialized by the system installer or root",
-            ));
+            return Err(uninitialized_lock());
         }
         Err(error) => return Err(error),
     };
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("apply lock is not a regular file"));
     }
-    set_lock_permissions(&file, 0o660, group.as_ref())?;
+    if system_lock {
+        check_system_permissions(&file, 0o660, group.as_ref(), true)?;
+    } else {
+        set_lock_permissions(&file, 0o660, group.as_ref())?;
+    }
     file.lock()?;
     Ok(ApplyLock { _file: file })
+}
+
+fn uninitialized_lock() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "apply lock must be initialized by the system installer or root",
+    )
+}
+
+fn check_system_permissions(
+    file: &File,
+    mode: u32,
+    group: Option<&Group>,
+    regular_file: bool,
+) -> io::Result<()> {
+    let metadata = file.metadata()?;
+    if geteuid().is_root() {
+        check_system_owner(&metadata, regular_file)?;
+        return set_lock_permissions(file, mode, group);
+    }
+    check_installed_permissions(&metadata, mode, group, regular_file)
+}
+
+fn check_system_owner(metadata: &fs::Metadata, regular_file: bool) -> io::Result<()> {
+    if metadata.uid() != 0 || regular_file && metadata.nlink() != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "system state path must be root-owned and regular files must have one link",
+        ));
+    }
+    Ok(())
+}
+
+fn check_installed_permissions(
+    metadata: &fs::Metadata,
+    mode: u32,
+    group: Option<&Group>,
+    regular_file: bool,
+) -> io::Result<()> {
+    check_system_owner(metadata, regular_file)?;
+    if metadata.mode() & 0o7777 != mode
+        || group.is_none_or(|group| metadata.gid() != group.gid.as_raw())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "system state path requires the installed dotm group and permissions",
+        ));
+    }
+    Ok(())
 }
 
 fn set_lock_permissions(file: &File, mode: u32, group: Option<&Group>) -> io::Result<()> {
