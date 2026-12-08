@@ -19,6 +19,7 @@ pub struct PreparedApply<'a> {
     bundle: &'a VerifiedBundle,
     state: &'a StatePaths,
     lock: Option<ApplyLock>,
+    action_executable: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -165,10 +166,16 @@ pub fn prepare_with_decisions<'a>(
         bundle,
         state,
         lock,
+        action_executable: None,
     })
 }
 
 impl PreparedApply<'_> {
+    pub fn with_action_executable(mut self, executable: PathBuf) -> Self {
+        self.action_executable = Some(executable);
+        self
+    }
+
     pub fn plan(&self) -> &Plan {
         &self.plan
     }
@@ -270,6 +277,7 @@ impl PreparedApply<'_> {
             let refreshed = target::plan_with_snapshot(self.bundle, Some(&managed));
             self.plan.resources = refreshed.resources;
             self.plan.actions = refreshed.actions;
+            self.plan.environment = refreshed.environment;
             self.plan.deferred_resources = refreshed.deferred_resources;
             self.plan.delete_candidates = refreshed.delete_candidates;
             self.plan.retired = refreshed.retired;
@@ -448,8 +456,13 @@ impl PreparedApply<'_> {
                 }
             }
         }
-        actions::run(&mut self.plan.actions, &mut store, run)
-            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        actions::run(
+            &mut self.plan.actions,
+            &mut store,
+            run,
+            self.action_executable.as_deref(),
+        )
+        .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         store
             .record_success(run)
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))

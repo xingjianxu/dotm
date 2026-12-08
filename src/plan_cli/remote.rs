@@ -418,6 +418,31 @@ fn write_text(
             }
         }
     }
+    if !showed_plan {
+        for environment in result["environment"].as_array().into_iter().flatten() {
+            let account = environment["account"].as_str().unwrap_or("system");
+            writeln!(
+                stdout,
+                "Environment ({account}), used on the next env exec or user action:"
+            )?;
+            for variable in environment["variables"].as_array().into_iter().flatten() {
+                if let Some(name) = variable["name"].as_str() {
+                    writeln!(
+                        stdout,
+                        "  {name}: {} -> {}",
+                        variable["before"], variable["after"]
+                    )?;
+                    for source in variable["sources"].as_array().into_iter().flatten() {
+                        if let (Some(path), Some(line)) =
+                            (source["path"].as_str(), source["line"].as_u64())
+                        {
+                            writeln!(stdout, "    {path}:{line}")?;
+                        }
+                    }
+                }
+            }
+        }
+    }
     if !showed_plan && let Some(candidates) = result["delete_candidates"].as_array() {
         for candidate in candidates {
             if let Ok(candidate) = serde_json::from_value(candidate.clone()) {

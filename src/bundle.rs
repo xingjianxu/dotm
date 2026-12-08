@@ -19,6 +19,7 @@ pub use cache::{BuildOutput, BundleInfo, BundleSelector, Cache, LocatedBundle};
 const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
 const ACTION_CAPABILITY: &str = "action";
+const ENV_CAPABILITY: &str = "env";
 const PACKAGES_CAPABILITY: &str = "packages";
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -42,11 +43,14 @@ impl Manifest {
 }
 
 fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
-    let action = declarations
-        .iter()
-        .any(|declaration| declaration.kind == "action");
+    let declared = |kind| {
+        declarations
+            .iter()
+            .any(|declaration| declaration.kind == kind)
+    };
     [
-        action.then_some(ACTION_CAPABILITY),
+        declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
+        declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
     ]
     .into_iter()
@@ -518,9 +522,9 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     let valid = match manifest.format_version {
         FORMAT_VERSION => {
             manifest.required_capabilities.is_empty()
-                && !required
-                    .iter()
-                    .any(|capability| capability == ACTION_CAPABILITY)
+                && !required.iter().any(|capability| {
+                    matches!(capability.as_str(), ACTION_CAPABILITY | ENV_CAPABILITY)
+                })
         }
         CAPABILITY_FORMAT_VERSION => {
             !required.is_empty() && manifest.required_capabilities == required

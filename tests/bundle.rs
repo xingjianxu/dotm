@@ -347,21 +347,21 @@ fn package_bundle_requires_package_support_and_preserves_host_default_user() {
 }
 
 #[test]
-fn bundle_requires_both_actions_and_packages_in_one_manifest() {
+fn bundle_requires_actions_environment_and_packages_in_one_manifest() {
     let workspace = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
     let root = workspace.path();
     put(
         root,
         "hosts/lab.rb",
-        "default_user 'alice'\naur_packages 'hello'\naction 'refresh', watch: ['/tmp/dotm-capability'], command: ['/bin/true']\n",
+        "default_user 'alice'\naur_packages 'hello'\nenv 'EDITOR', 'vim'\naction 'refresh', watch: ['/tmp/dotm-capability'], command: ['/bin/true']\n",
     );
     let result = info(build(root, home.path(), false));
     let verified = read_verified(&fs::read(result.path).unwrap(), &result.sha256).unwrap();
     assert_eq!(verified.manifest.format_version, 2);
     assert_eq!(
         verified.manifest.required_capabilities,
-        ["action", "packages"]
+        ["action", "env", "packages"]
     );
     assert_eq!(verified.manifest.default_user.as_deref(), Some("alice"));
 }

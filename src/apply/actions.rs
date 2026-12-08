@@ -2,6 +2,7 @@ use std::ffi::CString;
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -99,6 +100,7 @@ pub(super) fn run(
     actions: &mut [Action],
     store: &mut ApplyStore<'_>,
     run: i64,
+    executable: Option<&Path>,
 ) -> Result<(), Issue> {
     let pending = store
         .pending_actions()
@@ -117,7 +119,7 @@ pub(super) fn run(
         store
             .start_action(run, action)
             .map_err(|error| issue(action, error))?;
-        let result = execute(action);
+        let result = execute(action, executable);
         action.status = Some(if result.is_ok() {
             ActionStatus::Succeeded
         } else {
@@ -136,9 +138,20 @@ pub(super) fn run(
     Ok(())
 }
 
-fn execute(action: &Action) -> Result<(), String> {
+fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
     let credentials = credentials(action).map_err(|error| error.to_string())?;
-    let mut command = Command::new(&action.command[0]);
+    // The helper reads the user's deployed snapshot only after dropping to
+    // that account. It execs the real action in the same monitored process.
+    let mut command = match (action.user.as_ref(), executable) {
+        (Some(_), Some(executable)) => {
+            let mut command = Command::new(executable);
+            command
+                .args(["__action-env-exec", "--"])
+                .arg(&action.command[0]);
+            command
+        }
+        _ => Command::new(&action.command[0]),
+    };
     let (home, user, cwd) = action.user.as_ref().map_or_else(
         || {
             (
