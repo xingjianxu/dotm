@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read};
+use std::ops::Bound::{Included, Unbounded};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -478,17 +479,7 @@ fn first_backup_path(
     parent: &Path,
     declared: &BTreeSet<PathBuf>,
 ) -> io::Result<PathBuf> {
-    for index in 0.. {
-        let mut name = path.as_os_str().to_owned();
-        name.push(if index == 0 {
-            ".bak".to_owned()
-        } else {
-            format!(".bak.{index}")
-        });
-        let candidate = PathBuf::from(name);
-        if declared.contains(&candidate) {
-            continue;
-        }
+    for candidate in backup_candidates(path, declared) {
         match fs::symlink_metadata(parent.join(candidate.file_name().unwrap())) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(candidate),
@@ -496,4 +487,27 @@ fn first_backup_path(
         }
     }
     unreachable!()
+}
+
+pub(crate) fn backup_candidates<'a>(
+    path: &'a Path,
+    declared: &'a BTreeSet<PathBuf>,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    (0..)
+        .map(move |index| {
+            let mut name = path.as_os_str().to_owned();
+            if index == 0 {
+                name.push(".bak");
+            } else {
+                name.push(format!(".bak.{index}"));
+            }
+            PathBuf::from(name)
+        })
+        .filter(move |candidate| {
+            // A declared descendant can also need this name as an implicit directory.
+            !declared
+                .range::<Path, _>((Included(candidate.as_path()), Unbounded))
+                .next()
+                .is_some_and(|path| path.starts_with(candidate))
+        })
 }
