@@ -26,6 +26,7 @@ pub(crate) mod packages;
 pub(crate) mod pam;
 mod resolve;
 pub(crate) mod sensitive;
+pub mod systemd;
 pub mod withdrawal;
 
 pub use accounts::{AccountPlan, AccountResult, DeferredResource, LingerPlan};
@@ -211,6 +212,7 @@ pub struct Plan {
     pub packages: PackagePlan,
     pub accounts: Vec<AccountPlan>,
     pub actions: Vec<actions::Action>,
+    pub systemd_units: Vec<systemd::Unit>,
     pub environment: Vec<environment::EnvironmentPlan>,
     pub(crate) pam_edits: BTreeMap<PathBuf, pam::Edit>,
     pub pam_login: Option<&'static str>,
@@ -431,10 +433,14 @@ fn plan_resources(
             bundle.sha256(),
         );
     }
-    report
-        .resources
-        .sort_by_key(|resource| pam::publication_order(&resource.desired.path, &report.pam_edits));
+    if !report.pam_edits.is_empty() {
+        report.pam_login = Some(pam::STAGE_DESCRIPTION);
+        report.resources.sort_by_key(|resource| {
+            pam::publication_order(&resource.desired.path, &report.pam_edits)
+        });
+    }
     actions::plan(bundle, pending_actions, &mut report);
+    systemd::plan(bundle, withdrawals, pending_actions, &mut report);
     report
 }
 

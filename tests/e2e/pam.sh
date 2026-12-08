@@ -227,6 +227,7 @@ expect 0 pam-stage remote admin-b 'sudo -n cat /var/lib/dotm-pam-fixture/stage.j
 
 greeter=$(remote admin-b 'loginctl list-sessions --no-legend' | awk '$3=="lightdm" && $4=="seat0" {print $1}')
 remote admin-b "sudo -n loginctl activate '$greeter'"
+sleep 1
 expect 0 greeter-image python3 "$console" screen "$qmp" "$out/greeter.png"
 expect 0 lightdm-login python3 "$console" login "$qmp" pam-bash "$password"
 for _ in {1..30}; do
@@ -234,12 +235,16 @@ for _ in {1..30}; do
     sleep 1
 done
 expect 0 actual-desktop remote admin-b 'loginctl list-sessions --no-legend | grep -E "pam-bash +seat0"; sudo -n journalctl -b -u lightdm --no-pager | grep "session opened for user pam-bash"'
-expect 0 menu-open remote admin-b 'sudo -n -u pam-bash env DISPLAY=:0 XAUTHORITY=/home/pam-bash/.Xauthority xdotool key alt+F3'
+for _ in {1..15}; do
+    if remote admin-b 'pgrep -u pam-bash -x xfce4-panel >/dev/null'; then break; fi
+    sleep 1
+done
+expect 0 menu-open remote admin-b 'sudo -n /usr/bin/runuser -u pam-bash -- env DISPLAY=:0 XAUTHORITY=/home/pam-bash/.Xauthority xdotool key alt+F3'
 sleep 1
-expect 0 menu-search remote admin-b 'sudo -n -u pam-bash env DISPLAY=:0 XAUTHORITY=/home/pam-bash/.Xauthority xdotool type "dotm login probe"'
+expect 0 menu-search remote admin-b 'sudo -n /usr/bin/runuser -u pam-bash -- env DISPLAY=:0 XAUTHORITY=/home/pam-bash/.Xauthority xdotool type "dotm login probe"'
 sleep 1
 expect 0 menu-image python3 "$console" screen "$qmp" "$out/menu.png"
-expect 0 menu-launch remote admin-b 'sudo -n -u pam-bash env DISPLAY=:0 XAUTHORITY=/home/pam-bash/.Xauthority xdotool key Return'
+expect 0 menu-launch remote admin-b 'sudo -n /usr/bin/runuser -u pam-bash -- env DISPLAY=:0 XAUTHORITY=/home/pam-bash/.Xauthority xdotool key Return'
 for _ in {1..15}; do
     if remote -l pam-bash b 'test -s ~/dotm-desktop-result'; then break; fi
     sleep 1

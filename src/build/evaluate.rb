@@ -416,6 +416,29 @@ module Dotm
       declare("action", [name], watch: watch, command: command, timeout: timeout)
     end
 
+    def systemd_unit(name, scope: nil, enabled: UNSET, running: UNSET)
+      unless name.is_a?(String) && name.bytesize <= 255 &&
+          name.match?(/\A(?:[A-Za-z0-9_.:@-]|\\x[0-9A-Fa-f]{2})+\.(?:service|timer)\z/) &&
+          !name.start_with?("@") && name.count("@") <= 1
+        raise EvaluationError, "systemd_unit requires a service or timer name"
+      end
+      scope = target_user ? :user : :system if scope.nil?
+      unless [:system, :user].include?(scope) && (scope != :user || target_user)
+        raise EvaluationError, "systemd_unit requires system scope or a target user"
+      end
+      attributes = {scope: scope.to_s}
+      {enabled: enabled, running: running}.each do |key, value|
+        next if value.equal?(UNSET)
+
+        boolean, = priority_value(value)
+        unless boolean.equal?(true) || boolean.equal?(false)
+          raise EvaluationError, "systemd_unit #{key} must be true or false"
+        end
+        attributes[key] = value
+      end
+      declare("systemd_unit", [name], attributes)
+    end
+
     def ensure_user(user, **attributes)
       declare("ensure_user", [validate_user(user)], attributes)
     end

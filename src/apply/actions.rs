@@ -100,12 +100,16 @@ pub(super) fn run(
     actions: &mut [Action],
     store: &mut ApplyStore<'_>,
     run: i64,
+    reloads: bool,
     executable: Option<&Path>,
 ) -> Result<(), Issue> {
     let pending = store
         .pending_actions()
         .map_err(|error| Issue::message(error.to_string()))?;
-    for action in actions.iter_mut() {
+    for action in actions
+        .iter_mut()
+        .filter(|action| action.systemd_manager.is_some() == reloads)
+    {
         action.paths.clear();
         action.status = None;
         for entry in &pending {
@@ -115,16 +119,27 @@ pub(super) fn run(
         }
     }
     // If a command fails, unrelated pending actions remain queued for the next apply.
-    for action in actions.iter_mut().filter(|action| action.status.is_some()) {
+    for action in actions
+        .iter_mut()
+        .filter(|action| action.status.is_some() && action.systemd_manager.is_some() == reloads)
+    {
         store
             .start_action(run, action)
             .map_err(|error| issue(action, error))?;
-        let result = execute(action, executable);
-        action.status = Some(if result.is_ok() {
-            ActionStatus::Succeeded
-        } else {
-            ActionStatus::Failed
-        });
+        let result = match &action.systemd_manager {
+            Some(manager) => manager
+                .reload()
+                .map(|called| {
+                    if called {
+                        ActionStatus::Succeeded
+                    } else {
+                        ActionStatus::SkippedOffline
+                    }
+                })
+                .map_err(|error| error.to_string()),
+            None => execute(action, executable).map(|()| ActionStatus::Succeeded),
+        };
+        action.status = Some(result.as_ref().copied().unwrap_or(ActionStatus::Failed));
         store
             .finish_action(run, action, result.as_ref().err().map(String::as_str))
             .map_err(|error| {

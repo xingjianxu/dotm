@@ -119,10 +119,25 @@ impl ApplyStore<'_> {
             for action in actions {
                 for source in &action.sources {
                     for path in &action.watch {
-                        insert.execute(params![run, source.path, action.account_key(), action.name, path.to_str()])?;
+                        insert.execute(params![run, source.path, action.account_key(), action.key(), path.to_str()])?;
                     }
                 }
             }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn queue_reload(
+        &mut self,
+        account: &str,
+        path: &Path,
+    ) -> std::result::Result<(), ReadBindingError> {
+        self.transaction(|tx| {
+            tx.execute(
+                "INSERT INTO pending_actions (source, account, name, path, status)
+                  VALUES ('', ?1, ?2, ?3, 'pending') ON CONFLICT DO NOTHING",
+                params![account, crate::target::systemd::RELOAD_KEY, path.to_str()],
+            )?;
             Ok(())
         })
     }
@@ -203,11 +218,11 @@ impl ApplyStore<'_> {
             tx.execute(
                 "INSERT INTO apply_run_actions (run_id, account, name, sources, paths, status)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'running')",
-                params![run, action.account_key(), action.name, sources, paths],
+                params![run, action.account_key(), action.key(), sources, paths],
             )?;
             tx.execute(
                 "UPDATE pending_actions SET status = 'running' WHERE account = ?1 AND name = ?2",
-                params![action.account_key(), action.name],
+                params![action.account_key(), action.key()],
             )?;
             Ok(())
         })
@@ -228,14 +243,14 @@ impl ApplyStore<'_> {
             tx.execute(
                 "UPDATE apply_run_actions SET status = ?4, error = ?5
                  WHERE run_id = ?1 AND account = ?2 AND name = ?3",
-                params![run, action.account_key(), action.name, status, error],
+                params![run, action.account_key(), action.key(), status, error],
             )?;
             let query = if error.is_some() {
                 "UPDATE pending_actions SET status = 'failed' WHERE account = ?1 AND name = ?2"
             } else {
                 "DELETE FROM pending_actions WHERE account = ?1 AND name = ?2"
             };
-            tx.execute(query, params![action.account_key(), action.name])?;
+            tx.execute(query, params![action.account_key(), action.key()])?;
             Ok(())
         })
     }

@@ -346,6 +346,7 @@ impl<'a> ApplyStore<'a> {
             };
             let attributes = json!({
                 "content_sha256": content_sha256,
+                "target_user": resource.desired.user.as_ref().map(|user| &user.name),
                 "sensitive": sensitive,
                 "to": to,
                 "mode": resource.desired.mode,

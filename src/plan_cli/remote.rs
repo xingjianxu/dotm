@@ -419,6 +419,24 @@ fn write_text(
         }
     }
     if !showed_plan {
+        for unit in result["systemd_units"].as_array().into_iter().flatten() {
+            let Some(name) = unit["name"].as_str() else {
+                continue;
+            };
+            let account = unit["account"].as_str().unwrap_or("system");
+            for attribute in ["enabled", "running"] {
+                let setting = &unit[attribute];
+                if let Some(after) = setting["after"].as_bool() {
+                    let before = setting["before"]
+                        .as_bool()
+                        .map_or("unknown", |value| if value { "true" } else { "false" });
+                    writeln!(
+                        stdout,
+                        "Systemd unit {name} ({account}): {attribute} {before} -> {after}"
+                    )?;
+                }
+            }
+        }
         for environment in result["environment"].as_array().into_iter().flatten() {
             let account = environment["account"].as_str().unwrap_or("system");
             writeln!(

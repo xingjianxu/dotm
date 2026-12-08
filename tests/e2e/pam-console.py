@@ -89,6 +89,8 @@ else:
         console.text(sys.argv[4])
         console.key("ret")
     elif sys.argv[1] == "login":
+        time.sleep(1)
+        console.key("ctrl", "a")
         console.text(sys.argv[3])
         console.key("tab")
         time.sleep(0.6)
