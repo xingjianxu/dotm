@@ -141,11 +141,6 @@ with subprocess.Popen(["ssh", "-tt", "-F", config, "a", cmd],
             if name in seen:
                 continue
             seen.add(name)
-            if mode == "interact" and name == "changed":
-                path = f"{home}/.dotm-issue11/changed"
-                subprocess.run(["ssh", "-T", "-F", config, f"admin-{guest}",
-                                f"sudo -n tee '{path}' >/dev/null"],
-                               input=b"after confirmation preview", check=True)
             if mode == "interact" and name in {"file", "link", "changed"}:
                 decision = b"d\n"
             elif mode == "interact" and name == "keep":
@@ -158,6 +153,11 @@ with subprocess.Popen(["ssh", "-tt", "-F", config, "a", cmd],
                 decision = b"defer\n"
             child.stdin.write(decision)
             child.stdin.flush()
+            if mode == "interact" and name == "changed":
+                path = f"{home}/.dotm-issue11/changed"
+                subprocess.run(["ssh", "-T", "-F", config, f"admin-{guest}",
+                                f"sudo -n tee '{path}' >/dev/null"],
+                               input=b"after confirmation preview", check=True)
     assert seen, text
     if mode == "interact":
         assert {"file", "link", "changed", "keep"} <= seen, seen
@@ -253,7 +253,7 @@ for scope in a b; do
     if [[ $scope == b ]]; then args=(--host lab); fi
     result 0 "$scope-followup" on_a "dotm apply --sudo --json ${args[*]}"
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 3 ]]
-    before=$(sql "$scope" 'SELECT bundle_sha256 FROM last_success')
+    before=$(sql "$scope" 'SELECT run_id FROM last_success')
     remote "admin-$scope" "sudo -n sqlite3 '$db'" <<'SQL'
 CREATE TRIGGER fail_deletion_event BEFORE INSERT ON deletion_events
 BEGIN SELECT RAISE(ABORT, 'acceptance event checkpoint'); END;
@@ -262,7 +262,7 @@ SQL
     python3 "$out/tty.py" "$config" "$scope" "$repo" "$(home "$scope")" checkpoint > "$out/$scope-checkpoint.txt" || code=$?
     [[ $code == 1 ]]
     rg -F 'acceptance event checkpoint' "$out/$scope-checkpoint.txt"
-    [[ $(sql "$scope" 'SELECT bundle_sha256 FROM last_success') == "$before" ]]
+    [[ $(sql "$scope" 'SELECT run_id FROM last_success') == "$before" ]]
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 3 ]]
     stage=$(sql "$scope" 'SELECT stage FROM deletion_intents')
     [[ $stage == .dotm-delete-* ]]
