@@ -686,10 +686,27 @@ fn write_text(
         }
         for environment in result["environment"].as_array().into_iter().flatten() {
             let account = environment["account"].as_str().unwrap_or("system");
+            let entry = environment["entry"]
+                .as_str()
+                .unwrap_or("the next env exec or user action");
+            let path = environment["path"].as_str().unwrap_or_default();
             writeln!(
                 stdout,
-                "Environment ({account}), used on the next env exec or user action:"
+                "Environment ({account}), used on {entry} at {path}:"
             )?;
+            for notice in environment["overrides"].as_array().into_iter().flatten() {
+                if let (Some(name), Some(path)) = (notice["name"].as_str(), notice["path"].as_str())
+                {
+                    writeln!(stdout, "  {name} may be overridden by {path}")?;
+                }
+                for source in notice["sources"].as_array().into_iter().flatten() {
+                    if let (Some(path), Some(line)) =
+                        (source["path"].as_str(), source["line"].as_u64())
+                    {
+                        writeln!(stdout, "    {path}:{line}")?;
+                    }
+                }
+            }
             for variable in environment["variables"].as_array().into_iter().flatten() {
                 if let Some(name) = variable["name"].as_str() {
                     writeln!(

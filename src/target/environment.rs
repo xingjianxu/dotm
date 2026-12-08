@@ -109,17 +109,42 @@ pub struct EnvironmentPlan {
     pub account: Option<String>,
     pub path: PathBuf,
     pub variables: Vec<VariableChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<EnvironmentOverride>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EnvironmentOverride {
+    pub name: String,
+    pub path: PathBuf,
+    pub sources: Vec<Source>,
+}
+
+pub(super) fn record_systemd(
+    report: &mut Plan,
+    path: &Path,
+    user: Option<&TargetUser>,
+    layer: &Layer,
+    sources: &BTreeMap<String, Vec<Source>>,
+    overrides: Vec<EnvironmentOverride>,
+) {
+    let mut entry = summarize(path, user, layer, sources, false);
+    entry.entry = Some("the next systemd service start");
+    entry.overrides = overrides;
+    report.environment.push(entry);
 }
 
 #[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq)]
-enum Order {
+pub(super) enum Order {
     First,
     Normal,
     Last,
 }
 
 #[derive(PartialEq, Eq)]
-enum Setting {
+pub(super) enum Setting {
     Literal(String),
     Replace(Vec<String>),
     Modify {
@@ -301,7 +326,7 @@ fn canonical_account(user: &TargetUser) -> io::Result<TargetUser> {
     })
 }
 
-fn resolve_layer(
+pub(super) fn resolve_layer(
     path: &Path,
     variables: BTreeMap<String, Vec<Candidate<'_, Setting>>>,
     report: &mut Plan,
@@ -387,6 +412,8 @@ fn summarize(
         account: user.map(|user| user.name.clone()),
         path: path.to_owned(),
         variables,
+        entry: None,
+        overrides: Vec::new(),
     }
 }
 
@@ -419,27 +446,7 @@ fn parse(declaration: &EnvDeclaration) -> Option<(&str, Rank, Setting, bool)> {
     let append = declaration.attributes.get("append");
     match declaration.attributes.get("value") {
         Some(raw) if prepend.is_none() && append.is_none() => {
-            let (value, rank) = resolve::prioritized(raw)?;
-            let value = if name == "PATH" {
-                Setting::Replace(
-                    value
-                        .as_array()?
-                        .iter()
-                        .map(|item| {
-                            item.as_str()
-                                .filter(|path| valid_directory(path))
-                                .map(str::to_owned)
-                        })
-                        .collect::<Option<Vec<_>>>()?,
-                )
-            } else {
-                Setting::Literal(
-                    value
-                        .as_str()
-                        .filter(|value| valid_literal(value))?
-                        .to_owned(),
-                )
-            };
+            let (rank, value) = literal(name, raw)?;
             Some((name, rank, value, user))
         }
         None if name == "PATH" && (prepend.is_some() || append.is_some()) => Some((
@@ -453,6 +460,34 @@ fn parse(declaration: &EnvDeclaration) -> Option<(&str, Rank, Setting, bool)> {
         )),
         _ => None,
     }
+}
+
+pub(super) fn literal(name: &str, raw: &Value) -> Option<(Rank, Setting)> {
+    if !valid_name(name) {
+        return None;
+    }
+    let (value, rank) = resolve::prioritized(raw)?;
+    let setting = if name == "PATH" {
+        Setting::Replace(
+            value
+                .as_array()?
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .filter(|path| valid_directory(path))
+                        .map(str::to_owned)
+                })
+                .collect::<Option<Vec<_>>>()?,
+        )
+    } else {
+        Setting::Literal(
+            value
+                .as_str()
+                .filter(|value| valid_literal(value))?
+                .to_owned(),
+        )
+    };
+    Some((rank, setting))
 }
 
 fn parse_paths(value: Option<&Value>) -> Option<Vec<(Order, String)>> {

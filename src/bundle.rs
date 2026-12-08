@@ -19,6 +19,7 @@ pub use cache::{BuildOutput, BundleInfo, BundleSelector, Cache, LocatedBundle};
 const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
 const ACTION_CAPABILITY: &str = "action";
+const SYSTEMD_ENVIRONMENT_CAPABILITY: &str = "systemd_environment";
 const SYSTEMD_CAPABILITY: &str = "systemd_unit";
 const ENV_CAPABILITY: &str = "env";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
@@ -55,6 +56,13 @@ fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
         declared(LOGIN_ENV_CAPABILITY).then_some(LOGIN_ENV_CAPABILITY),
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| {
+                declaration.kind == SYSTEMD_CAPABILITY
+                    && declaration.attributes.contains_key("environment")
+            })
+            .then_some(SYSTEMD_ENVIRONMENT_CAPABILITY),
         declared(SYSTEMD_CAPABILITY).then_some(SYSTEMD_CAPABILITY),
     ]
     .into_iter()

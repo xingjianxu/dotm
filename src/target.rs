@@ -298,6 +298,8 @@ fn plan_resources(
     accounts::plan(bundle, &mut report);
     let mut desired = resolve::resources(bundle, &mut report);
     let layers = environment::resources(bundle, &mut desired, withdrawals, &mut report);
+    let units = systemd::collect_units(bundle, &mut report);
+    systemd::environment_resources(&layers, &units, &mut desired, &mut report);
     let reserved = pam::resources(bundle, &layers, &mut desired, withdrawals, &mut report);
     // Also reserve paths whose declarations could not be resolved.
     let declared = desired
@@ -440,7 +442,7 @@ fn plan_resources(
         });
     }
     actions::plan(bundle, pending_actions, &mut report);
-    systemd::plan(bundle, withdrawals, pending_actions, &mut report);
+    systemd::plan(units, withdrawals, pending_actions, &mut report);
     report
 }
 

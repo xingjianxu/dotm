@@ -416,7 +416,7 @@ module Dotm
       declare("action", [name], watch: watch, command: command, timeout: timeout)
     end
 
-    def systemd_unit(name, scope: nil, enabled: UNSET, running: UNSET)
+    def systemd_unit(name, scope: nil, enabled: UNSET, running: UNSET, environment: UNSET)
       unless name.is_a?(String) && name.bytesize <= 255 &&
           name.match?(/\A(?:[A-Za-z0-9_.:@-]|\\x[0-9A-Fa-f]{2})+\.(?:service|timer)\z/) &&
           !name.start_with?("@") && name.count("@") <= 1
@@ -435,6 +435,22 @@ module Dotm
           raise EvaluationError, "systemd_unit #{key} must be true or false"
         end
         attributes[key] = value
+      end
+      unless environment.equal?(UNSET)
+        unless name.end_with?(".service") && Hash === environment
+          raise EvaluationError, "systemd_unit environment requires a .service and a hash of variables"
+        end
+        environment.each do |key, raw|
+          value, = priority_value(raw)
+          valid = String === key && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key)
+          valid &&= if key == "PATH"
+            Array === value && value.all? { |path| valid_environment_directory?(path) }
+          else
+            String === value && !value.match?(/[\x00\r\n]/)
+          end
+          raise EvaluationError, "invalid systemd environment value for #{key.inspect} in #{name}" unless valid
+        end
+        attributes[:environment] = environment
       end
       declare("systemd_unit", [name], attributes)
     end
