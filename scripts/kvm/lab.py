@@ -1,23 +1,22 @@
 """Manage private QEMU test machines and their qcow2 overlays."""
 
 import argparse
-from contextlib import contextmanager
 import fcntl
 import hashlib
 import ipaddress
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import socket
-from string import Template
 import subprocess
 import sys
 import tempfile
 import time
-
+from contextlib import contextmanager
+from pathlib import Path
+from string import Template
 
 SOURCE = Path(__file__).resolve().parent
 DATA = Path("/data/dotm")
@@ -235,7 +234,7 @@ def start_qemu(machine, role=None, disk=None, seed=None, lan=None, macs=None):
     if not disk:
         args.append("-S")
     with (machine / "qemu.log").open("a") as log:
-        result = subprocess.run(args, stderr=log, text=True)
+        result = subprocess.run(args, check=False, stderr=log, text=True)
     if result.returncode:
         details = (machine / "qemu.log").read_text().splitlines()[-5:]
         raise LabError(f"QEMU launch failed for {name}: {'; '.join(details)}")
@@ -316,8 +315,8 @@ def ssh_config(path, entries):
     path.write_text("\n".join(config) + "\n")
 
 
-def ssh(config, alias, *args, **kwargs):
-    return subprocess.run(["ssh", "-F", config, alias, *args], text=True, **kwargs)
+def ssh(config, alias, *args, check=False, **kwargs):
+    return subprocess.run(["ssh", "-F", config, alias, *args], check=check, text=True, **kwargs)
 
 
 def wait_ssh(config, alias, log):
