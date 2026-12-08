@@ -78,6 +78,10 @@ impl Plan<'_> {
                 "target already has a different managed import",
             ));
         }
+        let secret_dir = self.resources.join("secrets");
+        let ciphertext = secret_dir.join(item.relative_path());
+        let metadata = secret_dir.join("metadata.json");
+        validate_workspace_landing(workspace, &ciphertext, &metadata)?;
         let recipients = authorized_recipients(workspace, evaluation, &item)?;
         if !handwritten {
             self.managed.records.insert(
@@ -98,6 +102,7 @@ impl Plan<'_> {
             recipients: recipients.clone(),
         })?;
         let bytes = STANDARD.decode(encoded).map_err(io::Error::other)?;
+        validate_workspace_landing(workspace, &ciphertext, &metadata)?;
         write_secret(
             workspace,
             evaluation,
@@ -113,11 +118,30 @@ impl Plan<'_> {
         writeln!(
             output,
             "Imported encrypted file to {}",
-            self.resources
-                .join("secrets")
-                .join(item.relative_path())
-                .display()
+            ciphertext.display()
         )?;
         Ok(())
     }
+}
+
+fn validate_workspace_landing(
+    workspace: &Path,
+    ciphertext: &Path,
+    metadata: &Path,
+) -> Result<(), Error> {
+    for relative in [ciphertext, metadata] {
+        let path = workspace.join(relative);
+        managed::ensure_parents(
+            workspace,
+            path.parent().expect("secret entry has a parent"),
+            false,
+        )?;
+        if managed::metadata(&path)?.is_some_and(|entry| !entry.is_file()) {
+            return Err(Error::conflict(format!(
+                "{}: expected a regular workspace file",
+                relative.display()
+            )));
+        }
+    }
+    Ok(())
 }

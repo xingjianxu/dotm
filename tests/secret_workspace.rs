@@ -571,3 +571,20 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
         replacement
     );
 }
+
+#[test]
+fn refuses_to_write_imported_ciphertext_outside_the_workspace() {
+    use std::os::unix::fs::symlink;
+
+    let site = Workspace::new();
+    site.key("host.id", HOST_KEY);
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), site.path("hosts/lab/secrets")).unwrap();
+    let source = tempfile::NamedTempFile::new().unwrap();
+    fs::write(source.path(), SECRET).unwrap();
+    let source = source.path().to_str().unwrap();
+    let outcome = site.run(&["import", source, "--to-host", "lab", "--secret", "token"]);
+    assert_eq!(outcome.status.code(), Some(4));
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert!(!site.path("hosts/lab/imports.rb").exists());
+}
