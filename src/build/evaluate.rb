@@ -26,6 +26,17 @@ module Dotm
   end
 
   class Evaluation
+    KERNEL_INPUT = %i[` exec fork load open rand require require_relative spawn syscall system test].freeze
+    IO_INPUT = %i[each each_byte each_char each_codepoint each_line eof eof? getbyte getc gets pread
+      read read_nonblock readbyte readchar readline readlines readpartial sysread].freeze
+    INPUT_METHODS = {
+      Kernel => KERNEL_INPUT,
+      Kernel.singleton_class => KERNEL_INPUT,
+      IO => IO_INPUT
+    }.freeze
+    INPUT_CLASSES = [IO.singleton_class, File, File.singleton_class, FileTest, FileTest.singleton_class,
+      File::Stat, File::Stat.singleton_class, Dir, Dir.singleton_class, Process.singleton_class].freeze
+
     attr_reader :host
 
     def initialize(host, host_path, missing_host_path)
@@ -40,11 +51,11 @@ module Dotm
     end
 
     def run
-      Context.new(self, @host_entry).evaluate
+      reusable = track_external_inputs { Context.new(self, @host_entry).evaluate }
       {
         host: host,
         declarations: @declarations,
-        inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort}
+        inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort, reusable: reusable}
       }
     end
 
@@ -107,11 +118,30 @@ module Dotm
     def feature_call(name, site)
       order = @next_order
       @next_order += 1
-      {name: name, site: site, order: order}
+      {name: name.dup.freeze, site: site, order: order}
     end
 
     def declare(declaration)
       @declarations << declaration
+    end
+
+    private
+
+    def track_external_inputs
+      reusable = true
+      trace = TracePoint.new(:call, :c_call) do |event|
+        next if event.path == __FILE__
+
+        owner = event.defined_class
+        if INPUT_CLASSES.include?(owner) || INPUT_METHODS[owner]&.include?(event.method_id) || event.self.equal?(ENV)
+          # The snapshot covers the DSL's own reads. A path and the bytes read
+          # are unavailable here for arbitrary Ruby and subprocess inputs.
+          reusable = false
+          trace.disable
+        end
+      end
+      trace.enable { yield }
+      reusable
     end
   end
 

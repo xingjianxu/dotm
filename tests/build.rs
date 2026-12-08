@@ -57,6 +57,7 @@ fn renders_mixed_entrypoints_for_each_user_and_tracks_inputs() {
 
     let result = evaluation(&build(root, &["lab"]));
     assert_eq!(result["host"], "lab");
+    assert_eq!(result["inputs"]["reusable"], true);
     let declarations = result["declarations"].as_array().unwrap();
     assert_eq!(declarations.len(), 8);
     for (offset, user, greeting) in [(0, "alice", "hello"), (4, "bob", "bye")] {
@@ -314,4 +315,56 @@ fn applies_parameter_defaults_and_preserves_content_and_attribute_priorities() {
         file["attributes"]["mode"],
         serde_json::json!({"$dotm":"force","value":0o600})
     );
+}
+
+#[test]
+fn marks_untracked_ruby_reads_as_uncacheable() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "file '/tmp/demo', content: File.read('value')\n",
+    );
+    put(root, "value", "first");
+    let first = evaluation(&build(root, &["lab"]));
+    put(root, "value", "second");
+    let second = evaluation(&build(root, &["lab"]));
+
+    assert_ne!(
+        first["declarations"][0]["content"],
+        second["declarations"][0]["content"]
+    );
+    assert_eq!(first["inputs"]["reusable"], false);
+    assert_eq!(second["inputs"]["reusable"], false);
+
+    for script in [
+        "file '/tmp/demo', content: IO.binread('value')",
+        "file '/tmp/demo', content: File.open('value', &:read)",
+        "require 'time'; file '/tmp/demo', content: 'hi'",
+        "system('true', exception: true); file '/tmp/demo', content: 'hi'",
+        "file '/tmp/demo', content: template('config.erb')",
+    ] {
+        put(root, "hosts/lab.rb", script);
+        put(root, "hosts/lab/config.erb", "<%= File.read('value') %>");
+        let result = evaluation(&build(root, &["lab"]));
+        assert_eq!(result["inputs"]["reusable"], false, "{script}");
+    }
+}
+
+#[test]
+fn snapshots_feature_names_at_each_call() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "name = +'demo'; feature name; name.replace('other')\n",
+    );
+    put(root, "features/demo.rb", "packages 'git'\n");
+
+    let result = evaluation(&build(root, &["lab"]));
+    let declaration = &result["declarations"][0];
+    assert_eq!(declaration["source"]["path"], "features/demo.rb");
+    assert_eq!(declaration["feature_calls"][0]["name"], "demo");
 }

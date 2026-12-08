@@ -52,6 +52,8 @@ pub struct Inputs {
     // Paths are relative to the workspace. Values are SHA-256 of the bytes read.
     pub read_files: BTreeMap<String, String>,
     pub missing_paths: Vec<String>,
+    // Known Ruby input operations outside the DSL prevent reuse without evaluation.
+    pub reusable: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
