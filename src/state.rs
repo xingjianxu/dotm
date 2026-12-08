@@ -17,7 +17,7 @@ mod apply;
 mod withdrawal;
 pub(crate) use apply::ApplyStore;
 pub use withdrawal::ManagedSnapshot;
-pub(crate) use withdrawal::WithdrawalRecords;
+pub(crate) use withdrawal::{DeletionIntent, WithdrawalRecords};
 
 /// Create the singleton table as part of apply's state schema transaction.
 pub const HOST_BINDING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS host_binding (

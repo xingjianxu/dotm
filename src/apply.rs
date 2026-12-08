@@ -83,7 +83,26 @@ pub fn prepare_with_decisions<'a>(
         binding.as_deref(),
     )
     .map_err(config_error)?;
-    let managed = state.read_managed_snapshot();
+    let mut managed = state.read_managed_snapshot();
+    if let Some(lock) = &lock
+        && managed
+            .as_ref()
+            .is_ok_and(|snapshot| snapshot.has_deletion_intents)
+    {
+        let recovery_error = |error: io::Error| {
+            let permission_denied = error.kind() == io::ErrorKind::PermissionDenied;
+            PreflightError {
+                code: if permission_denied { 3 } else { 1 },
+                issue: Issue::message(error.to_string()),
+                permission_denied,
+            }
+        };
+        state.check_apply_writable().map_err(recovery_error)?;
+        let mut store = ApplyStore::open(state, lock)
+            .map_err(|error| config_error(config::Error::State(error)))?;
+        files::recover_withdrawals(&mut store).map_err(recovery_error)?;
+        managed = state.read_managed_snapshot();
+    }
     let managed_known = managed.is_ok();
     let mut plan = target::plan_with_snapshot(bundle, managed.as_ref().ok());
     if let Err(error) = managed {

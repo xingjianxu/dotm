@@ -439,3 +439,68 @@ fn withdrawing_last_declaration_defers_until_a_matching_confirmation() {
     assert_eq!(count("deletion_events"), 1);
     assert!(fixture.prepare(&empty).plan().delete_candidates.is_empty());
 }
+
+#[test]
+fn recovers_a_staged_deletion_after_its_event_transaction_fails() {
+    use dotm::target::withdrawal::{Decision, Decisions};
+
+    let fixture = Fixture::new();
+    let path = fixture.path("withdrawn");
+    let before = fixture.package(format!("file {path:?}, content: 'managed'\n"));
+    assert_eq!(fixture.prepare(&before).execute().exit_code, 0);
+    let withdrawn = fixture.package("# withdraw\n".to_owned());
+    let prepared = fixture.prepare(&withdrawn);
+    let decisions = Decisions::for_bundle(
+        withdrawn.sha256(),
+        vec![prepared.plan().delete_candidates[0].confirm(Decision::Delete)],
+    )
+    .unwrap();
+    let db = Connection::open(&fixture.state.database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_deletion_event BEFORE INSERT ON deletion_events
+         BEGIN SELECT RAISE(ABORT, 'injected deletion event recording failure'); END;",
+    )
+    .unwrap();
+    let outcome = prepared.execute_with_decisions(&decisions);
+    assert_eq!(outcome.exit_code, 1, "{:?}", outcome.plan);
+    assert!(!path.exists());
+    let (run, stage): (i64, String) = db
+        .query_row("SELECT run_id, stage FROM deletion_intents", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    let stage = fixture.path(&stage);
+    assert_eq!(fs::read(stage.join("entry")).unwrap(), b"managed");
+    let events = || {
+        db.query_row("SELECT count(*) FROM deletion_events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let last_success = || {
+        db.query_row("SELECT bundle_sha256 FROM last_success", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(events(), 0);
+    assert_eq!(last_success(), before.sha256());
+
+    db.execute_batch("DROP TRIGGER fail_deletion_event")
+        .unwrap();
+    let retry = fixture.prepare(&withdrawn);
+    assert!(retry.plan().delete_candidates.is_empty());
+    assert_eq!(retry.execute().exit_code, 0);
+    assert_eq!(events(), 1);
+    assert_eq!(last_success(), withdrawn.sha256());
+    assert!(!stage.exists());
+    assert_eq!(
+        db.query_row("SELECT run_id FROM deletion_events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        run,
+    );
+    assert_eq!(fixture.prepare(&withdrawn).execute().exit_code, 0);
+    assert_eq!(events(), 1);
+}

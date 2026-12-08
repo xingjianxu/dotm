@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use rusqlite::{Connection, Result};
 
 use super::{ManagedResources, ReadBindingError, StatePaths, table_exists};
+use crate::target::ResourceKind;
 use crate::target::withdrawal::PreviousAttributes;
 
 pub(super) const SCHEMA: &str = "
@@ -18,12 +19,31 @@ pub(super) const SCHEMA: &str = "
         run_id INTEGER NOT NULL REFERENCES apply_runs(id),
         path TEXT NOT NULL,
         PRIMARY KEY (run_id, path)
+    );
+    CREATE TABLE IF NOT EXISTS deletion_intents (
+        path TEXT PRIMARY KEY NOT NULL,
+        run_id INTEGER NOT NULL REFERENCES apply_runs(id),
+        kind TEXT NOT NULL CHECK (kind IN ('file', 'symlink')),
+        stage TEXT NOT NULL,
+        stage_identity TEXT NOT NULL,
+        object_identity TEXT NOT NULL
     );";
+
+pub(crate) struct DeletionIntent {
+    pub run: i64,
+    pub path: PathBuf,
+    pub kind: ResourceKind,
+    pub stage: String,
+    pub stage_identity: String,
+    pub object_identity: String,
+    pub committed: bool,
+}
 
 #[derive(Default)]
 pub struct ManagedSnapshot {
     pub(crate) resources: ManagedResources,
     pub(crate) withdrawals: WithdrawalRecords,
+    pub(crate) has_deletion_intents: bool,
 }
 
 #[derive(Default)]
@@ -43,10 +63,17 @@ impl StatePaths {
             let transaction = connection.unchecked_transaction()?;
             let resources = Self::managed_resources(&transaction)?;
             let withdrawals = WithdrawalRecords::read(&transaction)?;
+            let has_deletion_intents = table_exists(&transaction, "deletion_intents")?
+                && transaction.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM deletion_intents)",
+                    [],
+                    |row| row.get(0),
+                )?;
             transaction.commit()?;
             Ok(ManagedSnapshot {
                 resources,
                 withdrawals,
+                has_deletion_intents,
             })
         };
         read().map_err(|error| self.read_sqlite_error(error))

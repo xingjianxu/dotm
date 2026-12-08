@@ -152,6 +152,8 @@ with subprocess.Popen(["ssh", "-tt", "-F", config, "a", cmd],
                 decision = b"\n"
             elif mode in {"failure", "retry"} and name == "breakable":
                 decision = b"delete\n"
+            elif mode == "checkpoint" and name == "revert":
+                decision = b"delete\n"
             else:
                 decision = b"defer\n"
             child.stdin.write(decision)
@@ -251,6 +253,28 @@ for scope in a b; do
     if [[ $scope == b ]]; then args=(--host lab); fi
     result 0 "$scope-followup" on_a "dotm apply --sudo --json ${args[*]}"
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 3 ]]
+    before=$(sql "$scope" 'SELECT bundle_sha256 FROM last_success')
+    remote "admin-$scope" "sudo -n sqlite3 '$db'" <<'SQL'
+CREATE TRIGGER fail_deletion_event BEFORE INSERT ON deletion_events
+BEGIN SELECT RAISE(ABORT, 'acceptance event checkpoint'); END;
+SQL
+    code=0
+    python3 "$out/tty.py" "$config" "$scope" "$repo" "$(home "$scope")" checkpoint > "$out/$scope-checkpoint.txt" || code=$?
+    [[ $code == 1 ]]
+    rg -F 'acceptance event checkpoint' "$out/$scope-checkpoint.txt"
+    [[ $(sql "$scope" 'SELECT bundle_sha256 FROM last_success') == "$before" ]]
+    [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 3 ]]
+    stage=$(sql "$scope" 'SELECT stage FROM deletion_intents')
+    [[ $stage == .dotm-delete-* ]]
+    target "test ! -e '$(home "$scope")/$base/revert'"
+    [[ $(target cat "'$(home "$scope")/$base/$stage/entry'") == lower ]]
+    remote "admin-$scope" "sudo -n sqlite3 '$db' 'DROP TRIGGER fail_deletion_event'"
+    result 0 "$scope-recovered-event" on_a "dotm apply --sudo --json ${args[*]}"
+    target "test ! -e '$(home "$scope")/$base/$stage'"
+    [[ $(sql "$scope" 'SELECT count(*) FROM deletion_intents') == 0 ]]
+    [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 4 ]]
+    result 0 "$scope-recovered-followup" on_a "dotm apply --sudo --json ${args[*]}"
+    [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 4 ]]
     sql "$scope" 'SELECT run_id, path FROM deletion_events ORDER BY run_id, path' | tee "$out/$scope-events"
 done
 remote b 'if command -v ruby; then exit 1; fi; test ! -e ~/hosts; test ! -e ~/.local/share/dotm'

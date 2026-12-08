@@ -473,7 +473,7 @@ fn compare(
     }))
 }
 
-fn open_parent(path: &Path) -> io::Result<Option<fs::File>> {
+pub(crate) fn open_parent(path: &Path) -> io::Result<Option<fs::File>> {
     let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     let mut directory: fs::File = open("/", flags, Mode::empty())?.into();
     let mut logical = PathBuf::from("/");

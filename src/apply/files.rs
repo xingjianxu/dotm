@@ -15,7 +15,9 @@ use nix::unistd::{
     AccessFlags, Gid, Uid, UnlinkatFlags, faccessat, fchownat, getegid, geteuid, getgroups,
     symlinkat, unlinkat,
 };
+use sha2::{Digest, Sha256};
 
+use crate::state::{ApplyStore, DeletionIntent};
 use crate::target::withdrawal::{self, Candidate, Observed};
 use crate::target::{
     DesiredKind, DesiredResource, Issue, ResourceKind, ResourcePlan, backup_candidates,
@@ -205,16 +207,17 @@ pub(super) fn check_withdrawal_access(candidate: &Candidate) -> io::Result<()> {
 
 /// Claim the entry before checking its identity at the removal point. A check
 /// followed by unlinking the public name could remove a concurrent replacement.
-pub(super) fn remove_withdrawn(path: &Path, observed: &Observed) -> io::Result<bool> {
+pub(super) fn remove_withdrawn(
+    store: &mut ApplyStore<'_>,
+    run: i64,
+    path: &Path,
+    observed: &Observed,
+) -> io::Result<bool> {
     if !matches!(observed.kind(), ResourceKind::File | ResourceKind::Symlink) {
         return Ok(false);
     }
     let name = path.file_name().expect("candidate path has a file name");
-    let directory = open_child(
-        &observed.parent,
-        OsStr::new("."),
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY,
-    )?;
+    let directory = readable_parent(&observed.parent)?;
     let inode = match open_child(&directory, name, OBJECT_FLAGS) {
         Ok(inode) => inode,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -230,64 +233,189 @@ pub(super) fn remove_withdrawn(path: &Path, observed: &Observed) -> io::Result<b
         return Ok(false);
     }
     let stage = RemovalStage::new(&directory)?;
-    let entry = OsStr::new("entry");
+    let intent = DeletionIntent {
+        run,
+        path: path.to_owned(),
+        kind: observed.kind(),
+        stage: stage
+            .name
+            .to_str()
+            .expect("ASCII temporary path")
+            .to_owned(),
+        stage_identity: directory_identity(&fstat(&stage.private)?),
+        object_identity: renamed_identity(&actual),
+        committed: false,
+    };
+    store.start_deletion(&intent).map_err(io::Error::other)?;
+
     // An open descriptor pins the checked inode, even if the name is replaced.
     if !stat_at(&directory, name)?.is_some_and(|stat| same_state(&stat, &actual)) {
+        store.clear_deletion(path).map_err(io::Error::other)?;
         return Ok(false);
     }
     match renameat2(
         &directory,
         name,
         &stage.private,
-        entry,
+        STAGED_ENTRY,
         RenameFlags::RENAME_NOREPLACE,
     ) {
         Ok(()) => {}
-        Err(Errno::ENOENT) => return Ok(false),
-        Err(error) => return Err(error.into()),
-    }
-    let restore = || {
-        renameat2(
-            &stage.private,
-            entry,
-            &directory,
-            name,
-            RenameFlags::RENAME_NOREPLACE,
-        )
-        .map_err(|error| {
-            io::Error::other(format!(
-                "cannot restore the staged entry automatically: {error}; inspect {}",
-                path.with_file_name(&stage.name).join(entry).display()
-            ))
-        })
-    };
-    let still_confirmed = match stat_at(&stage.private, entry) {
-        Ok(moved) => moved.is_some_and(|moved| {
-            // Linux changes ctime when renaming. Check the other inode data.
-            same_inode(&moved, &actual)
-                && moved.st_mtime == actual.st_mtime
-                && moved.st_mtime_nsec == actual.st_mtime_nsec
-                && moved.st_size == actual.st_size
-                && moved.st_mode == actual.st_mode
-                && moved.st_uid == actual.st_uid
-                && moved.st_gid == actual.st_gid
-        }),
         Err(error) => {
-            restore()?;
-            return Err(error);
+            store.clear_deletion(path).map_err(io::Error::other)?;
+            return if error == Errno::ENOENT {
+                Ok(false)
+            } else {
+                Err(error.into())
+            };
         }
-    };
-    if !still_confirmed {
-        restore()?;
-        return Ok(false);
     }
-    if let Err(error) = unlinkat(&stage.private, entry, UnlinkatFlags::NoRemoveDir) {
-        restore()?;
-        return Err(error.into());
+    complete_removal(store, &intent, stage)
+}
+
+const STAGED_ENTRY: &str = "entry";
+const STAGING_PREFIX: &str = ".dotm-delete-";
+
+fn readable_parent(parent: &File) -> io::Result<File> {
+    open_child(
+        parent,
+        OsStr::new("."),
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY,
+    )
+}
+
+fn directory_identity(stat: &FileStat) -> String {
+    format!("{}:{}:{}", stat.st_dev, stat.st_ino, stat.st_uid)
+}
+
+fn renamed_identity(stat: &FileStat) -> String {
+    // Linux changes ctime when renaming. The preceding check includes ctime.
+    let mut hash = Sha256::new();
+    hash.update(stat.st_dev.to_le_bytes());
+    hash.update(stat.st_ino.to_le_bytes());
+    hash.update(stat.st_mtime.to_le_bytes());
+    hash.update(stat.st_mtime_nsec.to_le_bytes());
+    hash.update(stat.st_size.to_le_bytes());
+    hash.update(stat.st_mode.to_le_bytes());
+    hash.update(stat.st_uid.to_le_bytes());
+    hash.update(stat.st_gid.to_le_bytes());
+    hash.update(stat.st_nlink.to_le_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+fn complete_removal(
+    store: &mut ApplyStore<'_>,
+    intent: &DeletionIntent,
+    stage: RemovalStage<'_>,
+) -> io::Result<bool> {
+    let staged = stat_at(&stage.private, OsStr::new(STAGED_ENTRY))?;
+    if let Some(staged) = staged {
+        if renamed_identity(&staged) != intent.object_identity {
+            if intent.committed {
+                return Err(conflict(format!(
+                    "unexpected object in {}",
+                    intent.path.with_file_name(&stage.name).display()
+                )));
+            }
+            // A concurrent replacement at the public name must remain intact.
+            let name = intent.path.file_name().expect("validated target path");
+            renameat2(
+                &stage.private,
+                STAGED_ENTRY,
+                stage.parent,
+                name,
+                RenameFlags::RENAME_NOREPLACE,
+            )
+            .map_err(|error| {
+                io::Error::other(format!(
+                    "cannot restore the staged entry automatically: {error}; inspect {}",
+                    intent
+                        .path
+                        .with_file_name(&stage.name)
+                        .join(STAGED_ENTRY)
+                        .display()
+                ))
+            })?;
+        } else {
+            if !intent.committed {
+                // At this point the confirmed entry has left its final path. Keep
+                // it in the staging directory until SQLite commits the event.
+                stage.private.sync_all()?;
+                stage.parent.sync_all()?;
+                store
+                    .finish_withdrawal(intent.run, &intent.path, intent.kind, true)
+                    .map_err(io::Error::other)?;
+            }
+            unlinkat(&stage.private, STAGED_ENTRY, UnlinkatFlags::NoRemoveDir)?;
+            stage.private.sync_all()?;
+        }
     }
+    let removed = staged.is_some_and(|stat| renamed_identity(&stat) == intent.object_identity);
+    let parent = stage.parent;
     drop(stage);
-    directory.sync_all()?;
-    Ok(true)
+    parent.sync_all()?;
+    store
+        .clear_deletion(&intent.path)
+        .map_err(io::Error::other)?;
+    Ok(removed)
+}
+
+pub(super) fn recover_withdrawals(store: &mut ApplyStore<'_>) -> io::Result<()> {
+    for intent in store.pending_deletions().map_err(io::Error::other)? {
+        recover_withdrawal(store, &intent).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot recover withdrawal of {}: {error}",
+                    intent.path.display()
+                ),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn recover_withdrawal(store: &mut ApplyStore<'_>, intent: &DeletionIntent) -> io::Result<()> {
+    let name = OsStr::new(&intent.stage);
+    if !withdrawal::valid_path(&intent.path)
+        || !intent.stage.starts_with(STAGING_PREFIX)
+        || Path::new(name).file_name() != Some(name)
+        || name.as_encoded_bytes().contains(&0)
+    {
+        return Err(conflict("invalid stored withdrawal intent"));
+    }
+    let Some(parent) = crate::target::open_parent(&intent.path)? else {
+        return store.clear_deletion(&intent.path).map_err(io::Error::other);
+    };
+    let parent = readable_parent(&parent)?;
+    let private = match open_child(
+        &parent,
+        name,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW,
+    ) {
+        Ok(private) => private,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return store.clear_deletion(&intent.path).map_err(io::Error::other);
+        }
+        Err(error) => return Err(error),
+    };
+    let info = fstat(&private)?;
+    if directory_identity(&info) != intent.stage_identity || info.st_mode & 0o077 != 0 {
+        return Err(conflict(format!(
+            "withdrawal staging directory changed: {}",
+            intent.path.with_file_name(name).display()
+        )));
+    }
+    complete_removal(
+        store,
+        intent,
+        RemovalStage {
+            parent: &parent,
+            name: name.to_owned(),
+            private,
+        },
+    )?;
+    Ok(())
 }
 
 struct RemovalStage<'a> {
@@ -299,12 +427,16 @@ struct RemovalStage<'a> {
 impl<'a> RemovalStage<'a> {
     fn new(parent: &'a File) -> io::Result<Self> {
         let staged = tempfile::Builder::new()
-            .prefix(".dotm-delete-")
+            .prefix(STAGING_PREFIX)
             .disable_cleanup(true)
             .make_in(fd_path(parent), |path| {
                 let name = path.file_name().expect("temporary path has a file name");
                 mkdirat(parent, name, Mode::S_IRWXU)?;
-                open_child(parent, name, DIRECTORY_FLAGS)
+                open_child(
+                    parent,
+                    name,
+                    OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW,
+                )
             })?;
         let (private, path) = staged.into_parts();
         let name = path
