@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -17,6 +17,7 @@ use nix::unistd::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::secrets::workspace::{encrypt_into, encryptor};
 use crate::state::{ApplyStore, DeletionIntent};
 use crate::target::withdrawal::{self, Candidate, Observed};
 use crate::target::{
@@ -176,6 +177,11 @@ pub(super) fn execute(
                 .as_ref()
                 .filter(|stat| needs_backup(resource, stat))
                 .map(|stat| {
+                    let backup_key = resource
+                        .backup_recipients
+                        .as_deref()
+                        .map(encryptor)
+                        .transpose()?;
                     save_backup(
                         &directory,
                         synced_directory,
@@ -183,6 +189,7 @@ pub(super) fn execute(
                         stat,
                         &desired.path,
                         declared,
+                        backup_key,
                     )
                 })
                 .transpose()
@@ -673,14 +680,6 @@ fn open_regular(directory: &File, name: &OsStr, stat: &FileStat) -> io::Result<F
     File::open(fd_path(&inode))
 }
 
-fn file_bytes(directory: &File, name: &OsStr, stat: &FileStat) -> io::Result<Vec<u8>> {
-    let mut file = open_regular(directory, name, stat)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    ensure_current(&file, stat)?;
-    Ok(bytes)
-}
-
 fn needs_replacement(
     resource: &ResourcePlan,
     directory: &File,
@@ -693,12 +692,13 @@ fn needs_replacement(
         return Err(conflict("refusing to replace a special filesystem object"));
     }
     let replace = match (desired, kind) {
-        (
-            DesiredKind::File {
-                content: Some(bytes),
-            },
-            ResourceKind::File,
-        ) => file_bytes(directory, name, stat)? != *bytes,
+        (desired, ResourceKind::File) if desired.file_contents().is_some() => {
+            let file = open_regular(directory, name, stat)?;
+            let same =
+                crate::target::sensitive::matches_bytes(&file, desired.file_contents().unwrap())?;
+            ensure_current(&file, stat)?;
+            !same
+        }
         (DesiredKind::File { content: None }, ResourceKind::File) => false,
         (DesiredKind::File { content: None }, _) => {
             return Err(conflict("creating or replacing a file requires content"));
@@ -715,7 +715,7 @@ fn needs_replacement(
                 "an unplanned ordinary file would require a backup",
             ));
         }
-        if !matches!(desired, DesiredKind::File { .. }) {
+        if desired.kind() != ResourceKind::File {
             drop(open_regular(directory, name, stat)?);
         }
     }
@@ -771,6 +771,7 @@ fn save_backup<'a>(
     original: &FileStat,
     path: &Path,
     declared: &BTreeSet<PathBuf>,
+    backup_key: Option<age::Encryptor>,
 ) -> io::Result<SavedBackup<'a>> {
     let mut source = open_regular(directory, name, original)?;
     for candidate in backup_candidates(path, declared) {
@@ -791,7 +792,12 @@ fn save_backup<'a>(
         // A failed attempt can leave an occupied name. Unlinking a name in a
         // writable directory could remove another writer's replacement entry.
         let state = (|| {
-            io::copy(&mut source, &mut file)?;
+            match backup_key {
+                Some(encryptor) => encrypt_into(&mut source, &mut file, encryptor)?,
+                None => {
+                    io::copy(&mut source, &mut file)?;
+                }
+            }
             ensure_current(&source, original)?;
             set_attributes(&file, backup_attributes(original))?;
             let ready = fstat(&file)?;
@@ -1030,18 +1036,12 @@ fn replace<'a>(
         OFlag::O_RDONLY | OFlag::O_DIRECTORY,
     )?;
     let mut staged = Staged::prepare(directory, kind)?;
-    match kind {
-        DesiredKind::File {
-            content: Some(bytes),
-        } => {
-            staged.file.write_all(bytes)?;
-            set_attributes(&staged.file, attrs)?;
-            staged.file.sync_all()?;
-        }
-        DesiredKind::Directory | DesiredKind::Symlink { .. } => {
-            set_attributes(&staged.file, attrs)?
-        }
-        DesiredKind::File { content: None } => unreachable!(),
+    if let Some(bytes) = kind.file_contents() {
+        staged.file.write_all(bytes)?;
+    }
+    set_attributes(&staged.file, attrs)?;
+    if kind.kind() == ResourceKind::File {
+        staged.file.sync_all()?;
     }
     let backup = create_backup(&synced_directory)?;
     let result = staged.publish(name, current, backup.as_ref());
@@ -1071,7 +1071,7 @@ impl<'a> Staged<'a> {
                     .file_name()
                     .ok_or_else(|| io::Error::other("temporary file has no name"))?;
                 Ok(match kind {
-                    DesiredKind::File { .. } => {
+                    DesiredKind::File { .. } | DesiredKind::Sensitive(_) => {
                         create_exclusive_file(directory, name, Mode::S_IRUSR | Mode::S_IWUSR)?
                     }
                     DesiredKind::Directory => {
@@ -1278,6 +1278,7 @@ mod tests {
             change: Change::Add,
             diff: Vec::new(),
             backup_path: None,
+            backup_recipients: None,
         }
     }
 
@@ -1403,6 +1404,7 @@ mod tests {
                     &original,
                     &path,
                     &BTreeSet::new(),
+                    None,
                 )?;
                 fs::rename(&backup.path, &moved)?;
                 Ok(Some(backup))

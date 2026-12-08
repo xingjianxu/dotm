@@ -12,6 +12,10 @@ pub(super) const SCHEMA: &str = "
         path TEXT PRIMARY KEY NOT NULL REFERENCES managed_resources(path) ON DELETE CASCADE,
         fingerprint TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS sensitive_paths (
+        path TEXT PRIMARY KEY NOT NULL,
+        recipients TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS pending_withdrawals (
         path TEXT PRIMARY KEY NOT NULL REFERENCES managed_resources(path) ON DELETE CASCADE
     );
@@ -51,6 +55,7 @@ pub(crate) struct WithdrawalRecords {
     pub fingerprints: BTreeMap<PathBuf, String>,
     pub pending: BTreeSet<PathBuf>,
     pub previous: BTreeMap<PathBuf, PreviousAttributes>,
+    pub sensitive: BTreeMap<PathBuf, Vec<String>>,
 }
 
 impl StatePaths {
@@ -95,6 +100,24 @@ impl WithdrawalRecords {
             records.fingerprints = statement
                 .query_map([], |row| {
                     Ok((PathBuf::from(row.get::<_, String>(0)?), row.get(1)?))
+                })?
+                .collect::<Result<_>>()?;
+        }
+        if table_exists(connection, "sensitive_paths")? {
+            let mut statement =
+                connection.prepare("SELECT path, recipients FROM sensitive_paths")?;
+            records.sensitive = statement
+                .query_map([], |row| {
+                    let path = PathBuf::from(row.get::<_, String>(0)?);
+                    let recipients: String = row.get(1)?;
+                    let recipients = serde_json::from_str(&recipients).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            1,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?;
+                    Ok((path, recipients))
                 })?
                 .collect::<Result<_>>()?;
         }

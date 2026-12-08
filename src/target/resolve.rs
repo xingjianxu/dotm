@@ -14,7 +14,7 @@ use super::{
 
 type FileDeclaration = Declaration<BlobContent>;
 
-const SENSITIVE_CONTENT_UNAVAILABLE: &str = "sensitive file materialization is unavailable";
+const SECRET_ATTRIBUTE: &str = "secret";
 
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
 enum Rank {
@@ -373,21 +373,25 @@ fn check_possible_types<'group, 'declaration: 'group>(
         }
     }
     report.errors.extend(probe.errors);
-    if let Some(issue) = sensitive_blocker {
-        report.incomplete(issue, false);
+    if let Some((issue, permission_denied)) = sensitive_blocker {
+        report.incomplete(issue, permission_denied);
     }
     Some(shape)
 }
 
-fn take_sensitive_blocker(probe: &mut Plan) -> Option<Issue> {
+fn take_sensitive_blocker(probe: &mut Plan) -> Option<(Issue, bool)> {
     if !probe.errors.is_empty() {
         return None;
     }
     let index = probe
         .incomplete_reasons
         .iter()
-        .position(|issue| issue.message == SENSITIVE_CONTENT_UNAVAILABLE)?;
-    Some(probe.incomplete_reasons.swap_remove(index))
+        .position(|issue| issue.attribute == Some(SECRET_ATTRIBUTE))?;
+    let permission_denied = probe.needs_privilege();
+    Some((
+        probe.incomplete_reasons.swap_remove(index),
+        permission_denied,
+    ))
 }
 
 fn select_type(path: &Path, all: &[Located<'_>]) -> Result<Option<Selection<ResourceKind>>, Issue> {
@@ -462,7 +466,7 @@ fn merge(
                     })
                 })
                 .collect::<Vec<_>>();
-            let content = match select(&contents, path, "content", &mut sources, report).copied() {
+            match select(&contents, path, "content", &mut sources, report).copied() {
                 Some(BlobData::Plain { blob }) => {
                     let Some(bytes) = bundle.blobs.get(blob) else {
                         let mut issue = Issue::at(path, "content", "missing verified content");
@@ -470,17 +474,23 @@ fn merge(
                         report.errors.push(issue);
                         return None;
                     };
-                    Some(bytes.clone())
+                    DesiredKind::File {
+                        content: Some(bytes.clone()),
+                    }
                 }
-                Some(BlobData::Sensitive { .. }) => {
-                    let mut issue = Issue::at(path, "content", SENSITIVE_CONTENT_UNAVAILABLE);
-                    issue.sources = sources["content"].clone();
-                    report.incomplete(issue, false);
-                    return None;
+                Some(BlobData::Sensitive { secret_parts }) => {
+                    match super::sensitive::materialize(bundle, secret_parts) {
+                        Ok(contents) => DesiredKind::Sensitive(contents),
+                        Err((message, permission_denied)) => {
+                            let mut issue = Issue::at(path, SECRET_ATTRIBUTE, message);
+                            issue.sources = sources["content"].clone();
+                            report.incomplete(issue, permission_denied);
+                            return None;
+                        }
+                    }
                 }
-                None => None,
-            };
-            DesiredKind::File { content }
+                None => DesiredKind::File { content: None },
+            }
         }
         ResourceKind::Directory => DesiredKind::Directory,
         ResourceKind::Symlink => {
