@@ -139,6 +139,24 @@ env 'DOTM24_SCOPE', 'system'
 systemd_unit 'dotm24-system.service', environment: { 'DOTM24_UNIT' => 'unit' }
 RUBY
                 ;;
+            new-reference)
+                printf '%s\n' 'file "/etc/pam.d/dotm24-preview", content: "session substack dotm-env-session\n", mode: 0o644'
+                ;;
+            new-symlink)
+                echo 'symlink "/etc/pam.d/dotm24-preview", to: "dotm-env-session"'
+                ;;
+            new-deferred)
+                cat <<'RUBY'
+ensure_user 'dotm24preview'
+file '/etc/pam.d/dotm24-preview', owner: 'dotm24preview', content: '# unresolved file owner'
+RUBY
+                ;;
+            new-local-override)
+                cat <<'RUBY'
+file '/usr/lib/pam.d/dotm24-preview', content: "session substack dotm-env-session\n", mode: 0o644
+file '/etc/pam.d/dotm24-preview', content: "# independent service\n", mode: 0o644
+RUBY
+                ;;
             empty) echo '# No remaining environment declarations' ;;
         esac
     } | on_a 'cat > hosts/lab.rb'
@@ -242,6 +260,22 @@ grep -F 'outside the managed marker still references' "$out/manual-reference-con
 pam_snapshot > "$out/manual-reference-after"
 cmp "$out/manual-reference-before" "$out/manual-reference-after"
 root b 'cp -p /run/dotm-env24/whole-login /etc/pam.d/login'
+pam_snapshot > "$out/planned-reference-before"
+root b 'test ! -e /etc/pam.d/dotm24-preview'
+manifest new-reference
+record 4 planned-reference-conflict-b plan_b
+grep -F 'outside the managed marker still references' "$out/planned-reference-conflict-b.err"
+manifest new-symlink
+record 3 planned-reference-unknown-b plan_b
+grep -F 'cannot verify final PAM stack during environment withdrawal' "$out/planned-reference-unknown-b.err"
+manifest new-deferred
+record 3 planned-reference-deferred-b plan_b
+grep -F 'cannot verify final PAM stack during environment withdrawal' "$out/planned-reference-deferred-b.err"
+manifest new-local-override
+record 0 planned-local-override-b plan_b
+root b 'test ! -e /etc/pam.d/dotm24-preview && test ! -L /etc/pam.d/dotm24-preview && test ! -e /usr/lib/pam.d/dotm24-preview && ! id dotm24preview'
+pam_snapshot > "$out/planned-reference-after"
+cmp "$out/planned-reference-before" "$out/planned-reference-after"
 manifest lower
 record 0 lower-a apply_a
 record 0 lower-b apply_b

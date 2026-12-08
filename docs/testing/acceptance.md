@@ -63,7 +63,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 1. 声明、解析及显式执行 | 从简写主机入口启用嵌套 feature，构建并检查真实清单。以不同家目录的 Alice、Bob 验证同名覆盖、两个强制值冲突、空值、普通字面值，以及 `PATH` 的整表替换、`prepend`/`append` 叠加与 `mkfirst`/`mklast` 排序去重。运行 `dotm env exec` 启动探针，按字节核对普通变量、重组后的 `PATH`、argv、实际 UID 和退出状态。在无 Ruby、无配置仓库的 VM-B 使用同一探针。 |
 | 2. systemd 两级环境 | 使用真实的系统服务与两名用户的服务运行探针。Alice 得到用户覆盖及 `PATH` 前插/后插结果，Bob 得到系统默认值，专用键只出现在指定服务。覆盖 `linger` 已开、用户管理器当前离线、有自定义 XDG 目录的情况。重载前已运行的进程保留旧值，新进程得到新值；再执行一次 apply 不重写或重复重载。 |
 | 3. 新登录会话（Arch 白名单 PAM） | 在 KVM 验证仅存在 `/usr/lib/pam.d/` 厂商只读文件时正确复制到 `/etc/pam.d/` 后接入标记块。新建 TTY 登录、SSH 交互登录及 `ssh lab printenv EDITOR` 的单命令会话，分别以 Bash、Zsh、Fish 作为账号 shell；使用真实显示管理器登录一次，从桌面菜单启动探针。明确区分 PAM 会话阶段值与 Arch `/etc/login.defs`、`/etc/profile` 改写 `PATH` 后的登录 shell 最终值。使用 `scripts/kvm/lab.sh up <run-id> --desktop b` 和 `tests/e2e/pam.sh /data/dotm/runs/<run-id>` 复验；独立客体需先安装本轮同一原生包。对非白名单服务、非标准自定义 PAM 栈、关闭 `UsePAM` 设置反例，验证报错并输出手工接入指引且不改动原文件。 |
-| 4. 撤回和中断恢复 | 分别撤回用户覆盖、最后一个系统键、单个 PAM 服务及 unit 的最后一个专用键。模拟值文件写后、接入登录入口前和重载前中断；复跑只补缺项。检查 `.bak`、手改 PAM 标记冲突、无关配置保留、用户选择保留空文件及错误 unit 的诊断。 |
+| 4. 撤回和中断恢复 | 分别撤回用户覆盖、最后一个系统键、单个 PAM 服务及 unit 的最后一个专用键。模拟值文件写后、接入登录入口前和重载前中断；复跑只补缺项。检查 `.bak`、手改 PAM 标记冲突、无关配置保留、用户选择保留空文件及错误 unit 的诊断。只读预览检查同包新增的 PAM 引用、无法确认的 PAM 栈及本地同名配置对厂商配置的覆盖。 |
 
 探针直接读取目标进程的环境和参数，用测试变量产生 JSON，只记录指定键。仓库保存探针、KVM 生成脚本和期望值。复用[KVM 测试环境](kvm.md#kvm)两台 Arch 虚拟机，桌面测试在带显示管理器的单独覆盖盘运行；镜像、实测记录和故障现场存入 `/data/dotm/runs/<run-id>/`。运行结果按入口、账号、shell、变量名分别判定，文件成功生成不能代替端到端结果。
 

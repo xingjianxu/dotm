@@ -646,18 +646,32 @@ fn retained_environment_references(text: &str) -> BTreeSet<PathBuf> {
 
 pub(super) fn check_retirement_references(
     desired: &BTreeMap<PathBuf, Option<ResolvedResource>>,
+    history: Option<&WithdrawalRecords>,
     report: &mut Plan,
 ) {
+    // Pending accounts postpone publication planning. Check PAM consumers
+    // against known generated paths before apply can create those accounts.
+    let deferred_retirements = history
+        .filter(|_| !report.deferred_resources.is_empty())
+        .into_iter()
+        .flat_map(|history| history.environment_files.keys())
+        .filter(|path| !desired.contains_key(*path));
     let retiring: BTreeSet<_> = report
         .neutral_environment_files
         .keys()
         .chain(report.inert_environment_files.iter())
+        .chain(deferred_retirements)
         .filter(|path| *path == Path::new(SESSION) || path.starts_with(DATA))
         .cloned()
         .collect();
     if retiring.is_empty() {
         return;
     }
+    let deferred: BTreeSet<_> = report
+        .deferred_resources
+        .iter()
+        .map(|resource| resource.path.clone())
+        .collect();
     let mut services = BTreeMap::new();
     for root in [VENDOR, LOCAL] {
         match fs::read_dir(root) {
@@ -683,6 +697,15 @@ pub(super) fn check_retirement_references(
                 error.kind() == io::ErrorKind::PermissionDenied,
             ),
         }
+        for path in desired.keys().chain(&deferred) {
+            if path.parent() == Some(Path::new(root))
+                && let Some(name) = path
+                    .file_name()
+                    .filter(|name| name.to_str().is_some_and(valid_service_name))
+            {
+                services.insert(name.to_owned(), path.clone());
+            }
+        }
     }
     for path in services.into_values() {
         if path == Path::new(SESSION) {
@@ -690,22 +713,21 @@ pub(super) fn check_retirement_references(
             // retirement. It is not an independent consumer of the old data.
             continue;
         }
-        let planned = desired
-            .get(&path)
-            .and_then(|resource| resource.as_ref())
-            .and_then(|resource| match resource {
-                ResolvedResource::Complete(resource) => match &resource.kind {
-                    DesiredKind::File {
-                        content: Some(content),
-                    } => Some(content.clone()),
-                    _ => None,
-                },
-                _ => None,
-            });
         let read = || -> io::Result<Option<String>> {
-            let content = match planned {
-                Some(content) => Some(content),
-                None => read_trusted(&path)?,
+            let unknown =
+                || io::Error::other("cannot verify final PAM stack during environment withdrawal");
+            let content = match (desired.get(&path), deferred.contains(&path)) {
+                (None, false) => read_trusted(&path)?,
+                (Some(Some(ResolvedResource::Complete(resource))), false) => {
+                    let bytes = match &resource.kind {
+                        DesiredKind::File { content: None } => {
+                            read_trusted(&path)?.ok_or_else(unknown)?
+                        }
+                        kind => kind.file_contents().ok_or_else(unknown)?.to_vec(),
+                    };
+                    Some(bytes)
+                }
+                _ => return Err(unknown()),
             };
             content
                 .map(|bytes| String::from_utf8(bytes).map_err(io::Error::other))
