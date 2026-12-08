@@ -130,9 +130,15 @@ esac
 fn decrypt_rejects_non_age_input_without_creating_output() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    fs::write(root.join("plain.bak"), b"not an age file").unwrap();
+    successful(
+        dotm(root)
+            .args(["key", "init", "-i", "keys.txt"])
+            .output()
+            .unwrap(),
+    );
+    fs::write(root.join("plain.bak"), b"not an age file\n".repeat(4)).unwrap();
     let output = dotm(root)
-        .args(["decrypt", "plain.bak", "-o", "restored"])
+        .args(["decrypt", "plain.bak", "-i", "keys.txt", "-o", "restored"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));

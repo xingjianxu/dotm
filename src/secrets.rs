@@ -8,6 +8,7 @@ use age::secrecy::ExposeSecret;
 use nix::unistd::{User, geteuid};
 use zeroize::Zeroizing;
 
+mod cancel;
 mod private_file;
 
 pub use private_file::edit_private;
@@ -78,7 +79,7 @@ pub fn init(path: &Path) -> io::Result<String> {
     let identity = age::x25519::Identity::generate();
     let encoded = identity.to_string();
     let public = identity.to_public().to_string();
-    private_file::create(path, true, |file| {
+    private_file::create(path, true, |file, _| {
         writeln!(file, "{}", encoded.expose_secret())
     })
     .map_err(|error| path_error(path, error))?;
@@ -123,9 +124,11 @@ pub fn decrypt(
     }
 }
 
-pub fn decrypt_to_file(input: impl Read, identities: &[Identity], output: &Path) -> io::Result<()> {
-    private_file::create(output, false, |file| decrypt(input, identities, file))
-        .map_err(|error| path_error(output, error))
+pub fn decrypt_to_file(input: File, identities: &[Identity], output: &Path) -> io::Result<()> {
+    private_file::create(output, false, |file, cancellation| {
+        decrypt(cancellation.reader(input)?, identities, file)
+    })
+    .map_err(|error| path_error(output, error))
 }
 
 fn read_identity_bytes(file: &File) -> io::Result<Zeroizing<Vec<u8>>> {

@@ -1,19 +1,25 @@
 use std::env;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, RenameFlags, open, openat, renameat2};
+use nix::sys::signal::{Signal, killpg};
 use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat};
-use nix::unistd::{Gid, Uid, fchown, geteuid};
+use nix::sys::termios::{SetArg, Termios, tcgetattr, tcsetattr};
+use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
+use nix::unistd::{Gid, Pid, Uid, fchown, geteuid, getpgrp, tcgetpgrp, tcsetpgrp};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
+
+use super::cancel::Cancellation;
 
 const PRIVATE_FILE_MODE: u32 = 0o600;
 
@@ -29,17 +35,18 @@ pub(super) fn open_identity(path: &Path) -> io::Result<File> {
 pub(super) fn create(
     path: &Path,
     create_parent: bool,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
+    write: impl FnOnce(&mut File, &Cancellation) -> io::Result<()>,
 ) -> io::Result<()> {
     let destination = Destination::open(path, create_parent)?;
     if destination.stat()?.is_some() {
         return Err(io::Error::from(io::ErrorKind::AlreadyExists));
     }
+    let cancellation = Cancellation::watch()?;
     let staging = private_directory(&destination.parent)?;
     let mut pending = new_private_file(&staging.entry("pending"))?;
-    write(&mut pending)?;
+    write(&mut pending, &cancellation)?;
     pending.sync_all()?;
-    destination.publish_new(&staging)
+    destination.publish_new(&staging, &cancellation)
 }
 
 pub(super) fn edit(
@@ -60,12 +67,22 @@ pub(super) fn edit(
         }
         None => Zeroizing::new(Vec::new()),
     };
-    let after = edit_private(&destination.parent, &before, |file| read(&file))?;
+    let cancellation = Cancellation::watch()?;
+    let after = edit_with_cancellation(&destination.parent, &before, &cancellation, |file| {
+        read(&file)
+    })?;
     validate(&after)?;
 
     // Lock the stable directory inode so other dotm writers can edit concurrently
     // but cannot both commit from the same snapshot.
-    destination.parent.lock()?;
+    loop {
+        cancellation.check()?;
+        match destination.parent.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) => cancellation.wait_briefly()?,
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+    }
     destination.check_parent()?;
     if !same_optional_version(destination.stat()?.as_ref(), original.as_ref()) {
         return Err(concurrent_edit());
@@ -88,8 +105,8 @@ pub(super) fn edit(
     }
     pending.sync_all()?;
     match original.as_ref() {
-        Some(original) => destination.replace(&staging, &pending, original),
-        None => destination.publish_new(&staging),
+        Some(original) => destination.replace(&staging, &pending, original, &cancellation),
+        None => destination.publish_new(&staging, &cancellation),
     }
 }
 
@@ -100,6 +117,17 @@ pub fn edit_private<T>(
     initial: &[u8],
     finish: impl FnOnce(File) -> io::Result<T>,
 ) -> io::Result<T> {
+    let cancellation = Cancellation::watch()?;
+    edit_with_cancellation(directory, initial, &cancellation, finish)
+}
+
+fn edit_with_cancellation<T>(
+    directory: &File,
+    initial: &[u8],
+    cancellation: &Cancellation,
+    finish: impl FnOnce(File) -> io::Result<T>,
+) -> io::Result<T> {
+    cancellation.check()?;
     let staging = private_directory(directory)?;
     let path = staging.entry("edit");
     let mut copy = new_private_file(&path)?;
@@ -123,26 +151,7 @@ pub fn edit_private<T>(
     // keeps the copy accessible if its parent has moved before the child runs.
     command.arg(staging.editor_path());
 
-    // Interactive editors get the terminal. A caller capturing dotm's streams
-    // does not receive what an external editor might print about the file.
-    match OpenOptions::new().read(true).write(true).open("/dev/tty") {
-        Ok(tty) => {
-            command
-                .stdin(tty.try_clone()?)
-                .stdout(tty.try_clone()?)
-                .stderr(tty);
-        }
-        Err(_) => {
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-    }
-    if !command
-        .status()
-        .map_err(|error| io::Error::other(format!("cannot start editor: {error}")))?
-        .success()
-    {
-        return Err(io::Error::other("editor did not exit successfully"));
-    }
+    run_editor(command, cancellation)?;
 
     let file = OpenOptions::new()
         .read(true)
@@ -152,7 +161,114 @@ pub fn edit_private<T>(
     if file.metadata()?.nlink() != 1 {
         return Err(io::Error::other("editor copy has multiple hard links"));
     }
-    finish(file)
+    cancellation.check()?;
+    let edited = finish(file)?;
+    cancellation.check()?;
+    Ok(edited)
+}
+
+fn run_editor(mut command: Command, cancellation: &Cancellation) -> io::Result<()> {
+    let terminal = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok();
+    if let Some(tty) = terminal.as_ref() {
+        command
+            .stdin(tty.try_clone()?)
+            .stdout(tty.try_clone()?)
+            .stderr(tty.try_clone()?);
+    } else {
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    command.process_group(0);
+    cancellation.restore_child_mask(&mut command);
+    cancellation.check()?;
+
+    let mut foreground = EditorForeground::new(terminal);
+    let mut editor = Editor::start(&mut command)?;
+    foreground.give_to(editor.group)?;
+    loop {
+        cancellation.check()?;
+        // Observe exit without reaping so the process group ID stays reserved
+        // until we finish any cancellation or failure cleanup.
+        match waitid(
+            Id::Pid(editor.group),
+            WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
+        )? {
+            WaitStatus::StillAlive => cancellation.wait_briefly()?,
+            WaitStatus::Exited(_, 0) => {
+                cancellation.check()?;
+                editor.child.wait()?;
+                editor.finished = true;
+                return Ok(());
+            }
+            _ => return Err(io::Error::other("editor did not exit successfully")),
+        }
+    }
+}
+
+struct Editor {
+    child: Child,
+    group: Pid,
+    finished: bool,
+}
+
+impl Editor {
+    fn start(command: &mut Command) -> io::Result<Self> {
+        let child = command
+            .spawn()
+            .map_err(|error| io::Error::other(format!("cannot start editor: {error}")))?;
+        Ok(Self {
+            group: Pid::from_raw(child.id() as i32),
+            child,
+            finished: false,
+        })
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = killpg(self.group, Signal::SIGKILL);
+            let _ = self.child.wait();
+        }
+    }
+}
+
+struct EditorForeground {
+    tty: Option<File>,
+    editor: Option<(Pid, Termios)>,
+}
+
+impl EditorForeground {
+    fn new(tty: Option<File>) -> Self {
+        Self { tty, editor: None }
+    }
+
+    fn give_to(&mut self, group: Pid) -> io::Result<()> {
+        if let Some(tty) = &self.tty
+            && tcgetpgrp(tty)? == getpgrp()
+        {
+            let settings = tcgetattr(tty)?;
+            tcsetpgrp(tty, group)?;
+            self.editor = Some((group, settings));
+            // The editor may have attempted a terminal read before tcsetpgrp.
+            let _ = killpg(group, Signal::SIGCONT);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for EditorForeground {
+    fn drop(&mut self) {
+        if let (Some(tty), Some((editor, settings))) = (&self.tty, &self.editor)
+            && tcgetpgrp(tty) == Ok(*editor)
+        {
+            let _ = tcsetpgrp(tty, getpgrp());
+            let _ = tcsetattr(tty, SetArg::TCSANOW, settings);
+        }
+    }
 }
 
 struct Destination<'a> {
@@ -215,8 +331,13 @@ impl<'a> Destination<'a> {
         Ok(())
     }
 
-    fn publish_new(&self, staging: &PrivateDirectory) -> io::Result<()> {
+    fn publish_new(
+        &self,
+        staging: &PrivateDirectory,
+        cancellation: &Cancellation,
+    ) -> io::Result<()> {
         self.check_parent()?;
+        cancellation.check()?;
         renameat2(
             &staging.directory,
             "pending",
@@ -232,6 +353,7 @@ impl<'a> Destination<'a> {
         staging: &PrivateDirectory,
         pending: &File,
         expected: &FileStat,
+        cancellation: &Cancellation,
     ) -> io::Result<()> {
         self.check_parent()?;
         if !self
@@ -250,6 +372,7 @@ impl<'a> Destination<'a> {
                 RenameFlags::RENAME_EXCHANGE,
             )
         };
+        cancellation.check()?;
         exchange()?;
 
         // Exchange changes ctime. Confirm that it moved the expected inode and
