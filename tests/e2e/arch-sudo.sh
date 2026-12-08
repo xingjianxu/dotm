@@ -117,9 +117,9 @@ invoke 1 no-terminal at_workspace "$member" /usr/bin/dotm apply --json
 grep -q 'a password is required' "$base/no-terminal.err"
 [[ ! -e /etc/dotm/issue7-admin && $(attempts) == $((before + 1)) ]]
 
-# Use an actual controlling terminal to test sudo authentication while dotm's
-# privileged child's stdin is still reserved for the bundle.
-authenticate() {
+# Use a controlling terminal for authentication and withdrawal decisions while
+# the privileged child's stdin is reserved for the bundle.
+interactive_apply() {
     python3 - "$base" "$member" "$1" <<'PY'
 import errno
 import fcntl
@@ -138,10 +138,15 @@ pid, tty = pty.fork()
 if pid == 0:
     os.chdir(f"{base}/{user}")
     os.environ["LC_ALL"] = "C"
-    os.execvp("runuser", ["runuser", "-u", user, "--", "/usr/bin/dotm", "apply", "--json"])
+    command = ["/usr/bin/dotm", "apply", "--json"]
+    if mode == "retire":
+        os.execv(command[0], command)
+    os.execvp("runuser", ["runuser", "-u", user, "--", *command])
 
 output = b""
 answered = False
+withdrawal_prompt = b"[K]eep (default), [d]elete, [s]kip for now? "
+kept = 0
 deadline = time.monotonic() + 30
 try:
     while True:
@@ -158,7 +163,7 @@ try:
         if not data:
             break
         output += data
-        if not answered and b"password for" in output:
+        if mode != "retire" and not answered and b"password for" in output:
             answered = True
             with open("/run/dotm/apply.lock", "rb") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -172,6 +177,10 @@ try:
                 Path(base, "digest-at-prompt").write_text(original)
                 package.write_bytes(b"replacement while sudo was waiting")
                 os.write(tty, Path(base, "password").read_bytes())
+        while kept < output.count(withdrawal_prompt):
+            assert mode != "cancel" and (answered or mode == "retire"), output
+            os.write(tty, b"k\n")
+            kept += 1
 except BaseException:
     os.killpg(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
@@ -181,22 +190,29 @@ finally:
 
 _, status = os.waitpid(pid, 0)
 Path(base, f"{mode}.terminal.log").write_bytes(output)
-assert answered, output
+assert answered == (mode != "retire"), output
 if mode == "cancel":
-    assert status != 0, output
+    assert status != 0 and kept == 0, output
 else:
     assert status == 0, output
     result = next(json.loads(line) for line in output.splitlines() if line.startswith(b'{"schema_version"'))
     host = result["hosts"][0]
-    assert host["status"] == "succeeded" and host["bundle_sha256"] == original, result
+    assert host["status"] == "succeeded" and kept == 2, result
+    if mode == "approve":
+        assert host["bundle_sha256"] == original, result
+        paths = [f"/home/{user}/.dotm-issue7-member", "/home/dotm_outside/.dotm-issue7-outside"]
+    else:
+        paths = ["/etc/dotm/issue7-admin", "/home/dotm_outside/.dotm-issue7-restricted-state"]
+    assert host.get("withdrawal_results") == dict.fromkeys(paths, "kept"), result
+    assert all(Path(path).is_file() for path in paths), result
 PY
 }
 
 before_runs=$(sql 'SELECT count(*) FROM apply_runs')
-authenticate cancel
+interactive_apply cancel
 [[ ! -e /etc/dotm/issue7-admin && $(sql 'SELECT count(*) FROM apply_runs') == "$before_runs" ]]
 before=$(attempts)
-authenticate approve
+interactive_apply approve
 [[ $(attempts) == $((before + 1)) && $(cat /etc/dotm/issue7-admin) == "administrator uid=$(id -u "$member")" ]]
 [[ $(sql 'SELECT bundle_sha256 FROM last_success') == "$(cat "$base/digest-at-prompt")" ]]
 printf 'The host lock was available during authentication. Approval used the frozen digest and cancellation made no writes. Digest %s\n' \
@@ -231,6 +247,12 @@ grep -q "initiating uid=$(id -u "$outside")" "$base/unreadable-state.err"
 [[ $(cat /home/dotm_outside/.dotm-issue7-restricted-state) == 'used stored binding' ]]
 [[ $(stat -c '%U:%G %a' "$db") == 'root:dotm 664' ]]
 printf '%s\n' 'An explicit sudo enabled read-only plan. A restricted DB used one sudo and the stored host.'
+
+# Close the previous scenarios' declarations through dotm so the remaining
+# non-root failures exercise their own preflight and write paths.
+manifest "$member" < /dev/null
+interactive_apply retire
+[[ $(sql 'SELECT count(*) FROM managed_resources') == 0 ]]
 
 before=$(attempts)
 printf 'host = "wrong-host"\n' > /etc/dotm/config.toml

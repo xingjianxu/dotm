@@ -227,6 +227,13 @@ for index in 1 2; do json 'puts x.fetch("changes").first.fetch("change")' < "$ba
 printf 'add\nunchanged\n' | diff - "$base/lock-changes"
 printf '%s\n' 'Both CLI processes waited on the same flock and only one saw an addition'
 
+# The permission case starts with installer-initialized state. Its group member
+# should only need access to its own declaration, independent of earlier root runs.
+mkdir "$base/permissions-state" "$base/permissions-run"
+mount --bind "$base/permissions-state" /var/lib
+mount --bind "$base/permissions-run" /run
+"$dotm" __initialize-state
+printf '%s\n' lab > /proc/sys/kernel/hostname
 install -d -o dotm_member -g dotm_member -m 0500 /home/dotm_member/reopen
 cat > "$manifest" <<'RUBY'
 default_user "dotm_member"

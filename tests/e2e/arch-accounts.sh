@@ -60,6 +60,22 @@ account_missing() {
         return 1
     fi
 }
+keep_withdrawn() {
+    local name=$1 path
+    shift
+    [[ $(sql 'SELECT count(*) FROM managed_resources') == "$#" ]] || return 1
+    manifest </dev/null
+    if ! {
+        for path; do printf 'k\n'; done
+    } | (cd "$workspace" && timeout 30s script --quiet --return --command '/usr/bin/dotm apply --json' /dev/null) > "$base/$name.tty"; then
+        cat "$base/$name.tty" >&2
+        return 1
+    fi
+    [[ $(sql 'SELECT count(*) FROM managed_resources') == 0 ]] || return 1
+    for path; do
+        [[ -f $path || -L $path ]] || return 1
+    done
+}
 
 pacman -Q dotm shadow systemd sudo
 [[ $(sql 'SELECT count(*) FROM host_binding') == 0 ]]
@@ -193,6 +209,23 @@ done
 manifest <<'RUBY'
 ensure_user 'alice', linger: true
 RUBY
+# The previous apply left managed files. Their withdrawal still requires a
+# readable fingerprint before this independent linger change can be previewed.
+chmod 0700 "$new_home"
+before=$(attempts)
+state_before_plan=$(sha256sum "$db")
+invoke 3 enable-plan-private-home plan
+[[ $(json enable-plan-private-home incomplete_reasons.0.path) == "$new_home/.dotm-new15" ]]
+[[ $(json enable-plan-private-home incomplete_reasons.0.attribute) == withdrawal ]]
+[[ $(attempts) == "$before" && $(sha256sum "$db") == "$state_before_plan" ]]
+[[ $(login_linger) == no ]]
+printf 'The private home made the withdrawal preview incomplete without sudo or state changes.\n'
+
+keep_withdrawn keep-initial-files "$new_home/.dotm-new15" \
+    "$alice_home/.dotm-file15" "$alice_home/.dotm-preserve15"
+manifest <<'RUBY'
+ensure_user 'alice', linger: true
+RUBY
 invoke 0 enable-plan plan
 [[ $(json enable-plan accounts.0.linger.before) == False ]]
 [[ $(login_linger) == no ]]
@@ -269,6 +302,7 @@ invoke 0 late-retry apply
 [[ $(< "$prospective_home/.dotm-late15") == recovered ]]
 [[ $(sql "SELECT count(*) FROM apply_run_accounts WHERE name='$late' AND operation='create'") == 1 ]]
 printf 'Late conflict preserved the new account and prior successful run. Retry applied without recreating it.\n'
+keep_withdrawn keep-recovery-files "$prospective_home/.dotm-late15" "$alice_home/.dotm-file15"
 
 merged_home=$(useradd -D | sed -n 's/^HOME=//p')/$merged
 manifest <<RUBY
@@ -284,6 +318,7 @@ account_missing "$merged"
 invoke 0 merge-apply apply
 [[ $(readlink "$merged_home/.dotm-merged15") == selected ]]
 printf 'The absolute forced link selected the final type after resolving the new home.\n'
+keep_withdrawn keep-merged-link "$merged_home/.dotm-merged15"
 
 if command -v pkcheck >/dev/null; then
     action=org.freedesktop.login1.set-self-linger
