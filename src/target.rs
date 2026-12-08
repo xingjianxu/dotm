@@ -21,6 +21,7 @@ use crate::state::{ManagedResources, ManagedSnapshot};
 
 pub(crate) mod accounts;
 pub mod actions;
+pub mod environment;
 mod resolve;
 pub mod withdrawal;
 
@@ -185,6 +186,7 @@ pub struct ResourcePlan {
 pub struct Plan {
     pub accounts: Vec<AccountPlan>,
     pub actions: Vec<actions::Action>,
+    pub environment: Vec<environment::EnvironmentPlan>,
     pub deferred_resources: Vec<DeferredResource>,
     pub resources: Vec<ResourcePlan>,
     pub delete_candidates: Vec<withdrawal::Candidate>,
@@ -257,7 +259,8 @@ fn plan_resources(
 ) -> Plan {
     let mut report = Plan::default();
     accounts::plan(bundle, &mut report);
-    let desired = resolve::resources(bundle, &mut report);
+    let mut desired = resolve::resources(bundle, &mut report);
+    environment::resources(bundle, &mut desired, &mut report);
     // Also reserve paths whose declarations could not be resolved.
     let declared = desired
         .keys()

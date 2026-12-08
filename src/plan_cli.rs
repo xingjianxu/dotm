@@ -120,6 +120,8 @@ struct HostReport<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     withdrawal_results: &'a BTreeMap<PathBuf, Resolution>,
     actions: Vec<&'a target::actions::Action>,
+    #[serde(skip_serializing_if = "<[target::environment::EnvironmentPlan]>::is_empty")]
+    environment: &'a [target::environment::EnvironmentPlan],
     incomplete_reasons: &'a [Issue],
     errors: &'a [Issue],
 }
@@ -682,6 +684,7 @@ fn preview(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBundle) {
     outcome.plan.resources = plan.resources;
     outcome.plan.accounts = plan.accounts;
     outcome.plan.actions = plan.actions;
+    outcome.plan.environment = plan.environment;
     outcome.plan.deferred_resources = plan.deferred_resources;
     outcome.plan.delete_candidates = plan.delete_candidates;
     outcome.plan.errors.extend(plan.errors);
@@ -716,7 +719,7 @@ fn apply_package(
         Path::new(ConfigPaths::MACHINE),
         decisions,
     ) {
-        Ok(prepared) => prepared,
+        Ok(prepared) => prepared.with_action_executable(std::env::current_exe()?),
         Err(error) => {
             outcome.failure(error.code, error.issue);
             outcome.will_bind = false;
@@ -821,6 +824,7 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
         deferred_resources: &outcome.plan.deferred_resources,
         delete_candidates: &outcome.plan.delete_candidates,
         withdrawal_results: &outcome.withdrawals,
+        environment: &outcome.plan.environment,
         actions: outcome
             .plan
             .actions
@@ -890,6 +894,25 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
         for (attribute, sources) in &resource.desired.sources {
             for source in sources {
                 writeln!(stdout, "  {attribute} from {}:{}", source.path, source.line)?;
+            }
+        }
+    }
+    for environment in &plan.environment {
+        let account = environment.account.as_deref().unwrap_or("system");
+        writeln!(
+            stdout,
+            "Environment ({account}), used on the next env exec or user action:"
+        )?;
+        for variable in &environment.variables {
+            writeln!(
+                stdout,
+                "  {}: {} -> {}",
+                variable.name,
+                variable.before.as_ref().unwrap_or(&serde_json::Value::Null),
+                variable.after.as_ref().unwrap_or(&serde_json::Value::Null)
+            )?;
+            for source in &variable.sources {
+                writeln!(stdout, "    {}:{}", source.path, source.line)?;
             }
         }
     }

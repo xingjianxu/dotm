@@ -17,7 +17,7 @@ type FileDeclaration = Declaration<BlobContent>;
 const SENSITIVE_CONTENT_UNAVAILABLE: &str = "sensitive file materialization is unavailable";
 
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
-enum Rank {
+pub(super) enum Rank {
     Default,
     Normal,
     Force,
@@ -43,10 +43,10 @@ struct Located<'a> {
 }
 
 pub(super) struct Candidate<'a, T> {
-    declaration: &'a FileDeclaration,
-    rank: Rank,
-    value: T,
-    origin: Option<&'a ContentOrigin>,
+    pub(super) declaration: &'a FileDeclaration,
+    pub(super) rank: Rank,
+    pub(super) value: T,
+    pub(super) origin: Option<&'a ContentOrigin>,
 }
 
 impl<T> Candidate<'_, T> {
@@ -70,13 +70,13 @@ impl<T> Candidate<'_, T> {
     }
 }
 
-struct Selection<T> {
-    value: T,
+pub(super) struct Selection<T> {
+    pub(super) value: T,
     index: usize,
-    sources: Vec<Source>,
+    pub(super) sources: Vec<Source>,
 }
 
-fn choose<'a, T: Eq>(
+pub(super) fn choose<'a, T: Eq>(
     candidates: &'a [Candidate<'_, T>],
     path: &Path,
     attribute: &'static str,
@@ -673,7 +673,7 @@ pub(super) fn select<'a, T: Eq>(
     Some(choice.value)
 }
 
-fn prioritized(value: &Value) -> Option<(&Value, Rank)> {
+pub(super) fn prioritized(value: &Value) -> Option<(&Value, Rank)> {
     if let Some(modifier) = value.get("$dotm") {
         let rank = match modifier.as_str()? {
             "default" => Rank::Default,
@@ -736,7 +736,7 @@ pub(super) fn absolute_path(raw: &str, user: Option<&TargetUser>) -> Option<Path
     Some(path.components().collect())
 }
 
-fn resolve_user(
+pub(super) fn resolve_user(
     declaration: &FileDeclaration,
     path: &Path,
     report: &mut Plan,

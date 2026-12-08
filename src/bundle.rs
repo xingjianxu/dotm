@@ -19,6 +19,7 @@ pub use cache::{BuildOutput, BundleInfo, BundleSelector, Cache, LocatedBundle};
 const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
 const ACTION_CAPABILITY: &str = "action";
+const ENV_CAPABILITY: &str = "env";
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Manifest {
@@ -34,11 +35,14 @@ pub struct Manifest {
 }
 
 fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
-    declarations
-        .iter()
-        .any(|declaration| declaration.kind == "action")
-        .then(|| ACTION_CAPABILITY.to_owned())
+    [ACTION_CAPABILITY, ENV_CAPABILITY]
         .into_iter()
+        .filter(|kind| {
+            declarations
+                .iter()
+                .any(|declaration| declaration.kind == *kind)
+        })
+        .map(str::to_owned)
         .collect()
 }
 

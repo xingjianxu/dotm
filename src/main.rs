@@ -11,7 +11,7 @@ mod key_cli;
 mod plan_cli;
 mod secret_cli;
 
-const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm import <path> (--to-host <name> | --to-feature <name>) [--host <name>] [--user <account>] [--as <relative-name>] [--sudo]\n       dotm key <init|edit|public> [--system | -i <identity>]\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm secret <set|edit|rekey> --host <name> (--system | --user <account>) <name>";
+const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm import <path> (--to-host <name> | --to-feature <name>) [--host <name>] [--user <account>] [--as <relative-name>] [--sudo]\n       dotm key <init|edit|public> [--system | -i <identity>]\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm env exec -- <program> [arguments...]\n       dotm secret <set|edit|rekey> --host <name> (--system | --user <account>) <name>";
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
@@ -45,6 +45,25 @@ fn run() -> io::Result<u8> {
     }
     if command == "decrypt" {
         return key_cli::decrypt(options);
+    }
+    if command == "env" || command == "__action-env-exec" {
+        let action = command == "__action-env-exec";
+        let mut rest = options;
+        if !action {
+            match rest.split_first() {
+                Some((subcommand, options)) if subcommand == "exec" => rest = options,
+                _ => rest = &[],
+            }
+        }
+        match rest {
+            [separator, program, arguments @ ..] if separator == "--" && !program.is_empty() => {
+                return Err(dotm::target::environment::exec(program, arguments, action));
+            }
+            _ => {
+                eprintln!("Usage: dotm env exec -- <program> [arguments...]");
+                return Ok(2);
+            }
+        }
     }
     if command == "config" {
         return handle_config(run_config(options));
