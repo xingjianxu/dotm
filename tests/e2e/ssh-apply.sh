@@ -21,7 +21,7 @@ state=/var/lib/dotm/state.db
 b_sudoers=/etc/sudoers.d/zz-dotm-ssh-acceptance
 cleanup() {
     remote admin-b "sudo -n rm -f '$b_sudoers'" || return
-    remote a 'mv -f ~/.ssh/config.issue8-original ~/.ssh/config 2>/dev/null || true'
+    remote a 'ssh -T -O exit lab 2>/dev/null || true; mv -f ~/.ssh/config.issue8-original ~/.ssh/config 2>/dev/null || true'
 }
 trap cleanup EXIT
 on_a() { remote a "cd '$repo' && $1"; }
@@ -58,9 +58,14 @@ assert_code 0 a-apply on_a 'dotm apply --sudo --json'
 [[ $(value bundle_sha256 < "$out/a-apply.json") == "$digest" ]]
 [[ $(remote admin-a "sudo -n cat /home/alice/'$name'") == 'from the same package' ]]
 
-# The configured alias now points to A, whose host key is distinct from B's.
-remote a "cp ~/.ssh/config ~/.ssh/config.issue8-original && sed -i '/^Host lab$/{n;s/HostName .*/HostName $control/;}' ~/.ssh/config"
-[[ $(remote a 'ssh -G lab | sed -n "s/^hostname //p"') == "$control" ]]
+# The alias now points to A, and an OpenSSH control master is already connected there.
+remote a "cp ~/.ssh/config ~/.ssh/config.issue8-original && sed -i '/^Host lab$/{n;s/HostName .*/HostName $control/;a\\    ControlPath ~/.ssh/dotm-issue8-%n.sock
+}' ~/.ssh/config"
+remote a 'ssh -T -MNf -o HostKeyAlias=dotm-control lab > ~/.ssh/dotm-issue8-master.log 2>&1 || { cat ~/.ssh/dotm-issue8-master.log >&2; exit 1; }'
+[[ $(remote a 'ssh -T -G lab | sed -n "s/^hostname //p"') == "$control" ]]
+[[ $(remote a 'ssh -T lab cat /proc/sys/kernel/hostname') == dotm-control ]]
+printf 'Confirmed stale OpenSSH master for lab is connected to A.\n'
+
 on_a 'cat > hosts.rb' <<RUBY
 puts 'SSH address evaluated on the initiating machine'
 host 'lab', ip: '$target'
@@ -80,11 +85,22 @@ assert_code 3 b-unprivileged-apply on_a 'dotm apply --host lab --json'
 [[ $(sql_b 'SELECT count(*) FROM apply_runs') == 0 ]]
 remote admin-b "sudo -n test ! -e /srv/home/alice/'$name'"
 
+remote a 'ssh -T -O exit lab'
 on_a 'rm hosts.rb'
 assert_code 1 wrong-alias on_a 'dotm plan --host lab --json'
 rg -i 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED' "$out/wrong-alias.err"
 remote a 'cp ~/.ssh/config.issue8-original ~/.ssh/config'
 assert_code 0 b-plan-alias on_a 'dotm plan --host lab --sudo --json'
+on_a 'dotm apply --host lab --sudo' > "$out/b-apply.txt" 2> "$out/b-apply.err"
+python3 - "$name" "$digest" "$out/b-apply.txt" <<'PYTHON'
+from pathlib import Path
+import sys
+
+name, digest, path = sys.argv[1:]
+text = Path(path).read_text()
+assert text.index(f"/srv/home/alice/{name}: add") < text.index("Host lab: succeeded"), text
+assert f"Bundle SHA-256: {digest}" in text, text
+PYTHON
 assert_code 0 b-apply-alias on_a 'dotm apply --host lab --sudo --json'
 [[ $(value bundle_sha256 < "$out/b-plan-alias.json") == "$digest" ]]
 [[ $(value bundle_sha256 < "$out/b-apply-alias.json") == "$digest" ]]

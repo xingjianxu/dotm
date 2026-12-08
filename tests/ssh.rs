@@ -1,24 +1,29 @@
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
 
-fn run(workspace: &Path, arguments: &[&str]) -> Output {
+fn dotm(workspace: &Path, arguments: &[&str]) -> Command {
     let path = std::env::join_paths(
         std::iter::once(workspace.to_path_buf())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    Command::new(env!("CARGO_BIN_EXE_dotm"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    command
         .args(arguments)
         .current_dir(workspace)
         .env("PATH", path)
         .env("XDG_CACHE_HOME", workspace.join("cache"))
-        .env("XDG_CONFIG_HOME", workspace.join("config"))
-        .output()
-        .unwrap()
+        .env("XDG_CONFIG_HOME", workspace.join("config"));
+    command
+}
+
+fn run(workspace: &Path, arguments: &[&str]) -> Output {
+    dotm(workspace, arguments).output().unwrap()
 }
 
 #[test]
@@ -78,8 +83,19 @@ puts File.read('target-report.json')
     assert_eq!(report, target);
     let argv: Vec<String> =
         serde_json::from_slice(&fs::read(workspace.join("ssh-argv.json")).unwrap()).unwrap();
-    assert_eq!(&argv[..5], ["-T", "-o", "HostName=192.0.2.20", "--", "lab"]);
-    let remote = argv[5..].join(" ");
+    assert_eq!(
+        &argv[..7],
+        [
+            "-T",
+            "-o",
+            "HostName=192.0.2.20",
+            "-o",
+            "ControlPath=none",
+            "--",
+            "lab"
+        ]
+    );
+    let remote = argv[7..].join(" ");
     assert_eq!(remote, "/usr/bin/dotm plan --bundle - --json");
     assert!(!remote.contains(build["sha256"].as_str().unwrap()));
 
@@ -117,4 +133,80 @@ puts File.read('target-report.json')
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(report["hosts"][0]["bundle_sha256"].is_null());
+}
+
+#[test]
+fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path();
+    fs::create_dir(workspace.join("hosts")).unwrap();
+    fs::write(workspace.join("hosts/lab.rb"), "# empty configuration\n").unwrap();
+    fs::write(
+        workspace.join("ssh"),
+        r#"#!/usr/bin/env ruby
+require 'json'
+abort 'expected a single apply request' unless ARGV == ['-T', '--', 'lab', 'sudo', '-n', '--', '/usr/bin/dotm', 'apply', '--bundle', '-', '--json']
+header = JSON.parse(STDIN.gets)
+STDIN.read
+report = JSON.parse(File.read('target-report.json'))
+if header['show_apply_plan']
+  STDOUT.sync = true
+  puts JSON.generate(apply_plan: '/target/demo: add', host: 'lab', bundle_sha256: header.fetch('expect_sha256'))
+  200.times do
+    break if File.exist?('plan-seen')
+    sleep 0.05
+  end
+  abort 'initiator did not show the plan before completion' unless File.exist?('plan-seen')
+end
+puts JSON.generate(report)
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(workspace.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let built = run(workspace, &["build", "--host", "lab"]);
+    assert!(built.status.success(), "{built:?}");
+    let build: Value = serde_json::from_slice(&built.stdout).unwrap();
+    let report = serde_json::json!({
+        "schema_version": 1, "command": "apply",
+        "hosts": [{
+            "host": "lab", "status": "succeeded", "exit_code": 0,
+            "bundle_sha256": build["sha256"],
+            "workspace_fingerprint": build["workspace_fingerprint"],
+            "changes": [{"path": "/target/demo", "change": "add", "result": "completed"}],
+            "delete_candidates": [], "actions": [], "incomplete_reasons": [], "errors": [],
+        }]
+    });
+    fs::write(workspace.join("target-report.json"), report.to_string()).unwrap();
+    let mut child = dotm(workspace, &["apply", "--host", "lab", "--sudo"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            send.send(line.unwrap()).unwrap();
+        }
+    });
+    let timely = receive
+        .iter()
+        .take_while(|line| !line.contains("succeeded"))
+        .any(|line| line == "/target/demo: add");
+    fs::write(workspace.join("plan-seen"), "").unwrap();
+    let output = child.wait_with_output().unwrap();
+    reader.join().unwrap();
+    let lines: Vec<_> = receive.try_iter().collect();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        timely,
+        "preview was not printed before the result: {lines:?}"
+    );
+    assert!(lines.iter().any(|line| line.contains("succeeded")));
+    let output = run(workspace, &["apply", "--host", "lab", "--sudo", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        report
+    );
 }

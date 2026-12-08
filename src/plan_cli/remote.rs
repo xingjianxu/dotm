@@ -1,12 +1,13 @@
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use dotm::bundle::{BundleError, Cache, LocatedBundle};
+use dotm::target::Plan;
 use dotm::transport::{self, ssh};
 
 use super::{Options, Outcome, Report, current_package, host_report, workspace};
@@ -20,6 +21,38 @@ struct Response {
     incomplete_reasons: Vec<Value>,
     #[serde(default)]
     errors: Vec<Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ApplyPreview<'a> {
+    host: &'a str,
+    bundle_sha256: &'a str,
+    apply_plan: String,
+}
+
+pub(super) fn write_apply_preview(
+    stdout: &mut impl Write,
+    outcome: &Outcome,
+    plan: &Plan,
+) -> io::Result<()> {
+    let host = outcome.host.as_deref().expect("verified package host");
+    let bundle_sha256 = outcome
+        .bundle_sha256
+        .as_deref()
+        .expect("verified package digest");
+    let mut text = Vec::new();
+    writeln!(text, "Bundle SHA-256: {bundle_sha256}")?;
+    super::write_text(&mut text, outcome, plan)?;
+    let apply_plan = String::from_utf8(text).map_err(io::Error::other)?;
+    serde_json::to_writer(
+        &mut *stdout,
+        &ApplyPreview {
+            host,
+            bundle_sha256,
+            apply_plan,
+        },
+    )?;
+    writeln!(stdout)
 }
 
 pub(super) fn run(
@@ -47,27 +80,27 @@ pub(super) fn run(
             Ok((root, addresses, cache)) => run_host(
                 host,
                 addresses.get(host).copied(),
-                root,
-                cache,
+                (root, cache),
                 &options,
                 command,
+                (apply && !options.json).then_some(&mut *stdout as &mut dyn Write),
                 stderr,
             ),
             Err(error) => Err((error.exit_code(), error.to_string())),
         };
-        let (code, host_result) = match result {
+        let (code, host_result, showed_plan) = match result {
             Ok(result) => result,
             Err((code, reason)) => {
                 writeln!(stderr, "dotm: SSH {host:?}: {reason}")?;
                 let result = failed_host(host, code, &reason, apply);
-                (code, result)
+                (code, result, false)
             }
         };
         exit_code = exit_code.max(code);
         if options.json {
             report.hosts.push(host_result);
         } else {
-            write_text(stdout, host, &host_result)?;
+            write_text(stdout, host, &host_result, showed_plan)?;
         }
     }
     if options.json {
@@ -80,12 +113,13 @@ pub(super) fn run(
 fn run_host(
     host: &str,
     address: Option<IpAddr>,
-    root: &Path,
-    cache: &Cache,
+    workspace: (&Path, &Cache),
     options: &Options<'_>,
     command: &str,
+    display: Option<&mut dyn Write>,
     stderr: &mut impl Write,
-) -> Result<(u8, Value), (u8, String)> {
+) -> Result<(u8, Value, bool), (u8, String)> {
+    let (root, cache) = workspace;
     let mut ssh = ssh::command(host, address).map_err(|error| (2, error.to_string()))?;
     let package =
         current_package(cache, root, host, options.selector, stderr).map_err(|error| {
@@ -98,7 +132,7 @@ fn run_host(
         ssh.args(["sudo", "-n", "--"]);
     }
     ssh.args(["/usr/bin/dotm", command, "--bundle", "-", "--json"]);
-    exchange(ssh, host, command, &package, stderr)
+    exchange(ssh, host, command, &package, display, stderr)
 }
 
 fn exchange(
@@ -106,8 +140,9 @@ fn exchange(
     host: &str,
     command: &str,
     package: &LocatedBundle,
+    display: Option<&mut dyn Write>,
     stderr: &mut impl Write,
-) -> Result<(u8, Value), (u8, String)> {
+) -> Result<(u8, Value, bool), (u8, String)> {
     let mut child = ssh
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -115,40 +150,48 @@ fn exchange(
         .spawn()
         .map_err(|error| (1, format!("cannot start ssh: {error}")))?;
     let input = child.stdin.take().expect("piped stdin");
-    // Drain both output pipes while sending the request. A target can refuse early.
-    let (output, sent) = std::thread::scope(|scope| {
-        let sender =
-            scope.spawn(move || transport::send(input, &package.bytes, &package.info.sha256));
+    let output = child.stdout.take().expect("piped stdout");
+    let mut diagnostics = child.stderr.take().expect("piped stderr");
+    let show_apply_plan = display.is_some();
+    // Keep both output pipes flowing during authentication, send, and execution.
+    let (status, response, diagnostics, sent) = std::thread::scope(|scope| {
+        let sender = scope.spawn(move || {
+            transport::send_request(input, &package.bytes, &package.info.sha256, show_apply_plan)
+        });
+        let diagnostic_reader = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            diagnostics.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let response = read_response(output, display, host, &package.info.sha256);
         (
-            child.wait_with_output(),
+            child.wait(),
+            response,
+            diagnostic_reader.join().expect("SSH diagnostic reader"),
             sender.join().expect("SSH request writer"),
         )
     });
-    let output = output.map_err(|error| (1, format!("cannot collect ssh output: {error}")))?;
-    if !output.stderr.is_empty() {
+    let collect_error = |error| (1, format!("cannot collect ssh output: {error}"));
+    let status = status.map_err(collect_error)?;
+    let diagnostics = diagnostics.map_err(collect_error)?;
+    if !diagnostics.is_empty() {
         writeln!(stderr, "dotm: SSH {host:?} diagnostics:")
-            .and_then(|()| stderr.write_all(&output.stderr))
+            .and_then(|()| stderr.write_all(&diagnostics))
             .map_err(|error| (1, error.to_string()))?;
     }
-    if output.status.success() {
+    if status.success() {
         sent.map_err(|error| (1, format!("cannot send bundle: {error}")))?;
     }
-    let code = output
-        .status
-        .code()
-        .and_then(|code| u8::try_from(code).ok());
-    let response = serde_json::from_slice::<Response>(&output.stdout).ok();
+    let (output, showed_plan) = response.map_err(collect_error)?;
+    let code = status.code().and_then(|code| u8::try_from(code).ok());
+    let response = serde_json::from_slice::<Response>(&output).ok();
     let (Some(code @ 0..=4), Some(mut response)) = (code, response) else {
-        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        let diagnostic = String::from_utf8_lossy(&diagnostics);
         let cause = diagnostic.lines().find(|line| line.starts_with("sudo:"));
         return Err((
             1,
             match cause {
                 Some(cause) => cause.to_owned(),
-                None => format!(
-                    "SSH target returned {} without a valid report",
-                    output.status
-                ),
+                None => format!("SSH target returned {} without a valid report", status),
             },
         ));
     };
@@ -166,12 +209,13 @@ fn exchange(
             );
             result["errors"] = response.errors.into();
             result["incomplete_reasons"] = response.incomplete_reasons.into();
-            return Ok((code, result));
+            return Ok((code, result, showed_plan));
         }
         if response.hosts.len() == 1 {
             let result = response.hosts.remove(0);
             if result["host"] == host
                 && result["exit_code"] == code
+                && (code != 0 || !show_apply_plan || showed_plan)
                 && result["status"] == Outcome::status(code, command == "apply")
                 && result["bundle_sha256"] == package.info.sha256
                 && result["workspace_fingerprint"] == package.info.workspace_fingerprint
@@ -185,11 +229,42 @@ fn exchange(
                 .iter()
                 .all(|field| result[field].is_array())
             {
-                return Ok((code, result));
+                return Ok((code, result, showed_plan));
             }
         }
     }
     Err((1, "SSH target report does not match the request".to_owned()))
+}
+
+fn read_response(
+    output: impl Read,
+    display: Option<&mut dyn Write>,
+    host: &str,
+    digest: &str,
+) -> io::Result<(Vec<u8>, bool)> {
+    let mut output = BufReader::new(output);
+    let mut response = Vec::new();
+    let mut preview = None;
+    if let Some(display) = display {
+        output.read_until(b'\n', &mut response)?;
+        if let Ok(frame) = serde_json::from_slice::<ApplyPreview<'_>>(&response) {
+            preview = Some(if frame.host == host && frame.bundle_sha256 == digest {
+                writeln!(display, "{}", frame.apply_plan.trim_end_matches('\n'))
+                    .and_then(|()| display.flush())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "SSH apply preview does not match the request",
+                ))
+            });
+            response.clear();
+        }
+    }
+    // Drain even after a local display error so the SSH process can finish.
+    output.read_to_end(&mut response)?;
+    let showed_plan = preview.is_some();
+    preview.transpose()?;
+    Ok((response, showed_plan))
 }
 
 fn failed_host(host: &str, code: u8, reason: &str, apply: bool) -> Value {
@@ -201,10 +276,15 @@ fn failed_host(host: &str, code: u8, reason: &str, apply: bool) -> Value {
     serde_json::to_value(host_report(&outcome, apply)).expect("serializable host result")
 }
 
-fn write_text(stdout: &mut impl Write, host: &str, result: &Value) -> io::Result<()> {
+fn write_text(
+    stdout: &mut impl Write,
+    host: &str,
+    result: &Value,
+    showed_plan: bool,
+) -> io::Result<()> {
     let status = result["status"].as_str().unwrap_or("failed");
     writeln!(stdout, "Host {host}: {status}")?;
-    if let Some(digest) = result["bundle_sha256"].as_str() {
+    if !showed_plan && let Some(digest) = result["bundle_sha256"].as_str() {
         writeln!(stdout, "Bundle SHA-256: {digest}")?;
     }
     if result["will_bind"] == true && status == "complete" {
@@ -214,6 +294,15 @@ fn write_text(stdout: &mut impl Write, host: &str, result: &Value) -> io::Result
         let Some(path) = change["path"].as_str() else {
             continue;
         };
+        if showed_plan {
+            if let Some(result) = change["result"].as_str() {
+                writeln!(stdout, "{path}: {result}")?;
+            }
+            if let Some(backup) = change["actual_backup_path"].as_str() {
+                writeln!(stdout, "  backed up to {backup}")?;
+            }
+            continue;
+        }
         let action = match change["change"].as_str() {
             Some("take_over") => "take over without modifying",
             Some("management_unknown") => "management state unknown",

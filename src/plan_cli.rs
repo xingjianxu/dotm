@@ -165,6 +165,9 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
             };
             if ready {
                 match transport::receive(input) {
+                    Ok(request) if request.show_apply_plan && !(apply && json) => {
+                        outcome.failure(4, "stdin: show_apply_plan requires apply --json");
+                    }
                     Ok(request) => {
                         outcome.set_bundle(&request.bundle, &request.sha256);
                         if apply {
@@ -172,7 +175,16 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                                 &mut outcome,
                                 &state,
                                 &request.bundle,
-                                (!json).then_some(&mut stdout),
+                                |outcome, plan| {
+                                    if request.show_apply_plan {
+                                        remote::write_apply_preview(&mut stdout, outcome, plan)?;
+                                        stdout.flush()?;
+                                    } else if !json {
+                                        write_text(&mut stdout, outcome, plan)?;
+                                        stdout.flush()?;
+                                    }
+                                    Ok(())
+                                },
                                 false,
                             )?;
                         } else {
@@ -363,7 +375,13 @@ fn run_workspace(
             outcome,
             state,
             &package.verified,
-            (!options.json).then_some(&mut *stdout),
+            |outcome, plan| {
+                if !options.json {
+                    write_text(stdout, outcome, plan)?;
+                    stdout.flush()?;
+                }
+                Ok(())
+            },
             consider_sudo,
         )?;
         if !needs_sudo {
@@ -545,7 +563,7 @@ fn apply_package(
     outcome: &mut Outcome,
     state: &StatePaths,
     bundle: &VerifiedBundle,
-    display: Option<&mut impl Write>,
+    display: impl FnOnce(&Outcome, &Plan) -> io::Result<()>,
     consider_sudo: bool,
 ) -> io::Result<bool> {
     let prepared = match apply::prepare(bundle, state, Path::new(ConfigPaths::MACHINE)) {
@@ -559,9 +577,8 @@ fn apply_package(
     outcome.will_bind = prepared.will_bind;
     let needs_sudo = consider_sudo && prepared.needs_privilege();
     let ready = prepared.exit_code() == 0;
-    if ready && let Some(stdout) = display {
-        write_text(stdout, outcome, prepared.plan())?;
-        stdout.flush()?;
+    if ready {
+        display(outcome, prepared.plan())?;
     }
     let result = prepared.execute();
     outcome.plan = result.plan;

@@ -59,7 +59,8 @@ pub fn command(alias: &str, address: Option<IpAddr>) -> io::Result<Command> {
     let mut ssh = Command::new("ssh");
     ssh.arg("-T");
     if let Some(ip) = address {
-        ssh.args(["-o", &format!("HostName={ip}")]);
+        // A fixed alias ControlPath can refer to a connection to the old address.
+        ssh.args(["-o", &format!("HostName={ip}"), "-o", "ControlPath=none"]);
     }
     ssh.args(["--", alias]);
     Ok(ssh)

@@ -17,11 +17,14 @@ struct Header<'a> {
     expect_sha256: std::borrow::Cow<'a, str>,
     bundle_size: u64,
     delete_decisions: Vec<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    show_apply_plan: bool,
 }
 
 pub struct Request {
     pub sha256: String,
     pub bundle: VerifiedBundle,
+    pub show_apply_plan: bool,
 }
 
 pub fn receive(mut input: impl BufRead) -> Result<Request, BundleError> {
@@ -59,10 +62,20 @@ pub fn receive(mut input: impl BufRead) -> Result<Request, BundleError> {
     Ok(Request {
         sha256: header.expect_sha256.into_owned(),
         bundle,
+        show_apply_plan: header.show_apply_plan,
     })
 }
 
-pub fn send(mut output: impl Write, bytes: &[u8], sha256: &str) -> std::io::Result<()> {
+pub fn send(output: impl Write, bytes: &[u8], sha256: &str) -> std::io::Result<()> {
+    send_request(output, bytes, sha256, false)
+}
+
+pub fn send_request(
+    mut output: impl Write,
+    bytes: &[u8],
+    sha256: &str,
+    show_apply_plan: bool,
+) -> std::io::Result<()> {
     serde_json::to_writer(
         &mut output,
         &Header {
@@ -70,6 +83,7 @@ pub fn send(mut output: impl Write, bytes: &[u8], sha256: &str) -> std::io::Resu
             expect_sha256: sha256.into(),
             bundle_size: bytes.len() as u64,
             delete_decisions: Vec::new(),
+            show_apply_plan,
         },
     )?;
     output.write_all(b"\n")?;
