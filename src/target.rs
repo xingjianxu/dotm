@@ -1,11 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use nix::libc::{O_NOFOLLOW, O_NONBLOCK};
+use nix::fcntl::{OFlag, open, openat};
+use nix::libc::{O_DIRECTORY, O_NOFOLLOW};
+use nix::sys::stat::Mode;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -234,9 +238,12 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
                 parents.insert(path, PlannedParent::Unresolved);
             }
             Err(error) => {
-                report
-                    .incomplete_reasons
-                    .push(Issue::at(&path, "filesystem", error.to_string()));
+                let issue = Issue::at(&path, "filesystem", error.to_string());
+                if error.kind() == io::ErrorKind::InvalidInput {
+                    report.errors.push(issue);
+                } else {
+                    report.incomplete_reasons.push(issue);
+                }
                 parents.insert(path, PlannedParent::Unresolved);
             }
         }
@@ -251,21 +258,31 @@ fn compare(
     beneath_new_directory: bool,
 ) -> io::Result<Result<ResourcePlan, Issue>> {
     let path = &resource.path;
-    let metadata = if beneath_new_directory {
+    let parent = if beneath_new_directory {
         None
     } else {
-        match fs::symlink_metadata(path) {
-            Ok(metadata) => Some(metadata),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        }
+        open_parent(path)?
+    };
+    let lookup = parent
+        .as_ref()
+        .map(|parent| descriptor_path(parent).join(path.file_name().unwrap_or(OsStr::new("."))));
+    let metadata = lookup.as_ref().map(fs::symlink_metadata).transpose();
+    let metadata = match metadata {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
     };
     let existing = metadata.as_ref().map(ResourceKind::from_metadata);
     let wanted = resource.kind.kind();
+    let current_path = || {
+        lookup
+            .as_deref()
+            .expect("existing resource has an open parent")
+    };
     if existing == Some(ResourceKind::Other)
         || (existing == Some(ResourceKind::Directory)
             && wanted != ResourceKind::Directory
-            && fs::read_dir(path)?.next().transpose()?.is_some())
+            && directory_has_entries(current_path())?)
     {
         let mut issue = Issue::at(
             path,
@@ -296,14 +313,14 @@ fn compare(
     let mut backup_required = unmanaged_file && wanted != ResourceKind::File;
     if backup_required {
         // A later application would have to read this file before replacing it.
-        open_regular(path)?;
+        open_regular(current_path())?;
     }
     match &resource.kind {
         DesiredKind::File {
             content: Some(after),
         } => {
             let before = if existing == Some(ResourceKind::File) {
-                Some(read_regular(path)?)
+                Some(read_regular(current_path())?)
             } else {
                 None
             };
@@ -330,7 +347,7 @@ fn compare(
         }
         DesiredKind::Symlink { to } => {
             let before = if existing == Some(ResourceKind::Symlink) {
-                Some(fs::read_link(path)?)
+                Some(fs::read_link(current_path())?)
             } else {
                 None
             };
@@ -377,7 +394,7 @@ fn compare(
         Change::TakeOver
     };
     let backup_path = backup_required
-        .then(|| first_backup_path(path, declared))
+        .then(|| first_backup_path(path, &descriptor_path(parent.as_ref().unwrap()), declared))
         .transpose()?;
     Ok(Ok(ResourcePlan {
         desired: resource,
@@ -389,15 +406,55 @@ fn compare(
     }))
 }
 
-fn open_regular(path: &Path) -> io::Result<fs::File> {
-    let file = OpenOptions::new()
+fn open_parent(path: &Path) -> io::Result<Option<fs::File>> {
+    let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let mut directory: fs::File = open("/", flags, Mode::empty())?.into();
+    let mut logical = PathBuf::from("/");
+    for component in path.parent().unwrap_or(Path::new("/")).components() {
+        let Component::Normal(name) = component else {
+            continue;
+        };
+        logical.push(name);
+        directory = match openat(&directory, name, flags, Mode::empty()) {
+            Ok(child) => child.into(),
+            Err(nix::errno::Errno::ENOENT) => return Ok(None),
+            Err(nix::errno::Errno::ENOTDIR | nix::errno::Errno::ELOOP) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{}: ancestor is not a directory or is a symbolic link",
+                        logical.display()
+                    ),
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        };
+    }
+    Ok(Some(directory))
+}
+
+fn descriptor_path(file: &fs::File) -> PathBuf {
+    PathBuf::from("/proc/self/fd").join(file.as_raw_fd().to_string())
+}
+
+fn directory_has_entries(path: &Path) -> io::Result<bool> {
+    let directory = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .custom_flags(O_DIRECTORY | O_NOFOLLOW)
         .open(path)?;
-    if !file.metadata()?.is_file() {
+    Ok(fs::read_dir(descriptor_path(&directory))?
+        .next()
+        .transpose()?
+        .is_some())
+}
+
+fn open_regular(path: &Path) -> io::Result<fs::File> {
+    let flags = OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let handle: fs::File = open(path, flags, Mode::empty())?.into();
+    if !handle.metadata()?.is_file() {
         return Err(io::Error::other("file changed type during preview"));
     }
-    Ok(file)
+    fs::File::open(descriptor_path(&handle))
 }
 
 fn read_regular(path: &Path) -> io::Result<Vec<u8>> {
@@ -416,7 +473,11 @@ fn content_preview(bytes: &[u8]) -> Value {
     json!({ "size": bytes.len(), "sha256": format!("{:x}", Sha256::digest(bytes)) })
 }
 
-fn first_backup_path(path: &Path, declared: &BTreeSet<PathBuf>) -> io::Result<PathBuf> {
+fn first_backup_path(
+    path: &Path,
+    parent: &Path,
+    declared: &BTreeSet<PathBuf>,
+) -> io::Result<PathBuf> {
     for index in 0.. {
         let mut name = path.as_os_str().to_owned();
         name.push(if index == 0 {
@@ -428,7 +489,7 @@ fn first_backup_path(path: &Path, declared: &BTreeSet<PathBuf>) -> io::Result<Pa
         if declared.contains(&candidate) {
             continue;
         }
-        match fs::symlink_metadata(&candidate) {
+        match fs::symlink_metadata(parent.join(candidate.file_name().unwrap())) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(candidate),
             Err(error) => return Err(error),
