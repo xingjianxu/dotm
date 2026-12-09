@@ -1,6 +1,6 @@
 # dotm 软件设计与实现方案
 
-`dotm` 是面向多台主机的软件与系统配置管理程序。用户在同一个配置仓库中维护主机和可复用的功能组（feature），用 Ruby 描述期望状态。发起端为每台主机生成自包含配置包，目标端根据实机状态预览和应用。项目名和可执行文件名均为小写 `dotm`。
+`dotm` 是面向多台主机的软件与系统配置管理程序。用户在同一个配置仓库中维护主机、可复用的功能组（feature）和配置单元（module），用 Ruby 描述期望状态。发起端为每台主机生成自包含配置包，目标端根据实机状态预览和应用。项目名和可执行文件名均为小写 `dotm`。
 
 第一版支持 Arch Linux，以 `pacman` 管理官方仓库软件包，以 `paru` 管理 AUR 软件包，以 `systemd` 管理服务和定时器。下面的规则同时适用于本机和远程执行。首个开发里程碑及其验收条件见[首个里程碑验收](docs/testing/acceptance.md#first-milestone)。KVM 测试拓扑、脚本归档及 `/data/dotm` 目录约定见[KVM 测试环境](docs/testing/kvm.md#kvm)。
 
@@ -13,7 +13,7 @@
 | 1. 使用方式与配置来源 | [CLI 与本地设置](docs/spec/cli.md#commands)、[工作区指纹与包缓存](docs/spec/bundle.md#cache)、[退出码与 JSON](docs/spec/cli.md#exit-codes) |
 | 2. 两个运行角色与 Rust 工程 | [运行角色与工程约定](docs/spec/bundle.md#roles) |
 | 3. 配置仓库、连接与主机绑定 | [配置仓库与主机绑定](docs/spec/cli.md#hosts)、[SSH 连接](docs/spec/cli.md#ssh-host) |
-| 4. Ruby 声明、feature 与模板 | [主机与功能组合](docs/spec/declarations.md#ruby)、[账号](docs/spec/system.md#accounts)、[软件包](docs/spec/system.md#packages)、[环境变量](docs/spec/environment.md#environment)、[普通文件与 ERB](docs/spec/declarations.md#templates) |
+| 4. Ruby 声明、feature 与模板 | [主机与功能组合](docs/spec/declarations.md#ruby)、[可复用的 module](docs/spec/declarations.md#modules)、[账号](docs/spec/system.md#accounts)、[软件包](docs/spec/system.md#packages)、[环境变量](docs/spec/environment.md#environment)、[普通文件与 ERB](docs/spec/declarations.md#templates) |
 | 5. 声明合并与目标端判定 | [资源定位、优先级与实机差异](docs/spec/declarations.md#merge) |
 | 6. 配置包与远程执行 | [包格式](docs/spec/bundle.md#bundle)、[两段式 stdin](docs/spec/bundle.md#framing)、[多机并发](docs/spec/bundle.md#batch) |
 | 7. age 敏感配置与密钥 | [授权与密文](docs/spec/secrets.md#secrets)、[本地密钥管理](docs/spec/secrets.md#keys)、[独立文件解密](docs/spec/secrets.md#decrypt) |

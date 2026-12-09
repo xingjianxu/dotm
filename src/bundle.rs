@@ -18,6 +18,7 @@ pub use cache::{BuildOutput, BundleInfo, BundleSelector, Cache, LocatedBundle};
 
 const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
+const MODULE_CAPABILITY: &str = "module_resource_resolution";
 const ACTION_CAPABILITY: &str = "action";
 const SYMLINK_OWNERSHIP_CAPABILITY: &str = "symlink_ownership";
 const SYSTEMD_ENVIRONMENT_CAPABILITY: &str = "systemd_environment";
@@ -56,6 +57,10 @@ fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
         declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
         declared(LOGIN_ENV_CAPABILITY).then_some(LOGIN_ENV_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| declaration.module_origin.is_some())
+            .then_some(MODULE_CAPABILITY),
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
         declarations
             .iter()
@@ -263,6 +268,7 @@ fn encode(
                 target_user,
                 source,
                 feature_calls,
+                module_origin,
                 content,
             } = declaration;
             Declaration {
@@ -272,6 +278,7 @@ fn encode(
                 target_user,
                 source,
                 feature_calls,
+                module_origin,
                 content: content.map(|content| {
                     let data = match content.data {
                         FileData::Plain { bytes } => BlobData::Plain {

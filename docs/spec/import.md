@@ -10,9 +10,9 @@ dotm import lab:/etc/nginx/nginx.conf hosts/lab.rb --sudo
 dotm import lab:/etc/app/config common/app.rb --as etc-app-config
 ```
 
-- 标准主机入口 `hosts/<名称>.rb` 和 `hosts/<名称>/host.rb` 将配套文件放在 `hosts/<名称>/`。标准 feature 入口 `features/<名称>.rb` 和 `features/<名称>/feature.rb` 将配套文件放在 `features/<名称>/`。
+- 标准主机入口 `hosts/<名称>.rb` 和 `hosts/<名称>/host.rb` 将配套文件放在 `hosts/<名称>/`。标准 feature 入口 `features/<名称>.rb` 和 `features/<名称>/feature.rb` 将配套文件放在 `features/<名称>/`。标准 module 入口 `modules/<名称>.rb` 和 `modules/<名称>/module.rb` 将配套文件放在 `modules/<名称>/`。
 - 自定义 Ruby 文件可以放在工作区内，配套源文件以声明文件所在目录为基准。目标文件可新建，也可写入尚未引用的文件。用户负责从实际入口显式执行拆分文件；同一文件可由多个 feature 复用。编写方式见 [Ruby 声明、模板与资源合并](declarations.md#split-files)。
-- `--user <账号>` 在来源机查找账号的实际家目录，并将其中的路径归约为 `~/...`。省略时，本机发起账号家目录内的文件按当前账号归约，其余路径按绝对路径导入。主机入口的用户路径记录相应用户，feature 的用户路径沿用启用它的目标用户。可用引号保留远程家目录写法，例如 `'lab:~/.config/app.conf'`。
+- `--user <账号>` 在来源机查找账号的实际家目录，并将其中的路径归约为 `~/...`。省略时，本机发起账号家目录内的文件按当前账号归约，其余路径按绝对路径导入。主机入口的用户路径记录相应用户，feature 与 module 的用户路径沿用启用它们的目标用户。可用引号保留远程家目录写法，例如 `'lab:~/.config/app.conf'`。
 - `--sudo` 提高来源读取进程的权限。远程读取通过 `/usr/bin/dotm __import-read`，显式提权时通过 `sudo -n -- /usr/bin/dotm __import-read`。工作区求值和写入仍用发起账号。
 
 | 来源或已有声明 | 导入行为 |
@@ -24,7 +24,7 @@ dotm import lab:/etc/app/config common/app.rb --as etc-app-config
 | 符号链接 | 声明链接本身，保留原始目标字符串，包括相对链接。 |
 | 整个目录 | 生成一条带 `source:` 的 `directory` 声明。特殊权限用 Ruby 声明，空叶目录用配套树中的空 `.keep` 保留。 |
 
-配套文件默认沿用来源文件名或目录名。目标名称已被其他文件占用时，dotm 报告冲突路径并停止。可用 `--as <相对路径>` 选定另一个配套名称。导入声明使用普通、可编辑的 Ruby。主机和 feature 的入口发现只查找标准入口；`imports.rb` 按普通 Ruby 文件处理，需要显式执行才参与构建。
+配套文件默认沿用来源文件名或目录名。目标名称已被其他文件占用时，dotm 报告冲突路径并停止。可用 `--as <相对路径>` 选定另一个配套名称。导入声明使用普通、可编辑的 Ruby。主机、feature 和 module 的入口发现只查找标准入口；`imports.rb` 按普通 Ruby 文件处理，需要显式执行才参与构建。
 
 ### 整目录导入和更新
 

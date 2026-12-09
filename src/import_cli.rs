@@ -484,7 +484,8 @@ impl Plan<'_> {
                     .clone()
                     .filter(|decl| {
                         decl.source.path == self.entry
-                            || matches!(self.owner, Some(Owner::Feature(_))) && existing.is_none()
+                            || matches!(self.owner, Some(Owner::Feature(_) | Owner::Module(_)))
+                                && existing.is_none()
                     })
                     .find_map(generated_at)
             });

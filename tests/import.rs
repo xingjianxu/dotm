@@ -977,3 +977,64 @@ fn reimport_reports_evaluated_ruby_permissions_only_when_different() {
     let stdout = success(import(&repo, &tree, &["hosts/lab.rb"]));
     assert!(stdout.contains("Ruby 0640, source 0600"), "{stdout}");
 }
+
+#[test]
+fn module_import_uses_standard_companion_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = &temp.path().join("repo");
+    put(
+        repo,
+        "hosts/lab.rb",
+        "use_module 'flat'\nuse_module 'nested'",
+    );
+    put(repo, "modules/flat.rb", "param :example, default: true");
+    put(
+        repo,
+        "modules/nested/module.rb",
+        "param :example, default: true",
+    );
+    let src = temp.path().join("source.conf");
+    fs::write(&src, "new settings").unwrap();
+    for (name, entry) in [
+        ("flat", "modules/flat.rb"),
+        ("nested", "modules/nested/module.rb"),
+    ] {
+        success(import(repo, &src, &[entry]));
+        let companion = repo.join(format!("modules/{name}/source.conf"));
+        assert_eq!(fs::read_to_string(&companion).unwrap(), "new settings");
+        fs::write(&src, "updated settings").unwrap();
+        success(import(repo, &src, &[entry]));
+        assert_eq!(fs::read_to_string(&companion).unwrap(), "updated settings");
+        fs::write(&src, "new settings").unwrap();
+    }
+    assert_eq!(build::evaluate(repo, "lab").unwrap().declarations.len(), 2);
+}
+
+#[test]
+fn rejects_import_over_recursive_tree_owned_by_module_dependency() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("source");
+    put(&tree, "leaf", "live");
+    let config = dotm::config::ConfigPaths::from_environment()
+        .unwrap()
+        .load()
+        .unwrap();
+    let host =
+        dotm::config::effective_host(&config.machine, &dotm::state::StatePaths::default()).unwrap();
+    put(&repo, &format!("hosts/{}.rb", host.name), "feature 'scene'");
+    put(&repo, "features/scene.rb", "use_module 'outer'");
+    put(&repo, "modules/outer.rb", "use_module 'inner'");
+    put(&repo, "modules/inner.rb", "use_module 'leaf'");
+    put(
+        &repo,
+        "modules/leaf.rb",
+        format!("directory {tree:?}, source: 'files'"),
+    );
+    put(&repo, "modules/leaf/files/leaf", "deployed");
+    for entry in ["modules/outer.rb", "features/scene.rb"] {
+        let result = import(&repo, &tree.join("leaf"), &[entry]);
+        assert_eq!(result.status.code(), Some(4), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("modules/leaf.rb:1"));
+    }
+}

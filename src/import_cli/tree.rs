@@ -78,7 +78,20 @@ impl Plan<'_> {
                 Some(Owner::Host(name)) => evaluation.host == name,
                 Some(Owner::Feature(name)) => {
                     decl.feature_calls.iter().any(|call| call.name == name)
+                        || decl.module_origin.as_ref().is_some_and(|origin| {
+                            origin
+                                .feature_ancestors
+                                .iter()
+                                .any(|ancestor| ancestor == name)
+                        })
                 }
+                Some(Owner::Module(name)) => decl.module_origin.as_ref().is_some_and(|origin| {
+                    origin.name == name
+                        || origin
+                            .module_ancestors
+                            .iter()
+                            .any(|ancestor| ancestor == name)
+                }),
                 None => false,
             }
     }

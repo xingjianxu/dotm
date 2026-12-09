@@ -7,6 +7,7 @@ use dotm::build::{self, BuildErrorKind};
 pub(super) enum Owner<'a> {
     Host(&'a str),
     Feature(&'a str),
+    Module(&'a str),
 }
 
 impl Owner<'_> {
@@ -14,6 +15,7 @@ impl Owner<'_> {
         match self {
             Self::Host(name) => Path::new("hosts").join(name),
             Self::Feature(name) => Path::new("features").join(name),
+            Self::Module(name) => Path::new("modules").join(name),
         }
     }
 }
@@ -54,24 +56,30 @@ pub(super) fn classify<'a>(
     let parent = entry.parent().expect("Ruby destination parent");
     let parts: Vec<_> = source::utf8(entry)?.split('/').collect();
     let (collection, name, standard) = match parts.as_slice() {
-        [c @ ("hosts" | "features"), file] => (*c, file.strip_suffix(".rb").unwrap(), true),
-        [c @ ("hosts" | "features"), name, tail @ ..] => (
+        [c @ ("hosts" | "features" | "modules"), file] => {
+            (*c, file.strip_suffix(".rb").unwrap(), true)
+        }
+        [c @ ("hosts" | "features" | "modules"), name, tail @ ..] => (
             *c,
             *name,
             matches!(
                 (*c, tail),
-                ("hosts", ["host.rb"]) | ("features", ["feature.rb"])
+                ("hosts", ["host.rb"]) | ("features", ["feature.rb"]) | ("modules", ["module.rb"])
             ),
         ),
         _ => return Ok((None, parent.to_owned())),
     };
-    let (owner, found) = if collection == "hosts" {
-        (Owner::Host(name), build::find_host_entry(workspace, name))
-    } else {
-        (
+    let (owner, found) = match collection {
+        "hosts" => (Owner::Host(name), build::find_host_entry(workspace, name)),
+        "features" => (
             Owner::Feature(name),
             build::find_feature_entry(workspace, name),
-        )
+        ),
+        "modules" => (
+            Owner::Module(name),
+            build::find_module_entry(workspace, name),
+        ),
+        _ => unreachable!(),
     };
     match found {
         Ok(found) if standard && Path::new(&found.path) != entry => {
@@ -107,8 +115,10 @@ pub(super) fn reserved_companion(path: &Path) -> bool {
     parts.contains(&".git")
         || match parts.as_slice() {
             ["hosts.rb", ..] | ["hosts", _, "secrets", ..] => true,
-            ["hosts" | "features", name, ..] if name.ends_with(".rb") => true,
-            ["hosts", _, "host.rb", ..] | ["features", _, "feature.rb", ..] => true,
+            ["hosts" | "features" | "modules", name, ..] if name.ends_with(".rb") => true,
+            ["hosts", _, "host.rb", ..]
+            | ["features", _, "feature.rb", ..]
+            | ["modules", _, "module.rb", ..] => true,
             _ => false,
         }
 }

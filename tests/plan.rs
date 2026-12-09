@@ -633,3 +633,60 @@ fn plan_preserves_declaration_order_when_checking_a_possible_type_alias() {
     );
     assert_eq!(report.errors[0].attribute, Some("type"));
 }
+
+#[test]
+fn module_resource_conflicts_require_host_values_and_keep_equal_sources() {
+    let root = workspace();
+    let path = root.path().join("live");
+    fs::create_dir(root.path().join("modules")).unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        "use_module 'a'\nuse_module 'b'",
+    )
+    .unwrap();
+    for (name, content) in [("a", "alice"), ("b", "bob")] {
+        fs::write(
+            root.path().join(format!("modules/{name}.rb")),
+            format!("file {path:?}, content: {content:?}, mode: 0o600"),
+        )
+        .unwrap();
+    }
+    let report = preview(&root);
+    assert!(report.resources.is_empty());
+    assert_eq!(report.errors[0].attribute, Some("content"));
+    assert_eq!(report.errors[0].sources.len(), 2);
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!("use_module 'a'\nuse_module 'b'\nfile {path:?}, content: 'host'"),
+    )
+    .unwrap();
+    let report = preview(&root);
+    assert!(report.errors.is_empty(), "{report:?}");
+    let file = &report.resources[0].desired;
+    assert_eq!(file.mode, Some(0o600));
+    assert_eq!(file.sources["mode"].len(), 2);
+    assert_eq!(file.sources["content"][0].path, "hosts/preview.rb");
+}
+
+#[test]
+fn defers_module_type_conflict_that_host_can_resolve_after_user_creation() {
+    let root = workspace();
+    fs::create_dir(root.path().join("modules")).unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        "ensure_user 'dotm-absent-target'\nfor_user('dotm-absent-target') { use_module 'a'; use_module 'b' }\nfile '/home/dotm-absent-target/.demo', content: 'chosen'",
+    ).unwrap();
+    fs::write(
+        root.path().join("modules/a.rb"),
+        "file '~/.demo', content: 'module'",
+    )
+    .unwrap();
+    fs::write(root.path().join("modules/b.rb"), "directory '~/.demo'").unwrap();
+    let plan = preview(&root);
+    assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+    assert!(
+        plan.deferred_resources
+            .iter()
+            .any(|r| r.account == "dotm-absent-target")
+    );
+}

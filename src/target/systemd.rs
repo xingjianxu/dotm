@@ -499,6 +499,7 @@ fn reload<'a>(reloads: &'a mut BTreeMap<Option<u32>, Action>, manager: &Manager)
                 path: String::new(),
                 line: 0,
                 feature_calls: Vec::new(),
+                module_origin: None,
                 content_origin: None,
             }],
             watch: BTreeSet::new(),

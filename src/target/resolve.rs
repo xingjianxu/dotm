@@ -55,8 +55,20 @@ impl<T> Candidate<'_, T> {
         source(self.declaration, self.origin)
     }
 
+    fn is_host(&self) -> bool {
+        self.declaration.module_origin.is_none() && self.declaration.feature_calls.is_empty()
+    }
+
     fn precedence(&self, other: &Self) -> Ordering {
         self.rank.cmp(&other.rank).then_with(|| {
+            let by_module = self
+                .declaration
+                .module_origin
+                .is_none()
+                .cmp(&other.declaration.module_origin.is_none());
+            if by_module != Ordering::Equal {
+                return by_module;
+            }
             let left = &self.declaration.feature_calls;
             let right = &other.declaration.feature_calls;
             for (left, right) in left.iter().zip(right) {
@@ -82,6 +94,15 @@ pub(super) fn choose<'a, T: Eq>(
     path: &Path,
     attribute: &'static str,
 ) -> Result<Option<Selection<&'a T>>, Issue> {
+    choose_with_module_equivalence(candidates, path, attribute, T::eq)
+}
+
+pub(super) fn choose_with_module_equivalence<'a, T: Eq>(
+    candidates: &'a [Candidate<'_, T>],
+    path: &Path,
+    attribute: &'static str,
+    equivalent: impl Fn(&T, &T) -> bool,
+) -> Result<Option<Selection<&'a T>>, Issue> {
     let Some((index, winner)) = candidates
         .iter()
         .enumerate()
@@ -101,12 +122,53 @@ pub(super) fn choose<'a, T: Eq>(
             issue.sources = sources;
             return Err(issue);
         }
+    } else if winner.rank == Rank::Normal && !winner.is_host() {
+        let per_module = ordinary_modules(candidates);
+        if let Some(first) = per_module.values().next()
+            && per_module.len() > 1
+        {
+            let module_sources = per_module
+                .values()
+                .map(|candidate| candidate.source())
+                .collect();
+            if per_module
+                .values()
+                .any(|candidate| !equivalent(&candidate.value, &first.value))
+            {
+                let mut issue = Issue::at(
+                    path,
+                    attribute,
+                    "conflicting module values; declare the final value in the host",
+                );
+                issue.sources = module_sources;
+                return Err(issue);
+            }
+            if winner.declaration.module_origin.is_some() {
+                sources = module_sources;
+            }
+        }
     }
     Ok(Some(Selection {
         value: &winner.value,
         index,
         sources,
     }))
+}
+
+// Within a module instance, the last declaration for the attribute wins.
+fn ordinary_modules<'a, 'd, T>(
+    candidates: &'a [Candidate<'d, T>],
+) -> BTreeMap<(&'d str, Option<&'d str>), &'a Candidate<'d, T>> {
+    let mut modules = BTreeMap::new();
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| candidate.rank == Rank::Normal)
+    {
+        if let Some(origin) = &candidate.declaration.module_origin {
+            modules.insert((origin.name.as_str(), origin.user.as_deref()), candidate);
+        }
+    }
+    modules
 }
 
 pub(super) enum ResolvedResource {
@@ -339,14 +401,14 @@ fn check_possible_types<'group, 'declaration: 'group>(
     aliases: impl IntoIterator<Item = &'group [Located<'declaration>]>,
     report: &mut Plan,
 ) -> Option<TypePossibilities> {
-    let selected = select_type(path, candidates)
-        .map_err(|issue| report.errors.push(issue))
-        .ok()??;
-    let mut shape = TypePossibilities {
-        kind: Some(selected.value),
-        directory_possible: selected.value == ResourceKind::Directory,
-        sources: selected.sources,
-    };
+    let mut shape = select_type(path, candidates)
+        .ok()
+        .flatten()
+        .map(|selected| TypePossibilities {
+            kind: Some(selected.value),
+            directory_possible: selected.value == ResourceKind::Directory,
+            sources: selected.sources,
+        });
     let mut probe = Plan::default();
     merge(bundle, machine, path, candidates, false, &mut probe);
     // Keep declaration errors only when they persist across valid type choices.
@@ -358,13 +420,18 @@ fn check_possible_types<'group, 'declaration: 'group>(
         combined.extend_from_slice(alias);
         combined.sort_unstable_by_key(|candidate| candidate.order);
         let Ok(Some(other)) = select_type(path, &combined) else {
-            // This alias introduces a forced type conflict and cannot make a valid target.
+            // This alias leaves a type conflict and cannot make a valid target.
             continue;
         };
-        if other.value != selected.value {
-            shape.kind = None;
+        let possibilities = shape.get_or_insert(TypePossibilities {
+            kind: None,
+            directory_possible: false,
+            sources: other.sources,
+        });
+        if possibilities.kind != Some(other.value) {
+            possibilities.kind = None;
         }
-        shape.directory_possible |= other.value == ResourceKind::Directory;
+        possibilities.directory_possible |= other.value == ResourceKind::Directory;
         if sensitive_blocker.is_none() || !probe.errors.is_empty() {
             let mut alternative = Plan::default();
             merge(bundle, machine, path, &combined, false, &mut alternative);
@@ -381,7 +448,7 @@ fn check_possible_types<'group, 'declaration: 'group>(
     if let Some((issue, permission_denied)) = sensitive_blocker {
         report.incomplete(issue, permission_denied);
     }
-    Some(shape)
+    shape
 }
 
 fn take_sensitive_blocker(probe: &mut Plan) -> Option<(Issue, bool)> {
@@ -619,6 +686,8 @@ pub(super) fn attributes<'a, T>(
     else {
         return Vec::new();
     };
+    let modules = ordinary_modules(&candidates);
+    let compare_modules = winner.rank == Rank::Normal && !winner.is_host() && modules.len() > 1;
     // Account names only need to exist for effective values. Resolve all forced candidates
     // so aliases of the same UID or GID can still be recognized as equal.
     candidates
@@ -628,6 +697,10 @@ pub(super) fn attributes<'a, T>(
                 candidate.rank == Rank::Force
             } else {
                 std::ptr::eq(*candidate, winner)
+                    || compare_modules
+                        && modules
+                            .values()
+                            .any(|value| std::ptr::eq(*candidate, *value))
             }
         })
         .filter_map(|candidate| {
@@ -710,6 +783,7 @@ pub(super) fn source(declaration: &FileDeclaration, origin: Option<&ContentOrigi
         path: declaration.source.path.clone(),
         line: declaration.source.line,
         feature_calls: declaration.feature_calls.clone(),
+        module_origin: declaration.module_origin.clone(),
         content_origin: origin.cloned(),
     }
 }

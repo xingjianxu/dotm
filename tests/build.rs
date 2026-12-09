@@ -570,3 +570,150 @@ fn import_inspects_a_tree_before_its_first_copy_and_never_reads_payloads() {
     assert_eq!(inspected.declarations.len(), 2);
     assert!(inspected.inputs.matches_workspace(root));
 }
+
+#[test]
+fn modules_merge_diamond_calls_once_per_host_and_user() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let host = "default_user 'alice'\nfeature 'dev'\nfeature 'ops'\nuse_module 'leaf', editor: 'hx', aliases: {st: 'host'}\nfor_user('bob') { use_module 'leaf', email: 'bob' }";
+    put(root, "hosts/one.rb", host);
+    put(
+        root,
+        "hosts/two.rb",
+        "default_user 'alice'\nuse_module 'leaf', email: 'other'",
+    );
+    put(root, "features/dev.rb", "use_module 'left', email: 'alice'");
+    put(root, "features/ops.rb", "use_module 'right'");
+    put(
+        root,
+        "modules/left.rb",
+        "param :email, required: true\nuse_module 'leaf', email: params[:email], editor: 'vim', aliases: {st: 'dev'}",
+    );
+    put(
+        root,
+        "modules/right/module.rb",
+        "use_module('leaf', editor: 'nvim', aliases: {lg: 'ops', st: 'ops'})",
+    );
+    put(
+        root,
+        "modules/leaf.rb",
+        "param :email, required: true\nparam :editor, default: 'ed'\nparam :aliases, merge: :by_key, default: {}\nfile '~/.demo', content: template('config.erb')",
+    );
+    put(
+        root,
+        "modules/leaf/config.erb",
+        "<%= params[:email] %> <%= params[:editor] %> <%= params[:aliases].keys.join(',') %> <%= params[:aliases][:st] %>",
+    );
+    let first = evaluation(root, "one");
+    let declarations = first["declarations"].as_array().unwrap();
+    assert_eq!(declarations.len(), 2);
+    let alice = declarations
+        .iter()
+        .find(|row| row["target_user"] == "alice")
+        .unwrap();
+    assert_eq!(alice["content"]["bytes"], "YWxpY2UgaHggbGcsc3QgaG9zdA==");
+    assert_eq!(alice["module_origin"]["calls"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        first["inputs"]["missing_paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| *p == "modules/leaf/module.rb")
+            .count(),
+        1
+    );
+    put(
+        root,
+        "hosts/one.rb",
+        host.replace(
+            "feature 'dev'\nfeature 'ops'",
+            "feature 'ops'\nfeature 'dev'",
+        ),
+    );
+    let reordered = evaluation(root, "one");
+    let reordered_alice = reordered["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["target_user"] == "alice")
+        .unwrap();
+    assert_eq!(alice["content"], reordered_alice["content"]);
+    let second = evaluation(root, "two");
+    assert_eq!(second["declarations"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        second["declarations"][0]["content"]["bytes"],
+        "b3RoZXIgZWQgIA=="
+    );
+}
+
+#[test]
+fn module_diagnostics_locate_conflicts_and_cycles() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab.rb", "feature 'a'\nfeature 'b'");
+    put(root, "features/a.rb", "use_module 'leaf', value: 'a'");
+    put(root, "features/b.rb", "use_module 'leaf', value: 'b'");
+    put(root, "modules/leaf.rb", "param :value");
+    let problem = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+    for expected in ["value", "features/a.rb:1", "features/b.rb:1"] {
+        assert!(problem.contains(expected), "{problem}");
+    }
+    put(root, "modules/leaf.rb", "use_module 'back'");
+    put(root, "modules/back.rb", "use_module 'leaf'");
+    let problem = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+    for expected in ["cycle", "modules/leaf.rb:1", "modules/back.rb:1"] {
+        assert!(problem.contains(expected), "{problem}");
+    }
+}
+
+#[test]
+fn rejects_ambiguous_module_entries_and_invalid_dependency_declarations() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab.rb", "use_module 'one'");
+    put(root, "modules/other.rb", "");
+    for (source, message) in [
+        ("use_module 'other' if false", "top-level call"),
+        ("name = 'other'\nuse_module(name)", "literal module name"),
+        (
+            "param :required, required: true",
+            "missing required parameter",
+        ),
+        ("feature 'example'", "cannot enable features"),
+    ] {
+        put(root, "modules/one.rb", source);
+        let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+        assert!(
+            error.contains(message) && error.contains("modules/one.rb:"),
+            "{error}"
+        );
+    }
+    put(root, "modules/one/module.rb", "");
+    let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+    for fragment in [
+        "two entries",
+        "modules/one.rb",
+        "modules/one/module.rb",
+        "hosts/lab.rb:1",
+    ] {
+        assert!(error.contains(fragment), "{error}");
+    }
+}
+
+#[test]
+fn nested_modules_resolve_fixed_ruby_string_literals() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab.rb", "use_module 'one'");
+    put(root, "modules/leaf.rb", "packages 'test'");
+    for source in [
+        r#"self.use_module("le\x61f")"#,
+        r#"use_module(("le" "af"))"#,
+    ] {
+        put(root, "modules/one.rb", source);
+        assert_eq!(
+            evaluation(root, "lab")["declarations"][0]["arguments"][0],
+            "test"
+        );
+    }
+}

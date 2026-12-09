@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::build::{ContentOrigin, FeatureCall};
+use crate::build::{ContentOrigin, FeatureCall, ModuleOrigin};
 use crate::bundle::VerifiedBundle;
 use crate::config::MachineSettings;
 use crate::state::{ManagedResources, ManagedSnapshot};
@@ -70,6 +70,8 @@ pub struct Source {
     pub path: String,
     pub line: u64,
     pub feature_calls: Vec<FeatureCall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_origin: Option<Box<ModuleOrigin>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_origin: Option<ContentOrigin>,
 }

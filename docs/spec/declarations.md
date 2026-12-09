@@ -1,4 +1,4 @@
-# Ruby 声明、模板与资源合并
+# Ruby 声明、module、模板与资源合并
 
 <a id="ruby"></a>
 
@@ -31,6 +31,40 @@ feature "editor"
 
 feature 可以定义参数及其默认值。每次启用都按当次参数和目标用户独立展开。子 feature 默认沿用当前目标用户，父 feature 可以向其传参。只有在**当前调用路径**上再次进入同一 feature 才报循环引用错误，并列出相关调用位置。其他分支再次启用相同 feature 属于正常复用。
 
+<a id="modules"></a>
+
+### 可复用的 module
+
+host 和 feature 可直接用 `use_module "名称", 参数: 值` 启用 module。一个 module 可以被多个 host、feature 和 module 共用。dotm 为每台主机和每个目标用户分别收集引用，再执行一次 module。没有目标用户的引用属于独立的系统上下文。引用在调用时记录当前用户和参数值。
+
+```ruby
+# hosts/laptop.rb
+default_user "alice"
+feature "development"
+feature "operations"
+use_module "git", editor: "hx"
+
+# features/development.rb
+use_module "git", email: "alice@example.org", editor: "nvim", aliases: { st: "status" }
+
+# features/operations.rb
+use_module "git", editor: "vim", aliases: { lg: "log --oneline" }
+
+# modules/git.rb
+param :email, required: true
+param :editor, default: "vim"
+param :aliases, merge: :by_key, default: {}
+packages "git"
+file "~/.gitconfig", content: template("gitconfig.erb")
+```
+
+最终邮箱为 `alice@example.org`，编辑器为 `hx`，两个别名都生效。参数合并与 feature 启用顺序无关。
+
+- 按参数名汇总所有引用。互补声明并存，相同值合并。一个参数收到多个不同值时，host 可用自己的 `use_module` 明确取值。host 的两个不同值也构成冲突。无法裁决时，构建报告 module、参数和有关调用位置。
+- `merge: :by_key` 按映射的第一层键合并，键可为字符串或符号。host 只裁决显式设置的键。列表和嵌套值按整体比较。传入参数可用普通 Ruby 字符串、符号、数值、布尔值、列表、映射及 `nil`。
+- 所有调用方都省略参数时才使用默认值。dotm 在汇总后检查必填和未知参数。显式传入 `nil` 属于提供了值。
+- 在 module 入口顶层用字面名称引用依赖，例如 `use_module "git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。module 内的条件引用、动态依赖名称和调用 feature 会报错。
+
 <a id="templates"></a>
 
 ### 普通文件与 ERB
@@ -52,7 +86,7 @@ endpoint = <%= params[:endpoint] %>
 token = <%= secret("backup.token") %>
 ```
 
-`file` 的 `source` 与 `content` 二选一。标准入口中的 `source` 路径以主机或 feature 的同名资源目录为基准，[拆分声明](#split-files)中的 `source` 路径以声明文件所在目录为基准（入口定位见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(...)`、单个 `secret(...)` 或 `parts(...)`。例如 `parts("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
+`file` 的 `source` 与 `content` 二选一。标准入口中的 `source` 路径以主机、feature 或 module 的同名资源目录为基准，[拆分声明](#split-files)中的 `source` 路径以声明文件所在目录为基准（入口定位见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(...)`、单个 `secret(...)` 或 `parts(...)`。例如 `parts("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
 
 ERB 在发起端求值，可以使用条件、循环和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:` 或 `parts(...)`，最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
 
@@ -84,7 +118,7 @@ directory "~/.config/app/cache", mode: 0o700
 
 ### 拆分声明文件
 
-主机或 feature 可以用普通 Ruby 显式执行工作区内的拆分文件。以下代码在当前配置上下文执行 `common/keymaps.rb`，并保留该文件的路径和行号。多个 feature 可各自在自己的上下文中执行同一份声明。
+主机、feature 或 module 可以用普通 Ruby 显式执行工作区内的拆分文件。以下代码在当前配置上下文执行 `common/keymaps.rb`，并保留该文件的路径和行号。多个 feature 可各自在自己的上下文中执行同一份声明。
 
 ```ruby
 # features/editor/feature.rb
@@ -92,7 +126,7 @@ path = File.expand_path("common/keymaps.rb", Dir.pwd)
 instance_eval(File.read(path), path, 1)
 ```
 
-求值时的当前目录为工作区根目录。以上示例中，`common/keymaps.rb` 里的 `source: "keys.conf"` 引用 `common/keys.conf`，`template("keys.conf.erb")` 仍使用该 feature 的资源目录。
+求值时的当前目录为工作区根目录。以上示例中，`common/keymaps.rb` 里的 `source: "keys.conf"` 引用 `common/keys.conf`，`template("keys.conf.erb")` 仍使用当前入口的资源目录。
 
 <a id="merge"></a>
 
@@ -113,9 +147,11 @@ env "PATH", prepend: [mkfirst("/opt/override/bin"), "/opt/tools/bin"], append: [
 
 | 规则 | 具体语义 |
 |---|---|
-| 普通优先级 | 主机直接声明优先于 feature；组合内部父 feature 直接声明优先于子 feature；同级以后启用者优先。这些规则应用于实际声明的属性。 |
+| 普通优先级 | 主机直接声明优先于 feature，feature 直接声明优先于 module。父 feature 优先于其子 feature，同级 feature 以后启用者优先。不同 module 实例之间同级，同一属性的值相同则保留来源，值不同则需要主机直接声明该属性。 |
 | `mkdefault` | 提供兜底值；有普通声明或强制声明时由后两者决定。 |
 | `mkforce` | 可跨层覆盖普通值和默认值。对同一属性的多个强制值，最终值相同则合并并保留来源，值不同则报错，主机也无例外。两个强制声明要求不同资源类型同样报错。 |
 | `mkfirst`、`mklast` | 控制有序可合并列表（第一版即 `PATH` 的 `prepend` 与 `append` 目录列表）中条目的先后。排序分为“前置组（`mkfirst`）→ 普通组 → 后置组（`mklast`）”，同一排序组内保持原有声明的相对顺序并按首次出现去重。官方包与 AUR 包仍各自取无序并集，普通文件内容按整体择一。 |
+
+目标端先适用属性与资源类型的优先级，再检查同级 module 的普通值。对同一 module 实例的同一属性，后声明的同优先级值生效。软件包并集、PATH 的目录片段和动作定义等遵循各自的资源规则。
 
 预览冲突时列出目标、发生冲突的属性及有关 Ruby 文件和行号。目标路径原本为非空目录且要替换成普通文件或符号链接时，报告错误并在修改前停止该主机，保留目录内容。
