@@ -14,7 +14,7 @@
 
 ## 建立可重建的环境
 
-1. **固定镜像和软件来源。** 从 Arch 官方镜像站取带版本的 x86_64 cloudimg，记录精确文件名、下载地址、SHA-256 和验证信息。用与基线匹配的固定日期 Arch 仓库快照安装依赖，记录快照日期。将这些小型锁定信息放入 Git，下载的镜像、签名、软件包及缓存放入 `/data/dotm`。基线升级单独更新锁定信息并重跑双机验收。
+1. **固定镜像和软件来源。** 首次准备或升级本地模板时，从 Arch 官方镜像站取带版本的 x86_64 cloudimg，记录精确文件名、下载地址、SHA-256 和验证信息。用与基线匹配的固定日期 Arch 仓库快照安装依赖，记录快照日期。将这些小型锁定信息放入 Git，下载的镜像、签名、软件包及缓存放入 `/data/dotm`。基线升级单独更新锁定信息并重跑双机验收。
 2. **用 QEMU 直接启用 KVM。** 只读基础 qcow2 派生 A、B 两份无 host 绑定、无应用记录的角色基线。准备角色基线时从固定快照安装系统依赖，封存前清除 cloud-init 实例缓存、机器标识与 SSH 主机密钥。每组端到端用例从角色基线建立独立的可写覆盖盘，通过 cloud-init NoCloud 注入独立的实例标识、SSH 公钥和测试账号。故障恢复用例在同一个覆盖盘上连续运行两次 `apply`，复位仅在关机后替换覆盖盘。
 3. **区分系统主机名、SSH 地址和逻辑 host。** 每组 A/B 通过本轮目录内的 QEMU stream Unix socket 直接互访，独立分配测试网段，首组默认使用 `192.168.193.0/24`，A 为 `.10`，B 为 `.11`。每台客体另有一张使用 QEMU NAT/DHCP 的网卡，用于访问 Arch 快照。宿主 SSH 通过各客体私有的 Unix 转发 socket 接入。脚本无需配置宿主网桥、防火墙或监听 TCP 端口。脚本为客体生成 SSH 配置和 `known_hosts`，供 `hosts.rb` 验证显式 IP 与别名回退。
 4. **准备可验证的账号和权限。** A、B 都建立 SSH 测试登录账号 `runner`，配置目标用户 `alice` 分别使用 `/home/alice` 与 `/srv/home/alice`。在 VM-A 上同时准备属于 `dotm` 组的测试账号与非 `dotm` 组的普通账号，以分别覆盖免 `sudo` 本地应用、免 `sudo` 只读 `plan` 和按需触发 `sudo` 的路径。正向远程用例允许 `runner` 非交互提权运行目标端 dotm，并为 `aur_user` 准备 `paru` 构建与非交互安装测试权限；负向用例使用无此权限的账号。另设一个起初不存在的用户验证 `ensure_user`、`linger` 及用户级定时器。age 测试密钥在运行期生成；目标私钥只部署到对应测试客体。
@@ -31,9 +31,17 @@
 | `/data/dotm/build/` | Cargo 编译输出、测试构建的二进制和 Arch 安装包。开发脚本设置 `CARGO_TARGET_DIR=/data/dotm/build/target`。 |
 | `/data/dotm/runs/<run-id>/` | 本轮覆盖盘、种子盘、QEMU/NoCloud 配置和日志、测试仓库副本、SSH 配置与测试凭据、dotm 配置包、临时文件、标准输出、日志、报告和失败现场。临时路径如 `TMPDIR` 指向本轮子目录。 |
 
-开发者工作树托管源代码、模板和文档；生成器直接把输出写入上述数据根目录。目录不可写时给出诊断，避免工具回落到仓库中的 `target/`、`tmp/` 或默认镜像池。客体中的应用仍使用产品真实路径，例如 `/var/lib/dotm/state.db`、`/run/dotm/apply.lock`、`/etc/dotm/age/keys.txt` 和目标账号的家目录；这些写入物理上保存在 `/data/dotm` 下的覆盖盘，取回宿主机的副本也归入对应运行目录。失败现场保存到本轮目录便于复现，清理操作以运行 ID 为边界，基础镜像和其他批次继续保留。
+开发者工作树托管源代码、模板和文档；生成器直接把输出写入上述数据根目录。目录不可写时给出诊断，避免工具回落到仓库中的 `target/`、`tmp/` 或默认镜像池。客体中的应用仍使用产品真实路径，例如 `/var/lib/dotm/state.db`、`/run/dotm/apply.lock`、`/etc/dotm/age/keys.txt` 和目标账号的家目录；这些写入物理上保存在 `/data/dotm` 下的覆盖盘，取回宿主机的副本也归入对应运行目录。任务期间可用同一覆盖盘复验故障。相关任务结束后，按运行 ID [清理虚拟机](#task-vm-cleanup)。
 
 ## 实验室入口
+
+<a id="local-vm-templates"></a>
+
+### 从本地模板创建测试虚拟机
+
+新建或复位测试虚拟机时，必须从宿主机 `/data/dotm/images/roles/<基线标识>/` 下已有的只读角色基线派生独立的可写覆盖盘。VM-A 使用 `a.qcow2`，VM-B 使用 `b.qcow2`。禁止为新建或复位测试虚拟机从网络下载镜像。
+
+运行会创建覆盖盘的命令前，先确认当前工作树所需角色的本地模板及其镜像链齐全。缺少角色基线时，`up` 和 `reset` 会尝试构建基线，可能触发联网下载。若所需模板或镜像链有缺项，暂停创建或复位并报告缺项。
 
 ```bash
 scripts/kvm/lab.sh check
@@ -45,7 +53,7 @@ ssh -F /data/dotm/runs/milestone-1/current/ssh_config admin-b
 scripts/kvm/lab.sh down milestone-1
 ```
 
-首次启动时，从 [image.lock.json](../../scripts/kvm/image.lock.json) 读取精确镜像、签名密钥、SHA-256 与 Arch 快照日期。脚本校验 Arch 签署的摘要，再构建只读的角色基线。空白基线启动后，A 有 Ruby/ERB、Git 与 `base-devel`，B 有 OpenSSH 和 sudo。产品用例通过 `admin-a`、`admin-b` 安装本轮 dotm Arch 包，并按需要准备 `paru` 和测试包。
+模板构建流程从 [image.lock.json](../../scripts/kvm/image.lock.json) 读取精确镜像、签名密钥、SHA-256 与 Arch 快照日期。脚本校验 Arch 签署的摘要，再构建只读的角色基线。从模板派生的虚拟机启动后，A 有 Ruby/ERB、Git 与 `base-devel`，B 有 OpenSSH 和 sudo。产品用例通过 `admin-a`、`admin-b` 安装本轮 dotm Arch 包，并按需要准备 `paru` 和测试包。
 
 ### 构建和安装 dotm Arch 包
 
@@ -56,6 +64,12 @@ scripts/kvm/lab.sh down milestone-1
 `test` 校验角色、主机密钥、家目录、网络和 SSH。 `collect` 在本轮目录写入 `report.json`，包含镜像与覆盖盘链、QEMU/KVM 状态、可用的客体日志和已安装的 dotm 版本。启动失败时，先查看本轮 `bootstrap/` 或 `current/` 内的 QEMU、串口和初始化日志。
 
 `down` 先请求客体关机。如果 QMP 失去响应，脚本核对进程身份，再通过 Linux pidfd 停止对应的 QEMU。成功停止后保留覆盖盘和日志。再次运行 `up` 可复用该覆盖盘。 `reset` 先关机，将旧覆盖盘和日志归档到本轮的 `previous/`，再从角色基线启动新覆盖盘。不同批次可并行执行，复位或关闭只影响指定批次。
+
+<a id="task-vm-cleanup"></a>
+
+### 清理已结束任务的虚拟机
+
+虚拟机所服务的任务全部结束后，收集验收所需的日志和报告，再执行 `scripts/kvm/lab.sh down <run-id>`，确认该批次的 QEMU 进程已退出。删除该运行目录下 `current/`、`previous/`、`bootstrap/` 中的覆盖盘、种子盘、临时凭据和连接配置，最后删除 `run.json` 以释放网段。保留验收日志和报告、基础镜像、角色基线及继续服务其他任务的虚拟机。后续运行使用新的运行 ID，从角色基线建立覆盖盘。
 
 <a id="two-vms"></a>
 
