@@ -187,10 +187,10 @@ assert_change member-outside lab "$target/from-member"
 assert_change runner-inside lab "$target/from-current"
 assert_change member-inside lab "$target/from-current"
 
-step a-import-host 0 workspace "dotm import '$target/host-import' --to-host lab"
-step a-import-feature 0 workspace "dotm import '$target/feature-import' --to-feature migrated"
-assets=(hosts/lab/server.erb hosts/lab/imports.rb hosts/lab/host-import
-    features/migrated/feature.erb features/migrated/imports.rb features/migrated/feature-import)
+step a-import-host 0 workspace "dotm import '$target/host-import' hosts/lab.rb"
+step a-import-feature 0 workspace "dotm import '$target/feature-import' features/migrated.rb"
+assets=(hosts/lab/server.erb hosts/lab/host-import
+    features/migrated/feature.erb features/migrated/feature-import)
 step assets-before 0 workspace "sha256sum ${assets[*]}"
 
 for combination in short-short directory-short directory-directory short-directory; do
@@ -209,6 +209,12 @@ for combination in short-short directory-short directory-directory short-directo
             host_entry=hosts/lab.rb
             ;;
     esac
+    step "$combination-refresh" 0 workspace "cp '$host_entry' original-host.rb &&
+        cp '$feature_entry' original-feature.rb &&
+        dotm import '$target/host-import' '$host_entry' &&
+        dotm import '$target/feature-import' '$feature_entry' &&
+        cmp original-host.rb '$host_entry' &&
+        cmp original-feature.rb '$feature_entry'"
     step "$combination-build" 0 workspace 'dotm build --host lab'
     bundle=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])' < "$out/$combination-build.stdout")
     step "$combination-manifest" 0 workspace "tar --zstd -xOf '$bundle' manifest.json"
@@ -239,7 +245,7 @@ assert built["host"] == "lab", built
 manifest = read("manifest")
 assert manifest["host"] == "lab", manifest
 entries = {declaration["source"]["path"] for declaration in manifest["declarations"]}
-assert entries == {host_entry, feature_entry, "hosts/lab/imports.rb", "features/migrated/imports.rb"}, entries
+assert entries == {host_entry, feature_entry}, entries
 plan, = read("local-plan")["hosts"]
 assert plan["host"] == "lab" and plan["entry"] == host_entry, plan
 assert plan["bundle_sha256"] == built["sha256"], plan

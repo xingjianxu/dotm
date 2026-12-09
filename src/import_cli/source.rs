@@ -40,6 +40,36 @@ pub(super) struct Inventory {
     pub entries: Vec<Entry>,
 }
 
+impl Inventory {
+    pub fn ensure_separate<'a>(
+        &self,
+        workspace: &Path,
+        outputs: impl Iterator<Item = &'a Path>,
+    ) -> Result<(), super::Error> {
+        let inputs: std::collections::BTreeSet<_> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                EntryKind::File { stamp } => Some((stamp.device, stamp.inode)),
+                _ => None,
+            })
+            .collect();
+        for output in outputs {
+            let path = workspace.join(output);
+            if path.starts_with(&self.path)
+                || super::managed::metadata(&path)?
+                    .is_some_and(|meta| inputs.contains(&(meta.dev(), meta.ino())))
+            {
+                return Err(super::Error::conflict(format!(
+                    "{}: import destination overlaps the local source",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Entry {
     pub relative: String,

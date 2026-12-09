@@ -33,7 +33,7 @@ home=$(on_b "getent passwd alice | cut -d: -f6")
 base=/var/tmp/$tag
 user_path=$home/$tag
 role='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
-record 0 target-before on_b "$role && sha256sum /usr/bin/dotm; pacman -Q dotm"
+record 0 target-before on_b "$role && sha256sum /usr/bin/dotm && pacman -Q dotm"
 record 0 initiator on_a 'sha256sum /usr/bin/dotm; pacman -Q dotm; ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
 record 0 fixture-b on_b "sudo -n bash -s -- '$base' '$user_path'" <<'BASH'
 set -euo pipefail
@@ -146,11 +146,65 @@ record 0 remove-unmanaged-source on_b "sudo -n rm '$user_path/disjoint'"
 record 0 disjoint-without-backup on_a 'dotm plan --host lab --sudo --json'
 record 0 reset-after-disjoint on_a 'cp private/host-original hosts/lab.rb'
 
-record 1 import-insufficient on_a "dotm import '$user_path/import' --host lab --to-host lab --user alice --secret imported"
-record 0 import on_a "dotm import '$user_path/import' --host lab --to-host lab --user alice --secret imported --sudo"
-record 0 check-import on_a "grep -q 'content: secret' hosts/lab/imports.rb && test ! -e 'hosts/lab/$tag/import' && dotm decrypt hosts/lab/secrets/users/alice/imported.age -i private/ops.id | cmp - <(printf 'private-origin-import-20\0\375\n')"
+record 2 import-without-host on_a "dotm import 'lab:$user_path/import' features/auth.rb --user alice --secret imported --sudo"
+record 1 import-insufficient on_a "dotm import 'lab:$user_path/import' hosts/lab/auth.rb --user alice --secret imported"
+record 0 import-no-write on_a 'test ! -e features/auth.rb && test ! -e hosts/lab/auth.rb && test ! -e hosts/lab/secrets/users/alice/imported.age'
+record 0 import on_a "dotm import 'lab:$user_path/import' hosts/lab/auth.rb --user alice --secret imported --sudo"
+record 0 check-import on_a "bash -s -- '$tag'" <<'BASH'
+set -euo pipefail
+tag=$1
+grep -q 'content: secret' hosts/lab/auth.rb
+ruby -c hosts/lab/auth.rb
+test ! -e "hosts/lab/$tag/import"
+test ! -e hosts/lab/imports.rb
+dotm decrypt hosts/lab/secrets/users/alice/imported.age -i private/ops.id |
+    cmp - <(printf 'private-origin-import-20\0\375\n')
+cp hosts/lab/auth.rb private/import-before.rb
+BASH
+record 0 import-reference on_a 'cat >> hosts/lab.rb' <<'RUBY'
+path = 'hosts/lab/auth.rb'
+instance_eval(File.read(path), path, 1)
+RUBY
+record 0 refresh-fixture on_b "sudo -n bash -s -- '$user_path'" <<'BASH'
+set -euo pipefail
+printf 'private-origin-refresh-20\0\374\n' > "$1/import"
+BASH
+record 0 import-refresh on_a "dotm import 'lab:~/$tag/import' hosts/lab/auth.rb --user alice --secret imported --sudo"
+record 0 check-refresh on_a 'bash -s' <<'BASH'
+set -euo pipefail
+cmp hosts/lab/auth.rb private/import-before.rb
+dotm decrypt hosts/lab/secrets/users/alice/imported.age -i private/ops.id |
+    cmp - <(printf 'private-origin-refresh-20\0\374\n')
+BASH
 record 0 rebuild on_a 'dotm build --host lab'
-record 0 target-import-unchanged on_b "sudo -n bash -c 'test \"\$(stat -c %a \"$user_path/import\")\" = 0 && cmp \"$user_path/import\" <(printf \"private-origin-import-20\\0\\375\\n\")'"
+record 0 target-import-unchanged on_b "sudo -n bash -s -- '$user_path'" <<'BASH'
+set -euo pipefail
+[[ $(stat -c '%U:%a' "$1/import") == root:0 ]]
+cmp "$1/import" <(printf 'private-origin-refresh-20\0\374\n')
+BASH
+record 0 remove-import-source on_b "sudo -n rm '$user_path/import'"
+record 0 import-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 import-apply on_a 'dotm apply --host lab --sudo --json'
+python3 - "$out" "$user_path/import" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+built = json.loads((out / "rebuild.stdout").read_text())
+for command in ("plan", "apply"):
+    report, = json.loads((out / f"import-{command}.stdout").read_text())["hosts"]
+    assert report["host"] == "lab" and report["bundle_sha256"] == built["sha256"], report
+    change = next(item for item in report["changes"] if item["path"] == sys.argv[2])
+    assert any(source["path"] == "hosts/lab/auth.rb"
+               for source in change["sources"]["content"]), change
+PYTHON
+record 0 check-secret-deployed on_b "sudo -n bash -s -- '$user_path'" <<'BASH'
+set -euo pipefail
+stat -c '%n %U:%G:%a' "$1/import"
+[[ $(stat -c '%U:%G:%a' "$1/import") == alice:alice:0 ]]
+cmp "$1/import" <(printf 'private-origin-refresh-20\0\374\n')
+BASH
 
 # Run a real ENOSPC during encryption, expand the same filesystem, and retry.
 record 0 failure-fixture on_b "sudo -n mkdir -p '$base/limited' && sudo -n mount -t tmpfs -o size=1M tmpfs '$base/limited' && sudo -n dd if=/dev/zero of='$base/limited/blocked' bs=1024 count=960 status=none && sudo -n chmod 600 '$base/limited/blocked'"

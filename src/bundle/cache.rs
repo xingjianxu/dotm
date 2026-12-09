@@ -14,7 +14,7 @@ use super::{
     read_verified, sha256,
 };
 
-const INDEX_VERSION: u32 = 1;
+const INDEX_VERSION: u32 = 2;
 const BUNDLES_PER_HOST: usize = 5;
 
 #[derive(Debug, Serialize, Deserialize)]

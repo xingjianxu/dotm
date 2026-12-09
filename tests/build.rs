@@ -39,7 +39,7 @@ fn renders_mixed_entrypoints_for_each_user_and_tracks_inputs() {
     let root = workspace.path();
     let host = "default_user 'alice'\nfeature 'parent', greeting: 'hello'\nfor_user 'bob' do\n  feature 'parent', greeting: 'bye'\nend\n";
     let parent = "param :greeting, required: true\nfeature 'demo', greeting: params[:greeting]\n";
-    let demo = "param :greeting, required: true\ndirectory '~/.config/dotm-demo', mode: 0o700\nfile '~/.config/dotm-demo/config', content: template('config.erb'), mode: 0o600\nfile '~/.local/bin/demo', source: 'demo.bin'\n";
+    let demo = "param :greeting, required: true\ndirectory '~/.config/dotm-demo', mode: 0o700\nfile '~/.config/dotm-demo/config', content: template('config.erb'), mode: 0o600\nfile '~/.local/bin/demo', source: 'demo.bin'\nsymlink '~/.local/bin/alias', to: 'demo'\n";
     let erb = "host=<%= host_id %>\nuser=<%= target_user %>\ngreeting=<%= params[:greeting] %>\n";
     put(root, "hosts/lab.rb", host);
     put(root, "features/parent/feature.rb", parent);
@@ -49,7 +49,7 @@ fn renders_mixed_entrypoints_for_each_user_and_tracks_inputs() {
     put(
         root,
         "features/demo/imports.rb",
-        "symlink '~/.local/bin/alias', to: 'demo'\n",
+        "raise 'obsolete include loaded'\n",
     );
 
     let result = evaluation(root, "lab");
@@ -96,10 +96,8 @@ fn renders_mixed_entrypoints_for_each_user_and_tracks_inputs() {
     );
     for missing in [
         "hosts/lab/host.rb",
-        "hosts/lab/imports.rb",
         "features/demo/feature.rb",
         "features/parent.rb",
-        "features/parent/imports.rb",
     ] {
         assert!(
             result["inputs"]["missing_paths"]
@@ -367,4 +365,34 @@ fn snapshots_feature_names_at_each_call() {
     let declaration = &result["declarations"][0];
     assert_eq!(declaration["source"]["path"], "features/demo.rb");
     assert_eq!(declaration["feature_calls"][0]["name"], "demo");
+}
+
+#[test]
+fn split_sources_follow_the_declaration_across_callers() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab.rb", "feature 'first'\nfeature 'second'\n");
+    put(
+        root,
+        "features/first.rb",
+        "instance_eval(File.read('common/shared.rb'), 'common/shared.rb', 1)\n",
+    );
+    put(
+        root,
+        "features/second/feature.rb",
+        "path = File.expand_path('common/shared.rb')\ninstance_eval(File.read(path), path, 1)\n",
+    );
+    put(
+        root,
+        "common/shared.rb",
+        "file '/etc/demo', source: 'value.bin'\n",
+    );
+    put(root, "common/value.bin", b"shared");
+    let result = evaluation(root, "lab");
+    let declarations = result["declarations"].as_array().unwrap();
+    assert_eq!(declarations.len(), 2);
+    for decl in declarations {
+        assert_eq!(decl["content"]["origin"]["path"], "common/value.bin");
+        assert_eq!(decl["source"]["path"], "common/shared.rb");
+    }
 }

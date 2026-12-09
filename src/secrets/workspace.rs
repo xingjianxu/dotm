@@ -13,7 +13,7 @@ use crate::build::{
 use crate::bundle::sha256;
 
 mod write;
-pub use write::{SecretWrite, encrypt_into, write_secret};
+pub use write::{SecretWrite, encrypt_into, write_secret, write_secret_then};
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct SecretItem {

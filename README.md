@@ -39,6 +39,17 @@ cat "$HOME/dotm-demo.conf"
 
 `plan` 显示将新增的文件。首次 `apply` 在通过预检后绑定本机的逻辑主机名，并按需请求 sudo 授权。最后一条命令应输出 `managed by dotm`。部署到远程主机时使用 `dotm plan --host lab` 和 `dotm apply --host lab`，将 `lab` 换成你的逻辑主机名。 [SSH 与多主机示例](https://github.com/xingjianxu/dotm/wiki/Examples)
 
+## 导入现有配置
+
+在配置工作区用 `dotm import <来源> <目标.rb>` 导入文件、目录或链接。来源可指定本机路径或 SSH 别名与路径。把示例中的 `lab` 换成你的逻辑主机名，并使用对应的主机入口。
+
+```bash
+dotm import "$HOME/.config/git/config" hosts/lab.rb --user "$(id -un)"
+dotm import lab:/etc/example/app.conf hosts/lab.rb --sudo
+```
+
+检查生成的 Ruby 声明和配套文件后，用 `dotm plan` 预览变更。 [导入配置](https://github.com/xingjianxu/dotm/wiki/Import)
+
 ## 文档与反馈
 
 - [GitHub Wiki](https://github.com/xingjianxu/dotm/wiki) 收录使用指南、CLI、完整示例、Ruby API、导入与敏感配置。
