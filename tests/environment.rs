@@ -133,12 +133,12 @@ fn publishes_systemd_environment_and_resolves_service_keys_independently() {
     fs::create_dir(root.join("features")).unwrap();
     fs::write(
         root.join("features/services.rb"),
-        "systemd_unit 'demo22.service', environment: { 'SHARED' => mkdefault('fallback'), 'OTHER' => 'service' }\n",
+        "systemd_env 'demo22.service', { 'SHARED' => mkdefault('fallback'), 'OTHER' => 'service' }\n",
     )
     .unwrap();
     fs::write(
         root.join("hosts/lab.rb"),
-        "feature 'services'\nenv 'SHARED', '$HOME # 中文'\nsystemd_unit 'demo22.service', environment: { 'SHARED' => 'explicit', 'PATH' => ['/bin', '/opt/custom'] }\n",
+        "feature 'services'\nenv 'SHARED', '$HOME # 中文'\nsystemd_env 'demo22.service', { 'SHARED' => 'explicit', 'PATH' => ['/bin', '/opt/custom'] }\n",
     )
     .unwrap();
     let verified = build(&Cache::at(root.join("cache")), root);
@@ -208,11 +208,11 @@ fn rejects_environment_for_timers_and_dynamic_service_path() {
     let cache = Cache::at(root.join("cache"));
     for (declaration, message) in [
         (
-            "systemd_unit 'demo22.timer', environment: { 'EDITOR' => 'vim' }",
+            "systemd_env 'demo22.timer', { 'EDITOR' => 'vim' }",
             ".service",
         ),
         (
-            "systemd_unit 'demo22.service', environment: { 'PATH' => { prepend: ['/opt/a'] } }",
+            "systemd_env 'demo22.service', { 'PATH' => { prepend: ['/opt/a'] } }",
             "PATH",
         ),
     ] {

@@ -374,7 +374,7 @@ fn bundle_requires_actions_environment_and_packages_in_one_manifest() {
 fn systemd_units_require_the_systemd_capability() {
     let workspace = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
-    let units = "systemd_unit 'backup.timer', enabled: mkforce(true)\nfor_user('alice') { systemd_unit 'backup.timer', running: true }\n";
+    let units = "systemd_enable mkforce('backup.timer')\nfor_user('alice') { systemd_enable 'backup.timer' }\n";
     put(workspace.path(), "hosts/lab.rb", units);
     let built = info(build(workspace.path(), home.path(), false));
     let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
@@ -609,6 +609,184 @@ fn systemd_service_dsl_rejects_invalid_declarations_with_source() {
         assert!(
             stderr.contains(diagnostic) && stderr.contains("hosts/lab.rb:2"),
             "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn systemd_timer_dropin_escape_hatches_and_unit_type_capabilities() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    put(
+        workspace.path(),
+        "hosts/lab.rb",
+        r#"
+systemd_service "worker.service", enabled: true do
+  description "Worker"
+  exec_start ["/usr/bin/sleep", "infinity"]
+  unit "After" => ["network-online.target", "local-fs.target"]
+  service "ProtectSystem" => "strict", "PrivateTmp" => true, "TimeoutStartSec" => 30
+  install "Also" => "worker.socket"
+end
+
+systemd_timer "backup.timer", enabled: mkdefault(true) do
+  description "Daily backup 100%"
+  on_calendar ["daily", "*-*-* 12:00:00"]
+  randomized_delay_sec "15m"
+  accuracy_sec "1m"
+  persistent true
+  wake_system false
+  target_unit "backup.service"
+  timer "FixedRandomDelay" => true
+  wanted_by "timers.target"
+end
+
+for_user "alice" do
+  systemd_dropin "backup.timer", "50-schedule.conf" do
+    on_calendar "hourly"
+    timer "RandomizedDelaySec" => ["", "5m"]
+  end
+  systemd_dropin "app.socket", "50-listen.conf" do
+    socket "ListenStream" => ["", "%t/app.sock"], "SocketMode" => "0600"
+  end
+  systemd_enable "app.socket"
+  systemd_disable "obsolete.target"
+end
+"#,
+    );
+    let built = info(build(workspace.path(), home.path(), false));
+    let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
+    assert_eq!(bundle.manifest.format_version, 2);
+    assert_eq!(
+        bundle.manifest.required_capabilities,
+        [
+            "systemd_service",
+            "systemd_unit",
+            "systemd_unit_file",
+            "systemd_unit_types"
+        ]
+    );
+    let content_of = |decl: &dotm::build::Declaration<dotm::bundle::BlobContent>| {
+        let dotm::bundle::BlobData::Plain { blob } = &decl.content.as_ref().unwrap().data else {
+            panic!("expected plain unit content");
+        };
+        std::str::from_utf8(&bundle.blobs[blob]).unwrap().to_owned()
+    };
+    let declarations = &bundle.manifest.declarations;
+    assert_eq!(declarations[0].kind, "systemd_service");
+    assert_eq!(
+        content_of(&declarations[0]),
+        concat!(
+            "[Unit]\nAfter=network-online.target\nAfter=local-fs.target\nDescription=Worker\n\n",
+            "[Service]\nExecStart=:\"/usr/bin/sleep\" \"infinity\"\nPrivateTmp=yes\n",
+            "ProtectSystem=strict\nTimeoutStartSec=30\n\n",
+            "[Install]\nAlso=worker.socket\n"
+        )
+    );
+    assert_eq!(declarations[1].kind, "systemd_unit");
+    assert_eq!(declarations[1].arguments[0], "worker.service");
+    assert_eq!(declarations[1].attributes["enabled"], true);
+    assert_eq!(declarations[1].attributes["running"], true);
+
+    assert_eq!(declarations[2].kind, "systemd_unit_file");
+    assert_eq!(declarations[2].arguments[0], "backup.timer");
+    assert_eq!(
+        content_of(&declarations[2]),
+        concat!(
+            "[Unit]\nDescription=Daily backup 100%%\n\n",
+            "[Timer]\nAccuracySec=1m\nFixedRandomDelay=yes\nOnCalendar=daily\n",
+            "OnCalendar=*-*-* 12:00:00\nPersistent=yes\nRandomizedDelaySec=15m\n",
+            "Unit=backup.service\nWakeSystem=no\n\n",
+            "[Install]\nWantedBy=timers.target\n"
+        )
+    );
+    assert_eq!(declarations[3].kind, "systemd_unit");
+    assert_eq!(declarations[3].arguments[0], "backup.timer");
+
+    assert_eq!(declarations[4].kind, "systemd_unit_file");
+    assert_eq!(declarations[4].target_user.as_deref(), Some("alice"));
+    assert_eq!(
+        content_of(&declarations[4]),
+        "[Timer]\nOnCalendar=\nOnCalendar=hourly\nRandomizedDelaySec=\nRandomizedDelaySec=5m\n"
+    );
+
+    assert_eq!(declarations[5].kind, "systemd_unit_file");
+    assert_eq!(declarations[5].arguments, ["app.socket", "50-listen.conf"]);
+    assert_eq!(
+        content_of(&declarations[5]),
+        "[Socket]\nListenStream=\nListenStream=%t/app.sock\nSocketMode=0600\n"
+    );
+
+    assert_eq!(declarations[6].kind, "systemd_unit");
+    assert_eq!(declarations[6].arguments[0], "app.socket");
+    assert_eq!(declarations[6].attributes["enabled"], true);
+    assert_eq!(declarations[7].kind, "systemd_unit");
+    assert_eq!(declarations[7].arguments[0], "obsolete.target");
+    assert_eq!(declarations[7].attributes["enabled"], false);
+    assert_eq!(declarations[7].attributes["running"], false);
+}
+
+#[test]
+fn systemd_extended_dsl_rejects_invalid_declarations() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    for (declaration, diagnostic) in [
+        (
+            "systemd_unit 'backup.timer', enabled: true",
+            "undefined method",
+        ),
+        (
+            "systemd_timer('backup.timer') { description 'missing trigger' }",
+            "requires at least one trigger",
+        ),
+        (
+            "systemd_timer('backup.service') { on_calendar 'daily' }",
+            "invalid timer name",
+        ),
+        (
+            "systemd_timer('backup.timer') { on_calendar 'daily'; target_unit 'backup.timer' }",
+            "invalid target_unit",
+        ),
+        (
+            "systemd_service('w.service') { exec_start ['/usr/bin/true']; service 'ExecStart' => '/bin/true' }",
+            "duplicate systemd field ExecStart",
+        ),
+        (
+            "systemd_service('w.service') { exec_start ['/usr/bin/true']; service 'Bad_Key' => 'x' }",
+            "invalid systemd directive name",
+        ),
+        (
+            "systemd_service('w.service') { exec_start ['/usr/bin/true']; service 'Note' => 'bad\\\\' }",
+            "invalid systemd value",
+        ),
+        (
+            "systemd_service('w.service') { exec_start ['/usr/bin/true']; service 'Note' => '' }",
+            "invalid systemd value",
+        ),
+        (
+            "systemd_dropin('a.slice', '10-x.conf') { socket 'ListenStream' => '/run/a' }",
+            "only valid for .socket drop-ins",
+        ),
+        (
+            "for_user('alice') { systemd_enable 'mnt-data.mount' }",
+            "require scope: :system",
+        ),
+        (
+            "for_user('alice') { systemd_dropin('mnt-data.mount', '10-x.conf') { mount 'Options' => 'ro' } }",
+            "require scope: :system",
+        ),
+    ] {
+        put(
+            workspace.path(),
+            "hosts/lab.rb",
+            format!("\n{declaration}\n"),
+        );
+        let output = build(workspace.path(), home.path(), false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{declaration}");
+        assert!(
+            stderr.contains(diagnostic) && stderr.contains("hosts/lab.rb:2"),
+            "{declaration} => {stderr}"
         );
     }
 }

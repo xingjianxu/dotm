@@ -39,6 +39,8 @@ printf '[Service]\nEnvironment="XDG_CONFIG_HOME=%s/dsl config"\n' "$home" \
 cat > /etc/systemd/system/dotm-dsl66-vendor.service <<'UNIT'
 [Service]
 ExecStart=/usr/local/libexec/dotm-dsl66 inherited
+[Install]
+WantedBy=multi-user.target
 UNIT
 cat > /usr/local/libexec/dotm-dsl66 <<'PY'
 #!/usr/bin/python
@@ -66,16 +68,16 @@ systemd_service "dotm-dsl66-system.service", scope: :system do
   restart_sec "5s"
   wanted_by "multi-user.target"
 end
-systemd_unit "dotm-dsl66-system.service", scope: :system, enabled: true, running: true
+systemd_enable "dotm-dsl66-system.service", scope: :system
 
 systemd_service "dotm-dsl66-user.service" do
   exec_start ["/usr/local/libexec/dotm-dsl66", "user"]
   wanted_by "default.target"
 end
-systemd_unit "dotm-dsl66-user.service", enabled: true, running: true
+systemd_enable "dotm-dsl66-user.service"
 
 feature "restart"
-systemd_unit "dotm-dsl66-vendor.service", scope: :system, running: true
+systemd_enable "dotm-dsl66-vendor.service", scope: :system
 RUBY
 on_a 'cat > frame.py' <<'PY'
 import json
@@ -177,7 +179,7 @@ record 0 restart-after-withdraw-a root a 'systemctl restart dotm-dsl66-vendor.se
 record 0 restored-a verify a initial
 
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
-systemd_unit "dotm-dsl66-vendor.service", scope: :system, environment: { "FOO" => "bar" }
+systemd_env "dotm-dsl66-vendor.service", { "FOO" => "bar" }, scope: :system
 systemd_dropin "dotm-dsl66-vendor.service", "60-dotm-environment.conf", scope: :system do
   restart "always"
 end

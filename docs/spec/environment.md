@@ -15,8 +15,7 @@ for_user "alice" do
   env "PATH", prepend: [mkfirst("/home/alice/.local/bin")], append: ["/opt/alice/tools"]
 end
 
-systemd_unit "backup.service", scope: :system,
-             environment: { "RUST_LOG" => "info" }
+systemd_env "backup.service", { "RUST_LOG" => "info" }, scope: :system
 ```
 
 有目标用户时，省略 scope 的 `env` 属于该用户；没有目标用户时属于系统。普通环境变量先在同一作用域内按变量名执行[声明合并与目标端判定](declarations.md#merge)的普通优先级、`mkdefault` 和 `mkforce` 规则，再将账号自身的值覆盖到系统默认值上。unit 的 `environment` 同样逐键合并。
@@ -41,7 +40,7 @@ systemd_unit "backup.service", scope: :system,
 
 ## 配置包与 Rust 数据结构
 
-Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋值，`login_env` 发出一组主机允许接入的 PAM 服务名，`systemd_unit` 的 `environment:` 按键拆为 unit 属性。发起端把候选项及现有优先级、排序元数据放入 `manifest.json`。普通变量用 UTF-8 字符串，`PATH` 使用独立的值类型（区分 `replace`、`prepend`、`append`）。以下是单个候选项的字段示例，实际清单还要带上已有的 feature 调用栈和启用顺序：
+Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋值，`login_env` 发出一组主机允许接入的 PAM 服务名，`systemd_env` 按键拆为 unit 环境属性。发起端把候选项及现有优先级、排序元数据放入 `manifest.json`。普通变量用 UTF-8 字符串，`PATH` 使用独立的值类型（区分 `replace`、`prepend`、`append`）。以下是单个候选项的字段示例，实际清单还要带上已有的 feature 调用栈和启用顺序：
 
 ```json
 {
@@ -68,7 +67,7 @@ Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋
 | 指定的服务 | 在对应系统或用户 unit 配置目录写 `<unit>.d/60-dotm-environment.conf`。其 `[Service]` 段通过 `EnvironmentFile=` 指向独立的值文件。系统服务的值文件在 `/etc/dotm/environment/units/`；用户服务的值文件在该账号实际配置目录下的 `dotm/environment/units/`。文件名由经校验的 unit 标识编码得到，路径按 systemd 规则转义。由于 `EnvironmentFile=` 不支持运行期变量展开，unit 专用 `PATH` 仅接受完整替换，或在预检时基于已知基准拼接；遇到不支持的动态 `prepend`/`append` 直接在预检报错。只接受适用的 `.service`，定时任务的环境写到被触发的服务。 |
 | 显式启动程序 | 系统默认值另写 `/etc/dotm/environment/exec.json`。有覆盖项的用户另有一份仅自己可读写的 `~/.local/state/dotm/environment.json`，固定相对路径以目标账号的实际家目录为准。两份 JSON 均含格式版本、普通变量映射和结构化的 `path` 规则（`replace` 或 `prepend`/`append` 数组），由 `env exec` 在进程启动时直接叠加到继承环境。用户文件只供该账号的 `env exec` 使用，PAM、提权过程和系统服务均不读取它。 |
 
-声明 `systemd_unit ... environment: { "PATH" => ["/opt/service/bin", "/usr/bin"] }` 时，路径列表为该服务的完整替换。该入口的动态前插或后插在构建或目标端预检时拒绝，并指出变量与声明来源。普通变量值独立适用 `mkdefault`、`mkforce`。服务专用值的清单额外要求 `systemd_environment`；尚未实现该能力的目标端会在写入前拒绝。既有 v2 `env` 清单仍可读取。升级到发布 systemd 环境的目标版本后，同一 `env` 声明也生成 `environment.d`，较早目标仍按其支持范围发布显式运行和动作环境。
+声明 `systemd_env "backup.service", { "PATH" => ["/opt/service/bin", "/usr/bin"] }` 时，路径列表为该服务的完整替换。该入口的动态前插或后插在构建或目标端预检时拒绝，并指出变量与声明来源。普通变量值独立适用 `mkdefault`、`mkforce`。服务专用值的清单额外要求 `systemd_environment`；尚未实现该能力的目标端会在写入前拒绝。既有 v2 `env` 清单仍可读取。升级到发布 systemd 环境的目标版本后，同一 `env` 声明也生成 `environment.d`，较早目标仍按其支持范围发布显式运行和动作环境。
 
 固定 Arch 基线的环境生成器会忽略右侧直接为空的赋值。dotm 将空值写成恒为空的展开式，并转义普通字面值中的美元符号。服务使用独立的 `EnvironmentFile=` 编码。每个已运行的服务进程继续持有启动时获得的环境。
 
