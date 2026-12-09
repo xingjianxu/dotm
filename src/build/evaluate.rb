@@ -761,6 +761,195 @@ module Dotm
     end
   end
 
+  class MountDefinition < UnitDefinition
+    OCTAL_MODE = /\A0?[0-7]{3,4}\z/
+    FS_TYPE = /\A[A-Za-z0-9._-]+\z/
+
+    def initialize(where)
+      super(false, "Mount")
+      assign("Mount", "Where", [where.dup])
+    end
+
+    def mount(values)
+      assign_section("Mount", values)
+    end
+
+    def what(value)
+      unless text?(value) && !value.strip.empty? && !value.rstrip.end_with?("\\")
+        raise EvaluationError, "invalid mount what source"
+      end
+
+      assign("Mount", "What", [value.dup])
+    end
+
+    def type(value)
+      unless String === value && FS_TYPE.match?(value)
+        raise EvaluationError, "invalid mount filesystem type"
+      end
+
+      assign("Mount", "Type", [value.dup])
+    end
+
+    def options(value)
+      items = Array === value ? value : [value]
+      if items.empty? || !items.all? { |item| text?(item) && !item.strip.empty? && !item.rstrip.end_with?("\\") }
+        raise EvaluationError, "invalid mount options"
+      end
+
+      assign("Mount", "Options", [items.join(",")])
+    end
+
+    def directory_mode(value)
+      assign("Mount", "DirectoryMode", [format_octal_mode(value)])
+    end
+
+    def timeout_sec(value)
+      unless value == "infinity" || (String === value && DURATION.match?(value))
+        raise EvaluationError, "invalid timeout_sec duration"
+      end
+
+      assign("Mount", "TimeoutSec", [value.dup])
+    end
+
+    private
+
+    def format_octal_mode(value)
+      if Integer === value && (0..0o7777).cover?(value)
+        format("%04o", value)
+      elsif String === value && OCTAL_MODE.match?(value)
+        value.dup
+      else
+        raise EvaluationError, "invalid directory_mode"
+      end
+    end
+
+    def validate_complete!
+      return if @sections["Mount"].key?("What")
+
+      raise EvaluationError, "systemd_mount requires what"
+    end
+  end
+
+  class AutomountDefinition < UnitDefinition
+    OCTAL_MODE = /\A0?[0-7]{3,4}\z/
+
+    def initialize(where)
+      super(false, "Automount")
+      assign("Automount", "Where", [where.dup])
+    end
+
+    def automount(values)
+      assign_section("Automount", values)
+    end
+
+    def directory_mode(value)
+      formatted = if Integer === value && (0..0o7777).cover?(value)
+        format("%04o", value)
+      elsif String === value && OCTAL_MODE.match?(value)
+        value.dup
+      else
+        raise EvaluationError, "invalid directory_mode"
+      end
+
+      assign("Automount", "DirectoryMode", [formatted])
+    end
+
+    def timeout_idle_sec(value)
+      raise EvaluationError, "invalid timeout_idle_sec duration" unless String === value && DURATION.match?(value)
+
+      assign("Automount", "TimeoutIdleSec", [value.dup])
+    end
+
+    private
+
+    def validate_complete!
+      nil
+    end
+  end
+
+  class TmpfilesDefinition
+    ENTRY_TYPE = /\A[fFwWdDevqQpLcbCxXrRzZtThHaA][+!\-~=^]*\z/
+    MODE_STR = /\A[~:]?0?[0-7]{3,4}\z/
+    AGE_STR = /\A~?[0-9]+(?:\.[0-9]+)?(?:us|ms|s|m|min|h|d|w)?\z/
+    TOKEN = /\A(?:-|0|[1-9][0-9]*|[A-Za-z_][A-Za-z0-9_.-]*\$?)\z/
+
+    def initialize
+      @lines = []
+    end
+
+    def entry(type, path, mode: "-", owner: "-", group: "-", age: "-", argument: nil)
+      unless String === type && ENTRY_TYPE.match?(type) && type[1..].chars.uniq.length == type.length - 1
+        raise EvaluationError, "invalid tmpfiles entry type #{type.inspect}"
+      end
+      unless text?(path) && !path.strip.empty? && path != "-"
+        raise EvaluationError, "invalid tmpfiles path"
+      end
+      formatted_path = format_path(path)
+      formatted_mode = format_mode(mode)
+      formatted_owner = format_token(owner, "owner")
+      formatted_group = format_token(group, "group")
+      formatted_age = format_age(age)
+      columns = [type, formatted_path, formatted_mode, formatted_owner, formatted_group, formatted_age]
+      unless argument.nil?
+        unless text?(argument) && !argument.strip.empty? && !argument.start_with?(" ")
+          raise EvaluationError, "invalid tmpfiles argument"
+        end
+        columns << argument
+      end
+      @lines << "#{columns.join(" ")}\n"
+      nil
+    end
+
+    def render
+      raise EvaluationError, "systemd_tmpfiles requires at least one entry" if @lines.empty?
+
+      @lines.join
+    end
+
+    private
+
+    def text?(value)
+      String === value && value.valid_encoding? && !value.match?(/[\x00-\x1f\x7f]/)
+    end
+
+    def format_path(path)
+      if path.match?(/[\s"'\\#]/)
+        escaped = path.gsub(/["\\]/) { |char| "\\#{char}" }
+        %("#{escaped}")
+      else
+        path.dup
+      end
+    end
+
+    def format_mode(value)
+      if Integer === value && (0..0o7777).cover?(value)
+        format("%04o", value)
+      elsif value == "-" || (String === value && MODE_STR.match?(value))
+        value.dup
+      else
+        raise EvaluationError, "invalid tmpfiles mode #{value.inspect}"
+      end
+    end
+
+    def format_token(value, label)
+      if Integer === value && value >= 0
+        value.to_s
+      elsif String === value && TOKEN.match?(value)
+        value.dup
+      else
+        raise EvaluationError, "invalid tmpfiles #{label} #{value.inspect}"
+      end
+    end
+
+    def format_age(value)
+      if value == "-" || (String === value && AGE_STR.match?(value))
+        value.dup
+      else
+        raise EvaluationError, "invalid tmpfiles age #{value.inspect}"
+      end
+    end
+  end
+
   class Context
     UNSET = Object.new.freeze
 
@@ -971,6 +1160,51 @@ module Dotm
       name.dup
     end
 
+    def systemd_mount(where, scope: :system, enabled: UNSET, &block)
+      raise EvaluationError, "systemd_mount requires scope: :system" unless scope == :system
+      raise EvaluationError, "systemd_mount definition requires a block" unless block
+
+      unit_name = mount_unit_name(where, "mount")
+      definition = MountDefinition.new(where)
+      definition.instance_eval(&block)
+      body = file_content(definition.render, {kind: "literal"}, "normal")
+      declare("systemd_unit_file", [unit_name], {scope: "system"}, body, nil)
+      declare_unit_enablement(unit_name, enabled, :system) unless UNSET.equal?(enabled)
+      unit_name
+    end
+
+    def systemd_automount(where, scope: :system, enabled: UNSET, &block)
+      raise EvaluationError, "systemd_automount requires scope: :system" unless scope == :system
+      raise EvaluationError, "systemd_automount definition requires a block" unless block
+
+      unit_name = mount_unit_name(where, "automount")
+      definition = AutomountDefinition.new(where)
+      definition.instance_eval(&block)
+      body = file_content(definition.render, {kind: "literal"}, "normal")
+      declare("systemd_unit_file", [unit_name], {scope: "system"}, body, nil)
+      declare_unit_enablement(unit_name, enabled, :system) unless UNSET.equal?(enabled)
+      unit_name
+    end
+
+    def systemd_tmpfiles(name, scope: nil, &block)
+      unless String === name && name.bytesize <= 255 &&
+          name.match?(/\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\.conf\z/)
+        raise EvaluationError, "invalid tmpfiles name: expected a .conf filename"
+      end
+      resolved_scope = scope.nil? ? (target_user ? :user : :system) : scope
+      unless resolved_scope == :system || (resolved_scope == :user && target_user)
+        raise EvaluationError, "systemd_tmpfiles requires a target user for :user scope or :system scope"
+      end
+      raise EvaluationError, "systemd_tmpfiles definition requires a block" unless block
+
+      definition = TmpfilesDefinition.new
+      definition.instance_eval(&block)
+      body = file_content(definition.render, {kind: "literal"}, "normal")
+      account = resolved_scope == :user ? target_user : nil
+      declare("systemd_tmpfiles", [name], {scope: resolved_scope.to_s}, body, account)
+      name.dup
+    end
+
     def systemd_dropin(name, fragment, scope: nil, &block)
       unless String === fragment && fragment.bytesize <= 255 &&
           fragment.match?(/\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\.conf\z/)
@@ -1175,6 +1409,43 @@ module Dotm
       else
         raise EvaluationError, "module parameters require ordinary Ruby values (strings, symbols, numbers, booleans, arrays, maps or nil)"
       end
+    end
+
+    def mount_unit_name(where, suffix)
+      unless String === where && where.valid_encoding? && where.start_with?("/") &&
+          !where.match?(/[\x00-\x1f\x7f]/) && !where.rstrip.end_with?("\\") && where == where.rstrip
+        raise EvaluationError, "invalid mount path: expected an absolute path"
+      end
+      if where != "/"
+        parts = where.split("/", -1)[1..]
+        if where.end_with?("/") || where.include?("//") || parts.any? { |part| part == "." || part == ".." }
+          raise EvaluationError, "invalid mount path: expected a canonical absolute path without '.', '..' or trailing '/'"
+        end
+      end
+
+      escaped = if where == "/"
+        "-"
+      else
+        stripped = where.delete_prefix("/")
+        bytes = stripped.bytes
+        bytes.each_with_index.map do |byte, index|
+          if byte == 47 # '/'
+            "-"
+          elsif index == 0 && byte == 46 # leading '.'
+            "\\x2e"
+          elsif (48..57).cover?(byte) || (65..90).cover?(byte) || (97..122).cover?(byte) ||
+              byte == 58 || byte == 95 || byte == 46 # 0-9 A-Z a-z : _ .
+            byte.chr
+          else
+            format("\\x%02x", byte)
+          end
+        end.join
+      end
+      unit_name = "#{escaped}.#{suffix}"
+      if unit_name.bytesize > 255
+        raise EvaluationError, "escaped mount unit name exceeds 255 bytes"
+      end
+      unit_name
     end
 
     def systemd_unit_suffix(name, max_bytes: 255)

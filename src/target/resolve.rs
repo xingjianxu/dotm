@@ -197,9 +197,14 @@ pub(super) fn resources(
     for (order, declaration) in bundle.manifest.declarations.iter().enumerate() {
         if matches!(
             declaration.kind.as_str(),
-            "systemd_service" | "systemd_unit_file"
+            "systemd_service" | "systemd_unit_file" | "systemd_tmpfiles"
         ) {
-            if let Some((path, user)) = super::systemd::unit_file_path(declaration, report) {
+            let located = if declaration.kind == "systemd_tmpfiles" {
+                super::systemd::tmpfiles_path(declaration, report)
+            } else {
+                super::systemd::unit_file_path(declaration, report)
+            };
+            if let Some((path, user)) = located {
                 by_path.entry(path).or_default().push(Located {
                     order,
                     declaration,
@@ -530,7 +535,7 @@ fn merge(
     for declaration in &same_type {
         if matches!(
             declaration.kind.as_str(),
-            "systemd_service" | "systemd_unit_file"
+            "systemd_service" | "systemd_unit_file" | "systemd_tmpfiles"
         ) {
             // Its only attribute, scope, was validated when locating the generated file.
             continue;
@@ -654,7 +659,7 @@ fn merge(
         .filter(|item| {
             matches!(
                 item.declaration.kind.as_str(),
-                "systemd_service" | "systemd_unit_file"
+                "systemd_service" | "systemd_unit_file" | "systemd_tmpfiles"
             )
         })
         .find_map(|item| item.user.as_ref())
@@ -1043,5 +1048,62 @@ mod tests {
             files.get(Path::new(dropin_path)),
             Some(Some(ResolvedResource::Complete(_)))
         ));
+    }
+
+    #[test]
+    fn plan_locates_systemd_mount_and_tmpfiles_and_queues_tmpfiles_action() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("hosts")).unwrap();
+        fs::write(
+            root.path().join("hosts/preview.rb"),
+            "systemd_mount '/mnt/dotm-unit-test' do\n\
+               what '/var/tmp/src'\n\
+               type 'none'\n\
+               options 'bind'\n\
+             end\n\
+             systemd_tmpfiles 'dotm-unit-test.conf', scope: :system do\n\
+               entry 'd', '/run/dotm-unit-test', mode: 0o755\n\
+             end\n",
+        )
+        .unwrap();
+
+        let cache = Cache::at(root.path().join("cache"));
+        let output = cache.build(root.path(), "preview").unwrap();
+        let bundle =
+            read_verified(&fs::read(output.info.path).unwrap(), &output.info.sha256).unwrap();
+        let mut report = Plan::default();
+        let mut files = resources(&bundle, &MachineSettings::default(), &mut report);
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+        let mount_path = Path::new("/etc/systemd/system/mnt-dotm\\x2dunit\\x2dtest.mount");
+        let tmpfiles_path = Path::new("/etc/tmpfiles.d/dotm-unit-test.conf");
+        assert!(matches!(
+            files.get(mount_path),
+            Some(Some(ResolvedResource::Complete(_)))
+        ));
+        let Some(Some(ResolvedResource::Complete(tmpfiles_resource))) = files.remove(tmpfiles_path)
+        else {
+            panic!("expected complete tmpfiles resource");
+        };
+        report.resources.push(crate::target::ResourcePlan {
+            desired: tmpfiles_resource,
+            existing: None,
+            managed: None,
+            change: crate::target::Change::Add,
+            diff: vec![crate::target::Difference {
+                attribute: "content",
+                before: Value::Null,
+                after: Value::String("managed".to_owned()),
+            }],
+            backup_path: None,
+            backup_recipients: None,
+        });
+        super::super::systemd::plan(BTreeMap::new(), None, &[], &mut report);
+        assert!(report.actions.iter().any(|action| {
+            action.name == "systemd-tmpfiles-create"
+                && action.account.is_none()
+                && action.watch.contains(tmpfiles_path)
+                && action.status == Some(crate::target::actions::ActionStatus::Pending)
+        }));
     }
 }

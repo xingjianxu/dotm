@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io;
@@ -54,6 +55,14 @@ impl Manager {
             "systemd/user"
         } else {
             "systemd/system"
+        })
+    }
+
+    pub fn tmpfiles_dir(&self) -> PathBuf {
+        self.config_home.join(if self.user.is_some() {
+            "user-tmpfiles.d"
+        } else {
+            "tmpfiles.d"
         })
     }
 
@@ -171,6 +180,54 @@ impl Manager {
         .map(|()| true)
     }
 
+    pub fn apply_tmpfiles(&self, paths: &BTreeSet<PathBuf>) -> io::Result<()> {
+        let existing: Vec<_> = paths.iter().filter(|path| path.is_file()).collect();
+        if existing.is_empty() {
+            return Ok(());
+        }
+        let mut command = Command::new("/usr/bin/systemd-tmpfiles");
+        command
+            .stdin(Stdio::null())
+            .env_clear()
+            .env("LC_ALL", "C")
+            .env("PATH", "/usr/bin");
+        if let Some(user) = &self.user {
+            let uid = Uid::from_raw(user.uid);
+            let gid = Gid::from_raw(user.gid);
+            let caller = geteuid();
+            if caller.is_root() && caller != uid {
+                let name = CString::new(user.name.as_bytes()).map_err(io::Error::other)?;
+                let groups = getgrouplist(&name, gid)?;
+                // These are identity syscalls, executed after fork and before exec.
+                unsafe {
+                    command.pre_exec(move || {
+                        setgroups(&groups)?;
+                        setgid(gid)?;
+                        setuid(uid)?;
+                        Ok(())
+                    });
+                }
+            } else if caller != uid {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "requires the target user or root",
+                ));
+            }
+            command
+                .arg("--user")
+                .env("HOME", &user.home)
+                .env("USER", &user.name)
+                .env("LOGNAME", &user.name)
+                .env("XDG_CONFIG_HOME", &self.config_home);
+            let runtime_dir = format!("/run/user/{}", user.uid);
+            if Path::new(&runtime_dir).is_dir() {
+                command.env("XDG_RUNTIME_DIR", runtime_dir);
+            }
+        }
+        command.args(["--create", "--"]).args(&existing);
+        checked_tool("systemd-tmpfiles", "--create", command.output()?)
+    }
+
     pub(super) fn enabled(&self, name: &str) -> io::Result<bool> {
         let output = self
             .command(true)?
@@ -246,14 +303,22 @@ fn manager_config_home(uid: u32) -> Option<PathBuf> {
 }
 
 pub(super) fn checked(operation: &str, output: Output) -> io::Result<()> {
+    checked_tool("systemctl", operation, output)
+}
+
+fn checked_tool(tool: &str, operation: &str, output: Output) -> io::Result<()> {
     if output.status.success() {
         Ok(())
     } else {
-        Err(command_error(operation, &output))
+        Err(tool_error(tool, operation, &output))
     }
 }
 
 fn command_error(operation: &str, output: &Output) -> io::Error {
+    tool_error("systemctl", operation, output)
+}
+
+fn tool_error(tool: &str, operation: &str, output: &Output) -> io::Error {
     let error = String::from_utf8_lossy(&output.stderr);
     let kind = if error.contains("Access denied")
         || error.contains("Permission denied")
@@ -265,10 +330,6 @@ fn command_error(operation: &str, output: &Output) -> io::Error {
     };
     io::Error::new(
         kind,
-        format!(
-            "systemctl {operation}: {} ({})",
-            error.trim(),
-            output.status
-        ),
+        format!("{tool} {operation}: {} ({})", error.trim(), output.status),
     )
 }

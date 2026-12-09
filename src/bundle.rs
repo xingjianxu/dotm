@@ -23,6 +23,7 @@ const ACTION_CAPABILITY: &str = "action";
 const SYMLINK_OWNERSHIP_CAPABILITY: &str = "symlink_ownership";
 const SYSTEMD_ENVIRONMENT_CAPABILITY: &str = "systemd_environment";
 const SYSTEMD_SERVICE_CAPABILITY: &str = "systemd_service";
+const SYSTEMD_TMPFILES_CAPABILITY: &str = "systemd_tmpfiles";
 const SYSTEMD_CAPABILITY: &str = "systemd_unit";
 const SYSTEMD_UNIT_FILE_CAPABILITY: &str = "systemd_unit_file";
 const SYSTEMD_UNIT_TYPES_CAPABILITY: &str = "systemd_unit_types";
@@ -81,6 +82,7 @@ fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
             })
             .then_some(SYSTEMD_ENVIRONMENT_CAPABILITY),
         declared(SYSTEMD_SERVICE_CAPABILITY).then_some(SYSTEMD_SERVICE_CAPABILITY),
+        declared(SYSTEMD_TMPFILES_CAPABILITY).then_some(SYSTEMD_TMPFILES_CAPABILITY),
         declared(SYSTEMD_CAPABILITY).then_some(SYSTEMD_CAPABILITY),
         declared(SYSTEMD_UNIT_FILE_CAPABILITY).then_some(SYSTEMD_UNIT_FILE_CAPABILITY),
         declarations
