@@ -36,6 +36,8 @@ pub struct Unit {
     pub enabled: Option<Setting>,
     pub running: Option<Setting>,
     pub manager_online: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_status: Option<ActionStatus>,
     #[serde(skip)]
     pub(crate) manager: Manager,
 }
@@ -57,11 +59,6 @@ impl Unit {
             }
             .map_or_else(Vec::new, |setting| setting.sources.clone()),
         }
-    }
-
-    pub fn unavailable_running(&self) -> bool {
-        self.manager_online == Some(false)
-            && self.running.as_ref().is_some_and(|setting| setting.after)
     }
 
     pub(crate) fn change_enablement(
@@ -97,17 +94,15 @@ impl Unit {
         let Some(setting) = &mut self.running else {
             return Ok(());
         };
+        self.running_status = None;
         let online = self.manager.online()?;
         self.manager_online = Some(online);
         if !online {
             setting.before = Some(false);
-            return if setting.after {
-                Err(io::Error::other(
-                    "user manager is offline; start a login session or explicitly configure linger",
-                ))
-            } else {
-                Ok(())
-            };
+            if setting.after {
+                self.running_status = Some(ActionStatus::SkippedOffline);
+            }
+            return Ok(());
         }
         let running = self.manager.running(&self.name)?;
         setting.before = Some(running);
@@ -127,6 +122,7 @@ impl Unit {
                 "systemctl did not attain requested active state",
             ));
         }
+        self.running_status = Some(ActionStatus::Succeeded);
         Ok(())
     }
 }
@@ -280,26 +276,36 @@ pub(super) fn plan(
     report.actions.extend(reloads.into_values());
 }
 
-pub(super) fn service_path(
+pub(super) fn unit_file_path(
     declaration: &Declaration<BlobContent>,
     report: &mut Plan,
 ) -> Option<(PathBuf, Option<super::TargetUser>)> {
+    let service_only = declaration.kind == "systemd_service";
+    let attribute = if service_only {
+        "systemd_service"
+    } else {
+        "systemd_unit_file"
+    };
     let invalid = |report: &mut Plan, message| {
-        resolve::invalid(report, declaration, None, "systemd_service", message);
+        resolve::invalid(report, declaration, None, attribute, message);
     };
     let (name, fragment) = match declaration.arguments.as_slice() {
         [Value::String(name)] => (name, None),
         [Value::String(name), Value::String(fragment)] => (name, Some(fragment)),
         _ => {
-            invalid(
-                report,
-                "expected a service name and optional drop-in filename",
-            );
+            invalid(report, "expected a unit name and optional drop-in filename");
             return None;
         }
     };
-    if !name.ends_with(".service") || name.starts_with('.') || !valid_name(name) {
-        invalid(report, "invalid service name");
+    if name.starts_with('.') || !valid_name(name) || (service_only && !name.ends_with(".service")) {
+        invalid(
+            report,
+            if service_only {
+                "invalid service name"
+            } else {
+                "invalid systemd unit name"
+            },
+        );
         return None;
     }
     let relative = if let Some(fragment) = fragment {
@@ -307,7 +313,7 @@ pub(super) fn service_path(
             invalid(report, "invalid systemd drop-in filename");
             return None;
         }
-        if fragment == environment::DROP_IN {
+        if name.ends_with(".service") && fragment == environment::DROP_IN {
             invalid(
                 report,
                 "drop-in filename is reserved for the generated systemd environment file",
@@ -324,11 +330,16 @@ pub(super) fn service_path(
             .as_ref()
             .is_some_and(|content| matches!(content.data, crate::bundle::BlobData::Plain { .. }))
     {
-        invalid(report, "expected generated service file content and scope");
+        invalid(report, "expected generated unit file content and scope");
         return None;
     }
 
-    let manager = match declaration.attributes.get("scope").and_then(Value::as_str) {
+    let scope = declaration.attributes.get("scope").and_then(Value::as_str);
+    if system_only_unit(name) && scope != Some("system") {
+        invalid(report, "this systemd unit type requires system scope");
+        return None;
+    }
+    let manager = match scope {
         Some("system") if declaration.target_user.is_none() => Manager::system(),
         Some("user") if declaration.target_user.is_some() => {
             let user = resolve::resolve_user(
@@ -341,7 +352,7 @@ pub(super) fn service_path(
         _ => {
             invalid(
                 report,
-                "systemd service requires system scope or a target user",
+                "systemd unit file requires system scope or a target user",
             );
             return None;
         }
@@ -359,7 +370,7 @@ pub(super) fn service_path(
         return None;
     };
     if let Err(error) = manager.validate_config_home() {
-        let mut issue = Issue::at(manager.config_home(), "systemd_service", error.to_string());
+        let mut issue = Issue::at(manager.config_home(), attribute, error.to_string());
         issue.sources.push(resolve::source(declaration, None));
         if error.kind() == io::ErrorKind::PermissionDenied {
             report.incomplete(issue, true);
@@ -403,7 +414,7 @@ pub(super) fn collect_units<'a>(
             })
         };
         let [Value::String(name)] = declaration.arguments.as_slice() else {
-            invalid(report, "systemd_unit requires one service or timer name");
+            invalid(report, "systemd_unit requires one systemd unit name");
             continue;
         };
         if !valid_name(name)
@@ -445,7 +456,12 @@ pub(super) fn collect_units<'a>(
             }
         }
         let account = declaration.target_user.as_deref();
-        let manager = match declaration.attributes.get("scope").and_then(Value::as_str) {
+        let scope = declaration.attributes.get("scope").and_then(Value::as_str);
+        if system_only_unit(name) && scope != Some("system") {
+            invalid(report, "this systemd unit type requires system scope");
+            continue;
+        }
+        let manager = match scope {
             Some("system") => Some(Manager::system()),
             Some("user")
                 if account.is_some_and(|name| !name.is_empty() && !name.contains('\0')) =>
@@ -558,6 +574,7 @@ fn observe(
         enabled,
         running,
         manager_online: None,
+        running_status: None,
         manager,
     };
     if let Some(setting) = &mut unit.enabled {
@@ -575,6 +592,9 @@ fn observe(
             if online {
                 unit.manager.running(&unit.name)
             } else {
+                if setting.after {
+                    unit.running_status = Some(ActionStatus::SkippedOffline);
+                }
                 Ok(false)
             }
         }) {
@@ -731,13 +751,29 @@ fn unit_suffix(suffix: &str) -> bool {
     )
 }
 
+fn system_only_unit(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, suffix)| matches!(suffix, "mount" | "automount" | "swap"))
+}
+
 fn valid_name(name: &str) -> bool {
     let Some((base, suffix)) = name.rsplit_once('.') else {
         return false;
     };
-    if !matches!(suffix, "service" | "timer")
-        || name.len() > 255
+    if !matches!(
+        suffix,
+        "service"
+            | "timer"
+            | "socket"
+            | "path"
+            | "target"
+            | "slice"
+            | "mount"
+            | "automount"
+            | "swap"
+    ) || name.len() > 255
         || base.is_empty()
+        || base.starts_with('.')
         || base.starts_with('@')
         || base.bytes().filter(|byte| *byte == b'@').count() > 1
     {

@@ -93,7 +93,7 @@ cleanup() {
 trap cleanup EXIT
 record 0 repo on_a 'mkdir -p hosts features'
 on_a 'cat > features/shared-service.rb' <<'RUBY'
-systemd_unit 'dotm22-system.service', environment: { 'DOTM22_SYSTEM_UNIT' => mkdefault('fallback') }
+systemd_env 'dotm22-system.service', { 'DOTM22_SYSTEM_UNIT' => mkdefault('fallback') }
 RUBY
 manifest() {
     local revision=$1
@@ -108,26 +108,28 @@ env 'DOTM22_OVERRIDE', 'managed'
 env 'PATH', prepend: ['/opt/dotm22/global']
 feature 'shared-service'
 
-def probe(path, output)
-  file path, content: "[Service]\nType=simple\nExecStart=/usr/local/libexec/dotm-env22-probe #{output}\n"
+def probe(path, output, wanted_by)
+  file path, content: "[Service]\nType=simple\nExecStart=/usr/local/libexec/dotm-env22-probe #{output}\n[Install]\nWantedBy=#{wanted_by}\n"
 end
 
-probe '/etc/systemd/system/dotm22-system.service', '/run/dotm-env22/system.json'
-probe '/etc/systemd/system/dotm22-unrelated.service', '/run/dotm-env22/unrelated.json'
-systemd_unit 'dotm22-system.service', running: true, environment: {
+probe '/etc/systemd/system/dotm22-system.service', '/run/dotm-env22/system.json', 'multi-user.target'
+probe '/etc/systemd/system/dotm22-unrelated.service', '/run/dotm-env22/unrelated.json', 'multi-user.target'
+systemd_enable 'dotm22-system.service'
+systemd_env 'dotm22-system.service', {
   'DOTM22_SYSTEM_UNIT' => 'dedicated',
   'DOTM22_UNIT_EMPTY' => '',
   'DOTM22_UNIT_LITERAL' => %q!  alpha # = \ " ' $HOME ${PATH} 中文  !
 }
-systemd_unit 'dotm22-unrelated.service', running: true
+systemd_enable 'dotm22-unrelated.service'
 
 for_user 'alice' do
   env 'DOTM22_SHARED', 'alice'
   env 'PATH', prepend: ['/opt/dotm22/alice'], append: ['/opt/dotm22/last']
-  probe '~/xdg % 22 [local]/systemd/user/dotm22-alice.service', '%h/.dotm22-alice.json'
-  probe '~/xdg % 22 [local]/systemd/user/dotm22-special.service', '%h/.dotm22-special.json'
-  systemd_unit 'dotm22-alice.service', running: true
-  systemd_unit 'dotm22-special.service', running: true, environment: {
+  probe '~/xdg % 22 [local]/systemd/user/dotm22-alice.service', '%h/.dotm22-alice.json', 'default.target'
+  probe '~/xdg % 22 [local]/systemd/user/dotm22-special.service', '%h/.dotm22-special.json', 'default.target'
+  systemd_enable 'dotm22-alice.service'
+  systemd_enable 'dotm22-special.service'
+  systemd_env 'dotm22-special.service', {
     'DOTM22_ALICE_UNIT' => 'dedicated',
     'DOTM22_UNIT_LITERAL' => %q!  alpha # = \ " ' $HOME ${PATH} 中文  !,
     'PATH' => ['/opt/dotm22/unit', '/usr/bin']
@@ -135,8 +137,8 @@ for_user 'alice' do
 end
 
 for_user 'bob' do
-  probe '~/.config/systemd/user/dotm22-bob.service', '%h/.dotm22-bob.json'
-  systemd_unit 'dotm22-bob.service'
+  probe '~/.config/systemd/user/dotm22-bob.service', '%h/.dotm22-bob.json', 'default.target'
+  systemd_enable 'dotm22-bob.service'
 end
 RUBY
     } | on_a 'cat > hosts/lab.rb'
@@ -262,16 +264,16 @@ done
 root b 'sha256sum /var/lib/dotm/state.db /etc/environment.d/60-dotm-system.conf' > "$out/preflight-before"
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 file '/run/dotm-env22/untouched', content: 'must never be written'
-systemd_unit 'dotm22-system.service', environment: { 'DOTM22_BAD' => "\uFEFF" }
+systemd_env 'dotm22-system.service', { 'DOTM22_BAD' => "\uFEFF" }
 RUBY
 record 4 rejected-encoding on_a 'dotm apply --host lab --sudo --json'
 record 0 no-write root b 'test ! -e /run/dotm-env22/untouched'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-systemd_unit 'dotm22-system.service', environment: { 'PATH' => { append: ['/bad'] } }
+systemd_env 'dotm22-system.service', { 'PATH' => { append: ['/bad'] } }
 RUBY
 record 2 rejected-dynamic-path on_a 'dotm plan --host lab --sudo --json'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-systemd_unit 'dotm22-system.timer', environment: { 'DOTM22_NOT_TIMER' => 'bad' }
+systemd_env 'dotm22-system.timer', { 'DOTM22_NOT_TIMER' => 'bad' }
 RUBY
 record 2 rejected-timer on_a 'dotm plan --host lab --sudo --json'
 root b 'sha256sum /var/lib/dotm/state.db /etc/environment.d/60-dotm-system.conf' > "$out/preflight-after"

@@ -44,7 +44,7 @@
 
 递归声明在发起端展开为普通资源。显式设置链接属主或属组时，包使用版本 2 并要求 `symlink_ownership` 能力。旧目标端校验失败后在写入前停止。
 
-只需基础清单的包保留格式版本 1。版本 2 在 `required_capabilities` 中声明本包所需的目标能力。动作使用 `action`，环境变量使用 `env`，非空 `packages` 或 `aur_packages` 使用 `packages`，systemd 启用和运行声明使用 `systemd_unit`，Ruby 生成的服务文件与 drop-in 使用 `systemd_service`。使用软件包能力时，清单同时携带已声明的主机 `default_user`。目标端遇到未知版本、未知能力或版本 2 的能力与声明不一致时，在任何目标写入前返回 4。动作、环境变量和 systemd 单元要求版本 2。目标端可以读取含软件包声明的历史版本 1 清单；发起端则从当前工作区重建这类旧格式缓存再分发。
+只需基础清单的包保留格式版本 1。版本 2 在 `required_capabilities` 中声明本包所需的目标能力。动作使用 `action`，环境变量使用 `env`，非空 `packages` 或 `aur_packages` 使用 `packages`，systemd 单元启停与服务专用环境使用 `systemd_unit`（服务专用环境另加 `systemd_environment`，涉及 `.service`/`.timer` 以外的受管后缀另加 `systemd_unit_types`），Ruby 生成的服务文件与 `.service` drop-in 使用 `systemd_service`，`systemd_timer` 及其他受管 unit 文件与 drop-in 使用 `systemd_unit_file`。使用软件包能力时，清单同时携带已声明的主机 `default_user`。目标端遇到未知版本、未知能力或版本 2 的能力与声明不一致时，在任何目标写入前返回 4。动作、环境变量和 systemd 单元要求版本 2。目标端可以读取含软件包声明的历史版本 1 清单；发起端则从当前工作区重建这类旧格式缓存再分发。
 
 整包 SHA-256 在打包后对最终字节计算，保存在包外。接收端须完整收包并核对预期摘要，之后才能使用本机的比较或应用入口。传输截断或摘要不符时，本次包不能触发资源写入、绑定或成功记录更新。
 

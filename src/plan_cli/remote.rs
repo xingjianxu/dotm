@@ -671,15 +671,22 @@ fn write_text(
                 continue;
             };
             let account = unit["account"].as_str().unwrap_or("system");
+            let running_status = unit["running_status"].as_str();
             for attribute in ["enabled", "running"] {
                 let setting = &unit[attribute];
                 if let Some(after) = setting["after"].as_bool() {
                     let before = setting["before"]
                         .as_bool()
                         .map_or("unknown", |value| if value { "true" } else { "false" });
+                    let suffix =
+                        if attribute == "running" && running_status == Some("skipped_offline") {
+                            " (skipped_offline)"
+                        } else {
+                            ""
+                        };
                     writeln!(
                         stdout,
-                        "Systemd unit {name} ({account}): {attribute} {before} -> {after}"
+                        "Systemd unit {name} ({account}): {attribute} {before} -> {after}{suffix}"
                     )?;
                 }
             }

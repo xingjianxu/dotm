@@ -195,8 +195,11 @@ pub(super) fn resources(
     let mut by_path = BTreeMap::<_, Vec<_>>::new();
     let mut by_pending_user = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
     for (order, declaration) in bundle.manifest.declarations.iter().enumerate() {
-        if declaration.kind == "systemd_service" {
-            if let Some((path, user)) = super::systemd::service_path(declaration, report) {
+        if matches!(
+            declaration.kind.as_str(),
+            "systemd_service" | "systemd_unit_file"
+        ) {
+            if let Some((path, user)) = super::systemd::unit_file_path(declaration, report) {
                 by_path.entry(path).or_default().push(Located {
                     order,
                     declaration,
@@ -525,7 +528,10 @@ fn merge(
         &["mode", "owner", "group"]
     };
     for declaration in &same_type {
-        if declaration.kind == "systemd_service" {
+        if matches!(
+            declaration.kind.as_str(),
+            "systemd_service" | "systemd_unit_file"
+        ) {
             // Its only attribute, scope, was validated when locating the generated file.
             continue;
         }
@@ -645,7 +651,12 @@ fn merge(
     // ordinary absolute declaration supplies the winning file attributes.
     let located_user = all
         .iter()
-        .filter(|item| item.declaration.kind == "systemd_service")
+        .filter(|item| {
+            matches!(
+                item.declaration.kind.as_str(),
+                "systemd_service" | "systemd_unit_file"
+            )
+        })
         .find_map(|item| item.user.as_ref())
         .or(all[winner].user.as_ref());
     let user = match located_user {
@@ -993,5 +1004,44 @@ mod tests {
         assert!(resource.user.is_none());
         assert_eq!(resource.mode, Some(0o640));
         assert_eq!(resource.sources["content"][0].path, "hosts/preview.rb");
+    }
+
+    #[test]
+    fn plan_locates_generated_systemd_timer_and_generic_dropin() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("hosts")).unwrap();
+        let timer = "dotm-dsl69-plan-test.timer";
+        let timer_path = format!("/etc/systemd/system/{timer}");
+        let dropin_path = "/etc/systemd/system/dotm-dsl69-plan-test.socket.d/50-mode.conf";
+        fs::write(
+            root.path().join("hosts/preview.rb"),
+            format!(
+                "systemd_timer {timer:?}, scope: :system do\n\
+                   on_calendar 'daily'\n\
+                   wanted_by 'timers.target'\n\
+                 end\n\
+                 systemd_dropin 'dotm-dsl69-plan-test.socket', '50-mode.conf', scope: :system do\n\
+                   socket 'SocketMode' => '0600'\n\
+                 end\n"
+            ),
+        )
+        .unwrap();
+
+        let cache = Cache::at(root.path().join("cache"));
+        let output = cache.build(root.path(), "preview").unwrap();
+        let bundle =
+            read_verified(&fs::read(output.info.path).unwrap(), &output.info.sha256).unwrap();
+        let mut report = Plan::default();
+        let files = resources(&bundle, &MachineSettings::default(), &mut report);
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+        assert!(matches!(
+            files.get(Path::new(&timer_path)),
+            Some(Some(ResolvedResource::Complete(_)))
+        ));
+        assert!(matches!(
+            files.get(Path::new(dropin_path)),
+            Some(Some(ResolvedResource::Complete(_)))
+        ));
     }
 }

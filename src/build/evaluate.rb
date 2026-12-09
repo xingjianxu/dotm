@@ -461,23 +461,146 @@ module Dotm
     end
   end
 
-  class ServiceDefinition
-    RESTART_POLICIES = %w[no on-success on-failure on-abnormal on-watchdog on-abort always].freeze
-    DURATION = /\A[0-9]+(?:\.[0-9]+)?(?:us|ms|s|min|h|d|w)?\z/
+  class UnitDefinition
+    DURATION = /\A[0-9]+(?:\.[0-9]+)?(?:us|ms|s|m|min|h|d|w)?\z/
     TARGET = /\A[A-Za-z0-9_:@.-]+\.target\z/
+    DIRECTIVE_KEY = /\A[A-Za-z][A-Za-z0-9-]*\z/
+    SERVICE_NAME = /\A(?:[A-Za-z0-9_.:@-]|\\x[0-9A-Fa-f]{2})+\.service\z/
 
-    def initialize(drop_in)
+    def initialize(drop_in, primary_section = nil)
       @drop_in = drop_in
-      @unit = {}
-      @service = {}
-      @install = {}
+      @primary_section = primary_section
+      @sections = {"Unit" => {}}
+      @sections[primary_section] = {} if primary_section
+      @sections["Install"] = {}
+      @reset_keys = {}
     end
 
     def description(value)
       unless text?(value) && !value.strip.empty? && !value.rstrip.end_with?("\\")
         raise EvaluationError, "invalid description"
       end
-      assign(@unit, "Description", value.gsub("%", "%%"))
+      assign("Unit", "Description", [value.gsub("%", "%%")])
+    end
+
+    def wanted_by(value)
+      targets = Array === value ? value : [value]
+      if targets.empty? || !targets.all? { |item| String === item && item.bytesize <= 255 && TARGET.match?(item) && !item.start_with?(".", "@") && item.count("@") <= 1 }
+        raise EvaluationError, "invalid wanted_by target"
+      end
+
+      assign("Install", "WantedBy", targets.map(&:dup))
+    end
+
+    def unit(values)
+      assign_section("Unit", values)
+    end
+
+    def install(values)
+      assign_section("Install", values)
+    end
+
+    def render
+      validate_complete!
+
+      @sections.filter_map do |name, fields|
+        next if fields.empty?
+
+        lines = fields.sort.flat_map do |key, values|
+          prefix = @drop_in && @reset_keys[[name, key]] ? ["#{key}=\n"] : []
+          prefix + values.map { |value| "#{key}=#{value}\n" }
+        end
+        "[#{name}]\n#{lines.join}"
+      end.join("\n")
+    end
+
+    private
+
+    def validate_complete!
+      if @sections.values.all?(&:empty?)
+        raise EvaluationError, "systemd_dropin requires at least one field"
+      end
+    end
+
+    def text?(value)
+      String === value && value.valid_encoding? && !value.match?(/[\x00-\x1f\x7f]/)
+    end
+
+    def duration_list(name, value, reset_on_dropin: false)
+      items = Array === value ? value : [value]
+      if items.empty? || !items.all? { |item| String === item && DURATION.match?(item) }
+        raise EvaluationError, "invalid #{name} duration"
+      end
+
+      assign(@primary_section, directive_for(name), items.map(&:dup), reset_on_dropin: reset_on_dropin)
+    end
+
+    def directive_for(name)
+      name.split("_").map(&:capitalize).join
+    end
+
+    def assign(section_name, name, values, reset_on_dropin: false)
+      section = @sections.fetch(section_name)
+      raise EvaluationError, "duplicate systemd field #{name}" if section.key?(name)
+
+      section[name] = values
+      @reset_keys[[section_name, name]] = true if reset_on_dropin
+      nil
+    end
+
+    def assign_section(section_name, values)
+      unless Hash === values && !values.empty?
+        raise EvaluationError, "systemd #{section_name.downcase} options must be a nonempty hash"
+      end
+
+      values.each do |key, raw|
+        unless String === key && DIRECTIVE_KEY.match?(key)
+          raise EvaluationError, "invalid systemd directive name #{key.inspect}"
+        end
+
+        formatted = if Array === raw
+          raise EvaluationError, "systemd directive #{key} array must be nonempty" if raw.empty?
+          raw.map { |item| format_directive_scalar(key, item, allow_empty: @drop_in) }
+        else
+          [format_directive_scalar(key, raw, allow_empty: @drop_in)]
+        end
+        assign(section_name, key, formatted)
+      end
+      nil
+    end
+
+    def format_directive_scalar(key, value, allow_empty:)
+      case value
+      when true then "yes"
+      when false then "no"
+      when Integer then value.to_s
+      when String
+        if !text?(value) || value.rstrip.end_with?("\\")
+          raise EvaluationError, "invalid systemd value for #{key}"
+        end
+        if value.empty?
+          raise EvaluationError, "invalid systemd value for #{key}" unless allow_empty
+          ""
+        elsif value.strip.empty?
+          raise EvaluationError, "invalid systemd value for #{key}"
+        else
+          value.dup
+        end
+      else
+        raise EvaluationError, "invalid systemd value for #{key}"
+      end
+    end
+  end
+
+  class ServiceDefinition < UnitDefinition
+    RESTART_POLICIES = %w[no on-success on-failure on-abnormal on-watchdog on-abort always].freeze
+
+    def initialize(drop_in)
+      super(drop_in, "Service")
+    end
+
+    def service(values)
+      assign_section("Service", values)
     end
 
     def exec_start(argv)
@@ -491,61 +614,150 @@ module Dotm
         %("#{escaped}")
       end.join(" ")
       # The colon prefix disables systemd's environment expansion.
-      assign(@service, "ExecStart", ":#{command}")
+      assign("Service", "ExecStart", [":#{command}"], reset_on_dropin: true)
     end
 
     def restart(value)
       raise EvaluationError, "invalid restart policy" unless RESTART_POLICIES.include?(value)
 
-      assign(@service, "Restart", value)
+      assign("Service", "Restart", [value.dup])
     end
 
     def restart_sec(value)
       raise EvaluationError, "invalid restart_sec duration" unless String === value && DURATION.match?(value)
 
-      assign(@service, "RestartSec", value)
-    end
-
-    def wanted_by(value)
-      unless String === value && value.bytesize <= 255 && TARGET.match?(value) && !value.start_with?(".", "@")
-        raise EvaluationError, "invalid wanted_by target"
-      end
-
-      assign(@install, "WantedBy", value)
-    end
-
-    def render
-      if @drop_in
-        if @unit.empty? && @service.empty? && @install.empty?
-          raise EvaluationError, "systemd_dropin requires at least one field"
-        end
-      elsif !@service.key?("ExecStart")
-        raise EvaluationError, "systemd_service requires exec_start"
-      end
-
-      sections = {"Unit" => @unit, "Service" => @service, "Install" => @install}
-      sections.filter_map do |name, fields|
-        next if fields.empty?
-
-        lines = fields.sort.flat_map do |key, value|
-          assignment = "#{key}=#{value}\n"
-          @drop_in && key == "ExecStart" ? ["ExecStart=\n", assignment] : [assignment]
-        end
-        "[#{name}]\n#{lines.join}"
-      end.join("\n")
+      assign("Service", "RestartSec", [value.dup])
     end
 
     private
 
-    def text?(value)
-      String === value && value.valid_encoding? && !value.match?(/[\x00-\x1f\x7f]/)
+    def validate_complete!
+      return super if @drop_in
+      return if @sections["Service"].key?("ExecStart")
+
+      raise EvaluationError, "systemd_service requires exec_start"
+    end
+  end
+
+  class TimerDefinition < UnitDefinition
+    TRIGGER_KEYS = %w[
+      OnCalendar
+      OnBootSec
+      OnStartupSec
+      OnActiveSec
+      OnUnitActiveSec
+      OnUnitInactiveSec
+      OnClockChange
+      OnTimezoneChange
+    ].freeze
+
+    def initialize(drop_in)
+      super(drop_in, "Timer")
     end
 
-    def assign(section, name, value)
-      raise EvaluationError, "duplicate systemd field #{name}" if section.key?(name)
+    def timer(values)
+      assign_section("Timer", values)
+    end
 
-      section[name] = value.dup
-      nil
+    def on_calendar(value)
+      items = Array === value ? value : [value]
+      if items.empty? || !items.all? { |item| text?(item) && !item.strip.empty? && !item.rstrip.end_with?("\\") }
+        raise EvaluationError, "invalid on_calendar specification"
+      end
+
+      assign("Timer", "OnCalendar", items.map(&:dup), reset_on_dropin: true)
+    end
+
+    def on_boot_sec(value)
+      duration_list("on_boot_sec", value, reset_on_dropin: true)
+    end
+
+    def on_startup_sec(value)
+      duration_list("on_startup_sec", value, reset_on_dropin: true)
+    end
+
+    def on_active_sec(value)
+      duration_list("on_active_sec", value, reset_on_dropin: true)
+    end
+
+    def on_unit_active_sec(value)
+      duration_list("on_unit_active_sec", value, reset_on_dropin: true)
+    end
+
+    def on_unit_inactive_sec(value)
+      duration_list("on_unit_inactive_sec", value, reset_on_dropin: true)
+    end
+
+    def accuracy_sec(value)
+      raise EvaluationError, "invalid accuracy_sec duration" unless String === value && DURATION.match?(value)
+
+      assign("Timer", "AccuracySec", [value.dup])
+    end
+
+    def randomized_delay_sec(value)
+      raise EvaluationError, "invalid randomized_delay_sec duration" unless String === value && DURATION.match?(value)
+
+      assign("Timer", "RandomizedDelaySec", [value.dup])
+    end
+
+    def persistent(value)
+      unless value.equal?(true) || value.equal?(false)
+        raise EvaluationError, "persistent must be true or false"
+      end
+
+      assign("Timer", "Persistent", [value ? "yes" : "no"])
+    end
+
+    def wake_system(value)
+      unless value.equal?(true) || value.equal?(false)
+        raise EvaluationError, "wake_system must be true or false"
+      end
+
+      assign("Timer", "WakeSystem", [value ? "yes" : "no"])
+    end
+
+    def target_unit(value)
+      unless String === value && value.bytesize <= 255 && SERVICE_NAME.match?(value) &&
+          !value.start_with?(".", "@") && value.count("@") <= 1
+        raise EvaluationError, "invalid target_unit: expected a .service unit name"
+      end
+
+      assign("Timer", "Unit", [value.dup])
+    end
+
+    private
+
+    def validate_complete!
+      return super if @drop_in
+      return if TRIGGER_KEYS.any? { |key| @sections["Timer"].key?(key) }
+
+      raise EvaluationError, "systemd_timer requires at least one trigger"
+    end
+  end
+
+  class GenericDropinDefinition < UnitDefinition
+    SECTIONS = {
+      "socket" => "Socket",
+      "path" => "Path",
+      "target" => nil,
+      "slice" => "Slice",
+      "mount" => "Mount",
+      "automount" => "Automount",
+      "swap" => "Swap"
+    }.freeze
+
+    def initialize(suffix)
+      super(true, SECTIONS.fetch(suffix))
+    end
+
+    %w[socket path slice mount automount swap].each do |section|
+      title = section.capitalize
+      define_method(section) do |values|
+        unless @primary_section == title
+          raise EvaluationError, "#{section} options are only valid for .#{section} drop-ins"
+        end
+        assign_section(title, values)
+      end
     end
   end
 
@@ -743,8 +955,20 @@ module Dotm
       declare("action", [name], watch: watch, command: command, timeout: timeout)
     end
 
-    def systemd_service(name, scope: nil, &block)
-      declare_service(name, nil, scope, block)
+    SYSTEMD_UNIT_TYPES = %w[service timer socket path target slice mount automount swap].freeze
+    SYSTEM_ONLY_UNIT_TYPES = %w[mount automount swap].freeze
+    SYSTEMD_UNIT_NAME = /\A(?:[A-Za-z0-9_.:@-]|\\x[0-9A-Fa-f]{2})+\.(?:#{SYSTEMD_UNIT_TYPES.join("|")})\z/
+
+    def systemd_service(name, scope: nil, enabled: UNSET, &block)
+      declare_unit_file("service", name, nil, scope, block)
+      declare_unit_enablement(name, enabled, scope) unless UNSET.equal?(enabled)
+      name.dup
+    end
+
+    def systemd_timer(name, scope: nil, enabled: UNSET, &block)
+      declare_unit_file("timer", name, nil, scope, block)
+      declare_unit_enablement(name, enabled, scope) unless UNSET.equal?(enabled)
+      name.dup
     end
 
     def systemd_dropin(name, fragment, scope: nil, &block)
@@ -752,47 +976,39 @@ module Dotm
           fragment.match?(/\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\.conf\z/)
         raise EvaluationError, "invalid drop-in name: expected a .conf filename"
       end
+      suffix = systemd_unit_suffix(name, max_bytes: 253)
+      raise EvaluationError, "invalid systemd unit name for drop-in" unless suffix
 
-      declare_service(name, fragment, scope, block)
+      declare_unit_file(suffix, name, fragment, scope, block)
+      name.dup
     end
 
-    def systemd_unit(name, scope: nil, enabled: UNSET, running: UNSET, environment: UNSET)
-      unless name.is_a?(String) && name.bytesize <= 255 &&
-          name.match?(/\A(?:[A-Za-z0-9_.:@-]|\\x[0-9A-Fa-f]{2})+\.(?:service|timer)\z/) &&
-          !name.start_with?("@") && name.count("@") <= 1
-        raise EvaluationError, "systemd_unit requires a service or timer name"
-      end
-      scope = target_user ? :user : :system if scope.nil?
-      unless [:system, :user].include?(scope) && (scope != :user || target_user)
-        raise EvaluationError, "systemd_unit requires system scope or a target user"
-      end
-      attributes = {scope: scope.to_s}
-      {enabled: enabled, running: running}.each do |key, value|
-        next if value.equal?(UNSET)
+    def systemd_enable(name, scope: nil)
+      unit_name, priority = priority_value(name)
+      declare_unit_enablement(unit_name, wrap_priority(true, priority), scope)
+    end
 
-        boolean, = priority_value(value)
-        unless boolean.equal?(true) || boolean.equal?(false)
-          raise EvaluationError, "systemd_unit #{key} must be true or false"
-        end
-        attributes[key] = value
+    def systemd_disable(name, scope: nil)
+      unit_name, priority = priority_value(name)
+      declare_unit_enablement(unit_name, wrap_priority(false, priority), scope)
+    end
+
+    def systemd_env(name, values, scope: nil)
+      unless systemd_unit_suffix(name, max_bytes: 253) == "service" && Hash === values
+        raise EvaluationError, "systemd_env requires a .service name and a hash of variables"
       end
-      unless environment.equal?(UNSET)
-        unless name.end_with?(".service") && Hash === environment
-          raise EvaluationError, "systemd_unit environment requires a .service and a hash of variables"
+      resolved_scope, account = resolve_systemd_scope("service", scope, "systemd_env")
+      values.each do |key, raw|
+        value, = priority_value(raw)
+        valid = String === key && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key)
+        valid &&= if key == "PATH"
+          Array === value && value.all? { |path| valid_environment_directory?(path) }
+        else
+          String === value && !value.match?(/[\x00\r\n]/)
         end
-        environment.each do |key, raw|
-          value, = priority_value(raw)
-          valid = String === key && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key)
-          valid &&= if key == "PATH"
-            Array === value && value.all? { |path| valid_environment_directory?(path) }
-          else
-            String === value && !value.match?(/[\x00\r\n]/)
-          end
-          raise EvaluationError, "invalid systemd environment value for #{key.inspect} in #{name}" unless valid
-        end
-        attributes[:environment] = environment
+        raise EvaluationError, "invalid systemd environment value for #{key.inspect} in #{name}" unless valid
       end
-      declare("systemd_unit", [name], attributes)
+      declare("systemd_unit", [name], {scope: resolved_scope.to_s, environment: values}, nil, account)
     end
 
     def ensure_user(user, **attributes)
@@ -961,23 +1177,66 @@ module Dotm
       end
     end
 
-    def declare_service(name, fragment, scope, block)
-      unless String === name && name.bytesize <= (fragment ? 253 : 255) &&
-          name.match?(/\A(?:[A-Za-z0-9_.:@-]|\\x[0-9A-Fa-f]{2})+\.service\z/) &&
+    def systemd_unit_suffix(name, max_bytes: 255)
+      return nil unless String === name && name.bytesize <= max_bytes &&
+          SYSTEMD_UNIT_NAME.match?(name) &&
           !name.start_with?(".", "@") && name.count("@") <= 1
-        raise EvaluationError, "invalid service name: expected a .service unit name"
-      end
-      scope = target_user ? :user : :system if scope.nil?
-      unless scope == :system || (scope == :user && target_user)
-        raise EvaluationError, "systemd service requires a target user for :user scope or :system scope"
-      end
-      raise EvaluationError, "systemd service definition requires a block" unless block
 
-      definition = ServiceDefinition.new(!fragment.nil?)
+      name.rpartition(".").last
+    end
+
+    def resolve_systemd_scope(suffix, scope, label)
+      resolved = scope.nil? ? (target_user ? :user : :system) : scope
+      if SYSTEM_ONLY_UNIT_TYPES.include?(suffix) && resolved != :system
+        raise EvaluationError, "#{label}: systemd .#{suffix} units require scope: :system"
+      end
+      unless resolved == :system || (resolved == :user && target_user)
+        raise EvaluationError, "#{label} requires a target user for :user scope or :system scope"
+      end
+      [resolved, resolved == :user ? target_user : nil]
+    end
+
+    def wrap_priority(value, priority)
+      priority == "normal" ? value : Modifier.new(priority, value)
+    end
+
+    def declare_unit_enablement(name, enabled_value, scope)
+      suffix = systemd_unit_suffix(name)
+      unless suffix
+        raise EvaluationError, "expected a valid systemd unit name"
+      end
+      boolean, = priority_value(enabled_value)
+      unless boolean.equal?(true) || boolean.equal?(false)
+        raise EvaluationError, "systemd enabled state must be true or false"
+      end
+      resolved_scope, account = resolve_systemd_scope(suffix, scope, boolean ? "systemd_enable" : "systemd_disable")
+      declare(
+        "systemd_unit",
+        [name],
+        {scope: resolved_scope.to_s, enabled: enabled_value, running: enabled_value},
+        nil,
+        account
+      )
+    end
+
+    def declare_unit_file(expected_suffix, name, fragment, scope, block)
+      suffix = systemd_unit_suffix(name, max_bytes: fragment ? 253 : 255)
+      unless suffix == expected_suffix
+        raise EvaluationError, "invalid #{expected_suffix} name: expected a .#{expected_suffix} unit name"
+      end
+      label = fragment ? "systemd_dropin" : "systemd_#{expected_suffix}"
+      resolved_scope, account = resolve_systemd_scope(suffix, scope, label)
+      raise EvaluationError, "#{label} definition requires a block" unless block
+
+      definition = case suffix
+      when "service" then ServiceDefinition.new(!fragment.nil?)
+      when "timer" then TimerDefinition.new(!fragment.nil?)
+      else GenericDropinDefinition.new(suffix)
+      end
       definition.instance_eval(&block)
       body = file_content(definition.render, {kind: "literal"}, "normal")
-      account = scope == :user ? target_user : nil
-      declare("systemd_service", [name, fragment].compact, {scope: scope.to_s}, body, account)
+      kind = suffix == "service" ? "systemd_service" : "systemd_unit_file"
+      declare(kind, [name, fragment].compact, {scope: resolved_scope.to_s}, body, account)
     end
 
     def validate_authorization_context

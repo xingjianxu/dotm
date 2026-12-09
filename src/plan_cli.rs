@@ -210,7 +210,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                     && request.frame == Frame::LocalWithdrawalPreflight
                 {
                     outcome.set_bundle(&request.bundle, &request.sha256);
-                    preview_target(&mut outcome, &state, &request.bundle, false);
+                    preview_target(&mut outcome, &state, &request.bundle);
                     if outcome.exit_code == 0 {
                         sudo::write_preflight(&mut stdout, &outcome)?;
                         match transport::receive(&mut input, &[Frame::Standard]) {
@@ -261,12 +261,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                                 false,
                             )?;
                         } else {
-                            preview_target(
-                                &mut outcome,
-                                &state,
-                                &request.bundle,
-                                request.frame != Frame::WithdrawalPreview,
-                            );
+                            preview_target(&mut outcome, &state, &request.bundle);
                         }
                     }
                     Some(Err(())) | None => {}
@@ -482,7 +477,7 @@ fn run_workspace(
     } else if apply {
         if let Some(terminal) = &mut terminal {
             let mut preflight = Outcome::default();
-            preview(&mut preflight, state, &package.verified, &machine, false);
+            preview(&mut preflight, state, &package.verified, &machine);
             if preflight.exit_code == 0 {
                 decisions = Some(terminal.confirm(
                     &package.verified.manifest.host,
@@ -514,7 +509,7 @@ fn run_workspace(
         outcome.plan = Plan::default();
         outcome.exit_code = 0;
     } else {
-        preview(outcome, state, &package.verified, &machine, true);
+        preview(outcome, state, &package.verified, &machine);
         return Ok(None);
     }
 
@@ -676,12 +671,7 @@ fn prepare_package(
     Ok(Some(located))
 }
 
-fn preview_target(
-    outcome: &mut Outcome,
-    state: &StatePaths,
-    bundle: &VerifiedBundle,
-    standalone: bool,
-) {
+fn preview_target(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBundle) {
     let machine = match config::load_machine(Path::new(ConfigPaths::MACHINE)) {
         Ok(machine) => machine,
         Err(error) => {
@@ -708,7 +698,7 @@ fn preview_target(
             }
         }
     }
-    preview(outcome, state, bundle, &machine, standalone);
+    preview(outcome, state, bundle, &machine);
 }
 
 fn preview(
@@ -716,7 +706,6 @@ fn preview(
     state: &StatePaths,
     bundle: &VerifiedBundle,
     machine: &config::MachineSettings,
-    standalone: bool,
 ) {
     let managed = state.read_managed_snapshot();
     let mut plan = target::plan_with_snapshot(bundle, machine, managed.as_ref().ok());
@@ -726,15 +715,6 @@ fn preview(
     outcome.plan.accounts = plan.accounts;
     outcome.plan.actions = plan.actions;
     outcome.plan.systemd_units = plan.systemd_units;
-    for unit in &outcome.plan.systemd_units {
-        if standalone && unit.unavailable_running() {
-            outcome.plan.incomplete_reasons.push(Issue::message(format!(
-                "systemd unit {} ({}): user manager is offline",
-                unit.name,
-                unit.account.as_deref().unwrap_or_default(),
-            )));
-        }
-    }
     outcome.plan.environment = plan.environment;
     outcome.plan.pam_login = plan.pam_login;
     outcome.plan.deferred_resources = plan.deferred_resources;
@@ -968,9 +948,16 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
                 let before = setting
                     .before
                     .map_or("unknown", |value| if value { "true" } else { "false" });
+                let suffix = if attribute == "running"
+                    && unit.running_status == Some(target::actions::ActionStatus::SkippedOffline)
+                {
+                    " (skipped_offline)"
+                } else {
+                    ""
+                };
                 writeln!(
                     stdout,
-                    "Systemd unit {} ({account}): {attribute} {before} -> {}",
+                    "Systemd unit {} ({account}): {attribute} {before} -> {}{suffix}",
                     unit.name, setting.after
                 )?;
             }

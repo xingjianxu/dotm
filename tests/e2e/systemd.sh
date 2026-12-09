@@ -73,10 +73,10 @@ cleanup() {
 trap cleanup EXIT
 on_a 'mkdir -p hosts features'
 on_a 'cat > features/timers.rb' <<'RUBY'
-systemd_unit 'dotm-alice16.timer', enabled: mkdefault(true)
+systemd_disable mkdefault('dotm-alice16.timer')
 RUBY
 on_a 'cat > features/system.rb' <<'RUBY'
-systemd_unit 'dotm-main16.timer', scope: :system, enabled: true
+systemd_enable 'dotm-main16.timer', scope: :system
 RUBY
 manifest() {
     local description=$1 unit_declarations=$2 obsolete=$3
@@ -88,6 +88,8 @@ file '/etc/systemd/system/dotm-main16.service', content: <<~UNIT
   [Service]
   Type=simple
   ExecStart=/usr/bin/sleep infinity
+  [Install]
+  WantedBy=multi-user.target
 UNIT
 file '/etc/systemd/system/dotm-main16.timer', content: <<~UNIT
   [Unit]
@@ -111,11 +113,10 @@ RUBY
         if [[ $unit_declarations == yes ]]; then
             cat <<'RUBY'
 for_user('alice') { feature 'system' }
-systemd_unit 'dotm-main16.timer', running: true
-systemd_unit 'dotm-main16.service', running: true
+systemd_enable 'dotm-main16.service'
 for_user 'alice' do
   feature 'timers'
-  systemd_unit 'dotm-alice16.timer', running: mkforce(true)
+  systemd_enable mkforce('dotm-alice16.timer')
 end
 RUBY
         fi
@@ -222,25 +223,38 @@ ensure_user 'dotm_offline16'
 for_user 'dotm_offline16' do
   file '~/.config/systemd/user/dotm-offline16.service', content: "[Service]\nType=oneshot\nExecStart=/usr/bin/true\n"
   file '~/.config/systemd/user/dotm-offline16.timer', content: "[Timer]\nOnActiveSec=1h\n[Install]\nWantedBy=timers.target\n"
-  systemd_unit 'dotm-offline16.timer', enabled: true
+  systemd_enable 'dotm-offline16.timer'
 end
 RUBY
+record 0 offline-plan plan_a
 record 0 offline-enable apply_a
-python3 - "$out/offline-enable.stdout" <<'PYTEST'
+python3 - "$out/offline-plan.stdout" "$out/offline-enable.stdout" <<'PYTEST'
 import json, sys
-host = json.load(open(sys.argv[1]))['hosts'][0]
-assert any(a['account'] == 'dotm_offline16' and a['name'] == 'daemon-reload' and a['status'] == 'skipped_offline' for a in host['actions']), host
+for path in sys.argv[1:]:
+    host = json.load(open(path))['hosts'][0]
+    assert any(
+        u['account'] == 'dotm_offline16'
+        and u['name'] == 'dotm-offline16.timer'
+        and u.get('running_status') == 'skipped_offline'
+        for u in host.get('systemd_units', [])
+    ) or any(
+        d['account'] == 'dotm_offline16' and d['path'] == 'dotm-offline16.timer'
+        for d in host.get('deferred_resources', [])
+    ), host
+applied = json.load(open(sys.argv[2]))['hosts'][0]
+assert any(a['account'] == 'dotm_offline16' and a['name'] == 'daemon-reload' and a['status'] == 'skipped_offline' for a in applied['actions']), applied
+assert any(
+    u['account'] == 'dotm_offline16'
+    and u['name'] == 'dotm-offline16.timer'
+    and u.get('running_status') == 'skipped_offline'
+    for u in applied['systemd_units']
+), applied
 PYTEST
 # shellcheck disable=SC2016
 record 0 offline-observed root a 'set -e
 home=$(getent passwd dotm_offline16 | cut -d: -f6)
 ! loginctl show-user dotm_offline16
 runuser -u dotm_offline16 -- env HOME="$home" systemctl --user --root=/ is-enabled dotm-offline16.timer'
-on_a 'cat >> hosts/lab.rb' <<'RUBY'
-for_user('dotm_offline16') { systemd_unit 'dotm-offline16.timer', running: true }
-RUBY
-record 3 offline-plan plan_a
-record 1 offline-start apply_a
 on_a 'printf "%s\n" "ensure_user '\''dotm_offline16'\'', linger: true" >> hosts/lab.rb'
 record 0 online-retry apply_a
 # shellcheck disable=SC2016
@@ -249,8 +263,8 @@ uid=$(id -u dotm_offline16)
 home=$(getent passwd dotm_offline16 | cut -d: -f6)
 runuser -u dotm_offline16 -- env HOME="$home" XDG_RUNTIME_DIR=/run/user/$uid systemctl --user is-active dotm-offline16.timer'
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
-systemd_unit 'dotm-main16.timer', enabled: false, running: false
-for_user('alice') { systemd_unit 'dotm-alice16.timer', scope: :user, enabled: false, running: false }
+systemd_disable 'dotm-main16.timer'
+for_user('alice') { systemd_disable 'dotm-alice16.timer', scope: :user }
 RUBY
 record 0 explicitly-disabled apply_a
 # shellcheck disable=SC2016

@@ -27,60 +27,88 @@
 
 ## systemd 与文件变更动作
 
-### 服务、定时器和用户管理器
+### 单元启停、专用环境与用户管理器
 
 ```ruby
 # features/backup-client/feature.rb 中的用户级声明
-systemd_unit "backup.timer", scope: :user, enabled: true
+systemd_enable "backup.timer", scope: :user
 
-# hosts/lab/host.rb 中为同一账号补充运行状态
+# hosts/lab/host.rb 中覆盖启用状态或注入服务专用环境
 for_user "backup" do
-  systemd_unit "backup.timer", scope: :user, running: true
+  systemd_disable "obsolete.timer", scope: :user
+  systemd_env "backup.service", { "RUST_LOG" => "info" }, scope: :user
 end
 ```
 
-服务和定时器统一使用 `systemd_unit`。`scope: :system` 指向系统管理器，`scope: :user` 指向目标用户的管理器；省略 `scope` 时与 `env` 一致——存在目标用户时默认为 `:user`，无目标用户时默认为 `:system`。`enabled` 和 `running` 各自合并并应用；只有同一属性发生冲突时才比较优先级。所有声明均未设置的属性保持现状。从配置移除 unit 声明也不会因此自动禁用或停止它。配置包通过版本 2 清单中的 `systemd_unit` 能力声明目标端需要支持这些操作。
+单元的启停统一使用 `systemd_enable` 与 `systemd_disable`，支持 `service`、`timer`、`socket`、`path`、`target`、`slice`、`mount`、`automount`、`swap` 九种受管单元类型。`scope: :system` 指向系统管理器，`scope: :user` 指向目标用户的管理器；省略 `scope` 时与 `env` 一致——存在目标用户时默认为 `:user`，无目标用户时默认为 `:system`。`mount`、`automount` 与 `swap` 仅支持 `:system` 作用域，声明或推断为 `:user` 时在构建和预检阶段报错。
+
+* `systemd_enable` 表示将单元设为开机自启，并在 `apply` 后确保单元处于运行状态；`systemd_disable` 表示关闭开机自启并在 `apply` 后确保停止。两者支持 `mkdefault` / `mkforce`（包裹单元名）及常规主机覆盖 feature 优先级裁决，同级冲突报错。从配置移除启停声明不会自动禁用或停止对应单元。
+* `systemd_env` 仅适用于 `.service`，按变量名逐键合并（支持 `mkdefault` / `mkforce`），并生成 `<unit>.d/60-dotm-environment.conf` 及独立 `EnvironmentFile=`（详见[环境变量规范](environment.md#environment)）。
+* 配置包通过版本 2 清单中的 `systemd_unit` 能力声明启停控制，涉及 `.service`/`.timer` 以外的新后缀时额外声明 `systemd_unit_types`，使用 `systemd_env` 时额外声明 `systemd_environment`。
 
 当本轮变更了以下任一路径时，自动标记对应管理器需要执行 `daemon-reload`：
 
-* 系统管理器：`/etc/systemd/system/` 下由普通 `file`/`symlink` 写入的 unit 文件、由 `systemd_unit` 生成的 drop-in 文件，或被撤回删除的受管 unit 文件。
+* 系统管理器：`/etc/systemd/system/` 下由普通 `file`/`symlink` 或 unit DSL 写入的 unit 文件、drop-in 文件，或被撤回删除的受管 unit 文件。
 * 用户管理器：该目标用户实际配置目录（缺省 `~/.config/systemd/user/`）下的 unit 文件、drop-in 文件，或用户级 `environment.d` 配置文件变更。
 
-处理声明的启用状态变更后，dotm 按受影响的 systemd 管理器分别合并 `daemon-reload`。同一轮中系统管理器只需处理一次，各用户管理器分别处理。重载成功后再核对 `running`。已运行的服务只有显式声明重启动作才会重启。管理器重载失败时，下次先重试，已经写好的 unit 无需重写。
+处理声明的启用状态变更后，dotm 按受影响的 systemd 管理器分别合并 `daemon-reload`。同一轮中系统管理器只需处理一次，各用户管理器分别处理。重载成功后再同步运行状态。已运行的服务只有显式声明重启动作才会重启。管理器重载失败时，下次先重试，已经写好的 unit 无需重写。
 
-新建用户的管理器可能尚未运行。只声明 `enabled` 时，能够离线设置并核实该属性即可完成。需要启动 unit 而该用户管理器不可用时，预览报告具体账号和 unit；在本轮仍无法完成时保留待处理项，成功版本不前移。离线启用使用目标账号及其实际配置目录更新并确认启用链接。用户管理器启动时会读入已经落盘的配置。账号是否启用 linger 只服从 `ensure_user` 中的显式声明。
+新建或未登录用户的管理器可能处于离线状态。调用 `systemd_enable` 时，离线用户通过目标账号及其实际配置目录完成离线 `enable` 并核实启用链接，`daemon-reload` 与本次 `start` 记为 `skipped_offline`（不阻断 `apply`）；用户管理器下次启动或开启 `linger` 后自动加载并启动已启用的单元。账号是否启用 linger 只服从 `ensure_user` 中的显式声明。
 
-### 服务文件与 drop-in 声明
+### 服务、定时器与 drop-in 声明
 
 ```ruby
-systemd_service "worker.service", scope: :system do
+systemd_service "worker.service", scope: :system, enabled: true do
   description "后台任务处理器"
   exec_start ["/opt/worker/bin/worker", "--config", "/etc/worker.toml"]
   restart "on-failure"
   restart_sec "5s"
+  unit "After" => "network-online.target"
+  service "ProtectSystem" => "strict", "PrivateTmp" => true
   wanted_by "multi-user.target"
+end
+
+systemd_timer "backup.timer", scope: :system, enabled: true do
+  description "每日备份定时器"
+  on_calendar "daily"
+  randomized_delay_sec "15m"
+  persistent true
+  target_unit "backup.service"
+  timer "FixedRandomDelay" => true
+  wanted_by "timers.target"
 end
 
 systemd_dropin "nginx.service", "50-restart.conf", scope: :system do
   restart "on-failure"
 end
 
-systemd_unit "worker.service", scope: :system, enabled: true, running: true
+systemd_dropin "backup.timer", "50-schedule.conf", scope: :system do
+  on_calendar "hourly"
+end
 ```
 
-两个入口沿用 `systemd_unit` 的作用域推断。完整定义必须声明 `exec_start`。drop-in 必须声明至少一个字段，且名称必须是单个以字母、数字、下划线或连字符开头的 `.conf` 文件名。各字段在同一个块中最多出现一次。
+`systemd_service`、`systemd_timer` 与 `systemd_dropin` 沿用作用域推断规则（`mount`/`automount`/`swap` drop-in 仅限 `:system`）。`systemd_service` 与 `systemd_timer` 支持可选关键字 `enabled: true / false`（支持 `mkdefault` / `mkforce`），等价展开为同时声明同作用域的 `systemd_enable` / `systemd_disable`。完整 `systemd_service` 必须声明 `exec_start`；完整 `systemd_timer` 必须声明至少一个触发条件（`on_calendar`、`on_boot_sec`、`on_startup_sec`、`on_active_sec`、`on_unit_active_sec`、`on_unit_inactive_sec` 或通过 `timer` 逃生舱声明 `OnClockChange`/`OnTimezoneChange`）；`systemd_dropin` 支持上述全部 9 种受管单元类型，必须声明至少一个字段，且片段名必须是单个以字母、数字、下划线或连字符开头的 `.conf` 文件名。同 section 内同一指令最多出现一次。
 
-| Ruby 字段 | 写入位置 | 取值 |
-| --- | --- | --- |
-| `description` | `[Unit] Description=` | 单行文本 |
-| `exec_start` | `[Service] ExecStart=` | 单条命令的字符串数组，首项为可执行文件的绝对路径 |
-| `restart` | `[Service] Restart=` | `no`、`on-success`、`on-failure`、`on-abnormal`、`on-watchdog`、`on-abort` 或 `always` |
-| `restart_sec` | `[Service] RestartSec=` | 非负数值字符串，可带 `us`、`ms`、`s`、`min`、`h`、`d` 或 `w` 单位。省略单位时按秒处理 |
-| `wanted_by` | `[Install] WantedBy=` | 单个 `.target` 名称 |
+| 入口 | Ruby 字段 | 写入位置 | 取值 |
+| --- | --- | --- | --- |
+| 通用 | `description` | `[Unit] Description=` | 单行文本（按字面值转义 `%` → `%%`） |
+| 通用 | `wanted_by` | `[Install] WantedBy=` | 单个 `.target` 名称或其非空数组 |
+| 通用 | `unit` / `install` | `[Unit]` / `[Install]` | 受控逃生舱哈希（字符串/布尔/整数/数组，保留 `%` specifier 原样） |
+| `systemd_service` / `.service` drop-in | `exec_start` | `[Service] ExecStart=` | 单条命令的字符串数组，首项为可执行文件的绝对路径（按字面值转义） |
+| `systemd_service` / `.service` drop-in | `restart` | `[Service] Restart=` | `no`、`on-success`、`on-failure`、`on-abnormal`、`on-watchdog`、`on-abort` 或 `always` |
+| `systemd_service` / `.service` drop-in | `restart_sec` | `[Service] RestartSec=` | 非负数值字符串，可带 `us`、`ms`、`s`、`m`、`min`、`h`、`d` 或 `w` 单位；省略单位时按秒处理 |
+| `systemd_service` / `.service` drop-in | `service` | `[Service]` | 受控逃生舱哈希 |
+| `systemd_timer` / `.timer` drop-in | `on_calendar` | `[Timer] OnCalendar=` | 单行日历表达式字符串或其非空数组 |
+| `systemd_timer` / `.timer` drop-in | `on_boot_sec` / `on_startup_sec` / `on_active_sec` / `on_unit_active_sec` / `on_unit_inactive_sec` | `[Timer] On*Sec=` | 时长字符串或其非空数组 |
+| `systemd_timer` / `.timer` drop-in | `accuracy_sec` / `randomized_delay_sec` | `[Timer] AccuracySec=` / `RandomizedDelaySec=` | 单个时长字符串 |
+| `systemd_timer` / `.timer` drop-in | `persistent` / `wake_system` | `[Timer] Persistent=` / `WakeSystem=` | 布尔值（渲染为 `yes` / `no`） |
+| `systemd_timer` / `.timer` drop-in | `target_unit` | `[Timer] Unit=` | 单个 `.service` 单元名 |
+| `systemd_timer` / `.timer` drop-in | `timer` | `[Timer]` | 受控逃生舱哈希 |
+| 其他类型 drop-in | `socket` / `path` / `slice` / `mount` / `automount` / `swap` | 对应类型主段 | 仅在匹配后缀的 drop-in 中可用的受控逃生舱哈希（`.target` 无独立主段） |
 
-命令参数按字面值传递，包括空参数、空格、美元符号和百分号。drop-in 中的 `exec_start` 先清除已有启动命令，再写入新命令。省略字段时由 systemd 继承主文件及其他片段。不同文件名的片段按 systemd 顺序读取。
+命令参数通过 `exec_start` 按字面值传递，包括空参数、空格、美元符号和百分号。受控逃生舱校验指令名（`[A-Za-z][A-Za-z0-9-]*`）、禁止控制字符与末尾反斜杠续行、布尔值序列化为 `yes`/`no`；在 drop-in 中允许空字符串 `""` 显式清空列表指令。drop-in 中的 `exec_start` 与定时器触发器专用方法（`on_calendar`、`on_*_sec`）自动先输出 `Key=` 清除已有值，再写入新值。省略字段时由 systemd 继承主文件及其他片段。不同文件名的片段按 systemd 顺序读取。
 
-系统服务写入 `/etc/systemd/system/`，用户服务使用在线管理器的配置目录，离线时沿用缺省目录 `~/.config/systemd/user/`。片段写入 `<unit>.d/<片段名>.conf`。发起端渲染文件内容，目标端按最终路径把整份内容作为普通文件合并。`60-dotm-environment.conf` 保留给 `systemd_unit environment:`，使用此名称的 DSL 片段在预检阶段报错。文件和片段的撤回复用受管文件的删除确认。配置变化由对应管理器合并重载，已运行的进程可通过显式动作重启。两个新入口都要求清单 v2 的 `systemd_service` 能力。
+系统 unit 写入 `/etc/systemd/system/`，用户 unit 使用在线管理器的配置目录，离线时沿用缺省目录 `~/.config/systemd/user/`。片段写入 `<unit>.d/<片段名>.conf`。发起端渲染文件内容，目标端按最终路径把整份内容作为普通文件合并。`.service` 的 `60-dotm-environment.conf` 保留给 `systemd_env`，使用此名称的 DSL 片段在预检阶段报错。文件和片段的撤回复用受管文件的删除确认。配置变化由对应管理器合并重载，已运行的进程可通过显式动作重启。`.service` 与 `.service` drop-in 继续要求清单 v2 的 `systemd_service` 能力；`systemd_timer` 及非 `.service` drop-in 要求 `systemd_unit_file` 能力。
 
 <a id="actions"></a>
 

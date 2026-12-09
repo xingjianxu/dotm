@@ -24,6 +24,8 @@ const SYMLINK_OWNERSHIP_CAPABILITY: &str = "symlink_ownership";
 const SYSTEMD_ENVIRONMENT_CAPABILITY: &str = "systemd_environment";
 const SYSTEMD_SERVICE_CAPABILITY: &str = "systemd_service";
 const SYSTEMD_CAPABILITY: &str = "systemd_unit";
+const SYSTEMD_UNIT_FILE_CAPABILITY: &str = "systemd_unit_file";
+const SYSTEMD_UNIT_TYPES_CAPABILITY: &str = "systemd_unit_types";
 const ENV_CAPABILITY: &str = "env";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const PACKAGES_CAPABILITY: &str = "packages";
@@ -80,6 +82,19 @@ fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
             .then_some(SYSTEMD_ENVIRONMENT_CAPABILITY),
         declared(SYSTEMD_SERVICE_CAPABILITY).then_some(SYSTEMD_SERVICE_CAPABILITY),
         declared(SYSTEMD_CAPABILITY).then_some(SYSTEMD_CAPABILITY),
+        declared(SYSTEMD_UNIT_FILE_CAPABILITY).then_some(SYSTEMD_UNIT_FILE_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| {
+                declaration.kind == SYSTEMD_CAPABILITY
+                    && declaration
+                        .arguments
+                        .first()
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|name| name.rsplit_once('.'))
+                        .is_some_and(|(_, suffix)| !matches!(suffix, "service" | "timer"))
+            })
+            .then_some(SYSTEMD_UNIT_TYPES_CAPABILITY),
     ]
     .into_iter()
     .flatten()
