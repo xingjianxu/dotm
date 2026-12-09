@@ -31,4 +31,6 @@ NixOS 开发机上可用 `nix profile add` 给当前账号补齐缺少的工具�
 
 - 从开发工作树读取源码。Cargo 编译输出设置为 `CARGO_TARGET_DIR=/data/dotm/build/target`，Cargo 下载缓存放在 `/data/dotm/cache/`。Cargo 包落地后，从包根目录运行 `cargo fmt --check`、`cargo clippy --all-targets` 和 `cargo test`，再执行卡内的实际入口。
 - 镜像与角色基线放在 `/data/dotm/images/`，测试包和二进制放在 `/data/dotm/build/`，每次运行的覆盖盘、日志与报告放在 `/data/dotm/runs/<run-id>/`。脚本与测试夹具随源码维护。实际交付的实验室入口由路线图中的 KVM 环境卡跟踪。[KVM 环境与产物约定](docs/testing/kvm.md)
+- 新建或复位测试虚拟机时，必须从宿主机已有的本地模板（VM-A、VM-B 角色基线）派生覆盖盘。禁止为此从网络下载虚拟机镜像。缺少所需本地模板时，暂停该操作并报告缺项。[从本地模板创建测试虚拟机](docs/testing/kvm.md#local-vm-templates)
+- 虚拟机所服务的任务全部结束后，归档验收日志和报告，随即关停并删除虚拟机。继续服务其他任务的虚拟机保留至相关任务结束。[KVM 虚拟机清理](docs/testing/kvm.md#task-vm-cleanup)
 - 首个里程碑在两个独立 Arch 目标上应用同一摘要的包。后续按卡核对实际生效的文件、进程、权限及状态记录。端到端用例和预期结果见[实施顺序与验收](docs/testing/acceptance.md)。

@@ -9,6 +9,8 @@ description: Use when adopting an issue-driven development workflow for a GitHub
 
 **GitHub Issue 正文是唯一的任务卡。** 在正文维护任务范围、规则依据、直接前置、验收场景和结项条件。领取、进度、交接和交付结果写在原 Issue 的评论里，PR 记录本次变更和审查证据。
 
+**每个任务 Issue 都必须设置与任务性质相符的 GitHub 原生 Issue Type。** 建单、复用、领取和接手时按[Type 核对规程](references/claim-and-resume.md#核对-issue-type)设置并核验。
+
 首次引入此流程时，按[项目接入模板](assets/project.md)引用已有入口。接入与日常实施都可以直接使用下列步骤。
 
 1. **定义任务并关联 Issue。** 跨模块目标用[计划与索引模板](assets/plan.md)按用户可观察的结果拆分 Issue。按[建单、关联与接续规程](references/claim-and-resume.md)查重，复用原 Issue 或按授权建单，用[Issue 正文模板](assets/task-card.md)填写任务规格。核对真实编号和链接，有计划索引时回填。业务口径改变时，更新相应权威规则、Issue 正文和受影响的验证场景，在原 Issue 评论说明影响。
