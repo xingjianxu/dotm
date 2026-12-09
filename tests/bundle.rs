@@ -94,12 +94,11 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
     }
     assert_eq!(info(build(root, home.path(), true)).sha256, first.sha256);
 
-    // The previous evaluator automatically loaded imports.rb. Its input snapshot
-    // must not authorize reuse after upgrading to explicit Ruby declarations.
+    // Older evaluators did not track recursive directory inputs.
     let index_path = cache_path.join("index.json");
     let mut old_index: serde_json::Value =
         serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
-    old_index["version"] = 1.into();
+    old_index["version"] = 2.into();
     fs::write(&index_path, serde_json::to_vec(&old_index).unwrap()).unwrap();
     assert!(!build(root, home.path(), true).status.success());
     assert_eq!(info(build(root, home.path(), false)).sha256, first.sha256);
@@ -397,4 +396,112 @@ fn systemd_units_require_the_systemd_capability() {
         bundle.manifest.required_capabilities,
         ["action", "env", "packages", "systemd_unit"]
     );
+}
+
+#[test]
+fn recursive_directory_cache_checks_membership_modes_bytes_links_and_metadata() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let home = TempDir::new().unwrap();
+    put(root, "hosts/lab.rb", "directory '/demo', source: 'tree'");
+    put(root, "hosts/lab/tree/first", "x");
+    let tree = root.join("hosts/lab/tree");
+    symlink("first", tree.join("link")).unwrap();
+    let mut previous = info(build(root, home.path(), false));
+    assert_eq!(info(build(root, home.path(), true)).sha256, previous.sha256);
+    let mut changed = || {
+        assert!(!build(root, home.path(), true).status.success());
+        let next = info(build(root, home.path(), false));
+        assert_ne!(previous.sha256, next.sha256);
+        previous = next;
+    };
+    put(&tree, "new", "y");
+    changed();
+    fs::set_permissions(tree.join("first"), fs::Permissions::from_mode(0o711)).unwrap();
+    changed();
+    put(&tree, "first", "z");
+    changed();
+    fs::remove_file(tree.join("link")).unwrap();
+    symlink("../other", tree.join("link")).unwrap();
+    changed();
+    fs::remove_file(tree.join("new")).unwrap();
+    changed();
+    put(
+        root,
+        "hosts/lab/tree.dotm-tree.json",
+        r#"{"version":1,"directories":{"":448,"empty":384},"files":{"first":0},"links":[],"excluded":[]}"#,
+    );
+    changed();
+}
+
+#[test]
+fn builds_wait_until_running_imports_have_published_their_tree() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    put(
+        workspace.path(),
+        "hosts/lab.rb",
+        "directory '/demo', source: 'tree'",
+    );
+    put(
+        workspace.path(),
+        "hosts/lab/tree/pending",
+        "uncommitted import bytes",
+    );
+    let lock = fs::File::open(workspace.path()).unwrap();
+    lock.lock().unwrap();
+    std::thread::scope(|scope| {
+        let (sender, receiver) = mpsc::channel();
+        let root = workspace.path();
+        let cache_home = home.path();
+        let thread = scope.spawn(move || {
+            let result = build(root, cache_home, false);
+            sender.send(()).unwrap();
+            result
+        });
+        let premature = receiver.recv_timeout(Duration::from_millis(300)).is_ok();
+        fs::remove_file(root.join("hosts/lab/tree/pending")).unwrap();
+        put(root, "hosts/lab/tree/final", "published bytes");
+        lock.unlock().unwrap();
+        let built = info(thread.join().unwrap());
+        assert!(!premature, "packed a directory during import publication");
+        let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
+        assert_eq!(bundle.blobs.values().next().unwrap(), b"published bytes");
+    });
+}
+
+#[test]
+fn upgrading_cache_prunes_superseded_artifacts_and_preserves_the_rebuilt_digest() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab.rb", "file '/demo', source: 'value'");
+    put(root, "hosts/lab/value", "old");
+    let old = info(build(root, home.path(), false));
+    put(root, "hosts/lab/value", "current");
+    let current = info(build(root, home.path(), false));
+    let dir = current.path.parent().unwrap();
+    let index_path = dir.join("index.json");
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    let pending_digest = "a".repeat(64);
+    let pending = dir.join(format!("{pending_digest}.tar.zst"));
+    fs::write(&pending, "previously pending").unwrap();
+    let unrelated = dir.parent().unwrap().join("unrelated.tar.zst");
+    fs::write(&unrelated, "keep").unwrap();
+    index["version"] = 2.into();
+    index["pending_prune"] = serde_json::json!([pending_digest, "../unrelated"]);
+    fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+    assert!(!build(root, home.path(), true).status.success());
+    assert_eq!(info(build(root, home.path(), false)).sha256, current.sha256);
+    assert!(current.path.exists());
+    assert!(unrelated.exists());
+    assert!(!old.path.exists());
+    assert!(!pending.exists());
+    let index: serde_json::Value = serde_json::from_slice(&fs::read(index_path).unwrap()).unwrap();
+    assert_eq!(index["pending_prune"], serde_json::json!([]));
 }

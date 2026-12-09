@@ -12,6 +12,7 @@ mod destination;
 mod managed;
 mod secret;
 mod source;
+mod tree;
 
 use destination::Owner;
 use managed::{Copy, Managed, Resource, StaticDeclaration, Target};
@@ -238,14 +239,16 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         options: &options,
         copies: Vec::new(),
         skipped: Vec::new(),
+        retained: Vec::new(),
     };
     if options.secret.is_some() {
         return plan.import_secret(&workspace, &reader, &mut evaluations, output);
     }
-    plan.prepare(&evaluations)?;
+    let tree = plan.prepare(&workspace, &evaluations)?;
     let Plan {
         mut copies,
         skipped,
+        retained,
         ..
     } = plan;
     managed::validate_copies(&workspace, &entry_path, &mut copies)?;
@@ -265,7 +268,10 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         })?
     };
     let copied = copies.len();
-    managed::commit(&workspace, copies, bytes, &managed)?;
+    managed::commit(&workspace, copies, bytes, &managed, tree.as_ref())?;
+    for path in retained {
+        writeln!(output, "Retained {path}: missing from import source")?;
+    }
     for (path, reason) in &skipped {
         writeln!(output, "Skipped {path}: {reason}")?;
     }
@@ -346,10 +352,15 @@ struct Plan<'a> {
     options: &'a Options<'a>,
     copies: Vec<Copy>,
     skipped: Vec<(String, String)>,
+    retained: Vec<String>,
 }
 
 impl Plan<'_> {
-    fn prepare(&mut self, evaluations: &[Evaluation]) -> Result<(), Error> {
+    fn prepare(
+        &mut self,
+        workspace: &Path,
+        evaluations: &[Evaluation],
+    ) -> Result<Option<managed::TreeWrites>, Error> {
         let root = Path::new(&self.inv.path);
         let root = source::absolute(root)
             .ok_or_else(|| io::Error::other("source returned invalid absolute path"))?;
@@ -374,15 +385,19 @@ impl Plan<'_> {
             {
                 return Err(io::Error::other("invalid source inventory path").into());
             }
-            let path = if item.relative.is_empty() {
-                root.clone()
-            } else {
-                root.join(relative)
-            };
-            let target = self.resolve_target(&path)?;
-            self.plan_entry(target, &path, item, &basename, evaluations)?;
         }
-        Ok(())
+        let tree = self.find_tree(&root)?;
+        if tree.is_some() || matches!(inventory[0].kind, EntryKind::Directory { .. }) {
+            return self
+                .prepare_tree(workspace, &root, &basename, tree, evaluations)
+                .map(Some);
+        }
+        if inventory.len() != 1 {
+            return Err(io::Error::other("invalid source inventory").into());
+        }
+        let target = self.resolve_target(&root)?;
+        self.plan_entry(target, &root, &inventory[0], &basename, evaluations)?;
+        Ok(None)
     }
 
     fn resolve_target(&self, path: &Path) -> Result<Target, Error> {
@@ -485,6 +500,9 @@ impl Plan<'_> {
                 path.display()
             )));
         }
+        if existing.is_none() {
+            self.check_external_tree_target(&target, path, evaluations)?;
+        }
         let updated = match &item.kind {
             EntryKind::File { stamp } => {
                 let (name, replace) = match existing {
@@ -499,41 +517,14 @@ impl Plan<'_> {
                 };
                 self.check_name(&name)?;
                 let companion = self.resources.join(&name);
-                let companion_name = source::utf8(&companion)?;
-                if evaluations.iter().any(|evaluation| {
-                    evaluation.inputs.read_files.contains_key(companion_name)
-                        || evaluation.declarations.iter().any(|decl| {
-                            decl.source.path == companion_name
-                                || decl
-                                    .feature_calls
-                                    .iter()
-                                    .any(|call| call.site.path == companion_name)
-                        })
-                }) {
-                    return Err(Error::conflict(format!(
-                        "{companion_name}: source is also used to evaluate the configuration"
-                    )));
-                }
-                let shared_static = self.managed.declarations.iter().any(|decl| {
-                    let declared = decl
-                        .source
-                        .as_deref()
-                        .and_then(|s| destination::declared_source(self.resources, s));
-                    declared.as_ref() == Some(&name) && !self.match_static(decl, &target, path)
-                });
-                let shared_active = evaluations.iter().flat_map(|eval| &eval.declarations).any(|decl| {
-                    let origin = decl.content.as_ref().map(|content| &content.origin);
-                    matches!(origin, Some(ContentOrigin::Source { path }) if Path::new(path) == companion)
-                        && !(decl.source.path == self.entry && existing.is_some_and(|selected| {
-                            selected.line as u64 == decl.source.line && selected.path.as_deref() == declared_path(decl)
-                        }))
-                });
-                if shared_static || shared_active {
-                    return Err(Error::conflict(format!(
-                        "{}: source name already declared. Choose another name with --as",
-                        companion.display()
-                    )));
-                }
+                self.check_tree_overlap(&companion, None, evaluations)?;
+                self.check_companion(
+                    &companion,
+                    existing.map(|decl| (self.entry, decl.line as u64)),
+                    &target,
+                    path,
+                    evaluations,
+                )?;
                 self.copies.push(Copy {
                     path: companion,
                     relative: item.relative.clone(),
@@ -550,6 +541,60 @@ impl Plan<'_> {
         };
         if existing.is_none() {
             self.managed.append(&target, &updated);
+        }
+        Ok(())
+    }
+
+    fn check_companion(
+        &self,
+        companion: &Path,
+        site: Option<(&str, u64)>,
+        target: &Target,
+        path: &Path,
+        evaluations: &[Evaluation],
+    ) -> Result<(), Error> {
+        self.check_configuration_input(companion, evaluations)?;
+        let shared_static = self.managed.declarations.iter().any(|decl| {
+            [decl.source.as_deref(), decl.metadata.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter_map(|s| destination::declared_source(self.resources, s))
+                .any(|name| self.resources.join(name) == companion)
+                && site != Some((self.entry, decl.line as u64))
+        });
+        let shared_active = evaluations.iter().flat_map(|eval| &eval.declarations).any(|decl| {
+            let origin = decl.content.as_ref().map(|content| &content.origin);
+            matches!(origin, Some(ContentOrigin::Source { path }) if Path::new(path) == companion)
+                && !(site == Some((decl.source.path.as_str(), decl.source.line))
+                    && self.matches(decl, target, path))
+        });
+        if shared_static || shared_active {
+            return Err(Error::conflict(format!(
+                "{}: source name already declared. Choose another name with --as",
+                companion.display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_configuration_input(
+        &self,
+        companion: &Path,
+        evaluations: &[Evaluation],
+    ) -> Result<(), Error> {
+        let name = source::utf8(companion)?;
+        if companion == Path::new(self.entry)
+            || evaluations.iter().any(|evaluation| {
+                evaluation.inputs.read_files.contains_key(name)
+                    || evaluation.declarations.iter().any(|decl| {
+                        decl.source.path == name
+                            || decl.feature_calls.iter().any(|call| call.site.path == name)
+                    })
+            })
+        {
+            return Err(Error::conflict(format!(
+                "{name}: source is also used to evaluate the configuration"
+            )));
         }
         Ok(())
     }

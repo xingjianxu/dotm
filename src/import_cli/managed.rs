@@ -9,7 +9,7 @@ use dotm::secrets::workspace::SecretItem;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 
 use super::Error;
 use super::source::{self, at};
@@ -23,6 +23,7 @@ pub(super) struct Target {
 pub(super) enum Resource {
     File { source: PathBuf, mode: u32 },
     Secret { item: SecretItem, mode: u32 },
+    Tree { source: PathBuf, metadata: PathBuf },
     Directory { mode: u32 },
     Symlink { to: String },
 }
@@ -33,6 +34,8 @@ pub(super) struct StaticDeclaration {
     pub path: Option<String>,
     pub user: Option<String>,
     pub source: Option<String>,
+    pub metadata: Option<String>,
+    pub recursive: bool,
     pub secret: Option<SecretItem>,
     pub secret_uses: Vec<SecretItem>,
     pub uncertain_secret: bool,
@@ -126,6 +129,11 @@ impl Managed {
                 };
                 format!("file({path}, content: secret({name}{scope}), mode: 0o{mode:o})")
             }
+            Resource::Tree { source, metadata } => {
+                let source = ruby_string(source.to_str().expect("UTF-8 resource"));
+                let metadata = ruby_string(metadata.to_str().expect("UTF-8 metadata"));
+                format!("directory({path}, source: {source}, metadata: {metadata})")
+            }
             Resource::Directory { mode } => format!("directory({path}, mode: 0o{mode:o})"),
             Resource::Symlink { to } => format!("symlink({path}, to: {})", ruby_string(to)),
         };
@@ -212,23 +220,51 @@ pub(super) struct Copy {
     pub replace: bool,
 }
 
+/// Paths are workspace-relative. An existing sidecar binds updates to the
+/// inventory read during planning, before the source machine sent any bytes.
+pub(super) struct TreeWrites {
+    pub directories: Vec<PathBuf>,
+    pub links: Vec<(PathBuf, String, bool)>,
+    pub metadata_path: PathBuf,
+    pub previous_metadata: Option<Vec<u8>>,
+    pub metadata: Vec<u8>,
+}
+
 pub(super) fn commit(
     root: &Path,
     copies: Vec<Copy>,
     bytes: BTreeMap<String, String>,
     managed: &Managed,
+    tree: Option<&TreeWrites>,
 ) -> Result<(), Error> {
-    let declaration = managed.stage()?;
+    let mut directories = CreatedDirectories::default();
     let mut staged = Vec::new();
+    directories.ensure(root, managed.path.parent().expect("destination parent"))?;
+    let declaration = managed.stage()?;
+    if let Some(tree) = tree {
+        for path in &tree.directories {
+            directories.ensure(root, &root.join(path))?;
+        }
+        for (path, target, replace) in &tree.links {
+            let path = root.join(path);
+            directories.ensure(root, path.parent().expect("link parent"))?;
+            if *replace
+                && fs::read_link(&path)
+                    .is_ok_and(|old| old.as_os_str() == std::ffi::OsStr::new(target))
+            {
+                continue;
+            }
+            staged.push(Staged::link(root, &path, target, *replace)?);
+        }
+    }
     for copy in copies {
         let encoded = bytes
             .get(&copy.relative)
             .ok_or_else(|| io::Error::other("missing source contents in import response"))?;
         let bytes = STANDARD.decode(encoded).map_err(io::Error::other)?;
         let path = root.join(copy.path);
-        ensure_parents(root, path.parent().expect("absolute resource path"), true)?;
-        // The initiating account must be able to build a package from a
-        // protected source, including when its deployed mode has no read bit.
+        directories.ensure(root, path.parent().expect("absolute resource path"))?;
+        // A 0000 deployment still needs readable input in the workspace.
         let repository_mode = copy.stamp.mode | 0o400;
         if let Some(existing) = metadata(&path)?
             && copy.replace
@@ -246,44 +282,64 @@ pub(super) fn commit(
             copy.replace,
         )?);
     }
-    staged.extend(declaration);
-
-    let prepared = staged
-        .into_iter()
-        .map(|entry| {
-            let backup = if entry.replace {
-                let backup = NamedTempFile::new_in(entry.path.parent().expect("file parent"))?;
-                fs::copy(&entry.path, backup.path()).map_err(|error| at(&entry.path, error))?;
-                Some(backup)
-            } else {
-                None
-            };
-            Ok::<_, Error>((entry, backup))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    managed.check_current()?;
-    let mut installed: Vec<(PathBuf, Option<NamedTempFile>)> = Vec::new();
-    for (entry, backup) in prepared {
-        let path = entry.path.clone();
-        if let Err(error) = entry.install() {
-            for (path, backup) in installed.into_iter().rev() {
-                let result = if let Some(backup) = backup {
-                    backup
-                        .persist(&path)
-                        .map(|_| ())
-                        .map_err(|error| error.error)
-                } else {
-                    fs::remove_file(&path)
-                };
-                if let Err(error) = result {
-                    eprintln!("dotm: {}", at(&path, error));
-                }
-            }
-            return Err(error);
+    if let Some(tree) = tree {
+        let path = root.join(&tree.metadata_path);
+        directories.ensure(root, path.parent().expect("sidecar parent"))?;
+        let meta = metadata(&path)?;
+        let previous = tree.previous_metadata.as_deref();
+        match (previous, &meta) {
+            (None, None) => (),
+            (Some(expected), Some(stat)) if stat.is_file() && fs::read(&path)? == expected => (),
+            _ => return Err(changed(&path)),
         }
-        installed.push((path, backup));
+        if previous != Some(tree.metadata.as_slice()) {
+            let mode = meta.map_or(0o644, |m| m.mode() & 0o7777);
+            let mut sidecar = Staged::new(root, &path, &tree.metadata, mode, previous.is_some())?;
+            sidecar.expected = previous;
+            staged.push(sidecar);
+        }
+    }
+    managed.check_current()?;
+    staged.extend(declaration);
+    install_all(staged)?;
+    directories.0.clear();
+    Ok(())
+}
+
+fn install_all(staged: Vec<Staged<'_>>) -> Result<(), Error> {
+    let mut installed: Vec<Installed> = Vec::new();
+    for entry in staged {
+        match entry.publish() {
+            Ok(change) => installed.push(change),
+            Err(error) => {
+                for change in installed.into_iter().rev() {
+                    if let Err(cause) = change.undo() {
+                        eprintln!("dotm: {}", cause.1);
+                    }
+                }
+                return Err(error);
+            }
+        }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct CreatedDirectories(Vec<PathBuf>);
+
+impl CreatedDirectories {
+    fn ensure(&mut self, root: &Path, path: &Path) -> Result<(), Error> {
+        visit_parents(root, path, true, |created| self.0.push(created.to_owned()))
+    }
+}
+
+impl Drop for CreatedDirectories {
+    fn drop(&mut self) {
+        for path in self.0.iter().rev() {
+            // An external writer may have added a file; only roll back empty directories.
+            let _ = fs::remove_dir(path);
+        }
+    }
 }
 
 fn changed(path: &Path) -> Error {
@@ -292,8 +348,9 @@ fn changed(path: &Path) -> Error {
 
 pub(super) struct Staged<'a> {
     root: &'a Path,
-    file: NamedTempFile,
+    file: TempPath,
     path: PathBuf,
+    previous_link: Option<PathBuf>,
     replace: bool,
     expected: Option<&'a [u8]>,
 }
@@ -315,37 +372,109 @@ impl<'a> Staged<'a> {
         file.as_file().sync_all().map_err(|error| at(path, error))?;
         Ok(Self {
             root,
+            file: file.into_temp_path(),
+            path: path.to_owned(),
+            previous_link: None,
+            replace,
+            expected: None,
+        })
+    }
+
+    fn link(root: &'a Path, path: &Path, target: &str, replace: bool) -> Result<Self, Error> {
+        let parent = path.parent().expect("link parent");
+        let previous_link = if replace {
+            Some(fs::read_link(path).map_err(|_| changed(path))?)
+        } else {
+            None
+        };
+        let file = tempfile::Builder::new()
+            .make_in(parent, |temporary| {
+                std::os::unix::fs::symlink(target, temporary)
+            })?
+            .into_temp_path();
+        Ok(Self {
+            root,
             file,
             path: path.to_owned(),
+            previous_link,
             replace,
             expected: None,
         })
     }
 
     pub fn install(self) -> Result<(), Error> {
+        self.publish().map(drop)
+    }
+
+    fn publish(self) -> Result<Installed, Error> {
+        use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
         let Self {
             root,
             file,
             path,
             replace,
             expected,
+            previous_link,
         } = self;
         ensure_parents(root, path.parent().expect("destination parent"), false)?;
-        let actual = metadata(&path)?;
-        if replace && actual.as_ref().is_none_or(|meta| !meta.is_file()) {
-            return Err(changed(&path));
-        }
-        if let Some(expected) = expected
-            && fs::read(&path).map_err(|e| at(&path, e))? != expected
-        {
-            return Err(changed(&path));
-        }
-        if replace {
-            file.persist(&path)
+        let new = fs::symlink_metadata(&file)?;
+        let old = if replace {
+            let before = metadata(&path)?.ok_or_else(|| changed(&path))?;
+            if let Some(previous) = previous_link {
+                if fs::read_link(&path)?.as_os_str() != previous.as_os_str() {
+                    return Err(changed(&path));
+                }
+            } else if !before.is_file() {
+                return Err(changed(&path));
+            }
+            if let Some(expected) = expected
+                && fs::read(&path).map_err(|e| at(&path, e))? != expected
+            {
+                return Err(changed(&path));
+            }
+            // The old object becomes our rollback copy, including a dangling
+            // symlink or the original permissions on a protected regular file.
+            let temporary: &Path = file.as_ref();
+            renameat2(
+                AT_FDCWD,
+                temporary,
+                AT_FDCWD,
+                &path,
+                RenameFlags::RENAME_EXCHANGE,
+            )
+            .map_err(|cause| at(&path, cause))?;
+            Some(file)
         } else {
             file.persist_noclobber(&path)
+                .map_err(|e| at(&path, e.error))?;
+            None
+        };
+        Ok(Installed {
+            path,
+            old,
+            inode: (new.dev(), new.ino()),
+        })
+    }
+}
+
+struct Installed {
+    path: PathBuf,
+    old: Option<TempPath>,
+    inode: (u64, u64),
+}
+
+impl Installed {
+    fn undo(self) -> Result<(), Error> {
+        let stat = fs::symlink_metadata(&self.path)?;
+        if (stat.dev(), stat.ino()) != self.inode {
+            return Err(changed(&self.path));
         }
-        .map_err(|error| at(&path, error.error))?;
+        if let Some(old) = self.old {
+            old.persist(&self.path)
+                .map_err(|e| at(&self.path, e.error))?;
+        } else {
+            fs::remove_file(self.path)?;
+        }
         Ok(())
     }
 }
@@ -359,6 +488,15 @@ pub(super) fn metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
 }
 
 pub(super) fn ensure_parents(root: &Path, parent: &Path, create: bool) -> Result<(), Error> {
+    visit_parents(root, parent, create, |_| {})
+}
+
+fn visit_parents(
+    root: &Path,
+    parent: &Path,
+    create: bool,
+    mut created: impl FnMut(&Path),
+) -> Result<(), Error> {
     let relative = parent.strip_prefix(root).expect("path inside workspace");
     let mut path = root.to_owned();
     for component in relative.components() {
@@ -371,7 +509,10 @@ pub(super) fn ensure_parents(root: &Path, parent: &Path, create: bool) -> Result
                     path.display()
                 )));
             }
-            None if create => fs::create_dir(&path).map_err(|error| at(&path, error))?,
+            None if create => {
+                fs::create_dir(&path).map_err(|error| at(&path, error))?;
+                created(&path);
+            }
             None => break,
         }
     }
@@ -423,6 +564,26 @@ pub(super) fn lock(root: &Path) -> io::Result<nix::fcntl::Flock<File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_import_restores_replaced_link_and_drops_new_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let destination = root.join("old");
+        std::os::unix::fs::symlink("missing", &destination).unwrap();
+        let mut directories = CreatedDirectories::default();
+        directories.ensure(root, &root.join("new/sub")).unwrap();
+        let update = Staged::link(root, &destination, "updated", true).unwrap();
+        let blocked = root.join("new/sub/raced");
+        let create = Staged::new(root, &blocked, b"new", 0o600, false).unwrap();
+        fs::write(&blocked, b"concurrent").unwrap();
+        assert!(install_all(vec![update, create]).is_err());
+        assert_eq!(fs::read_link(&destination).unwrap(), Path::new("missing"));
+        assert_eq!(fs::read(&blocked).unwrap(), b"concurrent");
+        fs::remove_file(blocked).unwrap();
+        drop(directories);
+        assert!(!root.join("new").exists());
+    }
 
     #[test]
     fn staged_declaration_preserves_a_late_user_edit_or_deletion() {

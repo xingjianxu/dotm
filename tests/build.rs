@@ -396,3 +396,155 @@ fn split_sources_follow_the_declaration_across_callers() {
         assert_eq!(decl["source"]["path"], "common/shared.rb");
     }
 }
+
+#[test]
+fn recursive_directory_expands_deterministic_candidates_with_context() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab.rb", "for_user('alice') { feature 'demo' }");
+    put(
+        root,
+        "features/demo.rb",
+        "directory mkforce('~/app'), source: mkdefault('tree'), mode: 0o701, owner: mkforce('alice'), group: 'users'",
+    );
+    let tree = root.join("features/demo/tree");
+    put(&tree, ".bytes", [0, 255, 0]);
+    fs::set_permissions(tree.join(".bytes"), fs::Permissions::from_mode(0o630)).unwrap();
+    fs::create_dir(tree.join("empty")).unwrap();
+    fs::set_permissions(tree.join("empty"), fs::Permissions::from_mode(0o710)).unwrap();
+    symlink("../missing", tree.join("link")).unwrap();
+    let result = evaluation(root, "lab");
+    let decls = result["declarations"].as_array().unwrap();
+    assert_eq!(decls.len(), 4);
+    for (decl, suffix) in decls.iter().zip(["", "/.bytes", "/empty", "/link"]) {
+        assert_eq!(
+            decl["arguments"][0],
+            serde_json::json!({"$dotm":"force", "value": format!("~/app{suffix}")})
+        );
+        assert_eq!(decl["target_user"], "alice");
+        assert_eq!(decl["attributes"]["owner"]["$dotm"], "force");
+        assert_eq!(decl["attributes"]["group"], "users");
+        assert_eq!(decl["feature_calls"][0]["name"], "demo");
+        assert_eq!(
+            decl["source"],
+            serde_json::json!({"path":"features/demo.rb","line":1})
+        );
+    }
+    assert_eq!(decls[0]["attributes"]["mode"], 0o701);
+    assert_eq!(decls[1]["content"]["bytes"], "AP8A");
+    assert_eq!(decls[1]["content"]["priority"], "default");
+    assert_eq!(
+        decls[1]["content"]["origin"]["path"],
+        "features/demo/tree/.bytes"
+    );
+    assert_eq!(decls[1]["attributes"]["mode"], 0o630);
+    assert_eq!(decls[2]["attributes"]["mode"], 0o710);
+    assert_eq!(decls[3]["attributes"]["to"]["value"], "../missing");
+    assert_eq!(decls[3]["attributes"]["to"]["$dotm"], "default");
+    assert!(decls[3]["attributes"].get("mode").is_none());
+}
+
+#[test]
+fn recursive_directory_restores_metadata_and_skips_excluded_contents() {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "p = 'common/split.rb'; instance_eval(File.read(p), p, 1)",
+    );
+    put(
+        root,
+        "common/split.rb",
+        "directory '/etc/demo', source: 'tree'",
+    );
+    put(
+        root,
+        "common/tree.dotm-tree.json",
+        r#"{"version":1,"directories":{"":448,"empty":448,"empty/nested":0},"files":{"plain":384,"removed":0},"links":[],"excluded":["","private","pass"]}"#,
+    );
+    // No directory exists after a clone containing only the sidecar.
+    let result = evaluation(root, "lab");
+    let decls = result["declarations"].as_array().unwrap();
+    assert_eq!(decls.len(), 2);
+    assert_eq!(decls[1]["arguments"][0], "/etc/demo/empty/nested");
+    assert_eq!(decls[1]["attributes"]["mode"], 0);
+
+    put(root, "common/tree/plain", [255]);
+    put(root, "common/tree/pass", "never read");
+    fs::set_permissions(
+        root.join("common/tree/pass"),
+        fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    put(root, "common/tree/private/new", "include");
+    let result = evaluation(root, "lab");
+    let decls = result["declarations"].as_array().unwrap();
+    assert_eq!(decls.len(), 4);
+    assert_eq!(decls[2]["arguments"][0], "/etc/demo/plain");
+    assert_eq!(decls[2]["attributes"]["mode"], 0o600);
+    assert_eq!(decls[2]["content"]["bytes"], "/w==");
+    assert_eq!(decls[3]["arguments"][0], "/etc/demo/private/new");
+    let inspected = dotm::build::evaluate_for_import(root, "lab").unwrap();
+    assert!(inspected.inputs.matches_workspace(root));
+    for decl in inspected.declarations {
+        if let Some(content) = decl.content {
+            assert!(
+                matches!(content.data, dotm::build::FileData::Plain { bytes } if bytes.is_empty())
+            );
+        }
+    }
+}
+
+#[test]
+fn recursive_directory_rejects_symlink_roots_ancestors_and_special_entries() {
+    use std::os::unix::{fs::symlink, net::UnixListener};
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let outside = TempDir::new().unwrap();
+    fs::create_dir(outside.path().join("child")).unwrap();
+    fs::create_dir_all(root.join("hosts/lab")).unwrap();
+    symlink(outside.path(), root.join("hosts/lab/link")).unwrap();
+    for source in ["link", "link/child"] {
+        put(
+            root,
+            "hosts/lab.rb",
+            format!("directory '/demo', source: '{source}'"),
+        );
+        assert!(dotm::build::evaluate(root, "lab").is_err(), "{source}");
+    }
+    put(root, "hosts/lab.rb", "directory '/demo', source: 'tree'");
+    fs::create_dir(root.join("hosts/lab/tree")).unwrap();
+    let _socket = UnixListener::bind(root.join("hosts/lab/tree/socket")).unwrap();
+    let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+    assert!(
+        error.contains("socket") && error.contains("hosts/lab.rb:1"),
+        "{error}"
+    );
+}
+
+#[test]
+fn import_inspects_a_tree_before_its_first_copy_and_never_reads_payloads() {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "directory '/etc/demo', source: 'tree'",
+    );
+    let inspected = dotm::build::evaluate_for_import(root, "lab").unwrap();
+    assert_eq!(inspected.declarations[0].kind, "directory");
+    assert!(dotm::build::evaluate(root, "lab").is_err());
+    put(root, "hosts/lab/tree/unreadable", "opaque");
+    fs::set_permissions(
+        root.join("hosts/lab/tree/unreadable"),
+        fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let inspected = dotm::build::evaluate_for_import(root, "lab").unwrap();
+    assert_eq!(inspected.declarations.len(), 2);
+    assert!(inspected.inputs.matches_workspace(root));
+}

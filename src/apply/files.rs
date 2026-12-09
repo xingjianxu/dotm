@@ -873,7 +873,7 @@ fn save_backup<'a>(
 
 fn replacement_attributes(desired: &DesiredResource, old: Option<&FileStat>) -> Attributes {
     let kind = desired.kind.kind();
-    let preserve = old.filter(|old| kind == ResourceKind::File && current_kind(old) == kind);
+    let preserve = old.filter(|old| current_kind(old) == kind);
     let mut requested = Attributes::requested(desired);
     if old.is_none_or(|stat| current_kind(stat) != kind) {
         requested.gid = desired.new_entry_gid();

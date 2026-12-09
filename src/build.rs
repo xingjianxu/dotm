@@ -12,6 +12,9 @@ use serde_json::Value;
 use crate::bundle::sha256;
 use crate::secrets::workspace::{Authorizations, SecretItem};
 
+mod tree;
+pub use tree::DirectoryMetadata;
+
 const RUBY_API: &str = include_str!("build/evaluate.rb");
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -60,6 +63,8 @@ pub struct Inputs {
     // Paths are relative to the workspace. Values are SHA-256 of the bytes read.
     pub read_files: BTreeMap<String, String>,
     pub missing_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    trees: Vec<tree::TreeInput>,
     // Known Ruby input operations outside the DSL prevent reuse without evaluation.
     pub reusable: bool,
 }
@@ -74,7 +79,7 @@ impl Inputs {
         }) && self.missing_paths.iter().all(|path| {
             relative_path(path)
                 && fs::symlink_metadata(workspace.join(path)).is_err_and(|error| missing(&error))
-        })
+        }) && self.trees.iter().all(|tree| tree.matches(workspace))
     }
 }
 
@@ -134,7 +139,7 @@ pub enum ContentOrigin {
     Template { path: String },
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     Default,
@@ -347,6 +352,14 @@ fn evaluate_entry(
 
     match serde_json::from_slice(&output.stdout) {
         Ok(RubyResponse::Success { mut evaluation }) if output.status.success() => {
+            if let Err(cause) = tree::expand(&mut evaluation, workspace, inspecting) {
+                return Err(error(
+                    BuildErrorKind::Ruby,
+                    cause.to_string(),
+                    output.stderr,
+                ));
+            }
+            evaluation.inputs.reusable &= !inspecting;
             evaluation.logs = output.stderr;
             Ok(*evaluation)
         }

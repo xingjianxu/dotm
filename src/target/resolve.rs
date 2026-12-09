@@ -435,7 +435,7 @@ fn merge(
         .map(|c| c.declaration)
         .collect();
     let valid_attributes: &[_] = if selected == ResourceKind::Symlink {
-        &["to"]
+        &["to", "owner", "group"]
     } else {
         &["mode", "owner", "group"]
     };
@@ -526,8 +526,8 @@ fn merge(
         }
         ResourceKind::Other => unreachable!(),
     };
-    let (mode, uid, gid) = if selected == ResourceKind::Symlink {
-        (None, None, None)
+    let mode = if selected == ResourceKind::Symlink {
+        None
     } else {
         let modes = attributes(
             &same_type,
@@ -542,13 +542,12 @@ fn merge(
             },
             report,
         );
-        let owners = attributes(&same_type, path, "owner", owner, report);
-        let groups = attributes(&same_type, path, "group", group, report);
-        let mode = select(&modes, path, "mode", &mut sources, report).copied();
-        let uid = select(&owners, path, "owner", &mut sources, report).copied();
-        let gid = select(&groups, path, "group", &mut sources, report).copied();
-        (mode, uid, gid)
+        select(&modes, path, "mode", &mut sources, report).copied()
     };
+    let owners = attributes(&same_type, path, "owner", owner, report);
+    let groups = attributes(&same_type, path, "group", group, report);
+    let uid = select(&owners, path, "owner", &mut sources, report).copied();
+    let gid = select(&groups, path, "group", &mut sources, report).copied();
     if report.errors.len() != errors_before || report.incomplete_reasons.len() != incomplete_before
     {
         return None;
