@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::build::{ContentOrigin, FeatureCall};
 use crate::bundle::VerifiedBundle;
+use crate::config::MachineSettings;
 use crate::state::{ManagedResources, ManagedSnapshot};
 
 pub(crate) mod accounts;
@@ -281,12 +282,17 @@ impl ObservedPath {
 /// with a known managed snapshot. Pass `None` to retain partial filesystem findings if
 /// the caller could not read managed state.
 pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan {
-    plan_resources(bundle, managed, None, &[])
+    plan_resources(bundle, &MachineSettings::default(), managed, None, &[])
 }
 
-pub fn plan_with_snapshot(bundle: &VerifiedBundle, managed: Option<&ManagedSnapshot>) -> Plan {
+pub fn plan_with_snapshot(
+    bundle: &VerifiedBundle,
+    machine: &MachineSettings,
+    managed: Option<&ManagedSnapshot>,
+) -> Plan {
     plan_resources(
         bundle,
+        machine,
         managed.map(|snapshot| &snapshot.resources),
         managed.map(|snapshot| &snapshot.withdrawals),
         managed.map_or(&[], |snapshot| snapshot.pending_actions.as_slice()),
@@ -295,13 +301,14 @@ pub fn plan_with_snapshot(bundle: &VerifiedBundle, managed: Option<&ManagedSnaps
 
 fn plan_resources(
     bundle: &VerifiedBundle,
+    machine: &MachineSettings,
     managed: Option<&ManagedResources>,
     withdrawals: Option<&crate::state::WithdrawalRecords>,
     pending_actions: &[actions::PendingAction],
 ) -> Plan {
     let mut report = Plan::default();
     accounts::plan(bundle, &mut report);
-    let mut desired = resolve::resources(bundle, &mut report);
+    let mut desired = resolve::resources(bundle, machine, &mut report);
     let layers = environment::resources(bundle, &mut desired, withdrawals, &mut report);
     let units = systemd::collect_units(bundle, &mut report);
     systemd::environment_resources(&layers, &units, &mut desired, &mut report);

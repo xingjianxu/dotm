@@ -719,7 +719,7 @@ fn preview(
     standalone: bool,
 ) {
     let managed = state.read_managed_snapshot();
-    let mut plan = target::plan_with_snapshot(bundle, managed.as_ref().ok());
+    let mut plan = target::plan_with_snapshot(bundle, machine, managed.as_ref().ok());
     plan.preview_packages(bundle, machine);
     outcome.plan.packages = plan.packages;
     outcome.plan.resources = plan.resources;

@@ -56,6 +56,9 @@ dotm build --host lab
 | `aur_user` | 机器级 `/etc/dotm/config.toml` | 本机调用 `paru` 构建 AUR 软件包时使用的非 `root` 账号（可选；未设置时按[软件包管理](system.md#packages)规则回退）。 |
 | `repo` | 当前账号的用户配置 | 发起端默认使用的配置仓库绝对路径。在 dotm 仓库或其子目录中执行时优先使用所在工作区，离开仓库时才使用此项。两处都没有可用工作区时，提示进入仓库或设置 `repo`。 |
 | `jobs` | 当前账号的用户配置 | 一次批量操作中同时处理的主机数上限，取正整数，默认 4，设为 1 时依次处理。 |
+| `age_identity` | 当前账号的用户配置 | 本机密钥命令使用的用户私钥绝对路径。 |
+| `host_age_identity` | 机器级 `/etc/dotm/config.toml` | 本机命令和目标端部署使用的主机私钥绝对路径。 |
+| `user_age_identities.<账号>` | 机器级 `/etc/dotm/config.toml` | `[user_age_identities]` 表成员，指定该账号的部署私钥绝对路径，也作为该账号在本机运行密钥命令的默认设置。 |
 
 用户配置位于 `$XDG_CONFIG_HOME/dotm/config.toml`，未设置或为空时使用 `~/.config/dotm/config.toml`。每个键有固定归属。读取配置时若发现键写错文件、名称未知或值无效，指出文件和键。部署时只有目标端可由 sudo 启动，读取配置仓库和用户设置的进程始终使用发起账号。SSH 收包的目标端只需机器级设置。
 
@@ -63,15 +66,22 @@ dotm build --host lab
 # /etc/dotm/config.toml
 host = "lab"
 aur_user = "alice"
+host_age_identity = "/etc/age/host.key"
+
+[user_age_identities]
+alice = "/srv/home/alice/.keys/deploy.key"
 ```
 
 ```toml
 # ~/.config/dotm/config.toml
 repo = "/home/alice/dotfiles"
 jobs = 4
+age_identity = "/home/alice/.keys/interactive.key"
 ```
 
 直接运行 `dotm config` 显示有效值及其来源，包括 host 是手工预设、已绑定还是取自系统 hostname。`dotm config set <键> <值>` 和 `dotm config unset <键>` 按键选择文件，在成功校验后原子保存该项，保留同文件内的其他设置。写入 `/etc/dotm/config.toml` 需要相应权限，用户级设置由当前账号自行维护。
+
+用 `sudo dotm config set user_age_identities.alice /srv/home/alice/.keys/deploy.key` 设置单个账号，用 `sudo dotm config unset user_age_identities.alice` 移除该项。配置接受含文件名、无 `..` 段的绝对路径。文件可在设置后创建。各命令的查找顺序见[私钥选择](secrets.md#identity-paths)。
 
 系统文件保存 host 预设，SQLite 保存首次实际应用建立的绑定。`config unset host` 只在应用锁保护下清除 TOML 中的键，不因机器已绑定而拒绝。手工编辑 TOML 后若预设与绑定冲突，`plan` 和 `apply` 报告两个名称并停止。SSH 地址继续由仓库根目录的 `hosts.rb` 管理，默认编辑器沿用 `VISUAL` 和 `EDITOR`。
 

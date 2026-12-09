@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::fmt;
 use std::fs::{self, File};
@@ -5,7 +6,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use toml_edit::{DocumentMut, Item};
+use toml_edit::{DocumentMut, Item, Table};
 
 use crate::build::{self, BuildErrorKind};
 use crate::state::{ReadBindingError, StatePaths};
@@ -86,13 +87,22 @@ impl ConfigPaths {
 
     pub fn load(&self) -> Result<Settings, Error> {
         let machine = load_machine(&self.machine)?;
-        let (user, _) = read_document(&self.user)?;
-        let user = parse_settings(&user, &self.user, Scope::User)?.user;
-        Ok(Settings { machine, user })
+        Ok(Settings {
+            machine,
+            user: self.load_user()?,
+        })
+    }
+
+    pub fn load_user(&self) -> Result<UserSettings, Error> {
+        let (document, _) = read_document(&self.user)?;
+        Ok(parse_settings(&document, &self.user, Scope::User)?.user)
     }
 
     pub fn update(&self, state: &StatePaths, key: &str, value: Option<&str>) -> Result<(), Error> {
-        let key: Key = key
+        let name = key;
+        let account = name.strip_prefix("user_age_identities.");
+        let key: Key = account
+            .map_or(name, |_| "user_age_identities")
             .parse()
             .map_err(|()| Error::Invalid(format!("unknown setting {key:?}")))?;
         let scope = key.scope();
@@ -100,9 +110,20 @@ impl ConfigPaths {
             Scope::Machine => &self.machine,
             Scope::User => &self.user,
         };
+        if key == Key::UserAgeIdentities && !account.is_some_and(valid_identity_account) {
+            return Err(invalid_setting(
+                path,
+                name,
+                "expected user_age_identities.<account>",
+            ));
+        }
         let item = value.map(|value| key.item(path, value)).transpose()?;
         if let Some(item) = &item {
-            parse_value(&mut Settings::default(), path, key, item)?;
+            if account.is_some() {
+                identity_path(path, name, item)?;
+            } else {
+                parse_value(&mut Settings::default(), path, key, item)?;
+            }
         }
         let _apply_lock = if key == Key::Host {
             let lock = state.lock_apply().map_err(Error::Io)?;
@@ -132,12 +153,42 @@ impl ConfigPaths {
             .lock()
             .map_err(|error| path_error(parent, error))?;
         let (mut document, mode) = read_document(path)?;
-        let changed = match item {
-            Some(item) => {
-                document[key.name()] = item;
-                true
+        let changed = if let Some(account) = account {
+            let table = match &item {
+                Some(_) => Some(
+                    document
+                        .entry(key.name())
+                        .or_insert(Item::Table(Table::new())),
+                ),
+                None => document.get_mut(key.name()),
+            };
+            match table {
+                Some(table) => {
+                    let table = table.as_table_like_mut().ok_or_else(|| {
+                        invalid_setting(path, key.name(), "expected a table of account paths")
+                    })?;
+                    let changed = match item {
+                        Some(item) => {
+                            table.insert(account, item);
+                            true
+                        }
+                        None => table.remove(account).is_some(),
+                    };
+                    if table.is_empty() {
+                        document.remove(key.name());
+                    }
+                    changed
+                }
+                None => false,
             }
-            None => document.remove(key.name()).is_some(),
+        } else {
+            match item {
+                Some(item) => {
+                    document[key.name()] = item;
+                    true
+                }
+                None => document.remove(key.name()).is_some(),
+            }
         };
         parse_settings(&document, path, scope)?;
         if changed {
@@ -162,12 +213,15 @@ impl ConfigPaths {
 pub struct MachineSettings {
     pub host: Option<String>,
     pub aur_user: Option<String>,
+    pub host_age_identity: Option<PathBuf>,
+    pub user_age_identities: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Debug, Default)]
 pub struct UserSettings {
     pub repo: Option<PathBuf>,
     pub jobs: Option<usize>,
+    pub age_identity: Option<PathBuf>,
 }
 
 impl UserSettings {
@@ -341,6 +395,9 @@ enum Key {
     AurUser,
     Repo,
     Jobs,
+    AgeIdentity,
+    HostAgeIdentity,
+    UserAgeIdentities,
 }
 
 impl std::str::FromStr for Key {
@@ -352,6 +409,9 @@ impl std::str::FromStr for Key {
             "aur_user" => Ok(Self::AurUser),
             "repo" => Ok(Self::Repo),
             "jobs" => Ok(Self::Jobs),
+            "age_identity" => Ok(Self::AgeIdentity),
+            "host_age_identity" => Ok(Self::HostAgeIdentity),
+            "user_age_identities" => Ok(Self::UserAgeIdentities),
             _ => Err(()),
         }
     }
@@ -364,13 +424,18 @@ impl Key {
             Self::AurUser => "aur_user",
             Self::Repo => "repo",
             Self::Jobs => "jobs",
+            Self::AgeIdentity => "age_identity",
+            Self::HostAgeIdentity => "host_age_identity",
+            Self::UserAgeIdentities => "user_age_identities",
         }
     }
 
     fn scope(self) -> Scope {
         match self {
-            Self::Host | Self::AurUser => Scope::Machine,
-            Self::Repo | Self::Jobs => Scope::User,
+            Self::Host | Self::AurUser | Self::HostAgeIdentity | Self::UserAgeIdentities => {
+                Scope::Machine
+            }
+            Self::Repo | Self::Jobs | Self::AgeIdentity => Scope::User,
         }
     }
 
@@ -439,8 +504,61 @@ fn parse_value(settings: &mut Settings, path: &Path, key: Key, value: &Item) -> 
                 .ok_or_else(|| invalid("expected a positive integer"))?;
             settings.user.jobs = Some(jobs);
         }
+        Key::AgeIdentity => {
+            settings.user.age_identity = Some(identity_path(path, key.name(), value)?)
+        }
+        Key::HostAgeIdentity => {
+            settings.machine.host_age_identity = Some(identity_path(path, key.name(), value)?)
+        }
+        Key::UserAgeIdentities => {
+            let table = value
+                .as_table_like()
+                .ok_or_else(|| invalid("expected a table of account paths"))?;
+            for (account, value) in table.iter() {
+                let entry = format!("{}.{account}", key.name());
+                if !valid_identity_account(account) {
+                    return Err(invalid_setting(path, &entry, "expected an account name"));
+                }
+                settings
+                    .machine
+                    .user_age_identities
+                    .insert(account.to_owned(), identity_path(path, &entry, value)?);
+            }
+        }
     }
     Ok(())
+}
+
+fn valid_identity_account(account: &str) -> bool {
+    !account.is_empty()
+        && !matches!(account, "." | "..")
+        && !account.contains(['/', ':'])
+        && !account
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+}
+
+fn identity_path(config: &Path, name: &str, value: &Item) -> Result<PathBuf, Error> {
+    value
+        .as_str()
+        .filter(|value| {
+            !value.contains('\0') && !matches!(value.rsplit('/').next(), Some("" | "."))
+        })
+        .map(PathBuf::from)
+        .filter(|path| {
+            path.is_absolute()
+                && path.file_name().is_some()
+                && !path
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+        })
+        .ok_or_else(|| {
+            invalid_setting(
+                config,
+                name,
+                "expected an absolute identity file path without '..'",
+            )
+        })
 }
 
 fn read_document(path: &Path) -> Result<(DocumentMut, Option<u32>), Error> {

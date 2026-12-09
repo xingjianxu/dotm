@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::build::{ContentOrigin, Declaration, Priority};
 use crate::bundle::{BlobContent, BlobData, VerifiedBundle};
+use crate::config::MachineSettings;
 
 use super::{
     DeferredResource, DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, TargetUser,
@@ -126,6 +127,7 @@ struct Alias<'group, 'declaration> {
 
 pub(super) fn resources(
     bundle: &VerifiedBundle,
+    machine: &MachineSettings,
     report: &mut Plan,
 ) -> BTreeMap<PathBuf, Option<ResolvedResource>> {
     let mut by_path = BTreeMap::<_, Vec<_>>::new();
@@ -207,7 +209,7 @@ pub(super) fn resources(
             user,
         });
     }
-    let aliases = check_pending_paths(bundle, &by_pending_user, &by_path, report);
+    let aliases = check_pending_paths(bundle, machine, &by_pending_user, &by_path, report);
     let mut uncertain_parents = BTreeMap::<PathBuf, String>::new();
     let mut resolved = BTreeMap::new();
     for (path, candidates) in by_path {
@@ -223,13 +225,14 @@ pub(super) fn resources(
             let shape = if let Some(aliases) = aliases {
                 check_possible_types(
                     bundle,
+                    machine,
                     &path,
                     &candidates,
                     aliases.iter().map(|alias| alias.candidates),
                     report,
                 )
             } else {
-                merge(bundle, &path, &candidates, false, report);
+                merge(bundle, machine, &path, &candidates, false, report);
                 None
             };
             let account = account.to_owned();
@@ -252,7 +255,7 @@ pub(super) fn resources(
                 resolved.insert(path, shape.map(ResolvedResource::TypeOnly));
             }
         } else {
-            let resource = merge(bundle, &path, &candidates, true, report);
+            let resource = merge(bundle, machine, &path, &candidates, true, report);
             resolved.insert(path, resource.map(ResolvedResource::Complete));
         }
     }
@@ -263,6 +266,7 @@ pub(super) fn resources(
 // components. A particular home can match only one such absolute path.
 fn check_pending_paths<'group, 'declaration>(
     bundle: &VerifiedBundle,
+    machine: &MachineSettings,
     by_user: &'group BTreeMap<String, BTreeMap<PathBuf, Vec<Located<'declaration>>>>,
     absolute: &BTreeMap<PathBuf, Vec<Located<'declaration>>>,
     report: &mut Plan,
@@ -305,7 +309,7 @@ fn check_pending_paths<'group, 'declaration>(
                 matches.push(items.as_slice());
             }
             if matches.is_empty() {
-                if let Some(mut resource) = merge(bundle, path, candidates, false, report)
+                if let Some(mut resource) = merge(bundle, machine, path, candidates, false, report)
                     && resource.kind.kind() != ResourceKind::Directory
                 {
                     non_directories.insert(
@@ -317,7 +321,7 @@ fn check_pending_paths<'group, 'declaration>(
                     );
                 }
             } else if let Some(shape) =
-                check_possible_types(bundle, path, candidates, matches, report)
+                check_possible_types(bundle, machine, path, candidates, matches, report)
                 && !shape.directory_possible
             {
                 non_directories.insert(path.clone(), shape.sources);
@@ -329,6 +333,7 @@ fn check_pending_paths<'group, 'declaration>(
 
 fn check_possible_types<'group, 'declaration: 'group>(
     bundle: &VerifiedBundle,
+    machine: &MachineSettings,
     path: &Path,
     candidates: &[Located<'declaration>],
     aliases: impl IntoIterator<Item = &'group [Located<'declaration>]>,
@@ -343,7 +348,7 @@ fn check_possible_types<'group, 'declaration: 'group>(
         sources: selected.sources,
     };
     let mut probe = Plan::default();
-    merge(bundle, path, candidates, false, &mut probe);
+    merge(bundle, machine, path, candidates, false, &mut probe);
     // Keep declaration errors only when they persist across valid type choices.
     // A sensitive winner in any possible home layout must block writes before
     // the account exists and can give us its actual home.
@@ -362,7 +367,7 @@ fn check_possible_types<'group, 'declaration: 'group>(
         shape.directory_possible |= other.value == ResourceKind::Directory;
         if sensitive_blocker.is_none() || !probe.errors.is_empty() {
             let mut alternative = Plan::default();
-            merge(bundle, path, &combined, false, &mut alternative);
+            merge(bundle, machine, path, &combined, false, &mut alternative);
             sensitive_blocker =
                 sensitive_blocker.or_else(|| take_sensitive_blocker(&mut alternative));
             probe.errors.retain(|error| {
@@ -415,6 +420,7 @@ fn select_type(path: &Path, all: &[Located<'_>]) -> Result<Option<Selection<Reso
 
 fn merge(
     bundle: &VerifiedBundle,
+    machine: &MachineSettings,
     path: &Path,
     all: &[Located<'_>],
     locate_user: bool,
@@ -479,7 +485,7 @@ fn merge(
                     }
                 }
                 Some(BlobData::Sensitive { secret_parts }) => {
-                    match super::sensitive::materialize(bundle, secret_parts) {
+                    match super::sensitive::materialize(bundle, secret_parts, machine) {
                         Ok(contents) => DesiredKind::Sensitive(contents),
                         Err((message, permission_denied)) => {
                             let mut issue = Issue::at(path, SECRET_ATTRIBUTE, message);

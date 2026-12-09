@@ -201,6 +201,29 @@ fn show_config(paths: &ConfigPaths, state: &StatePaths) -> Result<(), config::Er
             Some(user) => writeln!(stdout, "aur_user = {user:?} ({})", paths.machine.display())?,
             None => writeln!(stdout, "aur_user = (unset)")?,
         }
+        match &settings.user.age_identity {
+            Some(path) => writeln!(stdout, "age_identity = {path:?} ({})", paths.user.display())?,
+            None => writeln!(stdout, "age_identity = (unset)")?,
+        }
+        match &settings.machine.host_age_identity {
+            Some(path) => writeln!(
+                stdout,
+                "host_age_identity = {path:?} ({})",
+                paths.machine.display()
+            )?,
+            None => writeln!(
+                stdout,
+                "host_age_identity = {:?} (default)",
+                dotm::secrets::SYSTEM_IDENTITY
+            )?,
+        }
+        for (account, path) in &settings.machine.user_age_identities {
+            writeln!(
+                stdout,
+                "user_age_identities.{account} = {path:?} ({})",
+                paths.machine.display()
+            )?;
+        }
         match workspace {
             Some(workspace) if workspace.source == WorkspaceSource::CurrentDirectory => {
                 writeln!(stdout, "repo = {:?} (current workspace)", workspace.root)?;

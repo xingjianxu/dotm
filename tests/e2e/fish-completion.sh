@@ -95,8 +95,13 @@ expect_candidates 'dotm import --user=root'
 expect_candidates 'dotm decrypt --identity=iden'
 expect_candidates 'dotm decrypt -i=iden'
 expect_candidates 'dotm config ' set unset
-expect_candidates 'dotm config set ' aur_user host jobs repo
-expect_candidates 'dotm config unset ' aur_user host jobs repo
+for action in set unset; do
+    for key in aur_user host jobs repo age_identity host_age_identity user_age_identities.root; do
+        require_candidate "dotm config $action " "$key"
+    done
+done
+require_candidate "dotm config set age_identity '$workspace/iden'" "$workspace/identity.age"
+require_candidate "dotm config set user_age_identities.root '$workspace/iden'" "$workspace/identity.age"
 require_candidate 'dotm config set repo ' /
 require_candidate "dotm config set repo '$scratch/work'" "$workspace/"
 expect_candidates 'dotm config set repo import-s'
