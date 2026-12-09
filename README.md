@@ -1,0 +1,45 @@
+# dotm
+
+dotm 用 Ruby 声明多台 Arch Linux 主机的软件和配置。把共用配置写成 feature，再按主机组合。发起端从当前工作区构建配置包，目标端对照实机状态预览和应用。配置可以在本机应用，也可以通过 SSH 分发。
+
+dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账号、systemd 服务和定时器、环境变量及 age 加密的敏感配置。
+
+## 在 Arch Linux 上安装
+
+在已更新的 Arch Linux x86_64 上安装构建依赖、Git 和 Ruby，再用普通账号打包安装。
+
+```bash
+sudo pacman -S --needed base-devel git ruby ruby-erb
+git clone https://github.com/xingjianxu/dotm.git
+cd dotm/packaging/arch
+makepkg -si
+```
+
+发起端需要 Ruby 3.2+ 和 ERB。纯 SSH 目标端用 `sudo pacman -U <包路径>` 安装同一构建的 Arch 包即可。配置包由发起端通过 SSH 发送，Ruby 和配置工作区只留在发起端。 [安装与部署指南](https://github.com/xingjianxu/dotm/wiki/Usage)
+
+## 快速开始
+
+在尚未预设或绑定 dotm 主机名的机器上，用普通账号运行下列命令。示例以当前 hostname 为配置名，在当前用户的家目录写入一个测试文件。
+
+```bash
+workspace=$(mktemp -d "$HOME/dotm-quickstart.XXXXXX")
+cd "$workspace"
+mkdir hosts
+cat > "hosts/$(uname -n).rb" <<EOF_RUBY
+default_user "$(id -un)"
+file "~/dotm-demo.conf", content: "managed by dotm\n", mode: 0o600
+EOF_RUBY
+```
+
+```bash
+dotm plan
+dotm apply
+cat "$HOME/dotm-demo.conf"
+```
+
+`plan` 显示将新增的文件。首次 `apply` 在通过预检后绑定本机的逻辑主机名，并按需请求 sudo 授权。最后一条命令应输出 `managed by dotm`。部署到远程主机时使用 `dotm plan --host lab` 和 `dotm apply --host lab`，将 `lab` 换成你的逻辑主机名。 [SSH 与多主机示例](https://github.com/xingjianxu/dotm/wiki/Examples)
+
+## 文档与反馈
+
+- [GitHub Wiki](https://github.com/xingjianxu/dotm/wiki) 收录使用指南、CLI、完整示例、Ruby API、导入与敏感配置。
+- 有问题或功能建议，可以[提交 Issue](https://github.com/xingjianxu/dotm/issues)。参与开发请从[设计索引](design.md)和[项目指南](AGENTS.md)开始。
