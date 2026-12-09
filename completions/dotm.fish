@@ -1,0 +1,205 @@
+function __dotm_at
+    set -l words (commandline -opc)
+    set -e words[1]
+    for word in $argv
+        test "$words[1]" = "$word"; or return 1
+        set -e words[1]
+    end
+    not set -q words[1]
+end
+
+function __dotm_command
+    set -l words (commandline -opc)
+    contains -- "$words[2]" $argv
+end
+
+function __dotm_action --argument-names command
+    set -l words (commandline -opc)
+    test "$words[2]" = "$command"; and contains -- "$words[3]" $argv[2..-1]
+end
+
+# Look for options or a positional argument among completed tokens.
+# Option values may themselves look like options.
+function __dotm_seen
+    set -l words (commandline -opc)
+    set -l first 3
+    if contains -- "$words[2]" key secret
+        set first 4
+    end
+    set -l option
+    set -l positional_mode
+    for word in $words[$first..-1]
+        if set -q option[1]
+            contains -- "$option" $argv; and return 0
+            if test "$option" = --bundle; and test "$word" = -; and contains -- bundle-stdin $argv
+                return 0
+            end
+            set -e option
+        else if set -q positional_mode[1]
+            contains -- positional $argv; and return 0
+        else if test "$word" = --
+            contains -- -- $argv; and return 0
+            set positional_mode yes
+        else if test "$word" != -; and string match -q -- '-*' "$word"
+            if contains -- "$word" --host --bundle --to-host --to-feature --user --as --secret --from-file -i --identity -o --output
+                set option "$word"
+            else
+                contains -- "$word" $argv; and return 0
+            end
+        else
+            contains -- positional $argv; and return 0
+        end
+    end
+    if set -q option[1]
+        contains -- option-value $argv; or contains -- "value-of:$option" $argv
+        return
+    end
+    return 1
+end
+
+function __dotm_options
+    # Fish also recognizes attached values and offers new options while a value
+    # is pending. dotm requires a separate token for every option value.
+    set -l current (commandline -cot)
+    if not string match -q -- '-*' "$current"
+        return 0
+    end
+    not string match -q -- '-*=*' "$current"; and not __dotm_seen option-value
+end
+
+function __dotm_file_operand
+    set -l current (commandline -cot)
+    __dotm_seen --; or not string match -q -- '-*' "$current"
+end
+
+function __dotm_native_file_paths
+    __dotm_seen --; and return 0
+    # Keep native completion unless it would offer a bare path that dotm
+    # interprets as an option or as the stdin bundle selector.
+    set -l token (commandline -ct)
+    not complete --escape -C "'' $token" | string match -qr -- "^['\"]?-"
+end
+
+function __dotm_adjusted_file_paths
+    set -l token (commandline -ct)
+    # Fish's custom completion protocol uses tabs and newlines as separators.
+    for escaped in (complete --escape -C "'' $token" | string match -rv -- '\t')
+        set -l path (string unescape -- "$escaped")
+        if test (count $path) -eq 1; and not string match -qr -- '\t' "$path"
+            string replace -r -- '^-' './-' "$path"
+        end
+    end
+end
+
+function __dotm_path_operand --argument-names condition
+    complete -c dotm -n "$condition; and __dotm_native_file_paths" -F
+    complete -c dotm -n "$condition; and not __dotm_native_file_paths" -a '(__dotm_adjusted_file_paths)'
+end
+
+function __dotm_path_option --argument-names condition extra
+    set -l flags $argv[3..-1]
+    complete -c dotm -n "$condition; and __dotm_native_file_paths" $flags -rF -a "$extra"
+    complete -c dotm -n "$condition; and not __dotm_native_file_paths" $flags -x -a "(__dotm_adjusted_file_paths) $extra"
+end
+
+function __dotm_workspace_names
+    set -l words (commandline -opc)
+    command -sq "$words[1]"; or return
+    command "$words[1]" __complete $argv 2>/dev/null
+end
+
+function __dotm_bundle_stdin
+    if not __dotm_seen --host --sudo
+        printf '%s\t%s\n' - 'Read bundle from standard input'
+    end
+end
+
+function __dotm_repo_directories
+    set -l current (commandline -cot)
+    switch "$current"
+        case ''
+            printf '%s\n' / "$HOME/"
+        case '/*' '~*'
+            __fish_complete_directories
+        case '$*'
+            set -l token (commandline -ct)
+            set -l variable (string match -r --groups-only '^"?\$([a-zA-Z_][a-zA-Z_0-9]*)"?/' -- "$token")
+            if set -q variable[1]
+                set -l value $$variable
+                if test (count $value) -eq 1; and string match -q '/*' -- "$value"
+                    __fish_complete_directories
+                end
+            end
+    end
+end
+
+function __dotm_exec
+    set -l words (commandline -opc)
+    set -l current (commandline -ct)
+    set -l child (string join ' ' -- (string escape -- $words[5..-1]) "$current")
+    complete -C "$child"
+end
+
+complete -c dotm -f
+complete -c dotm -n __dotm_at -s h -l help -d 'Show help'
+complete -c dotm -n __dotm_at -s V -l version -d 'Show version'
+complete -c dotm -n __dotm_at -a apply -d 'Apply configuration'
+complete -c dotm -n __dotm_at -a build -d 'Build configuration bundles'
+complete -c dotm -n __dotm_at -a config -d 'Show or edit local settings'
+complete -c dotm -n __dotm_at -a decrypt -d 'Decrypt an age file'
+complete -c dotm -n __dotm_at -a env -d 'Run with deployed environment variables'
+complete -c dotm -n __dotm_at -a import -d 'Import a file, directory or symlink'
+complete -c dotm -n __dotm_at -a key -d 'Manage age identities'
+complete -c dotm -n __dotm_at -a plan -d 'Preview configuration changes'
+complete -c dotm -n __dotm_at -a secret -d 'Manage encrypted configuration items'
+
+complete -c dotm -n '__dotm_options; and __dotm_command build' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen bundle-stdin' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'
+complete -c dotm -n '__dotm_command build; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
+__dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' '(__dotm_bundle_stdin)' -l bundle -d 'Select a bundle by digest or path'
+complete -c dotm -n '__dotm_command plan apply; and __dotm_seen value-of:--bundle; and not __dotm_options' -a '(__dotm_bundle_stdin)'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --json' -l json -d 'Print JSON'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --sudo bundle-stdin' -l sudo -d 'Use elevated permissions on the target'
+
+complete -c dotm -n '__dotm_at config' -a set -d 'Set a local setting'
+complete -c dotm -n '__dotm_at config' -a unset -d 'Remove a local setting'
+complete -c dotm -n '__dotm_at config set; or __dotm_at config unset' -a 'host aur_user repo jobs'
+complete -c dotm -n '__dotm_at config set host' -a '(__dotm_workspace_names hosts)'
+complete -c dotm -n '__dotm_at config set aur_user' -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")'
+complete -c dotm -n '__dotm_at config set repo' -a '(__dotm_repo_directories)'
+
+complete -c dotm -n '__dotm_at env' -a exec -d 'Run a program'
+complete -c dotm -n '__dotm_at env exec' -a -- -d 'Start the program and its arguments'
+complete -c dotm -n '__dotm_action env exec; and __dotm_seen --' -a '(__dotm_exec)'
+
+__dotm_path_operand '__dotm_command import; and not __dotm_seen --host positional option-value; and __dotm_file_operand; and begin; not __dotm_seen --; or __dotm_seen --to-host --to-feature; end'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --host' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Read from a remote host'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --to-host --to-feature' -l to-host -x -a '(__dotm_workspace_names hosts)' -d 'Import into a host'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --to-host --to-feature --secret' -l to-feature -x -a '(__dotm_workspace_names features)' -d 'Import into a feature'
+complete -c dotm -n '__dotm_command import; and not __dotm_options; and __dotm_seen value-of:--to-host' -a '(__dotm_workspace_names hosts)'
+complete -c dotm -n '__dotm_command import; and not __dotm_options; and __dotm_seen value-of:--to-feature' -a '(__dotm_workspace_names features)'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(if not __dotm_seen --host; __fish_complete_users; end)' -d 'Account on the source host'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative destination name'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as --to-feature' -l secret -x -d 'Import as an encrypted item'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --sudo' -l sudo -d 'Use elevated permissions on the source'
+
+complete -c dotm -n '__dotm_at key; or __dotm_at decrypt; or __dotm_at secret' -s h -l help -d 'Show help'
+complete -c dotm -n '__dotm_at key' -a init -d 'Generate an age identity'
+complete -c dotm -n '__dotm_at key' -a edit -d 'Edit an age identity'
+complete -c dotm -n '__dotm_at key' -a public -d 'Print age recipients'
+complete -c dotm -n '__dotm_options; and __dotm_action key init edit public; and not __dotm_seen --system -i --identity' -l system -d 'Use the system identity'
+__dotm_path_option '__dotm_options; and __dotm_action key init edit public; and not __dotm_seen --system -i --identity' '' -o i -l identity -d 'Use a specific identity file'
+
+__dotm_path_operand '__dotm_command decrypt; and not __dotm_seen positional option-value; and __dotm_file_operand'
+__dotm_path_option '__dotm_options; and __dotm_command decrypt; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'
+__dotm_path_option '__dotm_options; and __dotm_command decrypt; and not __dotm_seen -- -o --output' '' -o o -l output -d 'Write plaintext to a file'
+
+complete -c dotm -n '__dotm_at secret' -a set -d 'Create or replace a secret'
+complete -c dotm -n '__dotm_at secret' -a edit -d 'Edit a secret'
+complete -c dotm -n '__dotm_at secret' -a rekey -d 'Re-encrypt a secret for its current recipients'
+complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; and not __dotm_seen -- --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c dotm -n '__dotm_action secret set edit rekey; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
+complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; and not __dotm_seen -- --system --user' -l system -d 'Select a system secret'
+complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; and not __dotm_seen -- --system --user' -l user -x -d 'Select a user secret'
+__dotm_path_option '__dotm_options; and __dotm_action secret set; and not __dotm_seen -- --from-file' '' -l from-file -d 'Read plaintext from a file'
+__dotm_path_option '__dotm_options; and __dotm_action secret edit rekey; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'

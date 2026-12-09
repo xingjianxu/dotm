@@ -35,6 +35,7 @@ NixOS 开发机上可用 `nix profile add` 给当前账号补齐缺少的工具�
 
 ## 构建和验收
 
+- 每次变更公开命令、子命令、选项、参数或取值规则时，在同一个 PR 中同步更新 [Fish 补全](completions/dotm.fish)和受影响的验收用例。运行 `fish -n completions/dotm.fish` 和 [Fish 补全验收脚本](tests/e2e/fish-completion.sh)中的相应 `complete -C` 检查。
 - 从开发工作树读取源码。Cargo 编译输出设置为 `CARGO_TARGET_DIR=/data/dotm/build/target`，Cargo 下载缓存放在 `/data/dotm/cache/`。Cargo 包落地后，从包根目录运行 `cargo fmt --check`、`cargo clippy --all-targets` 和 `cargo test`，再执行卡内的实际入口。
 - 镜像与角色基线放在 `/data/dotm/images/`，测试包和二进制放在 `/data/dotm/build/`，每次运行的覆盖盘、日志与报告放在 `/data/dotm/runs/<run-id>/`。脚本与测试夹具随源码维护。实际交付的实验室入口由路线图中的 KVM 环境卡跟踪。[KVM 环境与产物约定](docs/testing/kvm.md)
 - 首个里程碑在两个独立 Arch 目标上应用同一摘要的包。后续按卡核对实际生效的文件、进程、权限及状态记录。端到端用例和预期结果见[实施顺序与验收](docs/testing/acceptance.md)。

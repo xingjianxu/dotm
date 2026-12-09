@@ -96,7 +96,8 @@ fn command_with_prompts(
     Ok(ssh)
 }
 
-fn valid_alias(alias: &str) -> bool {
+/// Check whether a logical host name is accepted by the SSH transport.
+pub fn valid_alias(alias: &str) -> bool {
     alias.parse::<IpAddr>().is_ok()
         || (build::valid_host_name(alias)
             && !alias.starts_with('-')
