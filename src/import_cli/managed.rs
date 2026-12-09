@@ -23,7 +23,8 @@ pub(super) struct Target {
 pub(super) enum Resource {
     File { source: PathBuf, mode: u32 },
     Secret { item: SecretItem, mode: u32 },
-    Tree { source: PathBuf, metadata: PathBuf },
+    Tree { source: PathBuf, mode: Option<u32> },
+    FileMode { mode: u32 },
     Directory { mode: u32 },
     Symlink { to: String },
 }
@@ -35,6 +36,11 @@ pub(super) struct StaticDeclaration {
     pub user: Option<String>,
     pub source: Option<String>,
     pub metadata: Option<String>,
+    pub legacy_metadata: bool,
+    pub mode: Option<u32>,
+    pub has_mode: bool,
+    pub file_mode: Option<u32>,
+    pub has_file_mode: bool,
     pub recursive: bool,
     pub secret: Option<SecretItem>,
     pub secret_uses: Vec<SecretItem>,
@@ -129,11 +135,14 @@ impl Managed {
                 };
                 format!("file({path}, content: secret({name}{scope}), mode: 0o{mode:o})")
             }
-            Resource::Tree { source, metadata } => {
+            Resource::Tree { source, mode } => {
                 let source = ruby_string(source.to_str().expect("UTF-8 resource"));
-                let metadata = ruby_string(metadata.to_str().expect("UTF-8 metadata"));
-                format!("directory({path}, source: {source}, metadata: {metadata})")
+                match mode {
+                    Some(mode) => format!("directory({path}, source: {source}, mode: 0o{mode:o})"),
+                    None => format!("directory({path}, source: {source})"),
+                }
             }
+            Resource::FileMode { mode } => format!("file({path}, mode: 0o{mode:o})"),
             Resource::Directory { mode } => format!("directory({path}, mode: 0o{mode:o})"),
             Resource::Symlink { to } => format!("symlink({path}, to: {})", ruby_string(to)),
         };
@@ -220,14 +229,11 @@ pub(super) struct Copy {
     pub replace: bool,
 }
 
-/// Paths are workspace-relative. An existing sidecar binds updates to the
-/// inventory read during planning, before the source machine sent any bytes.
+/// Paths are workspace-relative.
 pub(super) struct TreeWrites {
     pub directories: Vec<PathBuf>,
     pub links: Vec<(PathBuf, String, bool)>,
-    pub metadata_path: PathBuf,
-    pub previous_metadata: Option<Vec<u8>>,
-    pub metadata: Vec<u8>,
+    pub markers: Vec<PathBuf>,
 }
 
 pub(super) fn commit(
@@ -283,20 +289,9 @@ pub(super) fn commit(
         )?);
     }
     if let Some(tree) = tree {
-        let path = root.join(&tree.metadata_path);
-        directories.ensure(root, path.parent().expect("sidecar parent"))?;
-        let meta = metadata(&path)?;
-        let previous = tree.previous_metadata.as_deref();
-        match (previous, &meta) {
-            (None, None) => (),
-            (Some(expected), Some(stat)) if stat.is_file() && fs::read(&path)? == expected => (),
-            _ => return Err(changed(&path)),
-        }
-        if previous != Some(tree.metadata.as_slice()) {
-            let mode = meta.map_or(0o644, |m| m.mode() & 0o7777);
-            let mut sidecar = Staged::new(root, &path, &tree.metadata, mode, previous.is_some())?;
-            sidecar.expected = previous;
-            staged.push(sidecar);
+        for path in &tree.markers {
+            let path = root.join(path);
+            staged.push(Staged::new(root, &path, &[], 0o644, false)?);
         }
     }
     managed.check_current()?;
@@ -382,7 +377,10 @@ impl<'a> Staged<'a> {
 
     fn link(root: &'a Path, path: &Path, target: &str, replace: bool) -> Result<Self, Error> {
         let parent = path.parent().expect("link parent");
-        let previous_link = if replace {
+        let replacing_marker = replace
+            && path.file_name().is_some_and(|name| name == ".keep")
+            && metadata(path)?.is_some_and(|meta| meta.is_file() && meta.len() == 0);
+        let previous_link = if replace && !replacing_marker {
             Some(fs::read_link(path).map_err(|_| changed(path))?)
         } else {
             None
@@ -398,7 +396,7 @@ impl<'a> Staged<'a> {
             path: path.to_owned(),
             previous_link,
             replace,
-            expected: None,
+            expected: replacing_marker.then_some(&[]),
         })
     }
 

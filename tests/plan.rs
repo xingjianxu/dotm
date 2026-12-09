@@ -75,6 +75,53 @@ fn plan_merges_sources_and_leaves_live_files_untouched() {
 }
 
 #[test]
+fn recursive_directory_defaults_yield_to_path_attributes_in_both_orders() {
+    let root = workspace();
+    let live = root.path().join("app");
+    let tree = root.path().join("hosts/preview/tree");
+    fs::create_dir_all(tree.join("subdir")).unwrap();
+    fs::write(tree.join("secret"), "from the companion tree").unwrap();
+    fs::write(tree.join("ordinary"), "default mode").unwrap();
+
+    let user = User::from_uid(geteuid()).unwrap().unwrap();
+    let inherited = format!(
+        "directory {live:?}, source: 'tree', mode: 0o750, file_mode: 0o640, owner: {}, group: {}",
+        user.uid.as_raw(),
+        user.gid.as_raw()
+    );
+    let overrides = format!(
+        "directory {live:?}, mode: 0o755\ndirectory {:?}, mode: 0o700\nfile {:?}, mode: 0o600",
+        live.join("subdir"),
+        live.join("secret")
+    );
+    for ruby in [
+        format!("{overrides}\n{inherited}"),
+        format!("{inherited}\n{overrides}"),
+    ] {
+        fs::write(root.path().join("hosts/preview.rb"), ruby).unwrap();
+        let report = preview(&root);
+        assert!(report.errors.is_empty(), "{report:?}");
+        let at = |path: &Path| {
+            report
+                .resources
+                .iter()
+                .find(|r| r.desired.path == path)
+                .unwrap()
+        };
+        assert_eq!(at(&live).desired.mode, Some(0o755));
+        assert_eq!(at(&live.join("subdir")).desired.mode, Some(0o700));
+        assert_eq!(at(&live.join("ordinary")).desired.mode, Some(0o640));
+        let secret = at(&live.join("secret"));
+        assert_eq!(secret.desired.mode, Some(0o600));
+        assert_eq!(secret.desired.uid, Some(user.uid.as_raw()));
+        assert_eq!(secret.desired.gid, Some(user.gid.as_raw()));
+        assert!(
+            matches!(&secret.desired.kind, dotm::target::DesiredKind::File { content: Some(bytes) } if bytes == b"from the companion tree")
+        );
+    }
+}
+
+#[test]
 fn plan_reports_conflicts_with_sources_and_retains_other_results() {
     let root = workspace();
     let protected = root.path().join("protected");

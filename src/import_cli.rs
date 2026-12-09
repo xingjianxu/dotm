@@ -240,6 +240,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         copies: Vec::new(),
         skipped: Vec::new(),
         retained: Vec::new(),
+        mode_notes: Vec::new(),
     };
     if options.secret.is_some() {
         return plan.import_secret(&workspace, &reader, &mut evaluations, output);
@@ -249,6 +250,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         mut copies,
         skipped,
         retained,
+        mode_notes,
         ..
     } = plan;
     managed::validate_copies(&workspace, &entry_path, &mut copies)?;
@@ -269,6 +271,9 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     };
     let copied = copies.len();
     managed::commit(&workspace, copies, bytes, &managed, tree.as_ref())?;
+    for note in mode_notes {
+        writeln!(output, "{note}")?;
+    }
     for path in retained {
         writeln!(output, "Retained {path}: missing from import source")?;
     }
@@ -353,6 +358,7 @@ struct Plan<'a> {
     copies: Vec<Copy>,
     skipped: Vec<(String, String)>,
     retained: Vec<String>,
+    mode_notes: Vec<String>,
 }
 
 impl Plan<'_> {
@@ -553,6 +559,18 @@ impl Plan<'_> {
         path: &Path,
         evaluations: &[Evaluation],
     ) -> Result<(), Error> {
+        self.check_companion_with_tree(companion, site, None, target, path, evaluations)
+    }
+
+    fn check_companion_with_tree(
+        &self,
+        companion: &Path,
+        site: Option<(&str, u64)>,
+        tree: Option<(&str, u64)>,
+        target: &Target,
+        path: &Path,
+        evaluations: &[Evaluation],
+    ) -> Result<(), Error> {
         self.check_configuration_input(companion, evaluations)?;
         let shared_static = self.managed.declarations.iter().any(|decl| {
             [decl.source.as_deref(), decl.metadata.as_deref()]
@@ -564,9 +582,9 @@ impl Plan<'_> {
         });
         let shared_active = evaluations.iter().flat_map(|eval| &eval.declarations).any(|decl| {
             let origin = decl.content.as_ref().map(|content| &content.origin);
+            let location = Some((decl.source.path.as_str(), decl.source.line));
             matches!(origin, Some(ContentOrigin::Source { path }) if Path::new(path) == companion)
-                && !(site == Some((decl.source.path.as_str(), decl.source.line))
-                    && self.matches(decl, target, path))
+                && !((site == location || tree == location) && self.matches(decl, target, path))
         });
         if shared_static || shared_active {
             return Err(Error::conflict(format!(

@@ -29,6 +29,14 @@ class ImportDeclarations
     node.children.first if node && [:LIT, :SYM].include?(node.type) && node.children.first.is_a?(Symbol)
   end
 
+  def literal_mode(node)
+    value = node.children.first if node && [:LIT, :INTEGER].include?(node.type)
+    return value if Integer === value && (0..0o7777).cover?(value)
+
+    name, args = call(node)
+    literal_mode(arguments(args).first) if [:mkdefault, :mkforce].include?(name)
+  end
+
   def arguments(node)
     node&.type == :LIST ? node.children.compact : []
   end
@@ -108,6 +116,9 @@ class ImportDeclarations
         user ||= @default_user
         @declarations << {
           kind: name, path: path, user: user, source: source, metadata: metadata,
+          legacy_metadata: options.key?(:metadata),
+          mode: literal_mode(options[:mode]), has_mode: options.key?(:mode),
+          file_mode: literal_mode(options[:file_mode]), has_file_mode: options.key?(:file_mode),
           recursive: name == :directory && options.key?(:source),
           generated: !!content, secret: secret_item(content, user),
           secret_uses: secrets(content, user), uncertain_secret: uncertain_secret?(content, user),

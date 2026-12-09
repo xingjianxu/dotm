@@ -526,19 +526,25 @@ module Dotm
       declare("file", [path], attributes, body)
     end
 
-    def directory(path, source: UNSET, metadata: UNSET, **attributes)
+    def directory(path, source: UNSET, metadata: UNSET, file_mode: UNSET, **attributes)
       validate_target_path(path)
+      unless metadata.equal?(UNSET)
+        raise EvaluationError, "legacy directory metadata #{metadata.inspect}; migrate permissions to Ruby and empty directories to .keep"
+      end
       if source.equal?(UNSET)
-        raise EvaluationError, "directory metadata requires source" unless metadata.equal?(UNSET)
+        raise EvaluationError, "directory file_mode requires source" unless file_mode.equal?(UNSET)
         return declare("directory", [path], attributes)
       end
-
+      unless file_mode.equal?(UNSET)
+        mode, = priority_value(file_mode)
+        unless Integer === mode && (0..0o7777).cover?(mode)
+          raise EvaluationError, "directory file_mode must be an integer between 0 and 0o7777"
+        end
+        attributes[:file_mode] = file_mode
+      end
       resource, priority = priority_value(source)
-      base = source_directory
-      resource = @evaluation.resource_path(base, resource)
-      sidecar = @evaluation.resource_path(base, metadata) unless metadata.equal?(UNSET)
-      # The initiator expands this marker before import inspection or bundle encoding.
-      declare("directory_tree", [path, resource, sidecar, priority], attributes)
+      resource = @evaluation.resource_path(source_directory, resource)
+      declare("directory_tree", [path, resource, priority], attributes)
     end
 
     def symlink(path, to:, **attributes)

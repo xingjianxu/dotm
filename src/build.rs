@@ -13,7 +13,7 @@ use crate::bundle::sha256;
 use crate::secrets::workspace::{Authorizations, SecretItem};
 
 mod tree;
-pub use tree::DirectoryMetadata;
+pub use tree::{TREE_DIRECTORY_MODE, legacy_tree_error, legacy_tree_path, tree_file_mode};
 
 const RUBY_API: &str = include_str!("build/evaluate.rb");
 
