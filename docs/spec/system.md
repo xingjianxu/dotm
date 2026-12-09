@@ -108,7 +108,35 @@ end
 
 命令参数通过 `exec_start` 按字面值传递，包括空参数、空格、美元符号和百分号。受控逃生舱校验指令名（`[A-Za-z][A-Za-z0-9-]*`）、禁止控制字符与末尾反斜杠续行、布尔值序列化为 `yes`/`no`；在 drop-in 中允许空字符串 `""` 显式清空列表指令。drop-in 中的 `exec_start` 与定时器触发器专用方法（`on_calendar`、`on_*_sec`）自动先输出 `Key=` 清除已有值，再写入新值。省略字段时由 systemd 继承主文件及其他片段。不同文件名的片段按 systemd 顺序读取。
 
-系统 unit 写入 `/etc/systemd/system/`，用户 unit 使用在线管理器的配置目录，离线时沿用缺省目录 `~/.config/systemd/user/`。片段写入 `<unit>.d/<片段名>.conf`。发起端渲染文件内容，目标端按最终路径把整份内容作为普通文件合并。`.service` 的 `60-dotm-environment.conf` 保留给 `systemd_env`，使用此名称的 DSL 片段在预检阶段报错。文件和片段的撤回复用受管文件的删除确认。配置变化由对应管理器合并重载，已运行的进程可通过显式动作重启。`.service` 与 `.service` drop-in 继续要求清单 v2 的 `systemd_service` 能力；`systemd_timer` 及非 `.service` drop-in 要求 `systemd_unit_file` 能力。
+系统 unit 写入 `/etc/systemd/system/`，用户 unit 使用在线管理器的配置目录，离线时沿用缺省目录 `~/.config/systemd/user/`。片段写入 `<unit>.d/<片段名>.conf`。发起端渲染文件内容，目标端按最终路径把整份内容作为普通文件合并。`.service` 的 `60-dotm-environment.conf` 保留给 `systemd_env`，使用此名称的 DSL 片段在预检阶段报错。文件和片段的撤回复用受管文件的删除确认。配置变化由对应管理器合并重载，已运行的进程可通过显式动作重启。`.service` 与 `.service` drop-in 继续要求清单 v2 的 `systemd_service` 能力；`systemd_timer`、`systemd_mount`、`systemd_automount` 及非 `.service` drop-in 要求 `systemd_unit_file` 能力。
+
+### 挂载单元与 tmpfiles 声明
+
+```ruby
+systemd_mount "/mnt/my-data", enabled: true do
+  description "数据卷挂载"
+  what "/dev/disk/by-label/data"
+  type "ext4"
+  options ["noatime", "nofail"]
+  directory_mode 0o755
+  timeout_sec "30s"
+  wanted_by "local-fs.target"
+end
+
+systemd_automount "/mnt/my-backup", enabled: true do
+  directory_mode 0o755
+  timeout_idle_sec "5m"
+  wanted_by "local-fs.target"
+end
+
+systemd_tmpfiles "my-app.conf", scope: :system do
+  entry "d", "/run/my-app", mode: 0o755, owner: "alice", group: "alice"
+  entry "f", "/run/my-app/ready", mode: "0644", owner: "alice", group: "alice", argument: "ok"
+end
+```
+
+* **`systemd_mount` 与 `systemd_automount`**：第一个参数为规范的绝对挂载路径（不含 `.`、`..`、连续 `/` 或非根尾随 `/`）。发起端按 `systemd-escape --path` 规则自动推导 `<escaped>.mount` / `<escaped>.automount` 文件名并写入 `Where=`，调用返回该 unit 名字符串。两者默认且仅允许 `scope: :system`（即使主机设置了 `default_user`，显式传 `:user` 报错）。`systemd_mount` 必须声明 `what`，支持 `type`、`options`（字符串或数组）、`directory_mode`、`timeout_sec`、`description`、`wanted_by` 及 `unit`/`mount`/`install` 逃生舱；`systemd_automount` 支持 `directory_mode`、`timeout_idle_sec`、`description`、`wanted_by` 及 `unit`/`automount`/`install` 逃生舱。传入 `enabled: true / false` 等价展开为同作用域的 `systemd_enable` / `systemd_disable`（`apply` 后自动挂载/激活）。
+* **`systemd_tmpfiles`**：第一个参数为合法的 `.conf` 文件名，沿用常规 `scope` 推断规则，块内至少调用一次 `entry(type, path, mode: "-", owner: "-", group: "-", age: "-", argument: nil)`。系统级写入 `/etc/tmpfiles.d/<name>`，用户级写入目标用户在线管理器的 `<XDG_CONFIG_HOME>/user-tmpfiles.d/<name>`（离线沿用 `~/.config/user-tmpfiles.d/<name>` 并经 `validate_config_home` 校验），按普通文件合并与撤回。当受管 tmpfiles 配置发生内容或类型变更（或 SQLite 存有待重试记录）时，目标端在写入文件后、启动 systemd 单元前按管理器合并执行 `systemd-tmpfiles --create -- <paths...>`（用户级加 `--user` 并降权设置账号与 XDG 环境），失败记录并支持重试；撤回删除 `.conf` 不触发 `--create`。配置包通过清单 v2 的 `systemd_tmpfiles` 能力声明该特性。
 
 <a id="actions"></a>
 

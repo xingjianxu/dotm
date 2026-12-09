@@ -19,8 +19,15 @@ mod manager;
 pub(super) use environment::resources as environment_resources;
 pub use manager::Manager;
 
-// A private journal key. User action names cannot contain NUL.
+// Private journal keys. User action names cannot contain NUL.
 pub(crate) const RELOAD_KEY: &str = "\0systemd-daemon-reload";
+pub(crate) const TMPFILES_KEY: &str = "\0systemd-tmpfiles-create";
+
+#[derive(Clone, Debug)]
+pub(crate) enum BuiltinAction {
+    DaemonReload(Manager),
+    TmpfilesCreate(Manager),
+}
 
 #[derive(Debug, Serialize)]
 pub struct Setting {
@@ -163,7 +170,10 @@ pub(super) fn plan(
         .chain(
             pending
                 .iter()
-                .filter(|entry| entry.name == RELOAD_KEY && !entry.account.is_empty())
+                .filter(|entry| {
+                    matches!(entry.name.as_str(), RELOAD_KEY | TMPFILES_KEY)
+                        && !entry.account.is_empty()
+                })
                 .map(|entry| entry.account.as_str()),
         )
         .collect();
@@ -211,6 +221,7 @@ pub(super) fn plan(
         }
     }
     let mut reloads = BTreeMap::new();
+    let mut tmpfiles = BTreeMap::new();
     for resource in &report.resources {
         let path = &resource.desired.path;
         // A retired EnvironmentFile stays present until the manager has
@@ -228,6 +239,7 @@ pub(super) fn plan(
                 .iter()
                 .any(|diff| matches!(diff.attribute, "type" | "content" | "to"));
             watch(&mut reloads, &mut managers, path, changed);
+            watch_tmpfiles(&mut tmpfiles, &mut managers, path, changed);
         }
     }
     for candidate in &report.delete_candidates {
@@ -273,7 +285,101 @@ pub(super) fn plan(
         }
         action.add_trigger(&entry.path, entry.status);
     }
+    for entry in pending.iter().filter(|entry| entry.name == TMPFILES_KEY) {
+        let Some(manager) = managers.values().find(|manager| {
+            manager.user.as_ref().map_or("", |user| user.name.as_str()) == entry.account
+        }) else {
+            continue;
+        };
+        let action = tmpfiles_create(&mut tmpfiles, manager);
+        action.watch.insert(entry.path.clone());
+        if let Some(recorded) = &entry.identity {
+            match identity::published(&entry.path, recorded) {
+                Ok(true) => (),
+                Ok(false) => continue,
+                Err(error) => {
+                    report.incomplete(
+                        Issue::message(format!(
+                            "cannot recover systemd-tmpfiles of {} after writing {}: {error}",
+                            manager.name(),
+                            entry.path.display()
+                        )),
+                        error.kind() == io::ErrorKind::PermissionDenied,
+                    );
+                    continue;
+                }
+            }
+        }
+        action.add_trigger(&entry.path, entry.status);
+    }
     report.actions.extend(reloads.into_values());
+    report.actions.extend(tmpfiles.into_values());
+}
+
+pub(super) fn tmpfiles_path(
+    declaration: &Declaration<BlobContent>,
+    report: &mut Plan,
+) -> Option<(PathBuf, Option<super::TargetUser>)> {
+    let invalid = |report: &mut Plan, message| {
+        resolve::invalid(report, declaration, None, "systemd_tmpfiles", message);
+    };
+    let [Value::String(name)] = declaration.arguments.as_slice() else {
+        invalid(report, "expected one tmpfiles .conf filename");
+        return None;
+    };
+    if !valid_fragment(name) {
+        invalid(report, "invalid tmpfiles filename");
+        return None;
+    }
+    if declaration.attributes.len() != 1
+        || !declaration
+            .content
+            .as_ref()
+            .is_some_and(|content| matches!(content.data, crate::bundle::BlobData::Plain { .. }))
+    {
+        invalid(report, "expected generated tmpfiles content and scope");
+        return None;
+    }
+    let manager = match declaration.attributes.get("scope").and_then(Value::as_str) {
+        Some("system") if declaration.target_user.is_none() => Manager::system(),
+        Some("user") if declaration.target_user.is_some() => {
+            let user = resolve::resolve_user(
+                declaration,
+                &Path::new("~/.config/user-tmpfiles.d").join(name),
+                report,
+            )??;
+            Manager::for_user(user)
+        }
+        _ => {
+            invalid(
+                report,
+                "systemd tmpfiles requires system scope or a target user",
+            );
+            return None;
+        }
+    };
+    let path = manager.tmpfiles_dir().join(name);
+    let Some(path) = path
+        .to_str()
+        .and_then(|path| resolve::absolute_path(path, None))
+    else {
+        invalid(
+            report,
+            "the systemd tmpfiles path must be a valid UTF-8 absolute path",
+        );
+        return None;
+    };
+    if let Err(error) = manager.validate_config_home() {
+        let mut issue = Issue::at(manager.config_home(), "systemd_tmpfiles", error.to_string());
+        issue.sources.push(resolve::source(declaration, None));
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            report.incomplete(issue, true);
+        } else {
+            report.errors.push(issue);
+        }
+        return None;
+    }
+    Some((path, manager.user))
 }
 
 pub(super) fn unit_file_path(
@@ -627,8 +733,56 @@ fn reload<'a>(reloads: &'a mut BTreeMap<Option<u32>, Action>, manager: &Manager)
             watch: BTreeSet::new(),
             command: vec![],
             user: manager.user.clone(),
-            systemd_manager: Some(manager.clone()),
+            systemd_builtin: Some(BuiltinAction::DaemonReload(manager.clone())),
         })
+}
+
+fn tmpfiles_create<'a>(
+    tmpfiles: &'a mut BTreeMap<Option<u32>, Action>,
+    manager: &Manager,
+) -> &'a mut Action {
+    tmpfiles
+        .entry(manager.user.as_ref().map(|user| user.uid))
+        .or_insert_with(|| Action {
+            name: "systemd-tmpfiles-create".to_owned(),
+            account: manager.user.as_ref().map(|user| user.name.clone()),
+            paths: BTreeSet::new(),
+            status: None,
+            timeout: 120,
+            sources: vec![Source {
+                path: String::new(),
+                line: 0,
+                feature_calls: Vec::new(),
+                module_origin: None,
+                content_origin: None,
+            }],
+            watch: BTreeSet::new(),
+            command: vec![],
+            user: manager.user.clone(),
+            systemd_builtin: Some(BuiltinAction::TmpfilesCreate(manager.clone())),
+        })
+}
+
+fn discover_user_manager(managers: &mut BTreeMap<Option<u32>, Manager>, path: &Path) {
+    let home_owner = path
+        .ancestors()
+        .find(|part| part.file_name().is_some_and(|name| name == ".config"))
+        .and_then(Path::parent)
+        .and_then(|home| std::fs::metadata(home).ok())
+        .map(|metadata| metadata.uid());
+    let file_owner = || {
+        super::withdrawal::observe(path)
+            .ok()
+            .flatten()
+            .map(|object| object.metadata.uid())
+    };
+    if let Some(uid) = home_owner.or_else(file_owner)
+        && let std::collections::btree_map::Entry::Vacant(slot) = managers.entry(Some(uid))
+        && let Ok(Some(user)) = User::from_uid(Uid::from_raw(uid))
+        && let Ok(Some(manager)) = Manager::account(&user.name)
+    {
+        slot.insert(manager);
+    }
 }
 
 fn watch(
@@ -641,27 +795,7 @@ fn watch(
         && could_be_user_path(path)
         && !managers.values().any(|manager| affects(manager, path))
     {
-        // An absolute file declaration can supply a user unit. Match it to the
-        // account's real home or an existing owner, then check its config dir.
-        let home_owner = path
-            .ancestors()
-            .find(|part| part.file_name().is_some_and(|name| name == ".config"))
-            .and_then(Path::parent)
-            .and_then(|home| std::fs::metadata(home).ok())
-            .map(|metadata| metadata.uid());
-        let file_owner = || {
-            super::withdrawal::observe(path)
-                .ok()
-                .flatten()
-                .map(|object| object.metadata.uid())
-        };
-        if let Some(uid) = home_owner.or_else(file_owner)
-            && let std::collections::btree_map::Entry::Vacant(slot) = managers.entry(Some(uid))
-            && let Ok(Some(user)) = User::from_uid(Uid::from_raw(uid))
-            && let Ok(Some(manager)) = Manager::account(&user.name)
-        {
-            slot.insert(manager);
-        }
+        discover_user_manager(managers, path);
     }
     for manager in managers.values().filter(|manager| affects(manager, path)) {
         let action = reload(reloads, manager);
@@ -672,10 +806,43 @@ fn watch(
     }
 }
 
+fn watch_tmpfiles(
+    tmpfiles: &mut BTreeMap<Option<u32>, Action>,
+    managers: &mut BTreeMap<Option<u32>, Manager>,
+    path: &Path,
+    changed: bool,
+) {
+    if could_be_user_path(path)
+        && !managers
+            .values()
+            .any(|manager| affects_tmpfiles(manager, path))
+    {
+        discover_user_manager(managers, path);
+    }
+    for manager in managers
+        .values()
+        .filter(|manager| affects_tmpfiles(manager, path))
+    {
+        let action = tmpfiles_create(tmpfiles, manager);
+        action.watch.insert(path.to_owned());
+        if changed {
+            action.add_trigger(path, ActionStatus::Pending);
+        }
+    }
+}
+
+fn affects_tmpfiles(manager: &Manager, path: &Path) -> bool {
+    path.parent() == Some(manager.tmpfiles_dir().as_path())
+        && path
+            .extension()
+            .is_some_and(|extension| extension == "conf")
+}
+
 fn could_be_user_path(path: &Path) -> bool {
     path.parent().is_some_and(|parent| {
         parent.ends_with("systemd/user")
             || parent.ends_with("environment.d")
+            || parent.ends_with("user-tmpfiles.d")
             || parent.ends_with("dotm/environment/units")
             || parent
                 .parent()

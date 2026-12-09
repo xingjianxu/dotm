@@ -790,3 +790,205 @@ fn systemd_extended_dsl_rejects_invalid_declarations() {
         );
     }
 }
+
+#[test]
+fn systemd_mount_automount_and_tmpfiles_dsl_render_and_capabilities() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    put(
+        workspace.path(),
+        "hosts/lab.rb",
+        r#"
+default_user "alice"
+
+m = systemd_mount "/mnt/my-data", enabled: true do
+  description "Data volume"
+  what "/dev/disk/by-label/data"
+  type "ext4"
+  options ["noatime", "nofail"]
+  directory_mode 0o755
+  timeout_sec "30s"
+  mount "LazyUnmount" => true
+  wanted_by "local-fs.target"
+end
+systemd_dropin m, "50-extra.conf", scope: :system do
+  mount "SloppyOptions" => true
+end
+
+a = systemd_automount "/.hidden/dir@1", enabled: mkdefault(true) do
+  directory_mode "0750"
+  timeout_idle_sec "5m"
+  wanted_by "local-fs.target"
+end
+systemd_enable a, scope: :system
+
+systemd_tmpfiles "app.conf", scope: :system do
+  entry "d", "/run/my app", mode: 0o755, owner: "alice", group: "alice"
+  entry "d", "/run/bob's-dir", mode: 0o755
+  entry "f", "/run/my app/ready", mode: "0644", owner: "alice", group: "alice", argument: "ok"
+  entry "L+", "/run/my-link", argument: "/opt/app"
+end
+
+systemd_tmpfiles "user-cache.conf" do
+  entry "d", "%h/.cache/demo", mode: "0700", age: "7d"
+end
+"#,
+    );
+    let built = info(build(workspace.path(), home.path(), false));
+    let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
+    assert_eq!(bundle.manifest.format_version, 2);
+    assert_eq!(
+        bundle.manifest.required_capabilities,
+        [
+            "systemd_tmpfiles",
+            "systemd_unit",
+            "systemd_unit_file",
+            "systemd_unit_types"
+        ]
+    );
+    let content_of = |decl: &dotm::build::Declaration<dotm::bundle::BlobContent>| {
+        let dotm::bundle::BlobData::Plain { blob } = &decl.content.as_ref().unwrap().data else {
+            panic!("expected plain content");
+        };
+        std::str::from_utf8(&bundle.blobs[blob]).unwrap().to_owned()
+    };
+    let decls = &bundle.manifest.declarations;
+    assert_eq!(decls[0].kind, "systemd_unit_file");
+    assert_eq!(decls[0].arguments, ["mnt-my\\x2ddata.mount"]);
+    assert_eq!(decls[0].attributes["scope"], "system");
+    assert!(decls[0].target_user.is_none());
+    assert_eq!(
+        content_of(&decls[0]),
+        concat!(
+            "[Unit]\nDescription=Data volume\n\n",
+            "[Mount]\nDirectoryMode=0755\nLazyUnmount=yes\nOptions=noatime,nofail\n",
+            "TimeoutSec=30s\nType=ext4\nWhat=/dev/disk/by-label/data\nWhere=/mnt/my-data\n\n",
+            "[Install]\nWantedBy=local-fs.target\n"
+        )
+    );
+    assert_eq!(decls[1].kind, "systemd_unit");
+    assert_eq!(decls[1].arguments, ["mnt-my\\x2ddata.mount"]);
+    assert_eq!(decls[2].kind, "systemd_unit_file");
+    assert_eq!(
+        decls[2].arguments,
+        ["mnt-my\\x2ddata.mount", "50-extra.conf"]
+    );
+
+    assert_eq!(decls[3].kind, "systemd_unit_file");
+    assert_eq!(decls[3].arguments, ["\\x2ehidden-dir\\x401.automount"]);
+    assert_eq!(
+        content_of(&decls[3]),
+        concat!(
+            "[Automount]\nDirectoryMode=0750\nTimeoutIdleSec=5m\nWhere=/.hidden/dir@1\n\n",
+            "[Install]\nWantedBy=local-fs.target\n"
+        )
+    );
+
+    assert_eq!(decls[6].kind, "systemd_tmpfiles");
+    assert_eq!(decls[6].arguments, ["app.conf"]);
+    assert_eq!(decls[6].attributes["scope"], "system");
+    assert_eq!(
+        content_of(&decls[6]),
+        concat!(
+            "d \"/run/my app\" 0755 alice alice -\n",
+            "d \"/run/bob's-dir\" 0755 - - -\n",
+            "f \"/run/my app/ready\" 0644 alice alice - ok\n",
+            "L+ /run/my-link - - - - /opt/app\n"
+        )
+    );
+
+    assert_eq!(decls[7].kind, "systemd_tmpfiles");
+    assert_eq!(decls[7].arguments, ["user-cache.conf"]);
+    assert_eq!(decls[7].attributes["scope"], "user");
+    assert_eq!(decls[7].target_user.as_deref(), Some("alice"));
+    assert_eq!(content_of(&decls[7]), "d %h/.cache/demo 0700 - - 7d\n");
+}
+
+#[test]
+fn systemd_mount_automount_and_tmpfiles_reject_invalid_declarations() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    for (declaration, diagnostic) in [
+        (
+            "systemd_mount('/mnt/data', scope: :user) { what '/dev/sda1' }",
+            "requires scope: :system",
+        ),
+        (
+            "systemd_automount('/mnt/data', scope: :user) {}",
+            "requires scope: :system",
+        ),
+        (
+            "systemd_mount('relative/path') { what '/dev/sda1' }",
+            "invalid mount path",
+        ),
+        (
+            "systemd_mount('/mnt/data/') { what '/dev/sda1' }",
+            "invalid mount path",
+        ),
+        (
+            "systemd_mount('/mnt/../data') { what '/dev/sda1' }",
+            "invalid mount path",
+        ),
+        (
+            "systemd_mount('/mnt/data\\\\') { what '/dev/sda1' }",
+            "invalid mount path",
+        ),
+        (
+            "systemd_mount('/mnt/data ') { what '/dev/sda1' }",
+            "invalid mount path",
+        ),
+        (
+            "systemd_mount('/mnt/data') { type 'ext4' }",
+            "requires what",
+        ),
+        (
+            "systemd_mount('/mnt/data') { what '/dev/sda1'; mount 'Where' => '/other' }",
+            "duplicate systemd field Where",
+        ),
+        (
+            "systemd_tmpfiles('../bad.conf') { entry 'd', '/run/x' }",
+            "invalid tmpfiles name",
+        ),
+        (
+            "systemd_tmpfiles('empty.conf') {}",
+            "requires at least one entry",
+        ),
+        (
+            "systemd_tmpfiles('bad.conf') { entry 'bad', '/run/x' }",
+            "invalid tmpfiles entry type",
+        ),
+        (
+            "systemd_tmpfiles('bad.conf') { entry 'd', '-' }",
+            "invalid tmpfiles path",
+        ),
+        (
+            "systemd_tmpfiles('bad.conf') { entry 'd', '/run/x', owner: \"foo'bar\" }",
+            "invalid tmpfiles owner",
+        ),
+        (
+            "systemd_tmpfiles('bad.conf') { entry 'f', '/run/x', argument: ' leading' }",
+            "invalid tmpfiles argument",
+        ),
+        (
+            "systemd_tmpfiles('bad.conf') { entry 'd', '/run/x', mode: '9999' }",
+            "invalid tmpfiles mode",
+        ),
+        (
+            "systemd_tmpfiles('bad.conf', scope: :user) { entry 'd', '%h/x' }",
+            "requires a target user",
+        ),
+    ] {
+        put(
+            workspace.path(),
+            "hosts/lab.rb",
+            format!("\n{declaration}\n"),
+        );
+        let output = build(workspace.path(), home.path(), false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{declaration}");
+        assert!(
+            stderr.contains(diagnostic) && stderr.contains("hosts/lab.rb:2"),
+            "{declaration} => {stderr}"
+        );
+    }
+}

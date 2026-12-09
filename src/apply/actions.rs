@@ -108,7 +108,7 @@ pub(super) fn run(
         .map_err(|error| Issue::message(error.to_string()))?;
     for action in actions
         .iter_mut()
-        .filter(|action| action.systemd_manager.is_some() == reloads)
+        .filter(|action| action.systemd_builtin.is_some() == reloads)
     {
         action.paths.clear();
         action.status = None;
@@ -121,13 +121,13 @@ pub(super) fn run(
     // If a command fails, unrelated pending actions remain queued for the next apply.
     for action in actions
         .iter_mut()
-        .filter(|action| action.status.is_some() && action.systemd_manager.is_some() == reloads)
+        .filter(|action| action.status.is_some() && action.systemd_builtin.is_some() == reloads)
     {
         store
             .start_action(run, action)
             .map_err(|error| issue(action, error))?;
-        let result = match &action.systemd_manager {
-            Some(manager) => manager
+        let result = match &action.systemd_builtin {
+            Some(crate::target::systemd::BuiltinAction::DaemonReload(manager)) => manager
                 .reload()
                 .map(|called| {
                     if called {
@@ -136,6 +136,10 @@ pub(super) fn run(
                         ActionStatus::SkippedOffline
                     }
                 })
+                .map_err(|error| error.to_string()),
+            Some(crate::target::systemd::BuiltinAction::TmpfilesCreate(manager)) => manager
+                .apply_tmpfiles(&action.paths)
+                .map(|()| ActionStatus::Succeeded)
                 .map_err(|error| error.to_string()),
             None => execute(action, executable).map(|()| ActionStatus::Succeeded),
         };

@@ -47,7 +47,7 @@ pub struct Action {
     #[serde(skip)]
     pub(crate) user: Option<TargetUser>,
     #[serde(skip)]
-    pub(crate) systemd_manager: Option<super::systemd::Manager>,
+    pub(crate) systemd_builtin: Option<super::systemd::BuiltinAction>,
 }
 
 pub(crate) struct PendingAction {
@@ -62,10 +62,10 @@ pub(crate) struct PendingAction {
 
 impl Action {
     pub(crate) fn key(&self) -> &str {
-        if self.systemd_manager.is_some() {
-            super::systemd::RELOAD_KEY
-        } else {
-            &self.name
+        match &self.systemd_builtin {
+            Some(super::systemd::BuiltinAction::DaemonReload(_)) => super::systemd::RELOAD_KEY,
+            Some(super::systemd::BuiltinAction::TmpfilesCreate(_)) => super::systemd::TMPFILES_KEY,
+            None => &self.name,
         }
     }
 
@@ -287,7 +287,7 @@ fn resolve_action(
         watch,
         command: first.command,
         user,
-        systemd_manager: None,
+        systemd_builtin: None,
     })
 }
 
