@@ -499,6 +499,21 @@ impl Plan<'_> {
                 };
                 self.check_name(&name)?;
                 let companion = self.resources.join(&name);
+                let companion_name = source::utf8(&companion)?;
+                if evaluations.iter().any(|evaluation| {
+                    evaluation.inputs.read_files.contains_key(companion_name)
+                        || evaluation.declarations.iter().any(|decl| {
+                            decl.source.path == companion_name
+                                || decl
+                                    .feature_calls
+                                    .iter()
+                                    .any(|call| call.site.path == companion_name)
+                        })
+                }) {
+                    return Err(Error::conflict(format!(
+                        "{companion_name}: source is also used to evaluate the configuration"
+                    )));
+                }
                 let shared_static = self.managed.declarations.iter().any(|decl| {
                     let declared = decl
                         .source

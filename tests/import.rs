@@ -414,3 +414,28 @@ fn unicode_paths_round_trip_in_a_ruby_file_with_a_legacy_encoding() {
     assert_eq!(fs::read(repo.join("hosts/lab/测试")).unwrap(), b"two");
     assert_eq!(fs::read(repo.join("hosts/lab.rb")).unwrap(), before);
 }
+
+#[test]
+fn keeps_a_companion_that_also_supplies_ruby_declarations() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let origin = temp.path().join("settings");
+    fs::write(&origin, "new settings").unwrap();
+    let entry = format!(
+        "path = 'hosts/lab/shared.rb'\ninstance_eval(File.read(path), path, 1)\nfile {:?}, source: 'shared.rb'\n",
+        origin
+    );
+    put(&repo, "hosts/lab.rb", &entry);
+    put(&repo, "hosts/lab/shared.rb", "packages 'example'\n");
+    let result = import(&repo, &origin, &["hosts/lab.rb"]);
+    assert_eq!(result.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("shared.rb"));
+    assert_eq!(
+        fs::read_to_string(repo.join("hosts/lab/shared.rb")).unwrap(),
+        "packages 'example'\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("hosts/lab.rb")).unwrap(),
+        entry
+    );
+}
