@@ -26,6 +26,7 @@
 | [#11 撤回最后一条文件声明后处理保留、删除或延期](https://github.com/xingjianxu/dotm/issues/11) | [#8](https://github.com/xingjianxu/dotm/issues/8) |
 | [#12 按 jobs 并行应用多台主机并汇总各自结果](https://github.com/xingjianxu/dotm/issues/12) | [#11](https://github.com/xingjianxu/dotm/issues/11) |
 | [#13 从本机或 SSH 导入文件、目录和链接并维护 imports.rb](https://github.com/xingjianxu/dotm/issues/13) | [#8](https://github.com/xingjianxu/dotm/issues/8) |
+| [#57 导入配置直接写入用户指定的 Ruby 文件](https://github.com/xingjianxu/dotm/issues/57) | [#13](https://github.com/xingjianxu/dotm/issues/13)、[#20](https://github.com/xingjianxu/dotm/issues/20) |
 
 ## Arch 系统资源
 
@@ -66,7 +67,7 @@
 | 组权限与按需提权、安全写入、故障与恢复 | [#6](https://github.com/xingjianxu/dotm/issues/6)、[#7](https://github.com/xingjianxu/dotm/issues/7)、[#10](https://github.com/xingjianxu/dotm/issues/10) |
 | 多机绑定、同机锁、两段式传输与交互删除 | [#8](https://github.com/xingjianxu/dotm/issues/8)、[#11](https://github.com/xingjianxu/dotm/issues/11)、[#12](https://github.com/xingjianxu/dotm/issues/12) |
 | pacman、paru、账号、linger、系统与用户服务 | [#14](https://github.com/xingjianxu/dotm/issues/14)、[#15](https://github.com/xingjianxu/dotm/issues/15)、[#16](https://github.com/xingjianxu/dotm/issues/16) |
-| 导入普通与敏感文件、托管声明及源冲突 | [#13](https://github.com/xingjianxu/dotm/issues/13)、[#20](https://github.com/xingjianxu/dotm/issues/20) |
+| 导入普通与敏感文件、Ruby 声明及源冲突 | [#13](https://github.com/xingjianxu/dotm/issues/13)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#57](https://github.com/xingjianxu/dotm/issues/57) |
 | 密钥与授权、纯目标机解密、首次覆盖及加密备份 | [#10](https://github.com/xingjianxu/dotm/issues/10)、[#18](https://github.com/xingjianxu/dotm/issues/18)、[#19](https://github.com/xingjianxu/dotm/issues/19)、[#20](https://github.com/xingjianxu/dotm/issues/20) |
 | 删除决定、确认后变化、动作失败或未知结果的重试 | [#11](https://github.com/xingjianxu/dotm/issues/11)、[#12](https://github.com/xingjianxu/dotm/issues/12)、[#17](https://github.com/xingjianxu/dotm/issues/17) |
 | 环境四步：显式执行、systemd、PAM、撤回与恢复 | [#21](https://github.com/xingjianxu/dotm/issues/21)、[#22](https://github.com/xingjianxu/dotm/issues/22)、[#23](https://github.com/xingjianxu/dotm/issues/23)、[#24](https://github.com/xingjianxu/dotm/issues/24) |

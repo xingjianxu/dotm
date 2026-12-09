@@ -117,7 +117,7 @@ module Dotm
     INPUT_CLASSES = [IO.singleton_class, File, File.singleton_class, FileTest, FileTest.singleton_class,
       File::Stat, File::Stat.singleton_class, Dir, Dir.singleton_class, Process.singleton_class].freeze
 
-    attr_reader :host
+    attr_reader :host, :workspace
 
     def initialize(host, entry_path, missing_entry_path, mode, feature = nil, user = nil)
       @host = host
@@ -194,18 +194,18 @@ module Dotm
       @inspect_imports ? "".b : read(path)
     end
 
-    def resource_path(entry, name)
+    def resource_path(resources, name)
       unless name.is_a?(String) && !name.empty? && !name.start_with?("/")
-        raise EvaluationError, "resource path must be relative to #{entry.resources}: #{name.inspect}"
+        raise EvaluationError, "resource path must be relative to #{resources}: #{name.inspect}"
       end
 
-      directory = File.join(@workspace, entry.resources)
+      directory = File.absolute_path(resources, @workspace)
       absolute = File.absolute_path(name, directory)
       unless absolute.start_with?("#{directory}/")
-        raise EvaluationError, "resource path leaves #{entry.resources}: #{name.inspect}"
+        raise EvaluationError, "resource path leaves #{resources}: #{name.inspect}"
       end
 
-      "#{entry.resources}/#{absolute.delete_prefix("#{directory}/")}"
+      absolute.delete_prefix("#{@workspace}/")
     end
 
     def feature_call(name, site)
@@ -273,8 +273,6 @@ module Dotm
 
     def evaluate
       evaluate_file(@entry.path)
-      imports = "#{@entry.resources}/imports.rb"
-      evaluate_file(imports) if @evaluation.present?(imports)
 
       unknown = @arguments.keys - params.keys
       unless unknown.empty?
@@ -503,7 +501,7 @@ module Dotm
       validate_target_path(path)
       body = if !source.equal?(UNSET)
         resource, priority = priority_value(source)
-        resource = @evaluation.resource_path(@entry, resource)
+        resource = @evaluation.resource_path(source_directory, resource)
         file_content(@evaluation.source_bytes(resource), {kind: "source", path: resource}, priority)
       elsif !content.equal?(UNSET)
         value, priority = priority_value(content)
@@ -539,7 +537,7 @@ module Dotm
     end
 
     def template(name)
-      path = @evaluation.resource_path(@entry, name)
+      path = @evaluation.resource_path(@entry.resources, name)
       erb = TemplateERB.new(@evaluation.read(path).dup.force_encoding(Encoding::UTF_8))
       erb.filename = path
       output = erb.result(binding).parts
@@ -635,7 +633,20 @@ module Dotm
 
     def source_location
       location = caller_locations.find { |frame| frame.path != __FILE__ }
-      {path: location.path, line: location.lineno}
+      path = location.path
+      if path.end_with?(".rb")
+        absolute = File.absolute_path(path, @evaluation.workspace)
+        path = absolute.delete_prefix("#{@evaluation.workspace}/")
+      end
+      {path: path, line: location.lineno}
+    end
+
+    def source_directory
+      path = source_location[:path]
+      return @entry.resources unless path.end_with?(".rb") && !path.start_with?("/")
+      return path.delete_suffix(".rb") if %r{\A(?:hosts|features)/[^/]+\.rb\z}.match?(path)
+
+      File.dirname(path)
     end
 
     def declare(kind, arguments, attributes = {}, content = nil)

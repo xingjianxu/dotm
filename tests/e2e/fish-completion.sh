@@ -25,7 +25,7 @@ RUBY
 touch "$workspace/hosts/lab-nested/host.rb" "$workspace/hosts/lab spaced.rb" \
     "$workspace/hosts/conflict.rb" "$workspace/hosts/conflict/host.rb" \
     "$workspace/features/editor/feature.rb" "$workspace/features/desktop.rb" \
-    "$workspace/import-source" "$workspace/identity.age" "$workspace/package.dotm" \
+    "$workspace/import-source" "$workspace/import-target.rb" "$workspace/identity.age" "$workspace/package.dotm" \
     "$workspace/with space.age" "$workspace/literal*star.age" "$workspace/-" \
     "$workspace/"$'two\nsegments.age' "$workspace/"$'with\ttab.age' \
     "$fallback/hosts/other.rb" "$workspace/-escaped-path" \
@@ -91,7 +91,7 @@ expect_candidates 'dotm apply --host lab --' --bundle --host --json --sudo
 expect_candidates 'dotm plan --bundle - --' --json
 expect_candidates 'dotm plan --host --'
 expect_candidates 'dotm build --host=la'
-expect_candidates 'dotm import --to-feature=ed'
+expect_candidates 'dotm import --user=root'
 expect_candidates 'dotm decrypt --identity=iden'
 expect_candidates 'dotm decrypt -i=iden'
 expect_candidates 'dotm config ' set unset
@@ -120,27 +120,26 @@ expect_candidates 'dotm secret rekey --system --' --host --identity
 expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm plan --host ' lab lab-link lab-nested
 expect_candidates 'dotm apply --host lab --host ' lab lab-link lab-nested
-expect_candidates 'dotm import --host ' lab lab-link lab-nested
 expect_candidates 'dotm config set host lab\ s' 'lab spaced'
 expect_candidates 'dotm build --host -d' -dash
 expect_candidates 'dotm apply --host -d'
 expect_candidates 'dotm secret set --host -d' -dash
-expect_candidates 'dotm import --host -d'
-expect_candidates 'dotm import --to-host -d' -dash
-expect_candidates 'dotm import --to-feature -t' -tools
-expect_candidates 'dotm import --to-feature ' -tools desktop editor
-expect_candidates 'dotm import --to-host ' -dash lab lab-link lab-nested 'lab spaced'
-expect_candidates 'dotm import --host lab --as copy --' --sudo --to-feature --to-host --user
-expect_candidates 'dotm import --as --host --' --host --sudo --to-feature --to-host --user
-expect_candidates 'dotm import --secret token --' --host --sudo --to-host --user
-expect_candidates 'dotm import --to-feature editor --' --as --host --sudo --user
-expect_candidates 'dotm import --host lab import-s'
-expect_candidates 'dotm import import-source import-s'
+expect_candidates 'dotm import --' --as --secret --sudo --user
+expect_candidates 'dotm import --as copy --' --sudo --user
+expect_candidates 'dotm import --as --user --' --sudo --user
+expect_candidates 'dotm import --secret token --' --sudo --user
+require_candidate 'dotm import la' lab:
+expect_candidates 'dotm import lab:import-s'
 require_candidate 'dotm import import-s' import-source
-expect_candidates 'dotm import -- '
-expect_candidates 'dotm import --as copy -- '
-require_candidate 'dotm import --to-host lab ' ./-escaped-path
-reject_candidate 'dotm import --to-host lab ' -escaped-path
+expect_candidates 'dotm import import-source import-' import-target.rb
+expect_candidates 'dotm import lab:/etc/config import-' import-target.rb
+expect_candidates 'dotm import lab:/etc/config --user alice import-' import-target.rb
+expect_candidates 'dotm import lab:/etc/config import-target.rb import-'
+expect_candidates 'dotm import import-source hosts/lab' hosts/lab-link.rb hosts/lab-nested/ hosts/lab.rb 'hosts/lab spaced.rb'
+require_candidate 'dotm import -- import-s' import-source
+require_candidate 'dotm import --as copy -- import-source import-' import-target.rb
+require_candidate 'dotm import ' ./-escaped-path
+reject_candidate 'dotm import ' -escaped-path
 require_candidate 'dotm decrypt iden' identity.age
 require_candidate 'dotm decrypt ' ./-escaped-path
 reject_candidate 'dotm decrypt ' -escaped-path
@@ -158,7 +157,7 @@ reject_candidate 'dotm decrypt --output ' -escaped-path
 reject_candidate 'dotm key public -i ' -escaped-path
 require_candidate 'dotm decrypt -- iden' identity.age
 require_candidate 'dotm decrypt -- -escaped' -escaped-path
-require_candidate 'dotm import --to-host lab -- -escaped' -escaped-path
+require_candidate 'dotm import -- -escaped' -escaped-path
 require_candidate 'dotm secret set --from-file iden' identity.age
 reject_candidate 'dotm secret set --from-file ' -escaped-path
 require_candidate 'dotm apply --bundle pack' package.dotm
@@ -178,6 +177,6 @@ printf 'repo = [\n' > "$XDG_CONFIG_HOME/dotm/config.toml"
 expect_candidates 'dotm build --host '
 rm -- "$XDG_CONFIG_HOME/dotm/config.toml"
 cd "$scratch"
-expect_candidates 'dotm import --to-feature '
+expect_candidates 'dotm import oth'
 test ! -e "$DOTM_COMPLETION_SENTINEL"
 printf '%s\n' 'Fish completion checks passed.'

@@ -52,11 +52,25 @@ endpoint = <%= params[:endpoint] %>
 token = <%= secret("backup.token") %>
 ```
 
-`file` 的 `source` 与 `content` 二选一。`source` 路径以主机或 feature 的同名资源目录为基准（两种入口的定位方法见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(...)`、单个 `secret(...)` 或 `parts(...)`。例如 `parts("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
+`file` 的 `source` 与 `content` 二选一。标准入口中的 `source` 路径以主机或 feature 的同名资源目录为基准，[拆分声明](#split-files)中的 `source` 路径以声明文件所在目录为基准（入口定位见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(...)`、单个 `secret(...)` 或 `parts(...)`。例如 `parts("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
 
 ERB 在发起端求值，可以使用条件、循环和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:` 或 `parts(...)`，最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
 
 目标路径中的 `~` 在目标端按对应账号的实际家目录展开。若既未设置 `default_user` 也不在 `for_user` 块内，声明以 `~` 开头的目标路径必须在构建阶段报错，绝不默认展开为 `root` 家目录。`symlink` 的 `to` 按原值保留，包括相对路径。文件、目录可以声明 `mode`、`owner`、`group`。用户配置默认归目标用户；已有资源的其他未声明属性保持原样。
+
+<a id="split-files"></a>
+
+### 拆分声明文件
+
+主机或 feature 可以用普通 Ruby 显式执行工作区内的拆分文件。以下代码在当前配置上下文执行 `common/keymaps.rb`，并保留该文件的路径和行号。多个 feature 可各自在自己的上下文中执行同一份声明。
+
+```ruby
+# features/editor/feature.rb
+path = File.expand_path("common/keymaps.rb", Dir.pwd)
+instance_eval(File.read(path), path, 1)
+```
+
+求值时的当前目录为工作区根目录。以上示例中，`common/keymaps.rb` 里的 `source: "keys.conf"` 引用 `common/keys.conf`，`template("keys.conf.erb")` 仍使用该 feature 的资源目录。
 
 <a id="merge"></a>
 

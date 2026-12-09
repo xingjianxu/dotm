@@ -30,11 +30,11 @@ dotm build --host lab
 | `plan` | 在目标端比较声明与实际状态，展示差异、来源、待处理动作及删除候选。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
 | `config` | 显示 dotm 的有效设置、来源与配置文件路径。用 `set` 或 `unset` 修改指定项。 |
-| `--host <名称>` | `plan`、`apply` 和 `import` 省略此选项时操作本机，显式指定时通过 SSH 访问指定主机，即使名称与本机配置名相同。`plan` 和 `apply` 可重复指定多个 host。`build --host <名称>` 仅在发起端构建该主机的配置包。 |
+| `--host <名称>` | `plan` 和 `apply` 省略此选项时操作本机，显式指定时通过 SSH 访问指定主机，即使名称与本机配置名相同。`plan` 和 `apply` 可重复指定多个 host。`build --host <名称>` 仅在发起端构建该主机的配置包。 |
 | `--bundle <摘要或路径>` | 定位已构建的包以供复用（传入摘要时从本地包缓存目录检索）；发起端在部署前核对它是否仍对应当前工作区。 |
 | `--bundle -` | 目标端从标准输入按两段式帧协议接收控制请求头与完整包，核对整包摘要后，从清单读取逻辑 host，在接收端执行。 |
 | `--sudo` | 显式要求以提升后的权限在目标端预览、应用或导入。本机 `apply` 省略时按需提权；单独运行的 `plan`、`import` 及通过 SSH 发起的操作仅在显式指定时提权。 |
-| `import` | 从本机或远程目标导入文件、目录或符号链接到配置仓库；[导入现有配置](import.md#import)规定参数与回写方式。 |
+| `import <来源> <目标.rb>` | 从本机路径或 `别名:路径` 导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。见[导入现有配置](import.md#import)。 |
 | `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
 | `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
 | `key init`、`key edit`、`key public` | 在本机生成或编辑 age 私钥文件，或从中导出公钥。默认操作当前用户的密钥。 |
@@ -44,7 +44,7 @@ dotm build --host lab
 
 安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。
 
-在 `--host`、`--to-host`、`--to-feature` 或 `config set host` 后按 Tab，可按工作区里的入口文件查找名称。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。通过 SSH 操作时，`--host` 只提示符合 SSH 别名规则的名称。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
+`--host` 和 `config set host` 的候选名称来自工作区入口。`import` 的第一个位置参数补全本机路径和形如 `lab:` 的 SSH 来源，第二个位置参数补全本机目录和 `.rb` 路径。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。SSH 候选遵循 SSH 别名规则。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
 
 ### dotm 自身的本地设置
 
@@ -108,7 +108,7 @@ jobs = 4
 | `hosts.rb` | 可选的 SSH 地址表。 |
 | `hosts/<host>.rb` 或 `hosts/<host>/host.rb` | 主机入口。两种写法使用同一个逻辑 host 名。 |
 | `features/<名称>.rb` 或 `features/<名称>/feature.rb` | feature 入口。两种写法都通过 `feature "名称"` 启用。 |
-| 主机或 feature 目录下的 `imports.rb` | 由 dotm 自动生成并全权托管的导入声明文件，存在时自动加载。 |
+| 工作区内的其他 `.rb` 文件 | 可作为导入声明的目标，由用户从入口显式执行。拆分声明的 `source:` 相对于声明文件所在目录。 |
 | `hosts/<host>/secrets/` | 主机级和用户级敏感项的独立密文，以及集中记录授权公钥和密文摘要的 `metadata.json`。密钥位置见[age 敏感配置与密钥](secrets.md#secrets)。 |
 
 ```ruby
@@ -132,7 +132,7 @@ packages "git", "ripgrep"
 
 执行 `dotm apply --host lab` 时按逻辑名查找入口。主机和 feature 分别选择写法，同一仓库可以混用。对同一个名字，如果单文件和目录内的入口文件同时存在，构建时报错并列出两条路径。根目录的 `hosts.rb` 仍只负责 SSH 地址映射。
 
-配套资源统一以同名目录为基准。比如在 `features/tools.rb` 中写 `template("config.erb")`，会读取 `features/tools/config.erb`；`source:` 遵循相同规则。仅有声明的配置无需创建同名目录。以后可以将 `features/tools.rb` 移至 `features/tools/feature.rb`，模板路径、导入记录和调用处均可沿用。入口移动会更新工作区指纹，逻辑 host、feature 身份及主机绑定保持一致。
+标准入口的配套资源以同名目录为基准。比如在 `features/tools.rb` 中写 `template("config.erb")`，会读取 `features/tools/config.erb`；`source:` 遵循相同规则。仅有声明的配置无需创建同名目录。以后可以将 `features/tools.rb` 移至 `features/tools/feature.rb`，入口内的模板路径、配套源路径和调用处均可沿用。入口移动会更新工作区指纹，逻辑 host、feature 身份及主机绑定保持一致。
 
 ### 本机配置如何选择
 

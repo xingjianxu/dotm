@@ -94,6 +94,16 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
     }
     assert_eq!(info(build(root, home.path(), true)).sha256, first.sha256);
 
+    // The previous evaluator automatically loaded imports.rb. Its input snapshot
+    // must not authorize reuse after upgrading to explicit Ruby declarations.
+    let index_path = cache_path.join("index.json");
+    let mut old_index: serde_json::Value =
+        serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    old_index["version"] = 1.into();
+    fs::write(&index_path, serde_json::to_vec(&old_index).unwrap()).unwrap();
+    assert!(!build(root, home.path(), true).status.success());
+    assert_eq!(info(build(root, home.path(), false)).sha256, first.sha256);
+
     let mut previous = first;
     for latest in ["other", "third"] {
         put(root, "features/demo/value.erb", latest);
@@ -124,19 +134,14 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
         "features/demo/imports.rb",
         "symlink '~/alias', to: 'one'\n",
     );
-    let with_import = info(build(root, home.path(), false));
-    let bytes = fs::read(&with_import.path).unwrap();
-    let verified = read_verified(&bytes, &with_import.sha256).unwrap();
-    assert_eq!(
-        verified.manifest.declarations[2].source.path,
-        "features/demo/imports.rb"
-    );
+    // Files outside the declared inputs do not invalidate the cache.
+    assert_eq!(info(build(root, home.path(), true)).sha256, previous.sha256);
 
     for path in ["hosts/lab/host.rb", "features/demo/feature.rb"] {
         put(root, path, "");
         assert!(
             cache
-                .find_current(root, "lab", BundleSelector::Path(&with_import.path))
+                .find_current(root, "lab", BundleSelector::Path(&previous.path))
                 .unwrap()
                 .is_none()
         );
@@ -146,7 +151,7 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
     fs::remove_file(root.join("features/demo/value.bin")).unwrap();
     assert!(
         cache
-            .find_current(root, "lab", BundleSelector::Digest(&with_import.sha256))
+            .find_current(root, "lab", BundleSelector::Digest(&previous.sha256))
             .unwrap()
             .is_none()
     );

@@ -182,9 +182,18 @@ inputs = entry["inputs"]
 assert set(inputs["read_files"]) == {
     "hosts/lab/host.rb", "features/demo/feature.rb", "features/demo/config.erb"
 }
-assert {"hosts/lab.rb", "hosts/lab/imports.rb", "features/demo/imports.rb", "features/demo.rb"} <= set(inputs["missing_paths"])
+assert set(inputs["missing_paths"]) == {"hosts/lab.rb", "features/demo.rb"}
 PYTHON
 initial_cache_stamp=$(cache_stamp "$bundle")
+step legacy-import-files 0 on_a 'bash -s' <<'A_SCRIPT'
+set -euo pipefail
+for file in hosts/lab/imports.rb features/demo/imports.rb; do
+    printf '%s\n' 'raise "legacy imports.rb should only run if explicitly loaded"' > "$file"
+done
+A_SCRIPT
+step build-with-legacy-imports 0 on_a 'unset XDG_CACHE_HOME; dotm build --host lab'
+[[ $(json build-with-legacy-imports sha256) == "$sha" ]]
+[[ $(cache_stamp "$bundle") == "$initial_cache_stamp" ]]
 printf '1. Build and cache checked, bundle %s\n' "$sha"
 
 # 2. Preview resolves the hostname before there is a preset, and never binds.
@@ -307,7 +316,7 @@ expect_file standalone-repaired standalone "$file_a" hello
 # A in the pair stays unbound after a preflight conflict, then takes over the matching inode.
 blocked=${file_a%/*}/blocked
 step preflight-obstacle 0 guest_admin a "mkdir '$blocked' && printf 'keep\n' > '$blocked/child'"
-step preflight-source 0 on_a 'cat > hosts/lab/imports.rb' <<'RUBY'
+step preflight-source 0 on_a 'cp hosts/lab/host.rb original-host.rb && cat >> hosts/lab/host.rb' <<'RUBY'
 file "~/.config/dotm-demo/blocked", content: "do not replace a nonempty directory"
 RUBY
 snapshot a "$file_a" > "$out/a-before-preflight-conflict"
@@ -317,7 +326,7 @@ snapshot a "$file_a" > "$out/a-after-preflight-conflict"
 cmp "$out/a-before-preflight-conflict" "$out/a-after-preflight-conflict"
 step preflight-child 0 guest_admin a "cat '$blocked/child'"
 grep -Fxq keep "$out/preflight-child.stdout"
-step preflight-clear-source 0 on_a 'rm hosts/lab/imports.rb'
+step preflight-clear-source 0 on_a 'mv original-host.rb hosts/lab/host.rb'
 step preflight-clear-obstacle 0 guest_admin a "rm '$blocked/child' && rmdir '$blocked'"
 a_matching_stamp=$(stamp a "$file_a")
 step a-apply 0 on_a 'dotm apply --json'
@@ -333,11 +342,12 @@ fault=/var/tmp/dotm-milestone-fault
 first=$fault/a-first
 second=$fault/disk/b-second
 step fault-mount 0 guest_admin standalone "mkdir -p '$fault/disk' && mount -t tmpfs -o size=64k tmpfs '$fault/disk'"
-step fault-seed-source 0 root_standalone "printf 'file \"%s\", content: \"old second\"\n' '$second' > hosts/lab/imports.rb"
+step fault-seed-source 0 root_standalone "cp hosts/lab/host.rb original-host.rb &&
+    printf 'file \"%s\", content: \"old second\"\n' '$second' >> hosts/lab/host.rb"
 step fault-seed-apply 0 root_standalone 'dotm apply --json'
 old_success=$(successful standalone)
 old_second=$(stamp standalone "$second")
-step fault-source 0 root_standalone 'cat > hosts/lab/imports.rb' <<'RUBY'
+step fault-source 0 root_standalone 'cat original-host.rb > hosts/lab/host.rb && cat >> hosts/lab/host.rb' <<'RUBY'
 file "/var/tmp/dotm-milestone-fault/a-first", content: "new first"
 file "/var/tmp/dotm-milestone-fault/disk/b-second", content: ("x" * 131072)
 RUBY

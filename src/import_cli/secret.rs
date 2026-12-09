@@ -3,9 +3,9 @@ use std::path::Path;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::build::{Evaluation, FileData, FileFragment};
-use dotm::secrets::workspace::{SecretItem, SecretWrite, authorized_recipients, write_secret};
+use dotm::secrets::workspace::{SecretItem, SecretWrite, authorized_recipients, write_secret_then};
 
-use super::{EntryKind, Error, Plan, Reader, Request, Resource, managed, source};
+use super::{EntryKind, Error, Owner, Plan, Reader, Request, Resource, Target, managed, source};
 
 impl Plan<'_> {
     pub(super) fn import_secret(
@@ -41,22 +41,137 @@ impl Plan<'_> {
         if !item.valid() {
             return Err(Error::usage("invalid secret item name or user"));
         }
-        let evaluation = evaluations.first_mut().expect("owner host evaluated");
-        let imports = self.resources.join("imports.rb");
-        let mut handwritten = false;
+        let Some(Owner::Host(host)) = self.owner else {
+            return Err(Error::usage("--secret requires a host destination"));
+        };
+        let evaluation = evaluations
+            .iter_mut()
+            .find(|evaluation| evaluation.host == host)
+            .ok_or_else(|| {
+                Error::usage(format!(
+                    "no host entry for {host} to determine secret authorization"
+                ))
+            })?;
+        let secret_dir = Path::new("hosts").join(host).join("secrets");
+        let ciphertext = secret_dir.join(item.relative_path());
+        let metadata = secret_dir.join("metadata.json");
+        validate_workspace_landing(workspace, &ciphertext, &metadata)?;
+        let item_exists = managed::metadata(&workspace.join(&ciphertext))?.is_some();
+        let already_declared =
+            self.check_secret_declarations(evaluation, &target, &path, &item, item_exists)?;
+        if self.options.host.is_none() {
+            self.inv.ensure_separate(
+                workspace,
+                [ciphertext.as_path(), metadata.as_path()].into_iter(),
+            )?;
+        }
+        if item_exists && !already_declared {
+            return Err(Error::conflict(format!(
+                "{}: item already exists; select its existing declaration or choose another secret name",
+                ciphertext.display()
+            )));
+        }
+        let recipients = authorized_recipients(workspace, evaluation, &item)?;
+        if !already_declared {
+            self.managed.append(
+                &target,
+                &Resource::Secret {
+                    item: item.clone(),
+                    mode: stamp.mode,
+                },
+            );
+        }
+        // Validate and stage the declaration before asking the source to encrypt the file.
+        let declaration = self.managed.stage()?;
+        let encoded: String = reader.request(Request::Encrypt {
+            path: self.inv.path.clone(),
+            stamp: stamp.clone(),
+            recipients: recipients.clone(),
+        })?;
+        let bytes = STANDARD.decode(encoded).map_err(io::Error::other)?;
+        validate_workspace_landing(workspace, &ciphertext, &metadata)?;
+        self.managed.check_current()?;
+        write_secret_then(
+            workspace,
+            evaluation,
+            &item,
+            SecretWrite::Ciphertext {
+                bytes: &bytes,
+                recipients: &recipients,
+                replace: already_declared,
+            },
+            || match declaration {
+                Some(edit) => edit.install().map_err(|err| {
+                    io::Error::new(
+                        if err.0 == 4 {
+                            io::ErrorKind::AlreadyExists
+                        } else {
+                            io::ErrorKind::Other
+                        },
+                        err.1,
+                    )
+                }),
+                None => Ok(()),
+            },
+        )
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => Error::conflict(error.to_string()),
+            _ => error.into(),
+        })?;
+        writeln!(
+            output,
+            "Imported encrypted file to {}",
+            ciphertext.display()
+        )?;
+        Ok(())
+    }
+
+    fn check_secret_declarations(
+        &self,
+        evaluation: &Evaluation,
+        target: &Target,
+        path: &Path,
+        item: &SecretItem,
+        item_exists: bool,
+    ) -> Result<bool, Error> {
+        self.ensure_unambiguous(target, path)?;
+        let mut already_declared = false;
+        for decl in &self.managed.declarations {
+            let matches_target = self.match_static(decl, target, path);
+            let same_file = matches_target && decl.secret.as_ref() == Some(item);
+            if !same_file && (matches_target || decl.secret_uses.contains(item)) {
+                return Err(Error::conflict(format!(
+                    "{}:{}: secret import conflicts with an existing declaration",
+                    self.entry, decl.line
+                )));
+            }
+            if decl.uncertain_secret
+                && !evaluation.declarations.iter().any(|active| {
+                    active.source.path == self.entry
+                        && active.source.line == decl.line as u64
+                        && active.content.is_some()
+                })
+                && item_exists
+            {
+                return Err(Error::conflict(format!(
+                    "{}:{}: cannot determine whether this content also uses secret {:?}",
+                    self.entry, decl.line, item.name
+                )));
+            }
+            already_declared |= same_file;
+        }
         for declaration in &evaluation.declarations {
-            let owned = declaration.source.path == self.entry
-                || Path::new(&declaration.source.path) == imports;
-            let matches_target = self.matches(declaration, &target, &path);
+            let owned = declaration.source.path == self.entry;
+            let matches_target = self.matches(declaration, target, path);
             let fragments = match declaration.content.as_ref().map(|content| &content.data) {
                 Some(FileData::Sensitive { fragments }) => fragments.as_slice(),
                 _ => &[],
             };
             let same_file = matches_target
                 && owned
-                && matches!(fragments, [FileFragment::Secret { item: existing, .. }] if *existing == item);
+                && matches!(fragments, [FileFragment::Secret { item: existing, .. }] if existing == item);
             let shares_secret = fragments.iter().any(|fragment| {
-                matches!(fragment, FileFragment::Secret { item: existing, .. } if *existing == item)
+                matches!(fragment, FileFragment::Secret { item: existing, .. } if existing == item)
             });
             let applies_to_file =
                 matches!(declaration.kind.as_str(), "file" | "directory" | "symlink");
@@ -69,58 +184,9 @@ impl Plan<'_> {
                     declaration.source.path, declaration.source.line,
                 )));
             }
-            handwritten |= same_file && declaration.source.path == self.entry;
+            already_declared |= same_file;
         }
-        if let Some(existing) = self.managed.records.get(&target)
-            && !matches!(existing, Resource::Secret { item: existing, .. } if *existing == item)
-        {
-            return Err(Error::conflict(
-                "target already has a different managed import",
-            ));
-        }
-        let secret_dir = self.resources.join("secrets");
-        let ciphertext = secret_dir.join(item.relative_path());
-        let metadata = secret_dir.join("metadata.json");
-        validate_workspace_landing(workspace, &ciphertext, &metadata)?;
-        let recipients = authorized_recipients(workspace, evaluation, &item)?;
-        if !handwritten {
-            self.managed.records.insert(
-                target,
-                Resource::Secret {
-                    item: item.clone(),
-                    mode: stamp.mode,
-                },
-            );
-            managed::ensure_parents(workspace, &workspace.join(self.resources), true)?;
-        }
-        // Check the managed entry and stage only its Ruby declarations before
-        // requesting source data. The source sends age ciphertext exclusively.
-        let declaration = self.managed.stage()?;
-        let encoded: String = reader.request(Request::Encrypt {
-            path: self.inv.path.clone(),
-            stamp: stamp.clone(),
-            recipients: recipients.clone(),
-        })?;
-        let bytes = STANDARD.decode(encoded).map_err(io::Error::other)?;
-        validate_workspace_landing(workspace, &ciphertext, &metadata)?;
-        write_secret(
-            workspace,
-            evaluation,
-            &item,
-            SecretWrite::Ciphertext {
-                bytes: &bytes,
-                recipients: &recipients,
-            },
-        )?;
-        if let Some(declaration) = declaration {
-            declaration.install()?;
-        }
-        writeln!(
-            output,
-            "Imported encrypted file to {}",
-            ciphertext.display()
-        )?;
-        Ok(())
+        Ok(already_declared)
     }
 }
 

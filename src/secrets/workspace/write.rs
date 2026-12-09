@@ -17,6 +17,7 @@ pub enum SecretWrite<'a> {
     Ciphertext {
         bytes: &'a [u8],
         recipients: &'a [String],
+        replace: bool,
     },
     Edit(Option<&'a Path>),
     Rekey(Option<&'a Path>),
@@ -28,6 +29,18 @@ pub fn write_secret(
     evaluation: &mut Evaluation,
     item: &SecretItem,
     method: SecretWrite<'_>,
+) -> io::Result<()> {
+    write_secret_then(workspace, evaluation, item, method, || Ok(()))
+}
+
+/// Publish the declaration while still holding the host's secret-store lock.
+/// A rejected edit must not leave a newly created secret occupying its name.
+pub fn write_secret_then(
+    workspace: &Path,
+    evaluation: &mut Evaluation,
+    item: &SecretItem,
+    method: SecretWrite<'_>,
+    publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let host = &evaluation.host;
     if !item.valid() || !valid_host_name(host) {
@@ -73,14 +86,32 @@ pub fn write_secret(
         }
     }
     let parent = File::open(entry_parent)?;
-    let mut metadata = read_metadata(snapshot.read(&relative_metadata)?, &relative_metadata)?;
+    let previous_metadata = snapshot.read(&relative_metadata)?;
+    let mut metadata = read_metadata(previous_metadata, &relative_metadata)?;
+    let creating = matches!(method, SecretWrite::Ciphertext { replace: false, .. });
+    let rollback_metadata = if creating {
+        previous_metadata
+            .map(|bytes| stage(&workspace.join(&directory), bytes))
+            .transpose()?
+    } else {
+        None
+    };
     let previous = snapshot.read(&relative_ciphertext)?;
     let ciphertext = match method {
         SecretWrite::Set(_) => new_from_input.expect("set encrypted its input"),
         SecretWrite::Ciphertext {
             bytes,
             recipients: used,
+            replace,
         } => {
+            if !replace && (previous.is_some() || metadata.contains_key(&relative)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{relative_ciphertext}: item already exists; select its existing declaration or choose another secret name"
+                    ),
+                ));
+            }
             if used != recipients {
                 return Err(io::Error::other(
                     "age authorization changed during import; retry",
@@ -133,11 +164,30 @@ pub fn write_secret(
     pending_ciphertext
         .persist(&ciphertext_path)
         .map_err(|error| path_error(&ciphertext_path, error.into()))?;
-    parent.sync_all()?;
-    pending_metadata
-        .persist(&metadata_path)
-        .map_err(|error| path_error(&metadata_path, error.into()))?;
-    root.sync_all()
+    let mut metadata_installed = false;
+    let result = (|| {
+        parent.sync_all()?;
+        pending_metadata
+            .persist(&metadata_path)
+            .map_err(|error| path_error(&metadata_path, error.into()))?;
+        metadata_installed = true;
+        root.sync_all()?;
+        publish()
+    })();
+    if creating && result.is_err() {
+        if metadata_installed {
+            match rollback_metadata {
+                Some(previous) => {
+                    previous.persist(&metadata_path)?;
+                }
+                None => fs::remove_file(&metadata_path)?,
+            }
+            root.sync_all()?;
+        }
+        fs::remove_file(&ciphertext_path)?;
+        parent.sync_all()?;
+    }
+    result
 }
 
 fn identities(path: Option<&Path>) -> io::Result<Vec<crate::secrets::Identity>> {

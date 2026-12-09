@@ -1,0 +1,129 @@
+# Inspect the selected file without running it. Keep control-flow context even
+# for branches that the currently selected host would never execute.
+require "json"
+require "ripper"
+
+class ImportDeclarations
+  NODE = RubyVM::AbstractSyntaxTree::Node
+
+  def initialize
+    @declarations = []
+    @default_user = nil
+  end
+
+  def inspect_source(text)
+    tree = RubyVM::AbstractSyntaxTree.parse(text)
+    walk(tree, nil, false)
+    marker = Ripper.lex(text).find { |_, event, _, _| event == :on___end__ }
+    offset = text.lines.take(marker.first.first - 1).sum(&:bytesize) if marker
+    {declarations: @declarations, end_offset: offset}
+  end
+
+  private
+
+  def string(node)
+    node.children.first if node&.type == :STR
+  end
+
+  def symbol(node)
+    node.children.first if node && [:LIT, :SYM].include?(node.type) && node.children.first.is_a?(Symbol)
+  end
+
+  def arguments(node)
+    node&.type == :LIST ? node.children.compact : []
+  end
+
+  def keywords(node)
+    return {} unless node&.type == :HASH
+    arguments(node.children.first).each_slice(2).to_h { |key, value| [symbol(key), value] }
+  end
+
+  def call(node)
+    return unless node.is_a?(NODE)
+    case node.type
+    when :FCALL then node.children
+    when :CALL, :QCALL
+      receiver, name, args = node.children
+      [name, args] if receiver&.type == :SELF
+    end
+  end
+
+  def secret_item(node, user)
+    name, args = call(node)
+    return unless name == :secret
+    positional = arguments(args)
+    return unless (1..2).cover?(positional.length)
+    value, options = positional
+    return if options && (options.type != :HASH || keywords(options).keys != [:scope])
+    item = string(value)
+    return unless item
+    scope = keywords(options)[:scope]
+    return if scope && symbol(scope) != :host
+    {name: item, user: scope ? nil : user}
+  end
+
+  def secrets(node, user)
+    return [] unless node.is_a?(NODE)
+    [secret_item(node, user)].compact + node.children.flat_map { |child| secrets(child, user) }
+  end
+
+  # A literal or a combination of known literal/secret fragments cannot
+  # reference other items. Templates and arbitrary expressions need runtime
+  # evidence before a secret name can be reused.
+  def uncertain_secret?(node, user)
+    return false if node.nil? || string(node) || secret_item(node, user)
+    name, args = call(node)
+    return arguments(args).any? { |arg| uncertain_secret?(arg, user) } if name == :parts
+    true
+  end
+
+  def walk(node, user, conditional)
+    return unless node.is_a?(NODE)
+    case node.type
+    when :SCOPE
+      walk(node.children.last, user, conditional)
+    when :BLOCK, :BEGIN
+      node.children.each { |child| walk(child, user, conditional) }
+    when :ITER
+      method, body = node.children
+      name, args = call(method)
+      if name == :for_user
+        account = string(arguments(args).first)
+        walk(body, account, conditional || !account)
+      else
+        node.children.each { |child| walk(child, user, true) }
+      end
+    else
+      name, args = call(node)
+      positional = arguments(args)
+      if name == :default_user && !conditional
+        @default_user = string(positional.first)
+      elsif [:file, :directory, :symlink].include?(name)
+        options = keywords(positional.last)
+        path = string(positional.first)
+        source = string(options[:source])
+        content = options[:content]
+        template, template_args = call(content)
+        user ||= @default_user
+        @declarations << {
+          kind: name, path: path, user: user, source: source,
+          generated: !!content, secret: secret_item(content, user),
+          secret_uses: secrets(content, user), uncertain_secret: uncertain_secret?(content, user),
+          template: template == :template ? string(arguments(template_args).first) : nil,
+          conditional: conditional || !path || (!!options[:source] && !source) || options.key?(nil),
+          line: node.first_lineno
+        }
+      else
+        node.children.each { |child| walk(child, user, true) }
+      end
+    end
+  end
+end
+
+begin
+  text = STDIN.read.force_encoding("UTF-8")
+  puts JSON.generate(ImportDeclarations.new.inspect_source(text))
+rescue SyntaxError, StandardError => e
+  warn "#{ARGV.first}: #{e.message}"
+  exit 1
+end

@@ -532,7 +532,7 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
     let source = tempfile::NamedTempFile::new().unwrap();
     fs::write(source.path(), SECRET).unwrap();
     let source = source.path().to_str().unwrap().to_owned();
-    let options = ["import", &source, "--to-host", "lab", "--secret", "token"];
+    let options = ["import", &source, HOST_ENTRY, "--secret", "token"];
     let imported = site.ok(&options);
     assert!(
         !imported
@@ -540,7 +540,7 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
             .windows(SECRET.len())
             .any(|bytes| bytes == SECRET)
     );
-    let declaration = site.path("hosts/lab/imports.rb");
+    let declaration = site.path(HOST_ENTRY);
     let initial = fs::read_to_string(&declaration).unwrap();
     assert!(initial.contains("content: secret(\"token\", scope: :host)"));
     let first = site.verified_bundle();
@@ -583,8 +583,114 @@ fn refuses_to_write_imported_ciphertext_outside_the_workspace() {
     let source = tempfile::NamedTempFile::new().unwrap();
     fs::write(source.path(), SECRET).unwrap();
     let source = source.path().to_str().unwrap();
-    let outcome = site.run(&["import", source, "--to-host", "lab", "--secret", "token"]);
+    let outcome = site.run(&["import", source, "hosts/lab/split.rb", "--secret", "token"]);
     assert_eq!(outcome.status.code(), Some(4));
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
-    assert!(!site.path("hosts/lab/imports.rb").exists());
+    assert!(!site.path("hosts/lab/split.rb").exists());
+}
+
+#[test]
+fn imports_a_secret_into_an_unreferenced_nested_host_file() {
+    let site = Workspace::new();
+    site.key("host.id", HOST_KEY);
+    let source = tempfile::NamedTempFile::new().unwrap();
+    fs::write(source.path(), SECRET).unwrap();
+    let path = source.path().to_str().unwrap();
+    let dest = "hosts/lab/conf/credentials.rb";
+    let args = ["import", path, dest, "--secret", "token"];
+    site.ok(&args);
+    let declaration = fs::read(site.path(dest)).unwrap();
+    assert_eq!(
+        site.ok(&["decrypt", HOST_SECRET, "-i", "host.id"]).stdout,
+        SECRET
+    );
+    site.ok(&args);
+    assert_eq!(fs::read(site.path(dest)).unwrap(), declaration);
+    assert!(site.verified_bundle().manifest.declarations.is_empty());
+    let invalid = "common/credentials.rb";
+    assert_eq!(
+        site.run(&["import", path, invalid, "--secret", "token"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(!site.path(invalid).exists());
+}
+
+#[test]
+fn refuses_to_import_a_ciphertext_onto_itself() {
+    let site = Workspace::new();
+    site.key("host.id", HOST_KEY);
+    success(site.set(&["--system"]));
+    let before = fs::read(site.path(HOST_SECRET)).unwrap();
+    let destination = "hosts/lab/credentials.rb";
+    let result = site.run(&["import", HOST_SECRET, destination, "--secret", "token"]);
+    assert_eq!(result.status.code(), Some(4));
+    assert_eq!(fs::read(site.path(HOST_SECRET)).unwrap(), before);
+    assert!(!site.path(destination).exists());
+}
+
+#[test]
+fn refuses_to_replace_a_secret_owned_by_an_unloaded_split_file() {
+    let site = Workspace::new();
+    site.key("host.id", HOST_KEY);
+    let first = tempfile::NamedTempFile::new().unwrap();
+    let second = tempfile::NamedTempFile::new().unwrap();
+    fs::write(first.path(), SECRET).unwrap();
+    fs::write(second.path(), b"second").unwrap();
+    site.ok(&[
+        "import",
+        first.path().to_str().unwrap(),
+        "hosts/lab/a.rb",
+        "--secret",
+        "token",
+    ]);
+    let before = fs::read(site.path(HOST_SECRET)).unwrap();
+    let metadata = fs::read(site.path(META)).unwrap();
+    let result = site.run(&[
+        "import",
+        second.path().to_str().unwrap(),
+        "hosts/lab/b.rb",
+        "--secret",
+        "token",
+    ]);
+    failure(result, 4, &["token"]);
+    assert_eq!(fs::read(site.path(HOST_SECRET)).unwrap(), before);
+    assert_eq!(fs::read(site.path(META)).unwrap(), metadata);
+    assert!(!site.path("hosts/lab/b.rb").exists());
+}
+
+#[test]
+fn a_rejected_ruby_edit_releases_the_new_secret_name() {
+    use dotm::secrets::workspace::{
+        SecretItem, SecretWrite, authorized_recipients, write_secret_then,
+    };
+    let site = Workspace::new();
+    site.key("host.id", HOST_KEY);
+    success(site.set(&["--system"]));
+    let original = fs::read(site.path(META)).unwrap();
+    let ciphertext = fs::read(site.path(HOST_SECRET)).unwrap();
+    let root = site.0.path();
+    let item = SecretItem {
+        name: "second".into(),
+        user: None,
+    };
+    let mut evaluation = dotm::build::evaluate_for_import(root, "lab").unwrap();
+    let recipients = authorized_recipients(root, &mut evaluation, &item).unwrap();
+    let error = write_secret_then(
+        root,
+        &mut evaluation,
+        &item,
+        SecretWrite::Ciphertext {
+            bytes: &ciphertext,
+            recipients: &recipients,
+            replace: false,
+        },
+        || Err(std::io::Error::other("destination changed")),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "destination changed");
+    assert!(!site.path("hosts/lab/secrets/host/second.age").exists());
+    assert_eq!(fs::read(site.path(META)).unwrap(), original);
+    assert_eq!(fs::read(site.path(HOST_SECRET)).unwrap(), ciphertext);
 }

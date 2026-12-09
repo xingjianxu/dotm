@@ -28,6 +28,7 @@ function __dotm_seen
     end
     set -l option
     set -l positional_mode
+    set -l position 0
     for word in $words[$first..-1]
         if set -q option[1]
             contains -- "$option" $argv; and return 0
@@ -35,19 +36,23 @@ function __dotm_seen
                 return 0
             end
             set -e option
-        else if set -q positional_mode[1]
-            contains -- positional $argv; and return 0
-        else if test "$word" = --
+        else if not set -q positional_mode[1]; and test "$word" = --
             contains -- -- $argv; and return 0
             set positional_mode yes
-        else if test "$word" != -; and string match -q -- '-*' "$word"
-            if contains -- "$word" --host --bundle --to-host --to-feature --user --as --secret --from-file -i --identity -o --output
+        else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
+            if contains -- "$word" --host --bundle --user --as --secret --from-file -i --identity -o --output
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
             end
         else
+            set position (math "$position + 1")
             contains -- positional $argv; and return 0
+            if test $position -eq 1
+                contains -- import-remote-source $argv; and __dotm_import_remote "$word"; and return 0
+            else
+                contains -- second-positional $argv; and return 0
+            end
         end
     end
     if set -q option[1]
@@ -86,7 +91,11 @@ function __dotm_adjusted_file_paths
     for escaped in (complete --escape -C "'' $token" | string match -rv -- '\t')
         set -l path (string unescape -- "$escaped")
         if test (count $path) -eq 1; and not string match -qr -- '\t' "$path"
-            string replace -r -- '^-' './-' "$path"
+            if __dotm_seen --
+                printf '%s\n' "$path"
+            else
+                string replace -r -- '^-' './-' "$path"
+            end
         end
     end
 end
@@ -106,6 +115,18 @@ function __dotm_workspace_names
     set -l words (commandline -opc)
     command -sq "$words[1]"; or return
     command "$words[1]" __complete $argv 2>/dev/null
+end
+
+function __dotm_import_remote --argument-names source
+    string match -qr -- '^[^/:]+:' "$source"
+end
+
+function __dotm_import_local_source
+    not __dotm_seen positional option-value; and __dotm_file_operand; and not __dotm_import_remote (commandline -cot)
+end
+
+function __dotm_import_targets
+    __dotm_adjusted_file_paths | string match -r -- '^.*(/|\.rb)$'
 end
 
 function __dotm_bundle_stdin
@@ -172,15 +193,12 @@ complete -c dotm -n '__dotm_at env' -a exec -d 'Run a program'
 complete -c dotm -n '__dotm_at env exec' -a -- -d 'Start the program and its arguments'
 complete -c dotm -n '__dotm_action env exec; and __dotm_seen --' -a '(__dotm_exec)'
 
-__dotm_path_operand '__dotm_command import; and not __dotm_seen --host positional option-value; and __dotm_file_operand; and begin; not __dotm_seen --; or __dotm_seen --to-host --to-feature; end'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --host' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Read from a remote host'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --to-host --to-feature' -l to-host -x -a '(__dotm_workspace_names hosts)' -d 'Import into a host'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --to-host --to-feature --secret' -l to-feature -x -a '(__dotm_workspace_names features)' -d 'Import into a feature'
-complete -c dotm -n '__dotm_command import; and not __dotm_options; and __dotm_seen value-of:--to-host' -a '(__dotm_workspace_names hosts)'
-complete -c dotm -n '__dotm_command import; and not __dotm_options; and __dotm_seen value-of:--to-feature' -a '(__dotm_workspace_names features)'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(if not __dotm_seen --host; __fish_complete_users; end)' -d 'Account on the source host'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative destination name'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as --to-feature' -l secret -x -d 'Import as an encrypted item'
+__dotm_path_operand '__dotm_command import; and __dotm_import_local_source'
+complete -c dotm -n '__dotm_command import; and __dotm_import_local_source' -a "(__dotm_workspace_names ssh-hosts | string replace -r -- '\$' ':')"
+complete -c dotm -n '__dotm_command import; and __dotm_seen positional; and not __dotm_seen second-positional option-value; and __dotm_file_operand' -a '(__dotm_import_targets)'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(if not __dotm_seen import-remote-source; __fish_complete_users; end)' -d 'Account on the source host'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative name for the accompanying source'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as' -l secret -x -d 'Import as an encrypted item'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --sudo' -l sudo -d 'Use elevated permissions on the source'
 
 complete -c dotm -n '__dotm_at key; or __dotm_at decrypt; or __dotm_at secret' -s h -l help -d 'Show help'
