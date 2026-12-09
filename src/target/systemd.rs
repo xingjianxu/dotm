@@ -280,6 +280,108 @@ pub(super) fn plan(
     report.actions.extend(reloads.into_values());
 }
 
+pub(super) fn service_path(
+    declaration: &Declaration<BlobContent>,
+    report: &mut Plan,
+) -> Option<(PathBuf, Option<super::TargetUser>)> {
+    let invalid = |report: &mut Plan, message| {
+        resolve::invalid(report, declaration, None, "systemd_service", message);
+    };
+    let (name, fragment) = match declaration.arguments.as_slice() {
+        [Value::String(name)] => (name, None),
+        [Value::String(name), Value::String(fragment)] => (name, Some(fragment)),
+        _ => {
+            invalid(
+                report,
+                "expected a service name and optional drop-in filename",
+            );
+            return None;
+        }
+    };
+    if !name.ends_with(".service") || name.starts_with('.') || !valid_name(name) {
+        invalid(report, "invalid service name");
+        return None;
+    }
+    let relative = if let Some(fragment) = fragment {
+        if name.len() > 253 || !valid_fragment(fragment) {
+            invalid(report, "invalid systemd drop-in filename");
+            return None;
+        }
+        if fragment == environment::DROP_IN {
+            invalid(
+                report,
+                "drop-in filename is reserved for the generated systemd environment file",
+            );
+            return None;
+        }
+        PathBuf::from(format!("{name}.d")).join(fragment)
+    } else {
+        PathBuf::from(name)
+    };
+    if declaration.attributes.len() != 1
+        || !declaration
+            .content
+            .as_ref()
+            .is_some_and(|content| matches!(content.data, crate::bundle::BlobData::Plain { .. }))
+    {
+        invalid(report, "expected generated service file content and scope");
+        return None;
+    }
+
+    let manager = match declaration.attributes.get("scope").and_then(Value::as_str) {
+        Some("system") if declaration.target_user.is_none() => Manager::system(),
+        Some("user") if declaration.target_user.is_some() => {
+            let user = resolve::resolve_user(
+                declaration,
+                &Path::new("~/.config/systemd/user").join(&relative),
+                report,
+            )??;
+            Manager::for_user(user)
+        }
+        _ => {
+            invalid(
+                report,
+                "systemd service requires system scope or a target user",
+            );
+            return None;
+        }
+    };
+    let directory = manager.unit_dir();
+    let path = directory.join(relative);
+    let Some(path) = path
+        .to_str()
+        .and_then(|path| resolve::absolute_path(path, None))
+    else {
+        invalid(
+            report,
+            "the systemd configuration path must be a valid UTF-8 absolute path",
+        );
+        return None;
+    };
+    if let Err(error) = manager.validate_config_home() {
+        let mut issue = Issue::at(manager.config_home(), "systemd_service", error.to_string());
+        issue.sources.push(resolve::source(declaration, None));
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            report.incomplete(issue, true);
+        } else {
+            report.errors.push(issue);
+        }
+        return None;
+    }
+    Some((path, manager.user))
+}
+
+fn valid_fragment(name: &str) -> bool {
+    name.len() <= 255
+        && name.strip_suffix(".conf").is_some_and(|stem| {
+            !stem.is_empty()
+                && !stem.starts_with('.')
+                && stem
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        })
+}
+
 pub(super) fn collect_units<'a>(
     bundle: &'a VerifiedBundle,
     report: &mut Plan,

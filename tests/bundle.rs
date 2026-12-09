@@ -509,3 +509,106 @@ fn upgrading_cache_prunes_superseded_artifacts_and_preserves_the_rebuilt_digest(
     let index: serde_json::Value = serde_json::from_slice(&fs::read(index_path).unwrap()).unwrap();
     assert_eq!(index["pending_prune"], serde_json::json!([]));
 }
+
+#[test]
+fn systemd_service_dsl_bundles_native_unit_files() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    put(
+        workspace.path(),
+        "hosts/lab.rb",
+        r#"
+systemd_service "worker.service" do
+  description "后台任务 100%"
+  exec_start ["/opt/worker bin", "", "a b", "$HOME", "%n", 'a"b', 'c\\d', ";"]
+  restart "on-failure"
+  restart_sec "5s"
+  wanted_by "multi-user.target"
+end
+for_user "alice" do
+  systemd_dropin "worker.service", "50-local.conf" do
+    exec_start ["/usr/bin/sleep", "infinity"]
+  end
+  systemd_dropin "worker.service", "70-restart.conf" do
+    restart "no"
+  end
+end
+"#,
+    );
+    let built = info(build(workspace.path(), home.path(), false));
+    let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
+    assert_eq!(bundle.manifest.format_version, 2);
+    assert_eq!(bundle.manifest.required_capabilities, ["systemd_service"]);
+    let declarations = &bundle.manifest.declarations;
+    assert_eq!(declarations[0].attributes["scope"], "system");
+    assert_eq!(declarations[1].attributes["scope"], "user");
+    assert_eq!(declarations[1].target_user.as_deref(), Some("alice"));
+    assert_eq!(declarations[1].source.line, 10);
+    for (declaration, expected) in declarations.iter().zip([
+        concat!(
+            "[Unit]\nDescription=后台任务 100%%\n\n[Service]\n",
+            "ExecStart=:\"/opt/worker bin\" \"\" \"a b\" \"$HOME\" \"%%n\" \"a\\\"b\" \"c\\\\d\" \";\"\n",
+            "Restart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=multi-user.target\n",
+        ),
+        "[Service]\nExecStart=\nExecStart=:\"/usr/bin/sleep\" \"infinity\"\n",
+        "[Service]\nRestart=no\n",
+    ]) {
+        let dotm::bundle::BlobData::Plain { blob } = &declaration.content.as_ref().unwrap().data else {
+            panic!("expected a plain unit file");
+        };
+        assert_eq!(bundle.blobs[blob], expected.as_bytes());
+    }
+}
+
+#[test]
+fn systemd_service_dsl_rejects_invalid_declarations_with_source() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    for (declaration, diagnostic) in [
+        (
+            "systemd_service('worker.service') { restart 'always' }",
+            "requires exec_start",
+        ),
+        (
+            "systemd_service('../worker.service') {}",
+            "invalid service name",
+        ),
+        (
+            "systemd_service('worker.service', scope: :user) {}",
+            "requires a target user",
+        ),
+        (
+            "systemd_dropin('worker.service', '../local.conf') {}",
+            "invalid drop-in name",
+        ),
+        (
+            "systemd_dropin('worker.service', 'local.conf') {}",
+            "requires at least one field",
+        ),
+        (
+            "systemd_dropin('worker.service', 'local.conf') { restart 'sometimes' }",
+            "invalid restart",
+        ),
+        (
+            "systemd_dropin('worker.service', 'local.conf') { exec_start 'sleep 1' }",
+            "invalid exec_start",
+        ),
+        (
+            "systemd_dropin('worker.service', 'local.conf') { restart_secs '5s' }",
+            "restart_secs",
+        ),
+    ] {
+        put(
+            workspace.path(),
+            "hosts/lab.rb",
+            format!("\n{declaration}\n"),
+        );
+        let output = build(workspace.path(), home.path(), false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{declaration}");
+        assert!(
+            stderr.contains(diagnostic) && stderr.contains("hosts/lab.rb:2"),
+            "{stderr}"
+        );
+    }
+}

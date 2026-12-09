@@ -461,6 +461,94 @@ module Dotm
     end
   end
 
+  class ServiceDefinition
+    RESTART_POLICIES = %w[no on-success on-failure on-abnormal on-watchdog on-abort always].freeze
+    DURATION = /\A[0-9]+(?:\.[0-9]+)?(?:us|ms|s|min|h|d|w)?\z/
+    TARGET = /\A[A-Za-z0-9_:@.-]+\.target\z/
+
+    def initialize(drop_in)
+      @drop_in = drop_in
+      @unit = {}
+      @service = {}
+      @install = {}
+    end
+
+    def description(value)
+      unless text?(value) && !value.strip.empty? && !value.rstrip.end_with?("\\")
+        raise EvaluationError, "invalid description"
+      end
+      assign(@unit, "Description", value.gsub("%", "%%"))
+    end
+
+    def exec_start(argv)
+      valid = Array === argv && argv.all? { |arg| text?(arg) }
+      unless valid && argv.first&.start_with?("/") && !argv.first.end_with?("/")
+        raise EvaluationError, "invalid exec_start: expected an absolute executable path and string arguments"
+      end
+
+      command = argv.map do |arg|
+        escaped = arg.gsub(/["\\%]/) { |char| char == "%" ? "%%" : "\\#{char}" }
+        %("#{escaped}")
+      end.join(" ")
+      # The colon prefix disables systemd's environment expansion.
+      assign(@service, "ExecStart", ":#{command}")
+    end
+
+    def restart(value)
+      raise EvaluationError, "invalid restart policy" unless RESTART_POLICIES.include?(value)
+
+      assign(@service, "Restart", value)
+    end
+
+    def restart_sec(value)
+      raise EvaluationError, "invalid restart_sec duration" unless String === value && DURATION.match?(value)
+
+      assign(@service, "RestartSec", value)
+    end
+
+    def wanted_by(value)
+      unless String === value && value.bytesize <= 255 && TARGET.match?(value) && !value.start_with?(".", "@")
+        raise EvaluationError, "invalid wanted_by target"
+      end
+
+      assign(@install, "WantedBy", value)
+    end
+
+    def render
+      if @drop_in
+        if @unit.empty? && @service.empty? && @install.empty?
+          raise EvaluationError, "systemd_dropin requires at least one field"
+        end
+      elsif !@service.key?("ExecStart")
+        raise EvaluationError, "systemd_service requires exec_start"
+      end
+
+      sections = {"Unit" => @unit, "Service" => @service, "Install" => @install}
+      sections.filter_map do |name, fields|
+        next if fields.empty?
+
+        lines = fields.sort.flat_map do |key, value|
+          assignment = "#{key}=#{value}\n"
+          @drop_in && key == "ExecStart" ? ["ExecStart=\n", assignment] : [assignment]
+        end
+        "[#{name}]\n#{lines.join}"
+      end.join("\n")
+    end
+
+    private
+
+    def text?(value)
+      String === value && value.valid_encoding? && !value.match?(/[\x00-\x1f\x7f]/)
+    end
+
+    def assign(section, name, value)
+      raise EvaluationError, "duplicate systemd field #{name}" if section.key?(name)
+
+      section[name] = value.dup
+      nil
+    end
+  end
+
   class Context
     UNSET = Object.new.freeze
 
@@ -653,6 +741,19 @@ module Dotm
         raise EvaluationError, "action timeout must be a positive number of seconds"
       end
       declare("action", [name], watch: watch, command: command, timeout: timeout)
+    end
+
+    def systemd_service(name, scope: nil, &block)
+      declare_service(name, nil, scope, block)
+    end
+
+    def systemd_dropin(name, fragment, scope: nil, &block)
+      unless String === fragment && fragment.bytesize <= 255 &&
+          fragment.match?(/\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\.conf\z/)
+        raise EvaluationError, "invalid drop-in name: expected a .conf filename"
+      end
+
+      declare_service(name, fragment, scope, block)
     end
 
     def systemd_unit(name, scope: nil, enabled: UNSET, running: UNSET, environment: UNSET)
@@ -860,6 +961,25 @@ module Dotm
       end
     end
 
+    def declare_service(name, fragment, scope, block)
+      unless String === name && name.bytesize <= (fragment ? 253 : 255) &&
+          name.match?(/\A(?:[A-Za-z0-9_.:@-]|\\x[0-9A-Fa-f]{2})+\.service\z/) &&
+          !name.start_with?(".", "@") && name.count("@") <= 1
+        raise EvaluationError, "invalid service name: expected a .service unit name"
+      end
+      scope = target_user ? :user : :system if scope.nil?
+      unless scope == :system || (scope == :user && target_user)
+        raise EvaluationError, "systemd service requires a target user for :user scope or :system scope"
+      end
+      raise EvaluationError, "systemd service definition requires a block" unless block
+
+      definition = ServiceDefinition.new(!fragment.nil?)
+      definition.instance_eval(&block)
+      body = file_content(definition.render, {kind: "literal"}, "normal")
+      account = scope == :user ? target_user : nil
+      declare("systemd_service", [name, fragment].compact, {scope: scope.to_s}, body, account)
+    end
+
     def validate_authorization_context
       unless @feature_calls.empty? && !@module_origin
         raise EvaluationError, "secret authorizations belong to the host entry"
@@ -951,12 +1071,12 @@ module Dotm
       File.dirname(path)
     end
 
-    def declare(kind, arguments, attributes = {}, content = nil)
+    def declare(kind, arguments, attributes = {}, content = nil, account = target_user)
       @evaluation.declare({
         kind: kind,
         arguments: encode(arguments),
         attributes: encode(attributes),
-        target_user: target_user,
+        target_user: account,
         source: source_location,
         feature_calls: @feature_calls,
         module_origin: @module_origin,

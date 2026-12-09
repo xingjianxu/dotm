@@ -22,6 +22,7 @@ const MODULE_CAPABILITY: &str = "module_resource_resolution";
 const ACTION_CAPABILITY: &str = "action";
 const SYMLINK_OWNERSHIP_CAPABILITY: &str = "symlink_ownership";
 const SYSTEMD_ENVIRONMENT_CAPABILITY: &str = "systemd_environment";
+const SYSTEMD_SERVICE_CAPABILITY: &str = "systemd_service";
 const SYSTEMD_CAPABILITY: &str = "systemd_unit";
 const ENV_CAPABILITY: &str = "env";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
@@ -77,6 +78,7 @@ fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
                     && declaration.attributes.contains_key("environment")
             })
             .then_some(SYSTEMD_ENVIRONMENT_CAPABILITY),
+        declared(SYSTEMD_SERVICE_CAPABILITY).then_some(SYSTEMD_SERVICE_CAPABILITY),
         declared(SYSTEMD_CAPABILITY).then_some(SYSTEMD_CAPABILITY),
     ]
     .into_iter()

@@ -50,6 +50,38 @@ end
 
 新建用户的管理器可能尚未运行。只声明 `enabled` 时，能够离线设置并核实该属性即可完成。需要启动 unit 而该用户管理器不可用时，预览报告具体账号和 unit；在本轮仍无法完成时保留待处理项，成功版本不前移。离线启用使用目标账号及其实际配置目录更新并确认启用链接。用户管理器启动时会读入已经落盘的配置。账号是否启用 linger 只服从 `ensure_user` 中的显式声明。
 
+### 服务文件与 drop-in 声明
+
+```ruby
+systemd_service "worker.service", scope: :system do
+  description "后台任务处理器"
+  exec_start ["/opt/worker/bin/worker", "--config", "/etc/worker.toml"]
+  restart "on-failure"
+  restart_sec "5s"
+  wanted_by "multi-user.target"
+end
+
+systemd_dropin "nginx.service", "50-restart.conf", scope: :system do
+  restart "on-failure"
+end
+
+systemd_unit "worker.service", scope: :system, enabled: true, running: true
+```
+
+两个入口沿用 `systemd_unit` 的作用域推断。完整定义必须声明 `exec_start`。drop-in 必须声明至少一个字段，且名称必须是单个以字母、数字、下划线或连字符开头的 `.conf` 文件名。各字段在同一个块中最多出现一次。
+
+| Ruby 字段 | 写入位置 | 取值 |
+| --- | --- | --- |
+| `description` | `[Unit] Description=` | 单行文本 |
+| `exec_start` | `[Service] ExecStart=` | 单条命令的字符串数组，首项为可执行文件的绝对路径 |
+| `restart` | `[Service] Restart=` | `no`、`on-success`、`on-failure`、`on-abnormal`、`on-watchdog`、`on-abort` 或 `always` |
+| `restart_sec` | `[Service] RestartSec=` | 非负数值字符串，可带 `us`、`ms`、`s`、`min`、`h`、`d` 或 `w` 单位。省略单位时按秒处理 |
+| `wanted_by` | `[Install] WantedBy=` | 单个 `.target` 名称 |
+
+命令参数按字面值传递，包括空参数、空格、美元符号和百分号。drop-in 中的 `exec_start` 先清除已有启动命令，再写入新命令。省略字段时由 systemd 继承主文件及其他片段。不同文件名的片段按 systemd 顺序读取。
+
+系统服务写入 `/etc/systemd/system/`，用户服务使用在线管理器的配置目录，离线时沿用缺省目录 `~/.config/systemd/user/`。片段写入 `<unit>.d/<片段名>.conf`。发起端渲染文件内容，目标端按最终路径把整份内容作为普通文件合并。`60-dotm-environment.conf` 保留给 `systemd_unit environment:`，使用此名称的 DSL 片段在预检阶段报错。文件和片段的撤回复用受管文件的删除确认。配置变化由对应管理器合并重载，已运行的进程可通过显式动作重启。两个新入口都要求清单 v2 的 `systemd_service` 能力。
+
 <a id="actions"></a>
 
 ### 变更动作与重试
