@@ -173,6 +173,7 @@ pub(super) fn expand(
                 target_user: decl.target_user.clone(),
                 source: decl.source.clone(),
                 feature_calls: decl.feature_calls.clone(),
+                module_origin: decl.module_origin.clone(),
                 content,
             });
         })

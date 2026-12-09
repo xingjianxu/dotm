@@ -48,7 +48,7 @@ dotm build --host lab
 
 ### dotm 自身的本地设置
 
-第一版提供以下可选设置。程序用 Rust 直接读取 TOML，纯目标机也能读取自己的设置。配置仓库中的主机和 feature 继续使用 Ruby。默认值足够时，两个 TOML 文件均可省略。
+第一版提供以下可选设置。程序用 Rust 直接读取 TOML，纯目标机也能读取自己的设置。配置仓库中的主机、feature 和 module 使用 Ruby。默认值足够时，两个 TOML 文件均可省略。
 
 | 键 | 写入位置 | 取值与用途 |
 |---|---|---|
@@ -118,6 +118,7 @@ age_identity = "/home/alice/.keys/interactive.key"
 | `hosts.rb` | 可选的 SSH 地址表。 |
 | `hosts/<host>.rb` 或 `hosts/<host>/host.rb` | 主机入口。两种写法使用同一个逻辑 host 名。 |
 | `features/<名称>.rb` 或 `features/<名称>/feature.rb` | feature 入口。两种写法都通过 `feature "名称"` 启用。 |
+| `modules/<名称>.rb` 或 `modules/<名称>/module.rb` | module 入口。两种写法都通过 `use_module "名称"` 启用，配套文件放在 `modules/<名称>/`。 |
 | 工作区内的其他 `.rb` 文件 | 可作为导入声明的目标，由用户从入口显式执行。拆分声明的 `source:` 相对于声明文件所在目录。 |
 | `hosts/<host>/secrets/` | 主机级和用户级敏感项的独立密文，以及集中记录授权公钥和密文摘要的 `metadata.json`。密钥位置见[age 敏感配置与密钥](secrets.md#secrets)。 |
 
@@ -140,7 +141,7 @@ feature "tools"
 packages "git", "ripgrep"
 ```
 
-执行 `dotm apply --host lab` 时按逻辑名查找入口。主机和 feature 分别选择写法，同一仓库可以混用。对同一个名字，如果单文件和目录内的入口文件同时存在，构建时报错并列出两条路径。根目录的 `hosts.rb` 仍只负责 SSH 地址映射。
+执行 `dotm apply --host lab` 时按逻辑名查找入口。主机、feature 和 module 分别选择写法，同一仓库可以混用。对同一个名字，如果单文件和目录内的入口文件同时存在，构建时报错并列出两条路径。根目录的 `hosts.rb` 仍只负责 SSH 地址映射。
 
 标准入口的配套资源以同名目录为基准。比如在 `features/tools.rb` 中写 `template("config.erb")`，会读取 `features/tools/config.erb`；`source:` 遵循相同规则。仅有声明的配置无需创建同名目录。以后可以将 `features/tools.rb` 移至 `features/tools/feature.rb`，入口内的模板路径、配套源路径和调用处均可沿用。入口移动会更新工作区指纹，逻辑 host、feature 身份及主机绑定保持一致。
 

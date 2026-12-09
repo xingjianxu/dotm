@@ -1,8 +1,10 @@
 # dotm
 
-dotm 用 Ruby 声明多台 Arch Linux 主机的软件和配置。把共用配置写成 feature，再按主机组合。发起端从当前工作区构建配置包，目标端对照实机状态预览和应用。配置可以在本机应用，也可以通过 SSH 分发。
+dotm 用 Ruby 声明多台 Arch Linux 主机的软件和配置。把 Git 等独立配置写成 module，用 feature 组合常用场景，也可以从主机直接启用 module。发起端从当前工作区构建配置包，目标端对照实机状态预览和应用。配置可以在本机应用，也可以通过 SSH 分发。
 
 dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账号、systemd 服务和定时器、环境变量及 age 加密的敏感配置。
+
+使用 `use_module "git", editor: "nvim"` 启用配置单元。多处引用同一个 module 时，dotm 为每台主机上的每个目标用户合并参数。[Module 规则和示例](docs/spec/declarations.md#modules)
 
 ## 在 Arch Linux 上安装
 

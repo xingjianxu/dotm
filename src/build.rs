@@ -40,6 +40,8 @@ pub struct Declaration<C = FileContent> {
     pub target_user: Option<String>,
     pub source: SourceLocation,
     pub feature_calls: Vec<FeatureCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_origin: Option<Box<ModuleOrigin>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<C>,
 }
@@ -56,6 +58,24 @@ pub struct FeatureCall {
     pub site: SourceLocation,
     // A unique, increasing index in this host's depth-first expansion.
     pub order: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ModuleOrigin {
+    pub name: String,
+    pub user: Option<String>,
+    pub calls: Vec<ModuleCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub module_ancestors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feature_ancestors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ModuleCall {
+    pub site: SourceLocation,
+    pub feature_calls: Vec<FeatureCall>,
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -214,6 +234,10 @@ pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildE
 
 pub fn find_feature_entry(workspace: &Path, feature: &str) -> Result<HostEntry, BuildError> {
     find_entry(workspace, feature, "features", "feature")
+}
+
+pub fn find_module_entry(workspace: &Path, name: &str) -> Result<HostEntry, BuildError> {
+    find_entry(workspace, name, "modules", "module")
 }
 
 fn find_entry(

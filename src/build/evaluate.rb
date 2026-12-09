@@ -4,6 +4,7 @@ protocol = STDOUT.dup
 STDOUT.reopen(STDERR)
 
 require "json"
+require "ripper"
 
 if (RUBY_VERSION.split(".").first(2).map(&:to_i) <=> [3, 2]) < 0
   protocol.puts JSON.generate(status: "error", diagnostic: "requires system Ruby 3.2 or newer; found #{RUBY_VERSION}")
@@ -104,6 +105,197 @@ module Dotm
     end
   end
 
+  ModuleCall = Data.define(:site, :feature_calls, :parent, :arguments) do
+    def host?
+      parent.nil? && feature_calls.empty?
+    end
+
+    def origin
+      {site: site, feature_calls: feature_calls, parent: parent}
+    end
+  end
+
+  class Modules
+    def initialize(evaluation)
+      @evaluation = evaluation
+      @calls = Hash.new { |hash, key| hash[key] = [] }
+      @entries = {}
+      @dependencies = {}
+    end
+
+    def add(name, user, call)
+      @evaluation.validate_entry_name(name, "module")
+      @calls[[user, name.dup.freeze]] << call
+    rescue EvaluationError => error
+      raise EvaluationError, "#{location(call.site)}: #{error.message}"
+    end
+
+    def evaluate
+      order = []
+      active = {}
+      @calls.keys.sort_by { |user, name| [user ? 1 : 0, user.to_s, name] }.each do |key|
+        visit(key, @calls.fetch(key).first.site, active, order)
+      end
+      origins = {}
+      order.reverse_each do |key|
+        user, name = key
+        calls = @calls.fetch(key)
+        parents = calls.filter_map { |call| origins.fetch([user, call.parent]) if call.parent }
+        origin = {
+          name: name,
+          user: user,
+          calls: calls.map(&:origin),
+          module_ancestors: parents.flat_map { |parent| [parent[:name], *parent[:module_ancestors]] }.uniq.sort,
+          feature_ancestors: (calls.flat_map { |call| call.feature_calls.map { |feature| feature[:name] } } +
+            parents.flat_map { |parent| parent[:feature_ancestors] }).uniq.sort
+        }
+        origins[key] = origin
+        Context.new(@evaluation, @entries.fetch(key), [], user, {},
+          module_origin: origin, module_calls: calls, dependencies: @dependencies.fetch(key)).evaluate
+      end
+    end
+
+    def parameter(origin, calls, name, merge, site, unset)
+      entries = calls.filter_map do |call|
+        [call.arguments.fetch(name), call] if call.arguments.key?(name)
+      end
+      return unset if entries.empty?
+      return select(origin, name.inspect, entries) if merge.nil?
+
+      values = {}
+      entries.each do |value, call|
+        unless Hash === value && value.keys.all? { |key| String === key || Symbol === key }
+          raise EvaluationError, "#{location(call.site)}: module #{origin[:name].inspect} parameter #{name.inspect} requires a map with string or symbol keys (#{location(site)})"
+        end
+        value.each { |key, item| (values[key] ||= []) << [item, call] }
+      end
+      values.keys.sort_by { |key| [key.class.name, key.to_s] }.to_h do |key|
+        [key, select(origin, "#{name.inspect}[#{key.inspect}]", values.fetch(key))]
+      end
+    end
+
+    private
+
+    def select(origin, parameter, entries)
+      host_values = entries.select { |_, call| call.host? }
+      candidates = host_values.empty? ? entries : host_values
+      value = candidates.first.first
+      if candidates.any? { |other, _| !value.eql?(other) }
+        sites = candidates.map { |_, call| location(call.site) }.uniq
+        raise EvaluationError, "module #{origin[:name].inspect} (target user #{origin[:user].inspect}): conflicting parameter #{parameter} at #{sites.join(', ')}"
+      end
+      value
+    end
+
+    def visit(key, site, active, order)
+      if active.key?(key)
+        sites = active.values.drop(active.keys.index(key)) + [site]
+        raise EvaluationError, "module cycle: #{sites.map { |item| location(item) }.join(' -> ')} (#{key.last.inspect})"
+      end
+      return if @entries.key?(key)
+
+      user, name = key
+      active[key] = site
+      entry = @evaluation.unit_entry(name, "modules", "module")
+      @entries[key] = entry
+      @dependencies[key] = dependencies(entry)
+      @dependencies[key].each do |line, child|
+        visit([user, child], {path: entry.path, line: line}, active, order)
+      end
+      active.delete(key)
+      order << key
+    rescue EvaluationError => error
+      raise EvaluationError, "#{location(site)}: #{error.message}"
+    end
+
+    def dependencies(entry)
+      source = @evaluation.read(entry.path).dup.force_encoding(Encoding::UTF_8)
+      ast = Ripper.sexp(source, entry.path)
+      raise EvaluationError, "#{entry.path}: invalid Ruby module syntax" unless ast
+
+      direct = ast[1].filter_map do |statement|
+        identifier, args = case statement[0]
+        when :command
+          statement[1, 2]
+        when :command_call
+          statement[3, 2] if self_receiver?(statement[1])
+        when :method_add_arg
+          call = statement[1]
+          identifier = call[1] if call[0] == :fcall
+          identifier = call[3] if call[0] == :call && self_receiver?(call[1])
+          [identifier, statement[2][1]]
+        end
+        next unless identifier && identifier[1] == "use_module"
+
+        line = identifier[2][0]
+        literal = args[1][0] if Array === args && args[0] == :args_add_block
+        begin
+          name = literal_name(source, literal)
+          @evaluation.validate_entry_name(name, "module")
+        rescue EvaluationError => error
+          raise EvaluationError, "#{entry.path}:#{line}: #{error.message}"
+        end
+        [identifier[2], name]
+      end
+      check_calls(ast, entry.path, direct.map(&:first))
+      direct.map { |(line, _), name| [line, name] }
+    end
+
+    def self_receiver?(node)
+      node[0] == :var_ref && node[1][0, 2] == [:@kw, "self"]
+    end
+
+    def literal_name(source, node)
+      if Array === node
+        case node[0]
+        when :paren
+          return literal_name(source, node[1].first) if node[1]&.length == 1
+        when :string_concat
+          return literal_name(source, node[1]) + literal_name(source, node[2])
+        when :string_literal
+          content = node[1].drop(1)
+          if content.all? { |token| token[0] == :@tstring_content }
+            value = content.map { |token| token[1] }.join
+            return value unless value.include?("\\")
+
+            return escaped_literal_name(source, content)
+          end
+        end
+      end
+      raise EvaluationError, "use_module requires a literal module name"
+    end
+
+    def escaped_literal_name(source, content)
+      tokens = Ripper.lex(source)
+      first = tokens.index { |position, kind| position == content.first[2] && kind == :on_tstring_content }
+      last = tokens.index { |position, kind| position == content.last[2] && kind == :on_tstring_content }
+      unless first && first > 0 && last && tokens[first - 1][1] == :on_tstring_beg &&
+          tokens[last + 1]&.[](1) == :on_tstring_end
+        raise EvaluationError, "use_module requires an inline literal module name"
+      end
+
+      # The parser already verified this literal has no embedded expressions.
+      eval(tokens[(first - 1)..(last + 1)].map { |part| part[2] }.join, TOPLEVEL_BINDING)
+    end
+
+    def check_calls(node, path, allowed)
+      return unless Array === node
+
+      identifier = case node[0]
+      when :command, :fcall, :vcall then node[1]
+      when :command_call, :call then node[3] if self_receiver?(node[1])
+      end
+      if Array === identifier && identifier[1] == "use_module" && !allowed.include?(identifier[2])
+        raise EvaluationError, "#{path}:#{identifier[2][0]}: use_module must be a top-level call in a module entry"
+      end
+      node.each { |child| check_calls(child, path, allowed) }
+    end
+
+    def location(site)
+      "#{site[:path]}:#{site[:line]}"
+    end
+  end
+
   class Evaluation
     attr_accessor :default_user
     KERNEL_INPUT = %i[` exec fork load open rand require require_relative spawn syscall system test].freeze
@@ -117,7 +309,7 @@ module Dotm
     INPUT_CLASSES = [IO.singleton_class, File, File.singleton_class, FileTest, FileTest.singleton_class,
       File::Stat, File::Stat.singleton_class, Dir, Dir.singleton_class, Process.singleton_class].freeze
 
-    attr_reader :host, :workspace
+    attr_reader :host, :workspace, :modules
 
     def initialize(host, entry_path, missing_entry_path, mode, feature = nil, user = nil)
       @host = host
@@ -125,6 +317,7 @@ module Dotm
       @initial_user = user
       @initial_calls = feature ? [{name: feature, site: {path: entry_path, line: 1}, order: 0}] : []
       @active_features = {}
+      @modules = Modules.new(self)
       @inspect_imports = mode == "import"
       @workspace = Dir.pwd
       @declarations = []
@@ -136,7 +329,10 @@ module Dotm
     end
 
     def run
-      reusable = track_external_inputs { Context.new(self, @entry, @initial_calls, @initial_user).evaluate }
+      reusable = track_external_inputs do
+        Context.new(self, @entry, @initial_calls, @initial_user).evaluate
+        modules.evaluate
+      end
       {
         host: host,
         default_user: default_user,
@@ -148,21 +344,29 @@ module Dotm
     end
 
     def feature_entry(name)
+      entry = unit_entry(name, "features", "feature")
+      @active_features[name.dup.freeze] = true
+      entry
+    end
+
+    def validate_entry_name(name, kind)
       unless name.is_a?(String) && !name.empty? && !name.include?("/") &&
           !name.include?("\0") && ![".", ".."].include?(name)
-        raise EvaluationError, "invalid feature name: #{name.inspect}"
+        raise EvaluationError, "invalid #{kind} name: #{name.inspect}"
       end
+    end
 
-      resources = "features/#{name}"
-      candidates = ["#{resources}.rb", "#{resources}/feature.rb"]
+    def unit_entry(name, collection, kind)
+      validate_entry_name(name, kind)
+      resources = "#{collection}/#{name}"
+      candidates = ["#{resources}.rb", "#{resources}/#{kind}.rb"]
       present = candidates.select { |path| present?(path) }
       case present.size
       when 0
-        raise EvaluationError, "no feature #{name.inspect}; checked #{candidates.join(' and ')}"
+        raise EvaluationError, "no #{kind} #{name.inspect}; checked #{candidates.join(' and ')}"
       when 2
-        raise EvaluationError, "two entries for feature #{name.inspect}: #{candidates.join(' and ')}"
+        raise EvaluationError, "two entries for #{kind} #{name.inspect}: #{candidates.join(' and ')}"
       end
-      @active_features[name.dup.freeze] = true
       Entry.new(present.first, resources)
     end
 
@@ -262,21 +466,38 @@ module Dotm
 
     attr_reader :params
 
-    def initialize(evaluation, entry, feature_calls = [], user = nil, arguments = {})
+    def initialize(evaluation, entry, feature_calls = [], user = nil, arguments = {},
+      module_origin: nil, module_calls: [], dependencies: [])
       @evaluation = evaluation
       @entry = entry
       @feature_calls = feature_calls
       @default_user = user
       @arguments = arguments
+      @module_origin = module_origin
+      @module_calls = module_calls
+      @dependencies = dependencies.dup
       @params = {}
     end
 
     def evaluate
       evaluate_file(@entry.path)
 
-      unknown = @arguments.keys - params.keys
-      unless unknown.empty?
-        raise EvaluationError, "#{@entry.path}: unknown feature parameter(s): #{unknown.join(', ')}"
+      if @module_origin
+        unless @dependencies.empty?
+          line, name = @dependencies.first
+          raise EvaluationError, "#{@entry.path}:#{line}: use_module #{name.inspect} must execute once"
+        end
+        @module_calls.each do |call|
+          unknown = call.arguments.keys - params.keys
+          next if unknown.empty?
+
+          raise EvaluationError, "#{call.site[:path]}:#{call.site[:line]}: unknown module parameter(s) for #{@module_origin[:name].inspect}: #{unknown.join(', ')}"
+        end
+      else
+        unknown = @arguments.keys - params.keys
+        unless unknown.empty?
+          raise EvaluationError, "#{@entry.path}: unknown feature parameter(s): #{unknown.join(', ')}"
+        end
       end
     end
 
@@ -289,7 +510,7 @@ module Dotm
     end
 
     def default_user(user)
-      raise EvaluationError, "default_user is only available in host declarations" unless @feature_calls.empty?
+      raise EvaluationError, "default_user is only available in host declarations" unless @feature_calls.empty? && !@module_origin
 
       @evaluation.default_user = @default_user = validate_user(user)
     end
@@ -302,7 +523,10 @@ module Dotm
       @user_override = previous
     end
 
-    def param(name, required: false, default: UNSET)
+    def param(name, required: false, default: UNSET, merge: nil)
+      return module_param(name, required, default, merge) if @module_origin
+
+      raise EvaluationError, "merge is only available for module parameters" unless merge.nil?
       unless !@feature_calls.empty? && name.is_a?(Symbol)
         raise EvaluationError, "param requires a symbol in a feature"
       end
@@ -317,7 +541,24 @@ module Dotm
       end
     end
 
+    def use_module(name, **arguments)
+      site = source_location
+      if @module_origin
+        dependency = @dependencies.index([site[:line], name]) if site[:path] == @entry.path &&
+          target_user == @module_origin[:user]
+        unless dependency
+          raise EvaluationError, "use_module must use a fixed name in a top-level call in the module entry"
+        end
+        @dependencies.delete_at(dependency)
+      end
+      snapshot = arguments.to_h { |key, value| [key, snapshot_parameter(value)] }
+      call = ModuleCall.new(site, @feature_calls, @module_origin&.fetch(:name), snapshot)
+      @evaluation.modules.add(name, target_user, call)
+    end
+
     def feature(name, **arguments)
+      raise EvaluationError, "module entries cannot enable features" if @module_origin
+
       site = source_location
       call = @evaluation.feature_call(name, site)
       calls = @feature_calls + [call]
@@ -574,8 +815,53 @@ module Dotm
 
     private
 
+    def module_param(name, required, default, merge)
+      raise EvaluationError, "module param requires a symbol" unless Symbol === name
+      raise EvaluationError, "duplicate module parameter #{name.inspect}" if params.key?(name)
+      unless merge.nil? || merge == :by_key
+        raise EvaluationError, "module parameter #{name.inspect}: merge must be :by_key"
+      end
+      if merge == :by_key && !default.equal?(UNSET) &&
+          !(Hash === default && default.keys.all? { |key| String === key || Symbol === key })
+        raise EvaluationError, "module parameter #{name.inspect}: default must be a map with string or symbol keys"
+      end
+
+      value = @evaluation.modules.parameter(@module_origin, @module_calls, name, merge, source_location, UNSET)
+      if !value.equal?(UNSET)
+        params[name] = value
+      elsif !default.equal?(UNSET)
+        params[name] = default
+      elsif required
+        sites = @module_calls.map { |call| "#{call.site[:path]}:#{call.site[:line]}" }.uniq
+        raise EvaluationError, "module #{@module_origin[:name].inspect}: missing required parameter #{name.inspect} (called at #{sites.join(', ')})"
+      else
+        params[name] = nil
+      end
+    end
+
+    def snapshot_parameter(value, ancestors = [])
+      case value
+      when String then value.dup
+      when Symbol, Numeric, NilClass, TrueClass, FalseClass then value
+      when Array, Hash
+        if ancestors.include?(value.__id__)
+          raise EvaluationError, "module parameters cannot contain circular values"
+        end
+
+        nested = ancestors + [value.__id__]
+        if Array === value
+          value.map { |item| snapshot_parameter(item, nested) }
+        else
+          pairs = value.map { |key, item| [snapshot_parameter(key, nested), snapshot_parameter(item, nested)] }
+          pairs.sort_by { |key, _| [key.class.name, key.inspect] }.to_h
+        end
+      else
+        raise EvaluationError, "module parameters require ordinary Ruby values (strings, symbols, numbers, booleans, arrays, maps or nil)"
+      end
+    end
+
     def validate_authorization_context
-      unless @feature_calls.empty?
+      unless @feature_calls.empty? && !@module_origin
         raise EvaluationError, "secret authorizations belong to the host entry"
       end
     end
@@ -660,7 +946,7 @@ module Dotm
     def source_directory
       path = source_location[:path]
       return @entry.resources unless path.end_with?(".rb") && !path.start_with?("/")
-      return path.delete_suffix(".rb") if %r{\A(?:hosts|features)/[^/]+\.rb\z}.match?(path)
+      return path.delete_suffix(".rb") if %r{\A(?:hosts|features|modules)/[^/]+\.rb\z}.match?(path)
 
       File.dirname(path)
     end
@@ -673,6 +959,7 @@ module Dotm
         target_user: target_user,
         source: source_location,
         feature_calls: @feature_calls,
+        module_origin: @module_origin,
         content: content
       })
     end

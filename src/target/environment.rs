@@ -340,7 +340,18 @@ pub(super) fn resolve_layer(
     let mut sources = BTreeMap::new();
     let error_count = report.errors.len();
     for (name, candidates) in variables {
-        let selection = match resolve::choose(&candidates, path, "environment") {
+        let selection = match resolve::choose_with_module_equivalence(
+            &candidates,
+            path,
+            "environment",
+            |left, right| {
+                left == right
+                    || matches!(
+                        (left, right),
+                        (Setting::Modify { .. }, Setting::Modify { .. })
+                    )
+            },
+        ) {
             Ok(Some(selection)) => selection,
             Ok(None) => continue,
             Err(mut error) => {

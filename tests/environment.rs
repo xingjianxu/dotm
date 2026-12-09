@@ -224,3 +224,40 @@ fn rejects_environment_for_timers_and_dynamic_service_path() {
         );
     }
 }
+
+#[test]
+fn modules_can_contribute_to_the_same_path_list() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    fs::create_dir(root.join("modules")).unwrap();
+    fs::write(
+        root.join("hosts/lab.rb"),
+        "use_module 'tools'\nuse_module 'custom'",
+    )
+    .unwrap();
+    fs::write(
+        root.join("modules/tools.rb"),
+        "env 'PATH', append: ['/tools']\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("modules/custom.rb"),
+        "env 'PATH', prepend: ['/custom']\n",
+    )
+    .unwrap();
+    let verified = build(&Cache::at(root.join("cache")), root);
+    let plan = target::plan(&verified, None);
+    assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+    let target::DesiredKind::File {
+        content: Some(bytes),
+    } = &plan.resources[0].desired.kind
+    else {
+        panic!("expected environment snapshot");
+    };
+    let snapshot: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(
+        snapshot["path"],
+        json!({"prepend": ["/custom"], "append": ["/tools"]})
+    );
+}
