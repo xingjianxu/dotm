@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 use std::process::Command;
 
@@ -124,6 +124,41 @@ fn plan_compares_children_against_the_directory_it_will_create() {
     assert_eq!(report.resources[0].change, Change::Update);
     assert_eq!(report.resources[1].change, Change::Add);
     assert_eq!(fs::read_link(&link).unwrap(), existing);
+}
+
+#[test]
+fn symlink_attributes_merge_independently_and_compare_the_link_inode() {
+    let root = workspace();
+    let link = root.path().join("alias");
+    symlink("./missing", &link).unwrap();
+    let current = fs::symlink_metadata(&link).unwrap();
+    let uid = current.uid() + 1;
+    let gid = current.gid() + 1;
+    fs::write(
+        root.path().join("features/defaults.rb"),
+        format!("symlink {link:?}, to: 'other', owner: mkforce({uid}), group: mkdefault(0)"),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("hosts/preview.rb"),
+        format!("feature 'defaults'\nsymlink {link:?}, to: './missing', group: {gid}"),
+    )
+    .unwrap();
+    let result = preview(&root);
+    assert!(result.errors.is_empty(), "{result:?}");
+    assert!(result.incomplete_reasons.is_empty(), "{result:?}");
+    let planned = &result.resources[0];
+    assert_eq!(planned.change, Change::Update);
+    assert_eq!(
+        planned.desired.sources["owner"][0].path,
+        "features/defaults.rb"
+    );
+    assert_eq!(planned.desired.sources["group"][0].path, "hosts/preview.rb");
+    assert_eq!(planned.diff[0].before, current.uid());
+    assert_eq!(planned.diff[0].after, uid);
+    assert_eq!(planned.diff[1].before, current.gid());
+    assert_eq!(planned.diff[1].after, gid);
+    assert_eq!(planned.diff.len(), 2);
 }
 
 #[test]

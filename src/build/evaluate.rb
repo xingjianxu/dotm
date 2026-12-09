@@ -526,9 +526,19 @@ module Dotm
       declare("file", [path], attributes, body)
     end
 
-    def directory(path, **attributes)
+    def directory(path, source: UNSET, metadata: UNSET, **attributes)
       validate_target_path(path)
-      declare("directory", [path], attributes)
+      if source.equal?(UNSET)
+        raise EvaluationError, "directory metadata requires source" unless metadata.equal?(UNSET)
+        return declare("directory", [path], attributes)
+      end
+
+      resource, priority = priority_value(source)
+      base = source_directory
+      resource = @evaluation.resource_path(base, resource)
+      sidecar = @evaluation.resource_path(base, metadata) unless metadata.equal?(UNSET)
+      # The initiator expands this marker before import inspection or bundle encoding.
+      declare("directory_tree", [path, resource, sidecar, priority], attributes)
     end
 
     def symlink(path, to:, **attributes)

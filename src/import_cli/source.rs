@@ -37,6 +37,9 @@ pub(super) struct Inventory {
     pub path: String,
     pub scope_user: Option<String>,
     pub homes: BTreeMap<String, PathBuf>,
+    // A partial import can introduce new intermediate directories in a recursive declaration.
+    #[serde(default)]
+    pub ancestor_modes: BTreeMap<PathBuf, u32>,
     pub entries: Vec<Entry>,
 }
 
@@ -243,8 +246,9 @@ fn inventory(
         homes.insert(user.name.clone(), user.dir.clone());
     }
     let mut entries = Vec::new();
+    let mut ancestor_modes = BTreeMap::new();
     inspect(
-        open_path(&path).map_err(|error| at(&path, error))?,
+        open_path(&path, Some(&mut ancestor_modes)).map_err(|error| at(&path, error))?,
         Path::new(""),
         &mut entries,
     )
@@ -253,6 +257,7 @@ fn inventory(
         path: utf8(&path)?.to_owned(),
         scope_user: scope.map(|user| user.name),
         homes,
+        ancestor_modes,
         entries,
     })
 }
@@ -329,7 +334,7 @@ fn with_source_file<T>(
     expected: &FileStamp,
     read: impl FnOnce(&mut File) -> io::Result<T>,
 ) -> io::Result<T> {
-    let metadata = File::from(open_path(path)?);
+    let metadata = File::from(open_path(path, None)?);
     let unchanged = |file: &File| -> io::Result<()> {
         let current = file.metadata()?;
         if current.is_file() && FileStamp::from(&current) == *expected {
@@ -351,7 +356,11 @@ const PATH_FLAGS: OFlag = OFlag::O_PATH
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_CLOEXEC);
 
-fn open_path(path: &Path) -> io::Result<OwnedFd> {
+fn open_path(
+    path: &Path,
+    mut ancestor_modes: Option<&mut BTreeMap<PathBuf, u32>>,
+) -> io::Result<OwnedFd> {
+    let mut prefix = PathBuf::from("/");
     let mut directory = open("/", PATH_FLAGS | OFlag::O_DIRECTORY, Mode::empty())?;
     let mut parts = path.components().skip(1).peekable();
     while let Some(Component::Normal(name)) = parts.next() {
@@ -361,6 +370,13 @@ fn open_path(path: &Path) -> io::Result<OwnedFd> {
             PATH_FLAGS
         };
         directory = openat(&directory, name, flags, Mode::empty())?;
+        if let Some(modes) = ancestor_modes.as_deref_mut()
+            && parts.peek().is_some()
+        {
+            prefix.push(name);
+            let stat = nix::sys::stat::fstat(&directory)?;
+            modes.insert(prefix.clone(), stat.st_mode & 0o7777);
+        }
     }
     Ok(directory)
 }

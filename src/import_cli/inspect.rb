@@ -102,15 +102,17 @@ class ImportDeclarations
         options = keywords(positional.last)
         path = string(positional.first)
         source = string(options[:source])
+        metadata = string(options[:metadata])
         content = options[:content]
         template, template_args = call(content)
         user ||= @default_user
         @declarations << {
-          kind: name, path: path, user: user, source: source,
+          kind: name, path: path, user: user, source: source, metadata: metadata,
+          recursive: name == :directory && options.key?(:source),
           generated: !!content, secret: secret_item(content, user),
           secret_uses: secrets(content, user), uncertain_secret: uncertain_secret?(content, user),
           template: template == :template ? string(arguments(template_args).first) : nil,
-          conditional: conditional || !path || (!!options[:source] && !source) || options.key?(nil),
+          conditional: conditional || !path || (!!options[:source] && !source) || (!!options[:metadata] && !metadata) || options.key?(nil),
           line: node.first_lineno
         }
       else

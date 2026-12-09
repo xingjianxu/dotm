@@ -59,6 +59,62 @@ impl Fixture {
 }
 
 #[test]
+fn explicit_symlink_ownership_requires_the_capability_and_changes_only_the_link() {
+    let fixture = Fixture::new();
+    let link = fixture.path("alias");
+    let referent = fixture.path("referent");
+    fs::write(&referent, "original").unwrap();
+    symlink("referent", &link).unwrap();
+    let original = fs::metadata(&referent).unwrap();
+    let link_inode = fs::symlink_metadata(&link).unwrap().ino();
+    let legacy = fixture.package(format!("symlink {link:?}, to: 'referent'"));
+    assert_eq!(legacy.manifest.format_version, 1);
+    assert!(legacy.manifest.required_capabilities.is_empty());
+
+    // A non-root caller must learn that elevation is needed before binding the host.
+    let uid = if original.uid() == 0 { 65534 } else { 0 };
+    let gid = if original.gid() == 0 { 65534 } else { 0 };
+    let bundle = fixture.package(format!(
+        "symlink {link:?}, to: 'referent', owner: {uid}, group: {gid}"
+    ));
+    assert_eq!(bundle.manifest.required_capabilities, ["symlink_ownership"]);
+    assert_eq!(bundle.manifest.format_version, 2);
+    let prepared = fixture.prepare(&bundle);
+    let changes = &prepared.plan().resources[0].diff;
+    assert_eq!(
+        changes.iter().map(|v| v.attribute).collect::<Vec<_>>(),
+        ["owner", "group"]
+    );
+    if geteuid().is_root() {
+        assert_eq!(prepared.execute().exit_code, 0);
+        let changed = fs::symlink_metadata(&link).unwrap();
+        assert_eq!(
+            (changed.uid(), changed.gid(), changed.ino()),
+            (uid, gid, link_inode)
+        );
+
+        // Updating the target string keeps undeclared ownership of the previous link.
+        let changed_target =
+            fixture.package(format!("symlink {link:?}, to: 'dangling', owner: {uid}"));
+        assert_eq!(fixture.prepare(&changed_target).execute().exit_code, 0);
+        let changed = fs::symlink_metadata(&link).unwrap();
+        assert_eq!((changed.uid(), changed.gid()), (uid, gid));
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("dangling"));
+    } else {
+        assert_eq!(prepared.exit_code(), 3, "{:?}", prepared.plan());
+        assert_eq!(prepared.execute().exit_code, 3);
+        assert_eq!(fixture.state.read_binding().unwrap(), None);
+        assert_eq!(fs::symlink_metadata(&link).unwrap().ino(), link_inode);
+    }
+    let untouched = fs::metadata(&referent).unwrap();
+    assert_eq!(
+        (untouched.uid(), untouched.gid(), untouched.ino()),
+        (original.uid(), original.gid(), original.ino())
+    );
+    assert_eq!(fs::read(&referent).unwrap(), b"original");
+}
+
+#[test]
 fn applies_and_adopts_without_replacing_existing_content() {
     let fixture = Fixture::new();
     let matching = fixture.path("matching");

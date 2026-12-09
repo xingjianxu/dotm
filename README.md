@@ -48,6 +48,8 @@ dotm import "$HOME/.config/git/config" hosts/lab.rb --user "$(id -un)"
 dotm import lab:/etc/example/app.conf hosts/lab.rb --sudo
 ```
 
+整目录也可以一次导入。例如，`dotm import "$HOME/.config/nvim" hosts/lab.rb --user "$(id -un)"` 会生成一条带 `source:` 的 `directory` 声明。将 Ruby 声明、配套目录和同级的 `nvim.dotm-tree.json` 一起提交到 Git，其他机器即可恢复嵌套文件、链接、权限和空目录。
+
 检查生成的 Ruby 声明和配套文件后，用 `dotm plan` 预览变更。 [导入配置](https://github.com/xingjianxu/dotm/wiki/Import)
 
 ## 文档与反馈

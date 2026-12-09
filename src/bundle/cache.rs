@@ -14,7 +14,7 @@ use super::{
     read_verified, sha256,
 };
 
-const INDEX_VERSION: u32 = 2;
+const INDEX_VERSION: u32 = 3;
 const BUNDLES_PER_HOST: usize = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -89,6 +89,7 @@ impl Cache {
     /// Produce a package for the current workspace and logical host, reusing a valid cached package.
     pub fn build(&self, workspace: &Path, host: &str) -> Result<BuildOutput, BundleError> {
         let workspace = fs::canonicalize(workspace)?;
+        let _reader = workspace_reader(&workspace)?;
         let workspace_id = workspace_id(&workspace);
         {
             let _lock = self.lock()?;
@@ -150,6 +151,7 @@ impl Cache {
         selector: BundleSelector<'_>,
     ) -> Result<Option<LocatedBundle>, BundleError> {
         let workspace = fs::canonicalize(workspace)?;
+        let _reader = workspace_reader(&workspace)?;
         let workspace_id = workspace_id(&workspace);
         let _lock = self.lock()?;
         let index = self.read_index()?;
@@ -193,14 +195,7 @@ impl Cache {
     fn read_index(&self) -> io::Result<Index> {
         match fs::read(self.root.join("index.json")) {
             Ok(data) => Ok(serde_json::from_slice::<Index>(&data)
-                .ok()
-                .filter(|index| {
-                    index.version == INDEX_VERSION
-                        && index.entries.iter().all(|entry| {
-                            is_sha256(&entry.sha256) && !index.pending_prune.contains(&entry.sha256)
-                        })
-                        && index.pending_prune.iter().all(|digest| is_sha256(digest))
-                })
+                .map(Index::upgrade)
                 .unwrap_or_default()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Index::default()),
             Err(error) => Err(error),
@@ -265,6 +260,27 @@ impl Default for Index {
 }
 
 impl Index {
+    fn upgrade(mut self) -> Self {
+        if self.version == 2 {
+            // Version 2 did not snapshot recursive declarations. Rebuild each
+            // package before use while retaining responsibility for old files.
+            self.pending_prune
+                .extend(self.entries.drain(..).map(|entry| entry.sha256));
+            self.pending_prune.retain(|digest| is_sha256(digest));
+            self.version = INDEX_VERSION;
+        }
+        if self.version == INDEX_VERSION
+            && self.entries.iter().all(|entry| {
+                is_sha256(&entry.sha256) && !self.pending_prune.contains(&entry.sha256)
+            })
+            && self.pending_prune.iter().all(|digest| is_sha256(digest))
+        {
+            self
+        } else {
+            Self::default()
+        }
+    }
+
     fn expire(&mut self, host: &str) {
         let mut remaining = self
             .entries
@@ -332,6 +348,14 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     temp.as_file().sync_all()?;
     temp.persist(path)?;
     Ok(())
+}
+
+// Import holds the exclusive lock while publishing a batch of companion files.
+// Always take this shared lock before the cache index lock.
+fn workspace_reader(workspace: &Path) -> io::Result<File> {
+    let file = File::open(workspace)?;
+    file.lock_shared()?;
+    Ok(file)
 }
 
 fn workspace_id(workspace: &Path) -> String {
