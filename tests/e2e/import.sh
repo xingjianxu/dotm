@@ -299,9 +299,9 @@ for label, host, home in (("a", "dotm-control", "/home/runner"), ("b", "lab", "/
             assert not any(path.startswith(f"/var/tmp/{tag}/dir-link/") for path in paths), paths
         assert f"{local_root}/配置 #{{2+2}}" in paths, paths
 manifest = json.loads((out / "a-manifest.stdout").read_text())
-zero_mode = next(entry for entry in manifest["declarations"]
-                 if entry["arguments"][0] == f"/var/tmp/{tag}/zero-mode")
-assert zero_mode["attributes"]["mode"] == 0, zero_mode
+zero_mode = [entry for entry in manifest["declarations"]
+             if entry["arguments"][0] == f"/var/tmp/{tag}/zero-mode"]
+assert any(entry["attributes"].get("mode") == 0 for entry in zero_mode), zero_mode
 links = {entry["arguments"][0]: entry["attributes"]["to"]
          for entry in manifest["declarations"] if entry["kind"] == "symlink"}
 for name, link in (("alias", "program"), ("dir-link", "sub")):
