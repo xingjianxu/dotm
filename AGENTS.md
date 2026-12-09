@@ -13,6 +13,12 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 
 上下文较长时，主 Agent 可以把边界清楚的子任务派发给 subagent。例如，一位核对规范与用例，另一位检查实际运行记录。派发时给出原 Issue、相关章节、工作范围和预期结果；涉及修改时分清各自负责的文件。主 Agent 汇总结果、核对证据，并按原 Issue 的验收场景完成交付。
 
+## 维护用户文档
+
+- 基本用法见 [README.md](README.md)。详细用法、示例和 Ruby API 维护在 [GitHub Wiki](https://github.com/xingjianxu/dotm/wiki)。改动安装、部署、命令、配置声明或示例时，交付前同步更新受影响的用户文档，在原 Issue 记录已核对的页面或 Wiki 提交。
+- Wiki 的 Git 远端为 `https://github.com/xingjianxu/dotm.wiki.git`。本机长期检出位于 `/wrd/prj/dotm.wiki`，与主源码检出 `/wrd/prj/dotm` 并列。其他机器可运行 `git clone https://github.com/xingjianxu/dotm.wiki.git dotm.wiki`，将 Wiki 检出放在主源码检出旁。
+- 在 Wiki 检出里用 `git remote get-url origin` 核对远端，再切到 Wiki 默认分支并运行 `git pull --ff-only`。修改后核对页面，提交并推送到 Wiki 默认分支，回到 GitHub Wiki 验证已发布的页面和链接。
+
 ## 工具链与安装位置
 
 缺少任务所需工具时，直接在使用该工具的机器上安装并核对版本。仓库只维护 dotm 与 Arch 验收所需的源码、文档、模板和脚本。请勿向项目加入 NixOS flake 配置，包括 `flake.nix` 和 `flake.lock`。

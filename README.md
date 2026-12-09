@@ -43,3 +43,4 @@ cat "$HOME/dotm-demo.conf"
 
 - [GitHub Wiki](https://github.com/xingjianxu/dotm/wiki) 收录使用指南、CLI、完整示例、Ruby API、导入与敏感配置。
 - 有问题或功能建议，可以[提交 Issue](https://github.com/xingjianxu/dotm/issues)。参与开发请从[设计索引](design.md)和[项目指南](AGENTS.md)开始。
+- 影响安装、部署、命令或 Ruby API 的改动，请同步更新受影响的 Wiki 页面。 [用户文档维护](AGENTS.md#维护用户文档)
