@@ -75,11 +75,7 @@ end
 function __dotm_workspace_names
     set -l words (commandline -opc)
     command -sq "$words[1]"; or return
-    if __dotm_command plan apply
-        command "$words[1]" __complete $argv 2>/dev/null | string match -v -- '-*'
-    else
-        command "$words[1]" __complete $argv 2>/dev/null
-    end
+    command "$words[1]" __complete $argv 2>/dev/null
 end
 
 function __dotm_bundle_stdin
@@ -118,7 +114,8 @@ complete -c dotm -n __dotm_at -a key -d 'Manage age identities'
 complete -c dotm -n __dotm_at -a plan -d 'Preview configuration changes'
 complete -c dotm -n __dotm_at -a secret -d 'Manage encrypted configuration items'
 
-complete -c dotm -n '__dotm_options; and __dotm_command build plan apply; and not __dotm_seen bundle-stdin' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c dotm -n '__dotm_options; and __dotm_command build' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen bundle-stdin' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'
 complete -c dotm -n '__dotm_command build; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
 complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' -l bundle -rF -a '(__dotm_bundle_stdin)' -d 'Select a bundle by digest or path'
 complete -c dotm -n '__dotm_command plan apply; and __dotm_seen value-of:--bundle; and not __dotm_options' -a '(__dotm_bundle_stdin)'
@@ -137,10 +134,10 @@ complete -c dotm -n '__dotm_at env exec' -a -- -d 'Start the program and its arg
 complete -c dotm -n '__dotm_action env exec; and __dotm_seen --' -a '(__dotm_exec)'
 
 complete -c dotm -n '__dotm_command import; and not __dotm_seen --host positional option-value; and __dotm_file_operand' -F
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Read from a remote host'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --host' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Read from a remote host'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --to-host --to-feature' -l to-host -x -a '(__dotm_workspace_names hosts)' -d 'Import into a host'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --to-host --to-feature --secret' -l to-feature -x -a '(__dotm_workspace_names features)' -d 'Import into a feature'
-complete -c dotm -n '__dotm_command import; and not __dotm_options; and __dotm_seen value-of:--host value-of:--to-host' -a '(__dotm_workspace_names hosts)'
+complete -c dotm -n '__dotm_command import; and not __dotm_options; and __dotm_seen value-of:--to-host' -a '(__dotm_workspace_names hosts)'
 complete -c dotm -n '__dotm_command import; and not __dotm_options; and __dotm_seen value-of:--to-feature' -a '(__dotm_workspace_names features)'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(if not __dotm_seen --host; __fish_complete_users; end)' -d 'Account on the source host'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative destination name'

@@ -44,7 +44,7 @@ dotm build --host lab
 
 安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。
 
-在 `--host`、`--to-host`、`--to-feature` 或 `config set host` 后按 Tab，可按工作区里的入口文件查找名称。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
+在 `--host`、`--to-host`、`--to-feature` 或 `config set host` 后按 Tab，可按工作区里的入口文件查找名称。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。通过 SSH 操作时，`--host` 只提示符合 SSH 别名规则的名称。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
 
 ### dotm 自身的本地设置
 

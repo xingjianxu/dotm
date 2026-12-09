@@ -111,12 +111,14 @@ expect_candidates 'dotm secret edit --' --host --identity --system --user
 expect_candidates 'dotm secret rekey --system --' --host --identity
 
 expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
-expect_candidates 'dotm apply --host lab --host ' lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm plan --host ' lab lab-link lab-nested
+expect_candidates 'dotm apply --host lab --host ' lab lab-link lab-nested
+expect_candidates 'dotm import --host ' lab lab-link lab-nested
 expect_candidates 'dotm config set host lab\ s' 'lab spaced'
 expect_candidates 'dotm build --host -d' -dash
 expect_candidates 'dotm apply --host -d'
 expect_candidates 'dotm secret set --host -d' -dash
-expect_candidates 'dotm import --host -d' -dash
+expect_candidates 'dotm import --host -d'
 expect_candidates 'dotm import --to-host -d' -dash
 expect_candidates 'dotm import --to-feature -t' -tools
 expect_candidates 'dotm import --to-feature ' -tools desktop editor

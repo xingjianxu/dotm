@@ -5,13 +5,15 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use dotm::build::{BuildError, HostEntry, find_feature_entry, find_host_entry};
+use dotm::transport::ssh;
 
 type FindEntry = fn(&Path, &str) -> Result<HostEntry, BuildError>;
 
 pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
-    let (collection, find_entry): (&str, FindEntry) = match arguments {
-        [kind] if kind == "hosts" => ("hosts", find_host_entry),
-        [kind] if kind == "features" => ("features", find_feature_entry),
+    let (collection, find_entry, remote): (&str, FindEntry, bool) = match arguments {
+        [kind] if kind == "hosts" => ("hosts", find_host_entry, false),
+        [kind] if kind == "ssh-hosts" => ("hosts", find_host_entry, true),
+        [kind] if kind == "features" => ("features", find_feature_entry, false),
         _ => return Ok(2),
     };
     let Ok((workspace, _)) = crate::prepare_build(false) else {
@@ -35,6 +37,7 @@ pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
         };
         // Fish treats newlines as candidate separators and tabs as description separators.
         if !name.chars().any(char::is_control)
+            && (!remote || ssh::valid_alias(name))
             && let Ok(entry) = find_entry(&workspace, name)
             && workspace.join(entry.path).is_file()
         {
