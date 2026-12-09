@@ -195,6 +195,18 @@ pub(super) fn resources(
     let mut by_path = BTreeMap::<_, Vec<_>>::new();
     let mut by_pending_user = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
     for (order, declaration) in bundle.manifest.declarations.iter().enumerate() {
+        if declaration.kind == "systemd_service" {
+            if let Some((path, user)) = super::systemd::service_path(declaration, report) {
+                by_path.entry(path).or_default().push(Located {
+                    order,
+                    declaration,
+                    kind: ResourceKind::File,
+                    rank: Rank::Normal,
+                    user,
+                });
+            }
+            continue;
+        }
         let kind = match declaration.kind.as_str() {
             "file" => ResourceKind::File,
             "directory" => ResourceKind::Directory,
@@ -513,6 +525,10 @@ fn merge(
         &["mode", "owner", "group"]
     };
     for declaration in &same_type {
+        if declaration.kind == "systemd_service" {
+            // Its only attribute, scope, was validated when locating the generated file.
+            continue;
+        }
         for attribute in declaration.attributes.keys() {
             if !valid_attributes.contains(&attribute.as_str()) {
                 invalid(
@@ -625,8 +641,14 @@ fn merge(
     {
         return None;
     }
-    // An absolute target is already located. Only the winning type needs an account.
-    let user = match &all[winner].user {
+    // A generated user path belongs to its systemd manager even if an
+    // ordinary absolute declaration supplies the winning file attributes.
+    let located_user = all
+        .iter()
+        .filter(|item| item.declaration.kind == "systemd_service")
+        .find_map(|item| item.user.as_ref())
+        .or(all[winner].user.as_ref());
+    let user = match located_user {
         Some(user) => Some(user.clone()),
         None if !locate_user => None,
         None => {
@@ -927,4 +949,49 @@ fn account_id(
             AttributeError::Unavailable(format!("cannot read {attribute} {name:?}"), error)
         })?
         .ok_or_else(|| AttributeError::Missing(name.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bundle::{Cache, read_verified};
+    use std::fs;
+
+    #[test]
+    fn plan_locates_generated_systemd_service_and_merges_file_attributes() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("hosts")).unwrap();
+        fs::create_dir(root.path().join("features")).unwrap();
+        let name = "dotm-dsl66-plan-test.service";
+        let path = format!("/etc/systemd/system/{name}");
+        fs::write(
+            root.path().join("features/mode.rb"),
+            format!("file {path:?}, mode: 0o640\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("hosts/preview.rb"),
+            format!(
+                "default_user 'dotm-dsl66-missing-user'\nfeature 'mode'\n\
+                 systemd_service {name:?}, scope: :system do\nexec_start ['/usr/bin/sleep', 'infinity']\nend\n"
+            ),
+        )
+        .unwrap();
+
+        let cache = Cache::at(root.path().join("cache"));
+        let output = cache.build(root.path(), "preview").unwrap();
+        let bundle =
+            read_verified(&fs::read(output.info.path).unwrap(), &output.info.sha256).unwrap();
+        let mut report = Plan::default();
+        let files = resources(&bundle, &MachineSettings::default(), &mut report);
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert!(report.incomplete_reasons.is_empty(), "{report:?}");
+        let Some(ResolvedResource::Complete(resource)) = &files[Path::new(&path)] else {
+            panic!("expected a complete service file");
+        };
+        assert_eq!(resource.path, Path::new(&path));
+        assert!(resource.user.is_none());
+        assert_eq!(resource.mode, Some(0o640));
+        assert_eq!(resource.sources["content"][0].path, "hosts/preview.rb");
+    }
 }

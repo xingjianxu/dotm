@@ -2,8 +2,9 @@ use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use nix::unistd::{Gid, Uid, User, geteuid, getgrouplist, setgid, setgroups, setuid};
@@ -54,6 +55,39 @@ impl Manager {
         } else {
             "systemd/system"
         })
+    }
+
+    pub(super) fn validate_config_home(&self) -> io::Result<()> {
+        let Some(user) = &self.user else {
+            return Ok(());
+        };
+        let path = self.config_home();
+        if path.components().any(|part| part == Component::ParentDir) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the user's systemd configuration path contains '..'",
+            ));
+        }
+        if path.starts_with(&user.home) {
+            return Ok(());
+        }
+        // XDG_CONFIG_HOME must not direct privileged writes into another user's directory.
+        match crate::target::withdrawal::observe(path) {
+            Ok(Some(directory))
+                if directory.kind() == crate::target::ResourceKind::Directory
+                    && directory.metadata.uid() == user.uid =>
+            {
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Err(io::Error::new(
+                error.kind(),
+                format!("cannot inspect the user's systemd configuration directory: {error}"),
+            )),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a systemd configuration directory outside the home must be an existing directory owned by the target user",
+            )),
+        }
     }
 
     pub fn name(&self) -> &str {

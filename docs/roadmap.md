@@ -37,6 +37,7 @@
 | [#14 用 pacman 与非 root 的 paru 补装缺失软件包](https://github.com/xingjianxu/dotm/issues/14) | [#7](https://github.com/xingjianxu/dotm/issues/7) |
 | [#15 创建显式声明的账号并校正 linger](https://github.com/xingjianxu/dotm/issues/15) | [#7](https://github.com/xingjianxu/dotm/issues/7) |
 | [#16 按管理器应用 systemd 服务和定时器并合并重载](https://github.com/xingjianxu/dotm/issues/16) | [#15](https://github.com/xingjianxu/dotm/issues/15)、[#11](https://github.com/xingjianxu/dotm/issues/11) |
+| [#66 支持用 Ruby DSL 定义和覆盖 systemd 服务](https://github.com/xingjianxu/dotm/issues/66) | [#16](https://github.com/xingjianxu/dotm/issues/16)、[#22](https://github.com/xingjianxu/dotm/issues/22) |
 | [#17 按最终路径执行变更动作并在中断后重试](https://github.com/xingjianxu/dotm/issues/17) | [#11](https://github.com/xingjianxu/dotm/issues/11)、[#15](https://github.com/xingjianxu/dotm/issues/15) |
 
 ## 敏感配置

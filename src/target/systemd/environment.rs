@@ -2,21 +2,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::{Manager, UnitDeclarations};
 use crate::bundle::sha256;
 use crate::target::environment::{self, Layer, PathRule, ResolvedLayer};
 use crate::target::resolve::{Candidate, ResolvedResource};
 use crate::target::{
-    DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, TargetUser, descriptor_path,
-    open_parent, open_regular, withdrawal,
+    DesiredKind, DesiredResource, Issue, Plan, Source, TargetUser, descriptor_path, open_parent,
+    open_regular,
 };
 
 pub(super) const SYSTEM_ENVIRONMENT: &str = "/etc/environment.d/60-dotm-system.conf";
 const USER_ENVIRONMENT: &str = "environment.d/70-dotm-user.conf";
-const DROP_IN: &str = "60-dotm-environment.conf";
+pub(super) const DROP_IN: &str = "60-dotm-environment.conf";
 
 pub(in crate::target) fn resources(
     layers: &[ResolvedLayer],
@@ -147,51 +146,22 @@ fn usable_config_home(
     sources: &BTreeMap<String, Vec<Source>>,
     report: &mut Plan,
 ) -> bool {
-    let Some(user) = &manager.user else {
+    let Err(cause) = manager.validate_config_home() else {
         return true;
     };
-    let path = manager.config_home();
-    if path.components().any(|part| part == Component::ParentDir) {
+    if cause.kind() == std::io::ErrorKind::PermissionDenied {
+        let mut issue = Issue::at(manager.config_home(), "environment", cause.to_string());
+        issue.sources = all_sources(sources);
+        report.incomplete(issue, true);
+    } else {
         error(
             report,
-            path,
-            "the user's systemd configuration path contains '..'",
+            manager.config_home(),
+            cause.to_string(),
             all_sources(sources),
         );
-        return false;
     }
-    if path.starts_with(&user.home) {
-        return true;
-    }
-    // A target user can choose XDG_CONFIG_HOME. Do not let it direct a
-    // privileged publication or chown to another account's directory.
-    match withdrawal::observe(path) {
-        Ok(Some(directory))
-            if directory.kind() == ResourceKind::Directory
-                && directory.metadata.uid() == user.uid =>
-        {
-            true
-        }
-        Err(cause) if cause.kind() == std::io::ErrorKind::PermissionDenied => {
-            let mut issue = Issue::at(
-                path,
-                "environment",
-                format!("cannot inspect the user's systemd configuration directory: {cause}"),
-            );
-            issue.sources = all_sources(sources);
-            report.incomplete(issue, true);
-            false
-        }
-        _ => {
-            error(
-                report,
-                path,
-                "a systemd configuration directory outside the home must be an existing directory owned by the target user",
-                all_sources(sources),
-            );
-            false
-        }
-    }
+    false
 }
 
 fn publish(
