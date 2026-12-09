@@ -795,3 +795,51 @@ fn recovers_only_the_published_inode_after_an_action_write_checkpoint() {
         assert_eq!(remaining, 0);
     }
 }
+
+#[test]
+fn apply_uses_machine_identity_and_rejects_a_symlink() {
+    let fixture = Fixture::new();
+    let identity = fixture.path("host.key");
+    let config = fixture.path("config.toml");
+    let target = fixture.path("sensitive");
+    let public = dotm::secrets::init(&identity).unwrap();
+    fs::write(&config, format!("host_age_identity = {identity:?}\n")).unwrap();
+    let declaration = format!(
+        "host_age_key {public:?}\nfile {target:?}, content: secret('sample'), mode: 0o600\n"
+    );
+    fs::write(fixture.path("hosts/lab.rb"), &declaration).unwrap();
+    fs::write(fixture.path("input"), b"test secret").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dotm"))
+        .current_dir(fixture.root.path())
+        .env("XDG_CONFIG_HOME", fixture.path("xdg"))
+        .args([
+            "secret",
+            "set",
+            "--host",
+            "lab",
+            "--system",
+            "sample",
+            "--from-file",
+            "input",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let bundle = fixture.package(declaration);
+    let aliased_key = fixture.path("aliased.key");
+    fs::rename(&identity, &aliased_key).unwrap();
+    symlink(&aliased_key, &identity).unwrap();
+    let blocked = apply::prepare(&bundle, &fixture.state, &config)
+        .unwrap()
+        .execute();
+    assert_eq!(blocked.exit_code, 3);
+    assert!(!target.exists());
+
+    fs::remove_file(&identity).unwrap();
+    fs::rename(&aliased_key, &identity).unwrap();
+    let applied = apply::prepare(&bundle, &fixture.state, &config)
+        .unwrap()
+        .execute();
+    assert_eq!(applied.exit_code, 0, "{:?}", applied.plan);
+    assert_eq!(fs::read(target).unwrap(), b"test secret");
+}

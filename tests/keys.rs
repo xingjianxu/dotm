@@ -199,3 +199,59 @@ fn decrypt_preserves_binary_data_and_never_publishes_truncated_output() {
     assert!(!root.join("partial").exists());
     assert!(fs::read(&restored).unwrap() == plaintext);
 }
+
+#[test]
+fn configured_user_identity_replaces_xdg_default_and_explicit_path_wins() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let generate = |args: &[&str]| {
+        let mut command = dotm(root);
+        successful(command.args(["key", "init"]).args(args).output().unwrap())
+    };
+    let old_public = generate(&[]);
+    let path = root.join("personal identity");
+    let config = dotm(root)
+        .args(["config", "set", "age_identity"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    successful(config);
+    let public = generate(&[]);
+    assert_ne!(public, old_public);
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    for (arguments, expected) in [
+        (&[][..], &public),
+        (&["-i", "config/dotm/age/keys.txt"][..], &old_public),
+    ] {
+        assert_eq!(
+            successful(
+                dotm(root)
+                    .args(["key", "public"])
+                    .args(arguments)
+                    .output()
+                    .unwrap()
+            ),
+            *expected
+        );
+    }
+
+    fs::remove_file(path).unwrap();
+    assert!(
+        !dotm(root)
+            .args(["key", "public"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    successful(
+        dotm(root)
+            .args(["config", "unset", "age_identity"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        successful(dotm(root).args(["key", "public"]).output().unwrap()),
+        old_public
+    );
+}

@@ -52,6 +52,10 @@ dotm import lab:/etc/example/app.conf hosts/lab.rb --sudo
 
 检查生成的 Ruby 声明和配套文件后，用 `dotm plan` 预览变更。 [导入配置](https://github.com/xingjianxu/dotm/wiki/Import)
 
+## 复用已有的 age 私钥
+
+用 `dotm config set age_identity "$HOME/.keys/interactive.key"` 指定本机命令使用的私钥。目标机管理员可通过 `host_age_identity` 和 `user_age_identities.<账号>` 分别设置主机和用户的部署私钥。[敏感配置](https://github.com/xingjianxu/dotm/wiki/Secrets)
+
 ## 文档与反馈
 
 - [GitHub Wiki](https://github.com/xingjianxu/dotm/wiki) 收录使用指南、CLI、完整示例、Ruby API、导入与敏感配置。

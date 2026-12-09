@@ -18,6 +18,7 @@ pub struct PreparedApply<'a> {
     pub will_bind: bool,
     bundle: &'a VerifiedBundle,
     state: &'a StatePaths,
+    machine: config::MachineSettings,
     lock: Option<ApplyLock>,
     action_executable: Option<PathBuf>,
 }
@@ -108,7 +109,7 @@ pub fn prepare_with_decisions<'a>(
         managed = state.read_managed_snapshot();
     }
     let managed_known = managed.is_ok();
-    let mut plan = target::plan_with_snapshot(bundle, managed.as_ref().ok());
+    let mut plan = target::plan_with_snapshot(bundle, &machine, managed.as_ref().ok());
     target::packages::plan(bundle, &machine, &mut plan, true);
     if let Err(error) = managed {
         plan.incomplete(
@@ -166,6 +167,7 @@ pub fn prepare_with_decisions<'a>(
         will_bind,
         bundle,
         state,
+        machine,
         lock,
         action_executable: None,
     })
@@ -275,7 +277,7 @@ impl PreparedApply<'_> {
                 .state
                 .read_managed_snapshot()
                 .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
-            let refreshed = target::plan_with_snapshot(self.bundle, Some(&managed));
+            let refreshed = target::plan_with_snapshot(self.bundle, &self.machine, Some(&managed));
             self.plan.resources = refreshed.resources;
             self.plan.actions = refreshed.actions;
             self.plan.systemd_units = refreshed.systemd_units;

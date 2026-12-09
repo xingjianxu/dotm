@@ -7,7 +7,8 @@ use nix::unistd::User;
 use zeroize::Zeroizing;
 
 use crate::bundle::{BlobFragment, VerifiedBundle};
-use crate::secrets::{self, Identity, SYSTEM_IDENTITY};
+use crate::config::MachineSettings;
+use crate::secrets::{self, Identity};
 
 use super::{descriptor_path, open_parent, open_regular};
 
@@ -53,6 +54,7 @@ impl Keys {
 pub(super) fn materialize(
     bundle: &VerifiedBundle,
     fragments: &[BlobFragment],
+    machine: &MachineSettings,
 ) -> Result<SensitiveFile, (String, bool)> {
     let mut bytes = Zeroizing::new(Vec::new());
     let mut keys = BTreeMap::new();
@@ -67,13 +69,16 @@ pub(super) fn materialize(
             } => {
                 let identities = keys.entry(item.user.as_deref()).or_insert_with(|| {
                     let mut keys = Keys::default();
-                    if let Some(user) = item.user.as_deref()
-                        && let Ok(Some(account)) = User::from_name(user)
-                        && account.dir.is_absolute()
-                    {
-                        keys.load(&secrets::target_user_identity_path(&account.dir));
+                    if let Some(user) = item.user.as_deref() {
+                        if let Some(path) = machine.user_age_identities.get(user) {
+                            keys.load(path);
+                        } else if let Ok(Some(account)) = User::from_name(user)
+                            && account.dir.is_absolute()
+                        {
+                            keys.load(&secrets::target_user_identity_path(&account.dir));
+                        }
                     }
-                    keys.load(Path::new(SYSTEM_IDENTITY));
+                    keys.load(secrets::host_identity_path(machine));
                     keys
                 });
                 if secrets::decrypt(

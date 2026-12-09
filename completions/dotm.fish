@@ -135,6 +135,11 @@ function __dotm_bundle_stdin
     end
 end
 
+function __dotm_config_identity_value
+    set -l words (commandline -opc)
+    __dotm_at config set "$words[4]"; and string match -q -- 'user_age_identities.*' "$words[4]"
+end
+
 function __dotm_repo_directories
     set -l current (commandline -cot)
     switch "$current"
@@ -184,9 +189,11 @@ complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __do
 
 complete -c dotm -n '__dotm_at config' -a set -d 'Set a local setting'
 complete -c dotm -n '__dotm_at config' -a unset -d 'Remove a local setting'
-complete -c dotm -n '__dotm_at config set; or __dotm_at config unset' -a 'host aur_user repo jobs'
+complete -c dotm -n '__dotm_at config set; or __dotm_at config unset' -a 'host aur_user repo jobs age_identity host_age_identity'
 complete -c dotm -n '__dotm_at config set host' -a '(__dotm_workspace_names hosts)'
 complete -c dotm -n '__dotm_at config set aur_user' -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")'
+complete -c dotm -n '__dotm_at config set; or __dotm_at config unset' -a '(__fish_complete_users | string replace -r "^" "user_age_identities.")'
+__dotm_path_operand '__dotm_at config set age_identity; or __dotm_at config set host_age_identity; or __dotm_config_identity_value'
 complete -c dotm -n '__dotm_at config set repo' -a '(__dotm_repo_directories)'
 
 complete -c dotm -n '__dotm_at env' -a exec -d 'Run a program'

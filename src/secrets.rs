@@ -8,6 +8,8 @@ use age::secrecy::ExposeSecret;
 use nix::unistd::{User, geteuid};
 use zeroize::Zeroizing;
 
+use crate::config::{self, ConfigPaths, MachineSettings};
+
 mod cancel;
 mod private_file;
 pub mod workspace;
@@ -23,14 +25,59 @@ pub fn target_user_identity_path(home: &Path) -> PathBuf {
 }
 
 pub fn local_user_identity_path() -> io::Result<PathBuf> {
-    if let Some(base) = env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+    match local_user_override()? {
+        Some(path) => Ok(path),
+        None => account_identity_path(&local_machine_settings()?),
+    }
+}
+
+fn local_user_override() -> io::Result<Option<PathBuf>> {
+    ConfigPaths::from_environment()
+        .and_then(|paths| paths.load_user())
+        .map(|user| user.age_identity)
+        .map_err(io::Error::other)
+}
+
+pub fn local_host_identity_path() -> io::Result<PathBuf> {
+    Ok(host_identity_path(&local_machine_settings()?).to_owned())
+}
+
+pub fn host_identity_path(machine: &MachineSettings) -> &Path {
+    machine
+        .host_age_identity
+        .as_deref()
+        .unwrap_or(Path::new(SYSTEM_IDENTITY))
+}
+
+fn local_machine_settings() -> io::Result<MachineSettings> {
+    config::load_machine(Path::new(ConfigPaths::MACHINE)).map_err(|error| match error {
+        config::Error::Io(error) => error,
+        error => io::Error::other(error),
+    })
+}
+
+fn account_identity_path(machine: &MachineSettings) -> io::Result<PathBuf> {
+    let xdg = env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty());
+    if machine.user_age_identities.is_empty()
+        && let Some(base) = &xdg
+    {
         return Ok(PathBuf::from(base).join(IDENTITY_CONFIG_PATH));
     }
 
-    let user = User::from_uid(geteuid())?
-        .filter(|user| user.dir.is_absolute())
+    let account = User::from_uid(geteuid())?;
+    if let Some(path) = account
+        .as_ref()
+        .and_then(|account| machine.user_age_identities.get(&account.name))
+    {
+        return Ok(path.clone());
+    }
+    if let Some(base) = xdg {
+        return Ok(PathBuf::from(base).join(IDENTITY_CONFIG_PATH));
+    }
+    let account = account
+        .filter(|account| account.dir.is_absolute())
         .ok_or_else(|| io::Error::other("cannot determine the calling account's home directory"))?;
-    Ok(target_user_identity_path(&user.dir))
+    Ok(target_user_identity_path(&account.dir))
 }
 
 pub type Identity = Box<dyn age::Identity + Send + Sync>;
@@ -56,10 +103,14 @@ pub fn read_identities(input: impl io::BufRead) -> io::Result<Vec<Identity>> {
 pub fn local_decryption_identities() -> io::Result<Vec<Identity>> {
     let mut identities = Vec::new();
     let mut errors = Vec::new();
-    for path in [
-        local_user_identity_path(),
-        Ok(PathBuf::from(SYSTEM_IDENTITY)),
-    ] {
+    let machine = local_machine_settings();
+    let user_path = match local_user_override() {
+        Ok(Some(path)) => Some(Ok(path)),
+        Ok(None) => machine.as_ref().ok().map(account_identity_path),
+        Err(error) => Some(Err(error)),
+    };
+    let host_path = machine.map(|settings| host_identity_path(&settings).to_owned());
+    for path in user_path.into_iter().chain([host_path]) {
         match path.and_then(|path| load_identities(&path)) {
             Ok(keys) => identities.extend(keys),
             Err(error) => errors.push(error.to_string()),

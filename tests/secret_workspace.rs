@@ -694,3 +694,29 @@ fn a_rejected_ruby_edit_releases_the_new_secret_name() {
     assert_eq!(fs::read(site.path(META)).unwrap(), original);
     assert_eq!(fs::read(site.path(HOST_SECRET)).unwrap(), ciphertext);
 }
+
+#[test]
+fn local_decrypt_edit_and_rekey_use_the_configured_identity() {
+    let site = Workspace::new();
+    site.key("custom.id", HOST_KEY);
+    let identity = site.path("custom.id");
+    site.ok(&["config", "set", "age_identity", identity.to_str().unwrap()]);
+    success(site.set(&["--system"]));
+    let decrypt = || site.ok(&["decrypt", HOST_SECRET]).stdout;
+    assert_eq!(decrypt(), SECRET);
+
+    let editor = site
+        .command(&["secret", "edit", "--host", "lab", "--system", "token"])
+        .env("VISUAL", "true")
+        .output()
+        .unwrap();
+    success(editor);
+
+    site.key("new.id", HOST_KEY);
+    success(site.run(&["secret", "rekey", "--host", "lab", "--system", "token"]));
+    assert!(!site.run(&["decrypt", HOST_SECRET]).status.success());
+    assert_eq!(
+        site.ok(&["decrypt", HOST_SECRET, "-i", "new.id"]).stdout,
+        SECRET
+    );
+}

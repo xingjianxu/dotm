@@ -175,3 +175,48 @@ fn read_binding_preserves_other_sqlite_transaction_locks() {
     );
     writer.execute_batch("ROLLBACK").unwrap();
 }
+
+#[test]
+fn identity_settings_update_one_account_and_validate_scope_and_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, state) = fixtures(root.path());
+    for (key, value) in [
+        ("age_identity", "/private/current.key"),
+        ("host_age_identity", "/private/host.key"),
+        ("user_age_identities.alice", "/private/alice.key"),
+        ("user_age_identities.bob", "/private/bob.key"),
+    ] {
+        paths.update(&state, key, Some(value)).unwrap();
+    }
+    let before = fs::read_to_string(&paths.machine).unwrap();
+    let error = paths
+        .update(&state, "user_age_identities.alice", Some("relative.key"))
+        .unwrap_err();
+    assert_eq!(error.exit_code(), 2);
+    assert!(error.to_string().contains("user_age_identities.alice"));
+    assert!(error.to_string().contains(paths.machine.to_str().unwrap()));
+    assert_eq!(fs::read_to_string(&paths.machine).unwrap(), before);
+
+    paths
+        .update(&state, "user_age_identities.alice", None)
+        .unwrap();
+    let machine = fs::read_to_string(&paths.machine).unwrap();
+    assert!(machine.contains("host_age_identity = \"/private/host.key\""));
+    assert!(machine.contains("bob = \"/private/bob.key\""));
+    assert!(!machine.contains("alice"));
+    assert!(
+        fs::read_to_string(&paths.user)
+            .unwrap()
+            .contains("age_identity = \"/private/current.key\"")
+    );
+    assert!(!state.database.exists());
+
+    fs::write(
+        &paths.user,
+        "[user_age_identities]\nalice = '/private/alice.key'\n",
+    )
+    .unwrap();
+    let error = paths.load().unwrap_err().to_string();
+    assert!(error.contains("user_age_identities"));
+    assert!(error.contains(paths.user.to_str().unwrap()));
+}

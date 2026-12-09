@@ -21,7 +21,7 @@ pub fn key(arguments: &[OsString]) -> io::Result<u8> {
     }
     let path = match options {
         [] => secrets::local_user_identity_path()?,
-        [flag] if flag == "--system" => PathBuf::from(secrets::SYSTEM_IDENTITY),
+        [flag] if flag == "--system" => secrets::local_host_identity_path()?,
         [flag, path] if (flag == "-i" || flag == "--identity") && option_path(path) => {
             PathBuf::from(path)
         }
