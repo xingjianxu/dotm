@@ -16,6 +16,7 @@ export DOTM_COMPLETION_SENTINEL=$scratch/evaluated
 mkdir -p "$XDG_CONFIG_HOME/dotm"
 workspace=$scratch/workspace
 fallback=$scratch/fallback
+export DOTM_COMPLETION_WORKSPACE=$workspace
 mkdir -p "$workspace"/{hosts/{lab-nested,conflict,assets},features/{editor,assets},subdir} \
     "$fallback/hosts" "$scratch/outside"
 cat > "$workspace/hosts/lab.rb" <<'RUBY'
@@ -25,6 +26,8 @@ touch "$workspace/hosts/lab-nested/host.rb" "$workspace/hosts/lab spaced.rb" \
     "$workspace/hosts/conflict.rb" "$workspace/hosts/conflict/host.rb" \
     "$workspace/features/editor/feature.rb" "$workspace/features/desktop.rb" \
     "$workspace/import-source" "$workspace/identity.age" "$workspace/package.dotm" \
+    "$workspace/with space.age" "$workspace/literal*star.age" "$workspace/-" \
+    "$workspace/"$'two\nsegments.age' "$workspace/"$'with\ttab.age' \
     "$fallback/hosts/other.rb" "$workspace/-escaped-path" \
     "$workspace/hosts/-dash.rb" "$workspace/features/-tools.rb"
 ln -s lab.rb "$workspace/hosts/lab-link.rb"
@@ -41,6 +44,7 @@ complete_at() {
             set -g fish_complete_path "$argv[1]"
         end
         complete -c printf -l fixture-option
+        set -g DOTM_COMPLETION_MULTIPLE_DIRS "$DOTM_COMPLETION_WORKSPACE" /
         complete -C "$argv[2]"
     ' -- "$completion_dir" "$line" 2>"$scratch/stderr") || [[ -s $scratch/stderr ]]; then
         cat "$scratch/stderr" >&2
@@ -96,6 +100,9 @@ expect_candidates 'dotm config unset ' aur_user host jobs repo
 require_candidate 'dotm config set repo ' /
 require_candidate "dotm config set repo '$scratch/work'" "$workspace/"
 expect_candidates 'dotm config set repo import-s'
+require_candidate 'dotm config set repo $DOTM_COMPLETION_WORKSPACE/s' '$DOTM_COMPLETION_WORKSPACE/subdir/'
+require_candidate 'dotm config set repo "$DOTM_COMPLETION_WORKSPACE"/s' '$DOTM_COMPLETION_WORKSPACE/subdir/'
+expect_candidates 'dotm config set repo $DOTM_COMPLETION_MULTIPLE_DIRS/s'
 reject_candidate 'dotm config set aur_user ' root
 expect_candidates 'dotm key ' edit init public
 expect_candidates 'dotm key public --' --identity --system
@@ -130,17 +137,35 @@ expect_candidates 'dotm import --to-feature editor --' --as --host --sudo --user
 expect_candidates 'dotm import --host lab import-s'
 expect_candidates 'dotm import import-source import-s'
 require_candidate 'dotm import import-s' import-source
+expect_candidates 'dotm import -- '
+expect_candidates 'dotm import --as copy -- '
+require_candidate 'dotm import --to-host lab ' ./-escaped-path
+reject_candidate 'dotm import --to-host lab ' -escaped-path
 require_candidate 'dotm decrypt iden' identity.age
+require_candidate 'dotm decrypt ' ./-escaped-path
+reject_candidate 'dotm decrypt ' -escaped-path
 require_candidate 'dotm decrypt -i iden' identity.age
+require_candidate 'dotm decrypt --identity ' ./-escaped-path
+reject_candidate 'dotm decrypt --identity ' -escaped-path
+require_candidate 'dotm decrypt --identity escaped-pa' ./-escaped-path
+reject_candidate 'dotm decrypt --identity escaped-pa' -escaped-path
+require_candidate 'dotm decrypt --identity "with s' 'with space.age'
+require_candidate 'dotm decrypt --identity literal\*' 'literal*star.age'
+reject_candidate 'dotm decrypt --identity ' segments.age
+reject_candidate 'dotm decrypt --identity ' with
 require_candidate 'dotm decrypt --output iden' identity.age
+reject_candidate 'dotm decrypt --output ' -escaped-path
+reject_candidate 'dotm key public -i ' -escaped-path
 require_candidate 'dotm decrypt -- iden' identity.age
 require_candidate 'dotm decrypt -- -escaped' -escaped-path
 require_candidate 'dotm import --to-host lab -- -escaped' -escaped-path
 require_candidate 'dotm secret set --from-file iden' identity.age
+reject_candidate 'dotm secret set --from-file ' -escaped-path
 require_candidate 'dotm apply --bundle pack' package.dotm
 require_candidate 'dotm apply --bundle ' -
 expect_candidates 'dotm apply --bundle -' -
 expect_candidates 'dotm apply --host lab --bundle -'
+require_candidate 'dotm apply --host lab --bundle ' ./-
 reject_candidate 'dotm apply --host lab --bundle ' -
 reject_candidate 'dotm apply --sudo --bundle ' -
 
