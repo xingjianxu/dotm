@@ -1,7 +1,7 @@
 # Run makepkg from this directory inside a dotm source checkout.
 pkgname=dotm
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Build and apply host configuration bundles'
 arch=('x86_64')
 url='https://github.com/xingjianxu/dotm'
@@ -24,6 +24,8 @@ build() {
 
 package() {
     install -Dm755 "$srcdir/target/release/dotm" "$pkgdir/usr/bin/dotm"
+    install -Dm644 "$startdir/../../completions/dotm.fish" \
+        "$pkgdir/usr/share/fish/vendor_completions.d/dotm.fish"
     install -Dm644 "$startdir/sysusers.conf" \
         "$pkgdir/usr/lib/sysusers.d/dotm.conf"
     install -Dm644 "$startdir/tmpfiles.conf" \

@@ -6,6 +6,7 @@ use dotm::bundle::{BundleError, Cache};
 use dotm::config::{self, ConfigPaths, HostSource, WorkspaceSource};
 use dotm::state::StatePaths;
 
+mod completion_cli;
 mod import_cli;
 mod key_cli;
 mod plan_cli;
@@ -31,6 +32,9 @@ fn run() -> io::Result<u8> {
         eprintln!("{USAGE}");
         return Ok(2);
     };
+    if command == "__complete" {
+        return completion_cli::run(options);
+    }
     if command == "import" {
         return import_cli::run(options);
     }

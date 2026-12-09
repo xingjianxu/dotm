@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# With no argument, exercise Fish's normal loading of the installed completion.
+# With a directory, load only that project's completion in an isolated Fish.
+[[ $# -le 1 ]] || { echo "Usage: $0 [completion-directory]" >&2; exit 2; }
+completion_dir=
+if [[ $# == 1 ]]; then
+    completion_dir=$(realpath -m -- "$1")
+fi
+
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+export XDG_CONFIG_HOME=$scratch/config XDG_DATA_HOME=$scratch/data XDG_CACHE_HOME=$scratch/cache
+export DOTM_COMPLETION_SENTINEL=$scratch/evaluated
+mkdir -p "$XDG_CONFIG_HOME/dotm"
+workspace=$scratch/workspace
+fallback=$scratch/fallback
+mkdir -p "$workspace"/{hosts/{lab-nested,conflict,assets},features/{editor,assets},subdir} \
+    "$fallback/hosts" "$scratch/outside"
+cat > "$workspace/hosts/lab.rb" <<'RUBY'
+File.write(ENV.fetch("DOTM_COMPLETION_SENTINEL"), "evaluated")
+RUBY
+touch "$workspace/hosts/lab-nested/host.rb" "$workspace/hosts/lab spaced.rb" \
+    "$workspace/hosts/conflict.rb" "$workspace/hosts/conflict/host.rb" \
+    "$workspace/features/editor/feature.rb" "$workspace/features/desktop.rb" \
+    "$workspace/import-source" "$workspace/identity.age" "$workspace/package.dotm" \
+    "$fallback/hosts/other.rb"
+ln -s lab.rb "$workspace/hosts/lab-link.rb"
+
+fish_options=()
+if [[ -n $completion_dir ]]; then
+    fish_options+=(--no-config)
+fi
+
+complete_at() {
+    local line=$1 output
+    if ! output=$(fish "${fish_options[@]}" -c '
+        if test -n "$argv[1]"
+            set -g fish_complete_path "$argv[1]"
+        end
+        complete -c printf -l fixture-option
+        complete -C "$argv[2]"
+    ' -- "$completion_dir" "$line" 2>"$scratch/stderr") || [[ -s $scratch/stderr ]]; then
+        cat "$scratch/stderr" >&2
+        return 1
+    fi
+    printf '%s\n' "$output" | cut -f 1
+}
+
+expect_candidates() {
+    local line=$1 expected actual
+    shift
+    expected=$(printf '%s\n' "$@" | LC_ALL=C sort)
+    actual=$(complete_at "$line" | LC_ALL=C sort)
+    if [[ $actual != "$expected" ]]; then
+        printf 'Fish candidates for %q\nExpected:\n%s\nReceived:\n%s\n' "$line" "$expected" "$actual" >&2
+        return 1
+    fi
+}
+
+require_candidate() {
+    local line=$1 candidate=$2 actual
+    actual=$(complete_at "$line")
+    if ! grep -Fxq -- "$candidate" <<<"$actual"; then
+        printf 'Missing candidate %q for %q\n%s\n' "$candidate" "$line" "$actual" >&2
+        return 1
+    fi
+}
+
+reject_candidate() {
+    local line=$1 candidate=$2 actual
+    actual=$(complete_at "$line")
+    if grep -Fxq -- "$candidate" <<<"$actual"; then
+        printf 'Unexpected candidate %q for %q\n%s\n' "$candidate" "$line" "$actual" >&2
+        return 1
+    fi
+}
+
+cd "$workspace"
+expect_candidates 'dotm ' apply build config decrypt env import key plan secret
+expect_candidates 'dotm --' --help --version
+expect_candidates 'dotm build --' --host
+expect_candidates 'dotm plan --' --bundle --host --json --sudo
+expect_candidates 'dotm apply --host lab --' --bundle --host --json --sudo
+expect_candidates 'dotm plan --bundle - --' --json
+expect_candidates 'dotm config ' set unset
+expect_candidates 'dotm config set ' aur_user host jobs repo
+expect_candidates 'dotm config unset ' aur_user host jobs repo
+require_candidate 'dotm config set repo ' /
+require_candidate "dotm config set repo '$scratch/work'" "$workspace/"
+expect_candidates 'dotm config set repo import-s'
+reject_candidate 'dotm config set aur_user ' root
+expect_candidates 'dotm key ' edit init public
+expect_candidates 'dotm key public --' --identity --system
+expect_candidates 'dotm key public --system --'
+expect_candidates 'dotm env ' exec
+expect_candidates 'dotm env exec ' --
+require_candidate 'dotm env exec -- prin' printf
+expect_candidates 'dotm env exec -- printf --fixture-' --fixture-option
+expect_candidates 'dotm secret ' edit rekey set
+expect_candidates 'dotm secret set --' --from-file --host --system --user
+expect_candidates 'dotm secret edit --' --host --identity --system --user
+expect_candidates 'dotm secret rekey --system --' --host --identity
+
+expect_candidates 'dotm build --host ' lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm apply --host lab --host ' lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm config set host lab\ s' 'lab spaced'
+expect_candidates 'dotm import --to-feature ' desktop editor
+expect_candidates 'dotm import --to-host ' lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm import --host lab --as copy --' --sudo --to-feature --to-host --user
+expect_candidates 'dotm import --as --host --' --host --sudo --to-feature --to-host --user
+expect_candidates 'dotm import --secret token --' --host --sudo --to-host --user
+expect_candidates 'dotm import --to-feature editor --' --as --host --sudo --user
+expect_candidates 'dotm import --host lab import-s'
+expect_candidates 'dotm import import-source import-s'
+require_candidate 'dotm import import-s' import-source
+require_candidate 'dotm decrypt iden' identity.age
+require_candidate 'dotm decrypt -i iden' identity.age
+require_candidate 'dotm decrypt --output iden' identity.age
+require_candidate 'dotm decrypt -- iden' identity.age
+require_candidate 'dotm secret set --from-file iden' identity.age
+require_candidate 'dotm apply --bundle pack' package.dotm
+require_candidate 'dotm apply --bundle ' -
+reject_candidate 'dotm apply --host lab --bundle ' -
+reject_candidate 'dotm apply --sudo --bundle ' -
+
+printf 'repo = "%s"\n' "$fallback" > "$XDG_CONFIG_HOME/dotm/config.toml"
+cd "$workspace/subdir"
+expect_candidates 'dotm build --host ' lab lab-link lab-nested 'lab spaced'
+cd "$scratch/outside"
+expect_candidates 'dotm build --host ' other
+printf 'repo = [\n' > "$XDG_CONFIG_HOME/dotm/config.toml"
+expect_candidates 'dotm build --host '
+rm -- "$XDG_CONFIG_HOME/dotm/config.toml"
+cd "$scratch"
+expect_candidates 'dotm import --to-feature '
+test ! -e "$DOTM_COMPLETION_SENTINEL"
+printf '%s\n' 'Fish completion checks passed.'

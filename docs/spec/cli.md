@@ -40,6 +40,12 @@ dotm build --host lab
 | `key init`、`key edit`、`key public` | 在本机生成或编辑 age 私钥文件，或从中导出公钥。默认操作当前用户的密钥。 |
 | `secret set`、`secret edit`、`secret rekey` | 按当前公钥授权创建、编辑或重新加密指定的敏感项，并同步更新主机敏感项授权元数据。 |
 
+### Fish 补全
+
+安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。
+
+在 `--host`、`--to-host`、`--to-feature` 或 `config set host` 后按 Tab，可按工作区里的入口文件查找名称。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。补全只读取本地设置和文件元数据。
+
 ### dotm 自身的本地设置
 
 第一版提供以下可选设置。程序用 Rust 直接读取 TOML，纯目标机也能读取自己的设置。配置仓库中的主机和 feature 继续使用 Ruby。默认值足够时，两个 TOML 文件均可省略。
