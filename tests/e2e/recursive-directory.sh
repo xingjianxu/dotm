@@ -99,19 +99,21 @@ expect 0 git-import on_a "bash -s -- '$local_tree'" <<'A'
 set -euo pipefail
 for pair in 'editor editor-tree' 'remote remote-tree' 'empty empty-tree'; do
     read -r f source <<< "$pair"
-    [[ $(grep -c 'directory(' "features/$f.rb") -eq 1 ]]
-    grep -F "$source.dotm-tree.json" "features/$f.rb"
-    test -f "features/$f/$source.dotm-tree.json"
+    [[ $(grep -c 'directory(.*source:' "features/$f.rb") -eq 1 ]]
+    ! grep -F "metadata:" "features/$f.rb"
+    test ! -e "features/$f/$source.dotm-tree.json"
 done
-[[ $(grep -c '^file ' features/editor.rb) -eq 1 ]]
+grep -F 'mode: 0o600)' features/editor.rb
 test ! -e features/editor/editor-tree/generated
 [[ $(readlink features/editor/editor-tree/dir-link) == sub ]]
 git add hosts features
 git -c user.name=fixture -c user.email=fixture@example.invalid commit -qm 'imported directories'
 A
-expect 0 remove-live remote admin-a "sudo -n rm '$local_tree/retained'"
+expect 0 remove-live remote admin-a "sudo -n rm '$local_tree/retained' && sudo -n chmod 0644 '$local_tree/sub/private'"
 expect 0 import-again on_a "dotm import '$local_tree' features/editor.rb --sudo --as editor-tree"
 rg -F "$local_tree/retained" "$out/import-again.stdout"
+rg -F "Ruby 0600, source 0644" "$out/import-again.stdout"
+expect 0 restore-live-mode remote admin-a "sudo -n chmod 0600 '$local_tree/sub/private'"
 expect 0 retained on_a "git diff --exit-code && grep -Fx 'managed copy survives source removal' features/editor/editor-tree/retained"
 
 expect 0 conflicting-source remote admin-a "sudo -n bash -s -- '$local_tree'" <<'A'
@@ -128,7 +130,7 @@ expect 0 import-recovered on_a "dotm import '$local_tree' features/editor.rb --s
 # These are editable ordinary declarations. Apply an explicit owner/group to the entire source tree.
 expect 0 ownership-declaration on_a 'bash -s' <<'A'
 set -euo pipefail
-ruby -i -pe 'sub("metadata: ", "owner: 65534, group: 65534, metadata: ")' features/editor.rb
+ruby -i -pe 'sub("source: ", "owner: 65534, group: 65534, source: ")' features/editor.rb
 grep -F 'owner: 65534, group: 65534' features/editor.rb
 git add features/editor.rb
 git -c user.name=fixture -c user.email=fixture@example.invalid commit -qm 'declare tree ownership'
@@ -137,8 +139,8 @@ repo=$original-clone
 expect 0 clone remote a "git clone -q --no-local '$original' '$repo'"
 expect 0 clone-check on_a "bash -s" <<'A'
 set -euo pipefail
-test ! -e features/empty/empty-tree
-test ! -e features/editor/editor-tree/sub/empty
+test -f features/empty/empty-tree/.keep
+test -f features/editor/editor-tree/sub/empty/.keep
 test -f features/editor/editor-tree/.hidden
 test -f features/editor/editor-tree/sub/empty-file
 test ! -s features/editor/editor-tree/sub/empty-file
@@ -146,6 +148,12 @@ test ! -s features/editor/editor-tree/sub/empty-file
 [[ $(git ls-files -s features/editor/editor-tree/sub/private | cut -d' ' -f1) == 100644 ]]
 git ls-files -s features
 A
+expect 0 legacy-fixture on_a "printf '{}\n' > features/editor/editor-tree.dotm-tree.json"
+expect 2 legacy-build on_a 'dotm build --host lab'
+rg -F 'migrate' "$out/legacy-build.stderr"
+expect 2 legacy-import on_a "dotm import '$local_tree' features/editor.rb --sudo --as editor-tree"
+rg -F 'migrate' "$out/legacy-import.stderr"
+expect 0 remove-legacy-fixture on_a "rm features/editor/editor-tree.dotm-tree.json && test -z \"\$(git status --porcelain)\""
 expect 0 build on_a 'dotm build --host dotm-control --host lab'
 expect 0 build-repeat on_a 'dotm build --host dotm-control --host lab'
 expect 0 build-changes on_a 'bash -s' <<'A'
@@ -202,6 +210,7 @@ find "$t" "$2" "$3" -printf '%y %m %U %G %p %l\n' | sort
 [[ $(stat -c '%u:%g:%a' "$t/sub/private") == 65534:65534:600 ]]
 [[ $(stat -c '%u:%g:%a' "$t/zero") == 65534:65534:0 ]]
 [[ -f "$t/sub/empty-file" && ! -s "$t/sub/empty-file" ]]
+[[ ! -e "$t/sub/empty/.keep" ]]
 for link in absolute-link dangling dir-link; do
     test -L "$t/$link"
     [[ $(stat -c '%u:%g' "$t/$link") == 65534:65534 ]]

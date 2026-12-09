@@ -424,77 +424,99 @@ fn recursive_directory_expands_deterministic_candidates_with_context() {
         );
         assert_eq!(decl["target_user"], "alice");
         assert_eq!(decl["attributes"]["owner"]["$dotm"], "force");
-        assert_eq!(decl["attributes"]["group"], "users");
+        assert_eq!(decl["attributes"]["group"]["value"], "users");
         assert_eq!(decl["feature_calls"][0]["name"], "demo");
         assert_eq!(
             decl["source"],
             serde_json::json!({"path":"features/demo.rb","line":1})
         );
     }
-    assert_eq!(decls[0]["attributes"]["mode"], 0o701);
+    assert_eq!(decls[0]["attributes"]["mode"]["value"], 0o701);
     assert_eq!(decls[1]["content"]["bytes"], "AP8A");
     assert_eq!(decls[1]["content"]["priority"], "default");
     assert_eq!(
         decls[1]["content"]["origin"]["path"],
         "features/demo/tree/.bytes"
     );
-    assert_eq!(decls[1]["attributes"]["mode"], 0o630);
-    assert_eq!(decls[2]["attributes"]["mode"], 0o710);
+    assert_eq!(decls[1]["attributes"]["mode"]["value"], 0o644);
+    assert_eq!(decls[2]["attributes"]["mode"]["value"], 0o755);
     assert_eq!(decls[3]["attributes"]["to"]["value"], "../missing");
     assert_eq!(decls[3]["attributes"]["to"]["$dotm"], "default");
     assert!(decls[3]["attributes"].get("mode").is_none());
 }
 
 #[test]
-fn recursive_directory_restores_metadata_and_skips_excluded_contents() {
-    use std::os::unix::fs::PermissionsExt;
+fn recursive_directory_skips_only_empty_keep_files_and_normalizes_modes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
     put(
         root,
         "hosts/lab.rb",
-        "p = 'common/split.rb'; instance_eval(File.read(p), p, 1)",
+        "directory '/etc/demo', source: 'tree', file_mode: 0o640",
     );
-    put(
-        root,
-        "common/split.rb",
-        "directory '/etc/demo', source: 'tree'",
-    );
-    put(
-        root,
-        "common/tree.dotm-tree.json",
-        r#"{"version":1,"directories":{"":448,"empty":448,"empty/nested":0},"files":{"plain":384,"removed":0},"links":[],"excluded":["","private","pass"]}"#,
-    );
-    // No directory exists after a clone containing only the sidecar.
-    let result = evaluation(root, "lab");
-    let decls = result["declarations"].as_array().unwrap();
-    assert_eq!(decls.len(), 2);
-    assert_eq!(decls[1]["arguments"][0], "/etc/demo/empty/nested");
-    assert_eq!(decls[1]["attributes"]["mode"], 0);
+    let tree = root.join("hosts/lab/tree");
+    put(&tree, "empty/.keep", "");
+    put(&tree, "content/.keep", "actual content");
+    put(&tree, "executable", "script");
+    fs::set_permissions(tree.join("executable"), fs::Permissions::from_mode(0o751)).unwrap();
+    fs::create_dir(tree.join("links")).unwrap();
+    symlink("../executable", tree.join("links/.keep")).unwrap();
 
-    put(root, "common/tree/plain", [255]);
-    put(root, "common/tree/pass", "never read");
-    fs::set_permissions(
-        root.join("common/tree/pass"),
-        fs::Permissions::from_mode(0o000),
-    )
-    .unwrap();
-    put(root, "common/tree/private/new", "include");
     let result = evaluation(root, "lab");
-    let decls = result["declarations"].as_array().unwrap();
-    assert_eq!(decls.len(), 4);
-    assert_eq!(decls[2]["arguments"][0], "/etc/demo/plain");
-    assert_eq!(decls[2]["attributes"]["mode"], 0o600);
-    assert_eq!(decls[2]["content"]["bytes"], "/w==");
-    assert_eq!(decls[3]["arguments"][0], "/etc/demo/private/new");
+    let declarations = result["declarations"].as_array().unwrap();
+    let at = |suffix: &str| {
+        declarations
+            .iter()
+            .find(|declaration| declaration["arguments"][0] == format!("/etc/demo{suffix}"))
+            .unwrap()
+    };
+    assert_eq!(at("/empty")["attributes"]["mode"]["value"], 0o755);
+    assert_eq!(at("/executable")["attributes"]["mode"]["value"], 0o640);
+    assert_eq!(at("/content/.keep")["kind"], "file");
+    assert_eq!(at("/links/.keep")["kind"], "symlink");
+    assert!(
+        declarations
+            .iter()
+            .all(|item| item["arguments"][0] != "/etc/demo/empty/.keep")
+    );
+    assert!(
+        declarations
+            .iter()
+            .all(|item| item["attributes"].get("file_mode").is_none())
+    );
+
     let inspected = dotm::build::evaluate_for_import(root, "lab").unwrap();
     assert!(inspected.inputs.matches_workspace(root));
-    for decl in inspected.declarations {
-        if let Some(content) = decl.content {
+    for declaration in inspected.declarations {
+        if let Some(content) = declaration.content {
             assert!(
                 matches!(content.data, dotm::build::FileData::Plain { bytes } if bytes.is_empty())
             );
         }
+    }
+}
+
+#[test]
+fn recursive_directory_rejects_legacy_metadata_with_migration_path() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab/tree/file", "content");
+    for (options, legacy) in [
+        ("", "tree.dotm-tree.json"),
+        (", metadata: 'old.json'", "old.json"),
+    ] {
+        put(
+            root,
+            "hosts/lab.rb",
+            format!("directory '/etc/demo', source: 'tree'{options}"),
+        );
+        put(root, &format!("hosts/lab/{legacy}"), "{}");
+        let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+        assert!(
+            error.contains(legacy) && error.contains("migrate"),
+            "{error}"
+        );
     }
 }
 

@@ -1,5 +1,5 @@
 //! Expand a Ruby directory declaration and reproduce its input snapshot on cache lookup.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -18,67 +18,34 @@ use super::{
 };
 use crate::bundle::sha256;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct DirectoryMetadata {
-    pub version: u32,
-    pub directories: BTreeMap<String, u32>,
-    pub files: BTreeMap<String, u32>,
-    pub links: BTreeSet<String>,
-    pub excluded: BTreeSet<String>,
+pub const TREE_DIRECTORY_MODE: u32 = 0o755;
+
+pub fn tree_file_mode(worktree_mode: u32) -> u32 {
+    if worktree_mode & 0o100 == 0 {
+        0o644
+    } else {
+        0o755
+    }
 }
 
-impl DirectoryMetadata {
-    pub fn validate(&self) -> io::Result<()> {
-        if self.version != 1 {
-            return Err(io::Error::other("unsupported directory metadata version"));
-        }
-        if !self.directories.contains_key("") && !self.excluded.contains("") {
-            return Err(io::Error::other(
-                "directory metadata lacks the root directory",
-            ));
-        }
-        let mut kinds = BTreeSet::new();
-        for path in self
-            .directories
-            .keys()
-            .chain(self.files.keys())
-            .chain(&self.links)
-        {
-            if !kinds.insert(path) {
-                return Err(io::Error::other(format!(
-                    "conflicting metadata types for {path:?}"
-                )));
-            }
-        }
-        for path in kinds.into_iter().chain(&self.excluded) {
-            if !path.is_empty() && !valid_path(path) {
-                return Err(io::Error::other(format!(
-                    "invalid directory metadata path {path:?}"
-                )));
-            }
-            for parent in Path::new(path).ancestors().skip(1) {
-                let parent = parent.to_str().expect("UTF-8 metadata path");
-                if self.files.contains_key(parent) || self.links.contains(parent) {
-                    return Err(io::Error::other(format!(
-                        "non-directory metadata ancestor {parent:?}"
-                    )));
-                }
-            }
-        }
-        if self.files.contains_key("")
-            || self.links.contains("")
-            || self
-                .directories
-                .values()
-                .chain(self.files.values())
-                .any(|mode| *mode > 0o7777)
-        {
-            return Err(io::Error::other(
-                "invalid directory metadata mode or root type",
-            ));
-        }
-        Ok(())
+pub fn legacy_tree_path(source: &Path) -> PathBuf {
+    let mut name = source.as_os_str().to_owned();
+    name.push(".dotm-tree.json");
+    name.into()
+}
+
+pub fn legacy_tree_error(path: &Path) -> io::Error {
+    io::Error::other(format!(
+        "{}: legacy directory metadata; migrate permissions to Ruby and empty directories to .keep",
+        path.display()
+    ))
+}
+
+fn inherited(value: Value) -> Value {
+    if value.get("$dotm").is_some() {
+        value
+    } else {
+        json!({"$dotm": "default", "value": value})
     }
 }
 
@@ -89,34 +56,37 @@ fn valid_path(path: &str) -> bool {
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct TreeInput {
     source: String,
-    metadata: String,
-    explicit_metadata: bool,
     location: SourceLocation,
     inspect: bool,
     digest: String,
+    #[serde(skip)]
+    modes: (Option<u32>, Option<u32>),
 }
 
 impl Inputs {
-    /// Companion roots and sidecars owned by active recursive declarations, including
-    /// conventional sidecars that were absent during inspection.
-    pub fn directory_sources(&self) -> impl Iterator<Item = (&str, &str, &SourceLocation)> {
+    /// Companion roots owned by active recursive declarations.
+    pub fn directory_sources(&self) -> impl Iterator<Item = (&str, &SourceLocation)> {
         self.trees
             .iter()
-            .map(|tree| (tree.source.as_str(), tree.metadata.as_str(), &tree.location))
+            .map(|tree| (tree.source.as_str(), &tree.location))
+    }
+    /// Evaluated root and regular-file permissions for a Ruby recursive declaration.
+    pub fn directory_modes(
+        &self,
+        path: &str,
+        line: u64,
+    ) -> impl Iterator<Item = (Option<u32>, Option<u32>)> {
+        self.trees
+            .iter()
+            .filter(move |tree| tree.location.path == path && tree.location.line == line)
+            .map(|tree| tree.modes)
     }
 }
 
 impl TreeInput {
     pub(super) fn matches(&self, workspace: &Path) -> bool {
-        scan(
-            workspace,
-            &self.source,
-            &self.metadata,
-            self.explicit_metadata,
-            self.inspect,
-            |_, _| {},
-        )
-        .is_ok_and(|digest| digest == self.digest)
+        scan(workspace, &self.source, self.inspect, |_, _| {})
+            .is_ok_and(|digest| digest == self.digest)
     }
 }
 
@@ -130,102 +100,111 @@ pub(super) fn expand(
             evaluation.declarations.push(decl);
             continue;
         }
-        let [root, source, metadata, priority] = decl.arguments.as_slice() else {
+        let [root, source, priority] = decl.arguments.as_slice() else {
             return Err(io::Error::other("invalid directory source declaration"));
         };
         let source = source
             .as_str()
             .ok_or_else(|| io::Error::other("invalid directory source"))?;
-        let explicit_metadata = metadata.as_str();
-        let metadata = explicit_metadata
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{source}.dotm-tree.json"));
         let priority: Priority = serde_json::from_value(priority.clone())?;
         let path = root
             .as_str()
             .or_else(|| root["value"].as_str())
             .ok_or_else(|| io::Error::other("invalid directory target"))?;
-        let digest = scan(
-            workspace,
-            source,
-            &metadata,
-            explicit_metadata.is_some(),
-            inspect,
-            |relative, item| {
-                let target = if relative.is_empty() {
-                    path.to_owned()
+        let digest = scan(workspace, source, inspect, |relative, item| {
+            let target = if relative.is_empty() {
+                path.to_owned()
+            } else {
+                format!("{}/{relative}", path.trim_end_matches('/'))
+            };
+            let argument = if root.is_string() {
+                Value::from(target)
+            } else {
+                json!({"$dotm": root["$dotm"], "value": target})
+            };
+            let mut attributes = decl.attributes.clone();
+            let file_mode = attributes.remove("file_mode");
+            attributes.retain(|key, value| {
+                if matches!(key.as_str(), "owner" | "group")
+                    || (relative.is_empty() && key == "mode")
+                {
+                    *value = inherited(std::mem::take(value));
+                    true
                 } else {
-                    format!("{}/{relative}", path.trim_end_matches('/'))
-                };
-                let argument = if root.is_string() {
-                    Value::from(target)
-                } else {
-                    json!({"$dotm": root["$dotm"], "value": target})
-                };
-                let mut attributes = decl.attributes.clone();
-                if !relative.is_empty() {
-                    attributes.retain(|key, _| matches!(key.as_str(), "owner" | "group"));
+                    relative.is_empty()
                 }
-                let (kind, content) = match item {
-                    Item::Directory(mode) => {
-                        if let Some(mode) = mode {
-                            attributes.entry("mode".to_owned()).or_insert(mode.into());
-                        }
-                        ("directory", None)
-                    }
-                    Item::File(mode, bytes) => {
-                        attributes.insert("mode".to_owned(), mode.into());
-                        (
-                            "file",
-                            Some(FileContent {
-                                data: FileData::Plain { bytes },
-                                origin: ContentOrigin::Source {
-                                    path: format!("{source}/{relative}"),
-                                },
-                                priority,
-                            }),
-                        )
-                    }
-                    Item::Symlink(to) => {
-                        let to = match priority {
-                            Priority::Normal => Value::String(to),
-                            _ => json!({"$dotm": priority, "value": to}),
-                        };
-                        attributes.insert("to".to_owned(), to);
-                        ("symlink", None)
-                    }
-                };
-                evaluation.declarations.push(Declaration {
-                    kind: kind.to_owned(),
-                    arguments: vec![argument],
-                    attributes,
-                    target_user: decl.target_user.clone(),
-                    source: decl.source.clone(),
-                    feature_calls: decl.feature_calls.clone(),
-                    content,
-                });
-            },
-        )
+            });
+            let (kind, content) = match item {
+                Item::Directory => {
+                    attributes
+                        .entry("mode".to_owned())
+                        .or_insert_with(|| inherited(TREE_DIRECTORY_MODE.into()));
+                    ("directory", None)
+                }
+                Item::File(mode, bytes) => {
+                    attributes.insert(
+                        "mode".to_owned(),
+                        inherited(file_mode.unwrap_or_else(|| mode.into())),
+                    );
+                    (
+                        "file",
+                        Some(FileContent {
+                            data: FileData::Plain { bytes },
+                            origin: ContentOrigin::Source {
+                                path: format!("{source}/{relative}"),
+                            },
+                            priority,
+                        }),
+                    )
+                }
+                Item::Symlink(to) => {
+                    let to = match priority {
+                        Priority::Normal => Value::String(to),
+                        _ => json!({"$dotm": priority, "value": to}),
+                    };
+                    attributes.insert("to".to_owned(), to);
+                    ("symlink", None)
+                }
+            };
+            evaluation.declarations.push(Declaration {
+                kind: kind.to_owned(),
+                arguments: vec![argument],
+                attributes,
+                target_user: decl.target_user.clone(),
+                source: decl.source.clone(),
+                feature_calls: decl.feature_calls.clone(),
+                content,
+            });
+        })
         .map_err(|error| {
             io::Error::other(format!(
                 "{}:{}: directory source {source:?}: {error}",
                 decl.source.path, decl.source.line
             ))
         })?;
+        let declared_mode = |name: &str| {
+            let value = decl.attributes.get(name)?;
+            value
+                .get("value")
+                .unwrap_or(value)
+                .as_u64()?
+                .try_into()
+                .ok()
+        };
+        let modes = (declared_mode("mode"), declared_mode("file_mode"));
         evaluation.inputs.trees.push(TreeInput {
             source: source.to_owned(),
-            metadata,
-            explicit_metadata: explicit_metadata.is_some(),
             location: decl.source,
             inspect,
             digest,
+            modes,
         });
     }
     Ok(())
 }
 
 enum Item {
-    Directory(Option<u32>),
+    Directory,
     File(u32, Vec<u8>),
     Symlink(String),
 }
@@ -264,81 +243,34 @@ fn fd_path(file: &File) -> PathBuf {
 fn scan(
     workspace: &Path,
     source: &str,
-    sidecar: &str,
-    explicit_metadata: bool,
     inspect: bool,
     emit: impl FnMut(&str, Item),
 ) -> io::Result<String> {
     let workspace = File::open(workspace)?;
-    if Path::new(sidecar).starts_with(source) {
-        return Err(io::Error::other(
-            "directory metadata must be outside the source tree",
-        ));
+    let legacy = legacy_tree_path(Path::new(source));
+    if open_below(&workspace, legacy.to_str().expect("UTF-8 path"))?.is_some() {
+        return Err(legacy_tree_error(&legacy));
     }
-
-    let mut hash = Sha256::new();
-    let metadata = match open_below(&workspace, sidecar)? {
-        Some(file) => {
-            if !file.metadata()?.is_file() {
-                return Err(io::Error::other(format!(
-                    "{sidecar}: expected regular directory metadata file"
-                )));
-            }
-            let bytes = fs::read(fd_path(&file))?;
-            hash.update(Sha256::digest(&bytes));
-            let metadata: DirectoryMetadata = serde_json::from_slice(&bytes)
-                .map_err(|error| io::Error::other(format!("{sidecar}: {error}")))?;
-            metadata
-                .validate()
-                .map_err(|error| io::Error::other(format!("{sidecar}: {error}")))?;
-            Some(metadata)
-        }
-        None if explicit_metadata => {
-            return Err(io::Error::other(format!(
-                "missing directory metadata: {sidecar}"
-            )));
-        }
-        None => None,
-    };
     let root = open_below(&workspace, source)?;
     if let Some(file) = &root {
         if !file.metadata()?.is_dir() {
             return Err(io::Error::other("source root must be a real directory"));
         }
-    } else if metadata.is_none() && !inspect {
+    } else if !inspect {
         return Err(io::Error::other("missing directory source"));
     }
-
-    // Git does not store directories. Merge virtual names from the sidecar into
-    // the physical listing at every level, including below an excluded parent.
-    let mut virtual_children = BTreeMap::<String, BTreeSet<String>>::new();
-    if let Some(metadata) = &metadata {
-        for path in metadata.directories.keys() {
-            let mut parent = Path::new(path.as_str());
-            while let Some(name) = parent.file_name() {
-                let dir = parent.parent().expect("relative child");
-                virtual_children
-                    .entry(dir.to_str().unwrap().to_owned())
-                    .or_default()
-                    .insert(name.to_str().unwrap().to_owned());
-                parent = dir;
-            }
-        }
-    }
     let mut scanner = Scanner {
-        metadata,
-        virtual_children,
         inspect,
-        hash,
+        hash: Sha256::new(),
         emit,
     };
+    // Separate snapshots produced before directory metadata was removed.
+    scanner.hash.update(b"ruby-directory-v1");
     scanner.walk("", root)?;
     Ok(format!("{:x}", scanner.hash.finalize()))
 }
 
 struct Scanner<F> {
-    metadata: Option<DirectoryMetadata>,
-    virtual_children: BTreeMap<String, BTreeSet<String>>,
     inspect: bool,
     hash: Sha256,
     emit: F,
@@ -347,96 +279,64 @@ struct Scanner<F> {
 impl<F: FnMut(&str, Item)> Scanner<F> {
     fn walk(&mut self, relative: &str, file: Option<File>) -> io::Result<()> {
         let Some(file) = file else {
-            return self.directory(relative, None, None);
+            return self.directory(relative, None);
         };
         let stat = file.metadata()?;
-        let raw_mode = stat.mode() & 0o7777;
         if stat.is_dir() {
-            return self.directory(relative, Some(file), Some(raw_mode));
-        }
-        if self
-            .metadata
-            .as_ref()
-            .is_some_and(|m| m.excluded.contains(relative))
-        {
-            self.record(("excluded", relative, stat.mode()))?;
+            self.directory(relative, Some(file))
         } else if stat.is_file() {
+            if Path::new(relative)
+                .file_name()
+                .is_some_and(|name| name == ".keep")
+                && stat.len() == 0
+            {
+                return self.record(("keep", relative));
+            }
             let bytes = if self.inspect {
                 Vec::new()
             } else {
                 fs::read(fd_path(&file))?
             };
-            self.record(("file", relative, raw_mode, sha256(&bytes)))?;
-            let mode = self
-                .metadata
-                .as_ref()
-                .and_then(|m| m.files.get(relative))
-                .copied()
-                .unwrap_or(raw_mode);
+            let mode = tree_file_mode(stat.mode());
+            self.record(("file", relative, mode, sha256(&bytes)))?;
             (self.emit)(relative, Item::File(mode, bytes));
+            Ok(())
         } else if stat.is_symlink() {
             let target = readlinkat(&file, "")?
                 .into_string()
                 .map_err(|_| io::Error::other("symlink target must be UTF-8"))?;
             self.record(("link", relative, &target))?;
             (self.emit)(relative, Item::Symlink(target));
+            Ok(())
         } else {
-            return Err(io::Error::other("unsupported source entry type"));
+            Err(io::Error::other(format!(
+                "{relative}: unsupported source entry type"
+            )))
         }
-        Ok(())
     }
 
-    fn directory(
-        &mut self,
-        relative: &str,
-        file: Option<File>,
-        raw_mode: Option<u32>,
-    ) -> io::Result<()> {
-        self.record(("dir", relative, raw_mode))?;
-        let metadata = self.metadata.as_ref();
-        if !metadata.is_some_and(|m| m.excluded.contains(relative)) {
-            let mode = metadata
-                .and_then(|m| m.directories.get(relative))
-                .copied()
-                .or(raw_mode);
-            if mode.is_none() && !(self.inspect && relative.is_empty()) {
-                return Err(io::Error::other(format!(
-                    "missing directory mode for virtual ancestor {relative:?}"
-                )));
-            }
-            (self.emit)(relative, Item::Directory(mode));
-        }
-        let mut children = BTreeMap::new();
-        if let Some(names) = self.virtual_children.remove(relative) {
-            children.extend(names.into_iter().map(|name| (name, false)));
-        }
-        if let Some(dir) = &file {
-            for entry in fs::read_dir(fd_path(dir))? {
-                let name = entry?
+    fn directory(&mut self, relative: &str, file: Option<File>) -> io::Result<()> {
+        self.record(("dir", relative, file.is_some()))?;
+        (self.emit)(relative, Item::Directory);
+        let Some(dir) = file else { return Ok(()) };
+        let mut names = BTreeSet::new();
+        for entry in fs::read_dir(fd_path(&dir))? {
+            names.insert(
+                entry?
                     .file_name()
                     .into_string()
-                    .map_err(|_| io::Error::other("tree entry name must be UTF-8"))?;
-                children.insert(name, true);
-            }
+                    .map_err(|_| io::Error::other("directory entry name must be UTF-8"))?,
+            );
         }
-        for (name, physical) in children {
+        for name in names {
             let child = if relative.is_empty() {
                 name.clone()
             } else {
                 format!("{relative}/{name}")
             };
-            let fd = if physical {
-                Some(File::from(openat(
-                    file.as_ref().expect("physical parent"),
-                    name.as_str(),
-                    FLAGS,
-                    Mode::empty(),
-                )?))
-            } else {
-                None
-            };
-            self.walk(&child, fd)
-                .map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))?;
+            let fd = openat(&dir, name.as_str(), FLAGS, Mode::empty())
+                .map_err(|error| io::Error::other(format!("{child}: {error}")))?;
+            self.walk(&child, Some(File::from(fd)))?;
         }
         Ok(())
     }

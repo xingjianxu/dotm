@@ -399,7 +399,7 @@ fn systemd_units_require_the_systemd_capability() {
 }
 
 #[test]
-fn recursive_directory_cache_checks_membership_modes_bytes_links_and_metadata() {
+fn recursive_directory_cache_checks_membership_modes_bytes_links_and_legacy_rejection() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
@@ -427,12 +427,16 @@ fn recursive_directory_cache_checks_membership_modes_bytes_links_and_metadata() 
     changed();
     fs::remove_file(tree.join("new")).unwrap();
     changed();
-    put(
-        root,
-        "hosts/lab/tree.dotm-tree.json",
-        r#"{"version":1,"directories":{"":448,"empty":384},"files":{"first":0},"links":[],"excluded":[]}"#,
-    );
+    put(&tree, "new-empty/.keep", "");
     changed();
+    put(root, "hosts/lab/tree.dotm-tree.json", "{}");
+    for cached in [false, true] {
+        let rejected = build(root, home.path(), cached);
+        assert!(!rejected.status.success());
+        if !cached {
+            assert!(String::from_utf8_lossy(&rejected.stderr).contains("migrate"));
+        }
+    }
 }
 
 #[test]

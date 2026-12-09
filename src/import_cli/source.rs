@@ -91,7 +91,7 @@ pub(super) enum EntryKind {
 pub(super) struct FileStamp {
     device: u64,
     inode: u64,
-    size: u64,
+    pub size: u64,
     modified: (i64, i64),
     changed: (i64, i64),
     pub mode: u32,

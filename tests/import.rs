@@ -101,7 +101,14 @@ fn directory_import_keeps_modes_and_link_targets_without_copying_generated_files
         serde_json::to_value(entry("run").content.as_ref().unwrap()).unwrap()["bytes"],
         "AP8K"
     );
-    assert_eq!(entry("run").attributes["mode"], 0o751);
+    assert!(
+        declarations
+            .iter()
+            .any(
+                |declaration| declaration.arguments[0] == root.join("tree/run").to_str().unwrap()
+                    && declaration.attributes["mode"] == 0o751
+            )
+    );
     assert_eq!(entry("alias").attributes["to"], "run");
     assert_eq!(entry("link-dir").kind, "symlink");
     assert_eq!(entry("link-dir").attributes["to"], "sub");
@@ -493,20 +500,21 @@ fn a_tree_uses_one_editable_declaration_and_survives_a_git_clone() {
         &["hosts/lab.rb", "--as", "assets/v1"],
     ));
     let ruby = fs::read_to_string(repo.join("hosts/lab.rb")).unwrap();
-    assert_eq!(ruby.lines().count(), 2, "{ruby}");
-    assert!(ruby.contains("directory(") && ruby.contains("metadata:"));
+    assert!(ruby.contains("directory(") && !ruby.contains("metadata:"));
+    assert!(!repo.join("hosts/lab/assets/v1.dotm-tree.json").exists());
     assert_eq!(
         fs::read_link(repo.join("hosts/lab/assets/v1/current")).unwrap(),
         Path::new("bin/tool")
     );
     let checkout = temp.path().join("clone");
     clone_committed(&repo, &checkout);
-    assert!(!checkout.join("hosts/lab/assets/v1/empty").exists());
+    assert!(checkout.join("hosts/lab/assets/v1/empty/.keep").is_file());
     let built = build::evaluate(&checkout, "lab").unwrap();
     let mode = |name: &str| {
         built
             .declarations
             .iter()
+            .rev()
             .find(|d| d.arguments[0] == origin.join(name).to_str().unwrap())
             .unwrap()
             .attributes["mode"]
@@ -517,12 +525,22 @@ fn a_tree_uses_one_editable_declaration_and_survives_a_git_clone() {
         (mode("bin/tool"), mode("private"), mode("empty")),
         (0o751, 0o600, 0o700)
     );
+    fs::set_permissions(origin.join("bin/tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(origin.join("bin/tool"), "updated").unwrap();
     fs::remove_file(origin.join("private")).unwrap();
     fs::remove_file(origin.join("current")).unwrap();
     symlink("missing", origin.join("current")).unwrap();
     put(&origin, "added", "v2");
     let stdout = success(import(&checkout, &origin, &["hosts/lab.rb"]));
     assert!(stdout.contains("private"), "{stdout}");
+    assert!(
+        stdout.contains("0751") && stdout.contains("0755"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fs::read(checkout.join("hosts/lab/assets/v1/bin/tool")).unwrap(),
+        b"updated"
+    );
     assert_eq!(
         ruby,
         fs::read_to_string(checkout.join("hosts/lab.rb")).unwrap()
@@ -611,7 +629,7 @@ fn a_legacy_import_keeps_its_handwritten_declarations_and_companions() {
     assert!(declarations.starts_with(&ruby));
     assert_eq!(declarations.lines().count(), 3);
     let built = build::evaluate(&repo, "lab").unwrap();
-    assert_eq!(built.declarations.len(), 3);
+    assert_eq!(built.declarations.len(), 5);
     assert_eq!(built.declarations[0].attributes["mode"], 0o710);
     success(import(&repo, &tree, &["hosts/lab.rb"]));
     assert_eq!(
@@ -774,7 +792,9 @@ fn partial_import_records_source_modes_of_new_ancestors_after_a_clone() {
         let decl = built
             .declarations
             .iter()
-            .find(|d| d.arguments[0] == tree.join(name).to_str().unwrap())
+            .find(|d| {
+                d.arguments[0] == tree.join(name).to_str().unwrap() && d.attributes["mode"].is_u64()
+            })
             .unwrap();
         assert_eq!(decl.attributes["mode"], mode, "{name}");
     }
@@ -796,4 +816,164 @@ fn a_different_destination_file_reports_the_tree_which_already_owns_the_child() 
         assert!(!repo.join("hosts/lab/incoming.rb").exists());
         assert_eq!(fs::read(repo.join("hosts/lab/tree/a")).unwrap(), b"before");
     }
+}
+
+#[test]
+fn reimport_combines_manual_ownership_with_the_generated_mode() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("tree");
+    let private = tree.join("private");
+    put(&tree, "private", "first");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+    put(
+        &repo,
+        "hosts/lab.rb",
+        format!("file {private:?}, owner: 0\n"),
+    );
+    success(import(&repo, &tree, &["hosts/lab.rb"]));
+    let ruby = fs::read_to_string(repo.join("hosts/lab.rb")).unwrap();
+    assert!(ruby.contains("mode: 0o600"));
+    fs::write(&private, "second").unwrap();
+    success(import(&repo, &tree, &["hosts/lab.rb"]));
+    assert_eq!(fs::read_to_string(repo.join("hosts/lab.rb")).unwrap(), ruby);
+    assert_eq!(
+        fs::read(repo.join("hosts/lab/tree/private")).unwrap(),
+        b"second"
+    );
+}
+
+#[test]
+fn an_imported_keep_can_become_an_empty_marker() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("tree");
+    put(&repo, "hosts/lab.rb", "");
+    put(&tree, "sub/.keep", "regular payload");
+    fs::set_permissions(tree.join("sub/.keep"), fs::Permissions::from_mode(0o644)).unwrap();
+    put(&tree, "sub/ordinary", "sibling");
+    success(import(&repo, &tree, &["hosts/lab.rb"]));
+    fs::write(tree.join("sub/.keep"), "").unwrap();
+    let stdout = success(import(&repo, &tree, &["hosts/lab.rb"]));
+    assert!(!stdout.contains("missing from import source"), "{stdout}");
+    assert_eq!(
+        fs::read(repo.join("hosts/lab/tree/sub/.keep")).unwrap(),
+        b""
+    );
+    let built = build::evaluate(&repo, "lab").unwrap();
+    assert!(
+        built
+            .declarations
+            .iter()
+            .all(|d| d.arguments[0] != tree.join("sub/.keep").to_str().unwrap())
+    );
+    fs::remove_file(tree.join("sub/.keep")).unwrap();
+    symlink("ordinary", tree.join("sub/.keep")).unwrap();
+    success(import(&repo, &tree, &["hosts/lab.rb"]));
+    assert_eq!(
+        fs::read_link(repo.join("hosts/lab/tree/sub/.keep")).unwrap(),
+        Path::new("ordinary")
+    );
+}
+
+#[test]
+fn reimport_rejects_a_retained_copy_that_conflicts_with_a_new_content_declaration() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("tree");
+    put(&repo, "hosts/lab.rb", "");
+    put(&tree, "private", "before");
+    put(&tree, "ordinary", "retained on failure");
+    success(import(&repo, &tree, &["hosts/lab.rb"]));
+    let entry = repo.join("hosts/lab.rb");
+    let ruby = format!(
+        "{}file {:?}, content: 'from Ruby'\n",
+        fs::read_to_string(&entry).unwrap(),
+        tree.join("private")
+    );
+    fs::write(&entry, &ruby).unwrap();
+    fs::remove_file(tree.join("private")).unwrap();
+    put(&tree, "ordinary", "changed");
+    let result = import(&repo, &tree, &["hosts/lab.rb"]);
+    assert_eq!(result.status.code(), Some(4));
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        message.contains("private") && message.contains("hosts/lab.rb:"),
+        "{message}"
+    );
+    assert_eq!(fs::read_to_string(&entry).unwrap(), ruby);
+    assert_eq!(
+        fs::read(repo.join("hosts/lab/tree/ordinary")).unwrap(),
+        b"retained on failure"
+    );
+}
+
+#[test]
+fn import_reserves_the_migration_path_of_an_active_recursive_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let origin = temp.path().join("origin");
+    let ruby = "directory '/target', source: 'tree'\n";
+    put(&repo, "hosts/lab.rb", ruby);
+    put(&repo, "hosts/lab/tree/data", "working source");
+    put(&origin, "tree.dotm-tree.json", "{}");
+    let result = import(
+        &repo,
+        &origin.join("tree.dotm-tree.json"),
+        &["hosts/lab.rb"],
+    );
+    assert_eq!(result.status.code(), Some(4));
+    assert!(!repo.join("hosts/lab/tree.dotm-tree.json").exists());
+    assert_eq!(fs::read_to_string(repo.join("hosts/lab.rb")).unwrap(), ruby);
+    build::evaluate(&repo, "lab").unwrap();
+}
+
+#[test]
+fn reimport_reports_a_missing_path_with_an_independent_static_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("tree");
+    let private = tree.join("private");
+    put(
+        &repo,
+        "hosts/lab.rb",
+        format!("file {private:?}, source: 'outside'\n"),
+    );
+    put(&repo, "hosts/lab/outside", "before");
+    put(&tree, "private", "imported");
+    put(&tree, "ordinary", "ordinary");
+    success(import(&repo, &tree, &["hosts/lab.rb"]));
+    fs::remove_file(&private).unwrap();
+    let stdout = success(import(&repo, &tree, &["hosts/lab.rb"]));
+    assert!(
+        stdout.contains(&format!(
+            "Retained {}: missing from import source",
+            private.display()
+        )),
+        "{stdout}"
+    );
+    assert_eq!(
+        fs::read(repo.join("hosts/lab/outside")).unwrap(),
+        b"imported"
+    );
+}
+
+#[test]
+fn reimport_reports_evaluated_ruby_permissions_only_when_different() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("tree");
+    let private = tree.join("private");
+    put(
+        &repo,
+        "hosts/lab.rb",
+        format!("p = 0o640\ndirectory {tree:?}, source: 'tree', file_mode: p\n"),
+    );
+    put(&tree, "private", "first");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o640)).unwrap();
+    let stdout = success(import(&repo, &tree, &["hosts/lab.rb"]));
+    assert!(!stdout.contains("permissions:"), "{stdout}");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+    let stdout = success(import(&repo, &tree, &["hosts/lab.rb"]));
+    assert!(stdout.contains("Ruby 0640, source 0600"), "{stdout}");
 }

@@ -28,6 +28,7 @@
 | [#13 从本机或 SSH 导入文件、目录和链接并维护 imports.rb](https://github.com/xingjianxu/dotm/issues/13) | [#8](https://github.com/xingjianxu/dotm/issues/8) |
 | [#57 导入配置直接写入用户指定的 Ruby 文件](https://github.com/xingjianxu/dotm/issues/57) | [#13](https://github.com/xingjianxu/dotm/issues/13)、[#20](https://github.com/xingjianxu/dotm/issues/20) |
 | [#59 递归部署目录并用一条声明导入目录树](https://github.com/xingjianxu/dotm/issues/59) | [#57](https://github.com/xingjianxu/dotm/issues/57) |
+| [#61 整目录导入使用 Ruby 权限与 .keep](https://github.com/xingjianxu/dotm/issues/61) | [#59](https://github.com/xingjianxu/dotm/issues/59) |
 
 ## Arch 系统资源
 

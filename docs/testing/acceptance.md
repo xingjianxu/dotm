@@ -84,6 +84,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 强制值与排序 | 两个相同 `mkforce` 值合并；不同属性可分别强制；同属性或类型的不同强制值在修改前报错。`PATH` 的 `prepend`/`append` 配合 `mkfirst`/`mklast` 保持同组相对顺序并去重。 |
 | pacman、paru（AUR）、账号、systemd | 验证官方包只补装缺少项、不触发 `-Sy` 和全系统升级，正确识别 package group 与 `provides`，索引过期或包冲突时报错提示执行 `pacman -Syu`。验证 `aur_packages` 降权至 `aur_user` 调用 `paru` 补装缺失 AUR 包、已安装外部包跳过、缺少 `paru` 或无有效非 `root` 构建账号时预检报错，且与 `packages` 重名时构建报错。只创建显式声明的用户，复用已有用户时仍校正 `linger`。独立核实 `systemd_unit` 省略 `scope` 的推断、unit/drop-in 路径变更触发按管理器合并 `daemon-reload` 及运行状态。 |
 | 普通导入 | 通过 `dotm import <来源> <目标.rb>` 导入四种标准入口、新建的拆分文件及两个 feature 共用的声明。检查源路径、模式、相对链接和目录层级，重复导入只更新静态源文件。核对 ERB 和生成内容的跳过报告，验证条件歧义与同名冲突给出位置且保留声明和源文件，使用 `--as` 重试。 |
+| 整目录导入和 Git 克隆 | 在本机和 SSH 导入同批档案，提交并全新克隆后在 Arch 双机预览和应用。核对普通文件、链接、空目录、Ruby 权限例外和覆写顺序。空 `.keep` 仅保留目录，配套目录旁没有旧 JSON。来源权限漂移及缺项有报告，旧格式与冲突在写入前停止。 |
 | 敏感导入 | 在 Arch 本机和 SSH 入口验证 `--sudo` 读取受保护文件，使用 `--secret` 将整份敏感文件导入主机入口或主机目录中的拆分声明。检查源端加密、主机归属和目标解密部署，验证不明确归属的目标路径被拒绝。 |
 | 导入命令、构建与补全 | 核对帮助和 Fish 的两个位置参数。检验额外的 `imports.rb` 不会自动求值或影响缓存；显式执行拆分文件后，编辑它或引用的配套源应在下次构建生效。 |
 | 敏感数据与授权元数据 | 使用 `secret set`、`secret edit` 写入密文并核对 `hosts/<host>/secrets/metadata.json` 的排序公钥和密文摘要。混用经典 X25519 与原生后量子接收方时，写入失败并保留原文件。修改授权或使用不匹配的密文摘要后验证 `build` 离线检测授权变化并报错要求 `rekey`，`rekey` 后通过。用户作用域缺少值时构建报错；显式用户公钥缺失不回退；对 `secret(...)` 调用字符串方法构建期报错。远程预览、冲突及失败结果均不输出敏感正文。 |
