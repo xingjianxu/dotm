@@ -50,7 +50,26 @@ function __dotm_seen
             contains -- positional $argv; and return 0
         end
     end
-    set -q option[1]; and contains -- option-value $argv
+    if set -q option[1]
+        contains -- option-value $argv; or contains -- "value-of:$option" $argv
+        return
+    end
+    return 1
+end
+
+function __dotm_options
+    # Fish also recognizes attached values and offers new options while a value
+    # is pending. dotm requires a separate token for every option value.
+    set -l current (commandline -cot)
+    if not string match -q -- '-*' "$current"
+        return 0
+    end
+    not string match -q -- '-*=*' "$current"; and not __dotm_seen option-value
+end
+
+function __dotm_file_operand
+    set -l current (commandline -cot)
+    __dotm_seen --; or not string match -q -- '-*' "$current"
 end
 
 function __dotm_workspace_names
@@ -99,10 +118,12 @@ complete -c dotm -n __dotm_at -a key -d 'Manage age identities'
 complete -c dotm -n __dotm_at -a plan -d 'Preview configuration changes'
 complete -c dotm -n __dotm_at -a secret -d 'Manage encrypted configuration items'
 
-complete -c dotm -n '__dotm_command build plan apply; and not __dotm_seen bundle-stdin' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
-complete -c dotm -n '__dotm_command plan apply; and not __dotm_seen --bundle' -l bundle -rF -a '(__dotm_bundle_stdin)' -d 'Select a bundle by digest or path'
-complete -c dotm -n '__dotm_command plan apply; and not __dotm_seen --json' -l json -d 'Print JSON'
-complete -c dotm -n '__dotm_command plan apply; and not __dotm_seen --sudo bundle-stdin' -l sudo -d 'Use elevated permissions on the target'
+complete -c dotm -n '__dotm_options; and __dotm_command build plan apply; and not __dotm_seen bundle-stdin' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c dotm -n '__dotm_command build; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' -l bundle -rF -a '(__dotm_bundle_stdin)' -d 'Select a bundle by digest or path'
+complete -c dotm -n '__dotm_command plan apply; and __dotm_seen value-of:--bundle; and not __dotm_options' -a '(__dotm_bundle_stdin)'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --json' -l json -d 'Print JSON'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --sudo bundle-stdin' -l sudo -d 'Use elevated permissions on the target'
 
 complete -c dotm -n '__dotm_at config' -a set -d 'Set a local setting'
 complete -c dotm -n '__dotm_at config' -a unset -d 'Remove a local setting'
@@ -115,31 +136,34 @@ complete -c dotm -n '__dotm_at env' -a exec -d 'Run a program'
 complete -c dotm -n '__dotm_at env exec' -a -- -d 'Start the program and its arguments'
 complete -c dotm -n '__dotm_action env exec; and __dotm_seen --' -a '(__dotm_exec)'
 
-complete -c dotm -n '__dotm_command import; and not __dotm_seen --host positional option-value' -F
-complete -c dotm -n '__dotm_command import; and not __dotm_seen -- --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Read from a remote host'
-complete -c dotm -n '__dotm_command import; and not __dotm_seen -- --to-host --to-feature' -l to-host -x -a '(__dotm_workspace_names hosts)' -d 'Import into a host'
-complete -c dotm -n '__dotm_command import; and not __dotm_seen -- --to-host --to-feature --secret' -l to-feature -x -a '(__dotm_workspace_names features)' -d 'Import into a feature'
-complete -c dotm -n '__dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(if not __dotm_seen --host; __fish_complete_users; end)' -d 'Account on the source host'
-complete -c dotm -n '__dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative destination name'
-complete -c dotm -n '__dotm_command import; and not __dotm_seen -- --secret --as --to-feature' -l secret -x -d 'Import as an encrypted item'
-complete -c dotm -n '__dotm_command import; and not __dotm_seen -- --sudo' -l sudo -d 'Use elevated permissions on the source'
+complete -c dotm -n '__dotm_command import; and not __dotm_seen --host positional option-value; and __dotm_file_operand' -F
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Read from a remote host'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --to-host --to-feature' -l to-host -x -a '(__dotm_workspace_names hosts)' -d 'Import into a host'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --to-host --to-feature --secret' -l to-feature -x -a '(__dotm_workspace_names features)' -d 'Import into a feature'
+complete -c dotm -n '__dotm_command import; and not __dotm_options; and __dotm_seen value-of:--host value-of:--to-host' -a '(__dotm_workspace_names hosts)'
+complete -c dotm -n '__dotm_command import; and not __dotm_options; and __dotm_seen value-of:--to-feature' -a '(__dotm_workspace_names features)'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(if not __dotm_seen --host; __fish_complete_users; end)' -d 'Account on the source host'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative destination name'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as --to-feature' -l secret -x -d 'Import as an encrypted item'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --sudo' -l sudo -d 'Use elevated permissions on the source'
 
 complete -c dotm -n '__dotm_at key; or __dotm_at decrypt; or __dotm_at secret' -s h -l help -d 'Show help'
 complete -c dotm -n '__dotm_at key' -a init -d 'Generate an age identity'
 complete -c dotm -n '__dotm_at key' -a edit -d 'Edit an age identity'
 complete -c dotm -n '__dotm_at key' -a public -d 'Print age recipients'
-complete -c dotm -n '__dotm_action key init edit public; and not __dotm_seen --system -i --identity' -l system -d 'Use the system identity'
-complete -c dotm -n '__dotm_action key init edit public; and not __dotm_seen --system -i --identity' -o i -l identity -rF -d 'Use a specific identity file'
+complete -c dotm -n '__dotm_options; and __dotm_action key init edit public; and not __dotm_seen --system -i --identity' -l system -d 'Use the system identity'
+complete -c dotm -n '__dotm_options; and __dotm_action key init edit public; and not __dotm_seen --system -i --identity' -o i -l identity -rF -d 'Use a specific identity file'
 
-complete -c dotm -n '__dotm_command decrypt; and not __dotm_seen positional option-value' -F
-complete -c dotm -n '__dotm_command decrypt; and not __dotm_seen -- -i --identity' -o i -l identity -rF -d 'Use a specific identity file'
-complete -c dotm -n '__dotm_command decrypt; and not __dotm_seen -- -o --output' -o o -l output -rF -d 'Write plaintext to a file'
+complete -c dotm -n '__dotm_command decrypt; and not __dotm_seen positional option-value; and __dotm_file_operand' -F
+complete -c dotm -n '__dotm_options; and __dotm_command decrypt; and not __dotm_seen -- -i --identity' -o i -l identity -rF -d 'Use a specific identity file'
+complete -c dotm -n '__dotm_options; and __dotm_command decrypt; and not __dotm_seen -- -o --output' -o o -l output -rF -d 'Write plaintext to a file'
 
 complete -c dotm -n '__dotm_at secret' -a set -d 'Create or replace a secret'
 complete -c dotm -n '__dotm_at secret' -a edit -d 'Edit a secret'
 complete -c dotm -n '__dotm_at secret' -a rekey -d 'Re-encrypt a secret for its current recipients'
-complete -c dotm -n '__dotm_action secret set edit rekey; and not __dotm_seen -- --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
-complete -c dotm -n '__dotm_action secret set edit rekey; and not __dotm_seen -- --system --user' -l system -d 'Select a system secret'
-complete -c dotm -n '__dotm_action secret set edit rekey; and not __dotm_seen -- --system --user' -l user -x -d 'Select a user secret'
-complete -c dotm -n '__dotm_action secret set; and not __dotm_seen -- --from-file' -l from-file -rF -d 'Read plaintext from a file'
-complete -c dotm -n '__dotm_action secret edit rekey; and not __dotm_seen -- -i --identity' -o i -l identity -rF -d 'Use a specific identity file'
+complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; and not __dotm_seen -- --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c dotm -n '__dotm_action secret set edit rekey; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
+complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; and not __dotm_seen -- --system --user' -l system -d 'Select a system secret'
+complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; and not __dotm_seen -- --system --user' -l user -x -d 'Select a user secret'
+complete -c dotm -n '__dotm_options; and __dotm_action secret set; and not __dotm_seen -- --from-file' -l from-file -rF -d 'Read plaintext from a file'
+complete -c dotm -n '__dotm_options; and __dotm_action secret edit rekey; and not __dotm_seen -- -i --identity' -o i -l identity -rF -d 'Use a specific identity file'

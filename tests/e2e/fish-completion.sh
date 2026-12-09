@@ -25,7 +25,8 @@ touch "$workspace/hosts/lab-nested/host.rb" "$workspace/hosts/lab spaced.rb" \
     "$workspace/hosts/conflict.rb" "$workspace/hosts/conflict/host.rb" \
     "$workspace/features/editor/feature.rb" "$workspace/features/desktop.rb" \
     "$workspace/import-source" "$workspace/identity.age" "$workspace/package.dotm" \
-    "$fallback/hosts/other.rb"
+    "$fallback/hosts/other.rb" "$workspace/-escaped-path" \
+    "$workspace/hosts/-dash.rb" "$workspace/features/-tools.rb"
 ln -s lab.rb "$workspace/hosts/lab-link.rb"
 
 fish_options=()
@@ -84,6 +85,11 @@ expect_candidates 'dotm build --' --host
 expect_candidates 'dotm plan --' --bundle --host --json --sudo
 expect_candidates 'dotm apply --host lab --' --bundle --host --json --sudo
 expect_candidates 'dotm plan --bundle - --' --json
+expect_candidates 'dotm plan --host --'
+expect_candidates 'dotm build --host=la'
+expect_candidates 'dotm import --to-feature=ed'
+expect_candidates 'dotm decrypt --identity=iden'
+expect_candidates 'dotm decrypt -i=iden'
 expect_candidates 'dotm config ' set unset
 expect_candidates 'dotm config set ' aur_user host jobs repo
 expect_candidates 'dotm config unset ' aur_user host jobs repo
@@ -94,6 +100,7 @@ reject_candidate 'dotm config set aur_user ' root
 expect_candidates 'dotm key ' edit init public
 expect_candidates 'dotm key public --' --identity --system
 expect_candidates 'dotm key public --system --'
+expect_candidates 'dotm key public -i --'
 expect_candidates 'dotm env ' exec
 expect_candidates 'dotm env exec ' --
 require_candidate 'dotm env exec -- prin' printf
@@ -103,11 +110,17 @@ expect_candidates 'dotm secret set --' --from-file --host --system --user
 expect_candidates 'dotm secret edit --' --host --identity --system --user
 expect_candidates 'dotm secret rekey --system --' --host --identity
 
-expect_candidates 'dotm build --host ' lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm apply --host lab --host ' lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm config set host lab\ s' 'lab spaced'
-expect_candidates 'dotm import --to-feature ' desktop editor
-expect_candidates 'dotm import --to-host ' lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm build --host -d' -dash
+expect_candidates 'dotm apply --host -d'
+expect_candidates 'dotm secret set --host -d' -dash
+expect_candidates 'dotm import --host -d' -dash
+expect_candidates 'dotm import --to-host -d' -dash
+expect_candidates 'dotm import --to-feature -t' -tools
+expect_candidates 'dotm import --to-feature ' -tools desktop editor
+expect_candidates 'dotm import --to-host ' -dash lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm import --host lab --as copy --' --sudo --to-feature --to-host --user
 expect_candidates 'dotm import --as --host --' --host --sudo --to-feature --to-host --user
 expect_candidates 'dotm import --secret token --' --host --sudo --to-host --user
@@ -119,15 +132,19 @@ require_candidate 'dotm decrypt iden' identity.age
 require_candidate 'dotm decrypt -i iden' identity.age
 require_candidate 'dotm decrypt --output iden' identity.age
 require_candidate 'dotm decrypt -- iden' identity.age
+require_candidate 'dotm decrypt -- -escaped' -escaped-path
+require_candidate 'dotm import --to-host lab -- -escaped' -escaped-path
 require_candidate 'dotm secret set --from-file iden' identity.age
 require_candidate 'dotm apply --bundle pack' package.dotm
 require_candidate 'dotm apply --bundle ' -
+expect_candidates 'dotm apply --bundle -' -
+expect_candidates 'dotm apply --host lab --bundle -'
 reject_candidate 'dotm apply --host lab --bundle ' -
 reject_candidate 'dotm apply --sudo --bundle ' -
 
 printf 'repo = "%s"\n' "$fallback" > "$XDG_CONFIG_HOME/dotm/config.toml"
 cd "$workspace/subdir"
-expect_candidates 'dotm build --host ' lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
 cd "$scratch/outside"
 expect_candidates 'dotm build --host ' other
 printf 'repo = [\n' > "$XDG_CONFIG_HOME/dotm/config.toml"
