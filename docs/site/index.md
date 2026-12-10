@@ -44,9 +44,9 @@ dotm 能帮你统一管理：
 
 | 页面 | 适合什么时候看 |
 | --- | --- |
-| [内置配置单元总览](./builtin/index.md) | 了解 `builtin/` 查找优先级、本地同名封装与所有内置单元目录。 |
-| [`builtin/ssh`](./builtin/modules/ssh.md) | 管理目标用户的 `~/.ssh/config`、`age` 私钥分发与 `~/.ssh/authorized_keys`。 |
-| [`builtin/sshd`](./builtin/modules/sshd.md) | 管理整机 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 证书认证与安全重载。 |
+| [内置配置单元总览](./builtin/index.md) | 查看内置单元目录、按名称调用的查找顺序与本地同名封装示例。 |
+| [`ssh`](./builtin/modules/ssh.md) | 管理目标用户的 `~/.ssh/config`、`age` 私钥分发与 `~/.ssh/authorized_keys`。 |
+| [`sshd`](./builtin/modules/sshd.md) | 管理整机 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 证书认证与安全重载。 |
 
 ### 查询与排错
 

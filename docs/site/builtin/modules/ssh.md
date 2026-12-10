@@ -1,17 +1,19 @@
-# `builtin/ssh`
+# `ssh` {#builtin-ssh}
 
-`builtin/ssh` 是面向单个账号的用户级 OpenSSH 配置模块，用来统一管理 Arch 的 `openssh` 软件包、用户出站连接配置（`~/.ssh/config`）、通过 `age` 加密分发的默认私钥，以及账号入站授权公钥（`~/.ssh/authorized_keys`）。
+`ssh` 是面向单个账号的用户级 OpenSSH 配置模块，用来统一管理 Arch 的 `openssh` 软件包、用户出站连接配置（`~/.ssh/config`）、通过 `age` 加密分发的默认私钥，以及账号入站授权公钥（`~/.ssh/authorized_keys`）。
 
 ## 模块概览
 
 | 项目 | 说明 |
 | --- | --- |
 | 单元类型 | 内置 Module |
-| 调用方式 | `use_module "builtin/ssh", ...`（本地无同名 `modules/ssh` 时也可简写为 `use_module "ssh", ...`） |
+| 调用方式 | `use_module "ssh", ...` |
 | 固有作用域 | `scope :user`（需存在目标用户，例如已声明 `default_user` 或位于 `for_user` 块内；系统上下文调用会报错） |
 | 逻辑路径 | `builtin/modules/ssh/module.rb` |
 | 软件包 | 总是声明 `packages "openssh"` |
 | 受管资源 | 按需管理 `~/.ssh`（`0700`）、`~/.ssh/config`（`0600`）、私钥文件（`0600`）、`~/.ssh/authorized_keys`（`0600`） |
+
+工作区存在同名模块时，可加 `builtin/` 前缀指定内置模块。[调用方式与查找优先级](../index.md#调用方式与查找优先级)
 
 ---
 
@@ -21,7 +23,7 @@
 # hosts/workstation.rb
 default_user "alice"
 
-use_module "builtin/ssh",
+use_module "ssh",
            identity_file: "~/.ssh/id_ed25519",
            hosts: {
              build: { hostname: "build.example.org", user: "ci", port: 2222 },
@@ -33,7 +35,7 @@ use_module "builtin/ssh",
 ```
 
 > [!TIP]
-> 如果需要配置整机的 `sshd` 服务端（`/etc/ssh/sshd_config` 与 `sshd.service`），请配合使用 [`builtin/sshd`](./sshd.md)。
+> 如果需要配置整机的 `sshd` 服务端（`/etc/ssh/sshd_config` 与 `sshd.service`），请配合使用 [`sshd`](./sshd.md)。
 
 ---
 
@@ -107,11 +109,11 @@ use_module "builtin/ssh",
 | 传了 `authorized_keys:`（含 `[]`） | `file "~/.ssh/authorized_keys", mode: 0o600`（整文件管理） |
 
 > [!NOTE]
-> 仅写 `use_module "builtin/ssh"` 而不传参数时，只会声明安装 `openssh`，不会创建或修改 `~/.ssh` 目录及任何文件。
+> 仅写 `use_module "ssh"` 而不传参数时，只会声明安装 `openssh`，不会创建或修改 `~/.ssh` 目录及任何文件。
 
 ### `~/.ssh/config` 生成示例
 
-对于上文快速示例中的配置，`builtin/ssh` 会按别名排序生成如下 `~/.ssh/config`：
+对于上文快速示例中的配置，`ssh` 会按别名排序生成如下 `~/.ssh/config`：
 
 ```ssh-config
 Match originalhost build
@@ -136,14 +138,14 @@ Match originalhost *,!git
 
 ### 1. 用 `age` 加密分发默认私钥
 
-先把目标用户的 age 公钥声明在主机入口中，再用 `dotm secret set` 录入私钥，随后在 `builtin/ssh` 中引用该敏感项名称：
+先把目标用户的 age 公钥声明在主机入口中，再用 `dotm secret set` 录入私钥，随后在 `ssh` 中引用该敏感项名称：
 
 ```ruby
 # hosts/laptop.rb
 age_key user: "alice"
 default_user "alice"
 
-use_module "builtin/ssh",
+use_module "ssh",
            identity_file: "~/.ssh/id_deploy",
            identity_secret: "ssh-deploy",
            hosts: {
@@ -167,13 +169,13 @@ dotm apply --host laptop
 
 ```ruby
 # features/dev.rb
-use_module "builtin/ssh",
+use_module "ssh",
            hosts: {
              git: { hostname: "git.example.org", user: "git" }
            }
 
 # features/ops.rb
-use_module "builtin/ssh",
+use_module "ssh",
            hosts: {
              bastion: { hostname: "bastion.example.org", user: "ops", port: 2222 }
            }
@@ -182,7 +184,7 @@ use_module "builtin/ssh",
 default_user "alice"
 use_feature "dev"
 use_feature "ops"
-use_module "builtin/ssh",
+use_module "ssh",
            identity_file: "~/.ssh/id_ed25519",
            hosts: {
              bastion: { hostname: "bastion-eu.example.org", user: "ops", port: 2222 }
@@ -191,32 +193,32 @@ use_module "builtin/ssh",
 
 ### 3. 仅为服务器账号配置入站公钥
 
-不需要出站 `~/.ssh/config` 时，可以只传 `authorized_keys:`，配合 [`builtin/sshd`](./sshd.md) 使用：
+不需要出站 `~/.ssh/config` 时，可以只传 `authorized_keys:`，配合 [`sshd`](./sshd.md) 使用：
 
 ```ruby
 # hosts/build.rb
 default_user "alice"
 
-use_module "builtin/ssh",
+use_module "ssh",
            authorized_keys: [File.read("keys/ssh/alice.pub").strip]
 
-use_module "builtin/sshd", ports: [22, 2222]
+use_module "sshd", ports: [22, 2222]
 ```
 
 ### 4. 为多个用户分别配置 SSH
 
-在同一个主机入口中，通过 `for_user` 为不同账号分别调用 `builtin/ssh`（模块实例按“主机 + 目标用户”隔离）：
+在同一个主机入口中，通过 `for_user` 为不同账号分别调用 `ssh`（模块实例按“主机 + 目标用户”隔离）：
 
 ```ruby
 # hosts/build.rb
 default_user "alice"
 account "deploy"
 
-use_module "builtin/ssh",
+use_module "ssh",
            authorized_keys: [File.read("keys/ssh/alice.pub").strip]
 
 for_user "deploy" do
-  use_module "builtin/ssh",
+  use_module "ssh",
              authorized_keys: [File.read("keys/ssh/deploy.pub").strip]
 end
 ```
@@ -225,16 +227,16 @@ end
 
 ## 注意事项与常见报错
 
-- **缺少目标用户**：在未设置 `default_user` 且不在 `for_user` 块内调用 `builtin/ssh` 会在构建阶段报错；系统级 SSH 服务请使用 [`builtin/sshd`](./sshd.md)。
+- **缺少目标用户**：在未设置 `default_user` 且不在 `for_user` 块内调用 `ssh` 会在构建阶段报错；系统级 SSH 服务请使用 [`sshd`](./sshd.md)。
 - **首次覆盖已有配置**：如果目标用户原先已有手工维护的 `~/.ssh/config` 或 `~/.ssh/authorized_keys`，首次接管时会先按 [首次覆盖备份规则](../../how-it-works.md) 生成 `.bak` 备份。
 - **发起端需要 `ssh-keygen`**：传入非空 `authorized_keys:` 时，发起端在构建阶段会调用 `ssh-keygen` 校验公钥，请确保管理机已安装 OpenSSH 客户端工具。
-- **撤回受管文件**：将 `authorized_keys:` 从声明中移除，或不再启用 `builtin/ssh` 后，此前由 dotm 托管的文件会在下一次 `apply` 时按 [受管文件撤回规则](../../how-it-works.md) 进入删除确认流程。
+- **撤回受管文件**：将 `authorized_keys:` 从声明中移除，或不再启用 `ssh` 后，此前由 dotm 托管的文件会在下一次 `apply` 时按 [受管文件撤回规则](../../how-it-works.md) 进入删除确认流程。
 
 ---
 
 ## 相关页面
 
 - [内置配置单元总览](../index.md)
-- [`builtin/sshd`（系统 OpenSSH 服务端）](./sshd.md)
+- [`sshd`（系统 OpenSSH 服务端）](./sshd.md)
 - [敏感配置与密钥管理](../../secrets.md)
 - [OpenSSH 内置模块规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/ssh.md)
