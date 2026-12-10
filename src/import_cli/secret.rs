@@ -15,7 +15,7 @@ impl Plan<'_> {
         evaluations: &mut [Evaluation],
         output: &mut impl Write,
     ) -> Result<(), Error> {
-        let [entry] = self.inv.entries.as_slice() else {
+        let [entry] = self.inv.scan.entries.as_slice() else {
             return Err(Error::usage("--secret requires a single regular file"));
         };
         let EntryKind::File { stamp } = &entry.kind else {

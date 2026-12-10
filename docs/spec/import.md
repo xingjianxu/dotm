@@ -31,10 +31,17 @@ dotm import /etc/app/config common/app.rb --as etc-app-config
 ### 整目录导入和更新
 
 ```bash
-dotm import '~/.config/nvim' features/editor.rb --user alice
+dotm import '~/.config/nvim' features/editor.rb --user alice \
+  --exclude .git --exclude '*.swp' --exclude lua/local.lua
 ```
 
 默认配套目录为 `features/editor/nvim/`。使用 `--as` 可指定配套名。将 Ruby 声明和配套树一起提交到 Git。空叶目录（包括整棵空树）自动加入零字节 `.keep`。构建保留目录并跳过占位文件。
+
+每个 `--exclude <模式>` 跳过匹配的条目。模式相对于本次导入的目录，语法与 [`directory exclude:`](declarations.md#directory-excludes) 相同。给通配符加引号，由 dotm 匹配。命中目录时跳过整棵子树，并在输出列出跳过的入口。此选项只用于目录导入，文件、链接和 `--secret` 导入使用时返回用法错误。
+
+首次导入把规则写入生成的 `exclude:`。再次导入会复用已声明的规则，并把新模式按传入顺序追加，只追加尚未出现的模式。导入树内的子目录时，追加项只作用于该子目录。例如，用 `--exclude '*.tmp'` 导入 `nvim/lua` 时，在 `nvim` 声明中追加 `lua/**/*.tmp`。直接导入被排除的子项时报告跳过。若已有 `exclude:` 由 Ruby 动态计算，导入需要唯一的求值结果。追加规则时须先在 Ruby 中修改动态表达式，dotm 报告声明文件和行号。
+
+已有配套副本留在仓库中，规则命中后停止同步和递归打包。独立 `file`、`directory` 与 `symlink` 声明继续生效，包括先前导入时生成的权限声明。删除最后一条声明后，目标机按[撤回规则](target.md#withdrawal)处置受管文件。
 
 来源根目录权限偏离 `0755` 时，导入在递归声明上填写 `mode:`。子目录和普通文件权限偏离[递归部署默认值](declarations.md#递归部署目录)时，按相对路径追加只含 `mode:` 的 `directory` 或 `file` 声明。例如私有文件的 `0600`、脚本的 `0751` 和目录的 `0700` 在 Git 克隆后均能复现。
 

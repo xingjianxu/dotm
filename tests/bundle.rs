@@ -992,3 +992,25 @@ fn systemd_mount_automount_and_tmpfiles_reject_invalid_declarations() {
         );
     }
 }
+
+#[test]
+fn ruby_directory_excludes_are_used_for_expansion_and_cache_lookup() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let home = TempDir::new().unwrap();
+    put(
+        root,
+        "hosts/lab.rb",
+        "directory '/demo', source: 'tree', exclude: ['.git', 'lua/**/*.tmp']\n",
+    );
+    put(root, "hosts/lab/tree/lua/one.tmp", "x");
+    put(root, "hosts/lab/tree/lua/sub/two.tmp", "x");
+    put(root, "hosts/lab/tree/other/one.tmp", "included");
+    put(root, "hosts/lab/tree/.git/index", "x");
+    let previous = info(build(root, home.path(), false));
+    put(root, "hosts/lab/tree/lua/new.tmp", "new");
+    put(root, "hosts/lab/tree/.git/index", "changed");
+    assert_eq!(info(build(root, home.path(), true)).sha256, previous.sha256);
+    put(root, "hosts/lab/tree/other/one.tmp", "changed");
+    assert!(!build(root, home.path(), true).status.success());
+}

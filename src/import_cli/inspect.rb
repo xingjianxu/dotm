@@ -12,6 +12,9 @@ class ImportDeclarations
   end
 
   def inspect_source(text)
+    @text = text
+    @offsets = [0]
+    text.each_line { |line| @offsets << @offsets.last + line.bytesize }
     tree = RubyVM::AbstractSyntaxTree.parse(text)
     walk(tree, nil, false)
     marker = Ripper.lex(text).find { |_, event, _, _| event == :on___end__ }
@@ -23,6 +26,37 @@ class ImportDeclarations
 
   def string(node)
     node.children.first if node&.type == :STR
+  end
+
+  def span(node)
+    [@offsets.fetch(node.first_lineno - 1) + node.first_column,
+     @offsets.fetch(node.last_lineno - 1) + node.last_column]
+  end
+
+  def exclude_info(options)
+    node = options[:exclude]
+    unless options.key?(:exclude)
+      finish = span(options.values.last).last
+      return {exclude: [], exclude_edit: {kind: :keyword, start: finish, finish: finish}}
+    end
+    if (value = string(node))
+      start, finish = span(node)
+      return {exclude: [value], exclude_edit: {kind: :string, start: start, finish: finish}}
+    end
+    if [:LIST, :ZLIST].include?(node&.type)
+      elements = arguments(node)
+      patterns = elements.map { |part| string(part) }
+      if patterns.all?
+        start, finish = span(node)
+        if @text.getbyte(start) != "[".ord
+          return {exclude: patterns, exclude_edit: {kind: :word_array, start: start, finish: finish}}
+        end
+        finish = elements.empty? ? finish - 1 : span(elements.last).last
+        kind = elements.empty? ? :empty_array : :append
+        return {exclude: patterns, exclude_edit: {kind: kind, start: finish, finish: finish}}
+      end
+    end
+    {exclude: nil}
   end
 
   def symbol(node)
@@ -124,6 +158,7 @@ class ImportDeclarations
           secret_uses: secrets(content, user), uncertain_secret: uncertain_secret?(content, user),
           template: template == :template ? string(arguments(template_args).first) : nil,
           conditional: conditional || !path || (!!options[:source] && !source) || (!!options[:metadata] && !metadata) || options.key?(nil),
+          **(name == :directory && source && !options.key?(nil) ? exclude_info(options) : {}),
           line: node.first_lineno
         }
       else

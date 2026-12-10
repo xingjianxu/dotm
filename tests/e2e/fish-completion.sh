@@ -130,10 +130,12 @@ expect_candidates 'dotm config set host lab\ s' 'lab spaced'
 expect_candidates 'dotm build --host -d' -dash
 expect_candidates 'dotm apply --host -d'
 expect_candidates 'dotm secret set --host -d' -dash
-expect_candidates 'dotm import --' --as --secret --sudo --user
-expect_candidates 'dotm import --as copy --' --sudo --user
-expect_candidates 'dotm import --as --user --' --sudo --user
+expect_candidates 'dotm import --' --as --exclude --secret --sudo --user
+expect_candidates 'dotm import --as copy --' --exclude --sudo --user
+expect_candidates 'dotm import --as --user --' --exclude --sudo --user
 expect_candidates 'dotm import --secret token --' --sudo --user
+expect_candidates 'dotm import --exclude .git --' --as --exclude --sudo --user
+expect_candidates 'dotm import --exclude .git import-source import-' import-target.rb
 expect_candidates 'dotm import la' lab:config lab:dir/
 expect_candidates 'dotm import lab:con' lab:config
 require_candidate 'dotm import lab:config --user roo' root

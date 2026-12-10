@@ -50,7 +50,7 @@ dotm import "$HOME/.config/git/config" hosts/lab.rb --user "$(id -un)"
 dotm import /etc/example/app.conf hosts/lab.rb --sudo
 ```
 
-整目录也可以一次导入。例如，`dotm import "$HOME/.config/nvim" hosts/lab.rb --user "$(id -un)"` 会生成一条带 `source:` 的 `directory` 声明。将 Ruby 声明和配套目录一起提交到 Git。导入用空 `.keep` 保留空目录，用 Ruby 声明保存特殊权限。已有旧目录元数据时，按[迁移说明](docs/spec/import.md#迁移旧目录元数据)转换后再部署。
+整目录也可以一次导入。例如，`dotm import "$HOME/.config/nvim" hosts/lab.rb --user "$(id -un)"` 会生成一条带 `source:` 的 `directory` 声明。加上 `--exclude .git --exclude '*.swp'` 可跳过 Git 元数据和交换文件，规则会写入声明的 `exclude:`。将 Ruby 声明和配套目录一起提交到 Git。导入用空 `.keep` 保留空目录，用 Ruby 声明保存特殊权限。已有旧目录元数据时，按[迁移说明](docs/spec/import.md#迁移旧目录元数据)转换后再部署。
 
 检查生成的 Ruby 声明和配套文件后，用 `dotm plan --host lab` 预览该配置在远程主机上的变更。 [导入配置](https://github.com/xingjianxu/dotm/wiki/Import)
 

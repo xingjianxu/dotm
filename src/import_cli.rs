@@ -3,7 +3,9 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use dotm::build::{self, BuildErrorKind, ContentOrigin, Declaration, Evaluation, FileData};
+use dotm::build::{
+    self, BuildErrorKind, ContentOrigin, Declaration, Evaluation, Excludes, FileData,
+};
 use dotm::config::{self, ConfigPaths};
 use dotm::state::StatePaths;
 
@@ -17,7 +19,7 @@ use destination::Owner;
 use managed::{Copy, Managed, Resource, StaticDeclaration, Target};
 use source::{EntryKind, Inventory, Reader, Request};
 
-pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--sudo]";
+pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--exclude <pattern> ...] [--sudo]";
 
 pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
     if matches!(arguments, [flag] if flag == "--help" || flag == "-h") {
@@ -88,6 +90,7 @@ struct Options<'a> {
     name: Option<PathBuf>,
     secret: Option<&'a str>,
     sudo: bool,
+    exclude: Vec<String>,
 }
 
 impl<'a> Options<'a> {
@@ -97,6 +100,7 @@ impl<'a> Options<'a> {
         let mut name = None;
         let mut secret = None;
         let mut sudo = false;
+        let mut exclude = Vec::new();
         let mut arguments = arguments.iter();
         while let Some(argument) = arguments.next() {
             let argument = argument
@@ -117,6 +121,12 @@ impl<'a> Options<'a> {
                     })?);
                 }
                 "--secret" if secret.is_none() => secret = Some(value()?),
+                "--exclude" => {
+                    let pattern = value()?.to_owned();
+                    if !exclude.contains(&pattern) {
+                        exclude.push(pattern);
+                    }
+                }
                 "--sudo" if !sudo => sudo = true,
                 "--" => {
                     for arg in arguments.by_ref() {
@@ -135,7 +145,11 @@ impl<'a> Options<'a> {
                 "expected a source path and destination Ruby file",
             ));
         };
+        Excludes::new(&exclude).map_err(Error::usage)?;
         if let Some(item) = secret {
+            if !exclude.is_empty() {
+                return Err(Error::usage("--exclude cannot be combined with --secret"));
+            }
             if name.is_some() {
                 return Err(Error::usage("--secret cannot be combined with --as"));
             }
@@ -155,6 +169,7 @@ impl<'a> Options<'a> {
             name,
             secret,
             sudo,
+            exclude,
         })
     }
 }
@@ -192,7 +207,9 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     } else {
         source::utf8(&std::env::current_dir()?.join(options.source))?.to_owned()
     };
-    let inv: Inventory = reader.request(Request::Inventory {
+    let check_directory = !options.exclude.is_empty();
+    let inv: Inventory = reader.request(Request::Locate {
+        check_directory,
         path,
         user: options.user.map(str::to_owned),
         accounts: evaluations
@@ -204,23 +221,45 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
             .into_iter()
             .collect(),
     })?;
-    inv.ensure_separate(&workspace, std::iter::once(entry_path.as_path()))?;
-    let mut plan = Plan {
-        resources: &resources,
-        entry,
-        owner,
-        inv: &inv,
-        managed: &mut managed,
-        options: &options,
-        copies: Vec::new(),
-        skipped: Vec::new(),
-        retained: Vec::new(),
-        mode_notes: Vec::new(),
+    if check_directory && !inv.directory {
+        return Err(Error::usage("--exclude requires a directory source"));
+    }
+    let input = PathBuf::from(&inv.path);
+    let (selected, prefix, exclude) = {
+        let plan = Plan::new(&resources, entry, owner, &inv, &mut managed, &options);
+        let mut selected = if options.secret.is_none() {
+            plan.find_tree(&input)?
+        } else {
+            None
+        };
+        let (prefix, exclude) = plan.tree_excludes(&input, selected.as_mut(), &evaluations)?;
+        (selected, prefix, exclude)
     };
+    let scan = reader.request(Request::Inventory {
+        check_directory,
+        path: inv.path.clone(),
+        prefix,
+        exclude,
+    })?;
+    let inv = Inventory { scan, ..inv };
+    let mut plan = Plan::new(&resources, entry, owner, &inv, &mut managed, &options);
+    if check_directory && !inv.scan.directory {
+        return Err(Error::usage("--exclude requires a directory source"));
+    }
+    if plan.inv.scan.entries.is_empty() && !plan.inv.scan.excluded.is_empty() {
+        writeln!(
+            output,
+            "Skipped {}: excluded by directory rule",
+            input.display()
+        )?;
+        return Ok(());
+    }
+    plan.inv
+        .ensure_separate(&workspace, std::iter::once(entry_path.as_path()))?;
     if options.secret.is_some() {
         return plan.import_secret(&workspace, &reader, &mut evaluations, output);
     }
-    let tree = plan.prepare(&workspace, &evaluations)?;
+    let tree = plan.prepare(&workspace, selected, &evaluations)?;
     let Plan {
         mut copies,
         skipped,
@@ -250,15 +289,22 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     for path in retained {
         writeln!(output, "Retained {path}: missing from import source")?;
     }
+    for path in &inv.scan.excluded {
+        writeln!(
+            output,
+            "Skipped {}: excluded by directory rule",
+            input.join(path).display()
+        )?;
+    }
     for (path, reason) in &skipped {
         writeln!(output, "Skipped {path}: {reason}")?;
     }
     writeln!(
         output,
         "Imported {} entries into {} ({copied} file sources, {} skipped)",
-        inv.entries.len() - skipped.len(),
+        inv.scan.entries.len() - skipped.len(),
         entry,
-        skipped.len()
+        skipped.len() + inv.scan.excluded.len()
     )?;
     Ok(())
 }
@@ -334,10 +380,33 @@ struct Plan<'a> {
     mode_notes: Vec<String>,
 }
 
-impl Plan<'_> {
+impl<'a> Plan<'a> {
+    fn new(
+        resources: &'a Path,
+        entry: &'a str,
+        owner: Option<Owner<'a>>,
+        inv: &'a Inventory,
+        managed: &'a mut Managed,
+        options: &'a Options<'a>,
+    ) -> Self {
+        Self {
+            resources,
+            entry,
+            owner,
+            inv,
+            managed,
+            options,
+            copies: Vec::new(),
+            skipped: Vec::new(),
+            retained: Vec::new(),
+            mode_notes: Vec::new(),
+        }
+    }
+
     fn prepare(
         &mut self,
         workspace: &Path,
+        tree: Option<tree::TreeSource>,
         evaluations: &[Evaluation],
     ) -> Result<Option<managed::TreeWrites>, Error> {
         let root = Path::new(&self.inv.path);
@@ -348,7 +417,7 @@ impl Plan<'_> {
             .name
             .clone()
             .unwrap_or_else(|| root.file_name().unwrap().into());
-        let inventory = &self.inv.entries;
+        let inventory = &self.inv.scan.entries;
         let mut seen = std::collections::BTreeSet::new();
         if inventory
             .first()
@@ -365,7 +434,6 @@ impl Plan<'_> {
                 return Err(io::Error::other("invalid source inventory path").into());
             }
         }
-        let tree = self.find_tree(&root)?;
         if tree.is_some() || matches!(inventory[0].kind, EntryKind::Directory { .. }) {
             return self
                 .prepare_tree(workspace, &root, &basename, tree, evaluations)
