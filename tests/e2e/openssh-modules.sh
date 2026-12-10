@@ -153,15 +153,17 @@ record 255 old-port login box
 grep -F 'Connection refused' "$out/old-port.stderr"
 record 0 effective-sshd root_b '/usr/bin/sshd -T'
 grep -Fxi 'port 2223' "$out/effective-sshd.stdout"
-grep -Fxi 'authorizedkeysfile none' "$out/effective-sshd.stdout"
+grep -Fxi 'trustedusercakeys /etc/ssh/dotm-user-ca-keys.pub' "$out/effective-sshd.stdout"
+grep -Fxi 'authorizedkeyscommand none' "$out/effective-sshd.stdout"
 grep -Fxi 'passwordauthentication no' "$out/effective-sshd.stdout"
 grep -Fxi 'kbdinteractiveauthentication no' "$out/effective-sshd.stdout"
 
 record 0 invalid-config on_a 'cat >> hosts/lab.rb' <<'RUBY'
 file "/etc/ssh/sshd_config", content: "InvalidSshdDirective yes\n"
 RUBY
-record 3 invalid-reload on_a 'dotm apply --host lab --sudo --json'
-grep -Fi 'InvalidSshdDirective' "$out/invalid-reload.stdout"
+record 1 invalid-reload on_a 'dotm apply --host lab --sudo --json'
+jq -e '.hosts[0].actions | any(.[]; .name == "reload-sshd" and .status == "failed")' "$out/invalid-reload.stdout" >/dev/null
+grep -Fqi 'InvalidSshdDirective' "$out/invalid-reload.stdout"
 record 0 still-listening login signed
 grep -Fx alice "$out/still-listening.stdout"
 
