@@ -41,12 +41,12 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
     put(
         root,
         "hosts/lab.rb",
-        "default_user 'alice'\nfeature 'demo'\n",
+        "default_user 'alice'\nuse_feature 'demo'\n",
     );
     put(
         root,
         "features/demo.rb",
-        "file '~/one', content: mkdefault(template('value.erb')), mode: mkforce(0o600)\nfile '~/two', source: 'value.bin'\n",
+        "file '~/one', content: default(template('value.erb')), mode: force(0o600)\nfile '~/two', source: 'value.bin'\n",
     );
     put(root, "features/demo/value.erb", "first");
     put(root, "features/demo/value.bin", b"first");
@@ -318,7 +318,11 @@ fn package_sources_must_not_disagree_across_feature_expansions() {
     let workspace = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
     let root = workspace.path();
-    put(root, "hosts/lab.rb", "feature 'one'\nfeature 'two'\n");
+    put(
+        root,
+        "hosts/lab.rb",
+        "use_feature 'one'\nuse_feature 'two'\n",
+    );
     put(root, "features/one.rb", "packages 'cowsay'\n");
     put(root, "features/two.rb", "aur_packages 'cowsay'\n");
     let output = build(root, home.path(), false);
@@ -374,7 +378,7 @@ fn bundle_requires_actions_environment_and_packages_in_one_manifest() {
 fn systemd_units_require_the_systemd_capability() {
     let workspace = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
-    let units = "systemd_enable mkforce('backup.timer')\nfor_user('alice') { systemd_enable 'backup.timer' }\n";
+    let units = "systemd.enable 'backup.timer', priority: :force\nfor_user('alice') { systemd.enable 'backup.timer' }\n";
     put(workspace.path(), "hosts/lab.rb", units);
     let built = info(build(workspace.path(), home.path(), false));
     let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
@@ -518,7 +522,7 @@ fn systemd_service_dsl_bundles_native_unit_files() {
         workspace.path(),
         "hosts/lab.rb",
         r#"
-systemd_service "worker.service" do
+systemd.service "worker.service" do
   description "后台任务 100%"
   exec_start ["/opt/worker bin", "", "a b", "$HOME", "%n", 'a"b', 'c\\d', ";"]
   restart "on-failure"
@@ -526,10 +530,10 @@ systemd_service "worker.service" do
   wanted_by "multi-user.target"
 end
 for_user "alice" do
-  systemd_dropin "worker.service", "50-local.conf" do
+  systemd.dropin "worker.service", "50-local.conf" do
     exec_start ["/usr/bin/sleep", "infinity"]
   end
-  systemd_dropin "worker.service", "70-restart.conf" do
+  systemd.dropin "worker.service", "70-restart.conf" do
     restart "no"
   end
 end
@@ -566,35 +570,35 @@ fn systemd_service_dsl_rejects_invalid_declarations_with_source() {
     let home = TempDir::new().unwrap();
     for (declaration, diagnostic) in [
         (
-            "systemd_service('worker.service') { restart 'always' }",
+            "systemd.service('worker.service') { restart 'always' }",
             "requires exec_start",
         ),
         (
-            "systemd_service('../worker.service') {}",
+            "systemd.service('../worker.service') {}",
             "invalid service name",
         ),
         (
-            "systemd_service('worker.service', scope: :user) {}",
+            "systemd.service('worker.service', scope: :user) {}",
             "requires a target user",
         ),
         (
-            "systemd_dropin('worker.service', '../local.conf') {}",
+            "systemd.dropin('worker.service', '../local.conf') {}",
             "invalid drop-in name",
         ),
         (
-            "systemd_dropin('worker.service', 'local.conf') {}",
+            "systemd.dropin('worker.service', 'local.conf') {}",
             "requires at least one field",
         ),
         (
-            "systemd_dropin('worker.service', 'local.conf') { restart 'sometimes' }",
+            "systemd.dropin('worker.service', 'local.conf') { restart 'sometimes' }",
             "invalid restart",
         ),
         (
-            "systemd_dropin('worker.service', 'local.conf') { exec_start 'sleep 1' }",
+            "systemd.dropin('worker.service', 'local.conf') { exec_start 'sleep 1' }",
             "invalid exec_start",
         ),
         (
-            "systemd_dropin('worker.service', 'local.conf') { restart_secs '5s' }",
+            "systemd.dropin('worker.service', 'local.conf') { restart_secs '5s' }",
             "restart_secs",
         ),
     ] {
@@ -621,7 +625,7 @@ fn systemd_timer_dropin_escape_hatches_and_unit_type_capabilities() {
         workspace.path(),
         "hosts/lab.rb",
         r#"
-systemd_service "worker.service", enabled: true do
+systemd.service "worker.service", enabled: true do
   description "Worker"
   exec_start ["/usr/bin/sleep", "infinity"]
   unit "After" => ["network-online.target", "local-fs.target"]
@@ -629,7 +633,7 @@ systemd_service "worker.service", enabled: true do
   install "Also" => "worker.socket"
 end
 
-systemd_timer "backup.timer", enabled: mkdefault(true) do
+systemd.timer "backup.timer", enabled: default(true) do
   description "Daily backup 100%"
   on_calendar ["daily", "*-*-* 12:00:00"]
   randomized_delay_sec "15m"
@@ -642,15 +646,15 @@ systemd_timer "backup.timer", enabled: mkdefault(true) do
 end
 
 for_user "alice" do
-  systemd_dropin "backup.timer", "50-schedule.conf" do
+  systemd.dropin "backup.timer", "50-schedule.conf" do
     on_calendar "hourly"
     timer "RandomizedDelaySec" => ["", "5m"]
   end
-  systemd_dropin "app.socket", "50-listen.conf" do
+  systemd.dropin "app.socket", "50-listen.conf" do
     socket "ListenStream" => ["", "%t/app.sock"], "SocketMode" => "0600"
   end
-  systemd_enable "app.socket"
-  systemd_disable "obsolete.target"
+  systemd.enable "app.socket"
+  systemd.disable "obsolete.target"
 end
 "#,
     );
@@ -736,43 +740,43 @@ fn systemd_extended_dsl_rejects_invalid_declarations() {
             "undefined method",
         ),
         (
-            "systemd_timer('backup.timer') { description 'missing trigger' }",
+            "systemd.timer('backup.timer') { description 'missing trigger' }",
             "requires at least one trigger",
         ),
         (
-            "systemd_timer('backup.service') { on_calendar 'daily' }",
+            "systemd.timer('backup.service') { on_calendar 'daily' }",
             "invalid timer name",
         ),
         (
-            "systemd_timer('backup.timer') { on_calendar 'daily'; target_unit 'backup.timer' }",
+            "systemd.timer('backup.timer') { on_calendar 'daily'; target_unit 'backup.timer' }",
             "invalid target_unit",
         ),
         (
-            "systemd_service('w.service') { exec_start ['/usr/bin/true']; service 'ExecStart' => '/bin/true' }",
+            "systemd.service('w.service') { exec_start ['/usr/bin/true']; service 'ExecStart' => '/bin/true' }",
             "duplicate systemd field ExecStart",
         ),
         (
-            "systemd_service('w.service') { exec_start ['/usr/bin/true']; service 'Bad_Key' => 'x' }",
+            "systemd.service('w.service') { exec_start ['/usr/bin/true']; service 'Bad_Key' => 'x' }",
             "invalid systemd directive name",
         ),
         (
-            "systemd_service('w.service') { exec_start ['/usr/bin/true']; service 'Note' => 'bad\\\\' }",
+            "systemd.service('w.service') { exec_start ['/usr/bin/true']; service 'Note' => 'bad\\\\' }",
             "invalid systemd value",
         ),
         (
-            "systemd_service('w.service') { exec_start ['/usr/bin/true']; service 'Note' => '' }",
+            "systemd.service('w.service') { exec_start ['/usr/bin/true']; service 'Note' => '' }",
             "invalid systemd value",
         ),
         (
-            "systemd_dropin('a.slice', '10-x.conf') { socket 'ListenStream' => '/run/a' }",
+            "systemd.dropin('a.slice', '10-x.conf') { socket 'ListenStream' => '/run/a' }",
             "only valid for .socket drop-ins",
         ),
         (
-            "for_user('alice') { systemd_enable 'mnt-data.mount' }",
+            "for_user('alice') { systemd.enable 'mnt-data.mount' }",
             "require scope: :system",
         ),
         (
-            "for_user('alice') { systemd_dropin('mnt-data.mount', '10-x.conf') { mount 'Options' => 'ro' } }",
+            "for_user('alice') { systemd.dropin('mnt-data.mount', '10-x.conf') { mount 'Options' => 'ro' } }",
             "require scope: :system",
         ),
     ] {
@@ -801,7 +805,7 @@ fn systemd_mount_automount_and_tmpfiles_dsl_render_and_capabilities() {
         r#"
 default_user "alice"
 
-m = systemd_mount "/mnt/my-data", enabled: true do
+m = systemd.mount "/mnt/my-data", enabled: true do
   description "Data volume"
   what "/dev/disk/by-label/data"
   type "ext4"
@@ -811,25 +815,25 @@ m = systemd_mount "/mnt/my-data", enabled: true do
   mount "LazyUnmount" => true
   wanted_by "local-fs.target"
 end
-systemd_dropin m, "50-extra.conf", scope: :system do
+systemd.dropin m, "50-extra.conf", scope: :system do
   mount "SloppyOptions" => true
 end
 
-a = systemd_automount "/.hidden/dir@1", enabled: mkdefault(true) do
+a = systemd.automount "/.hidden/dir@1", enabled: default(true) do
   directory_mode "0750"
   timeout_idle_sec "5m"
   wanted_by "local-fs.target"
 end
-systemd_enable a, scope: :system
+systemd.enable a, scope: :system
 
-systemd_tmpfiles "app.conf", scope: :system do
+systemd.tmpfiles "app.conf", scope: :system do
   entry "d", "/run/my app", mode: 0o755, owner: "alice", group: "alice"
   entry "d", "/run/bob's-dir", mode: 0o755
   entry "f", "/run/my app/ready", mode: "0644", owner: "alice", group: "alice", argument: "ok"
   entry "L+", "/run/my-link", argument: "/opt/app"
 end
 
-systemd_tmpfiles "user-cache.conf" do
+systemd.tmpfiles "user-cache.conf" do
   entry "d", "%h/.cache/demo", mode: "0700", age: "7d"
 end
 "#,
@@ -910,72 +914,72 @@ fn systemd_mount_automount_and_tmpfiles_reject_invalid_declarations() {
     let home = TempDir::new().unwrap();
     for (declaration, diagnostic) in [
         (
-            "systemd_mount('/mnt/data', scope: :user) { what '/dev/sda1' }",
+            "systemd.mount('/mnt/data', scope: :user) { what '/dev/sda1' }",
             "requires scope: :system",
         ),
         (
-            "systemd_automount('/mnt/data', scope: :user) {}",
+            "systemd.automount('/mnt/data', scope: :user) {}",
             "requires scope: :system",
         ),
         (
-            "systemd_mount('relative/path') { what '/dev/sda1' }",
+            "systemd.mount('relative/path') { what '/dev/sda1' }",
             "invalid mount path",
         ),
         (
-            "systemd_mount('/mnt/data/') { what '/dev/sda1' }",
+            "systemd.mount('/mnt/data/') { what '/dev/sda1' }",
             "invalid mount path",
         ),
         (
-            "systemd_mount('/mnt/../data') { what '/dev/sda1' }",
+            "systemd.mount('/mnt/../data') { what '/dev/sda1' }",
             "invalid mount path",
         ),
         (
-            "systemd_mount('/mnt/data\\\\') { what '/dev/sda1' }",
+            "systemd.mount('/mnt/data\\\\') { what '/dev/sda1' }",
             "invalid mount path",
         ),
         (
-            "systemd_mount('/mnt/data ') { what '/dev/sda1' }",
+            "systemd.mount('/mnt/data ') { what '/dev/sda1' }",
             "invalid mount path",
         ),
         (
-            "systemd_mount('/mnt/data') { type 'ext4' }",
+            "systemd.mount('/mnt/data') { type 'ext4' }",
             "requires what",
         ),
         (
-            "systemd_mount('/mnt/data') { what '/dev/sda1'; mount 'Where' => '/other' }",
+            "systemd.mount('/mnt/data') { what '/dev/sda1'; mount 'Where' => '/other' }",
             "duplicate systemd field Where",
         ),
         (
-            "systemd_tmpfiles('../bad.conf') { entry 'd', '/run/x' }",
+            "systemd.tmpfiles('../bad.conf') { entry 'd', '/run/x' }",
             "invalid tmpfiles name",
         ),
         (
-            "systemd_tmpfiles('empty.conf') {}",
+            "systemd.tmpfiles('empty.conf') {}",
             "requires at least one entry",
         ),
         (
-            "systemd_tmpfiles('bad.conf') { entry 'bad', '/run/x' }",
+            "systemd.tmpfiles('bad.conf') { entry 'bad', '/run/x' }",
             "invalid tmpfiles entry type",
         ),
         (
-            "systemd_tmpfiles('bad.conf') { entry 'd', '-' }",
+            "systemd.tmpfiles('bad.conf') { entry 'd', '-' }",
             "invalid tmpfiles path",
         ),
         (
-            "systemd_tmpfiles('bad.conf') { entry 'd', '/run/x', owner: \"foo'bar\" }",
+            "systemd.tmpfiles('bad.conf') { entry 'd', '/run/x', owner: \"foo'bar\" }",
             "invalid tmpfiles owner",
         ),
         (
-            "systemd_tmpfiles('bad.conf') { entry 'f', '/run/x', argument: ' leading' }",
+            "systemd.tmpfiles('bad.conf') { entry 'f', '/run/x', argument: ' leading' }",
             "invalid tmpfiles argument",
         ),
         (
-            "systemd_tmpfiles('bad.conf') { entry 'd', '/run/x', mode: '9999' }",
+            "systemd.tmpfiles('bad.conf') { entry 'd', '/run/x', mode: '9999' }",
             "invalid tmpfiles mode",
         ),
         (
-            "systemd_tmpfiles('bad.conf', scope: :user) { entry 'd', '%h/x' }",
-            "requires a target user",
+            "systemd.tmpfiles('bad.conf', scope: :user) { entry 'd', '%h/x' }",
+            "requires :system or :user with a target account",
         ),
     ] {
         put(
@@ -1013,4 +1017,123 @@ fn ruby_directory_excludes_are_used_for_expansion_and_cache_lookup() {
     assert_eq!(info(build(root, home.path(), true)).sha256, previous.sha256);
     put(root, "hosts/lab/tree/other/one.tmp", "changed");
     assert!(!build(root, home.path(), true).status.success());
+}
+
+#[test]
+fn systemd_block_scope_first_class_fields_inline_env_and_multi_enable() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    put(
+        workspace.path(),
+        "hosts/lab.rb",
+        r#"
+default_user "alice"
+
+systemd scope: :system do
+  service "worker.service", enabled: true do
+    description "Worker on #{host_id}"
+    type "oneshot"
+    after "network-online.target"
+    wants ["local-fs.target", "nss-lookup.target"]
+    requires "sysinit.target"
+    working_directory "/opt/worker"
+    user 1000
+    group "worker"
+    exec_start ["/opt/worker/bin/run", "--host", host_id]
+    env "RUST_LOG" => "info", "MODE" => default("prod")
+    wanted_by "multi-user.target"
+  end
+
+  enable "nginx.service", "sshd.service"
+  disable "bluetooth.service", priority: :default
+  enable "chronyd.service", priority: :force
+end
+"#,
+    );
+
+    let built = info(build(workspace.path(), home.path(), false));
+    let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
+    let decls = &bundle.manifest.declarations;
+    assert_eq!(decls[0].kind, "systemd_service");
+    assert_eq!(decls[0].arguments, ["worker.service"]);
+    assert_eq!(decls[0].attributes["scope"], "system");
+    assert_eq!(decls[0].target_user, None);
+    let dotm::bundle::BlobData::Plain { blob } = &decls[0].content.as_ref().unwrap().data else {
+        panic!("expected plain service content");
+    };
+    let rendered = std::str::from_utf8(&bundle.blobs[blob]).unwrap();
+    assert_eq!(
+        rendered,
+        concat!(
+            "[Unit]\n",
+            "After=network-online.target\n",
+            "Description=Worker on lab\n",
+            "Requires=sysinit.target\n",
+            "Wants=local-fs.target\n",
+            "Wants=nss-lookup.target\n\n",
+            "[Service]\n",
+            "ExecStart=:\"/opt/worker/bin/run\" \"--host\" \"lab\"\n",
+            "Group=worker\n",
+            "Type=oneshot\n",
+            "User=1000\n",
+            "WorkingDirectory=/opt/worker\n\n",
+            "[Install]\n",
+            "WantedBy=multi-user.target\n"
+        )
+    );
+
+    // Inline env emitted right after service unit file
+    assert_eq!(decls[1].kind, "systemd_unit");
+    assert_eq!(decls[1].arguments, ["worker.service"]);
+    assert_eq!(decls[1].attributes["environment"]["RUST_LOG"], "info");
+    assert_eq!(
+        decls[1].attributes["environment"]["MODE"],
+        serde_json::json!({"$dotm": "default", "value": "prod"})
+    );
+
+    // enabled: true on worker.service
+    assert_eq!(decls[2].kind, "systemd_unit");
+    assert_eq!(decls[2].arguments, ["worker.service"]);
+    assert_eq!(decls[2].attributes["enabled"], true);
+
+    // multi-enable + priority enable/disable
+    assert_eq!(decls[3].arguments, ["nginx.service"]);
+    assert_eq!(decls[4].arguments, ["sshd.service"]);
+    assert_eq!(decls[5].arguments, ["bluetooth.service"]);
+    assert_eq!(
+        decls[5].attributes["enabled"],
+        serde_json::json!({"$dotm": "default", "value": false})
+    );
+    assert_eq!(decls[6].arguments, ["chronyd.service"]);
+    assert_eq!(
+        decls[6].attributes["enabled"],
+        serde_json::json!({"$dotm": "force", "value": true})
+    );
+
+    // Reject invalid usages cleanly
+    for (code, expected) in [
+        (
+            "systemd.enable default('nginx.service'), scope: :system\n",
+            "use priority: :default or priority: :force",
+        ),
+        (
+            "systemd.enable 'nginx.service', scope: :system, priority: :bogus\n",
+            "invalid priority",
+        ),
+        ("systemd scope: :system\n", "requires a block"),
+        (
+            "default_user 'alice'\nsystemd.service('u.service') { user 'alice'; exec_start ['/bin/true'] }\n",
+            "only valid for scope: :system",
+        ),
+        (
+            "systemd.dropin('a.service', '50-env.conf', scope: :system) { env 'A' => '1' }\n",
+            "not drop-ins",
+        ),
+    ] {
+        put(workspace.path(), "hosts/lab.rb", code);
+        let output = build(workspace.path(), home.path(), false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{code}");
+        assert!(stderr.contains(expected), "{code} => {stderr}");
+    }
 }

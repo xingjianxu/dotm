@@ -37,8 +37,9 @@ fn evaluation(workspace: &Path, host: &str) -> Value {
 fn renders_mixed_entrypoints_for_each_user_and_tracks_inputs() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    let host = "default_user 'alice'\nfeature 'parent', greeting: 'hello'\nfor_user 'bob' do\n  feature 'parent', greeting: 'bye'\nend\n";
-    let parent = "param :greeting, required: true\nfeature 'demo', greeting: params[:greeting]\n";
+    let host = "default_user 'alice'\nuse_feature 'parent', greeting: 'hello'\nfor_user 'bob' do\n  use_feature 'parent', greeting: 'bye'\nend\n";
+    let parent =
+        "param :greeting, required: true\nuse_feature 'demo', greeting: params[:greeting]\n";
     let demo = "param :greeting, required: true\ndirectory '~/.config/dotm-demo', mode: 0o700\nfile '~/.config/dotm-demo/config', content: template('config.erb'), mode: 0o600\nfile '~/.local/bin/demo', source: 'demo.bin'\nsymlink '~/.local/bin/alias', to: 'demo'\n";
     let erb = "host=<%= host_id %>\nuser=<%= target_user %>\ngreeting=<%= params[:greeting] %>\n";
     put(root, "hosts/lab.rb", host);
@@ -163,21 +164,21 @@ fn reports_ruby_errors_with_host_and_source_and_continues_other_hosts() {
     let root = workspace.path();
     put(root, "hosts/duplicate.rb", "");
     put(root, "hosts/duplicate/host.rb", "");
-    put(root, "hosts/missing.rb", "feature 'required'\n");
+    put(root, "hosts/missing.rb", "use_feature 'required'\n");
     put(
         root,
         "features/required.rb",
         "param :value, required: true\n",
     );
-    put(root, "hosts/cycle.rb", "feature 'a'\n");
-    put(root, "features/a.rb", "feature 'b'\n");
-    put(root, "features/b/feature.rb", "feature 'a'\n");
+    put(root, "hosts/cycle.rb", "use_feature 'a'\n");
+    put(root, "features/a.rb", "use_feature 'b'\n");
+    put(root, "features/b/feature.rb", "use_feature 'a'\n");
     put(
         root,
         "hosts/no-user.rb",
         "file '~/.config/demo', content: 'hello'\n",
     );
-    put(root, "hosts/feature-duplicate.rb", "feature 'a'\n");
+    put(root, "hosts/feature-duplicate.rb", "use_feature 'a'\n");
     put(
         root,
         "hosts/good.rb",
@@ -293,11 +294,11 @@ fn reports_template_errors_at_the_template_and_declaration() {
 fn applies_parameter_defaults_and_preserves_content_and_attribute_priorities() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    put(root, "hosts/lab.rb", "feature 'demo'\n");
+    put(root, "hosts/lab.rb", "use_feature 'demo'\n");
     put(
         root,
         "features/demo.rb",
-        "param :greeting, default: 'hello'\nfile '/tmp/demo', content: mkdefault(template('config.erb').strip), mode: mkforce(0o600)\n",
+        "param :greeting, default: 'hello'\nfile '/tmp/demo', content: default(template('config.erb').strip), mode: force(0o600)\n",
     );
     put(
         root,
@@ -357,7 +358,7 @@ fn snapshots_feature_names_at_each_call() {
     put(
         root,
         "hosts/lab.rb",
-        "name = +'demo'; feature name; name.replace('other')\n",
+        "name = +'demo'; use_feature name; name.replace('other')\n",
     );
     put(root, "features/demo.rb", "packages 'git'\n");
 
@@ -371,7 +372,11 @@ fn snapshots_feature_names_at_each_call() {
 fn split_sources_follow_the_declaration_across_callers() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    put(root, "hosts/lab.rb", "feature 'first'\nfeature 'second'\n");
+    put(
+        root,
+        "hosts/lab.rb",
+        "use_feature 'first'\nuse_feature 'second'\n",
+    );
     put(
         root,
         "features/first.rb",
@@ -402,11 +407,15 @@ fn recursive_directory_expands_deterministic_candidates_with_context() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    put(root, "hosts/lab.rb", "for_user('alice') { feature 'demo' }");
+    put(
+        root,
+        "hosts/lab.rb",
+        "for_user('alice') { use_feature 'demo' }",
+    );
     put(
         root,
         "features/demo.rb",
-        "directory mkforce('~/app'), source: mkdefault('tree'), mode: 0o701, owner: mkforce('alice'), group: 'users'",
+        "directory force('~/app'), source: default('tree'), mode: 0o701, owner: force('alice'), group: 'users'",
     );
     let tree = root.join("features/demo/tree");
     put(&tree, ".bytes", [0, 255, 0]);
@@ -575,7 +584,7 @@ fn import_inspects_a_tree_before_its_first_copy_and_never_reads_payloads() {
 fn modules_merge_diamond_calls_once_per_host_and_user() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    let host = "default_user 'alice'\nfeature 'dev'\nfeature 'ops'\nuse_module 'leaf', editor: 'hx', aliases: {st: 'host'}\nfor_user('bob') { use_module 'leaf', email: 'bob' }";
+    let host = "default_user 'alice'\nuse_feature 'dev'\nuse_feature 'ops'\nuse_module 'leaf', editor: 'hx', aliases: {st: 'host'}\nfor_user('bob') { use_module 'leaf', email: 'bob' }";
     put(root, "hosts/one.rb", host);
     put(
         root,
@@ -626,8 +635,8 @@ fn modules_merge_diamond_calls_once_per_host_and_user() {
         root,
         "hosts/one.rb",
         host.replace(
-            "feature 'dev'\nfeature 'ops'",
-            "feature 'ops'\nfeature 'dev'",
+            "use_feature 'dev'\nuse_feature 'ops'",
+            "use_feature 'ops'\nuse_feature 'dev'",
         ),
     );
     let reordered = evaluation(root, "one");
@@ -650,7 +659,7 @@ fn modules_merge_diamond_calls_once_per_host_and_user() {
 fn module_diagnostics_locate_conflicts_and_cycles() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    put(root, "hosts/lab.rb", "feature 'a'\nfeature 'b'");
+    put(root, "hosts/lab.rb", "use_feature 'a'\nuse_feature 'b'");
     put(root, "features/a.rb", "use_module 'leaf', value: 'a'");
     put(root, "features/b.rb", "use_module 'leaf', value: 'b'");
     put(root, "modules/leaf.rb", "param :value");
@@ -679,7 +688,7 @@ fn rejects_ambiguous_module_entries_and_invalid_dependency_declarations() {
             "param :required, required: true",
             "missing required parameter",
         ),
-        ("feature 'example'", "cannot enable features"),
+        ("use_feature 'example'", "cannot enable features"),
     ] {
         put(root, "modules/one.rb", source);
         let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
@@ -716,4 +725,202 @@ fn nested_modules_resolve_fixed_ruby_string_literals() {
             "test"
         );
     }
+}
+
+#[test]
+fn for_system_and_for_user_nest_and_restore_context() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"
+default_user "alice"
+file "~/before", content: "1"
+for_system do
+  file "/etc/sys.conf", content: "2"
+  for_user "bob" do
+    file "~/bob.conf", content: "3"
+  end
+  file "/etc/sys-after.conf", content: "4"
+end
+file "~/after", content: "5"
+"#,
+    );
+    let result = evaluation(root, "lab");
+    let users: Vec<_> = result["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|decl| decl["target_user"].as_str())
+        .collect();
+    assert_eq!(
+        users,
+        vec![Some("alice"), None, Some("bob"), None, Some("alice")]
+    );
+
+    for (code, expected) in [
+        ("for_system\n", "for_system requires a block"),
+        ("for_user 'alice'\n", "for_user requires a block"),
+        (
+            "for_system { default_user 'alice' }\n",
+            "default_user is only available at the top level",
+        ),
+    ] {
+        put(root, "hosts/lab.rb", code);
+        let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+        assert!(error.contains(expected), "{code} => {error}");
+    }
+}
+
+#[test]
+fn include_file_tracks_inputs_shares_source_and_template_base_and_rejects_cycles() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "default_user 'alice'\ninclude_file 'common/shared.rb'\n",
+    );
+    put(
+        root,
+        "common/shared.rb",
+        "file '~/a', source: 'raw.txt'\nfile '~/b', content: template('note.erb', who: 'world')\n",
+    );
+    put(root, "common/raw.txt", "raw");
+    put(
+        root,
+        "common/note.erb",
+        "hello <%= who %> on <%= host_id %> as <%= target_user %>",
+    );
+
+    let result = evaluation(root, "lab");
+    assert_eq!(result["inputs"]["reusable"], true);
+    let read_files = result["inputs"]["read_files"].as_object().unwrap();
+    assert!(read_files.contains_key("common/shared.rb"));
+    assert!(read_files.contains_key("common/raw.txt"));
+    assert!(read_files.contains_key("common/note.erb"));
+
+    let decls = result["declarations"].as_array().unwrap();
+    assert_eq!(decls[0]["content"]["origin"]["path"], "common/raw.txt");
+    assert_eq!(decls[1]["content"]["origin"]["path"], "common/note.erb");
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let rendered = STANDARD
+        .decode(decls[1]["content"]["bytes"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(rendered, b"hello world on lab as alice");
+
+    // Cycle detection
+    put(root, "hosts/lab.rb", "include_file 'common/a.rb'\n");
+    put(root, "common/a.rb", "include_file 'common/b.rb'\n");
+    put(root, "common/b.rb", "include_file 'common/a.rb'\n");
+    let err = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+    assert!(err.contains("include_file cycle"), "{err}");
+
+    // Escape workspace detection
+    put(root, "hosts/lab.rb", "include_file '../outside.rb'\n");
+    let err = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+    assert!(err.contains("leaves workspace"), "{err}");
+}
+
+#[test]
+fn template_locals_and_early_validation_reject_invalid_inputs() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"
+default_user "alice"
+packages ["git", "ripgrep"], "fd"
+action "reload", watch: "/etc/app.conf", command: ["systemctl", "reload", "app.service"], scope: :system
+file "~/vhost.conf", content: template("vhost.erb", domain: "a.example", port: 8080)
+"#,
+    );
+    put(
+        root,
+        "hosts/lab/vhost.erb",
+        "server=<%= domain %>:<%= port %> (<%= host_id %>)\n",
+    );
+
+    let result = evaluation(root, "lab");
+    let decls = result["declarations"].as_array().unwrap();
+    assert_eq!(
+        decls[0]["arguments"],
+        serde_json::json!(["git", "ripgrep", "fd"])
+    );
+    assert_eq!(decls[1]["target_user"], serde_json::Value::Null);
+    assert_eq!(
+        decls[1]["attributes"]["watch"],
+        serde_json::json!(["/etc/app.conf"])
+    );
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let rendered = STANDARD
+        .decode(decls[2]["content"]["bytes"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(rendered, b"server=a.example:8080 (lab)\n");
+
+    for (code, expected) in [
+        (
+            "file '/tmp/x', content: template('vhost.erb', host_id: 'bad')\n",
+            "invalid template local name",
+        ),
+        (
+            "default_user 'alice'\naction 'bad', watch: '~/x', command: ['true'], scope: :system\n",
+            "requires a target user",
+        ),
+        ("file '/tmp/x', mod: 0o600\n", "unknown keyword"),
+        ("account 'bob', bad: true\n", "unknown keyword"),
+        (
+            "packages\n",
+            "packages requires one or more nonempty strings",
+        ),
+        (
+            "file '/tmp/x', mode: 'bad'\n",
+            "file mode must be an integer",
+        ),
+        (
+            "file '/tmp/x', owner: ''\n",
+            "file owner must be a nonempty string or nonnegative integer",
+        ),
+    ] {
+        put(root, "hosts/lab.rb", code);
+        let err = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+        assert!(err.contains(expected), "{code} => {err}");
+    }
+
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"
+default_user "alice"
+file "~/opaque.conf", content: template("opaque.erb", template_binding: "ok", define_singleton_method: "safe", auth: concat("Bearer ", secret("tok")))
+file "~/nested.conf", content: concat("pre:", concat("mid:", secret("tok")), ":post")
+"#,
+    );
+    put(
+        root,
+        "hosts/lab/opaque.erb",
+        "<%= template_binding %>|<%= define_singleton_method %>|<%= auth %>|<%= concat('x=', secret('tok')) %>\n",
+    );
+    let result = evaluation(root, "lab");
+    let opaque = &result["declarations"][0]["content"]["fragments"];
+    assert_eq!(opaque.as_array().unwrap().len(), 5);
+    assert_eq!(opaque[1]["kind"], "secret");
+    assert_eq!(opaque[3]["kind"], "secret");
+    let nested = &result["declarations"][1]["content"]["fragments"];
+    assert_eq!(nested.as_array().unwrap().len(), 3);
+    assert_eq!(
+        STANDARD
+            .decode(nested[0]["bytes"].as_str().unwrap())
+            .unwrap(),
+        b"pre:mid:"
+    );
+    assert_eq!(nested[1]["kind"], "secret");
+    assert_eq!(
+        STANDARD
+            .decode(nested[2]["bytes"].as_str().unwrap())
+            .unwrap(),
+        b":post"
+    );
 }

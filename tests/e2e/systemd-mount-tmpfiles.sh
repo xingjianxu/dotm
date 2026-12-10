@@ -66,11 +66,11 @@ if len(sys.argv) == 2:
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + payload)
 PY
 
-# 1. Verify legacy #69 package rejects systemd_tmpfiles capability before any writes.
+# 1. Verify legacy #69 package rejects systemd.tmpfiles capability before any writes.
 record 0 legacy-install remote admin-b 'mkdir -p /var/tmp/dsl70-legacy && bsdtar -xf - -C /var/tmp/dsl70-legacy usr/bin/dotm' < "$2"
 before=$(root b 'find /etc/tmpfiles.d -name "*dotm70*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state.db ]]; then sha256sum /var/lib/dotm/state.db; fi')
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-systemd_tmpfiles "dotm70-legacy.conf", scope: :system do
+systemd.tmpfiles "dotm70-legacy.conf", scope: :system do
   entry "d", "/run/dotm70-legacy", mode: 0o755
 end
 RUBY
@@ -83,7 +83,7 @@ rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject.*
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 default_user "alice"
 
-systemd_mount "/mnt/dotm-70-bind", enabled: true do
+systemd.mount "/mnt/dotm-70-bind", enabled: true do
   description "dotm 70 bind mount"
   what "/var/tmp/dotm70-src-bind"
   type "none"
@@ -93,33 +93,33 @@ systemd_mount "/mnt/dotm-70-bind", enabled: true do
   wanted_by "local-fs.target"
 end
 
-systemd_mount "/mnt/dotm-70-auto" do
+systemd.mount "/mnt/dotm-70-auto" do
   description "dotm 70 automount target"
   what "/var/tmp/dotm70-src-auto"
   type "none"
   options "bind"
 end
 
-systemd_automount "/mnt/dotm-70-auto", enabled: true do
+systemd.automount "/mnt/dotm-70-auto", enabled: true do
   description "dotm 70 automount"
   directory_mode 0o755
   timeout_idle_sec "30s"
   wanted_by "local-fs.target"
 end
 
-systemd_tmpfiles "dotm70-app.conf", scope: :system do
+systemd.tmpfiles "dotm70-app.conf", scope: :system do
   entry "d", "/run/dotm70-app", mode: 0o755, owner: "alice", group: "alice"
   entry "f", "/run/dotm70-app/ready", mode: "0644", owner: "alice", group: "alice", argument: "tmpfiles-ready"
 end
 
-systemd_service "dotm70-consumer.service", scope: :system, enabled: true do
+systemd.service "dotm70-consumer.service", scope: :system, enabled: true do
   description "dotm 70 consumer service"
   exec_start ["/usr/local/libexec/dotm70-consumer"]
   service "Type" => "oneshot", "RemainAfterExit" => true
   wanted_by "multi-user.target"
 end
 
-systemd_tmpfiles "dotm70-user.conf" do
+systemd.tmpfiles "dotm70-user.conf" do
   entry "d", "%h/dotm70-user-dir", mode: 0o700
   entry "f", "%h/dotm70-user-dir/hello", mode: "0600", argument: "user-tmpfiles-ok"
 end
@@ -182,7 +182,7 @@ for node in a b; do
 done
 
 # 3. Withdraw user tmpfiles conf on both A and B and verify clean deletion without failing --create.
-on_a 'sed -i "/^systemd_tmpfiles \"dotm70-user.conf\"/,\$d" hosts/lab.rb'
+on_a 'sed -i "/^systemd\.tmpfiles \"dotm70-user.conf\"/,\$d" hosts/lab.rb'
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
@@ -215,4 +215,4 @@ for node in ("a", "b"):
     assert all(c["change"] == "unchanged" for c in repeat["changes"]), repeat
     assert not any(a.get("status") == "succeeded" for a in repeat["actions"]), repeat
 PY
-printf 'Verified systemd_mount, systemd_automount, systemd_tmpfiles, and legacy rejection on Arch A/B.\n'
+printf 'Verified systemd.mount, systemd.automount, systemd.tmpfiles, and legacy rejection on Arch A/B.\n'

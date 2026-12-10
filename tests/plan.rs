@@ -43,14 +43,14 @@ fn plan_merges_sources_and_leaves_live_files_untouched() {
     fs::write(
         root.path().join("features/mode.rb"),
         format!(
-            "file {:?}, content: \"feature\\n\", mode: mkforce(0o755)\nfile {:?}, mode: mkforce(0o755)\n",
+            "file {:?}, content: \"feature\\n\", mode: force(0o755)\nfile {:?}, mode: force(0o755)\n",
             path, path,
         ),
     ).unwrap();
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "default_user {:?}\nfeature 'mode'\nfile {:?}, content: \"host\\n\"\nfile {:?}, content: 'new'\n",
+            "default_user {:?}\nuse_feature 'mode'\nfile {:?}, content: \"host\\n\"\nfile {:?}, content: 'new'\n",
             user.name, path, missing,
         ),
     ).unwrap();
@@ -132,7 +132,7 @@ fn plan_reports_conflicts_with_sources_and_retains_other_results() {
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "file {:?}, content: 'replace'\nfile {:?}, content: 'new'\nfile {:?}, content: mkforce('a')\nfile {:?}, content: mkforce('b')\n",
+            "file {:?}, content: 'replace'\nfile {:?}, content: 'new'\nfile {:?}, content: force('a')\nfile {:?}, content: force('b')\n",
             protected, other, forced, forced,
         ),
     ).unwrap();
@@ -183,12 +183,12 @@ fn symlink_attributes_merge_independently_and_compare_the_link_inode() {
     let gid = current.gid() + 1;
     fs::write(
         root.path().join("features/defaults.rb"),
-        format!("symlink {link:?}, to: 'other', owner: mkforce({uid}), group: mkdefault(0)"),
+        format!("symlink {link:?}, to: 'other', owner: force({uid}), group: default(0)"),
     )
     .unwrap();
     fs::write(
         root.path().join("hosts/preview.rb"),
-        format!("feature 'defaults'\nsymlink {link:?}, to: './missing', group: {gid}"),
+        format!("use_feature 'defaults'\nsymlink {link:?}, to: './missing', group: {gid}"),
     )
     .unwrap();
     let result = preview(&root);
@@ -304,14 +304,14 @@ fn overridden_owner_and_group_do_not_require_account_lookups() {
     fs::write(
         root.path().join("features/fallback.rb"),
         format!(
-            "file {:?}, content: 'fallback', owner: mkdefault('dotm-absent-owner'), group: 'dotm-absent-group'\n",
+            "file {:?}, content: 'fallback', owner: default('dotm-absent-owner'), group: 'dotm-absent-group'\n",
             path,
         ),
     ).unwrap();
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "feature 'fallback'\nfile {:?}, content: 'new', owner: {uid}, group: {gid}\n",
+            "use_feature 'fallback'\nfile {:?}, content: 'new', owner: {uid}, group: {gid}\n",
             path
         ),
     )
@@ -335,7 +335,7 @@ fn absolute_path_types_are_compared_before_resolving_the_target_user() {
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "for_user('dotm-absent-target') {{ feature 'other' }}\nsymlink mkforce({:?}), to: './new'\n",
+            "for_user('dotm-absent-target') {{ use_feature 'other' }}\nsymlink force({:?}), to: './new'\n",
             path,
         ),
     ).unwrap();
@@ -348,7 +348,7 @@ fn absolute_path_types_are_compared_before_resolving_the_target_user() {
 
     fs::write(
         &feature,
-        format!("file mkforce({:?}), content: 'data'\n", path),
+        format!("file force({:?}), content: 'data'\n", path),
     )
     .unwrap();
     let report = preview(&root);
@@ -360,7 +360,7 @@ fn absolute_path_types_are_compared_before_resolving_the_target_user() {
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "file {:?}, content: mkforce('other')\nfor_user('dotm-absent-target') {{ file {:?}, content: mkforce('data') }}\n",
+            "file {:?}, content: force('other')\nfor_user('dotm-absent-target') {{ file {:?}, content: force('data') }}\n",
             path, path,
         ),
     ).unwrap();
@@ -380,7 +380,7 @@ fn plan_defers_resources_for_a_missing_explicitly_ensured_account() {
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "for_user({name:?}) {{ file '~/.dotm-config', content: 'new' }}\nensure_user {name:?}\nfile {known:?}, content: 'independent'\n",
+            "for_user({name:?}) {{ file '~/.dotm-config', content: 'new' }}\naccount {name:?}\nfile {known:?}, content: 'independent'\n",
         ),
     )
     .unwrap();
@@ -398,7 +398,7 @@ fn plan_reports_a_missing_unensured_account_even_with_another_ensure() {
     let root = workspace();
     fs::write(
         root.path().join("hosts/preview.rb"),
-        "ensure_user 'dotm-preview-ensured'\nfor_user('dotm-preview-missing') { file '~/.dotm-config', content: 'new' }\n",
+        "account 'dotm-preview-ensured'\nfor_user('dotm-preview-missing') { file '~/.dotm-config', content: 'new' }\n",
     )
     .unwrap();
 
@@ -414,20 +414,18 @@ fn plan_reports_a_missing_unensured_account_even_with_another_ensure() {
 fn plan_rejects_invalid_linger_and_conflicting_forced_values() {
     let root = workspace();
     let host = root.path().join("hosts/preview.rb");
-    fs::write(
-        &host,
-        "ensure_user 'dotm-preview-new-account', linger: 'yes'\n",
-    )
-    .unwrap();
+    fs::write(&host, "account 'dotm-preview-new-account', linger: 'yes'\n").unwrap();
 
-    let report = preview(&root);
-    assert!(report.incomplete_reasons.is_empty(), "{report:?}");
-    assert_eq!(report.errors.len(), 1);
-    assert_eq!(report.errors[0].attribute, Some("linger"));
+    let err = dotm::build::evaluate(root.path(), "preview").unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("account linger must be true or false"),
+        "{err}"
+    );
 
     fs::write(
         host,
-        "ensure_user 'dotm-preview-new-account', linger: mkforce(true)\nensure_user 'dotm-preview-new-account', linger: mkforce(false)\n",
+        "account 'dotm-preview-new-account', linger: force(true)\naccount 'dotm-preview-new-account', linger: force(false)\n",
     )
     .unwrap();
     let report = preview(&root);
@@ -442,7 +440,7 @@ fn plan_detects_known_conflict_for_a_deferred_home_path() {
     let root = workspace();
     fs::write(
         root.path().join("hosts/preview.rb"),
-        "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/.dotm-config', content: mkforce('one')\n  file '~/./.dotm-config', content: mkforce('two')\nend\n",
+        "account 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/.dotm-config', content: force('one')\n  file '~/./.dotm-config', content: force('two')\nend\n",
     )
     .unwrap();
 
@@ -461,7 +459,7 @@ fn plan_reports_known_filesystem_conflict_before_creating_its_target_account() {
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') {{ file {directory:?}, content: 'replacement' }}\n",
+            "account 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') {{ file {directory:?}, content: 'replacement' }}\n",
         ),
     )
     .unwrap();
@@ -477,7 +475,7 @@ fn plan_rejects_non_directory_parent_for_same_pending_account() {
     let root = workspace();
     fs::write(
         root.path().join("hosts/preview.rb"),
-        "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/dir', content: 'file'\n  file '~/dir/child', content: 'child'\nend\n",
+        "account 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/dir', content: 'file'\n  file '~/dir/child', content: 'child'\nend\n",
     )
     .unwrap();
 
@@ -498,7 +496,7 @@ fn plan_defers_merging_attributes_when_absolute_path_may_override_pending_type()
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "ensure_user 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/config', content: mkforce('one')\n  file '~/config', content: mkforce('two')\nend\nsymlink mkforce({possible:?}), to: 'real'\n",
+            "account 'dotm-preview-new-account'\nfor_user('dotm-preview-new-account') do\n  file '~/config', content: force('one')\n  file '~/config', content: force('two')\nend\nsymlink force({possible:?}), to: 'real'\n",
         ),
     )
     .unwrap();
@@ -522,7 +520,7 @@ fn plan_defers_absolute_parent_when_pending_relative_directory_may_replace_it() 
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "ensure_user 'dotm-preview-new-account'\nfile {parent:?}, content: 'file'\nfile {child:?}, content: 'child'\nfor_user('dotm-preview-new-account') {{ directory mkforce('~/settings') }}\n",
+            "account 'dotm-preview-new-account'\nfile {parent:?}, content: 'file'\nfile {child:?}, content: 'child'\nfor_user('dotm-preview-new-account') {{ directory force('~/settings') }}\n",
         ),
     )
     .unwrap();
@@ -541,7 +539,7 @@ fn plan_rejects_absolute_child_when_pending_alias_cannot_make_parent_a_directory
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "ensure_user 'dotm-preview-new-account'\nfile {parent:?}, content: 'file'\nfile {child:?}, content: 'child'\nfor_user('dotm-preview-new-account') {{ symlink mkforce('~/settings'), to: 'elsewhere' }}\n",
+            "account 'dotm-preview-new-account'\nfile {parent:?}, content: 'file'\nfile {child:?}, content: 'child'\nfor_user('dotm-preview-new-account') {{ symlink force('~/settings'), to: 'elsewhere' }}\n",
         ),
     )
     .unwrap();
@@ -560,7 +558,7 @@ fn plan_rejects_known_nonempty_directory_for_aliases_of_the_same_type() {
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "ensure_user 'dotm-preview-new-account'\nfile {directory:?}, content: 'absolute'\nfor_user('dotm-preview-new-account') {{ file '~/settings', content: 'relative' }}\n",
+            "account 'dotm-preview-new-account'\nfile {directory:?}, content: 'absolute'\nfor_user('dotm-preview-new-account') {{ file '~/settings', content: 'relative' }}\n",
         ),
     )
     .unwrap();
@@ -578,7 +576,7 @@ fn plan_rejects_forced_content_conflict_when_alias_does_not_change_type() {
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "ensure_user 'dotm-preview-new-account'\nfile {file:?}, content: 'absolute'\nfor_user('dotm-preview-new-account') do\n  file '~/settings', content: mkforce('one')\n  file '~/settings', content: mkforce('two')\nend\n",
+            "account 'dotm-preview-new-account'\nfile {file:?}, content: 'absolute'\nfor_user('dotm-preview-new-account') do\n  file '~/settings', content: force('one')\n  file '~/settings', content: force('two')\nend\n",
         ),
     )
     .unwrap();
@@ -599,7 +597,7 @@ fn plan_rejects_child_of_forced_file_when_possible_directory_is_default() {
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "ensure_user 'dotm-preview-new-account'\ndirectory mkdefault({directory:?})\nfor_user('dotm-preview-new-account') do\n  file mkforce('~/settings'), content: 'parent'\n  file '~/settings/child', content: 'child'\nend\n",
+            "account 'dotm-preview-new-account'\ndirectory default({directory:?})\nfor_user('dotm-preview-new-account') do\n  file force('~/settings'), content: 'parent'\n  file '~/settings/child', content: 'child'\nend\n",
         ),
     )
     .unwrap();
@@ -620,7 +618,7 @@ fn plan_preserves_declaration_order_when_checking_a_possible_type_alias() {
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "ensure_user 'dotm-preview-new-account'\ndirectory {directory:?}\nfor_user('dotm-preview-new-account') do\n  file '~/settings', content: 'parent'\n  file '~/settings/child', content: 'child'\nend\n",
+            "account 'dotm-preview-new-account'\ndirectory {directory:?}\nfor_user('dotm-preview-new-account') do\n  file '~/settings', content: 'parent'\n  file '~/settings/child', content: 'child'\nend\n",
         ),
     )
     .unwrap();
@@ -674,7 +672,7 @@ fn defers_module_type_conflict_that_host_can_resolve_after_user_creation() {
     fs::create_dir(root.path().join("modules")).unwrap();
     fs::write(
         root.path().join("hosts/preview.rb"),
-        "ensure_user 'dotm-absent-target'\nfor_user('dotm-absent-target') { use_module 'a'; use_module 'b' }\nfile '/home/dotm-absent-target/.demo', content: 'chosen'",
+        "account 'dotm-absent-target'\nfor_user('dotm-absent-target') { use_module 'a'; use_module 'b' }\nfile '/home/dotm-absent-target/.demo', content: 'chosen'",
     ).unwrap();
     fs::write(
         root.path().join("modules/a.rb"),

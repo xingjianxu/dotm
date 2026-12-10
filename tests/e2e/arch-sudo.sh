@@ -260,8 +260,8 @@ invoke 4 binding-conflict at_workspace "$outside" /usr/bin/dotm apply --json
 [[ $(attempts) == "$before" ]]
 printf 'host = "%s"\n' "$host" > /etc/dotm/config.toml
 manifest "$outside" <<'RUBY'
-file "/etc/dotm/issue7-conflict", content: mkforce("first")
-file "/etc/dotm/issue7-conflict", content: mkforce("second")
+file "/etc/dotm/issue7-conflict", content: force("first")
+file "/etc/dotm/issue7-conflict", content: force("second")
 RUBY
 invoke 4 declarations-conflict at_workspace "$outside" /usr/bin/dotm apply --json
 [[ $(attempts) == "$before" && ! -e /etc/dotm/issue7-conflict ]]

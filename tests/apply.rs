@@ -245,7 +245,7 @@ fn preflight_does_not_preview_bytes_through_symlink_ancestors() {
     fs::write(outside.join("secret"), b"sentinel").unwrap();
     std::os::unix::fs::symlink(&outside, &trap).unwrap();
     let bundle = fixture.package(format!(
-        "file {:?}, content: 'replace'\nfile {:?}, content: mkforce('a')\nfile {:?}, content: mkforce('b')\n",
+        "file {:?}, content: 'replace'\nfile {:?}, content: force('a')\nfile {:?}, content: force('b')\n",
         trap.join("secret"), fixture.path("forced"), fixture.path("forced")
     ));
 
@@ -712,7 +712,7 @@ fn conflicting_actions_for_a_new_account_fail_before_binding() {
     let account = format!("dotm-uncreated-{}", std::process::id());
     let path = fixture.path("watched");
     let bundle = fixture.package(format!(
-        "ensure_user {account:?}\nfor_user {account:?} do\n\
+        "account {account:?}\nfor_user {account:?} do\n\
          action 'update', watch: [{path:?}], command: ['/bin/true']\n\
          action 'update', watch: [{path:?}], command: ['/bin/false']\nend\n"
     ));
@@ -805,7 +805,7 @@ fn apply_uses_machine_identity_and_rejects_a_symlink() {
     let public = dotm::secrets::init(&identity).unwrap();
     fs::write(&config, format!("host_age_identity = {identity:?}\n")).unwrap();
     let declaration = format!(
-        "host_age_key {public:?}\nfile {target:?}, content: secret('sample'), mode: 0o600\n"
+        "age_key key: {public:?}\nfile {target:?}, content: secret('sample'), mode: 0o600\n"
     );
     fs::write(fixture.path("hosts/lab.rb"), &declaration).unwrap();
     fs::write(fixture.path("input"), b"test secret").unwrap();

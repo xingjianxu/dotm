@@ -22,7 +22,7 @@
 ```ruby
 # hosts/lab/host.rb
 default_user "alice"
-feature "demo", greeting: "hello"
+use_feature "demo", greeting: "hello"
 ```
 
 ```ruby
@@ -60,7 +60,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 
 | 交付步骤 | 通过条件 |
 |---|---|
-| 1. 声明、解析及显式执行 | 从简写主机入口启用嵌套 feature，构建并检查真实清单。以不同家目录的 Alice、Bob 验证同名覆盖、两个强制值冲突、空值、普通字面值，以及 `PATH` 的整表替换、`prepend`/`append` 叠加与 `mkfirst`/`mklast` 排序去重。运行 `dotm env exec` 启动探针，按字节核对普通变量、重组后的 `PATH`、argv、实际 UID 和退出状态。在无 Ruby、无配置仓库的 VM-B 使用同一探针。 |
+| 1. 声明、解析及显式执行 | 从简写主机入口启用嵌套 feature，构建并检查真实清单。以不同家目录的 Alice、Bob 验证同名覆盖、两个强制值冲突、空值、普通字面值，以及 `PATH` 的整表替换、`prepend`/`append` 叠加与 `first`/`last` 排序去重。运行 `dotm env exec` 启动探针，按字节核对普通变量、重组后的 `PATH`、argv、实际 UID 和退出状态。在无 Ruby、无配置仓库的 VM-B 使用同一探针。 |
 | 2. systemd 两级环境 | 使用真实的系统服务与两名用户的服务运行探针。Alice 得到用户覆盖及 `PATH` 前插/后插结果，Bob 得到系统默认值，专用键只出现在指定服务。覆盖 `linger` 已开、用户管理器当前离线、有自定义 XDG 目录的情况。重载前已运行的进程保留旧值，新进程得到新值；再执行一次 apply 不重写或重复重载。 |
 | 3. 新登录会话（Arch 白名单 PAM） | 在 KVM 验证仅存在 `/usr/lib/pam.d/` 厂商只读文件时正确复制到 `/etc/pam.d/` 后接入标记块。新建 TTY 登录、SSH 交互登录及 `ssh lab printenv EDITOR` 的单命令会话，分别以 Bash、Zsh、Fish 作为账号 shell；使用真实显示管理器登录一次，从桌面菜单启动探针。明确区分 PAM 会话阶段值与 Arch `/etc/login.defs`、`/etc/profile` 改写 `PATH` 后的登录 shell 最终值。使用 `scripts/kvm/lab.sh up <run-id> --desktop b` 和 `tests/e2e/pam.sh /data/dotm/runs/<run-id>` 复验；独立客体需先安装本轮同一原生包。对非白名单服务、非标准自定义 PAM 栈、关闭 `UsePAM` 设置反例，验证报错并输出手工接入指引且不改动原文件。 |
 | 4. 撤回和中断恢复 | 分别撤回用户覆盖、最后一个系统键、单个 PAM 服务及 unit 的最后一个专用键。模拟值文件写后、接入登录入口前和重载前中断；复跑只补缺项。检查 `.bak`、手改 PAM 标记冲突、无关配置保留、用户选择保留空文件及错误 unit 的诊断。只读预览检查同包新增的 PAM 引用、无法确认的 PAM 栈及本地同名配置对厂商配置的覆盖。 |
@@ -82,11 +82,11 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 入口发现与迁移 | 对两种主机入口和两种 feature 入口交叉验收。验证同名双入口报错并列出两条路径，单文件与仅含配套资源的同名目录可以共存。迁移入口后检查逻辑名称、最终资源、模板及入口内的导入声明。 |
 | Module 组合 | 在本地模板派生的 Arch A/B 安装同一构建，运行 `tests/e2e/module.sh <运行目录> <旧版 Arch 包>`。多入口引用同一 module，验证逐项传参、逐键合并、host 裁决、同级资源冲突预检、模块导入、模板缓存失效及重复应用。核对旧目标端拒绝需要新能力的包。 |
 | 功能组合与属性合并 | 相同 feature 在不同参数或账号下独立展开；仅当前调用路径的循环报错。同一路径选择最终类型后分别合并内容和属性。验证主机覆盖内容但继承 feature 的执行位；无目标用户时声明 `~` 路径构建期报错。 |
-| 强制值与排序 | 两个相同 `mkforce` 值合并；不同属性可分别强制；同属性或类型的不同强制值在修改前报错。`PATH` 的 `prepend`/`append` 配合 `mkfirst`/`mklast` 保持同组相对顺序并去重。 |
-| pacman、paru（AUR）、账号、systemd | 验证官方包只补装缺少项、不触发 `-Sy` 和全系统升级，正确识别 package group 与 `provides`，索引过期或包冲突时报错提示执行 `pacman -Syu`。验证 `aur_packages` 降权至 `aur_user` 调用 `paru` 补装缺失 AUR 包、已安装外部包跳过、缺少 `paru` 或无有效非 `root` 构建账号时预检报错，且与 `packages` 重名时构建报错。只创建显式声明的用户，复用已有用户时仍校正 `linger`。独立核实 `systemd_enable`/`systemd_disable` 省略 `scope` 的推断、离线用户平滑启用、unit/drop-in 路径变更触发按管理器合并 `daemon-reload` 及运行状态。 |
-| Ruby 服务、定时器与通用 drop-in | 用 [systemd-dsl.sh](../../tests/e2e/systemd-dsl.sh) 与 [systemd-unit-dsl.sh](../../tests/e2e/systemd-unit-dsl.sh) 在双 Arch 目标核对系统与用户服务/定时器启用、实际 XDG 路径、进程参数、section 逃生舱、`systemd_env`、`systemd_enable`/`systemd_disable`、多类型 drop-in 覆盖、确认删除一个片段、离线用户启用、重复应用和预检冲突。用历史包验证旧目标在任何写入前拒绝新能力。 |
+| 强制值与排序 | 两个相同 `force` 值合并；不同属性可分别强制；同属性或类型的不同强制值在修改前报错。`PATH` 的 `prepend`/`append` 配合 `first`/`last` 保持同组相对顺序并去重。 |
+| pacman、paru（AUR）、账号、systemd | 验证官方包只补装缺少项、不触发 `-Sy` 和全系统升级，正确识别 package group 与 `provides`，索引过期或包冲突时报错提示执行 `pacman -Syu`。验证 `aur_packages` 降权至 `aur_user` 调用 `paru` 补装缺失 AUR 包、已安装外部包跳过、缺少 `paru` 或无有效非 `root` 构建账号时预检报错，且与 `packages` 重名时构建报错。只创建显式声明的用户，复用已有用户时仍校正 `linger`。独立核实 `systemd.enable`/`systemd.disable` 省略 `scope` 的推断、离线用户平滑启用、unit/drop-in 路径变更触发按管理器合并 `daemon-reload` 及运行状态。 |
+| Ruby 服务、定时器与通用 drop-in | 用 [systemd-dsl.sh](../../tests/e2e/systemd-dsl.sh) 与 [systemd-unit-dsl.sh](../../tests/e2e/systemd-unit-dsl.sh) 在双 Arch 目标核对系统与用户服务/定时器启用、实际 XDG 路径、进程参数、section 逃生舱、`systemd.env`、`systemd.enable`/`systemd.disable`、多类型 drop-in 覆盖、确认删除一个片段、离线用户启用、重复应用和预检冲突。用历史包验证旧目标在任何写入前拒绝新能力。 |
 | 递归目录排除 | 用 [recursive-directory.sh](../../tests/e2e/recursive-directory.sh) 在 Arch A 提权导入，验证 CLI 与 Ruby 排除、子目录作用域、已有配套副本保留、跳过 FIFO 和未收录项缓存复用；在 A/B 的 `plan`、`apply` 中核对撤回候选、独立文件声明和目标实际内容。 |
-| Ruby 挂载单元与 tmpfiles | 用 [systemd-mount-tmpfiles.sh](../../tests/e2e/systemd-mount-tmpfiles.sh) 在双 Arch 目标核对带连字符路径的 `systemd_mount`/`systemd_automount` 转义命名、`apply` 自动挂载与按需触发、系统与用户（含自定义 XDG 目录）`systemd_tmpfiles` 在启动服务前自动执行 `systemd-tmpfiles --create`、重复应用幂等、撤回删除及旧包拒绝 `systemd_tmpfiles` 能力。 |
+| Ruby 挂载单元与 tmpfiles | 用 [systemd-mount-tmpfiles.sh](../../tests/e2e/systemd-mount-tmpfiles.sh) 在双 Arch 目标核对带连字符路径的 `systemd.mount`/`systemd.automount` 转义命名、`apply` 自动挂载与按需触发、系统与用户（含自定义 XDG 目录）`systemd.tmpfiles` 在启动服务前自动执行 `systemd-tmpfiles --create`、重复应用幂等、撤回删除及旧包拒绝 `systemd_tmpfiles` 能力。 |
 | 普通导入 | 通过 `dotm import <本机路径> <目标.rb>` 导入四种标准入口、新建的拆分文件及两个 feature 共用的声明。导入本机文件 `lab:config` 后核对配套文件的字节，导入缺失的 `lab:/etc/example.conf` 应报告本机路径错误。两次均核对 SSH 调用次数为零。检查源路径、模式、相对链接和目录层级，重复导入只更新静态源文件。核对 ERB 和生成内容的跳过报告，验证条件歧义与同名冲突给出位置且保留声明和源文件，使用 `--as` 重试。 |
 | 整目录导入和 Git 克隆 | 在 Arch A 导入本机目录，提交并全新克隆后，在 A 本机和 SSH 目标 B 预览、应用同一份配置。核对普通文件、链接、空目录、Ruby 权限例外和覆写顺序。空 `.keep` 仅保留目录，配套目录旁没有旧 JSON。来源权限漂移及缺项有报告，旧格式与冲突在写入前停止。 |
 | 敏感导入 | 在 Arch A 上以普通账号导入受保护文件，验证缺少读权限时报告错误。显式指定 `--sudo` 和 `--secret` 后，本机读取进程加密整份文件，发起账号将声明写入主机入口或主机目录中的拆分文件。核对密文、元数据及工作区文件属主，在 SSH 目标 B 核对解密部署结果，验证不明确归属的目标路径被拒绝。 |

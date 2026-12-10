@@ -113,14 +113,14 @@ def authorizations(root, target, nss_public, xdg_public, outside_net):
     put(user_public, (nss_public + "\n").encode())
     put("keys/admins/alternate.pub", (ops + "\n").encode())
     grants = sorted(((ops, "ops"), (audit, "audit")), reverse=True)
-    auth = b'host_age_key\nuser_age_key "alice"\n' + b"".join(
-        f'grant_age_recipient "token", user: "alice", admin: "{name}"\n'.encode()
+    auth = b'age_key\nage_key user: "alice"\n' + b"".join(
+        f'age_recipient "token", user: "alice", admin: "{name}"\n'.encode()
         for name in (grants[0][1], grants[1][1], "alternate")
     )
     declarations = b'''file "/var/tmp/dotm-v1-offline", content: secret("token")
 for_user "alice" do
   file "~/.dotm-v1-offline", content: template("client.erb")
-  file "~/.dotm-v1-shared", content: secret("token", scope: :host)
+  file "~/.dotm-v1-shared", content: secret("token", scope: :system)
 end
 '''
     put(entry, auth + declarations)
@@ -170,7 +170,7 @@ path.write_bytes({EDITED!r})
     pq = root / "post-quantum.key"
     check("age-keygen", "-pq", "-o", pq)
     put("keys/admins/pq.pub", check("age-keygen", "-y", pq))
-    put(entry, auth + b'grant_age_recipient "token", admin: "pq"\n' + declarations)
+    put(entry, auth + b'age_recipient "token", admin: "pq"\n' + declarations)
     cli("secret", "set", *HOST_ITEM, data=HOST_VALUE, expected=1,
         diagnostics=(b"classic X25519 and native post-quantum keys",))
     require(pair(host_ciphertext) == classic, "mixed recipients changed ciphertext or metadata")

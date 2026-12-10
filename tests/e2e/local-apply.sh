@@ -58,8 +58,8 @@ file "~/a-valid", content: "do not write"
 file "~/trap/file", content: "replacement", owner: "alice"
 directory "~/trap/subdir"
 symlink "~/trap/link", to: "."
-file "~/forced", content: mkforce("first")
-file "~/forced", content: mkforce("second")
+file "~/forced", content: force("first")
+file "~/forced", content: force("second")
 RUBY
 reject 4 ancestor "$dotm" apply --json
 if grep -q 'outside-sentinel' "$base/ancestor.json" "$base/ancestor.err"; then

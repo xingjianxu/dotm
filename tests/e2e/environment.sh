@@ -64,20 +64,20 @@ set -euo pipefail
 cd "$1"
 mkdir -p hosts features
 cat > features/leaf.rb <<'RUBY'
-env "PATH", prepend: ["/same", mklast("/tail"), "/ordinary"], append: ["/post"]
-env "EDITOR", mkdefault("fallback")
+env "PATH", prepend: ["/same", last("/tail"), "/ordinary"], append: ["/post"]
+env "EDITOR", default("fallback")
 env "EMPTY", ""
 RUBY
 cat > features/outer.rb <<'RUBY'
-feature "leaf"
-env "PATH", prepend: [mkfirst("/first"), "/same"], append: ["/ordinary", "/post"]
+use_feature "leaf"
+env "PATH", prepend: [first("/first"), "/same"], append: ["/ordinary", "/post"]
 env "EDITOR", "outer"
 RUBY
 cat > hosts/lab.rb <<'RUBY'
-feature "outer"
+use_feature "outer"
 env "EDITOR", "vim"
 env "LITERAL", %q{ 空#='"\$HOME }
-ensure_user "newenv21"
+account "newenv21"
 for_user "newenv21" do
   env "EDITOR", "new-account"
 end
@@ -142,7 +142,7 @@ expect 1 b-bad-user remote admin-b 'sudo -n /usr/bin/runuser -u alice -- /usr/bi
 remote admin-b 'home=$(getent passwd alice | cut -d: -f6); sudo -n mv -- "$home/.local/state/dotm/environment.json.good" "$home/.local/state/dotm/environment.json"'
 expect 0 b-pure-after remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 
-from_a 'cp hosts/lab.rb hosts/lab.valid; printf "\nenv \x27EDITOR\x27, mkforce(\x27a\x27)\nenv \x27EDITOR\x27, mkforce(\x27b\x27)\n" >> hosts/lab.rb'
+from_a 'cp hosts/lab.rb hosts/lab.valid; printf "\nenv \x27EDITOR\x27, force(\x27a\x27)\nenv \x27EDITOR\x27, force(\x27b\x27)\n" >> hosts/lab.rb'
 expect 4 conflict-b from_a 'dotm plan --host lab --sudo --json'
 from_a 'mv hosts/lab.valid hosts/lab.rb; cp hosts/lab.rb hosts/lab.valid; printf "\nenv \x27PATH\x27, prepend: [\x27invalid\x27]\n" >> hosts/lab.rb'
 expect 2 invalid-build from_a 'dotm build --host lab'

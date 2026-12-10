@@ -32,6 +32,7 @@
 | [#73 将 import 的配置来源简化为本机路径](https://github.com/xingjianxu/dotm/issues/73) | [#13](https://github.com/xingjianxu/dotm/issues/13) |
 | [#75 为整目录导入与 Ruby directory 添加排除规则](https://github.com/xingjianxu/dotm/issues/75) | [#61](https://github.com/xingjianxu/dotm/issues/61)、[#73](https://github.com/xingjianxu/dotm/issues/73) |
 | [#77 随 dotm 交付可按名称引用的内置 module 与 feature](https://github.com/xingjianxu/dotm/issues/77) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#3](https://github.com/xingjianxu/dotm/issues/3)、[#57](https://github.com/xingjianxu/dotm/issues/57)、[#65](https://github.com/xingjianxu/dotm/issues/65)、[#75](https://github.com/xingjianxu/dotm/issues/75) |
+| [#79 统一并优化 Ruby DSL 设计与文档](https://github.com/xingjianxu/dotm/issues/79) | [#69](https://github.com/xingjianxu/dotm/issues/69)、[#70](https://github.com/xingjianxu/dotm/issues/70)、[#75](https://github.com/xingjianxu/dotm/issues/75)、[#77](https://github.com/xingjianxu/dotm/issues/77) |
 
 ## Arch 系统资源
 

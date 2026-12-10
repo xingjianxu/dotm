@@ -55,29 +55,29 @@ GUEST
 done
 on_a 'mkdir -p hosts features'
 on_a 'cat > features/restart.rb' <<'RUBY'
-systemd_dropin "dotm-dsl66-vendor.service", "50-restart.conf", scope: :system do
+systemd.dropin "dotm-dsl66-vendor.service", "50-restart.conf", scope: :system do
   restart "on-failure"
 end
 RUBY
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 default_user "alice"
-systemd_service "dotm-dsl66-system.service", scope: :system do
+systemd.service "dotm-dsl66-system.service", scope: :system do
   description "dotm DSL 100%"
   exec_start ["/usr/local/libexec/dotm-dsl66", "", "space inside", "$HOME", "%n", 'a"b', 'c\\d', ";", "中文"]
   restart "on-failure"
   restart_sec "5s"
   wanted_by "multi-user.target"
 end
-systemd_enable "dotm-dsl66-system.service", scope: :system
+systemd.enable "dotm-dsl66-system.service", scope: :system
 
-systemd_service "dotm-dsl66-user.service" do
+systemd.service "dotm-dsl66-user.service" do
   exec_start ["/usr/local/libexec/dotm-dsl66", "user"]
   wanted_by "default.target"
 end
-systemd_enable "dotm-dsl66-user.service"
+systemd.enable "dotm-dsl66-user.service"
 
-feature "restart"
-systemd_enable "dotm-dsl66-vendor.service", scope: :system
+use_feature "restart"
+systemd.enable "dotm-dsl66-vendor.service", scope: :system
 RUBY
 on_a 'cat > frame.py' <<'PY'
 import json
@@ -145,7 +145,7 @@ for node in a b; do
 done
 
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
-systemd_dropin "dotm-dsl66-vendor.service", "70-command.conf", scope: :system do
+systemd.dropin "dotm-dsl66-vendor.service", "70-command.conf", scope: :system do
   exec_start ["/usr/local/libexec/dotm-dsl66", "replacement"]
 end
 RUBY
@@ -160,7 +160,7 @@ for node in a b; do
 done
 
 # shellcheck disable=SC2016
-on_a 'sed -i "/^systemd_dropin /,\$d" hosts/lab.rb'
+on_a 'sed -i "/^systemd\.dropin /,\$d" hosts/lab.rb'
 record 0 withdrawal-plan on_a 'dotm plan --sudo --json'
 python3 - "$out/withdrawal-plan.stdout" > "$out/decisions.json" <<'PY'
 import json
@@ -179,8 +179,8 @@ record 0 restart-after-withdraw-a root a 'systemctl restart dotm-dsl66-vendor.se
 record 0 restored-a verify a initial
 
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
-systemd_env "dotm-dsl66-vendor.service", { "FOO" => "bar" }, scope: :system
-systemd_dropin "dotm-dsl66-vendor.service", "60-dotm-environment.conf", scope: :system do
+systemd.env "dotm-dsl66-vendor.service", { "FOO" => "bar" }, scope: :system
+systemd.dropin "dotm-dsl66-vendor.service", "60-dotm-environment.conf", scope: :system do
   restart "always"
 end
 RUBY

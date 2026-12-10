@@ -117,9 +117,9 @@ age_identity = "/home/alice/.keys/interactive.key"
 |---|---|
 | `hosts.rb` | 可选的 SSH 地址表。 |
 | `hosts/<host>.rb` 或 `hosts/<host>/host.rb` | 主机入口。两种写法使用同一个逻辑 host 名。 |
-| `features/<名称>.rb` 或 `features/<名称>/feature.rb` | feature 入口。两种写法都通过 `feature "名称"` 启用。 |
+| `features/<名称>.rb` 或 `features/<名称>/feature.rb` | feature 入口。两种写法都通过 `use_feature "名称"` 启用。 |
 | `modules/<名称>.rb` 或 `modules/<名称>/module.rb` | module 入口。两种写法都通过 `use_module "名称"` 启用，配套文件放在 `modules/<名称>/`。 |
-| 工作区内的其他 `.rb` 文件 | 可作为导入声明的目标，由用户从入口显式执行。拆分声明的 `source:` 相对于声明文件所在目录。 |
+| 工作区内的其他 `.rb` 文件 | 可作为导入声明的目标，通过 `include_file` 从入口显式执行。拆分声明的 `source:` 与 `template(...)` 均相对于声明文件所在目录。 |
 | `hosts/<host>/secrets/` | 主机级和用户级敏感项的独立密文，以及集中记录授权公钥和密文摘要的 `metadata.json`。密钥位置见[age 敏感配置与密钥](secrets.md#secrets)。 |
 
 ```ruby
@@ -133,7 +133,7 @@ host "lab", ip: "192.0.2.20"
 
 ```ruby
 # hosts/lab.rb
-feature "tools"
+use_feature "tools"
 ```
 
 ```ruby

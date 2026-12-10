@@ -73,10 +73,10 @@ cleanup() {
 trap cleanup EXIT
 on_a 'mkdir -p hosts features'
 on_a 'cat > features/timers.rb' <<'RUBY'
-systemd_disable mkdefault('dotm-alice16.timer')
+systemd.disable 'dotm-alice16.timer', priority: :default
 RUBY
 on_a 'cat > features/system.rb' <<'RUBY'
-systemd_enable 'dotm-main16.timer', scope: :system
+systemd.enable 'dotm-main16.timer', scope: :system
 RUBY
 manifest() {
     local description=$1 unit_declarations=$2 obsolete=$3
@@ -100,7 +100,7 @@ file '/etc/systemd/system/dotm-main16.timer', content: <<~UNIT
   WantedBy=timers.target
 UNIT
 file '/etc/systemd/system/dotm-main16.service.d/dotm.conf', content: "[Service]\\nEnvironment=PROBE16=$description\\n"
-ensure_user 'alice', linger: true
+account 'alice', linger: true
 for_user 'alice' do
   file '~/.config/systemd/user/dotm-alice16.service', content: "[Service]\\nType=oneshot\\nExecStart=/usr/bin/true\\n"
   file '~/.config/systemd/user/dotm-alice16.timer', content: "[Unit]\\nDescription=$description user timer\\n[Timer]\\nOnActiveSec=1h\\n[Install]\\nWantedBy=timers.target\\n"
@@ -112,11 +112,11 @@ RUBY
         fi
         if [[ $unit_declarations == yes ]]; then
             cat <<'RUBY'
-for_user('alice') { feature 'system' }
-systemd_enable 'dotm-main16.service'
+for_user('alice') { use_feature 'system' }
+systemd.enable 'dotm-main16.service'
 for_user 'alice' do
-  feature 'timers'
-  systemd_enable mkforce('dotm-alice16.timer')
+  use_feature 'timers'
+  systemd.enable 'dotm-alice16.timer', priority: :force
 end
 RUBY
         fi
@@ -219,11 +219,11 @@ on_a 'sed -i s/DOTM_TEST_16=second/DOTM_TEST_16=environment-only/ hosts/lab.rb'
 record 0 environment-only apply_a
 verify_log a 0 1 "$out/a-env-only.trace"
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
-ensure_user 'dotm_offline16'
+account 'dotm_offline16'
 for_user 'dotm_offline16' do
   file '~/.config/systemd/user/dotm-offline16.service', content: "[Service]\nType=oneshot\nExecStart=/usr/bin/true\n"
   file '~/.config/systemd/user/dotm-offline16.timer', content: "[Timer]\nOnActiveSec=1h\n[Install]\nWantedBy=timers.target\n"
-  systemd_enable 'dotm-offline16.timer'
+  systemd.enable 'dotm-offline16.timer'
 end
 RUBY
 record 0 offline-plan plan_a
@@ -255,7 +255,7 @@ record 0 offline-observed root a 'set -e
 home=$(getent passwd dotm_offline16 | cut -d: -f6)
 ! loginctl show-user dotm_offline16
 runuser -u dotm_offline16 -- env HOME="$home" systemctl --user --root=/ is-enabled dotm-offline16.timer'
-on_a 'printf "%s\n" "ensure_user '\''dotm_offline16'\'', linger: true" >> hosts/lab.rb'
+on_a 'printf "%s\n" "account '\''dotm_offline16'\'', linger: true" >> hosts/lab.rb'
 record 0 online-retry apply_a
 # shellcheck disable=SC2016
 record 0 online-observed root a 'set -e
@@ -263,8 +263,8 @@ uid=$(id -u dotm_offline16)
 home=$(getent passwd dotm_offline16 | cut -d: -f6)
 runuser -u dotm_offline16 -- env HOME="$home" XDG_RUNTIME_DIR=/run/user/$uid systemctl --user is-active dotm-offline16.timer'
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
-systemd_disable 'dotm-main16.timer'
-for_user('alice') { systemd_disable 'dotm-alice16.timer', scope: :user }
+systemd.disable 'dotm-main16.timer'
+for_user('alice') { systemd.disable 'dotm-alice16.timer', scope: :user }
 RUBY
 record 0 explicitly-disabled apply_a
 # shellcheck disable=SC2016
