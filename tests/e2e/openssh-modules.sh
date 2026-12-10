@@ -63,16 +63,16 @@ record 0 age-public on_a 'cat > hosts/client/keys/users/alice.pub' < "$out/age-i
 record 0 client-declaration on_a 'cat > hosts/client.rb' <<RUBY
 default_user "alice"
 age_key user: "alice"
-use_module "builtin/ssh-client",
+use_module "builtin/ssh",
   identity_file: "~/.ssh/dotm-client", identity_secret: "client-login"
 use_feature "raw-host"
 use_feature "signed-host"
 RUBY
 record 0 raw-host on_a 'cat > features/raw-host.rb' <<RUBY
-use_module "ssh-client", hosts: {box: {hostname: "$tunnel_host", user: "alice", port: 2222}}
+use_module "ssh", hosts: {box: {hostname: "$tunnel_host", user: "alice", port: 2222}}
 RUBY
 record 0 signed-host on_a 'cat > features/signed-host.rb' <<RUBY
-use_module "ssh-client", hosts: {signed: {hostname: "$tunnel_host", user: "alice", port: 2223, certificate_file: "~/.ssh/trusted%key.pub"}}
+use_module "ssh", hosts: {signed: {hostname: "$tunnel_host", user: "alice", port: 2223, certificate_file: "~/.ssh/trusted%key.pub"}}
 RUBY
 record 0 seal-private-key on_a 'dotm secret set --host client --user alice client-login' < "$keys/login"
 record 0 client-manifest on_a 'bash -s' <<'GUEST'
@@ -81,7 +81,8 @@ bundle=$(dotm build | python -c 'import json,sys; print(json.load(sys.stdin)["pa
 bsdtar -xOf "$bundle" manifest.json
 GUEST
 jq -e '.declarations | any(.[]; .arguments[0] == "~/.ssh/dotm-client"
-  and (.content.secret_parts | length == 1) and .content.bytes == null)' "$out/client-manifest.stdout" >/dev/null
+  and (.content.secret_parts | length == 1) and .content.bytes == null)
+  and (any(.[]; .arguments[0] == "~/.ssh/authorized_keys") | not)' "$out/client-manifest.stdout" >/dev/null
 record 0 client-plan on_a 'dotm plan --sudo --json'
 jq -e --arg identity "$alice_a/.ssh/dotm-client" '
   .hosts[0].changes | any(.[]; .path == $identity
@@ -106,9 +107,9 @@ write_server() {
     shift
     on_a 'cat > hosts/lab.rb' <<RUBY
 default_user "alice"
-use_module "ssh-authorized-keys", keys: [$(printf '"%s"' "$(cat "$keys/login.pub")")]
+use_module "ssh", authorized_keys: [$(printf '"%s"' "$(cat "$keys/login.pub")")]
 for_user "runner" do
-  use_module "ssh-authorized-keys", keys: [$(printf '"%s"' "$(cat "$run/current/runner.pub")")]
+  use_module "ssh", authorized_keys: [$(printf '"%s"' "$(cat "$run/current/runner.pub")")]
 end
 for_system do
   use_module "builtin/sshd", ports: [22, $port]$*
@@ -133,6 +134,7 @@ record 0 key-modes root_b "stat -c '%a %U %n' '$alice_b/.ssh' '$alice_b/.ssh/aut
 grep -Fx "700 alice $alice_b/.ssh" "$out/key-modes.stdout"
 grep -Fx "600 alice $alice_b/.ssh/authorized_keys" "$out/key-modes.stdout"
 grep -Fx "600 runner $runner_b/.ssh/authorized_keys" "$out/key-modes.stdout"
+record 0 target-no-client-config root_b "test ! -e '$alice_b/.ssh/config' && test ! -e '$runner_b/.ssh/config'"
 record 0 alice-key root_b "cat '$alice_b/.ssh/authorized_keys'"
 record 0 runner-key root_b "cat '$runner_b/.ssh/authorized_keys'"
 cmp "$keys/login.pub" "$out/alice-key.stdout"

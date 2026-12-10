@@ -8,7 +8,7 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 
 `use_module "name"` 和 `use_feature "name"` 优先使用工作区同名定义，缺少本地入口时查找可执行文件中的内置定义。用 `builtin/name` 直接引用内置版本。[内置定义解析规则](docs/spec/declarations.md#builtin)
 
-内置 OpenSSH 模块可配置用户默认私钥和远程主机别名、账号入站公钥，以及 Arch 的 SSH 服务端口和认证策略。[OpenSSH 模块用法](docs/spec/ssh.md)
+内置 OpenSSH 模块（`builtin/ssh` 与 `builtin/sshd`）可配置用户默认私钥、远程主机别名和账号入站公钥，以及 Arch 的 SSH 服务端口和认证策略。[OpenSSH 模块用法](docs/spec/ssh.md)
 
 ## 在 Arch Linux 上安装
 

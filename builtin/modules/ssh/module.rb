@@ -1,8 +1,9 @@
 param :identity_file
 param :identity_secret
 param :hosts, merge: :by_key, default: {}
+param :authorized_keys
 
-raise "ssh-client requires a target user" unless target_user
+raise "ssh requires a target user; use builtin/sshd for the system SSH daemon" unless target_user
 
 path_argument = lambda do |path, label|
   unless path.is_a?(String) && path.match?(%r{\A(?:~/|/)[^[:cntrl:]"\\]+\z}) && !path.include?('${')
@@ -19,6 +20,25 @@ unless identity_secret.nil?
   reserved_names = %w[authorized_keys authorized_keys2 config environment known_hosts known_hosts.old rc]
   unless identity_file&.match?(managed_path) && !reserved_names.include?(File.basename(identity_file))
     raise "identity_secret requires identity_file to name a private-key file directly under ~/.ssh"
+  end
+end
+
+authorized_keys = params[:authorized_keys]
+unless authorized_keys.nil?
+  unless authorized_keys.is_a?(Array)
+    raise "authorized_keys must be an array of OpenSSH public-key lines"
+  end
+  unless authorized_keys.empty?
+    require "open3"
+    authorized_keys.each_with_index do |key, index|
+      if key.is_a?(String) && !key.match?(/[\r\n\x00]/) &&
+          key.match?(/\A(?:ssh|ecdsa|sk)-[^[:space:]]+[ \t]+[A-Za-z0-9+\/=]+(?:[ \t]|\z)/) &&
+          !key.split.first.end_with?("-cert-v01@openssh.com")
+        _, _, status = Open3.capture3("ssh-keygen", "-l", "-f", "-", stdin_data: key + "\n")
+        next if status.success?
+      end
+      raise "authorized_keys entry #{index + 1} must be a single valid OpenSSH public-key line"
+    end
   end
 end
 
@@ -81,10 +101,15 @@ if default_identity
 end
 
 packages "openssh"
-unless sections.empty?
+if !sections.empty? || !identity_secret.nil? || !authorized_keys.nil?
   directory "~/.ssh", mode: 0o700
+end
+unless sections.empty?
   file "~/.ssh/config", content: sections.join("\n\n") + "\n", mode: 0o600
 end
 unless identity_secret.nil?
   file identity_file, content: secret(identity_secret), mode: 0o600
+end
+unless authorized_keys.nil?
+  file "~/.ssh/authorized_keys", content: authorized_keys.uniq.map { |key| key + "\n" }.join, mode: 0o600
 end
