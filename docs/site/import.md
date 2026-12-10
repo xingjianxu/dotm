@@ -1,0 +1,122 @@
+# 导入现有配置
+
+用 `dotm import` 把运行命令这台机器上的文件、目录或符号链接收进配置仓库，再选择要部署的主机。
+
+```bash
+dotm import <本机路径> <目标.rb> [选项]
+```
+
+第一个参数指定本机来源。相对路径从当前目录解析，例如 `lab:config` 指当前目录下的同名文件，冒号是文件名的一部分。第二个参数指定写入声明的 Ruby 文件，可使用相对于当前目录的路径或绝对路径，文件须在配置工作区内。导入阶段只写配置工作区。检查生成的声明和配套文件后，用 `dotm plan` 预览，执行 `dotm apply` 时目标端才会接管文件。
+
+## 导入本机文件
+
+假设你想把当前用户的 Git 配置收进 `modules/git/module.rb`：
+
+```bash
+dotm import "$HOME/.config/git/config" modules/git/module.rb --user "$(id -un)"
+```
+
+这条命令会：
+1. 把文件内容复制到配套目录 `modules/git/` 下，并保留部署权限（含可执行位）。
+2. 在 `modules/git/module.rb` 中追加一条 `file` 声明。
+3. 因为传入了 `--user`（或省略时该路径本身就在当前账号的家目录下），路径会自动简化成 `~/.config/git/config`，方便跨用户复用。
+
+如果导入的是系统文件（如 `/etc/...`），需要读权限时加上 `--sudo`：
+
+```bash
+dotm import /etc/nginx/nginx.conf features/nginx.rb --sudo
+```
+
+`--sudo` 仅为本机读取进程提权，Ruby 声明和配套文件由运行命令的账号写入工作区。
+
+## 部署到远程主机
+
+例如，要让 `lab` 使用管理机上的 `/etc/example/app.conf`，将本机文件导入该主机的入口，检查声明和配套文件，然后通过 SSH 预览并应用。
+
+```bash
+dotm import /etc/example/app.conf hosts/lab.rb --sudo
+dotm plan --host lab --sudo
+dotm apply --host lab --sudo
+```
+
+以前使用 SSH 来源生成的 Ruby 声明和配套文件可以继续部署。若要重新采集另一台机器的配置，可以在那台机器上准备配置工作区，用本机路径运行 `dotm import`，再提交更新。
+
+## 导入整棵目录
+
+把整个配置目录一次性纳入管理：
+
+```bash
+dotm import '~/.config/nvim' features/editor.rb --user alice \
+  --exclude .git --exclude '*.swp' --exclude lua/local.lua
+```
+
+执行后，dotm 会完成以下工作：
+1. 将收录的条目复制到配套路径 `features/editor/nvim/`（可用 `--as <名称>` 自定义目录名），包含隐藏文件、子目录和符号链接（保留原始链接目标）。
+2. 在 `features/editor.rb` 中生成一条带 `source:` 和 `exclude:` 的递归 `directory` 声明。
+3. **保留空目录**：由于 Git 不追踪空目录，dotm 会自动在空叶目录中创建一个 0 字节的 `.keep` 文件；将来部署时会创建对应目录并自动跳过 `.keep`。
+4. **保留特殊权限**：如果根目录权限不是 `0755`，会在递归声明上写入 `mode:`；如果树内个别文件或子目录偏离默认权限（如 `0600` 私密文件或 `0700` 目录），会自动追加只含 `mode:` 的独立 `file` / `directory` 声明，确保经 Git 克隆后权限依然准确还原。
+
+每个 `--exclude` 接收一个模式，可重复指定。上例跳过任意层级的 `.git` 和 `*.swp`，以及相对于导入根的 `lua/local.lua`。命中目录会跳过整棵子树。给带通配符的模式加引号，由 dotm 匹配。 [Ruby API 的排除规则](./ruby-api.md#directory-excludes)
+
+请将 Ruby 声明文件和配套目录一起提交到 Git。
+
+### 再次导入（增量更新目录）
+
+当你在机器上改了 `~/.config/nvim` 里的文件，想把改动同步回仓库时，再次运行同一条 `dotm import` 命令即可：
+- 已存在的文件会更新为最新内容，新增的文件和子目录会自动收录。
+- 如果机器上删掉了某个文件，dotm **不会**贸然从仓库删除，而是列出缺项让你决定（若确认要撤回，从配套目录删掉对应文件并移除它的专属 Ruby 声明即可）。
+- 如果某项在 Ruby 中有显式权限声明而磁盘上的权限不同，会保留 Ruby 声明并提示两边差异。
+
+再次导入会沿用 Ruby 中的规则，新的 `--exclude` 会追加到已有列表中。比如，单独导入 `nvim/lua` 时指定 `--exclude '*.tmp'`，会在原声明中追加 `lua/**/*.tmp`，其他子目录照常收录。被新规则命中的旧副本会留在仓库中，后续停止同步和递归部署。要取消排除，编辑 Ruby 声明。若规则由 Ruby 表达式计算，请直接编辑表达式来追加规则。
+
+## 配套文件放在哪？如何拆成独立 `.rb` 文件？
+
+dotm 根据你指定的 `<目标.rb>` 自动决定配套文件的存放目录：
+
+| `<目标.rb>` 的类型 | 配套文件存放目录 |
+| --- | --- |
+| `hosts/<名称>.rb` 或 `hosts/<名称>/host.rb` | `hosts/<名称>/` |
+| `features/<名称>.rb` 或 `features/<名称>/feature.rb` | `features/<名称>/` |
+| `modules/<名称>.rb` 或 `modules/<名称>/module.rb` | `modules/<名称>/` |
+| 工作区内任意自定义 `.rb`（如 `common/keymaps.rb`） | 该 `.rb` 文件所在目录（如 `common/`） |
+
+如果你想把一组导入配置单独拆出来，让多个 feature 共享：
+
+```bash
+dotm import ~/.config/editor/keys.conf common/keymaps.rb
+```
+
+然后记住在需要使用它的主机或 feature 入口中通过 `include_file` 加载它（否则独立 `.rb` 文件不会自动参与构建）：
+
+```ruby
+# features/editor/feature.rb
+include_file "common/keymaps.rb"
+```
+
+## 导入整份敏感文件
+
+如果待导入的文件包含密码、私钥或令牌，**不要用普通导入**（否则明文会进入仓库），而是加上 `--secret <条目名>`：
+
+```bash
+dotm import /etc/example/private.conf hosts/lab.rb --sudo --secret app.credentials
+```
+
+- `--secret` 只能导入单个普通文件，且不能与 `--as` 同时使用。
+- 目标 `.rb` 必须能明确对应到某台主机（即 `hosts/<名称>.rb` 或 `hosts/<名称>/` 下的 `.rb` 文件）。显式传入 `--user` 时，敏感项归属该账号。省略时，当前账号家目录内的文件归属该账号，其他文件归属主机。
+- 本机读取进程直接用目标主机配置的 age 公钥加密文件。
+- 密文和授权元数据保存在 `hosts/<名称>/secrets/`，Ruby 文件中会写入 `content: secret(...)` 声明。
+- 想刷新已有的敏感条目时，再次把导入目标指向包含原声明的同一个 Ruby 文件即可。
+
+关于公钥授权与解密，请阅读 [敏感配置与密钥管理](./secrets.md)。
+
+## 重复导入、重名与跳过规则
+
+导入检查冲突时会显示当前生效的内置声明及其位置。可用指定的工作区 Ruby 文件和配套资源创建本地同名定义。[Ruby API 的内置定义解析规则](./ruby-api.md#引用内置定义builtin)
+
+- **更新已有静态文件**：如果目标 Ruby 文件里已经存在唯一且明确的静态 `source:` 声明，再次导入只会覆盖配套文件的内容，不会重复追加 Ruby 代码。
+- **配套文件名冲突**：默认沿用来源文件名（或目录名）。如果配套目录里已经有一个同名文件被别的声明占用，dotm 会停止并提示冲突，此时用 `--as <相对路径>` 换个名字即可：
+  ```bash
+  dotm import /etc/app/config common/app.rb --as etc-app-config
+  ```
+- **自动跳过的情况**：由 `template(...)`（ERB）或其他 Ruby 代码动态生成的 `content:`、以及敏感文件（未加 `--secret` 时），普通导入会自动跳过并报告原声明位置。
+- **无法确定匹配**：如果存在条件分支、动态路径或多个可能匹配的声明，dotm 会报错并列出文件路径和行号，避免写错位置。

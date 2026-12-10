@@ -1,0 +1,167 @@
+# 命令行参考
+
+运行 `dotm --help`（或 `-h`）查看命令摘要，运行 `dotm --version`（或 `-V`）查看当前版本号。
+
+## 命令速查
+
+| 命令 | 一句话用途 |
+| --- | --- |
+| `dotm plan` | 预览配置与目标机实际状态的差异（只读）。 |
+| `dotm apply` | 自动打包、重算计划并应用变更到目标机。 |
+| `dotm build` | 仅在管理机离线构建 `.tar.zst` 配置包。 |
+| `dotm config` | 查看或修改本机与当前用户的本地配置。 |
+| `dotm import` | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
+| `dotm key` | 生成、编辑本地 age 私钥或导出公钥。 |
+| `dotm secret` | 创建、编辑或重新加密仓库中的敏感配置项。 |
+| `dotm decrypt` | 解密单个 `.age` 文件或加密的 `.bak` 备份。 |
+| `dotm env exec` | 在已部署的系统和当前账号环境变量下运行指定程序。 |
+
+---
+
+## 核心部署命令：`plan`、`apply`、`build`
+
+```bash
+dotm build [--host <名称> ...]
+dotm plan  [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径>]
+dotm apply [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径>]
+```
+
+- **`dotm build`**：读取当前工作区，为每台指定主机（省略 `--host` 时按本机规则选择）构建配置包并缓存到 `$XDG_CACHE_HOME/dotm/bundles/`（默认 `~/.cache/dotm/bundles/`）。每台成功主机在标准输出打印一行 JSON，包含包路径和 `sha256`。
+- **`dotm plan`**：对比声明与实机状态，展示变更项、来源文件、待执行动作和删除候选。完整检查后**即使存在待变更项，退出码也是 `0`**。
+- **`dotm apply`**：日常入口。自动准备配置包（有有效缓存则复用），在目标机加锁重算计划，预检通过后写入。常规变更自动应用；若存在已撤回文件的删除候选，交互模式下会逐项询问处理方式。
+
+### 常用选项
+
+| 选项 | 作用说明 |
+| --- | --- |
+| `--host <名称>` | 指定目标主机，可重复传入以批量执行。**只要指定了 `--host`，`plan` 和 `apply` 就一定通过 SSH 连接**（即使名称和本机一样）；操作本机请省略此选项。 |
+| `--sudo` | 显式请求目标端提权。本机 `apply` 省略时会自动按需提权；但单独运行 `plan`、以及所有通过 SSH 发起的远程操作，必须显式加上 `--sudo` 才会提权。 |
+| `--json` | 将结构化结果作为单个 JSON 对象输出到标准输出，诊断信息写入标准错误，适合脚本和 CI 集成。 |
+| `--bundle <摘要或路径>` | 指定复用管理机已构建的配置包（支持 SHA-256 或 `.tar.zst` 路径）。部署前仍会核对它是否匹配当前工作区的最新文件。 |
+| `--bundle -` | 内部传输协议入口：目标端从标准输入读取控制帧和配置包字节流。常规 SSH 和本机提权部署会自动使用，无需手动调用。 |
+
+---
+
+## 本地设置：`dotm config`
+
+```bash
+dotm config                     # 显示当前全部生效设置、来源和配置文件路径
+dotm config set <键> <值>       # 设置指定项（自动写入对应的机器级或用户级 TOML）
+dotm config unset <键>          # 清除指定项，恢复默认行为
+```
+
+dotm 有两份可选的 TOML 配置文件（默认值够用时两份文件均可省略）：
+- **机器级配置**：`/etc/dotm/config.toml`（修改需要 root 权限，如 `sudo dotm config set host lab`）
+- **用户级配置**：`$XDG_CONFIG_HOME/dotm/config.toml`，未设置时为 `~/.config/dotm/config.toml`
+
+### 全部配置键
+
+| 键名 | 所属文件 | 作用与取值 |
+| --- | --- | --- |
+| `host` | `/etc/dotm/config.toml` | 为本机预设逻辑主机名，对所有账号和 SSH 部署生效。 |
+| `aur_user` | `/etc/dotm/config.toml` | 本机调用 `paru` 构建 AUR 包时使用的非 `root` 账号。 |
+| `host_age_identity` | `/etc/dotm/config.toml` | 本机命令和目标端部署共用的主机 age 私钥绝对路径。 |
+| `user_age_identities.<账号>` | `/etc/dotm/config.toml` | 为指定账号配置部署私钥绝对路径，同时作为该账号本机密钥命令的默认设置。 |
+| `repo` | 用户级配置 | 在配置仓库目录之外运行 `dotm` 时默认使用的工作区绝对路径。 |
+| `jobs` | 用户级配置 | 批量部署多台主机时的最大并发数（正整数，默认 `4`，设为 `1` 则逐台串行）。 |
+| `age_identity` | 用户级配置 | 当前账号在本机执行密钥/解密命令时优先使用的 age 私钥绝对路径。 |
+
+### TOML 文件示例
+
+```toml
+# /etc/dotm/config.toml
+host = "lab"
+aur_user = "alice"
+host_age_identity = "/etc/age/host.key"
+
+[user_age_identities]
+alice = "/srv/home/alice/.keys/deploy.key"
+```
+
+```toml
+# ~/.config/dotm/config.toml
+repo = "/home/alice/dotfiles"
+jobs = 4
+age_identity = "/home/alice/.keys/interactive.key"
+```
+
+---
+
+## 导入、密钥、敏感配置与环境命令
+
+### 导入配置
+
+```bash
+dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | --secret <条目名>] [--exclude <模式> ...] [--sudo]
+```
+
+从运行命令的机器采集文件、目录或符号链接到配置仓库。冒号按文件名字符处理。读取受保护的文件时，显式传入 `--sudo` 为本机读取进程提权。整目录导入时可重复传入 `--exclude`，跳过匹配项并把规则写入 Ruby 声明。详见 [导入现有配置](./import.md)。
+
+### 本地密钥与解密
+
+```bash
+dotm key <init|edit|public> [--system | -i <私钥路径>]
+dotm decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
+```
+
+- `key init` / `key edit` / `key public`：初始化、编辑本机 age 私钥或导出公钥。默认操作当前用户私钥，`--system` 操作主机私钥，`-i`（等价 `--identity`）指定特定文件。
+- `decrypt`：解密 `.age` 密文或加密 `.bak` 备份，默认输出原始字节到标准输出，`-o`（等价 `--output`）写入新文件。
+
+### 管理仓库中的敏感项
+
+```bash
+dotm secret set   --host <名称> (--system | --user <账号>) <条目名> [--from-file <路径>]
+dotm secret edit  --host <名称> (--system | --user <账号>) <条目名> [-i <私钥路径>]
+dotm secret rekey --host <名称> (--system | --user <账号>) <条目名> [-i <私钥路径>]
+```
+
+- `set`：从标准输入或 `--from-file` 读取内容并按主机当前授权加密保存。
+- `edit`：解密到 `0600` 临时文件并用默认编辑器修改后重新加密保存。
+- `rekey`：公钥授权变化后，用能解开旧密文的私钥按最新授权重新加密。
+
+详细用法见 [敏感配置与密钥管理](./secrets.md)。
+
+### 在受管环境中运行程序
+
+```bash
+dotm env exec -- <程序> [参数...]
+```
+
+读取目标机已部署的系统和当前用户环境变量快照（含 `PATH` 规则），叠加到当前继承环境后直接 `exec` 启动指定程序。不依赖 Ruby 和配置仓库，可在纯目标机直接运行。
+
+---
+
+## 退出码与 `--json` 输出
+
+写脚本或做自动化集成时，可按以下退出码判断结果：
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 执行成功（包括 `plan` 完整检查后发现待变更项，或 `apply` 中有删除候选选了“稍后决定”但其余全部成功）。 |
+| `1` | 运行时错误、I/O 失败，或应用阶段写入/动作执行失败。 |
+| `2` | 命令行参数错误、本地 TOML 配置无效，或 Ruby 求值构建报错。 |
+| `3` | 预览不完整（例如缺少读取权限、无法读状态库或缺少解密私钥）。 |
+| `4` | 声明冲突、主机绑定冲突、包校验失败，或敏感项授权过期需要 `rekey`。 |
+
+使用 `plan --json` 或 `apply --json` 时，标准输出返回单个 JSON 对象，顶层包含：
+- `schema_version`：结构版本号
+- `command`：当前命令名
+- `hosts`：逐主机结果数组，每项包含 `host`、`status`、`exit_code`、`bundle_sha256`、`workspace_fingerprint`、`changes`、`delete_candidates`、`actions`、`incomplete_reasons`、`errors`（`apply` 如有撤回处置还包含 `withdrawal_results`）
+
+批量执行部分失败时，进程返回最严重的非零退出码，同时仍输出每台主机的详细结果。完整字段定义见 [CLI 与 JSON 规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/cli.md#exit-codes)。
+
+---
+
+## Fish Shell 自动补全
+
+安装 dotm 的 Arch 包后，新打开的 Fish 会话会自动启用 Tab 补全。如果是从源码目录手动测试，确保编译好的 `dotm` 在 `PATH` 中，然后执行：
+
+```fish
+source ./completions/dotm.fish
+```
+
+支持的智能补全包括：
+- 所有子命令、选项和本地文件路径。
+- `--host` 和 `dotm config set host` 会自动从当前工作区（或 `repo` 设置）读取主机名候选。
+- `dotm import` 的第一个参数补全本机文件和目录，包括带冒号的名称。第二个参数补全本机目录和 `.rb` 文件，`--user` 补全本机账号。
+- `dotm env exec --` 之后自动沿用目标程序自身的 Fish 补全规则。
