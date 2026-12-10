@@ -40,14 +40,13 @@ diff <(awk '/\/usr\/bin\/dotm/{print $1}' "$out/version-a.stdout") <(awk '/\/usr
 repo=$(remote a 'mktemp -d /var/tmp/dotm-import.XXXXXXXX')
 printf '%s\n' "$repo" > "$out/workspace"
 remote admin-a 'sudo -n /usr/bin/dotm config set host dotm-control'
-remote admin-b "sudo -n bash -s -- '$tag' '$collision_root'" <<'B'
+remote admin-a "sudo -n bash -s -- '$tag'" <<'A'
 set -euo pipefail
 tag=$1
-home=$(getent passwd alice | cut -d: -f6)
-[[ $home == /srv/home/alice ]]
+home=$(getent passwd runner | cut -d: -f6)
 system=/var/tmp/$tag
-install -d -m 0755 "$system" "$system/sub" "$2"
-printf 'remote system\n' > "$system/program"
+install -d -m 0755 "$system" "$system/sub"
+printf 'system source on A\n' > "$system/program"
 chmod 0751 "$system/program"
 printf 'confidential fixture\n' > "$system/protected"
 chmod 0600 "$system/protected"
@@ -56,13 +55,28 @@ chmod 0000 "$system/zero-mode"
 printf 'nested\n' > "$system/sub/entry"
 ln -s sub "$system/dir-link"
 ln -s program "$system/alias"
-install -d -o alice -g alice -m 0700 "$home/$tag"
-printf 'portable alice data\n' > "$home/$tag/user-data"
-printf 'shared alice data\n' > "$home/$tag-shared"
-chown alice:alice "$home/$tag/user-data" "$home/$tag-shared"
+install -d -o runner -g runner -m 0700 "$home/$tag"
+printf 'portable user data\n' > "$home/$tag/user-data"
+printf 'shared user data\n' > "$home/$tag-shared"
+chown runner:runner "$home/$tag/user-data" "$home/$tag-shared"
 chmod 0640 "$home/$tag/user-data" "$home/$tag-shared"
 printf 'synthetic deployed plaintext\n' > "/var/tmp/$tag-sensitive"
 chmod 0600 "/var/tmp/$tag-sensitive"
+A
+# Existing target files differ from the initiator's sources.
+remote admin-b "sudo -n bash -s -- '$tag' '$collision_root'" <<'B'
+set -euo pipefail
+tag=$1
+system=/var/tmp/$tag
+home=$(getent passwd alice | cut -d: -f6)
+[[ $home == /srv/home/alice ]]
+install -d -m 0755 "$system" "$2"
+install -d -o alice -g alice -m 0700 "$home/$tag"
+for path in "$system/program" "$system/zero-mode" "$home/$tag/user-data" "$home/$tag-shared"; do
+    printf 'previous target bytes\n' > "$path"
+    chmod 0600 "$path"
+done
+chown alice:alice "$home/$tag/user-data" "$home/$tag-shared"
 B
 on_a "bash -s -- '$local_root' '$collision_root'" <<'A'
 set -euo pipefail
@@ -112,10 +126,9 @@ for root in "/var/tmp/$tag" "/srv/home/alice/$tag"; do
     find "$root" -printf '%y %m %U %G %i %p %l\n' | sort
     find "$root" -type f -print0 | sort -z | xargs -0 sha256sum
 done
-for path in "/var/tmp/$tag-sensitive" "/srv/home/alice/$tag-shared"; do
-    stat -c '%U:%G:%a:%i' "$path"
-    sha256sum "$path"
-done
+stat -c '%U:%G:%a:%i' "/srv/home/alice/$tag-shared"
+sha256sum "/srv/home/alice/$tag-shared"
+test ! -e "/var/tmp/$tag-sensitive"
 B
 }
 expect 0 b-before snapshot_b
@@ -182,38 +195,38 @@ expect 0 a-protected-source on_a "
     test \"\$(stat -c '%U:%a' hosts/dotm-control/$tag-protected)\" = runner:600 &&
     test \"\$(cat hosts/dotm-control/$tag-protected)\" = 'protected local data'"
 
-# The protected contents on B require explicit source-side elevation.
-expect 1 b-protected-denied on_a "dotm import 'lab:/var/tmp/$tag' hosts/lab.rb"
-rg -i 'permission denied' "$out/b-protected-denied.stderr"
+# The protected directory on A requires explicit elevation to read its files.
+expect 1 a-directory-denied on_a "dotm import '/var/tmp/$tag' hosts/lab.rb"
+rg -i 'permission denied' "$out/a-directory-denied.stderr"
 expect 0 a-denial-preserved on_a "cmp hosts/lab.rb first-host.rb && test ! -e hosts/lab/$tag"
-expect 0 b-directory on_a "dotm import 'lab:/var/tmp/$tag' hosts/lab.rb --sudo"
-expect 0 a-check-remote on_a "bash -s -- '$tag'" <<'A'
+expect 0 a-directory on_a "dotm import '/var/tmp/$tag' hosts/lab.rb --sudo"
+expect 0 a-check-directory on_a "bash -s -- '$tag'" <<'A'
 set -euo pipefail
 resource=hosts/lab/$1
 [[ $(stat -c '%U:%a' "$resource/program") == runner:751 ]]
 [[ $(stat -c '%U:%a' "$resource/protected") == runner:600 ]]
 [[ $(stat -c '%U:%a' "$resource/zero-mode") == runner:400 ]]
-[[ $(cat "$resource/program") == 'remote system' ]]
+[[ $(cat "$resource/program") == 'system source on A' ]]
 [[ $(cat "$resource/protected") == 'confidential fixture' ]]
 [[ $(cat "$resource/zero-mode") == 'zero mode fixture' ]]
 cmp first-host.rb <(head -n "$(wc -l < first-host.rb)" hosts/lab.rb)
 test ! -e hosts/lab/imports.rb
 A
-expect 0 b-relative on_a "dotm import 'lab:~/$tag' features/demo.rb --sudo --user alice"
+expect 0 a-relative on_a "dotm import '~/$tag' features/demo.rb --sudo --user runner"
 expect 0 a-check-portable on_a "
     test \"\$(stat -c '%U:%a' features/demo/$tag/user-data)\" = runner:640 &&
-    test \"\$(cat features/demo/$tag/user-data)\" = 'portable alice data'"
-expect 0 b-relative-refresh on_a "
+    test \"\$(cat features/demo/$tag/user-data)\" = 'portable user data'"
+expect 0 a-relative-refresh on_a "
     cp features/demo.rb portable.before.rb &&
-    dotm import 'lab:~/$tag' features/demo.rb --sudo --user alice &&
+    dotm import '~/$tag' features/demo.rb --sudo --user runner &&
     cmp features/demo.rb portable.before.rb"
 
 expect 0 a-shared-fixture on_a 'mkdir -p common'
-expect 0 b-shared-new on_a "dotm import 'lab:~/$tag-shared' common/files.rb --user alice --sudo"
+expect 0 a-shared-new on_a "dotm import '~/$tag-shared' common/files.rb --user runner --sudo"
 expect 0 a-shared-unreferenced-check on_a "bash -s -- '$tag'" <<'A'
 set -euo pipefail
 tag=$1
-[[ $(cat "common/$tag-shared") == 'shared alice data' ]]
+[[ $(cat "common/$tag-shared") == 'shared user data' ]]
 ruby -c common/files.rb
 A
 expect 0 a-shared-unreferenced on_a 'dotm build --host dotm-control --host lab'
@@ -226,9 +239,9 @@ instance_eval(File.read(path), path, 1)
 RUBY
 done
 A
-expect 0 b-shared-refresh on_a "
+expect 0 a-shared-refresh on_a "
     cp common/files.rb shared.before.rb &&
-    dotm import 'lab:~/$tag-shared' common/files.rb --user alice --sudo &&
+    dotm import '~/$tag-shared' common/files.rb --user runner --sudo &&
     cmp common/files.rb shared.before.rb"
 
 # A selected feature's whole-file secret must be skipped by an ordinary import.
@@ -237,33 +250,36 @@ set -euo pipefail
 tag=$1
 key=$(mktemp -d /var/tmp/dotm-import-key.XXXXXXXX)
 trap 'rm -f "$key/identity"; rmdir "$key"' EXIT
-cp hosts/lab.rb before-secret-import.rb
-mkdir -p hosts/lab/keys
-dotm key init -i "$key/identity" > hosts/lab/keys/host.pub
-printf 'host_age_key\nfeature "sensitive-fixture"\n' >> hosts/lab.rb
+cp hosts/dotm-control.rb before-secret-import.rb
+mkdir -p hosts/dotm-control/keys
+dotm key init -i "$key/identity" > hosts/dotm-control/keys/host.pub
+printf 'host_age_key\nfeature "sensitive-fixture"\n' >> hosts/dotm-control.rb
 printf 'file "/var/tmp/%s-sensitive", content: secret("import-fixture", scope: :host)\n' "$tag" > features/sensitive-fixture.rb
-printf 'synthetic deployed plaintext\n' | dotm secret set --host lab --system import-fixture
-cp hosts/lab.rb with-secret.rb
+printf 'synthetic deployed plaintext\n' | dotm secret set --host dotm-control --system import-fixture
+cp hosts/dotm-control.rb with-secret.rb
+cp hosts/lab.rb other-owner.rb
 A
-expect 0 b-sensitive-skip on_a "dotm import 'lab:/var/tmp/$tag-sensitive' hosts/lab.rb --sudo"
-expect 0 b-sensitive-other-owner on_a "dotm import 'lab:/var/tmp/$tag-sensitive' hosts/dotm-control.rb --sudo"
-rg -F 'generated by features/sensitive-fixture.rb:1' "$out/b-sensitive-skip.stdout" "$out/b-sensitive-other-owner.stdout"
-if rg -qF 'synthetic deployed plaintext' "$out/b-sensitive-skip."* "$out/b-sensitive-other-owner."*; then
+expect 0 a-sensitive-skip on_a "dotm import '/var/tmp/$tag-sensitive' hosts/dotm-control.rb --sudo"
+expect 0 a-sensitive-other-owner on_a "dotm import '/var/tmp/$tag-sensitive' hosts/lab.rb --sudo"
+for label in a-sensitive-skip a-sensitive-other-owner; do
+    rg -F 'generated by features/sensitive-fixture.rb:1' "$out/$label.stdout"
+done
+if rg -qF 'synthetic deployed plaintext' "$out/a-sensitive-skip."* "$out/a-sensitive-other-owner."*; then
     echo 'Sensitive fixture bytes appeared in import diagnostics' >&2
     exit 1
 fi
 expect 0 a-no-sensitive-copy on_a "
-    cmp hosts/lab.rb with-secret.rb &&
+    cmp hosts/dotm-control.rb with-secret.rb &&
+    cmp hosts/lab.rb other-owner.rb &&
     test ! -e hosts/lab/$tag-sensitive &&
     test ! -e hosts/dotm-control/$tag-sensitive &&
     test ! -e hosts/dotm-control/imports.rb &&
-    cp before-secret-import.rb hosts/lab.rb"
+    cp before-secret-import.rb hosts/dotm-control.rb"
 expect 0 b-after-import snapshot_b
 cmp "$out/b-before.stdout" "$out/b-after-import.stdout"
 
-# Change the live files after import to show that both receivers install the copies.
+# Change the live file on A after import. B already has distinct target bytes.
 expect 0 a-live-drift remote admin-a "sudo -n sh -c 'printf drift > \"$local_root/program\"; chmod 0600 \"$local_root/program\"'"
-expect 0 b-live-drift remote admin-b "sudo -n sh -c 'printf drift > \"/var/tmp/$tag/program\"; chmod 0600 \"/var/tmp/$tag/program\"'"
 expect 0 a-build on_a 'dotm build --host dotm-control --host lab'
 expect 0 a-manifest on_a 'bash -s' <<'A'
 set -euo pipefail
@@ -326,7 +342,7 @@ else
     system=/var/tmp/$tag
     [[ $(stat -c '%U:%G:%a' "$system/program") == alice:root:751 ]]
     [[ $(stat -c '%U:%G:%a' "$system/zero-mode") == alice:root:0 ]]
-    cmp "$system/program" <(printf 'remote system\n')
+    cmp "$system/program" <(printf 'system source on A\n')
     cmp "$system/zero-mode" <(printf 'zero mode fixture\n')
     [[ $(readlink "$system/dir-link") == sub ]]
     [[ $(readlink "$system/alias") == program ]]
@@ -341,8 +357,8 @@ for path in "$home/$tag/user-data" "$home/$tag-shared"; do
     stat -c '%n %U:%G:%a' "$path"
     [[ $(stat -c '%U:%G:%a' "$path") == "$user:$user:640" ]]
 done
-cmp "$home/$tag/user-data" <(printf 'portable alice data\n')
-cmp "$home/$tag-shared" <(printf 'shared alice data\n')
+cmp "$home/$tag/user-data" <(printf 'portable user data\n')
+cmp "$home/$tag-shared" <(printf 'shared user data\n')
 sqlite3 -readonly /var/lib/dotm/state.db 'SELECT host, bundle_sha256 FROM last_success JOIN host_binding;'
 GUEST
 done

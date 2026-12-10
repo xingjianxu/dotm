@@ -48,9 +48,7 @@ function __dotm_seen
         else
             set position (math "$position + 1")
             contains -- positional $argv; and return 0
-            if test $position -eq 1
-                contains -- import-remote-source $argv; and __dotm_import_remote "$word"; and return 0
-            else
+            if test $position -ge 2
                 contains -- second-positional $argv; and return 0
             end
         end
@@ -115,14 +113,6 @@ function __dotm_workspace_names
     set -l words (commandline -opc)
     command -sq "$words[1]"; or return
     command "$words[1]" __complete $argv 2>/dev/null
-end
-
-function __dotm_import_remote --argument-names source
-    string match -qr -- '^[^/:]+:' "$source"
-end
-
-function __dotm_import_local_source
-    not __dotm_seen positional option-value; and __dotm_file_operand; and not __dotm_import_remote (commandline -cot)
 end
 
 function __dotm_import_targets
@@ -200,10 +190,9 @@ complete -c dotm -n '__dotm_at env' -a exec -d 'Run a program'
 complete -c dotm -n '__dotm_at env exec' -a -- -d 'Start the program and its arguments'
 complete -c dotm -n '__dotm_action env exec; and __dotm_seen --' -a '(__dotm_exec)'
 
-__dotm_path_operand '__dotm_command import; and __dotm_import_local_source'
-complete -c dotm -n '__dotm_command import; and __dotm_import_local_source' -a "(__dotm_workspace_names ssh-hosts | string replace -r -- '\$' ':')"
+__dotm_path_operand '__dotm_command import; and not __dotm_seen positional option-value; and __dotm_file_operand'
 complete -c dotm -n '__dotm_command import; and __dotm_seen positional; and not __dotm_seen second-positional option-value; and __dotm_file_operand' -a '(__dotm_import_targets)'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(if not __dotm_seen import-remote-source; __fish_complete_users; end)' -d 'Account on the source host'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(__fish_complete_users)' -d 'Local source account'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative name for the accompanying source'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as' -l secret -x -d 'Import as an encrypted item'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --sudo' -l sudo -d 'Use elevated permissions on the source'

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use dotm::build::{self, BuildErrorKind, ContentOrigin, Declaration, Evaluation, FileData};
 use dotm::config::{self, ConfigPaths};
 use dotm::state::StatePaths;
-use dotm::transport::ssh;
 
 mod destination;
 mod managed;
@@ -18,7 +17,7 @@ use destination::Owner;
 use managed::{Copy, Managed, Resource, StaticDeclaration, Target};
 use source::{EntryKind, Inventory, Reader, Request};
 
-pub(super) const USAGE: &str = "dotm import <path|alias:path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--sudo]";
+pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--sudo]";
 
 pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
     if matches!(arguments, [flag] if flag == "--help" || flag == "-h") {
@@ -85,7 +84,6 @@ impl From<build::BuildError> for Error {
 struct Options<'a> {
     source: &'a str,
     destination: &'a str,
-    host: Option<&'a str>,
     user: Option<&'a str>,
     name: Option<PathBuf>,
     secret: Option<&'a str>,
@@ -137,15 +135,6 @@ impl<'a> Options<'a> {
                 "expected a source path and destination Ruby file",
             ));
         };
-        let (host, source) = match source.split_once(':') {
-            Some((alias, path)) if !alias.contains('/') => {
-                if !ssh::valid_alias(alias) || path.is_empty() {
-                    return Err(Error::usage("expected alias:path for an SSH source"));
-                }
-                (Some(alias), path)
-            }
-            _ => (None, *source),
-        };
         if let Some(item) = secret {
             if name.is_some() {
                 return Err(Error::usage("--secret cannot be combined with --as"));
@@ -162,7 +151,6 @@ impl<'a> Options<'a> {
         Ok(Self {
             source,
             destination,
-            host,
             user,
             name,
             secret,
@@ -190,34 +178,23 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     let mut managed = Managed::open(&workspace, &entry_path)?;
     managed::ensure_parents(&workspace, &workspace.join(&resources), false)?;
 
-    let source_host = match options.host {
-        Some(name) => name.to_owned(),
-        None => config::effective_host(&settings.machine, &StatePaths::default())?.name,
-    };
-    let mut diagnostics = io::stderr().lock();
-    let mut evaluations = evaluate(&workspace, &source_host, owner, &options, &mut diagnostics)?;
-    let host = if let Some(alias) = options.host {
-        let addresses = ssh::addresses(&workspace, &mut diagnostics)?;
-        Some((alias.to_owned(), addresses.get(alias).copied()))
+    let source_host = config::effective_host(&settings.machine, &StatePaths::default())?.name;
+    let mut evaluations = evaluate(
+        &workspace,
+        &source_host,
+        owner,
+        &options,
+        &mut io::stderr().lock(),
+    )?;
+    let reader = Reader { sudo: options.sudo };
+    let path = if options.source == "~" || options.source.starts_with("~/") {
+        options.source.to_owned()
     } else {
-        None
+        source::utf8(&std::env::current_dir()?.join(options.source))?.to_owned()
     };
-    drop(diagnostics);
-    let reader = Reader {
-        host,
-        sudo: options.sudo,
-    };
-    let path =
-        if options.host.is_none() && !(options.source == "~" || options.source.starts_with("~/")) {
-            let absolute = std::env::current_dir()?.join(options.source);
-            source::utf8(&absolute)?.to_owned()
-        } else {
-            options.source.to_owned()
-        };
     let inv: Inventory = reader.request(Request::Inventory {
         path,
         user: options.user.map(str::to_owned),
-        local_home: options.host.is_none(),
         accounts: evaluations
             .iter()
             .flat_map(|evaluation| evaluation.declarations.iter())
@@ -227,9 +204,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
             .into_iter()
             .collect(),
     })?;
-    if options.host.is_none() {
-        inv.ensure_separate(&workspace, std::iter::once(entry_path.as_path()))?;
-    }
+    inv.ensure_separate(&workspace, std::iter::once(entry_path.as_path()))?;
     let mut plan = Plan {
         resources: &resources,
         entry,
@@ -254,9 +229,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         ..
     } = plan;
     managed::validate_copies(&workspace, &entry_path, &mut copies)?;
-    if options.host.is_none() {
-        inv.ensure_separate(&workspace, copies.iter().map(|copy| copy.path.as_path()))?;
-    }
+    inv.ensure_separate(&workspace, copies.iter().map(|copy| copy.path.as_path()))?;
     let files = copies
         .iter()
         .map(|copy| (copy.relative.clone(), copy.stamp.clone()))
@@ -407,11 +380,7 @@ impl Plan<'_> {
     }
 
     fn resolve_target(&self, path: &Path) -> Result<Target, Error> {
-        let scope_home = self
-            .inv
-            .scope_user
-            .as_ref()
-            .and_then(|user| self.inv.homes.get(user));
+        let scope_home = self.inv.homes.get(&self.inv.scope_user);
         Ok(
             match scope_home.and_then(|home| path.strip_prefix(home).ok()) {
                 Some(relative) => Target {
@@ -421,7 +390,7 @@ impl Plan<'_> {
                         format!("~/{}", source::utf8(relative)?)
                     },
                     user: if matches!(self.owner, Some(Owner::Host(_))) {
-                        self.inv.scope_user.clone()
+                        Some(self.inv.scope_user.clone())
                     } else {
                         None
                     },
@@ -662,7 +631,7 @@ impl Plan<'_> {
         absolute: &Path,
     ) -> bool {
         if path == "~" || path.starts_with("~/") {
-            let contextual = self.inv.scope_user.as_deref() == user
+            let contextual = Some(self.inv.scope_user.as_str()) == user
                 || (owned && user.is_none())
                 || user == Some("dotm-import");
             if contextual && Path::new(&target.path) == Path::new(path) {

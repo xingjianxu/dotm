@@ -559,17 +559,15 @@ impl Plan<'_> {
                 writes.markers.push(marker);
             }
         }
-        if self.options.host.is_none() {
-            self.inv.ensure_separate(
-                workspace,
-                writes
-                    .directories
-                    .iter()
-                    .map(PathBuf::as_path)
-                    .chain(writes.links.iter().map(|(p, _, _)| p.as_path()))
-                    .chain(writes.markers.iter().map(PathBuf::as_path)),
-            )?;
-        }
+        self.inv.ensure_separate(
+            workspace,
+            writes
+                .directories
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(writes.links.iter().map(|(p, _, _)| p.as_path()))
+                .chain(writes.markers.iter().map(PathBuf::as_path)),
+        )?;
         self.check_tree_landings(&writes)?;
         if site.is_none() {
             self.managed.append(
@@ -626,10 +624,12 @@ impl Plan<'_> {
             .filter_map(|decl| Some((decl.path.as_deref()?, decl.user.as_deref())));
         for (path, user) in static_paths.chain(active) {
             let absolute = if path == "~" || path.starts_with("~/") {
-                let scope = self.inv.scope_user.as_deref();
-                let account = user.filter(|user| *user != "dotm-import").or(scope);
-                account
-                    .and_then(|user| self.inv.homes.get(user))
+                let account = user
+                    .filter(|user| *user != "dotm-import")
+                    .unwrap_or(&self.inv.scope_user);
+                self.inv
+                    .homes
+                    .get(account)
                     .map(|home| home.join(path.get(2..).unwrap_or("")))
             } else {
                 source::absolute(Path::new(path))

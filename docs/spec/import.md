@@ -2,18 +2,20 @@
 
 <a id="import"></a>
 
-`dotm import <来源> <目标.rb>` 将文件、目录或符号链接纳入配置。导入修改发起端工作区，随后可用 `plan` 预览部署。来源可以是本机路径，也可以是通过 SSH 访问的 `别名:路径`。目标是工作区内的 Ruby 声明文件，相对路径从命令的当前目录解析，也可使用工作区内的绝对路径。
+`dotm import <本机路径> <目标.rb>` 在发起端读取文件、目录或符号链接，并将声明写入工作区内指定的 Ruby 文件。两个位置参数都可使用绝对路径，相对路径从执行命令的当前目录解析。来源中的冒号是普通字符。例如，`lab:config` 指当前目录下的同名文件，`lab:/etc/app.conf` 指当前目录下 `lab:` 子目录中的路径。来源缺失时，导入报告本机读取错误。
+
+已导入的 Ruby 声明及配套文件可继续构建和部署。要将配置部署到远程主机，在导入后运行 `dotm plan --host <名称>` 和 `dotm apply --host <名称>`。
 
 ```bash
-dotm import ~/.config/nvim/init.lua features/editor/feature.rb --user alice
-dotm import lab:/etc/nginx/nginx.conf hosts/lab.rb --sudo
-dotm import lab:/etc/app/config common/app.rb --as etc-app-config
+dotm import '~/.config/nvim/init.lua' features/editor/feature.rb --user alice
+dotm import /etc/nginx/nginx.conf hosts/lab.rb --sudo
+dotm import /etc/app/config common/app.rb --as etc-app-config
 ```
 
 - 标准主机入口 `hosts/<名称>.rb` 和 `hosts/<名称>/host.rb` 将配套文件放在 `hosts/<名称>/`。标准 feature 入口 `features/<名称>.rb` 和 `features/<名称>/feature.rb` 将配套文件放在 `features/<名称>/`。标准 module 入口 `modules/<名称>.rb` 和 `modules/<名称>/module.rb` 将配套文件放在 `modules/<名称>/`。
 - 自定义 Ruby 文件可以放在工作区内，配套源文件以声明文件所在目录为基准。目标文件可新建，也可写入尚未引用的文件。用户负责从实际入口显式执行拆分文件；同一文件可由多个 feature 复用。编写方式见 [Ruby 声明、模板与资源合并](declarations.md#split-files)。
-- `--user <账号>` 在来源机查找账号的实际家目录，并将其中的路径归约为 `~/...`。省略时，本机发起账号家目录内的文件按当前账号归约，其余路径按绝对路径导入。主机入口的用户路径记录相应用户，feature 与 module 的用户路径沿用启用它们的目标用户。可用引号保留远程家目录写法，例如 `'lab:~/.config/app.conf'`。
-- `--sudo` 提高来源读取进程的权限。远程读取通过 `/usr/bin/dotm __import-read`，显式提权时通过 `sudo -n -- /usr/bin/dotm __import-read`。工作区求值和写入仍用发起账号。
+- `--user <账号>` 在本机查找账号的实际家目录，并将其中的路径归约为 `~/...`。命令中用单引号包住 `~/...`，可让 dotm 按指定账号展开家目录。省略时，本机发起账号家目录内的文件按当前账号归约，其余路径按绝对路径导入。主机入口的用户路径记录相应用户，feature 与 module 的用户路径沿用启用它们的目标用户。
+- 读取受保护的来源时，显式指定 `--sudo` 为本机读取进程提权。工作区求值和写入使用发起账号。
 
 | 来源或已有声明 | 导入行为 |
 |---|---|
@@ -29,7 +31,7 @@ dotm import lab:/etc/app/config common/app.rb --as etc-app-config
 ### 整目录导入和更新
 
 ```bash
-dotm import ~/.config/nvim features/editor.rb --user alice
+dotm import '~/.config/nvim' features/editor.rb --user alice
 ```
 
 默认配套目录为 `features/editor/nvim/`。使用 `--as` 可指定配套名。将 Ruby 声明和配套树一起提交到 Git。空叶目录（包括整棵空树）自动加入零字节 `.keep`。构建保留目录并跳过占位文件。
@@ -52,11 +54,11 @@ dotm import ~/.config/nvim features/editor.rb --user alice
 ## 整份敏感文件
 
 ```bash
-dotm import lab:/srv/home/alice/.config/client.key hosts/lab/auth.rb --sudo --user alice --secret client.key
+dotm import /srv/home/alice/.config/client.key hosts/lab/auth.rb --sudo --user alice --secret client.key
 ```
 
 `--secret <条目名>` 导入单个普通文件，与 `--as` 互斥。目标须属于可从路径确定的主机，即主机入口或 `hosts/<名称>/` 内的 Ruby 文件。显式 `--user` 决定敏感项的用户归属和家目录归约；省略时，本机当前账号家目录下归属该账号，其余路径归属主机。
 
-读取文件的进程使用由目标主机配置确定的 age 公钥直接加密，SSH 传回密文。工作区在该主机的 `secrets/` 下保存 `.age` 和对应的授权元数据，并在指定 Ruby 文件写入 `content: secret(...)` 声明，保留源权限。
+本机读取进程使用目标主机配置的 age 公钥直接加密文件。工作区在该主机的 `secrets/` 下保存 `.age` 和对应的授权元数据，并在指定 Ruby 文件写入 `content: secret(...)` 声明，保留源权限。
 
 重复导入同一声明和条目时更新密文与元数据，并保留声明。已有手写的整份 `secret(...)` 声明可同名更新。若该名称已有密文或授权记录，导入须匹配指定 Ruby 文件中已有的声明，以免覆盖其他拆分文件使用的条目。若条目已服务于其他文件或含片段的模板，或者目标已有不同的声明，则报告冲突来源。

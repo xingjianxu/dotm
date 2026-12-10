@@ -12,7 +12,7 @@ mod key_cli;
 mod plan_cli;
 mod secret_cli;
 
-const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm import <path|alias:path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--sudo]\n       dotm key <init|edit|public> [--system | -i <identity>]\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm env exec -- <program> [arguments...]\n       dotm secret <set|edit|rekey> --host <name> (--system | --user <account>) <name>";
+const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]\n       dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--sudo]\n       dotm key <init|edit|public> [--system | -i <identity>]\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm env exec -- <program> [arguments...]\n       dotm secret <set|edit|rekey> --host <name> (--system | --user <account>) <name>";
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();

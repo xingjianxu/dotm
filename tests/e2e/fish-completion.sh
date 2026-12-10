@@ -18,7 +18,7 @@ workspace=$scratch/workspace
 fallback=$scratch/fallback
 export DOTM_COMPLETION_WORKSPACE=$workspace
 mkdir -p "$workspace"/{hosts/{lab-nested,conflict,assets},features/{editor,assets},modules/git,subdir} \
-    "$fallback/hosts" "$scratch/outside"
+    "$workspace/lab:dir" "$fallback/hosts" "$scratch/outside"
 cat > "$workspace/hosts/lab.rb" <<'RUBY'
 File.write(ENV.fetch("DOTM_COMPLETION_SENTINEL"), "evaluated")
 RUBY
@@ -26,7 +26,7 @@ touch "$workspace/hosts/lab-nested/host.rb" "$workspace/hosts/lab spaced.rb" \
     "$workspace/hosts/conflict.rb" "$workspace/hosts/conflict/host.rb" \
     "$workspace/features/editor/feature.rb" "$workspace/features/desktop.rb" \
     "$workspace/modules/git/module.rb" "$workspace/modules/ssh.rb" \
-    "$workspace/import-source" "$workspace/import-target.rb" "$workspace/identity.age" "$workspace/package.dotm" \
+    "$workspace/lab:config" "$workspace/import-source" "$workspace/import-target.rb" "$workspace/identity.age" "$workspace/package.dotm" \
     "$workspace/with space.age" "$workspace/literal*star.age" "$workspace/-" \
     "$workspace/"$'two\nsegments.age' "$workspace/"$'with\ttab.age' \
     "$fallback/hosts/other.rb" "$workspace/-escaped-path" \
@@ -134,13 +134,14 @@ expect_candidates 'dotm import --' --as --secret --sudo --user
 expect_candidates 'dotm import --as copy --' --sudo --user
 expect_candidates 'dotm import --as --user --' --sudo --user
 expect_candidates 'dotm import --secret token --' --sudo --user
-require_candidate 'dotm import la' lab:
-expect_candidates 'dotm import lab:import-s'
+expect_candidates 'dotm import la' lab:config lab:dir/
+expect_candidates 'dotm import lab:con' lab:config
+require_candidate 'dotm import lab:config --user roo' root
 require_candidate 'dotm import import-s' import-source
 expect_candidates 'dotm import import-source import-' import-target.rb
-expect_candidates 'dotm import lab:/etc/config import-' import-target.rb
-expect_candidates 'dotm import lab:/etc/config --user alice import-' import-target.rb
-expect_candidates 'dotm import lab:/etc/config import-target.rb import-'
+expect_candidates 'dotm import lab:config import-' import-target.rb
+expect_candidates 'dotm import lab:config --user alice import-' import-target.rb
+expect_candidates 'dotm import lab:config import-target.rb import-'
 expect_candidates 'dotm import import-source modules/ssh' modules/ssh.rb
 expect_candidates 'dotm import import-source modules/git/mo' modules/git/module.rb
 expect_candidates 'dotm import import-source hosts/lab' hosts/lab-link.rb hosts/lab-nested/ hosts/lab.rb 'hosts/lab spaced.rb'
