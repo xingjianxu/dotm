@@ -45,6 +45,12 @@ pub struct LocatedBundle {
 }
 
 #[derive(Debug)]
+pub struct BuiltBundle {
+    pub bundle: LocatedBundle,
+    pub logs: Vec<u8>,
+}
+
+#[derive(Debug)]
 pub struct Cache {
     root: PathBuf,
 }
@@ -88,6 +94,43 @@ impl Cache {
 
     /// Produce a package for the current workspace and logical host, reusing a valid cached package.
     pub fn build(&self, workspace: &Path, host: &str) -> Result<BuildOutput, BundleError> {
+        self.build_with(
+            workspace,
+            host,
+            |bundle, logs| BuildOutput {
+                info: bundle.info,
+                logs,
+            },
+            |output, _bytes| Ok(output),
+        )
+    }
+
+    pub fn build_located(&self, workspace: &Path, host: &str) -> Result<BuiltBundle, BundleError> {
+        self.build_with(
+            workspace,
+            host,
+            |bundle, logs| BuiltBundle { bundle, logs },
+            |BuildOutput { info, logs }, bytes| {
+                let verified = read_verified(&bytes, &info.sha256)?;
+                Ok(BuiltBundle {
+                    bundle: LocatedBundle {
+                        info,
+                        bytes,
+                        verified,
+                    },
+                    logs,
+                })
+            },
+        )
+    }
+
+    fn build_with<T>(
+        &self,
+        workspace: &Path,
+        host: &str,
+        reuse: impl FnOnce(LocatedBundle, Vec<u8>) -> T,
+        finish: impl FnOnce(BuildOutput, Vec<u8>) -> Result<T, BundleError>,
+    ) -> Result<T, BundleError> {
         let workspace = fs::canonicalize(workspace)?;
         let _reader = workspace_reader(&workspace)?;
         let workspace_id = workspace_id(&workspace);
@@ -103,10 +146,7 @@ impl Cache {
                     {
                         let mut logs = Vec::new();
                         self.retry_prune(&mut index, &mut logs);
-                        return Ok(BuildOutput {
-                            info: located.info,
-                            logs,
-                        });
+                        return Ok(reuse(located, logs));
                     }
                 }
             }
@@ -139,7 +179,7 @@ impl Cache {
         index.expire(host);
         self.write_index(&index)?;
         self.retry_prune(&mut index, &mut logs);
-        Ok(BuildOutput { info, logs })
+        finish(BuildOutput { info, logs }, bytes)
     }
 
     /// Find an explicitly selected artifact that still represents this workspace and host.

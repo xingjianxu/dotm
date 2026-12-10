@@ -16,6 +16,7 @@ fn target_rejects_incomplete_or_invalid_frames_before_reading_workspace() {
         });
         format!("{header}\n{payload}")
     };
+    let long_frame = format!("{}{}", " ".repeat(4 * 1024 * 1024), frame(1, 0, digest, ""));
     let cases = [
         ("{".to_owned(), "control frame"),
         (frame(3, 3, digest, "abc"), "frame_version"),
@@ -25,6 +26,11 @@ fn target_rejects_incomplete_or_invalid_frames_before_reading_workspace() {
         (frame(2, 3, digest, "abx"), "SHA-256 mismatch"),
         (frame(4, 3, digest, "abx"), "SHA-256 mismatch"),
         (frame(4, 3, digest, "abcd"), "trailing"),
+        (
+            frame(1, 256 * 1024 * 1024 + 1, digest, ""),
+            "bundle_size exceeds maximum allowed size",
+        ),
+        (long_frame, "control frame exceeds maximum size"),
     ];
     for (input, explanation) in cases {
         let mut child = Command::new(env!("CARGO_BIN_EXE_dotm"))

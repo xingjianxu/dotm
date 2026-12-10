@@ -9,6 +9,9 @@ use crate::bundle::{self, BundleError, VerifiedBundle};
 
 pub mod ssh;
 
+pub const MAX_CONTROL_FRAME_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_BUNDLE_BYTES: u64 = crate::bundle::MAX_BUNDLE_BYTES as u64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frame {
     Standard = 1,
@@ -32,11 +35,30 @@ pub struct Request {
     pub decisions: Decisions,
 }
 
-pub fn receive(mut input: impl BufRead, allowed: &[Frame]) -> Result<Request, BundleError> {
+pub fn receive(input: impl BufRead, allowed: &[Frame]) -> Result<Request, BundleError> {
+    receive_with_limits(input, allowed, MAX_CONTROL_FRAME_BYTES, MAX_BUNDLE_BYTES)
+}
+
+fn receive_with_limits(
+    mut input: impl BufRead,
+    allowed: &[Frame],
+    max_control_bytes: usize,
+    max_bundle_bytes: u64,
+) -> Result<Request, BundleError> {
     let invalid = |message: &str| BundleError::Invalid(format!("stdin: {message}"));
     let mut line = Vec::new();
-    input.read_until(b'\n', &mut line)?;
-    if line.pop() != Some(b'\n') {
+    input
+        .by_ref()
+        .take((max_control_bytes + 1) as u64)
+        .read_until(b'\n', &mut line)?;
+    let has_newline = line.last() == Some(&b'\n');
+    if has_newline {
+        line.pop();
+    }
+    if line.len() > max_control_bytes {
+        return Err(invalid("control frame exceeds maximum size"));
+    }
+    if !has_newline {
         return Err(invalid("missing newline after the control frame"));
     }
     let header: Header<'_, Vec<Confirmation>> = serde_json::from_slice(&line)
@@ -46,6 +68,9 @@ pub fn receive(mut input: impl BufRead, allowed: &[Frame]) -> Result<Request, Bu
         .copied()
         .find(|frame| *frame as u32 == header.frame_version)
         .ok_or_else(|| invalid("unsupported frame_version"))?;
+    if header.bundle_size > max_bundle_bytes {
+        return Err(invalid("bundle_size exceeds maximum allowed size"));
+    }
     if !bundle::is_sha256(&header.expect_sha256) {
         return Err(invalid(
             "expect_sha256 must be 64 lowercase hexadecimal characters",
@@ -154,4 +179,39 @@ fn send_frame(
     )?;
     output.write_all(b"\n")?;
     output.write_all(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_overlong_control_frames_with_or_without_newline() {
+        for input in [b"abcde\n".as_slice(), b"abcde"] {
+            assert!(matches!(
+                receive_with_limits(input, &[Frame::Standard], 4, 8),
+                Err(BundleError::Invalid(message)) if message.contains("control frame exceeds maximum size")
+            ));
+        }
+        assert!(matches!(
+            receive_with_limits(b"abcd".as_slice(), &[Frame::Standard], 4, 8),
+            Err(BundleError::Invalid(message)) if message.contains("missing newline")
+        ));
+        assert!(matches!(
+            receive_with_limits(b"abcd\n".as_slice(), &[Frame::Standard], 4, 8),
+            Err(BundleError::Invalid(message)) if message.starts_with("stdin control frame:")
+        ));
+    }
+
+    #[test]
+    fn rejects_oversized_payload_before_reading_it() {
+        let mut input = Vec::new();
+        send(&mut input, b"abc", &bundle::sha256(b"abc")).unwrap();
+        let mut input = input.as_slice();
+        assert!(matches!(
+            receive_with_limits(&mut input, &[Frame::Standard], 256, 2),
+            Err(BundleError::Invalid(message)) if message.contains("bundle_size exceeds maximum allowed size")
+        ));
+        assert_eq!(input, b"abc");
+    }
 }

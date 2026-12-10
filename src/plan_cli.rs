@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
-use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -788,15 +787,9 @@ fn current_package(
     {
         return Ok(located);
     }
-    let output = cache.build(root, host)?;
+    let output = cache.build_located(root, host)?;
     stderr.write_all(&output.logs)?;
-    let bytes = fs::read(&output.info.path)?;
-    let verified = bundle::read_verified(&bytes, &output.info.sha256)?;
-    Ok(LocatedBundle {
-        info: output.info,
-        bytes,
-        verified,
-    })
+    Ok(output.bundle)
 }
 
 fn write_json(stdout: &mut impl Write, outcome: &Outcome, apply: bool) -> io::Result<()> {

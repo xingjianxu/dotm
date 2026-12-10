@@ -85,7 +85,7 @@ use_module "ssh",
 
 | 传入值 | 行为 |
 | --- | --- |
-| 省略（`nil`） | **不接管** `~/.ssh/authorized_keys`，保留目标机原状。 |
+| 省略（`nil`） | 尚未由 dotm 接管时，保留目标机上的 `~/.ssh/authorized_keys` 原状。此前已接管的文件会在下一次 `apply` 时成为受管文件删除候选，进入删除确认流程。 |
 | `[]` | 接管 `~/.ssh/authorized_keys` 并写入空文件（权限 `0600`），禁止通过该文件进行公钥登录。 |
 | 非空数组 | 接管完整的 `~/.ssh/authorized_keys`（权限 `0600`），按出现顺序去重后逐行写入。 |
 
@@ -161,7 +161,7 @@ dotm plan --host laptop
 dotm apply --host laptop
 ```
 
-私钥在配置包中保持密文，`dotm plan` 会隐去明文内容，仅在目标机写入 `~/.ssh/id_deploy`（`0600`）时解密。详见 [敏感配置与密钥管理](../../secrets.md)。
+私钥在配置包中始终保持密文。`dotm plan` 在目标端内存中解密并比对内容差异，输出与日志隐藏明文。目标端缺少可用的解密私钥或权限时，预览返回不完整。明文只在 `dotm apply` 写入目标路径（此处为 `~/.ssh/id_deploy`，权限 `0600`）时落盘。详见 [敏感配置与密钥管理](../../secrets.md)。
 
 ### 2. 多个 Feature 协作贡献主机别名
 

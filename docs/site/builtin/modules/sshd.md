@@ -168,6 +168,8 @@ env "EDITOR", "nvim"
 use_module "sshd", ports: [22]
 ```
 
+同一配置包启用 `sshd` 时，预检会根据即将写入的 `/etc/ssh/sshd_config` 核对有效的 `UsePAM yes`。即使目标机当前为 `UsePAM no`，也可以一次应用 `sshd` 和 `login_env "sshd"`。如果配置包未声明 `/etc/ssh/sshd_config` 的内容，目标机当前有效配置须已启用 `UsePAM yes`。
+
 ---
 
 ## 迁移、切回与撤回注意事项
