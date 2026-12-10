@@ -91,7 +91,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 源码仓库中的 `builtin/modules/<名称>/module.rb` 与 `builtin/features/<名称>/feature.rb` 随 Cargo 构建嵌入单个可执行文件。将 ERB、静态文件及递归目录放在对应入口旁。发起端在私有临时目录读取这些资源，`template`、`file source:` 和 `directory source:` 以定义目录为基准。直接读取的资源须位于所属内置定义目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/example/module.rb:6`）以及调用位置。当前正式包的内置库初始为空，验收定义仅供测试构建使用。
+只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh-client/module.rb:6`）以及调用位置。正式包提供 [OpenSSH 内置模块](ssh.md)，其余验收定义仅供测试构建使用。
 
 <a id="templates"></a>
 
