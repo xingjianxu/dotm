@@ -1,18 +1,17 @@
 # OpenSSH 内置模块
 
-出站连接、账号入站公钥和整机服务分别使用 `ssh-client`、`ssh-authorized-keys` 和 `sshd`。前两个模块按目标账号解析真实家目录，第三个模块在系统作用域执行。一台主机可以启用任意组合。同一组配置需要复用时，可从 [feature](declarations.md#ruby) 启用所需模块。
+用户配置（出站连接与账号入站公钥）和整机服务分别使用 `ssh` 和 `sshd`。前者按目标账号解析真实家目录，后者在系统作用域执行。一台主机可以启用任意组合。同一组配置需要复用时，可从 [feature](declarations.md#ruby) 启用所需模块。
 
 ```ruby
 default_user "alice"
 
-use_module "builtin/ssh-client",
+use_module "builtin/ssh",
   identity_file: "~/.ssh/id_ed25519",
   hosts: {
     build: {hostname: "build.example.org", user: "ci", port: 2222},
     git: {hostname: "git.example.org", user: "git", identity_file: "~/.ssh/id_git"}
-  }
-
-use_module "builtin/ssh-authorized-keys", keys: [alice_public_key]
+  },
+  authorized_keys: [alice_public_key]
 
 for_system do
   use_module "builtin/sshd", ports: [22, 2222]
@@ -21,23 +20,20 @@ end
 
 示例中的 `alice_public_key` 取自允许登录 Alice 账号的 OpenSSH 公钥文件，为单行字符串。
 
-## ssh-client
+## ssh
 
-安装 Arch 的 `openssh` 包。声明默认身份或主机时，模块管理完整的 `~/.ssh/config`。目录权限为 `0700`，配置文件权限为 `0600`。
+总是声明安装 Arch 的 `openssh` 包。声明默认身份、主机别名或入站公钥时，以 `0700` 管理目标用户的 `~/.ssh`。声明默认身份或主机时，以 `0600` 管理完整的 `~/.ssh/config`；传入 `authorized_keys:` 时，以 `0600` 管理完整的 `~/.ssh/authorized_keys`。在系统作用域调用会报错并提示改用 `builtin/sshd`。
 
 | 参数 | 行为 |
 | --- | --- |
 | `identity_file:` | 可选。已有私钥的绝对路径或 `~/` 路径，用于未单独指定身份的主机。声明身份时，同时设置 `IdentitiesOnly yes`。 |
 | `identity_secret:` | 可选。指定 [用户级 age 敏感项](secrets.md#secrets)的名称，目标端以 `0600` 把敏感项原始字节写入 `identity_file:`。此时路径必须是 `~/.ssh/` 下的独立密钥文件。 |
 | `hosts:` | 可选。以字面别名为键的映射，按别名合并。每个值必须包含 `hostname:`，可另设 `user:`、`port:`（整数 `1..65535`）、`identity_file:` 和 `certificate_file:`。别名按小写解析，大小写变体视为重复。 |
+| `authorized_keys:` | 可选。单行 OpenSSH 公钥数组，格式为算法、Base64 公钥和可选注释。省略时不管理 `~/.ssh/authorized_keys`；传入 `[]` 会接管并清空文件。发起端通过本机的 `ssh-keygen` 校验公钥格式，相同的行保留一次。带授权选项的条目可用 Ruby DSL 的 `file` 声明管理。 |
 
 单主机的 `identity_file:` 取代此模块的默认身份。证书文件可用 `certificate_file:` 指定，也可采用 OpenSSH 的 `<IdentityFile>-cert.pub` 命名约定。SSH 仍按本机的主机密钥验证规则校验远程服务器。
 
 例如要部署密钥，在主机入口声明 `age_key user: "alice"`，将 `identity_file:` 设为 `"~/.ssh/id_deploy"`，并设置 `identity_secret: "ssh-deploy"`。用 `dotm secret set --host laptop --user alice ssh-deploy < ~/.ssh/id_deploy` 录入私钥。构建包保存加密内容，预览隐去明文。
-
-## ssh-authorized-keys
-
-以 `0700` 管理目标用户的 `~/.ssh`，以 `0600` 管理完整的 `~/.ssh/authorized_keys`。必填参数 `keys:` 是单行 OpenSSH 公钥数组，格式为算法、Base64 公钥和可选注释。带授权选项的条目可用 Ruby DSL 的 `file` 声明管理。发起端通过本机的 `ssh-keygen` 校验公钥格式。相同的行保留一次。传入 `[]` 会清空文件。
 
 ## sshd
 

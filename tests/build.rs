@@ -43,7 +43,7 @@ fn openssh_client_uses_the_host_identity_or_the_default() {
         root,
         "hosts/lab.rb",
         r#"default_user "alice"
-use_module "builtin/ssh-client", identity_file: "~/.ssh/default key"
+use_module "builtin/ssh", identity_file: "~/.ssh/default key"
 use_feature "work"
 use_feature "personal"
 "#,
@@ -51,7 +51,7 @@ use_feature "personal"
     put(
         root,
         "features/work.rb",
-        r#"use_module "ssh-client", hosts: {
+        r#"use_module "ssh", hosts: {
   build: {hostname: "192.0.2.11", user: "ci", port: 2222, identity_file: "~/.ssh/work"},
   "192.0.2.11" => {hostname: "192.0.2.12", identity_file: "~/.ssh/numeric"}
 }
@@ -60,10 +60,22 @@ use_feature "personal"
     put(
         root,
         "features/personal.rb",
-        r#"use_module "builtin/ssh-client", hosts: {home: {hostname: "home.example.org"}}"#,
+        r#"use_module "builtin/ssh", hosts: {home: {hostname: "home.example.org"}}"#,
     );
     let result = evaluation(root, "lab");
+    assert_eq!(result["inputs"]["reusable"], true);
     let declarations = result["declarations"].as_array().unwrap();
+    assert!(declarations.iter().any(|entry| {
+        entry["kind"] == "packages"
+            && entry["arguments"]
+                .as_array()
+                .is_some_and(|args| args.iter().any(|pkg| pkg == "openssh"))
+    }));
+    assert!(
+        !declarations
+            .iter()
+            .any(|entry| entry["arguments"][0] == "~/.ssh/authorized_keys")
+    );
     let config = declarations
         .iter()
         .find(|entry| entry["arguments"][0] == "~/.ssh/config")
@@ -114,19 +126,158 @@ use_feature "personal"
 }
 
 #[test]
+fn openssh_user_module_manages_authorized_keys_and_always_declares_openssh() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+
+    // 1. Bare builtin/ssh still declares packages "openssh" without touching ~/.ssh.
+    put(
+        root,
+        "hosts/bare.rb",
+        "default_user \"alice\"\nuse_module \"builtin/ssh\"\n",
+    );
+    let bare = evaluation(root, "bare");
+    assert_eq!(bare["inputs"]["reusable"], true);
+    let bare_decls = bare["declarations"].as_array().unwrap();
+    assert!(bare_decls.iter().any(|entry| {
+        entry["kind"] == "packages"
+            && entry["arguments"]
+                .as_array()
+                .is_some_and(|args| args.iter().any(|pkg| pkg == "openssh"))
+    }));
+    assert!(!bare_decls.iter().any(|entry| {
+        matches!(
+            entry["arguments"][0].as_str(),
+            Some("~/.ssh" | "~/.ssh/config" | "~/.ssh/authorized_keys")
+        )
+    }));
+
+    // 2. Passing authorized_keys: [] manages and empties ~/.ssh/authorized_keys, still declares openssh, and skips ~/.ssh/config.
+    put(
+        root,
+        "hosts/empty.rb",
+        "default_user \"alice\"\nuse_module \"builtin/ssh\", authorized_keys: []\n",
+    );
+    let empty = evaluation(root, "empty");
+    assert_eq!(empty["inputs"]["reusable"], true);
+    let empty_decls = empty["declarations"].as_array().unwrap();
+    assert!(empty_decls.iter().any(|entry| {
+        entry["kind"] == "packages"
+            && entry["arguments"]
+                .as_array()
+                .is_some_and(|args| args.iter().any(|pkg| pkg == "openssh"))
+    }));
+    let ssh_dir = empty_decls
+        .iter()
+        .find(|entry| entry["kind"] == "directory" && entry["arguments"][0] == "~/.ssh")
+        .unwrap();
+    assert_eq!(ssh_dir["attributes"]["mode"], 0o700);
+    let empty_keys = empty_decls
+        .iter()
+        .find(|entry| entry["kind"] == "file" && entry["arguments"][0] == "~/.ssh/authorized_keys")
+        .unwrap();
+    assert_eq!(empty_keys["target_user"], "alice");
+    assert_eq!(empty_keys["attributes"]["mode"], 0o600);
+    assert_eq!(
+        STANDARD
+            .decode(empty_keys["content"]["bytes"].as_str().unwrap())
+            .unwrap(),
+        b""
+    );
+    assert!(
+        !empty_decls
+            .iter()
+            .any(|entry| entry["arguments"][0] == "~/.ssh/config")
+    );
+
+    // 3. Combining authorized_keys (with duplicate lines) and feature-contributed hosts in one instance.
+    let key_path = root.join("id_ed25519");
+    let generated = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key_path)
+        .output()
+        .unwrap();
+    assert!(generated.status.success(), "{:?}", generated.stderr);
+    let pub_key = fs::read_to_string(key_path.with_extension("pub"))
+        .unwrap()
+        .trim_end()
+        .to_string();
+
+    put(
+        root,
+        "features/client-hosts.rb",
+        "use_module \"builtin/ssh\", hosts: {box: {hostname: \"box.example.org\"}}\n",
+    );
+    put(
+        root,
+        "hosts/combined.rb",
+        format!(
+            "default_user \"alice\"\nuse_feature \"client-hosts\"\nuse_module \"ssh\", authorized_keys: [{0:?}, {0:?}]\n",
+            pub_key
+        ),
+    );
+    let combined = evaluation(root, "combined");
+    let combined_decls = combined["declarations"].as_array().unwrap();
+    assert!(
+        combined_decls
+            .iter()
+            .any(|entry| entry["kind"] == "file" && entry["arguments"][0] == "~/.ssh/config")
+    );
+    let auth_keys = combined_decls
+        .iter()
+        .find(|entry| entry["kind"] == "file" && entry["arguments"][0] == "~/.ssh/authorized_keys")
+        .unwrap();
+    let auth_bytes = STANDARD
+        .decode(auth_keys["content"]["bytes"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(auth_bytes).unwrap(),
+        format!("{pub_key}\n")
+    );
+}
+
+#[test]
 fn openssh_modules_reject_wrong_scope_and_invalid_inputs_during_build() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
     for (host, source, diagnostic) in [
+        ("ssh-scope", r#"use_module "ssh""#, "use builtin/sshd"),
         (
-            "client-scope",
-            r#"use_module "ssh-client""#,
-            "requires a target user",
+            "ssh-scope-location",
+            r#"use_module "builtin/ssh""#,
+            "builtin/modules/ssh/module.rb:6",
         ),
         (
             "keys-scope",
-            r#"use_module "ssh-authorized-keys", keys: []"#,
+            r#"use_module "ssh", authorized_keys: []"#,
             "requires a target user",
+        ),
+        (
+            "removed-ssh-client",
+            "default_user \"alice\"\nuse_module \"builtin/ssh-client\"",
+            "ssh-client",
+        ),
+        (
+            "removed-ssh-authorized-keys",
+            "default_user \"alice\"\nuse_module \"builtin/ssh-authorized-keys\", keys: []",
+            "ssh-authorized-keys",
+        ),
+        (
+            "legacy-keys-param",
+            "default_user \"alice\"\nuse_module \"builtin/ssh\", keys: []",
+            "keys",
+        ),
+        (
+            "reserved-secret-target",
+            "default_user \"alice\"\nuse_module \"builtin/ssh\", identity_file: \"~/.ssh/authorized_keys\", identity_secret: \"login\"",
+            "private-key file directly under ~/.ssh",
+        ),
+        (
+            "bad-keys-type",
+            "default_user \"alice\"\nuse_module \"ssh\", authorized_keys: \"ssh-ed25519 AAAA\"",
+            "authorized_keys must be an array",
         ),
         (
             "server-scope",
@@ -157,14 +308,14 @@ fn openssh_modules_reject_wrong_scope_and_invalid_inputs_during_build() {
         (
             "inject",
             r#"default_user "alice"
-use_module "ssh-client", hosts: {box: {hostname: "example.org\nProxyCommand false"}}
+use_module "ssh", hosts: {box: {hostname: "example.org\nProxyCommand false"}}
 "#,
             "hostname",
         ),
         (
             "key-inject",
             r#"default_user "alice"
-use_module "ssh-authorized-keys", keys: ["first\nsecond"]
+use_module "ssh", authorized_keys: ["first\nsecond"]
 "#,
             "authorized_keys",
         ),
@@ -193,7 +344,7 @@ fn openssh_authorized_keys_rejects_a_known_hosts_entry() {
         root,
         "hosts/lab.rb",
         format!(
-            "default_user 'alice'\nuse_module 'ssh-authorized-keys', keys: ['box.example.org {}']\n",
+            "default_user 'alice'\nuse_module 'ssh', authorized_keys: ['box.example.org {}']\n",
             key.trim_end()
         ),
     );
