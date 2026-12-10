@@ -164,6 +164,13 @@ expect 4 rejected-usepam from_a apply --host lab --sudo --json
 rg -q 'effective sshd UsePAM' "$out/rejected-usepam.stdout"
 expect 0 usepam-after snapshot
 cmp "$out/usepam-before.stdout" "$out/usepam-after.stdout"
+write_config <<'RUBY'
+login_env 'sshd'
+use_module 'sshd'
+env 'DOTM_PLANNED_USEPAM', 'enabled'
+RUBY
+expect 0 planned-usepam from_a plan --host lab --sudo --json
+expect 1 planned-usepam-no-error rg -q 'effective sshd UsePAM' "$out/planned-usepam.stdout" "$out/planned-usepam.stderr"
 remote admin-b 'sudo -n cp /var/lib/dotm-pam-fixture/sshd_config /etc/ssh/sshd_config'
 
 write_config <<'RUBY'

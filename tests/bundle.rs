@@ -219,6 +219,47 @@ fn repairs_damaged_cache_and_keeps_only_recent_packages_per_host() {
 }
 
 #[test]
+fn located_builds_keep_the_verified_bundle_during_concurrent_eviction() {
+    let home = TempDir::new().unwrap();
+    let cache = Cache::at(home.path().join("bundles"));
+    let start = std::sync::Barrier::new(4);
+    let paths = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..4)
+            .map(|worker| {
+                let (cache, start) = (&cache, &start);
+                scope.spawn(move || {
+                    let workspace = TempDir::new().unwrap();
+                    start.wait();
+                    (0..10)
+                        .map(|round| {
+                            let value = format!("{worker}-{round}");
+                            put(
+                                workspace.path(),
+                                "hosts/lab.rb",
+                                format!("file '/tmp/demo', content: '{value}'\n"),
+                            );
+                            let located =
+                                cache.build_located(workspace.path(), "lab").unwrap().bundle;
+                            assert_eq!(located.verified.sha256(), located.info.sha256);
+                            assert_eq!(
+                                located.verified.blobs.values().next().unwrap(),
+                                value.as_bytes()
+                            );
+                            located.info.path
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(paths.iter().filter(|path| path.exists()).count(), 5);
+}
+
+#[test]
 fn validates_archive_members_and_format_after_verifying_the_outer_digest() {
     use sha2::{Digest, Sha256};
     use tar::{Builder, Header};

@@ -14,7 +14,12 @@ use crate::packages::{self, Declarations};
 use crate::secrets::workspace::{self as secrets, SecretItem};
 
 mod cache;
-pub use cache::{BuildOutput, BundleInfo, BundleSelector, Cache, LocatedBundle};
+pub use cache::{BuildOutput, BuiltBundle, BundleInfo, BundleSelector, Cache, LocatedBundle};
+
+pub const MAX_BUNDLE_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_ARCHIVE_ENTRIES: usize = 65_536;
+pub const MAX_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
@@ -377,6 +382,61 @@ fn append(archive: &mut Builder<impl io::Write>, path: &str, bytes: &[u8]) -> io
 
 /// Verify the exact compressed bytes before opening the archive. No workspace or Ruby is needed.
 pub fn read_verified(bytes: &[u8], expected: &str) -> Result<VerifiedBundle, BundleError> {
+    read_verified_with_limits(bytes, expected, ReadLimits::DEFAULT)
+}
+
+#[derive(Clone, Copy)]
+struct ReadLimits {
+    max_bundle_bytes: usize,
+    max_manifest_bytes: usize,
+    max_entries: usize,
+    max_uncompressed_bytes: u64,
+}
+
+impl ReadLimits {
+    const DEFAULT: Self = Self {
+        max_bundle_bytes: MAX_BUNDLE_BYTES,
+        max_manifest_bytes: MAX_MANIFEST_BYTES,
+        max_entries: MAX_ARCHIVE_ENTRIES,
+        max_uncompressed_bytes: MAX_UNCOMPRESSED_BYTES,
+    };
+}
+
+struct BoundedReader<R> {
+    inner: R,
+    remaining: u64,
+    exceeded: bool,
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            if self.inner.read(&mut [0])? == 0 {
+                return Ok(0);
+            }
+            self.exceeded = true;
+            return Err(io::Error::other(
+                "uncompressed archive exceeds maximum size",
+            ));
+        }
+        let len = self.remaining.min(buffer.len() as u64) as usize;
+        let read = self.inner.read(&mut buffer[..len])?;
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
+fn read_verified_with_limits(
+    bytes: &[u8],
+    expected: &str,
+    limits: ReadLimits,
+) -> Result<VerifiedBundle, BundleError> {
+    if bytes.len() > limits.max_bundle_bytes {
+        return Err(invalid("bundle exceeds maximum compressed size"));
+    }
     if !is_sha256(expected) {
         return Err(invalid(
             "expected SHA-256 must be 64 lowercase hexadecimal characters",
@@ -390,11 +450,36 @@ pub fn read_verified(bytes: &[u8], expected: &str) -> Result<VerifiedBundle, Bun
     }
     let decoder = zstd::stream::Decoder::new(bytes)
         .map_err(|error| invalid(format!("cannot decompress archive: {error}")))?;
+    let mut bounded = BoundedReader {
+        inner: decoder,
+        remaining: limits.max_uncompressed_bytes,
+        exceeded: false,
+    };
+    let result = read_archive(&mut bounded, digest, limits);
+    if bounded.exceeded {
+        return Err(invalid("uncompressed archive exceeds maximum size"));
+    }
+    result
+}
+
+fn read_archive(
+    decoder: impl Read,
+    digest: String,
+    limits: ReadLimits,
+) -> Result<VerifiedBundle, BundleError> {
     let mut archive = Archive::new(decoder);
     let mut manifest = None;
     let mut blobs = BTreeMap::new();
-    for entry in archive.entries().map_err(archive_error)?.raw(true) {
+    for (index, entry) in archive
+        .entries()
+        .map_err(archive_error)?
+        .raw(true)
+        .enumerate()
+    {
         let mut entry = entry.map_err(archive_error)?;
+        if index >= limits.max_entries {
+            return Err(invalid("archive exceeds maximum entry count"));
+        }
         let path = entry.path_bytes().into_owned();
         if !entry.header().entry_type().is_file() {
             return Err(invalid(format!(
@@ -406,8 +491,18 @@ pub fn read_verified(bytes: &[u8], expected: &str) -> Result<VerifiedBundle, Bun
             if manifest.is_some() {
                 return Err(invalid("duplicate manifest.json"));
             }
+            let max = limits.max_manifest_bytes as u64;
+            if entry.header().size().map_err(archive_error)? > max {
+                return Err(invalid("manifest.json exceeds maximum size"));
+            }
             let mut data = Vec::new();
-            entry.read_to_end(&mut data).map_err(archive_error)?;
+            entry
+                .take(max + 1)
+                .read_to_end(&mut data)
+                .map_err(archive_error)?;
+            if data.len() > limits.max_manifest_bytes {
+                return Err(invalid("manifest.json exceeds maximum size"));
+            }
             manifest = Some(parse_manifest(&data)?);
             continue;
         }
@@ -599,4 +694,93 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
 
 fn archive_error(error: io::Error) -> BundleError {
     invalid(format!("cannot read archive: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_archive_size_and_entry_limits() {
+        let manifest = serde_json::to_vec(&Manifest {
+            format_version: FORMAT_VERSION,
+            host: "lab".into(),
+            workspace_id: "0".repeat(64),
+            workspace_fingerprint: "0".repeat(64),
+            required_capabilities: Vec::new(),
+            default_user: None,
+            declarations: Vec::new(),
+        })
+        .unwrap();
+        let mut archive = Builder::new(Vec::new());
+        append(&mut archive, "manifest.json", &manifest).unwrap();
+        let valid_archive = archive.into_inner().unwrap();
+        let valid = zstd::stream::encode_all(valid_archive.as_slice(), 0).unwrap();
+        let limits = ReadLimits {
+            max_bundle_bytes: valid.len(),
+            max_manifest_bytes: manifest.len(),
+            max_entries: 1,
+            max_uncompressed_bytes: valid_archive.len() as u64,
+        };
+        assert!(read_verified_with_limits(&valid, &sha256(&valid), limits).is_ok());
+
+        let blob = [0u8; 4096];
+        let mut archive = Builder::new(Vec::new());
+        append(&mut archive, "manifest.json", &manifest).unwrap();
+        append(&mut archive, &format!("blobs/{}", sha256(&blob)), &blob).unwrap();
+        let with_blob =
+            zstd::stream::encode_all(archive.into_inner().unwrap().as_slice(), 0).unwrap();
+        let mut padded = valid_archive;
+        padded.resize(padded.len() + 4096, 0);
+        let with_tail = zstd::stream::encode_all(padded.as_slice(), 0).unwrap();
+
+        for (bytes, limits, message) in [
+            (
+                &valid,
+                ReadLimits {
+                    max_bundle_bytes: valid.len() - 1,
+                    ..limits
+                },
+                "bundle exceeds maximum compressed size",
+            ),
+            (
+                &valid,
+                ReadLimits {
+                    max_manifest_bytes: manifest.len() - 1,
+                    ..limits
+                },
+                "manifest.json exceeds maximum size",
+            ),
+            (
+                &with_blob,
+                ReadLimits {
+                    max_entries: 1,
+                    ..ReadLimits::DEFAULT
+                },
+                "archive exceeds maximum entry count",
+            ),
+            (
+                &with_blob,
+                ReadLimits {
+                    max_uncompressed_bytes: 2048,
+                    ..ReadLimits::DEFAULT
+                },
+                "uncompressed archive exceeds maximum size",
+            ),
+            (
+                &with_tail,
+                ReadLimits {
+                    max_uncompressed_bytes: limits.max_uncompressed_bytes,
+                    ..ReadLimits::DEFAULT
+                },
+                "uncompressed archive exceeds maximum size",
+            ),
+        ] {
+            let result = read_verified_with_limits(bytes, &sha256(bytes), limits);
+            assert!(
+                matches!(&result, Err(BundleError::Invalid(actual)) if actual == message),
+                "{message}: {result:?}"
+            );
+        }
+    }
 }

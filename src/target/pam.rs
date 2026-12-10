@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -146,8 +146,18 @@ pub(super) fn resources(
         check_planned_paths(&protected, desired, report);
         return reserved;
     }
+    let ssh_config = Path::new("/etc/ssh/sshd_config");
+    let ssh_config_deferred = report
+        .deferred_resources
+        .iter()
+        .any(|resource| resource.path == ssh_config);
     for (service, sources) in services {
-        match prepare_service(service, history) {
+        match prepare_service(
+            service,
+            history,
+            desired.get(ssh_config),
+            ssh_config_deferred,
+        ) {
             Ok((path, bytes, edit)) => {
                 add_generated(&path, bytes, &sources, desired, report);
                 protected.insert(path.clone());
@@ -489,6 +499,8 @@ fn valid_service_name(name: &str) -> bool {
 fn prepare_service(
     service: &str,
     history: Option<&WithdrawalRecords>,
+    ssh_config: Option<&Option<ResolvedResource>>,
+    ssh_config_deferred: bool,
 ) -> Result<(PathBuf, Vec<u8>, Edit), (PathBuf, io::Error)> {
     let path = Path::new(LOCAL).join(service);
     let (source, before) = read_stack(service)?;
@@ -513,7 +525,9 @@ fn prepare_service(
         ));
     }
     if service == "sshd" {
-        check_ssh().map_err(|error| (source.clone(), error))?;
+        planned_ssh_config(ssh_config, ssh_config_deferred)
+            .and_then(|config| check_ssh_with(Path::new("/usr/bin/sshd"), config))
+            .map_err(|error| (source.clone(), error))?;
     }
     let mut text = before.to_owned();
     if let Some((start, end)) = block {
@@ -805,11 +819,35 @@ fn read_trusted(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn check_ssh() -> io::Result<()> {
-    let output = Command::new("/usr/bin/sshd")
-        .arg("-T")
-        .env("LC_ALL", "C")
-        .output()?;
+fn planned_ssh_config(
+    resource: Option<&Option<ResolvedResource>>,
+    deferred: bool,
+) -> io::Result<Option<&[u8]>> {
+    let unverified = || io::Error::other("cannot verify planned sshd configuration for UsePAM");
+    if deferred {
+        return Err(unverified());
+    }
+    match resource {
+        None => Ok(None),
+        Some(Some(ResolvedResource::Complete(resource))) => match &resource.kind {
+            DesiredKind::File { content: None } => Ok(None),
+            kind => kind.file_contents().map(Some).ok_or_else(unverified),
+        },
+        _ => Err(unverified()),
+    }
+}
+
+fn check_ssh_with(sshd_bin: &Path, planned_config: Option<&[u8]>) -> io::Result<()> {
+    let mut command = Command::new(sshd_bin);
+    command.arg("-T").env("LC_ALL", "C");
+    let mut temp;
+    if let Some(bytes) = planned_config {
+        temp = tempfile::NamedTempFile::new()?;
+        temp.write_all(bytes)?;
+        temp.flush()?;
+        command.arg("-f").arg(temp.path());
+    }
+    let output = command.output()?;
     if !output.status.success() {
         let diagnostic = String::from_utf8_lossy(&output.stderr);
         if !nix::unistd::geteuid().is_root() {
@@ -978,6 +1016,97 @@ impl Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn checks_effective_sshd_configuration_with_or_without_a_planned_file() {
+        let base = tempfile::tempdir().unwrap();
+        let stub = base.path().join("sshd");
+        fs::write(
+            &stub,
+            r#"#!/bin/sh
+set -eu
+[ "$LC_ALL" = C ]
+[ "$1" = -T ]
+shift
+if [ "$#" -eq 0 ]; then
+    printf 'usepam yes\n'
+else
+    [ "$#" -eq 2 ]
+    [ "$1" = -f ]
+    printf '%s\n' "$2" > "$0.config-path"
+    if printf 'Port 2222\nUsePAM yes\n' | cmp -s - "$2"; then
+        printf 'usepam yes\n'
+    elif printf 'UsePAM no\n' | cmp -s - "$2"; then
+        printf 'usepam no\n'
+    else
+        printf 'cannot parse configuration\n' >&2
+        exit 1
+    fi
+fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+        check_ssh_with(&stub, None).unwrap();
+        let config_path = stub.with_extension("config-path");
+        assert!(!config_path.exists());
+        check_ssh_with(&stub, Some(b"Port 2222\nUsePAM yes\n")).unwrap();
+        let used_path = fs::read_to_string(config_path).unwrap();
+        assert!(!Path::new(used_path.trim_end()).exists());
+
+        let disabled = check_ssh_with(&stub, Some(b"UsePAM no\n")).unwrap_err();
+        assert_eq!(disabled.to_string(), "effective sshd UsePAM is not enabled");
+        let failed = check_ssh_with(&stub, Some(b"invalid\n")).unwrap_err();
+        if nix::unistd::geteuid().is_root() {
+            assert!(failed.to_string().contains("cannot parse configuration"));
+        } else {
+            assert_eq!(failed.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn uses_live_sshd_only_for_missing_or_metadata_only_configurations() {
+        let complete = |kind| {
+            Some(ResolvedResource::Complete(DesiredResource {
+                path: PathBuf::from("/etc/ssh/sshd_config"),
+                kind,
+                user: None,
+                uid: Some(0),
+                mode: Some(0o600),
+                gid: Some(0),
+                sources: BTreeMap::new(),
+            }))
+        };
+        let metadata = complete(DesiredKind::File { content: None });
+        let bytes = b"UsePAM yes\n";
+        let planned = complete(DesiredKind::File {
+            content: Some(bytes.to_vec()),
+        });
+        assert_eq!(planned_ssh_config(None, false).unwrap(), None);
+        assert_eq!(planned_ssh_config(Some(&metadata), false).unwrap(), None);
+        assert_eq!(
+            planned_ssh_config(Some(&planned), false).unwrap(),
+            Some(bytes.as_slice())
+        );
+        assert!(planned_ssh_config(Some(&planned), true).is_err());
+        assert!(planned_ssh_config(None, true).is_err());
+        let unresolved = Some(ResolvedResource::TypeOnly(resolve::TypePossibilities {
+            kind: Some(ResourceKind::File),
+            directory_possible: false,
+            sources: Vec::new(),
+        }));
+        for resource in [
+            None,
+            unresolved,
+            complete(DesiredKind::Directory),
+            complete(DesiredKind::Symlink {
+                to: "/tmp/other".into(),
+            }),
+        ] {
+            assert!(planned_ssh_config(Some(&resource), false).is_err());
+        }
+    }
 
     #[test]
     fn rejects_untrusted_final_ancestors_and_keeps_narrow_root_permissions() {
