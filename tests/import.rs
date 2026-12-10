@@ -1237,3 +1237,34 @@ fn import_inspects_for_system_and_new_priority_and_secret_syntax() {
         0
     );
 }
+
+#[test]
+fn import_handles_system_scoped_feature_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let source = temp.path().join("nginx.conf");
+    fs::write(&source, "worker_processes 2;\n").unwrap();
+    put(
+        &repo,
+        "features/nginx.rb",
+        format!(
+            "scope :system\nraise 'expected system scope' if target_user\nfile {source:?}, source: 'nginx.conf'\n"
+        ),
+    );
+    put(&repo, "features/nginx/nginx.conf", "worker_processes 1;\n");
+    // Unreferenced feature exercises evaluate_feature with a scope :system entry.
+    put(&repo, "hosts/lab.rb", "default_user 'alice'\n");
+
+    success(import(&repo, &source, &["features/nginx.rb"]));
+    assert_eq!(
+        fs::read_to_string(repo.join("features/nginx/nginx.conf")).unwrap(),
+        "worker_processes 2;\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("features/nginx.rb"))
+            .unwrap()
+            .matches("source: 'nginx.conf'")
+            .count(),
+        1
+    );
+}

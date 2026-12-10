@@ -1,10 +1,8 @@
-require "open3"
+scope :system
 
 param :ports, default: [22]
 param :authentication, default: :public_key
 param :trusted_user_ca_keys, default: []
-
-raise "sshd requires for_system when a default target user is set" if target_user
 
 ports = params[:ports]
 unless ports.is_a?(Array) && !ports.empty? && ports.all? { |port| port.is_a?(Integer) && (1..65535).cover?(port) }
@@ -25,6 +23,7 @@ if authentication == :certificate
   unless ca_keys.is_a?(Array) && !ca_keys.empty?
     raise "trusted_user_ca_keys must contain at least one CA public key for certificate authentication"
   end
+  require "open3"
   ca_keys.each_with_index do |key, index|
     if key.is_a?(String) && !key.match?(/[\r\n\x00]/) &&
         key.match?(/\A(?:ssh|ecdsa|sk)-[^[:space:]]+[ \t]+[A-Za-z0-9+\/=]+(?:[ \t]|\z)/) &&

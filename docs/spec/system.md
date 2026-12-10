@@ -42,7 +42,7 @@ end
 
 所有 systemd 声明统一组织在 `systemd` 命名空间下，既支持单条点号调用（如 `systemd.enable`、`systemd.service`），也支持通过 `systemd(scope: :system | :user) { ... }` 块为块内所有声明设置共同作用域。在块内可直接访问 `host_id`、`target_user`、`params` 与优先级修饰符。
 
-单元的启停统一使用 `systemd.enable` 与 `systemd.disable`，支持一次传入多个单元名（或数组），涵盖 `service`、`timer`、`socket`、`path`、`target`、`slice`、`mount`、`automount`、`swap` 九种受管单元类型。`scope: :system` 指向系统管理器，`scope: :user` 指向目标用户的管理器；省略 `scope` 时与 `env`、`action` 一致——存在目标用户时默认为 `:user`，无目标用户时默认为 `:system`。`mount`、`automount` 与 `swap` 仅支持 `:system` 作用域，声明或推断为 `:user` 时在构建和预检阶段报错。
+单元的启停统一使用 `systemd.enable` 与 `systemd.disable`，支持一次传入多个单元名（或数组），涵盖 `service`、`timer`、`socket`、`path`、`target`、`slice`、`mount`、`automount`、`swap` 九种受管单元类型。`scope: :system` 指向系统管理器，`scope: :user` 指向目标用户的管理器；省略 `scope` 时与 `env`、`action` 一致——存在目标用户时默认为 `:user`，无目标用户时默认为 `:system`。`mount`、`automount` 与 `swap` 仅支持 `:system` 作用域，省略 `scope:` 时（即使主机设置了 `default_user`）默认使用 `:system`（直接写在显式 `for_user` 块内时输出 `warning:` 提示并采用 `:system`），显式传入 `scope: :user` 或在 `systemd(scope: :user)` 块内调用时在构建阶段报错。
 
 * `systemd.enable` 表示将单元设为开机自启，并在 `apply` 后确保单元处于运行状态；`systemd.disable` 表示关闭开机自启并在 `apply` 后确保停止。两者通过 `priority: :default` / `priority: :force` 参与优先级裁决（不再用修饰符包裹单元名），同级冲突报错。从配置移除启停声明不会自动禁用或停止对应单元。
 * `systemd.env`（及完整 `systemd.service` 块内的 `env` 快捷方法）仅适用于 `.service`，按变量名逐键合并（支持 `default` / `force`），并生成 `<unit>.d/60-dotm-environment.conf` 及独立 `EnvironmentFile=`（详见[环境变量规范](environment.md#environment)）。
@@ -148,7 +148,7 @@ systemd.tmpfiles "my-app.conf", scope: :system do
 end
 ```
 
-* **`systemd.mount` 与 `systemd.automount`**：第一个参数为规范的绝对挂载路径（不含 `.`、`..`、连续 `/` 或非根尾随 `/`）。发起端按 `systemd-escape --path` 规则自动推导 `<escaped>.mount` / `<escaped>.automount` 文件名并写入 `Where=`，调用返回该 unit 名字符串。两者默认且仅允许 `scope: :system`（即使主机设置了 `default_user`，显式传 `:user` 报错）。`systemd.mount` 必须声明 `what`，支持 `type`、`options`（字符串或数组）、`directory_mode`、`timeout_sec`、`description`、`after`/`wants`/`requires`、`wanted_by` 及 `unit`/`mount`/`install` 逃生舱；`systemd.automount` 支持 `directory_mode`、`timeout_idle_sec`、`description`、`after`/`wants`/`requires`、`wanted_by` 及 `unit`/`automount`/`install` 逃生舱。传入 `enabled: true / false` 等价展开为同作用域的 `systemd.enable` / `systemd.disable`（`apply` 后自动挂载/激活）。
+* **`systemd.mount` 与 `systemd.automount`**：第一个参数为规范的绝对挂载路径（不含 `.`、`..`、连续 `/` 或非根尾随 `/`）。发起端按 `systemd-escape --path` 规则自动推导 `<escaped>.mount` / `<escaped>.automount` 文件名并写入 `Where=`，调用返回该 unit 名字符串。两者默认且仅允许 `scope: :system`（即使主机设置了 `default_user`，直接写在显式 `for_user` 块内且未显式指定 `scope: :system` 时输出 `warning:` 提示并采用 `:system`，显式传 `:user` 报错）。`systemd.mount` 必须声明 `what`，支持 `type`、`options`（字符串或数组）、`directory_mode`、`timeout_sec`、`description`、`after`/`wants`/`requires`、`wanted_by` 及 `unit`/`mount`/`install` 逃生舱；`systemd.automount` 支持 `directory_mode`、`timeout_idle_sec`、`description`、`after`/`wants`/`requires`、`wanted_by` 及 `unit`/`automount`/`install` 逃生舱。传入 `enabled: true / false` 等价展开为同作用域的 `systemd.enable` / `systemd.disable`（`apply` 后自动挂载/激活）。
 * **`systemd.tmpfiles`**：第一个参数为合法的 `.conf` 文件名，沿用常规 `scope` 推断规则，块内至少调用一次 `entry(type, path, mode: "-", owner: "-", group: "-", age: "-", argument: nil)`。系统级写入 `/etc/tmpfiles.d/<name>`，用户级写入目标用户在线管理器的 `<XDG_CONFIG_HOME>/user-tmpfiles.d/<name>`（离线沿用 `~/.config/user-tmpfiles.d/<name>` 并经 `validate_config_home` 校验），按普通文件合并与撤回。当受管 tmpfiles 配置发生内容或类型变更（或 SQLite 存有待重试记录）时，目标端在写入文件后、启动 systemd 单元前按管理器合并执行 `systemd-tmpfiles --create -- <paths...>`（用户级加 `--user` 并降权设置账号与 XDG 环境），失败记录并支持重试；撤回删除 `.conf` 不触发 `--create`。配置包通过清单 v2 的 `systemd_tmpfiles` 能力声明该特性。
 
 <a id="actions"></a>

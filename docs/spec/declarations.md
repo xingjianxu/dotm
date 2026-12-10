@@ -43,7 +43,8 @@ use_feature "editor"
 | `default_user "alice"` | 仅可在主机入口顶层调用，为后续声明设置默认目标用户（同时作为 `aur_user` 回退值）。 |
 | `for_user "bob" { ... }` | 在块内临时切换 `target_user` 为 `"bob"`，退出块后恢复原有上下文。 |
 | `for_system { ... }` | 与 `for_user` 对称，在块内临时将 `target_user` 置为 `nil`（系统上下文），退出块后恢复原有上下文；可与 `for_user` 任意嵌套。 |
-| `scope: :system` / `scope: :user` | 统一适用于 `env`、`action`、`secret` 与 `systemd`。省略时若存在 `target_user` 则推断为 `:user`，否则为 `:system`（`systemd.mount` / `automount` 仅限 `:system`）。 |
+| `scope :system` / `scope :user` | 仅可在 `module` 或 `feature` 入口顶层静态声明一次，用于声明该配置单元的固有作用域。`scope :system` 的单元无论当前是否设置了 `default_user`，均自动在系统上下文（`target_user == nil`）求值并合并到系统实例，无需外层包裹 `for_system`；若直接写在显式 `for_user` 块内，仍按系统作用域执行并在标准错误输出 `warning:` 提示。`scope :user` 的单元要求调用处存在目标用户，否则在构建阶段报错并指出调用与声明位置。 |
+| `scope: :system` / `scope: :user` | 统一适用于 `env`、`action`、`secret` 与 `systemd`。省略时若存在 `target_user` 则推断为 `:user`，否则为 `:system`（`systemd.mount`、`systemd.automount` 及 `.mount`/`.automount`/`.swap` 单元省略 `scope:` 时默认且仅限 `:system`）。 |
 
 <a id="modules"></a>
 
@@ -77,7 +78,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 - 按参数名汇总所有引用。互补声明并存，相同值合并。一个参数收到多个不同值时，host 可用自己的 `use_module` 明确取值。host 的两个不同值也构成冲突。无法裁决时，构建报告 module、参数和有关调用位置。
 - `merge: :by_key` 按映射的第一层键合并，键可为字符串或符号。host 只裁决显式设置的键。列表和嵌套值按整体比较。传入参数可用普通 Ruby 字符串、符号、数值、布尔值、列表、映射及 `nil`。
 - 所有调用方都省略参数时才使用默认值。dotm 在汇总后检查必填和未知参数。显式传入 `nil` 属于提供了值。
-- 在 module 入口顶层用字面名称引用依赖，例如 `use_module "git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。module 内的条件引用、动态依赖名称和调用 `use_feature` 会报错。
+- 在 module 入口顶层用字面名称引用依赖，例如 `use_module "git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。用户级或未限定作用域的 module 可以依赖 `scope :system` 的 module（依赖节点自动归入该主机的唯一系统实例）；`scope :system` 的 module 依赖 `scope :user` 的 module 会在构建阶段报错。module 内的条件引用、动态依赖名称、非顶层 `scope` 声明和调用 `use_feature` 会报错。
 
 <a id="builtin"></a>
 
@@ -91,7 +92,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 源码仓库中的 `builtin/modules/<名称>/module.rb` 与 `builtin/features/<名称>/feature.rb` 随 Cargo 构建嵌入单个可执行文件。将 ERB、静态文件及递归目录放在对应入口旁。发起端在私有临时目录读取这些资源，`template`、`file source:` 和 `directory source:` 以定义目录为基准。直接读取的资源须位于所属内置定义目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:6`）以及调用位置。正式包提供 [OpenSSH 内置模块](ssh.md)，其余验收定义仅供测试构建使用。
+只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [OpenSSH 内置模块](ssh.md)，其余验收定义仅供测试构建使用。
 
 <a id="templates"></a>
 

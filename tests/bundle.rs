@@ -772,11 +772,19 @@ fn systemd_extended_dsl_rejects_invalid_declarations() {
             "only valid for .socket drop-ins",
         ),
         (
-            "for_user('alice') { systemd.enable 'mnt-data.mount' }",
+            "for_user('alice') { systemd.enable 'mnt-data.mount', scope: :user }",
             "require scope: :system",
         ),
         (
-            "for_user('alice') { systemd.dropin('mnt-data.mount', '10-x.conf') { mount 'Options' => 'ro' } }",
+            "default_user('alice'); systemd(scope: :user) { enable 'swapfile.swap' }",
+            "require scope: :system",
+        ),
+        (
+            "for_user('alice') { systemd.dropin('mnt-data.mount', '10-x.conf', scope: :user) { mount 'Options' => 'ro' } }",
+            "require scope: :system",
+        ),
+        (
+            "default_user('alice'); systemd(scope: :user) { dropin('mnt-data.automount', '10-x.conf') { automount 'TimeoutIdleSec' => '5m' } }",
             "require scope: :system",
         ),
     ] {
@@ -815,7 +823,7 @@ m = systemd.mount "/mnt/my-data", enabled: true do
   mount "LazyUnmount" => true
   wanted_by "local-fs.target"
 end
-systemd.dropin m, "50-extra.conf", scope: :system do
+systemd.dropin m, "50-extra.conf" do
   mount "SloppyOptions" => true
 end
 
@@ -824,7 +832,7 @@ a = systemd.automount "/.hidden/dir@1", enabled: default(true) do
   timeout_idle_sec "5m"
   wanted_by "local-fs.target"
 end
-systemd.enable a, scope: :system
+systemd.enable a
 
 systemd.tmpfiles "app.conf", scope: :system do
   entry "d", "/run/my app", mode: 0o755, owner: "alice", group: "alice"
@@ -909,6 +917,88 @@ end
 }
 
 #[test]
+fn systemd_system_only_units_default_to_system_and_warn_inside_for_user() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    put(
+        workspace.path(),
+        "hosts/lab.rb",
+        r#"
+default_user "alice"
+systemd.enable "mnt-data.mount", "swapfile.swap"
+systemd.disable "mnt-old.automount"
+systemd.dropin "swapfile.swap", "50-prio.conf" do
+  swap "Priority" => 10
+end
+for_user "bob" do
+  systemd.enable "mnt-warn.mount"
+  systemd.dropin "mnt-warn.automount", "10-idle.conf" do
+    automount "TimeoutIdleSec" => "1m"
+  end
+  systemd.mount "/mnt/warn-dir", enabled: true do
+    what "/dev/sda2"
+  end
+  systemd.automount "/mnt/warn-auto" do
+    timeout_idle_sec "2m"
+  end
+  systemd.disable "mnt-warn.swap"
+  systemd.enable "mnt-explicit.mount", scope: :system
+  systemd scope: :system do
+    enable "mnt-block.mount"
+  end
+end
+"#,
+    );
+    let output = build(workspace.path(), home.path(), false);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    // default_user calls do not warn; explicit for_user calls without scope: warn once each.
+    assert!(!stderr.contains("hosts/lab.rb:3"), "{stderr}");
+    assert!(!stderr.contains("hosts/lab.rb:4"), "{stderr}");
+    assert!(!stderr.contains("hosts/lab.rb:5"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "warning: hosts/lab.rb:9: systemd.enable \"mnt-warn.mount\" is system-only; ignoring for_user \"bob\" and using scope :system"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "warning: hosts/lab.rb:10: systemd.dropin \"mnt-warn.automount\" is system-only; ignoring for_user \"bob\" and using scope :system"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "warning: hosts/lab.rb:13: systemd.mount \"/mnt/warn-dir\" is system-only; ignoring for_user \"bob\" and using scope :system"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("hosts/lab.rb:13:").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(
+            "warning: hosts/lab.rb:16: systemd.automount \"/mnt/warn-auto\" is system-only; ignoring for_user \"bob\" and using scope :system"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "warning: hosts/lab.rb:19: systemd.disable \"mnt-warn.swap\" is system-only; ignoring for_user \"bob\" and using scope :system"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("hosts/lab.rb:20"), "{stderr}");
+    assert!(!stderr.contains("hosts/lab.rb:22"), "{stderr}");
+
+    let built = info(output);
+    let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
+    for decl in &bundle.manifest.declarations {
+        assert_eq!(decl.attributes["scope"], "system", "{decl:?}");
+        assert_eq!(decl.target_user, None, "{decl:?}");
+    }
+}
+
+#[test]
 fn systemd_mount_automount_and_tmpfiles_reject_invalid_declarations() {
     let workspace = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
@@ -918,7 +1008,15 @@ fn systemd_mount_automount_and_tmpfiles_reject_invalid_declarations() {
             "requires scope: :system",
         ),
         (
+            "systemd(scope: :user) { mount('/mnt/data') { what '/dev/sda1' } }",
+            "requires scope: :system",
+        ),
+        (
             "systemd.automount('/mnt/data', scope: :user) {}",
+            "requires scope: :system",
+        ),
+        (
+            "systemd(scope: :user) { automount('/mnt/data') {} }",
             "requires scope: :system",
         ),
         (

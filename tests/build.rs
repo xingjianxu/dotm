@@ -243,11 +243,11 @@ fn openssh_modules_reject_wrong_scope_and_invalid_inputs_during_build() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
     for (host, source, diagnostic) in [
-        ("ssh-scope", r#"use_module "ssh""#, "use builtin/sshd"),
+        ("ssh-scope", r#"use_module "ssh""#, "requires a target user"),
         (
             "ssh-scope-location",
             r#"use_module "builtin/ssh""#,
-            "builtin/modules/ssh/module.rb:6",
+            "builtin/modules/ssh/module.rb:1",
         ),
         (
             "keys-scope",
@@ -278,11 +278,6 @@ fn openssh_modules_reject_wrong_scope_and_invalid_inputs_during_build() {
             "bad-keys-type",
             "default_user \"alice\"\nuse_module \"ssh\", authorized_keys: \"ssh-ed25519 AAAA\"",
             "authorized_keys must be an array",
-        ),
-        (
-            "server-scope",
-            "default_user \"alice\"\nuse_module \"sshd\"",
-            "requires for_system",
         ),
         ("port", r#"use_module "sshd", ports: [0]"#, "1..65535"),
         (
@@ -1247,4 +1242,315 @@ file "~/nested.conf", content: concat("pre:", concat("mid:", secret("tok")), ":p
             .unwrap(),
         b":post"
     );
+}
+
+#[test]
+fn unit_scope_normalizes_system_modules_and_features_and_warns_inside_for_user() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+
+    // 1. builtin/sshd works directly under default_user without for_system and without warnings.
+    put(
+        root,
+        "hosts/direct.rb",
+        "default_user \"alice\"\nuse_module \"builtin/sshd\", ports: [22, 2222]\n",
+    );
+    let direct = dotm::build::evaluate(root, "direct").unwrap();
+    assert!(
+        direct.logs.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&direct.logs)
+    );
+    assert!(direct.inputs.reusable);
+    let sshd_config = direct
+        .declarations
+        .iter()
+        .find(|decl| decl.kind == "file" && decl.arguments[0] == "/etc/ssh/sshd_config")
+        .unwrap();
+    assert_eq!(sshd_config.target_user, None);
+    let sshd_unit = direct
+        .declarations
+        .iter()
+        .find(|decl| decl.kind == "systemd_unit" && decl.arguments[0] == "sshd.service")
+        .unwrap();
+    assert_eq!(sshd_unit.attributes["scope"], "system");
+    assert_eq!(sshd_unit.target_user, None);
+
+    // 2. System-scoped module merges calls from default_user, for_system, feature, and user-scoped module into one system instance.
+    put(
+        root,
+        "modules/sys-daemon.rb",
+        r#"
+scope :system
+param :port, default: 80
+param :tags, merge: :by_key, default: {}
+file "/etc/sys-daemon.conf", content: "port=#{params[:port]} tags=#{params[:tags].keys.sort.join(',')}\n"
+systemd.enable "sys-daemon.service"
+"#,
+    );
+    put(
+        root,
+        "modules/user-client.rb",
+        r#"
+scope :user
+param :tag, required: true
+use_module "sys-daemon", tags: { params[:tag] => true }
+file "~/.config/client.conf", content: "user=#{target_user}\n"
+"#,
+    );
+    put(
+        root,
+        "features/sys-feature.rb",
+        r#"
+scope :system
+file "/etc/sys-feature.conf", content: "user=#{target_user.inspect}\n"
+systemd.enable "sys-feature.service"
+"#,
+    );
+    put(
+        root,
+        "features/user-wrapper.rb",
+        r#"
+use_module "sys-daemon", port: 8080, tags: { wrapper: true }
+use_feature "sys-feature"
+"#,
+    );
+    put(
+        root,
+        "hosts/merged.rb",
+        r#"
+default_user "alice"
+use_feature "user-wrapper"
+use_module "user-client", tag: :alice
+for_user "bob" do
+  use_module "user-client", tag: :bob
+end
+use_module "sys-daemon", port: 8443, tags: { host: true }
+"#,
+    );
+    let merged = dotm::build::evaluate(root, "merged").unwrap();
+    assert!(
+        merged.logs.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&merged.logs)
+    );
+    let daemon_files: Vec<_> = merged
+        .declarations
+        .iter()
+        .filter(|decl| decl.kind == "file" && decl.arguments[0] == "/etc/sys-daemon.conf")
+        .collect();
+    assert_eq!(
+        daemon_files.len(),
+        1,
+        "expected one merged system module instance"
+    );
+    assert_eq!(daemon_files[0].target_user, None);
+    let origin = daemon_files[0].module_origin.as_ref().unwrap();
+    assert_eq!(origin.user, None);
+    assert_eq!(origin.module_ancestors, vec!["user-client"]);
+    assert_eq!(origin.feature_ancestors, vec!["user-wrapper"]);
+    match &daemon_files[0].content.as_ref().unwrap().data {
+        dotm::build::FileData::Plain { bytes } => {
+            assert_eq!(bytes, b"port=8443 tags=alice,bob,host,wrapper\n");
+        }
+        other => panic!("unexpected content: {other:?}"),
+    }
+    let sys_feature_file = merged
+        .declarations
+        .iter()
+        .find(|decl| decl.kind == "file" && decl.arguments[0] == "/etc/sys-feature.conf")
+        .unwrap();
+    assert_eq!(sys_feature_file.target_user, None);
+    let sys_feature_unit = merged
+        .declarations
+        .iter()
+        .find(|decl| decl.kind == "systemd_unit" && decl.arguments[0] == "sys-feature.service")
+        .unwrap();
+    assert_eq!(sys_feature_unit.attributes["scope"], "system");
+    assert_eq!(sys_feature_unit.target_user, None);
+
+    // 3. Direct calls inside explicit for_user warn on stderr, still normalize to system scope, and preserve reusable cacheability.
+    put(
+        root,
+        "hosts/warn.rb",
+        r#"
+default_user "alice"
+for_user "bob" do
+  use_module "sys-daemon", port: 9090
+  use_feature "sys-feature"
+  for_system do
+    use_module "sys-daemon", port: 9090
+  end
+end
+"#,
+    );
+    let warned = dotm::build::evaluate(root, "warn").unwrap();
+    assert!(warned.inputs.reusable);
+    let logs = String::from_utf8(warned.logs).unwrap();
+    assert!(
+        logs.contains(
+            "warning: hosts/warn.rb:4: module \"sys-daemon\" declares scope :system (at modules/sys-daemon.rb:2); ignoring for_user \"bob\" and evaluating in system scope"
+        ),
+        "{logs}"
+    );
+    assert!(
+        logs.contains(
+            "warning: hosts/warn.rb:5: feature \"sys-feature\" declares scope :system (at features/sys-feature.rb:2); ignoring for_user \"bob\" and evaluating in system scope"
+        ),
+        "{logs}"
+    );
+    // Nested for_system inside for_user should NOT warn for line 7.
+    assert!(!logs.contains("hosts/warn.rb:7"), "{logs}");
+    let warned_daemon = warned
+        .declarations
+        .iter()
+        .find(|decl| decl.kind == "file" && decl.arguments[0] == "/etc/sys-daemon.conf")
+        .unwrap();
+    assert_eq!(warned_daemon.target_user, None);
+}
+
+#[test]
+fn unit_scope_rejects_invalid_declarations_and_incompatible_dependencies() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+
+    put(
+        root,
+        "modules/user-only.rb",
+        "scope :user\nfile '~/.u', content: 'ok'\n",
+    );
+    put(
+        root,
+        "features/user-feat.rb",
+        "scope :user\nfile '~/.f', content: 'ok'\n",
+    );
+    put(
+        root,
+        "modules/sys-calls-user.rb",
+        "scope :system\nuse_module 'user-only'\n",
+    );
+    put(root, "common/part.rb", "scope :system\n");
+
+    for (host, files, expected_fragments) in [
+        (
+            "user-module-in-system",
+            vec![("hosts/user-module-in-system.rb", "use_module 'user-only'\n")],
+            vec!["requires a target user", "modules/user-only.rb:1"],
+        ),
+        (
+            "user-feature-in-system",
+            vec![(
+                "hosts/user-feature-in-system.rb",
+                "use_feature 'user-feat'\n",
+            )],
+            vec!["requires a target user", "features/user-feat.rb:1"],
+        ),
+        (
+            "user-feature-in-for-system",
+            vec![(
+                "hosts/user-feature-in-for-system.rb",
+                "default_user 'alice'\nfor_system { use_feature 'user-feat' }\n",
+            )],
+            vec![
+                "requires a target user",
+                "hosts/user-feature-in-for-system.rb:2",
+                "features/user-feat.rb:1",
+            ],
+        ),
+        (
+            "sys-module-depends-on-user",
+            vec![(
+                "hosts/sys-module-depends-on-user.rb",
+                "default_user 'alice'\nuse_module 'sys-calls-user'\n",
+            )],
+            vec![
+                "modules/sys-calls-user.rb:2",
+                "requires a target user",
+                "modules/user-only.rb:1",
+            ],
+        ),
+        (
+            "scope-in-host",
+            vec![("hosts/scope-in-host.rb", "scope :system\n")],
+            vec!["top-level call in a module or feature entry"],
+        ),
+        (
+            "scope-in-include",
+            vec![
+                ("hosts/scope-in-include.rb", "use_feature 'inc'\n"),
+                ("features/inc.rb", "include_file 'common/part.rb'\n"),
+            ],
+            vec!["top-level call in a module or feature entry"],
+        ),
+        (
+            "scope-conditional-module",
+            vec![
+                ("hosts/scope-conditional-module.rb", "use_module 'bad1'\n"),
+                ("modules/bad1.rb", "scope :system if false\n"),
+            ],
+            vec!["modules/bad1.rb:1", "top-level call in a module entry"],
+        ),
+        (
+            "scope-conditional-feature",
+            vec![
+                (
+                    "hosts/scope-conditional-feature.rb",
+                    "use_feature 'badf1'\n",
+                ),
+                ("features/badf1.rb", "scope :system if false\n"),
+            ],
+            vec!["features/badf1.rb:1", "top-level call in a feature entry"],
+        ),
+        (
+            "scope-duplicate",
+            vec![
+                ("hosts/scope-duplicate.rb", "use_module 'bad2'\n"),
+                ("modules/bad2.rb", "scope :system\nscope :system\n"),
+            ],
+            vec!["modules/bad2.rb:2", "duplicate scope declaration"],
+        ),
+        (
+            "scope-bad-value",
+            vec![
+                ("hosts/scope-bad-value.rb", "use_module 'bad3'\n"),
+                ("modules/bad3.rb", "scope :invalid\n"),
+            ],
+            vec!["modules/bad3.rb:1", "literal :system or :user"],
+        ),
+        (
+            "scope-string-value",
+            vec![
+                ("hosts/scope-string-value.rb", "use_feature 'badf2'\n"),
+                ("features/badf2.rb", "scope 'system'\n"),
+            ],
+            vec!["features/badf2.rb:1", "literal :system or :user"],
+        ),
+        (
+            "scope-dynamic-value",
+            vec![
+                ("hosts/scope-dynamic-value.rb", "use_module 'bad4'\n"),
+                ("modules/bad4.rb", "s = :system\nscope s\n"),
+            ],
+            vec!["modules/bad4.rb:2", "literal :system or :user"],
+        ),
+        (
+            "scope-with-block",
+            vec![
+                ("hosts/scope-with-block.rb", "use_module 'bad5'\n"),
+                ("modules/bad5.rb", "scope(:system) {}\n"),
+            ],
+            vec!["modules/bad5.rb:1", "top-level call in a module entry"],
+        ),
+    ] {
+        for (path, content) in files {
+            put(root, path, content);
+        }
+        let error = dotm::build::evaluate(root, host).unwrap_err().to_string();
+        for fragment in expected_fragments {
+            assert!(
+                error.contains(fragment),
+                "{host}: expected {fragment:?} in {error}"
+            );
+        }
+    }
 }
