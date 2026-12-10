@@ -8,6 +8,7 @@ export default defineConfig({
   themeConfig: {
     nav: [
       { text: '快速上手', link: '/quickstart' },
+      { text: '内置配置单元', link: '/builtin/', activeMatch: '/builtin/' },
       { text: '命令行参考', link: '/cli' },
     ],
     sidebar: [
@@ -27,6 +28,20 @@ export default defineConfig({
           { text: '常见场景与示例', link: '/examples' },
           { text: '导入现有配置', link: '/import' },
           { text: '敏感配置与密钥管理', link: '/secrets' },
+        ],
+      },
+      {
+        text: '内置配置单元',
+        items: [
+          { text: '总览与调用规则', link: '/builtin/' },
+          {
+            text: '内置 Module',
+            collapsed: false,
+            items: [
+              { text: 'builtin/ssh', link: '/builtin/modules/ssh' },
+              { text: 'builtin/sshd', link: '/builtin/modules/sshd' },
+            ],
+          },
         ],
       },
       {

@@ -40,6 +40,14 @@ dotm 能帮你统一管理：
 | [导入现有配置](./import.md) | 将本机已有的文件、目录或符号链接导入配置仓库。 |
 | [敏感配置与密钥管理](./secrets.md) | 使用 `age` 管理密码、API Token 和私密文件，以及密钥轮换与备份解密。 |
 
+### 内置配置单元
+
+| 页面 | 适合什么时候看 |
+| --- | --- |
+| [内置配置单元总览](./builtin/index.md) | 了解 `builtin/` 查找优先级、本地同名封装与所有内置单元目录。 |
+| [`builtin/ssh`](./builtin/modules/ssh.md) | 管理目标用户的 `~/.ssh/config`、`age` 私钥分发与 `~/.ssh/authorized_keys`。 |
+| [`builtin/sshd`](./builtin/modules/sshd.md) | 管理整机 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 证书认证与安全重载。 |
+
 ### 查询与排错
 
 | 页面 | 适合什么时候看 |

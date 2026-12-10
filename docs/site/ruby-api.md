@@ -173,10 +173,10 @@ use_feature "git", email: "alice@example.org", signing: true
 
 | 内置模块 | 作用域与参数 |
 | --- | --- |
-| `builtin/ssh` | `scope :user`（目标用户）。总是声明安装 `openssh`。可选 `identity_file:`、`identity_secret:`、`hosts:`（主机配置使用 `hostname:`，可另设 `user:`、`port:`、`identity_file:` 和 `certificate_file:`）以及 `authorized_keys:`（省略时不管理 `~/.ssh/authorized_keys`，传入 `[]` 接管并清空，传入公钥数组管理完整文件）。 |
-| `builtin/sshd` | `scope :system`（系统作用域，在 `default_user` 下可直接调用无需 `for_system`）。用 `ports:` 声明监听端口，用 `authentication:` 选择默认的 `:public_key` 或 `:certificate`。证书模式还需提供 `trusted_user_ca_keys:`。 |
+| [`builtin/ssh`](./builtin/modules/ssh.md) | `scope :user`（目标用户）。总是声明安装 `openssh`。可选 `identity_file:`、`identity_secret:`、`hosts:`（主机配置使用 `hostname:`，可另设 `user:`、`port:`、`identity_file:` 和 `certificate_file:`）以及 `authorized_keys:`（省略时不管理 `~/.ssh/authorized_keys`，传入 `[]` 接管并清空，传入公钥数组管理完整文件）。 |
+| [`builtin/sshd`](./builtin/modules/sshd.md) | `scope :system`（系统作用域，在 `default_user` 下可直接调用无需 `for_system`）。用 `ports:` 声明监听端口，用 `authentication:` 选择默认的 `:public_key` 或 `:certificate`。证书模式还需提供 `trusted_user_ca_keys:`。 |
 
-[OpenSSH 示例](./examples.md#openssh-modules) · [模块参数与接管规则](https://github.com/xingjianxu/dotm/blob/master/docs/spec/ssh.md)
+[内置配置单元总览](./builtin/index.md) · [OpenSSH 示例](./examples.md#openssh-modules) · [模块参数与接管规则](https://github.com/xingjianxu/dotm/blob/master/docs/spec/ssh.md)
 
 ### `include_file`：拆分普通 `.rb` 文件
 
