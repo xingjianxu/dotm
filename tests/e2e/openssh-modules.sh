@@ -134,7 +134,7 @@ record 0 key-modes root_b "stat -c '%a %U %n' '$alice_b/.ssh' '$alice_b/.ssh/aut
 grep -Fx "700 alice $alice_b/.ssh" "$out/key-modes.stdout"
 grep -Fx "600 alice $alice_b/.ssh/authorized_keys" "$out/key-modes.stdout"
 grep -Fx "600 runner $runner_b/.ssh/authorized_keys" "$out/key-modes.stdout"
-record 0 target-no-client-config root_b "test ! -e '$alice_b/.ssh/config' && test ! -e '$runner_b/.ssh/config'"
+record 0 target-no-client-config root_b "test ! -e '$alice_b/.ssh/config' && grep -Fx 'Host dotm-target' '$runner_b/.ssh/config'"
 record 0 alice-key root_b "cat '$alice_b/.ssh/authorized_keys'"
 record 0 runner-key root_b "cat '$runner_b/.ssh/authorized_keys'"
 cmp "$keys/login.pub" "$out/alice-key.stdout"
