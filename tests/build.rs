@@ -34,6 +34,179 @@ fn evaluation(workspace: &Path, host: &str) -> Value {
 }
 
 #[test]
+fn openssh_client_uses_the_host_identity_or_the_default() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"default_user "alice"
+use_module "builtin/ssh-client", identity_file: "~/.ssh/default key"
+use_feature "work"
+use_feature "personal"
+"#,
+    );
+    put(
+        root,
+        "features/work.rb",
+        r#"use_module "ssh-client", hosts: {
+  build: {hostname: "192.0.2.11", user: "ci", port: 2222, identity_file: "~/.ssh/work"},
+  "192.0.2.11" => {hostname: "192.0.2.12", identity_file: "~/.ssh/numeric"}
+}
+"#,
+    );
+    put(
+        root,
+        "features/personal.rb",
+        r#"use_module "builtin/ssh-client", hosts: {home: {hostname: "home.example.org"}}"#,
+    );
+    let result = evaluation(root, "lab");
+    let declarations = result["declarations"].as_array().unwrap();
+    let config = declarations
+        .iter()
+        .find(|entry| entry["arguments"][0] == "~/.ssh/config")
+        .unwrap();
+    assert_eq!(config["target_user"], "alice");
+    assert_eq!(config["attributes"]["mode"], 0o600);
+    let bytes = STANDARD
+        .decode(config["content"]["bytes"].as_str().unwrap())
+        .unwrap();
+    put(root, "ssh_config", bytes);
+
+    for (alias, canonicalize, identity, host) in [
+        ("build", "yes", "~/.ssh/work", "192.0.2.11"),
+        ("BUILD", "no", "~/.ssh/work", "192.0.2.11"),
+        ("192.0.2.11", "yes", "~/.ssh/numeric", "192.0.2.12"),
+        ("home", "no", "~/.ssh/default key", "home.example.org"),
+        ("unlisted", "no", "~/.ssh/default key", "unlisted"),
+    ] {
+        let output = Command::new("ssh")
+            .args([
+                "-G",
+                "-o",
+                &format!("CanonicalizeHostname={canonicalize}"),
+                "-F",
+            ])
+            .arg(root.join("ssh_config"))
+            .arg(alias)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let config = String::from_utf8(output.stdout).unwrap();
+        let identities: Vec<_> = config
+            .lines()
+            .filter_map(|line| line.strip_prefix("identityfile "))
+            .collect();
+        assert_eq!(identities, [identity], "{alias}");
+        assert!(
+            config
+                .lines()
+                .any(|line| line == format!("hostname {host}"))
+        );
+        assert!(config.lines().any(|line| line == "identitiesonly yes"));
+        if alias.eq_ignore_ascii_case("build") {
+            assert!(config.lines().any(|line| line == "port 2222"));
+            assert!(config.lines().any(|line| line == "user ci"));
+        }
+    }
+}
+
+#[test]
+fn openssh_modules_reject_wrong_scope_and_invalid_inputs_during_build() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    for (host, source, diagnostic) in [
+        (
+            "client-scope",
+            r#"use_module "ssh-client""#,
+            "requires a target user",
+        ),
+        (
+            "keys-scope",
+            r#"use_module "ssh-authorized-keys", keys: []"#,
+            "requires a target user",
+        ),
+        (
+            "server-scope",
+            "default_user \"alice\"\nuse_module \"sshd\"",
+            "requires for_system",
+        ),
+        ("port", r#"use_module "sshd", ports: [0]"#, "1..65535"),
+        (
+            "port-count",
+            r#"use_module "sshd", ports: [1, 2, 3, 4, 5, 6, 7, 8, 9]"#,
+            "at most 8",
+        ),
+        (
+            "mode",
+            r#"use_module "sshd", authentication: :password"#,
+            "authentication",
+        ),
+        (
+            "ca",
+            r#"use_module "sshd", authentication: :certificate"#,
+            "trusted_user_ca_keys",
+        ),
+        (
+            "bad-ca",
+            r#"use_module "sshd", authentication: :certificate, trusted_user_ca_keys: ["ssh-ed25519 AAAA"]"#,
+            "valid OpenSSH CA public key",
+        ),
+        (
+            "inject",
+            r#"default_user "alice"
+use_module "ssh-client", hosts: {box: {hostname: "example.org\nProxyCommand false"}}
+"#,
+            "hostname",
+        ),
+        (
+            "key-inject",
+            r#"default_user "alice"
+use_module "ssh-authorized-keys", keys: ["first\nsecond"]
+"#,
+            "authorized_keys",
+        ),
+    ] {
+        put(root, &format!("hosts/{host}.rb"), source);
+        let output = build(root, &[host]);
+        assert_eq!(output.status.code(), Some(2), "{host}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(diagnostic), "{host}: {stderr}");
+    }
+}
+
+#[test]
+fn openssh_authorized_keys_rejects_a_known_hosts_entry() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let key = root.join("key");
+    let generated = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(generated.status.success(), "{:?}", generated.stderr);
+    let key = fs::read_to_string(key.with_extension("pub")).unwrap();
+    put(
+        root,
+        "hosts/lab.rb",
+        format!(
+            "default_user 'alice'\nuse_module 'ssh-authorized-keys', keys: ['box.example.org {}']\n",
+            key.trim_end()
+        ),
+    );
+    let rejected = build(root, &["lab"]);
+    assert_eq!(rejected.status.code(), Some(2));
+    let stderr = String::from_utf8(rejected.stderr).unwrap();
+    assert!(
+        stderr.contains("single valid OpenSSH public-key line"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn renders_mixed_entrypoints_for_each_user_and_tracks_inputs() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
