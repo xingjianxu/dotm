@@ -26,9 +26,9 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 
 | 配置入口 | 可使用的组合方式 |
 | --- | --- |
-| 主机入口（最高优先级） | 使用 `feature`、`module` 或 `include_file`。 |
-| `feature`（按引用独立展开） | 嵌套其他 `feature`，使用 `module` 或 `include_file`。 |
-| `module`（按主机和用户合并参数） | 引用其他 `module`。 |
+| 主机入口 `hosts/<host>.rb`（最高优先级） | 使用 `feature`、`module` 或 `include_file`。 |
+| `use_feature` 加载 `features/<name>.rb`（按引用独立展开） | 嵌套其他 `feature`，使用 `module` 或 `include_file`。 |
+| `use_module` 加载 `modules/<name>.rb`（按主机和用户合并参数） | 引用其他 `module`。 |
 | `include_file` | 在当前上下文加载工作区内的 `.rb` 文件。 |
 
 | 手段 | 什么时候用 | 执行次数与参数行为 |
