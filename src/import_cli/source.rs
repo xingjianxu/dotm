@@ -18,7 +18,6 @@ pub(super) enum Request {
     Inventory {
         path: String,
         user: Option<String>,
-        local_home: bool,
         accounts: Vec<String>,
     },
     Read {
@@ -35,7 +34,7 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 pub(super) struct Inventory {
     pub path: String,
-    pub scope_user: Option<String>,
+    pub scope_user: String,
     pub homes: BTreeMap<String, PathBuf>,
     // A partial import can introduce new intermediate directories in a recursive declaration.
     #[serde(default)]
@@ -111,16 +110,16 @@ impl FileStamp {
 }
 
 pub(super) struct Reader {
-    pub host: Option<(String, Option<std::net::IpAddr>)>,
     pub sudo: bool,
 }
 
 impl Reader {
     pub fn request<T: DeserializeOwned>(&self, request: Request) -> io::Result<T> {
-        let Some(mut command) = self.command()? else {
+        if !self.sudo {
             return serde_json::from_value(handle(request)?).map_err(io::Error::other);
-        };
-        let mut child = command
+        }
+        let mut child = Command::new("sudo")
+            .args(["-n", "--", "/usr/bin/dotm", "__import-read"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -137,26 +136,6 @@ impl Reader {
         sent.map_err(io::Error::other)?;
         serde_json::from_slice(&output.stdout).map_err(io::Error::other)
     }
-
-    fn command(&self) -> io::Result<Option<Command>> {
-        let mut command = match (&self.host, self.sudo) {
-            (None, false) => return Ok(None),
-            (None, true) => {
-                let mut sudo = Command::new("sudo");
-                sudo.args(["-n", "--"]);
-                sudo
-            }
-            (Some((alias, address)), sudo) => {
-                let mut ssh = dotm::transport::ssh::command(alias, *address)?;
-                if sudo {
-                    ssh.args(["sudo", "-n", "--"]);
-                }
-                ssh
-            }
-        };
-        command.args(["/usr/bin/dotm", "__import-read"]);
-        Ok(Some(command))
-    }
 }
 
 pub(super) fn serve(input: impl Read, output: impl Write) -> io::Result<()> {
@@ -169,9 +148,8 @@ fn handle(request: Request) -> io::Result<serde_json::Value> {
         Request::Inventory {
             path,
             user,
-            local_home,
             accounts,
-        } => serde_json::to_value(inventory(&path, user.as_deref(), local_home, accounts)?),
+        } => serde_json::to_value(inventory(&path, user.as_deref(), accounts)?),
         Request::Read { path, files } => serde_json::to_value(read(&path, files)?),
         Request::Encrypt {
             path,
@@ -206,25 +184,14 @@ fn login_account() -> io::Result<User> {
     User::from_uid(uid)?.ok_or_else(|| io::Error::other(format!("source UID {uid} has no account")))
 }
 
-fn inventory(
-    path: &str,
-    user: Option<&str>,
-    local_home: bool,
-    accounts: Vec<String>,
-) -> io::Result<Inventory> {
+fn inventory(path: &str, user: Option<&str>, accounts: Vec<String>) -> io::Result<Inventory> {
     let scope = match user {
-        Some(name) => Some(
-            User::from_name(name)?
-                .ok_or_else(|| io::Error::other(format!("unknown source account {name:?}")))?,
-        ),
-        None if local_home => Some(login_account()?),
-        None => None,
+        Some(name) => User::from_name(name)?
+            .ok_or_else(|| io::Error::other(format!("unknown source account {name:?}")))?,
+        None => login_account()?,
     };
     let path = if path == "~" || path.starts_with("~/") {
-        let account = scope
-            .as_ref()
-            .map_or_else(login_account, |user| Ok(user.clone()))?;
-        account
+        scope
             .dir
             .join(path.get(2..).unwrap_or("").trim_start_matches('/'))
     } else {
@@ -242,9 +209,7 @@ fn inventory(
             homes.insert(name, user.dir);
         }
     }
-    if let Some(user) = &scope {
-        homes.insert(user.name.clone(), user.dir.clone());
-    }
+    homes.insert(scope.name.clone(), scope.dir);
     let mut entries = Vec::new();
     let mut ancestor_modes = BTreeMap::new();
     inspect(
@@ -255,7 +220,7 @@ fn inventory(
     .map_err(|error| at(&path, error))?;
     Ok(Inventory {
         path: utf8(&path)?.to_owned(),
-        scope_user: scope.map(|user| user.name),
+        scope_user: scope.name,
         homes,
         ancestor_modes,
         entries,

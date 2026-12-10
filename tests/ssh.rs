@@ -27,6 +27,38 @@ fn run(workspace: &Path, arguments: &[&str]) -> Output {
 }
 
 #[test]
+fn import_reads_colon_paths_locally_without_starting_ssh() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    fs::create_dir(repo.join("hosts")).unwrap();
+    fs::write(repo.join("hosts/lab.rb"), "").unwrap();
+    fs::write(repo.join("lab:config"), b"local bytes").unwrap();
+    let ssh = repo.join("ssh");
+    fs::write(&ssh, "#!/bin/sh\n: > ssh-called\nexit 90\n").unwrap();
+    fs::set_permissions(ssh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let imported = run(repo, &["import", "lab:config", "hosts/lab.rb"]);
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert_eq!(
+        fs::read(repo.join("hosts/lab/lab:config")).unwrap(),
+        b"local bytes"
+    );
+
+    let missing = run(repo, &["import", "lab:/etc/example.conf", "hosts/lab.rb"]);
+    assert_eq!(missing.status.code(), Some(1));
+    let diagnostic = String::from_utf8(missing.stderr).unwrap();
+    assert!(
+        diagnostic.contains(repo.join("lab:/etc/example.conf").to_str().unwrap()),
+        "{diagnostic}"
+    );
+    assert!(!repo.join("ssh-called").exists());
+}
+
+#[test]
 fn ssh_uses_current_address_and_package_and_reports_each_target() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = temp.path();

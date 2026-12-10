@@ -28,7 +28,7 @@ impl Plan<'_> {
             .ok_or_else(|| io::Error::other("source returned invalid absolute path"))?;
         let mut target = self.resolve_target(&path)?;
         if self.options.user.is_some() {
-            target.user.clone_from(&self.inv.scope_user);
+            target.user = Some(self.inv.scope_user.clone());
         }
         let item = SecretItem {
             name: self
@@ -59,12 +59,10 @@ impl Plan<'_> {
         let item_exists = managed::metadata(&workspace.join(&ciphertext))?.is_some();
         let already_declared =
             self.check_secret_declarations(evaluation, &target, &path, &item, item_exists)?;
-        if self.options.host.is_none() {
-            self.inv.ensure_separate(
-                workspace,
-                [ciphertext.as_path(), metadata.as_path()].into_iter(),
-            )?;
-        }
+        self.inv.ensure_separate(
+            workspace,
+            [ciphertext.as_path(), metadata.as_path()].into_iter(),
+        )?;
         if item_exists && !already_declared {
             return Err(Error::conflict(format!(
                 "{}: item already exists; select its existing declaration or choose another secret name",
