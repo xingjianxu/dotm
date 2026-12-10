@@ -64,7 +64,7 @@ validate_ip = lambda do |value, label|
 end
 
 validate_host = lambda do |value, label|
-  unless value.is_a?(String) && !value.empty? && !value.match?(/[[:space:][:cntrl:]\/\\]/)
+  unless value.is_a?(String) && !value.empty? && !value.match?(/[[:space:][:cntrl:]\/\\\[\]%]/)
     raise "#{label} must be a non-empty hostname or IP address"
   end
   value
@@ -313,9 +313,8 @@ if role == :client
     addr_a = addr_a.native if addr_a.ipv4_mapped?
     addr_b = addr_b.native if addr_b.ipv4_mapped?
     overlaps = addr_a == addr_b ||
-      addr_a == wildcard_v6 || addr_b == wildcard_v6 ||
-      (addr_a == wildcard_v4 && addr_b.ipv4?) ||
-      (addr_b == wildcard_v4 && addr_a.ipv4?)
+      addr_a == wildcard_v4 || addr_b == wildcard_v4 ||
+      addr_a == wildcard_v6 || addr_b == wildcard_v6
     if overlaps
       raise "client inbound port conflict on port #{port_a} between #{label_a} (#{ip_a}) and #{label_b} (#{ip_b})"
     end

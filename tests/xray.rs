@@ -448,6 +448,8 @@ fn client_rejects_same_port_on_ipv4_mapped_addresses() {
         "listen: '::ffff:127.0.0.1', tproxy_listen: '127.0.0.1'",
         "listen: '0.0.0.0', tproxy_listen: '::ffff:0.0.0.0'",
         "listen: '::ffff:0.0.0.0', tproxy_listen: '127.0.0.1'",
+        "listen: '0.0.0.0', tproxy_listen: '::1'",
+        "listen: '::ffff:0.0.0.0', tproxy_listen: '::1'",
     ] {
         rejects(
             root.path(),
@@ -475,6 +477,15 @@ fn xray_rejects_ipv6_zone_identifiers_in_all_literal_ip_parameters() {
             root.path(),
             &format!("{base}, {options}"),
             &format!("{label} must be a literal IPv4 or IPv6 address"),
+        );
+    }
+    for invalid_server in ["fe80::1%eth0", "[fe80::1%eth0]", "[::1]"] {
+        rejects(
+            root.path(),
+            &format!(
+                "role: :client, server: {invalid_server:?}, uuid: {UUID:?}, public_key: {PUBLIC_KEY:?}"
+            ),
+            "server must be a non-empty hostname or IP address",
         );
     }
 }
