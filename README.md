@@ -21,7 +21,7 @@ cd dotm/packaging/arch
 makepkg -si
 ```
 
-发起端需要 Ruby 3.2+ 和 ERB。纯 SSH 目标端用 `sudo pacman -U <包路径>` 安装同一构建的 Arch 包即可。配置包由发起端通过 SSH 发送，Ruby 和配置工作区只留在发起端。 [安装与部署指南](https://github.com/xingjianxu/dotm/wiki/Usage)
+发起端需要 Ruby 3.2+ 和 ERB。纯 SSH 目标端用 `sudo pacman -U <包路径>` 安装同一构建的 Arch 包即可。配置包由发起端通过 SSH 发送，Ruby 和配置工作区只留在发起端。 [安装与部署指南](https://xingjianxu.github.io/dotm/usage.html)
 
 ## 快速开始
 
@@ -43,7 +43,7 @@ dotm apply
 cat "$HOME/dotm-demo.conf"
 ```
 
-`plan` 显示将新增的文件。首次 `apply` 在通过预检后绑定本机的逻辑主机名，并按需请求 sudo 授权。最后一条命令应输出 `managed by dotm`。部署到远程主机时使用 `dotm plan --host lab` 和 `dotm apply --host lab`，将 `lab` 换成你的逻辑主机名。 [SSH 与多主机示例](https://github.com/xingjianxu/dotm/wiki/Examples)
+`plan` 显示将新增的文件。首次 `apply` 在通过预检后绑定本机的逻辑主机名，并按需请求 sudo 授权。最后一条命令应输出 `managed by dotm`。部署到远程主机时使用 `dotm plan --host lab` 和 `dotm apply --host lab`，将 `lab` 换成你的逻辑主机名。 [SSH 与多主机示例](https://xingjianxu.github.io/dotm/examples.html)
 
 ## 导入现有配置
 
@@ -56,14 +56,14 @@ dotm import /etc/example/app.conf hosts/lab.rb --sudo
 
 整目录也可以一次导入。例如，`dotm import "$HOME/.config/nvim" hosts/lab.rb --user "$(id -un)"` 会生成一条带 `source:` 的 `directory` 声明。加上 `--exclude .git --exclude '*.swp'` 可跳过 Git 元数据和交换文件，规则会写入声明的 `exclude:`。将 Ruby 声明和配套目录一起提交到 Git。导入用空 `.keep` 保留空目录，用 Ruby 声明保存特殊权限。已有旧目录元数据时，按[迁移说明](docs/spec/import.md#迁移旧目录元数据)转换后再部署。
 
-检查生成的 Ruby 声明和配套文件后，用 `dotm plan --host lab` 预览该配置在远程主机上的变更。 [导入配置](https://github.com/xingjianxu/dotm/wiki/Import)
+检查生成的 Ruby 声明和配套文件后，用 `dotm plan --host lab` 预览该配置在远程主机上的变更。 [导入配置](https://xingjianxu.github.io/dotm/import.html)
 
 ## 复用已有的 age 私钥
 
-用 `dotm config set age_identity "$HOME/.keys/interactive.key"` 指定本机命令使用的私钥。目标机管理员可通过 `host_age_identity` 和 `user_age_identities.<账号>` 分别设置主机和用户的部署私钥。[敏感配置](https://github.com/xingjianxu/dotm/wiki/Secrets)
+用 `dotm config set age_identity "$HOME/.keys/interactive.key"` 指定本机命令使用的私钥。目标机管理员可通过 `host_age_identity` 和 `user_age_identities.<账号>` 分别设置主机和用户的部署私钥。[敏感配置](https://xingjianxu.github.io/dotm/secrets.html)
 
 ## 文档与反馈
 
-- [GitHub Wiki](https://github.com/xingjianxu/dotm/wiki) 收录使用指南、CLI、完整示例、Ruby API、导入与敏感配置。
+- [用户文档站](https://xingjianxu.github.io/dotm/) 收录使用指南、CLI、完整示例、Ruby API、导入与敏感配置。
 - 有问题或功能建议，可以[提交 Issue](https://github.com/xingjianxu/dotm/issues)。参与开发请从[设计索引](design.md)和[项目指南](AGENTS.md)开始。
-- 影响安装、部署、命令或 Ruby API 的改动，请同步更新受影响的 Wiki 页面。 [用户文档维护](AGENTS.md#维护用户文档)
+- 影响安装、部署、命令、配置声明或示例的改动，请在同一个 PR 更新 `docs/site/` 中受影响的用户文档。 [用户文档维护](AGENTS.md#维护用户文档)
