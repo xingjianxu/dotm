@@ -182,7 +182,7 @@ for node in a b; do
 done
 
 # 3. Withdraw user tmpfiles conf on both A and B and verify clean deletion without failing --create.
-on_a 'sed -i "/^systemd.tmpfiles \"dotm70-user.conf\"/,\$d" hosts/lab.rb'
+on_a 'sed -i "/^systemd\.tmpfiles \"dotm70-user.conf\"/,\$d" hosts/lab.rb'
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi

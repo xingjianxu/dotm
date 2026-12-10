@@ -225,7 +225,7 @@ for node in a b; do
 done
 
 # 4. Withdraw the timer drop-in and confirm restoration on both A and B.
-on_a 'sed -i "/^systemd.dropin \"dotm-dsl69-system.timer\"/,\$d" hosts/lab.rb'
+on_a 'sed -i "/^systemd\.dropin \"dotm-dsl69-system.timer\"/,\$d" hosts/lab.rb'
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
@@ -244,7 +244,7 @@ PY
 done
 
 # 5. Disable socket with systemd.disable and verify disabled + stopped on A and B.
-on_a 'sed -i "s/^systemd.enable \"dotm-dsl69.socket\"/systemd.disable \"dotm-dsl69.socket\"/" hosts/lab.rb'
+on_a 'sed -i "s/^systemd\.enable \"dotm-dsl69.socket\"/systemd.disable \"dotm-dsl69.socket\"/" hosts/lab.rb'
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi

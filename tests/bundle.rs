@@ -1037,7 +1037,7 @@ systemd scope: :system do
     wants ["local-fs.target", "nss-lookup.target"]
     requires "sysinit.target"
     working_directory "/opt/worker"
-    user "worker"
+    user 1000
     group "worker"
     exec_start ["/opt/worker/bin/run", "--host", host_id]
     env "RUST_LOG" => "info", "MODE" => default("prod")
@@ -1075,7 +1075,7 @@ end
             "ExecStart=:\"/opt/worker/bin/run\" \"--host\" \"lab\"\n",
             "Group=worker\n",
             "Type=oneshot\n",
-            "User=worker\n",
+            "User=1000\n",
             "WorkingDirectory=/opt/worker\n\n",
             "[Install]\n",
             "WantedBy=multi-user.target\n"

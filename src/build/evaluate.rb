@@ -78,8 +78,14 @@ module Dotm
     end
 
     def append_expression(value)
-      if Secret === value
-        parts.concat(value.dotm_parts)
+      if OpaqueContent === value
+        value.dotm_parts.each do |part|
+          if String === part
+            self << part
+          else
+            parts << part
+          end
+        end
       else
         self << value.to_s
       end
@@ -110,11 +116,13 @@ module Dotm
 
     def initialize(context, locals)
       @context = context
+      @template_binding = capture_binding
+      define = ::Kernel.instance_method(:define_singleton_method)
       locals.each do |key, value|
         unless Symbol === key && !RESERVED_LOCALS.include?(key)
           raise EvaluationError, "invalid template local name #{key.inspect}"
         end
-        define_singleton_method(key) { value }
+        define.bind_call(self, key) { value }
       end
     end
 
@@ -124,7 +132,9 @@ module Dotm
     def secret(name, scope: nil) = @context.secret(name, scope: scope)
     def concat(*values) = @context.concat(*values)
 
-    def template_binding
+    private
+
+    def capture_binding
       binding
     end
   end
@@ -488,7 +498,7 @@ module Dotm
     end
 
     def resource_path(resources, name)
-      unless name.is_a?(String) && !name.empty? && !name.start_with?("/")
+      unless name.is_a?(String) && !name.empty? && !name.start_with?("/") && !name.include?("\0")
         raise EvaluationError, "resource path must be relative to #{resources}: #{name.inspect}"
       end
 
@@ -777,22 +787,16 @@ module Dotm
       unless @scope == :system
         raise EvaluationError, "service user is only valid for scope: :system"
       end
-      unless String === value && ACCOUNT_TOKEN.match?(value)
-        raise EvaluationError, "invalid service user #{value.inspect}"
-      end
-
-      assign("Service", "User", [value.dup])
+      formatted = format_account_token(value, "user")
+      assign("Service", "User", [formatted])
     end
 
     def group(value)
       unless @scope == :system
         raise EvaluationError, "service group is only valid for scope: :system"
       end
-      unless String === value && ACCOUNT_TOKEN.match?(value)
-        raise EvaluationError, "invalid service group #{value.inspect}"
-      end
-
-      assign("Service", "Group", [value.dup])
+      formatted = format_account_token(value, "group")
+      assign("Service", "Group", [formatted])
     end
 
     def env(values)
@@ -837,6 +841,16 @@ module Dotm
     end
 
     private
+
+    def format_account_token(value, label)
+      if Integer === value && value >= 0
+        value.to_s
+      elsif String === value && ACCOUNT_TOKEN.match?(value)
+        value.dup
+      else
+        raise EvaluationError, "invalid service #{label} #{value.inspect}"
+      end
+    end
 
     def validate_complete!
       return super if @drop_in
@@ -1253,12 +1267,14 @@ module Dotm
 
       previous_user = @user_override
       previous_system = @system_override
-      @user_override = validate_user(user)
-      @system_override = false
-      yield
-    ensure
-      @user_override = previous_user
-      @system_override = previous_system
+      begin
+        @user_override = validate_user(user)
+        @system_override = false
+        yield
+      ensure
+        @user_override = previous_user
+        @system_override = previous_system
+      end
     end
 
     def for_system(&block)
@@ -1266,12 +1282,14 @@ module Dotm
 
       previous_user = @user_override
       previous_system = @system_override
-      @user_override = nil
-      @system_override = true
-      yield
-    ensure
-      @user_override = previous_user
-      @system_override = previous_system
+      begin
+        @user_override = nil
+        @system_override = true
+        yield
+      ensure
+        @user_override = previous_user
+        @system_override = previous_system
+      end
     end
 
     def param(name, required: false, default: UNSET, merge: nil)
@@ -1572,7 +1590,8 @@ module Dotm
       erb = TemplateERB.new(@evaluation.read(path, builtin: @entry.builtin).dup.force_encoding(Encoding::UTF_8))
       erb.filename = path
       context = TemplateContext.new(self, locals)
-      output = erb.result(context.template_binding).parts
+      template_binding = ::Kernel.instance_method(:instance_variable_get).bind_call(context, :@template_binding)
+      output = erb.result(template_binding).parts
       if output.any? { |part| Hash === part }
         SensitiveTemplate.new(path, output)
       else
@@ -1917,7 +1936,7 @@ module Dotm
     end
 
     def validate_user(user)
-      unless user.is_a?(String) && !user.empty?
+      unless user.is_a?(String) && !user.empty? && !user.include?("\0")
         raise EvaluationError, "target user must be a nonempty string"
       end
       user.dup.freeze

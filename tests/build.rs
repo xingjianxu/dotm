@@ -888,4 +888,39 @@ file "~/vhost.conf", content: template("vhost.erb", domain: "a.example", port: 8
         let err = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
         assert!(err.contains(expected), "{code} => {err}");
     }
+
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"
+default_user "alice"
+file "~/opaque.conf", content: template("opaque.erb", template_binding: "ok", define_singleton_method: "safe", auth: concat("Bearer ", secret("tok")))
+file "~/nested.conf", content: concat("pre:", concat("mid:", secret("tok")), ":post")
+"#,
+    );
+    put(
+        root,
+        "hosts/lab/opaque.erb",
+        "<%= template_binding %>|<%= define_singleton_method %>|<%= auth %>|<%= concat('x=', secret('tok')) %>\n",
+    );
+    let result = evaluation(root, "lab");
+    let opaque = &result["declarations"][0]["content"]["fragments"];
+    assert_eq!(opaque.as_array().unwrap().len(), 5);
+    assert_eq!(opaque[1]["kind"], "secret");
+    assert_eq!(opaque[3]["kind"], "secret");
+    let nested = &result["declarations"][1]["content"]["fragments"];
+    assert_eq!(nested.as_array().unwrap().len(), 3);
+    assert_eq!(
+        STANDARD
+            .decode(nested[0]["bytes"].as_str().unwrap())
+            .unwrap(),
+        b"pre:mid:"
+    );
+    assert_eq!(nested[1]["kind"], "secret");
+    assert_eq!(
+        STANDARD
+            .decode(nested[2]["bytes"].as_str().unwrap())
+            .unwrap(),
+        b":post"
+    );
 }

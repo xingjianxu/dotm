@@ -160,7 +160,7 @@ for node in a b; do
 done
 
 # shellcheck disable=SC2016
-on_a 'sed -i "/^systemd.dropin /,\$d" hosts/lab.rb'
+on_a 'sed -i "/^systemd\.dropin /,\$d" hosts/lab.rb'
 record 0 withdrawal-plan on_a 'dotm plan --sudo --json'
 python3 - "$out/withdrawal-plan.stdout" > "$out/decisions.json" <<'PY'
 import json
