@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::Excludes;
 use super::{
     ContentOrigin, Declaration, Evaluation, FileContent, FileData, Inputs, Priority, SourceLocation,
 };
@@ -59,8 +60,12 @@ pub(super) struct TreeInput {
     location: SourceLocation,
     inspect: bool,
     digest: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    exclude: Vec<String>,
     #[serde(skip)]
     modes: (Option<u32>, Option<u32>),
+    #[serde(skip)]
+    target: String,
 }
 
 impl Inputs {
@@ -70,6 +75,24 @@ impl Inputs {
             .iter()
             .map(|tree| (tree.source.as_str(), &tree.location))
     }
+    pub fn directory_excludes(
+        &self,
+        path: &str,
+        line: u64,
+        source: &str,
+        target: &str,
+    ) -> impl Iterator<Item = &[String]> {
+        self.trees
+            .iter()
+            .filter(move |tree| {
+                tree.location.path == path
+                    && tree.location.line == line
+                    && tree.source == source
+                    && tree.target == target
+            })
+            .map(|tree| tree.exclude.as_slice())
+    }
+
     /// Evaluated root and regular-file permissions for a Ruby recursive declaration.
     pub fn directory_modes(
         &self,
@@ -85,8 +108,10 @@ impl Inputs {
 
 impl TreeInput {
     pub(super) fn matches(&self, workspace: &Path) -> bool {
-        scan(workspace, &self.source, self.inspect, |_, _| {})
-            .is_ok_and(|digest| digest == self.digest)
+        Excludes::new(&self.exclude).is_ok_and(|exclude| {
+            scan(workspace, &self.source, self.inspect, &exclude, |_, _| {})
+                .is_ok_and(|digest| digest == self.digest)
+        })
     }
 }
 
@@ -95,7 +120,7 @@ pub(super) fn expand(
     workspace: &Path,
     inspect: bool,
 ) -> io::Result<()> {
-    for decl in std::mem::take(&mut evaluation.declarations) {
+    for mut decl in std::mem::take(&mut evaluation.declarations) {
         if decl.kind != "directory_tree" {
             evaluation.declarations.push(decl);
             continue;
@@ -111,7 +136,19 @@ pub(super) fn expand(
             .as_str()
             .or_else(|| root["value"].as_str())
             .ok_or_else(|| io::Error::other("invalid directory target"))?;
-        let digest = scan(workspace, source, inspect, |relative, item| {
+        let exclude: Vec<String> = decl
+            .attributes
+            .remove("exclude")
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        let matcher = Excludes::new(&exclude).map_err(|error| {
+            io::Error::other(format!(
+                "{}:{}: {error}",
+                decl.source.path, decl.source.line
+            ))
+        })?;
+        let digest = scan(workspace, source, inspect, &matcher, |relative, item| {
             let target = if relative.is_empty() {
                 path.to_owned()
             } else {
@@ -198,7 +235,9 @@ pub(super) fn expand(
             location: decl.source,
             inspect,
             digest,
+            exclude,
             modes,
+            target: path.to_owned(),
         });
     }
     Ok(())
@@ -245,6 +284,7 @@ fn scan(
     workspace: &Path,
     source: &str,
     inspect: bool,
+    exclude: &Excludes,
     emit: impl FnMut(&str, Item),
 ) -> io::Result<String> {
     let workspace = File::open(workspace)?;
@@ -264,6 +304,7 @@ fn scan(
         inspect,
         hash: Sha256::new(),
         emit,
+        exclude,
     };
     // Separate snapshots produced before directory metadata was removed.
     scanner.hash.update(b"ruby-directory-v1");
@@ -271,13 +312,14 @@ fn scan(
     Ok(format!("{:x}", scanner.hash.finalize()))
 }
 
-struct Scanner<F> {
+struct Scanner<'a, F> {
+    exclude: &'a Excludes,
     inspect: bool,
     hash: Sha256,
     emit: F,
 }
 
-impl<F: FnMut(&str, Item)> Scanner<F> {
+impl<F: FnMut(&str, Item)> Scanner<'_, F> {
     fn walk(&mut self, relative: &str, file: Option<File>) -> io::Result<()> {
         let Some(file) = file else {
             return self.directory(relative, None);
@@ -322,20 +364,22 @@ impl<F: FnMut(&str, Item)> Scanner<F> {
         let Some(dir) = file else { return Ok(()) };
         let mut names = BTreeSet::new();
         for entry in fs::read_dir(fd_path(&dir))? {
-            names.insert(
-                entry?
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| io::Error::other("directory entry name must be UTF-8"))?,
-            );
+            names.insert(entry?.file_name());
         }
         for name in names {
+            let child = Path::new(relative).join(&name);
+            if self.exclude.matches(&child) {
+                continue;
+            }
+            let name = name
+                .to_str()
+                .ok_or_else(|| io::Error::other("directory entry name must be UTF-8"))?;
             let child = if relative.is_empty() {
-                name.clone()
+                name.to_owned()
             } else {
                 format!("{relative}/{name}")
             };
-            let fd = openat(&dir, name.as_str(), FLAGS, Mode::empty())
+            let fd = openat(&dir, name, FLAGS, Mode::empty())
                 .map_err(|error| io::Error::other(format!("{child}: {error}")))?;
             self.walk(&child, Some(File::from(fd)))?;
         }

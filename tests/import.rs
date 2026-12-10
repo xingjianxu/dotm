@@ -1038,3 +1038,161 @@ fn rejects_import_over_recursive_tree_owned_by_module_dependency() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("modules/leaf.rb:1"));
     }
 }
+
+#[test]
+fn directory_excludes_are_saved_and_scoped_to_the_imported_subtree() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("tree");
+    put(&tree, "lua/nested/local.tmp", "old");
+    put(&tree, "lua/plugin.lua", "plugin");
+    put(&tree, "other/local.tmp", "other");
+    put(&tree, "nested/.git/config", "ignore");
+    put(&tree, "empty/ignored.swp", "ignore");
+    symlink("other", tree.join("ignore.swp")).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(tree.join("pipe.swp"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    put(&repo, "hosts/lab.rb", "# preserved\n");
+    let args = ["hosts/lab.rb", "--exclude", ".git", "--exclude", "*.swp"];
+    success(import(&repo, &tree, &args));
+    let companions = repo.join("hosts/lab/tree");
+    assert!(!companions.join("nested/.git").exists());
+    assert!(companions.join("empty/.keep").is_file());
+    assert!(!companions.join("ignore.swp").is_symlink());
+
+    let args = ["hosts/lab.rb", "--exclude", "*.tmp", "--exclude", "*.tmp"];
+    put(&tree, "lua/nested/local.tmp", "new");
+    success(import(&repo, &tree.join("lua"), &args));
+    let ruby = fs::read_to_string(repo.join("hosts/lab.rb")).unwrap();
+    assert!(ruby.starts_with("# preserved\n"));
+    assert_eq!(ruby.matches("lua/**/*.tmp").count(), 1);
+    assert_eq!(
+        fs::read_to_string(companions.join("lua/nested/local.tmp")).unwrap(),
+        "old"
+    );
+    assert!(
+        success(import(
+            &repo,
+            &tree.join("lua/nested/local.tmp"),
+            &["hosts/lab.rb"]
+        ))
+        .contains("Skipped")
+    );
+    success(import(&repo, &tree, &["hosts/lab.rb"]));
+    let evaluation = build::evaluate(&repo, "lab").unwrap();
+    let includes = |path| {
+        evaluation
+            .declarations
+            .iter()
+            .any(|d| d.arguments[0] == tree.join(path).to_str().unwrap())
+    };
+    assert!(!includes("lua/nested/local.tmp"));
+    assert!(includes("other/local.tmp"));
+    assert!(includes("lua/plugin.lua"));
+}
+
+#[test]
+fn import_excludes_preserve_comments_and_refuse_to_rewrite_dynamic_rules() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("tree");
+    put(&tree, "cache/new.tmp", "temporary");
+    put(&tree, "keep", "configured");
+    let definition = format!(
+        "directory({tree:?}, source: 'tree', exclude: [\n  'cache/**', # preserve comment\n]) # preserve end\n",
+    );
+    put(&repo, "hosts/lab.rb", &definition);
+    success(import(&repo, &tree, &["hosts/lab.rb", "--exclude", "keep"]));
+    let ruby = fs::read_to_string(repo.join("hosts/lab.rb")).unwrap();
+    assert!(ruby.contains("'cache/**', \"keep\", # preserve comment"));
+    assert!(ruby.ends_with("]) # preserve end\n"));
+    assert!(!repo.join("hosts/lab/tree/keep").exists());
+
+    for (source, args) in [
+        (
+            tree.join("keep"),
+            vec!["hosts/lab.rb", "--exclude", "*.tmp"],
+        ),
+        (tree.clone(), vec!["hosts/lab.rb", "--exclude", "../bad"]),
+        (
+            tree.join("keep"),
+            vec!["hosts/lab.rb", "--secret", "item", "--exclude", "*.tmp"],
+        ),
+    ] {
+        assert_eq!(import(&repo, &source, &args).status.code(), Some(2));
+        assert_eq!(fs::read_to_string(repo.join("hosts/lab.rb")).unwrap(), ruby);
+    }
+
+    let dynamic =
+        format!("directory {tree:?}, source: 'tree', exclude: ['cache/**'].map(&:to_s)\n");
+    put(&repo, "hosts/lab.rb", &dynamic);
+    success(import(&repo, &tree, &["hosts/lab.rb"]));
+    assert!(!repo.join("hosts/lab/tree/cache/new.tmp").exists());
+    success(import(
+        &repo,
+        &tree,
+        &["hosts/lab.rb", "--exclude", "cache/**"],
+    ));
+    let file = import(
+        &repo,
+        &tree.join("keep"),
+        &["hosts/lab.rb", "--exclude", "keep"],
+    );
+    assert_eq!(file.status.code(), Some(2));
+    let result = import(&repo, &tree, &["hosts/lab.rb", "--exclude", "keep"]);
+    assert_eq!(result.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("hosts/lab.rb:1"));
+    assert_eq!(
+        fs::read_to_string(repo.join("hosts/lab.rb")).unwrap(),
+        dynamic
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("hosts/lab/tree/keep")).unwrap(),
+        "configured"
+    );
+}
+
+#[test]
+fn import_leaves_ruby_unchanged_if_exclude_edit_cannot_be_verified() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("tree");
+    put(&tree, "new", "new content");
+    let ruby = format!("directory {tree:?}, source: 'tree', exclude: 'skip' 'me'\n");
+    put(&repo, "hosts/lab.rb", &ruby);
+    let failed = import(&repo, &tree, &["hosts/lab.rb", "--exclude", "extra"]);
+    assert_eq!(failed.status.code(), Some(4), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("hosts/lab.rb:1"));
+    assert_eq!(fs::read_to_string(repo.join("hosts/lab.rb")).unwrap(), ruby);
+    assert!(!repo.join("hosts/lab/tree").exists());
+}
+
+#[test]
+fn import_appends_to_excludes_in_a_legacy_ruby_source_encoding() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("tree");
+    put(&tree, "café", "ignored");
+    put(&tree, "extra", "ignored");
+    put(&tree, "keep", "copied");
+    let mut ruby =
+        format!("# encoding: ISO-8859-1\ndirectory {tree:?}, source: 'tree', exclude: 'caf")
+            .into_bytes();
+    ruby.extend_from_slice(b"\xe9'\n");
+    put(&repo, "hosts/lab.rb", &ruby);
+    success(import(
+        &repo,
+        &tree,
+        &["hosts/lab.rb", "--exclude", "extra"],
+    ));
+    let updated = fs::read(repo.join("hosts/lab.rb")).unwrap();
+    assert!(updated.ends_with(b"exclude: ['caf\xe9', \"extra\"]\n"));
+    assert!(!repo.join("hosts/lab/tree/café").exists());
+    assert!(!repo.join("hosts/lab/tree/extra").exists());
+    assert!(repo.join("hosts/lab/tree/keep").is_file());
+}

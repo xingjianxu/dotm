@@ -21,12 +21,28 @@ pub(super) struct Target {
 }
 
 pub(super) enum Resource {
-    File { source: PathBuf, mode: u32 },
-    Secret { item: SecretItem, mode: u32 },
-    Tree { source: PathBuf, mode: Option<u32> },
-    FileMode { mode: u32 },
-    Directory { mode: u32 },
-    Symlink { to: String },
+    File {
+        source: PathBuf,
+        mode: u32,
+    },
+    Secret {
+        item: SecretItem,
+        mode: u32,
+    },
+    Tree {
+        source: PathBuf,
+        mode: Option<u32>,
+        exclude: Vec<String>,
+    },
+    FileMode {
+        mode: u32,
+    },
+    Directory {
+        mode: u32,
+    },
+    Symlink {
+        to: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -42,6 +58,8 @@ pub(super) struct StaticDeclaration {
     pub file_mode: Option<u32>,
     pub has_file_mode: bool,
     pub recursive: bool,
+    pub exclude: Option<Vec<String>>,
+    pub exclude_edit: Option<ExcludeEdit>,
     pub secret: Option<SecretItem>,
     pub secret_uses: Vec<SecretItem>,
     pub uncertain_secret: bool,
@@ -57,11 +75,36 @@ struct Inspection {
     end_offset: Option<usize>,
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+pub(super) struct ExcludeEdit {
+    kind: EditKind,
+    start: usize,
+    finish: usize,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum EditKind {
+    Keyword,
+    String,
+    Append,
+    EmptyArray,
+    WordArray,
+}
+
+struct ExcludeRewrite {
+    edit: ExcludeEdit,
+    replacement: Vec<u8>,
+    index: usize,
+    expected: Vec<String>,
+}
+
 pub(super) struct Managed {
     root: PathBuf,
     path: PathBuf,
     before: Option<Vec<u8>>,
     additions: String,
+    exclude_edit: Option<ExcludeRewrite>,
     pub declarations: Vec<StaticDeclaration>,
     end_offset: Option<usize>,
 }
@@ -83,29 +126,7 @@ impl Managed {
             }
         };
         let inspection = if let Some(bytes) = &before {
-            use std::process::{Command, Stdio};
-            let mut inspector = Command::new("ruby")
-                .arg("--disable-gems")
-                .env_remove("RUBYOPT")
-                .args(["-e", include_str!("inspect.rb"), "--"])
-                .arg(relative)
-                .current_dir(root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()?;
-            inspector
-                .stdin
-                .take()
-                .expect("piped Ruby input")
-                .write_all(bytes)?;
-            let inspected = inspector.wait_with_output()?;
-            if !inspected.status.success() {
-                return Err(Error::conflict(
-                    String::from_utf8_lossy(&inspected.stderr).trim().to_owned(),
-                ));
-            }
-            serde_json::from_slice(&inspected.stdout).map_err(io::Error::other)?
+            inspect_ruby(root, relative, bytes)?
         } else {
             Inspection::default()
         };
@@ -114,6 +135,7 @@ impl Managed {
             path,
             before,
             additions: String::new(),
+            exclude_edit: None,
             declarations: inspection.declarations,
             end_offset: inspection.end_offset,
         })
@@ -135,12 +157,21 @@ impl Managed {
                 };
                 format!("file({path}, content: secret({name}{scope}), mode: 0o{mode:o})")
             }
-            Resource::Tree { source, mode } => {
+            Resource::Tree {
+                source,
+                mode,
+                exclude,
+            } => {
                 let source = ruby_string(source.to_str().expect("UTF-8 resource"));
-                match mode {
-                    Some(mode) => format!("directory({path}, source: {source}, mode: 0o{mode:o})"),
-                    None => format!("directory({path}, source: {source})"),
+                let mut call = format!("directory({path}, source: {source}");
+                if let Some(mode) = mode {
+                    write!(call, ", mode: 0o{mode:o}").unwrap();
                 }
+                if !exclude.is_empty() {
+                    write!(call, ", exclude: [{}]", ruby_patterns(exclude)).unwrap();
+                }
+                call.push(')');
+                call
             }
             Resource::FileMode { mode } => format!("file({path}, mode: 0o{mode:o})"),
             Resource::Directory { mode } => format!("directory({path}, mode: 0o{mode:o})"),
@@ -155,6 +186,36 @@ impl Managed {
             None => writeln!(self.additions, "{call}"),
         }
         .expect("writable string");
+    }
+
+    pub fn add_excludes(&mut self, edit: ExcludeEdit, patterns: &[String], all: &[String]) {
+        let patterns = ruby_patterns(patterns);
+        let text = match edit.kind {
+            EditKind::Keyword => format!(", exclude: [{patterns}]").into_bytes(),
+            EditKind::String => {
+                let before = self.before.as_deref().expect("existing declaration");
+                [
+                    b"[",
+                    &before[edit.start..edit.finish],
+                    format!(", {patterns}]").as_bytes(),
+                ]
+                .concat()
+            }
+            EditKind::Append => format!(", {patterns}").into_bytes(),
+            EditKind::EmptyArray => patterns.into_bytes(),
+            EditKind::WordArray => format!("[{}]", ruby_patterns(all)).into_bytes(),
+        };
+        let index = self
+            .declarations
+            .iter()
+            .position(|declaration| declaration.exclude_edit == Some(edit))
+            .expect("inspected directory declaration");
+        self.exclude_edit = Some(ExcludeRewrite {
+            edit,
+            replacement: text,
+            index,
+            expected: all.to_vec(),
+        });
     }
 
     fn current_mode(&self) -> Result<u32, Error> {
@@ -182,7 +243,7 @@ impl Managed {
 
     pub fn stage(&self) -> Result<Option<Staged<'_>>, Error> {
         let mode = self.current_mode()?;
-        if self.additions.is_empty() {
+        if self.additions.is_empty() && self.exclude_edit.is_none() {
             return Ok(None);
         }
         ensure_parents(
@@ -193,7 +254,32 @@ impl Managed {
         let before = self.before.as_deref().unwrap_or_default();
         let (code, data) = before.split_at(self.end_offset.unwrap_or(before.len()));
         let mut text = code.to_owned();
-        if !text.is_empty() && !text.ends_with(b"\n") {
+        if let Some(rewrite) = &self.exclude_edit {
+            text.splice(
+                rewrite.edit.start..rewrite.edit.finish,
+                rewrite.replacement.iter().copied(),
+            );
+            // Ruby can fold adjacent literals into one AST node with a shorter span.
+            // Reparse before publishing and confirm the proposed edit preserved the rule list.
+            let relative = self.path.strip_prefix(&self.root).expect("workspace file");
+            let line = self.declarations[rewrite.index].line;
+            let failure = || {
+                Error::conflict(format!(
+                    "{}:{line}: cannot safely update directory exclude rules; edit the declaration directly",
+                    relative.display()
+                ))
+            };
+            let inspected = inspect_ruby(&self.root, relative, &text).map_err(|_| failure())?;
+            if inspected
+                .declarations
+                .get(rewrite.index)
+                .and_then(|declaration| declaration.exclude.as_ref())
+                != Some(&rewrite.expected)
+            {
+                return Err(failure());
+            }
+        }
+        if !self.additions.is_empty() && !text.is_empty() && !text.ends_with(b"\n") {
             text.push(b'\n');
         }
         text.extend_from_slice(self.additions.as_bytes());
@@ -202,6 +288,40 @@ impl Managed {
         staged.expected = self.before.as_deref();
         Ok(Some(staged))
     }
+}
+
+fn inspect_ruby(root: &Path, relative: &Path, bytes: &[u8]) -> Result<Inspection, Error> {
+    use std::process::{Command, Stdio};
+    let mut inspector = Command::new("ruby")
+        .arg("--disable-gems")
+        .env_remove("RUBYOPT")
+        .args(["-e", include_str!("inspect.rb"), "--"])
+        .arg(relative)
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    inspector
+        .stdin
+        .take()
+        .expect("piped Ruby input")
+        .write_all(bytes)?;
+    let inspected = inspector.wait_with_output()?;
+    if !inspected.status.success() {
+        return Err(Error::conflict(
+            String::from_utf8_lossy(&inspected.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(serde_json::from_slice(&inspected.stdout).map_err(io::Error::other)?)
+}
+
+fn ruby_patterns(patterns: &[String]) -> String {
+    patterns
+        .iter()
+        .map(|pattern| ruby_string(pattern))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn ruby_string(value: &str) -> String {

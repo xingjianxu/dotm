@@ -284,5 +284,68 @@ for role, host in (("a", "dotm-control"), ("b", "lab")):
     assert final["bundle_sha256"] == repair["bundle_sha256"] and final["changes"], final
     assert all(item["change"] == "unchanged" for item in final["changes"]), final
 PY
+expect 0 excluded-source-fixture remote admin-a "sudo -n bash -s -- '$local_tree'" <<'GUEST'
+set -euo pipefail
+install -d -m 000 "$1/.git"
+mkfifo "$1/.git/pipe"
+mkfifo "$1/ignore.swp"
+printf 'temporary\n' > "$1/sub/session.tmp"
+printf 'keep sibling\n' > "$1/session.tmp"
+chmod 0644 "$1/session.tmp" "$1/sub/session.tmp"
+GUEST
+expect 0 exclude-import on_a "dotm import '$local_tree' features/editor.rb --sudo --exclude .git --exclude '*.swp'"
+rg -F 'excluded by directory rule' "$out/exclude-import.stdout"
+expect 0 exclude-direct on_a "dotm import '$local_tree/.git/pipe' features/editor.rb"
+rg -F 'excluded by directory rule' "$out/exclude-direct.stdout"
+expect 0 exclude-partial on_a "dotm import '$local_tree/sub' features/editor.rb --sudo --exclude '*.tmp'"
+expect 0 exclude-withdraw on_a "dotm import '$local_tree' features/editor.rb --sudo --exclude retained --exclude .hidden"
+expect 0 exclude-fixture on_a "bash -s -- '$local_tree'" <<'A'
+set -euo pipefail
+tree=features/editor/editor-tree
+grep -F 'exclude: [".git", "*.swp", "sub/**/*.tmp", "retained", ".hidden"]' features/editor.rb
+test ! -e "$tree/.git"
+test ! -e "$tree/ignore.swp"
+test -f "$tree/retained"
+test -f "$tree/sub/session.tmp"
+grep -Fx 'keep sibling' "$tree/session.tmp"
+printf 'file "%s/.hidden", content: "%s"\n' "$1" 'independent\n' >> features/editor.rb
+ruby -i -pe 'sub(/\)$/, %q[, exclude: "nested/local?.ini")]) if /directory.*source:/' features/plugins.rb
+printf 'local override\n' > features/plugins/plugin-tree/nested/local0.ini
+A
+plan_both exclude-plan
+apply_both exclude-apply
+expect 0 exclude-cache on_a 'bash -s' <<'A'
+set -euo pipefail
+before=$(dotm build --host lab)
+printf 'excluded edit\n' > features/editor/editor-tree/sub/session.tmp
+after=$(dotm build --host lab)
+test "$before" = "$after"
+printf '%s\n' "$after"
+A
+for role in a b; do
+    expect 0 "excluded-deployed-$role" remote "admin-$role" "sudo -n bash -s -- '$local_tree'" <<'GUEST'
+set -euo pipefail
+grep -Fx 'independent' "$1/.hidden"
+grep -Fx 'keep sibling' "$1/session.tmp"
+test -f "$1/retained"
+GUEST
+done
+expect 0 excluded-remote-absent remote admin-b "sudo -n test ! -e '$local_tree/.git' && sudo -n test ! -e '$local_tree/ignore.swp' && sudo -n test ! -e '$local_tree/sub/session.tmp' && sudo -n test ! -e '$plugin_tree/nested/local0.ini'"
+python3 - "$out" "$local_tree" <<'PY_E2E'
+import json
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+tree = sys.argv[2]
+for role in ("a", "b"):
+    for stage in ("exclude-plan", "exclude-apply"):
+        report, = json.loads((out / f"{stage}-{role}.stdout").read_text())["hosts"]
+        assert report["exit_code"] == 0, report
+        assert {row["path"] for row in report["delete_candidates"]} == {tree + "/retained"}, report
+        paths = {row["path"] for row in report["changes"]}
+        assert tree + "/.hidden" in paths and tree + "/session.tmp" in paths, report
+        assert tree + "/sub/session.tmp" not in paths, report
+PY_E2E
 expect 0 final-role-b remote b "! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs && test ! -e '$original' && test ! -e '$repo'"
 printf 'Recursive directory acceptance passed. Evidence in %s\n' "$out"

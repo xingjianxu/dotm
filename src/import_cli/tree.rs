@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dotm::build::{
-    ContentOrigin, Declaration, Evaluation, TREE_DIRECTORY_MODE, legacy_tree_error,
+    ContentOrigin, Declaration, Evaluation, Excludes, TREE_DIRECTORY_MODE, legacy_tree_error,
     legacy_tree_path, tree_file_mode,
 };
 
@@ -18,6 +18,10 @@ pub(super) struct TreeSource {
     mode: Mode,
     file_mode: Mode,
     line: Option<u64>,
+    target: String,
+    exclude: Option<Vec<String>>,
+    exclude_edit: Option<managed::ExcludeEdit>,
+    added: Vec<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -199,11 +203,64 @@ impl Plan<'_> {
                     mode: Mode::from_static(decl.has_mode, decl.mode),
                     file_mode: Mode::from_static(decl.has_file_mode, decl.file_mode),
                     line: Some(decl.line as u64),
+                    target: decl.path.clone().expect("static directory target"),
+                    exclude: decl.exclude.clone(),
+                    exclude_edit: decl.exclude_edit,
+                    added: Vec::new(),
                 });
                 break;
             }
         }
         Ok(selected)
+    }
+
+    pub(super) fn tree_excludes(
+        &self,
+        input: &Path,
+        selected: Option<&mut TreeSource>,
+        evaluations: &[Evaluation],
+    ) -> Result<(PathBuf, Vec<String>), Error> {
+        let Some(tree) = selected else {
+            return Ok((PathBuf::new(), self.options.exclude.clone()));
+        };
+        let line = tree.line.expect("existing tree");
+        let conflict = || {
+            Error::conflict(format!(
+                "{}:{line}: cannot determine or update dynamic directory exclude rules; edit the declaration directly",
+                self.entry
+            ))
+        };
+        let prefix = input.strip_prefix(&tree.root).expect("selected ancestor");
+        if tree.exclude.is_none() {
+            let source = self.resources.join(&tree.source);
+            let source = source::utf8(&source)?;
+            let mut values = evaluations.iter().flat_map(|evaluation| {
+                evaluation
+                    .inputs
+                    .directory_excludes(self.entry, line, source, &tree.target)
+            });
+            let value = values.next().ok_or_else(conflict)?;
+            if values.any(|other| other != value) {
+                return Err(conflict());
+            }
+            tree.exclude = Some(value.to_vec());
+        }
+        let rules = tree.exclude.as_mut().unwrap();
+        let matcher = Excludes::new(rules)
+            .map_err(|error| Error::conflict(format!("{}:{line}: {error}", self.entry)))?;
+        if !matcher.matches_or_ancestor(prefix) {
+            for pattern in &self.options.exclude {
+                let pattern = dotm::build::scope_exclude(source::utf8(prefix)?, pattern);
+                if !rules.contains(&pattern) {
+                    if tree.exclude_edit.is_none() {
+                        return Err(conflict());
+                    }
+                    rules.push(pattern.clone());
+                    tree.added.push(pattern);
+                }
+            }
+        }
+        Ok((prefix.to_owned(), rules.clone()))
     }
 
     pub(super) fn prepare_tree(
@@ -220,6 +277,10 @@ impl Plan<'_> {
             mode: Mode::Implicit,
             file_mode: Mode::Implicit,
             line: None,
+            target: String::new(),
+            exclude: Some(self.options.exclude.clone()),
+            exclude_edit: None,
+            added: Vec::new(),
         });
         if let Some(line) = tree.line {
             let modes = || {
@@ -232,6 +293,8 @@ impl Plan<'_> {
                 .file_mode
                 .resolve(modes().filter_map(|(_, files)| files));
         }
+        let matcher =
+            Excludes::new(tree.exclude.as_deref().unwrap_or_default()).map_err(Error::conflict)?;
         self.check_name(&tree.source)?;
         let directory = self.resources.join(&tree.source);
         let legacy = legacy_tree_path(&directory);
@@ -265,6 +328,7 @@ impl Plan<'_> {
                 &workspace.join(&directory),
                 Path::new(""),
                 info,
+                &matcher,
                 &mut existing,
             )?;
         }
@@ -316,7 +380,7 @@ impl Plan<'_> {
                     input.display()
                 )));
             }
-            let mode = self.inv.ancestor_modes.get(&path).ok_or_else(|| Error::conflict(format!(
+            let mode = self.inv.scan.ancestor_modes.get(&path).ok_or_else(|| Error::conflict(format!(
                 "{}: source reader did not report ancestor permissions; import the parent directory or the full tree", path.display()
             )))?;
             let companion = directory.join(relative);
@@ -340,7 +404,7 @@ impl Plan<'_> {
             }
             writes.directories.push(companion);
         }
-        for item in &self.inv.entries {
+        for item in &self.inv.scan.entries {
             let relative = base.join(&item.relative);
             let relative = PathBuf::from(source::utf8(&relative)?.trim_end_matches('/'));
             let path = tree.root.join(&relative);
@@ -521,7 +585,13 @@ impl Plan<'_> {
             retained.insert(target.path);
         }
         if site.is_some() {
-            self.find_missing_static_sources(input, evaluations, &mut retained)?;
+            self.find_missing_static_sources(
+                input,
+                &tree.root,
+                &matcher,
+                evaluations,
+                &mut retained,
+            )?;
         }
         self.retained.extend(retained);
         let occupied: BTreeSet<_> = existing
@@ -555,6 +625,9 @@ impl Plan<'_> {
         for dir in &writes.directories {
             if !occupied.contains(dir) {
                 let marker = dir.join(".keep");
+                if managed::metadata(&workspace.join(&marker))?.is_some() {
+                    continue;
+                }
                 self.check_companion(&marker, site, &root_target, &tree.root, evaluations)?;
                 writes.markers.push(marker);
             }
@@ -575,7 +648,15 @@ impl Plan<'_> {
                 &Resource::Tree {
                     source: tree.source,
                     mode: root_mode,
+                    exclude: tree.exclude.clone().unwrap_or_default(),
                 },
+            );
+        }
+        if !tree.added.is_empty() {
+            self.managed.add_excludes(
+                tree.exclude_edit.expect("literal exclude edit"),
+                &tree.added,
+                tree.exclude.as_deref().unwrap_or_default(),
             );
         }
         for (_, (target, resource)) in modes {
@@ -587,11 +668,14 @@ impl Plan<'_> {
     fn find_missing_static_sources(
         &self,
         input: &Path,
+        root: &Path,
+        matcher: &Excludes,
         evaluations: &[Evaluation],
         retained: &mut BTreeSet<String>,
     ) -> Result<(), Error> {
         let items: BTreeSet<_> = self
             .inv
+            .scan
             .entries
             .iter()
             .map(|item| input.join(&item.relative))
@@ -637,6 +721,7 @@ impl Plan<'_> {
             if let Some(absolute) = absolute
                 && absolute.starts_with(input)
                 && !items.contains(&absolute)
+                && !matcher.matches_or_ancestor(absolute.strip_prefix(root).expect("descendant"))
             {
                 retained.insert(self.resolve_target(&absolute)?.path);
             }
@@ -734,6 +819,7 @@ fn record_tree(
     root: &Path,
     relative: &Path,
     info: fs::Metadata,
+    matcher: &Excludes,
     inventory: &mut BTreeMap<PathBuf, &'static str>,
 ) -> Result<(), Error> {
     source::utf8(relative)?;
@@ -749,7 +835,15 @@ fn record_tree(
         for entry in fs::read_dir(root.join(relative))? {
             let entry = entry?;
             let path = relative.join(entry.file_name());
-            record_tree(root, &path, fs::symlink_metadata(entry.path())?, inventory)?;
+            if !matcher.matches(&path) {
+                record_tree(
+                    root,
+                    &path,
+                    fs::symlink_metadata(entry.path())?,
+                    matcher,
+                    inventory,
+                )?;
+            }
         }
         "directory"
     } else {

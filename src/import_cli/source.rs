@@ -6,6 +6,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use dotm::build::Excludes;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nix::fcntl::{OFlag, open, openat, readlinkat};
 use nix::sys::stat::Mode;
@@ -15,10 +17,17 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
-    Inventory {
+    Locate {
         path: String,
         user: Option<String>,
         accounts: Vec<String>,
+        check_directory: bool,
+    },
+    Inventory {
+        path: String,
+        prefix: PathBuf,
+        exclude: Vec<String>,
+        check_directory: bool,
     },
     Read {
         path: String,
@@ -36,10 +45,18 @@ pub(super) struct Inventory {
     pub path: String,
     pub scope_user: String,
     pub homes: BTreeMap<String, PathBuf>,
+    pub directory: bool,
+    #[serde(skip)]
+    pub scan: Scan,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Scan {
     // A partial import can introduce new intermediate directories in a recursive declaration.
-    #[serde(default)]
     pub ancestor_modes: BTreeMap<PathBuf, u32>,
     pub entries: Vec<Entry>,
+    pub excluded: Vec<String>,
+    pub directory: bool,
 }
 
 impl Inventory {
@@ -49,6 +66,7 @@ impl Inventory {
         outputs: impl Iterator<Item = &'a Path>,
     ) -> Result<(), super::Error> {
         let inputs: std::collections::BTreeSet<_> = self
+            .scan
             .entries
             .iter()
             .filter_map(|entry| match &entry.kind {
@@ -145,11 +163,23 @@ pub(super) fn serve(input: impl Read, output: impl Write) -> io::Result<()> {
 
 fn handle(request: Request) -> io::Result<serde_json::Value> {
     match request {
-        Request::Inventory {
+        Request::Locate {
             path,
             user,
             accounts,
-        } => serde_json::to_value(inventory(&path, user.as_deref(), accounts)?),
+            check_directory,
+        } => serde_json::to_value(locate(&path, user.as_deref(), accounts, check_directory)?),
+        Request::Inventory {
+            path,
+            prefix,
+            exclude,
+            check_directory,
+        } => serde_json::to_value(inventory(
+            Path::new(&path),
+            &prefix,
+            &exclude,
+            check_directory,
+        )?),
         Request::Read { path, files } => serde_json::to_value(read(&path, files)?),
         Request::Encrypt {
             path,
@@ -184,7 +214,12 @@ fn login_account() -> io::Result<User> {
     User::from_uid(uid)?.ok_or_else(|| io::Error::other(format!("source UID {uid} has no account")))
 }
 
-fn inventory(path: &str, user: Option<&str>, accounts: Vec<String>) -> io::Result<Inventory> {
+fn locate(
+    path: &str,
+    user: Option<&str>,
+    accounts: Vec<String>,
+    check_directory: bool,
+) -> io::Result<Inventory> {
     let scope = match user {
         Some(name) => User::from_name(name)?
             .ok_or_else(|| io::Error::other(format!("unknown source account {name:?}")))?,
@@ -210,25 +245,54 @@ fn inventory(path: &str, user: Option<&str>, accounts: Vec<String>) -> io::Resul
         }
     }
     homes.insert(scope.name.clone(), scope.dir);
-    let mut entries = Vec::new();
-    let mut ancestor_modes = BTreeMap::new();
-    inspect(
-        open_path(&path, Some(&mut ancestor_modes)).map_err(|error| at(&path, error))?,
-        Path::new(""),
-        &mut entries,
-    )
-    .map_err(|error| at(&path, error))?;
+    let directory = if check_directory {
+        let fd = open_path(&path, None).map_err(|error| at(&path, error))?;
+        File::from(fd).metadata()?.is_dir()
+    } else {
+        false
+    };
     Ok(Inventory {
+        directory,
         path: utf8(&path)?.to_owned(),
         scope_user: scope.name,
         homes,
-        ancestor_modes,
-        entries,
+        scan: Scan::default(),
     })
 }
 
-fn inspect(fd: OwnedFd, relative: &Path, entries: &mut Vec<Entry>) -> io::Result<()> {
+fn inventory(
+    path: &Path,
+    prefix: &Path,
+    exclude: &[String],
+    check_directory: bool,
+) -> io::Result<Scan> {
+    let path = absolute(path).ok_or_else(|| io::Error::other("invalid source path"))?;
+    let matcher = Excludes::new(exclude).map_err(io::Error::other)?;
+    let mut scan = Scan::default();
+    let excluded = matcher.matches_or_ancestor(prefix);
+    if excluded {
+        scan.excluded.push(String::new());
+        if !check_directory {
+            return Ok(scan);
+        }
+    }
+    let fd = open_path(&path, Some(&mut scan.ancestor_modes)).map_err(|error| at(&path, error))?;
     let file = File::from(fd);
+    scan.directory = file.metadata()?.is_dir();
+    if !excluded && (!check_directory || scan.directory) {
+        inspect(file, Path::new(""), prefix, &matcher, &mut scan)
+            .map_err(|error| at(&path, error))?;
+    }
+    Ok(scan)
+}
+
+fn inspect(
+    file: File,
+    relative: &Path,
+    prefix: &Path,
+    matcher: &Excludes,
+    scan: &mut Scan,
+) -> io::Result<()> {
     let metadata = file.metadata()?;
     let kind = if metadata.is_file() {
         EntryKind::File {
@@ -249,7 +313,7 @@ fn inspect(fd: OwnedFd, relative: &Path, entries: &mut Vec<Entry>) -> io::Result
             relative.display()
         )));
     };
-    entries.push(Entry {
+    scan.entries.push(Entry {
         relative: utf8(relative)?.to_owned(),
         kind,
     });
@@ -260,10 +324,14 @@ fn inspect(fd: OwnedFd, relative: &Path, entries: &mut Vec<Entry>) -> io::Result
         children.sort_unstable();
         for name in children {
             let child = relative.join(&name);
+            if matcher.matches(&prefix.join(&child)) {
+                scan.excluded.push(child.to_string_lossy().into_owned());
+                continue;
+            }
             let fd = openat(&file, name.as_os_str(), PATH_FLAGS, Mode::empty())
                 .map_err(io::Error::from)
                 .map_err(|error| at(&child, error))?;
-            inspect(fd, &child, entries)?;
+            inspect(File::from(fd), &child, prefix, matcher, scan)?;
         }
     }
     Ok(())

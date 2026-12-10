@@ -1318,13 +1318,14 @@ module Dotm
       declare("file", [path], attributes, body)
     end
 
-    def directory(path, source: UNSET, metadata: UNSET, file_mode: UNSET, **attributes)
+    def directory(path, source: UNSET, metadata: UNSET, file_mode: UNSET, exclude: UNSET, **attributes)
       validate_target_path(path)
       unless metadata.equal?(UNSET)
         raise EvaluationError, "legacy directory metadata #{metadata.inspect}; migrate permissions to Ruby and empty directories to .keep"
       end
       if source.equal?(UNSET)
         raise EvaluationError, "directory file_mode requires source" unless file_mode.equal?(UNSET)
+        raise EvaluationError, "directory exclude requires source" unless exclude.equal?(UNSET)
         return declare("directory", [path], attributes)
       end
       unless file_mode.equal?(UNSET)
@@ -1336,6 +1337,13 @@ module Dotm
       end
       resource, priority = priority_value(source)
       resource = @evaluation.resource_path(source_directory, resource)
+      unless exclude.equal?(UNSET)
+        exclude = [exclude] if String === exclude
+        unless Array === exclude && exclude.all? { |pattern| String === pattern }
+          raise EvaluationError, "directory exclude must be a string or an array of strings"
+        end
+        attributes[:exclude] = exclude
+      end
       declare("directory_tree", [path, resource, priority], attributes)
     end
 

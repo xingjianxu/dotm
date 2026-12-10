@@ -40,7 +40,7 @@ function __dotm_seen
             contains -- -- $argv; and return 0
             set positional_mode yes
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
-            if contains -- "$word" --host --bundle --user --as --secret --from-file -i --identity -o --output
+            if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -194,7 +194,8 @@ __dotm_path_operand '__dotm_command import; and not __dotm_seen positional optio
 complete -c dotm -n '__dotm_command import; and __dotm_seen positional; and not __dotm_seen second-positional option-value; and __dotm_file_operand' -a '(__dotm_import_targets)'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(__fish_complete_users)' -d 'Local source account'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative name for the accompanying source'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as' -l secret -x -d 'Import as an encrypted item'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as --exclude' -l secret -x -d 'Import as an encrypted item'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret' -l exclude -x -d 'Skip entries matching a glob when importing a directory'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --sudo' -l sudo -d 'Use elevated permissions on the source'
 
 complete -c dotm -n '__dotm_at key; or __dotm_at decrypt; or __dotm_at secret' -s h -l help -d 'Show help'

@@ -30,6 +30,7 @@
 | [#59 递归部署目录并用一条声明导入目录树](https://github.com/xingjianxu/dotm/issues/59) | [#57](https://github.com/xingjianxu/dotm/issues/57) |
 | [#61 整目录导入使用 Ruby 权限与 .keep](https://github.com/xingjianxu/dotm/issues/61) | [#59](https://github.com/xingjianxu/dotm/issues/59) |
 | [#73 将 import 的配置来源简化为本机路径](https://github.com/xingjianxu/dotm/issues/73) | [#13](https://github.com/xingjianxu/dotm/issues/13) |
+| [#75 为整目录导入与 Ruby directory 添加排除规则](https://github.com/xingjianxu/dotm/issues/75) | [#61](https://github.com/xingjianxu/dotm/issues/61)、[#73](https://github.com/xingjianxu/dotm/issues/73) |
 
 ## Arch 系统资源
 
