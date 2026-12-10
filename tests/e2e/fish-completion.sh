@@ -18,7 +18,7 @@ workspace=$scratch/workspace
 fallback=$scratch/fallback
 export DOTM_COMPLETION_WORKSPACE=$workspace
 mkdir -p "$workspace"/{hosts/{lab-nested,conflict,assets},features/{editor,assets},modules/git,subdir} \
-    "$fallback/hosts" "$scratch/outside"
+    "$workspace/lab:dir" "$fallback/hosts" "$scratch/outside"
 cat > "$workspace/hosts/lab.rb" <<'RUBY'
 File.write(ENV.fetch("DOTM_COMPLETION_SENTINEL"), "evaluated")
 RUBY
@@ -134,7 +134,7 @@ expect_candidates 'dotm import --' --as --secret --sudo --user
 expect_candidates 'dotm import --as copy --' --sudo --user
 expect_candidates 'dotm import --as --user --' --sudo --user
 expect_candidates 'dotm import --secret token --' --sudo --user
-expect_candidates 'dotm import la' lab:config
+expect_candidates 'dotm import la' lab:config lab:dir/
 expect_candidates 'dotm import lab:con' lab:config
 require_candidate 'dotm import lab:config --user roo' root
 require_candidate 'dotm import import-s' import-source

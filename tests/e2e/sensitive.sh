@@ -32,6 +32,9 @@ home=$(on_b "getent passwd alice | cut -d: -f6")
 [[ $home == /srv/home/alice ]]
 base=/var/tmp/$tag
 user_path=$home/$tag
+source_home=$(remote a "getent passwd alice | cut -d: -f6")
+[[ $source_home == /home/alice ]]
+source_dir=$source_home/$tag
 role='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 record 0 target-before on_b "$role && sha256sum /usr/bin/dotm && pacman -Q dotm"
 record 0 initiator on_a 'sha256sum /usr/bin/dotm; pacman -Q dotm; ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
@@ -48,8 +51,12 @@ install -o alice -g alice -m 0600 -D "$base/user.id" /srv/home/alice/.config/dot
 printf 'private-retired-whole-20\0\376\n' > "$base/whole"
 printf 'already-present-backup\n' > "$base/whole.bak"
 printf 'private-retired-rendered-20\n' > "$user_path/rendered"
-printf 'private-origin-import-20\0\375\n' > "$user_path/import"
-chmod 000 "$user_path/import"
+BASH
+record 0 import-source remote admin-a "sudo -n bash -s -- '$source_dir'" <<'BASH'
+set -euo pipefail
+install -d -m 0700 -o alice -g alice "$1"
+printf 'private-origin-import-20\0\375\n' > "$1/import"
+chmod 000 "$1/import"
 BASH
 record 0 public-keys on_a 'mkdir -p hosts/lab/keys/users keys/admins'
 sed -n '1p' "$out/fixture-b.stdout" | on_a 'cat > hosts/lab/keys/host.pub'
@@ -146,16 +153,20 @@ record 0 remove-unmanaged-source on_b "sudo -n rm '$user_path/disjoint'"
 record 0 disjoint-without-backup on_a 'dotm plan --host lab --sudo --json'
 record 0 reset-after-disjoint on_a 'cp private/host-original hosts/lab.rb'
 
-record 2 import-without-host on_a "dotm import 'lab:$user_path/import' features/auth.rb --user alice --secret imported --sudo"
-record 1 import-insufficient on_a "dotm import 'lab:$user_path/import' hosts/lab/auth.rb --user alice --secret imported"
+record 2 import-without-host on_a "dotm import '$source_dir/import' features/auth.rb --user alice --secret imported --sudo"
+record 1 import-insufficient on_a "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret imported"
+grep -Fiq 'permission denied' "$out/import-insufficient.stderr"
 record 0 import-no-write on_a 'test ! -e features/auth.rb && test ! -e hosts/lab/auth.rb && test ! -e hosts/lab/secrets/users/alice/imported.age'
-record 0 import on_a "dotm import 'lab:$user_path/import' hosts/lab/auth.rb --user alice --secret imported --sudo"
-record 0 check-import on_a "bash -s -- '$tag'" <<'BASH'
+record 0 import on_a "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret imported --sudo"
+record 0 check-import on_a 'bash -s' <<'BASH'
 set -euo pipefail
-tag=$1
 grep -q 'content: secret' hosts/lab/auth.rb
 ruby -c hosts/lab/auth.rb
-test ! -e "hosts/lab/$tag/import"
+test ! -e hosts/lab/import
+for path in hosts/lab/auth.rb hosts/lab/secrets/users/alice/imported.age hosts/lab/secrets/metadata.json; do
+    [[ $(stat -c '%U' "$path") == runner ]]
+done
+if grep -raqF 'private-origin-import-20' hosts; then exit 1; fi
 test ! -e hosts/lab/imports.rb
 dotm decrypt hosts/lab/secrets/users/alice/imported.age -i private/ops.id |
     cmp - <(printf 'private-origin-import-20\0\375\n')
@@ -165,11 +176,11 @@ record 0 import-reference on_a 'cat >> hosts/lab.rb' <<'RUBY'
 path = 'hosts/lab/auth.rb'
 instance_eval(File.read(path), path, 1)
 RUBY
-record 0 refresh-fixture on_b "sudo -n bash -s -- '$user_path'" <<'BASH'
+record 0 refresh-fixture remote admin-a "sudo -n bash -s -- '$source_dir'" <<'BASH'
 set -euo pipefail
 printf 'private-origin-refresh-20\0\374\n' > "$1/import"
 BASH
-record 0 import-refresh on_a "dotm import 'lab:~/$tag/import' hosts/lab/auth.rb --user alice --secret imported --sudo"
+record 0 import-refresh on_a "dotm import '~/$tag/import' hosts/lab/auth.rb --user alice --secret imported --sudo"
 record 0 check-refresh on_a 'bash -s' <<'BASH'
 set -euo pipefail
 cmp hosts/lab/auth.rb private/import-before.rb
@@ -177,12 +188,13 @@ dotm decrypt hosts/lab/secrets/users/alice/imported.age -i private/ops.id |
     cmp - <(printf 'private-origin-refresh-20\0\374\n')
 BASH
 record 0 rebuild on_a 'dotm build --host lab'
-record 0 target-import-unchanged on_b "sudo -n bash -s -- '$user_path'" <<'BASH'
+record 0 source-unchanged remote admin-a "sudo -n bash -s -- '$source_dir'" <<'BASH'
 set -euo pipefail
 [[ $(stat -c '%U:%a' "$1/import") == root:0 ]]
 cmp "$1/import" <(printf 'private-origin-refresh-20\0\374\n')
 BASH
-record 0 remove-import-source on_b "sudo -n rm '$user_path/import'"
+record 0 target-before-deployment on_b "sudo -n test ! -e '$user_path/import'"
+record 0 remove-import-source remote admin-a "sudo -n rm '$source_dir/import'"
 record 0 import-plan on_a 'dotm plan --host lab --sudo --json'
 record 0 import-apply on_a 'dotm apply --host lab --sudo --json'
 python3 - "$out" "$user_path/import" <<'PYTHON'
