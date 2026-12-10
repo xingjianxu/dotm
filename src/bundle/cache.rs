@@ -14,7 +14,7 @@ use super::{
     read_verified, sha256,
 };
 
-const INDEX_VERSION: u32 = 4;
+const INDEX_VERSION: u32 = 5;
 const BUNDLES_PER_HOST: usize = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -261,8 +261,8 @@ impl Default for Index {
 
 impl Index {
     fn upgrade(mut self) -> Self {
-        if matches!(self.version, 2 | 3) {
-            // Old indices predate the current recursive directory semantics.
+        if matches!(self.version, 2..=4) {
+            // Old indices lack current directory or built-in resolution evidence.
             // Rebuild entries while retaining responsibility for cached files.
             self.pending_prune
                 .extend(self.entries.drain(..).map(|entry| entry.sha256));

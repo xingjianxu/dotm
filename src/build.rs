@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::bundle::sha256;
 use crate::secrets::workspace::{Authorizations, SecretItem};
 
+mod builtin;
 mod excludes;
 mod tree;
 pub use excludes::{Excludes, scope_exclude};
@@ -48,10 +49,37 @@ pub struct Declaration<C = FileContent> {
     pub content: Option<C>,
 }
 
+pub fn call_locations<'a>(
+    feature_calls: &'a [FeatureCall],
+    module_origin: Option<&'a ModuleOrigin>,
+) -> impl Iterator<Item = &'a SourceLocation> {
+    feature_calls
+        .iter()
+        .map(|call| &call.site)
+        .chain(module_origin.into_iter().flat_map(|origin| {
+            origin
+                .calls
+                .iter()
+                .flat_map(|call| {
+                    std::iter::once(&call.site)
+                        .chain(call.feature_calls.iter().map(|feature| &feature.site))
+                })
+                .chain(&origin.ancestor_calls)
+        }))
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SourceLocation {
     pub path: String,
     pub line: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub builtin: bool,
+}
+
+impl SourceLocation {
+    pub fn is_workspace_file(&self, path: &str) -> bool {
+        !self.builtin && self.path == path
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -67,6 +95,8 @@ pub struct ModuleOrigin {
     pub name: String,
     pub user: Option<String>,
     pub calls: Vec<ModuleCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestor_calls: Vec<SourceLocation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_ancestors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -85,6 +115,8 @@ pub struct Inputs {
     // Paths are relative to the workspace. Values are SHA-256 of the bytes read.
     pub read_files: BTreeMap<String, String>,
     pub missing_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    builtin_definitions: BTreeMap<String, Option<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     trees: Vec<tree::TreeInput>,
     // Known Ruby input operations outside the DSL prevent reuse without evaluation.
@@ -101,7 +133,8 @@ impl Inputs {
         }) && self.missing_paths.iter().all(|path| {
             relative_path(path)
                 && fs::symlink_metadata(workspace.join(path)).is_err_and(|error| missing(&error))
-        }) && self.trees.iter().all(|tree| tree.matches(workspace))
+        }) && builtin::matches(&self.builtin_definitions)
+            && self.trees.iter().all(|tree| tree.matches(workspace))
     }
 }
 
@@ -345,6 +378,20 @@ fn evaluate_entry(
     inspecting: bool,
     feature: Option<(&str, &str)>,
 ) -> Result<Evaluation, BuildError> {
+    let error = |kind, diagnostic, logs| BuildError {
+        kind,
+        host: host.to_owned(),
+        diagnostic,
+        logs,
+    };
+    let builtin = builtin::stage().map_err(|cause| {
+        error(
+            BuildErrorKind::Io,
+            format!("could not prepare built-in resources: {cause}"),
+            Vec::new(),
+        )
+    })?;
+    let builtin_root = builtin.as_ref().map(tempfile::TempDir::path);
     let mut ruby = ruby_command(workspace);
     ruby.args([
         "-e",
@@ -355,16 +402,11 @@ fn evaluate_entry(
         &entry.missing_alternate,
         if inspecting { "import" } else { "build" },
     ]);
+    ruby.arg(builtin_root.unwrap_or_else(|| Path::new("")));
     if let Some((name, user)) = feature {
         ruby.args([name, user]);
     }
 
-    let error = |kind, diagnostic, logs| BuildError {
-        kind,
-        host: host.to_owned(),
-        diagnostic,
-        logs,
-    };
     let output = ruby.output().map_err(|cause| {
         error(
             BuildErrorKind::Io,
@@ -378,7 +420,7 @@ fn evaluate_entry(
 
     match serde_json::from_slice(&output.stdout) {
         Ok(RubyResponse::Success { mut evaluation }) if output.status.success() => {
-            if let Err(cause) = tree::expand(&mut evaluation, workspace, inspecting) {
+            if let Err(cause) = tree::expand(&mut evaluation, workspace, builtin_root, inspecting) {
                 return Err(error(
                     BuildErrorKind::Ruby,
                     cause.to_string(),

@@ -35,7 +35,7 @@ feature 可以定义参数及其默认值。每次启用都按当次参数和目
 
 ### 可复用的 module
 
-host 和 feature 可直接用 `use_module "名称", 参数: 值` 启用 module。一个 module 可以被多个 host、feature 和 module 共用。dotm 为每台主机和每个目标用户分别收集引用，再执行一次 module。没有目标用户的引用属于独立的系统上下文。引用在调用时记录当前用户和参数值。
+host 和 feature 可直接用 `use_module "名称", 参数: 值` 启用 module。一个 module 可以被多个 host、feature 和 module 共用。dotm 按解析后的 module、主机和目标用户收集引用，每个实例执行一次。没有目标用户的引用属于独立的系统上下文。引用在调用时记录当前用户和参数值。
 
 ```ruby
 # hosts/laptop.rb
@@ -64,6 +64,20 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 - `merge: :by_key` 按映射的第一层键合并，键可为字符串或符号。host 只裁决显式设置的键。列表和嵌套值按整体比较。传入参数可用普通 Ruby 字符串、符号、数值、布尔值、列表、映射及 `nil`。
 - 所有调用方都省略参数时才使用默认值。dotm 在汇总后检查必填和未知参数。显式传入 `nil` 属于提供了值。
 - 在 module 入口顶层用字面名称引用依赖，例如 `use_module "git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。module 内的条件引用、动态依赖名称和调用 feature 会报错。
+
+<a id="builtin"></a>
+
+### 内置 module 与 feature
+
+`use_module "name"` 和 `feature "name"` 先选择工作区的同名定义。以 module 为例，检查 `modules/name.rb` 和 `modules/name/module.rb`。两个入口都不存在时，查找可执行文件中的内置定义。feature 使用对应的 `features/` 入口。任一个本地入口存在时，重复入口、读取失败和 Ruby 求值错误都按本地来源报告。
+
+`use_module "builtin/name"` 和 `feature "builtin/name"` 直接选择内置定义。`builtin/` 后必须恰有一个有效名称。所有调用位置采用同一规则，包括内置定义的依赖。本地同名定义可以调用 `builtin/name` 并转发参数。
+
+指向同一个内置 module 的短名和显式名合并到同一实例。本地同名 module 拥有自己的实例。feature 仍按每次调用独立展开。循环检测采用解析后的来源和名称。
+
+源码仓库中的 `builtin/modules/<名称>/module.rb` 与 `builtin/features/<名称>/feature.rb` 随 Cargo 构建嵌入单个可执行文件。将 ERB、静态文件及递归目录放在对应入口旁。发起端在私有临时目录读取这些资源，`template`、`file source:` 和 `directory source:` 以定义目录为基准。直接读取的资源须位于所属内置定义目录内。递归目录沿用权限、链接、空目录和排除规则。
+
+只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/example/module.rb:6`）以及调用位置。当前正式包的内置库初始为空，验收定义仅供测试构建使用。
 
 <a id="templates"></a>
 
@@ -129,7 +143,7 @@ directory "~/.config/nvim", source: "nvim",
 - `*` 匹配同一层级内零个或多个字符，`?` 匹配一个字符。单独一段 `**` 可跨任意层级，中间的 `**` 也可匹配零层。末尾的 `/**` 匹配指定目录的后代。
 - 可用反斜杠转义 `*`、`?` 和反斜杠本身。模式须为非空相对路径，每一段都须有名称或通配符，禁止 `.` 和 `..` 路径段。其他字符按字面匹配。
 
-构建只展开这条递归声明收录的条目。仅修改被排除的配套项时可以复用已构建的包。排除后已接管的普通文件和链接若失去最后一条声明，进入[撤回流程](target.md#withdrawal)。
+构建只展开这条递归声明收录的条目。对工作区资源树，仅修改被排除的配套项时可以复用已构建的包。内置资源树随所属定义一并计算摘要。排除后已接管的普通文件和链接若失去最后一条声明，进入[撤回流程](target.md#withdrawal)。
 
 <a id="split-files"></a>
 

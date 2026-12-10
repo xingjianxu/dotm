@@ -482,9 +482,9 @@ impl<'a> Plan<'a> {
         self.ensure_unambiguous(&target, path)?;
         let declarations = evaluations
             .iter()
-            .flat_map(|result| &result.declarations)
-            .filter(|decl| matches!(decl.kind.as_str(), "file" | "directory" | "symlink"))
-            .filter(|decl| self.matches(decl, &target, path));
+            .flat_map(|result| result.declarations.iter().map(move |decl| (result, decl)))
+            .filter(|(_, decl)| matches!(decl.kind.as_str(), "file" | "directory" | "symlink"))
+            .filter(|(_, decl)| self.matches(decl, &target, path));
         let existing = self
             .managed
             .declarations
@@ -507,7 +507,7 @@ impl<'a> Plan<'a> {
         }
         let generated = declarations
             .clone()
-            .find_map(sensitive_at)
+            .find_map(|(_, decl)| sensitive_at(decl))
             .or_else(|| {
                 existing.filter(|decl| decl.generated).map(|decl| {
                     let location = format!("{}:{}", self.entry, decl.line);
@@ -519,8 +519,9 @@ impl<'a> Plan<'a> {
             .or_else(|| {
                 declarations
                     .clone()
+                    .map(|(_, decl)| decl)
                     .filter(|decl| {
-                        decl.source.path == self.entry
+                        decl.source.is_workspace_file(self.entry)
                             || matches!(self.owner, Some(Owner::Feature(_) | Owner::Module(_)))
                                 && existing.is_none()
                     })
@@ -535,7 +536,7 @@ impl<'a> Plan<'a> {
         // append a second declaration when its source cannot be identified.
         if declarations
             .clone()
-            .any(|decl| decl.source.path == self.entry)
+            .any(|(_, decl)| decl.source.is_workspace_file(self.entry))
             && existing.is_none()
         {
             return Err(Error::conflict(format!(
@@ -546,6 +547,11 @@ impl<'a> Plan<'a> {
         }
         if existing.is_none() {
             self.check_external_tree_target(&target, path, evaluations)?;
+            if let Some((_, decl)) = declarations.clone().find(|(evaluation, decl)| {
+                decl.source.builtin && self.destination_includes(evaluation, decl)
+            }) {
+                return Err(self.builtin_conflict(&decl.source, &target.path));
+            }
         }
         let updated = match &item.kind {
             EntryKind::File { stamp } => {
@@ -621,7 +627,8 @@ impl<'a> Plan<'a> {
         let shared_active = evaluations.iter().flat_map(|eval| &eval.declarations).any(|decl| {
             let origin = decl.content.as_ref().map(|content| &content.origin);
             let location = Some((decl.source.path.as_str(), decl.source.line));
-            matches!(origin, Some(ContentOrigin::Source { path }) if Path::new(path) == companion)
+            !decl.source.builtin
+                && matches!(origin, Some(ContentOrigin::Source { path }) if Path::new(path) == companion)
                 && !((site == location || tree == location) && self.matches(decl, target, path))
         });
         if shared_static || shared_active {
@@ -643,8 +650,11 @@ impl<'a> Plan<'a> {
             || evaluations.iter().any(|evaluation| {
                 evaluation.inputs.read_files.contains_key(name)
                     || evaluation.declarations.iter().any(|decl| {
-                        decl.source.path == name
-                            || decl.feature_calls.iter().any(|call| call.site.path == name)
+                        decl.source.is_workspace_file(name)
+                            || decl
+                                .feature_calls
+                                .iter()
+                                .any(|call| call.site.is_workspace_file(name))
                     })
             })
         {
@@ -684,7 +694,7 @@ impl<'a> Plan<'a> {
         self.path_matches(
             path,
             decl.target_user.as_deref(),
-            decl.source.path == self.entry,
+            decl.source.is_workspace_file(self.entry),
             target,
             absolute,
         )

@@ -15,7 +15,8 @@ use sha2::{Digest, Sha256};
 
 use super::Excludes;
 use super::{
-    ContentOrigin, Declaration, Evaluation, FileContent, FileData, Inputs, Priority, SourceLocation,
+    ContentOrigin, Declaration, Evaluation, FileContent, FileData, Inputs, Priority,
+    SourceLocation, call_locations,
 };
 use crate::bundle::sha256;
 
@@ -59,6 +60,8 @@ pub(super) struct TreeInput {
     source: String,
     location: SourceLocation,
     inspect: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    builtin: bool,
     digest: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     exclude: Vec<String>,
@@ -75,6 +78,13 @@ impl Inputs {
             .iter()
             .map(|tree| (tree.source.as_str(), &tree.location))
     }
+    pub fn workspace_directory_sources(&self) -> impl Iterator<Item = (&str, &SourceLocation)> {
+        self.trees
+            .iter()
+            .filter(|tree| !tree.builtin)
+            .map(|tree| (tree.source.as_str(), &tree.location))
+    }
+
     pub fn directory_excludes(
         &self,
         path: &str,
@@ -108,16 +118,19 @@ impl Inputs {
 
 impl TreeInput {
     pub(super) fn matches(&self, workspace: &Path) -> bool {
-        Excludes::new(&self.exclude).is_ok_and(|exclude| {
-            scan(workspace, &self.source, self.inspect, &exclude, |_, _| {})
-                .is_ok_and(|digest| digest == self.digest)
-        })
+        // The embedded tree is covered by its definition's digest.
+        self.builtin
+            || Excludes::new(&self.exclude).is_ok_and(|exclude| {
+                scan(workspace, &self.source, self.inspect, &exclude, |_, _| {})
+                    .is_ok_and(|digest| digest == self.digest)
+            })
     }
 }
 
 pub(super) fn expand(
     evaluation: &mut Evaluation,
     workspace: &Path,
+    builtin_root: Option<&Path>,
     inspect: bool,
 ) -> io::Result<()> {
     for mut decl in std::mem::take(&mut evaluation.declarations) {
@@ -125,12 +138,20 @@ pub(super) fn expand(
             evaluation.declarations.push(decl);
             continue;
         }
-        let [root, source, priority] = decl.arguments.as_slice() else {
+        let [root, source, priority, builtin] = decl.arguments.as_slice() else {
             return Err(io::Error::other("invalid directory source declaration"));
         };
         let source = source
             .as_str()
             .ok_or_else(|| io::Error::other("invalid directory source"))?;
+        let builtin = builtin
+            .as_bool()
+            .ok_or_else(|| io::Error::other("invalid directory source origin"))?;
+        let resources = if builtin {
+            builtin_root.ok_or_else(|| io::Error::other("missing built-in directory resources"))?
+        } else {
+            workspace
+        };
         let priority: Priority = serde_json::from_value(priority.clone())?;
         let path = root
             .as_str()
@@ -148,7 +169,7 @@ pub(super) fn expand(
                 decl.source.path, decl.source.line
             ))
         })?;
-        let digest = scan(workspace, source, inspect, &matcher, |relative, item| {
+        let digest = scan(resources, source, inspect, &matcher, |relative, item| {
             let target = if relative.is_empty() {
                 path.to_owned()
             } else {
@@ -215,10 +236,17 @@ pub(super) fn expand(
             });
         })
         .map_err(|error| {
-            io::Error::other(format!(
+            let mut diagnostic = format!(
                 "{}:{}: directory source {source:?}: {error}",
                 decl.source.path, decl.source.line
-            ))
+            );
+            let mut seen = BTreeSet::new();
+            for site in call_locations(&decl.feature_calls, decl.module_origin.as_deref()) {
+                if seen.insert((&site.path, site.line)) {
+                    diagnostic.push_str(&format!("\n  called at {}:{}", site.path, site.line));
+                }
+            }
+            io::Error::other(diagnostic)
         })?;
         let declared_mode = |name: &str| {
             let value = decl.attributes.get(name)?;
@@ -234,6 +262,7 @@ pub(super) fn expand(
             source: source.to_owned(),
             location: decl.source,
             inspect,
+            builtin,
             digest,
             exclude,
             modes,

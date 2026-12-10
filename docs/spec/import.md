@@ -28,6 +28,8 @@ dotm import /etc/app/config common/app.rb --as etc-app-config
 
 配套文件默认沿用来源文件名或目录名。目标名称已被其他文件占用时，dotm 报告冲突路径并停止。可用 `--as <相对路径>` 选定另一个配套名称。导入声明使用普通、可编辑的 Ruby。主机、feature 和 module 的入口发现只查找标准入口；`imports.rb` 按普通 Ruby 文件处理，需要显式执行才参与构建。
 
+导入检查当前配置时也识别[内置定义](declarations.md#builtin)的声明，并报告相关逻辑位置。导入目的地始终是指定的工作区 Ruby 文件及其配套资源。可以新建与内置定义同名的本地入口。
+
 ### 整目录导入和更新
 
 ```bash

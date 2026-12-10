@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::build::{ContentOrigin, FeatureCall, ModuleOrigin};
+use crate::build::{ContentOrigin, FeatureCall, ModuleOrigin, call_locations};
 use crate::bundle::VerifiedBundle;
 use crate::config::MachineSettings;
 use crate::state::{ManagedResources, ManagedSnapshot};
@@ -76,6 +76,19 @@ pub struct Source {
     pub content_origin: Option<ContentOrigin>,
 }
 
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.path, self.line)?;
+        let mut seen = BTreeSet::new();
+        for site in call_locations(&self.feature_calls, self.module_origin.as_deref()) {
+            if seen.insert((&site.path, site.line)) {
+                write!(f, " (called at {}:{})", site.path, site.line)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Issue {
     pub path: Option<PathBuf>,
@@ -95,7 +108,7 @@ impl fmt::Display for Issue {
         }
         f.write_str(&self.message)?;
         for source in &self.sources {
-            write!(f, " [{}:{}]", source.path, source.line)?;
+            write!(f, " [{source}]")?;
         }
         Ok(())
     }

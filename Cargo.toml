@@ -18,3 +18,6 @@ tempfile = "3"
 toml_edit = "0.23"
 zeroize = "1"
 zstd = "0.13"
+
+[build-dependencies]
+sha2 = "0.10"

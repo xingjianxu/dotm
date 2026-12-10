@@ -937,7 +937,7 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
         }
         for (attribute, sources) in &resource.desired.sources {
             for source in sources {
-                writeln!(stdout, "  {attribute} from {}:{}", source.path, source.line)?;
+                writeln!(stdout, "  {attribute} from {source}")?;
             }
         }
     }
@@ -960,6 +960,9 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
                     "Systemd unit {} ({account}): {attribute} {before} -> {}{suffix}",
                     unit.name, setting.after
                 )?;
+                for source in &setting.sources {
+                    writeln!(stdout, "  {attribute} from {source}")?;
+                }
             }
         }
     }
@@ -981,7 +984,7 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
                 notice.path.display()
             )?;
             for source in &notice.sources {
-                writeln!(stdout, "    {}:{}", source.path, source.line)?;
+                writeln!(stdout, "    {source}")?;
             }
         }
         for variable in &environment.variables {
@@ -993,7 +996,7 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
                 variable.after.as_ref().unwrap_or(&serde_json::Value::Null)
             )?;
             for source in &variable.sources {
-                writeln!(stdout, "    {}:{}", source.path, source.line)?;
+                writeln!(stdout, "    {source}")?;
             }
         }
     }

@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dotm::build::{
-    ContentOrigin, Declaration, Evaluation, Excludes, TREE_DIRECTORY_MODE, legacy_tree_error,
-    legacy_tree_path, tree_file_mode,
+    ContentOrigin, Declaration, Evaluation, Excludes, SourceLocation, TREE_DIRECTORY_MODE,
+    legacy_tree_error, legacy_tree_path, tree_file_mode,
 };
 
 use super::managed::{self, Copy, Managed, Resource, StaticDeclaration, Target, TreeWrites};
@@ -76,8 +76,8 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 }
 
 impl Plan<'_> {
-    fn destination_includes(&self, evaluation: &Evaluation, decl: &Declaration) -> bool {
-        decl.source.path == self.entry
+    pub(super) fn destination_includes(&self, evaluation: &Evaluation, decl: &Declaration) -> bool {
+        decl.source.is_workspace_file(self.entry)
             || match self.owner {
                 Some(Owner::Host(name)) => evaluation.host == name,
                 Some(Owner::Feature(name)) => {
@@ -100,6 +100,13 @@ impl Plan<'_> {
             }
     }
 
+    pub(super) fn builtin_conflict(&self, source: &SourceLocation, target: &str) -> Error {
+        Error::conflict(format!(
+            "{}:{}: built-in declaration already owns {target}",
+            source.path, source.line
+        ))
+    }
+
     pub(super) fn check_external_tree_target(
         &self,
         target: &Target,
@@ -110,14 +117,18 @@ impl Plan<'_> {
             for (_, site) in evaluation
                 .inputs
                 .directory_sources()
-                .filter(|(_, site)| site.path != self.entry)
+                .filter(|(_, site)| !site.is_workspace_file(self.entry))
             {
                 if evaluation.declarations.iter().any(|decl| {
                     decl.source.path == site.path
                         && decl.source.line == site.line
+                        && decl.source.builtin == site.builtin
                         && self.destination_includes(evaluation, decl)
                         && self.matches(decl, target, path)
                 }) {
+                    if site.builtin {
+                        return Err(self.builtin_conflict(site, &target.path));
+                    }
                     return Err(Error::conflict(format!(
                         "{}:{}: recursive declaration already owns {}; select its Ruby file to update it",
                         site.path, site.line, target.path
@@ -151,7 +162,7 @@ impl Plan<'_> {
         };
         for (src, site) in evaluations
             .iter()
-            .flat_map(|eval| eval.inputs.directory_sources())
+            .flat_map(|eval| eval.inputs.workspace_directory_sources())
         {
             check(&site.path, site.line, Path::new(src))?;
         }
@@ -949,6 +960,20 @@ impl Plan<'_> {
                 }
                 continue;
             }
+            if decl.source.builtin {
+                if let Some(reason) = generated_at(decl) {
+                    source_generated = Some(Existing {
+                        file: file.to_owned(),
+                        line,
+                        kind: decl.kind.clone(),
+                        companion: None,
+                        generated: Some(reason),
+                        mode: Mode::Implicit,
+                    });
+                    continue;
+                }
+                return Err(self.builtin_conflict(&decl.source, &target.path));
+            }
             if file == self.entry && Some(line) == tree_line {
                 continue;
             }
@@ -1013,7 +1038,7 @@ impl Plan<'_> {
                 .iter()
                 .flat_map(|evaluation| &evaluation.declarations)
                 .filter(|decl| {
-                    decl.source.path == candidate.file
+                    decl.source.is_workspace_file(&candidate.file)
                         && decl.source.line == candidate.line
                         && self.matches(decl, target, path)
                 })

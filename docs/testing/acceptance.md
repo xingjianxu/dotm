@@ -120,3 +120,17 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 每个案例在 `/data/dotm/runs/<run-prefix>-v1/` 保存产品树、包摘要、退出码、前后 Git 状态、双机 ELF 指纹和 SQLite 摘要，详细命令与证据保存在对应实验室运行目录。分发后核对每台机器实际运行的 ELF；B 在验收前后都检查无 Ruby、Git、测试配置仓库或宿主工作树挂载。加密测试只使用合成凭据，详细输出由脚本核对不包含测试秘密。
 
 **贯穿验收的三个问题**：本轮实际使用的是当前工作区生成的哪份包？目标机已成功处理了哪些资源？下一次应用需要补做哪些操作？预览、应用结果和 SQLite 记录应能分别回答，并对敏感内容遵循同一套显示规则。
+
+
+## 内置 module 与 feature
+
+按 [KVM 测试环境](kvm.md#local-vm-templates) 从现有模板启动两台客体。将待验收源码复制到 VM-A 的临时目录，在副本根目录执行 `cp -a tests/e2e/builtin/{modules,features} builtin/`。在副本的 `packaging/arch` 运行 `makepkg`，将输出包安装到 A、B。夹具仅拷入本轮构建副本。
+
+保留已安装的二进制，在 A 使用同一份源码和 Cargo 锁文件生成两个发起端对照二进制。以 `runner` 构建，并在 A、B 均创建名为 `other` 的普通目标用户。
+
+| 对照构建 | 在副本中修改 | 在 A 保存编译结果 |
+| --- | --- | --- |
+| 未用定义改动 | 在 `builtin/modules/unused/module.rb` 追加一行注释 | `/home/runner/issue77/unused-dotm` |
+| 已用传递依赖改动 | 恢复上一步文件，将 `builtin/modules/leaf/leaf.txt` 写成一行 `changed leaf asset` | `/home/runner/issue77/used-dotm` |
+
+从宿主机运行 `tests/e2e/builtin.sh /data/dotm/runs/<run-id>`。脚本用安装后的发起端和仅含 host 的工作区构包，将同一份帧交给两台客体验证预览、应用和再次预览。随后核对本地覆盖、错误位置、导入和两组对照二进制下的缓存行为。脚本写出命令、状态、清单和包摘要供归档。
