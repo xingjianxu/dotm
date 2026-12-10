@@ -129,7 +129,7 @@ module Dotm
     def host_id = @context.host_id
     def target_user = @context.target_user
     def params = @context.params
-    def secret(name, scope: nil) = @context.secret(name, scope: scope)
+    def secret(name, scope: nil, format: :raw) = @context.secret(name, scope: scope, format: format)
     def concat(*values) = @context.concat(*values)
 
     private
@@ -1625,10 +1625,15 @@ module Dotm
       @evaluation.grant(item, key_declaration(key, path, "keys/admins/#{admin}.pub"))
     end
 
-    def secret(name, scope: nil)
+    def secret(name, scope: nil, format: :raw)
       _resolved_scope, target_account = resolve_scope(scope, "secret #{name.inspect}")
+      unless [:raw, :json_string].include?(format)
+        raise EvaluationError, "secret #{name.inspect}: format must be :raw or :json_string"
+      end
       item = secret_item(name, target_account)
-      Secret.new([{kind: "secret", item: item, source: source_location}])
+      part = {kind: "secret", item: item, source: source_location}
+      part[:format] = format.to_s unless format == :raw
+      Secret.new([part])
     end
 
     def concat(*values)

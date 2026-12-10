@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, EntryType, Header};
 
 use crate::build::{
-    BuildError, ContentOrigin, Declaration, Evaluation, FileData, FileFragment, Inputs, Priority,
+    BuildError, ContentOrigin, Declaration, Evaluation, FileContent, FileData, FileFragment,
+    Inputs, Priority, SecretFormat,
 };
 use crate::packages::{self, Declarations};
 use crate::secrets::workspace::{self as secrets, SecretItem};
@@ -35,6 +36,7 @@ const SYSTEMD_UNIT_TYPES_CAPABILITY: &str = "systemd_unit_types";
 const ENV_CAPABILITY: &str = "env";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const PACKAGES_CAPABILITY: &str = "packages";
+const SECRET_FORMAT_CAPABILITY: &str = "secret_format";
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Manifest {
@@ -56,7 +58,37 @@ impl Manifest {
     }
 }
 
-fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
+trait HasSecretFormat {
+    fn uses_secret_format(&self) -> bool;
+}
+
+impl HasSecretFormat for FileContent {
+    fn uses_secret_format(&self) -> bool {
+        matches!(
+            &self.data,
+            FileData::Sensitive { fragments }
+                if fragments.iter().any(|fragment| matches!(
+                    fragment,
+                    FileFragment::Secret { format, .. } if !format.is_raw()
+                ))
+        )
+    }
+}
+
+impl HasSecretFormat for BlobContent {
+    fn uses_secret_format(&self) -> bool {
+        matches!(
+            &self.data,
+            BlobData::Sensitive { secret_parts }
+                if secret_parts.iter().any(|fragment| matches!(
+                    fragment,
+                    BlobFragment::Secret { format, .. } if !format.is_raw()
+                ))
+        )
+    }
+}
+
+fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) -> Vec<String> {
     let declared = |kind| {
         declarations
             .iter()
@@ -71,6 +103,15 @@ fn required_capabilities<C>(declarations: &[Declaration<C>]) -> Vec<String> {
             .any(|declaration| declaration.module_origin.is_some())
             .then_some(MODULE_CAPABILITY),
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| {
+                declaration
+                    .content
+                    .as_ref()
+                    .is_some_and(HasSecretFormat::uses_secret_format)
+            })
+            .then_some(SECRET_FORMAT_CAPABILITY),
         declarations
             .iter()
             .any(|declaration| {
@@ -135,6 +176,8 @@ pub enum BlobFragment {
         blob: String,
         item: SecretItem,
         recipients: Vec<String>,
+        #[serde(default, skip_serializing_if = "SecretFormat::is_raw")]
+        format: SecretFormat,
     },
 }
 
@@ -315,12 +358,13 @@ fn encode(
                                     FileFragment::Literal { bytes } => BlobFragment::Literal {
                                         blob: insert_blob(&mut blobs, bytes),
                                     },
-                                    FileFragment::Secret { item, .. } => {
+                                    FileFragment::Secret { item, format, .. } => {
                                         let (blob, recipients) = &secret_digests[&item];
                                         BlobFragment::Secret {
                                             blob: blob.clone(),
                                             recipients: recipients.clone(),
                                             item,
+                                            format,
                                         }
                                     }
                                 })
@@ -588,6 +632,7 @@ fn verify_blob_references(
                             blob,
                             item,
                             recipients,
+                            ..
                         } => {
                             if !item.valid()
                                 || item.user.as_ref().is_some_and(|user| {

@@ -40,6 +40,7 @@ export default defineConfig({
             items: [
               { text: 'ssh', link: '/builtin/modules/ssh' },
               { text: 'sshd', link: '/builtin/modules/sshd' },
+              { text: 'xray', link: '/builtin/modules/xray' },
             ],
           },
         ],

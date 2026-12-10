@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+[[ $# == 1 && -f $1/current/ssh_config ]] || {
+    echo 'Usage: xray-module.sh /data/dotm/runs/<fresh-dual-run>' >&2
+    exit 2
+}
+run=$1
+config=$run/current/ssh_config
+out=$(mktemp -d "$run/xray-module.XXXXXXXX")
+printf 'Evidence directory %s\n' "$out"
+
+remote() { timeout 8m ssh -T -F "$config" "$@"; }
+workspace=$(remote a 'mktemp -d /var/tmp/dotm-xray.XXXXXXXX')
+on_a() { remote a "cd '$workspace' && $1"; }
+root_guest() {
+    local guest=$1
+    shift
+    remote "admin-$guest" "sudo -n $*"
+}
+record() {
+    local label=$1 code=0
+    shift
+    "$@" > "$out/$label.stdout" 2> "$out/$label.stderr" || code=$?
+    printf '%s\t0\t%s\n' "$label" "$code" | tee -a "$out/status"
+    if (( code != 0 )); then
+        cat "$out/$label.stderr" >&2
+        return 1
+    fi
+}
+
+tag=$(basename "$workspace")
+sudoers="/etc/sudoers.d/${tag//./-}"
+upload="/var/tmp/$tag.pkg.tar.zst"
+probe_unit=
+cleanup() {
+    if [[ -n $probe_unit ]]; then
+        root_guest b "systemctl stop '$probe_unit'" || true
+    fi
+    remote a "rm -rf -- '$workspace'" || true
+    root_guest a "rm -f -- '$sudoers'" || true
+    remote admin-b "rm -f -- '$upload'" || true
+}
+trap cleanup EXIT
+
+target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+record a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm base-devel && paru --version && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
+record b-version remote b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm"
+diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
+
+printf '%s\n' 'runner ALL=(root) NOPASSWD: /usr/bin/pacman' |
+    record a-build-permission root_guest a "install -m 0440 /dev/stdin '$sudoers' && sudo -n visudo -cf '$sudoers'"
+record a-package-build on_a 'set -e; timeout 2m paru -G xray-bin; cd xray-bin; export PKGDEST="$PWD"; timeout 5m makepkg --syncdeps --noconfirm --nosign'
+record a-remove-build-permission root_guest a "rm -f -- '$sudoers'"
+package=$(on_a 'cd xray-bin && PKGDEST="$PWD" makepkg --packagelist | grep -E "/xray-bin-[0-9][^/]*\.pkg\.tar\.zst$"')
+record a-package root_guest a "timeout 5m pacman -U --needed --noconfirm -- '$package'"
+on_a "cat '$package'" | record b-package-upload remote admin-b "umask 077; cat > '$upload'"
+record b-package root_guest b "timeout 5m pacman -U --needed --noconfirm -- '$upload'"
+for guest in a b; do
+    record "$guest-xray-version" remote "$guest" 'pacman -Q xray-bin && xray version'
+done
+cmp "$out/a-xray-version.stdout" "$out/b-xray-version.stdout"
+
+record a-preset root_guest a '/usr/bin/dotm config set host client'
+record b-preset root_guest b '/usr/bin/dotm config set host lab'
+record a-age-key root_guest a '/usr/bin/dotm key init -i /etc/dotm/age/keys.txt'
+record b-age-key root_guest b '/usr/bin/dotm key init -i /etc/dotm/age/keys.txt'
+on_a 'mkdir -p hosts/client/keys hosts/lab/keys'
+on_a 'cat > hosts/client/keys/host.pub' < "$out/a-age-key.stdout"
+on_a 'cat > hosts/lab/keys/host.pub' < "$out/b-age-key.stdout"
+
+record declarations-and-plans on_a 'bash -s' <<'GUEST'
+set -euo pipefail
+umask 077
+server=$(ssh -G lab | awk '$1 == "hostname" {print $2}')
+[[ $server =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+uuid=$(xray uuid)
+pair=$(xray x25519)
+private_key=$(awk -F ': ' '$1 ~ /^Private ?[Kk]ey$/ {print $2}' <<< "$pair")
+public_key=$(awk -F ': ' '$1 ~ /^(Public ?[Kk]ey|Password( \([Pp]ublic ?[Kk]ey\))?)$/ {print $2}' <<< "$pair")
+[[ -n $uuid && -n $private_key && -n $public_key ]]
+
+cat > hosts/lab.rb <<'RUBY'
+age_key
+use_module "builtin/xray", role: :server, uuid_secret: "xray.uuid", private_key_secret: "xray.private_key"
+RUBY
+cat > hosts/client.rb <<RUBY
+age_key
+use_module "xray", role: :client, server: "$server", uuid_secret: "xray.uuid", public_key_secret: "xray.public_key"
+RUBY
+printf '%s\r\n' "$uuid" | dotm secret set --host lab --system xray.uuid
+printf '%s\n' "$private_key" | dotm secret set --host lab --system xray.private_key
+printf '%s\r\n' "$uuid" | dotm secret set --host client --system xray.uuid
+printf '%s\n' "$public_key" | dotm secret set --host client --system xray.public_key
+
+dotm build --host lab > lab.build
+dotm build --host client > client.build
+dotm plan --host lab --sudo --json > lab.plan 2> lab.plan.err
+dotm plan --sudo --json > client.plan 2> client.plan.err
+if printf '%s\n' "$uuid" "$private_key" "$public_key" |
+    grep -Fq -f - -- lab.plan lab.plan.err client.plan client.plan.err; then
+    echo 'Xray credential found in plan output' >&2
+    exit 1
+else
+    [[ $? == 1 ]]
+fi
+GUEST
+for host in lab client; do
+    record "$host-build" on_a "cat '$host.build'"
+    record "$host-plan" on_a "cat '$host.plan'"
+    record "$host-plan-stderr" on_a "cat '$host.plan.err'"
+done
+python3 - "$out" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+for name in ("lab", "client"):
+    built = json.loads((out / f"{name}-build.stdout").read_text())
+    plan, = json.loads((out / f"{name}-plan.stdout").read_text())["hosts"]
+    assert plan["host"] == name and plan["exit_code"] == 0, plan
+    assert plan["bundle_sha256"] == built["sha256"], plan
+    config = next(change for change in plan["changes"] if change["path"] == "/etc/xray/config.json")
+    content = next(diff for diff in config["diff"] if diff["attribute"] == "content")
+    assert content["after"] == "redacted" and content["before"] in (None, "redacted"), content
+PY
+
+record lab-apply on_a 'dotm apply --host lab --sudo --json'
+record client-apply on_a 'dotm apply --sudo --json'
+
+for guest in a b; do
+    record "$guest-service" root_guest "$guest" "bash -s -- '$guest'" <<'GUEST'
+set -euo pipefail
+config=/etc/xray/config.json
+dropin=/etc/systemd/system/xray.service.d/50-dotm-config.conf
+credential=/run/credentials/xray.service/config.json
+stat -c '%a %U %G %n' "$config" | grep -Fx "600 root root $config"
+grep -Fx 'LoadCredential=config.json:/etc/xray/config.json' "$dropin"
+grep -Fx 'ExecStart=' "$dropin"
+grep -Fx 'ExecStart=/usr/bin/xray run -config %d/config.json' "$dropin"
+grep '^ExecStartPre=' "$dropin" | grep -F 'xray configuration test failed (details redacted)'
+systemctl show -p DropInPaths --value xray.service | grep -F "$dropin"
+systemctl is-enabled xray.service
+systemctl is-active xray.service
+pid=$(systemctl show -p MainPID --value xray.service)
+mapfile -d '' -t command < "/proc/$pid/cmdline"
+[[ "${command[*]}" == "/usr/bin/xray run -config $credential" ]]
+cmp "/proc/$pid/root$credential" "$config"
+xray run -test -config "/proc/$pid/root$credential" >/dev/null 2>&1 || {
+    echo 'xray configuration test failed (details redacted)' >&2
+    exit 1
+}
+if [[ $1 == a ]]; then
+    ss -Hltnp 'sport = :6464 or sport = :6465' | grep -F "pid=$pid," |
+        awk '{print $4}' | sort | diff - <(printf '%s\n' '127.0.0.1:6464' '127.0.0.1:6465')
+    printf '%s\n' 'TCP 127.0.0.1:6464 127.0.0.1:6465'
+else
+    ss -Hltnp 'sport = :443' | grep -F "pid=$pid,"
+fi
+GUEST
+done
+
+probe_unit="${tag//./-}-http.service"
+record b-http-probe root_guest b "bash -s -- '$probe_unit' '$tag'" <<'GUEST'
+set -euo pipefail
+systemd-run --quiet --collect --unit="$1" --property=RuntimeMaxSec=45s --expand-environment=no \
+    /usr/bin/systemd-socket-activate --listen=127.0.0.1:18096 --accept --inetd -- \
+    /bin/sh -c '
+        cr=$(printf "\r")
+        while IFS= read -r line && [ "$line" != "$cr" ]; do :; done
+        printf "HTTP/1.1 200 OK\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s" "${#1}" "$1"
+    ' sh "$2"
+for _ in {1..20}; do
+    systemctl is-active --quiet "$1" || exit 1
+    if ss -Hltn 'sport = :18096' | grep -F '127.0.0.1:18096'; then
+        exit 0
+    fi
+    sleep 0.1
+done
+exit 1
+GUEST
+record a-socks-probe on_a 'curl -q --fail --silent --show-error --max-time 15 --noproxy "" --socks5-hostname 127.0.0.1:6464 http://127.0.0.1:18096/'
+printf '%s' "$tag" | cmp - "$out/a-socks-probe.stdout"
+record b-http-stop root_guest b "systemctl stop '$probe_unit'"
+probe_unit=
+
+record a-tproxy-apply on_a 'echo '\''use_module "xray", tproxy_port: 5200'\'' >> hosts/client.rb && dotm apply --sudo --json'
+record a-tproxy-listeners root_guest a 'bash -s' <<'GUEST'
+set -euo pipefail
+systemctl is-active xray.service
+pid=$(systemctl show -p MainPID --value xray.service)
+ruby --disable-gems -rjson -e '
+    config = JSON.parse(File.read("/etc/xray/config.json"))
+    entry = config.fetch("inbounds").find { |item| item["tag"] == "all-in" }
+    abort "invalid TPROXY inbound" unless entry &&
+      entry.values_at("protocol", "listen", "port") == ["dokodemo-door", "0.0.0.0", 5200] &&
+      entry["settings"] == {"network" => "tcp,udp", "followRedirect" => true} &&
+      entry.dig("streamSettings", "sockopt", "tproxy") == "tproxy"
+'
+for transport in -t -u; do
+    ss -Hlnp "$transport" 'sport = :5200' | grep -F "pid=$pid,"
+done
+GUEST
+record b-target-only remote b "$target_only"
