@@ -97,6 +97,8 @@ age_identity = "/home/alice/.keys/interactive.key"
 
 命令行统一按以下退出码分类，便于脚本与自动化验收判定：
 
+<!-- #region cli-exit-code-table -->
+
 | 退出码 | 含义 |
 |---|---|
 | `0` | 成功完成（包括 `plan` 完整检查后发现待变更项，或 `apply` 存在“稍后决定”的删除候选但其余操作均成功）。 |
@@ -104,6 +106,8 @@ age_identity = "/home/alice/.keys/interactive.key"
 | `2` | 命令行参数错误、本地 TOML 配置无效或 Ruby 构建求值错误。 |
 | `3` | 预览不完整（如缺少必需权限、无法读取状态库或无法解开必要密文）。 |
 | `4` | 声明冲突、host 绑定冲突、包校验失败或敏感项授权过期需要 `rekey`。 |
+
+<!-- #endregion cli-exit-code-table -->
 
 批量执行多台主机时，所有主机成功返回 `0`；部分或全部失败时按严重程度返回对应非零码，并逐台输出结果。`plan --json` 与 `apply --json` 在标准输出写入单个 JSON 对象，顶层包含 `schema_version`、`command`、`hosts`（按逻辑 host 组织的数组，每项含 `host`、`status`、`exit_code`、`bundle_sha256`、`workspace_fingerprint`、`changes`、`delete_candidates`、`actions`、`incomplete_reasons`、`errors`）。诊断日志始终写入标准错误。 各 `delete_candidates` 条目包含最终路径、对象类型、预检指纹、本地修改提示和是否已有待决定记录。`apply` 在有撤回处置结果时同时列出 `withdrawal_results`。交互提示使用发起端终端，`--json` 的标准输出格式一致。
 

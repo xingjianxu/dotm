@@ -32,10 +32,14 @@ dotm import /etc/app/config common/app.rb --as etc-app-config
 
 ### 整目录导入和更新
 
+<!-- #region directory-import-example -->
+
 ```bash
 dotm import '~/.config/nvim' features/editor.rb --user alice \
   --exclude .git --exclude '*.swp' --exclude lua/local.lua
 ```
+
+<!-- #endregion directory-import-example -->
 
 默认配套目录为 `features/editor/nvim/`。使用 `--as` 可指定配套名。将 Ruby 声明和配套树一起提交到 Git。空叶目录（包括整棵空树）自动加入零字节 `.keep`。构建保留目录并跳过占位文件。
 

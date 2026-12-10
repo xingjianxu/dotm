@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - 'docs/site/**'
+      - 'docs/spec/**'
       - '.github/workflows/docs.yml'
   push:
     branches: [master]
