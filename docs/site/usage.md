@@ -1,0 +1,223 @@
+# 安装与部署
+
+本页介绍如何在不同机器上安装 dotm、组织配置仓库目录，以及如何把配置部署到本机或远程 Arch Linux 主机。
+
+如果你只想先用 5 分钟跑通一个最小例子，建议先看 [快速上手](./quickstart.md)。
+
+## 环境要求与安装
+
+根据机器承担的角色不同，需要准备的软件也不一样：
+
+| 机器角色 | 需要安装什么 | 说明 |
+| --- | --- | --- |
+| **管理机（发起部署）** | `dotm`、`ruby`（3.2+）、`ruby-erb` | 如果要通过 SSH 部署到其他机器，还需要 OpenSSH 客户端。 |
+| **纯远程目标机** | `dotm` 的 Arch 包、OpenSSH 服务端 | **不需要**安装 Ruby，也不需要克隆配置仓库。 |
+| **本机自管（两角合一）** | 以上全部 | 在同一台机器上编写配置并直接应用到本机。 |
+
+> [!NOTE]
+> 如果某台目标机需要通过 `aur_packages` 安装 AUR 软件包，该目标机还需要安装 `paru`，并准备一个可用的非 `root` 构建账号。
+
+### 在 Arch Linux 上构建并安装
+
+在已更新的 Arch Linux（`x86_64`）上，使用**普通用户账号**执行：
+
+```bash
+sudo pacman -S --needed base-devel git ruby ruby-erb
+git clone https://github.com/xingjianxu/dotm.git
+cd dotm/packaging/arch
+makepkg -si
+```
+
+安装完成后检查版本：
+
+```bash
+dotm --version
+ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
+```
+
+这个 Arch 包会自动完成以下初始化工作（见 [PKGBUILD](https://github.com/xingjianxu/dotm/blob/master/packaging/arch/PKGBUILD)）：
+- 安装可执行文件 `/usr/bin/dotm` 和 Fish 自动补全脚本。
+- 创建系统组 `dotm`。
+- 创建状态目录 `/var/lib/dotm`、锁文件 `/run/dotm/apply.lock`，并初始化状态数据库 `/var/lib/dotm/state.db`。
+
+### 安装到纯远程目标机
+
+把刚才在管理机构建出来的 `dotm-*.pkg.tar.zst` 复制到目标机，直接用 `pacman` 安装即可：
+
+```bash
+sudo pacman -U ./dotm-*.pkg.tar.zst
+```
+
+管理机和目标机请尽量保持同一版本的 dotm，避免新特性不兼容。构建工具和 Ruby 只需留在管理机。
+
+## 配置仓库目录结构
+
+一个典型的 dotm 配置仓库长这样：
+
+```text
+dotfiles/
+├── hosts.rb                        # 可选：覆盖 SSH 连接 IP
+├── hosts/
+│   ├── laptop.rb                   # 单文件写法的主机入口
+│   ├── laptop/                     # laptop 的配套文件、模板、密钥和密文
+│   │   ├── keys/
+│   │   │   ├── host.pub
+│   │   │   └── users/alice.pub
+│   │   └── secrets/
+│   │       ├── metadata.json
+│   │       └── host/demo.token.age
+│   └── server/
+│       └── host.rb                 # 目录写法的主机入口（与 server.rb 二选一）
+├── features/
+│   ├── tools.rb                    # 单文件写法的 feature
+│   └── editor/
+│       ├── feature.rb              # 目录写法的 feature（与 editor.rb 二选一）
+│       ├── settings.erb            # ERB 模板
+│       └── nvim/                   # 配套文件或整棵配置目录
+├── keys/
+│   └── admins/
+│       └── ops.pub                 # 可选：管理员公钥
+└── common/
+    └── keymaps.rb                  # 可选：拆分出来的普通 Ruby 片段（需手动加载）
+```
+
+### 单文件写法与目录写法
+
+主机、feature 和 module 的入口都支持两种等价写法，可以根据复杂度自由混用：
+
+- **主机入口**：`hosts/<名称>.rb` 或 `hosts/<名称>/host.rb`
+- **feature 入口**：`features/<名称>.rb` 或 `features/<名称>/feature.rb`
+- **module 入口**：`modules/<名称>.rb` 或 `modules/<名称>/module.rb`，配套文件放在 `modules/<名称>/`。通过 `use_module "名称"` 启用。
+
+需要注意两点：
+1. **同一个名称只能选一种写法**。如果 `hosts/lab.rb` 和 `hosts/lab/host.rb` 同时存在，构建时会报错提醒你只保留一份。
+2. **配套文件目录位置相同**。无论你写的是 `features/editor.rb` 还是 `features/editor/feature.rb`，里面的 `source:` 和 `template(...)` 都默认从 `features/editor/` 目录查找文件。所以前期可以先用单文件，以后文件变多时再改成目录写法，内部路径完全不用改。
+
+### dotm 如何定位配置仓库
+
+- 在配置仓库根目录或任意子目录下运行 `dotm` 时，它会自动向上查找包含 `hosts/` 或 `hosts.rb` 的目录作为当前工作区。
+- 如果想在系统的任意目录都能直接执行 `dotm`，可以设置一个默认仓库路径：
+
+```bash
+dotm config set repo /home/alice/dotfiles
+```
+
+> [!TIP]
+> 每次执行 `build`、`plan` 或 `apply` 时，dotm 都会直接读取磁盘上的当前文件——**未提交到 Git 的修改也会立即生效**，方便本地边改边测。
+
+## 本机主机名匹配与主机绑定
+
+当你省略 `--host` 参数直接在本机运行 `dotm plan` 或 `dotm apply` 时，dotm 需要决定“这台机器应该套用 `hosts/` 里的哪份配置”。
+
+这里涉及三个概念，按下面的逻辑配合工作：
+
+1. **首次部署前**：
+   - 默认直接使用当前系统的完整主机名（`uname -n`）作为配置名（逻辑主机名）。
+   - 如果你想给这台机器起一个不同于系统 hostname 的配置名（比如系统名叫 `archlinux`，但你想用 `hosts/lab.rb`），在首次 `apply` 之前运行一次：
+     ```bash
+     sudo dotm config set host lab
+     ```
+2. **首次 `apply` 时建立绑定**：
+   - 首次 `apply` 通过预检后、正式修改系统前，dotm 会把本次使用的逻辑主机名永久记录到 `/var/lib/dotm/state.db` 中。
+   - **绑定之后，即使你以后修改了操作系统的 hostname，这台机器依然沿用原配置，不会意外切换。**
+3. **防止误部署**：
+   - 一台机器同一时间只接受一个逻辑主机名管理。
+   - 如果本机已经绑定了 `lab`，无论是手动改错 `/etc/dotm/config.toml` 里的 `host`，还是从管理机误执行 `dotm apply --host workstation` 连到这台机器，dotm 都会在修改任何文件前报错停止，并列出冲突的两个名称。
+
+随时可以运行 `dotm config` 查看当前机器生效的配置名及其来源（是手动预设、已绑定，还是取自系统 hostname）。
+
+## 本机部署与按需提权
+
+日常在本机更新配置只需要两条命令：
+
+```bash
+dotm plan     # 预览变更（只读）
+dotm apply    # 自动打包、重新检查并应用变更
+```
+
+### 什么时候需要 `sudo`？
+
+dotm 在本机采用了**尽量少提权**的设计：
+
+- **`dotm apply`（本机自动按需提权）**：
+  - 如果你只需要修改自己家目录下的文件和用户级服务，**并且你的账号在 `dotm` 系统组中**，那么 `dotm apply` 全程免 `sudo` 直接完成。
+  - 如果本轮变更涉及 `/etc/`、安装软件包、管理系统服务、修改其他用户文件，或者你的账号不在 `dotm` 组（无法写 `/var/lib/dotm/state.db`），dotm 会在写入任何内容前说明原因，并自动调用 `sudo` 完成一次提权。
+  - 即使触发了 `sudo`，**读取配置仓库、执行 Ruby 代码和打包仍然以你的普通账号运行**，只有写入目标系统那一步才提权。
+- **`dotm plan`（默认不自动提权）**：
+  - 任意本地用户都可以不加 `sudo` 直接预览。
+  - 如果涉及需要 root 权限才能读取的系统文件或主机私钥，预览会提示不完整（退出码 `3`），此时显式加上 `dotm plan --sudo` 即可。
+
+如果你信任当前账号并希望平时改个人 dotfiles 时不再弹密码提示，可以把自己加入 `dotm` 组（重新登录后生效）：
+
+```bash
+sudo usermod -aG dotm "$(id -un)"
+```
+
+## 通过 SSH 部署到远程主机
+
+> [!IMPORTANT]
+> 只要命令行里带了 `--host <名称>`，dotm **一定会通过 SSH 连接目标**——即使 `<名称>` 碰巧就是本机的名字。操作本机请直接省略 `--host`。
+
+### 1. 准备 SSH 连接
+
+先在管理机的 `~/.ssh/config` 中配好目标主机的 SSH 别名（包括用户名、端口、密钥、跳板机等），并确认能直接连上且目标机已安装 `dotm`：
+
+```bash
+ssh lab dotm --version
+```
+
+如果你希望把目标机的 IP 地址跟着配置仓库一起维护，可以在仓库根目录创建可选的 `hosts.rb`：
+
+```ruby
+# hosts.rb
+host "lab", ip: "192.0.2.20"
+```
+
+这样 dotm 会用 `192.0.2.20` 覆盖连接地址，同时继续沿用 `~/.ssh/config` 中 `lab` 别名的用户名、端口和跳板机设置。
+
+### 2. 单机与批量部署
+
+```bash
+# 预览并部署单台远程主机
+dotm plan --host lab
+dotm apply --host lab
+
+# 需要 root 权限时，远程操作必须显式加上 --sudo
+dotm plan --host lab --sudo
+dotm apply --host lab --sudo
+
+# 同时预览或部署多台主机
+dotm plan --host lab --host workstation --sudo
+dotm apply --host lab --host workstation --sudo
+```
+
+关于远程部署的几点说明：
+- **远程提权**：通过 SSH 执行时，dotm 不会自动弹交互式 sudo 密码提示，而是通过 `sudo -n` 执行。因此加上 `--sudo` 时，目标机的 sudoers 策略需要允许该 SSH 登录账号非交互执行 `/usr/bin/dotm`。
+- **并发控制**：一次指定多个 `--host` 时，dotm 默认最多同时处理 4 台主机，并按你传入的顺序汇总结果。想改成逐台串行执行，可以运行 `dotm config set jobs 1`。
+- **远程首次绑定**：远程主机首次 `apply` 通过预检后，会自动绑定你在 `--host` 里指定的逻辑主机名。
+
+## 手动构建与复用配置包
+
+日常使用直接跑 `dotm plan` 和 `dotm apply` 就够了，它们会自动构建并缓存配置包。但在离线排查、审计包内容，或连续多步操作想明确复用同一份包时，也可以手动构建：
+
+```bash
+# 仅构建配置包，不连接目标机
+dotm build --host lab
+```
+
+`build` 会把 `.tar.zst` 配置包写入本地缓存目录（`$XDG_CACHE_HOME/dotm/bundles/`，默认 `~/.cache/dotm/bundles/`），并在标准输出打印一行 JSON，包含包路径和 SHA-256 摘要。
+
+随后可以把摘要或文件路径传给 `plan` 或 `apply`：
+
+```bash
+dotm plan --host lab --bundle "<SHA-256或包路径>"
+```
+
+部署前，dotm 会自动核对这份包是否仍然匹配你当前工作区的最新文件；只要期间你改过相关配置、模板或密钥，dotm 会拒绝复用旧包并提醒你重新构建。
+
+---
+
+接下来建议阅读：
+- [核心机制与安全保护](./how-it-works.md) — 了解自动备份、删除候选和配置合并规则
+- [Ruby DSL 编写指南](./ruby-api.md) — 开始编写你的完整配置
+- [常见场景与示例](./examples.md) — 参考多主机与系统服务的真实例子

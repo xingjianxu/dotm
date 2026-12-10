@@ -1,0 +1,82 @@
+import { defineConfig } from 'vitepress'
+
+export default defineConfig({
+  lang: 'zh-CN',
+  title: 'dotm',
+  description: 'dotm 的 Arch Linux 配置管理文档',
+  base: '/dotm/',
+  themeConfig: {
+    nav: [
+      { text: '快速上手', link: '/quickstart' },
+      { text: '命令行参考', link: '/cli' },
+    ],
+    sidebar: [
+      {
+        text: '入门与概念',
+        items: [
+          { text: '文档首页', link: '/' },
+          { text: '快速上手', link: '/quickstart' },
+          { text: '安装与部署', link: '/usage' },
+          { text: '核心机制与安全保护', link: '/how-it-works' },
+        ],
+      },
+      {
+        text: '编写与管理配置',
+        items: [
+          { text: 'Ruby DSL 编写指南', link: '/ruby-api' },
+          { text: '常见场景与示例', link: '/examples' },
+          { text: '导入现有配置', link: '/import' },
+          { text: '敏感配置与密钥管理', link: '/secrets' },
+        ],
+      },
+      {
+        text: '查询与排错',
+        items: [
+          { text: '命令行参考', link: '/cli' },
+          { text: '常见问题与故障排查', link: '/troubleshooting' },
+        ],
+      },
+    ],
+    outline: { label: '本页目录' },
+    docFooter: { prev: '上一页', next: '下一页' },
+    returnToTopLabel: '回到顶部',
+    sidebarMenuLabel: '文档导航',
+    darkModeSwitchLabel: '外观',
+    editLink: {
+      pattern: 'https://github.com/xingjianxu/dotm/edit/master/docs/site/:path',
+      text: '在 GitHub 上编辑此页',
+    },
+    socialLinks: [{ icon: 'github', link: 'https://github.com/xingjianxu/dotm' }],
+    search: {
+      provider: 'local',
+      options: {
+        miniSearch: {
+          options: {
+            // VitePress serializes this function for the browser as well.
+            tokenize: (text) => {
+              const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' })
+              return Array.from(segmenter.segment(text))
+                .filter((part) => part.isWordLike)
+                .map((part) => part.segment)
+            },
+          },
+          searchOptions: { combineWith: 'AND' },
+        },
+        translations: {
+          button: { buttonText: '搜索文档', buttonAriaLabel: '搜索文档' },
+          modal: {
+            displayDetails: '显示详细结果',
+            resetButtonTitle: '清空搜索',
+            backButtonTitle: '关闭搜索',
+            noResultsText: '找不到结果',
+            footer: {
+              selectText: '选择',
+              navigateText: '切换',
+              closeText: '关闭',
+            },
+          },
+        },
+      },
+    },
+  },
+})
