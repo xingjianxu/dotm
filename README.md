@@ -1,5 +1,7 @@
 # dotm
 
+**[dotm 用户文档站](https://xingjianxu.github.io/dotm/)** 收录快速上手、安装与部署、配置示例、命令行参考、Ruby DSL 指南，以及导入和敏感配置用法。
+
 dotm 用 Ruby 声明多台 Arch Linux 主机的软件和配置。把 Git 等独立配置写成 module，用 feature 组合常用场景，也可以从主机直接启用 module。发起端从当前工作区构建配置包，目标端对照实机状态预览和应用。配置可以在本机应用，也可以通过 SSH 分发。
 
 dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账号、systemd 服务和定时器、环境变量及 age 加密的敏感配置。
@@ -64,6 +66,5 @@ dotm import /etc/example/app.conf hosts/lab.rb --sudo
 
 ## 文档与反馈
 
-- [用户文档站](https://xingjianxu.github.io/dotm/) 收录使用指南、CLI、完整示例、Ruby API、导入与敏感配置。
 - 有问题或功能建议，可以[提交 Issue](https://github.com/xingjianxu/dotm/issues)。参与开发请从[设计索引](design.md)和[项目指南](AGENTS.md)开始。
 - 影响安装、部署、命令、配置声明或示例的改动，请在同一个 PR 更新 `docs/site/` 中受影响的用户文档。 [用户文档维护](AGENTS.md#维护用户文档)
