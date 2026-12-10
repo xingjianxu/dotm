@@ -145,7 +145,7 @@ impl Plan<'_> {
             }
             if decl.uncertain_secret
                 && !evaluation.declarations.iter().any(|active| {
-                    active.source.path == self.entry
+                    active.source.is_workspace_file(self.entry)
                         && active.source.line == decl.line as u64
                         && active.content.is_some()
                 })
@@ -159,7 +159,7 @@ impl Plan<'_> {
             already_declared |= same_file;
         }
         for declaration in &evaluation.declarations {
-            let owned = declaration.source.path == self.entry;
+            let owned = declaration.source.is_workspace_file(self.entry);
             let matches_target = self.matches(declaration, target, path);
             let fragments = match declaration.content.as_ref().map(|content| &content.data) {
                 Some(FileData::Sensitive { fragments }) => fragments.as_slice(),
@@ -175,7 +175,9 @@ impl Plan<'_> {
                 matches!(declaration.kind.as_str(), "file" | "directory" | "symlink");
             if !same_file
                 && (shares_secret
-                    || matches_target && applies_to_file && (owned || !fragments.is_empty()))
+                    || matches_target
+                        && applies_to_file
+                        && (owned || declaration.source.builtin || !fragments.is_empty()))
             {
                 return Err(Error::conflict(format!(
                     "{}:{}: secret import conflicts with an existing declaration",

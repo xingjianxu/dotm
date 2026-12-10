@@ -21,7 +21,7 @@ end
 module Dotm
   class EvaluationError < StandardError; end
 
-  Entry = Data.define(:path, :resources)
+  Entry = Data.define(:path, :resources, :name, :builtin)
   Modifier = Data.define(:kind, :value)
 
   class Template < String
@@ -119,39 +119,51 @@ module Dotm
     def initialize(evaluation)
       @evaluation = evaluation
       @calls = Hash.new { |hash, key| hash[key] = [] }
-      @entries = {}
       @dependencies = {}
     end
 
     def add(name, user, call)
-      @evaluation.validate_entry_name(name, "module")
-      @calls[[user, name.dup.freeze]] << call
-    rescue EvaluationError => error
-      raise EvaluationError, "#{location(call.site)}: #{error.message}"
+      entry = resolve(name, call.site)
+      @calls[[user, entry]] << call
     end
 
     def evaluate
       order = []
       active = {}
-      @calls.keys.sort_by { |user, name| [user ? 1 : 0, user.to_s, name] }.each do |key|
-        visit(key, @calls.fetch(key).first.site, active, order)
+      @calls.keys.sort_by { |user, entry| [user ? 1 : 0, user.to_s, entry.name] }.each do |key|
+        call = @calls.fetch(key).first
+        visit(key, call.site, active, order)
+      rescue EvaluationError => error
+        raise if call.feature_calls.empty?
+
+        sites = call.feature_calls.map { |feature| "  called at #{location(feature[:site])}" }
+        raise EvaluationError, ([error.message] + sites).join("\n")
       end
       origins = {}
       order.reverse_each do |key|
-        user, name = key
+        user, entry = key
+        name = entry.name
         calls = @calls.fetch(key)
         parents = calls.filter_map { |call| origins.fetch([user, call.parent]) if call.parent }
         origin = {
           name: name,
           user: user,
           calls: calls.map(&:origin),
+          ancestor_calls: parents.flat_map { |parent| parent[:calls].flat_map { |call|
+            [call[:site], *call[:feature_calls].map { |feature| feature[:site] }]
+          } + parent[:ancestor_calls] }.uniq,
           module_ancestors: parents.flat_map { |parent| [parent[:name], *parent[:module_ancestors]] }.uniq.sort,
           feature_ancestors: (calls.flat_map { |call| call.feature_calls.map { |feature| feature[:name] } } +
             parents.flat_map { |parent| parent[:feature_ancestors] }).uniq.sort
         }
-        origins[key] = origin
-        Context.new(@evaluation, @entries.fetch(key), [], user, {},
-          module_origin: origin, module_calls: calls, dependencies: @dependencies.fetch(key)).evaluate
+        origins[[user, name]] = origin
+        begin
+          Context.new(@evaluation, entry, [], user, {},
+            module_origin: origin, module_calls: calls, dependencies: @dependencies.fetch(key)).evaluate
+        rescue StandardError, ScriptError => error
+          sites = origin[:ancestor_calls] + calls.flat_map { |call| [call.site, *call.feature_calls.map { |feature| feature[:site] }] }
+          raise error.exception(([error.message] + sites.uniq.map { |site| "  called at #{location(site)}" }).join("\n"))
+        end
       end
     end
 
@@ -187,31 +199,39 @@ module Dotm
       value
     end
 
-    def visit(key, site, active, order)
-      if active.key?(key)
-        sites = active.values.drop(active.keys.index(key)) + [site]
-        raise EvaluationError, "module cycle: #{sites.map { |item| location(item) }.join(' -> ')} (#{key.last.inspect})"
-      end
-      return if @entries.key?(key)
-
-      user, name = key
-      active[key] = site
-      entry = @evaluation.unit_entry(name, "modules", "module")
-      @entries[key] = entry
-      @dependencies[key] = dependencies(entry)
-      @dependencies[key].each do |line, child|
-        visit([user, child], {path: entry.path, line: line}, active, order)
-      end
-      active.delete(key)
-      order << key
+    def resolve(name, site)
+      @evaluation.unit_entry(name, "modules", "module")
     rescue EvaluationError => error
       raise EvaluationError, "#{location(site)}: #{error.message}"
     end
 
+    def visit(key, site, active, order)
+      if active.key?(key)
+        sites = active.values.drop(active.keys.index(key)) + [site]
+        raise EvaluationError, "module cycle: #{sites.map { |item| location(item) }.join(' -> ')} (#{key.last.name.inspect})"
+      end
+      return if @dependencies.key?(key)
+
+      user, entry = key
+      active[key] = site
+      @dependencies[key] = dependencies(entry)
+      @dependencies[key].each do |line, child|
+        child_site = {path: entry.path, line: line}
+        visit([user, resolve(child, child_site)], child_site, active, order)
+      end
+      active.delete(key)
+      order << key
+    rescue EvaluationError, SyntaxError => error
+      raise EvaluationError, "#{location(site)}: #{error.message}"
+    end
+
     def dependencies(entry)
-      source = @evaluation.read(entry.path).dup.force_encoding(Encoding::UTF_8)
+      source = @evaluation.read(entry.path, builtin: entry.builtin).dup.force_encoding(Encoding::UTF_8)
       ast = Ripper.sexp(source, entry.path)
-      raise EvaluationError, "#{entry.path}: invalid Ruby module syntax" unless ast
+      unless ast
+        RubyVM::InstructionSequence.compile(source, entry.path)
+        raise EvaluationError, "#{entry.path}: invalid Ruby module syntax"
+      end
 
       direct = ast[1].filter_map do |statement|
         identifier, args = case statement[0]
@@ -231,7 +251,6 @@ module Dotm
         literal = args[1][0] if Array === args && args[0] == :args_add_block
         begin
           name = literal_name(source, literal)
-          @evaluation.validate_entry_name(name, "module")
         rescue EvaluationError => error
           raise EvaluationError, "#{entry.path}:#{line}: #{error.message}"
         end
@@ -311,12 +330,16 @@ module Dotm
 
     attr_reader :host, :workspace, :modules
 
-    def initialize(host, entry_path, missing_entry_path, mode, feature = nil, user = nil)
+    def initialize(host, entry_path, missing_entry_path, mode, builtin_root, feature = nil, user = nil)
       @host = host
-      @entry = Entry.new(entry_path, feature ? "features/#{feature}" : "hosts/#{host}")
+      @entry = Entry.new(entry_path, feature ? "features/#{feature}" : "hosts/#{host}", feature || host, false)
       @initial_user = user
       @initial_calls = feature ? [{name: feature, site: {path: entry_path, line: 1}, order: 0}] : []
       @active_features = {}
+      @unit_entries = {}
+      @builtin_root = File.realpath(builtin_root) unless builtin_root.empty?
+      @builtin_index = @builtin_root ? JSON.parse(File.binread(File.join(@builtin_root, "index.json"))) : {}
+      @builtin_definitions = {}
       @modules = Modules.new(self)
       @inspect_imports = mode == "import"
       @workspace = Dir.pwd
@@ -339,39 +362,71 @@ module Dotm
         declarations: @declarations,
         active_features: @active_features.keys,
         authorizations: @authorizations,
-        inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort, reusable: reusable}
+        inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort,
+          builtin_definitions: @builtin_definitions, reusable: reusable}
       }
     end
 
     def feature_entry(name)
       entry = unit_entry(name, "features", "feature")
-      @active_features[name.dup.freeze] = true
+      @active_features[entry.name] = true
       entry
     end
 
-    def validate_entry_name(name, kind)
-      unless name.is_a?(String) && !name.empty? && !name.include?("/") &&
+    def unit_entry(request, collection, kind)
+      explicit = String === request && request.start_with?("builtin/")
+      name = explicit ? request.delete_prefix("builtin/") : request
+      unless String === name && !name.empty? && !name.include?("/") &&
           !name.include?("\0") && ![".", ".."].include?(name)
-        raise EvaluationError, "invalid #{kind} name: #{name.inspect}"
+        raise EvaluationError, "invalid #{kind} name: #{request.inspect}"
       end
+
+      key = [collection, request.dup.freeze]
+      @unit_entries[key] ||= resolve_entry(name, collection, kind, explicit)
     end
 
-    def unit_entry(name, collection, kind)
-      validate_entry_name(name, kind)
+    def resolve_entry(name, collection, kind, explicit)
       resources = "#{collection}/#{name}"
       candidates = ["#{resources}.rb", "#{resources}/#{kind}.rb"]
-      present = candidates.select { |path| present?(path) }
-      case present.size
-      when 0
-        raise EvaluationError, "no #{kind} #{name.inspect}; checked #{candidates.join(' and ')}"
-      when 2
-        raise EvaluationError, "two entries for #{kind} #{name.inspect}: #{candidates.join(' and ')}"
+      unless explicit
+        present = candidates.select { |path| present?(path) }
+        if present.size == 2
+          raise EvaluationError, "two entries for #{kind} #{name.inspect}: #{candidates.join(' and ')}"
+        end
+        return Entry.new(present.first, resources, name.dup.freeze, false) unless present.empty?
       end
-      Entry.new(present.first, resources)
+
+      entry = "builtin/#{candidates.last}"
+      digest = @builtin_index[entry]
+      @builtin_definitions[entry] = digest
+      if digest
+        return Entry.new(entry, "builtin/#{resources}", "builtin/#{name}".freeze, true)
+      end
+      checked = explicit ? entry : [*candidates, entry].join(" and ")
+      raise EvaluationError, "no #{kind} #{(explicit ? "builtin/#{name}" : name).inspect}; checked #{checked}"
+    end
+
+    def builtin_location?(path)
+      @builtin_root && path.start_with?("#{@builtin_root}/")
+    end
+
+    def logical_path(path)
+      return path.delete_prefix("#{@builtin_root}/") if builtin_location?(path)
+      return File.absolute_path(path, @workspace).delete_prefix("#{@workspace}/") if path.end_with?(".rb")
+
+      path
+    end
+
+    def logical_message(message)
+      @builtin_root ? message.gsub("#{@builtin_root}/", "") : message
+    end
+
+    def physical_path(path, builtin)
+      File.join(builtin ? @builtin_root : @workspace, path)
     end
 
     def present?(path)
-      return true if @file_bytes.key?(path)
+      return true if @file_bytes.key?([false, path])
       return false if @missing_paths.key?(path)
 
       File.lstat(File.join(@workspace, path))
@@ -379,23 +434,33 @@ module Dotm
     rescue Errno::ENOENT, Errno::ENOTDIR
       @missing_paths[path] = true
       false
+    rescue SystemCallError => error
+      raise EvaluationError, "cannot check #{path}: #{error.message}"
     end
 
-    def read(path)
-      @file_bytes.fetch(path) do
-        absolute = File.join(@workspace, path)
+    def read(path, builtin: false)
+      @file_bytes.fetch([builtin, path]) do
+        absolute = physical_path(path, builtin)
+        if builtin
+          # A direct read through a link must stay inside the definition whose
+          # digest is tracked. Recursive sources keep the link text instead.
+          definition = physical_path(path.split("/").first(3).join("/"), true)
+          unless File.realpath(absolute).start_with?("#{definition}/")
+            raise EvaluationError, "input link leaves #{logical_path(definition)}: #{path}"
+          end
+        end
         raise EvaluationError, "not a regular input file: #{path}" unless File.stat(absolute).file?
 
         bytes = File.binread(absolute).freeze
-        @read_files[path] = Digest::SHA256.hexdigest(bytes)
-        @file_bytes[path] = bytes
+        @read_files[path] = Digest::SHA256.hexdigest(bytes) unless builtin
+        @file_bytes[[builtin, path]] = bytes
       rescue SystemCallError => error
-        raise EvaluationError, "cannot read #{path}: #{error.message}"
+        raise EvaluationError, "cannot read #{path}: #{logical_message(error.message)}"
       end
     end
 
-    def source_bytes(path)
-      @inspect_imports ? "".b : read(path)
+    def source_bytes(path, builtin:)
+      @inspect_imports ? "".b : read(path, builtin: builtin)
     end
 
     def resource_path(resources, name)
@@ -1049,14 +1114,14 @@ module Dotm
       raise EvaluationError, "module entries cannot enable features" if @module_origin
 
       site = source_location
-      call = @evaluation.feature_call(name, site)
+      entry = @evaluation.feature_entry(name)
+      call = @evaluation.feature_call(entry.name, site)
       calls = @feature_calls + [call]
-      if @feature_calls.any? { |ancestor| ancestor[:name] == name }
-        trace = calls.map { |item| "#{item[:name]} (#{item[:site].values.join(':')})" }
+      if @feature_calls.any? { |ancestor| ancestor[:name] == entry.name }
+        trace = calls.map { |item| "#{item[:name]} (#{item[:site].values_at(:path, :line).join(':')})" }
         raise EvaluationError, "feature cycle: #{trace.join(' -> ')}"
       end
 
-      entry = @evaluation.feature_entry(name)
       Context.new(@evaluation, entry, calls, target_user, arguments).evaluate
     end
 
@@ -1294,7 +1359,7 @@ module Dotm
       body = if !source.equal?(UNSET)
         resource, priority = priority_value(source)
         resource = @evaluation.resource_path(source_directory, resource)
-        file_content(@evaluation.source_bytes(resource), {kind: "source", path: resource}, priority)
+        file_content(@evaluation.source_bytes(resource, builtin: @entry.builtin), {kind: "source", path: resource}, priority)
       elsif !content.equal?(UNSET)
         value, priority = priority_value(content)
         if OpaqueContent === value
@@ -1344,7 +1409,7 @@ module Dotm
         end
         attributes[:exclude] = exclude
       end
-      declare("directory_tree", [path, resource, priority], attributes)
+      declare("directory_tree", [path, resource, priority, @entry.builtin], attributes)
     end
 
     def symlink(path, to:, **attributes)
@@ -1354,7 +1419,7 @@ module Dotm
 
     def template(name)
       path = @evaluation.resource_path(@entry.resources, name)
-      erb = TemplateERB.new(@evaluation.read(path).dup.force_encoding(Encoding::UTF_8))
+      erb = TemplateERB.new(@evaluation.read(path, builtin: @entry.builtin).dup.force_encoding(Encoding::UTF_8))
       erb.filename = path
       output = erb.result(binding).parts
       if output.any? { |part| Hash === part }
@@ -1553,7 +1618,7 @@ module Dotm
     end
 
     def evaluate_file(path)
-      code = @evaluation.read(path).dup.force_encoding(Encoding::UTF_8)
+      code = @evaluation.read(path, builtin: @entry.builtin).dup.force_encoding(Encoding::UTF_8)
       instance_eval(code, path, 1)
     end
 
@@ -1593,15 +1658,14 @@ module Dotm
 
     def source_location
       location = caller_locations.find { |frame| frame.path != __FILE__ }
-      path = location.path
-      if path.end_with?(".rb")
-        absolute = File.absolute_path(path, @evaluation.workspace)
-        path = absolute.delete_prefix("#{@evaluation.workspace}/")
-      end
-      {path: path, line: location.lineno}
+      site = {path: @evaluation.logical_path(location.path), line: location.lineno}
+      site[:builtin] = true if @entry.builtin && site[:path].start_with?("#{@entry.resources}/")
+      site
     end
 
     def source_directory
+      return @entry.resources if @entry.builtin
+
       path = source_location[:path]
       return @entry.resources unless path.end_with?(".rb") && !path.start_with?("/")
       return path.delete_suffix(".rb") if %r{\A(?:hosts|features|modules)/[^/]+\.rb\z}.match?(path)
@@ -1637,14 +1701,14 @@ end
 
 begin
   require "digest/sha2"
-  evaluation = Dotm::Evaluation.new(*ARGV).run
-  protocol.puts JSON.generate(status: "success", evaluation: evaluation)
+  evaluation = Dotm::Evaluation.new(*ARGV)
+  protocol.puts JSON.generate(status: "success", evaluation: evaluation.run)
 rescue StandardError, ScriptError => error
   locations = error.backtrace_locations.to_a
     .reject { |frame| frame.path == __FILE__ || frame.path.start_with?("<internal:") }
     .map { |frame| "#{frame.path}:#{frame.lineno}" }
     .uniq
   diagnostic = ([error.message] + locations.map { |location| "  at #{location}" }).join("\n")
-  protocol.puts JSON.generate(status: "error", diagnostic: diagnostic)
+  protocol.puts JSON.generate(status: "error", diagnostic: evaluation ? evaluation.logical_message(diagnostic) : diagnostic)
   exit 2
 end
