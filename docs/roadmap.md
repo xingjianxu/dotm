@@ -35,6 +35,7 @@
 | [#79 统一并优化 Ruby DSL 设计与文档](https://github.com/xingjianxu/dotm/issues/79) | [#69](https://github.com/xingjianxu/dotm/issues/69)、[#70](https://github.com/xingjianxu/dotm/issues/70)、[#75](https://github.com/xingjianxu/dotm/issues/75)、[#77](https://github.com/xingjianxu/dotm/issues/77) |
 | [#81 内置 SSH 客户端、账号授权公钥与 sshd 配置模块](https://github.com/xingjianxu/dotm/issues/81) | [#17](https://github.com/xingjianxu/dotm/issues/17)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#77](https://github.com/xingjianxu/dotm/issues/77)、[#79](https://github.com/xingjianxu/dotm/issues/79) |
 | [#83 将用户级 SSH 内置模块收拢为 builtin/ssh](https://github.com/xingjianxu/dotm/issues/83) | [#81](https://github.com/xingjianxu/dotm/issues/81) |
+| [#86 支持为 module 与 feature 声明固有 scope 并统一系统专用 systemd 作用域推断](https://github.com/xingjianxu/dotm/issues/86) | [#79](https://github.com/xingjianxu/dotm/issues/79)、[#83](https://github.com/xingjianxu/dotm/issues/83) |
 
 ## Arch 系统资源
 

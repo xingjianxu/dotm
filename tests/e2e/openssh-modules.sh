@@ -111,9 +111,7 @@ use_module "ssh", authorized_keys: [$(printf '"%s"' "$(cat "$keys/login.pub")")]
 for_user "runner" do
   use_module "ssh", authorized_keys: [$(printf '"%s"' "$(cat "$run/current/runner.pub")")]
 end
-for_system do
-  use_module "builtin/sshd", ports: [22, $port]$*
-end
+use_module "builtin/sshd", ports: [22, $port]$*
 RUBY
 }
 login() {

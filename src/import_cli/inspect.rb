@@ -149,6 +149,8 @@ class ImportDeclarations
       positional = arguments(args)
       if name == :default_user && !conditional
         @default_user = string(positional.first)
+      elsif name == :scope && !conditional
+        nil
       elsif [:file, :directory, :symlink].include?(name)
         options = keywords(positional.last)
         path = string(positional.first)

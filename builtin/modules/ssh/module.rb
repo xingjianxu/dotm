@@ -1,9 +1,9 @@
+scope :user
+
 param :identity_file
 param :identity_secret
 param :hosts, merge: :by_key, default: {}
 param :authorized_keys
-
-raise "ssh requires a target user; use builtin/sshd for the system SSH daemon" unless target_user
 
 path_argument = lambda do |path, label|
   unless path.is_a?(String) && path.match?(%r{\A(?:~/|/)[^[:cntrl:]"\\]+\z}) && !path.include?('${')

@@ -139,7 +139,7 @@ module Dotm
     end
   end
 
-  ModuleCall = Data.define(:site, :feature_calls, :parent, :arguments) do
+  ModuleCall = Data.define(:site, :feature_calls, :parent, :parent_user, :arguments) do
     def host?
       parent.nil? && feature_calls.empty?
     end
@@ -156,9 +156,14 @@ module Dotm
       @dependencies = {}
     end
 
-    def add(name, user, call)
+    def add(name, user, call, explicit_for_user: nil)
       entry = resolve(name, call.site)
-      @calls[[user, entry]] << call
+      analysis = @evaluation.unit_analysis(entry, "module", call.site, feature_calls: call.feature_calls)
+      resolved_user = @evaluation.resolve_unit_user(
+        "module", entry, analysis[:scope], user, call.site,
+        explicit_for_user: explicit_for_user, feature_calls: call.feature_calls
+      )
+      @calls[[resolved_user, entry]] << call
     end
 
     def evaluate
@@ -178,7 +183,7 @@ module Dotm
         user, entry = key
         name = entry.name
         calls = @calls.fetch(key)
-        parents = calls.filter_map { |call| origins.fetch([user, call.parent]) if call.parent }
+        parents = calls.filter_map { |call| origins.fetch([call.parent_user, call.parent]) if call.parent }
         origin = {
           name: name,
           user: user,
@@ -192,8 +197,10 @@ module Dotm
         }
         origins[[user, name]] = origin
         begin
+          analysis = @evaluation.unit_analysis(entry, "module")
           Context.new(@evaluation, entry, [], user, {},
-            module_origin: origin, module_calls: calls, dependencies: @dependencies.fetch(key)).evaluate
+            module_origin: origin, module_calls: calls, dependencies: @dependencies.fetch(key),
+            unit_scope: analysis[:scope]).evaluate
         rescue StandardError, ScriptError => error
           sites = origin[:ancestor_calls] + calls.flat_map { |call| [call.site, *call.feature_calls.map { |feature| feature[:site] }] }
           raise error.exception(([error.message] + sites.uniq.map { |site| "  called at #{location(site)}" }).join("\n"))
@@ -248,10 +255,14 @@ module Dotm
 
       user, entry = key
       active[key] = site
-      @dependencies[key] = dependencies(entry)
+      analysis = @evaluation.unit_analysis(entry, "module")
+      @dependencies[key] = analysis[:dependencies]
       @dependencies[key].each do |line, child|
         child_site = {path: entry.path, line: line}
-        visit([user, resolve(child, child_site)], child_site, active, order)
+        child_entry = resolve(child, child_site)
+        child_analysis = @evaluation.unit_analysis(child_entry, "module", child_site)
+        child_user = @evaluation.resolve_unit_user("module", child_entry, child_analysis[:scope], user, child_site)
+        visit([child_user, child_entry], child_site, active, order)
       end
       active.delete(key)
       order << key
@@ -259,93 +270,8 @@ module Dotm
       raise EvaluationError, "#{location(site)}: #{error.message}"
     end
 
-    def dependencies(entry)
-      source = @evaluation.read(entry.path, builtin: entry.builtin).dup.force_encoding(Encoding::UTF_8)
-      ast = Ripper.sexp(source, entry.path)
-      unless ast
-        RubyVM::InstructionSequence.compile(source, entry.path)
-        raise EvaluationError, "#{entry.path}: invalid Ruby module syntax"
-      end
-
-      direct = ast[1].filter_map do |statement|
-        identifier, args = case statement[0]
-        when :command
-          statement[1, 2]
-        when :command_call
-          statement[3, 2] if self_receiver?(statement[1])
-        when :method_add_arg
-          call = statement[1]
-          identifier = call[1] if call[0] == :fcall
-          identifier = call[3] if call[0] == :call && self_receiver?(call[1])
-          [identifier, statement[2][1]]
-        end
-        next unless identifier && identifier[1] == "use_module"
-
-        line = identifier[2][0]
-        literal = args[1][0] if Array === args && args[0] == :args_add_block
-        begin
-          name = literal_name(source, literal)
-        rescue EvaluationError => error
-          raise EvaluationError, "#{entry.path}:#{line}: #{error.message}"
-        end
-        [identifier[2], name]
-      end
-      check_calls(ast, entry.path, direct.map(&:first))
-      direct.map { |(line, _), name| [line, name] }
-    end
-
-    def self_receiver?(node)
-      node[0] == :var_ref && node[1][0, 2] == [:@kw, "self"]
-    end
-
-    def literal_name(source, node)
-      if Array === node
-        case node[0]
-        when :paren
-          return literal_name(source, node[1].first) if node[1]&.length == 1
-        when :string_concat
-          return literal_name(source, node[1]) + literal_name(source, node[2])
-        when :string_literal
-          content = node[1].drop(1)
-          if content.all? { |token| token[0] == :@tstring_content }
-            value = content.map { |token| token[1] }.join
-            return value unless value.include?("\\")
-
-            return escaped_literal_name(source, content)
-          end
-        end
-      end
-      raise EvaluationError, "use_module requires a literal module name"
-    end
-
-    def escaped_literal_name(source, content)
-      tokens = Ripper.lex(source)
-      first = tokens.index { |position, kind| position == content.first[2] && kind == :on_tstring_content }
-      last = tokens.index { |position, kind| position == content.last[2] && kind == :on_tstring_content }
-      unless first && first > 0 && last && tokens[first - 1][1] == :on_tstring_beg &&
-          tokens[last + 1]&.[](1) == :on_tstring_end
-        raise EvaluationError, "use_module requires an inline literal module name"
-      end
-
-      # The parser already verified this literal has no embedded expressions.
-      eval(tokens[(first - 1)..(last + 1)].map { |part| part[2] }.join, TOPLEVEL_BINDING)
-    end
-
-    def check_calls(node, path, allowed)
-      return unless Array === node
-
-      identifier = case node[0]
-      when :command, :fcall, :vcall then node[1]
-      when :command_call, :call then node[3] if self_receiver?(node[1])
-      end
-      if Array === identifier && identifier[1] == "use_module" && !allowed.include?(identifier[2])
-        raise EvaluationError, "#{path}:#{identifier[2][0]}: use_module must be a top-level call in a module entry"
-      end
-      node.each { |child| check_calls(child, path, allowed) }
-    end
-
     def location(site)
-      "#{site[:path]}:#{site[:line]}"
+      @evaluation.format_location(site)
     end
   end
 
@@ -371,6 +297,7 @@ module Dotm
       @initial_calls = feature ? [{name: feature, site: {path: entry_path, line: 1}, order: 0}] : []
       @active_features = {}
       @unit_entries = {}
+      @unit_analyses = {}
       @builtin_root = File.realpath(builtin_root) unless builtin_root.empty?
       @builtin_index = @builtin_root ? JSON.parse(File.binread(File.join(@builtin_root, "index.json"))) : {}
       @builtin_definitions = {}
@@ -387,7 +314,15 @@ module Dotm
 
     def run
       reusable = track_external_inputs do
-        Context.new(self, @entry, @initial_calls, @initial_user).evaluate
+        if @initial_calls.empty?
+          Context.new(self, @entry, @initial_calls, @initial_user).evaluate
+        else
+          analysis = unit_analysis(@entry, "feature")
+          resolved_user = resolve_unit_user(
+            "feature", @entry, analysis[:scope], @initial_user, @initial_calls.first[:site]
+          )
+          Context.new(self, @entry, @initial_calls, resolved_user, {}, unit_scope: analysis[:scope]).evaluate
+        end
         modules.evaluate
       end
       {
@@ -550,7 +485,183 @@ module Dotm
       @declarations << declaration
     end
 
+    def format_location(site)
+      "#{site[:path]}:#{site[:line]}"
+    end
+
+    def unit_analysis(entry, kind, site = nil, feature_calls: [])
+      key = [entry.builtin, entry.path]
+      @unit_analyses[key] ||= analyze_unit(entry, kind)
+    rescue EvaluationError, SyntaxError => error
+      raise unless site
+
+      message = "#{format_location(site)}: #{error.message}"
+      sites = feature_calls.map { |feature| "  called at #{format_location(feature[:site])}" }
+      raise EvaluationError, ([message] + sites).join("\n")
+    end
+
+    def resolve_unit_user(kind, entry, unit_scope, user, site, explicit_for_user: nil, feature_calls: [])
+      return user if unit_scope.nil?
+
+      case unit_scope[:value]
+      when :system
+        if explicit_for_user
+          STDERR.puts "warning: #{format_location(site)}: #{kind} #{entry.name.inspect} declares scope :system (at #{entry.path}:#{unit_scope[:line]}); ignoring for_user #{explicit_for_user.inspect} and evaluating in system scope"
+        end
+        nil
+      when :user
+        if user.nil?
+          message = "#{format_location(site)}: #{kind} #{entry.name.inspect} requires a target user (declared scope :user at #{entry.path}:#{unit_scope[:line]})"
+          sites = feature_calls.map { |feature| "  called at #{format_location(feature[:site])}" }
+          raise EvaluationError, ([message] + sites).join("\n")
+        end
+        user
+      else
+        raise EvaluationError, "invalid unit scope #{unit_scope[:value].inspect}"
+      end
+    end
+
     private
+
+    def analyze_unit(entry, kind)
+      source = read(entry.path, builtin: entry.builtin).dup.force_encoding(Encoding::UTF_8)
+      ast = Ripper.sexp(source, entry.path)
+      unless ast
+        RubyVM::InstructionSequence.compile(source, entry.path)
+        raise EvaluationError, "#{entry.path}: invalid Ruby #{kind} syntax"
+      end
+
+      direct_modules = []
+      unit_scope = nil
+      scope_position = nil
+
+      ast[1].each do |statement|
+        identifier, args = top_level_call(statement)
+        next unless identifier
+
+        case identifier[1]
+        when "scope"
+          line = identifier[2][0]
+          unless Array === args && args[0] == :args_add_block && args[2] == false &&
+              Array === args[1] && args[1].length == 1
+            raise EvaluationError, "#{entry.path}:#{line}: scope requires a single literal :system or :user argument"
+          end
+          begin
+            value = literal_scope(args[1][0])
+          rescue EvaluationError => error
+            raise EvaluationError, "#{entry.path}:#{line}: #{error.message}"
+          end
+          if unit_scope
+            raise EvaluationError, "#{entry.path}:#{line}: duplicate scope declaration"
+          end
+          scope_position = identifier[2]
+          unit_scope = {value: value, line: line}
+        when "use_module"
+          next unless kind == "module"
+
+          line = identifier[2][0]
+          literal = args[1][0] if Array === args && args[0] == :args_add_block
+          begin
+            name = literal_name(source, literal)
+          rescue EvaluationError => error
+            raise EvaluationError, "#{entry.path}:#{line}: #{error.message}"
+          end
+          direct_modules << [identifier[2], name]
+        end
+      end
+
+      check_unit_calls(ast, entry.path, kind, direct_modules.map(&:first), scope_position)
+      {
+        scope: unit_scope,
+        dependencies: direct_modules.map { |(line, _), name| [line, name] }
+      }
+    end
+
+    def top_level_call(statement)
+      return nil unless Array === statement
+
+      case statement[0]
+      when :command
+        statement[1, 2]
+      when :command_call
+        statement[3, 2] if self_receiver?(statement[1])
+      when :method_add_arg
+        call = statement[1]
+        identifier = call[1] if call[0] == :fcall
+        identifier = call[3] if call[0] == :call && self_receiver?(call[1]) && Array === call[3]
+        [identifier, statement[2][1]]
+      end
+    end
+
+    def self_receiver?(node)
+      Array === node && node[0] == :var_ref && node[1][0, 2] == [:@kw, "self"]
+    end
+
+    def literal_scope(node)
+      if Array === node
+        case node[0]
+        when :paren
+          return literal_scope(node[1].first) if node[1]&.length == 1
+        when :symbol_literal
+          symbol = node[1]
+          if Array === symbol && symbol[0] == :symbol && Array === symbol[1] && symbol[1][0] == :@ident
+            name = symbol[1][1]
+            return name.to_sym if name == "system" || name == "user"
+          end
+        end
+      end
+      raise EvaluationError, "scope requires a single literal :system or :user argument"
+    end
+
+    def literal_name(source, node)
+      if Array === node
+        case node[0]
+        when :paren
+          return literal_name(source, node[1].first) if node[1]&.length == 1
+        when :string_concat
+          return literal_name(source, node[1]) + literal_name(source, node[2])
+        when :string_literal
+          content = node[1].drop(1)
+          if content.all? { |token| token[0] == :@tstring_content }
+            value = content.map { |token| token[1] }.join
+            return value unless value.include?("\\")
+
+            return escaped_literal_name(source, content)
+          end
+        end
+      end
+      raise EvaluationError, "use_module requires a literal module name"
+    end
+
+    def escaped_literal_name(source, content)
+      tokens = Ripper.lex(source)
+      first = tokens.index { |position, kind| position == content.first[2] && kind == :on_tstring_content }
+      last = tokens.index { |position, kind| position == content.last[2] && kind == :on_tstring_content }
+      unless first && first > 0 && last && tokens[first - 1][1] == :on_tstring_beg &&
+          tokens[last + 1]&.[](1) == :on_tstring_end
+        raise EvaluationError, "use_module requires an inline literal module name"
+      end
+
+      # The parser already verified this literal has no embedded expressions.
+      eval(tokens[(first - 1)..(last + 1)].map { |part| part[2] }.join, TOPLEVEL_BINDING)
+    end
+
+    def check_unit_calls(node, path, kind, allowed_modules, allowed_scope)
+      return unless Array === node
+
+      identifier = case node[0]
+      when :command, :fcall, :vcall then node[1]
+      when :command_call, :call then node[3] if self_receiver?(node[1])
+      end
+      if Array === identifier
+        if kind == "module" && identifier[1] == "use_module" && !allowed_modules.include?(identifier[2])
+          raise EvaluationError, "#{path}:#{identifier[2][0]}: use_module must be a top-level call in a module entry"
+        elsif identifier[1] == "scope" && identifier[2] != allowed_scope
+          raise EvaluationError, "#{path}:#{identifier[2][0]}: scope must be a top-level call in a #{kind} entry"
+        end
+      end
+      node.each { |child| check_unit_calls(child, path, kind, allowed_modules, allowed_scope) }
+    end
 
     def track_external_inputs
       reusable = true
@@ -1172,11 +1283,11 @@ module Dotm
       @context.__send__(:declare_systemd_timer, name, scope: scope, enabled: enabled, &block)
     end
 
-    def mount(where, scope: @scope.nil? ? :system : @scope, enabled: Context::UNSET, &block)
+    def mount(where, scope: @scope, enabled: Context::UNSET, &block)
       @context.__send__(:declare_systemd_mount, where, scope: scope, enabled: enabled, &block)
     end
 
-    def automount(where, scope: @scope.nil? ? :system : @scope, enabled: Context::UNSET, &block)
+    def automount(where, scope: @scope, enabled: Context::UNSET, &block)
       @context.__send__(:declare_systemd_automount, where, scope: scope, enabled: enabled, &block)
     end
 
@@ -1207,7 +1318,7 @@ module Dotm
     attr_reader :params
 
     def initialize(evaluation, entry, feature_calls = [], user = nil, arguments = {},
-      module_origin: nil, module_calls: [], dependencies: [])
+      module_origin: nil, module_calls: [], dependencies: [], unit_scope: nil)
       @evaluation = evaluation
       @entry = entry
       @feature_calls = feature_calls
@@ -1218,12 +1329,18 @@ module Dotm
       @module_origin = module_origin
       @module_calls = module_calls
       @dependencies = dependencies.dup
+      @unit_scope = unit_scope
+      @unit_scope_executed = false
       @include_stack = [entry.path]
       @params = {}
     end
 
     def evaluate
       evaluate_file(@entry.path)
+
+      if @unit_scope && !@unit_scope_executed
+        raise EvaluationError, "#{@entry.path}:#{@unit_scope[:line]}: scope #{@unit_scope[:value].inspect} must execute once"
+      end
 
       if @module_origin
         unless @dependencies.empty?
@@ -1252,6 +1369,16 @@ module Dotm
       return nil if @system_override
 
       @user_override || @default_user
+    end
+
+    def scope(value = UNSET)
+      site = source_location
+      unless @unit_scope && site[:path] == @entry.path && site[:line] == @unit_scope[:line] &&
+          value == @unit_scope[:value] && !@unit_scope_executed && !block_given?
+        raise EvaluationError, "scope must be a top-level call in a module or feature entry"
+      end
+      @unit_scope_executed = true
+      nil
     end
 
     def default_user(user)
@@ -1321,8 +1448,10 @@ module Dotm
         @dependencies.delete_at(dependency)
       end
       snapshot = arguments.to_h { |key, value| [key, snapshot_parameter(value)] }
-      call = ModuleCall.new(site, @feature_calls, @module_origin&.fetch(:name), snapshot)
-      @evaluation.modules.add(name, target_user, call)
+      call = ModuleCall.new(
+        site, @feature_calls, @module_origin&.fetch(:name), @module_origin&.fetch(:user), snapshot
+      )
+      @evaluation.modules.add(name, target_user, call, explicit_for_user: @user_override)
     end
 
     def use_feature(name, **arguments)
@@ -1337,7 +1466,12 @@ module Dotm
         raise EvaluationError, "feature cycle: #{trace.join(' -> ')}"
       end
 
-      Context.new(@evaluation, entry, calls, target_user, arguments).evaluate
+      analysis = @evaluation.unit_analysis(entry, "feature", site, feature_calls: @feature_calls)
+      resolved_user = @evaluation.resolve_unit_user(
+        "feature", entry, analysis[:scope], target_user, site,
+        explicit_for_user: @user_override, feature_calls: @feature_calls
+      )
+      Context.new(@evaluation, entry, calls, resolved_user, arguments, unit_scope: analysis[:scope]).evaluate
     end
 
     def include_file(path)
@@ -1655,11 +1789,16 @@ module Dotm
       name.dup
     end
 
-    def declare_systemd_mount(where, scope: :system, enabled: UNSET, &block)
-      raise EvaluationError, "systemd.mount requires scope: :system" unless scope == :system
+    def declare_systemd_mount(where, scope: nil, enabled: UNSET, &block)
+      unless scope.nil? || scope == :system
+        raise EvaluationError, "systemd.mount requires scope: :system"
+      end
       raise EvaluationError, "systemd.mount definition requires a block" unless block
 
       unit_name = mount_unit_name(where, "mount")
+      if scope.nil? && @user_override
+        STDERR.puts "warning: #{@evaluation.format_location(source_location)}: systemd.mount #{where.inspect} is system-only; ignoring for_user #{@user_override.inspect} and using scope :system"
+      end
       definition = MountDefinition.new(self, where)
       definition.instance_eval(&block)
       body = file_content(definition.render, {kind: "literal"}, "normal")
@@ -1668,11 +1807,16 @@ module Dotm
       unit_name
     end
 
-    def declare_systemd_automount(where, scope: :system, enabled: UNSET, &block)
-      raise EvaluationError, "systemd.automount requires scope: :system" unless scope == :system
+    def declare_systemd_automount(where, scope: nil, enabled: UNSET, &block)
+      unless scope.nil? || scope == :system
+        raise EvaluationError, "systemd.automount requires scope: :system"
+      end
       raise EvaluationError, "systemd.automount definition requires a block" unless block
 
       unit_name = mount_unit_name(where, "automount")
+      if scope.nil? && @user_override
+        STDERR.puts "warning: #{@evaluation.format_location(source_location)}: systemd.automount #{where.inspect} is system-only; ignoring for_user #{@user_override.inspect} and using scope :system"
+      end
       definition = AutomountDefinition.new(self, where)
       definition.instance_eval(&block)
       body = file_content(definition.render, {kind: "literal"}, "normal")
@@ -1839,11 +1983,21 @@ module Dotm
       name.rpartition(".").last
     end
 
-    def resolve_systemd_scope(suffix, scope, label)
-      resolved = scope.nil? ? (target_user ? :user : :system) : scope
-      if SYSTEM_ONLY_UNIT_TYPES.include?(suffix) && resolved != :system
-        raise EvaluationError, "#{label}: systemd .#{suffix} units require scope: :system"
+    def resolve_systemd_scope(suffix, scope, label, unit: nil)
+      if SYSTEM_ONLY_UNIT_TYPES.include?(suffix)
+        if scope.nil?
+          if @user_override
+            target = unit ? " #{unit.inspect}" : ""
+            STDERR.puts "warning: #{@evaluation.format_location(source_location)}: #{label}#{target} is system-only; ignoring for_user #{@user_override.inspect} and using scope :system"
+          end
+          return [:system, nil]
+        end
+        unless scope == :system
+          raise EvaluationError, "#{label}: systemd .#{suffix} units require scope: :system"
+        end
+        return [:system, nil]
       end
+      resolved = scope.nil? ? (target_user ? :user : :system) : scope
       unless resolved == :system || (resolved == :user && target_user)
         raise EvaluationError, "#{label} requires a target user for :user scope or :system scope"
       end
@@ -1863,7 +2017,9 @@ module Dotm
       unless boolean.equal?(true) || boolean.equal?(false)
         raise EvaluationError, "systemd enabled state must be true or false"
       end
-      resolved_scope, target_account = resolve_systemd_scope(suffix, scope, boolean ? "systemd.enable" : "systemd.disable")
+      resolved_scope, target_account = resolve_systemd_scope(
+        suffix, scope, boolean ? "systemd.enable" : "systemd.disable", unit: name
+      )
       declare(
         "systemd_unit",
         [name],
@@ -1879,7 +2035,7 @@ module Dotm
         raise EvaluationError, "invalid #{expected_suffix} name: expected a .#{expected_suffix} unit name"
       end
       label = fragment ? "systemd.dropin" : "systemd.#{expected_suffix}"
-      resolved_scope, target_account = resolve_systemd_scope(suffix, scope, label)
+      resolved_scope, target_account = resolve_systemd_scope(suffix, scope, label, unit: name)
       raise EvaluationError, "#{label} definition requires a block" unless block
 
       definition = case suffix

@@ -13,16 +13,14 @@ use_module "builtin/ssh",
   },
   authorized_keys: [alice_public_key]
 
-for_system do
-  use_module "builtin/sshd", ports: [22, 2222]
-end
+use_module "builtin/sshd", ports: [22, 2222]
 ```
 
-示例中的 `alice_public_key` 取自允许登录 Alice 账号的 OpenSSH 公钥文件，为单行字符串。
+示例中的 `alice_public_key` 取自允许登录 Alice 账号的 OpenSSH 公钥文件，为单行字符串。`builtin/sshd` 在模块顶层声明了 `scope :system`，在设置了 `default_user` 的主机中可直接调用而无需包裹 `for_system`。
 
 ## ssh
 
-总是声明安装 Arch 的 `openssh` 包。声明默认身份、主机别名或入站公钥时，以 `0700` 管理目标用户的 `~/.ssh`。声明默认身份或主机时，以 `0600` 管理完整的 `~/.ssh/config`；传入 `authorized_keys:` 时，以 `0600` 管理完整的 `~/.ssh/authorized_keys`。在系统作用域调用会报错并提示改用 `builtin/sshd`。
+模块声明了 `scope :user`，总是声明安装 Arch 的 `openssh` 包。声明默认身份、主机别名或入站公钥时，以 `0700` 管理目标用户的 `~/.ssh`。声明默认身份或主机时，以 `0600` 管理完整的 `~/.ssh/config`；传入 `authorized_keys:` 时，以 `0600` 管理完整的 `~/.ssh/authorized_keys`。在系统作用域调用会因缺少目标用户而在构建阶段报错（系统 SSH 服务请使用 `builtin/sshd`）。
 
 | 参数 | 行为 |
 | --- | --- |
@@ -37,7 +35,7 @@ end
 
 ## sshd
 
-安装 Arch 的 `openssh`，管理完整的 `/etc/ssh/sshd_config` 并启用和启动 `sshd.service`。原主配置按首次覆盖规则备份。生成的主配置独立生效并保留 Arch 的 PAM 会话和 SFTP 支持。迁移时检查现有主配置中的 `Include`、`Match` 以及所引用的 drop-in。
+模块声明了 `scope :system`，安装 Arch 的 `openssh`，管理完整的 `/etc/ssh/sshd_config` 并启用和启动 `sshd.service`。原主配置按首次覆盖规则备份。生成的主配置独立生效并保留 Arch 的 PAM 会话和 SFTP 支持。迁移时检查现有主配置中的 `Include`、`Match` 以及所引用的 drop-in。
 
 | 参数 | 行为 |
 | --- | --- |
