@@ -15,9 +15,9 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 
 ## 维护用户文档
 
-- 基本用法见 [README.md](README.md)。详细用法、示例和 Ruby API 维护在 [GitHub Wiki](https://github.com/xingjianxu/dotm/wiki)。改动安装、部署、命令、配置声明或示例时，交付前同步更新受影响的用户文档，在原 Issue 记录已核对的页面或 Wiki 提交。
-- Wiki 的 Git 远端为 `https://github.com/xingjianxu/dotm.wiki.git`。本机长期检出位于 `/wrd/prj/dotm.wiki`，与主源码检出 `/wrd/prj/dotm` 并列。其他机器可运行 `git clone https://github.com/xingjianxu/dotm.wiki.git dotm.wiki`，将 Wiki 检出放在主源码检出旁。
-- 在 Wiki 检出里用 `git remote get-url origin` 核对远端，再切到 Wiki 默认分支并运行 `git pull --ff-only`。修改后核对页面，提交并推送到 Wiki 默认分支，回到 GitHub Wiki 验证已发布的页面和链接。
+- 基本用法见 [README.md](README.md)。详细用法、示例和 Ruby API 维护在本仓库的 [VitePress 文档源码](docs/site/)，通过 [dotm 用户文档站](https://xingjianxu.github.io/dotm/) 发布。
+- 改动安装、部署、命令、配置声明或示例时，在同一个 PR 更新 `docs/site/` 下受影响的页面，在原 Issue 记录已核对的页面。
+- 在仓库根目录使用 Node.js 24，运行 `npm --prefix docs/site ci` 安装锁定依赖，运行 `npm --prefix docs/site run dev` 在 `http://localhost:5173/dotm/` 预览，提交前运行 `npm --prefix docs/site run build` 核对构建。GitHub Actions 会将默认分支的构建发布到 GitHub Pages。
 
 ## 工具链与安装位置
 
