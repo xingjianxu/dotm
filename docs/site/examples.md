@@ -301,7 +301,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 ```ruby
 # hosts/workstation.rb
 default_user "alice"
-use_module "builtin/ssh",
+use_module "ssh",
   identity_file: "~/.ssh/id_ed25519",
   hosts: {build: {hostname: "build.example.org", user: "alice", port: 2222}}
 ```
@@ -313,10 +313,10 @@ use_module "builtin/ssh",
 ```ruby
 # hosts/build.rb
 default_user "alice"
-use_module "builtin/ssh", authorized_keys: [File.read("keys/ssh/alice.pub").strip]
-use_module "builtin/sshd", ports: [22, 2222]
+use_module "ssh", authorized_keys: [File.read("keys/ssh/alice.pub").strip]
+use_module "sshd", ports: [22, 2222]
 ```
 
-`builtin/ssh`（`scope :user`）总是声明安装 `openssh`。省略 `authorized_keys:` 时不管理 `~/.ssh/authorized_keys`；传入 `[]` 会接管并清空文件；传入公钥数组时管理完整的 `authorized_keys`。`builtin/sshd`（`scope :system`）在 `default_user` 下可直接调用而无需包裹 `for_system`，管理完整的 `/etc/ssh/sshd_config`，首次覆盖时备份旧配置。添加端口后，从新会话确认登录，再从声明中移除旧端口。
+`ssh`（`scope :user`）总是声明安装 `openssh`。省略 `authorized_keys:` 时不管理 `~/.ssh/authorized_keys`；传入 `[]` 会接管并清空文件；传入公钥数组时管理完整的 `authorized_keys`。`sshd`（`scope :system`）在 `default_user` 下可直接调用而无需包裹 `for_system`，管理完整的 `/etc/ssh/sshd_config`，首次覆盖时备份旧配置。添加端口后，从新会话确认登录，再从声明中移除旧端口。
 
-要切换到 CA 签发的用户证书，在 `sshd` 的调用中加 `authentication: :certificate, trusted_user_ca_keys: [File.read("keys/ssh/user-ca.pub").strip]`。先准备 principal 为登录账号名的证书，并保留已有会话，用新连接验证后再退出。完整参数与行为见 [`builtin/ssh`](./builtin/modules/ssh.md)、[`builtin/sshd`](./builtin/modules/sshd.md) 与 [内置配置单元总览](./builtin/index.md)。
+要切换到 CA 签发的用户证书，在 `sshd` 的调用中加 `authentication: :certificate, trusted_user_ca_keys: [File.read("keys/ssh/user-ca.pub").strip]`。先准备 principal 为登录账号名的证书，并保留已有会话，用新连接验证后再退出。完整参数与行为见 [`ssh`](./builtin/modules/ssh.md)、[`sshd`](./builtin/modules/sshd.md) 与 [内置配置单元总览](./builtin/index.md)。

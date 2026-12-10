@@ -60,8 +60,8 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 上下文 | `scope :system` / `scope :user` | Feature / Module 顶层 | 静态声明配置单元的固有作用域（`:system` 免包裹 `for_system`） |
 | 上下文 | `host_id` / `target_user` / `params` | 只读 | 当前逻辑主机名、目标用户、参数哈希 |
 | SSH | `host(name, ip: nil)` | 仅 `hosts.rb` | 覆盖 SSH 别名连接 IP |
-| 复用 | `use_feature(name, **args)` | 主机 / Feature | 启用 feature（支持 `builtin/name`） |
-| 复用 | `use_module(name, **args)` | 主机 / Feature / Module 顶层 | 启用 module（支持 `builtin/name`） |
+| 复用 | `use_feature(name, **args)` | 主机 / Feature | 启用 feature |
+| 复用 | `use_module(name, **args)` | 主机 / Feature / Module 顶层 | 启用 module |
 | 复用 | `param(name, required:, default:, merge:)` | Feature / Module | 声明参数（module 支持 `merge: :by_key`） |
 | 复用 | `include_file(path)` | 任意 | 在当前上下文执行工作区拆分 `.rb` 文件 |
 | 文件 | `file(path, source:, content:, mode:, owner:, group:)` | 随上下文 | 管理普通文件（支持 `default`/`force`） |
@@ -107,7 +107,7 @@ file "~/.bashrc.local", source: "bashrc.local"      # 自动恢复为 alice
 - `default_user(user)`：**只能在主机入口顶层调用**（不可写在 `for_user`、`for_system`、feature 或 module 内）。
 - `for_user(user) { ... }`：在代码块内临时切换目标用户，退出块后自动恢复。
 - `for_system { ... }`：在代码块内临时切回系统上下文（`target_user == nil`），退出块后自动恢复，支持与 `for_user` 任意嵌套。
-- `scope :system` / `scope :user`：**只能在 feature 或 module 入口文件顶层静态声明一次**。`scope :system` 单元（如 `builtin/sshd`）会自动在系统上下文求值并合并到唯一系统实例，在 `default_user` 下可直接调用而无需包裹 `for_system`；直接写在显式 `for_user` 块内时仍归一化到系统作用域并输出 `warning:`。`scope :user` 单元（如 `builtin/ssh`）在无目标用户上下文调用时构建报错。用户级 module 可依赖 `scope :system` module；`scope :system` module 依赖 `scope :user` module 在构建阶段报错。
+- `scope :system` / `scope :user`：**只能在 feature 或 module 入口文件顶层静态声明一次**。`scope :system` 单元（如 `sshd`）会自动在系统上下文求值并合并到唯一系统实例，在 `default_user` 下可直接调用而无需包裹 `for_system`；直接写在显式 `for_user` 块内时仍归一化到系统作用域并输出 `warning:`。`scope :user` 单元（如 `ssh`）在无目标用户上下文调用时构建报错。用户级 module 可依赖 `scope :system` module；`scope :system` module 依赖 `scope :user` module 在构建阶段报错。
 
 ### 内置上下文变量
 
@@ -165,16 +165,16 @@ use_feature "git", email: "alice@example.org", signing: true
 
 完整范例见 [两个 feature 共用 Git module](./examples.md#shared-git-module)。
 
-### 引用内置定义（`builtin/`） {#引用内置定义builtin}
+### 引用内置定义 {#引用内置定义builtin}
 
-`use_module "name"` 与 `use_feature "name"` 优先查找工作区的两个标准入口；均不存在时再查找随 dotm 发布的内置定义。使用 `use_module "builtin/name"` 或 `use_feature "builtin/name"` 可强制选择内置定义（方便本地同名封装再转发参数）。
+用 `use_module "ssh"` 等短名引用内置定义。`use_module "name"` 和 `use_feature "name"` 都会先查找工作区的两个标准入口，均不存在时再查找内置定义。工作区存在同名定义时，可用 `use_module "builtin/name"` 或 `use_feature "builtin/name"` 指定内置版本。
 
 指向同一内置 module 的短名与 `builtin/` 显式名会合并到同一实例。构建报错和预览显示稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）。
 
 | 内置模块 | 作用域与参数 |
 | --- | --- |
-| [`builtin/ssh`](./builtin/modules/ssh.md) | `scope :user`（目标用户）。总是声明安装 `openssh`。可选 `identity_file:`、`identity_secret:`、`hosts:`（主机配置使用 `hostname:`，可另设 `user:`、`port:`、`identity_file:` 和 `certificate_file:`）以及 `authorized_keys:`（省略时不管理 `~/.ssh/authorized_keys`，传入 `[]` 接管并清空，传入公钥数组管理完整文件）。 |
-| [`builtin/sshd`](./builtin/modules/sshd.md) | `scope :system`（系统作用域，在 `default_user` 下可直接调用无需 `for_system`）。用 `ports:` 声明监听端口，用 `authentication:` 选择默认的 `:public_key` 或 `:certificate`。证书模式还需提供 `trusted_user_ca_keys:`。 |
+| [`ssh`](./builtin/modules/ssh.md) | `scope :user`（目标用户）。总是声明安装 `openssh`。可选 `identity_file:`、`identity_secret:`、`hosts:`（主机配置使用 `hostname:`，可另设 `user:`、`port:`、`identity_file:` 和 `certificate_file:`）以及 `authorized_keys:`（省略时不管理 `~/.ssh/authorized_keys`，传入 `[]` 接管并清空，传入公钥数组管理完整文件）。 |
+| [`sshd`](./builtin/modules/sshd.md) | `scope :system`（系统作用域，在 `default_user` 下可直接调用无需 `for_system`）。用 `ports:` 声明监听端口，用 `authentication:` 选择默认的 `:public_key` 或 `:certificate`。证书模式还需提供 `trusted_user_ca_keys:`。 |
 
 [内置配置单元总览](./builtin/index.md) · [OpenSSH 示例](./examples.md#openssh-modules) · [模块参数与接管规则](https://github.com/xingjianxu/dotm/blob/master/docs/spec/ssh.md)
 

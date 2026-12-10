@@ -38,8 +38,8 @@ export default defineConfig({
             text: '内置 Module',
             collapsed: false,
             items: [
-              { text: 'builtin/ssh', link: '/builtin/modules/ssh' },
-              { text: 'builtin/sshd', link: '/builtin/modules/sshd' },
+              { text: 'ssh', link: '/builtin/modules/ssh' },
+              { text: 'sshd', link: '/builtin/modules/sshd' },
             ],
           },
         ],
