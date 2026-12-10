@@ -43,16 +43,16 @@ cat "$HOME/dotm-demo.conf"
 
 ## 导入现有配置
 
-在配置工作区用 `dotm import <来源> <目标.rb>` 导入文件、目录或链接。来源可指定本机路径或 SSH 别名与路径。把示例中的 `lab` 换成你的逻辑主机名，并使用对应的主机入口。
+在配置工作区用 `dotm import <本机路径> <目标.rb>` 导入本机文件、目录或符号链接。路径里的冒号是普通字符，`lab:config` 指当前目录下的同名文件。第二个参数指定写入声明的 Ruby 文件。把示例中的 `hosts/lab.rb` 换成你的主机入口。
 
 ```bash
 dotm import "$HOME/.config/git/config" hosts/lab.rb --user "$(id -un)"
-dotm import lab:/etc/example/app.conf hosts/lab.rb --sudo
+dotm import /etc/example/app.conf hosts/lab.rb --sudo
 ```
 
 整目录也可以一次导入。例如，`dotm import "$HOME/.config/nvim" hosts/lab.rb --user "$(id -un)"` 会生成一条带 `source:` 的 `directory` 声明。将 Ruby 声明和配套目录一起提交到 Git。导入用空 `.keep` 保留空目录，用 Ruby 声明保存特殊权限。已有旧目录元数据时，按[迁移说明](docs/spec/import.md#迁移旧目录元数据)转换后再部署。
 
-检查生成的 Ruby 声明和配套文件后，用 `dotm plan` 预览变更。 [导入配置](https://github.com/xingjianxu/dotm/wiki/Import)
+检查生成的 Ruby 声明和配套文件后，用 `dotm plan --host lab` 预览该配置在远程主机上的变更。 [导入配置](https://github.com/xingjianxu/dotm/wiki/Import)
 
 ## 复用已有的 age 私钥
 

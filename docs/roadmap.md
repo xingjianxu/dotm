@@ -29,6 +29,7 @@
 | [#57 导入配置直接写入用户指定的 Ruby 文件](https://github.com/xingjianxu/dotm/issues/57) | [#13](https://github.com/xingjianxu/dotm/issues/13)、[#20](https://github.com/xingjianxu/dotm/issues/20) |
 | [#59 递归部署目录并用一条声明导入目录树](https://github.com/xingjianxu/dotm/issues/59) | [#57](https://github.com/xingjianxu/dotm/issues/57) |
 | [#61 整目录导入使用 Ruby 权限与 .keep](https://github.com/xingjianxu/dotm/issues/61) | [#59](https://github.com/xingjianxu/dotm/issues/59) |
+| [#73 将 import 的配置来源简化为本机路径](https://github.com/xingjianxu/dotm/issues/73) | [#13](https://github.com/xingjianxu/dotm/issues/13) |
 
 ## Arch 系统资源
 
@@ -72,7 +73,7 @@
 | 组权限与按需提权、安全写入、故障与恢复 | [#6](https://github.com/xingjianxu/dotm/issues/6)、[#7](https://github.com/xingjianxu/dotm/issues/7)、[#10](https://github.com/xingjianxu/dotm/issues/10) |
 | 多机绑定、同机锁、两段式传输与交互删除 | [#8](https://github.com/xingjianxu/dotm/issues/8)、[#11](https://github.com/xingjianxu/dotm/issues/11)、[#12](https://github.com/xingjianxu/dotm/issues/12) |
 | pacman、paru、账号、linger、系统与用户服务 | [#14](https://github.com/xingjianxu/dotm/issues/14)、[#15](https://github.com/xingjianxu/dotm/issues/15)、[#16](https://github.com/xingjianxu/dotm/issues/16) |
-| 导入普通与敏感文件、递归目录、Ruby 声明及源冲突 | [#13](https://github.com/xingjianxu/dotm/issues/13)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#57](https://github.com/xingjianxu/dotm/issues/57)、[#59](https://github.com/xingjianxu/dotm/issues/59) |
+| 导入普通与敏感文件、递归目录、Ruby 声明及源冲突 | [#13](https://github.com/xingjianxu/dotm/issues/13)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#57](https://github.com/xingjianxu/dotm/issues/57)、[#59](https://github.com/xingjianxu/dotm/issues/59)、[#73](https://github.com/xingjianxu/dotm/issues/73) |
 | 密钥与授权、纯目标机解密、首次覆盖及加密备份 | [#10](https://github.com/xingjianxu/dotm/issues/10)、[#18](https://github.com/xingjianxu/dotm/issues/18)、[#19](https://github.com/xingjianxu/dotm/issues/19)、[#20](https://github.com/xingjianxu/dotm/issues/20) |
 | 删除决定、确认后变化、动作失败或未知结果的重试 | [#11](https://github.com/xingjianxu/dotm/issues/11)、[#12](https://github.com/xingjianxu/dotm/issues/12)、[#17](https://github.com/xingjianxu/dotm/issues/17) |
 | 环境四步：显式执行、systemd、PAM、撤回与恢复 | [#21](https://github.com/xingjianxu/dotm/issues/21)、[#22](https://github.com/xingjianxu/dotm/issues/22)、[#23](https://github.com/xingjianxu/dotm/issues/23)、[#24](https://github.com/xingjianxu/dotm/issues/24) |

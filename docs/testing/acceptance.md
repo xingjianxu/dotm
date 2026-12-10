@@ -86,10 +86,10 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | pacman、paru（AUR）、账号、systemd | 验证官方包只补装缺少项、不触发 `-Sy` 和全系统升级，正确识别 package group 与 `provides`，索引过期或包冲突时报错提示执行 `pacman -Syu`。验证 `aur_packages` 降权至 `aur_user` 调用 `paru` 补装缺失 AUR 包、已安装外部包跳过、缺少 `paru` 或无有效非 `root` 构建账号时预检报错，且与 `packages` 重名时构建报错。只创建显式声明的用户，复用已有用户时仍校正 `linger`。独立核实 `systemd_enable`/`systemd_disable` 省略 `scope` 的推断、离线用户平滑启用、unit/drop-in 路径变更触发按管理器合并 `daemon-reload` 及运行状态。 |
 | Ruby 服务、定时器与通用 drop-in | 用 [systemd-dsl.sh](../../tests/e2e/systemd-dsl.sh) 与 [systemd-unit-dsl.sh](../../tests/e2e/systemd-unit-dsl.sh) 在双 Arch 目标核对系统与用户服务/定时器启用、实际 XDG 路径、进程参数、section 逃生舱、`systemd_env`、`systemd_enable`/`systemd_disable`、多类型 drop-in 覆盖、确认删除一个片段、离线用户启用、重复应用和预检冲突。用历史包验证旧目标在任何写入前拒绝新能力。 |
 | Ruby 挂载单元与 tmpfiles | 用 [systemd-mount-tmpfiles.sh](../../tests/e2e/systemd-mount-tmpfiles.sh) 在双 Arch 目标核对带连字符路径的 `systemd_mount`/`systemd_automount` 转义命名、`apply` 自动挂载与按需触发、系统与用户（含自定义 XDG 目录）`systemd_tmpfiles` 在启动服务前自动执行 `systemd-tmpfiles --create`、重复应用幂等、撤回删除及旧包拒绝 `systemd_tmpfiles` 能力。 |
-| 普通导入 | 通过 `dotm import <来源> <目标.rb>` 导入四种标准入口、新建的拆分文件及两个 feature 共用的声明。检查源路径、模式、相对链接和目录层级，重复导入只更新静态源文件。核对 ERB 和生成内容的跳过报告，验证条件歧义与同名冲突给出位置且保留声明和源文件，使用 `--as` 重试。 |
-| 整目录导入和 Git 克隆 | 在本机和 SSH 导入同批档案，提交并全新克隆后在 Arch 双机预览和应用。核对普通文件、链接、空目录、Ruby 权限例外和覆写顺序。空 `.keep` 仅保留目录，配套目录旁没有旧 JSON。来源权限漂移及缺项有报告，旧格式与冲突在写入前停止。 |
-| 敏感导入 | 在 Arch 本机和 SSH 入口验证 `--sudo` 读取受保护文件，使用 `--secret` 将整份敏感文件导入主机入口或主机目录中的拆分声明。检查源端加密、主机归属和目标解密部署，验证不明确归属的目标路径被拒绝。 |
-| 导入命令、构建与补全 | 核对帮助和 Fish 的两个位置参数。检验额外的 `imports.rb` 不会自动求值或影响缓存；显式执行拆分文件后，编辑它或引用的配套源应在下次构建生效。 |
+| 普通导入 | 通过 `dotm import <本机路径> <目标.rb>` 导入四种标准入口、新建的拆分文件及两个 feature 共用的声明。导入本机文件 `lab:config` 后核对配套文件的字节，导入缺失的 `lab:/etc/example.conf` 应报告本机路径错误。两次均核对 SSH 调用次数为零。检查源路径、模式、相对链接和目录层级，重复导入只更新静态源文件。核对 ERB 和生成内容的跳过报告，验证条件歧义与同名冲突给出位置且保留声明和源文件，使用 `--as` 重试。 |
+| 整目录导入和 Git 克隆 | 在 Arch A 导入本机目录，提交并全新克隆后，在 A 本机和 SSH 目标 B 预览、应用同一份配置。核对普通文件、链接、空目录、Ruby 权限例外和覆写顺序。空 `.keep` 仅保留目录，配套目录旁没有旧 JSON。来源权限漂移及缺项有报告，旧格式与冲突在写入前停止。 |
+| 敏感导入 | 在 Arch A 上以普通账号导入受保护文件，验证缺少读权限时报告错误。显式指定 `--sudo` 和 `--secret` 后，本机读取进程加密整份文件，发起账号将声明写入主机入口或主机目录中的拆分文件。核对密文、元数据及工作区文件属主，在 SSH 目标 B 核对解密部署结果，验证不明确归属的目标路径被拒绝。 |
+| 导入命令、构建与补全 | 核对帮助中的本机来源说明。用 Fish 补全本机带冒号的文件和目录、第二个参数的 Ruby 目标以及 `--user` 的本机账号。检验额外的 `imports.rb` 不会自动求值或影响缓存；显式执行拆分文件后，编辑它或引用的配套源应在下次构建生效。 |
 | 敏感数据与授权元数据 | 使用 `secret set`、`secret edit` 写入密文并核对 `hosts/<host>/secrets/metadata.json` 的排序公钥和密文摘要。混用经典 X25519 与原生后量子接收方时，写入失败并保留原文件。修改授权或使用不匹配的密文摘要后验证 `build` 离线检测授权变化并报错要求 `rekey`，`rekey` 后通过。用户作用域缺少值时构建报错；显式用户公钥缺失不回退；对 `secret(...)` 调用字符串方法构建期报错。远程预览、冲突及失败结果均不输出敏感正文。 |
 | 首次覆盖与原位备份 | 预置未受管的 `app.conf`，分别验证备份名为 `.bak`、已占用时顺延为 `.bak.1`、前两者均占用时使用 `.bak.2`。核对原内容及既有备份；单独预览不写盘，后续常规应用不增加备份。备份失败保留原件；敏感文件使用随包公钥在目标端加密备份，解密后与原始字节相同。 |
 | 本地密钥管理与独立解密 | 在无仓库的 KVM 客体中验证 `key init`/`edit`/`public` 及 `decrypt`（普通 `.age` 密文和加密 `.bak.1`）。核对未配置私钥路径的多用户部署中，目标端从真实家目录 `~/.config/dotm/age/keys.txt` 读取私钥，不受 `sudo` 环境影响；本机交互命令沿用 `$XDG_CONFIG_HOME`。 |
