@@ -45,10 +45,7 @@ dotm apply --host lab --sudo
 
 把整个配置目录一次性纳入管理：
 
-```bash
-dotm import '~/.config/nvim' features/editor.rb --user alice \
-  --exclude .git --exclude '*.swp' --exclude lua/local.lua
-```
+<!--@include: ../spec/import.md#directory-import-example-->
 
 执行后，dotm 会完成以下工作：
 1. 将收录的条目复制到配套路径 `features/editor/nvim/`（可用 `--as <名称>` 自定义目录名），包含隐藏文件、子目录和符号链接（保留原始链接目标）。
@@ -68,6 +65,8 @@ dotm import '~/.config/nvim' features/editor.rb --user alice \
 - 如果某项在 Ruby 中有显式权限声明而磁盘上的权限不同，会保留 Ruby 声明并提示两边差异。
 
 再次导入会沿用 Ruby 中的规则，新的 `--exclude` 会追加到已有列表中。比如，单独导入 `nvim/lua` 时指定 `--exclude '*.tmp'`，会在原声明中追加 `lua/**/*.tmp`，其他子目录照常收录。被新规则命中的旧副本会留在仓库中，后续停止同步和递归部署。要取消排除，编辑 Ruby 声明。若规则由 Ruby 表达式计算，请直接编辑表达式来追加规则。
+
+冲突处理、导入锁与写入失败时的回滚见[整目录导入规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/import.md#整目录导入和更新)。
 
 ## 配套文件放在哪？如何拆成独立 `.rb` 文件？
 
