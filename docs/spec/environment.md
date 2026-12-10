@@ -6,25 +6,24 @@
 
 ```ruby
 # hosts/lab.rb
-login_env "login", "sshd"               # 为这两个白名单 PAM 登录入口启用会话环境
+default_user "alice"
+login_env "login", "sshd"               # 为这两个白名单 PAM 登录入口启用会话环境（主机顶层任意位置均可调用）
 env "EDITOR", "vim", scope: :system
-env "PATH", prepend: ["/opt/lab/bin"], scope: :system
+env "PATH", prepend: "/opt/lab/bin", scope: :system
 
-for_user "alice" do
-  env "EDITOR", "nvim"
-  env "PATH", prepend: [mkfirst("/home/alice/.local/bin")], append: ["/opt/alice/tools"]
-end
+env "EDITOR", "nvim"
+env "PATH", prepend: [first("/home/alice/.local/bin")], append: "/opt/alice/tools"
 
-systemd_env "backup.service", { "RUST_LOG" => "info" }, scope: :system
+systemd.env "backup.service", { "RUST_LOG" => "info" }, scope: :system
 ```
 
-有目标用户时，省略 scope 的 `env` 属于该用户；没有目标用户时属于系统。普通环境变量先在同一作用域内按变量名执行[声明合并与目标端判定](declarations.md#merge)的普通优先级、`mkdefault` 和 `mkforce` 规则，再将账号自身的值覆盖到系统默认值上。unit 的 `environment` 同样逐键合并。
+有目标用户时，省略 scope 的 `env` 属于该用户；没有目标用户时属于系统。普通环境变量先在同一作用域内按变量名执行[声明合并与目标端判定](declarations.md#merge)的普通优先级、`default` 和 `force` 规则，再将账号自身的值覆盖到系统默认值上。unit 的 `environment` 同样逐键合并。
 
 `PATH` 支持三种声明模式：
 
-* **完整替换**：`env "PATH", ["/opt/lab/bin", "/usr/bin"]`，按单个整体值参与普通优先级、`mkdefault` 和 `mkforce` 裁决。
-* **前插与后插**：`env "PATH", prepend: [...]` 和 `env "PATH", append: [...]`（可同时指定），允许不同 feature 各自贡献目录片段，通过[声明合并与目标端判定](declarations.md#merge)的 `mkfirst` / `mklast` 控制前后顺序，并自动去除重复目录项（保留首次出现位置）。
-* **模式合并规则**：同一作用域内，若生效的是完整替换，则仅采用该完整列表（与普通声明冲突按[声明合并与目标端判定](declarations.md#merge)优先级处理，与 `mkforce` 冲突按强制规则报错）；若仅存在 `prepend` / `append` 片段，则在运行入口继承的基础 `PATH` 前后依次拼接。用户作用域的 `prepend` / `append` 叠加在系统作用域结果之上。所有目录项必须为不含冒号的绝对路径，当前发起端进程的 `PATH` 不参与构建。
+* **完整替换**：`env "PATH", ["/opt/lab/bin", "/usr/bin"]`，按单个整体值参与普通优先级、`default` 和 `force` 裁决。
+* **前插与后插**：`env "PATH", prepend: ...` 和 `env "PATH", append: ...`（可同时指定，单路径或数组均可），允许不同 feature 各自贡献目录片段，通过[声明合并与目标端判定](declarations.md#merge)的 `first` / `last` 控制前后顺序，并自动去除重复目录项（保留首次出现位置）。
+* **模式合并规则**：同一作用域内，若生效的是完整替换，则仅采用该完整列表（与普通声明冲突按[声明合并与目标端判定](declarations.md#merge)优先级处理，与 `force` 冲突按强制规则报错）；若仅存在 `prepend` / `append` 片段，则在运行入口继承的基础 `PATH` 前后依次拼接。用户作用域的 `prepend` / `append` 叠加在系统作用域结果之上。所有目录项必须为不含冒号的绝对路径，当前发起端进程的 `PATH` 不参与构建。
 
 首版普通变量使用名称合法的单行字面值，写入各后端时分别编码；无法无损表示的值在预检时报错。不得把字面值交给 shell 求值，也不把普通变量中的 `$HOME`、`$PATH` 解释为通用插值。敏感凭据继续通过目标端的敏感文件或服务凭据交付。
 
@@ -40,7 +39,7 @@ systemd_env "backup.service", { "RUST_LOG" => "info" }, scope: :system
 
 ## 配置包与 Rust 数据结构
 
-Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋值，`login_env` 发出一组主机允许接入的 PAM 服务名，`systemd_env` 按键拆为 unit 环境属性。发起端把候选项及现有优先级、排序元数据放入 `manifest.json`。普通变量用 UTF-8 字符串，`PATH` 使用独立的值类型（区分 `replace`、`prepend`、`append`）。以下是单个候选项的字段示例，实际清单还要带上已有的 feature 调用栈和启用顺序：
+Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋值，`login_env` 发出一组主机允许接入的 PAM 服务名，`systemd.env`（及 `systemd.service` 块内 `env`）按键拆为 unit 环境属性。发起端把候选项及现有优先级、排序元数据放入 `manifest.json`。普通变量用 UTF-8 字符串，`PATH` 使用独立的值类型（区分 `replace`、`prepend`、`append`）。以下是单个候选项的字段示例，实际清单还要带上已有的 feature 调用栈和启用顺序：
 
 ```json
 {
@@ -55,7 +54,7 @@ Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋
 ```
 
 * 名称使用 `[A-Za-z_][A-Za-z0-9_]*`。空字符串是一个有效值，撤回声明表示恢复到下层值。拒绝 NUL、CR、LF 和敏感引用。`PATH` 列表项必须为不含冒号的绝对路径。
-* 目标端在 `target::environment` 中将候选项分别按“系统＋键”“账号＋键”“管理器＋账号（若有）＋服务名＋键”归并，调用[声明合并与目标端判定](declarations.md#merge)的同一套优先级与排序解析器。用户名通过目标端账号库解析为 UID、GID 和实际家目录。已声明 `ensure_user` 的新用户在预检中保留对账号的依赖，创建后复核实际身份再写入。通过 NSS 解析到同一账号的多个名字按同一对象检查冲突。
+* 目标端在 `target::environment` 中将候选项分别按“系统＋键”“账号＋键”“管理器＋账号（若有）＋服务名＋键”归并，调用[声明合并与目标端判定](declarations.md#merge)的同一套优先级与排序解析器。用户名通过目标端账号库解析为 UID、GID 和实际家目录。已声明 `account` 的新用户在预检中保留对账号的依赖，创建后复核实际身份再写入。通过 NSS 解析到同一账号的多个名字按同一对象检查冲突。
 * 解析器输出系统默认表、各账号覆盖表和各 unit 专用表，使用按键排序的映射保证同一输入重复生成相同字节。CLI、PAM、systemd 都复用这些表。`plan` 输出来源、覆盖关系、入口和生效时点；`apply` 在主机锁内使用同一解析器重新检查。新种类在清单版本中显式标识，旧目标端遇到无法识别的必需声明应在写入前说明所需能力。
 
 ## 目标端的文件与调用入口
@@ -67,7 +66,7 @@ Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋
 | 指定的服务 | 在对应系统或用户 unit 配置目录写 `<unit>.d/60-dotm-environment.conf`。其 `[Service]` 段通过 `EnvironmentFile=` 指向独立的值文件。系统服务的值文件在 `/etc/dotm/environment/units/`；用户服务的值文件在该账号实际配置目录下的 `dotm/environment/units/`。文件名由经校验的 unit 标识编码得到，路径按 systemd 规则转义。由于 `EnvironmentFile=` 不支持运行期变量展开，unit 专用 `PATH` 仅接受完整替换，或在预检时基于已知基准拼接；遇到不支持的动态 `prepend`/`append` 直接在预检报错。只接受适用的 `.service`，定时任务的环境写到被触发的服务。 |
 | 显式启动程序 | 系统默认值另写 `/etc/dotm/environment/exec.json`。有覆盖项的用户另有一份仅自己可读写的 `~/.local/state/dotm/environment.json`，固定相对路径以目标账号的实际家目录为准。两份 JSON 均含格式版本、普通变量映射和结构化的 `path` 规则（`replace` 或 `prepend`/`append` 数组），由 `env exec` 在进程启动时直接叠加到继承环境。用户文件只供该账号的 `env exec` 使用，PAM、提权过程和系统服务均不读取它。 |
 
-声明 `systemd_env "backup.service", { "PATH" => ["/opt/service/bin", "/usr/bin"] }` 时，路径列表为该服务的完整替换。该入口的动态前插或后插在构建或目标端预检时拒绝，并指出变量与声明来源。普通变量值独立适用 `mkdefault`、`mkforce`。服务专用值的清单额外要求 `systemd_environment`；尚未实现该能力的目标端会在写入前拒绝。既有 v2 `env` 清单仍可读取。升级到发布 systemd 环境的目标版本后，同一 `env` 声明也生成 `environment.d`，较早目标仍按其支持范围发布显式运行和动作环境。
+声明 `systemd.env "backup.service", { "PATH" => ["/opt/service/bin", "/usr/bin"] }` 时，路径列表为该服务的完整替换。该入口的动态前插或后插在构建或目标端预检时拒绝，并指出变量与声明来源。普通变量值独立适用 `default`、`force`。服务专用值的清单额外要求 `systemd_environment`；尚未实现该能力的目标端会在写入前拒绝。既有 v2 `env` 清单仍可读取。升级到发布 systemd 环境的目标版本后，同一 `env` 声明也生成 `environment.d`，较早目标仍按其支持范围发布显式运行和动作环境。
 
 固定 Arch 基线的环境生成器会忽略右侧直接为空的赋值。dotm 将空值写成恒为空的展开式，并转义普通字面值中的美元符号。服务使用独立的 `EnvironmentFile=` 编码。每个已运行的服务进程继续持有启动时获得的环境。
 

@@ -131,7 +131,7 @@ use_module "builtin/sample", values: params[:values]
 file "~/dotm-builtin/wrapper", content: "wrapped by the workspace"
 RUBY
 step 0 local-feature on_a 'mkdir features && cat > features/group.rb' <<'RUBY'
-feature "builtin/group"
+use_feature "builtin/group"
 file "~/dotm-builtin/wrapped-feature", content: "wrapped by the workspace"
 RUBY
 step 0 shadowed build
@@ -164,8 +164,8 @@ step 0 remove-overrides on_a 'rm modules/sample.rb features/group.rb'
 step 0 fallback build
 [[ $(digest fallback) == "$initial" ]]
 for spec in 'unknown|use_module "builtin/missing"|builtin/modules/missing/module.rb' \
-    'invalid|feature "builtin/x/y"|invalid feature name' \
-    'module|use_module "loop"|module cycle' 'feature|feature "loop"|feature cycle'; do
+    'invalid|use_feature "builtin/x/y"|invalid feature name' \
+    'module|use_module "loop"|module cycle' 'feature|use_feature "loop"|feature cycle'; do
     IFS='|' read -r label call diagnostic <<< "$spec"
     step 0 "bad-$label" on_a 'cat > hosts/error.rb' <<< "$call"
     step 2 "reject-$label" build dotm error

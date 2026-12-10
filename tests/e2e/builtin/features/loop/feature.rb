@@ -1,1 +1,1 @@
-feature "builtin/loop"
+use_feature "builtin/loop"

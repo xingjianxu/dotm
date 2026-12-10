@@ -6,7 +6,7 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 
 使用 `use_module "git", editor: "nvim"` 启用配置单元。多处引用同一个 module 时，dotm 为每台主机上的每个目标用户合并参数。[Module 规则和示例](docs/spec/declarations.md#modules)
 
-`use_module "name"` 和 `feature "name"` 优先使用工作区同名定义，缺少本地入口时查找可执行文件中的内置定义。用 `builtin/name` 直接引用内置版本。[内置定义解析规则](docs/spec/declarations.md#builtin)
+`use_module "name"` 和 `use_feature "name"` 优先使用工作区同名定义，缺少本地入口时查找可执行文件中的内置定义。用 `builtin/name` 直接引用内置版本。[内置定义解析规则](docs/spec/declarations.md#builtin)
 
 ## 在 Arch Linux 上安装
 

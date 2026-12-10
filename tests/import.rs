@@ -76,7 +76,7 @@ fn directory_import_keeps_modes_and_link_targets_without_copying_generated_files
     fs::set_permissions(root.join("tree/run"), fs::Permissions::from_mode(0o751)).unwrap();
     symlink("run", root.join("tree/alias")).unwrap();
     symlink("sub", root.join("tree/link-dir")).unwrap();
-    put(repo, "hosts/lab.rb", "feature 'demo'\n");
+    put(repo, "hosts/lab.rb", "use_feature 'demo'\n");
     put(
         repo,
         "features/demo.rb",
@@ -215,7 +215,7 @@ fn skips_an_inherited_sensitive_file_even_when_importing_into_the_host() {
     put(
         repo,
         "hosts/lab.rb",
-        format!("host_age_key '{key}'\nfeature 'demo'\n"),
+        format!("age_key key: '{key}'\nuse_feature 'demo'\n"),
     );
     put(
         repo,
@@ -366,7 +366,7 @@ fn skips_sensitive_content_in_an_inactive_features_dependencies() {
     let repo = &temp.path().join("repo");
     let origin = temp.path().join("private");
     put(repo, "hosts/base.rb", "# unrelated host\n");
-    put(repo, "features/parent.rb", "feature 'child'\n");
+    put(repo, "features/parent.rb", "use_feature 'child'\n");
     put(
         repo,
         "features/child.rb",
@@ -381,7 +381,7 @@ fn skips_sensitive_content_in_an_inactive_features_dependencies() {
     assert!(!repo.join("features/parent/unused.rb").exists());
     assert_eq!(
         fs::read_to_string(repo.join("features/parent.rb")).unwrap(),
-        "feature 'child'\n"
+        "use_feature 'child'\n"
     );
 }
 
@@ -643,7 +643,7 @@ fn tree_import_locates_inherited_static_and_sensitive_items() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     let tree = temp.path().join("tree");
-    put(&repo, "hosts/lab.rb", "feature 'other'\n");
+    put(&repo, "hosts/lab.rb", "use_feature 'other'\n");
     let feature = format!(
         "file {:?}, source: 'owned'\nfile {:?}, content: secret('token')\n",
         tree.join("a"),
@@ -1022,7 +1022,11 @@ fn rejects_import_over_recursive_tree_owned_by_module_dependency() {
         .unwrap();
     let host =
         dotm::config::effective_host(&config.machine, &dotm::state::StatePaths::default()).unwrap();
-    put(&repo, &format!("hosts/{}.rb", host.name), "feature 'scene'");
+    put(
+        &repo,
+        &format!("hosts/{}.rb", host.name),
+        "use_feature 'scene'",
+    );
     put(&repo, "features/scene.rb", "use_module 'outer'");
     put(&repo, "modules/outer.rb", "use_module 'inner'");
     put(&repo, "modules/inner.rb", "use_module 'leaf'");
@@ -1195,4 +1199,41 @@ fn import_appends_to_excludes_in_a_legacy_ruby_source_encoding() {
     assert!(!repo.join("hosts/lab/tree/café").exists());
     assert!(!repo.join("hosts/lab/tree/extra").exists());
     assert!(repo.join("hosts/lab/tree/keep").is_file());
+}
+
+#[test]
+fn import_inspects_for_system_and_new_priority_and_secret_syntax() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let source = temp.path().join("etc-app.conf");
+    fs::write(&source, "updated\n").unwrap();
+    put(
+        &repo,
+        "hosts/lab.rb",
+        format!(
+            "default_user 'alice'\nfor_system do\n  file {source:?}, source: 'app.conf', mode: force(0o600)\nend\n"
+        ),
+    );
+    put(&repo, "hosts/lab/app.conf", "original\n");
+
+    success(import(&repo, &source, &["hosts/lab.rb"]));
+    assert_eq!(
+        fs::read_to_string(repo.join("hosts/lab/app.conf")).unwrap(),
+        "updated\n"
+    );
+    // Re-importing updated the existing companion file without duplicating the Ruby declaration.
+    assert_eq!(
+        fs::read_to_string(repo.join("hosts/lab.rb"))
+            .unwrap()
+            .matches("source: 'app.conf'")
+            .count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("hosts/lab.rb"))
+            .unwrap()
+            .matches("file(")
+            .count(),
+        0
+    );
 }

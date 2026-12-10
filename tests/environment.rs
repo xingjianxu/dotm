@@ -18,21 +18,21 @@ fn evaluates_environment_and_resolves_path_order_in_target_plan() {
     fs::create_dir(root.join("features")).unwrap();
     fs::write(
         root.join("features/child.rb"),
-        "env 'EDITOR', mkdefault('fallback')\n\
+        "env 'EDITOR', default('fallback')\n\
          env 'EMPTY', ''\n\
-         env 'PATH', prepend: ['/same', mklast('/tail'), '/ordinary']\n",
+         env 'PATH', prepend: ['/same', last('/tail'), '/ordinary']\n",
     )
     .unwrap();
     fs::write(
         root.join("features/parent.rb"),
-        "feature 'child'\n\
+        "use_feature 'child'\n\
          env 'EDITOR', 'nested'\n\
-         env 'PATH', prepend: [mkfirst('/first'), '/same'], append: ['/ordinary', '/post']\n",
+         env 'PATH', prepend: [first('/first'), '/same'], append: ['/ordinary', '/post']\n",
     )
     .unwrap();
     fs::write(
         root.join("hosts/lab.rb"),
-        "feature 'parent'\nenv 'EDITOR', '$HOME \"literal\" # \\ path 中文'\n",
+        "use_feature 'parent'\nenv 'EDITOR', '$HOME \"literal\" # \\ path 中文'\n",
     )
     .unwrap();
     let cache = Cache::at(root.join("cache"));
@@ -87,7 +87,7 @@ fn rejects_invalid_literals_in_ruby_and_conflicting_forced_values_in_target() {
     }
     fs::write(
         &host,
-        "env 'EDITOR', mkforce('one')\nenv 'EDITOR', mkforce('two')\n",
+        "env 'EDITOR', force('one')\nenv 'EDITOR', force('two')\n",
     )
     .unwrap();
     let plan = target::plan(&build(&cache, root), None);
@@ -104,7 +104,7 @@ fn selects_path_mode_and_rejects_malformed_target_candidates() {
     fs::create_dir(root.join("hosts")).unwrap();
     fs::write(
         root.join("hosts/lab.rb"),
-        "env 'PATH', prepend: ['/fragment']\nenv 'PATH', mkforce(['/replacement'])\n",
+        "env 'PATH', prepend: ['/fragment']\nenv 'PATH', force(['/replacement'])\n",
     )
     .unwrap();
     let cache = Cache::at(root.join("cache"));
@@ -133,12 +133,12 @@ fn publishes_systemd_environment_and_resolves_service_keys_independently() {
     fs::create_dir(root.join("features")).unwrap();
     fs::write(
         root.join("features/services.rb"),
-        "systemd_env 'demo22.service', { 'SHARED' => mkdefault('fallback'), 'OTHER' => 'service' }\n",
+        "systemd.env 'demo22.service', { 'SHARED' => default('fallback'), 'OTHER' => 'service' }\n",
     )
     .unwrap();
     fs::write(
         root.join("hosts/lab.rb"),
-        "feature 'services'\nenv 'SHARED', '$HOME # 中文'\nsystemd_env 'demo22.service', { 'SHARED' => 'explicit', 'PATH' => ['/bin', '/opt/custom'] }\n",
+        "use_feature 'services'\nenv 'SHARED', '$HOME # 中文'\nsystemd.env 'demo22.service', { 'SHARED' => 'explicit', 'PATH' => ['/bin', '/opt/custom'] }\n",
     )
     .unwrap();
     let verified = build(&Cache::at(root.join("cache")), root);
@@ -208,11 +208,11 @@ fn rejects_environment_for_timers_and_dynamic_service_path() {
     let cache = Cache::at(root.join("cache"));
     for (declaration, message) in [
         (
-            "systemd_env 'demo22.timer', { 'EDITOR' => 'vim' }",
+            "systemd.env 'demo22.timer', { 'EDITOR' => 'vim' }",
             ".service",
         ),
         (
-            "systemd_env 'demo22.service', { 'PATH' => { prepend: ['/opt/a'] } }",
+            "systemd.env 'demo22.service', { 'PATH' => { prepend: ['/opt/a'] } }",
             "PATH",
         ),
     ] {
@@ -260,4 +260,48 @@ fn modules_can_contribute_to_the_same_path_list() {
         snapshot["path"],
         json!({"prepend": ["/custom"], "append": ["/tools"]})
     );
+}
+
+#[test]
+fn login_env_works_after_default_user_and_path_accepts_scalar_entries() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    fs::create_dir(root.join("features")).unwrap();
+    fs::write(
+        root.join("hosts/lab.rb"),
+        r#"
+default_user "alice"
+login_env "login", "sshd"
+env "PATH", prepend: "/opt/lab/bin", scope: :system
+env "PATH", prepend: first("/home/alice/.local/bin"), append: "/opt/alice/tools"
+"#,
+    )
+    .unwrap();
+
+    let eval = dotm::build::evaluate(root, "lab").unwrap();
+    assert_eq!(eval.declarations[0].kind, "login_env");
+    assert_eq!(eval.declarations[0].target_user, None);
+    assert_eq!(
+        eval.declarations[0].arguments,
+        vec![json!("login"), json!("sshd")]
+    );
+    assert_eq!(eval.declarations[1].target_user, None);
+    assert_eq!(
+        eval.declarations[1].attributes["prepend"],
+        json!(["/opt/lab/bin"])
+    );
+    assert_eq!(eval.declarations[2].target_user.as_deref(), Some("alice"));
+
+    // Still rejected inside for_user or features
+    fs::write(
+        root.join("hosts/lab.rb"),
+        "for_user('alice') { login_env 'sshd' }\n",
+    )
+    .unwrap();
+    assert!(dotm::build::evaluate(root, "lab").is_err());
+
+    fs::write(root.join("hosts/lab.rb"), "use_feature 'bad'\n").unwrap();
+    fs::write(root.join("features/bad.rb"), "login_env 'sshd'\n").unwrap();
+    assert!(dotm::build::evaluate(root, "lab").is_err());
 }

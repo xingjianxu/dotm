@@ -99,7 +99,7 @@ visudo -cf "$base/sudoers"
 install -m 0440 "$base/sudoers" /etc/sudoers.d/dotm-arch-accounts
 
 manifest <<'RUBY'
-ensure_user 'dotm_new15'
+account 'dotm_new15'
 for_user 'dotm_new15' do
   file '~/.dotm-new15', content: 'present'
 end
@@ -120,7 +120,7 @@ account_missing "$missing"
 printf 'An unensured account stopped writes, binding and sudo.\n'
 
 manifest <<'RUBY'
-ensure_user 'dotm_new15'
+account 'dotm_new15'
 for_user 'dotm_new15' do
   file '~/dir', content: 'not a directory'
   file '~/dir/child', content: 'cannot write'
@@ -136,7 +136,7 @@ protected=$base/.dotm-protected15
 install -d -m 0755 "$protected"
 printf 'preserve' > "$protected/keep"
 manifest <<RUBY
-ensure_user 'dotm_new15'
+account 'dotm_new15'
 file '$protected', content: 'absolute'
 for_user('dotm_new15') { file '~/.dotm-protected15', content: 'relative' }
 RUBY
@@ -146,21 +146,21 @@ grep -q 'refusing to replace a nonempty directory' "$base/blocked-directory.err"
 [[ $(< "$protected/keep") == preserve ]]
 
 manifest <<RUBY
-ensure_user 'dotm_new15'
+account 'dotm_new15'
 file '$base/.dotm-forced15', content: 'absolute'
 for_user('dotm_new15') do
-  file '~/.dotm-forced15', content: mkforce('first')
-  file '~/.dotm-forced15', content: mkforce('second')
+  file '~/.dotm-forced15', content: force('first')
+  file '~/.dotm-forced15', content: force('second')
 end
 RUBY
 invoke 4 blocked-forced-contents apply
 grep -q 'content: conflicting forced values' "$base/blocked-forced-contents.err"
 
 manifest <<RUBY
-ensure_user 'dotm_new15'
-directory mkdefault('$base/.dotm-default15')
+account 'dotm_new15'
+directory default('$base/.dotm-default15')
 for_user('dotm_new15') do
-  file mkforce('~/.dotm-default15'), content: 'not a directory'
+  file force('~/.dotm-default15'), content: 'not a directory'
   file '~/.dotm-default15/child', content: 'cannot write'
 end
 RUBY
@@ -177,7 +177,7 @@ file '~/.dotm-preserve15', content: 'same group'
 for_user 'dotm_new15' do
   file '~/.dotm-new15', content: target_user
 end
-ensure_user 'dotm_new15'
+account 'dotm_new15'
 RUBY
 invoke 0 new-plan plan
 [[ $(json new-plan accounts.0.create) == True ]]
@@ -207,7 +207,7 @@ for _ in {1..30}; do
 done
 [[ $(< "$base/initial-linger") == no ]]
 manifest <<'RUBY'
-ensure_user 'alice', linger: true
+account 'alice', linger: true
 RUBY
 # The previous apply left managed files. Their withdrawal still requires a
 # readable fingerprint before this independent linger change can be previewed.
@@ -224,7 +224,7 @@ printf 'The private home made the withdrawal preview incomplete without sudo or 
 keep_withdrawn keep-initial-files "$new_home/.dotm-new15" \
     "$alice_home/.dotm-file15" "$alice_home/.dotm-preserve15"
 manifest <<'RUBY'
-ensure_user 'alice', linger: true
+account 'alice', linger: true
 RUBY
 invoke 0 enable-plan plan
 [[ $(json enable-plan accounts.0.linger.before) == False ]]
@@ -241,7 +241,7 @@ invoke 0 enable-again apply
 printf 'loginctl show-user alice after enabling linger: %s\n' "$(login_linger)"
 
 manifest <<'RUBY'
-ensure_user 'alice', linger: false
+account 'alice', linger: false
 RUBY
 invoke 0 disable-apply apply
 [[ $(login_linger) == no && ! -e $marker ]]
@@ -257,7 +257,7 @@ invoke 0 disabled-offline apply
 [[ $(attempts) == "$before" ]]
 
 manifest <<'RUBY'
-ensure_user 'alice'
+account 'alice'
 RUBY
 invoke 0 omit-after-disabled apply
 [[ ! -e $marker ]]
@@ -278,11 +278,11 @@ printf 'Omitting and withdrawing linger preserved its actual state and both acco
 prospective_home=$(useradd -D | sed -n 's/^HOME=//p')/$late
 last_success=$(sql 'SELECT run_id FROM last_success')
 manifest <<RUBY
-ensure_user '$late', linger: true
+account '$late', linger: true
 for_user('$late') do
-  file '~/.dotm-late15', content: mkforce('relative')
+  file '~/.dotm-late15', content: force('relative')
 end
-file '$prospective_home/.dotm-late15', content: mkforce('absolute')
+file '$prospective_home/.dotm-late15', content: force('absolute')
 RUBY
 invoke 1 late-conflict apply
 late_uid=$(id -u "$late")
@@ -292,7 +292,7 @@ grep -q 'conflicting forced values' "$base/late-conflict.err"
 [[ $(sql 'SELECT status FROM apply_runs ORDER BY id DESC LIMIT 1') == failed ]]
 [[ $(sql "SELECT status FROM apply_run_accounts WHERE name='$late' AND operation='create'") == completed ]]
 manifest <<RUBY
-ensure_user '$late'
+account '$late'
 for_user('$late') do
   file '~/.dotm-late15', content: 'recovered'
 end
@@ -306,12 +306,12 @@ keep_withdrawn keep-recovery-files "$prospective_home/.dotm-late15" "$alice_home
 
 merged_home=$(useradd -D | sed -n 's/^HOME=//p')/$merged
 manifest <<RUBY
-ensure_user '$merged'
+account '$merged'
 for_user('$merged') do
-  file '~/.dotm-merged15', content: mkforce('first')
-  file '~/.dotm-merged15', content: mkforce('second')
+  file '~/.dotm-merged15', content: force('first')
+  file '~/.dotm-merged15', content: force('second')
 end
-symlink mkforce('$merged_home/.dotm-merged15'), to: 'selected'
+symlink force('$merged_home/.dotm-merged15'), to: 'selected'
 RUBY
 invoke 0 merge-plan plan
 account_missing "$merged"
@@ -350,7 +350,7 @@ if command -v pkcheck >/dev/null; then
 
     wait_for_policy 0
     before=$(attempts)
-    printf "ensure_user '%s', linger: true\n" "$operator" | manifest
+    printf "account '%s', linger: true\n" "$operator" | manifest
     invoke 0 allow-self-linger apply
     [[ $(attempts) == "$before" && -e $self_marker ]]
     [[ $(loginctl show-user --property=Linger --value "$operator") == yes ]]
@@ -368,7 +368,7 @@ polkit.addRule(function(action, subject) {
 POLKIT
     install -m 0644 "$base/polkit-rule" "$rule"
     wait_for_policy 1
-    printf "ensure_user '%s', linger: false\n" "$operator" | manifest
+    printf "account '%s', linger: false\n" "$operator" | manifest
     invoke 0 deny-self-linger apply
     [[ $(attempts) == $((before + 1)) && ! -e $self_marker ]]
     printf 'Explicit policy denial requested one sudo before changing linger.\n'
@@ -394,7 +394,7 @@ else
     code=0
     runuser -u "$operator" -- loginctl --no-ask-password enable-linger "$operator" > "$base/logind-no-polkit.log" 2>&1 || code=$?
     [[ $code != 0 && ! -e $self_marker ]]
-    printf "ensure_user '%s', linger: true\n" "$operator" | manifest
+    printf "account '%s', linger: true\n" "$operator" | manifest
     invoke 0 no-polkit-self-linger apply
     [[ $(attempts) == $((before + 1)) && -e $self_marker ]]
     [[ $(loginctl show-user --property=Linger --value "$operator") == yes ]]

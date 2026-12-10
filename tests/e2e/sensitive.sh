@@ -67,12 +67,12 @@ base=$1 tag=$2
 mkdir -m 0700 private
 dotm key init -i private/ops.id > keys/admins/ops.pub
 cat > hosts/lab.rb <<RUBY
-host_age_key
-user_age_key 'alice'
-grant_age_recipient 'whole', admin: 'ops'
-grant_age_recipient 'userpart', user: 'alice', admin: 'ops'
-grant_age_recipient 'hostpart', admin: 'ops'
-grant_age_recipient 'imported', user: 'alice', admin: 'ops'
+age_key
+age_key user: 'alice'
+age_recipient 'whole', admin: 'ops'
+age_recipient 'userpart', user: 'alice', admin: 'ops'
+age_recipient 'hostpart', admin: 'ops'
+age_recipient 'imported', user: 'alice', admin: 'ops'
 file '$base/whole', content: secret('whole'), mode: 0o600
 for_user 'alice' do
   file '~/$tag/rendered', content: template('rendered.erb'), mode: 0o600
@@ -81,7 +81,7 @@ for_user('runner') { file '~/$tag-fallback', content: secret('fallback'), mode: 
 RUBY
 cat > hosts/lab/rendered.erb <<'ERB'
 user=<%= secret('userpart') %>
-host=<%= secret('hostpart', scope: :host) %>
+host=<%= secret('hostpart', scope: :system) %>
 ERB
 printf 'private-whole-20\0\377\n' | dotm secret set --host lab --system whole
 printf 'private-user-20' | dotm secret set --host lab --user alice userpart
@@ -145,7 +145,7 @@ record 0 redact-previous on_a 'dotm plan --host lab --sudo --json'
 record 0 reset-configuration on_a 'cp private/host-original hosts/lab.rb'
 record 0 disjoint-source on_b "sudo -n install -m 0600 /dev/null '$user_path/disjoint'; sudo -n bash -c \"printf original > '$user_path/disjoint'\""
 on_a "cat >> hosts/lab.rb" <<RUBY
-for_user('alice') { file '~/$tag/disjoint', content: parts(secret('lone-user'), secret('lone-host', scope: :host)) }
+for_user('alice') { file '~/$tag/disjoint', content: concat(secret('lone-user'), secret('lone-host', scope: :system)) }
 RUBY
 record 4 disjoint-backup on_a 'dotm plan --host lab --sudo --json'
 grep -q 'common age recipients' "$out/disjoint-backup.stdout"

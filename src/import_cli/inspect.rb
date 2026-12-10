@@ -5,6 +5,7 @@ require "ripper"
 
 class ImportDeclarations
   NODE = RubyVM::AbstractSyntaxTree::Node
+  SYSTEM = Object.new.freeze
 
   def initialize
     @declarations = []
@@ -68,7 +69,7 @@ class ImportDeclarations
     return value if Integer === value && (0..0o7777).cover?(value)
 
     name, args = call(node)
-    literal_mode(arguments(args).first) if [:mkdefault, :mkforce].include?(name)
+    literal_mode(arguments(args).first) if [:default, :force].include?(name)
   end
 
   def arguments(node)
@@ -84,6 +85,7 @@ class ImportDeclarations
     return unless node.is_a?(NODE)
     case node.type
     when :FCALL then node.children
+    when :VCALL then [node.children.first, nil]
     when :CALL, :QCALL
       receiver, name, args = node.children
       [name, args] if receiver&.type == :SELF
@@ -100,8 +102,13 @@ class ImportDeclarations
     item = string(value)
     return unless item
     scope = keywords(options)[:scope]
-    return if scope && symbol(scope) != :host
-    {name: item, user: scope ? nil : user}
+    if scope
+      scope_name = symbol(scope)
+      return unless [:system, :user].include?(scope_name)
+      return if scope_name == :user && user.nil?
+      return {name: item, user: scope_name == :system ? nil : user}
+    end
+    {name: item, user: user}
   end
 
   def secrets(node, user)
@@ -115,7 +122,7 @@ class ImportDeclarations
   def uncertain_secret?(node, user)
     return false if node.nil? || string(node) || secret_item(node, user)
     name, args = call(node)
-    return arguments(args).any? { |arg| uncertain_secret?(arg, user) } if name == :parts
+    return arguments(args).any? { |arg| uncertain_secret?(arg, user) } if name == :concat
     true
   end
 
@@ -132,6 +139,8 @@ class ImportDeclarations
       if name == :for_user
         account = string(arguments(args).first)
         walk(body, account, conditional || !account)
+      elsif name == :for_system
+        walk(body, SYSTEM, conditional)
       else
         node.children.each { |child| walk(child, user, true) }
       end
@@ -147,15 +156,15 @@ class ImportDeclarations
         metadata = string(options[:metadata])
         content = options[:content]
         template, template_args = call(content)
-        user ||= @default_user
+        resolved_user = user.equal?(SYSTEM) ? nil : (user || @default_user)
         @declarations << {
-          kind: name, path: path, user: user, source: source, metadata: metadata,
+          kind: name, path: path, user: resolved_user, source: source, metadata: metadata,
           legacy_metadata: options.key?(:metadata),
           mode: literal_mode(options[:mode]), has_mode: options.key?(:mode),
           file_mode: literal_mode(options[:file_mode]), has_file_mode: options.key?(:file_mode),
           recursive: name == :directory && options.key?(:source),
-          generated: !!content, secret: secret_item(content, user),
-          secret_uses: secrets(content, user), uncertain_secret: uncertain_secret?(content, user),
+          generated: !!content, secret: secret_item(content, resolved_user),
+          secret_uses: secrets(content, resolved_user), uncertain_secret: uncertain_secret?(content, resolved_user),
           template: template == :template ? string(arguments(template_args).first) : nil,
           conditional: conditional || !path || (!!options[:source] && !source) || (!!options[:metadata] && !metadata) || options.key?(nil),
           **(name == :directory && source && !options.key?(nil) ? exclude_info(options) : {}),

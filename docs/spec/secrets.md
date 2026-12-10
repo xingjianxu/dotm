@@ -8,9 +8,9 @@
 |---|---|
 | 主机级 `secret("backup.token")` | `hosts/<host>/secrets/host/backup.token.age` |
 | 用户 Alice 的 `secret("backup.token")` | `hosts/<host>/secrets/users/alice/backup.token.age` |
-| 用户配置内显式使用 `secret("backup.token", scope: :host)` | `hosts/<host>/secrets/host/backup.token.age` |
+| 用户配置内显式使用 `secret("backup.token", scope: :system)` | `hosts/<host>/secrets/host/backup.token.age` |
 
-有目标用户时默认查找该用户的值，缺失即在构建时报错，列出主机、目标用户和引用位置。只有显式 `scope: :host` 才读取共享凭据。敏感项的归属和接收方选择独立：即使 Alice 采用主机公钥，她引用的仍是自己的敏感项。
+有目标用户时默认查找该用户的值，缺失即在构建时报错，列出主机、目标用户和引用位置。`scope:` 统一接受 `:system` 与 `:user`，省略时随当前上下文推断；只有显式 `scope: :system`（或在无目标用户上下文中）才读取主机共享凭据。敏感项的归属和接收方选择独立：即使 Alice 采用主机公钥，她引用的仍是自己的敏感项。
 
 | 密钥用途 | 省略路径时的约定 |
 |---|---|
@@ -21,16 +21,16 @@
 | 用户私钥（目标端部署时） | 优先使用机器配置中该账号的路径。无映射时使用目标账号真实家目录下的 `~/.config/dotm/age/keys.txt`（避免受发起端或 sudo 进程的环境变量干扰） |
 | 用户私钥（本机命令） | 优先使用个人配置和机器配置中该账号的路径，两者均未设置时使用 `$XDG_CONFIG_HOME/dotm/age/keys.txt`，未设置或为空时为 `~/.config/dotm/age/keys.txt` |
 
-授权关系在所选主机入口中声明，公钥可以指定值或覆盖默认路径，私钥路径在解密端配置。显式声明的公钥缺失即报错。用户未指定独立公钥时使用主机公钥；指定后仅使用该用户的公钥，主机不会自动成为额外接收方。管理员公钥可以逐项显式加入。仅将公钥文件放入仓库不会产生授权。使用主机公钥时须有 `host_age_key` 声明。
+授权关系在所选主机入口中声明，公钥可以通过 `key:` 指定值或通过 `path:` 覆盖默认路径，私钥路径在解密端配置。显式声明的公钥缺失即报错。用户未指定独立公钥时使用主机公钥；指定后仅使用该用户的公钥，主机不会自动成为额外接收方。管理员公钥可以逐项显式加入。仅将公钥文件放入仓库不会产生授权。使用主机公钥时须有 `age_key` 声明。
 
 ```ruby
 # hosts/lab/host.rb 中的授权示意
-host_age_key
-user_age_key "alice"
-grant_age_recipient "backup.token", user: "alice", admin: "ops"
+age_key
+age_key user: "alice"
+age_recipient "backup.token", user: "alice", admin: "ops"
 ```
 
-`host_age_key` 和 `user_age_key` 可传入公钥字符串，也可用 `path:` 指定工作区内的相对路径。管理员逐项授权可用 `key:` 或 `path:` 覆盖默认公钥路径。省略 `user:` 时，授权针对主机条目。公钥文件仅含一个有效公钥，可含空行和以 `#` 开头的注释。新加密时同一集合内的公钥须与 age 接收方标签兼容，经典 X25519 公钥不能与原生后量子公钥混用。
+`age_key` 省略 `user:` 时声明主机公钥，传入 `user:` 时声明用户独立公钥；可用 `key:` 传入公钥字符串，或用 `path:` 指定工作区内的相对路径。`age_recipient` 为单条敏感项额外添加管理员接收方，同样可用 `key:` 或 `path:` 覆盖默认公钥路径；省略 `user:` 时，授权针对主机条目。公钥文件仅含一个有效公钥，可含空行和以 `#` 开头的注释。新加密时同一集合内的公钥须与 age 接收方标签兼容，经典 X25519 公钥不能与原生后量子公钥混用。
 
 <a id="recipients"></a>
 

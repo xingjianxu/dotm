@@ -56,8 +56,8 @@ mkdir -p hosts features modules/shared modules/right
 for host in dotm-control dotm-target; do
     cat > "hosts/$host.rb" <<'RUBY'
 default_user "runner"
-feature "dev"
-feature "ops"
+use_feature "dev"
+use_feature "ops"
 RUBY
 done
 cat > features/dev.rb <<'RUBY'

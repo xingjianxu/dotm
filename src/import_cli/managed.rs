@@ -151,7 +151,7 @@ impl Managed {
             Resource::Secret { item, mode } => {
                 let name = ruby_string(&item.name);
                 let scope = if item.user.is_none() {
-                    ", scope: :host"
+                    ", scope: :system"
                 } else {
                     ""
                 };

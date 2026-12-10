@@ -72,9 +72,9 @@ repo=$(remote a 'mktemp -d /var/tmp/dotm-packages.XXXXXXXX')
 on_a 'chmod 0755 .'
 on_a 'mkdir hosts features; cat > hosts/lab.rb' <<'RUBY'
 default_user 'alice'
-feature 'common'
+use_feature 'common'
 for_user 'runner' do
-  feature 'repeat'
+  use_feature 'repeat'
 end
 RUBY
 on_a 'cat > features/common.rb' <<'RUBY'

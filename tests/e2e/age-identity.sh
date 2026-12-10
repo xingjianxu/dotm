@@ -78,9 +78,9 @@ step 0 fixture-a on_a "bash -s -- '$base' '$tag'" <<'BASH'
 set -euo pipefail
 base=$1 tag=$2
 cat > hosts/lab.rb <<RUBY
-host_age_key
-user_age_key 'alice'
-user_age_key 'bob'
+age_key
+age_key user: 'alice'
+age_key user: 'bob'
 file '$base/host.conf', content: secret('host'), mode: 0o600
 for_user('alice') { file '~/$tag.conf', content: secret('alice'), mode: 0o600 }
 for_user('bob') { file '~/$tag.conf', content: secret('bob'), mode: 0o600 }

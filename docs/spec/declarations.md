@@ -11,11 +11,16 @@
 default_user "alice"
 packages "firefox"
 aur_packages "visual-studio-code-bin"
-feature "development", git_email: "alice@example.org"
+use_feature "development", git_email: "alice@example.org"
 
-ensure_user "backup", linger: true
+account "backup", linger: true
 for_user "backup" do
-  feature "backup-client", endpoint: "https://backup.example.org"
+  use_feature "backup-client", endpoint: "https://backup.example.org"
+end
+
+for_system do
+  use_feature "nginx"
+  file "/etc/sysctl.d/99-custom.conf", content: "vm.swappiness = 10\n", mode: 0o644
 end
 
 # 本机专用文件也可以直接声明
@@ -25,11 +30,20 @@ file "~/.config/editor/init.lua", source: "lab-init.lua"
 ```ruby
 # features/development/feature.rb
 param :git_email, required: true
-feature "git", email: params[:git_email]
-feature "editor"
+use_feature "git", email: params[:git_email]
+use_feature "editor"
 ```
 
-feature 可以定义参数及其默认值。每次启用都按当次参数和目标用户独立展开。子 feature 默认沿用当前目标用户，父 feature 可以向其传参。只有在**当前调用路径**上再次进入同一 feature 才报循环引用错误，并列出相关调用位置。其他分支再次启用相同 feature 属于正常复用。
+主机和 feature 通过 `use_feature "名称", 参数: 值` 启用 feature，与 `use_module` 命名保持一致。feature 可以定义参数及其默认值。每次启用都按当次参数和目标用户独立展开。子 feature 默认沿用当前目标用户，父 feature 可以向其传参。只有在**当前调用路径**上再次进入同一 feature 才报循环引用错误，并列出相关调用位置。其他分支再次启用相同 feature 属于正常复用。
+
+#### 上下文与作用域规则
+
+| 语法 | 作用 |
+| --- | --- |
+| `default_user "alice"` | 仅可在主机入口顶层调用，为后续声明设置默认目标用户（同时作为 `aur_user` 回退值）。 |
+| `for_user "bob" { ... }` | 在块内临时切换 `target_user` 为 `"bob"`，退出块后恢复原有上下文。 |
+| `for_system { ... }` | 与 `for_user` 对称，在块内临时将 `target_user` 置为 `nil`（系统上下文），退出块后恢复原有上下文；可与 `for_user` 任意嵌套。 |
+| `scope: :system` / `scope: :user` | 统一适用于 `env`、`action`、`secret` 与 `systemd`。省略时若存在 `target_user` 则推断为 `:user`，否则为 `:system`（`systemd.mount` / `automount` 仅限 `:system`）。 |
 
 <a id="modules"></a>
 
@@ -40,8 +54,8 @@ host 和 feature 可直接用 `use_module "名称", 参数: 值` 启用 module�
 ```ruby
 # hosts/laptop.rb
 default_user "alice"
-feature "development"
-feature "operations"
+use_feature "development"
+use_feature "operations"
 use_module "git", editor: "hx"
 
 # features/development.rb
@@ -63,15 +77,15 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 - 按参数名汇总所有引用。互补声明并存，相同值合并。一个参数收到多个不同值时，host 可用自己的 `use_module` 明确取值。host 的两个不同值也构成冲突。无法裁决时，构建报告 module、参数和有关调用位置。
 - `merge: :by_key` 按映射的第一层键合并，键可为字符串或符号。host 只裁决显式设置的键。列表和嵌套值按整体比较。传入参数可用普通 Ruby 字符串、符号、数值、布尔值、列表、映射及 `nil`。
 - 所有调用方都省略参数时才使用默认值。dotm 在汇总后检查必填和未知参数。显式传入 `nil` 属于提供了值。
-- 在 module 入口顶层用字面名称引用依赖，例如 `use_module "git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。module 内的条件引用、动态依赖名称和调用 feature 会报错。
+- 在 module 入口顶层用字面名称引用依赖，例如 `use_module "git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。module 内的条件引用、动态依赖名称和调用 `use_feature` 会报错。
 
 <a id="builtin"></a>
 
 ### 内置 module 与 feature
 
-`use_module "name"` 和 `feature "name"` 先选择工作区的同名定义。以 module 为例，检查 `modules/name.rb` 和 `modules/name/module.rb`。两个入口都不存在时，查找可执行文件中的内置定义。feature 使用对应的 `features/` 入口。任一个本地入口存在时，重复入口、读取失败和 Ruby 求值错误都按本地来源报告。
+`use_module "name"` 和 `use_feature "name"` 先选择工作区的同名定义。以 module 为例，检查 `modules/name.rb` 和 `modules/name/module.rb`。两个入口都不存在时，查找可执行文件中的内置定义。feature 使用对应的 `features/` 入口。任一个本地入口存在时，重复入口、读取失败和 Ruby 求值错误都按本地来源报告。
 
-`use_module "builtin/name"` 和 `feature "builtin/name"` 直接选择内置定义。`builtin/` 后必须恰有一个有效名称。所有调用位置采用同一规则，包括内置定义的依赖。本地同名定义可以调用 `builtin/name` 并转发参数。
+`use_module "builtin/name"` 和 `use_feature "builtin/name"` 直接选择内置定义。`builtin/` 后必须恰有一个有效名称。所有调用位置采用同一规则，包括内置定义的依赖。本地同名定义可以调用 `builtin/name` 并转发参数。
 
 指向同一个内置 module 的短名和显式名合并到同一实例。本地同名 module 拥有自己的实例。feature 仍按每次调用独立展开。循环检测采用解析后的来源和名称。
 
@@ -100,11 +114,11 @@ endpoint = <%= params[:endpoint] %>
 token = <%= secret("backup.token") %>
 ```
 
-`file` 的 `source` 与 `content` 二选一。标准入口中的 `source` 路径以主机、feature 或 module 的同名资源目录为基准，[拆分声明](#split-files)中的 `source` 路径以声明文件所在目录为基准（入口定位见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(...)`、单个 `secret(...)` 或 `parts(...)`。例如 `parts("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
+`file` 的 `source` 与 `content` 二选一。标准入口中的 `source` 与 `template(...)` 路径均以主机、feature 或 module 的同名资源目录为基准，[拆分声明](#split-files)中的 `source` 与 `template(...)` 均以声明文件所在目录为基准（入口定位见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(name, **locals)`、单个 `secret(...)` 或 `concat(...)`。例如 `concat("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
 
-ERB 在发起端求值，可以使用条件、循环和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:` 或 `parts(...)`，最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
+ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`template("vhost.erb", domain: "a.example", port: 8080)`）和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号，`params` 是当前 feature/module 的参数哈希。局部变量名不得与保留名（`host_id`、`target_user`、`params`、`secret`、`concat`、`binding`）冲突。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:` 或 `concat(...)`，最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
 
-目标路径中的 `~` 在目标端按对应账号的实际家目录展开。若既未设置 `default_user` 也不在 `for_user` 块内，声明以 `~` 开头的目标路径必须在构建阶段报错，绝不默认展开为 `root` 家目录。`symlink` 的 `to` 按原值保留，包括相对路径。文件、目录可以声明 `mode`、`owner`、`group`。用户配置默认归目标用户；已有资源的其他未声明属性保持原样。
+目标路径中的 `~` 在目标端按对应账号的实际家目录展开。若既未设置 `default_user` 也不在 `for_user` 块内（或处于 `for_system` 块内），声明以 `~` 开头的目标路径必须在构建阶段报错，绝不默认展开为 `root` 家目录。`symlink` 的 `to` 按原值保留，包括相对路径。`file`、`directory`、`symlink` 仅接受显式定义的关键字参数（`mode`、`owner`、`group` 等），未知关键字与非法属性值在构建阶段立即报错。用户配置默认归目标用户；已有资源的其他未声明属性保持原样。
 
 ### 递归部署目录
 
@@ -149,15 +163,14 @@ directory "~/.config/nvim", source: "nvim",
 
 ### 拆分声明文件
 
-主机、feature 或 module 可以用普通 Ruby 显式执行工作区内的拆分文件。以下代码在当前配置上下文执行 `common/keymaps.rb`，并保留该文件的路径和行号。多个 feature 可各自在自己的上下文中执行同一份声明。
+主机、feature 或 module 可以用内置的 `include_file` 在当前配置上下文中执行工作区内的拆分文件，保留文件路径与行号，并将读取的文件纳入构建缓存指纹（保持 `reusable: true`）。多个 feature 可各自在自己的上下文中执行同一份声明。`include_file` 拒绝越出工作区的路径及循环包含。
 
 ```ruby
 # features/editor/feature.rb
-path = File.expand_path("common/keymaps.rb", Dir.pwd)
-instance_eval(File.read(path), path, 1)
+include_file "common/keymaps.rb"
 ```
 
-求值时的当前目录为工作区根目录。以上示例中，`common/keymaps.rb` 里的 `source: "keys.conf"` 引用 `common/keys.conf`，`template("keys.conf.erb")` 仍使用当前入口的资源目录。
+在 `common/keymaps.rb` 中，`source: "keys.conf"` 与 `template("keys.conf.erb")` 均以拆分文件所在目录 `common/` 为基准解析。
 
 <a id="merge"></a>
 
@@ -172,16 +185,16 @@ instance_eval(File.read(path), path, 1)
 
 ```ruby
 # 优先级与排序修饰符语法示意
-file "~/.config/app.conf", content: mkdefault("mode=basic\n"), mode: mkforce(0o600)
-env "PATH", prepend: [mkfirst("/opt/override/bin"), "/opt/tools/bin"], append: [mklast("/opt/fallback/bin")]
+file "~/.config/app.conf", content: default("mode=basic\n"), mode: force(0o600)
+env "PATH", prepend: [first("/opt/override/bin"), "/opt/tools/bin"], append: last("/opt/fallback/bin")
 ```
 
 | 规则 | 具体语义 |
 |---|---|
 | 普通优先级 | 主机直接声明优先于 feature，feature 直接声明优先于 module。父 feature 优先于其子 feature，同级 feature 以后启用者优先。不同 module 实例之间同级，同一属性的值相同则保留来源，值不同则需要主机直接声明该属性。 |
-| `mkdefault` | 提供兜底值；有普通声明或强制声明时由后两者决定。 |
-| `mkforce` | 可跨层覆盖普通值和默认值。对同一属性的多个强制值，最终值相同则合并并保留来源，值不同则报错，主机也无例外。两个强制声明要求不同资源类型同样报错。 |
-| `mkfirst`、`mklast` | 控制有序可合并列表（第一版即 `PATH` 的 `prepend` 与 `append` 目录列表）中条目的先后。排序分为“前置组（`mkfirst`）→ 普通组 → 后置组（`mklast`）”，同一排序组内保持原有声明的相对顺序并按首次出现去重。官方包与 AUR 包仍各自取无序并集，普通文件内容按整体择一。 |
+| `default` | 提供兜底值；有普通声明或强制声明时由后两者决定。 |
+| `force` | 可跨层覆盖普通值和默认值。对同一属性的多个强制值，最终值相同则合并并保留来源，值不同则报错，主机也无例外。两个强制声明要求不同资源类型同样报错。 |
+| `first`、`last` | 控制有序可合并列表（第一版即 `PATH` 的 `prepend` 与 `append` 目录列表）中条目的先后。排序分为“前置组（`first`）→ 普通组 → 后置组（`last`）”，同一排序组内保持原有声明的相对顺序并按首次出现去重。官方包与 AUR 包仍各自取无序并集，普通文件内容按整体择一。 |
 
 目标端先适用属性与资源类型的优先级，再检查同级 module 的普通值。对同一 module 实例的同一属性，后声明的同优先级值生效。软件包并集、PATH 的目录片段和动作定义等遵循各自的资源规则。
 

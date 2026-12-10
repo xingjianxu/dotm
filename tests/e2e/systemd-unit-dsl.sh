@@ -69,7 +69,7 @@ record 0 legacy-install remote admin-b 'mkdir -p /var/tmp/dsl69-legacy && bsdtar
 before=$(root b 'find /etc/systemd/system -name "*dsl69*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state.db ]]; then sha256sum /var/lib/dotm/state.db; fi')
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-systemd_timer "dotm-dsl69-legacy.timer", scope: :system do
+systemd.timer "dotm-dsl69-legacy.timer", scope: :system do
   on_calendar "daily"
 end
 RUBY
@@ -78,31 +78,31 @@ record 4 legacy-reject-unit-file remote admin-b 'sudo -n /var/tmp/dsl69-legacy/u
 rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject-unit-file.*
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-systemd_enable "dotm-dsl69-legacy.socket", scope: :system
+systemd.enable "dotm-dsl69-legacy.socket", scope: :system
 RUBY
 record 0 legacy-unit-types-frame on_a 'dotm build | python frame.py'
 record 4 legacy-reject-unit-types remote admin-b 'sudo -n /var/tmp/dsl69-legacy/usr/bin/dotm apply --bundle - --json' < "$out/legacy-unit-types-frame.stdout"
 rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject-unit-types.*
 [[ $before == "$(root b 'find /etc/systemd/system -name "*dsl69*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state.db ]]; then sha256sum /var/lib/dotm/state.db; fi')" ]]
 
-# 2. Full system/user timer, service escape hatch, socket drop-in, systemd_env, and offline user enable.
+# 2. Full system/user timer, service escape hatch, socket drop-in, systemd.env, and offline user enable.
 on_a 'cat > features/base.rb' <<'RUBY'
-systemd_disable mkdefault("dotm-dsl69.socket"), scope: :system
+systemd.disable "dotm-dsl69.socket", priority: :default, scope: :system
 RUBY
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 default_user "alice"
-feature "base"
+use_feature "base"
 
-systemd_service "dotm-dsl69-system.service", scope: :system do
+systemd.service "dotm-dsl69-system.service", scope: :system do
   description "dotm DSL 69 system probe"
   exec_start ["/usr/local/libexec/dotm-dsl69-probe", "/run/dotm-dsl69/system-env"]
   unit "After" => "local-fs.target"
   service "Type" => "oneshot"
 end
-systemd_env "dotm-dsl69-system.service", { "DOTM69_ENV" => "from-systemd-env" }, scope: :system
+systemd.env "dotm-dsl69-system.service", { "DOTM69_ENV" => "from-systemd-env" }, scope: :system
 
-systemd_timer "dotm-dsl69-system.timer", scope: :system, enabled: true do
+systemd.timer "dotm-dsl69-system.timer", scope: :system, enabled: true do
   description "dotm DSL 69 timer 100%"
   on_calendar "daily"
   accuracy_sec "1s"
@@ -113,11 +113,11 @@ systemd_timer "dotm-dsl69-system.timer", scope: :system, enabled: true do
   wanted_by "timers.target"
 end
 
-systemd_service "dotm-dsl69-user.service" do
+systemd.service "dotm-dsl69-user.service" do
   exec_start ["/usr/bin/true"]
   service "Type" => "oneshot"
 end
-systemd_timer "dotm-dsl69-user.timer", enabled: true do
+systemd.timer "dotm-dsl69-user.timer", enabled: true do
   description "dotm DSL 69 user timer"
   on_active_sec "1h"
   wanted_by "timers.target"
@@ -130,18 +130,18 @@ file "/etc/systemd/system/dotm-dsl69.socket", content: <<~UNIT
   [Install]
   WantedBy=sockets.target
 UNIT
-systemd_dropin "dotm-dsl69.socket", "50-mode.conf", scope: :system do
+systemd.dropin "dotm-dsl69.socket", "50-mode.conf", scope: :system do
   socket "SocketMode" => "0600"
 end
-systemd_enable "dotm-dsl69.socket", scope: :system
+systemd.enable "dotm-dsl69.socket", scope: :system
 
-ensure_user "dotm_offline69"
+account "dotm_offline69"
 for_user "dotm_offline69" do
-  systemd_service "dotm-dsl69-offline.service" do
+  systemd.service "dotm-dsl69-offline.service" do
     exec_start ["/usr/bin/true"]
     service "Type" => "oneshot"
   end
-  systemd_timer "dotm-dsl69-offline.timer", enabled: true do
+  systemd.timer "dotm-dsl69-offline.timer", enabled: true do
     on_active_sec "1h"
     wanted_by "timers.target"
   end
@@ -179,7 +179,7 @@ if phase == "override":
 else:
     assert "*-*-* 00:00:00" in cal and "*-*-* *:00:00" not in cal, cal
 
-# Trigger the system service once and confirm systemd_env injected DOTM69_ENV.
+# Trigger the system service once and confirm systemd.env injected DOTM69_ENV.
 systemctl("start", "dotm-dsl69-system.service")
 assert Path("/run/dotm-dsl69/system-env").read_text() == "from-systemd-env"
 
@@ -211,9 +211,9 @@ for node in a b; do
     record 0 "repeat-$node" on_a "dotm apply $host_args --sudo --json"
 done
 
-# 3. Override .timer with systemd_dropin (resetting OnCalendar) and verify both nodes.
+# 3. Override .timer with systemd.dropin (resetting OnCalendar) and verify both nodes.
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
-systemd_dropin "dotm-dsl69-system.timer", "50-cal.conf", scope: :system do
+systemd.dropin "dotm-dsl69-system.timer", "50-cal.conf", scope: :system do
   on_calendar "hourly"
 end
 RUBY
@@ -225,7 +225,7 @@ for node in a b; do
 done
 
 # 4. Withdraw the timer drop-in and confirm restoration on both A and B.
-on_a 'sed -i "/^systemd_dropin \"dotm-dsl69-system.timer\"/,\$d" hosts/lab.rb'
+on_a 'sed -i "/^systemd.dropin \"dotm-dsl69-system.timer\"/,\$d" hosts/lab.rb'
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
@@ -243,8 +243,8 @@ PY
     record 0 "restored-$node" verify "$node" initial
 done
 
-# 5. Disable socket with systemd_disable and verify disabled + stopped on A and B.
-on_a 'sed -i "s/^systemd_enable \"dotm-dsl69.socket\"/systemd_disable \"dotm-dsl69.socket\"/" hosts/lab.rb'
+# 5. Disable socket with systemd.disable and verify disabled + stopped on A and B.
+on_a 'sed -i "s/^systemd.enable \"dotm-dsl69.socket\"/systemd.disable \"dotm-dsl69.socket\"/" hosts/lab.rb'
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
@@ -271,4 +271,4 @@ for node in ("a", "b"):
     assert all(c["change"] == "unchanged" for c in repeat["changes"]), repeat
     assert not any(a.get("status") == "succeeded" for a in repeat["actions"]), repeat
 PY
-printf 'Verified systemd_enable/disable/env, systemd_timer, generic drop-in, escape hatches, and legacy rejection on Arch A/B.\n'
+printf 'Verified systemd.enable/disable/env, systemd.timer, generic drop-in, escape hatches, and legacy rejection on Arch A/B.\n'

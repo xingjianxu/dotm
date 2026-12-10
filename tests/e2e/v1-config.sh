@@ -127,7 +127,7 @@ printf 'file "%s/from-member", content: "member repo"\n' "$target" > "$base/memb
 cat > "$base/current/hosts/lab.rb" <<RUBY
 file "$target/from-current", content: "current workspace"
 file "$target/host-template", content: template("server.erb")
-feature "migrated"
+use_feature "migrated"
 RUBY
 printf 'file "%s/feature-template", content: template("feature.erb")\n' "$target" > "$base/current/features/migrated.rb"
 printf 'host template <%%= host_id %%>\n' > "$base/current/hosts/lab/server.erb"
@@ -331,25 +331,25 @@ tag=$2
 mkdir -p features/shared
 cat >> hosts/lab.rb <<RUBY
 for_user "alice" do
-  feature "wrapper", name: "first", value: "alpha"
-  feature "wrapper", name: "second", value: "beta"
+  use_feature "wrapper", name: "first", value: "alpha"
+  use_feature "wrapper", name: "second", value: "beta"
 end
 for_user "runner" do
-  feature "wrapper", name: "first", value: "gamma"
+  use_feature "wrapper", name: "first", value: "gamma"
 end
-feature "merge"
+use_feature "merge"
 file "$target/executable", source: "override.sh"
 file "$target/merged", content: "host content", group: "root"
 directory "$target/merged-dir", owner: "runner"
 symlink "$target/type-winner", to: "./executable"
-file "$target/equal-forced", content: mkforce("equal")
-file "$target/independent-force", mode: mkforce(0o640)
+file "$target/equal-forced", content: force("equal")
+file "$target/independent-force", mode: force(0o640)
 file "$target/guard", content: "original"
 RUBY
 cat > features/wrapper.rb <<'RUBY'
 param :name, required: true
 param :value, required: true
-feature "shared", name: params[:name], value: params[:value]
+use_feature "shared", name: params[:name], value: params[:value]
 RUBY
 cat > features/shared/feature.rb <<RUBY
 param :name, required: true
@@ -358,11 +358,11 @@ file "~/$tag-#{params[:name]}", content: "#{target_user} #{params[:value]}"
 RUBY
 cat > features/merge.rb <<RUBY
 file "$target/executable", content: "feature content", mode: 0o751
-file "$target/merged", content: mkdefault("default content"), mode: 0o640, owner: "runner"
+file "$target/merged", content: default("default content"), mode: 0o640, owner: "runner"
 directory "$target/merged-dir", mode: 0o711, group: "root"
 file "$target/type-winner", content: "losing type", mode: 0o600, owner: "runner"
-file "$target/equal-forced", content: mkforce("equal")
-file "$target/independent-force", content: mkforce("forced payload")
+file "$target/equal-forced", content: force("equal")
+file "$target/independent-force", content: force("forced payload")
 RUBY
 printf '#!/bin/sh\nprintf "host executable\\n"\n' > hosts/lab/override.sh
 cp hosts/lab.rb merged-host.rb
@@ -456,12 +456,12 @@ step force-conflict-fixture 0 workspace "bash -s -- '$target'" <<'A'
 set -euo pipefail
 target=$1
 cat >> features/merge.rb <<RUBY
-file mkforce("$target/type-winner"), content: "forced file"
+file force("$target/type-winner"), content: "forced file"
 RUBY
 cat >> hosts/lab.rb <<RUBY
 file "$target/guard", content: "must not write"
-file "$target/equal-forced", content: mkforce("conflict")
-symlink mkforce("$target/type-winner"), to: "./guard"
+file "$target/equal-forced", content: force("conflict")
+symlink force("$target/type-winner"), to: "./guard"
 RUBY
 A
 for operation in plan apply; do

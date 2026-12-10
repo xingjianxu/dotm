@@ -64,8 +64,8 @@ file '~/.dotm-issue11/revert', content: 'upper'
 RUBY
 on_a 'cat > both.rb' <<'RUBY'
 default_user 'alice'
-feature 'lower'
-feature 'upper'
+use_feature 'lower'
+use_feature 'upper'
 directory '~/.dotm-issue11/preserved'
 symlink '~/.dotm-issue11/link', to: 'missing'
 %w[breakable changed defer file gone keep redeclare survivor].each do |item|

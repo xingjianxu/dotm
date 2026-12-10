@@ -301,7 +301,7 @@ impl Snapshot<'_> {
             .as_ref()
             .and_then(|user| authorizations.user_keys.get(user))
             .or(authorizations.host_key.as_ref())
-            .ok_or_else(|| io::Error::other("declare host_age_key in the selected host entry"))?;
+            .ok_or_else(|| io::Error::other("declare age_key in the selected host entry"))?;
         let mut recipients = BTreeSet::from([self.public_key(primary)?]);
         for grant in &authorizations.grants {
             if grant.item == *item {

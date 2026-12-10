@@ -988,8 +988,8 @@ mod tests {
         fs::write(
             root.path().join("hosts/preview.rb"),
             format!(
-                "default_user 'dotm-dsl66-missing-user'\nfeature 'mode'\n\
-                 systemd_service {name:?}, scope: :system do\nexec_start ['/usr/bin/sleep', 'infinity']\nend\n"
+                "default_user 'dotm-dsl66-missing-user'\nuse_feature 'mode'\n\
+                 systemd.service {name:?}, scope: :system do\nexec_start ['/usr/bin/sleep', 'infinity']\nend\n"
             ),
         )
         .unwrap();
@@ -1021,11 +1021,11 @@ mod tests {
         fs::write(
             root.path().join("hosts/preview.rb"),
             format!(
-                "systemd_timer {timer:?}, scope: :system do\n\
+                "systemd.timer {timer:?}, scope: :system do\n\
                    on_calendar 'daily'\n\
                    wanted_by 'timers.target'\n\
                  end\n\
-                 systemd_dropin 'dotm-dsl69-plan-test.socket', '50-mode.conf', scope: :system do\n\
+                 systemd.dropin 'dotm-dsl69-plan-test.socket', '50-mode.conf', scope: :system do\n\
                    socket 'SocketMode' => '0600'\n\
                  end\n"
             ),
@@ -1056,12 +1056,12 @@ mod tests {
         fs::create_dir(root.path().join("hosts")).unwrap();
         fs::write(
             root.path().join("hosts/preview.rb"),
-            "systemd_mount '/mnt/dotm-unit-test' do\n\
+            "systemd.mount '/mnt/dotm-unit-test' do\n\
                what '/var/tmp/src'\n\
                type 'none'\n\
                options 'bind'\n\
              end\n\
-             systemd_tmpfiles 'dotm-unit-test.conf', scope: :system do\n\
+             systemd.tmpfiles 'dotm-unit-test.conf', scope: :system do\n\
                entry 'd', '/run/dotm-unit-test', mode: 0o755\n\
              end\n",
         )

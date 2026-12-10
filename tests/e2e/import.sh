@@ -85,12 +85,12 @@ collision_root=$2
 mkdir -p hosts features/demo features/extra "$local_root/sub" "$collision_root"
 cat > hosts/dotm-control.rb <<'RUBY'
 default_user 'runner'
-feature 'demo'
+use_feature 'demo'
 RUBY
 cat > hosts/lab.rb <<'RUBY'
 default_user 'alice'
-feature 'demo'
-feature 'extra'
+use_feature 'demo'
+use_feature 'extra'
 RUBY
 cat > features/demo.rb <<RUBY
 # Keep the hand-written declarations and conditional intact.
@@ -253,8 +253,8 @@ trap 'rm -f "$key/identity"; rmdir "$key"' EXIT
 cp hosts/dotm-control.rb before-secret-import.rb
 mkdir -p hosts/dotm-control/keys
 dotm key init -i "$key/identity" > hosts/dotm-control/keys/host.pub
-printf 'host_age_key\nfeature "sensitive-fixture"\n' >> hosts/dotm-control.rb
-printf 'file "/var/tmp/%s-sensitive", content: secret("import-fixture", scope: :host)\n' "$tag" > features/sensitive-fixture.rb
+printf 'age_key\nuse_feature "sensitive-fixture"\n' >> hosts/dotm-control.rb
+printf 'file "/var/tmp/%s-sensitive", content: secret("import-fixture", scope: :system)\n' "$tag" > features/sensitive-fixture.rb
 printf 'synthetic deployed plaintext\n' | dotm secret set --host dotm-control --system import-fixture
 cp hosts/dotm-control.rb with-secret.rb
 cp hosts/lab.rb other-owner.rb

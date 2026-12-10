@@ -19,7 +19,7 @@ struct Workspace(TempDir);
 impl Workspace {
     fn new() -> Self {
         let workspace = Self(TempDir::new().unwrap());
-        workspace.put(HOST_ENTRY, "host_age_key\n");
+        workspace.put(HOST_ENTRY, "age_key\n");
         workspace
     }
 
@@ -125,9 +125,9 @@ fn writes_and_rekeys_only_to_current_authorized_recipients() {
     site.put(
         HOST_ENTRY,
         r#"
-host_age_key
-user_age_key "alice"
-grant_age_recipient "token", user: "alice", admin: "ops"
+age_key
+age_key user: "alice"
+age_recipient "token", user: "alice", admin: "ops"
 file "/tmp/site-system", content: secret("token")
 for_user "alice" do
   file "/tmp/site-user", content: secret("token")
@@ -221,7 +221,7 @@ fn rejects_a_half_written_pair_and_repairs_it_with_rekey() {
     site.key("host.id", HOST_KEY);
     site.put(
         HOST_ENTRY,
-        "host_age_key\nfile '/tmp/site', content: secret('token')\n",
+        "age_key\nfile '/tmp/site', content: secret('token')\n",
     );
     success(site.set(&["--system"]));
     let previous = fs::read(site.path(META)).unwrap();
@@ -247,16 +247,16 @@ fn packages_erb_parts_and_whole_file_with_bytes_left_encrypted() {
     site.put(
         HOST_ENTRY,
         r#"
-host_age_key
+age_key
 default_user "alice"
 file "/tmp/site-erb", content: template("site.erb")
-file "/tmp/site-parts", content: parts("user=", secret("token"), "\n")
-file "/tmp/site-whole", content: secret("token", scope: :host)
+file "/tmp/site-parts", content: concat("user=", secret("token"), "\n")
+file "/tmp/site-whole", content: secret("token", scope: :system)
 "#,
     );
     site.put(
         "hosts/lab/site.erb",
-        b"<% 2.times do |i| %><%= i %>:<%= secret('token', scope: :host) %>\n<% end %>",
+        b"<% 2.times do |i| %><%= i %>:<%= secret('token', scope: :system) %>\n<% end %>",
     );
     failure(
         site.build(),
@@ -372,7 +372,7 @@ fn rejects_mixed_age_keys_before_replacing_a_pair() {
     let ciphertext = fs::read(site.path(HOST_SECRET)).unwrap();
     site.put(
         HOST_ENTRY,
-        "host_age_key\ngrant_age_recipient 'token', admin: 'pq'\nfile '/tmp/site', content: secret('token')\n",
+        "age_key\nage_recipient 'token', admin: 'pq'\nfile '/tmp/site', content: secret('token')\n",
     );
     failure(
         site.set(&["--system"]),
@@ -394,7 +394,7 @@ fn rejects_mixed_age_keys_before_replacing_a_pair() {
     assert_eq!(fs::read(site.path(META)).unwrap(), saved);
     assert_eq!(fs::read(site.path(HOST_SECRET)).unwrap(), ciphertext);
 
-    site.put(HOST_ENTRY, format!("host_age_key '{}'", alternative));
+    site.put(HOST_ENTRY, format!("age_key key: '{}'", alternative));
     success(site.set(&["--system"]));
 }
 
@@ -404,10 +404,10 @@ fn uses_only_the_explicit_declarations_and_tracks_overridden_key_paths() {
     site.key("host.id", HOST_KEY);
     site.key("custom.id", "public/lab.age");
     site.put(HOST_ENTRY, "file '/tmp/site', content: secret('token')\n");
-    failure(site.set(&["--system"]), 1, &["declare host_age_key"]);
+    failure(site.set(&["--system"]), 1, &["declare age_key"]);
     site.put(
         HOST_ENTRY,
-        "host_age_key path: 'public/lab.age'\nfor_user('alice') { file '/tmp/site', content: secret('token') }\n",
+        "age_key path: 'public/lab.age'\nfor_user('alice') { file '/tmp/site', content: secret('token') }\n",
     );
     site.key("unselected.id", ALICE_KEY);
     success(site.set(&["--user", "alice"]));
@@ -438,7 +438,7 @@ fn validates_and_tracks_explicit_public_keys_without_secret_references() {
     const ADMIN_KEY: &str = "keys/admins/unused.pub";
     site.put(
         HOST_ENTRY,
-        "host_age_key\nuser_age_key 'unused'\ngrant_age_recipient 'unused', admin: 'unused'\nfile '/tmp/site', content: secret('token')\n",
+        "age_key\nage_key user: 'unused'\nage_recipient 'unused', admin: 'unused'\nfile '/tmp/site', content: secret('token')\n",
     );
     failure(site.build(), 4, &[USER_KEY, "hosts/lab.rb:2"]);
     site.key("user.id", USER_KEY);
@@ -450,7 +450,7 @@ fn validates_and_tracks_explicit_public_keys_without_secret_references() {
     fs::remove_file(site.path(ADMIN_KEY)).unwrap();
     failure(site.build(), 4, &[ADMIN_KEY, "hosts/lab.rb:3"]);
 
-    site.put(HOST_ENTRY, "host_age_key path: 'unused/host.pub'\n");
+    site.put(HOST_ENTRY, "age_key path: 'unused/host.pub'\n");
     failure(site.build(), 4, &["unused/host.pub", "hosts/lab.rb:1"]);
     site.put("unused/host.pub", b"invalid age public key");
     failure(
@@ -472,7 +472,7 @@ fn blocks_apply_if_a_pending_home_path_may_select_sensitive_content() {
     success(site.set(&["--system"]));
     let absolute = site.path("config");
     let declarations = format!(
-        "host_age_key\nensure_user {account:?}\nfor_user({account:?}) {{ file '~/config', content: secret('token', scope: :host) }}\nfile {absolute:?}, content: 'ordinary'\n",
+        "age_key\naccount {account:?}\nfor_user({account:?}) {{ file '~/config', content: secret('token', scope: :system) }}\nfile {absolute:?}, content: 'ordinary'\n",
     );
     site.put(HOST_ENTRY, &declarations);
     let bundle = site.verified_bundle();
@@ -499,7 +499,7 @@ fn blocks_apply_if_a_pending_home_path_may_select_sensitive_content() {
     site.put(
         HOST_ENTRY,
         format!(
-            "{declarations}for_user({account:?}) {{ file '~/config', content: mkforce('ordinary') }}\n",
+            "{declarations}for_user({account:?}) {{ file '~/config', content: force('ordinary') }}\n",
         ),
     );
     let bundle = site.verified_bundle();
@@ -511,7 +511,7 @@ fn blocks_apply_if_a_pending_home_path_may_select_sensitive_content() {
     site.put(
         HOST_ENTRY,
         format!(
-            "host_age_key\nensure_user {account:?}\nfor_user({account:?}) do\n  file '~/config', content: mkforce(secret('token', scope: :host))\n  directory '~/config'\nend\nfile {absolute:?}, content: 'ordinary'\n",
+            "age_key\naccount {account:?}\nfor_user({account:?}) do\n  file '~/config', content: force(secret('token', scope: :system))\n  directory '~/config'\nend\nfile {absolute:?}, content: 'ordinary'\n",
         ),
     );
     let alias_only = site.verified_bundle();
@@ -542,7 +542,7 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
     );
     let declaration = site.path(HOST_ENTRY);
     let initial = fs::read_to_string(&declaration).unwrap();
-    assert!(initial.contains("content: secret(\"token\", scope: :host)"));
+    assert!(initial.contains("content: secret(\"token\", scope: :system)"));
     let first = site.verified_bundle();
     assert!(
         first

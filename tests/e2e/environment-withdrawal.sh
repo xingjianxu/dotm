@@ -129,14 +129,14 @@ env 'DOTM24_SCOPE', 'system'
 for_user 'alice' do
   env 'DOTM24_SCOPE', 'alice'
 end
-systemd_env 'dotm24-system.service', { 'DOTM24_UNIT' => 'unit' }
+systemd.env 'dotm24-system.service', { 'DOTM24_UNIT' => 'unit' }
 RUBY
                 ;;
             lower)
                 cat <<'RUBY'
 login_env 'sshd'
 env 'DOTM24_SCOPE', 'system'
-systemd_env 'dotm24-system.service', { 'DOTM24_UNIT' => 'unit' }
+systemd.env 'dotm24-system.service', { 'DOTM24_UNIT' => 'unit' }
 RUBY
                 ;;
             new-reference)
@@ -147,7 +147,7 @@ RUBY
                 ;;
             new-deferred)
                 cat <<'RUBY'
-ensure_user 'dotm24preview'
+account 'dotm24preview'
 file '/etc/pam.d/dotm24-preview', owner: 'dotm24preview', content: '# unresolved file owner'
 RUBY
                 ;;
