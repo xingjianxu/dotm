@@ -76,7 +76,7 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 环境 | `login_env(*services)` | 仅主机顶层 | 接入 Arch 白名单 PAM 登录会话环境 |
 | 敏感 | `age_key(user:, key:, path:)` | 仅主机入口 | 声明主机或用户 age 公钥 |
 | 敏感 | `age_recipient(name, admin:, user:, key:, path:)` | 仅主机入口 | 为单条敏感项追加管理员接收方 |
-| 敏感 | `secret(name, scope:)` | `:system` / `:user` | 引用加密敏感项（返回不透明占位对象） |
+| 敏感 | `secret(name, scope: nil, format: :raw)` | `:system` / `:user` | 引用加密敏感项，按原始字节或 JSON 字符串填入 |
 | 修饰符 | `default(v)` / `force(v)` / `first(v)` / `last(v)` | 任意 | 属性优先级与 `PATH` 列表排序 |
 
 ---
@@ -529,7 +529,25 @@ file "~/.config/shared.key", content: secret("shared.key", scope: :system), mode
 
 - `age_key(user: nil, key: ..., path: ...)`：省略 `user:` 声明主机公钥，传入 `user:` 声明用户独立公钥。`key:` 直接传公钥字符串，`path:` 指定工作区相对路径，两者互斥；均省略时使用默认约定路径。
 - `age_recipient(name, admin:, user: nil, key: ..., path: ...)`：为某条敏感项额外添加管理员接收方；省略 `user:` 针对主机级条目，同样支持 `key:` 或 `path:` 覆盖默认公钥路径。
-- `secret(name, scope: nil)`：返回不透明的敏感占位对象，**只能直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`**，禁止调用 `.strip`、`+` 或字符串插值。`scope:` 统一取 `:system` 或 `:user`（省略时按当前 `target_user` 推断）。
+- `secret(name, scope: nil, format: :raw)` 返回不透明的敏感占位对象，只能直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。`scope:` 可取 `:system` 或 `:user`，省略时按当前 `target_user` 推断。默认的 `format: :raw` 保留全部解密字节，适用于整份敏感文件。
+
+### 在 JSON 中插入敏感项 {#json-string-secret}
+
+`format: :json_string` 在目标端检查解密内容为有效 UTF-8，移除尾随的 `\r` 和 `\n`，按 JSON 规则转义后写出含双引号的字符串。把占位符直接放在值的位置，例如在已声明 `age_key` 的主机入口中写入以下配置。
+
+```ruby
+file "/etc/example.json",
+     content: concat('{"token": ', secret("example.token", scope: :system, format: :json_string), "}\n"),
+     owner: "root", group: "root", mode: 0o600
+```
+
+同一个值也可写在 ERB 模板中。
+
+```erb
+{"token": <%= secret("example.token", scope: :system, format: :json_string) %>}
+```
+
+占位符已包含 JSON 字符串所需的双引号。无效 UTF-8 会阻止目标写入，预览与格式错误均隐藏明文。使用此格式的包需要目标端支持 `secret_format` 能力。[Xray 模块示例](./builtin/modules/xray.md)
 
 完整流程、密文路径和换钥步骤见 [敏感配置与密钥管理](./secrets.md)。
 

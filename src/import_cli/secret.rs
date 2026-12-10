@@ -2,7 +2,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use dotm::build::{Evaluation, FileData, FileFragment};
+use dotm::build::{Evaluation, FileData, FileFragment, SecretFormat};
 use dotm::secrets::workspace::{SecretItem, SecretWrite, authorized_recipients, write_secret_then};
 
 use super::{EntryKind, Error, Owner, Plan, Reader, Request, Resource, Target, managed, source};
@@ -167,7 +167,14 @@ impl Plan<'_> {
             };
             let same_file = matches_target
                 && owned
-                && matches!(fragments, [FileFragment::Secret { item: existing, .. }] if existing == item);
+                && matches!(
+                    fragments,
+                    [FileFragment::Secret {
+                        item: existing,
+                        format: SecretFormat::Raw,
+                        ..
+                    }] if existing == item
+                );
             let shares_secret = fragments.iter().any(|fragment| {
                 matches!(fragment, FileFragment::Secret { item: existing, .. } if existing == item)
             });

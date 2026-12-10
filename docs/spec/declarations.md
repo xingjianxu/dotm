@@ -92,7 +92,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 源码仓库中的 `builtin/modules/<名称>/module.rb` 与 `builtin/features/<名称>/feature.rb` 随 Cargo 构建嵌入单个可执行文件。将 ERB、静态文件及递归目录放在对应入口旁。发起端在私有临时目录读取这些资源，`template`、`file source:` 和 `directory source:` 以定义目录为基准。直接读取的资源须位于所属内置定义目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [OpenSSH 内置模块](ssh.md)，其余验收定义仅供测试构建使用。
+只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [OpenSSH 内置模块](ssh.md)和 [Xray 内置模块](xray.md)，其余验收定义仅供测试构建使用。
 
 <a id="templates"></a>
 
@@ -118,6 +118,8 @@ token = <%= secret("backup.token") %>
 `file` 的 `source` 与 `content` 二选一。标准入口中的 `source` 与 `template(...)` 路径均以主机、feature 或 module 的同名资源目录为基准，[拆分声明](#split-files)中的 `source` 与 `template(...)` 均以声明文件所在目录为基准（入口定位见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(name, **locals)`、单个 `secret(...)` 或 `concat(...)`。例如 `concat("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
 
 ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`template("vhost.erb", domain: "a.example", port: 8080)`）和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号，`params` 是当前 feature/module 的参数哈希。局部变量名不得与保留名（`host_id`、`target_user`、`params`、`secret`、`concat`、`binding`）冲突。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:` 或 `concat(...)`，最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
+
+`secret(name, scope: nil, format: :raw | :json_string)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token", format: :json_string) %>}`，占位符无需再加双引号。格式不改变敏感项的作用域或授权。[age 敏感配置与密钥](secrets.md#secrets)
 
 目标路径中的 `~` 在目标端按对应账号的实际家目录展开。若既未设置 `default_user` 也不在 `for_user` 块内（或处于 `for_system` 块内），声明以 `~` 开头的目标路径必须在构建阶段报错，绝不默认展开为 `root` 家目录。`symlink` 的 `to` 按原值保留，包括相对路径。`file`、`directory`、`symlink` 仅接受显式定义的关键字参数（`mode`、`owner`、`group` 等），未知关键字与非法属性值在构建阶段立即报错。用户配置默认归目标用户；已有资源的其他未声明属性保持原样。
 

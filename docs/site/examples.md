@@ -320,3 +320,52 @@ use_module "sshd", ports: [22, 2222]
 `ssh`（`scope :user`）总是声明安装 `openssh`。省略 `authorized_keys:` 时不管理 `~/.ssh/authorized_keys`；传入 `[]` 会接管并清空文件；传入公钥数组时管理完整的 `authorized_keys`。`sshd`（`scope :system`）在 `default_user` 下可直接调用而无需包裹 `for_system`，管理完整的 `/etc/ssh/sshd_config`，首次覆盖时备份旧配置。添加端口后，从新会话确认登录，再从声明中移除旧端口。
 
 要切换到 CA 签发的用户证书，在 `sshd` 的调用中加 `authentication: :certificate, trusted_user_ca_keys: [File.read("keys/ssh/user-ca.pub").strip]`。先准备 principal 为登录账号名的证书，并保留已有会话，用新连接验证后再退出。完整参数与行为见 [`ssh`](./builtin/modules/ssh.md)、[`sshd`](./builtin/modules/sshd.md) 与 [内置配置单元总览](./builtin/index.md)。
+
+## 场景 9：部署 Xray 服务端、客户端与网关透明代理 {#xray-module}
+
+将服务端命名为 `edge`，将客户端的连接参数放进共享 feature。示例中的 `example.com` 代指服务端地址，`ops` 代指各目标机上已有的 AUR 构建账号。
+
+```ruby
+# hosts/edge.rb
+default_user "ops"
+age_key
+use_module "xray", role: :server,
+  uuid_secret: "xray.uuid",
+  private_key_secret: "xray.private_key"
+```
+
+```ruby
+# features/xray-client.rb
+use_module "xray", role: :client, server: "example.com",
+  uuid_secret: "xray.uuid",
+  public_key_secret: "xray.public_key"
+```
+
+桌面主机只启用共享 feature，沿用 `127.0.0.1:6464` 的 SOCKS 和 `127.0.0.1:6465` 的 HTTP 入口。
+
+```ruby
+# hosts/desktop.rb
+default_user "ops"
+age_key
+use_feature "xray-client"
+```
+
+网关使用相同的远端参数，将 SOCKS 和 HTTP 切换到 LAN 地址，并增加 TPROXY 入口。防火墙、流量转发和策略路由由网关的系统配置另行提供。
+
+```ruby
+# hosts/ros.rb
+default_user "ops"
+age_key
+use_feature "xray-client"
+use_module "xray", listen: "10.0.0.1", tproxy_port: 5200
+```
+
+先为各主机配置 age 公钥，再给三台主机分别加密同一个 UUID。服务端另录入 Reality 私钥，桌面和网关分别录入配对公钥。默认服务端端口为 `443`，网关透明代理监听 `0.0.0.0:5200`。从发起端部署时，用 OpenSSH 配置解析远程主机的逻辑名称。[密钥与敏感项录入步骤](./builtin/modules/xray.md#xray-age) · [通过 SSH 部署到远程主机](./usage.md#通过-ssh-部署到远程主机)
+
+```bash
+dotm plan --host edge --host desktop --host ros --sudo
+dotm apply --host edge --sudo
+dotm apply --host desktop --host ros --sudo
+```
+
+预览显示敏感配置是否变化。应用后，每台主机的 `xray.service` 通过 systemd 凭据读取各自的配置。配置或 drop-in 的内容变化时，重启动作先校验配置。[参数、受管资源与撤回](./builtin/modules/xray.md)

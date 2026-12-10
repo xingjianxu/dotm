@@ -6,6 +6,7 @@ use std::path::Path;
 use nix::unistd::User;
 use zeroize::Zeroizing;
 
+use crate::build::SecretFormat;
 use crate::bundle::{BlobFragment, VerifiedBundle};
 use crate::config::MachineSettings;
 use crate::secrets::{self, Identity};
@@ -66,6 +67,7 @@ pub(super) fn materialize(
                 blob,
                 item,
                 recipients,
+                format,
             } => {
                 let identities = keys.entry(item.user.as_deref()).or_insert_with(|| {
                     let mut keys = Keys::default();
@@ -81,21 +83,65 @@ pub(super) fn materialize(
                     keys.load(secrets::host_identity_path(machine));
                     keys
                 });
-                if secrets::decrypt(
-                    bundle.blobs[blob].as_slice(),
-                    &identities.identities,
-                    &mut *bytes,
-                )
-                .is_err()
-                {
-                    return Err((
+                let decrypt_error = || {
+                    (
                         format!(
                             "cannot decrypt age item {:?} for {} using target identities",
                             item.name,
                             item.user.as_deref().unwrap_or("the host")
                         ),
                         identities.permission_denied,
-                    ));
+                    )
+                };
+                match format {
+                    SecretFormat::Raw => {
+                        if secrets::decrypt(
+                            bundle.blobs[blob].as_slice(),
+                            &identities.identities,
+                            &mut *bytes,
+                        )
+                        .is_err()
+                        {
+                            return Err(decrypt_error());
+                        }
+                    }
+                    SecretFormat::JsonString => {
+                        let mut plaintext = Zeroizing::new(Vec::new());
+                        if secrets::decrypt(
+                            bundle.blobs[blob].as_slice(),
+                            &identities.identities,
+                            &mut *plaintext,
+                        )
+                        .is_err()
+                        {
+                            return Err(decrypt_error());
+                        }
+                        let text = std::str::from_utf8(&plaintext).map_err(|_| {
+                            (
+                                format!(
+                                    "age item {:?} for {} is not valid UTF-8 for json_string format",
+                                    item.name,
+                                    item.user.as_deref().unwrap_or("the host")
+                                ),
+                                false,
+                            )
+                        })?;
+                        let encoded = Zeroizing::new(
+                            serde_json::to_string(text.trim_end_matches(['\r', '\n'])).map_err(
+                                |_| {
+                                    (
+                                        format!(
+                                            "cannot encode age item {:?} for {} as json_string",
+                                            item.name,
+                                            item.user.as_deref().unwrap_or("the host")
+                                        ),
+                                        false,
+                                    )
+                                },
+                            )?,
+                        );
+                        bytes.extend_from_slice(encoded.as_bytes());
+                    }
                 }
                 match &mut shared_recipients {
                     Some(common) => common.retain(|key| recipients.binary_search(key).is_ok()),

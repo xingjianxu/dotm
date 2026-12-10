@@ -173,6 +173,20 @@ pub enum FileData {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretFormat {
+    #[default]
+    Raw,
+    JsonString,
+}
+
+impl SecretFormat {
+    pub fn is_raw(&self) -> bool {
+        matches!(self, Self::Raw)
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FileFragment {
@@ -183,6 +197,8 @@ pub enum FileFragment {
     Secret {
         item: SecretItem,
         source: SourceLocation,
+        #[serde(default, skip_serializing_if = "SecretFormat::is_raw")]
+        format: SecretFormat,
     },
 }
 

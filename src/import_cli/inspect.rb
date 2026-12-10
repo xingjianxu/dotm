@@ -92,16 +92,26 @@ class ImportDeclarations
     end
   end
 
-  def secret_item(node, user)
+  def secret_item(node, user, raw_only: false)
     name, args = call(node)
     return unless name == :secret
     positional = arguments(args)
     return unless (1..2).cover?(positional.length)
     value, options = positional
-    return if options && (options.type != :HASH || keywords(options).keys != [:scope])
+    opts = {}
+    if options
+      return unless options.type == :HASH
+      opts = keywords(options)
+      return unless (opts.keys - [:scope, :format]).empty?
+    end
     item = string(value)
     return unless item
-    scope = keywords(options)[:scope]
+    if opts.key?(:format)
+      format_name = symbol(opts[:format])
+      return unless [:raw, :json_string].include?(format_name)
+      return if raw_only && format_name != :raw
+    end
+    scope = opts[:scope]
     if scope
       scope_name = symbol(scope)
       return unless [:system, :user].include?(scope_name)
@@ -165,7 +175,7 @@ class ImportDeclarations
           mode: literal_mode(options[:mode]), has_mode: options.key?(:mode),
           file_mode: literal_mode(options[:file_mode]), has_file_mode: options.key?(:file_mode),
           recursive: name == :directory && options.key?(:source),
-          generated: !!content, secret: secret_item(content, resolved_user),
+          generated: !!content, secret: secret_item(content, resolved_user, raw_only: true),
           secret_uses: secrets(content, resolved_user), uncertain_secret: uncertain_secret?(content, resolved_user),
           template: template == :template ? string(arguments(template_args).first) : nil,
           conditional: conditional || !path || (!!options[:source] && !source) || (!!options[:metadata] && !metadata) || options.key?(nil),

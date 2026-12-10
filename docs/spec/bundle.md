@@ -49,6 +49,8 @@
 
 整包 SHA-256 在打包后对最终字节计算，保存在包外。接收端须完整收包并核对预期摘要，之后才能使用本机的比较或应用入口。传输截断或摘要不符时，本次包不能触发资源写入、绑定或成功记录更新。
 
+任一敏感片段使用非 `:raw` 格式时，包使用格式版本 2，并在 `required_capabilities` 中声明 `secret_format`。JSON 字符串片段记录 `"format": "json_string"`，其密文照常保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。只含 `:raw` 的敏感片段不要求 `secret_format`，也不会单独使包升级到版本 2。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)
+
 含 module 资源声明的包用版本 2 清单声明 `module_resource_resolution` 能力。每项资源保存 module 名称、实例目标用户和引用来源。目标端据此检查同级 module 资源冲突及报告来源。需要此能力的包须由支持该能力的 dotm 接收。
 
 <a id="framing"></a>

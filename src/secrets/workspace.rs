@@ -108,7 +108,7 @@ pub(crate) fn resolve(
             declaration.content.as_ref().map(|content| &content.data)
         {
             for fragment in fragments {
-                if let FileFragment::Secret { item, source } = fragment {
+                if let FileFragment::Secret { item, source, .. } = fragment {
                     references.entry(item).or_insert(source);
                 }
             }
