@@ -180,7 +180,7 @@ RUBY
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "builtin/timesyncd", extra_config: "NTP=example.org"
 RUBY
-record 4 invalid-build on_a 'dotm build --host lab'
+record 2 invalid-build on_a 'dotm build --host lab'
 grep -F 'extra_config may not set NTP' "$out/invalid-build.stderr"
 
 # Earlier local assignments must be cleared by the managed drop-in.
