@@ -30,8 +30,8 @@ use_module "package-manager/arch"
 
 ### 仓库合并和地址
 
-- 名称使用 String 或 Symbol，以 ASCII 字母或数字开头，仅含 ASCII 字母、数字、点、连字符和下划线。拒绝保留分段名和大小写变体或 String/Symbol 形式的同名键。覆盖 feature 的声明时使用同一键类型与拼写。
-- 映射中的键可以覆盖内置仓库或追加自有仓库。将对应值置为 `nil` 即可撤回该仓库。官方稳定仓库按 `core`、`extra`、可选 `multilib` 的顺序排列，额外仓库按名称排序。
+- 名称使用 String 或 Symbol，以 ASCII 字母或数字开头，仅含 ASCII 字母、数字、点、连字符和下划线。拒绝保留分段名和大小写变体或 String/Symbol 形式的同名键。pacman 保留 `local`。paru 的仓库名还禁止点号及 `local`、`aur`、`pkg`、`base`。覆盖 feature 的声明时使用同一键类型与拼写。
+- 映射中的键可以覆盖内置仓库或追加自有仓库。将对应值置为 `nil` 即可撤回该仓库。官方稳定仓库按 `core`、`extra`、可选 `multilib` 的顺序排列，额外仓库忽略大小写排序，输出保留名称原拼写。
 - 地址必须是无凭据、查询、片段、空白或控制字符的 HTTPS URL。pacman 地址的路径允许 `$repo`、`$arch`，由 pacman 展开。paru 地址包含 Git 仓库路径，使用字面值。
 - 两种附加配置均接受字符串或单行数组并作为整值参与优先级裁决。拒绝重复指令、分段头、`Include`、受管参数及签名或 PKGBUILD 审查覆盖。
 <!-- #endregion params -->
@@ -51,7 +51,7 @@ use_module "package-manager/arch"
 
 <!-- #region validation -->
 - 发起端校验参数并确定性生成文本，构建可复用。启用前确保目标机已经有 `pacman-conf` 与 `paru`，镜像列表提供有效的官方仓库地址。
-- `apply` 在每份文件写入前离线验证候选。pacman 使用 `pacman-conf --config` 解析并检查官方仓库的镜像。paru 用隔离的 HOME 和 XDG 环境，通过 `PARU_CONF` 解析候选后查询版本。解析诊断或非零退出均阻止对应文件替换与备份。
+- `apply` 在每份文件写入前离线验证候选。pacman 使用 `pacman-conf --config` 解析并核对仓库顺序、镜像地址及每个仓库的有效包签名策略。paru 用隔离的 HOME 和 XDG 环境，通过 `PARU_CONF` 解析候选后查询版本。解析诊断或非零退出均阻止对应文件替换与备份。
 - 配置在下一次相应程序启动时生效。管理员建立第三方仓库的签名信任后，可在首轮配置应用完成后安排完整系统更新并同步数据库，再使用新仓库安装软件。dotm 的包补装阶段在文件写入前执行，需使用新仓库的包应在仓库同步后的应用中另行声明。
 <!-- #endregion validation -->
 

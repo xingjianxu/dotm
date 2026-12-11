@@ -84,7 +84,7 @@ fn merges_and_withdraws_repositories_with_stable_output() {
             r#"use_module "{MODULE}", pacman_repositories: {{
           lab: "https://original.example/$arch",
           stale: "https://stale.example/$arch"
-        }}, paru_repositories: {{ local: "https://pkgbuild.example/tools.git" }}"#
+        }}, paru_repositories: {{ tools: "https://pkgbuild.example/tools.git" }}"#
         ),
     )
     .unwrap();
@@ -116,7 +116,7 @@ fn merges_and_withdraws_repositories_with_stable_output() {
                 r##"{features}
 use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
   pacman_repositories: {{
-    archlinuxcn: nil, stale: nil, zed: "https://zed.example/$repo/$arch",
+    archlinuxcn: nil, stale: nil, "Zed" => "https://zed.example/$repo/$arch",
     lab: ["https://first.example/$arch", "https://second.example", "https://first.example/$arch"]
   }}, paru_repositories: {{ "evine" => nil }},
   pgp_fetch: false, devel: false, provides: false, devel_suffixes: "-git",
@@ -141,7 +141,7 @@ use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
     assert!(pacman.ends_with(concat!(
         "[multilib]\nInclude = /etc/pacman.d/mirrorlist\n\n",
         "[lab]\nServer = https://first.example/$arch\nServer = https://second.example\n\n",
-        "[zed]\nServer = https://zed.example/$repo/$arch\n\n",
+        "[Zed]\nServer = https://zed.example/$repo/$arch\n\n",
         "[options]\n# extra\nVerbosePkgLists\n",
     )));
     assert!(
@@ -150,7 +150,7 @@ use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
     );
     assert!(paru.ends_with(concat!(
         "Provides = no\nDevelSuffixes = -git\nTopDown\n\n",
-        "[local]\nUrl = https://pkgbuild.example/tools.git\n\n",
+        "[tools]\nUrl = https://pkgbuild.example/tools.git\n\n",
         "[options]\nCleanAfter\nNewsOnUpgrade\n",
     )));
 }
@@ -166,9 +166,27 @@ fn rejects_invalid_parameters_and_config_that_can_override_trust() {
         (r#"devel_suffixes: "-git\nSkipReview""#, "devel_suffixes"),
         ("pacman_repositories: nil", "pacman_repositories"),
         ("pacman_repositories: { core: nil }", "core"),
+        ("pacman_repositories: { local: nil }", "local"),
+        (
+            r#"paru_repositories: { test: "https://256.0.0.1/repo" }"#,
+            "IPv4",
+        ),
+        (r#"paru_repositories: { test: "https://a.0/repo" }"#, "IPv4"),
         ("pacman_repositories: { ArchLinuxCN: nil }", "archlinuxcn"),
         ("pacman_repositories: { Evil: nil, evil: nil }", "evil"),
         (r#"pacman_repositories: { cn: "file:///repo" }"#, "cn"),
+        (
+            r#"pacman_repositories: { "K" => "https://example.org/repo" }"#,
+            "K",
+        ),
+        (
+            r#"pacman_repositories: { cn: "https://[127.0.0.1]/repo" }"#,
+            "IPv6",
+        ),
+        (
+            r#"paru_repositories: { test: "https://[deadbeef]/repo" }"#,
+            "IPv6",
+        ),
         (
             r#"pacman_repositories: { cn: "https://example.org/$unknown" }"#,
             "cn",
@@ -188,6 +206,22 @@ fn rejects_invalid_parameters_and_config_that_can_override_trust() {
         (
             r#"paru_repositories: { test: "https://example.org/$HOME" }"#,
             "test",
+        ),
+        (
+            r#"paru_repositories: { "foo.git" => "https://example.org/repo" }"#,
+            "foo.git",
+        ),
+        (
+            r#"paru_repositories: { pkg: "https://example.org/repo" }"#,
+            "pkg",
+        ),
+        (
+            r#"paru_repositories: { base: "https://example.org/repo" }"#,
+            "base",
+        ),
+        (
+            r#"paru_repositories: { local: "https://example.org/repo" }"#,
+            "local",
         ),
         (r#"extra_config: "SigLevel = Never""#, "extra_config"),
         (

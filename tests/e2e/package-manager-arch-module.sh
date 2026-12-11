@@ -30,6 +30,14 @@ record() {
     fi
 }
 
+validation_error() {
+    local label=$1 path=$2 diagnostic=$3
+    jq -e --arg path "$path" --arg diagnostic "$diagnostic" '
+        any(.hosts[0].errors[]; .path == $path and
+            (.message | contains("file validation failed") and contains($diagnostic)))
+    ' "$out/$label.stdout" >/dev/null
+}
+
 target_only='! command -v ruby && ! findmnt -rn -t 9p,virtiofs'
 record 0 a-version remote admin-a 'sha256sum /usr/bin/dotm; pacman -Q dotm pacman; paru --version; ruby -v; uname -r'
 record 0 b-version remote admin-b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm pacman && paru --version && uname -r"
@@ -89,7 +97,7 @@ grep -Fxq 'SigLevel = PackageTrustedOnly' <(pacman-conf --verbose SigLevel)
 grep -Fxq 'https://mirrors.ustc.edu.cn/archlinuxcn/x86_64' <(pacman-conf -r archlinuxcn Server)
 grep -Fxq '[evine]' /etc/paru.conf
 if grep -Fqx SkipReview /etc/paru.conf; then exit 1; fi
-runuser -u runner -- paru --version
+runuser -u runner -- env PARU_CONF=/etc/paru.conf paru --version
 GUEST
     record 0 "$role-backup" root_guest "$role" 'sha256sum /etc/{pacman,paru}.conf.bak | sed "s/\.bak$//"'
     cmp "$out/$role-original.stdout" "$out/$role-backup.stdout"
@@ -109,7 +117,8 @@ done
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "package-manager/arch", multilib: true, extra_config: "VerbosePkgLists",
   paru_extra_config: ["NewsOnUpgrade", "CleanAfter"],
-  pacman_repositories: { archlinuxcn: nil }, paru_repositories: { evine: nil }
+  pacman_repositories: { archlinuxcn: nil },
+  paru_repositories: { evine: nil, fixture: "https://pkgbuild.example/tools.git" }
 RUBY
 record 0 a-custom-apply on_a 'dotm apply --sudo --json'
 record 0 b-custom-apply on_a 'dotm apply --host lab --sudo --json'
@@ -119,12 +128,30 @@ set -euo pipefail
 diff <(pacman-conf --repo-list) <(printf '%s\n' core extra multilib)
 grep -Fxq VerbosePkgLists <(pacman-conf --verbose VerbosePkgLists)
 if grep -Fqx '[evine]' /etc/paru.conf; then exit 1; fi
+grep -Fxq '[fixture]' /etc/paru.conf
+grep -Fxq 'Url = https://pkgbuild.example/tools.git' /etc/paru.conf
 grep -Fxq NewsOnUpgrade /etc/paru.conf
 grep -Fxq CleanAfter /etc/paru.conf
-runuser -u runner -- paru --version
+runuser -u runner -- env PARU_CONF=/etc/paru.conf paru --version
 GUEST
     record 0 "$role-custom-state" snapshot "$role"
 done
+
+# A repository policy can be injected by a pre-existing mirror list.
+on_a 'cp hosts/lab.rb original-host.rb && printf "\nuse_module \"package-manager/arch\", color: false\n" >> hosts/lab.rb'
+root_guest b 'bash -s' <<'GUEST'
+set -euo pipefail
+cp -p /etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist.issue129
+printf '\nSigLevel = PackageOptional\n' >> /etc/pacman.d/mirrorlist
+GUEST
+mirror_rejection=0
+record 1 b-mirror-signature-rejection on_a 'dotm apply --host lab --sudo --json' || mirror_rejection=$?
+root_guest b 'mv -- /etc/pacman.d/mirrorlist.issue129 /etc/pacman.d/mirrorlist'
+(( mirror_rejection == 0 ))
+validation_error b-mirror-signature-rejection /etc/pacman.conf 'must require trusted package signatures'
+record 0 b-mirror-signature-rejection-state snapshot b
+cmp "$out/b-custom-state.stdout" "$out/b-mirror-signature-rejection-state.stdout"
+on_a 'mv original-host.rb hosts/lab.rb'
 
 record 0 module-validators on_a 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -155,7 +182,7 @@ PY
     record 1 "a-$manager-native-rejection" on_a 'dotm apply --sudo --json'
     record 1 "b-$manager-native-rejection" on_a 'dotm apply --host lab --sudo --json'
     for role in a b; do
-        grep -Fq DotmUnknownDirective "$out/$role-$manager-native-rejection.stdout"
+        validation_error "$role-$manager-native-rejection" "/etc/$manager.conf" DotmUnknownDirective
         record 0 "$role-$manager-after-rejection" snapshot "$role"
         cmp "$out/$role-custom-state.stdout" "$out/$role-$manager-after-rejection.stdout"
     done
@@ -204,7 +231,7 @@ for config in /etc/{pacman,paru}.conf; do
     install -o root -g root -m 0644 "$config.bak" "$config"
 done
 diff <(pacman-conf --repo-list) <(printf '%s\n' core extra)
-runuser -u runner -- paru --version >&2
+runuser -u runner -- env PARU_CONF=/etc/paru.conf paru --version >&2
 sha256sum /etc/{pacman,paru}.conf
 GUEST
     cmp "$out/$role-original.stdout" "$out/$role-restored.stdout"

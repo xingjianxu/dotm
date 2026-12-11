@@ -24,7 +24,14 @@ https_url = lambda do |value, label, mirror: false|
   end
 
   host, port, path = match.captures
-  validate.hostname(host.delete_prefix("[").delete_suffix("]"), "#{label} host")
+  if host.start_with?("[")
+    raise "#{label} bracketed host must be IPv6" unless host.include?(":")
+    validate.ip(host[1...-1], "#{label} host")
+  elsif host.split(".").last&.match?(/\A(?:[0-9]+|0[xX][0-9A-Fa-f]+)\z/)
+    validate.ip(host, "#{label} IPv4 host")
+  else
+    validate.hostname(host, "#{label} host")
+  end
   validate.port(port.to_i, "#{label} port") if port
   path ||= ""
   path = path.gsub(/\$(?:arch|repo)(?![A-Za-z0-9_])/, "") if mirror
@@ -35,19 +42,21 @@ https_url = lambda do |value, label, mirror: false|
   value
 end
 
-repositories = lambda do |parameter, defaults, reserved, &render|
+repositories = lambda do |parameter, defaults, reserved, allow_dots: true, &render|
   label = parameter.to_s
   overrides = validate.keyed_entries(params[parameter], label, case_insensitive: false)
-  entries = validate.keyed_entries(defaults.merge(overrides), label)
-  entries.each_key do |name|
-    unless name.match?(/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/) && !reserved.include?(name.downcase)
+  overrides.each_key do |name|
+    if !name.match?(/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/) ||
+        (!allow_dots && name.include?(".")) || reserved.include?(name.downcase)
       raise "#{label} has invalid or reserved repository name #{name.inspect}"
     end
   end
 
-  entries.sort.filter_map do |name, value|
-    render.call(name, value, "#{label} #{name.inspect}") unless value.nil?
-  end
+  entries = defaults.merge(overrides)
+  validate.keyed_entries(entries, label)
+  entries.sort_by { |name, _| name.downcase }.filter_map do |name, value|
+    [name, render.call(name, value, "#{label} #{name.inspect}")] unless value.nil?
+  end.to_h
 end
 
 append_options = lambda do |sections, parameter, allowed|
@@ -86,7 +95,7 @@ pacman_options << "NoProgressBar" unless boolean.call(:progress_bar)
 pacman_repos = repositories.call(
   :pacman_repositories,
   { "archlinuxcn" => "https://mirrors.ustc.edu.cn/archlinuxcn/$arch" },
-  %w[options core extra multilib core-testing extra-testing multilib-testing core-staging extra-staging multilib-staging]
+  %w[options local core extra multilib core-testing extra-testing multilib-testing core-staging extra-staging multilib-staging]
 ) do |name, value, label|
   addresses = validate.list(value, label, allow_single: true) do |address, address_label|
     https_url.call(address, address_label, mirror: true)
@@ -95,7 +104,7 @@ pacman_repos = repositories.call(
 end
 pacman_sections = [pacman_options]
 official_repos.each { |repo| pacman_sections << ["[#{repo}]", "Include = /etc/pacman.d/mirrorlist"] }
-pacman_sections.concat(pacman_repos)
+pacman_sections.concat(pacman_repos.values)
 append_options.call(pacman_sections, :extra_config, ["VerbosePkgLists"])
 
 suffixes = validate.list(params[:devel_suffixes], "devel_suffixes", allow_single: true) do |value, label|
@@ -111,11 +120,12 @@ paru_options << (boolean.call(:provides) ? "Provides" : "Provides = no")
 paru_options << "DevelSuffixes = #{suffixes.join(' ')}"
 paru_options << (params[:search_order] == :bottom_up ? "BottomUp" : "TopDown")
 paru_repos = repositories.call(
-  :paru_repositories, { "evine" => "https://gitee.com/evine/wechat-bin" }, %w[options bin env aur]
+  :paru_repositories, { "evine" => "https://gitee.com/evine/wechat-bin" },
+  %w[options bin env local aur pkg base], allow_dots: false
 ) do |name, value, label|
   ["[#{name}]", "Url = #{https_url.call(value, label)}"]
 end
-paru_sections = [paru_options, *paru_repos]
+paru_sections = [paru_options, *paru_repos.values]
 append_options.call(paru_sections, :paru_extra_config, %w[CleanAfter NewsOnUpgrade])
 
 # Both parsers can report unrecognized directives on stderr and still exit zero.
@@ -132,10 +142,30 @@ pacman_validate = strict_parser + <<~'SH'
   config=$1
   shift
   parse_config /usr/bin/pacman-conf --config "$config" || exit 1
+
+  require_package_signatures() {
+    if ! printf '%s\n' "$1" | /usr/bin/grep -Fxq 'SigLevel = PackageRequired' ||
+       ! printf '%s\n' "$1" | /usr/bin/grep -Fxq 'SigLevel = PackageTrustedOnly'; then
+      printf 'pacman configuration for %s must require trusted package signatures\n' "$2" >&2
+      return 1
+    fi
+  }
+
+  global_policy=$(/usr/bin/pacman-conf --config "$config" --verbose SigLevel) || exit 1
+  require_package_signatures "$global_policy" '[options]' || exit 1
+  repos=$(/usr/bin/pacman-conf --config "$config" --repo-list) || exit 1
+  if [ "$repos" != "$(printf '%s\n' "$@")" ]; then
+    printf 'Unexpected sections in the effective pacman repository list\n' >&2
+    exit 1
+  fi
+
   for repo do
+    policy=$(/usr/bin/pacman-conf --config "$config" --repo "$repo" --verbose SigLevel) || exit 1
+    # A repository with no explicit policy inherits the validated global policy.
+    require_package_signatures "${policy:-$global_policy}" "[$repo]" || exit 1
     servers=$(/usr/bin/pacman-conf --config "$config" --repo "$repo" Server) || exit 1
     if [ -z "$servers" ]; then
-      printf 'No mirror configured for [%s] in /etc/pacman.d/mirrorlist\n' "$repo" >&2
+      printf 'No mirror configured for [%s]\n' "$repo" >&2
       exit 1
     fi
   done
@@ -148,7 +178,7 @@ SH
 
 header = "# Managed by dotm (builtin/package-manager/arch)"
 [
-  ["/etc/pacman.conf", pacman_sections, ["/usr/bin/sh", "-c", pacman_validate, "dotm-pacman", "%s", *official_repos]],
+  ["/etc/pacman.conf", pacman_sections, ["/usr/bin/sh", "-c", pacman_validate, "dotm-pacman", "%s", *official_repos, *pacman_repos.keys]],
   ["/etc/paru.conf", paru_sections, ["/usr/bin/sh", "-c", paru_validate, "dotm-paru", "%s"]]
 ].each do |path, sections, command|
   content = ([header] + sections.map { |section| section.join("\n") }).join("\n\n") + "\n"
