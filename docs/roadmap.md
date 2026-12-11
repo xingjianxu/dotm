@@ -46,6 +46,7 @@
 | [#113 内置 timesyncd 管理 NTP 来源并保护已有授时服务](https://github.com/xingjianxu/dotm/issues/113) | [#17](https://github.com/xingjianxu/dotm/issues/17)、[#69](https://github.com/xingjianxu/dotm/issues/69)、[#102](https://github.com/xingjianxu/dotm/issues/102) |
 | [#114 内置 journald 管理日志持久化、空间上限与保留期](https://github.com/xingjianxu/dotm/issues/114) | [#17](https://github.com/xingjianxu/dotm/issues/17)、[#102](https://github.com/xingjianxu/dotm/issues/102) |
 | [#118 按目录命名内置模块并显式引用工作区模块](https://github.com/xingjianxu/dotm/issues/118) | [#77](https://github.com/xingjianxu/dotm/issues/77) |
+| [#123 内置 Git 模块管理用户的全局 Git 配置](https://github.com/xingjianxu/dotm/issues/123) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#100](https://github.com/xingjianxu/dotm/issues/100)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
 
 ## Arch 系统资源
 
