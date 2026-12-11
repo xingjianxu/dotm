@@ -184,7 +184,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`ssh`](./builtin/modules/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
 | [`sshd`](./builtin/modules/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
 | [`sudo`](./builtin/modules/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
-| [`system`](./builtin/modules/system.md) | `scope :system`。通过 `hostname:`、`sysctl:` 和 `timezone:` 管理整机配置，`sysctl:` 按键合并。 |
+| [`system`](./builtin/modules/system.md) | `scope :system`。管理主机名、sysctl、时区、locale、虚拟控制台、静态名称表和开机内核模块。`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
 | [`xray`](./builtin/modules/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
 
 安装软件包的内置模块可用 `package: nil` 省略软件包声明。行式 `extra_config:` 接受字符串或单行字符串数组。[内置配置单元总览](./builtin/index.md) · [模块配置示例](./examples.md#openssh-modules)

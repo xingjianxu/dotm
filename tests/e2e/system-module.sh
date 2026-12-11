@@ -81,9 +81,14 @@ if sys.argv[3]:
     host, = json.loads(Path(sys.argv[3]).read_text())["hosts"]
     assert host["bundle_sha256"] == digest, host
     candidates = host["delete_candidates"]
-    assert {entry["path"] for entry in candidates} == {
-        "/etc/hostname", "/etc/localtime", "/etc/sysctl.d/60-dotm-system.conf"
-    }, candidates
+    paths = {
+        "withdrawal": {"/etc/hostname", "/etc/localtime", "/etc/sysctl.d/60-dotm-system.conf"},
+        "baseline-withdrawal": {
+            "/etc/locale.conf", "/etc/locale.gen", "/etc/vconsole.conf", "/etc/hosts",
+            "/etc/modules-load.d/60-dotm-system.conf",
+        },
+    }
+    assert {entry["path"] for entry in candidates} == paths[Path(sys.argv[1]).name.removesuffix("-build.stdout")], candidates
     decisions = [
         dict(path=entry["path"], fingerprint=entry["fingerprint"],
              action="keep" if entry["path"] == sys.argv[4] else "delete")
@@ -292,6 +297,152 @@ for key in swappiness background-ratio; do
 done
 [[ $(readlink /etc/localtime) == "$(readlink /var/tmp/dotm-system-before/localtime)" ]]
 GUEST
+done
+
+for role in a b; do
+    record 0 "$role-baseline-fixture" root_guest "$role" 'bash -s' <<'GUEST'
+set -euo pipefail
+printf 'manage_etc_hosts: false\n' > /etc/cloud/cloud.cfg.d/99-dotm-system-hosts-test.cfg
+printf '192.0.2.15 old-dotm-entry.lab\n' >> /etc/hosts
+cp -a /etc/{locale.conf,locale.gen,vconsole.conf,hosts} /var/tmp/dotm-system-before/
+test ! -d /sys/module/dummy
+test ! -e /etc/modules-load.d/60-dotm-system.conf
+GUEST
+done
+record 0 b-vga root_guest b 'test -c /dev/tty1'
+
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+use_module "system", locale: {lang: "qq_ZZ.UTF-8"}
+RUBY
+build_bundle unavailable-locale
+frame unavailable-locale
+record 1 b-unavailable-locale root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/unavailable-locale.frame"
+grep -qF 'Locale is unavailable' "$out/b-unavailable-locale.stdout"
+record 0 b-original-locale root_guest b 'cmp /etc/locale.conf /var/tmp/dotm-system-before/locale.conf && test ! -e /etc/locale.conf.bak'
+
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+use_module "system", vconsole: {font: "README.eurlatgr"}
+RUBY
+build_bundle unavailable-font
+frame unavailable-font
+record 1 b-unavailable-font root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/unavailable-font.frame"
+grep -qF 'Invalid PSF console font' "$out/b-unavailable-font.stdout"
+record 0 b-original-console root_guest b 'cmp /etc/vconsole.conf /var/tmp/dotm-system-before/vconsole.conf && test ! -e /etc/vconsole.conf.bak'
+
+write_baseline_config() {
+    local other_locale=${1-}
+    on_a 'cat > hosts/lab.rb' <<RUBY
+use_module "builtin/system",
+  locale: {lang: "de_DE.UTF-8", lc_time: "en_US.UTF-8"},
+  locale_gen: ["de_DE.UTF-8", "en_US.UTF-8"$other_locale],
+  vconsole: {keymap: "de-latin1", font: "eurlatgr"},
+  hosts: {"192.0.2.55" => {name: "repo.lab", aliases: "repo"},
+          "2001:db8::55" => {name: "repo.lab", aliases: "repo"}},
+  kernel_modules: "dummy"
+RUBY
+}
+write_baseline_config
+build_bundle baseline
+frame baseline
+for role in a b; do
+    record 0 "$role-baseline-before-plan" root_guest "$role" 'sha256sum /etc/{locale.conf,locale.gen,vconsole.conf,hosts} /usr/lib/locale/locale-archive'
+    record 0 "$role-baseline-plan" root_guest "$role" '/usr/bin/dotm plan --bundle - --json' < "$out/baseline.frame"
+    grep -qF old-dotm-entry.lab "$out/$role-baseline-plan.stdout"
+    grep -qF repo.lab "$out/$role-baseline-plan.stdout"
+    record 0 "$role-baseline-after-plan" root_guest "$role" 'sha256sum /etc/{locale.conf,locale.gen,vconsole.conf,hosts} /usr/lib/locale/locale-archive'
+    cmp "$out/$role-baseline-before-plan.stdout" "$out/$role-baseline-after-plan.stdout"
+    record 0 "$role-baseline-apply" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/baseline.frame"
+    record 0 "$role-baseline-runtime" root_guest "$role" 'bash -s' <<'GUEST'
+set -euo pipefail
+for file in locale.conf locale.gen vconsole.conf hosts; do
+    cmp "/etc/$file.bak" "/var/tmp/dotm-system-before/$file"
+done
+locale -a | grep -qx de_DE.utf8
+env -u LANG -u LC_TIME sudo -n -iu runner env | grep -Fx LANG=de_DE.UTF-8
+getent -s files hosts 192.0.2.55 | grep -wF repo.lab
+getent -s files hosts 2001:db8::55 | grep -wF repo.lab
+! getent -s files hosts old-dotm-entry.lab
+test ! -d /sys/module/dummy
+GUEST
+    record 0 "$role-baseline-repeat" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/baseline.frame"
+done
+python3 - "$out/baseline-build.stdout" "$out/a-baseline-repeat.stdout" "$out/b-baseline-repeat.stdout" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+read = lambda name: json.loads(Path(name).read_text())
+for path in sys.argv[2:]:
+    host, = read(path)["hosts"]
+    assert host["bundle_sha256"] == read(sys.argv[1])["sha256"], host
+    assert len(host["changes"]) == 5, host
+    assert all(item["change"] == "unchanged" and not item["diff"] for item in host["changes"]), host
+    assert not host["actions"], host
+PY
+check_tty() {
+    root_guest b 'bash -s' <<'GUEST'
+set -euo pipefail
+systemctl is-active systemd-vconsole-setup.service
+dumpkeys --console=/dev/tty1 --keys-only | grep -E '^keycode +21 += +\+?z( |$)'
+fonts=$(mktemp -d)
+trap 'rm -rf -- "$fonts"' EXIT
+setfont -C /dev/tty1 -o "$fonts/live"
+gzip -dc /usr/share/kbd/consolefonts/eurlatgr.psfu.gz > "$fonts/expected"
+psfstriptable "$fonts/live" "$fonts/live-glyphs"
+psfstriptable "$fonts/expected" "$fonts/expected-glyphs"
+cmp "$fonts/live-glyphs" "$fonts/expected-glyphs"
+GUEST
+}
+record 0 b-vconsole-live check_tty
+
+write_baseline_config ', "qq_ZZ.UTF-8"'
+build_bundle locale-retry
+frame locale-retry
+record 0 b-before-locale-gen-failure root_guest b 'sha256sum /usr/lib/locale/locale-archive'
+record 0 b-broken-locale-source root_guest b 'bash -s' <<'GUEST'
+set -euo pipefail
+install -d /usr/local/share/i18n/locales
+printf 'invalid test source\n' > /usr/local/share/i18n/locales/qq_ZZ
+GUEST
+record 1 b-locale-gen-rejected root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/locale-retry.frame"
+grep -qF 'locale-gen reported a failed or missing localedef invocation' "$out/b-locale-gen-rejected.stdout"
+record 0 b-after-locale-gen-failure root_guest b 'sha256sum /usr/lib/locale/locale-archive'
+cmp "$out/b-before-locale-gen-failure.stdout" "$out/b-after-locale-gen-failure.stdout"
+record 0 b-locale-gen-retry-plan root_guest b '/usr/bin/dotm plan --bundle - --json' < "$out/locale-retry.frame"
+grep -qF generate-system-locales "$out/b-locale-gen-retry-plan.stdout"
+record 0 b-repair-locale-source root_guest b 'cp /usr/share/i18n/locales/de_DE /usr/local/share/i18n/locales/qq_ZZ'
+record 0 b-retry-locale-gen root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/locale-retry.frame"
+record 0 b-generated-retried-locale root_guest b 'locale -a | grep -Fx qq_ZZ.utf8'
+
+for role in a b; do
+    record 0 "$role-baseline-reboot" reboot "$role"
+    record 0 "$role-boot-module" root_guest "$role" 'test -d /sys/module/dummy'
+done
+record 0 b-vconsole-after-reboot check_tty
+
+on_a 'echo "# Withdraw system baseline" > hosts/lab.rb'
+build_bundle baseline-withdrawal
+for role in a b; do
+    frame baseline-withdrawal
+    record 0 "$role-baseline-withdraw-plan" root_guest "$role" '/usr/bin/dotm plan --bundle - --json' < "$out/baseline-withdrawal.frame"
+    frame baseline-withdrawal "$out/$role-baseline-withdraw-plan.stdout"
+    record 0 "$role-baseline-withdraw" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/baseline-withdrawal.frame"
+    record 0 "$role-baseline-restore" root_guest "$role" 'bash -s' <<'GUEST'
+set -euo pipefail
+for file in locale.conf locale.gen vconsole.conf hosts; do
+    test ! -e "/etc/$file"
+    install -m 0644 "/etc/$file.bak" "/etc/$file"
+done
+test ! -e /etc/modules-load.d/60-dotm-system.conf
+test -d /sys/module/dummy
+locale-gen
+locale -a | grep -Fx en_US.utf8
+! locale -a | grep -Fx qq_ZZ.utf8
+getent -s files hosts old-dotm-entry.lab
+systemctl restart systemd-vconsole-setup.service
+GUEST
+    record 0 "$role-withdrawal-reboot" reboot "$role"
+    record 0 "$role-module-withdrawn" root_guest "$role" 'test ! -d /sys/module/dummy'
 done
 record 0 b-target-only remote admin-b "$target_only"
 printf 'System module acceptance passed. Evidence directory %s\n' "$out"

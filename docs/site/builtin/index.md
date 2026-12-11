@@ -51,8 +51,8 @@ const builtinModules = [
     scope: 'system',
     pkg: 'Arch 系统基线',
     pkgSource: 'none',
-    summary: '管理系统主机名、sysctl 参数和时区。',
-    targets: '/etc/hostname · /etc/sysctl.d/60-dotm-system.conf · /etc/localtime',
+    summary: '管理 Arch 主机名、时区、locale、虚拟控制台、本地名称表和内核设置。',
+    targets: '/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · /etc/vconsole.conf · /etc/hosts · sysctl.d · modules-load.d',
   },
   {
     name: 'xray',
