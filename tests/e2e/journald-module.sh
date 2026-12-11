@@ -264,7 +264,7 @@ done
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "builtin/journald", extra_config: ["Compress=yes", "Storage=none"]
 RUBY
-record 1 invalid-build on_a 'dotm build --host lab'
+record 2 invalid-build on_a 'dotm build --host lab'
 grep -F 'extra_config cannot set managed directive' "$out/invalid-build.stderr"
 for role in a b; do
     record 0 "$role-after-invalid" snapshot "$role"
