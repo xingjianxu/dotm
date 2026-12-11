@@ -20,7 +20,7 @@
 | `ssh` 内置模块 | [用户 SSH 配置](docs/spec/ssh.md) |
 | `sshd` 内置模块 | [系统 OpenSSH 服务端](docs/spec/sshd.md) |
 | `sudo` 内置模块 | [Sudo 授权规则](docs/spec/sudo.md) |
-| `system` 内置模块 | [主机名、sysctl 与时区](docs/spec/system.md) |
+| `system` 内置模块 | [主机名、时区、locale、虚拟控制台、本地名称表和内核设置](docs/spec/system.md) |
 | `timesyncd` 内置模块 | [授时来源与启停保护](docs/spec/timesyncd.md) |
 | `xray` 内置模块 | [Xray 代理与网关](docs/spec/xray.md) |
 | 5. 声明合并与目标端判定 | [资源定位、优先级与实机差异](docs/spec/declarations.md#merge) |

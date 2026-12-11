@@ -145,6 +145,10 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 从本地模板启动一组全新的 Arch A/B 覆盖盘，按 [KVM 环境规程](kvm.md#local-vm-templates)在 A 构建原生包并将同一包安装到两台客体。从宿主机运行 [smbd-module.sh](../../tests/e2e/smbd-module.sh)，传入 `/data/dotm/runs/<run-id>`。该入口用 A 构建、预览并通过 SSH 应用到 B，从 A 验证认证、访客和两种发现协议，并在 B 核对监听、校验失败原件保留、幂等、撤回和备份恢复。结果保存在该运行目录的 `smbd-module.*/` 下。
 
+## system 内置模块
+
+从本地模板执行 `scripts/kvm/lab.sh up <run-id> --desktop b`。在 A 构建 Arch 包，将同一包安装到 A/B 后，从宿主机运行 [system-module.sh](../../tests/e2e/system-module.sh)，传入 `/data/dotm/runs/<run-id>`。脚本核对主机名、时区、sysctl、locale、名称解析、B 的实际虚拟终端、内核模块跨重启加载、非法配置保护、同包重试、幂等以及撤回恢复。命令和证据保存在 `system-module.*/` 下。
+
 ## timesyncd 内置模块
 
 从本地模板启动 Arch A/B，在 A 构建原生包并安装到两台客体。使用固定快照的 `chrony` 包准备授时夹具，在 B 的临时目录保留上一版 dotm 可执行文件。从宿主机运行 [timesyncd-module.sh](../../tests/e2e/timesyncd-module.sh)，传入 `/data/dotm/runs/<run-id>` 和 B 上旧版 dotm 的绝对路径。
