@@ -15,7 +15,7 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 ## 为 Agent 安装 dotm 使用 Skill
 
 <!-- #region dotm-usage -->
-在自己的 dotm 配置仓库根目录运行以下命令，按提示选择使用的 Agent。
+准备 Node.js 22.20 或更高版本及 `npx`。在自己的 dotm 配置仓库根目录运行以下命令，按提示选择使用的 Agent。
 
 ```bash
 npx skills add xingjianxu/dotm --skill dotm-usage

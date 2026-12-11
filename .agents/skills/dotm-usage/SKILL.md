@@ -15,6 +15,8 @@ Run commands from the configuration root. Inspect the existing host entry, eithe
 
 Start with the existing host and its shared units. Check the built-in catalog for a matching module and open that module's page for its scope, exact parameters and types, managed resources, and withdrawal behavior. Call built-ins as `use_module "namespace/name", ...` and workspace modules as `use_module "@/name", ...`. Edit an existing call when it already manages the resource. [Built-in configuration units](https://xingjianxu.github.io/dotm/builtin/)
 
+For plain text, read the catalog source and fetch the matching module spec by appending its name and `.md` to `https://raw.githubusercontent.com/xingjianxu/dotm/master/docs/spec/`. [Catalog source](https://raw.githubusercontent.com/xingjianxu/dotm/master/docs/site/builtin/index.md)
+
 For custom resources, look up the declaration and its scope in the Ruby DSL. This minimal host entry manages a file in the home directory of the target account `alice`.
 
 ```ruby
