@@ -182,6 +182,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从用户级 age 条目部署 `~/.git-credentials`。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | `scope :system`。每台主机一个私有组网，支持静态地址或 DHCP、TCP/UDP 对等节点和监听。组网密钥使用主机级 age 条目。 |
 | [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | `scope :system`。使用 `sshd: { enabled: true }` 启用 SSH jail，省略 `ports:` 时按目标机有效 SSH 配置探测。 |
+| [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单与 IPv4 网关，使用专用表并在落盘前校验。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。默认监听所有网卡并使用目标机的系统主机名。主配置落盘前由 `testparm -s` 校验。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
 | [`network/sshd`](./builtin/modules/network/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |

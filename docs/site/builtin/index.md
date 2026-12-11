@@ -28,6 +28,15 @@ const builtinModules = [
     targets: '50-dotm-sshd.local · fail2ban.service',
   },
   {
+    name: 'network/nftables',
+    link: '/builtin/modules/network/nftables.html',
+    scope: 'system',
+    pkg: 'nftables',
+    pkgSource: 'official',
+    summary: '管理主机入站端口白名单、IPv4 出网转换和入站端口转发。',
+    targets: '/etc/dotm-nftables.nft · dotm-nftables.service',
+  },
+  {
     name: 'network/smbd',
     link: '/builtin/modules/network/smbd.html',
     scope: 'system',
