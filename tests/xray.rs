@@ -78,7 +78,9 @@ fn module(root: &Path, params: &str) -> Vec<Declaration> {
         HOST,
         format!("use_module \"builtin/xray\", {params}\n"),
     );
-    evaluate(root, "lab").unwrap().declarations
+    let evaluated = evaluate(root, "lab").unwrap();
+    assert!(evaluated.inputs.reusable, "{params}");
+    evaluated.declarations
 }
 
 #[test]
@@ -102,6 +104,16 @@ fn server_defaults_include_credentials_dropin_enablement_and_restart() {
         assert_eq!(file.attributes["owner"], "root");
         assert_eq!(file.attributes["group"], "root");
         assert_eq!(file.attributes["mode"], 0o600);
+        assert_eq!(
+            file.attributes["validate"],
+            json!([
+                "/bin/sh",
+                "-ec",
+                r#"exec /usr/bin/xray run -test -format json -c stdin: < "$1""#,
+                "sh",
+                "%s"
+            ])
+        );
 
         let dropin = declarations
             .iter()
@@ -197,7 +209,7 @@ fn server_accepts_multiple_users_short_ids_and_package_overrides() {
     let root = TempDir::new().unwrap();
     let params = r#"role: :server, port: 10443, uuid_secret: ["xray.uuid", "xray.other"],
       private_key_secret: "xray.private_key", server_name: ["cover.example", "other.example"],
-      dest: "[2001:db8::1]:8443", flow: "", log_level: "info""#;
+      dest: "[2001:db8::1]:8443", flow: :none, log_level: :info"#;
     let other_uuid = "cfbf884e-75c0-4fad-8d35-1db8edac2f45";
     let secrets = [
         ("xray.uuid", UUID),
@@ -295,6 +307,20 @@ fn client_defaults_to_loopback_socks_and_http() {
 }
 
 #[test]
+fn client_supports_symbol_flow_values() {
+    let root = TempDir::new().unwrap();
+    for (flow, expected) in [
+        (":xtls_rprx_vision", Some(&json!("xtls-rprx-vision"))),
+        (":none", None),
+    ] {
+        let declarations = module(root.path(), &format!("{}, flow: {flow}", client_params()));
+        let config = config(&declarations, &[]);
+        let user = &config["outbounds"][0]["settings"]["vnext"][0]["users"][0];
+        assert_eq!(user.get("flow"), expected);
+    }
+}
+
+#[test]
 fn ros_merges_shared_client_features_with_gateway_listeners() {
     let root = TempDir::new().unwrap();
     put(
@@ -319,6 +345,7 @@ use_module "xray", listen: "10.0.0.1", tproxy_port: 5200
 "#,
     );
     let evaluation = evaluate(root.path(), "ros").unwrap();
+    assert!(evaluation.inputs.reusable);
     assert_eq!(
         evaluation
             .declarations
@@ -389,6 +416,156 @@ fn rejects(root: &Path, params: &str, expected: &str) {
     };
     assert_eq!(error.exit_code(), 2, "{error}");
     assert!(error.to_string().contains(expected), "{params}: {error}");
+}
+
+#[test]
+fn xray_renders_symbol_sniffing_and_tproxy_network() {
+    let root = TempDir::new().unwrap();
+    for (sniffing, expected_sniffing, network, expected_network) in [
+        (
+            ":tls",
+            json!({"enabled": true, "destOverride": ["tls"]}),
+            ":tcp",
+            "tcp",
+        ),
+        (
+            "[:quic, :http, :fakedns, :quic]",
+            json!({"enabled": true, "destOverride": ["quic", "http", "fakedns"]}),
+            ":udp",
+            "udp",
+        ),
+        ("false", json!({"enabled": false}), ":tcp_udp", "tcp,udp"),
+    ] {
+        let declarations = module(
+            root.path(),
+            &format!(
+                "{}, log_level: :warning, sniffing: {sniffing}, tproxy_port: 5200, tproxy_network: {network}",
+                client_params()
+            ),
+        );
+        let rendered = config(&declarations, &[]);
+        let tproxy = inbound(&rendered, "dokodemo-door");
+        assert_eq!(rendered["log"]["loglevel"], "warning");
+        assert_eq!(tproxy["sniffing"], expected_sniffing);
+        assert_eq!(tproxy["settings"]["network"], expected_network);
+    }
+}
+
+#[test]
+fn xray_merges_extra_config_and_cancels_inherited_keys() {
+    let root = TempDir::new().unwrap();
+    let root = root.path();
+    let client = client_params();
+    let routing = json!({"rules": [{"type": "field", "outboundTag": "proxy"}]});
+    let dns = json!({"servers": ["1.1.1.1"]});
+    let declarations = module(
+        root,
+        &format!(
+            r#"{client}, extra_config: {{
+          routing: {{rules: [{{type: "field", outboundTag: "proxy"}}]}},
+          dns: {{servers: ["1.1.1.1"]}}, log: {{access: "none"}}
+        }}"#
+        ),
+    );
+    let rendered = config(&declarations, &[]);
+    assert_eq!(rendered["routing"], routing);
+    assert_eq!(rendered["dns"], dns);
+    assert_eq!(
+        rendered["log"],
+        json!({"loglevel": "warning", "access": "none"})
+    );
+
+    put(
+        root,
+        "features/routing.rb",
+        format!(
+            r#"use_module "xray", {client},
+          extra_config: {{routing: {{rules: [{{type: "field", outboundTag: "proxy"}}]}}, log: {{access: "none"}}}}"#
+        ),
+    );
+    put(
+        root,
+        "features/dns.rb",
+        r#"use_module "xray", extra_config: {dns: {servers: ["1.1.1.1"]}}"#,
+    );
+    let features = "use_feature 'routing'\nuse_feature 'dns'\n";
+    put(root, HOST, features);
+    let evaluated = evaluate(root, "lab").unwrap();
+    assert!(evaluated.inputs.reusable);
+    assert_eq!(config(&evaluated.declarations, &[]), rendered);
+
+    put(
+        root,
+        HOST,
+        format!("{features}use_module 'xray', extra_config: {{dns: nil}}"),
+    );
+    let evaluated = evaluate(root, "lab").unwrap();
+    assert!(evaluated.inputs.reusable);
+    let rendered = config(&evaluated.declarations, &[]);
+    assert_eq!(rendered["routing"], routing);
+    assert!(rendered.get("dns").is_none());
+    assert_eq!(
+        rendered["log"],
+        json!({"loglevel": "warning", "access": "none"})
+    );
+}
+
+#[test]
+fn xray_rejects_invalid_extra_config_and_legacy_string_enums() {
+    let root = TempDir::new().unwrap();
+    let client = client_params();
+    for (options, expected) in [
+        (
+            "extra_config: {inbounds: []}",
+            "extra_config cannot override managed top-level keys: inbounds",
+        ),
+        (
+            "extra_config: {'outbounds' => []}",
+            "extra_config cannot override managed top-level keys: outbounds",
+        ),
+        (
+            "extra_config: {'Inbounds' => []}",
+            "extra_config cannot override managed top-level keys: inbounds",
+        ),
+        (
+            "extra_config: {'OUTBOUNDS' => []}",
+            "extra_config cannot override managed top-level keys: outbounds",
+        ),
+        (
+            "extra_config: {'inboundſ' => []}",
+            "extra_config cannot override managed top-level keys: inbounds",
+        ),
+        (
+            "extra_config: {'Log' => {}}",
+            "extra_config log must use lowercase",
+        ),
+        (
+            "extra_config: {'dns' => {}, 'DNS' => {}}",
+            "extra_config has duplicate top-level keys",
+        ),
+        ("extra_config: {log: []}", "extra_config log must be a Hash"),
+        (
+            "extra_config: {dns: {servers: [:invalid]}}",
+            "extra_config requires JSON-compatible values",
+        ),
+        ("log_level: 'warning'", "parameter :log_level"),
+        ("flow: 'xtls-rprx-vision'", "parameter :flow"),
+        ("flow: ''", "parameter :flow"),
+        ("sniffing: 'http'", "sniffing entry 1 must be one of"),
+        (
+            "sniffing: ['tls', 'quic']",
+            "sniffing entry 1 must be one of",
+        ),
+        ("sniffing: []", "sniffing must not be empty"),
+        ("tproxy_port: 5200, tproxy_network: 'tcp'", "tproxy_network"),
+        ("tproxy_port: 5200, tproxy_network: 'udp'", "tproxy_network"),
+        (
+            "tproxy_port: 5200, tproxy_network: 'tcp,udp'",
+            "tproxy_network",
+        ),
+    ] {
+        rejects(root.path(), &format!("{client}, {options}"), expected);
+    }
 }
 
 #[test]
@@ -485,7 +662,7 @@ fn xray_rejects_ipv6_zone_identifiers_in_all_literal_ip_parameters() {
             &format!(
                 "role: :client, server: {invalid_server:?}, uuid: {UUID:?}, public_key: {PUBLIC_KEY:?}"
             ),
-            "server must be a non-empty hostname or IP address",
+            "server must be a literal IPv4 or IPv6 address",
         );
     }
 }
@@ -521,15 +698,20 @@ fn xray_rejects_cross_role_and_invalid_reality_parameters() {
             "private_key_secret: 'xray.private_key'",
             "missing required parameter :role",
         ),
-        ("role: :relay", "", "role must be :server or :client"),
+        ("role: :relay", "", "parameter :role must be one of"),
         (
             SERVER_PARAMS,
             "profile: :other",
-            "profile must be one of: :vless_reality",
+            "parameter :profile must be one of [:vless_reality]",
         ),
         (
             SERVER_PARAMS,
             "socks_port: 1080",
+            "socks_port is only valid for role: :client",
+        ),
+        (
+            SERVER_PARAMS,
+            "socks_port: nil",
             "socks_port is only valid for role: :client",
         ),
         (
@@ -597,16 +779,20 @@ fn xray_rejects_cross_role_and_invalid_reality_parameters() {
             "dest: 'example.com:65536'",
             "dest port must be an integer in 1..65535",
         ),
-        (SERVER_PARAMS, "package: 'unexpected'", "package must be"),
         (
             SERVER_PARAMS,
-            "log_level: 'verbose'",
-            "log_level must be one of",
+            "package: 'unexpected'",
+            "parameter :package must be",
         ),
         (
             SERVER_PARAMS,
-            "sniffing: ['http', 'dns']",
-            "sniffing must be",
+            "log_level: 'verbose'",
+            "parameter :log_level must be one of",
+        ),
+        (
+            SERVER_PARAMS,
+            "sniffing: [:http, :dns]",
+            "sniffing entry 2 must be",
         ),
         (
             SERVER_PARAMS,

@@ -60,7 +60,7 @@ use_feature "xray-client"
 default_user "ops"
 age_key
 use_feature "xray-client"
-use_module "xray", listen: "10.0.0.1", tproxy_port: 5200
+use_module "xray", listen: "10.0.0.1", tproxy_port: 5200, tproxy_network: :tcp_udp
 ```
 
 模块将网关参数与 feature 的节点参数合并。HTTP 和 SOCKS 监听地址及 SOCKS UDP 的 `ip` 均改为 `10.0.0.1`。新入口使用 `dokodemo-door`，监听 `0.0.0.0:5200`，标签为 `all-in`，接收 TCP 和 UDP，设置 `followRedirect: true` 和 `streamSettings.sockopt.tproxy: "tproxy"`。网关的防火墙、转发和策略路由由系统配置管理。HTTP 和 SOCKS 入口无认证，监听局域网地址时由防火墙限制可访问的来源。
@@ -75,9 +75,14 @@ use_module "xray", listen: "10.0.0.1", tproxy_port: 5200
 | `profile:` | `:vless_reality` | 目前仅支持此值。 |
 | `port:` | `443` | 服务端的 VLESS 端口或客户端连接的远端端口。表中所有端口均为 `1..65535` 的整数。 |
 | `listen:` | 服务端 `"0.0.0.0"`，客户端 `"127.0.0.1"` | VLESS 或本地 HTTP、SOCKS 的监听地址。IP 参数和 `dest:` 的方括号内地址均须为 `IPAddr` 可解析的 IPv4 或 IPv6 字面量。禁止空白、控制字符、`/` 和带 `%` 的 IPv6 区域标识，例如 `fe80::1%eth0`。 |
-| `log_level:` | `"warning"` | 可选 `"debug"`、`"info"`、`"warning"`、`"error"`、`"none"`。 |
-| `sniffing:` | `true` | 各入站启用嗅探，默认识别 HTTP、TLS、QUIC。`false` 关闭，也可从 `"http"`、`"tls"`、`"quic"`、`"fakedns"` 中选择，传入非空字符串数组。重复值只保留首次出现。 |
+| `log_level:` | `:warning` | 接受 `:debug`、`:info`、`:warning`、`:error`、`:none`。 |
+| `sniffing:` | `true` | 各入站默认识别 HTTP、TLS、QUIC。`false` 关闭，也可传 `:http`、`:tls`、`:quic`、`:fakedns` 中的单个 Symbol 或非空 Symbol 数组，按首次出现去重。 |
 | `package:` | `"xray-bin"` | 接受 `"xray-bin"` 或 `"xray"`，通过 `aur_packages` 安装。传 `nil` 时省略包声明，目标机须已有 `/usr/bin/xray` 与 `xray.service`。 |
+| `extra_config:` | `{}` | JSON 兼容的 Hash。不同 feature 按顶层键协作，最终递归合并到生成的 JSON。 |
+
+例如 `extra_config: {stats: {}, log: {dnsLog: false}}` 添加 `stats` 和 `log.dnsLog`，同时保留默认的 `log.loglevel`。顶层 `log` 必须使用小写，值须为 Hash。扩展配置拒绝 `inbounds`、`outbounds` 的任意大小写变体，也拒绝大小写折叠后同名的顶层键，例如同时提供 `dns` 和 `DNS`。
+
+`extra_config:` 使用 `merge: :by_key`。要覆盖或取消 feature 提供的顶层段，主机须沿用同类型、同拼写的键。赋值为 `nil` 可取消，例如 `extra_config: {stats: nil}`。最终合并时递归合并 Hash，其他值整项替换。
 
 ### 客户端本地入口
 
@@ -89,7 +94,7 @@ use_module "xray", listen: "10.0.0.1", tproxy_port: 5200
 | `socks_udp_ip:` | SOCKS UDP 开启时取 `listen` | 写入 SOCKS 的 UDP `ip` 字段。仅 SOCKS 与 SOCKS UDP 均开启时可传 IP 字面量。 |
 | `tproxy_port:` | `nil` | 指定端口后开启 TPROXY。传 `nil` 关闭。 |
 | `tproxy_listen:` | TPROXY 开启时为 `"0.0.0.0"` | TPROXY 监听 IP，仅 TPROXY 开启时可传。 |
-| `tproxy_network:` | TPROXY 开启时为 `"tcp,udp"` | 可选 `"tcp"`、`"udp"`、`"tcp,udp"`，仅 TPROXY 开启时可传。 |
+| `tproxy_network:` | TPROXY 开启时为 `:tcp_udp` | 接受 `:tcp`、`:udp`、`:tcp_udp`，仅 TPROXY 开启时可传。分别生成 JSON 字符串 `"tcp"`、`"udp"`、`"tcp,udp"`。 |
 | `tproxy_tag:` | TPROXY 开启时为 `"all-in"` | 非空且不含空白或控制字符的字符串，仅 TPROXY 开启时可传。 |
 
 客户端须开启至少一个入口。端口相同且 IP 相同或重叠时，构建报错。IPv4 映射的 IPv6 地址按对应的 IPv4 地址比较，例如 `::ffff:127.0.0.1` 与 `127.0.0.1` 占用同一地址。通配地址 `0.0.0.0`、`::ffff:0.0.0.0` 与 `::` 均按双栈通配与任意地址重叠。关闭入口后，依赖该入口的参数必须省略，显式传 `nil` 也会报错。服务端不接受表中任何参数。
@@ -98,9 +103,9 @@ use_module "xray", listen: "10.0.0.1", tproxy_port: 5200
 
 | 参数 | 适用角色 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `server:` | 客户端 | 必填 | 远端主机名或 IP。须为非空字符串，禁止空白、控制字符、`/`、反斜杠、`%` 和方括号（不支持带 `%` 区域标识的 IPv6）。远端端口另用 `port:` 指定。 |
+| `server:` | 客户端 | 必填 | 远端主机名或 IP。主机名须符合 `server_name:` 的域名规则。IPv6 须为无方括号和区域标识的字面量。远端端口另用 `port:` 指定。 |
 | `server_name:` | 两者 | `["www.iqiyi.com", "iqiyi.com"]` | 单个域名或非空域名数组。点分标签由 ASCII 字母或数字起止，内部可含连字符。服务端用全部域名，客户端只用首项。 |
-| `dest:` | 服务端 | `server_name` 首项加 `:443` | Reality 回落目标，接受 `主机:端口` 或 `[IP]:端口`。方括号内须为 IP 字面量；禁止空白、控制字符、`/` 和反斜杠。端口为无前导零的十进制 `1..65535`，省略 `dest:` 时固定使用 `443`。 |
+| `dest:` | 服务端 | `server_name` 首项加 `:443` | Reality 回落目标，接受 `主机:端口` 或 `[IP]:端口`。主机须符合域名规则，方括号内须为 IP 字面量。端口为无前导零的十进制 `1..65535`，省略 `dest:` 时固定使用 `443`。 |
 | `uuid:` | 两者 | 与 `uuid_secret:` 二选一，必填 | 十六进制 `8-4-4-4-12` 格式的 UUID。服务端可用单个字符串或非空数组，客户端只用单个字符串。 |
 | `uuid_secret:` | 两者 | 与 `uuid:` 二选一，必填 | UUID 对应的主机级敏感项。服务端可用单个名称或非空数组，客户端只用单个名称。 |
 | `private_key_secret:` | 服务端 | 必填 | Reality 私钥对应的单个主机级敏感项名称。 |
@@ -109,13 +114,13 @@ use_module "xray", listen: "10.0.0.1", tproxy_port: 5200
 | `short_id:` | 两者 | 未指定任何 short ID 时，服务端 `[""]`，客户端 `""` | 长度为 0 至 16 的偶数个十六进制字符。服务端可用单个字符串或非空数组，客户端只用单个字符串。 |
 | `short_id_secret:` | 两者 | 未声明 | 与 `short_id:` 互斥。服务端可用单个主机级敏感项名称或非空数组，客户端只用单个名称。 |
 | `fingerprint:` | 客户端 | `"chrome"` | Reality 客户端指纹。须为非空且不含空白或控制字符的字符串。 |
-| `flow:` | 两者 | `"xtls-rprx-vision"` | 可传默认值或 `""`。传空字符串时省略用户配置中的 `flow` 字段。 |
+| `flow:` | 两者 | `:xtls_rprx_vision` | `:xtls_rprx_vision` 在 JSON 中写入 `"flow": "xtls-rprx-vision"`。`:none` 省略用户配置中的 `flow` 字段。 |
 
 只适用于一个角色的参数，在另一角色传入时会报错，包括显式传 `nil`。判断 UUID、公钥和 short ID 的明文与敏感项互斥时，`nil` 视为省略。数组按首次出现去重。敏感项名称只能是一个非空路径分量，禁止 `/`、NUL、`.` 和 `..`。构建时检查名称和授权，实际凭据由目标端的 Xray 校验。
 
 ## 生成效果
 
-模块管理完整的 `/etc/xray/config.json`，属主、属组及权限为 `root:root 0600`。以下是服务端默认配置的关键字段，凭据为占位值。
+模块管理完整的 `/etc/xray/config.json`，属主、属组及权限为 `root:root 0600`。以下是服务端默认配置的关键字段，凭据为占位值。`log_level:` 和嗅探类型在 JSON 中以字符串表示。
 
 ```json
 {
@@ -158,7 +163,9 @@ LoadCredential=config.json:/etc/xray/config.json
 
 `LoadCredential` 将配置交给服务，`%d` 指向该服务的凭据目录。`systemd.enable "xray.service"` 确保服务自启并运行，`ExecStartPre` 在每次启动前校验服务将读取的凭据文件，包括首次启动。`restart-xray` 监听 JSON 和 drop-in 的内容变化，先校验 `/etc/xray/config.json`，通过后才重启服务。
 
-两处校验都丢弃 Xray 的原始标准输出和标准错误。失败时只输出 `xray configuration test failed (details redacted)` 并阻止启动或重启。校验中的解密凭据不会进入应用错误、SQLite 或 systemd 日志。动作失败后，修正配置再应用可重试。
+替换 JSON 前，dotm 对暂存文件执行 `validate: ["/bin/sh", "-ec", 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"', "sh", "%s"]`（经标准输入读取暂存文件，避免扩展名限制且不复制明文）。失败时保留原文件，包含敏感项时自动隐藏校验器的标准输出和标准错误。[落盘前校验参数](../../ruby-api.md#file-validation)
+
+`ExecStartPre` 和 `restart-xray` 的校验会丢弃 Xray 的原始标准输出和标准错误。失败时只输出 `xray configuration test failed (details redacted)` 并阻止启动或重启。校验中的解密凭据不会进入应用错误、SQLite 或 systemd 日志。动作失败后，修正配置再应用可重试。
 
 ## 录入 age 敏感项 {#xray-age}
 

@@ -303,7 +303,8 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 default_user "alice"
 use_module "ssh",
   identity_file: "~/.ssh/id_ed25519",
-  hosts: {build: {hostname: "build.example.org", user: "alice", port: 2222}}
+  hosts: {build: {hostname: "build.example.org", user: "alice", port: 2222}},
+  extra_config: ["Host *", "  ServerAliveInterval 60"]
 ```
 
 应用后用 `ssh build` 连接。若主机要使用单独的私钥，可在对应主机的配置中加 `identity_file:`。需要随包部署默认私钥时，先为目标用户设置 [age 敏感项](./secrets.md)，再把名称传给 `identity_secret:`。
@@ -313,13 +314,13 @@ use_module "ssh",
 ```ruby
 # hosts/build.rb
 default_user "alice"
-use_module "ssh", authorized_keys: [File.read("keys/ssh/alice.pub").strip]
-use_module "sshd", ports: [22, 2222]
+use_module "ssh", authorized_keys: File.read("keys/ssh/alice.pub").strip
+use_module "sshd", ports: [22, 2222], extra_config: "ClientAliveInterval 60"
 ```
 
-`ssh`（`scope :user`）总是声明安装 `openssh`。省略 `authorized_keys:` 时不管理 `~/.ssh/authorized_keys`；传入 `[]` 会接管并清空文件；传入公钥数组时管理完整的 `authorized_keys`。`sshd`（`scope :system`）在 `default_user` 下可直接调用而无需包裹 `for_system`，管理完整的 `/etc/ssh/sshd_config`，首次覆盖时备份旧配置。添加端口后，从新会话确认登录，再从声明中移除旧端口。
+`ssh` 和 `sshd` 默认声明安装 `openssh`，目标机已提供所需程序时可传 `package: nil`。省略 `authorized_keys:` 时不声明授权文件，传 `[]` 接管并清空，传单条或多条公钥时管理完整文件。系统级 `sshd` 可直接在 `default_user` 下调用，主配置通过 `sshd -t -f` 校验后才会替换。首次安装且没有默认主机密钥时，校验只使用退出后会清理的临时密钥。添加端口后，从新会话确认登录，再移除旧端口。
 
-要切换到 CA 签发的用户证书，在 `sshd` 的调用中加 `authentication: :certificate, trusted_user_ca_keys: [File.read("keys/ssh/user-ca.pub").strip]`。先准备 principal 为登录账号名的证书，并保留已有会话，用新连接验证后再退出。完整参数与行为见 [`ssh`](./builtin/modules/ssh.md)、[`sshd`](./builtin/modules/sshd.md) 与 [内置配置单元总览](./builtin/index.md)。
+要切换到 CA 签发的用户证书，在 `sshd` 的调用中加 `authentication: :certificate, trusted_user_ca_keys: File.read("keys/ssh/user-ca.pub").strip`。先准备 principal 为登录账号名的证书，并保留已有会话，用新连接验证后再退出。完整参数与行为见 [`ssh`](./builtin/modules/ssh.md)、[`sshd`](./builtin/modules/sshd.md) 与 [内置配置单元总览](./builtin/index.md)。
 
 ## 场景 9：部署 Xray 服务端、客户端与网关透明代理 {#xray-module}
 
@@ -331,7 +332,10 @@ default_user "ops"
 age_key
 use_module "xray", role: :server,
   uuid_secret: "xray.uuid",
-  private_key_secret: "xray.private_key"
+  private_key_secret: "xray.private_key",
+  flow: :xtls_rprx_vision,
+  log_level: :warning,
+  extra_config: {stats: {}, log: {dnsLog: false}}
 ```
 
 ```ruby
@@ -357,7 +361,7 @@ use_feature "xray-client"
 default_user "ops"
 age_key
 use_feature "xray-client"
-use_module "xray", listen: "10.0.0.1", tproxy_port: 5200
+use_module "xray", listen: "10.0.0.1", tproxy_port: 5200, tproxy_network: :tcp_udp
 ```
 
 先为各主机配置 age 公钥，再给三台主机分别加密同一个 UUID。服务端另录入 Reality 私钥，桌面和网关分别录入配对公钥。默认服务端端口为 `443`，网关透明代理监听 `0.0.0.0:5200`。从发起端部署时，用 OpenSSH 配置解析远程主机的逻辑名称。[密钥与敏感项录入步骤](./builtin/modules/xray.md#xray-age) · [通过 SSH 部署到远程主机](./usage.md#通过-ssh-部署到远程主机)
@@ -368,4 +372,20 @@ dotm apply --host edge --sudo
 dotm apply --host desktop --host ros --sudo
 ```
 
-预览显示敏感配置是否变化。应用后，每台主机的 `xray.service` 通过 systemd 凭据读取各自的配置。配置或 drop-in 的内容变化时，重启动作先校验配置。[参数、受管资源与撤回](./builtin/modules/xray.md)
+预览显示敏感配置是否变化。服务端的扩展配置新增 `stats` 和 `log.dnsLog`，并保留 `log.loglevel`。扩展配置不能覆盖模块的 `inbounds` 或 `outbounds`，包括其大小写变体。两端默认使用 `flow: :xtls_rprx_vision`，可用 `:none` 省略生成的 `flow` 字段。应用时先校验暂存 JSON，发布后 `xray.service` 通过 systemd 凭据读取配置。[参数、受管资源与撤回](./builtin/modules/xray.md)
+
+## 场景 10：为运维组声明 sudo 权限 {#sudo-module}
+
+```ruby
+use_module "sudo",
+  defaults: {env_keep: "EDITOR"},
+  rules: {
+    status: {
+      group: "ops", hosts: :all, run_as: "root",
+      commands: {path: "/usr/bin/systemctl", args: ["status", "sshd.service"]}
+    }
+  },
+  extra_config: ["Defaults lecture=never"]
+```
+
+生成的 `/etc/sudoers.d/50-dotm` 允许 `ops` 组以 root 查看 SSH 服务状态，保留 `EDITOR` 环境变量，并在规则末尾追加 `Defaults lecture=never`。dotm 用目标机的 `visudo -cf` 校验后才替换该文件。[sudo 参数与应用](./builtin/modules/sudo.md)

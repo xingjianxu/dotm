@@ -179,10 +179,12 @@ use_feature "git", email: "alice@example.org", signing: true
 
 | 内置模块 | 作用域与参数 |
 | --- | --- |
-| [`ssh`](./builtin/modules/ssh.md) | `scope :user`（目标用户）。总是声明安装 `openssh`。可选 `identity_file:`、`identity_secret:`、`hosts:`（主机配置使用 `hostname:`，可另设 `user:`、`port:`、`identity_file:` 和 `certificate_file:`）以及 `authorized_keys:`（省略时不管理 `~/.ssh/authorized_keys`，传入 `[]` 接管并清空，传入公钥数组管理完整文件）。 |
-| [`sshd`](./builtin/modules/sshd.md) | `scope :system`（系统作用域，在 `default_user` 下可直接调用无需 `for_system`）。用 `ports:` 声明监听端口，用 `authentication:` 选择默认的 `:public_key` 或 `:certificate`。证书模式还需提供 `trusted_user_ca_keys:`。 |
+| [`ssh`](./builtin/modules/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
+| [`sshd`](./builtin/modules/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
+| [`xray`](./builtin/modules/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
+| [`sudo`](./builtin/modules/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
 
-[内置配置单元总览](./builtin/index.md) · [OpenSSH 示例](./examples.md#openssh-modules) · [模块参数与接管规则](https://github.com/xingjianxu/dotm/blob/master/docs/spec/ssh.md)
+四个模块都可用 `package: nil` 省略软件包声明。行式 `extra_config:` 接受字符串或单行字符串数组。[内置配置单元总览](./builtin/index.md) · [模块配置示例](./examples.md#openssh-modules)
 
 ### `include_file`：拆分普通 `.rb` 文件
 

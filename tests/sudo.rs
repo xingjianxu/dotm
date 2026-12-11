@@ -101,7 +101,7 @@ fn sudo_declares_system_paths_package_permissions_and_validator() {
     put(
         root,
         HOST,
-        r#"use_module "sudo", dropin: "admin", package: nil, rules: {wheel: {group: "wheel", commands: "ALL"}}"#,
+        r#"use_module "sudo", dropin: "admin", package: nil, rules: {wheel: {group: "wheel", commands: :all}}"#,
     );
     let bundle = build(root);
     assert_eq!(bundle.manifest.declarations.len(), 2);
@@ -215,16 +215,16 @@ fn sudo_renders_defaults_lists_run_as_tags_and_command_arguments() {
                      secure_path: "/usr/local/bin:/usr/bin", passwd_tries: 10, timestamp_timeout: -1},
           rules: {
             a: {user: ["alice", "bob", "alice"], hosts: ["alpha.example", "192.0.2.7", "alpha.example"],
-                run_as: "ALL", nopasswd: true, setenv: true, noexec: true,
+                run_as: :all, nopasswd: true, setenv: true, noexec: true,
                 commands: ["/usr/bin/id", {path: "/usr/bin/true", args: []},
                            {path: "/usr/bin/false", args: ""}, {path: "/usr/bin/whoami", args: nil},
                            {path: "/usr/bin/printf", args: ['a b', 'c,d', 'e:f', 'g=h', 'i\j', '#tag']}]},
             b: {group: ["wheel", "staff", "wheel"], run_as: "root", commands: :all},
-            c: {user: "alice", run_as: "ALL:staff", commands: :all},
-            d: {user: "alice", run_as: {user: "root", group: "ALL"}, commands: :all},
+            c: {user: "alice", run_as: {user: :all, group: "wheel"}, commands: :all},
+            d: {user: "alice", run_as: {user: "root", group: :all}, commands: :all},
             e: {user: "alice", run_as: {"user" => "root"}, commands: :all},
             f: {user: "alice", run_as: {group: "staff"}, commands: :all},
-            g: {user: "alice", run_as: "ALL:ALL", commands: :all}
+            g: {user: "alice", hosts: "box.example", run_as: "root:wheel", commands: :all}
           }"#,
     );
     let bundle = build(root);
@@ -240,14 +240,34 @@ fn sudo_renders_defaults_lists_run_as_tags_and_command_arguments() {
             "Defaults secure_path=\"/usr/local/bin:/usr/bin\"\n",
             "Defaults timestamp_timeout=-1\n",
             "Defaults use_pty\n",
-            "alice, bob alpha.example, 192.0.2.7=(ALL) NOPASSWD: SETENV: NOEXEC: /usr/bin/id, /usr/bin/true \"\", ",
+            "alice, bob alpha.example, 192.0.2.7=(ALL:ALL) NOPASSWD: SETENV: NOEXEC: /usr/bin/id, /usr/bin/true \"\", ",
             "/usr/bin/false \"\", /usr/bin/whoami, /usr/bin/printf a\\ b c\\,d e\\:f g\\=h i\\\\j \\#tag\n",
             "%wheel, %staff ALL=(root) ALL\n",
-            "alice ALL=(ALL:staff) ALL\n",
+            "alice ALL=(ALL:wheel) ALL\n",
             "alice ALL=(root:ALL) ALL\n",
             "alice ALL=(root) ALL\n",
             "alice ALL=(:staff) ALL\n",
-            "alice ALL=(ALL:ALL) ALL\n",
+            "alice box.example=(root:wheel) ALL\n",
+        )
+    );
+}
+
+#[test]
+fn sudo_renders_single_command_path_or_mapping() {
+    let root = TempDir::new().unwrap();
+    let root = root.path();
+    put(
+        root,
+        HOST,
+        r#"use_module "sudo", rules: {
+          single_path: {user: "alice", commands: "/usr/bin/id"},
+          single_mapping: {user: "bob", commands: {path: "/usr/bin/echo", args: ["hello world"]}}
+        }"#,
+    );
+    assert_eq!(
+        rendered(root, &build(root), DEFAULT_PATH),
+        format!(
+            "{HEADER}\nbob ALL=(ALL:ALL) /usr/bin/echo hello\\ world\nalice ALL=(ALL:ALL) /usr/bin/id\n"
         )
     );
 }
@@ -256,7 +276,7 @@ fn sudo_renders_defaults_lists_run_as_tags_and_command_arguments() {
 fn sudo_rejects_invalid_rules_and_defaults() {
     let root = TempDir::new().unwrap();
     for (rule, expected) in [
-        ("7", "mapping"),
+        ("7", "must be a Hash"),
         ("{user: 'root', something: true, commands: :all}", "unknown"),
         ("{commands: :all}", "exactly one"),
         (
@@ -270,8 +290,19 @@ fn sudo_rejects_invalid_rules_and_defaults() {
             "{user: 'alice', hosts: 'bad host', commands: :all}",
             "hosts",
         ),
+        ("{user: 'alice', hosts: 'ALL', commands: :all}", "hosts"),
+        ("{user: 'alice', hosts: ['ALL'], commands: :all}", "hosts"),
         ("{user: 'alice', run_as: '', commands: :all}", "run_as"),
         ("{user: 'alice', run_as: 'root:', commands: :all}", "run_as"),
+        ("{user: 'alice', run_as: 'ALL', commands: :all}", "run_as"),
+        (
+            "{user: 'alice', run_as: 'ALL:wheel', commands: :all}",
+            "run_as",
+        ),
+        (
+            "{user: 'alice', run_as: {user: 'ALL'}, commands: :all}",
+            "run_as",
+        ),
         (
             "{user: 'alice', run_as: {group: nil}, commands: :all}",
             "run_as",
@@ -281,6 +312,8 @@ fn sudo_rejects_invalid_rules_and_defaults() {
         ("{user: 'alice'}", "commands"),
         ("{user: 'alice', commands: nil}", "commands"),
         ("{user: 'alice', commands: []}", "commands"),
+        ("{user: 'alice', commands: 'ALL'}", "commands"),
+        ("{user: 'alice', commands: ['ALL']}", "commands"),
         ("{user: 'alice', commands: ['bin/true']}", "absolute path"),
         ("{user: 'alice', commands: ['/bin/a,b']}", "absolute path"),
         ("{user: 'alice', commands: ['/bin/a#b']}", "absolute path"),
@@ -329,6 +362,7 @@ fn sudo_runs_in_system_scope_even_under_for_user() {
     ] {
         put(root.path(), HOST, source);
         let evaluated = evaluate(root.path(), "lab").unwrap();
+        assert!(evaluated.inputs.reusable);
         assert_eq!(evaluated.declarations.len(), 3);
         assert!(
             evaluated
@@ -364,6 +398,92 @@ fn assert_no_staged_files(root: &Path) {
             .as_encoded_bytes()
             .starts_with(b".dotm-")
     }));
+}
+
+#[test]
+fn sudo_appends_extra_config_and_validates_it_with_visudo() {
+    let root = TempDir::new().unwrap();
+    let root = root.path();
+    for extra in [
+        r#""Defaults log_input\nDefaults log_output\n""#,
+        r#"["Defaults log_input", "Defaults log_output"]"#,
+    ] {
+        put(
+            root,
+            HOST,
+            format!(
+                "use_module 'sudo', defaults: {{env_keep: 'TERM'}}, rules: {{alice: {{user: 'alice', hosts: :all, commands: :all}}}}, extra_config: {extra}"
+            ),
+        );
+        assert_eq!(
+            rendered(root, &build(root), DEFAULT_PATH),
+            format!(
+                "{HEADER}\nDefaults env_keep += \"TERM\"\nalice ALL=(ALL:ALL) ALL\nDefaults log_input\nDefaults log_output\n"
+            )
+        );
+    }
+    for extra in [
+        r#""Defaults log_input\r""#,
+        r#"["Defaults log_input\nDefaults log_output"]"#,
+    ] {
+        rejects(
+            root,
+            &format!("extra_config: {extra}"),
+            "control characters",
+        );
+    }
+}
+
+#[test]
+fn sudo_invalid_extra_config_preserves_the_original_file() {
+    let Some(visudo) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("visudo"))
+        .find(|path| path.is_absolute() && path.is_file())
+    else {
+        return;
+    };
+    let root = TempDir::new().unwrap();
+    let root = root.path();
+    let state = state_at(root);
+    let target = root.join("sudoers");
+    let original = b"Defaults use_pty\n";
+    fs::write(&target, original).unwrap();
+    let inode = fs::metadata(&target).unwrap().ino();
+    put(
+        root,
+        HOST,
+        r#"use_module 'sudo', package: nil, extra_config: "alice ALL=(root)""#,
+    );
+    let mut bundle = build(root);
+    bundle
+        .manifest
+        .declarations
+        .retain(|item| item.kind == "file");
+    let [file] = bundle.manifest.declarations.as_mut_slice() else {
+        panic!("expected one sudoers file");
+    };
+    assert_eq!(file.arguments, [json!(DEFAULT_PATH)]);
+    assert_eq!(
+        file.attributes["validate"],
+        json!(["/usr/bin/visudo", "-cf", "%s"])
+    );
+    file.arguments[0] = json!(target);
+    file.attributes.remove("owner");
+    file.attributes.remove("group");
+    file.attributes.get_mut("validate").unwrap()[0] = json!(visudo);
+
+    let applied = apply::prepare(&bundle, &state, &root.join("machine.toml"))
+        .unwrap()
+        .execute();
+    assert_eq!(applied.exit_code, 1, "{:?}", applied.plan);
+    let [error] = applied.plan.errors.as_slice() else {
+        panic!("{:?}", applied.plan);
+    };
+    assert!(error.message.contains("syntax error"), "{error}");
+    assert!(applied.backups.is_empty() && !root.join("sudoers.bak").exists());
+    assert_eq!(fs::read(&target).unwrap(), original);
+    assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
+    assert_no_staged_files(root);
 }
 
 #[test]

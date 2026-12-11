@@ -19,24 +19,30 @@ root_guest() {
     shift
     remote "admin-$guest" "sudo -n $*"
 }
-record() {
-    local label=$1 code=0
-    shift
+record_status() {
+    local expected=$1 label=$2 code=0
+    shift 2
     "$@" > "$out/$label.stdout" 2> "$out/$label.stderr" || code=$?
-    printf '%s\t0\t%s\n' "$label" "$code" | tee -a "$out/status"
-    if (( code != 0 )); then
+    printf '%s\t%s\t%s\n' "$label" "$expected" "$code" | tee -a "$out/status"
+    if (( code != expected )); then
         cat "$out/$label.stderr" >&2
         return 1
     fi
 }
+record() { record_status 0 "$@"; }
 
 tag=$(basename "$workspace")
 sudoers="/etc/sudoers.d/${tag//./-}"
 upload="/var/tmp/$tag.pkg.tar.zst"
 probe_unit=
+probe_ip=93.184.216.34
+probe_addr_added=
 cleanup() {
     if [[ -n $probe_unit ]]; then
         root_guest b "systemctl stop '$probe_unit'" || true
+    fi
+    if [[ -n $probe_addr_added ]]; then
+        root_guest b "ip addr del '$probe_ip/32' dev lo" || true
     fi
     remote a "rm -rf -- '$workspace'" || true
     root_guest a "rm -f -- '$sudoers'" || true
@@ -87,7 +93,8 @@ use_module "builtin/xray", role: :server, uuid_secret: "xray.uuid", private_key_
 RUBY
 cat > hosts/client.rb <<RUBY
 age_key
-use_module "xray", role: :client, server: "$server", uuid_secret: "xray.uuid", public_key_secret: "xray.public_key"
+use_module "xray", role: :client, server: "$server", uuid_secret: "xray.uuid", public_key_secret: "xray.public_key",
+  log_level: :warning, extra_config: {stats: {}, log: {dnsLog: false}}
 RUBY
 printf '%s\r\n' "$uuid" | dotm secret set --host lab --system xray.uuid
 printf '%s\n' "$private_key" | dotm secret set --host lab --system xray.private_key
@@ -143,8 +150,26 @@ grep -Fx 'ExecStart=/usr/bin/xray run -config %d/config.json' "$dropin"
 grep '^ExecStartPre=' "$dropin" | grep -F 'xray configuration test failed (details redacted)'
 systemctl show -p DropInPaths --value xray.service | grep -F "$dropin"
 systemctl is-enabled xray.service
-systemctl is-active xray.service
-pid=$(systemctl show -p MainPID --value xray.service)
+listeners_ready() {
+    if [[ $1 == a ]]; then
+        ss -Hltnp 'sport = :6464 or sport = :6465' | grep -F "pid=$pid," |
+            awk '{print $4}' | sort | cmp -s - <(printf '%s\n' '127.0.0.1:6464' '127.0.0.1:6465')
+    else
+        ss -Hltnp 'sport = :443' | grep -F "pid=$pid,"
+    fi
+}
+for attempt in {1..20}; do
+    if systemctl is-active --quiet xray.service &&
+       pid=$(systemctl show -p MainPID --value xray.service) &&
+       [[ $pid =~ ^[1-9][0-9]*$ ]] && listeners_ready "$1"; then
+        break
+    fi
+    if (( attempt == 20 )); then
+        echo 'Xray listeners did not become ready' >&2
+        exit 1
+    fi
+    sleep 0.2
+done
 mapfile -d '' -t command < "/proc/$pid/cmdline"
 [[ "${command[*]}" == "/usr/bin/xray run -config $credential" ]]
 cmp "/proc/$pid/root$credential" "$config"
@@ -153,20 +178,79 @@ xray run -test -config "/proc/$pid/root$credential" >/dev/null 2>&1 || {
     exit 1
 }
 if [[ $1 == a ]]; then
-    ss -Hltnp 'sport = :6464 or sport = :6465' | grep -F "pid=$pid," |
-        awk '{print $4}' | sort | diff - <(printf '%s\n' '127.0.0.1:6464' '127.0.0.1:6465')
+    ruby --disable-gems -rjson -e '
+        config = JSON.parse(File.read(ARGV.fetch(0)))
+        abort "missing Xray extra_config" unless config["stats"] == {} &&
+          config["log"] == {"dnsLog" => false, "loglevel" => "warning"}
+    ' "$config"
     printf '%s\n' 'TCP 127.0.0.1:6464 127.0.0.1:6465'
-else
-    ss -Hltnp 'sport = :443' | grep -F "pid=$pid,"
 fi
 GUEST
 done
 
-probe_unit="${tag//./-}-http.service"
-record b-http-probe root_guest b "bash -s -- '$probe_unit' '$tag'" <<'GUEST'
+client_state='bash -ec "systemctl is-active xray.service; systemctl show -p MainPID --value xray.service; stat -c %i /etc/xray/config.json; sha256sum /etc/xray/config.json"'
+record a-before-invalid root_guest a "$client_state"
+record_status 1 a-invalid-apply root_guest a "bash -s -- '$workspace'" <<'GUEST'
 set -euo pipefail
+cd "$1"
+credentials=$(ruby --disable-gems -rjson -e '
+    config = JSON.parse(File.read("/etc/xray/config.json"))
+    outbound = config.fetch("outbounds").fetch(0)
+    uuid = outbound.dig("settings", "vnext", 0, "users", 0, "id")
+    public_key = outbound.dig("streamSettings", "realitySettings", "publicKey")
+    abort "missing Xray credentials" unless [uuid, public_key].all? { |value| value.is_a?(String) && !value.empty? }
+    puts uuid, public_key
+')
+status=0
+runuser -u runner -- bash -s <<'RUNNER' || status=$?
+set -euo pipefail
+cp hosts/client.rb client.rb.valid
+cat >> hosts/client.rb <<'RUBY'
+use_module "xray", extra_config: {routing: {rules: "dotm-invalid"}}
+RUBY
+dotm apply --sudo --json > client.invalid 2> client.invalid.err
+RUNNER
+if grep -Fq -f <(printf '%s\n' "$credentials") -- client.invalid client.invalid.err; then
+    echo 'Xray credential found in apply output' >&2
+    exit 2
+else
+    [[ $? == 1 ]] || exit 2
+fi
+cat client.invalid.err >&2
+cat client.invalid
+exit "$status"
+GUEST
+python3 - "$out/a-invalid-apply.stdout" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+host, = json.loads(Path(sys.argv[1]).read_text())["hosts"]
+assert any(
+    "file validation failed" in error["message"]
+    and "(output redacted for sensitive file)" in error["message"]
+    for error in host["errors"]
+), host
+PY
+record a-after-invalid root_guest a "$client_state"
+cmp "$out/a-before-invalid.stdout" "$out/a-after-invalid.stdout"
+record a-restored-apply on_a 'mv client.rb.valid hosts/client.rb && dotm apply --sudo --json'
+python3 - "$out/a-restored-apply.stdout" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+host, = json.loads(Path(sys.argv[1]).read_text())["hosts"]
+assert host["changes"] and all(change["change"] == "unchanged" for change in host["changes"]), host
+PY
+
+probe_unit="${tag//./-}-http.service"
+probe_addr_added=1
+record b-http-probe root_guest b "bash -s -- '$probe_unit' '$tag' '$probe_ip'" <<'GUEST'
+set -euo pipefail
+ip addr replace "$3/32" dev lo
 systemd-run --quiet --collect --unit="$1" --property=RuntimeMaxSec=45s --expand-environment=no \
-    /usr/bin/systemd-socket-activate --listen=127.0.0.1:18096 --accept --inetd -- \
+    /usr/bin/systemd-socket-activate --listen="$3:18096" --accept --inetd -- \
     /bin/sh -c '
         cr=$(printf "\r")
         while IFS= read -r line && [ "$line" != "$cr" ]; do :; done
@@ -174,23 +258,22 @@ systemd-run --quiet --collect --unit="$1" --property=RuntimeMaxSec=45s --expand-
     ' sh "$2"
 for _ in {1..20}; do
     systemctl is-active --quiet "$1" || exit 1
-    if ss -Hltn 'sport = :18096' | grep -F '127.0.0.1:18096'; then
+    if ss -Hltn 'sport = :18096' | grep -F "$3:18096"; then
         exit 0
     fi
     sleep 0.1
 done
 exit 1
 GUEST
-record a-socks-probe on_a 'curl -q --fail --silent --show-error --max-time 15 --noproxy "" --socks5-hostname 127.0.0.1:6464 http://127.0.0.1:18096/'
+record a-socks-probe on_a "curl -q --fail --silent --show-error --max-time 15 --noproxy '' --socks5-hostname 127.0.0.1:6464 http://$probe_ip:18096/"
 printf '%s' "$tag" | cmp - "$out/a-socks-probe.stdout"
-record b-http-stop root_guest b "systemctl stop '$probe_unit'"
+record b-http-stop root_guest b "bash -c 'systemctl stop \"$probe_unit\" && ip addr del \"$probe_ip/32\" dev lo'"
 probe_unit=
+probe_addr_added=
 
-record a-tproxy-apply on_a 'echo '\''use_module "xray", tproxy_port: 5200'\'' >> hosts/client.rb && dotm apply --sudo --json'
+record a-tproxy-apply on_a 'echo '\''use_module "xray", tproxy_port: 5200, tproxy_network: :tcp_udp'\'' >> hosts/client.rb && dotm apply --sudo --json'
 record a-tproxy-listeners root_guest a 'bash -s' <<'GUEST'
 set -euo pipefail
-systemctl is-active xray.service
-pid=$(systemctl show -p MainPID --value xray.service)
 ruby --disable-gems -rjson -e '
     config = JSON.parse(File.read("/etc/xray/config.json"))
     entry = config.fetch("inbounds").find { |item| item["tag"] == "all-in" }
@@ -199,8 +282,18 @@ ruby --disable-gems -rjson -e '
       entry["settings"] == {"network" => "tcp,udp", "followRedirect" => true} &&
       entry.dig("streamSettings", "sockopt", "tproxy") == "tproxy"
 '
-for transport in -t -u; do
-    ss -Hlnp "$transport" 'sport = :5200' | grep -F "pid=$pid,"
+for attempt in {1..20}; do
+    if systemctl is-active --quiet xray.service &&
+       pid=$(systemctl show -p MainPID --value xray.service) &&
+       [[ $pid =~ ^[1-9][0-9]*$ ]] &&
+       tcp=$(ss -Hlnpt 'sport = :5200' | grep -F "pid=$pid,") &&
+       udp=$(ss -Hlnpu 'sport = :5200' | grep -F "pid=$pid,"); then
+        printf '%s\n' "$tcp" "$udp"
+        exit 0
+    fi
+    (( attempt < 20 )) && sleep 0.2
 done
+echo 'Xray TPROXY listeners did not become ready' >&2
+exit 1
 GUEST
 record b-target-only remote b "$target_only"

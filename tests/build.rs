@@ -85,6 +85,7 @@ use_feature "personal"
     let bytes = STANDARD
         .decode(config["content"]["bytes"].as_str().unwrap())
         .unwrap();
+    assert!(bytes.starts_with(b"# Managed by dotm (builtin/ssh)\nMatch "));
     put(root, "ssh_config", bytes);
 
     for (alias, canonicalize, identity, host) in [
@@ -126,7 +127,32 @@ use_feature "personal"
 }
 
 #[test]
-fn openssh_user_module_manages_authorized_keys_and_always_declares_openssh() {
+fn openssh_identity_secret_keeps_evaluation_reusable() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"default_user "alice"
+use_module "ssh", identity_file: "~/.ssh/id_dotm", identity_secret: "login"
+"#,
+    );
+    let result = dotm::build::evaluate(root, "lab").unwrap();
+    assert!(result.inputs.reusable);
+    let key = result
+        .declarations
+        .iter()
+        .find(|entry| entry.arguments[0] == "~/.ssh/id_dotm")
+        .unwrap();
+    assert_eq!(key.attributes["mode"], 0o600);
+    assert!(matches!(
+        key.content.as_ref().unwrap().data,
+        dotm::build::FileData::Sensitive { .. }
+    ));
+}
+
+#[test]
+fn openssh_modules_manage_plain_public_key_files_and_remain_reusable() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
     let workspace = TempDir::new().unwrap();
@@ -210,31 +236,136 @@ fn openssh_user_module_manages_authorized_keys_and_always_declares_openssh() {
         "features/client-hosts.rb",
         "use_module \"builtin/ssh\", hosts: {box: {hostname: \"box.example.org\"}}\n",
     );
+    for keys in [
+        format!("{pub_key:?}"),
+        format!("[{pub_key:?}, {pub_key:?}]"),
+    ] {
+        put(
+            root,
+            "hosts/combined.rb",
+            format!(
+                "default_user \"alice\"\nuse_feature \"client-hosts\"\nuse_module \"ssh\", authorized_keys: {keys}\nuse_module \"sshd\", authentication: :certificate, trusted_user_ca_keys: {keys}\n"
+            ),
+        );
+        let combined = evaluation(root, "combined");
+        assert_eq!(combined["inputs"]["reusable"], true);
+        let declarations = combined["declarations"].as_array().unwrap();
+        assert!(
+            declarations
+                .iter()
+                .any(|entry| entry["kind"] == "file" && entry["arguments"][0] == "~/.ssh/config")
+        );
+        for path in ["~/.ssh/authorized_keys", "/etc/ssh/dotm-user-ca-keys.pub"] {
+            let keys = declarations
+                .iter()
+                .find(|entry| entry["kind"] == "file" && entry["arguments"][0] == path)
+                .unwrap();
+            let bytes = STANDARD
+                .decode(keys["content"]["bytes"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(String::from_utf8(bytes).unwrap(), format!("{pub_key}\n"));
+        }
+    }
+}
+
+#[test]
+fn openssh_modules_append_extra_config_and_skip_packages() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let ssh_extra = "Host *\n  ServerAliveInterval 20\n";
+    let sshd_extra = "AllowTcpForwarding no\nMaxSessions 4\n";
+    for (ssh, sshd) in [
+        (format!("{ssh_extra:?}"), format!("{sshd_extra:?}")),
+        (
+            r#"["Host *", "  ServerAliveInterval 20"]"#.to_owned(),
+            r#"["AllowTcpForwarding no", "MaxSessions 4"]"#.to_owned(),
+        ),
+    ] {
+        put(
+            root,
+            "hosts/lab.rb",
+            format!(
+                "default_user 'alice'\nuse_module 'ssh', package: nil, extra_config: {ssh}\nuse_module 'sshd', package: nil, ports: 2222, extra_config: {sshd}\n"
+            ),
+        );
+        let result = evaluation(root, "lab");
+        assert_eq!(result["inputs"]["reusable"], true);
+        let declarations = result["declarations"].as_array().unwrap();
+        assert!(!declarations.iter().any(|entry| entry["kind"] == "packages"));
+        let entry = |path: &str| {
+            declarations
+                .iter()
+                .find(|entry| entry["arguments"][0] == path)
+                .unwrap()
+        };
+        let content = |path| {
+            let bytes = STANDARD
+                .decode(entry(path)["content"]["bytes"].as_str().unwrap())
+                .unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        assert_eq!(entry("~/.ssh")["attributes"]["mode"], 0o700);
+        assert_eq!(
+            content("~/.ssh/config"),
+            format!("# Managed by dotm (builtin/ssh)\n{ssh_extra}")
+        );
+        let config = content("/etc/ssh/sshd_config");
+        assert!(config.starts_with("# Managed by dotm (builtin/sshd)\nPort 2222\n"));
+        assert!(config.ends_with(&format!(
+            "AuthorizedKeysFile .ssh/authorized_keys\n{sshd_extra}"
+        )));
+        let validator = r#"if [ ! -e /etc/ssh/ssh_host_ed25519_key ] &&
+   [ ! -e /etc/ssh/ssh_host_rsa_key ] &&
+   [ ! -e /etc/ssh/ssh_host_ecdsa_key ]; then
+  dir=$(mktemp -d)
+  trap 'rm -rf -- "$dir"' EXIT
+  /usr/bin/ssh-keygen -q -t ed25519 -N "" -f "$dir/host_key"
+  /usr/bin/sshd -t -f "$1" -o "HostKey=$dir/host_key"
+  exit $?
+fi
+exec /usr/bin/sshd -t -f "$1"
+"#;
+        assert_eq!(
+            entry("/etc/ssh/sshd_config")["attributes"]["validate"],
+            serde_json::json!(["/bin/sh", "-ec", validator, "sh", "%s"])
+        );
+    }
+}
+
+#[test]
+fn openssh_client_cancels_inherited_alias_and_appends_extra_config_after_sections() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
     put(
         root,
-        "hosts/combined.rb",
-        format!(
-            "default_user \"alice\"\nuse_feature \"client-hosts\"\nuse_module \"ssh\", authorized_keys: [{0:?}, {0:?}]\n",
-            pub_key
-        ),
+        "features/client-hosts.rb",
+        r#"use_module "ssh", hosts: {gone: {hostname: "gone.example"}, Keep: {hostname: "keep.example"}}"#,
     );
-    let combined = evaluation(root, "combined");
-    let combined_decls = combined["declarations"].as_array().unwrap();
-    assert!(
-        combined_decls
-            .iter()
-            .any(|entry| entry["kind"] == "file" && entry["arguments"][0] == "~/.ssh/config")
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"default_user "alice"
+use_feature "client-hosts"
+use_module "ssh", hosts: {gone: nil}, extra_config: ["Host *", "  ServerAliveInterval 20"]
+"#,
     );
-    let auth_keys = combined_decls
+    let result = evaluation(root, "lab");
+    let config = result["declarations"]
+        .as_array()
+        .unwrap()
         .iter()
-        .find(|entry| entry["kind"] == "file" && entry["arguments"][0] == "~/.ssh/authorized_keys")
+        .find(|entry| entry["arguments"][0] == "~/.ssh/config")
         .unwrap();
-    let auth_bytes = STANDARD
-        .decode(auth_keys["content"]["bytes"].as_str().unwrap())
+    let bytes = STANDARD
+        .decode(config["content"]["bytes"].as_str().unwrap())
         .unwrap();
     assert_eq!(
-        String::from_utf8(auth_bytes).unwrap(),
-        format!("{pub_key}\n")
+        String::from_utf8(bytes).unwrap(),
+        "# Managed by dotm (builtin/ssh)\nMatch originalhost keep\n  HostName keep.example\n\nHost *\n  ServerAliveInterval 20\n"
     );
 }
 
@@ -277,7 +408,7 @@ fn openssh_modules_reject_wrong_scope_and_invalid_inputs_during_build() {
         (
             "bad-keys-type",
             "default_user \"alice\"\nuse_module \"ssh\", authorized_keys: \"ssh-ed25519 AAAA\"",
-            "authorized_keys must be an array",
+            "authorized_keys entry 1 must be a single valid OpenSSH public-key line",
         ),
         ("port", r#"use_module "sshd", ports: [0]"#, "1..65535"),
         (
@@ -298,7 +429,42 @@ fn openssh_modules_reject_wrong_scope_and_invalid_inputs_during_build() {
         (
             "bad-ca",
             r#"use_module "sshd", authentication: :certificate, trusted_user_ca_keys: ["ssh-ed25519 AAAA"]"#,
-            "valid OpenSSH CA public key",
+            "valid OpenSSH public-key line",
+        ),
+        (
+            "ca-nil",
+            r#"use_module "sshd", trusted_user_ca_keys: nil"#,
+            "trusted_user_ca_keys requires authentication: :certificate",
+        ),
+        (
+            "ca-empty",
+            r#"use_module "sshd", authentication: :public_key, trusted_user_ca_keys: []"#,
+            "trusted_user_ca_keys requires authentication: :certificate",
+        ),
+        (
+            "ssh-package",
+            "default_user 'alice'\nuse_module 'ssh', package: 'other'\n",
+            "parameter :package",
+        ),
+        (
+            "sshd-package",
+            "use_module 'sshd', package: 'other'\n",
+            "parameter :package",
+        ),
+        (
+            "ssh-extra",
+            "default_user 'alice'\nuse_module 'ssh', extra_config: \"Host *\\r\"\n",
+            "extra_config contains invalid text or control characters",
+        ),
+        (
+            "sshd-extra",
+            "use_module 'sshd', extra_config: [\"MaxSessions 4\\nPasswordAuthentication yes\"]\n",
+            "extra_config entries must be single lines without control characters",
+        ),
+        (
+            "ssh-alias-duplicate",
+            "default_user 'alice'\nuse_module 'ssh', hosts: {Box: nil, 'box' => {hostname: 'box.example'}}\n",
+            "duplicate",
         ),
         (
             "inject",

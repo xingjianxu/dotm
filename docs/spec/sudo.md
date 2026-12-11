@@ -14,9 +14,8 @@ use_module "builtin/sudo", rules: {
 
 ```ruby
 use_module "builtin/sudo", dropin: "admin", rules: {
-  ssh_status: {group: "ops", run_as: "root", commands: [
-    {path: "/usr/bin/systemctl", args: ["status", "sshd.service"]}
-  ]}
+  ssh_status: {group: "ops", run_as: "root",
+               commands: {path: "/usr/bin/systemctl", args: ["status", "sshd.service"]}}
 }
 ```
 
@@ -28,6 +27,7 @@ use_module "builtin/sudo", dropin: "admin", rules: {
 | `package:` | `"sudo"` | 只接受 `"sudo"` 或 `nil`。传 `nil` 时省略软件包声明，目标机须已有 `/usr/bin/visudo`。 |
 | `defaults:` | `{}` | 按第一层键合并（`merge: :by_key`）。仅接受下表所列键。主机用同键的 `nil` 取消继承项。 |
 | `rules:` | `{}` | 按第一层规则键合并（`merge: :by_key`）。主机可替换同键的整条规则，或传 `nil` 屏蔽。 |
+| `extra_config:` | `nil` | 接受可含换行的字符串或单行字符串数组。允许制表符和字符串中的换行，拒绝其他控制字符。按传入顺序追加到默认项和规则之后。 |
 
 同键覆盖使用相同类型和拼写的键。合并后，`defaults:` 和 `rules:` 的键转为小写检查重复。大小写变体或字符串与符号归一化为同名时，构建报错。
 
@@ -37,7 +37,7 @@ use_module "builtin/sudo", dropin: "admin", rules: {
 
 | 键 | 值与指令 |
 | --- | --- |
-| `env_keep` | 非空字符串数组，元素匹配 `\A[A-Za-z_][A-Za-z0-9_]*\z`。按首次出现去重，生成 `Defaults env_keep += "A B"`。 |
+| `env_keep` | 单个字符串或非空字符串数组，元素匹配 `\A[A-Za-z_][A-Za-z0-9_]*\z`。按首次出现去重，生成 `Defaults env_keep += "A B"`。 |
 | `timestamp_timeout` | 大于等于 `-1` 的整数，生成 `Defaults timestamp_timeout=<值>`。 |
 | `passwd_tries` | `1..10` 的整数，生成 `Defaults passwd_tries=<值>`。 |
 | `pwfeedback`、`use_pty`、`insults` | `true` 生成 `Defaults <键>`，`false` 生成 `Defaults !<键>`。 |
@@ -50,19 +50,19 @@ use_module "builtin/sudo", dropin: "admin", rules: {
 | 字段 | 规则 |
 | --- | --- |
 | `user:`、`group:` | 二选一。接受一个用户名或组名，或同类名称的非空字符串数组。按首次出现去重，多项用逗号和空格连接。组名逐项加 `%`。 |
-| `hosts:` | 默认 `"ALL"`。接受该字面值、匹配 `\A[A-Za-z0-9][A-Za-z0-9._-]*\z` 的主机名或 IP 标记，或这些标记的非空字符串数组。按首次出现去重。 |
-| `run_as:` | 默认 `"ALL:ALL"`。接受 `"ALL"`、单个用户名或 `"用户:组"`，两段均可用 `ALL`。也可传入只含 `user:`、`group:` 的映射，至少一个值非 `nil`。仅有组时生成 `(:组)`。 |
+| `hosts:` | 默认 `:all`。接受 `:all`、匹配 `\A[A-Za-z0-9][A-Za-z0-9._-]*\z` 的主机名或 IP 标记，或这些标记的非空字符串数组。按首次出现去重，拒绝 `"ALL"` 字符串。 |
+| `run_as:` | 默认 `:all`，渲染为 `ALL:ALL`。也接受合法用户名、`"user:group"` 或仅含 `user:` 和 `group:` 的映射。映射至少有一个非 `nil` 值，每个值为合法账号名或 `:all`。例如 `{user: :all, group: "wheel"}` 渲染为 `ALL:wheel`。仅有组时生成 `(:组)`。拒绝 `"ALL"` 字符串。 |
 | `nopasswd:`、`setenv:`、`noexec:` | 布尔值，默认 `false`。值为 `true` 时按上述顺序输出 `NOPASSWD:`、`SETENV:`、`NOEXEC:`。 |
-| `commands:` | 必填。接受 `:all`、`"ALL"` 或非空命令数组。 |
+| `commands:` | 必填。接受 `:all`、一条命令或非空命令数组。 |
 | `priority:` | `0..99` 的整数，默认 `50`。规则按 `[priority, 小写规则键]` 升序输出。 |
 
-命令数组的每项为绝对程序路径字符串，或只含 `path:` 与可选 `args:` 的映射。程序路径在 `/` 后至少有一个字符，禁止空白、控制字符、`,`、`:`、`=`、反斜杠、`#` 和双引号。
+每条命令为绝对程序路径字符串，或只含 `path:` 与可选 `args:` 的映射。程序路径在 `/` 后至少有一个字符，禁止空白、控制字符、`,`、`:`、`=`、反斜杠、`#` 和双引号。
 
 - 省略 `args:` 或传 `nil` 时只输出路径，sudo 不限制参数。
 - 传 `""` 或 `[]` 时输出 `<路径> ""`，只允许无参数调用。
 - 其他情况下，`args:` 须为非空字符串数组，每项非空且不含控制字符。渲染时在 `#`、反斜杠、`,`、`:`、`=` 与空白前加反斜杠，再用空格连接。例如 `args: ["a #b", "c,d"]` 渲染为 `a\ \#b c\,d`。
 
-命令之间用逗号和空格连接。文件以 `# Managed by dotm (builtin/sudo)` 开头，随后为默认项和规则，以一个换行结尾。全部条目为空或被取消时，仅输出该注释行。
+命令按首次出现的渲染结果去重，再用逗号和空格连接。文件以 `# Managed by dotm (builtin/sudo)` 开头，随后为默认项、规则和 `extra_config:`，以换行结尾。各部分均无内容时，仅输出该注释行。
 
 ## 受管资源与撤回
 
@@ -75,3 +75,5 @@ use_module "builtin/sudo", dropin: "admin", rules: {
 目标端在替换前用 `visudo -cf` 检查同目录暂存文件。校验通过后才按需备份并原子发布。sudo 通过主配置的 `@includedir` 读取规则文件，跳过文件名含点的条目，因此 `.dotm-*` 暂存文件和 `.bak` 备份均不会作为规则载入。[落盘前校验](target.md#writes) · [首次覆盖备份](target.md#backups)
 
 撤回单条规则后，应用会原子替换规则文件。该规则提供的权限在下一次 sudo 调用时即被收回，其他规则仍按 sudo 策略生效。撤回整个模块时，已接管的规则文件按受管文件撤回规则列为删除候选。模块只管理 sudo 配置，用户及组成员关系另行配置。远程变更前应保留独立的提权授权或主机控制台，确保 `dotm apply --sudo` 在规则撤回后仍可启动目标进程。[受管文件撤回](target.md#withdrawal)
+
+恢复首次覆盖前的规则时，先撤回该文件的最后一条声明并结束管理。根据应用记录找到实际的 `.bak` 或编号备份，在同目录建一个文件名含点的暂存文件，从备份复制内容并设置 `root:root` 和 `0440`。用 `visudo -cf <暂存文件>` 校验后原子替换原路径。运行 `visudo -c` 检查完整策略，再用 `sudo -l -U <账号>` 核对该账号的有效授权。无首次覆盖备份时，撤回新建的规则文件即可。
