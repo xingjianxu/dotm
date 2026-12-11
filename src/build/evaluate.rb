@@ -5,6 +5,8 @@ STDOUT.reopen(STDERR)
 
 require "json"
 require "ripper"
+require "ipaddr"
+require "open3"
 
 if (RUBY_VERSION.split(".").first(2).map(&:to_i) <=> [3, 2]) < 0
   protocol.puts JSON.generate(status: "error", diagnostic: "requires system Ruby 3.2 or newer; found #{RUBY_VERSION}")
@@ -92,6 +94,373 @@ module Dotm
     end
   end
 
+  def self.string_keyed_entries(value, label, case_insensitive:)
+    raise EvaluationError, "#{label} must be a Hash" unless Hash === value
+
+    value.each_with_object({}) do |(key, item), entries|
+      unless String === key || Symbol === key
+        raise EvaluationError, "#{label} keys must be strings or symbols"
+      end
+
+      name = case_insensitive ? key.to_s.downcase : key.to_s
+      name = yield name if block_given?
+      raise EvaluationError, "#{label} has duplicate key #{name.inspect}" if entries.key?(name)
+
+      entries[name] = item
+    end
+  end
+
+  module JsonContent
+    MAX_DEPTH = 64
+
+    module_function
+
+    def normalize(value, label, allow_secret: false, ancestors: [])
+      case value
+      when Hash, Array
+        depth = ancestors.length + 1
+        raise EvaluationError, "#{label} exceeds maximum nesting depth (#{MAX_DEPTH})" if depth > MAX_DEPTH
+
+        id = value.__id__
+        raise EvaluationError, "#{label} cannot contain circular values" if ancestors.include?(id)
+
+        nested = ancestors + [id]
+        normalize_item = ->(item) { normalize(item, label, allow_secret: allow_secret, ancestors: nested) }
+        if Hash === value
+          entries = Dotm.string_keyed_entries(value, label, case_insensitive: false) { |key| utf8(key, label) }
+          entries.transform_values(&normalize_item)
+        else
+          value.map(&normalize_item)
+        end
+      when String
+        utf8(value, label)
+      when Integer, TrueClass, FalseClass, NilClass
+        value
+      when Float
+        raise EvaluationError, "#{label} requires finite numbers" unless value.finite?
+
+        value
+      when OpaqueContent
+        unless allow_secret && Secret === value
+          raise EvaluationError, "#{label} cannot contain opaque content"
+        end
+
+        parts = value.dotm_parts
+        part = parts.first
+        unless parts.size == 1 && Hash === part && part[:kind] == "secret" && part[:format] == "json_string"
+          raise EvaluationError, "#{label} requires secret(..., format: :json_string)"
+        end
+        value
+      else
+        raise EvaluationError, "#{label} requires JSON-compatible values"
+      end
+    end
+
+    def utf8(value, label)
+      text = value.encode(Encoding::UTF_8)
+      raise EvaluationError, "#{label} requires valid UTF-8 text" unless text.valid_encoding?
+
+      text
+    rescue EncodingError
+      raise EvaluationError, "#{label} requires valid UTF-8 text"
+    end
+
+    def render(object, merge:)
+      if !nil.equal?(merge) && !(Hash === object && Hash === merge)
+        raise EvaluationError, "json_content with merge: requires two Hash values"
+      end
+
+      value = normalize(object, "json_content", allow_secret: true)
+      unless nil.equal?(merge)
+        overlay = normalize(merge, "json_content merge", allow_secret: true)
+        value = deep_merge(value, overlay)
+      end
+      output = TemplateOutput.new
+      append(output, value, "")
+      output << "\n"
+      output.parts.any? { |part| Hash === part } ? Parts.new(output.parts) : output.parts.join
+    rescue JSON::GeneratorError, EncodingError => error
+      raise EvaluationError, "json_content: #{error.message}"
+    end
+
+    def deep_merge(base, overlay)
+      base.merge(overlay) do |_key, previous, replacement|
+        if Hash === previous && Hash === replacement
+          deep_merge(previous, replacement)
+        else
+          replacement
+        end
+      end
+    end
+
+    def append(output, value, indent)
+      nested_indent = indent + "  "
+      case value
+      when Hash
+        output << "{"
+        value.keys.sort.each_with_index do |key, index|
+          output << "," unless index.zero?
+          output << "\n#{nested_indent}#{JSON.generate(key)}: "
+          append(output, value[key], nested_indent)
+        end
+        output << "\n#{indent}" unless value.empty?
+        output << "}"
+      when Array
+        output << "["
+        value.each_with_index do |item, index|
+          output << "," unless index.zero?
+          output << "\n#{nested_indent}"
+          append(output, item, nested_indent)
+        end
+        output << "\n#{indent}" unless value.empty?
+        output << "]"
+      when Secret
+        output.append_expression(value)
+      else
+        output << JSON.generate(value)
+      end
+    end
+  end
+
+  class Validator
+    OPENSSH_KEY_TYPES = %w[ssh-ed25519 ssh-rsa ssh-dss ecdsa-sha2-nistp256 ecdsa-sha2-nistp384
+      ecdsa-sha2-nistp521 sk-ssh-ed25519@openssh.com sk-ecdsa-sha2-nistp256@openssh.com].freeze
+    ECDSA_CURVES = {
+      "nistp256" => [32,
+        0xffffffff_00000001_00000000_00000000_00000000_ffffffff_ffffffff_ffffffff,
+        0x5ac635d8_aa3a93e7_b3ebbd55_769886bc_651d06b0_cc53b0f6_3bce3c3e_27d2604b].freeze,
+      "nistp384" => [48,
+        0xffffffff_ffffffff_ffffffff_ffffffff_ffffffff_ffffffff_ffffffff_fffffffe_ffffffff_00000000_00000000_ffffffff,
+        0xb3312fa7_e23ee7e4_988e056b_e3f82d19_181d9c6e_fe814112_0314088f_5013875a_c656398d_8a2ed19d_2a85c8ed_d3ec2aef].freeze,
+      "nistp521" => [66, (1 << 521) - 1,
+        0x051_953eb961_8e1c9a1f_929a21a0_b68540ee_a2da725b_99b315f3_b8b48991_8ef109e1_56193951_ec7e937b_1652c0bd_3bb1bf07_3573df88_3d2c34f1_ef451fd4_6b503f00].freeze
+    }.freeze
+
+    def initialize(evaluation)
+      @evaluation = evaluation
+    end
+
+    def port(value, label)
+      unless Integer === value && (1..65535).cover?(value)
+        raise EvaluationError, "#{label} must be an integer in 1..65535"
+      end
+
+      value
+    end
+
+    def ip(value, label)
+      unless text?(value) && !value.empty? && !value.match?(%r{[[:space:][:cntrl:]/%\[\]]})
+        raise EvaluationError, "#{label} must be a literal IPv4 or IPv6 address"
+      end
+
+      IPAddr.new(value)
+      value
+    rescue IPAddr::Error
+      raise EvaluationError, "#{label} must be a literal IPv4 or IPv6 address"
+    end
+
+    def hostname(value, label)
+      return ip(value, label) if text?(value) && value.include?(":")
+
+      domain(value, label)
+    end
+
+    def domain(value, label)
+      unless text?(value) && value.match?(/\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\z/)
+        raise EvaluationError, "#{label} must be an ASCII domain name"
+      end
+
+      value
+    end
+
+    def unix_name(value, label)
+      unless text?(value) && value.match?(/\A[a-z_][a-z0-9_-]*\$?\z/)
+        raise EvaluationError, "#{label} must be a Unix account name"
+      end
+
+      value
+    end
+
+    def secret_name(value, label)
+      unless String === value && !value.empty? && !value.include?("/") &&
+          !value.include?("\0") && ![".", ".."].include?(value)
+        raise EvaluationError, "invalid secret #{label}; expected one path component"
+      end
+
+      value
+    end
+
+    def bool(value, label)
+      unless value.equal?(true) || value.equal?(false)
+        raise EvaluationError, "#{label} must be true or false"
+      end
+
+      value
+    end
+
+    def enum(value, allowed, label)
+      unless Array === allowed && !allowed.empty?
+        raise EvaluationError, "#{label} allowed values must be a nonempty array"
+      end
+      unless allowed.any? { |candidate| candidate.eql?(value) }
+        raise EvaluationError, "#{label} must be one of #{allowed.inspect}"
+      end
+
+      value
+    end
+
+    def list(value, label, allow_single: false, allow_empty: false, uniq: true)
+      items = if Array === value
+        value
+      elsif allow_single && !nil.equal?(value)
+        [value]
+      else
+        raise EvaluationError, "#{label} must be an array"
+      end
+      raise EvaluationError, "#{label} must not be empty" if !allow_empty && items.empty?
+
+      if block_given?
+        items = items.each_with_index.map { |item, index| yield item, "#{label} entry #{index + 1}" }
+      end
+      uniq ? items.uniq : items
+    end
+
+    def mapping(value, allowed_keys, label, required: [])
+      entries = keyed_entries(value, label, case_insensitive: false).transform_keys(&:to_sym)
+      unknown = entries.keys - allowed_keys.map(&:to_sym)
+      raise EvaluationError, "#{label} has unknown keys #{unknown.inspect}" unless unknown.empty?
+
+      missing = required.map(&:to_sym) - entries.keys
+      raise EvaluationError, "#{label} requires keys #{missing.inspect}" unless missing.empty?
+
+      entries
+    end
+
+    def keyed_entries(hash, label, case_insensitive: true)
+      Dotm.string_keyed_entries(hash, label, case_insensitive: case_insensitive)
+    end
+
+    def openssh_public_key(value, label)
+      error = "#{label} must be a single valid OpenSSH public-key line"
+      raise EvaluationError, error unless text?(value) && !value.match?(/[\r\n\x00]/)
+
+      match = /\A([^ \t]+)[ \t]+([A-Za-z0-9+\/]+={0,2})(?:[ \t].*)?\z/.match(value)
+      raise EvaluationError, error unless match && !match[1].match?(/-cert(?:-|\z)/)
+
+      type, base64 = match.captures
+      bytes = decode_key(base64)
+      raise EvaluationError, error unless bytes
+
+      line = "#{value}\n"
+      begin
+        _, _, status = @evaluation.without_external_input_tracking do
+          Open3.capture3("ssh-keygen", "-l", "-f", "-", stdin_data: line)
+        end
+      rescue Errno::ENOENT
+        @evaluation.mark_non_reusable!
+        raise EvaluationError, error unless OPENSSH_KEY_TYPES.include?(type) && valid_key_blob?(type, bytes)
+
+        return value
+      end
+      raise EvaluationError, error unless status.success?
+
+      value
+    end
+
+    def extra_lines(value, label = "extra_config")
+      case value
+      when nil
+        []
+      when String
+        if text?(value) && !value.match?(/(?![\n\t])[[:cntrl:]]/)
+          return value.each_line("\n").map { |line| line.chomp("\n") }
+        end
+        raise EvaluationError, "#{label} contains invalid text or control characters"
+      when Array
+        unless value.all? { |line| text?(line) && !line.match?(/(?!\t)[[:cntrl:]]/) }
+          raise EvaluationError, "#{label} entries must be single lines without control characters"
+        end
+        value
+      else
+        raise EvaluationError, "#{label} must be nil, a string or an array of lines"
+      end
+    end
+
+    def extra_json(value, label = "extra_config")
+      raise EvaluationError, "#{label} must be a Hash" unless Hash === value
+
+      JsonContent.normalize(value, label).reject { |_key, item| item.nil? }
+    end
+
+    private
+
+    def text?(value)
+      String === value && value.valid_encoding? && value.encoding.ascii_compatible?
+    end
+
+    def decode_key(base64)
+      return unless (base64.bytesize % 4).zero?
+
+      bytes = base64.unpack1("m0")
+      bytes if [bytes].pack("m0") == base64
+    rescue ArgumentError
+      nil
+    end
+
+    def valid_key_blob?(type, bytes)
+      offset = 0
+      field = proc do
+        length = bytes.byteslice(offset, 4)&.unpack1("N")
+        return false unless length && length <= bytes.bytesize - offset - 4
+
+        offset += 4 + length
+        bytes.byteslice(offset - length, length)
+      end
+      return false unless field.call == type
+
+      case type
+      when "ssh-ed25519", "sk-ssh-ed25519@openssh.com"
+        return false unless field.call.bytesize == 32
+      when "ssh-rsa"
+        exponent = field.call
+        modulus = field.call
+        return false unless positive_mpint?(exponent) && positive_mpint?(modulus) && modulus.bytesize >= 65
+      when "ssh-dss"
+        return false unless 4.times.all? { positive_mpint?(field.call) }
+      else
+        curve = type.delete_prefix("sk-").delete_prefix("ecdsa-sha2-").delete_suffix("@openssh.com")
+        return false unless field.call == curve
+
+        return false unless valid_ecdsa_point?(curve, field.call)
+      end
+      if type.start_with?("sk-")
+        application = field.call
+        return false if application.empty? || application.include?("\0")
+      end
+
+      offset == bytes.bytesize
+    end
+
+    def valid_ecdsa_point?(curve, point)
+      size, prime, b = ECDSA_CURVES.fetch(curve)
+      return false unless point.getbyte(0) == 0x04 && point.bytesize == 1 + 2 * size
+
+      x = point.byteslice(1, size).unpack1("H*").to_i(16)
+      y = point.byteslice(1 + size, size).unpack1("H*").to_i(16)
+      return false unless x.positive? && x < prime && y.positive? && y < prime
+
+      ((y * y - (x * x * x - 3 * x + b)) % prime).zero?
+    end
+
+    def positive_mpint?(value)
+      first = value.getbyte(0)
+      return false unless first
+      return value.bytesize > 1 && value.getbyte(1) >= 0x80 if first.zero?
+
+      first < 0x80
+    end
+  end
+
   class TemplateERB < ERB
     class Compiler < ERB::Compiler
       # Only a direct <%= expression %> may emit an opaque placeholder.
@@ -112,7 +481,7 @@ module Dotm
   end
 
   class TemplateContext
-    RESERVED_LOCALS = %i[host_id target_user params secret concat binding].freeze
+    RESERVED_LOCALS = %i[host_id target_user params param_provided? validate secret concat json_content binding].freeze
 
     def initialize(context, locals)
       @context = context
@@ -129,8 +498,11 @@ module Dotm
     def host_id = @context.host_id
     def target_user = @context.target_user
     def params = @context.params
+    def param_provided?(name) = @context.param_provided?(name)
+    def validate = @context.validate
     def secret(name, scope: nil, format: :raw) = @context.secret(name, scope: scope, format: format)
     def concat(*values) = @context.concat(*values)
+    def json_content(object, merge: nil) = @context.json_content(object, merge: merge)
 
     private
 
@@ -334,6 +706,18 @@ module Dotm
         inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort,
           builtin_definitions: @builtin_definitions, reusable: reusable}
       }
+    end
+
+    def without_external_input_tracking
+      previous = @external_input_tracking_suspended
+      @external_input_tracking_suspended = true
+      yield
+    ensure
+      @external_input_tracking_suspended = previous
+    end
+
+    def mark_non_reusable!
+      @reusable = false
     end
 
     def feature_entry(name)
@@ -664,9 +1048,9 @@ module Dotm
     end
 
     def track_external_inputs
-      reusable = true
+      @reusable = true
       trace = TracePoint.new(:call, :c_call) do |event|
-        next if event.path == __FILE__
+        next if @external_input_tracking_suspended || event.path == __FILE__
 
         owner = event.defined_class
         # Built-in File.join only combines path components; Ruby callbacks are still traced.
@@ -675,12 +1059,12 @@ module Dotm
         if INPUT_CLASSES.include?(owner) || INPUT_METHODS[owner]&.include?(event.method_id) || event.self.equal?(ENV)
           # The snapshot covers the DSL's own reads. A path and the bytes read
           # are unavailable here for arbitrary Ruby and subprocess inputs.
-          reusable = false
+          mark_non_reusable!
           trace.disable
         end
       end
       trace.enable { yield }
-      reusable
+      @reusable
     end
   end
 
@@ -688,6 +1072,8 @@ module Dotm
     def host_id = @context.host_id
     def target_user = @context.target_user
     def params = @context.params
+    def param_provided?(name) = @context.param_provided?(name)
+    def validate = @context.validate
     def default(value) = @context.default(value)
     def force(value) = @context.force(value)
     def first(value) = @context.first(value)
@@ -1333,6 +1719,7 @@ module Dotm
       @unit_scope_executed = false
       @include_stack = [entry.path]
       @params = {}
+      @provided_params = {}
     end
 
     def evaluate
@@ -1419,8 +1806,8 @@ module Dotm
       end
     end
 
-    def param(name, required: false, default: UNSET, merge: nil)
-      return module_param(name, required, default, merge) if @module_origin
+    def param(name, required: false, default: UNSET, merge: nil, values: UNSET)
+      return module_param(name, required, default, merge, values) if @module_origin
 
       raise EvaluationError, "merge is only available for module parameters" unless merge.nil?
       unless !@feature_calls.empty? && name.is_a?(Symbol)
@@ -1428,13 +1815,31 @@ module Dotm
       end
       raise EvaluationError, "duplicate feature parameter #{name.inspect}" if params.key?(name)
 
-      params[name] = if @arguments.key?(name)
+      provided = @arguments.key?(name)
+      resolved = if provided
         @arguments[name]
       elsif !default.equal?(UNSET)
         default
       elsif required
         raise EvaluationError, "missing required feature parameter #{name.inspect}"
       end
+      store_param(name, resolved, provided, values)
+    end
+
+    def param_provided?(name)
+      unless Symbol === name && @provided_params.key?(name)
+        raise EvaluationError, "param_provided? requires a declared parameter Symbol: #{name.inspect}"
+      end
+
+      @provided_params.fetch(name)
+    end
+
+    def validate
+      @validator ||= Validator.new(@evaluation)
+    end
+
+    def json_content(object, merge: nil)
+      JsonContent.render(object, merge: merge)
     end
 
     def use_module(name, **arguments)
@@ -1912,7 +2317,7 @@ module Dotm
       declare("systemd_unit", [name], {scope: resolved_scope.to_s, environment: values}, nil, target_account)
     end
 
-    def module_param(name, required, default, merge)
+    def module_param(name, required, default, merge, values)
       raise EvaluationError, "module param requires a symbol" unless Symbol === name
       raise EvaluationError, "duplicate module parameter #{name.inspect}" if params.key?(name)
       unless merge.nil? || merge == :by_key
@@ -1924,16 +2329,22 @@ module Dotm
       end
 
       value = @evaluation.modules.parameter(@module_origin, @module_calls, name, merge, source_location, UNSET)
-      if !value.equal?(UNSET)
-        params[name] = value
+      provided = !value.equal?(UNSET)
+      resolved = if provided
+        value
       elsif !default.equal?(UNSET)
-        params[name] = default
+        default
       elsif required
         sites = @module_calls.map { |call| "#{call.site[:path]}:#{call.site[:line]}" }.uniq
         raise EvaluationError, "module #{@module_origin[:name].inspect}: missing required parameter #{name.inspect} (called at #{sites.join(', ')})"
-      else
-        params[name] = nil
       end
+      store_param(name, resolved, provided, values)
+    end
+
+    def store_param(name, value, provided, allowed)
+      validate.enum(value, allowed, "parameter #{name.inspect}") unless allowed.equal?(UNSET)
+      @provided_params[name] = provided
+      params[name] = value
     end
 
     def snapshot_parameter(value, ancestors = [])
@@ -2094,11 +2505,7 @@ module Dotm
     end
 
     def secret_component(value, label)
-      unless String === value && !value.empty? && !value.include?("/") &&
-          !value.include?("\0") && ![".", ".."].include?(value)
-        raise EvaluationError, "invalid secret #{label}; expected one path component"
-      end
-      value.dup.freeze
+      validate.secret_name(value, label).dup.freeze
     end
 
     def secret_item(name, user)

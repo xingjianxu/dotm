@@ -13,6 +13,11 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 
 上下文较长时，主 Agent 可以把边界清楚的子任务派发给 subagent。例如，一位核对规范与用例，另一位检查实际运行记录。派发时给出原 Issue、相关章节、工作范围和预期结果；涉及修改时分清各自负责的文件。主 Agent 汇总结果、核对证据，并按原 Issue 的验收场景完成交付。
 
+## 维护内置配置单元
+
+- 所有新增、重构或扩展的内置 `module` / `feature`（`builtin/modules/*`、`builtin/features/*`），**必须先阅读并尽量遵循 [内置配置单元设计与实现原则](docs/spec/builtin.md)**，统一落实固有 `scope`、同域多角色 `role:`、`package:`（含 `nil` 跳过）、`extra_config:` 受控逃生舱、Symbol 枚举、Core DSL 校验原语与 `json_content`、落盘前 `validate:`、`reusable: true` 缓存纯度以及交付五件套。
+- **冲突必确认**：若目标软件的上游特性、安全模型或运维机制与 [内置配置单元设计与实现原则](docs/spec/builtin.md) 发生冲突，**必须先停下来提醒用户确认并记录例外依据**，不得自行静默偏离或创造不一致约定。
+
 ## 维护用户文档
 
 - 基本用法见 [README.md](README.md)。详细用法、示例和 Ruby API 维护在本仓库的 [VitePress 文档源码](docs/site/)，通过 [dotm 用户文档站](https://xingjianxu.github.io/dotm/) 发布。

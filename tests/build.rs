@@ -636,6 +636,567 @@ fn applies_parameter_defaults_and_preserves_content_and_attribute_priorities() {
 }
 
 #[test]
+fn core_dsl_resolves_parameter_values_and_explicit_presence() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"use_feature "demo", maybe: nil
+use_module "demo", role: :server, entries: {host: true}
+"#,
+    );
+    let params = r#"param :role, default: :client, values: [:server, :client]
+param :maybe, default: "fallback", values: ["fallback", nil]
+param :omitted, values: [nil]
+"#;
+    put(
+        root,
+        "features/demo.rb",
+        format!(
+            r#"{params}
+use_module "demo", maybe: nil, role: :other, entries: {{feature: true}}
+file "/tmp/feature", content: template("params.erb")
+"#
+        ),
+    );
+    put(
+        root,
+        "modules/demo.rb",
+        format!(
+            r#"{params}
+param :entries, merge: :by_key, default: {{}}, values: [{{feature: true, host: true}}]
+raise "entries were not provided" unless param_provided?(:entries)
+systemd do
+  raise "maybe was not provided" unless param_provided?(:maybe)
+  service "demo.service" do
+    description validate.hostname(params[:role].to_s, "role")
+    exec_start ["/bin/true"]
+  end
+end
+file "/tmp/module", content: template("params.erb")
+"#
+        ),
+    );
+    for kind in ["features", "modules"] {
+        put(
+            root,
+            &format!("{kind}/demo/params.erb"),
+            r#"<%= json_content({role: params[:role].to_s, provided: [
+  param_provided?(:role), param_provided?(:maybe), param_provided?(:omitted)
+], maybe: params[:maybe], port: validate.port(22, "port")}) %>"#,
+        );
+    }
+
+    let result = evaluation(root, "lab");
+    assert_eq!(result["inputs"]["reusable"], true);
+    for (kind, role, supplied) in [("feature", "client", false), ("module", "server", true)] {
+        let file = result["declarations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["arguments"][0] == format!("/tmp/{kind}"))
+            .unwrap();
+        let bytes = STANDARD
+            .decode(file["content"]["bytes"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            serde_json::json!({"role": role, "provided": [supplied, true, false], "maybe": null, "port": 22})
+        );
+    }
+
+    for (kind, host_call) in [
+        ("features", "use_feature 'demo'"),
+        ("modules", "use_module 'demo'"),
+    ] {
+        for (parameters, script, expected) in [
+            ("", "param :role, values: []", "nonempty array"),
+            ("", "param :role, values: :client", "nonempty array"),
+            ("", "param :role, values: nil", "nonempty array"),
+            (
+                "",
+                "param :role, default: :other, values: [:server, :client]",
+                "[:server, :client]",
+            ),
+            (
+                ", role: :other",
+                "param :role, values: [:server, :client]",
+                "[:server, :client]",
+            ),
+            (", role: 1.0", "param :role, values: [1]", "[1]"),
+            ("", "param_provided?(:role)", "declared parameter"),
+            (
+                "",
+                "param :role; param_provided?('role')",
+                "declared parameter",
+            ),
+        ] {
+            put(root, "hosts/lab.rb", format!("{host_call}{parameters}\n"));
+            put(root, &format!("{kind}/demo.rb"), script);
+            let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+            assert!(
+                error.contains("role") && error.contains(expected),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn core_dsl_validates_values_with_entry_labels() {
+    let workspace = TempDir::new().unwrap();
+    put(
+        workspace.path(),
+        "hosts/lab.rb",
+        r##"v = validate
+%w[192.0.2.1 2001:db8::1].each { |addr| raise unless v.ip(addr, "ip") == addr }
+%w[example.org localhost 192.0.2.1 2001:db8::1].each { |name| raise unless v.hostname(name, "host") == name }
+raise unless v.domain("A-1.example.org", "domain") == "A-1.example.org"
+raise unless v.unix_name("_daemon-1$", "user") == "_daemon-1$"
+name = +"app.token"
+raise unless v.secret_name(name, "secret").equal?(name)
+raise unless v.bool(true, "enabled") && v.bool(false, "enabled") == false
+raise unless v.enum(:server, [:server, :client], "role") == :server
+raise unless v.enum(1, [1], "count") == 1 && v.enum(1.0, [1.0], "ratio") == 1.0
+raise unless v.list(65535, "ports", allow_single: true) { |n, label| v.port(n, label) } == [65535]
+raise unless v.list([65535, 1, 65535], "ports") == [65535, 1]
+raise unless v.list([1, 1], "ports", uniq: false) == [1, 1]
+raise unless v.list([], "ports", allow_empty: true) == []
+raise unless v.mapping({"a" => nil, b: 1}, [:a, :b], "map", required: [:a]) == {a: nil, b: 1}
+raise unless v.keyed_entries({Host: nil, "Other" => 1}, "hosts") == {"host" => nil, "other" => 1}
+raise unless v.keyed_entries({Host: nil, "host" => 1}, "hosts", case_insensitive: false) == {"Host" => nil, "host" => 1}
+raise unless v.extra_lines(nil) == [] && v.extra_lines("") == []
+raise unless v.extra_lines("one\n\n") == ["one", ""] && v.extra_lines("\n") == [""]
+raise unless v.extra_lines(["one\ttwo", ""]) == ["one\ttwo", ""]
+raise unless v.extra_json({removed: nil, children: [{b: [nil, true, false, 1, 1.5, "ok"]}]}) ==
+  {"children" => [{"b" => [nil, true, false, 1, 1.5, "ok"]}]}
+
+reject = lambda do |label, &check|
+  begin
+    check.call
+  rescue Dotm::EvaluationError => error
+    raise unless error.message.include?(label)
+    next
+  end
+  raise "accepted invalid #{label}"
+end
+[0, 65_536, 1.0, "22"].each { |port| reject.call("listen port") { v.port(port, "listen port") } }
+["", " 192.0.2.1", "192.0.2.1/24", "fe80::1%eth0", "300.0.2.1", "[::1]", nil].each do |addr|
+  reject.call("listen IP") { v.ip(addr, "listen IP") }
+end
+["", "a b", "a\tb", "a\0b", "a/b", "a\\b", "[::1]", "a%b", "example.org:443", "#abc", 1].each do |host|
+  reject.call("peer host") { v.hostname(host, "peer host") }
+end
+["-a.example", "a-.example", "a..example", "example.", "例子.org", 1].each do |domain|
+  reject.call("peer domain") { v.domain(domain, "peer domain") }
+end
+["Root", "9user", "user$$", "user.name", :user].each do |user|
+  reject.call("account name") { v.unix_name(user, "account name") }
+end
+["", ".", "..", "a/b", "a\0", :secret].each do |name|
+  reject.call("secret entry") { v.secret_name(name, "secret entry") }
+end
+reject.call("enabled flag") { v.bool(1, "enabled flag") }
+reject.call("enabled flag") { v.bool(nil, "enabled flag") }
+reject.call("service role") { v.enum("server", [:server], "service role") }
+reject.call("service role") { v.enum(:server, [], "service role") }
+reject.call("service role") { v.enum(:server, :server, "service role") }
+reject.call("count") { v.enum(1.0, [1], "count") }
+reject.call("port list") { v.list(nil, "port list", allow_single: true) }
+reject.call("port list") { v.list(22, "port list") }
+reject.call("port list") { v.list([], "port list") }
+reject.call("ports entry 2") { v.list([1, 0], "ports") { |n, label| v.port(n, label) } }
+[{a: 1, "a" => 2}, {"c" => 1}, {1 => 2}, [], {b: 1}].each do |map|
+  reject.call("settings map") { v.mapping(map, [:a, :b], "settings map", required: [:a]) }
+end
+[{Host: 1, "host" => 2}, {host: 1, "host" => nil}, {1 => 2}, []].each do |map|
+  reject.call("host entries") { v.keyed_entries(map, "host entries") }
+end
+["bad\r\n", "bad\0", "bad\u0085", ["two\nlines"], ["bad\x7f"], ["bad\u0085"], [1], 1].each do |lines|
+  reject.call("extra_config") { v.extra_lines(lines) }
+end
+[nil, {a: nil, "a" => 1}, {a: [{b: 1, "b" => 2}]}, {a: {1 => 2}}, {1 => 2}, {a: "\xff".b},
+ {a: Float::INFINITY}, {a: Float::NAN}, {a: Object.new}, {a: secret("token", format: :json_string)}].each do |json|
+  reject.call("extra settings") { v.extra_json(json, "extra settings") }
+end
+cycle = []
+cycle << cycle
+reject.call("extra settings") { v.extra_json({cycle: cycle}, "extra settings") }
+"##,
+    );
+    let result = evaluation(workspace.path(), "lab");
+    assert_eq!(result["inputs"]["reusable"], true);
+}
+
+#[test]
+fn core_dsl_checks_openssh_wire_keys_with_or_without_ssh_keygen() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn wire(fields: &[&[u8]]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for field in fields {
+            bytes.extend_from_slice(&u32::try_from(field.len()).unwrap().to_be_bytes());
+            bytes.extend_from_slice(field);
+        }
+        bytes
+    }
+
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let bin = TempDir::new().unwrap();
+    let path = bin.path();
+    let ruby = Command::new("ruby")
+        .args(["--disable-gems", "-rrbconfig", "-e", "puts RbConfig.ruby"])
+        .env_remove("RUBYOPT")
+        .output()
+        .unwrap();
+    assert!(ruby.status.success(), "{:?}", ruby.stderr);
+    symlink(
+        String::from_utf8(ruby.stdout).unwrap().trim(),
+        path.join("ruby"),
+    )
+    .unwrap();
+    assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+
+    let build_in_path = || {
+        Command::new(env!("CARGO_BIN_EXE_dotm"))
+            .current_dir(root)
+            .env("PATH", path)
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .args(["build", "--host", "lab"])
+            .output()
+            .unwrap()
+    };
+    let write_key = |key: &str| {
+        put(
+            root,
+            "hosts/lab.rb",
+            format!(
+                "key = {key:?}\nraise unless validate.openssh_public_key(key, 'host key').equal?(key)\n"
+            ),
+        );
+    };
+    let check = |key: &str| {
+        write_key(key);
+        build_in_path()
+    };
+    let cache_index = || -> Value {
+        serde_json::from_slice(&fs::read(root.join("cache/dotm/bundles/index.json")).unwrap())
+            .unwrap()
+    };
+
+    let edwards_point = STANDARD
+        .decode("oxPHwVvGPdfiAQwwlgE7MGQXNxj42mQie6ZKOVCDYgg=")
+        .unwrap();
+    let ed25519 = wire(&[b"ssh-ed25519", &edwards_point]);
+    let rsa_modulus = STANDARD.decode(concat!(
+        "AL2l7vj059LNfOMwQqnTaqK2mmaBuxZqfHr3rW7+x9tMN+SWRtFcze9x/uVgCWVOVfuwf4EjLN8M1G53",
+        "B9UubWnlvM7w8vXQ6M5UeoaAxW0lq76PZwAc3vBy/2aDH0HEzSVhAeu3wIjCqzuVJomGWx3TLxCeKyfoTLrl5Uth721z"
+    )).unwrap();
+    let mut modulus = [0xff; 65];
+    modulus[0] = 0;
+    let rsa = wire(&[b"ssh-rsa", &[1, 0, 1], &rsa_modulus]);
+    let point = STANDARD
+        .decode("BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=")
+        .unwrap();
+    let point384 = STANDARD
+        .decode(concat!(
+            "BKqHyiK+iwU3jrHHHvMgrXRuHTtii6ebmFn3QeCCVCo4VQLyXb9VKWw6VF44cnYK",
+            "tzYX3kqWJixvXZ6Yv5KS3Cn49B29KJoUfOnaMRO18LjACmCxzh1+gZ16Qx18kOoOXw=="
+        ))
+        .unwrap();
+    let point521 = STANDARD.decode(concat!(
+        "BADGhY4GtwQE6c2ePstmI5W0QpxkgTkFP7Uh+CivYGtNPbqhS1537+dZKP4dwSei/",
+        "6jeM0izwYVqQpv5fn4xwuW9ZgEYOSlqeJo7wARcil+0LH0b2Zj1RElXm0RoF6+9Fyc+ZiyX7nKZXvQmQMVQuQE/rQdhNTxwhqJywkCIvpR2n9FmUA=="
+    )).unwrap();
+    let curves = [
+        ("ecdsa-sha2-nistp256", "nistp256", &point),
+        ("ecdsa-sha2-nistp384", "nistp384", &point384),
+        ("ecdsa-sha2-nistp521", "nistp521", &point521),
+    ];
+    let mut valid = vec![
+        ("ssh-ed25519", ed25519.clone()),
+        ("ssh-rsa", rsa),
+        ("ssh-rsa", wire(&[b"ssh-rsa", &[1, 0, 1], &modulus])),
+        ("ssh-dss", wire(&[b"ssh-dss", &[1], &[2], &[3], &[4]])),
+        (
+            "sk-ssh-ed25519@openssh.com",
+            wire(&[b"sk-ssh-ed25519@openssh.com", &edwards_point, b"ssh:"]),
+        ),
+        (
+            "sk-ecdsa-sha2-nistp256@openssh.com",
+            wire(&[
+                b"sk-ecdsa-sha2-nistp256@openssh.com",
+                b"nistp256",
+                &point,
+                b"ssh:",
+            ]),
+        ),
+    ];
+    for (kind, curve, point) in curves {
+        valid.push((kind, wire(&[kind.as_bytes(), curve.as_bytes(), point])));
+    }
+    let mut script = String::new();
+    for (kind, bytes) in valid {
+        let key = format!("{kind} {}\tpublic key", STANDARD.encode(bytes));
+        script.push_str(&format!(
+            "key = {key:?}\nraise unless validate.openssh_public_key(key, {kind:?}).equal?(key)\n"
+        ));
+    }
+    put(root, "hosts/lab.rb", script);
+    let output = build_in_path();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(cache_index()["entries"][0]["inputs"]["reusable"], false);
+    let mut trailing = ed25519.clone();
+    trailing.push(0);
+    let mut oversized = ed25519.clone();
+    oversized[15..19].fill(0xff);
+    let mut malformed = vec![
+        ("ssh-ed25519", ed25519[..ed25519.len() - 1].to_vec()),
+        ("ssh-ed25519", oversized),
+        ("ssh-ed25519", trailing),
+        ("ssh-ed25519-cert-v01@openssh.com", ed25519.clone()),
+        ("ssh-rsa", ed25519.clone()),
+        ("ssh-rsa", wire(&[b"ssh-rsa", &[0, 1], &modulus])),
+        ("ssh-rsa", wire(&[b"ssh-rsa", &[0x80], &modulus])),
+        ("ssh-rsa", wire(&[b"ssh-rsa", &[0], &modulus])),
+        ("ssh-rsa", wire(&[b"ssh-rsa", &[1], &[0x7f; 64]])),
+        ("ssh-dss", wire(&[b"ssh-dss", &[1], &[2], &[3], &[]])),
+        (
+            "ecdsa-sha2-nistp256",
+            wire(&[b"ecdsa-sha2-nistp256", b"nistp384", &point]),
+        ),
+        (
+            "ecdsa-sha2-nistp256",
+            wire(&[b"ecdsa-sha2-nistp256", b"nistp256", &point[..64]]),
+        ),
+        (
+            "ecdsa-sha2-nistp256",
+            wire(&[b"ecdsa-sha2-nistp256", b"nistp256", &[2; 65]]),
+        ),
+        (
+            "sk-ssh-ed25519@openssh.com",
+            wire(&[b"sk-ssh-ed25519@openssh.com", &[7; 32], b""]),
+        ),
+        (
+            "sk-ssh-ed25519@openssh.com",
+            wire(&[b"sk-ssh-ed25519@openssh.com", &edwards_point, b"ssh:\0abc"]),
+        ),
+    ];
+    for (kind, curve, point) in curves {
+        let mut off_curve = point.to_vec();
+        *off_curve.last_mut().unwrap() ^= 1;
+        let mut out_of_range = point.to_vec();
+        let coordinate_size = (point.len() - 1) / 2;
+        out_of_range[1..=coordinate_size].fill(0xff);
+        malformed.push((kind, wire(&[kind.as_bytes(), curve.as_bytes(), &off_curve])));
+        malformed.push((
+            kind,
+            wire(&[kind.as_bytes(), curve.as_bytes(), &out_of_range]),
+        ));
+    }
+    for (kind, bytes) in malformed {
+        let key = format!("{kind} {}", STANDARD.encode(bytes));
+        let output = check(&key);
+        assert!(!output.status.success(), "accepted {key}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("host key"),
+            "{output:?}"
+        );
+    }
+    let encoded = STANDARD.encode(ed25519);
+    let invalid_lines = [
+        format!("ssh-ed25519 {encoded}="),
+        format!("ssh-ed25519 {}!", &encoded[..encoded.len() - 1]),
+        format!("ssh-ed25519 {encoded}\n"),
+        format!("ssh-ed25519 {encoded}\r"),
+        format!("ssh-ed25519 {encoded} \0"),
+        format!("ssh-ed25519-cert-v01@openssh.com {encoded}"),
+        format!("ssh-mldsa44-ed25519-cert {encoded}"),
+        "ssh-dss AAAAB3NzaC1kc3MAAAABAQAAAAECAAAAAQMAAAABBB==".into(),
+    ];
+    for key in &invalid_lines {
+        let output = check(key);
+        assert!(!output.status.success(), "accepted {key:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("host key"),
+            "{output:?}"
+        );
+    }
+
+    let key = format!("ssh-ed25519 {encoded}");
+    write_key(&key);
+    assert_eq!(evaluation(root, "lab")["inputs"]["reusable"], true);
+    let output = build_in_path();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        cache_index()["entries"].as_array().unwrap().last().unwrap()["inputs"]["reusable"],
+        false
+    );
+
+    put(path, "ssh-keygen", "#!/bin/sh\nexit 1\n");
+    fs::set_permissions(path.join("ssh-keygen"), fs::Permissions::from_mode(0o755)).unwrap();
+    let output = build_in_path();
+    assert!(
+        !output.status.success(),
+        "reused the fallback build: {output:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("host key"),
+        "{output:?}"
+    );
+
+    let hybrid_type = "ssh-mldsa44-ed25519";
+    let hybrid_key = format!(
+        "{hybrid_type} {}",
+        STANDARD.encode(wire(&[hybrid_type.as_bytes()]))
+    );
+    put(
+        path,
+        "ssh-keygen",
+        format!(
+            "#!/bin/sh\n[ \"$*\" = '-l -f -' ] && IFS= read -r key && [ \"$key\" = '{hybrid_key}' ]\n"
+        ),
+    );
+    let output = check(&hybrid_key);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        cache_index()["entries"].as_array().unwrap().last().unwrap()["inputs"]["reusable"],
+        true
+    );
+
+    put(path, "ssh-keygen", "#!/bin/sh\nexit 0\n");
+    for key in &invalid_lines {
+        let output = check(key);
+        assert!(!output.status.success(), "accepted {key:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("host key"),
+            "{output:?}"
+        );
+    }
+
+    put(
+        root,
+        "hosts/lab.rb",
+        format!("validate.openssh_public_key({key:?}, 'host key')\nENV['DOTM_TEST_INPUT']\n"),
+    );
+    assert_eq!(evaluation(root, "lab")["inputs"]["reusable"], false);
+}
+
+#[test]
+fn core_dsl_renders_sorted_json_and_preserves_json_string_secrets() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"object = {z: {}, a: {c: [1, true], b: []}, t: false, n: "old"}
+overlay = {"a" => {"c" => [2], d: "x\n\""}, t: {b: 8.5}, n: nil}
+rendered = json_content(object, merge: overlay)
+raise unless rendered == json_content(object.to_a.reverse.to_h, merge: overlay.to_a.reverse.to_h)
+raise unless json_content([{}, []]) == "[\n  {},\n  []\n]\n"
+raise unless json_content({"é".encode("ISO-8859-1") => 1}, merge: {"é" => 2}) == "{\n  \"é\": 2\n}\n"
+file "/tmp/plain", content: rendered
+file "/tmp/sensitive", mode: 0o600, content: json_content({z: []}, merge: {
+  a: [secret("token", format: :json_string)]
+})
+"#,
+    );
+    let result = evaluation(root, "lab");
+    assert_eq!(result["inputs"]["reusable"], true);
+    let plain = &result["declarations"][0]["content"];
+    assert_eq!(
+        STANDARD.decode(plain["bytes"].as_str().unwrap()).unwrap(),
+        b"{\n  \"a\": {\n    \"b\": [],\n    \"c\": [\n      2\n    ],\n    \"d\": \"x\\n\\\"\"\n  },\n  \"n\": null,\n  \"t\": {\n    \"b\": 8.5\n  },\n  \"z\": {}\n}\n"
+    );
+    let fragments = result["declarations"][1]["content"]["fragments"]
+        .as_array()
+        .unwrap();
+    assert_eq!(fragments.len(), 3);
+    assert_eq!(
+        STANDARD
+            .decode(fragments[0]["bytes"].as_str().unwrap())
+            .unwrap(),
+        b"{\n  \"a\": [\n    "
+    );
+    assert_eq!(fragments[1]["kind"], "secret");
+    assert_eq!(fragments[1]["item"]["name"], "token");
+    assert_eq!(fragments[1]["format"], "json_string");
+    assert_eq!(
+        STANDARD
+            .decode(fragments[2]["bytes"].as_str().unwrap())
+            .unwrap(),
+        b"\n  ],\n  \"z\": []\n}\n"
+    );
+
+    for (expression, expected) in [
+        (
+            "json_content({token: secret('token')})",
+            "format: :json_string",
+        ),
+        (
+            "json_content([concat(secret('token', format: :json_string))])",
+            "opaque",
+        ),
+        ("json_content({}, merge: [])", "Hash"),
+        ("json_content([], merge: {})", "Hash"),
+        ("json_content({a: 1, 'a' => 2})", "duplicate"),
+        (
+            r#"json_content({"é" => 1, "é".encode("ISO-8859-1") => 2})"#,
+            "duplicate",
+        ),
+        ("json_content({a: Float::NAN})", "finite"),
+        (
+            "cycle = {}; cycle[:link] = cycle; json_content(cycle)",
+            "circular",
+        ),
+    ] {
+        put(root, "hosts/lab.rb", expression);
+        let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+        assert!(error.contains(expected), "{expression}: {error}");
+    }
+}
+
+#[test]
+fn core_dsl_limits_json_to_64_container_levels() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let nested = "nested = 64.times.reduce(nil) { |value| [value] }\n";
+    put(
+        root,
+        "hosts/lab.rb",
+        format!("{nested}json_content(nested)\nvalidate.extra_json({{a: nested.first}})\n"),
+    );
+    let output = build(root, &["lab"]);
+    assert!(output.status.success(), "{output:?}");
+    for (expression, label) in [
+        ("json_content([nested])", "json_content"),
+        ("json_content({}, merge: {a: nested})", "json_content merge"),
+        ("validate.extra_json({a: nested}, 'overlay')", "overlay"),
+    ] {
+        put(root, "hosts/lab.rb", format!("{nested}{expression}\n"));
+        let output = build(root, &["lab"]);
+        assert!(!output.status.success(), "{expression}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("{label} exceeds maximum nesting depth (64)"))
+                && !stderr.contains("SystemStackError"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
 fn marks_untracked_ruby_reads_as_uncacheable() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
