@@ -45,6 +45,7 @@ dotm 能帮你统一管理：
 | 页面 | 适合什么时候看 |
 | --- | --- |
 | [内置配置单元总览](./builtin/index.md) | 查看内置单元目录、按名称调用的查找顺序与本地同名封装示例。 |
+| [`journald`](./builtin/modules/journald.md) | 管理系统日志的持久化、容量上限和保留期。 |
 | [`smbd`](./builtin/modules/smbd.md) | 管理 Samba 认证共享、访客共享和可选的 WSD、NetBIOS 发现。 |
 | [`ssh`](./builtin/modules/ssh.md) | 管理目标用户的 `~/.ssh/config`、`age` 私钥分发与 `~/.ssh/authorized_keys`。 |
 | [`sshd`](./builtin/modules/sshd.md) | 管理整机 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 证书认证与安全重载。 |
