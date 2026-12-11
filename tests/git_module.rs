@@ -55,8 +55,13 @@ fn merges_feature_settings_per_user_and_renders_stable_escaped_config() {
     fs::write(
         root.path().join("features/git_defaults.rb"),
         r#"use_module "development/git", email: "old@example.org", default_branch: "topic/main",
-  aliases: { st: "status", co: "checkout", log: "log --oneline" },
+  aliases: { st: "status", co: "checkout" },
   extra_config: "[fetch]\n\tprune = false""#,
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("features/git_aliases.rb"),
+        r#"use_module "development/git", aliases: { lg: "log --oneline" }"#,
     )
     .unwrap();
     for (aliases, extra) in [
@@ -74,6 +79,7 @@ fn merges_feature_settings_per_user_and_renders_stable_escaped_config() {
             &format!(
                 r##"default_user "alice"
 use_feature "git_defaults"
+use_feature "git_aliases"
 use_module "{MODULE}", package: nil, aliases: {aliases}, extra_config: {extra},
   name: '李 "Alice" # QA', email: "alice@example.org", editor: "vim \\path\t-n"
 for_user "bob" do
@@ -114,7 +120,7 @@ end
                 "[user]\n\tname = \"李 \\\"Alice\\\" # QA\"\n\temail = \"alice@example.org\"\n\n",
                 "[core]\n\teditor = \"vim \\\\path\\t-n\"\n\n",
                 "[init]\n\tdefaultBranch = \"topic/main\"\n\n",
-                "[alias]\n\ta-first = \"add .\"\n\tlog = \"log --oneline\"\n\tst = \"status --short\"\n\tz-last = \"status\"\n\n",
+                "[alias]\n\ta-first = \"add .\"\n\tlg = \"log --oneline\"\n\tst = \"status --short\"\n\tz-last = \"status\"\n\n",
                 "[fetch]\n\tprune = true\n"
             )
         );

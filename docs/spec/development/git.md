@@ -70,6 +70,6 @@ dotm 首次替换已有普通文件时在原目录保留 `~/.gitconfig.bak`，�
 1. 单项撤回时删除该参数，或用 `nil` 覆盖继承的标量、`extra_config:` 或指定别名。应用后从生成文件移除对应条目。
 2. 移除最后一项配置或整个模块后，按 dotm 的撤回提示处理 `~/.gitconfig`。已安装的 Git 包保留。
 3. 确认文件已撤回管理后，从对应的 `~/.gitconfig.bak` 恢复原文件，再核对文件权限和 Git 的读取结果。
-4. 接管前用 `git config --global --show-origin --list` 检查已有设置和 Include 来源，把仍需保留的条目迁入声明。Git 同时读取 XDG 全局配置，仓库也可有自己的设置。应用后可在常用仓库用 `git config --show-origin --list` 核对最终配置来源。
+4. 接管前在常用仓库运行 `git config --show-scope --show-origin --list`，检查 `global` 项、Include 来源和可能覆盖全局设置的仓库配置，把仍需保留的条目迁入声明。Git 同时读取 XDG 全局配置。应用后可用同一命令核对最终配置来源。
 
 <!-- #endregion withdrawal -->

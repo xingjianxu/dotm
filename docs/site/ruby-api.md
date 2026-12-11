@@ -180,6 +180,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | 内置模块 | 作用域与参数 |
 | --- | --- |
 | [`development/git`](./builtin/modules/development/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名及原生附加配置。 |
+| [`network/easytier`](./builtin/modules/network/easytier.md) | `scope :system`。每台主机一个私有组网，支持静态地址或 DHCP、TCP/UDP 对等节点和监听。组网密钥使用主机级 age 条目。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。默认监听所有网卡并使用目标机的系统主机名。主配置落盘前由 `testparm -s` 校验。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
 | [`network/sshd`](./builtin/modules/network/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
@@ -614,7 +615,7 @@ file "~/.config/shared.key", content: secret("shared.key", scope: :system), mode
 - `age_recipient(name, admin:, user: nil, key: ..., path: ...)`：为某条敏感项额外添加管理员接收方；省略 `user:` 针对主机级条目，同样支持 `key:` 或 `path:` 覆盖默认公钥路径。
 - `secret(name, scope: nil, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。`scope:` 可取 `:system` 或 `:user`，省略时按当前 `target_user` 推断。默认的 `format: :raw` 保留全部解密字节，适用于整份敏感文件。
 
-### 在 JSON 中插入敏感项 {#json-string-secret}
+### 在 JSON 和 TOML 中插入敏感项 {#json-string-secret}
 
 `format: :json_string` 在目标端检查解密内容为有效 UTF-8，移除尾随的 `\r` 和 `\n`，按 JSON 规则转义后写出含双引号的字符串。把占位符直接放在值的位置，例如在已声明 `age_key` 的主机入口中写入以下配置。
 
@@ -631,6 +632,8 @@ file "/etc/example.json",
 ```
 
 占位符已包含 JSON 字符串所需的双引号。无效 UTF-8 会阻止目标写入，预览与格式错误均隐藏明文。使用此格式的包需要目标端支持 `secret_format` 能力。[Xray 模块示例](./builtin/modules/network/xray.md)
+
+使用 `format: :toml_string` 也会检查 UTF-8、移除尾随 CR/LF，再生成 TOML 基本字符串值。例如 `concat('token = ', secret('example.token', format: :toml_string), "\n")`。该格式要求目标端支持 `secret_format_toml_string`。 [EasyTier 模块示例](./builtin/modules/network/easytier.md)
 
 完整流程、密文路径和换钥步骤见 [敏感配置与密钥管理](./secrets.md)。
 

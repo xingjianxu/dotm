@@ -16,6 +16,7 @@ shlex = "2"
 tar = "0.4"
 tempfile = "3"
 toml_edit = "0.23"
+toml_writer = "1.2"
 zeroize = "1"
 zstd = "0.13"
 

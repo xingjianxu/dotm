@@ -183,6 +183,7 @@ pub enum SecretFormat {
     #[default]
     Raw,
     JsonString,
+    TomlString,
 }
 
 impl SecretFormat {

@@ -4,6 +4,7 @@ use std::io;
 use std::path::Path;
 
 use nix::unistd::User;
+use toml_writer::{TomlStringBuilder, WriteTomlValue};
 use zeroize::Zeroizing;
 
 use crate::build::SecretFormat;
@@ -105,7 +106,7 @@ pub(super) fn materialize(
                             return Err(decrypt_error());
                         }
                     }
-                    SecretFormat::JsonString => {
+                    SecretFormat::JsonString | SecretFormat::TomlString => {
                         let mut plaintext = Zeroizing::new(Vec::new());
                         if secrets::decrypt(
                             bundle.blobs[blob].as_slice(),
@@ -116,30 +117,42 @@ pub(super) fn materialize(
                         {
                             return Err(decrypt_error());
                         }
+                        let format_name = if *format == SecretFormat::JsonString {
+                            "json_string"
+                        } else {
+                            "toml_string"
+                        };
                         let text = std::str::from_utf8(&plaintext).map_err(|_| {
                             (
                                 format!(
-                                    "age item {:?} for {} is not valid UTF-8 for json_string format",
+                                    "age item {:?} for {} is not valid UTF-8 for {format_name} format",
                                     item.name,
                                     item.user.as_deref().unwrap_or("the host")
                                 ),
                                 false,
                             )
                         })?;
-                        let encoded = Zeroizing::new(
-                            serde_json::to_string(text.trim_end_matches(['\r', '\n'])).map_err(
-                                |_| {
-                                    (
-                                        format!(
-                                            "cannot encode age item {:?} for {} as json_string",
-                                            item.name,
-                                            item.user.as_deref().unwrap_or("the host")
-                                        ),
-                                        false,
-                                    )
-                                },
-                            )?,
-                        );
+                        let text = text.trim_end_matches(['\r', '\n']);
+                        let encode_error = || {
+                            (
+                                format!(
+                                    "cannot encode age item {:?} for {} as {format_name}",
+                                    item.name,
+                                    item.user.as_deref().unwrap_or("the host")
+                                ),
+                                false,
+                            )
+                        };
+                        let encoded = if *format == SecretFormat::JsonString {
+                            Zeroizing::new(serde_json::to_string(text).map_err(|_| encode_error())?)
+                        } else {
+                            let mut encoded = Zeroizing::new(String::new());
+                            TomlStringBuilder::new(text)
+                                .as_basic()
+                                .write_toml_value(&mut *encoded)
+                                .map_err(|_| encode_error())?;
+                            encoded
+                        };
                         bytes.extend_from_slice(encoded.as_bytes());
                     }
                 }

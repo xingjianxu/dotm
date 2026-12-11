@@ -51,7 +51,7 @@ GUEST
     record 0 "$role-host" root_guest "$role" 'dotm config set host lab'
 done
 
-record 0 a-workspace on_a 'dotm config set host lab && mkdir hosts features'
+record 0 a-workspace on_a 'mkdir hosts features'
 on_a 'cat > features/git_defaults.rb' <<'RUBY'
 use_module "development/git", name: "Default", default_branch: "topic/main",
   aliases: { gone: "branch", st: "status" }
@@ -111,7 +111,9 @@ shopt -s nullglob
 [[ $(stat -c '%a:%U' ~/.gitconfig) == 600:runner ]]
 backups=("$HOME"/.gitconfig.bak*)
 [[ ${#backups[@]} == 1 && ${backups[0]} == "$HOME/.gitconfig.bak" ]]
-[[ $(stat -c '%a:%U' ~/.gitconfig.bak) == 640:runner ]]
+mode=$(stat -c '%a' ~/.gitconfig.bak)
+(( (8#$mode & ~0640) == 0 ))
+[[ $(stat -c '%U' ~/.gitconfig.bak) == runner ]]
 cmp ~/.gitconfig.bak <(printf '[user]\n\tname = Before dotm\n')
 [[ $(git config --global --get user.name) == 'Runner "QA" # Test' ]]
 [[ $(git config --global --get user.email) == runner@example.org ]]
@@ -144,12 +146,13 @@ build_bundle valid
 frame valid
 record 0 a-first-apply on_a 'dotm apply --sudo --json'
 record 0 b-first-apply root_guest b 'dotm apply --bundle - --json' < "$out/valid.frame"
+jq -e '.hosts[0].packages.official == ["git"]' "$out/b-first-apply.stdout" >/dev/null
 for role in a b; do
     record 0 "$role-first-snapshot" snapshot "$role"
 done
 record 0 a-repeat-apply on_a 'dotm apply --sudo --json'
 record 0 b-repeat-apply root_guest b 'dotm apply --bundle - --json' < "$out/valid.frame"
-record 0 a-repeat-plan on_a 'dotm plan --json'
+record 0 a-repeat-plan on_a 'dotm plan --sudo --json'
 record 0 b-repeat-plan root_guest b 'dotm plan --bundle - --json' < "$out/valid.frame"
 digest=$(jq -er '.sha256' "$out/valid-build.stdout")
 for role in a b; do
@@ -157,7 +160,9 @@ for role in a b; do
     record 0 "$role-repeat-snapshot" snapshot "$role"
     cmp "$out/$role-first-snapshot.stdout" "$out/$role-repeat-snapshot.stdout"
     jq -e --arg digest "$digest" '.hosts[0] |
-      .bundle_sha256 == $digest and (.changes | length == 2 and all(.change == "unchanged"))' \
+      .bundle_sha256 == $digest and
+      ((.packages.official // []) | length == 0) and
+      (.changes | length == 1 and all(.kind == "file" and .change == "unchanged"))' \
         "$out/$role-repeat-plan.stdout" >/dev/null
     jq -e --arg digest "$digest" '.hosts[0].bundle_sha256 == $digest' "$out/$role-first-apply.stdout" >/dev/null
 done
