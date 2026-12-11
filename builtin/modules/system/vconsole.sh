@@ -1,6 +1,6 @@
 check_font() {
   font=/usr/share/kbd/consolefonts/$1
-  for path in "$font" "$font".gz "$font".psf "$font".psf.gz "$font".psfu "$font".psfu.gz; do
+  for path in "$font" "$font".gz "$font".psfu "$font".psfu.gz "$font".psf "$font".psf.gz; do
     if test -f "$path" && test -r "$path"; then
       case "$path" in
         *.gz)

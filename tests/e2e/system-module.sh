@@ -329,6 +329,27 @@ record 1 b-unavailable-font root_guest b '/usr/bin/dotm apply --bundle - --json'
 grep -qF 'Invalid PSF console font' "$out/b-unavailable-font.stdout"
 record 0 b-original-console root_guest b 'cmp /etc/vconsole.conf /var/tmp/dotm-system-before/vconsole.conf && test ! -e /etc/vconsole.conf.bak'
 
+record 0 b-install-font-fixture root_guest b 'bash -s' <<'GUEST'
+set -euo pipefail
+cd /usr/share/kbd/consolefonts
+cp eurlatgr.psfu.gz dotm-font-priority.psf.gz
+printf 'invalid font contents\n' | gzip -c > dotm-font-priority.psfu.gz
+GUEST
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+use_module "system", vconsole: {font: "dotm-font-priority"}
+RUBY
+build_bundle invalid-priority-font
+frame invalid-priority-font
+record 1 b-invalid-priority-font root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/invalid-priority-font.frame"
+grep -qF 'Invalid PSF console font' "$out/b-invalid-priority-font.stdout"
+record 0 b-remove-font-fixture root_guest b 'bash -s' <<'GUEST'
+set -euo pipefail
+cd /usr/share/kbd/consolefonts
+rm dotm-font-priority.psf.gz dotm-font-priority.psfu.gz
+cmp /etc/vconsole.conf /var/tmp/dotm-system-before/vconsole.conf
+test ! -e /etc/vconsole.conf.bak
+GUEST
+
 write_baseline_config() {
     local other_locale=${1-}
     on_a 'cat > hosts/lab.rb' <<RUBY
