@@ -40,6 +40,7 @@ export default defineConfig({
             items: [
               { text: 'dev/git', link: '/builtin/modules/dev/git' },
               { text: 'network/easytier', link: '/builtin/modules/network/easytier' },
+              { text: 'network/fail2ban', link: '/builtin/modules/network/fail2ban' },
               { text: 'network/smbd', link: '/builtin/modules/network/smbd' },
               { text: 'network/ssh', link: '/builtin/modules/network/ssh' },
               { text: 'network/sshd', link: '/builtin/modules/network/sshd' },
