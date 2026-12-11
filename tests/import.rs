@@ -985,22 +985,26 @@ fn module_import_uses_standard_companion_directory() {
     put(
         repo,
         "hosts/lab.rb",
-        "use_module 'flat'\nuse_module 'nested'",
+        "use_module '@/team/flat'\nuse_module '@/team/nested'",
     );
-    put(repo, "modules/flat.rb", "param :example, default: true");
     put(
         repo,
-        "modules/nested/module.rb",
+        "modules/team/flat.rb",
         "param :example, default: true",
     );
-    let src = temp.path().join("source.conf");
+    put(
+        repo,
+        "modules/team/nested/module.rb",
+        "param :example, default: true",
+    );
+    let src = temp.path().join("script.rb");
     fs::write(&src, "new settings").unwrap();
     for (name, entry) in [
-        ("flat", "modules/flat.rb"),
-        ("nested", "modules/nested/module.rb"),
+        ("team/flat", "modules/team/flat.rb"),
+        ("team/nested", "modules/team/nested/module.rb"),
     ] {
         success(import(repo, &src, &[entry]));
-        let companion = repo.join(format!("modules/{name}/source.conf"));
+        let companion = repo.join(format!("modules/{name}/script.rb"));
         assert_eq!(fs::read_to_string(&companion).unwrap(), "new settings");
         fs::write(&src, "updated settings").unwrap();
         success(import(repo, &src, &[entry]));
@@ -1027,9 +1031,9 @@ fn rejects_import_over_recursive_tree_owned_by_module_dependency() {
         &format!("hosts/{}.rb", host.name),
         "use_feature 'scene'",
     );
-    put(&repo, "features/scene.rb", "use_module 'outer'");
-    put(&repo, "modules/outer.rb", "use_module 'inner'");
-    put(&repo, "modules/inner.rb", "use_module 'leaf'");
+    put(&repo, "features/scene.rb", "use_module '@/outer'");
+    put(&repo, "modules/outer.rb", "use_module '@/inner'");
+    put(&repo, "modules/inner.rb", "use_module '@/leaf'");
     put(
         &repo,
         "modules/leaf.rb",
@@ -1267,4 +1271,93 @@ fn import_handles_system_scoped_feature_entries() {
             .count(),
         1
     );
+}
+
+#[test]
+fn module_import_preserves_included_fragments_in_namespace_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let settings = dotm::config::Settings::default();
+    let host = dotm::config::effective_host(&settings.machine, &dotm::state::StatePaths::default())
+        .unwrap()
+        .name;
+    put(
+        &repo,
+        &format!("hosts/{host}.rb"),
+        "include_file 'modules/team/editor.rb'",
+    );
+    put(&repo, "modules/team/editor.rb", "");
+    let source = temp.path().join("editor.conf");
+    fs::write(&source, "workspace").unwrap();
+    success(import(&repo, &source, &["modules/team/editor.rb"]));
+    assert_eq!(
+        fs::read(repo.join("modules/team/editor.conf")).unwrap(),
+        b"workspace"
+    );
+    let evaluation = build::evaluate(&repo, &host).unwrap();
+    assert_eq!(evaluation.declarations.len(), 1);
+}
+
+#[test]
+fn module_import_rejects_a_parent_that_would_hide_an_active_module() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let settings = dotm::config::Settings::default();
+    let host = dotm::config::effective_host(&settings.machine, &dotm::state::StatePaths::default())
+        .unwrap()
+        .name;
+    put(
+        &repo,
+        &format!("hosts/{host}.rb"),
+        "use_module '@/team/editor'",
+    );
+    put(&repo, "modules/team/editor/module.rb", "");
+    let source = temp.path().join("editor.conf");
+    fs::write(&source, "workspace").unwrap();
+    for entry in ["modules/team.rb", "modules/team/module.rb"] {
+        let result = import(&repo, &source, &[entry]);
+        assert_eq!(result.status.code(), Some(4), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("modules/team/editor/module.rb"));
+        assert!(!repo.join(entry).exists());
+    }
+    build::evaluate(&repo, &host).unwrap();
+}
+
+#[test]
+fn module_import_preserves_top_level_companions_for_included_flat_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let settings = dotm::config::Settings::default();
+    let host = dotm::config::effective_host(&settings.machine, &dotm::state::StatePaths::default())
+        .unwrap()
+        .name;
+    put(
+        &repo,
+        &format!("hosts/{host}.rb"),
+        "include_file 'modules/editor.rb'",
+    );
+    put(&repo, "modules/editor.rb", "");
+    let source = temp.path().join("editor.conf");
+    fs::write(&source, "workspace").unwrap();
+    success(import(&repo, &source, &["modules/editor.rb"]));
+    assert_eq!(
+        fs::read(repo.join("modules/editor/editor.conf")).unwrap(),
+        b"workspace"
+    );
+    assert_eq!(build::evaluate(&repo, &host).unwrap().declarations.len(), 1);
+}
+
+#[test]
+fn module_import_preserves_namespace_entries_used_by_other_hosts() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    put(&repo, "hosts/another.rb", "use_module '@/team/editor'");
+    put(&repo, "modules/team/editor.rb", "");
+    let source = temp.path().join("editor.conf");
+    fs::write(&source, "workspace").unwrap();
+    let result = import(&repo, &source, &["modules/team.rb"]);
+    assert_eq!(result.status.code(), Some(4), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("modules/team/editor.rb"));
+    assert!(!repo.join("modules/team.rb").exists());
+    build::evaluate(&repo, "another").unwrap();
 }

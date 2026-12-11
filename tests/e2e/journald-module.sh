@@ -207,7 +207,7 @@ GUEST
 
 write_policy() {
     on_a 'cat > hosts/lab.rb' <<RUBY
-use_module "builtin/journald", storage: :$1,
+use_module "systemd/journald", storage: :$1,
   system_max_use_mib: 64, runtime_max_use_mib: 32,
   max_retention_sec: $2, extra_config: "SplitMode=none"
 RUBY
@@ -262,7 +262,7 @@ for role in a b; do
 done
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "builtin/journald", extra_config: ["Compress=yes", "Storage=none"]
+use_module "systemd/journald", extra_config: ["Compress=yes", "Storage=none"]
 RUBY
 record 2 invalid-build on_a 'dotm build --host lab'
 grep -F 'extra_config cannot set managed directive' "$out/invalid-build.stderr"

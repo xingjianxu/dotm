@@ -5,7 +5,7 @@ use std::path::Path;
 use tempfile::TempDir;
 
 const SYSCTL: &str = "/etc/sysctl.d/60-dotm-system.conf";
-const HEADER: &str = "# Managed by dotm (builtin/system)\n";
+const HEADER: &str = "# Managed by dotm (builtin/system/base)\n";
 
 fn put(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -42,7 +42,7 @@ fn builds_system_resources_from_host_and_feature_with_deterministic_output() {
     put(
         path,
         "features/baseline.rb",
-        r#"use_module "system", hostname: "from-feature",
+        r#"use_module "system/base", hostname: "from-feature",
           sysctl: {"vm.swappiness" => 20, "fs.inotify.max_user_watches" => 4096}"#,
     );
     for sysctl in [
@@ -57,7 +57,7 @@ fn builds_system_resources_from_host_and_feature_with_deterministic_output() {
             &format!(
                 r##"default_user "someone"
 use_feature "baseline"
-use_module "builtin/system", hostname: "arch-lab.example", timezone: "Asia/Shanghai",
+use_module "system/base", hostname: "arch-lab.example", timezone: "Asia/Shanghai",
   sysctl: {{{sysctl}}}, extra_config: ["# tuning", "; optional setting", "-vm.dotm_optional_key = 1"]
 "##,
             ),
@@ -119,7 +119,7 @@ fn each_system_setting_is_opt_in() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!("use_module 'system'{args}"),
+            &format!("use_module 'system/base'{args}"),
         );
         assert_eq!(
             evaluate(root.path(), "lab").unwrap().declarations.len(),
@@ -134,7 +134,7 @@ fn forwarding_alias_is_applied_before_other_ipv4_settings() {
     put(
         root.path(),
         "hosts/lab.rb",
-        r#"use_module "system", sysctl: {
+        r#"use_module "system/base", sysctl: {
           "net.ipv4.conf.all.accept_redirects" => true, "net.ipv4.conf.all.forwarding" => true
         }"#,
     );
@@ -199,11 +199,11 @@ fn rejects_ambiguous_keys_and_invalid_system_values() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!("use_module 'builtin/system', {args}"),
+            &format!("use_module 'system/base', {args}"),
         );
         let err = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(
-            err.contains(reason) && err.contains("builtin/modules/system"),
+            err.contains(reason) && err.contains("builtin/modules/system/base/"),
             "{args}: {err}"
         );
     }
@@ -215,14 +215,14 @@ fn renders_locale_console_hosts_and_boot_modules() {
     put(
         root.path(),
         "features/base.rb",
-        r#"use_module "system", locale: {lang: "C.UTF-8", lc_time: "en_US.UTF-8"},
+        r#"use_module "system/base", locale: {lang: "C.UTF-8", lc_time: "en_US.UTF-8"},
   vconsole: {font: "eurlatgr"}, hosts: {"192.0.2.8" => {name: "remove.lab"}}"#,
     );
     put(
         root.path(),
         "hosts/lab.rb",
         r#"use_feature "base"
-use_module "builtin/system",
+use_module "system/base",
   locale: {lc_messages: "de_DE.UTF-8", lc_time: nil},
   locale_gen: ["en_US.UTF-8", "de_DE.UTF-8"],
   vconsole: {keymap: "de-latin1"},
@@ -307,7 +307,7 @@ fn rejects_unsafe_host_entries_and_invalid_baseline_settings() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!("use_module 'system', {args}"),
+            &format!("use_module 'system/base', {args}"),
         );
         let Err(error) = evaluate(root.path(), "lab") else {
             panic!("expected rejection for {args}");

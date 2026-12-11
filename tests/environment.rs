@@ -233,7 +233,7 @@ fn modules_can_contribute_to_the_same_path_list() {
     fs::create_dir(root.join("modules")).unwrap();
     fs::write(
         root.join("hosts/lab.rb"),
-        "use_module 'tools'\nuse_module 'custom'",
+        "use_module '@/tools'\nuse_module '@/custom'",
     )
     .unwrap();
     fs::write(

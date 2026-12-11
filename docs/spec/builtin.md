@@ -10,7 +10,7 @@
 1. **优先内置 `module`，慎做内置 `feature`。** 单一软件或清晰的系统能力优先做成 `builtin/modules/<名称>/module.rb`，天然具备按主机和目标用户汇总参数、跨 feature 协作和主机裁决的能力。仅在跨多个软件的端到端组合高度稳定时，才考虑提供 `builtin/features/<名称>/feature.rb`。
 2. **强制显式声明固有作用域。** 每个内置单元**必须**在入口文件顶层静态声明一次 `scope :system` 或 `scope :user`，禁止无 `scope` 的歧义内置单元。
 3. **作用域拆分，同域多角色聚合。**
-   - 同一软件体系中跨作用域的能力（用户态 vs 系统态）拆分为独立模块，例如 `ssh`（`scope :user`）与 `sshd`（`scope :system`）。
+   - 同一软件体系中跨作用域的能力（用户态 vs 系统态）拆分为独立模块，例如 `network/ssh`（`scope :user`）与 `network/sshd`（`scope :system`）。
    - 同一软件且同为 `scope :system` 的不同运行形态保留单个模块，通过 `role:` 参数区分（例如 `xray` 的 `role: :server` / `:client`），避免模块名爆炸。
    - 角色专属参数在非所属角色下必须严格拒绝，显式传入 `nil` 也按非法传入处理（利用 `param_provided?` 判定）。
 4. **聚焦 80% 安全默认路径，拒绝全量翻译上游配置。** 内置模块提供有观点、默认安全的受控高层参数，不追求 1:1 映射上游全部配置项；长尾或非常规配置通过统一的受控逃生舱 `extra_config:` 或本地包装模块解决。
@@ -59,7 +59,7 @@
 
 ### 1. 权威规范格式（`docs/spec/<名称>.md`）
 
-1. **一单元一档**：每个内置 `module` 或 `feature` 对应独立的 `docs/spec/<名称>.md`，并在 [design.md](../../design.md)、[README.md](../../README.md) 与 [declarations.md](declarations.md#builtin) 按名称字母序登记。
+1. **一单元一档，分层名称按同名目录维护**：每个内置 `module` 或 `feature` 对应独立的 `docs/spec/<名称>.md`，并在 [design.md](../../design.md)、[README.md](../../README.md) 与 [declarations.md](declarations.md#builtin) 按名称字母序登记。
 2. **固定四段结构与四个 `#region` 复用标记**：
    - `## 定位与作用域`：简述定位、固有 `scope`、实例合并规则、最小权威调用示例及规范侧交叉链接（非共享）。
    - `## 参数与逃生舱`：使用 `<!-- #region params -->` ... `<!-- #endregion params -->` 包裹。主参数表与分组表固定为 **4 列：`参数 | 类型 | 默认值 | 说明`**。必填项在默认值列写 `**必填**`，按键合并项在说明列首部标 **`by_key`**，多角色专属参数在说明列首部标 `` `[<角色>]` ``；嵌套子键与约束细则放在紧随其后的 `###` 子节中。
@@ -72,12 +72,12 @@
 ### 2. VitePress 用户文档格式（`docs/site/builtin/{modules,features}/<名称>.md`）
 
 1. **固定七段页面骨架**：
-   - **标题与元信息卡**：``# `<name>` {#builtin-<name>}`` + 1–2 句用户向定位导语 + `<BuiltinMeta kind="Module|Feature" scope="system|user" call='...' path="..." pkg="..." pkg-source="official|aur|none" [validate="..."] targets="..." />`（存在目标端落盘前校验时传入 `validate`，否则省略以自动展示「构建期校验」）+ `> [!NOTE]`（说明同名本地模块可用 `builtin/<name>` 显式指定）。
+   - **标题与元信息卡**：``# `<name>` {#builtin-<slug>}``（slug 将分层名称中的斜杠写为连字符） + 1–2 句用户向定位导语 + `<BuiltinMeta kind="Module|Feature" scope="system|user" call='...' path="..." pkg="..." pkg-source="official|aur|none" [validate="..."] targets="..." />`（存在目标端落盘前校验时传入 `validate`，否则省略以自动展示「构建期校验」）+ `> [!NOTE]`（说明本地模块用 `@/<name>` 引用，内置 feature 用 `builtin/<name>` 显式引用）。
    - **`## 快速示例`**：使用 VitePress `::: code-group` 展示「配置声明 / 生成结果」对照或多角色配置切页，按需附 `> [!TIP]` 或 `> [!IMPORTANT]`。
-   - **`## 参数参考`**：直接写入 `<!--@include: ../../../spec/<名称>.md#params-->`，不重复手写参数表。
+   - **`## 参数参考`**：直接写入 `<!--@include: <到 docs/spec 的相对路径>/<名称>.md#params-->`，不重复手写参数表。
    - **`## 受管资源与生效机制`**：固定包含 `### 受管资源`（`@include` `#resources`）、可选 `### 生成配置示例`（必要时用 `::: code-group` 展示典型产物）与 `### 校验与生效`（`@include` `#validation` + 用户文档交叉链接）。
    - **`## 常见场景与协作`**：提供 2–4 个高频实战 H3（如 `age` 密钥录入、多 feature 协作与主机裁决、平滑迁移等）。
-   - **`## 安全边界、迁移与撤回`**：顶部用 `> [!WARNING]` 醒目标注防自锁与接管前检查要点，下设 `### 备份、撤回与恢复` 并通过 `<!--@include: ../../../spec/<名称>.md#withdrawal-->` 复用规范步骤。
+   - **`## 安全边界、迁移与撤回`**：顶部用 `> [!WARNING]` 醒目标注防自锁与接管前检查要点，下设 `### 备份、撤回与恢复` 并通过 `<!--@include: <到 docs/spec 的相对路径>/<名称>.md#withdrawal-->` 复用规范步骤。
    - **`## 相关页面`**：按固定顺序链接至内置配置单元总览、关联单元/核心指南、组合示例页及 GitHub 权威规范 `docs/spec/<名称>.md`。
 2. **排版与导航同步纪律**：
    - **正文禁止手写冗余 `---` 分割线**（统一依托 VitePress 原生 H2 顶部分割线与自定义主题样式）。

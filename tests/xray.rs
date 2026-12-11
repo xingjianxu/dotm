@@ -76,7 +76,7 @@ fn module(root: &Path, params: &str) -> Vec<Declaration> {
     put(
         root,
         HOST,
-        format!("use_module \"builtin/xray\", {params}\n"),
+        format!("use_module \"network/xray\", {params}\n"),
     );
     let evaluated = evaluate(root, "lab").unwrap();
     assert!(evaluated.inputs.reusable, "{params}");
@@ -326,7 +326,7 @@ fn ros_merges_shared_client_features_with_gateway_listeners() {
     put(
         root.path(),
         "features/xray-client.rb",
-        r#"use_module "xray", role: :client, server: "example.com", uuid_secret: "xray.uuid"
+        r#"use_module "network/xray", role: :client, server: "example.com", uuid_secret: "xray.uuid"
 use_feature "xray-reality"
 "#,
     );
@@ -334,14 +334,14 @@ use_feature "xray-reality"
         root.path(),
         "features/xray-reality.rb",
         format!(
-            r#"use_module "builtin/xray", public_key: {PUBLIC_KEY:?}, server_name: ["cover.example", "other.example"]"#
+            r#"use_module "network/xray", public_key: {PUBLIC_KEY:?}, server_name: ["cover.example", "other.example"]"#
         ),
     );
     put(
         root.path(),
         "hosts/ros.rb",
         r#"use_feature "xray-client"
-use_module "xray", listen: "10.0.0.1", tproxy_port: 5200
+use_module "network/xray", listen: "10.0.0.1", tproxy_port: 5200
 "#,
     );
     let evaluation = evaluate(root.path(), "ros").unwrap();
@@ -410,7 +410,7 @@ fn client_derives_http_port_only_when_socks_is_enabled() {
 }
 
 fn rejects(root: &Path, params: &str, expected: &str) {
-    put(root, HOST, format!("use_module 'xray', {params}\n"));
+    put(root, HOST, format!("use_module 'network/xray', {params}\n"));
     let Err(error) = evaluate(root, "lab") else {
         panic!("{params}: expected evaluation to fail with {expected}");
     };
@@ -479,14 +479,14 @@ fn xray_merges_extra_config_and_cancels_inherited_keys() {
         root,
         "features/routing.rb",
         format!(
-            r#"use_module "xray", {client},
+            r#"use_module "network/xray", {client},
           extra_config: {{routing: {{rules: [{{type: "field", outboundTag: "proxy"}}]}}, log: {{access: "none"}}}}"#
         ),
     );
     put(
         root,
         "features/dns.rb",
-        r#"use_module "xray", extra_config: {dns: {servers: ["1.1.1.1"]}}"#,
+        r#"use_module "network/xray", extra_config: {dns: {servers: ["1.1.1.1"]}}"#,
     );
     let features = "use_feature 'routing'\nuse_feature 'dns'\n";
     put(root, HOST, features);
@@ -497,7 +497,7 @@ fn xray_merges_extra_config_and_cancels_inherited_keys() {
     put(
         root,
         HOST,
-        format!("{features}use_module 'xray', extra_config: {{dns: nil}}"),
+        format!("{features}use_module 'network/xray', extra_config: {{dns: nil}}"),
     );
     let evaluated = evaluate(root, "lab").unwrap();
     assert!(evaluated.inputs.reusable);

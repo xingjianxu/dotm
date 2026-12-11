@@ -27,14 +27,14 @@ fn bundle(root: &Path, code: &str) -> VerifiedBundle {
 fn timesyncd_leaves_unspecified_resources_untouched() {
     let root = TempDir::new().unwrap();
     assert!(
-        bundle(root.path(), "use_module 'builtin/timesyncd'")
+        bundle(root.path(), "use_module 'systemd/timesyncd'")
             .manifest
             .declarations
             .is_empty()
     );
     let disabled = bundle(
         root.path(),
-        "use_module 'builtin/timesyncd', enabled: false",
+        "use_module 'systemd/timesyncd', enabled: false",
     );
     let [unit] = disabled.manifest.declarations.as_slice() else {
         panic!("expected only the disablement declaration");
@@ -52,7 +52,7 @@ fn timesyncd_renders_layered_lists_and_guards_enablement() {
         root.path(),
         r##"
 default_user 'alice'
-use_module 'builtin/timesyncd',
+use_module 'systemd/timesyncd',
            ntp_servers: ['192.0.2.2', '2001:db8::5', '192.0.2.2', 'ntp.example.org'],
            fallback_ntp_servers: 'fallback.example.org',
            enabled: true,
@@ -85,7 +85,7 @@ use_module 'builtin/timesyncd',
     assert_eq!(
         std::str::from_utf8(&built.blobs[blob]).unwrap(),
         concat!(
-            "# Managed by dotm (builtin/timesyncd)\n",
+            "# Managed by dotm (builtin/systemd/timesyncd)\n",
             "[Time]\nNTP=\nNTP=192.0.2.2 2001:db8::5 ntp.example.org\n",
             "FallbackNTP=\nFallbackNTP=fallback.example.org\n",
             "# Extra settings\nPollIntervalMinSec=16\n"
@@ -120,13 +120,13 @@ fn timesyncd_config_only_uses_a_watched_action_and_preserves_omitted_list() {
     let root = TempDir::new().unwrap();
     let built = bundle(
         root.path(),
-        "use_module 'builtin/timesyncd', fallback_ntp_servers: 'ntp.example.org', enabled: nil",
+        "use_module 'systemd/timesyncd', fallback_ntp_servers: 'ntp.example.org', enabled: nil",
     );
     assert_eq!(built.manifest.declarations.len(), 2);
     let content = std::str::from_utf8(built.blobs.values().next().unwrap()).unwrap();
     assert_eq!(
         content,
-        "# Managed by dotm (builtin/timesyncd)\n[Time]\nFallbackNTP=\nFallbackNTP=ntp.example.org\n"
+        "# Managed by dotm (builtin/systemd/timesyncd)\n[Time]\nFallbackNTP=\nFallbackNTP=ntp.example.org\n"
     );
     assert!(
         built
@@ -169,7 +169,7 @@ fn timesyncd_rejects_invalid_addresses_and_escape_hatch_injection() {
     ] {
         host(
             root.path(),
-            &format!("use_module 'builtin/timesyncd', {parameters}"),
+            &format!("use_module 'systemd/timesyncd', {parameters}"),
         );
         let error = evaluate(root.path(), "lab")
             .expect_err(parameters)
@@ -249,7 +249,7 @@ fn timesyncd_restarts_during_activation_and_refresh_only_without_conflicts() {
     let root = TempDir::new().unwrap();
     let built = bundle(
         root.path(),
-        "use_module 'builtin/timesyncd', ntp_servers: 'ntp.example.org'",
+        "use_module 'systemd/timesyncd', ntp_servers: 'ntp.example.org'",
     );
     let action = built
         .manifest
@@ -319,7 +319,7 @@ fn timesyncd_rejects_dns_names_beyond_wire_format_limits() {
     ] {
         host(
             root.path(),
-            &format!("use_module 'builtin/timesyncd', ntp_servers: '{name}'"),
+            &format!("use_module 'systemd/timesyncd', ntp_servers: '{name}'"),
         );
         let error = evaluate(root.path(), "lab")
             .expect_err("overlong hostname should fail to build")

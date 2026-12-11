@@ -87,7 +87,7 @@ dotfiles/
 
 - **主机入口**：`hosts/<名称>.rb` 或 `hosts/<名称>/host.rb`
 - **feature 入口**：`features/<名称>.rb` 或 `features/<名称>/feature.rb`
-- **module 入口**：`modules/<名称>.rb` 或 `modules/<名称>/module.rb`，配套文件放在 `modules/<名称>/`。通过 `use_module "名称"` 启用。
+- **module 入口**：`modules/<名称>.rb` 或 `modules/<名称>/module.rb`，配套文件放在 `modules/<名称>/`。通过 `use_module "@/名称"` 启用。名称可以分层，例如 `@/team/editor`。
 
 需要注意两点：
 1. **同一个名称只能选一种写法**。如果 `hosts/lab.rb` 和 `hosts/lab/host.rb` 同时存在，构建时会报错提醒你只保留一份。

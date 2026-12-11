@@ -61,18 +61,18 @@ use_feature "ops"
 RUBY
 done
 cat > features/dev.rb <<'RUBY'
-use_module "left", email: "build@example.org"
+use_module "@/left", email: "build@example.org"
 RUBY
 cat > features/ops.rb <<'RUBY'
-use_module "right"
+use_module "@/right"
 RUBY
 cat > modules/left.rb <<'RUBY'
 param :email, required: true
-use_module "shared", email: params[:email], editor: "vim", aliases: { st: "status" }
+use_module "@/shared", email: params[:email], editor: "vim", aliases: { st: "status" }
 file "~/module-conflict", content: "left", mode: 0o600
 RUBY
 cat > modules/right/module.rb <<'RUBY'
-use_module "shared", editor: "nvim", aliases: { lg: "log" }
+use_module "@/shared", editor: "nvim", aliases: { lg: "log" }
 file "~/module-conflict", content: "right", mode: 0o600
 RUBY
 cat > modules/shared.rb <<'RUBY'
@@ -93,7 +93,7 @@ grep -F "modules/right/module.rb:1" "$out/parameter-conflict.stderr"
 step 0 host-parameters on_a 'bash -s' <<'GUEST'
 set -euo pipefail
 for host in dotm-control dotm-target; do
-    printf 'use_module "shared", editor: "hx"\n' >> "hosts/$host.rb"
+    printf 'use_module "@/shared", editor: "hx"\n' >> "hosts/$host.rb"
 done
 GUEST
 

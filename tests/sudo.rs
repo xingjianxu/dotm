@@ -15,7 +15,7 @@ use tempfile::TempDir;
 const HOST: &str = "hosts/lab.rb";
 const DIRECTORY: &str = "/etc/sudoers.d";
 const DEFAULT_PATH: &str = "/etc/sudoers.d/50-dotm";
-const HEADER: &str = "# Managed by dotm (builtin/sudo)";
+const HEADER: &str = "# Managed by dotm (builtin/system/sudo)";
 
 fn put(root: &Path, name: &str, bytes: impl AsRef<[u8]>) {
     let path = root.join(name);
@@ -69,7 +69,7 @@ fn sudo_declares_system_paths_package_permissions_and_validator() {
     put(
         root,
         HOST,
-        r#"use_module "builtin/sudo", rules: {wheel: {group: "wheel", nopasswd: true, commands: :all}}"#,
+        r#"use_module "system/sudo", rules: {wheel: {group: "wheel", nopasswd: true, commands: :all}}"#,
     );
     let bundle = build(root);
     assert_eq!(bundle.manifest.format_version, 2);
@@ -101,7 +101,7 @@ fn sudo_declares_system_paths_package_permissions_and_validator() {
     put(
         root,
         HOST,
-        r#"use_module "sudo", dropin: "admin", package: nil, rules: {wheel: {group: "wheel", commands: :all}}"#,
+        r#"use_module "system/sudo", dropin: "admin", package: nil, rules: {wheel: {group: "wheel", commands: :all}}"#,
     );
     let bundle = build(root);
     assert_eq!(bundle.manifest.declarations.len(), 2);
@@ -116,7 +116,7 @@ fn sudo_declares_system_paths_package_permissions_and_validator() {
 }
 
 fn rejects(root: &Path, params: &str, expected: &str) {
-    put(root, HOST, format!("use_module 'sudo', {params}\n"));
+    put(root, HOST, format!("use_module 'system/sudo', {params}\n"));
     let error = evaluate(root, "lab").unwrap_err().to_string();
     assert!(error.contains(expected), "{params}: {error}");
 }
@@ -153,7 +153,7 @@ fn sudo_merges_features_and_applies_host_overrides_in_priority_order() {
     put(
         root,
         "features/first.rb",
-        r#"use_module "sudo",
+        r#"use_module "system/sudo",
           rules: {
             Wheel: {group: "wheel", commands: :all, priority: 40},
             hidden: {user: "alice", commands: :all},
@@ -164,7 +164,7 @@ fn sudo_merges_features_and_applies_host_overrides_in_priority_order() {
     put(
         root,
         "features/second.rb",
-        r#"use_module "builtin/sudo",
+        r#"use_module "system/sudo",
           rules: {
             beta: {user: "beta", commands: :all, priority: 0},
             alpha: {user: "alpha", commands: :all, priority: 70}
@@ -176,7 +176,7 @@ fn sudo_merges_features_and_applies_host_overrides_in_priority_order() {
         root,
         HOST,
         format!(
-            r#"{features}use_module "sudo", package: nil,
+            r#"{features}use_module "system/sudo", package: nil,
                  rules: {{Wheel: {{group: "wheel", nopasswd: true, commands: :all}}, hidden: nil}},
                  defaults: {{env_keep: nil, use_pty: false}}"#
         ),
@@ -192,7 +192,7 @@ fn sudo_merges_features_and_applies_host_overrides_in_priority_order() {
         root,
         HOST,
         format!(
-            r#"{features}use_module "sudo", package: nil,
+            r#"{features}use_module "system/sudo", package: nil,
                  rules: {{Wheel: nil, hidden: nil, zulu: nil, beta: nil, alpha: nil}},
                  defaults: {{env_keep: nil, use_pty: nil, timestamp_timeout: nil, passwd_tries: nil}}"#
         ),
@@ -210,7 +210,7 @@ fn sudo_renders_defaults_lists_run_as_tags_and_command_arguments() {
     put(
         root,
         HOST,
-        r#"use_module "sudo",
+        r#"use_module "system/sudo",
           defaults: {USE_PTY: true, pwfeedback: false, insults: false, env_keep: ["TERM", "DISPLAY", "TERM"],
                      secure_path: "/usr/local/bin:/usr/bin", passwd_tries: 10, timestamp_timeout: -1},
           rules: {
@@ -232,7 +232,7 @@ fn sudo_renders_defaults_lists_run_as_tags_and_command_arguments() {
     assert_eq!(
         content,
         concat!(
-            "# Managed by dotm (builtin/sudo)\n",
+            "# Managed by dotm (builtin/system/sudo)\n",
             "Defaults env_keep += \"TERM DISPLAY\"\n",
             "Defaults !insults\n",
             "Defaults passwd_tries=10\n",
@@ -259,7 +259,7 @@ fn sudo_renders_single_command_path_or_mapping() {
     put(
         root,
         HOST,
-        r#"use_module "sudo", rules: {
+        r#"use_module "system/sudo", rules: {
           single_path: {user: "alice", commands: "/usr/bin/id"},
           single_mapping: {user: "bob", commands: {path: "/usr/bin/echo", args: ["hello world"]}}
         }"#,
@@ -354,9 +354,9 @@ fn sudo_rejects_invalid_rules_and_defaults() {
 fn sudo_runs_in_system_scope_even_under_for_user() {
     let root = TempDir::new().unwrap();
     for (source, warns) in [
-        ("default_user 'alice'\nuse_module 'sudo'\n", false),
+        ("default_user 'alice'\nuse_module 'system/sudo'\n", false),
         (
-            "default_user 'alice'\nfor_user('bob') { use_module 'sudo' }\n",
+            "default_user 'alice'\nfor_user('bob') { use_module 'system/sudo' }\n",
             true,
         ),
     ] {
@@ -412,7 +412,7 @@ fn sudo_appends_extra_config_and_validates_it_with_visudo() {
             root,
             HOST,
             format!(
-                "use_module 'sudo', defaults: {{env_keep: 'TERM'}}, rules: {{alice: {{user: 'alice', hosts: :all, commands: :all}}}}, extra_config: {extra}"
+                "use_module 'system/sudo', defaults: {{env_keep: 'TERM'}}, rules: {{alice: {{user: 'alice', hosts: :all, commands: :all}}}}, extra_config: {extra}"
             ),
         );
         assert_eq!(
@@ -452,7 +452,7 @@ fn sudo_invalid_extra_config_preserves_the_original_file() {
     put(
         root,
         HOST,
-        r#"use_module 'sudo', package: nil, extra_config: "alice ALL=(root)""#,
+        r#"use_module 'system/sudo', package: nil, extra_config: "alice ALL=(root)""#,
     );
     let mut bundle = build(root);
     bundle

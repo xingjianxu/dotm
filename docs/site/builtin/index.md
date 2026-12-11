@@ -1,17 +1,8 @@
 <script setup>
 const builtinModules = [
   {
-    name: 'journald',
-    link: '/builtin/modules/journald.html',
-    scope: 'system',
-    pkg: 'Arch 系统基线',
-    pkgSource: 'none',
-    summary: '管理系统日志的持久化、容量上限和保留期。',
-    targets: '/etc/systemd/journald.conf.d/60-dotm-journald.conf · systemd-journald.service',
-  },
-  {
-    name: 'smbd',
-    link: '/builtin/modules/smbd.html',
+    name: 'network/smbd',
+    link: '/builtin/modules/network/smbd.html',
     scope: 'system',
     pkg: 'samba，启用 WSD 时另装 wsdd',
     pkgSource: 'official',
@@ -19,8 +10,8 @@ const builtinModules = [
     targets: '/etc/samba/smb.conf · smb.service',
   },
   {
-    name: 'ssh',
-    link: '/builtin/modules/ssh.html',
+    name: 'network/ssh',
+    link: '/builtin/modules/network/ssh.html',
     scope: 'user',
     pkg: 'openssh',
     pkgSource: 'official',
@@ -28,8 +19,8 @@ const builtinModules = [
     targets: '~/.ssh/config · authorized_keys',
   },
   {
-    name: 'sshd',
-    link: '/builtin/modules/sshd.html',
+    name: 'network/sshd',
+    link: '/builtin/modules/network/sshd.html',
     scope: 'system',
     pkg: 'openssh',
     pkgSource: 'official',
@@ -37,17 +28,17 @@ const builtinModules = [
     targets: '/etc/ssh/sshd_config · sshd.service',
   },
   {
-    name: 'sudo',
-    link: '/builtin/modules/sudo.html',
+    name: 'network/xray',
+    link: '/builtin/modules/network/xray.html',
     scope: 'system',
-    pkg: 'sudo',
-    pkgSource: 'official',
-    summary: '安装 Arch 官方 sudo 软件包，管理 /etc/sudoers.d/50-<dropin> 规则文件，落盘前通过 visudo -cf 校验。',
-    targets: '/etc/sudoers.d/50-<dropin>',
+    pkg: 'xray-bin',
+    pkgSource: 'aur',
+    summary: '部署 VLESS + TCP + Reality 服务端、本机代理客户端或 TPROXY 透明代理网关，管理 JSON、age 凭据与 xray.service。',
+    targets: '/etc/xray/config.json · xray.service',
   },
   {
-    name: 'system',
-    link: '/builtin/modules/system.html',
+    name: 'system/base',
+    link: '/builtin/modules/system/base.html',
     scope: 'system',
     pkg: 'Arch 系统基线',
     pkgSource: 'none',
@@ -55,22 +46,31 @@ const builtinModules = [
     targets: '/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · /etc/vconsole.conf · /etc/hosts · sysctl.d · modules-load.d',
   },
   {
-    name: 'timesyncd',
-    link: '/builtin/modules/timesyncd.html',
+    name: 'system/sudo',
+    link: '/builtin/modules/system/sudo.html',
+    scope: 'system',
+    pkg: 'sudo',
+    pkgSource: 'official',
+    summary: '安装 Arch 官方 sudo 软件包，管理 /etc/sudoers.d/50-<dropin> 规则文件，落盘前通过 visudo -cf 校验。',
+    targets: '/etc/sudoers.d/50-<dropin>',
+  },
+  {
+    name: 'systemd/journald',
+    link: '/builtin/modules/systemd/journald.html',
+    scope: 'system',
+    pkg: 'Arch 系统基线',
+    pkgSource: 'none',
+    summary: '管理系统日志的持久化、容量上限和保留期。',
+    targets: '/etc/systemd/journald.conf.d/60-dotm-journald.conf · systemd-journald.service',
+  },
+  {
+    name: 'systemd/timesyncd',
+    link: '/builtin/modules/systemd/timesyncd.html',
     scope: 'system',
     pkg: 'Arch systemd 基线',
     pkgSource: 'none',
     summary: '管理 NTP 和备用服务器，启用 systemd-timesyncd 前检查其他授时服务。',
     targets: '/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf · systemd-timesyncd.service',
-  },
-  {
-    name: 'xray',
-    link: '/builtin/modules/xray.html',
-    scope: 'system',
-    pkg: 'xray-bin',
-    pkgSource: 'aur',
-    summary: '部署 VLESS + TCP + Reality 服务端、本机代理客户端或 TPROXY 透明代理网关，管理 JSON、age 凭据与 xray.service。',
-    targets: '/etc/xray/config.json · xray.service',
   },
 ]
 </script>
@@ -93,20 +93,20 @@ dotm 随可执行文件内置了一组常用配置单元，你可以像调用自
 用 `use_module` 或 `use_feature` 按名称启用内置配置单元：
 
 ```ruby
-use_module "ssh", identity_file: "~/.ssh/id_ed25519"
-use_module "sshd", ports: [22, 2222]
+use_module "network/ssh", identity_file: "~/.ssh/id_ed25519"
+use_module "network/sshd", ports: [22, 2222]
 ```
 
-1. **本地优先**：调用 `use_module "<名称>"` 时，dotm 会先检查工作区中的 `modules/<名称>.rb` 和 `modules/<名称>/module.rb`（`use_feature` 对应检查 `features/`）。两个标准入口都不存在时，才查找内置定义。
-2. **显式指定内置版本**：工作区存在同名定义时，可加 `builtin/` 前缀指定内置版本，例如 `use_module "builtin/ssh"` 或 `use_feature "builtin/<名称>"`。`builtin/` 后必须恰有一个有效名称。
-3. **短名与前缀名共用实例**：指向同一内置模块的短名与带前缀的名称合并到同一个实例。dotm 按「模块 + 主机 + 目标用户」汇总参数并展开一次。
-4. **稳定的诊断位置**：只有实际引用到的内置单元才会参与求值。构建报错、预览输出、`dotm import` 冲突检查和包清单中都会显示稳定的逻辑路径（例如 `builtin/modules/ssh/module.rb:1`）。
+- 裸名引用内置模块，例如 `use_module "network/ssh"`。
+- `@/` 引用工作区模块。例如 `use_module "@/network/ssh"` 检查 `modules/network/ssh.rb` 和 `modules/network/ssh/module.rb`。两个入口都存在时报错。
+- feature 的裸名优先查找本地定义，`use_feature "builtin/name"` 直接引用内置 feature。
+- 构建错误、预览、导入冲突和包清单显示实际逻辑路径，例如 `builtin/modules/network/ssh/module.rb:1`。
 
 ## 作用域与参数合并
 
 - **固有作用域（`scope`）**：
-  - 声明了 `scope :user` 的内置单元（如 [`ssh`](./modules/ssh.md)）必须在存在目标用户的上下文中调用（例如已设置 `default_user` 或位于 `for_user` 块内）；在系统上下文调用会在构建阶段报错。
-  - 声明了 `scope :system` 的内置单元（如 [`smbd`](./modules/smbd.md)、[`sshd`](./modules/sshd.md)、[`sudo`](./modules/sudo.md)、[`system`](./modules/system.md)、[`timesyncd`](./modules/timesyncd.md)、[`xray`](./modules/xray.md)）会自动在系统作用域求值并合并到该主机的唯一系统实例，在已设置 `default_user` 的主机中可直接调用而无需包裹 `for_system`（若直接写在显式 `for_user` 块内，仍按系统作用域生效并输出 `warning:`）。
+  - 声明了 `scope :user` 的内置单元（如 [`network/ssh`](./modules/network/ssh.md)）必须在存在目标用户的上下文中调用（例如已设置 `default_user` 或位于 `for_user` 块内）；在系统上下文调用会在构建阶段报错。
+  - 声明了 `scope :system` 的内置单元（如 [`network/smbd`](./modules/network/smbd.md)、[`network/sshd`](./modules/network/sshd.md)、[`system/sudo`](./modules/system/sudo.md)、[`system/base`](./modules/system/base.md)、[`systemd/timesyncd`](./modules/systemd/timesyncd.md)、[`network/xray`](./modules/network/xray.md)）会自动在系统作用域求值并合并到该主机的唯一系统实例，在已设置 `default_user` 的主机中可直接调用而无需包裹 `for_system`（若直接写在显式 `for_user` 块内，仍按系统作用域生效并输出 `warning:`）。
 - **参数合并与主机裁决**：多个 `feature` 可以同时调用同一个内置 Module，互补参数会自动合并，支持 `merge: :by_key` 的映射参数会按第一层键合并；存在分歧时可在主机入口 `hosts/<host>.rb` 中再次调用该内置 Module 裁决，或用同键 `nil` 取消继承项。
 
 ## 统一设计与使用约定
@@ -123,24 +123,39 @@ use_module "sshd", ports: [22, 2222]
 
 完整约定与文档编写规则见 [内置配置单元设计与实现原则](https://github.com/xingjianxu/dotm/blob/master/docs/spec/builtin.md)，Core DSL 校验原语见 [构建期校验](../ruby-api.md#core-dsl-helpers)。
 
-## 在本地封装或覆盖内置单元
-
-如果你希望为内置模块统一预置团队默认参数，或附带额外声明，可以在工作区创建同名本地模块，并在其中转发调用 `builtin/<名称>`：
+## 在本地封装内置模块
 
 ```ruby
-# modules/ssh.rb
+# modules/network/ssh.rb
 scope :user
 
 param :hosts, merge: :by_key, default: {}
 param :authorized_keys
 
-use_module "builtin/ssh",
+use_module "network/ssh",
            identity_file: "~/.ssh/id_ed25519",
            hosts: params[:hosts],
            authorized_keys: params[:authorized_keys]
 ```
 
-主机和 feature 随后可直接通过 `use_module "ssh", ...` 调用这个本地封装。
+主机和 feature 用 `use_module "@/network/ssh"` 启用此工作区封装。
+
+## 升级现有模块调用
+
+用旧版本完成待重试的应用。更新工作区中的调用，然后用新版重新构包并预览。
+
+| 旧的内置模块名（含旧 `builtin/` 写法） | 新的内置模块名 |
+| --- | --- |
+| `smbd` | `network/smbd` |
+| `ssh` | `network/ssh` |
+| `sshd` | `network/sshd` |
+| `xray` | `network/xray` |
+| `system` | `system/base` |
+| `sudo` | `system/sudo` |
+| `journald` | `systemd/journald` |
+| `timesyncd` | `systemd/timesyncd` |
+
+原先解析到工作区的调用要加 `@/`，例如把 `use_module "git"` 改为 `use_module "@/git"`。原先同名覆盖的调用也要显式指向工作区，封装内部的调用改用新的内置完整名称。
 
 ## 相关页面
 

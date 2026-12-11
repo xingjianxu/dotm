@@ -43,7 +43,7 @@ fn openssh_client_uses_the_host_identity_or_the_default() {
         root,
         "hosts/lab.rb",
         r#"default_user "alice"
-use_module "builtin/ssh", identity_file: "~/.ssh/default key"
+use_module "network/ssh", identity_file: "~/.ssh/default key"
 use_feature "work"
 use_feature "personal"
 "#,
@@ -51,7 +51,7 @@ use_feature "personal"
     put(
         root,
         "features/work.rb",
-        r#"use_module "ssh", hosts: {
+        r#"use_module "network/ssh", hosts: {
   build: {hostname: "192.0.2.11", user: "ci", port: 2222, identity_file: "~/.ssh/work"},
   "192.0.2.11" => {hostname: "192.0.2.12", identity_file: "~/.ssh/numeric"}
 }
@@ -60,7 +60,7 @@ use_feature "personal"
     put(
         root,
         "features/personal.rb",
-        r#"use_module "builtin/ssh", hosts: {home: {hostname: "home.example.org"}}"#,
+        r#"use_module "network/ssh", hosts: {home: {hostname: "home.example.org"}}"#,
     );
     let result = evaluation(root, "lab");
     assert_eq!(result["inputs"]["reusable"], true);
@@ -85,7 +85,7 @@ use_feature "personal"
     let bytes = STANDARD
         .decode(config["content"]["bytes"].as_str().unwrap())
         .unwrap();
-    assert!(bytes.starts_with(b"# Managed by dotm (builtin/ssh)\nMatch "));
+    assert!(bytes.starts_with(b"# Managed by dotm (builtin/network/ssh)\nMatch "));
     put(root, "ssh_config", bytes);
 
     for (alias, canonicalize, identity, host) in [
@@ -134,7 +134,7 @@ fn openssh_identity_secret_keeps_evaluation_reusable() {
         root,
         "hosts/lab.rb",
         r#"default_user "alice"
-use_module "ssh", identity_file: "~/.ssh/id_dotm", identity_secret: "login"
+use_module "network/ssh", identity_file: "~/.ssh/id_dotm", identity_secret: "login"
 "#,
     );
     let result = dotm::build::evaluate(root, "lab").unwrap();
@@ -162,7 +162,7 @@ fn openssh_modules_manage_plain_public_key_files_and_remain_reusable() {
     put(
         root,
         "hosts/bare.rb",
-        "default_user \"alice\"\nuse_module \"builtin/ssh\"\n",
+        "default_user \"alice\"\nuse_module \"network/ssh\"\n",
     );
     let bare = evaluation(root, "bare");
     assert_eq!(bare["inputs"]["reusable"], true);
@@ -184,7 +184,7 @@ fn openssh_modules_manage_plain_public_key_files_and_remain_reusable() {
     put(
         root,
         "hosts/empty.rb",
-        "default_user \"alice\"\nuse_module \"builtin/ssh\", authorized_keys: []\n",
+        "default_user \"alice\"\nuse_module \"network/ssh\", authorized_keys: []\n",
     );
     let empty = evaluation(root, "empty");
     assert_eq!(empty["inputs"]["reusable"], true);
@@ -234,7 +234,7 @@ fn openssh_modules_manage_plain_public_key_files_and_remain_reusable() {
     put(
         root,
         "features/client-hosts.rb",
-        "use_module \"builtin/ssh\", hosts: {box: {hostname: \"box.example.org\"}}\n",
+        "use_module \"network/ssh\", hosts: {box: {hostname: \"box.example.org\"}}\n",
     );
     for keys in [
         format!("{pub_key:?}"),
@@ -244,7 +244,7 @@ fn openssh_modules_manage_plain_public_key_files_and_remain_reusable() {
             root,
             "hosts/combined.rb",
             format!(
-                "default_user \"alice\"\nuse_feature \"client-hosts\"\nuse_module \"ssh\", authorized_keys: {keys}\nuse_module \"sshd\", authentication: :certificate, trusted_user_ca_keys: {keys}\n"
+                "default_user \"alice\"\nuse_feature \"client-hosts\"\nuse_module \"network/ssh\", authorized_keys: {keys}\nuse_module \"network/sshd\", authentication: :certificate, trusted_user_ca_keys: {keys}\n"
             ),
         );
         let combined = evaluation(root, "combined");
@@ -287,7 +287,7 @@ fn openssh_modules_append_extra_config_and_skip_packages() {
             root,
             "hosts/lab.rb",
             format!(
-                "default_user 'alice'\nuse_module 'ssh', package: nil, extra_config: {ssh}\nuse_module 'sshd', package: nil, ports: 2222, extra_config: {sshd}\n"
+                "default_user 'alice'\nuse_module 'network/ssh', package: nil, extra_config: {ssh}\nuse_module 'network/sshd', package: nil, ports: 2222, extra_config: {sshd}\n"
             ),
         );
         let result = evaluation(root, "lab");
@@ -309,10 +309,10 @@ fn openssh_modules_append_extra_config_and_skip_packages() {
         assert_eq!(entry("~/.ssh")["attributes"]["mode"], 0o700);
         assert_eq!(
             content("~/.ssh/config"),
-            format!("# Managed by dotm (builtin/ssh)\n{ssh_extra}")
+            format!("# Managed by dotm (builtin/network/ssh)\n{ssh_extra}")
         );
         let config = content("/etc/ssh/sshd_config");
-        assert!(config.starts_with("# Managed by dotm (builtin/sshd)\nPort 2222\n"));
+        assert!(config.starts_with("# Managed by dotm (builtin/network/sshd)\nPort 2222\n"));
         assert!(config.ends_with(&format!(
             "AuthorizedKeysFile .ssh/authorized_keys\n{sshd_extra}"
         )));
@@ -343,14 +343,14 @@ fn openssh_client_cancels_inherited_alias_and_appends_extra_config_after_section
     put(
         root,
         "features/client-hosts.rb",
-        r#"use_module "ssh", hosts: {gone: {hostname: "gone.example"}, Keep: {hostname: "keep.example"}}"#,
+        r#"use_module "network/ssh", hosts: {gone: {hostname: "gone.example"}, Keep: {hostname: "keep.example"}}"#,
     );
     put(
         root,
         "hosts/lab.rb",
         r#"default_user "alice"
 use_feature "client-hosts"
-use_module "ssh", hosts: {gone: nil}, extra_config: ["Host *", "  ServerAliveInterval 20"]
+use_module "network/ssh", hosts: {gone: nil}, extra_config: ["Host *", "  ServerAliveInterval 20"]
 "#,
     );
     let result = evaluation(root, "lab");
@@ -365,7 +365,7 @@ use_module "ssh", hosts: {gone: nil}, extra_config: ["Host *", "  ServerAliveInt
         .unwrap();
     assert_eq!(
         String::from_utf8(bytes).unwrap(),
-        "# Managed by dotm (builtin/ssh)\nMatch originalhost keep\n  HostName keep.example\n\nHost *\n  ServerAliveInterval 20\n"
+        "# Managed by dotm (builtin/network/ssh)\nMatch originalhost keep\n  HostName keep.example\n\nHost *\n  ServerAliveInterval 20\n"
     );
 }
 
@@ -374,109 +374,117 @@ fn openssh_modules_reject_wrong_scope_and_invalid_inputs_during_build() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
     for (host, source, diagnostic) in [
-        ("ssh-scope", r#"use_module "ssh""#, "requires a target user"),
+        (
+            "ssh-scope",
+            r#"use_module "network/ssh""#,
+            "requires a target user",
+        ),
         (
             "ssh-scope-location",
-            r#"use_module "builtin/ssh""#,
-            "builtin/modules/ssh/module.rb:1",
+            r#"use_module "network/ssh""#,
+            "builtin/modules/network/ssh/module.rb:1",
         ),
         (
             "keys-scope",
-            r#"use_module "ssh", authorized_keys: []"#,
+            r#"use_module "network/ssh", authorized_keys: []"#,
             "requires a target user",
         ),
         (
             "removed-ssh-client",
-            "default_user \"alice\"\nuse_module \"builtin/ssh-client\"",
+            "default_user \"alice\"\nuse_module \"ssh-client\"",
             "ssh-client",
         ),
         (
             "removed-ssh-authorized-keys",
-            "default_user \"alice\"\nuse_module \"builtin/ssh-authorized-keys\", keys: []",
+            "default_user \"alice\"\nuse_module \"ssh-authorized-keys\", keys: []",
             "ssh-authorized-keys",
         ),
         (
             "legacy-keys-param",
-            "default_user \"alice\"\nuse_module \"builtin/ssh\", keys: []",
+            "default_user \"alice\"\nuse_module \"network/ssh\", keys: []",
             "keys",
         ),
         (
             "reserved-secret-target",
-            "default_user \"alice\"\nuse_module \"builtin/ssh\", identity_file: \"~/.ssh/authorized_keys\", identity_secret: \"login\"",
+            "default_user \"alice\"\nuse_module \"network/ssh\", identity_file: \"~/.ssh/authorized_keys\", identity_secret: \"login\"",
             "private-key file directly under ~/.ssh",
         ),
         (
             "bad-keys-type",
-            "default_user \"alice\"\nuse_module \"ssh\", authorized_keys: \"ssh-ed25519 AAAA\"",
+            "default_user \"alice\"\nuse_module \"network/ssh\", authorized_keys: \"ssh-ed25519 AAAA\"",
             "authorized_keys entry 1 must be a single valid OpenSSH public-key line",
         ),
-        ("port", r#"use_module "sshd", ports: [0]"#, "1..65535"),
+        (
+            "port",
+            r#"use_module "network/sshd", ports: [0]"#,
+            "1..65535",
+        ),
         (
             "port-count",
-            r#"use_module "sshd", ports: [1, 2, 3, 4, 5, 6, 7, 8, 9]"#,
+            r#"use_module "network/sshd", ports: [1, 2, 3, 4, 5, 6, 7, 8, 9]"#,
             "at most 8",
         ),
         (
             "mode",
-            r#"use_module "sshd", authentication: :password"#,
+            r#"use_module "network/sshd", authentication: :password"#,
             "authentication",
         ),
         (
             "ca",
-            r#"use_module "sshd", authentication: :certificate"#,
+            r#"use_module "network/sshd", authentication: :certificate"#,
             "trusted_user_ca_keys",
         ),
         (
             "bad-ca",
-            r#"use_module "sshd", authentication: :certificate, trusted_user_ca_keys: ["ssh-ed25519 AAAA"]"#,
+            r#"use_module "network/sshd", authentication: :certificate, trusted_user_ca_keys: ["ssh-ed25519 AAAA"]"#,
             "valid OpenSSH public-key line",
         ),
         (
             "ca-nil",
-            r#"use_module "sshd", trusted_user_ca_keys: nil"#,
+            r#"use_module "network/sshd", trusted_user_ca_keys: nil"#,
             "trusted_user_ca_keys requires authentication: :certificate",
         ),
         (
             "ca-empty",
-            r#"use_module "sshd", authentication: :public_key, trusted_user_ca_keys: []"#,
+            r#"use_module "network/sshd", authentication: :public_key, trusted_user_ca_keys: []"#,
             "trusted_user_ca_keys requires authentication: :certificate",
         ),
         (
             "ssh-package",
-            "default_user 'alice'\nuse_module 'ssh', package: 'other'\n",
+            "default_user 'alice'\nuse_module 'network/ssh', package: 'other'\n",
             "parameter :package",
         ),
         (
             "sshd-package",
-            "use_module 'sshd', package: 'other'\n",
+            "use_module 'network/sshd', package: 'other'\n",
             "parameter :package",
         ),
         (
             "ssh-extra",
-            "default_user 'alice'\nuse_module 'ssh', extra_config: \"Host *\\r\"\n",
+            "default_user 'alice'\nuse_module 'network/ssh', extra_config: \"Host *\\r\"\n",
             "extra_config contains invalid text or control characters",
         ),
         (
             "sshd-extra",
-            "use_module 'sshd', extra_config: [\"MaxSessions 4\\nPasswordAuthentication yes\"]\n",
+            "use_module 'network/sshd', extra_config: [\"MaxSessions 4\\nPasswordAuthentication yes\"]\n",
             "extra_config entries must be single lines without control characters",
         ),
         (
             "ssh-alias-duplicate",
-            "default_user 'alice'\nuse_module 'ssh', hosts: {Box: nil, 'box' => {hostname: 'box.example'}}\n",
+            "default_user 'alice'\nuse_module 'network/ssh', hosts: {Box: nil, 'box' => {hostname: 'box.example'}}\n",
             "duplicate",
         ),
         (
             "inject",
             r#"default_user "alice"
-use_module "ssh", hosts: {box: {hostname: "example.org\nProxyCommand false"}}
+use_module "network/ssh", hosts: {box: {hostname: "example.org\nProxyCommand false"}}
 "#,
             "hostname",
         ),
         (
             "key-inject",
             r#"default_user "alice"
-use_module "ssh", authorized_keys: ["first\nsecond"]
+use_module "network/ssh", authorized_keys: ["first\nsecond"]
 "#,
             "authorized_keys",
         ),
@@ -505,7 +513,7 @@ fn openssh_authorized_keys_rejects_a_known_hosts_entry() {
         root,
         "hosts/lab.rb",
         format!(
-            "default_user 'alice'\nuse_module 'ssh', authorized_keys: ['box.example.org {}']\n",
+            "default_user 'alice'\nuse_module 'network/ssh', authorized_keys: ['box.example.org {}']\n",
             key.trim_end()
         ),
     );
@@ -811,7 +819,7 @@ fn core_dsl_resolves_parameter_values_and_explicit_presence() {
         root,
         "hosts/lab.rb",
         r#"use_feature "demo", maybe: nil
-use_module "demo", role: :server, entries: {host: true}
+use_module "@/demo", role: :server, entries: {host: true}
 "#,
     );
     let params = r#"param :role, default: :client, values: [:server, :client]
@@ -823,7 +831,7 @@ param :omitted, values: [nil]
         "features/demo.rb",
         format!(
             r#"{params}
-use_module "demo", maybe: nil, role: :other, entries: {{feature: true}}
+use_module "@/demo", maybe: nil, role: :other, entries: {{feature: true}}
 file "/tmp/feature", content: template("params.erb")
 "#
         ),
@@ -876,7 +884,7 @@ file "/tmp/module", content: template("params.erb")
 
     for (kind, host_call) in [
         ("features", "use_feature 'demo'"),
-        ("modules", "use_module 'demo'"),
+        ("modules", "use_module '@/demo'"),
     ] {
         for (parameters, script, expected) in [
             ("", "param :role, values: []", "nonempty array"),
@@ -1630,24 +1638,28 @@ fn import_inspects_a_tree_before_its_first_copy_and_never_reads_payloads() {
 fn modules_merge_diamond_calls_once_per_host_and_user() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    let host = "default_user 'alice'\nuse_feature 'dev'\nuse_feature 'ops'\nuse_module 'leaf', editor: 'hx', aliases: {st: 'host'}\nfor_user('bob') { use_module 'leaf', email: 'bob' }";
+    let host = "default_user 'alice'\nuse_feature 'dev'\nuse_feature 'ops'\nuse_module '@/leaf', editor: 'hx', aliases: {st: 'host'}\nfor_user('bob') { use_module '@/leaf', email: 'bob' }";
     put(root, "hosts/one.rb", host);
     put(
         root,
         "hosts/two.rb",
-        "default_user 'alice'\nuse_module 'leaf', email: 'other'",
+        "default_user 'alice'\nuse_module '@/leaf', email: 'other'",
     );
-    put(root, "features/dev.rb", "use_module 'left', email: 'alice'");
-    put(root, "features/ops.rb", "use_module 'right'");
+    put(
+        root,
+        "features/dev.rb",
+        "use_module '@/left', email: 'alice'",
+    );
+    put(root, "features/ops.rb", "use_module '@/right'");
     put(
         root,
         "modules/left.rb",
-        "param :email, required: true\nuse_module 'leaf', email: params[:email], editor: 'vim', aliases: {st: 'dev'}",
+        "param :email, required: true\nuse_module '@/leaf', email: params[:email], editor: 'vim', aliases: {st: 'dev'}",
     );
     put(
         root,
         "modules/right/module.rb",
-        "use_module('leaf', editor: 'nvim', aliases: {lg: 'ops', st: 'ops'})",
+        "use_module('@/leaf', editor: 'nvim', aliases: {lg: 'ops', st: 'ops'})",
     );
     put(
         root,
@@ -1706,15 +1718,15 @@ fn module_diagnostics_locate_conflicts_and_cycles() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
     put(root, "hosts/lab.rb", "use_feature 'a'\nuse_feature 'b'");
-    put(root, "features/a.rb", "use_module 'leaf', value: 'a'");
-    put(root, "features/b.rb", "use_module 'leaf', value: 'b'");
+    put(root, "features/a.rb", "use_module '@/leaf', value: 'a'");
+    put(root, "features/b.rb", "use_module '@/leaf', value: 'b'");
     put(root, "modules/leaf.rb", "param :value");
     let problem = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
     for expected in ["value", "features/a.rb:1", "features/b.rb:1"] {
         assert!(problem.contains(expected), "{problem}");
     }
-    put(root, "modules/leaf.rb", "use_module 'back'");
-    put(root, "modules/back.rb", "use_module 'leaf'");
+    put(root, "modules/leaf.rb", "use_module '@/back'");
+    put(root, "modules/back.rb", "use_module '@/leaf'");
     let problem = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
     for expected in ["cycle", "modules/leaf.rb:1", "modules/back.rb:1"] {
         assert!(problem.contains(expected), "{problem}");
@@ -1725,10 +1737,10 @@ fn module_diagnostics_locate_conflicts_and_cycles() {
 fn rejects_ambiguous_module_entries_and_invalid_dependency_declarations() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    put(root, "hosts/lab.rb", "use_module 'one'");
+    put(root, "hosts/lab.rb", "use_module '@/one'");
     put(root, "modules/other.rb", "");
     for (source, message) in [
-        ("use_module 'other' if false", "top-level call"),
+        ("use_module '@/other' if false", "top-level call"),
         ("name = 'other'\nuse_module(name)", "literal module name"),
         (
             "param :required, required: true",
@@ -1759,11 +1771,11 @@ fn rejects_ambiguous_module_entries_and_invalid_dependency_declarations() {
 fn nested_modules_resolve_fixed_ruby_string_literals() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    put(root, "hosts/lab.rb", "use_module 'one'");
+    put(root, "hosts/lab.rb", "use_module '@/one'");
     put(root, "modules/leaf.rb", "packages 'test'");
     for source in [
-        r#"self.use_module("le\x61f")"#,
-        r#"use_module(("le" "af"))"#,
+        r#"self.use_module("@/le\x61f")"#,
+        r#"use_module(("@/le" "af"))"#,
     ] {
         put(root, "modules/one.rb", source);
         assert_eq!(
@@ -1980,7 +1992,7 @@ fn unit_scope_normalizes_system_modules_and_features_and_warns_inside_for_user()
     put(
         root,
         "hosts/direct.rb",
-        "default_user \"alice\"\nuse_module \"builtin/sshd\", ports: [22, 2222]\n",
+        "default_user \"alice\"\nuse_module \"network/sshd\", ports: [22, 2222]\n",
     );
     let direct = dotm::build::evaluate(root, "direct").unwrap();
     assert!(
@@ -2021,7 +2033,7 @@ systemd.enable "sys-daemon.service"
         r#"
 scope :user
 param :tag, required: true
-use_module "sys-daemon", tags: { params[:tag] => true }
+use_module "@/sys-daemon", tags: { params[:tag] => true }
 file "~/.config/client.conf", content: "user=#{target_user}\n"
 "#,
     );
@@ -2038,7 +2050,7 @@ systemd.enable "sys-feature.service"
         root,
         "features/user-wrapper.rb",
         r#"
-use_module "sys-daemon", port: 8080, tags: { wrapper: true }
+use_module "@/sys-daemon", port: 8080, tags: { wrapper: true }
 use_feature "sys-feature"
 "#,
     );
@@ -2048,11 +2060,11 @@ use_feature "sys-feature"
         r#"
 default_user "alice"
 use_feature "user-wrapper"
-use_module "user-client", tag: :alice
+use_module "@/user-client", tag: :alice
 for_user "bob" do
-  use_module "user-client", tag: :bob
+  use_module "@/user-client", tag: :bob
 end
-use_module "sys-daemon", port: 8443, tags: { host: true }
+use_module "@/sys-daemon", port: 8443, tags: { host: true }
 "#,
     );
     let merged = dotm::build::evaluate(root, "merged").unwrap();
@@ -2103,10 +2115,10 @@ use_module "sys-daemon", port: 8443, tags: { host: true }
         r#"
 default_user "alice"
 for_user "bob" do
-  use_module "sys-daemon", port: 9090
+  use_module "@/sys-daemon", port: 9090
   use_feature "sys-feature"
   for_system do
-    use_module "sys-daemon", port: 9090
+    use_module "@/sys-daemon", port: 9090
   end
 end
 "#,
@@ -2154,14 +2166,17 @@ fn unit_scope_rejects_invalid_declarations_and_incompatible_dependencies() {
     put(
         root,
         "modules/sys-calls-user.rb",
-        "scope :system\nuse_module 'user-only'\n",
+        "scope :system\nuse_module '@/user-only'\n",
     );
     put(root, "common/part.rb", "scope :system\n");
 
     for (host, files, expected_fragments) in [
         (
             "user-module-in-system",
-            vec![("hosts/user-module-in-system.rb", "use_module 'user-only'\n")],
+            vec![(
+                "hosts/user-module-in-system.rb",
+                "use_module '@/user-only'\n",
+            )],
             vec!["requires a target user", "modules/user-only.rb:1"],
         ),
         (
@@ -2188,7 +2203,7 @@ fn unit_scope_rejects_invalid_declarations_and_incompatible_dependencies() {
             "sys-module-depends-on-user",
             vec![(
                 "hosts/sys-module-depends-on-user.rb",
-                "default_user 'alice'\nuse_module 'sys-calls-user'\n",
+                "default_user 'alice'\nuse_module '@/sys-calls-user'\n",
             )],
             vec![
                 "modules/sys-calls-user.rb:2",
@@ -2212,7 +2227,7 @@ fn unit_scope_rejects_invalid_declarations_and_incompatible_dependencies() {
         (
             "scope-conditional-module",
             vec![
-                ("hosts/scope-conditional-module.rb", "use_module 'bad1'\n"),
+                ("hosts/scope-conditional-module.rb", "use_module '@/bad1'\n"),
                 ("modules/bad1.rb", "scope :system if false\n"),
             ],
             vec!["modules/bad1.rb:1", "top-level call in a module entry"],
@@ -2231,7 +2246,7 @@ fn unit_scope_rejects_invalid_declarations_and_incompatible_dependencies() {
         (
             "scope-duplicate",
             vec![
-                ("hosts/scope-duplicate.rb", "use_module 'bad2'\n"),
+                ("hosts/scope-duplicate.rb", "use_module '@/bad2'\n"),
                 ("modules/bad2.rb", "scope :system\nscope :system\n"),
             ],
             vec!["modules/bad2.rb:2", "duplicate scope declaration"],
@@ -2239,7 +2254,7 @@ fn unit_scope_rejects_invalid_declarations_and_incompatible_dependencies() {
         (
             "scope-bad-value",
             vec![
-                ("hosts/scope-bad-value.rb", "use_module 'bad3'\n"),
+                ("hosts/scope-bad-value.rb", "use_module '@/bad3'\n"),
                 ("modules/bad3.rb", "scope :invalid\n"),
             ],
             vec!["modules/bad3.rb:1", "literal :system or :user"],
@@ -2255,7 +2270,7 @@ fn unit_scope_rejects_invalid_declarations_and_incompatible_dependencies() {
         (
             "scope-dynamic-value",
             vec![
-                ("hosts/scope-dynamic-value.rb", "use_module 'bad4'\n"),
+                ("hosts/scope-dynamic-value.rb", "use_module '@/bad4'\n"),
                 ("modules/bad4.rb", "s = :system\nscope s\n"),
             ],
             vec!["modules/bad4.rb:2", "literal :system or :user"],
@@ -2263,7 +2278,7 @@ fn unit_scope_rejects_invalid_declarations_and_incompatible_dependencies() {
         (
             "scope-with-block",
             vec![
-                ("hosts/scope-with-block.rb", "use_module 'bad5'\n"),
+                ("hosts/scope-with-block.rb", "use_module '@/bad5'\n"),
                 ("modules/bad5.rb", "scope(:system) {}\n"),
             ],
             vec!["modules/bad5.rb:1", "top-level call in a module entry"],
@@ -2280,4 +2295,72 @@ fn unit_scope_rejects_invalid_declarations_and_incompatible_dependencies() {
             );
         }
     }
+}
+
+#[test]
+fn module_names_select_one_source_and_accept_namespaces() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"default_user "alice"
+use_module "network/ssh", identity_file: "/home/alice/.ssh/deploy"
+use_module "@/network/ssh"
+use_module "@/team/tools""#,
+    );
+    put(
+        root,
+        "modules/network/ssh.rb",
+        r#"file "~/.ssh/local", source: "local.txt""#,
+    );
+    put(root, "modules/network/ssh/local.txt", "workspace");
+    put(
+        root,
+        "modules/team/tools/module.rb",
+        r#"file "~/tool", content: "tools""#,
+    );
+    let result = evaluation(root, "lab");
+    let declarations = result["declarations"].as_array().unwrap();
+    for (target, path, name) in [
+        (
+            "~/.ssh/config",
+            "builtin/modules/network/ssh/module.rb",
+            "builtin/network/ssh",
+        ),
+        ("~/.ssh/local", "modules/network/ssh.rb", "network/ssh"),
+        ("~/tool", "modules/team/tools/module.rb", "team/tools"),
+    ] {
+        let declaration = declarations
+            .iter()
+            .find(|decl| decl["arguments"][0] == target)
+            .unwrap();
+        assert_eq!(declaration["source"]["path"], path);
+        assert_eq!(declaration["module_origin"]["name"], name);
+    }
+    for (name, message) in [
+        (
+            "network/ssh/local",
+            "builtin/modules/network/ssh/local/module.rb",
+        ),
+        ("@/network/sshd", "modules/network/sshd.rb"),
+        ("team/tools", "builtin/modules/team/tools/module.rb"),
+        ("builtin/ssh", "invalid module name"),
+        ("@ssh", "invalid module name"),
+        ("@/a//b", "invalid module name"),
+        ("@/a/../b", "invalid module name"),
+        ("@/a/.", "invalid module name"),
+        ("@/a/", "invalid module name"),
+    ] {
+        put(root, "hosts/lab.rb", format!("use_module {name:?}"));
+        let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+    put(root, "hosts/lab.rb", r#"use_module "@/network/ssh""#);
+    put(root, "modules/network/ssh/module.rb", "");
+    let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+    assert!(
+        error.contains("modules/network/ssh.rb and modules/network/ssh/module.rb"),
+        "{error}"
+    );
 }

@@ -76,7 +76,7 @@ dotm config set host lab
 GUEST
 
 on_a 'mkdir hosts features; cat > features/shares.rb' <<'RUBY'
-use_module "builtin/smbd", shares: {
+use_module "network/smbd", shares: {
   team: {path: "/srv/dotm-smbd/team", groups: "dotm-smbd-allowed", writable: true},
   public: {path: "/srv/dotm-smbd/public", access: :guest},
   incoming: {path: "/srv/dotm-smbd/incoming", access: :guest, writable: true}
@@ -86,7 +86,7 @@ RUBY
 write_host() {
     on_a 'cat > hosts/lab.rb' <<RUBY
 use_feature "shares"
-use_module "builtin/smbd", $1
+use_module "network/smbd", $1
 RUBY
 }
 

@@ -119,7 +119,7 @@ grep -qF 'symlink validation failed: cannot start: Permission denied' "$out/b-in
 record 0 b-no-published-link root_guest b 'test ! -L /var/tmp/dotm-system-before/private/inner/alias'
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "builtin/system", timezone: "Dotm/Missing"
+use_module "system/base", timezone: "Dotm/Missing"
 RUBY
 build_bundle invalid-zone
 frame invalid-zone
@@ -130,7 +130,7 @@ record 0 b-original-zone root_guest b "bash -ec 'test ! -L /etc/localtime && tes
 write_config() {
     local swappiness=$1
     on_a 'cat > hosts/lab.rb' <<RUBY
-use_module "builtin/system", hostname: "dotm-system-lab", timezone: "Asia/Shanghai",
+use_module "system/base", hostname: "dotm-system-lab", timezone: "Asia/Shanghai",
   sysctl: { "vm.swappiness" => $swappiness },
   extra_config: "; optional kernel setting\nvm.dirty_background_ratio = 7\n-vm.dotm_optional_missing = 1"
 RUBY
@@ -219,7 +219,7 @@ printf 'net.ipv4.conf.all.log_martians = %s\n' "$((1 - value))" >> "$1"
 GUEST
 record 0 b-before-directory-key root_guest b 'sysctl -n net.ipv4.conf.all.log_martians'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "system", hostname: "dotm-system-lab", timezone: "Asia/Shanghai",
+use_module "system/base", hostname: "dotm-system-lab", timezone: "Asia/Shanghai",
   sysctl: { "net.ipv4.conf" => 1 }
 RUBY
 build_bundle directory-key
@@ -312,7 +312,7 @@ done
 record 0 b-vga root_guest b 'test -c /dev/tty1'
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "system", locale: {lang: "qq_ZZ.UTF-8"}
+use_module "system/base", locale: {lang: "qq_ZZ.UTF-8"}
 RUBY
 build_bundle unavailable-locale
 frame unavailable-locale
@@ -321,7 +321,7 @@ grep -qF 'Locale is unavailable' "$out/b-unavailable-locale.stdout"
 record 0 b-original-locale root_guest b 'cmp /etc/locale.conf /var/tmp/dotm-system-before/locale.conf && test ! -e /etc/locale.conf.bak'
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "system", vconsole: {font: "README.eurlatgr"}
+use_module "system/base", vconsole: {font: "README.eurlatgr"}
 RUBY
 build_bundle unavailable-font
 frame unavailable-font
@@ -336,7 +336,7 @@ cp eurlatgr.psfu.gz dotm-font-priority.psf.gz
 printf 'invalid font contents\n' | gzip -c > dotm-font-priority.psfu.gz
 GUEST
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "system", vconsole: {font: "dotm-font-priority"}
+use_module "system/base", vconsole: {font: "dotm-font-priority"}
 RUBY
 build_bundle invalid-priority-font
 frame invalid-priority-font
@@ -353,7 +353,7 @@ GUEST
 write_baseline_config() {
     local other_locale=${1-}
     on_a 'cat > hosts/lab.rb' <<RUBY
-use_module "builtin/system",
+use_module "system/base",
   locale: {lang: "de_DE.UTF-8", lc_time: "en_US.UTF-8"},
   locale_gen: ["de_DE.UTF-8", "en_US.UTF-8"$other_locale],
   vconsole: {keymap: "de-latin1", font: "eurlatgr"},

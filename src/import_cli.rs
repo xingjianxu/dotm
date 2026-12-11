@@ -191,7 +191,6 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         ));
     }
     let mut managed = Managed::open(&workspace, &entry_path)?;
-    managed::ensure_parents(&workspace, &workspace.join(&resources), false)?;
 
     let source_host = config::effective_host(&settings.machine, &StatePaths::default())?.name;
     let mut evaluations = evaluate(
@@ -201,6 +200,9 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         &options,
         &mut io::stderr().lock(),
     )?;
+    let (owner, resources) =
+        destination::resolve_module_destination(&workspace, entry, owner, resources, &evaluations)?;
+    managed::ensure_parents(&workspace, &workspace.join(&resources), false)?;
     let reader = Reader { sudo: options.sudo };
     let path = if options.source == "~" || options.source.starts_with("~/") {
         options.source.to_owned()
@@ -725,7 +727,8 @@ impl<'a> Plan<'a> {
 
     fn check_name(&self, path: &Path) -> Result<(), Error> {
         let companion = self.resources.join(path);
-        let reserved = destination::reserved_companion(&companion);
+        let reserved =
+            destination::reserved_companion(self.managed.workspace(), &companion, self.owner);
         if source::safe_relative(path).is_none() || reserved {
             return Err(Error::conflict(format!(
                 "{}: reserved or invalid source name. Choose another name with --as",

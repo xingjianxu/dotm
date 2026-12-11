@@ -613,7 +613,7 @@ module Dotm
     end
 
     def resolve(name, site)
-      @evaluation.unit_entry(name, "modules", "module")
+      @evaluation.module_entry(name)
     rescue EvaluationError => error
       raise EvaluationError, "#{location(site)}: #{error.message}"
     end
@@ -668,6 +668,7 @@ module Dotm
       @initial_user = user
       @initial_calls = feature ? [{name: feature, site: {path: entry_path, line: 1}, order: 0}] : []
       @active_features = {}
+      @workspace_includes = {}
       @unit_entries = {}
       @unit_analyses = {}
       @builtin_root = File.realpath(builtin_root) unless builtin_root.empty?
@@ -702,6 +703,10 @@ module Dotm
         default_user: default_user,
         declarations: @declarations,
         active_features: @active_features.keys,
+        workspace_module_entries: @inspect_imports ? @unit_entries.values.filter_map { |entry|
+          entry.path if entry.path.start_with?("modules/")
+        } : [],
+        workspace_includes: @workspace_includes.keys,
         authorizations: @authorizations,
         inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort,
           builtin_definitions: @builtin_definitions, reusable: reusable}
@@ -720,43 +725,79 @@ module Dotm
       @reusable = false
     end
 
-    def feature_entry(name)
-      entry = unit_entry(name, "features", "feature")
-      @active_features[entry.name] = true
-      entry
-    end
-
-    def unit_entry(request, collection, kind)
+    def feature_entry(request)
       explicit = String === request && request.start_with?("builtin/")
       name = explicit ? request.delete_prefix("builtin/") : request
       unless String === name && !name.empty? && !name.include?("/") &&
           !name.include?("\0") && ![".", ".."].include?(name)
-        raise EvaluationError, "invalid #{kind} name: #{request.inspect}"
+        raise EvaluationError, "invalid feature name: #{request.inspect}"
       end
 
-      key = [collection, request.dup.freeze]
-      @unit_entries[key] ||= resolve_entry(name, collection, kind, explicit)
+      key = ["features", request.dup.freeze]
+      entry = @unit_entries[key] ||= begin
+        resources = "features/#{name}"
+        candidates = entry_paths(resources, "feature")
+        local = workspace_entry(name, resources, "feature", candidates) unless explicit
+        local || builtin_entry(name, resources, "feature", explicit ? request : name,
+          workspace_paths: explicit ? [] : candidates)
+      end
+      @active_features[entry.name] = true
+      entry
     end
 
-    def resolve_entry(name, collection, kind, explicit)
-      resources = "#{collection}/#{name}"
-      candidates = ["#{resources}.rb", "#{resources}/#{kind}.rb"]
-      unless explicit
-        present = candidates.select { |path| present?(path) }
-        if present.size == 2
-          raise EvaluationError, "two entries for #{kind} #{name.inspect}: #{candidates.join(' and ')}"
-        end
-        return Entry.new(present.first, resources, name.dup.freeze, false) unless present.empty?
+    def module_entry(request)
+      local = String === request && request.start_with?("@/")
+      name = local ? request.delete_prefix("@/") : request
+      segments = name.split("/", -1) if String === name
+      unless segments && !segments.empty? && !name.start_with?("@") &&
+          segments.first != "builtin" && !name.include?("\0") &&
+          segments.none? { |segment| ["", ".", ".."].include?(segment) }
+        raise EvaluationError, "invalid module name: #{request.inspect}"
       end
 
-      entry = "builtin/#{candidates.last}"
+      key = ["modules", request.dup.freeze]
+      @unit_entries[key] ||= begin
+        resources = "modules/#{name}"
+        candidates = entry_paths(resources, "module")
+        if local
+          prefix = "modules"
+          segments[0...-1].each do |segment|
+            prefix = "#{prefix}/#{segment}"
+            parent = entry_paths(prefix, "module").find { |path| present?(path) }
+            if parent
+              raise EvaluationError, "module #{request.inspect} is inside the module at #{parent}"
+            end
+          end
+          workspace_entry(name, resources, "module", candidates) ||
+            raise(EvaluationError, "no workspace module #{request.inspect}; checked #{candidates.join(' and ')}")
+        else
+          builtin_entry(name, resources, "module", request)
+        end
+      end
+    end
+
+    def entry_paths(resources, kind)
+      ["#{resources}.rb", "#{resources}/#{kind}.rb"]
+    end
+
+    def workspace_entry(name, resources, kind, candidates)
+      present = candidates.select { |path| present?(path) }
+      if present.size == 2
+        raise EvaluationError, "two entries for #{kind} #{name.inspect}: #{candidates.join(' and ')}"
+      end
+      Entry.new(present.first, resources, name.dup.freeze, false) unless present.empty?
+    end
+
+    def builtin_entry(name, resources, kind, request, workspace_paths: [])
+      entry = "builtin/#{resources}/#{kind}.rb"
       digest = @builtin_index[entry]
       @builtin_definitions[entry] = digest
       if digest
         return Entry.new(entry, "builtin/#{resources}", "builtin/#{name}".freeze, true)
       end
-      checked = explicit ? entry : [*candidates, entry].join(" and ")
-      raise EvaluationError, "no #{kind} #{(explicit ? "builtin/#{name}" : name).inspect}; checked #{checked}"
+      checked = [*workspace_paths, entry]
+      label = kind == "module" ? "built-in module" : kind
+      raise EvaluationError, "no #{label} #{request.inspect}; checked #{checked.join(' and ')}"
     end
 
     def builtin_location?(path)
@@ -791,13 +832,14 @@ module Dotm
       raise EvaluationError, "cannot check #{path}: #{error.message}"
     end
 
-    def read(path, builtin: false)
+    def read(path, builtin_resources: nil)
+      builtin = !builtin_resources.nil?
       @file_bytes.fetch([builtin, path]) do
         absolute = physical_path(path, builtin)
         if builtin
           # A direct read through a link must stay inside the definition whose
           # digest is tracked. Recursive sources keep the link text instead.
-          definition = physical_path(path.split("/").first(3).join("/"), true)
+          definition = physical_path(builtin_resources, true)
           unless File.realpath(absolute).start_with?("#{definition}/")
             raise EvaluationError, "input link leaves #{logical_path(definition)}: #{path}"
           end
@@ -812,8 +854,8 @@ module Dotm
       end
     end
 
-    def source_bytes(path, builtin:)
-      @inspect_imports ? "".b : read(path, builtin: builtin)
+    def source_bytes(path, builtin_resources:)
+      @inspect_imports ? "".b : read(path, builtin_resources: builtin_resources)
     end
 
     def resource_path(resources, name)
@@ -828,6 +870,12 @@ module Dotm
       end
 
       absolute.delete_prefix("#{@workspace}/")
+    end
+
+    def workspace_include(name)
+      path = workspace_path(name)
+      @workspace_includes[path] = true if @inspect_imports
+      path
     end
 
     def workspace_path(name)
@@ -908,7 +956,7 @@ module Dotm
     private
 
     def analyze_unit(entry, kind)
-      source = read(entry.path, builtin: entry.builtin).dup.force_encoding(Encoding::UTF_8)
+      source = read(entry.path, builtin_resources: (entry.resources if entry.builtin)).dup.force_encoding(Encoding::UTF_8)
       ast = Ripper.sexp(source, entry.path)
       unless ast
         RubyVM::InstructionSequence.compile(source, entry.path)
@@ -1886,7 +1934,7 @@ module Dotm
       resolved = if @entry.builtin
         @evaluation.resource_path(@entry.resources, path)
       else
-        @evaluation.workspace_path(path)
+        @evaluation.workspace_include(path)
       end
       if @include_stack.include?(resolved)
         cycle = @include_stack.drop(@include_stack.index(resolved)) + [resolved]
@@ -2068,7 +2116,7 @@ module Dotm
       body = if !source.equal?(UNSET)
         resource, priority = priority_value(source)
         resource = @evaluation.resource_path(source_directory, resource)
-        file_content(@evaluation.source_bytes(resource, builtin: @entry.builtin), {kind: "source", path: resource}, priority)
+        file_content(@evaluation.source_bytes(resource, builtin_resources: (@entry.resources if @entry.builtin)), {kind: "source", path: resource}, priority)
       elsif !content.equal?(UNSET)
         value, priority = priority_value(content)
         if OpaqueContent === value
@@ -2136,7 +2184,7 @@ module Dotm
 
     def template(name, **locals)
       path = @evaluation.resource_path(source_directory, name)
-      erb = TemplateERB.new(@evaluation.read(path, builtin: @entry.builtin).dup.force_encoding(Encoding::UTF_8))
+      erb = TemplateERB.new(@evaluation.read(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8))
       erb.filename = path
       context = TemplateContext.new(self, locals)
       template_binding = ::Kernel.instance_method(:instance_variable_get).bind_call(context, :@template_binding)
@@ -2529,7 +2577,7 @@ module Dotm
     end
 
     def evaluate_file(path)
-      code = @evaluation.read(path, builtin: @entry.builtin).dup.force_encoding(Encoding::UTF_8)
+      code = @evaluation.read(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8)
       instance_eval(code, path, 1)
     end
 
@@ -2576,8 +2624,9 @@ module Dotm
 
     def source_directory
       path = source_location[:path]
+      return @entry.resources if path == @entry.path
       if @entry.builtin
-        return @entry.resources if path == @entry.path || !path.end_with?(".rb")
+        return @entry.resources unless path.end_with?(".rb")
         return File.dirname(path)
       end
 

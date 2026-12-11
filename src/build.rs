@@ -27,6 +27,10 @@ pub struct Evaluation {
     pub declarations: Vec<Declaration>,
     #[serde(default)]
     pub active_features: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub workspace_module_entries: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub workspace_includes: Vec<String>,
     pub inputs: Inputs,
     #[serde(skip_serializing)]
     pub(crate) authorizations: Authorizations,
@@ -291,6 +295,12 @@ pub fn find_module_entry(workspace: &Path, name: &str) -> Result<HostEntry, Buil
     find_entry(workspace, name, "modules", "module")
 }
 
+fn valid_module_name(name: &str) -> bool {
+    !name.starts_with('@')
+        && name.split('/').next() != Some("builtin")
+        && name.split('/').all(valid_host_name)
+}
+
 fn find_entry(
     workspace: &Path,
     host: &str,
@@ -303,7 +313,12 @@ fn find_entry(
         diagnostic,
         logs: Vec::new(),
     };
-    if !valid_host_name(host) {
+    let valid = if kind == "module" {
+        valid_module_name(host)
+    } else {
+        valid_host_name(host)
+    };
+    if !valid {
         return Err(error(
             BuildErrorKind::InvalidHostName,
             format!("invalid logical {kind} name"),
@@ -320,6 +335,23 @@ fn find_entry(
             format!("cannot check {path}: {cause}"),
         )),
     };
+
+    if kind == "module" {
+        for (index, _) in host.match_indices('/') {
+            let parent = &host[..index];
+            for entry in [
+                format!("{collection}/{parent}.rb"),
+                format!("{collection}/{parent}/module.rb"),
+            ] {
+                if exists(&entry)? {
+                    return Err(error(
+                        BuildErrorKind::InvalidHostName,
+                        format!("module {host:?} is inside the module at {entry}"),
+                    ));
+                }
+            }
+        }
+    }
 
     match (exists(&flat)?, exists(&nested)?) {
         (true, false) => Ok(HostEntry {

@@ -1,7 +1,9 @@
+use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::{Error, managed, source};
-use dotm::build::{self, BuildErrorKind};
+use dotm::build::{self, BuildErrorKind, Evaluation};
 
 #[derive(Clone, Copy)]
 pub(super) enum Owner<'a> {
@@ -54,32 +56,41 @@ pub(super) fn classify<'a>(
     entry: &'a Path,
 ) -> Result<(Option<Owner<'a>>, PathBuf), Error> {
     let parent = entry.parent().expect("Ruby destination parent");
-    let parts: Vec<_> = source::utf8(entry)?.split('/').collect();
-    let (collection, name, standard) = match parts.as_slice() {
-        [c @ ("hosts" | "features" | "modules"), file] => {
-            (*c, file.strip_suffix(".rb").unwrap(), true)
-        }
-        [c @ ("hosts" | "features" | "modules"), name, tail @ ..] => (
-            *c,
-            *name,
-            matches!(
-                (*c, tail),
-                ("hosts", ["host.rb"]) | ("features", ["feature.rb"]) | ("modules", ["module.rb"])
-            ),
-        ),
-        _ => return Ok((None, parent.to_owned())),
-    };
-    let (owner, found) = match collection {
-        "hosts" => (Owner::Host(name), build::find_host_entry(workspace, name)),
-        "features" => (
-            Owner::Feature(name),
-            build::find_feature_entry(workspace, name),
-        ),
-        "modules" => (
+    let path = source::utf8(entry)?;
+    let parts: Vec<_> = path.split('/').collect();
+    let (owner, standard, found) = if let Some(tail) = path.strip_prefix("modules/") {
+        let (name, standard) = module_owner(workspace, tail)?;
+        (
             Owner::Module(name),
+            standard,
             build::find_module_entry(workspace, name),
-        ),
-        _ => unreachable!(),
+        )
+    } else {
+        let (collection, name, standard) = match parts.as_slice() {
+            [c @ ("hosts" | "features"), file] => (*c, file.strip_suffix(".rb").unwrap(), true),
+            [c @ ("hosts" | "features"), name, tail @ ..] => (
+                *c,
+                *name,
+                matches!(
+                    (*c, tail),
+                    ("hosts", ["host.rb"]) | ("features", ["feature.rb"])
+                ),
+            ),
+            _ => return Ok((None, parent.to_owned())),
+        };
+        match collection {
+            "hosts" => (
+                Owner::Host(name),
+                standard,
+                build::find_host_entry(workspace, name),
+            ),
+            "features" => (
+                Owner::Feature(name),
+                standard,
+                build::find_feature_entry(workspace, name),
+            ),
+            _ => unreachable!(),
+        }
     };
     match found {
         Ok(found) if standard && Path::new(&found.path) != entry => {
@@ -108,19 +119,127 @@ pub(super) fn classify<'a>(
     Ok((Some(owner), resources))
 }
 
+pub(super) fn resolve_module_destination<'a>(
+    workspace: &Path,
+    entry: &str,
+    owner: Option<Owner<'a>>,
+    resources: PathBuf,
+    evaluations: &[Evaluation],
+) -> Result<(Option<Owner<'a>>, PathBuf), Error> {
+    let Some(module @ Owner::Module(_)) = owner else {
+        return Ok((owner, resources));
+    };
+    if resources != module.resource_dir() {
+        return Ok((owner, resources));
+    }
+
+    let path = Path::new(entry);
+    let parent = path.parent().expect("Ruby destination parent");
+    let modules = evaluations
+        .iter()
+        .flat_map(|evaluation| &evaluation.workspace_module_entries);
+    if parent != Path::new("modules")
+        && resources != parent
+        && evaluations
+            .iter()
+            .flat_map(|evaluation| &evaluation.workspace_includes)
+            .any(|include| include == entry)
+    {
+        if modules.clone().any(|module| module == entry) {
+            return Err(Error::conflict(format!(
+                "{entry}: used as both a module entry and an included file with different resource directories"
+            )));
+        }
+        return Ok((None, parent.to_owned()));
+    }
+
+    if fs::symlink_metadata(workspace.join(path))
+        .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+    {
+        let child = modules
+            .map(PathBuf::from)
+            .find(|child| child != path && child.starts_with(&resources));
+        let child = match child {
+            Some(child) => Some(child),
+            None => namespace_child(workspace, &resources)?,
+        };
+        if let Some(child) = child {
+            return Err(Error::conflict(format!(
+                "{entry}: creating a module here would hide the module at {}",
+                child.display()
+            )));
+        }
+    }
+    Ok((owner, resources))
+}
+
+fn namespace_child(workspace: &Path, directory: &Path) -> io::Result<Option<PathBuf>> {
+    let path = workspace.join(directory);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let child = directory.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            if let Some(path) = namespace_child(workspace, &child)? {
+                return Ok(Some(path));
+            }
+        } else if child.extension().is_some_and(|ext| ext == "rb") {
+            return Ok(Some(child));
+        }
+    }
+    Ok(None)
+}
+
+fn module_owner<'a>(workspace: &Path, tail: &'a str) -> Result<(&'a str, bool), Error> {
+    let name = tail
+        .strip_suffix("/module.rb")
+        .unwrap_or_else(|| tail.strip_suffix(".rb").unwrap());
+    for (index, _) in name.match_indices('/') {
+        let ancestor = &name[..index];
+        match build::find_module_entry(workspace, ancestor) {
+            Ok(_) => return Ok((ancestor, false)),
+            Err(error) if error.kind == BuildErrorKind::MissingHostEntry => {}
+            Err(error) if error.kind == BuildErrorKind::DuplicateHostEntry => {
+                return Err(Error::conflict(error.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok((name, true))
+}
+
 /// Data must not occupy a path the workspace interprets as configuration or
 /// encrypted material, regardless of which declaration file requested it.
-pub(super) fn reserved_companion(path: &Path) -> bool {
+pub(super) fn reserved_companion(workspace: &Path, path: &Path, owner: Option<Owner<'_>>) -> bool {
     let parts: Vec<_> = path.iter().filter_map(|p| p.to_str()).collect();
     parts.contains(&".git")
         || match parts.as_slice() {
             ["hosts.rb", ..] | ["hosts", _, "secrets", ..] => true,
-            ["hosts" | "features" | "modules", name, ..] if name.ends_with(".rb") => true,
-            ["hosts", _, "host.rb", ..]
-            | ["features", _, "feature.rb", ..]
-            | ["modules", _, "module.rb", ..] => true,
+            ["modules", ..] => reserved_module_companion(workspace, path, owner),
+            ["hosts" | "features", name, ..] if name.ends_with(".rb") => true,
+            ["hosts", _, "host.rb", ..] | ["features", _, "feature.rb", ..] => true,
             _ => false,
         }
+}
+
+fn reserved_module_companion(workspace: &Path, path: &Path, owner: Option<Owner<'_>>) -> bool {
+    if let Some(owner @ Owner::Module(_)) = owner
+        && let Ok(resource) = path.strip_prefix(owner.resource_dir())
+    {
+        return resource.starts_with("module.rb");
+    }
+    path.ancestors()
+        .filter_map(|prefix| prefix.strip_prefix("modules").ok()?.to_str())
+        .filter(|prefix| prefix.ends_with(".rb"))
+        .any(|prefix| match module_owner(workspace, prefix) {
+            Ok((_, standard)) => standard,
+            Err(_) => true,
+        })
 }
 
 /// Resolve a handwritten source with the same lexical path rules as the Ruby

@@ -94,14 +94,16 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
     }
     assert_eq!(info(build(root, home.path(), true)).sha256, first.sha256);
 
-    // Older evaluators did not track recursive directory inputs.
+    // Old indices predate recursive input tracking or the new module source rules.
     let index_path = cache_path.join("index.json");
-    let mut old_index: serde_json::Value =
-        serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
-    old_index["version"] = 2.into();
-    fs::write(&index_path, serde_json::to_vec(&old_index).unwrap()).unwrap();
-    assert!(!build(root, home.path(), true).status.success());
-    assert_eq!(info(build(root, home.path(), false)).sha256, first.sha256);
+    for version in [2, 5] {
+        let mut old_index: serde_json::Value =
+            serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+        old_index["version"] = version.into();
+        fs::write(&index_path, serde_json::to_vec(&old_index).unwrap()).unwrap();
+        assert!(!build(root, home.path(), true).status.success());
+        assert_eq!(info(build(root, home.path(), false)).sha256, first.sha256);
+    }
 
     let mut previous = first;
     for latest in ["other", "third"] {

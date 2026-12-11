@@ -89,11 +89,11 @@ public_key=$(awk -F ': ' '$1 ~ /^(Public ?[Kk]ey|Password( \([Pp]ublic ?[Kk]ey\)
 
 cat > hosts/lab.rb <<'RUBY'
 age_key
-use_module "builtin/xray", role: :server, uuid_secret: "xray.uuid", private_key_secret: "xray.private_key"
+use_module "network/xray", role: :server, uuid_secret: "xray.uuid", private_key_secret: "xray.private_key"
 RUBY
 cat > hosts/client.rb <<RUBY
 age_key
-use_module "xray", role: :client, server: "$server", uuid_secret: "xray.uuid", public_key_secret: "xray.public_key",
+use_module "network/xray", role: :client, server: "$server", uuid_secret: "xray.uuid", public_key_secret: "xray.public_key",
   log_level: :warning, extra_config: {stats: {}, log: {dnsLog: false}}
 RUBY
 printf '%s\r\n' "$uuid" | dotm secret set --host lab --system xray.uuid
@@ -206,7 +206,7 @@ runuser -u runner -- bash -s <<'RUNNER' || status=$?
 set -euo pipefail
 cp hosts/client.rb client.rb.valid
 cat >> hosts/client.rb <<'RUBY'
-use_module "xray", extra_config: {routing: {rules: "dotm-invalid"}}
+use_module "network/xray", extra_config: {routing: {rules: "dotm-invalid"}}
 RUBY
 dotm apply --sudo --json > client.invalid 2> client.invalid.err
 RUNNER
@@ -271,7 +271,7 @@ record b-http-stop root_guest b "bash -c 'systemctl stop \"$probe_unit\" && ip a
 probe_unit=
 probe_addr_added=
 
-record a-tproxy-apply on_a 'echo '\''use_module "xray", tproxy_port: 5200, tproxy_network: :tcp_udp'\'' >> hosts/client.rb && dotm apply --sudo --json'
+record a-tproxy-apply on_a 'echo '\''use_module "network/xray", tproxy_port: 5200, tproxy_network: :tcp_udp'\'' >> hosts/client.rb && dotm apply --sudo --json'
 record a-tproxy-listeners root_guest a 'bash -s' <<'GUEST'
 set -euo pipefail
 ruby --disable-gems -rjson -e '
