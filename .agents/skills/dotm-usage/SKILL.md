@@ -1,0 +1,37 @@
+---
+name: dotm-usage
+description: Use when operating dotm to configure an Arch Linux host, author or troubleshoot a dotm Ruby DSL workspace, use built-in modules, preview changes, or deploy over SSH. 适用于用 dotm 编写配置、预览和部署。
+---
+
+# Using dotm
+
+## Locate the configuration and target
+
+Work from the user's dotm configuration workspace. Check `dotm --version` and `dotm --help` for the installed CLI. The initiator needs Ruby 3.2+ with ERB. A dedicated Arch target receives the built bundle over SSH and needs dotm and OpenSSH, with no Ruby or workspace checkout required. [Installation and deployment](https://xingjianxu.github.io/dotm/usage.html)
+
+Run commands from the configuration root. Inspect the existing host entry, either `hosts/<name>.rb` or `hosts/<name>/host.rb`, and preserve its convention. Confirm the logical host and, for user-scoped resources, the target account. `dotm config` shows effective local settings when workspace or host selection is unclear. For local `plan` and `apply`, omit `--host`. Passing `--host <name>` to either command always uses SSH, even when that name matches the local host. [Workspace layout and host selection](https://xingjianxu.github.io/dotm/usage.html)
+
+## Write the Ruby declaration
+
+Start with the existing host and its shared units. Check the built-in catalog for a matching module and open that module's page for its scope, exact parameters and types, managed resources, and withdrawal behavior. Call built-ins as `use_module "namespace/name", ...` and workspace modules as `use_module "@/name", ...`. Edit an existing call when it already manages the resource. [Built-in configuration units](https://xingjianxu.github.io/dotm/builtin/)
+
+For plain text, read the catalog source and fetch the matching module spec by appending its name and `.md` to `https://raw.githubusercontent.com/xingjianxu/dotm/master/docs/spec/`. [Catalog source](https://raw.githubusercontent.com/xingjianxu/dotm/master/docs/site/builtin/index.md)
+
+For custom resources, look up the declaration and its scope in the Ruby DSL. This minimal host entry manages a file in the home directory of the target account `alice`.
+
+```ruby
+default_user "alice"
+file "~/dotm-demo.conf", content: "managed by dotm\n", mode: 0o600
+```
+
+- New workspace or reusable declarations. [Quickstart](https://xingjianxu.github.io/dotm/quickstart.html) · [Ruby DSL](https://xingjianxu.github.io/dotm/ruby-api.html) · [Examples](https://xingjianxu.github.io/dotm/examples.html)
+- Existing files to migrate or secrets to manage. [Import](https://xingjianxu.github.io/dotm/import.html) · [Sensitive configuration](https://xingjianxu.github.io/dotm/secrets.html)
+
+## Build, preview, and deploy
+
+- For an offline check, run `dotm build --host <name>` or `dotm build` for the local host selection. `build --host` selects a configuration without connecting. A successful build validates Ruby evaluation and bundle creation. Use `plan` for checks against live target state.
+- For a remote preview, run `dotm plan --host <name> --json`. For a local preview, run `dotm plan --json`. Use `--sudo` when the preview needs privileged access and the task authorizes it. Exit code `3` indicates an incomplete preview. Use the host's `incomplete_reasons` to diagnose it.
+- Report each host's `changes`, `actions`, `delete_candidates`, and any `incomplete_reasons` or `errors`. Read the per-host `status` and `exit_code` as well as the command's exit status. Exit code `0` means the preview completed, including when changes are pending. JSON goes to stdout and diagnostics to stderr.
+- For a preview request, stop at `plan`. When deployment is part of the user's request, run `dotm apply --json` with the same target selection and required privileges after reviewing the preview. `apply` recomputes the plan on the target. Then preview again to check the resulting state and report any pending withdrawal decisions.
+
+[Command-line reference](https://xingjianxu.github.io/dotm/cli.html) · [JSON and exit-code contract](https://github.com/xingjianxu/dotm/blob/master/docs/spec/cli.md#exit-codes) · [Troubleshooting](https://xingjianxu.github.io/dotm/troubleshooting.html)

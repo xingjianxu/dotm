@@ -4,6 +4,10 @@
 
 如果你只想先用 5 分钟跑通一个最小例子，建议先看 [快速上手](./quickstart.md)。
 
+## 为 Agent 安装 dotm 使用 Skill
+
+<!--@include: ../../README.md#dotm-usage-->
+
 ## 环境要求与安装
 
 根据机器承担的角色不同，需要准备的软件也不一样：

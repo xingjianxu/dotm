@@ -12,6 +12,18 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 
 内置模块文档 · [`network/smbd`](docs/spec/network/smbd.md) · [`network/ssh`](docs/spec/network/ssh.md) · [`network/sshd`](docs/spec/network/sshd.md) · [`network/xray`](docs/spec/network/xray.md) · [`system/base`](docs/spec/system/base.md) · [`system/sudo`](docs/spec/system/sudo.md) · [`systemd/journald`](docs/spec/systemd/journald.md) · [`systemd/timesyncd`](docs/spec/systemd/timesyncd.md)。 [内置目录与升级说明](https://xingjianxu.github.io/dotm/builtin/#升级现有模块调用)
 
+## 为 Agent 安装 dotm 使用 Skill
+
+<!-- #region dotm-usage -->
+准备 Node.js 22.20 或更高版本及 `npx`。在自己的 dotm 配置仓库根目录运行以下命令，按提示选择使用的 Agent。
+
+```bash
+npx skills add xingjianxu/dotm --skill dotm-usage
+```
+
+在新的 Agent 会话中调用 `dotm-usage`，并说明目标主机、配置需求和预期操作。例如「用 dotm 给 `lab` 持久化 journald 日志，限制为 256 MiB，只做预览并汇报差异」。dotm 程序按安装指南单独安装。
+<!-- #endregion dotm-usage -->
+
 ## 在 Arch Linux 上安装
 
 在已更新的 Arch Linux x86_64 上安装构建依赖、Git 和 Ruby，再用普通账号打包安装。
