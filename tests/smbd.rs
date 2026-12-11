@@ -8,6 +8,7 @@ use tempfile::TempDir;
 
 const HOST: &str = "hosts/lab.rb";
 const CONFIG: &str = "/etc/samba/smb.conf";
+const LAUNCHER: &str = "/etc/samba/dotm-smbd-interfaces.sh";
 const WSD: &str = "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf";
 
 fn put(root: &Path, name: &str, content: &str) {
@@ -115,7 +116,24 @@ fn discovery_respects_explicit_interfaces_and_leaves_default_name_to_daemons() {
     let bundle = build(root.path());
     let config = rendered(&bundle, CONFIG);
     assert!(config.contains("bind interfaces only = yes\n"));
-    assert!(config.contains("interfaces = [l]o [b]r-lan [e]np2s0\n"));
+    assert!(config.contains("interfaces = 127.0.0.1 ::1\n"));
+    let launcher = rendered(&bundle, LAUNCHER);
+    assert!(launcher.contains("for interface in br-lan enp2s0; do"));
+    assert!(launcher.contains(r#"--option="interfaces=$addresses""#));
+    for (unit, daemon, opts) in [
+        ("smb", "smbd", "$SMBDOPTIONS"),
+        ("nmb", "nmbd", "$NMBDOPTIONS"),
+    ] {
+        assert!(
+            rendered(
+                &bundle,
+                &format!("/etc/systemd/system/{unit}.service.d/50-dotm-config.conf")
+            )
+            .contains(&format!(
+                "ExecStart=/bin/sh {LAUNCHER} /usr/bin/{daemon} {opts}"
+            ))
+        );
+    }
     assert!(config.contains("netbios name = files\n"));
     assert!(config.contains("smb ports = 445 139\n"));
     assert!(config.contains("disable netbios = no\n"));

@@ -242,7 +242,7 @@ netbios() {
 record 0 wsd-hostname wsd "$expected_name" WORKGROUP
 record 0 netbios-hostname netbios "$expected_name"
 
-snapshot='stat -c "%i %Y" /etc/samba/smb.conf /etc/systemd/system/wsdd.service.d/50-dotm-config.conf; systemctl show -p MainPID smb.service nmb.service wsdd.service'
+snapshot='stat -c "%i %Y" /etc/samba/smb.conf /etc/systemd/system/{smb,nmb,wsdd}.service.d/50-dotm-config.conf; systemctl show -p MainPID smb.service nmb.service wsdd.service'
 record 0 b-before-idempotent root_b "$snapshot"
 record 0 idempotent-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 b-after-idempotent root_b "$snapshot"
@@ -327,7 +327,8 @@ blob = Path(sys.argv[2]).read_bytes()
 digest = hashlib.sha256(blob).hexdigest()
 assert digest == host["bundle_sha256"]
 candidates = host["delete_candidates"]
-managed = {"/etc/samba/smb.conf", "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf"}
+managed = {"/etc/samba/smb.conf", "/etc/samba/dotm-smbd-interfaces.sh"}
+managed.update(f"/etc/systemd/system/{name}.service.d/50-dotm-config.conf" for name in ("smb", "nmb", "wsdd"))
 assert {candidate["path"] for candidate in candidates} == managed, candidates
 decisions = [dict(path=candidate["path"], action="delete", fingerprint=candidate["fingerprint"])
              for candidate in candidates]
@@ -337,8 +338,9 @@ PYTHON
 record 0 withdrawal-apply root_b '/usr/bin/dotm apply --bundle - --json' < "$out/withdrawal.frame"
 record 0 b-restore-backup root_b 'bash -s' <<'GUEST'
 set -euo pipefail
-[[ ! -e /etc/samba/smb.conf && ! -e /etc/systemd/system/wsdd.service.d/50-dotm-config.conf ]]
+[[ ! -e /etc/samba/smb.conf && ! -e /etc/samba/dotm-smbd-interfaces.sh ]]
 for service in smb nmb wsdd; do
+    [[ ! -e /etc/systemd/system/$service.service.d/50-dotm-config.conf ]]
     if systemctl is-enabled "$service.service" || systemctl is-active "$service.service"; then exit 1; fi
 done
 cmp /etc/samba/smb.conf.bak /srv/dotm-smbd/original.conf

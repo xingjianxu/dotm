@@ -138,12 +138,8 @@ global = [
   "registry shares = no",
   "bind interfaces only = #{interfaces.empty? ? 'no' : 'yes'}"
 ]
-unless interfaces.empty?
-  # A single-character bracket makes Samba match the literal interface name
-  # without allowing an ordinary DNS hostname fallback for a missing name.
-  matches = (["lo"] | interfaces).map { |name| "[#{name[0]}]#{name[1..]}" }
-  global << "interfaces = #{matches.join(' ')}"
-end
+# The systemd launcher supplies numeric addresses on top of this safe fallback.
+global << "interfaces = 127.0.0.1 ::1" unless interfaces.empty?
 global << "netbios name = #{server_name}" unless server_name.nil?
 
 config_path = "/etc/samba/smb.conf"
@@ -156,16 +152,50 @@ end
 file config_path, content: config, owner: "root", group: "root", mode: 0o644,
      validate: ["/usr/bin/testparm", "-s", "%s"]
 
-systemd.enable "smb.service"
-if netbios
-  systemd.enable "nmb.service"
-else
-  systemd.disable "nmb.service"
+samba_units = { "smb.service" => ["smbd", "$SMBDOPTIONS"] }
+samba_units["nmb.service"] = ["nmbd", "$NMBDOPTIONS"] if netbios
+watched = [config_path]
+
+launcher_path = "/etc/samba/dotm-smbd-interfaces.sh"
+unless interfaces.empty?
+  launcher = <<~'SH'
+    set -eu
+    daemon="$1"
+    shift
+    addresses="127.0.0.1 ::1"
+    test -x /usr/bin/ip
+    for interface in INTERFACES_PLACEHOLDER; do
+      records=$(/usr/bin/ip -o address show up dev "$interface" 2>/dev/null) || continue
+      selected=$(printf '%s\n' "$records" | /usr/bin/awk '
+        $3 == "inet" || ($3 == "inet6" && $6 != "link") {
+          sub(/\/.*/, "", $4)
+          printf "%s ", $4
+        }
+      ')
+      addresses="$addresses $selected"
+    done
+    exec "$daemon" --foreground --no-process-group "$@" --option="interfaces=$addresses"
+  SH
+  launcher = launcher.sub("INTERFACES_PLACEHOLDER", (interfaces - ["lo"]).join(" "))
+  file launcher_path, content: "#{header}\n#{launcher}", owner: "root", group: "root", mode: 0o644
+  watched << launcher_path
 end
-samba_units = netbios ? "nmb.service smb.service" : "smb.service"
+
+samba_units.each do |unit, (daemon, options)|
+  path = "/etc/systemd/system/#{unit}.d/50-dotm-config.conf"
+  lines = [header, "[Service]"]
+  unless interfaces.empty?
+    lines.concat ["ExecStart=", "ExecStart=/bin/sh #{launcher_path} /usr/bin/#{daemon} #{options}"]
+  end
+  file path, content: lines.join("\n") + "\n", owner: "root", group: "root", mode: 0o644
+  watched << path
+end
+
+systemd.enable(*samba_units.keys)
+systemd.disable "nmb.service" unless netbios
 action "restart-smbd",
-       watch: config_path,
-       command: ["/bin/sh", "-ec", "/usr/bin/testparm -s #{config_path} >/dev/null && exec /usr/bin/systemctl try-restart #{samba_units}"]
+       watch: watched,
+       command: ["/bin/sh", "-ec", "/usr/bin/testparm -s #{config_path} >/dev/null && exec /usr/bin/systemctl try-restart #{samba_units.keys.join(' ')}"]
 
 if wsd
   dropin_path = "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf"

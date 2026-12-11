@@ -19,7 +19,7 @@ use_module "builtin/smbd",
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `package:` | `String \| nil` | `"samba"` | 仅接受 `"samba"` 或 `nil`。启用 WSD 时一并安装官方 `wsdd`。传 `nil` 省略两项包声明，由目标机提供所用程序与系统单元。 |
+| `package:` | `String \| nil` | `"samba"` | 仅接受 `"samba"` 或 `nil`。启用 WSD 时一并安装官方 `wsdd`。传 `nil` 省略两项包声明，由目标机提供所用程序与系统单元。限定接口的 Arch 主机启动时还须有 `ip` 和 `awk`。 |
 | `interfaces:` | `String \| Array<String> \| nil` | `nil` | 默认监听目标机所有网卡。单个网卡名或非空数组限制文件服务与所选发现服务的接口范围。显式传 `nil` 恢复默认。 |
 | `server_name:` | `String \| nil` | `nil` | 默认由 Samba 和 WSD 各自在目标机读取系统主机名的首段，并按协议处理大小写和长度。显式值同时用于 Samba 和 WSD。传 `nil` 恢复默认。 |
 | `workgroup:` | `String` | `"WORKGROUP"` | Samba 与 WSD 共用的工作组名。 |
@@ -29,9 +29,9 @@ use_module "builtin/smbd",
 
 ### 接口和名称
 
-- 网卡名以 ASCII 字母开头，最长 15 字符，其余字符为 ASCII 字母、数字、下划线、连字符或点。显式限定网卡时，Samba 额外保留 `lo` 供本机文件服务使用。Samba 按字面名称匹配接口，缺失的网卡名不会按同名 DNS 主机解析。发现服务按各自协议选用可发布的接口。
+- 网卡名以 ASCII 字母开头，最长 15 字符，其余字符为 ASCII 字母、数字、下划线、连字符或点。显式限定网卡时，Samba 服务启动时读取指定网卡的数字地址，并额外绑定回环地址。缺失或未启用的网卡不贡献地址。网卡地址变化后重启对应 Samba 服务以刷新绑定。WSD 继续按指定网卡名发现。
 - 显式的 `server_name:` 和 `workgroup:` 长度为 1–15 字符，仅由 ASCII 字母、数字和连字符组成，首尾必须是字母或数字。两项显式名称忽略大小写后须不同。系统主机名超过 NetBIOS 的名称长度时，可以显式指定较短的 `server_name:`。
-- 模块始终管理 TCP 445 的文件服务监听。NetBIOS 发现使用非回环的 IPv4 接口和 UDP 137、138，并增加 TCP 139 的文件服务监听。nmbd 可在 UDP 通配地址接收广播，并按允许的接口网段筛选来源。WSD 使用 UDP 3702 和 TCP 5357。防火墙访问范围由主机另行配置。
+- 模块始终管理 TCP 445 的文件服务监听。NetBIOS 发现要求至少一个非回环的 IPv4 接口，使用 UDP 137、138，并增加 TCP 139 的文件服务监听。nmbd 可在 UDP 通配地址接收广播，并按允许的接口网段筛选来源。WSD 使用 UDP 3702 和 TCP 5357。防火墙访问范围由主机另行配置。
 
 ### `shares:` 共享属性
 
@@ -64,9 +64,11 @@ use_module "builtin/smbd",
 | --- | --- | --- | --- |
 | Arch 官方包 `samba`、`wsdd` | — | `package:` 非 `nil`，`wsdd` 还须启用 WSD | 提供 `smbd`、`nmbd`、`testparm` 及所需的 systemd 单元。 |
 | `/etc/samba/smb.conf` | `root:root`，`0644` | 始终声明 | 整文件管理，首行为 `# Managed by dotm (builtin/smbd)`。 |
+| `/etc/samba/dotm-smbd-interfaces.sh` | `root:root`，`0644` | 设置 `interfaces:` | 通过 `ip` 从网卡读取地址，交给 Samba 守护进程。主配置保存回环地址作为默认值。 |
+| `/etc/systemd/system/{smb,nmb}.service.d/50-dotm-config.conf` | `root:root`，`0644` | `smb` 始终声明，启用 NetBIOS 时声明 `nmb` | 根据接口配置选择地址启动脚本或 Arch 单元的原启动命令。 |
 | `/etc/systemd/system/wsdd.service.d/50-dotm-config.conf` | `root:root`，`0644` | 启用 WSD | 以相同的受管文件头记录来源，覆盖 `wsdd` 的启动参数并保留 Arch 单元的运行隔离。 |
 | `smb.service`、`nmb.service`、`wsdd.service` | — | 按模块和发现方式声明 | 持续启用并启动文件服务，按发现配置启停相应单元。 |
-| 文件变更动作 | `root` | 相应受管文件内容变化 | `smb.conf` 变更后校验并重启运行中的 Samba 单元，WSD drop-in 变更后重启运行中的 `wsdd.service`。 |
+| 文件变更动作 | `root` | 相应受管文件内容变化 | `smb.conf`、网卡启动脚本或 Samba drop-in 变更后校验并重启运行中的 Samba 单元，WSD drop-in 变更后重启运行中的 `wsdd.service`。 |
 
 <!-- #endregion resources -->
 
@@ -77,7 +79,7 @@ use_module "builtin/smbd",
 - **发起端**在 Ruby 求值中检查参数和转义边界，稳定渲染配置，构建保持 `reusable: true`。运行时的默认主机名和接口由目标机决定。
 - **目标端落盘前校验**执行 `/usr/bin/testparm -s %s`。失败时保留原文件且跳过此次备份。通过校验后再按需备份和原子发布配置。
 - **服务行为**固定独立服务器角色、最低 SMB2，关闭打印和动态共享，拒绝 `root` 连接。纯认证配置要求 SMB 签名。存在访客共享时允许访客协商，将未知账号映射为访客，已知账号的错误密码仍拒绝。
-- **重新加载服务**使用 systemd 的开机自启和运行状态声明。dotm 处理 WSD drop-in 变更时重新加载 systemd 单元。变更动作执行 `systemctl try-restart`，因此会中断对应的已有客户连接。关闭 WSD 或 NetBIOS 时会停用相应单元。
+- **重新加载服务**使用 systemd 的开机自启和运行状态声明。dotm 处理 drop-in 变更时重新加载 systemd 单元。变更动作执行 `systemctl try-restart`，因此会中断对应的已有客户连接。关闭 WSD 或 NetBIOS 时会停用相应单元。
 - **凭据和诊断**由目标机的 Samba 账号库持有密码。模块生成普通文本配置，校验失败时可返回诊断和配置片段。共享路径、说明与逃生舱参数仅填写可公开给 dotm 操作者的信息。
 
 <!-- #endregion validation -->
@@ -91,7 +93,7 @@ use_module "builtin/smbd",
 首次替换未受管普通文件的内容时，校验通过后在同目录保留原位备份，例如 `/etc/samba/smb.conf.bak`。同名备份被占用时追加编号。接管前检查原配置的 `include`、配置路径覆盖以及已有 systemd drop-in。带凭据的旧文件应由管理员先安全迁移凭据，将留给 dotm 比较和备份的配置清理为普通文本。
 
 1. **撤回单项**。将继承的共享设为同键 `nil`，或删除它的最后一条定义，再应用。共享从 `smb.conf` 移除，目录和数据仍由管理员保管。
-2. **撤回整套配置**。先显式禁用并停止 `smb.service` 与已安装的发现服务，再移除模块调用，预览并处理主配置和 WSD drop-in 的删除候选。软件包与账号可继续保留。
+2. **撤回整套配置**。先显式禁用并停止 `smb.service` 与已安装的发现服务，再移除模块调用，预览并处理主配置、网卡启动脚本和各 drop-in 的删除候选。软件包与账号可继续保留。
 3. **恢复接管前设置**。按应用报告找到实际备份路径，将旧配置和原有 drop-in 恢复到原路径。用 `sudo testparm -s /etc/samba/smb.conf` 核对配置，再重载 systemd 并启动原先使用的服务。
 4. **核验服务**。接管和恢复期间保留可用的 SSH 或控制台管理路径。应用后从客户端验证已授权账号、读写和发现范围，再结束旧会话。
 
