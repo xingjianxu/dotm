@@ -71,7 +71,7 @@ record 0 a-version remote admin-a 'sha256sum /usr/bin/dotm && pacman -Q dotm sys
 record 0 b-version remote admin-b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm systemd chrony && uname -r"
 diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 
-target=$(remote a 'ssh -T -G lab 2>/dev/null | awk '\''$1=="hostname" {print $2}'\''')
+target=$(remote a 'ssh -T -G lab 2>/dev/null | sed -n "s/^hostname //p"')
 source=$(remote a "ip -4 route get '$target' | sed -n 's/.* src \([0-9.]*\).*/\1/p'")
 [[ $source =~ ^[0-9.]+$ && $target =~ ^[0-9.]+$ && $source != "$target" ]]
 on_a 'mkdir hosts'
@@ -240,7 +240,7 @@ diff <(head -n 2 "$out/b-local-chronyd-conflict.stdout") "$out/b-native-conflict
 
 # A retry must refuse the start even when the enablement links already exist.
 record 4 b-already-enabled-conflict root_guest b 'dotm apply --bundle - --json' < "$out/enabled.frame"
-record 0 b-still-enabled-and-stopped root_guest b "bash -ec 'systemctl is-enabled $service; ! systemctl is-active $service; systemctl is-active chronyd.service; test ! -e $dropin'"
+record 0 b-still-enabled-and-stopped root_guest b "bash -ec 'systemctl is-enabled $service && ! systemctl is-active $service && systemctl is-active chronyd.service && test ! -e $dropin'"
 record 0 b-stop-conflicting-daemon root_guest b 'systemctl stop chronyd.service'
 
 # Both services are inactive during preflight and enablement; the earlier
@@ -315,20 +315,23 @@ frame config-only
 record 0 b-config-only root_guest b 'dotm apply --bundle - --json' < "$out/config-only.frame"
 record 0 b-synced-after-update check_sync b 20
 record 0 b-after-update root_guest b "systemctl show -p InvocationID '$service'"
-! cmp -s "$out/b-after-idempotency.stdout" "$out/b-after-update.stdout"
+if cmp -s "$out/b-after-idempotency.stdout" "$out/b-after-update.stdout"; then
+    echo 'Expected timesyncd invocation to change after the configuration update' >&2
+    exit 1
+fi
 
 write_config false 20
 build_bundle disabled
 frame disabled
 record 0 a-disabled root_guest a 'dotm apply --bundle - --json' < "$out/disabled.frame"
-record 0 a-stopped root_guest a "bash -ec '! systemctl is-enabled $service; ! systemctl is-active $service'"
+record 0 a-stopped root_guest a "bash -ec '! systemctl is-enabled $service && ! systemctl is-active $service'"
 
 # Updating files on a stopped service must leave it stopped and disabled.
 write_config nil 32
 build_bundle inactive-config
 frame inactive-config
 record 0 a-inactive-config root_guest a 'dotm apply --bundle - --json' < "$out/inactive-config.frame"
-record 0 a-remains-stopped root_guest a "bash -ec 'grep -Fx PollIntervalMinSec=32 $dropin; ! systemctl is-enabled $service; ! systemctl is-active $service'"
+record 0 a-remains-stopped root_guest a "bash -ec 'grep -Fx PollIntervalMinSec=32 $dropin; ! systemctl is-enabled $service && ! systemctl is-active $service'"
 
 on_a 'printf "# Withdraw builtin/timesyncd\n" > hosts/lab.rb'
 build_bundle withdrawn
