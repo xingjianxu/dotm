@@ -1685,8 +1685,11 @@ module Dotm
       @context.__send__(:declare_systemd_dropin, name, fragment, scope: scope, &block)
     end
 
-    def enable(*names, scope: @scope, priority: nil)
-      @context.__send__(:declare_systemd_enablement_list, names, true, scope: scope, priority: priority)
+    def enable(*names, scope: @scope, priority: nil, refuse_if_active: nil)
+      @context.__send__(
+        :declare_systemd_enablement_list, names, true,
+        scope: scope, priority: priority, refuse_if_active: refuse_if_active
+      )
     end
 
     def disable(*names, scope: @scope, priority: nil)
@@ -2277,7 +2280,7 @@ module Dotm
       name.dup
     end
 
-    def declare_systemd_enablement_list(names, enabled, scope: nil, priority: nil)
+    def declare_systemd_enablement_list(names, enabled, scope: nil, priority: nil, refuse_if_active: nil)
       label = enabled ? "systemd.enable" : "systemd.disable"
       units = names.flatten
       raise EvaluationError, "#{label} requires one or more systemd unit names" if units.empty?
@@ -2290,12 +2293,20 @@ module Dotm
         raise EvaluationError, "#{label}: invalid priority #{priority.inspect}; expected :default or :force"
       end
 
+      guards = unless refuse_if_active.nil?
+        validate.list(refuse_if_active, "refuse_if_active") do |name, entry|
+          unless systemd_unit_suffix(name) == "service" && !name.end_with?("@.service")
+            raise EvaluationError, "#{entry} must be a concrete .service name"
+          end
+          name
+        end
+      end
       wrapped = wrap_priority(enabled, priority_name)
       units.each do |unit_name|
         if Modifier === unit_name
           raise EvaluationError, "#{label}: use priority: :default or priority: :force instead of wrapping the unit name"
         end
-        declare_unit_enablement(unit_name, wrapped, scope)
+        declare_unit_enablement(unit_name, wrapped, scope, refuse_if_active: guards)
       end
       nil
     end
@@ -2439,7 +2450,7 @@ module Dotm
       priority == "normal" ? value : Modifier.new(priority, value)
     end
 
-    def declare_unit_enablement(name, enabled_value, scope)
+    def declare_unit_enablement(name, enabled_value, scope, refuse_if_active: nil)
       suffix = systemd_unit_suffix(name)
       unless suffix
         raise EvaluationError, "expected a valid systemd unit name"
@@ -2451,13 +2462,17 @@ module Dotm
       resolved_scope, target_account = resolve_systemd_scope(
         suffix, scope, boolean ? "systemd.enable" : "systemd.disable", unit: name
       )
-      declare(
-        "systemd_unit",
-        [name],
-        {scope: resolved_scope.to_s, enabled: enabled_value, running: enabled_value},
-        nil,
-        target_account
-      )
+      attributes = {scope: resolved_scope.to_s, enabled: enabled_value, running: enabled_value}
+      if refuse_if_active
+        unless resolved_scope == :system && suffix == "service" && !name.end_with?("@.service")
+          raise EvaluationError, "refuse_if_active requires a concrete .service with scope: :system"
+        end
+        if refuse_if_active.include?(name)
+          raise EvaluationError, "refuse_if_active cannot include the service being enabled (#{name})"
+        end
+        attributes[:refuse_if_active] = refuse_if_active
+      end
+      declare("systemd_unit", [name], attributes, nil, target_account)
     end
 
     def declare_unit_file(expected_suffix, name, fragment, scope, block)

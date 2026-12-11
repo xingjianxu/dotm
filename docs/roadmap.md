@@ -42,6 +42,7 @@
 | [#103 按内置配置单元统一规范收口 ssh、sshd、xray 与 sudo 模块](https://github.com/xingjianxu/dotm/issues/103) | [#102](https://github.com/xingjianxu/dotm/issues/102) |
 | [#108 内置 smbd 管理 Samba 文件共享与局域网发现](https://github.com/xingjianxu/dotm/issues/108) | [#100](https://github.com/xingjianxu/dotm/issues/100)、[#103](https://github.com/xingjianxu/dotm/issues/103) |
 | [#110 内置 system 管理系统主机名、sysctl 与时区](https://github.com/xingjianxu/dotm/issues/110) | [#17](https://github.com/xingjianxu/dotm/issues/17)、[#77](https://github.com/xingjianxu/dotm/issues/77)、[#100](https://github.com/xingjianxu/dotm/issues/100)、[#103](https://github.com/xingjianxu/dotm/issues/103) |
+| [#113 内置 timesyncd 管理 NTP 来源并保护已有授时服务](https://github.com/xingjianxu/dotm/issues/113) | [#17](https://github.com/xingjianxu/dotm/issues/17)、[#69](https://github.com/xingjianxu/dotm/issues/69)、[#102](https://github.com/xingjianxu/dotm/issues/102) |
 | [#114 内置 journald 管理日志持久化、空间上限与保留期](https://github.com/xingjianxu/dotm/issues/114) | [#17](https://github.com/xingjianxu/dotm/issues/17)、[#102](https://github.com/xingjianxu/dotm/issues/102) |
 
 ## Arch 系统资源

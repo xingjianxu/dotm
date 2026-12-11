@@ -144,3 +144,9 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 ## Samba 内置模块
 
 从本地模板启动一组全新的 Arch A/B 覆盖盘，按 [KVM 环境规程](kvm.md#local-vm-templates)在 A 构建原生包并将同一包安装到两台客体。从宿主机运行 [smbd-module.sh](../../tests/e2e/smbd-module.sh)，传入 `/data/dotm/runs/<run-id>`。该入口用 A 构建、预览并通过 SSH 应用到 B，从 A 验证认证、访客和两种发现协议，并在 B 核对监听、校验失败原件保留、幂等、撤回和备份恢复。结果保存在该运行目录的 `smbd-module.*/` 下。
+
+## timesyncd 内置模块
+
+从本地模板启动 Arch A/B，在 A 构建原生包并安装到两台客体。使用固定快照的 `chrony` 包准备授时夹具，在 B 的临时目录保留上一版 dotm 可执行文件。从宿主机运行 [timesyncd-module.sh](../../tests/e2e/timesyncd-module.sh)，传入 `/data/dotm/runs/<run-id>` 和 B 上旧版 dotm 的绝对路径。
+
+脚本在隔离 LAN 上提供本地授时源，核对旧版拒收、预览与应用的活跃冲突，以及预检通过后实际启动前出现的冲突。两台客体应用同一摘要的包后，从实际服务检查 NTP 同步、参数生效、重复应用、停用、撤回与恢复。结果保存在运行目录的 `timesyncd-module.*/` 下。

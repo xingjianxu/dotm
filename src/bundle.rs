@@ -33,6 +33,7 @@ const SYSTEMD_SERVICE_CAPABILITY: &str = "systemd_service";
 const SYSTEMD_TMPFILES_CAPABILITY: &str = "systemd_tmpfiles";
 const SYSTEMD_CAPABILITY: &str = "systemd_unit";
 const SYSTEMD_UNIT_FILE_CAPABILITY: &str = "systemd_unit_file";
+const SYSTEMD_UNIT_REFUSE_IF_ACTIVE_CAPABILITY: &str = "systemd_unit_refuse_if_active";
 const SYSTEMD_UNIT_TYPES_CAPABILITY: &str = "systemd_unit_types";
 const ENV_CAPABILITY: &str = "env";
 const FILE_VALIDATE_CAPABILITY: &str = "file_validate";
@@ -145,6 +146,13 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
         declared(SYSTEMD_TMPFILES_CAPABILITY).then_some(SYSTEMD_TMPFILES_CAPABILITY),
         declared(SYSTEMD_CAPABILITY).then_some(SYSTEMD_CAPABILITY),
         declared(SYSTEMD_UNIT_FILE_CAPABILITY).then_some(SYSTEMD_UNIT_FILE_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| {
+                declaration.kind == SYSTEMD_CAPABILITY
+                    && declaration.attributes.contains_key("refuse_if_active")
+            })
+            .then_some(SYSTEMD_UNIT_REFUSE_IF_ACTIVE_CAPABILITY),
         declarations
             .iter()
             .any(|declaration| {

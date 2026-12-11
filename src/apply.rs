@@ -242,6 +242,10 @@ impl PreparedApply<'_> {
         backups: &mut BTreeMap<PathBuf, PathBuf>,
         withdrawals: &mut BTreeMap<PathBuf, Resolution>,
     ) -> Result<(), Issue> {
+        for unit in &self.plan.systemd_units {
+            unit.check_start_conflicts()
+                .map_err(|error| unit.issue("refuse_if_active", error))?;
+        }
         let state_error = |error: crate::state::ReadBindingError| Issue::message(error.to_string());
         let mut store = ApplyStore::open(
             self.state,

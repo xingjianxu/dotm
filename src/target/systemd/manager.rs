@@ -248,6 +248,21 @@ impl Manager {
         }
     }
 
+    pub(super) fn active_state(&self, name: &str) -> io::Result<String> {
+        let output = self
+            .command(false)?
+            .args(["show", "--property=ActiveState", "--value", "--", name])
+            .output()?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        } else {
+            Err(command_error(
+                &format!("read active state for {name}"),
+                &output,
+            ))
+        }
+    }
+
     pub(super) fn running(&self, name: &str) -> io::Result<bool> {
         let output = self
             .command(false)?

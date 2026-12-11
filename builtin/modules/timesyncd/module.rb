@@ -1,0 +1,75 @@
+scope :system
+
+param :ntp_servers
+param :fallback_ntp_servers
+param :enabled, values: [true, false, nil]
+param :extra_config
+
+settings = {ntp_servers: "NTP", fallback_ntp_servers: "FallbackNTP"}
+lines = []
+settings.each do |param_name, key|
+  value = params[param_name]
+  next if value.nil?
+
+  servers = validate.list(value, param_name.to_s, allow_single: true) do |server, label|
+    if String === server && server.match?(/\A[0-9.]*\.[0-9.]*\z/)
+      validate.ip(server, label)
+    else
+      validate.hostname(server, label)
+    end
+  end
+  lines.concat ["#{key}=", "#{key}=#{servers.join(' ')}"]
+end
+
+extra_lines = validate.extra_lines(params[:extra_config])
+extra_lines.each do |line|
+  text = line.strip
+  next if text.empty? || text.start_with?("#", ";")
+
+  assignment = /\A([A-Za-z][A-Za-z0-9]*)[ \t]*=/.match(text)
+  unless assignment && !text.end_with?("\\")
+    raise "extra_config must contain [Time] assignments, comments, or blank lines without continuations"
+  end
+  if settings.values.any? { |key| key.casecmp?(assignment[1]) }
+    raise "extra_config may not set #{assignment[1]}; use the server list parameters"
+  end
+end
+lines.concat(extra_lines)
+
+service = "systemd-timesyncd.service"
+conflicts = %w[chronyd.service ntpd.service openntpd.service]
+case params[:enabled]
+when true then systemd.enable service, refuse_if_active: conflicts
+when false then systemd.disable service
+end
+
+unless lines.empty?
+  path = "/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf"
+  content = (["# Managed by dotm (builtin/timesyncd)", "[Time]"] + lines).join("\n") + "\n"
+  file path, content: content, owner: "root", group: "root", mode: 0o644
+
+  unless params[:enabled] == false
+    restart = <<~'SH'
+      service=$1
+      shift
+      state=$(/usr/bin/systemctl show --property=ActiveState --value -- "$service")
+      case "$state" in
+        active|reloading) ;;
+        inactive|failed|activating|deactivating|maintenance) exit 0 ;;
+        *) printf 'Cannot determine whether %s is running: %s\n' "$service" "$state" >&2; exit 1 ;;
+      esac
+      for other do
+        state=$(/usr/bin/systemctl show --property=ActiveState --value -- "$other")
+        case "$state" in
+          active|activating|reloading)
+            printf 'Refusing to restart %s while %s is %s\n' "$service" "$other" "$state" >&2
+            exit 1 ;;
+          inactive|failed|deactivating|maintenance) ;;
+          *) printf 'Cannot determine whether %s is active: %s\n' "$other" "$state" >&2; exit 1 ;;
+        esac
+      done
+      exec /usr/bin/systemctl try-restart -- "$service"
+    SH
+    action "restart-timesyncd", watch: path, command: ["/bin/sh", "-ec", restart, "sh", service, *conflicts]
+  end
+end
