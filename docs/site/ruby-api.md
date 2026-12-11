@@ -496,7 +496,7 @@ systemd.enable "backup.timer"
 ```
 
 - `systemd.enable` 设置开机自启并在 `apply` 后确保运行；`systemd.disable` 关闭开机自启并在 `apply` 后确保停止。当目标用户的 systemd 用户管理器离线时，`systemd.enable` 会离线完成 `enable` 并跳过本次 `start`（报告 `skipped_offline`）。
-- `refuse_if_active:` 仅用于系统级 `.service` 的 `systemd.enable`，接收其他具体服务名称组成的非空数组，例如 `systemd.enable "systemd-timesyncd.service", scope: :system, refuse_if_active: ["chronyd.service"]`。预览和应用检查这些单元，发现 `active`、`activating` 或 `reloading` 时拒绝启用或启动。使用该参数的包要求目标端支持 `systemd_unit_refuse_if_active`。
+- `refuse_if_active:` 仅用于系统级 `.service` 的 `systemd.enable`，接收其他具体服务名称组成的非空数组，例如 `systemd.enable "systemd-timesyncd.service", scope: :system, refuse_if_active: ["chronyd.service"]`。预览和应用检查这些单元，发现 `active`、`activating`、`reloading` 或 `refreshing` 时拒绝启用或启动。受保护的启动也由 systemd 检查排入任务时的活跃冲突。使用该参数的包要求目标端支持 `systemd_unit_refuse_if_active`。
 - `systemd.env` 仅适用于 `.service`，支持按变量名跨层合并与 `default`/`force`，自动生成 `<unit>.d/60-dotm-environment.conf` 与专用 `EnvironmentFile=`。`PATH` 需传入绝对路径数组（完整替换）。
 
 > [!NOTE]

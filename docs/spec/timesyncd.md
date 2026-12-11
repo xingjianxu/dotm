@@ -23,7 +23,7 @@ use_module "builtin/timesyncd", ntp_servers: ["ntp.example.org", "192.0.2.10"], 
 
 ### 列表与片段
 
-两个列表独立管理。设置列表时先写空赋值清除此前片段和主配置中的同名列表，再写所选值。`nil` 省略该键的两条赋值，可在主机层取消继承值。IP 地址使用裸字面量。拒绝端口、地址掩码、IPv6 区域标识符和含空白的服务器名。系统服务仍按上游规则合并链路来源，后续片段也能继续修改列表。
+两个列表独立管理。设置列表时先写空赋值清除此前片段和主配置中的同名列表，再写所选值。`nil` 省略该键的两条赋值，可在主机层取消继承值。ASCII 主机名总长最多 253 字节，每个标签最多 63 字节。IP 地址使用裸字面量。拒绝端口、地址掩码、IPv6 区域标识符和含空白的服务器名。系统服务仍按上游规则合并链路来源，后续片段也能继续修改列表。
 
 片段优先级遵循上游 systemd 的本地范围约定和 #110 的例外。本模块采用 `60-` 前缀，文件名仍参与跨目录字典序排序。
 
@@ -43,7 +43,7 @@ use_module "builtin/timesyncd", ntp_servers: ["ntp.example.org", "192.0.2.10"], 
 | --- | --- | --- | --- |
 | `/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf` | `root:root`，`0644` | 任一列表或额外配置产生内容 | 管理独立的 `[Time]` 片段。 |
 | `systemd-timesyncd.service` | 系统管理器 | `enabled:` 为 `true` 或 `false` | 通过 systemd 启停声明协调服务状态。启用前检查其他授时服务。 |
-| `restart-timesyncd` | 系统动作 | 已声明片段且 `enabled:` 为 `true` 或 `nil` | 内容变更后检查冲突并对运行中的服务执行 `systemctl try-restart`。 |
+| `restart-timesyncd` | 系统动作 | 已声明片段且 `enabled:` 为 `true` 或 `nil` | 内容变更后检查冲突并对已运行或正在启动的服务执行 `systemctl --job-mode=lenient try-restart`。 |
 
 <!-- #endregion resources -->
 
@@ -52,8 +52,8 @@ use_module "builtin/timesyncd", ntp_servers: ["ntp.example.org", "192.0.2.10"], 
 <!-- #region validation -->
 
 - **构建**。发起端校验参数、地址、列表和额外配置的行结构。校验不访问网络或目标端，构建缓存可复用。systemd-timesyncd 没有单文件离线语法检查入口，片段由服务按其语义读取。额外指令的值遵从上游文档，检查生效结果可用 `timedatectl show-timesync` 和服务日志。
-- **启用保护**。`enabled: true` 要求包能力 `systemd_unit_refuse_if_active`。预览、应用预检及启用和启动前查看 `chronyd.service`、`ntpd.service` 和 `openntpd.service`。发现任一处于 `active`、`activating` 或 `reloading` 时拒绝操作并报告冲突。已启用但停止的 timesyncd 仍需通过检查才会启动。dotm 保留其他服务的运行和启用状态。
-- **重新读取配置**。有内容变更或待重试动作时，先查 timesyncd 是否正在运行，再检查其他授时服务。通过后执行 `try-restart`。正在运行的服务可能短暂中断授时。若配置动作因冲突失败，已写入片段保留，移除冲突后重新 apply 可重试。配置变更本身不会启动已停止的服务。幂等应用不重复执行该动作。
+- **启用保护**。`enabled: true` 要求包能力 `systemd_unit_refuse_if_active`。预览、应用预检及启用和启动前查看 `chronyd.service`、`ntpd.service` 和 `openntpd.service`。发现任一处于 `active`、`activating`、`reloading` 或 `refreshing` 时拒绝操作并报告冲突。已启用但停止的 timesyncd 仍需通过检查才会启动。dotm 保留其他服务的运行和启用状态。
+- **重新读取配置**。有内容变更或待重试动作时，先查 timesyncd 是否已经运行或正在启动，再检查其他授时服务。通过后执行 `try-restart`。启动和重启均使用 `--job-mode=lenient`，由 systemd 核对排入任务时的活跃冲突。正在运行的服务可能短暂中断授时。若配置动作因冲突失败，已写入片段保留，移除冲突后重新 apply 可重试。配置变更本身不会启动已停止的服务。幂等应用不重复执行该动作。
 - **停用**。`enabled: false` 禁用并停止 timesyncd，已声明的片段仍可独立管理。
 
 <!-- #endregion validation -->

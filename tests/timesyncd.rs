@@ -1,5 +1,7 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Command;
 
 use dotm::build::evaluate;
 use dotm::bundle::{BlobData, Cache, VerifiedBundle, read_verified};
@@ -240,4 +242,88 @@ fn target_rejects_a_guard_attached_to_disablement() {
         "{:?}",
         plan.errors
     );
+}
+
+#[test]
+fn timesyncd_restarts_during_activation_and_refresh_only_without_conflicts() {
+    let root = TempDir::new().unwrap();
+    let built = bundle(
+        root.path(),
+        "use_module 'builtin/timesyncd', ntp_servers: 'ntp.example.org'",
+    );
+    let action = built
+        .manifest
+        .declarations
+        .iter()
+        .find(|item| item.kind == "action")
+        .unwrap();
+    let command: Vec<_> = action.attributes["command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    let [shell, flag, script, arguments @ ..] = command.as_slice() else {
+        panic!("expected a shell action");
+    };
+    // Run the rendered command and supply deterministic systemd states without
+    // changing services on the test host.
+    let systemctl = root.path().join("systemctl");
+    fs::write(
+        &systemctl,
+        r#"#!/bin/sh
+case "$*" in
+  'show --property=ActiveState --value -- systemd-timesyncd.service') printf '%s\n' "$TIMESYNCD_STATE" ;;
+  'show --property=ActiveState --value -- chronyd.service') printf '%s\n' "$CHRONYD_STATE" ;;
+  'show --property=ActiveState --value -- ntpd.service'|'show --property=ActiveState --value -- openntpd.service')
+    printf 'inactive\n' ;;
+  '--job-mode=lenient try-restart -- systemd-timesyncd.service') printf 'restarted\n' ;;
+  *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o700)).unwrap();
+    let script = script.replace("/usr/bin/systemctl", r#""$TEST_SYSTEMCTL""#);
+    for state in ["activating", "refreshing"] {
+        let run = |conflict| {
+            Command::new(shell)
+                .arg(flag)
+                .arg(&script)
+                .args(arguments)
+                .env("TEST_SYSTEMCTL", &systemctl)
+                .env("TIMESYNCD_STATE", state)
+                .env("CHRONYD_STATE", conflict)
+                .output()
+                .unwrap()
+        };
+        let restarted = run("inactive");
+        assert!(restarted.status.success(), "{state}: {restarted:?}");
+        assert_eq!(restarted.stdout, b"restarted\n", "{state}");
+        let refused = run("refreshing");
+        assert_eq!(refused.status.code(), Some(1), "{state}: {refused:?}");
+        assert!(refused.stdout.is_empty(), "{state}: {refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("chronyd.service is refreshing"),
+            "{state}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn timesyncd_rejects_dns_names_beyond_wire_format_limits() {
+    let root = TempDir::new().unwrap();
+    for name in [
+        format!("{}.example.org", "a".repeat(64)),
+        vec!["a".repeat(63); 4].join("."),
+    ] {
+        host(
+            root.path(),
+            &format!("use_module 'builtin/timesyncd', ntp_servers: '{name}'"),
+        );
+        let error = evaluate(root.path(), "lab")
+            .expect_err("overlong hostname should fail to build")
+            .to_string();
+        assert!(error.contains("ntp_servers"), "{error}");
+    }
 }

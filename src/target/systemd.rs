@@ -83,7 +83,7 @@ impl Unit {
         for other in &self.start_guard.services {
             let state = self.manager.active_state(other)?;
             match state.as_str() {
-                "active" | "activating" | "reloading" => {
+                "active" | "activating" | "reloading" | "refreshing" => {
                     conflicts.push(format!("{other} ({state})"))
                 }
                 "inactive" | "failed" | "deactivating" | "maintenance" => {}
@@ -164,12 +164,13 @@ impl Unit {
             self.check_start_conflicts()?;
         }
         let operation = if desired { "start" } else { "stop" };
+        let mut command = self.manager.command(false)?;
+        if desired && !self.start_guard.services.is_empty() {
+            command.arg("--job-mode=lenient");
+        }
         manager::checked(
             operation,
-            self.manager
-                .command(false)?
-                .args([operation, "--", &self.name])
-                .output()?,
+            command.args([operation, "--", &self.name]).output()?,
         )?;
         if self.manager.running(&self.name)? != desired {
             return Err(io::Error::other(

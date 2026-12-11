@@ -44,7 +44,7 @@ set -euo pipefail
 read -r enabled active < "$1/timesyncd-state"
 if [[ -e $1/conflict ]]; then
     systemctl disable --now chronyd.service
-    rm /etc/systemd/system/chronyd.service.d/80-dotm-e2e.conf
+    rm -f /etc/systemd/system/{chronyd,systemd-timesyncd}.service.d/80-dotm-e2e.conf
     systemctl daemon-reload
 fi
 if [[ -e $1/source ]]; then
@@ -119,7 +119,10 @@ GUEST
 record 0 b-local-chronyd-conflict root_guest b "bash -s -- '$fixture'" <<'GUEST'
 set -euo pipefail
 [[ $(systemctl is-enabled chronyd.service || true) == disabled ]]
-[[ ! -e /etc/systemd/system/chronyd.service.d/80-dotm-e2e.conf ]]
+for unit in chronyd systemd-timesyncd; do
+    [[ ! -e /etc/systemd/system/$unit.service.d/80-dotm-e2e.conf ]]
+done
+touch "$1/conflict"
 cat > "$1/chronyd.conf" <<CONF
 port 0
 cmdport 0
@@ -133,7 +136,8 @@ Type=simple
 ExecStart=
 ExecStart=/usr/bin/chronyd -d -x -u root -f $1/chronyd.conf
 CONF
-touch "$1/conflict"
+install -d -m 0755 /etc/systemd/system/systemd-timesyncd.service.d
+printf '[Unit]\nConflicts=chronyd.service\n' > /etc/systemd/system/systemd-timesyncd.service.d/80-dotm-e2e.conf
 systemctl daemon-reload
 systemctl start chronyd.service
 systemctl show -p ActiveState -p MainPID chronyd.service
@@ -221,8 +225,20 @@ assert any(error["attribute"] == "refuse_if_active" and "chronyd.service (active
 PY
 done
 
+# The listed guard is clear, but the manager's start transaction must also
+# preserve the active chronyd service declared as a native systemd conflict.
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+systemd.enable "systemd-timesyncd.service", scope: :system, refuse_if_active: ["openntpd.service"]
+RUBY
+build_bundle native-conflict
+frame native-conflict
+record 0 b-native-conflict-plan root_guest b 'dotm plan --bundle - --json' < "$out/native-conflict.frame"
+record 1 b-native-conflict-apply root_guest b 'dotm apply --bundle - --json' < "$out/native-conflict.frame"
+grep -F 'chronyd.service/stop would stop a running unit' "$out/b-native-conflict-apply.stdout"
+record 0 b-native-conflict-preserved root_guest b 'systemctl show -p ActiveState -p MainPID chronyd.service'
+diff <(head -n 2 "$out/b-local-chronyd-conflict.stdout") "$out/b-native-conflict-preserved.stdout"
+
 # A retry must refuse the start even when the enablement links already exist.
-record 0 b-already-enabled root_guest b "systemctl enable '$service'"
 record 4 b-already-enabled-conflict root_guest b 'dotm apply --bundle - --json' < "$out/enabled.frame"
 record 0 b-still-enabled-and-stopped root_guest b "bash -ec 'systemctl is-enabled $service; ! systemctl is-active $service; systemctl is-active chronyd.service; test ! -e $dropin'"
 record 0 b-stop-conflicting-daemon root_guest b 'systemctl stop chronyd.service'

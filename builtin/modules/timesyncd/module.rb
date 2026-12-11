@@ -12,10 +12,14 @@ settings.each do |param_name, key|
   next if value.nil?
 
   servers = validate.list(value, param_name.to_s, allow_single: true) do |server, label|
-    if String === server && server.match?(/\A[0-9.]*\.[0-9.]*\z/)
+    if String === server && server.ascii_only? && server.match?(/\A[0-9.]*\.[0-9.]*\z/)
       validate.ip(server, label)
     else
-      validate.hostname(server, label)
+      host = validate.hostname(server, label)
+      if !host.include?(":") && (host.bytesize > 253 || host.split(".").any? { |part| part.bytesize > 63 })
+        raise "#{label} DNS name must be at most 253 bytes with labels up to 63 bytes"
+      end
+      host
     end
   end
   lines.concat ["#{key}=", "#{key}=#{servers.join(' ')}"]
@@ -54,21 +58,21 @@ unless lines.empty?
       shift
       state=$(/usr/bin/systemctl show --property=ActiveState --value -- "$service")
       case "$state" in
-        active|reloading) ;;
-        inactive|failed|activating|deactivating|maintenance) exit 0 ;;
+        active|activating|reloading|refreshing) ;;
+        inactive|failed|deactivating|maintenance) exit 0 ;;
         *) printf 'Cannot determine whether %s is running: %s\n' "$service" "$state" >&2; exit 1 ;;
       esac
       for other do
         state=$(/usr/bin/systemctl show --property=ActiveState --value -- "$other")
         case "$state" in
-          active|activating|reloading)
+          active|activating|reloading|refreshing)
             printf 'Refusing to restart %s while %s is %s\n' "$service" "$other" "$state" >&2
             exit 1 ;;
           inactive|failed|deactivating|maintenance) ;;
           *) printf 'Cannot determine whether %s is active: %s\n' "$other" "$state" >&2; exit 1 ;;
         esac
       done
-      exec /usr/bin/systemctl try-restart -- "$service"
+      exec /usr/bin/systemctl --job-mode=lenient try-restart -- "$service"
     SH
     action "restart-timesyncd", watch: path, command: ["/bin/sh", "-ec", restart, "sh", service, *conflicts]
   end
