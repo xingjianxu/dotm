@@ -166,7 +166,7 @@ expect 0 usepam-after snapshot
 cmp "$out/usepam-before.stdout" "$out/usepam-after.stdout"
 write_config <<'RUBY'
 login_env 'sshd'
-use_module 'sshd'
+use_module 'network/sshd'
 env 'DOTM_PLANNED_USEPAM', 'enabled'
 RUBY
 expect 0 planned-usepam from_a plan --host lab --sudo --json

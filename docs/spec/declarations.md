@@ -34,7 +34,7 @@ use_feature "git", email: params[:git_email]
 use_feature "editor"
 ```
 
-主机和 feature 通过 `use_feature "名称", 参数: 值` 启用 feature，与 `use_module` 命名保持一致。feature 可以定义参数及其默认值。每次启用都按当次参数和目标用户独立展开。子 feature 默认沿用当前目标用户，父 feature 可以向其传参。只有在**当前调用路径**上再次进入同一 feature 才报循环引用错误，并列出相关调用位置。其他分支再次启用相同 feature 属于正常复用。
+主机和 feature 通过 `use_feature "名称", 参数: 值` 启用 feature。feature 可以定义参数及其默认值。每次启用都按当次参数和目标用户独立展开。子 feature 默认沿用当前目标用户，父 feature 可以向其传参。只有在**当前调用路径**上再次进入同一 feature 才报循环引用错误，并列出相关调用位置。其他分支再次启用相同 feature 属于正常复用。
 
 #### 上下文与作用域规则
 
@@ -50,20 +50,20 @@ use_feature "editor"
 
 ### 可复用的 module
 
-host 和 feature 可直接用 `use_module "名称", 参数: 值` 启用 module。一个 module 可以被多个 host、feature 和 module 共用。dotm 按解析后的 module、主机和目标用户收集引用，每个实例执行一次。没有目标用户的引用属于独立的系统上下文。引用在调用时记录当前用户和参数值。
+host 和 feature 可用 `use_module "@/名称", 参数: 值` 启用工作区模块，或用裸名启用内置模块。一个 module 可以被多个 host、feature 和 module 共用。dotm 按解析后的 module、主机和目标用户收集引用，每个实例执行一次。没有目标用户的引用属于独立的系统上下文。引用在调用时记录当前用户和参数值。
 
 ```ruby
 # hosts/laptop.rb
 default_user "alice"
 use_feature "development"
 use_feature "operations"
-use_module "git", editor: "hx"
+use_module "@/git", editor: "hx"
 
 # features/development.rb
-use_module "git", email: "alice@example.org", editor: "nvim", aliases: { st: "status" }
+use_module "@/git", email: "alice@example.org", editor: "nvim", aliases: { st: "status" }
 
 # features/operations.rb
-use_module "git", editor: "vim", aliases: { lg: "log --oneline" }
+use_module "@/git", editor: "vim", aliases: { lg: "log --oneline" }
 
 # modules/git.rb
 param :email, required: true
@@ -78,7 +78,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 - 按参数名汇总所有引用。互补声明并存，相同值合并。一个参数收到多个不同值时，host 可用自己的 `use_module` 明确取值。host 的两个不同值也构成冲突。无法裁决时，构建报告 module、参数和有关调用位置。
 - `merge: :by_key` 按映射的第一层键合并，键可为字符串或符号。host 只裁决显式设置的键。列表和嵌套值按整体比较。传入参数可用普通 Ruby 字符串、符号、数值、布尔值、列表、映射及 `nil`。
 - 所有调用方都省略参数时才使用默认值。dotm 在汇总后检查必填、未知参数和可选 `values:` 白名单。显式传入 `nil` 属于提供了值，可通过 `param_provided?(:name)` 区分“未传入（包括回退到默认值）”与“显式传入（包括显式传入 `nil`）”。
-- 在 module 入口顶层用字面名称引用依赖，例如 `use_module "git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。用户级或未限定作用域的 module 可以依赖 `scope :system` 的 module（依赖节点自动归入该主机的唯一系统实例）；`scope :system` 的 module 依赖 `scope :user` 的 module 会在构建阶段报错。module 内的条件引用、动态依赖名称、非顶层 `scope` 声明和调用 `use_feature` 会报错。
+- 在 module 入口顶层用字面名称引用依赖，例如 `use_module "@/git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。用户级或未限定作用域的 module 可以依赖 `scope :system` 的 module（依赖节点自动归入该主机的唯一系统实例）；`scope :system` 的 module 依赖 `scope :user` 的 module 会在构建阶段报错。module 内的条件引用、动态依赖名称、非顶层 `scope` 声明和调用 `use_feature` 会报错。
 
 <a id="core-dsl-helpers"></a>
 
@@ -109,15 +109,15 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 ### 内置 module 与 feature
 
-`use_module "name"` 和 `use_feature "name"` 先选择工作区的同名定义。以 module 为例，检查 `modules/name.rb` 和 `modules/name/module.rb`。两个入口都不存在时，查找可执行文件中的内置定义。feature 使用对应的 `features/` 入口。任一个本地入口存在时，重复入口、读取失败和 Ruby 求值错误都按本地来源报告。
+`use_module "network/ssh"` 按完整名称查找可执行文件中的内置模块。`use_module "@/network/ssh"` 查找工作区的 `modules/network/ssh.rb` 和 `modules/network/ssh/module.rb`。两种调用都只检查所选来源。两个本地入口同时存在时报错。所有调用位置采用同一规则，包括模块依赖。
 
-`use_module "builtin/name"` 和 `use_feature "builtin/name"` 直接选择内置定义。`builtin/` 后必须恰有一个有效名称。所有调用位置采用同一规则，包括内置定义的依赖。本地同名定义可以调用 `builtin/name` 并转发参数。
+模块名由 `/` 分隔。每段须非空，且不能是 `.`、`..` 或含 NUL。开头的 `@/` 用于选择工作区。模块完整名称不得以 `@` 开头，首段 `builtin` 保留。内置与工作区同名模块拥有各自的实例。循环检测采用解析后的来源和名称。
 
-指向同一个内置 module 的短名和显式名合并到同一实例。本地同名 module 拥有自己的实例。feature 仍按每次调用独立展开。循环检测采用解析后的来源和名称。
+内置模块在 `builtin/modules/<完整名称>/module.rb` 定义。构建递归查找入口，遇到 `module.rb` 就以所在目录为模块根目录并打包其资源。工作区里已定义的模块目录也属于该模块，子目录用于配套资源或拆分声明。主入口中的 `template`、`file source:` 和 `directory source:` 以模块根目录为基准。直接读取的内置资源须位于所属模块根目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-源码仓库中的 `builtin/modules/<名称>/module.rb` 与 `builtin/features/<名称>/feature.rb` 随 Cargo 构建嵌入单个可执行文件。将 ERB、静态文件及递归目录放在对应入口旁。发起端在私有临时目录读取这些资源，`template`、`file source:` 和 `directory source:` 以定义目录为基准。直接读取的资源须位于所属内置定义目录内。递归目录沿用权限、链接、空目录和排除规则。
+`use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "builtin/name"` 直接选择内置 feature。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。
 
-只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [`journald`](journald.md)、[`smbd`](smbd.md)、[`ssh`](ssh.md)、[`sshd`](sshd.md)、[`sudo`](sudo.md)、[`system`](system.md)、[`timesyncd`](timesyncd.md) 与 [`xray`](xray.md) 内置模块。其余验收定义仅供测试构建使用。**新增或维护任何内置配置单元时，必须尽量遵循 [内置配置单元设计与实现原则](builtin.md)；若目标软件特性与原则存在冲突，必须先提醒用户确认。**
+只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
 
 <a id="templates"></a>
 

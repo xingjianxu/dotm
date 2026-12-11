@@ -110,6 +110,10 @@ pub(super) struct Managed {
 }
 
 impl Managed {
+    pub(super) fn workspace(&self) -> &Path {
+        &self.root
+    }
+
     pub fn open(root: &Path, relative: &Path) -> Result<Self, Error> {
         let path = root.join(relative);
         ensure_parents(root, path.parent().expect("destination parent"), false)?;

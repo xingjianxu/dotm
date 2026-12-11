@@ -29,13 +29,13 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 | --- | --- |
 | 主机入口 `hosts/<host>.rb`（最高优先级） | 使用 `feature`、`module` 或 `include_file`。 |
 | `use_feature` 加载 `features/<name>.rb`（按引用独立展开） | 嵌套其他 `feature`，使用 `module` 或 `include_file`。 |
-| `use_module` 加载 `modules/<name>.rb`（按主机和用户合并参数） | 引用其他 `module`。 |
+| `use_module` 按名称加载内置或工作区模块（按主机和用户合并参数） | 引用其他 `module`。 |
 | `include_file` | 在当前上下文加载工作区内的 `.rb` 文件。 |
 
 | 手段 | 什么时候用 | 执行次数与参数行为 |
 | --- | --- | --- |
 | `use_feature "name", ...` | 组合一组相关软件与配置（如 `development`、`desktop`） | 每次调用按当次参数和目标用户**独立展开**，支持嵌套调用其他 feature 或 module。 |
-| `use_module "name", ...` | 封装会被多处共用的单一组件（如 `git`、`nvim`、`ssh`） | 按“解析后的 module + 主机 + 目标用户”**汇总全部调用参数后只执行一次**；支持 `merge: :by_key` 与主机裁决。 |
+| `use_module "name", ...` | 封装会被多处共用的单一组件（如 `@/git`、`network/ssh`） | 按“解析后的 module + 主机 + 目标用户”**汇总全部调用参数后只执行一次**；支持 `merge: :by_key` 与主机裁决。 |
 | `include_file "path.rb"` | 拆分大文件或加载 `dotm import` 生成的共享片段 | 在**当前上下文**原样执行，`source:` 与 `template` 均相对拆分文件所在目录解析，并保持构建缓存可复用。 |
 
 ### 2. 统一作用域模型（System vs User）
@@ -161,7 +161,7 @@ use_feature "git", email: "alice@example.org", signing: true
 
 ### `use_module` 与 module 参数合并
 
-用 `use_module("git", editor: "nvim")` 从 host 或 feature 启用 module。module 也可以在入口文件顶层用固定字面名称引用其他 module，并用 Ruby 表达式传参，例如 `use_module "git", editor: params[:editor]`。
+用 `use_module("@/git", editor: "nvim")` 从 host 或 feature 启用 module。module 也可以在入口文件顶层用固定字面名称引用其他 module，并用 Ruby 表达式传参，例如 `use_module "@/git", editor: params[:editor]`。
 
 - dotm 先收集所有引用，再按“解析后的 module + 主机 + 目标用户”合并参数并只展开一次。
 - 不同引用提供的参数可互补，相同值合并；参数有分歧时，host 可用自己的 `use_module` 明确裁决。
@@ -173,20 +173,20 @@ use_feature "git", email: "alice@example.org", signing: true
 
 ### 引用内置定义 {#引用内置定义builtin}
 
-用 `use_module "ssh"` 等短名引用内置定义。`use_module "name"` 和 `use_feature "name"` 都会先查找工作区的两个标准入口，均不存在时再查找内置定义。工作区存在同名定义时，可用 `use_module "builtin/name"` 或 `use_feature "builtin/name"` 指定内置版本。
+用 `use_module "network/ssh"` 引用内置模块，或用 `use_module "@/network/ssh"` 选择工作区的同名模块。工作区入口可写成 `modules/network/ssh.rb` 或 `modules/network/ssh/module.rb`。构建报错和预览会显示实际逻辑路径，例如 `builtin/modules/network/ssh/module.rb:1`。
 
-指向同一内置 module 的短名与 `builtin/` 显式名会合并到同一实例。构建报错和预览显示稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）。
+`use_feature "name"` 先查工作区，再查内置。用 `use_feature "builtin/name"` 可直接引用内置 feature。
 
 | 内置模块 | 作用域与参数 |
 | --- | --- |
-| [`journald`](./builtin/modules/journald.md) | `scope :system`。管理 `storage:`、持久与运行时容量上限及保留期。受控 `extra_config:` 追加到 journald 片段。 |
-| [`smbd`](./builtin/modules/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。默认监听所有网卡并使用目标机的系统主机名。主配置落盘前由 `testparm -s` 校验。 |
-| [`ssh`](./builtin/modules/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
-| [`sshd`](./builtin/modules/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
-| [`sudo`](./builtin/modules/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
-| [`system`](./builtin/modules/system.md) | `scope :system`。管理主机名、sysctl、时区、locale、虚拟控制台、静态名称表和开机内核模块。`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
-| [`timesyncd`](./builtin/modules/timesyncd.md) | `scope :system`。独立管理系统和备用 NTP 来源。可通过 `enabled:` 协调服务状态，并在启用前检查其他授时服务。 |
-| [`xray`](./builtin/modules/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
+| [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。默认监听所有网卡并使用目标机的系统主机名。主配置落盘前由 `testparm -s` 校验。 |
+| [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
+| [`network/sshd`](./builtin/modules/network/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
+| [`network/xray`](./builtin/modules/network/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
+| [`system/base`](./builtin/modules/system/base.md) | `scope :system`。管理主机名、sysctl、时区、locale、虚拟控制台、静态名称表和开机内核模块。`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
+| [`system/sudo`](./builtin/modules/system/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
+| [`systemd/journald`](./builtin/modules/systemd/journald.md) | `scope :system`。管理 `storage:`、持久与运行时容量上限及保留期。受控 `extra_config:` 追加到 journald 片段。 |
+| [`systemd/timesyncd`](./builtin/modules/systemd/timesyncd.md) | `scope :system`。独立管理系统和备用 NTP 来源。可通过 `enabled:` 协调服务状态，并在启用前检查其他授时服务。 |
 
 安装软件包的内置模块可用 `package: nil` 省略软件包声明。行式 `extra_config:` 接受字符串或单行字符串数组。[内置配置单元总览](./builtin/index.md) · [模块配置示例](./examples.md#openssh-modules)
 
@@ -293,7 +293,7 @@ end
 
 校验只在 `apply` 新建或替换文件时执行。此时暂存文件已写入完整内容，并设好归属和权限。用户级文件以目标账号运行校验。校验失败或 30 秒超时时，原文件保留，暂存文件清理，本次不创建备份。敏感文件的失败诊断隐藏校验命令输出。只读 `plan` 与仅修正权限或归属时跳过校验。
 
-`validate:` 独立于文件内容选择，支持 `default(...)` 与 `force(...)`。可在主机声明中用 `file "/etc/sudoers.d/60-local", validate: nil` 清除普通优先级的下层命令。包含此属性的包需要支持 `file_validate` 的目标端，显式传入 `nil` 也一样。[内置 sudo 模块](./builtin/modules/sudo.md)
+`validate:` 独立于文件内容选择，支持 `default(...)` 与 `force(...)`。可在主机声明中用 `file "/etc/sudoers.d/60-local", validate: nil` 清除普通优先级的下层命令。包含此属性的包需要支持 `file_validate` 的目标端，显式传入 `nil` 也一样。[内置 sudo 模块](./builtin/modules/system/sudo.md)
 
 ### `directory`（单个目录 / 整目录递归部署）
 
@@ -629,7 +629,7 @@ file "/etc/example.json",
 {"token": <%= secret("example.token", scope: :system, format: :json_string) %>}
 ```
 
-占位符已包含 JSON 字符串所需的双引号。无效 UTF-8 会阻止目标写入，预览与格式错误均隐藏明文。使用此格式的包需要目标端支持 `secret_format` 能力。[Xray 模块示例](./builtin/modules/xray.md)
+占位符已包含 JSON 字符串所需的双引号。无效 UTF-8 会阻止目标写入，预览与格式错误均隐藏明文。使用此格式的包需要目标端支持 `secret_format` 能力。[Xray 模块示例](./builtin/modules/network/xray.md)
 
 完整流程、密文路径和换钥步骤见 [敏感配置与密钥管理](./secrets.md)。
 

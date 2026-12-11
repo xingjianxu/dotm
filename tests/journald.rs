@@ -4,7 +4,7 @@ use std::fs;
 use tempfile::TempDir;
 
 const DROPIN: &str = "/etc/systemd/journald.conf.d/60-dotm-journald.conf";
-const HEADER: &str = "# Managed by dotm (builtin/journald)\n[Journal]\n";
+const HEADER: &str = "# Managed by dotm (builtin/systemd/journald)\n[Journal]\n";
 
 fn workspace() -> TempDir {
     let root = TempDir::new().unwrap();
@@ -29,7 +29,7 @@ fn renders_one_system_dropin_and_watches_it_for_persistent_activation() {
     fs::create_dir(root.path().join("features")).unwrap();
     fs::write(
         root.path().join("features/baseline.rb"),
-        r#"use_module "journald", storage: :auto, system_max_use_mib: 128,
+        r#"use_module "systemd/journald", storage: :auto, system_max_use_mib: 128,
   runtime_max_use_mib: 24, extra_config: "Compress=no""#,
     )
     .unwrap();
@@ -43,7 +43,7 @@ fn renders_one_system_dropin_and_watches_it_for_persistent_activation() {
         host(
             &root,
             &format!(
-                "default_user 'operator'\nuse_feature 'baseline'\nuse_module 'builtin/journald', {options}"
+                "default_user 'operator'\nuse_feature 'baseline'\nuse_module 'systemd/journald', {options}"
             ),
         );
         let evaluation = evaluate(root.path(), "lab").unwrap();
@@ -99,7 +99,7 @@ fn writes_only_requested_directives_and_flushes_only_explicit_persistent_storage
             "RateLimitIntervalSec=0\nRateLimitBurst=4294967295\n",
         ),
     ] {
-        host(&root, &format!("use_module 'builtin/journald'{args}"));
+        host(&root, &format!("use_module 'systemd/journald'{args}"));
         let evaluation = evaluate(root.path(), "lab").unwrap();
         assert!(evaluation.inputs.reusable);
         if expected.is_empty() {
@@ -174,13 +174,13 @@ fn rejects_invalid_values_and_bypasses_of_managed_directives() {
         ("extra_config: ['Compress=yes', 'Compress=no']", "duplicate"),
         ("extra_config: ['Compress=yes', 'compress=no']", "duplicate"),
     ] {
-        host(&root, &format!("use_module 'builtin/journald', {args}"));
+        host(&root, &format!("use_module 'systemd/journald', {args}"));
         let err = evaluate(root.path(), "lab")
             .err()
             .unwrap_or_else(|| panic!("accepted {args}"))
             .to_string();
         assert!(
-            err.contains(reason) && err.contains("builtin/modules/journald"),
+            err.contains(reason) && err.contains("builtin/modules/systemd/journald/"),
             "{args}: {err}"
         );
     }

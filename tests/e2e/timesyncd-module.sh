@@ -175,14 +175,14 @@ PY
 write_config() {
     local enabled=$1 poll=$2
     on_a 'cat > hosts/lab.rb' <<RUBY
-use_module "builtin/timesyncd", enabled: $enabled, ntp_servers: "$source",
+use_module "systemd/timesyncd", enabled: $enabled, ntp_servers: "$source",
   fallback_ntp_servers: ["192.0.2.1", "2001:db8::1"],
   extra_config: "PollIntervalMinSec=$poll"
 RUBY
 }
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "builtin/timesyncd", extra_config: "NTP=example.org"
+use_module "systemd/timesyncd", extra_config: "NTP=example.org"
 RUBY
 record 2 invalid-build on_a 'dotm build --host lab'
 grep -F 'extra_config may not set NTP' "$out/invalid-build.stderr"
@@ -247,7 +247,7 @@ record 0 b-stop-conflicting-daemon root_guest b 'systemctl stop chronyd.service'
 # chronyd launch makes it active by the time dotm attempts the guarded start.
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.enable "chronyd.service", scope: :system
-use_module "builtin/timesyncd", enabled: true
+use_module "systemd/timesyncd", enabled: true
 RUBY
 build_bundle late-conflict
 frame late-conflict

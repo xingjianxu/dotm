@@ -639,7 +639,7 @@ fn module_resource_conflicts_require_host_values_and_keep_equal_sources() {
     fs::create_dir(root.path().join("modules")).unwrap();
     fs::write(
         root.path().join("hosts/preview.rb"),
-        "use_module 'a'\nuse_module 'b'",
+        "use_module '@/a'\nuse_module '@/b'",
     )
     .unwrap();
     for (name, content) in [("a", "alice"), ("b", "bob")] {
@@ -655,7 +655,7 @@ fn module_resource_conflicts_require_host_values_and_keep_equal_sources() {
     assert_eq!(report.errors[0].sources.len(), 2);
     fs::write(
         root.path().join("hosts/preview.rb"),
-        format!("use_module 'a'\nuse_module 'b'\nfile {path:?}, content: 'host'"),
+        format!("use_module '@/a'\nuse_module '@/b'\nfile {path:?}, content: 'host'"),
     )
     .unwrap();
     let report = preview(&root);
@@ -672,7 +672,7 @@ fn defers_module_type_conflict_that_host_can_resolve_after_user_creation() {
     fs::create_dir(root.path().join("modules")).unwrap();
     fs::write(
         root.path().join("hosts/preview.rb"),
-        "account 'dotm-absent-target'\nfor_user('dotm-absent-target') { use_module 'a'; use_module 'b' }\nfile '/home/dotm-absent-target/.demo', content: 'chosen'",
+        "account 'dotm-absent-target'\nfor_user('dotm-absent-target') { use_module '@/a'; use_module '@/b' }\nfile '/home/dotm-absent-target/.demo', content: 'chosen'",
     ).unwrap();
     fs::write(
         root.path().join("modules/a.rb"),

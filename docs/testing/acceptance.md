@@ -130,14 +130,14 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 | 对照构建 | 在副本中修改 | 在 A 保存编译结果 |
 | --- | --- | --- |
-| 未用定义改动 | 在 `builtin/modules/unused/module.rb` 追加一行注释 | `/home/runner/issue77/unused-dotm` |
-| 已用传递依赖改动 | 恢复上一步文件，将 `builtin/modules/leaf/leaf.txt` 写成一行 `changed leaf asset` | `/home/runner/issue77/used-dotm` |
+| 未用定义改动 | 在 `builtin/modules/fixtures/unused/module.rb` 追加一行注释 | `/home/runner/issue118/unused-dotm` |
+| 已用传递依赖改动 | 恢复上一步文件，将 `builtin/modules/fixtures/leaf/leaf.txt` 写成一行 `changed leaf asset` | `/home/runner/issue118/used-dotm` |
 
-从宿主机运行 `tests/e2e/builtin.sh /data/dotm/runs/<run-id>`。脚本用安装后的发起端和仅含 host 的工作区构包，将同一份帧交给两台客体验证预览、应用和再次预览。随后核对本地覆盖、错误位置、导入和两组对照二进制下的缓存行为。脚本写出命令、状态、清单和包摘要供归档。
+从宿主机运行 `tests/e2e/builtin.sh /data/dotm/runs/<run-id>`。脚本用安装后的发起端和仅含 host 的工作区构包，将同一份帧交给两台客体验证预览、应用和再次预览。随后核对显式工作区封装、来源隔离、诊断、导入和两组对照二进制下的缓存行为。脚本写出命令、状态、清单和包摘要供归档。
 
 ## OpenSSH 内置模块
 
-从双机本地模板的新覆盖盘启动，按 [KVM 环境规程](kvm.md#local-vm-templates)在 Arch A 构建原生包并安装到 A、B。从宿主机运行 `tests/e2e/openssh-modules.sh /data/dotm/runs/<run-id>`。脚本在 A 构建和应用 `builtin/ssh` 用户配置，用用户级 age 项部署测试私钥；B 从同版本的 A 接收 `builtin/ssh` 入站公钥与 `builtin/sshd` 服务配置，验收前后核对纯目标角色。
+从双机本地模板的新覆盖盘启动，按 [KVM 环境规程](kvm.md#local-vm-templates)在 Arch A 构建原生包并安装到 A、B。从宿主机运行 `tests/e2e/openssh-modules.sh /data/dotm/runs/<run-id>`。脚本在 A 构建和应用 `network/ssh` 用户配置，用用户级 age 项部署测试私钥；B 从同版本的 A 接收 `network/ssh` 入站公钥与 `network/sshd` 服务配置，验收前后核对纯目标角色。
 
 核对用户真实家目录、权限、敏感项清单和预览、首次备份及再次预览。测试公钥在初始端口登录，切换模式和端口后验证可信证书、非受信证书、裸公钥以及旧端口的实际连接结果。将错误配置写到测试机上，验证 `sshd -t` 阻止重载，修正后验证重试。脚本使用新生成的测试密钥和独立的管理连接。归档命令结果、客体日志与包摘要，再清理本轮覆盖盘。
 

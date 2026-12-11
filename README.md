@@ -6,11 +6,11 @@ dotm 用 Ruby 声明多台 Arch Linux 主机的软件和配置。把 Git 等独�
 
 dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账号、systemd 服务和定时器、环境变量及 age 加密的敏感配置。
 
-使用 `use_module "git", editor: "nvim"` 启用配置单元。多处引用同一个 module 时，dotm 为每台主机上的每个目标用户合并参数。[Module 规则和示例](docs/spec/declarations.md#modules)
+使用 `use_module "@/git", editor: "nvim"` 启用配置单元。多处引用同一个 module 时，dotm 为每台主机上的每个目标用户合并参数。[Module 规则和示例](docs/spec/declarations.md#modules)
 
-`use_module "name"` 和 `use_feature "name"` 优先使用工作区同名定义，缺少本地入口时查找可执行文件中的内置定义。用 `builtin/name` 直接引用内置版本。[内置定义解析规则](docs/spec/declarations.md#builtin)
+`use_module "network/ssh"` 引用内置模块，`use_module "@/network/ssh"` 引用工作区模块。[内置定义解析规则](docs/spec/declarations.md#builtin)
 
-内置配置模块（`journald`、`smbd`、`ssh`、`sshd`、`sudo`、`system`、`timesyncd`、`xray`）支持系统日志策略、Samba 文件共享、用户与系统 OpenSSH、sudoers 规则、主机基础配置、NTP 授时和 Xray 部署。[内置配置单元文档](https://xingjianxu.github.io/dotm/builtin/) · [`journald`](docs/spec/journald.md) · [Samba 共享规范](docs/spec/smbd.md) · [`ssh`](docs/spec/ssh.md) · [`sshd`](docs/spec/sshd.md) · [`sudo`](docs/spec/sudo.md) · [`system`](docs/spec/system.md) · [`timesyncd`](docs/spec/timesyncd.md) · [`xray`](docs/spec/xray.md)
+内置模块文档 · [`network/smbd`](docs/spec/network/smbd.md) · [`network/ssh`](docs/spec/network/ssh.md) · [`network/sshd`](docs/spec/network/sshd.md) · [`network/xray`](docs/spec/network/xray.md) · [`system/base`](docs/spec/system/base.md) · [`system/sudo`](docs/spec/system/sudo.md) · [`systemd/journald`](docs/spec/systemd/journald.md) · [`systemd/timesyncd`](docs/spec/systemd/timesyncd.md)。 [内置目录与升级说明](https://xingjianxu.github.io/dotm/builtin/#升级现有模块调用)
 
 ## 在 Arch Linux 上安装
 

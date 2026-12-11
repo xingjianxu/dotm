@@ -63,17 +63,17 @@ record 0 age-public on_a 'cat > hosts/client/keys/users/alice.pub' < "$out/age-i
 record 0 client-declaration on_a 'cat > hosts/client.rb' <<RUBY
 default_user "alice"
 age_key user: "alice"
-use_module "builtin/ssh",
+use_module "network/ssh",
   identity_file: "~/.ssh/dotm-client", identity_secret: "client-login",
   extra_config: ["Host *", "  ServerAliveInterval 60"]
 use_feature "raw-host"
 use_feature "signed-host"
 RUBY
 record 0 raw-host on_a 'cat > features/raw-host.rb' <<RUBY
-use_module "ssh", hosts: {box: {hostname: "$tunnel_host", user: "alice", port: 2222}}
+use_module "network/ssh", hosts: {box: {hostname: "$tunnel_host", user: "alice", port: 2222}}
 RUBY
 record 0 signed-host on_a 'cat > features/signed-host.rb' <<RUBY
-use_module "ssh", hosts: {signed: {hostname: "$tunnel_host", user: "alice", port: 2223, certificate_file: "~/.ssh/trusted%key.pub"}}
+use_module "network/ssh", hosts: {signed: {hostname: "$tunnel_host", user: "alice", port: 2223, certificate_file: "~/.ssh/trusted%key.pub"}}
 RUBY
 record 0 seal-private-key on_a 'dotm secret set --host client --user alice client-login' < "$keys/login"
 record 0 client-manifest on_a 'bash -s' <<'GUEST'
@@ -95,7 +95,7 @@ grep -Fx "700 alice $alice_a/.ssh" "$out/client-modes.stdout"
 grep -Fx "600 alice $alice_a/.ssh/config" "$out/client-modes.stdout"
 grep -Fx "600 alice $alice_a/.ssh/dotm-client" "$out/client-modes.stdout"
 record 0 client-config-edges remote admin-a "sudo -n sed -n '1p;\$p' '$alice_a/.ssh/config'"
-diff "$out/client-config-edges.stdout" <(printf '%s\n' '# Managed by dotm (builtin/ssh)' '  ServerAliveInterval 60')
+diff "$out/client-config-edges.stdout" <(printf '%s\n' '# Managed by dotm (builtin/network/ssh)' '  ServerAliveInterval 60')
 record 0 client-effective-config remote admin-a "sudo -n runuser -u alice -- ssh -G -F '$alice_a/.ssh/config' box"
 grep -Fx 'serveraliveinterval 60' "$out/client-effective-config.stdout"
 record 0 client-key-bytes remote admin-a "sudo -n sha256sum '$alice_a/.ssh/dotm-client' | cut -d' ' -f1"
@@ -112,11 +112,11 @@ write_server() {
     shift 2
     on_a 'cat > hosts/lab.rb' <<RUBY
 default_user "alice"
-use_module "ssh", authorized_keys: $(printf '"%s"' "$(cat "$keys/login.pub")")
+use_module "network/ssh", authorized_keys: $(printf '"%s"' "$(cat "$keys/login.pub")")
 for_user "runner" do
-  use_module "ssh", authorized_keys: [$(printf '"%s"' "$(cat "$run/current/runner.pub")")]
+  use_module "network/ssh", authorized_keys: [$(printf '"%s"' "$(cat "$run/current/runner.pub")")]
 end
-use_module "builtin/sshd", ports: [22, $port], extra_config: "$extra"$*
+use_module "network/sshd", ports: [22, $port], extra_config: "$extra"$*
 RUBY
 }
 login() {
@@ -159,7 +159,7 @@ record 255 old-port login box
 grep -F 'Connection refused' "$out/old-port.stderr"
 record 0 effective-sshd root_b '/usr/bin/sshd -T'
 record 0 server-config-header root_b 'head -n 1 /etc/ssh/sshd_config'
-grep -Fx '# Managed by dotm (builtin/sshd)' "$out/server-config-header.stdout"
+grep -Fx '# Managed by dotm (builtin/network/sshd)' "$out/server-config-header.stdout"
 grep -Fxi 'port 2223' "$out/effective-sshd.stdout"
 grep -Fxi 'clientaliveinterval 60' "$out/effective-sshd.stdout"
 grep -Fxi 'trustedusercakeys /etc/ssh/dotm-user-ca-keys.pub' "$out/effective-sshd.stdout"

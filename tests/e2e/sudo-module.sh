@@ -53,7 +53,7 @@ write_host() {
     local dropin=
     [[ $guest != b ]] || dropin='dropin: "admin",'
     on_a 'cat > hosts/lab.rb' <<RUBY
-use_module "builtin/sudo", $dropin extra_config: $extra, rules: {
+use_module "system/sudo", $dropin extra_config: $extra, rules: {
   wide: $wide,
   restricted: {group: "wheel", run_as: "root", nopasswd: true, priority: 60,
                commands: [{path: "/usr/bin/echo", args: ["dotm-restricted"]}]}

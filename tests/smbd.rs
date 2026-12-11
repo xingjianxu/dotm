@@ -52,14 +52,14 @@ fn rendered<'a>(bundle: &'a VerifiedBundle, path: &str) -> &'a str {
         panic!("expected plain content");
     };
     let content = std::str::from_utf8(&bundle.blobs[blob]).unwrap();
-    assert!(content.starts_with("# Managed by dotm (builtin/smbd)\n"));
+    assert!(content.starts_with("# Managed by dotm (builtin/network/smbd)\n"));
     content
 }
 
 #[test]
 fn defaults_bind_smb_on_all_interfaces_and_leave_name_to_the_target() {
     let root = TempDir::new().unwrap();
-    put(root.path(), HOST, "use_module 'builtin/smbd'\n");
+    put(root.path(), HOST, "use_module 'network/smbd'\n");
     let bundle = build(root.path());
     let config = rendered(&bundle, CONFIG);
     assert!(config.contains("bind interfaces only = no\n"), "{config}");
@@ -92,7 +92,7 @@ fn discovery_respects_explicit_interfaces_and_leaves_default_name_to_daemons() {
     put(
         root.path(),
         HOST,
-        "use_module 'smbd', package: nil, discovery: :wsd\n",
+        "use_module 'network/smbd', package: nil, discovery: :wsd\n",
     );
     let bundle = build(root.path());
     let wsd = rendered(&bundle, WSD);
@@ -110,7 +110,7 @@ fn discovery_respects_explicit_interfaces_and_leaves_default_name_to_daemons() {
     put(
         root.path(),
         HOST,
-        "use_module 'smbd', interfaces: ['enp2s0', 'br-lan', 'lo', 'br-lan'], \
+        "use_module 'network/smbd', interfaces: ['enp2s0', 'br-lan', 'lo', 'br-lan'], \
          server_name: 'files', workgroup: 'LAB', discovery: [:wsd, :netbios]\n",
     );
     let bundle = build(root.path());
@@ -151,7 +151,7 @@ fn merges_whole_shares_and_renders_guest_access_and_extra_settings() {
     put(
         root.path(),
         "features/storage.rb",
-        r#"use_module "smbd", shares: {
+        r#"use_module "network/smbd", shares: {
           archive: {path: "/srv/archive", access: :guest},
           public: {path: "/srv/public", access: :guest, writable: true},
           team: {path: "/srv/old", users: "alice", browseable: false}
@@ -161,7 +161,7 @@ fn merges_whole_shares_and_renders_guest_access_and_extra_settings() {
         root.path(),
         HOST,
         r#"use_feature "storage"
-           use_module "builtin/smbd", shares: {
+           use_module "network/smbd", shares: {
              team: {path: "/srv/team files", writable: true, groups: "staff", users: ["bob", "bob"]},
              archive: nil
            }, extra_config: ["SERVER  STRING = Test file service", "max log size = 100"]"#,
@@ -179,7 +179,7 @@ fn merges_whole_shares_and_renders_guest_access_and_extra_settings() {
     put(
         root.path(),
         HOST,
-        r#"use_module "smbd", shares: {
+        r#"use_module "network/smbd", shares: {
              archive: nil,
              team: {users: "bob", groups: ["staff"], writable: true, path: "/srv/team files"}
            }, extra_config: "server string = Test file service\nmax log size = 100"
@@ -251,7 +251,7 @@ fn rejects_invalid_or_out_of_scope_declarations() {
         put(
             root.path(),
             HOST,
-            &format!("use_module 'builtin/smbd', {params}\n"),
+            &format!("use_module 'network/smbd', {params}\n"),
         );
         let Err(error) = evaluate(root.path(), "lab") else {
             panic!("accepted invalid declaration: {params}");

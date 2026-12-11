@@ -475,7 +475,7 @@ impl Plan<'_> {
                 if let EntryKind::File { stamp } = &item.kind
                     && let Some(origin) = &matched.companion
                 {
-                    if destination::reserved_companion(origin)
+                    if destination::reserved_companion(self.managed.workspace(), origin, self.owner)
                         || (origin.starts_with(&directory) || had_payload) && *origin != companion
                     {
                         return Err(conflict(origin));
@@ -1020,7 +1020,14 @@ impl Plan<'_> {
             if definition.kind != decl.kind || definition.recursive {
                 return Err(ambiguous(file, line));
             }
-            let (_, resources) = destination::classify(workspace, Path::new(file))?;
+            let (owner, resources) = destination::classify(workspace, Path::new(file))?;
+            let (_, resources) = destination::resolve_module_destination(
+                workspace,
+                file,
+                owner,
+                resources,
+                evaluations,
+            )?;
             let mut existing = Existing::from_static(file, &resources, definition)?;
             if let Some(ContentOrigin::Source { path }) = decl.content.as_ref().map(|c| &c.origin)
                 && existing.companion.as_deref() != Some(Path::new(path))

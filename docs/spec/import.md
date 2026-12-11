@@ -12,8 +12,8 @@ dotm import /etc/nginx/nginx.conf hosts/lab.rb --sudo
 dotm import /etc/app/config common/app.rb --as etc-app-config
 ```
 
-- 标准主机入口 `hosts/<名称>.rb` 和 `hosts/<名称>/host.rb` 将配套文件放在 `hosts/<名称>/`。标准 feature 入口 `features/<名称>.rb` 和 `features/<名称>/feature.rb` 将配套文件放在 `features/<名称>/`。标准 module 入口 `modules/<名称>.rb` 和 `modules/<名称>/module.rb` 将配套文件放在 `modules/<名称>/`。
-- 自定义 Ruby 文件可以放在工作区内，配套源文件与模板均以声明文件所在目录为基准。目标文件可新建，也可写入尚未引用的文件。用户可通过 `include_file` 从实际入口显式执行拆分文件；同一文件可由多个 feature 复用。编写方式见 [Ruby 声明、模板与资源合并](declarations.md#split-files)。
+- 标准主机入口 `hosts/<名称>.rb` 和 `hosts/<名称>/host.rb` 将配套文件放在 `hosts/<名称>/`。标准 feature 入口 `features/<名称>.rb` 和 `features/<名称>/feature.rb` 将配套文件放在 `features/<名称>/`。标准 module 入口 `modules/<完整名称>.rb` 和 `modules/<完整名称>/module.rb` 将配套文件放在 `modules/<完整名称>/`。导入新建模块入口时，已有子模块的目录继续用作命名空间。
+- 自定义 Ruby 文件可以放在工作区内，配套源文件与模板以声明文件所在目录为基准。导入根据当前求值结果识别分层模块目录中的 `include_file` 拆分文件。一个文件同时作为分层模块入口和拆分文件使用且资源目录不同时，导入报告冲突。目标文件可新建，也可写入尚未引用的文件。用户可通过 `include_file` 从实际入口显式执行拆分文件；同一文件可由多个 feature 复用。编写方式见 [Ruby 声明、模板与资源合并](declarations.md#split-files)。
 - `--user <账号>` 在本机查找账号的实际家目录，并将其中的路径归约为 `~/...`。命令中用单引号包住 `~/...`，可让 dotm 按指定账号展开家目录。省略时，本机发起账号家目录内的文件按当前账号归约，其余路径按绝对路径导入。主机入口的用户路径记录相应用户，feature 与 module 的用户路径沿用启用它们的目标用户。
 - 读取受保护的来源时，显式指定 `--sudo` 为本机读取进程提权。工作区求值和写入使用发起账号。
 

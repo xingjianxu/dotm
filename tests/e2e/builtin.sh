@@ -61,8 +61,8 @@ tar --zstd -xOf "$out/bundle.stdout" manifest.json > "$out/manifest.json"
 jq -e '
     [.declarations[] | select(.arguments[0] == "~/dotm-builtin/rendered")] |
     length == 2 and any(.[]; .target_user == "runner"
-      and .source.path == "builtin/modules/sample/module.rb"
-      and .content.origin.path == "builtin/modules/sample/values.erb"
+      and .source.path == "builtin/modules/fixtures/sample/module.rb"
+      and .content.origin.path == "builtin/modules/fixtures/sample/values.erb"
       and (.module_origin.calls | length == 3))
 ' "$out/manifest.json" >/dev/null
 jq -e '[.declarations[] | select(.arguments[0] == "~/dotm-builtin/one" or
@@ -73,9 +73,10 @@ jq -e '.entries[0].inputs as $inputs |
     ($inputs.read_files | keys) == ["hosts/lab.rb"] and
     ($inputs.builtin_definitions | keys) == [
       "builtin/features/group/feature.rb", "builtin/features/piece/feature.rb",
-      "builtin/modules/leaf/module.rb", "builtin/modules/sample/module.rb"] and
-    (["modules/sample.rb", "modules/sample/module.rb", "features/group.rb",
-      "features/group/feature.rb"] - $inputs.missing_paths) == []' "$out/index.stdout" >/dev/null
+      "builtin/modules/fixtures/leaf/module.rb", "builtin/modules/fixtures/sample/module.rb",
+      "builtin/modules/system/base/module.rb", "builtin/modules/system/sudo/module.rb"] and
+    (["features/group.rb", "features/group/feature.rb"] - $inputs.missing_paths) == [] and
+    all($inputs.missing_paths[]; startswith("modules/") | not)' "$out/index.stdout" >/dev/null
 
 python3 - "$out/bundle.stdout" "$initial" > "$out/bundle.frame" <<'PY'
 import json
@@ -89,9 +90,11 @@ PY
 
 for role in a b; do
     step 0 "plan-text-$role" remote "admin-$role" 'cd / && sudo -n dotm plan --bundle -' < "$out/bundle.frame"
-    grep -Fq 'builtin/modules/sample/module.rb:3' "$out/plan-text-$role.stdout"
+    grep -Fq 'builtin/modules/fixtures/sample/module.rb:3' "$out/plan-text-$role.stdout"
     grep -Fq 'called at hosts/lab.rb:3' "$out/plan-text-$role.stdout"
-    grep -F 'builtin/modules/leaf/module.rb:1' "$out/plan-text-$role.stdout" |
+    grep -Fq 'builtin/modules/system/base/module.rb:' "$out/plan-text-$role.stdout"
+    grep -Fq 'builtin/modules/system/sudo/module.rb:' "$out/plan-text-$role.stdout"
+    grep -F 'builtin/modules/fixtures/leaf/module.rb:1' "$out/plan-text-$role.stdout" |
         grep -F 'called at hosts/lab.rb:3' >/dev/null
     step 0 "plan-$role" remote "admin-$role" 'cd / && sudo -n dotm plan --bundle - --json' < "$out/bundle.frame"
     [[ $(plan_digest "plan-$role") == "$initial" ]]
@@ -113,46 +116,51 @@ test -d tree/empty && test ! -e tree/empty/.keep && test ! -e tree/excluded
 test "$(readlink tree/dangling)" = ./missing
 test "$(stat -c '%a' tree)" = 750
 test "$(stat -c '%a %U' tree/nested/run)" = '755 runner'
+grep -Fx 'LANG=C.UTF-8' /etc/locale.conf
+visudo -cf /etc/sudoers.d/50-fixture
+grep -F '/usr/bin/true' /etc/sudoers.d/50-fixture
 GUEST
 done
 step 0 target-after target_only
 
 step 0 explicit-host on_a 'cat > hosts/explicit.rb' <<'RUBY'
 default_user "runner"
-use_module "builtin/sample", values: {explicit: "yes"}
+use_module "fixtures/sample", values: {explicit: "yes"}
 RUBY
 step 0 explicit-before build dotm explicit
 explicit=$(digest explicit-before)
 explicit_bundle=$(bundle_path explicit-before)
 explicit_stamp=$(stamp "$explicit_bundle")
-step 0 local-module on_a 'mkdir modules && cat > modules/sample.rb' <<'RUBY'
+step 0 local-module on_a 'mkdir -p modules/fixtures && cat > modules/fixtures/sample.rb' <<'RUBY'
 param :values, merge: :by_key
-use_module "builtin/sample", values: params[:values]
+use_module "fixtures/sample", values: params[:values]
 file "~/dotm-builtin/wrapper", content: "wrapped by the workspace"
 RUBY
 step 0 local-feature on_a 'mkdir features && cat > features/group.rb' <<'RUBY'
 use_feature "builtin/group"
 file "~/dotm-builtin/wrapped-feature", content: "wrapped by the workspace"
 RUBY
-step 0 shadowed build
-[[ $(digest shadowed) != "$initial" ]]
+step 0 wrapped-host on_a 'cp hosts/lab.rb hosts/wrapped.rb && cat >> hosts/wrapped.rb' <<'RUBY'
+use_module "@/fixtures/sample", values: {wrapper: "yes"}
+RUBY
+step 0 wrapped build dotm wrapped
 step 0 explicit-after build dotm explicit
 [[ $(digest explicit-after) == "$explicit" && $(stamp "$explicit_bundle") == "$explicit_stamp" ]]
-step 0 shadowed-bytes on_a "cat '$(bundle_path shadowed)'"
-tar --zstd -xOf "$out/shadowed-bytes.stdout" manifest.json | jq -e '
-    any(.declarations[]; .module_origin.name == "sample" and .source.path == "modules/sample.rb") and
-    any(.declarations[]; .module_origin.name == "builtin/sample" and
-      any(.module_origin.calls[]; .parent == "sample" and .site.path == "modules/sample.rb")) and
+step 0 wrapped-bytes on_a "cat '$(bundle_path wrapped)'"
+tar --zstd -xOf "$out/wrapped-bytes.stdout" manifest.json | jq -e '
+    any(.declarations[]; .module_origin.name == "fixtures/sample" and .source.path == "modules/fixtures/sample.rb") and
+    any(.declarations[]; .module_origin.name == "builtin/fixtures/sample" and
+      any(.module_origin.calls[]; .parent == "fixtures/sample" and .site.path == "modules/fixtures/sample.rb")) and
     any(.declarations[]; .source.path == "features/group.rb")' >/dev/null
 
-step 0 duplicate-module on_a 'mkdir modules/sample && touch modules/sample/module.rb'
-step 2 reject-duplicate-module build
-grep -Fq 'modules/sample.rb and modules/sample/module.rb' "$out/reject-duplicate-module.stderr"
-step 0 remove-duplicate-module on_a 'rm -r modules/sample && mv modules/sample.rb sample-wrapper'
-step 0 unreadable-module on_a 'ln -s absent modules/sample.rb'
-step 2 reject-unreadable-module build
-grep -Fq 'cannot read modules/sample.rb' "$out/reject-unreadable-module.stderr"
-step 0 restore-local-entry on_a 'rm modules/sample.rb && mv sample-wrapper modules/sample.rb'
+step 0 duplicate-module on_a 'mkdir modules/fixtures/sample && touch modules/fixtures/sample/module.rb'
+step 2 reject-duplicate-module build dotm wrapped
+grep -Fq 'modules/fixtures/sample.rb and modules/fixtures/sample/module.rb' "$out/reject-duplicate-module.stderr"
+step 0 remove-duplicate-module on_a 'rm -r modules/fixtures/sample && mv modules/fixtures/sample.rb sample-wrapper'
+step 0 unreadable-module on_a 'ln -s absent modules/fixtures/sample.rb'
+step 2 reject-unreadable-module build dotm wrapped
+grep -Fq 'cannot read modules/fixtures/sample.rb' "$out/reject-unreadable-module.stderr"
+step 0 restore-local-entry on_a 'rm modules/fixtures/sample.rb && mv sample-wrapper modules/fixtures/sample.rb'
 step 0 duplicate-feature on_a 'mkdir features/group && touch features/group/feature.rb'
 step 2 reject-duplicate-feature build
 grep -Fq 'features/group.rb and features/group/feature.rb' "$out/reject-duplicate-feature.stderr"
@@ -160,19 +168,21 @@ step 0 bad-local-feature on_a "rm -r features/group && printf 'raise \"local eva
 step 2 reject-local-feature-error build
 grep -Fq 'features/group.rb:1' "$out/reject-local-feature-error.stderr"
 grep -Fq 'hosts/lab.rb:2' "$out/reject-local-feature-error.stderr"
-step 0 remove-overrides on_a 'rm modules/sample.rb features/group.rb'
+step 0 remove-overrides on_a 'rm modules/fixtures/sample.rb features/group.rb'
 step 0 fallback build
 [[ $(digest fallback) == "$initial" ]]
-for spec in 'unknown|use_module "builtin/missing"|builtin/modules/missing/module.rb' \
+for spec in 'unknown|use_module "fixtures/missing"|builtin/modules/fixtures/missing/module.rb' \
+    'legacy|use_module "builtin/sample"|invalid module name' \
+    'local-missing|use_module "@/fixtures/sample"|modules/fixtures/sample.rb' \
     'invalid|use_feature "builtin/x/y"|invalid feature name' \
-    'module|use_module "loop"|module cycle' 'feature|use_feature "loop"|feature cycle'; do
+    'module|use_module "fixtures/loop"|module cycle' 'feature|use_feature "loop"|feature cycle'; do
     IFS='|' read -r label call diagnostic <<< "$spec"
     step 0 "bad-$label" on_a 'cat > hosts/error.rb' <<< "$call"
     step 2 "reject-$label" build dotm error
     grep -Fq "$diagnostic" "$out/reject-$label.stderr"
     grep -Fq 'hosts/error.rb:1' "$out/reject-$label.stderr"
     if [[ $diagnostic == *cycle ]]; then
-        collection=modules
+        collection=modules/fixtures
         kind=module
         if [[ $diagnostic == 'feature cycle' ]]; then collection=features; kind=feature; fi
         grep -Fq "builtin/$collection/loop/$kind.rb:1" "$out/reject-$kind.stderr"
@@ -180,29 +190,29 @@ for spec in 'unknown|use_module "builtin/missing"|builtin/modules/missing/module
 done
 
 step 4 import-conflict on_a 'dotm import "$HOME/dotm-builtin/static" hosts/lab.rb'
-grep -Fq 'builtin/modules/sample/module.rb:4' "$out/import-conflict.stderr"
+grep -Fq 'builtin/modules/fixtures/sample/module.rb:4' "$out/import-conflict.stderr"
 step 4 secret-conflict on_a 'dotm import "$HOME/dotm-builtin/static" hosts/lab.rb --secret builtin-fixture'
-grep -Fq 'builtin/modules/sample/module.rb:4' "$out/secret-conflict.stderr"
+grep -Fq 'builtin/modules/fixtures/sample/module.rb:4' "$out/secret-conflict.stderr"
 step 0 no-secret-files on_a 'test ! -e hosts/lab/secrets'
 step 4 tree-conflict on_a 'dotm import "$HOME/dotm-builtin/tree/nested/run" hosts/lab.rb'
-grep -Fq 'builtin/modules/sample/module.rb:5' "$out/tree-conflict.stderr"
-step 0 import-same-name on_a 'printf "workspace import\n" > "$HOME/dotm-imported" &&
-    dotm import "$HOME/dotm-imported" modules/sample.rb &&
-    grep -F "source:" modules/sample.rb && cmp "$HOME/dotm-imported" modules/sample/dotm-imported &&
-    test ! -e builtin && rm -r modules/sample modules/sample.rb'
+grep -Fq 'builtin/modules/fixtures/sample/module.rb:5' "$out/tree-conflict.stderr"
+step 0 import-same-name on_a 'mkdir -p modules/fixtures && printf "workspace import\n" > "$HOME/dotm-imported" &&
+    dotm import "$HOME/dotm-imported" modules/fixtures/sample.rb &&
+    grep -F "source:" modules/fixtures/sample.rb && cmp "$HOME/dotm-imported" modules/fixtures/sample/dotm-imported &&
+    test ! -e builtin && rm -r modules/fixtures/sample modules/fixtures/sample.rb'
 step 0 no-host-edits on_a 'cat hosts/lab.rb'
 cmp "$fixtures/host.rb" "$out/no-host-edits.stdout"
 
 # Keep the workspace and cache fixed while swapping independently compiled binaries.
-step 0 unused-change build /home/runner/issue77/unused-dotm
+step 0 unused-change build /home/runner/issue118/unused-dotm
 [[ $(digest unused-change) == "$initial" && $(stamp "$bundle") == "$original_stamp" ]]
-step 0 used-change build /home/runner/issue77/used-dotm
+step 0 used-change build /home/runner/issue118/used-dotm
 updated=$(digest used-change)
 [[ $updated != "$initial" ]]
 step 0 used-bytes on_a "cat '$(bundle_path used-change)'"
 tar --zstd -xOf "$out/used-bytes.stdout" manifest.json | jq -e '
-    any(.declarations[]; .source.path == "builtin/modules/leaf/module.rb" and
-      .content.origin.path == "builtin/modules/leaf/leaf.txt")' >/dev/null
+    any(.declarations[]; .source.path == "builtin/modules/fixtures/leaf/module.rb" and
+      .content.origin.path == "builtin/modules/fixtures/leaf/leaf.txt")' >/dev/null
 
 # Use an independent cache owned by the administrative caller. Test unselected
 # plan, explicit stale path and digest, and apply against the current library.
@@ -210,11 +220,11 @@ step 0 admin-base root_a 'XDG_CACHE_HOME=$PWD/admin-cache dotm build --host lab'
 admin_initial=$(digest admin-base)
 admin_path=$(bundle_path admin-base)
 [[ $admin_initial == "$initial" ]]
-step 0 refresh-plan root_a 'XDG_CACHE_HOME=$PWD/admin-cache /home/runner/issue77/used-dotm plan --json'
+step 0 refresh-plan root_a 'XDG_CACHE_HOME=$PWD/admin-cache /home/runner/issue118/used-dotm plan --json'
 [[ $(plan_digest refresh-plan) == "$updated" ]]
-step 0 refresh-preview root_a "XDG_CACHE_HOME=\$PWD/admin-cache /home/runner/issue77/used-dotm plan --bundle '$admin_path' --json"
+step 0 refresh-preview root_a "XDG_CACHE_HOME=\$PWD/admin-cache /home/runner/issue118/used-dotm plan --bundle '$admin_path' --json"
 [[ $(plan_digest refresh-preview) == "$updated" ]]
-step 0 refresh-apply root_a "XDG_CACHE_HOME=\$PWD/admin-cache /home/runner/issue77/used-dotm apply --bundle '$admin_initial' --json"
+step 0 refresh-apply root_a "XDG_CACHE_HOME=\$PWD/admin-cache /home/runner/issue118/used-dotm apply --bundle '$admin_initial' --json"
 [[ $(plan_digest refresh-apply) == "$updated" ]]
 step 0 refreshed-file remote a 'grep -Fx "changed leaf asset" "$HOME/dotm-builtin/leaf"'
 printf 'initial_bundle=%s\nupdated_bundle=%s\n' "$initial" "$updated" | tee "$out/digests"

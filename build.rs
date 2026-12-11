@@ -15,19 +15,9 @@ fn main() -> io::Result<()> {
     writeln!(index, "&[")?;
     for (collection, entry) in [("modules", "module.rb"), ("features", "feature.rb")] {
         let collection = Path::new("builtin").join(collection);
-        for dir in children(&collection)? {
-            if !dir.file_type()?.is_dir() {
-                continue;
-            }
+        for root in definitions(&collection, entry, entry == "module.rb")? {
             populated = true;
-            let root = dir.path();
             let entry = root.join(entry);
-            if !fs::symlink_metadata(&entry).is_ok_and(|meta| meta.is_file()) {
-                return Err(io::Error::other(format!(
-                    "{}: expected a regular built-in entry file",
-                    entry.display()
-                )));
-            }
             writeln!(
                 index,
                 "Definition {{ entry: {:?}, assets: &[",
@@ -47,6 +37,30 @@ fn main() -> io::Result<()> {
         );
     }
     writeln!(index, "]")
+}
+
+fn definitions(collection: &Path, entry: &str, nested: bool) -> io::Result<Vec<PathBuf>> {
+    let mut roots = Vec::new();
+    for dir in children(collection)? {
+        if !dir.file_type()?.is_dir() {
+            continue;
+        }
+        let root = dir.path();
+        let definition = root.join(entry);
+        match fs::symlink_metadata(&definition) {
+            Ok(meta) if meta.is_file() => roots.push(root),
+            Err(error) if nested && error.kind() == io::ErrorKind::NotFound => {
+                roots.extend(definitions(&root, entry, nested)?);
+            }
+            Ok(_) | Err(_) => {
+                return Err(io::Error::other(format!(
+                    "{}: expected a regular built-in entry file",
+                    definition.display()
+                )));
+            }
+        }
+    }
+    Ok(roots)
 }
 
 fn children(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
