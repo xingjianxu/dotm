@@ -8,11 +8,12 @@
 
 ## 定位与作用域
 
-`system` 管理 Arch 主机的系统主机名、内核参数和本地时区。固有作用域为 `scope :system`，同一主机的调用合并到一个实例。三个设置均可独立声明。目标端使用 Arch 基线的 systemd、coreutils 和 tzdata。
+`system` 管理 Arch 主机的静态主机名、内核参数、时区、locale、虚拟控制台、本地名称表和开机加载的内核模块。固有作用域为 `scope :system`，同一主机的调用合并到一个实例。各项设置可独立声明。目标端使用 Arch 基线的 systemd、coreutils、tzdata、glibc、kbd、kmod 和 util-linux。
 
 ```ruby
 use_module "builtin/system", hostname: "arch-lab",
-  sysctl: { "vm.swappiness" => 10 }, timezone: "Asia/Shanghai"
+  sysctl: { "vm.swappiness" => 10 }, timezone: "Asia/Shanghai",
+  locale: { lang: "en_US.UTF-8" }, locale_gen: "en_US.UTF-8"
 ```
 
 逻辑主机名、预设和绑定见 [主机选择](cli.md#hosts)。
@@ -25,6 +26,11 @@ use_module "builtin/system", hostname: "arch-lab",
 | `hostname:` | `String \| nil` | `nil` | 小写 ASCII DNS 名称，总长最多 64 字节，每段最多 63 字节。 |
 | `sysctl:` | `Hash` | `{}` | **by_key**。键用 String 或 Symbol，值用 Integer、布尔值、单行 String 或 `nil`。主机可用原键类型和拼写传 `nil` 撤回继承项。 |
 | `timezone:` | `String \| nil` | `nil` | 目标机 zoneinfo 标识，如 `Asia/Shanghai`、`Etc/UTC`。 |
+| `locale:` | `Hash` | `{}` | **by_key**。支持 `lang:`、`lc_time:`、`lc_messages:`，值为 UTF-8 locale 名称、`C` 或 `POSIX`。单键传 `nil` 撤回。 |
+| `locale_gen:` | `String \| Array<String> \| nil` | `nil` | 显式接管完整 UTF-8 生成清单，如 `"en_US.UTF-8"` 或 `["en_US.UTF-8", "zh_CN.UTF-8"]`。非空列表去重并排序，`nil` 撤回文件声明。 |
+| `vconsole:` | `Hash` | `{}` | **by_key**。支持目标机已安装的 `keymap:` 与 PSF `font:` 名称，单键传 `nil` 撤回。 |
+| `hosts:` | `Hash` | `{}` | **by_key**。IPv4 或 IPv6 字面地址映射到 `{ name: "repo.lab", aliases: ["repo"] }`。别名接受单个名称或非空数组。用原键传 `nil` 撤回。 |
+| `kernel_modules:` | `String \| Array<String> \| nil` | `nil` | 开机加载的字面模块名，接受单个名称或非空数组。`-` 归一为 `_`，保留首次出现顺序并去重。 |
 | `extra_config:` | `String \| Array<String> \| nil` | `nil` | 采用普通参数覆盖规则，按行追加到 sysctl drop-in。接受空行、注释和独立的字面赋值。`-key = value` 允许该参数在目标机写入失败时继续。 |
 
 ### sysctl 键和值
@@ -32,6 +38,14 @@ use_module "builtin/system", hostname: "arch-lab",
 点号和斜杠分隔遵从 systemd 规则。例如 `net.ipv4.conf.eth0/200.forwarding` 与 `net/ipv4/conf/eth0.200/forwarding` 指向同一内核参数。模块拒绝等价写法、大小写变体和 String/Symbol 重名。逃生舱的赋值键也参与冲突检查，范围限于字面名称和赋值。使用 `hostname:` 管理 `kernel.hostname`。布尔值输出为 `1` 或 `0`，字符串保留内部空白。含控制字符的内容会在构建时被拒绝，允许行内制表符。
 
 结构化赋值按路径排序。IPv4 转发键 `net.ipv4.ip_forward` 和 `net.ipv4.conf.all.forwarding` 指向同一内核设置，二选一并通过 `sysctl:` 声明。该键先于其他结构化项，因为内核修改转发状态时可能重置相关参数。逃生舱保留行顺序，分号注释转为 `#` 注释。
+
+### Locale 与名称表
+
+UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统一输出为 `.UTF-8`。`locale_gen:` 的完整清单应包含目标机仍要使用的 locale，包含由 `locale:` 引用的每个生成项。内建的 `C`、`POSIX` 和 `C.UTF-8` 通过 `locale:` 使用。
+
+`hosts:` 有至少一个有效条目时接管整个名称表，固定保留 `127.0.0.1 localhost` 和 `::1 localhost`。IPv4 映射地址按原生 IPv4 处理。用户条目按 IPv4、IPv6 和数值地址排序，名称统一为小写。拒绝重复地址、保留的回环地址和 localhost 名称，以及同一地址族中的重复名称。相同名称可以各有一个 IPv4 和 IPv6 地址。接管前在预览中核对已有条目，仍需保留的条目应加入声明。停用 cloud-init 等工具对该文件的自动写入后再接管。
+
+`vconsole:` 有至少一个设置时接管整份 `/etc/vconsole.conf`。接管前在预览中检查已有的布局切换、字体映射和 `XKB*` 行。仍依赖图形键盘设置的主机可先把相应选项迁移到图形会话或 Xorg 的配置文件。
 <!-- #endregion params -->
 
 ## 受管资源与生效机制
@@ -44,6 +58,11 @@ use_module "builtin/system", hostname: "arch-lab",
 | `/etc/hostname` | `root:root`，`0644` | `hostname:` | systemd 启动时读取的静态主机名。 |
 | `/etc/sysctl.d/60-dotm-system.conf` | `root:root`，`0644` | 至少有一条 sysctl 赋值 | 采用已确认的 `60-` 命名例外，符合 [systemd 的本地配置排序建议](https://www.freedesktop.org/software/systemd/man/latest/sysctl.d.html)。排序更晚的文件可覆盖同键。 |
 | `/etc/localtime` | 链接属主 `root:root` | `timezone:` | 链接指向 `/usr/share/zoneinfo/<timezone>`。 |
+| `/etc/locale.conf` | `root:root`，`0644` | 有 locale 设置 | Arch 系统默认语言与区域格式。 |
+| `/etc/locale.gen` | `root:root`，`0644` | `locale_gen:` | glibc 的完整生成清单。变更后构建 locale archive。 |
+| `/etc/vconsole.conf` | `root:root`，`0644` | 有 vconsole 设置 | Linux 虚拟终端键盘和字体。 |
+| `/etc/hosts` | `root:root`，`0644` | 有 hosts 条目 | 整机静态名称表。 |
+| `/etc/modules-load.d/60-dotm-system.conf` | `root:root`，`0644` | `kernel_modules:` | 开机加载清单。按已确认的 [systemd 本地片段排序建议](https://www.freedesktop.org/software/systemd/man/latest/modules-load.d.html)采用 `60-` 前缀。 |
 <!-- #endregion resources -->
 
 ### 校验与生效
@@ -52,6 +71,9 @@ use_module "builtin/system", hostname: "arch-lab",
 - 构建期校验主机名、sysctl 文本及键冲突和时区名称。时区链接发布前，在目标机检查暂存链接指向带有 `TZif` 文件头的普通文件。缺少对应时区数据时，原链接或文件保持原状。
 - 主机名文件内容变化后，`hostnamectl --transient hostname ""` 让 systemd 从静态配置刷新运行中的主机名。若使用 `systemd.hostname=` 内核命令行参数，应同时核对重启后的名称。
 - sysctl drop-in 内容变化后，以 `systemd-sysctl --strict` 按模块声明的键限制加载范围。指向 sysctl 目录的键会在加载前被拒绝。声明 IPv4 转发时也加载另一同义路径的规则。运行时与启动时均遵从 sysctl.d 文件顺序。内核在运行时检查参数和值，失败的动作可重试。检查失败时已写入的配置及其他成功写入的内核值可能保留。
+- `locale.conf` 发布前检查目标上已提供的 locale，或使用同时声明的生成清单校验。`locale.gen` 发布前检查目标机 glibc 源文件。相关文件内容变化时，由隔离的挂载命名空间运行 Arch 的 `locale-gen`。核对每次 `localedef` 的退出状态和所有生成项后原子发布 archive。生成失败保留旧 archive，配置文件与动作重试记录可能已经写入。按 Arch 的登录和启动流程读取新 locale。
+- 虚拟控制台配置发布前用 `loadkeys --parse` 检查布局并用 `psfxtable` 校验字体，支持 gzip 压缩的 PSF 字体。内容变更后重启 `systemd-vconsole-setup.service`，systemd 根据实际 TTY 判断是否运行。需要在早期启动阶段使用新布局时，按本机工具重建 initramfs。
+- hosts 地址和名称在构建时校验。新查询可用 `getent` 核实，应用程序的缓存按自身机制更新。发布模块清单前用 `modinfo --modname` 核对当前内核可识别的模块名，开机时由 `systemd-modules-load.service` 加载。
 - 预览只读取实机状态。首次接管相同内容或仅权限变化时沿用 dotm 的动作规则。若只发生运行时漂移，可手动重新加载对应配置。
 <!-- #endregion validation -->
 
@@ -64,4 +86,5 @@ use_module "builtin/system", hostname: "arch-lab",
 2. 撤回整个模块时，移除调用并预览。最后一条声明消失时，按 dotm 的删除候选流程决定保留或删除对应路径。
 3. 确认解绑路径后可从实际报告的 `.bak` 恢复普通文件，用接管前记录的链接目标恢复时区。重新加载主机名和所需的内核参数。
 4. 用 `hostnamectl status`、`sysctl` 和 `readlink /etc/localtime` 核对结果。远程调整影响网络的内核参数时，保留一条可用的控制台连接。
+5. 恢复 locale 生成清单后执行 `locale-gen`，用 `locale -a` 和新登录会话核对。恢复虚拟控制台文件后重启 `systemd-vconsole-setup.service`，在 TTY 核对。恢复 hosts 文件后用 `getent` 核对。撤回模块清单后，在下次启动核对加载结果，运行中的模块继续由内核管理。
 <!-- #endregion withdrawal -->

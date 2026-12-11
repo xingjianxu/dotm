@@ -1,6 +1,6 @@
 # `system` {#builtin-system}
 
-`system` 管理 Arch 主机的系统主机名、内核参数和时区。可以按主机只启用需要的设置。
+`system` 管理 Arch 主机的主机名、时区、locale、虚拟控制台、本地名称表和内核设置。可以按主机只启用需要的设置。
 
 <BuiltinMeta
   kind="Module"
@@ -9,8 +9,8 @@
   path="builtin/modules/system/module.rb"
   pkg="Arch 系统基线"
   pkg-source="none"
-  validate="TZif 时区数据"
-  targets="/etc/hostname、/etc/sysctl.d/60-dotm-system.conf、/etc/localtime"
+  validate="时区数据、locale、键盘布局、字体和内核模块"
+  targets="/etc/hostname、/etc/sysctl.d/60-dotm-system.conf、/etc/localtime、/etc/locale.conf、/etc/locale.gen、/etc/vconsole.conf、/etc/hosts、/etc/modules-load.d/60-dotm-system.conf"
 />
 
 > [!NOTE]
@@ -31,6 +31,15 @@ use_module "builtin/system",
 # Managed by dotm (builtin/system)
 net.ipv4.ip_forward = 1
 vm.swappiness = 10
+```
+
+```ruby [hosts/workstation.rb]
+use_module "builtin/system",
+  locale: { lang: "en_US.UTF-8", lc_time: "zh_CN.UTF-8" },
+  locale_gen: ["en_US.UTF-8", "zh_CN.UTF-8"],
+  vconsole: { keymap: "us", font: "eurlatgr" },
+  hosts: { "192.0.2.10" => { name: "repo.lab", aliases: "repo" } },
+  kernel_modules: "i2c-dev"
 ```
 
 :::
@@ -60,6 +69,10 @@ vm.swappiness = 10
 ### 保留逻辑主机名
 
 工作区中可以继续使用 `hosts/lab.rb`，并把系统主机名设为 `arch-lab`。首次应用前若依赖按系统主机名自动选择，可先用 `dotm config set host lab` 指定配置入口。
+
+### 设置语言与本地名称
+
+只需选择系统默认语言时，可声明 `locale: { lang: "en_US.UTF-8" }` 并使用目标机现有 locale。若要在多台机器复现同一生成清单，同时声明 `locale_gen:`。在预览中检查 `/etc/locale.gen` 和 `/etc/hosts` 的前后内容，将其他配置仍依赖的生成项或名称保留在声明中。
 
 ## 安全边界、迁移与撤回
 

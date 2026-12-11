@@ -112,6 +112,7 @@ fn each_system_setting_is_opt_in() {
         ("", 0),
         (", hostname: 'lab'", 2),
         (", timezone: 'Etc/GMT+5'", 1),
+        (", locale: {lang: 'C.utf8'}", 1),
         (", sysctl: {'vm.swappiness' => 10}", 2),
         (", extra_config: 'vm.swappiness = 10'", 2),
     ] {
@@ -205,5 +206,112 @@ fn rejects_ambiguous_keys_and_invalid_system_values() {
             err.contains(reason) && err.contains("builtin/modules/system"),
             "{args}: {err}"
         );
+    }
+}
+
+#[test]
+fn renders_locale_console_hosts_and_boot_modules() {
+    let root = TempDir::new().unwrap();
+    put(
+        root.path(),
+        "features/base.rb",
+        r#"use_module "system", locale: {lang: "C.UTF-8", lc_time: "en_US.UTF-8"},
+  vconsole: {font: "eurlatgr"}, hosts: {"192.0.2.8" => {name: "remove.lab"}}"#,
+    );
+    put(
+        root.path(),
+        "hosts/lab.rb",
+        r#"use_feature "base"
+use_module "builtin/system",
+  locale: {lc_messages: "de_DE.UTF-8", lc_time: nil},
+  locale_gen: ["en_US.UTF-8", "de_DE.UTF-8"],
+  vconsole: {keymap: "de-latin1"},
+  hosts: {"2001:0db8::2" => {name: "repo.lab", aliases: "repo"},
+          "192.0.2.8" => nil, "192.0.2.2" => {name: "repo.lab", aliases: ["repo"]}},
+  kernel_modules: ["i2c-dev", "dummy", "i2c_dev"]
+"#,
+    );
+    let evaluated = evaluate(root.path(), "lab").unwrap();
+    assert!(evaluated.inputs.reusable);
+    let ds = &evaluated.declarations;
+    assert_eq!(
+        rendered(ds, "/etc/locale.conf"),
+        format!("{HEADER}LANG=C.UTF-8\nLC_MESSAGES=de_DE.UTF-8\n")
+    );
+    assert_eq!(
+        rendered(ds, "/etc/locale.gen"),
+        format!("{HEADER}de_DE.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n")
+    );
+    assert_eq!(
+        rendered(ds, "/etc/vconsole.conf"),
+        format!("{HEADER}KEYMAP=de-latin1\nFONT=eurlatgr\n")
+    );
+    assert_eq!(
+        rendered(ds, "/etc/hosts"),
+        format!(
+            "{HEADER}127.0.0.1 localhost\n::1 localhost\n192.0.2.2 repo.lab repo\n2001:db8::2 repo.lab repo\n"
+        )
+    );
+    assert_eq!(
+        rendered(ds, "/etc/modules-load.d/60-dotm-system.conf"),
+        format!("{HEADER}i2c_dev\ndummy\n")
+    );
+    for path in ["/etc/locale.conf", "/etc/locale.gen", "/etc/vconsole.conf"] {
+        assert!(
+            find(ds, "file", path).attributes["validate"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("%s"))
+        );
+    }
+    assert_eq!(
+        find(ds, "action", "generate-system-locales").attributes["watch"],
+        json!(["/etc/locale.gen", "/etc/locale.conf"])
+    );
+    assert_eq!(
+        find(ds, "action", "apply-system-vconsole").attributes["watch"],
+        json!(["/etc/vconsole.conf"])
+    );
+}
+
+#[test]
+fn rejects_unsafe_host_entries_and_invalid_baseline_settings() {
+    let root = TempDir::new().unwrap();
+    for (args, reason) in [
+        ("locale: {lc_all: 'C'}", "locale"),
+        (
+            "locale: {lang: 'de_DE.UTF-8'}, locale_gen: 'en_US.UTF-8'",
+            "locale_gen",
+        ),
+        ("locale_gen: []", "locale_gen"),
+        ("locale_gen: 'en_US.ISO-8859-1'", "locale_gen"),
+        ("vconsole: {font: '../bad'}", "vconsole"),
+        ("vconsole: {x11: 'us'}", "vconsole"),
+        ("hosts: {'127.0.0.1' => {name: 'repo'}}", "hosts"),
+        ("hosts: {'::ffff:127.0.0.1' => {name: 'repo'}}", "hosts"),
+        ("hosts: {'192.0.2.1' => {name: 'localhost'}}", "hosts"),
+        (
+            "hosts: {'192.0.2.1' => {name: 'LOCALHOST.localdomain'}}",
+            "hosts",
+        ),
+        (
+            "hosts: {'192.0.2.1' => {name: 'repo'}, '192.0.2.2' => {name: 'Repo'}}",
+            "hosts",
+        ),
+        (
+            "hosts: {'2001:db8::1' => {name: 'repo'}, '2001:0db8::1' => {name: 'other'}}",
+            "hosts",
+        ),
+        ("kernel_modules: ['-dummy']", "kernel_modules"),
+    ] {
+        put(
+            root.path(),
+            "hosts/lab.rb",
+            &format!("use_module 'system', {args}"),
+        );
+        let Err(error) = evaluate(root.path(), "lab") else {
+            panic!("expected rejection for {args}");
+        };
+        assert!(error.to_string().contains(reason), "{args}: {error}");
     }
 }
