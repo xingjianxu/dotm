@@ -179,7 +179,7 @@ use_feature "git", email: "alice@example.org", signing: true
 
 | 内置模块 | 作用域与参数 |
 | --- | --- |
-| [`development/git`](./builtin/modules/development/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名及原生附加配置。 |
+| [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从用户级 age 条目部署 `~/.git-credentials`。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | `scope :system`。每台主机一个私有组网，支持静态地址或 DHCP、TCP/UDP 对等节点和监听。组网密钥使用主机级 age 条目。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。默认监听所有网卡并使用目标机的系统主机名。主配置落盘前由 `testparm -s` 校验。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
@@ -634,6 +634,10 @@ file "/etc/example.json",
 占位符已包含 JSON 字符串所需的双引号。无效 UTF-8 会阻止目标写入，预览与格式错误均隐藏明文。使用此格式的包需要目标端支持 `secret_format` 能力。[Xray 模块示例](./builtin/modules/network/xray.md)
 
 使用 `format: :toml_string` 也会检查 UTF-8、移除尾随 CR/LF，再生成 TOML 基本字符串值。例如 `concat('token = ', secret('example.token', format: :toml_string), "\n")`。该格式要求目标端支持 `secret_format_toml_string`。 [EasyTier 模块示例](./builtin/modules/network/easytier.md)
+
+### 在 URL 用户信息中插入敏感项
+
+`format: :url_userinfo` 在目标端解密后验证 UTF-8、去除尾随 CR/LF，并将 URL 用户名或密码组件按 RFC 3986 百分号编码。空内容或控制字符会阻止写入。编码结果可以直接拼入 `concat(...)` 或 ERB。使用此格式的包要求目标端支持 `secret_format_url_userinfo`。 [Git 凭据示例](./builtin/modules/dev/git.md)
 
 完整流程、密文路径和换钥步骤见 [敏感配置与密钥管理](./secrets.md)。
 

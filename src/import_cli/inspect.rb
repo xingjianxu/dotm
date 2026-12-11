@@ -108,7 +108,7 @@ class ImportDeclarations
     return unless item
     if opts.key?(:format)
       format_name = symbol(opts[:format])
-      return unless [:raw, :json_string, :toml_string].include?(format_name)
+      return unless [:raw, :json_string, :toml_string, :url_userinfo].include?(format_name)
       return if raw_only && format_name != :raw
     end
     scope = opts[:scope]

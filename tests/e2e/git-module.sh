@@ -45,15 +45,21 @@ set -euo pipefail
 shopt -s nullglob
 backups=("$HOME"/.gitconfig.bak*)
 [[ ! -e ~/.gitconfig && ${#backups[@]} == 0 ]]
+backups=("$HOME"/.git-credentials.bak*)
+[[ ! -e ~/.git-credentials && ${#backups[@]} == 0 ]]
+printf '%s\n' 'https://retired:fixture-retired@git.example.org' > ~/.git-credentials
+chmod 0600 ~/.git-credentials
 printf '[user]\n\tname = Before dotm\n' > ~/.gitconfig
 chmod 0640 ~/.gitconfig
 GUEST
     record 0 "$role-host" root_guest "$role" 'dotm config set host lab'
 done
 
-record 0 a-workspace on_a 'mkdir hosts features'
+record 0 a-workspace on_a 'mkdir -p hosts/lab/keys/users features && dotm key init > hosts/lab/keys/users/runner.pub'
+remote a 'cat "$HOME/.config/dotm/age/keys.txt"' |
+    remote b 'install -Dm600 /dev/stdin "$HOME/.config/dotm/age/keys.txt"'
 on_a 'cat > features/git_defaults.rb' <<'RUBY'
-use_module "development/git", name: "Default", default_branch: "topic/main",
+use_module "dev/git", name: "Default", default_branch: "topic/main",
   aliases: { gone: "branch", st: "status" }
 RUBY
 
@@ -63,10 +69,23 @@ write_host() {
 default_user "runner"
 use_feature "git_defaults"
 
-use_module "development/git", name: 'Runner "QA" # Test', email: "runner@example.org",
+use_module "dev/git", name: 'Runner "QA" # Test', email: "runner@example.org",
   editor: "vim -n", aliases: { gone: nil, st: "status --short" },
   extra_config: '$extra'
 RUBY
+    if [[ ${2-} == credentials ]]; then
+        on_a 'cat >> hosts/lab.rb' <<'RUBY'
+age_key user: "runner"
+use_module "dev/git",
+  credential_helpers: {
+    default: :cache, "blocked.example.org" => :none,
+    "git.example.org" => :store, "keyring.example.org" => :libsecret
+  },
+  credentials: {
+    "git.example.org" => { username: "runner@example.org", token_secret: "git.token" }
+  }
+RUBY
+    fi
 }
 
 build_bundle() {
@@ -92,16 +111,19 @@ decisions = []
 if sys.argv[3]:
     host, = json.loads(Path(sys.argv[3]).read_text())["hosts"]
     assert host["bundle_sha256"] == digest, host
-    item, = host["delete_candidates"]
-    assert item["path"].endswith("/.gitconfig"), item
-    decisions.append(dict(path=item["path"], fingerprint=item["fingerprint"], action="delete"))
+    items = host["delete_candidates"]
+    assert {Path(item["path"]).name for item in items} == {".gitconfig", ".git-credentials"}, items
+    decisions = [
+        dict(path=item["path"], fingerprint=item["fingerprint"], action="delete")
+        for item in items
+    ]
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=decisions)
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
 }
 
 snapshot() {
-    remote "$1" 'cd && stat -c "%a %U:%G %i" .gitconfig && sha256sum .gitconfig'
+    remote "$1" 'cd && stat -c "%a %U:%G %i %n" .gitconfig .git-credentials && sha256sum .gitconfig'
 }
 
 check_config() {
@@ -133,6 +155,55 @@ git config --global --show-origin --list
 GUEST
 }
 
+check_credentials() {
+    remote "$1" 'bash -s' <<'GUEST'
+set -euo pipefail
+umask 077
+shopt -s nullglob
+[[ $(stat -c '%a:%U' ~/.git-credentials) == 600:runner ]]
+backups=("$HOME"/.git-credentials.bak*)
+[[ ${#backups[@]} == 1 && ${backups[0]} == "$HOME/.git-credentials.bak" ]]
+if grep -aFq 'fixture-retired' ~/.git-credentials.bak; then
+    echo 'Credential backup contains plaintext' >&2
+    exit 1
+fi
+dotm decrypt ~/.git-credentials.bak |
+    cmp - <(printf '%s\n' 'https://retired:fixture-retired@git.example.org')
+
+probe=$(mktemp -d)
+export XDG_CACHE_HOME="$probe/cache" XDG_CONFIG_HOME="$probe/config" GIT_TERMINAL_PROMPT=0
+trap 'git credential-cache exit; rm -rf -- "$probe"' EXIT
+
+git_query() { printf 'protocol=https\nhost=%s\n\n' "$1"; }
+git_expect() { git_query "$1" | git -c core.askPass=/bin/false credential fill | grep -Fxq "password=$2"; }
+git_approve() {
+    printf 'protocol=https\nhost=%s\nusername=runner\npassword=%s\n\n' "$1" "$2"
+}
+
+[[ $(git config --global --get-urlmatch credential.helper https://git.example.org) == 'store --file ~/.git-credentials' ]]
+[[ $(git config --global --get-urlmatch credential.helper https://keyring.example.org) == libsecret ]]
+git_expect git.example.org 'fixture-token:@%/é'
+git_query git.example.org | git -c core.askPass=/bin/false credential fill | grep -Fxq 'username=runner@example.org'
+
+git_approve cache.example.org fixture-cache | git credential approve
+git_expect cache.example.org fixture-cache
+git_approve blocked.example.org fixture-blocked |
+    git -c credential.https://blocked.example.org.helper=cache credential approve
+if git_expect blocked.example.org fixture-blocked 2>/dev/null; then
+    echo 'Disabled helper fell back to cache' >&2
+    exit 1
+fi
+
+mkdir -p "$XDG_CONFIG_HOME/git"
+printf '%s\n' 'https://xdg:fixture-xdg@git.example.org' > "$XDG_CONFIG_HOME/git/credentials"
+if printf 'protocol=https\nhost=git.example.org\nusername=xdg\n\n' |
+    git -c core.askPass=/bin/false credential fill > /dev/null 2>&1; then
+    echo 'Managed store consulted the XDG credentials file' >&2
+    exit 1
+fi
+GUEST
+}
+
 write_host $'[fetch\n  prune = true'
 record 0 a-old snapshot a
 record 1 a-invalid-before-apply on_a 'dotm apply --sudo --json'
@@ -141,7 +212,15 @@ record 0 a-old-after-invalid snapshot a
 cmp "$out/a-old.stdout" "$out/a-old-after-invalid.stdout"
 record 0 a-invalid-no-backup remote a 'shopt -s nullglob; files=("$HOME"/.gitconfig.bak*); [[ ${#files[@]} == 0 ]]'
 
-write_host $'[fetch]\n  prune = true'
+# Seed the previous managed file identity before applying the renamed declaration.
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+default_user "runner"
+file "~/.gitconfig", mode: 0o600, content: "# Managed by dotm (builtin/development/git)\n[user]\n  name = Previous module\n"
+RUBY
+record 0 a-previous-module on_a 'dotm apply --sudo --json'
+
+write_host $'[fetch]\n  prune = true' credentials
+printf 'fixture-token:@%%/é\r\n' | record 0 a-token on_a 'dotm secret set --host lab --user runner git.token'
 build_bundle valid
 frame valid
 record 0 a-first-apply on_a 'dotm apply --sudo --json'
@@ -157,17 +236,18 @@ record 0 b-repeat-plan root_guest b 'dotm plan --bundle - --json' < "$out/valid.
 digest=$(jq -er '.sha256' "$out/valid-build.stdout")
 for role in a b; do
     record 0 "$role-effective" check_config "$role"
+    record 0 "$role-credentials" check_credentials "$role"
     record 0 "$role-repeat-snapshot" snapshot "$role"
     cmp "$out/$role-first-snapshot.stdout" "$out/$role-repeat-snapshot.stdout"
     jq -e --arg digest "$digest" '.hosts[0] |
       .bundle_sha256 == $digest and
       ((.packages.official // []) | length == 0) and
-      (.changes | length == 1 and all(.kind == "file" and .change == "unchanged"))' \
+      (.changes | length == 2 and all(.kind == "file" and .change == "unchanged"))' \
         "$out/$role-repeat-plan.stdout" >/dev/null
     jq -e --arg digest "$digest" '.hosts[0].bundle_sha256 == $digest' "$out/$role-first-apply.stdout" >/dev/null
 done
 
-write_host $'[fetch]\n  prune = "unclosed'
+write_host $'[fetch]\n  prune = "unclosed' credentials
 build_bundle invalid
 frame invalid
 record 0 b-managed snapshot b
@@ -176,6 +256,21 @@ rg -q 'validat|bad config' "$out/b-invalid-update.stdout" "$out/b-invalid-update
 record 0 b-managed-after-invalid snapshot b
 cmp "$out/b-managed.stdout" "$out/b-managed-after-invalid.stdout"
 record 0 b-effective-after-invalid check_config b
+
+write_host $'[fetch]\n  prune = true' credentials
+printf 'fixture-malformed\0' | record 0 a-invalid-token on_a 'dotm secret set --host lab --user runner git.token'
+build_bundle invalid-token
+frame invalid-token
+record 3 b-invalid-token root_guest b 'dotm apply --bundle - --json' < "$out/invalid-token.frame"
+rg -q 'url_userinfo' "$out/b-invalid-token.stdout" "$out/b-invalid-token.stderr"
+record 0 b-after-invalid-token snapshot b
+cmp "$out/b-managed.stdout" "$out/b-after-invalid-token.stdout"
+record 0 b-credentials-after-invalid check_credentials b
+
+remote b "printf 'protocol=https\nhost=git.example.org\n\n' | git credential reject"
+record 0 b-store-drift remote b 'test ! -s ~/.git-credentials'
+record 0 b-store-reapply root_guest b 'dotm apply --bundle - --json' < "$out/valid.frame"
+record 0 b-store-restored check_credentials b
 
 on_a 'printf "# Git module withdrawn\n" > hosts/lab.rb'
 build_bundle withdrawn
@@ -186,8 +281,22 @@ done
 for role in a b; do
     frame withdrawn "$out/$role-withdrawal-plan.stdout"
     record 0 "$role-withdrawal" root_guest "$role" 'dotm apply --bundle - --json' < "$out/withdrawn.frame"
-    record 0 "$role-restored" remote "$role" 'set -e; test ! -e ~/.gitconfig; mv ~/.gitconfig.bak ~/.gitconfig; test "$(git config --global --get user.name)" = "Before dotm"; pacman -Q git'
+    record 0 "$role-restored" remote "$role" 'bash -s' <<'GUEST'
+set -euo pipefail
+umask 077
+test ! -e ~/.gitconfig && test ! -e ~/.git-credentials
+mv ~/.gitconfig.bak ~/.gitconfig
+test "$(git config --global --get user.name)" = "Before dotm"
+dotm decrypt ~/.git-credentials.bak -o ~/.git-credentials
+[[ $(stat -c '%a:%U' ~/.git-credentials) == 600:runner ]]
+cmp ~/.git-credentials <(printf '%s\n' 'https://retired:fixture-retired@git.example.org')
+pacman -Q git
+GUEST
 done
 record 0 b-target-after target_only
+if rg -aq 'fixture-(token|malformed|retired)' "$out"; then
+    echo 'Sensitive fixture appeared in Git module evidence' >&2
+    exit 1
+fi
 
 printf 'Git module acceptance passed on both Arch guests.\n'

@@ -45,7 +45,7 @@ dotm 能帮你统一管理：
 | 页面 | 适合什么时候看 |
 | --- | --- |
 | [内置配置单元总览](./builtin/index.md) | 查看内置单元目录、按名称调用的查找顺序与本地同名封装示例。 |
-| [`development/git`](./builtin/modules/development/git.md) | 安装 Git 并管理用户的全局 Git 配置。 |
+| [`dev/git`](./builtin/modules/dev/git.md) | 安装 Git 并管理用户的全局配置和 HTTPS 凭据。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | 部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听和 age 密钥。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | 管理 Samba 认证共享、访客共享和可选的 WSD、NetBIOS 发现。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | 管理目标用户的 `~/.ssh/config`、`age` 私钥分发与 `~/.ssh/authorized_keys`。 |
