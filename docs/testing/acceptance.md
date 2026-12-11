@@ -135,6 +135,10 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 从宿主机运行 `tests/e2e/builtin.sh /data/dotm/runs/<run-id>`。脚本用安装后的发起端和仅含 host 的工作区构包，将同一份帧交给两台客体验证预览、应用和再次预览。随后核对显式工作区封装、来源隔离、诊断、导入和两组对照二进制下的缓存行为。脚本写出命令、状态、清单和包摘要供归档。
 
+## nftables 内置模块
+
+从本地角色模板启动一组新的 Arch A/B 覆盖盘，按 [KVM 环境规程](kvm.md#local-vm-templates)在 A 构建原生包，并将同一包安装到 A、B。用 [nftables-module.sh](../../tests/e2e/nftables-module.sh) 传入 `/data/dotm/runs/<run-id>`。A 经 SSH 在 B 预览和应用，并重连管理入口。B 使用独立 LAN/WAN 网络命名空间核对双栈入站、三类 IPv4 NAT、默认转发边界、重载、幂等、重启、撤回和备份恢复。脚本保留未受管规则的对照，并检查非法配置无法替换文件。证据保存在运行目录的 `nftables-module.*/`。
+
 ## OpenSSH 内置模块
 
 从双机本地模板的新覆盖盘启动，按 [KVM 环境规程](kvm.md#local-vm-templates)在 Arch A 构建原生包并安装到 A、B。从宿主机运行 `tests/e2e/openssh-modules.sh /data/dotm/runs/<run-id>`。脚本在 A 构建和应用 `network/ssh` 用户配置，用用户级 age 项部署测试私钥；B 从同版本的 A 接收 `network/ssh` 入站公钥与 `network/sshd` 服务配置，验收前后核对纯目标角色。
