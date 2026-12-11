@@ -41,6 +41,7 @@ export default defineConfig({
               { text: 'ssh', link: '/builtin/modules/ssh' },
               { text: 'sshd', link: '/builtin/modules/sshd' },
               { text: 'xray', link: '/builtin/modules/xray' },
+              { text: 'sudo', link: '/builtin/modules/sudo' },
             ],
           },
         ],

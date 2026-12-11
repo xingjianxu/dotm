@@ -179,6 +179,7 @@ pub struct DesiredResource {
     pub mode: Option<u32>,
     pub uid: Option<u32>,
     pub gid: Option<u32>,
+    pub validate: Option<Vec<String>>,
     pub sources: BTreeMap<&'static str, Vec<Source>>,
 }
 

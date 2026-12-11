@@ -1,4 +1,4 @@
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
@@ -16,7 +16,7 @@ use nix::unistd::{
 use crate::state::ApplyStore;
 use crate::target::actions::{Action, ActionStatus};
 use crate::target::withdrawal::{Decision, Decisions};
-use crate::target::{Issue, Plan};
+use crate::target::{Issue, Plan, TargetUser};
 
 pub(super) fn preflight(plan: &mut Plan, decisions: Option<&Decisions>) {
     let mut failures = Vec::new();
@@ -46,15 +46,28 @@ pub(super) fn check_privilege(action: &Action) -> io::Result<()> {
     credentials(action).map(drop)
 }
 
-fn credentials(action: &Action) -> io::Result<Option<(Uid, Gid, Vec<Gid>)>> {
-    let current = geteuid();
+type Credentials = (Uid, Gid, Vec<Gid>);
+
+fn credentials(action: &Action) -> io::Result<Option<Credentials>> {
     let Some(user) = &action.user else {
-        return if current.is_root() {
+        return if geteuid().is_root() {
             Ok(None)
         } else {
             Err(denied("system action requires root"))
         };
     };
+    user_credentials(user, "action")
+}
+
+pub(super) fn check_validation_privilege(user: Option<&TargetUser>) -> io::Result<()> {
+    if let Some(user) = user {
+        user_credentials(user, "file validation")?;
+    }
+    Ok(())
+}
+
+fn user_credentials(user: &TargetUser, operation: &str) -> io::Result<Option<Credentials>> {
+    let current = geteuid();
     let uid = Uid::from_raw(user.uid);
     let gid = Gid::from_raw(user.gid);
     let username = CString::new(user.name.as_bytes()).map_err(io::Error::other)?;
@@ -78,7 +91,7 @@ fn credentials(action: &Action) -> io::Result<Option<(Uid, Gid, Vec<Gid>)>> {
         }
     }
     Err(denied(format!(
-        "action requires account {} and its groups",
+        "{operation} requires account {} and its groups",
         user.name
     )))
 }
@@ -171,24 +184,71 @@ fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
         }
         _ => Command::new(&action.command[0]),
     };
-    let (home, user, cwd) = action.user.as_ref().map_or_else(
-        || {
-            (
-                std::path::Path::new("/root"),
-                "root",
-                std::path::Path::new("/"),
-            )
+    command.args(&action.command[1..]);
+    command_environment(&mut command, action.user.as_ref());
+    run_command(
+        command,
+        credentials,
+        Duration::from_secs(action.timeout),
+        false,
+    )
+}
+
+pub(super) fn run_validation(
+    command: &[String],
+    staged_path: &Path,
+    user: Option<&TargetUser>,
+    sensitive: bool,
+) -> io::Result<()> {
+    let credentials = match user {
+        Some(user) => user_credentials(user, "file validation")?,
+        None => None,
+    };
+    let mut validator = Command::new(&command[0]);
+    validator.args(command[1..].iter().map(|argument| {
+        if argument == "%s" {
+            staged_path.as_os_str()
+        } else {
+            OsStr::new(argument)
+        }
+    }));
+    command_environment(&mut validator, user);
+    run_command(validator, credentials, Duration::from_secs(30), sensitive).map_err(
+        |mut diagnostic| {
+            if sensitive {
+                diagnostic.push_str(" (output redacted for sensitive file)");
+            }
+            io::Error::other(format!("file validation failed: {diagnostic}"))
         },
-        |user| (user.home.as_path(), user.name.as_str(), user.home.as_path()),
-    );
+    )
+}
+
+fn command_environment(command: &mut Command, user: Option<&TargetUser>) {
     command
-        .args(&action.command[1..])
         .env_clear()
         .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin")
-        .env("HOME", home)
-        .env("USER", user)
-        .env("LOGNAME", user)
-        .current_dir(cwd)
+        .current_dir("/");
+    if let Some(user) = user {
+        command
+            .env("HOME", &user.home)
+            .env("USER", &user.name)
+            .env("LOGNAME", &user.name)
+            .current_dir(&user.home);
+    } else if geteuid().is_root() {
+        command
+            .env("HOME", "/root")
+            .env("USER", "root")
+            .env("LOGNAME", "root");
+    }
+}
+
+fn run_command(
+    mut command: Command,
+    credentials: Option<Credentials>,
+    timeout: Duration,
+    sensitive: bool,
+) -> Result<(), String> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -208,7 +268,7 @@ fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
             }
             if nix::unistd::getppid() != parent {
                 return Err(io::Error::other(
-                    "apply process exited before starting action",
+                    "apply process exited before starting command",
                 ));
             }
             Ok(())
@@ -217,7 +277,7 @@ fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
     let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start: {error}"))?;
-    let result = monitor(&mut child, Duration::from_secs(action.timeout));
+    let result = monitor(&mut child, timeout);
     if result.is_err() {
         terminate(&mut child);
     }
@@ -226,11 +286,13 @@ fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
         Some(status) if status.success() => Ok(()),
         status => {
             let mut diagnostic = status.map_or_else(
-                || format!("timed out after {} seconds", action.timeout),
+                || format!("timed out after {} seconds", timeout.as_secs()),
                 |status| format!("exited with {status}"),
             );
-            stdout.decorate(&mut diagnostic, "stdout");
-            stderr.decorate(&mut diagnostic, "stderr");
+            if !sensitive {
+                stdout.decorate(&mut diagnostic, "stdout");
+                stderr.decorate(&mut diagnostic, "stderr");
+            }
             Err(diagnostic)
         }
     }
