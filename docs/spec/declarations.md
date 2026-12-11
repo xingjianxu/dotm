@@ -77,8 +77,33 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 - 按参数名汇总所有引用。互补声明并存，相同值合并。一个参数收到多个不同值时，host 可用自己的 `use_module` 明确取值。host 的两个不同值也构成冲突。无法裁决时，构建报告 module、参数和有关调用位置。
 - `merge: :by_key` 按映射的第一层键合并，键可为字符串或符号。host 只裁决显式设置的键。列表和嵌套值按整体比较。传入参数可用普通 Ruby 字符串、符号、数值、布尔值、列表、映射及 `nil`。
-- 所有调用方都省略参数时才使用默认值。dotm 在汇总后检查必填和未知参数。显式传入 `nil` 属于提供了值。
+- 所有调用方都省略参数时才使用默认值。dotm 在汇总后检查必填、未知参数和可选 `values:` 白名单。显式传入 `nil` 属于提供了值，可通过 `param_provided?(:name)` 区分“未传入（包括回退到默认值）”与“显式传入（包括显式传入 `nil`）”。
 - 在 module 入口顶层用字面名称引用依赖，例如 `use_module "git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。用户级或未限定作用域的 module 可以依赖 `scope :system` 的 module（依赖节点自动归入该主机的唯一系统实例）；`scope :system` 的 module 依赖 `scope :user` 的 module 会在构建阶段报错。module 内的条件引用、动态依赖名称、非顶层 `scope` 声明和调用 `use_feature` 会报错。
+
+<a id="core-dsl-helpers"></a>
+
+### 参数校验与 JSON 渲染辅助
+
+`param` 与 `param_provided?` 用于 `feature` 和 `module`；`validate` 与 `json_content` 同时适用于主机入口、`feature` 和 `module`（保持构建缓存 `reusable: true`，除非显式触发无工具降级）：
+
+- **`param(name, required: false, default: ..., merge: nil, values: ...)`**：`values:` 可选传入非空白名单数组，按 `eql?` 严格类型相等校验最终取值是否属于白名单；不匹配时报错并列出允许值。
+- **`param_provided?(name)`**：查询已声明参数 `name`（Symbol）是否由调用方显式传入（包含显式传 `nil`；所有调用方均省略而使用默认值或 `nil` 时返回 `false`）。对 `module` 而言，任一调用方显式传入即返回 `true`；对 `feature` 而言，当次调用显式传入即返回 `true`。查询未声明的参数名会在构建阶段报错。在 ERB 模板与 `systemd` 块中同样可用。
+- **`validate` 校验命名空间**：
+  - `validate.port(value, label)`：校验 `1..65535` 整数。
+  - `validate.ip(value, label)`：校验 `IPAddr` 可解析的纯 IPv4/IPv6 字面量（禁止空白、控制字符、`/`、`%` 与方括号 `[]`）。
+  - `validate.hostname(value, label)`：校验单个纯主机名/域名（同 `validate.domain`）或合法裸 IPv6 地址（同 `validate.ip`），拒绝端口、注释标记与空白/分隔符。
+  - `validate.domain(value, label)`：校验点分 ASCII 域名。
+  - `validate.unix_name(value, label)`：校验 `\A[a-z_][a-z0-9_-]*\$?\z`。
+  - `validate.secret_name(value, label)`：校验单个合法敏感项名称（非空且禁止 `/`、`\0`、`.`、`..`）。
+  - `validate.bool(value, label)`：校验严格布尔值 `true` 或 `false`。
+  - `validate.enum(value, allowed, label)`：按 `eql?` 严格校验取值属于 `allowed` 非空数组。
+  - `validate.list(value, label, allow_single: false, allow_empty: false, uniq: true) { |item, item_label| ... }`：按需接受单个值或数组，逐项执行块内校验并可选按首次出现去重。
+  - `validate.mapping(value, allowed_keys, label, required: [])`：校验 String/Symbol 键映射，符号化键名，拒绝未知键并检查必填键。
+  - `validate.keyed_entries(hash, label, case_insensitive: true)`：校验 `merge: :by_key` 汇总后的映射，拒绝大小写变体或 String/Symbol 归一化后的重名键。
+  - `validate.openssh_public_key(value, label)`：校验单行非证书 OpenSSH 公钥（禁止 `\r`/`\n`/`\0` 与 `*-cert-v01@openssh.com`）。发起端存在 `ssh-keygen` 时优先执行 `ssh-keygen -l -f -` 校验（支持当前 OpenSSH 的全部非证书公钥类型，保持 `reusable: true`）；缺少 `ssh-keygen` 时自动降级为纯 Ruby 标准库严格校验（覆盖 `ssh-ed25519`、`ssh-rsa`、`ssh-dss`、`ecdsa-sha2-nistp256/384/521` 及对应 `sk-*` 的规范 Base64、RFC 4253/8709 wire-format 与 ECDSA 曲线方程校验），并将当次构建标记为 `reusable: false`。
+  - `validate.extra_lines(value, label = "extra_config")`：校验行式文本逃生舱（`nil` 返回 `[]`，接受 `String` 或 `Array<String>`，禁止所有 Unicode 控制字符，仅允许 `\t` 以及字符串输入中的 `\n`），返回行数组。
+  - `validate.extra_json(value, label = "extra_config")`：校验结构化 JSON 逃生舱（顶层键检测重复并跳过 `nil` tombstone，递归校验键为 String/Symbol 且值为 JSON 兼容标量/有限浮点数/数组/映射，最大嵌套深度 64 层，键统一转为 String）。
+- **`json_content(object, merge: nil)`**：将 Ruby 对象渲染为 2 空格缩进、末尾带换行的确定性 JSON 文本（最大嵌套深度 64 层）。传入 `merge:` 时将映射递归深合并到 `object`（Hash 递归合并、数组与标量整体替换）。对象值中可直接内嵌 `secret(..., format: :json_string)` 占位对象（传入 `:raw` 会报错），包含敏感占位时返回不透明拼接片段供 `file(..., content: ...)` 使用。
 
 <a id="builtin"></a>
 
@@ -92,7 +117,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 源码仓库中的 `builtin/modules/<名称>/module.rb` 与 `builtin/features/<名称>/feature.rb` 随 Cargo 构建嵌入单个可执行文件。将 ERB、静态文件及递归目录放在对应入口旁。发起端在私有临时目录读取这些资源，`template`、`file source:` 和 `directory source:` 以定义目录为基准。直接读取的资源须位于所属内置定义目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [OpenSSH 内置模块](ssh.md)、[Xray 内置模块](xray.md)和 [Sudo 内置模块](sudo.md)。其余验收定义仅供测试构建使用。
+只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [OpenSSH 内置模块](ssh.md)、[Xray 内置模块](xray.md)和 [Sudo 内置模块](sudo.md)。其余验收定义仅供测试构建使用。**新增或维护任何内置配置单元时，必须尽量遵循 [内置配置单元设计与实现原则](builtin.md)；若目标软件特性与原则存在冲突，必须先提醒用户确认。**
 
 <a id="templates"></a>
 
@@ -117,7 +142,7 @@ token = <%= secret("backup.token") %>
 
 `file` 的 `source` 与 `content` 二选一。标准入口中的 `source` 与 `template(...)` 路径均以主机、feature 或 module 的同名资源目录为基准，[拆分声明](#split-files)中的 `source` 与 `template(...)` 均以声明文件所在目录为基准（入口定位见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(name, **locals)`、单个 `secret(...)` 或 `concat(...)`。例如 `concat("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
 
-ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`template("vhost.erb", domain: "a.example", port: 8080)`）和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号，`params` 是当前 feature/module 的参数哈希。局部变量名不得与保留名（`host_id`、`target_user`、`params`、`secret`、`concat`、`binding`）冲突。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:` 或 `concat(...)`，最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
+ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`template("vhost.erb", domain: "a.example", port: 8080)`）和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号，`params` 是当前 feature/module 的参数哈希。局部变量名不得与保留名（`host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content`、`binding`）冲突。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:`、`concat(...)` 或 `json_content(...)`（需配合 `format: :json_string`），最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
 
 `secret(name, scope: nil, format: :raw | :json_string)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token", format: :json_string) %>}`，占位符无需再加双引号。格式不改变敏感项的作用域或授权。[age 敏感配置与密钥](secrets.md#secrets)
 

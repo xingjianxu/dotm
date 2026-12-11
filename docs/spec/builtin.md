@@ -1,0 +1,62 @@
+# 内置配置单元设计与实现原则
+
+> [!IMPORTANT]
+> **后续所有新增、重构或扩展的内置配置单元（`builtin/modules/*` 与 `builtin/features/*`）必须尽量遵循本规范。** 若目标软件的上游特性、配置模型、安全约束或运维机制与本规范存在冲突，**必须先停下来提醒用户确认并记录例外依据，禁止静默偏离或自行发明不一致约定**。
+
+本文定义随 `dotm` 可执行文件交付的内置配置单元在**定位拆分、参数与逃生舱契约、目标端安全校验、实现纯度与交付验收**上的统一标准。内置解析与加载机制见 [内置 module 与 feature](declarations.md#builtin)。
+
+## 定位、作用域与拆分原则
+
+1. **优先内置 `module`，慎做内置 `feature`。** 单一软件或清晰的系统能力优先做成 `builtin/modules/<名称>/module.rb`，天然具备按主机和目标用户汇总参数、跨 feature 协作和主机裁决的能力。仅在跨多个软件的端到端组合高度稳定时，才考虑提供 `builtin/features/<名称>/feature.rb`。
+2. **强制显式声明固有作用域。** 每个内置单元**必须**在入口文件顶层静态声明一次 `scope :system` 或 `scope :user`，禁止无 `scope` 的歧义内置单元。
+3. **作用域拆分，同域多角色聚合。**
+   - 同一软件体系中跨作用域的能力（用户态 vs 系统态）拆分为独立模块，例如 `ssh`（`scope :user`）与 `sshd`（`scope :system`）。
+   - 同一软件且同为 `scope :system` 的不同运行形态保留单个模块，通过 `role:` 参数区分（例如 `xray` 的 `role: :server` / `:client`），避免模块名爆炸。
+   - 角色专属参数在非所属角色下必须严格拒绝，显式传入 `nil` 也按非法传入处理（利用 `param_provided?` 判定）。
+4. **聚焦 80% 安全默认路径，拒绝全量翻译上游配置。** 内置模块提供有观点、默认安全的受控高层参数，不追求 1:1 映射上游全部配置项；长尾或非常规配置通过统一的受控逃生舱 `extra_config:` 或本地包装模块解决。
+
+## 统一参数与输出契约
+
+| 约定项 | 统一规则 |
+| --- | --- |
+| `package:` | 凡安装软件包的内置模块**必须**提供 `package:` 参数。默认指向约定的 Arch 包名（官方包用 `packages`，AUR 包用 `aur_packages`），以白名单限制合法包名并接受 `nil`；传入 `nil` 时省略包声明，目标机须另行提供对应二进制与系统单元。 |
+| `extra_config:` | 所有内置模块**必须**提供统一的受控逃生舱参数 `extra_config:`。行式文本配置模块接受 `nil`、`String` 或 `Array<String>`（经 `validate.extra_lines` 校验），追加在模块生成的主配置末尾；结构化 JSON 配置模块声明 `merge: :by_key, default: {}`（经 `validate.extra_json` 校验），顶层 `nil` 取消继承项（跨层覆盖或取消时沿用原声明的键类型与拼写），其余键值通过 `json_content(..., merge: ...)` 递归深合并到最终配置对象。具体模块须在自身规范中明示 `extra_config:` 的合并语义及对受管字段的边界约束，合并后的最终配置仍须通过目标端校验。 |
+| 封闭枚举与通配符 | 所有封闭枚举与通配符统一使用 **Symbol**（如 `:server`、`:client`、`:public_key`、`:certificate`、`:all`、`:warning`、`:tcp_udp`）。软件包名、路径、主机名、域名、用户名等外部系统字面值使用 String。 |
+| 单值与列表 | 可重复项列表参数统一接受单个合法值或非空数组（使用 `validate.list(..., allow_single: true)`），保留首次出现顺序去重；对语义无序的集合（如监听端口列表）按稳定顺序排序。仅明确需要“接管并清空”语义的参数（如 `authorized_keys: []`）允许空数组。 |
+| 明文与敏感项成对命名 | 可选敏感化的字段使用 `<field>:` 与 `<field>_secret:` 成对互斥；纯敏感字段（如私钥）只提供 `<field>_secret:`，禁止接受明文。判断明文与敏感项互斥时，显式 `nil` 视为省略。 |
+| `merge: :by_key` 映射 | 按键合并的映射参数使用 `validate.keyed_entries` 统一检查大小写变体及 String/Symbol 同名冲突；主机用同键 `nil` 取消下层继承项。 |
+| 确定性输出与文件头 | 相同语义参数无论哈希插入顺序或调用顺序如何，必须生成逐字节一致的产物。可注释的文本配置文件统一以 `# Managed by dotm (builtin/<名称>)` 作为首行；纯数据或不支持注释的格式（如 JSON、纯公钥行列表）不加注释头。 |
+| drop-in 命名 | 上游支持 `*.d/` drop-in 且无安全基线收口需求时优先使用 drop-in，统一采用 `50-` 序号前缀（如 `/etc/sudoers.d/50-<dropin>`、`50-dotm-config.conf`）。 |
+
+## 目标端安全、落盘校验与生命周期
+
+1. **优先 drop-in，慎改主配置。** 仅当上游无可靠 drop-in 或必须收口整机安全基线（如 `sshd_config`）时接管主配置；规范文档须明确列出首次覆盖备份与原有 `Include`/`Match` 的迁移检查点。
+2. **最小权限显式声明。** 系统级文件、目录显式声明 `owner:`、`group:` 与 `mode:`；含敏感项的配置文件强制 `0600`（或上游要求的更严格只读权限如 `0440`）。
+3. **两层校验与生效模型。**
+   - **落盘前校验（`file(..., validate: [...])`）**：凡目标软件支持对单文件执行离线语法/结构检查的配置文件，**必须**声明 `validate:`（例如 `visudo -cf %s`、`sshd -t -f %s`、`xray run -test -format json -config %s`），确保非法配置（含通过 `extra_config:` 注入的错误）在写入前即被阻断，原文件完好且不产生多余备份。
+   - **变更后校验与重载（`action`）**：涉及多文件联动或服务重载/重启时，配合 `action` 在内容变更后校验并执行 `systemctl reload/restart`。
+4. **敏感信息防泄漏红线。**
+   - 敏感文件落盘前校验由目标端 `validate:` 自动屏蔽 stdout/stderr 诊断；
+   - 凡在 systemd `ExecStartPre` 或 `action` 中校验含敏感项的配置，必须显式重定向并脱敏校验器输出，禁止解密凭据进入 systemd 日志、应用错误输出或 SQLite 状态库。
+5. **撤回与防自锁说明。** 每个内置模块规范必须显式说明单条目撤回、整模块撤回、配置恢复步骤，以及涉及远程管理通道（SSH、sudo、防火墙或网关路由等）时的防自锁操作建议。
+
+## 实现架构、缓存纯度与发起端工具
+
+1. **复用 Core Ruby DSL，禁止复制粘贴校验代码。** 内置模块统一使用 [declarations.md](declarations.md#core-dsl-helpers) 提供的核心能力：
+   - `param(..., values: ...)` 与 `param_provided?(name)`；
+   - `validate.*` 通用校验命名空间（端口、IP、主机名、域名、Unix 账号名、敏感项名、布尔、枚举、单值/列表、映射、键冲突、OpenSSH 公钥、文本与 JSON 逃生舱）；
+   - `json_content(object, merge: ...)` 确定性 JSON 序列化（原生支持内嵌 `secret(..., format: :json_string)`）。
+   若新模块出现跨模块共性的校验或序列化需求，应优先讨论下沉到 Core DSL，而非在 `builtin/modules/` 中重复实现。
+2. **保持构建缓存可复用（`reusable: true`）。** 内置模块求值不得自行调用 `require`、`File.read`、`ENV` 或未受控的子进程，确保在常规发起端环境下引用内置模块的主机始终保持 `inputs.reusable == true`。
+3. **发起端外部校验工具的优雅降级原则。** 允许针对特定复杂格式（如 OpenSSH 公钥）在 Core DSL 内部优先调用发起端标准工具（如 `ssh-keygen`）执行完整校验，但**不得强制要求该工具存在**；当发起端缺少该工具时，自动降级为纯 Ruby 标准库严格校验，并将当次构建标记为 `reusable: false`（防止降级构建结果被缓存并在后续安装工具后跳过深度校验）。
+4. **模板与序列化分工。** 结构化格式（JSON、INI、简单指令行）优先用 Ruby 结构化构造与转义防止注入；大段固定文本模板可置于模块目录内以 `template(...)` 渲染。
+
+## 交付五件套与评审清单
+
+每个新增或重大改动的内置配置单元须完整交付以下五项内容：
+
+1. **单元实现**：`builtin/modules/<名称>/module.rb` 或 `builtin/features/<名称>/feature.rb`（及必要配套资产）。
+2. **权威规范**：`docs/spec/<名称>.md`（固定包含：定位与作用域、参数表与逃生舱、受管资源表、落盘校验与安全边界、备份与撤回）并在 [design.md](../../design.md) 登记。
+3. **用户文档**：`docs/site/builtin/modules/<名称>.md` 或 `docs/site/builtin/features/<名称>.md`，并更新 [docs/site/builtin/index.md](../site/builtin/index.md)，提交前通过 `npm --prefix docs/site run build`。
+4. **发起端与本地单元测试**：`tests/<名称>.rs`（或在既有对应测试文件中覆盖默认展开、参数合并/冲突、所有非法入参拒绝、`package: nil`、`extra_config:`、`validate:` 属性、敏感项脱敏与 `reusable == true`）。
+5. **Arch 客体 E2E 验收**：`tests/e2e/<名称>-module.sh`（或对应 `feature` 验收脚本，覆盖实机应用、幂等性、`extra_config:` 生效、坏配置落盘前阻断与撤回恢复）。

@@ -10,6 +10,7 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 - [核心心智模型与全量速查](#核心心智模型与全量速查)
 - [上下文、作用域与 SSH 地址](#上下文作用域与-ssh-地址)
 - [复用与拆分：Feature、Module 与 include_file](#reuse-configuration)
+- [构建期校验](#core-dsl-helpers)
 - [文件、目录、符号链接与 ERB 模板](#文件目录符号链接与-erb-模板)
 - [软件包与系统账号](#软件包与系统账号)
 - [systemd 与变更动作](#systemd-与变更动作)
@@ -62,12 +63,15 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | SSH | `host(name, ip: nil)` | 仅 `hosts.rb` | 覆盖 SSH 别名连接 IP |
 | 复用 | `use_feature(name, **args)` | 主机 / Feature | 启用 feature |
 | 复用 | `use_module(name, **args)` | 主机 / Feature / Module 顶层 | 启用 module |
-| 复用 | `param(name, required:, default:, merge:)` | Feature / Module | 声明参数（module 支持 `merge: :by_key`） |
+| 复用 | `param(name, required:, default:, merge:, values:)` | Feature / Module | 声明参数和可选白名单（module 支持 `merge: :by_key`） |
+| 复用 | `param_provided?(name)` | Feature / Module 及其中的 ERB、systemd 块 | 查询调用方是否显式传入已声明的参数 |
 | 复用 | `include_file(path)` | 任意 | 在当前上下文执行工作区拆分 `.rb` 文件 |
+| 校验 | `validate.*` | 主机 / Feature / Module 及其中的 ERB、systemd 块 | 在构建期校验并规范化参数 |
 | 文件 | `file(path, source:, content:, mode:, owner:, group:, validate:)` | 随上下文 | 管理普通文件，可在发布前校验暂存内容（支持 `default`/`force`） |
 | 文件 | `directory(path, source:, mode:, file_mode:, owner:, group:, exclude:)` | 随上下文 | 管理单个目录或整棵递归目录 |
 | 文件 | `symlink(path, to:, owner:, group:)` | 随上下文 | 管理符号链接 |
 | 文件 | `template(name, **locals)` / `concat(*values)` | 随上下文 | 渲染 ERB 模板 / 安全拼接字符串与 `secret` |
+| 文件 | `json_content(object, merge: nil)` | 主机 / Feature / Module 及其中的 ERB 模板 | 渲染确定性 JSON，支持深合并与敏感占位 |
 | 软件包 | `packages(*names)` / `aur_packages(*names)` | 主机全局 | 声明官方包 / AUR 包（支持变参或数组） |
 | 账号 | `account(name, linger:)` | 主机全局 | 显式创建或复用账号并校正 `linger` |
 | systemd | `systemd(scope:) { ... }` / `systemd.*` | `:system` / `:user` | 管理 `service`、`timer`、`mount`、`automount`、`tmpfiles`、`dropin`、`enable`、`disable`、`env` |
@@ -140,7 +144,7 @@ host "workstation"                # 省略 ip 时完全交给 OpenSSH 配置解�
 ```ruby
 # features/git/feature.rb
 param :email, required: true
-param :signing, default: false
+param :signing, default: false, values: [true, false]
 
 file "~/.config/git/config", content: template("config.erb"), mode: 0o644
 ```
@@ -152,7 +156,8 @@ use_feature "git", email: "alice@example.org", signing: true
 ```
 
 - `use_feature(name, **arguments)`：启用名为 `name` 的 feature，继承当前 `target_user`，支持嵌套调用其他 feature。同一调用链上出现循环引用（A → B → A）会立即报错；不同分支复用同一 feature 完全允许。
-- `param(name, required: false, default: ...)`：`name` 必须是 Symbol。取值顺序为：调用方传入 > `default:` > `nil`。缺少 `required: true` 参数或传入未声明参数时构建报错。
+- `param(name, required: false, default: ..., values: ...)` 接受 Symbol 参数名，依次取调用方传入的值、`default:` 或 `nil`。缺少必填参数或传入未声明的参数时构建报错。`values:` 接受非空数组，按 Ruby 的 `eql?` 检查最终值。`values: [1]` 拒绝浮点数 `1.0`。允许 `nil` 时须将它列入白名单。
+- `param_provided?(:signing)` 在当次 feature 调用显式传参时返回 `true`，包括显式传入 `nil`。省略参数时返回 `false`，即使有默认值。查询未声明的参数或传入非 Symbol 名称时构建报错。ERB 模板和 `systemd` 块也可使用此方法。
 
 ### `use_module` 与 module 参数合并
 
@@ -161,6 +166,7 @@ use_feature "git", email: "alice@example.org", signing: true
 - dotm 先收集所有引用，再按“解析后的 module + 主机 + 目标用户”合并参数并只展开一次。
 - 不同引用提供的参数可互补，相同值合并；参数有分歧时，host 可用自己的 `use_module` 明确裁决。
 - `param :aliases, merge: :by_key, default: {}` 按映射的第一层键合并，host 只覆盖显式指定的键。
+- `values:` 校验汇总与裁决后的最终值。任一调用方显式传入该参数时，`param_provided?` 返回 `true`。
 - 不同 module 为同一资源属性声明了不同普通值时，`dotm plan` 会报冲突，可在 host 直接用对应资源声明裁决该属性。
 
 完整范例见 [两个 feature 共用 Git module](./examples.md#shared-git-module)。
@@ -194,6 +200,42 @@ include_file "common/keymaps.rb"
 
 ---
 
+## 构建期校验 {#core-dsl-helpers}
+
+主机、feature、module 及其中的 ERB 模板和 `systemd` 块可以使用 `validate`。校验失败会在构建阶段报错，诊断包含调用方提供的 `label`。只有 OpenSSH 公钥校验触发纯 Ruby 降级时，这些辅助方法才会将构建标记为不可复用。
+
+| 方法 | 取值与返回结果 |
+| --- | --- |
+| `port(value, label)` | `1..65535` 内的整数 |
+| `ip(value, label)` | IPv4 或 IPv6 字面量，禁止空白、控制字符、`/`、`%`、方括号 |
+| `hostname(value, label)` | 符合 `domain` 规则的主机名或 IPv4 写法，也接受符合 `ip` 规则的裸 IPv6。拒绝 `example.org:443`、`#abc` 和 `[::1]` |
+| `domain(value, label)` | ASCII 域名。每段以字母或数字开头和结尾，段内可用连字符 |
+| `unix_name(value, label)` | 以小写字母或下划线开头，随后可用小写字母、数字、下划线和连字符，末尾可带 `$` |
+| `secret_name(value, label)` | 非空单路径分量，禁止 `/`、`\0`、`.`、`..` |
+| `bool(value, label)` | `true` 或 `false` |
+| `enum(value, allowed, label)` | 与非空 `allowed` 数组中某一元素按 `eql?` 相等的值 |
+| `list(value, label, allow_single: false, allow_empty: false, uniq: true)` | 按选项接受单值或空数组，可用块转换每项，默认按首次出现顺序去重 |
+| `mapping(value, allowed_keys, label, required: [])` | 将 String/Symbol 键转为 Symbol，拒绝重名和未知键，检查必填键 |
+| `keyed_entries(hash, label, case_insensitive: true)` | 将 String/Symbol 键统一为字符串，默认转小写，拒绝重名并保留值为 `nil` 的项 |
+| `openssh_public_key(value, label)` | 校验带可选注释的单行 OpenSSH 公钥，拒绝证书和非规范 Base64。发起端优先用 `ssh-keygen -l -f -` 校验 |
+| `extra_lines(value, label = "extra_config")` | 将 `nil`、字符串或字符串数组转换为行数组。拒绝 Unicode 控制字符，包括 `U+0085`。允许制表符及多行字符串中的换行，数组每项须为单行 |
+| `extra_json(value, label = "extra_config")` | 校验最多嵌套 64 层的 JSON 兼容映射，递归将 String/Symbol 键转为字符串并拒绝重名。跳过顶层值为 `nil` 的项，保留嵌套的 `nil` |
+
+有 `ssh-keygen` 时，`openssh_public_key` 支持该工具识别的非证书类型，校验成功时保持构建可复用。缺少 `ssh-keygen` 时，纯 Ruby 校验支持 Ed25519、RSA、DSA、三条 NIST ECDSA 曲线及相应的 `sk-*` 公钥，并校验二进制字段、ECDSA 坐标范围和曲线方程。降级会将当次构建标记为 `reusable: false`，安装工具后再构建会执行工具校验。
+
+`list` 的块接收条目和形如 `ports entry 1` 的标签。`extra_json` 的值可用字符串、整数、有限浮点数、布尔值、`nil`、数组和映射。
+
+```ruby
+param :ports, default: [443]
+param :extra_config, merge: :by_key, default: {}
+
+ports = validate.list(params[:ports], "ports", allow_single: true) do |port, label|
+  validate.port(port, label)
+end
+config = json_content({listen: ports}, merge: validate.extra_json(params[:extra_config]))
+file "/etc/example/config.json", content: config
+```
+
 ## 文件、目录、符号链接与 ERB 模板 {#文件目录符号链接与-erb-模板}
 
 ### 路径与配套文件规则
@@ -209,7 +251,7 @@ include_file "common/keymaps.rb"
 file(path, source: ..., content: ..., mode: ..., owner: ..., group: ..., validate: ...)
 ```
 
-- `source:` 从配套目录复制文件，`content:` 接受字符串、`template(...)`、`secret(...)` 或 `concat(...)`。两者可选其一，也可都省略，仅声明权限、归属或校验等属性。
+- `source:` 从配套目录复制文件，`content:` 接受字符串及 `template(...)`、`secret(...)`、`concat(...)` 或 `json_content(...)` 的结果。两者可选其一，也可都省略，仅声明权限、归属或校验等属性。
 
 ```ruby
 # 复制配套文件
@@ -298,7 +340,7 @@ symlink "~/.local/bin/run-backup", to: "backup"
 
 ### `template` 与 `concat`
 
-- `template(name, **locals)`：读取当前资源目录（或拆分文件所在目录）下的 ERB 模板并渲染，结果交给 `file` 的 `content:`。模板中可直接使用 `host_id`、`target_user`、`params`、`secret(...)`、`concat(...)` 以及传入的局部变量（键名不得与上述保留名及 `binding` 冲突）。
+- `template(name, **locals)` 读取当前资源目录（或拆分文件所在目录）下的 ERB 模板并渲染，结果交给 `file` 的 `content:`。模板中可直接使用 `host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content` 以及传入的局部变量。局部变量名须避开上述保留名及 `binding`。
 - `concat(*values)`：安全拼接普通字符串与 `secret(...)` 不透明占位对象，作为 `content:` 的值。
 
 ```ruby
@@ -314,6 +356,21 @@ file "~/.config/app/token.env",
      content: concat("API_TOKEN=", secret("app.token"), "\n"),
      mode: 0o600
 ```
+
+### `json_content` {#json-content}
+
+`json_content(object, merge: nil)` 将对象渲染为按键排序、缩进两空格、末尾带一个换行的 JSON。Hash 和 Array 的嵌套上限为 64 层，从最外层容器算起。键可用 String 或 Symbol，渲染时统一转为 UTF-8 字符串并拒绝重名。使用 `merge:` 时，两个参数都须为 Hash。同名键的两个值均为 Hash 时递归合并，其余情况用覆盖值整体替换，包括数组和 `nil`。
+
+```ruby
+file "/etc/example.json",
+     content: json_content(
+       {server: {port: 443}, token: secret("example.token", format: :json_string)},
+       merge: {"server" => {host: "api.example.org"}}
+     ),
+     owner: "root", group: "root", mode: 0o600
+```
+
+无敏感值时返回普通字符串。值位置可以嵌入 `secret(..., format: :json_string)`，此时返回可直接传给 `file` 的不透明片段。传入 `format: :raw` 或其他不透明对象会在构建时出错。在 ERB 中可用 `<%= json_content(object) %>` 输出。
 
 ---
 
@@ -545,7 +602,7 @@ file "~/.config/shared.key", content: secret("shared.key", scope: :system), mode
 
 - `age_key(user: nil, key: ..., path: ...)`：省略 `user:` 声明主机公钥，传入 `user:` 声明用户独立公钥。`key:` 直接传公钥字符串，`path:` 指定工作区相对路径，两者互斥；均省略时使用默认约定路径。
 - `age_recipient(name, admin:, user: nil, key: ..., path: ...)`：为某条敏感项额外添加管理员接收方；省略 `user:` 针对主机级条目，同样支持 `key:` 或 `path:` 覆盖默认公钥路径。
-- `secret(name, scope: nil, format: :raw)` 返回不透明的敏感占位对象，只能直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。`scope:` 可取 `:system` 或 `:user`，省略时按当前 `target_user` 推断。默认的 `format: :raw` 保留全部解密字节，适用于整份敏感文件。
+- `secret(name, scope: nil, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。`scope:` 可取 `:system` 或 `:user`，省略时按当前 `target_user` 推断。默认的 `format: :raw` 保留全部解密字节，适用于整份敏感文件。
 
 ### 在 JSON 中插入敏感项 {#json-string-secret}
 

@@ -38,6 +38,8 @@
 | [#86 支持为 module 与 feature 声明固有 scope 并统一系统专用 systemd 作用域推断](https://github.com/xingjianxu/dotm/issues/86) | [#79](https://github.com/xingjianxu/dotm/issues/79)、[#83](https://github.com/xingjianxu/dotm/issues/83) |
 | [#96 内置 Xray 配置模块并支持 JSON 字符串敏感项拼接](https://github.com/xingjianxu/dotm/issues/96) | [#17](https://github.com/xingjianxu/dotm/issues/17)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#69](https://github.com/xingjianxu/dotm/issues/69)、[#77](https://github.com/xingjianxu/dotm/issues/77)、[#86](https://github.com/xingjianxu/dotm/issues/86) |
 | [#100 内置 sudo 配置模块并支持 file 落盘前校验](https://github.com/xingjianxu/dotm/issues/100) | [#6](https://github.com/xingjianxu/dotm/issues/6)、[#10](https://github.com/xingjianxu/dotm/issues/10)、[#17](https://github.com/xingjianxu/dotm/issues/17)、[#77](https://github.com/xingjianxu/dotm/issues/77)、[#86](https://github.com/xingjianxu/dotm/issues/86) |
+| [#102 建立内置配置单元统一设计规范并增强 Core Ruby DSL 共享校验与 JSON 渲染能力](https://github.com/xingjianxu/dotm/issues/102) | [#77](https://github.com/xingjianxu/dotm/issues/77)、[#79](https://github.com/xingjianxu/dotm/issues/79)、[#86](https://github.com/xingjianxu/dotm/issues/86)、[#96](https://github.com/xingjianxu/dotm/issues/96)、[#100](https://github.com/xingjianxu/dotm/issues/100) |
+| [#103 按内置配置单元统一规范收口 ssh、sshd、xray 与 sudo 模块](https://github.com/xingjianxu/dotm/issues/103) | [#102](https://github.com/xingjianxu/dotm/issues/102) |
 
 ## Arch 系统资源
 
