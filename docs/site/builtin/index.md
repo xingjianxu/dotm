@@ -1,6 +1,15 @@
 <script setup>
 const builtinModules = [
   {
+    name: 'journald',
+    link: '/builtin/modules/journald.html',
+    scope: 'system',
+    pkg: 'Arch 系统基线',
+    pkgSource: 'none',
+    summary: '管理系统日志的持久化、容量上限和保留期。',
+    targets: '/etc/systemd/journald.conf.d/60-dotm-journald.conf · systemd-journald.service',
+  },
+  {
     name: 'smbd',
     link: '/builtin/modules/smbd.html',
     scope: 'system',
