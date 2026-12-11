@@ -69,7 +69,7 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 校验 | `validate.*` | 主机 / Feature / Module 及其中的 ERB、systemd 块 | 在构建期校验并规范化参数 |
 | 文件 | `file(path, source:, content:, mode:, owner:, group:, validate:)` | 随上下文 | 管理普通文件，可在发布前校验暂存内容（支持 `default`/`force`） |
 | 文件 | `directory(path, source:, mode:, file_mode:, owner:, group:, exclude:)` | 随上下文 | 管理单个目录或整棵递归目录 |
-| 文件 | `symlink(path, to:, owner:, group:)` | 随上下文 | 管理符号链接 |
+| 文件 | `symlink(path, to:, owner:, group:, validate:)` | 随上下文 | 管理符号链接，可在发布前校验暂存链接 |
 | 文件 | `template(name, **locals)` / `concat(*values)` | 随上下文 | 渲染 ERB 模板 / 安全拼接字符串与 `secret` |
 | 文件 | `json_content(object, merge: nil)` | 主机 / Feature / Module 及其中的 ERB 模板 | 渲染确定性 JSON，支持深合并与敏感占位 |
 | 软件包 | `packages(*names)` / `aur_packages(*names)` | 主机全局 | 声明官方包 / AUR 包（支持变参或数组） |
@@ -183,9 +183,10 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`ssh`](./builtin/modules/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
 | [`sshd`](./builtin/modules/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
 | [`sudo`](./builtin/modules/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
+| [`system`](./builtin/modules/system.md) | `scope :system`。通过 `hostname:`、`sysctl:` 和 `timezone:` 管理整机配置，`sysctl:` 按键合并。 |
 | [`xray`](./builtin/modules/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
 
-这些模块都可用 `package: nil` 省略软件包声明。行式 `extra_config:` 接受字符串或单行字符串数组。[内置配置单元总览](./builtin/index.md) · [模块配置示例](./examples.md#openssh-modules)
+安装软件包的内置模块可用 `package: nil` 省略软件包声明。行式 `extra_config:` 接受字符串或单行字符串数组。[内置配置单元总览](./builtin/index.md) · [模块配置示例](./examples.md#openssh-modules)
 
 ### `include_file`：拆分普通 `.rb` 文件
 
@@ -332,7 +333,7 @@ directory "~/.config/nvim/cache", mode: 0o700
 ### `symlink`
 
 ```ruby
-symlink(path, to:, owner: ..., group: ...)
+symlink(path, to:, owner: ..., group: ..., validate: ...)
 ```
 
 ```ruby
@@ -340,6 +341,8 @@ symlink "~/.local/bin/run-backup", to: "backup"
 ```
 
 `to:` 保留原始链接文本（支持相对路径与悬空链接）；`owner:` 和 `group:` 作用于符号链接本身。
+
+`validate:` 沿用[落盘前校验](#file-validation)的参数和合并规则，`"%s"` 指向同目录的暂存链接。带此属性的配置包要求目标端支持 `symlink_validate`。
 
 ### `template` 与 `concat`
 
@@ -665,4 +668,4 @@ end
 
 ---
 
-想看更底层的边界条件与规范定义，可查阅项目规范：[声明与合并](https://github.com/xingjianxu/dotm/blob/master/docs/spec/declarations.md)、[软件包与 systemd](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system.md)、[环境变量](https://github.com/xingjianxu/dotm/blob/master/docs/spec/environment.md)。
+想看更底层的边界条件与规范定义，可查阅项目规范：[声明与合并](https://github.com/xingjianxu/dotm/blob/master/docs/spec/declarations.md)、[软件包与 systemd](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system-resources.md)、[环境变量](https://github.com/xingjianxu/dotm/blob/master/docs/spec/environment.md)。

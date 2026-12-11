@@ -117,7 +117,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 源码仓库中的 `builtin/modules/<名称>/module.rb` 与 `builtin/features/<名称>/feature.rb` 随 Cargo 构建嵌入单个可执行文件。将 ERB、静态文件及递归目录放在对应入口旁。发起端在私有临时目录读取这些资源，`template`、`file source:` 和 `directory source:` 以定义目录为基准。直接读取的资源须位于所属内置定义目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [`smbd`](smbd.md)、[`ssh`](ssh.md)、[`sshd`](sshd.md)、[`sudo`](sudo.md) 与 [`xray`](xray.md) 内置模块。其余验收定义仅供测试构建使用。**新增或维护任何内置配置单元时，必须尽量遵循 [内置配置单元设计与实现原则](builtin.md)；若目标软件特性与原则存在冲突，必须先提醒用户确认。**
+只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [`smbd`](smbd.md)、[`ssh`](ssh.md)、[`sshd`](sshd.md)、[`sudo`](sudo.md)、[`system`](system.md) 与 [`xray`](xray.md) 内置模块。其余验收定义仅供测试构建使用。**新增或维护任何内置配置单元时，必须尽量遵循 [内置配置单元设计与实现原则](builtin.md)；若目标软件特性与原则存在冲突，必须先提醒用户确认。**
 
 <a id="templates"></a>
 
@@ -148,7 +148,7 @@ ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`
 
 目标路径中的 `~` 在目标端按对应账号的实际家目录展开。若既未设置 `default_user` 也不在 `for_user` 块内（或处于 `for_system` 块内），声明以 `~` 开头的目标路径必须在构建阶段报错，绝不默认展开为 `root` 家目录。`symlink` 的 `to` 按原值保留，包括相对路径。`file`、`directory`、`symlink` 仅接受显式定义的关键字参数（`mode`、`owner`、`group` 等），未知关键字与非法属性值在构建阶段立即报错。用户配置默认归目标用户；已有资源的其他未声明属性保持原样。
 
-`validate:` 仅适用于 `file`，可指定非空字符串数组或 `nil`。首项须为以 `/` 开头且不含控制字符的程序路径，每项均不得包含 NUL，至少一个参数须精确等于 `"%s"`。目标端直接执行该程序，将每个 `"%s"` 参数替换为暂存文件路径，其他参数原样传递。该属性支持 `default(...)` 和 `force(...)`，生效值为 `nil` 时清除下层校验命令，省略该属性时沿用其他有效声明。[目标端落盘前校验](target.md#writes)
+`file` 和 `symlink` 的 `validate:` 可指定非空字符串数组或 `nil`。首项须为以 `/` 开头且不含控制字符的程序路径，每项均不得包含 NUL，至少一个参数须精确等于 `"%s"`。目标端直接执行该程序，将每个 `"%s"` 参数替换为同目录的暂存文件或暂存链接路径，其他参数原样传递。该属性支持 `default(...)` 和 `force(...)`，生效值为 `nil` 时清除下层校验命令，省略该属性时沿用其他有效声明。[目标端落盘前校验](target.md#writes)
 
 ### 递归部署目录
 

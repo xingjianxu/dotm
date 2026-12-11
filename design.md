@@ -13,19 +13,20 @@
 | 1. 使用方式与配置来源 | [CLI 与本地设置](docs/spec/cli.md#commands)、[工作区指纹与包缓存](docs/spec/bundle.md#cache)、[退出码与 JSON](docs/spec/cli.md#exit-codes) |
 | 2. 两个运行角色与 Rust 工程 | [运行角色与工程约定](docs/spec/bundle.md#roles) |
 | 3. 配置仓库、连接与主机绑定 | [配置仓库与主机绑定](docs/spec/cli.md#hosts)、[SSH 连接](docs/spec/cli.md#ssh-host) |
-| 4. Ruby 声明、feature 与模板 | [主机与功能组合](docs/spec/declarations.md#ruby)、[可复用的 module](docs/spec/declarations.md#modules)、[账号](docs/spec/system.md#accounts)、[软件包](docs/spec/system.md#packages)、[环境变量](docs/spec/environment.md#environment)、[普通文件与 ERB](docs/spec/declarations.md#templates) |
+| 4. Ruby 声明、feature 与模板 | [主机与功能组合](docs/spec/declarations.md#ruby)、[可复用的 module](docs/spec/declarations.md#modules)、[账号](docs/spec/system-resources.md#accounts)、[软件包](docs/spec/system-resources.md#packages)、[环境变量](docs/spec/environment.md#environment)、[普通文件与 ERB](docs/spec/declarations.md#templates) |
 | 内置配置单元统一原则 | [内置配置单元设计与实现原则](docs/spec/builtin.md)（所有内置 module 与 feature 均须遵循；遇冲突须先提醒用户确认） |
 | `smbd` 内置模块 | [Samba 文件共享与局域网发现](docs/spec/smbd.md) |
 | `ssh` 内置模块 | [用户 SSH 配置](docs/spec/ssh.md) |
 | `sshd` 内置模块 | [系统 OpenSSH 服务端](docs/spec/sshd.md) |
 | `sudo` 内置模块 | [Sudo 授权规则](docs/spec/sudo.md) |
+| `system` 内置模块 | [主机名、sysctl 与时区](docs/spec/system.md) |
 | `xray` 内置模块 | [Xray 代理与网关](docs/spec/xray.md) |
 | 5. 声明合并与目标端判定 | [资源定位、优先级与实机差异](docs/spec/declarations.md#merge) |
 | 6. 配置包与远程执行 | [包格式](docs/spec/bundle.md#bundle)、[两段式 stdin](docs/spec/bundle.md#framing)、[多机并发](docs/spec/bundle.md#batch) |
 | 7. age 敏感配置与密钥 | [授权与密文](docs/spec/secrets.md#secrets)、[本地密钥管理](docs/spec/secrets.md#keys)、[独立文件解密](docs/spec/secrets.md#decrypt) |
 | 8. 导入现有配置 | [来源、回写与冲突处理](docs/spec/import.md#import) |
 | 9. 预览、应用与受管文件撤回 | [目标端应用](docs/spec/target.md#apply)、[按需提权](docs/spec/target.md#sudo)、[首次覆盖备份](docs/spec/target.md#backups)、[删除候选](docs/spec/target.md#withdrawal) |
-| 10. systemd 与文件变更动作 | [服务与定时器](docs/spec/system.md#systemd)、[变更动作与重试](docs/spec/system.md#actions) |
+| 10. systemd 与文件变更动作 | [服务与定时器](docs/spec/system-resources.md#systemd)、[变更动作与重试](docs/spec/system-resources.md#actions) |
 | 11. SQLite 状态、锁与权限模型 | [权限与持久化内容](docs/spec/target.md#state) |
 | 12. 实施顺序与验收 | [首个里程碑](docs/testing/acceptance.md#first-milestone)、[环境变量验收](docs/testing/acceptance.md#environment-tests)、[v1 集成验收](docs/testing/acceptance.md#v1-tests) |
 | 13. KVM 测试环境及产物管理 | [拓扑与产物目录](docs/testing/kvm.md#kvm)、[双机验收顺序](docs/testing/kvm.md#two-vms) |

@@ -1,14 +1,16 @@
 use std::ffi::{CString, OsStr};
+use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl, open};
 use nix::libc;
 use nix::sys::signal::{Signal, killpg};
+use nix::sys::stat::{Mode, fstat};
 use nix::unistd::{
     Gid, Pid, Uid, getegid, geteuid, getgrouplist, getgroups, setgid, setgroups, setuid,
 };
@@ -16,7 +18,7 @@ use nix::unistd::{
 use crate::state::ApplyStore;
 use crate::target::actions::{Action, ActionStatus};
 use crate::target::withdrawal::{Decision, Decisions};
-use crate::target::{Issue, Plan, TargetUser};
+use crate::target::{Issue, Plan, ResourceKind, TargetUser};
 
 pub(super) fn preflight(plan: &mut Plan, decisions: Option<&Decisions>) {
     let mut failures = Vec::new();
@@ -59,9 +61,12 @@ fn credentials(action: &Action) -> io::Result<Option<Credentials>> {
     user_credentials(user, "action")
 }
 
-pub(super) fn check_validation_privilege(user: Option<&TargetUser>) -> io::Result<()> {
+pub(super) fn check_validation_privilege(
+    user: Option<&TargetUser>,
+    kind: ResourceKind,
+) -> io::Result<()> {
     if let Some(user) = user {
-        user_credentials(user, "file validation")?;
+        user_credentials(user, &format!("{} validation", kind.as_str()))?;
     }
     Ok(())
 }
@@ -191,20 +196,43 @@ fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
         credentials,
         Duration::from_secs(action.timeout),
         false,
+        None,
     )
 }
 
 pub(super) fn run_validation(
     command: &[String],
     staged_path: &Path,
+    staged_parent: &File,
+    kind: ResourceKind,
     user: Option<&TargetUser>,
     sensitive: bool,
 ) -> io::Result<()> {
     let credentials = match user {
-        Some(user) => user_credentials(user, "file validation")?,
+        Some(user) => user_credentials(user, &format!("{} validation", kind.as_str()))?,
         None => None,
     };
     let mut validator = Command::new(&command[0]);
+    // Keep the relative referent anchored in the same directory as publication.
+    let directory = if kind == ResourceKind::Symlink {
+        Some(ValidationDirectory {
+            fd: staged_parent.as_raw_fd(),
+            public_path: CString::new(
+                staged_path
+                    .parent()
+                    .expect("temporary link has a parent")
+                    .as_os_str()
+                    .as_encoded_bytes(),
+            )?,
+        })
+    } else {
+        None
+    };
+    let pinned_path = directory.as_ref().map(|directory| {
+        PathBuf::from(format!("/proc/self/fd/{}", directory.fd))
+            .join(staged_path.file_name().expect("temporary link has a name"))
+    });
+    let staged_path = pinned_path.as_deref().unwrap_or(staged_path);
     validator.args(command[1..].iter().map(|argument| {
         if argument == "%s" {
             staged_path.as_os_str()
@@ -213,14 +241,19 @@ pub(super) fn run_validation(
         }
     }));
     command_environment(&mut validator, user);
-    run_command(validator, credentials, Duration::from_secs(30), sensitive).map_err(
-        |mut diagnostic| {
-            if sensitive {
-                diagnostic.push_str(" (output redacted for sensitive file)");
-            }
-            io::Error::other(format!("file validation failed: {diagnostic}"))
-        },
+    run_command(
+        validator,
+        credentials,
+        Duration::from_secs(30),
+        sensitive,
+        directory,
     )
+    .map_err(|mut diagnostic| {
+        if sensitive {
+            diagnostic.push_str(" (output redacted for sensitive file)");
+        }
+        io::Error::other(format!("{} validation failed: {diagnostic}", kind.as_str()))
+    })
 }
 
 fn command_environment(command: &mut Command, user: Option<&TargetUser>) {
@@ -242,11 +275,40 @@ fn command_environment(command: &mut Command, user: Option<&TargetUser>) {
     }
 }
 
+struct ValidationDirectory {
+    fd: RawFd,
+    public_path: CString,
+}
+
+impl ValidationDirectory {
+    fn inherit(&self, identity_changed: bool) -> io::Result<()> {
+        // The parent keeps the descriptor alive until the validator exits.
+        let pinned = unsafe { BorrowedFd::borrow_raw(self.fd) };
+        if identity_changed {
+            // A directory descriptor skips ancestor search checks. Before passing it
+            // on, confirm that the validator's identity can open that same directory.
+            let accessible = open(
+                self.public_path.as_c_str(),
+                OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            )?;
+            let expected = fstat(pinned)?;
+            let actual = fstat(accessible)?;
+            if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+        }
+        fcntl(pinned, FcntlArg::F_SETFD(FdFlag::empty()))?;
+        Ok(())
+    }
+}
+
 fn run_command(
     mut command: Command,
     credentials: Option<Credentials>,
     timeout: Duration,
     sensitive: bool,
+    validation_directory: Option<ValidationDirectory>,
 ) -> Result<(), String> {
     command
         .stdin(Stdio::null())
@@ -262,6 +324,9 @@ fn run_command(
                 setgroups(groups)?;
                 setgid(*gid)?;
                 setuid(*uid)?;
+            }
+            if let Some(directory) = &validation_directory {
+                directory.inherit(credentials.is_some())?;
             }
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) == -1 {
                 return Err(io::Error::last_os_error());

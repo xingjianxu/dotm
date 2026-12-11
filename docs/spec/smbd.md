@@ -84,7 +84,7 @@ use_module "builtin/smbd",
 
 <!-- #endregion validation -->
 
-[落盘前校验](target.md#writes) · [systemd 与变更动作](system.md#systemd)
+[落盘前校验](target.md#writes) · [systemd 与变更动作](system-resources.md#systemd)
 
 ## 安全边界、备份与撤回
 

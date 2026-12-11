@@ -37,6 +37,15 @@ const builtinModules = [
     targets: '/etc/sudoers.d/50-<dropin>',
   },
   {
+    name: 'system',
+    link: '/builtin/modules/system.html',
+    scope: 'system',
+    pkg: 'Arch 系统基线',
+    pkgSource: 'none',
+    summary: '管理系统主机名、sysctl 参数和时区。',
+    targets: '/etc/hostname · /etc/sysctl.d/60-dotm-system.conf · /etc/localtime',
+  },
+  {
     name: 'xray',
     link: '/builtin/modules/xray.html',
     scope: 'system',
@@ -79,7 +88,7 @@ use_module "sshd", ports: [22, 2222]
 
 - **固有作用域（`scope`）**：
   - 声明了 `scope :user` 的内置单元（如 [`ssh`](./modules/ssh.md)）必须在存在目标用户的上下文中调用（例如已设置 `default_user` 或位于 `for_user` 块内）；在系统上下文调用会在构建阶段报错。
-  - 声明了 `scope :system` 的内置单元（如 [`smbd`](./modules/smbd.md)、[`sshd`](./modules/sshd.md)、[`sudo`](./modules/sudo.md)、[`xray`](./modules/xray.md)）会自动在系统作用域求值并合并到该主机的唯一系统实例，在已设置 `default_user` 的主机中可直接调用而无需包裹 `for_system`（若直接写在显式 `for_user` 块内，仍按系统作用域生效并输出 `warning:`）。
+  - 声明了 `scope :system` 的内置单元（如 [`smbd`](./modules/smbd.md)、[`sshd`](./modules/sshd.md)、[`sudo`](./modules/sudo.md)、[`system`](./modules/system.md)、[`xray`](./modules/xray.md)）会自动在系统作用域求值并合并到该主机的唯一系统实例，在已设置 `default_user` 的主机中可直接调用而无需包裹 `for_system`（若直接写在显式 `for_user` 块内，仍按系统作用域生效并输出 `warning:`）。
 - **参数合并与主机裁决**：多个 `feature` 可以同时调用同一个内置 Module，互补参数会自动合并，支持 `merge: :by_key` 的映射参数会按第一层键合并；存在分歧时可在主机入口 `hosts/<host>.rb` 中再次调用该内置 Module 裁决，或用同键 `nil` 取消继承项。
 
 ## 统一设计与使用约定
