@@ -38,6 +38,7 @@ export default defineConfig({
             text: '内置 Module',
             collapsed: false,
             items: [
+              { text: 'smbd', link: '/builtin/modules/smbd' },
               { text: 'ssh', link: '/builtin/modules/ssh' },
               { text: 'sshd', link: '/builtin/modules/sshd' },
               { text: 'sudo', link: '/builtin/modules/sudo' },
