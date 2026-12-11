@@ -10,7 +10,7 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 
 `use_module "name"` 和 `use_feature "name"` 优先使用工作区同名定义，缺少本地入口时查找可执行文件中的内置定义。用 `builtin/name` 直接引用内置版本。[内置定义解析规则](docs/spec/declarations.md#builtin)
 
-内置配置模块（`journald`、`smbd`、`ssh`、`sshd`、`sudo`、`system`、`xray`）支持系统日志策略、Samba 文件共享、用户与系统 OpenSSH、sudoers 规则、主机基础配置和 Xray 部署。[内置配置单元文档](https://xingjianxu.github.io/dotm/builtin/) · [`journald`](docs/spec/journald.md) · [Samba 共享规范](docs/spec/smbd.md) · [`ssh`](docs/spec/ssh.md) · [`sshd`](docs/spec/sshd.md) · [`sudo`](docs/spec/sudo.md) · [`system`](docs/spec/system.md) · [`xray`](docs/spec/xray.md)
+内置配置模块（`journald`、`smbd`、`ssh`、`sshd`、`sudo`、`system`、`timesyncd`、`xray`）支持系统日志策略、Samba 文件共享、用户与系统 OpenSSH、sudoers 规则、主机基础配置、NTP 授时和 Xray 部署。[内置配置单元文档](https://xingjianxu.github.io/dotm/builtin/) · [`journald`](docs/spec/journald.md) · [Samba 共享规范](docs/spec/smbd.md) · [`ssh`](docs/spec/ssh.md) · [`sshd`](docs/spec/sshd.md) · [`sudo`](docs/spec/sudo.md) · [`system`](docs/spec/system.md) · [`timesyncd`](docs/spec/timesyncd.md) · [`xray`](docs/spec/xray.md)
 
 ## 在 Arch Linux 上安装
 

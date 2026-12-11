@@ -21,6 +21,7 @@
 | `sshd` 内置模块 | [系统 OpenSSH 服务端](docs/spec/sshd.md) |
 | `sudo` 内置模块 | [Sudo 授权规则](docs/spec/sudo.md) |
 | `system` 内置模块 | [主机名、时区、locale、虚拟控制台、本地名称表和内核设置](docs/spec/system.md) |
+| `timesyncd` 内置模块 | [授时来源与启停保护](docs/spec/timesyncd.md) |
 | `xray` 内置模块 | [Xray 代理与网关](docs/spec/xray.md) |
 | 5. 声明合并与目标端判定 | [资源定位、优先级与实机差异](docs/spec/declarations.md#merge) |
 | 6. 配置包与远程执行 | [包格式](docs/spec/bundle.md#bundle)、[两段式 stdin](docs/spec/bundle.md#framing)、[多机并发](docs/spec/bundle.md#batch) |

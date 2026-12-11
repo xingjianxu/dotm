@@ -36,6 +36,12 @@ pub struct Setting {
     pub sources: Vec<Source>,
 }
 
+#[derive(Debug, Default)]
+struct StartGuard {
+    services: BTreeSet<String>,
+    sources: Vec<Source>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Unit {
     pub name: String,
@@ -47,6 +53,8 @@ pub struct Unit {
     pub running_status: Option<ActionStatus>,
     #[serde(skip)]
     pub(crate) manager: Manager,
+    #[serde(skip)]
+    start_guard: StartGuard,
 }
 
 impl Unit {
@@ -60,11 +68,42 @@ impl Unit {
                 self.manager.name()
             ),
             sources: match attribute {
-                "enabled" => self.enabled.as_ref(),
-                "running" => self.running.as_ref(),
+                "enabled" => self.enabled.as_ref().map(|setting| &setting.sources),
+                "running" => self.running.as_ref().map(|setting| &setting.sources),
+                "refuse_if_active" => Some(&self.start_guard.sources),
                 _ => None,
             }
-            .map_or_else(Vec::new, |setting| setting.sources.clone()),
+            .cloned()
+            .unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn check_start_conflicts(&self) -> io::Result<()> {
+        let mut conflicts = Vec::new();
+        for other in &self.start_guard.services {
+            let state = self.manager.active_state(other)?;
+            match state.as_str() {
+                "active" | "activating" | "reloading" | "refreshing" => {
+                    conflicts.push(format!("{other} ({state})"))
+                }
+                "inactive" | "failed" | "deactivating" | "maintenance" => {}
+                _ => {
+                    return Err(io::Error::other(format!(
+                        "unknown active state for {other}: {state:?}"
+                    )));
+                }
+            }
+        }
+        if conflicts.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "refusing to enable or start due to active units: {}",
+                    conflicts.join(", ")
+                ),
+            ))
         }
     }
 
@@ -80,8 +119,12 @@ impl Unit {
         if enabled == setting.after {
             return Ok(());
         }
+        let desired = setting.after;
+        if desired {
+            self.check_start_conflicts()?;
+        }
         prepare()?;
-        let operation = if setting.after { "enable" } else { "disable" };
+        let operation = if desired { "enable" } else { "disable" };
         manager::checked(
             operation,
             self.manager
@@ -89,7 +132,7 @@ impl Unit {
                 .args(["--no-reload", operation, "--", &self.name])
                 .output()?,
         )?;
-        if self.manager.enabled(&self.name)? != setting.after {
+        if self.manager.enabled(&self.name)? != desired {
             return Err(io::Error::other(
                 "systemctl did not attain requested enablement",
             ));
@@ -116,15 +159,20 @@ impl Unit {
         if running == setting.after {
             return Ok(());
         }
-        let operation = if setting.after { "start" } else { "stop" };
+        let desired = setting.after;
+        if desired {
+            self.check_start_conflicts()?;
+        }
+        let operation = if desired { "start" } else { "stop" };
+        let mut command = self.manager.command(false)?;
+        if desired && !self.start_guard.services.is_empty() {
+            command.arg("--job-mode=lenient");
+        }
         manager::checked(
             operation,
-            self.manager
-                .command(false)?
-                .args([operation, "--", &self.name])
-                .output()?,
+            command.args([operation, "--", &self.name]).output()?,
         )?;
-        if self.manager.running(&self.name)? != setting.after {
+        if self.manager.running(&self.name)? != desired {
             return Err(io::Error::other(
                 "systemctl did not attain requested active state",
             ));
@@ -527,7 +575,7 @@ pub(super) fn collect_units<'a>(
             || declaration.attributes.keys().any(|key| {
                 !matches!(
                     key.as_str(),
-                    "scope" | "enabled" | "running" | "environment"
+                    "scope" | "enabled" | "running" | "environment" | "refuse_if_active"
                 )
             })
         {
@@ -563,6 +611,31 @@ pub(super) fn collect_units<'a>(
         }
         let account = declaration.target_user.as_deref();
         let scope = declaration.attributes.get("scope").and_then(Value::as_str);
+        if let Some(guard) = declaration.attributes.get("refuse_if_active")
+            && !(scope == Some("system")
+                && concrete_service(name)
+                && ["enabled", "running"].iter().all(|attribute| {
+                    declaration
+                        .attributes
+                        .get(*attribute)
+                        .and_then(resolve::prioritized)
+                        .is_some_and(|(value, _)| value == &Value::Bool(true))
+                })
+                && guard.as_array().is_some_and(|services| {
+                    !services.is_empty()
+                        && services.iter().all(|service| {
+                            service
+                                .as_str()
+                                .is_some_and(|other| other != name && concrete_service(other))
+                        })
+                }))
+        {
+            invalid(
+                report,
+                "refuse_if_active requires system .service enablement and a nonempty list of other concrete .service units",
+            );
+            continue;
+        }
         if system_only_unit(name) && scope != Some("system") {
             invalid(report, "this systemd unit type requires system scope");
             continue;
@@ -674,6 +747,23 @@ fn observe(
     if enabled.is_none() && running.is_none() {
         return None;
     }
+    let mut start_guard = StartGuard::default();
+    if enabled.as_ref().is_some_and(|setting| setting.after)
+        || running.as_ref().is_some_and(|setting| setting.after)
+    {
+        for declaration in declarations {
+            if let Some(services) = declaration
+                .attributes
+                .get("refuse_if_active")
+                .and_then(Value::as_array)
+            {
+                start_guard
+                    .services
+                    .extend(services.iter().filter_map(Value::as_str).map(str::to_owned));
+                start_guard.sources.push(resolve::source(declaration, None));
+            }
+        }
+    }
     let mut unit = Unit {
         name,
         account: manager.user.as_ref().map(|user| user.name.clone()),
@@ -682,7 +772,16 @@ fn observe(
         manager_online: None,
         running_status: None,
         manager,
+        start_guard,
     };
+    if let Err(error) = unit.check_start_conflicts() {
+        let issue = unit.issue("refuse_if_active", &error);
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            report.errors.push(issue);
+        } else {
+            report.incomplete(issue, error.kind() == io::ErrorKind::PermissionDenied);
+        }
+    }
     if let Some(setting) = &mut unit.enabled {
         match unit.manager.enabled(&unit.name) {
             Ok(enabled) => setting.before = Some(enabled),
@@ -921,6 +1020,10 @@ fn unit_suffix(suffix: &str) -> bool {
 fn system_only_unit(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, suffix)| matches!(suffix, "mount" | "automount" | "swap"))
+}
+
+fn concrete_service(name: &str) -> bool {
+    name.ends_with(".service") && !name.ends_with("@.service") && valid_name(name)
 }
 
 fn valid_name(name: &str) -> bool {

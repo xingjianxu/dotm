@@ -185,6 +185,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`sshd`](./builtin/modules/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
 | [`sudo`](./builtin/modules/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
 | [`system`](./builtin/modules/system.md) | `scope :system`。管理主机名、sysctl、时区、locale、虚拟控制台、静态名称表和开机内核模块。`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
+| [`timesyncd`](./builtin/modules/timesyncd.md) | `scope :system`。独立管理系统和备用 NTP 来源。可通过 `enabled:` 协调服务状态，并在启用前检查其他授时服务。 |
 | [`xray`](./builtin/modules/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
 
 安装软件包的内置模块可用 `package: nil` 省略软件包声明。行式 `extra_config:` 接受字符串或单行字符串数组。[内置配置单元总览](./builtin/index.md) · [模块配置示例](./examples.md#openssh-modules)
@@ -470,7 +471,7 @@ end
 ### `systemd.enable`、`systemd.disable` 与 `systemd.env`
 
 ```ruby
-systemd.enable(*names, scope: nil, priority: nil)
+systemd.enable(*names, scope: nil, priority: nil, refuse_if_active: nil)
 systemd.disable(*names, scope: nil, priority: nil)
 systemd.env(name, values, scope: nil)
 ```
@@ -495,6 +496,7 @@ systemd.enable "backup.timer"
 ```
 
 - `systemd.enable` 设置开机自启并在 `apply` 后确保运行；`systemd.disable` 关闭开机自启并在 `apply` 后确保停止。当目标用户的 systemd 用户管理器离线时，`systemd.enable` 会离线完成 `enable` 并跳过本次 `start`（报告 `skipped_offline`）。
+- `refuse_if_active:` 仅用于系统级 `.service` 的 `systemd.enable`，接收其他具体服务名称组成的非空数组，例如 `systemd.enable "systemd-timesyncd.service", scope: :system, refuse_if_active: ["chronyd.service"]`。预览和应用检查这些单元，发现 `active`、`activating`、`reloading` 或 `refreshing` 时拒绝启用或启动。受保护的启动也由 systemd 检查排入任务时的活跃冲突。使用该参数的包要求目标端支持 `systemd_unit_refuse_if_active`。
 - `systemd.env` 仅适用于 `.service`，支持按变量名跨层合并与 `default`/`force`，自动生成 `<unit>.d/60-dotm-environment.conf` 与专用 `EnvironmentFile=`。`PATH` 需传入绝对路径数组（完整替换）。
 
 > [!NOTE]

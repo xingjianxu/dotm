@@ -51,6 +51,7 @@ dotm 能帮你统一管理：
 | [`sshd`](./builtin/modules/sshd.md) | 管理整机 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 证书认证与安全重载。 |
 | [`sudo`](./builtin/modules/sudo.md) | 管理 `/etc/sudoers.d/50-<dropin>` 授权规则与默认项，落盘前由 `visudo -cf` 校验。 |
 | [`system`](./builtin/modules/system.md) | 管理主机名、时区、locale、虚拟控制台、本地名称表和内核设置。 |
+| [`timesyncd`](./builtin/modules/timesyncd.md) | 管理 NTP 服务器和 systemd-timesyncd 服务，启用时检查其他授时服务。 |
 | [`xray`](./builtin/modules/xray.md) | 部署 VLESS + TCP + Reality 服务端、代理客户端或 TPROXY 网关，含 `age` 凭据与脱敏校验。 |
 
 ### 查询与排错
