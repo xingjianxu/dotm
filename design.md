@@ -17,6 +17,7 @@
 | 内置配置单元统一原则 | [内置配置单元设计与实现原则](docs/spec/builtin.md)（所有内置 module 与 feature 均须遵循；遇冲突须先提醒用户确认） |
 | `dev/git` 内置模块 | [Git 用户配置](docs/spec/dev/git.md) |
 | `network/easytier` 内置模块 | [EasyTier 私有组网](docs/spec/network/easytier.md) |
+| `network/fail2ban` 内置模块 | [Fail2Ban SSH 封禁](docs/spec/network/fail2ban.md) |
 | `network/nftables` 内置模块 | [主机防火墙与 IPv4 NAT](docs/spec/network/nftables.md) |
 | `network/smbd` 内置模块 | [Samba 文件共享与局域网发现](docs/spec/network/smbd.md) |
 | `network/ssh` 内置模块 | [用户 SSH 配置](docs/spec/network/ssh.md) |

@@ -19,6 +19,15 @@ const builtinModules = [
     targets: '/etc/easytier/dotm.toml · easytier.service',
   },
   {
+    name: 'network/fail2ban',
+    link: '/builtin/modules/network/fail2ban.html',
+    scope: 'system',
+    pkg: 'fail2ban，启用 SSH jail 时另装 nftables',
+    pkgSource: 'official',
+    summary: '管理 Fail2Ban 的 SSH jail，支持 journald、自动端口探测与 nftables 封禁。',
+    targets: '50-dotm-sshd.local · fail2ban.service',
+  },
+  {
     name: 'network/nftables',
     link: '/builtin/modules/network/nftables.html',
     scope: 'system',
