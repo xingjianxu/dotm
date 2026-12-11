@@ -53,6 +53,7 @@ dotm 能帮你统一管理：
 | [`network/ssh`](./builtin/modules/network/ssh.md) | 管理目标用户的 `~/.ssh/config`、`age` 私钥分发与 `~/.ssh/authorized_keys`。 |
 | [`network/sshd`](./builtin/modules/network/sshd.md) | 管理整机 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 证书认证与安全重载。 |
 | [`network/xray`](./builtin/modules/network/xray.md) | 部署 VLESS + TCP + Reality 服务端、代理客户端或 TPROXY 网关，含 `age` 凭据与脱敏校验。 |
+| [`package-manager/arch`](./builtin/modules/package-manager/arch.md) | 管理 Arch 主机上的 pacman 和 paru 系统配置。 |
 | [`system/base`](./builtin/modules/system/base.md) | 管理主机名、时区、locale、虚拟控制台、本地名称表和内核设置。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | 管理 `/etc/sudoers.d/50-<dropin>` 授权规则与默认项，落盘前由 `visudo -cf` 校验。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | 管理系统日志的持久化、容量上限和保留期。 |
