@@ -382,7 +382,10 @@ locale -a | grep -qx de_DE.utf8
 env -u LANG -u LC_TIME sudo -n -iu runner env | grep -Fx LANG=de_DE.UTF-8
 getent -s files hosts 192.0.2.55 | grep -wF repo.lab
 getent -s files hosts 2001:db8::55 | grep -wF repo.lab
-! getent -s files hosts old-dotm-entry.lab
+if getent -s files hosts old-dotm-entry.lab; then
+    printf 'Old hosts entry remains after takeover\n' >&2
+    exit 1
+fi
 test ! -d /sys/module/dummy
 GUEST
     record 0 "$role-baseline-repeat" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/baseline.frame"
@@ -458,7 +461,10 @@ test ! -e /etc/modules-load.d/60-dotm-system.conf
 test -d /sys/module/dummy
 locale-gen
 locale -a | grep -Fx en_US.utf8
-! locale -a | grep -Fx qq_ZZ.utf8
+if locale -a | grep -Fx qq_ZZ.utf8; then
+    printf 'Previously managed locale remains after regenerating the restored list\n' >&2
+    exit 1
+fi
 getent -s files hosts old-dotm-entry.lab
 systemctl restart systemd-vconsole-setup.service
 GUEST
