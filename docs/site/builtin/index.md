@@ -1,6 +1,15 @@
 <script setup>
 const builtinModules = [
   {
+    name: 'network/easytier',
+    link: '/builtin/modules/network/easytier.html',
+    scope: 'system',
+    pkg: 'easytier-core',
+    pkgSource: 'official',
+    summary: '部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听及 age 密钥。',
+    targets: '/etc/easytier/dotm.toml · easytier.service',
+  },
+  {
     name: 'network/smbd',
     link: '/builtin/modules/network/smbd.html',
     scope: 'system',
