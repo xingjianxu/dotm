@@ -215,6 +215,7 @@ fn publish(
             uid: Some(uid),
             gid: Some(gid),
             user: user.cloned(),
+            validate: None,
             sources: BTreeMap::from([("type", sources.clone()), ("content", sources)]),
         })),
     );

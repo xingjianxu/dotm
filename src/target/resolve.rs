@@ -527,10 +527,11 @@ fn merge(
         .filter(|c| c.kind == selected)
         .map(|c| c.declaration)
         .collect();
-    let valid_attributes: &[_] = if selected == ResourceKind::Symlink {
-        &["to", "owner", "group"]
-    } else {
-        &["mode", "owner", "group"]
+    let valid_attributes: &[_] = match selected {
+        ResourceKind::File => &["mode", "owner", "group", "validate"],
+        ResourceKind::Directory => &["mode", "owner", "group"],
+        ResourceKind::Symlink => &["to", "owner", "group"],
+        ResourceKind::Other => unreachable!(),
     };
     for declaration in &same_type {
         if matches!(
@@ -648,6 +649,14 @@ fn merge(
     let groups = attributes(&same_type, path, "group", group, report);
     let uid = select(&owners, path, "owner", &mut sources, report).copied();
     let gid = select(&groups, path, "group", &mut sources, report).copied();
+    let validate = if selected == ResourceKind::File {
+        let validators = attributes(&same_type, path, "validate", validate_command, report);
+        select(&validators, path, "validate", &mut sources, report)
+            .cloned()
+            .flatten()
+    } else {
+        None
+    };
     if report.errors.len() != errors_before || report.incomplete_reasons.len() != incomplete_before
     {
         return None;
@@ -685,8 +694,39 @@ fn merge(
         mode,
         uid,
         gid,
+        validate,
         sources,
     })
+}
+
+fn validate_command(value: &Value) -> Result<Option<Vec<String>>, AttributeError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let invalid = || {
+        AttributeError::from(
+            "expected nil or a nonempty command array starting with an absolute path and containing \"%s\"",
+        )
+    };
+    let command = value
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .filter(|item| !item.contains('\0'))
+                .map(str::to_owned)
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(invalid)?;
+    if !command
+        .first()
+        .is_some_and(|program| program.starts_with('/') && !program.chars().any(char::is_control))
+        || !command.iter().any(|argument| argument == "%s")
+    {
+        return Err(invalid());
+    }
+    Ok(Some(command))
 }
 
 pub(super) fn attributes<'a, T>(

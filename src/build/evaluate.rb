@@ -1646,7 +1646,7 @@ module Dotm
       end
     end
 
-    def file(path, source: UNSET, content: UNSET, mode: UNSET, owner: UNSET, group: UNSET)
+    def file(path, source: UNSET, content: UNSET, mode: UNSET, owner: UNSET, group: UNSET, validate: UNSET)
       if !source.equal?(UNSET) && !content.equal?(UNSET)
         raise EvaluationError, "file accepts only one of source and content"
       end
@@ -1656,6 +1656,7 @@ module Dotm
       attributes[:mode] = validate_mode_attribute(mode, "file mode") unless UNSET.equal?(mode)
       attributes[:owner] = validate_identity_attribute(owner, "file owner") unless UNSET.equal?(owner)
       attributes[:group] = validate_identity_attribute(group, "file group") unless UNSET.equal?(group)
+      attributes[:validate] = validate_file_validate_attribute(validate, "file validate") unless UNSET.equal?(validate)
       body = if !source.equal?(UNSET)
         resource, priority = priority_value(source)
         resource = @evaluation.resource_path(source_directory, resource)
@@ -1778,6 +1779,19 @@ module Dotm
         (Integer === identity && identity >= 0)
       unless valid
         raise EvaluationError, "#{label} must be a nonempty string or nonnegative integer"
+      end
+      value
+    end
+
+    def validate_file_validate_attribute(value, label)
+      command, = priority_value(value)
+      return value if nil.equal?(command)
+
+      unless Array === command && !command.empty? &&
+          command.all? { |item| String === item && !item.include?("\0") } &&
+          command.first.start_with?("/") && !command.first.match?(/[[:cntrl:]]/) &&
+          command.include?("%s")
+        raise EvaluationError, "#{label} must be nil or a nonempty command array starting with an absolute path and containing \"%s\""
       end
       value
     end

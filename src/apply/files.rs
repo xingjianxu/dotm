@@ -21,8 +21,10 @@ use crate::secrets::workspace::{encrypt_into, encryptor};
 use crate::state::{ApplyStore, DeletionIntent};
 use crate::target::withdrawal::{self, Candidate, Observed};
 use crate::target::{
-    DesiredKind, DesiredResource, Issue, ResourceKind, ResourcePlan, backup_candidates,
+    DesiredKind, DesiredResource, Issue, ResourceKind, ResourcePlan, TargetUser, backup_candidates,
 };
+
+use super::actions;
 
 const DIRECTORY_FLAGS: OFlag = OFlag::O_PATH
     .union(OFlag::O_DIRECTORY)
@@ -117,27 +119,28 @@ fn check_resource(
         }
         CheckedParent::Existing(directory, planned) => {
             let current = stat_at(&directory, name)?;
-            if let Some(stat) = &current {
-                let replace = needs_replacement(resource, &directory, name, stat)?;
-                if replace {
-                    check_entry_write(&directory, planned, Some(stat))?;
-                    check_ownership(replacement_attributes(desired, Some(stat)), None)?;
-                    if needs_backup(resource, stat) {
-                        check_ownership(backup_attributes(stat), None)?;
-                    }
-                } else {
-                    let attrs = Attributes::requested(desired);
-                    if attrs.changes(stat) {
-                        let file = open_child(&directory, name, OBJECT_FLAGS)?;
-                        ensure_current(&file, stat)?;
-                        check_attribute_target(desired, &directory, &file, attrs, stat)?;
-                    }
+            if let Some(stat) = &current
+                && !needs_replacement(resource, &directory, name, stat)?
+            {
+                let attrs = Attributes::requested(desired);
+                if attrs.changes(stat) {
+                    let file = open_child(&directory, name, OBJECT_FLAGS)?;
+                    ensure_current(&file, stat)?;
+                    check_attribute_target(desired, &directory, &file, attrs, stat)?;
                 }
-            } else {
-                check_entry_write(&directory, planned, None)?;
-                check_ownership(replacement_attributes(desired, None), None)?;
+                return Ok(());
+            }
+            check_entry_write(&directory, planned, current.as_ref())?;
+            check_ownership(replacement_attributes(desired, current.as_ref()), None)?;
+            if let Some(stat) = &current
+                && needs_backup(resource, stat)
+            {
+                check_ownership(backup_attributes(stat), None)?;
             }
         }
+    }
+    if desired.validate.is_some() {
+        actions::check_validation_privilege(desired.user.as_ref())?;
     }
     Ok(())
 }
@@ -210,7 +213,11 @@ pub(super) fn execute(
     }
     replace(
         &directory,
-        name,
+        (
+            &desired.path,
+            desired.user.as_ref(),
+            desired.validate.as_deref(),
+        ),
         &desired.kind,
         replacement_attributes(desired, current.as_ref()),
         current.as_ref(),
@@ -622,7 +629,7 @@ fn open_parent(parent: &Path, desired: &DesiredResource) -> io::Result<File> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 replace(
                     &directory,
-                    name,
+                    (&path, None, None),
                     &DesiredKind::Directory,
                     implicit_directory(desired, &path),
                     None,
@@ -1073,13 +1080,16 @@ fn set_attributes(file: &File, attrs: Attributes) -> io::Result<()> {
 
 fn replace<'a>(
     directory: &'a File,
-    name: &OsStr,
+    (target_path, user, validate): (&Path, Option<&TargetUser>, Option<&[String]>),
     kind: &DesiredKind,
     attrs: Attributes,
     current: Option<&FileStat>,
     prepare_publish: impl FnOnce(&File, &File) -> io::Result<Option<SavedBackup<'a>>>,
     report_backup: impl FnOnce(PathBuf),
 ) -> io::Result<()> {
+    let name = target_path
+        .file_name()
+        .expect("target path has a file name");
     if let DesiredKind::File { content: None } = kind {
         return Err(conflict("creating or replacing a file requires content"));
     }
@@ -1095,6 +1105,19 @@ fn replace<'a>(
     set_attributes(&staged.file, attrs)?;
     if kind.kind() == ResourceKind::File {
         staged.file.sync_all()?;
+    }
+    if let Some(command) = validate {
+        let before = fstat(&staged.file)?;
+        let staged_path = target_path.with_file_name(&staged.name);
+        actions::run_validation(
+            command,
+            &staged_path,
+            user,
+            matches!(kind, DesiredKind::Sensitive(_)),
+        )?;
+        if !same_state(&fstat(&staged.file)?, &before) {
+            return Err(conflict("temporary object changed during file validation"));
+        }
     }
     let backup = prepare_publish(&synced_directory, &staged.file)?;
     let result = staged.publish(name, current, backup.as_ref());
@@ -1324,6 +1347,7 @@ mod tests {
                 mode: Some(0o640),
                 uid: None,
                 gid: None,
+                validate: None,
                 sources: BTreeMap::new(),
             },
             existing,
@@ -1445,7 +1469,7 @@ mod tests {
         let mut reported = None;
         let result = replace(
             &directory,
-            name,
+            (&path, None, None),
             &plan.desired.kind,
             replacement_attributes(&plan.desired, Some(&original)),
             Some(&original),

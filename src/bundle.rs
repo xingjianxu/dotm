@@ -34,6 +34,7 @@ const SYSTEMD_CAPABILITY: &str = "systemd_unit";
 const SYSTEMD_UNIT_FILE_CAPABILITY: &str = "systemd_unit_file";
 const SYSTEMD_UNIT_TYPES_CAPABILITY: &str = "systemd_unit_types";
 const ENV_CAPABILITY: &str = "env";
+const FILE_VALIDATE_CAPABILITY: &str = "file_validate";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const PACKAGES_CAPABILITY: &str = "packages";
 const SECRET_FORMAT_CAPABILITY: &str = "secret_format";
@@ -97,6 +98,12 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
     [
         declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| {
+                declaration.kind == "file" && declaration.attributes.contains_key("validate")
+            })
+            .then_some(FILE_VALIDATE_CAPABILITY),
         declared(LOGIN_ENV_CAPABILITY).then_some(LOGIN_ENV_CAPABILITY),
         declarations
             .iter()

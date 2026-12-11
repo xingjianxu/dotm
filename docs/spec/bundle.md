@@ -40,7 +40,7 @@
 
 | 包内位置 | 内容 |
 |---|---|
-| `manifest.json` | 格式版本、逻辑 host、工作区来源标识、资源声明与来源、候选值、优先级与排序标记，以及每项敏感资源当前授权的 age 公钥列表（供目标端在首次覆盖时现场加密原位备份）。目标路径、权限、属主、属组及链接目标保存在清单中。 |
+| `manifest.json` | 格式版本、逻辑 host、工作区来源标识、资源声明与来源、候选值、优先级与排序标记，以及每项敏感资源当前授权的 age 公钥列表（供目标端在首次覆盖时现场加密原位备份）。目标路径、权限、属主、属组、链接目标及文件的 `validate` 属性保存在清单中。 |
 | `blobs/<sha256>` | 普通文件内容或 age 密文。摘要基于实际存储字节，相同内容只存一份。含敏感值的生成文件以文本片段和敏感引用表示。 |
 
 递归声明在发起端展开为普通资源。显式设置链接属主或属组时，包使用版本 2 并要求 `symlink_ownership` 能力。旧目标端校验失败后在写入前停止。
@@ -48,6 +48,8 @@
 只需基础清单的包保留格式版本 1。版本 2 在 `required_capabilities` 中声明本包所需的目标能力。动作使用 `action`，环境变量使用 `env`，非空 `packages` 或 `aur_packages` 使用 `packages`，systemd 单元启停与服务专用环境使用 `systemd_unit`（服务专用环境另加 `systemd_environment`，涉及 `.service`/`.timer` 以外的受管后缀另加 `systemd_unit_types`），Ruby 生成的服务文件与 `.service` drop-in 使用 `systemd_service`，`systemd.timer`、`systemd.mount`、`systemd.automount` 及其他受管 unit 文件与 drop-in 使用 `systemd_unit_file`，`systemd.tmpfiles` 使用 `systemd_tmpfiles`。使用软件包能力时，清单同时携带已声明的主机 `default_user`。目标端遇到未知版本、未知能力或版本 2 的能力与声明不一致时，在任何目标写入前返回 4。动作、环境变量和 systemd 单元要求版本 2。目标端可以读取含软件包声明的历史版本 1 清单；发起端则从当前工作区重建这类旧格式缓存再分发。
 
 整包 SHA-256 在打包后对最终字节计算，保存在包外。接收端须完整收包并核对预期摘要，之后才能使用本机的比较或应用入口。传输截断或摘要不符时，本次包不能触发资源写入、绑定或成功记录更新。
+
+任一 `file` 声明带有 `validate` 属性时，包使用格式版本 2，并在 `required_capabilities` 中列出 `file_validate`。显式 `nil` 和带优先级修饰符的值同样要求此能力，即使目标端合并后没有校验命令。清单缺少该能力或目标端不支持该能力时，接收端在资源写入前拒绝该包，返回 4。[文件落盘前校验](target.md#writes)
 
 任一敏感片段使用非 `:raw` 格式时，包使用格式版本 2，并在 `required_capabilities` 中声明 `secret_format`。JSON 字符串片段记录 `"format": "json_string"`，其密文照常保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。只含 `:raw` 的敏感片段不要求 `secret_format`，也不会单独使包升级到版本 2。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)
 

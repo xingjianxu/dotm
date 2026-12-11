@@ -11,6 +11,7 @@ dotm 随可执行文件内置了一组常用配置单元，你可以像调用自
 | [`ssh`](./modules/ssh.md) | `scope :user` | 管理目标用户的 `openssh` 软件包、`~/.ssh/config`（出站默认身份与主机别名）、基于 `age` 的私钥部署，以及 `~/.ssh/authorized_keys` 入站授权公钥。 |
 | [`sshd`](./modules/sshd.md) | `scope :system` | 管理整机 `openssh` 软件包、独立的 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 用户证书认证、`sshd.service` 自启以及配置校验后自动重载。 |
 | [`xray`](./modules/xray.md) | `scope :system` | 部署 VLESS Reality 服务端、普通客户端或透明代理网关，管理 JSON 配置、age 凭据与 `xray.service`。 |
+| [`sudo`](./modules/sudo.md) | `scope :system` | 安装 Arch 的 `sudo` 软件包，管理 `/etc/sudoers.d/` 下的规则文件，替换前用 `visudo` 校验。 |
 
 ---
 

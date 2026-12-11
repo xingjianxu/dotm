@@ -92,7 +92,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 源码仓库中的 `builtin/modules/<名称>/module.rb` 与 `builtin/features/<名称>/feature.rb` 随 Cargo 构建嵌入单个可执行文件。将 ERB、静态文件及递归目录放在对应入口旁。发起端在私有临时目录读取这些资源，`template`、`file source:` 和 `directory source:` 以定义目录为基准。直接读取的资源须位于所属内置定义目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [OpenSSH 内置模块](ssh.md)和 [Xray 内置模块](xray.md)，其余验收定义仅供测试构建使用。
+只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [OpenSSH 内置模块](ssh.md)、[Xray 内置模块](xray.md)和 [Sudo 内置模块](sudo.md)。其余验收定义仅供测试构建使用。
 
 <a id="templates"></a>
 
@@ -122,6 +122,8 @@ ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`
 `secret(name, scope: nil, format: :raw | :json_string)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token", format: :json_string) %>}`，占位符无需再加双引号。格式不改变敏感项的作用域或授权。[age 敏感配置与密钥](secrets.md#secrets)
 
 目标路径中的 `~` 在目标端按对应账号的实际家目录展开。若既未设置 `default_user` 也不在 `for_user` 块内（或处于 `for_system` 块内），声明以 `~` 开头的目标路径必须在构建阶段报错，绝不默认展开为 `root` 家目录。`symlink` 的 `to` 按原值保留，包括相对路径。`file`、`directory`、`symlink` 仅接受显式定义的关键字参数（`mode`、`owner`、`group` 等），未知关键字与非法属性值在构建阶段立即报错。用户配置默认归目标用户；已有资源的其他未声明属性保持原样。
+
+`validate:` 仅适用于 `file`，可指定非空字符串数组或 `nil`。首项须为以 `/` 开头且不含控制字符的程序路径，每项均不得包含 NUL，至少一个参数须精确等于 `"%s"`。目标端直接执行该程序，将每个 `"%s"` 参数替换为暂存文件路径，其他参数原样传递。该属性支持 `default(...)` 和 `force(...)`，生效值为 `nil` 时清除下层校验命令，省略该属性时沿用其他有效声明。[目标端落盘前校验](target.md#writes)
 
 ### 递归部署目录
 
@@ -183,7 +185,7 @@ include_file "common/keymaps.rb"
 
 1. **定位资源。** 展开目标路径，按最终路径归并文件类资源。systemd unit 还要区分系统或用户作用域及目标用户。
 2. **确定类型。** 同一路径先决定是普通文件、目录还是符号链接，再仅合并最终类型的声明。主机可以将 feature 提供的文件覆盖为相对链接。
-3. **独立合并属性。** 文件按内容、`mode`、`owner`、`group` 分别合并。主机只指定新 `source` 时，可沿用 feature 的执行权限。目录按权限和归属合并。符号链接保留最终生效的链接目标。
+3. **独立合并属性。** 文件按内容、`mode`、`owner`、`group`、`validate` 分别合并。`validate` 的命令数组按整体择一，`nil` 同样参与优先级与冲突判定。主机只指定新 `source` 时，可沿用 feature 的执行权限。目录按权限和归属合并。符号链接保留最终生效的链接目标。
 4. **比较实机。** 得到最终期望状态后才判定新增、内容变化、属性变化、首次接管或已符合声明。敏感内容的相等性只在目标端判定。
 
 ```ruby

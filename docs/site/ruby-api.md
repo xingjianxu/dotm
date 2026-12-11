@@ -64,7 +64,7 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 复用 | `use_module(name, **args)` | 主机 / Feature / Module 顶层 | 启用 module |
 | 复用 | `param(name, required:, default:, merge:)` | Feature / Module | 声明参数（module 支持 `merge: :by_key`） |
 | 复用 | `include_file(path)` | 任意 | 在当前上下文执行工作区拆分 `.rb` 文件 |
-| 文件 | `file(path, source:, content:, mode:, owner:, group:)` | 随上下文 | 管理普通文件（支持 `default`/`force`） |
+| 文件 | `file(path, source:, content:, mode:, owner:, group:, validate:)` | 随上下文 | 管理普通文件，可在发布前校验暂存内容（支持 `default`/`force`） |
 | 文件 | `directory(path, source:, mode:, file_mode:, owner:, group:, exclude:)` | 随上下文 | 管理单个目录或整棵递归目录 |
 | 文件 | `symlink(path, to:, owner:, group:)` | 随上下文 | 管理符号链接 |
 | 文件 | `template(name, **locals)` / `concat(*values)` | 随上下文 | 渲染 ERB 模板 / 安全拼接字符串与 `secret` |
@@ -206,10 +206,10 @@ include_file "common/keymaps.rb"
 ### `file`
 
 ```ruby
-file(path, source: ..., content: ..., mode: ..., owner: ..., group: ...)
+file(path, source: ..., content: ..., mode: ..., owner: ..., group: ..., validate: ...)
 ```
 
-- `source:`（从配套目录复制文件）与 `content:`（字符串、`template(...)`、`secret(...)` 或 `concat(...)`）二选一；两者都省略时仅覆盖别处声明的权限或属主。
+- `source:` 从配套目录复制文件，`content:` 接受字符串、`template(...)`、`secret(...)` 或 `concat(...)`。两者可选其一，也可都省略，仅声明权限、归属或校验等属性。
 
 ```ruby
 # 复制配套文件
@@ -230,6 +230,22 @@ end
 # 只覆盖已有声明的权限（保留原内容）
 file "~/.config/app/app.conf", mode: 0o640
 ```
+
+#### 落盘前校验 {#file-validation}
+
+`validate:` 是 `file` 的可选属性。传入非空字符串数组，首项为以 `/` 开头且不含控制字符的程序路径。数组各项均不得包含 NUL，且至少一个参数须精确等于 `"%s"`。dotm 直接执行程序并逐项传参，将所有这样的占位符替换为目标端暂存文件的路径。
+
+```ruby
+for_system do
+  file "/etc/sudoers.d/60-local",
+       source: "sudoers-local", owner: "root", group: "root", mode: 0o440,
+       validate: ["/usr/bin/visudo", "-cf", "%s"]
+end
+```
+
+校验只在 `apply` 新建或替换文件时执行。此时暂存文件已写入完整内容，并设好归属和权限。用户级文件以目标账号运行校验。校验失败或 30 秒超时时，原文件保留，暂存文件清理，本次不创建备份。敏感文件的失败诊断隐藏校验命令输出。只读 `plan` 与仅修正权限或归属时跳过校验。
+
+`validate:` 独立于文件内容选择，支持 `default(...)` 与 `force(...)`。可在主机声明中用 `file "/etc/sudoers.d/60-local", validate: nil` 清除普通优先级的下层命令。包含此属性的包需要支持 `file_validate` 的目标端，显式传入 `nil` 也一样。[内置 sudo 模块](./builtin/modules/sudo.md)
 
 ### `directory`（单个目录 / 整目录递归部署）
 

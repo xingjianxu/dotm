@@ -37,6 +37,7 @@
 | [#83 将用户级 SSH 内置模块收拢为 builtin/ssh](https://github.com/xingjianxu/dotm/issues/83) | [#81](https://github.com/xingjianxu/dotm/issues/81) |
 | [#86 支持为 module 与 feature 声明固有 scope 并统一系统专用 systemd 作用域推断](https://github.com/xingjianxu/dotm/issues/86) | [#79](https://github.com/xingjianxu/dotm/issues/79)、[#83](https://github.com/xingjianxu/dotm/issues/83) |
 | [#96 内置 Xray 配置模块并支持 JSON 字符串敏感项拼接](https://github.com/xingjianxu/dotm/issues/96) | [#17](https://github.com/xingjianxu/dotm/issues/17)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#69](https://github.com/xingjianxu/dotm/issues/69)、[#77](https://github.com/xingjianxu/dotm/issues/77)、[#86](https://github.com/xingjianxu/dotm/issues/86) |
+| [#100 内置 sudo 配置模块并支持 file 落盘前校验](https://github.com/xingjianxu/dotm/issues/100) | [#6](https://github.com/xingjianxu/dotm/issues/6)、[#10](https://github.com/xingjianxu/dotm/issues/10)、[#17](https://github.com/xingjianxu/dotm/issues/17)、[#77](https://github.com/xingjianxu/dotm/issues/77)、[#86](https://github.com/xingjianxu/dotm/issues/86) |
 
 ## Arch 系统资源
 

@@ -301,6 +301,7 @@ pub(super) fn resources<'a>(
                 uid: Some(uid),
                 gid: Some(gid),
                 user: user.clone(),
+                validate: None,
                 sources: BTreeMap::from([("type", all_sources.clone()), ("content", all_sources)]),
             })),
         );
