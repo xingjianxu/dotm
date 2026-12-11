@@ -1,44 +1,28 @@
 scope :system
 
+param :package, default: "openssh", values: ["openssh", nil]
 param :ports, default: [22]
-param :authentication, default: :public_key
-param :trusted_user_ca_keys, default: []
+param :authentication, default: :public_key, values: [:public_key, :certificate]
+param :trusted_user_ca_keys
+param :extra_config
 
-ports = params[:ports]
-unless ports.is_a?(Array) && !ports.empty? && ports.all? { |port| port.is_a?(Integer) && (1..65535).cover?(port) }
-  raise "ports must be a nonempty array of integers in 1..65535"
-end
-ports = ports.uniq.sort
+ports = validate.list(params[:ports], "ports", allow_single: true) { |port, label| validate.port(port, label) }.sort
 # Arch OpenSSH allows 16 listen sockets, with one per address family for each port.
 raise "ports accepts at most 8 distinct ports" if ports.length > 8
 
 authentication = params[:authentication]
-unless [:public_key, :certificate].include?(authentication)
-  raise "authentication must be :public_key or :certificate"
-end
-
-ca_keys = params[:trusted_user_ca_keys]
 ca_path = "/etc/ssh/dotm-user-ca-keys.pub"
 if authentication == :certificate
-  unless ca_keys.is_a?(Array) && !ca_keys.empty?
-    raise "trusted_user_ca_keys must contain at least one CA public key for certificate authentication"
+  ca_keys = validate.list(params[:trusted_user_ca_keys], "trusted_user_ca_keys", allow_single: true) do |key, label|
+    validate.openssh_public_key(key, label)
   end
-  require "open3"
-  ca_keys.each_with_index do |key, index|
-    if key.is_a?(String) && !key.match?(/[\r\n\x00]/) &&
-        key.match?(/\A(?:ssh|ecdsa|sk)-[^[:space:]]+[ \t]+[A-Za-z0-9+\/=]+(?:[ \t]|\z)/) &&
-        !key.split.first.end_with?("-cert-v01@openssh.com")
-      _, _, status = Open3.capture3("ssh-keygen", "-l", "-f", "-", stdin_data: key + "\n")
-      next if status.success?
-    end
-    raise "trusted_user_ca_keys entry #{index + 1} must be a single valid OpenSSH CA public key"
-  end
-elsif ca_keys != []
+elsif param_provided?(:trusted_user_ca_keys)
   raise "trusted_user_ca_keys requires authentication: :certificate"
 end
+extra_lines = validate.extra_lines(params[:extra_config], "extra_config")
 
 config_path = "/etc/ssh/sshd_config"
-lines = ports.map { |port| "Port #{port}" }
+lines = ["# Managed by dotm (builtin/sshd)"] + ports.map { |port| "Port #{port}" }
 lines.concat [
   "UsePAM yes",
   "PrintMotd no",
@@ -51,15 +35,29 @@ lines.concat [
 ]
 watched = [config_path]
 if authentication == :certificate
-  file ca_path, content: ca_keys.uniq.map { |key| key + "\n" }.join, owner: "root", group: "root", mode: 0o644
+  file ca_path, content: ca_keys.map { |key| key + "\n" }.join, owner: "root", group: "root", mode: 0o644
   lines.concat ["AuthorizedKeysFile none", "TrustedUserCAKeys #{ca_path}"]
   watched << ca_path
 else
   lines << "AuthorizedKeysFile .ssh/authorized_keys"
 end
 
-packages "openssh"
-file config_path, content: lines.join("\n") + "\n", owner: "root", group: "root", mode: 0o644
+lines.concat(extra_lines)
+validate_config = <<~'SH'
+  if [ ! -e /etc/ssh/ssh_host_ed25519_key ] &&
+     [ ! -e /etc/ssh/ssh_host_rsa_key ] &&
+     [ ! -e /etc/ssh/ssh_host_ecdsa_key ]; then
+    dir=$(mktemp -d)
+    trap 'rm -rf -- "$dir"' EXIT
+    /usr/bin/ssh-keygen -q -t ed25519 -N "" -f "$dir/host_key"
+    /usr/bin/sshd -t -f "$1" -o "HostKey=$dir/host_key"
+    exit $?
+  fi
+  exec /usr/bin/sshd -t -f "$1"
+SH
+packages params[:package] unless params[:package].nil?
+file config_path, content: lines.join("\n") + "\n", owner: "root", group: "root", mode: 0o644,
+     validate: ["/bin/sh", "-ec", validate_config, "sh", "%s"]
 systemd.enable "sshd.service"
 action "reload-sshd",
        watch: watched,

@@ -64,7 +64,8 @@ record 0 client-declaration on_a 'cat > hosts/client.rb' <<RUBY
 default_user "alice"
 age_key user: "alice"
 use_module "builtin/ssh",
-  identity_file: "~/.ssh/dotm-client", identity_secret: "client-login"
+  identity_file: "~/.ssh/dotm-client", identity_secret: "client-login",
+  extra_config: ["Host *", "  ServerAliveInterval 60"]
 use_feature "raw-host"
 use_feature "signed-host"
 RUBY
@@ -93,6 +94,10 @@ record 0 client-modes remote admin-a "sudo -n stat -c '%a %U %n' '$alice_a/.ssh'
 grep -Fx "700 alice $alice_a/.ssh" "$out/client-modes.stdout"
 grep -Fx "600 alice $alice_a/.ssh/config" "$out/client-modes.stdout"
 grep -Fx "600 alice $alice_a/.ssh/dotm-client" "$out/client-modes.stdout"
+record 0 client-config-edges remote admin-a "sudo -n sed -n '1p;\$p' '$alice_a/.ssh/config'"
+diff "$out/client-config-edges.stdout" <(printf '%s\n' '# Managed by dotm (builtin/ssh)' '  ServerAliveInterval 60')
+record 0 client-effective-config remote admin-a "sudo -n runuser -u alice -- ssh -G -F '$alice_a/.ssh/config' box"
+grep -Fx 'serveraliveinterval 60' "$out/client-effective-config.stdout"
 record 0 client-key-bytes remote admin-a "sudo -n sha256sum '$alice_a/.ssh/dotm-client' | cut -d' ' -f1"
 [[ $(cat "$out/client-key-bytes.stdout") == "$(sha256sum "$keys/login" | cut -d' ' -f1)" ]]
 for certificate in trusted%key.pub untrusted.pub; do
@@ -103,15 +108,15 @@ record 0 known-host remote b 'cat /etc/ssh/ssh_host_ed25519_key.pub'
     remote admin-a "sudo -n runuser -u alice -- tee '$alice_a/.ssh/dotm-known_hosts' >/dev/null"
 
 write_server() {
-    local port=$1
-    shift
+    local port=$1 extra=$2
+    shift 2
     on_a 'cat > hosts/lab.rb' <<RUBY
 default_user "alice"
-use_module "ssh", authorized_keys: [$(printf '"%s"' "$(cat "$keys/login.pub")")]
+use_module "ssh", authorized_keys: $(printf '"%s"' "$(cat "$keys/login.pub")")
 for_user "runner" do
   use_module "ssh", authorized_keys: [$(printf '"%s"' "$(cat "$run/current/runner.pub")")]
 end
-use_module "builtin/sshd", ports: [22, $port]$*
+use_module "builtin/sshd", ports: [22, $port], extra_config: "$extra"$*
 RUBY
 }
 login() {
@@ -122,7 +127,7 @@ login() {
         -o StrictHostKeyChecking=yes $command id -un"
 }
 
-record 0 public-declaration write_server 2222
+record 0 public-declaration write_server 2222 'ClientAliveInterval 60'
 record 0 public-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 public-login login box
 grep -Fx alice "$out/public-login.stdout"
@@ -139,7 +144,8 @@ cmp "$keys/login.pub" "$out/alice-key.stdout"
 cmp "$run/current/runner.pub" "$out/runner-key.stdout"
 
 record 0 old-ca-owner root_b 'install -o alice -g alice -m 0644 /dev/null /etc/ssh/dotm-user-ca-keys.pub'
-record 0 certificate-declaration write_server 2223 ", authentication: :certificate, trusted_user_ca_keys: [\"$(cat "$keys/ca.pub")\"]"
+certificate=", authentication: :certificate, trusted_user_ca_keys: \"$(cat "$keys/ca.pub")\""
+record 0 certificate-declaration write_server 2223 'ClientAliveInterval 60' "$certificate"
 record 0 certificate-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 trust-file-modes root_b "stat -c '%a %U:%G' /etc/ssh/sshd_config /etc/ssh/dotm-user-ca-keys.pub"
 diff "$out/trust-file-modes.stdout" <(printf '644 root:root\n644 root:root\n')
@@ -152,23 +158,29 @@ grep -F 'Permission denied (publickey)' "$out/untrusted-login.stderr"
 record 255 old-port login box
 grep -F 'Connection refused' "$out/old-port.stderr"
 record 0 effective-sshd root_b '/usr/bin/sshd -T'
+record 0 server-config-header root_b 'head -n 1 /etc/ssh/sshd_config'
+grep -Fx '# Managed by dotm (builtin/sshd)' "$out/server-config-header.stdout"
 grep -Fxi 'port 2223' "$out/effective-sshd.stdout"
+grep -Fxi 'clientaliveinterval 60' "$out/effective-sshd.stdout"
 grep -Fxi 'trustedusercakeys /etc/ssh/dotm-user-ca-keys.pub' "$out/effective-sshd.stdout"
 grep -Fxi 'authorizedkeyscommand none' "$out/effective-sshd.stdout"
 grep -Fxi 'passwordauthentication no' "$out/effective-sshd.stdout"
 grep -Fxi 'kbdinteractiveauthentication no' "$out/effective-sshd.stdout"
 
-record 0 invalid-config on_a 'cat >> hosts/lab.rb' <<'RUBY'
-file "/etc/ssh/sshd_config", content: "InvalidSshdDirective yes\n"
-RUBY
-record 1 invalid-reload on_a 'dotm apply --host lab --sudo --json'
-jq -e '.hosts[0].actions | any(.[]; .name == "reload-sshd" and .status == "failed")' "$out/invalid-reload.stdout" >/dev/null
-grep -Fqi 'InvalidSshdDirective' "$out/invalid-reload.stdout"
+config_state='set -e; stat -c %i /etc/ssh/sshd_config; sha256sum /etc/ssh/sshd_config'
+record 0 server-before-invalid root_b "$config_state"
+record 0 invalid-config write_server 2223 'InvalidSshdDirective yes' "$certificate"
+record 1 invalid-apply on_a 'dotm apply --host lab --sudo --json'
+jq -e '.hosts[0].errors | any(.[].message; contains("file validation failed") and contains("InvalidSshdDirective"))' \
+    "$out/invalid-apply.stdout" >/dev/null
+record 0 server-after-invalid root_b "$config_state"
+cmp "$out/server-before-invalid.stdout" "$out/server-after-invalid.stdout"
 record 0 still-listening login signed
 grep -Fx alice "$out/still-listening.stdout"
 
-record 0 corrected-declaration write_server 2223 ", authentication: :certificate, trusted_user_ca_keys: [\"$(cat "$keys/ca.pub")\"]"
-record 0 reload-retry on_a 'dotm apply --host lab --sudo --json'
+record 0 corrected-declaration write_server 2223 'ClientAliveInterval 60' "$certificate"
+record 0 restored-apply on_a 'dotm apply --host lab --sudo --json'
+jq -e '.hosts[0].changes | length > 0 and all(.[]; .change == "unchanged")' "$out/restored-apply.stdout" >/dev/null
 record 0 restored-login login signed
 grep -Fx alice "$out/restored-login.stdout"
 record 0 repeat-plan on_a 'dotm plan --host lab --sudo --json'

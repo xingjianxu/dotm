@@ -33,7 +33,7 @@
 1. **优先 drop-in，慎改主配置。** 仅当上游无可靠 drop-in 或必须收口整机安全基线（如 `sshd_config`）时接管主配置；规范文档须明确列出首次覆盖备份与原有 `Include`/`Match` 的迁移检查点。
 2. **最小权限显式声明。** 系统级文件、目录显式声明 `owner:`、`group:` 与 `mode:`；含敏感项的配置文件强制 `0600`（或上游要求的更严格只读权限如 `0440`）。
 3. **两层校验与生效模型。**
-   - **落盘前校验（`file(..., validate: [...])`）**：凡目标软件支持对单文件执行离线语法/结构检查的配置文件，**必须**声明 `validate:`（例如 `visudo -cf %s`、`sshd -t -f %s`、`xray run -test -format json -config %s`），确保非法配置（含通过 `extra_config:` 注入的错误）在写入前即被阻断，原文件完好且不产生多余备份。
+   - **落盘前校验（`file(..., validate: [...])`）**：凡目标软件支持对单文件执行离线语法/结构检查的配置文件，**必须**声明 `validate:`（例如 `visudo -cf %s`、`sshd -t -f %s`、`xray run -test -format json -c stdin:`），确保非法配置（含通过 `extra_config:` 注入的错误）在写入前即被阻断，原文件完好且不产生多余备份。
    - **变更后校验与重载（`action`）**：涉及多文件联动或服务重载/重启时，配合 `action` 在内容变更后校验并执行 `systemctl reload/restart`。
 4. **敏感信息防泄漏红线。**
    - 敏感文件落盘前校验由目标端 `validate:` 自动屏蔽 stdout/stderr 诊断；

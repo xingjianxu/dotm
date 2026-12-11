@@ -49,11 +49,11 @@ diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 
 on_a 'mkdir hosts'
 write_host() {
-    local guest=$1 wide=$2
+    local guest=$1 wide=$2 extra=${3-'["# custom sudo extra", "Defaults lecture=never"]'}
     local dropin=
     [[ $guest != b ]] || dropin='dropin: "admin",'
     on_a 'cat > hosts/lab.rb' <<RUBY
-use_module "builtin/sudo", $dropin rules: {
+use_module "builtin/sudo", $dropin extra_config: $extra, rules: {
   wide: $wide,
   restricted: {group: "wheel", run_as: "root", nopasswd: true, priority: 60,
                commands: [{path: "/usr/bin/echo", args: ["dotm-restricted"]}]}
@@ -106,6 +106,7 @@ stat -c '%a %U:%G' /etc/sudoers.d | grep -Fx '750 root:root'
 stat -c '%a %U:%G' "$1" | grep -Fx '440 root:root'
 grep -Fx '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' "$1"
 grep -Fx '%wheel ALL=(root) NOPASSWD: /usr/bin/echo dotm-restricted' "$1"
+tail -n 2 "$1" | diff - <(printf '%s\n' '# custom sudo extra' 'Defaults lecture=never')
 visudo -c
 GUEST
     record 0 "$guest-wheel-true" root_guest "$guest" "$probe_sudo /usr/bin/true"
@@ -142,9 +143,7 @@ PYTHON
     record 1 "$guest-restricted-args-denied" root_guest "$guest" "$probe_sudo /usr/bin/echo wrong-argument"
 
     record 0 "$guest-before-invalid" root_guest "$guest" "bash -c 'stat -c \"%i %a %U:%G\" \"$path\"; sha256sum \"$path\"'"
-    on_a 'cat >> hosts/lab.rb' <<RUBY
-file "$path", content: "%wheel ALL=(\\n", validate: ["/usr/bin/visudo", "-cf", "%s"]
-RUBY
+    write_host "$guest" nil '"%wheel ALL=("'
     build_frame "$guest-invalid"
     record 1 "$guest-invalid-apply" root_guest "$guest" '/usr/bin/dotm apply --bundle - --json' < "$out/$guest-invalid.frame"
     python3 - "$out/$guest-invalid-apply.stdout" <<'PYTHON'
@@ -153,7 +152,10 @@ import sys
 from pathlib import Path
 
 host, = json.loads(Path(sys.argv[1]).read_text())["hosts"]
-assert any("file validation failed" in err["message"] for err in host.get("errors", [])), host
+assert any(
+    "file validation failed" in err["message"] and "syntax error" in err["message"]
+    for err in host["errors"]
+), host
 PYTHON
     record 0 "$guest-after-invalid" root_guest "$guest" "bash -c 'stat -c \"%i %a %U:%G\" \"$path\"; sha256sum \"$path\"'"
     cmp "$out/$guest-before-invalid.stdout" "$out/$guest-after-invalid.stdout"

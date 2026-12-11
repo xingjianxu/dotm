@@ -10,7 +10,7 @@
 | 调用方式 | `use_module "ssh", ...` |
 | 固有作用域 | `scope :user`（需存在目标用户，例如已声明 `default_user` 或位于 `for_user` 块内；系统上下文调用会报错） |
 | 逻辑路径 | `builtin/modules/ssh/module.rb` |
-| 软件包 | 总是声明 `packages "openssh"` |
+| 软件包 | 默认声明 `packages "openssh"`，可用 `package: nil` 跳过 |
 | 受管资源 | 按需管理 `~/.ssh`（`0700`）、`~/.ssh/config`（`0600`）、私钥文件（`0600`）、`~/.ssh/authorized_keys`（`0600`） |
 
 工作区存在同名模块时，可加 `builtin/` 前缀指定内置模块。[调用方式与查找优先级](../index.md#调用方式与查找优先级)
@@ -29,9 +29,8 @@ use_module "ssh",
              build: { hostname: "build.example.org", user: "ci", port: 2222 },
              git: { hostname: "git.example.org", user: "git", identity_file: "~/.ssh/id_git" }
            },
-           authorized_keys: [
-             File.read("keys/ssh/alice.pub").strip
-           ]
+           authorized_keys: File.read("keys/ssh/alice.pub").strip,
+           extra_config: ["Host *", "  ServerAliveInterval 60"]
 ```
 
 > [!TIP]
@@ -43,17 +42,19 @@ use_module "ssh",
 
 | 参数 | 类型 | 默认值 | 合并策略 | 说明 |
 | --- | --- | --- | --- | --- |
+| `package:` | `String \| nil` | `"openssh"` | 标准合并 | 只接受 `"openssh"` 或 `nil`，传 `nil` 省略包声明。 |
 | `identity_file:` | `String \| nil` | `nil` | 标准合并 | 未单独指定身份的主机所使用的默认私钥路径，支持绝对路径或 `~/` 路径。 |
 | `identity_secret:` | `String \| nil` | `nil` | 标准合并 | 用户级 `age` 敏感项名称；设置后会将密文解密后的原始字节以 `0600` 写入 `identity_file:`。 |
-| `hosts:` | `Hash` | `{}` | `merge: :by_key` | 以字面 SSH 别名为键的主机配置映射，多个调用方会按别名自动合并。 |
-| `authorized_keys:` | `Array<String> \| nil` | `nil` | 标准合并 | 目标用户的入站 OpenSSH 公钥行数组。省略时不管理 `~/.ssh/authorized_keys`；传 `[]` 会接管并清空文件。 |
+| `hosts:` | `Hash` | `{}` | `merge: :by_key` | 按字面 SSH 别名合并。用同类型、同拼写的键赋值为 `nil` 可取消继承项。 |
+| `authorized_keys:` | `String \| Array<String> \| nil` | `nil` | 标准合并 | 接受一条或多条入站公钥。`nil` 不声明授权文件，`[]` 接管并清空。 |
+| `extra_config:` | `String \| Array<String> \| nil` | `nil` | 标准合并 | 字符串可含换行，数组每项须为单行。接受制表符，拒绝其他控制字符。生成的匹配块与扩展行之间空一行。 |
 
 ### `identity_file:`
 
 - 必须是字面绝对路径（`/` 开头）或以 `~/` 开头的路径。
 - 不允许包含 `${` 环境变量替换、控制字符、双引号 `"` 或反斜杠 `\`。
 - 允许路径包含空格和 `%`（生成 `~/.ssh/config` 时会自动对 `%` 转义为 `%%` 并加双引号）。
-- 设置 `identity_file:` 时，模块会自动在配置末尾追加默认匹配块，并启用 `IdentitiesOnly yes`；对已在 `hosts:` 中单独声明 `identity_file:` 的别名会自动排除，避免 OpenSSH 累积多个私钥。
+- 设置 `identity_file:` 时，模块会在主机匹配块之后生成默认匹配块并启用 `IdentitiesOnly yes`。已在 `hosts:` 中单独声明 `identity_file:` 的别名会被排除，避免 OpenSSH 累积多个私钥。
 
 ### `identity_secret:`
 
@@ -65,12 +66,12 @@ use_module "ssh",
 
 `hosts:` 使用 `merge: :by_key`，支持来自多个 `feature` 的主机别名自动合并，主机入口可覆盖特定别名。
 
-- **别名（键）**：可写为 Symbol 或 String，按小写解析，须匹配 `[A-Za-z0-9_][A-Za-z0-9_.-]*`；大小写变体（如 `"Git"` 与 `"git"`）视为重复并报错。
-- **主机项（值）**：必须为 Hash，仅接受以下键（Symbol 或 String 均可）：
+- **别名（键）** 可写为 Symbol 或 String，按小写解析，须匹配 `[A-Za-z0-9_][A-Za-z0-9_.-]*`。大小写变体与同名 String/Symbol 键视为重复。
+- **主机项（值）** 可用 `nil` 取消同键的继承项，其余值须为 Hash。以下子键可用 Symbol 或 String。
 
 | 子键 | 必填 | 类型与约束 | 对应的 OpenSSH 指令 |
 | --- | --- | --- | --- |
-| `hostname:` | 是 | 单值主机名或 IP（不含空白字符） | `HostName` |
+| `hostname:` | 是 | 匹配 `[A-Za-z0-9:][A-Za-z0-9._:-]*` 的字面值 | `HostName` |
 | `user:` | 否 | 合法用户名（首字符字母/数字/`_`，其余可含 `.`、`-`） | `User` |
 | `port:` | 否 | 整数 `1..65535` | `Port` |
 | `identity_file:` | 否 | 与顶层 `identity_file:` 相同的路径规则 | `IdentityFile` + 自动添加 `IdentitiesOnly yes` |
@@ -87,11 +88,12 @@ use_module "ssh",
 | --- | --- |
 | 省略（`nil`） | 尚未由 dotm 接管时，保留目标机上的 `~/.ssh/authorized_keys` 原状。此前已接管的文件会在下一次 `apply` 时成为受管文件删除候选，进入删除确认流程。 |
 | `[]` | 接管 `~/.ssh/authorized_keys` 并写入空文件（权限 `0600`），禁止通过该文件进行公钥登录。 |
-| 非空数组 | 接管完整的 `~/.ssh/authorized_keys`（权限 `0600`），按出现顺序去重后逐行写入。 |
+| 单条公钥或非空数组 | 接管完整的 `~/.ssh/authorized_keys`（权限 `0600`），按首次出现去重后逐行写入。文件只包含公钥。 |
 
-每条公钥在发起端构建阶段都会经过格式检查并调用本机 `ssh-keygen -l -f -` 校验：
-- 须为单行（禁止 `\r`、`\n`、`\x00`），格式为 `<算法> <Base64 公钥> [可选注释]`（算法以 `ssh-`、`ecdsa-` 或 `sk-` 开头）。
-- 不接受证书格式（`*-cert-v01@openssh.com`）。
+公钥在发起端构建阶段经过格式检查，优先调用本机 `ssh-keygen -l -f -` 校验。缺少该工具时，自动改用纯 Ruby 校验，当次构建标记为 `reusable: false`。
+
+- 须为单行（禁止 `\r`、`\n`、`\x00`），格式为 `<算法> <Base64 公钥> [可选注释]`。Base64 必须为规范编码，公钥类型须由所用校验器支持。
+- 不接受证书。
 - 如需在 `authorized_keys` 中使用 `command="..."`、`from="..."` 等授权选项，请改用 Ruby DSL 的 `file "~/.ssh/authorized_keys", ...` 声明直接管理。
 
 ---
@@ -102,11 +104,11 @@ use_module "ssh",
 
 | 条件 | 声明的资源 |
 | --- | --- |
-| 始终（即使不传任何参数） | `packages "openssh"` |
-| 传了 `identity_file:`、`identity_secret:`、非空 `hosts:` 或非 `nil` 的 `authorized_keys:` 中任意一项 | `directory "~/.ssh", mode: 0o700` |
-| 传了 `identity_file:` 或非空 `hosts:` | `file "~/.ssh/config", mode: 0o600`（整文件管理） |
+| `package:` 为默认值或显式设为 `"openssh"` | `packages "openssh"` |
+| 声明出站配置、私钥或授权公钥文件 | `directory "~/.ssh", mode: 0o700` |
+| 声明默认身份、保留至少一个主机别名，或传入至少一行 `extra_config:` | `file "~/.ssh/config", mode: 0o600`（整文件管理） |
 | 传了 `identity_secret:` | `file identity_file, content: secret(identity_secret), mode: 0o600` |
-| 传了 `authorized_keys:`（含 `[]`） | `file "~/.ssh/authorized_keys", mode: 0o600`（整文件管理） |
+| `authorized_keys:` 非 `nil`（含 `[]`） | `file "~/.ssh/authorized_keys", mode: 0o600`（整文件管理） |
 
 > [!NOTE]
 > 仅写 `use_module "ssh"` 而不传参数时，只会声明安装 `openssh`，不会创建或修改 `~/.ssh` 目录及任何文件。
@@ -116,6 +118,7 @@ use_module "ssh",
 对于上文快速示例中的配置，`ssh` 会按别名排序生成如下 `~/.ssh/config`：
 
 ```ssh-config
+# Managed by dotm (builtin/ssh)
 Match originalhost build
   HostName build.example.org
   User ci
@@ -130,6 +133,9 @@ Match originalhost git
 Match originalhost *,!git
   IdentityFile "~/.ssh/id_ed25519"
   IdentitiesOnly yes
+
+Host *
+  ServerAliveInterval 60
 ```
 
 ---
@@ -165,7 +171,7 @@ dotm apply --host laptop
 
 ### 2. 多个 Feature 协作贡献主机别名
 
-由于 `hosts:` 使用 `merge: :by_key`，不同 feature 可以各自补充自己需要的主机别名，主机入口还能按需覆盖其中一个别名的配置：
+由于 `hosts:` 使用 `merge: :by_key`，不同 feature 可以各自补充主机别名，主机入口可覆盖或取消继承的别名。
 
 ```ruby
 # features/dev.rb
@@ -187,6 +193,7 @@ use_feature "ops"
 use_module "ssh",
            identity_file: "~/.ssh/id_ed25519",
            hosts: {
+             git: nil,
              bastion: { hostname: "bastion-eu.example.org", user: "ops", port: 2222 }
            }
 ```
@@ -229,8 +236,13 @@ end
 
 - **缺少目标用户**：在未设置 `default_user` 且不在 `for_user` 块内调用 `ssh` 会在构建阶段报错；系统级 SSH 服务请使用 [`sshd`](./sshd.md)。
 - **首次覆盖已有配置**：如果目标用户原先已有手工维护的 `~/.ssh/config` 或 `~/.ssh/authorized_keys`，首次接管时会先按 [首次覆盖备份规则](../../how-it-works.md) 生成 `.bak` 备份。
-- **发起端需要 `ssh-keygen`**：传入非空 `authorized_keys:` 时，发起端在构建阶段会调用 `ssh-keygen` 校验公钥，请确保管理机已安装 OpenSSH 客户端工具。
-- **撤回受管文件**：将 `authorized_keys:` 从声明中移除，或不再启用 `ssh` 后，此前由 dotm 托管的文件会在下一次 `apply` 时按 [受管文件撤回规则](../../how-it-works.md) 进入删除确认流程。
+
+## 撤回与恢复
+
+1. 删除出站别名，或用同键 `nil` 取消继承的别名。要撤回入站公钥，修改 `authorized_keys:` 列表。传 `[]` 可让 dotm 继续管理空授权文件。
+2. 要结束文件管理，移除所有出站配置参数以撤回 `~/.ssh/config`，省略或清除 `authorized_keys:` 以撤回授权文件，移除 `identity_secret:` 以撤回受管私钥。仍想使用这把私钥时，可保留 `identity_file:` 和磁盘上的文件。撤回整个模块时也按此流程处理。先预览删除候选，再应用并决定保留或删除。`~/.ssh` 目录会保留。
+3. 要恢复接管前的内容，在结束对应文件的管理后，从原目录的实际 `.bak` 或编号备份恢复 `config` 和 `authorized_keys`。用该账号的 age 私钥和 `dotm decrypt <备份> -i <age 私钥路径> -o <新文件>` 恢复加密的私钥备份，再放回原路径。将文件归还目标账号，权限设为 `0600`。
+4. 用 `ssh -G <别名>` 核对恢复后的出站配置。撤回正在使用的密钥或授权前，保留现有会话或控制台，并通过新会话确认仍能登录。[备份与撤回规则](../../how-it-works.md)
 
 ---
 
