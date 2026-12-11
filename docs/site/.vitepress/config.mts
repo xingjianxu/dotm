@@ -38,6 +38,7 @@ export default defineConfig({
             text: '内置 Module',
             collapsed: false,
             items: [
+              { text: 'network/easytier', link: '/builtin/modules/network/easytier' },
               { text: 'network/smbd', link: '/builtin/modules/network/smbd' },
               { text: 'network/ssh', link: '/builtin/modules/network/ssh' },
               { text: 'network/sshd', link: '/builtin/modules/network/sshd' },

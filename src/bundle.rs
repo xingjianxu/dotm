@@ -40,6 +40,7 @@ const FILE_VALIDATE_CAPABILITY: &str = "file_validate";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const PACKAGES_CAPABILITY: &str = "packages";
 const SECRET_FORMAT_CAPABILITY: &str = "secret_format";
+const TOML_STRING_CAPABILITY: &str = "secret_format_toml_string";
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Manifest {
@@ -62,30 +63,30 @@ impl Manifest {
 }
 
 trait HasSecretFormat {
-    fn uses_secret_format(&self) -> bool;
+    fn uses_secret_format(&self, expected: SecretFormat) -> bool;
 }
 
 impl HasSecretFormat for FileContent {
-    fn uses_secret_format(&self) -> bool {
+    fn uses_secret_format(&self, expected: SecretFormat) -> bool {
         matches!(
             &self.data,
             FileData::Sensitive { fragments }
                 if fragments.iter().any(|fragment| matches!(
                     fragment,
-                    FileFragment::Secret { format, .. } if !format.is_raw()
+                    FileFragment::Secret { format, .. } if *format == expected
                 ))
         )
     }
 }
 
 impl HasSecretFormat for BlobContent {
-    fn uses_secret_format(&self) -> bool {
+    fn uses_secret_format(&self, expected: SecretFormat) -> bool {
         matches!(
             &self.data,
             BlobData::Sensitive { secret_parts }
                 if secret_parts.iter().any(|fragment| matches!(
                     fragment,
-                    BlobFragment::Secret { format, .. } if !format.is_raw()
+                    BlobFragment::Secret { format, .. } if *format == expected
                 ))
         )
     }
@@ -96,6 +97,14 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
         declarations
             .iter()
             .any(|declaration| declaration.kind == kind)
+    };
+    let uses_secret_format = |format| {
+        declarations.iter().any(|declaration| {
+            declaration
+                .content
+                .as_ref()
+                .is_some_and(|content| content.uses_secret_format(format))
+        })
     };
     [
         declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
@@ -112,15 +121,8 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
             .any(|declaration| declaration.module_origin.is_some())
             .then_some(MODULE_CAPABILITY),
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
-        declarations
-            .iter()
-            .any(|declaration| {
-                declaration
-                    .content
-                    .as_ref()
-                    .is_some_and(HasSecretFormat::uses_secret_format)
-            })
-            .then_some(SECRET_FORMAT_CAPABILITY),
+        uses_secret_format(SecretFormat::JsonString).then_some(SECRET_FORMAT_CAPABILITY),
+        uses_secret_format(SecretFormat::TomlString).then_some(TOML_STRING_CAPABILITY),
         declarations
             .iter()
             .any(|declaration| {

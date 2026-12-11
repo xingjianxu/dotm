@@ -2083,8 +2083,8 @@ module Dotm
 
     def secret(name, scope: nil, format: :raw)
       _resolved_scope, target_account = resolve_scope(scope, "secret #{name.inspect}")
-      unless [:raw, :json_string].include?(format)
-        raise EvaluationError, "secret #{name.inspect}: format must be :raw or :json_string"
+      unless [:raw, :json_string, :toml_string].include?(format)
+        raise EvaluationError, "secret #{name.inspect}: format must be :raw, :json_string or :toml_string"
       end
       item = secret_item(name, target_account)
       part = {kind: "secret", item: item, source: source_location}

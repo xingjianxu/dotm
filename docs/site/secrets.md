@@ -141,6 +141,8 @@ file "~/.config/app/token.env",
 #   shared = <%= secret("shared.token", scope: :system) %>
 ```
 
+在 TOML 或 JSON 的值位置使用 `format: :toml_string` 或 `format: :json_string`。目标端会转义解密结果并加上双引号，占位符直接放在值的位置。 [敏感占位符语法](./ruby-api.md#json-string-secret)
+
 > [!WARNING]
 > **不要**对 `secret(...)` 使用 Ruby 字符串插值（`"token=#{secret('x')}"`）或调用 `.strip`、`+` 等字符串方法——构建阶段会立即报错拦截，避免敏感占位符被破坏。
 
