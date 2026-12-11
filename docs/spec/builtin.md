@@ -51,12 +51,44 @@
 3. **发起端外部校验工具的优雅降级原则。** 允许针对特定复杂格式（如 OpenSSH 公钥）在 Core DSL 内部优先调用发起端标准工具（如 `ssh-keygen`）执行完整校验，但**不得强制要求该工具存在**；当发起端缺少该工具时，自动降级为纯 Ruby 标准库严格校验，并将当次构建标记为 `reusable: false`（防止降级构建结果被缓存并在后续安装工具后跳过深度校验）。
 4. **模板与序列化分工。** 结构化格式（JSON、INI、简单指令行）优先用 Ruby 结构化构造与转义防止注入；大段固定文本模板可置于模块目录内以 `template(...)` 渲染。
 
+<a id="doc-rules"></a>
+
+## 权威规范与用户文档编写规则
+
+内置配置单元的权威规范（`docs/spec/<名称>.md`）与 VitePress 用户文档（`docs/site/builtin/{modules,features}/<名称>.md`）采用**单源复用（Single Source of Truth）**架构：权威契约只维护在 `docs/spec/<名称>.md` 中，用户文档通过 VitePress `<!--@include-->` 片段直接复用，**禁止在两处复制粘贴参数表、受管资源表、校验逻辑或撤回步骤**。
+
+### 1. 权威规范格式（`docs/spec/<名称>.md`）
+
+1. **一单元一档**：每个内置 `module` 或 `feature` 对应独立的 `docs/spec/<名称>.md`，并在 [design.md](../../design.md)、[README.md](../../README.md) 与 [declarations.md](declarations.md#builtin) 按名称字母序登记。
+2. **固定四段结构与四个 `#region` 复用标记**：
+   - `## 定位与作用域`：简述定位、固有 `scope`、实例合并规则、最小权威调用示例及规范侧交叉链接（非共享）。
+   - `## 参数与逃生舱`：使用 `<!-- #region params -->` ... `<!-- #endregion params -->` 包裹。主参数表与分组表固定为 **4 列：`参数 | 类型 | 默认值 | 说明`**。必填项在默认值列写 `**必填**`，按键合并项在说明列首部标 **`by_key`**，多角色专属参数在说明列首部标 `` `[<角色>]` ``；嵌套子键与约束细则放在紧随其后的 `###` 子节中。
+   - `## 受管资源与生效机制`：
+     - `### 受管资源`：使用 `<!-- #region resources -->` ... `<!-- #endregion resources -->` 包裹，固定为 **4 列：`资源 | 属主与权限 | 触发条件 | 说明`**。
+     - `### 校验与生效`：使用 `<!-- #region validation -->` ... `<!-- #endregion validation -->` 包裹，分条说明发起端校验与降级、目标端落盘前 `validate:`、systemd 自启/drop-in、`action` 触发及敏感脱敏红线。
+   - `## 安全边界、备份与撤回`：使用 `<!-- #region withdrawal -->` ... `<!-- #endregion withdrawal -->` 包裹，说明首次覆盖备份（含敏感加密备份）并用有序列表写明「单项撤回 → 整单元撤回 → 恢复接管前备份 → 实机核验与防自锁」。
+3. **纯 GFM 红线（防止跨目录断链与 GitHub 渲染异常）**：四个 `#region` 块内部**严禁包含任何相对路径 Markdown 链接（如 `[...](target.md#...)`）或 Vue 组件标签（如 `<Badge>`）**；规范侧与用户文档侧的交叉链接一律写在对应 `#region` / `@include` 块之外。
+
+### 2. VitePress 用户文档格式（`docs/site/builtin/{modules,features}/<名称>.md`）
+
+1. **固定七段页面骨架**：
+   - **标题与元信息卡**：``# `<name>` {#builtin-<name>}`` + 1–2 句用户向定位导语 + `<BuiltinMeta kind="Module|Feature" scope="system|user" call='...' path="..." pkg="..." pkg-source="official|aur|none" [validate="..."] targets="..." />`（存在目标端落盘前校验时传入 `validate`，否则省略以自动展示「构建期校验」）+ `> [!NOTE]`（说明同名本地模块可用 `builtin/<name>` 显式指定）。
+   - **`## 快速示例`**：使用 VitePress `::: code-group` 展示「配置声明 / 生成结果」对照或多角色配置切页，按需附 `> [!TIP]` 或 `> [!IMPORTANT]`。
+   - **`## 参数参考`**：直接写入 `<!--@include: ../../../spec/<名称>.md#params-->`，不重复手写参数表。
+   - **`## 受管资源与生效机制`**：固定包含 `### 受管资源`（`@include` `#resources`）、可选 `### 生成配置示例`（必要时用 `::: code-group` 展示典型产物）与 `### 校验与生效`（`@include` `#validation` + 用户文档交叉链接）。
+   - **`## 常见场景与协作`**：提供 2–4 个高频实战 H3（如 `age` 密钥录入、多 feature 协作与主机裁决、平滑迁移等）。
+   - **`## 安全边界、迁移与撤回`**：顶部用 `> [!WARNING]` 醒目标注防自锁与接管前检查要点，下设 `### 备份、撤回与恢复` 并通过 `<!--@include: ../../../spec/<名称>.md#withdrawal-->` 复用规范步骤。
+   - **`## 相关页面`**：按固定顺序链接至内置配置单元总览、关联单元/核心指南、组合示例页及 GitHub 权威规范 `docs/spec/<名称>.md`。
+2. **排版与导航同步纪律**：
+   - **正文禁止手写冗余 `---` 分割线**（统一依托 VitePress 原生 H2 顶部分割线与自定义主题样式）。
+   - 新增或更名内置单元时，必须同步按**名称字母序**更新全站入口：[docs/site/builtin/index.md](../site/builtin/index.md)（`<BuiltinCatalog>` 数据项，链接带 `.html` 后缀）、[docs/site/.vitepress/config.mts](../site/.vitepress/config.mts)（侧边栏）、[docs/site/index.md](../site/index.md)（首页导航表）、[docs/site/ruby-api.md](../site/ruby-api.md)（内置定义速查表）以及 [README.md](../../README.md)。
+
 ## 交付五件套与评审清单
 
 每个新增或重大改动的内置配置单元须完整交付以下五项内容：
 
 1. **单元实现**：`builtin/modules/<名称>/module.rb` 或 `builtin/features/<名称>/feature.rb`（及必要配套资产）。
-2. **权威规范**：`docs/spec/<名称>.md`（固定包含：定位与作用域、参数表与逃生舱、受管资源表、落盘校验与安全边界、备份与撤回）并在 [design.md](../../design.md) 登记。
-3. **用户文档**：`docs/site/builtin/modules/<名称>.md` 或 `docs/site/builtin/features/<名称>.md`，并更新 [docs/site/builtin/index.md](../site/builtin/index.md)，提交前通过 `npm --prefix docs/site run build`。
+2. **权威规范**：`docs/spec/<名称>.md`（严格遵循[权威规范格式](#doc-rules)，含四个纯 GFM `#region` 复用标记）并在 [design.md](../../design.md) 与 [declarations.md](declarations.md#builtin) 按字母序登记。
+3. **用户文档**：`docs/site/builtin/modules/<名称>.md` 或 `docs/site/builtin/features/<名称>.md`（严格遵循[VitePress 用户文档格式](#doc-rules)，使用 `<BuiltinMeta>` 与 `<!--@include-->` 单源复用，零重复手写），按字母序同步更新 `builtin/index.md`、`config.mts`、`docs/site/index.md` 与 `ruby-api.md`，提交前通过 `npm --prefix docs/site run build`。
 4. **发起端与本地单元测试**：`tests/<名称>.rs`（或在既有对应测试文件中覆盖默认展开、参数合并/冲突、所有非法入参拒绝、`package: nil`、`extra_config:`、`validate:` 属性、敏感项脱敏与 `reusable == true`）。
 5. **Arch 客体 E2E 验收**：`tests/e2e/<名称>-module.sh`（或对应 `feature` 验收脚本，覆盖实机应用、幂等性、`extra_config:` 生效、坏配置落盘前阻断与撤回恢复）。

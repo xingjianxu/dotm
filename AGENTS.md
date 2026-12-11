@@ -16,6 +16,7 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 ## 维护内置配置单元
 
 - 所有新增、重构或扩展的内置 `module` / `feature`（`builtin/modules/*`、`builtin/features/*`），**必须先阅读并尽量遵循 [内置配置单元设计与实现原则](docs/spec/builtin.md)**，统一落实固有 `scope`、同域多角色 `role:`、`package:`（含 `nil` 跳过）、`extra_config:` 受控逃生舱、Symbol 枚举、Core DSL 校验原语与 `json_content`、落盘前 `validate:`、`reusable: true` 缓存纯度以及交付五件套。
+- **内置文档单源复用与排版强约束**：编写或更新任何内置配置单元文档时，**必须严格遵循 [权威规范与用户文档编写规则](docs/spec/builtin.md#doc-rules)**——一单元一档 `docs/spec/<名称>.md`，在其中维护四个纯 GFM `#region` 片段（`params`、`resources`、`validation`、`withdrawal`，严禁含相对链接或 Vue 标签）；`docs/site/builtin/{modules,features}/<名称>.md` 按固定七段结构使用 `<BuiltinMeta>`、`::: code-group` 与 `<!--@include: ../../../spec/<名称>.md#<region>-->` 单源引用，禁止复制粘贴规范表格与规则，正文禁止手写冗余 `---`，并按名称字母序同步登记至 `docs/site/builtin/index.md`（`<BuiltinCatalog>`，链接含 `.html`）、`docs/site/.vitepress/config.mts`、`docs/site/index.md`、`docs/site/ruby-api.md`、`README.md`、`design.md` 与 `docs/spec/declarations.md`。
 - **冲突必确认**：若目标软件的上游特性、安全模型或运维机制与 [内置配置单元设计与实现原则](docs/spec/builtin.md) 发生冲突，**必须先停下来提醒用户确认并记录例外依据**，不得自行静默偏离或创造不一致约定。
 
 ## 维护用户文档

@@ -117,7 +117,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 源码仓库中的 `builtin/modules/<名称>/module.rb` 与 `builtin/features/<名称>/feature.rb` 随 Cargo 构建嵌入单个可执行文件。将 ERB、静态文件及递归目录放在对应入口旁。发起端在私有临时目录读取这些资源，`template`、`file source:` 和 `directory source:` 以定义目录为基准。直接读取的资源须位于所属内置定义目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [OpenSSH 内置模块](ssh.md)、[Xray 内置模块](xray.md)和 [Sudo 内置模块](sudo.md)。其余验收定义仅供测试构建使用。**新增或维护任何内置配置单元时，必须尽量遵循 [内置配置单元设计与实现原则](builtin.md)；若目标软件特性与原则存在冲突，必须先提醒用户确认。**
+只有实际引用的定义参与求值。错误诊断、预览和包清单记录稳定的逻辑位置（如 `builtin/modules/ssh/module.rb:1`）以及调用位置。正式包提供 [`ssh`](ssh.md)、[`sshd`](sshd.md)、[`sudo`](sudo.md) 与 [`xray`](xray.md) 内置模块。其余验收定义仅供测试构建使用。**新增或维护任何内置配置单元时，必须尽量遵循 [内置配置单元设计与实现原则](builtin.md)；若目标软件特性与原则存在冲突，必须先提醒用户确认。**
 
 <a id="templates"></a>
 

@@ -15,9 +15,10 @@
 | 3. 配置仓库、连接与主机绑定 | [配置仓库与主机绑定](docs/spec/cli.md#hosts)、[SSH 连接](docs/spec/cli.md#ssh-host) |
 | 4. Ruby 声明、feature 与模板 | [主机与功能组合](docs/spec/declarations.md#ruby)、[可复用的 module](docs/spec/declarations.md#modules)、[账号](docs/spec/system.md#accounts)、[软件包](docs/spec/system.md#packages)、[环境变量](docs/spec/environment.md#environment)、[普通文件与 ERB](docs/spec/declarations.md#templates) |
 | 内置配置单元统一原则 | [内置配置单元设计与实现原则](docs/spec/builtin.md)（所有内置 module 与 feature 均须遵循；遇冲突须先提醒用户确认） |
-| OpenSSH 内置模块 | [用户 SSH 配置与 sshd](docs/spec/ssh.md) |
-| Xray 内置模块 | [Xray 内置模块](docs/spec/xray.md) |
-| Sudo 内置模块 | [Sudo 内置模块](docs/spec/sudo.md) |
+| `ssh` 内置模块 | [用户 SSH 配置](docs/spec/ssh.md) |
+| `sshd` 内置模块 | [系统 OpenSSH 服务端](docs/spec/sshd.md) |
+| `sudo` 内置模块 | [Sudo 授权规则](docs/spec/sudo.md) |
+| `xray` 内置模块 | [Xray 代理与网关](docs/spec/xray.md) |
 | 5. 声明合并与目标端判定 | [资源定位、优先级与实机差异](docs/spec/declarations.md#merge) |
 | 6. 配置包与远程执行 | [包格式](docs/spec/bundle.md#bundle)、[两段式 stdin](docs/spec/bundle.md#framing)、[多机并发](docs/spec/bundle.md#batch) |
 | 7. age 敏感配置与密钥 | [授权与密文](docs/spec/secrets.md#secrets)、[本地密钥管理](docs/spec/secrets.md#keys)、[独立文件解密](docs/spec/secrets.md#decrypt) |
