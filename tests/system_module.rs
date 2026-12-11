@@ -95,6 +95,7 @@ use_module "builtin/system", hostname: "arch-lab.example", timezone: "Asia/Shang
         for flag in [
             "--strict",
             "--prefix=/net/ipv4/ip_forward",
+            "--prefix=/net/ipv4/conf/all/forwarding",
             "--prefix=/net/ipv4/conf/Eth0.200/forwarding",
             "--prefix=/vm/swappiness",
             "--prefix=/vm/dotm_optional_key",

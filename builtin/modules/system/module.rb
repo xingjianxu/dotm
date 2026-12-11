@@ -92,6 +92,9 @@ unless paths.empty?
     done
     exec /usr/lib/systemd/systemd-sysctl "$@"
   SH
+  if paths.any? { |path| ipv4_forwarding.include?(path) }
+    paths |= ipv4_forwarding
+  end
   prefixes = paths.map { |path| "--prefix=/#{path}" }
   action "apply-system-sysctl", watch: dropin,
     command: ["/usr/bin/sh", "-eu", "-c", load_sysctl, "dotm-sysctl", "--strict", *prefixes]

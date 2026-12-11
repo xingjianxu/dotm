@@ -51,7 +51,7 @@ use_module "builtin/system", hostname: "arch-lab",
 <!-- #region validation -->
 - 构建期校验主机名、sysctl 文本及键冲突和时区名称。时区链接发布前，在目标机检查暂存链接指向带有 `TZif` 文件头的普通文件。缺少对应时区数据时，原链接或文件保持原状。
 - 主机名文件内容变化后，`hostnamectl --transient hostname ""` 让 systemd 从静态配置刷新运行中的主机名。若使用 `systemd.hostname=` 内核命令行参数，应同时核对重启后的名称。
-- sysctl drop-in 内容变化后，以 `systemd-sysctl --strict` 按模块声明的键限制加载范围。指向 sysctl 目录的键会在加载前被拒绝。运行时与启动时均遵从 sysctl.d 文件顺序。内核在运行时检查参数和值，失败的动作可重试。检查失败时已写入的配置及其他成功写入的内核值可能保留。
+- sysctl drop-in 内容变化后，以 `systemd-sysctl --strict` 按模块声明的键限制加载范围。指向 sysctl 目录的键会在加载前被拒绝。声明 IPv4 转发时也加载另一同义路径的规则。运行时与启动时均遵从 sysctl.d 文件顺序。内核在运行时检查参数和值，失败的动作可重试。检查失败时已写入的配置及其他成功写入的内核值可能保留。
 - 预览只读取实机状态。首次接管相同内容或仅权限变化时沿用 dotm 的动作规则。若只发生运行时漂移，可手动重新加载对应配置。
 <!-- #endregion validation -->
 

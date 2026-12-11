@@ -94,6 +94,25 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
 }
 
+record 0 b-link-permissions-fixture root_guest b 'bash -s' <<'GUEST'
+set -euo pipefail
+private=/var/tmp/dotm-system-before/private
+install -d -m 0700 "$private"
+install -d -m 0755 "$private/inner"
+touch "$private/inner/referent"
+GUEST
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+for_user "runner" do
+  symlink "/var/tmp/dotm-system-before/private/inner/alias", to: "referent",
+    validate: ["/usr/bin/test", "-f", "%s"]
+end
+RUBY
+build_bundle inaccessible-link
+frame inaccessible-link
+record 1 b-inaccessible-link root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/inaccessible-link.frame"
+grep -qF 'symlink validation failed: cannot start: Permission denied' "$out/b-inaccessible-link.stdout"
+record 0 b-no-published-link root_guest b 'test ! -L /var/tmp/dotm-system-before/private/inner/alias'
+
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "builtin/system", timezone: "Dotm/Missing"
 RUBY
