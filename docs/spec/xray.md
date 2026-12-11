@@ -107,7 +107,7 @@ use_module "builtin/xray",
 
 <!-- #endregion validation -->
 
-[落盘前校验](target.md#writes) · [变更动作](system.md#actions) · [systemd 启停](system.md#systemd)
+[落盘前校验](target.md#writes) · [变更动作](system-resources.md#actions) · [systemd 启停](system-resources.md#systemd)
 
 ## 安全边界、备份与撤回
 
@@ -122,4 +122,4 @@ use_module "builtin/xray",
 
 <!-- #endregion withdrawal -->
 
-[首次覆盖备份](target.md#backups) · [受管文件撤回](target.md#withdrawal) · [变更动作](system.md#actions)
+[首次覆盖备份](target.md#backups) · [受管文件撤回](target.md#withdrawal) · [变更动作](system-resources.md#actions)

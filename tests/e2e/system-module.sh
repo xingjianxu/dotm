@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+[[ $# == 1 && -f $1/current/ssh_config ]] || {
+    echo 'Usage: system-module.sh /data/dotm/runs/<fresh-dual-run>' >&2
+    exit 2
+}
+run=$1
+config=$run/current/ssh_config
+out=$(mktemp -d "$run/system-module.XXXXXXXX")
+printf 'Evidence directory %s\n' "$out"
+
+remote() { timeout 3m ssh -T -o BatchMode=yes -o ConnectTimeout=5 -F "$config" "$@"; }
+root_guest() {
+    local role=$1
+    shift
+    remote "admin-$role" "sudo -n $*"
+}
+record() {
+    local expected=$1 label=$2 actual=0
+    shift 2
+    "$@" > "$out/$label.stdout" 2> "$out/$label.stderr" || actual=$?
+    printf '%s\t%s\t%s\n' "$label" "$expected" "$actual" | tee -a "$out/status"
+    if (( actual != expected )); then
+        cat "$out/$label.stdout" "$out/$label.stderr" >&2
+        return 1
+    fi
+}
+workspace=$(remote admin-a 'mktemp -d /var/tmp/dotm-system.XXXXXXXX')
+on_a() { remote admin-a "cd '$workspace' && $1"; }
+dropin=/etc/sysctl.d/60-dotm-system.conf
+override=/etc/sysctl.d/90-dotm-system-test.conf
+target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+
+record 0 a-version remote admin-a 'sha256sum /usr/bin/dotm && pacman -Q dotm systemd tzdata && uname -r && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
+record 0 b-version remote admin-b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm systemd tzdata && uname -r"
+diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
+
+on_a 'mkdir hosts'
+for role in a b; do
+    record 0 "$role-baseline" root_guest "$role" "bash -s -- '$dropin' '$override'" <<'GUEST'
+set -euo pipefail
+[[ ! -e $1 && ! -e $2 && ! -e /etc/hostname.bak && ! -e /etc/localtime.bak ]]
+mkdir -m 0700 /var/tmp/dotm-system-before
+cp -a /etc/hostname /etc/localtime /var/tmp/dotm-system-before/
+sysctl -n vm.swappiness > /var/tmp/dotm-system-before/swappiness
+sysctl -n vm.dirty_background_ratio > /var/tmp/dotm-system-before/background-ratio
+printf 'preserve_hostname: true\n' > /etc/cloud/cloud.cfg.d/99-dotm-system-test.cfg
+dotm config set host lab
+GUEST
+done
+record 0 b-fixture root_guest b "bash -s -- '$override'" <<'GUEST'
+set -euo pipefail
+cp -L /etc/localtime /var/tmp/dotm-system-before/tzfile
+rm /etc/localtime
+install -m 0644 /var/tmp/dotm-system-before/tzfile /etc/localtime
+printf 'vm.swappiness = 27\n' > "$1"
+GUEST
+
+build_bundle() {
+    local label=$1 archive
+    record 0 "$label-build" on_a 'dotm build --host lab'
+    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/$label-build.stdout")
+    on_a "cat -- $(printf '%q' "$archive")" > "$out/$label.bundle"
+}
+frame() {
+    local label=$1 plan=${2-}
+    python3 - "$out/$label-build.stdout" "$out/$label.bundle" "$plan" > "$out/$label.frame" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+build = json.loads(Path(sys.argv[1]).read_text())
+bundle = Path(sys.argv[2]).read_bytes()
+digest = hashlib.sha256(bundle).hexdigest()
+assert build["sha256"] == digest, build
+decisions = []
+if sys.argv[3]:
+    host, = json.loads(Path(sys.argv[3]).read_text())["hosts"]
+    assert host["bundle_sha256"] == digest, host
+    candidates = host["delete_candidates"]
+    assert {entry["path"] for entry in candidates} == {
+        "/etc/hostname", "/etc/localtime", "/etc/sysctl.d/60-dotm-system.conf"
+    }, candidates
+    decisions = [
+        dict(path=entry["path"], fingerprint=entry["fingerprint"], action="delete")
+        for entry in candidates
+    ]
+header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=decisions)
+sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
+PY
+}
+
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+use_module "builtin/system", timezone: "Dotm/Missing"
+RUBY
+build_bundle invalid-zone
+frame invalid-zone
+record 1 b-invalid-zone root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/invalid-zone.frame"
+grep -F 'symlink validation failed' "$out/b-invalid-zone.stdout"
+record 0 b-original-zone root_guest b "bash -ec 'test ! -L /etc/localtime && test ! -e /etc/localtime.bak && cmp /etc/localtime /var/tmp/dotm-system-before/tzfile'"
+
+write_config() {
+    local swappiness=$1
+    on_a 'cat > hosts/lab.rb' <<RUBY
+use_module "builtin/system", hostname: "dotm-system-lab", timezone: "Asia/Shanghai",
+  sysctl: { "vm.swappiness" => $swappiness },
+  extra_config: "vm.dirty_background_ratio = 7\n-vm.dotm_optional_missing = 1"
+RUBY
+}
+snapshot() {
+    root_guest "$1" "bash -s -- '$dropin'" <<'GUEST'
+set -euo pipefail
+stat -c '%i %a %U:%G %N' /etc/hostname /etc/localtime
+sha256sum /etc/hostname /etc/localtime
+if [[ -e $1 ]]; then
+    stat -c '%i %a %U:%G %N' "$1"
+    sha256sum "$1"
+fi
+cat /proc/sys/kernel/hostname
+sysctl -n vm.swappiness vm.dirty_background_ratio
+GUEST
+}
+check_settings() {
+    root_guest "$1" "bash -s -- '$dropin' '$2'" <<'GUEST'
+set -euo pipefail
+[[ $(cat /proc/sys/kernel/hostname) == dotm-system-lab ]]
+[[ $(hostnamectl --static hostname) == dotm-system-lab ]]
+[[ $(sysctl -n vm.swappiness) == "$2" ]]
+[[ $(sysctl -n vm.dirty_background_ratio) == 7 ]]
+[[ $(readlink /etc/localtime) == /usr/share/zoneinfo/Asia/Shanghai ]]
+[[ $(timedatectl show -p Timezone --value) == Asia/Shanghai ]]
+[[ $(stat -c '%a:%U:%G' /etc/hostname "$1" | sort -u) == 644:root:root ]]
+[[ $(stat -c '%U:%G' /etc/localtime) == root:root ]]
+cmp /etc/hostname.bak /var/tmp/dotm-system-before/hostname
+GUEST
+}
+
+write_config 10
+build_bundle initial
+frame initial
+for role in a b; do
+    record 0 "$role-before-plan" snapshot "$role"
+done
+record 0 a-plan on_a 'dotm plan --json'
+record 0 b-plan root_guest b '/usr/bin/dotm plan --bundle - --json' < "$out/initial.frame"
+for role in a b; do
+    record 0 "$role-after-plan" snapshot "$role"
+    cmp "$out/$role-before-plan.stdout" "$out/$role-after-plan.stdout"
+done
+record 0 a-apply on_a 'dotm apply --sudo --json'
+record 0 b-apply root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/initial.frame"
+python3 - "$out/initial-build.stdout" "$out/a-apply.stdout" "$out/b-apply.stdout" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+read = lambda path: json.loads(Path(path).read_text())
+expected = read(sys.argv[1])["sha256"]
+for report in sys.argv[2:]:
+    host, = read(report)["hosts"]
+    assert host["bundle_sha256"] == expected, host
+PY
+record 0 a-runtime check_settings a 10
+record 0 b-runtime check_settings b 27
+record 0 b-timezone-backup root_guest b 'cmp /etc/localtime.bak /var/tmp/dotm-system-before/tzfile'
+for role in a b; do
+    record 0 "$role-unset-preset" root_guest "$role" 'dotm config unset host'
+    record 0 "$role-before-repeat" snapshot "$role"
+done
+record 0 a-repeat on_a 'dotm apply --sudo --json'
+record 0 b-repeat root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/initial.frame"
+for role in a b; do
+    record 0 "$role-after-repeat" snapshot "$role"
+    cmp "$out/$role-before-repeat.stdout" "$out/$role-after-repeat.stdout"
+done
+python3 - "$out/a-repeat.stdout" "$out/b-repeat.stdout" <<'PY'
+import json
+import sys
+for filename in sys.argv[1:]:
+    with open(filename) as stream:
+        host, = json.load(stream)["hosts"]
+        assert not host.get("changes") and not host.get("actions"), host
+PY
+
+write_config 11
+build_bundle retry
+frame retry
+record 0 b-invalid-value root_guest b "bash -c 'echo vm.swappiness = invalid > $override'"
+record 1 b-sysctl-failed root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/retry.frame"
+record 0 b-retry-plan root_guest b '/usr/bin/dotm plan --bundle - --json' < "$out/retry.frame"
+grep -F 'apply-system-sysctl' "$out/b-retry-plan.stdout"
+record 0 b-before-retry root_guest b "stat -c %i '$dropin'"
+record 0 b-correct-value root_guest b "bash -c 'echo vm.swappiness = 29 > $override'"
+record 0 b-retried root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/retry.frame"
+record 0 b-after-retry root_guest b "stat -c %i '$dropin'"
+cmp "$out/b-before-retry.stdout" "$out/b-after-retry.stdout"
+record 0 b-runtime-retry check_settings b 29
+
+reboot() {
+    local role=$1 boot_id current deadline=$((SECONDS + 120))
+    boot_id=$(remote "admin-$role" 'cat /proc/sys/kernel/random/boot_id')
+    remote "admin-$role" 'sudo -n systemctl --no-block reboot'
+    while (( SECONDS < deadline )); do
+        if current=$(remote "admin-$role" 'cat /proc/sys/kernel/random/boot_id && sudo -n cloud-init status --wait >/dev/null') &&
+            [[ $current != "$boot_id" ]]; then
+            printf '%s → %s\n' "$boot_id" "$current"
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+for role in a b; do
+    record 0 "$role-reboot" reboot "$role"
+done
+record 0 a-persistent check_settings a 10
+record 0 b-persistent check_settings b 29
+
+on_a 'echo "# Withdraw builtin/system" > hosts/lab.rb'
+build_bundle withdrawal
+for role in a b; do
+    frame withdrawal
+    record 0 "$role-withdrawal-preview" root_guest "$role" '/usr/bin/dotm plan --bundle - --json' < "$out/withdrawal.frame"
+    frame withdrawal "$out/$role-withdrawal-preview.stdout"
+    record 0 "$role-delete" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/withdrawal.frame"
+    record 0 "$role-restore" root_guest "$role" "bash -s -- '$dropin' '$override'" <<'GUEST'
+set -euo pipefail
+[[ ! -e /etc/hostname && ! -e $1 && ! -e /etc/localtime && ! -L /etc/localtime ]]
+install -m 0644 /etc/hostname.bak /etc/hostname
+cp -a /var/tmp/dotm-system-before/localtime /etc/localtime
+rm -f -- "$2"
+hostnamectl --transient hostname ""
+[[ $(cat /proc/sys/kernel/hostname) == "$(cat /var/tmp/dotm-system-before/hostname)" ]]
+for key in swappiness background-ratio; do
+    value=$(cat "/var/tmp/dotm-system-before/$key")
+    case $key in
+        swappiness) name=vm.swappiness ;;
+        background-ratio) name=vm.dirty_background_ratio ;;
+    esac
+    sysctl -w "$name=$value"
+    [[ $(sysctl -n "$name") == "$value" ]]
+done
+[[ $(readlink /etc/localtime) == "$(readlink /var/tmp/dotm-system-before/localtime)" ]]
+GUEST
+done
+record 0 b-target-only remote admin-b "$target_only"
+printf 'System module acceptance passed. Evidence directory %s\n' "$out"

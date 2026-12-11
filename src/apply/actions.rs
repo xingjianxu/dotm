@@ -16,7 +16,7 @@ use nix::unistd::{
 use crate::state::ApplyStore;
 use crate::target::actions::{Action, ActionStatus};
 use crate::target::withdrawal::{Decision, Decisions};
-use crate::target::{Issue, Plan, TargetUser};
+use crate::target::{Issue, Plan, ResourceKind, TargetUser};
 
 pub(super) fn preflight(plan: &mut Plan, decisions: Option<&Decisions>) {
     let mut failures = Vec::new();
@@ -197,11 +197,12 @@ fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
 pub(super) fn run_validation(
     command: &[String],
     staged_path: &Path,
+    kind: ResourceKind,
     user: Option<&TargetUser>,
     sensitive: bool,
 ) -> io::Result<()> {
     let credentials = match user {
-        Some(user) => user_credentials(user, "file validation")?,
+        Some(user) => user_credentials(user, &format!("{} validation", kind.as_str()))?,
         None => None,
     };
     let mut validator = Command::new(&command[0]);
@@ -218,7 +219,7 @@ pub(super) fn run_validation(
             if sensitive {
                 diagnostic.push_str(" (output redacted for sensitive file)");
             }
-            io::Error::other(format!("file validation failed: {diagnostic}"))
+            io::Error::other(format!("{} validation failed: {diagnostic}", kind.as_str()))
         },
     )
 }

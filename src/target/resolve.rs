@@ -530,7 +530,7 @@ fn merge(
     let valid_attributes: &[_] = match selected {
         ResourceKind::File => &["mode", "owner", "group", "validate"],
         ResourceKind::Directory => &["mode", "owner", "group"],
-        ResourceKind::Symlink => &["to", "owner", "group"],
+        ResourceKind::Symlink => &["to", "owner", "group", "validate"],
         ResourceKind::Other => unreachable!(),
     };
     for declaration in &same_type {
@@ -649,7 +649,7 @@ fn merge(
     let groups = attributes(&same_type, path, "group", group, report);
     let uid = select(&owners, path, "owner", &mut sources, report).copied();
     let gid = select(&groups, path, "group", &mut sources, report).copied();
-    let validate = if selected == ResourceKind::File {
+    let validate = if matches!(selected, ResourceKind::File | ResourceKind::Symlink) {
         let validators = attributes(&same_type, path, "validate", validate_command, report);
         select(&validators, path, "validate", &mut sources, report)
             .cloned()

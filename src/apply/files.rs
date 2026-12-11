@@ -1112,11 +1112,12 @@ fn replace<'a>(
         actions::run_validation(
             command,
             &staged_path,
+            kind.kind(),
             user,
             matches!(kind, DesiredKind::Sensitive(_)),
         )?;
         if !same_state(&fstat(&staged.file)?, &before) {
-            return Err(conflict("temporary object changed during file validation"));
+            return Err(conflict("temporary object changed during validation"));
         }
     }
     let backup = prepare_publish(&synced_directory, &staged.file)?;

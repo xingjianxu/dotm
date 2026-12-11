@@ -53,7 +53,7 @@ dotm build --host lab
 | 键 | 写入位置 | 取值与用途 |
 |---|---|---|
 | `host` | 机器级 `/etc/dotm/config.toml` | 本机预设的逻辑 host 名，对所有账号和 SSH 部署生效。缺省时沿用已建立的绑定，尚未绑定时按系统 hostname 选择本机配置。 |
-| `aur_user` | 机器级 `/etc/dotm/config.toml` | 本机调用 `paru` 构建 AUR 软件包时使用的非 `root` 账号（可选；未设置时按[软件包管理](system.md#packages)规则回退）。 |
+| `aur_user` | 机器级 `/etc/dotm/config.toml` | 本机调用 `paru` 构建 AUR 软件包时使用的非 `root` 账号（可选；未设置时按[软件包管理](system-resources.md#packages)规则回退）。 |
 | `repo` | 当前账号的用户配置 | 发起端默认使用的配置仓库绝对路径。在 dotm 仓库或其子目录中执行时优先使用所在工作区，离开仓库时才使用此项。两处都没有可用工作区时，提示进入仓库或设置 `repo`。 |
 | `jobs` | 当前账号的用户配置 | 一次批量操作中同时处理的主机数上限，取正整数，默认 4，设为 1 时依次处理。 |
 | `age_identity` | 当前账号的用户配置 | 本机密钥命令使用的用户私钥绝对路径。 |
@@ -89,7 +89,7 @@ age_identity = "/home/alice/.keys/interactive.key"
 
 `dotm apply --host lab` 可以作为一台新主机的第一条操作命令。发起端按当前工作区自动构建；如果已有配置包且工作区指纹校验仍一致，可以直接复用。目标端验证包，在应用锁内读取实际状态，调用与独立 `plan` 共用的差异计算逻辑。普通交互输出先列出将要进行的变更，再报告执行结果；常规变更无需额外确认。此前手工运行过 `plan` 也要重新检查实机状态。
 
-构建失败、host 绑定冲突或必需项目预检不完整时，该主机在写入前停止。首次接管、待重试动作、撤回声明后的删除决定仍按[目标端应用](target.md#apply)、[动作重试](system.md#actions)、[状态与恢复](target.md#state)处理。通过 SSH 以 `--bundle -` 接收本轮包时，构建已由发起端完成，远程目标只负责校验、计划和应用。
+构建失败、host 绑定冲突或必需项目预检不完整时，该主机在写入前停止。首次接管、待重试动作、撤回声明后的删除决定仍按[目标端应用](target.md#apply)、[动作重试](system-resources.md#actions)、[状态与恢复](target.md#state)处理。通过 SSH 以 `--bundle -` 接收本轮包时，构建已由发起端完成，远程目标只负责校验、计划和应用。
 
 <a id="exit-codes"></a>
 

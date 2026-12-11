@@ -2061,7 +2061,7 @@ module Dotm
       attributes[:mode] = validate_mode_attribute(mode, "file mode") unless UNSET.equal?(mode)
       attributes[:owner] = validate_identity_attribute(owner, "file owner") unless UNSET.equal?(owner)
       attributes[:group] = validate_identity_attribute(group, "file group") unless UNSET.equal?(group)
-      attributes[:validate] = validate_file_validate_attribute(validate, "file validate") unless UNSET.equal?(validate)
+      attributes[:validate] = validate_command_attribute(validate, "file validate") unless UNSET.equal?(validate)
       body = if !source.equal?(UNSET)
         resource, priority = priority_value(source)
         resource = @evaluation.resource_path(source_directory, resource)
@@ -2118,7 +2118,7 @@ module Dotm
       declare("directory_tree", [path, resource, priority, @entry.builtin], attributes)
     end
 
-    def symlink(path, to:, owner: UNSET, group: UNSET)
+    def symlink(path, to:, owner: UNSET, group: UNSET, validate: UNSET)
       validate_target_path(path)
       target_value, = priority_value(to)
       unless String === target_value && !target_value.empty? && !target_value.include?("\0")
@@ -2127,6 +2127,7 @@ module Dotm
       attributes = {to: to}
       attributes[:owner] = validate_identity_attribute(owner, "symlink owner") unless UNSET.equal?(owner)
       attributes[:group] = validate_identity_attribute(group, "symlink group") unless UNSET.equal?(group)
+      attributes[:validate] = validate_command_attribute(validate, "symlink validate") unless UNSET.equal?(validate)
       declare("symlink", [path], attributes)
     end
 
@@ -2188,7 +2189,7 @@ module Dotm
       value
     end
 
-    def validate_file_validate_attribute(value, label)
+    def validate_command_attribute(value, label)
       command, = priority_value(value)
       return value if nil.equal?(command)
 

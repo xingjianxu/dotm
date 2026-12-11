@@ -66,7 +66,7 @@ use_module "builtin/sshd",
 
 <!-- #endregion validation -->
 
-[落盘前校验](target.md#writes) · [变更动作](system.md#actions)
+[落盘前校验](target.md#writes) · [变更动作](system-resources.md#actions)
 
 ## 安全边界、备份与撤回
 

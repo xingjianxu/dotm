@@ -26,6 +26,7 @@ const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
 const MODULE_CAPABILITY: &str = "module_resource_resolution";
 const ACTION_CAPABILITY: &str = "action";
+const SYMLINK_VALIDATE_CAPABILITY: &str = "symlink_validate";
 const SYMLINK_OWNERSHIP_CAPABILITY: &str = "symlink_ownership";
 const SYSTEMD_ENVIRONMENT_CAPABILITY: &str = "systemd_environment";
 const SYSTEMD_SERVICE_CAPABILITY: &str = "systemd_service";
@@ -127,6 +128,12 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
                         || declaration.attributes.contains_key("group"))
             })
             .then_some(SYMLINK_OWNERSHIP_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| {
+                declaration.kind == "symlink" && declaration.attributes.contains_key("validate")
+            })
+            .then_some(SYMLINK_VALIDATE_CAPABILITY),
         declarations
             .iter()
             .any(|declaration| {

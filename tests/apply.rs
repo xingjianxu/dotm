@@ -115,6 +115,58 @@ fn explicit_symlink_ownership_requires_the_capability_and_changes_only_the_link(
 }
 
 #[test]
+fn symlink_validation_checks_the_staged_relative_link_before_backup_or_publish() {
+    let fixture = Fixture::new();
+    let link = fixture.path("localtime");
+    let referent = fixture.path("zone");
+    fs::write(&link, "original").unwrap();
+    let inode = fs::symlink_metadata(&link).unwrap().ino();
+    let test = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|path| path.join("test"))
+        .find(|path| path.is_file())
+        .unwrap();
+    let bundle = fixture.package(format!(
+        "symlink {link:?}, to: 'zone', validate: [{test:?}, '-f', '%s']"
+    ));
+    assert_eq!(bundle.manifest.format_version, 2);
+    assert_eq!(bundle.manifest.required_capabilities, ["symlink_validate"]);
+    let prepared = fixture.prepare(&bundle);
+    assert_eq!(prepared.exit_code(), 0);
+    assert_ne!(prepared.execute().exit_code, 0);
+    assert_eq!(fs::symlink_metadata(&link).unwrap().ino(), inode);
+    assert_eq!(fs::read(&link).unwrap(), b"original");
+    assert!(!fixture.path("localtime.bak").exists());
+    assert!(fs::read_dir(fixture.root.path()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".dotm-")
+    }));
+
+    fs::write(&referent, "timezone").unwrap();
+    assert_eq!(fixture.prepare(&bundle).execute().exit_code, 0);
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("zone"));
+    assert_eq!(fs::read(&link).unwrap(), b"timezone");
+    assert_eq!(
+        fs::read(fixture.path("localtime.bak")).unwrap(),
+        b"original"
+    );
+    let inode = fs::symlink_metadata(&link).unwrap().ino();
+    fs::remove_file(&referent).unwrap();
+    assert_eq!(fixture.prepare(&bundle).execute().exit_code, 0);
+    assert_eq!(fs::symlink_metadata(&link).unwrap().ino(), inode);
+
+    let cleared = fixture.package(format!(
+        "symlink {link:?}, to: 'missing', validate: default([{test:?}, '-f', '%s'])\n\
+         symlink {link:?}, to: 'missing', validate: nil"
+    ));
+    assert_eq!(cleared.manifest.required_capabilities, ["symlink_validate"]);
+    assert_eq!(fixture.prepare(&cleared).execute().exit_code, 0);
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("missing"));
+}
+
+#[test]
 fn applies_and_adopts_without_replacing_existing_content() {
     let fixture = Fixture::new();
     let matching = fixture.path("matching");
