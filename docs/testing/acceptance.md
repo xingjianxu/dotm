@@ -140,3 +140,7 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 从双机本地模板的新覆盖盘启动，按 [KVM 环境规程](kvm.md#local-vm-templates)在 Arch A 构建原生包并安装到 A、B。从宿主机运行 `tests/e2e/openssh-modules.sh /data/dotm/runs/<run-id>`。脚本在 A 构建和应用 `builtin/ssh` 用户配置，用用户级 age 项部署测试私钥；B 从同版本的 A 接收 `builtin/ssh` 入站公钥与 `builtin/sshd` 服务配置，验收前后核对纯目标角色。
 
 核对用户真实家目录、权限、敏感项清单和预览、首次备份及再次预览。测试公钥在初始端口登录，切换模式和端口后验证可信证书、非受信证书、裸公钥以及旧端口的实际连接结果。将错误配置写到测试机上，验证 `sshd -t` 阻止重载，修正后验证重试。脚本使用新生成的测试密钥和独立的管理连接。归档命令结果、客体日志与包摘要，再清理本轮覆盖盘。
+
+## Samba 内置模块
+
+从本地模板启动一组全新的 Arch A/B 覆盖盘，按 [KVM 环境规程](kvm.md#local-vm-templates)在 A 构建原生包并将同一包安装到两台客体。从宿主机运行 [smbd-module.sh](../../tests/e2e/smbd-module.sh)，传入 `/data/dotm/runs/<run-id>`。该入口用 A 构建、预览并通过 SSH 应用到 B，从 A 验证认证、访客和两种发现协议，并在 B 核对监听、校验失败原件保留、幂等、撤回和备份恢复。结果保存在该运行目录的 `smbd-module.*/` 下。

@@ -1,0 +1,100 @@
+# `smbd` 内置模块
+
+## 定位与作用域
+
+`builtin/smbd` 声明 `scope :system`，每台主机合并为一个系统级实例。模块在 Arch Linux 上配置独立 Samba 文件服务器，提供认证共享、访客共享和可选的 WSD、NetBIOS 名称发现。它接管完整的 `smb.conf`，以便统一校验全局设置和所有共享。[内置模块解析与合并](declarations.md#builtin) · [Samba 配置手册](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html)
+
+```ruby
+use_module "builtin/smbd",
+  discovery: :wsd,
+  shares: {
+    team: { path: "/srv/samba/team", groups: "staff", writable: true },
+    public: { path: "/srv/samba/public", access: :guest }
+  }
+```
+
+## 参数与逃生舱
+
+<!-- #region params -->
+
+| 参数 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `package:` | `String \| nil` | `"samba"` | 仅接受 `"samba"` 或 `nil`。启用 WSD 时一并安装官方 `wsdd`。传 `nil` 省略两项包声明，由目标机提供所用程序与系统单元。 |
+| `interfaces:` | `String \| Array<String> \| nil` | `nil` | 默认监听目标机所有网卡。单个网卡名或非空数组限制文件服务与所选发现服务的接口范围。显式传 `nil` 恢复默认。 |
+| `server_name:` | `String \| nil` | `nil` | 默认由 Samba 和 WSD 各自在目标机读取系统主机名的首段，并按协议处理大小写和长度。显式值同时用于 Samba 和 WSD。传 `nil` 恢复默认。 |
+| `workgroup:` | `String` | `"WORKGROUP"` | Samba 与 WSD 共用的工作组名。 |
+| `discovery:` | `:wsd \| :netbios \| Array<Symbol> \| nil` | `nil` | `:wsd` 用于 Windows 网络邻居，`:netbios` 启用 NetBIOS 名称发现。用非空数组同时开启两种，默认关闭发现。 |
+| `shares:` | `Hash` | `{}` | **`by_key`**，按共享名称合并。同名覆盖替换整个共享，传同键 `nil` 撤回继承的共享。 |
+| `extra_config:` | `String \| Array<String> \| nil` | `nil` | 追加在主配置末尾的全局段。只接受 `server string`、`log level`、`max log size` 及注释和空行。 |
+
+### 接口和名称
+
+- 网卡名以 ASCII 字母开头，最长 15 字符，其余字符为 ASCII 字母、数字、下划线、连字符或点。显式限定网卡时，Samba 额外保留 `lo` 供本机文件服务使用。Samba 按字面名称匹配接口，缺失的网卡名不会按同名 DNS 主机解析。发现服务按各自协议选用可发布的接口。
+- 显式的 `server_name:` 和 `workgroup:` 长度为 1–15 字符，仅由 ASCII 字母、数字和连字符组成，首尾必须是字母或数字。两项显式名称忽略大小写后须不同。系统主机名超过 NetBIOS 的名称长度时，可以显式指定较短的 `server_name:`。
+- 模块始终管理 TCP 445 的文件服务监听。NetBIOS 发现使用非回环的 IPv4 接口和 UDP 137、138，并增加 TCP 139 的文件服务监听。nmbd 可在 UDP 通配地址接收广播，并按允许的接口网段筛选来源。WSD 使用 UDP 3702 和 TCP 5357。防火墙访问范围由主机另行配置。
+
+### `shares:` 共享属性
+
+| 参数 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `path:` | `String` | **必填** | 目标机上已有目录的绝对字面路径。允许内部单个空格。Samba 会折叠连续 ASCII 空格，模块拒绝这类路径，也拒绝控制字符、首尾空白、反斜杠、`..` 路径分量和 Samba 的 `%` 变量替换。 |
+| `access:` | `:authenticated \| :guest` | `:authenticated` | 选择账号认证或访问权限固定为 `nobody` 的访客共享。 |
+| `users:` | `String \| Array<String>` | 省略 | 允许访问的 Unix 用户，接受单值或非空数组。 |
+| `groups:` | `String \| Array<String>` | 省略 | 允许访问的 Unix 组，接受单值或非空数组。 |
+| `writable:` | `Boolean` | `false` | 为 `true` 时允许按 Unix 目录权限与 ACL 写入。 |
+| `browseable:` | `Boolean` | `true` | 控制共享是否出现在服务器的共享列表中。 |
+
+- 共享名允许 ASCII 字母、数字、下划线和连字符。大小写或 String/Symbol 变体冲突均报错，保留节名 `global`、`homes` 和 `printers` 禁用。跨层覆盖或撤回时沿用原声明键的类型和拼写。
+- 认证共享至少声明一组有效的 `users:` 或 `groups:`，两者同时提供时取并集。管理员用 `smbpasswd -a <用户>` 为已有 Unix 用户录入 Samba 凭据。访客共享须省略 `users:` 和 `groups:`，显式传 `nil` 也会报错。
+- 所有共享均应用目标目录现有的 Unix 权限与 ACL。管理员负责目录、账号和凭据的生命周期。
+
+### `extra_config:` 约束
+
+字符串可含换行，数组每项为单行。发起端校验行格式和允许的键，拒绝续行、额外配置节以及按大小写和内嵌空白归一化后重复的键。`log level` 限定为 0 至 10 的十进制级别。通过发起端检查的值随整份配置进入目标端校验。凭据使用目标机的 Samba 账号管理。
+
+<!-- #endregion params -->
+
+## 受管资源与生效机制
+
+### 受管资源
+
+<!-- #region resources -->
+
+| 资源 | 属主与权限 | 触发条件 | 说明 |
+| --- | --- | --- | --- |
+| Arch 官方包 `samba`、`wsdd` | — | `package:` 非 `nil`，`wsdd` 还须启用 WSD | 提供 `smbd`、`nmbd`、`testparm` 及所需的 systemd 单元。 |
+| `/etc/samba/smb.conf` | `root:root`，`0644` | 始终声明 | 整文件管理，首行为 `# Managed by dotm (builtin/smbd)`。 |
+| `/etc/systemd/system/wsdd.service.d/50-dotm-config.conf` | `root:root`，`0644` | 启用 WSD | 以相同的受管文件头记录来源，覆盖 `wsdd` 的启动参数并保留 Arch 单元的运行隔离。 |
+| `smb.service`、`nmb.service`、`wsdd.service` | — | 按模块和发现方式声明 | 持续启用并启动文件服务，按发现配置启停相应单元。 |
+| 文件变更动作 | `root` | 相应受管文件内容变化 | `smb.conf` 变更后校验并重启运行中的 Samba 单元，WSD drop-in 变更后重启运行中的 `wsdd.service`。 |
+
+<!-- #endregion resources -->
+
+### 校验与生效
+
+<!-- #region validation -->
+
+- **发起端**在 Ruby 求值中检查参数和转义边界，稳定渲染配置，构建保持 `reusable: true`。运行时的默认主机名和接口由目标机决定。
+- **目标端落盘前校验**执行 `/usr/bin/testparm -s %s`。失败时保留原文件且跳过此次备份。通过校验后再按需备份和原子发布配置。
+- **服务行为**固定独立服务器角色、最低 SMB2，关闭打印和动态共享，拒绝 `root` 连接。纯认证配置要求 SMB 签名。存在访客共享时允许访客协商，将未知账号映射为访客，已知账号的错误密码仍拒绝。
+- **重新加载服务**使用 systemd 的开机自启和运行状态声明。dotm 处理 WSD drop-in 变更时重新加载 systemd 单元。变更动作执行 `systemctl try-restart`，因此会中断对应的已有客户连接。关闭 WSD 或 NetBIOS 时会停用相应单元。
+- **凭据和诊断**由目标机的 Samba 账号库持有密码。模块生成普通文本配置，校验失败时可返回诊断和配置片段。共享路径、说明与逃生舱参数仅填写可公开给 dotm 操作者的信息。
+
+<!-- #endregion validation -->
+
+[落盘前校验](target.md#writes) · [systemd 与变更动作](system.md#systemd)
+
+## 安全边界、备份与撤回
+
+<!-- #region withdrawal -->
+
+首次替换未受管普通文件的内容时，校验通过后在同目录保留原位备份，例如 `/etc/samba/smb.conf.bak`。同名备份被占用时追加编号。接管前检查原配置的 `include`、配置路径覆盖以及已有 systemd drop-in。带凭据的旧文件应由管理员先安全迁移凭据，将留给 dotm 比较和备份的配置清理为普通文本。
+
+1. **撤回单项**。将继承的共享设为同键 `nil`，或删除它的最后一条定义，再应用。共享从 `smb.conf` 移除，目录和数据仍由管理员保管。
+2. **撤回整套配置**。先显式禁用并停止 `smb.service` 与已安装的发现服务，再移除模块调用，预览并处理主配置和 WSD drop-in 的删除候选。软件包与账号可继续保留。
+3. **恢复接管前设置**。按应用报告找到实际备份路径，将旧配置和原有 drop-in 恢复到原路径。用 `sudo testparm -s /etc/samba/smb.conf` 核对配置，再重载 systemd 并启动原先使用的服务。
+4. **核验服务**。接管和恢复期间保留可用的 SSH 或控制台管理路径。应用后从客户端验证已授权账号、读写和发现范围，再结束旧会话。
+
+<!-- #endregion withdrawal -->
+
+[首次覆盖备份与删除候选](target.md#backups)

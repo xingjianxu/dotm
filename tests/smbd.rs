@@ -1,0 +1,245 @@
+use std::fs;
+use std::path::Path;
+
+use dotm::build::{Declaration, evaluate};
+use dotm::bundle::{BlobContent, BlobData, Cache, VerifiedBundle, read_verified};
+use serde_json::json;
+use tempfile::TempDir;
+
+const HOST: &str = "hosts/lab.rb";
+const CONFIG: &str = "/etc/samba/smb.conf";
+const WSD: &str = "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf";
+
+fn put(root: &Path, name: &str, content: &str) {
+    let path = root.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn build(root: &Path) -> VerifiedBundle {
+    assert!(evaluate(root, "lab").unwrap().inputs.reusable);
+    let output = Cache::at(root.join("cache")).build(root, "lab").unwrap();
+    read_verified(&fs::read(output.info.path).unwrap(), &output.info.sha256).unwrap()
+}
+
+fn declaration<'a>(
+    bundle: &'a VerifiedBundle,
+    kind: &str,
+    argument: &str,
+) -> &'a Declaration<BlobContent> {
+    bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|item| item.kind == kind && item.arguments.contains(&json!(argument)))
+        .unwrap_or_else(|| panic!("missing {kind} {argument}"))
+}
+
+fn assert_unit(bundle: &VerifiedBundle, unit: &str, enabled: bool) {
+    let declaration = declaration(bundle, "systemd_unit", unit);
+    assert_eq!(declaration.attributes["enabled"], enabled);
+    assert_eq!(declaration.attributes["running"], enabled);
+}
+
+fn rendered<'a>(bundle: &'a VerifiedBundle, path: &str) -> &'a str {
+    let file = declaration(bundle, "file", path);
+    assert_eq!(file.target_user, None);
+    assert_eq!(file.attributes["owner"], "root");
+    assert_eq!(file.attributes["group"], "root");
+    assert_eq!(file.attributes["mode"], 0o644);
+    let BlobData::Plain { blob } = &file.content.as_ref().unwrap().data else {
+        panic!("expected plain content");
+    };
+    let content = std::str::from_utf8(&bundle.blobs[blob]).unwrap();
+    assert!(content.starts_with("# Managed by dotm (builtin/smbd)\n"));
+    content
+}
+
+#[test]
+fn defaults_bind_smb_on_all_interfaces_and_leave_name_to_the_target() {
+    let root = TempDir::new().unwrap();
+    put(root.path(), HOST, "use_module 'builtin/smbd'\n");
+    let bundle = build(root.path());
+    let config = rendered(&bundle, CONFIG);
+    assert!(config.contains("bind interfaces only = no\n"), "{config}");
+    assert!(!config.contains("\ninterfaces = "), "{config}");
+    assert!(!config.contains("\nnetbios name = "), "{config}");
+    for setting in [
+        "workgroup = WORKGROUP",
+        "server min protocol = SMB2_02",
+        "smb ports = 445",
+        "disable netbios = yes",
+        "map to guest = Never",
+        "server signing = mandatory",
+    ] {
+        assert!(config.lines().any(|line| line == setting), "{config}");
+    }
+    assert!(!config.contains("\n[homes]"));
+    assert_eq!(
+        declaration(&bundle, "file", CONFIG).attributes["validate"],
+        json!(["/usr/bin/testparm", "-s", "%s"])
+    );
+    declaration(&bundle, "packages", "samba");
+    assert_unit(&bundle, "smb.service", true);
+    assert_unit(&bundle, "wsdd.service", false);
+    assert_unit(&bundle, "nmb.service", false);
+}
+
+#[test]
+fn discovery_respects_explicit_interfaces_and_leaves_default_name_to_daemons() {
+    let root = TempDir::new().unwrap();
+    put(
+        root.path(),
+        HOST,
+        "use_module 'smbd', package: nil, discovery: :wsd\n",
+    );
+    let bundle = build(root.path());
+    let wsd = rendered(&bundle, WSD);
+    assert!(!wsd.contains("--hostname"), "{wsd}");
+    assert!(!wsd.contains("--interface"), "{wsd}");
+    assert!(
+        bundle
+            .manifest
+            .declarations
+            .iter()
+            .all(|item| item.kind != "packages")
+    );
+    assert_unit(&bundle, "wsdd.service", true);
+
+    put(
+        root.path(),
+        HOST,
+        "use_module 'smbd', interfaces: ['enp2s0', 'br-lan', 'lo', 'br-lan'], \
+         server_name: 'files', workgroup: 'LAB', discovery: [:wsd, :netbios]\n",
+    );
+    let bundle = build(root.path());
+    let config = rendered(&bundle, CONFIG);
+    assert!(config.contains("bind interfaces only = yes\n"));
+    assert!(config.contains("interfaces = [l]o [b]r-lan [e]np2s0\n"));
+    assert!(config.contains("netbios name = files\n"));
+    assert!(config.contains("smb ports = 445 139\n"));
+    assert!(config.contains("disable netbios = no\n"));
+    assert!(
+        rendered(&bundle, WSD)
+            .contains("--workgroup LAB --hostname files --interface br-lan --interface enp2s0")
+    );
+    declaration(&bundle, "packages", "wsdd");
+    assert_unit(&bundle, "nmb.service", true);
+}
+
+#[test]
+fn merges_whole_shares_and_renders_guest_access_and_extra_settings() {
+    let root = TempDir::new().unwrap();
+    put(
+        root.path(),
+        "features/storage.rb",
+        r#"use_module "smbd", shares: {
+          archive: {path: "/srv/archive", access: :guest},
+          public: {path: "/srv/public", access: :guest, writable: true},
+          team: {path: "/srv/old", users: "alice", browseable: false}
+        }"#,
+    );
+    put(
+        root.path(),
+        HOST,
+        r#"use_feature "storage"
+           use_module "builtin/smbd", shares: {
+             team: {path: "/srv/team files", writable: true, groups: "staff", users: ["bob", "bob"]},
+             archive: nil
+           }, extra_config: ["SERVER  STRING = Test file service", "max log size = 100"]"#,
+    );
+    let bundle = build(root.path());
+    let config = rendered(&bundle, CONFIG);
+    assert!(config.contains("map to guest = Bad User\n"));
+    assert!(config.contains("server signing = auto\n"));
+    assert!(config.contains("[public]\npath = /srv/public\nbrowseable = yes\nread only = no\nguest ok = yes\nguest only = yes\n"));
+    assert!(config.contains("[team]\npath = /srv/team files\nbrowseable = yes\nread only = no\nguest ok = no\nvalid users = bob +staff\n"));
+    assert!(!config.contains("[archive]"));
+    assert!(!config.contains("/srv/old"));
+    assert!(config.ends_with("[global]\nserver string = Test file service\nmax log size = 100\n"));
+
+    put(
+        root.path(),
+        HOST,
+        r#"use_module "smbd", shares: {
+             archive: nil,
+             team: {users: "bob", groups: ["staff"], writable: true, path: "/srv/team files"}
+           }, extra_config: "server string = Test file service\nmax log size = 100"
+           use_feature "storage""#,
+    );
+    assert_eq!(rendered(&build(root.path()), CONFIG), config);
+}
+
+#[test]
+fn rejects_invalid_or_out_of_scope_declarations() {
+    let root = TempDir::new().unwrap();
+    for (params, reason) in [
+        ("package: 'smbclient'", "package"),
+        ("interfaces: []", "interfaces"),
+        ("interfaces: 'eth*'", "interfaces"),
+        ("interfaces: '192.168.0.1'", "interfaces"),
+        ("server_name: 'bad name'", "server_name"),
+        ("workgroup: '-bad'", "workgroup"),
+        ("server_name: 'Lab', workgroup: 'LAB'", "workgroup"),
+        ("discovery: 'wsd'", "discovery"),
+        ("discovery: []", "discovery"),
+        ("shares: {home: {path: '/srv/home'}}", "users"),
+        ("shares: {Homes: nil}", "share"),
+        ("shares: {global: nil}", "share"),
+        ("shares: {'K' => nil}", "share"),
+        ("shares: {team: nil, 'TEAM' => nil}", "duplicate key"),
+        ("shares: {team: nil, 'team' => nil}", "duplicate key"),
+        ("shares: {a: {path: '/srv/%u', users: 'bob'}}", "path"),
+        ("shares: {a: {path: '/srv/a ', users: 'bob'}}", "path"),
+        (
+            "shares: {a: {path: '/srv/two  spaces', users: 'bob'}}",
+            "path",
+        ),
+        ("shares: {a: {path: 'relative', users: 'bob'}}", "path"),
+        (
+            "shares: {a: {path: '/srv/link/../data', users: 'bob'}}",
+            "path",
+        ),
+        ("shares: {a: {path: '/srv/a', users: '@staff'}}", "users"),
+        (
+            "shares: {a: {path: '/srv/a', access: :guest, users: nil}}",
+            "users",
+        ),
+        ("shares: {a: {path: '/srv/a', access: 'guest'}}", "access"),
+        ("shares: {a: {path: '/srv/a', writable: 'yes'}}", "writable"),
+        (
+            "extra_config: 'include = /etc/samba/alternate'",
+            "extra_config",
+        ),
+        (
+            "extra_config: ['[public]', 'path = /srv/public']",
+            "extra_config",
+        ),
+        ("extra_config: [' Foo = bar']", "extra_config"),
+        (
+            "extra_config: 'log level = 2 auth:10@/tmp/other-log'",
+            "extra_config",
+        ),
+        ("extra_config: 'log level = unknown'", "extra_config"),
+        (
+            "extra_config: ['log level = 2', 'LOG  LEVEL = 3']",
+            "extra_config",
+        ),
+        (
+            "extra_config: ['server string = continued' + 92.chr]",
+            "extra_config",
+        ),
+    ] {
+        put(
+            root.path(),
+            HOST,
+            &format!("use_module 'builtin/smbd', {params}\n"),
+        );
+        let Err(error) = evaluate(root.path(), "lab") else {
+            panic!("accepted invalid declaration: {params}");
+        };
+        let error = error.to_string();
+        assert!(!error.contains("no module"), "{params}: {error}");
+        assert!(error.contains(reason), "{params}: {error}");
+    }
+}
