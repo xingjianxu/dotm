@@ -179,6 +179,7 @@ use_feature "git", email: "alice@example.org", signing: true
 
 | 内置模块 | 作用域与参数 |
 | --- | --- |
+| [`development/git`](./builtin/modules/development/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名及原生附加配置。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | `scope :system`。每台主机一个私有组网，支持静态地址或 DHCP、TCP/UDP 对等节点和监听。组网密钥使用主机级 age 条目。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。默认监听所有网卡并使用目标机的系统主机名。主配置落盘前由 `testparm -s` 校验。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |

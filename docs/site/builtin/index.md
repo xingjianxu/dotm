@@ -1,6 +1,15 @@
 <script setup>
 const builtinModules = [
   {
+    name: 'development/git',
+    link: '/builtin/modules/development/git.html',
+    scope: 'user',
+    pkg: 'git',
+    pkgSource: 'official',
+    summary: '安装 Git，管理全局提交身份、编辑器、初始分支与别名，落盘前用 Git 校验。',
+    targets: '~/.gitconfig',
+  },
+  {
     name: 'network/easytier',
     link: '/builtin/modules/network/easytier.html',
     scope: 'system',
