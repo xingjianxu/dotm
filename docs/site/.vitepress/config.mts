@@ -40,8 +40,8 @@ export default defineConfig({
             items: [
               { text: 'ssh', link: '/builtin/modules/ssh' },
               { text: 'sshd', link: '/builtin/modules/sshd' },
-              { text: 'xray', link: '/builtin/modules/xray' },
               { text: 'sudo', link: '/builtin/modules/sudo' },
+              { text: 'xray', link: '/builtin/modules/xray' },
             ],
           },
         ],
@@ -54,7 +54,7 @@ export default defineConfig({
         ],
       },
     ],
-    outline: { label: '本页目录' },
+    outline: { level: [2, 3], label: '本页目录' },
     docFooter: { prev: '上一页', next: '下一页' },
     returnToTopLabel: '回到顶部',
     sidebarMenuLabel: '文档导航',

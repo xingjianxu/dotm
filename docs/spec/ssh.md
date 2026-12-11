@@ -1,6 +1,8 @@
-# OpenSSH 内置模块
+# `ssh` 内置模块
 
-用户配置（出站连接与账号入站公钥）和整机服务分别使用 `ssh` 和 `sshd`。前者按目标账号解析真实家目录，后者在系统作用域执行。一台主机可以启用任意组合。同一组配置需要复用时，可从 [feature](declarations.md#ruby) 启用所需模块。
+## 定位与作用域
+
+`builtin/ssh` 声明 `scope :user`，按「主机 + 目标用户」隔离并合并为单个用户级实例，负责管理目标用户的 `openssh` 软件包、出站配置（`~/.ssh/config`）、通过 `age` 加密分发的默认私钥以及入站授权公钥（`~/.ssh/authorized_keys`）。在未设置 `default_user` 且不在 `for_user` 块内的系统作用域调用时，构建阶段报错。整机 SSH 服务端由 [`sshd`](sshd.md) 管理。[内置模块解析与合并](declarations.md#builtin) · [age 敏感配置](secrets.md#secrets)
 
 ```ruby
 default_user "alice"
@@ -8,61 +10,97 @@ default_user "alice"
 use_module "builtin/ssh",
   identity_file: "~/.ssh/id_ed25519",
   hosts: {
-    build: {hostname: "build.example.org", user: "ci", port: 2222},
-    git: {hostname: "git.example.org", user: "git", identity_file: "~/.ssh/id_git"}
+    build: { hostname: "build.example.org", user: "ci", port: 2222 },
+    git: { hostname: "git.example.org", user: "git", identity_file: "~/.ssh/id_git" }
   },
   authorized_keys: alice_public_key,
   extra_config: ["Host *", "  ServerAliveInterval 60"]
-
-use_module "builtin/sshd", ports: [22, 2222], extra_config: "ClientAliveInterval 60"
 ```
 
-示例中的 `alice_public_key` 取自允许登录 Alice 账号的 OpenSSH 公钥文件，为单行字符串。`builtin/sshd` 在模块顶层声明了 `scope :system`，在设置了 `default_user` 的主机中可直接调用而无需包裹 `for_system`。
+## 参数与逃生舱
 
-## ssh
+<!-- #region params -->
 
-模块声明了 `scope :user`，默认安装 Arch 的 `openssh` 包。在系统作用域调用时，缺少目标用户会导致构建报错。
+| 参数 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `package:` | `String \| nil` | `"openssh"` | 仅接受 `"openssh"` 或 `nil`。默认通过 `packages` 声明安装；传 `nil` 省略包声明。 |
+| `identity_file:` | `String \| nil` | `nil` | 未单独指定身份的主机所使用的默认私钥路径，须为绝对路径或 `~/` 路径。 |
+| `identity_secret:` | `String \| nil` | `nil` | 目标用户的 `age` 敏感项名称；设置后将解密后的原始字节以 `0600` 写入 `identity_file:`。 |
+| `hosts:` | `Hash` | `{}` | **`by_key`** 按字面 SSH 别名合并。主机可用同类型、同拼写的键赋值为 `nil` 取消继承项。 |
+| `authorized_keys:` | `String \| Array<String> \| nil` | `nil` | 入站授权公钥，接受单条公钥、非空数组或用于接管并清空的 `[]`；`nil` 不声明该文件。 |
+| `extra_config:` | `String \| Array<String> \| nil` | `nil` | 受控文本逃生舱。字符串可含换行，数组每项须为单行；允许制表符，拒绝其他控制字符。非空时在生成块后空一行追加。 |
 
-| 参数 | 行为 |
+### `identity_file:` 与 `identity_secret:`
+
+- `identity_file:` 须为字面绝对路径（`/` 开头）或以 `~/` 开头的路径，禁止 `${` 环境变量替换、控制字符、双引号 `"` 与反斜杠 `\`；允许空格与 `%`（写入 `~/.ssh/config` 时自动将 `%` 转义为 `%%` 并加双引号）。
+- 设置 `identity_file:` 后，模块会在所有主机匹配块之后生成默认匹配块 `Match originalhost *[,!<alias>...]` 并启用 `IdentitiesOnly yes`，自动排除已在 `hosts:` 中单独声明 `identity_file:` 的别名，避免 OpenSSH 累积多个私钥。
+- 启用 `identity_secret:` 时，**必须同时提供 `identity_file:`**，且路径必须是 `~/.ssh/` 下的直接子文件（文件名匹配 `[A-Za-z0-9_][A-Za-z0-9_.-]*`，不能位于子目录）。
+- `identity_file:` 与 `identity_secret:` 联用时禁止使用以下 OpenSSH 保留文件名：`authorized_keys`、`authorized_keys2`、`config`、`environment`、`known_hosts`、`known_hosts.old`、`rc`。
+
+### `hosts:` 主机别名映射
+
+别名（键）可写为 Symbol 或 String，按小写解析，须匹配 `[A-Za-z0-9_][A-Za-z0-9_.-]*`；大小写变体及同名 String/Symbol 键视为重复并报错。每个有效条目为 Hash（子键可用 Symbol 或 String）：
+
+| 子键 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `hostname:` | `String` | **必填** | 匹配 `[A-Za-z0-9:][A-Za-z0-9._:-]*` 的字面主机名或 IP，生成 `HostName`。 |
+| `user:` | `String` | 省略 | 合法用户名（`[A-Za-z0-9_][A-Za-z0-9_.-]*`），生成 `User`。 |
+| `port:` | `Integer` | 省略 | 整数 `1..65535`，生成 `Port`。 |
+| `identity_file:` | `String` | 省略 | 遵循顶层 `identity_file:` 路径规则，生成 `IdentityFile` 并自动附加 `IdentitiesOnly yes`。 |
+| `certificate_file:` | `String` | 省略 | 遵循顶层 `identity_file:` 路径规则，生成 `CertificateFile`；也可沿用 OpenSSH 默认的 `<IdentityFile>-cert.pub` 约定。 |
+
+### `authorized_keys:` 三态行为
+
+| 传入值 | 行为 |
 | --- | --- |
-| `package:` | 默认为 `"openssh"`，通过 `packages` 声明。仅接受 `"openssh"` 或 `nil`。传 `nil` 时省略包声明。 |
-| `identity_file:` | 可选。已有私钥的绝对路径或 `~/` 路径，用于未单独指定身份的主机。声明身份时，同时设置 `IdentitiesOnly yes`。 |
-| `identity_secret:` | 可选。指定 [用户级 age 敏感项](secrets.md#secrets)的名称，目标端以 `0600` 把敏感项原始字节写入 `identity_file:`。此时路径必须是 `~/.ssh/` 下的独立密钥文件。 |
-| `hosts:` | 默认为 `{}`，按字面别名合并。用相同类型和拼写的键赋值为 `nil` 可取消继承项。其余值须包含 `hostname:`，可另设 `user:`、`port:`（整数 `1..65535`）、`identity_file:` 和 `certificate_file:`。别名按小写解析，大小写变体及同名的 String/Symbol 键视为重复。 |
-| `authorized_keys:` | 接受单条 OpenSSH 公钥或公钥数组，按首次出现去重。每条公钥为一行，包含算法、Base64 公钥和可选注释。省略或传 `nil` 时不声明授权文件，传 `[]` 时接管并清空。带授权选项的条目可用 Ruby DSL 的 `file` 声明管理。 |
-| `extra_config:` | 接受 `nil`、可含换行的字符串或单行字符串数组。允许制表符及字符串中的换行，拒绝其他控制字符。非空行列表会触发管理 `~/.ssh` 和 `~/.ssh/config`，在生成的匹配块之后空一行追加。 |
+| 省略或 `nil` | 尚未由 dotm 接管时保留目标机原状；此前已接管的文件在下次 `apply` 时进入受管文件删除候选确认流程。 |
+| `[]` | 接管 `~/.ssh/authorized_keys`（`0600`）并写入空文件，禁止通过该文件进行公钥登录。 |
+| 单条公钥或非空数组 | 接管完整 `~/.ssh/authorized_keys`（`0600`），按首次出现去重后逐行写入纯公钥行（不加注释头）。 |
 
-生成了默认身份、主机匹配块或扩展配置时，以 `0600` 管理完整的 `~/.ssh/config`，首行为 `# Managed by dotm (builtin/ssh)`。声明私钥、授权文件或出站配置时，以 `0700` 管理 `~/.ssh`。受管私钥和 `~/.ssh/authorized_keys` 的权限为 `0600`，授权文件只写公钥行。
+- 每条公钥须为单行（禁止 `\r`、`\n`、`\x00`），格式为 `<算法> <规范 Base64 公钥> [可选注释]`，不接受证书。
+- 如需在 `authorized_keys` 中配置 `command="..."`、`from="..."` 等授权选项，请改用 Ruby DSL 的 `file "~/.ssh/authorized_keys", ...` 直接声明。
 
-发起端优先通过 `ssh-keygen -l -f -` 校验授权公钥与 `sshd` 的 CA 公钥。缺少 `ssh-keygen` 时自动改用 Core DSL 的纯 Ruby 校验，当次构建标记为 `reusable: false`。工具可用且校验成功时，模块求值保持可复用。
+<!-- #endregion params -->
 
-单主机的 `identity_file:` 取代此模块的默认身份。证书文件可用 `certificate_file:` 指定，也可采用 OpenSSH 的 `<IdentityFile>-cert.pub` 命名约定。SSH 仍按本机的主机密钥验证规则校验远程服务器。
+## 受管资源与生效机制
 
-例如要部署密钥，在主机入口声明 `age_key user: "alice"`，将 `identity_file:` 设为 `"~/.ssh/id_deploy"`，并设置 `identity_secret: "ssh-deploy"`。用 `dotm secret set --host laptop --user alice ssh-deploy < ~/.ssh/id_deploy` 录入私钥。构建包保存加密内容，预览隐去明文。
+### 受管资源
 
-### 撤回与恢复
+<!-- #region resources -->
 
-1. 删除单个出站别名，或在主机入口把继承别名的同名键设为 `nil`。撤回单条入站公钥时保留其余公钥。需要保留由 dotm 管理的空授权文件时，传 `authorized_keys: []`。
-2. 撤回出站配置时移除默认身份、别名和 `extra_config:`，撤回授权公钥文件时将 `authorized_keys:` 省略或设为 `nil`，撤回受管私钥时移除 `identity_secret:`。仍需使用该路径时可保留 `identity_file:`。预览 `~/.ssh/config`、`~/.ssh/authorized_keys` 和受管私钥的删除候选，再应用并决定保留或删除。撤回整个模块时同样处理，`~/.ssh` 目录保留。
-3. 恢复接管前的内容时，先撤回对应文件的最后一条声明并结束管理，再按应用记录找到实际的 `.bak` 或编号备份。将出站配置和授权公钥备份恢复到原路径。受管私钥的加密备份用对应用户的 age 私钥执行 `dotm decrypt <备份> -i <age 私钥路径> -o <新文件>`，再将解密文件恢复到原路径。恢复文件归目标账号，权限为 `0600`。
-4. 用 `ssh -G <别名>` 核对恢复后的出站设置。在改变入站公钥或移除正在使用的私钥前，保留独立会话或控制台，从新会话确认仍能登录。
+| 资源 | 属主与权限 | 触发条件 | 说明 |
+| --- | --- | --- | --- |
+| `packages "openssh"` | — | `package:` 非 `nil`（默认 `"openssh"`） | 安装 Arch 官方 `openssh` 软件包。 |
+| `~/.ssh` | 目标用户，`0700` | 声明出站配置、私钥或授权公钥任一项 | 按需创建并维护用户 SSH 目录权限。 |
+| `~/.ssh/config` | 目标用户，`0600` | 声明默认身份、保留至少一个有效别名或非空 `extra_config:` | 整文件管理，首行为 `# Managed by dotm (builtin/ssh)`。 |
+| `identity_file` 指定路径 | 目标用户，`0600` | 传入 `identity_secret:` | 以 `secret(identity_secret)` 原始字节写入受管私钥。 |
+| `~/.ssh/authorized_keys` | 目标用户，`0600` | `authorized_keys:` 非 `nil`（含 `[]`） | 整文件管理，仅写入去重后的公钥行。 |
 
-[首次覆盖备份](target.md#backups) · [受管文件撤回](target.md#withdrawal)
+仅调用 `use_module "ssh"` 而不传任何文件相关参数时，仅声明安装 `openssh`，不会创建或修改 `~/.ssh` 及任何文件。
 
-## sshd
+<!-- #endregion resources -->
 
-模块声明了 `scope :system`，默认安装 Arch 的 `openssh`，管理完整的 `/etc/ssh/sshd_config` 并启用和启动 `sshd.service`。首行为 `# Managed by dotm (builtin/sshd)`，文件归 `root:root`，权限为 `0644`。原主配置按首次覆盖规则备份。生成的主配置保留 Arch 的 PAM 会话和 SFTP 支持。迁移时检查现有主配置中的 `Include`、`Match` 以及所引用的 drop-in。
+### 校验与生效
 
-| 参数 | 行为 |
-| --- | --- |
-| `package:` | 默认为 `"openssh"`，通过 `packages` 声明。仅接受 `"openssh"` 或 `nil`。传 `nil` 时省略包声明，目标机须已有模块所需的 OpenSSH 程序与服务单元。 |
-| `ports:` | 一个端口整数或非空数组，取值 `1..65535`，默认 `[22]`。去重后按升序输出，最多八个不同端口，支持 IPv4 与 IPv6 同时监听。 |
-| `authentication: :public_key` | 默认模式。从每个账号的 `~/.ssh/authorized_keys` 读取授权，关闭密码和键盘交互认证。必须省略 `trusted_user_ca_keys:`，显式传 `nil` 或 `[]` 也会报错。 |
-| `authentication: :certificate` | 只接受受信 CA 签发的 OpenSSH 用户证书。必须传入 `trusted_user_ca_keys:`，接受一条 CA 公钥或非空公钥数组。模块关闭本地授权公钥文件和命令查询，并将去重后的公钥行写入 `/etc/ssh/dotm-user-ca-keys.pub`（`root:root`、`0644`）。证书的 principal 必须包含登录账号名。 |
-| `extra_config:` | 与 `ssh` 的文本参数使用相同格式和控制字符规则，追加在生成的主配置末尾。 |
+<!-- #region validation -->
 
-dotm 通过 `validate:` 将同目录暂存的主配置传给 `/bin/sh -ec` 包装命令。只要存在一个默认的 Ed25519、RSA 或 ECDSA 主机私钥，包装命令就直接执行 `/usr/bin/sshd -t -f "$1"`。三者均缺失时，用 `mktemp -d` 创建临时目录，在其中生成 Ed25519 主机密钥，并通过 `-o HostKey=...` 校验。校验命令退出时清理临时目录，`/etc/ssh` 下的主机密钥保持原状。通过后才备份并替换原文件。
+- **发起端公钥校验与优雅降级**：构建期优先调用发起端 `ssh-keygen -l -f -` 校验 `authorized_keys:` 中的每条公钥；当发起端缺少 `ssh-keygen` 时，自动降级为 Core DSL 纯 Ruby 严格校验，并将当次构建标记为 `reusable: false`（防止降级构建被缓存）。工具可用且校验通过时保持 `reusable: true`。
+- **确定性输出**：`hosts:` 按小写别名升序生成 `Match originalhost <alias>` 块，路径自动转义 `%` 并加双引号；远程主机密钥校验沿用目标机 OpenSSH 的 `known_hosts` 策略。
+- **敏感凭据保护**：`identity_secret:` 引用的私钥在配置包中始终以 `age` 密文保存，`plan` 在目标端内存中解密比对并隐藏明文，仅在 `apply` 时以 `0600` 落盘。
 
-主配置内容变化时触发 `action "reload-sshd"`，证书模式下 CA 公钥文件内容变化也触发该动作。动作在应用后执行 `sshd -t`，通过后才重载服务。重载动作和首次覆盖备份遵循 [变更动作](system.md#actions)与 [目标端备份](target.md#backups)规则。切换远程端口或认证方式时，保留现有会话或主机控制台，用新会话验证目标设置，再更新发起端的 [SSH 连接配置](cli.md#ssh-host)。
+<!-- #endregion validation -->
 
-切回 `:public_key` 后服务重新读取账号的 `authorized_keys`，原 CA 文件按 [受管文件撤回](target.md#withdrawal)处理。撤回整个 `sshd` 模块时，按同一规则处理主配置的删除候选。需要恢复首次覆盖前的配置时，从备份恢复并在校验后重载服务。
+## 安全边界、备份与撤回
+
+<!-- #region withdrawal -->
+
+- **首次覆盖备份**：首次接管已有 `~/.ssh/config` 或 `~/.ssh/authorized_keys` 时，dotm 在原目录留存 `.bak`（或顺延编号）备份；首次覆盖受管私钥路径时，原文件使用目标用户的 `age` 公钥加密备份。
+- **撤回与恢复步骤**：
+  1. **单项撤回**：删除单个出站别名，或在主机入口将继承别名的同名键设为 `nil`；调整 `authorized_keys:` 列表可撤回单条公钥，传 `[]` 则保留由 dotm 管理的空授权文件。
+  2. **结束文件或整模块管理**：移除所有出站配置参数以撤回 `~/.ssh/config`，省略或置 `nil` 以撤回 `~/.ssh/authorized_keys`，移除 `identity_secret:` 以撤回受管私钥（仍需沿用磁盘文件时可保留 `identity_file:`）。先通过 `plan` 确认删除候选，再在 `apply` 时决定保留或删除；`~/.ssh` 目录保留。
+  3. **恢复接管前内容**：结束对应文件管理后，从原目录实际 `.bak` 或编号备份恢复 `config` 与 `authorized_keys`；受管私钥的加密备份用目标用户的 age 私钥执行 `dotm decrypt <备份> -i <age 私钥路径> -o <新文件>` 解密后放回原路径，归属目标账号并将权限设为 `0600`。
+  4. **实机核验与防自锁**：用 `ssh -G <别名>` 核对出站配置；变更或撤回正在使用的密钥与授权前，务必保留现有会话或控制台，并通过新会话确认仍可正常登录。
+
+<!-- #endregion withdrawal -->
+
+[首次覆盖备份](target.md#backups) · [受管文件撤回](target.md#withdrawal) · [敏感项授权](secrets.md#secrets)
