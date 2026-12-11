@@ -242,7 +242,7 @@ netbios() {
 record 0 wsd-hostname wsd "$expected_name" WORKGROUP
 record 0 netbios-hostname netbios "$expected_name"
 
-snapshot='stat -c "%i %Y" /etc/samba/smb.conf /etc/systemd/system/{smb,nmb,wsdd}.service.d/50-dotm-config.conf; systemctl show -p MainPID smb.service nmb.service wsdd.service'
+snapshot='stat -c "%i %Y" /etc/samba/smb.conf /etc/systemd/system/{smb,nmb,wsdd}.service.d/50-dotm-config.conf && systemctl show -p MainPID smb.service nmb.service wsdd.service'
 record 0 b-before-idempotent root_b "$snapshot"
 record 0 idempotent-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 b-after-idempotent root_b "$snapshot"
