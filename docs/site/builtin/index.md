@@ -55,6 +55,15 @@ const builtinModules = [
     targets: '/etc/xray/config.json · xray.service',
   },
   {
+    name: 'package-manager/arch',
+    link: '/builtin/modules/package-manager/arch.html',
+    scope: 'system',
+    pkg: '预装 pacman 与 paru',
+    pkgSource: 'none',
+    summary: '管理 Arch 主机上的 pacman 和 paru 系统配置，使用上游工具进行落盘前校验。',
+    targets: '/etc/pacman.conf · /etc/paru.conf',
+  },
+  {
     name: 'system/base',
     link: '/builtin/modules/system/base.html',
     scope: 'system',

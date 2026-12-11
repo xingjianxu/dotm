@@ -1,0 +1,156 @@
+scope :system
+
+param :color, default: true
+param :progress_bar, default: true
+param :multilib, default: false
+param :pacman_repositories, merge: :by_key, default: {}
+param :extra_config
+param :pgp_fetch, default: true
+param :devel, default: true
+param :provides, default: true
+param :devel_suffixes, default: %w[-git -cvs -svn -bzr -darcs -always -hg -fossil]
+param :search_order, default: :bottom_up, values: [:bottom_up, :top_down]
+param :paru_repositories, merge: :by_key, default: {}
+param :paru_extra_config
+
+boolean = ->(name) { validate.bool(params[name], name.to_s) }
+
+# Accept literal HTTPS addresses. Only pacman expands variables in mirror paths.
+https_url = lambda do |value, label, mirror: false|
+  pattern = %r{\Ahttps://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?(/[A-Za-z0-9._~/%$+,:=@-]*)?\z}
+  match = pattern.match(value) if String === value
+  unless match && (mirror || (match[3] && match[3] != "/"))
+    raise "#{label} must be an HTTPS #{mirror ? 'mirror' : 'repository'} URL without credentials, query or fragment"
+  end
+
+  host, port, path = match.captures
+  validate.hostname(host.delete_prefix("[").delete_suffix("]"), "#{label} host")
+  validate.port(port.to_i, "#{label} port") if port
+  path ||= ""
+  path = path.gsub(/\$(?:arch|repo)(?![A-Za-z0-9_])/, "") if mirror
+  if path.include?("$") || path.match?(/%(?![0-9A-Fa-f]{2})/)
+    raise "#{label} contains an unsupported variable or invalid URL escape"
+  end
+
+  value
+end
+
+repositories = lambda do |parameter, defaults, reserved, &render|
+  label = parameter.to_s
+  overrides = validate.keyed_entries(params[parameter], label, case_insensitive: false)
+  entries = validate.keyed_entries(defaults.merge(overrides), label)
+  entries.each_key do |name|
+    unless name.match?(/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/) && !reserved.include?(name.downcase)
+      raise "#{label} has invalid or reserved repository name #{name.inspect}"
+    end
+  end
+
+  entries.sort.filter_map do |name, value|
+    render.call(name, value, "#{label} #{name.inspect}") unless value.nil?
+  end
+end
+
+append_options = lambda do |sections, parameter, allowed|
+  label = parameter.to_s
+  seen = []
+  lines = validate.extra_lines(params[parameter], label).map do |line|
+    directive = line.strip
+    next line if directive.empty? || directive.start_with?("#")
+
+    unless allowed.include?(directive)
+      raise "#{label} permits only #{allowed.join(', ')} flags or comments"
+    end
+    raise "#{label} repeats #{directive}" if seen.include?(directive)
+
+    seen << directive
+    directive
+  end
+  sections << ["[options]", *lines] unless lines.empty?
+end
+
+official_repos = %w[core extra]
+official_repos << "multilib" if boolean.call(:multilib)
+pacman_options = [
+  "[options]",
+  "HoldPkg = pacman glibc",
+  "Architecture = auto",
+  "CheckSpace",
+  "ParallelDownloads = 5",
+  "DownloadUser = alpm",
+  "SigLevel = Required DatabaseOptional",
+  "LocalFileSigLevel = Optional"
+]
+pacman_options << "Color" if boolean.call(:color)
+pacman_options << "NoProgressBar" unless boolean.call(:progress_bar)
+
+pacman_repos = repositories.call(
+  :pacman_repositories,
+  { "archlinuxcn" => "https://mirrors.ustc.edu.cn/archlinuxcn/$arch" },
+  %w[options core extra multilib core-testing extra-testing multilib-testing core-staging extra-staging multilib-staging]
+) do |name, value, label|
+  addresses = validate.list(value, label, allow_single: true) do |address, address_label|
+    https_url.call(address, address_label, mirror: true)
+  end
+  ["[#{name}]", *addresses.map { |address| "Server = #{address}" }]
+end
+pacman_sections = [pacman_options]
+official_repos.each { |repo| pacman_sections << ["[#{repo}]", "Include = /etc/pacman.d/mirrorlist"] }
+pacman_sections.concat(pacman_repos)
+append_options.call(pacman_sections, :extra_config, ["VerbosePkgLists"])
+
+suffixes = validate.list(params[:devel_suffixes], "devel_suffixes", allow_single: true) do |value, label|
+  unless String === value && value.match?(/\A-[A-Za-z0-9][A-Za-z0-9_-]*\z/)
+    raise "#{label} must be a development suffix beginning with '-'"
+  end
+  value
+end
+paru_options = ["[options]"]
+paru_options << "PgpFetch" if boolean.call(:pgp_fetch)
+paru_options << "Devel" if boolean.call(:devel)
+paru_options << (boolean.call(:provides) ? "Provides" : "Provides = no")
+paru_options << "DevelSuffixes = #{suffixes.join(' ')}"
+paru_options << (params[:search_order] == :bottom_up ? "BottomUp" : "TopDown")
+paru_repos = repositories.call(
+  :paru_repositories, { "evine" => "https://gitee.com/evine/wechat-bin" }, %w[options bin env aur]
+) do |name, value, label|
+  ["[#{name}]", "Url = #{https_url.call(value, label)}"]
+end
+paru_sections = [paru_options, *paru_repos]
+append_options.call(paru_sections, :paru_extra_config, %w[CleanAfter NewsOnUpgrade])
+
+# Both parsers can report unrecognized directives on stderr and still exit zero.
+strict_parser = <<~'SH'
+  parse_config() {
+    if diagnostic=$("$@" 2>&1 >/dev/null) && [ -z "$diagnostic" ]; then
+      return 0
+    fi
+    printf '%s\n' "$diagnostic" >&2
+    return 1
+  }
+SH
+pacman_validate = strict_parser + <<~'SH'
+  config=$1
+  shift
+  parse_config /usr/bin/pacman-conf --config "$config" || exit 1
+  for repo do
+    servers=$(/usr/bin/pacman-conf --config "$config" --repo "$repo" Server) || exit 1
+    if [ -z "$servers" ]; then
+      printf 'No mirror configured for [%s] in /etc/pacman.d/mirrorlist\n' "$repo" >&2
+      exit 1
+    fi
+  done
+SH
+paru_validate = strict_parser + <<~'SH'
+  # Isolate startup from the user's actual paru state and cache.
+  parse_config /usr/bin/env HOME=/dev/null XDG_CONFIG_HOME=/dev/null \
+    XDG_CACHE_HOME=/dev/null XDG_STATE_HOME=/dev/null "PARU_CONF=$1" /usr/bin/paru --version
+SH
+
+header = "# Managed by dotm (builtin/package-manager/arch)"
+[
+  ["/etc/pacman.conf", pacman_sections, ["/usr/bin/sh", "-c", pacman_validate, "dotm-pacman", "%s", *official_repos]],
+  ["/etc/paru.conf", paru_sections, ["/usr/bin/sh", "-c", paru_validate, "dotm-paru", "%s"]]
+].each do |path, sections, command|
+  content = ([header] + sections.map { |section| section.join("\n") }).join("\n\n") + "\n"
+  file path, content: content, owner: "root", group: "root", mode: 0o644, validate: command
+end

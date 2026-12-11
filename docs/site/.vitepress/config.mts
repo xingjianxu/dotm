@@ -44,6 +44,7 @@ export default defineConfig({
               { text: 'network/ssh', link: '/builtin/modules/network/ssh' },
               { text: 'network/sshd', link: '/builtin/modules/network/sshd' },
               { text: 'network/xray', link: '/builtin/modules/network/xray' },
+              { text: 'package-manager/arch', link: '/builtin/modules/package-manager/arch' },
               { text: 'system/base', link: '/builtin/modules/system/base' },
               { text: 'system/sudo', link: '/builtin/modules/system/sudo' },
               { text: 'systemd/journald', link: '/builtin/modules/systemd/journald' },

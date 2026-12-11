@@ -49,6 +49,7 @@
 | [#122 内置 EasyTier 模块管理 Arch 主机的私有组网](https://github.com/xingjianxu/dotm/issues/122) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#100](https://github.com/xingjianxu/dotm/issues/100)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
 | [#123 内置 Git 模块管理用户的全局 Git 配置](https://github.com/xingjianxu/dotm/issues/123) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#100](https://github.com/xingjianxu/dotm/issues/100)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
 | [#126 将 Git 模块改名为 dev/git 并支持加密凭据声明](https://github.com/xingjianxu/dotm/issues/126) | [#123](https://github.com/xingjianxu/dotm/issues/123) |
+| [#129 内置 package-manager/arch 统一管理 pacman 与 paru 配置](https://github.com/xingjianxu/dotm/issues/129) | [#14](https://github.com/xingjianxu/dotm/issues/14)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
 
 ## Arch 系统资源
 
