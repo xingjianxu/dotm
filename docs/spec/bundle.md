@@ -51,7 +51,7 @@
 
 `file` 或 `symlink` 声明带有 `validate` 属性时，包使用格式版本 2，并在 `required_capabilities` 中分别列出 `file_validate` 或 `symlink_validate`。显式 `nil` 和带优先级修饰符的值同样要求此能力，即使目标端合并后没有校验命令。清单缺少该能力或目标端不支持该能力时，接收端在资源写入前拒绝该包，返回 4。[落盘前校验](target.md#writes)
 
-任一敏感片段使用非 `:raw` 格式时，包使用格式版本 2，并在 `required_capabilities` 中声明对应能力。JSON 字符串片段记录 `"format": "json_string"`，对应 `secret_format`。TOML 基本字符串片段记录 `"format": "toml_string"`，对应 `secret_format_toml_string`。密文保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。只含 `:raw` 的敏感片段不要求 `secret_format`，也不会单独使包升级到版本 2。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)
+任一敏感片段使用非 `:raw` 格式时，包使用格式版本 2，并在 `required_capabilities` 中声明对应能力。JSON 字符串片段记录 `"format": "json_string"`，对应 `secret_format`。TOML 基本字符串片段记录 `"format": "toml_string"`，对应 `secret_format_toml_string`。URL 用户信息组件记录 `"format": "url_userinfo"`，对应 `secret_format_url_userinfo`。密文保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。只含 `:raw` 的敏感片段不要求 `secret_format`，也不会单独使包升级到版本 2。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)
 
 含 module 资源声明的包用版本 2 清单声明 `module_resource_resolution` 能力。每项资源保存 module 名称、实例目标用户和引用来源。目标端据此检查同级 module 资源冲突及报告来源。需要此能力的包须由支持该能力的 dotm 接收。
 

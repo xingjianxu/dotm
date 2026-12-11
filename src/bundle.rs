@@ -41,6 +41,7 @@ const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const PACKAGES_CAPABILITY: &str = "packages";
 const SECRET_FORMAT_CAPABILITY: &str = "secret_format";
 const TOML_STRING_CAPABILITY: &str = "secret_format_toml_string";
+const URL_USERINFO_CAPABILITY: &str = "secret_format_url_userinfo";
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Manifest {
@@ -123,6 +124,7 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
         uses_secret_format(SecretFormat::JsonString).then_some(SECRET_FORMAT_CAPABILITY),
         uses_secret_format(SecretFormat::TomlString).then_some(TOML_STRING_CAPABILITY),
+        uses_secret_format(SecretFormat::UrlUserinfo).then_some(URL_USERINFO_CAPABILITY),
         declarations
             .iter()
             .any(|declaration| {

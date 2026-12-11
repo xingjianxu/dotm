@@ -117,7 +117,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 `use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "builtin/name"` 直接选择内置 feature。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。
 
-只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`development/git`](development/git.md)、[`network/easytier`](network/easytier.md)、[`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
+只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`dev/git`](dev/git.md)、[`network/easytier`](network/easytier.md)、[`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
 
 <a id="templates"></a>
 
@@ -144,7 +144,7 @@ token = <%= secret("backup.token") %>
 
 ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`template("vhost.erb", domain: "a.example", port: 8080)`）和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号，`params` 是当前 feature/module 的参数哈希。局部变量名不得与保留名（`host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content`、`binding`）冲突。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:`、`concat(...)` 或 `json_content(...)`（需配合 `format: :json_string`），最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
 
-`secret(name, scope: nil, format: :raw | :json_string | :toml_string)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token", format: :json_string) %>}`，占位符无需再加双引号。`format: :toml_string` 使用相同的 UTF-8 检查和尾随 CR/LF 处理，输出完整的 TOML 1.0 基本字符串，供 `concat(...)` 或 ERB 在值位置写入。格式不改变敏感项的作用域或授权。[age 敏感配置与密钥](secrets.md#secrets)
+`secret(name, scope: nil, format: :raw | :json_string | :toml_string | :url_userinfo)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token", format: :json_string) %>}`，占位符无需再加双引号。`format: :toml_string` 使用相同的 UTF-8 检查和尾随 CR/LF 处理，输出完整的 TOML 1.0 基本字符串，供 `concat(...)` 或 ERB 在值位置写入。`format: :url_userinfo` 在目标端执行同样的 UTF-8 检查和尾随 CR/LF 处理，拒绝空文本或剩余控制字符，将非 RFC 3986 非保留字符的 UTF-8 字节编码为大写 `%HH`。可用于 `concat(...)` 或 ERB 中 URL 的单个用户名或密码组件。格式不改变敏感项的作用域或授权。[age 敏感配置与密钥](secrets.md#secrets)
 
 目标路径中的 `~` 在目标端按对应账号的实际家目录展开。若既未设置 `default_user` 也不在 `for_user` 块内（或处于 `for_system` 块内），声明以 `~` 开头的目标路径必须在构建阶段报错，绝不默认展开为 `root` 家目录。`symlink` 的 `to` 按原值保留，包括相对路径。`file`、`directory`、`symlink` 仅接受显式定义的关键字参数（`mode`、`owner`、`group` 等），未知关键字与非法属性值在构建阶段立即报错。用户配置默认归目标用户；已有资源的其他未声明属性保持原样。
 

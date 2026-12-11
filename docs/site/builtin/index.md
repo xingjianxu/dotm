@@ -1,13 +1,13 @@
 <script setup>
 const builtinModules = [
   {
-    name: 'development/git',
-    link: '/builtin/modules/development/git.html',
+    name: 'dev/git',
+    link: '/builtin/modules/dev/git.html',
     scope: 'user',
     pkg: 'git',
     pkgSource: 'official',
-    summary: '安装 Git，管理全局提交身份、编辑器、初始分支与别名，落盘前用 Git 校验。',
-    targets: '~/.gitconfig',
+    summary: '安装 Git，管理用户的全局配置、HTTPS 凭据助手和凭据文件。',
+    targets: '~/.gitconfig · ~/.git-credentials',
   },
   {
     name: 'network/easytier',
@@ -164,6 +164,7 @@ use_module "network/ssh",
 
 | 旧的内置模块名（含旧 `builtin/` 写法） | 新的内置模块名 |
 | --- | --- |
+| `development/git` | `dev/git` |
 | `smbd` | `network/smbd` |
 | `ssh` | `network/ssh` |
 | `sshd` | `network/sshd` |

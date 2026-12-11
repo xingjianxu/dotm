@@ -1,20 +1,20 @@
-# `development/git` {#builtin-development-git}
+# `dev/git` {#builtin-dev-git}
 
-为每个目标用户安装 Git，并按需管理全局提交身份、编辑器、初始分支和命令别名。
+为每个目标用户安装 Git，并按需管理全局提交身份、编辑器、初始分支、命令别名和 HTTPS 凭据。
 
 <BuiltinMeta
   kind="Module"
   scope="user"
-  call='use_module "development/git", ...'
-  path="builtin/modules/development/git/module.rb"
+  call='use_module "dev/git", ...'
+  path="builtin/modules/dev/git/module.rb"
   pkg="git"
   pkg-source="official"
   validate="git config --file %s --no-includes --name-only --list"
-  targets="~/.gitconfig"
+  targets="~/.gitconfig · ~/.git-credentials"
 />
 
 > [!NOTE]
-> 用 `use_module "development/git"` 启用内置模块。工作区同名模块用 `use_module "@/development/git"` 引用。
+> 用 `use_module "dev/git"` 启用内置模块。工作区同名模块用 `use_module "@/dev/git"` 引用。
 
 ## 快速示例
 
@@ -23,7 +23,7 @@
 ```ruby [hosts/workstation.rb]
 default_user "alice"
 
-use_module "development/git",
+use_module "dev/git",
            name: "Alice",
            email: "alice@example.org",
            editor: "nvim",
@@ -33,7 +33,7 @@ use_module "development/git",
 ```
 
 ```ini [生成的 ~/.gitconfig]
-# Managed by dotm (builtin/development/git)
+# Managed by dotm (builtin/dev/git)
 [user]
 	name = "Alice"
 	email = "alice@example.org"
@@ -55,17 +55,17 @@ use_module "development/git",
 
 ## 参数参考
 
-<!--@include: ../../../../spec/development/git.md#params-->
+<!--@include: ../../../../spec/dev/git.md#params-->
 
 ## 受管资源与生效机制
 
 ### 受管资源
 
-<!--@include: ../../../../spec/development/git.md#resources-->
+<!--@include: ../../../../spec/dev/git.md#resources-->
 
 ### 校验与生效
 
-<!--@include: ../../../../spec/development/git.md#validation-->
+<!--@include: ../../../../spec/dev/git.md#validation-->
 
 Git 用户配置的读取顺序见 [Git 配置文档](https://git-scm.com/docs/git-config.html#FILES)。
 
@@ -75,6 +75,24 @@ Git 用户配置的读取顺序见 [Git 配置文档](https://git-scm.com/docs/g
 
 在共用 feature 中声明 `aliases: { st: "status", lg: "log --oneline" }`。某台主机可以再用 `aliases: { st: "status --short", lg: nil }` 调整该用户的别名。
 
+### 按站点部署 HTTPS 凭据
+
+先为目标用户 `alice` 配置 age 接收方，再录入 token。此例的逻辑主机是 `workstation`。
+
+```bash
+dotm secret edit --host workstation --user alice git.example.token
+```
+
+```ruby
+use_module "dev/git",
+           credential_helpers: { default: :cache, "git.example.org" => :store },
+           credentials: {
+             "git.example.org" => { username: "alice", token_secret: "git.example.token" }
+           }
+```
+
+其他站点使用内存缓存，`git.example.org` 使用部署到 Alice 家目录的凭据文件。已有多个条目时，将每个仍需使用的站点和账户都迁入声明。
+
 ### 按仓库目录选用工作身份
 
 用 `extra_config:` 添加 `[includeIf "gitdir:~/work/"]` 和 `path = ~/.gitconfig-work`，再用独立的文件声明管理工作身份。从工作目录中的仓库运行 `git config --show-origin --get user.email` 核对读取结果。
@@ -82,15 +100,15 @@ Git 用户配置的读取顺序见 [Git 配置文档](https://git-scm.com/docs/g
 ## 安全边界、迁移与撤回
 
 > [!WARNING]
-> 首次应用前检查现有的 `~/.gitconfig`，特别是条件 Include、签名设置和凭据助手。迁入仍需使用的配置后再应用。
+> 首次应用前检查现有的 `~/.gitconfig`，特别是条件 Include、签名设置和凭据助手。启用凭据文件管理前，也要核对已有的 `~/.git-credentials`。迁入仍需使用的配置和凭据后再应用。
 
 ### 备份、撤回与恢复
 
-<!--@include: ../../../../spec/development/git.md#withdrawal-->
+<!--@include: ../../../../spec/dev/git.md#withdrawal-->
 
 ## 相关页面
 
 - [内置配置单元总览](../../index.md)
 - [Ruby DSL 中配置单元的作用域和组合](../../../ruby-api.md)
 - [配置组合示例](../../../examples.md)
-- [Git 模块权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/development/git.md)
+- [Git 模块权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/dev/git.md)

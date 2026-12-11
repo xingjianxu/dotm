@@ -6,6 +6,8 @@ param :email
 param :editor
 param :default_branch
 param :aliases, merge: :by_key, default: {}
+param :credential_helpers, merge: :by_key, default: {}
+param :credentials, merge: :by_key, default: {}
 param :extra_config
 
 single_line = lambda do |value, label|
@@ -53,6 +55,45 @@ sections = sections.filter_map do |section, entries|
   ["[#{section}]", *lines].join("\n") unless lines.empty?
 end
 
+credential_parts = validate.keyed_entries(params[:credentials], "credentials").sort.flat_map do |host, entry|
+  next [] if entry.nil?
+
+  label = "credentials entry #{validate.domain(host, 'credentials host')}"
+  entry = validate.mapping(entry, [:username, :token_secret], label, required: [:username, :token_secret])
+  username = single_line.call(entry.fetch(:username), "#{label} username")
+  if username.match?(/[[:cntrl:]]/)
+    raise "#{label} username must not contain control characters"
+  end
+  encoded = username.encode(Encoding::UTF_8).gsub(/[^A-Za-z0-9._~-]/) do |character|
+    character.bytes.map { |byte| format("%%%02X", byte) }.join
+  end
+  token_name = validate.secret_name(entry.fetch(:token_secret), "#{label} token_secret")
+  ["https://#{encoded}:", secret(token_name, format: :url_userinfo), "@#{host}\n"]
+end
+
+helper_names = {
+  cache: "cache",
+  libsecret: "libsecret",
+  store: credential_parts.empty? ? "store" : "store --file ~/.git-credentials",
+  none: nil
+}
+helpers = validate.keyed_entries(params[:credential_helpers], "credential_helpers")
+default_helper = helpers.delete("default")
+helpers = [["default", default_helper], *helpers.sort]
+helpers.each do |host, value|
+  next if value.nil?
+
+  section = if host == "default"
+    "[credential]"
+  else
+    %([credential "https://#{validate.domain(host, 'credential_helpers host')}"])
+  end
+  helper = helper_names.fetch(validate.enum(value, helper_names.keys, "credential_helpers #{host}"))
+  lines = [section, %(\thelper = "")]
+  lines << %(\thelper = "#{helper}") if helper
+  sections << lines.join("\n")
+end
+
 extra_lines = validate.extra_lines(params[:extra_config])
 first_directive = extra_lines.lazy.map(&:lstrip).find { |line| !line.empty? && !line.start_with?("#", ";") }
 if first_directive && !first_directive.start_with?("[")
@@ -63,6 +104,10 @@ packages params[:package] unless params[:package].nil?
 if !sections.empty? || first_directive
   sections << extra_lines.join("\n") unless extra_lines.empty?
   file "~/.gitconfig", mode: 0o600,
-    content: "# Managed by dotm (builtin/development/git)\n#{sections.join("\n\n")}\n",
+    content: "# Managed by dotm (builtin/dev/git)\n#{sections.join("\n\n")}\n",
     validate: ["/usr/bin/git", "config", "--file", "%s", "--no-includes", "--name-only", "--list"]
+end
+
+unless credential_parts.empty?
+  file "~/.git-credentials", content: concat(*credential_parts), mode: 0o600
 end

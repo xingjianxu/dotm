@@ -123,7 +123,7 @@ age_recipient "backup.token", user: "alice", admin: "ops"     # keys/admins/ops.
 
 ### 2. 在 ERB 模板和普通 Ruby 中嵌入敏感值
 
-`secret(...)` 在管理机构建时返回的是一个**不透明占位对象**，真正的明文要到目标机才会被填入。因此请遵守以下规则：
+`secret(...)` 在管理机构建时返回的是一个**不透明占位对象**，真正的明文要到目标机才会被填入。部署 Git HTTPS token 可用 [`dev/git` 的凭据声明](./builtin/modules/dev/git.md#按站点部署-https-凭据)，模块会在目标端完成 URL 编码。因此请遵守以下规则：
 
 ```ruby
 # 正确：整份敏感文件

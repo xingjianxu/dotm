@@ -38,7 +38,7 @@ export default defineConfig({
             text: '内置 Module',
             collapsed: false,
             items: [
-              { text: 'development/git', link: '/builtin/modules/development/git' },
+              { text: 'dev/git', link: '/builtin/modules/dev/git' },
               { text: 'network/easytier', link: '/builtin/modules/network/easytier' },
               { text: 'network/smbd', link: '/builtin/modules/network/smbd' },
               { text: 'network/ssh', link: '/builtin/modules/network/ssh' },

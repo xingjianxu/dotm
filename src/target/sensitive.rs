@@ -106,7 +106,9 @@ pub(super) fn materialize(
                             return Err(decrypt_error());
                         }
                     }
-                    SecretFormat::JsonString | SecretFormat::TomlString => {
+                    SecretFormat::JsonString
+                    | SecretFormat::TomlString
+                    | SecretFormat::UrlUserinfo => {
                         let mut plaintext = Zeroizing::new(Vec::new());
                         if secrets::decrypt(
                             bundle.blobs[blob].as_slice(),
@@ -117,10 +119,11 @@ pub(super) fn materialize(
                         {
                             return Err(decrypt_error());
                         }
-                        let format_name = if *format == SecretFormat::JsonString {
-                            "json_string"
-                        } else {
-                            "toml_string"
+                        let format_name = match format {
+                            SecretFormat::JsonString => "json_string",
+                            SecretFormat::TomlString => "toml_string",
+                            SecretFormat::UrlUserinfo => "url_userinfo",
+                            SecretFormat::Raw => unreachable!(),
                         };
                         let text = std::str::from_utf8(&plaintext).map_err(|_| {
                             (
@@ -143,17 +146,42 @@ pub(super) fn materialize(
                                 false,
                             )
                         };
-                        let encoded = if *format == SecretFormat::JsonString {
-                            Zeroizing::new(serde_json::to_string(text).map_err(|_| encode_error())?)
-                        } else {
-                            let mut encoded = Zeroizing::new(String::new());
-                            TomlStringBuilder::new(text)
-                                .as_basic()
-                                .write_toml_value(&mut *encoded)
-                                .map_err(|_| encode_error())?;
-                            encoded
-                        };
-                        bytes.extend_from_slice(encoded.as_bytes());
+                        match format {
+                            SecretFormat::JsonString => {
+                                let encoded = Zeroizing::new(
+                                    serde_json::to_string(text).map_err(|_| encode_error())?,
+                                );
+                                bytes.extend_from_slice(encoded.as_bytes());
+                            }
+                            SecretFormat::TomlString => {
+                                let mut encoded = Zeroizing::new(String::new());
+                                TomlStringBuilder::new(text)
+                                    .as_basic()
+                                    .write_toml_value(&mut *encoded)
+                                    .map_err(|_| encode_error())?;
+                                bytes.extend_from_slice(encoded.as_bytes());
+                            }
+                            SecretFormat::UrlUserinfo => {
+                                if text.is_empty() || text.chars().any(char::is_control) {
+                                    return Err(encode_error());
+                                }
+                                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                                for byte in text.bytes() {
+                                    if byte.is_ascii_alphanumeric()
+                                        || matches!(byte, b'-' | b'.' | b'_' | b'~')
+                                    {
+                                        bytes.push(byte);
+                                    } else {
+                                        bytes.extend_from_slice(&[
+                                            b'%',
+                                            HEX[usize::from(byte >> 4)],
+                                            HEX[usize::from(byte & 0x0f)],
+                                        ]);
+                                    }
+                                }
+                            }
+                            SecretFormat::Raw => unreachable!(),
+                        }
                     }
                 }
                 match &mut shared_recipients {
