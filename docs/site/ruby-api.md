@@ -635,6 +635,10 @@ file "/etc/example.json",
 
 使用 `format: :toml_string` 也会检查 UTF-8、移除尾随 CR/LF，再生成 TOML 基本字符串值。例如 `concat('token = ', secret('example.token', format: :toml_string), "\n")`。该格式要求目标端支持 `secret_format_toml_string`。 [EasyTier 模块示例](./builtin/modules/network/easytier.md)
 
+### 在 URL 用户信息中插入敏感项
+
+`format: :url_userinfo` 在目标端解密后验证 UTF-8、去除尾随 CR/LF，并将 URL 用户名或密码组件按 RFC 3986 百分号编码。空内容或控制字符会阻止写入。编码结果可以直接拼入 `concat(...)` 或 ERB。使用此格式的包要求目标端支持 `secret_format_url_userinfo`。 [Git 凭据示例](./builtin/modules/dev/git.md)
+
 完整流程、密文路径和换钥步骤见 [敏感配置与密钥管理](./secrets.md)。
 
 ---

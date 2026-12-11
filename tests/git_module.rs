@@ -229,6 +229,14 @@ fn rejects_invalid_credential_declarations_before_loading_secrets() {
     for (args, reason) in [
         ("credential_helpers: []", "credential_helpers"),
         (
+            "credential_helpers: { 'Keyring.example.org' => :cache }",
+            "ASCII domain",
+        ),
+        (
+            "credentials: { 'Keyring.example.org' => nil }",
+            "ASCII domain",
+        ),
+        (
             "credential_helpers: { default: 'store' }",
             "credential_helpers",
         ),

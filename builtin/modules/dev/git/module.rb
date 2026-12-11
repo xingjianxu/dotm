@@ -55,10 +55,18 @@ sections = sections.filter_map do |section, entries|
   ["[#{section}]", *lines].join("\n") unless lines.empty?
 end
 
-credential_parts = validate.keyed_entries(params[:credentials], "credentials").sort.flat_map do |host, entry|
+host_entries = lambda do |parameter|
+  raw = params.fetch(parameter)
+  entries = validate.keyed_entries(raw, parameter.to_s)
+  # Check the original spelling before using keys folded by keyed_entries.
+  raw.each_key { |host| validate.domain(host.to_s, "#{parameter} host") }
+  entries
+end
+
+credential_parts = host_entries.call(:credentials).sort.flat_map do |host, entry|
   next [] if entry.nil?
 
-  label = "credentials entry #{validate.domain(host, 'credentials host')}"
+  label = "credentials entry #{host}"
   entry = validate.mapping(entry, [:username, :token_secret], label, required: [:username, :token_secret])
   username = single_line.call(entry.fetch(:username), "#{label} username")
   if username.match?(/[[:cntrl:]]/)
@@ -77,7 +85,7 @@ helper_names = {
   store: credential_parts.empty? ? "store" : "store --file ~/.git-credentials",
   none: nil
 }
-helpers = validate.keyed_entries(params[:credential_helpers], "credential_helpers")
+helpers = host_entries.call(:credential_helpers)
 default_helper = helpers.delete("default")
 helpers = [["default", default_helper], *helpers.sort]
 helpers.each do |host, value|
@@ -86,7 +94,7 @@ helpers.each do |host, value|
   section = if host == "default"
     "[credential]"
   else
-    %([credential "https://#{validate.domain(host, 'credential_helpers host')}"])
+    %([credential "https://#{host}"])
   end
   helper = helper_names.fetch(validate.enum(value, helper_names.keys, "credential_helpers #{host}"))
   lines = [section, %(\thelper = "")]
