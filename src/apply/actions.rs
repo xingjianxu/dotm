@@ -1,8 +1,9 @@
 use std::ffi::{CString, OsStr};
+use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -59,9 +60,12 @@ fn credentials(action: &Action) -> io::Result<Option<Credentials>> {
     user_credentials(user, "action")
 }
 
-pub(super) fn check_validation_privilege(user: Option<&TargetUser>) -> io::Result<()> {
+pub(super) fn check_validation_privilege(
+    user: Option<&TargetUser>,
+    kind: ResourceKind,
+) -> io::Result<()> {
     if let Some(user) = user {
-        user_credentials(user, "file validation")?;
+        user_credentials(user, &format!("{} validation", kind.as_str()))?;
     }
     Ok(())
 }
@@ -197,6 +201,7 @@ fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
 pub(super) fn run_validation(
     command: &[String],
     staged_path: &Path,
+    staged_parent: &File,
     kind: ResourceKind,
     user: Option<&TargetUser>,
     sensitive: bool,
@@ -206,6 +211,26 @@ pub(super) fn run_validation(
         None => None,
     };
     let mut validator = Command::new(&command[0]);
+    // Keep the relative referent anchored in the same directory as publication.
+    let pinned_path = if kind == ResourceKind::Symlink {
+        let fd = staged_parent.as_raw_fd();
+        // Only the validator inherits the directory descriptor.
+        unsafe {
+            validator.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Some(
+            PathBuf::from(format!("/proc/self/fd/{fd}"))
+                .join(staged_path.file_name().expect("temporary link has a name")),
+        )
+    } else {
+        None
+    };
+    let staged_path = pinned_path.as_deref().unwrap_or(staged_path);
     validator.args(command[1..].iter().map(|argument| {
         if argument == "%s" {
             staged_path.as_os_str()

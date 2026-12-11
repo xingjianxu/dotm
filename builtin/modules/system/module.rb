@@ -20,6 +20,7 @@ unless hostname.nil?
     command: ["/usr/bin/hostnamectl", "--no-ask-password", "--transient", "hostname", ""]
 end
 
+ipv4_forwarding = %w[net/ipv4/ip_forward net/ipv4/conf/all/forwarding]
 seen = {}
 register_key = lambda do |key, label|
   unless key.ascii_only? && key.match?(%r{\A[A-Za-z0-9_][A-Za-z0-9_./-]*\z})
@@ -33,6 +34,7 @@ register_key = lambda do |key, label|
   end
   normalized = path.downcase
   raise "#{label}: use hostname: to set kernel.hostname" if normalized == "kernel/hostname"
+  normalized = ipv4_forwarding.first if ipv4_forwarding.include?(normalized)
   raise "#{label} has duplicate sysctl key #{key.inspect}" if seen.key?(normalized)
 
   seen[normalized] = true
@@ -54,24 +56,45 @@ entries = validate.keyed_entries(params[:sysctl], "sysctl", case_insensitive: fa
   [path, "#{path.tr('./', '/.')} = #{text}"]
 end
 # Changing IPv4 forwarding can reset related settings.
-entries.sort_by! { |path, _| [path == "net/ipv4/ip_forward" ? 0 : 1, path] }
+entries.sort_by! { |path, _| [ipv4_forwarding.include?(path) ? 0 : 1, path] }
 paths = entries.map(&:first)
-extra = validate.extra_lines(params[:extra_config])
-extra.each do |line|
+extra = validate.extra_lines(params[:extra_config]).map do |line|
   directive = line.strip
-  next if directive.empty? || directive.start_with?("#", ";")
+  next line if directive.empty? || directive.start_with?("#")
+  next line.sub(/\A([ \t]*);/, '\1#') if directive.start_with?(";")
 
   key, value = directive.split("=", 2)
   raise "extra_config requires a literal sysctl assignment" if value.nil?
 
-  paths << register_key.call(key.strip.delete_prefix("-"), "extra_config")
+  path = register_key.call(key.strip.delete_prefix("-"), "extra_config")
+  if ipv4_forwarding.include?(path.downcase)
+    raise "extra_config: configure IPv4 forwarding in sysctl: so it is applied first"
+  end
+
+  paths << path
+  line
 end
 unless paths.empty?
   dropin = "/etc/sysctl.d/60-dotm-system.conf"
   content = [header, *entries.map(&:last), *extra].join("\n") + "\n"
   file dropin, content: content, owner: "root", group: "root", mode: 0o644
+  load_sysctl = <<~'SH'
+    for option do
+      case "$option" in
+        --prefix=*)
+          prefix=${option#--prefix=}
+          if test -d "/proc/sys$prefix"; then
+            printf 'Expected a sysctl parameter, found directory /proc/sys%s\n' "$prefix" >&2
+            exit 1
+          fi
+          ;;
+      esac
+    done
+    exec /usr/lib/systemd/systemd-sysctl "$@"
+  SH
+  prefixes = paths.map { |path| "--prefix=/#{path}" }
   action "apply-system-sysctl", watch: dropin,
-    command: ["/usr/lib/systemd/systemd-sysctl", "--strict", *paths.map { |path| "--prefix=/#{path}" }]
+    command: ["/usr/bin/sh", "-eu", "-c", load_sysctl, "dotm-sysctl", "--strict", *prefixes]
 end
 
 timezone = params[:timezone]

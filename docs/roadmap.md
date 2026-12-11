@@ -41,6 +41,7 @@
 | [#102 建立内置配置单元统一设计规范并增强 Core Ruby DSL 共享校验与 JSON 渲染能力](https://github.com/xingjianxu/dotm/issues/102) | [#77](https://github.com/xingjianxu/dotm/issues/77)、[#79](https://github.com/xingjianxu/dotm/issues/79)、[#86](https://github.com/xingjianxu/dotm/issues/86)、[#96](https://github.com/xingjianxu/dotm/issues/96)、[#100](https://github.com/xingjianxu/dotm/issues/100) |
 | [#103 按内置配置单元统一规范收口 ssh、sshd、xray 与 sudo 模块](https://github.com/xingjianxu/dotm/issues/103) | [#102](https://github.com/xingjianxu/dotm/issues/102) |
 | [#108 内置 smbd 管理 Samba 文件共享与局域网发现](https://github.com/xingjianxu/dotm/issues/108) | [#100](https://github.com/xingjianxu/dotm/issues/100)、[#103](https://github.com/xingjianxu/dotm/issues/103) |
+| [#110 内置 system 管理系统主机名、sysctl 与时区](https://github.com/xingjianxu/dotm/issues/110) | [#17](https://github.com/xingjianxu/dotm/issues/17)、[#77](https://github.com/xingjianxu/dotm/issues/77)、[#100](https://github.com/xingjianxu/dotm/issues/100)、[#103](https://github.com/xingjianxu/dotm/issues/103) |
 
 ## Arch 系统资源
 

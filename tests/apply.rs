@@ -114,6 +114,13 @@ fn explicit_symlink_ownership_requires_the_capability_and_changes_only_the_link(
     assert_eq!(fs::read(&referent).unwrap(), b"original");
 }
 
+fn test_program(name: &str) -> std::path::PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|path| path.join(name))
+        .find(|path| path.is_absolute() && path.is_file())
+        .unwrap()
+}
+
 #[test]
 fn symlink_validation_checks_the_staged_relative_link_before_backup_or_publish() {
     let fixture = Fixture::new();
@@ -121,10 +128,7 @@ fn symlink_validation_checks_the_staged_relative_link_before_backup_or_publish()
     let referent = fixture.path("zone");
     fs::write(&link, "original").unwrap();
     let inode = fs::symlink_metadata(&link).unwrap().ino();
-    let test = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|path| path.join("test"))
-        .find(|path| path.is_file())
-        .unwrap();
+    let test = test_program("test");
     let bundle = fixture.package(format!(
         "symlink {link:?}, to: 'zone', validate: [{test:?}, '-f', '%s']"
     ));
@@ -164,6 +168,37 @@ fn symlink_validation_checks_the_staged_relative_link_before_backup_or_publish()
     assert_eq!(cleared.manifest.required_capabilities, ["symlink_validate"]);
     assert_eq!(fixture.prepare(&cleared).execute().exit_code, 0);
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("missing"));
+}
+
+#[test]
+fn symlink_validator_uses_the_open_directory_if_the_public_ancestor_is_replaced() {
+    let fixture = Fixture::new();
+    let parent = fixture.path("configured");
+    let moved = fixture.path("moved");
+    let substitute = fixture.path("substitute");
+    fs::create_dir(&parent).unwrap();
+    fs::create_dir(&substitute).unwrap();
+    fs::write(substitute.join("zone"), "different referent").unwrap();
+    fs::write(parent.join("alias"), "original").unwrap();
+    let path = parent.join("alias");
+
+    let sh = test_program("sh");
+    let mv = test_program("mv");
+    let ln = test_program("ln");
+    let swap_parent = r#"
+      "$2" -- "$3" "$4"
+      "$2" -- "$5" "$3"
+      "$6" -s zone "$3/${1##*/}"
+      test -f "$1"
+    "#;
+    let bundle = fixture.package(format!(
+        "symlink {path:?}, to: 'zone', validate: [\
+          {sh:?}, '-ec', {swap_parent:?}, 'validate', '%s', {mv:?}, {parent:?}, {moved:?}, {substitute:?}, {ln:?}]"
+    ));
+
+    assert_ne!(fixture.prepare(&bundle).execute().exit_code, 0);
+    assert_eq!(fs::read(moved.join("alias")).unwrap(), b"original");
+    assert!(!moved.join("alias.bak").exists());
 }
 
 #[test]

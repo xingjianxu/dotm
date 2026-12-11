@@ -65,8 +65,8 @@ build_bundle() {
     on_a "cat -- $(printf '%q' "$archive")" > "$out/$label.bundle"
 }
 frame() {
-    local label=$1 plan=${2-}
-    python3 - "$out/$label-build.stdout" "$out/$label.bundle" "$plan" > "$out/$label.frame" <<'PY'
+    local label=$1 plan=${2-} keep=${3-}
+    python3 - "$out/$label-build.stdout" "$out/$label.bundle" "$plan" "$keep" > "$out/$label.frame" <<'PY'
 import hashlib
 import json
 import sys
@@ -85,7 +85,8 @@ if sys.argv[3]:
         "/etc/hostname", "/etc/localtime", "/etc/sysctl.d/60-dotm-system.conf"
     }, candidates
     decisions = [
-        dict(path=entry["path"], fingerprint=entry["fingerprint"], action="delete")
+        dict(path=entry["path"], fingerprint=entry["fingerprint"],
+             action="keep" if entry["path"] == sys.argv[4] else "delete")
         for entry in candidates
     ]
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=decisions)
@@ -99,7 +100,7 @@ RUBY
 build_bundle invalid-zone
 frame invalid-zone
 record 1 b-invalid-zone root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/invalid-zone.frame"
-grep -F 'symlink validation failed' "$out/b-invalid-zone.stdout"
+grep -qF 'symlink validation failed' "$out/b-invalid-zone.stdout"
 record 0 b-original-zone root_guest b "bash -ec 'test ! -L /etc/localtime && test ! -e /etc/localtime.bak && cmp /etc/localtime /var/tmp/dotm-system-before/tzfile'"
 
 write_config() {
@@ -107,7 +108,7 @@ write_config() {
     on_a 'cat > hosts/lab.rb' <<RUBY
 use_module "builtin/system", hostname: "dotm-system-lab", timezone: "Asia/Shanghai",
   sysctl: { "vm.swappiness" => $swappiness },
-  extra_config: "vm.dirty_background_ratio = 7\n-vm.dotm_optional_missing = 1"
+  extra_config: "; optional kernel setting\nvm.dirty_background_ratio = 7\n-vm.dotm_optional_missing = 1"
 RUBY
 }
 snapshot() {
@@ -182,8 +183,27 @@ import sys
 for filename in sys.argv[1:]:
     with open(filename) as stream:
         host, = json.load(stream)["hosts"]
-        assert not host.get("changes") and not host.get("actions"), host
+        assert len(host["changes"]) == 3, host
+        assert all(item["change"] == "unchanged" and not item["diff"] for item in host["changes"]), host
+        assert not host["actions"], host
 PY
+
+record 0 b-directory-override root_guest b "bash -s -- '$override'" <<'GUEST'
+set -euo pipefail
+value=$(sysctl -n net.ipv4.conf.all.log_martians)
+printf 'net.ipv4.conf.all.log_martians = %s\n' "$((1 - value))" >> "$1"
+GUEST
+record 0 b-before-directory-key root_guest b 'sysctl -n net.ipv4.conf.all.log_martians'
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+use_module "system", hostname: "dotm-system-lab", timezone: "Asia/Shanghai",
+  sysctl: { "net.ipv4.conf" => 1 }
+RUBY
+build_bundle directory-key
+frame directory-key
+record 1 b-directory-key-rejected root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/directory-key.frame"
+grep -qF 'found directory /proc/sys/net/ipv4/conf' "$out/b-directory-key-rejected.stdout"
+record 0 b-after-directory-key root_guest b 'sysctl -n net.ipv4.conf.all.log_martians'
+cmp "$out/b-before-directory-key.stdout" "$out/b-after-directory-key.stdout"
 
 write_config 11
 build_bundle retry
@@ -191,7 +211,7 @@ frame retry
 record 0 b-invalid-value root_guest b "bash -c 'echo vm.swappiness = invalid > $override'"
 record 1 b-sysctl-failed root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/retry.frame"
 record 0 b-retry-plan root_guest b '/usr/bin/dotm plan --bundle - --json' < "$out/retry.frame"
-grep -F 'apply-system-sysctl' "$out/b-retry-plan.stdout"
+grep -qF 'apply-system-sysctl' "$out/b-retry-plan.stdout"
 record 0 b-before-retry root_guest b "stat -c %i '$dropin'"
 record 0 b-correct-value root_guest b "bash -c 'echo vm.swappiness = 29 > $override'"
 record 0 b-retried root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/retry.frame"
@@ -224,11 +244,19 @@ build_bundle withdrawal
 for role in a b; do
     frame withdrawal
     record 0 "$role-withdrawal-preview" root_guest "$role" '/usr/bin/dotm plan --bundle - --json' < "$out/withdrawal.frame"
-    frame withdrawal "$out/$role-withdrawal-preview.stdout"
-    record 0 "$role-delete" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/withdrawal.frame"
-    record 0 "$role-restore" root_guest "$role" "bash -s -- '$dropin' '$override'" <<'GUEST'
+    keep=
+    if [[ $role == a ]]; then keep=/etc/localtime; fi
+    frame withdrawal "$out/$role-withdrawal-preview.stdout" "$keep"
+    record 0 "$role-withdraw" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/withdrawal.frame"
+    record 0 "$role-restore" root_guest "$role" "bash -s -- '$dropin' '$override' '$keep'" <<'GUEST'
 set -euo pipefail
-[[ ! -e /etc/hostname && ! -e $1 && ! -e /etc/localtime && ! -L /etc/localtime ]]
+[[ ! -e /etc/hostname && ! -e $1 ]]
+if [[ -n $3 ]]; then
+    [[ $(readlink /etc/localtime) == /usr/share/zoneinfo/Asia/Shanghai ]]
+    rm /etc/localtime
+else
+    [[ ! -e /etc/localtime && ! -L /etc/localtime ]]
+fi
 install -m 0644 /etc/hostname.bak /etc/hostname
 cp -a /var/tmp/dotm-system-before/localtime /etc/localtime
 rm -f -- "$2"

@@ -58,7 +58,7 @@ fn builds_system_resources_from_host_and_feature_with_deterministic_output() {
                 r##"default_user "someone"
 use_feature "baseline"
 use_module "builtin/system", hostname: "arch-lab.example", timezone: "Asia/Shanghai",
-  sysctl: {{{sysctl}}}, extra_config: ["# tuning", "-vm.dotm_optional_key = 1"]
+  sysctl: {{{sysctl}}}, extra_config: ["# tuning", "; optional setting", "-vm.dotm_optional_key = 1"]
 "##,
             ),
         );
@@ -74,7 +74,7 @@ use_module "builtin/system", hostname: "arch-lab.example", timezone: "Asia/Shang
         assert_eq!(
             rendered(ds, SYSCTL),
             format!(
-                "{HEADER}net.ipv4.ip_forward = 1\nnet.ipv4.conf.Eth0/200.forwarding = 0\nvm.swappiness = 10\n# tuning\n-vm.dotm_optional_key = 1\n"
+                "{HEADER}net.ipv4.ip_forward = 1\nnet.ipv4.conf.Eth0/200.forwarding = 0\nvm.swappiness = 10\n# tuning\n# optional setting\n-vm.dotm_optional_key = 1\n"
             )
         );
         let link = find(ds, "symlink", "/etc/localtime");
@@ -127,6 +127,25 @@ fn each_system_setting_is_opt_in() {
 }
 
 #[test]
+fn forwarding_alias_is_applied_before_other_ipv4_settings() {
+    let root = TempDir::new().unwrap();
+    put(
+        root.path(),
+        "hosts/lab.rb",
+        r#"use_module "system", sysctl: {
+          "net.ipv4.conf.all.accept_redirects" => true, "net.ipv4.conf.all.forwarding" => true
+        }"#,
+    );
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    assert_eq!(
+        rendered(&evaluation.declarations, SYSCTL),
+        format!(
+            "{HEADER}net.ipv4.conf.all.forwarding = 1\nnet.ipv4.conf.all.accept_redirects = 1\n"
+        )
+    );
+}
+
+#[test]
 fn rejects_ambiguous_keys_and_invalid_system_values() {
     let root = TempDir::new().unwrap();
     for (args, reason) in [
@@ -164,6 +183,14 @@ fn rejects_ambiguous_keys_and_invalid_system_values() {
         (
             "extra_config: 'kernel/hostname = another-host'",
             "kernel.hostname",
+        ),
+        (
+            "sysctl: {'net.ipv4.ip_forward' => 1, 'net/ipv4/conf/all/forwarding' => 0}",
+            "duplicate",
+        ),
+        (
+            "extra_config: 'net.ipv4.conf.all.forwarding = 1'",
+            "sysctl:",
         ),
         ("extra_config: ['not an assignment']", "extra_config"),
     ] {

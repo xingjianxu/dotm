@@ -31,7 +31,7 @@ use_module "builtin/system", hostname: "arch-lab",
 
 点号和斜杠分隔遵从 systemd 规则。例如 `net.ipv4.conf.eth0/200.forwarding` 与 `net/ipv4/conf/eth0.200/forwarding` 指向同一内核参数。模块拒绝等价写法、大小写变体和 String/Symbol 重名。逃生舱的赋值键也参与冲突检查，范围限于字面名称和赋值。使用 `hostname:` 管理 `kernel.hostname`。布尔值输出为 `1` 或 `0`，字符串保留内部空白。含控制字符的内容会在构建时被拒绝，允许行内制表符。
 
-结构化赋值按路径排序，`net.ipv4.ip_forward` 先于其他结构化项。逃生舱保留行顺序。内核修改 IPv4 转发状态时可能重置相关参数。
+结构化赋值按路径排序。IPv4 转发键 `net.ipv4.ip_forward` 和 `net.ipv4.conf.all.forwarding` 指向同一内核设置，二选一并通过 `sysctl:` 声明。该键先于其他结构化项，因为内核修改转发状态时可能重置相关参数。逃生舱保留行顺序，分号注释转为 `#` 注释。
 <!-- #endregion params -->
 
 ## 受管资源与生效机制
@@ -51,7 +51,7 @@ use_module "builtin/system", hostname: "arch-lab",
 <!-- #region validation -->
 - 构建期校验主机名、sysctl 文本及键冲突和时区名称。时区链接发布前，在目标机检查暂存链接指向带有 `TZif` 文件头的普通文件。缺少对应时区数据时，原链接或文件保持原状。
 - 主机名文件内容变化后，`hostnamectl --transient hostname ""` 让 systemd 从静态配置刷新运行中的主机名。若使用 `systemd.hostname=` 内核命令行参数，应同时核对重启后的名称。
-- sysctl drop-in 内容变化后，以 `systemd-sysctl --strict` 按模块声明的键限制加载范围。运行时与启动时均遵从 sysctl.d 文件顺序。内核在运行时检查参数和值，失败的动作可重试。检查失败时已写入的配置及其他成功写入的内核值可能保留。
+- sysctl drop-in 内容变化后，以 `systemd-sysctl --strict` 按模块声明的键限制加载范围。指向 sysctl 目录的键会在加载前被拒绝。运行时与启动时均遵从 sysctl.d 文件顺序。内核在运行时检查参数和值，失败的动作可重试。检查失败时已写入的配置及其他成功写入的内核值可能保留。
 - 预览只读取实机状态。首次接管相同内容或仅权限变化时沿用 dotm 的动作规则。若只发生运行时漂移，可手动重新加载对应配置。
 <!-- #endregion validation -->
 

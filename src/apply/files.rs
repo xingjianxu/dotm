@@ -140,7 +140,7 @@ fn check_resource(
         }
     }
     if desired.validate.is_some() {
-        actions::check_validation_privilege(desired.user.as_ref())?;
+        actions::check_validation_privilege(desired.user.as_ref(), desired.kind.kind())?;
     }
     Ok(())
 }
@@ -1112,6 +1112,7 @@ fn replace<'a>(
         actions::run_validation(
             command,
             &staged_path,
+            directory,
             kind.kind(),
             user,
             matches!(kind, DesiredKind::Sensitive(_)),
