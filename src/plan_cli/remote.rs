@@ -607,6 +607,61 @@ fn write_text(
     if !showed_plan && let Some(stage) = result["pam_login"].as_str() {
         writeln!(stdout, "{stage}")?;
     }
+    for account in result["accounts"].as_array().into_iter().flatten() {
+        let Some(name) = account["name"].as_str() else {
+            continue;
+        };
+        let created = account["creation_result"] == "completed";
+        let updated = account["update_result"] == "completed";
+        let preview = !showed_plan
+            && account["creation_result"].is_null()
+            && account["update_result"].is_null();
+        let create = account["create"] == true;
+        if created {
+            writeln!(stdout, "Account {name}: created")?;
+        } else if account["creation_result"] == "failed" {
+            writeln!(stdout, "Account {name}: creation failed")?;
+        }
+        if updated {
+            writeln!(stdout, "Account {name}: updated")?;
+        } else if account["update_result"] == "failed" {
+            writeln!(stdout, "Account {name}: update failed")?;
+        }
+        if preview {
+            let status = if create { "create" } else { "reuse" };
+            writeln!(stdout, "Account {name}: {status}")?;
+        }
+        for row in account["attributes"].as_array().into_iter().flatten() {
+            let Some(attribute) = row["attribute"].as_str() else {
+                continue;
+            };
+            let needs_change = row["needs_change"] == true;
+            if preview
+                || (needs_change && super::account_attribute_completed(attribute, created, updated))
+            {
+                super::write_account_attribute(
+                    stdout,
+                    attribute,
+                    &row["before"],
+                    &row["after"],
+                    needs_change,
+                    preview && create,
+                )?;
+            }
+        }
+        let linger = &account["linger"];
+        if let Some(after) = linger["after"].as_bool() {
+            if linger["result"] == "completed" {
+                writeln!(stdout, "Account {name}: set linger to {after}")?;
+            } else if preview {
+                if let Some(before) = linger["before"].as_bool() {
+                    writeln!(stdout, "  linger: {before} -> {after}")?;
+                } else {
+                    writeln!(stdout, "  linger after creation: {after}")?;
+                }
+            }
+        }
+    }
     for shell in result["login_shells"].as_array().into_iter().flatten() {
         if showed_plan && shell["result"] != "completed" {
             continue;
@@ -762,4 +817,38 @@ fn write_text(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn account_text_redacts_passwords_for_remote_preview_and_apply() {
+    let hash = "$6$fixture$synthetic-remote-password-hash";
+    let mut report = serde_json::json!({
+        "status": "complete",
+        "accounts": [{
+            "name": "alice",
+            "create": true,
+            "attributes": [
+                {"attribute": "comment", "before": null, "after": "Alice", "needs_change": true},
+                {"attribute": "password", "before": hash, "after": hash, "needs_change": true},
+            ],
+        }],
+    });
+    let mut preview = Vec::new();
+    write_text(&mut preview, "lab", &report, false).unwrap();
+    let preview = String::from_utf8(preview).unwrap();
+    assert!(preview.contains("Account alice: create"));
+    assert!(preview.contains("password after creation: update (redacted)"));
+    assert!(!preview.contains(hash));
+
+    report["accounts"][0]["creation_result"] = "completed".into();
+    report["accounts"][0]["update_result"] = "completed".into();
+    let mut applied = Vec::new();
+    write_text(&mut applied, "lab", &report, true).unwrap();
+    let applied = String::from_utf8(applied).unwrap();
+    assert!(applied.contains("Account alice: created"));
+    assert!(applied.contains("Account alice: updated"));
+    assert!(applied.contains("comment: null -> \"Alice\""));
+    assert!(applied.contains("password: update (redacted)"));
+    assert!(!applied.contains(hash));
 }

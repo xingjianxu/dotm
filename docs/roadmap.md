@@ -55,6 +55,7 @@
 | [#142 提供统一端口表 DSL、跨主机 ports.rb、内置模块默认联动与 dotm ports 命令](https://github.com/xingjianxu/dotm/issues/142) | 无 |
 | [#149 新增 dotm ports get 命令供外部读取单端口配置值](https://github.com/xingjianxu/dotm/issues/149) | [#142](https://github.com/xingjianxu/dotm/issues/142) |
 | [#153 提供组合 Fish 与现代命令行工具的 shell 内置 feature](https://github.com/xingjianxu/dotm/issues/153) | [#136](https://github.com/xingjianxu/dotm/issues/136)、[#152](https://github.com/xingjianxu/dotm/issues/152) |
+| [#156 扩展账号原语并内置 system/users 管理 Linux 用户信息](https://github.com/xingjianxu/dotm/issues/156) | [#15](https://github.com/xingjianxu/dotm/issues/15)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#152](https://github.com/xingjianxu/dotm/issues/152) |
 
 ## Arch 系统资源
 
