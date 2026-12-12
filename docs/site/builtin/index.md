@@ -1,6 +1,15 @@
 <script setup>
 const builtinModules = [
   {
+    name: 'dev/codex',
+    link: '/builtin/modules/dev/codex.html',
+    scope: 'user',
+    pkg: 'openai-codex、python',
+    pkgSource: 'official',
+    summary: '按用户管理 Codex CLI 访问权限，在同一会话目录中切换 API key 和 ChatGPT 登录。',
+    targets: '~/.codex/config.toml · ~/.codex/dotm/',
+  },
+  {
     name: 'dev/git',
     link: '/builtin/modules/dev/git.html',
     scope: 'user',

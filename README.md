@@ -6,11 +6,13 @@ dotm 用 Ruby 声明多台 Arch Linux 主机的软件和配置。把 Git 等独�
 
 dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账号、systemd 服务和定时器、环境变量及 age 加密的敏感配置。
 
+用统一端口表让服务、防火墙和跨主机客户端引用同一个端口名。部署前运行 `dotm ports --host lab` 可离线查看生效值、占用状态和声明来源，发现同一主机上的端口冲突。[端口表 DSL](docs/spec/declarations.md#ports)
+
 使用 `use_module "@/git", editor: "nvim"` 启用配置单元。多处引用同一个 module 时，dotm 为每台主机上的每个目标用户合并参数。[Module 规则和示例](docs/spec/declarations.md#modules)
 
 `use_module "network/ssh"` 引用内置模块，`use_module "@/network/ssh"` 引用工作区模块。[内置定义解析规则](docs/spec/declarations.md#builtin)
 
-内置模块文档 · [`dev/git`](docs/spec/dev/git.md) · [`network/caddy`](docs/spec/network/caddy.md) · [`network/dnsmasq`](docs/spec/network/dnsmasq.md) · [`network/easytier`](docs/spec/network/easytier.md) · [`network/fail2ban`](docs/spec/network/fail2ban.md) · [`network/nftables`](docs/spec/network/nftables.md) · [`network/smbd`](docs/spec/network/smbd.md) · [`network/ssh`](docs/spec/network/ssh.md) · [`network/sshd`](docs/spec/network/sshd.md) · [`network/xray`](docs/spec/network/xray.md) · [`package-manager/arch`](docs/spec/package-manager/arch.md) · [`shell/fish`](docs/spec/shell/fish.md) · [`system/base`](docs/spec/system/base.md) · [`system/sudo`](docs/spec/system/sudo.md) · [`systemd/journald`](docs/spec/systemd/journald.md) · [`systemd/timesyncd`](docs/spec/systemd/timesyncd.md)。 [内置目录与升级说明](https://xingjianxu.github.io/dotm/builtin/#升级现有模块调用)
+内置模块文档 · [`dev/codex`](docs/spec/dev/codex.md) · [`dev/git`](docs/spec/dev/git.md) · [`network/caddy`](docs/spec/network/caddy.md) · [`network/dnsmasq`](docs/spec/network/dnsmasq.md) · [`network/easytier`](docs/spec/network/easytier.md) · [`network/fail2ban`](docs/spec/network/fail2ban.md) · [`network/nftables`](docs/spec/network/nftables.md) · [`network/smbd`](docs/spec/network/smbd.md) · [`network/ssh`](docs/spec/network/ssh.md) · [`network/sshd`](docs/spec/network/sshd.md) · [`network/xray`](docs/spec/network/xray.md) · [`package-manager/arch`](docs/spec/package-manager/arch.md) · [`shell/fish`](docs/spec/shell/fish.md) · [`system/base`](docs/spec/system/base.md) · [`system/sudo`](docs/spec/system/sudo.md) · [`systemd/journald`](docs/spec/systemd/journald.md) · [`systemd/timesyncd`](docs/spec/systemd/timesyncd.md)。 [内置目录与升级说明](https://xingjianxu.github.io/dotm/builtin/#升级现有模块调用)
 
 ## 为 Agent 安装 dotm 使用 Skill
 
