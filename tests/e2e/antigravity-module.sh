@@ -62,7 +62,10 @@ for guest in a b; do
     [[ $guest != a ]] || logical=control
     record 0 "setup-$guest" remote "admin-$guest" "sudo -n bash -s -- '$logical'" <<'GUEST'
 set -euo pipefail
-! command -v agy
+if command -v agy >/dev/null; then
+    printf '%s\n' 'Expected a fresh target without agy' >&2
+    exit 1
+fi
 dotm config set host "$1"
 dotm config set aur_user labadmin
 useradd -m -U agyfixture
@@ -103,7 +106,7 @@ record 0 remote-skip-plan on_a 'dotm plan --host lab --json'
 packages remote-skip-plan complete ''
 record 0 remote-skip-apply on_a 'dotm apply --host lab --sudo --json'
 packages remote-skip-apply succeeded ''
-record 0 target-only remote b '! command -v agy && ! command -v paru && ! command -v ruby && ! findmnt -rn -t 9p,virtiofs'
+record 0 target-only remote b "test ! -e '$workspace' && ! command -v agy && ! command -v paru && ! command -v ruby && ! findmnt -rn -t 9p,virtiofs"
 
 for guest in a b; do
     record 0 "home-after-$guest" snapshot "$guest"
