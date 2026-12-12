@@ -481,13 +481,17 @@ module Dotm
   end
 
   class TemplateContext
-    RESERVED_LOCALS = %i[host_id target_user params param_provided? validate secret concat json_content binding].freeze
+    RESERVED_LOCALS = %i[host_id target_user params param_provided? port validate secret concat json_content binding].freeze
 
     def initialize(context, locals)
       @context = context
       @template_binding = capture_binding
       define = ::Kernel.instance_method(:define_singleton_method)
       locals.each do |key, value|
+        if key == :port
+          @template_binding.local_variable_set(key, value)
+          next
+        end
         unless Symbol === key && !RESERVED_LOCALS.include?(key)
           raise EvaluationError, "invalid template local name #{key.inspect}"
         end
@@ -499,6 +503,12 @@ module Dotm
     def target_user = @context.target_user
     def params = @context.params
     def param_provided?(name) = @context.param_provided?(name)
+    def port(name = Context::UNSET, host: Context::UNSET)
+      if Context::UNSET.equal?(name) && Context::UNSET.equal?(host) && @template_binding.local_variable_defined?(:port)
+        return @template_binding.local_variable_get(:port)
+      end
+      @context.port(name, host: host)
+    end
     def validate = @context.validate
     def secret(name, scope: nil, format: :raw) = @context.secret(name, scope: scope, format: format)
     def concat(*values) = @context.concat(*values)
@@ -508,6 +518,274 @@ module Dotm
 
     def capture_binding
       binding
+    end
+  end
+
+  class PortRegistry
+    Declaration = Data.define(:kind, :value, :site)
+    PORT_NUMBERS = 1..65535
+
+    def initialize(evaluation)
+      @evaluation = evaluation
+      @global = {}
+      @hosts = Hash.new { |hosts, host| hosts[host] = {} }
+      @catalog_closed = false
+      @overrides = {}
+      @candidate_overrides = {}
+      @candidates = {}
+      @defaults = {}
+      @bindings = {}
+      @claims = Hash.new { |claims, name| claims[name] = {} }
+      @reads = {}
+    end
+
+    def self.validate_host(host)
+      unless String === host && !host.empty? && !host.include?("/") &&
+          !host.include?("\0") && ![".", ".."].include?(host)
+        raise EvaluationError, "invalid port host name: #{host.inspect}"
+      end
+    end
+
+    def read(name, site, host: Context::UNSET)
+      validate_name(name, site)
+      unless Context::UNSET.equal?(host)
+        self.class.validate_host(host)
+        if host != @evaluation.host
+          declaration = catalog_override(name, host)
+          unless declaration
+            raise EvaluationError, "#{location(site)}: port #{name.inspect} for host #{host.inspect} must be defined in ports.rb"
+          end
+          return declaration.value.dup
+        end
+      end
+
+      declaration = @bindings[name] || override_for(name) || @candidate_overrides[name] || @defaults[name] || @candidates[name]
+      raise EvaluationError, "#{location(site)}: port #{name.inspect} is not registered" unless declaration
+
+      value = declaration.value
+      check_frozen(name, value, site)
+      @reads[name] ||= [value, site]
+      Range === value ? value.to_a : value.dup
+    end
+
+    def close_catalog!
+      @catalog_closed = true
+    end
+
+    def ensure_catalog_open!
+      raise EvaluationError, "ports.rb catalog is closed" if @catalog_closed
+    end
+
+    def override(name, value, site, catalog: false, host: nil)
+      ensure_catalog_open! if catalog
+      declaration = normalize(name, :override, value, site)
+      layer = catalog ? (host ? @hosts[host] : @global) : @overrides
+      previous = layer[name]
+      check_frozen(name, declaration.value, site) unless catalog
+      if previous && !same_ports?(previous.value, declaration.value)
+        conflict(name, "override", previous, declaration)
+      end
+      unless catalog
+        binding = @bindings[name]
+        check_override(name, binding, declaration) if binding
+      end
+      layer[name] ||= declaration
+      declaration.value.dup
+    end
+
+    def candidate(name, kind, value, site)
+      candidates = kind == :override ? @candidate_overrides : @candidates
+      candidates[name] ||= normalize(name, kind, value, site)
+    rescue EvaluationError
+      nil
+    end
+
+    def register(name, kind, value, shared, site)
+      declaration = normalize(name, kind, value, site)
+      override = override_for(name)
+      binding = @bindings[name]
+      if kind == :default
+        previous = @defaults[name]
+        if !override && previous && !same_ports?(previous.value, declaration.value)
+          conflict(name, "default", previous, declaration)
+        end
+        resolved = binding || override || declaration
+        check_frozen(name, resolved.value, site)
+        @defaults[name] ||= declaration
+      else
+        check_override(name, declaration, override) if override
+        if binding && (!same_ports?(binding.value, declaration.value) ||
+            (binding.kind != kind && [binding.kind, kind].include?(:reserve)))
+          conflict(name, "#{kind} and #{binding.kind}", binding, declaration)
+        end
+        check_frozen(name, declaration.value, site)
+        @bindings[name] = declaration if !binding || (kind == :fixed && binding.kind == :claim)
+        resolved = declaration
+      end
+      @claims[name][site] = @claims[name].fetch(site, true) && shared
+      @reads[name] ||= [resolved.value, site]
+      resolved.value.dup
+    end
+
+    def finalize!(check_conflicts: true)
+      definitions = @global.merge(@hosts.fetch(@evaluation.host, {})).merge(@overrides)
+      if check_conflicts
+        @reads.each do |name, (value, site)|
+          actual = @bindings[name] || definitions[name] || @defaults[name]
+          unless actual
+            candidate = @candidate_overrides[name] || @candidates.fetch(name)
+            raise EvaluationError, "port #{name.inspect} first read at #{location(site)} as #{value.inspect}, but its declaration at #{location(candidate.site)} did not execute"
+          end
+          check_frozen(name, actual.value, actual.site)
+        end
+      end
+      occupied = {}
+      (definitions.keys | @claims.keys).sort.map do |name|
+        claims = @claims.fetch(name, {})
+        declaration = @bindings[name] || definitions[name] || @defaults.fetch(name)
+        status = case @bindings[name]&.kind
+        when :fixed then "fixed"
+        when :reserve then "reserved"
+        else claims.empty? ? "defined" : "active"
+        end
+        shared = !claims.empty? && claims.values.all?
+        if check_conflicts && !claims.empty?
+          numbers(declaration.value).each do |number|
+            previous = occupied[number]
+            if previous && !(previous[1] && shared)
+              other, _, site = previous
+              raise EvaluationError, "port #{number} conflict: #{other.inspect} at #{location(site)} and #{name.inspect} at #{location(declaration.site)}"
+            end
+            occupied[number] ||= [name, shared, declaration.site]
+          end
+        end
+        {
+          name: name.to_s, status: status, value: export_value(declaration.value),
+          shared: shared, source: declaration.site, claims: claims.keys.sort_by { |site| site.values_at(:path, :line) }
+        }
+      end
+    end
+
+    private
+
+    def catalog_override(name, host)
+      @hosts.fetch(host, nil)&.[](name) || @global[name]
+    end
+
+    def override_for(name)
+      @overrides[name] || catalog_override(name, @evaluation.host)
+    end
+
+    def validate_name(name, site)
+      unless Symbol === name && /\A[a-z][a-z0-9_]{0,63}\z/.match?(name.to_s)
+        raise EvaluationError, "#{location(site)}: invalid port name #{name.inspect}; expected a lowercase Symbol of 1 to 64 characters"
+      end
+    end
+
+    def normalize(name, kind, value, site)
+      validate_name(name, site)
+      if kind == :reserve && Range === value
+        first = value.begin
+        last = value.end
+        if Integer === first && Integer === last
+          last -= 1 if value.exclude_end?
+          return Declaration.new(kind, first..last, site) if first <= last && port_number?(first) && port_number?(last)
+        end
+      elsif Array === value
+        return Declaration.new(kind, value.uniq.sort, site) if !value.empty? && value.all? { |port| port_number?(port) }
+      elsif port_number?(value)
+        return Declaration.new(kind, value, site)
+      end
+      allowed = "an integer or a nonempty array of integers"
+      allowed += " or a bounded nonempty integer range" if kind == :reserve
+      raise EvaluationError, "#{location(site)}: port #{name.inspect} #{kind} requires #{allowed} in 1..65535"
+    end
+
+    def port_number?(value)
+      Integer === value && PORT_NUMBERS.cover?(value)
+    end
+
+    def numbers(value)
+      Integer === value ? [value] : value
+    end
+
+    def same_ports?(left, right)
+      left == right || numbers(left).to_a == numbers(right).to_a
+    end
+
+    def check_override(name, binding, override)
+      if binding.kind == :reserve || !same_ports?(binding.value, override.value)
+        conflict(name, "#{binding.kind} and override", binding, override)
+      end
+    end
+
+    def check_frozen(name, value, site)
+      read = @reads[name]
+      if read && !same_ports?(read[0], value)
+        raise EvaluationError, "#{location(site)}: port #{name.inspect} is frozen at #{read[0].inspect} by its first read at #{location(read[1])}; cannot change it to #{value.inspect}"
+      end
+    end
+
+    def conflict(name, kind, left, right)
+      raise EvaluationError, "port #{name.inspect} #{kind} conflict: #{left.value.inspect} at #{location(left.site)} and #{right.value.inspect} at #{location(right.site)}"
+    end
+
+    def location(site)
+      @evaluation.format_location(site)
+    end
+
+    def export_value(value)
+      case value
+      when Integer then {kind: "single", port: value}
+      when Array then {kind: "list", ports: value}
+      when Range then {kind: "range", start: value.begin, end: value.end}
+      end
+    end
+  end
+
+  class PortsBlock
+    def self.apply(receiver, overrides, block)
+      if overrides.empty? == block.nil?
+        raise EvaluationError, "ports requires keyword overrides or a block"
+      end
+
+      block ? receiver.instance_eval(&block) : receiver.ports(**overrides)
+    end
+
+    def initialize(evaluation, catalog: false, host: nil)
+      @evaluation = evaluation
+      @catalog = catalog
+      @host = host
+    end
+
+    def port(name, value)
+      @evaluation.ports.override(name, value, @evaluation.source_location, catalog: @catalog, host: @host)
+    end
+
+    def ports(**overrides, &block)
+      raise EvaluationError, "ports in a ports block requires keyword overrides" if overrides.empty? || block
+
+      overrides.each { |name, value| port(name, value) }
+    end
+  end
+
+  class PortsCatalog < PortsBlock
+    def initialize(evaluation, host = nil)
+      super(evaluation, catalog: true, host: host)
+    end
+
+    def ports(**overrides, &block)
+      @evaluation.ports.ensure_catalog_open!
+      PortsBlock.apply(PortsBlock.new(@evaluation, catalog: true, host: @host), overrides, block)
+    end
+
+    def for_host(host, &block)
+      @evaluation.ports.ensure_catalog_open!
+      raise EvaluationError, "for_host cannot be nested in ports.rb" if @host
+      raise EvaluationError, "for_host requires a block" unless block
+
+      PortRegistry.validate_host(host)
+      PortsCatalog.new(@evaluation, host).instance_eval(&block)
     end
   end
 
@@ -660,7 +938,7 @@ module Dotm
     INPUT_CLASSES = [IO.singleton_class, File, File.singleton_class, FileTest, FileTest.singleton_class,
       File::Stat, File::Stat.singleton_class, Dir, Dir.singleton_class, Process.singleton_class].freeze
 
-    attr_reader :host, :workspace, :modules
+    attr_reader :host, :workspace, :modules, :ports
 
     def initialize(host, entry_path, missing_entry_path, mode, builtin_root, feature = nil, user = nil)
       @host = host
@@ -675,6 +953,7 @@ module Dotm
       @builtin_index = @builtin_root ? JSON.parse(File.binread(File.join(@builtin_root, "index.json"))) : {}
       @builtin_definitions = {}
       @modules = Modules.new(self)
+      @ports = PortRegistry.new(self)
       @inspect_imports = mode == "import"
       @workspace = Dir.pwd
       @declarations = []
@@ -686,8 +965,15 @@ module Dotm
     end
 
     def run
+      port_entries = nil
       reusable = track_external_inputs do
+        if present?("ports.rb")
+          source = read("ports.rb").dup.force_encoding(Encoding::UTF_8)
+          PortsCatalog.new(self).instance_eval(source, "ports.rb", 1)
+        end
+        ports.close_catalog!
         if @initial_calls.empty?
+          precollect_ports
           Context.new(self, @entry, @initial_calls, @initial_user).evaluate
         else
           analysis = unit_analysis(@entry, "feature")
@@ -697,11 +983,13 @@ module Dotm
           Context.new(self, @entry, @initial_calls, resolved_user, {}, unit_scope: analysis[:scope]).evaluate
         end
         modules.evaluate
+        port_entries = ports.finalize!(check_conflicts: !@inspect_imports)
       end
       {
         host: host,
         default_user: default_user,
         declarations: @declarations,
+        ports: port_entries,
         active_features: @active_features.keys,
         workspace_module_entries: @inspect_imports ? @unit_entries.values.filter_map { |entry|
           entry.path if entry.path.start_with?("modules/")
@@ -725,7 +1013,7 @@ module Dotm
       @reusable = false
     end
 
-    def feature_entry(request)
+    def feature_entry(request, activate: true)
       explicit = String === request && request.start_with?("builtin/")
       name = explicit ? request.delete_prefix("builtin/") : request
       unless String === name && !name.empty? && !name.include?("/") &&
@@ -734,14 +1022,14 @@ module Dotm
       end
 
       key = ["features", request.dup.freeze]
-      entry = @unit_entries[key] ||= begin
+      entry = (@port_scan_entries || @unit_entries)[key] ||= begin
         resources = "features/#{name}"
         candidates = entry_paths(resources, "feature")
         local = workspace_entry(name, resources, "feature", candidates) unless explicit
         local || builtin_entry(name, resources, "feature", explicit ? request : name,
           workspace_paths: explicit ? [] : candidates)
       end
-      @active_features[entry.name] = true
+      @active_features[entry.name] = true if activate
       entry
     end
 
@@ -756,7 +1044,7 @@ module Dotm
       end
 
       key = ["modules", request.dup.freeze]
-      @unit_entries[key] ||= begin
+      (@port_scan_entries || @unit_entries)[key] ||= begin
         resources = "modules/#{name}"
         candidates = entry_paths(resources, "module")
         if local
@@ -791,7 +1079,7 @@ module Dotm
     def builtin_entry(name, resources, kind, request, workspace_paths: [])
       entry = "builtin/#{resources}/#{kind}.rb"
       digest = @builtin_index[entry]
-      @builtin_definitions[entry] = digest
+      @builtin_definitions[entry] = digest if digest || !@port_scan_entries
       if digest
         return Entry.new(entry, "builtin/#{resources}", "builtin/#{name}".freeze, true)
       end
@@ -826,7 +1114,7 @@ module Dotm
       File.lstat(File.join(@workspace, path))
       true
     rescue Errno::ENOENT, Errno::ENOTDIR
-      @missing_paths[path] = true
+      @missing_paths[path] = true unless @port_scan_entries
       false
     rescue SystemCallError => error
       raise EvaluationError, "cannot check #{path}: #{error.message}"
@@ -921,6 +1209,13 @@ module Dotm
       "#{site[:path]}:#{site[:line]}"
     end
 
+    def source_location(builtin_resources: nil)
+      location = caller_locations.find { |frame| frame.path != __FILE__ }
+      site = {path: logical_path(location.path), line: location.lineno}
+      site[:builtin] = true if builtin_resources && site[:path].start_with?("#{builtin_resources}/")
+      site
+    end
+
     def unit_analysis(entry, kind, site = nil, feature_calls: [])
       key = [entry.builtin, entry.path]
       @unit_analyses[key] ||= analyze_unit(entry, kind)
@@ -955,9 +1250,101 @@ module Dotm
 
     private
 
+    def precollect_ports
+      @port_scan_entries = {}
+      precollect_host_ports(@entry.path, {})
+    ensure
+      @port_scan_entries = nil
+    end
+
+    def precollect_host_ports(name, seen)
+      begin
+        path = workspace_path(name)
+        return if seen[path]
+
+        seen[path] = true
+        source = read(path).dup.force_encoding(Encoding::UTF_8)
+        ast = parse_ruby(source, path)
+      rescue EvaluationError, SyntaxError
+        return
+      end
+      return unless ast
+
+      ast[1].each do |statement|
+        statement = statement[2] if statement[0] == :assign
+        call = statement[0] == :method_add_block ? statement[1] : statement
+        identifier, args = top_level_call(call)
+        next unless identifier
+
+        site = {path: path, line: identifier[2][0]}
+        case identifier[1]
+        when "port", "ports"
+          precollect_port_override(source, statement, identifier, args, site)
+        when "include_file", "use_module", "use_feature"
+          next if statement[0] == :method_add_block
+
+          name = optional_literal_name(source, positional_arguments(args).first)
+          next unless name
+
+          if identifier[1] == "include_file"
+            precollect_host_ports(name, seen)
+          else
+            precollect_unit_ports(identifier[1], name, seen)
+          end
+        end
+      end
+    end
+
+    def precollect_unit_ports(call, name, seen)
+      key = [call, name]
+      return if seen[key]
+
+      seen[key] = true
+      begin
+        kind = call.delete_prefix("use_")
+        entry = kind == "module" ? module_entry(name) : feature_entry(name, activate: false)
+        analysis = unit_analysis(entry, kind)
+      rescue EvaluationError, SyntaxError
+        return
+      end
+      analysis[:port_dependencies].each do |child_call, child_name|
+        precollect_unit_ports(child_call, child_name, seen)
+      end
+    end
+
+    def precollect_port_override(source, statement, identifier, args, site)
+      arguments = positional_arguments(args)
+      if statement[0] == :method_add_block
+        return unless identifier[1] == "ports" && arguments.empty? && args.nil?
+
+        block = statement[2]
+        body = block[0] == :do_block ? block[2][1] : block[2]
+        body.each do |item|
+          nested, nested_args = top_level_call(item)
+          next unless nested && ["port", "ports"].include?(nested[1])
+
+          precollect_port_override(source, item, nested, nested_args, site.merge(line: nested[2][0]))
+        end
+      elsif identifier[1] == "port" && arguments.length == 2
+        name, value = arguments.map { |argument| port_literal(source, argument) }
+        ports.candidate(name, :override, value, site) unless name.nil? || value.nil?
+      elsif identifier[1] == "ports" && arguments.length == 1
+        literal_keywords(source, arguments.first).each do |name, node|
+          value = port_literal(source, node)
+          ports.candidate(name, :override, value, site) unless value.nil?
+        end
+      end
+    end
+
+    def parse_ruby(source, path)
+      Ripper.sexp(source, path)
+    rescue ArgumentError => error
+      raise EvaluationError, "#{path}: #{error.message}"
+    end
+
     def analyze_unit(entry, kind)
       source = read(entry.path, builtin_resources: (entry.resources if entry.builtin)).dup.force_encoding(Encoding::UTF_8)
-      ast = Ripper.sexp(source, entry.path)
+      ast = parse_ruby(source, entry.path)
       unless ast
         RubyVM::InstructionSequence.compile(source, entry.path)
         raise EvaluationError, "#{entry.path}: invalid Ruby #{kind} syntax"
@@ -1002,11 +1389,99 @@ module Dotm
         end
       end
 
-      check_unit_calls(ast, entry.path, kind, direct_modules.map(&:first), scope_position)
+      module_positions = direct_modules.map(&:first)
+      port_dependencies = []
+      each_unit_node(ast) do |node|
+        check_unit_call(node, entry.path, kind, module_positions, scope_position)
+        identifier, args = top_level_call(node)
+        case identifier&.[](1)
+        when "port"
+          collect_unit_port(source, entry, identifier, args)
+        when "use_feature", "use_module"
+          name = optional_literal_name(source, positional_arguments(args).first)
+          port_dependencies << [identifier[1], name] if name
+        end
+      end
       {
         scope: unit_scope,
+        port_dependencies: port_dependencies,
         dependencies: direct_modules.map { |(line, _), name| [line, name] }
       }
+    end
+
+    def each_unit_node(node, &block)
+      return unless Array === node
+
+      yield node
+      node.each { |child| each_unit_node(child, &block) }
+    end
+
+    def collect_unit_port(source, entry, identifier, args)
+      arguments = positional_arguments(args)
+      return unless arguments.length == 2
+
+      name = port_literal(source, arguments.first)
+      keywords = literal_keywords(source, arguments.last)
+      modes = keywords.keys - [:shared]
+      return unless Symbol === name && modes.length == 1 && %i[default fixed reserve].include?(modes.first)
+
+      mode = modes.first
+      value = port_literal(source, keywords[mode])
+      return if value.nil?
+
+      site = {path: entry.path, line: identifier[2][0]}
+      site[:builtin] = true if entry.builtin
+      ports.candidate(name, mode, value, site)
+    end
+
+    def positional_arguments(args)
+      Array === args && args[0] == :args_add_block && Array === args[1] && args[2] == false ? args[1] : []
+    end
+
+    def literal_keywords(source, node)
+      return {} unless Array === node && node[0] == :bare_assoc_hash
+      return {} if node[1].any? { |entry| entry[0] == :assoc_splat }
+
+      node[1].each_with_object({}) do |entry, keywords|
+        next unless entry[0] == :assoc_new
+
+        key = entry[1]
+        name = key[0] == :@label ? key[1].delete_suffix(":").to_sym : port_literal(source, key)
+        keywords[name] = entry[2] unless name.nil?
+      end
+    end
+
+    def optional_literal_name(source, node)
+      literal_name(source, node)
+    rescue EvaluationError
+      nil
+    end
+
+    def port_literal(source, node)
+      return unless Array === node
+
+      case node[0]
+      when :@int
+        Integer(node[1], 0)
+      when :symbol_literal
+        node[1][1][1].to_sym
+      when :dyna_symbol
+        optional_literal_name(source, [:string_literal, node[1]])&.to_sym
+      when :string_literal, :string_concat
+        optional_literal_name(source, node)
+      when :paren
+        port_literal(source, node[1].first) if node[1]&.length == 1
+      when :unary
+        value = port_literal(source, node[2])
+        -value if node[1] == :-@ && Integer === value
+      when :array
+        values = (node[1] || []).map { |item| port_literal(source, item) }
+        values unless values.any?(&:nil?)
+      when :dot2, :dot3
+        first = port_literal(source, node[1])
+        last = port_literal(source, node[2])
+        Range.new(first, last, node[0] == :dot3) if Integer === first && Integer === last
+      end
     end
 
     def top_level_call(statement)
@@ -1078,9 +1553,7 @@ module Dotm
       eval(tokens[(first - 1)..(last + 1)].map { |part| part[2] }.join, TOPLEVEL_BINDING)
     end
 
-    def check_unit_calls(node, path, kind, allowed_modules, allowed_scope)
-      return unless Array === node
-
+    def check_unit_call(node, path, kind, allowed_modules, allowed_scope)
       identifier = case node[0]
       when :command, :fcall, :vcall then node[1]
       when :command_call, :call then node[3] if self_receiver?(node[1])
@@ -1092,7 +1565,6 @@ module Dotm
           raise EvaluationError, "#{path}:#{identifier[2][0]}: scope must be a top-level call in a #{kind} entry"
         end
       end
-      node.each { |child| check_unit_calls(child, path, kind, allowed_modules, allowed_scope) }
     end
 
     def track_external_inputs
@@ -1121,6 +1593,7 @@ module Dotm
     def target_user = @context.target_user
     def params = @context.params
     def param_provided?(name) = @context.param_provided?(name)
+    def port(name, host: Context::UNSET) = @context.port(name, host: host)
     def validate = @context.validate
     def default(value) = @context.default(value)
     def force(value) = @context.force(value)
@@ -1813,6 +2286,40 @@ module Dotm
       @evaluation.host
     end
 
+    def port(name, value = UNSET, default: UNSET, fixed: UNSET, reserve: UNSET, claim: UNSET, host: UNSET, shared: UNSET)
+      modes = {override: value, default: default, fixed: fixed, reserve: reserve, claim: claim, host: host}
+      modes.delete_if { |_, option| UNSET.equal?(option) }
+      if modes.length > 1
+        raise EvaluationError, "port accepts only one of a value, default:, fixed:, reserve:, claim: or host:"
+      end
+
+      kind, selected = modes.first
+      unless UNSET.equal?(shared)
+        unless true.equal?(shared) || false.equal?(shared)
+          raise EvaluationError, "port shared: must be true or false"
+        end
+        unless %i[default fixed claim].include?(kind)
+          raise EvaluationError, "port shared: requires default:, fixed: or claim:"
+        end
+      end
+
+      site = source_location
+      case kind
+      when nil, :host
+        @evaluation.ports.read(name, site, host: host)
+      when :override
+        require_host_ports!
+        @evaluation.ports.override(name, selected, site)
+      else
+        @evaluation.ports.register(name, kind, selected, true.equal?(shared), site)
+      end
+    end
+
+    def ports(**overrides, &block)
+      require_host_ports!
+      PortsBlock.apply(PortsBlock.new(@evaluation), overrides, block)
+    end
+
     def target_user
       return nil if @system_override
 
@@ -2231,6 +2738,12 @@ module Dotm
 
     private
 
+    def require_host_ports!
+      unless @feature_calls.empty? && !@module_origin
+        raise EvaluationError, "port overrides are only available in host entries and ports.rb"
+      end
+    end
+
     def resolve_scope(scope, label)
       resolved = scope.nil? ? (target_user ? :user : :system) : scope
       unless resolved == :system || (resolved == :user && target_user)
@@ -2641,10 +3154,7 @@ module Dotm
     end
 
     def source_location
-      location = caller_locations.find { |frame| frame.path != __FILE__ }
-      site = {path: @evaluation.logical_path(location.path), line: location.lineno}
-      site[:builtin] = true if @entry.builtin && site[:path].start_with?("#{@entry.resources}/")
-      site
+      @evaluation.source_location(builtin_resources: (@entry.resources if @entry.builtin))
     end
 
     def source_directory

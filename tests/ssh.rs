@@ -27,6 +27,50 @@ fn run(workspace: &Path, arguments: &[&str]) -> Output {
 }
 
 #[test]
+fn sshd_uses_and_validates_the_resolved_port_list() {
+    use dotm::build::{FileData, PortValue, evaluate};
+    let root = tempfile::tempdir().unwrap();
+    let host = root.path().join("hosts/lab.rb");
+    fs::create_dir(host.parent().unwrap()).unwrap();
+    fs::write(
+        &host,
+        "port :sshd, [2222, 22, 2222]\nuse_module 'network/sshd'",
+    )
+    .unwrap();
+    let result = evaluate(root.path(), "lab").unwrap();
+    assert!(result.inputs.reusable);
+    let config = result
+        .declarations
+        .iter()
+        .find(|d| d.arguments == ["/etc/ssh/sshd_config"])
+        .unwrap();
+    let FileData::Plain { bytes } = &config.content.as_ref().unwrap().data else {
+        panic!("expected sshd config");
+    };
+    assert!(String::from_utf8_lossy(bytes).contains("\nPort 22\nPort 2222\n"));
+    assert_eq!(
+        result.ports[0].value,
+        PortValue::List {
+            ports: vec![22, 2222]
+        }
+    );
+    for (code, reason) in [
+        (
+            "port :sshd, (1..9).to_a\nuse_module 'network/sshd'",
+            "at most 8",
+        ),
+        (
+            "port :sshd, 2222\nuse_module 'network/sshd', ports: [22]",
+            "claim and override conflict",
+        ),
+    ] {
+        fs::write(&host, code).unwrap();
+        let error = evaluate(root.path(), "lab").unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+}
+
+#[test]
 fn import_reads_colon_paths_locally_without_starting_ssh() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path();

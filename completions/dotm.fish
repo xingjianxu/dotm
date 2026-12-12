@@ -167,14 +167,15 @@ complete -c dotm -n __dotm_at -a env -d 'Run with deployed environment variables
 complete -c dotm -n __dotm_at -a import -d 'Import a file, directory or symlink'
 complete -c dotm -n __dotm_at -a key -d 'Manage age identities'
 complete -c dotm -n __dotm_at -a plan -d 'Preview configuration changes'
+complete -c dotm -n __dotm_at -a ports -d 'Show resolved host ports'
 complete -c dotm -n __dotm_at -a secret -d 'Manage encrypted configuration items'
 
-complete -c dotm -n '__dotm_options; and __dotm_command build' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c dotm -n '__dotm_options; and __dotm_command build ports' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
 complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen bundle-stdin' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'
-complete -c dotm -n '__dotm_command build; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
+complete -c dotm -n '__dotm_command build ports; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
 __dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' '(__dotm_bundle_stdin)' -l bundle -d 'Select a bundle by digest or path'
 complete -c dotm -n '__dotm_command plan apply; and __dotm_seen value-of:--bundle; and not __dotm_options' -a '(__dotm_bundle_stdin)'
-complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --json' -l json -d 'Print JSON'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply ports; and not __dotm_seen --json' -l json -d 'Print JSON'
 complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --sudo bundle-stdin' -l sudo -d 'Use elevated permissions on the target'
 
 complete -c dotm -n '__dotm_at config' -a set -d 'Set a local setting'

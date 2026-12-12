@@ -23,7 +23,7 @@ use_module "network/xray",
 | --- | --- | --- | --- |
 | `role:` | `:server \| :client` | **必填** | 运行角色；普通代理与透明代理网关均使用 `:client`。 |
 | `profile:` | `:vless_reality` | `:vless_reality` | 协议方案，当前仅支持 `:vless_reality`。 |
-| `port:` | `Integer` | `443` | 服务端 VLESS 监听端口或客户端连接的远端端口；所有端口均须为 `1..65535` 整数。 |
+| `port:` | `Integer` | 服务端取 `:xray_server`，默认 `443`；客户端为 `443` | 服务端占用本机 VLESS 监听端口。客户端仅用该参数连接远端。本表所有端口均须为 `1..65535` 整数。 |
 | `listen:` | `String` | 服务端 `"0.0.0.0"`，客户端 `"127.0.0.1"` | 服务端 VLESS 或客户端 HTTP/SOCKS 的监听地址；所有 IP 字面量须可由 `IPAddr` 解析，禁止空白、控制字符、`/` 及带 `%` 的 IPv6 区域标识。 |
 | `log_level:` | `Symbol` | `:warning` | 接受 `:debug`、`:info`、`:warning`、`:error`、`:none`，序列化为 JSON 字符串。 |
 | `sniffing:` | `Boolean \| Symbol \| Array<Symbol>` | `true` | `true` 启用 `http`、`tls`、`quic` 嗅探；`false` 关闭；也可传 `:http`、`:tls`、`:quic`、`:fakedns` 中的单个 Symbol 或非空数组（按首次出现去重）。 |
@@ -40,11 +40,11 @@ use_module "network/xray",
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `socks_port:` | `Integer \| nil` | `6464` | SOCKS 入口监听端口，传 `nil` 关闭。 |
-| `http_port:` | `Integer \| nil` | `socks_port + 1`（SOCKS 关闭时为 `nil`） | HTTP 入口监听端口，传 `nil` 关闭或独立开启；当 `socks_port:` 为 `65535` 时须显式指定或传 `nil`。 |
+| `socks_port:` | `Integer \| nil` | 端口表 `:xray_socks`，默认 `6464` | SOCKS 入站端口。传 `nil` 关闭。 |
+| `http_port:` | `Integer \| nil` | SOCKS 开启时独立取 `:xray_http`，默认 `6465` | 修改 SOCKS 端口不会改变 HTTP 端口。SOCKS 关闭时省略此项也会关闭 HTTP。显式传入整数可独立开启，传 `nil` 关闭。 |
 | `socks_udp:` | `Boolean` | SOCKS 开启时为 `true` | 是否开启 SOCKS UDP；仅 SOCKS 开启时可传。 |
 | `socks_udp_ip:` | `String` | SOCKS UDP 开启时取 `listen` | 写入 SOCKS 的 UDP `ip` 字段；仅 SOCKS 与 `socks_udp: true` 同时开启时可传 IP 字面量。 |
-| `tproxy_port:` | `Integer \| nil` | `nil` | 指定端口开启 `dokodemo-door` 透明代理入口；传 `nil` 关闭。 |
+| `tproxy_port:` | `Integer \| nil` | `nil` | 指定端口开启 `dokodemo-door` 透明代理入口并占用 `:xray_tproxy`。传 `nil` 关闭。 |
 | `tproxy_listen:` | `String` | TPROXY 开启时为 `"0.0.0.0"` | TPROXY 监听 IP；仅 TPROXY 开启时可传。 |
 | `tproxy_network:` | `:tcp \| :udp \| :tcp_udp` | TPROXY 开启时为 `:tcp_udp` | 仅 TPROXY 开启时可传，分别输出 `"tcp"`、`"udp"`、`"tcp,udp"`。 |
 | `tproxy_tag:` | `String` | TPROXY 开启时为 `"all-in"` | 非空且不含空白或控制字符的字符串；仅 TPROXY 开启时可传。 |
@@ -101,6 +101,8 @@ use_module "network/xray",
 
 <!-- #region validation -->
 
+- 服务端只登记 `:xray_server`。客户端只登记实际开启的本地入站，连接远端的 `port:` 不占用本机端口。显式指定的本地端口须与端口表的生效覆写和此前读取的值一致。
+- 客户端的多个入站使用同号端口时，须先通过监听地址重叠检查。地址互不重叠时，这些入站均以 `shared: true` 登记。其他未声明共享的服务仍会与之冲突。
 - **目标端落盘前校验（`validate:`）**：替换 `/etc/xray/config.json` 前，dotm 对同目录暂存文件执行 `["/bin/sh", "-ec", 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"', "sh", "%s"]`（通过标准输入读取，绕过无 `.json` 后缀限制且不复制明文）。校验失败时原文件保持不变且不创建备份；含敏感片段时目标端自动屏蔽校验器的 stdout/stderr。
 - **凭据加载与启动前校验**：drop-in 通过 `LoadCredential=config.json:/etc/xray/config.json` 将配置注入服务凭据目录 `%d/config.json`，`ExecStartPre` 在首次及每次启动前校验 `%d/config.json`，通过后才执行 `ExecStart=/usr/bin/xray run -config %d/config.json`（先以空 `ExecStart=` 重置原命令）。
 - **敏感信息防泄漏红线**：`ExecStartPre` 与 `restart-xray` 均丢弃 Xray 校验进程的原始 stdout/stderr，失败时仅输出 `xray configuration test failed (details redacted)` 并退出 1，确保解密凭据与原始诊断绝不进入 systemd 日志、应用错误输出或 SQLite 状态库。动作失败后，修正配置重新 `apply` 即可重试。

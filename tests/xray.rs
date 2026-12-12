@@ -384,20 +384,20 @@ use_module "network/xray", listen: "10.0.0.1", tproxy_port: 5200
 }
 
 #[test]
-fn client_derives_http_port_only_when_socks_is_enabled() {
+fn client_defaults_http_to_6465_only_when_socks_is_enabled() {
     let root = TempDir::new().unwrap();
     for (options, expected) in [
-        ("socks_port: 10808", vec![("socks", 10808), ("http", 10809)]),
+        ("socks_port: 10808", vec![("socks", 10808), ("http", 6465)]),
         ("socks_port: nil, http_port: 8080", vec![("http", 8080)]),
         (
             "socks_port: nil, tproxy_port: 5200",
             vec![("dokodemo-door", 5200)],
         ),
-        ("socks_port: 65534", vec![("socks", 65534), ("http", 65535)]),
+        ("socks_port: 65535", vec![("socks", 65535), ("http", 6465)]),
         ("socks_port: 65535, http_port: nil", vec![("socks", 65535)]),
         (
             "socks_port: 5200, tproxy_port: 5200, tproxy_listen: '127.0.0.2'",
-            vec![("socks", 5200), ("http", 5201), ("dokodemo-door", 5200)],
+            vec![("socks", 5200), ("http", 6465), ("dokodemo-door", 5200)],
         ),
     ] {
         let declarations = module(root.path(), &format!("{}, {options}", client_params()));
@@ -407,6 +407,120 @@ fn client_derives_http_port_only_when_socks_is_enabled() {
             assert_eq!(inbound(&config, protocol)["port"], port, "{options}");
         }
     }
+}
+
+#[test]
+fn server_registers_only_its_resolved_listening_port() {
+    let root = TempDir::new().unwrap();
+    put(
+        root.path(),
+        HOST,
+        format!(
+            "raise unless port(:xray_server) == 443\nport :app, claim: [6464, 6465]\nuse_module 'network/xray', {SERVER_PARAMS}"
+        ),
+    );
+    let result = evaluate(root.path(), "lab").unwrap();
+    assert!(result.inputs.reusable);
+    assert_eq!(
+        result
+            .ports
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["app", "xray_server"]
+    );
+    put(root.path(), "ports.rb", "port :xray_server, 8443");
+    let declarations = module(root.path(), SERVER_PARAMS);
+    let config = config(
+        &declarations,
+        &[("xray.uuid", UUID), ("xray.private_key", "private-fixture")],
+    );
+    assert_eq!(inbound(&config, "vless")["port"], 8443);
+    rejects(
+        root.path(),
+        &format!("{SERVER_PARAMS}, port: 443"),
+        ":xray_server claim and override conflict",
+    );
+    put(root.path(), "ports.rb", "port :xray_server, [8443]");
+    rejects(root.path(), SERVER_PARAMS, "port must be an integer");
+}
+
+#[test]
+fn client_claims_only_enabled_inbounds_and_shares_only_disjoint_bindings() {
+    let root = TempDir::new().unwrap();
+    let client = client_params();
+    put(
+        root.path(),
+        "features/client.rb",
+        format!(
+            "use_module 'network/xray', {client}, tproxy_port: 6464, tproxy_listen: '127.0.0.2'"
+        ),
+    );
+    put(
+        root.path(),
+        HOST,
+        "use_feature 'client'\nport :remote_number, claim: 443",
+    );
+    let result = evaluate(root.path(), "lab").unwrap();
+    assert!(result.inputs.reusable);
+    assert_eq!(
+        result
+            .ports
+            .iter()
+            .map(|p| (p.name.as_str(), p.shared))
+            .collect::<Vec<_>>(),
+        [
+            ("remote_number", false),
+            ("xray_http", false),
+            ("xray_socks", true),
+            ("xray_tproxy", true)
+        ]
+    );
+    assert!(result.ports.iter().all(|p| p.claims.len() == 1));
+    put(
+        root.path(),
+        HOST,
+        "use_feature 'client'\nport :other, claim: 6464",
+    );
+    assert!(
+        evaluate(root.path(), "lab")
+            .unwrap_err()
+            .to_string()
+            .contains("port 6464 conflict")
+    );
+
+    put(
+        root.path(),
+        "ports.rb",
+        "ports xray_http: 10801, xray_socks: 10800\n",
+    );
+    let cfg = config(&module(root.path(), &client), &[]);
+    assert_eq!(inbound(&cfg, "socks")["port"], 10800);
+    assert_eq!(inbound(&cfg, "http")["port"], 10801);
+    assert_eq!(cfg["outbounds"][0]["settings"]["vnext"][0]["port"], 443);
+    for (option, name) in [("socks_port", "xray_socks"), ("http_port", "xray_http")] {
+        rejects(
+            root.path(),
+            &format!("{client}, {option}: 8080"),
+            &format!("{name} claim and override conflict"),
+        );
+    }
+    put(
+        root.path(),
+        HOST,
+        format!("use_module 'network/xray', {client}, socks_port: nil, tproxy_port: 5200"),
+    );
+    let result = evaluate(root.path(), "lab").unwrap();
+    assert!(result.inputs.reusable);
+    assert_eq!(
+        result
+            .ports
+            .iter()
+            .filter(|p| !p.claims.is_empty())
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["xray_tproxy"]
+    );
 }
 
 fn rejects(root: &Path, params: &str, expected: &str) {
@@ -573,10 +687,6 @@ fn client_rejects_invalid_inbound_combinations() {
     let root = TempDir::new().unwrap();
     let client = client_params();
     for (options, expected) in [
-        (
-            "socks_port: 65535",
-            "default http_port (socks_port + 1) exceeds 65535",
-        ),
         (
             "socks_port: nil, http_port: nil, tproxy_port: nil",
             "requires at least one enabled inbound",

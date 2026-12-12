@@ -60,6 +60,7 @@ use_module "network/easytier",
 
 <!-- #region validation -->
 
+- 模块始终以 `:easytier_rpc` 保留 `15888..15899`，即使仅配置 `peers:` 也会检查整段。`listeners:` 中实际监听的 TCP、UDP 端口去重升序后以 `:easytier` 登记占用，`peers:` 的远端端口不计入。保留段及监听端口均按端口号参与整机冲突检查。
 - **构建与解密**。Ruby 求值检查参数并生成确定性配置，保持 `reusable: true`。目标机用 age 解密密钥，检查 UTF-8、移除尾随 CR/LF，再以 TOML 基本字符串转义。空密钥会被拒绝。
 - **落盘与启动**。`easytier-core --check-config --config-file <路径>` 离线检查配置。落盘前校验失败时，当前配置和服务继续生效，本次跳过备份。每次启动也检查 systemd 提供的只读配置，再运行 EasyTier。端口占用、TUN 可用性及节点连通性在实际启动和组网时确认。
 - **管理边界**。EasyTier 2.6.4 始终创建 TCP 管理监听。模块将其绑定到 IPv4 回环，使用仅含 IPv6 回环的白名单，使所有 RPC 客户端请求被拒绝。用 systemd 服务状态、TUN 地址及节点连通性核验部署。

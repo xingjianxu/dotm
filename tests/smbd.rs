@@ -57,6 +57,52 @@ fn rendered<'a>(bundle: &'a VerifiedBundle, path: &str) -> &'a str {
 }
 
 #[test]
+fn only_enabled_samba_services_claim_fixed_ports() {
+    use dotm::build::{PortStatus, PortValue};
+    let root = TempDir::new().unwrap();
+    for discovery in ["[]", "[:wsd]", "[:netbios]", "[:wsd, :netbios]"] {
+        let options = if discovery == "[]" {
+            String::new()
+        } else {
+            format!(", discovery: {discovery}")
+        };
+        put(
+            root.path(),
+            HOST,
+            &format!("use_module 'network/smbd'{options}"),
+        );
+        let result = evaluate(root.path(), "lab").unwrap();
+        assert!(result.inputs.reusable);
+        let mut expected = vec![("smb", PortValue::Single { port: 445 })];
+        if discovery.contains("netbios") {
+            expected.push((
+                "smb_netbios",
+                PortValue::List {
+                    ports: vec![137, 138, 139],
+                },
+            ));
+        }
+        if discovery.contains("wsd") {
+            expected.push((
+                "smb_wsd",
+                PortValue::List {
+                    ports: vec![3702, 5357],
+                },
+            ));
+        }
+        assert!(result.ports.iter().all(|p| p.status == PortStatus::Fixed));
+        assert_eq!(
+            result
+                .ports
+                .iter()
+                .map(|p| (p.name.as_str(), p.value.clone()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn defaults_bind_smb_on_all_interfaces_and_leave_name_to_the_target() {
     let root = TempDir::new().unwrap();
     put(root.path(), HOST, "use_module 'network/smbd'\n");

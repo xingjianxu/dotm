@@ -60,6 +60,11 @@ listeners = params[:listeners].nil? ? [] : validate.list(params[:listeners], "li
   endpoint.call(value, label, true)
 end.sort
 raise "easytier requires at least one peer or listener" if peers.empty? && listeners.empty?
+port(:easytier_rpc, reserve: 15888..15899)
+listener_ports = listeners.map { |uri| uri.rpartition(":").last.to_i }.uniq.sort
+unless listener_ports.empty?
+  port(:easytier, claim: listener_ports.length == 1 ? listener_ports.first : listener_ports)
+end
 
 allowed_options = %w[mtu latency_first disable_tcp_hole_punching disable_udp_hole_punching]
 seen_options = {}
