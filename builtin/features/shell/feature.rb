@@ -16,11 +16,13 @@ packages requested unless requested.empty?
 
 fish = validate.keyed_entries(params[:fish], "fish", case_insensitive: false)
                .transform_keys(&:to_sym)
-raise "use the shell feature's login_shell parameter instead of fish[:login_shell]" if fish.key?(:login_shell)
+%i[login_shell as_login_shell].each do |key|
+  raise "use the shell feature's login_shell parameter instead of fish[:#{key}]" if fish.key?(key)
+end
 
 configured = validate.mapping(fish.fetch(:integrations, {}), [:fzf, :zoxide], "fish integrations")
 integrations = {}
 integrations[:fzf] = true if requested.include?("fzf")
 integrations[:zoxide] = true if requested.include?("zoxide")
 fish[:integrations] = integrations.merge(configured)
-use_module "shell/fish", **fish, login_shell: params[:login_shell]
+use_module "shell/fish", **fish, as_login_shell: params[:login_shell] == :fish

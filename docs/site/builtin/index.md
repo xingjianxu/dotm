@@ -270,6 +270,8 @@ use_module "network/ssh",
 
 原先解析到工作区的调用要加 `@/`，例如把 `use_module "git"` 改为 `use_module "@/git"`。原先同名覆盖的调用也要显式指向工作区，封装内部的调用改用新的内置完整名称。
 
+直接调用 `shell/fish` 时，旧登录 shell 参数的替换方式见 [Fish 模块迁移说明](./modules/shell/fish.md#安全边界、迁移与撤回)。
+
 ## 相关页面
 
 - [Ruby DSL 编写指南：引用内置定义](../ruby-api.md#引用内置定义builtin)

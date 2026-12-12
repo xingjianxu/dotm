@@ -64,6 +64,8 @@ use_feature "builtin/shell", login_shell: nil
 
 应用后从已有终端运行 `fish`，即可使用配置好的交互环境。
 
+也可以在主机入口为同一用户声明 `use_module "shell/fish", as_login_shell: false`，覆盖共享 feature 的登录 shell 设置。
+
 ### 只选用搜索工具
 
 ```ruby

@@ -116,6 +116,8 @@ complete -c deploy -f -a 'staging production'
 > [!WARNING]
 > 接管前检查 `conf.d/50-dotm.fish` 及同名函数和补全文件。补全脚本可以在按 Tab 时执行代码，迁移时也应核对其中调用的命令。切换登录 shell 前保留当前终端，应用后从新会话单独验证。
 
+直接调用 `shell/fish` 的旧配置中，将 `login_shell: :fish` 改为 `as_login_shell: true`，将 `login_shell: nil` 改为 `as_login_shell: false`。`builtin/shell` 继续使用顶层 `login_shell:`。
+
 ### 备份、撤回与恢复
 
 <!--@include: ../../../../spec/shell/fish.md#withdrawal-->

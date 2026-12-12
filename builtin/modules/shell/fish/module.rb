@@ -8,7 +8,7 @@ param :aliases, merge: :by_key, default: {}
 param :abbreviations, merge: :by_key, default: {}
 param :greeting
 param :integrations, merge: :by_key, default: {}
-param :login_shell, values: [:fish, nil]
+param :as_login_shell, default: false, values: [true, false]
 param :functions, merge: :by_key, default: {}
 param :completions, merge: :by_key, default: {}
 param :extra_config
@@ -142,8 +142,8 @@ extra = validate.extra_lines(params[:extra_config])
 lines.concat(extra) if !lines.empty? || extra.any? { |line| !line.strip.empty? }
 
 packages params[:package] unless params[:package].nil?
-if param_provided?(:login_shell)
-  if params[:login_shell] == :fish
+if param_provided?(:as_login_shell)
+  if params[:as_login_shell]
     login_shell default("/usr/bin/fish"), on_withdrawal: "/usr/bin/bash"
   else
     login_shell default(nil)
