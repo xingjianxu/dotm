@@ -58,6 +58,15 @@ const builtinModules = [
     targets: '/etc/caddy/Caddyfile · caddy.service',
   },
   {
+    name: 'network/ddns-go',
+    link: '/builtin/modules/network/ddns-go.html',
+    scope: 'system',
+    pkg: 'ddns-go',
+    pkgSource: 'aur',
+    summary: '将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用主机级 age Token。',
+    targets: '/etc/dotm/ddns-go.json · ddns-go.service',
+  },
+  {
     name: 'network/dnsmasq',
     link: '/builtin/modules/network/dnsmasq.html',
     scope: 'system',
