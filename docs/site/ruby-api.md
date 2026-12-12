@@ -77,6 +77,7 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 文件 | `json_content(object, merge: nil)` | 主机 / Feature / Module 及其中的 ERB 模板 | 渲染确定性 JSON，支持深合并与敏感占位 |
 | 软件包 | `packages(*names)` / `aur_packages(*names)` | 主机全局 | 声明官方包 / AUR 包（支持变参或数组） |
 | 账号 | `account(name, linger:)` | 主机全局 | 显式创建或复用账号并校正 `linger` |
+| 账号 | `login_shell(path, on_withdrawal:)` | `:user` | 设置目标账号的登录 shell，可选撤回路径 |
 | systemd | `systemd(scope:) { ... }` / `systemd.*` | `:system` / `:user` | 管理 `service`、`timer`、`mount`、`automount`、`tmpfiles`、`dropin`、`enable`、`disable`、`env` |
 | 动作 | `action(name, watch:, command:, timeout: 120, scope:)` | `:system` / `:user` | 监听文件内容变化或确认撤回后执行命令 |
 | 环境 | `env(name, value, scope:, prepend:, append:)` | `:system` / `:user` | 声明系统/用户环境变量与 `PATH` 规则 |
@@ -447,6 +448,19 @@ account "backup", linger: true
 - `account(name, linger: ...)`：账号不存在时自动创建，已存在时复用并校正显式声明的属性。
 - `linger: true` / `false`（支持 `default(...)` / `force(...)`）用于开启或关闭该账号的 systemd linger；省略时保留现状。
 - 仅在 `for_user` 中引用不存在的账号不会自动创建，必须显式声明 `account`。
+
+### `login_shell`
+
+```ruby
+packages "fish"
+for_user "alice" do
+  login_shell "/usr/bin/fish", on_withdrawal: "/usr/bin/bash"
+end
+```
+
+- `login_shell(path, on_withdrawal: nil)` 为当前用户设置登录 shell。使用绝对路径。应用会在安装软件包和写入已校验的配置文件之后切换。目标 shell 须可执行并列在 `/etc/shells` 中。
+- `login_shell(default("/usr/bin/fish"), on_withdrawal: "/usr/bin/bash")` 为整条设置指定默认优先级，也可用 `force(...)`。
+- 指定 `on_withdrawal:` 后，移除声明会为仍处于 dotm 所设路径的已跟踪账号切到指定路径。如果想保留现值并结束管理，请声明 `login_shell(nil)`。
 
 ## `systemd` 与变更动作 {#systemd-与变更动作}
 

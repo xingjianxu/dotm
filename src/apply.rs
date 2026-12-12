@@ -12,6 +12,7 @@ use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan};
 mod accounts;
 mod actions;
 mod files;
+mod login_shells;
 
 pub struct PreparedApply<'a> {
     plan: Plan,
@@ -88,7 +89,10 @@ pub fn prepare_with_decisions<'a>(
         binding.as_deref(),
     )
     .map_err(config_error)?;
-    let mut managed = state.read_managed_snapshot();
+    let mut managed = match &lock {
+        Some(lock) => state.read_apply_managed_snapshot(lock),
+        None => state.read_managed_snapshot(),
+    };
     if let Some(lock) = &lock
         && managed
             .as_ref()
@@ -111,6 +115,9 @@ pub fn prepare_with_decisions<'a>(
     let managed_known = managed.is_ok();
     let mut plan = target::plan_with_snapshot(bundle, &machine, managed.as_ref().ok());
     target::packages::plan(bundle, &machine, &mut plan, true);
+    if plan.packages.is_empty() {
+        target::login_shells::validate_paths(&mut plan);
+    }
     if let Err(error) = managed {
         plan.incomplete(
             Issue::message(format!("cannot read managed resources: {error}")),
@@ -119,6 +126,7 @@ pub fn prepare_with_decisions<'a>(
     }
     if plan.errors.is_empty() && managed_known {
         accounts::preflight(&mut plan);
+        login_shells::preflight(&mut plan);
         actions::preflight(&mut plan, decisions);
         check_unit_permissions(&mut plan);
         if let Err((code, issue, permission_denied)) = files::preflight(&plan.resources) {
@@ -284,6 +292,8 @@ impl PreparedApply<'_> {
             let refreshed = target::plan_with_snapshot(self.bundle, &self.machine, Some(&managed));
             self.plan.resources = refreshed.resources;
             self.plan.actions = refreshed.actions;
+            self.plan.login_shells = refreshed.login_shells;
+            self.plan.login_shell_recovery = refreshed.login_shell_recovery;
             self.plan.systemd_units = refreshed.systemd_units;
             self.plan.environment = refreshed.environment;
             self.plan.environment_files = refreshed.environment_files;
@@ -333,6 +343,8 @@ impl PreparedApply<'_> {
                 }
             }
         }
+        login_shells::check_changes(&self.plan)
+            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         for account in &mut self.plan.accounts {
             let Some(linger) = account
                 .linger
@@ -431,6 +443,8 @@ impl PreparedApply<'_> {
             self.action_executable.as_deref(),
         )
         .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        login_shells::apply(&mut self.plan, &mut store)
+            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         store
             .record_success(run)
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))

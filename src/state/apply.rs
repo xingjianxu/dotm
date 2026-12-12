@@ -177,6 +177,10 @@ fn check_writable(path: &Path, additional: AccessFlags) -> io::Result<()> {
 }
 
 impl<'a> ApplyStore<'a> {
+    pub(crate) fn apply_lock(&self) -> &ApplyLock {
+        self._lock
+    }
+
     pub(crate) fn open(
         paths: &'a StatePaths,
         lock: &'a ApplyLock,

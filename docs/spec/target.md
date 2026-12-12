@@ -87,6 +87,7 @@
 | `/var/lib/dotm` | `root:dotm` | `2775`（setgid） | 新建文件自动继承 `dotm` 组；`dotm` 组成员可写，其他本地用户可读取。 |
 | `/var/lib/dotm/state.db` | `root:dotm` | `0664` | 使用标准 rollback journal 模式（而非 WAL 模式），避免只读 `plan` 进程因无法创建 `-shm` 文件而失败。 |
 | `/run/dotm` | `root:dotm` | `2775`（setgid） | 存放主机级锁文件。 |
+| `/var/lib/dotm-login-shells/state.db` | `root:root` | `0644` | 首次管理登录 shell 时按需创建，保存由管理员授权的切换和待完成操作。 |
 | `/run/dotm/apply.lock` | `root:dotm` | `0660` | `root` 与 `dotm` 组成员在执行 `apply` 或 `config set/unset host` 时持有排他 `flock` 锁。 |
 
 Arch 包安装时由 sysusers 建组、tmpfiles 创建目录和应用锁，随后在同一把锁内初始化 SQLite 表。初始化完成时尚无 host 绑定及应用记录。系统启动时 tmpfiles 重建 `/run/dotm/apply.lock`。

@@ -2587,6 +2587,24 @@ module Dotm
       declare("ensure_user", [validate_user(user)], attributes)
     end
 
+    def login_shell(path, on_withdrawal: nil)
+      _, user = resolve_scope(:user, "login_shell")
+      value, priority = priority_value(path)
+      [value, on_withdrawal].compact.each do |shell|
+        unless String === shell && shell.valid_encoding? &&
+            shell.match?(%r{\A/(?:[^/:[:space:][:cntrl:]]+/)*[^/:[:space:][:cntrl:]]+\z}) &&
+            (shell.split("/") & [".", ".."]).empty?
+          raise EvaluationError, "login_shell requires an absolute executable path"
+        end
+      end
+      if value.nil? && !on_withdrawal.nil?
+        raise EvaluationError, "login_shell nil cannot specify on_withdrawal"
+      end
+      setting = value.nil? ? nil : {path: value, on_withdrawal: on_withdrawal}
+      setting = Modifier.new(priority, setting) unless priority == "normal"
+      declare("login_shell", [], {shell: setting}, nil, user)
+    end
+
     def age_key(user: nil, key: UNSET, path: UNSET)
       validate_authorization_context
       if user.nil?

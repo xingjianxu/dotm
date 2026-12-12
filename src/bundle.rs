@@ -41,6 +41,7 @@ const SYSTEMD_UNIT_TYPES_CAPABILITY: &str = "systemd_unit_types";
 const ENV_CAPABILITY: &str = "env";
 const FILE_VALIDATE_CAPABILITY: &str = "file_validate";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
+const LOGIN_SHELL_CAPABILITY: &str = "login_shell";
 const PACKAGES_CAPABILITY: &str = "packages";
 const SECRET_FORMAT_CAPABILITY: &str = "secret_format";
 const TOML_STRING_CAPABILITY: &str = "secret_format_toml_string";
@@ -120,6 +121,7 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
             })
             .then_some(FILE_VALIDATE_CAPABILITY),
         declared(LOGIN_ENV_CAPABILITY).then_some(LOGIN_ENV_CAPABILITY),
+        declared(LOGIN_SHELL_CAPABILITY).then_some(LOGIN_SHELL_CAPABILITY),
         declarations
             .iter()
             .any(|declaration| declaration.module_origin.is_some())

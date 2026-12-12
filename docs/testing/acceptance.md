@@ -81,6 +81,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 多机与同机并发 | 两台目标机可并行；同一目标的本机与远程应用通过 `/run/dotm/apply.lock` 串行。交互批量删除验证先并行预检、再串行采集确认、最后并行应用。某台冲突、权限不足或 Ruby 异常不妨碍其他主机更新。 |
 | 入口发现与迁移 | 对两种主机入口和两种 feature 入口交叉验收。验证同名双入口报错并列出两条路径，单文件与仅含配套资源的同名目录可以共存。迁移入口后检查逻辑名称、最终资源、模板及入口内的导入声明。 |
 | Module 组合 | 在本地模板派生的 Arch A/B 安装同一构建，运行 `tests/e2e/module.sh <运行目录> <旧版 Arch 包>`。多入口引用同一 module，验证逐项传参、逐键合并、host 裁决、同级资源冲突预检、模块导入、模板缓存失效及重复应用。核对旧目标端拒绝需要新能力的包。 |
+| 账号登录 shell | 在本地模板派生的 Arch A/B 安装同一构建，运行 [login-shell.sh](../../tests/e2e/login-shell.sh)。验证只有显式 `account` 才创建缺失账号，核对 `plan` 的新旧路径、实际登录、坏配置阻止切换、重复应用、撤回恢复、手工改动保留，以及显式 `nil` 解除管理后的实机结果。 |
 | 功能组合与属性合并 | 相同 feature 在不同参数或账号下独立展开；仅当前调用路径的循环报错。同一路径选择最终类型后分别合并内容和属性。验证主机覆盖内容但继承 feature 的执行位；无目标用户时声明 `~` 路径构建期报错。 |
 | 强制值与排序 | 两个相同 `force` 值合并；不同属性可分别强制；同属性或类型的不同强制值在修改前报错。`PATH` 的 `prepend`/`append` 配合 `first`/`last` 保持同组相对顺序并去重。 |
 | pacman、paru（AUR）、账号、systemd | 验证官方包只补装缺少项、不触发 `-Sy` 和全系统升级，正确识别 package group 与 `provides`，索引过期或包冲突时报错提示执行 `pacman -Syu`。验证 `aur_packages` 降权至 `aur_user` 调用 `paru` 补装缺失 AUR 包、已安装外部包跳过、缺少 `paru` 或无有效非 `root` 构建账号时预检报错，且与 `packages` 重名时构建报错。只创建显式声明的用户，复用已有用户时仍校正 `linger`。独立核实 `systemd.enable`/`systemd.disable` 省略 `scope` 的推断、离线用户平滑启用、unit/drop-in 路径变更触发按管理器合并 `daemon-reload` 及运行状态。 |
