@@ -17,6 +17,7 @@
 | 内置配置单元统一原则 | [内置配置单元设计与实现原则](docs/spec/builtin.md)（所有内置 module 与 feature 均须遵循；遇冲突须先提醒用户确认） |
 | `dev/git` 内置模块 | [Git 用户配置](docs/spec/dev/git.md) |
 | `network/caddy` 内置模块 | [Caddy 站点与插件包](docs/spec/network/caddy.md) |
+| `network/dnsmasq` 内置模块 | [本机 DNS、双栈地址池与路由通告](docs/spec/network/dnsmasq.md) |
 | `network/easytier` 内置模块 | [EasyTier 私有组网](docs/spec/network/easytier.md) |
 | `network/fail2ban` 内置模块 | [Fail2Ban SSH 封禁](docs/spec/network/fail2ban.md) |
 | `network/nftables` 内置模块 | [主机防火墙与 IPv4 NAT](docs/spec/network/nftables.md) |
