@@ -36,6 +36,35 @@ use_feature "editor"
 
 主机和 feature 通过 `use_feature "名称", 参数: 值` 启用 feature。feature 可以定义参数及其默认值。每次启用都按当次参数和目标用户独立展开。子 feature 默认沿用当前目标用户，父 feature 可以向其传参。只有在**当前调用路径**上再次进入同一 feature 才报循环引用错误，并列出相关调用位置。其他分支再次启用相同 feature 属于正常复用。
 
+<a id="feature-module-options"></a>
+
+#### 对外开放 module 参数
+
+<!-- #region feature-module-options -->
+
+工作区和内置 feature 都按调用方需要选择公开哪些参数。只开放少数选项时，用具名参数表达用途。例如，`param :git_editor, default: "vim"` 为 feature 约定默认编辑器，再用 `use_module "dev/git", editor: params[:git_editor]` 将它传给 Git。
+
+要开放某个 module 的全部公开参数，用组件名声明一个默认为空 Hash 的 feature 参数，并在 `use_module` 中用 `**` 转发。下面的 `git:` 接受 `dev/git` 的公开参数：
+
+```ruby
+# features/development.rb
+scope :user
+param :git, default: {}
+use_module "dev/git", **params[:git]
+
+# hosts/lab.rb
+default_user "alice"
+use_feature "development", git: { editor: "hx", default_branch: "main" }
+```
+
+主机省略 `git:` 时，feature 仍启用 `dev/git`。空 Hash 不提供任何参数，所有调用方都省略的选项沿用 module 的默认值。
+
+仅一台主机需要调整 module 时，可在主机入口直接写 `use_module "dev/git", editor: "nvim"`。同一主机、同一目标用户对 `dev/git` 的引用合并为一个实例。此例中编辑器变为 `nvim`，默认分支仍为 `main`。多个 feature 给出冲突值时，也由主机显式指定取值。
+
+<!-- #endregion feature-module-options -->
+
+整组开放时，feature 文档须写明参数对应的 module，并链接其参数说明，例如 [`dev/git` 参数](dev/git.md#参数与逃生舱)。合并多个调用的细则见 [module 参数合并规则](#modules)。
+
 #### 上下文与作用域规则
 
 | 语法 | 作用 |
@@ -105,6 +134,56 @@ file "~/.gitconfig", content: template("gitconfig.erb")
   - `validate.extra_json(value, label = "extra_config")`：校验结构化 JSON 逃生舱（顶层键检测重复并跳过 `nil` tombstone，递归校验键为 String/Symbol 且值为 JSON 兼容标量/有限浮点数/数组/映射，最大嵌套深度 64 层，键统一转为 String）。
 - **`json_content(object, merge: nil)`**：将 Ruby 对象渲染为 2 空格缩进、末尾带换行的确定性 JSON 文本（最大嵌套深度 64 层）。传入 `merge:` 时将映射递归深合并到 `object`（Hash 递归合并、数组与标量整体替换）。对象值中可直接内嵌 `secret(..., format: :json_string)` 占位对象（传入 `:raw` 会报错），包含敏感占位时返回不透明拼接片段供 `file(..., content: ...)` 使用。
 
+<a id="ports"></a>
+
+### 统一端口表（`port`、`ports` 与 `ports.rb`）
+
+每台逻辑主机有一张按名称索引的端口表。名称须为小写 Symbol，长 1 至 64 个字符，匹配 `\A[a-z][a-z0-9_]*\z`。值可以是 `1..65535` 内的整数或非空整数数组。数组去重、升序排列，即使只有一项也保留数组类型。比较声明时按端口集合判断，`22` 和 `[22]` 等价。仅 `reserve:` 另接受有界非空整数 Range，半开区间先转为闭区间，再检查两端及顺序。例如 `15888...15900` 规范化为 `15888..15899`。
+
+| 形态 | 调用 | 返回值及其对当前主机的影响 |
+| --- | --- | --- |
+| 读取 | `port(:sshd)` 或 `port(:sshd, host: "build")` | 返回整数或升序数组，保留范围读作数组。读取不激活占用。本机查不到名称时求值失败，跨主机查找范围见下文。 |
+| 覆写 | `port :sshd, 2222` | 设置并返回规范化值。仅允许在仓库根目录 `ports.rb`、主机入口及其直接加载的 `include_file` 中调用。单独覆写不占用端口。 |
+| 默认 | `port(:sshd, default: 22)` | 激活本机占用，返回生效值。更高层覆写可裁决不同的默认值，否则多个生效声明的默认集合须一致。 |
+| 固定 | `port(:smb, fixed: 445)` | 激活固定占用并返回规范化值。同名固定声明及生效覆写的集合须与固定值一致。 |
+| 保留 | `port(:easytier_rpc, reserve: 15888..15899)` | 激活保留占用，返回规范化的整数、数组或闭区间。同名保留声明的集合须一致，任何同名覆写都会报错。 |
+| 显式占用 | `port(:sshd, claim: actual_ports)` | 按传入值登记服务实际监听的端口并返回规范化值。若与生效覆写或本机此前读取的集合不同，立即报错，指出双方来源。 |
+
+位置值与 `host:`、`default:`、`fixed:`、`reserve:`、`claim:` 互斥。主机、feature 和 module 均可读取或登记占用。`shared:` 仅可与 `default:`、`fixed:` 或 `claim:` 同用，值须为 `true` 或 `false`，默认为 `false`。
+
+#### 仓库端口表与覆写优先级
+
+可选的根目录 `ports.rb` 支持单项覆写、批量覆写和 `for_host`。同名端口按**主机入口 > `ports.rb` 的 `for_host` > `ports.rb` 全局 > `default:`** 取值。同层同集合可以重复声明，异值报错并列出两个文件位置。同一主机的多个 `for_host` 块合并，块不能嵌套。
+
+```ruby
+# ports.rb
+port :sshd, 22
+ports metrics: 9100, app_api: [8080, 8081]
+
+for_host "build" do
+  ports do
+    port :sshd, 2222
+    ports metrics: 9200
+  end
+end
+```
+
+`ports k: v, ...` 将每一项作为 `port(k, v)` 覆写。`ports do ... end` 的块内支持 `port(name, value)` 和关键字形式的 `ports`。两种批量形式二选一，作用域与单项覆写相同，feature 和 module 均不能覆写。
+
+`port(:sshd, host: "build")` 的 `host:` 是非空逻辑主机名字符串，须排除 `.`、`..` 以及含斜杠或 NUL 的名称。查询本机等同于 `port(:sshd)`。查询其他主机只读 `ports.rb`，先取该主机的 `for_host`，再取全局值。两处都没有该名称时，错误提示在根目录 `ports.rb` 定义它。另一台主机入口中的覆写、模块默认值和运行状态均不参与此次查询。
+
+每次求值先检查根目录 `ports.rb`。文件存在时内容计入 `read_files`，缺失时路径计入 `missing_paths`，所以新增、删除或修改它都会使原构建缓存失效。使用这些 DSL 查询可保持 `inputs.reusable == true`，跨主机查询也只依赖这份仓库端口表。
+
+#### 静态预扫、读后冻结与冲突
+
+执行主机入口前，求值器用 Ripper 预扫顶层字面量 `port` 覆写、`ports` 批量覆写和 `include_file`（防止循环遍历）。对于顶层以字面量名称引用的 `use_module` 和 `use_feature`，求值器递归查找单元语法树内的字面量 `default:`、`fixed:` 和 `reserve:` 端口声明，包括条件分支和 `param` 默认表达式。预扫只登记候补值。因此防火墙可以先读 `port(:sshd)`，再启用 `network/sshd`。只有运行到占用声明时才激活它，未执行分支的候补值本身不会出现在清单中。
+
+本机首次纯读取会冻结该名称的有效端口集合。动态声明要在依赖它的读取前执行。读取后改为不同集合会报错，并标出首次读取与滞后修改的文件和行号。
+
+模块求值结束后，发起端按整台主机的端口号检查所有已激活的名称，协议、监听地址和目标用户均不划分冲突范围。不同名称只要有一个端口号重叠即报错，诊断列出端口号、两个名称和来源。只有双方的所有占用声明均为 `shared: true` 才可共用同号端口，保留段永不可共享。仅覆写的条目标为 `defined`，不参与判重。发起端的 `Evaluation.ports` 按名称排序，记录值、状态、共享标志、生效来源与各占用位置。正常求值会检查全局冲突，`import` 检视模式跳过这一步。端口表只随发起端的求值结果导出，目标端包清单保持原格式。
+
+ERB 模板和 `systemd` 声明块提供只读 `port(:name)` 及 `port(:name, host: "build")`。可在主机或模块中登记端口，再把查询结果用于模板或单元配置。
+
 <a id="builtin"></a>
 
 ### 内置 module 与 feature
@@ -115,9 +194,9 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 内置模块在 `builtin/modules/<完整名称>/module.rb` 定义。构建递归查找入口，遇到 `module.rb` 就以所在目录为模块根目录并打包其资源。工作区里已定义的模块目录也属于该模块，子目录用于配套资源或拆分声明。主入口中的 `template`、`file source:` 和 `directory source:` 以模块根目录为基准。直接读取的内置资源须位于所属模块根目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-`use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "builtin/name"` 直接选择内置 feature。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。
+`use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "builtin/name"` 直接选择内置 feature。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。正式包提供 [`shell`](shell.md)，由内置 [`shell/fish`](shell/fish.md) 模块汇总 Fish 配置。
 
-只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`dev/git`](dev/git.md)、[`network/easytier`](network/easytier.md)、[`network/fail2ban`](network/fail2ban.md)、[`network/nftables`](network/nftables.md)、[`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`package-manager/arch`](package-manager/arch.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
+只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`dev/antigravity`](dev/antigravity.md)、[`dev/codex`](dev/codex.md)、[`dev/git`](dev/git.md)、[`network/caddy`](network/caddy.md)、[`network/dnsmasq`](network/dnsmasq.md)、[`network/easytier`](network/easytier.md)、[`network/fail2ban`](network/fail2ban.md)、[`network/nftables`](network/nftables.md)、[`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`package-manager/arch`](package-manager/arch.md)、[`shell/fish`](shell/fish.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`system/users`](system/users.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
 
 <a id="templates"></a>
 
@@ -142,7 +221,11 @@ token = <%= secret("backup.token") %>
 
 `file` 的 `source` 与 `content` 二选一。标准入口中的 `source` 与 `template(...)` 路径均以主机、feature 或 module 的同名资源目录为基准，[拆分声明](#split-files)中的 `source` 与 `template(...)` 均以声明文件所在目录为基准（入口定位见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(name, **locals)`、单个 `secret(...)` 或 `concat(...)`。例如 `concat("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
 
-ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`template("vhost.erb", domain: "a.example", port: 8080)`）和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号，`params` 是当前 feature/module 的参数哈希。局部变量名不得与保留名（`host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content`、`binding`）冲突。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:`、`concat(...)` 或 `json_content(...)`（需配合 `format: :json_string`），最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
+`resource_text(path)` 在主机、feature 或 module 的调用处按 `template` 的资源路径规则读取 UTF-8 原文，返回普通 Ruby String。参数接受相对于该资源目录的文件路径。文件缺失、传入目录或编码非法时构建报错。换行及 ERB 标记按原文保留。工作区的读取内容参与构建指纹，内置资源随所属定义计算指纹；重新构建会检查源文件变化。读取结果可传入模块参数或用作 `file` 的 `content:`。
+
+ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`template("vhost.erb", domain: "a.example", port: 8080)`）和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号，`params` 是当前 feature/module 的参数哈希。局部变量名不得与保留名（`host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content`、`binding`）冲突。传入 `port: 8080` 时，`<%= port %>` 读取局部值，`<%= port(:sshd) %>` 仍调用只读端口查询。
+
+`secret(...)` 在发起端返回一个不透明的占位对象，可直接放入 `<%= ... %>`、`content:`、`concat(...)` 或 `json_content(...)`（需配合 `format: :json_string`）。`account` 的 `password_hash:` 接受单个主机级 `:raw` 占位对象。以上用法均由目标端解密。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。 [账号密码哈希](system-resources.md#accounts)
 
 `secret(name, scope: nil, format: :raw | :json_string | :toml_string | :url_userinfo)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token", format: :json_string) %>}`，占位符无需再加双引号。`format: :toml_string` 使用相同的 UTF-8 检查和尾随 CR/LF 处理，输出完整的 TOML 1.0 基本字符串，供 `concat(...)` 或 ERB 在值位置写入。`format: :url_userinfo` 在目标端执行同样的 UTF-8 检查和尾随 CR/LF 处理，拒绝空文本或剩余控制字符，将非 RFC 3986 非保留字符的 UTF-8 字节编码为大写 `%HH`。可用于 `concat(...)` 或 ERB 中 URL 的单个用户名或密码组件。格式不改变敏感项的作用域或授权。[age 敏感配置与密钥](secrets.md#secrets)
 
@@ -200,7 +283,7 @@ directory "~/.config/nvim", source: "nvim",
 include_file "common/keymaps.rb"
 ```
 
-在 `common/keymaps.rb` 中，`source: "keys.conf"` 与 `template("keys.conf.erb")` 均以拆分文件所在目录 `common/` 为基准解析。
+在 `common/keymaps.rb` 中，`source: "keys.conf"`、`template("keys.conf.erb")` 与 `resource_text("keys.fish")` 均以拆分文件所在目录 `common/` 为基准解析。
 
 <a id="merge"></a>
 

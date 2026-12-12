@@ -35,10 +35,19 @@ export default defineConfig({
         items: [
           { text: '总览与调用规则', link: '/builtin/' },
           {
+            text: '内置 Feature',
+            collapsed: false,
+            items: [{ text: 'shell', link: '/builtin/features/shell' }],
+          },
+          {
             text: '内置 Module',
             collapsed: false,
             items: [
+              { text: 'dev/antigravity', link: '/builtin/modules/dev/antigravity' },
+              { text: 'dev/codex', link: '/builtin/modules/dev/codex' },
               { text: 'dev/git', link: '/builtin/modules/dev/git' },
+              { text: 'network/caddy', link: '/builtin/modules/network/caddy' },
+              { text: 'network/dnsmasq', link: '/builtin/modules/network/dnsmasq' },
               { text: 'network/easytier', link: '/builtin/modules/network/easytier' },
               { text: 'network/fail2ban', link: '/builtin/modules/network/fail2ban' },
               { text: 'network/nftables', link: '/builtin/modules/network/nftables' },
@@ -47,8 +56,10 @@ export default defineConfig({
               { text: 'network/sshd', link: '/builtin/modules/network/sshd' },
               { text: 'network/xray', link: '/builtin/modules/network/xray' },
               { text: 'package-manager/arch', link: '/builtin/modules/package-manager/arch' },
+              { text: 'shell/fish', link: '/builtin/modules/shell/fish' },
               { text: 'system/base', link: '/builtin/modules/system/base' },
               { text: 'system/sudo', link: '/builtin/modules/system/sudo' },
+              { text: 'system/users', link: '/builtin/modules/system/users' },
               { text: 'systemd/journald', link: '/builtin/modules/systemd/journald' },
               { text: 'systemd/timesyncd', link: '/builtin/modules/systemd/timesyncd' },
             ],

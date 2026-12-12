@@ -1882,6 +1882,99 @@ fn include_file_tracks_inputs_shares_source_and_template_base_and_rejects_cycles
 }
 
 #[test]
+fn resource_text_reads_from_each_caller_and_tracks_verbatim_module_arguments() {
+    use dotm::build::{ContentOrigin, FileData, evaluate, evaluate_for_import};
+
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "use_feature 'work'\nuse_feature 'home'",
+    );
+    put(
+        root,
+        "modules/scripts.rb",
+        "param :scripts, merge: :by_key\nparams[:scripts].each { |key, value| file \"/tmp/#{key}\", content: value }",
+    );
+    let work = "<% raise 'kept as text' %>\n";
+    let home = "echo 家";
+    // Exercise a feature entry and a split declaration with the same resource name.
+    put(
+        root,
+        "features/work.rb",
+        "use_module '@/scripts', scripts: {work: resource_text('snippet.fish')}",
+    );
+    put(root, "features/work/snippet.fish", work);
+    put(
+        root,
+        "features/home.rb",
+        "include_file 'shared/settings.rb'",
+    );
+    put(
+        root,
+        "shared/settings.rb",
+        "use_module '@/scripts', scripts: {home: resource_text('snippet.fish')}",
+    );
+    put(root, "shared/snippet.fish", home);
+
+    let built = evaluate(root, "lab").unwrap();
+    assert!(built.inputs.reusable);
+    for result in [built, evaluate_for_import(root, "lab").unwrap()] {
+        assert!(result.inputs.matches_workspace(root), "{:?}", result.inputs);
+        for (key, expected) in [("work", work), ("home", home)] {
+            let path = format!("/tmp/{key}");
+            let file = result
+                .declarations
+                .iter()
+                .find(|d| d.arguments[0] == path)
+                .unwrap()
+                .content
+                .as_ref()
+                .unwrap();
+            assert!(matches!(file.origin, ContentOrigin::Literal));
+            assert!(
+                matches!(&file.data, FileData::Plain { bytes } if bytes == expected.as_bytes())
+            );
+        }
+    }
+
+    let cache = dotm::bundle::Cache::at(root.join(".cache"));
+    let first = cache.build(root, "lab").unwrap();
+    assert_eq!(
+        first.info.sha256,
+        cache.build(root, "lab").unwrap().info.sha256
+    );
+    put(root, "shared/snippet.fish", "echo changed");
+    let next = cache.build(root, "lab").unwrap();
+    assert_ne!(
+        first.info.workspace_fingerprint,
+        next.info.workspace_fingerprint
+    );
+}
+
+#[test]
+fn resource_text_rejects_invalid_inputs_with_the_resource_path() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab/invalid", [0xff]);
+    for (input, expected) in [
+        ("invalid", "UTF-8"),
+        ("missing", "hosts/lab/missing"),
+        ("../escaped", "leaves hosts/lab"),
+        ("/absolute", "relative to hosts/lab"),
+    ] {
+        put(
+            root,
+            "hosts/lab.rb",
+            format!("file '/tmp/script', content: resource_text({input:?})"),
+        );
+        let error = dotm::build::evaluate(root, "lab").unwrap_err().to_string();
+        assert!(error.contains(expected), "{input}: {error}");
+    }
+}
+
+#[test]
 fn template_locals_and_early_validation_reject_invalid_inputs() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();

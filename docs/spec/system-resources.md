@@ -2,11 +2,44 @@
 
 <a id="accounts"></a>
 
-## 账号与 linger
+## 账号、linger 与登录 shell
 
-`default_user` 指定用户级声明的默认账号，`for_user` 可以为其他用户分别启用 feature，`for_system` 可随时切回系统上下文。`account` 显式声明创建缺少的用户；若账号已存在，则复用该账号并继续校正显式声明的属性（如 `linger`）。仅引用一个不存在的账号时给出提示，只有声明了创建意图才创建账号。`linger: true` 和 `linger: false` 分别开启和关闭该账号的 linger（支持 `default`/`force`），省略时保留现状。
+`default_user` 指定用户级声明的默认账号，`for_user` 可以为其他用户分别启用 feature，`for_system` 可随时切回系统上下文。`account(name, ...)` 是主机全局声明，显式创建缺少的账号或校正已有账号的受管属性。仅引用不存在的账号会给出提示。可用 [`system/users` 内置模块](system/users.md) 集中声明多个账号。
 
-预览将尚未创建的账号及依赖该账号的资源列为待处理项。应用在主机锁内先创建账号，再用系统账号库返回的家目录、UID 和主 GID 重新比较依赖资源。新建用户文件默认使用该账号的 UID 和主 GID，已有文件未声明组时保留实机组。撤回账号声明保留账号和当前 linger 状态。
+### `account` 属性
+
+| 属性 | 取值与作用 |
+| --- | --- |
+| `linger:` | 布尔值，开启或关闭 systemd linger。省略时保留现状。 |
+| `system:`、`create_home:` | 布尔值，仅影响创建。普通账号默认创建家目录，`system: true` 的账号默认不创建。 |
+| `uid:`、`primary_group:` | UID 为 `1..4_294_967_294` 内的整数。主组用 Unix 组名或同范围 GID，须在目标机存在。 |
+| `home:`、`move_home:` | 家目录为规范绝对路径，允许 `/`，禁止空路径段、`.`、`..`、冒号、空白和控制字符。`move_home: true` 要求合并后有 `home:`。迁移已有账号的家目录时，目标路径须尚未存在。 |
+| `comment:` | UTF-8 GECOS 注释，允许空字符串，禁止冒号和控制字符。 |
+| `groups:`、`groups_mode:`、`remove_groups:` | 附加组加入与移除清单见下述合并规则。 |
+| `nologin:` | 布尔值，为 `true` 时设置 `/usr/bin/nologin`。此路径须可执行，无需列在 `/etc/shells` 中。 |
+| `password_hash:`、`locked:` | 密码哈希仅接受单个主机级 `:raw` age 敏感引用，如 `secret("alice.password_hash", scope: :system)`。`locked:` 用布尔值控制密码锁定。 |
+
+所有可选属性均支持 `default(...)` 与 `force(...)`。标量按属性独立裁决，密码密文引用按内容优先级裁决，同一最高优先级的不同引用报冲突。组名接受单个字符串或字符串数组，去重后按名称排序。
+
+- `groups_mode: :append` 为默认模式。跨声明分别对 `groups:` 和 `remove_groups:` 取并集。应用以当前附加组为基础加入前者、移除后者，两集合重叠时报错。
+- `groups_mode: :exact` 把每条 `groups:` 清单作为整体按优先级择一，显式 `groups: []` 清空附加组，省略 `groups:` 则保留。存在 `remove_groups:` 声明时拒绝该模式。两种模式均排除主组，`remove_groups:` 不接受空清单。
+- 构建和目标预检均拒绝为 `root` 设置 `system:`、`uid:`、`primary_group:`、`home:`、`create_home:`、`move_home:` 及 `groups_mode: :exact`。
+
+### 比对与应用
+
+目标端按 NSS 与本地 `/etc/passwd` 核对已有账号的身份。管理扩展属性时，已有账号须对应唯一的本地条目。预览比较本地账号、组成员关系及需要读取的 `/etc/shadow` 条目，拒绝 UID 冲突或缺失的主组、待加入组。有包待装时，缺失组延至安装后复核。账号尚待创建时，依赖其身份的资源在预览中列为待处理。
+
+目标端解密密码哈希并按 UTF-8 检查，去除尾随 CR/LF。哈希至少 13 字节，以 `$` 开头，仅含可打印且非空白、非冒号的 ASCII 字符。设置哈希后默认启用该密码，`locked: true` 保持锁定。未另设哈希时，`locked: false` 要求已有可用哈希。读取 `/etc/shadow` 或主机 age 私钥遇到权限不足时报告提权需求。密码哈希仅通过 `chpasswd -e` 的标准输入交给系统工具，命令行参数、预览、应用报告、日志和 SQLite 均不记录哈希。
+
+应用在主机锁内安装软件包并复核组后，用 `useradd` 创建账号，随后用 `usermod`、`chpasswd -e` 同步属性、密码和锁定状态并回读核验。创建账号或改变 UID、主组、家目录后，用实机身份重新比较同轮的依赖资源。新建用户文件默认使用该账号的 UID 和主 GID，已有文件未声明组时保留实机组。此后校正 linger，再处理文件、systemd 和变更动作。撤回 `account` 声明会保留账号、数据和实机属性。
+
+### 登录 shell
+
+`login_shell(path, on_withdrawal: nil)` 声明 `default_user` 或 `for_user` 指定账号的登录 shell。路径须为绝对路径，切换只适用于系统账号库与本地 `/etc/passwd` 对应的账号。需要创建账号时显式声明 `account`。在 `path` 上使用 `default(...)` 或 `force(...)` 可为路径和撤回设置一起指定优先级。同一账号的声明按现有属性优先级合并。`nologin: true` 与同一账号的有效登录 shell 路径互斥，允许同时使用解除管理的 `login_shell(nil)`。
+
+预览显示现有路径、目标路径及计划操作。应用在主机锁内安装本轮声明的软件包，核对所需 shell 可执行且已登记于 `/etc/shells`。账号属性、配置文件、systemd 与动作处理完毕后，使用 `/usr/bin/usermod --shell` 切换并回读确认。已使用目标路径的账号无需再次切换。需要切换时使用管理员权限。
+
+设置 `on_withdrawal:` 并实际完成切换后，dotm 在仅管理员可写的 `/var/lib/dotm-login-shells/state.db` 记录账号名、UID、受管路径和撤回路径。撤回声明时，账号身份及当前路径仍与记录匹配才切至撤回路径。用户手工改换 shell 或账号身份变化时保留实机状态。调用 `login_shell(nil)` 会解除管理并清除撤回登记，保留现有登录 shell。中断后，dotm 在锁内按实际账号及路径核对待完成操作，再决定是否重试。
 
 <a id="packages"></a>
 

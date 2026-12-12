@@ -2,8 +2,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use nix::fcntl::{AT_FDCWD, AtFlags};
 use nix::libc::{O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
@@ -15,6 +18,7 @@ use crate::target::ResourceKind;
 
 mod actions;
 mod apply;
+pub(crate) mod login_shells;
 mod withdrawal;
 pub(crate) use apply::ApplyStore;
 pub use withdrawal::ManagedSnapshot;
@@ -101,6 +105,23 @@ impl ReadBindingError {
 #[derive(Debug)]
 pub struct ApplyLock {
     _file: File,
+}
+
+impl ApplyLock {
+    pub(crate) fn inherit_in(&self, command: &mut Command) {
+        let fd = self._file.as_raw_fd();
+        // The account update may outlive apply. Keep other apply processes behind
+        // the same open-file-description lock until the account command exits.
+        // Only the child's descriptor flag changes.
+        unsafe {
+            command.pre_exec(move || {
+                if nix::libc::fcntl(fd, nix::libc::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
 }
 
 impl StatePaths {

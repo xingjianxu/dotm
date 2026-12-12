@@ -2,7 +2,7 @@ scope :system
 
 param :role, required: true, values: [:server, :client]
 param :profile, default: :vless_reality, values: [:vless_reality]
-param :port, default: 443
+param :port
 param :listen
 param :log_level, default: :warning, values: [:debug, :info, :warning, :error, :none]
 param :sniffing, default: true
@@ -91,7 +91,6 @@ if folded_keys.include?("log")
 end
 
 role = params[:role]
-port = validate.port(params[:port], "port")
 
 sniffing_config = case params[:sniffing]
 when true
@@ -113,20 +112,19 @@ end
 
 inbounds = []
 if role == :client
+  port = param_provided?(:port) ? validate.port(params[:port], "port") : 443
   socks_port = if param_provided?(:socks_port)
     params[:socks_port].nil? ? nil : validate.port(params[:socks_port], "socks_port")
   else
-    6464
+    validate.port(port(:xray_socks), "socks_port")
   end
 
   http_port = if param_provided?(:http_port)
     params[:http_port].nil? ? nil : validate.port(params[:http_port], "http_port")
   elsif socks_port.nil?
     nil
-  elsif socks_port >= 65535
-    raise "socks_port is 65535, so default http_port (socks_port + 1) exceeds 65535; specify http_port explicitly or pass http_port: nil"
   else
-    socks_port + 1
+    validate.port(port(:xray_http), "http_port")
   end
 
   if socks_port.nil?
@@ -227,6 +225,7 @@ if role == :client
 
   wildcard_v4 = IPAddr.new("0.0.0.0")
   wildcard_v6 = IPAddr.new("::")
+  shared_ports = []
   bindings.combination(2) do |(label_a, ip_a, port_a), (label_b, ip_b, port_b)|
     next unless port_a == port_b
     addr_a = IPAddr.new(ip_a)
@@ -239,12 +238,37 @@ if role == :client
     if overlaps
       raise "client inbound port conflict on port #{port_a} between #{label_a} (#{ip_a}) and #{label_b} (#{ip_b})"
     end
+    shared_ports << port_a
   end
+
+  if socks_port
+    shared = shared_ports.include?(socks_port)
+    if param_provided?(:socks_port)
+      port(:xray_socks, claim: socks_port, shared: shared)
+    else
+      port(:xray_socks, default: 6464, shared: shared)
+    end
+  end
+  if http_port
+    shared = shared_ports.include?(http_port)
+    if param_provided?(:http_port)
+      port(:xray_http, claim: http_port, shared: shared)
+    else
+      port(:xray_http, default: 6465, shared: shared)
+    end
+  end
+  port(:xray_tproxy, claim: tproxy_port, shared: shared_ports.include?(tproxy_port)) if tproxy_port
 else
   forbid.call(
     %i[socks_port http_port socks_udp socks_udp_ip tproxy_port tproxy_listen tproxy_network tproxy_tag],
     "is only valid for role: :client"
   )
+  if param_provided?(:port)
+    port = validate.port(params[:port], "port")
+    port(:xray_server, claim: port)
+  else
+    port = validate.port(port(:xray_server, default: 443), "port")
+  end
 end
 
 server_names = if param_provided?(:server_name)

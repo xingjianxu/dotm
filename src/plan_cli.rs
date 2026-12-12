@@ -115,6 +115,8 @@ struct HostReport<'a> {
     packages: &'a PackagePlan,
     #[serde(skip_serializing_if = "<[AccountPlan]>::is_empty")]
     accounts: &'a [AccountPlan],
+    #[serde(skip_serializing_if = "<[target::LoginShellPlan]>::is_empty")]
+    login_shells: &'a [target::LoginShellPlan],
     #[serde(skip_serializing_if = "<[DeferredResource]>::is_empty")]
     deferred_resources: &'a [DeferredResource],
     delete_candidates: &'a [Candidate],
@@ -294,8 +296,30 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
         write_json(&mut stdout, &outcome, report_apply)?;
     } else if let Some(completed) = outcome.completed {
         for account in &outcome.plan.accounts {
-            if let Some(AccountResult::Completed) = account.creation_result {
+            let created = matches!(account.creation_result, Some(AccountResult::Completed));
+            let updated = matches!(account.update_result, Some(AccountResult::Completed));
+            if created {
                 writeln!(stdout, "Account {}: created", account.name)?;
+            } else if matches!(account.creation_result, Some(AccountResult::Failed)) {
+                writeln!(stdout, "Account {}: creation failed", account.name)?;
+            }
+            if updated {
+                writeln!(stdout, "Account {}: updated", account.name)?;
+            } else if matches!(account.update_result, Some(AccountResult::Failed)) {
+                writeln!(stdout, "Account {}: update failed", account.name)?;
+            }
+            for row in &account.attributes {
+                if row.needs_change && account_attribute_completed(row.attribute, created, updated)
+                {
+                    write_account_attribute(
+                        &mut stdout,
+                        row.attribute,
+                        &row.before,
+                        &row.after,
+                        true,
+                        false,
+                    )?;
+                }
             }
             if let Some(linger) = &account.linger
                 && let Some(AccountResult::Completed) = linger.result
@@ -305,6 +329,11 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                     "Account {}: set linger to {}",
                     account.name, linger.after
                 )?;
+            }
+        }
+        for shell in &outcome.plan.login_shells {
+            if matches!(shell.result, Some(AccountResult::Completed)) {
+                write_login_shell(&mut stdout, shell)?;
             }
         }
         for (original, backup) in &outcome.backups {
@@ -712,6 +741,7 @@ fn preview(
     outcome.plan.packages = plan.packages;
     outcome.plan.resources = plan.resources;
     outcome.plan.accounts = plan.accounts;
+    outcome.plan.login_shells = plan.login_shells;
     outcome.plan.actions = plan.actions;
     outcome.plan.systemd_units = plan.systemd_units;
     outcome.plan.environment = plan.environment;
@@ -846,6 +876,7 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
             })
             .collect(),
         accounts: &outcome.plan.accounts,
+        login_shells: &outcome.plan.login_shells,
         systemd_units: &outcome.plan.systemd_units,
         packages: &outcome.plan.packages,
         deferred_resources: &outcome.plan.deferred_resources,
@@ -864,6 +895,64 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
     })
 }
 
+fn write_login_shell(stdout: &mut impl Write, shell: &target::LoginShellPlan) -> io::Result<()> {
+    let operation = match shell.operation {
+        target::LoginShellOperation::Set => "set",
+        target::LoginShellOperation::Restore => "restore",
+        target::LoginShellOperation::Unchanged => "unchanged",
+        target::LoginShellOperation::Release => "release",
+    };
+    write_login_shell_change(
+        stdout,
+        &shell.name,
+        shell.before.as_deref(),
+        shell.after.as_deref(),
+        operation,
+    )
+}
+
+fn write_login_shell_change(
+    stdout: &mut impl Write,
+    name: &str,
+    before: Option<&str>,
+    after: Option<&str>,
+    operation: &str,
+) -> io::Result<()> {
+    let before = before.unwrap_or("(account missing)");
+    if let Some(after) = after {
+        writeln!(
+            stdout,
+            "Account {name} login shell: {before} -> {after} ({operation})"
+        )
+    } else {
+        writeln!(stdout, "Account {name} login shell: {before} ({operation})")
+    }
+}
+
+fn account_attribute_completed(attribute: &str, created: bool, updated: bool) -> bool {
+    updated || (created && !matches!(attribute, "password" | "locked"))
+}
+
+fn write_account_attribute(
+    stdout: &mut impl Write,
+    attribute: &str,
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+    needs_change: bool,
+    after_creation: bool,
+) -> io::Result<()> {
+    let when = if after_creation {
+        " after creation"
+    } else {
+        ""
+    };
+    if attribute == "password" {
+        let change = if needs_change { "update" } else { "unchanged" };
+        return writeln!(stdout, "  password{when}: {change} (redacted)");
+    }
+    writeln!(stdout, "  {attribute}{when}: {before} -> {after}")
+}
+
 fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Result<()> {
     if let Some(host) = &outcome.host {
         if let Some(entry) = &outcome.entry {
@@ -879,6 +968,16 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
     for account in &plan.accounts {
         let status = if account.create { "create" } else { "reuse" };
         writeln!(stdout, "Account {}: {status}", account.name)?;
+        for row in &account.attributes {
+            write_account_attribute(
+                stdout,
+                row.attribute,
+                &row.before,
+                &row.after,
+                row.needs_change,
+                account.create,
+            )?;
+        }
         if let Some(linger) = &account.linger {
             if let Some(before) = linger.before {
                 writeln!(stdout, "  linger: {before} -> {}", linger.after)?;
@@ -886,6 +985,9 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
                 writeln!(stdout, "  linger after creation: {}", linger.after)?;
             }
         }
+    }
+    for shell in &plan.login_shells {
+        write_login_shell(stdout, shell)?;
     }
     for dependency in &plan.deferred_resources {
         writeln!(

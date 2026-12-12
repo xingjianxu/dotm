@@ -9,14 +9,14 @@
 | `dotm plan` | 预览配置与目标机实际状态的差异（只读）。 |
 | `dotm apply` | 自动打包、重算计划并应用变更到目标机。 |
 | `dotm build` | 仅在管理机离线构建 `.tar.zst` 配置包。 |
+| `dotm ports` | 在管理机离线查看一台或多台主机的端口值、占用状态与声明来源。 |
+| `dotm ports get` | 按名称读取一台主机的生效端口值，供脚本使用。 |
 | `dotm config` | 查看或修改本机与当前用户的本地配置。 |
 | `dotm import` | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
 | `dotm key` | 生成、编辑本地 age 私钥或导出公钥。 |
 | `dotm secret` | 创建、编辑或重新加密仓库中的敏感配置项。 |
 | `dotm decrypt` | 解密单个 `.age` 文件或加密的 `.bak` 备份。 |
 | `dotm env exec` | 在已部署的系统和当前账号环境变量下运行指定程序。 |
-
----
 
 ## 核心部署命令：`plan`、`apply`、`build`
 
@@ -40,7 +40,24 @@ dotm apply [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径>]
 | `--bundle <摘要或路径>` | 指定复用管理机已构建的配置包（支持 SHA-256 或 `.tar.zst` 路径）。部署前仍会核对它是否匹配当前工作区的最新文件。 |
 | `--bundle -` | 内部传输协议入口：目标端从标准输入读取控制帧和配置包字节流。常规 SSH 和本机提权部署会自动使用，无需手动调用。 |
 
----
+## 查询主机端口 {#ports}
+
+```bash
+dotm ports [--host <name> ...] [--json]
+dotm ports get <name> [--host <name>] [--json]
+```
+
+省略 `--host` 时按本机配置选择主机。用 `dotm ports --host lab --host workstation` 按给定顺序查询两台主机，无需 SSH 连接。每个 `Host <name>:` 下按名称列出端口值、状态和来源文件行号，另有占用来源时附上 `claims`。空表显示 `(no ports)`。
+
+`active` 表示已登记占用，`fixed` 表示固定端口，`reserved` 表示保留端口，`defined` 表示只设了值。可共享的占用带 `(shared)`。示例见[用端口表配置 OpenSSH 和防火墙](./examples.md#openssh-modules)。
+
+脚本可以用 `get` 直接读取一个值。例如，若 `lab` 的 `sshd` 端口为 `2222`，下面的命令会将 `2222` 存入变量。
+
+```bash
+port=$(dotm ports get sshd --host lab)
+```
+
+成功时标准输出只有一行，列表写作 `8080,8081`，范围写作 `15888..15899`。端口未定义时返回 `1`，端口名非法或端口冲突时返回 `2`。端口名以 ASCII 小写字母开头，只能包含小写字母、数字和下划线，最长 64 字节。
 
 ## 本地设置：`dotm config`
 
@@ -85,8 +102,6 @@ jobs = 4
 age_identity = "/home/alice/.keys/interactive.key"
 ```
 
----
-
 ## 导入、密钥、敏感配置与环境命令
 
 ### 导入配置
@@ -129,8 +144,6 @@ dotm env exec -- <程序> [参数...]
 
 读取目标机已部署的系统和当前用户环境变量快照（含 `PATH` 规则），叠加到当前继承环境后直接 `exec` 启动指定程序。不依赖 Ruby 和配置仓库，可在纯目标机直接运行。
 
----
-
 ## 退出码与 `--json` 输出
 
 写脚本或做自动化集成时，可按以下退出码判断结果：
@@ -144,7 +157,9 @@ dotm env exec -- <程序> [参数...]
 
 批量执行部分失败时，进程返回最严重的非零退出码，同时仍输出每台主机的详细结果。完整字段定义见 [CLI 与 JSON 规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/cli.md#exit-codes)。
 
----
+`dotm ports --host lab --json` 输出单个 JSON 对象，`schema_version` 为 `1`，`command` 为 `"ports"`。`hosts` 按查询顺序列出 `host`、`status`、`exit_code`、`ports` 和 `errors`。成功时 `errors` 为空。失败主机的 `status` 为 `"error"`、`ports` 为空，诊断在 `errors` 中。其余主机继续求值，命令返回各主机退出码的最大值。端口冲突返回 `2`，Ruby 日志始终写入标准错误。
+
+`dotm ports get sshd --host lab --json` 在标准输出写一行 JSON。`schema_version` 为 `1`，`command` 为 `"ports get"`，`host` 和 `name` 标明所查的主机与端口名，`exit_code` 与进程退出码一致。成功时 `status` 为 `"ok"`，`port` 包含完整端口条目，`errors` 为空数组。端口未定义或主机求值失败时，`status` 为 `"error"`，`port` 为 `null`，`errors` 给出原因。
 
 ## Fish Shell 自动补全
 
@@ -157,5 +172,6 @@ source ./completions/dotm.fish
 支持的智能补全包括：
 - 所有子命令、选项和本地文件路径。
 - `--host` 和 `dotm config set host` 会自动从当前工作区（或 `repo` 设置）读取主机名候选。
+- `dotm ports` 会补全 `get`。列表查询可重复补全 `--host`，`--json` 只补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会运行 Ruby。
 - `dotm import` 的第一个参数补全本机文件和目录，包括带冒号的名称。第二个参数补全本机目录和 `.rb` 文件，`--user` 补全本机账号。
 - `dotm env exec --` 之后自动沿用目标程序自身的 Fish 补全规则。

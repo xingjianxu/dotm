@@ -13,6 +13,10 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 
 上下文较长时，主 Agent 可以把边界清楚的子任务派发给 subagent。例如，一位核对规范与用例，另一位检查实际运行记录。派发时给出原 Issue、相关章节、工作范围和预期结果；涉及修改时分清各自负责的文件。主 Agent 汇总结果、核对证据，并按原 Issue 的验收场景完成交付。
 
+## 编写 feature
+
+编写或审查工作区及内置 feature 时，须按[对外开放 module 参数](docs/spec/declarations.md#feature-module-options)选择公开接口，并核对主机单独定制及多个 feature 共用同一 module 时的行为。
+
 ## 维护 systemd 环境文件
 
 生成 unit 专用环境值文件或判断哪个管理器需要重载时，统一用 [`Manager::unit_values_dir()`](src/target/systemd/manager.rs) 取得目录。该方法从管理器的配置根目录派生路径，同时适用于系统服务和使用自定义配置目录的用户服务。
@@ -20,6 +24,7 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 ## 维护内置配置单元
 
 - 所有新增、重构或扩展的内置 `module` / `feature`（`builtin/modules/*`、`builtin/features/*`），**必须先阅读并尽量遵循 [内置配置单元设计与实现原则](docs/spec/builtin.md)**，统一落实固有 `scope`、同域多角色 `role:`、`package:`（含 `nil` 跳过）、`extra_config:` 受控逃生舱、Symbol 枚举、Core DSL 校验原语与 `json_content`、落盘前 `validate:`、`reusable: true` 缓存纯度以及交付五件套。
+- **优先沿用软件包的原生入口**：优先管理应用配置，尽量避免修改软件包安装的 systemd 单元、可执行文件和启动脚本等非应用配置文件。确需调整服务定义时，优先使用最小的本地 drop-in，在原 Issue 及单元规范记录原因与撤回方式。[目标端生命周期规则](docs/spec/builtin.md#package-owned-files)
 - **内置文档单源复用与排版强约束**：编写或更新任何内置配置单元文档时，**必须严格遵循 [权威规范与用户文档编写规则](docs/spec/builtin.md#doc-rules)**——一单元一档 `docs/spec/<名称>.md`，在其中维护四个纯 GFM `#region` 片段（`params`、`resources`、`validation`、`withdrawal`，严禁含相对链接或 Vue 标签）；`docs/site/builtin/{modules,features}/<名称>.md` 按固定七段结构使用 `<BuiltinMeta>`、`::: code-group` 与 `<!--@include: ../../../spec/<名称>.md#<region>-->` 单源引用，禁止复制粘贴规范表格与规则，正文禁止手写冗余 `---`，并按名称字母序同步登记至 `docs/site/builtin/index.md`（`<BuiltinCatalog>`，链接含 `.html`）、`docs/site/.vitepress/config.mts`、`docs/site/index.md`、`docs/site/ruby-api.md`、`README.md`、`design.md` 与 `docs/spec/declarations.md`。
 - **冲突必确认**：若目标软件的上游特性、安全模型或运维机制与 [内置配置单元设计与实现原则](docs/spec/builtin.md) 发生冲突，**必须先停下来提醒用户确认并记录例外依据**，不得自行静默偏离或创造不一致约定。
 

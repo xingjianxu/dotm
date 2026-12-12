@@ -45,7 +45,11 @@ dotm 能帮你统一管理：
 | 页面 | 适合什么时候看 |
 | --- | --- |
 | [内置配置单元总览](./builtin/index.md) | 查看内置单元目录、按名称调用的查找顺序与本地同名封装示例。 |
+| [`dev/antigravity`](./builtin/modules/dev/antigravity.md) | 安装 Google Antigravity CLI。 |
+| [`dev/codex`](./builtin/modules/dev/codex.md) | 按目标用户配置 Codex CLI 的访问权限、API key 和 ChatGPT 登录。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | 安装 Git 并管理用户的全局配置和 HTTPS 凭据。 |
+| [`network/caddy`](./builtin/modules/network/caddy.md) | 通过原生 Caddyfile 和站点快捷入口部署反向代理、静态网站以及带插件的 Caddy。 |
+| [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 配置本机 DNS 缓存，或为直连网段提供 DHCPv4、DHCPv6 与 IPv6 路由通告。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | 部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听和 age 密钥。 |
 | [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | 使用 journald 和 nftables 保护 SSH，自动探测有效监听端口。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | 管理主机入站防火墙、IPv4 出网转换和入站端口转发。 |
@@ -54,8 +58,11 @@ dotm 能帮你统一管理：
 | [`network/sshd`](./builtin/modules/network/sshd.md) | 管理整机 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 证书认证与安全重载。 |
 | [`network/xray`](./builtin/modules/network/xray.md) | 部署 VLESS + TCP + Reality 服务端、代理客户端或 TPROXY 网关，含 `age` 凭据与脱敏校验。 |
 | [`package-manager/arch`](./builtin/modules/package-manager/arch.md) | 管理 Arch 主机上的 pacman 和 paru 系统配置。 |
+| [`shell`](./builtin/features/shell.md) | 为目标用户组合 Fish、ripgrep、fzf 和 zoxide 等命令行工具。 |
+| [`shell/fish`](./builtin/modules/shell/fish.md) | 管理用户的 Fish 启动环境、交互快捷命令、函数和命令补全。 |
 | [`system/base`](./builtin/modules/system/base.md) | 管理主机名、时区、locale、虚拟控制台、本地名称表和内核设置。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | 管理 `/etc/sudoers.d/50-<dropin>` 授权规则与默认项，落盘前由 `visudo -cf` 校验。 |
+| [`system/users`](./builtin/modules/system/users.md) | 创建和管理本地账号，设置附加组、登录 shell、linger 与 age 加密的密码哈希。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | 管理系统日志的持久化、容量上限和保留期。 |
 | [`systemd/timesyncd`](./builtin/modules/systemd/timesyncd.md) | 管理 NTP 服务器和 systemd-timesyncd 服务，启用时检查其他授时服务。 |
 

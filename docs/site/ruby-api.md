@@ -9,6 +9,7 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 
 - [核心心智模型与全量速查](#核心心智模型与全量速查)
 - [上下文、作用域与 SSH 地址](#上下文作用域与-ssh-地址)
+- [统一端口表](#ports)
 - [复用与拆分：Feature、Module 与 include_file](#reuse-configuration)
 - [构建期校验](#core-dsl-helpers)
 - [文件、目录、符号链接与 ERB 模板](#文件目录符号链接与-erb-模板)
@@ -18,8 +19,6 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 - [敏感配置与密钥授权](#敏感配置与密钥授权)
 - [优先级与排序修饰符](#优先级与排序修饰符)
 - [常见误区与推荐写法](#常见误区与推荐写法)
-
----
 
 ## 核心心智模型与全量速查 {#核心心智模型与全量速查}
 
@@ -61,6 +60,9 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 上下文 | `scope :system` / `scope :user` | Feature / Module 顶层 | 静态声明配置单元的固有作用域（`:system` 免包裹 `for_system`） |
 | 上下文 | `host_id` / `target_user` / `params` | 只读 | 当前逻辑主机名、目标用户、参数哈希 |
 | SSH | `host(name, ip: nil)` | 仅 `hosts.rb` | 覆盖 SSH 别名连接 IP |
+| 端口 | `port(name)` / `port(name, host: ...)` | 主机 / Feature / Module / ERB / systemd 块 | 查询本机或指定主机的命名端口 |
+| 端口 | `port(name, value)` / `ports` | 主机入口 / `ports.rb` | 单项或批量覆写 |
+| 端口 | `port(name, default: ...)` / `fixed:` / `reserve:` / `claim:` | 主机 / Feature / Module | 登记本机实际占用或保留的端口 |
 | 复用 | `use_feature(name, **args)` | 主机 / Feature | 启用 feature |
 | 复用 | `use_module(name, **args)` | 主机 / Feature / Module 顶层 | 启用 module |
 | 复用 | `param(name, required:, default:, merge:, values:)` | Feature / Module | 声明参数和可选白名单（module 支持 `merge: :by_key`） |
@@ -70,10 +72,12 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 文件 | `file(path, source:, content:, mode:, owner:, group:, validate:)` | 随上下文 | 管理普通文件，可在发布前校验暂存内容（支持 `default`/`force`） |
 | 文件 | `directory(path, source:, mode:, file_mode:, owner:, group:, exclude:)` | 随上下文 | 管理单个目录或整棵递归目录 |
 | 文件 | `symlink(path, to:, owner:, group:, validate:)` | 随上下文 | 管理符号链接，可在发布前校验暂存链接 |
+| 文件 | `resource_text(path)` | 主机 / Feature / Module | 读取配套 UTF-8 文本，原文可传入模块参数 |
 | 文件 | `template(name, **locals)` / `concat(*values)` | 随上下文 | 渲染 ERB 模板 / 安全拼接字符串与 `secret` |
 | 文件 | `json_content(object, merge: nil)` | 主机 / Feature / Module 及其中的 ERB 模板 | 渲染确定性 JSON，支持深合并与敏感占位 |
 | 软件包 | `packages(*names)` / `aur_packages(*names)` | 主机全局 | 声明官方包 / AUR 包（支持变参或数组） |
-| 账号 | `account(name, linger:)` | 主机全局 | 显式创建或复用账号并校正 `linger` |
+| 账号 | [`account(name, ...)`](#account) | 主机全局 | 创建或复用本地账号，校正组、家目录、密码状态及 linger |
+| 账号 | `login_shell(path, on_withdrawal:)` | `:user` | 设置目标账号的登录 shell，可选撤回路径 |
 | systemd | `systemd(scope:) { ... }` / `systemd.*` | `:system` / `:user` | 管理 `service`、`timer`、`mount`、`automount`、`tmpfiles`、`dropin`、`enable`、`disable`、`env` |
 | 动作 | `action(name, watch:, command:, timeout: 120, scope:)` | `:system` / `:user` | 监听文件内容变化或确认撤回后执行命令 |
 | 环境 | `env(name, value, scope:, prepend:, append:)` | `:system` / `:user` | 声明系统/用户环境变量与 `PATH` 规则 |
@@ -82,8 +86,6 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 敏感 | `age_recipient(name, admin:, user:, key:, path:)` | 仅主机入口 | 为单条敏感项追加管理员接收方 |
 | 敏感 | `secret(name, scope: nil, format: :raw)` | `:system` / `:user` | 引用加密敏感项，按原始字节或 JSON 字符串填入 |
 | 修饰符 | `default(v)` / `force(v)` / `first(v)` / `last(v)` | 任意 | 属性优先级与 `PATH` 列表排序 |
-
----
 
 ## 上下文、作用域与 SSH 地址 {#上下文作用域与-ssh-地址}
 
@@ -133,7 +135,34 @@ host "lab", ip: "192.0.2.20"
 host "workstation"                # 省略 ip 时完全交给 OpenSSH 配置解析
 ```
 
----
+## 统一端口表 {#ports}
+
+用 `port(:sshd)` 让服务、防火墙和模板读取同一组端口。名称用小写 Symbol，值用 `1..65535` 内的整数或非空整数数组。数组自动去重并升序排列。
+
+```ruby
+# ports.rb
+ports sshd: 22, metrics: 9100
+for_host "build" do
+  port :sshd, 2222
+end
+```
+
+在 `hosts/build.rb` 中，`port(:sshd)` 返回 `2222`。其他主机用 `port(:sshd, host: "build")` 取得同一个仓库值。需要其他主机也知道的端口应写在根目录 `ports.rb`，跨主机查询只看该文件里对应的 `for_host` 和全局值。
+
+主机入口可以逐项覆写，也可以用块批量覆写：
+
+```ruby
+# hosts/lab.rb
+ports do
+  port :sshd, 2200
+  ports metrics: 9200
+end
+use_module "network/sshd"
+```
+
+本机按主机入口、`for_host`、仓库全局、模块默认值的顺序取值。字面量覆写和直接引用模块中的字面量默认值可提前读取。读取后再动态改变同名端口集合，错误会指出首次读取和修改的位置。
+
+编写模块时，用 `port(:api, default: 8080)` 登记可覆写的默认监听，用 `fixed:` 声明固定端口，用 `reserve:` 保留端口或整段范围，用 `claim:` 登记从显式参数解析的实际端口。不同名称占用同号会导致求值失败，只有双方的全部占用声明都标记 `shared: true` 才可共享。保留段不可共享。ERB 和 `systemd` 块中均可只读查询。离线检查所有生效条目可运行 `dotm ports --host lab`。[命令行参考](./cli.md#ports)
 
 <a id="复用配置feature-与拆分文件"></a>
 
@@ -159,6 +188,12 @@ use_feature "git", email: "alice@example.org", signing: true
 - `param(name, required: false, default: ..., values: ...)` 接受 Symbol 参数名，依次取调用方传入的值、`default:` 或 `nil`。缺少必填参数或传入未声明的参数时构建报错。`values:` 接受非空数组，按 Ruby 的 `eql?` 检查最终值。`values: [1]` 拒绝浮点数 `1.0`。允许 `nil` 时须将它列入白名单。
 - `param_provided?(:signing)` 在当次 feature 调用显式传参时返回 `true`，包括显式传入 `nil`。省略参数时返回 `false`，即使有默认值。查询未声明的参数或传入非 Symbol 名称时构建报错。ERB 模板和 `systemd` 块也可使用此方法。
 
+#### 通过 feature 配置 module
+
+<!--@include: ../spec/declarations.md#feature-module-options-->
+
+可传入的选项见 [`dev/git` 参数参考](./builtin/modules/dev/git.md#参数参考)。
+
 ### `use_module` 与 module 参数合并
 
 用 `use_module("@/git", editor: "nvim")` 从 host 或 feature 启用 module。module 也可以在入口文件顶层用固定字面名称引用其他 module，并用 Ruby 表达式传参，例如 `use_module "@/git", editor: params[:editor]`。
@@ -177,9 +212,17 @@ use_feature "git", email: "alice@example.org", signing: true
 
 `use_feature "name"` 先查工作区，再查内置。用 `use_feature "builtin/name"` 可直接引用内置 feature。
 
+| 内置 feature | 作用域与参数 |
+| --- | --- |
+| [`shell`](./builtin/features/shell.md) | `scope :user`。组合 Fish 和现代命令行工具，可保留当前登录 shell 或选择工具。 |
+
 | 内置模块 | 作用域与参数 |
 | --- | --- |
+| [`dev/antigravity`](./builtin/modules/dev/antigravity.md) | `scope :system`。安装 AUR 包 `antigravity-cli`，可用 `package: nil` 跳过。 |
+| [`dev/codex`](./builtin/modules/dev/codex.md) | `scope :user`。用 `access:` 选择访问权限，默认完整访问。用 `api_key_secret:` 和 `chatgpt_auth_secret:` 指定目标用户的 age 条目，双凭据可用 `default_auth:` 选择默认身份。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从用户级 age 条目部署 `~/.git-credentials`。 |
+| [`network/caddy`](./builtin/modules/network/caddy.md) | `scope :system`。通过 `caddy.host` 或现有 Caddyfile 管理站点，复用软件包提供的服务。 |
+| [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | `scope :system`。用 `role: :dns` 配置 DNS 上游和本地记录，用 `role: :router` 增加按名称合并的 IPv4、IPv6 地址池。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | `scope :system`。每台主机一个私有组网，支持静态地址或 DHCP、TCP/UDP 对等节点和监听。组网密钥使用主机级 age 条目。 |
 | [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | `scope :system`。使用 `sshd: { enabled: true }` 启用 SSH jail，省略 `ports:` 时按目标机有效 SSH 配置探测。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单与 IPv4 网关，使用专用表并在落盘前校验。 |
@@ -188,8 +231,10 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/sshd`](./builtin/modules/network/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
 | [`network/xray`](./builtin/modules/network/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
 | [`package-manager/arch`](./builtin/modules/package-manager/arch.md) | `scope :system`。管理 `/etc/pacman.conf` 与 `/etc/paru.conf`，按键声明二进制与 PKGBUILD 仓库。 |
+| [`shell/fish`](./builtin/modules/shell/fish.md) | `scope :user`。配置 Fish 的交互工具、环境、PATH、函数、补全及登录 shell。 |
 | [`system/base`](./builtin/modules/system/base.md) | `scope :system`。管理主机名、sysctl、时区、locale、虚拟控制台、静态名称表和开机内核模块。`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
+| [`system/users`](./builtin/modules/system/users.md) | `scope :system`。`users:` 按用户名合并，主机可覆盖或撤回继承条目。管理本地账号、附加组、登录 shell、密码状态与 linger。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | `scope :system`。管理 `storage:`、持久与运行时容量上限及保留期。受控 `extra_config:` 追加到 journald 片段。 |
 | [`systemd/timesyncd`](./builtin/modules/systemd/timesyncd.md) | `scope :system`。独立管理系统和备用 NTP 来源。可通过 `enabled:` 协调服务状态，并在启用前检查其他授时服务。 |
 
@@ -206,10 +251,8 @@ include_file "common/keymaps.rb"
 
 - 在当前上下文执行，保留拆分文件自身的文件路径与行号用于诊断。
 - 读取的文件自动纳入构建指纹，**不会破坏配置包缓存复用**（请勿手写 `instance_eval(File.read(...))`）。
-- 在拆分出来的 `.rb` 文件中，`source:` 与 `template(...)` **统一相对该拆分文件所在的目录**解析（上例中均为 `common/`）。
+- 在拆分出来的 `.rb` 文件中，`source:`、`template(...)` 和 `resource_text(...)` **统一相对该拆分文件所在的目录**解析（上例中均为 `common/`）。
 - 禁止越出工作区根目录的路径以及循环包含。
-
----
 
 ## 构建期校验 {#core-dsl-helpers}
 
@@ -252,7 +295,8 @@ file "/etc/example/config.json", content: config
 ### 路径与配套文件规则
 
 - **目标路径中的 `~/`**：在目标机上按当前 `target_user` 的真实家目录展开。系统上下文下（`target_user == nil`）使用 `~/` 会在构建阶段报错，绝不偷偷展开为 `/root`。
-- **配套文件位置**：单文件入口（`features/editor.rb`）与目录入口（`features/editor/feature.rb`）里的 `source:` 和 `template(...)` 都默认从同名资源目录 `features/editor/` 读取；主机从 `hosts/<名称>/` 读取，module 从 `modules/<名称>/` 读取；拆分文件从其所在目录读取。
+- **配套文件位置**：单文件入口（`features/editor.rb`）与目录入口（`features/editor/feature.rb`）里的 `source:`、`template(...)` 和 `resource_text(...)` 都默认从同名资源目录 `features/editor/` 读取；主机从 `hosts/<名称>/` 读取，module 从 `modules/<名称>/` 读取；拆分文件从其所在目录读取。
+- `resource_text(path)` 读取调用处资源目录下的 UTF-8 文件，返回普通 Ruby 字符串，保留换行和字面的 ERB 标记。可用 `completions: { deploy: resource_text("deploy.fish") }` 将脚本传入 Fish 模块。工作区源文件参与构建指纹，改动后重新求值。
 - **参数早校验**：`file`、`directory`、`symlink` 只接受显式定义的关键字参数，拼写错误（如 `mod:`）或非法属性值在构建阶段即刻报错。
 - **属主与权限**：`mode:` 接收 `0..0o7777` 整数；`owner:` 和 `group:` 接收非空字符串或非负整数 UID/GID。新建用户文件默认归 `target_user` 所有；已有资源的未声明属性保持原样。
 
@@ -353,7 +397,7 @@ symlink "~/.local/bin/run-backup", to: "backup"
 
 ### `template` 与 `concat`
 
-- `template(name, **locals)` 读取当前资源目录（或拆分文件所在目录）下的 ERB 模板并渲染，结果交给 `file` 的 `content:`。模板中可直接使用 `host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content` 以及传入的局部变量。局部变量名须避开上述保留名及 `binding`。
+- `template(name, **locals)` 读取当前资源目录（或拆分文件所在目录）下的 ERB 模板并渲染，结果交给 `file` 的 `content:`。模板中可直接使用 `host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content` 以及传入的局部变量。局部变量名须避开上述保留名及 `binding`。模板还支持只读端口查询。若调用 `template("vhost.erb", port: 8080)`，`<%= port %>` 取局部值 `8080`，`<%= port(:sshd) %>` 仍查询端口表。
 - `concat(*values)`：安全拼接普通字符串与 `secret(...)` 不透明占位对象，作为 `content:` 的值。
 
 ```ruby
@@ -385,8 +429,6 @@ file "/etc/example.json",
 
 无敏感值时返回普通字符串。值位置可以嵌入 `secret(..., format: :json_string)`，此时返回可直接传给 `file` 的不透明片段。传入 `format: :raw` 或其他不透明对象会在构建时出错。在 ERB 中可用 `<%= json_content(object) %>` 输出。
 
----
-
 ## 软件包与系统账号 {#软件包与系统账号}
 
 ### `packages` 与 `aur_packages`
@@ -406,13 +448,35 @@ aur_packages "visual-studio-code-bin"
 
 ```ruby
 account "backup", linger: true
+account "reportd", system: true, primary_group: "users",
+  home: "/var/lib/reportd", create_home: true, comment: "Report service",
+  nologin: true
 ```
 
-- `account(name, linger: ...)`：账号不存在时自动创建，已存在时复用并校正显式声明的属性。
-- `linger: true` / `false`（支持 `default(...)` / `force(...)`）用于开启或关闭该账号的 systemd linger；省略时保留现状。
-- 仅在 `for_user` 中引用不存在的账号不会自动创建，必须显式声明 `account`。
+`account(name, ...)` 显式创建缺少的账号，或校正已有本地账号的受管属性。仅在 `for_user` 中引用账号不会创建该账号。下列可选属性均支持 `default(...)` 与 `force(...)`。
 
----
+- `system:` 选择系统账号的创建规则，`create_home:` 控制是否建立家目录。普通账号默认建立，系统账号默认不建立。
+- `uid:` 接受 `1..4_294_967_294` 内的整数。用 `primary_group:` 指定已存在的组名或非零 GID，用 `home:` 指定规范绝对路径。`move_home: true` 在改变已有家目录时迁移内容，要求同时声明目标 `home:`，且目标路径尚未存在。
+- `comment:` 设置 GECOS 注释，支持空字符串和 UTF-8 文本，禁止冒号和控制字符。`linger: true` 或 `false` 开启或关闭 systemd linger。
+- `groups:` 和 `remove_groups:` 接受单个组名或数组。`groups_mode: :append` 对跨声明的加入和移除清单分别取并集。用 `:exact` 按优先级选择整份 `groups:` 清单，`groups: []` 清空附加组。`:exact` 禁止使用 `remove_groups:`。
+- `nologin: true` 使用 `/usr/bin/nologin`，与同一账号的有效 `login_shell` 路径互斥。
+- `password_hash:` 仅接受单个主机级 `:raw` 敏感项，例如 `secret("alice.password_hash", scope: :system)`。`locked: true` 锁定密码认证，`locked: false` 只有在已有或同轮设置可用哈希时才允许。只设置哈希默认启用该密码。
+
+`root` 禁止设置 `uid:`、`primary_group:`、`home:`、`system:`、`create_home:`、`move_home:` 或 `groups_mode: :exact`。按用户名维护多条账号声明及录入加密哈希的示例见 [`system/users`](./builtin/modules/system/users.md)。
+
+### `login_shell`
+
+```ruby
+packages "fish"
+for_user "alice" do
+  login_shell "/usr/bin/fish", on_withdrawal: "/usr/bin/bash"
+end
+```
+
+- `login_shell(path, on_withdrawal: nil)` 为当前用户设置登录 shell。使用绝对路径。应用会在安装软件包和写入已校验的配置文件之后切换。目标 shell 须可执行并列在 `/etc/shells` 中。
+- `login_shell(default("/usr/bin/fish"), on_withdrawal: "/usr/bin/bash")` 为整条设置指定默认优先级，也可用 `force(...)`。
+- 指定 `on_withdrawal:` 后，移除声明会为仍处于 dotm 所设路径的已跟踪账号切到指定路径。如果想保留现值并结束管理，请声明 `login_shell(nil)`。
+- 同一账号声明 `nologin: true` 时，只能使用 `login_shell(nil)` 解除管理。
 
 ## `systemd` 与变更动作 {#systemd-与变更动作}
 
@@ -565,8 +629,6 @@ action "reload-nginx",
        command: ["systemctl", "reload", "nginx.service"]
 ```
 
----
-
 ## 环境变量与登录会话 {#环境变量与登录会话}
 
 ### `env` 与 `login_env`
@@ -597,8 +659,6 @@ env "PATH", prepend: [first("/home/alice/.local/bin")], append: "/opt/alice/tool
 - **`login_env(*services)`**：为指定的 Arch 白名单 PAM 服务（如 `"login"`、`"sshd"`、`"sddm"`、`"gdm-password"`、`"lightdm"`）接入登录会话环境，支持变参或数组。必须在主机入口顶层调用（不能写在 `for_user`、feature 或 module 中）。
 - **立即验证**：使用 `dotm env exec -- printenv` 或 `dotm env exec -- <程序> [参数...]` 在已部署环境中直接启动程序。
 
----
-
 ## 敏感配置与密钥授权 {#敏感配置与密钥授权}
 
 敏感配置基于 `age` 加密，授权声明（`age_key`、`age_recipient`）**只能写在主机入口中**；`secret(...)` 可在主机、feature、module 和 ERB 模板中使用：
@@ -616,7 +676,7 @@ file "~/.config/shared.key", content: secret("shared.key", scope: :system), mode
 
 - `age_key(user: nil, key: ..., path: ...)`：省略 `user:` 声明主机公钥，传入 `user:` 声明用户独立公钥。`key:` 直接传公钥字符串，`path:` 指定工作区相对路径，两者互斥；均省略时使用默认约定路径。
 - `age_recipient(name, admin:, user: nil, key: ..., path: ...)`：为某条敏感项额外添加管理员接收方；省略 `user:` 针对主机级条目，同样支持 `key:` 或 `path:` 覆盖默认公钥路径。
-- `secret(name, scope: nil, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。`scope:` 可取 `:system` 或 `:user`，省略时按当前 `target_user` 推断。默认的 `format: :raw` 保留全部解密字节，适用于整份敏感文件。
+- `secret(name, scope: nil, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。`scope:` 可取 `:system` 或 `:user`，省略时按当前 `target_user` 推断。写入文件时默认的 `format: :raw` 保留全部解密字节。主机级 `:raw` 引用也可用作 [账号密码哈希](#account)。
 
 ### 在 JSON 和 TOML 中插入敏感项 {#json-string-secret}
 
@@ -644,8 +704,6 @@ file "/etc/example.json",
 
 完整流程、密文路径和换钥步骤见 [敏感配置与密钥管理](./secrets.md)。
 
----
-
 ## 优先级与排序修饰符 {#优先级与排序修饰符}
 
 在合并多处声明时，可用四个自然命名的修饰符微调优先级或 `PATH` 顺序（详见 [核心机制与安全保护](./how-it-works.md#多处声明同一资源合并与优先级规则)）：
@@ -668,8 +726,6 @@ systemd.service "worker.service", scope: :system, enabled: force(true) do
 end
 ```
 
----
-
 ## 常见误区与推荐写法 {#常见误区与推荐写法}
 
 | 误区写法 | 问题原因 | 推荐写法 |
@@ -679,7 +735,5 @@ end
 | `instance_eval(File.read("common/a.rb"))` | 绕过 DSL 读取，静默破坏配置包缓存复用 | `include_file "common/a.rb"` |
 | `systemd.enable default("nginx.service")` | 不能用修饰符包裹资源名 | `systemd.enable "nginx.service", priority: :default` |
 | 只写 `systemd.enable "nginx.service"` 期望改配置自动重启 | `systemd.enable` 只确保自启和运行，不自动重启已有进程 | 配合 `action "reload-nginx", scope: :system, watch: "...", command: ["systemctl", "reload", "nginx.service"]` |
-
----
 
 想看更底层的边界条件与规范定义，可查阅项目规范：[声明与合并](https://github.com/xingjianxu/dotm/blob/master/docs/spec/declarations.md)、[软件包与 systemd](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system-resources.md)、[环境变量](https://github.com/xingjianxu/dotm/blob/master/docs/spec/environment.md)。

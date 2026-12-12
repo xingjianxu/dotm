@@ -1,5 +1,35 @@
 <script setup>
+const builtinFeatures = [
+  {
+    name: 'shell',
+    link: '/builtin/features/shell.html',
+    scope: 'user',
+    pkg: 'Fish 与六个附加工具',
+    pkgSource: 'official',
+    summary: '组合 Fish、ripgrep、fzf 和 zoxide 等命令行工具。',
+    targets: 'Fish 启动配置 · 账户登录 shell',
+  },
+]
+
 const builtinModules = [
+  {
+    name: 'dev/antigravity',
+    link: '/builtin/modules/dev/antigravity.html',
+    scope: 'system',
+    pkg: 'antigravity-cli',
+    pkgSource: 'aur',
+    summary: '安装 Google Antigravity CLI。登录和设置由目标用户通过 agy 管理。',
+    targets: 'antigravity-cli（提供 /usr/bin/agy）',
+  },
+  {
+    name: 'dev/codex',
+    link: '/builtin/modules/dev/codex.html',
+    scope: 'user',
+    pkg: 'openai-codex、python',
+    pkgSource: 'official',
+    summary: '按用户管理 Codex CLI 访问权限，在同一会话目录中切换 API key 和 ChatGPT 登录。',
+    targets: '~/.codex/config.toml · ~/.codex/dotm/',
+  },
   {
     name: 'dev/git',
     link: '/builtin/modules/dev/git.html',
@@ -8,6 +38,24 @@ const builtinModules = [
     pkgSource: 'official',
     summary: '安装 Git，管理用户的全局配置、HTTPS 凭据助手和凭据文件。',
     targets: '~/.gitconfig · ~/.git-credentials',
+  },
+  {
+    name: 'network/caddy',
+    link: '/builtin/modules/network/caddy.html',
+    scope: 'system',
+    pkg: 'caddy，可选 AUR caddy-cloudflare',
+    pkgSource: 'official',
+    summary: '通过站点快捷入口和原生 Caddyfile 部署反代、静态网站及 Cloudflare DNS 插件。',
+    targets: '/etc/caddy/Caddyfile · caddy.service',
+  },
+  {
+    name: 'network/dnsmasq',
+    link: '/builtin/modules/network/dnsmasq.html',
+    scope: 'system',
+    pkg: 'dnsmasq',
+    pkgSource: 'official',
+    summary: '管理 DNS 转发和本地记录，按网段提供 DHCPv4、DHCPv6 和 IPv6 路由通告。',
+    targets: '/etc/dnsmasq.conf · dnsmasq.service',
   },
   {
     name: 'network/easytier',
@@ -82,6 +130,15 @@ const builtinModules = [
     targets: '/etc/pacman.conf · /etc/paru.conf',
   },
   {
+    name: 'shell/fish',
+    link: '/builtin/modules/shell/fish.html',
+    scope: 'user',
+    pkg: 'fish',
+    pkgSource: 'official',
+    summary: '管理 Fish 会话的变量与 PATH、交互别名和缩写，以及按名称加载的函数与补全。',
+    targets: 'conf.d/50-dotm.fish · functions/ · completions/',
+  },
+  {
     name: 'system/base',
     link: '/builtin/modules/system/base.html',
     scope: 'system',
@@ -98,6 +155,15 @@ const builtinModules = [
     pkgSource: 'official',
     summary: '安装 Arch 官方 sudo 软件包，管理 /etc/sudoers.d/50-<dropin> 规则文件，落盘前通过 visudo -cf 校验。',
     targets: '/etc/sudoers.d/50-<dropin>',
+  },
+  {
+    name: 'system/users',
+    link: '/builtin/modules/system/users.html',
+    scope: 'system',
+    pkg: 'Arch 系统基线',
+    pkgSource: 'none',
+    summary: '创建和管理本地账号，设置附加组、登录 shell、linger 与 age 加密的密码哈希。',
+    targets: '/etc/passwd · /etc/group · /etc/shadow · logind linger',
   },
   {
     name: 'systemd/journald',
@@ -126,12 +192,13 @@ dotm 随可执行文件内置了一组常用配置单元，你可以像调用自
 
 ## 目录与现有内置单元
 
+### 内置 Feature
+
+<BuiltinCatalog :items="builtinFeatures" />
+
 ### 内置 Module
 
 <BuiltinCatalog :items="builtinModules" />
-
-> [!NOTE]
-> 当前内置交付均以单一职责的 `module` 为主（按字母序排列）。未来新增端到端跨软件组合时，将在「内置 Feature」分组中按同样标准提供文档。
 
 ## 调用方式与查找优先级
 

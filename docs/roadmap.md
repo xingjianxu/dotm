@@ -51,6 +51,11 @@
 | [#126 将 Git 模块改名为 dev/git 并支持加密凭据声明](https://github.com/xingjianxu/dotm/issues/126) | [#123](https://github.com/xingjianxu/dotm/issues/123) |
 | [#128 内置 nftables 模块管理主机防火墙与 IPv4 NAT](https://github.com/xingjianxu/dotm/issues/128) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#17](https://github.com/xingjianxu/dotm/issues/17)、[#66](https://github.com/xingjianxu/dotm/issues/66)、[#100](https://github.com/xingjianxu/dotm/issues/100)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#110](https://github.com/xingjianxu/dotm/issues/110)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
 | [#129 内置 package-manager/arch 统一管理 pacman 与 paru 配置](https://github.com/xingjianxu/dotm/issues/129) | [#14](https://github.com/xingjianxu/dotm/issues/14)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
+| [#136 为用户提供 Fish Shell 内置配置模块](https://github.com/xingjianxu/dotm/issues/136) | 无 |
+| [#142 提供统一端口表 DSL、跨主机 ports.rb、内置模块默认联动与 dotm ports 命令](https://github.com/xingjianxu/dotm/issues/142) | 无 |
+| [#149 新增 dotm ports get 命令供外部读取单端口配置值](https://github.com/xingjianxu/dotm/issues/149) | [#142](https://github.com/xingjianxu/dotm/issues/142) |
+| [#153 提供组合 Fish 与现代命令行工具的 shell 内置 feature](https://github.com/xingjianxu/dotm/issues/153) | [#136](https://github.com/xingjianxu/dotm/issues/136)、[#152](https://github.com/xingjianxu/dotm/issues/152) |
+| [#156 扩展账号原语并内置 system/users 管理 Linux 用户信息](https://github.com/xingjianxu/dotm/issues/156) | [#15](https://github.com/xingjianxu/dotm/issues/15)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#152](https://github.com/xingjianxu/dotm/issues/152) |
 
 ## Arch 系统资源
 
@@ -63,6 +68,7 @@
 | [#69 用 systemd_enable/disable/env 替代 systemd_unit，并支持 systemd_timer、通用 drop-in 与 section 逃生舱](https://github.com/xingjianxu/dotm/issues/69) | [#66](https://github.com/xingjianxu/dotm/issues/66) |
 | [#70 支持用 Ruby DSL 定义 systemd_mount、systemd_automount 与 systemd_tmpfiles](https://github.com/xingjianxu/dotm/issues/70) | [#69](https://github.com/xingjianxu/dotm/issues/69) |
 | [#17 按最终路径执行变更动作并在中断后重试](https://github.com/xingjianxu/dotm/issues/17) | [#11](https://github.com/xingjianxu/dotm/issues/11)、[#15](https://github.com/xingjianxu/dotm/issues/15) |
+| [#152 声明并预览本地账户的登录 shell](https://github.com/xingjianxu/dotm/issues/152) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#15](https://github.com/xingjianxu/dotm/issues/15) |
 
 ## 敏感配置
 

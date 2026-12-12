@@ -12,6 +12,7 @@ use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan};
 mod accounts;
 mod actions;
 mod files;
+mod login_shells;
 
 pub struct PreparedApply<'a> {
     plan: Plan,
@@ -88,7 +89,10 @@ pub fn prepare_with_decisions<'a>(
         binding.as_deref(),
     )
     .map_err(config_error)?;
-    let mut managed = state.read_managed_snapshot();
+    let mut managed = match &lock {
+        Some(lock) => state.read_apply_managed_snapshot(lock),
+        None => state.read_managed_snapshot(),
+    };
     if let Some(lock) = &lock
         && managed
             .as_ref()
@@ -111,6 +115,10 @@ pub fn prepare_with_decisions<'a>(
     let managed_known = managed.is_ok();
     let mut plan = target::plan_with_snapshot(bundle, &machine, managed.as_ref().ok());
     target::packages::plan(bundle, &machine, &mut plan, true);
+    if plan.packages.is_empty() {
+        target::accounts::validate_groups(&mut plan);
+        target::login_shells::validate_paths(&mut plan);
+    }
     if let Err(error) = managed {
         plan.incomplete(
             Issue::message(format!("cannot read managed resources: {error}")),
@@ -119,6 +127,7 @@ pub fn prepare_with_decisions<'a>(
     }
     if plan.errors.is_empty() && managed_known {
         accounts::preflight(&mut plan);
+        login_shells::preflight(&mut plan);
         actions::preflight(&mut plan, decisions);
         check_unit_permissions(&mut plan);
         if let Err((code, issue, permission_denied)) = files::preflight(&plan.resources) {
@@ -226,6 +235,9 @@ impl PreparedApply<'_> {
             self.plan.errors.push(issue);
             exit_code = 1;
         }
+        for account in &mut self.plan.accounts {
+            account.password_material = None;
+        }
         ApplyOutcome {
             plan: self.plan,
             exit_code,
@@ -257,53 +269,69 @@ impl PreparedApply<'_> {
         let run = store.start(self.bundle).map_err(state_error)?;
         target::packages::install(&self.plan.packages)
             .map_err(|issue| record_failure(&mut store, run, None, issue))?;
-        if self.plan.accounts.iter().any(|account| account.create) {
-            for account in self
-                .plan
-                .accounts
-                .iter_mut()
-                .filter(|account| account.create)
-            {
-                let result = accounts::create(account);
-                account.creation_result = Some(if result.is_ok() {
+        target::accounts::validate_groups(&mut self.plan);
+        if let Some(issue) = self
+            .plan
+            .errors
+            .pop()
+            .or_else(|| self.plan.incomplete_reasons.pop())
+        {
+            return Err(record_failure(&mut store, run, None, issue));
+        }
+        let mut refresh = false;
+        for account in self
+            .plan
+            .accounts
+            .iter_mut()
+            .filter(|account| account.create)
+        {
+            let result = accounts::create(account, store.apply_lock());
+            account.creation_result = Some(if result.is_ok() {
+                AccountResult::Completed
+            } else {
+                AccountResult::Failed
+            });
+            let recorded =
+                store.record_account(run, &account.name, "create", result.as_ref().err());
+            account.user =
+                Some(result.map_err(|issue| record_failure(&mut store, run, None, issue))?);
+            recorded.map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+            refresh = true;
+        }
+        for account in self.plan.accounts.iter_mut().filter(|account| {
+            account.needs_update() || (account.create && account.has_managed_attributes)
+        }) {
+            let result = accounts::sync(account, store.apply_lock());
+            let recorded = if account.needs_update() || !matches!(&result, Ok((_, false))) {
+                account.update_result = Some(if result.is_ok() {
                     AccountResult::Completed
                 } else {
                     AccountResult::Failed
                 });
-                let recorded =
-                    store.record_account(run, &account.name, "create", result.as_ref().err());
-                account.user =
-                    Some(result.map_err(|issue| record_failure(&mut store, run, None, issue))?);
-                recorded
-                    .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
-            }
+                store.record_account(run, &account.name, "update", result.as_ref().err())
+            } else {
+                Ok(())
+            };
+            let (user, _) = result.map_err(|issue| record_failure(&mut store, run, None, issue))?;
+            recorded.map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+            refresh |= account.changes_identity() || account.user.as_ref() != Some(&user);
+            account.user = Some(user);
+        }
+        if refresh {
             let managed = self
                 .state
                 .read_managed_snapshot()
                 .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
-            let refreshed = target::plan_with_snapshot(self.bundle, &self.machine, Some(&managed));
-            self.plan.resources = refreshed.resources;
-            self.plan.actions = refreshed.actions;
-            self.plan.systemd_units = refreshed.systemd_units;
-            self.plan.environment = refreshed.environment;
-            self.plan.environment_files = refreshed.environment_files;
-            self.plan.neutral_environment_files = refreshed.neutral_environment_files;
-            self.plan.pam_retired = refreshed.pam_retired;
-            self.plan.pam_edits = refreshed.pam_edits;
-            self.plan.pam_login = refreshed.pam_login;
-            self.plan.deferred_resources = refreshed.deferred_resources;
-            self.plan.delete_candidates = refreshed.delete_candidates;
-            self.plan.retired = refreshed.retired;
-            self.plan.changed_withdrawals = refreshed.changed_withdrawals;
+            let mut refreshed =
+                target::plan_with_snapshot(self.bundle, &self.machine, Some(&managed));
             if let Some(issue) = refreshed
                 .errors
-                .into_iter()
-                .chain(refreshed.incomplete_reasons)
-                .next()
+                .pop()
+                .or_else(|| refreshed.incomplete_reasons.pop())
             {
                 return Err(record_failure(&mut store, run, None, issue));
             }
-            if !self.plan.deferred_resources.is_empty()
+            if !refreshed.deferred_resources.is_empty()
                 || refreshed.accounts.iter().any(|account| account.create)
             {
                 return Err(record_failure(
@@ -311,15 +339,22 @@ impl PreparedApply<'_> {
                     run,
                     None,
                     Issue::message(
-                        "account database changed while resolving resources after account creation",
+                        "account database changed while resolving resources after account changes",
                     ),
                 ));
             }
-            if let Err((_, issue, _)) = files::preflight(&self.plan.resources) {
+            if let Err((_, issue, _)) = files::preflight(&refreshed.resources) {
                 return Err(record_failure(&mut store, run, None, issue));
             }
-            // Preserve the results of the original creation operations while using the
-            // newly resolved identities and linger states for the remaining work.
+            actions::preflight(&mut refreshed, decisions);
+            check_unit_permissions(&mut refreshed);
+            if let Some(issue) = refreshed
+                .errors
+                .pop()
+                .or_else(|| refreshed.incomplete_reasons.pop())
+            {
+                return Err(record_failure(&mut store, run, None, issue));
+            }
             for account in &mut self.plan.accounts {
                 if let Some(current) = refreshed
                     .accounts
@@ -332,7 +367,12 @@ impl PreparedApply<'_> {
                     }
                 }
             }
+            refreshed.accounts = std::mem::take(&mut self.plan.accounts);
+            refreshed.packages = std::mem::take(&mut self.plan.packages);
+            self.plan = refreshed;
         }
+        login_shells::check_changes(&self.plan)
+            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         for account in &mut self.plan.accounts {
             let Some(linger) = account
                 .linger
@@ -431,6 +471,8 @@ impl PreparedApply<'_> {
             self.action_executable.as_deref(),
         )
         .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        login_shells::apply(&mut self.plan, &mut store)
+            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         store
             .record_success(run)
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))

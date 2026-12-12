@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use rusqlite::{Connection, Result};
 
-use super::{ManagedResources, ReadBindingError, StatePaths, table_exists};
+use super::login_shells::{self, LoginShellState};
+use super::{ApplyLock, ManagedResources, ReadBindingError, StatePaths, table_exists};
 use crate::target::ResourceKind;
 use crate::target::environment::withdrawal as environment;
 use crate::target::withdrawal::PreviousAttributes;
@@ -61,6 +62,7 @@ pub struct ManagedSnapshot {
     pub(crate) pending_actions: Vec<crate::target::actions::PendingAction>,
     pub(crate) withdrawals: WithdrawalRecords,
     pub(crate) has_deletion_intents: bool,
+    pub(crate) login_shells: LoginShellState,
 }
 
 pub(crate) struct PamBlock {
@@ -81,8 +83,26 @@ pub(crate) struct WithdrawalRecords {
 impl StatePaths {
     /// Take one read-only snapshot, including when opening a database created by an older dotm.
     pub fn read_managed_snapshot(&self) -> Result<ManagedSnapshot, ReadBindingError> {
+        self.managed_snapshot(None)
+    }
+
+    pub(crate) fn read_apply_managed_snapshot(
+        &self,
+        lock: &ApplyLock,
+    ) -> Result<ManagedSnapshot, ReadBindingError> {
+        self.managed_snapshot(Some(lock))
+    }
+
+    fn managed_snapshot(
+        &self,
+        lock: Option<&ApplyLock>,
+    ) -> Result<ManagedSnapshot, ReadBindingError> {
+        let login_shells = login_shells::read(self, lock)?;
         let Some(connection) = self.open_read_only()? else {
-            return Ok(ManagedSnapshot::default());
+            return Ok(ManagedSnapshot {
+                login_shells,
+                ..ManagedSnapshot::default()
+            });
         };
         let read = || -> Result<_> {
             let transaction = connection.unchecked_transaction()?;
@@ -101,6 +121,7 @@ impl StatePaths {
                 pending_actions,
                 withdrawals,
                 has_deletion_intents,
+                login_shells,
             })
         };
         read().map_err(|error| self.read_sqlite_error(error))

@@ -1278,3 +1278,28 @@ end
         assert!(stderr.contains(expected), "{code} => {stderr}");
     }
 }
+
+#[test]
+fn login_shell_is_user_scoped_and_requires_a_target_capability() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "default_user 'alice'\nlogin_shell default('/usr/bin/fish'), on_withdrawal: '/usr/bin/bash'\nfor_user('bob') { login_shell nil }\n",
+    );
+    let result = info(build(root, home.path(), false));
+    let verified = read_verified(&fs::read(result.path).unwrap(), &result.sha256).unwrap();
+    assert_eq!(verified.manifest.format_version, 2);
+    assert_eq!(verified.manifest.required_capabilities, ["login_shell"]);
+    let declarations = &verified.manifest.declarations;
+    assert_eq!(declarations.len(), 2);
+    assert_eq!(declarations[0].target_user.as_deref(), Some("alice"));
+    assert_eq!(declarations[1].target_user.as_deref(), Some("bob"));
+    assert_eq!(
+        declarations[0].attributes["shell"],
+        serde_json::json!({"$dotm":"default", "value":{"path":"/usr/bin/fish", "on_withdrawal":"/usr/bin/bash"}})
+    );
+    assert!(declarations[1].attributes["shell"].is_null());
+}

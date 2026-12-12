@@ -1,0 +1,88 @@
+scope :system
+
+param :role, default: :dns, values: [:dns, :router]
+param :package, default: "dnsmasq", values: ["dnsmasq", nil]
+param :interfaces
+param :upstreams
+param :forward_zones, merge: :by_key, default: {}
+param :hosts, merge: :by_key, default: {}
+param :pools, merge: :by_key, default: {}
+param :extra_config
+
+def interface_name(value, label)
+  unless String === value && value.match?(/\A[A-Za-z0-9_.-]{1,15}\z/) && ![".", ".."].include?(value)
+    raise "#{label} requires a literal Linux interface name"
+  end
+  value
+end
+
+def addresses(value, label)
+  validate.list(value, label, allow_single: true) do |ip, field|
+    IPAddr.new(validate.ip(ip, field)).to_s
+  end
+end
+
+lines = ["# Managed by dotm (builtin/network/dnsmasq)", "bind-dynamic"]
+if params[:role] == :router
+  raise "interfaces: use pools[].interface in the router role" if param_provided?(:interfaces)
+  include_file "pools.rb"
+  pools = validate.keyed_entries(params[:pools], "pools").compact.sort.map do |name, raw|
+    dnsmasq_pool(raw, "pools #{name.inspect}")
+  end
+  raise "pools requires at least one address pool in the router role" if pools.empty?
+  check_pool_conflicts(pools)
+  if pools.any? { |p| p[:interface].nil? }
+    lines << "local-service=net"
+  else
+    pools.map { |p| p[:interface] }.uniq.sort.each { |iface| lines << "interface=#{iface}" }
+  end
+  lines << "enable-ra" if pools.any? { |p| p[:ipv6] }
+  pools.each { |pool| lines.concat(pool[:lines]) }
+else
+  raise "pools: requires role: :router" if param_provided?(:pools)
+  names = params[:interfaces].nil? ? "lo" : params[:interfaces]
+  validate.list(names, "interfaces", allow_single: true) { |v, l| interface_name(v, l) }.sort.each do |iface|
+    lines << "interface=#{iface}"
+  end
+end
+
+unless params[:upstreams].nil?
+  lines << "no-resolv"
+  addresses(params[:upstreams], "upstreams").each { |ip| lines << "server=#{ip}" }
+end
+[:forward_zones, :hosts].each do |name|
+  entries = validate.keyed_entries(params[name], name.to_s)
+  params[name].each_key do |domain|
+    validate.domain(domain, name.to_s)
+    if domain.bytesize > 253 || domain.split(".").any? { |label| label.bytesize > 63 }
+      raise "#{name}: domain exceeds DNS length limits"
+    end
+  end
+  entries.sort.each do |domain, value|
+    next if value.nil?
+    ips = addresses(value, "#{name} #{domain.inspect}")
+    if name == :forward_zones
+      ips.each { |ip| lines << "server=/#{domain}/#{ip}" }
+    else
+      # A terminal dot distinguishes a numeric DNS name from an address or TTL.
+      hostname = domain.match?(/\A[0-9.]+\z/) ? "#{domain}." : domain
+      ips.sort.each { |ip| lines << "host-record=#{hostname},#{ip}" }
+    end
+  end
+end
+
+validate.extra_lines(params[:extra_config]).each do |line|
+  line = line.strip
+  unless line.empty? || line.start_with?("#") ||
+      line.match?(/\A(?:log-queries(?:=(?:extra|proto))?|log-dhcp|(?:local-ttl|neg-ttl)=[A-Za-z0-9]+)\z/)
+    raise "extra_config only accepts comments, log-queries, log-dhcp, local-ttl and neg-ttl"
+  end
+  lines << line
+end
+
+packages params[:package] if params[:package]
+path = "/etc/dnsmasq.conf"
+file path, owner: "root", group: "root", mode: 0o644, content: lines.join("\n") + "\n",
+  validate: ["/usr/bin/dnsmasq", "--test", "-C", "%s"]
+systemd.enable "dnsmasq.service"
+action "restart-dnsmasq", watch: [path], command: ["/usr/bin/systemctl", "restart", "dnsmasq.service"]

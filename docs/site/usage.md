@@ -61,6 +61,7 @@ sudo pacman -U ./dotm-*.pkg.tar.zst
 ```text
 dotfiles/
 ├── hosts.rb                        # 可选：覆盖 SSH 连接 IP
+├── ports.rb                        # 可选：全局及指定主机的端口覆写
 ├── hosts/
 │   ├── laptop.rb                   # 单文件写法的主机入口
 │   ├── laptop/                     # laptop 的配套文件、模板、密钥和密文
@@ -108,6 +109,22 @@ dotm config set repo /home/alice/dotfiles
 
 > [!TIP]
 > 每次执行 `build`、`plan` 或 `apply` 时，dotm 都会直接读取磁盘上的当前文件——**未提交到 Git 的修改也会立即生效**，方便本地边改边测。
+
+## 统一设置服务和防火墙端口
+
+在主机入口用一个名称设置 SSH 端口，sshd 和 nftables 就能取到相同的值。防火墙规则可以写在服务声明前面。
+
+```ruby
+# hosts/lab.rb
+port :sshd, 2222
+use_module "network/nftables", role: :host,
+  allow_input: {ssh: {protocol: :tcp, ports: port(:sshd)}}
+use_module "network/sshd"
+```
+
+部署前运行 `dotm ports --host lab`，检查 `sshd` 一行的端口应为 `2222`、状态为 `active`，并核对主机覆写与模块占用的来源。外部脚本可运行 `dotm ports get sshd --host lab` 直接读取 `2222`。
+
+若另一台主机的 SSH 客户端也需要这个值，把覆写移至根目录 `ports.rb` 的 `for_host "lab"` 块，再在客户端以 `port(:sshd, host: "lab")` 取值。[跨主机 SSH 配置示例](./examples.md#openssh-modules)
 
 ## 本机主机名匹配与主机绑定
 
@@ -218,8 +235,6 @@ dotm plan --host lab --bundle "<SHA-256或包路径>"
 ```
 
 部署前，dotm 会自动核对这份包是否仍然匹配你当前工作区的最新文件；只要期间你改过相关配置、模板或密钥，dotm 会拒绝复用旧包并提醒你重新构建。
-
----
 
 接下来建议阅读：
 - [核心机制与安全保护](./how-it-works.md) — 了解自动备份、删除候选和配置合并规则

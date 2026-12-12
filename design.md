@@ -15,7 +15,11 @@
 | 3. 配置仓库、连接与主机绑定 | [配置仓库与主机绑定](docs/spec/cli.md#hosts)、[SSH 连接](docs/spec/cli.md#ssh-host) |
 | 4. Ruby 声明、feature 与模板 | [主机与功能组合](docs/spec/declarations.md#ruby)、[可复用的 module](docs/spec/declarations.md#modules)、[账号](docs/spec/system-resources.md#accounts)、[软件包](docs/spec/system-resources.md#packages)、[环境变量](docs/spec/environment.md#environment)、[普通文件与 ERB](docs/spec/declarations.md#templates) |
 | 内置配置单元统一原则 | [内置配置单元设计与实现原则](docs/spec/builtin.md)（所有内置 module 与 feature 均须遵循；遇冲突须先提醒用户确认） |
+| `dev/antigravity` 内置模块 | [Antigravity CLI 安装](docs/spec/dev/antigravity.md) |
+| `dev/codex` 内置模块 | [Codex CLI 用户配置与认证](docs/spec/dev/codex.md) |
 | `dev/git` 内置模块 | [Git 用户配置](docs/spec/dev/git.md) |
+| `network/caddy` 内置模块 | [Caddy 站点与插件包](docs/spec/network/caddy.md) |
+| `network/dnsmasq` 内置模块 | [本机 DNS、双栈地址池与路由通告](docs/spec/network/dnsmasq.md) |
 | `network/easytier` 内置模块 | [EasyTier 私有组网](docs/spec/network/easytier.md) |
 | `network/fail2ban` 内置模块 | [Fail2Ban SSH 封禁](docs/spec/network/fail2ban.md) |
 | `network/nftables` 内置模块 | [主机防火墙与 IPv4 NAT](docs/spec/network/nftables.md) |
@@ -24,8 +28,11 @@
 | `network/sshd` 内置模块 | [系统 OpenSSH 服务端](docs/spec/network/sshd.md) |
 | `network/xray` 内置模块 | [Xray 代理与网关](docs/spec/network/xray.md) |
 | `package-manager/arch` 内置模块 | [Arch pacman 与 paru 配置](docs/spec/package-manager/arch.md) |
+| `shell` 内置 feature | [Fish 与命令行工具组合](docs/spec/shell.md) |
+| `shell/fish` 内置模块 | [Fish 用户启动配置、函数与补全](docs/spec/shell/fish.md) |
 | `system/base` 内置模块 | [主机名、时区、locale、虚拟控制台、本地名称表和内核设置](docs/spec/system/base.md) |
 | `system/sudo` 内置模块 | [Sudo 授权规则](docs/spec/system/sudo.md) |
+| `system/users` 内置模块 | [本地账号、附加组、登录 shell 与密码状态](docs/spec/system/users.md) |
 | `systemd/journald` 内置模块 | [系统日志存储、容量与保留期](docs/spec/systemd/journald.md) |
 | `systemd/timesyncd` 内置模块 | [授时来源与启停保护](docs/spec/systemd/timesyncd.md) |
 | 5. 声明合并与目标端判定 | [资源定位、优先级与实机差异](docs/spec/declarations.md#merge) |
