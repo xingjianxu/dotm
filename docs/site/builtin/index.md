@@ -31,6 +31,15 @@ const builtinModules = [
     targets: '~/.codex/config.toml · ~/.codex/dotm/',
   },
   {
+    name: 'dev/gh',
+    link: '/builtin/modules/dev/gh.html',
+    scope: 'user',
+    pkg: 'github-cli，配置校验用 python',
+    pkgSource: 'official',
+    summary: '安装 GitHub CLI，按站点管理目标用户的登录令牌。',
+    targets: '~/.config/gh/hosts.yml · ~/.config/gh/config.yml',
+  },
+  {
     name: 'dev/git',
     link: '/builtin/modules/dev/git.html',
     scope: 'user',

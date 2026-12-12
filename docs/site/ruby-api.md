@@ -220,6 +220,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | --- | --- |
 | [`dev/antigravity`](./builtin/modules/dev/antigravity.md) | `scope :system`。安装 AUR 包 `antigravity-cli`，可用 `package: nil` 跳过。 |
 | [`dev/codex`](./builtin/modules/dev/codex.md) | `scope :user`。用 `access:` 选择访问权限，默认完整访问。用 `api_key_secret:` 和 `chatgpt_auth_secret:` 指定目标用户的 age 条目，双凭据可用 `default_auth:` 选择默认身份。 |
+| [`dev/gh`](./builtin/modules/dev/gh.md) | `scope :user`。用 `credentials:` 按站点部署 GitHub CLI 登录令牌，用 `extra_config:` 设置 CLI 选项。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从用户级 age 条目部署 `~/.git-credentials`。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | `scope :system`。通过 `caddy.host` 或现有 Caddyfile 管理站点，复用软件包提供的服务。 |
 | [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | `scope :system`。用 `role: :dns` 配置 DNS 上游和本地记录，用 `role: :router` 增加按名称合并的 IPv4、IPv6 地址池。 |

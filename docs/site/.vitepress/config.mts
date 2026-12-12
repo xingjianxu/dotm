@@ -45,6 +45,7 @@ export default defineConfig({
             items: [
               { text: 'dev/antigravity', link: '/builtin/modules/dev/antigravity' },
               { text: 'dev/codex', link: '/builtin/modules/dev/codex' },
+              { text: 'dev/gh', link: '/builtin/modules/dev/gh' },
               { text: 'dev/git', link: '/builtin/modules/dev/git' },
               { text: 'network/caddy', link: '/builtin/modules/network/caddy' },
               { text: 'network/dnsmasq', link: '/builtin/modules/network/dnsmasq' },

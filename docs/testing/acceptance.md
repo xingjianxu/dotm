@@ -163,3 +163,7 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 从本地模板启动 Arch A/B，在 A 构建原生包并安装到两台客体。使用固定快照的 `chrony` 包准备授时夹具，在 B 的临时目录保留上一版 dotm 可执行文件。从宿主机运行 [timesyncd-module.sh](../../tests/e2e/timesyncd-module.sh)，传入 `/data/dotm/runs/<run-id>` 和 B 上旧版 dotm 的绝对路径。
 
 脚本在隔离 LAN 上提供本地授时源，核对旧版拒收、预览与应用的活跃冲突，以及预检通过后实际启动前出现的冲突。另核对 systemd 拒绝需停止活动冲突单元的启动任务。两台客体应用同一摘要的包后，从实际服务检查 NTP 同步、参数生效、重复应用、停用、撤回与恢复。结果保存在运行目录的 `timesyncd-module.*/` 下。
+
+### GitHub CLI 登录验收
+
+从现有本地模板启动新的 Arch A/B 覆盖盘，在 A 构建 dotm 原生包并安装到两端。从宿主机运行 `tests/e2e/gh-module.sh /data/dotm/runs/<run-id>`。A 本机应用，并通过 SSH 向 B 应用同一摘要的配置包。脚本以目标用户运行原生 `gh auth token`，在本地比对合成令牌，检查安装、文件归属与权限、配置选项、脱敏、轮换、幂等及加密备份恢复。应用非法令牌应保留旧文件。逐项撤回及整模块撤回后检查保留的站点或删除候选。实测版本、包摘要和分步输出保存在运行目录。 [本地 VM 模板](kvm.md#local-vm-templates) · [验收脚本](../../tests/e2e/gh-module.sh)
