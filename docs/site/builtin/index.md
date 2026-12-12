@@ -28,6 +28,15 @@ const builtinModules = [
     targets: '/etc/caddy/Caddyfile · caddy.service',
   },
   {
+    name: 'network/dnsmasq',
+    link: '/builtin/modules/network/dnsmasq.html',
+    scope: 'system',
+    pkg: 'dnsmasq',
+    pkgSource: 'official',
+    summary: '管理 DNS 转发和本地记录，按网段提供 DHCPv4、DHCPv6 和 IPv6 路由通告。',
+    targets: '/etc/dnsmasq.conf · dnsmasq.service',
+  },
+  {
     name: 'network/easytier',
     link: '/builtin/modules/network/easytier.html',
     scope: 'system',

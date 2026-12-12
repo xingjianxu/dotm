@@ -1,0 +1,98 @@
+# `network/dnsmasq` {#builtin-network-dnsmasq}
+
+给工作站配置回环 DNS 缓存和内部域名，或让网关在指定网段分配 IPv4、IPv6 地址并发布 IPv6 路由通告。
+
+<BuiltinMeta
+  kind="Module"
+  scope="system"
+  call='use_module "network/dnsmasq"'
+  path="builtin/modules/network/dnsmasq/module.rb"
+  pkg="dnsmasq"
+  pkg-source="official"
+  validate="dnsmasq --test -C %s"
+  targets="/etc/dnsmasq.conf、dnsmasq.service"
+/>
+
+> [!NOTE]
+> `use_module "network/dnsmasq"` 引用内置模块。工作区同名模块用 `use_module "@/network/dnsmasq"` 引用。
+
+## 快速示例
+
+::: code-group
+
+~~~ruby [回环 DNS]
+use_module "network/dnsmasq",
+  upstreams: ["192.0.2.53", "2001:db8::53"],
+  forward_zones: { "corp.example" => "10.20.0.53" },
+  hosts: { "printer.home.arpa" => ["192.168.40.10", "fd40:1::10"] }
+~~~
+
+~~~ruby [双栈网关]
+use_module "network/dnsmasq", role: :router,
+  pools: {
+    office: {
+      interface: "br0",
+      ipv4: {
+        subnet: "192.168.40.0/24", start: "192.168.40.100", end: "192.168.40.199",
+        reservations: { "02:00:00:00:40:10" => "192.168.40.10" }
+      },
+      ipv6: { prefix: :interface, mode: :stateless }
+    }
+  }
+~~~
+
+:::
+
+把上游示例地址换成实际可达的解析器。网关示例假定 `br0` 已配置 `192.168.40.1/24`，且有一个可用于构造前缀的 IPv6 /64 地址。用 `dotm plan --host gateway --sudo` 预览，再用 `dotm apply --host gateway --sudo` 应用。若在全新目标机上直接启用模块，首次应用安装软件包后会在接管配置前停下，也可先单独安装软件包。两种操作见[校验与生效](#校验与生效)。
+
+## 参数参考
+
+<!--@include: ../../../../spec/network/dnsmasq.md#params-->
+
+## 受管资源与生效机制
+
+### 受管资源
+
+<!--@include: ../../../../spec/network/dnsmasq.md#resources-->
+
+### 校验与生效
+
+<!--@include: ../../../../spec/network/dnsmasq.md#validation-->
+
+[文件落盘前校验](../../../ruby-api.md#file-validation)
+
+## 常见场景与协作
+
+### 给本机应用使用 DNS 缓存
+
+先用 `dig @127.0.0.1 printer.home.arpa A` 和 `dig @127.0.0.1 printer.home.arpa AAAA` 核对本地记录，再查询内部域与外部域。当系统解析器指向本机 dnsmasq 时，用 `upstreams:` 指定独立的上游，避免 `/etc/resolv.conf` 指回自身。模块保留系统解析器的现有设置。
+
+### 在两个直连网段分配地址
+
+为两个 LAN 分别声明与实际接口地址匹配的 `subnet:` 和动态范围。两池都省略 `interface:` 时，dnsmasq 依据请求到达的网段选择地址池。若 DNS 和 DHCP 都应限于 LAN，为每个池填写实际接口名。端口与包转发策略由网关配置提供；按需组合系统内核设置和防火墙。[内核参数](../system/base.md) · [网关防火墙](./nftables.md)
+
+### 选择固定或动态 IPv6 前缀
+
+若要把固定前缀的通告限于 `br0`，给每个池都写上 `interface: "br0"`，包括仅提供 IPv4 的池。要在多个接口分别通告各自的前缀，可给每个具名池使用 `prefix: :interface`。
+
+站点使用固定前缀时，可声明 `ipv6: { prefix: "fd40:1::/64", mode: :stateful, start: "fd40:1::100", end: "fd40:1::1ff" }`。上级路由器委派的前缀会变化时，改用 `prefix: :interface` 和 `"::100"`、`"::1ff"` 偏移，并让网络管理器把委派前缀配置到 LAN。前缀更新后，从 LAN 客户端检查新通告和租约。
+
+### 在主机上撤回 feature 提供的记录
+
+若办公网 feature 设置了 `hosts: { "printer.home.arpa" => "192.168.40.10" }`，主机可用 `use_module "network/dnsmasq", hosts: { "printer.home.arpa" => nil }` 撤回。其他 feature 的记录继续合并到同一份配置中。
+
+## 安全边界、迁移与撤回
+
+> [!WARNING]
+> 通配池会让直连 WAN 邻居也能使用 DNS。接管远程网关前，核对各接口上的 DNS、DHCP 与 RA 服务范围，并保留独立于新地址池和域名解析的管理入口。
+
+### 备份、撤回与恢复
+
+<!--@include: ../../../../spec/network/dnsmasq.md#withdrawal-->
+
+## 相关页面
+
+- [内置配置单元总览](../../index.md)
+- [主机内核设置](../system/base.md) · [网关防火墙](./nftables.md)
+- [软件包、服务和动作的组合示例](../../../examples.md)
+- [dnsmasq 内置模块规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/network/dnsmasq.md)

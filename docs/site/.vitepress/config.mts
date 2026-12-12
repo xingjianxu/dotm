@@ -41,6 +41,7 @@ export default defineConfig({
               { text: 'dev/codex', link: '/builtin/modules/dev/codex' },
               { text: 'dev/git', link: '/builtin/modules/dev/git' },
               { text: 'network/caddy', link: '/builtin/modules/network/caddy' },
+              { text: 'network/dnsmasq', link: '/builtin/modules/network/dnsmasq' },
               { text: 'network/easytier', link: '/builtin/modules/network/easytier' },
               { text: 'network/fail2ban', link: '/builtin/modules/network/fail2ban' },
               { text: 'network/nftables', link: '/builtin/modules/network/nftables' },
