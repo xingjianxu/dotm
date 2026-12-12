@@ -2182,6 +2182,15 @@ module Dotm
       declare("symlink", [path], attributes)
     end
 
+    def resource_text(name)
+      path = @evaluation.resource_path(source_directory, name)
+      bytes = @evaluation.read(path, builtin_resources: (@entry.resources if @entry.builtin))
+      text = bytes.dup.force_encoding(Encoding::UTF_8)
+      raise EvaluationError, "resource_text requires valid UTF-8: #{path}" unless text.valid_encoding?
+
+      text
+    end
+
     def template(name, **locals)
       path = @evaluation.resource_path(source_directory, name)
       erb = TemplateERB.new(@evaluation.read(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8))
