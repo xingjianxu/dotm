@@ -22,7 +22,7 @@ use_module "shell/fish", env: { EDITOR: "nvim" }, greeting: ""
 | `aliases:` | `Hash` | `{}` | **`by_key`**。别名对应非空单行 Fish 命令，交互会话可用，调用时透传参数。 |
 | `abbreviations:` | `Hash` | `{}` | **`by_key`**。缩写对应非空单行展开文本。在交互命令行输入缩写并按空格或回车时展开。 |
 | `integrations:` | `Hash` | `{}` | **`by_key`**。支持 fzf 和 zoxide，建议使用 Symbol 键 `:fzf`、`:zoxide`。用 `true` 初始化该工具，`false` 或同键 `nil` 关闭集成。 |
-| `login_shell:` | `Symbol \| nil` | 省略 | `:fish` 将账户登录 shell 设为 `/usr/bin/fish`，显式 `nil` 保留现值并解除撤回登记。 |
+| `as_login_shell:` | `Boolean` | 省略 | `true` 将账户登录 shell 设为 `/usr/bin/fish`。`false` 保留当前路径并清除撤回登记。省略时，该调用不提供登录 shell 取值。 |
 | `greeting:` | `String \| nil` | `nil` | 定制交互欢迎语，使用单行文本。`""` 关闭欢迎语，`nil` 沿用用户设置。 |
 | `functions:` | `Hash` | `{}` | **`by_key`**。函数名对应内联函数体，或含 `script:` 的完整脚本。每个函数有独立文件。 |
 | `completions:` | `Hash` | `{}` | **`by_key`**。命令名对应完整的 Fish 补全脚本。每个命令有独立文件。 |
@@ -43,7 +43,7 @@ use_module "shell/fish", env: { EDITOR: "nvim" }, greeting: ""
 - `fzf --fish` 注册上游快捷键，可能替换当前会话中的同键绑定。可在后加载的 `config.fish` 中重设绑定，或用 `integrations: { fzf: false }` 关闭初始化。
 - `zoxide init fish --no-cmd` 加载目录跟踪和跳转功能。模块只为启动时尚无同名命令或缩写的 `z`、`zi` 分别注册跳转函数，保留已有命令和缩写，包括旧版 Fish 的通用缩写。`zi` 使用 fzf 进行交互选择，即使关闭 fzf 的 Fish 快捷键，也需要可用的 `fzf` 命令。
 
-`login_shell: :fish` 以默认优先级提交账户声明，允许主机用核心 `login_shell` 确定其他值。目标账户需要已存在，或另有显式的 `account` 创建声明。
+`as_login_shell: true` 以默认优先级提交账户声明，允许主机用核心 `login_shell` 指定其他路径。主机也可用 `as_login_shell: false` 覆盖同一用户从 feature 继承的 `true`。目标账户需要已存在，或另有显式的 `account` 创建声明。
 
 ### 路径与文件内容
 
@@ -67,7 +67,7 @@ use_module "shell/fish", env: { EDITOR: "nvim" }, greeting: ""
 | `conf.d/50-dotm.fish` | 目标用户，`0600` | 有环境、路径、交互设置或有效附加行 | 相对于 `config_dir:` 的启动片段，在用户的 `config.fish` 之前加载。 |
 | `functions/<函数名>.fish` | 目标用户，`0600` | 存在该名称的函数 | 由 Fish 按函数名查找并加载。 |
 | `completions/<命令名>.fish` | 目标用户，`0600` | 存在该名称的补全 | 由 Fish 在请求已安装命令或已定义函数的补全时加载。 |
-| 账户登录 shell | 由管理员变更 | `login_shell: :fish` 或撤回已登记的切换 | 配置写入完成后由核心账户声明设置，新登录时生效。 |
+| 账户登录 shell | 由管理员变更 | `as_login_shell: true` 或撤回已登记的切换 | 配置写入完成后由核心账户声明设置，新登录时生效。 |
 
 三个文件位置均以 `config_dir:` 为基准，首行均为 `# Managed by dotm (builtin/shell/fish)`。只声明函数或补全时，仅生成对应的具名文件。同名用户补全文件优先于软件包自带的补全，应用前应核对需要保留的候选项。用户的 `config.fish`、通用变量存储 `fish_variables` 以及其他名称的脚本由用户继续维护。
 
@@ -91,7 +91,7 @@ use_module "shell/fish", env: { EDITOR: "nvim" }, greeting: ""
 首次替换已有同名文件时，dotm 在原目录保留 `.bak` 备份，名称已占用时追加数字后缀。Fish 代码可能在打开终端、调用函数或请求补全时执行。脚本应来自受信任的配置仓库，模块参数按普通明文进入配置包。
 
 1. 删除单个设置，或用同键 `nil` 撤回继承项。移除一个函数或命令补全后，在 `plan` 中核对该文件的删除候选，在 `apply` 时选择处理方式。
-2. 移除整模块或最后一项启动配置后，预览并处理剩余文件的撤回。已安装的软件包与用户目录保留。如果 dotm 实际将该账户切换到了 `/usr/bin/fish`，撤回登录 shell 声明时还会在账户身份和当前路径均匹配的情况下切回 `/usr/bin/bash`。要保留当前路径并放弃撤回，先应用显式的 `login_shell: nil`。
+2. 移除整模块或最后一项启动配置后，预览并处理剩余文件的撤回。已安装的软件包与用户目录保留。如果 dotm 实际将该账户切换到了 `/usr/bin/fish`，撤回登录 shell 声明时还会在账户身份和当前路径均匹配的情况下切回 `/usr/bin/bash`。要保留当前路径并放弃撤回，先应用 `as_login_shell: false`。
 3. 恢复首次接管前的文件时，先结束该路径的管理，再从同目录实际生成的 `.bak` 或编号备份恢复原名并核对属主与权限。
 4. 保留当前可用终端，另开 Fish 检查启动环境、调用函数并尝试命令补全。若启动代码妨碍交互，可用 `fish --no-config` 打开跳过启动配置的会话进行排查。
 

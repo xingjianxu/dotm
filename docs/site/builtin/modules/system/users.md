@@ -85,7 +85,7 @@ use_module "system/users", users: {
 ```ruby
 use_module "system/users", users: { "alice" => { groups: "wheel" } }
 for_user("alice") do
-  use_module "shell/fish", login_shell: :fish
+  use_module "shell/fish", as_login_shell: true
 end
 use_module "system/sudo", rules: {
   wheel: { group: "wheel", commands: :all }

@@ -69,6 +69,35 @@ fn defaults_to_the_fish_package_and_skips_empty_settings() {
 }
 
 #[test]
+fn fish_module_sets_or_releases_the_login_shell() {
+    let root = workspace();
+    for (switch, setting) in [
+        (
+            true,
+            json!({"path": "/usr/bin/fish", "on_withdrawal": "/usr/bin/bash"}),
+        ),
+        (false, json!(null)),
+    ] {
+        host(
+            &root,
+            &format!(
+                "default_user 'alice'\nuse_module 'shell/fish', package: nil, as_login_shell: {switch}"
+            ),
+        );
+        let evaluation = evaluate(root.path(), "lab").unwrap();
+        let [shell] = evaluation.declarations.as_slice() else {
+            panic!("expected one login shell declaration for as_login_shell: {switch}");
+        };
+        assert_eq!(shell.kind, "login_shell");
+        assert_eq!(shell.target_user.as_deref(), Some("alice"));
+        assert_eq!(
+            shell.attributes["shell"],
+            json!({"$dotm": "default", "value": setting})
+        );
+    }
+}
+
+#[test]
 fn selects_user_files_merges_maps_and_preserves_literal_values() {
     let root = workspace();
     fs::create_dir(root.path().join("features")).unwrap();
@@ -171,6 +200,9 @@ fn rejects_invalid_declarations_and_conflicting_function_names() {
     let root = workspace();
     for (args, reason) in [
         ("package: 'fish-git'", "package"),
+        ("as_login_shell: nil", "as_login_shell"),
+        ("as_login_shell: :fish", "as_login_shell"),
+        ("login_shell: :fish", "unknown module parameter"),
         ("config_dir: 'fish'", "config_dir"),
         ("config_dir: '~/.config/../fish'", "config_dir"),
         ("env: {'bad-name' => 'abc'}", "env"),
@@ -368,7 +400,7 @@ fn builtin_shell_merges_per_user_and_honors_host_fish_overrides() {
 default_user "alice"
 use_feature "builtin/shell", package: ["ripgrep", "fzf"], fish: { env: { EDITOR: "vim" } }
 use_feature "shared"
-use_module "shell/fish", package: nil, login_shell: nil, integrations: { fzf: false }, env: { EDITOR: "hx" }
+use_module "shell/fish", package: nil, as_login_shell: false, integrations: { fzf: false }, env: { EDITOR: "hx" }
 for_user "bob" do
   use_feature "builtin/shell", login_shell: nil, package: nil,
     fish: { package: nil, integrations: { "zoxide" => true }, extra_config: "# bob-extra" }
@@ -415,6 +447,7 @@ fn builtin_shell_rejects_invalid_options() {
         (", package: []", "must not be empty"),
         (", login_shell: false", "login_shell"),
         (", fish: {login_shell: nil}", "fish[:login_shell]"),
+        (", fish: {as_login_shell: false}", "fish[:as_login_shell]"),
         (", fish: {integrations: {other: true}}", "unknown keys"),
         (
             ", fish: {integrations: {fzf: 'true'}}",

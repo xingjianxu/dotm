@@ -143,7 +143,8 @@ default_user "dotm_shell_default"
 use_feature "builtin/shell",
   fish: { greeting: "", env: { DOTM_SHELL_CONFIG: "active" }, extra_config: "set -g DOTM_SHELL_EXTRA active" }
 for_user "dotm_shell_other" do
-  use_feature "builtin/shell", login_shell: nil, fish: { integrations: { fzf: false } }
+  use_feature "builtin/shell", fish: { integrations: { fzf: false } }
+  use_module "shell/fish", as_login_shell: false
 end
 RUBY
 record 0 valid-build on_a 'dotm build --host lab'
@@ -152,7 +153,7 @@ for role in a b; do
     record 0 "$role-first" dotm_target "$role" apply
     jq -e --arg digest "$digest" '.hosts[0].bundle_sha256 == $digest' "$out/$role-first.stdout" >/dev/null
     record 0 "$role-first-fish" account_shell "$role" dotm_shell_default /usr/bin/fish
-    record 0 "$role-first-nil" account_shell "$role" dotm_shell_other /usr/bin/bash
+    record 0 "$role-first-module-override" account_shell "$role" dotm_shell_other /usr/bin/bash
     record 0 "$role-tools" remote "admin-$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 pacman -Q fish ripgrep fd fzf bat eza zoxide
@@ -232,15 +233,17 @@ done
 
 manifest <<'RUBY'
 default_user "dotm_shell_default"
-use_feature "builtin/shell", login_shell: nil,
+use_feature "builtin/shell",
   fish: { greeting: "", env: { DOTM_SHELL_CONFIG: "active" }, extra_config: "set -g DOTM_SHELL_EXTRA active" }
+use_module "shell/fish", as_login_shell: false
 for_user "dotm_shell_other" do
-  use_feature "builtin/shell", fish: { integrations: { fzf: false } }
+  use_feature "builtin/shell", login_shell: nil, fish: { integrations: { fzf: false } }
+  use_module "shell/fish", as_login_shell: true
 end
 RUBY
 for role in a b; do
     record 0 "$role-release" dotm_target "$role" apply
-    record 0 "$role-nil-kept" account_shell "$role" dotm_shell_default /usr/bin/fish
+    record 0 "$role-module-false-kept" account_shell "$role" dotm_shell_default /usr/bin/fish
     record 0 "$role-other-tracked" account_shell "$role" dotm_shell_other /usr/bin/fish
 done
 

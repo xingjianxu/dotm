@@ -19,11 +19,11 @@ use_feature "builtin/shell"
 | --- | --- | --- | --- |
 | `login_shell:` | `Symbol \| nil` | `:fish` | `:fish` 选择 `/usr/bin/fish`。显式传 `nil` 保留账户当前登录 shell，并解除此前的撤回登记。 |
 | `package:` | `String \| Array<String> \| nil` | `["ripgrep", "fd", "fzf", "bat", "eza", "zoxide"]` | 选择一个附加工具或非空列表，限于默认值所列包名。传 `nil` 跳过附加包。 |
-| `fish:` | `Hash` | `{}` | 向 `shell/fish` 转发公开参数，包括 `env:`、`integrations:` 和 `extra_config:`。传 `fish: { package: nil }` 跳过 Fish 包。登录 shell 使用 feature 的顶层 `login_shell:`，在 `fish:` 中传入该键会报错。 |
+| `fish:` | `Hash` | `{}` | 向 `shell/fish` 转发公开参数，包括 `env:`、`integrations:` 和 `extra_config:`。传 `fish: { package: nil }` 跳过 Fish 包。登录 shell 由顶层 `login_shell:` 选择，`fish:` 中传入 `login_shell:` 或 `as_login_shell:` 会报错。 |
 
 选择 `fzf` 和 `zoxide` 包时默认启用对应的 Fish 集成。用 `fish: { integrations: { fzf: false } }` 可关闭该集成并继续安装所选工具。工具由目标机另行提供时，可以用 `fish: { integrations: { fzf: true } }` 启用对应的初始化。
 
-同一账户可同时由其他 feature 配置 Fish。要为一台主机裁决冲突，用主机入口的 `use_module "shell/fish"` 指定该用户的模块参数。对 `integrations:` 使用相同的 Symbol 键逐项覆盖，其他集成继续采用各自的汇总值。
+同一账户可同时由其他 feature 配置 Fish。要为一台主机裁决冲突，用主机入口的 `use_module "shell/fish"` 指定该用户的模块参数。比如，传 `as_login_shell: false` 保留该用户的当前登录 shell 并清除撤回登记。对 `integrations:` 使用相同的 Symbol 键逐项覆盖，其他集成继续采用各自的汇总值。
 
 <!-- #endregion params -->
 
