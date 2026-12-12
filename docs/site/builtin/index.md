@@ -1,6 +1,15 @@
 <script setup>
 const builtinModules = [
   {
+    name: 'dev/antigravity',
+    link: '/builtin/modules/dev/antigravity.html',
+    scope: 'system',
+    pkg: 'antigravity-cli',
+    pkgSource: 'aur',
+    summary: '安装 Google Antigravity CLI。登录和设置由目标用户通过 agy 管理。',
+    targets: 'antigravity-cli（提供 /usr/bin/agy）',
+  },
+  {
     name: 'dev/codex',
     link: '/builtin/modules/dev/codex.html',
     scope: 'user',

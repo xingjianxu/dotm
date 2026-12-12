@@ -213,6 +213,7 @@ use_feature "git", email: "alice@example.org", signing: true
 
 | 内置模块 | 作用域与参数 |
 | --- | --- |
+| [`dev/antigravity`](./builtin/modules/dev/antigravity.md) | `scope :system`。安装 AUR 包 `antigravity-cli`，可用 `package: nil` 跳过。 |
 | [`dev/codex`](./builtin/modules/dev/codex.md) | `scope :user`。用 `access:` 选择访问权限，默认完整访问。用 `api_key_secret:` 和 `chatgpt_auth_secret:` 指定目标用户的 age 条目，双凭据可用 `default_auth:` 选择默认身份。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从用户级 age 条目部署 `~/.git-credentials`。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | `scope :system`。通过 `caddy.host` 或现有 Caddyfile 管理站点，复用软件包提供的服务。 |
