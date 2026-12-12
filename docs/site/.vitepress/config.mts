@@ -35,6 +35,11 @@ export default defineConfig({
         items: [
           { text: '总览与调用规则', link: '/builtin/' },
           {
+            text: '内置 Feature',
+            collapsed: false,
+            items: [{ text: 'shell', link: '/builtin/features/shell' }],
+          },
+          {
             text: '内置 Module',
             collapsed: false,
             items: [

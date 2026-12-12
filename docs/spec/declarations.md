@@ -194,7 +194,7 @@ ERB 模板和 `systemd` 声明块提供只读 `port(:name)` 及 `port(:name, hos
 
 内置模块在 `builtin/modules/<完整名称>/module.rb` 定义。构建递归查找入口，遇到 `module.rb` 就以所在目录为模块根目录并打包其资源。工作区里已定义的模块目录也属于该模块，子目录用于配套资源或拆分声明。主入口中的 `template`、`file source:` 和 `directory source:` 以模块根目录为基准。直接读取的内置资源须位于所属模块根目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-`use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "builtin/name"` 直接选择内置 feature。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。
+`use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "builtin/name"` 直接选择内置 feature。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。正式包提供 [`shell`](shell.md)，由内置 [`shell/fish`](shell/fish.md) 模块汇总 Fish 配置。
 
 只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`dev/antigravity`](dev/antigravity.md)、[`dev/codex`](dev/codex.md)、[`dev/git`](dev/git.md)、[`network/caddy`](network/caddy.md)、[`network/dnsmasq`](network/dnsmasq.md)、[`network/easytier`](network/easytier.md)、[`network/fail2ban`](network/fail2ban.md)、[`network/nftables`](network/nftables.md)、[`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`package-manager/arch`](package-manager/arch.md)、[`shell/fish`](shell/fish.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
 

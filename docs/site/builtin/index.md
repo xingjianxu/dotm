@@ -1,4 +1,16 @@
 <script setup>
+const builtinFeatures = [
+  {
+    name: 'shell',
+    link: '/builtin/features/shell.html',
+    scope: 'user',
+    pkg: 'Fish 与六个附加工具',
+    pkgSource: 'official',
+    summary: '组合 Fish、ripgrep、fzf 和 zoxide 等命令行工具。',
+    targets: 'Fish 启动配置 · 账户登录 shell',
+  },
+]
+
 const builtinModules = [
   {
     name: 'dev/antigravity',
@@ -171,12 +183,13 @@ dotm 随可执行文件内置了一组常用配置单元，你可以像调用自
 
 ## 目录与现有内置单元
 
+### 内置 Feature
+
+<BuiltinCatalog :items="builtinFeatures" />
+
 ### 内置 Module
 
 <BuiltinCatalog :items="builtinModules" />
-
-> [!NOTE]
-> 当前内置交付均以单一职责的 `module` 为主（按字母序排列）。未来新增端到端跨软件组合时，将在「内置 Feature」分组中按同样标准提供文档。
 
 ## 调用方式与查找优先级
 
