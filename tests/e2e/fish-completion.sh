@@ -88,13 +88,23 @@ expect_candidates 'dotm ' apply build config decrypt env import key plan ports s
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm build --' --host
 expect_candidates 'dotm plan --' --bundle --host --json --sudo
+expect_candidates 'dotm ports ' get
+reject_candidate 'dotm ports --host lab ' get
 expect_candidates 'dotm ports --' --host --json
 expect_candidates 'dotm ports --json --' --host
+expect_candidates 'dotm ports --host get --' --host --json
+expect_candidates 'dotm ports get --' --host --json
+expect_candidates 'dotm ports get sshd --' --host --json
+expect_candidates 'dotm ports get --host lab --' --json
+expect_candidates 'dotm ports get --json --' --host
+expect_candidates 'dotm ports get --host --json --' --json
+expect_candidates 'dotm ports get --host lab --json --'
 expect_candidates 'dotm apply --host lab --' --bundle --host --json --sudo
 expect_candidates 'dotm plan --bundle - --' --json
 expect_candidates 'dotm plan --host --'
 expect_candidates 'dotm build --host=la'
 expect_candidates 'dotm ports --host=la'
+expect_candidates 'dotm ports get --host=la'
 expect_candidates 'dotm import --user=root'
 expect_candidates 'dotm decrypt --identity=iden'
 expect_candidates 'dotm decrypt -i=iden'
@@ -128,6 +138,8 @@ expect_candidates 'dotm secret rekey --system --' --host --identity
 
 expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm ports --host ' -dash lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm ports get --host ' -dash lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm ports get --host -d' -dash
 expect_candidates 'dotm ports --host lab --host -d' -dash
 expect_candidates 'dotm plan --host ' lab lab-link lab-nested
 expect_candidates 'dotm apply --host lab --host ' lab lab-link lab-nested
