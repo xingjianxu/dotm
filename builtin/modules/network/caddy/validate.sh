@@ -2,8 +2,9 @@
 profile=$1
 operation=$2
 config=${3-}
-if [[ -z $config ]] && ! /usr/bin/systemctl is-active --quiet caddy.service; then
-    exit 0
+if [[ -z $config ]]; then
+    state=$(/usr/bin/systemctl show --property=ActiveState --value caddy.service)
+    [[ $state == inactive ]] && exit 0
 fi
 args=(--expand-environment=no --wait --quiet --collect --pipe -p Type=exec -p User=caddy -p Group=caddy
       -p RuntimeMaxSec=25s -p ProtectHome=true -p ProtectSystem=strict -p PrivateTmp=true
