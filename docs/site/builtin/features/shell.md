@@ -1,0 +1,100 @@
+# `shell` {#builtin-shell}
+
+为目标用户安装 Fish 和常用命令行工具，在新的 Fish 会话中使用 fzf 快捷键和 zoxide 目录跳转。默认将账户的登录 shell 设为 Fish。
+
+<BuiltinMeta
+  kind="Feature"
+  scope="user"
+  call='use_feature "builtin/shell", ...'
+  path="builtin/features/shell/feature.rb"
+  pkg="附加工具 ripgrep、fd、fzf、bat、eza、zoxide"
+  pkg-source="official"
+  validate="fish --no-config --no-execute %s"
+  targets="Fish 启动配置 · 账户登录 shell"
+/>
+
+> [!NOTE]
+> 用 `use_feature "builtin/shell"` 显式引用内置 feature。
+
+## 快速示例
+
+::: code-group
+
+```ruby [hosts/workstation.rb]
+default_user "alice"
+use_feature "builtin/shell",
+  fish: { env: { EDITOR: "nvim" }, greeting: "" }
+```
+
+```console [在 alice 的新登录会话中验证]
+$ status is-login; and echo $EDITOR
+nvim
+$ functions --query z; and echo 'zoxide 已加载'
+zoxide 已加载
+```
+
+:::
+
+## 参数参考
+
+<!--@include: ../../../spec/shell.md#params-->
+
+完整的转发接口见 [Fish 模块参数](../modules/shell/fish.md#参数参考)。
+
+## 受管资源与生效机制
+
+### 受管资源
+
+<!--@include: ../../../spec/shell.md#resources-->
+
+### 校验与生效
+
+<!--@include: ../../../spec/shell.md#validation-->
+
+[账户与登录 shell](../../ruby-api.md#login-shell) · [Fish 模块](../modules/shell/fish.md)
+
+## 常见场景与协作
+
+### 保留当前的登录 shell
+
+```ruby
+default_user "alice"
+use_feature "builtin/shell", login_shell: nil
+```
+
+应用后从已有终端运行 `fish`，即可使用配置好的交互环境。
+
+### 只选用搜索工具
+
+```ruby
+default_user "alice"
+use_feature "builtin/shell", package: %w[ripgrep fd fzf]
+```
+
+在新的 Fish 会话运行 `rg` 或按 `Ctrl+R`，分别搜索文件内容和输入历史。
+
+### 为一台主机关闭 fzf 快捷键
+
+```ruby
+default_user "alice"
+use_feature "builtin/shell"
+use_module "shell/fish", integrations: { fzf: false }
+```
+
+应用后仍可单独运行 `fzf`。如只需改一组快捷键，可在用户的 `config.fish` 中绑定。
+
+## 安全边界、迁移与撤回
+
+> [!WARNING]
+> 在远程主机切换登录 shell 前，保留一条可用的管理员会话。应用后用新会话核对登录，尤其是依赖 Bash 语法的 SSH 命令。
+
+### 备份、撤回与恢复
+
+<!--@include: ../../../spec/shell.md#withdrawal-->
+
+## 相关页面
+
+- [内置配置单元总览](../index.md)
+- [Fish 模块](../modules/shell/fish.md)
+- [配置组合示例](../../examples.md)
+- [Shell feature 权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/shell.md)

@@ -10,7 +10,7 @@
   pkg="fish"
   pkg-source="official"
   validate="fish --no-config --no-execute %s"
-  targets="conf.d/50-dotm.fish · functions/ · completions/"
+  targets="conf.d/50-dotm.fish · functions/ · completions/ · 登录 shell"
 />
 
 > [!NOTE]
@@ -103,6 +103,10 @@ complete -c deploy -f -a 'staging production'
 
 若共享 feature 配置了 `abbreviations: { gst: "git status", gc: "git commit" }`，可在某台主机为同一用户只声明 `use_module "shell/fish", abbreviations: { gc: nil }`。部署后重新打开 Fish，`gst` 仍可用。
 
+### 与 Shell feature 一起配置 Fish
+
+使用 `builtin/shell` 引入现代命令行工具后，可以用本模块在一台主机为同一用户裁决设置。例如，`use_module "shell/fish", integrations: { zoxide: false }` 关闭该用户的 zoxide 初始化。
+
 ### 使用自定义 XDG 配置目录
 
 如果目标用户在启动 Fish 前已将 `XDG_CONFIG_HOME` 设为 `~/.xdg/config`，在声明中传入 `config_dir: "~/.xdg/config/fish"`。可以在该用户的终端运行 `fish -c 'echo $__fish_config_dir'` 确认 Fish 实际读取的目录。
@@ -110,7 +114,7 @@ complete -c deploy -f -a 'staging production'
 ## 安全边界、迁移与撤回
 
 > [!WARNING]
-> 接管前检查 `conf.d/50-dotm.fish` 及同名函数和补全文件。补全脚本可以在按 Tab 时执行代码，迁移时也应核对其中调用的命令。
+> 接管前检查 `conf.d/50-dotm.fish` 及同名函数和补全文件。补全脚本可以在按 Tab 时执行代码，迁移时也应核对其中调用的命令。切换登录 shell 前保留当前终端，应用后从新会话单独验证。
 
 ### 备份、撤回与恢复
 
@@ -119,6 +123,7 @@ complete -c deploy -f -a 'staging production'
 ## 相关页面
 
 - [内置配置单元总览](../../index.md)
+- [Shell feature](../../features/shell.md)
 - [Ruby DSL 的文件、目录与配套资源](../../../ruby-api.md#文件目录符号链接与-erb-模板)
 - [配置组合示例](../../../examples.md)
 - [Fish 模块权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/shell/fish.md)

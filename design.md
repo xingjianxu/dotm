@@ -28,6 +28,7 @@
 | `network/sshd` 内置模块 | [系统 OpenSSH 服务端](docs/spec/network/sshd.md) |
 | `network/xray` 内置模块 | [Xray 代理与网关](docs/spec/network/xray.md) |
 | `package-manager/arch` 内置模块 | [Arch pacman 与 paru 配置](docs/spec/package-manager/arch.md) |
+| `shell` 内置 feature | [Fish 与命令行工具组合](docs/spec/shell.md) |
 | `shell/fish` 内置模块 | [Fish 用户启动配置、函数与补全](docs/spec/shell/fish.md) |
 | `system/base` 内置模块 | [主机名、时区、locale、虚拟控制台、本地名称表和内核设置](docs/spec/system/base.md) |
 | `system/sudo` 内置模块 | [Sudo 授权规则](docs/spec/system/sudo.md) |

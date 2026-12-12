@@ -7,6 +7,8 @@ param :path_prepend
 param :aliases, merge: :by_key, default: {}
 param :abbreviations, merge: :by_key, default: {}
 param :greeting
+param :integrations, merge: :by_key, default: {}
+param :login_shell, values: [:fish, nil]
 param :functions, merge: :by_key, default: {}
 param :completions, merge: :by_key, default: {}
 param :extra_config
@@ -70,6 +72,28 @@ unless params[:path_prepend].nil?
 end
 
 interactive = []
+integrations = validate.mapping(params[:integrations], [:fzf, :zoxide], "integrations")
+integrations.compact.each { |tool, enabled| validate.bool(enabled, "integrations #{tool}") }
+if integrations[:fzf]
+  interactive.concat(["if command -q fzf", "    command fzf --fish | source", "end"])
+end
+if integrations[:zoxide]
+  # Native command setup erases existing z/zi abbreviations and completions.
+  interactive << "if command -q zoxide"
+  interactive << "    command zoxide init fish --no-cmd | source"
+  %w[z zi].each do |name|
+    function = "__zoxide_#{name}"
+    interactive << "    if builtin functions --query #{function}"
+    interactive << "        and not builtin functions --query #{name}"
+    interactive << "        and not builtin abbr --query #{name}"
+    interactive << "        and not command -q #{name}"
+    interactive << "        function #{name} --wraps #{function}"
+    interactive << "            #{function} $argv"
+    interactive << "        end"
+    interactive << "    end"
+  end
+  interactive << "end"
+end
 unless params[:greeting].nil?
   greeting = validate.extra_lines([params[:greeting]], "greeting").first
   interactive << "set -g fish_greeting #{quote.call(greeting)}"
@@ -118,6 +142,14 @@ extra = validate.extra_lines(params[:extra_config])
 lines.concat(extra) if !lines.empty? || extra.any? { |line| !line.strip.empty? }
 
 packages params[:package] unless params[:package].nil?
+if param_provided?(:login_shell)
+  if params[:login_shell] == :fish
+    login_shell default("/usr/bin/fish"), on_withdrawal: "/usr/bin/bash"
+  else
+    login_shell default(nil)
+  end
+end
+
 write_script = lambda do |path, script|
   content = "# Managed by dotm (builtin/shell/fish)\n#{script}"
   content << "\n" unless content.end_with?("\n")

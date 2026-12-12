@@ -212,6 +212,10 @@ use_feature "git", email: "alice@example.org", signing: true
 
 `use_feature "name"` 先查工作区，再查内置。用 `use_feature "builtin/name"` 可直接引用内置 feature。
 
+| 内置 feature | 作用域与参数 |
+| --- | --- |
+| [`shell`](./builtin/features/shell.md) | `scope :user`。组合 Fish 和现代命令行工具，可保留当前登录 shell 或选择工具。 |
+
 | 内置模块 | 作用域与参数 |
 | --- | --- |
 | [`dev/antigravity`](./builtin/modules/dev/antigravity.md) | `scope :system`。安装 AUR 包 `antigravity-cli`，可用 `package: nil` 跳过。 |
@@ -227,7 +231,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/sshd`](./builtin/modules/network/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
 | [`network/xray`](./builtin/modules/network/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
 | [`package-manager/arch`](./builtin/modules/package-manager/arch.md) | `scope :system`。管理 `/etc/pacman.conf` 与 `/etc/paru.conf`，按键声明二进制与 PKGBUILD 仓库。 |
-| [`shell/fish`](./builtin/modules/shell/fish.md) | `scope :user`。配置 Fish 会话的环境、PATH、交互快捷命令、函数与命令补全。 |
+| [`shell/fish`](./builtin/modules/shell/fish.md) | `scope :user`。配置 Fish 的交互工具、环境、PATH、函数、补全及登录 shell。 |
 | [`system/base`](./builtin/modules/system/base.md) | `scope :system`。管理主机名、sysctl、时区、locale、虚拟控制台、静态名称表和开机内核模块。`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | `scope :system`。管理 `storage:`、持久与运行时容量上限及保留期。受控 `extra_config:` 追加到 journald 片段。 |
