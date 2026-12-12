@@ -1749,6 +1749,16 @@ module Dotm
     end
   end
 
+  class CaddySites
+    def initialize(context)
+      @context = context
+    end
+
+    def host(address, **site)
+      @context.use_module("network/caddy", hosts: {address => site})
+    end
+  end
+
   class Context
     UNSET = Object.new.freeze
 
@@ -1891,6 +1901,12 @@ module Dotm
 
     def json_content(object, merge: nil)
       JsonContent.render(object, merge: merge)
+    end
+
+    def caddy
+      raise EvaluationError, "caddy.host is available in hosts and features. Use a top-level use_module with hosts: in modules" if @module_origin
+
+      CaddySites.new(self)
     end
 
     def use_module(name, **arguments)

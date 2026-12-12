@@ -10,6 +10,15 @@ const builtinModules = [
     targets: '~/.gitconfig · ~/.git-credentials',
   },
   {
+    name: 'network/caddy',
+    link: '/builtin/modules/network/caddy.html',
+    scope: 'system',
+    pkg: 'caddy，可选 AUR caddy-cloudflare',
+    pkgSource: 'official',
+    summary: '通过站点快捷入口和原生 Caddyfile 部署反代、静态网站及 Cloudflare DNS 插件。',
+    targets: '/etc/caddy/Caddyfile · caddy.service',
+  },
+  {
     name: 'network/easytier',
     link: '/builtin/modules/network/easytier.html',
     scope: 'system',

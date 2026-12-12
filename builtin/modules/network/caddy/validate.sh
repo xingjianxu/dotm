@@ -1,0 +1,57 @@
+# Use the packaged service's identity, storage and filesystem restrictions.
+profile=$1
+operation=$2
+config=$3
+args=(--wait --quiet --collect --pipe -p Type=exec -p User=caddy -p Group=caddy
+      -p RuntimeMaxSec=25s -p ProtectHome=true -p ProtectSystem=strict -p PrivateTmp=true
+      -p ReadWritePaths=/var/lib/caddy -E XDG_CONFIG_HOME=/etc -E XDG_DATA_HOME=/var/lib)
+if [[ $profile != cloudflare ]]; then
+    args+=(-p 'ReadWritePaths=-/run/caddy -/var/log/caddy')
+fi
+if [[ $profile != official ]]; then
+    args+=(-p EnvironmentFile=-/var/lib/caddy/envfile)
+fi
+
+credential_fingerprint=skip
+if [[ $profile != official && $operation == reload ]]; then
+    pid=$(/usr/bin/systemctl show --property=MainPID --value caddy.service)
+    if [[ $pid =~ ^[1-9][0-9]*$ ]]; then
+        # A reload provisions the config inside the already-running process.
+        # Compare its credentials with what ExecReload and this validator will read.
+        if ! mapfile -d '' -t process_environment < "/proc/$pid/environ" 2>/dev/null; then
+            printf '%s\n' 'Could not verify the running Caddy credentials. Retry or set on_change: :restart.' >&2
+            exit 1
+        fi
+        api_token=
+        zone_token=
+        for entry in "${process_environment[@]}"; do
+            case $entry in
+                CF_API_TOKEN=*) api_token=${entry#*=} ;;
+                CF_ZONE_TOKEN=*) zone_token=${entry#*=} ;;
+            esac
+        done
+        credential_fingerprint=$(printf '%s\0%s\0' "$api_token" "$zone_token" | /usr/bin/sha256sum)
+    fi
+fi
+
+status=0
+printf '%s\n' "$credential_fingerprint" |
+    /usr/bin/systemd-run "${args[@]}" /usr/bin/bash -ec '
+        IFS= read -r expected
+        if [[ $expected != skip ]]; then
+            actual=$(printf "%s\0%s\0" "${CF_API_TOKEN-}" "${CF_ZONE_TOKEN-}" | /usr/bin/sha256sum)
+            [[ $actual == "$expected" ]] || exit 78
+        fi
+        exec /usr/bin/caddy validate --adapter caddyfile --config "$1"
+    ' dotm-caddy "$config" >/dev/null 2>&1 || status=$?
+
+case $status in
+    0) exit 0 ;;
+    78)
+        printf '%s\n' 'Caddy credentials have changed since the service started. Set on_change: :restart.' >&2
+        ;;
+    *)
+        printf '%s\n' 'Caddy could not validate the staged Caddyfile. Check the site syntax, installed plugins and service credentials.' >&2
+        ;;
+esac
+exit 1
