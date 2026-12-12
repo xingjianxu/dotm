@@ -1,0 +1,211 @@
+use std::fs;
+
+use dotm::build::{Declaration, Evaluation, FileData, evaluate};
+use serde_json::json;
+use tempfile::TempDir;
+
+const HEADER: &str = "# Managed by dotm (builtin/shell/fish)\n";
+const DROPIN: &str = "~/.config/fish/conf.d/50-dotm.fish";
+
+fn workspace() -> TempDir {
+    let root = TempDir::new().unwrap();
+    fs::create_dir(root.path().join("hosts")).unwrap();
+    root
+}
+
+fn host(root: &TempDir, code: &str) {
+    fs::write(root.path().join("hosts/lab.rb"), code).unwrap();
+}
+
+fn rendered(file: &Declaration) -> &str {
+    let FileData::Plain { bytes } = &file.content.as_ref().unwrap().data else {
+        panic!("expected a plain Fish configuration file");
+    };
+    std::str::from_utf8(bytes).unwrap()
+}
+
+fn config<'a>(evaluation: &'a Evaluation, user: &str, path: &str) -> &'a str {
+    let file = evaluation
+        .declarations
+        .iter()
+        .find(|file| {
+            file.kind == "file"
+                && file.target_user.as_deref() == Some(user)
+                && file.arguments == [json!(path)]
+        })
+        .unwrap_or_else(|| panic!("missing {user}'s {path}"));
+    assert_eq!(file.attributes["owner"], user);
+    assert_eq!(file.attributes["mode"], 0o600);
+    assert_eq!(
+        file.attributes["validate"],
+        json!(["/usr/bin/fish", "--no-config", "--no-execute", "%s"])
+    );
+    let text = rendered(file);
+    assert!(text.starts_with(HEADER));
+    text
+}
+
+#[test]
+fn defaults_to_the_fish_package_and_skips_empty_settings() {
+    let root = workspace();
+    host(&root, "default_user 'alice'\nuse_module 'shell/fish'");
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    let [package] = evaluation.declarations.as_slice() else {
+        panic!("bare call should only install Fish");
+    };
+    assert_eq!(package.kind, "packages");
+    assert_eq!(package.arguments, [json!("fish")]);
+    assert!(evaluation.inputs.reusable);
+    host(
+        &root,
+        "default_user 'alice'\nuse_module 'shell/fish', package: nil, functions: {old: nil}, extra_config: ['   ']",
+    );
+    assert!(
+        evaluate(root.path(), "lab")
+            .unwrap()
+            .declarations
+            .is_empty()
+    );
+}
+
+#[test]
+fn selects_user_files_merges_maps_and_preserves_literal_values() {
+    let root = workspace();
+    fs::create_dir(root.path().join("features")).unwrap();
+    fs::write(
+        root.path().join("features/defaults.rb"),
+        r#"
+use_module 'shell/fish', package: nil, env: { proxy: 'original', PROXY: '$HOME' },
+  aliases: { gs: 'git status' }, abbreviations: { co: 'git checkout' },
+  functions: { gone: 'true', passthru: 'printf "%s\n" $argv' },
+  completions: { deploy: 'complete -c deploy -a start' }
+"#,
+    )
+    .unwrap();
+    let mut previous = None;
+    for env in [
+        r#"{ proxy: "override", EMPTY: "" }"#,
+        r#"{ EMPTY: "", proxy: "override" }"#,
+    ] {
+        host(
+            &root,
+            &format!(
+                r#"default_user 'alice'
+use_feature 'defaults'
+use_module 'shell/fish', env: {env}, path_prepend: [ '~/my bin', "/literal/'back\\slash", '~/my bin' ],
+  aliases: {{ gs: nil, ll: 'ls -lh' }}, abbreviations: {{ '..' => 'cd ..' }},
+  greeting: '', extra_config: ['# last', 'true'],
+  functions: {{ gone: nil, Greet: {{ script: "function Greet\n echo hi\nend\n" }} }}
+for_user 'bob' do
+  use_module 'shell/fish', package: nil, config_dir: '~/other/fish', env: {{ HOME_TEST: 'bob' }}
+end"#
+            ),
+        );
+        let evaluation = evaluate(root.path(), "lab").unwrap();
+        assert!(evaluation.inputs.reusable);
+        assert_eq!(evaluation.declarations.len(), 5);
+        let snippet = config(&evaluation, "alice", DROPIN);
+        assert!(snippet.contains("set -gx proxy 'override'"));
+        assert!(snippet.contains("set -gx PROXY '$HOME'"));
+        assert!(snippet.contains("set -gx EMPTY ''"));
+
+        assert_eq!(snippet.matches("my bin").count(), 1);
+        assert!(snippet.contains(
+            r"fish_add_path --path --move --prepend -- ~/'my bin' '/literal/\'back\\slash'"
+        ));
+        assert!(snippet.contains("if status is-interactive"));
+        assert!(snippet.contains("fish_greeting"));
+        assert!(snippet.contains("ls -lh"));
+        assert!(!snippet.contains("git status"));
+        assert!(snippet.contains("git checkout"));
+        assert!(snippet.ends_with("# last\ntrue\n"));
+        if let Some(last) = previous.replace(snippet.to_owned()) {
+            assert_eq!(last, snippet);
+        }
+        assert!(
+            config(
+                &evaluation,
+                "alice",
+                "~/.config/fish/functions/passthru.fish"
+            )
+            .contains("printf \"%s\\n\" $argv")
+        );
+        assert_eq!(
+            config(&evaluation, "alice", "~/.config/fish/functions/Greet.fish"),
+            format!("{HEADER}function Greet\n echo hi\nend\n")
+        );
+        assert_eq!(
+            config(
+                &evaluation,
+                "alice",
+                "~/.config/fish/completions/deploy.fish"
+            ),
+            format!("{HEADER}complete -c deploy -a start\n")
+        );
+        let bob = config(&evaluation, "bob", "~/other/fish/conf.d/50-dotm.fish");
+        assert!(bob.contains("HOME_TEST"));
+        assert!(!bob.contains("git checkout"));
+    }
+}
+
+#[test]
+fn only_autoload_scripts_do_not_take_over_the_startup_snippet() {
+    let root = workspace();
+    host(
+        &root,
+        "default_user 'alice'\nuse_module 'shell/fish', package: nil, functions: {foo: 'true', Foo: 'false'}, completions: {'g++' => 'complete -c g++ -l help'}",
+    );
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    assert_eq!(evaluation.declarations.len(), 3);
+    for (path, text) in [
+        ("functions/foo.fish", "true"),
+        ("functions/Foo.fish", "false"),
+        ("completions/g++.fish", "complete -c g++"),
+    ] {
+        assert!(config(&evaluation, "alice", &format!("~/.config/fish/{path}")).contains(text));
+    }
+}
+
+#[test]
+fn rejects_invalid_declarations_and_conflicting_function_names() {
+    let root = workspace();
+    for (args, reason) in [
+        ("package: 'fish-git'", "package"),
+        ("config_dir: 'fish'", "config_dir"),
+        ("config_dir: '~/.config/../fish'", "config_dir"),
+        ("env: {'bad-name' => 'abc'}", "env"),
+        ("env: {key: false}", "env"),
+        ("env: {'KEY' => 'x', KEY: nil}", "duplicate key"),
+        ("path_prepend: []", "path_prepend"),
+        ("path_prepend: 'relative'", "path_prepend"),
+        ("path_prepend: '/bin:/sbin'", "path_prepend"),
+        ("greeting: false", "greeting"),
+        (r#"greeting: "hello\nworld""#, "greeting"),
+        ("aliases: { hi: '  ' }", "aliases"),
+        ("aliases: { if: 'echo invalid' }", "aliases"),
+        ("aliases: { foo: 'foo' }, functions: { foo: 'true' }", "foo"),
+        ("abbreviations: {'two words' => 'ls'}", "abbreviations"),
+        (r#"abbreviations: {a: "x\ny"}"#, "abbreviations"),
+        ("functions: {'../foo' => nil}", "functions"),
+        ("functions: {a: {source: 'a.fish'}}", "functions"),
+        ("functions: {a: {script: nil}}", "functions"),
+        ("functions: {a: false}", "functions"),
+        ("completions: {'../cmd' => 'true'}", "completions"),
+        ("completions: {cmd: []}", "completions"),
+        (r#"extra_config: ["a\nb"]"#, "extra_config"),
+    ] {
+        host(
+            &root,
+            &format!("default_user 'user'\nuse_module 'shell/fish', {args}"),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains(reason), "{args}: {error}");
+    }
+    host(&root, "use_module 'shell/fish'");
+    assert!(
+        evaluate(root.path(), "lab")
+            .unwrap_err()
+            .to_string()
+            .contains("scope :user")
+    );
+}
