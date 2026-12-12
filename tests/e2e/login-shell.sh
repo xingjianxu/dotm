@@ -188,8 +188,8 @@ RUBY
 for role in a b; do
     record 0 "$role-withdraw-plan" dotm_target "$role" plan
     shell_plan "$role-withdraw-plan" dotmsha restore "$fish_path" "$bash_path"
-    shell_plan "$role-withdraw-plan" dotmshnil release "$fish_path" ''
-    shell_plan "$role-withdraw-plan" dotmshdrift release /bin/bash ''
+    shell_plan "$role-withdraw-plan" dotmshnil release "$fish_path" "$fish_path"
+    shell_plan "$role-withdraw-plan" dotmshdrift release /bin/bash /bin/bash
     record 0 "$role-withdraw" dotm_target "$role" apply
     record 0 "$role-restored" account_shell "$role" dotmsha "$bash_path"
     record 0 "$role-new-restored" account_shell "$role" dotmshnew "$bash_path"
