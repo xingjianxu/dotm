@@ -1,0 +1,99 @@
+# Codex CLI 用户配置与认证
+
+## 定位与作用域
+
+`dev/codex` 管理目标用户的 Codex CLI 配置，可同时部署 OpenAI API key 和 ChatGPT 文件登录。固有作用域为 `scope :user`，同一主机、同一用户的多处调用合并为一个实例。[module 参数裁决规则](../declarations.md#modules)
+
+```ruby
+for_user "alice" do
+  use_module "dev/codex"
+end
+```
+
+启用模块即为该用户选择完整访问。该默认值是经确认的[内置安全默认例外](https://github.com/xingjianxu/dotm/issues/144)。包和受管文件遵循[目标端生命周期](../target.md)，凭据按[目标用户的 age 条目](../secrets.md)分发。
+
+## 参数与逃生舱
+
+<!-- #region params -->
+
+| 参数 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `package:` | `String \| nil` | `"openai-codex"` | 使用 Arch 官方包。传入 `nil` 跳过本模块的包声明，目标机须已提供所需程序。 |
+| `access:` | `Symbol` | `:full` | 选择 Codex 的文件系统沙箱和审批策略，见下表。 |
+| `api_key_secret:` | `String \| nil` | `nil` | 目标用户保存 OpenAI API key 的 age 条目名。声明后可选 `dotm-api`。 |
+| `chatgpt_auth_secret:` | `String \| nil` | `nil` | 目标用户保存该主机专用 ChatGPT 登录文件的 age 条目名。声明后可选 `dotm-chatgpt`。 |
+| `default_auth:` | `Symbol \| nil` | `nil` | `:api_key` 或 `:chatgpt`。显式选择需要对应的敏感项。省略时使用已声明的凭据，两者齐备时优先 API key。 |
+| `extra_config:` | `String \| Array<String> \| nil` | `nil` | 追加受控的顶层 TOML 选项，按整个参数裁决，传入 `nil` 可取消继承。 |
+
+### 访问级别
+
+这些值设置交互式 CLI 的默认权限。非交互式 `codex exec` 不会弹出人工审批提示，实际可执行的操作仍受沙箱和管理策略约束。
+
+| `access:` | `sandbox_mode` | `approval_policy` | 运行效果 |
+| --- | --- | --- | --- |
+| `:full` | `danger-full-access` | `never` | 命令可以使用目标账号已有的文件系统和网络权限，无须交互批准。 |
+| `:workspace` | `workspace-write` | `on-request` | 命令可写工作区，在需要时请求沙箱外执行。 |
+| `:read_only` | `read-only` | `on-request` | 默认只读，写入等沙箱外操作需要审批。 |
+
+### 身份选择
+
+直接运行 `codex` 使用主配置的默认身份。API key 对应自定义 provider `dotm-api`，Codex 按需执行凭据命令读取该用户的密钥文件。ChatGPT 对应内置 `openai` provider 和原生文件登录。均未声明时，模块只配置访问级别和附加选项，用户可以继续自行登录。
+
+两个 profile 叠加在同一份主配置上。用 `codex --profile dotm-api` 或 `codex --profile dotm-chatgpt` 为新会话选择身份。两种入口共用 `~/.codex` 下的会话历史；用 `codex resume` 恢复已有会话时，Codex 沿用该会话原来的 provider。只要仍声明 API key，主配置就保留 `dotm-api` provider，切换默认身份后仍可恢复之前的 API 会话。
+
+### 附加配置
+
+`extra_config:` 可写多行字符串或单行字符串数组。允许的键为 `model`、`model_reasoning_effort` 和 `web_search`，例如 `web_search = "cached"`。每个键只能声明一次，一行一个赋值，值须使用单引号或双引号，包含一个或多个 ASCII 字母、数字或 `._:/-` 中的字符。允许空行和以 `#` 开头的注释。审批策略、沙箱、provider、认证命令和凭据存储方式由模块统一管理。
+
+<!-- #endregion params -->
+
+## 受管资源与生效机制
+
+### 受管资源
+
+<!-- #region resources -->
+
+以下路径均相对于目标用户的家目录。`auth.json` 与初始化标记由首次导入动作处理。
+
+| 资源 | 属主与权限 | 触发条件 | 说明 |
+| --- | --- | --- | --- |
+| 官方包 `openai-codex`、`python` | pacman 管理 | `package: "openai-codex"` | 在主机补装 Codex CLI 及校验用的 Python。 |
+| `~/.codex/` | 目标用户，`0700` | 启用模块 | Codex 用户配置和会话目录。 |
+| `~/.codex/config.toml` | 目标用户，`0600` | 启用模块 | 整文件管理，决定访问策略、附加选项和默认 provider。 |
+| `~/.codex/dotm-api.config.toml`、`~/.codex/dotm-chatgpt.config.toml` | 目标用户，`0600` | 分别声明 API key 或 ChatGPT 条目 | 对应 `--profile` 的独立配置文件。 |
+| `~/.codex/dotm/` | 目标用户，`0700` | 声明凭据 | 存放部署用的凭据文件及初始化标记。 |
+| `~/.codex/dotm/api-key` | 目标用户，`0600` | 声明 API key | 目标端解密并作为凭据命令的输入，随 age 条目轮换。 |
+| `~/.codex/dotm/chatgpt-auth.seed` | 目标用户，`0600` | 声明 ChatGPT 条目 | 由 dotm 管理的初始登录文件，供一次性导入。 |
+| `~/.codex/auth.json` | 目标用户，新建时 `0600` | 首次初始化且无现有文件登录 | Codex 原生登录缓存，后续由 Codex 刷新和注销。 |
+| `~/.codex/dotm/chatgpt-auth.initialized` | 目标用户，`0600` | 初始导入成功或发现兼容的已有登录 | 记录已完成初始化，后续应用尊重该用户的刷新和退出。 |
+
+<!-- #endregion resources -->
+
+### 校验与生效
+
+<!-- #region validation -->
+
+- 发起端校验作用域、软件包、枚举、附加配置和默认身份，并按主机和用户查找敏感项。构建可复用，包内保存 age 密文。
+- 目标端校验候选主配置时，结合 `/etc/codex/requirements.toml`、现有用户配置和 `/etc/codex/config.toml` 核对凭据存储方式。接管会改变实际存储方式时，保留原文件并提示迁移。没有 ChatGPT 声明时沿用系统或原生默认设置，导入 ChatGPT 登录时要求有效存储方式为 `file`。
+- 目标端把候选主配置或 profile 放入临时私有的 `CODEX_HOME`，用 `/usr/bin/codex features list` 离线校验。失败时保留该文件原内容，本次不给该文件创建覆盖备份。新启动的 Codex 进程读取已发布的配置。
+- API key 必须是一行非空的可打印 ASCII 字符，不含空格，末尾可带一个 LF 或 CRLF。非法内容在发布密钥文件前被拒绝。
+- ChatGPT 初始登录须来自 Codex 文件存储，使用 `chatgpt` 登录模式，带有 `last_refresh` 时间戳，且 `tokens` 对象包含非空字符串 `id_token`、`access_token` 和 `refresh_token`。兼容由这些字段推断登录模式的旧版文件，拒绝混入 API key 的缓存。目标端检查 JSON 结构，并在私有目录中用真实 CLI 的 `login status` 校验该文件。检查通过表示 CLI 可以读取本地凭据，账户仍可使用哪些模型由服务端决定。
+- 首次导入由目标用户执行。发现已有兼容的 ChatGPT 登录时，保留该文件并记录初始化。检测到不兼容的凭据存储或登录类型时，停止并提示迁移。初始化完成后更新 seed 或重新应用均保留当前登录状态，包括退出后缺失的 `auth.json`。
+- API key、seed 及原生登录缓存仅在目标端以明文使用。敏感资源的预览和校验错误隐藏内容，初始化诊断不输出 token。选用 `package: nil` 时，目标机仍需提供兼容的 `/usr/bin/codex` 和 Python 3.11 或更新版本。
+
+<!-- #endregion validation -->
+
+## 安全边界、备份与撤回
+
+<!-- #region withdrawal -->
+
+首次覆盖原有的受管文件时，dotm 在原目录保存 `.bak`，同名已占用时顺延至 `.bak.1` 等。API key 和 seed 的备份用相应条目的授权公钥加密。主配置及 profile 的备份保留原始字节，接管前请先移走旧配置内嵌的凭据。原生登录缓存在初始化后由 Codex 管理。
+
+文件逐个校验并发布。首次部署时，如果密钥或登录文件校验失败，主配置可能已经生效。修正报错的 age 条目后重新运行 `dotm apply`，再启动新会话验证所选身份。
+
+1. 撤回单种凭据时，移除该敏感项参数，同时移除或重设指向它的 `default_auth:`。预览并处理旧的 profile 和密钥或 seed 文件的删除候选。撤回 ChatGPT 声明后，如需注销实际会话，以目标用户运行 `codex logout`。
+2. 移除该用户的整条 `use_module "dev/codex"` 并应用，逐项确认受管文件的保留或删除。软件包、会话目录、原生登录缓存及首次初始化标记继续留在目标机。永久退役时，由目标用户核对后清理剩余凭据和标记。
+3. 恢复原配置时，先结束对相应文件的管理，再还原主配置和 profile 的普通备份。对 API key 或 seed 的加密备份，使用 `dotm decrypt <备份路径> -o <新文件>` 恢复到仅目标用户可读的位置，核对属主和 `0600` 后再移回原路径。
+4. 以目标用户启动 Codex，核对当前 provider 和访问权限。ChatGPT 登录用 `codex login status` 核对。要在原主机重新登录，可运行 `codex login`。
+
+<!-- #endregion withdrawal -->
