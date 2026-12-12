@@ -78,7 +78,10 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         host = self.headers["Host"]
         if host == "api.ipify.org":
-            self.reply(b"192.0.2.42" if url.path == "/changed" else b"192.0.2.41")
+            if url.path == "/unavailable":
+                self.reply(b"No IP address available", 503)
+            else:
+                self.reply(b"192.0.2.42" if url.path == "/changed" else b"192.0.2.41")
         elif host == "api6.ipify.org":
             self.reply(b"2001:db8::41")
         elif host != "api.cloudflare.com" or not self.authenticate():
@@ -151,6 +154,23 @@ done
 exit 1
 GUEST
 done
+
+record 0 a-existing-root-unit root_guest a 'bash -s' <<'GUEST'
+set -euo pipefail
+# ddns-go -s install can leave a local unit that shadows the vendor unit.
+cat > /etc/systemd/system/ddns-go.service <<'SYSTEMD'
+[Unit]
+Description=Existing ddns-go service
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ddns-go -c /etc/ddns-go/config.yml
+
+[Install]
+WantedBy=multi-user.target
+SYSTEMD
+sha256sum /etc/systemd/system/ddns-go.service
+GUEST
 
 record 0 a-aur-user root_guest a 'dotm config set aur_user runner'
 record 0 a-host root_guest a 'dotm config set host client'
@@ -245,7 +265,13 @@ for guest in a b; do
 done
 
 record 0 b-interface root_guest b 'bash -ec "ip link add ddns-fixture type dummy && ip link set ddns-fixture up && ip -6 addr add 2001:db8::42/128 dev ddns-fixture nodad"'
-on_a 'sed -i "s/ipv4: {domains: \"fixture.example.net\"}/ipv4: {domains: \"fixture.example.net\", urls: \"https:\/\/api.ipify.org\/changed\"}/; s/ipv6: {domains: \"fixture.example.net\"}/ipv6: {domains: \"fixture.example.net\", interface: \"ddns-fixture\"}/" hosts/lab.rb'
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+age_key
+use_module "network/ddns-go", package: nil, interval_seconds: 5, extra_config: {lang: "en"},
+  updates: {fixture: {token_secret: "cloudflare.token", ttl: 120,
+    ipv4: {domains: "fixture.example.net", urls: ["https://api.ipify.org/unavailable", "https://api.ipify.org/changed"]},
+    ipv6: {domains: "fixture.example.net", interface: "ddns-fixture"}}}
+RUBY
 record 0 b-changed on_a 'dotm apply --host lab --sudo --json'
 record 0 b-restarted running b
 if cmp -s "$out/b-running.stdout" "$out/b-restarted.stdout"; then
@@ -257,6 +283,9 @@ record 0 b-config root_guest b 'sha256sum /etc/dotm/ddns-go.json /etc/dotm/ddns-
 printf 'invalid-%s\nsecond-line\n' "$token" |
     record 0 b-invalid-token on_a 'dotm secret set --host lab --system cloudflare.token'
 record 1 b-blocked-update on_a 'dotm apply --host lab --sudo --json'
+head -c 1048576 /dev/zero | tr '\000' 'x' |
+    record 0 b-oversized-token on_a 'dotm secret set --host lab --system cloudflare.token'
+record 1 b-blocked-oversize on_a 'dotm apply --host lab --sudo --json'
 record 0 b-retained-running running b
 record 0 b-retained-config root_guest b 'sha256sum /etc/dotm/ddns-go.json /etc/dotm/ddns-go.json.bak'
 cmp "$out/b-restarted.stdout" "$out/b-retained-running.stdout"
@@ -314,5 +343,7 @@ if grep -aFq "$token" "$out"/*.stdout "$out"/*.stderr; then
     echo 'Credential found in command or journal evidence' >&2
     exit 1
 fi
+record 0 a-local-unit-unchanged root_guest a 'sha256sum /etc/systemd/system/ddns-go.service'
+cmp "$out/a-existing-root-unit.stdout" "$out/a-local-unit-unchanged.stdout"
 record 0 b-target-only remote b "$target_only"
 printf 'ddns-go module acceptance passed. Evidence directory %s\n' "$out"

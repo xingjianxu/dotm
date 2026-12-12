@@ -16,7 +16,7 @@ def update:
   and (has("ipv4") or has("ipv6"))
   and (if has("ipv4") then .ipv4 | source else true end)
   and (if has("ipv6") then .ipv6 | source else true end);
-length == 1 and (.[0] |
+utf8bytelength <= 1048576 and (fromjson |
   allowed(["dnsconf", "notallowwanaccess", "lang"]) and .notallowwanaccess == true
   and (if has("lang") then .lang | nonempty else true end)
   and (.dnsconf | type == "array" and length > 0 and all(.[]; update)))

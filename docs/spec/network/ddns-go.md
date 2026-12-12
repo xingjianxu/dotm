@@ -35,7 +35,7 @@ use_module "network/ddns-go", updates: {
 | `token_secret:` | `String` | **必填** | 主机级 age 条目名。使用限定至相关 zone 的 Cloudflare API Token，授予 Zone Read 和 DNS Edit 权限。 |
 | `ipv4:` | `Hash \| nil` | `nil` | 启用 A 记录更新，子键见下。 |
 | `ipv6:` | `Hash \| nil` | `nil` | 启用 AAAA 记录更新，子键见下。 |
-| `ttl:` | `Symbol \| Integer` | `:auto` | Cloudflare TTL。指定整数时范围为 60–86400 秒。ddns-go 在创建记录或更新地址时发送 TTL。 |
+| `ttl:` | `Symbol \| Integer` | `:auto` | Cloudflare TTL。指定整数时范围为 60–86400 秒。Cloudflare 代理记录使用 `:auto`。ddns-go 在创建记录或更新地址时发送 TTL。 |
 
 ### 地址族配置
 
@@ -72,8 +72,8 @@ use_module "network/ddns-go", updates: {
 <!-- #region validation -->
 
 - **发起端**。Ruby 校验域名、来源、时间值、合并冲突及敏感项名称，使用 Core DSL 生成确定性配置。构建保持 `reusable: true`。
-- **落盘前**。ddns-go 无离线校验参数。目标端使用 `jq` 检查最终结构、启用的地址族及 Bearer Token 字符串。解密时按 JSON 字符串转义并移除尾随 CR/LF。失败时旧文件继续保留，本次不生成备份。Token 的权限和实际 DNS 更新须在运行时核验。
-- **服务启动**。本地 drop-in 清除 AUR 单元的 `EnvironmentFile`，使用 `LoadCredential` 将独立的配置交给包自带的非 root 服务。AUR 默认配置目录可由服务组写入，默认配置权限为 `0664`。模块使用独立路径和 `-noweb`，原生服务仍以包的网络依赖和账号运行。
+- **落盘前**。ddns-go 无离线校验参数。目标端使用 `jq` 检查最终结构、启用的地址族及 Bearer Token 字符串。配置不得超过 systemd 单元的 1 MiB 凭据上限。解密时按 JSON 字符串转义并移除尾随 CR/LF。失败时旧文件继续保留，本次不生成备份。Token 的权限和实际 DNS 更新须在运行时核验。
+- **服务启动**。本地 drop-in 清除 AUR 单元的 `EnvironmentFile`，使用 `LoadCredential` 将独立的配置交给包自带的非 root 服务。AUR 默认配置目录可由服务组写入，默认配置权限为 `0664`。模块使用独立路径和 `-noweb`，默认显式使用包提供的 `ddns-go` 用户和组，避免上游安装留下的同名本地单元以 root 运行。传 `package: nil` 时沿用目标机配置的账号。启动前检查服务用户为非 root。
 - **应用与诊断**。服务每次启动前复查只读凭据。敏感预览和落盘校验输出隐藏明文。单元屏蔽进程的标准输出和错误输出，禁用 core dump。通过 systemd 查看启停和退出状态，在 Cloudflare 核对记录实际地址。
 
 <!-- #endregion validation -->
@@ -84,7 +84,7 @@ use_module "network/ddns-go", updates: {
 
 <!-- #region withdrawal -->
 
-接管前检查系统和用户范围内是否有其他 ddns-go 实例在更新同一记录。记录原服务参数和配置位置。首次覆盖已有的 `/etc/dotm/ddns-go.json` 时，dotm 用各 Token 条目授权公钥的交集加密备份，并在应用结果报告路径。包提供的 `/etc/ddns-go/config.yml` 可用于恢复原启动方式。
+接管前检查系统和用户范围内是否有其他 ddns-go 实例在更新同一记录。用 `systemctl cat ddns-go.service` 检查实际加载的主单元和 drop-in，记录原服务参数和配置位置。首次覆盖已有的 `/etc/dotm/ddns-go.json` 时，dotm 用各 Token 条目授权公钥的交集加密备份，并在应用结果报告路径。包提供的 `/etc/ddns-go/config.yml` 可用于恢复原启动方式。
 
 1. **撤回单项**。删除对应条目或以同键 `nil` 覆盖继承项，预览后应用。撤回一个地址族时替换整个条目，只保留所需的地址族。
 2. **撤回模块**。移除模块调用，显式声明 `systemd.disable "ddns-go.service", scope: :system` 并应用。确认服务停止后，再接受配置文件和 drop-in 的删除候选。包和 Cloudflare 的现有记录由管理员管理。

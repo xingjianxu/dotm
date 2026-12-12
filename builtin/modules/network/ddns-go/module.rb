@@ -107,7 +107,7 @@ config = json_content({ "dnsconf" => dns_config, "notallowwanaccess" => true }, 
 # ddns-go has no offline validator, and its YAML parser otherwise accepts unknown keys.
 filter = resource_text("validate.jq").lines.map(&:strip).join(" ")
 filter_arg = filter.gsub(/[\\"]/) { |character| "\\#{character}" }
-check = ["/usr/bin/jq", "--exit-status", "--slurp", filter, "%s"]
+check = ["/usr/bin/jq", "--exit-status", "--raw-input", "--slurp", filter, "%s"]
 
 unless params[:package].nil?
   aur_packages params[:package]
@@ -116,12 +116,16 @@ end
 file config_path, content: config, owner: "root", group: "root", mode: 0o600, validate: check
 
 systemd.dropin "ddns-go.service", "50-dotm-config.conf" do
+  service "User" => "ddns-go", "Group" => "ddns-go" unless params[:package].nil?
   service "EnvironmentFile" => "",
           "LoadCredential" => "ddns-go.json:#{config_path}",
           "LimitCORE" => "0",
           "StandardOutput" => "null",
           "StandardError" => "null",
-          "ExecStartPre" => %Q(:/usr/bin/jq --exit-status --slurp "#{filter_arg}" %d/ddns-go.json),
+          "ExecStartPre" => [
+            %q(:/bin/sh -ec 'test "$(/usr/bin/id -u)" -ne 0'),
+            %Q(:/usr/bin/jq --exit-status --raw-input --slurp "#{filter_arg}" %d/ddns-go.json)
+          ],
           "ExecStart" => ["", "/usr/bin/ddns-go -noweb -f #{interval} -c %d/ddns-go.json"]
 end
 systemd.enable "ddns-go.service"

@@ -98,6 +98,8 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
     let text = std::str::from_utf8(bytes).unwrap();
     for setting in [
         "EnvironmentFile=\n",
+        "User=ddns-go\n",
+        "Group=ddns-go\n",
         "ExecStartPre=",
         "LoadCredential=ddns-go.json:/etc/dotm/ddns-go.json",
         "ExecStart=/usr/bin/ddns-go -noweb -f 300 -c %d/ddns-go.json",
@@ -106,7 +108,6 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
     ] {
         assert!(text.contains(setting), "missing {setting} in {text}");
     }
-    assert!(!text.contains("User="));
     assert!(declarations.iter().any(|entry| {
         entry.kind == "systemd_unit"
             && entry.arguments == ["ddns-go.service"]
@@ -149,6 +150,13 @@ fn combines_features_and_applies_host_replacements_and_tombstones() {
             .iter()
             .all(|entry| !matches!(entry.kind.as_str(), "packages" | "aur_packages"))
     );
+    let dropin = declaration(&result.declarations, "ddns-go.service");
+    let FileData::Plain { bytes } = &dropin.content.as_ref().unwrap().data else {
+        panic!("expected a plain drop-in");
+    };
+    let dropin = std::str::from_utf8(bytes).unwrap();
+    assert!(dropin.contains("/usr/bin/id -u"));
+    assert!(!dropin.contains("User=") && !dropin.contains("Group="));
     let config: Value = serde_json::from_str(&rendered(&result.declarations)).unwrap();
     assert!(config.get("lang").is_none());
     assert_eq!(config["dnsconf"].as_array().unwrap().len(), 2);
