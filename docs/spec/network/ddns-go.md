@@ -45,6 +45,8 @@ use_module "network/ddns-go", updates: {
 | `urls:` | `String \| Array<String> \| nil` | 按地址族选择 ipify | 使用一个或多个 HTTPS 地址获取 IP，按首见顺序去重并依次尝试。URL 不带凭据、片段或逗号。IPv4 默认 `https://api.ipify.org`，IPv6 默认 `https://api6.ipify.org`。 |
 | `interface:` | `String \| nil` | `nil` | 改用本机网卡取址。接受最多 15 个 ASCII 字母、数字、点、下划线或连字符，必须以字母、数字或下划线开头。与 `urls:` 互斥。 |
 
+使用自建查询服务时，确保端点及其重定向全程使用 HTTPS。ddns-go 使用上游 HTTP 客户端的默认重定向行为。
+
 使用网卡时，ddns-go 按其取址规则选取地址。经 NAT 上网的 IPv4 主机通常应使用公网查询。当主机有多个 IPv6 地址时，部署前核对网卡上游选择的地址是否可从目标网络访问。ddns-go 根据公共后缀推断 zone，配置委派的子域时需核对这一结果。
 
 <!-- #endregion params -->
@@ -76,7 +78,7 @@ use_module "network/ddns-go", updates: {
 
 <!-- #endregion validation -->
 
-[落盘前校验](../target.md#writes) · [AUR 服务单元](https://raw.githubusercontent.com/archlinux/aur/ddns-go/ddns-go/ddns-go.service) · [Cloudflare API](https://developers.cloudflare.com/api/dns/records/)
+[落盘前校验](../target.md#writes) · [AUR 服务单元](https://raw.githubusercontent.com/archlinux/aur/ddns-go/ddns-go.service) · [Cloudflare API](https://developers.cloudflare.com/api/dns/records/)
 
 ## 安全边界、备份与撤回
 
