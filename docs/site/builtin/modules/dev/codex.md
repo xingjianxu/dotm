@@ -84,6 +84,8 @@ dotm secret set --host workstation --user alice codex.chatgpt-auth --from-file ~
 
 应用双凭据示例后，以 Alice 身份运行 `codex`，默认使用 ChatGPT。要在工作目录中临时使用 API key，运行 `codex --profile dotm-api`。也可以显式运行 `codex --profile dotm-chatgpt`。两个命令均在 `~/.codex` 下查找会话，切换时无需修改 `CODEX_HOME`。
 
+ChatGPT profile 使用当前原生登录。自动化环境如果已导出 `CODEX_API_KEY`，`codex exec` 会优先使用该环境密钥。需要沿用 ChatGPT 登录时可运行 `env -u CODEX_API_KEY codex exec --profile dotm-chatgpt "…"`。[OpenAI 非交互认证说明](https://learn.chatgpt.com/docs/non-interactive-mode)
+
 ### 轮换 API key，保留 ChatGPT 的刷新与退出
 
 重新运行 `dotm secret edit --host workstation --user alice openai.api-key` 录入新 key，随后预览并应用。新启动的 API 会话会读取更新后的密钥。ChatGPT 日常续期由 Codex 完成。用户执行 `codex logout` 后，后续部署会尊重退出状态。需要恢复使用时，以目标用户重新登录。

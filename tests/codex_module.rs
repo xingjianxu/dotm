@@ -149,9 +149,14 @@ fn credential_selection_projects_only_the_requested_identities() {
         let main = config(&build, "alice", CONFIG);
         let selected_provider = main.get("model_provider").and_then(|p| p.as_str());
         assert_eq!(selected_provider, provider, "{args:?}");
-        if selected_provider == Some("dotm-api") {
-            assert!(main["model_providers"]["dotm-api"].is_table());
-        }
+        let api_provider = main
+            .get("model_providers")
+            .and_then(|providers| providers.get("dotm-api"));
+        assert_eq!(
+            api_provider.is_some_and(|entry| entry.is_table()),
+            api,
+            "{args:?}"
+        );
         for (enabled, profile_path, provider) in [
             (api, API_PROFILE, "dotm-api"),
             (chatgpt, CHATGPT_PROFILE, "openai"),

@@ -41,18 +41,19 @@ def store_setting(path):
 def managed_chatgpt(path):
     with path.open("rb") as source:
         auth = json.load(source)
-    if isinstance(auth, dict):
-        # Earlier Codex versions inferred the login mode from the saved tokens.
-        tokens = auth.get("tokens")
-        if (auth.get("auth_mode", "chatgpt") == "chatgpt" and not auth.get("OPENAI_API_KEY")
-                and isinstance(tokens, dict) and all(
-                    isinstance(tokens.get(key), str) and tokens[key].strip()
-                    for key in ("id_token", "access_token", "refresh_token"))):
-            return
-    raise MigrationError("Expected a refreshable ChatGPT login. Migrate the Codex login first.")
+    # Earlier Codex versions inferred the login mode from the saved tokens.
+    if not isinstance(auth, dict) or auth.get("auth_mode", "chatgpt") != "chatgpt" or auth.get("OPENAI_API_KEY"):
+        raise MigrationError("Expected a ChatGPT login. Migrate the Codex login first.")
+    tokens = auth.get("tokens")
+    if not isinstance(tokens, dict) or not all(
+        isinstance(tokens.get(key), str) and tokens[key].strip()
+        for key in ("id_token", "access_token", "refresh_token")
+    ):
+        raise MigrationError("Expected a refreshable ChatGPT login.")
+    check_with_codex(path, is_auth=True)
 
 
-def check_config_migration(using_chatgpt):
+def check_storage(using_chatgpt):
     system = Path("/etc/codex")
     required = store_setting(system / "requirements.toml")
     default = store_setting(system / "config.toml") or "file"
@@ -60,17 +61,17 @@ def check_config_migration(using_chatgpt):
     desired = required or ("file" if using_chatgpt else default)
     if current != desired or (using_chatgpt and desired != "file"):
         raise MigrationError("Codex credential storage would change. Migrate the existing store first.")
-    if using_chatgpt and not regular_file(marker) and regular_file(auth_file):
-        managed_chatgpt(auth_file)
 
 
-def check_with_codex(candidate, is_seed):
+def check_with_codex(candidate, is_auth):
     # Codex writes caches even for local queries. Use an empty home and working directory.
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
-        filename = "auth.json" if is_seed else "config.toml"
+        filename = "auth.json" if is_auth else "config.toml"
         shutil.copyfile(candidate, home / filename)
-        args = ["login", "status"] if is_seed else ["features", "list"]
+        if is_auth:
+            (home / "config.toml").write_text('cli_auth_credentials_store = "file"\n')
+        args = ["login", "status"] if is_auth else ["features", "list"]
         result = subprocess.run(
             ["/usr/bin/codex", *args], cwd=home,
             env={"HOME": tmp, "CODEX_HOME": tmp, "PATH": "/usr/bin:/bin"},
@@ -83,7 +84,7 @@ def check_with_codex(candidate, is_seed):
 def initialize():
     if regular_file(marker):
         return
-    check_config_migration(True)
+    check_storage(True)
     if not regular_file(auth_file):
         # Publish a separate inode and never replace a concurrent Codex login.
         seed = private_dir / "chatgpt-auth.seed"
@@ -105,6 +106,7 @@ def initialize():
 
 
 def main():
+    os.umask(0o077)
     operation = sys.argv[1]
     if operation == "initialize":
         initialize()
@@ -112,11 +114,15 @@ def main():
     candidate = Path(sys.argv[2])
     if operation == "seed":
         managed_chatgpt(candidate)
-    elif operation in ("config", "config-chatgpt"):
-        check_config_migration(operation == "config-chatgpt")
+        return
+    if operation in ("config", "config-chatgpt"):
+        using_chatgpt = operation == "config-chatgpt"
+        check_storage(using_chatgpt)
+        if using_chatgpt and not regular_file(marker) and regular_file(auth_file):
+            managed_chatgpt(auth_file)
     elif operation != "profile":
         raise MigrationError("Unknown Codex check.")
-    check_with_codex(candidate, operation == "seed")
+    check_with_codex(candidate, is_auth=False)
 
 
 try:

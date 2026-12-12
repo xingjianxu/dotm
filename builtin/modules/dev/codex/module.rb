@@ -70,7 +70,7 @@ lines = [%Q(sandbox_mode = "#{sandbox}"), %Q(approval_policy = "#{approval}")]
 lines << 'cli_auth_credentials_store = "file"' if chatgpt
 lines << %Q(model_provider = "#{auth == :api_key ? "dotm-api" : "openai"}") if auth
 lines.concat(comments).concat(extras.sort.map(&:last))
-lines.concat(["", api_provider]) if auth == :api_key
+lines.concat(["", api_provider]) if api_key
 write_config.call("config.toml", lines, chatgpt ? "config-chatgpt" : "config")
 
 if api_key

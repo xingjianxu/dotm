@@ -37,7 +37,7 @@ end
 
 直接运行 `codex` 使用主配置的默认身份。API key 对应自定义 provider `dotm-api`，Codex 按需执行凭据命令读取该用户的密钥文件。ChatGPT 对应内置 `openai` provider 和原生文件登录。均未声明时，模块只配置访问级别和附加选项，用户可以继续自行登录。
 
-两个 profile 叠加在同一份主配置上。用 `codex --profile dotm-api` 或 `codex --profile dotm-chatgpt` 临时选择已部署的身份。两种入口均使用默认的 `~/.codex`，共用该用户的会话目录。
+两个 profile 叠加在同一份主配置上。用 `codex --profile dotm-api` 或 `codex --profile dotm-chatgpt` 为新会话选择身份。两种入口共用 `~/.codex` 下的会话历史；用 `codex resume` 恢复已有会话时，Codex 沿用该会话原来的 provider。只要仍声明 API key，主配置就保留 `dotm-api` provider，切换默认身份后仍可恢复之前的 API 会话。
 
 ### 附加配置
 
@@ -86,6 +86,8 @@ end
 <!-- #region withdrawal -->
 
 首次覆盖原有的受管文件时，dotm 在原目录保存 `.bak`，同名已占用时顺延至 `.bak.1` 等。API key 和 seed 的备份用相应条目的授权公钥加密。主配置及 profile 的备份保留原始字节，接管前请先移走旧配置内嵌的凭据。原生登录缓存在初始化后由 Codex 管理。
+
+文件逐个校验并发布。首次部署时，如果密钥或登录文件校验失败，主配置可能已经生效。修正报错的 age 条目后重新运行 `dotm apply`，再启动新会话验证所选身份。
 
 1. 撤回单种凭据时，移除该敏感项参数，同时移除或重设指向它的 `default_auth:`。预览并处理旧的 profile 和密钥或 seed 文件的删除候选。撤回 ChatGPT 声明后，如需注销实际会话，以目标用户运行 `codex logout`。
 2. 移除该用户的整条 `use_module "dev/codex"` 并应用，逐项确认受管文件的保留或删除。软件包、会话目录、原生登录缓存及首次初始化标记继续留在目标机。永久退役时，由目标用户核对后清理剩余凭据和标记。
