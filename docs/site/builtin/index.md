@@ -157,6 +157,15 @@ const builtinModules = [
     targets: '/etc/sudoers.d/50-<dropin>',
   },
   {
+    name: 'system/users',
+    link: '/builtin/modules/system/users.html',
+    scope: 'system',
+    pkg: 'Arch 系统基线',
+    pkgSource: 'none',
+    summary: '创建和管理本地账号，设置附加组、登录 shell、linger 与 age 加密的密码哈希。',
+    targets: '/etc/passwd · /etc/group · /etc/shadow · logind linger',
+  },
+  {
     name: 'systemd/journald',
     link: '/builtin/modules/systemd/journald.html',
     scope: 'system',

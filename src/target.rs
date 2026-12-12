@@ -31,7 +31,10 @@ pub(crate) mod sensitive;
 pub mod systemd;
 pub mod withdrawal;
 
-pub use accounts::{AccountPlan, AccountResult, DeferredResource, LingerPlan};
+pub use accounts::{
+    AccountAttributePlan, AccountCreationPlan, AccountPlan, AccountResult, DeferredResource,
+    LingerPlan,
+};
 pub use login_shells::{LoginShellOperation, LoginShellPlan};
 pub use packages::PackagePlan;
 
@@ -260,6 +263,7 @@ impl Plan {
     ) {
         packages::plan(bundle, machine, self, false);
         if self.packages.is_empty() {
+            accounts::validate_groups(self);
             login_shells::validate_paths(self);
         }
     }
@@ -269,7 +273,7 @@ impl Plan {
         self.incomplete_reasons.push(issue);
     }
 
-    pub(crate) fn needs_privilege(&self) -> bool {
+    pub fn needs_privilege(&self) -> bool {
         self.errors.is_empty()
             && self.permission_blockers != 0
             && self.permission_blockers == self.incomplete_reasons.len()
@@ -339,8 +343,9 @@ fn plan_resources(
     login_shell_state: Option<&crate::state::login_shells::LoginShellState>,
 ) -> Plan {
     let mut report = Plan::default();
-    accounts::plan(bundle, &mut report);
+    accounts::plan(bundle, machine, &mut report);
     login_shells::plan(bundle, login_shell_state, &mut report);
+    accounts::check_login_shell_conflicts(&mut report);
     let mut desired = resolve::resources(bundle, machine, &mut report);
     let layers = environment::resources(bundle, &mut desired, withdrawals, &mut report);
     let units = systemd::collect_units(bundle, &mut report);

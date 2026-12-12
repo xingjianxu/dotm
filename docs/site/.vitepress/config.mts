@@ -59,6 +59,7 @@ export default defineConfig({
               { text: 'shell/fish', link: '/builtin/modules/shell/fish' },
               { text: 'system/base', link: '/builtin/modules/system/base' },
               { text: 'system/sudo', link: '/builtin/modules/system/sudo' },
+              { text: 'system/users', link: '/builtin/modules/system/users' },
               { text: 'systemd/journald', link: '/builtin/modules/systemd/journald' },
               { text: 'systemd/timesyncd', link: '/builtin/modules/systemd/timesyncd' },
             ],

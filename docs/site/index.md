@@ -62,6 +62,7 @@ dotm 能帮你统一管理：
 | [`shell/fish`](./builtin/modules/shell/fish.md) | 管理用户的 Fish 启动环境、交互快捷命令、函数和命令补全。 |
 | [`system/base`](./builtin/modules/system/base.md) | 管理主机名、时区、locale、虚拟控制台、本地名称表和内核设置。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | 管理 `/etc/sudoers.d/50-<dropin>` 授权规则与默认项，落盘前由 `visudo -cf` 校验。 |
+| [`system/users`](./builtin/modules/system/users.md) | 创建和管理本地账号，设置附加组、登录 shell、linger 与 age 加密的密码哈希。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | 管理系统日志的持久化、容量上限和保留期。 |
 | [`systemd/timesyncd`](./builtin/modules/systemd/timesyncd.md) | 管理 NTP 服务器和 systemd-timesyncd 服务，启用时检查其他授时服务。 |
 

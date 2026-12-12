@@ -76,7 +76,7 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 文件 | `template(name, **locals)` / `concat(*values)` | 随上下文 | 渲染 ERB 模板 / 安全拼接字符串与 `secret` |
 | 文件 | `json_content(object, merge: nil)` | 主机 / Feature / Module 及其中的 ERB 模板 | 渲染确定性 JSON，支持深合并与敏感占位 |
 | 软件包 | `packages(*names)` / `aur_packages(*names)` | 主机全局 | 声明官方包 / AUR 包（支持变参或数组） |
-| 账号 | `account(name, linger:)` | 主机全局 | 显式创建或复用账号并校正 `linger` |
+| 账号 | [`account(name, ...)`](#account) | 主机全局 | 创建或复用本地账号，校正组、家目录、密码状态及 linger |
 | 账号 | `login_shell(path, on_withdrawal:)` | `:user` | 设置目标账号的登录 shell，可选撤回路径 |
 | systemd | `systemd(scope:) { ... }` / `systemd.*` | `:system` / `:user` | 管理 `service`、`timer`、`mount`、`automount`、`tmpfiles`、`dropin`、`enable`、`disable`、`env` |
 | 动作 | `action(name, watch:, command:, timeout: 120, scope:)` | `:system` / `:user` | 监听文件内容变化或确认撤回后执行命令 |
@@ -234,6 +234,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`shell/fish`](./builtin/modules/shell/fish.md) | `scope :user`。配置 Fish 的交互工具、环境、PATH、函数、补全及登录 shell。 |
 | [`system/base`](./builtin/modules/system/base.md) | `scope :system`。管理主机名、sysctl、时区、locale、虚拟控制台、静态名称表和开机内核模块。`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
+| [`system/users`](./builtin/modules/system/users.md) | `scope :system`。`users:` 按用户名合并，主机可覆盖或撤回继承条目。管理本地账号、附加组、登录 shell、密码状态与 linger。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | `scope :system`。管理 `storage:`、持久与运行时容量上限及保留期。受控 `extra_config:` 追加到 journald 片段。 |
 | [`systemd/timesyncd`](./builtin/modules/systemd/timesyncd.md) | `scope :system`。独立管理系统和备用 NTP 来源。可通过 `enabled:` 协调服务状态，并在启用前检查其他授时服务。 |
 
@@ -447,11 +448,21 @@ aur_packages "visual-studio-code-bin"
 
 ```ruby
 account "backup", linger: true
+account "reportd", system: true, primary_group: "users",
+  home: "/var/lib/reportd", create_home: true, comment: "Report service",
+  nologin: true
 ```
 
-- `account(name, linger: ...)`：账号不存在时自动创建，已存在时复用并校正显式声明的属性。
-- `linger: true` / `false`（支持 `default(...)` / `force(...)`）用于开启或关闭该账号的 systemd linger；省略时保留现状。
-- 仅在 `for_user` 中引用不存在的账号不会自动创建，必须显式声明 `account`。
+`account(name, ...)` 显式创建缺少的账号，或校正已有本地账号的受管属性。仅在 `for_user` 中引用账号不会创建该账号。下列可选属性均支持 `default(...)` 与 `force(...)`。
+
+- `system:` 选择系统账号的创建规则，`create_home:` 控制是否建立家目录。普通账号默认建立，系统账号默认不建立。
+- `uid:` 接受 `1..4_294_967_294` 内的整数。用 `primary_group:` 指定已存在的组名或非零 GID，用 `home:` 指定规范绝对路径。`move_home: true` 在改变已有家目录时迁移内容，要求同时声明目标 `home:`，且目标路径尚未存在。
+- `comment:` 设置 GECOS 注释，支持空字符串和 UTF-8 文本，禁止冒号和控制字符。`linger: true` 或 `false` 开启或关闭 systemd linger。
+- `groups:` 和 `remove_groups:` 接受单个组名或数组。`groups_mode: :append` 对跨声明的加入和移除清单分别取并集。用 `:exact` 按优先级选择整份 `groups:` 清单，`groups: []` 清空附加组。`:exact` 禁止使用 `remove_groups:`。
+- `nologin: true` 使用 `/usr/bin/nologin`，与同一账号的有效 `login_shell` 路径互斥。
+- `password_hash:` 仅接受单个主机级 `:raw` 敏感项，例如 `secret("alice.password_hash", scope: :system)`。`locked: true` 锁定密码认证，`locked: false` 只有在已有或同轮设置可用哈希时才允许。只设置哈希默认启用该密码。
+
+`root` 禁止设置 `uid:`、`primary_group:`、`home:`、`system:`、`create_home:`、`move_home:` 或 `groups_mode: :exact`。按用户名维护多条账号声明及录入加密哈希的示例见 [`system/users`](./builtin/modules/system/users.md)。
 
 ### `login_shell`
 
@@ -465,6 +476,7 @@ end
 - `login_shell(path, on_withdrawal: nil)` 为当前用户设置登录 shell。使用绝对路径。应用会在安装软件包和写入已校验的配置文件之后切换。目标 shell 须可执行并列在 `/etc/shells` 中。
 - `login_shell(default("/usr/bin/fish"), on_withdrawal: "/usr/bin/bash")` 为整条设置指定默认优先级，也可用 `force(...)`。
 - 指定 `on_withdrawal:` 后，移除声明会为仍处于 dotm 所设路径的已跟踪账号切到指定路径。如果想保留现值并结束管理，请声明 `login_shell(nil)`。
+- 同一账号声明 `nologin: true` 时，只能使用 `login_shell(nil)` 解除管理。
 
 ## `systemd` 与变更动作 {#systemd-与变更动作}
 
@@ -664,7 +676,7 @@ file "~/.config/shared.key", content: secret("shared.key", scope: :system), mode
 
 - `age_key(user: nil, key: ..., path: ...)`：省略 `user:` 声明主机公钥，传入 `user:` 声明用户独立公钥。`key:` 直接传公钥字符串，`path:` 指定工作区相对路径，两者互斥；均省略时使用默认约定路径。
 - `age_recipient(name, admin:, user: nil, key: ..., path: ...)`：为某条敏感项额外添加管理员接收方；省略 `user:` 针对主机级条目，同样支持 `key:` 或 `path:` 覆盖默认公钥路径。
-- `secret(name, scope: nil, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。`scope:` 可取 `:system` 或 `:user`，省略时按当前 `target_user` 推断。默认的 `format: :raw` 保留全部解密字节，适用于整份敏感文件。
+- `secret(name, scope: nil, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。`scope:` 可取 `:system` 或 `:user`，省略时按当前 `target_user` 推断。写入文件时默认的 `format: :raw` 保留全部解密字节。主机级 `:raw` 引用也可用作 [账号密码哈希](#account)。
 
 ### 在 JSON 和 TOML 中插入敏感项 {#json-string-secret}
 

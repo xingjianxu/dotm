@@ -37,7 +37,7 @@ const APPLY_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS apply_run_accounts (
         run_id INTEGER NOT NULL REFERENCES apply_runs(id),
         name TEXT NOT NULL,
-        operation TEXT NOT NULL CHECK (operation IN ('create', 'linger')),
+        operation TEXT NOT NULL CHECK (operation IN ('create', 'linger', 'update')),
         status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
         error TEXT,
         PRIMARY KEY (run_id, name, operation)
@@ -599,6 +599,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
     schema.execute_batch(HOST_BINDING_SCHEMA)?;
     schema.execute_batch(MANAGED_RESOURCES_SCHEMA)?;
     schema.execute_batch(APPLY_SCHEMA)?;
+    migrate_account_events(&schema)?;
     schema.execute_batch(super::withdrawal::SCHEMA)?;
     schema.execute_batch(super::actions::SCHEMA)?;
     schema.commit()?;
@@ -618,4 +619,73 @@ fn write_sensitive_marker(
         params![path, encoded],
     )?;
     Ok(())
+}
+
+fn migrate_account_events(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let schema: String = tx.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'apply_run_accounts'",
+        [],
+        |row| row.get(0),
+    )?;
+    if schema.contains("'update'") {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "CREATE TABLE apply_run_accounts_new (
+            run_id INTEGER NOT NULL REFERENCES apply_runs(id),
+            name TEXT NOT NULL,
+            operation TEXT NOT NULL CHECK (operation IN ('create', 'linger', 'update')),
+            status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
+            error TEXT,
+            PRIMARY KEY (run_id, name, operation)
+        );
+        INSERT INTO apply_run_accounts_new (run_id, name, operation, status, error)
+            SELECT run_id, name, operation, status, error FROM apply_run_accounts;
+        DROP TABLE apply_run_accounts;
+        ALTER TABLE apply_run_accounts_new RENAME TO apply_run_accounts;",
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn account_update_records_preserve_the_legacy_history() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE apply_runs (id INTEGER PRIMARY KEY);
+         INSERT INTO apply_runs VALUES (1);
+         CREATE TABLE apply_run_accounts (
+            run_id INTEGER NOT NULL REFERENCES apply_runs(id),
+            name TEXT NOT NULL,
+            operation TEXT NOT NULL CHECK (operation IN ('create', 'linger')),
+            status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
+            error TEXT,
+            PRIMARY KEY (run_id, name, operation)
+         );
+         INSERT INTO apply_run_accounts VALUES (1, 'alice', 'create', 'completed', NULL);",
+        )
+        .unwrap();
+    let update = "INSERT INTO apply_run_accounts VALUES (1, 'alice', 'update', 'completed', NULL)";
+    assert!(connection.execute(update, []).is_err());
+    {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        migrate_account_events(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+    connection.execute(update, []).unwrap();
+    {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        migrate_account_events(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+    let count: u32 = connection
+        .query_row("SELECT count(*) FROM apply_run_accounts", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 2);
 }

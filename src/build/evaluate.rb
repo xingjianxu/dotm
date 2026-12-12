@@ -2575,16 +2575,83 @@ module Dotm
       end
     end
 
-    def account(user, linger: UNSET)
+    def account(user, linger: UNSET, system: UNSET, uid: UNSET, primary_group: UNSET,
+                home: UNSET, create_home: UNSET, move_home: UNSET, comment: UNSET,
+                groups: UNSET, groups_mode: UNSET, remove_groups: UNSET,
+                nologin: UNSET, password_hash: UNSET, locked: UNSET)
+      user = validate_user(user)
       attributes = {}
-      unless UNSET.equal?(linger)
-        value, = priority_value(linger)
-        unless value.equal?(true) || value.equal?(false)
-          raise EvaluationError, "account linger must be true or false"
+      {
+        linger: linger, system: system, uid: uid, primary_group: primary_group,
+        home: home, create_home: create_home, move_home: move_home, comment: comment,
+        groups: groups, groups_mode: groups_mode, remove_groups: remove_groups,
+        nologin: nologin, locked: locked
+      }.each do |key, raw|
+        next if UNSET.equal?(raw)
+
+        label = "account #{key}"
+        if user == "root" && [:uid, :primary_group, :home, :system, :create_home, :move_home].include?(key)
+          raise EvaluationError, "#{label} cannot be set for root"
         end
-        attributes[:linger] = linger
+
+        value, priority = priority_value(raw)
+        case key
+        when :linger, :system, :create_home, :move_home, :nologin, :locked
+          validate.bool(value, label)
+        when :uid
+          unless Integer === value && (1..4_294_967_294).cover?(value)
+            raise EvaluationError, "#{label} must be an integer in 1..4294967294"
+          end
+        when :primary_group
+          if Integer === value
+            unless (1..4_294_967_294).cover?(value)
+              raise EvaluationError, "#{label} GID must be in 1..4294967294"
+            end
+          else
+            validate.unix_name(value, label)
+          end
+        when :home
+          unless String === value && value.valid_encoding? && value.encoding.ascii_compatible? &&
+              (value == "/" || value.match?(%r{\A(?:/[^/:[:space:][:cntrl:]]+)+\z})) &&
+              (value.split("/") & [".", ".."]).empty?
+            raise EvaluationError, "#{label} must be a canonical absolute path without whitespace, colons or control characters"
+          end
+        when :comment
+          unless String === value && value.valid_encoding? &&
+              (value.encoding == Encoding::UTF_8 || value.ascii_only?) && !value.match?(/[:[:cntrl:]]/)
+            raise EvaluationError, "#{label} must be a UTF-8 string without colons or control characters"
+          end
+        when :groups_mode
+          validate.enum(value, [:append, :exact], label)
+          if value == :exact
+            raise EvaluationError, "#{label} :exact cannot be set for root" if user == "root"
+            raise EvaluationError, "account remove_groups cannot be used with groups_mode: :exact" unless UNSET.equal?(remove_groups)
+          end
+          value = value.to_s
+        when :groups, :remove_groups
+          value = validate.list(value, label, allow_single: true, allow_empty: key == :groups) do |name, entry|
+            validate.unix_name(name, entry)
+          end.sort
+        end
+        attributes[key] = priority == "normal" ? value : Modifier.new(priority, value)
       end
-      declare("ensure_user", [validate_user(user)], attributes)
+
+      added, = priority_value(attributes.fetch(:groups, []))
+      removed, = priority_value(attributes.fetch(:remove_groups, []))
+      if added.intersect?(removed)
+        raise EvaluationError, "account groups and remove_groups must not overlap"
+      end
+
+      unless UNSET.equal?(password_hash)
+        value, priority = priority_value(password_hash)
+        fragments = value.dotm_parts if Secret === value
+        unless (fragments in [{kind: "secret", item: {user: nil}}]) && [nil, "raw"].include?(fragments.first[:format])
+          raise EvaluationError, "account password_hash must be a single system-level :raw secret"
+        end
+        body = {fragments: fragments, origin: {kind: "literal"}, priority: priority}
+      end
+
+      declare("ensure_user", [user], attributes, body)
     end
 
     def login_shell(path, on_withdrawal: nil)

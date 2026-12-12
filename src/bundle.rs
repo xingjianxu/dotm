@@ -27,6 +27,7 @@ pub const MAX_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
+const ACCOUNT_ATTRIBUTES_CAPABILITY: &str = "account_attributes";
 const MODULE_CAPABILITY: &str = "module_resource_resolution";
 const ACTION_CAPABILITY: &str = "action";
 const SYMLINK_VALIDATE_CAPABILITY: &str = "symlink_validate";
@@ -112,6 +113,14 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
         })
     };
     [
+        declarations
+            .iter()
+            .any(|declaration| {
+                declaration.kind == "ensure_user"
+                    && (declaration.content.is_some()
+                        || declaration.attributes.keys().any(|key| key != "linger"))
+            })
+            .then_some(ACCOUNT_ATTRIBUTES_CAPABILITY),
         declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
         declarations
@@ -642,10 +651,23 @@ fn verify_blob_references(
         };
         match &content.data {
             BlobData::Plain { blob } => {
+                if declaration.kind == "ensure_user" {
+                    return Err(invalid("ensure_user does not accept plain content"));
+                }
                 used.insert(blob);
             }
             BlobData::Sensitive { secret_parts } => {
-                if declaration.kind != "file"
+                if declaration.kind == "ensure_user" {
+                    if !matches!(
+                        secret_parts.as_slice(),
+                        [BlobFragment::Secret { format: SecretFormat::Raw, item, .. }]
+                            if item.user.is_none()
+                    ) {
+                        return Err(invalid(
+                            "ensure_user requires a single system-level raw secret",
+                        ));
+                    }
+                } else if declaration.kind != "file"
                     || !secret_parts
                         .iter()
                         .any(|part| matches!(part, BlobFragment::Secret { .. }))
