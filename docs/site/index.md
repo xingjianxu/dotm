@@ -45,6 +45,7 @@ dotm 能帮你统一管理：
 | 页面 | 适合什么时候看 |
 | --- | --- |
 | [内置配置单元总览](./builtin/index.md) | 查看内置单元目录、按名称调用的查找顺序与本地同名封装示例。 |
+| [`dev/codex`](./builtin/modules/dev/codex.md) | 按目标用户配置 Codex CLI 的访问权限、API key 和 ChatGPT 登录。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | 安装 Git 并管理用户的全局配置和 HTTPS 凭据。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | 通过原生 Caddyfile 和站点快捷入口部署反向代理、静态网站以及带插件的 Caddy。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | 部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听和 age 密钥。 |
