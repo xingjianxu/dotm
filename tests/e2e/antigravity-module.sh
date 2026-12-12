@@ -33,16 +33,19 @@ find agyfixture agyempty -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256su
 GUEST
 }
 packages() {
-    python3 - "$out/$1.stdout" "$2" "${3:-}" <<'PY'
+    python3 - "$out/$1.stdout" "$2" "$3" "${4:-}" <<'PY'
 import json
 import sys
 
-path, expected, digest = sys.argv[1:]
+path, status, expected, digest = sys.argv[1:]
 with open(path) as stream:
     host, = json.load(stream)["hosts"]
-assert host["status"] == "succeeded", host["status"]
-assert (host["packages"].get("aur") or []) == expected.split(), host["packages"]
-assert not host["packages"].get("official"), host["packages"]
+assert host["status"] == status, host["status"]
+packages = host.get("packages", {})
+assert (packages.get("aur") or []) == expected.split(), packages
+assert not packages.get("official"), packages
+if expected:
+    assert packages["aur_user"] == "labadmin", packages
 assert not host.get("changes"), host["changes"]
 assert not host.get("delete_candidates"), host["delete_candidates"]
 if digest:
@@ -78,17 +81,17 @@ use_module "dev/antigravity"
 RUBY
 record 0 build on_a 'dotm build --host control'
 digest=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["sha256"])' < "$out/build.stdout")
-record 0 local-plan on_a 'dotm plan --host control --json'
-packages local-plan antigravity-cli "$digest"
-record 0 local-apply on_a 'dotm apply --host control --sudo --json'
-packages local-apply antigravity-cli "$digest"
+record 0 local-plan on_a 'dotm plan --sudo --json'
+packages local-plan complete antigravity-cli "$digest"
+record 0 local-apply on_a 'dotm apply --sudo --json'
+packages local-apply succeeded antigravity-cli "$digest"
 record 0 installed remote admin-a 'pacman -Q antigravity-cli && pacman -Qo /usr/bin/agy && sudo -n runuser -u agyfixture -- /usr/bin/agy --version'
 
-record 0 local-repeat on_a 'dotm apply --host control --sudo --json'
-packages local-repeat '' "$digest"
+record 0 local-repeat on_a 'dotm apply --sudo --json'
+packages local-repeat succeeded '' "$digest"
 record 0 remove-declaration on_a 'printf "# withdrawn\n" > hosts/control.rb'
-record 0 local-withdrawn on_a 'dotm apply --host control --sudo --json'
-packages local-withdrawn ''
+record 0 local-withdrawn on_a 'dotm apply --sudo --json'
+packages local-withdrawn succeeded ''
 record 0 package-retained remote admin-a 'pacman -Q antigravity-cli'
 
 record 3 remote-no-paru on_a 'dotm apply --host lab --sudo --json'
@@ -97,9 +100,9 @@ record 0 skip-package on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "dev/antigravity", package: nil
 RUBY
 record 0 remote-skip-plan on_a 'dotm plan --host lab --json'
-packages remote-skip-plan ''
+packages remote-skip-plan complete ''
 record 0 remote-skip-apply on_a 'dotm apply --host lab --sudo --json'
-packages remote-skip-apply ''
+packages remote-skip-apply succeeded ''
 record 0 target-only remote b '! command -v agy && ! command -v paru && ! command -v ruby && ! findmnt -rn -t 9p,virtiofs'
 
 for guest in a b; do

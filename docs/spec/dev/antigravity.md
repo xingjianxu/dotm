@@ -26,9 +26,9 @@ use_module "dev/antigravity"
 
 <!-- #region resources -->
 
-| 资源 | 管理方 | 触发条件 | 说明 |
+| 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
-| AUR 包 `antigravity-cli` | paru 安装，pacman 记录 | 使用默认包且目标机缺少该包 | 提供 `/usr/bin/agy`。 |
+| AUR 包 `antigravity-cli` | — | 使用默认包且目标机缺少该包 | 由 paru 安装，pacman 记录。提供 `/usr/bin/agy`。 |
 
 <!-- #endregion resources -->
 

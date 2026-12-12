@@ -11,7 +11,7 @@ fn declares_only_the_aur_package_once_per_host() {
         root.path().join("hosts/lab.rb"),
         "default_user 'alice'\n\
          use_module 'dev/antigravity'\n\
-         for_user('bob') { use_module 'dev/antigravity', package: 'antigravity-cli' }\n",
+         for_user('bob') { use_module 'dev/antigravity' }\n",
     )
     .unwrap();
 

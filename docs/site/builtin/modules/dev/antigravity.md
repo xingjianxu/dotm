@@ -45,7 +45,7 @@ use_module "dev/antigravity", package: nil
 
 <!--@include: ../../../../spec/dev/antigravity.md#validation-->
 
-[AUR 安装前置与权限](../../../ruby-api.md#packages-与-aur_packages)
+[AUR 安装前置与权限](../../../ruby-api.md#packages-与-aur-packages)
 
 ## 常见场景与协作
 
@@ -69,6 +69,6 @@ use_module "dev/antigravity", package: nil
 ## 相关页面
 
 - [内置配置单元](../../index.md)
-- [软件包补装](../../../ruby-api.md#packages-与-aur_packages)
+- [软件包补装](../../../ruby-api.md#packages-与-aur-packages)
 - [配置示例](../../../examples.md)
 - [权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/dev/antigravity.md)
