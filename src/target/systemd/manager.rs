@@ -10,6 +10,7 @@ use std::process::{Command, Output, Stdio};
 
 use nix::unistd::{Gid, Uid, User, geteuid, getgrouplist, setgid, setgroups, setuid};
 
+use super::environment::UNIT_VALUES_SUBDIR;
 use crate::target::TargetUser;
 
 #[derive(Clone, Debug)]
@@ -56,6 +57,10 @@ impl Manager {
         } else {
             "systemd/system"
         })
+    }
+
+    pub(super) fn unit_values_dir(&self) -> PathBuf {
+        self.config_home.join(UNIT_VALUES_SUBDIR)
     }
 
     pub fn tmpfiles_dir(&self) -> PathBuf {

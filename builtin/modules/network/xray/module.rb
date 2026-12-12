@@ -438,20 +438,21 @@ rendered_config = json_content(config_object, merge: extra_config.empty? ? nil :
 
 config_path = "/etc/xray/config.json"
 dropin_path = "/etc/systemd/system/xray.service.d/50-dotm-config.conf"
+xray_bin = "/usr/bin/xray"
 redact_test_output = '>/dev/null 2>&1 || { echo "xray configuration test failed (details redacted)" >&2; exit 1; }'
 
 aur_packages params[:package] unless params[:package].nil?
 file config_path, content: rendered_config, owner: "root", group: "root", mode: 0o600,
-     validate: ["/bin/sh", "-ec", 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"', "sh", "%s"]
+     validate: ["/bin/sh", "-ec", %(exec #{xray_bin} run -test -format json -c stdin: < "$1"), "sh", "%s"]
 systemd.dropin "xray.service", "50-dotm-config.conf" do
   service "LoadCredential" => "config.json:#{config_path}",
-          "ExecStartPre" => "/bin/sh -ec '/usr/bin/xray run -test -config \"$1\" #{redact_test_output}' sh %d/config.json",
-          "ExecStart" => ["", "/usr/bin/xray run -config %d/config.json"]
+          "ExecStartPre" => "/bin/sh -ec '#{xray_bin} run -test -config \"$1\" #{redact_test_output}' sh %d/config.json",
+          "ExecStart" => ["", "#{xray_bin} run -config %d/config.json"]
 end
 systemd.enable "xray.service"
 action "restart-xray",
        watch: [config_path, dropin_path],
        command: [
          "/bin/sh", "-ec",
-         "/usr/bin/xray run -test -config #{config_path} #{redact_test_output}; /usr/bin/systemctl restart xray.service"
+         "#{xray_bin} run -test -config #{config_path} #{redact_test_output}; /usr/bin/systemctl restart xray.service"
        ]

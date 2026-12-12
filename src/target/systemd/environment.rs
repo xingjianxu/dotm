@@ -16,6 +16,7 @@ use crate::target::{
 pub(super) const SYSTEM_ENVIRONMENT: &str = "/etc/environment.d/60-dotm-system.conf";
 const USER_ENVIRONMENT: &str = "environment.d/70-dotm-user.conf";
 pub(super) const DROP_IN: &str = "60-dotm-environment.conf";
+pub(super) const UNIT_VALUES_SUBDIR: &str = "dotm/environment/units";
 
 pub(in crate::target) fn resources(
     layers: &[ResolvedLayer],
@@ -109,12 +110,7 @@ pub(in crate::target) fn resources(
         if !usable_config_home(manager, &sources, report) {
             continue;
         }
-        let values = if manager.user.is_some() {
-            manager.config_home().join("dotm/environment/units")
-        } else {
-            PathBuf::from("/etc/dotm/environment/units")
-        }
-        .join(sha256(name.as_bytes()));
+        let values = manager.unit_values_dir().join(sha256(name.as_bytes()));
         let Some(content) = encode(&layer, &sources, &values, false, report) else {
             continue;
         };
@@ -197,7 +193,7 @@ fn publish(
         Artifact::UnitDropIn
     } else if path
         .parent()
-        .is_some_and(|parent| parent.ends_with("dotm/environment/units"))
+        .is_some_and(|parent| parent.ends_with(UNIT_VALUES_SUBDIR))
     {
         Artifact::UnitValues
     } else {
