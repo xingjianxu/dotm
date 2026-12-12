@@ -134,6 +134,56 @@ file "~/.gitconfig", content: template("gitconfig.erb")
   - `validate.extra_json(value, label = "extra_config")`：校验结构化 JSON 逃生舱（顶层键检测重复并跳过 `nil` tombstone，递归校验键为 String/Symbol 且值为 JSON 兼容标量/有限浮点数/数组/映射，最大嵌套深度 64 层，键统一转为 String）。
 - **`json_content(object, merge: nil)`**：将 Ruby 对象渲染为 2 空格缩进、末尾带换行的确定性 JSON 文本（最大嵌套深度 64 层）。传入 `merge:` 时将映射递归深合并到 `object`（Hash 递归合并、数组与标量整体替换）。对象值中可直接内嵌 `secret(..., format: :json_string)` 占位对象（传入 `:raw` 会报错），包含敏感占位时返回不透明拼接片段供 `file(..., content: ...)` 使用。
 
+<a id="ports"></a>
+
+### 统一端口表（`port`、`ports` 与 `ports.rb`）
+
+每台逻辑主机有一张按名称索引的端口表。名称须为小写 Symbol，长 1 至 64 个字符，匹配 `\A[a-z][a-z0-9_]*\z`。值可以是 `1..65535` 内的整数或非空整数数组。数组去重、升序排列，即使只有一项也保留数组类型。比较声明时按端口集合判断，`22` 和 `[22]` 等价。仅 `reserve:` 另接受有界非空整数 Range，半开区间先转为闭区间，再检查两端及顺序。例如 `15888...15900` 规范化为 `15888..15899`。
+
+| 形态 | 调用 | 返回值及其对当前主机的影响 |
+| --- | --- | --- |
+| 读取 | `port(:sshd)` 或 `port(:sshd, host: "build")` | 返回整数或升序数组，保留范围读作数组。读取不激活占用。本机查不到名称时求值失败，跨主机查找范围见下文。 |
+| 覆写 | `port :sshd, 2222` | 设置并返回规范化值。仅允许在仓库根目录 `ports.rb`、主机入口及其直接加载的 `include_file` 中调用。单独覆写不占用端口。 |
+| 默认 | `port(:sshd, default: 22)` | 激活本机占用，返回生效值。更高层覆写可裁决不同的默认值，否则多个生效声明的默认集合须一致。 |
+| 固定 | `port(:smb, fixed: 445)` | 激活固定占用并返回规范化值。同名固定声明及生效覆写的集合须与固定值一致。 |
+| 保留 | `port(:easytier_rpc, reserve: 15888..15899)` | 激活保留占用，返回规范化的整数、数组或闭区间。同名保留声明的集合须一致，任何同名覆写都会报错。 |
+| 显式占用 | `port(:sshd, claim: actual_ports)` | 按传入值登记服务实际监听的端口并返回规范化值。若与生效覆写或本机此前读取的集合不同，立即报错，指出双方来源。 |
+
+位置值与 `host:`、`default:`、`fixed:`、`reserve:`、`claim:` 互斥。主机、feature 和 module 均可读取或登记占用。`shared:` 仅可与 `default:`、`fixed:` 或 `claim:` 同用，值须为 `true` 或 `false`，默认为 `false`。
+
+#### 仓库端口表与覆写优先级
+
+可选的根目录 `ports.rb` 支持单项覆写、批量覆写和 `for_host`。同名端口按**主机入口 > `ports.rb` 的 `for_host` > `ports.rb` 全局 > `default:`** 取值。同层同集合可以重复声明，异值报错并列出两个文件位置。同一主机的多个 `for_host` 块合并，块不能嵌套。
+
+```ruby
+# ports.rb
+port :sshd, 22
+ports metrics: 9100, app_api: [8080, 8081]
+
+for_host "build" do
+  ports do
+    port :sshd, 2222
+    ports metrics: 9200
+  end
+end
+```
+
+`ports k: v, ...` 将每一项作为 `port(k, v)` 覆写。`ports do ... end` 的块内支持 `port(name, value)` 和关键字形式的 `ports`。两种批量形式二选一，作用域与单项覆写相同，feature 和 module 均不能覆写。
+
+`port(:sshd, host: "build")` 的 `host:` 是非空逻辑主机名字符串，须排除 `.`、`..` 以及含斜杠或 NUL 的名称。查询本机等同于 `port(:sshd)`。查询其他主机只读 `ports.rb`，先取该主机的 `for_host`，再取全局值。两处都没有该名称时，错误提示在根目录 `ports.rb` 定义它。另一台主机入口中的覆写、模块默认值和运行状态均不参与此次查询。
+
+每次求值先检查根目录 `ports.rb`。文件存在时内容计入 `read_files`，缺失时路径计入 `missing_paths`，所以新增、删除或修改它都会使原构建缓存失效。使用这些 DSL 查询可保持 `inputs.reusable == true`，跨主机查询也只依赖这份仓库端口表。
+
+#### 静态预扫、读后冻结与冲突
+
+执行主机入口前，求值器用 Ripper 预扫顶层字面量 `port` 覆写、`ports` 批量覆写和 `include_file`（防止循环遍历）。对于顶层以字面量名称引用的 `use_module` 和 `use_feature`，求值器递归查找单元语法树内的字面量 `default:`、`fixed:` 和 `reserve:` 端口声明，包括条件分支和 `param` 默认表达式。预扫只登记候补值。因此防火墙可以先读 `port(:sshd)`，再启用 `network/sshd`。只有运行到占用声明时才激活它，未执行分支的候补值本身不会出现在清单中。
+
+本机首次纯读取会冻结该名称的有效端口集合。动态声明要在依赖它的读取前执行。读取后改为不同集合会报错，并标出首次读取与滞后修改的文件和行号。
+
+模块求值结束后，发起端按整台主机的端口号检查所有已激活的名称，协议、监听地址和目标用户均不划分冲突范围。不同名称只要有一个端口号重叠即报错，诊断列出端口号、两个名称和来源。只有双方的所有占用声明均为 `shared: true` 才可共用同号端口，保留段永不可共享。仅覆写的条目标为 `defined`，不参与判重。发起端的 `Evaluation.ports` 按名称排序，记录值、状态、共享标志、生效来源与各占用位置。正常求值会检查全局冲突，`import` 检视模式跳过这一步。端口表只随发起端的求值结果导出，目标端包清单保持原格式。
+
+ERB 模板和 `systemd` 声明块提供只读 `port(:name)` 及 `port(:name, host: "build")`。可在主机或模块中登记端口，再把查询结果用于模板或单元配置。
+
 <a id="builtin"></a>
 
 ### 内置 module 与 feature
@@ -173,7 +223,7 @@ token = <%= secret("backup.token") %>
 
 `resource_text(path)` 在主机、feature 或 module 的调用处按 `template` 的资源路径规则读取 UTF-8 原文，返回普通 Ruby String。参数接受相对于该资源目录的文件路径。文件缺失、传入目录或编码非法时构建报错。换行及 ERB 标记按原文保留。工作区的读取内容参与构建指纹，内置资源随所属定义计算指纹；重新构建会检查源文件变化。读取结果可传入模块参数或用作 `file` 的 `content:`。
 
-ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`template("vhost.erb", domain: "a.example", port: 8080)`）和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号，`params` 是当前 feature/module 的参数哈希。局部变量名不得与保留名（`host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content`、`binding`）冲突。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:`、`concat(...)` 或 `json_content(...)`（需配合 `format: :json_string`），最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
+ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`template("vhost.erb", domain: "a.example", port: 8080)`）和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号，`params` 是当前 feature/module 的参数哈希。局部变量名不得与保留名（`host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content`、`binding`）冲突。传入 `port: 8080` 时，`<%= port %>` 读取局部值，`<%= port(:sshd) %>` 仍调用只读端口查询。`secret(...)` 在发起端返回一个不透明的占位对象，仅允许直接放入 `<%= ... %>`、`content:`、`concat(...)` 或 `json_content(...)`（需配合 `format: :json_string`），最终由目标端填入解密字节。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
 
 `secret(name, scope: nil, format: :raw | :json_string | :toml_string | :url_userinfo)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token", format: :json_string) %>}`，占位符无需再加双引号。`format: :toml_string` 使用相同的 UTF-8 检查和尾随 CR/LF 处理，输出完整的 TOML 1.0 基本字符串，供 `concat(...)` 或 ERB 在值位置写入。`format: :url_userinfo` 在目标端执行同样的 UTF-8 检查和尾随 CR/LF 处理，拒绝空文本或剩余控制字符，将非 RFC 3986 非保留字符的 UTF-8 字节编码为大写 `%HH`。可用于 `concat(...)` 或 ERB 中 URL 的单个用户名或密码组件。格式不改变敏感项的作用域或授权。[age 敏感配置与密钥](secrets.md#secrets)
 

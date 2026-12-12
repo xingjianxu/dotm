@@ -22,11 +22,16 @@ dotm apply --host lab --host workstation
 dotm plan --host lab
 dotm build
 dotm build --host lab
+
+# 在发起端查看各主机的端口声明
+dotm ports
+dotm ports --host lab --host workstation --json
 ```
 
 | 命令或选项 | 行为 |
 |---|---|
 | `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录，输出路径和 SHA-256。省略 `--host` 时按本机配置选择规则构建当前主机。 |
+| `dotm ports [--host <name> ...] [--json]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
 | `plan` | 在目标端比较声明与实际状态，展示差异、来源、待处理动作及删除候选。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
 | `config` | 显示 dotm 的有效设置、来源与配置文件路径。用 `set` 或 `unset` 修改指定项。 |
@@ -45,6 +50,8 @@ dotm build --host lab
 安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。
 
 `--host` 和 `config set host` 的候选名称来自工作区入口。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。`plan --host` 和 `apply --host` 的候选遵循 SSH 别名规则。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
+
+`dotm ports --host` 与 `dotm build --host` 均补全本地工作区的逻辑主机名，名称作为独立参数传入。`--host` 可重复，`ports` 的 `--json` 只在尚未使用时补全。
 
 ### dotm 自身的本地设置
 
@@ -113,6 +120,48 @@ age_identity = "/home/alice/.keys/interactive.key"
 
 `actions` 列出本轮预计执行、待重试或已经执行的动作。每项给出名称、账号（系统动作为 `null`）、状态、路径、超时秒数和声明来源。预览中的路径来自内容差异或已登记触发，应用结果中的路径来自实际变化及待重试记录。之前执行中断且未记录结果时显示 `unknown`，明确失败显示 `failed`。
 
+### `dotm ports` 输出
+
+`--host <name>` 每次接受一个非空名称，可与 `--json` 交错使用。`--json` 至多一次。未知选项、多余位置参数或缺少选项值时，标准错误输出 `Usage: dotm ports [--host <name> ...] [--json]`，退出码为 `2`。
+
+文本模式以 `Host <name>:` 开头，每个成功主机之间空一行。没有条目时显示 `(no ports)`。端口按名称升序列出名称、值、状态和 `path:line` 来源。列表用逗号分隔，范围显示为 `start..end`，共享状态附加 `(shared)`。占用来源有多处或与生效来源不同时，额外显示 `claims:`。条目状态见[统一端口表](declarations.md#ports)。
+
+`ports --json` 在标准输出写一个 JSON 对象并以换行结束。以下两项分别示例成功和求值失败的主机：
+
+```json
+{
+  "schema_version": 1,
+  "command": "ports",
+  "hosts": [
+    {
+      "host": "lab",
+      "status": "ok",
+      "exit_code": 0,
+      "ports": [
+        {
+          "name": "sshd",
+          "status": "active",
+          "value": {"kind": "single", "port": 2222},
+          "shared": false,
+          "source": {"path": "ports.rb", "line": 2},
+          "claims": [{"path": "hosts/lab.rb", "line": 1}]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "host": "edge",
+      "status": "error",
+      "exit_code": 2,
+      "ports": [],
+      "errors": ["host \"edge\": port 443 conflict: :https at hosts/edge.rb:1 and :web at hosts/edge.rb:2"]
+    }
+  ]
+}
+```
+
+`value` 也可以是 `{"kind":"list","ports":[22,2222]}` 或 `{"kind":"range","start":15888,"end":15899}`。每个端口条目的 `status` 取 `active`、`fixed`、`reserved`、`defined`。`claims` 按来源路径和行号去重排序，内置来源带 `builtin: true`。遇到某台主机失败会继续处理后续主机，文本模式把错误写到标准错误，JSON 模式把诊断写入该主机的 `errors`。两种模式的 Ruby 日志均写入标准错误。全部成功返回 `0`，否则返回各主机退出码的最大值。端口冲突属于 Ruby 求值错误，返回 `2`。
+
 <a id="hosts"></a>
 
 ## 配置仓库、连接与主机绑定
@@ -120,6 +169,7 @@ age_identity = "/home/alice/.keys/interactive.key"
 | 仓库相对路径 | 用途 |
 |---|---|
 | `hosts.rb` | 可选的 SSH 地址表。 |
+| `ports.rb` | 可选的仓库端口表，保存全局覆写和指定主机的覆写，供本机和跨主机查询。 |
 | `hosts/<host>.rb` 或 `hosts/<host>/host.rb` | 主机入口。两种写法使用同一个逻辑 host 名。 |
 | `features/<名称>.rb` 或 `features/<名称>/feature.rb` | feature 入口。两种写法都通过 `use_feature "名称"` 启用。 |
 | `modules/<名称>.rb` 或 `modules/<名称>/module.rb` | module 入口。通过 `use_module "@/名称"` 启用。名称支持目录分层，配套文件放在 `modules/<名称>/`。 |

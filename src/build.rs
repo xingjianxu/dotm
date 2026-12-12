@@ -26,6 +26,8 @@ pub struct Evaluation {
     pub(crate) default_user: Option<String>,
     pub declarations: Vec<Declaration>,
     #[serde(default)]
+    pub ports: Vec<PortEntry>,
+    #[serde(default)]
     pub active_features: Vec<String>,
     #[serde(default, skip_serializing)]
     pub workspace_module_entries: Vec<String>,
@@ -36,6 +38,33 @@ pub struct Evaluation {
     pub(crate) authorizations: Authorizations,
     #[serde(skip)]
     pub logs: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PortEntry {
+    pub name: String,
+    pub status: PortStatus,
+    pub value: PortValue,
+    pub shared: bool,
+    pub source: SourceLocation,
+    pub claims: Vec<SourceLocation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortStatus {
+    Active,
+    Fixed,
+    Reserved,
+    Defined,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PortValue {
+    Single { port: u16 },
+    List { ports: Vec<u16> },
+    Range { start: u16, end: u16 },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -72,7 +101,7 @@ pub fn call_locations<'a>(
         }))
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SourceLocation {
     pub path: String,
     pub line: u64,
@@ -130,14 +159,24 @@ pub struct Inputs {
 impl Inputs {
     /// Verify the bytes and absences used by the current evaluation.
     pub fn matches_workspace(&self, workspace: &Path) -> bool {
+        let untracked_catalog = (!self.read_files.contains_key("ports.rb")
+            && !self.missing_paths.iter().any(|path| path == "ports.rb"))
+        .then_some("ports.rb");
         self.read_files.iter().all(|(path, digest)| {
             relative_path(path)
                 && fs::metadata(workspace.join(path)).is_ok_and(|meta| meta.is_file())
                 && fs::read(workspace.join(path)).is_ok_and(|bytes| sha256(&bytes) == *digest)
-        }) && self.missing_paths.iter().all(|path| {
-            relative_path(path)
-                && fs::symlink_metadata(workspace.join(path)).is_err_and(|error| missing(&error))
-        }) && builtin::matches(&self.builtin_definitions)
+        }) && self
+            .missing_paths
+            .iter()
+            .map(String::as_str)
+            .chain(untracked_catalog)
+            .all(|path| {
+                relative_path(path)
+                    && fs::symlink_metadata(workspace.join(path))
+                        .is_err_and(|error| missing(&error))
+            })
+            && builtin::matches(&self.builtin_definitions)
             && self.trees.iter().all(|tree| tree.matches(workspace))
     }
 }

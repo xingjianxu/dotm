@@ -25,7 +25,7 @@ else
 end
 
 entries = validate.keyed_entries(params[:hosts], "hosts")
-params[:hosts].each_key do |address|
+caddy_ports = params[:hosts].flat_map do |address, value|
   match = /\A(?:https?:\/\/)?(\*\.[A-Za-z0-9.-]+|[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])?(?::([0-9]{1,5}))?\z/.match(address) if String === address
   unless match && (match[1] || match[2])
     raise "invalid Caddy site address #{address.inspect}"
@@ -40,7 +40,22 @@ params[:hosts].each_key do |address|
   elsif hostname
     validate.domain(hostname.delete_prefix("*."), label)
   end
-  validate.port(port.to_i, label) if port
+  port = validate.port(port.to_i, label) if port
+  next [] if value.nil?
+
+  http = address.start_with?("http://")
+  next (http ? [80] : [80, 443]) unless port
+  next [port] if port == 80 || http || hostname.nil? || !params[:caddyfile].nil?
+
+  begin
+    IPAddr.new(hostname)
+    [port]
+  rescue IPAddr::InvalidAddressError
+    [80, port]
+  end
+end.uniq.sort
+unless caddy_ports.empty?
+  port(:caddy, claim: caddy_ports.length == 1 ? caddy_ports.first : caddy_ports)
 end
 
 sites = entries.sort.filter_map do |address, value|

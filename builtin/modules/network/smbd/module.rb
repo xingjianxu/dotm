@@ -39,6 +39,9 @@ unless params[:discovery].nil?
 end
 wsd = discovery.include?(:wsd)
 netbios = discovery.include?(:netbios)
+port(:smb, fixed: 445)
+port(:smb_netbios, fixed: [137, 138, 139]) if netbios
+port(:smb_wsd, fixed: [3702, 5357]) if wsd
 
 share_entries = validate.keyed_entries(params[:shares], "shares")
 params[:shares].each_key do |key|

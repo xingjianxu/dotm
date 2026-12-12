@@ -182,7 +182,7 @@ inputs = entry["inputs"]
 assert set(inputs["read_files"]) == {
     "hosts/lab/host.rb", "features/demo/feature.rb", "features/demo/config.erb"
 }
-assert set(inputs["missing_paths"]) == {"hosts/lab.rb", "features/demo.rb"}
+assert set(inputs["missing_paths"]) == {"hosts/lab.rb", "features/demo.rb", "ports.rb"}
 PYTHON
 initial_cache_stamp=$(cache_stamp "$bundle")
 step legacy-import-files 0 on_a 'bash -s' <<'A_SCRIPT'
