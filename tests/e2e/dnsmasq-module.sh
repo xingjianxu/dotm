@@ -210,11 +210,11 @@ use_module "network/dnsmasq", role: :router, pools: {
 }
 RUBY
         label="rejected-$scope-$mode"
-        record 1 "$label" on_a 'dotm build --host lab'
+        record 2 "$label" on_a 'dotm build --host lab'
         grep -Fq 'fixed IPv6 prefix' "$out/$label.stderr" "$out/$label.stdout"
     done
 done
-record 1 rejected-apply on_a 'dotm apply --host lab --sudo --json'
+record 2 rejected-apply on_a 'dotm apply --host lab --sudo --json'
 grep -Fq 'fixed IPv6 prefix' "$out/rejected-apply.stderr" "$out/rejected-apply.stdout"
 record 0 after-unsafe-pools root_b "$state"
 cmp "$out/before-unsafe-pools.stdout" "$out/after-unsafe-pools.stdout"
