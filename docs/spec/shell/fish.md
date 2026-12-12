@@ -30,15 +30,15 @@ use_module "shell/fish", env: { EDITOR: "nvim" }, greeting: ""
 
 五类映射都接受 String 或 Symbol 键。Fish 的命令、变量和用户文件名区分大小写，本模块按该上游行为保留原名。例如同一用户可同时声明 `HTTP_PROXY` 和 `http_proxy`。同拼写的 String 与 Symbol 键会冲突。主机可以用相同类型、相同拼写的键赋 `nil` 取消继承项。
 
-- 变量名匹配 `[A-Za-z_][A-Za-z0-9_]*`，值按字面引用，`"$HOME"` 等文本保留原值。
-- 别名、函数和补全键匹配 `[A-Za-z0-9_][A-Za-z0-9_.+-]*`。Fish 的保留关键字和必需内建命令（如 `if`、`set`）不能作为别名或函数名。别名本身会建立函数，两个映射含同名有效条目时构建报错。
+- 变量名匹配 `[A-Za-z_][A-Za-z0-9_]*`，值按字面引用，`"$HOME"` 等文本保留原值。Fish 自身维护的只读变量（如 `PWD`、`status`）不能作为导出变量声明。`umask` 也不能导出。
+- 别名、函数和补全键匹配 `[A-Za-z0-9_][A-Za-z0-9_.+-]*`。Fish 的保留关键字和必需内建命令（如 `if`、`set`）不能作为别名或函数名。每个别名生成一个可通过 Fish 语法预检的交互函数，自动透传调用参数。别名与函数两个映射含同名有效条目时构建报错。
 - 缩写名是单个非空词，可以含标点（如 `..`），须避开空白及控制字符。别名值按 Fish 命令解释，缩写值则替换用户正在键入的词。
 
 ### 路径与文件内容
 
 `config_dir:` 接受绝对路径或以 `~/` 开头的规范路径。路径分量须非空，并避开 `.`、`..` 及控制字符。`path_prepend:` 的条目接受绝对路径或 `~/` 路径，禁止冒号与控制字符。`~/` 由目标用户的 Fish 展开。`fish_add_path --path --move --prepend` 按声明顺序将已存在的目录移到 `PATH` 前部，忽略不存在的目录，避免向用户的 universal variables 写入持久状态。
 
-`functions: { mkcd: 'mkdir -p -- $argv[1]; and cd -- $argv[1]' }` 以映射键为函数名，在非空函数体前后生成 `function mkcd` 与 `end`。完整函数脚本写为 `{ script: resource_text("mkcd.fish") }`，由脚本定义与映射键同名的函数。补全值是非空的原生 Fish 脚本，例如 `"complete -c mytool -f -a 'start stop'"`，也可直接传 `resource_text("mytool.fish")`。这些脚本以目标用户的身份运行。
+`functions: { mkcd: 'mkdir -p -- $argv[1]; and cd -- $argv[1]' }` 以映射键为函数名，在非空函数体前后生成 `function mkcd` 与 `end`。完整函数脚本写为 `{ script: resource_text("mkcd.fish") }`，由脚本定义与映射键同名的函数。补全值是非空的原生 Fish 脚本，例如 `"complete -c mytool -f -a 'start stop'"`，也可直接传 `resource_text("mytool.fish")`。独立脚本接受 LF 和 CRLF 换行。生成文件时会移除源文本开头的 UTF-8 BOM，再加统一管理头。这些脚本以目标用户的身份运行。
 
 `extra_config:` 接受多行字符串或单行字符串数组，允许制表符，拒绝其他控制字符，保留行序。仅含空白行且无其他启动设置时省略启动片段。注释可以单独部署。此参数位于交互判断块之后，适用于所有新 Fish 进程。依赖终端的语句可自行放在 `if status is-interactive` 块中。附加代码可以调整前面生成的设置，最终效果遵循 Fish 的执行顺序。
 
@@ -57,7 +57,7 @@ use_module "shell/fish", env: { EDITOR: "nvim" }, greeting: ""
 | `functions/<函数名>.fish` | 目标用户，`0600` | 存在该名称的函数 | 由 Fish 按函数名查找并加载。 |
 | `completions/<命令名>.fish` | 目标用户，`0600` | 存在该名称的补全 | 由 Fish 在请求已安装命令或已定义函数的补全时加载。 |
 
-三个文件位置均以 `config_dir:` 为基准，首行均为 `# Managed by dotm (builtin/shell/fish)`。只声明函数或补全时，仅生成对应的具名文件。用户的 `config.fish`、通用变量存储 `fish_variables` 以及其他名称的脚本由用户继续维护。
+三个文件位置均以 `config_dir:` 为基准，首行均为 `# Managed by dotm (builtin/shell/fish)`。只声明函数或补全时，仅生成对应的具名文件。同名用户补全文件优先于软件包自带的补全，应用前应核对需要保留的候选项。用户的 `config.fish`、通用变量存储 `fish_variables` 以及其他名称的脚本由用户继续维护。
 
 <!-- #endregion resources -->
 

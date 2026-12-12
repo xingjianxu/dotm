@@ -48,7 +48,13 @@ reserved = %w[_ and argparse begin break builtin case command continue else end 
   raise "#{parameter} cannot use reserved Fish function names #{invalid.inspect}" unless invalid.empty?
 end
 
+# Fish manages these variables internally. umask is writable but cannot be exported.
+non_exportable = %w[FISH_VERSION PWD SHLVL _ __fish_bin_dir __fish_cache_dir __fish_config_dir
+                    __fish_data_dir __fish_help_dir __fish_man_dir __fish_sysconf_dir
+                    __fish_user_data_dir fish_kill_signal fish_killring fish_pid fish_terminal_color_theme
+                    history hostname pipestatus status status_generation umask version]
 lines = environment.map do |name, value|
+  raise "env cannot assign Fish-managed variable #{name}" if non_exportable.include?(name)
   text = validate.extra_lines([value], "env #{name}").first
   "set -gx #{name} #{quote.call(text)}"
 end
@@ -69,12 +75,38 @@ unless params[:greeting].nil?
   interactive << "set -g fish_greeting #{quote.call(greeting)}"
 end
 
-[["aliases", "alias --", aliases], ["abbreviations", "abbr --add --", abbreviations]].each do |label, command, mapping|
-  mapping.each do |name, value|
-    text = validate.extra_lines([value], "#{label} #{name}").first
-    raise "#{label} #{name} must not be blank" if text.strip.empty?
-    interactive << "#{command} #{quote.call(name)} #{quote.call(text)}"
+command_text = lambda do |value, label|
+  text = validate.extra_lines([value], label).first
+  raise "#{label} must not be blank" if text.strip.empty?
+  text
+end
+
+# Keep the command body visible to fish --no-execute. Native alias constructs a function
+# from a quoted string at startup, after the candidate file has passed its syntax check.
+aliases.each do |name, value|
+  body = command_text.call(value, "aliases #{name}")
+  words = body.split
+  self_wrap = words.first == name
+  definition = "function #{name}"
+  definition << " --wraps #{quote.call(body)}" unless self_wrap || words.last == name
+  interactive << "#{definition} --description #{quote.call("alias #{name} #{body}")}"
+  if self_wrap
+    interactive << "    if builtin -q -- #{name}"
+    # Fish rejects a literal unknown builtin even inside an untaken branch.
+    tail = body.lstrip.delete_prefix(name)
+    interactive << "        set -l __dotm_builtin_name #{name}"
+    interactive << "        builtin $__dotm_builtin_name#{tail} $argv"
+    interactive << "    else"
+    interactive << "        command #{body} $argv"
+    interactive << "    end"
+  else
+    interactive << "    #{body} $argv"
   end
+  interactive << "end"
+end
+abbreviations.each do |name, value|
+  expansion = command_text.call(value, "abbreviations #{name}")
+  interactive << "builtin abbr --add -- #{quote.call(name)} #{quote.call(expansion)}"
 end
 unless interactive.empty?
   lines << "if status is-interactive"
@@ -96,9 +128,11 @@ end
 write_script.call("conf.d/50-dotm.fish", lines.join("\n")) unless lines.empty?
 
 script_text = lambda do |value, label|
-  raise "#{label} must be a nonempty Fish script" unless String === value && !value.strip.empty?
-  validate.extra_lines(value, label)
-  value
+  raise "#{label} must be a Fish script string" unless String === value
+  text = value.delete_prefix("\uFEFF")
+  validate.extra_lines(text.gsub("\r\n", "\n"), label)
+  raise "#{label} must not be blank" if text.strip.empty?
+  text
 end
 functions.each do |name, value|
   label = "functions #{name}"
@@ -107,7 +141,9 @@ functions.each do |name, value|
     script = script_text.call(definition.fetch(:script), label)
   else
     body = script_text.call(value, label)
-    script = "function #{name}\n#{body.chomp("\n")}\nend\n"
+    script = "function #{name}\n#{body}"
+    script << "\n" unless script.end_with?("\n")
+    script << "end\n"
   end
   write_script.call("functions/#{name}.fish", script)
 end

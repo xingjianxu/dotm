@@ -175,6 +175,9 @@ fn rejects_invalid_declarations_and_conflicting_function_names() {
         ("config_dir: '~/.config/../fish'", "config_dir"),
         ("env: {'bad-name' => 'abc'}", "env"),
         ("env: {key: false}", "env"),
+        ("env: {PWD: '/tmp'}", "env"),
+        ("env: {status: '0'}", "env"),
+        ("env: {umask: '077'}", "env"),
         ("env: {'KEY' => 'x', KEY: nil}", "duplicate key"),
         ("path_prepend: []", "path_prepend"),
         ("path_prepend: 'relative'", "path_prepend"),
@@ -190,6 +193,7 @@ fn rejects_invalid_declarations_and_conflicting_function_names() {
         ("functions: {a: {source: 'a.fish'}}", "functions"),
         ("functions: {a: {script: nil}}", "functions"),
         ("functions: {a: false}", "functions"),
+        (r#"functions: {a: "echo a\recho b"}"#, "functions"),
         ("completions: {'../cmd' => 'true'}", "completions"),
         ("completions: {cmd: []}", "completions"),
         (r#"extra_config: ["a\nb"]"#, "extra_config"),
@@ -208,4 +212,105 @@ fn rejects_invalid_declarations_and_conflicting_function_names() {
             .to_string()
             .contains("scope :user")
     );
+}
+
+#[test]
+fn script_files_keep_crlf_content_and_strip_the_initial_bom() {
+    let root = workspace();
+    host(
+        &root,
+        r#"default_user 'alice'
+use_module 'shell/fish', package: nil,
+  functions: {g: {script: "\uFEFFfunction g\r\n  printf '%s' hi\r\nend\r\n"}, f: "\uFEFFecho a\r\necho b"},
+  completions: {g: "\uFEFFcomplete -c g -a hi\r\n"}"#,
+    );
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    assert_eq!(
+        config(&evaluation, "alice", "~/.config/fish/functions/g.fish"),
+        format!("{HEADER}function g\r\n  printf '%s' hi\r\nend\r\n")
+    );
+    assert_eq!(
+        config(&evaluation, "alice", "~/.config/fish/functions/f.fish"),
+        format!("{HEADER}function f\necho a\r\necho b\nend\n")
+    );
+    assert_eq!(
+        config(&evaluation, "alice", "~/.config/fish/completions/g.fish"),
+        format!("{HEADER}complete -c g -a hi\r\n")
+    );
+}
+
+#[test]
+fn aliases_are_checked_before_startup_and_preserve_fish_wrapping_behavior() {
+    use std::io::ErrorKind;
+    use std::process::Command;
+
+    let root = workspace();
+    let run = |options: &[&str]| {
+        Command::new("fish")
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .env("XDG_DATA_HOME", root.path().join("data"))
+            .env("XDG_CACHE_HOME", root.path().join("cache"))
+            .env("TERM", "xterm")
+            .current_dir(root.path())
+            .arg("--no-config")
+            .args(options)
+            .output()
+    };
+    // The initiator can build without Fish. Arch E2E always runs the target validator.
+    if matches!(run(&["--version"]), Err(error) if error.kind() == ErrorKind::NotFound) {
+        return;
+    }
+    let snippet = root.path().join("startup.fish");
+    let render = |declaration: &str| {
+        host(
+            &root,
+            &format!("default_user 'alice'\nuse_module 'shell/fish', package: nil, {declaration}"),
+        );
+        let evaluation = evaluate(root.path(), "lab").unwrap();
+        fs::write(&snippet, config(&evaluation, "alice", DROPIN)).unwrap();
+    };
+    render("aliases: {bad: 'if true'}");
+    assert!(
+        !run(&["--no-execute", "startup.fish"])
+            .unwrap()
+            .status
+            .success()
+    );
+
+    render("aliases: {dsort: 'sort -r', sort: 'sort -r', cd: 'cd --'}");
+    let probe = run(&[
+        "--interactive",
+        "--command",
+        r#"
+        source startup.fish; or exit 1
+        alias | string match -q -- "alias dsort *"; or exit 2
+        complete -c sort -xa DOTM_TEST_COMPLETION
+        complete -C 'dsort DOTM_TEST_' | string match -q -- DOTM_TEST_COMPLETION; or exit 3
+        cd /; and test "$PWD" = /; or exit 4
+        printf '%s\n' one two | sort
+    "#,
+    ])
+    .unwrap();
+    assert!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    assert_eq!(probe.stdout, b"two\none\n");
+
+    render(
+        "aliases: {alias: 'false', abbr: 'false', zzz: 'echo ok'}, abbreviations: {g: 'git status'}",
+    );
+    let probe = run(&[
+        "--interactive",
+        "--command",
+        "source startup.fish; and builtin abbr --query g; and zzz tail",
+    ])
+    .unwrap();
+    assert!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    assert_eq!(probe.stdout, b"ok tail\n");
 }

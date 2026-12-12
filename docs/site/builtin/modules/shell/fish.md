@@ -37,8 +37,10 @@ use_module "shell/fish",
 set -gx EDITOR 'nvim'
 if status is-interactive
     set -g fish_greeting ''
-    alias -- 'll' 'ls -lh'
-    abbr --add -- 'gst' 'git status'
+    function ll --wraps 'ls -lh' --description 'alias ll ls -lh'
+        ls -lh $argv
+    end
+    builtin abbr --add -- 'gst' 'git status'
 end
 ```
 
