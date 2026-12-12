@@ -120,7 +120,7 @@ fn dns_and_named_pools_merge_and_withdraw_across_features() {
     let items = build(
         root,
         &format!(
-            "use_feature 'base'\n{USE}, role: :router, package: nil, pools: {{old: nil, lan: {{interface: 'eth1', ipv6: {{prefix: 'fd01::/64', mode: :ra_only}}}}, wildcard: {{ipv4: {{subnet: '10.0.0.0/24', start: '10.0.0.1', end: '10.0.0.2'}}}}}}, hosts: {{'old.test' => nil, 'lan.test' => ['fd01::2','192.0.2.2']}}, upstreams: '192.0.2.53', forward_zones: {{'corp.test' => 'fd01::53'}}, extra_config: ['# note', 'local-ttl=99']"
+            "use_feature 'base'\n{USE}, role: :router, package: nil, pools: {{old: nil, lan: {{interface: 'eth1', ipv6: {{prefix: :interface, mode: :ra_only}}}}, wildcard: {{ipv4: {{subnet: '10.0.0.0/24', start: '10.0.0.1', end: '10.0.0.2'}}}}}}, hosts: {{'old.test' => nil, 'lan.test' => ['fd01::2','192.0.2.2']}}, upstreams: '192.0.2.53', forward_zones: {{'corp.test' => 'fd01::53'}}, extra_config: ['# note', 'local-ttl=99']"
         ),
     );
     let raw = config(&items);
@@ -130,7 +130,7 @@ fn dns_and_named_pools_merge_and_withdraw_across_features() {
         "server=/corp.test/fd01::53",
         "host-record=lan.test,192.0.2.2",
         "fd01::2",
-        "dhcp-range=tag:eth1,fd01::,ra-only,64",
+        "dhcp-range=tag:eth1,::,constructor:eth1,ra-only,64",
         "::10,::90,constructor:eth2,64",
         "local-service=net",
     ] {
@@ -195,7 +195,7 @@ fn address_ranges_and_reservations_are_checked_across_applicable_pools() {
         (a,format!("ipv4: {v4}"),"overlapping ipv4"),
         (format!("ipv4: {V4}"),format!("ipv4: {V4}"),"reserved address"),
         ("interface: 'br0', ipv6: {prefix: 'fd01::/64', mode: :stateful, start: 'fd01::11', end: 'fd01::20'}".into(),
-         "ipv6: {prefix: 'fd01::/64', mode: :stateful, start: 'fd01::20', end: 'fd01::30'}".into(),"overlapping ipv6"),
+         "interface: 'br0', ipv6: {prefix: 'fd01::/64', mode: :stateful, start: 'fd01::20', end: 'fd01::30'}".into(),"overlapping ipv6"),
         ("ipv6: {prefix: :interface, mode: :ra_only}".into(),
          "interface: 'br0', ipv6: {prefix: :interface, mode: :stateless}".into(),"overlapping ipv6"),
     ] {
@@ -257,9 +257,9 @@ fn dns_interfaces_and_unordered_maps_render_deterministically() {
 #[test]
 fn fixed_and_constructed_ipv6_ranges_must_not_shadow_each_other() {
     let temp = TempDir::new().unwrap();
-    for constructor in ["interface: 'br0',", ""] {
+    for binding in ["interface: 'br0',", ""] {
         let host = format!(
-            "{USE}, role: :router, pools: {{fixed: {{interface: 'br0', ipv6: {{prefix: 'fd00::/64', mode: :ra_only}}}}, dynamic: {{{constructor} ipv6: {{prefix: :interface, mode: :stateless}}}}}}"
+            "{USE}, role: :router, pools: {{fixed: {{{binding} ipv6: {{prefix: 'fd00::/64', mode: :ra_only}}}}, dynamic: {{{binding} ipv6: {{prefix: :interface, mode: :stateless}}}}}}"
         );
         put(temp.path(), "hosts/lab.rb", &host);
         let error = evaluate(temp.path(), "lab").unwrap_err().to_string();
@@ -279,4 +279,70 @@ fn host_record_names_must_be_parsed_as_names_by_dnsmasq() {
     for name in ["123.", "192.0.2.10.", "123.example"] {
         assert!(config(&valid).contains(&format!("host-record={name},192.0.2.20")));
     }
+}
+
+#[test]
+fn named_fixed_prefix_rejects_every_pool_that_widens_the_listeners() {
+    let temp = TempDir::new().unwrap();
+    for (mode, extra_interface) in [
+        ("mode: :ra_only", ""),
+        ("mode: :stateless", "interface: nil,"),
+        (
+            "mode: :stateful, start: 'fd00::10', end: 'fd00::20'",
+            "interface: :\"*\",",
+        ),
+        ("mode: :ra_only", "interface: 'br1',"),
+    ] {
+        let source = format!(
+            "{USE}, role: :router, pools: {{v4: {{{extra_interface} ipv4: {V4}}}, fixed: {{interface: 'br0', ipv6: {{prefix: 'fd00::/64', {mode}}}}}}}"
+        );
+        put(temp.path(), "hosts/lab.rb", &source);
+        let error = evaluate(temp.path(), "lab")
+            .expect_err("named fixed prefix is not isolated")
+            .to_string();
+        for expected in ["fixed IPv6 prefix", "br0", "v4"] {
+            assert!(error.contains(expected), "{source}: {error}");
+        }
+    }
+}
+
+#[test]
+fn named_fixed_prefix_can_share_one_interface_after_pool_withdrawal() {
+    let temp = TempDir::new().unwrap();
+    put(
+        temp.path(),
+        "features/router.rb",
+        &format!(
+            "{USE}, role: :router, pools: {{wide: {{ipv4: {V4}}}, fixed: {{interface: 'br0', ipv6: {{prefix: 'fd01::/64', mode: :ra_only}}}}}}"
+        ),
+    );
+    let source = format!(
+        "use_feature 'router'\n{USE}, pools: {{wide: nil, local: {{interface: 'br0', ipv4: {V4}}}}}"
+    );
+    let decl = build(temp.path(), &source);
+    let raw = config(&decl);
+    assert_eq!(
+        raw.lines()
+            .filter(|l| l.starts_with("interface="))
+            .collect::<Vec<_>>(),
+        ["interface=br0"]
+    );
+    assert!(raw.contains("dhcp-range=tag:br0,fd01::,ra-only,64"));
+}
+
+#[test]
+fn wildcard_fixed_prefix_can_coexist_with_an_interface_specific_pool() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let host = |binding: &str| {
+        format!(
+            "{USE}, role: :router, pools: {{fixed: {{{binding} ipv6: {{prefix: 'fd10::/64', mode: :stateful, start: 'fd10::20', end: 'fd10::30'}}}}, other: {{interface: 'br1', ipv6: {{prefix: :interface, mode: :stateful, start: '::1', end: '::10'}}}}}}"
+        )
+    };
+    let items = build(root, &host(""));
+    assert!(config(&items).contains("local-service=net"));
+    assert!(config(&items).contains("dhcp-range=fd10::20,fd10::30,64"));
+    put(root, "hosts/lab.rb", &host("interface: 'br0',"));
+    let error = evaluate(root, "lab").unwrap_err().to_string();
+    assert!(error.contains("fixed IPv6 prefix"), "{error}");
 }

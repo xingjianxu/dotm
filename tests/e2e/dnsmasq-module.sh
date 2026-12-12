@@ -190,6 +190,51 @@ address = ipaddress.IPv6Address(options['ipv6'])
 assert ipaddress.IPv6Address("fd00:143:3::100") <= address <= ipaddress.IPv6Address("fd00:143:3::109"), address
 PY
 
+# A named fixed prefix needs a global interface filter for RA. Exercise
+# every RA mode with each combination that would widen the listening scope.
+record 0 before-unsafe-pools root_b "$state"
+for mode in ra_only stateless stateful; do
+    range=
+    if [[ $mode == stateful ]]; then
+        range=', start: "fd00:143:3::100", end: "fd00:143:3::109"'
+    fi
+    for scope in wildcard other; do
+        other_interface=':"*"'
+        [[ $scope != other ]] || other_interface='"left"'
+        write_host <<RUBY
+use_module "network/dnsmasq", role: :router, pools: {
+  lan: { interface: "right", ipv6: { prefix: "fd00:143:3::/64", mode: :$mode$range } },
+  clients: { interface: $other_interface, ipv4: {
+    subnet: "10.143.1.0/24", start: "10.143.1.20", end: "10.143.1.29"
+  } }
+}
+RUBY
+        label="rejected-$scope-$mode"
+        record 1 "$label" on_a 'dotm build --host lab'
+        grep -Fq 'fixed IPv6 prefix' "$out/$label.stderr" "$out/$label.stdout"
+    done
+done
+record 1 rejected-apply on_a 'dotm apply --host lab --sudo --json'
+grep -Fq 'fixed IPv6 prefix' "$out/rejected-apply.stderr" "$out/rejected-apply.stdout"
+record 0 after-unsafe-pools root_b "$state"
+cmp "$out/before-unsafe-pools.stdout" "$out/after-unsafe-pools.stdout"
+ra previous-stateful-ra right fd00:143:3:: Yes Yes No
+
+# Only left has this fixed /64. The single-interface configuration must not
+# advertise it there. Moving the address to right makes the same pool usable.
+write_host <<'RUBY'
+use_module "network/dnsmasq", role: :router, pools: {
+  lan: { interface: "right", ipv6: { prefix: "fd00:143:1::/64", mode: :ra_only } },
+  clients: { interface: "right", ipv4: {
+    subnet: "10.143.2.0/24", start: "10.143.2.20", end: "10.143.2.29"
+  } }
+}
+RUBY
+apply named-fixed
+record 2 mismatched-fixed-ra root_b 'ip netns exec dm-left rdisc6 -1 -r 3 -w 600 eth0'
+record 0 move-fixed-prefix root_b 'ip -n dm-router addr del fd00:143:1::1/64 dev left && ip -n dm-router addr add fd00:143:1::1/64 dev right nodad'
+ra named-fixed-on-right right fd00:143:1:: No No Yes
+
 write_host </dev/null
 record 0 withdrawal-plan on_a 'dotm plan --host lab --sudo --json'
 record 0 withdrawal-build on_a 'dotm build --host lab'

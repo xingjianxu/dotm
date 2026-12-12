@@ -73,6 +73,8 @@ use_module "network/dnsmasq", role: :router,
 
 ### 选择固定或动态 IPv6 前缀
 
+若要把固定前缀的通告限于 `br0`，给每个池都写上 `interface: "br0"`，包括仅提供 IPv4 的池。要在多个接口分别通告各自的前缀，可给每个具名池使用 `prefix: :interface`。
+
 站点使用固定前缀时，可声明 `ipv6: { prefix: "fd40:1::/64", mode: :stateful, start: "fd40:1::100", end: "fd40:1::1ff" }`。上级路由器委派的前缀会变化时，改用 `prefix: :interface` 和 `"::100"`、`"::1ff"` 偏移，并让网络管理器把委派前缀配置到 LAN。前缀更新后，从 LAN 客户端检查新通告和租约。
 
 ### 在主机上撤回 feature 提供的记录

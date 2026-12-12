@@ -91,6 +91,16 @@ def dnsmasq_pool(value, label)
 end
 
 def check_pool_conflicts(pools)
+  # RA for a fixed prefix follows the link subnet, ignoring DHCP range tags.
+  fixed = pools.find { |pool| pool[:interface] && pool[:ipv6] && pool[:ipv6][:prefix] != :interface }
+  if fixed
+    other = pools.find { |pool| pool[:interface] != fixed[:interface] }
+    if other
+      raise "#{fixed[:label]}: fixed IPv6 prefix on #{fixed[:interface].inspect} requires every pool to use that interface; " \
+        "#{other[:label]} listens on #{other[:interface] || 'all interfaces'}"
+    end
+  end
+
   reserved = {}
   pools.each do |pool|
     next unless pool[:ipv4]
