@@ -51,6 +51,7 @@
 | [#126 将 Git 模块改名为 dev/git 并支持加密凭据声明](https://github.com/xingjianxu/dotm/issues/126) | [#123](https://github.com/xingjianxu/dotm/issues/123) |
 | [#128 内置 nftables 模块管理主机防火墙与 IPv4 NAT](https://github.com/xingjianxu/dotm/issues/128) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#17](https://github.com/xingjianxu/dotm/issues/17)、[#66](https://github.com/xingjianxu/dotm/issues/66)、[#100](https://github.com/xingjianxu/dotm/issues/100)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#110](https://github.com/xingjianxu/dotm/issues/110)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
 | [#129 内置 package-manager/arch 统一管理 pacman 与 paru 配置](https://github.com/xingjianxu/dotm/issues/129) | [#14](https://github.com/xingjianxu/dotm/issues/14)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
+| [#136 为用户提供 Fish Shell 内置配置模块](https://github.com/xingjianxu/dotm/issues/136) | 无 |
 
 ## Arch 系统资源
 

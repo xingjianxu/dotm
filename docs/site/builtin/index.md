@@ -82,6 +82,15 @@ const builtinModules = [
     targets: '/etc/pacman.conf · /etc/paru.conf',
   },
   {
+    name: 'shell/fish',
+    link: '/builtin/modules/shell/fish.html',
+    scope: 'user',
+    pkg: 'fish',
+    pkgSource: 'official',
+    summary: '管理 Fish 会话的变量与 PATH、交互别名和缩写，以及按名称加载的函数与补全。',
+    targets: 'conf.d/50-dotm.fish · functions/ · completions/',
+  },
+  {
     name: 'system/base',
     link: '/builtin/modules/system/base.html',
     scope: 'system',
