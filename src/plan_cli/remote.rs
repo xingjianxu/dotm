@@ -607,6 +607,21 @@ fn write_text(
     if !showed_plan && let Some(stage) = result["pam_login"].as_str() {
         writeln!(stdout, "{stage}")?;
     }
+    for shell in result["login_shells"].as_array().into_iter().flatten() {
+        if showed_plan && shell["result"] != "completed" {
+            continue;
+        }
+        if let (Some(name), Some(operation)) = (shell["name"].as_str(), shell["operation"].as_str())
+        {
+            super::write_login_shell_change(
+                stdout,
+                name,
+                shell["before"].as_str(),
+                shell["after"].as_str(),
+                operation,
+            )?;
+        }
+    }
     for change in result["changes"].as_array().into_iter().flatten() {
         let backup_label = if change["encrypted_backup"] == true {
             "encrypted backup"

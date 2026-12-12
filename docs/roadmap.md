@@ -66,6 +66,7 @@
 | [#69 用 systemd_enable/disable/env 替代 systemd_unit，并支持 systemd_timer、通用 drop-in 与 section 逃生舱](https://github.com/xingjianxu/dotm/issues/69) | [#66](https://github.com/xingjianxu/dotm/issues/66) |
 | [#70 支持用 Ruby DSL 定义 systemd_mount、systemd_automount 与 systemd_tmpfiles](https://github.com/xingjianxu/dotm/issues/70) | [#69](https://github.com/xingjianxu/dotm/issues/69) |
 | [#17 按最终路径执行变更动作并在中断后重试](https://github.com/xingjianxu/dotm/issues/17) | [#11](https://github.com/xingjianxu/dotm/issues/11)、[#15](https://github.com/xingjianxu/dotm/issues/15) |
+| [#152 声明并预览本地账户的登录 shell](https://github.com/xingjianxu/dotm/issues/152) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#15](https://github.com/xingjianxu/dotm/issues/15) |
 
 ## 敏感配置
 

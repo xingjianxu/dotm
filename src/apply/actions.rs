@@ -71,6 +71,19 @@ pub(super) fn check_validation_privilege(
     Ok(())
 }
 
+pub(super) fn check_login_shell_access(user: &TargetUser, path: &str) -> Result<(), String> {
+    let credentials =
+        user_credentials(user, "login shell validation").map_err(|error| error.to_string())?;
+    let mut command = Command::new("/usr/bin/test");
+    command.env_clear().args(["-x", path]);
+    run_command(command, credentials, Duration::from_secs(10), false, None).map_err(|error| {
+        format!(
+            "{path} is not executable by account {:?}: {error}",
+            user.name
+        )
+    })
+}
+
 fn user_credentials(user: &TargetUser, operation: &str) -> io::Result<Option<Credentials>> {
     let current = geteuid();
     let uid = Uid::from_raw(user.uid);

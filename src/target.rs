@@ -23,6 +23,7 @@ use crate::state::{ManagedResources, ManagedSnapshot};
 pub(crate) mod accounts;
 pub mod actions;
 pub mod environment;
+pub(crate) mod login_shells;
 pub(crate) mod packages;
 pub(crate) mod pam;
 mod resolve;
@@ -31,6 +32,7 @@ pub mod systemd;
 pub mod withdrawal;
 
 pub use accounts::{AccountPlan, AccountResult, DeferredResource, LingerPlan};
+pub use login_shells::{LoginShellOperation, LoginShellPlan};
 pub use packages::PackagePlan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -228,6 +230,8 @@ impl ResourcePlan {
 pub struct Plan {
     pub packages: PackagePlan,
     pub accounts: Vec<AccountPlan>,
+    pub login_shells: Vec<LoginShellPlan>,
+    pub(crate) login_shell_recovery: BTreeMap<String, login_shells::Recovery>,
     pub actions: Vec<actions::Action>,
     pub systemd_units: Vec<systemd::Unit>,
     pub environment: Vec<environment::EnvironmentPlan>,
@@ -255,6 +259,9 @@ impl Plan {
         machine: &crate::config::MachineSettings,
     ) {
         packages::plan(bundle, machine, self, false);
+        if self.packages.is_empty() {
+            login_shells::validate_paths(self);
+        }
     }
 
     pub(crate) fn incomplete(&mut self, issue: Issue, permission_denied: bool) {
@@ -298,7 +305,14 @@ impl ObservedPath {
 /// with a known managed snapshot. Pass `None` to retain partial filesystem findings if
 /// the caller could not read managed state.
 pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan {
-    plan_resources(bundle, &MachineSettings::default(), managed, None, &[])
+    plan_resources(
+        bundle,
+        &MachineSettings::default(),
+        managed,
+        None,
+        &[],
+        None,
+    )
 }
 
 pub fn plan_with_snapshot(
@@ -312,6 +326,7 @@ pub fn plan_with_snapshot(
         managed.map(|snapshot| &snapshot.resources),
         managed.map(|snapshot| &snapshot.withdrawals),
         managed.map_or(&[], |snapshot| snapshot.pending_actions.as_slice()),
+        managed.map(|snapshot| &snapshot.login_shells),
     )
 }
 
@@ -321,9 +336,11 @@ fn plan_resources(
     managed: Option<&ManagedResources>,
     withdrawals: Option<&crate::state::WithdrawalRecords>,
     pending_actions: &[actions::PendingAction],
+    login_shell_state: Option<&crate::state::login_shells::LoginShellState>,
 ) -> Plan {
     let mut report = Plan::default();
     accounts::plan(bundle, &mut report);
+    login_shells::plan(bundle, login_shell_state, &mut report);
     let mut desired = resolve::resources(bundle, machine, &mut report);
     let layers = environment::resources(bundle, &mut desired, withdrawals, &mut report);
     let units = systemd::collect_units(bundle, &mut report);

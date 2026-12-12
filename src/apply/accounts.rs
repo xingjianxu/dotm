@@ -117,7 +117,7 @@ pub(super) fn set_linger(user: &TargetUser, linger: &LingerPlan) -> Result<(), I
     Ok(())
 }
 
-fn executable(program: &str) -> io::Result<()> {
+pub(super) fn executable(program: &str) -> io::Result<()> {
     faccessat(
         nix::fcntl::AT_FDCWD,
         Path::new(program),
@@ -181,7 +181,7 @@ fn can_set_linger(user: Option<&TargetUser>) -> io::Result<bool> {
     }
 }
 
-fn command(program: &str) -> Command {
+pub(super) fn command(program: &str) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
@@ -191,7 +191,7 @@ fn command(program: &str) -> Command {
     command
 }
 
-fn command_error(operation: &str, output: &Output) -> String {
+pub(super) fn command_error(operation: &str, output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stderr = stderr.trim();
     if stderr.is_empty() {

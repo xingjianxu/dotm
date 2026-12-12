@@ -109,6 +109,7 @@ dotm 在目标机维护的状态非常简单透明：
 | 路径 | 属主与权限 | 作用 |
 | --- | --- | --- |
 | `/var/lib/dotm/state.db` | `root:dotm`（`0664`） | SQLite 状态库，记录本机绑定、已接管资源、待决定删除候选、动作重试记录和应用历史。所有本地用户可读，因此普通用户随时可以免 `sudo` 运行 `plan`。 |
+| `/var/lib/dotm-login-shells/state.db` | `root:root`（`0644`） | 由管理员写入的登录 shell 切换、撤回和重试记录。首次切换时按需创建。 |
 | `/run/dotm/apply.lock` | `root:dotm`（`0660`） | 主机级 `flock` 锁文件，防止多个本机或 SSH 会话同时修改系统。耗时操作（如装包、重启服务）期间不会占用 SQLite 写锁。 |
 
 > [!TIP]

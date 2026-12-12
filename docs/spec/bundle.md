@@ -49,6 +49,8 @@
 
 整包 SHA-256 在打包后对最终字节计算，保存在包外。接收端须完整收包并核对预期摘要，之后才能使用本机的比较或应用入口。传输截断或摘要不符时，本次包不能触发资源写入、绑定或成功记录更新。
 
+含 `login_shell` 声明的包使用格式版本 2 并要求同名能力。显式解除管理的 `login_shell(nil)` 同样需要此能力。配置包声明账号、目标路径和可选撤回路径；当前路径与既有切换记录在目标端解析。[登录 shell](system-resources.md#accounts)
+
 `file` 或 `symlink` 声明带有 `validate` 属性时，包使用格式版本 2，并在 `required_capabilities` 中分别列出 `file_validate` 或 `symlink_validate`。显式 `nil` 和带优先级修饰符的值同样要求此能力，即使目标端合并后没有校验命令。清单缺少该能力或目标端不支持该能力时，接收端在资源写入前拒绝该包，返回 4。[落盘前校验](target.md#writes)
 
 任一敏感片段使用非 `:raw` 格式时，包使用格式版本 2，并在 `required_capabilities` 中声明对应能力。JSON 字符串片段记录 `"format": "json_string"`，对应 `secret_format`。TOML 基本字符串片段记录 `"format": "toml_string"`，对应 `secret_format_toml_string`。URL 用户信息组件记录 `"format": "url_userinfo"`，对应 `secret_format_url_userinfo`。密文保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。只含 `:raw` 的敏感片段不要求 `secret_format`，也不会单独使包升级到版本 2。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)

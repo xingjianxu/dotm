@@ -2,11 +2,17 @@
 
 <a id="accounts"></a>
 
-## 账号与 linger
+## 账号、linger 与登录 shell
 
 `default_user` 指定用户级声明的默认账号，`for_user` 可以为其他用户分别启用 feature，`for_system` 可随时切回系统上下文。`account` 显式声明创建缺少的用户；若账号已存在，则复用该账号并继续校正显式声明的属性（如 `linger`）。仅引用一个不存在的账号时给出提示，只有声明了创建意图才创建账号。`linger: true` 和 `linger: false` 分别开启和关闭该账号的 linger（支持 `default`/`force`），省略时保留现状。
 
 预览将尚未创建的账号及依赖该账号的资源列为待处理项。应用在主机锁内先创建账号，再用系统账号库返回的家目录、UID 和主 GID 重新比较依赖资源。新建用户文件默认使用该账号的 UID 和主 GID，已有文件未声明组时保留实机组。撤回账号声明保留账号和当前 linger 状态。
+
+`login_shell(path, on_withdrawal: nil)` 声明 `default_user` 或 `for_user` 指定账号的登录 shell。路径须为绝对路径，切换只适用于系统账号库与本地 `/etc/passwd` 对应的账号。需要创建账号时显式声明 `account`。在 `path` 上使用 `default(...)` 或 `force(...)` 可为路径和撤回设置一起指定优先级。同一账号的声明按现有属性优先级合并。
+
+预览显示现有路径、目标路径及计划操作。应用在主机锁内安装本轮声明的软件包，核对所需 shell 可执行且已登记于 `/etc/shells`。配置文件成功写入后，使用 `/usr/bin/usermod --shell` 切换并回读确认。已使用目标路径的账号无需再次切换。需要切换时使用管理员权限。
+
+设置 `on_withdrawal:` 并实际完成切换后，dotm 在仅管理员可写的 `/var/lib/dotm-login-shells/state.db` 记录账号名、UID、受管路径和撤回路径。撤回声明时，账号身份及当前路径仍与记录匹配才切至撤回路径。用户手工改换 shell 或账号身份变化时保留实机状态。调用 `login_shell(nil)` 会解除管理并清除撤回登记，保留现有登录 shell。中断后，dotm 在锁内按实际账号及路径核对待完成操作，再决定是否重试。
 
 <a id="packages"></a>
 
