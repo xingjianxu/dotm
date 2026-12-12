@@ -17,8 +17,8 @@ caddy.host "docs.example.com", file_server: "/srv/docs"
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `package:` | `String \| nil` | `"caddy"` | 官方 `"caddy"` 或 AUR `"caddy-cloudflare"`。传 `nil` 时目标端须先安装兼容的 `/usr/bin/caddy`、`caddy:caddy` 账号和 `caddy.service`。使用 Cloudflare 凭据时，兼容服务应读取下述环境文件。 |
-| `caddyfile:` | `String \| nil` | `nil` | 完整原生配置，可用 `resource_text("Caddyfile")` 读取。选用官方包或 AUR 包且省略本参数时，生成 Unix 管理套接字设置。 |
+| `package:` | `String \| nil` | `"caddy"` | 官方 `"caddy"` 或 AUR `"caddy-cloudflare"`。传 `nil` 时目标端须先安装兼容的 `/usr/bin/caddy`、`caddy:caddy` 账号和 `caddy.service`，以及仅服务账号能访问的 `/var/lib/caddy`。使用 Cloudflare 凭据时，兼容服务应读取下述环境文件。 |
+| `caddyfile:` | `String \| nil` | `nil` | 完整原生配置，可用 `resource_text("Caddyfile")` 读取。省略时生成 Unix 管理套接字设置。 |
 | `hosts:` | `Hash` | `{}` | **`by_key`** 按站点地址合并，主机可替换整条，或用同键 `nil` 撤回继承条目。 |
 | `on_change:` | `Symbol` | `:reload` | 配置变化后平滑重载。可用 `:restart` 切换管理端点或应用 `admin off` 配置。 |
 | `extra_config:` | `String \| Array<String> \| nil` | `nil` | 追加在最终文件末尾。接受注释、空行、`/etc/caddy/conf.d/` 下的单级文件或带扩展名的 glob 导入，例如 `import /etc/caddy/conf.d/*.caddy`。 |
@@ -59,8 +59,8 @@ caddy.host "docs.example.com", file_server: "/srv/docs"
 
 - 新机器先在独立步骤安装所选包，再接管主文件。可先单独应用 `packages "caddy"` 或 `aur_packages "caddy-cloudflare"`。切换互斥包时，显式用包管理器迁移并重启服务，使运行进程加载新二进制。
 - 发起端检查结构化参数并复用构建缓存。普通的 `plan` 不执行 Caddy 校验。目标端通过临时 systemd 服务，采用服务的身份、文件系统限制及 XDG 路径对同目录的暂存文件执行 `caddy validate --adapter caddyfile`。校验会初始化配置引用的模块，需要独占资源的插件可能要求先停止现有进程。
-- 通过校验后再备份并发布。保留当前管理端点的配置可直接通过现有服务热重载。官方包默认使用 `unix//run/caddy/admin.socket`。AUR 包的生成配置使用 `unix//var/lib/caddy/admin.socket`，接管已在默认 TCP 端点运行的 AUR 服务时选 `:restart`。传入完整 Caddyfile 时可在其中沿用当前端点，或使用 `:restart` 切换。
-- Cloudflare 插件使用 `{env.CF_API_TOKEN}`，AUR 服务和暂存校验共同读取目标机的 `/var/lib/caddy/envfile`。文件由管理员提供，使用 `root:root 0600`。暂存校验屏蔽原始诊断，凭据不得直接放入工作区文件或参数。热重载前会检查当前进程和凭据文件的 Cloudflare token 是否一致，防止进程将旧凭据写入错误日志。变更凭据时使用 `:restart`。仅变更外部凭据文件时，请先验证再显式重启服务。
+- 通过校验后再备份并发布。保留当前管理端点的配置可直接通过现有服务热重载。官方包默认使用 `unix//run/caddy/admin.socket`。AUR 包及 `package: nil` 的生成配置使用 `unix//var/lib/caddy/admin.socket`，接管已在默认 TCP 端点运行的 AUR 服务时选 `:restart`。传入完整 Caddyfile 时可在其中沿用当前端点，或使用 `:restart` 切换。
+- Cloudflare 插件使用 `{env.CF_API_TOKEN}`，AUR 服务和暂存校验共同读取目标机的 `/var/lib/caddy/envfile`。文件由管理员提供，使用 `root:root 0600`。暂存校验屏蔽原始诊断，凭据不得直接放入工作区文件或参数。暂存校验和热重载前都会检查当前进程和凭据文件的 Cloudflare token 是否一致，防止进程将旧凭据写入错误日志。变更凭据时使用 `:restart`。仅变更外部凭据文件时，请先验证再显式重启服务。
 
 <!-- #endregion validation -->
 

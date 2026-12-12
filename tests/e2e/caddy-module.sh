@@ -68,7 +68,7 @@ for role in "${roles[@]}"; do
         record 0 official-installed remote admin-b 'pacman -Q caddy'
     else
         record 0 aur-preview on_a 'dotm plan --json'
-        grep -F caddy-cloudflare "$out/aur-preview.stdout"
+        grep -Fq caddy-cloudflare "$out/aur-preview.stdout"
         record 0 aur-install on_a 'dotm apply --json'
         record 0 cloudflare-installed remote admin-a 'pacman -Q caddy-cloudflare && caddy list-modules | grep -Fx dns.providers.cloudflare'
     fi
@@ -88,6 +88,13 @@ http://127.0.0.1:18083 {
 CADDY
 GUEST
 done
+if [[ " ${roles[*]} " == *' a '* ]]; then
+    record 0 bad-token-input root_guest a "bash -s -- '$bad_token'" <<'GUEST'
+set -euo pipefail
+umask 077
+printf 'CF_API_TOKEN=%s\n' "$1" > /var/lib/caddy/envfile
+GUEST
+fi
 record 0 workspace on_a 'bash -s' <<'WORKSPACE'
 set -euo pipefail
 cat > features/proxy.rb <<'RUBY'
@@ -148,31 +155,31 @@ PY
     record 0 duplicate on_a 'cp hosts/lab.rb hosts/lab-good.rb &&
         printf "%s\n" "use_module \"network/caddy\", caddyfile: \"http://127.0.0.1:18081 {\\nrespond duplicate\\n}\"" >> hosts/lab.rb'
     record 1 duplicate-rejected on_a 'dotm apply --host lab --sudo --json'
-    grep -F 'Caddy could not validate' "$out/duplicate-rejected.stdout" "$out/duplicate-rejected.stderr"
+    grep -Fq 'Caddy could not validate' "$out/duplicate-rejected.stdout" "$out/duplicate-rejected.stderr"
     record 0 b-after-invalid root_guest b "sha256sum '$config_file'"
     diff -u "$out/b-before-invalid.stdout" "$out/b-after-invalid.stdout"
     record 0 b-still-serving check_response b upstream-v2
     record 0 b-no-extra-backup root_guest b 'test ! -e /etc/caddy/Caddyfile.bak.1'
     record 0 restore-declaration on_a 'mv hosts/lab-good.rb hosts/lab.rb'
 
-    record 0 fixture-certificate root_guest b 'sha256sum /var/lib/caddy/caddy/pki/authorities/local/root.crt'
+    record 0 fixture-certificate root_guest b 'sha256sum /var/lib/caddy/pki/authorities/local/root.crt'
     record 0 home-certificate root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
 install -o caddy -g caddy -m 0700 -d /home/dotm-caddy
-for name in root.crt root.key; do
-    install -o caddy -g caddy -m 0600 "/var/lib/caddy/caddy/pki/authorities/local/$name" "/home/dotm-caddy/$name"
+for ext in crt key; do
+    install -o caddy -g caddy -m 0600 "/var/lib/caddy/certificates/local/127.0.0.1/127.0.0.1.$ext" "/home/dotm-caddy/site.$ext"
 done
 GUEST
     record 0 sandbox-config on_a 'bash -s' <<'WORKSPACE'
 cat >> hosts/lab.rb <<'RUBY'
 caddy.host "https://127.0.0.1:18444", body: <<~CADDY
-  tls /home/dotm-caddy/root.crt /home/dotm-caddy/root.key
+  tls /home/dotm-caddy/site.crt /home/dotm-caddy/site.key
   respond "home certificate fixture"
 CADDY
 RUBY
 WORKSPACE
     record 1 home-cert-rejected on_a 'dotm apply --host lab --sudo --json'
-    grep -F 'Caddy could not validate' "$out/home-cert-rejected.stdout" "$out/home-cert-rejected.stderr"
+    grep -Fq 'Caddy could not validate' "$out/home-cert-rejected.stdout" "$out/home-cert-rejected.stderr"
     record 0 b-after-home-cert root_guest b "sha256sum '$config_file'"
     diff -u "$out/b-before-invalid.stdout" "$out/b-after-home-cert.stdout"
 
@@ -197,24 +204,19 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(blob), dele
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + blob)
 PYTHON
     record 0 withdraw-keep root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/withdraw.frame"
-    grep -F '"kept"' "$out/withdraw-keep.stdout"
+    grep -Fq '"kept"' "$out/withdraw-keep.stdout"
     record 0 restore root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
 install -m 0644 /etc/caddy/Caddyfile.bak /etc/caddy/Caddyfile
 systemctl reload caddy.service
 curl -fsS http://127.0.0.1/ >/dev/null
 GUEST
-    record 0 cert-preserved root_guest b 'sha256sum /var/lib/caddy/caddy/pki/authorities/local/root.crt'
+    record 0 cert-preserved root_guest b 'sha256sum /var/lib/caddy/pki/authorities/local/root.crt'
     diff -u "$out/fixture-certificate.stdout" "$out/cert-preserved.stdout"
 fi
 
 if [[ " ${roles[*]} " == *' a '* ]]; then
     record 0 marker root_guest a 'journalctl -n 0 --show-cursor | sed -n "s/^-- cursor: //p"'
-    record 0 bad-token-input root_guest a "bash -s -- '$bad_token'" <<'GUEST'
-set -euo pipefail
-umask 077
-printf 'CF_API_TOKEN=%s\n' "$1" > /var/lib/caddy/envfile
-GUEST
     record 0 a-before-invalid root_guest a "sha256sum '$config_file'"
     record 0 cloudflare-config on_a 'bash -s' <<'WORKSPACE'
 sed -i 's/package: "caddy-cloudflare",/package: "caddy-cloudflare", on_change: :restart,/' hosts/control.rb
@@ -228,16 +230,36 @@ CADDY
 RUBY
 WORKSPACE
     record 1 bad-token-rejected on_a 'dotm apply --json'
-    grep -F 'Caddy could not validate' "$out/bad-token-rejected.stdout" "$out/bad-token-rejected.stderr"
+    grep -Fq 'Caddy could not validate' "$out/bad-token-rejected.stdout" "$out/bad-token-rejected.stderr"
     record 0 a-after-invalid root_guest a "sha256sum '$config_file'"
     diff -u "$out/a-before-invalid.stdout" "$out/a-after-invalid.stdout"
+    record 0 valid-test-token root_guest a 'bash -s' <<'GUEST'
+set -euo pipefail
+umask 077
+printf 'CF_API_TOKEN=%040d\n' 0 > /var/lib/caddy/envfile
+fixture=$(mktemp /etc/caddy/.dotm-cloudflare-fixture.XXXXXXXX)
+trap 'rm -f "$fixture"' EXIT
+chmod 0644 "$fixture"
+cat > "$fixture" <<'CADDY'
+cloudflare.example.invalid {
+    tls {
+        dns cloudflare {env.CF_API_TOKEN}
+    }
+    respond "challenge fixture"
+}
+CADDY
+systemd-run --expand-environment=no --wait --quiet --collect --pipe -p User=caddy -p Group=caddy \
+    -p EnvironmentFile=/var/lib/caddy/envfile -E XDG_CONFIG_HOME=/etc -E XDG_DATA_HOME=/var/lib \
+    /usr/bin/caddy validate --adapter caddyfile --config "$fixture" >/dev/null 2>&1
+GUEST
     record 0 expect-restart on_a 'sed -i "s/on_change: :restart, //" hosts/control.rb'
     record 1 changed-credentials-rejected on_a 'dotm apply --json'
-    grep -F 'Caddy credentials have changed' "$out/changed-credentials-rejected.stdout" "$out/changed-credentials-rejected.stderr"
+    grep -Fq 'Caddy credentials have changed' "$out/changed-credentials-rejected.stdout" "$out/changed-credentials-rejected.stderr"
     record 0 a-still-serving check_response a upstream-v1
     cursor=$(cat "$out/marker.stdout")
     [[ -n $cursor ]]
     record 0 validation-journal root_guest a "journalctl --no-pager --after-cursor '$cursor'"
+    record 1 token-absent-state root_guest a "grep -aFq '$bad_token' /var/lib/dotm/state.db"
     if grep -F -- "$bad_token" "$out"/bad-token-rejected.* "$out"/changed-credentials-rejected.* "$out/validation-journal.stdout"; then
         exit 1
     fi

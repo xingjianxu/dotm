@@ -92,11 +92,14 @@ fn site_shortcuts_merge_with_native_config_and_use_the_packaged_unit() {
     let validator = &file.attributes["validate"];
     assert_eq!(validator.as_array().unwrap().last().unwrap(), "%s");
     assert!(validator.to_string().contains("/var/lib/caddy/envfile"));
+    assert!(validator.to_string().contains("--expand-environment=no"));
     let action = declaration(&built, "action", "apply-caddy-config");
     assert_eq!(action.attributes["watch"], json!([CONFIG]));
+    let action_command = action.attributes["command"].as_array().unwrap();
+    assert_eq!(action_command.last().unwrap(), "reload");
     assert_eq!(
-        action.attributes["command"],
-        json!(["/usr/bin/systemctl", "reload", "caddy.service"])
+        action_command.as_slice(),
+        &validator.as_array().unwrap()[..action_command.len()]
     );
     put(
         root,
@@ -147,12 +150,16 @@ fn host_can_override_or_remove_an_inherited_site() {
     let removed = build(root);
     assert_eq!(
         config(&removed),
-        "# Managed by dotm (builtin/network/caddy)\n"
+        "# Managed by dotm (builtin/network/caddy)\n{\n\tadmin unix//var/lib/caddy/admin.socket\n}\n"
     );
     assert_eq!(removed.manifest.declarations.len(), 3);
     assert_eq!(
-        declaration(&removed, "action", "apply-caddy-config").attributes["command"],
-        json!(["/usr/bin/systemctl", "restart", "caddy.service"])
+        declaration(&removed, "action", "apply-caddy-config").attributes["command"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        "restart"
     );
 }
 

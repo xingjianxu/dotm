@@ -19,7 +19,7 @@ main = if params[:caddyfile]
   text.call(params[:caddyfile], "caddyfile")
 elsif !params[:caddyfile].nil?
   raise "caddyfile must be a nonempty string or nil"
-elsif package_name
+else
   socket = package_name == "caddy" ? "/run/caddy/admin.socket" : "/var/lib/caddy/admin.socket"
   "{\n\tadmin unix/#{socket}\n}"
 end
@@ -92,8 +92,7 @@ path = "/etc/caddy/Caddyfile"
 operation = params[:on_change].to_s
 profile = {"caddy" => "official", "caddy-cloudflare" => "cloudflare"}.fetch(package_name, "external")
 content = ["# Managed by dotm (builtin/network/caddy)", main, *sites, *extras].compact.join("\n") + "\n"
-file path, content: content,
-     owner: "root", group: "root", mode: 0o644,
-     validate: ["/usr/bin/bash", "-ec", template("validate.sh"), "dotm-caddy", profile, operation, "%s"]
+service_command = ["/usr/bin/bash", "-ec", template("validate.sh"), "dotm-caddy", profile, operation]
+file path, content: content, owner: "root", group: "root", mode: 0o644, validate: [*service_command, "%s"]
 systemd.enable "caddy.service", refuse_if_active: ["caddy-api.service"]
-action "apply-caddy-config", watch: [path], command: ["/usr/bin/systemctl", operation, "caddy.service"]
+action "apply-caddy-config", watch: [path], command: service_command

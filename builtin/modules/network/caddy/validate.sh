@@ -1,8 +1,11 @@
 # Use the packaged service's identity, storage and filesystem restrictions.
 profile=$1
 operation=$2
-config=$3
-args=(--wait --quiet --collect --pipe -p Type=exec -p User=caddy -p Group=caddy
+config=${3-}
+if [[ -z $config ]] && ! /usr/bin/systemctl is-active --quiet caddy.service; then
+    exit 0
+fi
+args=(--expand-environment=no --wait --quiet --collect --pipe -p Type=exec -p User=caddy -p Group=caddy
       -p RuntimeMaxSec=25s -p ProtectHome=true -p ProtectSystem=strict -p PrivateTmp=true
       -p ReadWritePaths=/var/lib/caddy -E XDG_CONFIG_HOME=/etc -E XDG_DATA_HOME=/var/lib)
 if [[ $profile != cloudflare ]]; then
@@ -34,6 +37,10 @@ if [[ $profile != official && $operation == reload ]]; then
     fi
 fi
 
+if [[ -z $config && $credential_fingerprint == skip ]]; then
+    exec /usr/bin/systemctl "$operation" caddy.service
+fi
+
 status=0
 printf '%s\n' "$credential_fingerprint" |
     /usr/bin/systemd-run "${args[@]}" /usr/bin/bash -ec '
@@ -42,11 +49,18 @@ printf '%s\n' "$credential_fingerprint" |
             actual=$(printf "%s\0%s\0" "${CF_API_TOKEN-}" "${CF_ZONE_TOKEN-}" | /usr/bin/sha256sum)
             [[ $actual == "$expected" ]] || exit 78
         fi
-        exec /usr/bin/caddy validate --adapter caddyfile --config "$1"
+        if [[ -n $1 ]]; then
+            exec /usr/bin/caddy validate --adapter caddyfile --config "$1"
+        fi
     ' dotm-caddy "$config" >/dev/null 2>&1 || status=$?
 
 case $status in
-    0) exit 0 ;;
+    0)
+        if [[ -z $config ]]; then
+            exec /usr/bin/systemctl "$operation" caddy.service
+        fi
+        exit 0
+        ;;
     78)
         printf '%s\n' 'Caddy credentials have changed since the service started. Set on_change: :restart.' >&2
         ;;
