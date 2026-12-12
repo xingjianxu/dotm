@@ -160,6 +160,12 @@ use_feature "git", email: "alice@example.org", signing: true
 - `param(name, required: false, default: ..., values: ...)` 接受 Symbol 参数名，依次取调用方传入的值、`default:` 或 `nil`。缺少必填参数或传入未声明的参数时构建报错。`values:` 接受非空数组，按 Ruby 的 `eql?` 检查最终值。`values: [1]` 拒绝浮点数 `1.0`。允许 `nil` 时须将它列入白名单。
 - `param_provided?(:signing)` 在当次 feature 调用显式传参时返回 `true`，包括显式传入 `nil`。省略参数时返回 `false`，即使有默认值。查询未声明的参数或传入非 Symbol 名称时构建报错。ERB 模板和 `systemd` 块也可使用此方法。
 
+#### 通过 feature 配置 module
+
+<!--@include: ../spec/declarations.md#feature-module-options-->
+
+可传入的选项见 [`dev/git` 参数参考](./builtin/modules/dev/git.md#参数参考)。
+
 ### `use_module` 与 module 参数合并
 
 用 `use_module("@/git", editor: "nvim")` 从 host 或 feature 启用 module。module 也可以在入口文件顶层用固定字面名称引用其他 module，并用 Ruby 表达式传参，例如 `use_module "@/git", editor: params[:editor]`。
