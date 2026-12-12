@@ -36,6 +36,35 @@ use_feature "editor"
 
 主机和 feature 通过 `use_feature "名称", 参数: 值` 启用 feature。feature 可以定义参数及其默认值。每次启用都按当次参数和目标用户独立展开。子 feature 默认沿用当前目标用户，父 feature 可以向其传参。只有在**当前调用路径**上再次进入同一 feature 才报循环引用错误，并列出相关调用位置。其他分支再次启用相同 feature 属于正常复用。
 
+<a id="feature-module-options"></a>
+
+#### 对外开放 module 参数
+
+<!-- #region feature-module-options -->
+
+工作区和内置 feature 都按调用方需要选择公开哪些参数。只开放少数选项时，用具名参数表达用途。例如，`param :git_editor, default: "vim"` 为 feature 约定默认编辑器，再用 `use_module "dev/git", editor: params[:git_editor]` 将它传给 Git。
+
+要开放某个 module 的全部公开参数，用组件名声明一个默认为空 Hash 的 feature 参数，并在 `use_module` 中用 `**` 转发。下面的 `git:` 接受 `dev/git` 的公开参数：
+
+```ruby
+# features/development.rb
+scope :user
+param :git, default: {}
+use_module "dev/git", **params[:git]
+
+# hosts/lab.rb
+default_user "alice"
+use_feature "development", git: { editor: "hx", default_branch: "main" }
+```
+
+主机省略 `git:` 时，feature 仍启用 `dev/git`。空 Hash 不提供任何参数，所有调用方都省略的选项沿用 module 的默认值。
+
+仅一台主机需要调整 module 时，可在主机入口直接写 `use_module "dev/git", editor: "nvim"`。同一主机、同一目标用户对 `dev/git` 的引用合并为一个实例。此例中编辑器变为 `nvim`，默认分支仍为 `main`。多个 feature 给出冲突值时，也由主机显式指定取值。
+
+<!-- #endregion feature-module-options -->
+
+整组开放时，feature 文档须写明参数对应的 module，并链接其参数说明，例如 [`dev/git` 参数](dev/git.md#参数与逃生舱)。合并多个调用的细则见 [module 参数合并规则](#modules)。
+
 #### 上下文与作用域规则
 
 | 语法 | 作用 |

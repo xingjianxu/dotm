@@ -13,6 +13,10 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 
 上下文较长时，主 Agent 可以把边界清楚的子任务派发给 subagent。例如，一位核对规范与用例，另一位检查实际运行记录。派发时给出原 Issue、相关章节、工作范围和预期结果；涉及修改时分清各自负责的文件。主 Agent 汇总结果、核对证据，并按原 Issue 的验收场景完成交付。
 
+## 编写 feature
+
+编写或审查工作区及内置 feature 时，须按[对外开放 module 参数](docs/spec/declarations.md#feature-module-options)选择公开接口，并核对主机单独定制及多个 feature 共用同一 module 时的行为。
+
 ## 维护内置配置单元
 
 - 所有新增、重构或扩展的内置 `module` / `feature`（`builtin/modules/*`、`builtin/features/*`），**必须先阅读并尽量遵循 [内置配置单元设计与实现原则](docs/spec/builtin.md)**，统一落实固有 `scope`、同域多角色 `role:`、`package:`（含 `nil` 跳过）、`extra_config:` 受控逃生舱、Symbol 枚举、Core DSL 校验原语与 `json_content`、落盘前 `validate:`、`reusable: true` 缓存纯度以及交付五件套。
