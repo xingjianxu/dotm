@@ -322,6 +322,7 @@ use_module "network/sshd", extra_config: "ClientAliveInterval 60"
 
 ```bash
 dotm ports --host build --host workstation
+dotm ports get sshd --host build
 ```
 
 `build` 下的 `sshd` 应为 `22,2222`、状态为 `active`。工作站跨主机查询只读 `ports.rb` 中的 `2222`，不会占用工作站的监听端口。验证新连接后，删除 `hosts/build.rb` 中的 `ports sshd: [22, 2222]`，再次查表应只剩 `2222`，防火墙和 sshd 会一同更新。

@@ -122,7 +122,9 @@ use_module "network/nftables", role: :host,
 use_module "network/sshd"
 ```
 
-部署前运行 `dotm ports --host lab`，检查 `sshd` 一行的端口应为 `2222`、状态为 `active`，并核对主机覆写与模块占用的来源。若另一台主机的 SSH 客户端也需要这个值，把覆写移至根目录 `ports.rb` 的 `for_host "lab"` 块，再在客户端以 `port(:sshd, host: "lab")` 取值。[跨主机 SSH 配置示例](./examples.md#openssh-modules)
+部署前运行 `dotm ports --host lab`，检查 `sshd` 一行的端口应为 `2222`、状态为 `active`，并核对主机覆写与模块占用的来源。外部脚本可运行 `dotm ports get sshd --host lab` 直接读取 `2222`。
+
+若另一台主机的 SSH 客户端也需要这个值，把覆写移至根目录 `ports.rb` 的 `for_host "lab"` 块，再在客户端以 `port(:sshd, host: "lab")` 取值。[跨主机 SSH 配置示例](./examples.md#openssh-modules)
 
 ## 本机主机名匹配与主机绑定
 

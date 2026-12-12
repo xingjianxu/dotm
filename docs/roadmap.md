@@ -53,6 +53,7 @@
 | [#129 内置 package-manager/arch 统一管理 pacman 与 paru 配置](https://github.com/xingjianxu/dotm/issues/129) | [#14](https://github.com/xingjianxu/dotm/issues/14)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
 | [#136 为用户提供 Fish Shell 内置配置模块](https://github.com/xingjianxu/dotm/issues/136) | 无 |
 | [#142 提供统一端口表 DSL、跨主机 ports.rb、内置模块默认联动与 dotm ports 命令](https://github.com/xingjianxu/dotm/issues/142) | 无 |
+| [#149 新增 dotm ports get 命令供外部读取单端口配置值](https://github.com/xingjianxu/dotm/issues/149) | [#142](https://github.com/xingjianxu/dotm/issues/142) |
 
 ## Arch 系统资源
 

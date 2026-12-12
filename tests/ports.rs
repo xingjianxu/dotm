@@ -1,4 +1,6 @@
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -803,15 +805,24 @@ fn explicit_claim_accepts_the_effective_host_override() {
     assert_eq!(result.ports[0].status, PortStatus::Active);
 }
 
-fn ports_cli(root: &Path, options: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_dotm"))
+fn ports_command(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    command
         .arg("ports")
-        .args(options)
         .current_dir(root)
         .env("XDG_CONFIG_HOME", root.join(".config"))
-        .env("XDG_CACHE_HOME", root.join(".cache"))
-        .output()
-        .unwrap()
+        .env("XDG_CACHE_HOME", root.join(".cache"));
+    command
+}
+
+fn ports_cli(root: &Path, options: &[&str]) -> Output {
+    ports_command(root).args(options).output().unwrap()
+}
+
+fn json_line(bytes: &[u8]) -> Value {
+    let line = bytes.strip_suffix(b"\n").unwrap();
+    assert!(!line.contains(&b'\n'));
+    serde_json::from_slice(line).unwrap()
 }
 
 #[test]
@@ -827,6 +838,12 @@ end
     assert_eq!(
         output.stdout,
         b"Host lab:\n  (no ports)\n\nHost other:\n  (no ports)\n"
+    );
+    let output = ports_cli(workspace.path(), &["get", "missing", "--host", "lab"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        output.stderr,
+        b"host \"lab\": port \"missing\" is not defined\n"
     );
 }
 
@@ -898,6 +915,9 @@ port :sshd, fixed: 2222
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.starts_with(&format!("Host {local}:\n")), "{stdout}");
     assert!(stdout.contains("local  1234  defined"), "{stdout}");
+    let output = ports_cli(root, &["get", "local"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"1234\n");
 }
 
 #[test]
@@ -932,9 +952,7 @@ fn ports_cli_json_reports_single_and_multiple_hosts_in_argument_order() {
         let output = ports_cli(root, options);
         assert!(output.status.success(), "{output:?}");
         assert_eq!(output.stderr, b"ruby log\n");
-        assert_eq!(output.stdout.iter().filter(|&&b| b == b'\n').count(), 1);
-        assert!(output.stdout.ends_with(b"\n"));
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = json_line(&output.stdout);
         assert_eq!(
             report,
             json!({"schema_version": 1, "command": "ports", "hosts": hosts})
@@ -980,6 +998,20 @@ fn ports_cli_keeps_evaluating_hosts_after_a_conflict() {
     assert_eq!(report["hosts"][1]["status"], "ok");
     assert_eq!(report["hosts"][1]["exit_code"], 0);
     assert_eq!(report["hosts"][1]["ports"][0]["value"]["port"], 81);
+
+    let text = ports_cli(root, &["get", "first", "--host", "lab"]);
+    assert_eq!(text.status.code(), Some(2));
+    assert!(text.stdout.is_empty());
+    assert_eq!(text.stderr, format!("ruby log\n{diagnostic}\n").as_bytes());
+
+    let output = ports_cli(root, &["get", "first", "--host", "lab", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stderr, b"ruby log\n");
+    assert_eq!(
+        json_line(&output.stdout),
+        json!({"schema_version": 1, "command": "ports get", "host": "lab", "name": "first",
+               "status": "error", "exit_code": 2, "port": null, "errors": [diagnostic]})
+    );
 }
 
 #[test]
@@ -998,7 +1030,7 @@ fn ports_cli_accepts_host_names_starting_with_two_dashes() {
 
 #[test]
 fn ports_cli_rejects_invalid_options_with_its_usage() {
-    let workspace = fixture("", &[]);
+    let workspace = fixture("File.write('evaluated', 'yes')", &[]);
     for options in [
         &["--host"][..],
         &["--host", ""],
@@ -1006,13 +1038,129 @@ fn ports_cli_rejects_invalid_options_with_its_usage() {
         &["--json", "--json"],
         &["--host", "lab", "extra"],
         &["--unknown"],
+        &["get"],
+        &["get", "--host", "lab"],
+        &["get", "sshd", "web", "--host", "lab"],
+        &["get", "sshd", "--host", "lab", "--host", "lab"],
+        &["get", "--json", "--host", "lab", "sshd", "--json"],
+        &["get", "sshd", "--host"],
+        &["get", "sshd", "--host", ""],
+        &["get", "sshd", "--host=lab"],
+        &["get", "", "--host", "lab"],
+        &["get", "sshd", "--unknown", "--host", "lab"],
     ] {
         let output = ports_cli(workspace.path(), options);
         assert_eq!(output.status.code(), Some(2), "{options:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(output.stderr, PORTS_USAGE);
+    }
+    let invalid = OsStr::from_bytes(b"\xff");
+    for args in [
+        [invalid, "--host".as_ref(), "lab".as_ref()],
+        ["sshd".as_ref(), "--host".as_ref(), invalid],
+    ] {
+        let output = ports_command(workspace.path())
+            .arg("get")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, PORTS_USAGE);
+    }
+    assert!(!workspace.path().join("evaluated").exists());
+}
+
+const PORTS_USAGE: &[u8] = b"Usage: dotm ports [--host <name> ...] [--json]\n       dotm ports get <name> [--host <name>] [--json]\n";
+
+#[test]
+fn ports_get_rejects_invalid_names_before_evaluating_ruby() {
+    let workspace = fixture("File.write('evaluated', 'yes')", &[]);
+    for name in [":sshd", "SSHD", "1abc", "a-b", "aé", &"a".repeat(65)] {
+        let output = ports_cli(workspace.path(), &["get", "--json", name, "--host", "lab"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
         assert_eq!(
-            output.stderr,
-            b"Usage: dotm ports [--host <name> ...] [--json]\n"
+            String::from_utf8(output.stderr).unwrap(),
+            format!(
+                "dotm: invalid port name {name:?}; expected 1 to 64 lowercase ASCII letters, digits, or underscores starting with a letter\n"
+            )
+        );
+    }
+    assert!(!workspace.path().join("evaluated").exists());
+}
+
+#[test]
+fn ports_get_prints_effective_values_and_keeps_host_values_literal() {
+    let workspace = fixture(
+        "puts 'evaluated lab'\nport :sshd, claim: 2222\nport :web, default: [8081, 8080]\nport :range, reserve: 15888..15899\nport :unused, 443",
+        &[
+            ("hosts/--json.rb", "port :sshd, 2201"),
+            ("hosts/get.rb", "port :sshd, 2202"),
+        ],
+    );
+    let root = workspace.path();
+    for (name, expected) in [
+        ("sshd", "2222\n"),
+        ("web", "8080,8081\n"),
+        ("range", "15888..15899\n"),
+        ("unused", "443\n"),
+    ] {
+        let output = ports_cli(root, &["get", name, "--host", "lab"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+        assert_eq!(output.stderr, b"evaluated lab\n");
+    }
+    for (host, expected) in [("lab", "2222\n"), ("--json", "2201\n"), ("get", "2202\n")] {
+        let output = ports_cli(root, &["get", "--host", host, "sshd"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+    }
+    let list = ports_cli(root, &["--host", "get"]);
+    assert!(list.status.success(), "{list:?}");
+    assert_eq!(
+        list.stdout,
+        b"Host get:\n  sshd  2202  defined  hosts/get.rb:1\n"
+    );
+    assert!(!root.join(".cache").exists());
+}
+
+#[test]
+fn ports_get_reports_the_entry_or_an_undefined_name() {
+    let workspace = fixture("warn 'ruby log'\nport :sshd, claim: 2222", &[]);
+    let root = workspace.path();
+    let output = ports_cli(root, &["get", "--json", "--host", "lab", "sshd"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stderr, b"ruby log\n");
+    assert_eq!(
+        json_line(&output.stdout),
+        json!({
+            "schema_version": 1, "command": "ports get", "host": "lab", "name": "sshd",
+            "status": "ok", "exit_code": 0, "errors": [],
+            "port": {"name": "sshd", "status": "active", "shared": false,
+                     "value": {"kind": "single", "port": 2222}, "source": {"path": "hosts/lab.rb", "line": 2},
+                     "claims": [{"path": "hosts/lab.rb", "line": 2}]}
+        })
+    );
+
+    let output = ports_cli(root, &["get", "missing", "--host", "lab"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        b"ruby log\nhost \"lab\": port \"missing\" is not defined\n"
+    );
+    for name in ["missing", "a", &format!("a_{}", "9".repeat(62))] {
+        let output = ports_cli(root, &["get", name, "--json", "--host", "lab"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stderr, b"ruby log\n");
+        assert_eq!(
+            json_line(&output.stdout),
+            json!({
+                "schema_version": 1, "command": "ports get", "host": "lab", "name": name,
+                "status": "error", "exit_code": 1, "port": null,
+                "errors": [format!("host \"lab\": port {name:?} is not defined")]
+            })
         );
     }
 }
