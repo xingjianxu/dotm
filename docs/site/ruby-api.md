@@ -9,6 +9,7 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 
 - [核心心智模型与全量速查](#核心心智模型与全量速查)
 - [上下文、作用域与 SSH 地址](#上下文作用域与-ssh-地址)
+- [统一端口表](#ports)
 - [复用与拆分：Feature、Module 与 include_file](#reuse-configuration)
 - [构建期校验](#core-dsl-helpers)
 - [文件、目录、符号链接与 ERB 模板](#文件目录符号链接与-erb-模板)
@@ -18,8 +19,6 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 - [敏感配置与密钥授权](#敏感配置与密钥授权)
 - [优先级与排序修饰符](#优先级与排序修饰符)
 - [常见误区与推荐写法](#常见误区与推荐写法)
-
----
 
 ## 核心心智模型与全量速查 {#核心心智模型与全量速查}
 
@@ -61,6 +60,9 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 上下文 | `scope :system` / `scope :user` | Feature / Module 顶层 | 静态声明配置单元的固有作用域（`:system` 免包裹 `for_system`） |
 | 上下文 | `host_id` / `target_user` / `params` | 只读 | 当前逻辑主机名、目标用户、参数哈希 |
 | SSH | `host(name, ip: nil)` | 仅 `hosts.rb` | 覆盖 SSH 别名连接 IP |
+| 端口 | `port(name)` / `port(name, host: ...)` | 主机 / Feature / Module / ERB / systemd 块 | 查询本机或指定主机的命名端口 |
+| 端口 | `port(name, value)` / `ports` | 主机入口 / `ports.rb` | 单项或批量覆写 |
+| 端口 | `port(name, default: ...)` / `fixed:` / `reserve:` / `claim:` | 主机 / Feature / Module | 登记本机实际占用或保留的端口 |
 | 复用 | `use_feature(name, **args)` | 主机 / Feature | 启用 feature |
 | 复用 | `use_module(name, **args)` | 主机 / Feature / Module 顶层 | 启用 module |
 | 复用 | `param(name, required:, default:, merge:, values:)` | Feature / Module | 声明参数和可选白名单（module 支持 `merge: :by_key`） |
@@ -83,8 +85,6 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 敏感 | `age_recipient(name, admin:, user:, key:, path:)` | 仅主机入口 | 为单条敏感项追加管理员接收方 |
 | 敏感 | `secret(name, scope: nil, format: :raw)` | `:system` / `:user` | 引用加密敏感项，按原始字节或 JSON 字符串填入 |
 | 修饰符 | `default(v)` / `force(v)` / `first(v)` / `last(v)` | 任意 | 属性优先级与 `PATH` 列表排序 |
-
----
 
 ## 上下文、作用域与 SSH 地址 {#上下文作用域与-ssh-地址}
 
@@ -134,7 +134,34 @@ host "lab", ip: "192.0.2.20"
 host "workstation"                # 省略 ip 时完全交给 OpenSSH 配置解析
 ```
 
----
+## 统一端口表 {#ports}
+
+用 `port(:sshd)` 让服务、防火墙和模板读取同一组端口。名称用小写 Symbol，值用 `1..65535` 内的整数或非空整数数组。数组自动去重并升序排列。
+
+```ruby
+# ports.rb
+ports sshd: 22, metrics: 9100
+for_host "build" do
+  port :sshd, 2222
+end
+```
+
+在 `hosts/build.rb` 中，`port(:sshd)` 返回 `2222`。其他主机用 `port(:sshd, host: "build")` 取得同一个仓库值。需要其他主机也知道的端口应写在根目录 `ports.rb`，跨主机查询只看该文件里对应的 `for_host` 和全局值。
+
+主机入口可以逐项覆写，也可以用块批量覆写：
+
+```ruby
+# hosts/lab.rb
+ports do
+  port :sshd, 2200
+  ports metrics: 9200
+end
+use_module "network/sshd"
+```
+
+本机按主机入口、`for_host`、仓库全局、模块默认值的顺序取值。字面量覆写和直接引用模块中的字面量默认值可提前读取。读取后再动态改变同名端口集合，错误会指出首次读取和修改的位置。
+
+编写模块时，用 `port(:api, default: 8080)` 登记可覆写的默认监听，用 `fixed:` 声明固定端口，用 `reserve:` 保留端口或整段范围，用 `claim:` 登记从显式参数解析的实际端口。不同名称占用同号会导致求值失败，只有双方的全部占用声明都标记 `shared: true` 才可共享。保留段不可共享。ERB 和 `systemd` 块中均可只读查询。离线检查所有生效条目可运行 `dotm ports --host lab`。[命令行参考](./cli.md#ports)
 
 <a id="复用配置feature-与拆分文件"></a>
 
@@ -219,8 +246,6 @@ include_file "common/keymaps.rb"
 - 读取的文件自动纳入构建指纹，**不会破坏配置包缓存复用**（请勿手写 `instance_eval(File.read(...))`）。
 - 在拆分出来的 `.rb` 文件中，`source:`、`template(...)` 和 `resource_text(...)` **统一相对该拆分文件所在的目录**解析（上例中均为 `common/`）。
 - 禁止越出工作区根目录的路径以及循环包含。
-
----
 
 ## 构建期校验 {#core-dsl-helpers}
 
@@ -365,7 +390,7 @@ symlink "~/.local/bin/run-backup", to: "backup"
 
 ### `template` 与 `concat`
 
-- `template(name, **locals)` 读取当前资源目录（或拆分文件所在目录）下的 ERB 模板并渲染，结果交给 `file` 的 `content:`。模板中可直接使用 `host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content` 以及传入的局部变量。局部变量名须避开上述保留名及 `binding`。
+- `template(name, **locals)` 读取当前资源目录（或拆分文件所在目录）下的 ERB 模板并渲染，结果交给 `file` 的 `content:`。模板中可直接使用 `host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content` 以及传入的局部变量。局部变量名须避开上述保留名及 `binding`。模板还支持只读端口查询。若调用 `template("vhost.erb", port: 8080)`，`<%= port %>` 取局部值 `8080`，`<%= port(:sshd) %>` 仍查询端口表。
 - `concat(*values)`：安全拼接普通字符串与 `secret(...)` 不透明占位对象，作为 `content:` 的值。
 
 ```ruby
@@ -397,8 +422,6 @@ file "/etc/example.json",
 
 无敏感值时返回普通字符串。值位置可以嵌入 `secret(..., format: :json_string)`，此时返回可直接传给 `file` 的不透明片段。传入 `format: :raw` 或其他不透明对象会在构建时出错。在 ERB 中可用 `<%= json_content(object) %>` 输出。
 
----
-
 ## 软件包与系统账号 {#软件包与系统账号}
 
 ### `packages` 与 `aur_packages`
@@ -423,8 +446,6 @@ account "backup", linger: true
 - `account(name, linger: ...)`：账号不存在时自动创建，已存在时复用并校正显式声明的属性。
 - `linger: true` / `false`（支持 `default(...)` / `force(...)`）用于开启或关闭该账号的 systemd linger；省略时保留现状。
 - 仅在 `for_user` 中引用不存在的账号不会自动创建，必须显式声明 `account`。
-
----
 
 ## `systemd` 与变更动作 {#systemd-与变更动作}
 
@@ -577,8 +598,6 @@ action "reload-nginx",
        command: ["systemctl", "reload", "nginx.service"]
 ```
 
----
-
 ## 环境变量与登录会话 {#环境变量与登录会话}
 
 ### `env` 与 `login_env`
@@ -608,8 +627,6 @@ env "PATH", prepend: [first("/home/alice/.local/bin")], append: "/opt/alice/tool
   - 所有目录项必须是不含冒号的绝对路径。
 - **`login_env(*services)`**：为指定的 Arch 白名单 PAM 服务（如 `"login"`、`"sshd"`、`"sddm"`、`"gdm-password"`、`"lightdm"`）接入登录会话环境，支持变参或数组。必须在主机入口顶层调用（不能写在 `for_user`、feature 或 module 中）。
 - **立即验证**：使用 `dotm env exec -- printenv` 或 `dotm env exec -- <程序> [参数...]` 在已部署环境中直接启动程序。
-
----
 
 ## 敏感配置与密钥授权 {#敏感配置与密钥授权}
 
@@ -656,8 +673,6 @@ file "/etc/example.json",
 
 完整流程、密文路径和换钥步骤见 [敏感配置与密钥管理](./secrets.md)。
 
----
-
 ## 优先级与排序修饰符 {#优先级与排序修饰符}
 
 在合并多处声明时，可用四个自然命名的修饰符微调优先级或 `PATH` 顺序（详见 [核心机制与安全保护](./how-it-works.md#多处声明同一资源合并与优先级规则)）：
@@ -680,8 +695,6 @@ systemd.service "worker.service", scope: :system, enabled: force(true) do
 end
 ```
 
----
-
 ## 常见误区与推荐写法 {#常见误区与推荐写法}
 
 | 误区写法 | 问题原因 | 推荐写法 |
@@ -691,7 +704,5 @@ end
 | `instance_eval(File.read("common/a.rb"))` | 绕过 DSL 读取，静默破坏配置包缓存复用 | `include_file "common/a.rb"` |
 | `systemd.enable default("nginx.service")` | 不能用修饰符包裹资源名 | `systemd.enable "nginx.service", priority: :default` |
 | 只写 `systemd.enable "nginx.service"` 期望改配置自动重启 | `systemd.enable` 只确保自启和运行，不自动重启已有进程 | 配合 `action "reload-nginx", scope: :system, watch: "...", command: ["systemctl", "reload", "nginx.service"]` |
-
----
 
 想看更底层的边界条件与规范定义，可查阅项目规范：[声明与合并](https://github.com/xingjianxu/dotm/blob/master/docs/spec/declarations.md)、[软件包与 systemd](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system-resources.md)、[环境变量](https://github.com/xingjianxu/dotm/blob/master/docs/spec/environment.md)。

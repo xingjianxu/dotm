@@ -14,7 +14,7 @@ use super::{
     read_verified, sha256,
 };
 
-const INDEX_VERSION: u32 = 6;
+const INDEX_VERSION: u32 = 7;
 const BUNDLES_PER_HOST: usize = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -132,7 +132,7 @@ impl Cache {
         finish: impl FnOnce(BuildOutput, Vec<u8>) -> Result<T, BundleError>,
     ) -> Result<T, BundleError> {
         let workspace = fs::canonicalize(workspace)?;
-        let _reader = workspace_reader(&workspace)?;
+        let _reader = lock_workspace_reader(&workspace)?;
         let workspace_id = workspace_id(&workspace);
         {
             let _lock = self.lock()?;
@@ -191,7 +191,7 @@ impl Cache {
         selector: BundleSelector<'_>,
     ) -> Result<Option<LocatedBundle>, BundleError> {
         let workspace = fs::canonicalize(workspace)?;
-        let _reader = workspace_reader(&workspace)?;
+        let _reader = lock_workspace_reader(&workspace)?;
         let workspace_id = workspace_id(&workspace);
         let _lock = self.lock()?;
         let index = self.read_index()?;
@@ -301,8 +301,8 @@ impl Default for Index {
 
 impl Index {
     fn upgrade(mut self) -> Self {
-        if matches!(self.version, 2..=5) {
-            // Old indices lack current directory or built-in resolution evidence.
+        if matches!(self.version, 2..=6) {
+            // Old indices predate directory tracking, built-in resolution, or port validation.
             // Rebuild entries while retaining responsibility for cached files.
             self.pending_prune
                 .extend(self.entries.drain(..).map(|entry| entry.sha256));
@@ -390,9 +390,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-// Import holds the exclusive lock while publishing a batch of companion files.
-// Always take this shared lock before the cache index lock.
-fn workspace_reader(workspace: &Path) -> io::Result<File> {
+/// Hold a shared workspace lock throughout evaluation so import can publish files atomically.
+/// Acquire this lock before taking the cache index lock.
+pub fn lock_workspace_reader(workspace: &Path) -> io::Result<File> {
     let file = File::open(workspace)?;
     file.lock_shared()?;
     Ok(file)

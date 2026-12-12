@@ -19,7 +19,7 @@ use_module "network/sshd",
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `package:` | `String \| nil` | `"openssh"` | 仅接受 `"openssh"` 或 `nil`。传 `nil` 省略包声明，目标机须另行提供 OpenSSH 程序与 `sshd.service`。 |
-| `ports:` | `Integer \| Array<Integer>` | `[22]` | 单个端口或非空端口数组，每项为 `1..65535` 整数；去重并升序输出，最多 **8** 个不同端口。 |
+| `ports:` | `Integer \| Array<Integer>` | 端口表 `:sshd`，默认 `22` | 接受单个端口或非空数组，每项为 `1..65535` 整数。去重并升序输出，最多 **8** 个不同端口，端口表覆写也受此限制。 |
 | `authentication:` | `:public_key \| :certificate` | `:public_key` | 认证模式：`:public_key` 读取各账号 `~/.ssh/authorized_keys`；`:certificate` 仅信任受信 CA 签发的用户证书。 |
 | `trusted_user_ca_keys:` | `String \| Array<String>` | 省略 | 仅 `authentication: :certificate` 时**必填**；接受单条 OpenSSH CA 公钥或非空公钥数组。 |
 | `extra_config:` | `String \| Array<String> \| nil` | `nil` | 受控文本逃生舱。字符串可含换行，数组每项须为单行；允许制表符，拒绝其他控制字符；追加在主配置末尾并参与 `sshd -t -f` 校验。 |
@@ -60,6 +60,8 @@ use_module "network/sshd",
 
 <!-- #region validation -->
 
+- 省略 `ports:` 时，sshd 使用并占用 `:sshd` 的生效端口。显式传入 `ports:` 时按实际监听集合登记 `:sshd`。若与生效覆写或此前读取的集合不同，发起端报错并指出两处来源。其他名称占用相同端口也会触发冲突。
+- 端口表不会解析 `extra_config:` 中的 `Port` 或 `ListenAddress` 指令。在这些指令中添加的监听端口可能绕过整机冲突检查。请优先通过模块的 `ports:` 或主机的 `port :sshd, ...` 指定监听端口。
 - **发起端 CA 公钥校验**：`:certificate` 模式下优先调用发起端 `ssh-keygen -l -f -` 校验每条 CA 公钥；缺少该工具时自动降级为 Core DSL 纯 Ruby 校验，并将当次构建标记为 `reusable: false`。
 - **目标端落盘前校验（`validate:`）**：dotm 将同目录暂存的主配置传入 `/bin/sh -ec` 包装命令。若目标机已有默认的 Ed25519、RSA 或 ECDSA 主机私钥，直接执行 `/usr/bin/sshd -t -f "$1"`；三者均缺失时，在 `mktemp -d` 创建的临时目录生成临时 Ed25519 主机密钥并通过 `-o HostKey=...` 校验，命令退出时清理临时目录，不改动 `/etc/ssh` 下原有主机密钥。校验失败时原文件保持不变且不创建备份。
 - **变更后安全重载（`action "reload-sshd"`）**：监听 `/etc/ssh/sshd_config`（证书模式下同时监听 `/etc/ssh/dotm-user-ca-keys.pub`），内容变更后执行 `/bin/sh -ec '/usr/bin/sshd -t && /usr/bin/systemctl reload sshd.service'`，确保整机语法通过后才重载服务。

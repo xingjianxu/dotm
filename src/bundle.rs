@@ -15,7 +15,10 @@ use crate::packages::{self, Declarations};
 use crate::secrets::workspace::{self as secrets, SecretItem};
 
 mod cache;
-pub use cache::{BuildOutput, BuiltBundle, BundleInfo, BundleSelector, Cache, LocatedBundle};
+pub use cache::{
+    BuildOutput, BuiltBundle, BundleInfo, BundleSelector, Cache, LocatedBundle,
+    lock_workspace_reader,
+};
 
 pub const MAX_BUNDLE_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;

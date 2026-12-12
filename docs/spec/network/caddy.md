@@ -57,6 +57,8 @@ caddy.host "docs.example.com", file_server: "/srv/docs"
 
 <!-- #region validation -->
 
+- 结构化 `hosts:` 与 `caddy.host` 按生效站点地址计算监听端口，跳过值为 `nil` 的撤回项。未写端口时，`http://` 登记 `80`，其他地址登记 `80` 和 `443`。显式指定端口时登记该端口。
+- 使用模块生成的默认 Caddyfile 时，带非 `80` 显式端口的域名（含通配域名）在 `https://` 或省略协议时还会登记 HTTP 重定向端口 `80`。例如 `example.test:8443` 登记 `80` 和 `8443`。纯端口、IP 字面量和 `http://` 地址只登记其显式端口。传入自定义 `caddyfile:` 时不推断额外重定向端口，也不解析自由文本。去重后的端口以 `:caddy` 登记并参与整机冲突检查。
 - 新机器先在独立步骤安装所选包，再接管主文件。可先单独应用 `packages "caddy"` 或 `aur_packages "caddy-cloudflare"`。切换互斥包时，显式用包管理器迁移并重启服务，使运行进程加载新二进制。
 - 发起端检查结构化参数并复用构建缓存。普通的 `plan` 不执行 Caddy 校验。目标端通过临时 systemd 服务，采用服务的身份、文件系统限制及 XDG 路径对同目录的暂存文件执行 `caddy validate --adapter caddyfile`。校验会初始化配置引用的模块，需要独占资源的插件可能要求先停止现有进程。
 - 通过校验后再备份并发布。保留当前管理端点的配置可直接通过现有服务热重载。官方包默认使用 `unix//run/caddy/admin.socket`。AUR 包及 `package: nil` 的生成配置使用 `unix//var/lib/caddy/admin.socket`，接管已在默认 TCP 端点运行的 AUR 服务时选 `:restart`。传入完整 Caddyfile 时可在其中沿用当前端点，或使用 `:restart` 切换。

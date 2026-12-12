@@ -58,8 +58,6 @@ theme=dark
 
 再运行一次 `dotm plan` 会提示无变更；把 `theme: "dark"` 改成 `"light"` 后不提交 Git 直接跑 `dotm plan`，就能立即看到差异。
 
----
-
 ## 场景 2：整目录部署 Neovim 配置并单独收紧私密文件权限
 
 像 `~/.config/nvim` 这样文件很多的配置目录，不需要逐个写 `file` 声明，直接用带 `source:` 的 `directory` 一次托管整棵树：
@@ -85,8 +83,6 @@ dotm import '~/.config/nvim' features/editor/feature.rb --user alice --exclude .
 ```
 
 详见 [导入现有配置](./import.md#导入整棵目录)。
-
----
 
 ## 场景 3：同一套配置通过 SSH 部署到多台 Arch 主机
 
@@ -119,8 +115,6 @@ dotm apply --host lab --sudo
 dotm plan --host lab --host workstation --sudo
 dotm apply --host lab --host workstation --sudo
 ```
-
----
 
 ## 场景 4：安装软件 + 配置服务 + 改配置后自动重载
 
@@ -162,8 +156,6 @@ use_feature "editor", theme: "dark"
 use_feature "nginx"
 ```
 
----
-
 ## 场景 5：管理环境变量、`PATH` 与登录会话
 
 希望系统有一个默认编辑器 `vim`、所有用户共享 `/opt/lab/bin`，同时让 `alice` 自己的编辑器覆盖为 `nvim` 并把 `~/.local/bin` 放到 `PATH` 最前面：
@@ -189,8 +181,6 @@ env "PATH", prepend: [first("/home/alice/.local/bin")], append: "/opt/alice/tool
 ```bash
 dotm env exec -- printenv EDITOR PATH
 ```
-
----
 
 ## 场景 6：新建专用账号并运行 systemd 定时任务
 
@@ -296,31 +286,49 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 ## 场景 8：配置 OpenSSH 客户端和服务端 {#openssh-modules}
 
-在工作站配置 Alice 的默认身份和远程主机别名。
+让工作站通过 `2222` 连接构建机。先把供其他主机查询的端口写在仓库根目录：
+
+```ruby
+# ports.rb
+for_host "build" do
+  port :sshd, 2222
+end
+```
+
+工作站用构建机的逻辑名称查询端口，生成 Alice 的 SSH 别名配置。
 
 ```ruby
 # hosts/workstation.rb
 default_user "alice"
 use_module "network/ssh",
   identity_file: "~/.ssh/id_ed25519",
-  hosts: {build: {hostname: "build.example.org", user: "alice", port: 2222}},
+  hosts: {build: {hostname: "build.example.org", user: "alice", port: port(:sshd, host: "build")}},
   extra_config: ["Host *", "  ServerAliveInterval 60"]
 ```
 
 应用后用 `ssh build` 连接。若主机要使用单独的私钥，可在对应主机的配置中加 `identity_file:`。需要随包部署默认私钥时，先为目标用户设置 [age 敏感项](./secrets.md)，再把名称传给 `identity_secret:`。
 
-在服务器为 Alice 配置入站公钥，并声明 SSH 监听端口。
+迁移期间，构建机仍需接受旧端口 `22` 上的连接。在主机入口覆写本机监听集合，让防火墙和 sshd 同时启用新旧端口。把 Alice 的公钥放在 `hosts/build/keys/ssh/alice.pub`。
 
 ```ruby
 # hosts/build.rb
 default_user "alice"
-use_module "network/ssh", authorized_keys: File.read("keys/ssh/alice.pub").strip
-use_module "network/sshd", ports: [22, 2222], extra_config: "ClientAliveInterval 60"
+ports sshd: [22, 2222]
+use_module "network/nftables", role: :host,
+  allow_input: {ssh: {protocol: :tcp, ports: port(:sshd)}}
+use_module "network/ssh", authorized_keys: resource_text("keys/ssh/alice.pub").strip
+use_module "network/sshd", extra_config: "ClientAliveInterval 60"
 ```
 
-`ssh` 和 `sshd` 默认声明安装 `openssh`，目标机已提供所需程序时可传 `package: nil`。省略 `authorized_keys:` 时不声明授权文件，传 `[]` 接管并清空，传单条或多条公钥时管理完整文件。系统级 `sshd` 可直接在 `default_user` 下调用，主配置通过 `sshd -t -f` 校验后才会替换。首次安装且没有默认主机密钥时，校验只使用退出后会清理的临时密钥。添加端口后，从新会话确认登录，再移除旧端口。
+```bash
+dotm ports --host build --host workstation
+```
 
-要切换到 CA 签发的用户证书，在 `sshd` 的调用中加 `authentication: :certificate, trusted_user_ca_keys: File.read("keys/ssh/user-ca.pub").strip`。先准备 principal 为登录账号名的证书，并保留已有会话，用新连接验证后再退出。完整参数与行为见 [`network/ssh`](./builtin/modules/network/ssh.md)、[`network/sshd`](./builtin/modules/network/sshd.md) 与 [内置配置单元总览](./builtin/index.md)。
+`build` 下的 `sshd` 应为 `22,2222`、状态为 `active`。工作站跨主机查询只读 `ports.rb` 中的 `2222`，不会占用工作站的监听端口。验证新连接后，删除 `hosts/build.rb` 中的 `ports sshd: [22, 2222]`，再次查表应只剩 `2222`，防火墙和 sshd 会一同更新。
+
+`ssh` 和 `sshd` 默认声明安装 `openssh`，目标机已提供所需程序时可传 `package: nil`。省略 `authorized_keys:` 时不声明授权文件，传 `[]` 接管并清空，传单条或多条公钥时管理完整文件。系统级 `sshd` 可直接在 `default_user` 下调用，主配置通过 `sshd -t -f` 校验后才会替换。首次安装且没有默认主机密钥时，校验只使用退出后会清理的临时密钥。
+
+要切换到 CA 签发的用户证书，在 `sshd` 的调用中加 `authentication: :certificate, trusted_user_ca_keys: resource_text("keys/ssh/user-ca.pub").strip`。先准备 principal 为登录账号名的证书，并保留已有会话，用新连接验证后再退出。完整参数与行为见 [`network/ssh`](./builtin/modules/network/ssh.md)、[`network/sshd`](./builtin/modules/network/sshd.md) 与 [内置配置单元总览](./builtin/index.md)。
 
 ## 场景 9：部署 Xray 服务端、客户端与网关透明代理 {#xray-module}
 

@@ -62,6 +62,60 @@ fn module(root: &Path, options: &str) -> Vec<Declaration> {
 }
 
 #[test]
+fn reserves_rpc_and_claims_only_local_listener_ports() {
+    use dotm::build::{PortStatus, PortValue};
+    let root = TempDir::new().unwrap();
+    for (options, listener) in [
+        ("peers: 'tcp://peer.test:11010'", None),
+        (
+            "listeners: ['tcp://0.0.0.0:11010', 'udp://[::]:11010']",
+            Some(PortValue::Single { port: 11010 }),
+        ),
+        (
+            "listeners: ['udp://[::1]:22020', 'tcp://127.0.0.1:11010']",
+            Some(PortValue::List {
+                ports: vec![11010, 22020],
+            }),
+        ),
+    ] {
+        put(
+            root.path(),
+            HOST,
+            format!("use_module 'network/easytier', {REQUIRED}, {options}"),
+        );
+        let result = evaluate(root.path(), "lab").unwrap();
+        assert!(result.inputs.reusable);
+        assert_eq!(result.ports.len(), 1 + usize::from(listener.is_some()));
+        let rpc = result.ports.last().unwrap();
+        assert_eq!(rpc.name, "easytier_rpc");
+        assert_eq!(rpc.status, PortStatus::Reserved);
+        assert_eq!(
+            rpc.value,
+            PortValue::Range {
+                start: 15888,
+                end: 15899
+            }
+        );
+        if let Some(value) = listener {
+            assert_eq!(result.ports[0].name, "easytier");
+            assert_eq!(result.ports[0].value, value);
+            assert_eq!(result.ports[0].status, PortStatus::Active);
+        }
+    }
+    put(root.path(), "ports.rb", "port :easytier, 11011");
+    put(
+        root.path(),
+        HOST,
+        format!("use_module 'network/easytier', {REQUIRED}, listeners: 'tcp://[::]:11010'"),
+    );
+    let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+    assert!(
+        error.contains(":easytier claim and override conflict"),
+        "{error}"
+    );
+}
+
+#[test]
 fn module_uses_official_package_sensitive_config_and_restricted_service() {
     let root = TempDir::new().unwrap();
     let declarations = module(root.path(), "peers: 'tcp://example.com:11010'");

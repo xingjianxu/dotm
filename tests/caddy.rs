@@ -42,6 +42,115 @@ fn config(bundle: &VerifiedBundle) -> &str {
 }
 
 #[test]
+fn claims_ports_from_active_structured_site_addresses() {
+    use dotm::build::PortValue;
+    let dir = TempDir::new().unwrap();
+    for (sites, expected) in [
+        ("'gone.test' => nil", None),
+        (
+            "'http://example.test' => { body: 'respond ok' }, 'gone.test:8080' => nil",
+            Some(PortValue::Single { port: 80 }),
+        ),
+        (
+            "'https://[::1]:8443' => { body: 'respond ok' }, ':8443' => { body: 'respond ok' }",
+            Some(PortValue::Single { port: 8443 }),
+        ),
+        (
+            "'example.test' => {reverse_proxy: '127.0.0.1:3000'}, 'http://local.test:8080' => { body: 'respond ok' }",
+            Some(PortValue::List {
+                ports: vec![80, 443, 8080],
+            }),
+        ),
+        (
+            "'https://[::1]' => { body: 'respond ok' }",
+            Some(PortValue::List {
+                ports: vec![80, 443],
+            }),
+        ),
+    ] {
+        put(
+            dir.path(),
+            "hosts/lab.rb",
+            &format!("use_module 'network/caddy', hosts: {{ {sites} }}"),
+        );
+        let result = evaluate(dir.path(), "lab").unwrap();
+        assert!(result.inputs.reusable);
+        assert_eq!(
+            result.ports.len(),
+            usize::from(expected.is_some()),
+            "{sites}"
+        );
+        if let Some(value) = expected {
+            assert_eq!(result.ports[0].name, "caddy");
+            assert_eq!(result.ports[0].value, value);
+        }
+    }
+    put(dir.path(), "ports.rb", "port :caddy, 8443");
+    put(
+        dir.path(),
+        "hosts/lab.rb",
+        "caddy.host ':8080', body: 'respond ok'",
+    );
+    let error = evaluate(dir.path(), "lab").unwrap_err().to_string();
+    assert!(
+        error.contains(":caddy claim and override conflict"),
+        "{error}"
+    );
+}
+
+#[test]
+fn claims_http_redirects_for_dns_sites_with_explicit_ports_in_generated_config() {
+    use dotm::build::PortValue;
+    let dir = TempDir::new().unwrap();
+    for (address, caddyfile, expected) in [
+        ("https://example.test:8443", "nil", vec![80, 8443]),
+        ("example.test:8443", "nil", vec![80, 8443]),
+        ("*.example.test:8443", "nil", vec![80, 8443]),
+        ("example.test:80", "nil", vec![80]),
+        (":8443", "nil", vec![8443]),
+        ("http://example.test:8080", "nil", vec![8080]),
+        ("https://127.0.0.1:8443", "nil", vec![8443]),
+        ("[::1]:8443", "nil", vec![8443]),
+        (
+            "https://example.test:8443",
+            r#""{\n auto_https disable_redirects\n}""#,
+            vec![8443],
+        ),
+    ] {
+        put(
+            dir.path(),
+            "hosts/lab.rb",
+            &format!(
+                "use_module 'network/caddy', caddyfile: {caddyfile}\ncaddy.host '{address}', body: 'respond ok'"
+            ),
+        );
+        let result = evaluate(dir.path(), "lab").unwrap();
+        let expected = match expected.as_slice() {
+            [port] => PortValue::Single { port: *port },
+            _ => PortValue::List { ports: expected },
+        };
+        assert!(result.inputs.reusable);
+        assert_eq!(result.ports.len(), 1);
+        assert_eq!(result.ports[0].name, "caddy");
+        assert_eq!(result.ports[0].value, expected, "{address} / {caddyfile}");
+    }
+
+    put(
+        dir.path(),
+        "hosts/lab.rb",
+        "port :app, fixed: 80\ncaddy.host 'https://example.test:8443', body: 'respond ok'",
+    );
+    let error = evaluate(dir.path(), "lab").unwrap_err().to_string();
+    for detail in [
+        "port 80 conflict",
+        ":app at hosts/lab.rb:1",
+        ":caddy at builtin/",
+    ] {
+        assert!(error.contains(detail), "{error}");
+    }
+}
+
+#[test]
 fn site_shortcuts_merge_with_native_config_and_use_the_packaged_unit() {
     let dir = TempDir::new().unwrap();
     let root = dir.path();
