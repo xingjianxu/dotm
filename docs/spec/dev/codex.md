@@ -27,6 +27,8 @@ end
 
 ### 访问级别
 
+这些值设置交互式 CLI 的默认权限。非交互式 `codex exec` 不会弹出人工审批提示，实际可执行的操作仍受沙箱和管理策略约束。
+
 | `access:` | `sandbox_mode` | `approval_policy` | 运行效果 |
 | --- | --- | --- | --- |
 | `:full` | `danger-full-access` | `never` | 命令可以使用目标账号已有的文件系统和网络权限，无须交互批准。 |
@@ -75,7 +77,7 @@ end
 - 目标端校验候选主配置时，结合 `/etc/codex/requirements.toml`、现有用户配置和 `/etc/codex/config.toml` 核对凭据存储方式。接管会改变实际存储方式时，保留原文件并提示迁移。没有 ChatGPT 声明时沿用系统或原生默认设置，导入 ChatGPT 登录时要求有效存储方式为 `file`。
 - 目标端把候选主配置或 profile 放入临时私有的 `CODEX_HOME`，用 `/usr/bin/codex features list` 离线校验。失败时保留该文件原内容，本次不给该文件创建覆盖备份。新启动的 Codex 进程读取已发布的配置。
 - API key 必须是一行非空的可打印 ASCII 字符，不含空格，末尾可带一个 LF 或 CRLF。非法内容在发布密钥文件前被拒绝。
-- ChatGPT 初始登录须来自 Codex 文件存储，使用 `chatgpt` 登录模式，`tokens` 对象包含非空字符串 `id_token`、`access_token` 和 `refresh_token`。兼容由这些字段推断登录模式的旧版文件，拒绝混入 API key 的缓存。目标端检查 JSON 结构，并在私有目录中用真实 CLI 的 `login status` 检查登录类型。检查通过表示 CLI 可以读取本地凭据，账户仍可使用哪些模型由服务端决定。
+- ChatGPT 初始登录须来自 Codex 文件存储，使用 `chatgpt` 登录模式，带有 `last_refresh` 时间戳，且 `tokens` 对象包含非空字符串 `id_token`、`access_token` 和 `refresh_token`。兼容由这些字段推断登录模式的旧版文件，拒绝混入 API key 的缓存。目标端检查 JSON 结构，并在私有目录中用真实 CLI 的 `login status` 校验该文件。检查通过表示 CLI 可以读取本地凭据，账户仍可使用哪些模型由服务端决定。
 - 首次导入由目标用户执行。发现已有兼容的 ChatGPT 登录时，保留该文件并记录初始化。检测到不兼容的凭据存储或登录类型时，停止并提示迁移。初始化完成后更新 seed 或重新应用均保留当前登录状态，包括退出后缺失的 `auth.json`。
 - API key、seed 及原生登录缓存仅在目标端以明文使用。敏感资源的预览和校验错误隐藏内容，初始化诊断不输出 token。选用 `package: nil` 时，目标机仍需提供兼容的 `/usr/bin/codex` 和 Python 3.11 或更新版本。
 

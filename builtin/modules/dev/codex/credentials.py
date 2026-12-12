@@ -42,8 +42,13 @@ def managed_chatgpt(path):
     with path.open("rb") as source:
         auth = json.load(source)
     # Earlier Codex versions inferred the login mode from the saved tokens.
-    if not isinstance(auth, dict) or auth.get("auth_mode", "chatgpt") != "chatgpt" or auth.get("OPENAI_API_KEY"):
+    if (not isinstance(auth, dict) or auth.get("auth_mode", "chatgpt") != "chatgpt"
+            or auth.get("OPENAI_API_KEY") is not None):
         raise MigrationError("Expected a ChatGPT login. Migrate the Codex login first.")
+    # Codex's login status can recognize a file without this timestamp, but its
+    # token loader needs it to supply a bearer for the first actual request.
+    if not isinstance(auth.get("last_refresh"), str) or not auth["last_refresh"].strip():
+        raise MigrationError("ChatGPT login is missing its last_refresh timestamp.")
     tokens = auth.get("tokens")
     if not isinstance(tokens, dict) or not all(
         isinstance(tokens.get(key), str) and tokens[key].strip()
@@ -74,10 +79,11 @@ def check_with_codex(candidate, is_auth):
         args = ["login", "status"] if is_auth else ["features", "list"]
         result = subprocess.run(
             ["/usr/bin/codex", *args], cwd=home,
-            env={"HOME": tmp, "CODEX_HOME": tmp, "PATH": "/usr/bin:/bin"},
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"HOME": tmp, "CODEX_HOME": tmp, "PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if is_auth else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
         )
-    if result.returncode:
+    if result.returncode or (is_auth and b"Logged in using ChatGPT" not in result.stdout.splitlines()):
         raise MigrationError(f"Codex rejected the candidate {filename}.")
 
 
