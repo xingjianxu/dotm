@@ -942,7 +942,7 @@ fn could_be_user_path(path: &Path) -> bool {
         parent.ends_with("systemd/user")
             || parent.ends_with("environment.d")
             || parent.ends_with("user-tmpfiles.d")
-            || parent.ends_with("dotm/environment/units")
+            || parent.ends_with(environment::UNIT_VALUES_SUBDIR)
             || parent
                 .parent()
                 .is_some_and(|path| path.ends_with("systemd/user"))
@@ -953,12 +953,7 @@ fn affects(manager: &Manager, path: &Path) -> bool {
     if path == Path::new(environment::SYSTEM_ENVIRONMENT) {
         return manager.user.is_some();
     }
-    let values_dir = if manager.user.is_some() {
-        manager.config_home().join("dotm/environment/units")
-    } else {
-        PathBuf::from("/etc/dotm/environment/units")
-    };
-    if path.parent() == Some(values_dir.as_path()) {
+    if path.parent() == Some(manager.unit_values_dir().as_path()) {
         return true;
     }
 
