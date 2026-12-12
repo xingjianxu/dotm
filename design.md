@@ -20,6 +20,7 @@
 | `dev/gh` 内置模块 | [GitHub CLI 登录与配置](docs/spec/dev/gh.md) |
 | `dev/git` 内置模块 | [Git 用户配置](docs/spec/dev/git.md) |
 | `network/caddy` 内置模块 | [Caddy 站点与插件包](docs/spec/network/caddy.md) |
+| `network/ddns-go` 内置模块 | [Cloudflare 动态 DNS](docs/spec/network/ddns-go.md) |
 | `network/dnsmasq` 内置模块 | [本机 DNS、双栈地址池与路由通告](docs/spec/network/dnsmasq.md) |
 | `network/easytier` 内置模块 | [EasyTier 私有组网](docs/spec/network/easytier.md) |
 | `network/fail2ban` 内置模块 | [Fail2Ban SSH 封禁](docs/spec/network/fail2ban.md) |
