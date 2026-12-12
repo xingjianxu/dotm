@@ -242,6 +242,14 @@ for_user "dotm_shell_other" do
 end
 RUBY
 for role in a b; do
+    record 0 "$role-release-plan" dotm_target "$role" plan
+    jq -e '
+        .hosts[0].login_shells |
+        any(.name == "dotm_shell_default" and .operation == "release" and
+            .before == "/usr/bin/fish" and .after == "/usr/bin/fish") and
+        any(.name == "dotm_shell_other" and .operation == "set" and
+            .before == "/usr/bin/bash" and .after == "/usr/bin/fish")
+    ' "$out/$role-release-plan.stdout" >/dev/null
     record 0 "$role-release" dotm_target "$role" apply
     record 0 "$role-module-false-kept" account_shell "$role" dotm_shell_default /usr/bin/fish
     record 0 "$role-other-tracked" account_shell "$role" dotm_shell_other /usr/bin/fish
