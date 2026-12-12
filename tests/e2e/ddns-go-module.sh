@@ -191,7 +191,7 @@ sha256sum /etc/dotm/ddns-go.json
 GUEST
 record 0 b-build on_a 'dotm build --host lab'
 record 0 b-plan on_a 'dotm plan --host lab --sudo --json'
-jq -e '.hosts[0].packages.aur == [] and .hosts[0].packages.official == []' "$out/b-plan.stdout" >/dev/null
+jq -e '.hosts[0].packages == null' "$out/b-plan.stdout" >/dev/null
 record 1 b-blocked-first on_a 'dotm apply --host lab --sudo --json'
 record 0 b-existing-retained root_guest b 'bash -ec "test ! -e /etc/dotm/ddns-go.json.bak && sha256sum /etc/dotm/ddns-go.json"'
 cmp "$out/b-existing.stdout" "$out/b-existing-retained.stdout"
@@ -248,7 +248,10 @@ record 0 b-interface root_guest b 'bash -ec "ip link add ddns-fixture type dummy
 on_a 'sed -i "s/ipv4: {domains: \"fixture.example.net\"}/ipv4: {domains: \"fixture.example.net\", urls: \"https:\/\/api.ipify.org\/changed\"}/; s/ipv6: {domains: \"fixture.example.net\"}/ipv6: {domains: \"fixture.example.net\", interface: \"ddns-fixture\"}/" hosts/lab.rb'
 record 0 b-changed on_a 'dotm apply --host lab --sudo --json'
 record 0 b-restarted running b
-! cmp -s "$out/b-running.stdout" "$out/b-restarted.stdout"
+if cmp -s "$out/b-running.stdout" "$out/b-restarted.stdout"; then
+    echo 'ddns-go did not restart after the configuration changed' >&2
+    exit 1
+fi
 record 0 b-update-records await_writes b PUT 192.0.2.42 2001:db8::42
 record 0 b-config root_guest b 'sha256sum /etc/dotm/ddns-go.json /etc/dotm/ddns-go.json.bak'
 printf 'invalid-%s\nsecond-line\n' "$token" |
