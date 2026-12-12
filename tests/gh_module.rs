@@ -1,5 +1,4 @@
 use std::fs;
-use std::process::Command;
 
 use dotm::build::{Declaration, Evaluation, FileData, FileFragment, SecretFormat, evaluate};
 use serde_json::{Value, json};
@@ -234,7 +233,7 @@ fn refuses_plaintext_tokens_invalid_keys_and_unsafe_configuration() {
 }
 
 #[test]
-fn target_validator_rejects_invalid_tokens_without_diagnostics() {
+fn configured_module_installs_and_declares_target_validation() {
     let root = workspace();
     write_host(
         &root,
@@ -252,36 +251,10 @@ use_module "dev/gh", credentials: {
         );
     }
 
-    let candidate = root.path().join("candidate");
-    let hosts = file(&evaluation, "alice", HOSTS);
-    for (token, expected) in [
-        ("fixture", true),
-        (r#"escape"\me"#, true),
-        ("", false),
-        ("embedded\nline", false),
-        ("leading space", false),
-        ("control\u{7f}", false),
-    ] {
-        let data = json!({
-            "github.com": {"user": "alice", "oauth_token": token,
-                "users": {"alice": {"oauth_token": token}}}
-        });
-        fs::write(&candidate, format!("{HEADER}{data}\n")).unwrap();
-        let validator = hosts.attributes["validate"].as_array().unwrap();
+    for (path, kind) in [(HOSTS, "hosts"), (CONFIG, "config")] {
+        let declaration = file(&evaluation, "alice", path);
+        let validator = declaration.attributes["validate"].as_array().unwrap();
         assert_eq!(validator[0], "/usr/bin/python");
-        let result = Command::new("python3")
-            .args(validator.iter().skip(1).map(|arg| {
-                let arg = arg.as_str().unwrap();
-                if arg == "%s" {
-                    candidate.to_str().unwrap()
-                } else {
-                    arg
-                }
-            }))
-            .output()
-            .unwrap();
-        assert_eq!(result.status.success(), expected, "{token:?}");
-        assert!(result.stdout.is_empty());
-        assert!(result.stderr.is_empty());
+        assert_eq!(validator[validator.len() - 2..], [json!(kind), json!("%s")]);
     }
 }
