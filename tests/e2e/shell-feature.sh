@@ -172,6 +172,7 @@ sudo -n bash -c '
     dir=$1
     [[ $(stat -c "%a:%U" "$dir/conf.d/50-dotm.fish") == 600:dotm_shell_default ]]
     head -1 "$dir/conf.d/50-dotm.fish" | grep -Fx "# Managed by dotm (builtin/shell/fish)"
+    [[ $(stat -c "%a:%U" "$dir/conf.d/50-dotm.fish.bak") == 600:dotm_shell_default ]]
     grep -Fx "set -gx DOTM_ORIGINAL retained" "$dir/conf.d/50-dotm.fish.bak"
     grep -Fx "set -gx DOTM_LOCAL retained" "$dir/conf.d/local.fish"
     grep -Fx "set -gx DOTM_USER retained" "$dir/config.fish"
@@ -275,7 +276,9 @@ for user in dotm_shell_default dotm_shell_other; do
 done
 dir=/home/dotm_shell_default/.config/fish
 sudo -n mv -- "$dir/conf.d/50-dotm.fish.bak" "$dir/conf.d/50-dotm.fish"
-[[ $(sudo -n stat -c '%a:%U' "$dir/conf.d/50-dotm.fish") == 640:dotm_shell_default ]]
+sudo -n chown dotm_shell_default:dotm_shell_default "$dir/conf.d/50-dotm.fish"
+sudo -n chmod 0640 "$dir/conf.d/50-dotm.fish"
+[[ $(sudo -n stat -c '%a:%U:%G' "$dir/conf.d/50-dotm.fish") == 640:dotm_shell_default:dotm_shell_default ]]
 sudo -n runuser -l dotm_shell_default -c '
     test "$DOTM_ORIGINAL:$DOTM_LOCAL:$DOTM_USER" = retained:retained:retained
     and not set -q DOTM_SHELL_CONFIG
