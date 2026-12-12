@@ -14,6 +14,9 @@ link() {
     ip -n "dm-$peer" link set eth0 up
     ip -n "dm-$peer" addr add "$subnet.2/24" dev eth0
 }
+# A router must not configure its own advertised prefixes as client addresses.
+ip netns exec dm-router sysctl -q -w net.ipv6.conf.all.forwarding=1
+ip netns exec dm-router sysctl -q -w net.ipv6.conf.default.accept_ra=0
 link left 10.143.1
 link right 10.143.2
 link upstream 10.143.3
