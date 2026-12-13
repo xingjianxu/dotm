@@ -41,11 +41,13 @@ const SYSTEMD_UNIT_REFUSE_IF_ACTIVE_CAPABILITY: &str = "systemd_unit_refuse_if_a
 const SYSTEMD_UNIT_TYPES_CAPABILITY: &str = "systemd_unit_types";
 const ENV_CAPABILITY: &str = "env";
 const ENV_USER_HOME_CAPABILITY: &str = "env_user_home";
+const FILE_HIDDEN_BACKUP_CAPABILITY: &str = "file_hidden_backup";
 const FILE_VALIDATE_CAPABILITY: &str = "file_validate";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const LOGIN_SHELL_CAPABILITY: &str = "login_shell";
 const PACKAGES_CAPABILITY: &str = "packages";
 const SECRET_FORMAT_CAPABILITY: &str = "secret_format";
+const NM_PSK_CAPABILITY: &str = "secret_format_nm_psk";
 const TOML_STRING_CAPABILITY: &str = "secret_format_toml_string";
 const URL_USERINFO_CAPABILITY: &str = "secret_format_url_userinfo";
 
@@ -146,6 +148,12 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
         declarations
             .iter()
             .any(|declaration| {
+                declaration.kind == "file" && declaration.attributes.contains_key("backup")
+            })
+            .then_some(FILE_HIDDEN_BACKUP_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| {
                 declaration.kind == "file" && declaration.attributes.contains_key("validate")
             })
             .then_some(FILE_VALIDATE_CAPABILITY),
@@ -157,6 +165,7 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
             .then_some(MODULE_CAPABILITY),
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
         uses_secret_format(SecretFormat::JsonString).then_some(SECRET_FORMAT_CAPABILITY),
+        uses_secret_format(SecretFormat::NmPsk).then_some(NM_PSK_CAPABILITY),
         uses_secret_format(SecretFormat::TomlString).then_some(TOML_STRING_CAPABILITY),
         uses_secret_format(SecretFormat::UrlUserinfo).then_some(URL_USERINFO_CAPABILITY),
         declarations

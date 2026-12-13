@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read};
@@ -185,6 +185,7 @@ pub struct DesiredResource {
     pub uid: Option<u32>,
     pub gid: Option<u32>,
     pub validate: Option<Vec<String>>,
+    pub(crate) hidden_backup: bool,
     pub sources: BTreeMap<&'static str, Vec<Source>>,
 }
 
@@ -637,10 +638,10 @@ fn compare(
         // A later application would have to read this file before replacing it.
         open_regular(current_path())?;
     }
+    let sensitive = resource.kind.is_sensitive() || prior_recipients.is_some();
+    // A hidden backup can contain credentials from an unmanaged file.
     match &resource.kind {
-        kind if (kind.is_sensitive() || prior_recipients.is_some())
-            && kind.file_contents().is_some() =>
-        {
+        kind if (sensitive || resource.hidden_backup) && kind.file_contents().is_some() => {
             let after = kind.file_contents().expect("file contents known");
             let same = existing == Some(ResourceKind::File)
                 && sensitive::matches_bytes(open_regular(current_path())?, after)?;
@@ -652,7 +653,11 @@ fn compare(
                     } else {
                         Value::Null
                     },
-                    after: json!("redacted"),
+                    after: if sensitive {
+                        json!("redacted")
+                    } else {
+                        content_preview(after)
+                    },
                 });
                 backup_required = unmanaged_file;
             }
@@ -779,6 +784,7 @@ fn compare(
                 path,
                 &descriptor_path(observed.parent.as_ref().unwrap()),
                 declared,
+                resource.hidden_backup,
             )
         })
         .transpose()?;
@@ -864,8 +870,9 @@ fn first_backup_path(
     path: &Path,
     parent: &Path,
     declared: &BTreeSet<PathBuf>,
+    hidden: bool,
 ) -> io::Result<PathBuf> {
-    for candidate in backup_candidates(path, declared) {
+    for candidate in backup_candidates(path, declared, hidden) {
         match fs::symlink_metadata(parent.join(candidate.file_name().unwrap())) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(candidate),
@@ -878,16 +885,19 @@ fn first_backup_path(
 pub(crate) fn backup_candidates<'a>(
     path: &'a Path,
     declared: &'a BTreeSet<PathBuf>,
+    hidden: bool,
 ) -> impl Iterator<Item = PathBuf> + 'a {
+    let mut base = OsString::from(if hidden { "." } else { "" });
+    base.push(path.file_name().expect("backup path has a file name"));
     (0..)
         .map(move |index| {
-            let mut name = path.as_os_str().to_owned();
+            let mut name = base.clone();
             if index == 0 {
                 name.push(".bak");
             } else {
                 name.push(format!(".bak.{index}"));
             }
-            PathBuf::from(name)
+            path.with_file_name(name)
         })
         .filter(move |candidate| {
             // A declared descendant can also need this name as an implicit directory.

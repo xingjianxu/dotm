@@ -237,6 +237,7 @@ pub enum SecretFormat {
     JsonString,
     TomlString,
     UrlUserinfo,
+    NmPsk,
 }
 
 impl SecretFormat {

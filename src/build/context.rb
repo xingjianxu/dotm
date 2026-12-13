@@ -477,8 +477,8 @@ module Dotm
 
     def secret(name, scope: nil, format: :raw)
       _resolved_scope, target_account = resolve_scope(scope, "secret #{name.inspect}")
-      unless [:raw, :json_string, :toml_string, :url_userinfo].include?(format)
-        raise EvaluationError, "secret #{name.inspect}: format must be :raw, :json_string, :toml_string or :url_userinfo"
+      unless [:raw, :json_string, :toml_string, :url_userinfo, :nm_psk].include?(format)
+        raise EvaluationError, "secret #{name.inspect}: format must be :raw, :json_string, :toml_string, :url_userinfo or :nm_psk"
       end
       item = secret_item(name, target_account)
       part = {kind: "secret", item: item, source: source_location}
@@ -501,7 +501,7 @@ module Dotm
       @evaluation.mark_non_reusable!
     end
 
-    def file(path, source: UNSET, content: UNSET, mode: UNSET, owner: UNSET, group: UNSET, validate: UNSET)
+    def file(path, source: UNSET, content: UNSET, mode: UNSET, owner: UNSET, group: UNSET, validate: UNSET, backup: UNSET)
       if !source.equal?(UNSET) && !content.equal?(UNSET)
         raise EvaluationError, "file accepts only one of source and content"
       end
@@ -512,6 +512,13 @@ module Dotm
       attributes[:owner] = validate_identity_attribute(owner, "file owner") unless UNSET.equal?(owner)
       attributes[:group] = validate_identity_attribute(group, "file group") unless UNSET.equal?(group)
       attributes[:validate] = validate_command_attribute(validate, "file validate") unless UNSET.equal?(validate)
+      unless UNSET.equal?(backup)
+        style, = priority_value(backup)
+        unless nil.equal?(style) || :hidden.equal?(style)
+          raise EvaluationError, "file backup must be :hidden or nil"
+        end
+        attributes[:backup] = backup
+      end
       body = if !source.equal?(UNSET)
         resource, priority = priority_value(source)
         resource = @evaluation.resource_path(source_directory, resource)

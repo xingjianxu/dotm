@@ -212,6 +212,7 @@ fn publish(
             gid: Some(gid),
             user: user.cloned(),
             validate: None,
+            hidden_backup: false,
             sources: BTreeMap::from([("type", sources.clone()), ("content", sources)]),
         })),
     );

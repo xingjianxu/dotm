@@ -70,7 +70,7 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 复用 | `param_provided?(name)` | Feature / Module 及其中的 ERB、systemd 块 | 查询调用方是否显式传入已声明的参数 |
 | 复用 | `include_file(path)` | 任意 | 在当前上下文执行工作区拆分 `.rb` 文件 |
 | 校验 | `validate.*` | 主机 / Feature / Module 及其中的 ERB、systemd 块 | 在构建期校验并规范化参数 |
-| 文件 | `file(path, source:, content:, mode:, owner:, group:, validate:)` | 随上下文 | 管理普通文件，可在发布前校验暂存内容（支持 `default`/`force`） |
+| 文件 | `file(path, source:, content:, mode:, owner:, group:, validate:, backup:)` | 随上下文 | 管理普通文件，可在发布前校验暂存内容（支持 `default`/`force`） |
 | 文件 | `directory(path, source:, mode:, file_mode:, owner:, group:, exclude:)` | 随上下文 | 管理单个目录或整棵递归目录 |
 | 文件 | `symlink(path, to:, owner:, group:, validate:)` | 随上下文 | 管理符号链接，可在发布前校验暂存链接 |
 | 文件 | `resource_text(path)` | 主机 / Feature / Module | 读取配套 UTF-8 文本，原文可传入模块参数 |
@@ -85,7 +85,7 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 环境 | `login_env(*services)` | 仅主机顶层 | 接入 Arch 白名单 PAM 登录会话环境 |
 | 敏感 | `age_key(user:, key:, path:)` | 仅主机入口 | 声明主机或用户 age 公钥 |
 | 敏感 | `age_recipient(name, admin:, user:, key:, path:)` | 仅主机入口 | 为单条敏感项追加管理员接收方 |
-| 敏感 | `secret(name, scope: nil, format: :raw)` | `:system` / `:user` | 引用加密敏感项，按原始字节或 JSON 字符串填入 |
+| 敏感 | `secret(name, scope: nil, format: :raw)` | `:system` / `:user` | 引用加密敏感项，按指定格式填入 |
 | 修饰符 | `default(v)` / `force(v)` / `first(v)` / `last(v)` | 任意 | 属性优先级与 `PATH` 列表排序 |
 
 ## 上下文、作用域与 SSH 地址 {#上下文作用域与-ssh-地址}
@@ -237,6 +237,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | `scope :system`。用 `role: :dns` 配置 DNS 上游和本地记录，用 `role: :router` 增加按名称合并的 IPv4、IPv6 地址池。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | `scope :system`。每台主机一个私有组网，支持静态地址或 DHCP、TCP/UDP 对等节点和监听。组网密钥使用主机级 age 条目。 |
 | [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | `scope :system`。使用 `sshd: { enabled: true }` 启用 SSH jail，省略 `ports:` 时按目标机有效 SSH 配置探测。 |
+| [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | `scope :system`。按名称管理以太网、Wi-Fi、Bond、VLAN 和网桥配置，支持静态双栈和按需激活。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单与 IPv4 网关，使用专用表并在落盘前校验。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。默认监听所有网卡并使用目标机的系统主机名。主配置落盘前由 `testparm -s` 校验。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
@@ -321,7 +322,7 @@ file "/etc/example/config.json", content: config
 参数示意如下。
 
 ```text
-file(path, source: ..., content: ..., mode: ..., owner: ..., group: ..., validate: ...)
+file(path, source: ..., content: ..., mode: ..., owner: ..., group: ..., validate: ..., backup: ...)
 ```
 
 - `source:` 从配套目录复制文件，`content:` 接受字符串及 `template(...)`、`secret(...)`、`concat(...)` 或 `json_content(...)` 的结果。两者可选其一，也可都省略，仅声明权限、归属或校验等属性。
@@ -345,6 +346,10 @@ end
 # 只覆盖已有声明的权限（保留原内容）
 file "~/.config/app/app.conf", mode: 0o640
 ```
+
+#### 首次覆盖备份命名 {#file-backup}
+
+用 `backup: :hidden` 让首次覆盖备份文件名以点开头。例如 `config.conf` 的备份首选 `.config.conf.bak`，重名时顺延编号。此设置还会在预览和应用结果中隐藏旧内容。新内容按常规显示规则处理，隐藏备份仍按文件的 age 授权决定是否加密。此属性支持 `default(...)` 与 `force(...)`，可使用 `backup: nil` 恢复常规命名。包含该属性的包需要支持 `file_hidden_backup` 的目标端。[原位备份规则](./how-it-works.md#file-backups)
 
 #### 落盘前校验 {#file-validation}
 
@@ -723,6 +728,10 @@ file "/etc/example.json",
 ### 在 URL 用户信息中插入敏感项
 
 `format: :url_userinfo` 在目标端解密后验证 UTF-8、去除尾随 CR/LF，并将 URL 用户名或密码组件按 RFC 3986 百分号编码。空内容或控制字符会阻止写入。编码结果可以直接拼入 `concat(...)` 或 ERB。使用此格式的包要求目标端支持 `secret_format_url_userinfo`。 [Git 凭据示例](./builtin/modules/dev/git.md)
+
+### 在 NetworkManager keyfile 中插入 Wi-Fi 密钥 {#nm-psk-secret}
+
+`format: :nm_psk` 去除尾随 CR/LF，接受 8–63 字节的可打印 ASCII 口令或 64 字节十六进制密钥。目标端将每个空格转为 `\s`、每个反斜杠转为 `\\`。使用 `concat("psk=", secret("wifi.home", format: :nm_psk), "\n")`，将编码结果直接放到 `psk=` 后。使用此格式的包要求目标端支持 `secret_format_nm_psk`。[NetworkManager Wi-Fi 示例](./builtin/modules/network/networkmanager.md)
 
 完整流程、密文路径和换钥步骤见 [敏感配置与密钥管理](./secrets.md)。
 

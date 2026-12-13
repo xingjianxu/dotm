@@ -236,8 +236,7 @@ pub(super) fn execute(
                         synced_directory,
                         name,
                         stat,
-                        &desired.path,
-                        declared,
+                        backup_candidates(&desired.path, declared, desired.hidden_backup),
                         backup_key,
                     )
                 })
@@ -829,12 +828,11 @@ fn save_backup<'a>(
     synced_directory: &File,
     name: &OsStr,
     original: &FileStat,
-    path: &Path,
-    declared: &BTreeSet<PathBuf>,
+    candidates: impl Iterator<Item = PathBuf>,
     backup_key: Option<age::Encryptor>,
 ) -> io::Result<SavedBackup<'a>> {
     let mut source = open_regular(directory, name, original)?;
-    for candidate in backup_candidates(path, declared) {
+    for candidate in candidates {
         let name = candidate
             .file_name()
             .expect("backup candidate has a file name");
@@ -1350,6 +1348,7 @@ mod tests {
                 uid: None,
                 gid: None,
                 validate: None,
+                hidden_backup: false,
                 sources: BTreeMap::new(),
             },
             existing,
@@ -1481,8 +1480,7 @@ mod tests {
                     synced_directory,
                     name,
                     &original,
-                    &path,
-                    &BTreeSet::new(),
+                    backup_candidates(&path, &BTreeSet::new(), plan.desired.hidden_backup),
                     None,
                 )?;
                 fs::rename(&backup.path, &moved)?;

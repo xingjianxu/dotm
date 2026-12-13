@@ -191,6 +191,7 @@ pub(in crate::target) fn plan(
                     gid: None,
                     user,
                     validate: None,
+                    hidden_backup: false,
                     sources: BTreeMap::from([("type", Vec::new()), ("content", Vec::new())]),
                 })),
             );

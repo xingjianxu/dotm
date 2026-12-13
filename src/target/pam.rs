@@ -384,6 +384,7 @@ fn add_generated(
             gid: Some(0),
             user: None,
             validate: None,
+            hidden_backup: false,
             sources: BTreeMap::from([("type", sources.to_vec()), ("content", sources.to_vec())]),
         })),
     );
@@ -1077,6 +1078,7 @@ fi
                 mode: Some(0o600),
                 gid: Some(0),
                 validate: None,
+                hidden_backup: false,
                 sources: BTreeMap::new(),
             }))
         };
@@ -1136,6 +1138,7 @@ fi
                     mode,
                     gid: None,
                     validate: None,
+                    hidden_backup: false,
                     sources: BTreeMap::new(),
                 })),
             )]);
