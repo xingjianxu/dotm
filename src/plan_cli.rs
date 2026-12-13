@@ -23,11 +23,13 @@ mod withdrawal;
 
 use withdrawal::Terminal;
 
-const OPTIONS: &str = "[--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->]";
+const OPTIONS: &str =
+    "[--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]";
 
 #[derive(Default)]
 struct Options<'a> {
     selector: Option<BundleSelector<'a>>,
+    strict_bundle: bool,
     hosts: Vec<&'a str>,
     stdin: bool,
     sudo: bool,
@@ -51,6 +53,7 @@ struct Outcome {
     workspace_fingerprint: Option<String>,
     plan: Plan,
     exit_code: u8,
+    selection: Option<BundleSelection>,
     completed: Option<usize>,
     results: BTreeMap<PathBuf, apply::ResourceResult>,
     backups: BTreeMap<PathBuf, PathBuf>,
@@ -107,6 +110,8 @@ struct HostReport<'a> {
     host: &'a str,
     status: &'static str,
     exit_code: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bundle_selection: Option<&'a BundleSelection>,
     bundle_sha256: Option<&'a str>,
     workspace_fingerprint: Option<&'a str>,
     entry: Option<&'a str>,
@@ -276,7 +281,26 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                 apply,
                 state: &state,
             };
-            if let Some(code) = run_workspace(&mut outcome, request, &mut stdout, &mut stderr)? {
+            // A privileged child reports the received bytes. Only the initiator
+            // knows how the explicit workspace selector resolved.
+            if json && request.options.selector.is_some() {
+                let mut forwarded = Vec::new();
+                if let Some(code) =
+                    run_workspace(&mut outcome, request, &mut forwarded, &mut stderr)?
+                {
+                    let mut report: serde_json::Value = serde_json::from_slice(&forwarded)?;
+                    if let Some(host) = report["hosts"].get_mut(0)
+                        && let Some(selection) = outcome.selection
+                    {
+                        host["bundle_selection"] = serde_json::to_value(selection)?;
+                    }
+                    serde_json::to_writer(&mut stdout, &report)?;
+                    writeln!(stdout)?;
+                    return Ok(code);
+                }
+            } else if let Some(code) =
+                run_workspace(&mut outcome, request, &mut stdout, &mut stderr)?
+            {
                 return Ok(code);
             }
         }
@@ -390,6 +414,8 @@ fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
             options.host_probe = true;
         } else if flag == sudo::WITHDRAWAL_PREFLIGHT && !options.withdrawal_preflight {
             options.withdrawal_preflight = true;
+        } else if flag == "--strict-bundle" && !options.strict_bundle {
+            options.strict_bundle = true;
         } else if flag == "--bundle" && !options.stdin && options.selector.is_none() {
             let value = arguments
                 .next()
@@ -415,7 +441,8 @@ fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
             return Err(());
         }
     }
-    if options.stdin && (options.sudo || !options.hosts.is_empty())
+    if options.strict_bundle && options.selector.is_none()
+        || options.stdin && (options.sudo || !options.hosts.is_empty())
         || (options.host_probe || options.withdrawal_preflight) && !options.stdin
     {
         return Err(());
@@ -482,15 +509,7 @@ fn run_workspace(
     }
 
     outcome.host = machine.host.clone();
-    let package = prepare_package(
-        outcome,
-        options.selector,
-        apply,
-        &machine,
-        &root,
-        binding,
-        stderr,
-    )?;
+    let package = prepare_package(outcome, &options, apply, &machine, &root, binding, stderr)?;
     let Some(package) = package else {
         if let Some(target) = target {
             target.finish(None, None, &mut io::sink())?;
@@ -645,7 +664,7 @@ fn probe_binding(
 
 fn prepare_package(
     outcome: &mut Outcome,
-    selector: Option<BundleSelector<'_>>,
+    options: &Options<'_>,
     apply: bool,
     machine: &config::MachineSettings,
     root: &Path,
@@ -680,7 +699,17 @@ fn prepare_package(
     let host = outcome.host.as_deref().unwrap();
     let built = Cache::from_environment()
         .map_err(bundle::BundleError::Io)
-        .and_then(|cache| current_package(&cache, root, host, selector, stderr));
+        .and_then(|cache| {
+            current_package(
+                &cache,
+                root,
+                host,
+                options.selector,
+                options.strict_bundle,
+                &mut outcome.selection,
+                stderr,
+            )
+        });
     let located = match built {
         Ok(located) => located,
         Err(error) => {
@@ -807,20 +836,56 @@ fn apply_package(
     Ok(needs_sudo)
 }
 
+#[derive(Serialize)]
+struct BundleSelection {
+    requested: String,
+    decision: &'static str,
+}
+
 fn current_package(
     cache: &Cache,
     root: &Path,
     host: &str,
     selector: Option<BundleSelector<'_>>,
+    strict: bool,
+    selection: &mut Option<BundleSelection>,
     stderr: &mut impl Write,
 ) -> Result<LocatedBundle, bundle::BundleError> {
-    if let Some(selector) = selector
-        && let Some(located) = cache.find_current(root, host, selector)?
-    {
-        return Ok(located);
+    if let Some(selector) = selector {
+        let requested = match selector {
+            BundleSelector::Digest(digest) => digest.to_owned(),
+            BundleSelector::Path(path) => path.display().to_string(),
+        };
+        let report = selection.insert(BundleSelection {
+            requested,
+            decision: "rejected",
+        });
+        if let Some(located) = cache.find_current(root, host, selector)? {
+            report.decision = "matched";
+            return Ok(located);
+        }
+        let reason = format!(
+            "host {host:?}: requested bundle {:?} is missing or not current",
+            report.requested
+        );
+        if strict {
+            return Err(bundle::BundleError::Invalid(reason));
+        }
+        report.decision = "fallback_missing_or_stale";
+        writeln!(
+            stderr,
+            "dotm: {reason}. Selecting from the current workspace."
+        )?;
     }
     let output = cache.build_located(root, host)?;
     stderr.write_all(&output.logs)?;
+    if selector.is_some() {
+        writeln!(
+            stderr,
+            "dotm: host {host:?}: selected SHA-256 {}",
+            output.bundle.info.sha256
+        )?;
+    }
     Ok(output.bundle)
 }
 
@@ -847,6 +912,7 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
         host: outcome.host.as_deref()?,
         status: Outcome::status(outcome.exit_code, apply),
         exit_code: outcome.exit_code,
+        bundle_selection: outcome.selection.as_ref(),
         bundle_sha256: outcome.bundle_sha256.as_deref(),
         workspace_fingerprint: outcome.workspace_fingerprint.as_deref(),
         entry: outcome.entry.as_deref(),

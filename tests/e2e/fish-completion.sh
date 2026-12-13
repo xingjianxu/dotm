@@ -101,6 +101,9 @@ expect_candidates 'dotm ports get --host --json --' --json
 expect_candidates 'dotm ports get --host lab --json --'
 expect_candidates 'dotm apply --host lab --' --bundle --host --json --sudo
 expect_candidates 'dotm plan --bundle - --' --json
+require_candidate 'dotm plan --bundle demo.tar.zst --' --strict-bundle
+reject_candidate 'dotm apply --bundle demo.tar.zst --strict-bundle --' --strict-bundle
+reject_candidate 'dotm apply --strict-bundle --bundle ' -
 expect_candidates 'dotm plan --host --'
 expect_candidates 'dotm build --host=la'
 expect_candidates 'dotm ports --host=la'

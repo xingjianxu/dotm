@@ -105,3 +105,7 @@ ssh -T lab sudo -n -- /usr/bin/dotm apply --bundle - --json
 ### 动态输入
 
 求值期间调用 `Time.now`、`Time.new`、`rand` 或 Ruby Random 的常用随机入口，或在声明中显式调用 `disable_cache!`，都会把该主机的 `inputs.reusable` 设为 `false`。下一次必须重新求值。追踪以实际执行的 Ruby 调用为限，第三方扩展等未追踪依赖应显式停用复用。更新判定时使旧索引失效，继续清理过期包。仍然核验所有已记录输入。
+
+### 显式选择与严格模式
+
+`plan` 和 `apply` 在发起端按主机选择。显式指定包时，`--json` 的主机结果增加 `bundle_selection`，含请求字符串 `requested` 与选择结果 `decision`。命中为 `matched`，找不到或不满足当前性条件时默认提示并回退，记录 `fallback_missing_or_stale`。使用 `--strict-bundle` 时禁止回退，未命中按包冲突返回 4，记录 `rejected`。读取异常或验包失败仍按原错误处理。实际使用的摘要见 `bundle_sha256`。路径选择校验当前文件字节，需要锁定审核结果时使用摘要。远程审批后的包仍须匹配预检摘要。

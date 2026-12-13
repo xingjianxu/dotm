@@ -22,8 +22,8 @@
 
 ```bash
 dotm build [--host <名称> ...]
-dotm plan  [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径>]
-dotm apply [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径>]
+dotm plan  [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径> [--strict-bundle]]
+dotm apply [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径> [--strict-bundle]]
 ```
 
 - **`dotm build`**：读取当前工作区，为每台指定主机（省略 `--host` 时按本机规则选择）构建配置包并缓存到 `$XDG_CACHE_HOME/dotm/bundles/`（默认 `~/.cache/dotm/bundles/`）。每台成功主机在标准输出打印一行 JSON，包含包路径和 `sha256`。
@@ -37,7 +37,8 @@ dotm apply [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径>]
 | `--host <名称>` | 指定目标主机，可重复传入以批量执行。**只要指定了 `--host`，`plan` 和 `apply` 就一定通过 SSH 连接**（即使名称和本机一样）；操作本机请省略此选项。 |
 | `--sudo` | 显式请求目标端提权。本机 `apply` 省略时会自动按需提权；但单独运行 `plan`、以及所有通过 SSH 发起的远程操作，必须显式加上 `--sudo` 才会提权。 |
 | `--json` | 将结构化结果作为单个 JSON 对象输出到标准输出，诊断信息写入标准错误，适合脚本和 CI 集成。 |
-| `--bundle <摘要或路径>` | 指定复用管理机已构建的配置包（支持 SHA-256 或 `.tar.zst` 路径）。部署前仍会核对它是否匹配当前工作区的最新文件。 |
+| `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
+| `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
 | `--bundle -` | 内部传输协议入口：目标端从标准输入读取控制帧和配置包字节流。常规 SSH 和本机提权部署会自动使用，无需手动调用。 |
 
 ## 查询主机端口 {#ports}

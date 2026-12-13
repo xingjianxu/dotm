@@ -86,6 +86,7 @@ pub(super) fn run(
                 name,
                 address: addresses.get(name).copied(),
                 diagnostics: Vec::new(),
+                selection: None,
                 connection: Connection::Normal,
             });
             run_hosts(
@@ -107,6 +108,7 @@ pub(super) fn run(
                         name,
                         address: None,
                         diagnostics: Vec::new(),
+                        selection: None,
                         connection: Connection::Normal,
                     },
                     Err((error.exit_code(), error.to_string())),
@@ -118,7 +120,7 @@ pub(super) fn run(
     for (host, result) in results {
         stderr.write_all(&host.diagnostics)?;
         let name = host.name;
-        let (code, host_result, showed_plan) = match result {
+        let (code, mut host_result, showed_plan) = match result {
             Ok(result) => result,
             Err((code, reason)) => {
                 writeln!(stderr, "dotm: SSH {name:?}: {reason}")?;
@@ -127,6 +129,11 @@ pub(super) fn run(
         };
         exit_code = exit_code.max(code);
         if options.json {
+            if options.selector.is_some()
+                && let Some(selection) = host.selection
+            {
+                host_result["bundle_selection"] = serde_json::to_value(selection)?;
+            }
             report.hosts.push(host_result);
         } else {
             write_text(stdout, name, &host_result, showed_plan)?;
@@ -145,6 +152,7 @@ struct HostRun<'a> {
     name: &'a str,
     address: Option<IpAddr>,
     diagnostics: Vec<u8>,
+    selection: Option<super::BundleSelection>,
     connection: Connection,
 }
 
@@ -348,8 +356,18 @@ impl HostRun<'_> {
         &mut self,
         (root, cache): (&Path, &Cache),
         selector: Option<BundleSelector<'_>>,
+        strict: bool,
     ) -> Result<LocatedBundle, (u8, String)> {
-        current_package(cache, root, self.name, selector, &mut self.diagnostics).map_err(|error| {
+        current_package(
+            cache,
+            root,
+            self.name,
+            selector,
+            strict,
+            &mut self.selection,
+            &mut self.diagnostics,
+        )
+        .map_err(|error| {
             if let BundleError::Build(error) = &error {
                 self.diagnostics.extend_from_slice(&error.logs);
             }
@@ -363,7 +381,9 @@ impl HostRun<'_> {
         options: &Options<'_>,
     ) -> Result<(String, Vec<Candidate>), HostResult> {
         let ssh = self.connect(options.sudo, "apply").map_err(Err)?;
-        let package = self.package(workspace, options.selector).map_err(Err)?;
+        let package = self
+            .package(workspace, options.selector, options.strict_bundle)
+            .map_err(Err)?;
         let result = exchange(
             ssh,
             self.name,
@@ -391,10 +411,10 @@ impl HostRun<'_> {
         display: impl FnOnce(&str) -> io::Result<()>,
     ) -> HostResult {
         let ssh = self.connect(options.sudo, if apply { "apply" } else { "plan" })?;
-        let selector = approval
-            .map(|approved| BundleSelector::Digest(approved.bundle_sha256()))
-            .or(options.selector);
-        let package = self.package(workspace, selector)?;
+        let selector = options
+            .selector
+            .or_else(|| approval.map(|approved| BundleSelector::Digest(approved.bundle_sha256())));
+        let package = self.package(workspace, selector, options.strict_bundle)?;
         if approval.is_some_and(|approved| approved.bundle_sha256() != package.info.sha256) {
             return Err((
                 1,

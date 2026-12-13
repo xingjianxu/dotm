@@ -199,6 +199,27 @@ puts File.read('target-report.json')
         "sudo -n -- /usr/bin/dotm plan --bundle - --json"
     );
 
+    for (selector, strict, decision, code) in [
+        (build["sha256"].as_str().unwrap(), true, "matched", 0),
+        (build["path"].as_str().unwrap(), true, "matched", 0),
+        ("missing.tar.zst", false, "fallback_missing_or_stale", 0),
+        ("missing.tar.zst", true, "rejected", 4),
+    ] {
+        let mut args = vec!["plan", "--json", "--host", "lab", "--bundle", selector];
+        if strict {
+            args.push("--strict-bundle");
+        }
+        let out = run(workspace, &args);
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let h = &v["hosts"][0];
+        assert_eq!(h["bundle_selection"]["requested"], selector);
+        assert_eq!(h["bundle_selection"]["decision"], decision);
+        if code == 0 {
+            assert_eq!(h["bundle_sha256"], build["sha256"]);
+        }
+    }
+
     let mut wrong_status = target.clone();
     wrong_status["hosts"][0]["status"] = Value::String("failed".into());
     fs::write(&target_path, wrong_status.to_string()).unwrap();
