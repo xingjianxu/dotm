@@ -51,6 +51,9 @@ module Dotm
 
           raise EvaluationError, "#{call.site[:path]}:#{call.site[:line]}: unknown module parameter(s) for #{@module_origin[:name].inspect}: #{unknown.join(', ')}"
         end
+        if @entry.builtin && @module_origin[:name] == "builtin/network/networkmanager"
+          @evaluation.record_install_connections(params[:connections])
+        end
       else
         unknown = @arguments.keys - params.keys
         unless unknown.empty?
@@ -65,6 +68,15 @@ module Dotm
       end
 
       # The dedicated disk generator evaluates this block independently.
+      nil
+    end
+
+    def install(&block)
+      unless block && @entry.path.start_with?("hosts/") && source_location[:path] == @entry.path
+        raise EvaluationError, "install requires a block in the host entry"
+      end
+
+      # The installation generator evaluates the block with the disk DSL.
       nil
     end
 

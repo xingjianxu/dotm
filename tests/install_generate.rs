@@ -1,0 +1,586 @@
+use std::env;
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use age::armor::ArmoredReader;
+use age::secrecy::SecretString;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use dotm::bundle::read_verified;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+
+#[allow(dead_code)]
+#[path = "support/age_fixture.rs"]
+mod age_fixture;
+#[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+
+const INSTALL: &[&str] = &["install", "generate", "--host", "lab"];
+const SCRIPT: &str = "install-lab.sh";
+const RESOURCES: &str = "install-lab.tar.zst";
+const DISK: &str = "disk :system, device: :runtime, preset: :gpt_btrfs";
+
+struct Workspace(TempDir);
+
+impl Workspace {
+    fn new() -> Self {
+        let site = Self(tempfile::tempdir().unwrap());
+        site.host("");
+        fs::create_dir(site.path("repo/subdir")).unwrap();
+        fs::create_dir(site.path("home")).unwrap();
+        site
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.0.path().join(relative)
+    }
+
+    fn put(&self, relative: &str, data: impl AsRef<[u8]>) {
+        let path = self.path(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+
+    fn host(&self, extra: &str) {
+        self.put(
+            "repo/hosts/lab.rb",
+            format!("disks do\n  {DISK}\nend\n{extra}\n"),
+        );
+    }
+
+    fn dotm(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+        command
+            .current_dir(self.path("repo/subdir"))
+            .env("HOME", self.path("home"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("XDG_CACHE_HOME", self.path("cache"))
+            .env("XDG_DATA_HOME", self.path("data"))
+            .env("XDG_STATE_HOME", self.path("state"))
+            .args(arguments);
+        command
+    }
+
+    fn generate(&self, options: &[&str]) -> Output {
+        self.dotm(INSTALL).args(options).output().unwrap()
+    }
+
+    fn bash(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(program("bash").unwrap());
+        command
+            .current_dir(self.path("repo/subdir"))
+            .env_clear()
+            .env("HOME", self.path("home"))
+            .env("PATH", self.path("bin"))
+            .env("LC_ALL", "C")
+            .env("DOTM_TEST_FORBIDDEN", self.path("forbidden.log"))
+            .env("DOTM_TEST_TEMPORARIES", self.path("temporaries.log"))
+            .env("DOTM_TEST_MKTEMP", program("mktemp").unwrap())
+            .args(arguments);
+        for variable in ["NIX_LD", "NIX_LD_LIBRARY_PATH"] {
+            if let Some(value) = env::var_os(variable) {
+                command.env(variable, value);
+            }
+        }
+        command
+    }
+
+    fn executable(&self, name: &str, script: &str) {
+        let file = format!("bin/{name}");
+        self.put(
+            &file,
+            format!("#!{}\n{script}", program("bash").unwrap().display()),
+        );
+        fs::set_permissions(self.path(&file), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn restrict_runtime(&self) {
+        fs::create_dir(self.path("bin")).unwrap();
+        for tool in [
+            "awk",
+            "base64",
+            "bash",
+            "blkid",
+            "cat",
+            "chmod",
+            "cp",
+            "cut",
+            "df",
+            "dirname",
+            "find",
+            "findmnt",
+            "flock",
+            "grep",
+            "id",
+            "jq",
+            "lsblk",
+            "mkdir",
+            "mv",
+            "python3",
+            "readlink",
+            "realpath",
+            "rm",
+            "sed",
+            "sha256sum",
+            "sort",
+            "stat",
+            "tar",
+            "tr",
+            "uname",
+            "wc",
+            "zstd",
+        ] {
+            if let Some(path) = program(tool) {
+                symlink(path, self.path(&format!("bin/{tool}"))).unwrap();
+            }
+        }
+        self.executable(
+            "mktemp",
+            r#"path=$("$DOTM_TEST_MKTEMP" "$@") || exit
+printf '%s\n' "$path" >>"$DOTM_TEST_TEMPORARIES"
+printf '%s\n' "$path"
+"#,
+        );
+        // An accidental call would otherwise inspect or modify the test runner's host.
+        for tool in [
+            "arch-chroot",
+            "blockdev",
+            "curl",
+            "dhcpcd",
+            "gh",
+            "ip",
+            "iwctl",
+            "mkfs.btrfs",
+            "mkfs.xfs",
+            "mount",
+            "nmcli",
+            "pacman",
+            "pacstrap",
+            "parted",
+            "ping",
+            "sfdisk",
+            "systemctl",
+            "umount",
+            "wget",
+            "wipefs",
+        ] {
+            self.executable(
+                tool,
+                r#"printf '%s\n' "${0##*/}" >>"$DOTM_TEST_FORBIDDEN"
+exit 97
+"#,
+            );
+        }
+    }
+
+    fn plan(&self, options: &[&str]) -> Output {
+        let output = self.bash(&[SCRIPT, "plan"]).args(options).output().unwrap();
+        assert!(
+            !self.path("forbidden.log").exists(),
+            "plan called forbidden commands: {:?}",
+            fs::read_to_string(self.path("forbidden.log"))
+        );
+        self.assert_cleanup();
+        output
+    }
+
+    fn assert_cleanup(&self) {
+        let temporaries = fs::read_to_string(self.path("temporaries.log"))
+            .expect("runtime should create private staging");
+        for entry in temporaries.lines() {
+            assert!(
+                !Path::new(entry).exists(),
+                "temporary path left behind: {entry}"
+            );
+        }
+    }
+
+    fn outputs(&self) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(self.path("repo/subdir"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+}
+
+fn program(name: &str) -> Option<PathBuf> {
+    env::split_paths(&env::var_os("PATH").unwrap())
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+fn success(output: Output) -> String {
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn failure(output: Output, diagnostic: &str) -> String {
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.to_ascii_lowercase().contains(diagnostic),
+        "expected {diagnostic:?} in stderr: {stderr}"
+    );
+    stderr
+}
+
+#[test]
+fn defaults_to_current_directory_and_preserves_existing_outputs() {
+    let site = Workspace::new();
+    site.put("repo/hosts/other.rb", "raise 'unselected host ran'\n");
+
+    let report = success(site.generate(&[]));
+    assert!(report.contains(SCRIPT), "{report}");
+    assert_eq!(site.outputs(), [SCRIPT]);
+    assert!(!site.path("repo/install-lab.sh").exists());
+    let path = site.path("repo/subdir/install-lab.sh");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    success(site.bash(&["-n", SCRIPT]).output().unwrap());
+
+    let before = fs::read(&path).unwrap();
+    failure(site.generate(&[]), "exist");
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(site.outputs(), [SCRIPT]);
+
+    let renamed = "custom name.sh";
+    success(site.generate(&["--output", renamed]));
+    assert_eq!(site.outputs(), [renamed, SCRIPT]);
+
+    // A dangling symlink still occupies the output path.
+    let target = site.path("untouched");
+    let link = site.path("repo/subdir/dangling.sh");
+    symlink(&target, &link).unwrap();
+    failure(site.generate(&["--output", "dangling.sh"]), "exist");
+    assert_eq!(fs::read_link(link).unwrap(), target);
+    assert!(!target.exists());
+}
+
+#[test]
+fn normal_build_skips_install_and_generation_evaluates_it() {
+    let site = Workspace::new();
+    site.host(
+        r#"packages 'git'
+install do
+  raise 'install block ran'
+end"#,
+    );
+    success(site.dotm(&["build", "--host", "lab"]).output().unwrap());
+    failure(site.generate(&[]), "install block ran");
+    assert!(site.outputs().is_empty());
+}
+
+#[test]
+fn changed_installation_inputs_leave_no_output() {
+    let site = Workspace::new();
+    site.put("repo/hosts/channel", "latest");
+    site.host(
+        r#"install do
+  selection = File.join(__dir__, 'channel')
+  dotm_channel File.read(selection).strip.to_sym
+  File.write(selection, 'stable')
+end"#,
+    );
+    failure(site.generate(&[]), "changed");
+    assert_eq!(
+        fs::read_to_string(site.path("repo/hosts/channel")).unwrap(),
+        "stable"
+    );
+    assert!(site.outputs().is_empty());
+}
+
+#[test]
+fn rejects_incomplete_layout_and_conflicting_configuration_before_publish() {
+    let site = Workspace::new();
+    site.put("repo/hosts/lab.rb", "packages 'git'\n");
+    assert!(!site.generate(&[]).status.success());
+    assert!(site.outputs().is_empty());
+
+    for (declaration, diagnostic) in [
+        ("install do\n  bootloader :impossible\nend", "bootloader"),
+        ("install do\n  kernel :not_an_arch_kernel\nend", "kernel"),
+        (
+            "file '/etc/fstab', content: '# already managed'",
+            "/etc/fstab",
+        ),
+        (
+            "file '/efi/loader/loader.conf', content: 'default other'",
+            "/efi/loader/loader.conf",
+        ),
+        (
+            r#"systemd.mount '/home' do
+  what '/existing/home'
+  type 'none'
+  options 'bind'
+end"#,
+            "/home",
+        ),
+    ] {
+        site.host(declaration);
+        let error = failure(site.generate(&[]), diagnostic);
+        assert!(error.contains("lab"), "{error}");
+        assert!(site.outputs().is_empty());
+    }
+}
+
+#[test]
+fn generated_plan_is_read_only_and_rejects_unpaired_resources() {
+    let site = Workspace::new();
+    site.host("packages 'git'\ninstall do\n  kernel :linux, :linux_lts\nend");
+    success(site.generate(&[]));
+    site.restrict_runtime();
+
+    let report = success(site.plan(&[]));
+    for part in ["lab", "system", "online"] {
+        assert!(report.to_ascii_lowercase().contains(part), "{report}");
+    }
+    assert_eq!(site.outputs(), [SCRIPT]);
+    failure(site.plan(&["--offline"]), "resource");
+    failure(site.plan(&["--online", "--offline"]), "mode");
+
+    site.put(&format!("repo/subdir/{RESOURCES}"), unrelated_archive());
+    let script = fs::read(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let error = failure(site.plan(&[]), "resource");
+    assert!(!error.contains("foreign-host"), "{error}");
+    failure(site.plan(&["--resources", RESOURCES]), "resource");
+    success(site.plan(&["--online"]));
+    assert_eq!(
+        fs::read(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap(),
+        script
+    );
+    assert_eq!(site.outputs(), [SCRIPT, RESOURCES]);
+}
+
+fn unrelated_archive() -> Vec<u8> {
+    let manifest = br#"{"schema":1,"host":"foreign-host","packages":[]}"#;
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_ustar();
+    header.set_size(manifest.len().try_into().unwrap());
+    header.set_mode(0o600);
+    archive
+        .append_data(&mut header, "manifest.json", &manifest[..])
+        .unwrap();
+    zstd::stream::encode_all(archive.into_inner().unwrap().as_slice(), 1).unwrap()
+}
+
+fn payload(script: &str, entry: &str) -> Option<Vec<u8>> {
+    let prefix = format!("install_payload_file '{entry}' '");
+    let mut lines = script.lines();
+    let heading = lines.find_map(|line| line.trim().strip_prefix(&prefix))?;
+    let (digest, _) = heading.split_once('\'').unwrap();
+    let encoded: String = lines
+        .take_while(|line| *line != "DOTM_INSTALL_FILE")
+        .collect();
+    let bytes = STANDARD.decode(encoded).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest, "{entry}");
+    Some(bytes)
+}
+
+#[test]
+fn generated_manifests_describe_the_selected_host_and_its_effective_packages() {
+    let site = Workspace::new();
+    site.put("repo/hosts/other.rb", "packages 'g1-other-host-package'\n");
+    site.host(
+        r#"packages 'git'
+install do
+  kernel :linux_lts, :linux
+  dotm_channel :stable
+end
+use_module 'network/networkmanager', connections: {
+  labwired: { type: :ethernet, interface: 'enp1s0' }
+}"#,
+    );
+    success(site.generate(&[]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&payload(&script, "install.json").unwrap()).unwrap();
+    assert_eq!(manifest["schema"], 1);
+    assert_eq!(manifest["host"], "lab");
+    assert_eq!(manifest["bootloader"], "auto");
+    assert_eq!(
+        manifest["kernels"],
+        serde_json::json!(["linux-lts", "linux"])
+    );
+    assert_eq!(manifest["dotm_channel"], "stable");
+    assert!(payload(&script, "identity.age").is_none());
+    assert!(payload(&script, "age").is_none());
+
+    let network: Value =
+        serde_json::from_slice(&payload(&script, "network.json").unwrap()).unwrap();
+    assert_eq!(network["schema"], 1);
+    assert_eq!(network["connections"]["labwired"]["type"], "ethernet");
+    assert_eq!(network["connections"]["labwired"]["interface"], "enp1s0");
+
+    let requirements: Value =
+        serde_json::from_slice(&payload(&script, "requirements.json").unwrap()).unwrap();
+    assert_eq!(requirements["schema"], 1);
+    assert_eq!(requirements["host"], "lab");
+    let packages = requirements["packages"].as_array().unwrap();
+    for package in ["git", "networkmanager", "linux", "linux-lts", "btrfs-progs"] {
+        assert!(
+            packages.iter().any(|entry| entry == package),
+            "{requirements}"
+        );
+    }
+    assert!(
+        !packages
+            .iter()
+            .any(|entry| entry == "g1-other-host-package"),
+        "{requirements}"
+    );
+
+    let configuration = read_verified(
+        &payload(&script, "bundle.tar.zst").unwrap(),
+        manifest["bundle_sha256"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(configuration.manifest.host, "lab");
+}
+
+const WIFI_PSK: &[u8] = b"synthetic-test-wireless-key-213";
+const INSTALL_PASSPHRASE: &str = "synthetic-test-install-key-213";
+
+#[test]
+#[ignore = "requires the verified Arch age package in DOTM_INSTALL_AGE_PACKAGE and its runtime loader"]
+fn livecd_secret_preflight_without_installed_age_or_dotm() {
+    assert!(env::var_os("DOTM_INSTALL_AGE_PACKAGE").is_some());
+    let site = Workspace::new();
+    site.host(
+        r#"use_module 'network/networkmanager', connections: {
+  labwireless: { type: :wifi, ssid: 'test-213', psk_secret: 'wifi.lab' }
+}"#,
+    );
+    site.put(
+        "repo/hosts/other.rb",
+        "file '/tmp/sensitive', content: secret('other')\n",
+    );
+    let identity = site.path("identity.txt");
+    age_fixture::workspace_identity(&site.path("repo"), &identity);
+    let selected = age_fixture::seal(&site.path("repo"), "wifi.lab", WIFI_PSK);
+    let other = age_fixture::seal(&site.path("repo"), "other", b"synthetic-other-secret");
+    let unused = age_fixture::seal(
+        &site.path("repo"),
+        "unreferenced",
+        b"synthetic-unused-secret",
+    );
+
+    let missing = site.generate(&[]);
+    let error = failure(missing, "--no-identities");
+    assert!(!error.contains("AGE-SECRET-KEY-"));
+    assert!(site.outputs().is_empty());
+
+    success(site.generate(&["--no-identities"]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&payload(&script, "install.json").unwrap()).unwrap();
+    let configuration = read_verified(
+        &payload(&script, "bundle.tar.zst").unwrap(),
+        manifest["bundle_sha256"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(configuration.manifest.host, "lab");
+    assert!(configuration.blobs.values().any(|bytes| bytes == &selected));
+    assert!(
+        configuration
+            .blobs
+            .values()
+            .all(|bytes| bytes != &other && bytes != &unused)
+    );
+    assert_eq!(
+        manifest["secret_blobs"],
+        serde_json::json!({"wifi.lab": format!("{:x}", Sha256::digest(&selected))})
+    );
+    assert!(payload(&script, "identity.age").is_none());
+    let network: Value =
+        serde_json::from_slice(&payload(&script, "network.json").unwrap()).unwrap();
+    assert_eq!(
+        network["connections"]["labwireless"]["psk_secret"],
+        "wifi.lab"
+    );
+    assert!(!script.contains(std::str::from_utf8(WIFI_PSK).unwrap()));
+    assert_eq!(
+        format!("{:x}", Sha256::digest(payload(&script, "age").unwrap())),
+        "5b019ea75c470967c39a3cacb4035e8ae2bdfe94c7f3ff9ff3655459122c06c1"
+    );
+
+    site.restrict_runtime();
+    let wrong = site.path("wrong.txt");
+    age_fixture::native_identity(&wrong);
+    failure(
+        site.plan(&["--identity", wrong.to_str().unwrap()]),
+        "private key",
+    );
+    let multiple = site.path("multiple.txt");
+    let expected = fs::read_to_string(&identity).unwrap();
+    site.put(
+        "multiple.txt",
+        format!(
+            "{}\n{}\n",
+            expected.trim_end(),
+            fs::read_to_string(wrong).unwrap().trim_end()
+        ),
+    );
+    fs::set_permissions(&multiple, fs::Permissions::from_mode(0o600)).unwrap();
+    failure(
+        site.plan(&["--identity", multiple.to_str().unwrap()]),
+        "exactly one",
+    );
+    let identity_path = identity.to_str().unwrap();
+    let report = success(site.plan(&["--identity", identity_path]));
+    assert!(report.contains("referenced secrets: verified"), "{report}");
+
+    success(terminal::run(
+        site.dotm(&["key", "import", identity_path]),
+        &[terminal::PASSPHRASE, terminal::PASSPHRASE],
+    ));
+    let embedded = "with-identity.sh";
+    let mut generate = site.dotm(INSTALL);
+    generate.args(["--output", embedded]);
+    success(terminal::run(
+        generate,
+        &[terminal::PASSPHRASE, INSTALL_PASSPHRASE, INSTALL_PASSPHRASE],
+    ));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{embedded}"))).unwrap();
+    let sealed = payload(&script, "identity.age").unwrap();
+    let decryptor = age::Decryptor::new_buffered(ArmoredReader::new(sealed.as_slice())).unwrap();
+    assert!(decryptor.is_scrypt());
+    let key = age::scrypt::Identity::new(SecretString::from(INSTALL_PASSPHRASE.to_owned()));
+    let mut plaintext = Vec::new();
+    decryptor
+        .decrypt([&key as &dyn age::Identity].into_iter())
+        .unwrap()
+        .read_to_end(&mut plaintext)
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&plaintext)
+            .unwrap()
+            .lines()
+            .any(|line| line == expected.trim())
+    );
+
+    failure(
+        terminal::run(
+            site.bash(&[embedded, "plan", "--unlock"]),
+            &["wrong-test-passphrase"],
+        ),
+        "unlock",
+    );
+    site.assert_cleanup();
+
+    let trial = site.bash(&[embedded, "plan", "--unlock"]);
+    let report = success(terminal::run(trial, &[INSTALL_PASSPHRASE]));
+    assert!(report.contains("referenced secrets: verified"), "{report}");
+    assert!(!report.contains(INSTALL_PASSPHRASE));
+    assert!(!report.contains(std::str::from_utf8(WIFI_PSK).unwrap()));
+    assert!(!site.path("forbidden.log").exists());
+    site.assert_cleanup();
+}

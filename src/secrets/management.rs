@@ -168,7 +168,8 @@ impl Store {
         }
         let encoded = read_identity_bytes(file)?;
         let passphrase = prompt("Passphrase: ", cancellation)?;
-        let identity = open_sealed(&encoded, &passphrase)?;
+        let raw = unseal(&encoded, &passphrase)?;
+        let identity = read_identity(&raw)?;
         matches_workspace(&identity, recipient)?;
         if pending.is_some() {
             self.promote(recipient)?;
@@ -176,6 +177,7 @@ impl Store {
         self.clean_unselected(Some(recipient))?;
         Ok(Unlocked {
             identity,
+            raw,
             passphrase,
             encoded,
         })
@@ -184,6 +186,7 @@ impl Store {
 
 struct Unlocked {
     identity: Identity,
+    raw: Zeroizing<Vec<u8>>,
     passphrase: SecretString,
     encoded: Zeroizing<Vec<u8>>,
 }
@@ -366,6 +369,23 @@ pub(super) fn unlock(
         .identity)
 }
 
+/// Re-encrypt the selected workspace identity in memory for an installation script.
+pub fn seal_for_installation(workspace_path: &Path, recipient: &str) -> io::Result<Vec<u8>> {
+    let cancellation = Cancellation::watch()?;
+    let unlocked =
+        Store::open(workspace_path, false, &cancellation)?.read(recipient, &cancellation)?;
+    let passphrase = prompt("Installation passphrase: ", &cancellation)?;
+    if passphrase.expose_secret() == unlocked.passphrase.expose_secret() {
+        return Err(io::Error::other("use a separate installation passphrase"));
+    }
+    let confirmation = prompt("Confirm installation passphrase: ", &cancellation)?;
+    if passphrase.expose_secret() != confirmation.expose_secret() {
+        return Err(io::Error::other("installation passphrases do not match"));
+    }
+    cancellation.check()?;
+    protect(&unlocked.raw, passphrase)
+}
+
 pub fn read_explicit(path: &Path) -> io::Result<Identity> {
     let encoded = read_identity_bytes(private_file::open_identity(path)?)?;
     let read = || {
@@ -385,6 +405,10 @@ fn is_encrypted(encoded: &[u8]) -> bool {
 }
 
 fn open_sealed(ciphertext: &[u8], passphrase: &SecretString) -> io::Result<Identity> {
+    read_identity(&unseal(ciphertext, passphrase)?)
+}
+
+fn unseal(ciphertext: &[u8], passphrase: &SecretString) -> io::Result<Zeroizing<Vec<u8>>> {
     let invalid = || io::Error::other("expected an age passphrase-encrypted management identity");
     let decryptor =
         age::Decryptor::new_buffered(ArmoredReader::new(ciphertext)).map_err(|_| invalid())?;
@@ -396,7 +420,7 @@ fn open_sealed(ciphertext: &[u8], passphrase: &SecretString) -> io::Result<Ident
     super::decrypt_with(ciphertext, &key, &mut *raw).map_err(|_| {
         io::Error::other("cannot unlock management identity (wrong passphrase or damaged file)")
     })?;
-    read_identity(&raw)
+    Ok(raw)
 }
 
 fn protect(raw: &[u8], passphrase: SecretString) -> io::Result<Vec<u8>> {

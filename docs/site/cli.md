@@ -11,6 +11,7 @@
 | `dotm build` | 仅在管理机离线构建 `.tar.zst` 配置包。 |
 | `dotm ports` | 在管理机离线查看一台或多台主机的端口值、占用状态与声明来源。 |
 | `dotm ports get` | 按名称读取一台主机的生效端口值，供脚本使用。 |
+| [`dotm install generate`](./install.md) | 为一台主机生成 Arch LiveCD 安装脚本及可选离线资源。 |
 | [`dotm disk`](#disk) | 生成独立离线磁盘脚本，或准备 Snapper 签名包集。 |
 | `dotm config` | 查看或修改本机与当前用户的本地配置。 |
 | `dotm import` | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |

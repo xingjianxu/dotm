@@ -359,6 +359,40 @@ struct EncodedBundle {
     logs: Vec<u8>,
 }
 
+pub struct InstallationBundle {
+    pub bytes: Vec<u8>,
+    pub verified: VerifiedBundle,
+    pub inputs: Inputs,
+    pub connections: BTreeMap<String, serde_json::Value>,
+    pub logs: Vec<u8>,
+}
+
+/// Produce the usual host bundle and retain the inputs used to generate it.
+/// The installer holds the workspace reader lock through publication.
+pub fn encode_installation(
+    workspace: &Path,
+    host: &str,
+) -> Result<InstallationBundle, BundleError> {
+    let mut evaluation =
+        crate::build::evaluate_installation(workspace, host).map_err(BundleError::Build)?;
+    let connections = evaluation.install_connections.take().unwrap_or_default();
+    let workspace_id = sha256(workspace.as_os_str().as_encoded_bytes());
+    let EncodedBundle {
+        bytes,
+        inputs,
+        logs,
+        ..
+    } = encode(evaluation, workspace, &workspace_id)?;
+    let verified = read_verified(&bytes, &sha256(&bytes))?;
+    Ok(InstallationBundle {
+        bytes,
+        verified,
+        inputs,
+        connections,
+        logs,
+    })
+}
+
 fn fingerprint(inputs: &Inputs, manifest: &Manifest) -> io::Result<String> {
     // Include emitted candidates so an uncaptured Ruby input can still change the fingerprint.
     let evidence = if manifest.format_version == FORMAT_VERSION {

@@ -9,12 +9,13 @@ use dotm::state::StatePaths;
 mod completion_cli;
 mod disk_cli;
 mod import_cli;
+mod install_cli;
 mod key_cli;
 mod plan_cli;
 mod ports_cli;
 mod secret_cli;
 
-const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm ports [--host <name> ...] [--json]\n       dotm ports get <name> [--host <name>] [--json]\n       dotm disk <generate|prepare-packages> [options]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--exclude <pattern> ...] [--sudo]\n       dotm key <init|public|rotate>\n       dotm key <import|export> <path>\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm env exec -- <program> [arguments...]\n       dotm secret set <name> [--from-file <path>]\n       dotm secret <edit|remove> <name>\n       dotm secret list";
+const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm ports [--host <name> ...] [--json]\n       dotm ports get <name> [--host <name>] [--json]\n       dotm disk <generate|prepare-packages> [options]\n       dotm install generate --host <name> [--output <file>] [--offline] [--no-identities]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--exclude <pattern> ...] [--sudo]\n       dotm key <init|public|rotate>\n       dotm key <import|export> <path>\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm env exec -- <program> [arguments...]\n       dotm secret set <name> [--from-file <path>]\n       dotm secret <edit|remove> <name>\n       dotm secret list";
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
@@ -91,6 +92,9 @@ fn run() -> io::Result<u8> {
     }
     if command == "disk" {
         return disk_cli::run(options);
+    }
+    if command == "install" {
+        return install_cli::run(options);
     }
     if command == "ports" {
         return ports_cli::run(options);
