@@ -120,7 +120,7 @@ function __dotm_import_targets
 end
 
 function __dotm_bundle_stdin
-    if not __dotm_seen --host --sudo
+    if not __dotm_seen --host --sudo --strict-bundle
         printf '%s\t%s\n' - 'Read bundle from standard input'
     end
 end
@@ -221,3 +221,5 @@ complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; an
 complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; and not __dotm_seen -- --system --user' -l user -x -d 'Select a user secret'
 __dotm_path_option '__dotm_options; and __dotm_action secret set; and not __dotm_seen -- --from-file' '' -l from-file -d 'Read plaintext from a file'
 __dotm_path_option '__dotm_options; and __dotm_action secret edit rekey; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'
+
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and __dotm_seen --bundle; and not __dotm_seen --strict-bundle bundle-stdin' -l strict-bundle -d 'Require the specified current bundle'

@@ -219,7 +219,7 @@ dotm apply --host lab --host workstation --sudo
 
 ## 手动构建与复用配置包
 
-日常使用直接跑 `dotm plan` 和 `dotm apply` 就够了，它们会自动构建并缓存配置包。但在离线排查、审计包内容，或连续多步操作想明确复用同一份包时，也可以手动构建：
+日常使用直接跑 `dotm plan` 和 `dotm apply` 就够了，它们会自动构建并缓存配置包。但在离线排查、审计包内容，或希望核对部署摘要时，也可以手动构建：
 
 ```bash
 # 仅构建配置包，不连接目标机
@@ -234,7 +234,14 @@ dotm build --host lab
 dotm plan --host lab --bundle "<SHA-256或包路径>"
 ```
 
-部署前，dotm 会自动核对这份包是否仍然匹配你当前工作区的最新文件；只要期间你改过相关配置、模板或密钥，dotm 会拒绝复用旧包并提醒你重新构建。
+默认情况下，若指定包不存在或已失效，dotm 会提示原因并根据当前工作区重新选包。`--json` 输出中，`bundle_selection.requested` 是请求的摘要或路径，`decision` 说明选择结果，`bundle_sha256` 是实际使用的摘要。
+
+需要固定已审核的包时，使用同一份 SHA-256 摘要并加上 `--strict-bundle`。若工作区已改变或该包无法复用，操作会停止。指定路径时，严格模式核对该路径当前的内容。路径下的文件可以更换，因此建议审核流程使用摘要。
+
+```bash
+dotm plan --host lab --bundle "$sha256" --strict-bundle
+dotm apply --host lab --bundle "$sha256" --strict-bundle
+```
 
 接下来建议阅读：
 - [核心机制与安全保护](./how-it-works.md) — 了解自动备份、删除候选和配置合并规则
