@@ -168,6 +168,15 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 从现有本地模板启动新的 Arch A/B 覆盖盘，在 A 构建 dotm 原生包并安装到两端。从宿主机运行 `tests/e2e/gh-module.sh /data/dotm/runs/<run-id>`。A 本机应用，并通过 SSH 向 B 应用同一摘要的配置包。脚本以目标用户运行原生 `gh auth token`，在本地比对合成令牌，检查安装、文件归属与权限、配置选项、脱敏、轮换、幂等及加密备份恢复。应用非法令牌应保留旧文件。逐项撤回及整模块撤回后检查保留的站点或删除候选。实测版本、包摘要和分步输出保存在运行目录。 [本地 VM 模板](kvm.md#local-vm-templates) · [验收脚本](../../tests/e2e/gh-module.sh)
 
+## 离线磁盘脚本
+
+从 [#199](https://github.com/xingjianxu/dotm/issues/199) 查执行记录和已覆盖的场景。使用本地 Arch 模板派生测试客体。用 Ruby 3.4.x 从发起端生成 Bash 文件，通过只读介质将同摘要脚本带入无 dotm、Ruby 和网络的目标机。磁盘写入限于额外挂载的可丢弃虚拟盘，验收前后核对其他盘未被修改。
+
+- 运行生成命令验证独立和内联入口、预设必须的 ESP、自定义标签、分区和 Btrfs Snapper 源。对同一主机运行普通构建，确认磁盘块不被求值。运行 `fish -n completions/dotm.fish` 和 `tests/e2e/fish-completion.sh completions` 核对 CLI 补全。
+- 通过实际 Bash 入口测试固定设备、现场映射、预览、取消及整盘重建。核对原布局、写入后的分区和标签、真实 UUID、源和快照子卷、父子挂载及卸载顺序。预检拒绝项验证首次写盘前数据未改变。
+- 在安装根落盘匹配版本的基础系统后，从脚本运行 `setup --plan` 和 `setup`。核对签名安装、挂载表合并、配置索引、根与家目录独立快照、只手动和混合时间线策略、失败后仅重试设置。未知快照仓库和外部配置冲突应拒绝写入。开机后核对实际挂载、配置和定时器的作用。
+- 对比运行版本、Arch 基线、包与脚本摘要，保存命令、退出状态、结果和未覆盖场景。使用结束后按[本地 VM 模板约定](kvm.md#local-vm-templates)归档并清理覆盖盘。
+
 ## 代码与文档的持续检查
 
 在仓库根目录构建后，运行 `ruby --disable-gems scripts/check-docs.rb "$CARGO_TARGET_DIR/debug/dotm"`。脚本检查内置单元的四个共享片段和七处登记，编译 README 与文档中的 Ruby 代码块，并在临时工作区构建内置目录首页和环境变量示例。后者与实际配置包中的 `declarations` 逐字段比对。纯参数示意使用 `text` 代码块。需要多个文件或本机资源的示例仍须按对应验收步骤准备环境。

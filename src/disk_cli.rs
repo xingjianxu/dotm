@@ -1,0 +1,418 @@
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use dotm::build::{self, ruby_command};
+use dotm::bundle::lock_workspace_reader;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
+
+mod snapper;
+
+pub(super) const USAGE: &str = "Usage: dotm disk generate --host <name> --output <file> [--arch-packages <dir>]\n       dotm disk prepare-packages --arch-root <dir> --output <dir>";
+
+const RUBY_API: &[&str] = &[
+    include_str!("disk_cli/declarations.rb"),
+    include_str!("disk_cli/layout.rb"),
+    include_str!("disk_cli/evaluate.rb"),
+];
+
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum RubyResponse {
+    Success { layout: Layout },
+    Error { diagnostic: String },
+}
+
+#[derive(Deserialize)]
+struct Layout {
+    devices: Vec<Device>,
+    partitions: Vec<Partition>,
+    mounts: Vec<Mount>,
+    snapshots: Vec<Snapshot>,
+}
+
+#[derive(Deserialize)]
+struct Device {
+    name: String,
+    device: String,
+    table: String,
+}
+
+#[derive(Deserialize)]
+struct Partition {
+    disk: usize,
+    num: usize,
+    name: String,
+    size: String,
+    #[serde(rename = "type")]
+    kind: String,
+    label: String,
+    fs: String,
+    fslabel: String,
+}
+
+#[derive(Deserialize)]
+struct Mount {
+    part: usize,
+    path: String,
+    subvol: String,
+    options: String,
+    store: u8,
+}
+
+#[derive(Deserialize)]
+struct Snapshot {
+    name: String,
+    source: usize,
+    store: usize,
+    timeline: String,
+    age: u32,
+    hourly: u32,
+    daily: u32,
+    weekly: u32,
+    monthly: u32,
+    quarterly: u32,
+    yearly: u32,
+}
+
+enum Options<'a> {
+    Help,
+    Generate {
+        host: &'a str,
+        output: &'a Path,
+        packages: Option<&'a Path>,
+    },
+    Prepare {
+        root: &'a Path,
+        output: &'a Path,
+    },
+}
+
+fn parse(arguments: &[OsString]) -> Option<Options<'_>> {
+    let (command, arguments) = arguments.split_first()?;
+    let generate = command == "generate";
+    let prepare = command == "prepare-packages";
+    if matches!(command.to_str()?, "--help" | "-h") && arguments.is_empty()
+        || (generate || prepare) && matches!(arguments, [flag] if flag == "--help" || flag == "-h")
+    {
+        return Some(Options::Help);
+    }
+    if !(generate || prepare) {
+        return None;
+    }
+
+    let mut host = None;
+    let mut root = None;
+    let mut output = None;
+    let mut packages = None;
+    let (pairs, rest) = arguments.as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    for [flag, value] in pairs {
+        if value.is_empty() {
+            return None;
+        }
+        let path = Path::new(value);
+        match flag.to_str()? {
+            "--host" if generate && host.is_none() => host = Some(value.to_str()?),
+            "--arch-packages" if generate && packages.is_none() => packages = Some(path),
+            "--arch-root" if prepare && root.is_none() => root = Some(path),
+            "--output" if output.is_none() => output = Some(path),
+            _ => return None,
+        }
+    }
+    if generate {
+        Some(Options::Generate {
+            host: host?,
+            output: output?,
+            packages,
+        })
+    } else {
+        Some(Options::Prepare {
+            root: root?,
+            output: output?,
+        })
+    }
+}
+
+pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
+    match parse(arguments) {
+        Some(Options::Help) => {
+            writeln!(io::stdout().lock(), "{USAGE}")?;
+            Ok(0)
+        }
+        Some(Options::Generate {
+            host,
+            output,
+            packages,
+        }) => generate(host, output, packages),
+        Some(Options::Prepare { root, output }) => {
+            snapper::prepare(root, output)?;
+            writeln!(
+                io::stdout().lock(),
+                "Prepared Arch package set at {output:?}"
+            )?;
+            Ok(0)
+        }
+        None => {
+            eprintln!("{USAGE}");
+            Ok(2)
+        }
+    }
+}
+
+fn generate(host: &str, output: &Path, packages: Option<&Path>) -> io::Result<u8> {
+    if host.chars().any(char::is_control) {
+        eprintln!("dotm: host name cannot contain control characters");
+        return Ok(2);
+    }
+    let (workspace, _) = match crate::prepare_build(false) {
+        Ok(workspace) => workspace,
+        Err(error) => return crate::handle_config(Err(error)),
+    };
+    let _reader = lock_workspace_reader(&workspace)?;
+    let entry = match build::find_host_entry(&workspace, host) {
+        Ok(entry) => entry,
+        Err(error) => {
+            eprintln!("dotm: {error}");
+            return Ok(error.exit_code());
+        }
+    };
+    let independent = format!("hosts/{host}/disks.rb");
+    let independent = match fs::symlink_metadata(workspace.join(&independent)) {
+        Ok(_) => independent.as_str(),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            ""
+        }
+        Err(error) => {
+            return Err(io::Error::new(
+                error.kind(),
+                format!("cannot inspect {independent}: {error}"),
+            ));
+        }
+    };
+
+    let mut ruby = ruby_command(&workspace);
+    // The first embedded file declares the script encoding. Set the same
+    // encoding for argv, filesystem paths and IO even under the C locale.
+    ruby.arg("--encoding=UTF-8:UTF-8");
+    for code in RUBY_API {
+        ruby.args(["-e", code]);
+    }
+    let result = ruby
+        .args(["--", host, &entry.path, independent])
+        .output()
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("cannot start system Ruby 3.2+: {error}"),
+            )
+        })?;
+    io::stderr().lock().write_all(&result.stderr)?;
+    let layout = match serde_json::from_slice(&result.stdout) {
+        Ok(RubyResponse::Success { layout }) if result.status.success() => layout,
+        Ok(RubyResponse::Error { diagnostic }) => {
+            eprintln!("dotm: host {host:?}: {diagnostic}");
+            return Ok(2);
+        }
+        _ => {
+            return Err(io::Error::other(format!(
+                "disk declaration evaluator failed ({})",
+                result.status
+            )));
+        }
+    };
+
+    let payload = match (layout.snapshots.is_empty(), packages) {
+        (true, _) => String::new(),
+        (false, Some(path)) => snapper::render(path)?,
+        (false, None) => {
+            eprintln!(
+                "dotm: host {host:?} enables Snapper; provide a prepared package set with --arch-packages"
+            );
+            return Ok(2);
+        }
+    };
+
+    let mut script = String::from("#!/usr/bin/env bash\nset -Eeuo pipefail\n");
+    script.push_str("readonly HOST=");
+    shell_quote(&mut script, host);
+    script.push('\n');
+    layout.emit_data(&mut script);
+    script.push_str(include_str!("disk_cli/runtime.sh"));
+    script.push('\n');
+    script.push_str(&payload);
+    script.push_str("\ndisk_main \"$@\"\n");
+    publish(output, script.as_bytes())?;
+
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "Generated {output:?}")?;
+    writeln!(stdout, "SHA-256 {:x}", Sha256::digest(script.as_bytes()))?;
+    writeln!(
+        stdout,
+        "Target formatters: {}",
+        layout.formatters().join(", ")
+    )?;
+    writeln!(
+        stdout,
+        "Full target requirements: bash -- {} requirements",
+        shell_display(output.as_os_str())
+    )?;
+    Ok(0)
+}
+
+fn publish(output: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut staged = NamedTempFile::new_in(parent)?;
+    staged
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(0o700))?;
+    staged.write_all(bytes)?;
+    staged.as_file().sync_all()?;
+    staged.persist_noclobber(output).map_err(|error| {
+        io::Error::new(
+            error.error.kind(),
+            format!("cannot publish {output:?}: {}", error.error),
+        )
+    })?;
+    Ok(())
+}
+
+impl Layout {
+    fn formatters(&self) -> Vec<String> {
+        self.partitions
+            .iter()
+            .map(|row| match row.fs.as_str() {
+                "vfat" => "mkfs.fat".to_owned(),
+                "swap" => "mkswap".to_owned(),
+                filesystem => format!("mkfs.{filesystem}"),
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    fn emit_data(&self, script: &mut String) {
+        columns(
+            script,
+            ["D_NAME", "D_DEVICE", "D_TABLE"],
+            self.devices
+                .iter()
+                .map(|row| [row.name.clone(), row.device.clone(), row.table.clone()]),
+        );
+        columns(
+            script,
+            [
+                "P_DISK",
+                "P_NUM",
+                "P_NAME",
+                "P_SIZE",
+                "P_TYPE",
+                "P_LABEL",
+                "P_FS",
+                "P_FSLABEL",
+            ],
+            self.partitions.iter().map(|row| {
+                [
+                    row.disk.to_string(),
+                    row.num.to_string(),
+                    row.name.clone(),
+                    row.size.clone(),
+                    row.kind.clone(),
+                    row.label.clone(),
+                    row.fs.clone(),
+                    row.fslabel.clone(),
+                ]
+            }),
+        );
+        columns(
+            script,
+            ["M_PART", "M_PATH", "M_SUBVOL", "M_OPTS", "M_STORE"],
+            self.mounts.iter().map(|row| {
+                [
+                    row.part.to_string(),
+                    row.path.clone(),
+                    row.subvol.clone(),
+                    row.options.clone(),
+                    row.store.to_string(),
+                ]
+            }),
+        );
+        columns(
+            script,
+            [
+                "S_NAME",
+                "S_SOURCE",
+                "S_STORE",
+                "S_TIMELINE",
+                "S_AGE",
+                "S_HOURLY",
+                "S_DAILY",
+                "S_WEEKLY",
+                "S_MONTHLY",
+                "S_QUARTERLY",
+                "S_YEARLY",
+            ],
+            self.snapshots.iter().map(|row| {
+                [
+                    row.name.clone(),
+                    row.source.to_string(),
+                    row.store.to_string(),
+                    row.timeline.clone(),
+                    row.age.to_string(),
+                    row.hourly.to_string(),
+                    row.daily.to_string(),
+                    row.weekly.to_string(),
+                    row.monthly.to_string(),
+                    row.quarterly.to_string(),
+                    row.yearly.to_string(),
+                ]
+            }),
+        );
+    }
+}
+
+fn columns<const N: usize>(
+    script: &mut String,
+    names: [&str; N],
+    rows: impl Iterator<Item = [String; N]>,
+) {
+    let mut values: [String; N] = std::array::from_fn(|_| String::new());
+    for row in rows {
+        for (column, value) in values.iter_mut().zip(row) {
+            column.push(' ');
+            shell_quote(column, &value);
+        }
+    }
+    for (name, entries) in names.iter().zip(values) {
+        writeln!(script, "declare -ar {name}=({entries})")
+            .expect("writing to a String cannot fail");
+    }
+}
+
+fn shell_quote(output: &mut String, value: &str) {
+    output.push('\'');
+    output.push_str(&value.replace('\'', "'\\''"));
+    output.push('\'');
+}
+
+fn shell_display(value: &OsStr) -> String {
+    let mut output = String::new();
+    shell_quote(&mut output, &value.to_string_lossy());
+    output
+}

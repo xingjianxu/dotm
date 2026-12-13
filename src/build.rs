@@ -434,7 +434,8 @@ enum RubyResponse {
     Error { diagnostic: String },
 }
 
-pub(crate) fn ruby_command(workspace: &Path) -> Command {
+/// Start system Ruby in the workspace with gem and Bundler options disabled.
+pub fn ruby_command(workspace: &Path) -> Command {
     let mut ruby = Command::new("ruby");
     ruby.current_dir(workspace)
         .arg("--disable-gems")

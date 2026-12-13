@@ -7,13 +7,14 @@ use dotm::config::{self, ConfigPaths, HostSource, WorkspaceSource};
 use dotm::state::StatePaths;
 
 mod completion_cli;
+mod disk_cli;
 mod import_cli;
 mod key_cli;
 mod plan_cli;
 mod ports_cli;
 mod secret_cli;
 
-const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm ports [--host <name> ...] [--json]\n       dotm ports get <name> [--host <name>] [--json]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--exclude <pattern> ...] [--sudo]\n       dotm key <init|edit|public> [--system | -i <identity>]\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm env exec -- <program> [arguments...]\n       dotm secret <set|edit|rekey> --host <name> (--system | --user <account>) <name>";
+const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm ports [--host <name> ...] [--json]\n       dotm ports get <name> [--host <name>] [--json]\n       dotm disk <generate|prepare-packages> [options]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--exclude <pattern> ...] [--sudo]\n       dotm key <init|edit|public> [--system | -i <identity>]\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm env exec -- <program> [arguments...]\n       dotm secret <set|edit|rekey> --host <name> (--system | --user <account>) <name>";
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
@@ -87,6 +88,9 @@ fn run() -> io::Result<u8> {
     }
     if command == "plan" || command == "apply" {
         return plan_cli::run(options, command == "apply");
+    }
+    if command == "disk" {
+        return disk_cli::run(options);
     }
     if command == "ports" {
         return ports_cli::run(options);

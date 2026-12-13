@@ -1,0 +1,170 @@
+# 离线分区、挂载与 Snapper
+
+先在有 dotm 和 Ruby 的管理机生成脚本，再用 U 盘等介质带到离线安装环境。现场可盘点硬盘、重建布局、挂载及导出 fstab。启用 Snapper 时，同一脚本能在新系统落盘后离线安装它。磁盘操作通过生成脚本执行，日常 `dotm apply` 跳过这些声明。
+
+> [!DANGER]
+> `provision` 会重新分区并格式化指定整盘，旧文件与快照会丢失。先把需要保留的数据备份到其他盘。每次对照现场型号、容量和盘符核实选盘。
+
+## 声明主机的布局
+
+用 `hosts/lab/disks.rb` 保存 `lab` 的磁盘布局。主机入口仍可以是 `hosts/lab.rb` 或 `hosts/lab/host.rb`。
+
+```ruby
+# hosts/lab/disks.rb
+disk :system, device: :runtime, preset: :gpt_btrfs,
+  snapper: { root: true, home: true }
+```
+
+也可以把磁盘语句写在主机配置的顶层 `disks` 块中。内联和独立文件二选一。
+
+```ruby
+# hosts/lab.rb
+default_user "alice"
+
+disks do
+  disk :system, device: "/dev/vda", preset: :gpt_xfs
+end
+```
+
+`device: :runtime` 要求在现场显式绑盘。硬件固定时，直接写整盘绝对路径，例如 `/dev/vda` 或 `/dev/disk/by-id/…`。非稳定盘符在不同机器或重启后可能变化，请每次检查解析结果。文件系统或分区的别名可能在重建时消失，建议选用指向整块盘且重建后仍有效的别名。
+
+### 安装盘预设
+
+<!--@include: ../spec/disks.md#disk-presets-->
+
+安装盘的 Btrfs 预设默认有四个同级子卷。
+
+| 子卷 | 挂载点 |
+| --- | --- |
+| `@root` | `/` |
+| `@home` | `/home` |
+| `@log` | `/var/log` |
+| `@cache` | `/var/cache` |
+
+安装引导器时使用正确的根子卷。默认 `/efi` 让 `/boot` 中的普通内核和 initramfs 留在根文件系统内。如果引导流程将这些文件安装到 ESP，可用 `esp: { mountpoint: "/boot" }`。从 `fstab` 取得真实 UUID，引导配置需要指定 Btrfs 根时用 `root=UUID=<ROOT 的 UUID> rootflags=subvol=@root`。安装和更新引导器由你已有的装机流程完成。
+
+### 独立配置根和家目录快照
+
+<!--@include: ../spec/disks.md#disk-snapper-presets-->
+
+例如，根目录按时间线自动创建快照，家目录只启用手动快照。
+
+```ruby
+disk :system, device: :runtime, preset: :gpt_btrfs,
+  snapper: {
+    root: { timeline: true, keep: { hourly: 6, daily: 7, weekly: 4 } },
+    home: { timeline: false }
+  }
+```
+
+Snapper 能查看、比较快照和恢复文件。根和家目录使用各自的快照历史。保留数不保证快照总大小，重要数据仍需另行备份。Btrfs 的显式根子卷路径会影响启动时的选择，`snapper rollback` 无法替代引导和子卷恢复流程。
+
+### 手写分区与自定义快照存储
+
+下例是一块独立数据盘，可以与上述任一安装盘布局一起用。XFS 系统盘也可以搭配启用 Snapper 的 Btrfs 数据盘。
+
+```ruby
+# 添加到 hosts/lab/disks.rb
+disk :data, device: :runtime do
+  gpt do
+    partition :projects, size: :remaining, label: "PROJECTS" do
+      filesystem :btrfs, label: "DATA", mount_options: ["compress=zstd:3"] do
+        subvolume "@projects", mountpoint: "/srv/projects",
+          snapper: {
+            name: :projects,
+            snapshots_subvolume: "@project_history",
+            also_mount_at: "/history/projects",
+            keep: { daily: 14 }
+          }
+      end
+    end
+  end
+end
+```
+
+分区表中看到的是 `PARTLABEL=PROJECTS`，文件系统卷标为 `LABEL=DATA`。`@project_history` 挂在 `/srv/projects/.snapshots`，也可从 `/history/projects` 访问同一组快照。标准的 `.snapshots` 路径由源的挂载点推得，Snapper 从该路径读写，不能替换为其他位置。手写布局同样可用全套设置和离线安装。其他分区类型和语法见[磁盘声明规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#disk-dsl)。
+
+<!--@include: ../spec/disks.md#disk-snapper-options-->
+
+## 准备脚本
+
+### 准备离线包
+
+为一批采用相同 Arch x86_64 基线的机器准备一份包集。选用该批机器实际使用的基础系统和同一日期的签名仓库快照。`/srv/arch/base` 是基线目录，包含已安装包数据库、Pacman 仓库配置及受信任的包签名密钥环。在可信 Arch 打包环境中以 root 运行。打包工具核验签名，并用隔离的网络命名空间检查本地安装事务。基线应有已初始化的 Pacman 密钥环。
+
+```bash
+dotm disk prepare-packages --arch-root /srv/arch/base --output ./arch-packages
+```
+
+包集包含 Snapper、Btrfs 工具及需要补装的依赖、软件包签名和版本清单。基础软件应与装机时使用的版本匹配。离线目标机最终用新系统里的 pacman 和密钥环验证这些包。期望版本或密钥环不一致时，先检查所选基线与装机介质。未启用 Snapper 可跳过备包。
+
+### 从工作区生成
+
+把包目录放到运行 dotm 的管理机上，在配置工作区中为 `lab` 生成脚本。
+
+```bash
+dotm disk generate --host lab --arch-packages ./arch-packages --output ./lab-disks.sh
+```
+
+未启用 Snapper 时省略 `--arch-packages`。生成器不会查询目标设备，管理机上无需存在所声明的设备路径。已有脚本不会被覆写。检查新文件和生成时报告的 SHA-256，通过可信渠道传给目标机。
+
+## 在离线安装环境重建硬盘
+
+安装环境需要 Bash、磁盘工具及相应的文件系统工具。先核对脚本列出的需求。下例假设 `list` 的实际输出确认 `/dev/vdb` 是要清空的系统盘。需操作额外的数据盘时，给它分配另一个实际设备，单独执行该盘的 `provision`。
+
+```bash
+bash ./lab-disks.sh requirements
+bash ./lab-disks.sh list
+bash ./lab-disks.sh plan system --device system=/dev/vdb
+```
+
+在 root 控制终端，根据核对后的设备路径操作。只有确定放弃原数据时才运行下列命令，并准确输入脚本提示的确认文本，例如 `ERASE lab/system /dev/vdb`。
+
+```bash
+bash ./lab-disks.sh provision system --device system=/dev/vdb
+```
+
+再把该主机的全部声明挂载到安装根。主机级命令在有多个现场选盘时需要给出所有映射。固定路径盘不用提供 `--device`。
+
+```bash
+bash ./lab-disks.sh mount --root /mnt --device system=/dev/vdb
+bash ./lab-disks.sh fstab --root /mnt --device system=/dev/vdb
+```
+
+`fstab` 输出的路径属于新系统，例如 `/home/.snapshots`，不会含 `/mnt` 前缀。可独立导出并合并到 `/mnt/etc/fstab`。确认导出成功后再写入配置，避免直接重定向覆盖已有文件。
+
+## 安装基础系统并配置 Snapper
+
+按已有的离线安装流程将基础 Arch、持久化的 pacman 数据库与密钥环装入 `/mnt`。当启用 Snapper 时，预览并执行安装设置。
+
+```bash
+bash ./lab-disks.sh setup --root /mnt --device system=/dev/vdb --write-fstab --plan
+bash ./lab-disks.sh setup --root /mnt --device system=/dev/vdb --write-fstab
+```
+
+`--plan` 预览设置，有冲突时可在写入前停下。`--write-fstab` 明确允许把挂载条目合并到新系统的 fstab，保留无关条目。已手工安装 fstab 时可省略这个选项，让脚本验证现有内容。
+
+`setup` 在安装根内使用 pacman 校验并安装随附的签名包，注册每个 Snapper 源，按策略启用定时器。开启的定时器在新系统启动后运行。已有非空快照仓库无法确认归属时，脚本停止，避免新策略清理未知历史。如果包安装后配置失败，修复报告的冲突后单独重跑 `setup`。
+
+完成所需引导配置后卸载安装根。
+
+```bash
+bash ./lab-disks.sh unmount --root /mnt --device system=/dev/vdb
+```
+
+装好启动后，用 `sudo snapper list-configs` 查看启用的配置，用 `sudo snapper -c root list` 或 `sudo snapper -c home list` 查看相应历史。
+
+### 离线启动后检查定时快照
+
+如果启动镜像启用了 `systemd-time-wait-sync.service`，完全断网时它可能继续等待同步，使每小时运行的 `snapper-timeline.timer` 延后激活。清理定时器使用相对计时。`setup` 沿用 Arch 软件包的定时器和主机现有的校时策略。[systemd 定时器依赖](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html#Default%20Dependencies)
+
+核对系统时间和硬件时钟（RTC），再检查等待同步的服务与时间线定时器状态。
+
+```bash
+timedatectl
+systemctl status systemd-time-wait-sync.service snapper-timeline.timer
+```
+
+按主机的校时策略处理。等待期间如需立即留下一个根快照，可以运行 `sudo snapper -c root create --description "offline checkpoint"`。将 `root` 换成已启用的其他配置名即可。
+
+<!--@include: ../spec/disks.md#disk-target-cli-->
