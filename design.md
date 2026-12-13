@@ -17,6 +17,7 @@
 | 内置配置单元统一原则 | [内置配置单元设计与实现原则](docs/spec/builtin.md)（所有内置 module 与 feature 均须遵循；遇冲突须先提醒用户确认） |
 | `ai/antigravity` 内置模块 | [Antigravity CLI 安装](docs/spec/ai/antigravity.md) |
 | `ai/codex` 内置模块 | [Codex CLI 用户配置与认证](docs/spec/ai/codex.md) |
+| `ai/pi` 内置模块 | [Pi 多服务商配置与认证](docs/spec/ai/pi.md) |
 | `dev/gh` 内置模块 | [GitHub CLI 登录与配置](docs/spec/dev/gh.md) |
 | `dev/git` 内置模块 | [Git 用户配置](docs/spec/dev/git.md) |
 | `network/caddy` 内置模块 | [Caddy 站点与插件包](docs/spec/network/caddy.md) |

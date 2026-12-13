@@ -47,6 +47,7 @@ dotm 能帮你统一管理：
 | [内置配置单元总览](./builtin/index.md) | 查看内置单元目录、按名称调用的查找顺序与本地同名封装示例。 |
 | [`ai/antigravity`](./builtin/modules/ai/antigravity.md) | 安装 Google Antigravity CLI。 |
 | [`ai/codex`](./builtin/modules/ai/codex.md) | 按目标用户配置 Codex CLI 的访问权限、API key 和 ChatGPT 登录。 |
+| [`ai/pi`](./builtin/modules/ai/pi.md) | 为 Pi 配置 OpenAI 等服务商的 API key、自定义模型及启动设置。 |
 | [`dev/gh`](./builtin/modules/dev/gh.md) | 安装 GitHub CLI 并为目标用户部署登录令牌。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | 安装 Git 并管理用户的全局配置和 HTTPS 凭据。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | 通过原生 Caddyfile 和站点快捷入口部署反向代理、静态网站以及带插件的 Caddy。 |
