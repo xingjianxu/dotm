@@ -60,11 +60,11 @@ const builtinModules = [
   {
     name: 'dev/js',
     link: '/builtin/modules/dev/js.html',
-    scope: 'user',
-    pkg: 'nodejs、npm、gcc、make、python',
+    scope: 'system',
+    pkg: 'nodejs、npm、typescript、typescript-language-server、node-gyp、gcc、make、python、biome、pnpm，可选 bun',
     pkgSource: 'official',
-    summary: '用 npm 为每位用户全局安装 TypeScript、语言服务器、Biome、pnpm 和 node-gyp，可选 Bun。',
-    targets: '~/.config/dotm/js-toolchains.json · npm root -g',
+    summary: '通过 pacman 为整台主机安装 JavaScript 和 TypeScript 开发工具。',
+    targets: '系统开发工具（/usr/bin）',
   },
   {
     name: 'dev/rust',
