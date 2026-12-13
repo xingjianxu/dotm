@@ -88,8 +88,10 @@ account 'c1alice', linger: true
 packages 'sh', 'xorg-fonts'
 aur_packages 'hello'
 
-file '/etc/dotm-c1.conf', content: "new config\n", mode: 0o640, owner: 0, group: 0,
-  validate: ['/usr/bin/bash', '-ec', 'test "$DOTM_INSTALL_MODE" = 1 && grep -Fxq "new config" "$1"', 'validate', '%s']
+for_system do
+  file '/etc/dotm-c1.conf', content: "new config\n", mode: 0o640, owner: 0, group: 0,
+    validate: ['/usr/bin/bash', '-ec', 'test "$DOTM_INSTALL_MODE" = 1 && grep -Fxq "new config" "$1"', 'validate', '%s']
+end
 
 systemd.service 'dotm-c1.service', scope: :system do
   exec_start ['/usr/bin/sleep', 'infinity']
