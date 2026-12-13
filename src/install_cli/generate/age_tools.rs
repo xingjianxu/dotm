@@ -1,12 +1,11 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
-use tempfile::TempDir;
 
-use super::download;
+use super::{create_staged_file, download};
 
 const PACKAGE: &str = "age-1.3.2-1-x86_64.pkg.tar.zst";
 const PACKAGE_URL: &str =
@@ -27,7 +26,6 @@ const TOOLS: [(&str, &str, &str); 2] = [
 
 /// Use the two amd64 tools from the fixed, Arch-signature-verified package.
 pub(super) fn stage(description: &Path) -> io::Result<()> {
-    let scratch = TempDir::new()?;
     let package = if let Some(path) = std::env::var_os("DOTM_INSTALL_AGE_PACKAGE") {
         PathBuf::from(path)
     } else {
@@ -35,7 +33,7 @@ pub(super) fn stage(description: &Path) -> io::Result<()> {
         if cached.is_file() {
             cached
         } else {
-            let downloaded = scratch.path().join(PACKAGE);
+            let downloaded = description.join(PACKAGE);
             download(PACKAGE_URL, &downloaded)?;
             downloaded
         }
@@ -74,7 +72,7 @@ pub(super) fn stage(description: &Path) -> io::Result<()> {
                 "fixed Arch {name} executable SHA-256 differs"
             )));
         }
-        fs::write(description.join(name), executable)?;
+        create_staged_file(&description.join(name))?.write_all(&executable)?;
     }
     if found.len() != TOOLS.len() {
         return Err(io::Error::other(

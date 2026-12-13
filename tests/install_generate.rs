@@ -2,6 +2,7 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -9,6 +10,7 @@ use age::armor::ArmoredReader;
 use age::secrecy::SecretString;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::bundle::read_verified;
+use nix::sys::signal::{Signal, kill};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -333,6 +335,43 @@ end"#,
 }
 
 #[test]
+fn rejects_configuration_below_an_installer_owned_file() {
+    let site = Workspace::new();
+    site.host("directory '/etc/fstab/child'");
+    success(site.dotm(&["build", "--host", "lab"]).output().unwrap());
+    let error = failure(site.generate(&[]), "/etc/fstab/child");
+    assert!(error.contains("installation path conflict"), "{error}");
+    assert!(site.outputs().is_empty());
+}
+
+#[test]
+fn catches_case_aliases_on_the_system_esp_with_an_earlier_sorting_data_esp() {
+    let site = Workspace::new();
+    let layout = format!(
+        r#"disks do
+  disk :archive, device: :runtime do
+    gpt do
+      partition :backup_esp, type: :esp, size: '1GiB', label: 'BACKUPESP' do
+        filesystem :vfat, mountpoint: '/backup'
+      end
+    end
+  end
+  {DISK}
+end
+"#
+    );
+    let host = "repo/hosts/lab.rb";
+    site.put(host, &layout);
+    success(site.generate(&["--output", "compatible.sh"]));
+    let declaration = "file '/efi/LOADER/LOADER.CONF', content: 'default other'";
+    site.put(host, format!("{layout}{declaration}\n"));
+    let error = failure(site.generate(&[]), "/efi/loader/loader.conf");
+    assert!(error.contains("installation path conflict"), "{error}");
+    assert!(error.contains("/efi/LOADER/LOADER.CONF"), "{error}");
+    assert_eq!(site.outputs(), ["compatible.sh"]);
+}
+
+#[test]
 fn generated_plan_is_read_only_and_rejects_unpaired_resources() {
     let site = Workspace::new();
     site.host("packages 'git'\ninstall do\n  kernel :linux, :linux_lts\nend");
@@ -446,8 +485,117 @@ use_module 'network/networkmanager', connections: {
     assert_eq!(configuration.manifest.host, "lab");
 }
 
+#[test]
+fn generated_device_preview_keeps_existing_partitions_under_their_disk() {
+    let site = Workspace::new();
+    success(site.generate(&[]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    site.put(
+        "repo/subdir/preflight.py",
+        payload(&script, "preflight.py").unwrap(),
+    );
+    site.restrict_runtime();
+    let lsblk = site.path("bin/lsblk");
+    if lsblk.is_symlink() {
+        fs::remove_file(lsblk).unwrap();
+    }
+    // lsblk --json emits children only for tree output or when NAME is requested.
+    // The fixture drives the packaged preview without binding any host block device.
+    site.executable(
+        "lsblk",
+        r#"for argument; do
+  case $argument in
+    --tree|--tree=*|-T|NAME|NAME,*|*,NAME|*,NAME,*)
+      printf '%s\n' '{"blockdevices":[{"path":"/dev/fixture","type":"disk","children":[{"path":"/dev/fixture1","type":"part","partlabel":"FIXTURE_ROOT"}]}]}'
+      exit 0
+      ;;
+  esac
+done
+printf '%s\n' '{"blockdevices":[{"path":"/dev/fixture","type":"disk"},{"path":"/dev/fixture1","type":"part","partlabel":"FIXTURE_ROOT"}]}'
+"#,
+    );
+    let view = success(
+        site.bash(&[
+            "-c",
+            r#"python3 -I -c 'import json, runpy; module = runpy.run_path("preflight.py"); print(json.dumps(module["device_view"]("/dev/fixture")))'"#,
+        ])
+        .output()
+        .unwrap(),
+    );
+    let disk: Value = serde_json::from_str(&view).unwrap();
+    assert_eq!(disk["path"], "/dev/fixture");
+    assert_eq!(disk["children"][0]["path"], "/dev/fixture1");
+    assert_eq!(disk["children"][0]["partlabel"], "FIXTURE_ROOT");
+}
+
 const WIFI_PSK: &[u8] = b"synthetic-test-wireless-key-213";
 const INSTALL_PASSPHRASE: &str = "synthetic-test-install-key-213";
+
+fn generation_umask(command: &mut Command) {
+    // Limit the umask change to the generator child, even when tests run in parallel.
+    unsafe {
+        command.pre_exec(|| {
+            nix::libc::umask(0o022);
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn generation_keeps_staged_inputs_private_while_waiting_for_the_workspace_key() {
+    let site = Workspace::new();
+    let identity = site.path("identity.txt");
+    age_fixture::workspace_identity(&site.path("repo"), &identity);
+    site.host("file '/tmp/install-private-fixture', content: secret('fixture')");
+    age_fixture::seal(
+        &site.path("repo"),
+        "fixture",
+        b"synthetic-private-fixture-213",
+    );
+    success(terminal::run(
+        site.dotm(&["key", "import", identity.to_str().unwrap()]),
+        &[terminal::PASSPHRASE, terminal::PASSPHRASE],
+    ));
+
+    let shared = site.path("shared");
+    fs::create_dir(&shared).unwrap();
+    for path in [site.0.path(), shared.as_path()] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let output = shared.join(SCRIPT);
+    let mut command = site.dotm(INSTALL);
+    command.arg("--output").arg(&output);
+    generation_umask(&mut command);
+
+    let mut terminal = terminal::Terminal::spawn(command);
+    terminal.prompt();
+    let staging = fs::read_dir(&shared)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let metadata = entry.metadata().unwrap();
+            (metadata.is_dir(), metadata.permissions().mode() & 0o7777)
+        })
+        .collect::<Vec<_>>();
+    kill(terminal.pid(), Signal::SIGTERM).unwrap();
+    assert!(!terminal.finish().status.success());
+    assert!(!output.exists());
+    assert_eq!(
+        fs::read_dir(shared).unwrap().count(),
+        0,
+        "staging leaked after cancellation"
+    );
+    assert_eq!(staging.len(), 1, "expected one isolated staging directory");
+    let (directory, mode) = staging[0];
+    assert!(
+        directory,
+        "only staging directories may exist before unlocking the key"
+    );
+    assert_eq!(
+        mode, 0o700,
+        "staging mode while waiting for the key was {mode:04o}"
+    );
+}
 
 #[test]
 #[ignore = "requires the verified Arch age package in DOTM_INSTALL_AGE_PACKAGE and its runtime loader"]
@@ -545,11 +693,17 @@ fn livecd_secret_preflight_without_installed_age_or_dotm() {
     let embedded = "with-identity.sh";
     let mut generate = site.dotm(INSTALL);
     generate.args(["--output", embedded]);
+    generation_umask(&mut generate);
     success(terminal::run(
         generate,
         &[terminal::PASSPHRASE, INSTALL_PASSPHRASE, INSTALL_PASSPHRASE],
     ));
-    let script = fs::read_to_string(site.path(&format!("repo/subdir/{embedded}"))).unwrap();
+    let embedded_path = site.path(&format!("repo/subdir/{embedded}"));
+    assert_eq!(
+        fs::metadata(&embedded_path).unwrap().permissions().mode() & 0o7777,
+        0o700
+    );
+    let script = fs::read_to_string(embedded_path).unwrap();
     let sealed = payload(&script, "identity.age").unwrap();
     let decryptor = age::Decryptor::new_buffered(ArmoredReader::new(sealed.as_slice())).unwrap();
     assert!(decryptor.is_scrypt());

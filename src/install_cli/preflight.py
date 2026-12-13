@@ -58,9 +58,11 @@ def validate(directory):
                 "missing workspace public key or LiveCD age tools")
     archive = install["resource_archive_sha256"]
     manifest = install["resource_manifest_sha256"]
-    require((archive is None and manifest is None)
+    sources = install.get("resource_sources")
+    require((archive is None and manifest is None and sources is None)
             or (isinstance(archive, str) and SHA.fullmatch(archive)
-                and isinstance(manifest, str) and SHA.fullmatch(manifest)),
+                and isinstance(manifest, str) and SHA.fullmatch(manifest)
+                and isinstance(sources, dict)),
             "invalid offline resource pairing")
 
 
@@ -141,12 +143,39 @@ def decrypt_secrets(directory):
 
 def device_view(path):
     columns = "PATH,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE,UUID,PARTLABEL,MOUNTPOINTS"
-    result = subprocess.run(["lsblk", "--json", "--output", columns, "--", path],
+    result = subprocess.run(["lsblk", "--json", "--tree", "--output", columns, "--", path],
                             capture_output=True, check=False)
     require(result.returncode == 0, "cannot read selected disk identity")
     info = json.loads(result.stdout)["blockdevices"]
     require(len(info) == 1 and info[0]["type"] == "disk", "a selected device must be a whole disk")
     return info[0]
+
+
+def preview_software_sources(directory, install, archive):
+    channel = install["dotm_channel"]
+    if archive:
+        print(f"Offline resources verified: {archive!r}")
+        print(f"Resource manifest SHA-256: {install['resource_manifest_sha256']}")
+        sources = install["resource_sources"]
+        release = sources["dotm"]
+        print(f"dotm channel: {channel}, version: {release['version']}-{release['pkgrel']}")
+        print(f"dotm Git commit: {release['git_sha']}")
+        print(f"dotm package SHA-256: {release['sha256']}")
+        print(f"dotm package source: {release['url']}")
+        print(f"Arch snapshot: {sources['arch_snapshot']} from " +
+              ", ".join(repr(source) for source in sources["arch_sources"]))
+        for package in sources["aur"]:
+            print(f"AUR source: {package['name']} {package['version']} "
+                  f"from {package['source']!r} at {package['commit']}")
+        for toolchain in sources["rust"]:
+            print(f"Rust source: {toolchain['channel']} {toolchain['version']!r} "
+                  f"from {toolchain['source']!r}")
+    else:
+        print(f"dotm channel: {channel} (release selection pending)")
+        print("Arch snapshot selection and software versions pending")
+        network = read_json(directory, "network.json")
+        print("Expected software sources: " + ", ".join(network["sources"]))
+        print("Network access and package preparation skipped")
 
 
 def plan(directory, mode, archive, arguments):
@@ -173,12 +202,7 @@ def plan(directory, mode, archive, arguments):
     print(f"Host: {install['host']}")
     print(f"Mode: {mode}")
     print(f"Configuration bundle SHA-256: {install['bundle_sha256']}")
-    if archive:
-        print(f"Offline resources verified: {archive!r}")
-        print(f"Resource manifest SHA-256: {install['resource_manifest_sha256']}")
-    else:
-        print(f"dotm channel: {install['dotm_channel']} (release selection pending)")
-        print("Network access and package preparation skipped")
+    preview_software_sources(directory, install, archive)
     print(f"Requested bootloader: {install['bootloader']}")
     print(f"Kernels: {', '.join(install['kernels'])}")
     print(f"Official packages: {', '.join(requirements['packages'])}")

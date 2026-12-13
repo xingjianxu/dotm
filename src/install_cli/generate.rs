@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -11,7 +11,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::bundle::{self, BlobData, BlobFragment, BundleError, InstallationBundle, VerifiedBundle};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::{Builder, NamedTempFile};
 
 use super::Options;
 use crate::disk_cli::{self, DiskError, EvaluatedLayout, Layout};
@@ -94,23 +94,25 @@ pub(super) fn run(options: Options<'_>) -> io::Result<u8> {
     install["age_recipient"] = json!(built.verified.manifest.age_recipient);
     install["resource_manifest_sha256"] = Value::Null;
     install["resource_archive_sha256"] = Value::Null;
+    install["resource_sources"] = Value::Null;
     let secrets = secret_blobs(&built.verified);
     install["secret_blobs"] = json!(secrets);
 
-    let staged = TempDir::new_in(&parent)?;
+    let staged = Builder::new()
+        .prefix(".dotm-install-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&parent)?;
     let description = staged.path().join("description");
-    fs::create_dir(&description)?;
+    DirBuilder::new().mode(0o700).create(&description)?;
     for (name, bytes) in MODULES {
-        fs::write(description.join(name), bytes)?;
+        create_staged_file(&description.join(name))?.write_all(bytes.as_bytes())?;
     }
     let mut layout_json = serde_json::to_value(layout)?;
     layout_json["schema"] = json!(1);
     write_json(&description.join("layout.json"), &layout_json)?;
     write_json(&description.join("install.json"), &install)?;
-    fs::write(
-        description.join("disk-data.sh"),
-        disk_cli::script_data(host, layout),
-    )?;
+    create_staged_file(&description.join("disk-data.sh"))?
+        .write_all(disk_cli::script_data(host, layout).as_bytes())?;
 
     let boot_packages = boot_query(&description, "boot_packages")?;
     let protected_paths = boot_query(&description, "boot_paths")?;
@@ -142,7 +144,7 @@ pub(super) fn run(options: Options<'_>) -> io::Result<u8> {
         }),
     )?;
 
-    fs::write(description.join("bundle.tar.zst"), &built.bytes)?;
+    create_staged_file(&description.join("bundle.tar.zst"))?.write_all(&built.bytes)?;
     let mut payload = vec![
         "layout.json",
         "install.json",
@@ -158,7 +160,7 @@ pub(super) fn run(options: Options<'_>) -> io::Result<u8> {
                 .map_err(|error| io::Error::new(error.kind(), format!(
                     "cannot include the workspace identity: {error}; use --no-identities to provide a key on the LiveCD"
                 )))?;
-            fs::write(description.join("identity.age"), sealed)?;
+            create_staged_file(&description.join("identity.age"))?.write_all(&sealed)?;
             payload.push("identity.age");
         }
         age_tools::stage(&description)?;
@@ -167,7 +169,7 @@ pub(super) fn run(options: Options<'_>) -> io::Result<u8> {
 
     let prepared_archive = if offline {
         let archive = staged.path().join("resources.tar.zst");
-        let manifest_sha = prepare_offline(
+        let (manifest_sha, sources) = prepare_offline(
             &description,
             staged.path(),
             channel,
@@ -176,12 +178,13 @@ pub(super) fn run(options: Options<'_>) -> io::Result<u8> {
         )?;
         install["resource_manifest_sha256"] = json!(manifest_sha);
         install["resource_archive_sha256"] = json!(file_sha256(&archive)?);
+        install["resource_sources"] = sources;
         write_json(&description.join("install.json"), &install)?;
         Some(archive)
     } else {
         None
     };
-    let mut output_file = NamedTempFile::new_in(&parent)?;
+    let mut output_file = NamedTempFile::new_in(staged.path())?;
     render(&mut output_file, &description, &payload)?;
     output_file
         .as_file()
@@ -296,8 +299,22 @@ fn file_sha256(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
+fn create_staged_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
 fn write_json(path: &Path, value: &Value) -> io::Result<()> {
-    let mut output = File::create(path)?;
+    // install.json is rewritten once the resource digests are available.
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
     serde_json::to_writer(&mut output, value)?;
     writeln!(output)
 }
@@ -394,11 +411,12 @@ fn check_resource_conflicts(
         }
     }
 
-    let esp = layout
+    let esp_paths: Vec<_> = layout
         .mounts
         .iter()
-        .find(|mount| layout.partitions[mount.part].kind == "esp");
-    let esp_path = esp.map(|mount| mount.path.as_str());
+        .filter(|mount| layout.partitions[mount.part].kind == "esp")
+        .map(|mount| Path::new(&mount.path))
+        .collect();
     for declaration in &bundle.manifest.declarations {
         let Some(name) = declaration.arguments.first().and_then(|argument| {
             argument
@@ -429,7 +447,7 @@ fn check_resource_conflicts(
                 .join("/")
         );
         if let Some((reserved, owner)) = owned.iter().find(|(reserved, _)| {
-            overlaps(&path, reserved, esp_path, declaration.kind != "directory")
+            overlaps(&path, reserved, &esp_paths, declaration.kind != "directory")
         }) {
             return Err(io::Error::other(format!(
                 "installation path conflict: {path} declared at {}:{} overlaps {reserved} from {owner}",
@@ -440,33 +458,27 @@ fn check_resource_conflicts(
     Ok(())
 }
 
-fn overlaps(path: &str, reserved: &str, esp: Option<&str>, blocks_descendants: bool) -> bool {
-    let inside_esp = |path: &str| {
-        esp.is_some_and(|esp| {
-            path.strip_prefix(esp)
-                .is_some_and(|tail| tail.starts_with('/'))
-        })
+fn overlaps(path: &str, reserved: &str, esp_paths: &[&Path], blocks_descendants: bool) -> bool {
+    let path_components = Path::new(path);
+    let reserved_components = Path::new(reserved);
+    let overlaps = |path: &Path, reserved: &Path| {
+        path.starts_with(reserved) || blocks_descendants && reserved.starts_with(path)
     };
-    // FAT lookup folds the file names below the ESP mount point. The mount
-    // point itself remains a path in the case-sensitive parent filesystem.
-    let (path, reserved) = if inside_esp(path) && inside_esp(reserved) {
-        (
-            std::borrow::Cow::Owned(path.to_ascii_lowercase()),
-            std::borrow::Cow::Owned(reserved.to_ascii_lowercase()),
+    // FAT folds filenames below any ESP. Its mount point is a path in the
+    // case-sensitive parent filesystem.
+    if esp_paths.iter().any(|&esp| {
+        path_components != esp
+            && reserved_components != esp
+            && path_components.starts_with(esp)
+            && reserved_components.starts_with(esp)
+    }) {
+        overlaps(
+            Path::new(&path.to_ascii_lowercase()),
+            Path::new(&reserved.to_ascii_lowercase()),
         )
     } else {
-        (
-            std::borrow::Cow::Borrowed(path),
-            std::borrow::Cow::Borrowed(reserved),
-        )
-    };
-    let prefix = reserved.trim_end_matches('/');
-    path == prefix
-        || reserved.ends_with('/') && path.starts_with(reserved.as_ref())
-        || blocks_descendants
-            && prefix
-                .strip_prefix(path.as_ref())
-                .is_some_and(|tail| tail.starts_with('/'))
+        overlaps(path_components, reserved_components)
+    }
 }
 
 fn requirements(
@@ -567,12 +579,12 @@ fn prepare_offline(
     channel: &str,
     requirements: &Value,
     archive: &Path,
-) -> io::Result<String> {
+) -> io::Result<(String, Value)> {
     // R1 consumes only requirements and the selected, verified Arch package.
     // Keep the configuration package, network settings and encrypted key out
     // of the material made available to the Arch/AUR build.
     let input = stage.join("requirements");
-    fs::create_dir(&input)?;
+    DirBuilder::new().mode(0o700).create(&input)?;
     write_json(&input.join("requirements.json"), requirements)?;
     let mut resolve = bash();
     resolve
@@ -617,13 +629,15 @@ fn prepare_offline(
         .and_then(|status| checked(status, "prepare offline Arch resources"))?;
     let result = bash().args([
         "-c",
-        "source \"$1/resources.sh\"; checked=$(resources_check \"$2\" \"$3\") && \
+        "umask 077; source \"$1/resources.sh\"; checked=$(resources_check \"$2\" \"$3\") && \
         packed=$(resources_pack \"$2\" \"$4\") && [[ $checked == \"$packed\" ]] && printf '%s\\n' \"$packed\"",
         "dotm-install-resources",
     ]).arg(description).arg(&resources).arg(&input).arg(archive)
         .stderr(Stdio::inherit()).output()?;
     checked(result.status, "check and pack offline Arch resources")?;
-    File::open(archive)?.sync_all()?;
+    let archive_file = File::open(archive)?;
+    archive_file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    archive_file.sync_all()?;
     let digest = String::from_utf8(result.stdout)
         .map_err(io::Error::other)?
         .trim()
@@ -637,7 +651,85 @@ fn prepare_offline(
             "invalid offline resource manifest SHA-256",
         ));
     }
-    Ok(digest)
+    let raw = fs::read(resources.join("manifest.json"))?;
+    if format!("{:x}", Sha256::digest(&raw)) != digest {
+        return Err(io::Error::other("packed resource manifest SHA-256 differs"));
+    }
+    let manifest: Value = serde_json::from_slice(&raw)?;
+    if manifest["dotm"] != selected {
+        return Err(io::Error::other(
+            "packed dotm release differs from the attested selection",
+        ));
+    }
+    Ok((digest, summarize_resource_sources(&manifest, &selected)?))
+}
+
+fn summarize_resource_sources(manifest: &Value, dotm: &Value) -> io::Result<Value> {
+    let packages = manifest["packages"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("missing packages in resource manifest"))?;
+    let rust = manifest["rust"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("missing Rust materials in resource manifest"))?;
+    let mut arch_sources = BTreeSet::new();
+    let mut aur_sources = Vec::new();
+    for package in packages {
+        match package["origin"].as_str() {
+            Some("official") => {
+                let Some(source) = package["source"].as_str() else {
+                    return Err(io::Error::other("missing official package source"));
+                };
+                if source.starts_with("file://") {
+                    arch_sources.insert("local Arch archive");
+                } else {
+                    let directory = format!(
+                        "/{}/os/x86_64/",
+                        package["repository"].as_str().unwrap_or_default()
+                    );
+                    let snapshot = source
+                        .rsplit_once(&directory)
+                        .map(|(snapshot, _)| snapshot)
+                        .ok_or_else(|| io::Error::other("invalid official package source"))?;
+                    arch_sources.insert(snapshot);
+                }
+            }
+            Some("aur") => aur_sources.push(json!({
+                "name": package["name"],
+                "version": package["version"],
+                "source": package["source"],
+                "commit": package["commit"],
+            })),
+            _ => {}
+        }
+    }
+    let rust_sources: Vec<_> = rust
+        .iter()
+        .filter(|entry| {
+            entry["file"]
+                .as_str()
+                .is_some_and(|file| file.ends_with(".toml"))
+        })
+        .map(|entry| {
+            json!({
+                "source": entry["source"],
+                "channel": entry["channel"],
+                "version": entry["version"],
+            })
+        })
+        .collect();
+    Ok(json!({
+        "arch_snapshot": manifest["arch_snapshot"],
+        "arch_sources": arch_sources,
+        "aur": aur_sources,
+        "rust": rust_sources,
+        "dotm": {
+            "version": dotm["version"],
+            "pkgrel": dotm["pkgrel"],
+            "git_sha": dotm["git_sha"],
+            "sha256": dotm["sha256"],
+            "url": dotm["url"],
+        },
+    }))
 }
 
 fn render(output: &mut impl Write, description: &Path, payload: &[&str]) -> io::Result<()> {
@@ -745,6 +837,7 @@ fn checked(status: std::process::ExitStatus, operation: &str) -> io::Result<()> 
 }
 
 fn download(url: &str, output: &Path) -> io::Result<()> {
+    let output = create_staged_file(output)?;
     Command::new("curl")
         .args([
             "--disable",
@@ -762,9 +855,8 @@ fn download(url: &str, output: &Path) -> io::Result<()> {
             "600",
             "--max-filesize",
             "536870912",
-            "--output",
         ])
-        .arg(output)
+        .stdout(output)
         .arg("--")
         .arg(url)
         .status()
