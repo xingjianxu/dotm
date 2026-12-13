@@ -26,6 +26,7 @@ export default defineConfig({
         items: [
           { text: 'Ruby DSL 编写指南', link: '/ruby-api' },
           { text: '常见场景与示例', link: '/examples' },
+          { text: '从 Arch LiveCD 安装', link: '/install' },
           { text: '离线分区与 Snapper', link: '/disks' },
           { text: '导入现有配置', link: '/import' },
           { text: '敏感配置与密钥管理', link: '/secrets' },

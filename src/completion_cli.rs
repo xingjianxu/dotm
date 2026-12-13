@@ -22,9 +22,8 @@ pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
         }
         return Ok(0);
     }
-    let remote = match arguments {
-        [kind] if kind == "hosts" => false,
-        [kind] if kind == "ssh-hosts" => true,
+    let kind = match arguments {
+        [kind] if matches!(kind.to_str(), Some("hosts" | "ssh-hosts" | "install-hosts")) => kind,
         _ => return Ok(2),
     };
     let Ok((workspace, _)) = crate::prepare_build(false) else {
@@ -48,7 +47,8 @@ pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
         };
         // Fish treats newlines as candidate separators and tabs as description separators.
         if !name.chars().any(char::is_control)
-            && (!remote || ssh::valid_alias(name))
+            && (kind != "ssh-hosts" || ssh::valid_alias(name))
+            && (kind != "install-hosts" || crate::install_cli::valid_host_name(name))
             && let Ok(entry) = find_host_entry(&workspace, name)
             && workspace.join(entry.path).is_file()
         {

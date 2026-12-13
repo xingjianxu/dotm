@@ -33,6 +33,7 @@ module Dotm
       @modules = Modules.new(self)
       @ports = PortRegistry.new(self)
       @inspect_imports = mode == "import"
+      @install_connections = {} if mode == "install"
       @workspace = Dir.pwd
       @declarations = []
       @file_bytes = {}
@@ -72,9 +73,23 @@ module Dotm
           entry.path if entry.path.start_with?("modules/")
         } : [],
         workspace_includes: @workspace_includes.keys,
+        install_connections: @install_connections,
         inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort,
           builtin_definitions: @builtin_definitions, reusable: reusable}
       }
+    end
+
+    def record_install_connections(connections)
+      return unless @install_connections
+
+      # LiveCD network consumes connection settings and secret names; the
+      # target-only extension maps and action options stay in the normal bundle.
+      fields = %w[type interface ssid security psk_secret hidden autoconnect_priority ipv4 ipv6 ports mode stp parent vlan_id]
+      connections.each do |name, connection|
+        next if connection.nil?
+
+        @install_connections[name.to_s] = connection.transform_keys(&:to_s).slice(*fields)
+      end
     end
 
     def without_external_input_tracking

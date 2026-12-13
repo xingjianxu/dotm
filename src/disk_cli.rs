@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
@@ -8,7 +8,8 @@ use std::path::Path;
 
 use dotm::build::{self, ruby_command};
 use dotm::bundle::lock_workspace_reader;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
@@ -19,67 +20,78 @@ pub(super) const USAGE: &str = "Usage: dotm disk generate --host <name> [--outpu
 const RUBY_API: &[&str] = &[
     include_str!("disk_cli/declarations.rb"),
     include_str!("disk_cli/layout.rb"),
-    include_str!("disk_cli/evaluate.rb"),
 ];
 
 #[derive(Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum RubyResponse {
-    Success { layout: Layout },
+    Success(Box<EvaluatedLayout>),
     Error { diagnostic: String },
 }
 
 #[derive(Deserialize)]
-struct Layout {
-    devices: Vec<Device>,
-    partitions: Vec<Partition>,
-    mounts: Vec<Mount>,
-    snapshots: Vec<Snapshot>,
+pub(super) struct EvaluatedLayout {
+    pub layout: Layout,
+    pub install: Option<Value>,
+    pub layout_source: Option<String>,
+    pub read_files: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub missing_paths: Vec<String>,
 }
 
-#[derive(Deserialize)]
-struct Device {
-    name: String,
-    device: String,
-    table: String,
+#[derive(Deserialize, Serialize)]
+pub(super) struct Layout {
+    pub devices: Vec<Device>,
+    pub partitions: Vec<Partition>,
+    pub mounts: Vec<Mount>,
+    pub snapshots: Vec<Snapshot>,
 }
 
-#[derive(Deserialize)]
-struct Partition {
-    disk: usize,
-    num: usize,
-    name: String,
-    size: String,
+#[derive(Deserialize, Serialize)]
+pub(super) struct Device {
+    pub name: String,
+    pub device: String,
+    pub table: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct Partition {
+    pub disk: usize,
+    pub num: usize,
+    pub name: String,
+    pub size: String,
     #[serde(rename = "type")]
-    kind: String,
-    label: String,
-    fs: String,
-    fslabel: String,
+    pub kind: String,
+    pub label: String,
+    pub fs: String,
+    pub fslabel: String,
 }
 
-#[derive(Deserialize)]
-struct Mount {
-    part: usize,
-    path: String,
-    subvol: String,
-    options: String,
-    store: u8,
+#[derive(Deserialize, Serialize)]
+pub(super) struct Mount {
+    pub part: usize,
+    pub path: String,
+    pub subvol: String,
+    pub options: String,
+    pub store: u8,
 }
 
-#[derive(Deserialize)]
-struct Snapshot {
-    name: String,
-    source: usize,
-    store: usize,
-    timeline: String,
-    age: u32,
-    hourly: u32,
-    daily: u32,
-    weekly: u32,
-    monthly: u32,
-    quarterly: u32,
-    yearly: u32,
+#[derive(Deserialize, Serialize)]
+pub(super) struct Snapshot {
+    pub name: String,
+    pub source: usize,
+    pub store: usize,
+    pub timeline: String,
+    pub age: u32,
+    pub hourly: u32,
+    pub daily: u32,
+    pub weekly: u32,
+    pub monthly: u32,
+    pub quarterly: u32,
+    pub yearly: u32,
 }
+
+pub(super) const RUNTIME: &str = include_str!("disk_cli/runtime.sh");
 
 enum Options<'a> {
     Help,
@@ -178,61 +190,13 @@ fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::R
         Err(error) => return crate::handle_config(Err(error)),
     };
     let _reader = lock_workspace_reader(&workspace)?;
-    let entry = match build::find_host_entry(&workspace, host) {
-        Ok(entry) => entry,
-        Err(error) => {
-            eprintln!("dotm: {error}");
-            return Ok(error.exit_code());
+    let layout = match evaluate_layout(&workspace, host, None) {
+        Ok(evaluation) => evaluation.layout,
+        Err(DiskError::Configuration { message, exit_code }) => {
+            eprintln!("dotm: {message}");
+            return Ok(exit_code);
         }
-    };
-    let independent = format!("hosts/{host}/disks.rb");
-    let independent = match fs::symlink_metadata(workspace.join(&independent)) {
-        Ok(_) => independent.as_str(),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            ""
-        }
-        Err(error) => {
-            return Err(io::Error::new(
-                error.kind(),
-                format!("cannot inspect {independent}: {error}"),
-            ));
-        }
-    };
-
-    let mut ruby = ruby_command(&workspace);
-    // The first embedded file declares the script encoding. Set the same
-    // encoding for argv, filesystem paths and IO even under the C locale.
-    ruby.arg("--encoding=UTF-8:UTF-8");
-    for code in RUBY_API {
-        ruby.args(["-e", code]);
-    }
-    let result = ruby
-        .args(["--", host, &entry.path, independent])
-        .output()
-        .map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("cannot start system Ruby 3.2+: {error}"),
-            )
-        })?;
-    io::stderr().lock().write_all(&result.stderr)?;
-    let layout = match serde_json::from_slice(&result.stdout) {
-        Ok(RubyResponse::Success { layout }) if result.status.success() => layout,
-        Ok(RubyResponse::Error { diagnostic }) => {
-            eprintln!("dotm: host {host:?}: {diagnostic}");
-            return Ok(2);
-        }
-        _ => {
-            return Err(io::Error::other(format!(
-                "disk declaration evaluator failed ({})",
-                result.status
-            )));
-        }
+        Err(DiskError::Io(error)) => return Err(error),
     };
 
     let payload = match (layout.snapshots.is_empty(), packages) {
@@ -247,11 +211,8 @@ fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::R
     };
 
     let mut script = String::from("#!/usr/bin/env bash\nset -Eeuo pipefail\n");
-    script.push_str("readonly HOST=");
-    shell_quote(&mut script, host);
-    script.push('\n');
-    layout.emit_data(&mut script);
-    script.push_str(include_str!("disk_cli/runtime.sh"));
+    script.push_str(&script_data(host, &layout));
+    script.push_str(RUNTIME);
     script.push('\n');
     script.push_str(include_str!("disk_cli/reinstall.sh"));
     script.push('\n');
@@ -275,6 +236,106 @@ fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::R
         shell_display(output.as_os_str())
     )?;
     Ok(0)
+}
+
+pub(super) enum DiskError {
+    Configuration { message: String, exit_code: u8 },
+    Io(io::Error),
+}
+
+impl From<io::Error> for DiskError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+pub(super) fn evaluate_layout(
+    workspace: &Path,
+    host: &str,
+    install_dsl: Option<&str>,
+) -> Result<EvaluatedLayout, DiskError> {
+    let entry =
+        build::find_host_entry(workspace, host).map_err(|error| DiskError::Configuration {
+            message: error.to_string(),
+            exit_code: error.exit_code(),
+        })?;
+    let independent = format!("hosts/{host}/disks.rb");
+    let independent_present = match fs::symlink_metadata(workspace.join(&independent)) {
+        Ok(_) => true,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            false
+        }
+        Err(error) => {
+            return Err(io::Error::new(
+                error.kind(),
+                format!("cannot inspect {independent}: {error}"),
+            )
+            .into());
+        }
+    };
+
+    let mut ruby = ruby_command(workspace);
+    // The first embedded file declares the script encoding. Set the same
+    // encoding for argv, filesystem paths and IO even under the C locale.
+    ruby.arg("--encoding=UTF-8:UTF-8");
+    for code in RUBY_API {
+        ruby.args(["-e", code]);
+    }
+    if let Some(source) = install_dsl {
+        ruby.args(["-e", source]);
+    }
+    ruby.args([
+        "-e",
+        include_str!("disk_cli/evaluate.rb"),
+        "--",
+        host,
+        &entry.path,
+        if independent_present {
+            &independent
+        } else {
+            ""
+        },
+    ]);
+    if install_dsl.is_some() {
+        ruby.arg("install");
+    }
+    let result = ruby.output().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("cannot start system Ruby 3.2+: {error}"),
+        )
+    })?;
+    io::stderr().lock().write_all(&result.stderr)?;
+    match serde_json::from_slice(&result.stdout) {
+        Ok(RubyResponse::Success(mut evaluation)) if result.status.success() => {
+            if !independent_present {
+                evaluation.missing_paths.push(independent);
+            }
+            Ok(*evaluation)
+        }
+        Ok(RubyResponse::Error { diagnostic }) => Err(DiskError::Configuration {
+            message: format!("host {host:?}: {diagnostic}"),
+            exit_code: 2,
+        }),
+        _ => Err(io::Error::other(format!(
+            "disk declaration evaluator failed ({})",
+            result.status
+        ))
+        .into()),
+    }
+}
+
+pub(super) fn script_data(host: &str, layout: &Layout) -> String {
+    let mut script = String::from("readonly HOST=");
+    shell_quote(&mut script, host);
+    script.push('\n');
+    layout.emit_data(&mut script);
+    script
 }
 
 fn publish(output: &Path, bytes: &[u8]) -> io::Result<()> {

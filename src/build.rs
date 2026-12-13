@@ -47,6 +47,8 @@ pub struct Evaluation {
     #[serde(default, skip_serializing)]
     pub workspace_includes: Vec<String>,
     pub inputs: Inputs,
+    #[serde(default, skip_serializing)]
+    pub(crate) install_connections: Option<BTreeMap<String, Value>>,
     #[serde(skip)]
     pub logs: Vec<u8>,
 }
@@ -452,13 +454,13 @@ pub fn ruby_command(workspace: &Path) -> Command {
 /// Run the shipped declaration API in a fresh system Ruby process for one host.
 pub fn evaluate(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> {
     let entry = find_host_entry(workspace, host)?;
-    evaluate_entry(workspace, host, entry, false, None)
+    evaluate_entry(workspace, host, entry, "build", None)
 }
 
 /// Inspect declarations without reading ordinary companion source files.
 pub fn evaluate_for_import(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> {
     let entry = find_host_entry(workspace, host)?;
-    evaluate_entry(workspace, host, entry, true, None)
+    evaluate_entry(workspace, host, entry, "import", None)
 }
 
 /// Inspect a feature that is not enabled by a source host. Its required
@@ -470,16 +472,25 @@ pub fn evaluate_feature(
     user: &str,
 ) -> Result<Evaluation, BuildError> {
     let entry = find_feature_entry(workspace, feature)?;
-    evaluate_entry(workspace, host, entry, true, Some((feature, user)))
+    evaluate_entry(workspace, host, entry, "import", Some((feature, user)))
+}
+
+pub(crate) fn evaluate_installation(
+    workspace: &Path,
+    host: &str,
+) -> Result<Evaluation, BuildError> {
+    let entry = find_host_entry(workspace, host)?;
+    evaluate_entry(workspace, host, entry, "install", None)
 }
 
 fn evaluate_entry(
     workspace: &Path,
     host: &str,
     entry: HostEntry,
-    inspecting: bool,
+    mode: &str,
     feature: Option<(&str, &str)>,
 ) -> Result<Evaluation, BuildError> {
+    let inspecting = mode == "import";
     let error = |kind, diagnostic, logs| BuildError {
         kind,
         host: host.to_owned(),
@@ -498,13 +509,7 @@ fn evaluate_entry(
     for source in RUBY_API {
         ruby.arg("-e").arg(source);
     }
-    ruby.args([
-        "--",
-        host,
-        &entry.path,
-        &entry.missing_alternate,
-        if inspecting { "import" } else { "build" },
-    ]);
+    ruby.args(["--", host, &entry.path, &entry.missing_alternate, mode]);
     ruby.arg(builtin_root.unwrap_or_else(|| Path::new("")));
     if let Some((name, user)) = feature {
         ruby.args([name, user]);

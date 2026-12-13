@@ -23,7 +23,7 @@ end
 function __dotm_seen
     set -l words (commandline -opc)
     set -l first 3
-    if contains -- "$words[2]" disk key secret; or test "$words[2]" = ports -a "$words[3]" = get
+    if contains -- "$words[2]" disk install key secret; or test "$words[2]" = ports -a "$words[3]" = get
         set first 4
     end
     set -l option
@@ -165,6 +165,7 @@ complete -c dotm -n __dotm_at -a decrypt -d 'Decrypt an age file'
 complete -c dotm -n __dotm_at -a disk -d 'Generate offline disk scripts'
 complete -c dotm -n __dotm_at -a env -d 'Run with deployed environment variables'
 complete -c dotm -n __dotm_at -a import -d 'Import a file, directory or symlink'
+complete -c dotm -n __dotm_at -a install -d 'Generate an Arch LiveCD installation script'
 complete -c dotm -n __dotm_at -a key -d 'Manage age identities'
 complete -c dotm -n __dotm_at -a plan -d 'Preview configuration changes'
 complete -c dotm -n __dotm_at -a ports -d 'Show resolved host ports'
@@ -178,6 +179,13 @@ complete -c dotm -n '__dotm_options; and __dotm_action disk generate; and not __
 complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --arch-root' -l arch-root -x -a '(__dotm_directories)' -d 'Select the Arch installation baseline'
 __dotm_path_option '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: disk-<host>.sh)'
 complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --output' -l output -x -a '(__dotm_directories)' -d 'Write offline packages to a new directory'
+
+complete -c dotm -n '__dotm_at install; or __dotm_at install generate' -s h -l help -d 'Show help'
+complete -c dotm -n '__dotm_at install' -a generate -d 'Generate an Arch LiveCD script for a host'
+complete -c dotm -n '__dotm_options; and __dotm_action install generate; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names install-hosts)' -d 'Select a logical host'
+__dotm_path_option '__dotm_options; and __dotm_action install generate; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: install-<host>.sh)'
+complete -c dotm -n '__dotm_options; and __dotm_action install generate; and not __dotm_seen --offline' -l offline -d 'Prepare paired offline installation resources'
+complete -c dotm -n '__dotm_options; and __dotm_action install generate; and not __dotm_seen --no-identities' -l no-identities -d 'Supply the private key at installation time'
 
 complete -c dotm -n '__dotm_at ports' -a get -d 'Get a host port value'
 complete -c dotm -n '__dotm_options; and __dotm_command build ports; and not __dotm_action ports get' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
