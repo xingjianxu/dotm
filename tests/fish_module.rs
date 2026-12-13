@@ -353,7 +353,9 @@ fn builtin_shell_uses_fish_module_for_the_login_shell_and_interactive_setup() {
     host(&root, "default_user 'alice'\nuse_feature 'builtin/shell'");
     let evaluation = evaluate(root.path(), "lab").unwrap();
     let setup = config(&evaluation, "alice", DROPIN);
-    assert!(setup.contains("if status is-interactive\n"));
+    assert!(setup.starts_with(&format!(
+        "{HEADER}fish_add_path --path --move --prepend -- ~/'.local/bin'\nif status is-interactive\n"
+    )));
     assert!(setup.contains("command fzf --fish | source"));
     assert!(setup.contains("command zoxide init fish --no-cmd | source"));
     assert!(setup.contains("not builtin abbr --query z"));
@@ -437,6 +439,52 @@ end
         );
     }
     assert!(evaluation.inputs.reusable);
+}
+
+#[test]
+fn builtin_shell_replaces_or_disables_the_default_path_per_user() {
+    let root = workspace();
+    host(
+        &root,
+        r#"
+default_user "alice"
+use_feature "builtin/shell", fish: { "path_prepend" => ["~/tools", "/opt/bin"] }
+for_user "bob" do
+  use_feature "builtin/shell", fish: { path_prepend: nil }
+end
+"#,
+    );
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    let alice = config(&evaluation, "alice", DROPIN);
+    assert!(alice.contains("fish_add_path --path --move --prepend -- ~/'tools' '/opt/bin'\n"));
+    assert!(!alice.contains(".local/bin"));
+    assert!(!config(&evaluation, "bob", DROPIN).contains("fish_add_path"));
+    assert!(evaluation.inputs.reusable);
+}
+
+#[test]
+fn builtin_shell_path_conflicts_require_a_host_override() {
+    let root = workspace();
+    fs::create_dir(root.path().join("features")).unwrap();
+    fs::write(
+        root.path().join("features/shared.rb"),
+        "use_module 'shell/fish', path_prepend: '~/shared'",
+    )
+    .unwrap();
+    let shared = "default_user 'alice'\nuse_feature 'shared'\nuse_feature 'builtin/shell'";
+    host(&root, shared);
+    let error = evaluate(root.path(), "lab").unwrap_err();
+    assert!(error.to_string().contains("path_prepend"), "{error:?}");
+
+    host(
+        &root,
+        &format!("{shared}\nuse_module 'shell/fish', path_prepend: '~/bin'"),
+    );
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    let setup = config(&evaluation, "alice", DROPIN);
+    assert!(setup.contains("fish_add_path --path --move --prepend -- ~/'bin'\n"));
+    assert!(!setup.contains(".local/bin"));
+    assert!(!setup.contains("shared"));
 }
 
 #[test]

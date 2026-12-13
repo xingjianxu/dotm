@@ -55,6 +55,17 @@ zoxide 已加载
 
 ## 常见场景与协作
 
+### 调整个人命令的搜索顺序
+
+默认情况下，如果 `~/.local/bin` 存在，新的 Fish 会话会优先查找其中的命令。要把 `~/bin` 放在它前面，可按顺序列出两个目录。
+
+```ruby
+default_user "alice"
+use_feature "builtin/shell", fish: { path_prepend: ["~/bin", "~/.local/bin"] }
+```
+
+应用后在新 Fish 会话运行 `printf '%s\n' $PATH` 查看顺序，用 `type -a rg` 检查同名命令。
+
 ### 保留当前的登录 shell
 
 ```ruby
@@ -89,6 +100,10 @@ use_module "shell/fish", integrations: { fzf: false }
 
 > [!WARNING]
 > 在远程主机切换登录 shell 前，保留一条可用的管理员会话。应用后用新会话核对登录，尤其是依赖 Bash 语法的 SSH 命令。
+
+升级前检查 `~/.local/bin` 中是否有与系统工具同名的程序。如需保留原有搜索顺序，在原调用的 `fish:` 中设置 `path_prepend: nil`。如果另一项 feature 已指定路径，在主机入口用 `use_module "shell/fish", path_prepend: ...` 选定最终值。
+
+关闭 Fish 的前置不会移除从父进程继承的路径。例如，[dev/js](../modules/dev/js.md) 也会通过用户环境将 `~/.local/bin` 加入 `PATH`。
 
 ### 备份、撤回与恢复
 
