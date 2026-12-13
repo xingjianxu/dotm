@@ -103,7 +103,7 @@ use_module "shell/fish", integrations: { fzf: false }
 
 升级前检查 `~/.local/bin` 中是否有与系统工具同名的程序。如需保留原有搜索顺序，在原调用的 `fish:` 中设置 `path_prepend: nil`。如果另一项 feature 已指定路径，在主机入口用 `use_module "shell/fish", path_prepend: ...` 选定最终值。
 
-关闭 Fish 的前置不会移除从父进程继承的路径。例如，[dev/js](../modules/dev/js.md) 也会通过用户环境将 `~/.local/bin` 加入 `PATH`。
+关闭 Fish 的前置不会移除从父进程继承的路径。可在新会话中运行 `printf "%s\n" $PATH` 检查实际顺序。
 
 ### 备份、撤回与恢复
 

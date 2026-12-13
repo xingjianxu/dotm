@@ -1,16 +1,15 @@
 # `dev/js` {#builtin-dev-js}
 
-为每位用户准备 JavaScript 和 TypeScript 开发环境。默认用 npm 全局安装 TypeScript、语言服务器、Biome、pnpm 和 node-gyp，也可以加装 Bun。
+通过 pacman 为整台 Arch 主机安装 JavaScript 和 TypeScript 开发工具。所有账号共用系统命令，无需指定目标用户。
 
 <BuiltinMeta
   kind="Module"
-  scope="user"
+  scope="system"
   call='use_module "dev/js"'
   path="builtin/modules/dev/js/module.rb"
-  pkg="nodejs、npm、gcc、make、python"
+  pkg="nodejs、npm、typescript、typescript-language-server、node-gyp、gcc、make、python、biome、pnpm，可选 bun"
   pkg-source="official"
-  validate="Node.js 离线检查安装清单"
-  targets="~/.config/dotm/js-toolchains.json · ~/.local/bin"
+  targets="系统开发工具（/usr/bin）"
 />
 
 > [!NOTE]
@@ -22,31 +21,29 @@
 
 ```ruby [默认安装]
 # hosts/workstation.rb
-default_user "alice"
 use_module "dev/js"
 ```
 
 ```ruby [使用 Node.js 24 LTS 并加装 Bun]
 # hosts/workstation.rb
-default_user "alice"
 use_module "dev/js", package: "nodejs-lts-krypton", bun: true
 ```
 
-```ruby [已有 Node.js 和 npm]
+```ruby [只请求 Node.js、npm 和 TypeScript]
 # hosts/workstation.rb
-default_user "alice"
-use_module "dev/js", package: nil, native_build: false
+use_module "dev/js", native_build: false, language_server: false, biome: false, pnpm: false
 ```
 
 :::
 
-应用后，在项目目录之外以 alice 身份核对工具版本和安装位置。
+在已绑定的本机工作区预览并应用，随后核对默认安装的命令。
 
 ```bash
-node --version
-npm ls -g --depth=0 --prefix "$HOME/.local"
-dotm env exec -- tsc --version
-dotm env exec -- pnpm --version
+dotm plan --sudo
+dotm apply --sudo
+pacman -Qo /usr/bin/tsc /usr/bin/pnpm /usr/bin/node-gyp
+tsc --version
+pnpm --version
 ```
 
 ## 参数参考
@@ -63,46 +60,31 @@ dotm env exec -- pnpm --version
 
 <!--@include: ../../../../spec/dev/js.md#validation-->
 
-[预览和应用](../../../usage.md) · [环境变量和登录会话](../../../ruby-api.md#env-与-login-env)
+[预览和应用](../../../usage.md) · [软件包声明](../../../ruby-api.md#packages-与-aur-packages)
 
 ## 常见场景与协作
 
-### 同一台主机上给不同账号安装工具
-
-```ruby
-for_user "alice" do
-  use_module "dev/js", bun: true
-end
-
-for_user "bob" do
-  use_module "dev/js", language_server: false, biome: false
-end
-```
-
-两个账号共用主机上的 Node.js 版本。若要指定 LTS 包，两个账号应选择同一个包，或让其中一个使用 `package: nil`。
-
-### 让 SSH 登录会话找到工具
-
-在主机入口顶层加入 `login_env "sshd"`，应用后重新登录。运行 `command -v pnpm`，检查返回的路径是否位于当前账号的 `~/.local/bin`。已有终端可运行 `dotm env exec -- sh -c 'command -v pnpm'` 检查受管环境中的命令路径。
-
-### 在单台主机调整下载重试策略
+### 在一台主机上调整共用工具
 
 ```ruby
 # features/frontend.rb
-use_module "dev/js", extra_config: { "fetch-retries" => 4, "fetch-timeout" => 60000 }
+use_module "dev/js", bun: true
 
 # hosts/workstation.rb
-default_user "alice"
 use_feature "frontend"
-use_module "dev/js", extra_config: { "fetch-retries" => nil }
+use_module "dev/js", pnpm: false
 ```
 
-这台主机沿用 60 秒的单次请求超时，重试次数交给 npm 决定。其他引用该 feature 的主机保留原设置。参见[两个 feature 共用 module](../../../examples.md#shared-git-module)。
+这台主机安装 Bun，跳过对 pnpm 的请求。已有整套工具的主机可用 `use_module "dev/js", package: nil` 跳过全部安装。[多个 feature 共用 module](../../../examples.md#shared-git-module)
+
+### 查看自己安装的 npm 包
+
+在项目中执行 `npm root` 查看本地依赖目录，执行 `npm root -g` 查看当前账号的全局包目录。若要确认终端正在使用哪个版本，运行 `command -v tsc`，再用 `pacman -Qo /usr/bin/tsc` 核对系统版本的来源。
 
 ## 安全边界、迁移与撤回
 
 > [!WARNING]
-> 首次应用前检查主机现有的 Node.js 包和 `~/.local/bin` 中的同名命令。已有全局工具可能被调整到模块指定版本。若项目依赖不同版本，请在项目中固定依赖并通过项目脚本调用。
+> 升级前检查原有的全局安装和各账号的命令搜索顺序。若 pacman 提示文件已存在，请先确认归属并备份需要保留的内容。项目依赖特定版本时，可在项目中固定依赖并通过项目脚本调用。
 
 ### 备份、撤回与恢复
 
