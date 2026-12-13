@@ -2,11 +2,11 @@
 
 ## 定位与作用域
 
-`dev/codex` 管理目标用户的 Codex CLI 配置，可同时部署 OpenAI API key 和 ChatGPT 文件登录。固有作用域为 `scope :user`，同一主机、同一用户的多处调用合并为一个实例。[module 参数裁决规则](../declarations.md#modules)
+`ai/codex` 管理目标用户的 Codex CLI 配置，可同时部署 OpenAI API key 和 ChatGPT 文件登录。固有作用域为 `scope :user`，同一主机、同一用户的多处调用合并为一个实例。[module 参数裁决规则](../declarations.md#modules)
 
 ```ruby
 for_user "alice" do
-  use_module "dev/codex"
+  use_module "ai/codex"
 end
 ```
 
@@ -92,7 +92,7 @@ end
 文件逐个校验并发布。首次部署时，如果密钥或登录文件校验失败，主配置可能已经生效。修正报错的 age 条目后重新运行 `dotm apply`，再启动新会话验证所选身份。
 
 1. 撤回单种凭据时，移除该敏感项参数，同时移除或重设指向它的 `default_auth:`。预览并处理旧的 profile 和密钥或 seed 文件的删除候选。撤回 ChatGPT 声明后，如需注销实际会话，以目标用户运行 `codex logout`。
-2. 移除该用户的整条 `use_module "dev/codex"` 并应用，逐项确认受管文件的保留或删除。软件包、会话目录、原生登录缓存及首次初始化标记继续留在目标机。永久退役时，由目标用户核对后清理剩余凭据和标记。
+2. 移除该用户的整条 `use_module "ai/codex"` 并应用，逐项确认受管文件的保留或删除。软件包、会话目录、原生登录缓存及首次初始化标记继续留在目标机。永久退役时，由目标用户核对后清理剩余凭据和标记。
 3. 恢复原配置时，先结束对相应文件的管理，再还原主配置和 profile 的普通备份。对 API key 或 seed 的加密备份，使用 `dotm decrypt <备份路径> -o <新文件>` 恢复到仅目标用户可读的位置，核对属主和 `0600` 后再移回原路径。
 4. 以目标用户启动 Codex，核对当前 provider 和访问权限。ChatGPT 登录用 `codex login status` 核对。要在原主机重新登录，可运行 `codex login`。
 

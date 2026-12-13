@@ -2,10 +2,10 @@
 
 ## 定位与作用域
 
-`dev/antigravity` 在 Arch 主机上安装 Google Antigravity CLI。固有作用域为 `scope :system`，同一主机的多处调用合并为一个实例。Google 登录和 CLI 设置由目标用户通过 `agy` 管理。 [module 参数裁决规则](../declarations.md#modules)
+`ai/antigravity` 在 Arch 主机上安装 Google Antigravity CLI。固有作用域为 `scope :system`，同一主机的多处调用合并为一个实例。Google 登录和 CLI 设置由目标用户通过 `agy` 管理。 [module 参数裁决规则](../declarations.md#modules)
 
 ```ruby
-use_module "dev/antigravity"
+use_module "ai/antigravity"
 ```
 
 ## 参数与逃生舱

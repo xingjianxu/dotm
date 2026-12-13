@@ -53,14 +53,14 @@ fn config(build: &Evaluation, user: &str, path: &str) -> DocumentMut {
         panic!("expected a plain TOML configuration");
     };
     let text = std::str::from_utf8(bytes).unwrap();
-    assert!(text.starts_with("# Managed by dotm (builtin/dev/codex)\n"));
+    assert!(text.starts_with("# Managed by dotm (builtin/ai/codex)\n"));
     text.parse().unwrap()
 }
 
 #[test]
 fn defaults_to_full_access_and_the_official_package() {
     let root = workspace();
-    host(&root, "default_user 'alice'\nuse_module 'dev/codex'");
+    host(&root, "default_user 'alice'\nuse_module 'ai/codex'");
     let build = evaluate(root.path(), "lab").unwrap();
     for package in ["openai-codex", "python"] {
         assert!(
@@ -79,7 +79,7 @@ fn defaults_to_full_access_and_the_official_package() {
 fn module(root: &TempDir, args: &str) -> Evaluation {
     host(
         root,
-        &format!("default_user 'alice'\nuse_module 'dev/codex', {args}"),
+        &format!("default_user 'alice'\nuse_module 'ai/codex', {args}"),
     );
     evaluate(root.path(), "lab").unwrap()
 }
@@ -191,7 +191,7 @@ fn host_overrides_feature_settings_without_changing_other_users() {
     fs::create_dir(root.path().join("features")).unwrap();
     fs::write(
         root.path().join("features/develop.rb"),
-        r#"use_module 'dev/codex', package: nil, access: :workspace,
+        r#"use_module 'ai/codex', package: nil, access: :workspace,
   api_key_secret: 'inherited', extra_config: 'model = "feature-model"'"#,
     )
     .unwrap();
@@ -200,7 +200,7 @@ fn host_overrides_feature_settings_without_changing_other_users() {
         r#"
 default_user 'alice'
 use_feature 'develop'
-use_module 'dev/codex', access: :read_only, api_key_secret: nil, extra_config: [
+use_module 'ai/codex', access: :read_only, api_key_secret: nil, extra_config: [
   'model = "host-model"', 'model_reasoning_effort = "high"', 'web_search = "cached"'
 ]
 for_user 'bob' do
@@ -273,12 +273,12 @@ fn rejects_invalid_parameters_and_only_accepts_controlled_extra_toml() {
     ] {
         host(
             &root,
-            &format!("default_user 'alice'\nuse_module 'dev/codex', {args}"),
+            &format!("default_user 'alice'\nuse_module 'ai/codex', {args}"),
         );
         let err = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(err.contains(field), "{args}: {err}");
     }
-    host(&root, "use_module 'dev/codex'");
+    host(&root, "use_module 'ai/codex'");
     assert!(
         evaluate(root.path(), "lab")
             .unwrap_err()
@@ -332,7 +332,7 @@ fn build_reuses_a_dual_credential_bundle_and_detects_rotation() {
     set_user_secret(&root, "codex.auth", auth);
     host(
         &root,
-        "age_key user: 'alice'\ndefault_user 'alice'\nuse_module 'dev/codex', api_key_secret: 'codex.api', chatgpt_auth_secret: 'codex.auth'\n",
+        "age_key user: 'alice'\ndefault_user 'alice'\nuse_module 'ai/codex', api_key_secret: 'codex.api', chatgpt_auth_secret: 'codex.auth'\n",
     );
 
     let build = |without_ruby| -> BundleInfo {
@@ -365,4 +365,15 @@ fn build_reuses_a_dual_credential_bundle_and_detects_rotation() {
     }
     set_user_secret(&root, "codex.api", "rotated-synthetic-key");
     assert_ne!(build(false).sha256, first.sha256);
+}
+
+#[test]
+fn rejects_old_module_name() {
+    let root = workspace();
+    host(&root, "default_user 'alice'\nuse_module 'dev/codex'");
+    let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+    assert!(
+        error.contains("no built-in module \"dev/codex\""),
+        "{error}"
+    );
 }

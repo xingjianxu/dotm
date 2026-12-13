@@ -1,12 +1,12 @@
-# `dev/codex` {#builtin-dev-codex}
+# `ai/codex` {#builtin-ai-codex}
 
 为指定用户安装 Codex CLI，配置命令的访问权限，并按需部署 OpenAI API key 或 ChatGPT 登录。两种身份可以共用同一份本机会话历史。
 
 <BuiltinMeta
   kind="Module"
   scope="user"
-  call='use_module "dev/codex", ...'
-  path="builtin/modules/dev/codex/module.rb"
+  call='use_module "ai/codex", ...'
+  path="builtin/modules/ai/codex/module.rb"
   pkg="openai-codex、python"
   pkg-source="official"
   validate="codex features list · 凭据校验"
@@ -14,7 +14,7 @@
 />
 
 > [!NOTE]
-> 用 `use_module "dev/codex"` 启用内置模块。工作区同名模块用 `use_module "@/dev/codex"` 引用。
+> 用 `use_module "ai/codex"` 启用内置模块。工作区同名模块用 `use_module "@/ai/codex"` 引用。
 
 ## 快速示例
 
@@ -23,14 +23,14 @@
 ```ruby [默认完整访问]
 # hosts/workstation.rb
 for_user "alice" do
-  use_module "dev/codex"
+  use_module "ai/codex"
 end
 ```
 
 ```ruby [工作区写入]
 # hosts/workstation.rb
 for_user "alice" do
-  use_module "dev/codex",
+  use_module "ai/codex",
              access: :workspace,
              extra_config: 'web_search = "cached"'
 end
@@ -39,7 +39,7 @@ end
 ```ruby [同时部署两种身份]
 # hosts/workstation.rb
 for_user "alice" do
-  use_module "dev/codex",
+  use_module "ai/codex",
              api_key_secret: "openai.api-key",
              chatgpt_auth_secret: "codex.chatgpt-auth",
              default_auth: :chatgpt
@@ -53,17 +53,17 @@ end
 
 ## 参数参考
 
-<!--@include: ../../../../spec/dev/codex.md#params-->
+<!--@include: ../../../../spec/ai/codex.md#params-->
 
 ## 受管资源与生效机制
 
 ### 受管资源
 
-<!--@include: ../../../../spec/dev/codex.md#resources-->
+<!--@include: ../../../../spec/ai/codex.md#resources-->
 
 ### 校验与生效
 
-<!--@include: ../../../../spec/dev/codex.md#validation-->
+<!--@include: ../../../../spec/ai/codex.md#validation-->
 
 Codex 会在主配置之上加载所选 profile，并按 provider 配置获取凭据。[OpenAI 官方 profile 说明](https://learn.chatgpt.com/docs/config-file/config-advanced) · [provider 配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)
 
@@ -92,7 +92,7 @@ ChatGPT profile 使用当前原生登录。自动化环境如果已导出 `CODEX
 
 ### 多个 feature 共用一个用户配置
 
-如果两个 feature 为 Alice 选择了不同的访问级别，可在对应主机的 `for_user "alice"` 中直接调用 `use_module "dev/codex", access: :read_only` 裁决。同机其他目标用户分别配置，凭据从各自的 age 条目读取。
+如果两个 feature 为 Alice 选择了不同的访问级别，可在对应主机的 `for_user "alice"` 中直接调用 `use_module "ai/codex", access: :read_only` 裁决。同机其他目标用户分别配置，凭据从各自的 age 条目读取。
 
 ## 安全边界、迁移与撤回
 
@@ -101,11 +101,11 @@ ChatGPT profile 使用当前原生登录。自动化环境如果已导出 `CODEX
 
 ### 备份、撤回与恢复
 
-<!--@include: ../../../../spec/dev/codex.md#withdrawal-->
+<!--@include: ../../../../spec/ai/codex.md#withdrawal-->
 
 ## 相关页面
 
 - [内置配置单元总览](../../index.md)
 - [用户级敏感配置与密钥管理](../../../secrets.md)
 - [配置组合示例](../../../examples.md)
-- [Codex CLI 模块权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/dev/codex.md)
+- [Codex CLI 模块权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/ai/codex.md)

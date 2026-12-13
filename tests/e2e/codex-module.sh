@@ -77,10 +77,10 @@ write_host() {
 age_key user: "$first"
 age_key user: "$second"
 for_user("$first") do
-  use_module "dev/codex", $1
+  use_module "ai/codex", $1
 end
 for_user("$second") do
-  use_module "dev/codex", chatgpt_auth_secret: "chat-login", access: :read_only, package: nil
+  use_module "ai/codex", chatgpt_auth_secret: "chat-login", access: :read_only, package: nil
 end
 RUBY
 }
@@ -107,7 +107,7 @@ check_settings() { offline "$1" settings "${@:2}"; }
 # A malformed existing login must be rejected before taking over config.toml.
 on_a 'cat > hosts/lab.rb' <<RUBY
 age_key user: "$second"
-for_user("$second") { use_module "dev/codex", chatgpt_auth_secret: "chat-login" }
+for_user("$second") { use_module "ai/codex", chatgpt_auth_secret: "chat-login" }
 RUBY
 as_user "$second" bash -s <<'GUEST'
 set -eu

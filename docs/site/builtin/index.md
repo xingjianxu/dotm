@@ -13,8 +13,8 @@ const builtinFeatures = [
 
 const builtinModules = [
   {
-    name: 'dev/antigravity',
-    link: '/builtin/modules/dev/antigravity.html',
+    name: 'ai/antigravity',
+    link: '/builtin/modules/ai/antigravity.html',
     scope: 'system',
     pkg: 'antigravity-cli',
     pkgSource: 'aur',
@@ -22,8 +22,8 @@ const builtinModules = [
     targets: 'antigravity-cli（提供 /usr/bin/agy）',
   },
   {
-    name: 'dev/codex',
-    link: '/builtin/modules/dev/codex.html',
+    name: 'ai/codex',
+    link: '/builtin/modules/ai/codex.html',
     scope: 'user',
     pkg: 'openai-codex、python',
     pkgSource: 'official',
@@ -276,6 +276,8 @@ use_module "network/ssh",
 
 | 旧的内置模块名（含旧 `builtin/` 写法） | 新的内置模块名 |
 | --- | --- |
+| `dev/antigravity` | `ai/antigravity` |
+| `dev/codex` | `ai/codex` |
 | `development/git` | `dev/git` |
 | `smbd` | `network/smbd` |
 | `ssh` | `network/ssh` |
@@ -285,6 +287,8 @@ use_module "network/ssh",
 | `sudo` | `system/sudo` |
 | `journald` | `systemd/journald` |
 | `timesyncd` | `systemd/timesyncd` |
+
+将主机和 feature 中的 `use_module "dev/antigravity"` 和 `use_module "dev/codex"` 分别改为 `use_module "ai/antigravity"` 和 `use_module "ai/codex"`。旧名称不再可用。首次预览时，Codex 配置文件头的模块名会随之更新。
 
 原先解析到工作区的调用要加 `@/`，例如把 `use_module "git"` 改为 `use_module "@/git"`。原先同名覆盖的调用也要显式指向工作区，封装内部的调用改用新的内置完整名称。
 

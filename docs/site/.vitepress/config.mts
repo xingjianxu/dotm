@@ -43,8 +43,8 @@ export default defineConfig({
             text: '内置 Module',
             collapsed: false,
             items: [
-              { text: 'dev/antigravity', link: '/builtin/modules/dev/antigravity' },
-              { text: 'dev/codex', link: '/builtin/modules/dev/codex' },
+              { text: 'ai/antigravity', link: '/builtin/modules/ai/antigravity' },
+              { text: 'ai/codex', link: '/builtin/modules/ai/codex' },
               { text: 'dev/gh', link: '/builtin/modules/dev/gh' },
               { text: 'dev/git', link: '/builtin/modules/dev/git' },
               { text: 'network/caddy', link: '/builtin/modules/network/caddy' },

@@ -80,7 +80,7 @@ GUEST
 done
 
 record 0 workspace on_a 'mkdir hosts && cat > hosts/control.rb && cp hosts/control.rb hosts/lab.rb' <<'RUBY'
-use_module "dev/antigravity"
+use_module "ai/antigravity"
 RUBY
 record 0 build on_a 'dotm build --host control'
 digest=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["sha256"])' < "$out/build.stdout")
@@ -100,7 +100,7 @@ record 0 package-retained remote admin-a 'pacman -Q antigravity-cli'
 record 3 remote-no-paru on_a 'dotm apply --host lab --sudo --json'
 grep -Fq '/usr/bin/paru' "$out/remote-no-paru.stderr"
 record 0 skip-package on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "dev/antigravity", package: nil
+use_module "ai/antigravity", package: nil
 RUBY
 record 0 remote-skip-plan on_a 'dotm plan --host lab --json'
 packages remote-skip-plan complete ''

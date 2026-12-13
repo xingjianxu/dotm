@@ -10,8 +10,8 @@ fn declares_only_the_aur_package_once_per_host() {
     fs::write(
         root.path().join("hosts/lab.rb"),
         "default_user 'alice'\n\
-         use_module 'dev/antigravity'\n\
-         for_user('bob') { use_module 'dev/antigravity' }\n",
+         use_module 'ai/antigravity'\n\
+         for_user('bob') { use_module 'ai/antigravity' }\n",
     )
     .unwrap();
 
@@ -34,7 +34,7 @@ fn host_can_skip_the_package_requested_by_features() {
     for feature in ["development", "review"] {
         fs::write(
             root.path().join(format!("features/{feature}.rb")),
-            "use_module 'dev/antigravity', package: 'antigravity-cli'\n",
+            "use_module 'ai/antigravity', package: 'antigravity-cli'\n",
         )
         .unwrap();
     }
@@ -42,7 +42,7 @@ fn host_can_skip_the_package_requested_by_features() {
         root.path().join("hosts/lab.rb"),
         "use_feature 'development'\n\
          use_feature 'review'\n\
-         use_module 'dev/antigravity', package: nil\n",
+         use_module 'ai/antigravity', package: nil\n",
     )
     .unwrap();
 
@@ -57,13 +57,29 @@ fn rejects_package_names_outside_the_allowlist() {
     fs::create_dir(root.path().join("hosts")).unwrap();
     fs::write(
         root.path().join("hosts/lab.rb"),
-        "use_module 'dev/antigravity', package: 'antigravity'\n",
+        "use_module 'ai/antigravity', package: 'antigravity'\n",
     )
     .unwrap();
 
     let error = evaluate(root.path(), "lab").unwrap_err().to_string();
     assert!(
         error.contains("package") && error.contains("antigravity-cli"),
+        "{error}"
+    );
+}
+
+#[test]
+fn rejects_old_module_name() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("hosts")).unwrap();
+    fs::write(
+        root.path().join("hosts/lab.rb"),
+        "use_module 'dev/antigravity'",
+    )
+    .unwrap();
+    let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+    assert!(
+        error.contains("no built-in module \"dev/antigravity\""),
         "{error}"
     );
 }
