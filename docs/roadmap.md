@@ -120,4 +120,4 @@
 
 [设计与选择](superpowers/specs/2026-12-13-arch-livecd-install-design.md) · [执行计划、13 张 Issue 及直接前置](superpowers/plans/2026-12-13-arch-livecd-install.md)
 
-从同一份主机声明生成联网脚本或配套的离线资源包。每项能力和独立验收分别由计划索引中的 GitHub Issue 跟踪。
+从同一份主机声明生成联网脚本或配套的离线资源包。每项能力和独立验收分别由计划索引中的 GitHub Issue 跟踪。[#215 联合验收](https://github.com/xingjianxu/dotm/issues/215) 使用同一发行构建复核在线、断网、重装和恢复。[验收命令与矩阵](testing/acceptance.md#livecd-acceptance) · [KVM 环境与输入](testing/kvm.md#livecd-acceptance-environment)

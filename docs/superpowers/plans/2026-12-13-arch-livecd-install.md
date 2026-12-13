@@ -31,6 +31,8 @@
 
 ## 依赖与分工
 
+#203 至 #214 已合入并结项。下列清单保留原计划步骤，实际入口、提交和覆盖范围以各卡结项记录为准。#209 的实际入口为 `install-modules-chroot.sh` 与 `install-kernel-modules-chroot.sh`。#214 的交付包括两次合入，并在本地制作的 `releng` 介质上验证联网和断网冷启动。联合验收的版本、结果和覆盖范围见 [#215 的验收记录](https://github.com/xingjianxu/dotm/issues/215)。
+
 | 卡 | Type | 交付结果 | 直接前置 | 原生子 Agent |
 | --- | --- | --- | --- | --- |
 | [K1 #203](https://github.com/xingjianxu/dotm/issues/203) | Feature | 全仓库统一 age 密钥和敏感项存储，贯通构建、导入、应用与备份 | 无 | `worker_keys` |
@@ -253,3 +255,5 @@ K1 先改普通包密文和公共 DSL。C1 负责动作字段及目标模式，G
 ## 联合验收与交接
 
 T2 核对同一提交的 Git SHA、包和脚本摘要、VM 模板、启动模式、运行 ID 与串口记录。至少覆盖在线 UEFI /boot XFS、断网 UEFI /efi Btrfs、BIOS MBR、选择性重装与断点恢复。按 T2 实际入口验收离线 AUR 与工具链、各类写前拒绝和开机后的常规部署。用成功及拒绝记录分别证明系统可启动、终端授权生效、数据和快照可追溯、服务开机生效、密钥不泄漏、重试不重复清盘。项目要求的归档位于 `/data/dotm/runs/<run-id>/`。清理运行期密钥、覆盖盘和临时网络，保留基线及脱敏证据。
+
+按 [LiveCD 联合验收矩阵](../../testing/acceptance.md#livecd-acceptance)复核同一发行构建和最终测试入口。依据 [KVM 环境与归档](../../testing/kvm.md#livecd-acceptance-environment)准备真实介质，保存逐场景证据并清理专用客体。将合入后的实测版本、结果、未覆盖项和归档位置回写 [T2 #215](https://github.com/xingjianxu/dotm/issues/215)。

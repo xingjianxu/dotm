@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+fixture=$here/offline
+
+prepare() (
+    local dotm output password workspace
+    [[ $EUID != 0 && -e /etc/arch-release && $(uname -m) == x86_64 ]]
+    [[ $(systemd-detect-virt --vm) == kvm ]]
+    sudo -n true
+    ruby --disable-gems -rerb -e 'abort "Ruby 3.4.x required" unless RUBY_VERSION.start_with?("3.4."); puts RUBY_VERSION'
+    dotm=$(realpath -e -- "$1")
+    output=$(realpath -m -- "$2")
+    read -r password
+    [[ $password =~ ^[a-f0-9]{16,}-aA9$ ]]
+    mkdir -- "$output"
+    workspace=$(mktemp -d /var/tmp/dotm-t2-offline.XXXXXXXX)
+    trap 'rm -rf -- "$workspace"' EXIT
+    export XDG_CONFIG_HOME=$workspace/config XDG_CACHE_HOME=$workspace/cache
+    export XDG_DATA_HOME=$workspace/data XDG_STATE_HOME=$workspace/state TMPDIR=$workspace/tmp
+    mkdir -p -- "$TMPDIR" "$workspace/project/hosts"
+    cp -- "$fixture/host.rb" "$workspace/project/hosts/t2offline.rb"
+    cd -- "$workspace/project"
+    "$dotm" --version
+    sha256sum < "$dotm" | cut -d ' ' -f1 > "$output/generator.sha256"
+    python3 "$fixture/terminal.py" "$workspace/key-init.log" init "$dotm" key init <<< "$password"
+    printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set t2-root-password
+    python3 "$fixture/terminal.py" "$workspace/generate.log" generate \
+        "$dotm" install generate --host t2offline --offline --output "$output/install-t2offline.sh" <<< "$password"
+    unset password
+    bash -n "$output/install-t2offline.sh"
+    python3 "$fixture/payload.py" extract "$output/install-t2offline.sh" bundle.tar.zst "$output/ordinary-bundle.tar.zst"
+    (cd -- "$output" && sha256sum install-t2offline.{sh,tar.zst} ordinary-bundle.tar.zst)
+)
+
+case ${1:-} in
+    prepare) [[ $# == 4 && $2 == offline ]]; prepare "$3" "$4" ;;
+    exercise) [[ $# == 3 && $2 == offline ]]; source "$fixture/exercise.sh"; exercise "$3" ;;
+    verify) [[ $# == 2 && $2 == offline ]]; source "$here/verify.sh"; verify ;;
+    *) printf 'usage: %s prepare offline DOTM OUTPUT | exercise offline INPUT | verify offline\n' "$0" >&2; exit 2 ;;
+esac
