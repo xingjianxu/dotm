@@ -37,7 +37,10 @@ export default defineConfig({
           {
             text: '内置 Feature',
             collapsed: false,
-            items: [{ text: 'shell', link: '/builtin/features/shell' }],
+            items: [
+              { text: 'dev', link: '/builtin/features/dev' },
+              { text: 'shell', link: '/builtin/features/shell' },
+            ],
           },
           {
             text: '内置 Module',

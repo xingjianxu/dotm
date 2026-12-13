@@ -1,6 +1,15 @@
 <script setup>
 const builtinFeatures = [
   {
+    name: 'dev',
+    link: '/builtin/features/dev.html',
+    scope: 'user',
+    pkg: '四个模块与七个附加工具',
+    pkgSource: 'official',
+    summary: '安装 Rust 和 JS 工具链，按用户配置 Git 与 GitHub CLI。',
+    targets: 'Cargo 配置 · Git 身份 · gh 登录 · 共享 JS 工具',
+  },
+  {
     name: 'shell',
     link: '/builtin/features/shell.html',
     scope: 'user',

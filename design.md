@@ -18,6 +18,7 @@
 | `ai/antigravity` 内置模块 | [Antigravity CLI 安装](docs/spec/ai/antigravity.md) |
 | `ai/codex` 内置模块 | [Codex CLI 用户配置与认证](docs/spec/ai/codex.md) |
 | `ai/pi` 内置模块 | [Pi 多服务商配置与认证](docs/spec/ai/pi.md) |
+| `dev` 内置 feature | [开发工具组合](docs/spec/dev.md) |
 | `dev/gh` 内置模块 | [GitHub CLI 登录与配置](docs/spec/dev/gh.md) |
 | `dev/git` 内置模块 | [Git 用户配置](docs/spec/dev/git.md) |
 | `dev/js` 内置模块 | [JavaScript 与 TypeScript 工具链](docs/spec/dev/js.md) |
