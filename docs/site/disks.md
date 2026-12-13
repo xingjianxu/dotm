@@ -162,7 +162,7 @@ bash ./disk-lab.sh reinstall --state /run/dotm-lab-reinstall --preserve-data \
 
 完成磁盘阶段后，使用前文的 `mount` 和 `fstab`，再安装新基础系统。若保留了 Snapper 历史，向下面的 `setup` 传入 `--reinstall-state /run/dotm-lab-reinstall` 重新登记经本轮验证的身份。
 
-中断后卸载安装目标，用原绑定、原保护路径、原状态目录和 `--resume` 继续。已核验的对象只做身份复查。某项写入如果在回读确认前中断，脚本会在开始新写入前报告该项。
+中断后卸载安装目标，用原绑定、原保护路径、原状态目录和 `--resume` 继续。脚本重新核对原确认、保留 HOME 的属主、旧包库和可能遮蔽内容的挂载点，并跳过已完成回读的操作。某项写入如果在回读确认前中断，脚本会在开始新写入前报告该项。
 
 <!--@include: ../spec/disks.md#disk-reinstall-options-->
 

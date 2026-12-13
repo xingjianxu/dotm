@@ -12,7 +12,7 @@ reinstall_disk_index() {
 }
 
 reinstall_parse() {
-  local name path disk value user regex='^([a-z_][a-z0-9_-]*)=([0-9]{1,10}):([0-9]{1,10})$'
+  local name path disk value
   while (($#)); do
     case $1 in
       --plan|--resume|--preserve-data)
@@ -60,13 +60,7 @@ reinstall_parse() {
         REINSTALL_PROTECT+=("$value")
         ;;
       --home-owner)
-        [[ $value =~ $regex ]] || die '--home-owner requires NAME=UID:GID'
-        user=${BASH_REMATCH[1]}
-        [[ ! ${REINSTALL_HOME_OWNER[$user]+defined} ]] || die "duplicate HOME owner for $user"
-        name=$((10#${BASH_REMATCH[2]}))
-        path=$((10#${BASH_REMATCH[3]}))
-        ((name < 4294967295 && path < 4294967295)) || die "invalid HOME UID or GID for $user"
-        REINSTALL_HOME_OWNER[$user]=$name:$path
+        reinstall_home_owner "$value"
         ;;
     esac
     shift 2
@@ -83,6 +77,17 @@ reinstall_parse() {
        ${#REINSTALL_MOUNT_CHOICE[@]} == 0 && ${#REINSTALL_HOME_OWNER[@]} == 0 )) ||
       die '--resume uses the recorded selection and HOME owner checks'
   fi
+}
+
+reinstall_home_owner() {
+  local value=$1 user uid gid regex='^([a-z_][a-z0-9_-]*)=([0-9]{1,10}):([0-9]{1,10})$'
+  [[ $value =~ $regex ]] || die '--home-owner requires NAME=UID:GID'
+  user=${BASH_REMATCH[1]}
+  uid=$((10#${BASH_REMATCH[2]}))
+  gid=$((10#${BASH_REMATCH[3]}))
+  [[ ! ${REINSTALL_HOME_OWNER[$user]+defined} ]] || die "duplicate HOME owner for $user"
+  ((uid < 4294967295 && gid < 4294967295)) || die "invalid HOME UID or GID for $user"
+  REINSTALL_HOME_OWNER[$user]=$uid:$gid
 }
 
 reinstall_select() {
@@ -225,17 +230,40 @@ reinstall_choices() {
     fi
     REINSTALL_MOUNT_ACTION[j]=${selected:-keep}
   done
+}
+
+reinstall_validate_choices() {
+  local p j disk action
+  local -A writes=()
   for disk in "${!D_NAME[@]}"; do
-    [[ $disk != "$REINSTALL_SYSTEM_DISK" && ! ${REINSTALL_FORMAT_DATA[disk]:-} ]] || continue
-    for p in "${!P_DISK[@]}"; do
-      [[ ${P_DISK[p]} == "$disk" ]] || continue
-      [[ ${REINSTALL_PART_ACTION[p]} == keep ]] || die "data disk ${D_NAME[disk]} has no erase authorization"
-      for j in "${!M_PART[@]}"; do
-        [[ ${M_PART[j]} != "$p" || ${REINSTALL_MOUNT_ACTION[j]} == keep ]] ||
-          die "data disk ${D_NAME[disk]} has no erase authorization"
-      done
-    done
-    [[ ${REINSTALL_DISK_ACTION[disk]} == keep ]] || die "data disk ${D_NAME[disk]} has no erase authorization"
+    if [[ ${REINSTALL_DISK_ACTION[disk]} == rebuild ]]; then writes[$disk]=1; fi
+  done
+  for p in "${!P_DISK[@]}"; do
+    disk=${P_DISK[p]}
+    action=${REINSTALL_PART_ACTION[p]}
+    [[ ${REINSTALL_DISK_ACTION[disk]} != rebuild || $action == rebuild ]] ||
+      die "cannot rebuild ${D_NAME[disk]} and keep partition ${P_NAME[p]}"
+    if [[ $action == rebuild ]]; then writes[$disk]=1; fi
+  done
+  for j in "${!M_PART[@]}"; do
+    p=${M_PART[j]}
+    disk=${P_DISK[p]}
+    action=${REINSTALL_MOUNT_ACTION[j]}
+    [[ $action == "${REINSTALL_MOUNT_ACTION[${REINSTALL_CANONICAL_MOUNT[j]}]}" ]] ||
+      die "inconsistent choices for aliases of ${M_SUBVOL[j]}"
+    [[ ${REINSTALL_PART_ACTION[p]} != rebuild || $action == rebuild ]] ||
+      die "cannot rebuild ${D_NAME[disk]}/${P_NAME[p]} and keep ${M_PATH[j]}"
+    [[ ${M_SUBVOL[j]} || $action == "${REINSTALL_PART_ACTION[p]}" ]] ||
+      die "inconsistent selection for partition ${P_NAME[p]}"
+    if [[ $action == rebuild ]]; then writes[$disk]=1; fi
+  done
+  for disk in "${!writes[@]}"; do
+    [[ $disk == "$REINSTALL_SYSTEM_DISK" || ${REINSTALL_FORMAT_DATA[disk]:-} == yes ]] ||
+      die "data disk ${D_NAME[disk]} has no erase authorization"
+    if (( REINSTALL_RESUME )); then
+      [[ ${REINSTALL_APPROVED_DISK[disk]:-} == yes ]] ||
+        die "reinstall state has no ERASE confirmation for ${D_NAME[disk]}"
+    fi
   done
 }
 
@@ -313,6 +341,42 @@ reinstall_subvolume_identity() {
   fi
 }
 
+reinstall_check_undeclared_history() (
+  local top=$1 part=$2 volume name entry number inode j parent info
+  shift 2
+  local -A known=() replaced_sources=()
+  for j in "${!M_PART[@]}"; do
+    if [[ ${M_PART[j]} == "$part" && ${REINSTALL_MOUNT_ACTION[j]} == rebuild && ${REINSTALL_SUBVOL_ID[j]:-} ]]; then
+      if reinstall_mount_rebuilt "$j"; then continue; fi
+      replaced_sources[${REINSTALL_SUBVOL_ID[j]%% *}]=1
+    fi
+  done
+  for name in "$@"; do known[$name]=1; done
+  shopt -s nullglob dotglob
+  for volume in "$top"/*; do
+    name=${volume##*/}
+    [[ ! ${known[$name]:-} && -d $volume && ! -L $volume ]] || continue
+    inode=$(stat -c %i -- "$volume") || die "cannot inspect Btrfs object $name"
+    [[ $inode == 256 ]] || continue
+    for entry in "$volume"/*; do
+      number=${entry##*/}
+      [[ $number =~ ^[1-9][0-9]*$ && -d $entry && ! -L $entry ]] || continue
+      if [[ -f $entry/info.xml && ! -L $entry/info.xml ]] &&
+         awk '/<snapshot([[:space:]>])/{ found=1 } END { exit !found }' "$entry/info.xml"; then
+        die "unknown snapshot history in undeclared Snapper storage $name"
+      fi
+      [[ -d $entry/snapshot && ! -L $entry/snapshot ]] || continue
+      inode=$(stat -c %i -- "$entry/snapshot") || die "cannot inspect Btrfs object $name/$number/snapshot"
+      [[ $inode == 256 ]] || continue
+      info=$(btrfs subvolume show -- "$entry/snapshot") || die "cannot identify $name/$number/snapshot"
+      parent=$(awk '$1 == "Parent" && $2 == "UUID:" { print $3 }' <<< "$info")
+      if [[ $parent && ${replaced_sources[$parent]:-} ]]; then
+        die "unknown snapshot history linked to a selected source in $name"
+      fi
+    done
+  done
+)
+
 reinstall_btrfs_inventory() {
   local part=$1 j path tree id sub key store history
   local -A declared=() stores=()
@@ -345,6 +409,9 @@ reinstall_btrfs_inventory() {
       fi
     fi
   done
+  if [[ ${REINSTALL_PART_ACTION[part]} == keep ]]; then
+    reinstall_check_undeclared_history "$CLEANUP_TEMP" "$part" "${!stores[@]}" || exit $?
+  fi
   if [[ ${REINSTALL_DISK_ACTION[${P_DISK[part]}]} == keep && ${REINSTALL_PART_ACTION[part]} == rebuild &&
     ${REINSTALL_STAGE_PART[part]} -ge $REINSTALL_POSITION ]]; then
     tree=$(btrfs subvolume list -a -- "$CLEANUP_TEMP") || die 'cannot list Btrfs subvolumes before format'
@@ -470,6 +537,7 @@ reinstall_history_digest() {
 reinstall_path_mount() {
   local path=$1 i prefix best='' length=-1
   for i in "${!M_PATH[@]}"; do
+    [[ ${P_FS[${M_PART[i]}]} != swap ]] || continue
     prefix=${M_PATH[i]%/}
     if [[ ( $path == "$prefix" || $path == "$prefix"/* ) && ${#prefix} -gt $length ]]; then
       best=$i
@@ -539,6 +607,76 @@ reinstall_snapper_proof() {
   REINSTALL_SNAP_PARENTS[s]="${!allowed[*]}"
 }
 
+# Check old ownership metadata before replacing its backing mount. Known
+# nonempty stores are also verified against their old source and ownership below.
+reinstall_check_old_configs() (
+  local directory=$1 logical=$2 file name
+  local -A declared=()
+  for name in "${S_NAME[@]}"; do declared[$name]=1; done
+  shopt -s nullglob dotglob
+  if [[ $logical == /etc/snapper/configs ]]; then
+    for file in "$directory"/*; do
+      name=${file##*/}
+      [[ ${declared[$name]:-} ]] || die "undeclared Snapper configuration at $logical/$name"
+    done
+  else
+    for file in "$directory"/config.* "$directory"/history.*; do
+      name=${file##*/}
+      [[ ${declared[${name#*.}]:-} ]] || die "undeclared Snapper ownership record at $logical/$name"
+    done
+  fi
+)
+
+reinstall_check_old_snapper() {
+  local s j logical mount directory has_retained_btrfs=0
+  for j in "${!P_FS[@]}"; do
+    if [[ ${P_FS[j]} == btrfs && ${REINSTALL_PART_ACTION[j]} == keep ]]; then has_retained_btrfs=1; break; fi
+  done
+  (( has_retained_btrfs )) || return 0
+  [[ ${REINSTALL_DISK_ACTION[REINSTALL_SYSTEM_DISK]} == keep ]] || return 0
+  for logical in /etc/snapper/configs /var/lib/dotm-disk; do
+    mount=$(reinstall_path_mount "$logical") || exit $?
+    [[ ${REINSTALL_MOUNT_ACTION[mount]} == rebuild ]] || continue
+    if reinstall_mount_rebuilt "$mount"; then continue; fi
+    reinstall_old_mount "$mount"
+    directory=$(reinstall_mount_relative "$mount" "$logical")
+    if [[ -e $directory || -L $directory ]]; then
+      assert_safe_path "$directory"
+      reinstall_check_old_configs "$directory" "$logical" || exit $?
+    fi
+    reinstall_close_inspection
+  done
+}
+
+reinstall_check_snapper_proofs() {
+  local mode=$1 s source store config owner old history parents
+  reinstall_check_old_snapper
+  for s in "${!S_NAME[@]}"; do
+    store=${S_STORE[s]}
+    history=${REINSTALL_HISTORY[store]:-}
+    [[ $history ]] || continue
+    if [[ $mode == collect ]]; then
+      reinstall_snapper_proof "$s"
+      continue
+    fi
+    [[ ${REINSTALL_SNAP_HISTORY[s]:-} == "$history" ]] ||
+      die "snapshot history changed for ${S_NAME[s]} since the reviewed plan"
+    source=${S_SOURCE[s]}
+    config=$(reinstall_path_mount "/etc/snapper/configs/${S_NAME[s]}") || exit $?
+    owner=$(reinstall_path_mount "/var/lib/dotm-disk/config.${S_NAME[s]}") || exit $?
+    if reinstall_mount_rebuilt "$source" || reinstall_mount_rebuilt "$config" || reinstall_mount_rebuilt "$owner"; then
+      # The authenticated plan already verified these original paths. After a
+      # checkpoint their old content may no longer be reachable.
+      continue
+    fi
+    old=${REINSTALL_SNAP_OLD[s]}
+    parents=${REINSTALL_SNAP_PARENTS[s]}
+    reinstall_snapper_proof "$s"
+    [[ ${REINSTALL_SNAP_OLD[s]} == "$old" && ${REINSTALL_SNAP_PARENTS[s]} == "$parents" ]] ||
+      die "Snapper ownership changed after preview for ${S_NAME[s]}"
+  done
+}
+
 reinstall_old_mount() {
   local mount=$1 p=${M_PART[$1]} disk=${P_DISK[${M_PART[$1]}]}
   if [[ ! ${VERIFIED_PATH[p]:-} ]]; then
@@ -581,16 +719,39 @@ reinstall_check_home() (
   done
 )
 
-reinstall_check_existing() {
-  local j p s path mount parent prefix lost=0
+# A rebuilt filesystem only becomes available to inspection after readback.
+reinstall_mount_rebuilt() {
+  local j=$1 disk=${P_DISK[${M_PART[$1]}]} part=${M_PART[$1]} stage
+  stage=${REINSTALL_STAGE_DISK[disk]:-${REINSTALL_STAGE_PART[part]:-}}
+  stage=${stage:-${REINSTALL_STAGE_MOUNT[${REINSTALL_CANONICAL_MOUNT[j]}]:-}}
+  [[ $stage && $stage -lt $REINSTALL_POSITION ]]
+}
+
+reinstall_mount_ready() {
+  [[ ${REINSTALL_MOUNT_ACTION[$1]} == keep ]] || reinstall_mount_rebuilt "$1"
+}
+
+reinstall_check_sensitive() {
+  local j=$1 path=$2 physical
+  reinstall_mount_ready "$j" || return 0
+  if [[ ${REINSTALL_MOUNT_ACTION[j]} == rebuild && $REINSTALL_COMPLETE == 1 ]]; then return 0; fi
+  reinstall_open_inspection "$j"
+  physical=$(reinstall_mount_relative "$j" "$path")
+  if [[ -e $physical || -L $physical ]]; then
+    if [[ $physical != "$CLEANUP_TEMP" ]]; then assert_safe_path "${physical%/*}"; fi
+    local lost=0
+    if [[ $physical == "$CLEANUP_TEMP" && ${P_FS[${M_PART[j]}]} == ext4 ]]; then lost=1; fi
+    [[ -d $physical && ! -L $physical ]] && reinstall_empty_dir "$physical" "$lost" ||
+      die "existing installer or package state at $path; select a different mount or rebuild its backing object"
+  fi
+  reinstall_close_inspection
+}
+
+reinstall_check_retained() {
+  local j p path mount parent prefix lost=0
   local -a sensitive=(/var/lib/pacman /var/lib/dotm /var/lib/dotm-login-shells)
-  REINSTALL_SNAP_OLD=() REINSTALL_SNAP_HISTORY=() REINSTALL_SNAP_PARENTS=()
-  for s in "${!S_NAME[@]}"; do
-    j=${S_STORE[s]}
-    [[ ${REINSTALL_HISTORY[j]:-} ]] || continue
-    reinstall_snapper_proof "$s"
-  done
-  if [[ ${REINSTALL_MOUNT_ACTION[REINSTALL_ROOT]} == keep ]]; then
+  if [[ ${REINSTALL_MOUNT_ACTION[REINSTALL_ROOT]} == keep ]] ||
+     { (( ! REINSTALL_COMPLETE )) && reinstall_mount_rebuilt "$REINSTALL_ROOT"; }; then
     p=${M_PART[REINSTALL_ROOT]}
     [[ ${P_FS[p]} != ext4 ]] || lost=1
     reinstall_open_inspection "$REINSTALL_ROOT"
@@ -600,17 +761,14 @@ reinstall_check_existing() {
   fi
   for path in "${sensitive[@]}"; do
     mount=$(reinstall_path_mount "$path") || exit $?
-    [[ ${REINSTALL_MOUNT_ACTION[mount]} == keep ]] || continue
-    reinstall_open_inspection "$mount"
-    prefix=$(reinstall_mount_relative "$mount" "$path")
-    if [[ -e $prefix || -L $prefix ]]; then
-      assert_safe_path "${prefix%/*}"
-      [[ -d $prefix && ! -L $prefix ]] && reinstall_empty_dir "$prefix" 0 ||
-        die "existing installer or package state at $path; select a different mount or rebuild its backing object"
-    fi
-    reinstall_close_inspection
+    reinstall_check_sensitive "$mount" "$path"
+    for j in "${!M_PATH[@]}"; do
+      [[ ${M_PATH[j]} == "$path/"* ]] || continue
+      reinstall_check_sensitive "$j" "${M_PATH[j]}"
+    done
   done
   for j in "${!M_PATH[@]}"; do
+    [[ ${P_FS[${M_PART[j]}]} != swap ]] || continue
     path=${M_PATH[j]}
     if [[ $path == /home && ${REINSTALL_MOUNT_ACTION[j]} == keep && ${#REINSTALL_HOME_OWNER[@]} != 0 ]]; then
       reinstall_open_inspection "$j"
@@ -619,7 +777,8 @@ reinstall_check_existing() {
     fi
     [[ $path != / ]] || continue
     parent=$(reinstall_path_mount "${path%/*}/") || exit $?
-    [[ ${REINSTALL_MOUNT_ACTION[parent]} == keep ]] || continue
+    reinstall_mount_ready "$parent" || continue
+    if [[ ${REINSTALL_MOUNT_ACTION[parent]} == rebuild && $REINSTALL_COMPLETE == 1 ]]; then continue; fi
     reinstall_open_inspection "$parent"
     prefix=$(reinstall_mount_relative "$parent" "$path")
     if [[ -e $prefix || -L $prefix ]]; then
@@ -658,13 +817,56 @@ reinstall_selection() {
   printf '%s\n' "${REINSTALL_DISK_ACTION[@]}" "${REINSTALL_PART_ACTION[@]}" "${REINSTALL_MOUNT_ACTION[@]}"
 }
 
+reinstall_authorization() {
+  local dir=$1 file i
+  local -a files=(context layout selection approvals home-owners)
+  for i in "${!D_NAME[@]}"; do files+=("device.$i"); done
+  for i in "${!S_NAME[@]}"; do
+    if [[ -e $dir/history.$i || -L $dir/history.$i ]]; then files+=("history.$i"); fi
+  done
+  for file in "${files[@]}"; do
+    printf '%s ' "$file"
+    reinstall_state_read "$dir/$file" | sha256sum || return 1
+  done
+}
+
+reinstall_approvals() {
+  local i
+  for i in "${!D_NAME[@]}"; do
+    printf '%s %s\n' "${REINSTALL_FORMAT_DATA[i]:-no}" "${REINSTALL_APPROVED_DISK[i]:-no}"
+  done
+}
+
+reinstall_home_owners() {
+  local account
+  for account in "${!REINSTALL_HOME_OWNER[@]}"; do
+    printf '%s=%s\n' "$account" "${REINSTALL_HOME_OWNER[$account]}"
+  done
+}
+
+reinstall_checkpoint() {
+  local dir=$1 data extra
+  data=$(reinstall_state_read "$dir/checkpoint") || exit $?
+  read -r REINSTALL_POSITION REINSTALL_EXPECTED REINSTALL_AUTHORIZATION extra <<< "$data"
+  [[ $REINSTALL_POSITION =~ ^(0|[1-9][0-9]{0,8})$ && $REINSTALL_EXPECTED =~ ^[a-f0-9]{64}$ &&
+    $REINSTALL_AUTHORIZATION =~ ^[a-f0-9]{64}$ && ! $extra ]] || die 'invalid reinstall checkpoint'
+  [[ $(reinstall_digest reinstall_authorization "$dir") == "$REINSTALL_AUTHORIZATION" ]] ||
+    die 'reinstall authorization record changed since the checkpoint'
+}
+
 reinstall_load_state() {
-  local selections i value checkpoint pending
+  local selections approvals accounts i value pending authorized confirmed extra
   reinstall_state_dir "$REINSTALL_STATE"
   exec {REINSTALL_STATE_LOCK}< "$REINSTALL_STATE" || die 'cannot open reinstall state'
   flock -n -x "$REINSTALL_STATE_LOCK" || die 'this reinstall state is already in use'
   [[ $(reinstall_state_read "$REINSTALL_STATE/context") == "$REINSTALL_CONTEXT" ]] ||
     die 'reinstall state belongs to another layout, binding or protected medium'
+  reinstall_checkpoint "$REINSTALL_STATE"
+  if [[ -e $REINSTALL_STATE/complete || -L $REINSTALL_STATE/complete ]]; then
+    [[ $(reinstall_state_read "$REINSTALL_STATE/complete") == "$REINSTALL_EXPECTED $REINSTALL_AUTHORIZATION" ]] ||
+      die 'reinstall completion record does not match its authorization and checkpoint'
+    REINSTALL_COMPLETE=1
+  fi
   selections=$(reinstall_state_read "$REINSTALL_STATE/selection") || exit $?
   local -a values=()
   mapfile -t values <<< "$selections"
@@ -679,10 +881,20 @@ reinstall_load_state() {
     [[ $(reinstall_state_read "$REINSTALL_STATE/device.$i") == "${REINSTALL_DISK_ID[i]}" ]] ||
       die "disk identity changed for ${D_NAME[i]} since the original authorization"
   done
-  checkpoint=$(reinstall_state_read "$REINSTALL_STATE/checkpoint") || exit $?
-  read -r REINSTALL_POSITION REINSTALL_EXPECTED <<< "$checkpoint"
-  [[ $REINSTALL_POSITION =~ ^(0|[1-9][0-9]{0,8})$ && $REINSTALL_EXPECTED =~ ^[a-f0-9]{64}$ ]] ||
-    die 'invalid reinstall checkpoint'
+  approvals=$(reinstall_state_read "$REINSTALL_STATE/approvals") || exit $?
+  mapfile -t values <<< "$approvals"
+  (( ${#values[@]} == ${#D_NAME[@]} )) || die 'incomplete reinstall approvals'
+  for i in "${!D_NAME[@]}"; do
+    read -r authorized confirmed extra <<< "${values[i]}"
+    [[ ( $authorized == yes || $authorized == no ) && ( $confirmed == yes || $confirmed == no ) && ! $extra ]] ||
+      die 'invalid reinstall approvals'
+    REINSTALL_FORMAT_DATA[i]=$authorized
+    REINSTALL_APPROVED_DISK[i]=$confirmed
+  done
+  accounts=$(reinstall_state_read "$REINSTALL_STATE/home-owners") || exit $?
+  if [[ $accounts ]]; then
+    while IFS= read -r value; do reinstall_home_owner "$value"; done <<< "$accounts"
+  fi
   if [[ -e $REINSTALL_STATE/pending || -L $REINSTALL_STATE/pending ]]; then
     pending=$(reinstall_state_read "$REINSTALL_STATE/pending") || exit $?
     read -r i value <<< "$pending"
@@ -731,14 +943,14 @@ reinstall_plan() {
   declare -ga DEVICE_BINDING=() DEVICE_INPUT=() DEVICE_PATH=() DEVICE_NUMBER=() DEVICE_SYS=()
   declare -ga PART_PATH=() PART_NUMBER=() PART_START=() PART_SECTORS=()
   declare -ga EXPECTED_TYPE=() EXPECTED_START=() EXPECTED_SECTORS=() VERIFIED_PATH=() VERIFIED_NUMBER=() VERIFIED_UUID=()
-  declare -ga REINSTALL_FORMAT_DATA=() REINSTALL_PROTECT=() REINSTALL_BLANK=() REINSTALL_DISK_ID=() REINSTALL_DISK_EVIDENCE=() REINSTALL_TABLE_EVIDENCE=()
+  declare -ga REINSTALL_FORMAT_DATA=() REINSTALL_APPROVED_DISK=() REINSTALL_PROTECT=() REINSTALL_BLANK=() REINSTALL_DISK_ID=() REINSTALL_DISK_EVIDENCE=() REINSTALL_TABLE_EVIDENCE=()
   declare -ga REINSTALL_DISK_CHOICE=() REINSTALL_PART_CHOICE=() REINSTALL_MOUNT_CHOICE=() REINSTALL_CANONICAL_MOUNT=()
   declare -ga REINSTALL_DISK_ACTION=() REINSTALL_PART_ACTION=() REINSTALL_MOUNT_ACTION=() REINSTALL_STEPS=()
   declare -ga REINSTALL_STAGE_DISK=() REINSTALL_STAGE_PART=() REINSTALL_STAGE_MOUNT=() REINSTALL_LOCK=()
   declare -ga REINSTALL_SUBVOL_ID=() REINSTALL_HISTORY=() REINSTALL_HISTORY_PARENTS=() REINSTALL_SNAP_OLD=() REINSTALL_SNAP_HISTORY=() REINSTALL_SNAP_PARENTS=()
   declare -gA REINSTALL_HOME_OWNER=()
   declare -A canonical=()
-  declare -g REINSTALL_ROOT='' REINSTALL_SYSTEM_DISK REINSTALL_EXPECTED='' REINSTALL_CONTEXT=''
+  declare -g REINSTALL_ROOT='' REINSTALL_SYSTEM_DISK REINSTALL_EXPECTED='' REINSTALL_CONTEXT='' REINSTALL_AUTHORIZATION='' REINSTALL_COMPLETE=0
   declare -g REINSTALL_STATE='' REINSTALL_SCRIPT='' REINSTALL_PREVIEW=0 REINSTALL_PRESERVE=0 REINSTALL_RESUME=0 REINSTALL_POSITION=0
   declare -g REINSTALL_CONFIRMED=0 PROVISION_STEP='' PROVISION_DONE=''
   for j in "${!M_PATH[@]}"; do
@@ -801,16 +1013,22 @@ reinstall_plan() {
     reinstall_data_choices
     reinstall_choices
   fi
+  reinstall_validate_choices
   reinstall_step_list
   (( REINSTALL_POSITION <= ${#REINSTALL_STEPS[@]} )) || die 'checkpoint exceeds the recorded reinstall operations'
+  (( ! REINSTALL_COMPLETE || REINSTALL_POSITION == ${#REINSTALL_STEPS[@]} )) ||
+    die 'reinstall completion record is ahead of the verified operations'
   reinstall_inventory
+  reinstall_check_retained
   if (( REINSTALL_RESUME )); then
+    reinstall_check_snapper_proofs compare
+    reinstall_inventory
     [[ $(reinstall_digest reinstall_fingerprint) == "$REINSTALL_EXPECTED" ]] ||
       die 'devices or preserved objects changed since the last reinstall checkpoint'
   else
-    reinstall_check_existing
-    # Probing the old root for a proof may have populated extra verification
-    # rows for a disk selected for a whole-disk rebuild.
+    reinstall_check_snapper_proofs collect
+    # The old-root proof may open a filesystem on a disk selected for a
+    # whole-disk rebuild. Refresh the inventory before saving the fingerprint.
     reinstall_inventory
     REINSTALL_EXPECTED=$(reinstall_digest reinstall_fingerprint)
   fi
@@ -862,6 +1080,7 @@ reinstall_confirm() {
       expected="ERASE $HOST/${D_NAME[disk]} ${DEVICE_PATH[disk]}"
       printf '\nType exactly: %s\n> ' "$expected" >&"$tty"
       IFS= read -r -u "$tty" response && [[ $response == "$expected" ]] || die 'reinstall cancelled'
+      REINSTALL_APPROVED_DISK[disk]=yes
     done
     exec {tty}>&-
   fi
@@ -876,20 +1095,22 @@ reinstall_confirm() {
   reinstall_inventory
   [[ $(reinstall_digest reinstall_fingerprint) == "$REINSTALL_EXPECTED" ]] || die 'disk or preserved objects changed after preview'
   [[ $(reinstall_digest reinstall_context) == "$REINSTALL_CONTEXT" ]] || die 'protected installation media changed after preview'
-  if (( ! REINSTALL_RESUME )); then
-    local previous_proof
-    previous_proof=$(reinstall_digest printf '%s\n' "${REINSTALL_SNAP_OLD[@]}" "${REINSTALL_SNAP_HISTORY[@]}" "${REINSTALL_SNAP_PARENTS[@]}")
-    reinstall_check_existing
-    [[ $(reinstall_digest printf '%s\n' "${REINSTALL_SNAP_OLD[@]}" "${REINSTALL_SNAP_HISTORY[@]}" "${REINSTALL_SNAP_PARENTS[@]}") == "$previous_proof" ]] ||
-      die 'Snapper ownership changed after preview'
-    reinstall_inventory
-    [[ $(reinstall_digest reinstall_fingerprint) == "$REINSTALL_EXPECTED" ]] || die 'disk changed during locked inspection'
+  reinstall_check_retained
+  reinstall_check_snapper_proofs compare
+  reinstall_inventory
+  [[ $(reinstall_digest reinstall_fingerprint) == "$REINSTALL_EXPECTED" ]] || die 'disk changed during locked inspection'
+  if (( REINSTALL_RESUME )); then
+    [[ $(reinstall_digest reinstall_authorization "$REINSTALL_STATE") == "$REINSTALL_AUTHORIZATION" ]] ||
+      die 'reinstall authorization record changed since the checkpoint'
+  else
     (umask 077; mkdir -- "$REINSTALL_STATE") || die 'cannot create private reinstall state'
     exec {REINSTALL_STATE_LOCK}< "$REINSTALL_STATE" || die 'cannot open created reinstall state'
     flock -n -x "$REINSTALL_STATE_LOCK" || die 'cannot lock created reinstall state'
     reinstall_state_write context "$REINSTALL_CONTEXT" || exit $?
     reinstall_state_write layout "$(reinstall_digest reinstall_layout_context)" || exit $?
     reinstall_state_write selection "$(reinstall_selection)" || exit $?
+    reinstall_state_write approvals "$(reinstall_approvals)" || exit $?
+    reinstall_state_write home-owners "$(reinstall_home_owners)" || exit $?
     for disk in "${!D_NAME[@]}"; do
       reinstall_state_write "device.$disk" "${REINSTALL_DISK_ID[disk]}" || exit $?
     done
@@ -897,7 +1118,8 @@ reinstall_confirm() {
       reinstall_state_write "history.$i" "${REINSTALL_SNAP_OLD[i]}"$'\n'"${REINSTALL_SNAP_HISTORY[i]}"$'\n'"${REINSTALL_SNAP_PARENTS[i]}" ||
         exit $?
     done
-    reinstall_state_write checkpoint "0 $REINSTALL_EXPECTED" || exit $?
+    REINSTALL_AUTHORIZATION=$(reinstall_digest reinstall_authorization "$REINSTALL_STATE")
+    reinstall_state_write checkpoint "0 $REINSTALL_EXPECTED $REINSTALL_AUTHORIZATION" || exit $?
   fi
   REINSTALL_CONFIRMED=1
 }
@@ -1022,7 +1244,7 @@ reinstall_verify_step() {
     fi
   done
   REINSTALL_EXPECTED=$(reinstall_digest reinstall_fingerprint)
-  reinstall_state_write checkpoint "$REINSTALL_POSITION $REINSTALL_EXPECTED" || exit $?
+  reinstall_state_write checkpoint "$REINSTALL_POSITION $REINSTALL_EXPECTED $REINSTALL_AUTHORIZATION" || exit $?
 }
 
 reinstall_write_grants() {
@@ -1055,21 +1277,25 @@ reinstall_apply() {
     reinstall_inventory
     [[ $(reinstall_digest reinstall_fingerprint) == "$REINSTALL_EXPECTED" ]] || die 'disk or preserved object changed before reinstall operation'
     [[ $(reinstall_digest reinstall_context) == "$REINSTALL_CONTEXT" ]] || die 'protected media changed before reinstall operation'
+    [[ $(reinstall_digest reinstall_authorization "$REINSTALL_STATE") == "$REINSTALL_AUTHORIZATION" ]] ||
+      die 'reinstall authorization record changed since the checkpoint'
+    reinstall_check_retained
+    reinstall_check_snapper_proofs compare
+    reinstall_inventory
+    [[ $(reinstall_digest reinstall_fingerprint) == "$REINSTALL_EXPECTED" ]] || die 'disk changed during locked inspection'
     read -r kind i <<< "${REINSTALL_STEPS[REINSTALL_POSITION]}"
     reinstall_state_write pending "$REINSTALL_POSITION $kind $i" || exit $?
     reinstall_verify_step "$kind" "$i"
   done
-  if [[ ! -e $REINSTALL_STATE/complete ]]; then
+  if (( ! REINSTALL_COMPLETE )); then
     p=${M_PART[REINSTALL_ROOT]}
     [[ ${P_FS[p]} != ext4 ]] || lost=1
     reinstall_open_inspection "$REINSTALL_ROOT"
     reinstall_empty_dir "$CLEANUP_TEMP" "$lost" || die 'the selected root / is not clean after reinstall'
     reinstall_close_inspection
     reinstall_write_grants
-    reinstall_state_write complete "$REINSTALL_EXPECTED" || exit $?
-  else
-    [[ $(reinstall_state_read "$REINSTALL_STATE/complete") == "$REINSTALL_EXPECTED" ]] ||
-      die 'reinstall completion record does not match the verified devices'
+    reinstall_state_write complete "$REINSTALL_EXPECTED $REINSTALL_AUTHORIZATION" || exit $?
+    REINSTALL_COMPLETE=1
   fi
   part=${M_PART[REINSTALL_ROOT]}
   printf 'Reinstall checkpoint: %s\nBoot root: root=UUID=%s' "$REINSTALL_STATE" "${VERIFIED_UUID[part]}"
@@ -1084,23 +1310,28 @@ reinstall_apply() {
 }
 
 reinstall_check_complete() {
-  local dir=$1 checkpoint complete
+  local dir=$1 REINSTALL_POSITION REINSTALL_EXPECTED REINSTALL_AUTHORIZATION
   reinstall_state_dir "$dir"
-  checkpoint=$(reinstall_state_read "$dir/checkpoint") || exit $?
-  complete=$(reinstall_state_read "$dir/complete") || exit $?
-  [[ ${checkpoint#* } == "$complete" && $complete =~ ^[a-f0-9]{64}$ ]] ||
+  reinstall_checkpoint "$dir"
+  [[ $(reinstall_state_read "$dir/complete") == "$REINSTALL_EXPECTED $REINSTALL_AUTHORIZATION" ]] ||
     die 'incomplete reinstall state for Snapper setup'
   [[ $(reinstall_state_read "$dir/layout") == "$(reinstall_digest reinstall_layout_context)" ]] ||
     die 'reinstall state belongs to another host or disk layout'
 }
 
 reinstall_snapper_grant() {
-  local dir=$1 name=$2 expected=$3 store=$4 grant
+  local dir=$1 name=$2 expected=$3 store=$4 grant history i found=''
+  for i in "${!S_NAME[@]}"; do
+    if [[ ${S_NAME[i]} == "$name" ]]; then found=$i; break; fi
+  done
+  [[ $found ]] || die "unknown reinstall Snapper config $name"
   grant=$(reinstall_state_read "$dir/snapper.$name") || exit $?
+  history=$(reinstall_state_read "$dir/history.$found") || exit $?
   local -a rows=()
   mapfile -t rows <<< "$grant"
   [[ ${#rows[@]} == 4 && ${rows[1]} == "$expected" &&
-    ${rows[2]} == "$(reinstall_history_digest "$store")" ]] ||
+    ${rows[2]} == "$(reinstall_history_digest "$store")" &&
+    "$history" == "${rows[0]}"$'\n'"${rows[2]}"$'\n'"${rows[3]}" ]] ||
     die "preserved Snapper history or its new source differs for $name"
   printf '%s\n' "${rows[0]}" "${rows[3]}"
 }

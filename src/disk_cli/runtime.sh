@@ -1096,6 +1096,7 @@ disk_main() {
       trap 'interrupt_disk_command 130 INT' INT
       trap 'interrupt_disk_command 143 TERM' TERM
       reinstall_plan "$@"
+      if (( ${#S_NAME[@]} )); then snapper_preflight; fi
       if (( ! REINSTALL_PREVIEW )); then
         reinstall_confirm
         reinstall_apply
