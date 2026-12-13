@@ -422,8 +422,11 @@ def esp_conflicts(esp, plan, check_microcode=True, check_space=True):
         paths.extend(f"{app_dir(plan)}/{kernel}.efi" for kernel in plan["kernels"])
     if plan["esp"]["mountpoint"] == "/boot":
         data_dir = protected_path(esp, token(plan))
+        require(not data_dir.exists() or data_dir.is_dir(), f"directory required for boot path {data_dir}")
         require(not data_dir.exists() or protected_path(esp, f"{app_dir(plan)}/owner.json").is_file(),
                 f"other files already occupy boot directory {data_dir}")
+        image_dir = protected_path(esp, f"{token(plan)}/images")
+        require(not image_dir.exists() or image_dir.is_dir(), f"directory required for boot path {image_dir}")
         if plan["strategy"] == "grub-uefi":
             check_grub_tree(esp, owner, plan)
         if check_microcode:

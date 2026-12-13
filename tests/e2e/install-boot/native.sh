@@ -89,8 +89,23 @@ mount -o remount,ro "$esp"
 
 inputs gpt /boot "$raw_size_mib" grub lab linux linux-lts
 boot_plan_with_hardware "$work" "$work" uefi AuthenticAMD > "$work/grub/boot.json"
+inputs gpt /boot "$raw_size_mib" auto lab linux linux-lts
+boot_plan_with_hardware "$work" "$work" uefi AuthenticAMD > "$work/bls/boot.json"
+boot_paths "$work" "$work" > "$work/bls/paths.json"
 mount -o remount,rw "$esp"
 mkdir -p "$app" "$esp/dotm-lab/grub"
+printf 'owned GRUB configuration from an earlier installation\n' > "$esp/dotm-lab/grub/grub.cfg"
+read -r grub_hash _ < <(sha256sum "$esp/dotm-lab/grub/grub.cfg")
+printf '{"schema":1,"host":"lab","files":{"dotm-lab/grub/grub.cfg":["%s"]}}\n' "$grub_hash" > "$app/owner.json"
+printf 'ordinary file in the images directory path\n' > "$esp/dotm-lab/images"
+mount -o remount,ro "$esp"
+for strategy in bls grub; do
+    reject "$strategy-images-blocked" 'dotm-lab/images' boot_preflight "$work/$strategy" "$gpt" preserve "$esp"
+    [[ ! -e $work/$strategy/preflight.json ]]
+done
+[[ $(cat "$esp/dotm-lab/images") == 'ordinary file in the images directory path' ]]
+mount -o remount,rw "$esp"
+rm "$esp/dotm-lab/images"
 printf '{"schema":1,"host":"lab","files":{}}\n' > "$app/owner.json"
 printf 'unowned GRUB configuration fixture\n' > "$esp/dotm-lab/grub/grub.cfg"
 mount -o remount,ro "$esp"
@@ -106,9 +121,6 @@ mount -o remount,rw "$esp"
 rm -r "$app" "$esp/dotm-lab"
 mount -o remount,ro "$esp"
 
-inputs gpt /boot "$raw_size_mib" auto lab linux linux-lts
-boot_plan_with_hardware "$work" "$work" uefi AuthenticAMD > "$work/bls/boot.json"
-boot_paths "$work" "$work" > "$work/bls/paths.json"
 mount -o remount,rw "$esp"
 printf 'other host microcode fixture\n' > "$esp/intel-ucode.img"
 mount -o remount,ro "$esp"

@@ -30,6 +30,8 @@ UEFI 使用 `EFI/dotm-<host>/` 保存本机引导器和所有 UKI。systemd-boot
 
 ESP 的本机路径与所有共享路径采用所有权记录。预检列出所有权冲突，包括本机 UKI、启动项、微码文件及共用 `/boot` 的本机 GRUB 目录内未知或摘要变化的文件。已有的其他系统启动文件和菜单项继续保留。允许写入的回退文件路径为 `EFI/BOOT/BOOTX64.EFI`，该位置已有其他系统的文件时依赖 NVRAM。预检在无可用回退路径时要求可访问的可写 `efivarfs`。安装后至少确认匹配本机 ESP 分区 UUID 和路径的活动 NVRAM 项，或回退文件与本机引导器一致。BIOS 保留分区表时记录获准保留的 MBR 启动代码摘要，在磁盘绑定时和写入 GRUB 前核对。写入后回读 MBR 签名、代码摘要和分区数据，并记录同一绑定内可重试的代码摘要。[efibootmgr 手册](https://man.archlinux.org/man/efibootmgr.8) · [GRUB 安装手册](https://man.archlinux.org/man/grub-install.8)
 
+保留挂载在 `/boot` 的 ESP 时，预检要求已存在的 `/boot/dotm-<host>` 和 `/boot/dotm-<host>/images` 都是目录。
+
 保留 `/boot` ESP 并重建根时，`boot_prepare` 先将匹配旧所有权记录的微码移入同一 ESP 的 `EFI/dotm-<host>/.previous-<新根 UUID>-<文件名>`，再由新根的 pacman 安装软件包。安装器核对目标包数据库记录的微码摘要后才生成引导，完整回读后清理暂存文件。发生中断时，备份和摘要记录随 ESP 保留，可按原绑定及预检记录重试。[mtree 格式](https://man.archlinux.org/man/mtree.5)
 
 Arch 的原生 mkinitcpio ALPM hooks 使用共用的 `/boot` 文件名。安装器预先遮蔽这两个 hook，并配置自己的 ALPM hooks。后续安装或升级已声明内核、mkinitcpio、微码或 `linux-firmware` 时，前置 hook 核对已挂载的根和 ESP 身份，后置 hook 用各已声明内核的当前版本重建映像。普通内核的新版文件就绪后才替换引用它的菜单，并回收此前记录的旧版本。UKI 单文件就绪后原子替换。两种微码包自身仍管理 `/boot/{intel,amd}-ucode.img`，共用 ESP 上这些文件会进入预检和更新所有权检查。可在已启动的目标系统执行 `sudo python3 -I /usr/lib/dotm-install/boot.py refresh`，根据当前 mkinitcpio 配置手动刷新。更新失败时旧启动项仍可用于诊断，软件包事务的结果由 pacman 报告。[ALPM hooks 手册](https://man.archlinux.org/man/alpm-hooks.5)
