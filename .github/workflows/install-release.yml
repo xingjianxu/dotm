@@ -1,0 +1,160 @@
+name: Build and sign the Arch installation package
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    if: >-
+      github.repository_id == '1488475180' && github.event_name == 'push' &&
+      !github.event.deleted && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check source commit and release ref
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/master
+          if [[ "$GITHUB_REF" != refs/heads/master ]]; then
+            [[ "$GITHUB_REF" =~ ^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+          fi
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: '3.4'
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets
+      - run: cargo test --locked
+      - run: bash tests/e2e/install-release.sh
+
+  package:
+    needs: test
+    runs-on: ubuntu-24.04
+    container:
+      # Official Arch Linux base-devel-20261206.0.635019 image.
+      image: docker.io/library/archlinux@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062
+    steps:
+      - name: Install Arch build and smoke check dependencies
+        run: pacman -Syu --needed --noconfirm git rust jq sqlite sudo
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and smoke test the Arch package
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          useradd -m -s /bin/bash dotm-build
+          chown -R dotm-build "$GITHUB_WORKSPACE"
+          package=$(runuser -u dotm-build -- scripts/release/build-arch.sh build "$GITHUB_REF" "$GITHUB_WORKSPACE/artifacts")
+          scripts/release/build-arch.sh smoke "$package" artifacts/manifest.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tested-arch-package
+          path: artifacts/
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    concurrency:
+      group: ${{ github.ref == 'refs/heads/master' && format('install-release-master-{0}', github.sha) || 'install-release-stable' }}
+      queue: max
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_NO_UPDATE_NOTIFIER: 1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: tested-arch-package
+          path: artifacts/
+      - name: Check release credentials and tested artifact
+        env:
+          RELEASE_WORKFLOW_REF: ${{ job.workflow_ref }}
+          RELEASE_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          : "${GH_TOKEN:?GitHub Actions release token is missing}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?GitHub Actions OIDC is unavailable}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?GitHub Actions OIDC token is missing}"
+          test "$RELEASE_WORKFLOW_REF" = xingjianxu/dotm/.github/workflows/install-release.yml@refs/heads/master
+          test "$(git rev-parse HEAD)" = "$RELEASE_WORKFLOW_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/master
+          test "$(jq -er .git_sha artifacts/manifest.json)" = "$GITHUB_SHA"
+      - name: Attest the tested package manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: sign
+        with:
+          subject-path: artifacts/manifest.json
+          create-storage-record: false
+      - name: Verify and publish the signed index and package
+        env:
+          BUNDLE_PATH: ${{ steps.sign.outputs.bundle-path }}
+        run: |
+          index=dotm-install-channel.json
+          manifest=artifacts/manifest.json
+          staging=$(mktemp -d)
+          scripts/release/channel.sh trusted-root > "$staging/trusted-root.jsonl"
+          root=(--trusted-root "$staging/trusted-root.jsonl")
+          tag=$(jq -er .tag "$manifest")
+          package=$(jq -er '.url | split("/") | last' "$manifest")
+          jq -n --rawfile manifest "$manifest" --rawfile bundle "$BUNDLE_PATH" \
+            '{$manifest, $bundle}' > "artifacts/$index"
+
+          selector=$tag
+          prerelease=false
+          create_options=(--verify-tag --generate-notes)
+          if [[ "$GITHUB_REF" == refs/heads/master ]]; then
+            selector=latest
+            prerelease=true
+            create_options=(--target "$GITHUB_SHA" --prerelease --notes "Tested Arch package for master commit $GITHUB_SHA.")
+          else
+            test "$GITHUB_REF" = "refs/tags/$tag"
+            git fetch --no-tags origin "$GITHUB_REF"
+            test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
+          fi
+
+          scripts/release/channel.sh verify "$selector" "artifacts/$index" "${root[@]}" --package "artifacts/$package"
+          if ! gh release view "$tag" --json isDraft,isPrerelease > "$staging/release.json"; then
+            gh release create "$tag" --draft --latest=false --title "$tag" "${create_options[@]}"
+            gh release view "$tag" --json isDraft,isPrerelease > "$staging/release.json"
+          fi
+          jq -e --argjson prerelease "$prerelease" \
+            '.isPrerelease == $prerelease and (.isDraft | type == "boolean")' "$staging/release.json"
+          if jq -e '.isDraft' "$staging/release.json" >/dev/null; then
+            gh release upload "$tag" "artifacts/$package" "artifacts/$index" --clobber
+          fi
+
+          gh release download "$tag" --pattern "$index" --pattern "$package" --dir "$staging"
+          published=$(scripts/release/channel.sh verify "$selector" "$staging/$index" "${root[@]}" --package "$staging/$package")
+          test "$(jq -er .git_sha <<< "$published")" = "$GITHUB_SHA"
+          if jq -e '.isDraft' "$staging/release.json" >/dev/null; then
+            if [[ "$selector" == latest ]]; then
+              gh release edit "$tag" --draft=false --latest=false
+            else
+              scripts/release/channel.sh publish-stable "$tag"
+            fi
+          fi
+          if [[ "$selector" == latest ]]; then
+            scripts/release/channel.sh advance-latest origin "$staging/$index" "${root[@]}"
+          fi

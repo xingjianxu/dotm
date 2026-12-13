@@ -44,6 +44,27 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 - 创建系统组 `dotm`。
 - 创建状态目录 `/var/lib/dotm`、锁文件 `/run/dotm/apply.lock`，并初始化状态数据库 `/var/lib/dotm/state.db`。
 
+### 使用已发布的 Arch 包
+
+从信任的 dotm 源码检出运行以下命令。`latest` 选取通过测试并已发布的 `master` 包，`stable` 选取最新正式 Release，`vX.Y.Z` 固定正式版本。
+
+```bash
+sudo pacman -Syu --needed github-cli jq curl
+channel=latest
+work=$(mktemp -d)
+scripts/release/channel.sh trusted-root > "$work/trusted-root.jsonl"
+scripts/release/channel.sh resolve "$channel" \
+  --trusted-root "$work/trusted-root.jsonl" \
+  --index-out "$work/index.json" > "$work/release.json"
+url=$(jq -er '.url' "$work/release.json")
+package="$work/${url##*/}"
+curl --fail --show-error --location --proto '=https' --proto-redir '=https' -o "$package" "$url"
+scripts/release/channel.sh verify "$channel" "$work/index.json" \
+  --trusted-root "$work/trusted-root.jsonl" --package "$package" && sudo pacman -U "$package"
+```
+
+离线时先在联网机器上准备所选包、索引和 Sigstore 信任根，经可信介质转移到运行 `verify` 的机器。校验使用本地 `github-cli` 和 `jq`，纯目标机也可在已认证的管理机完成校验，再通过可信传输复制该包。缺少正式版、验签失败或包摘要有误时，命令会退出。详见 [发布与验签规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/install-release.md)。
+
 ### 安装到纯远程目标机
 
 把刚才在管理机构建出来的 `dotm-*.pkg.tar.zst` 复制到目标机，直接用 `pacman` 安装即可：
