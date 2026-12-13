@@ -534,7 +534,7 @@ fn merge(
         .map(|c| c.declaration)
         .collect();
     let valid_attributes: &[_] = match selected {
-        ResourceKind::File => &["mode", "owner", "group", "validate"],
+        ResourceKind::File => &["mode", "owner", "group", "validate", "backup"],
         ResourceKind::Directory => &["mode", "owner", "group"],
         ResourceKind::Symlink => &["to", "owner", "group", "validate"],
         ResourceKind::Other => unreachable!(),
@@ -663,6 +663,24 @@ fn merge(
     } else {
         None
     };
+    let hidden_backup = if selected == ResourceKind::File {
+        let backups = attributes(
+            &same_type,
+            path,
+            "backup",
+            |value| match value {
+                Value::Null => Ok(false),
+                Value::String(style) if style == "hidden" => Ok(true),
+                _ => Err("expected nil or :hidden".into()),
+            },
+            report,
+        );
+        select(&backups, path, "backup", &mut sources, report)
+            .copied()
+            .unwrap_or_default()
+    } else {
+        false
+    };
     if report.errors.len() != errors_before || report.incomplete_reasons.len() != incomplete_before
     {
         return None;
@@ -701,6 +719,7 @@ fn merge(
         uid,
         gid,
         validate,
+        hidden_backup,
         sources,
     })
 }

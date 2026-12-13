@@ -108,7 +108,8 @@ pub(super) fn materialize(
                     }
                     SecretFormat::JsonString
                     | SecretFormat::TomlString
-                    | SecretFormat::UrlUserinfo => {
+                    | SecretFormat::UrlUserinfo
+                    | SecretFormat::NmPsk => {
                         let mut plaintext = Zeroizing::new(Vec::new());
                         if secrets::decrypt(
                             bundle.blobs[blob].as_slice(),
@@ -123,6 +124,7 @@ pub(super) fn materialize(
                             SecretFormat::JsonString => "json_string",
                             SecretFormat::TomlString => "toml_string",
                             SecretFormat::UrlUserinfo => "url_userinfo",
+                            SecretFormat::NmPsk => "nm_psk",
                             SecretFormat::Raw => unreachable!(),
                         };
                         let text = std::str::from_utf8(&plaintext).map_err(|_| {
@@ -177,6 +179,26 @@ pub(super) fn materialize(
                                             HEX[usize::from(byte >> 4)],
                                             HEX[usize::from(byte & 0x0f)],
                                         ]);
+                                    }
+                                }
+                            }
+                            SecretFormat::NmPsk => {
+                                let valid = match text.len() {
+                                    8..=63 => {
+                                        text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+                                    }
+                                    64 => text.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                                    _ => false,
+                                };
+                                if !valid {
+                                    return Err(encode_error());
+                                }
+                                // GKeyFile preserves leading and trailing space via \s.
+                                for byte in text.bytes() {
+                                    match byte {
+                                        b' ' => bytes.extend_from_slice(br"\s"),
+                                        b'\\' => bytes.extend_from_slice(br"\\"),
+                                        _ => bytes.push(byte),
                                     }
                                 }
                             }
