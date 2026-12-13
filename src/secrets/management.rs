@@ -26,7 +26,7 @@ struct Store {
 }
 
 impl Store {
-    fn open(workspace: &Path, create: bool) -> io::Result<Self> {
+    fn open(workspace: &Path, create: bool, cancellation: &Cancellation) -> io::Result<Self> {
         let base = env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
@@ -56,7 +56,7 @@ impl Store {
                 ),
             ));
         }
-        directory.lock()?;
+        cancellation.lock(&directory)?;
         let workspace_id = sha256(fs::canonicalize(workspace)?.as_os_str().as_encoded_bytes());
         Ok(Self {
             path,
@@ -190,11 +190,11 @@ struct Unlocked {
 
 pub fn init(workspace_path: &Path) -> io::Result<String> {
     let cancellation = Cancellation::watch()?;
-    let _workspace = workspace::lock(workspace_path)?;
+    let _workspace = workspace::cancellable_lock(workspace_path, &cancellation)?;
     if workspace::optional_public(workspace_path)?.is_some() {
         return Err(io::Error::other("keys/dotm.pub already exists"));
     }
-    let store = Store::open(workspace_path, true)?;
+    let store = Store::open(workspace_path, true, &cancellation)?;
     store.check_unused()?;
     store.clean_unselected(None)?;
     let passphrase = new_passphrase(&cancellation)?;
@@ -214,7 +214,7 @@ pub fn init(workspace_path: &Path) -> io::Result<String> {
 
 pub fn import(workspace_path: &Path, input: &Path) -> io::Result<String> {
     let cancellation = Cancellation::watch()?;
-    let _workspace = workspace::lock(workspace_path)?;
+    let _workspace = workspace::cancellable_lock(workspace_path, &cancellation)?;
     let recipient = workspace::optional_public(workspace_path)?;
     if let Some(recipient) = &recipient {
         Metadata::load(workspace_path, recipient)?;
@@ -235,7 +235,7 @@ pub fn import(workspace_path: &Path, input: &Path) -> io::Result<String> {
     if let Some(recipient) = &recipient {
         matches_workspace(&identity, recipient)?;
     }
-    let store = Store::open(workspace_path, true)?;
+    let store = Store::open(workspace_path, true, &cancellation)?;
     if store.pending(&identity.recipient)?.is_some() && recipient.is_some() {
         return Err(io::Error::other(
             "a management identity already exists for this workspace",
@@ -262,23 +262,24 @@ pub fn import(workspace_path: &Path, input: &Path) -> io::Result<String> {
 
 pub fn export(workspace_path: &Path, output: &Path) -> io::Result<()> {
     let cancellation = Cancellation::watch()?;
-    let _workspace = workspace::lock(workspace_path)?;
+    let _workspace = workspace::cancellable_lock(workspace_path, &cancellation)?;
     let recipient = verified_recipient(workspace_path)?;
     let parent = output
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     outside_workspace(workspace_path, parent)?;
-    let unlocked = Store::open(workspace_path, false)?.read(&recipient, &cancellation)?;
+    let unlocked =
+        Store::open(workspace_path, false, &cancellation)?.read(&recipient, &cancellation)?;
     private_file::create(output, false, |file, _| file.write_all(&unlocked.encoded))
         .map_err(|error| path_error(output, error))
 }
 
 pub fn rotate(workspace_path: &Path) -> io::Result<String> {
     let cancellation = Cancellation::watch()?;
-    let _workspace = workspace::lock(workspace_path)?;
+    let _workspace = workspace::cancellable_lock(workspace_path, &cancellation)?;
     let recipient = verified_recipient(workspace_path)?;
-    let store = Store::open(workspace_path, false)?;
+    let store = Store::open(workspace_path, false, &cancellation)?;
     let unlocked = store.read(&recipient, &cancellation)?;
     let raw = generate_identity();
     let new = read_identity(raw.as_bytes())?;
@@ -360,7 +361,7 @@ pub(super) fn unlock(
     recipient: &str,
     cancellation: &Cancellation,
 ) -> io::Result<Identity> {
-    Ok(Store::open(workspace_path, false)?
+    Ok(Store::open(workspace_path, false, cancellation)?
         .read(recipient, cancellation)?
         .identity)
 }

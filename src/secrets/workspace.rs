@@ -15,8 +15,8 @@ use crate::secrets::path_error;
 pub(super) mod transaction;
 pub(crate) use transaction::{recover, recovery_pending};
 mod write;
-pub(super) use write::rotate_items;
 pub use write::{SecretWrite, encrypt_into, list, lock, remove, write_secret, write_secret_then};
+pub(super) use write::{cancellable_lock, rotate_items};
 
 pub const PUBLIC_KEY: &str = "keys/dotm.pub";
 pub const METADATA: &str = "secrets/metadata.json";

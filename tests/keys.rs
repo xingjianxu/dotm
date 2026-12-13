@@ -179,6 +179,53 @@ fn encrypted_export_requires_correct_password_and_cannot_overwrite() {
 }
 
 #[test]
+fn historical_backup_can_be_restored_using_pre_rotation_encrypted_export() {
+    let directory = tempfile::tempdir().unwrap();
+    let worktree = directory.path().join("repo");
+    fs::create_dir(&worktree).unwrap();
+    let root = worktree.as_path();
+    workspace(root);
+    let previous_public = successful(interactive(
+        root,
+        &["key", "init"],
+        &[PASSPHRASE, PASSPHRASE],
+    ));
+    successful(interactive(
+        root,
+        &["key", "export", "../old.age"],
+        &[PASSPHRASE],
+    ));
+    let exported = fs::read(directory.path().join("old.age")).unwrap();
+    let plaintext = b"synthetic historic contents\0\xff\n";
+    let backup = age_fixture::seal(root, "old-file", plaintext);
+    fs::write(root.join("old-file.bak"), &backup).unwrap();
+    assert_ne!(
+        successful(interactive(root, &["key", "rotate"], &[PASSPHRASE])),
+        previous_public
+    );
+
+    let decrypt_historical = |identity, passphrase| {
+        interactive(
+            root,
+            &["decrypt", "old-file.bak", "-i", identity, "-o", "restored"],
+            &[passphrase],
+        )
+    };
+    rejected(decrypt_historical("../old.age", "incorrect-passphrase"));
+    rejected(decrypt_historical("../data/dotm/identity.age", PASSPHRASE));
+    assert!(!root.join("restored").exists());
+    assert!(successful(decrypt_historical("../old.age", PASSPHRASE)).is_empty());
+    let restored = root.join("restored");
+    assert_eq!(fs::read(&restored).unwrap(), plaintext);
+    assert_eq!(fs::metadata(restored).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(fs::read(root.join("old-file.bak")).unwrap(), backup);
+    assert_eq!(
+        fs::read(directory.path().join("old.age")).unwrap(),
+        exported
+    );
+}
+
+#[test]
 fn livecd_k1_contract_rejects_multiple_identities_and_wrong_public_key() {
     let directory = tempfile::tempdir().unwrap();
     let worktree = directory.path().join("repo");

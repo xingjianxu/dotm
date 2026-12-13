@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
 use std::path::Path;
 
 use zeroize::Zeroizing;
@@ -32,15 +31,12 @@ pub fn lock(workspace: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn cancellable_lock(workspace: &Path, cancellation: &Cancellation) -> io::Result<File> {
+pub(in crate::secrets) fn cancellable_lock(
+    workspace: &Path,
+    cancellation: &Cancellation,
+) -> io::Result<File> {
     let file = File::open(workspace)?;
-    loop {
-        match file.try_lock() {
-            Ok(()) => break,
-            Err(TryLockError::WouldBlock) => cancellation.wait_briefly()?,
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
-    }
+    cancellation.lock(&file)?;
     transaction::recover(workspace)?;
     Ok(file)
 }
@@ -102,13 +98,14 @@ fn write(
     let previous = previous(workspace, item, &metadata, &recipient)?;
     let ciphertext = match method {
         SecretWrite::Set(input) => {
-            let input: Box<dyn Read> = match input {
-                Some(path) => Box::new(File::open(path).map_err(|error| path_error(path, error))?),
-                None => Box::new(
-                    cancellation.reader(File::from(io::stdin().as_fd().try_clone_to_owned()?))?,
-                ),
-            };
-            encrypt(input, encryptor(&recipient)?)?
+            let encryptor = encryptor(&recipient)?;
+            match input {
+                Some(path) => cancellation
+                    .open_input(path)
+                    .and_then(|input| encrypt(input, encryptor))
+                    .map_err(|error| path_error(path, error))?,
+                None => encrypt(cancellation.stdin()?, encryptor)?,
+            }
         }
         SecretWrite::Ciphertext {
             bytes,

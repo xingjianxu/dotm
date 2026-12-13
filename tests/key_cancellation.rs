@@ -5,8 +5,9 @@ mod age_fixture;
 #[path = "support/terminal.rs"]
 mod terminal;
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,9 +16,10 @@ use std::time::{Duration, Instant};
 
 use age::secrecy::ExposeSecret;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::libc;
 use nix::sys::signal::{Signal, kill};
 use nix::sys::stat::Mode;
-use nix::unistd::mkfifo;
+use nix::unistd::{Pid, mkfifo, pipe2};
 use std::os::unix::fs::PermissionsExt;
 
 fn dotm(root: &Path) -> Command {
@@ -89,6 +91,194 @@ fn no_live_process(pid: &str) -> bool {
         Err(error) if error.kind() == io::ErrorKind::NotFound => true,
         Err(error) => panic!("{error}"),
     }
+}
+
+fn new_workspace(directory: &Path) -> PathBuf {
+    let root = directory.join("repo");
+    fs::create_dir_all(root.join("hosts")).unwrap();
+    fs::write(root.join("hosts/lab.rb"), "# cancellation fixture\n").unwrap();
+    root
+}
+
+fn workspace_bytes(root: &Path) -> [Vec<u8>; 3] {
+    [
+        "keys/dotm.pub",
+        "secrets/metadata.json",
+        "secrets/token.age",
+    ]
+    .map(|name| fs::read(root.join(name)).unwrap())
+}
+
+fn wait_until_interruptible_wait(process: &mut Process, signal: Signal) {
+    let status_path = format!("/proc/{}/status", process.0.id());
+    let signal_bit = 1 << (signal as u32 - 1);
+    // Wait until the CLI has installed signal handling and actually blocked.
+    until("dotm did not reach an interruptible wait", || {
+        assert!(
+            process.0.try_wait().unwrap().is_none(),
+            "dotm exited before cancellation"
+        );
+        let status = fs::read_to_string(&status_path).unwrap();
+        let blocked = status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigBlk:"))?;
+        let sleeping = status.lines().any(|line| line.starts_with("State:\tS"));
+        let handles_signal = u64::from_str_radix(blocked.trim(), 16).unwrap() & signal_bit != 0;
+        (sleeping && handles_signal).then_some(())
+    });
+}
+
+fn cancel_waiting_child(process: &mut Process, signal: Signal, message: &str) {
+    let pid = Pid::from_raw(process.0.id().try_into().unwrap());
+    kill(pid, signal).unwrap();
+    let status = until(message, || process.0.try_wait().unwrap());
+    assert_eq!(status.code(), Some(1), "{status:?}");
+}
+
+#[test]
+fn secret_set_cancels_fifo_open_without_a_writer() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = new_workspace(directory.path());
+    age_fixture::workspace_identity(&root, &root.join("synthetic.key"));
+    age_fixture::seal(&root, "token", b"original bytes");
+    let before = workspace_bytes(&root);
+    mkfifo(&root.join("input"), Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+
+    for signal in [Signal::SIGINT, Signal::SIGTERM] {
+        let mut child = Process(
+            dotm(&root)
+                .args(["secret", "set", "token", "--from-file", "input"])
+                .spawn()
+                .unwrap(),
+        );
+        wait_until_interruptible_wait(&mut child, signal);
+        cancel_waiting_child(
+            &mut child,
+            signal,
+            "secret set hung waiting for a FIFO writer",
+        );
+        assert_eq!(workspace_bytes(&root), before);
+        assert!(staging_directory(&root).is_none());
+        assert!(
+            dotm(&root)
+                .args(["secret", "list"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[test]
+fn secret_set_does_not_change_the_callers_stdin_flags() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = new_workspace(directory.path());
+    age_fixture::workspace_identity(&root, &root.join("synthetic.key"));
+    age_fixture::seal(&root, "token", b"original bytes");
+    let before = workspace_bytes(&root);
+    for cancel in [true, false] {
+        let (read, write) = pipe2(OFlag::O_CLOEXEC).unwrap();
+        let reader = File::from(read);
+        let mut writer = File::from(write);
+        let flags = fcntl(&reader, FcntlArg::F_GETFL).unwrap();
+        writer.write_all(b"synthetic stdin fixture").unwrap();
+        let mut child = Process(
+            dotm(&root)
+                .args(["secret", "set", "token"])
+                .stdin(Stdio::from(reader.try_clone().unwrap()))
+                .spawn()
+                .unwrap(),
+        );
+        if cancel {
+            until("secret set did not consume stdin", || {
+                let mut bytes_queued: libc::c_int = -1;
+                // FIONREAD writes the count without consuming any of the caller's input.
+                let result =
+                    unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &mut bytes_queued) };
+                assert_eq!(result, 0, "{}", io::Error::last_os_error());
+                (bytes_queued == 0).then_some(())
+            });
+            cancel_waiting_child(
+                &mut child,
+                Signal::SIGINT,
+                "secret set hung on inherited stdin",
+            );
+            assert_eq!(workspace_bytes(&root), before);
+        } else {
+            drop(writer);
+            assert!(
+                until("secret set did not finish after EOF", || child
+                    .0
+                    .try_wait()
+                    .unwrap())
+                .success()
+            );
+            assert_ne!(workspace_bytes(&root)[2], before[2]);
+        }
+        assert_eq!(
+            fcntl(&reader, FcntlArg::F_GETFL).unwrap(),
+            flags,
+            "stdin flags changed after cancel={cancel}"
+        );
+    }
+}
+
+#[test]
+fn key_commands_can_be_cancelled_while_waiting_for_the_workspace_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = new_workspace(directory.path());
+    age_fixture::workspace_identity(&root, &root.join("synthetic.key"));
+    age_fixture::seal(&root, "token", b"original bytes");
+    let before = workspace_bytes(&root);
+    let lock = File::open(&root).unwrap();
+    lock.lock().unwrap();
+    for arguments in [
+        ["key", "init"].as_slice(),
+        &["key", "rotate"],
+        &["key", "import", "synthetic.key"],
+        &["key", "export", "../export.age"],
+    ] {
+        let mut child = Process(dotm(&root).args(arguments).spawn().unwrap());
+        wait_until_interruptible_wait(&mut child, Signal::SIGTERM);
+        cancel_waiting_child(
+            &mut child,
+            Signal::SIGTERM,
+            "key command hung waiting for the workspace lock",
+        );
+    }
+    drop(lock);
+    assert_eq!(workspace_bytes(&root), before);
+    assert!(!directory.path().join("data/dotm/identity.age").exists());
+    assert!(!directory.path().join("export.age").exists());
+}
+
+#[test]
+fn key_commands_can_be_cancelled_while_waiting_for_the_management_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = new_workspace(directory.path());
+    age_fixture::workspace_identity(&root, &root.join("synthetic.key"));
+    age_fixture::seal(&root, "token", b"original bytes");
+    let before = workspace_bytes(&root);
+    let management = directory.path().join("data/dotm");
+    fs::create_dir_all(&management).unwrap();
+    let lock = File::open(&management).unwrap();
+    lock.lock().unwrap();
+    for arguments in [
+        ["key", "rotate"].as_slice(),
+        &["key", "export", "../export.age"],
+    ] {
+        let mut child = Process(dotm(&root).args(arguments).spawn().unwrap());
+        wait_until_interruptible_wait(&mut child, Signal::SIGINT);
+        cancel_waiting_child(
+            &mut child,
+            Signal::SIGINT,
+            "key command hung waiting for the management lock",
+        );
+    }
+    drop(lock);
+    assert_eq!(workspace_bytes(&root), before);
+    assert!(fs::read_dir(management).unwrap().next().is_none());
+    assert!(!directory.path().join("export.age").exists());
 }
 
 #[test]
