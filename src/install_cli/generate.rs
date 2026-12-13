@@ -142,8 +142,15 @@ pub(super) fn run(options: Options<'_>) -> io::Result<u8> {
     )?;
 
     let channel = install["dotm_channel"].as_str().expect("install channel");
-    let (requirements, sources) = requirements(&built.verified, layout, boot_packages, channel)?;
+    let (requirements, mut sources) =
+        requirements(&built.verified, layout, boot_packages, channel)?;
     write_json(&description.join("requirements.json"), &requirements)?;
+    if requirements["rust"]
+        .as_array()
+        .is_some_and(|requests| !requests.is_empty())
+    {
+        sources.extend(rust_manifest_sources(&description)?);
+    }
     for connection in built.connections.values() {
         if let Some(secret) = connection.get("psk_secret").and_then(Value::as_str)
             && !secrets.contains_key(secret)
@@ -599,14 +606,6 @@ fn requirements(
     if !aur.is_empty() {
         sources.insert("https://aur.archlinux.org/".to_owned());
     }
-    for tools in &rust {
-        let url = if tools["mirror"] == "tuna" {
-            "https://mirrors.tuna.tsinghua.edu.cn/rustup/dist/channel-rust-stable.toml"
-        } else {
-            "https://static.rust-lang.org/dist/channel-rust-stable.toml"
-        };
-        sources.insert(url.to_owned());
-    }
     let mut capabilities = vec![
         format!("bundle-v{}", bundle.manifest.format_version),
         "install-apply-v1".to_owned(),
@@ -626,6 +625,18 @@ fn requirements(
         }),
         sources,
     ))
+}
+
+fn rust_manifest_sources(description: &Path) -> io::Result<Vec<String>> {
+    let result = Command::new("python3")
+        .arg("-I")
+        .arg(description.join("resources.py"))
+        .arg("rust-manifests")
+        .arg(description)
+        .stderr(Stdio::inherit())
+        .output()?;
+    checked(result.status, "read Rust toolchain manifest sources")?;
+    serde_json::from_slice(&result.stdout).map_err(io::Error::other)
 }
 
 fn prepare_offline(

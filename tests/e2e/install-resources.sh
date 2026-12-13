@@ -82,6 +82,13 @@ archive_cases() {
     head -c 20 -- "$archive" > "$work/truncated.tar.zst"
     runs archive-truncated rejection resources_unpack "$work/truncated.tar.zst" "$expected" "$requirements" "$work/truncated"
     [[ ! -e $work/truncated ]]
+
+    local incomplete=$work/incomplete-closure
+    mkdir "$incomplete"
+    python3 "$fixture" fixture "$incomplete" --without-glibc
+    cmp "$requirements/requirements.json" "$incomplete/requirements/requirements.json"
+    runs missing-glibc rejection resources_check "$incomplete/resources" "$incomplete/requirements"
+    grep -Eq 'dotm resources: .*glibc' "$work/missing-glibc.err"
 }
 
 native_cases() {

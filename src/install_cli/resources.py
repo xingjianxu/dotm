@@ -130,6 +130,19 @@ def rust_manifest_path(channel):
     return f"dist/channel-rust-{channel}.toml"
 
 
+def rust_manifest_source(mirror, channel):
+    relative = rust_manifest_path(channel)
+    return relative, f"{RUST_SOURCES[mirror]}/{relative}"
+
+
+def rust_manifest_sources(requests):
+    return sorted({
+        rust_manifest_source(request["mirror"], channel)[1]
+        for request in requests
+        for channel in request["toolchains"]
+    })
+
+
 def requirements(path):
     data = parse_json(read_file(path / "requirements.json"))
     require(isinstance(data, dict) and type(data.get("schema")) is int and data["schema"] == 1
@@ -254,7 +267,8 @@ def manifest(raw, req=None):
                     and package["source"] == index["dotm"]["url"], "invalid dotm package entry")
         names.add(name)
         claimed.update((archive, package["signature"]))
-    require(set(BASE) | {"dotm"} <= names, "base transaction is incomplete")
+    missing = sorted((set(BASE) | {"dotm", "glibc"}) - names)
+    require(not missing, f"base transaction is incomplete (missing packages: {', '.join(missing)})")
     for item in index["rust"]:
         name = item.get("file") if isinstance(item, dict) else None
         require(relative_path(name) and name.startswith(("rust/official/dist/", "rust/tuna/dist/"))
@@ -1205,11 +1219,10 @@ def rust_resources(requests, destination):
         base = RUST_SOURCES[mirror]
         prefix = f"rust/{mirror}"
         for channel, spec in request["toolchains"].items():
-            relative = rust_manifest_path(channel)
             if (mirror, channel) not in documents:
+                relative, url = rust_manifest_source(mirror, channel)
                 path = destination / prefix / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
-                url = f"{base}/{relative}"
                 checksum = path.with_name(path.name + ".sha256")
                 download(url + ".sha256", checksum, 4096)
                 download(url, path, INDEX_LIMIT)
@@ -1382,13 +1395,13 @@ def prepare(inputs, destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("check", "pack", "unpack", "preflight",
-                                              "install", "prepare", "build-command",
+                                              "install", "prepare", "rust-manifests", "build-command",
                                               "build-dependencies", "install-command"))
     parser.add_argument("args", nargs=argparse.REMAINDER)
     parsed = parser.parse_args()
     operation, args = parsed.operation, parsed.args
     count = {"check": 2, "pack": 2, "unpack": 4, "preflight": 2, "install": 3,
-             "prepare": 2}
+             "prepare": 2, "rust-manifests": 1}
     if operation in count and len(args) != count[operation]:
         parser.error(f"invalid number of arguments for {operation}")
     paths = [Path(value).absolute() for value in args]
@@ -1403,6 +1416,8 @@ def main():
         result = preflight(paths[0], requirements(paths[1]), paths[2] if operation == "install" else None)
     elif operation == "prepare":
         result = prepare(*paths)
+    elif operation == "rust-manifests":
+        result = json.dumps(rust_manifest_sources(requirements(paths[0])["rust"]))
     elif operation == "build-command":
         build_sandbox(paths[0], args[1:])
     elif operation == "build-dependencies":

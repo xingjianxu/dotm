@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,28 @@ SNAPSHOT = "2026-12-01"
 ARCHIVE_ROOT = "https://archive.archlinux.org/repos/"
 ARCHIVE = ARCHIVE_ROOT + "2026/12/01"
 CORE_DB = "/core/os/x86_64/core.db"
+RUST_OFFICIAL = "https://static.rust-lang.org"
+RUST_TUNA = "https://mirrors.tuna.tsinghua.edu.cn/rustup"
+
+RUST_FIXED = """
+default_user "alice"
+use_module "dev/rust", mirror: :official, default_toolchain: "1.100.1",
+  base_devel: false, profile: :minimal, components: nil
+"""
+
+RUST_MULTI = RUST_FIXED + """
+use_module "dev/rust", toolchains: {"nightly-2026-11-29" => {}, "beta" => {}}
+for_user "bob" do
+  use_module "dev/rust", mirror: :official, default_toolchain: "1.100.1",
+    toolchains: {"nightly-2026-11-29" => {}},
+    base_devel: false, profile: :minimal, components: nil
+end
+for_user "carol" do
+  use_module "dev/rust", mirror: :tuna, default_toolchain: "1.100",
+    toolchains: {"1.100.1" => {}, "stable-2026-12-01" => {}, "beta-2026-11-25" => {}},
+    base_devel: false, profile: :minimal, components: nil
+end
+"""
 
 TOOL = """
 import json
@@ -80,7 +103,41 @@ def payload(script, name):
     return content
 
 
-def generate(root, selector, *, extra_sources=False):
+def rust_distribution():
+    host = "x86_64-unknown-linux-gnu"
+    packages = ("cargo", "rust-std", "rustc")
+    components = ", ".join(
+        f'{{pkg = "{name}", target = "{host}"}}' for name in packages
+    )
+    archive = b"isolated Rust distribution archive"
+    digest = hashlib.sha256(archive).hexdigest()
+    manifest = [
+        'manifest-version = "2"',
+        'date = "2026-11-25"',
+        '[pkg.rust]',
+        'version = "fixture"',
+        f'[pkg.rust.target."{host}"]',
+        'available = true',
+        f'components = [{components}]',
+    ]
+    for name in packages:
+        manifest.extend((
+            f'[pkg.{name}]',
+            'version = "fixture"',
+            f'[pkg.{name}.target."{host}"]',
+            'available = true',
+            f'url = "{RUST_OFFICIAL}/dist/{name}-fixture.tar.xz"',
+            f'hash = "{digest}"',
+        ))
+    files = {
+        f"{base}/dist/{name}-fixture.tar.xz": archive
+        for base in (RUST_OFFICIAL, RUST_TUNA)
+        for name in packages
+    }
+    return ("\n".join(manifest) + "\n").encode(), files
+
+
+def generate(root, selector, *, extra_sources=False, declarations=""):
     root.mkdir(mode=0o700)
     (root / "hosts").mkdir()
     channel = f":{selector}" if selector in ("latest", "stable") else json.dumps(selector)
@@ -98,7 +155,7 @@ default_user "alice"
 aur_packages "dotm-test-aur"
 use_module "dev/rust", mirror: :official, base_devel: false, profile: :minimal, components: nil
 '''
-    (root / "hosts/lab.rb").write_text(declaration)
+    (root / "hosts/lab.rb").write_text(declaration + declarations)
     env = {**os.environ, **{key: str(root / key.lower()) for key in (
         "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
     )}}
@@ -222,6 +279,80 @@ print(official_class(work, work / "keys").server)
         self.assertTrue(all(name == "curl" for name, _ in calls), calls)
         self.assertEqual({args[-1] for _, args in calls}, set(expected))
         self.assertTrue(all("--disable" in args and "--" in args for _, args in calls), calls)
+
+    def assert_rust_prefetch(self, source, expected, users):
+        resources = runpy.run_path(str(source / "resources.py"))
+        request = resources["requirements"](source)
+        self.assertEqual(len(request["rust"]), users)
+        manifest, files = rust_distribution()
+        checksum = (hashlib.sha256(manifest).hexdigest() + "  channel.toml\n").encode()
+        for url in expected:
+            files[url] = manifest
+            files[url + ".sha256"] = checksum
+        downloaded = []
+
+        def download_fixture(url, output, limit=None):
+            downloaded.append(url)
+            content = files[url]
+            if limit is not None:
+                self.assertLessEqual(len(content), limit)
+            output.write_bytes(content)
+
+        prepare = resources["rust_resources"]
+        prepare.__globals__["download"] = download_fixture
+        records = prepare(request["rust"], self.root / "rust-resources")
+        self.assertCountEqual(
+            [record["source"] for record in records if record["source"].endswith(".toml")],
+            expected,
+        )
+        self.assertCountEqual(
+            [url for url in downloaded if url.endswith((".toml", ".toml.sha256"))],
+            [url + suffix for url in expected for suffix in ("", ".sha256")],
+        )
+
+    def assert_rust_sources(self, declarations, expected, users):
+        source = generate(self.root / "rust", "latest", declarations=declarations)
+        embedded = [ARCHIVE_ROOT, REPOSITORY, LATEST_INDEX, *expected]
+        selected = [ARCHIVE + CORE_DB, REPOSITORY, LATEST_INDEX, *expected]
+        with self.subTest(entry="generated sources"):
+            network = json.loads((source / "network.json").read_bytes())
+            self.assertCountEqual(network["sources"], embedded)
+        with self.subTest(entry="online preview"):
+            result = subprocess.run(
+                ["bash", source.parent / "install-lab.sh", "plan", "--online", "--unlock"],
+                cwd=source.parent, env=self.env, capture_output=True, text=True,
+                timeout=30, start_new_session=True,
+            )
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            prefix = "Expected software sources: "
+            sources, = [line.removeprefix(prefix) for line in result.stdout.splitlines()
+                        if line.startswith(prefix)]
+            self.assertCountEqual(sources.split(", "), embedded)
+            self.assertEqual(self.calls(), [])
+        with self.subTest(entry="network probe"):
+            # Every unconfigured URL receives 503, including bare stable.
+            self.respond(*selected)
+            self.connect(source)
+            self.assert_probe_set(selected)
+            self.assertCountEqual([args[-1] for args in self.called("curl")], selected)
+        with self.subTest(entry="Rust prefetch"):
+            self.assert_rust_prefetch(source, expected, users)
+
+    def test_fixed_rust_does_not_require_stable(self):
+        self.assert_rust_sources(RUST_FIXED, [
+            RUST_OFFICIAL + "/dist/channel-rust-1.100.1.toml",
+        ], 1)
+
+    def test_multiple_users_and_mirrors_probe_the_prefetched_toolchains_once(self):
+        self.assert_rust_sources(RUST_MULTI, [
+            RUST_OFFICIAL + "/dist/channel-rust-1.100.1.toml",
+            RUST_OFFICIAL + "/dist/channel-rust-beta.toml",
+            RUST_OFFICIAL + "/dist/2026-11-29/channel-rust-nightly.toml",
+            RUST_TUNA + "/dist/channel-rust-1.100.toml",
+            RUST_TUNA + "/dist/channel-rust-1.100.1.toml",
+            RUST_TUNA + "/dist/2026-11-25/channel-rust-beta.toml",
+            RUST_TUNA + "/dist/2026-12-01/channel-rust-stable.toml",
+        ], 3)
 
     def test_default_uses_dated_core_database_and_latest_index(self):
         source = self.installers["latest"]
