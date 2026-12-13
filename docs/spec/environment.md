@@ -40,17 +40,23 @@ systemd.env "backup.service", { "RUST_LOG" => "info" }, scope: :system
 
 ## 配置包与 Rust 数据结构
 
-Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋值，`login_env` 发出一组主机允许接入的 PAM 服务名，`systemd.env`（及 `systemd.service` 块内 `env`）按键拆为 unit 环境属性。发起端把候选项及现有优先级、排序元数据放入 `manifest.json`。普通变量用 UTF-8 字符串，`PATH` 使用独立的值类型（区分 `replace`、`prepend`、`append`）。以下是单个候选项的字段示例，实际清单还要带上已有的 feature 调用栈和启用顺序：
+Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋值，`login_env` 发出一组主机允许接入的 PAM 服务名，`systemd.env`（及 `systemd.service` 块内 `env`）按键拆为 unit 环境属性。发起端把候选项及现有优先级、排序元数据放入 `manifest.json`。普通变量用 UTF-8 字符串，`PATH` 使用独立的值类型（区分 `replace`、`prepend`、`append`）。示例主机入口 `hosts/fields.rb` 如下。
+
+```ruby
+default_user "alice"
+env "EDITOR", "nvim"
+```
+
+在生成的 `manifest.json` 中，`declarations` 包含以下条目。
 
 ```json
 {
   "kind": "env",
-  "scope": "user",
-  "user": "alice",
-  "name": "EDITOR",
-  "value": { "kind": "literal", "text": "nvim" },
-  "priority": "normal",
-  "source": { "file": "hosts/lab.rb", "line": 6 }
+  "arguments": ["EDITOR"],
+  "attributes": {"scope": "user", "value": "nvim"},
+  "target_user": "alice",
+  "source": {"path": "hosts/fields.rb", "line": 2},
+  "feature_calls": []
 }
 ```
 

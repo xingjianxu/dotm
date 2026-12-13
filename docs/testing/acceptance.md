@@ -167,3 +167,11 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 ### GitHub CLI 登录验收
 
 从现有本地模板启动新的 Arch A/B 覆盖盘，在 A 构建 dotm 原生包并安装到两端。从宿主机运行 `tests/e2e/gh-module.sh /data/dotm/runs/<run-id>`。A 本机应用，并通过 SSH 向 B 应用同一摘要的配置包。脚本以目标用户运行原生 `gh auth token`，在本地比对合成令牌，检查安装、文件归属与权限、配置选项、脱敏、轮换、幂等及加密备份恢复。应用非法令牌应保留旧文件。逐项撤回及整模块撤回后检查保留的站点或删除候选。实测版本、包摘要和分步输出保存在运行目录。 [本地 VM 模板](kvm.md#local-vm-templates) · [验收脚本](../../tests/e2e/gh-module.sh)
+
+## 代码与文档的持续检查
+
+在仓库根目录构建后，运行 `ruby --disable-gems scripts/check-docs.rb "$CARGO_TARGET_DIR/debug/dotm"`。脚本检查内置单元的四个共享片段和七处登记，编译 README 与文档中的 Ruby 代码块，并在临时工作区构建内置目录首页和环境变量示例。后者与实际配置包中的 `declarations` 逐字段比对。纯参数示意使用 `text` 代码块。需要多个文件或本机资源的示例仍须按对应验收步骤准备环境。
+
+PR 工作流覆盖 Ruby 3.2 和 3.4、Rust 格式与静态检查、测试和 Fish 补全。除默认测试外，用独立进程执行 `(umask 0077 && cargo test --locked --test import)`。README 引用片段变化也会触发文档站构建。
+
+补全验收使用 Fish 4.9.3。Ubuntu 24.04 所带 Fish 3.7.0 在等待 `--host` 值时仍可能列出命令选项，不能通过本套补全断言。CI 使用固定摘要的上游 Fish 发行包。
