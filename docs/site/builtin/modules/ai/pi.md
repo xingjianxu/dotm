@@ -79,12 +79,12 @@ end
 
 ### 录入和轮换密钥
 
-先[配置 age 接收方](../../../secrets.md)，在发起端为每家服务商录入独立条目。以下命令会打开编辑器，每次只填入对应密钥。
+先[初始化工作区 age 密钥](../../../secrets.md)，在发起端为每家服务商录入独立条目。以下命令会打开编辑器，每次只填入对应密钥。
 
 ```bash
-dotm secret edit --host workstation --user alice openai.api_key
-dotm secret edit --host workstation --user alice anthropic.api_key
-dotm secret edit --host workstation --user alice google.api_key
+dotm secret edit openai.api_key
+dotm secret edit anthropic.api_key
+dotm secret edit google.api_key
 ```
 
 轮换时只需更新相应条目，运行 `dotm plan --host workstation --sudo` 核对变更，再运行 `dotm apply --host workstation --sudo`。以 Alice 身份启动 Pi，输入 `/model` 核对模型列表。
@@ -147,6 +147,6 @@ end
 ## 相关页面
 
 - [内置配置单元总览](../../index.md)
-- [用户级敏感配置与密钥管理](../../../secrets.md)
+- [敏感配置与密钥管理](../../../secrets.md)
 - [配置组合示例](../../../examples.md)
 - [Pi 模块权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/ai/pi.md)

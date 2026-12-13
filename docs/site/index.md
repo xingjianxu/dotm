@@ -55,7 +55,7 @@ dotm 能帮你统一管理：
 | [`dev/js`](./builtin/modules/dev/js.md) | 通过 pacman 安装全机共享的 TypeScript、pnpm 等开发工具，可选 Bun。 |
 | [`dev/rust`](./builtin/modules/dev/rust.md) | 用 rustup 安装指定版本的 Rust 工具链，配置 Rust 和 Cargo 镜像。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | 通过原生 Caddyfile 和站点快捷入口部署反向代理、静态网站以及带插件的 Caddy。 |
-| [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | 将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用主机级 age Token。 |
+| [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | 将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用age Token。 |
 | [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 配置本机 DNS 缓存，或为直连网段提供 DHCPv4、DHCPv6 与 IPv6 路由通告。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | 部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听和 age 密钥。 |
 | [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | 使用 journald 和 nftables 保护 SSH，自动探测有效监听端口。 |

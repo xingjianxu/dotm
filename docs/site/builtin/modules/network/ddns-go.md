@@ -21,7 +21,6 @@
 ::: code-group
 
 ~~~ruby [hosts/home.rb]
-age_key
 use_module "network/ddns-go", updates: {
   home: {
     token_secret: "cloudflare.home",
@@ -74,7 +73,7 @@ use_module "network/ddns-go", updates: {
 先为目标主机准备 age 密钥。在提示时输入 Token，随后预览并应用。
 
 ~~~bash
-dotm secret set --host home --system cloudflare.home
+dotm secret edit cloudflare.home
 dotm plan --host home --sudo
 dotm apply --host home --sudo
 ~~~

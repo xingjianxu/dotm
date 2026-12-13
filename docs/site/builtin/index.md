@@ -99,7 +99,7 @@ const builtinModules = [
     scope: 'system',
     pkg: 'ddns-go',
     pkgSource: 'aur',
-    summary: '将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用主机级 age Token。',
+    summary: '将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用age Token。',
     targets: '/etc/dotm/ddns-go.json · ddns-go.service',
   },
   {

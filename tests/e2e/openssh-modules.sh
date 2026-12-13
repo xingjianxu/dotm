@@ -12,6 +12,7 @@ out=$(mktemp -d "$run/openssh-modules.XXXXXXXX")
 keys=$(mktemp -d "$run/current/openssh-keys.XXXXXXXX")
 printf 'Evidence directory %s\n' "$out"
 remote() { ssh -T -F "$config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-openssh.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
 root_b() { remote admin-b "sudo -n bash -c $(printf '%q' "$1")"; }
@@ -53,16 +54,10 @@ for account in admin runner; do
 done
 record 0 runner-certificate remote a 'cat > ~/.ssh/dotm-lab-cert.pub' < "$run/current/runner-cert.pub"
 
-record 0 age-identity remote admin-a "sudo -n runuser -u alice -- bash -s -- $(printf '%q' "$alice_a")" <<'GUEST'
-set -euo pipefail
-install -d -m 0700 "$1/.config/dotm/age" "$1/.ssh"
-dotm key init -i "$1/.config/dotm/age/keys.txt"
-GUEST
-record 0 client-workspace on_a 'mkdir -p hosts/client/keys/users features'
-record 0 age-public on_a 'cat > hosts/client/keys/users/alice.pub' < "$out/age-identity.stdout"
+record 0 client-workspace on_a 'mkdir -p hosts features'
+record 0 age-fixture seed_age_fixture "$workspace" a
 record 0 client-declaration on_a 'cat > hosts/client.rb' <<RUBY
 default_user "alice"
-age_key user: "alice"
 use_module "network/ssh",
   identity_file: "~/.ssh/dotm-client", identity_secret: "client-login",
   extra_config: ["Host *", "  ServerAliveInterval 60"]
@@ -75,7 +70,7 @@ RUBY
 record 0 signed-host on_a 'cat > features/signed-host.rb' <<RUBY
 use_module "network/ssh", hosts: {signed: {hostname: "$tunnel_host", user: "alice", port: 2223, certificate_file: "~/.ssh/trusted%key.pub"}}
 RUBY
-record 0 seal-private-key on_a 'dotm secret set --host client --user alice client-login' < "$keys/login"
+record 0 seal-private-key on_a 'dotm secret set client-login' < "$keys/login"
 record 0 client-manifest on_a 'bash -s' <<'GUEST'
 set -euo pipefail
 bundle=$(dotm build | python -c 'import json,sys; print(json.load(sys.stdin)["path"])')

@@ -47,8 +47,8 @@ dotm ports get sshd --host lab
 | `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
 | `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
 | `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
-| `key init`、`key edit`、`key public` | 在本机生成或编辑 age 私钥文件，或从中导出公钥。默认操作当前用户的密钥。 |
-| `secret set`、`secret edit`、`secret rekey` | 按当前公钥授权创建、编辑或重新加密指定的敏感项，并同步更新主机敏感项授权元数据。 |
+| `key init`、`key public`、`key import <路径>`、`key export <路径>`、`key rotate` | 管理配置仓库的唯一 age 密钥。 |
+| `secret set`、`secret edit`、`secret list`、`secret remove` | 管理仓库的敏感项与密文摘要。[命令参数](secrets.md#keys) |
 
 ### Fish 补全
 
@@ -60,6 +60,8 @@ dotm ports get sshd --host lab
 
 `dotm disk` 补全 `generate` 和 `prepare-packages`。生成命令的 `--host` 查询本地工作区主机名，不运行 Ruby。包集路径与 Arch 基线目录按本机目录补全。
 
+`dotm key` 和 `dotm secret` 补全子命令。导入及导出私钥时补全本机路径，敏感项命令按工作区列出已使用的名称。
+
 ### dotm 自身的本地设置
 
 第一版提供以下可选设置。程序用 Rust 直接读取 TOML，纯目标机也能读取自己的设置。配置仓库中的主机、feature 和 module 使用 Ruby。默认值足够时，两个 TOML 文件均可省略。
@@ -70,9 +72,6 @@ dotm ports get sshd --host lab
 | `aur_user` | 机器级 `/etc/dotm/config.toml` | 本机调用 `paru` 构建 AUR 软件包时使用的非 `root` 账号（可选；未设置时按[软件包管理](system-resources.md#packages)规则回退）。 |
 | `repo` | 当前账号的用户配置 | 发起端默认使用的配置仓库绝对路径。在 dotm 仓库或其子目录中执行时优先使用所在工作区，离开仓库时才使用此项。两处都没有可用工作区时，提示进入仓库或设置 `repo`。 |
 | `jobs` | 当前账号的用户配置 | 一次批量操作中同时处理的主机数上限，取正整数，默认 4，设为 1 时依次处理。 |
-| `age_identity` | 当前账号的用户配置 | 本机密钥命令使用的用户私钥绝对路径。 |
-| `host_age_identity` | 机器级 `/etc/dotm/config.toml` | 本机命令和目标端部署使用的主机私钥绝对路径。 |
-| `user_age_identities.<账号>` | 机器级 `/etc/dotm/config.toml` | `[user_age_identities]` 表成员，指定该账号的部署私钥绝对路径，也作为该账号在本机运行密钥命令的默认设置。 |
 
 用户配置位于 `$XDG_CONFIG_HOME/dotm/config.toml`，未设置或为空时使用 `~/.config/dotm/config.toml`。每个键有固定归属。读取配置时若发现键写错文件、名称未知或值无效，指出文件和键。部署时只有目标端可由 sudo 启动，读取配置仓库和用户设置的进程始终使用发起账号。SSH 收包的目标端只需机器级设置。
 
@@ -80,22 +79,15 @@ dotm ports get sshd --host lab
 # /etc/dotm/config.toml
 host = "lab"
 aur_user = "alice"
-host_age_identity = "/etc/age/host.key"
-
-[user_age_identities]
-alice = "/srv/home/alice/.keys/deploy.key"
 ```
 
 ```toml
 # ~/.config/dotm/config.toml
 repo = "/home/alice/dotfiles"
 jobs = 4
-age_identity = "/home/alice/.keys/interactive.key"
 ```
 
 直接运行 `dotm config` 显示有效值及其来源，包括 host 是手工预设、已绑定还是取自系统 hostname。`dotm config set <键> <值>` 和 `dotm config unset <键>` 按键选择文件，在成功校验后原子保存该项，保留同文件内的其他设置。写入 `/etc/dotm/config.toml` 需要相应权限，用户级设置由当前账号自行维护。
-
-用 `sudo dotm config set user_age_identities.alice /srv/home/alice/.keys/deploy.key` 设置单个账号，用 `sudo dotm config unset user_age_identities.alice` 移除该项。配置接受含文件名、无 `..` 段的绝对路径。文件可在设置后创建。各命令的查找顺序见[私钥选择](secrets.md#identity-paths)。
 
 系统文件保存 host 预设，SQLite 保存首次实际应用建立的绑定。`config unset host` 只在应用锁保护下清除 TOML 中的键，不因机器已绑定而拒绝。手工编辑 TOML 后若预设与绑定冲突，`plan` 和 `apply` 报告两个名称并停止。SSH 地址继续由仓库根目录的 `hosts.rb` 管理，默认编辑器沿用 `VISUAL` 和 `EDITOR`。
 
@@ -220,7 +212,7 @@ Usage: dotm ports [--host <name> ...] [--json]
 | `features/<名称>.rb` 或 `features/<名称>/feature.rb` | feature 入口。两种写法都通过 `use_feature "名称"` 启用。 |
 | `modules/<名称>.rb` 或 `modules/<名称>/module.rb` | module 入口。通过 `use_module "@/名称"` 启用。名称支持目录分层，配套文件放在 `modules/<名称>/`。 |
 | 工作区内的其他 `.rb` 文件 | 可作为导入声明的目标，通过 `include_file` 从入口显式执行。拆分声明的 `source:` 与 `template(...)` 均相对于声明文件所在目录。 |
-| `hosts/<host>/secrets/` | 主机级和用户级敏感项的独立密文，以及集中记录授权公钥和密文摘要的 `metadata.json`。密钥位置见[age 敏感配置与密钥](secrets.md#secrets)。 |
+| `keys/dotm.pub`、`secrets/` | 唯一的工作区公钥及全仓库的敏感项密文。元数据记录公钥指纹和密文摘要。[age 敏感配置与密钥](secrets.md#secrets) |
 
 ```ruby
 # hosts.rb

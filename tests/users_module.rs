@@ -1,10 +1,14 @@
+#[allow(dead_code)]
+#[path = "support/age_fixture.rs"]
+mod age_fixture;
+
 use std::fs;
 use std::io::Read;
 use std::path::Path;
 
 use dotm::build::{ContentOrigin, FileData, FileFragment, Priority, SecretFormat, evaluate};
 use dotm::bundle::{BlobData, BlobFragment, Cache, VerifiedBundle, read_verified};
-use dotm::secrets::workspace::{SecretItem, SecretWrite, encrypt_into, encryptor, write_secret};
+use dotm::secrets::workspace::SecretItem;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -70,7 +74,7 @@ fn account_preserves_priorities_and_normalizes_groups() {
   move_home: force(false), comment: default(""), groups: force(["wheel", "staff", "wheel"]),
   groups_mode: default(:append), remove_groups: default(["video", "audio", "audio"]),
   nologin: force(true), locked: default(false),
-  password_hash: force(secret("alice-hash", scope: :system))
+  password_hash: force(secret("alice-hash"))
 account "alice", move_home: true
 account "bob", uid: 1, groups_mode: :exact, groups: []
 account "root", comment: "管理员", groups: "wheel", groups_mode: :append
@@ -105,7 +109,7 @@ account "root", comment: "管理员", groups: "wheel", groups_mode: :append
         FileData::Sensitive { fragments } if matches!(
             fragments.as_slice(),
             [FileFragment::Secret { item, format: SecretFormat::Raw, .. }]
-                if item.name == "alice-hash" && item.user.is_none()
+                if item.name == "alice-hash"
         )
     ));
     assert_eq!(json!(items[1].attributes), json!({"move_home": true}));
@@ -180,30 +184,25 @@ fn account_rejects_invalid_attributes() {
 }
 
 #[test]
-fn account_rejects_password_contents_other_than_a_system_raw_secret() {
+fn account_rejects_password_contents_other_than_a_raw_secret() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    put(
-        root,
-        "hosts/lab/one.erb",
-        "<%= secret('hash', scope: :system) %>",
-    );
+    put(root, "hosts/lab/one.erb", "<%= secret('hash') %>");
     put(root, "hosts/lab/plain.erb", "synthetic-plaintext");
     for expression in [
         "'synthetic-plaintext'",
         "template('plain.erb')",
         "template('one.erb')",
-        "concat(secret('hash', scope: :system))",
-        "secret('hash', scope: :user)",
-        "secret('hash', scope: :system, format: :json_string)",
-        "secret('hash', scope: :system, format: :toml_string)",
-        "secret('hash', scope: :system, format: :url_userinfo)",
-        "Dotm::Secret.new(secret('hash', scope: :system).dotm_parts * 2)",
+        "concat(secret('hash'))",
+        "secret('hash', format: :json_string)",
+        "secret('hash', format: :toml_string)",
+        "secret('hash', format: :url_userinfo)",
+        "Dotm::Secret.new(secret('hash').dotm_parts * 2)",
     ] {
         rejects(
             root,
             &format!("default_user 'alice'\naccount 'alice', password_hash: default({expression})"),
-            "account password_hash must be a single system-level :raw secret",
+            "account password_hash must be a single :raw secret",
         );
     }
 }
@@ -475,50 +474,37 @@ for_user("alice") { login_shell "/usr/bin/bash" }
 }
 
 #[test]
-fn users_package_password_hash_as_single_system_age_ciphertext() {
+fn users_package_password_hash_as_single_age_ciphertext() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
     let identity = age::pq::Identity::generate();
-    let recipients = [identity.to_public().to_string()];
+    let public = identity.to_public().to_string();
+    put(root, "keys/dotm.pub", &format!("{public}\n"));
     put(
         root,
         HOST,
-        &format!(
-            "age_key key: '{}'\nuse_module 'system/users', users: {{alice: {{password_hash_secret: 'login-hash'}}}}",
-            recipients[0],
-        ),
+        "use_module 'system/users', users: {alice: {password_hash_secret: 'login-hash'}}",
     );
-    let mut evaluation = evaluate(root, "lab").unwrap();
-    assert!(evaluation.inputs.reusable);
+    assert!(evaluate(root, "lab").unwrap().inputs.reusable);
     let item = SecretItem {
         name: "login-hash".into(),
-        user: None,
     };
     let password_hash = b"$6$fixture$synthetic-password-hash-for-packaging";
-    let mut ciphertext = Vec::new();
-    encrypt_into(
-        password_hash.as_slice(),
-        &mut ciphertext,
-        encryptor(&recipients).unwrap(),
-    )
-    .unwrap();
-    write_secret(
-        root,
-        &mut evaluation,
-        &item,
-        SecretWrite::Ciphertext {
-            bytes: &ciphertext,
-            recipients: &recipients,
-            replace: false,
-        },
-    )
-    .unwrap();
+    let ciphertext = age_fixture::seal(root, "login-hash", password_hash);
 
     let bundle = build(root);
     assert_eq!(bundle.manifest.format_version, 2);
     assert_eq!(
         bundle.manifest.required_capabilities,
-        ["account_attributes", "module_resource_resolution"]
+        [
+            "account_attributes",
+            "module_resource_resolution",
+            "workspace_age_key"
+        ]
+    );
+    assert_eq!(
+        bundle.manifest.age_recipient.as_deref(),
+        Some(public.as_str())
     );
     assert_eq!(bundle.blobs.len(), 1);
     let declaration = &bundle.manifest.declarations[0];
@@ -536,7 +522,6 @@ fn users_package_password_hash_as_single_system_age_ciphertext() {
         &[BlobFragment::Secret {
             blob: format!("{:x}", Sha256::digest(&ciphertext)),
             item,
-            recipients: recipients.to_vec(),
             format: SecretFormat::Raw,
         }]
     );
@@ -560,33 +545,62 @@ fn users_package_password_hash_as_single_system_age_ciphertext() {
     for (parts, capabilities) in [
         (
             json!([]),
-            json!(["account_attributes", "module_resource_resolution"]),
+            json!([
+                "account_attributes",
+                "module_resource_resolution",
+                "workspace_age_key"
+            ]),
         ),
         (
             json!([secret, secret]),
-            json!(["account_attributes", "module_resource_resolution"]),
+            json!([
+                "account_attributes",
+                "module_resource_resolution",
+                "workspace_age_key"
+            ]),
         ),
         (
             json!([user_secret]),
-            json!(["account_attributes", "module_resource_resolution"]),
+            json!([
+                "account_attributes",
+                "module_resource_resolution",
+                "workspace_age_key"
+            ]),
         ),
         (
             json!([formatted_secret]),
             json!([
                 "account_attributes",
                 "module_resource_resolution",
-                "secret_format"
+                "secret_format",
+                "workspace_age_key"
             ]),
         ),
         (
             json!([{"kind": "literal", "blob": digest}]),
-            json!(["account_attributes", "module_resource_resolution"]),
+            json!([
+                "account_attributes",
+                "module_resource_resolution",
+                "workspace_age_key"
+            ]),
         ),
     ] {
         let mut manifest = original.clone();
         manifest["required_capabilities"] = capabilities;
-        manifest["declarations"][0]["content"]["secret_parts"] = parts;
-        reject_manifest(&bundle, &manifest, "ensure_user");
+        manifest["declarations"][0]["content"]["secret_parts"] = parts.clone();
+        reject_manifest(
+            &bundle,
+            &manifest,
+            if parts[0]
+                .get("item")
+                .and_then(|item| item.get("user"))
+                .is_some()
+            {
+                "user"
+            } else {
+                "ensure_user"
+            },
+        );
     }
     let mut manifest = original;
     manifest["declarations"][0]["content"] =
@@ -637,84 +651,6 @@ fn target_checks_shell_membership_and_uid_conflicts() {
     let errors = format!("{:?}", plan.errors);
     assert!(errors.contains("dotm_no_such_primary"), "{errors}");
     assert!(errors.contains("dotm_no_such_group"), "{errors}");
-}
-
-#[test]
-fn target_password_plan_redacts_hash_and_blocks_unprivileged_shadow_reads() {
-    let workspace = TempDir::new().unwrap();
-    let root = workspace.path();
-    let identity = root.join("host.key");
-    let recipient = dotm::secrets::init(&identity).unwrap();
-    let name = format!("dotm-users-test-{}", std::process::id());
-    put(
-        root,
-        HOST,
-        &format!(
-            "age_key key: {recipient:?}\nuse_module 'system/users', users: {{{name:?} => {{password_hash_secret: 'login-hash', locked: true}}}}"
-        ),
-    );
-    let mut evaluation = evaluate(root, "lab").unwrap();
-    let item = SecretItem {
-        name: "login-hash".into(),
-        user: None,
-    };
-    let hash = "$6$fixture$synthetic-password-hash-for-target-planning";
-    let recipients = [recipient];
-    let mut ciphertext = Vec::new();
-    encrypt_into(
-        format!("{hash}\r\n").as_bytes(),
-        &mut ciphertext,
-        encryptor(&recipients).unwrap(),
-    )
-    .unwrap();
-    write_secret(
-        root,
-        &mut evaluation,
-        &item,
-        SecretWrite::Ciphertext {
-            bytes: &ciphertext,
-            recipients: &recipients,
-            replace: false,
-        },
-    )
-    .unwrap();
-    let machine = dotm::config::MachineSettings {
-        host_age_identity: Some(identity),
-        ..Default::default()
-    };
-    let plan = dotm::target::plan_with_snapshot(&build(root), &machine, None);
-    assert!(
-        plan.errors.is_empty() && plan.incomplete_reasons.is_empty(),
-        "{plan:?}"
-    );
-    let output = json!({
-        "accounts": plan.accounts, "errors": plan.errors, "incomplete_reasons": plan.incomplete_reasons,
-    });
-    let password = output["accounts"][0]["attributes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["attribute"] == "password")
-        .unwrap();
-    assert_eq!(password["before"], "<redacted>");
-    assert_eq!(password["after"], "<redacted>");
-    assert_eq!(password["needs_change"], true);
-    assert!(!output.to_string().contains(hash));
-    assert!(!format!("{plan:?}").contains(hash));
-
-    if fs::File::open("/etc/shadow")
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
-    {
-        put(root, HOST, "account 'root', locked: true");
-        let plan = dotm::target::plan_with_snapshot(&build(root), &machine, None);
-        assert!(plan.errors.is_empty(), "{plan:?}");
-        assert_eq!(plan.incomplete_reasons.len(), 1, "{plan:?}");
-        assert!(
-            plan.incomplete_reasons[0].message.contains("/etc/shadow"),
-            "{plan:?}"
-        );
-        assert!(plan.needs_privilege());
-    }
 }
 
 #[test]

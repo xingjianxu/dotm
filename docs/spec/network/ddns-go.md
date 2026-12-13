@@ -5,7 +5,6 @@
 `network/ddns-go` 声明 `scope :system`。每台主机合并为一个 ddns-go 服务，服务内可用不同 Cloudflare Token 更新不同的域名。A 和 AAAA 记录分别声明取址方式。[内置模块解析与合并](../declarations.md#builtin) · [ddns-go](https://github.com/jeessy2/ddns-go)
 
 ~~~ruby
-age_key
 use_module "network/ddns-go", updates: {
   home: {
     token_secret: "cloudflare.home",
@@ -32,7 +31,7 @@ use_module "network/ddns-go", updates: {
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `token_secret:` | `String` | **必填** | 主机级 age 条目名。使用限定至相关 zone 的 Cloudflare API Token，授予 Zone Read 和 DNS Edit 权限。 |
+| `token_secret:` | `String` | **必填** | age 条目名。使用限定至相关 zone 的 Cloudflare API Token，授予 Zone Read 和 DNS Edit 权限。 |
 | `ipv4:` | `Hash \| nil` | `nil` | 启用 A 记录更新，子键见下。 |
 | `ipv6:` | `Hash \| nil` | `nil` | 启用 AAAA 记录更新，子键见下。 |
 | `ttl:` | `Symbol \| Integer` | `:auto` | Cloudflare TTL。指定整数时范围为 60–86400 秒。Cloudflare 代理记录使用 `:auto`。ddns-go 在创建记录或更新地址时发送 TTL。 |
@@ -86,7 +85,7 @@ use_module "network/ddns-go", updates: {
 
 <!-- #region withdrawal -->
 
-接管前检查系统和用户范围内是否有其他 ddns-go 实例在更新同一记录。用 `systemctl cat ddns-go.service` 检查实际加载的主单元和 drop-in，记录原服务参数和配置位置。首次覆盖已有的 `/etc/dotm/ddns-go.json` 时，dotm 用各 Token 条目授权公钥的交集加密备份，并在应用结果报告路径。包提供的 `/etc/ddns-go/config.yml` 可用于恢复原启动方式。
+接管前检查系统和用户范围内是否有其他 ddns-go 实例在更新同一记录。用 `systemctl cat ddns-go.service` 检查实际加载的主单元和 drop-in，记录原服务参数和配置位置。首次覆盖已有的 `/etc/dotm/ddns-go.json` 时，dotm 用工作区 age 公钥加密备份，并在应用结果报告路径。包提供的 `/etc/ddns-go/config.yml` 可用于恢复原启动方式。
 
 1. **撤回单项**。删除对应条目或以同键 `nil` 覆盖继承项，预览后应用。撤回一个地址族时替换整个条目，只保留所需的地址族。
 2. **撤回模块**。移除模块调用，显式声明 `systemd.disable "ddns-go.service", scope: :system` 并应用。确认服务停止后，再接受配置文件和 drop-in 的删除候选。包和 Cloudflare 的现有记录由管理员管理。

@@ -40,7 +40,7 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 
 ### 2. 统一作用域模型（System vs User）
 
-dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵循**同一套无歧义规则**：
+dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一套无歧义规则**：
 
 - **上下文切换与单元固有作用域**：
   - `default_user "alice"`：在主机入口顶层设置默认目标用户（同时作为 `aur_user` 回退值）。
@@ -83,9 +83,7 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 | 动作 | `action(name, watch:, command:, timeout: 120, scope:)` | `:system` / `:user` | 监听文件内容变化或确认撤回后执行命令 |
 | 环境 | `env(name, value, scope:, prepend:, append:)` | `:system` / `:user` | 声明系统/用户环境变量与 `PATH` 规则 |
 | 环境 | `login_env(*services)` | 仅主机顶层 | 接入 Arch 白名单 PAM 登录会话环境 |
-| 敏感 | `age_key(user:, key:, path:)` | 仅主机入口 | 声明主机或用户 age 公钥 |
-| 敏感 | `age_recipient(name, admin:, user:, key:, path:)` | 仅主机入口 | 为单条敏感项追加管理员接收方 |
-| 敏感 | `secret(name, scope: nil, format: :raw)` | `:system` / `:user` | 引用加密敏感项，按指定格式填入 |
+| 敏感 | `secret(name, format: :raw)` | 全仓库名称 | 引用加密敏感项，按指定格式填入 |
 | 修饰符 | `default(v)` / `force(v)` / `first(v)` / `last(v)` | 任意 | 属性优先级与 `PATH` 列表排序 |
 
 ## 上下文、作用域与 SSH 地址 {#上下文作用域与-ssh-地址}
@@ -226,16 +224,16 @@ use_feature "git", email: "alice@example.org", signing: true
 | 内置模块 | 作用域与参数 |
 | --- | --- |
 | [`ai/antigravity`](./builtin/modules/ai/antigravity.md) | `scope :system`。安装 AUR 包 `antigravity-cli`，可用 `package: nil` 跳过。 |
-| [`ai/codex`](./builtin/modules/ai/codex.md) | `scope :user`。用 `access:` 选择访问权限，默认完整访问。用 `api_key_secret:` 和 `chatgpt_auth_secret:` 指定目标用户的 age 条目，双凭据可用 `default_auth:` 选择默认身份。默认部署多 Agent 配置，可通过 `multi_agent:`、`worker_model:` 和 `explorer_model:` 按用户定制。 |
-| [`ai/pi`](./builtin/modules/ai/pi.md) | `scope :user`。用 `providers:` 同时配置多个服务商，`api_key_secret:` 指定用户的 age 条目，`extra_config:` 使用 Pi 原生设置。 |
+| [`ai/codex`](./builtin/modules/ai/codex.md) | `scope :user`。用 `access:` 选择访问权限，默认完整访问。用 `api_key_secret:` 和 `chatgpt_auth_secret:` 指定工作区 age 条目，双凭据可用 `default_auth:` 选择默认身份。默认部署多 Agent 配置，可通过 `multi_agent:`、`worker_model:` 和 `explorer_model:` 按用户定制。 |
+| [`ai/pi`](./builtin/modules/ai/pi.md) | `scope :user`。用 `providers:` 同时配置多个服务商，`api_key_secret:` 指定工作区 age 条目，`extra_config:` 使用 Pi 原生设置。 |
 | [`dev/gh`](./builtin/modules/dev/gh.md) | `scope :user`。用 `credentials:` 按站点部署 GitHub CLI 登录令牌，用 `extra_config:` 设置 CLI 选项。 |
-| [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从用户级 age 条目部署 `~/.git-credentials`。 |
+| [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从工作区 age 条目部署 `~/.git-credentials`。 |
 | [`dev/js`](./builtin/modules/dev/js.md) | `scope :system`。通过 pacman 安装 Node.js、npm、TypeScript 及开发工具。`bun: true` 加装 Bun，`package: nil` 跳过全部安装。 |
 | [`dev/rust`](./builtin/modules/dev/rust.md) | `scope :user`。用 `default_toolchain:` 和 `toolchains:` 指定默认版本及各版本的组件与编译目标。默认使用清华 TUNA，`manage_cargo: false` 保留用户的 Cargo 配置。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | `scope :system`。通过 `caddy.host` 或现有 Caddyfile 管理站点，复用软件包提供的服务。 |
-| [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | `scope :system`。按名称合并 Cloudflare 更新条目，支持 A、AAAA 和主机级 age Token。 |
+| [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | `scope :system`。按名称合并 Cloudflare 更新条目，支持 A、AAAA 和age Token。 |
 | [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | `scope :system`。用 `role: :dns` 配置 DNS 上游和本地记录，用 `role: :router` 增加按名称合并的 IPv4、IPv6 地址池。 |
-| [`network/easytier`](./builtin/modules/network/easytier.md) | `scope :system`。每台主机一个私有组网，支持静态地址或 DHCP、TCP/UDP 对等节点和监听。组网密钥使用主机级 age 条目。 |
+| [`network/easytier`](./builtin/modules/network/easytier.md) | `scope :system`。每台主机一个私有组网，支持静态地址或 DHCP、TCP/UDP 对等节点和监听。组网密钥使用工作区 age 条目。 |
 | [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | `scope :system`。使用 `sshd: { enabled: true }` 启用 SSH jail，省略 `ports:` 时按目标机有效 SSH 配置探测。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | `scope :system`。按名称管理以太网、Wi-Fi、Bond、VLAN 和网桥配置，支持静态双栈和按需激活。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单与 IPv4 网关，使用专用表并在落盘前校验。 |
@@ -349,7 +347,7 @@ file "~/.config/app/app.conf", mode: 0o640
 
 #### 首次覆盖备份命名 {#file-backup}
 
-用 `backup: :hidden` 让首次覆盖备份文件名以点开头。例如 `config.conf` 的备份首选 `.config.conf.bak`，重名时顺延编号。此设置还会在预览和应用结果中隐藏旧内容。新内容按常规显示规则处理，隐藏备份仍按文件的 age 授权决定是否加密。此属性支持 `default(...)` 与 `force(...)`，可使用 `backup: nil` 恢复常规命名。包含该属性的包需要支持 `file_hidden_backup` 的目标端。[原位备份规则](./how-it-works.md#file-backups)
+用 `backup: :hidden` 让首次覆盖备份文件名以点开头。例如 `config.conf` 的备份首选 `.config.conf.bak`，重名时顺延编号。此设置还会在预览和应用结果中隐藏旧内容。新内容按常规显示规则处理，敏感文件的隐藏备份也使用 age 加密。此属性支持 `default(...)` 与 `force(...)`，可使用 `backup: nil` 恢复常规命名。包含该属性的包需要支持 `file_hidden_backup` 的目标端。[原位备份规则](./how-it-works.md#file-backups)
 
 #### 落盘前校验 {#file-validation}
 
@@ -487,7 +485,7 @@ account "reportd", system: true, primary_group: "users",
 - `comment:` 设置 GECOS 注释，支持空字符串和 UTF-8 文本，禁止冒号和控制字符。`linger: true` 或 `false` 开启或关闭 systemd linger。
 - `groups:` 和 `remove_groups:` 接受单个组名或数组。`groups_mode: :append` 对跨声明的加入和移除清单分别取并集。用 `:exact` 按优先级选择整份 `groups:` 清单，`groups: []` 清空附加组。`:exact` 禁止使用 `remove_groups:`。
 - `nologin: true` 使用 `/usr/bin/nologin`，与同一账号的有效 `login_shell` 路径互斥。
-- `password_hash:` 仅接受单个主机级 `:raw` 敏感项，例如 `secret("alice.password_hash", scope: :system)`。`locked: true` 锁定密码认证，`locked: false` 只有在已有或同轮设置可用哈希时才允许。只设置哈希默认启用该密码。
+- `password_hash:` 仅接受单个 `:raw` 敏感项，例如 `secret("alice.password_hash")`。`locked: true` 锁定密码认证，`locked: false` 只有在已有或同轮设置可用哈希时才允许。只设置哈希默认启用该密码。
 
 `root` 禁止设置 `uid:`、`primary_group:`、`home:`、`system:`、`create_home:`、`move_home:` 或 `groups_mode: :exact`。按用户名维护多条账号声明及录入加密哈希的示例见 [`system/users`](./builtin/modules/system/users.md)。
 
@@ -688,37 +686,32 @@ env "PATH", prepend: [first("~/.local/bin")], append: "/opt/alice/tools"
 
 ## 敏感配置与密钥授权 {#敏感配置与密钥授权}
 
-敏感配置基于 `age` 加密，授权声明（`age_key`、`age_recipient`）**只能写在主机入口中**；`secret(...)` 可在主机、feature、module 和 ERB 模板中使用：
+在主机、feature、module 和 ERB 模板中使用 `secret(...)`。条目名称按工作区查询。
 
 ```ruby
 # hosts/lab.rb
-age_key                                                       # 主机公钥，默认 hosts/lab/keys/host.pub
-age_key user: "alice"                                         # 用户独立公钥，默认 hosts/lab/keys/users/alice.pub
-age_recipient "backup.token", user: "alice", admin: "ops"     # 管理员接收方，默认 keys/admins/ops.pub
 
 default_user "alice"
 file "~/.config/backup/token", content: secret("backup.token"), mode: 0o600
-file "~/.config/shared.key", content: secret("shared.key", scope: :system), mode: 0o600
+file "~/.config/shared.key", content: secret("shared.key"), mode: 0o600
 ```
 
-- `age_key(user: nil, key: ..., path: ...)`：省略 `user:` 声明主机公钥，传入 `user:` 声明用户独立公钥。`key:` 直接传公钥字符串，`path:` 指定工作区相对路径，两者互斥；均省略时使用默认约定路径。
-- `age_recipient(name, admin:, user: nil, key: ..., path: ...)`：为某条敏感项额外添加管理员接收方；省略 `user:` 针对主机级条目，同样支持 `key:` 或 `path:` 覆盖默认公钥路径。
-- `secret(name, scope: nil, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。`scope:` 可取 `:system` 或 `:user`，省略时按当前 `target_user` 推断。写入文件时默认的 `format: :raw` 保留全部解密字节。主机级 `:raw` 引用也可用作 [账号密码哈希](#account)。
+- `secret(name, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。使用同一名称时，系统与用户资源引用同一份密文。写入文件时默认的 `format: :raw` 保留全部解密字节。`:raw` 引用也可用作 [账号密码哈希](#account)。
 
 ### 在 JSON 和 TOML 中插入敏感项 {#json-string-secret}
 
-`format: :json_string` 在目标端检查解密内容为有效 UTF-8，移除尾随的 `\r` 和 `\n`，按 JSON 规则转义后写出含双引号的字符串。把占位符直接放在值的位置，例如在已声明 `age_key` 的主机入口中写入以下配置。
+`format: :json_string` 在目标端检查解密内容为有效 UTF-8，移除尾随的 `\r` 和 `\n`，按 JSON 规则转义后写出含双引号的字符串。把占位符直接放在值的位置，例如在主机入口中写入以下配置。
 
 ```ruby
 file "/etc/example.json",
-     content: concat('{"token": ', secret("example.token", scope: :system, format: :json_string), "}\n"),
+     content: concat('{"token": ', secret("example.token", format: :json_string), "}\n"),
      owner: "root", group: "root", mode: 0o600
 ```
 
 同一个值也可写在 ERB 模板中。
 
 ```erb
-{"token": <%= secret("example.token", scope: :system, format: :json_string) %>}
+{"token": <%= secret("example.token", format: :json_string) %>}
 ```
 
 占位符已包含 JSON 字符串所需的双引号。无效 UTF-8 会阻止目标写入，预览与格式错误均隐藏明文。使用此格式的包需要目标端支持 `secret_format` 能力。[Xray 模块示例](./builtin/modules/network/xray.md)

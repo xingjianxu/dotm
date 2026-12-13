@@ -1,170 +1,93 @@
-use std::env;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use age::armor::ArmoredReader;
 use age::secrecy::ExposeSecret;
-use nix::unistd::{User, geteuid};
 use zeroize::Zeroizing;
 
-use crate::config::{self, ConfigPaths, MachineSettings};
-
 mod cancel;
+pub mod management;
 mod private_file;
 pub mod workspace;
 
 pub use private_file::edit_private;
 
 pub const SYSTEM_IDENTITY: &str = "/etc/dotm/age/keys.txt";
-const IDENTITY_CONFIG_PATH: &str = "dotm/age/keys.txt";
 const MAX_IDENTITY_BYTES: usize = 16 * 1024 * 1024;
 
-pub fn target_user_identity_path(home: &Path) -> PathBuf {
-    home.join(".config").join(IDENTITY_CONFIG_PATH)
+pub struct Identity {
+    key: Box<dyn age::Identity + Send + Sync>,
+    pub recipient: String,
 }
 
-pub fn local_user_identity_path() -> io::Result<PathBuf> {
-    match local_user_override()? {
-        Some(path) => Ok(path),
-        None => account_identity_path(&local_machine_settings()?),
-    }
+fn invalid_identity() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "expected exactly one native age private key",
+    )
 }
 
-fn local_user_override() -> io::Result<Option<PathBuf>> {
-    ConfigPaths::from_environment()
-        .and_then(|paths| paths.load_user())
-        .map(|user| user.age_identity)
-        .map_err(io::Error::other)
+pub fn read_identity(input: &[u8]) -> io::Result<Identity> {
+    let file = age::IdentityFile::from_buffer(input).map_err(|_| invalid_identity())?;
+    let mut recipients = Vec::new();
+    file.write_recipients_file(&mut recipients)
+        .map_err(|_| invalid_identity())?;
+    let recipient = workspace::parse_public_key(&recipients).map_err(|_| invalid_identity())?;
+    let keys = file.into_identities().map_err(|_| invalid_identity())?;
+    let [key]: [Box<dyn age::Identity + Send + Sync>; 1] =
+        keys.try_into().map_err(|_| invalid_identity())?;
+    Ok(Identity { key, recipient })
 }
 
-pub fn local_host_identity_path() -> io::Result<PathBuf> {
-    Ok(host_identity_path(&local_machine_settings()?).to_owned())
+pub fn load_target_identity() -> io::Result<Identity> {
+    load_system_identity(Path::new(SYSTEM_IDENTITY))
 }
 
-pub fn host_identity_path(machine: &MachineSettings) -> &Path {
-    machine
-        .host_age_identity
-        .as_deref()
-        .unwrap_or(Path::new(SYSTEM_IDENTITY))
-}
+fn load_system_identity(path: &Path) -> io::Result<Identity> {
+    use std::os::unix::fs::MetadataExt;
 
-fn local_machine_settings() -> io::Result<MachineSettings> {
-    config::load_machine(Path::new(ConfigPaths::MACHINE)).map_err(|error| match error {
-        config::Error::Io(error) => error,
-        error => io::Error::other(error),
-    })
-}
+    let parent = crate::target::open_parent(path)?
+        .ok_or_else(|| path_error(path, io::Error::from(io::ErrorKind::NotFound)))?;
+    let file = private_file::open_identity(
+        &crate::target::descriptor_path(&parent)
+            .join(path.file_name().expect("fixed identity name")),
+    )
+    .map_err(|error| {
+        path_error(
+            path,
+            io::Error::new(error.kind(), "cannot read target identity"),
+        )
+    })?;
 
-fn account_identity_path(machine: &MachineSettings) -> io::Result<PathBuf> {
-    let xdg = env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty());
-    if machine.user_age_identities.is_empty()
-        && let Some(base) = &xdg
-    {
-        return Ok(PathBuf::from(base).join(IDENTITY_CONFIG_PATH));
-    }
-
-    let account = User::from_uid(geteuid())?;
-    if let Some(path) = account
-        .as_ref()
-        .and_then(|account| machine.user_age_identities.get(&account.name))
-    {
-        return Ok(path.clone());
-    }
-    if let Some(base) = xdg {
-        return Ok(PathBuf::from(base).join(IDENTITY_CONFIG_PATH));
-    }
-    let account = account
-        .filter(|account| account.dir.is_absolute())
-        .ok_or_else(|| io::Error::other("cannot determine the calling account's home directory"))?;
-    Ok(target_user_identity_path(&account.dir))
-}
-
-pub type Identity = Box<dyn age::Identity + Send + Sync>;
-
-pub fn load_identities(path: &Path) -> io::Result<Vec<Identity>> {
-    let file = private_file::open_identity(path)?;
-    read_identities(io::BufReader::new(file)).map_err(|error| path_error(path, error))
-}
-
-pub fn read_identities(input: impl io::BufRead) -> io::Result<Vec<Identity>> {
-    let identities = age::IdentityFile::from_buffer(input)?
-        .into_identities()
-        .map_err(io::Error::other)?;
-    if identities.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "identity file contains no keys",
+    let metadata = file.metadata()?;
+    if metadata.uid() != 0 || metadata.gid() != 0 || metadata.mode() & 0o7777 != 0o600 {
+        return Err(path_error(
+            path,
+            io::Error::other("expected root:root and mode 0600"),
         ));
     }
-    Ok(identities)
+    read_identity(&read_identity_bytes(file)?).map_err(|error| path_error(path, error))
 }
 
-pub fn local_decryption_identities() -> io::Result<Vec<Identity>> {
-    let mut identities = Vec::new();
-    let mut errors = Vec::new();
-    let machine = local_machine_settings();
-    let user_path = match local_user_override() {
-        Ok(Some(path)) => Some(Ok(path)),
-        Ok(None) => machine.as_ref().ok().map(account_identity_path),
-        Err(error) => Some(Err(error)),
-    };
-    let host_path = machine.map(|settings| host_identity_path(&settings).to_owned());
-    for path in user_path.into_iter().chain([host_path]) {
-        match path.and_then(|path| load_identities(&path)) {
-            Ok(keys) => identities.extend(keys),
-            Err(error) => errors.push(error.to_string()),
-        }
-    }
-    if identities.is_empty() {
-        return Err(io::Error::other(format!(
-            "no usable local age identities ({})",
-            errors.join(", ")
-        )));
-    }
-    Ok(identities)
+fn generate_identity() -> Zeroizing<String> {
+    let key = age::pq::Identity::generate().to_string();
+    Zeroizing::new(format!("{}\n", key.expose_secret()))
 }
 
-pub fn init(path: &Path) -> io::Result<String> {
-    // Existing dotm recipient declarations use the classic age key format.
-    #[allow(deprecated)]
-    let identity = age::x25519::Identity::generate();
-    let encoded = identity.to_string();
-    let public = identity.to_public().to_string();
-    private_file::create(path, true, |file, _| {
-        writeln!(file, "{}", encoded.expose_secret())
-    })
-    .map_err(|error| path_error(path, error))?;
-    Ok(public)
+pub fn decrypt(input: impl Read, identity: &Identity, output: impl Write) -> io::Result<()> {
+    decrypt_with(input, identity.key.as_ref(), output)
 }
 
-pub fn edit(path: &Path) -> io::Result<()> {
-    private_file::edit(path, read_identity_bytes, |bytes| {
-        read_identities(bytes).map(|_| ())
-    })
-    .map_err(|error| path_error(path, error))
-}
-
-pub fn write_recipients(path: &Path, output: impl Write) -> io::Result<()> {
-    let file = private_file::open_identity(path)?;
-    age::IdentityFile::from_buffer(io::BufReader::new(file))
-        .and_then(|file| file.write_recipients_file(output).map_err(io::Error::other))
-        .map_err(|error| path_error(path, error))
-}
-
-pub fn decrypt(
+fn decrypt_with(
     input: impl Read,
-    identities: &[Identity],
+    identity: &dyn age::Identity,
     mut output: impl Write,
 ) -> io::Result<()> {
     let decryptor =
         age::Decryptor::new_buffered(ArmoredReader::new(input)).map_err(io::Error::other)?;
     let mut plaintext = decryptor
-        .decrypt(
-            identities
-                .iter()
-                .map(|key| key.as_ref() as &dyn age::Identity),
-        )
+        .decrypt(std::iter::once(identity))
         .map_err(io::Error::other)?;
     let mut buffer = Zeroizing::new([0; 8192]);
     loop {
@@ -176,14 +99,14 @@ pub fn decrypt(
     }
 }
 
-pub fn decrypt_to_file(input: File, identities: &[Identity], output: &Path) -> io::Result<()> {
+pub fn decrypt_to_file(input: File, identity: &Identity, output: &Path) -> io::Result<()> {
     private_file::create(output, false, |file, cancellation| {
-        decrypt(cancellation.reader(input)?, identities, file)
+        decrypt(cancellation.reader(input)?, identity, file)
     })
     .map_err(|error| path_error(output, error))
 }
 
-fn read_identity_bytes(file: &File) -> io::Result<Zeroizing<Vec<u8>>> {
+fn read_identity_bytes(file: File) -> io::Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::new());
     file.take(MAX_IDENTITY_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;

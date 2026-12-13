@@ -1,12 +1,13 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use dotm::secrets;
+use dotm::secrets::{self, management, workspace};
 
-const KEY_USAGE: &str = "Usage: dotm key <init|edit|public> [--system | -i <identity>]";
-const DECRYPT_USAGE: &str = "Usage: dotm decrypt <input> [-i <identity>] [-o <output>]";
+pub const KEY_USAGE: &str =
+    "Usage: dotm key <init|public|rotate>\n       dotm key <import|export> <path>";
+pub const DECRYPT_USAGE: &str = "Usage: dotm decrypt <input> [-i <identity>] [-o <output>]";
 
 pub fn key(arguments: &[OsString]) -> io::Result<u8> {
     let Some((action, options)) = arguments.split_first() else {
@@ -16,25 +17,32 @@ pub fn key(arguments: &[OsString]) -> io::Result<u8> {
         writeln!(io::stdout().lock(), "{KEY_USAGE}")?;
         return Ok(0);
     }
-    if !matches!(action.to_str(), Some("init" | "edit" | "public")) {
-        return usage_error(KEY_USAGE);
-    }
-    let path = match options {
-        [] => secrets::local_user_identity_path()?,
-        [flag] if flag == "--system" => secrets::local_host_identity_path()?,
-        [flag, path] if (flag == "-i" || flag == "--identity") && option_path(path) => {
-            PathBuf::from(path)
-        }
+    let path = match (action.to_str(), options) {
+        (Some("init" | "public" | "rotate"), []) => None,
+        (Some("import" | "export"), [path]) if option_path(path) => Some(Path::new(path)),
         _ => return usage_error(KEY_USAGE),
     };
-
-    match action.to_str() {
-        Some("init") => {
-            let public = secrets::init(&path)?;
-            writeln!(io::stdout().lock(), "{public}")?;
+    let (workspace, _) = match crate::prepare_build(false) {
+        Ok(workspace) => workspace,
+        Err(error) => return crate::handle_config(Err(error)),
+    };
+    let mut stdout = io::stdout().lock();
+    match (action.to_str(), path) {
+        (Some("init"), None) => writeln!(stdout, "{}", management::init(&workspace)?)?,
+        (Some("public"), None) => {
+            let _lock = workspace::lock(&workspace)?;
+            writeln!(stdout, "{}", management::verified_recipient(&workspace)?)?;
         }
-        Some("edit") => secrets::edit(&path)?,
-        Some("public") => secrets::write_recipients(&path, io::stdout().lock())?,
+        (Some("import"), Some(path)) => {
+            writeln!(stdout, "{}", management::import(&workspace, path)?)?
+        }
+        (Some("export"), Some(path)) => management::export(&workspace, path)?,
+        (Some("rotate"), None) => {
+            writeln!(stdout, "{}", management::rotate(&workspace)?)?;
+            eprintln!(
+                "Redeploy the workspace private key, regenerate installation scripts, and withdraw old copies. Keep an encrypted export of the old key offline to restore historical backups."
+            );
+        }
         _ => unreachable!(),
     }
     Ok(0)
@@ -49,13 +57,13 @@ pub fn decrypt(arguments: &[OsString]) -> io::Result<u8> {
         return usage_error(DECRYPT_USAGE);
     };
     let ciphertext = File::open(input).map_err(|error| secrets::path_error(input, error))?;
-    let identities = match identity {
-        Some(path) => secrets::load_identities(path)?,
-        None => secrets::local_decryption_identities()?,
+    let identity = match identity {
+        Some(path) => management::read_explicit(path)?,
+        None => secrets::load_target_identity()?,
     };
     match output {
-        Some(output) => secrets::decrypt_to_file(ciphertext, &identities, output)?,
-        None => secrets::decrypt(ciphertext, &identities, io::stdout().lock())?,
+        Some(output) => secrets::decrypt_to_file(ciphertext, &identity, output)?,
+        None => secrets::decrypt(ciphertext, &identity, io::stdout().lock())?,
     }
     Ok(0)
 }

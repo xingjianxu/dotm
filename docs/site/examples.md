@@ -338,7 +338,6 @@ dotm ports get sshd --host build
 ```ruby
 # hosts/edge.rb
 default_user "ops"
-age_key
 use_module "network/xray", role: :server,
   uuid_secret: "xray.uuid",
   private_key_secret: "xray.private_key",
@@ -359,7 +358,6 @@ use_module "network/xray", role: :client, server: "example.com",
 ```ruby
 # hosts/desktop.rb
 default_user "ops"
-age_key
 use_feature "xray-client"
 ```
 
@@ -368,12 +366,11 @@ use_feature "xray-client"
 ```ruby
 # hosts/ros.rb
 default_user "ops"
-age_key
 use_feature "xray-client"
 use_module "network/xray", listen: "10.0.0.1", tproxy_port: 5200, tproxy_network: :tcp_udp
 ```
 
-先为各主机配置 age 公钥，再给三台主机分别加密同一个 UUID。服务端另录入 Reality 私钥，桌面和网关分别录入配对公钥。默认服务端端口为 `443`，网关透明代理监听 `0.0.0.0:5200`。从发起端部署时，用 OpenSSH 配置解析远程主机的逻辑名称。[密钥与敏感项录入步骤](./builtin/modules/network/xray.md#xray-age) · [通过 SSH 部署到远程主机](./usage.md#通过-ssh-部署到远程主机)
+配置仓库共用一对 age 密钥，三台主机引用同一个 UUID 条目。另录入供服务端使用的 Reality 私钥和供桌面及网关使用的配对公钥。默认服务端端口为 `443`，网关透明代理监听 `0.0.0.0:5200`。从发起端部署时，用 OpenSSH 配置解析远程主机的逻辑名称。[密钥与敏感项录入步骤](./builtin/modules/network/xray.md#xray-age) · [通过 SSH 部署到远程主机](./usage.md#通过-ssh-部署到远程主机)
 
 ```bash
 dotm plan --host edge --host desktop --host ros --sudo

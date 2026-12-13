@@ -1,12 +1,15 @@
 use std::cell::Cell;
-use std::fs::File;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::libc;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask, sigprocmask};
 use nix::sys::signalfd::{SfdFlags, SignalFd};
@@ -56,13 +59,63 @@ impl Cancellation {
         self.check()
     }
 
+    pub(super) fn lock(&self, file: &File) -> io::Result<()> {
+        loop {
+            self.check()?;
+            match file.try_lock() {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::WouldBlock) => self.wait_briefly()?,
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+        }
+    }
+
+    /// Open stream inputs without waiting for a FIFO writer inside open(2).
+    pub(super) fn open_input(&self, path: &Path) -> io::Result<impl Read + '_> {
+        let file = open_nonblocking(path)?;
+        Ok(self.input(file, Input::File))
+    }
+
+    pub(super) fn stdin(&self) -> io::Result<impl Read + '_> {
+        let file = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+        let flags = OFlag::from_bits_truncate(fcntl(&file, FcntlArg::F_GETFL)?);
+        if flags.intersects(OFlag::O_WRONLY | OFlag::O_PATH) {
+            return Err(Errno::EBADF.into());
+        }
+        let kind = file.metadata()?.file_type();
+        let input = if kind.is_fifo() || kind.is_char_device() {
+            // A dup shares file status flags. Reopen streams for nonblocking
+            // reads while polling the inherited descriptor, which also keeps
+            // its existing FIFO EOF state when all writers have already left.
+            let path = format!("/proc/self/fd/{}", file.as_raw_fd());
+            match open_nonblocking(Path::new(&path)) {
+                Ok(reader) => Input::Reopened(reader),
+                // The inherited descriptor can be readable even when procfs
+                // or the underlying inode cannot be opened by this account.
+                Err(_) => Input::File,
+            }
+        } else if kind.is_socket() {
+            Input::Socket
+        } else {
+            // Inherited regular files keep their current read position.
+            Input::File
+        };
+        Ok(self.input(file, input))
+    }
+
+    /// The caller owns this file's open file description.
     pub(super) fn reader(&self, file: File) -> io::Result<impl Read + '_> {
         let flags = OFlag::from_bits_truncate(fcntl(&file, FcntlArg::F_GETFL)?);
         fcntl(&file, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
-        Ok(InterruptibleFile {
+        Ok(self.input(file, Input::File))
+    }
+
+    fn input(&self, file: File, input: Input) -> InterruptibleFile<'_> {
+        InterruptibleFile {
             file,
+            input,
             cancellation: self,
-        })
+        }
     }
 
     pub(super) fn restore_child_mask(&self, command: &mut Command) {
@@ -86,8 +139,22 @@ impl Drop for Cancellation {
     }
 }
 
+fn open_nonblocking(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOCTTY).bits())
+        .open(path)
+}
+
+enum Input {
+    File,
+    Reopened(File),
+    Socket,
+}
+
 struct InterruptibleFile<'a> {
     file: File,
+    input: Input,
     cancellation: &'a Cancellation,
 }
 
@@ -103,7 +170,12 @@ impl Read for InterruptibleFile<'_> {
             ];
             wait(&mut descriptors, PollTimeout::NONE)?;
             self.cancellation.check()?;
-            match self.file.read(buffer) {
+            let result = match &mut self.input {
+                Input::File => self.file.read(buffer),
+                Input::Reopened(reader) => reader.read(buffer),
+                Input::Socket => receive(&self.file, buffer),
+            };
+            match result {
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -116,6 +188,19 @@ impl Read for InterruptibleFile<'_> {
             }
         }
     }
+}
+
+fn receive(socket: &File, buffer: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: the descriptor stays open and the buffer is writable for its length.
+    let count = unsafe {
+        libc::recv(
+            socket.as_raw_fd(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            libc::MSG_DONTWAIT,
+        )
+    };
+    usize::try_from(count).map_err(|_| io::Error::last_os_error())
 }
 
 fn wait(descriptors: &mut [PollFd<'_>], timeout: PollTimeout) -> io::Result<()> {

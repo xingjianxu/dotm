@@ -431,8 +431,8 @@ module Dotm
       unless UNSET.equal?(password_hash)
         value, priority = priority_value(password_hash)
         fragments = value.dotm_parts if Secret === value
-        unless (fragments in [{kind: "secret", item: {user: nil}}]) && [nil, "raw"].include?(fragments.first[:format])
-          raise EvaluationError, "account password_hash must be a single system-level :raw secret"
+        unless (fragments in [{kind: "secret"}]) && [nil, "raw"].include?(fragments.first[:format])
+          raise EvaluationError, "account password_hash must be a single :raw secret"
         end
         body = {fragments: fragments, origin: {kind: "literal"}, priority: priority}
       end
@@ -458,29 +458,11 @@ module Dotm
       declare("login_shell", [], {shell: setting}, nil, user)
     end
 
-    def age_key(user: nil, key: UNSET, path: UNSET)
-      validate_authorization_context
-      if user.nil?
-        @evaluation.authorize_host(key_declaration(key, path, "#{@entry.resources}/keys/host.pub"))
-      else
-        name = secret_component(user, "user")
-        @evaluation.authorize_user(name, key_declaration(key, path, "#{@entry.resources}/keys/users/#{name}.pub"))
-      end
-    end
-
-    def age_recipient(name, admin:, user: nil, key: UNSET, path: UNSET)
-      validate_authorization_context
-      admin = secret_component(admin, "administrator")
-      item = secret_item(name, user)
-      @evaluation.grant(item, key_declaration(key, path, "keys/admins/#{admin}.pub"))
-    end
-
-    def secret(name, scope: nil, format: :raw)
-      _resolved_scope, target_account = resolve_scope(scope, "secret #{name.inspect}")
+    def secret(name, format: :raw)
       unless [:raw, :json_string, :toml_string, :url_userinfo, :nm_psk].include?(format)
         raise EvaluationError, "secret #{name.inspect}: format must be :raw, :json_string, :toml_string, :url_userinfo or :nm_psk"
       end
-      item = secret_item(name, target_account)
+      item = {name: validate.secret_name(name, "name").dup.freeze}
       part = {kind: "secret", item: item, source: source_location}
       part[:format] = format.to_s unless format == :raw
       Secret.new([part])
@@ -533,10 +515,8 @@ module Dotm
           fragments = value.dotm_parts.map do |part|
             if String === part
               {kind: "literal", bytes: [part].pack("m0")}
-            elsif part[:item][:user].nil? || part[:item][:user] == target_user
-              part
             else
-              raise EvaluationError, "opaque secret content belongs to a different target user"
+              part
             end
           end
           {fragments: fragments, origin: origin, priority: priority}
@@ -971,36 +951,6 @@ module Dotm
       if suffix == "service" && !fragment && !definition.env_entries.empty?
         declare_systemd_env(name, definition.env_entries, scope: resolved_scope)
       end
-    end
-
-    def validate_authorization_context
-      unless @feature_calls.empty? && !@module_origin
-        raise EvaluationError, "secret authorizations belong to the host entry"
-      end
-    end
-
-    def key_declaration(value, path, default_path)
-      if !UNSET.equal?(value) && !UNSET.equal?(path)
-        raise EvaluationError, "specify a public age key or its path"
-      end
-      source = source_location
-      unless UNSET.equal?(value)
-        raise EvaluationError, "age public key must be a string" unless String === value
-        return {value: value.dup, source: source}
-      end
-      path = default_path if UNSET.equal?(path)
-      unless String === path
-        raise EvaluationError, "age public key path must be a workspace-relative string"
-      end
-      {path: path.dup, source: source}
-    end
-
-    def secret_component(value, label)
-      validate.secret_name(value, label).dup.freeze
-    end
-
-    def secret_item(name, user)
-      {name: secret_component(name, "name"), user: user.nil? ? nil : secret_component(user, "user")}
     end
 
     def evaluate_file(path)

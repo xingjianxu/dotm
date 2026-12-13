@@ -1,6 +1,6 @@
 use std::env;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
@@ -10,16 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, RenameFlags, open, openat, renameat2};
+use nix::fcntl::{AtFlags, OFlag, RenameFlags, open, renameat2};
 use nix::sys::signal::{Signal, killpg};
-use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat};
+use nix::sys::stat::{FileStat, Mode, fstat, fstatat};
 use nix::sys::termios::{SetArg, Termios, tcgetattr, tcsetattr};
 use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
-use nix::unistd::{
-    Gid, Pid, Uid, fchown, geteuid, getpgid, getpgrp, getppid, getsid, tcgetpgrp, tcsetpgrp,
-};
+use nix::unistd::{Pid, geteuid, getpgid, getpgrp, getppid, getsid, tcgetpgrp, tcsetpgrp};
 use tempfile::TempDir;
-use zeroize::Zeroizing;
 
 use super::cancel::Cancellation;
 
@@ -27,7 +24,11 @@ const PRIVATE_FILE_MODE: u32 = 0o600;
 
 pub(super) fn open_identity(path: &Path) -> io::Result<File> {
     let open_file = || {
-        let inode = File::from(open(path, OFlag::O_PATH | OFlag::O_CLOEXEC, Mode::empty())?);
+        let inode = File::from(open(
+            path,
+            OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )?);
         check_regular(&inode)?;
         File::open(fd_path(&inode))
     };
@@ -49,67 +50,6 @@ pub(super) fn create(
     write(&mut pending, &cancellation)?;
     pending.sync_all()?;
     destination.publish_new(&staging, &cancellation)
-}
-
-pub(super) fn edit(
-    path: &Path,
-    read: impl Fn(&File) -> io::Result<Zeroizing<Vec<u8>>>,
-    validate: impl FnOnce(&[u8]) -> io::Result<()>,
-) -> io::Result<()> {
-    let destination = Destination::open(path, true)?;
-    let original = destination.stat()?;
-    let before = match original.as_ref() {
-        Some(expected) => {
-            let file = destination.open_existing(expected)?;
-            let bytes = read(&file)?;
-            if !same_version(&fstat(&file)?, expected) {
-                return Err(concurrent_edit());
-            }
-            bytes
-        }
-        None => Zeroizing::new(Vec::new()),
-    };
-    let cancellation = Cancellation::watch()?;
-    let after = edit_with_cancellation(&destination.parent, &before, &cancellation, |file| {
-        read(&file)
-    })?;
-    validate(&after)?;
-
-    // Lock the stable directory inode so other dotm writers can edit concurrently
-    // but cannot both commit from the same snapshot.
-    loop {
-        cancellation.check()?;
-        match destination.parent.try_lock() {
-            Ok(()) => break,
-            Err(TryLockError::WouldBlock) => cancellation.wait_briefly()?,
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
-    }
-    destination.check_parent()?;
-    if !same_optional_version(destination.stat()?.as_ref(), original.as_ref()) {
-        return Err(concurrent_edit());
-    }
-    if *after == *before {
-        return Ok(());
-    }
-
-    let staging = private_directory(&destination.parent)?;
-    let mut pending = new_private_file(&staging.entry("pending"))?;
-    pending.write_all(&after)?;
-    if let Some(original) = original.as_ref() {
-        let current = pending.metadata()?;
-        let uid = (current.uid() != original.st_uid).then(|| Uid::from_raw(original.st_uid));
-        let gid = (current.gid() != original.st_gid).then(|| Gid::from_raw(original.st_gid));
-        if uid.is_some() || gid.is_some() {
-            fchown(&pending, uid, gid)?;
-        }
-        pending.set_permissions(Permissions::from_mode(PRIVATE_FILE_MODE))?;
-    }
-    pending.sync_all()?;
-    match original.as_ref() {
-        Some(original) => destination.replace(&staging, &pending, original, &cancellation),
-        None => destination.publish_new(&staging, &cancellation),
-    }
 }
 
 /// Runs the caller's editor on a private copy in the given directory.
@@ -365,22 +305,6 @@ impl<'a> Destination<'a> {
         stat_at(&self.parent, self.name)
     }
 
-    fn open_existing(&self, expected: &FileStat) -> io::Result<File> {
-        let inode = File::from(openat(
-            &self.parent,
-            self.name,
-            OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        )?);
-        if regular_kind(expected) && same_version(&fstat(&inode)?, expected) {
-            File::open(fd_path(&inode))
-        } else {
-            Err(io::Error::other(
-                "identity is not the expected regular file",
-            ))
-        }
-    }
-
     fn check_parent(&self) -> io::Result<()> {
         let current = open_directory(self.parent_path)?;
         if !same_inode(&fstat(&current)?, &fstat(&self.parent)?) {
@@ -403,48 +327,6 @@ impl<'a> Destination<'a> {
             self.name,
             RenameFlags::RENAME_NOREPLACE,
         )?;
-        self.parent.sync_all()
-    }
-
-    fn replace(
-        &self,
-        staging: &PrivateDirectory,
-        pending: &File,
-        expected: &FileStat,
-        cancellation: &Cancellation,
-    ) -> io::Result<()> {
-        self.check_parent()?;
-        if !self
-            .stat()?
-            .is_some_and(|current| same_version(&current, expected))
-        {
-            return Err(concurrent_edit());
-        }
-        let staged = fstat(pending)?;
-        let exchange = || {
-            renameat2(
-                &staging.directory,
-                "pending",
-                &self.parent,
-                self.name,
-                RenameFlags::RENAME_EXCHANGE,
-            )
-        };
-        cancellation.check()?;
-        exchange()?;
-
-        // Exchange changes ctime. Confirm that it moved the expected inode and
-        // that its remaining write-sensitive metadata still matches.
-        let moved = stat_at(&staging.directory, OsStr::new("pending"))?;
-        let still_published = self
-            .stat()?
-            .is_some_and(|current| same_inode(&current, &staged));
-        if !still_published || !moved.is_some_and(|previous| same_contents(&previous, expected)) {
-            if still_published && moved.is_some() {
-                exchange()?;
-            }
-            return Err(concurrent_edit());
-        }
         self.parent.sync_all()
     }
 }
@@ -516,10 +398,6 @@ fn stat_at(directory: &File, name: &OsStr) -> io::Result<Option<FileStat>> {
     }
 }
 
-fn regular_kind(stat: &FileStat) -> bool {
-    SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG
-}
-
 fn check_regular(file: &File) -> io::Result<()> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("expected a regular file"));
@@ -531,31 +409,6 @@ fn same_inode(left: &FileStat, right: &FileStat) -> bool {
     left.st_dev == right.st_dev && left.st_ino == right.st_ino
 }
 
-fn same_version(left: &FileStat, right: &FileStat) -> bool {
-    same_inode(left, right)
-        && left.st_ctime == right.st_ctime
-        && left.st_ctime_nsec == right.st_ctime_nsec
-}
-
-fn same_contents(left: &FileStat, right: &FileStat) -> bool {
-    same_inode(left, right)
-        && left.st_mtime == right.st_mtime
-        && left.st_mtime_nsec == right.st_mtime_nsec
-        && left.st_size == right.st_size
-        && left.st_mode == right.st_mode
-        && left.st_uid == right.st_uid
-        && left.st_gid == right.st_gid
-        && left.st_nlink == right.st_nlink
-}
-
-fn same_optional_version(left: Option<&FileStat>, right: Option<&FileStat>) -> bool {
-    match (left, right) {
-        (Some(left), Some(right)) => same_version(left, right),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 fn concurrent_edit() -> io::Error {
-    io::Error::other("identity file or its directory changed during editing")
+    io::Error::other("private file directory changed during publication")
 }

@@ -129,11 +129,6 @@ function __dotm_bundle_stdin
     end
 end
 
-function __dotm_config_identity_value
-    set -l words (commandline -opc)
-    __dotm_at config set "$words[4]"; and string match -q -- 'user_age_identities.*' "$words[4]"
-end
-
 function __dotm_repo_directories
     set -l current (commandline -cot)
     switch "$current"
@@ -196,11 +191,9 @@ complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __do
 
 complete -c dotm -n '__dotm_at config' -a set -d 'Set a local setting'
 complete -c dotm -n '__dotm_at config' -a unset -d 'Remove a local setting'
-complete -c dotm -n '__dotm_at config set; or __dotm_at config unset' -a 'host aur_user repo jobs age_identity host_age_identity'
+complete -c dotm -n '__dotm_at config set; or __dotm_at config unset' -a 'host aur_user repo jobs'
 complete -c dotm -n '__dotm_at config set host' -a '(__dotm_workspace_names hosts)'
 complete -c dotm -n '__dotm_at config set aur_user' -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")'
-complete -c dotm -n '__dotm_at config set; or __dotm_at config unset' -a '(__fish_complete_users | string replace -r "^" "user_age_identities.")'
-__dotm_path_operand '__dotm_at config set age_identity; or __dotm_at config set host_age_identity; or __dotm_config_identity_value'
 complete -c dotm -n '__dotm_at config set repo' -a '(__dotm_repo_directories)'
 
 complete -c dotm -n '__dotm_at env' -a exec -d 'Run a program'
@@ -216,11 +209,12 @@ complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_s
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --sudo' -l sudo -d 'Use elevated permissions on the source'
 
 complete -c dotm -n '__dotm_at key; or __dotm_at decrypt; or __dotm_at secret' -s h -l help -d 'Show help'
-complete -c dotm -n '__dotm_at key' -a init -d 'Generate an age identity'
-complete -c dotm -n '__dotm_at key' -a edit -d 'Edit an age identity'
-complete -c dotm -n '__dotm_at key' -a public -d 'Print age recipients'
-complete -c dotm -n '__dotm_options; and __dotm_action key init edit public; and not __dotm_seen --system -i --identity' -l system -d 'Use the system identity'
-__dotm_path_option '__dotm_options; and __dotm_action key init edit public; and not __dotm_seen --system -i --identity' '' -o i -l identity -d 'Use a specific identity file'
+complete -c dotm -n '__dotm_at key' -a init -d 'Initialize the workspace key pair'
+complete -c dotm -n '__dotm_at key' -a public -d 'Print the workspace public key'
+complete -c dotm -n '__dotm_at key' -a import -d 'Import a workspace private key'
+complete -c dotm -n '__dotm_at key' -a export -d 'Export an encrypted private key'
+complete -c dotm -n '__dotm_at key' -a rotate -d 'Rotate the key and re-encrypt all items'
+__dotm_path_operand '__dotm_action key import export; and not __dotm_seen positional; and __dotm_file_operand'
 
 __dotm_path_operand '__dotm_command decrypt; and not __dotm_seen positional option-value; and __dotm_file_operand'
 __dotm_path_option '__dotm_options; and __dotm_command decrypt; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'
@@ -228,12 +222,9 @@ __dotm_path_option '__dotm_options; and __dotm_command decrypt; and not __dotm_s
 
 complete -c dotm -n '__dotm_at secret' -a set -d 'Create or replace a secret'
 complete -c dotm -n '__dotm_at secret' -a edit -d 'Edit a secret'
-complete -c dotm -n '__dotm_at secret' -a rekey -d 'Re-encrypt a secret for its current recipients'
-complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; and not __dotm_seen -- --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
-complete -c dotm -n '__dotm_action secret set edit rekey; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
-complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; and not __dotm_seen -- --system --user' -l system -d 'Select a system secret'
-complete -c dotm -n '__dotm_options; and __dotm_action secret set edit rekey; and not __dotm_seen -- --system --user' -l user -x -d 'Select a user secret'
+complete -c dotm -n '__dotm_at secret' -a list -d 'List encrypted items'
+complete -c dotm -n '__dotm_at secret' -a remove -d 'Remove an encrypted item'
+complete -c dotm -n '__dotm_action secret set edit remove; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_workspace_names secrets)'
 __dotm_path_option '__dotm_options; and __dotm_action secret set; and not __dotm_seen -- --from-file' '' -l from-file -d 'Read plaintext from a file'
-__dotm_path_option '__dotm_options; and __dotm_action secret edit rekey; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'
 
 complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and __dotm_seen --bundle; and not __dotm_seen --strict-bundle bundle-stdin' -l strict-bundle -d 'Require the specified current bundle'

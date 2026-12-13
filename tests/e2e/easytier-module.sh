@@ -11,6 +11,7 @@ ssh_config=$1/current/ssh_config
 out=$(mktemp -d "$1/easytier-module.XXXXXXXX")
 printf 'Evidence directory %s\n' "$out"
 remote() { timeout 5m ssh -T -F "$ssh_config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 root_guest() {
     local guest=$1
     shift
@@ -40,25 +41,20 @@ for guest in a b; do
     record 0 "$guest-clean" root_guest "$guest" \
         'bash -ec "! pacman -Q easytier-core && test ! -e /etc/easytier/dotm.toml"'
     record 0 "$guest-snapshot" root_guest "$guest" 'pacman -Sy --noconfirm'
-    record 0 "$guest-age" root_guest "$guest" 'dotm key init -i /etc/dotm/age/keys.txt'
 done
 
 lan_b=$(remote a 'ssh -G lab 2>/dev/null' | awk '$1 == "hostname" {print $2}')
 [[ $lan_b =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
 record 0 a-host root_guest a 'dotm config set host client'
 record 0 b-host root_guest b 'dotm config set host lab'
-on_a 'mkdir -p hosts/client/keys hosts/lab/keys'
-on_a 'cat > hosts/client/keys/host.pub' < "$out/a-age.stdout"
-on_a 'cat > hosts/lab/keys/host.pub' < "$out/b-age.stdout"
+record 0 age-fixture seed_age_fixture "$workspace" a b
 
 on_a 'cat > hosts/client.rb' <<RUBY
-age_key
 use_module "network/easytier", network_name: "dotm-lab",
   network_key_secret: "easytier.lab", ipv4: "10.0.0.21/24",
   peers: "tcp://$lan_b:11040"
 RUBY
 on_a 'cat > lab-good.rb' <<RUBY
-age_key
 use_module "network/easytier", network_name: "dotm-lab",
   network_key_secret: "easytier.lab", ipv4: "10.0.0.22/24",
   listeners: ["tcp://$lan_b:11040", "udp://$lan_b:11041"], extra_config: "latency_first = FLAGS_VALUE"
@@ -68,10 +64,7 @@ write_lab() { on_a "sed s/FLAGS_VALUE/$1/ lab-good.rb > hosts/lab.rb"; }
 write_lab 1
 marker=private-easytier-acceptance-key
 key="$marker "'" ${ET_UNUSED} \backslash'
-for host in client lab; do
-    printf '%s\r\n' "$key" | record 0 "$host-secret" \
-        on_a "dotm secret set --host $host --system easytier.lab"
-done
+printf '%s\r\n' "$key" | record 0 shared-secret on_a 'dotm secret set easytier.lab'
 
 record 0 b-previous-config root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -168,11 +161,11 @@ cmp "$out/b-after-update.stdout" "$out/b-failed-update-preserved.stdout"
 record 0 a-to-b-after-rejection ping_mesh a 10.0.0.22
 
 write_lab true
-printf '\r\n' | record 0 lab-empty-secret on_a 'dotm secret set --host lab --system easytier.lab'
+printf '\r\n' | record 0 lab-empty-secret on_a 'dotm secret set easytier.lab'
 record 1 empty-key-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 b-empty-key-preserved root_guest b "$snapshot"
 cmp "$out/b-after-update.stdout" "$out/b-empty-key-preserved.stdout"
-printf '%s\r\n' "$key" | record 0 lab-reset-secret on_a 'dotm secret set --host lab --system easytier.lab'
+printf '%s\r\n' "$key" | record 0 lab-reset-secret on_a 'dotm secret set easytier.lab'
 
 on_a "sed -i 's/ipv4: \"10.0.0.21\/24\",/dhcp: true,/' hosts/client.rb"
 record 0 client-dhcp-apply on_a 'dotm apply --sudo --json'

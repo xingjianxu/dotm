@@ -1,6 +1,6 @@
 # `system/users` {#builtin-system-users}
 
-在同一处声明 Arch 主机的本地账号、附加组、登录 shell 和 linger。可用主机级 age 敏感项设置密码哈希。
+在同一处声明 Arch 主机的本地账号、附加组、登录 shell 和 linger。可用 age 敏感项设置密码哈希。
 
 <BuiltinMeta
   kind="Module"
@@ -33,7 +33,6 @@ use_module "system/users", users: {
 ```
 
 ```ruby [用 age 设置密码哈希]
-age_key
 
 use_module "system/users", users: {
   "alice" => { password_hash_secret: "alice.password_hash" }
@@ -62,7 +61,7 @@ use_module "system/users", users: {
 
 ### 用 age 录入密码哈希
 
-先在目标机准备主机密钥，并把公钥放到 `hosts/lab/keys/host.pub`。在主机入口写入上面的 age 示例，再从工作区运行参数参考中的哈希录入命令。之后运行预览，检查 `alice` 的密码是否列为待更新。[主机密钥与敏感项](../../../secrets.md)
+初始化工作区 age 密钥后，运行参数参考中的哈希录入命令，再写入上面的账号声明。运行预览，检查 `alice` 的密码是否列为待更新。[工作区密钥与敏感项](../../../secrets.md)
 
 ### 让多个 feature 管理账号，由主机裁决
 

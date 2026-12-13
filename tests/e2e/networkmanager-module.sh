@@ -18,6 +18,7 @@ service=NetworkManager.service
 printf 'Evidence directory %s\n' "$out"
 
 remote() { timeout 5m ssh -T -o BatchMode=yes -o ConnectTimeout=5 -F "$config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 root_b() { remote admin-b "sudo -n $1"; }
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-networkmanager.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
@@ -37,7 +38,6 @@ record() {
 write_config() {
     local active=$1 port_metered=$2 spare_entry=$3 retry_entry=$4
     on_a 'cat > hosts/lab.rb' <<RUBY
-age_key
 use_module "network/networkmanager", extra_config: "autoconnect-retries=2", connections: {
   first: {type: :ethernet, interface: "dnma", autoconnect: false, extra_config: "metered=$port_metered"},
   second: {type: :ethernet, interface: "dnmb", autoconnect: false},
@@ -129,7 +129,7 @@ cmp <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 grep -Eq '^3\.4\.[0-9]+$' "$out/a-version.stdout"
 
 record 0 b-setup root_b 'bash -s -- setup' < "$guest_fixture"
-grep '^age1' "$out/b-setup.stdout" | on_a 'mkdir -p hosts/lab/keys && cat > hosts/lab/keys/host.pub'
+record 0 age-fixture seed_age_fixture "$workspace" b
 record 0 b-management-before root_b 'bash -s -- management' < "$guest_fixture"
 
 on_a 'cat > hosts/lab.rb' <<RUBY
@@ -165,7 +165,7 @@ spare_entry='{type: :ethernet, interface: "dnmspare", autoconnect: false}'
 retry_entry='{type: :ethernet, interface: "dnmretry", autoconnect: false, activate: true,
   ipv4: {method: :manual, addresses: "10.201.70.2/24", never_default: true}, ipv6: {method: :disabled}}'
 write_config false 1 "$spare_entry" nil
-printf '%s\r\n' "$wifi_passphrase" | record 0 secret-set on_a 'dotm secret set --host lab --system arch-wifi'
+printf '%s\r\n' "$wifi_passphrase" | record 0 secret-set on_a 'dotm secret set arch-wifi'
 plan 0 initial-plan
 apply 0 initial-apply
 record 0 b-service root_b "bash -ec 'systemctl is-enabled $service && systemctl is-active $service &&
@@ -220,14 +220,14 @@ activation_action dependency-update lan first
 record 0 b-routes-after-activation root_b "bash '$fixture/guest.sh' check-lan"
 
 printf '%s\n[connection]\n' "$wifi_marker" | record 0 invalid-secret \
-    on_a 'dotm secret set --host lab --system arch-wifi'
+    on_a 'dotm secret set arch-wifi'
 record 0 b-before-invalid-secret root_b "$snapshot"
 apply 3 invalid-secret-apply
 grep -Fq 'nm_psk' "$out/invalid-secret-apply.stdout" "$out/invalid-secret-apply.stderr"
 record 0 b-after-invalid-secret root_b "$snapshot"
 cmp "$out/b-before-invalid-secret.stdout" "$out/b-after-invalid-secret.stdout"
 printf '%s\r\n' "$wifi_passphrase" | record 0 secret-restored \
-    on_a 'dotm secret set --host lab --system arch-wifi'
+    on_a 'dotm secret set arch-wifi'
 
 write_config true 2 "$spare_entry" "$retry_entry"
 apply 1 activation-fails

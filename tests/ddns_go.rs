@@ -43,7 +43,6 @@ fn rendered(declarations: &[Declaration]) -> String {
             FileFragment::Literal { bytes: literal } => bytes.extend_from_slice(literal),
             FileFragment::Secret { format, item, .. } => {
                 assert_eq!(serde_json::to_value(format).unwrap(), "json_string");
-                assert!(item.user.is_none());
                 bytes.extend_from_slice(&serde_json::to_vec(&item.name).unwrap());
             }
         }

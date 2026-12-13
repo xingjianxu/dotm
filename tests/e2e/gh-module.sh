@@ -12,6 +12,7 @@ out=$(mktemp -d "$1/gh-module.XXXXXXXX")
 printf 'Evidence directory %s\n' "$out"
 
 remote() { timeout 180 ssh -T -o BatchMode=yes -o ConnectTimeout=5 -F "$config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 record() {
     local expected=$1 label=$2 actual=0
     shift 2
@@ -53,16 +54,12 @@ printf '%s\n' '{"github.com":{"user":"old","oauth_token":"gh-fixture-retired","u
 GUEST
 done
 
-on_a 'mkdir -p hosts/lab/keys/users keys/admins && dotm key init > hosts/lab/keys/users/runner.pub'
-remote b 'dotm key init' | on_a 'cat > keys/admins/target-b.pub'
+record 0 age-fixture seed_age_fixture "$workspace" a b
 
 write_host() {
     local mode=$1
     on_a 'cat > hosts/lab.rb' <<'RUBY'
 default_user "runner"
-age_key user: "runner"
-age_recipient "gh.cloud", user: "runner", admin: "target-b"
-age_recipient "gh.server", user: "runner", admin: "target-b"
 RUBY
     if [[ $mode == withdrawn ]]; then
         return
@@ -81,7 +78,7 @@ RUBY
 RUBY
 }
 
-secret_set() { on_a "dotm secret set --host lab --user runner $1"; }
+secret_set() { on_a "dotm secret set $1"; }
 
 snapshot() {
     remote "$1" 'cd ~/.config/gh && stat -c "%a %U:%G %i %n" hosts.yml'
@@ -220,11 +217,10 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
     record 0 "$role-withdrawn" remote "admin-$role" 'sudo -n dotm apply --bundle - --json' < "$out/$role-withdrawn.frame"
+    record 0 "$role-decrypt-backup" restore_age_fixture "$role" runner .config/gh/hosts.yml
     record 0 "$role-restored-backup" remote "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
-test ! -e ~/.config/gh/hosts.yml
 test ! -e ~/.config/gh/config.yml
-dotm decrypt ~/.config/gh/hosts.yml.bak -o ~/.config/gh/hosts.yml
 test "$(stat -c '%a:%U' ~/.config/gh/hosts.yml)" = 600:runner
 pacman -Q github-cli
 GUEST

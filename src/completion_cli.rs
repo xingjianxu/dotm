@@ -7,6 +7,21 @@ use dotm::build::find_host_entry;
 use dotm::transport::ssh;
 
 pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
+    if matches!(arguments, [kind] if kind == "secrets") {
+        let Ok((workspace, _)) = crate::prepare_build(false) else {
+            return Ok(0);
+        };
+        let Ok(names) = dotm::secrets::workspace::list(&workspace) else {
+            return Ok(0);
+        };
+        let mut output = io::stdout().lock();
+        for name in names {
+            if !name.chars().any(char::is_control) {
+                writeln!(output, "{name}")?;
+            }
+        }
+        return Ok(0);
+    }
     let remote = match arguments {
         [kind] if kind == "hosts" => false,
         [kind] if kind == "ssh-hosts" => true,

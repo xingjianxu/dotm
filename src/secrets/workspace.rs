@@ -1,397 +1,277 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
 use age::armor::ArmoredReader;
 use serde::{Deserialize, Serialize};
 
 use crate::build::{
-    BuildError, BuildErrorKind, Evaluation, FileData, FileFragment, Inputs, SourceLocation,
-    missing, relative_path,
+    BuildError, BuildErrorKind, Evaluation, FileData, FileFragment, Inputs, missing,
 };
-use crate::bundle::sha256;
+use crate::bundle::{is_sha256, sha256};
+use crate::secrets::path_error;
 
+pub(super) mod transaction;
+pub(crate) use transaction::{recover, recovery_pending};
 mod write;
-pub use write::{SecretWrite, encrypt_into, write_secret, write_secret_then};
+pub use write::{SecretWrite, encrypt_into, list, lock, remove, write_secret, write_secret_then};
+pub(super) use write::{cancellable_lock, rotate_items};
+
+pub const PUBLIC_KEY: &str = "keys/dotm.pub";
+pub const METADATA: &str = "secrets/metadata.json";
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecretItem {
     pub name: String,
-    pub user: Option<String>,
 }
 
 impl SecretItem {
     pub fn valid(&self) -> bool {
-        valid_component(&self.name) && self.user.as_deref().is_none_or(valid_component)
+        valid_name(&self.name)
     }
 
     pub fn relative_path(&self) -> String {
-        let name = &self.name;
-        match &self.user {
-            Some(user) => format!("users/{user}/{name}.age"),
-            None => format!("host/{name}.age"),
-        }
-    }
-
-    fn rekey_command(&self, host: &str) -> String {
-        let scope = match &self.user {
-            Some(user) => format!("--user {}", quote(user)),
-            None => "--system".to_owned(),
-        };
-        let end_of_options = if self.name.starts_with('-') {
-            "-- "
-        } else {
-            ""
-        };
-        format!(
-            "dotm secret rekey --host {} {scope} {end_of_options}{}",
-            quote(host),
-            quote(&self.name)
-        )
+        format!("secrets/{}.age", self.name)
     }
 }
 
-fn valid_component(value: &str) -> bool {
+fn valid_name(value: &str) -> bool {
     !value.is_empty() && !matches!(value, "." | "..") && !value.contains(['/', '\0'])
 }
 
-fn quote(value: &str) -> String {
-    shlex::try_quote(value)
-        .expect("names contain no NUL")
-        .into_owned()
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct Authorizations {
-    host_key: Option<Key>,
-    user_keys: BTreeMap<String, Key>,
-    grants: Vec<Grant>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Key {
-    path: Option<String>,
-    value: Option<String>,
-    source: SourceLocation,
-}
-
-#[derive(Debug, Deserialize)]
-struct Grant {
-    item: SecretItem,
-    key: Key,
-}
-
 #[derive(Deserialize, Serialize)]
-struct MetadataEntry {
-    recipients: Vec<String>,
-    ciphertext_sha256: String,
+#[serde(deny_unknown_fields)]
+pub(super) struct Metadata {
+    public_key_sha256: String,
+    items: BTreeMap<String, String>,
 }
 
-type Metadata = BTreeMap<String, MetadataEntry>;
+impl Metadata {
+    pub(super) fn new(recipient: &str) -> Self {
+        Self {
+            public_key_sha256: sha256(recipient.as_bytes()),
+            items: BTreeMap::new(),
+        }
+    }
 
-pub(crate) struct ResolvedSecret {
-    pub bytes: Vec<u8>,
-    pub recipients: Vec<String>,
-}
+    pub(super) fn load(workspace: &Path, recipient: &str) -> io::Result<Self> {
+        Self::decode(read_optional(workspace, METADATA)?.as_deref(), recipient)
+    }
 
-type ResolvingError = (BuildErrorKind, String);
-
-/// Check explicitly declared keys and resolve ciphertext referenced by emitted file candidates.
-pub(crate) fn resolve(
-    workspace: &Path,
-    evaluation: &mut Evaluation,
-) -> Result<BTreeMap<SecretItem, ResolvedSecret>, BuildError> {
-    let mut references = BTreeMap::new();
-    for declaration in &evaluation.declarations {
-        if let Some(FileData::Sensitive { fragments }) =
-            declaration.content.as_ref().map(|content| &content.data)
+    fn decode(bytes: Option<&[u8]>, recipient: &str) -> io::Result<Self> {
+        let Some(bytes) = bytes else {
+            return Ok(Self::new(recipient));
+        };
+        let metadata: Self = serde_json::from_slice(bytes)
+            .map_err(|_| io::Error::other("invalid secrets/metadata.json"))?;
+        if metadata.public_key_sha256 != sha256(recipient.as_bytes()) {
+            return Err(io::Error::other(
+                "workspace public key does not match secrets/metadata.json",
+            ));
+        }
+        if metadata
+            .items
+            .iter()
+            .any(|(name, digest)| !valid_name(name) || !is_sha256(digest))
         {
-            for fragment in fragments {
-                if let FileFragment::Secret { item, source, .. } = fragment {
-                    references.entry(item).or_insert(source);
-                }
-            }
+            return Err(io::Error::other(
+                "invalid item name or digest in secrets/metadata.json",
+            ));
         }
+        Ok(metadata)
     }
-    let mut snapshot = Snapshot {
-        workspace,
-        inputs: &mut evaluation.inputs,
-        files: BTreeMap::new(),
-    };
-    let host = &evaluation.host;
-    let directory = format!("hosts/{host}/secrets");
-    let metadata_path = format!("{directory}/metadata.json");
-    let metadata = if references.is_empty() {
-        Ok(Metadata::new())
-    } else {
-        snapshot
-            .read(&metadata_path)
-            .and_then(|bytes| read_metadata(bytes, &metadata_path))
-    };
-    let mut resolved = BTreeMap::new();
-    let mut diagnostics = Vec::new();
-    let mut worst = BuildErrorKind::Ruby;
-    for (item, source) in references {
-        let path = format!("{directory}/{}", item.relative_path());
-        let result = snapshot.resolve_item(item, &evaluation.authorizations, &metadata, &path);
-        match result {
-            Ok(ciphertext) => {
-                resolved.insert(item.clone(), ciphertext);
-            }
-            Err((kind, message)) => {
-                if kind == BuildErrorKind::SecretAuthorization {
-                    worst = kind;
-                }
-                let user = &item.user;
-                let rekey = if kind == BuildErrorKind::SecretAuthorization {
-                    format!(
-                        "; run `{}` with an identity that can decrypt it",
-                        item.rekey_command(host)
-                    )
-                } else {
-                    String::new()
-                };
-                diagnostics.push(format!(
-                    "secret {path:?} (target user {user:?}, {}:{}): {message}{rekey}",
-                    source.path, source.line
-                ));
-            }
+
+    pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
+    fn verify(&self, item: &SecretItem, bytes: &[u8], recipient: &str) -> io::Result<()> {
+        if !self
+            .items
+            .get(&item.name)
+            .is_some_and(|digest| *digest == sha256(bytes))
+        {
+            return Err(io::Error::other(
+                "ciphertext does not match secrets/metadata.json",
+            ));
         }
+        verify_ciphertext(bytes, recipient)
     }
-    // Keys of unused entries still belong to this host's declarations and
-    // their absence or modification must invalidate the workspace snapshot.
-    let keys = evaluation
-        .authorizations
-        .host_key
-        .iter()
-        .chain(evaluation.authorizations.user_keys.values())
-        .chain(
-            evaluation
-                .authorizations
-                .grants
-                .iter()
-                .map(|grant| &grant.key),
-        );
-    for key in keys {
-        if let Err(error) = snapshot.public_key(key) {
-            worst = BuildErrorKind::SecretAuthorization;
-            diagnostics.push(error.to_string());
-        }
-    }
-    if diagnostics.is_empty() {
-        Ok(resolved)
-    } else {
-        Err(BuildError::with_diagnostic(
-            worst,
-            host.clone(),
-            diagnostics.join("\n"),
-            std::mem::take(&mut evaluation.logs),
-        ))
-    }
-}
 
-/// Resolve and fingerprint the authorization used before asking the source to encrypt.
-pub fn authorized_recipients(
-    workspace: &Path,
-    evaluation: &mut Evaluation,
-    item: &SecretItem,
-) -> io::Result<Vec<String>> {
-    Snapshot {
-        workspace,
-        inputs: &mut evaluation.inputs,
-        files: BTreeMap::new(),
-    }
-    .recipients(item, &evaluation.authorizations)
-}
-
-struct Snapshot<'a> {
-    workspace: &'a Path,
-    inputs: &'a mut Inputs,
-    files: BTreeMap<String, Option<Vec<u8>>>,
-}
-
-impl Snapshot<'_> {
-    fn read(&mut self, path: &str) -> io::Result<Option<&[u8]>> {
-        use std::collections::btree_map::Entry;
-        let bytes = match self.files.entry(path.to_owned()) {
-            Entry::Occupied(known) => known.into_mut(),
-            Entry::Vacant(slot) => {
-                let loaded = read_optional(self.workspace, path)?;
-                if let Some(bytes) = &loaded {
-                    let digest = sha256(bytes);
-                    if let Some(previous) = self.inputs.read_files.get(path) {
-                        if *previous != digest {
-                            return Err(io::Error::other(format!(
-                                "{path:?} changed during evaluation; retry"
-                            )));
-                        }
-                    } else {
-                        self.inputs.read_files.insert(path.to_owned(), digest);
+    pub(super) fn checked_items(&self, workspace: &Path) -> io::Result<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
+        let path = workspace.join("secrets");
+        match directory(&path) {
+            Ok(_) => {
+                for entry in fs::read_dir(path)? {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    let Some(bytes) = name.as_encoded_bytes().strip_suffix(b".age") else {
+                        continue;
+                    };
+                    let name = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+                    if !valid_name(name) || !entry.file_type()?.is_file() {
+                        return Err(io::Error::other("invalid ciphertext entry in secrets/"));
                     }
-                } else {
-                    self.inputs.missing_paths.push(path.to_owned());
+                    names.insert(name.to_owned());
                 }
-                slot.insert(loaded)
             }
-        };
-        Ok(bytes.as_deref())
-    }
-
-    fn resolve_item(
-        &mut self,
-        item: &SecretItem,
-        authorizations: &Authorizations,
-        metadata: &io::Result<Metadata>,
-        path: &str,
-    ) -> Result<ResolvedSecret, ResolvingError> {
-        if !item.valid() {
-            return Err((
-                BuildErrorKind::Ruby,
-                "invalid secret name or user".to_owned(),
+            Err(error) if missing(&error) => {}
+            Err(error) => return Err(error),
+        }
+        if !names.iter().eq(self.items.keys()) {
+            return Err(io::Error::other(
+                "ciphertext entries do not match secrets/metadata.json",
             ));
         }
-        let auth_error =
-            |error: io::Error| (BuildErrorKind::SecretAuthorization, error.to_string());
-        let recipients = self.recipients(item, authorizations).map_err(auth_error)?;
-        let bytes = self
-            .read(path)
-            .map_err(|error| (BuildErrorKind::Ruby, error.to_string()))?
-            .ok_or_else(|| {
-                (
-                    BuildErrorKind::Ruby,
-                    "referenced ciphertext is missing".to_owned(),
-                )
-            })?;
-        let entries = metadata
-            .as_ref()
-            .map_err(|error| (BuildErrorKind::SecretAuthorization, error.to_string()))?;
-        let entry = entries.get(&item.relative_path()).ok_or_else(|| {
-            (
-                BuildErrorKind::SecretAuthorization,
-                "entry missing from secrets/metadata.json".to_owned(),
-            )
-        })?;
-        if entry.recipients != recipients {
-            return Err((
-                BuildErrorKind::SecretAuthorization,
-                "current recipients differ from secrets/metadata.json".to_owned(),
-            ));
-        }
-        if entry.ciphertext_sha256 != sha256(bytes) {
-            return Err((
-                BuildErrorKind::SecretAuthorization,
-                "ciphertext does not match secrets/metadata.json".to_owned(),
-            ));
-        }
-        verify_ciphertext(bytes).map_err(auth_error)?;
-        Ok(ResolvedSecret {
-            bytes: bytes.to_vec(),
-            recipients,
-        })
-    }
-
-    fn recipients(
-        &mut self,
-        item: &SecretItem,
-        authorizations: &Authorizations,
-    ) -> io::Result<Vec<String>> {
-        let primary = item
-            .user
-            .as_ref()
-            .and_then(|user| authorizations.user_keys.get(user))
-            .or(authorizations.host_key.as_ref())
-            .ok_or_else(|| io::Error::other("declare age_key in the selected host entry"))?;
-        let mut recipients = BTreeSet::from([self.public_key(primary)?]);
-        for grant in &authorizations.grants {
-            if grant.item == *item {
-                recipients.insert(self.public_key(&grant.key)?);
-            }
-        }
-        let recipients: Vec<_> = recipients.into_iter().collect();
-        validate_recipients(&recipients)?;
-        Ok(recipients)
-    }
-
-    fn public_key(&mut self, declaration: &Key) -> io::Result<String> {
-        let mut read = || -> io::Result<String> {
-            if let Some(value) = declaration.value.as_ref() {
-                return Ok(parse_recipient(value.trim())?.to_string());
-            }
-            let path = declaration
-                .path
-                .as_deref()
-                .ok_or_else(|| io::Error::other("missing age public key or path"))?;
-            let bytes = self
-                .read(path)?
-                .ok_or_else(|| io::Error::other("missing public key file"))
-                .map_err(|error| super::path_error(Path::new(path), error))?;
-            let invalid_file =
-                || io::Error::other(format!("{path:?}: expected one native age public key"));
-            let mut lines = std::str::from_utf8(bytes)
-                .map_err(|_| invalid_file())?
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty() && !line.starts_with('#'));
-            let value = lines.next().ok_or_else(invalid_file)?;
-            if lines.next().is_some() {
-                return Err(invalid_file());
-            }
-            Ok(parse_recipient(value)
-                .map_err(|_| invalid_file())?
-                .to_string())
-        };
-        read().map_err(|error| {
-            io::Error::other(format!(
-                "{}:{}: {error}",
-                declaration.source.path, declaration.source.line
-            ))
-        })
+        Ok(names)
     }
 }
 
-fn read_optional(workspace: &Path, path: &str) -> io::Result<Option<Vec<u8>>> {
-    if !relative_path(path) {
-        return Err(io::Error::other(format!(
-            "{path:?} is not a workspace-relative path"
-        )));
+pub(super) fn directory(path: &Path) -> io::Result<fs::File> {
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::Error::other("expected a real directory"));
     }
+    fs::File::open(path)
+}
+
+pub(super) fn read_optional(workspace: &Path, path: &str) -> io::Result<Option<Vec<u8>>> {
     let absolute = workspace.join(path);
-    match fs::symlink_metadata(&absolute) {
-        Err(error) if missing(&error) => return Ok(None),
-        Err(error) => return Err(super::path_error(Path::new(path), error)),
-        Ok(_) => {}
-    }
-    let bytes = (|| {
-        if !fs::metadata(&absolute)?.is_file() {
+    let read = || {
+        directory(absolute.parent().expect("workspace data has a parent"))?;
+        if !fs::symlink_metadata(&absolute)?.is_file() {
             return Err(io::Error::other("expected a regular file"));
         }
         fs::read(&absolute)
-    })()
-    .map_err(|error| super::path_error(Path::new(path), error))?;
-    Ok(Some(bytes))
+    };
+    match read() {
+        Err(error) if missing(&error) => Ok(None),
+        Err(error) => Err(super::path_error(Path::new(path), error)),
+        Ok(bytes) => Ok(Some(bytes)),
+    }
 }
 
-fn read_metadata(bytes: Option<&[u8]>, path: &str) -> io::Result<Metadata> {
-    bytes.map_or_else(
-        || Ok(Metadata::new()),
-        |bytes| {
-            serde_json::from_slice(bytes).map_err(|error| {
-                io::Error::other(format!(
-                    "invalid {path:?} at line {}, column {}",
-                    error.line(),
-                    error.column()
-                ))
-            })
-        },
-    )
+fn record_read(workspace: &Path, path: &str, inputs: &mut Inputs) -> io::Result<Option<Vec<u8>>> {
+    let bytes = read_optional(workspace, path)?;
+    if let Some(bytes) = &bytes {
+        let digest = sha256(bytes);
+        if inputs
+            .read_files
+            .get(path)
+            .is_some_and(|previous| *previous != digest)
+            || inputs.missing_paths.iter().any(|previous| previous == path)
+        {
+            return Err(io::Error::other(format!(
+                "{path:?} changed during evaluation; retry"
+            )));
+        }
+        inputs.read_files.insert(path.to_owned(), digest);
+    } else if inputs.read_files.contains_key(path) {
+        return Err(io::Error::other(format!(
+            "{path:?} changed during evaluation; retry"
+        )));
+    } else {
+        inputs.missing_paths.push(path.to_owned());
+    }
+    Ok(bytes)
+}
+
+pub(crate) struct ResolvedSecrets {
+    pub recipient: Option<String>,
+    pub items: BTreeMap<SecretItem, Vec<u8>>,
+}
+
+pub(crate) fn resolve(
+    workspace: &Path,
+    evaluation: &mut Evaluation,
+) -> Result<ResolvedSecrets, BuildError> {
+    let resolve = |inputs: &mut Inputs| {
+        let public = record_read(workspace, PUBLIC_KEY, inputs)?;
+        let metadata = record_read(workspace, METADATA, inputs)?;
+        let recipient = public
+            .as_deref()
+            .map(parse_workspace_public_key)
+            .transpose()?;
+        let metadata = match &recipient {
+            Some(recipient) => Some(Metadata::decode(metadata.as_deref(), recipient)?),
+            None if metadata.is_some() => return Err(io::Error::other("missing keys/dotm.pub")),
+            None => None,
+        };
+        let mut items = BTreeMap::new();
+        for declaration in &evaluation.declarations {
+            let Some(FileData::Sensitive { fragments }) =
+                declaration.content.as_ref().map(|content| &content.data)
+            else {
+                continue;
+            };
+            for fragment in fragments {
+                let FileFragment::Secret { item, source, .. } = fragment else {
+                    continue;
+                };
+                if items.contains_key(item) {
+                    continue;
+                }
+                let path = item.relative_path();
+                let bytes = (|| {
+                    if !item.valid() {
+                        return Err(io::Error::other("invalid secret name"));
+                    }
+                    let recipient = recipient
+                        .as_deref()
+                        .ok_or_else(|| io::Error::other("missing keys/dotm.pub"))?;
+                    let bytes = record_read(workspace, &path, inputs)?
+                        .ok_or_else(|| io::Error::other("referenced ciphertext is missing"))?;
+                    metadata
+                        .as_ref()
+                        .expect("recipient has metadata")
+                        .verify(item, &bytes, recipient)?;
+                    Ok(bytes)
+                })()
+                .map_err(|error| {
+                    io::Error::other(format!(
+                        "secret {path:?} ({}:{}): {error}",
+                        source.path, source.line
+                    ))
+                })?;
+                items.insert(item.clone(), bytes);
+            }
+        }
+        Ok(ResolvedSecrets { recipient, items })
+    };
+    resolve(&mut evaluation.inputs).map_err(|error| {
+        BuildError::with_diagnostic(
+            BuildErrorKind::SecretAuthorization,
+            evaluation.host.clone(),
+            error.to_string(),
+            std::mem::take(&mut evaluation.logs),
+        )
+    })
+}
+
+pub(super) fn optional_public(workspace: &Path) -> io::Result<Option<String>> {
+    read_optional(workspace, PUBLIC_KEY)?
+        .as_deref()
+        .map(parse_workspace_public_key)
+        .transpose()
+}
+
+fn parse_workspace_public_key(bytes: &[u8]) -> io::Result<String> {
+    parse_public_key(bytes).map_err(|error| path_error(Path::new(PUBLIC_KEY), error))
+}
+
+pub fn public_key(workspace: &Path) -> io::Result<String> {
+    optional_public(workspace)?
+        .ok_or_else(|| io::Error::other("missing keys/dotm.pub; run dotm key init or import"))
 }
 
 enum NativeRecipient {
-    #[allow(deprecated)] // Existing dotm identities use the classic age format.
+    #[allow(deprecated)]
     Classic(age::x25519::Recipient),
     PostQuantum(age::pq::Recipient),
-    TaggedPostQuantum(age::tagpq::Recipient),
 }
 
 impl NativeRecipient {
@@ -399,7 +279,13 @@ impl NativeRecipient {
         match self {
             Self::Classic(recipient) => recipient,
             Self::PostQuantum(recipient) => recipient,
-            Self::TaggedPostQuantum(recipient) => recipient,
+        }
+    }
+
+    fn stanza_tag(&self) -> &'static str {
+        match self {
+            Self::Classic(_) => "X25519",
+            Self::PostQuantum(_) => "mlkem768x25519",
         }
     }
 }
@@ -409,7 +295,6 @@ impl std::fmt::Display for NativeRecipient {
         match self {
             Self::Classic(recipient) => recipient.fmt(formatter),
             Self::PostQuantum(recipient) => recipient.fmt(formatter),
-            Self::TaggedPostQuantum(recipient) => recipient.fmt(formatter),
         }
     }
 }
@@ -419,56 +304,73 @@ fn parse_recipient(value: &str) -> io::Result<NativeRecipient> {
         Ok(NativeRecipient::Classic(recipient))
     } else if let Ok(recipient) = value.parse() {
         Ok(NativeRecipient::PostQuantum(recipient))
-    } else if let Ok(recipient) = value.parse() {
-        Ok(NativeRecipient::TaggedPostQuantum(recipient))
     } else {
-        Err(io::Error::other("expected a native age public key"))
+        Err(io::Error::other("expected one native age public key"))
     }
 }
 
-fn parse_recipients(values: &[String]) -> io::Result<Vec<NativeRecipient>> {
-    if values.is_empty() || !values.windows(2).all(|pair| pair[0] < pair[1]) {
-        return Err(io::Error::other(
-            "age recipients must be nonempty, sorted and unique",
-        ));
+pub(super) fn parse_public_key(bytes: &[u8]) -> io::Result<String> {
+    let invalid = || io::Error::other("expected exactly one native age public key");
+    let mut lines = std::str::from_utf8(bytes)
+        .map_err(|_| invalid())?
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let value = lines.next().ok_or_else(invalid)?;
+    if lines.next().is_some() {
+        return Err(invalid());
     }
-    let mut recipients = Vec::with_capacity(values.len());
-    for value in values {
-        let recipient = parse_recipient(value)?;
-        if recipient.to_string() != *value {
-            return Err(io::Error::other("expected canonical age public keys"));
+    Ok(parse_recipient(value)?.to_string())
+}
+
+fn canonical_recipient(value: &str) -> io::Result<NativeRecipient> {
+    let recipient = parse_recipient(value)?;
+    if recipient.to_string() != value {
+        return Err(io::Error::other("expected a canonical age public key"));
+    }
+    Ok(recipient)
+}
+
+pub(crate) fn validate_recipient(value: &str) -> io::Result<()> {
+    canonical_recipient(value).map(|_| ())
+}
+
+pub(crate) fn verify_ciphertext(bytes: &[u8], recipient: &str) -> io::Result<()> {
+    let expected = canonical_recipient(recipient)?.stanza_tag();
+    let invalid = || io::Error::other("invalid age ciphertext");
+    age::Decryptor::new_buffered(ArmoredReader::new(bytes)).map_err(|_| invalid())?;
+    let mut lines = BufReader::new(ArmoredReader::new(bytes)).lines();
+    if lines.next().transpose()?.as_deref() != Some("age-encryption.org/v1") {
+        return Err(invalid());
+    }
+    // The age header parser verifies stanza syntax. Count the actual recipient
+    // stanzas here, permitting age's deliberately meaningless grease stanzas.
+    let mut count = 0;
+    for line in lines {
+        let line = line?;
+        if line.starts_with("--- ") {
+            if count == 1 {
+                return Ok(());
+            }
+            break;
         }
-        if recipients.first().is_some_and(|first| {
-            matches!(first, NativeRecipient::Classic(_))
-                != matches!(recipient, NativeRecipient::Classic(_))
-        }) {
-            return Err(io::Error::other(
-                "incompatible age recipients: classic X25519 and native post-quantum keys cannot encrypt one file; use keys of the same type",
-            ));
+        if let Some(tag) = line
+            .strip_prefix("-> ")
+            .and_then(|fields| fields.split(' ').next())
+        {
+            if tag == expected {
+                count += 1;
+            } else if !tag.ends_with("-grease") {
+                break;
+            }
         }
-        recipients.push(recipient);
     }
-    Ok(recipients)
+    Err(io::Error::other(
+        "ciphertext requires exactly one matching type of native age recipient",
+    ))
 }
 
-pub(crate) fn validate_recipients(values: &[String]) -> io::Result<()> {
-    parse_recipients(values).map(|_| ())
-}
-
-pub(crate) fn verify_ciphertext(bytes: &[u8]) -> io::Result<()> {
-    let decryptor = age::Decryptor::new_buffered(ArmoredReader::new(bytes))
-        .map_err(|_| io::Error::other("invalid age ciphertext"))?;
-    if decryptor.is_scrypt() {
-        return Err(io::Error::other(
-            "expected age ciphertext encrypted to public keys",
-        ));
-    }
-    Ok(())
-}
-
-/// Create an encryptor for one ordered set of native age public recipients.
-pub fn encryptor(recipients: &[String]) -> io::Result<age::Encryptor> {
-    let parsed = parse_recipients(recipients)?;
-    age::Encryptor::with_recipients(parsed.iter().map(NativeRecipient::as_age))
-        .map_err(io::Error::other)
+pub fn encryptor(recipient: &str) -> io::Result<age::Encryptor> {
+    let parsed = canonical_recipient(recipient)?;
+    age::Encryptor::with_recipients(std::iter::once(parsed.as_age())).map_err(io::Error::other)
 }

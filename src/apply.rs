@@ -19,7 +19,7 @@ pub struct PreparedApply<'a> {
     pub will_bind: bool,
     bundle: &'a VerifiedBundle,
     state: &'a StatePaths,
-    machine: config::MachineSettings,
+    key: target::sensitive::TargetKey,
     lock: Option<ApplyLock>,
     action_executable: Option<PathBuf>,
 }
@@ -62,6 +62,38 @@ pub fn prepare_with_decisions<'a>(
     state: &'a StatePaths,
     machine_path: &Path,
     decisions: Option<&Decisions>,
+) -> Result<PreparedApply<'a>, PreflightError> {
+    prepare_with_key(
+        bundle,
+        state,
+        machine_path,
+        decisions,
+        target::sensitive::TargetKey::default(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn prepare_with_identity<'a>(
+    bundle: &'a VerifiedBundle,
+    state: &'a StatePaths,
+    machine_path: &Path,
+    path: &Path,
+) -> Result<PreparedApply<'a>, PreflightError> {
+    prepare_with_key(
+        bundle,
+        state,
+        machine_path,
+        None,
+        target::sensitive::TargetKey::from_path(path),
+    )
+}
+
+fn prepare_with_key<'a>(
+    bundle: &'a VerifiedBundle,
+    state: &'a StatePaths,
+    machine_path: &Path,
+    decisions: Option<&Decisions>,
+    key: target::sensitive::TargetKey,
 ) -> Result<PreparedApply<'a>, PreflightError> {
     if decisions.is_some_and(|decisions| decisions.bundle_sha256() != bundle.sha256()) {
         return Err(PreflightError {
@@ -120,7 +152,7 @@ pub fn prepare_with_decisions<'a>(
         managed = state.read_managed_snapshot();
     }
     let managed_known = managed.is_ok();
-    let mut plan = target::plan_with_snapshot(bundle, &machine, managed.as_ref().ok());
+    let mut plan = target::plan_with_snapshot_and_key(bundle, managed.as_ref().ok(), &key);
     target::packages::plan(bundle, &machine, &mut plan, true);
     if plan.packages.is_empty() {
         target::accounts::validate_groups(&mut plan);
@@ -183,7 +215,7 @@ pub fn prepare_with_decisions<'a>(
         will_bind,
         bundle,
         state,
-        machine,
+        key,
         lock,
         action_executable: None,
     })
@@ -334,7 +366,7 @@ impl PreparedApply<'_> {
                 .read_managed_snapshot()
                 .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
             let mut refreshed =
-                target::plan_with_snapshot(self.bundle, &self.machine, Some(&managed));
+                target::plan_with_snapshot_and_key(self.bundle, Some(&managed), &self.key);
             if let Some(issue) = refreshed
                 .errors
                 .pop()
@@ -520,7 +552,7 @@ impl PreparedApply<'_> {
                 .or_insert(ResourceResult::Failed);
             if let target::DesiredKind::Sensitive(contents) = &resource.desired.kind {
                 store
-                    .protect_sensitive(&resource.desired.path, &contents.backup_recipients)
+                    .protect_sensitive(&resource.desired.path, &contents.backup_recipient)
                     .map_err(|error| {
                         record_failure(
                             store,

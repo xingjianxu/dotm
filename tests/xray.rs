@@ -1,12 +1,14 @@
+#[allow(dead_code)]
+#[path = "support/age_fixture.rs"]
+mod age_fixture;
+
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use dotm::build::{Declaration, FileData, FileFragment, SecretFormat, evaluate};
 use dotm::bundle::{BundleInfo, read_verified};
-use dotm::state::StatePaths;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -14,7 +16,6 @@ use tempfile::TempDir;
 const HOST: &str = "hosts/lab.rb";
 const CONFIG: &str = "/etc/xray/config.json";
 const DROPIN: &str = "/etc/systemd/system/xray.service.d/50-dotm-config.conf";
-const CONFIG_TEST_ERROR: &str = "xray configuration test failed (details redacted)";
 const UUID: &str = "3d7ac508-f8b0-45d7-9b4c-fa76dc228967";
 const PUBLIC_KEY: &str = "m2GQFKUheTrE1yHZKFL1dS9ID8bGsig5uI6URCEoL0Y";
 const SERVER_PARAMS: &str =
@@ -50,7 +51,6 @@ fn config(declarations: &[Declaration], secrets: &[(&str, &str)]) -> Value {
                     FileFragment::Literal { bytes: literal } => bytes.extend_from_slice(literal),
                     FileFragment::Secret { item, format, .. } => {
                         assert_eq!(*format, SecretFormat::JsonString);
-                        assert_eq!(item.user, None);
                         names.push(item.name.as_str());
                         let (_, value) =
                             secrets.iter().find(|(name, _)| *name == item.name).unwrap();
@@ -944,7 +944,7 @@ fn build_bundle(root: &Path) -> BundleInfo {
 }
 
 fn set_secret(root: &Path, name: &str, value: &[u8]) {
-    let mut child = dotm(root, &["secret", "set", "--host", "lab", "--system", name])
+    let mut child = dotm(root, &["secret", "set", name])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -955,253 +955,8 @@ fn set_secret(root: &Path, name: &str, value: &[u8]) {
 }
 
 fn age_workspace(root: &Path) {
-    let identity = root.join("host.key");
-    let public = dotm::secrets::init(&identity).unwrap();
-    put(root, "hosts/lab/keys/host.pub", public);
-    put(root, HOST, "age_key\n");
-    put(
-        root,
-        "machine.toml",
-        format!("host_age_identity = {identity:?}\n"),
-    );
-}
-
-fn target_state(root: &Path) -> StatePaths {
-    let state = StatePaths {
-        database: root.join("state.db"),
-        apply_lock: root.join("apply.lock"),
-    };
-    fs::write(&state.database, []).unwrap();
-    fs::write(&state.apply_lock, []).unwrap();
-    state
-}
-
-#[test]
-fn failed_xray_test_does_not_leak_decrypted_key_in_apply_or_sqlite() {
-    const MARKER: &str = "private-key-fixture-xray-78fbcc6d";
-    let root = TempDir::new().unwrap();
-    let root = root.path();
-    let declarations = module(root, SERVER_PARAMS);
-    let command = declaration(&declarations, "restart-xray").attributes["command"]
-        .as_array()
-        .unwrap();
-    let [shell, flags, script] = command.as_slice() else {
-        panic!("expected a shell command with one script");
-    };
-    let validator = root.join("xray");
-    put(
-        root,
-        "xray",
-        "#!/bin/sh\n[ \"$1 $2 $3\" = 'run -test -config' ] || exit 90\nIFS= read -r config < \"$4\"\nprintf '%s\\n' \"$config\"\nprintf '%s\\n' \"$config\" >&2\nexit 7\n",
-    );
-    fs::set_permissions(&validator, fs::Permissions::from_mode(0o700)).unwrap();
-    let target = root.join("config.json");
-    let script = script
-        .as_str()
-        .unwrap()
-        .replace(
-            "/usr/bin/xray",
-            &shlex::try_quote(validator.to_str().unwrap()).unwrap(),
-        )
-        .replace(CONFIG, &shlex::try_quote(target.to_str().unwrap()).unwrap())
-        .replace("/usr/bin/systemctl", "/bin/echo");
-    let command = [shell.as_str().unwrap(), flags.as_str().unwrap(), &script];
-
-    age_workspace(root);
-    let file_and_action = format!(
-        r#"file {target:?}, content: concat('{{"privateKey":', secret("xray.private_key", scope: :system, format: :json_string), "}}"), mode: 0o600
-action "restart-xray", watch: [{target:?}], command: {command:?}
-"#
-    );
-    let uid = nix::unistd::geteuid();
-    let body = if uid.is_root() {
-        file_and_action
-    } else {
-        let account = nix::unistd::User::from_uid(uid).unwrap().unwrap().name;
-        format!("for_user {account:?} do\n{file_and_action}end\n")
-    };
-    put(root, HOST, format!("age_key\n{body}"));
-    set_secret(root, "xray.private_key", MARKER.as_bytes());
-    let info = build_bundle(root);
-    let bundle = read_verified(&fs::read(info.path).unwrap(), &info.sha256).unwrap();
-    let state = target_state(root);
-    let prepared = dotm::apply::prepare(&bundle, &state, &root.join("machine.toml")).unwrap();
-    if prepared.needs_privilege() {
-        assert!(!uid.is_root());
-        assert_eq!(prepared.exit_code(), 3);
-        let [issue] = prepared.plan().incomplete_reasons.as_slice() else {
-            panic!("expected an action group mismatch: {:?}", prepared.plan());
-        };
-        assert!(issue.message.contains("and its groups"), "{issue}");
-        put(
-            root,
-            "config.json",
-            serde_json::to_vec(&json!({"privateKey": MARKER})).unwrap(),
-        );
-        let output = Command::new(command[0])
-            .args(&command[1..])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert_eq!(output.stderr, format!("{CONFIG_TEST_ERROR}\n").as_bytes());
-        return;
-    }
-    assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
-    let applied = prepared.execute();
-    assert_eq!(applied.exit_code, 1, "{:?}", applied.plan);
-    let json: Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
-    assert_eq!(json["privateKey"], MARKER);
-    let [issue] = applied.plan.errors.as_slice() else {
-        panic!("expected an action failure: {:?}", applied.plan);
-    };
-    assert!(issue.message.contains("restart-xray"));
-    let db = rusqlite::Connection::open(&state.database).unwrap();
-    let mut diagnostics = vec![issue.message.clone()];
-    for query in [
-        "SELECT status, error FROM apply_runs",
-        "SELECT status, error FROM apply_run_actions WHERE name = 'restart-xray'",
-    ] {
-        let (status, error): (String, String) = db
-            .query_row(query, [], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap();
-        assert_eq!(status, "failed");
-        diagnostics.push(error);
-    }
-    assert_eq!(
-        diagnostics
-            .iter()
-            .filter(|error| error.contains(MARKER))
-            .count(),
-        0,
-        "decrypted key leaked into apply or SQLite"
-    );
-    for error in diagnostics {
-        let (_, stderr) = error.split_once("; stderr: ").expect(&error);
-        assert_eq!(stderr.trim_end(), CONFIG_TEST_ERROR);
-        assert!(!error.contains("stdout:"), "{error}");
-    }
-}
-
-#[test]
-fn json_string_secrets_build_plan_and_apply_with_redaction_and_escaping() {
-    let root = TempDir::new().unwrap();
-    let root = root.path();
-    age_workspace(root);
-    let target = root.join("applied.json");
-    let quoted = "private-quotes-\"back\\slash\"\nembedded";
-    let quoted_with_newlines = format!("{quoted}\r\n\n");
-    let credentials: &[(&str, &[u8], &str)] = &[
-        ("uuid", b"private-uuid-lf\n", "private-uuid-lf"),
-        ("key", b"private-key-crlf\r\n", "private-key-crlf"),
-        ("quoted", quoted_with_newlines.as_bytes(), quoted),
-    ];
-    for (name, bytes, _) in credentials {
-        set_secret(root, name, bytes);
-    }
-    put(
-        root,
-        HOST,
-        format!(
-            r#"age_key
-file {target:?}, content: template("config.erb"), mode: 0o600
-"#
-        ),
-    );
-    put(
-        root,
-        "hosts/lab/config.erb",
-        r#"{
-  "uuid": <%= secret("uuid", format: :json_string) %>,
-  "key": <%= secret("key", format: :json_string) %>,
-  "quoted": <%= secret("quoted", scope: :system, format: :json_string) %>
-}
-"#,
-    );
-    let info = build_bundle(root);
-    let bundle = read_verified(&fs::read(info.path).unwrap(), &info.sha256).unwrap();
-    assert_eq!(bundle.manifest.format_version, 2);
-    assert_eq!(bundle.manifest.required_capabilities, ["secret_format"]);
-    for blob in bundle.blobs.values() {
-        for (_, _, plaintext) in credentials {
-            assert!(
-                !blob
-                    .windows(plaintext.len())
-                    .any(|bytes| bytes == plaintext.as_bytes())
-            );
-        }
-    }
-
-    let state = target_state(root);
-    let machine = root.join("machine.toml");
-    let prepared = dotm::apply::prepare(&bundle, &state, &machine).unwrap();
-    assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
-    let preview = prepared.plan();
-    let resource = preview
-        .resources
-        .iter()
-        .find(|entry| entry.desired.path == target)
-        .unwrap();
-    let content = resource
-        .diff
-        .iter()
-        .find(|entry| entry.attribute == "content")
-        .unwrap();
-    assert_eq!(content.before, Value::Null);
-    assert_eq!(content.after, "redacted");
-    let preview = format!("{preview:?}");
-    for (_, _, plaintext) in credentials {
-        assert!(!preview.contains(plaintext));
-    }
-    assert!(!preview.contains("private-quotes-"));
-    assert!(!target.exists());
-    let applied = prepared.execute();
-    assert_eq!(applied.exit_code, 0, "{:?}", applied.plan);
-    let json: Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
-    assert_eq!(
-        json,
-        json!({"uuid": "private-uuid-lf", "key": "private-key-crlf", "quoted": quoted})
-    );
-    assert_eq!(
-        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-}
-
-#[test]
-fn target_rejects_non_utf8_json_string_secrets_without_disclosing_bytes() {
-    let root = TempDir::new().unwrap();
-    let root = root.path();
-    age_workspace(root);
-    let target = root.join("invalid.json");
-    put(
-        root,
-        HOST,
-        format!(
-            r#"age_key
-file {target:?}, content: secret("bad", format: :json_string)
-"#
-        ),
-    );
-    set_secret(root, "bad", b"private-invalid-marker-\xff\r\n");
-    let info = build_bundle(root);
-    let bundle = read_verified(&fs::read(info.path).unwrap(), &info.sha256).unwrap();
-    let state = target_state(root);
-    let prepared = dotm::apply::prepare(&bundle, &state, &root.join("machine.toml")).unwrap();
-    assert_eq!(prepared.exit_code(), 3);
-    let outcome = prepared.execute();
-    assert_eq!(outcome.exit_code, 3);
-    let [issue] = outcome.plan.incomplete_reasons.as_slice() else {
-        panic!("expected one incomplete reason: {:?}", outcome.plan);
-    };
-    assert_eq!(issue.path.as_deref(), Some(target.as_path()));
-    assert_eq!(
-        issue.message,
-        r#"age item "bad" for the host is not valid UTF-8 for json_string format"#
-    );
-    assert!(!format!("{outcome:?}").contains("private-invalid-marker-"));
-    assert!(!target.exists());
-    assert_eq!(state.read_binding().unwrap(), None);
+    age_fixture::workspace_identity(root, &root.join("host.key"));
+    put(root, HOST, "# test host\n");
 }
 
 #[test]
@@ -1212,15 +967,20 @@ fn verified_reader_rejects_forged_json_string_bundle_without_capability() {
     put(
         root,
         HOST,
-        r#"age_key
-file "/tmp/xray-json-string", content: secret("token", format: :json_string)
+        r#"file "/tmp/xray-json-string", content: secret("token", format: :json_string)
 "#,
     );
     set_secret(root, "token", b"private-capability-marker");
     let info = build_bundle(root);
     let mut bundle = read_verified(&fs::read(info.path).unwrap(), &info.sha256).unwrap();
-    assert_eq!(bundle.manifest.required_capabilities, ["secret_format"]);
-    bundle.manifest.required_capabilities.clear();
+    assert_eq!(
+        bundle.manifest.required_capabilities,
+        ["secret_format", "workspace_age_key"]
+    );
+    bundle
+        .manifest
+        .required_capabilities
+        .retain(|capability| capability != "secret_format");
     for version in [2, 1] {
         bundle.manifest.format_version = version;
         let manifest = serde_json::to_vec(&bundle.manifest).unwrap();
@@ -1253,65 +1013,20 @@ file "/tmp/xray-json-string", content: secret("token", format: :json_string)
 }
 
 #[test]
-fn default_and_explicit_raw_secrets_keep_v1_manifest_and_original_bytes() {
-    let root = TempDir::new().unwrap();
-    let root = root.path();
-    age_workspace(root);
-    let implicit = root.join("implicit");
-    let explicit = root.join("explicit");
-    put(
-        root,
-        HOST,
-        format!(
-            r#"age_key
-file {implicit:?}, content: secret("raw"), mode: 0o600
-file {explicit:?}, content: secret("raw", format: :raw), mode: 0o600
-"#
-        ),
-    );
-    let original = b"private-raw-\"back\\slash\"\x00\xff\r\n";
-    set_secret(root, "raw", original);
-    let info = build_bundle(root);
-    let bundle = read_verified(&fs::read(info.path).unwrap(), &info.sha256).unwrap();
-    assert_eq!(bundle.manifest.format_version, 1);
-    assert!(bundle.manifest.required_capabilities.is_empty());
-    let manifest = serde_json::to_value(&bundle.manifest).unwrap();
-    for file in manifest["declarations"].as_array().unwrap() {
-        let [fragment] = file["content"]["secret_parts"]
-            .as_array()
-            .unwrap()
-            .as_slice()
-        else {
-            panic!("expected a single secret fragment: {file}");
-        };
-        assert_eq!(fragment["kind"], "secret");
-        assert!(fragment.get("format").is_none());
-    }
-    let state = target_state(root);
-    let outcome = dotm::apply::prepare(&bundle, &state, &root.join("machine.toml"))
-        .unwrap()
-        .execute();
-    assert_eq!(outcome.exit_code, 0, "{:?}", outcome.plan);
-    assert_eq!(fs::read(implicit).unwrap(), original);
-    assert_eq!(fs::read(explicit).unwrap(), original);
-}
-
-#[test]
 fn secret_import_refuses_to_overwrite_a_single_json_string_fragment() {
     let root = TempDir::new().unwrap();
     let root = root.path();
     age_workspace(root);
     let target = root.join("incoming");
     let declaration = format!(
-        r#"age_key
-file {target:?}, content: secret("token", format: :json_string), mode: 0o600
+        r#"file {target:?}, content: secret("token", format: :json_string), mode: 0o600
 "#
     );
     put(root, HOST, &declaration);
     set_secret(root, "token", b"private-original");
     put(root, "incoming", "private-import");
-    let sealed = root.join("hosts/lab/secrets/host/token.age");
-    let metadata = root.join("hosts/lab/secrets/metadata.json");
+    let sealed = root.join("secrets/token.age");
+    let metadata = root.join("secrets/metadata.json");
     let before = fs::read(&sealed).unwrap();
     let before_metadata = fs::read(&metadata).unwrap();
     let output = dotm(

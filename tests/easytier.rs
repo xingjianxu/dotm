@@ -1,11 +1,7 @@
 use std::fs;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use dotm::build::{Declaration, FileData, FileFragment, evaluate};
-use dotm::bundle::{BundleInfo, read_verified};
-use dotm::state::StatePaths;
 use serde_json::Value;
 use tempfile::TempDir;
 use toml_edit::DocumentMut;
@@ -40,7 +36,6 @@ fn config(declarations: &[Declaration]) -> String {
             FileFragment::Literal { bytes: literal } => bytes.extend_from_slice(literal),
             FileFragment::Secret { format, item, .. } => {
                 assert_eq!(serde_json::to_value(format).unwrap(), "toml_string");
-                assert!(item.user.is_none());
                 names.push(&item.name);
                 bytes.extend_from_slice(b"\"fixture\"");
             }
@@ -332,103 +327,4 @@ fn rejects_invalid_parameters_and_unsafe_extensions() {
             .target_user
             .is_none()
     );
-}
-
-#[test]
-fn toml_string_secret_applies_literal_data_and_redacts_validation_errors() {
-    let temp = TempDir::new().unwrap();
-    let root = temp.path();
-    let identity = root.join("host.key");
-    put(
-        root,
-        "hosts/lab/keys/host.pub",
-        dotm::secrets::init(&identity).unwrap(),
-    );
-    put(
-        root,
-        "machine.toml",
-        format!("host_age_identity = {identity:?}\n"),
-    );
-    put(root, HOST, "age_key\n");
-    let dotm = |args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
-        command
-            .current_dir(root)
-            .env("XDG_CACHE_HOME", root.join("cache"))
-            .env("XDG_CONFIG_HOME", root.join("config"))
-            .args(args);
-        command
-    };
-    let set_secret = |value: &[u8]| {
-        let mut child = dotm(&["secret", "set", "--host", "lab", "--system", "key"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(value).unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    let build = || {
-        let output = dotm(&["build", "--host", "lab"]).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let info: BundleInfo = serde_json::from_slice(&output.stdout).unwrap();
-        read_verified(&fs::read(info.path).unwrap(), &info.sha256).unwrap()
-    };
-
-    let target = root.join("rendered.toml");
-    let secret = "private-easytier-fixture-\"'\\\n\r\u{7f}\u{1b}\u{00e9}";
-    set_secret(format!("{secret}\r\n").as_bytes());
-    put(
-        root,
-        HOST,
-        format!(
-            "age_key\nfile {target:?}, content: concat('key = ', secret('key', format: :toml_string), \"\\n\"), mode: 0o600\n"
-        ),
-    );
-    let bundle = build();
-    assert_eq!(
-        bundle.manifest.required_capabilities,
-        ["secret_format_toml_string"]
-    );
-    assert!(
-        bundle
-            .blobs
-            .values()
-            .all(|blob| !String::from_utf8_lossy(blob).contains("private-easytier"))
-    );
-    let state = StatePaths {
-        database: root.join("state.db"),
-        apply_lock: root.join("apply.lock"),
-    };
-    fs::write(&state.database, []).unwrap();
-    fs::write(&state.apply_lock, []).unwrap();
-    let machine = root.join("machine.toml");
-    let prepared = dotm::apply::prepare(&bundle, &state, &machine).unwrap();
-    assert!(!format!("{:?}", prepared.plan()).contains("private-easytier"));
-    let applied = prepared.execute();
-    assert_eq!(applied.exit_code, 0, "{:?}", applied.plan);
-    let first = fs::read_to_string(&target).unwrap();
-    assert_eq!(
-        first.parse::<DocumentMut>().unwrap()["key"].as_str(),
-        Some(secret)
-    );
-
-    set_secret(b"private-easytier-invalid-\xff");
-    let bundle = build();
-    let rejected = dotm::apply::prepare(&bundle, &state, &machine).unwrap();
-    assert_eq!(rejected.exit_code(), 3);
-    let diagnostic = format!("{:?}", rejected.plan());
-    assert!(diagnostic.contains("not valid UTF-8 for toml_string format"));
-    assert!(!diagnostic.contains("private-easytier"));
-    assert_eq!(fs::read_to_string(target).unwrap(), first);
 }

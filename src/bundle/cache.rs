@@ -11,7 +11,7 @@ use crate::build::{self, Inputs};
 
 use super::{
     BundleError, EncodedBundle, VerifiedBundle, encode, fingerprint, invalid, is_sha256,
-    read_verified, sha256,
+    read_verified, secrets, sha256,
 };
 
 const INDEX_VERSION: u32 = 9;
@@ -352,6 +352,14 @@ impl IndexEntry {
         self.workspace_id == workspace_id
             && self.host == host
             && self.inputs.reusable
+            && [secrets::PUBLIC_KEY, secrets::METADATA].iter().all(|path| {
+                self.inputs.read_files.contains_key(*path)
+                    || self
+                        .inputs
+                        .missing_paths
+                        .iter()
+                        .any(|missing| missing == path)
+            })
             && self.inputs.matches_workspace(workspace)
     }
 
@@ -394,8 +402,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Acquire this lock before taking the cache index lock.
 pub fn lock_workspace_reader(workspace: &Path) -> io::Result<File> {
     let file = File::open(workspace)?;
-    file.lock_shared()?;
-    Ok(file)
+    loop {
+        file.lock_shared()?;
+        if !crate::secrets::workspace::recovery_pending(workspace)? {
+            return Ok(file);
+        }
+        file.unlock()?;
+        file.lock()?;
+        crate::secrets::workspace::recover(workspace)?;
+        file.unlock()?;
+    }
 }
 
 fn workspace_id(workspace: &Path) -> String {

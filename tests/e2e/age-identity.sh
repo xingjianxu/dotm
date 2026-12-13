@@ -37,60 +37,48 @@ step 0 build-a on_a "$build"
 step 0 build-b on_b "$build"
 cmp "$out/build-a.stdout" "$out/build-b.stdout"
 step 0 role-before on_b "$role"
+step 0 age-on-a remote admin-a 'pacman -Q age || sudo -n pacman -Sy --needed --noconfirm age'
+step 0 workspace on_a 'mkdir -p hosts && touch hosts/lab.rb'
+management=$(remote a 'umask 077; mktemp -d /dev/shm/dotm-age-management.XXXXXXXX')
+step 0 terminal-driver remote a "cat > '$management/age-pty.py'" < "$(dirname "$0")/age-pty.py"
+step 0 key-init on_a "XDG_DATA_HOME='$management/data' python3 '$management/age-pty.py' 2 dotm key init"
+step 0 get-public on_a 'dotm key public'
+step 0 key-decrypt remote a "umask 077; python3 '$management/age-pty.py' 1 age --decrypt \
+    -o '$management/keys.txt' '$management/data/dotm/identity.age'"
+step 0 key-compare remote a "age-keygen -y '$management/keys.txt'"
+cmp "$out/get-public.stdout" "$out/key-compare.stdout"
+remote a "cat '$management/keys.txt'" |
+    step 0 key-b on_b 'sudo -n install -D -o root -g root -m 0600 /dev/stdin /etc/dotm/age/keys.txt'
+step 0 key-alternative remote a "umask 077; age-keygen -o '$management/wrong.txt'"
+remote a "cat '$management/wrong.txt'" |
+    step 0 wrong-key-b on_b 'sudo -n install -o root -g root -m 0600 /dev/stdin /etc/dotm/age/wrong.txt'
 step 0 fixture-b on_b "sudo -n bash -s -- '$base'" <<'BASH'
 set -euo pipefail
 base=$1
 useradd -Um bob
-install -d -m 0755 "$base" "$base/keys"
-dotm config set host_age_identity "$base/keys/host.key"
-dotm config set user_age_identities.alice "$base/keys/alice.key"
-dotm config set user_age_identities.bob "$base/keys/bob.key"
-dotm key init --system
-test "$(stat -c '%a' "$base/keys/host.key")" = 600
-for user in alice bob; do
-    dotm key init -i "$base/keys/$user.key" > "$base/$user.pub"
-    chown "$user:$user" "$base/keys/$user.key"
-    runuser -u "$user" -- dotm key public | cmp - "$base/$user.pub"
-    cat "$base/$user.pub"
-done
-xdg=$base/interactive
-install -d -o alice -g alice "$xdg"
-runuser -u alice -- env XDG_CONFIG_HOME="$xdg" dotm config set age_identity "$xdg/other.key"
-runuser -u alice -- env XDG_CONFIG_HOME="$xdg" dotm key init > "$base/other.pub"
-runuser -u alice -- env XDG_CONFIG_HOME="$xdg" dotm key public | cmp - "$base/other.pub"
-runuser -u alice -- env XDG_CONFIG_HOME="$xdg" dotm key public -i "$base/keys/alice.key" | cmp - "$base/alice.pub"
-test "$(stat -c '%a' "$xdg/other.key")" = 600
-# A usable old key must never substitute for the configured Alice path.
-install -o alice -g alice -m 0600 -D "$base/keys/alice.key" /srv/home/alice/.config/dotm/age/keys.txt
+install -d -m 0755 "$base"
 printf 'prior content\n' > "$base/host.conf"
-install -d "$base/override/dotm"
-printf 'age_identity = "%s"\n' "$xdg/other.key" > "$base/override/dotm/config.toml"
+test "$(stat -c '%U:%G:%a' /etc/dotm/age/keys.txt)" = root:root:600
 BASH
-step 0 config-b on_b 'sudo -n dotm config'
-for key in host_age_identity user_age_identities.alice user_age_identities.bob; do
-    rg -q -F "$key = \"$base/keys/" "$out/config-b.stdout"
-done
-step 0 pub-dirs on_a 'mkdir -p hosts/lab/keys/users'
-sed -n '1p' "$out/fixture-b.stdout" | on_a 'cat > hosts/lab/keys/host.pub'
-sed -n '2p' "$out/fixture-b.stdout" | on_a 'cat > hosts/lab/keys/users/alice.pub'
-sed -n '3p' "$out/fixture-b.stdout" | on_a 'cat > hosts/lab/keys/users/bob.pub'
 step 0 fixture-a on_a "bash -s -- '$base' '$tag'" <<'BASH'
 set -euo pipefail
 base=$1 tag=$2
 cat > hosts/lab.rb <<RUBY
-age_key
-age_key user: 'alice'
-age_key user: 'bob'
-file '$base/host.conf', content: secret('host'), mode: 0o600
+file '$base/host.conf', content: secret('wifi-password'), mode: 0o600
 for_user('alice') { file '~/$tag.conf', content: secret('alice'), mode: 0o600 }
 for_user('bob') { file '~/$tag.conf', content: secret('bob'), mode: 0o600 }
 for_user('runner') { file '~/$tag.conf', content: secret('fallback'), mode: 0o600 }
 RUBY
-printf 'fixture-host-63\0\377' | dotm secret set --host lab --system host
-printf 'fixture-alice-63' | dotm secret set --host lab --user alice alice
-printf 'fixture-bob-63' | dotm secret set --host lab --user bob bob
-printf 'fixture-fallback-63' | dotm secret set --host lab --user runner fallback
+printf 'fixture-host-63\0\377' | dotm secret set wifi-password
+printf 'fixture-alice-63' | dotm secret set alice
+printf 'fixture-bob-63' | dotm secret set bob
+printf 'fixture-fallback-63' | dotm secret set fallback
+printf 'fixture-unused-63' | dotm secret set unused
+cat > hosts/desktop.rb <<RUBY
+for_user('alice') { file '~/$tag.conf', content: secret('wifi-password'), mode: 0o600 }
+RUBY
 BASH
+step 0 second-host on_a 'dotm build --host desktop'
 step 0 build on_a 'dotm build --host lab'
 digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' < "$out/build.stdout")
 bundle=$(python3 -c 'import json,shlex,sys; print(shlex.quote(json.load(sys.stdin)["path"]))' < "$out/build.stdout")
@@ -106,18 +94,19 @@ PY
 
 state() { on_b "sudo -n sha256sum /var/lib/dotm/state.db '$base/host.conf'"; }
 step 0 initial-state state
-step 0 missing-key on_b "sudo -n mv '$base/keys/alice.key' '$base/keys/alice.saved'"
+key=/etc/dotm/age/keys.txt
+step 0 missing-key on_b "sudo -n mv '$key' '$key.saved'"
 step 3 plan-missing on_a "dotm plan --host lab --sudo --bundle '$digest' --json"
-step 0 linked-key on_b "sudo -n ln -s alice.saved '$base/keys/alice.key'"
+step 0 linked-key on_b "sudo -n ln -s keys.txt.saved '$key'"
 step 3 apply-linked on_a "dotm apply --host lab --sudo --bundle '$digest' --json"
+step 0 wrong-key on_b "sudo -n rm '$key' && sudo -n cp -p /etc/dotm/age/wrong.txt '$key'"
+step 3 apply-wrong on_a "dotm apply --host lab --sudo --bundle '$digest' --json"
+step 0 two-keys on_b "sudo -n bash -c 'cat /etc/dotm/age/wrong.txt >> $key; cat $key.saved >> $key'"
+step 3 apply-multiple on_a "dotm apply --host lab --sudo --bundle '$digest' --json"
 step 0 blocked-state state
 cmp "$out/initial-state.stdout" "$out/blocked-state.stdout"
-step 0 restore-key on_b "sudo -n mv -T '$base/keys/alice.saved' '$base/keys/alice.key'"
-step 0 swapped-account on_b "sudo -n dotm config set user_age_identities.bob '$base/keys/alice.key'"
-step 3 plan-swapped on_a "dotm plan --host lab --sudo --bundle '$digest' --json"
-step 0 restore-account on_b "sudo -n dotm config set user_age_identities.bob '$base/keys/bob.key'"
-
-receive="sudo -n env HOME='$base/override' XDG_CONFIG_HOME='$base/override' dotm"
+step 0 restore-key on_b "sudo -n mv -T '$key.saved' '$key'"
+receive="sudo -n env HOME='$base/override' XDG_DATA_HOME='$base/override' dotm"
 step 0 plan on_b "$receive plan --bundle - --json" < "$out/frame"
 step 0 apply on_b "$receive apply --bundle - --json" < "$out/frame"
 python3 - "$out/plan.stdout" "$out/apply.stdout" "$base/host.conf" "$digest" <<'PY'
@@ -141,23 +130,23 @@ for user in alice bob runner; do
     cmp "$file" <(printf 'fixture-%s-63' "$suffix")
     test "$(stat -c '%U:%a' "$file")" = "$user:600"
 done
-! grep -aEq 'fixture-(host|alice|bob|fallback)-63' /var/lib/dotm/state.db
+! grep -aEq 'fixture-(host|alice|bob|fallback|unused)-63' /var/lib/dotm/state.db
 BASH
-on_a 'cat hosts/lab/secrets/users/alice/alice.age' |
-    on_b "sudo -n install -o alice -g alice -m 0600 /dev/stdin '$base/interactive/alice.age'"
-step 0 readable-user-identity on_b "sudo -n bash -s -- '$base'" <<'BASH'
+on_a 'cat secrets/alice.age' |
+    step 0 alice-ciphertext on_b "sudo -n install -o alice -g alice -m 0600 /dev/stdin '$base/alice.age'"
+step 0 user-cannot-read-target-key on_b "sudo -n bash -s -- '$base'" <<'BASH'
 set -euo pipefail
 base=$1
-xdg=$base/interactive
-runuser -u alice -- env XDG_CONFIG_HOME="$xdg" dotm config set age_identity "$base/keys/alice.key"
-trap 'chmod 644 /etc/dotm/config.toml' EXIT
-chmod 600 /etc/dotm/config.toml
-runuser -u alice -- env XDG_CONFIG_HOME="$xdg" dotm decrypt "$xdg/alice.age" |
-    cmp - <(printf 'fixture-alice-63')
+if runuser -u alice -- dotm decrypt "$base/alice.age" > /dev/null; then
+    echo 'Unprivileged decrypt unexpectedly read the target key' >&2
+    exit 1
+fi
+dotm decrypt "$base/alice.age" | cmp - <(printf 'fixture-alice-63')
 BASH
+step 0 remove-key-fixtures remote a "rm -rf '$management'"
 step 0 ssh-replay on_a "dotm apply --host lab --sudo --bundle '$digest' --json"
 step 0 role-after on_b "$role"
-if rg -a -l 'fixture-(host|alice|bob|fallback)-63' "$out"/*.stdout "$out"/*.stderr; then
+if rg -a -l 'fixture-(host|alice|bob|fallback|unused)-63' "$out"/*.stdout "$out"/*.stderr; then
     echo 'Sensitive fixture content leaked to evidence' >&2
     exit 1
 fi

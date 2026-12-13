@@ -1,197 +1,248 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File, TryLockError};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 
-use crate::build::{Evaluation, valid_host_name};
-use crate::secrets::{cancel::Cancellation, private_file::edit_with_cancellation};
-use crate::secrets::{decrypt, load_identities, local_decryption_identities, path_error};
+use crate::secrets::cancel::Cancellation;
+use crate::secrets::management;
+use crate::secrets::private_file::edit_with_cancellation;
+use crate::secrets::{decrypt, path_error};
 
-use super::{MetadataEntry, SecretItem, Snapshot, encryptor, read_metadata, sha256};
+use super::{
+    METADATA, Metadata, SecretItem, encryptor, public_key, read_optional, sha256, transaction,
+};
 
 pub enum SecretWrite<'a> {
     Set(Option<&'a Path>),
     Ciphertext {
         bytes: &'a [u8],
-        recipients: &'a [String],
+        recipient: &'a str,
         replace: bool,
     },
-    Edit(Option<&'a Path>),
-    Rekey(Option<&'a Path>),
+    Edit,
 }
 
-/// Serialize dotm writers for this host and bind the metadata to the exact ciphertext bytes.
+pub fn lock(workspace: &Path) -> io::Result<File> {
+    let file = File::open(workspace)?;
+    file.lock()?;
+    transaction::recover(workspace)?;
+    Ok(file)
+}
+
+pub(in crate::secrets) fn cancellable_lock(
+    workspace: &Path,
+    cancellation: &Cancellation,
+) -> io::Result<File> {
+    let file = File::open(workspace)?;
+    cancellation.lock(&file)?;
+    transaction::recover(workspace)?;
+    Ok(file)
+}
+
 pub fn write_secret(
     workspace: &Path,
-    evaluation: &mut Evaluation,
     item: &SecretItem,
     method: SecretWrite<'_>,
 ) -> io::Result<()> {
-    write_secret_then(workspace, evaluation, item, method, || Ok(()))
+    let cancellation = Cancellation::watch()?;
+    let _lock = cancellable_lock(workspace, &cancellation)?;
+    write(workspace, item, method, || Ok(()), &cancellation)
 }
 
-/// Publish the declaration while still holding the host's secret-store lock.
-/// A rejected edit must not leave a newly created secret occupying its name.
+/// The import caller holds the workspace lock through validation and publication.
 pub fn write_secret_then(
     workspace: &Path,
-    evaluation: &mut Evaluation,
     item: &SecretItem,
     method: SecretWrite<'_>,
     publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let host = &evaluation.host;
-    if !item.valid() || !valid_host_name(host) {
-        return Err(io::Error::other("invalid host, user or secret name"));
-    }
-    let directory = format!("hosts/{host}/secrets");
+    write(workspace, item, method, publish, &Cancellation::watch()?)
+}
+
+fn previous(
+    workspace: &Path,
+    item: &SecretItem,
+    metadata: &Metadata,
+    recipient: &str,
+) -> io::Result<Option<Vec<u8>>> {
     let relative = item.relative_path();
-    let relative_ciphertext = format!("{directory}/{relative}");
-    let relative_metadata = format!("{directory}/metadata.json");
-    let ciphertext_path = workspace.join(&relative_ciphertext);
-    let metadata_path = workspace.join(&relative_metadata);
-    let entry_parent = ciphertext_path.parent().expect("secret path has a parent");
-
-    let mut snapshot = Snapshot {
-        workspace,
-        inputs: &mut evaluation.inputs,
-        files: BTreeMap::new(),
-    };
-    let recipients = snapshot
-        .recipients(item, &evaluation.authorizations)
-        .map_err(|error| path_error(Path::new(&relative_ciphertext), error))?;
-    // Watch cancellation around the private editor and the commit point.
-    // Input to set is read without watching signals, before any files are staged.
-    let new_from_input = match method {
-        SecretWrite::Set(path) => {
-            let input: Box<dyn Read> = match path {
-                Some(path) => Box::new(File::open(path).map_err(|error| path_error(path, error))?),
-                None => Box::new(io::stdin().lock()),
-            };
-            Some(encrypt(input, encryptor(&recipients)?)?)
-        }
-        _ => None,
-    };
-
-    fs::create_dir_all(entry_parent).map_err(|error| path_error(entry_parent, error))?;
-    let root = File::open(workspace.join(&directory))?;
-    let cancellation = Cancellation::watch()?;
-    loop {
-        match root.try_lock() {
-            Ok(()) => break,
-            Err(TryLockError::WouldBlock) => cancellation.wait_briefly()?,
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
+    let bytes = read_optional(workspace, &relative)?;
+    if let Some(bytes) = &bytes {
+        metadata
+            .verify(item, bytes, recipient)
+            .map_err(|error| path_error(Path::new(&relative), error))?;
+    } else if metadata.items.contains_key(&item.name) {
+        return Err(path_error(
+            Path::new(&relative),
+            io::Error::from(io::ErrorKind::NotFound),
+        ));
     }
-    let parent = File::open(entry_parent)?;
-    let previous_metadata = snapshot.read(&relative_metadata)?;
-    let mut metadata = read_metadata(previous_metadata, &relative_metadata)?;
-    let creating = matches!(method, SecretWrite::Ciphertext { replace: false, .. });
-    let rollback_metadata = if creating {
-        previous_metadata
-            .map(|bytes| stage(&workspace.join(&directory), bytes))
-            .transpose()?
-    } else {
-        None
-    };
-    let previous = snapshot.read(&relative_ciphertext)?;
+    Ok(bytes)
+}
+
+fn write(
+    workspace: &Path,
+    item: &SecretItem,
+    method: SecretWrite<'_>,
+    publish: impl FnOnce() -> io::Result<()>,
+    cancellation: &Cancellation,
+) -> io::Result<()> {
+    if !item.valid() {
+        return Err(io::Error::other("invalid secret name"));
+    }
+    let path = item.relative_path();
+    let recipient = public_key(workspace)?;
+    let mut metadata = Metadata::load(workspace, &recipient)?;
+    let previous = previous(workspace, item, &metadata, &recipient)?;
     let ciphertext = match method {
-        SecretWrite::Set(_) => new_from_input.expect("set encrypted its input"),
+        SecretWrite::Set(input) => {
+            let encryptor = encryptor(&recipient)?;
+            match input {
+                Some(path) => cancellation
+                    .open_input(path)
+                    .and_then(|input| encrypt(input, encryptor))
+                    .map_err(|error| path_error(path, error))?,
+                None => encrypt(cancellation.stdin()?, encryptor)?,
+            }
+        }
         SecretWrite::Ciphertext {
             bytes,
-            recipients: used,
+            recipient: used,
             replace,
         } => {
-            if !replace && (previous.is_some() || metadata.contains_key(&relative)) {
+            if !replace && previous.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!(
-                        "{relative_ciphertext}: item already exists; select its existing declaration or choose another secret name"
+                        "{path:?}: item already exists; select its existing declaration or choose another secret name"
                     ),
                 ));
             }
-            if used != recipients {
+            if used != recipient {
                 return Err(io::Error::other(
-                    "age authorization changed during import; retry",
+                    "workspace public key changed during import; retry",
                 ));
             }
-            super::verify_ciphertext(bytes)?;
+            super::verify_ciphertext(bytes, &recipient)?;
             bytes.to_vec()
         }
-        SecretWrite::Edit(identity) => {
+        SecretWrite::Edit => {
             let mut initial = Zeroizing::new(Vec::new());
-            if let Some(previous) = previous {
-                decrypt(previous, &identities(identity)?, &mut *initial)
-                    .map_err(|error| path_error(&ciphertext_path, error))?;
+            if let Some(previous) = &previous {
+                let identity = management::unlock(workspace, &recipient, cancellation)?;
+                decrypt(previous.as_slice(), &identity, &mut *initial)
+                    .map_err(|error| path_error(Path::new(&path), error))?;
             }
-            edit_with_cancellation(&parent, &initial, &cancellation, |file| {
-                encrypt(file, encryptor(&recipients)?)
+            // The editor's working copy belongs in volatile storage.
+            let directory = File::open("/dev/shm")?;
+            edit_with_cancellation(&directory, &initial, cancellation, |file| {
+                encrypt(file, encryptor(&recipient)?)
             })?
         }
-        SecretWrite::Rekey(identity) => {
-            let previous = previous.ok_or_else(|| {
-                path_error(&ciphertext_path, io::Error::from(io::ErrorKind::NotFound))
-            })?;
-            let mut output = Vec::new();
-            let mut stream = encryptor(&recipients)?
-                .wrap_output(&mut output)
-                .map_err(io::Error::other)?;
-            decrypt(previous, &identities(identity)?, &mut stream)
-                .map_err(|error| path_error(&ciphertext_path, error))?;
-            stream.finish()?;
-            output
-        }
     };
-    metadata.insert(
-        relative,
-        MetadataEntry {
-            recipients,
-            ciphertext_sha256: sha256(&ciphertext),
-        },
-    );
-    let mut encoded = serde_json::to_vec_pretty(&metadata).map_err(io::Error::other)?;
-    encoded.push(b'\n');
-    let pending_ciphertext = stage(entry_parent, &ciphertext)?;
-    let pending_metadata = stage(&workspace.join(directory), &encoded)?;
-    if !evaluation.inputs.matches_workspace(workspace) {
-        return Err(io::Error::other(
-            "workspace changed while preparing the secret; retry",
-        ));
+
+    let old_metadata = read_optional(workspace, METADATA)?;
+    metadata
+        .items
+        .insert(item.name.clone(), sha256(&ciphertext));
+    transaction::commit(
+        workspace,
+        BTreeMap::from([
+            (path.clone(), Some(ciphertext)),
+            (METADATA.to_owned(), Some(metadata.encode()?)),
+        ]),
+        || cancellation.check(),
+    )?;
+    if let Err(error) = publish() {
+        // Publication may fail after the encrypted item has become durable.
+        // Restore its original bytes and metadata before releasing the lock.
+        transaction::commit(
+            workspace,
+            BTreeMap::from([(path, previous), (METADATA.to_owned(), old_metadata)]),
+            || Ok(()),
+        )?;
+        return Err(error);
     }
-    cancellation.check()?;
-    pending_ciphertext
-        .persist(&ciphertext_path)
-        .map_err(|error| path_error(&ciphertext_path, error.into()))?;
-    let mut metadata_installed = false;
-    let result = (|| {
-        parent.sync_all()?;
-        pending_metadata
-            .persist(&metadata_path)
-            .map_err(|error| path_error(&metadata_path, error.into()))?;
-        metadata_installed = true;
-        root.sync_all()?;
-        publish()
-    })();
-    if creating && result.is_err() {
-        if metadata_installed {
-            match rollback_metadata {
-                Some(previous) => {
-                    previous.persist(&metadata_path)?;
-                }
-                None => fs::remove_file(&metadata_path)?,
-            }
-            root.sync_all()?;
-        }
-        fs::remove_file(&ciphertext_path)?;
-        parent.sync_all()?;
-    }
-    result
+    Ok(())
 }
 
-fn identities(path: Option<&Path>) -> io::Result<Vec<crate::secrets::Identity>> {
-    path.map_or_else(local_decryption_identities, load_identities)
+pub fn list(workspace: &Path) -> io::Result<Vec<String>> {
+    let _lock = lock(workspace)?;
+    let Some(recipient) = super::optional_public(workspace)? else {
+        let metadata = Metadata::new("");
+        return metadata.checked_items(workspace).and_then(|names| {
+            if read_optional(workspace, METADATA)?.is_some() {
+                Err(io::Error::other("missing keys/dotm.pub"))
+            } else {
+                Ok(names.into_iter().collect())
+            }
+        });
+    };
+    Ok(Metadata::load(workspace, &recipient)?
+        .checked_items(workspace)?
+        .into_iter()
+        .collect())
+}
+
+pub fn remove(workspace: &Path, item: &SecretItem) -> io::Result<()> {
+    if !item.valid() {
+        return Err(io::Error::other("invalid secret name"));
+    }
+    let cancellation = Cancellation::watch()?;
+    let _lock = cancellable_lock(workspace, &cancellation)?;
+    let recipient = public_key(workspace)?;
+    let mut metadata = Metadata::load(workspace, &recipient)?;
+    let path = item.relative_path();
+    if previous(workspace, item, &metadata, &recipient)?.is_none() {
+        return Err(path_error(
+            Path::new(&path),
+            io::Error::from(io::ErrorKind::NotFound),
+        ));
+    }
+    metadata.items.remove(&item.name);
+    transaction::commit(
+        workspace,
+        BTreeMap::from([
+            (path, None),
+            (METADATA.to_owned(), Some(metadata.encode()?)),
+        ]),
+        || cancellation.check(),
+    )
+}
+
+pub(in crate::secrets) fn rotate_items(
+    workspace: &Path,
+    old: &crate::secrets::Identity,
+    recipient: &str,
+    cancellation: &Cancellation,
+) -> io::Result<BTreeMap<String, Option<Vec<u8>>>> {
+    let metadata = Metadata::load(workspace, &old.recipient)?;
+    let mut updated = Metadata::new(recipient);
+    let mut changes = BTreeMap::new();
+    for name in metadata.checked_items(workspace)? {
+        cancellation.check()?;
+        let item = SecretItem { name };
+        let path = item.relative_path();
+        let previous = previous(workspace, &item, &metadata, &old.recipient)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let mut ciphertext = Vec::new();
+        let mut stream = encryptor(recipient)?
+            .wrap_output(&mut ciphertext)
+            .map_err(io::Error::other)?;
+        decrypt(previous.as_slice(), old, &mut stream).map_err(|_| {
+            path_error(
+                Path::new(&path),
+                io::Error::other("cannot decrypt with the current workspace private key"),
+            )
+        })?;
+        stream.finish()?;
+        updated.items.insert(item.name, sha256(&ciphertext));
+        changes.insert(path, Some(ciphertext));
+    }
+    changes.insert(METADATA.to_owned(), Some(updated.encode()?));
+    Ok(changes)
 }
 
 fn encrypt(input: impl Read, encryptor: age::Encryptor) -> io::Result<Vec<u8>> {
@@ -200,7 +251,7 @@ fn encrypt(input: impl Read, encryptor: age::Encryptor) -> io::Result<Vec<u8>> {
     Ok(ciphertext)
 }
 
-/// Stream plaintext into an age writer without putting it in ordinary buffers.
+/// Stream plaintext into an age writer using a zeroizing buffer.
 pub fn encrypt_into(
     mut input: impl Read,
     output: impl Write,
@@ -217,11 +268,4 @@ pub fn encrypt_into(
         }
     }
     output.finish().map(|_| ())
-}
-
-fn stage(parent: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
-    let mut temp = NamedTempFile::new_in(parent)?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
-    Ok(temp)
 }

@@ -85,13 +85,7 @@ dotfiles/
 ├── ports.rb                        # 可选：全局及指定主机的端口覆写
 ├── hosts/
 │   ├── laptop.rb                   # 单文件写法的主机入口
-│   ├── laptop/                     # laptop 的配套文件、模板、密钥和密文
-│   │   ├── keys/
-│   │   │   ├── host.pub
-│   │   │   └── users/alice.pub
-│   │   └── secrets/
-│   │       ├── metadata.json
-│   │       └── host/demo.token.age
+│   ├── laptop/                     # laptop 的配套文件和模板
 │   └── server/
 │       ├── host.rb                 # 目录写法的主机入口（与 server.rb 二选一）
 │       └── disks.rb                # 可选的独立磁盘声明
@@ -102,8 +96,10 @@ dotfiles/
 │       ├── settings.erb            # ERB 模板
 │       └── nvim/                   # 配套文件或整棵配置目录
 ├── keys/
-│   └── admins/
-│       └── ops.pub                 # 可选：管理员公钥
+│   └── dotm.pub                    # 可选：工作区 age 公钥
+├── secrets/
+│   ├── metadata.json               # 全局公钥指纹与各项密文摘要
+│   └── demo.token.age              # 单个敏感项密文
 └── common/
     └── keymaps.rb                  # 可选：拆分出来的普通 Ruby 片段（需手动加载）
 ```

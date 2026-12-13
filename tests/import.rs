@@ -229,11 +229,8 @@ fn skips_an_inherited_sensitive_file_even_when_importing_into_the_host() {
     let fixture = b"synthetic target plaintext";
     fs::write(&origin, fixture).unwrap();
     let key = age::pq::Identity::generate().to_public();
-    put(
-        repo,
-        "hosts/lab.rb",
-        format!("age_key key: '{key}'\nuse_feature 'demo'\n"),
-    );
+    put(repo, "keys/dotm.pub", format!("{key}\n"));
+    put(repo, "hosts/lab.rb", "use_feature 'demo'\n");
     put(
         repo,
         "features/demo.rb",
@@ -432,7 +429,8 @@ fn preserves_end_data_and_refuses_reserved_companions_from_workspace_root() {
         "features/new.rb",
         "features/new/feature.rb",
         "hosts.rb",
-        "hosts/new/secrets/private.age",
+        "keys/dotm.pub",
+        "secrets/private.age",
     ] {
         assert_eq!(
             import(repo, &origin, &["shared.rb", "--as", reserved])

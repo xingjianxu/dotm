@@ -35,7 +35,6 @@ module Dotm
       @inspect_imports = mode == "import"
       @workspace = Dir.pwd
       @declarations = []
-      @authorizations = {host_key: nil, user_keys: {}, grants: []}
       @file_bytes = {}
       @read_files = {}
       @missing_paths = {missing_entry_path => true}
@@ -73,7 +72,6 @@ module Dotm
           entry.path if entry.path.start_with?("modules/")
         } : [],
         workspace_includes: @workspace_includes.keys,
-        authorizations: @authorizations,
         inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort,
           builtin_definitions: @builtin_definitions, reusable: reusable}
       }
@@ -261,22 +259,6 @@ module Dotm
       order = @next_order
       @next_order += 1
       {name: name.dup.freeze, site: site, order: order}
-    end
-
-    def authorize_host(key)
-      raise EvaluationError, "duplicate age_key for host" if @authorizations[:host_key]
-      @authorizations[:host_key] = key
-    end
-
-    def authorize_user(user, key)
-      if @authorizations[:user_keys].key?(user)
-        raise EvaluationError, "duplicate age_key for user #{user.inspect}"
-      end
-      @authorizations[:user_keys][user] = key
-    end
-
-    def grant(item, key)
-      @authorizations[:grants] << {item: item, key: key}
     end
 
     def declare(declaration)

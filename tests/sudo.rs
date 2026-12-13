@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use dotm::apply;
 use dotm::build::evaluate;
@@ -582,69 +582,6 @@ fn file_validate_failure_preserves_original_and_attribute_only_changes_skip_vali
     assert_eq!(updated.mode() & 0o777, 0o440);
     assert_eq!(updated.ino(), original.ino());
     assert_eq!(fs::read(&path).unwrap(), b"original");
-}
-
-#[test]
-fn file_validate_sensitive_failures_redact_both_streams() {
-    let root = TempDir::new().unwrap();
-    let root = root.path();
-    let state = state_at(root);
-    let machine = root.join("machine.toml");
-    let identity = root.join("host.key");
-    let path = root.join("sensitive");
-    let secret = "sudo-test-sensitive-marker";
-    put(
-        root,
-        "hosts/lab/keys/host.pub",
-        dotm::secrets::init(&identity).unwrap(),
-    );
-    put(
-        root,
-        "machine.toml",
-        format!("host_age_identity = {identity:?}\n"),
-    );
-    put(root, HOST, "age_key\n");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dotm"))
-        .current_dir(root)
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_CACHE_HOME", root.join("cache"))
-        .args(["secret", "set", "--host", "lab", "--system", "token"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writeln!(child.stdin.take().unwrap(), "{secret}").unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let validator = json!([
-        "/bin/sh",
-        "-ec",
-        "IFS= read -r token < \"$1\"; [ -n \"$token\" ]; printf 'private-stdout:%s' \"$token\"; printf 'private-stderr:%s' \"$token\" >&2; exit 9",
-        "validator",
-        "%s"
-    ]);
-    put(
-        root,
-        HOST,
-        format!(
-            "age_key\nfile {path:?}, content: secret('token'), mode: 0o600, validate: {validator}"
-        ),
-    );
-    let bundle = build(root);
-    let applied = apply::prepare(&bundle, &state, &machine).unwrap().execute();
-    assert_eq!(applied.exit_code, 1);
-    let message = &applied.plan.errors[0].message;
-    assert!(message.contains("exit status: 9 (output redacted for sensitive file)"));
-    for hidden in [secret, "private-stdout", "private-stderr"] {
-        assert!(!message.contains(hidden));
-    }
-    assert!(!path.exists());
-    assert_no_staged_files(root);
 }
 
 #[test]

@@ -92,7 +92,7 @@ class ImportDeclarations
     end
   end
 
-  def secret_item(node, user, raw_only: false)
+  def secret_item(node, raw_only: false)
     name, args = call(node)
     return unless name == :secret
     positional = arguments(args)
@@ -102,7 +102,7 @@ class ImportDeclarations
     if options
       return unless options.type == :HASH
       opts = keywords(options)
-      return unless (opts.keys - [:scope, :format]).empty?
+      return unless (opts.keys - [:format]).empty?
     end
     item = string(value)
     return unless item
@@ -111,28 +111,21 @@ class ImportDeclarations
       return unless [:raw, :json_string, :toml_string, :url_userinfo, :nm_psk].include?(format_name)
       return if raw_only && format_name != :raw
     end
-    scope = opts[:scope]
-    if scope
-      scope_name = symbol(scope)
-      return unless [:system, :user].include?(scope_name)
-      return if scope_name == :user && user.nil?
-      return {name: item, user: scope_name == :system ? nil : user}
-    end
-    {name: item, user: user}
+    {name: item}
   end
 
-  def secrets(node, user)
+  def secrets(node)
     return [] unless node.is_a?(NODE)
-    [secret_item(node, user)].compact + node.children.flat_map { |child| secrets(child, user) }
+    [secret_item(node)].compact + node.children.flat_map { |child| secrets(child) }
   end
 
   # A literal or a combination of known literal/secret fragments cannot
   # reference other items. Templates and arbitrary expressions need runtime
   # evidence before a secret name can be reused.
-  def uncertain_secret?(node, user)
-    return false if node.nil? || string(node) || secret_item(node, user)
+  def uncertain_secret?(node)
+    return false if node.nil? || string(node) || secret_item(node)
     name, args = call(node)
-    return arguments(args).any? { |arg| uncertain_secret?(arg, user) } if name == :concat
+    return arguments(args).any? { |arg| uncertain_secret?(arg) } if name == :concat
     true
   end
 
@@ -175,8 +168,8 @@ class ImportDeclarations
           mode: literal_mode(options[:mode]), has_mode: options.key?(:mode),
           file_mode: literal_mode(options[:file_mode]), has_file_mode: options.key?(:file_mode),
           recursive: name == :directory && options.key?(:source),
-          generated: !!content, secret: secret_item(content, resolved_user, raw_only: true),
-          secret_uses: secrets(content, resolved_user), uncertain_secret: uncertain_secret?(content, resolved_user),
+          generated: !!content, secret: secret_item(content, raw_only: true),
+          secret_uses: secrets(content), uncertain_secret: uncertain_secret?(content),
           template: template == :template ? string(arguments(template_args).first) : nil,
           conditional: conditional || !path || (!!options[:source] && !source) || (!!options[:metadata] && !metadata) || options.key?(nil),
           **(name == :directory && source && !options.key?(nil) ? exclude_info(options) : {}),

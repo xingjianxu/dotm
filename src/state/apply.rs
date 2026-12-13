@@ -2,7 +2,7 @@ use std::fs::{Metadata, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 
 use nix::sys::statvfs::{FsFlags, statvfs};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{TransactionBehavior, params};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -277,24 +277,15 @@ impl<'a> ApplyStore<'a> {
     pub(crate) fn protect_sensitive(
         &mut self,
         path: &Path,
-        recipients: &[String],
+        recipient: &str,
     ) -> Result<(), ReadBindingError> {
         let path = path.to_str().expect("resolved UTF-8 path");
         self.transaction(|tx| {
-            let previous = tx
-                .query_row(
-                    "SELECT recipients FROM sensitive_paths WHERE path = ?1",
-                    [path],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            let mut backup_recipients = recipients.to_vec();
-            if let Some(previous) = previous {
-                let previous: Vec<String> = serde_json::from_str(&previous)
-                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-                backup_recipients.retain(|key| previous.binary_search(key).is_ok());
-            }
-            write_sensitive_marker(tx, path, &backup_recipients)
+            tx.execute(
+                "INSERT INTO sensitive_paths (path, recipients) VALUES (?1,?2) ON CONFLICT DO NOTHING",
+                params![path, recipient],
+            )?;
+            Ok(())
         })
     }
 
@@ -372,7 +363,7 @@ impl<'a> ApplyStore<'a> {
         self.transaction(|tx| {
             let sensitive = match &resource.desired.kind {
                 DesiredKind::Sensitive(contents) => {
-                    write_sensitive_marker(tx, path, &contents.backup_recipients)?;
+                    write_sensitive_marker(tx, path, &contents.backup_recipient)?;
                     true
                 }
                 DesiredKind::File { content: None } => tx.query_row(
@@ -609,14 +600,12 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
 fn write_sensitive_marker(
     tx: &rusqlite::Transaction<'_>,
     path: &str,
-    recipients: &[String],
+    recipient: &str,
 ) -> rusqlite::Result<()> {
-    let encoded = serde_json::to_string(recipients)
-        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     tx.execute(
         "INSERT INTO sensitive_paths (path, recipients) VALUES (?1,?2)
          ON CONFLICT(path) DO UPDATE SET recipients = excluded.recipients",
-        params![path, encoded],
+        params![path, recipient],
     )?;
     Ok(())
 }

@@ -40,7 +40,7 @@ use_module "dev/git", name: "Alice", email: "alice@example.org"
 
 ### 凭据文件
 
-`credentials:` 每个主机名对应一个账户，必须提供非空单行 `username:` 和 `token_secret:`。`token_secret:` 为目标用户的 age 条目名。用户名和 token 按 Git URL 用户信息的规则进行百分号编码。目标账号的远端 URL 使用小写主机名，并省略端口。
+`credentials:` 每个主机名对应一个账户，必须提供非空单行 `username:` 和 `token_secret:`。`token_secret:` 为工作区 age 条目名。用户名和 token 按 Git URL 用户信息的规则进行百分号编码。目标账号的远端 URL 使用小写主机名，并省略端口。
 
 两种映射的键均接受 String 或 Symbol，大小写变体和 String/Symbol 同名键视为冲突。用原键及 `nil` 取消继承项。`credential_helpers:` 的 `nil` 撤回助手声明，`:none` 则令 Git 清空已读取的助手。
 
@@ -81,7 +81,7 @@ use_module "dev/git", name: "Alice", email: "alice@example.org"
 
 <!-- #region withdrawal -->
 
-dotm 首次替换已有文件时在原目录保留 `~/.gitconfig.bak` 或 `~/.git-credentials.bak`，同名已占用时增加数字后缀。凭据文件的备份用各条目授权公钥的交集加密。仓库和配置包中的 token 使用 age 密文，实际凭据文件按 Git 原生格式以明文保存，权限为 `0600`。Git 认证时可能更新或擦除条目，下次 `dotm apply` 会按声明恢复内容。
+dotm 首次替换已有文件时在原目录保留 `~/.gitconfig.bak` 或 `~/.git-credentials.bak`，同名已占用时增加数字后缀。凭据文件的备份用工作区 age 公钥加密。仓库和配置包中的 token 使用 age 密文，实际凭据文件按 Git 原生格式以明文保存，权限为 `0600`。Git 认证时可能更新或擦除条目，下次 `dotm apply` 会按声明恢复内容。
 
 1. 删除对应参数或用 `nil` 撤回继承的映射项。轮换凭据时先更新 age 条目，再预览和应用。
 2. 移除最后一条配置、凭据或整个模块后，按 dotm 的撤回提示处理相应文件。已安装的 Git 包保留。

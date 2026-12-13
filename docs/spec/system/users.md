@@ -8,7 +8,7 @@
 use_module "system/users", users: { "alice" => { comment: "Alice" } }
 ```
 
-底层行为见 [账号、linger 与登录 shell](../system-resources.md#accounts)。包内声明见 [配置包格式](../bundle.md#bundle)，主机密钥见 [age 授权](../secrets.md#secrets)。
+底层行为见 [账号、linger 与登录 shell](../system-resources.md#accounts)。包内声明见 [配置包格式](../bundle.md#bundle)，工作区密钥见 [age 敏感配置](../secrets.md#secrets)。
 
 ## 参数与逃生舱
 
@@ -38,7 +38,7 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 | `shell:` | `String \| Symbol \| nil` | 省略 | 可执行的绝对路径、`:nologin` 或显式 `nil`。省略时不发出 shell 声明。 |
 | `shell_on_withdrawal:` | `String` | 省略 | 撤回登录 shell 管理时使用的绝对路径。仅当 `shell:` 为路径时可用。 |
 | `linger:` | `Boolean` | 保留现值 | 开启或关闭该账号的 systemd linger。 |
-| `password_hash_secret:` | `String` | 保留现值 | 主机级 age 敏感项名称，解密结果为 crypt 密码哈希。 |
+| `password_hash_secret:` | `String` | 保留现值 | age 敏感项名称，解密结果为 crypt 密码哈希。 |
 | `locked:` | `Boolean` | 省略 | `true` 锁定密码认证，`false` 解锁。只设置密码哈希时启用该密码。 |
 
 ### 附加组、登录 Shell 与密码规则
@@ -48,7 +48,7 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 - 在发起端生成 yescrypt 哈希，并直接把输出通过管道交给敏感项命令。先授权主机公钥，以下示例中的 `lab` 和 `alice.password_hash` 分别对应逻辑主机与敏感项名称。
 
   ```sh
-  mkpasswd -m yescrypt | dotm secret set --host lab --system alice.password_hash
+  mkpasswd -m yescrypt | dotm secret set alice.password_hash
   ```
 
   在账号条目设置 `password_hash_secret: "alice.password_hash"`。有密码哈希声明时，默认启用该密码，可用 `locked: true` 保持锁定。仅声明 `locked: false` 时，账号必须已有可用的密码哈希。
@@ -74,7 +74,7 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 <!-- #region validation -->
 - 构建时检查用户名、字段类型、取值范围及声明冲突。模块求值不读取外部文件、环境变量或运行子进程，构建输入记录 `reusable: true`。
 - 除 `linger` 之外的账号属性或密码载荷要求清单 v2 的 `account_attributes` 能力。绝对路径或显式 `nil` 的 shell 声明要求 `login_shell` 能力。
-- 目标端只读比对本地 `/etc/passwd`、`/etc/group` 和所需的 `/etc/shadow` 条目，核对账号的 UID、主 GID、家目录和 shell 与 NSS 一致，并检查 UID 占用及本地组。已有账号的密码或锁定变更需要读取 `/etc/shadow`。非 root 缺少读取它或主机 age 私钥的权限时，报告提权需求。有待装软件包时，缺失组延至装包后复核。
+- 目标端只读比对本地 `/etc/passwd`、`/etc/group` 和所需的 `/etc/shadow` 条目，核对账号的 UID、主 GID、家目录和 shell 与 NSS 一致，并检查 UID 占用及本地组。已有账号的密码或锁定变更需要读取 `/etc/shadow`。非 root 缺少读取它或目标端 age 私钥的权限时，报告提权需求。有待装软件包时，缺失组延至装包后复核。
 - 应用在主机锁内先安装软件包并复核组，再用 `useradd` 创建账号、用 `usermod` 同步属性及附加组。在目标端解密并检查 crypt 哈希格式后，通过标准输入将哈希交给 `chpasswd -e`，随后按需用 `usermod` 锁定或解锁。密码哈希不进入命令行参数、输出、日志或 SQLite。
 - 执行后回读账号库核验。创建账号或改变 UID、主组、家目录时，同轮重新解析依赖资源。随后校正 linger，再应用文件、systemd 与变更动作。受管登录 shell 在这些步骤完成后切换，目标路径须可执行且列在 `/etc/shells` 中。
 <!-- #endregion validation -->

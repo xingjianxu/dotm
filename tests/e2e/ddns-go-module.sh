@@ -11,6 +11,7 @@ ssh_config=$1/current/ssh_config
 out=$(mktemp -d "$1/ddns-go-module.XXXXXXXX")
 printf 'Evidence directory %s\n' "$out"
 remote() { timeout 10m ssh -T -F "$ssh_config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 root_guest() { local guest=$1; shift; remote "admin-$guest" "sudo -n $*"; }
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-ddns-go.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
@@ -36,7 +37,6 @@ token=dotm-ddns-fixture-bearer
 
 for guest in a b; do
     record 0 "$guest-clean" remote "$guest" '! pacman -Q ddns-go && test ! -e /etc/dotm/ddns-go.json'
-    record 0 "$guest-age" root_guest "$guest" 'dotm key init -i /etc/dotm/age/keys.txt'
     record 0 "$guest-mock" root_guest "$guest" "bash -s -- '$guest'" <<'GUEST'
 set -euo pipefail
 umask 077
@@ -183,19 +183,16 @@ GUEST
 record 0 a-aur-user root_guest a 'dotm config set aur_user runner'
 record 0 a-host root_guest a 'dotm config set host client'
 record 0 b-host root_guest b 'dotm config set host lab'
-on_a 'mkdir -p hosts/client/keys hosts/lab/keys'
-on_a 'cat > hosts/client/keys/host.pub' < "$out/a-age.stdout"
-on_a 'cat > hosts/lab/keys/host.pub' < "$out/b-age.stdout"
+record 0 age-fixture seed_age_fixture "$workspace" a b
 
 on_a 'cat > client-good.rb' <<'RUBY'
-age_key
 use_module "network/ddns-go", interval_seconds: 5, extra_config: {lang: "en"},
   updates: {fixture: {token_secret: "cloudflare.token", ttl: 120,
     ipv4: {domains: "fixture.example.net"}, ipv6: {domains: "fixture.example.net"}}}
 RUBY
-on_a 'cp client-good.rb hosts/client.rb; sed "s/interval_seconds: 5/package: nil, interval_seconds: 5/" client-good.rb > hosts/lab.rb'
-printf '%s\r\n' "$token" | record 0 a-token on_a 'dotm secret set --host client --system cloudflare.token'
-printf '\n' | record 0 b-empty-token on_a 'dotm secret set --host lab --system cloudflare.token'
+on_a 'cp client-good.rb hosts/client.rb; sed -e "s/interval_seconds: 5/package: nil, interval_seconds: 5/" -e "s/cloudflare.token/cloudflare.lab-token/g" client-good.rb > hosts/lab.rb'
+printf '%s\r\n' "$token" | record 0 a-token on_a 'dotm secret set cloudflare.token'
+printf '\n' | record 0 b-empty-token on_a 'dotm secret set cloudflare.lab-token'
 record 0 a-build on_a 'dotm build'
 record 0 a-plan on_a 'dotm plan --sudo --json'
 jq -e '.hosts[0].packages.aur == ["ddns-go"]' "$out/a-plan.stdout" >/dev/null
@@ -223,7 +220,7 @@ jq -e '.hosts[0].packages == null' "$out/b-plan.stdout" >/dev/null
 record 1 b-blocked-first on_a 'dotm apply --host lab --sudo --json'
 record 0 b-existing-retained root_guest b 'bash -ec "test ! -e /etc/dotm/ddns-go.json.bak && sha256sum /etc/dotm/ddns-go.json"'
 cmp "$out/b-existing.stdout" "$out/b-existing-retained.stdout"
-printf '%s\r\n' "$token" | record 0 b-token on_a 'dotm secret set --host lab --system cloudflare.token'
+printf '%s\r\n' "$token" | record 0 b-token on_a 'dotm secret set cloudflare.lab-token'
 record 0 b-install on_a 'dotm apply --host lab --sudo --json'
 
 await_writes() {
@@ -275,9 +272,8 @@ done
 
 record 0 b-interface root_guest b 'bash -ec "ip link add ddns-fixture type dummy && ip link set ddns-fixture up && ip -6 addr add 2001:db8::42/128 dev ddns-fixture nodad"'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-age_key
 use_module "network/ddns-go", package: nil, interval_seconds: 5, extra_config: {lang: "en"},
-  updates: {fixture: {token_secret: "cloudflare.token", ttl: 120,
+  updates: {fixture: {token_secret: "cloudflare.lab-token", ttl: 120,
     ipv4: {domains: "fixture.example.net", urls: ["https://api.ipify.org/unavailable", "https://api.ipify.org/changed"]},
     ipv6: {domains: "fixture.example.net", interface: "ddns-fixture"}}}
 RUBY
@@ -290,10 +286,10 @@ fi
 record 0 b-update-records await_writes b PUT 192.0.2.42 2001:db8::42
 record 0 b-config root_guest b 'sha256sum /etc/dotm/ddns-go.json /etc/dotm/ddns-go.json.bak'
 printf 'invalid-%s\nsecond-line\n' "$token" |
-    record 0 b-invalid-token on_a 'dotm secret set --host lab --system cloudflare.token'
+    record 0 b-invalid-token on_a 'dotm secret set cloudflare.lab-token'
 record 1 b-blocked-update on_a 'dotm apply --host lab --sudo --json'
 head -c 1048576 /dev/zero | tr '\000' 'x' |
-    record 0 b-oversized-token on_a 'dotm secret set --host lab --system cloudflare.token'
+    record 0 b-oversized-token on_a 'dotm secret set cloudflare.lab-token'
 record 1 b-blocked-oversize on_a 'dotm apply --host lab --sudo --json'
 record 0 b-retained-running running b
 record 0 b-retained-config root_guest b 'sha256sum /etc/dotm/ddns-go.json /etc/dotm/ddns-go.json.bak'

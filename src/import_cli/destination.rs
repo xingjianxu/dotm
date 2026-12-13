@@ -48,6 +48,11 @@ pub(super) fn relative(workspace: &Path, value: &str) -> Result<PathBuf, Error> 
             "destination must be a workspace Ruby file ending in .rb",
         ));
     }
+    if relative.starts_with("keys") || relative.starts_with("secrets") {
+        return Err(Error::conflict(
+            "the workspace keys and secrets directories are reserved",
+        ));
+    }
     Ok(relative.to_owned())
 }
 
@@ -105,11 +110,6 @@ pub(super) fn classify<'a>(
         }
         Err(e) if e.kind != BuildErrorKind::MissingHostEntry => return Err(e.into()),
         _ => {}
-    }
-    if matches!(owner, Owner::Host(_)) && entry.starts_with(owner.resource_dir().join("secrets")) {
-        return Err(Error::conflict(
-            "the host secrets directory is reserved for encrypted items",
-        ));
     }
     let resources = if standard {
         owner.resource_dir()
@@ -219,7 +219,7 @@ pub(super) fn reserved_companion(workspace: &Path, path: &Path, owner: Option<Ow
     let parts: Vec<_> = path.iter().filter_map(|p| p.to_str()).collect();
     parts.contains(&".git")
         || match parts.as_slice() {
-            ["hosts.rb", ..] | ["hosts", _, "secrets", ..] => true,
+            ["hosts.rb" | "keys" | "secrets", ..] => true,
             ["modules", ..] => reserved_module_companion(workspace, path, owner),
             ["hosts" | "features", name, ..] if name.ends_with(".rb") => true,
             ["hosts", _, "host.rb", ..] | ["features", _, "feature.rb", ..] => true,

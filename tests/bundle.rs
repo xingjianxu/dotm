@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "support/age_fixture.rs"]
+mod age_fixture;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -1302,4 +1306,54 @@ fn login_shell_is_user_scoped_and_requires_a_target_capability() {
         serde_json::json!({"$dotm":"default", "value":{"path":"/usr/bin/fish", "on_withdrawal":"/usr/bin/bash"}})
     );
     assert!(declarations[1].attributes["shell"].is_null());
+}
+
+#[test]
+fn livecd_k1_contract_verified_reader_requires_one_global_recipient() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    fs::write(
+        root.join("hosts/lab.rb"),
+        "file '/tmp/sample', content: secret('sample')",
+    )
+    .unwrap();
+    age_fixture::workspace_identity(root, &root.join("host.id"));
+    age_fixture::seal(root, "sample", b"synthesized fixture");
+    let built = dotm::bundle::Cache::at(root.join("cache"))
+        .build(root, "lab")
+        .unwrap();
+    let original = fs::read(built.info.path).unwrap();
+    let bundle = dotm::bundle::read_verified(&original, &built.info.sha256).unwrap();
+    let manifest = serde_json::to_value(&bundle.manifest).unwrap();
+    let recipient = manifest["age_recipient"].as_str().unwrap();
+    let another = age::pq::Identity::generate().to_public().to_string();
+    for replacement in [
+        json!(null),
+        json!([recipient, another]),
+        json!("invalid recipient"),
+    ] {
+        let mut manifest = manifest.clone();
+        manifest["age_recipient"] = replacement;
+        let encoded = serde_json::to_vec(&manifest).unwrap();
+        let encoder = zstd::stream::Encoder::new(Vec::new(), 0).unwrap();
+        let mut archive = tar::Builder::new(encoder);
+        for (path, data) in std::iter::once(("manifest.json".to_owned(), encoded.as_slice())).chain(
+            bundle
+                .blobs
+                .iter()
+                .map(|(digest, bytes)| (format!("blobs/{digest}"), bytes.as_slice())),
+        ) {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_cksum();
+            archive.append_data(&mut header, path, data).unwrap();
+        }
+        let compressed = archive.into_inner().unwrap().finish().unwrap();
+        let digest = format!("{:x}", Sha256::digest(&compressed));
+        assert!(dotm::bundle::read_verified(&compressed, &digest).is_err());
+    }
 }

@@ -16,6 +16,7 @@ protected_local=/var/tmp/$tag-protected
 printf 'Evidence directory %s\n' "$out"
 config=$run/current/ssh_config
 remote() { ssh -T -F "$config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 on_a() { remote a "cd '$repo' && $1"; }
 expect() {
     local expected=$1 label=$2 code=0
@@ -244,18 +245,16 @@ expect 0 a-shared-refresh on_a "
     dotm import '~/$tag-shared' common/files.rb --user runner --sudo &&
     cmp common/files.rb shared.before.rb"
 
+expect 0 age-fixture seed_age_fixture "$repo"
+
 # A selected feature's whole-file secret must be skipped by an ordinary import.
 expect 0 a-secret-fixture on_a "bash -s -- '$tag'" <<'A'
 set -euo pipefail
 tag=$1
-key=$(mktemp -d /var/tmp/dotm-import-key.XXXXXXXX)
-trap 'rm -f "$key/identity"; rmdir "$key"' EXIT
 cp hosts/dotm-control.rb before-secret-import.rb
-mkdir -p hosts/dotm-control/keys
-dotm key init -i "$key/identity" > hosts/dotm-control/keys/host.pub
-printf 'age_key\nuse_feature "sensitive-fixture"\n' >> hosts/dotm-control.rb
-printf 'file "/var/tmp/%s-sensitive", content: secret("import-fixture", scope: :system)\n' "$tag" > features/sensitive-fixture.rb
-printf 'synthetic deployed plaintext\n' | dotm secret set --host dotm-control --system import-fixture
+printf 'use_feature "sensitive-fixture"\n' >> hosts/dotm-control.rb
+printf 'file "/var/tmp/%s-sensitive", content: secret("import-fixture")\n' "$tag" > features/sensitive-fixture.rb
+printf 'synthetic deployed plaintext\n' | dotm secret set import-fixture
 cp hosts/dotm-control.rb with-secret.rb
 cp hosts/lab.rb other-owner.rb
 A

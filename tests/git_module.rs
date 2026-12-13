@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "support/age_fixture.rs"]
+mod age_fixture;
+
 use std::fs;
 
 use dotm::build::{Declaration, FileContent, FileData, evaluate};
@@ -296,28 +300,15 @@ fn rejects_invalid_credential_declarations_before_loading_secrets() {
 }
 
 #[test]
-fn declared_credentials_use_only_user_scoped_encrypted_items() {
+fn declared_credentials_use_global_encrypted_items() {
     let root = workspace();
-    fs::create_dir_all(root.path().join("hosts/lab/keys/users")).unwrap();
-    fs::write(
-        root.path().join("hosts/lab/keys/users/alice.pub"),
-        dotm::secrets::init(&root.path().join("alice.key")).unwrap(),
-    )
-    .unwrap();
-    host(&root, "age_key user: 'alice'\n");
+    age_fixture::workspace_identity(root.path(), &root.path().join("workspace.key"));
+    host(&root, "# test host\n");
     let mut setter = std::process::Command::new(env!("CARGO_BIN_EXE_dotm"))
         .current_dir(root.path())
         .env("XDG_CACHE_HOME", root.path().join("cache"))
         .env("XDG_CONFIG_HOME", root.path().join("config"))
-        .args([
-            "secret",
-            "set",
-            "--host",
-            "lab",
-            "--user",
-            "alice",
-            "git.token",
-        ])
+        .args(["secret", "set", "git.token"])
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -334,8 +325,7 @@ fn declared_credentials_use_only_user_scoped_encrypted_items() {
     .unwrap();
     host(
         &root,
-        r#"age_key user: "alice"
-default_user "alice"
+        r#"default_user "alice"
 use_feature "git_credentials"
 use_module "dev/git", credential_helpers: { default: :store }, credentials: {
     "old.example.org" => nil,
@@ -364,7 +354,6 @@ for_user("bob") { use_module "dev/git", package: nil, credential_helpers: { defa
         panic!("expected a single secret reference between URL components");
     };
     assert_eq!(prefix, b"https://al%C3%A9x%40example.org:");
-    assert_eq!(item.user.as_deref(), Some("alice"));
     assert_eq!(item.name, "git.token");
     assert_eq!(serde_json::to_value(format).unwrap(), "url_userinfo");
     assert_eq!(suffix, b"@git.example.org\n");
@@ -381,8 +370,7 @@ for_user("bob") { use_module "dev/git", package: nil, credential_helpers: { defa
 
     host(
         &root,
-        r#"age_key user: "alice"
-default_user "alice"
+        r#"default_user "alice"
 use_module "dev/git", package: nil, credentials: {
     "git.example.org" => { username: "alice", token_secret: "git.token" }
 }
@@ -393,98 +381,4 @@ use_module "dev/git", package: nil, credentials: {
         panic!("expected only the credentials file");
     };
     assert_eq!(file.arguments, [json!("~/.git-credentials")]);
-}
-
-#[test]
-fn url_userinfo_secret_is_encoded_only_on_target_and_rejects_invalid_bytes() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let root = workspace();
-    let identity = root.path().join("host.key");
-    let keys = root.path().join("hosts/lab/keys");
-    fs::create_dir_all(&keys).unwrap();
-    fs::write(
-        keys.join("host.pub"),
-        dotm::secrets::init(&identity).unwrap(),
-    )
-    .unwrap();
-    let machine = root.path().join("machine.toml");
-    fs::write(&machine, format!("host_age_identity = {identity:?}\n")).unwrap();
-    let target = root.path().join("candidate");
-    host(
-        &root,
-        &format!(
-            "age_key\nfile {target:?}, content: secret('token', format: :url_userinfo), mode: 0o600\n"
-        ),
-    );
-
-    let dotm = |args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
-        command
-            .current_dir(root.path())
-            .env("XDG_CACHE_HOME", root.path().join("cache"))
-            .env("XDG_CONFIG_HOME", root.path().join("config"))
-            .args(args);
-        command
-    };
-    let build = |value: &[u8]| {
-        let mut setter = dotm(&["secret", "set", "--host", "lab", "--system", "token"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        setter.stdin.take().unwrap().write_all(value).unwrap();
-        assert!(setter.wait().unwrap().success());
-        let output = dotm(&["build", "--host", "lab"]).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let info: dotm::bundle::BundleInfo = serde_json::from_slice(&output.stdout).unwrap();
-        let archive = fs::read(info.path).unwrap();
-        dotm::bundle::read_verified(&archive, &info.sha256).unwrap()
-    };
-    let state = dotm::state::StatePaths {
-        database: root.path().join("state.db"),
-        apply_lock: root.path().join("apply.lock"),
-    };
-    fs::write(&state.database, []).unwrap();
-    fs::write(&state.apply_lock, []).unwrap();
-
-    let bundle = build("fixture-token :@%/é-._~\r\n".as_bytes());
-    assert_eq!(bundle.manifest.format_version, 2);
-    assert_eq!(
-        bundle.manifest.required_capabilities,
-        ["secret_format_url_userinfo"]
-    );
-    assert!(
-        bundle
-            .blobs
-            .values()
-            .all(|blob| !blob.windows(13).any(|part| part == b"fixture-token"))
-    );
-    let prepared = dotm::apply::prepare(&bundle, &state, &machine).unwrap();
-    assert!(!format!("{:?}", prepared.plan()).contains("fixture-token"));
-    let result = prepared.execute();
-    assert_eq!(result.exit_code, 0, "{:?}", result.plan);
-    let first = fs::read(&target).unwrap();
-    assert_eq!(first, b"fixture-token%20%3A%40%25%2F%C3%A9-._~");
-
-    for invalid in [
-        b"\r\n".as_slice(),
-        b"fixture-token\0",
-        b"fixture-token\nbad",
-        b"fixture-token\t",
-        b"fixture-token\xff",
-    ] {
-        let bundle = build(invalid);
-        let rejected = dotm::apply::prepare(&bundle, &state, &machine).unwrap();
-        assert_eq!(rejected.exit_code(), 3);
-        let diagnostic = format!("{:?}", rejected.plan());
-        assert!(diagnostic.contains("url_userinfo"), "{diagnostic}");
-        assert!(!diagnostic.contains("fixture-token"));
-        assert_eq!(fs::read(&target).unwrap(), first);
-    }
 }

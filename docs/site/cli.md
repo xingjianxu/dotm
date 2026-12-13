@@ -85,11 +85,8 @@ dotm 有两份可选的 TOML 配置文件（默认值够用时两份文件均可
 | --- | --- | --- |
 | `host` | `/etc/dotm/config.toml` | 为本机预设逻辑主机名，对所有账号和 SSH 部署生效。 |
 | `aur_user` | `/etc/dotm/config.toml` | 本机调用 `paru` 构建 AUR 包时使用的非 `root` 账号。 |
-| `host_age_identity` | `/etc/dotm/config.toml` | 本机命令和目标端部署共用的主机 age 私钥绝对路径。 |
-| `user_age_identities.<账号>` | `/etc/dotm/config.toml` | 为指定账号配置部署私钥绝对路径，同时作为该账号本机密钥命令的默认设置。 |
 | `repo` | 用户级配置 | 在配置仓库目录之外运行 `dotm` 时默认使用的工作区绝对路径。 |
 | `jobs` | 用户级配置 | 批量部署多台主机时的最大并发数（正整数，默认 `4`，设为 `1` 则逐台串行）。 |
-| `age_identity` | 用户级配置 | 当前账号在本机执行密钥/解密命令时优先使用的 age 私钥绝对路径。 |
 
 ### TOML 文件示例
 
@@ -97,17 +94,12 @@ dotm 有两份可选的 TOML 配置文件（默认值够用时两份文件均可
 # /etc/dotm/config.toml
 host = "lab"
 aur_user = "alice"
-host_age_identity = "/etc/age/host.key"
-
-[user_age_identities]
-alice = "/srv/home/alice/.keys/deploy.key"
 ```
 
 ```toml
 # ~/.config/dotm/config.toml
 repo = "/home/alice/dotfiles"
 jobs = 4
-age_identity = "/home/alice/.keys/interactive.key"
 ```
 
 ## 导入、密钥、敏感配置与环境命令
@@ -120,27 +112,28 @@ dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | 
 
 从运行命令的机器采集文件、目录或符号链接到配置仓库。冒号按文件名字符处理。读取受保护的文件时，显式传入 `--sudo` 为本机读取进程提权。整目录导入时可重复传入 `--exclude`，跳过匹配项并把规则写入 Ruby 声明。详见 [导入现有配置](./import.md)。
 
-### 本地密钥与解密
+### 工作区密钥与解密
 
-```bash
-dotm key <init|edit|public> [--system | -i <私钥路径>]
+```text
+dotm key <init|public|rotate>
+dotm key <import|export> <路径>
 dotm decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
 ```
 
-- `key init` / `key edit` / `key public`：初始化、编辑本机 age 私钥或导出公钥。默认操作当前用户私钥，`--system` 操作主机私钥，`-i`（等价 `--identity`）指定特定文件。
-- `decrypt`：解密 `.age` 密文或加密 `.bak` 备份，默认输出原始字节到标准输出，`-o`（等价 `--output`）写入新文件。
+`key init` 初始化仓库的一对密钥，`key public` 输出公钥，`key import` 导入单个私钥，`key export` 输出口令加密副本，`key rotate` 换钥并重新加密本仓库所有敏感项。需要的口令从终端输入。
+
+`decrypt` 解密 `.age` 密文或加密 `.bak` 备份。默认使用 `/etc/dotm/age/keys.txt` 并把原始字节写到标准输出。可用 `-i`（`--identity`）指定单个私钥或加密导出，用 `-o`（`--output`）写入新文件。
 
 ### 管理仓库中的敏感项
 
-```bash
-dotm secret set   --host <名称> (--system | --user <账号>) <条目名> [--from-file <路径>]
-dotm secret edit  --host <名称> (--system | --user <账号>) <条目名> [-i <私钥路径>]
-dotm secret rekey --host <名称> (--system | --user <账号>) <条目名> [-i <私钥路径>]
+```text
+dotm secret set <条目名> [--from-file <路径>]
+dotm secret edit <条目名>
+dotm secret list
+dotm secret remove <条目名>
 ```
 
-- `set`：从标准输入或 `--from-file` 读取内容并按主机当前授权加密保存。
-- `edit`：解密到 `0600` 临时文件并用默认编辑器修改后重新加密保存。
-- `rekey`：公钥授权变化后，用能解开旧密文的私钥按最新授权重新加密。
+`set` 从标准输入或指定文件读取内容。已有条目用 `edit` 时，由管理机解密到内存文件系统上的 `0600` 临时文件，编辑结束后重新加密。`list` 按名称列出条目，`remove` 删除单个条目。
 
 详细用法见 [敏感配置与密钥管理](./secrets.md)。
 

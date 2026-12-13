@@ -249,7 +249,7 @@ module Dotm
       @context.port(name, host: host)
     end
     def validate = @context.validate
-    def secret(name, scope: nil, format: :raw) = @context.secret(name, scope: scope, format: format)
+    def secret(name, format: :raw) = @context.secret(name, format: format)
     def concat(*values) = @context.concat(*values)
     def json_content(object, merge: nil) = @context.json_content(object, merge: merge)
 

@@ -96,7 +96,6 @@ method=disabled
 CONF
     cp -p "$wifi" "$fixture/wifi"
     dotm config set host lab
-    dotm key init -i /etc/dotm/age/keys.txt
 }
 
 prepare_network() {

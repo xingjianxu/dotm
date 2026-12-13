@@ -44,7 +44,7 @@ use_module "network/networkmanager", connections: {
 | --- | --- | --- | --- |
 | `ssid:` | String | **必填** | `[:wifi]` 1–32 字节的 UTF-8 SSID，禁止控制字符。 |
 | `security:` | Symbol | `:wpa_psk` | `[:wifi]` 个人 WPA-PSK，使用 RSN 协议。开放网络须显式声明 `:open`。 |
-| `psk_secret:` | String | WPA-PSK 必填 | `[:wifi]` 主机级 age 敏感项名称。开放网络须省略此项。 |
+| `psk_secret:` | String | WPA-PSK 必填 | `[:wifi]` age 敏感项名称。开放网络须省略此项。 |
 | `hidden:` | Boolean | `false` | `[:wifi]` 主动扫描隐藏 SSID。 |
 
 Wi-Fi 口令通过 `psk_secret:` 引用。目标端移除敏感项尾随的 CR/LF 后，接受 8–63 字节的可打印 ASCII 口令或 64 字节十六进制密钥。企业级 802.1X、热点和 VPN 由调用方使用其他配置管理。
@@ -119,7 +119,7 @@ Bond 接受以太网端口。网桥接受以太网、Bond 和 VLAN 端口。VLAN
 
 <!-- #region withdrawal -->
 
-首次覆盖同路径原件时，dotm 将备份保存为 `.50-dotm-<name>.nmconnection.bak`，名称冲突时顺延编号。NetworkManager 跳过目录中的点文件，以免把备份加载成连接。dotm 在预览和应用结果中隐藏旧文件内容。已授权的敏感文件按 age 规则加密备份，普通隐藏备份以受限权限保存原始字节。若旧文件含凭据且本次不适用 age 授权，请先单独保存加密副本并迁移旧文件。用 `nmcli -f NAME,UUID,DEVICE,FILENAME connection show` 核对现有连接，记录原有的网络管理器和服务状态。
+首次覆盖同路径原件时，dotm 将备份保存为 `.50-dotm-<name>.nmconnection.bak`，名称冲突时顺延编号。NetworkManager 跳过目录中的点文件，以免把备份加载成连接。dotm 在预览和应用结果中隐藏旧文件内容。敏感文件使用工作区公钥加密备份，普通隐藏备份以受限权限保存原始字节。若旧文件含凭据且会产生普通备份，请先单独保存加密副本并迁移旧文件。用 `nmcli -f NAME,UUID,DEVICE,FILENAME connection show` 核对现有连接，记录原有的网络管理器和服务状态。
 
 1. 单项撤回时将原键设为 `nil`，移除其他连接中对它的引用，预览并处理删除候选。确认删除后 dotm 重读连接。若直接删除连接声明而省略 `nil`，确认删除后应自行执行 `sudo nmcli connection reload`。撤回当前正在使用的配置可能影响连通性。
 2. 整模块撤回时移除模块调用，预览并处理删除候选。NetworkManager 仍运行时，手动执行 `sudo nmcli connection reload`。已安装软件及服务状态由管理员按迁移方案另行处理。

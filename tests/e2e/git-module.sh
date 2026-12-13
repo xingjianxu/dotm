@@ -12,6 +12,7 @@ out=$(mktemp -d "$1/git-module.XXXXXXXX")
 printf 'Evidence directory %s\n' "$out"
 
 remote() { timeout 180 ssh -T -o BatchMode=yes -o ConnectTimeout=5 -F "$config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 root_guest() {
     local role=$1
     shift
@@ -55,9 +56,8 @@ GUEST
     record 0 "$role-host" root_guest "$role" 'dotm config set host lab'
 done
 
-record 0 a-workspace on_a 'mkdir -p hosts/lab/keys/users features && dotm key init > hosts/lab/keys/users/runner.pub'
-remote a 'cat "$HOME/.config/dotm/age/keys.txt"' |
-    remote b 'install -Dm600 /dev/stdin "$HOME/.config/dotm/age/keys.txt"'
+record 0 a-workspace on_a 'mkdir -p hosts features'
+record 0 age-fixture seed_age_fixture "$workspace" a b
 on_a 'cat > features/git_defaults.rb' <<'RUBY'
 use_module "dev/git", name: "Default", default_branch: "topic/main",
   aliases: { gone: "branch", st: "status" }
@@ -75,7 +75,6 @@ use_module "dev/git", name: 'Runner "QA" # Test', email: "runner@example.org",
 RUBY
     if [[ ${2-} == credentials ]]; then
         on_a 'cat >> hosts/lab.rb' <<'RUBY'
-age_key user: "runner"
 use_module "dev/git",
   credential_helpers: {
     default: :cache, "blocked.example.org" => :none,
@@ -167,8 +166,6 @@ if grep -aFq 'fixture-retired' ~/.git-credentials.bak; then
     echo 'Credential backup contains plaintext' >&2
     exit 1
 fi
-dotm decrypt ~/.git-credentials.bak |
-    cmp - <(printf '%s\n' 'https://retired:fixture-retired@git.example.org')
 
 probe=$(mktemp -d)
 export XDG_CACHE_HOME="$probe/cache" XDG_CONFIG_HOME="$probe/config" GIT_TERMINAL_PROMPT=0
@@ -220,7 +217,7 @@ RUBY
 record 0 a-previous-module on_a 'dotm apply --sudo --json'
 
 write_host $'[fetch]\n  prune = true' credentials
-printf 'fixture-token:@%%/é\r\n' | record 0 a-token on_a 'dotm secret set --host lab --user runner git.token'
+printf 'fixture-token:@%%/é\r\n' | record 0 a-token on_a 'dotm secret set git.token'
 build_bundle valid
 frame valid
 record 0 a-first-apply on_a 'dotm apply --sudo --json'
@@ -258,7 +255,7 @@ cmp "$out/b-managed.stdout" "$out/b-managed-after-invalid.stdout"
 record 0 b-effective-after-invalid check_config b
 
 write_host $'[fetch]\n  prune = true' credentials
-printf 'fixture-malformed\0' | record 0 a-invalid-token on_a 'dotm secret set --host lab --user runner git.token'
+printf 'fixture-malformed\0' | record 0 a-invalid-token on_a 'dotm secret set git.token'
 build_bundle invalid-token
 frame invalid-token
 record 3 b-invalid-token root_guest b 'dotm apply --bundle - --json' < "$out/invalid-token.frame"
@@ -281,13 +278,16 @@ done
 for role in a b; do
     frame withdrawn "$out/$role-withdrawal-plan.stdout"
     record 0 "$role-withdrawal" root_guest "$role" 'dotm apply --bundle - --json' < "$out/withdrawn.frame"
+    record 0 "$role-check-backup-content" root_guest "$role" \
+        'bash -ec "dotm decrypt /home/runner/.git-credentials.bak | sha256sum"'
+    [[ $(cut -d' ' -f1 "$out/$role-check-backup-content.stdout") == $(printf '%s\n' 'https://retired:fixture-retired@git.example.org' | sha256sum | cut -d' ' -f1) ]]
+    record 0 "$role-decrypt-backup" restore_age_fixture "$role" runner .git-credentials
     record 0 "$role-restored" remote "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 umask 077
-test ! -e ~/.gitconfig && test ! -e ~/.git-credentials
+test ! -e ~/.gitconfig
 mv ~/.gitconfig.bak ~/.gitconfig
 test "$(git config --global --get user.name)" = "Before dotm"
-dotm decrypt ~/.git-credentials.bak -o ~/.git-credentials
 [[ $(stat -c '%a:%U' ~/.git-credentials) == 600:runner ]]
 cmp ~/.git-credentials <(printf '%s\n' 'https://retired:fixture-retired@git.example.org')
 pacman -Q git

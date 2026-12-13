@@ -84,20 +84,13 @@ sudo pacman -Syu
 
 ## 敏感配置与 age 密钥
 
-### 构建报退出码 `4`：敏感项授权过期或元数据不匹配
+### 构建报退出码 `4`：公钥或密文摘要不匹配
 
-当你增删了 `age_key`、`age_recipient` 或更换了公钥文件后，必须用**仍能解开旧密文的私钥**重新加密受影响的条目：
-
-```bash
-dotm secret rekey --host <主机> --system <条目名> -i <旧私钥或管理员私钥路径>
-# 用户级条目把 --system 换成 --user <账号>
-```
+核对 `keys/dotm.pub`、`secrets/metadata.json` 和报错的 `secrets/<名称>.age` 来自同一次仓库状态。误替换时，从已验证的仓库版本恢复对应文件。需要换钥时，使用 `dotm key rotate` 一次更新整批密文。
 
 ### 目标机提示无法解密
 
-1. 在目标机运行 `dotm config`，核对 `host_age_identity` 和 `user_age_identities.<账号>` 是否指向了正确且存在的私钥文件（未配置时检查默认路径 `/etc/dotm/age/keys.txt` 或 `~/.config/dotm/age/keys.txt`）。
-2. 检查目标机私钥文件的公钥是否与仓库 `keys/` 下登记的公钥一致（可在目标机用 `dotm key public` 或 `sudo dotm key public --system` 对照）。
-3. 核对目标机私钥文件权限和父目录权限；目标端读取私钥时会拒绝符号链接路径。
+检查目标机 `/etc/dotm/age/keys.txt` 是否含一个与工作区公钥配对的私钥，属主属组为 `root:root`，权限为 `0600`。路径各级目录应为实际目录。遇到读取权限不足时，用 `dotm plan --sudo` 复查。发生过换钥时，核对目标机私钥和待部署配置包属于同一次换钥后的版本。[管理与换钥](./secrets.md#管理换钥与恢复备份)
 
 ---
 
