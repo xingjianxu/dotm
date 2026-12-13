@@ -894,6 +894,109 @@ fn snapper_requires_package_manifest_and_rejects_invalid_sources() {
 }
 
 #[test]
+fn livecd_d2_contract_advertises_selective_reinstall() {
+    let workspace = Workspace::new();
+    workspace.disks(GPT_BTRFS);
+    stdout(workspace.generate("lab.sh", &[]));
+
+    let usage = stdout(
+        workspace
+            .bash()
+            .env("PATH", "")
+            .args(["lab.sh", "--help"])
+            .output()
+            .unwrap(),
+    );
+    assert!(usage.contains("reinstall"), "{usage}");
+}
+
+#[test]
+fn livecd_d2_contract_rejects_invalid_reinstall_requests_before_device_access() {
+    let workspace = Workspace::new();
+    workspace.disks(
+        r#"disk :system, device: :runtime, preset: :gpt_xfs
+disk :archive, device: :runtime do
+  gpt do
+    partition :data, size: :remaining do
+      filesystem :ext4, mountpoint: "/archive"
+    end
+  end
+end
+"#,
+    );
+    stdout(workspace.generate("lab.sh", &[]));
+
+    for (args, diagnostic) in [
+        (vec![], "--state"),
+        (vec!["--plan", "--resume"], "mutually exclusive"),
+        (
+            vec!["--plan", "--preserve-data", "--format-data", "archive"],
+            "mutually exclusive",
+        ),
+        (vec!["--plan", "--format-data", "system"], "system disk"),
+        (
+            vec![
+                "--plan",
+                "--format-data",
+                "archive",
+                "--format-data",
+                "archive",
+            ],
+            "duplicate authorization",
+        ),
+        (
+            vec![
+                "--plan",
+                "--device",
+                "archive=/absent/a",
+                "--device",
+                "archive=/absent/b",
+            ],
+            "specified more than once",
+        ),
+        (
+            vec!["--plan", "--rebuild", "archive/other"],
+            "unknown reinstall object",
+        ),
+        (
+            vec![
+                "--plan",
+                "--keep",
+                "system/root",
+                "--rebuild",
+                "system/root",
+            ],
+            "duplicate selection",
+        ),
+        (
+            vec!["--plan", "--home-owner", "alice=123:mistyped"],
+            "UID:GID",
+        ),
+        (
+            vec![
+                "--resume",
+                "--state",
+                "/absent/state",
+                "--rebuild",
+                "system",
+            ],
+            "recorded selection",
+        ),
+    ] {
+        let error = stderr(
+            workspace
+                .bash()
+                .env("PATH", "")
+                .args(["lab.sh", "reinstall"])
+                .args(&args)
+                .output()
+                .unwrap(),
+        );
+        assert!(error.contains(diagnostic), "{args:?}: {error}");
+    }
+}
+
+#[test]
 fn offline_script_rejects_invalid_requests_with_only_bash_available() {
     let workspace = Workspace::new();
     workspace.disks(

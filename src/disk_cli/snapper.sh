@@ -234,8 +234,8 @@ snap_plan_config() {
     local name=${S_NAME[i]} source=${S_SOURCE[i]} store=${S_STORE[i]}
     local source_path="$root${M_PATH[source]%/}" store_path="$root${M_PATH[store]}"
     local old="$root/etc/snapper/configs/$name" record="$state/config.$name"
-    local identity filesystem source_uuid store_uuid backup_files current wanted
-    local -a previous=()
+    local identity filesystem source_uuid store_uuid backup_files current wanted grant old_identity=''
+    local -a previous=() parents=()
     snap_require_file "$old"
     snap_require_file "$record"
     filesystem=$(findmnt -n -o UUID --mountpoint "$source_path") ||
@@ -253,16 +253,26 @@ snap_plan_config() {
     snap_emit_config "$i" > "$work/config.$name" || die "could not stage config for $name"
     wanted=$(snap_digest "$work/config.$name")
     current=$(snap_hash_or_absent "$old")
+    if [[ ${reinstall_state:-} && ( -e $reinstall_state/snapper.$name || -L $reinstall_state/snapper.$name ) ]]; then
+        grant=$(reinstall_snapper_grant "$reinstall_state" "$name" "$identity" "$store_path") || exit $?
+        old_identity=${grant%%$'\n'*}
+        read -r -a parents <<< "${grant#*$'\n'}"
+        printf '%s\n' "$identity" "${parents[@]}" > "$work/history.$name" ||
+            die "could not stage Snapper history record for $name"
+    fi
     if [[ -f $record ]]; then
         mapfile -t previous < "$record" || die "could not read owner record for $name"
-        [[ ${#previous[@]} -ge 2 && ${previous[0]} == "$identity" ]] ||
-            die "source or storage identity changed for $name; migrate it separately"
-        [[ $current == "${previous[1]}" || $current == "${previous[2]-}" ]] ||
+        if [[ ${previous[0]-} != "$identity" ]]; then
+            [[ $old_identity && ${previous[0]-} == "$old_identity" ]] ||
+                die "source or storage identity changed for $name; migrate it separately"
+        fi
+        [[ $current == "${previous[1]-}" || $current == "${previous[2]-}" ||
+            ( $old_identity && $current == - ) ]] ||
             die "existing Snapper configuration was changed outside dotm: $name"
     else
         backup_files=$(find "$store_path" -mindepth 1 -maxdepth 1 -print -quit) ||
             die "could not inspect snapshot storage for $name"
-        [[ -z $backup_files ]] || die "refusing to take over nonempty snapshot storage for $name"
+        [[ ! $backup_files || $old_identity ]] || die "refusing to take over nonempty snapshot storage for $name"
         [[ $current == - || $current == "$wanted" ]] ||
             die "Snapper configuration already exists with different settings: $name"
     fi
@@ -692,12 +702,13 @@ snap_validate_live_tools() {
 }
 
 setup_snapper() (
-    local root=$1 plan=$2 write=$3 state="$1/var/lib/dotm-disk"
+    local root=$1 plan=$2 write=$3 state="$1/var/lib/dotm-disk" reinstall_state=${4:-}
     local work i name value lock confirmed explicit_root=0
     local needs_timeline=0 new_create=0 new_cleanup=0
     local -a index_names=()
     umask 077
     snap_validate_live_tools
+    if [[ $reinstall_state ]]; then reinstall_check_complete "$reinstall_state"; fi
     snap_check_root "$root"
     exec {lock}<"$root" || die "could not open the target root $root"
     flock -n "$lock" || die "another Snapper setup is using $root"
@@ -779,6 +790,9 @@ setup_snapper() (
         snap_replace "$work/pending.$name" "$state/config.$name" ""
         snap_replace "$work/config.$name" "$root/etc/snapper/configs/$name" "$state/backups/config.$name"
         snap_replace "$work/owner.$name" "$state/config.$name" ""
+        if [[ -f $work/history.$name ]]; then
+            snap_replace "$work/history.$name" "$state/history.$name" ""
+        fi
     done
     snap_replace "$work/index" "$global" "$state/backups/snapper-index"
 
