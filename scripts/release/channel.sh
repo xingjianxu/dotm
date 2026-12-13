@@ -46,7 +46,7 @@ fetch() {
 }
 
 verify_index() {
-    local selector=$1 index=$2 manifest=$scratch/manifest bundle=$scratch/bundle
+    local selector=$1 index=$2 manifest=$scratch/manifest bundle=$scratch/bundle.json
     local data source_ref source_sha digest capability
     if ! jq -jes 'if length == 1 then .[0] else error("expected one index") end |
         .manifest | select(type == "string" and length > 0)' "$index" >"$manifest" ||
