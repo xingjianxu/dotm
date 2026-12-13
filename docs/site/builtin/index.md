@@ -64,7 +64,7 @@ const builtinModules = [
     pkg: 'nodejs、npm、gcc、make、python',
     pkgSource: 'official',
     summary: '用 npm 为每位用户全局安装 TypeScript、语言服务器、Biome、pnpm 和 node-gyp，可选 Bun。',
-    targets: '~/.config/dotm/js-toolchains.json · ~/.local/bin',
+    targets: '~/.config/dotm/js-toolchains.json · npm root -g',
   },
   {
     name: 'dev/rust',

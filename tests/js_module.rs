@@ -68,15 +68,13 @@ fn installs_only_bootstrap_packages_and_pins_user_tools() {
     assert_eq!(
         manifest(&build, "alice"),
         json!({
+            "location": "global",
             "tools": {"typescript":"6.0.3","typescript-language-server":"6.1.0",
                 "node-gyp":"13.2.0","@biomejs/biome":"2.6.11","pnpm":"12.29.0"},
             "npm": {}
         })
     );
-    assert_eq!(
-        resource(&build, "alice", "env", "PATH").attributes["prepend"],
-        json!(["~/.local/bin"])
-    );
+    assert!(build.declarations.iter().all(|item| item.kind != "env"));
     let action = resource(&build, "alice", "action", "install-js-toolchains");
     assert_eq!(action.attributes["watch"], json!([PATH]));
     assert_eq!(action.attributes["timeout"], 1800);

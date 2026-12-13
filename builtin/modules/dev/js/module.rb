@@ -35,9 +35,9 @@ tools["node-gyp"] = "13.2.0" if params[:native_build]
 tools["pnpm"] = "12.29.0" if params[:pnpm]
 tools["bun"] = "1.4.5" if params[:bun]
 
-env "PATH", prepend: "~/.local/bin"
 manifest = "~/.config/dotm/js-toolchains.json"
-content = json_content({tools: tools, npm: {}}, merge: {npm: extra})
+# Changing the location policy must also trigger installs for existing manifests.
+content = json_content({location: "global", tools: tools, npm: {}}, merge: {npm: extra})
 # Both stages compare the file with the exact, validated request before using it.
 helper = ["/usr/bin/node", "-e", resource_text("install.cjs"), content]
 directory "~/.config/dotm", mode: 0o700

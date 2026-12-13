@@ -45,6 +45,9 @@ set -euo pipefail
 test ! -e ~/.npmrc
 test ! -e ~/.local/lib/node_modules
 echo 'fund=false' > ~/.npmrc
+mkdir -p ~/.local/bin ~/.config/dotm
+echo retained > ~/.local/bin/tsc
+echo '{"npm":{},"tools":{"@biomejs/biome":"2.6.11","node-gyp":"13.2.0","pnpm":"12.29.0","typescript":"6.0.3","typescript-language-server":"6.1.0"}}' > ~/.config/dotm/js-toolchains.json
 GUEST
     done
     diff <(head -1 "$out/a-version.stdout") <(head -1 "$out/b-version.stdout")
@@ -61,6 +64,21 @@ RUBY
         record 0 "$role-plan" run_dotm "$role" plan
         jq -e '((.hosts[0].packages.official // []) - ["nodejs","npm","gcc","make","python"]) == []' "$out/$role-plan.stdout" >/dev/null
     done
+    # The stock system prefix is read-only for runner. Retry the same manifest after
+    # the account selects its own writable prefix.
+    record 1 b-system run_dotm b apply
+    grep -qF EACCES "$out"/b-system.{stdout,stderr}
+    record 0 b-system-prefix remote b 'bash -s' <<'GUEST'
+set -euo pipefail
+npm prefix -g
+test ! -w "$(npm prefix -g)"
+test ! -e ~/.local/lib/node_modules
+test "$(cat ~/.local/bin/tsc)" = retained
+test "$(cat ~/.npmrc)" = fund=false
+GUEST
+    for role in a b; do
+        remote "$role" 'echo "prefix=$HOME/npm-tools" >> ~/.npmrc'
+    done
     record 0 a-install run_dotm a apply &
     local first=$! failed=0
     record 0 b-install run_dotm b apply </dev/null || failed=1
@@ -72,18 +90,25 @@ RUBY
 
 stage_verify() {
     for role in a b; do
-        record 0 "$role-develop" remote "$role" 'dotm env exec -- bash -s' <<'GUEST'
+        record 0 "$role-develop" remote "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 pacman -Q nodejs npm gcc make python
 node -v
 npm -v
-npm ls -g --prefix "$HOME/.local" --depth=0
+prefix=$(npm prefix -g)
+test "$prefix" = "$HOME/npm-tools"
+test "$(npm root -g)" = "$prefix/lib/node_modules"
+npm ls -g --depth=0
+test -f "$(npm root -g)/typescript/package.json"
+test ! -e ~/.local/lib/node_modules
+test "$(cat ~/.local/bin/tsc)" = retained
+export PATH="$prefix/bin:$PATH"
 test "$(stat -c '%a:%U' ~/.config/dotm/js-toolchains.json)" = 600:runner
 for cmd in tsc typescript-language-server biome pnpm node-gyp; do
-    test "$(command -v "$cmd")" = "$HOME/.local/bin/$cmd"
+    test "$(command -v "$cmd")" = "$prefix/bin/$cmd"
     "$cmd" --version
 done
-test ! -e ~/.local/bin/bun
+test ! -e "$prefix/bin/bun"
 test "$(pnpm --version)" = 12.29.0
 cd "$(mktemp -d)"
 printf 'const x: number = 42;\nconsole.log(x);\n' > probe.ts
@@ -164,10 +189,12 @@ RUBY
     record 0 b-retry run_dotm b apply
     jq -e '.hosts[0].actions[] | select(.name == "install-js-toolchains" and .status == "succeeded")' \
         "$out/b-retry.stdout" >/dev/null
-    record 0 b-bun remote b 'dotm env exec -- bash -s' <<'GUEST'
+    record 0 b-bun remote b 'bash -s' <<'GUEST'
 set -euo pipefail
-test "$(command -v bun)" = "$HOME/.local/bin/bun"
-test "$(command -v bunx)" = "$HOME/.local/bin/bunx"
+prefix=$(npm prefix -g)
+export PATH="$prefix/bin:$PATH"
+test "$(command -v bun)" = "$prefix/bin/bun"
+test "$(command -v bunx)" = "$prefix/bin/bunx"
 test "$(bun -e 'console.log(42)')" = 42
 bun --version
 bunx --version
@@ -179,14 +206,21 @@ for_user "alice" do
   use_module "dev/js", package: nil, native_build: false, language_server: false, biome: false
 end
 RUBY
+    record 0 b-alice-config remote admin-b 'cd / && sudo -n runuser -u alice -- bash -s' <<'GUEST'
+set -euo pipefail
+npm config set prefix "$HOME/other-tools"
+GUEST
     record 0 b-multi run_dotm b apply
-    record 0 b-retained remote b 'test -x ~/.local/bin/bun && test -x ~/.local/bin/pnpm'
-    record 0 b-alice remote admin-b 'cd / && sudo -n runuser -u alice -- dotm env exec -- bash -s' <<'GUEST'
+    record 0 b-retained remote b 'test -x ~/npm-tools/bin/bun && test -x ~/npm-tools/bin/pnpm'
+    record 0 b-alice remote admin-b 'cd / && sudo -n runuser -u alice -- bash -s' <<'GUEST'
 set -euo pipefail
 test "$HOME" = /srv/home/alice
-test "$(command -v pnpm)" = "$HOME/.local/bin/pnpm"
-test ! -e ~/.local/bin/bun
-test ! -e ~/.local/bin/biome
+prefix=$(npm prefix -g)
+test "$prefix" = "$HOME/other-tools"
+export PATH="$prefix/bin:$PATH"
+test "$(command -v pnpm)" = "$prefix/bin/pnpm"
+test ! -e "$prefix/bin/bun"
+test ! -e "$prefix/bin/biome"
 tsc --version
 pnpm --version
 GUEST
@@ -224,10 +258,11 @@ PY
         record 0 "$role-restore" remote "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 test ! -e ~/.config/dotm/js-toolchains.json
-test -x ~/.local/bin/tsc
-test -x ~/.local/bin/pnpm
+test -x ~/npm-tools/bin/tsc
+test -x ~/npm-tools/bin/pnpm
 test -d ~/.npm
-test "$(cat ~/.npmrc)" = fund=false
+diff -u <(printf 'fund=false\nprefix=%s/npm-tools\n' "$HOME") ~/.npmrc
+test "$(cat ~/.local/bin/tsc)" = retained
 pacman -Q nodejs npm
 GUEST
     done

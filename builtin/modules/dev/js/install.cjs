@@ -1,10 +1,9 @@
 const fs = require('node:fs');
-const { join } = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { isAbsolute, join } = require('node:path');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const [expected, mode, staged] = process.argv.slice(1);
 const home = process.env.HOME;
-const prefix = join(home, '.local');
 const manifest = mode === 'check' ? staged : join(home, '.config/dotm/js-toolchains.json');
 if (process.getuid() === 0) throw new Error('dev/js requires a non-root user');
 if (fs.readFileSync(manifest, 'utf8') !== expected) {
@@ -14,6 +13,11 @@ const { tools, npm } = JSON.parse(expected);
 if (mode === 'check') process.exit(0);
 
 const env = { ...process.env, PATH: '/usr/bin:/bin' };
+const prefix = execFileSync('/usr/bin/npm', ['prefix', '--global'], {
+  env, encoding: 'utf8', timeout: 15000,
+}).replace(/\n$/, '');
+if (!isAbsolute(prefix)) throw new Error('npm prefix -g did not return an absolute path');
+
 function probe(command) {
   const result = spawnSync(command, ['--version'], { env, encoding: 'utf8', timeout: 15000 });
   return result.status === 0 ? result.stdout.trim() : '';
@@ -50,7 +54,7 @@ if (missing.length) {
   const spec = ([name, version]) => name + '@' + version;
   const scripts = missing.filter(([name]) => ['pnpm', 'bun'].includes(name)).map(spec);
   const args = [
-    'install', '--global', '--prefix', prefix, '--no-audit', '--no-fund', '--engine-strict',
+    'install', '--global', '--no-audit', '--no-fund', '--engine-strict',
     '--include=optional', '--no-force', '--ignore-extension', '--no-dangerously-allow-all-scripts',
     scripts.length ? '--allow-scripts=' + scripts.join(',') : '--ignore-scripts',
     ...Object.entries(npm).map(([key, value]) => '--' + key + '=' + value),

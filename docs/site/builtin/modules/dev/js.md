@@ -10,7 +10,7 @@
   pkg="nodejs、npm、gcc、make、python"
   pkg-source="official"
   validate="Node.js 离线检查安装清单"
-  targets="~/.config/dotm/js-toolchains.json · ~/.local/bin"
+  targets="~/.config/dotm/js-toolchains.json · npm root -g"
 />
 
 > [!NOTE]
@@ -40,13 +40,15 @@ use_module "dev/js", package: nil, native_build: false
 
 :::
 
-应用后，在项目目录之外以 alice 身份核对工具版本和安装位置。
+模块沿用目标账号执行 `npm install -g` 时的全局目录。请先确认该账号有写入权限。应用后，在项目目录之外以 alice 身份核对工具版本和安装位置。
 
 ```bash
 node --version
-npm ls -g --depth=0 --prefix "$HOME/.local"
-dotm env exec -- tsc --version
-dotm env exec -- pnpm --version
+npm prefix -g
+npm root -g
+npm ls -g --depth=0
+"$(npm prefix -g)/bin/tsc" --version
+"$(npm prefix -g)/bin/pnpm" --version
 ```
 
 ## 参数参考
@@ -81,9 +83,9 @@ end
 
 两个账号共用主机上的 Node.js 版本。若要指定 LTS 包，两个账号应选择同一个包，或让其中一个使用 `package: nil`。
 
-### 让 SSH 登录会话找到工具
+### 确认终端使用的工具
 
-在主机入口顶层加入 `login_env "sshd"`，应用后重新登录。运行 `command -v pnpm`，检查返回的路径是否位于当前账号的 `~/.local/bin`。已有终端可运行 `dotm env exec -- sh -c 'command -v pnpm'` 检查受管环境中的命令路径。
+以目标账号运行 `command -v pnpm`，检查它是否指向 `npm prefix -g` 所示目录下的 `bin/pnpm`。若找不到命令，可以在当前 Bash 会话中运行 `export PATH="$(npm prefix -g)/bin:$PATH"`。需要长期生效时，在该账号的 Shell 配置中设置搜索路径。
 
 ### 在单台主机调整下载重试策略
 
@@ -102,7 +104,7 @@ use_module "dev/js", extra_config: { "fetch-retries" => nil }
 ## 安全边界、迁移与撤回
 
 > [!WARNING]
-> 首次应用前检查主机现有的 Node.js 包和 `~/.local/bin` 中的同名命令。已有全局工具可能被调整到模块指定版本。若项目依赖不同版本，请在项目中固定依赖并通过项目脚本调用。
+> 首次应用或升级前检查主机现有的 Node.js 包、全局目录写权限和同名命令。已有全局工具可能被调整到模块指定版本。若项目依赖不同版本，请在项目中固定依赖并通过项目脚本调用。
 
 ### 备份、撤回与恢复
 

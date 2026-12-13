@@ -223,7 +223,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`ai/pi`](./builtin/modules/ai/pi.md) | `scope :user`。用 `providers:` 同时配置多个服务商，`api_key_secret:` 指定用户的 age 条目，`extra_config:` 使用 Pi 原生设置。 |
 | [`dev/gh`](./builtin/modules/dev/gh.md) | `scope :user`。用 `credentials:` 按站点部署 GitHub CLI 登录令牌，用 `extra_config:` 设置 CLI 选项。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从用户级 age 条目部署 `~/.git-credentials`。 |
-| [`dev/js`](./builtin/modules/dev/js.md) | `scope :user`。用 npm 全局安装 TypeScript、语言服务器、Biome、pnpm 和 node-gyp。`bun: true` 加装 Bun，`package: nil` 仅跳过 Arch 包声明。 |
+| [`dev/js`](./builtin/modules/dev/js.md) | `scope :user`。沿用目标账号的 npm 全局目录安装 TypeScript、语言服务器、Biome、pnpm 和 node-gyp。`bun: true` 加装 Bun，`package: nil` 仅跳过 Arch 包声明。 |
 | [`dev/rust`](./builtin/modules/dev/rust.md) | `scope :user`。用 `default_toolchain:` 和 `toolchains:` 指定默认版本及各版本的组件与编译目标。默认使用清华 TUNA，`manage_cargo: false` 保留用户的 Cargo 配置。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | `scope :system`。通过 `caddy.host` 或现有 Caddyfile 管理站点，复用软件包提供的服务。 |
 | [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | `scope :system`。按名称合并 Cloudflare 更新条目，支持 A、AAAA 和主机级 age Token。 |
