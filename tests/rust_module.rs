@@ -453,3 +453,34 @@ fn staged_validators_reject_invalid_dates_and_cargo_overrides_before_publication
     fs::write(root.path().join("config"), "# legacy").unwrap();
     check(CARGO, cargo, false);
 }
+
+#[test]
+fn equivalent_component_sets_resolve_before_module_evaluation() {
+    let root = workspace();
+    fs::create_dir(root.path().join("features")).unwrap();
+    let calls = "use_feature 'one'\nuse_feature 'two'";
+    for (feature, value) in [("one", "'clippy'"), ("two", "['clippy','clippy']")] {
+        fs::write(
+            root.path().join(format!("features/{feature}.rb")),
+            format!("use_module 'dev/rust', components: {value}"),
+        )
+        .unwrap();
+    }
+    let result = build(&root, calls);
+    assert!(text(&result, "alice", MANIFEST).contains("clippy"));
+    fs::write(
+        root.path().join("features/two.rb"),
+        "use_module 'dev/rust', components: 'rustfmt'",
+    )
+    .unwrap();
+    assert!(
+        evaluate(root.path(), "lab")
+            .unwrap_err()
+            .to_string()
+            .contains("conflicting parameter")
+    );
+    build(
+        &root,
+        &format!("{calls}\nuse_module 'dev/rust', components: nil"),
+    );
+}

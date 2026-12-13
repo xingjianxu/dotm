@@ -160,7 +160,7 @@ end
 use_module "network/sshd"
 ```
 
-本机按主机入口、`for_host`、仓库全局、模块默认值的顺序取值。字面量覆写和直接引用模块中的字面量默认值可提前读取。读取后再动态改变同名端口集合，错误会指出首次读取和修改的位置。
+本机按主机入口、`for_host`、仓库全局、模块默认值的顺序取值。建议先写主机覆写，再读取端口。预扫只提供候补值。若 `ports.rb` 已定义同名端口，先读取会冻结仓库中的值，此后改为其他值会报错，即使覆写使用字面量。
 
 编写模块时，用 `port(:api, default: 8080)` 登记可覆写的默认监听，用 `fixed:` 声明固定端口，用 `reserve:` 保留端口或整段范围，用 `claim:` 登记从显式参数解析的实际端口。不同名称占用同号会导致求值失败，只有双方的全部占用声明都标记 `shared: true` 才可共享。保留段不可共享。ERB 和 `systemd` 块中均可只读查询。离线检查所有生效条目可运行 `dotm ports --host lab`。[命令行参考](./cli.md#ports)
 
@@ -200,7 +200,8 @@ use_feature "git", email: "alice@example.org", signing: true
 
 - dotm 先收集所有引用，再按“解析后的 module + 主机 + 目标用户”合并参数并只展开一次。
 - 不同引用提供的参数可互补，相同值合并；参数有分歧时，host 可用自己的 `use_module` 明确裁决。
-- `param :aliases, merge: :by_key, default: {}` 按映射的第一层键合并，host 只覆盖显式指定的键。
+- `param :components, merge: :set` 适合无序的字符串或 Symbol 列表。单值与相同的单项数组等价，数组去重再排序。不同集合仍需主机裁决。依赖顺序的列表请保持普通参数。
+- `param :aliases, merge: :by_key, default: {}` 按映射的第一层键合并，主机只覆盖显式指定的键。请保留原键类型。例如调整 `builtin/shell` 的 Fish 集成时写 `integrations: {fzf: false}`，字符串键 `"fzf"` 无法覆盖 Symbol 键 `:fzf`。
 - `values:` 校验汇总与裁决后的最终值。任一调用方显式传入该参数时，`param_provided?` 返回 `true`。
 - 不同 module 为同一资源属性声明了不同普通值时，`dotm plan` 会报冲突，可在 host 直接用对应资源声明裁决该属性。
 

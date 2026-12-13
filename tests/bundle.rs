@@ -96,7 +96,7 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
 
     // Old indices predate recursive input tracking or the new module source rules.
     let index_path = cache_path.join("index.json");
-    for version in [2, 5] {
+    for version in [2, 5, 7, 8] {
         let mut old_index: serde_json::Value =
             serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
         old_index["version"] = version.into();

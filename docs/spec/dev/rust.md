@@ -39,7 +39,7 @@ use_module "dev/rust"
 | `components:` | `String \| Array<String> \| nil` | 继承全局值 | 替换附加组件。`nil` 仅保留安装配置自带的组件。 |
 | `targets:` | `String \| Array<String> \| nil` | 继承全局值 | 替换附加目标。`nil` 取消继承的附加目标。 |
 
-组件、编译目标和开发工具可给单个值或非空数组。选择 `:minimal` 且只需基础工具时，同时设置 `components: nil`。
+顶层 `components:`、`targets:` 和 `tools:` 按 `merge: :set` 比较。组件、编译目标和开发工具可给单个值或非空数组，等价集合可由多个功能组共同声明。选择 `:minimal` 且只需基础工具时，同时设置 `components: nil`。
 
 ### 可选开发工具
 

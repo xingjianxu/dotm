@@ -101,6 +101,8 @@ TOML
 
 ### 多个 feature 共同指定版本
 
+两个功能组分别传入 `components: "clippy"` 和 `components: ["clippy"]` 时，可以共用同一实例。若组件集合不同，请在主机入口指定最终列表。
+
 一个 feature 可以为 `"stable"` 添加目标，另一个为 `"nightly"` 添加组件。如果只有一台主机需要取消后者，在这台主机的相同用户下声明 `use_module "dev/rust", toolchains: { "nightly" => nil }`，并确保默认工具链指向要保留的版本。参见[两个 feature 共用 module](../../../examples.md#shared-git-module)。
 
 ## 安全边界、迁移与撤回

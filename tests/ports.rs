@@ -1164,3 +1164,22 @@ fn ports_get_reports_the_entry_or_an_undefined_name() {
         );
     }
 }
+
+#[test]
+fn catalog_reads_explain_freezing_and_dnsmasq_registers_dns() {
+    let catalog = [("ports.rb", "port :web, 80")];
+    rejects(
+        "port(:web)\nport :web, 8080",
+        &catalog,
+        &["ports.rb:1", "hosts/lab.rb:1", "before the first read"],
+    );
+    let v = evaluate(&fixture("port :web, 8080\nport(:web)", &catalog));
+    assert_eq!(v["ports"][0]["value"]["port"], 8080);
+    rejects(
+        "use_module 'network/dnsmasq'\nport :other, fixed: 53",
+        &[],
+        &["port 53 conflict", "dnsmasq", "other"],
+    );
+    let v = evaluate(&fixture("use_module 'network/dnsmasq'", &[]));
+    assert_eq!(v["ports"][0]["status"], "fixed");
+}

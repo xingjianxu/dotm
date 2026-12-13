@@ -65,6 +65,8 @@ use_module "network/dnsmasq", role: :router,
 
 ### 给本机应用使用 DNS 缓存
 
+部署前运行 `dotm ports --host lab`，核对 `dnsmasq` 及其他服务登记的端口。
+
 先用 `dig @127.0.0.1 printer.home.arpa A` 和 `dig @127.0.0.1 printer.home.arpa AAAA` 核对本地记录，再查询内部域与外部域。当系统解析器指向本机 dnsmasq 时，用 `upstreams:` 指定独立的上游，避免 `/etc/resolv.conf` 指回自身。模块保留系统解析器的现有设置。
 
 ### 在两个直连网段分配地址

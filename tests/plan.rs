@@ -688,3 +688,47 @@ fn defers_module_type_conflict_that_host_can_resolve_after_user_creation() {
             .any(|r| r.account == "dotm-absent-target")
     );
 }
+
+#[test]
+fn peer_defaults_require_resolution_independently_of_module_name() {
+    let root = workspace();
+    let p = root.path();
+    let target = p.join("out");
+    fs::create_dir(p.join("modules")).unwrap();
+    for first in ["z", "a"] {
+        let calls = format!("use_module '@/{first}'\nuse_module '@/n'\n");
+        fs::write(p.join("hosts/preview.rb"), &calls).unwrap();
+        for (name, content, mode) in [(first, "one", 0o600), ("n", "two", 0o644)] {
+            fs::write(
+                p.join(format!("modules/{name}.rb")),
+                format!("file {target:?}, content: default({content:?}), mode: default({mode})"),
+            )
+            .unwrap();
+        }
+        let plan = preview(&root);
+        for attr in ["mode", "content"] {
+            assert!(
+                plan.errors
+                    .iter()
+                    .any(|e| e.attribute == Some(attr) && e.sources.len() == 2),
+                "{plan:?}"
+            );
+        }
+        fs::write(
+            p.join("hosts/preview.rb"),
+            format!("{calls}file {target:?}, content: 'chosen', mode: 0o640"),
+        )
+        .unwrap();
+        assert!(preview(&root).errors.is_empty());
+        fs::write(p.join("hosts/preview.rb"), calls).unwrap();
+        fs::copy(
+            p.join(format!("modules/{first}.rb")),
+            p.join("modules/n.rb"),
+        )
+        .unwrap();
+        assert_eq!(
+            preview(&root).resources[0].desired.sources["content"].len(),
+            2
+        );
+    }
+}
