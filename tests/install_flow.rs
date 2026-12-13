@@ -190,11 +190,11 @@ impl Workspace {
     }
 
     fn unpack_preflight(&self, declarations: &str) -> PathBuf {
-        fs::write(
-            self.path().join("hosts/lab.rb"),
-            format!("{HOST_DECLARATION}{declarations}"),
-        )
-        .unwrap();
+        self.unpack_host_preflight(&format!("{HOST_DECLARATION}{declarations}"))
+    }
+
+    fn unpack_host_preflight(&self, host: &str) -> PathBuf {
+        fs::write(self.path().join("hosts/lab.rb"), host).unwrap();
         checked(self.generate());
         let script = fs::read_to_string(self.path().join(SCRIPT)).unwrap();
         let inputs = self.path().join("preflight");
@@ -252,6 +252,13 @@ impl Workspace {
             .args(args)
             .output()
             .unwrap()
+    }
+
+    fn extract_payload(&self, directory: &Path, name: &str) -> PathBuf {
+        let script = fs::read_to_string(self.path().join(SCRIPT)).unwrap();
+        let path = directory.join(name);
+        fs::write(&path, payload(&script, name)).unwrap();
+        path
     }
 }
 
@@ -800,6 +807,21 @@ end
         (noexec_root.to_owned(), "/", "noexec"),
         (auxiliary("/usr"), "/usr", "ro"),
         (auxiliary("/var"), "/var", "ro"),
+        (
+            auxiliary("/var/cache/pacman/pkg"),
+            "/var/cache/pacman/pkg",
+            "ro",
+        ),
+        (
+            auxiliary("/var/lib/pacman/local"),
+            "/var/lib/pacman/local",
+            "ro",
+        ),
+        (
+            auxiliary("/etc/pacman.d/gnupg"),
+            "/etc/pacman.d/gnupg",
+            "ro",
+        ),
     ] {
         let site = Workspace::new();
         fs::write(site.path().join("hosts/lab.rb"), declaration).unwrap();
@@ -851,6 +873,8 @@ fn install_rejects_declarations_that_replace_snapper_history_or_transaction_stat
     for path in [
         "/var/lib/dotm-disk/config.root",
         "/var/lib/dotm/state.db",
+        "/var/lib/dotm/state.db-wal",
+        "/var/lib/dotm/state.db-shm",
         "/var/lib/dotm-install/apply.lock",
     ] {
         let site = Workspace::new();
@@ -897,4 +921,205 @@ fn install_preflight_rejects_an_unlocked_account_without_a_usable_password_hash(
             "{diagnostic}"
         );
     }
+}
+
+#[test]
+fn install_capacity_counts_post_format_space_only_for_pending_formats() {
+    let site = Workspace::new();
+    let inputs = site.unpack_preflight("");
+    fs::write(inputs.join("target-space.tsv"), "0\t67108864\n").unwrap();
+    let trace = site.path().join("space-check.log");
+    for (mode, formatting_pending) in [
+        ("partition", true),
+        ("disk", true),
+        ("keep", false),
+        ("completed", false),
+    ] {
+        fs::write(&trace, "").unwrap();
+        let result = Command::new(&site.bash)
+            .current_dir(site.path())
+            .env("PATH", site.path().join("bin"))
+            .args([
+                "-c",
+                r#"
+source "$1/preflight.sh"
+source "$1/runtime.sh"
+INSTALL_DIR=$1
+M_PART=(0)
+M_PATH=(/)
+P_DISK=(0)
+VERIFIED_UUID=(old-xfs-uuid)
+VERIFIED_PATH=(/dev/fixture)
+REINSTALL_PART_ACTION=(rebuild)
+REINSTALL_STAGE_PART=()
+REINSTALL_STAGE_DISK=()
+REINSTALL_POSITION=0
+case $2 in
+    partition) REINSTALL_STAGE_PART[0]=0 ;;
+    disk) REINSTALL_STAGE_DISK[0]=0 ;;
+    keep) REINSTALL_PART_ACTION[0]=keep ;;
+    completed) REINSTALL_STAGE_PART[0]=0; REINSTALL_POSITION=1 ;;
+esac
+compute_layout() {
+    printf 'prospective capacity\n' >> space-check.log
+    EXPECTED_SECTORS=(262144)
+}
+
+reinstall_open_partition() {
+    printf 'existing capacity\n' >> space-check.log
+    CLEANUP_TEMP=$PWD
+}
+reinstall_close_inspection() { return 0; }
+df() { printf 'Available\n33554432\n'; }
+install_check_space
+"#,
+                "installer-capacity-test",
+            ])
+            .arg(&inputs)
+            .arg(mode)
+            .output()
+            .unwrap();
+        if formatting_pending {
+            checked(result);
+            assert_eq!(
+                fs::read_to_string(&trace).unwrap(),
+                "prospective capacity\n"
+            );
+        } else {
+            rejected(result, "mount / requires at least 64 MiB");
+            assert_eq!(fs::read_to_string(&trace).unwrap(), "existing capacity\n");
+        }
+    }
+}
+
+#[test]
+fn install_space_budget_charges_the_pacman_database_to_the_local_mount() {
+    let site = Workspace::new();
+    let inputs = site.unpack_host_preflight(
+        r#"
+disks do
+  disk :system, device: :runtime, preset: :gpt_btrfs
+  disk :alpm, device: :runtime do
+    gpt do
+      partition :local, size: '128MiB' do
+        filesystem :ext4, mountpoint: '/var/lib/pacman/local'
+      end
+    end
+  end
+end
+"#,
+    );
+    let layout: Value =
+        serde_json::from_slice(&fs::read(inputs.join("layout.json")).unwrap()).unwrap();
+    let local = layout["mounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|entry| entry["path"] == "/var/lib/pacman/local")
+        .unwrap();
+    let resources = site.path().join("resources");
+    let boot = site.path().join("boot");
+    fs::create_dir(&resources).unwrap();
+    fs::create_dir(&boot).unwrap();
+    fs::write(
+        resources.join("manifest.json"),
+        br#"{"packages":[],"files":[],"rust":[]}"#,
+    )
+    .unwrap();
+    fs::write(boot.join("boot.json"), br#"{"esp":{"mountpoint":"/efi","minimum_bytes":536870912},"kernels":["linux"],"strategy":"systemd-boot-uki"}"#).unwrap();
+    let result = checked(
+        Command::new(program("python3").unwrap())
+            .args(["-I", "-B"])
+            .arg(site.extract_payload(&inputs, "mounts.py"))
+            .arg("space")
+            .arg(resources)
+            .arg(&inputs)
+            .arg(boot)
+            .output()
+            .unwrap(),
+    );
+    let allocation = result.lines().find_map(|line| {
+        let (index, bytes) = line.split_once('\t')?;
+        (index.parse::<usize>().ok()? == local).then(|| bytes.parse::<u64>().unwrap())
+    });
+    assert_eq!(allocation, Some(8 * 1024 * 1024), "{result}");
+}
+
+#[test]
+fn resume_without_databases_only_accepts_a_genuinely_unstarted_configuration() {
+    let site = Workspace::new();
+    let inputs = site.unpack_preflight("");
+    let script = site.extract_payload(&inputs, "install_state.py");
+    let target = site.path().join("target");
+    let recovery = site.path().join("recovery");
+    fs::create_dir(&target).unwrap();
+    fs::create_dir(&recovery).unwrap();
+    let configuration = recovery.join("configuration.json");
+    let id = "a".repeat(32);
+    let bundle = format!(
+        "{:x}",
+        Sha256::digest(fs::read(inputs.join("bundle.tar.zst")).unwrap())
+    );
+    let verify = || {
+        Command::new(program("python3").unwrap())
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"
+import os
+from pathlib import Path
+import runpy
+import stat
+import sys
+
+script, target, recovery, install_id, bundle = sys.argv[1:]
+target = Path(target)
+recovery = Path(recovery)
+root_owned = {target, recovery, recovery / 'configuration.json'}
+
+def trusted_fixture_metadata(read):
+    def metadata(path, *args, **kwargs):
+        value = read(path, *args, **kwargs)
+        if path in root_owned:
+            fields = list(value)
+            fields[stat.ST_UID] = 0
+            return os.stat_result(fields)
+        return value
+    return metadata
+
+Path.stat = trusted_fixture_metadata(Path.stat)
+Path.lstat = trusted_fixture_metadata(Path.lstat)
+check = runpy.run_path(script)['check_progress']
+try:
+    check('precheck', target, recovery, 'lab', install_id, bundle,
+          physical=target / 'var/lib/dotm/state.db')
+except ValueError as error:
+    raise SystemExit(str(error))
+"#,
+            ])
+            .arg(&script)
+            .arg(&target)
+            .arg(&recovery)
+            .arg(&id)
+            .arg(&bundle)
+            .output()
+            .unwrap()
+    };
+    checked(verify());
+    let recorded = serde_json::to_vec(&serde_json::json!({
+        "schema": 1, "install_id": id, "succeeded": false,
+        "actions": [{"name": "initialize", "status": "succeeded", "source": []}],
+        "services": []
+    }))
+    .unwrap();
+    fs::write(&configuration, &recorded).unwrap();
+    fs::set_permissions(&configuration, fs::Permissions::from_mode(0o600)).unwrap();
+    rejected(
+        verify(),
+        "missing recovery evidence for reported successful actions",
+    );
+    assert_eq!(fs::read(configuration).unwrap(), recorded);
+    assert!(!recovery.join("target-progress.json").exists());
+    assert!(!target.join("var/lib/dotm/state.db").exists());
 }

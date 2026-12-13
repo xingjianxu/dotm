@@ -220,9 +220,10 @@ volume_identity() {
 }
 
 reject_target_database_drift() {
-    local root=$1 id=$2
-    shift 2
+    local root=$1 id=$2 state=$3
+    shift 3
     local db="$root/var/lib/dotm/state.db"
+    local proof="$state/target-progress.json"
     local successful="install_id = '$id' AND name = 'a-initialize' AND status = 'succeeded'"
     mount -o subvol=@root /dev/vda2 "$root"
     [[ $(sqlite3 -readonly "$db" "SELECT count(*) FROM install_actions WHERE $successful") == 1 ]]
@@ -230,6 +231,9 @@ reject_target_database_drift() {
     umount -- "$root"
 
     reject_unchanged missing-state 'target installation state' -- "$@"
+    mv -- "$proof" "$work/target-progress.fixture"
+    reject_unchanged missing-state-and-proof 'missing recovery evidence for reported successful actions' -- "$@"
+    mv -- "$work/target-progress.fixture" "$proof"
     mount -o subvol=@root /dev/vda2 "$root"
     [[ ! -e $db ]]
     cp --preserve=mode,ownership -- "$db.fixture" "$db"
@@ -321,7 +325,7 @@ exercise() {
 
     root="$work/target"
     mkdir -- "$root"
-    reject_target_database_drift "$root" "$id" "${install[@]}" "${bind[@]}" --state "$state" --resume
+    reject_target_database_drift "$root" "$id" "$state" "${install[@]}" "${bind[@]}" --state "$state" --resume
     cmp -- "$work/failed-report.json" "$state/report.json"
 
     launch "$work/resumed.log" -- "${install[@]}" "${bind[@]}" --state "$state" --resume

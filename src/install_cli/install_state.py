@@ -11,6 +11,9 @@ import tempfile
 from contextlib import closing
 
 
+SUCCESSFUL_ACTION = {"succeeded", "already_succeeded"}
+
+
 def require(condition, detail):
     if not condition:
         raise ValueError(detail)
@@ -88,18 +91,42 @@ def read_target(root, host, install_id, bundle, physical):
         return {"runs": runs, "actions": actions, "success": last[0] if last else None}
 
 
-def load_progress(path, identity):
-    initial = {**identity, "pending": False, "runs": {}, "actions": {}, "success": None}
+def private_json(path, diagnostic):
     if not os.path.lexists(path):
-        return initial
+        return None
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
-            and stat.S_IMODE(info.st_mode) == 0o600,
-            "unsafe installation recovery proof for the target state")
+            and stat.S_IMODE(info.st_mode) == 0o600, diagnostic)
     data = json.loads(path.read_bytes())
+    require(type(data) is dict, diagnostic)
+    return data
+
+
+def load_progress(path, identity):
+    data = private_json(path, "unsafe installation recovery proof for the target state")
+    if data is None:
+        return {**identity, "pending": False, "runs": {}, "actions": {}, "success": None}
     require(all(data.get(key) == value for key, value in identity.items()),
             "target installation state recovery proof belongs to another installation")
     return data
+
+
+def check_configuration(state_dir, install_id, progress):
+    # C1's sanitized report is published after capture. It independently shows
+    # that configuration reached a successful action even if the progress
+    # record and the target database were subsequently lost.
+    report = private_json(state_dir / "configuration.json", "unsafe installation configuration report")
+    if report is None:
+        return
+    require(report.get("schema") == 1 and report.get("install_id") == install_id
+            and type(report.get("succeeded")) is bool and type(report.get("actions")) is list
+            and all(type(action) is dict for action in report["actions"]),
+            "target installation state has a mismatched configuration report")
+    succeeded = sum(action.get("status") in SUCCESSFUL_ACTION for action in report["actions"])
+    require(len(progress["actions"]) >= succeeded,
+            "target installation state is missing recovery evidence for reported successful actions")
+    require(not report["succeeded"] or progress["success"] is not None,
+            "target installation state is missing recovery evidence for reported successful configuration")
 
 
 def save_progress(path, value):
@@ -130,7 +157,7 @@ def check_report(raw, state, host, install_id):
         return
     require(len(hosts) == 1 and hosts[0]["host"] == host, "target installation state has a mismatched result host")
     for action in hosts[0].get("actions", []):
-        if action.get("status") in {"succeeded", "already_succeeded"}:
+        if action.get("status") in SUCCESSFUL_ACTION:
             key = action_id(action.get("account") or "", action["name"])
             require(key in state["actions"], "target installation state is missing a reported successful action")
     if hosts[0]["exit_code"] == 0:
@@ -141,6 +168,8 @@ def check_progress(phase, root, state_dir, host, install_id, bundle, raw=None, p
     path = state_dir / "target-progress.json"
     identity = {"schema": 1, "host": host, "install_id": install_id, "bundle_sha256": bundle}
     prior = load_progress(path, identity)
+    if phase != "capture":
+        check_configuration(state_dir, install_id, prior)
     current = read_target(root, host, install_id, bundle, physical)
     require(all(run in current["runs"] and
                 (status != "succeeded" or current["runs"][run] == "succeeded")

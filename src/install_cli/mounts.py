@@ -21,10 +21,13 @@ API_MOUNTS = ("/dev", "/proc", "/run", "/sys", "/tmp")
 ARCH_ALIASES = ("/bin", "/sbin", "/lib", "/lib64", "/usr/sbin", "/usr/lib64", "/var/run", "/var/lock")
 RUST_STORE = "/var/lib/dotm-install-resources"
 STATE_DB = "/var/lib/dotm/state.db"
-REQUIRED_WRITE = ("/", "/etc", "/etc/dotm/age", "/etc/pacman.d/hooks",
-                  "/etc/systemd/system", "/usr", "/usr/bin", "/usr/lib", "/var",
-                  "/var/lib/pacman", "/var/lib/dotm", "/var/lib/dotm-install",
-                  "/var/log", "/var/cache/pacman",
+STATE_DB_FILES = tuple(STATE_DB + suffix for suffix in ("", "-journal", "-wal", "-shm"))
+PACMAN_LOCAL = "/var/lib/pacman/local"
+PACMAN_KEYRING = "/etc/pacman.d/gnupg"
+REQUIRED_WRITE = ("/", "/etc", "/etc/dotm/age", "/etc/pacman.d", "/etc/pacman.d/hooks",
+                  PACMAN_KEYRING, "/etc/systemd/system", "/usr", "/usr/bin", "/usr/lib", "/var",
+                  "/var/lib", "/var/lib/pacman", PACMAN_LOCAL, "/var/lib/dotm", "/var/lib/dotm-install",
+                  "/var/log", "/var/cache", "/var/cache/pacman", "/var/cache/pacman/pkg",
                   "/var/tmp", "/boot")
 REQUIRED_EXEC = ("/", "/usr", "/usr/bin", "/usr/lib", "/usr/libexec")
 WRITABLE_ESP = {"/efi", "/boot"}
@@ -76,12 +79,15 @@ class Layout:
             for reserved in (*API_MOUNTS, *ARCH_ALIASES):
                 require(not underneath(path, reserved),
                         f"installation cannot mount {path!r} separately; {reserved!r} is reserved for Arch or the chroot")
-            for reserved in (STATE_DB, "/etc/fstab", "/etc/passwd", "/etc/shadow",
+            for reserved in (*STATE_DB_FILES, "/etc/fstab", "/etc/passwd", "/etc/shadow",
                              "/etc/group", "/etc/gshadow", "/etc/dotm/age/keys.txt",
-                             "/var/lib/dotm/state.db-journal", "/var/lib/dotm-install/apply.lock",
-                             RUST_STORE):
+                             "/var/lib/dotm-install/apply.lock", "/var/lib/pacman/db.lck",
+                             "/var/log/pacman.log", RUST_STORE):
                 require(not underneath(path, reserved),
                         f"installation cannot mount {path!r} separately; it owns {reserved!r}")
+            for transaction_store in (PACMAN_LOCAL, PACMAN_KEYRING):
+                require(not path.startswith(transaction_store + "/"),
+                        f"installation cannot mount {path!r} within the pacman transaction directory {transaction_store!r}")
             if self.snapshots:
                 require(not underneath(path, "/var/lib/dotm-disk"),
                         f"installation cannot mount {path!r} separately; Snapper owns '/var/lib/dotm-disk'")
@@ -220,13 +226,12 @@ def target_space(resources, directory, boot_directory):
     for item in index["packages"]:
         try:
             for path, kind, size in package_records(resources / item["file"]):
-                idx = layout.index(path)
-                # Package directory markers alone do not need block data. All
-                # actual members and generated files are charged to their mount.
+                # ALPM handles directory attributes as well as file contents.
+                add(path, aligned(size))
                 if kind != b"dir":
                     require(path not in layout.by_path and path not in layout.mount_ancestors,
                             f"package destination {path!r} conflicts with a declared mount")
-                    add(path, aligned(size))
+                    idx = layout.index(path)
                     fs = layout.partitions[layout.mounts[idx]["part"]]["fs"]
                     require(fs != "vfat" or kind == b"file",
                             f"mount {layout.mounts[idx]['path']!r} cannot store package link {path!r}")
@@ -236,7 +241,8 @@ def target_space(resources, directory, boot_directory):
     # ALPM stores local metadata, signatures and file lists. Also leave space
     # for system-generated files and the initial journal.
     add("/", 16 * MIB)
-    add("/var/lib/pacman", (8 + (len(index["packages"]) + 15) // 16) * MIB)
+    add(PACMAN_LOCAL, (8 + (len(index["packages"]) + 15) // 16) * MIB)
+    add(PACMAN_KEYRING, 8 * MIB)
     add("/var/log", 16 * MIB)
     add("/var/lib/dotm", 16 * MIB)
     esp = boot["esp"]

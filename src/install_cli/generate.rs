@@ -415,6 +415,14 @@ fn check_resource_conflicts(
             "target configuration state",
         ),
         (
+            "/var/lib/dotm/state.db-wal".to_owned(),
+            "target configuration state",
+        ),
+        (
+            "/var/lib/dotm/state.db-shm".to_owned(),
+            "target configuration state",
+        ),
+        (
             "/var/lib/dotm-install/apply.lock".to_owned(),
             "target configuration lock",
         ),

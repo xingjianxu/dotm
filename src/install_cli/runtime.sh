@@ -159,7 +159,7 @@ install_preflight_boot() {
 }
 
 install_check_space() {
-    local row bytes part disk free raw
+    local row bytes part disk stage free raw
     local -a needed=() mounts=() sized=()
     while IFS=$'\t' read -r row bytes; do
         part=${M_PART[row]}
@@ -167,8 +167,9 @@ install_check_space() {
         mounts[part]+="${mounts[part]:+ and }${M_PATH[row]}"
     done <"$INSTALL_DIR/target-space.tsv"
     for part in "${!needed[@]}"; do
-        if [[ ${REINSTALL_PART_ACTION[part]} == rebuild && ! ${VERIFIED_UUID[part]:-} ]]; then
-            disk=${P_DISK[part]}
+        disk=${P_DISK[part]}
+        stage=${REINSTALL_STAGE_DISK[disk]:-${REINSTALL_STAGE_PART[part]:-}}
+        if [[ $stage && $stage -ge $REINSTALL_POSITION ]]; then
             if [[ ! ${sized[disk]:-} ]]; then
                 compute_layout "$disk"
                 sized[disk]=1
