@@ -49,7 +49,7 @@ sandbox, approval = {
   workspace: ["workspace-write", "on-request"],
   read_only: ["read-only", "on-request"]
 }.fetch(params[:access])
-header = "# Managed by dotm (builtin/dev/codex)"
+header = "# Managed by dotm (builtin/ai/codex)"
 api_provider = <<~'TOML'.chomp
   [model_providers.dotm-api]
   name = "OpenAI API"
