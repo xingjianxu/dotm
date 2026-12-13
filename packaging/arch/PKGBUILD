@@ -1,6 +1,6 @@
 # Run makepkg from this directory inside a dotm source checkout.
 pkgname=dotm
-pkgver=0.1.0
+pkgver=${DOTM_ARCH_PKGVER:-0.1.0}
 pkgrel=2
 pkgdesc='Build and apply host configuration bundles'
 arch=('x86_64')

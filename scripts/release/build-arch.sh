@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+
+die() {
+    printf 'dotm Arch release: %s\n' "$*" >&2
+    exit 1
+}
+
+build() {
+    local source_ref=$1 output=$2 sha crate_version version tag package pkginfo pkgrel digest count
+    local staging work
+    [[ $EUID != 0 ]] || die 'build the Arch package as an unprivileged user'
+    sha=$(git -C "$source_root" rev-parse HEAD)
+    crate_version=$(cargo metadata --manifest-path "$source_root/Cargo.toml" --locked --no-deps \
+        --format-version 1 | jq -er '.packages[] | select(.name == "dotm") | .version')
+    [[ "$crate_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+        die "unsupported Cargo release version: $crate_version"
+    case "$source_ref" in
+        refs/heads/master)
+            [[ $(git -C "$source_root" rev-parse --is-shallow-repository) == false ]] ||
+                die 'master packaging needs full Git history'
+            count=$(git -C "$source_root" rev-list --count HEAD)
+            version="$crate_version.r$count.g${sha:0:12}"
+            tag="arch-master-$sha"
+            ;;
+        "refs/tags/v$crate_version")
+            version=$crate_version
+            tag="v$crate_version"
+            [[ $(git -C "$source_root" rev-parse "$source_ref^{commit}") == "$sha" ]] ||
+                die "checked out source differs from tag $tag"
+            ;;
+        *) die "ref $source_ref cannot release crate version $crate_version" ;;
+    esac
+    [[ ! -e "$output" && ! -L "$output" ]] || die "output already exists: $output"
+    output=$(realpath -m -- "$output")
+    staging=$(mktemp -d -- "$(dirname -- "$output")/.dotm-arch-package.XXXXXX")
+    work=$(mktemp -d)
+    (
+        trap 'rm -rf -- "$staging" "$work"' EXIT
+        cd "$source_root/packaging/arch"
+        export DOTM_ARCH_PKGVER="$version" PKGDEST="$staging" BUILDDIR="$work"
+        export SOURCE_DATE_EPOCH
+        SOURCE_DATE_EPOCH=$(git -C "$source_root" log -1 --format=%ct)
+        makepkg --cleanbuild --clean --noconfirm >&2
+        local artifacts=("$staging"/*.pkg.tar.zst)
+        [[ ${#artifacts[@]} == 1 && -f "${artifacts[0]}" ]] || die 'expected one .pkg.tar.zst package'
+        package=${artifacts[0]}
+        pkginfo=$(bsdtar -xOf "$package" .PKGINFO)
+        pkgrel=$(awk -F ' = ' -v version="$version" '
+            $1 == "pkgver" && index($2, version "-") == 1 { print substr($2, length(version) + 2) }
+        ' <<<"$pkginfo")
+        [[ "$pkgrel" =~ ^[1-9][0-9]*$ && "${package##*/}" == "dotm-$version-$pkgrel-x86_64.pkg.tar.zst" ]] ||
+            die 'unexpected version, architecture or package archive filename'
+        digest=$(sha256sum <"$package")
+        jq -n --arg version "$version" --arg sha "$sha" --arg digest "${digest%% *}" \
+            --arg tag "$tag" --argjson pkgrel "$pkgrel" --arg filename "${package##*/}" '
+            {schema: 1, $version, $pkgrel, git_sha: $sha, sha256: $digest, $tag,
+              arch: "x86_64", capabilities: ["bundle-v1", "bundle-v2"],
+              url: "https://github.com/xingjianxu/dotm/releases/download/\($tag)/\($filename)"}
+        ' >"$staging/manifest.json"
+        mv -nT -- "$staging" "$output"
+        [[ ! -d "$staging" ]] || die "output already exists: $output"
+        printf '%s\n' "$output/${package##*/}"
+    )
+}
+
+smoke() {
+    local package=$1 manifest=$2 installed state=/var/lib/dotm/state.db pkgver version digest
+    [[ $EUID == 0 ]] || die 'run the package smoke check as root in an isolated Arch guest or container'
+    if pacman -Q dotm >/dev/null 2>&1 || getent group dotm >/dev/null ||
+        [[ -e /var/lib/dotm || -e /run/dotm ]]; then
+        die 'the package smoke check needs an Arch environment with no existing dotm state'
+    fi
+    digest=$(sha256sum <"$package")
+    [[ "${digest%% *}" == "$(jq -er '.sha256' "$manifest")" ]] || die 'package SHA-256 digest differs'
+    pkgver=$(jq -er '"\(.version)-\(.pkgrel)"' "$manifest")
+    version=$(jq -er '.version | split(".r")[0]' "$manifest")
+    pacman -U --noconfirm -- "$package"
+    installed=$(pacman -Q dotm)
+    [[ "$installed" == "dotm $pkgver" && $(/usr/bin/dotm --version) == "dotm $version" ]] ||
+        die 'installed package or executable version differs from the manifest'
+    getent group dotm
+    [[ $(stat -c '%U:%G %a' /usr/bin/dotm) == 'root:root 755' &&
+        $(stat -c '%U:%G %a' /var/lib/dotm) == 'root:dotm 2775' &&
+        $(stat -c '%U:%G %a' /run/dotm) == 'root:dotm 2775' &&
+        $(stat -c '%U:%G %a' /run/dotm/apply.lock) == 'root:dotm 660' &&
+        $(stat -c '%U:%G %a' "$state") == 'root:dotm 664' ]] || die 'sysusers, tmpfiles or state hook did not initialize expected paths'
+    [[ $(sqlite3 -readonly -batch "$state" 'PRAGMA journal_mode; PRAGMA integrity_check; SELECT count(*) FROM host_binding; SELECT count(*) FROM apply_runs;') == $'delete\nok\n0\n0' ]] ||
+        die 'initialized state database does not match an empty rollback-journal database'
+    printf '%s\n' "$installed"
+    /usr/bin/dotm --version
+    stat -c '%n %U:%G %a' /var/lib/dotm /run/dotm /run/dotm/apply.lock "$state"
+}
+
+[[ $# == 3 ]] || die 'usage: build-arch.sh build SOURCE_REF OUTPUT_DIR | smoke PACKAGE MANIFEST'
+[[ $(uname -m) == x86_64 ]] || die 'the release package requires Arch Linux x86_64'
+# shellcheck disable=SC1091
+source /etc/os-release
+[[ ${ID:-} == arch ]] || die 'the release package requires Arch Linux x86_64'
+case "$1" in
+    build) build "$2" "$3" ;;
+    smoke) smoke "$2" "$3" ;;
+    *) die "unsupported command: $1" ;;
+esac
