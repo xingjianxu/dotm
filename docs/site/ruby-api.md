@@ -44,7 +44,7 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 - **上下文切换与单元固有作用域**：
   - `default_user "alice"`：在主机入口顶层设置默认目标用户（同时作为 `aur_user` 回退值）。
   - `for_user("bob") { ... }`：在块内临时切换到用户 `"bob"`，退出后自动恢复。
-  - `for_system { ... }`：在块内临时切换到系统上下文（`target_user == nil`），退出后自动恢复；可与 `for_user` 任意嵌套，彻底消除 `default_user` 的书写顺序限制。
+  - `for_system { ... }`：在块内临时切换到系统上下文（`target_user == nil`），退出后自动恢复。`default_user` 影响后续声明。使用 `for_user` 或 `for_system` 可在块内明确指定作用域，退出时恢复外层设置。
   - `scope :system` / `scope :user`：在 `module` 或 `feature` 入口顶层静态声明该配置单元的固有作用域（最多一次）。`scope :system` 的单元在 `default_user` 下可直接调用而无需包裹 `for_system`（若直接写在显式 `for_user` 块内，仍按系统作用域执行并在标准错误输出 `warning:`）；`scope :user` 的单元要求调用处存在目标用户，否则在构建阶段报错。
 - **`scope:` 推断规则**：
   - `scope:` 统一取 `:system` 或 `:user`（省略时：有 `target_user` 推断为 `:user`，否则为 `:system`）。
@@ -95,7 +95,7 @@ dotm 所有带作用域的资源（`env`、`action`、`secret`、`systemd`）遵
 # hosts/lab.rb
 default_user "alice"
 
-use_feature "shell"                                 # 目标用户为 alice
+use_feature "builtin/shell"                         # 显式选择内置功能组，目标用户为 alice
 
 account "backup", linger: true
 for_user "backup" do
@@ -313,7 +313,9 @@ file "/etc/example/config.json", content: config
 
 省略 `content:` 可以继承已有内容声明，显式传入 `nil` 会导致构建失败。确实需要清空内容时写 `content: ""`。读取必填值时推荐 `params.fetch(:name)`，以便在缺失时定位参数。
 
-```ruby
+参数示意如下。
+
+```text
 file(path, source: ..., content: ..., mode: ..., owner: ..., group: ..., validate: ...)
 ```
 
@@ -357,7 +359,9 @@ end
 
 ### `directory`（单个目录 / 整目录递归部署）
 
-```ruby
+参数示意如下。
+
+```text
 directory(path, source: ..., mode: ..., file_mode: ..., owner: ..., group: ..., exclude: ...)
 ```
 
@@ -394,7 +398,9 @@ directory "~/.config/nvim/cache", mode: 0o700
 
 ### `symlink`
 
-```ruby
+参数示意如下。
+
+```text
 symlink(path, to:, owner: ..., group: ..., validate: ...)
 ```
 

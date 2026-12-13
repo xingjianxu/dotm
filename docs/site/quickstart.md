@@ -28,8 +28,7 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 dotm 通过一个普通的文件夹（通常用 Git 管理）存放你的所有配置。我们先建一个临时练习目录：
 
 ```bash
-mkdir -p ~/dotm-demo/hosts ~/dotm-demo/features/editor
-cd ~/dotm-demo
+mkdir ~/dotm-demo && cd ~/dotm-demo && mkdir -p hosts features/editor
 ```
 
 目录里只需要两类文件：
@@ -40,7 +39,7 @@ cd ~/dotm-demo
 
 ### 1. 写一个可复用的 feature
 
-我们创建一个名为 `editor` 的模块，它接受一个 `theme` 参数，并用 ERB 模板生成一个配置文件。
+创建一个名为 `editor` 的功能组（feature）。它接收 `theme` 参数，并用 ERB 模板生成配置文件。
 
 创建 `features/editor/feature.rb`：
 
@@ -65,7 +64,7 @@ theme=<%= params[:theme] %>
 
 ### 2. 写本机的主机配置
 
-没有手动指定配置名时，dotm 默认按当前系统的完整主机名（`uname -n`）查找对应的主机入口文件。
+先运行 `dotm config` 查看本机使用的配置名。只有在没有预设或既有绑定时，dotm 才使用 `uname -n` 返回的完整主机名。以下示例假设本机尚未设置配置名，练习目录与演示文件也尚不存在。若已有配置，请在独立测试机上练习。
 
 执行下面命令，为当前机器生成主机配置：
 
@@ -100,16 +99,16 @@ EOF
 dotm plan
 ```
 
-`plan` 是只读操作，不会改动系统上的任何文件。你会看到 dotm 打算新增 `~/dotm-editor.conf` 并把权限设为 `0600`。
+`dotm plan` 不会应用配置或建立主机绑定。发起端可能在本地生成或更新配置包缓存。请确认预览只新增 `~/dotm-editor.conf` 并将权限设为 `0600`。
 
-确认无误后，执行真正的应用：
+> [!NOTE]
+> 只想了解变更时，可以在预览后结束练习。首次 `apply` 通过预检后会把主机绑定写入 `/var/lib/dotm/state.db`。即使后续操作失败，绑定也会保留。需要提权时，本机应用会通过 `sudo` 请求授权。
+
+确认无误后应用配置。
 
 ```bash
 dotm apply
 ```
-
-> [!NOTE]
-> 首次运行 `apply` 时，dotm 需要写入系统状态库（`/var/lib/dotm/state.db`）并把这台机器与当前逻辑主机名绑定起来。如果当前用户不在 `dotm` 系统组中，dotm 会自动调用 `sudo` 请求一次授权。
 
 应用完成后，查看生成的文件内容：
 
@@ -142,11 +141,11 @@ dotm plan
 dotm plan
 ```
 
-你会看到 dotm 精准地标出了 `theme` 这一行的内容变化——**dotm 始终以工作区磁盘上的最新文件为准，不需要先 `git commit` 就能预览和测试。**
+预览会显示 `theme` 从 `dark` 改成 `light`。保存文件后即可预览，无需先提交到 Git。
 
 ## 清理演示环境（可选）
 
-如果这只是一个临时体验，你可以这样干净地撤回：
+以下步骤只移除演示文件和练习目录。首次应用建立的主机绑定仍会保留。
 
 1. 删除 `hosts/<你的主机名>.rb` 中的 `use_feature "editor", ...` 一行。
 2. 运行 `dotm apply`。dotm 会检测到 `~/dotm-editor.conf` 不再被任何配置声明，并询问你是“保留”、“删除”还是“稍后决定”——选择删除即可。

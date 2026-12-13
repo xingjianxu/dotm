@@ -1,0 +1,42 @@
+name: Project checks
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.2', '3.4']
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+      - run: sudo apt-get update && sudo apt-get install -y fish zstd
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets
+      - run: cargo test --locked
+      - name: Check imports with private file creation
+        run: |
+          umask 0077
+          cargo test --locked --test import
+      - run: cargo build --locked
+      - run: ruby --disable-gems scripts/check-docs.rb target/debug/dotm
+      - name: Check Fish completions
+        run: |
+          fish -n completions/dotm.fish
+          PATH="$PWD/target/debug:$PATH" bash tests/e2e/fish-completion.sh completions

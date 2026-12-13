@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [master]
     paths:
+      - 'README.md'
       - 'docs/site/**'
       - 'docs/spec/**'
       - '.github/workflows/docs.yml'

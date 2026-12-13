@@ -258,10 +258,13 @@ dotm 随可执行文件内置了一组常用配置单元，你可以像调用自
 
 用 `use_module` 或 `use_feature` 按名称启用内置配置单元：
 
-```ruby
+```ruby [hosts/index.rb]
+default_user "alice"
 use_module "network/ssh", identity_file: "~/.ssh/id_ed25519"
 use_module "network/sshd", ports: [22, 2222]
 ```
+
+客户端配置写给 `alice`，服务端模块在系统作用域生效。请将 `alice` 替换为目标账号。
 
 - 裸名引用内置模块，例如 `use_module "network/ssh"`。
 - `@/` 引用工作区模块。例如 `use_module "@/network/ssh"` 检查 `modules/network/ssh.rb` 和 `modules/network/ssh/module.rb`。两个入口都存在时报错。
@@ -277,13 +280,12 @@ use_module "network/sshd", ports: [22, 2222]
 
 ## 统一设计与使用约定
 
-> [!IMPORTANT]
-> 新增、重构或扩展内置 `module` 和 `feature` 时均须尽量遵循以下统一原则。若目标软件特性、配置模型、安全约束或运维机制与原则冲突，必须先停下来提醒用户确认并记录例外依据。
+以下约定帮助你选择模块参数。开发或扩展内置模块时，请参阅本节末尾的设计原则。
 
 - **作用域与角色拆分**：每个内置单元在入口顶层静态声明 `scope :system` 或 `scope :user`。同一软件跨作用域的能力分开实现，同域多种运行形态用 `role:` 区分；角色专属参数在非所属角色下严格拒绝（显式传 `nil` 同样报错）。
 - **统一的 `package:` 契约**：凡安装软件包的内置模块均提供 `package:` 参数，默认指向约定的 Arch 包并以白名单限制；传入 `package: nil` 跳过包声明，由目标机另行提供程序与服务单元。
 - **Symbol 枚举与字面量分工**：封闭枚举与通配符统一使用 Symbol（如 `:server`、`:client`、`:all`）；包名、路径、域名、用户名等外部系统字面值使用 String。
-- **受控逃生舱 `extra_config:`**：行式文本配置模块接受 `nil`、字符串或单行字符串数组，校验后追加到主配置末尾；JSON 配置模块按顶层键 `by_key` 汇总，顶层 `nil` 取消继承项，其余键值递归深合并。
+- **自定义扩展配置 `extra_config:`**：行式文本配置模块接受 `nil`、字符串或单行字符串数组，校验后追加到主配置末尾；JSON 配置模块按顶层键 `by_key` 汇总，顶层 `nil` 取消继承项，其余键值递归深合并。
 - **落盘前离线校验**：上游提供单文件语法/结构检查时，通过 `file(..., validate: [...])` 校验暂存文件，通过后才替换目标文件。
 - **确定性输出与文件头**：可注释文本配置以 `# Managed by dotm (builtin/<name>)` 作为首行；JSON 与纯公钥列表不加注释头。
 

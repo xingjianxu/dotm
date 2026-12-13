@@ -175,7 +175,7 @@ env "PATH", prepend: [first("~/.local/bin")], append: "/opt/alice/tools"
 ```
 
 应用后：
-- 新登录的 SSH / TTY 会话和 systemd 用户服务都会自动继承这些变量，不需要改 `.bashrc` 或 `.zshrc`。
+- 已接入的 SSH 和 TTY 登录会话会在 PAM 阶段加载变量。登录程序或 shell 启动脚本仍可能改写 `PATH`。用户服务管理器加载新配置后，新启动的服务会继承这些值。
 - 在当前已有终端里，可以用 `dotm env exec` 立即验证或启动单个程序：
 
 ```bash
