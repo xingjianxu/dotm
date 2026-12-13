@@ -11,6 +11,23 @@ fn put(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
     fs::write(path, contents).unwrap();
 }
 
+// Tests which compare generated Ruby exactly require the recursive defaults.
+// Change only new files and directories inside the temporary source tree.
+fn put_standard(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
+    let file = root.join(path);
+    let dirs: Vec<_> = file
+        .parent()
+        .unwrap()
+        .ancestors()
+        .take_while(|p| p.starts_with(root) && !p.exists())
+        .collect();
+    put(root, path, contents);
+    for dir in dirs {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
 fn import(repo: &Path, source: &Path, options: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dotm"))
         .current_dir(repo)
@@ -487,8 +504,8 @@ fn a_tree_uses_one_editable_declaration_and_survives_a_git_clone() {
     let repo = temp.path().join("repo");
     let origin = temp.path().join("tree");
     put(&repo, "hosts/lab.rb", "# hand\n");
-    put(&origin, "bin/tool", "run");
-    put(&origin, "private", "private");
+    put_standard(&origin, "bin/tool", "run");
+    put_standard(&origin, "private", "private");
     fs::create_dir(origin.join("empty")).unwrap();
     fs::set_permissions(origin.join("bin/tool"), fs::Permissions::from_mode(0o751)).unwrap();
     fs::set_permissions(origin.join("private"), fs::Permissions::from_mode(0o600)).unwrap();
@@ -530,7 +547,7 @@ fn a_tree_uses_one_editable_declaration_and_survives_a_git_clone() {
     fs::remove_file(origin.join("private")).unwrap();
     fs::remove_file(origin.join("current")).unwrap();
     symlink("missing", origin.join("current")).unwrap();
-    put(&origin, "added", "v2");
+    put_standard(&origin, "added", "v2");
     let stdout = success(import(&checkout, &origin, &["hosts/lab.rb"]));
     assert!(stdout.contains("private"), "{stdout}");
     assert!(
@@ -553,7 +570,7 @@ fn a_tree_uses_one_editable_declaration_and_survives_a_git_clone() {
         fs::read_link(checkout.join("hosts/lab/assets/v1/current")).unwrap(),
         Path::new("missing")
     );
-    put(&origin, "added", "v3");
+    put_standard(&origin, "added", "v3");
     success(import(&checkout, &origin.join("added"), &["hosts/lab.rb"]));
     assert_eq!(
         fs::read(checkout.join("hosts/lab/assets/v1/added")).unwrap(),
@@ -614,8 +631,8 @@ fn a_legacy_import_keeps_its_handwritten_declarations_and_companions() {
     );
     put(&repo, "hosts/lab.rb", &ruby);
     put(&repo, "hosts/lab/tree/old", "old");
-    put(&tree, "old", "new");
-    put(&tree, "extra", "added");
+    put_standard(&tree, "old", "new");
+    put_standard(&tree, "extra", "added");
     put(&repo, "hosts/lab/tree/unclaimed", "workspace");
     assert_eq!(
         import(&repo, &tree, &["hosts/lab.rb"]).status.code(),
@@ -1052,11 +1069,11 @@ fn directory_excludes_are_saved_and_scoped_to_the_imported_subtree() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     let tree = temp.path().join("tree");
-    put(&tree, "lua/nested/local.tmp", "old");
-    put(&tree, "lua/plugin.lua", "plugin");
-    put(&tree, "other/local.tmp", "other");
-    put(&tree, "nested/.git/config", "ignore");
-    put(&tree, "empty/ignored.swp", "ignore");
+    put_standard(&tree, "lua/nested/local.tmp", "old");
+    put_standard(&tree, "lua/plugin.lua", "plugin");
+    put_standard(&tree, "other/local.tmp", "other");
+    put_standard(&tree, "nested/.git/config", "ignore");
+    put_standard(&tree, "empty/ignored.swp", "ignore");
     symlink("other", tree.join("ignore.swp")).unwrap();
     assert!(
         Command::new("mkfifo")
@@ -1074,7 +1091,7 @@ fn directory_excludes_are_saved_and_scoped_to_the_imported_subtree() {
     assert!(!companions.join("ignore.swp").is_symlink());
 
     let args = ["hosts/lab.rb", "--exclude", "*.tmp", "--exclude", "*.tmp"];
-    put(&tree, "lua/nested/local.tmp", "new");
+    put_standard(&tree, "lua/nested/local.tmp", "new");
     success(import(&repo, &tree.join("lua"), &args));
     let ruby = fs::read_to_string(repo.join("hosts/lab.rb")).unwrap();
     assert!(ruby.starts_with("# preserved\n"));
@@ -1109,8 +1126,8 @@ fn import_excludes_preserve_comments_and_refuse_to_rewrite_dynamic_rules() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     let tree = temp.path().join("tree");
-    put(&tree, "cache/new.tmp", "temporary");
-    put(&tree, "keep", "configured");
+    put_standard(&tree, "cache/new.tmp", "temporary");
+    put_standard(&tree, "keep", "configured");
     let definition = format!(
         "directory({tree:?}, source: 'tree', exclude: [\n  'cache/**', # preserve comment\n]) # preserve end\n",
     );
@@ -1185,9 +1202,9 @@ fn import_appends_to_excludes_in_a_legacy_ruby_source_encoding() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     let tree = temp.path().join("tree");
-    put(&tree, "café", "ignored");
-    put(&tree, "extra", "ignored");
-    put(&tree, "keep", "copied");
+    put_standard(&tree, "café", "ignored");
+    put_standard(&tree, "extra", "ignored");
+    put_standard(&tree, "keep", "copied");
     let mut ruby =
         format!("# encoding: ISO-8859-1\ndirectory {tree:?}, source: 'tree', exclude: 'caf")
             .into_bytes();
@@ -1360,4 +1377,34 @@ fn module_import_preserves_namespace_entries_used_by_other_hosts() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("modules/team/editor.rb"));
     assert!(!repo.join("modules/team.rb").exists());
     build::evaluate(&repo, "another").unwrap();
+}
+
+#[test]
+fn exclusions_report_independent_modes_even_below_skipped_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("tree");
+    put(&repo, "hosts/lab.rb", "");
+    put_standard(&tree, "cache/token", "private");
+    fs::set_permissions(tree.join("cache/token"), fs::Permissions::from_mode(0o600)).unwrap();
+    put_standard(&tree, "normal.tmp", "ordinary");
+    success(import(&repo, &tree, &["hosts/lab.rb"]));
+    let args = ["hosts/lab.rb", "--exclude", "cache", "--exclude", "*.tmp"];
+    let stdout = success(import(&repo, &tree, &args));
+    let notes: Vec<_> = stdout
+        .lines()
+        .filter(|l| l.starts_with("Still declared:"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{stdout}");
+    assert!(
+        notes[0].contains("cache/token") && notes[0].contains("hosts/lab.rb:2"),
+        "{stdout}"
+    );
+    let direct = success(import(&repo, &tree.join("cache/token"), &["hosts/lab.rb"]));
+    assert!(direct.contains("Still declared:"), "{direct}");
+    assert!(
+        fs::read_to_string(repo.join("hosts/lab.rb"))
+            .unwrap()
+            .contains("0o600")
+    );
 }
