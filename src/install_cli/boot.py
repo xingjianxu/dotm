@@ -3,6 +3,7 @@
 
 import argparse
 import fcntl
+import gzip
 import hashlib
 import json
 import os
@@ -101,7 +102,7 @@ def protected_path(base, relative, mkdir=False):
         path /= component
         require(not path.is_symlink(), f"symbolic link conflicts with boot path {path}")
         if mkdir:
-            path.mkdir(exist_ok=True)
+            path.mkdir(mode=0o755, exist_ok=True)
         require(not path.exists() or path.is_dir(), f"directory required for boot path {path}")
     path /= parts[-1]
     require(not path.is_symlink(), f"symbolic link conflicts with boot path {path}")
@@ -161,6 +162,7 @@ def input_layout(layout_dir, install_dir):
         require(part["disk"] == disk_index and part["type"] == "esp" and part["fs"] == "vfat"
                 and mount["path"] in ("/efi", "/boot") and not mount["subvol"] and esp is None,
                 f"unsupported installation boot mount {mount['path']}")
+        require("ro" not in mount.get("options", "").split(","), f"ESP {mount['path']} must be writable")
         size = part["size"]
         require(size == "remaining" or (isinstance(size, str) and re.fullmatch(r"[1-9][0-9]{0,11}", size)),
                 "invalid ESP size in MiB")
@@ -174,6 +176,12 @@ def partition_number(part):
     number = part["num"]
     require(type(number) is int and 1 <= number <= 128, "invalid partition number")
     return number
+
+
+def minimum_raw_esp(usable_mib):
+    # Two four-byte FAT32 entries per data cluster consume at most 1/64 of
+    # the disk (512-byte clusters). Reserve another MiB for fixed metadata.
+    return ((usable_mib + 1) * 64 + 62) // 63
 
 
 def select(base, firmware, cpu):
@@ -194,9 +202,11 @@ def select(base, firmware, cpu):
             strategy = "systemd-boot-uki" if esp["mountpoint"] == "/efi" else "systemd-boot-bls"
         required = 64 if strategy == "grub-uefi" and esp["mountpoint"] == "/efi" \
             else 64 + 256 * len(plan["kernels"])
-        require(esp["size_mib"] == "remaining" or int(esp["size_mib"]) >= required,
-                f"ESP {esp['mountpoint']} requires at least {required} MiB for {len(plan['kernels'])} kernel(s)")
-        plan["esp"] = {**esp, "minimum_bytes": required * MIB}
+        raw = minimum_raw_esp(required)
+        require(esp["size_mib"] == "remaining" or int(esp["size_mib"]) >= raw,
+                f"ESP {esp['mountpoint']} requires at least {raw} MiB before FAT32 formatting "
+                f"({required} MiB usable) for {len(plan['kernels'])} kernel(s)")
+        plan["esp"] = {**esp, "minimum_bytes": required * MIB, "minimum_raw_bytes": raw * MIB}
     packages = {*plan["kernels"], "linux-firmware", "mkinitcpio", "python", FS_PACKAGE[plan["root"]["fs"]]}
     packages.add("grub" if strategy.startswith("grub") else "systemd")
     if firmware == "uefi":
@@ -390,19 +400,34 @@ def owned_file(esp, owner, relative):
     return path.is_file() and digest(path) in owner["files"].get(relative, [])
 
 
-def esp_conflicts(esp, plan, packages_installed=False, check_space=True):
+def check_grub_tree(esp, owner, plan):
+    directory = protected_path(esp, f"{token(plan)}/grub")
+    owned_dirs = {parent for name in owner["files"] for parent in Path(name).parents}
+    for item in directory.rglob("*"):
+        relative = item.relative_to(esp)
+        allowed = relative in owned_dirs if item.is_dir() else owned_file(esp, owner, str(relative))
+        require(not item.is_symlink() and allowed, f"existing file conflicts with boot path {item}")
+    require(not directory.exists() or (directory.is_dir() and directory.relative_to(esp) in owned_dirs),
+            f"existing directory conflicts with boot path {directory}")
+
+
+def esp_conflicts(esp, plan, check_microcode=True, check_space=True):
     if check_space:
         capacity(esp, plan["esp"]["minimum_bytes"])
     _, owner = marker(esp, plan)
     paths = [firmware_path(plan)]
     if plan["strategy"].startswith("systemd-boot"):
         paths.extend(f"loader/entries/{name}.conf" for name in entry_names(plan))
+    if plan["strategy"] == "systemd-boot-uki":
+        paths.extend(f"{app_dir(plan)}/{kernel}.efi" for kernel in plan["kernels"])
     if plan["esp"]["mountpoint"] == "/boot":
         data_dir = protected_path(esp, token(plan))
         require(not data_dir.exists() or protected_path(esp, f"{app_dir(plan)}/owner.json").is_file(),
                 f"other files already occupy boot directory {data_dir}")
-        if not packages_installed:
-            paths.extend(f"{vendor}.img" for vendor in MICROCODE.values() if vendor)
+        if plan["strategy"] == "grub-uefi":
+            check_grub_tree(esp, owner, plan)
+        if check_microcode:
+            paths.extend(microcode_files())
     for relative in paths:
         path = protected_path(esp, relative)
         require(not path.exists() or owned_file(esp, owner, relative),
@@ -419,8 +444,8 @@ def preflight(args):
         require(args.esp_bytes is None, "BIOS takes no ESP capacity")
         sector = command("blockdev", "--getss", disk["device"], capture=True).strip()
         require(sector == "512", "BIOS GRUB installation requires a 512-byte logical sector")
-        check_bios_code(plan, disk, args.rebuild, args.preserved_bios_root)
-        rec = {"fallback": False, "preserved": None}
+        before = check_bios_code(plan, disk, args.rebuild, args.preserved_bios_root)
+        rec = {"fallback": False, "preserved": None, "mbr_before_sha256": before}
     else:
         require(not args.rebuild and args.preserved_bios_root is None,
                 "BIOS rebuild and preserved-root options require BIOS firmware")
@@ -430,13 +455,17 @@ def preflight(args):
             esp = secure_root(args.preserved)
             rec = {"preserved": partition_mount(esp, disk, plan["esp"], is_esp=True, readonly=True),
                    "fallback": esp_conflicts(esp, plan)}
+            _, owner = marker(esp, plan)
+            require("microcode_handoff" not in owner,
+                    "ESP has an unfinished microcode handoff; resume the bound installation")
         else:
             require(args.preserved is None, "an ESP scheduled for formatting takes no preserved mount")
             require(plan["esp"]["size_mib"] != "remaining" or args.esp_bytes is not None,
                     "provide the planned size for an ESP with remaining capacity")
             if args.esp_bytes is not None:
-                require(args.esp_bytes >= plan["esp"]["minimum_bytes"],
-                        f"planned ESP requires {plan['esp']['minimum_bytes'] // MIB} MiB")
+                minimum = plan["esp"]["minimum_raw_bytes"] // MIB
+                require(args.esp_bytes >= plan["esp"]["minimum_raw_bytes"],
+                        f"planned ESP requires {minimum} MiB before FAT32 formatting")
             rec = {"preserved": None, "fallback": True}
         require(rec["fallback"] or firmware_entries() is not None,
                 "existing ESP fallback belongs to another installation and EFI variables are unavailable")
@@ -468,11 +497,15 @@ def bind(args):
         esp = root / plan["esp"]["mountpoint"].lstrip("/")
         require(not prepared["preserved"] or binding["esp"] == prepared["preserved"],
                 "preserved ESP changed after preflight")
-        require(esp_conflicts(esp, plan) or readable_vars(),
+        require(esp_conflicts(esp, plan) or firmware_entries() is not None,
                 "ESP fallback and NVRAM entry are both unavailable")
     rootflags = f" rootflags=subvol={plan['root']['subvol']}" if plan["root"]["subvol"] else ""
     record = {"schema": 1, "plan_sha256": prepared["plan_sha256"], "root_path": str(root),
+              "preflight_sha256": digest(directory / "preflight.json"),
               "devices": binding, "cmdline": f"root=UUID={binding['root']['uuid']}{rootflags} rw"}
+    if not plan["esp"]:
+        before_code, before_table = mbr(disk["device"])
+        confirm_mbr_code(directory, prepared["mbr_before_sha256"], record, before_code, before_table)
     atomic(directory / "bound.json", encode(record), 0o600)
     return record
 
@@ -487,7 +520,16 @@ def verified_binding(args):
             "system disk changed after boot binding")
     require(read_binding(root, plan, binding["devices"]["disk"]) == binding["devices"],
             "target mount identity changed after boot binding")
+    preflight_record(directory, binding)
     return directory, plan, root, binding
+
+
+def preflight_record(directory, binding):
+    prepared = load(directory / "preflight.json")
+    require(prepared["disk"] == binding["devices"]["disk"] and prepared["plan_sha256"] == binding["plan_sha256"] and
+            digest(directory / "preflight.json") == binding["preflight_sha256"],
+            "boot preflight changed after device binding")
+    return prepared
 
 
 def mask_paths(root, check=False):
@@ -506,15 +548,86 @@ def mask_paths(root, check=False):
 
 
 def prepare(args):
-    _, plan, root, _ = verified_binding(args)
+    _, plan, root, binding = verified_binding(args)
     if plan["esp"]:
-        esp_conflicts(root / plan["esp"]["mountpoint"].lstrip("/"), plan)
+        esp_conflicts(esp_dir(plan, root), plan, check_microcode=False, check_space=False)
     mask_paths(root)
+    if plan["esp"] and plan["esp"]["mountpoint"] == "/boot":
+        handoff_microcode(root, plan, binding["devices"]["root"]["uuid"])
     return {"strategy": plan["strategy"], "hook_dir": str(root / HOOK_DIR.lstrip("/"))}
 
 
 def microcode_files():
     return [f"{vendor}.img" for vendor in MICROCODE.values() if vendor]
+
+
+def packaged_microcode(root, name):
+    database = protected_path(root, "/var/lib/pacman/local")
+    matches = list(database.glob(f"{name.removesuffix('.img')}-*"))
+    require(len(matches) < 2, f"ambiguous local package records for {name}")
+    if not matches:
+        return None
+    record = protected_path(database, f"{matches[0].name}/mtree")
+    with gzip.open(record, "rt", encoding="utf-8") as handle:
+        for line in handle:
+            fields = line.split()
+            if fields and fields[0] == f"./boot/{name}":
+                value = next((field[13:] for field in fields if field.startswith("sha256digest=")), None)
+                return match(r"[0-9a-f]{64}", value, f"package file digest for {name}")
+    raise BootError(f"local package record lacks /boot/{name}")
+
+
+def handoff_path(esp, plan, root_uuid, name):
+    return protected_path(esp, f"{app_dir(plan)}/.previous-{root_uuid}-{name}")
+
+
+def handoff_microcode(root, plan, root_uuid):
+    esp = esp_dir(plan, root)
+    path, owner = marker(esp, plan)
+    handoff = owner.get("microcode_handoff", {"root_uuid": root_uuid, "files": {}})
+    require(handoff["root_uuid"] == root_uuid, "microcode handoff belongs to another installation root")
+    for name in microcode_files():
+        old = protected_path(esp, name)
+        previous = handoff["files"].get(name)
+        backup = handoff_path(esp, plan, root_uuid, name)
+        require(not backup.exists() or digest(expected_file(backup)) == previous,
+                f"microcode backup conflicts with {backup}")
+        if not old.exists():
+            require(previous is None or backup.exists() or handoff.get("verified") is True,
+                    f"missing preserved microcode file {name}")
+            continue
+        checksum = digest(expected_file(old))
+        packaged = packaged_microcode(root, name)
+        if packaged is not None:
+            require(checksum == packaged, f"microcode differs from the installed package at {old}")
+            continue
+        require(owned_file(esp, owner, name) and (previous is None or previous == checksum),
+                f"existing file conflicts with boot path {old}")
+        handoff["files"][name] = checksum
+        owner["microcode_handoff"] = handoff
+        write_marker(path, owner)
+        if backup.exists():
+            old.unlink()
+        else:
+            os.replace(old, backup)
+
+
+def finish_microcode_handoff(root, plan, root_uuid):
+    esp = esp_dir(plan, root)
+    path, owner = marker(esp, plan)
+    handoff = owner.get("microcode_handoff")
+    if handoff is None:
+        return
+    require(handoff["root_uuid"] == root_uuid, "microcode handoff belongs to another installation root")
+    handoff["verified"] = True
+    write_marker(path, owner)
+    for name in microcode_files():
+        backup = handoff_path(esp, plan, root_uuid, name)
+        if backup.exists():
+            require(digest(expected_file(backup)) == handoff["files"].get(name), f"microcode backup changed at {backup}")
+            backup.unlink()
+    del owner["microcode_handoff"]
+    write_marker(path, owner)
 
 
 def boot_dir(plan):
@@ -549,7 +662,7 @@ def check_update_mount(config):
 
 
 def journal(esp, path, owner, relative, data):
-    current = protected_path(esp, relative, mkdir=True)
+    current = protected_path(esp, relative)
     require(not current.exists() or owned_file(esp, owner, relative),
             f"existing file conflicts with boot path {current}")
     checksum = digest(data) if isinstance(data, Path) else hashlib.sha256(data).hexdigest()
@@ -557,6 +670,7 @@ def journal(esp, path, owner, relative, data):
     owner["files"][relative] = sorted(set(previous) | {checksum})
     write_marker(path, owner)
     if not current.exists() or digest(current) != checksum:
+        protected_path(esp, relative, mkdir=True)
         atomic(current, data, None)
     owner["files"][relative] = [checksum]
     write_marker(path, owner)
@@ -582,10 +696,14 @@ def remove_obsolete_entries(esp, path, owner, plan):
 def reconcile_microcode(esp, path, owner):
     for name in microcode_files():
         target = protected_path(esp, name)
+        packaged = packaged_microcode(Path("/"), name)
         if target.exists():
-            require(command("pacman", "-Qoq", str(target), capture=True).strip() == name.removesuffix(".img"),
-                    f"unowned microcode file conflicts with {target}")
-            owner["files"][name] = [digest(expected_file(target))]
+            checksum = digest(expected_file(target))
+            require(checksum == packaged, f"microcode differs from the installed package at {target}")
+            owner["files"][name] = [checksum]
+        else:
+            require(packaged is None, f"installed package's microcode file is missing at {target}")
+            owner["files"].pop(name, None)
     write_marker(path, owner)
 
 
@@ -692,14 +810,15 @@ def install_images(config, payloads):
         publish_optional(esp, path, owner, LOADER_CONF,
                          f"default {entry_names(plan)[0]}.conf\ntimeout 5\n".encode())
     else:
-        cfg = protected_path(Path("/"), f"{boot_dir(plan)}/grub/grub.cfg", mkdir=True)
+        name = f"{boot_dir(plan)}/grub/grub.cfg"
         with tempfile.TemporaryDirectory(prefix="dotm-grub-", dir="/var/tmp") as scratch:
             staged = Path(scratch) / "grub.cfg"
             staged.write_bytes(grub_content(config, images))
             command("grub-script-check", str(staged))
-            atomic(cfg, staged, None if on_esp else 0o644)
-    if on_esp:
-        reconcile_microcode(esp, path, owner)
+            if on_esp:
+                journal(esp, path, owner, name.removeprefix("/boot/"), staged)
+            else:
+                atomic(protected_path(Path("/"), name, mkdir=True), staged)
     if esp:
         remove_obsolete_entries(esp, path, owner, plan)
     config["images"] = images
@@ -707,17 +826,25 @@ def install_images(config, payloads):
     if not uki:
         current = {relative for names in images.values() for relative in names}
         for old_images in previous.values():
-            for relative in old_images:
-                if relative in current:
-                    continue
-                # A generation directory contains only images created by this installer.
-                pattern = rf"{re.escape(boot_dir(plan))}/images/[a-z-]+-[0-9a-f]{{16}}/(vmlinuz|initramfs\.img)"
-                require(re.fullmatch(pattern, relative), "invalid boot generation path in target state")
-                old = protected_path(Path("/"), relative)
-                old.unlink(missing_ok=True)
-                if old.parent.is_dir() and not any(old.parent.iterdir()):
-                    old.parent.rmdir()
+            remove_old_generation(plan, old_images, current)
     return images
+
+
+def remove_old_generation(plan, old_images, current):
+    if current.intersection(old_images):
+        return
+    pattern = rf"{re.escape(boot_dir(plan))}/images/([a-z-]+)-([0-9a-f]{{16}})/vmlinuz"
+    generation = re.fullmatch(pattern, old_images[0])
+    require(generation and old_images == ordinary_paths(plan, *generation.groups()),
+            "invalid boot generation path in target state")
+    paths = [protected_path(Path("/"), relative) for relative in old_images]
+    if all(path.is_file() for path in paths):
+        checksum = hashlib.sha256(encode([digest(path) for path in paths])).hexdigest()[:16]
+        if checksum == generation[2]:
+            for path in paths:
+                path.unlink()
+            if not any(paths[0].parent.iterdir()):
+                paths[0].parent.rmdir()
 
 
 def target_guard(_args):
@@ -733,6 +860,13 @@ def target_guard(_args):
 def target_refresh(_args):
     config = load(Path(CONFIG))
     check_update_mount(config)
+    plan = config["boot"]
+    if plan["esp"]:
+        esp = esp_dir(plan)
+        esp_conflicts(esp, plan, check_microcode=False, check_space=False)
+        if plan["esp"]["mountpoint"] == "/boot":
+            path, owner = marker(esp, plan)
+            reconcile_microcode(esp, path, owner)
     with tempfile.TemporaryDirectory(prefix="dotm-boot-", dir="/var/tmp") as scratch:
         images = install_images(config, stage_images(Path(scratch), config))
     return {"images": images}
@@ -787,11 +921,33 @@ def efi_entry(plan, esp_id):
     return None
 
 
+def standalone_grub(root, plan, binding, esp, path, owner, relative):
+    # Keep GRUB modules inside its EFI image on a shared /boot. Stage the image
+    # off the ESP, then publish it and the external menu through the ledger.
+    with tempfile.TemporaryDirectory(prefix="dotm-grub-", dir=protected_path(root, "/var/tmp")) as scratch:
+        stage = Path(scratch)
+        early = stage / "load.cfg"
+        uuid = binding["devices"]["esp"]["uuid"]
+        early.write_text(f"search --no-floppy --fs-uuid --set=dotmboot {uuid}\n"
+                         f"configfile ($dotmboot)/{token(plan)}/grub/grub.cfg\n", encoding="utf-8")
+        image = stage / "grubx64.efi"
+        stage_target = f"/{stage.relative_to(root)}"
+        chroot(root, "grub-script-check", f"{stage_target}/{early.name}")
+        chroot(root, "grub-mkstandalone", "--format=x86_64-efi",
+               "--modules=part_gpt fat search search_fs_uuid configfile normal linux",
+               f"--output={stage_target}/{image.name}", f"boot/grub/grub.cfg={stage_target}/{early.name}")
+        require(pe_image(image), "grub-mkstandalone did not produce an x86-64 EFI executable")
+        journal(esp, path, owner, relative, image)
+
+
 def efi_install(plan, root, binding):
     esp = esp_dir(plan, root)
     path, owner = marker(esp, plan)
     relative = firmware_path(plan)
-    if plan["strategy"] == "grub-uefi":
+    if plan["strategy"] == "grub-uefi" and plan["esp"]["mountpoint"] == "/boot":
+        check_grub_tree(esp, owner, plan)
+        standalone_grub(root, plan, binding, esp, path, owner, relative)
+    elif plan["strategy"] == "grub-uefi":
         with tempfile.TemporaryDirectory(prefix=".grub-", dir=path.parent) as stage:
             staged = Path(stage)
             chroot(root, "grub-install", "--target=x86_64-efi", "--no-nvram",
@@ -827,31 +983,49 @@ def mbr(disk):
 def check_bios_code(plan, disk, rebuild, preserved_root):
     require(not rebuild or preserved_root is None, "choose a BIOS disk rebuild or preserved-root check")
     if rebuild:
-        return
+        return None
     sysfs = Path(disk["sysfs"])
     starts = [int(partition.with_name("start").read_text()) for partition in sysfs.glob("*/partition")]
     require(not starts or min(starts) >= 2048, "existing BIOS disk has less than 1 MiB for GRUB embedding")
     with open(disk["device"], "rb") as handle:
         code = handle.read(440)
+    require(len(code) == 440, "could not read existing MBR boot code")
+    checksum = hashlib.sha256(code).hexdigest()
     if not any(code):
-        return
+        return checksum
     require(preserved_root is not None, "existing MBR boot code conflicts; check the old root or authorize whole-disk rebuild")
     root = secure_root(preserved_root)
     identity = partition_mount(root, disk, plan["root"], readonly=True)
     record = load(protected_path(root, f"{boot_dir(plan)}/owner.json"))
     require(record["host"] == plan["host"] and record.get("partuuid") == identity["partuuid"] and
-            record.get("mbr_sha256") == hashlib.sha256(code).hexdigest(),
+            record.get("mbr_sha256") == checksum,
             "existing MBR boot code is not owned by this installation")
+    return checksum
 
 
-def bios_install(plan, root, binding):
+def confirm_mbr_code(directory, approved, binding, code, table):
+    checksum = hashlib.sha256(code).hexdigest()
+    identity = {"table_sha256": hashlib.sha256(table).hexdigest(),
+                "binding_sha256": hashlib.sha256(encode(binding)).hexdigest()}
+    if approved is not None and checksum != approved:
+        installed_path = directory / "installed.json"
+        prior = load(installed_path) if installed_path.exists() else {}
+        require(prior.get("mbr_sha256") == checksum and all(prior.get(key) == value for key, value in identity.items()),
+                "MBR boot code changed after preflight")
+    return identity
+
+
+def bios_install(directory, plan, root, binding):
     disk = binding["devices"]["disk"]["device"]
-    _, before_table = mbr(disk)
+    approved = preflight_record(directory, binding)["mbr_before_sha256"]
+    before_code, before_table = mbr(disk)
+    identity = confirm_mbr_code(directory, approved, binding, before_code, before_table)
     chroot(root, "grub-install", "--target=i386-pc", f"--boot-directory={boot_dir(plan)}", "--recheck", disk)
     code, after_table = mbr(disk)
     require(before_table == after_table, "GRUB changed the selected disk's MBR partition data")
     require(b"GRUB" in code, "GRUB boot code is missing from the selected MBR")
     record = {"mbr_sha256": hashlib.sha256(code).hexdigest()}
+    atomic(directory / "installed.json", encode({"schema": 1, **identity, **record}), 0o600)
     path = protected_path(root, f"{boot_dir(plan)}/owner.json")
     atomic(path, encode({"schema": 1, "host": plan["host"],
                          "partuuid": binding["devices"]["root"]["partuuid"], **record}))
@@ -876,7 +1050,7 @@ def install(args):
     expected_packages(plan, root)
     if plan["esp"]:
         esp = esp_dir(plan, root)
-        esp_conflicts(esp, plan, packages_installed=True, check_space=False)
+        esp_conflicts(esp, plan, check_microcode=False, check_space=False)
         marker_path, owner = marker(esp, plan)
         write_marker(marker_path, owner)
     if plan["strategy"] != "systemd-boot-uki" and (not plan["esp"] or plan["esp"]["mountpoint"] != "/boot"):
@@ -895,10 +1069,16 @@ def install(args):
         place(root, CONFIG, encode(config))
     place(root, HELPER, Path(__file__).resolve(), mode=0o644)
     chroot(root, "/usr/bin/python3", "-I", HELPER, "refresh")
-    firmware = efi_install(plan, root, binding) if plan["esp"] else bios_install(plan, root, binding)
-    atomic(directory / "installed.json", encode({"schema": 1, **firmware}), 0o600)
+    if plan["esp"]:
+        firmware = efi_install(plan, root, binding)
+        atomic(directory / "installed.json", encode({"schema": 1, **firmware}), 0o600)
+    else:
+        bios_install(directory, plan, root, binding)
     install_hooks(root, plan)
-    return verify(args)
+    result = verify(args)
+    if plan["esp"] and plan["esp"]["mountpoint"] == "/boot":
+        finish_microcode_handoff(root, plan, binding["devices"]["root"]["uuid"])
+    return result
 
 
 def verify_images(root, config):
@@ -955,6 +1135,7 @@ def verify(args):
         expected_file(protected_path(root, relative))
     verify_images(root, config)
     if plan["esp"]:
+        esp_conflicts(esp_dir(plan, root), plan, check_space=False)
         firmware = firmware_readback(plan, root, binding)
     else:
         firmware = {"mbr_sha256": hashlib.sha256(mbr(binding["devices"]["disk"]["device"])[0]).hexdigest()}

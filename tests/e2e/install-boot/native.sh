@@ -25,22 +25,37 @@ partition_disk() {
 
 root=$work/root
 esp=$work/esp
-mkdir "$root" "$esp" "$work/uki" "$work/bls" "$work/bios"
+mkdir "$root" "$esp" "$work/uki" "$work/format" "$work/bls" "$work/grub" "$work/bios"
 minimum=$((576 * 1024 * 1024))
-partition_disk uefi.img 2G <<'SFDISK'
+raw_size_mib=587
+esp_sectors=$((raw_size_mib * 2048))
+partition_disk uefi.img 2G <<SFDISK
 label: gpt
-start=2048,size=1310720,type=U
-start=1312768,type=L
+start=2048,size=$esp_sectors,type=U
+start=$((2048 + esp_sectors)),type=L
 SFDISK
 gpt=$disk
 esp_partition=${gpt}p1
 root_partition=${gpt}p2
+inputs gpt /efi remaining auto lab linux-lts linux
+boot_plan_with_hardware "$work" "$work" uefi GenuineIntel > "$work/format/boot.json"
+reject missing-planned-size 'provide the planned size' boot_preflight "$work/format" "$gpt" format
+reject insufficient-raw-esp 'ESP' boot_preflight "$work/format" "$gpt" format --esp-bytes "$minimum"
+planned_size=$(blockdev --getsize64 "$esp_partition")
+[[ $planned_size == "$((esp_sectors * 512))" ]]
+reject raw-esp-one-sector-short 'ESP' boot_preflight "$work/format" "$gpt" format --esp-bytes "$((planned_size - 512))"
+boot_preflight "$work/format" "$gpt" format --esp-bytes "$planned_size"
 mkfs.fat -F 32 "$esp_partition" > "$work/mkfs-fat.log"
 mkfs.btrfs -q "$root_partition"
 mount "$root_partition" "$root"
 btrfs subvolume create "$root/@root"
 umount "$root"
 mount -o subvol=@root "$root_partition" "$root"
+mkdir "$root/efi"
+mount "$esp_partition" "$root/efi"
+boot_bind "$root" "$work/format" "$gpt"
+umount "$root/efi"
+printf 'raw ESP: %s bytes accepted before formatting and bound afterward\n' "$planned_size"
 mount "$esp_partition" "$esp"
 mkdir -p "$esp/EFI/other" "$esp/loader/entries"
 printf 'other system EFI fixture\n' > "$esp/EFI/other/loader.efi"
@@ -49,13 +64,49 @@ mount -o remount,ro "$esp"
 
 inputs gpt /efi remaining auto lab linux-lts linux
 boot_plan_with_hardware "$work" "$work" uefi GenuineIntel > "$work/uki/boot.json"
-reject missing-planned-size 'provide the planned size' boot_preflight "$work/uki" "$gpt" format
-reject too-small-planned-esp 'planned ESP requires 576 MiB' \
-    boot_preflight "$work/uki" "$gpt" format --esp-bytes "$((minimum - 1))"
-boot_preflight "$work/uki" "$gpt" format --esp-bytes "$minimum"
 boot_preflight "$work/uki" "$gpt" preserve "$esp"
 
-inputs gpt /boot 640 auto lab linux linux-lts
+mount -o remount,rw "$esp"
+app=$esp/EFI/dotm-lab
+mkdir "$app"
+cp /usr/lib/systemd/boot/efi/linuxx64.efi.stub "$app/linux.efi"
+read -r uki_hash _ < <(sha256sum "$app/linux.efi")
+printf '{"schema":1,"host":"lab","files":{"EFI/dotm-lab/linux.efi":["%s"]}}\n' "$uki_hash" > "$app/owner.json"
+mount -o remount,ro "$esp"
+boot_preflight "$work/uki" "$gpt" preserve "$esp"
+mount -o remount,rw "$esp"
+printf 'changed UKI fixture\n' >> "$app/linux.efi"
+mount -o remount,ro "$esp"
+reject changed-owned-uki 'linux.efi' boot_preflight "$work/uki" "$gpt" preserve "$esp"
+mount -o remount,rw "$esp"
+cp /usr/lib/systemd/boot/efi/linuxx64.efi.stub "$app/linux.efi"
+cp /usr/lib/systemd/boot/efi/linuxx64.efi.stub "$app/linux-lts.efi"
+mount -o remount,ro "$esp"
+reject occupied-new-uki 'linux-lts.efi' boot_preflight "$work/uki" "$gpt" preserve "$esp"
+mount -o remount,rw "$esp"
+rm -r "$app"
+mount -o remount,ro "$esp"
+
+inputs gpt /boot "$raw_size_mib" grub lab linux linux-lts
+boot_plan_with_hardware "$work" "$work" uefi AuthenticAMD > "$work/grub/boot.json"
+mount -o remount,rw "$esp"
+mkdir -p "$app" "$esp/dotm-lab/grub"
+printf '{"schema":1,"host":"lab","files":{}}\n' > "$app/owner.json"
+printf 'unowned GRUB configuration fixture\n' > "$esp/dotm-lab/grub/grub.cfg"
+mount -o remount,ro "$esp"
+reject foreign-grub-config 'grub.cfg' boot_preflight "$work/grub" "$gpt" preserve "$esp"
+[[ $(cat "$esp/dotm-lab/grub/grub.cfg") == 'unowned GRUB configuration fixture' ]]
+mount -o remount,rw "$esp"
+rm "$esp/dotm-lab/grub/grub.cfg"
+printf 'unknown content fixture\n' > "$esp/dotm-lab/grub/foreign.txt"
+mount -o remount,ro "$esp"
+reject unexpected-grub-directory-content 'foreign.txt' boot_preflight "$work/grub" "$gpt" preserve "$esp"
+[[ $(cat "$esp/dotm-lab/grub/foreign.txt") == 'unknown content fixture' ]]
+mount -o remount,rw "$esp"
+rm -r "$app" "$esp/dotm-lab"
+mount -o remount,ro "$esp"
+
+inputs gpt /boot "$raw_size_mib" auto lab linux linux-lts
 boot_plan_with_hardware "$work" "$work" uefi AuthenticAMD > "$work/bls/boot.json"
 boot_paths "$work" "$work" > "$work/bls/paths.json"
 mount -o remount,rw "$esp"
@@ -81,10 +132,14 @@ for position in efi boot; do
     if [[ $position == boot ]]; then
         plan=$work/bls
     fi
-    mkdir "$root/$position"
+    mkdir -p "$root/$position"
     mount "$esp_partition" "$root/$position"
     boot_bind "$root" "$plan" "$gpt"
     boot_prepare "$root" "$plan" > "$plan/prepared.json"
+    for directory in etc etc/pacman.d etc/pacman.d/hooks; do
+        mode=$(stat -c '%a' "$root/$directory")
+        [[ $mode == 755 ]] || { printf 'boot_prepare under umask 077: %s mode=%s, expected 755\n' "$directory" "$mode" >&2; exit 1; }
+    done
     boot_prepare "$root" "$plan" > "$plan/prepared-again.json"
     cmp -- "$plan/prepared.json" "$plan/prepared-again.json"
     python3 - "$plan" "$(blkid -o value -s UUID "$root_partition")" <<'PY'
@@ -113,8 +168,15 @@ SFDISK
 bios=$disk
 inputs mbr none 0 auto lab linux-lts linux
 boot_plan_with_hardware "$work" "$work" bios none > "$work/bios/boot.json"
+mkfs.btrfs -q "${bios}p1"
+mount "${bios}p1" "$root"
+btrfs subvolume create "$root/@root"
+umount "$root"
+mount -o subvol=@root "${bios}p1" "$root"
 boot_preflight "$work/bios" "$bios" none
 printf 'EXISTING-MBR' | dd of="$bios" conv=notrunc status=none
+reject changed-mbr-after-preflight 'MBR' boot_bind "$root" "$work/bios" "$bios"
+[[ ! -e $work/bios/bound.json ]]
 reject foreign-mbr-code 'existing MBR boot code conflicts' boot_preflight "$work/bios" "$bios" none
 boot_preflight "$work/bios" "$bios" none --rebuild
 [[ $(head -c 12 "$bios") == EXISTING-MBR ]]

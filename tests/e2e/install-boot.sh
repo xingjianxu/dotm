@@ -126,6 +126,18 @@ inputs gpt /efi 32 auto lab linux
 reject_plan undersized-esp uefi GenuineIntel
 inputs gpt /esp 1024 auto lab linux
 reject_plan unsupported-esp-mount uefi GenuineIntel
+inputs gpt /efi 1024 auto lab linux
+python3 - "$work/layout.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+layout = json.loads(path.read_text())
+next(mount for mount in layout["mounts"] if mount["path"] == "/efi")["options"] = "defaults,rw,ro"
+path.write_text(json.dumps(layout))
+PY
+reject_plan read-only-esp uefi GenuineIntel
 inputs gpt /efi 1024 auto lab linux linux
 reject_plan repeated-kernel uefi GenuineIntel
 inputs gpt /efi 1024 auto lab ../linux
