@@ -1,0 +1,267 @@
+use std::fs;
+use std::process::Command;
+
+use dotm::build::{Declaration, Evaluation, FileData, FileFragment, SecretFormat, evaluate};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const MODELS: &str = "~/.pi/agent/models.json";
+const SETTINGS: &str = "~/.pi/agent/settings.json";
+
+fn workspace(code: &str) -> TempDir {
+    let root = TempDir::new().unwrap();
+    fs::create_dir(root.path().join("hosts")).unwrap();
+    fs::write(
+        root.path().join("hosts/lab.rb"),
+        format!("default_user 'alice'\n{code}"),
+    )
+    .unwrap();
+    root
+}
+
+fn build(code: &str) -> Evaluation {
+    let result = evaluate(workspace(code).path(), "lab").unwrap();
+    assert!(result.inputs.reusable);
+    result
+}
+
+fn file<'a>(result: &'a Evaluation, path: &str) -> &'a Declaration {
+    let file = result
+        .declarations
+        .iter()
+        .find(|d| d.kind == "file" && d.arguments == [path])
+        .unwrap();
+    assert_eq!(file.target_user.as_deref(), Some("alice"));
+    assert_eq!(file.attributes["mode"], 0o600);
+    assert_eq!(file.attributes["validate"][0], "/usr/bin/python");
+    assert_eq!(
+        file.attributes["validate"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        "%s"
+    );
+    file
+}
+
+// Substitute the entry names to check that each provider got its own user secret.
+fn models(result: &Evaluation) -> Vec<u8> {
+    let FileData::Sensitive { fragments } = &file(result, MODELS).content.as_ref().unwrap().data
+    else {
+        panic!("expected encrypted provider credentials");
+    };
+    let mut bytes = vec![];
+    for part in fragments {
+        match part {
+            FileFragment::Literal { bytes: literal } => bytes.extend(literal),
+            FileFragment::Secret { item, format, .. } => {
+                assert_eq!(item.user.as_deref(), Some("alice"));
+                assert_eq!(*format, SecretFormat::JsonString);
+                serde_json::to_writer(&mut bytes, &item.name).unwrap();
+            }
+        }
+    }
+    bytes
+}
+
+fn settings(result: &Evaluation) -> Value {
+    let FileData::Plain { bytes } = &file(result, SETTINGS).content.as_ref().unwrap().data else {
+        panic!("settings must not contain credentials");
+    };
+    serde_json::from_slice(bytes).unwrap()
+}
+
+#[test]
+fn package_only_and_optional_files() {
+    let installed = build("use_module 'ai/pi'");
+    let [package] = installed.declarations.as_slice() else {
+        panic!("expected only the Pi package")
+    };
+    assert_eq!(package.kind, "aur_packages");
+    assert_eq!(package.arguments, ["pi-coding-agent-bin"]);
+    assert!(
+        build("use_module 'ai/pi', package: nil")
+            .declarations
+            .is_empty()
+    );
+
+    let result = build("use_module 'ai/pi', providers: {openai: {api_key_secret: 'openai.key'}}");
+    assert!(
+        result
+            .declarations
+            .iter()
+            .any(|d| d.kind == "packages" && d.arguments == ["python"])
+    );
+    let dirs = result
+        .declarations
+        .iter()
+        .filter(|d| d.kind == "directory")
+        .collect::<Vec<_>>();
+    assert_eq!(dirs.len(), 2);
+    assert!(dirs.iter().all(|d| d.attributes["mode"] == 0o700));
+    assert_eq!(
+        result
+            .declarations
+            .iter()
+            .filter(|d| d.kind == "file")
+            .count(),
+        1
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&models(&result)).unwrap(),
+        json!({"providers":{"openai":{"apiKey":"openai.key"}}})
+    );
+
+    let result = build("use_module 'ai/pi', package: nil, extra_config: {theme: 'dark'}");
+    assert_eq!(settings(&result), json!({"theme":"dark"}));
+    assert_eq!(
+        result
+            .declarations
+            .iter()
+            .filter(|d| d.kind == "file")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn native_models_and_settings_keep_their_json_shape() {
+    let result = build(
+        r#"
+use_module "ai/pi", package: nil,
+  providers: {
+    openai: {api_key_secret: "primary", modelOverrides: {"gpt-5.4" => {maxTokens: 1024}}},
+    company: {api_key_secret: "other", api: "openai-completions", baseUrl: "https://example.com/v1",
+      compat: {supportsStore: false}, models: [
+        {id: "a/b", reasoning: true, input: ["text", "image"], contextWindow: 8192,
+         thinkingLevelMap: {high: "high", max: nil}},
+        {id: "c", name: "Test", api: "openai-responses", maxTokens: 1024}
+      ]}
+  },
+  extra_config: {defaultProvider: "company", defaultModel: "a/b", enabledModels: ["company/*"],
+                 defaultThinkingLevel: "high", quietStartup: "header", hideThinkingBlock: false}
+"#,
+    );
+    assert!(
+        !result
+            .declarations
+            .iter()
+            .any(|d| d.kind.ends_with("packages"))
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&models(&result)).unwrap(),
+        json!({"providers":{
+            "openai":{"apiKey":"primary","modelOverrides":{"gpt-5.4":{"maxTokens":1024}}},
+            "company":{"apiKey":"other","api":"openai-completions","baseUrl":"https://example.com/v1",
+                "compat":{"supportsStore":false},"models":[
+                    {"id":"a/b","reasoning":true,"input":["text","image"],"contextWindow":8192,
+                     "thinkingLevelMap":{"high":"high","max":null}},
+                    {"id":"c","name":"Test","api":"openai-responses","maxTokens":1024}
+                ]}
+        }})
+    );
+    assert_eq!(
+        settings(&result),
+        json!({"defaultProvider":"company","defaultModel":"a/b",
+        "enabledModels":["company/*"],"defaultThinkingLevel":"high","quietStartup":"header","hideThinkingBlock":false})
+    );
+}
+
+#[test]
+fn host_resolves_per_provider_conflicts_and_cancels_inherited_entries() {
+    let features = "use_feature 'first'\nuse_feature 'second'";
+    let root = workspace(features);
+    for (name, other) in [("first", "google"), ("second", "anthropic")] {
+        let path = root.path().join("features").join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("feature.rb"), format!(
+            "use_module 'ai/pi', providers: {{openai: {{api_key_secret: '{name}'}}, {other}: {{api_key_secret: '{other}'}}}}, extra_config: {{theme: 'light'}}"
+        )).unwrap();
+    }
+    let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+    assert!(error.contains("providers"), "{error}");
+    fs::write(root.path().join("hosts/lab.rb"),format!(
+        "default_user 'alice'\n{features}\nuse_module 'ai/pi', providers: {{openai: {{api_key_secret: 'chosen'}}, google: nil}}, extra_config: {{theme: nil}}"
+    )).unwrap();
+    let result = evaluate(root.path(), "lab").unwrap();
+    assert!(result.inputs.reusable);
+    assert!(
+        !result
+            .declarations
+            .iter()
+            .any(|d| d.arguments == [SETTINGS])
+    );
+    let direct = build(
+        "use_module 'ai/pi', providers: {anthropic: {api_key_secret: 'anthropic'}, openai: {api_key_secret: 'chosen'}}",
+    );
+    assert_eq!(models(&result), models(&direct));
+}
+
+#[test]
+fn rejects_unmanaged_credentials_and_invalid_native_fields() {
+    for args in [
+        "package: 'pi'",
+        "providers: {openai: 'raw-value'}",
+        "providers: {openai: {apiKey: 'raw-value'}}",
+        "providers: {openai: {api_key_secret: '../bad'}}",
+        "providers: {openai: {}, 'openai' => nil}",
+        "providers: {OpenAI: {api_key_secret: 'key'}}",
+        "providers: {openai: {api_key_secret: 'key', headers: {Authorization: 'raw-value'}}}",
+        "providers: {openai: {api_key_secret: 'key', modelOverrides: {gpt: {apiKey: 'raw-value'}}}}",
+        "providers: {openai: {api_key_secret: 'key', models: [{id: 'test', headers: {}}]}}",
+        "providers: {openai: {api_key_secret: 'key', models: [{id: 'a'}, {id: 'a'}]}}",
+        "providers: {openai: {api_key_secret: 'key', models: [{id: 'a', maxTokens: 0}]}}",
+        "providers: {openai: {api_key_secret: 'key', models: [{name: 'a'}]}}",
+        "providers: {openai: {api_key_secret: 'key', baseUrl: 'http://example.com'}}",
+        "providers: {openai: {api_key_secret: 'key', baseUrl: 'https://raw-value@example.com'}}",
+        "providers: {openai: {api_key_secret: 'key', baseUrl: 'https://example.com?key=raw-value'}}",
+        "providers: {openai: {api_key_secret: 'key', compat: {supportsStore: 'yes'}}}",
+        "providers: {openai: {api_key_secret: 'key', api: 'invalid protocol'}}",
+        "providers: {openai: {api_key_secret: 'key', compat: {thinkingFormat: 'bad'}}}",
+        "extra_config: {theme: 'light', Theme: nil}",
+        "extra_config: {apiKey: 'raw-value'}",
+        "extra_config: {providers: {}}",
+        "extra_config: {defaultThinkingLevel: 'invalid'}",
+        "extra_config: {theme: 'a', 'theme' => 'b'}",
+    ] {
+        let root = workspace(&format!("use_module 'ai/pi', {args}"));
+        let err = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(!err.contains("raw-value"), "{err}");
+    }
+}
+
+#[test]
+fn validates_resolved_keys_without_echoing_them() {
+    let result = build("use_module 'ai/pi', providers: {openai: {api_key_secret: 'key'}}");
+    let validate = file(&result, MODELS).attributes["validate"]
+        .as_array()
+        .unwrap();
+    let staging = tempfile::NamedTempFile::new().unwrap();
+    for key in [
+        "fixture-key",
+        "",
+        "bad key",
+        "a\nb",
+        "!command",
+        "${TOKEN}",
+        "abc$KEY",
+    ] {
+        fs::write(
+            staging.path(),
+            json!({"providers":{"openai":{"apiKey":key}}}).to_string(),
+        )
+        .unwrap();
+        let output = Command::new("python3")
+            .args(
+                validate[1..validate.len() - 1]
+                    .iter()
+                    .map(|a| a.as_str().unwrap()),
+            )
+            .arg(staging.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), key == "fixture-key");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+}

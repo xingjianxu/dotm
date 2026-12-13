@@ -31,6 +31,15 @@ const builtinModules = [
     targets: '~/.codex/config.toml · ~/.codex/dotm/',
   },
   {
+    name: 'ai/pi',
+    link: '/builtin/modules/ai/pi.html',
+    scope: 'user',
+    pkg: 'pi-coding-agent-bin',
+    pkgSource: 'aur',
+    summary: '为 Pi 配置 OpenAI 等服务商的 API key、自定义模型及启动设置。',
+    targets: '~/.pi/agent/models.json · ~/.pi/agent/settings.json',
+  },
+  {
     name: 'dev/gh',
     link: '/builtin/modules/dev/gh.html',
     scope: 'user',
