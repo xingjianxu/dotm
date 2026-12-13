@@ -930,3 +930,64 @@ fn apply_uses_machine_identity_and_rejects_a_symlink() {
     assert_eq!(applied.exit_code, 0, "{:?}", applied.plan);
     assert_eq!(fs::read(target).unwrap(), b"test secret");
 }
+
+#[test]
+fn mixed_environment_withdrawals_report_each_attempted_path() {
+    use apply::ResourceResult::{Completed, Failed};
+    for failure in [None, Some("a-unit"), Some("b-assignment")] {
+        let f = Fixture::new();
+        let unit = f.path("a-unit");
+        let ordinary = f.path("b-assignment");
+        let bundle = f.package(format!(
+            "file {unit:?}, content: 'one'\nfile {ordinary:?}, content: 'one'"
+        ));
+        assert_eq!(f.prepare(&bundle).execute().exit_code, 0);
+        let db = Connection::open(&f.state.database).unwrap();
+        let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"one"));
+        for (path, artifact) in [(&unit, "UnitValues"), (&ordinary, "Assignments")] {
+            let record = serde_json::json!({"artifact":artifact,"digest":digest,"account":null});
+            db.execute(
+                "INSERT INTO environment_files(path,published) VALUES(?1,?2)",
+                [path.to_str().unwrap(), &record.to_string()],
+            )
+            .unwrap();
+        }
+        drop(db);
+        let empty = f.package(String::new());
+        let prepared = f.prepare(&empty);
+        assert_eq!(prepared.plan().resources[0].desired.path, unit);
+        if let Some(name) = failure {
+            fs::write(f.path(name), "changed").unwrap();
+        }
+        let r = prepared.execute();
+        let (statuses, contents, count) = match failure {
+            None => ([Some(Completed), Some(Completed)], ["", ""], 2),
+            Some("a-unit") => ([Some(Failed), Some(Completed)], ["changed", ""], 1),
+            _ => ([None, Some(Failed)], ["one", "changed"], 0),
+        };
+        assert_eq!(r.completed, count);
+        assert_eq!(r.exit_code, u8::from(failure.is_some()));
+        for (i, path) in [unit, ordinary].iter().enumerate() {
+            assert_eq!(r.results.get(path).copied(), statuses[i]);
+            assert_eq!(fs::read_to_string(path).unwrap(), contents[i]);
+        }
+    }
+}
+
+#[test]
+fn new_file_after_preflight_requires_review_before_backup() {
+    let f = Fixture::new();
+    let path = f.path("package.conf");
+    let b = f.package(format!("file {path:?}, content: 'configured'"));
+    let prepared = f.prepare(&b);
+    fs::write(&path, "package default").unwrap();
+    let r = prepared.execute();
+    assert_eq!(r.exit_code, 1);
+    assert!(
+        r.plan.errors[0].message.contains("dotm plan"),
+        "{:?}",
+        r.plan.errors
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "package default");
+    assert!(f.prepare(&b).plan().resources[0].backup_path.is_some());
+}
