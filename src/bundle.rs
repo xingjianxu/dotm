@@ -40,6 +40,7 @@ const SYSTEMD_UNIT_FILE_CAPABILITY: &str = "systemd_unit_file";
 const SYSTEMD_UNIT_REFUSE_IF_ACTIVE_CAPABILITY: &str = "systemd_unit_refuse_if_active";
 const SYSTEMD_UNIT_TYPES_CAPABILITY: &str = "systemd_unit_types";
 const ENV_CAPABILITY: &str = "env";
+const ENV_USER_HOME_CAPABILITY: &str = "env_user_home";
 const FILE_VALIDATE_CAPABILITY: &str = "file_validate";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const LOGIN_SHELL_CAPABILITY: &str = "login_shell";
@@ -98,6 +99,21 @@ impl HasSecretFormat for BlobContent {
     }
 }
 
+fn uses_home_fragment<C>(declaration: &Declaration<C>) -> bool {
+    declaration.kind == ENV_CAPABILITY
+        && ["prepend", "append"]
+            .iter()
+            .filter_map(|key| declaration.attributes.get(*key)?.as_array())
+            .flatten()
+            .any(|entry| {
+                entry
+                    .get("value")
+                    .unwrap_or(entry)
+                    .as_str()
+                    .is_some_and(|path| path.starts_with("~/"))
+            })
+}
+
 fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) -> Vec<String> {
     let declared = |kind| {
         declarations
@@ -123,6 +139,10 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
             .then_some(ACCOUNT_ATTRIBUTES_CAPABILITY),
         declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
+        declarations
+            .iter()
+            .any(uses_home_fragment)
+            .then_some(ENV_USER_HOME_CAPABILITY),
         declarations
             .iter()
             .any(|declaration| {

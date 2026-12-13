@@ -12,7 +12,7 @@ env "EDITOR", "vim", scope: :system
 env "PATH", prepend: "/opt/lab/bin", scope: :system
 
 env "EDITOR", "nvim"
-env "PATH", prepend: [first("/home/alice/.local/bin")], append: "/opt/alice/tools"
+env "PATH", prepend: [first("~/.local/bin")], append: "/opt/alice/tools"
 
 systemd.env "backup.service", { "RUST_LOG" => "info" }, scope: :system
 ```
@@ -23,7 +23,8 @@ systemd.env "backup.service", { "RUST_LOG" => "info" }, scope: :system
 
 * **完整替换**：`env "PATH", ["/opt/lab/bin", "/usr/bin"]`，按单个整体值参与普通优先级、`default` 和 `force` 裁决。
 * **前插与后插**：`env "PATH", prepend: ...` 和 `env "PATH", append: ...`（可同时指定，单路径或数组均可），允许不同 feature 各自贡献目录片段，通过[声明合并与目标端判定](declarations.md#merge)的 `first` / `last` 控制前后顺序，并自动去除重复目录项（保留首次出现位置）。
-* **模式合并规则**：同一作用域内，若生效的是完整替换，则仅采用该完整列表（与普通声明冲突按[声明合并与目标端判定](declarations.md#merge)优先级处理，与 `force` 冲突按强制规则报错）；若仅存在 `prepend` / `append` 片段，则在运行入口继承的基础 `PATH` 前后依次拼接。用户作用域的 `prepend` / `append` 叠加在系统作用域结果之上。所有目录项必须为不含冒号的绝对路径，当前发起端进程的 `PATH` 不参与构建。
+* **模式合并规则**：同一作用域内，若生效的是完整替换，则仅采用该完整列表（与普通声明冲突按[声明合并与目标端判定](declarations.md#merge)优先级处理，与 `force` 冲突按强制规则报错）；若仅存在 `prepend` / `append` 片段，则在运行入口继承的基础 `PATH` 前后依次拼接。用户作用域的 `prepend` / `append` 叠加在系统作用域结果之上。当前发起端进程的 `PATH` 不参与构建。
+* **用户家目录**：用户级 `prepend` 和 `append` 允许以 `~/` 开头的路径，例如 `~/.local/bin`。斜杠后的路径各段不得为空、`.` 或 `..`。目标机按账号库中的真实家目录展开，在去重前转换为绝对路径。系统级、完整替换和服务专用的目录项仍要求绝对路径。所有路径都禁止冒号。
 
 首版普通变量使用名称合法的单行字面值，写入各后端时分别编码；无法无损表示的值在预检时报错。不得把字面值交给 shell 求值，也不把普通变量中的 `$HOME`、`$PATH` 解释为通用插值。敏感凭据继续通过目标端的敏感文件或服务凭据交付。
 
@@ -53,7 +54,7 @@ Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋
 }
 ```
 
-* 名称使用 `[A-Za-z_][A-Za-z0-9_]*`。空字符串是一个有效值，撤回声明表示恢复到下层值。拒绝 NUL、CR、LF 和敏感引用。`PATH` 列表项必须为不含冒号的绝对路径。
+* 名称使用 `[A-Za-z_][A-Za-z0-9_]*`。空字符串是一个有效值，撤回声明表示恢复到下层值。拒绝 NUL、CR、LF 和敏感引用。`PATH` 片段在目标端展开后必须为不含冒号的绝对路径。用户路径片段使用 `~/` 时，配置包还须声明 `env_user_home` 能力，旧目标在写入前拒绝该包。
 * 目标端在 `target::environment` 中将候选项分别按“系统＋键”“账号＋键”“管理器＋账号（若有）＋服务名＋键”归并，调用[声明合并与目标端判定](declarations.md#merge)的同一套优先级与排序解析器。用户名通过目标端账号库解析为 UID、GID 和实际家目录。已声明 `account` 的新用户在预检中保留对账号的依赖，创建后复核实际身份再写入。通过 NSS 解析到同一账号的多个名字按同一对象检查冲突。
 * 解析器输出系统默认表、各账号覆盖表和各 unit 专用表，使用按键排序的映射保证同一输入重复生成相同字节。CLI、PAM、systemd 都复用这些表。`plan` 输出来源、覆盖关系、入口和生效时点；`apply` 在主机锁内使用同一解析器重新检查。新种类在清单版本中显式标识，旧目标端遇到无法识别的必需声明应在写入前说明所需能力。
 
@@ -70,7 +71,7 @@ Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋
 
 固定 Arch 基线的环境生成器会忽略右侧直接为空的赋值。dotm 将空值写成恒为空的展开式，并转义普通字面值中的美元符号。服务使用独立的 `EnvironmentFile=` 编码。每个已运行的服务进程继续持有启动时获得的环境。
 
-沿用上例，系统的 `environment.d` 文件包含 `EDITOR=vim` 及系统的 `PATH` 前插规则，Alice 的文件只含 `EDITOR=nvim` 及她的 `PATH` 前插/后插规则。她的显式启动数据为 `{"version":1,"vars":{"EDITOR":"nvim"},"path":{"prepend":["/home/alice/.local/bin"],"append":["/opt/alice/tools"]}}`；Bob 没有个人声明时无需生成这份文件。备份服务的值文件只有 `RUST_LOG=info`。
+沿用上例，假设 Alice 的家目录为 `/home/alice`。系统的 `environment.d` 文件包含 `EDITOR=vim` 及系统的 `PATH` 前插规则，Alice 的文件只含 `EDITOR=nvim` 及她的 `PATH` 前插/后插规则。她的显式启动数据为 `{"version":1,"vars":{"EDITOR":"nvim"},"path":{"prepend":["/home/alice/.local/bin"],"append":["/opt/alice/tools"]}}`；Bob 没有个人声明时无需生成这份文件。备份服务的值文件只有 `RUST_LOG=info`。
 
 每个后端独立编码。`environment.d` 会展开美元符号，`pam_env` 的简单值文件、`pam_env.conf` 和 systemd 的 `EnvironmentFile=` 各自使用其支持的语法。对固定的 Arch 基线，用真实解析器核对空值、空格、等号、井号、反斜杠、引号、美元符号和中文值。实现只采用验证过的编码；遇到某个已选入口不能无损表示的值，在该主机写入前标出变量名、入口及 Ruby 来源。生成内容不经过 shell。若最终路径与手写 `file`、目录导入或其他生成项重合，进入同一份资源计划；不能由两套写入逻辑先后覆盖。
 

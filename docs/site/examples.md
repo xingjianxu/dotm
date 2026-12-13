@@ -171,7 +171,7 @@ env "EDITOR", "vim", scope: :system
 env "PATH", prepend: "/opt/lab/bin", scope: :system
 
 env "EDITOR", "nvim"
-env "PATH", prepend: [first("/home/alice/.local/bin")], append: "/opt/alice/tools"
+env "PATH", prepend: [first("~/.local/bin")], append: "/opt/alice/tools"
 ```
 
 应用后：

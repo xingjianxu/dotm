@@ -223,6 +223,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`ai/pi`](./builtin/modules/ai/pi.md) | `scope :user`。用 `providers:` 同时配置多个服务商，`api_key_secret:` 指定用户的 age 条目，`extra_config:` 使用 Pi 原生设置。 |
 | [`dev/gh`](./builtin/modules/dev/gh.md) | `scope :user`。用 `credentials:` 按站点部署 GitHub CLI 登录令牌，用 `extra_config:` 设置 CLI 选项。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从用户级 age 条目部署 `~/.git-credentials`。 |
+| [`dev/js`](./builtin/modules/dev/js.md) | `scope :user`。用 npm 全局安装 TypeScript、语言服务器、Biome、pnpm 和 node-gyp。`bun: true` 加装 Bun，`package: nil` 仅跳过 Arch 包声明。 |
 | [`dev/rust`](./builtin/modules/dev/rust.md) | `scope :user`。用 `default_toolchain:` 和 `toolchains:` 指定默认版本及各版本的组件与编译目标。默认使用清华 TUNA，`manage_cargo: false` 保留用户的 Cargo 配置。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | `scope :system`。通过 `caddy.host` 或现有 Caddyfile 管理站点，复用软件包提供的服务。 |
 | [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | `scope :system`。按名称合并 Cloudflare 更新条目，支持 A、AAAA 和主机级 age Token。 |
@@ -652,14 +653,14 @@ env "PATH", prepend: "/opt/lab/bin", scope: :system
 
 # 用户级覆盖与 PATH 拼接（有 target_user 时默认 scope: :user）
 env "EDITOR", "nvim"
-env "PATH", prepend: [first("/home/alice/.local/bin")], append: "/opt/alice/tools"
+env "PATH", prepend: [first("~/.local/bin")], append: "/opt/alice/tools"
 ```
 
 - **普通变量**：`env(name, value, scope: nil)`。变量名符合 `[A-Za-z_][A-Za-z0-9_]*`，值为单行字面字符串（不做 `$HOME` 等 shell 展开）。
 - **`PATH` 两种模式**：
   - **前插/后插**：`env "PATH", prepend: ..., append: ...`（单路径字符串或数组均可，支持 `first(...)` / `last(...)` 排序），允许多个 feature/module 协作贡献目录片段。
   - **完整替换**：`env "PATH", ["/opt/lab/bin", "/usr/bin"]`。
-  - 所有目录项必须是不含冒号的绝对路径。
+  - 用户级前插、后插支持 `~/.local/bin` 等路径，由目标机按账号的实际家目录展开。其余目录项使用绝对路径。所有目录项均不能含冒号。
 - **`login_env(*services)`**：为指定的 Arch 白名单 PAM 服务（如 `"login"`、`"sshd"`、`"sddm"`、`"gdm-password"`、`"lightdm"`）接入登录会话环境，支持变参或数组。必须在主机入口顶层调用（不能写在 `for_user`、feature 或 module 中）。
 - **立即验证**：使用 `dotm env exec -- printenv` 或 `dotm env exec -- <程序> [参数...]` 在已部署环境中直接启动程序。
 

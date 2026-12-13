@@ -48,6 +48,7 @@ export default defineConfig({
               { text: 'ai/pi', link: '/builtin/modules/ai/pi' },
               { text: 'dev/gh', link: '/builtin/modules/dev/gh' },
               { text: 'dev/git', link: '/builtin/modules/dev/git' },
+              { text: 'dev/js', link: '/builtin/modules/dev/js' },
               { text: 'dev/rust', link: '/builtin/modules/dev/rust' },
               { text: 'network/caddy', link: '/builtin/modules/network/caddy' },
               { text: 'network/ddns-go', link: '/builtin/modules/network/ddns-go' },
