@@ -25,7 +25,7 @@
 
 | 位置 | 保存内容 |
 |---|---|
-| Git：`scripts/kvm/` | 一个环境管理入口及其模板。实现初始化、启动、就绪检查、运行测试、收集结果、复位和关闭；保存 QEMU 编排、cloud-init 模板及镜像锁定清单。 |
+| Git：`scripts/kvm/` | 双机及安装环境管理入口，包含 QEMU 编排、cloud-init 模板及镜像锁定清单。 |
 | Git：`tests/e2e/` | 固定的 Ruby 配置、ERB 模板、故障注入用例、断言及预期结果。修改工作区的测试先复制用例到本轮运行目录。 |
 | `/data/dotm/images/`、`/data/dotm/cache/` | 基础镜像、角色基线、包缓存、Cargo 下载缓存及其他可复用依赖。 |
 | `/data/dotm/build/` | Cargo 编译输出、测试构建的二进制和 Arch 安装包。开发脚本设置 `CARGO_TARGET_DIR=/data/dotm/build/target`。 |
@@ -54,6 +54,38 @@ scripts/kvm/lab.sh down milestone-1
 ```
 
 模板构建流程从 [image.lock.json](../../scripts/kvm/image.lock.json) 读取精确镜像、签名密钥、SHA-256 与 Arch 快照日期。脚本校验 Arch 签署的摘要，再构建只读的角色基线。从模板派生的虚拟机启动后，A 有 Ruby/ERB、Git 与 `base-devel`，B 有 OpenSSH 和 sudo。产品用例通过 `admin-a`、`admin-b` 安装本轮 dotm Arch 包，并按需要准备 `paru` 和测试包。
+
+### 验证 LiveCD 安装
+
+`scripts/kvm/install-lab.sh` 使用和双机实验室相同的 VM-A 与 VM-B 本地模板。创建运行前验证两份模板的完整 qcow2 链，缺项时立即退出。该入口只读取本地模板与介质。准备 QEMU 自带的 `qemu-img` 和 `qemu-io`、xorriso、socat 及 KVM。UEFI 默认查找 QEMU 附带的 x86_64 非 Secure Boot EDK II 固件，其他本地 OVMF 配对可同时通过 `DOTM_LAB_OVMF_CODE` 和 `DOTM_LAB_OVMF_VARS` 指定。固件代码以只读方式挂接，每批单独复制可写的变量文件。
+
+每批使用全新的运行 ID。默认配额来自 VM-B，可用 `--role a` 选择 VM-A。系统盘 `DOTM-SYSTEM` 是选定角色的独立覆盖盘，其中零簇覆盖整个虚拟容量，初始没有分区或文件系统。另有一块独立 4 GiB 数据盘 `DOTM-DATA`，初始 1 MiB 偏移处放置 4096 字节的 `0x5a` 标记。用客体的 `lsblk -o NAME,SIZE,TYPE,SERIAL` 核对盘的角色，再在安装器中选择目标。系统盘与数据盘通常分别对应 `/dev/vda` 和 `/dev/vdb`。
+
+使用本地制作或预先核验的安装 ISO，保留输入路径、摘要及制作或来源信息。有离线包、脚本和其他输入时，可把它们放进另一张只读 ISO，并在 `up` 增加 `--resources-iso <路径> --resources-iso-sha256 <摘要>`。固件可选 `--firmware bios` 或 `--firmware uefi`。默认接入 QEMU NAT，指定 `--offline` 后省略客体网卡，串口和 VNC 仍经本机 Unix socket 接入。
+
+```bash
+# 在宿主机设置 INSTALL_ISO 和 INSTALL_SHA256 后运行
+scripts/kvm/lab.sh check
+scripts/kvm/install-lab.sh check --firmware uefi \
+  --iso "$INSTALL_ISO" --iso-sha256 "$INSTALL_SHA256"
+scripts/kvm/install-lab.sh up install-uefi --firmware uefi --offline \
+  --iso "$INSTALL_ISO" --iso-sha256 "$INSTALL_SHA256"
+socat STDIO,rawer,escape=0x1d UNIX-CONNECT:/data/dotm/runs/install-uefi/install/serial.sock
+scripts/kvm/install-lab.sh collect install-uefi
+
+# 在客体完成安装并关机后，可以先采集关机磁盘快照
+scripts/kvm/install-lab.sh collect install-uefi --snapshot before-first-boot
+scripts/kvm/install-lab.sh boot install-uefi --offline
+socat STDIO,rawer,escape=0x1d UNIX-CONNECT:/data/dotm/runs/install-uefi/install/serial.sock
+scripts/kvm/install-lab.sh collect install-uefi
+scripts/kvm/install-lab.sh down install-uefi
+```
+
+用 Ctrl-] 退出宿主机上的 socat 会话。对需要在固件界面编辑启动项的 ISO，先通过同目录的 `vnc.sock` 进入客体，再用该 ISO 支持的方式启用 `console=ttyS0,115200n8`。安装后的系统也需配置串口控制台，才能记录其引导和登录。 `boot` 只挂接本批系统盘和数据盘，并沿用固件、变量和此前的联网设置，可用 `--offline` 或 `--online` 改变联网设置。
+
+缺少本地安装介质时，可运行 `up <运行 ID> --simulated-system`。此时先用额外的角色覆盖盘与 cloud-init 种子模拟安装环境，空白目标盘仍独立。随后 `boot <运行 ID>` 只挂接预装的角色覆盖盘和数据盘，以验收拆除介质后的启动路径。模拟安装阶段的 cloud-init 完成后可在串口用测试账号 `install-lab` 和同名密码登录。角色基线的网络和时钟服务可能在断网时等待。模拟结果写入报告的 `simulation` 字段，使用本地安装 ISO 时输入写入 `real_iso` 字段。
+
+`/data/dotm/runs/<运行 ID>/install/` 保存累计串口日志 `serial.log`、初始零簇范围 `blank-system-map.json`、最新的 `report.json` 及各阶段最后一次在线采集的报告。在线报告用 QMP 记录网卡和挂接的介质。关机后核对数据盘标记，可用 `collect --snapshot <名称>` 同时对系统盘和数据盘创建 qcow2 快照，并归档快照元数据。`down` 停止本批客体、采集关机报告并删除本批覆盖盘、种子盘、OVMF 变量与连接文件，保留日志和报告。同一运行 ID 随后可回读报告，重新测试时使用新 ID。独立夹具可通过 `DOTM_LAB_ROOT` 指向不同的绝对数据根，根目录内保持相同的 `images/` 和 `runs/` 结构。
 
 ### 构建和安装 dotm Arch 包
 
