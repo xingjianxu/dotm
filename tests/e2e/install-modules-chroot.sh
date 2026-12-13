@@ -5,19 +5,22 @@ umask 077
 # Provision a disposable Arch root with base, sudo, dotm, age, python, rustup,
 # Codex, NetworkManager, wpa_supplicant, caddy, and nftables. RUST_DIST is the
 # verified R1 mirror tree with official/dist/ and stable minimal + rustfmt
-# + wasm32-unknown-unknown. Re-run against a fresh copy of the root.
-if [[ $# != 4 || $EUID != 0 ]] || ! systemd-detect-virt --vm --quiet; then
-    echo 'Run as root in a disposable Arch VM: install-modules-chroot.sh TARGET_ROOT INSTALL_APPLY_SH RUST_DIST CODEX_PROBE_PY' >&2
+# + wasm32-unknown-unknown. PACMAN_SYNC is the verified Arch snapshot's
+# sync database directory. Re-run against a fresh copy of the root.
+if [[ $# != 5 || $EUID != 0 ]] || ! systemd-detect-virt --vm --quiet; then
+    echo 'Run as root in a disposable Arch VM: install-modules-chroot.sh TARGET_ROOT INSTALL_APPLY_SH RUST_DIST CODEX_PROBE_PY PACMAN_SYNC' >&2
     exit 2
 fi
 root=$(realpath -e -- "$1")
 installer=$(realpath -e -- "$2")
 rust_dist=$(realpath -e -- "$3")
 codex_probe=$(realpath -e -- "$4")
+pacman_sync=$(realpath -e -- "$5")
 [[ $root == /var/tmp/*/root && -f $root/etc/arch-release && $(stat -c %u "$root") == 0 ]]
 [[ ! -e $root/home/c2alice && ! -e $root/var/lib/dotm-install-resources && ! -S $root/run/systemd/private ]]
 [[ -x $root/usr/bin/codex && -r $rust_dist/official/dist/channel-rust-stable.toml.sha256 ]]
-[[ ! -e $root/usr/bin/ruby && ! -e $root/var/lib/pacman/sync/core.db ]]
+[[ ! -e $root/usr/bin/ruby && ! -e $root/var/lib/pacman/sync/core.db && ! -e $root/var/lib/pacman/sync/extra.db ]]
+[[ -s $pacman_sync/core.db && -s $pacman_sync/extra.db ]]
 [[ $(ruby --disable-gems -rerb -e 'puts RUBY_VERSION') == 3.4.* ]]
 # shellcheck source=/dev/null
 source "$installer"
@@ -318,6 +321,15 @@ cp "$work/manifest.rb" hosts/lab.rb
 sed -i 's/respond install-ready/respond runtime-ready/' hosts/lab.rb
 build_bundle runtime
 frame "${built[@]}" > "$work/ordinary-update.frame"
+record 3 ordinary-update-no-sync target_command /usr/bin/dotm apply --bundle - --json < "$work/ordinary-update.frame"
+grep -Fq 'read pacman package groups failed' "$work/ordinary-update-no-sync.json" "$work/ordinary-update-no-sync.err"
+record 0 unchanged-caddy target_command /usr/bin/curl --fail --silent --show-error http://127.0.0.1:18091
+grep -Fxq 'install-ready' "$work/unchanged-caddy.json"
+
+# A new bundle can change package group membership. Feed the same Arch snapshot
+# metadata to the regular apply path while the booted target stays disconnected.
+install -D -m 0644 "$pacman_sync/core.db" "$root/var/lib/pacman/sync/core.db"
+install -D -m 0644 "$pacman_sync/extra.db" "$root/var/lib/pacman/sync/extra.db"
 record 0 ordinary-update target_command /usr/bin/dotm apply --bundle - --json < "$work/ordinary-update.frame"
 record 0 runtime-caddy target_command /usr/bin/curl --fail --silent --show-error http://127.0.0.1:18091
 grep -Fxq 'runtime-ready' "$work/runtime-caddy.json"
