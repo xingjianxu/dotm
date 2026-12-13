@@ -8,6 +8,7 @@ use dotm::apply::{PreparedApply, prepare};
 use dotm::build::evaluate;
 use dotm::bundle::{Cache, VerifiedBundle, read_verified};
 use dotm::state::StatePaths;
+use dotm::target::{Plan, plan};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -170,6 +171,70 @@ fn hidden_backup_plan_and_apply_share_the_numbered_same_directory_policy() {
     let retry = fixture.prepare(&bundle).execute();
     assert_eq!(retry.exit_code, 0, "{:?}", retry.plan);
     assert!(retry.backups.is_empty());
+}
+
+#[test]
+fn hidden_backup_redacts_previous_profile_in_plan_and_apply() {
+    let fixture = Fixture::new();
+    let target = fixture.path("wifi.nmconnection");
+    let backup = fixture.path(".wifi.nmconnection.bak");
+    let content_diff = |plan: &Plan, before: &str, after: &str, stage: &str| {
+        let [resource] = plan.resources.as_slice() else {
+            panic!("expected one planned profile during {stage}");
+        };
+        let diff = resource
+            .diff
+            .iter()
+            .find(|diff| diff.attribute == "content")
+            .unwrap();
+        assert!(
+            diff.before == before,
+            "unexpected preview of previous content during {stage}"
+        );
+        assert_eq!(diff.after, after, "{stage}");
+    };
+    let first_profile = "[wifi-security]\npsk=old-fixture-password\n";
+    for (index, old, new) in [
+        (0, first_profile, "[wifi]\nssid=Open Guest\n"),
+        (
+            1,
+            "[wifi-security]\npsk=changed-fixture-password\n",
+            "[wifi]\nssid=Another Guest\n",
+        ),
+    ] {
+        fs::write(&target, old).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+        let managed = fixture.state.read_managed_resources().unwrap();
+        let source = format!("file {target:?}, content: {new:?}, mode: 0o600");
+        let ordinary = fixture.bundle(&source);
+        content_diff(&plan(&ordinary, Some(&managed)), old, new, "ordinary plan");
+
+        let hidden = fixture.bundle(&format!("{source}, backup: :hidden"));
+        let preview = plan(&hidden, Some(&managed));
+        content_diff(&preview, "redacted", new, "hidden plan");
+        assert!(!format!("{preview:?}").contains("fixture-password"));
+        assert_eq!(
+            preview.resources[0].backup_path.as_ref(),
+            (index == 0).then_some(&backup)
+        );
+        assert!(!preview.resources[0].encrypted_backup());
+
+        let applied = fixture.prepare(&hidden).execute();
+        assert_eq!(applied.exit_code, 0, "{:?}", applied.plan);
+        content_diff(&applied.plan, "redacted", new, "hidden apply");
+        assert!(!format!("{applied:?}").contains("fixture-password"));
+        assert_eq!(
+            applied.backups.get(&target),
+            (index == 0).then_some(&backup)
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), new);
+        assert!(fs::read(&backup).unwrap() == first_profile.as_bytes());
+        assert_eq!(
+            fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert!(!fixture.path(".wifi.nmconnection.bak.1").exists());
 }
 
 #[test]

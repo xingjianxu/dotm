@@ -638,10 +638,10 @@ fn compare(
         // A later application would have to read this file before replacing it.
         open_regular(current_path())?;
     }
+    let sensitive = resource.kind.is_sensitive() || prior_recipients.is_some();
+    // A hidden backup can contain credentials from an unmanaged file.
     match &resource.kind {
-        kind if (kind.is_sensitive() || prior_recipients.is_some())
-            && kind.file_contents().is_some() =>
-        {
+        kind if (sensitive || resource.hidden_backup) && kind.file_contents().is_some() => {
             let after = kind.file_contents().expect("file contents known");
             let same = existing == Some(ResourceKind::File)
                 && sensitive::matches_bytes(open_regular(current_path())?, after)?;
@@ -653,7 +653,11 @@ fn compare(
                     } else {
                         Value::Null
                     },
-                    after: json!("redacted"),
+                    after: if sensitive {
+                        json!("redacted")
+                    } else {
+                        content_preview(after)
+                    },
                 });
                 backup_required = unmanaged_file;
             }

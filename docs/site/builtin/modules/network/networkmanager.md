@@ -91,9 +91,9 @@ use_module "network/networkmanager", connections: {
 
 例如基础 feature 声明有线 `uplink`，办公 feature 声明 `office_wifi`。主机用同名 `office_wifi` 参数完整替换原有连接配置，或用 `connections: { office_wifi: nil }` 撤回。保留各调用点的原键拼写与类型。[模块参数合并](../../../ruby-api.md#reuse-configuration)
 
-### 在控制台切换现有连接
+### 在控制台分步切换连接
 
-首次部署可保留 `activate: false`，先检查新配置已载入，再用 `sudo nmcli connection up id uplink` 从控制台切换。需要由 dotm 在以后变更时激活，可在对应连接上设置 `activate: true`。
+如果想先载入配置再手动切换，同时设置 `autoconnect: false` 和 `activate: false`。使用 Bond、VLAN 或网桥时，一并核对成员、控制器和上层连接的设置。确认新配置已载入后，用 `sudo nmcli connection up id uplink` 从控制台切换。
 
 ### 使用多条上行链路
 

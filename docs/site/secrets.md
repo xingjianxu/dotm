@@ -183,7 +183,9 @@ VISUAL=nvim dotm key edit -i ~/.config/dotm/age/ops.txt
 
 ### 解密 `.age` 文件或加密的 `.bak` 备份（`dotm decrypt`）
 
-当 dotm 首次覆盖一台机器上已有的敏感文件时，会自动在原目录生成加密备份（如 `dotm-demo.secret.bak`）。你可以在任意持有对应私钥的机器上用 `dotm decrypt` 解密（不依赖仓库或 Ruby）：
+当 dotm 首次覆盖一台机器上已有的敏感文件时，会自动在原目录生成加密备份（如 `dotm-demo.secret.bak`）。用 `backup: :hidden` 可以让备份名称以点开头，并隐藏预览和应用结果中的旧文件内容。若旧文件含凭据且 dotm 没有该文件的适用 age 授权，请先单独加密备份并迁移旧文件。dotm 会以受限权限原样保存未加密的普通备份。[原位备份规则](./how-it-works.md#file-backups)
+
+你可以在任意持有对应私钥的机器上用 `dotm decrypt` 解密，无需仓库或 Ruby。
 
 ```bash
 # 默认将原始明文输出到标准输出

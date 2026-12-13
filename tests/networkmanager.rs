@@ -297,10 +297,12 @@ use_module "network/networkmanager", connections: {
       never_default: true, route_metric: 200, routes: { to: "2001:db8:1::/64" }
     }
   },
-  TaggedLAN: { type: :vlan, interface: "bond0.12", parent: "MainBond", vlan_id: 12 },
+  TaggedLAN: {
+    type: :vlan, interface: "bond0.12", parent: "MainBond", vlan_id: 12, autoconnect: false
+  },
   "MainBond" => { type: :bond, interface: "bond0", ports: [:a, :b], mode: :active_backup },
-  a: { type: :ethernet, interface: "eno1" },
-  b: { type: :ethernet, interface: "eno2" },
+  a: { type: :ethernet, interface: "eno1", autoconnect: false },
+  b: { type: :ethernet, interface: "eno2", autoconnect: false },
   unrelated: { type: :ethernet, interface: "eno3" }
 }
 "#,
@@ -308,6 +310,7 @@ use_module "network/networkmanager", connections: {
     let parse = |name| keyfile(plain(profile(&declarations, name)));
     let lan = parse("MainLAN");
     assert_eq!(lan["connection"]["id"], "MainLAN");
+    assert_eq!(lan["connection"]["autoconnect-ports"], "1");
     assert_eq!(lan["connection"]["autoconnect-priority"], "10");
     assert_eq!(lan["bridge"]["stp"], "true");
     assert_eq!(lan["ipv4"]["method"], "manual");
@@ -336,6 +339,8 @@ use_module "network/networkmanager", connections: {
     let vlan = parse("TaggedLAN");
     assert_eq!(vlan["connection"]["id"], "TaggedLAN");
     assert_eq!(bond["connection"]["id"], "MainBond");
+    assert_eq!(bond["connection"]["autoconnect-ports"], "1");
+    assert_eq!(vlan["connection"]["autoconnect"], "false");
     assert_eq!(vlan["vlan"]["id"], "12");
     assert_eq!(vlan["vlan"]["parent"], uuid(&bond));
     assert_eq!(vlan["connection"]["controller"], uuid(&lan));
@@ -361,6 +366,7 @@ use_module "network/networkmanager", connections: {
         let member = parse(name);
         assert_eq!(member["connection"]["controller"], uuid(&bond));
         assert_eq!(member["connection"]["port-type"], "bond");
+        assert_eq!(member["connection"]["autoconnect"], "false");
         assert!(!member.contains_key("ipv4") && !member.contains_key("ipv6"));
     }
 
