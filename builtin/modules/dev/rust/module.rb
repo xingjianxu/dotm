@@ -124,4 +124,4 @@ directory "~/.config/dotm", mode: 0o700
 file manifest, mode: 0o600,
   content: json_content({default_toolchain: default, mirror: params[:mirror].to_s, toolchains: chains}),
   validate: [*helper, "check", "%s"]
-action "install-rust-toolchains", watch: manifest, command: [*helper, "install"], timeout: 1800
+action "install-rust-toolchains", watch: manifest, on_install: :run, command: [*helper, "install"], timeout: 1800

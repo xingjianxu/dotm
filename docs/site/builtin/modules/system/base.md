@@ -9,7 +9,7 @@
   path="builtin/modules/system/base/module.rb"
   pkg="Arch 系统基线"
   pkg-source="none"
-  validate="时区数据、locale、键盘布局、字体和内核模块"
+  validate="时区数据、locale、键盘布局、字体和目标内核模块"
   targets="/etc/hostname、/etc/sysctl.d/60-dotm-system.conf、/etc/localtime、/etc/locale.conf、/etc/locale.gen、/etc/vconsole.conf、/etc/hosts、/etc/modules-load.d/60-dotm-system.conf"
 />
 
@@ -57,6 +57,8 @@ use_module "system/base",
 ### 校验与生效
 
 <!--@include: ../../../../spec/system/base.md#validation-->
+
+[安装动作与重试](../../../ruby-api.md#action)
 
 可以先用 `dotm plan` 检查文件差异、备份和待执行动作，再用 `dotm apply` 部署。[预览与应用](../../../usage.md)
 

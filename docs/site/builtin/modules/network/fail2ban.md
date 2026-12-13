@@ -51,6 +51,8 @@ use_module "network/fail2ban", sshd: {
 
 <!--@include: ../../../../spec/network/fail2ban.md#validation-->
 
+[安装动作与重试](../../../ruby-api.md#action)
+
 查看 [落盘前校验参数](../../../ruby-api.md#file-validation)了解失败时的处理方式。
 
 ## 常见场景与协作

@@ -55,6 +55,8 @@ use_module "systemd/journald", storage: :persistent, system_max_use_mib: 256
 - journald 没有独立的单文件离线语法校验命令。模块通过受控生成格式在构建期拒绝错误输入。`systemd-analyze cat-config systemd/journald.conf` 可查看配置来源和排序。
 - 目标机沿用 systemd 的 journald 启动配置。动作使用一次 `systemctl restart systemd-journald.service` 保留连接到 journald 的服务日志流。显式声明 `storage: :persistent` 时，重启成功后再用 `journalctl --flush` 将运行时日志转入可用的持久存储。重启或 flush 失败时，dotm 报告动作失败并保留重试记录。
 - 预览只读取实机状态。相同内容重复应用时不会重启，待重试的动作除外。容量和保留设置由 journald 执行，清理以归档日志文件为单位，并受剩余磁盘空间及其他 journald 配置影响。
+- Arch LiveCD 安装时写入持久化配置，journald 的重启动作记为跳过。新系统启动时读取 drop-in。
+
 <!-- #endregion validation -->
 
 ## 安全边界、备份与撤回

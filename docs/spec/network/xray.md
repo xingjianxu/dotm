@@ -105,6 +105,7 @@ use_module "network/xray",
 - **目标端落盘前校验（`validate:`）**：替换 `/etc/xray/config.json` 前，dotm 对同目录暂存文件执行 `["/bin/sh", "-ec", 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"', "sh", "%s"]`（通过标准输入读取，绕过无 `.json` 后缀限制且不复制明文）。校验失败时原文件保持不变且不创建备份；含敏感片段时目标端自动屏蔽校验器的 stdout/stderr。
 - **凭据加载与启动前校验**：drop-in 通过 `LoadCredential=config.json:/etc/xray/config.json` 将配置注入服务凭据目录 `%d/config.json`，`ExecStartPre` 在首次及每次启动前校验 `%d/config.json`，通过后才执行 `ExecStart=/usr/bin/xray run -config %d/config.json`（先以空 `ExecStart=` 重置原命令）。
 - **敏感信息防泄漏红线**：`ExecStartPre` 与 `restart-xray` 均丢弃 Xray 校验进程的原始 stdout/stderr，失败时仅输出 `xray configuration test failed (details redacted)` 并退出 1，确保解密凭据与原始诊断绝不进入 systemd 日志、应用错误输出或 SQLite 状态库。动作失败后，修正配置重新 `apply` 即可重试。
+- Arch LiveCD 安装时仍用 `xray run -test` 检查暂存配置并屏蔽含凭据诊断。重启动作记为跳过，`xray.service` 开机加载。
 
 <!-- #endregion validation -->
 

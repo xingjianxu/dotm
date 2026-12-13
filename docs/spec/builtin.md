@@ -46,6 +46,23 @@
    - 凡在 systemd `ExecStartPre` 或 `action` 中校验含敏感项的配置，必须显式重定向并脱敏校验器输出，禁止解密凭据进入 systemd 日志、应用错误输出或 SQLite 状态库。
 5. **撤回与防自锁说明。** 每个内置模块规范必须显式说明单条目撤回、整模块撤回、配置恢复步骤，以及涉及远程管理通道（SSH、sudo、防火墙或网关路由等）时的防自锁操作建议。
 
+### Arch LiveCD 安装
+
+每个内置动作都显式声明安装策略。能在目标根内安全重试的本地初始化用 `on_install: :run`。现有内置动作中，`generate-system-locales`、`initialize-codex-chatgpt` 和 `install-rust-toolchains` 属于这一类。动作在配置就绪后执行。新安装轮次会再次检查，即使保留了 HOME。同轮重试复用成功记录。Rust 的额外材料按[安装资源规范](install-resources.md)准备和核验。
+
+主机名、sysctl、虚拟控制台、NetworkManager 连接刷新和激活，以及服务重载、重启均标为 `on_install: :skip`。安装报告按来源列出跳过项。需开机生效的配置与服务启用状态照常落盘，随后由目标系统的标准启动流程加载。跳过项不进入日常动作重试队列。普通 `apply` 沿用 `watch:` 触发条件和实时冲突检查。
+
+安装时继续验证暂存资源，通过后才备份并发布。验证依赖在目标根中提供。依赖运行中管理器的检查须提供和原生校验同等的离线路径，无法可靠校验时报错。敏感文件保留原有的脱敏规则。
+
+| 内置模块 | 安装时的暂存资源校验 |
+| --- | --- |
+| `ai/codex`、`ai/pi`、`dev/gh`、`dev/git`、`dev/rust`、`shell/fish` | 现有本地格式与应用检查，包括各 CLI 的本地解析。 |
+| `system/base`、`system/sudo`、`package-manager/arch` | 目标根内检查时区、locale、虚拟控制台、已安装各内核的模块、sudoers 和软件包管理器配置。 |
+| `network/caddy` | 使用目标根的原生 `caddy validate`，按服务身份、目录访问约束、XDG 路径和可安全读取的服务凭据运行。 |
+| `network/ddns-go`、`network/dnsmasq`、`network/easytier`、`network/fail2ban`、`network/smbd`、`network/sshd`、`network/xray` | 现有本地配置检查。Fail2Ban 在临时树校验，sshd 在需要时使用临时主机密钥。 |
+| `network/networkmanager` | `nmcli --offline` 解析暂存连接文件。 |
+| `network/nftables` | 在安装的独立网络命名空间执行 `nft -c`。规则由目标启动时的 `dotm-nftables.service` 加载。 |
+
 ## 实现架构、缓存纯度与发起端工具
 
 1. **复用 Core Ruby DSL，禁止复制粘贴校验代码。** 内置模块统一使用 [declarations.md](declarations.md#core-dsl-helpers) 提供的核心能力：

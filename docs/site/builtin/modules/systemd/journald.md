@@ -50,6 +50,8 @@ Compress=yes
 
 <!--@include: ../../../../spec/systemd/journald.md#validation-->
 
+[安装动作与重试](../../../ruby-api.md#action)
+
 部署前用 `dotm plan` 检查文件差异和待执行动作。[预览与应用](../../../usage.md)
 
 ## 常见场景与协作

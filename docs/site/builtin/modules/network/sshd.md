@@ -101,6 +101,8 @@ TrustedUserCAKeys /etc/ssh/dotm-user-ca-keys.pub
 
 <!--@include: ../../../../spec/network/sshd.md#validation-->
 
+[安装动作与重试](../../../ruby-api.md#action)
+
 落盘前校验机制详见 [Ruby DSL：落盘前校验参数](../../../ruby-api.md#file-validation)。
 
 ## 常见场景与协作

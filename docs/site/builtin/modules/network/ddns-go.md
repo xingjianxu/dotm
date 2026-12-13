@@ -64,6 +64,8 @@ use_module "network/ddns-go", updates: {
 
 <!--@include: ../../../../spec/network/ddns-go.md#validation-->
 
+[安装动作与重试](../../../ruby-api.md#action)
+
 [落盘前校验](../../../ruby-api.md#file-validation) · [Arch 软件包管理](../../../troubleshooting.md#软件包与-aur-安装)
 
 ## 常见场景与协作

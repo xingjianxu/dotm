@@ -73,8 +73,11 @@ UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统�
 - sysctl drop-in 内容变化后，以 `systemd-sysctl --strict` 按模块声明的键限制加载范围。指向 sysctl 目录的键会在加载前被拒绝。声明 IPv4 转发时也加载另一同义路径的规则。运行时与启动时均遵从 sysctl.d 文件顺序。内核在运行时检查参数和值，失败的动作可重试。检查失败时已写入的配置及其他成功写入的内核值可能保留。
 - `locale.conf` 发布前检查目标上已提供的 locale，或使用同时声明的生成清单校验。`locale.gen` 发布前检查目标机 glibc 源文件。相关文件内容变化时，由隔离的挂载命名空间运行 Arch 的 `locale-gen`。核对每次 `localedef` 的退出状态和所有生成项后原子发布 archive。生成失败保留旧 archive，配置文件与动作重试记录可能已经写入。按 Arch 的登录和启动流程读取新 locale。
 - 虚拟控制台配置发布前用 `loadkeys --parse` 检查布局并用 `psfxtable` 校验字体，支持 gzip 压缩的 PSF 字体。内容变更后重启 `systemd-vconsole-setup.service`，systemd 根据实际 TTY 判断是否运行。需要在早期启动阶段使用新布局时，按本机工具重建 initramfs。
-- hosts 地址和名称在构建时校验。新查询可用 `getent` 核实，应用程序的缓存按自身机制更新。发布模块清单前用 `modinfo --modname` 核对当前内核可识别的模块名，开机时由 `systemd-modules-load.service` 加载。
+- hosts 地址和名称在构建时校验。新查询可用 `getent` 核实，应用程序的缓存按自身机制更新。日常应用在发布模块清单前用 `modinfo --modname` 核对运行中的内核，开机时由 `systemd-modules-load.service` 加载。
+- Arch LiveCD 安装时，以目标根 `/usr/lib/modules/<release>/` 下的 `pkgbase` 和 `vmlinuz` 识别已安装内核，逐一用 `modinfo -k` 核对模块清单。没有这两个标记的目录跳过。找不到内核、内核文件不完整或任一内核缺少声明的模块时，校验失败并保留原文件。
 - 预览只读取实机状态。首次接管相同内容或仅权限变化时沿用 dotm 的动作规则。若只发生运行时漂移，可手动重新加载对应配置。
+- Arch LiveCD 安装时校验并写入目标配置，通过 `generate-system-locales` 在目标根实际生成 locale。应用当前主机名、内核参数和运行中虚拟控制台设置的动作记为跳过。新系统使用其正常启动流程读取这些持久化配置。
+
 <!-- #endregion validation -->
 
 ## 安全边界、备份与撤回

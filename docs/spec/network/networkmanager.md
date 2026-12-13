@@ -112,6 +112,7 @@ Bond 接受以太网端口。网桥接受以太网、Bond 和 VLAN 端口。VLAN
 - 使用发行版的 `NetworkManager.service`。dotm 预检检测 `systemd-networkd.service`、`dhcpcd.service`、`connman.service` 和 `netctl.service`。对配置中具名接口，还检查相应的 `dhcpcd@`、`netctl-auto@` 和 `netctl-ifplugd@` 服务实例。已有冲突时拒绝应用，管理员须先完成迁移。自定义单元、未列入检查的实例或手工运行的进程需要另行核对。
 - 连接文件变动后，dotm 合并执行一次 `nmcli connection reload`。重读仍在管理的连接文件时，dotm 不主动重连，NetworkManager 仍可为闲置设备选择自动连接。更新当前连接的地址和路由需要另行激活。仅修正权限或归属不会触发重读或激活动作。若 NetworkManager 曾因权限忽略该文件，修复后运行 `sudo nmcli connection reload`，再按需激活。
 - `activate: true` 允许 dotm 在本连接或依赖变化后按拓扑顺序使用 UUID 激活。受影响的 VLAN 父连接也可先行重新激活。首次启用此参数会触发动作，未发生变更的重复应用不会重新连接。失败按 dotm 动作状态重试。主动激活可能切换地址或路由，模块不提供自动回滚。
+- Arch LiveCD 安装时以 `nmcli --offline` 检查暂存连接文件，依旧隐藏含凭据诊断。连接重载和所有 `activate:` 动作均记为跳过。目标启动后的自动连接由 `autoconnect:` 控制。
 
 <!-- #endregion validation -->
 

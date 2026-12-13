@@ -198,7 +198,7 @@ systemd.enable(*samba_units.keys)
 systemd.disable "nmb.service" unless netbios
 action "restart-smbd",
        watch: watched,
-       command: ["/bin/sh", "-ec", "/usr/bin/testparm -s #{config_path} >/dev/null && exec /usr/bin/systemctl try-restart #{samba_units.keys.join(' ')}"]
+       on_install: :skip, command: ["/bin/sh", "-ec", "/usr/bin/testparm -s #{config_path} >/dev/null && exec /usr/bin/systemctl try-restart #{samba_units.keys.join(' ')}"]
 
 if wsd
   dropin_path = "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf"
@@ -209,7 +209,7 @@ if wsd
   dropin = [header, "[Service]", "ExecStart=", "ExecStart=#{args.join(' ')}"].join("\n") + "\n"
   file dropin_path, content: dropin, owner: "root", group: "root", mode: 0o644
   systemd.enable "wsdd.service"
-  action "restart-wsdd", watch: dropin_path, command: ["/usr/bin/systemctl", "try-restart", "wsdd.service"]
+  action "restart-wsdd", watch: dropin_path, on_install: :skip, command: ["/usr/bin/systemctl", "try-restart", "wsdd.service"]
 else
   systemd.disable "wsdd.service"
 end

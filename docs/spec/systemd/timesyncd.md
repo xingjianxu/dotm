@@ -55,6 +55,7 @@ use_module "systemd/timesyncd", ntp_servers: ["ntp.example.org", "192.0.2.10"], 
 - **启用保护**。`enabled: true` 要求包能力 `systemd_unit_refuse_if_active`。预览、应用预检及启用和启动前查看 `chronyd.service`、`ntpd.service` 和 `openntpd.service`。发现任一处于 `active`、`activating`、`reloading` 或 `refreshing` 时拒绝操作并报告冲突。已启用但停止的 timesyncd 仍需通过检查才会启动。dotm 保留其他服务的运行和启用状态。
 - **重新读取配置**。有内容变更或待重试动作时，先查 timesyncd 是否已经运行或正在启动，再检查其他授时服务。通过后执行 `try-restart`。启动和重启均使用 `--job-mode=lenient`，由 systemd 核对排入任务时的活跃冲突。正在运行的服务可能短暂中断授时。若配置动作因冲突失败，已写入片段保留，移除冲突后重新 apply 可重试。配置变更本身不会启动已停止的服务。幂等应用不重复执行该动作。
 - **停用**。`enabled: false` 禁用并停止 timesyncd，已声明的片段仍可独立管理。
+- Arch LiveCD 安装时写入持久化配置和声明的启用状态，timesyncd 的重启动作记为跳过。启用的服务在新系统启动时读取 drop-in。
 
 <!-- #endregion validation -->
 

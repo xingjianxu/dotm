@@ -89,6 +89,17 @@ def ensure(name, spec):
 
 
 def install(data):
+    installing = os.environ.get("DOTM_INSTALL_MODE") == "1"
+    if installing:
+        resource_dir = os.environ.get("DOTM_INSTALL_RUST_DIST_DIR")
+        require(resource_dir, "installation Rust resources were not prepared")
+        mirror = Path(resource_dir) / data["mirror"]
+        require(mirror.is_absolute() and (mirror / "dist").is_dir(),
+                "installation Rust distribution mirror is missing")
+        os.environ["RUSTUP_DIST_SERVER"] = mirror.as_uri()
+        os.environ.pop("RUSTUP_DIST_ROOT", None)
+        os.environ.pop("RUSTUP_UPDATE_ROOT", None)
+
     default = data["default_toolchain"]
     # rustup implicitly sets a default on first install. Undo that side effect
     # if a later download fails on an account without a previous default.
@@ -102,7 +113,9 @@ def install(data):
         except (ValueError, subprocess.CalledProcessError) as error:
             if not had_default:
                 rustup("default", "none")
-            hint = " Try mirror: :official for older snapshots." if data["mirror"] == "tuna" else ""
+            hint = ""
+            if not installing and data["mirror"] == "tuna":
+                hint = " Try mirror: :official for older snapshots."
             raise ValueError(f"rustup failed for {name}: {error}{hint}") from error
     rustup("default", default)
     require(rustup("default").startswith(default + "-"), "unexpected rustup default")

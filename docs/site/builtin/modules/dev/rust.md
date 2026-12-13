@@ -56,6 +56,8 @@ index = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"
 
 <!--@include: ../../../../spec/dev/rust.md#validation-->
 
+[安装动作与重试](../../../ruby-api.md#action)
+
 [预览和应用](../../../usage.md) · [环境变量和登录会话](../../../ruby-api.md#env-与-login-env)
 
 ## 常见场景与协作

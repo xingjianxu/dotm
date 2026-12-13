@@ -131,5 +131,5 @@ if chatgpt
   seed = "#{private_dir}/chatgpt-auth.seed"
   file seed, content: secret(chatgpt), mode: 0o600, validate: [*check, "seed", "%s"]
   write_config.call("dotm-chatgpt.config.toml", ['model_provider = "openai"'], "profile")
-  action "initialize-codex-chatgpt", watch: [seed, "#{home}/config.toml"], command: [*check, "initialize"]
+  action "initialize-codex-chatgpt", watch: [seed, "#{home}/config.toml"], on_install: :run, command: [*check, "initialize"]
 end

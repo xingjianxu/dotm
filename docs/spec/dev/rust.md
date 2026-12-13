@@ -80,6 +80,7 @@ use_module "dev/rust"
 - 若镜像缺少指定版本或组件，动作报错并保留重试记录。TUNA 可能缺少固定版本，也只保留部分历史 nightly，可切换到 `mirror: :official` 后重新应用。模块保留请求的版本，不自动降级。
 - 镜像变量由 dotm 用户环境分发。新启动的 systemd 用户服务和已接入 `login_env` 的新登录会话可继承这些值。当前终端可用 `dotm env exec -- rustup show`。模块不修改 Shell 启动文件或项目的 `rust-toolchain.toml`，也不安装常驻服务。
 - Cargo 1.68 起稳定支持稀疏索引。使用更早版本时可改用官方源或自行管理 Cargo 配置。自定义 `CARGO_HOME` 时，确认工具实际读取的配置路径。
+- Arch LiveCD 安装时，包括保留 HOME 的重装，动作以目标用户身份从 `file:///var/lib/dotm-install-resources/rust/<mirror>` 补装工具链、组件和目标。安装器在调用前校验并暂存按选定镜像准备的资源。该路径仅用于本次动作，缺少镜像或所需组件时安装失败。成功的动作在同轮重试时跳过。
 
 <!-- #endregion validation -->
 

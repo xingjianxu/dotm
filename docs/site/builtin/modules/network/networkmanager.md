@@ -78,6 +78,8 @@ use_module "network/networkmanager", connections: {
 
 <!--@include: ../../../../spec/network/networkmanager.md#validation-->
 
+[安装动作与重试](../../../ruby-api.md#action)
+
 先用 `dotm plan --host lab --sudo` 检查目标，再用 `dotm apply --host lab --sudo` 应用。[落盘前校验](../../../ruby-api.md#file-validation)
 
 ## 常见场景与协作

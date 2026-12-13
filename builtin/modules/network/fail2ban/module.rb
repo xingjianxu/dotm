@@ -115,5 +115,5 @@ unless enabled.nil?
 
   watched = [jail_path, helper_path, service_path]
   watched << "/etc/ssh/sshd_config" if automatic
-  action "reload-fail2ban", watch: watched, command: ["/bin/sh", helper_path, "apply"]
+  action "reload-fail2ban", watch: watched, on_install: :skip, command: ["/bin/sh", helper_path, "apply"]
 end
