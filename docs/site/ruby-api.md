@@ -214,6 +214,7 @@ use_feature "git", email: "alice@example.org", signing: true
 
 | 内置 feature | 作用域与参数 |
 | --- | --- |
+| [`dev`](./builtin/features/dev.md) | `scope :user`。用 `git:`、`gh:`、`js:`、`rust:` 转发模块选项，`package:` 选择附加工具。 |
 | [`shell`](./builtin/features/shell.md) | `scope :user`。组合 Fish 和现代命令行工具，可保留当前登录 shell 或选择工具。 |
 
 | 内置模块 | 作用域与参数 |

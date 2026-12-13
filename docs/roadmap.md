@@ -58,6 +58,7 @@
 | [#156 扩展账号原语并内置 system/users 管理 Linux 用户信息](https://github.com/xingjianxu/dotm/issues/156) | [#15](https://github.com/xingjianxu/dotm/issues/15)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#152](https://github.com/xingjianxu/dotm/issues/152) |
 | [#160 新增 GitHub CLI 内置模块并管理用户登录令牌](https://github.com/xingjianxu/dotm/issues/160) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
 | [#162 内置 network/ddns-go 模块管理 Cloudflare 动态 DNS](https://github.com/xingjianxu/dotm/issues/162) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#14](https://github.com/xingjianxu/dotm/issues/14)、[#100](https://github.com/xingjianxu/dotm/issues/100)、[#102](https://github.com/xingjianxu/dotm/issues/102)、[#118](https://github.com/xingjianxu/dotm/issues/118) |
+| [#178 新增 dev 内置 feature，组合开发工具链并开放 Git 和 GitHub CLI 配置](https://github.com/xingjianxu/dotm/issues/178) | [#126](https://github.com/xingjianxu/dotm/issues/126)、[#160](https://github.com/xingjianxu/dotm/issues/160)、[#170](https://github.com/xingjianxu/dotm/issues/170)、[#176](https://github.com/xingjianxu/dotm/issues/176) |
 
 ## Arch 系统资源
 
