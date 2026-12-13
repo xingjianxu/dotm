@@ -7,6 +7,11 @@ use crate::target::actions::Action;
 
 pub(crate) type PackageGroups = BTreeMap<String, Vec<String>>;
 
+pub(crate) struct InstallSession {
+    pub bundle_sha256: String,
+    pub groups: Option<PackageGroups>,
+}
+
 pub(crate) struct InstalledPackages {
     pub bundle_sha256: String,
     pub groups: PackageGroups,
@@ -27,20 +32,18 @@ impl InstalledPackages {
                 |row| {
                     Ok(Self {
                         bundle_sha256: row.get(0)?,
-                        groups: serde_json::from_str(&row.get::<_, String>(1)?).map_err(
-                            |error| {
-                                rusqlite::Error::FromSqlConversionFailure(
-                                    1,
-                                    rusqlite::types::Type::Text,
-                                    Box::new(error),
-                                )
-                            },
-                        )?,
+                        groups: decode_groups(row.get(1)?)?,
                     })
                 },
             )
             .optional()
     }
+}
+
+fn decode_groups(value: String) -> rusqlite::Result<PackageGroups> {
+    serde_json::from_str(&value).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error))
+    })
 }
 
 pub(super) const SCHEMA: &str = "
@@ -63,7 +66,10 @@ pub(super) const SCHEMA: &str = "
     );";
 
 impl StatePaths {
-    pub(crate) fn read_install_bundle(&self, id: &str) -> Result<Option<String>, ReadBindingError> {
+    pub(crate) fn read_install_session(
+        &self,
+        id: &str,
+    ) -> Result<Option<InstallSession>, ReadBindingError> {
         let Some(connection) = self.open_read_only()? else {
             return Ok(None);
         };
@@ -73,9 +79,15 @@ impl StatePaths {
             }
             connection
                 .query_row(
-                    "SELECT bundle_sha256 FROM install_sessions WHERE install_id = ?1",
+                    "SELECT bundle_sha256,
+                         (SELECT package_groups FROM install_attempts
+                          WHERE install_id = ?1 AND package_groups IS NOT NULL ORDER BY run_id LIMIT 1)
+                     FROM install_sessions WHERE install_id = ?1",
                     [id],
-                    |row| row.get(0),
+                    |row| Ok(InstallSession {
+                        bundle_sha256: row.get(0)?,
+                        groups: row.get::<_, Option<String>>(1)?.map(decode_groups).transpose()?,
+                    }),
                 )
                 .optional()
         };

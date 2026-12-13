@@ -260,7 +260,7 @@ impl<'a> ApplyStore<'a> {
     pub(crate) fn start(
         &mut self,
         bundle: &VerifiedBundle,
-        install_id: Option<&str>,
+        install: Option<(&str, &PackageGroups)>,
     ) -> Result<i64, ReadBindingError> {
         let manifest = &bundle.manifest;
         self.transaction(|tx| {
@@ -273,14 +273,15 @@ impl<'a> ApplyStore<'a> {
                 params![manifest.host, manifest.workspace_id, manifest.workspace_fingerprint, bundle.sha256()],
             )?;
             let run = tx.last_insert_rowid();
-            if let Some(id) = install_id {
+            if let Some((id, groups)) = install {
+                let groups = serde_json::to_string(groups).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
                 tx.execute(
                     "INSERT INTO install_sessions (install_id, bundle_sha256) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
                     params![id, bundle.sha256()],
                 )?;
                 tx.execute(
-                    "INSERT INTO install_attempts (run_id, install_id) VALUES (?1, ?2)",
-                    params![run, id],
+                    "INSERT INTO install_attempts (run_id, install_id, package_groups) VALUES (?1, ?2, ?3)",
+                    params![run, id, groups],
                 )?;
                 tx.execute(
                     "UPDATE install_actions SET status = 'unknown' WHERE install_id = ?1 AND status = 'running'",
@@ -566,16 +567,8 @@ impl<'a> ApplyStore<'a> {
         read().map_err(|error| self.paths.read_sqlite_error(error))
     }
 
-    pub(crate) fn record_success(
-        &mut self,
-        run: i64,
-        groups: Option<&PackageGroups>,
-    ) -> Result<(), ReadBindingError> {
+    pub(crate) fn record_success(&mut self, run: i64) -> Result<(), ReadBindingError> {
         self.transaction(|tx| {
-            if let Some(groups) = groups {
-                let groups = serde_json::to_string(groups).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-                tx.execute("UPDATE install_attempts SET package_groups = ?2 WHERE run_id = ?1", params![run, groups])?;
-            }
             tx.execute("UPDATE apply_runs SET status = 'succeeded', finished_at = CURRENT_TIMESTAMP WHERE id = ?1", [run])?;
             tx.execute(
                 "INSERT INTO last_success (singleton, run_id, workspace_id, bundle_sha256, finished_at)

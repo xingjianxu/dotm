@@ -86,7 +86,7 @@
 
 离线应用使用普通目标数据库和同一套文件比较、接管、原位备份、所有权检查、落盘前验证、主机绑定和成功记录。安装进程的 `/run` 每次独立，多个安装尝试通过目标上的 `/var/lib/dotm-install/apply.lock` 串行。安装器预先装好软件包，目标端以 pacman 本地数据库核对包名、依赖提供者及已装组。完整组成员由安装资源清单约束。目标端发现缺包时报告预检未完成。
 
-安装报告沿用 `apply` JSON 的资源、账号和单元明细，`command` 为 `install-apply`，`install_id` 标识本次安装。静态启用或禁用核验成功后单元条目的 `enablement_status` 为 `on_boot`，即时启停请求的 `running_status` 为 `skipped_install`。动作结果与来源见[安装动作](system-resources.md#安装动作)。同一安装标识与首次开始应用的包摘要绑定，重试须使用同一份配置包。成功后普通 `plan` 读取已接管资源和主机绑定。
+安装报告沿用 `apply` JSON 的资源、账号和单元明细，`command` 为 `install-apply`，`install_id` 标识本次安装。静态启用或禁用核验成功后单元条目的 `enablement_status` 为 `on_boot`，即时启停请求的 `running_status` 为 `skipped_install`。动作结果与来源见[安装动作](system-resources.md#安装动作)。同一安装标识与首次开始应用的包摘要及当时已核对的组成员绑定。重试须使用同一份配置包，缺少原组成员时预检失败。成功后普通 `plan` 读取已接管资源和主机绑定。
 
 最近一次成功应用的包具有同摘要的成功安装记录时，普通 `plan` 和 `apply` 可以在 pacman 同步数据库尚未创建时使用安装记录复核软件包。`plan` 查询本地包名、提供者和已记录的组成员。普通 `apply` 在全部软件包已满足时继续；缺包时需先准备常规软件源。同步数据库的权限错误与损坏仍作为失败报告。
 

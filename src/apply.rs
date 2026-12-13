@@ -166,17 +166,20 @@ fn prepare_with_key<'a>(
         binding.as_deref(),
     )
     .map_err(config_error)?;
+    let mut prior_groups = None;
     if let Some(id) = install_id
-        && state
-            .read_install_bundle(id)
+        && let Some(session) = state
+            .read_install_session(id)
             .map_err(|error| config_error(config::Error::State(error)))?
-            .is_some_and(|digest| digest != bundle.sha256())
     {
-        return Err(PreflightError {
-            code: 4,
-            issue: Issue::message("install_id belongs to a different bundle"),
-            permission_denied: false,
-        });
+        if session.bundle_sha256 != bundle.sha256() {
+            return Err(PreflightError {
+                code: 4,
+                issue: Issue::message("install_id belongs to a different bundle"),
+                permission_denied: false,
+            });
+        }
+        prior_groups = session.groups;
     }
     let mut managed = match &lock {
         Some(lock) => state.read_apply_managed_snapshot(lock),
@@ -214,7 +217,7 @@ fn prepare_with_key<'a>(
     let mut plan =
         target::plan_with_snapshot_and_key(bundle, managed.as_ref().ok(), &key, installing);
     if installing {
-        target::packages::plan_install(bundle, &mut plan);
+        target::packages::plan_install(bundle, &mut plan, prior_groups);
     } else {
         target::packages::plan(bundle, &machine, &mut plan, true);
     }
@@ -377,9 +380,16 @@ impl PreparedApply<'_> {
                 .expect("write preflight held the host lock"),
         )
         .map_err(state_error)?;
-        let run = store
-            .start(self.bundle, self.install_id)
-            .map_err(state_error)?;
+        let install = self.install_id.map(|id| {
+            let groups = self
+                .plan
+                .packages
+                .preinstalled_groups
+                .as_ref()
+                .expect("installation preflight resolved package groups");
+            (id, groups)
+        });
+        let run = store.start(self.bundle, install).map_err(state_error)?;
         if !installing {
             target::packages::install(&self.plan.packages)
                 .map_err(|issue| record_failure(&mut store, run, None, issue))?;
@@ -612,7 +622,7 @@ impl PreparedApply<'_> {
             .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         }
         store
-            .record_success(run, self.plan.packages.preinstalled_groups.as_ref())
+            .record_success(run)
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))
     }
 

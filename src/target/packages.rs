@@ -120,7 +120,11 @@ pub(crate) fn plan(
     report.packages.account = Some(account);
 }
 
-pub(crate) fn plan_install(bundle: &VerifiedBundle, report: &mut Plan) {
+pub(crate) fn plan_install(
+    bundle: &VerifiedBundle,
+    report: &mut Plan,
+    prior_groups: Option<PackageGroups>,
+) {
     let requests = match Declarations::read(&bundle.manifest.declarations) {
         Ok(requests) => requests,
         Err(error) => {
@@ -128,7 +132,7 @@ pub(crate) fn plan_install(bundle: &VerifiedBundle, report: &mut Plan) {
             return;
         }
     };
-    match missing_preinstalled(&requests) {
+    match missing_preinstalled(&requests, prior_groups) {
         Ok(packages) => {
             report.packages = packages;
             if !report.packages.is_empty() {
@@ -142,16 +146,23 @@ pub(crate) fn plan_install(bundle: &VerifiedBundle, report: &mut Plan) {
     }
 }
 
-fn missing_preinstalled(requests: &Declarations<'_>) -> io::Result<PackagePlan> {
-    let mut groups = PackageGroups::new();
-    if !requests.official.is_empty() {
+fn missing_preinstalled(
+    requests: &Declarations<'_>,
+    prior_groups: Option<PackageGroups>,
+) -> io::Result<PackagePlan> {
+    let groups = if let Some(groups) = prior_groups {
+        groups
+    } else if requests.official.is_empty() {
+        PackageGroups::new()
+    } else {
         let output = command(PACMAN).arg("-Qg").output()?;
         if !output.status.success() {
             return Err(failed("read installed pacman package groups", &output));
         }
-        groups = parse_groups(&output.stdout)?;
+        let mut groups = parse_groups(&output.stdout)?;
         groups.retain(|name, _| requests.official.contains_key(name.as_str()));
-    }
+        groups
+    };
     let mut packages = missing_with_groups(requests, &groups)?;
     packages.preinstalled_groups = Some(groups);
     Ok(packages)

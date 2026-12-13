@@ -28,11 +28,16 @@ bad_id=00112233445566778899aabbccddeeff
 pid=
 mounted=false
 
-cleanup() {
+stop_target() {
     if [[ -n $pid ]]; then
         kill "$pid" 2>/dev/null || true
         wait "$pid" || true
+        pid=
     fi
+}
+
+cleanup() {
+    stop_target
     if [[ $mounted == true ]]; then
         umount "$root"
     fi
@@ -228,25 +233,30 @@ cmp "$work/preserved" "$user_home/.dotm-c1/preserved"
 [[ $(sqlite3 -readonly "$db" 'SELECT bundle_sha256 FROM last_success') == "$sha" ]]
 [[ $(sqlite3 -readonly "$db" 'SELECT count(*) FROM pending_actions') == 0 ]]
 
-# Boot this same target in a private-network container for the ordinary plan.
-systemd-nspawn --directory="$root" --machine="$machine" --boot --private-network \
-    --link-journal=no --settings=no > "$work/boot.log" 2>&1 &
-pid=$!
-for ((i=0; i<100; i++)); do
-    leader=$(machinectl show "$machine" -p Leader --value 2>/dev/null || true)
-    if [[ $leader =~ ^[1-9][0-9]*$ ]] && nsenter --target "$leader" --mount --pid --root --wd=/ \
-        /usr/bin/bash -ec 'systemctl is-active --quiet dotm-c1.service &&
-            runuser -u c1alice -- env XDG_RUNTIME_DIR=/run/user/1460 systemctl --user is-active --quiet dotm-c1-user.service' \
-        2> "$work/boot-readiness.err"; then
-        break
-    fi
-    kill -0 "$pid"
-    sleep .2
-done
-[[ $i -lt 100 ]]
 target_command() {
     nsenter --target "$leader" --mount --pid --uts --net --root --wd=/ "$@"
 }
+boot_target() {
+    local stage=$1 i
+    systemd-nspawn --directory="$root" --machine="$machine" --boot --private-network \
+        --link-journal=no --settings=no > "$work/$stage-boot.log" 2>&1 &
+    pid=$!
+    for ((i=0; i<100; i++)); do
+        leader=$(machinectl show "$machine" -p Leader --value 2>/dev/null || true)
+        if [[ $leader =~ ^[1-9][0-9]*$ ]] && target_command \
+            /usr/bin/bash -ec 'systemctl is-active --quiet dotm-c1.service &&
+                runuser -u c1alice -- env XDG_RUNTIME_DIR=/run/user/1460 systemctl --user is-active --quiet dotm-c1-user.service' \
+            2> "$work/$stage-boot-readiness.err"; then
+            return 0
+        fi
+        kill -0 "$pid"
+        sleep .2
+    done
+    return 1
+}
+
+# Boot this same target in a private-network container for the ordinary plan.
+boot_target normal
 record 0 ordinary-plan target_command /usr/bin/dotm plan --bundle - --json < "$work/normal.frame"
 record 0 ordinary-apply target_command /usr/bin/dotm apply --bundle - --json < "$work/normal.frame"
 [[ ! -e $root/var/lib/pacman/sync/core.db && ! -e $root/var/lib/pacman/sync/extra.db ]]
@@ -260,6 +270,14 @@ record 0 stale-plan target_command /usr/bin/dotm plan --bundle - --json < "$work
 record 3 stale-apply target_command /usr/bin/dotm apply --bundle - --json < "$work/normal.frame"
 record reject group-member-still-missing target_command pacman -Q xorg-font-util
 [[ ! -e $root/var/lib/pacman/sync/core.db && ! -e $root/var/lib/pacman/sync/extra.db ]]
+stop_target
+
+stale_state=$(fingerprint "$db")
+record 3 stale-install-retry install_apply "$root" "$second_id" "$bundle" "$sha"
+grep -Fq 'installation requires preinstalled packages' "$work/stale-install-retry.json"
+[[ $(fingerprint "$db") == "$stale_state" ]]
+boot_target after-rejected-retry
+record 0 post-retry-plan target_command /usr/bin/dotm plan --bundle - --json < "$work/normal.frame"
 
 python - "$work" "$first_id" "$second_id" "$sha" <<'PY'
 import json, sys
@@ -301,7 +319,8 @@ for command in ["plan", "apply"]:
         assert unit["enabled"]["before"] == unit["enabled"]["after"], unit
         assert unit["running"]["before"] == unit["running"]["after"], unit
 
-_, stale = report("stale-plan")
-assert stale["packages"]["official"] == ["xorg-font-util"], stale
+for label in ["stale-plan", "stale-install-retry", "post-retry-plan"]:
+    _, stale = report(label)
+    assert stale["packages"]["official"] == ["xorg-font-util"], stale
 PY
 printf '%s\n' 'Verified digest and installation identity, validator, offline unit enablement, action recovery, retained HOME, and ordinary plan and apply.'
