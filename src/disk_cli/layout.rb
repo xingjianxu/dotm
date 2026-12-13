@@ -1,7 +1,6 @@
 module DotmDisk
   class Layout
     FS_LABEL_BYTES = {xfs: 12, ext4: 16, btrfs: 255, vfat: 11, swap: 15}.freeze
-    MAX_MIB = 999_999_999_999
     KEEP = {hourly: 6, daily: 7, weekly: 4, monthly: 0, quarterly: 0, yearly: 0}.freeze
     COMMON_OPTIONS = %w[defaults ro rw noatime relatime strictatime nodev nosuid noexec].freeze
     FS_OPTIONS = {
@@ -63,19 +62,21 @@ module DotmDisk
       total = 0
       disk.partitions.each_with_index do |partition, offset|
         number = offset + 1
-        size = size_in_mib(partition.size, partition.site)
-        if size == "remaining"
-          unless number == disk.partitions.length
+        size = DotmDisk.size_in_mib(partition.size, partition.site)
+        if size == :remaining
+          root_before_home = disk.preset == :gpt_xfs && partition.name == :root &&
+            number == disk.partitions.length - 1
+          unless number == disk.partitions.length || root_before_home
             raise Invalid, "#{partition.site}: a :remaining partition must be last on disk #{name.inspect}"
           end
         else
-          total += size.to_i
+          total += size
           raise Invalid, "#{partition.site}: total partition size on disk #{name.inspect} is too large" if total > MAX_MIB
         end
         part_name = identifier(partition.name, "partition name", partition.site)
         unique(names, part_name, "partition name on disk #{name.inspect}", partition.site)
         begin
-          add_partition(disk, index, partition, number, part_name, size)
+          add_partition(disk, index, partition, number, part_name, size.to_s)
         rescue Invalid => error
           raise Invalid, "#{error.message} (disk #{name.inspect}, partition #{part_name.inspect})"
         end
@@ -328,22 +329,6 @@ module DotmDisk
       raise Invalid, "#{site}: duplicate #{kind} #{value.inspect} (first declared at #{previous})" if previous
 
       index[value] = site
-    end
-
-    def size_in_mib(size, site)
-      return "remaining" if size == :remaining
-
-      if size.is_a?(String)
-        match = /\A([1-9][0-9]*)(MiB|GiB)\z/.match(size)
-        if match
-          amount = Integer(match[1], 10)
-          size = match[2] == "GiB" ? amount * 1024 : amount
-        end
-      end
-      unless size.is_a?(Integer) && size.between?(1, MAX_MIB)
-        raise Invalid, "#{site}: size: expects a positive MiB integer, a MiB/GiB string, or :remaining"
-      end
-      size.to_s
     end
 
     def snapper_integer(value, field, site)

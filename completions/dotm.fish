@@ -181,7 +181,7 @@ complete -c dotm -n '__dotm_at disk' -a prepare-packages -d 'Prepare an offline 
 complete -c dotm -n '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
 complete -c dotm -n '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --arch-packages' -l arch-packages -x -a '(__dotm_directories)' -d 'Read an offline Arch package set'
 complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --arch-root' -l arch-root -x -a '(__dotm_directories)' -d 'Select the Arch installation baseline'
-__dotm_path_option '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --output' '' -l output -d 'Write a Bash script to a new path'
+__dotm_path_option '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: disk-<host>.sh)'
 complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --output' -l output -x -a '(__dotm_directories)' -d 'Write offline packages to a new directory'
 
 complete -c dotm -n '__dotm_at ports' -a get -d 'Get a host port value'
