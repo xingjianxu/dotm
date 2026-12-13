@@ -60,6 +60,8 @@ bash /run/media/installer/install-lab.sh --offline --device system=/dev/vda --pr
 
 软件从预先验证的本地事务安装，主机配置通过 chroot 在交付前应用。安装器输出报告路径，列出已完成的阶段、按策略跳过的动作、将在新系统启动时生效的服务，以及关闭独立自动连接的目标 NetworkManager 连接。完成后移除介质，手动重启。
 
+全新 Btrfs 安装中，根子卷里的 `/var/lib/machines` 和 `/var/lib/portables` 会以普通目录初始化，避免系统软件在默认布局中自动创建妨碍重装的嵌套子卷。已有目录和独立挂载继续保留。选择性重装发现待重建对象包含未选中的嵌套子卷时会停止。
+
 ## 暂存与恢复
 
 软件暂存在 LiveCD 的 `/tmp`。临时空间不足时，用 `--work-dir DIR` 选择容量足够且由 root 管控的绝对目录。联网安装还需要可执行的暂存文件系统。需要跨 LiveCD 重启保留安装记录时，首轮使用 `--state DIR` 指向独立可写介质上的新目录，联网时还需要保留同一工作目录中的资源。默认状态目录 `/run/dotm-install-<主机>` 随 LiveCD 重启丢失。

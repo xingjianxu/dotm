@@ -52,6 +52,8 @@ LiveCD 连通软件来源后，在独立于待安装磁盘的私有工作区预�
 
 安装和构建子进程使用 Arch 的系统目录权限，支持调用方设置 `umask 077`。空白目标在首次包事务前也规范化引导预检已创建的系统目录。AUR 构建根的上层暂存目录仍只允许 root 访问，chroot 内的构建工作目录及家目录只允许构建账号访问。
 
+在首次向新的 Btrfs 根安装软件时，如果 `/var/lib` 与根位于同一挂载及子卷，安装器会先为缺失的 `/var/lib/machines` 和 `/var/lib/portables` 建立由 root:root 持有的 `0700` 普通目录。Arch 的包事务会运行 systemd-tmpfiles，这两个默认条目会为缺失的目录创建 Btrfs 子卷。提前建立普通目录可使系统根按声明独立重建。独立挂载、其他子卷、符号链接和已有目录保留原样。[systemd tmpfiles.d(5)](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html)
+
 准备端和安装端需要 Bash、Python 3.11+、pacman、Arch 密钥环、GnuPG 和 util-linux。准备还需 curl，传输归档需 zstd。
 
 Rust 镜像安装到目标根的 `/var/lib/dotm-install-resources/rust/<mirror>`。目标端的安装动作环境设置 `DOTM_INSTALL_RUST_DIST_DIR=/var/lib/dotm-install-resources/rust`。内置安装动作按用户清单选择镜像，将本次 rustup 分发地址设为相应的 `file://` 路径。缺少该镜像或必需载荷时安装失败。安装器在完成或放弃恢复后清理临时镜像。

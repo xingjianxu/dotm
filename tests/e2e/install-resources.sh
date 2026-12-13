@@ -6,6 +6,15 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 module=$here/../../src/install_cli
 source "$module/resources.sh"
 fixture=$here/install-resources/fixture.py
+if [[ ${1:-} == --native-btrfs ]]; then
+    if [[ $# != 4 || $EUID != 0 || $(uname -m) != x86_64 || ! -e /etc/arch-release ]] ||
+        ! systemd-detect-virt --vm --quiet; then
+        printf 'Run as root in an isolated x86_64 Arch VM: %s --native-btrfs REQUIREMENTS_DIR ARCHIVE MANIFEST_SHA256\n' "$0" >&2
+        exit 2
+    fi
+    exec unshare --mount --net --propagation private bash "$here/install-resources/btrfs.sh" \
+        "$module" "$here/../../src/disk_cli" "$2" "$3" "$4"
+fi
 if [[ $# == 2 && $1 == --native ]]; then
     [[ $(uname -m) == x86_64 && -e /etc/arch-release ]] || {
         printf 'Native acceptance requires an isolated x86_64 Arch guest.\n' >&2
@@ -198,5 +207,5 @@ case $# in
             *) exit 2 ;;
         esac
         ;;
-    *) printf 'Usage: %s [--native REQUIREMENTS_DIR]\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s [--native REQUIREMENTS_DIR | --native-btrfs REQUIREMENTS_DIR ARCHIVE MANIFEST_SHA256]\n' "$0" >&2; exit 2 ;;
 esac
