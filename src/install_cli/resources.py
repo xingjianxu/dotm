@@ -16,7 +16,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 
 ARCH = "x86_64"
@@ -304,6 +304,17 @@ def publish(staged, destination):
         raise OSError(ctypes.get_errno(), "could not publish output", destination)
 
 
+def write_resource_tar(path, stream):
+    names = tree_files(path) - {MANIFEST}
+    with tarfile.open(fileobj=stream, mode="w|", format=tarfile.USTAR_FORMAT) as tar:
+        for name in [MANIFEST, *sorted(names)]:
+            with regular(path / name) as (source, size):
+                entry = tarfile.TarInfo(name)
+                entry.mode = 0o600
+                entry.size = size
+                tar.addfile(entry, source)
+
+
 def pack(path, archive):
     _, digest = check(path)
     new_destination(archive)
@@ -311,14 +322,7 @@ def pack(path, archive):
         staged = Path(workspace) / "archive"
         with staged.open("xb") as stream, subprocess.Popen(
                 ["zstd", "-q", "-c"], stdin=subprocess.PIPE, stdout=stream) as compressor:
-            names = tree_files(path) - {MANIFEST}
-            with tarfile.open(fileobj=compressor.stdin, mode="w|", format=tarfile.USTAR_FORMAT) as tar:
-                for name in [MANIFEST, *sorted(names)]:
-                    with regular(path / name) as (source, size):
-                        entry = tarfile.TarInfo(name)
-                        entry.mode = 0o600
-                        entry.size = size
-                        tar.addfile(entry, source)
+            write_resource_tar(path, compressor.stdin)
             compressor.stdin.close()
             require(compressor.wait() == 0, "could not compress resource archive")
         publish(staged, archive)
@@ -373,12 +377,19 @@ def extract(stream, staged, expected, req):
             and not any(trailer), "invalid resource archive trailer")
 
 
-def unpack(archive, expected, req, destination):
-    require(valid(SHA, expected), "expected the trusted resource manifest SHA-256")
+@contextmanager
+def extract_destination(destination):
     new_destination(destination)
     with tempfile.TemporaryDirectory(prefix=".dotm-unpack-", dir=destination.parent) as workspace:
         staged = Path(workspace) / "resources"
         staged.mkdir(mode=0o700)
+        yield staged
+        publish(staged, destination)
+
+
+def unpack(archive, expected, req, destination):
+    require(valid(SHA, expected), "expected the trusted resource manifest SHA-256")
+    with extract_destination(destination) as staged:
         with regular(archive, ARCHIVE_LIMIT) as (source, _), subprocess.Popen(
                 ["zstd", "-q", "-d", "-c"], stdin=source, stdout=subprocess.PIPE) as decompressor:
             try:
@@ -387,7 +398,6 @@ def unpack(archive, expected, req, destination):
             finally:
                 if decompressor.poll() is None:
                     decompressor.kill()
-        publish(staged, destination)
     return expected
 
 
@@ -934,24 +944,53 @@ class Aur:
         self.active = set()
         self.cache = cache_root()
 
+    def rpc(self, endpoint):
+        query = self.workspace / "aur-rpc.json"
+        download(f"{AUR_URL}/rpc/v5/{endpoint}", query, INDEX_LIMIT)
+        result = parse_json(read_file(query))
+        require(isinstance(result, dict) and isinstance(result.get("results"), list)
+                and all(isinstance(item, dict) for item in result["results"]),
+                "invalid AUR RPC response")
+        return result["results"]
+
+    def provider_info(self, name):
+        # Search returns package summaries. The info endpoint supplies Provides
+        # (including versions), and has a request URI length limit.
+        hits = [item.get("Name") for item in self.rpc(f"search/{quote(name)}?by=provides")]
+        require(all(valid(PKG_NAME, hit) for hit in hits), "invalid AUR search result")
+        batch = []
+        length = 0
+        for hit in sorted(set(hits)):
+            argument = urlencode({"arg[]": hit})
+            require(len(argument) < 4000, "AUR package name exceeds the RPC query limit")
+            if length + len(argument) + 1 > 4000:
+                yield from self.rpc("info?" + "&".join(batch))
+                batch = []
+                length = 0
+            batch.append(argument)
+            length += len(argument) + 1
+        if batch:
+            yield from self.rpc("info?" + "&".join(batch))
+
+    @staticmethod
+    def matching_packages(records, spec):
+        matches = set()
+        for item in records:
+            provides = item.get("Provides", [])
+            require(valid(PKG_NAME, item.get("PackageBase")) and
+                    valid(PKG_NAME, item.get("Name")) and valid(PKG_VERSION, item.get("Version"))
+                    and isinstance(provides, list) and all(isinstance(value, str) for value in provides),
+                    "invalid AUR RPC package")
+            package = {"name": item["Name"], "version": item["Version"], "provides": provides}
+            if satisfies(package, spec):
+                matches.add((item["Name"], item["PackageBase"]))
+        return sorted(matches)
+
     def lookup(self, spec):
         name = dependency_name(spec)
-        candidates = []
-        for endpoint in (f"info/{quote(name)}", f"search/{quote(name)}?by=provides"):
-            query = self.workspace / "aur-rpc.json"
-            download(f"{AUR_URL}/rpc/v5/{endpoint}", query, INDEX_LIMIT)
-            result = parse_json(read_file(query))
-            require(isinstance(result.get("results"), list), f"invalid AUR response for {name}")
-            for item in result["results"]:
-                require(valid(PKG_NAME, item.get("PackageBase")) and
-                        valid(PKG_NAME, item.get("Name")) and valid(PKG_VERSION, item.get("Version")),
-                        "invalid AUR RPC package")
-                package = {"name": item["Name"], "version": item["Version"],
-                           "provides": item.get("Provides", [])}
-                if satisfies(package, spec):
-                    candidates.append((item["Name"], item["PackageBase"]))
-            if candidates:
-                break
+        candidates = self.matching_packages(self.rpc(f"info/{quote(name)}"), spec)
+        if not candidates:
+            candidates = self.matching_packages(self.provider_info(name), spec)
         require(len(candidates) == 1, f"AUR dependency {spec} requires one provider; found {candidates}")
         return candidates[0]
 
@@ -1231,6 +1270,37 @@ def export_directory(source, destination):
         publish(result, destination)
 
 
+def export_as_user(source, destination, digest, req, uid, gid):
+    # The reader runs the code already loaded in memory. It needs neither a
+    # path into root's scratch workspace nor access to the script on disk.
+    reader, writer = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.close(writer)
+        status = 1
+        try:
+            os.chdir("/")
+            os.setgroups([])
+            os.setgid(gid)
+            os.setuid(uid)
+            os.umask(0o077)
+            with os.fdopen(reader, "rb") as stream, extract_destination(destination) as staged:
+                extract(stream, staged, digest, req)
+            status = 0
+        except Exception as error:
+            print(f"dotm resources: cannot export to the invoking account: {error}",
+                  file=sys.stderr, flush=True)
+        finally:
+            os._exit(status)
+    os.close(reader)
+    try:
+        with os.fdopen(writer, "wb") as stream:
+            write_resource_tar(source, stream)
+    finally:
+        _, status = os.waitpid(child, 0)
+    require(os.waitstatus_to_exitcode(status) == 0, "resource export failed")
+
+
 def prepare(inputs, destination):
     native_arch()
     new_destination(destination)
@@ -1298,11 +1368,8 @@ def prepare(inputs, destination):
         digest = preflight(resource_dir, req)
         sudo_uid = int(os.environ.get("SUDO_UID", "0"))
         if sudo_uid:
-            # Copy to user-controlled storage only after dropping back to that
-            # user. Access the generated source via cwd inside the private root.
-            run([sys.executable, "-I", Path(__file__).resolve(), "export", destination],
-                cwd=resource_dir, user=sudo_uid, group=int(os.environ["SUDO_GID"]),
-                extra_groups=[])
+            export_as_user(resource_dir, destination, digest, req,
+                           sudo_uid, int(os.environ["SUDO_GID"]))
         else:
             export_directory(resource_dir, destination)
     return digest
@@ -1312,12 +1379,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("check", "pack", "unpack", "preflight",
                                               "install", "prepare", "build-command",
-                                              "build-dependencies", "install-command", "export"))
+                                              "build-dependencies", "install-command"))
     parser.add_argument("args", nargs=argparse.REMAINDER)
     parsed = parser.parse_args()
     operation, args = parsed.operation, parsed.args
     count = {"check": 2, "pack": 2, "unpack": 4, "preflight": 2, "install": 3,
-             "prepare": 2, "export": 1}
+             "prepare": 2}
     if operation in count and len(args) != count[operation]:
         parser.error(f"invalid number of arguments for {operation}")
     paths = [Path(value).absolute() for value in args]
@@ -1332,8 +1399,6 @@ def main():
         result = preflight(paths[0], requirements(paths[1]), paths[2] if operation == "install" else None)
     elif operation == "prepare":
         result = prepare(*paths)
-    elif operation == "export":
-        export_directory(Path("."), paths[0])
     elif operation == "build-command":
         build_sandbox(paths[0], args[1:])
     elif operation == "build-dependencies":

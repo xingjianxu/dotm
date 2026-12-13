@@ -7,13 +7,15 @@ module=$here/../../src/install_cli
 source "$module/resources.sh"
 fixture=$here/install-resources/fixture.py
 if [[ $# == 2 && $1 == --native ]]; then
-    [[ $EUID == 0 && $(uname -m) == x86_64 && -e /etc/arch-release ]] || {
-        printf 'Native acceptance requires root in an isolated x86_64 Arch guest.\n' >&2
+    [[ $(uname -m) == x86_64 && -e /etc/arch-release ]] || {
+        printf 'Native acceptance requires an isolated x86_64 Arch guest.\n' >&2
         exit 2
     }
-    exec unshare --mount --propagation private bash "$0" --native-isolated "$2"
+    if (( EUID == 0 )); then
+        exec unshare --mount --propagation private bash "$0" --native-isolated "$2"
+    fi
 fi
-if [[ ${1:-} == --native-isolated ]]; then
+if [[ ${1:-} == --native || ${1:-} == --native-isolated ]]; then
     work=$(mktemp -d -p /var/tmp)
 else
     work=$(mktemp -d)
@@ -158,12 +160,36 @@ for request in requirements["rust"]:
 PY
 }
 
+native_sudo_cases() {
+    local requirements=$1 resources=$work/resolved archive=$work/resources.tar.zst expected
+    runs native-sudo-prepare success bash "$module/prepare-arch.sh" "$requirements" "$resources" </dev/null
+    runs native-sudo-check success resources_check "$resources" "$requirements"
+    read -r expected _ < <(sha256sum "$resources/manifest.json")
+    [[ $(cat "$work/native-sudo-check.out") == "$expected" ]]
+    [[ $(stat -c '%u:%a' "$resources") == "$EUID:700" ]]
+    [[ -z $(find "$resources" ! -uid "$EUID" -print -quit) ]]
+    runs native-sudo-pack success resources_pack "$resources" "$archive"
+    [[ $(cat "$work/native-sudo-pack.out") == "$expected" ]]
+    runs native-sudo-unpack success resources_unpack "$archive" "$expected" "$requirements" "$work/restored"
+    [[ $(cat "$work/native-sudo-unpack.out") == "$expected" ]]
+    diff -qr -- "$resources" "$work/restored"
+}
+
 offline() {
     unshare --net bash -eu -c 'source "$1"; shift; "$@"' resource-test "$module/resources.sh" "$@"
 }
 
 case $# in
-    0) archive_cases ;;
-    2) [[ $1 == --native-isolated ]] && native_cases "$2" ;;
+    0)
+        archive_cases
+        python3 -I -B "$here/install-resources/aur-provider.py" "$module/resources.py" "$work"
+        ;;
+    2)
+        case $1 in
+            --native) native_sudo_cases "$2" ;;
+            --native-isolated) native_cases "$2" ;;
+            *) exit 2 ;;
+        esac
+        ;;
     *) printf 'Usage: %s [--native REQUIREMENTS_DIR]\n' "$0" >&2; exit 2 ;;
 esac

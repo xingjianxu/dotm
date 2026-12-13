@@ -4,7 +4,7 @@
 
 ## 准备输入
 
-`src/install_cli/prepare-arch.sh REQUIREMENTS_DIR OUTPUT_DIR` 在原生 Arch Linux x86_64 运行。输出目录必须尚未存在，父目录必须已存在。非 root 调用通过 sudo 执行构建和验证，再以发起账号的权限发布输出。
+`src/install_cli/prepare-arch.sh REQUIREMENTS_DIR OUTPUT_DIR` 在原生 Arch Linux x86_64 运行。输出目录必须尚未存在，父目录必须已存在。非 root 调用通过 sudo 执行构建和验证，再将清单覆盖的载荷传给降权进程校验并发布。root 的暂存目录和临时密钥环始终保留原有访问限制。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -21,7 +21,7 @@
 - 路径默认使用 Arch Linux Archive 中 UTC 两天前的同一日期快照。可用 `DOTM_ARCH_SNAPSHOT=YYYY-MM-DD` 指定日期。可用 `DOTM_ARCH_SNAPSHOT_SERVER` 指定同一日期的 HTTPS 或本地文件快照目录，末段应为 `/YYYY/MM/DD`。三份官方仓库共用该目录。[Arch Linux Archive](https://wiki.archlinux.org/title/Arch_Linux_Archive)
 - 基础事务补齐 `base`、`archlinux-keyring`，并在全新的 pacman 数据库中展开官方包组、虚拟提供项和依赖。管理机已安装的软件不参与解析。生成器负责枚举现场可选的内核、固件、微码、引导器、文件系统工具和 Snapper。安装器在持有全部候选包的前提下执行现场决策。
 - 官方包使用 Arch 原生 OpenPGP 签名，在独立的 Arch 密钥环中核验发布者与包内容。仓库索引签名如存在也必须通过。AUR 和已验证的 dotm 发行包由本轮的独立事务密钥签名。只在隔离的临时 pacman 密钥环信任该公钥。安装前先用官方密钥环独立核对官方包，再引入清单约束的事务公钥。整个本地事务强制验证每个包的签名。[pacman 签名策略](https://man.archlinux.org/man/pacman.conf.5.en)
-- AUR 依据 HTTPS 提供的包信息及 Git 提交读取 `.SRCINFO`，解析官方与 AUR 构建依赖。包缺少唯一匹配的 AUR 提供者时报告失败。源签名核验与下载由 makepkg 在专用非 root 用户及临时 Arch 根中执行。依赖安装事务跳过构建根里的包脚本和 hook。实际构建在无外部网络的命名空间中运行。该步骤需要所有构建输入在源码获取阶段就绪。工作目录和环境不含管理机的家目录、私钥或配置包。[AUR .SRCINFO](https://man.archlinux.org/man/SRCINFO.5.en)
+- AUR 依据 HTTPS 提供的包信息及 Git 提交读取 `.SRCINFO`，解析官方与 AUR 构建依赖。虚拟依赖先搜索提供者名称，再批量查询包详情，按详情中的提供项及其版本筛选。包缺少唯一匹配的 AUR 提供者时报告失败。源签名核验与下载由 makepkg 在专用非 root 用户及临时 Arch 根中执行。依赖安装事务跳过构建根里的包脚本和 hook。实际构建在无外部网络的命名空间中运行。该步骤需要所有构建输入在源码获取阶段就绪。工作目录和环境不含管理机的家目录、私钥或配置包。[AUR RPC](https://wiki.archlinux.org/title/Aurweb_RPC_interface) · [AUR .SRCINFO](https://man.archlinux.org/man/SRCINFO.5.en)
 - 可选的 `DOTM_ARCH_AUR_CACHE` 指向调用者事先准备且由 root 独占的目录，权限为 `0700`。按提交、源码内容摘要、架构及全部选定构建依赖的版本和包摘要锁定。缓存产物再次核对大小与摘要，当前资源目录仍为其签发本轮签名。
 
 ## 清单、归档与调用
