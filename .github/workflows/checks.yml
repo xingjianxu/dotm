@@ -11,10 +11,6 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        ruby: ['3.2', '3.4']
     env:
       CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -24,7 +20,7 @@ jobs:
           persist-credentials: false
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: ${{ matrix.ruby }}
+          ruby-version: '3.4'
       - name: Install the Fish version used for Arch completion checks
         working-directory: ${{ runner.temp }}
         run: |
