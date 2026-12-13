@@ -558,6 +558,41 @@ def install_transaction(root, archives, conf, *, simulate=False, target_keyring=
         sandbox_command(root, "install-command", [keyring, conf, *archives], offline=True)
 
 
+def prepare_btrfs_system_dirs(root):
+    # Arch's tmpfiles hook otherwise creates nested subvolumes here. Seed
+    # the stock directories on this root only, so D2 can rebuild its subvolume.
+    if root.resolve() != root:
+        return
+    table = json.loads(run(["findmnt", "--json", "--list", "--output", "TARGET,FSTYPE"], capture=True))
+    mounts = {row["target"]: row["fstype"] for row in table["filesystems"]}
+    if mounts.get(str(root)) != "btrfs":
+        return
+    root_device = root.stat().st_dev
+    parent = root
+    for component in ("var", "lib"):
+        parent /= component
+        info = parent.lstat()
+        if (str(parent) in mounts or not stat.S_ISDIR(info.st_mode)
+                or info.st_dev != root_device or info.st_uid != 0 or info.st_mode & 0o022):
+            return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent_fd = os.open(parent, flags)
+    try:
+        for name in ("machines", "portables"):
+            try:
+                os.mkdir(name, 0o700, dir_fd=parent_fd)
+            except FileExistsError:
+                continue
+            fd = os.open(name, flags, dir_fd=parent_fd)
+            try:
+                os.fchown(fd, 0, 0)
+                os.fchmod(fd, 0o700)
+            finally:
+                os.close(fd)
+    finally:
+        os.close(parent_fd)
+
+
 def install_sandbox(root, command):
     keyring, conf, *archives = command
     # Boot preparation can create hook directories before the first Arch
@@ -574,6 +609,8 @@ def install_sandbox(root, command):
         directory.mkdir(mode=mode, exist_ok=True)
         if blank or relative == "tmp":
             directory.chmod(mode)
+    if blank and keyring == "official-keyring":
+        prepare_btrfs_system_dirs(root)
     for name, fstype, options in (
         ("proc", "proc", "nosuid,nodev,noexec"),
         ("sys", "sysfs", "ro,nosuid,nodev,noexec"),
