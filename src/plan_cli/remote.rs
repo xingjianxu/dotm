@@ -76,6 +76,7 @@ pub(super) fn run(
     let mut report = Report {
         schema_version: 1,
         command,
+        install_id: None,
         hosts: Vec::with_capacity(options.hosts.len()),
         incomplete_reasons: &[],
         errors: &[],

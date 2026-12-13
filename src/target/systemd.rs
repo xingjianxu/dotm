@@ -51,6 +51,8 @@ pub struct Unit {
     pub manager_online: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub running_status: Option<ActionStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enablement_status: Option<&'static str>,
     #[serde(skip)]
     pub(crate) manager: Manager,
     #[serde(skip)]
@@ -107,8 +109,31 @@ impl Unit {
         }
     }
 
+    fn check_install_conflicts(&self, units: &[Self]) -> io::Result<()> {
+        if !self.enabled.as_ref().is_some_and(|setting| setting.after) {
+            return Ok(());
+        }
+        for other in &self.start_guard.services {
+            let planned = units
+                .iter()
+                .find(|unit| unit.account == self.account && unit.name == *other)
+                .and_then(|unit| unit.enabled.as_ref());
+            if match planned {
+                Some(setting) => setting.after,
+                None => self.manager.enabled(other)?,
+            } {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("refusing to enable alongside enabled unit {other}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn change_enablement(
         &mut self,
+        installing: bool,
         prepare: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         let Some(setting) = &mut self.enabled else {
@@ -117,10 +142,11 @@ impl Unit {
         let enabled = self.manager.enabled(&self.name)?;
         setting.before = Some(enabled);
         if enabled == setting.after {
+            self.enablement_status = installing.then_some("on_boot");
             return Ok(());
         }
         let desired = setting.after;
-        if desired {
+        if desired && !installing {
             self.check_start_conflicts()?;
         }
         prepare()?;
@@ -137,6 +163,7 @@ impl Unit {
                 "systemctl did not attain requested enablement",
             ));
         }
+        self.enablement_status = installing.then_some("on_boot");
         Ok(())
     }
 
@@ -191,7 +218,7 @@ pub(super) fn plan(
     pending: &[PendingAction],
     report: &mut Plan,
 ) {
-    let mut managers = BTreeMap::from([(None, Manager::system())]);
+    let mut managers = BTreeMap::from([(None, Manager::system_for_mode(report.installing))]);
     managers.extend(
         units
             .iter()
@@ -235,7 +262,7 @@ pub(super) fn plan(
     }) || report.delete_candidates.iter().any(|item| {
         item.path == system_environment && !report.inert_environment_files.contains(&item.path)
     });
-    if refresh_user_environment {
+    if refresh_user_environment && !report.installing {
         // User instances with no per-user declarations also consume the
         // system environment.d layer.
         if let Ok(entries) = std::fs::read_dir("/run/user") {
@@ -249,7 +276,8 @@ pub(super) fn plan(
                 };
                 if let std::collections::btree_map::Entry::Vacant(slot) = managers.entry(Some(uid))
                     && let Ok(Some(account)) = User::from_uid(Uid::from_raw(uid))
-                    && let Ok(Some(manager)) = Manager::account(&account.name)
+                    && let Ok(Some(manager)) =
+                        Manager::account_for_mode(&account.name, report.installing)
                 {
                     slot.insert(manager);
                 }
@@ -260,12 +288,24 @@ pub(super) fn plan(
         if let Ok(Some(user)) = TargetUser::lookup(name) {
             managers
                 .entry(Some(user.uid))
-                .or_insert_with(|| Manager::for_user(user));
+                .or_insert_with(|| Manager::user_for_mode(user, report.installing));
         }
     }
     for ((_, name), (manager, declarations)) in units {
         if let Some(unit) = observe(name, manager, &declarations, report) {
             report.systemd_units.push(unit);
+        }
+    }
+    if report.installing {
+        for unit in &report.systemd_units {
+            if let Err(error) = unit.check_install_conflicts(&report.systemd_units) {
+                let issue = unit.issue("refuse_if_active", &error);
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    report.errors.push(issue);
+                } else {
+                    report.incomplete_reasons.push(issue);
+                }
+            }
         }
     }
     let mut reloads = BTreeMap::new();
@@ -286,15 +326,33 @@ pub(super) fn plan(
                 .diff
                 .iter()
                 .any(|diff| matches!(diff.attribute, "type" | "content" | "to"));
-            watch(&mut reloads, &mut managers, path, changed);
-            watch_tmpfiles(&mut tmpfiles, &mut managers, path, changed);
+            watch(
+                &mut reloads,
+                &mut managers,
+                path,
+                changed,
+                report.installing,
+            );
+            watch_tmpfiles(
+                &mut tmpfiles,
+                &mut managers,
+                path,
+                changed,
+                report.installing,
+            );
         }
     }
     for candidate in &report.delete_candidates {
         if report.inert_environment_files.contains(&candidate.path) {
             continue;
         }
-        watch(&mut reloads, &mut managers, &candidate.path, false);
+        watch(
+            &mut reloads,
+            &mut managers,
+            &candidate.path,
+            false,
+            report.installing,
+        );
     }
     for unit in &report.systemd_units {
         if let Some(setting) = &unit.enabled {
@@ -360,8 +418,36 @@ pub(super) fn plan(
         }
         action.add_trigger(&entry.path, entry.status);
     }
-    report.actions.extend(reloads.into_values());
-    report.actions.extend(tmpfiles.into_values());
+    for mut action in reloads.into_values().chain(tmpfiles.into_values()) {
+        if report.installing {
+            // Include even unchanged files on retry so the report retains the same sources.
+            action.paths.clone_from(&action.watch);
+            action.status = Some(ActionStatus::SkippedInstall);
+            action.sources = report
+                .resources
+                .iter()
+                .filter(|resource| action.watch.contains(&resource.desired.path))
+                .flat_map(|resource| resource.desired.sources.values().flatten().cloned())
+                .chain(
+                    report
+                        .systemd_units
+                        .iter()
+                        .filter(|unit| {
+                            action.account == unit.account
+                                && action
+                                    .watch
+                                    .contains(&unit.manager.unit_dir().join(&unit.name))
+                        })
+                        .flat_map(|unit| {
+                            unit.enabled
+                                .iter()
+                                .flat_map(|setting| setting.sources.iter().cloned())
+                        }),
+                )
+                .collect();
+        }
+        report.actions.push(action);
+    }
 }
 
 pub(super) fn tmpfiles_path(
@@ -389,14 +475,16 @@ pub(super) fn tmpfiles_path(
         return None;
     }
     let manager = match declaration.attributes.get("scope").and_then(Value::as_str) {
-        Some("system") if declaration.target_user.is_none() => Manager::system(),
+        Some("system") if declaration.target_user.is_none() => {
+            Manager::system_for_mode(report.installing)
+        }
         Some("user") if declaration.target_user.is_some() => {
             let user = resolve::resolve_user(
                 declaration,
                 &Path::new("~/.config/user-tmpfiles.d").join(name),
                 report,
             )??;
-            Manager::for_user(user)
+            Manager::user_for_mode(user, report.installing)
         }
         _ => {
             invalid(
@@ -494,14 +582,16 @@ pub(super) fn unit_file_path(
         return None;
     }
     let manager = match scope {
-        Some("system") if declaration.target_user.is_none() => Manager::system(),
+        Some("system") if declaration.target_user.is_none() => {
+            Manager::system_for_mode(report.installing)
+        }
         Some("user") if declaration.target_user.is_some() => {
             let user = resolve::resolve_user(
                 declaration,
                 &Path::new("~/.config/systemd/user").join(&relative),
                 report,
             )??;
-            Manager::for_user(user)
+            Manager::user_for_mode(user, report.installing)
         }
         _ => {
             invalid(
@@ -641,13 +731,13 @@ pub(super) fn collect_units<'a>(
             continue;
         }
         let manager = match scope {
-            Some("system") => Some(Manager::system()),
+            Some("system") => Some(Manager::system_for_mode(report.installing)),
             Some("user")
                 if account.is_some_and(|name| !name.is_empty() && !name.contains('\0')) =>
             {
                 let account = account.expect("user unit has an account");
                 if !users.contains_key(account) {
-                    match Manager::account(account) {
+                    match Manager::account_for_mode(account, report.installing) {
                         Ok(found) => {
                             users.insert(account, found);
                         }
@@ -771,10 +861,13 @@ fn observe(
         running,
         manager_online: None,
         running_status: None,
+        enablement_status: None,
         manager,
         start_guard,
     };
-    if let Err(error) = unit.check_start_conflicts() {
+    if !report.installing
+        && let Err(error) = unit.check_start_conflicts()
+    {
         let issue = unit.issue("refuse_if_active", &error);
         if error.kind() == io::ErrorKind::AlreadyExists {
             report.errors.push(issue);
@@ -791,7 +884,9 @@ fn observe(
             ),
         }
     }
-    if let Some(setting) = &mut unit.running {
+    if report.installing {
+        unit.running_status = unit.running.as_ref().map(|_| ActionStatus::SkippedInstall);
+    } else if let Some(setting) = &mut unit.running {
         match unit.manager.online().and_then(|online| {
             unit.manager_online = Some(online);
             if online {
@@ -833,6 +928,7 @@ fn reload<'a>(reloads: &'a mut BTreeMap<Option<u32>, Action>, manager: &Manager)
             command: vec![],
             user: manager.user.clone(),
             systemd_builtin: Some(BuiltinAction::DaemonReload(manager.clone())),
+            run_on_install: false,
         })
 }
 
@@ -859,10 +955,15 @@ fn tmpfiles_create<'a>(
             command: vec![],
             user: manager.user.clone(),
             systemd_builtin: Some(BuiltinAction::TmpfilesCreate(manager.clone())),
+            run_on_install: false,
         })
 }
 
-fn discover_user_manager(managers: &mut BTreeMap<Option<u32>, Manager>, path: &Path) {
+fn discover_user_manager(
+    managers: &mut BTreeMap<Option<u32>, Manager>,
+    path: &Path,
+    installing: bool,
+) {
     let home_owner = path
         .ancestors()
         .find(|part| part.file_name().is_some_and(|name| name == ".config"))
@@ -878,7 +979,7 @@ fn discover_user_manager(managers: &mut BTreeMap<Option<u32>, Manager>, path: &P
     if let Some(uid) = home_owner.or_else(file_owner)
         && let std::collections::btree_map::Entry::Vacant(slot) = managers.entry(Some(uid))
         && let Ok(Some(user)) = User::from_uid(Uid::from_raw(uid))
-        && let Ok(Some(manager)) = Manager::account(&user.name)
+        && let Ok(Some(manager)) = Manager::account_for_mode(&user.name, installing)
     {
         slot.insert(manager);
     }
@@ -889,12 +990,13 @@ fn watch(
     managers: &mut BTreeMap<Option<u32>, Manager>,
     path: &Path,
     changed: bool,
+    installing: bool,
 ) {
     if path != Path::new(environment::SYSTEM_ENVIRONMENT)
         && could_be_user_path(path)
         && !managers.values().any(|manager| affects(manager, path))
     {
-        discover_user_manager(managers, path);
+        discover_user_manager(managers, path, installing);
     }
     for manager in managers.values().filter(|manager| affects(manager, path)) {
         let action = reload(reloads, manager);
@@ -910,13 +1012,14 @@ fn watch_tmpfiles(
     managers: &mut BTreeMap<Option<u32>, Manager>,
     path: &Path,
     changed: bool,
+    installing: bool,
 ) {
     if could_be_user_path(path)
         && !managers
             .values()
             .any(|manager| affects_tmpfiles(manager, path))
     {
-        discover_user_manager(managers, path);
+        discover_user_manager(managers, path, installing);
     }
     for manager in managers
         .values()

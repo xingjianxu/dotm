@@ -26,7 +26,7 @@
 | `url` | 指向固定 Release 标签及固定包文件名的 GitHub HTTPS 下载地址。 |
 | `sha256` | Arch 包原始字节的 SHA-256，小写十六进制。 |
 | `arch` | 当前为 `x86_64`。 |
-| `capabilities` | 二进制宣告的能力集合。当前包宣告 `bundle-v1` 与 `bundle-v2`，对应配置包读写能力。安装专用入口交付时再加入对应能力。 |
+| `capabilities` | 二进制宣告的能力集合。`bundle-v1` 与 `bundle-v2` 对应配置包读写能力，`install-apply-v1` 对应 chroot 安装接收入口及动作策略，`workspace-age-key` 对应工作区 age 密钥和加密配置包。 |
 
 发布签名由 GitHub Actions 短期身份与 Sigstore 生成，独立于工作区的 age 密钥。验证器固定发行仓库 `xingjianxu/dotm`、不可变仓库 ID `1488475180`、GitHub 托管运行器、`refs/heads/master` 上的 `.github/workflows/install-release.yml` 签名身份，以及清单规定的来源引用和提交。包字节由已认证清单中的摘要绑定。
 

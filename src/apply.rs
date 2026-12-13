@@ -12,6 +12,8 @@ use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan};
 mod accounts;
 mod actions;
 mod files;
+pub(crate) mod installation;
+pub use installation::InstallContext;
 mod login_shells;
 
 pub struct PreparedApply<'a> {
@@ -22,6 +24,7 @@ pub struct PreparedApply<'a> {
     key: target::sensitive::TargetKey,
     lock: Option<ApplyLock>,
     action_executable: Option<PathBuf>,
+    install_id: Option<&'a str>,
 }
 
 #[derive(Debug)]
@@ -69,6 +72,7 @@ pub fn prepare_with_decisions<'a>(
         machine_path,
         decisions,
         target::sensitive::TargetKey::default(),
+        None,
     )
 }
 
@@ -85,6 +89,31 @@ pub(crate) fn prepare_with_identity<'a>(
         machine_path,
         None,
         target::sensitive::TargetKey::from_path(path),
+        None,
+    )
+}
+
+pub fn prepare_install<'a>(
+    _context: &InstallContext,
+    bundle: &'a VerifiedBundle,
+    state: &'a StatePaths,
+    machine_path: &Path,
+    install_id: &'a str,
+) -> Result<PreparedApply<'a>, PreflightError> {
+    if !crate::transport::valid_install_id(install_id) {
+        return Err(PreflightError {
+            code: 4,
+            issue: Issue::message("invalid install_id"),
+            permission_denied: false,
+        });
+    }
+    prepare_with_key(
+        bundle,
+        state,
+        machine_path,
+        None,
+        target::sensitive::TargetKey::default(),
+        Some(install_id),
     )
 }
 
@@ -94,6 +123,7 @@ fn prepare_with_key<'a>(
     machine_path: &Path,
     decisions: Option<&Decisions>,
     key: target::sensitive::TargetKey,
+    install_id: Option<&'a str>,
 ) -> Result<PreparedApply<'a>, PreflightError> {
     if decisions.is_some_and(|decisions| decisions.bundle_sha256() != bundle.sha256()) {
         return Err(PreflightError {
@@ -116,6 +146,14 @@ fn prepare_with_key<'a>(
             });
         }
     };
+    if install_id.is_some() && lock.is_none() {
+        return Err(PreflightError {
+            code: 3,
+            issue: lock_issue.expect("a failed lock reports an issue"),
+            permission_denied: true,
+        });
+    }
+    let installing = install_id.is_some();
     let machine = config::load_machine(machine_path).map_err(config_error)?;
     let binding = match &lock {
         Some(lock) => state.read_apply_binding(lock),
@@ -128,6 +166,18 @@ fn prepare_with_key<'a>(
         binding.as_deref(),
     )
     .map_err(config_error)?;
+    if let Some(id) = install_id
+        && state
+            .read_install_bundle(id)
+            .map_err(|error| config_error(config::Error::State(error)))?
+            .is_some_and(|digest| digest != bundle.sha256())
+    {
+        return Err(PreflightError {
+            code: 4,
+            issue: Issue::message("install_id belongs to a different bundle"),
+            permission_denied: false,
+        });
+    }
     let mut managed = match &lock {
         Some(lock) => state.read_apply_managed_snapshot(lock),
         None => state.read_managed_snapshot(),
@@ -137,6 +187,15 @@ fn prepare_with_key<'a>(
             .as_ref()
             .is_ok_and(|snapshot| snapshot.has_deletion_intents)
     {
+        if installing {
+            return Err(PreflightError {
+                code: 4,
+                issue: Issue::message(
+                    "installation cannot continue an outstanding ordinary deletion",
+                ),
+                permission_denied: false,
+            });
+        }
         let recovery_error = |error: io::Error| {
             let permission_denied = error.kind() == io::ErrorKind::PermissionDenied;
             PreflightError {
@@ -152,8 +211,13 @@ fn prepare_with_key<'a>(
         managed = state.read_managed_snapshot();
     }
     let managed_known = managed.is_ok();
-    let mut plan = target::plan_with_snapshot_and_key(bundle, managed.as_ref().ok(), &key);
-    target::packages::plan(bundle, &machine, &mut plan, true);
+    let mut plan =
+        target::plan_with_snapshot_and_key(bundle, managed.as_ref().ok(), &key, installing);
+    if installing {
+        target::packages::plan_install(bundle, &mut plan);
+    } else {
+        target::packages::plan(bundle, &machine, &mut plan, true);
+    }
     if plan.packages.is_empty() {
         target::accounts::validate_groups(&mut plan);
         target::login_shells::validate_paths(&mut plan);
@@ -218,6 +282,7 @@ fn prepare_with_key<'a>(
         key,
         lock,
         action_executable: None,
+        install_id,
     })
 }
 
@@ -297,9 +362,12 @@ impl PreparedApply<'_> {
         backups: &mut BTreeMap<PathBuf, PathBuf>,
         withdrawals: &mut BTreeMap<PathBuf, Resolution>,
     ) -> Result<(), Issue> {
-        for unit in &self.plan.systemd_units {
-            unit.check_start_conflicts()
-                .map_err(|error| unit.issue("refuse_if_active", error))?;
+        let installing = self.install_id.is_some();
+        if !installing {
+            for unit in &self.plan.systemd_units {
+                unit.check_start_conflicts()
+                    .map_err(|error| unit.issue("refuse_if_active", error))?;
+            }
         }
         let state_error = |error: crate::state::ReadBindingError| Issue::message(error.to_string());
         let mut store = ApplyStore::open(
@@ -309,9 +377,13 @@ impl PreparedApply<'_> {
                 .expect("write preflight held the host lock"),
         )
         .map_err(state_error)?;
-        let run = store.start(self.bundle).map_err(state_error)?;
-        target::packages::install(&self.plan.packages)
-            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        let run = store
+            .start(self.bundle, self.install_id)
+            .map_err(state_error)?;
+        if !installing {
+            target::packages::install(&self.plan.packages)
+                .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        }
         target::accounts::validate_groups(&mut self.plan);
         if let Some(issue) = self
             .plan
@@ -365,8 +437,12 @@ impl PreparedApply<'_> {
                 .state
                 .read_managed_snapshot()
                 .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
-            let mut refreshed =
-                target::plan_with_snapshot_and_key(self.bundle, Some(&managed), &self.key);
+            let mut refreshed = target::plan_with_snapshot_and_key(
+                self.bundle,
+                Some(&managed),
+                &self.key,
+                installing,
+            );
             if let Some(issue) = refreshed
                 .errors
                 .pop()
@@ -428,7 +504,7 @@ impl PreparedApply<'_> {
                 .user
                 .as_ref()
                 .expect("account resolved before changing linger");
-            let result = accounts::set_linger(user, linger);
+            let result = accounts::set_linger(user, linger, installing);
             linger.result = Some(if result.is_ok() {
                 AccountResult::Completed
             } else {
@@ -439,10 +515,12 @@ impl PreparedApply<'_> {
             result.map_err(|issue| record_failure(&mut store, run, None, issue))?;
             recorded.map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
         }
-        store
-            .recover_action_writes(&self.plan.actions)
-            .and_then(|()| store.register_actions(run, &self.plan.actions))
-            .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+        if !installing {
+            store
+                .recover_action_writes(&self.plan.actions)
+                .and_then(|()| store.register_actions(run, &self.plan.actions))
+                .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+        }
         self.apply_resources(&mut store, run, results, backups, false)?;
         for path in &self.plan.pam_retired {
             store
@@ -491,33 +569,50 @@ impl PreparedApply<'_> {
         for unit in &mut self.plan.systemd_units {
             let path = unit.manager.unit_dir().join(&unit.name);
             let account = unit.account.clone().unwrap_or_default();
-            unit.change_enablement(|| {
+            unit.change_enablement(installing, || {
+                if installing {
+                    return Ok(());
+                }
                 store
                     .queue_reload(&account, &path)
                     .map_err(io::Error::other)
             })
             .map_err(|error| record_failure(&mut store, run, None, unit.issue("enabled", error)))?;
         }
-        actions::run(&mut self.plan.actions, &mut store, run, true, None)
-            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
-        self.apply_resources(&mut store, run, results, backups, true)?;
-        for unit in &mut self.plan.systemd_units {
-            unit.change_running().map_err(|error| {
-                record_failure(&mut store, run, None, unit.issue("running", error))
-            })?;
+        if !installing {
+            actions::run(&mut self.plan.actions, &mut store, run, true, None)
+                .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         }
-        actions::run(
-            &mut self.plan.actions,
-            &mut store,
-            run,
-            false,
-            self.action_executable.as_deref(),
-        )
-        .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        self.apply_resources(&mut store, run, results, backups, true)?;
+        if !installing {
+            for unit in &mut self.plan.systemd_units {
+                unit.change_running().map_err(|error| {
+                    record_failure(&mut store, run, None, unit.issue("running", error))
+                })?;
+            }
+            actions::run(
+                &mut self.plan.actions,
+                &mut store,
+                run,
+                false,
+                self.action_executable.as_deref(),
+            )
+            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        }
         login_shells::apply(&mut self.plan, &mut store)
             .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        if let Some(id) = self.install_id {
+            actions::run_install(
+                &mut self.plan.actions,
+                &mut store,
+                run,
+                id,
+                self.action_executable.as_deref(),
+            )
+            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        }
         store
-            .record_success(run)
+            .record_success(run, self.plan.packages.preinstalled_groups.as_ref())
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))
     }
 
@@ -596,6 +691,7 @@ impl PreparedApply<'_> {
                 &declared,
                 pam_edit,
                 expected_environment,
+                self.plan.installing,
                 |path| {
                     backups.insert(resource.desired.path.clone(), path);
                 },
@@ -614,7 +710,7 @@ impl PreparedApply<'_> {
                         .plan
                         .actions
                         .iter()
-                        .filter(|action| action.watch.contains(path))
+                        .filter(|action| !self.plan.installing && action.watch.contains(path))
                     {
                         actions::check_privilege(action)?;
                         action_write = true;

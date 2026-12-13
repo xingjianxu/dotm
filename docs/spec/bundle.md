@@ -92,6 +92,8 @@ ssh -T lab sudo -n -- /usr/bin/dotm apply --bundle - --json
 
 交互式 SSH 应用通过固定的 `/usr/bin/dotm apply --bundle - --json` 命令发送版本 4，以只读方式取得候选。显式提权时预检和正式应用使用同样的 sudo 授权。版本 4 控制帧的 `delete_decisions` 必须为空，完整验包及输入结束后返回一份 `plan` JSON 报告。接收端发回预检结果后退出，发起端在另一次调用中发送同包的正式应用帧。正式执行仍使用版本 1 或 2。旧接收端在读包前拒绝版本 4，发起端停止本次交互式应用。
 
+安装器在目标 chroot 内执行 `dotm __install-apply --bundle - --json`。版本 1 控制帧额外携带 `install_id`，值为 32 位小写十六进制字符串，`delete_decisions` 为空。安装入口先验证隔离上下文，再校验整个配置包。普通接收入口拒绝携带 `install_id` 的帧。带安装动作的包使用格式 2，动作声明的 `attributes.on_install` 为 `"run"`，并在 `required_capabilities` 中声明 `action_on_install`。默认跳过策略与显式 `on_install: :skip` 均可省略该字段。
+
 <a id="batch"></a>
 
 ### 多机并发与交互删除采集

@@ -18,6 +18,8 @@ pub enum ActionStatus {
     Unknown,
     Succeeded,
     SkippedOffline,
+    SkippedInstall,
+    AlreadySucceeded,
 }
 
 impl ActionStatus {
@@ -28,6 +30,8 @@ impl ActionStatus {
             Self::Unknown => "unknown",
             Self::Succeeded => "succeeded",
             Self::SkippedOffline => "skipped_offline",
+            Self::SkippedInstall => "skipped_install",
+            Self::AlreadySucceeded => "already_succeeded",
         }
     }
 }
@@ -48,6 +52,8 @@ pub struct Action {
     pub(crate) user: Option<TargetUser>,
     #[serde(skip)]
     pub(crate) systemd_builtin: Option<super::systemd::BuiltinAction>,
+    #[serde(skip)]
+    pub(crate) run_on_install: bool,
 }
 
 pub(crate) struct PendingAction {
@@ -93,6 +99,7 @@ struct Definition {
     watch: Vec<String>,
     command: Vec<String>,
     timeout: u64,
+    run_on_install: bool,
     source: Source,
 }
 
@@ -130,7 +137,7 @@ pub(super) fn plan(bundle: &VerifiedBundle, pending: &[PendingAction], report: &
             Err(source) => invalid(
                 report,
                 source,
-                format!("invalid watch, command or timeout for action {name:?}"),
+                format!("invalid watch, command, timeout or on_install for action {name:?}"),
             ),
         }
     }
@@ -186,6 +193,15 @@ pub(super) fn plan(bundle: &VerifiedBundle, pending: &[PendingAction], report: &
             }
         }
     }
+    if report.installing {
+        for action in &mut actions {
+            action.status = Some(if action.run_on_install {
+                ActionStatus::Pending
+            } else {
+                ActionStatus::SkippedInstall
+            });
+        }
+    }
     report.actions = actions;
 }
 
@@ -203,7 +219,9 @@ fn resolve_action(
     let mut alternate_watches = Vec::new();
     let mut conflict = false;
     for definition in definitions {
-        conflict |= definition.command != first.command || definition.timeout != first.timeout;
+        conflict |= definition.command != first.command
+            || definition.timeout != first.timeout
+            || definition.run_on_install != first.run_on_install;
         alternate_watches.push(definition.watch);
         sources.push(definition.source);
     }
@@ -288,6 +306,7 @@ fn resolve_action(
         command: first.command,
         user,
         systemd_builtin: None,
+        run_on_install: first.run_on_install,
     })
 }
 
@@ -307,7 +326,7 @@ fn parse(
     let fields = || {
         if attributes
             .keys()
-            .any(|key| !matches!(key.as_str(), "watch" | "command" | "timeout"))
+            .any(|key| !matches!(key.as_str(), "watch" | "command" | "timeout" | "on_install"))
         {
             return None;
         }
@@ -319,6 +338,14 @@ fn parse(
                 .filter(|&seconds| seconds > 0 && seconds <= i64::MAX as u64)?,
             None => 120,
         };
+        let run_on_install = match attributes.get("on_install") {
+            None => false,
+            Some(value) => match value.as_str()? {
+                "run" => true,
+                "skip" => false,
+                _ => return None,
+            },
+        };
         let valid_watch = |path: &String| {
             (path.starts_with('/') || user_scope && path.starts_with("~/"))
                 && Path::new(path)
@@ -329,13 +356,14 @@ fn parse(
                     .any(|part| part == Component::ParentDir)
         };
         (!watch.is_empty() && watch.iter().all(valid_watch) && !command.first()?.is_empty())
-            .then_some((watch, command, timeout))
+            .then_some((watch, command, timeout, run_on_install))
     };
     match fields() {
-        Some((watch, command, timeout)) => Ok(Definition {
+        Some((watch, command, timeout, run_on_install)) => Ok(Definition {
             watch,
             command,
             timeout,
+            run_on_install,
             source,
         }),
         None => Err(source),

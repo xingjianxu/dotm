@@ -86,6 +86,9 @@ fn run() -> io::Result<u8> {
         state.initialize_database(&lock).map_err(io::Error::other)?;
         return Ok(0);
     }
+    if command == "__install-apply" {
+        return plan_cli::install(options);
+    }
     if command == "plan" || command == "apply" {
         return plan_cli::run(options, command == "apply");
     }

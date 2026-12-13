@@ -683,6 +683,13 @@ pub fn exec(program: &std::ffi::OsStr, args: &[OsString], action: bool) -> io::E
             command.env("PATH", env::join_paths(paths).map_err(io::Error::other)?);
         }
         if action {
+            if env::var_os("DOTM_INSTALL_MODE").as_deref() == Some("1".as_ref()) {
+                crate::apply::installation::command_environment(&mut command);
+            } else {
+                command
+                    .env_remove("DOTM_INSTALL_MODE")
+                    .env_remove("DOTM_INSTALL_RUST_DIST_DIR");
+            }
             command
                 .env("HOME", &account.dir)
                 .env("USER", &account.name)

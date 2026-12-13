@@ -17,33 +17,53 @@ use crate::target::TargetUser;
 pub struct Manager {
     pub user: Option<TargetUser>,
     config_home: PathBuf,
+    installing: bool,
 }
 
 impl Manager {
     pub fn system() -> Self {
+        Self::system_for_mode(false)
+    }
+
+    pub(crate) fn system_for_mode(installing: bool) -> Self {
         Self {
             user: None,
             config_home: PathBuf::from("/etc"),
+            installing,
         }
     }
 
     pub fn for_user(user: TargetUser) -> Self {
-        let config_home =
-            manager_config_home(user.uid).unwrap_or_else(|| user.home.join(".config"));
+        Self::user_for_mode(user, false)
+    }
+
+    pub(crate) fn user_for_mode(user: TargetUser, installing: bool) -> Self {
+        let config_home = (!installing)
+            .then(|| manager_config_home(user.uid))
+            .flatten()
+            .unwrap_or_else(|| user.home.join(".config"));
         Self {
             user: Some(user),
             config_home,
+            installing,
         }
     }
 
     pub fn account(name: &str) -> io::Result<Option<Self>> {
+        Self::account_for_mode(name, false)
+    }
+
+    pub(crate) fn account_for_mode(name: &str, installing: bool) -> io::Result<Option<Self>> {
         Ok(User::from_name(name)?.map(|user| {
-            Self::for_user(TargetUser {
-                name: user.name,
-                home: user.dir,
-                uid: user.uid.as_raw(),
-                gid: user.gid.as_raw(),
-            })
+            Self::user_for_mode(
+                TargetUser {
+                    name: user.name,
+                    home: user.dir,
+                    uid: user.uid.as_raw(),
+                    gid: user.gid.as_raw(),
+                },
+                installing,
+            )
         }))
     }
 
@@ -118,6 +138,9 @@ impl Manager {
     }
 
     pub fn online(&self) -> io::Result<bool> {
+        if self.installing {
+            return Ok(false);
+        }
         if self.user.is_none() {
             return Ok(true);
         }
@@ -136,6 +159,11 @@ impl Manager {
     }
 
     pub fn command(&self, offline: bool) -> io::Result<Command> {
+        if self.installing && !offline {
+            return Err(io::Error::other(
+                "runtime systemd access is unavailable during installation",
+            ));
+        }
         let mut command = systemctl();
         if let Some(user) = &self.user {
             let uid = Uid::from_raw(user.uid);
@@ -167,6 +195,9 @@ impl Manager {
                 .env("XDG_CONFIG_HOME", &self.config_home)
                 .env("XDG_RUNTIME_DIR", format!("/run/user/{}", user.uid));
         }
+        if self.installing {
+            command.env("SYSTEMD_OFFLINE", "1");
+        }
         if offline {
             command.arg("--root=/");
         }
@@ -186,6 +217,11 @@ impl Manager {
     }
 
     pub fn apply_tmpfiles(&self, paths: &BTreeSet<PathBuf>) -> io::Result<()> {
+        if self.installing {
+            return Err(io::Error::other(
+                "immediate tmpfiles creation is unavailable during installation",
+            ));
+        }
         let existing: Vec<_> = paths.iter().filter(|path| path.is_file()).collect();
         if existing.is_empty() {
             return Ok(());

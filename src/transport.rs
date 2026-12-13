@@ -26,6 +26,8 @@ struct Header<'a, T> {
     expect_sha256: std::borrow::Cow<'a, str>,
     bundle_size: u64,
     delete_decisions: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    install_id: Option<String>,
 }
 
 pub struct Request {
@@ -33,10 +35,27 @@ pub struct Request {
     pub bundle: VerifiedBundle,
     pub frame: Frame,
     pub decisions: Decisions,
+    pub install_id: Option<String>,
 }
 
 pub fn receive(input: impl BufRead, allowed: &[Frame]) -> Result<Request, BundleError> {
-    receive_with_limits(input, allowed, MAX_CONTROL_FRAME_BYTES, MAX_BUNDLE_BYTES)
+    receive_with_limits(
+        input,
+        allowed,
+        MAX_CONTROL_FRAME_BYTES,
+        MAX_BUNDLE_BYTES,
+        false,
+    )
+}
+
+pub fn receive_install(input: impl BufRead) -> Result<Request, BundleError> {
+    receive_with_limits(
+        input,
+        &[Frame::Standard],
+        MAX_CONTROL_FRAME_BYTES,
+        MAX_BUNDLE_BYTES,
+        true,
+    )
 }
 
 fn receive_with_limits(
@@ -44,6 +63,7 @@ fn receive_with_limits(
     allowed: &[Frame],
     max_control_bytes: usize,
     max_bundle_bytes: u64,
+    install: bool,
 ) -> Result<Request, BundleError> {
     let invalid = |message: &str| BundleError::Invalid(format!("stdin: {message}"));
     let mut line = Vec::new();
@@ -68,6 +88,16 @@ fn receive_with_limits(
         .copied()
         .find(|frame| *frame as u32 == header.frame_version)
         .ok_or_else(|| invalid("unsupported frame_version"))?;
+    match &header.install_id {
+        Some(id) if install && valid_install_id(id) && header.delete_decisions.is_empty() => {}
+        _ if install => {
+            return Err(invalid(
+                "installation requires a 32-digit lowercase hexadecimal install_id and no deletion decisions",
+            ));
+        }
+        Some(_) => return Err(invalid("install_id is only accepted by installation mode")),
+        None => {}
+    }
     if header.bundle_size > max_bundle_bytes {
         return Err(invalid("bundle_size exceeds maximum allowed size"));
     }
@@ -102,7 +132,15 @@ fn receive_with_limits(
         bundle,
         frame,
         decisions,
+        install_id: header.install_id,
     })
+}
+
+pub(crate) fn valid_install_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub fn send(output: impl Write, bytes: &[u8], sha256: &str) -> std::io::Result<()> {
@@ -175,6 +213,7 @@ fn send_frame(
             expect_sha256: sha256.into(),
             bundle_size: bytes.len() as u64,
             delete_decisions: decisions,
+            install_id: None,
         },
     )?;
     output.write_all(b"\n")?;
@@ -189,16 +228,16 @@ mod tests {
     fn rejects_overlong_control_frames_with_or_without_newline() {
         for input in [b"abcde\n".as_slice(), b"abcde"] {
             assert!(matches!(
-                receive_with_limits(input, &[Frame::Standard], 4, 8),
+                receive_with_limits(input, &[Frame::Standard], 4, 8, false),
                 Err(BundleError::Invalid(message)) if message.contains("control frame exceeds maximum size")
             ));
         }
         assert!(matches!(
-            receive_with_limits(b"abcd".as_slice(), &[Frame::Standard], 4, 8),
+            receive_with_limits(b"abcd".as_slice(), &[Frame::Standard], 4, 8, false),
             Err(BundleError::Invalid(message)) if message.contains("missing newline")
         ));
         assert!(matches!(
-            receive_with_limits(b"abcd\n".as_slice(), &[Frame::Standard], 4, 8),
+            receive_with_limits(b"abcd\n".as_slice(), &[Frame::Standard], 4, 8, false),
             Err(BundleError::Invalid(message)) if message.starts_with("stdin control frame:")
         ));
     }
@@ -209,7 +248,7 @@ mod tests {
         send(&mut input, b"abc", &bundle::sha256(b"abc")).unwrap();
         let mut input = input.as_slice();
         assert!(matches!(
-            receive_with_limits(&mut input, &[Frame::Standard], 256, 2),
+            receive_with_limits(&mut input, &[Frame::Standard], 256, 2, false),
             Err(BundleError::Invalid(message)) if message.contains("bundle_size exceeds maximum allowed size")
         ));
         assert_eq!(input, b"abc");

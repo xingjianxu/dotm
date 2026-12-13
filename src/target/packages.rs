@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::bundle::VerifiedBundle;
 use crate::config::MachineSettings;
 use crate::packages::{Declarations, valid_name};
+use crate::state::PackageGroups;
 
 use super::{Issue, Plan};
 
@@ -30,6 +31,8 @@ pub struct PackagePlan {
     pub aur_authorization: Option<AurAuthorization>,
     #[serde(skip)]
     group_members: BTreeSet<String>,
+    #[serde(skip)]
+    pub(crate) preinstalled_groups: Option<PackageGroups>,
     #[serde(skip)]
     account: Option<User>,
 }
@@ -62,7 +65,11 @@ pub(crate) fn plan(
     if requests.is_empty() {
         return;
     }
-    report.packages = match missing(&requests) {
+    report.packages = match missing(
+        &requests,
+        report.installed_package_groups.as_ref(),
+        applying,
+    ) {
         Ok(missing) => missing,
         Err(error) => {
             report.incomplete(Issue::message(error.to_string()), false);
@@ -113,33 +120,115 @@ pub(crate) fn plan(
     report.packages.account = Some(account);
 }
 
-fn missing(requests: &Declarations<'_>) -> io::Result<PackagePlan> {
+pub(crate) fn plan_install(bundle: &VerifiedBundle, report: &mut Plan) {
+    let requests = match Declarations::read(&bundle.manifest.declarations) {
+        Ok(requests) => requests,
+        Err(error) => {
+            report.errors.push(Issue::message(error));
+            return;
+        }
+    };
+    match missing_preinstalled(&requests) {
+        Ok(packages) => {
+            report.packages = packages;
+            if !report.packages.is_empty() {
+                report.incomplete(
+                    Issue::message("installation requires preinstalled packages"),
+                    false,
+                );
+            }
+        }
+        Err(error) => report.incomplete(Issue::message(error.to_string()), false),
+    }
+}
+
+fn missing_preinstalled(requests: &Declarations<'_>) -> io::Result<PackagePlan> {
+    let mut groups = PackageGroups::new();
+    if !requests.official.is_empty() {
+        let output = command(PACMAN).arg("-Qg").output()?;
+        if !output.status.success() {
+            return Err(failed("read installed pacman package groups", &output));
+        }
+        groups = parse_groups(&output.stdout)?;
+        groups.retain(|name, _| requests.official.contains_key(name.as_str()));
+    }
+    let mut packages = missing_with_groups(requests, &groups)?;
+    packages.preinstalled_groups = Some(groups);
+    Ok(packages)
+}
+
+fn parse_groups(bytes: &[u8]) -> io::Result<PackageGroups> {
+    let mut groups = PackageGroups::new();
+    for row in std::str::from_utf8(bytes)
+        .map_err(io::Error::other)?
+        .lines()
+    {
+        let (group, member) = row
+            .split_once(' ')
+            .ok_or_else(|| io::Error::other("invalid pacman group list"))?;
+        if !valid_name(group) || !valid_name(member) {
+            return Err(io::Error::other("invalid name in pacman group list"));
+        }
+        groups
+            .entry(group.to_owned())
+            .or_default()
+            .push(member.to_owned());
+    }
+    Ok(groups)
+}
+
+fn missing(
+    requests: &Declarations<'_>,
+    installed_groups: Option<&PackageGroups>,
+    applying: bool,
+) -> io::Result<PackagePlan> {
+    if requests.official.is_empty() {
+        return missing_with_groups(requests, &PackageGroups::new());
+    }
+    let output = command(PACMAN).arg("-Sgg").output()?;
+    if output.status.success() {
+        return missing_with_groups(requests, &parse_groups(&output.stdout)?);
+    }
+    // A freshly installed root can start with no sync databases. Only use
+    // evidence captured for this bundle by a completed installation.
+    if let Some(groups) = installed_groups
+        && missing_sync_database(&output)
+    {
+        let packages = missing_with_groups(requests, groups)?;
+        if !applying || packages.is_empty() {
+            return Ok(packages);
+        }
+    }
+    Err(failed("read pacman package groups", &output))
+}
+
+fn missing_sync_database(output: &Output) -> bool {
+    if output.status.code() != Some(1) || !output.stdout.is_empty() {
+        return false;
+    }
+    let Ok(stderr) = std::str::from_utf8(&output.stderr) else {
+        return false;
+    };
+    let mut lines = stderr.lines().peekable();
+    lines.peek().is_some()
+        && lines.all(|line| {
+            line.strip_prefix("warning: database file for '")
+                .and_then(|line| line.strip_suffix("' does not exist (use '-Sy' to download)"))
+                .is_some_and(valid_name)
+        })
+}
+
+fn missing_with_groups(
+    requests: &Declarations<'_>,
+    groups: &PackageGroups,
+) -> io::Result<PackagePlan> {
     let mut official = BTreeSet::new();
     let mut group_members = BTreeSet::new();
-    if !requests.official.is_empty() {
-        let output = command(PACMAN).arg("-Sgg").output()?;
-        if !output.status.success() {
-            return Err(failed("read pacman package groups", &output));
-        }
-        let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        let listing = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
-        for row in listing.lines() {
-            let (group, member) = row
-                .split_once(' ')
-                .ok_or_else(|| io::Error::other("invalid pacman group list"))?;
-            if !valid_name(group) || !valid_name(member) {
-                return Err(io::Error::other("invalid name in pacman group list"));
-            }
-            groups.entry(group).or_default().push(member);
-        }
-        for &name in requests.official.keys() {
-            match groups.get(name) {
-                Some(members) => {
-                    group_members.extend(members.iter().map(|name| (*name).to_owned()))
-                }
-                None => {
-                    official.insert(name.to_owned());
-                }
+    for &name in requests.official.keys() {
+        match groups.get(name) {
+            Some(members) => group_members.extend(members.iter().cloned()),
+            None => {
+                official.insert(name.to_owned());
             }
         }
     }

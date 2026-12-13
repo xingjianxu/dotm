@@ -80,7 +80,7 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 | 账号 | [`account(name, ...)`](#account) | 主机全局 | 创建或复用本地账号，校正组、家目录、密码状态及 linger |
 | 账号 | `login_shell(path, on_withdrawal:)` | `:user` | 设置目标账号的登录 shell，可选撤回路径 |
 | systemd | `systemd(scope:) { ... }` / `systemd.*` | `:system` / `:user` | 管理 `service`、`timer`、`mount`、`automount`、`tmpfiles`、`dropin`、`enable`、`disable`、`env` |
-| 动作 | `action(name, watch:, command:, timeout: 120, scope:)` | `:system` / `:user` | 监听文件内容变化或确认撤回后执行命令 |
+| 动作 | `action(name, watch:, command:, timeout: 120, scope:, on_install:)` | `:system` / `:user` | 监听文件内容变化或确认撤回后执行命令 |
 | 环境 | `env(name, value, scope:, prepend:, append:)` | `:system` / `:user` | 声明系统/用户环境变量与 `PATH` 规则 |
 | 环境 | `login_env(*services)` | 仅主机顶层 | 接入 Arch 白名单 PAM 登录会话环境 |
 | 敏感 | `secret(name, format: :raw)` | 全仓库名称 | 引用加密敏感项，按指定格式填入 |
@@ -635,7 +635,7 @@ end
 ### `action`
 
 ```ruby
-action(name, watch:, command:, timeout: 120, scope: nil)
+action(name, watch:, command:, timeout: 120, scope: nil, on_install: :skip)
 ```
 
 声明“当受管文件内容变化或确认撤回删除时自动执行的命令”：
@@ -644,6 +644,7 @@ action(name, watch:, command:, timeout: 120, scope: nil)
 - `command:`：非空字符串数组（不经 shell 展开；如需 shell 特性，使用 `["sh", "-c", "..."]`）。
 - `scope:`：可选 `:system` 或 `:user`，省略时随当前 `target_user` 决定。`:system` 以 `root` 在 `/` 运行，`:user` 以该用户在真实家目录运行并注入受管环境变量。
 - `timeout:`：单次超时秒数，默认 `120`。同一 `apply` 中多个监听文件同时变更时只合并执行一次。
+- `on_install:` 接受 `:skip`（默认）或 `:run`。在 Arch LiveCD 从空白根或保留家目录重装时，`:run` 会在配置就绪后每次新安装执行一次。同一次安装重试会复用已成功的动作记录，动作须能安全重试。安装时应为动作准备离线依赖。日常 `apply` 的触发条件仍由 `watch:` 决定。
 
 ```ruby
 file "/etc/nginx/nginx.conf", source: "nginx.conf", owner: "root", group: "root", mode: 0o644
