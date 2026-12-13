@@ -37,7 +37,7 @@ token=dotm-ddns-fixture-bearer
 for guest in a b; do
     record 0 "$guest-clean" remote "$guest" '! pacman -Q ddns-go && test ! -e /etc/dotm/ddns-go.json'
     record 0 "$guest-age" root_guest "$guest" 'dotm key init -i /etc/dotm/age/keys.txt'
-    record 0 "$guest-mock" root_guest "$guest" 'bash -s' <<'GUEST'
+    record 0 "$guest-mock" root_guest "$guest" "bash -s -- '$guest'" <<'GUEST'
 set -euo pipefail
 umask 077
 fixture=/var/tmp/ddns-go-fixture
@@ -54,6 +54,7 @@ from urllib.parse import parse_qs, urlsplit
 
 records = {}
 lock = threading.Lock()
+primary_available = sys.argv[3] == "a"
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
@@ -77,11 +78,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         host = self.headers["Host"]
-        if host == "api.ipify.org":
-            if url.path == "/unavailable":
-                self.reply(b"No IP address available", 503)
+        if host == "ip.3322.net":
+            if primary_available:
+                self.reply(b"192.0.2.41")
             else:
-                self.reply(b"192.0.2.42" if url.path == "/changed" else b"192.0.2.41")
+                self.reply(b"No IP address available", 503)
+        elif host == "myip.ipip.net":
+            self.reply("当前 IP：192.0.2.43  来自于：测试网络".encode())
+        elif host == "api.ipify.org":
+            if url.path == "/changed":
+                self.reply(b"192.0.2.42")
+            else:
+                self.reply(b"No IP address available", 503)
         elif host == "api6.ipify.org":
             self.reply(b"2001:db8::41")
         elif host != "api.cloudflare.com" or not self.authenticate():
@@ -131,11 +139,11 @@ threading.Thread(target=ipv6.serve_forever, daemon=True).start()
 ipv4.serve_forever()
 PYTHON
 openssl req -x509 -nodes -newkey rsa:2048 -days 2 -subj '/CN=dotm DDNS fixture' \
-  -addext 'subjectAltName=DNS:api.cloudflare.com,DNS:api.ipify.org,DNS:api6.ipify.org' \
+  -addext 'subjectAltName=DNS:api.cloudflare.com,DNS:ip.3322.net,DNS:myip.ipip.net,DNS:api.ipify.org,DNS:api6.ipify.org' \
   -keyout fixture.key -out fixture.pem >/dev/null 2>&1
 chmod 0644 fixture.pem
 cat >> /etc/hosts <<'HOSTS'
-127.0.0.1 api.cloudflare.com api.ipify.org alidns.aliyuncs.com
+127.0.0.1 api.cloudflare.com ip.3322.net myip.ipip.net api.ipify.org alidns.aliyuncs.com
 ::1 api6.ipify.org
 HOSTS
 install -d -m 0755 /etc/systemd/system/ddns-go.service.d
@@ -144,9 +152,9 @@ cat > /etc/systemd/system/ddns-go.service.d/99-acceptance-ca.conf <<SYSTEMD
 Environment=SSL_CERT_FILE=$fixture/fixture.pem
 SYSTEMD
 systemd-run --unit ddns-go-fixture --property=WorkingDirectory="$fixture" \
-  /usr/bin/python mock.py fixture.pem fixture.key
+  /usr/bin/python mock.py fixture.pem fixture.key "$1"
 for i in {1..25}; do
-    if curl --noproxy '*' -fsS --cacert fixture.pem https://api.ipify.org/ >/dev/null; then
+    if curl --noproxy '*' -fsS --cacert fixture.pem https://myip.ipip.net/ >/dev/null; then
         exit 0
     fi
     sleep 1
@@ -255,8 +263,9 @@ GUEST
 
 for guest in a b; do
     record 0 "$guest-running" running "$guest"
-    record 0 "$guest-create-records" await_writes "$guest" POST 192.0.2.41 2001:db8::41
 done
+record 0 a-create-records await_writes a POST 192.0.2.41 2001:db8::41
+record 0 b-create-records await_writes b POST 192.0.2.43 2001:db8::41
 record 0 a-idempotent on_a 'dotm apply --sudo --json'
 record 0 b-idempotent on_a 'dotm apply --host lab --sudo --json'
 for guest in a b; do

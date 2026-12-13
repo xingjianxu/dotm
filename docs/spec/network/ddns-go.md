@@ -42,8 +42,10 @@ use_module "network/ddns-go", updates: {
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `domains:` | `String \| Array<String>` | **必填** | 完整 ASCII 域名。国际化域名使用 Punycode。按首见顺序忽略大小写去重。同一地址族内，每个域名只能由一条更新配置管理。 |
-| `urls:` | `String \| Array<String> \| nil` | 按地址族选择 ipify | 使用一个或多个 HTTPS 地址获取 IP，按首见顺序去重并依次尝试。URL 不带凭据、片段或逗号。IPv4 默认 `https://api.ipify.org`，IPv6 默认 `https://api6.ipify.org`。 |
+| `urls:` | `String \| Array<String> \| nil` | 按地址族选择默认列表 | 使用一个或多个 HTTPS 地址获取 IP，按首见顺序去重并依次尝试。URL 不带凭据、片段或逗号。IPv4 默认先用公云 3322（`https://ip.3322.net/`），再用 IPIP.NET（`https://myip.ipip.net/`）。IPv6 默认 `https://api6.ipify.org`。 |
 | `interface:` | `String \| nil` | `nil` | 改用本机网卡取址。接受最多 15 个 ASCII 字母、数字、点、下划线或连字符，必须以字母、数字或下划线开头。与 `urls:` 互斥。 |
+
+公云 3322 要求同一出口 IP 的两次查询至少间隔 60 秒。多个更新条目或主机共用出口时，可通过 `urls:` 指定适合查询频率的端点，或改用网卡取址。[公云查询说明](https://www.pubyun.com/products/dyndns/api/)
 
 使用自建查询服务时，确保端点及其重定向全程使用 HTTPS。ddns-go 使用上游 HTTP 客户端的默认重定向行为。
 

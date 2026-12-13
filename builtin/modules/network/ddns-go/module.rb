@@ -36,7 +36,10 @@ https_url = lambda do |url, label|
   url
 end
 
-default_urls = { ipv4: "https://api.ipify.org", ipv6: "https://api6.ipify.org" }
+default_urls = {
+  ipv4: ["https://ip.3322.net/", "https://myip.ipip.net/"],
+  ipv6: ["https://api6.ipify.org"]
+}
 managed = { ipv4: {}, ipv6: {} }
 updates = validate.keyed_entries(params[:updates], "updates").reject { |_name, value| value.nil? }
 raise "updates must contain at least one active update" if updates.empty?
@@ -54,7 +57,7 @@ dns_config = updates.sort.map do |name, update|
   end
 
   entry = { "name" => name, "dns" => { "name" => "cloudflare", "secret" => token }, "ttl" => ttl == :auto ? "1" : ttl.to_s }
-  default_urls.each do |family, default_url|
+  default_urls.each do |family, defaults|
     next if options[family].nil?
 
     family_label = "#{label} #{family}"
@@ -86,7 +89,7 @@ dns_config = updates.sort.map do |name, update|
       config.merge!("gettype" => "netInterface", "netinterface" => interface)
     else
       endpoints = if urls.nil?
-        [default_url]
+        defaults
       else
         validate.list(urls, "#{family_label} urls", allow_single: true, &https_url)
       end

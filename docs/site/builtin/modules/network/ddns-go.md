@@ -38,7 +38,7 @@ use_module "network/ddns-go", updates: {
     "domains": ["home.example.net"],
     "enable": true,
     "gettype": "url",
-    "url": "https://api.ipify.org"
+    "url": "https://ip.3322.net/,https://myip.ipip.net/"
   },
   "ipv6": {
     "domains": ["home.example.net"],
@@ -83,7 +83,7 @@ dotm apply --host home --sudo
 
 ### 指定自定义公网查询
 
-在地址族配置中设置 `urls:`。令自建 HTTPS 接口返回该地址族的公网 IP。设置多个地址时，ddns-go 按声明顺序查询。
+在地址族配置中设置 `urls:` 可覆盖该地址族的默认列表。令自建 HTTPS 接口返回该地址族的公网 IP。设置多个地址时，ddns-go 按声明顺序查询。
 
 ### 多个 feature 协作
 

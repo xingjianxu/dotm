@@ -83,7 +83,7 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
     assert_eq!(
         update["ipv4"],
         json!({"enable": true, "gettype": "url",
-        "url": "https://api.ipify.org", "domains": ["home.example.net"]})
+        "url": "https://ip.3322.net/,https://myip.ipip.net/", "domains": ["home.example.net"]})
     );
     assert!(update.get("ipv6").is_none());
     assert_eq!(update["ttl"], "1");
