@@ -57,6 +57,7 @@ use_module "network/fail2ban", sshd: { enabled: true, ignore_ips: "192.0.2.10" }
 - 目标端落盘前将候选 jail 代入私有的配置树副本，用 `fail2ban-client -t` 验证有效配置。自动模式先通过 `sshd -G` 取得包含 `Include` 和 `ListenAddress` 的配置结果，再代入同一副本。探测失败时要求修复 SSH 配置或显式声明端口。校验失败保留原文件，且不生成备份。验证器只输出固定诊断，以免泄漏目标机其他 jail 的配置内容。
 - `reload-fail2ban` 监听本模块的文件，自动模式也监听同次 dotm 应用中受管的 `/etc/ssh/sshd_config`。配置变动时先验证实际配置，再重建 SSH jail。Fail2Ban 启动和通过 systemd 重载时也会刷新自动端口。手工修改 SSH 主配置或其包含文件后，执行 `sudo systemctl reload fail2ban.service` 同步封禁端口。
 - 自动探测使用 Arch 标准 `sshd.service` 对应的默认配置文件。使用自定义 `-f`、`-p` 等启动参数时，显式填写 jail 的 `ports:`。如果现有 SSH 配置无法解析，先单独应用 SSH 修复，或在同一次应用中显式填写 jail 端口。端口取自配置解析结果，实际监听可用 `ss -lntp` 单独核对。
+- Arch LiveCD 安装时在临时配置树执行 `fail2ban-client -t`，使用 `sshd -G` 推导自动端口。重载动作记为跳过，启用的服务开机加载配置。
 
 <!-- #endregion validation -->
 

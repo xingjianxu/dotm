@@ -2,6 +2,18 @@
 profile=$1
 operation=$2
 config=${3-}
+if [[ ${DOTM_INSTALL_MODE-} == 1 ]]; then
+    [[ -n $config ]] || exit 1
+    if /usr/bin/unshare --mount --propagation private -- /usr/bin/bash -es -- "$profile" "$config" \
+        >/dev/null 2>&1 <<'DOTM_CADDY_OFFLINE'
+<%= offline %>
+DOTM_CADDY_OFFLINE
+    then
+        exit 0
+    fi
+    printf '%s\n' 'Caddy could not validate the staged Caddyfile offline. Check the site syntax, installed plugins, filesystem access and service credentials.' >&2
+    exit 1
+fi
 if [[ -z $config ]]; then
     state=$(/usr/bin/systemctl show --property=ActiveState --value caddy.service)
     [[ $state == inactive ]] && exit 0

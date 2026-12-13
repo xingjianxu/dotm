@@ -452,7 +452,7 @@ end
 systemd.enable "xray.service"
 action "restart-xray",
        watch: [config_path, dropin_path],
-       command: [
+       on_install: :skip, command: [
          "/bin/sh", "-ec",
          "#{xray_bin} run -test -config #{config_path} #{redact_test_output}; /usr/bin/systemctl restart xray.service"
        ]

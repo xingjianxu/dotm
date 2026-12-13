@@ -74,6 +74,6 @@ unless lines.empty?
       done
       exec /usr/bin/systemctl --job-mode=lenient try-restart -- "$service"
     SH
-    action "restart-timesyncd", watch: path, command: ["/bin/sh", "-ec", restart, "sh", service, *conflicts]
+    action "restart-timesyncd", watch: path, on_install: :skip, command: ["/bin/sh", "-ec", restart, "sh", service, *conflicts]
   end
 end

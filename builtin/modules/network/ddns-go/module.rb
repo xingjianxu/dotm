@@ -133,4 +133,4 @@ systemd.dropin "ddns-go.service", "50-dotm-config.conf" do
 end
 systemd.enable "ddns-go.service"
 action "restart-ddns-go", watch: [config_path, dropin_path],
-       command: ["/usr/bin/systemctl", "try-restart", "ddns-go.service"]
+       on_install: :skip, command: ["/usr/bin/systemctl", "try-restart", "ddns-go.service"]

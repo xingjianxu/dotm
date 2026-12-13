@@ -105,6 +105,7 @@ end
 - ChatGPT 初始登录须来自 Codex 文件存储，使用 `chatgpt` 登录模式，带有 `last_refresh` 时间戳，且 `tokens` 对象包含非空字符串 `id_token`、`access_token` 和 `refresh_token`。兼容由这些字段推断登录模式的旧版文件，拒绝混入 API key 的缓存。目标端检查 JSON 结构，并在私有目录中用真实 CLI 的 `login status` 校验该文件。检查通过表示 CLI 可以读取本地凭据，账户仍可使用哪些模型由服务端决定。
 - 首次导入由目标用户执行。发现已有兼容的 ChatGPT 登录时，保留该文件并记录初始化。检测到不兼容的凭据存储或登录类型时，停止并提示迁移。初始化完成后更新 seed 或重新应用均保留当前登录状态，包括退出后缺失的 `auth.json`。
 - API key、seed 及原生登录缓存仅在目标端以明文使用。敏感资源的预览和校验错误隐藏内容，初始化诊断不输出 token。选用 `package: nil` 时，目标机仍需提供兼容的 `/usr/bin/codex` 和 Python 3.11 或更新版本。
+- Arch LiveCD 安装时在目标用户的家目录运行 ChatGPT 凭据初始化。保留 HOME 重装会重新检查初始化状态，已有标记的账号继续使用自己的登录文件。检查与初始化均在本地完成并隐藏凭据诊断。
 
 <!-- #endregion validation -->
 

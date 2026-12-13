@@ -82,6 +82,7 @@ use_module "network/smbd",
 - **服务行为**固定独立服务器角色、最低 SMB2，关闭打印和动态共享，拒绝 `root` 连接。纯认证配置要求 SMB 签名。存在访客共享时允许访客协商，将未知账号映射为访客，已知账号的错误密码仍拒绝。
 - **重新加载服务**使用 systemd 的开机自启和运行状态声明。dotm 处理 drop-in 变更时重新加载 systemd 单元。变更动作执行 `systemctl try-restart`，因此会中断对应的已有客户连接。关闭 WSD 或 NetBIOS 时会停用相应单元。
 - **凭据和诊断**由目标机的 Samba 账号库持有密码。模块生成普通文本配置，校验失败时可返回诊断和配置片段。共享路径、说明与逃生舱参数仅填写可公开给 dotm 操作者的信息。
+- Arch LiveCD 安装时用 `testparm` 校验暂存配置并持久化所选服务。Samba 与 wsdd 的重启动作记为跳过，启用的服务开机读取配置。
 
 <!-- #endregion validation -->
 

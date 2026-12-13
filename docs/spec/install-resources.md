@@ -46,4 +46,4 @@
 
 准备端和安装端需要 Bash、Python 3.11+、pacman、Arch 密钥环、GnuPG 和 util-linux。准备还需 curl，传输归档需 zstd。
 
-Rust 镜像安装到目标根的 `/var/lib/dotm-install-resources/rust/<mirror>`，供内置安装动作用 `file://` 加载。安装器在受控安装环境中设置 `DOTM_INSTALL_RUST_DIST_DIR=/var/lib/dotm-install-resources/rust`，并在完成或放弃恢复后清理该临时镜像。
+Rust 镜像安装到目标根的 `/var/lib/dotm-install-resources/rust/<mirror>`。目标端的安装动作环境设置 `DOTM_INSTALL_RUST_DIST_DIR=/var/lib/dotm-install-resources/rust`。内置安装动作按用户清单选择镜像，将本次 rustup 分发地址设为相应的 `file://` 路径。缺少该镜像或必需载荷时安装失败。安装器在完成或放弃恢复后清理临时镜像。

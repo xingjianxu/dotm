@@ -58,6 +58,8 @@ use_module "network/nftables", role: :gateway,
 
 <!--@include: ../../../../spec/network/nftables.md#validation-->
 
+[安装动作与重试](../../../ruby-api.md#action)
+
 用 `dotm plan --host gateway --sudo` 预览，再用 `dotm apply --host gateway --sudo` 应用。[落盘前校验](../../../ruby-api.md#file-validation)
 
 ## 常见场景与协作

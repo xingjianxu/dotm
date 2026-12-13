@@ -65,6 +65,7 @@ use_module "network/sshd",
 - **发起端 CA 公钥校验**：`:certificate` 模式下优先调用发起端 `ssh-keygen -l -f -` 校验每条 CA 公钥；缺少该工具时自动降级为 Core DSL 纯 Ruby 校验，并将当次构建标记为 `reusable: false`。
 - **目标端落盘前校验（`validate:`）**：dotm 将同目录暂存的主配置传入 `/bin/sh -ec` 包装命令。若目标机已有默认的 Ed25519、RSA 或 ECDSA 主机私钥，直接执行 `/usr/bin/sshd -t -f "$1"`；三者均缺失时，在 `mktemp -d` 创建的临时目录生成临时 Ed25519 主机密钥并通过 `-o HostKey=...` 校验，命令退出时清理临时目录，不改动 `/etc/ssh` 下原有主机密钥。校验失败时原文件保持不变且不创建备份。
 - **变更后安全重载（`action "reload-sshd"`）**：监听 `/etc/ssh/sshd_config`（证书模式下同时监听 `/etc/ssh/dotm-user-ca-keys.pub`），内容变更后执行 `/bin/sh -ec '/usr/bin/sshd -t && /usr/bin/systemctl reload sshd.service'`，确保整机语法通过后才重载服务。
+- Arch LiveCD 安装时仍通过 `sshd -t` 检查暂存文件，缺少主机密钥时仅供本次校验的临时密钥会被清理。重载动作记为跳过，`sshd.service` 开机加载。
 
 <!-- #endregion validation -->
 

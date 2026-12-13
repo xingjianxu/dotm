@@ -47,7 +47,7 @@ unless paths.empty?
       exit 1
     fi
   SH
-  action "networkmanager-00-reload", watch: paths.values, command: ["/bin/sh", "-ec", reload]
+  action "networkmanager-00-reload", watch: paths.values, on_install: :skip, command: ["/bin/sh", "-ec", reload]
 end
 
 # A VLAN can reuse an already-active parent. Reactivate that parent before a
@@ -74,5 +74,5 @@ activate.sort_by { |name, _needed| [depths.fetch(name), name] }.each do |name, n
   profile = profiles.fetch(name)
   action format("networkmanager-10-activate-%05d-%s", depths.fetch(name), name),
          watch: needed.sort.map { |dependency| paths.fetch(dependency) },
-         command: ["/bin/sh", "-ec", up, "sh", profile[:uuid], name]
+         on_install: :skip, command: ["/bin/sh", "-ec", up, "sh", profile[:uuid], name]
 end

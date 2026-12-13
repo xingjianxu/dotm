@@ -22,7 +22,7 @@ unless hostname.nil?
 
   file "/etc/hostname", content: "#{header}\n#{hostname}\n", owner: "root", group: "root", mode: 0o644
   action "apply-system-hostname", watch: "/etc/hostname",
-    command: ["/usr/bin/hostnamectl", "--no-ask-password", "--transient", "hostname", ""]
+    on_install: :skip, command: ["/usr/bin/hostnamectl", "--no-ask-password", "--transient", "hostname", ""]
 end
 
 ipv4_forwarding = %w[net/ipv4/ip_forward net/ipv4/conf/all/forwarding]
@@ -102,7 +102,7 @@ unless paths.empty?
   end
   prefixes = paths.map { |path| "--prefix=/#{path}" }
   action "apply-system-sysctl", watch: dropin,
-    command: ["/usr/bin/sh", "-eu", "-c", load_sysctl, "dotm-sysctl", "--strict", *prefixes]
+    on_install: :skip, command: ["/usr/bin/sh", "-eu", "-c", load_sysctl, "dotm-sysctl", "--strict", *prefixes]
 end
 
 timezone = params[:timezone]
@@ -169,7 +169,7 @@ unless locale_lines.empty? && locales.nil?
       validate: [*locale_command, "check-list", "%s"]
     watches = locale_lines.empty? ? [locale_gen] : [locale_gen, locale_conf]
     action "generate-system-locales", watch: watches, timeout: 600,
-      command: [*locale_command, "generate"]
+      on_install: :run, command: [*locale_command, "generate"]
   end
 end
 
@@ -189,7 +189,7 @@ unless console_lines.empty?
     owner: "root", group: "root", mode: 0o644,
     validate: ["/usr/bin/sh", "-eu", "-c", template("vconsole.sh"), "dotm-vconsole", "%s"]
   action "apply-system-vconsole", watch: path,
-    command: ["/usr/bin/systemctl", "restart", "systemd-vconsole-setup.service"]
+    on_install: :skip, command: ["/usr/bin/systemctl", "restart", "systemd-vconsole-setup.service"]
 end
 
 host_addresses = {}
@@ -238,6 +238,35 @@ unless modules.nil?
     name.tr("-", "_")
   end
   check_modules = <<~'SH'
+    candidate=$1
+    shift
+    if [ "${DOTM_INSTALL_MODE:-}" = 1 ]; then
+      for directory in /usr/lib/modules/*; do
+        pkgbase="$directory/pkgbase"
+        image="$directory/vmlinuz"
+        if ! test -e "$pkgbase" && ! test -L "$pkgbase" &&
+           ! test -e "$image" && ! test -L "$image"; then
+          continue
+        fi
+        release=${directory##*/}
+        case "$release" in
+          *[!A-Za-z0-9_.+-]*)
+            printf 'Invalid target kernel release: %s\n' "$release" >&2
+            exit 1 ;;
+        esac
+        if test -L "$directory" || test -L "$pkgbase" || test -L "$image" ||
+           ! test -f "$pkgbase" || ! test -s "$pkgbase" ||
+           ! test -f "$image" || ! test -s "$image"; then
+          printf 'Incomplete target kernel installation: %s\n' "$release" >&2
+          exit 1
+        fi
+        set -- "$@" "$release"
+      done
+      if [ "$#" -eq 0 ]; then
+        printf 'No installed target kernel found for module validation\n' >&2
+        exit 1
+      fi
+    fi
     while IFS= read -r module || test -n "$module"; do
       case "$module" in
         ''|'#'*) continue ;;
@@ -245,8 +274,14 @@ unless modules.nil?
           printf 'Invalid kernel module name: %s\n' "$module" >&2
           exit 1 ;;
       esac
-      /usr/bin/modinfo --modname -F name -- "$module" >/dev/null
-    done < "$1"
+      if [ "$#" -eq 0 ]; then
+        /usr/bin/modinfo --modname -F name -- "$module" >/dev/null
+      else
+        for release do
+          /usr/bin/modinfo --modname -F name -k "$release" -- "$module" >/dev/null
+        done
+      fi
+    done < "$candidate"
   SH
   file "/etc/modules-load.d/60-dotm-system.conf", content: ([header] + names).join("\n") + "\n",
     owner: "root", group: "root", mode: 0o644,

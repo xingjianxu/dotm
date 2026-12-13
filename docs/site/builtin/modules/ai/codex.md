@@ -87,6 +87,8 @@ end
 
 <!--@include: ../../../../spec/ai/codex.md#validation-->
 
+[安装动作与重试](../../../ruby-api.md#action)
+
 Codex 会在主配置之上加载所选 profile，并按 provider 配置获取凭据。[OpenAI 官方 profile 说明](https://learn.chatgpt.com/docs/config-file/config-advanced) · [provider 配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)
 
 在交互式 CLI 用 `/subagents` 查看委派的线程。新启动的会话按 Codex 的全局及项目配置读取协作指令。[Codex 子 Agent 配置](https://learn.chatgpt.com/docs/agent-configuration/subagents) · [Codex 指令加载顺序](https://learn.chatgpt.com/docs/agent-configuration/agents-md)

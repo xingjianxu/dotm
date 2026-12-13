@@ -93,6 +93,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 - 目标端写入前执行 `/usr/bin/dnsmasq --test -C %s`，其中 `%s` 是同目录暂存文件。语法错误会阻断发布、首次覆盖备份及本次配置重启，原文件继续使用。预览不会执行此命令。
 - 原生校验只检查语法。应用前核对接口地址及现有 DNS、DHCP 和 RA 服务，避免抢占端口或在同一链路重复分配地址。实际启动、客户端租约和通告须在目标网段核验。
 - 相同配置再次成功应用时，服务保持运行，无需重启。服务启动或重启失败时查看 `journalctl -u dnsmasq.service`，修正后重新应用。
+- Arch LiveCD 安装时使用 `dnsmasq --test` 校验暂存配置并持久化启用。重启动作记为跳过，服务开机加载。
 
 <!-- #endregion validation -->
 

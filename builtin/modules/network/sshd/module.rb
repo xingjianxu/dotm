@@ -63,4 +63,4 @@ file config_path, content: lines.join("\n") + "\n", owner: "root", group: "root"
 systemd.enable "sshd.service"
 action "reload-sshd",
        watch: watched,
-       command: ["/bin/sh", "-ec", "/usr/bin/sshd -t && /usr/bin/systemctl reload sshd.service"]
+       on_install: :skip, command: ["/bin/sh", "-ec", "/usr/bin/sshd -t && /usr/bin/systemctl reload sshd.service"]

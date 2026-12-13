@@ -116,6 +116,8 @@ LoadCredential=config.json:/etc/xray/config.json
 
 <!--@include: ../../../../spec/network/xray.md#validation-->
 
+[安装动作与重试](../../../ruby-api.md#action)
+
 落盘前校验与 JSON 字符串敏感占位详见 [落盘前校验参数](../../../ruby-api.md#file-validation) · [JSON 字符串敏感项](../../../ruby-api.md#json-string-secret)。
 
 ## 常见场景与协作

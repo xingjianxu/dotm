@@ -80,5 +80,5 @@ unless lines.empty? && seen.empty?
   else
     ["/usr/bin/systemctl", "restart", "systemd-journald.service"]
   end
-  action "restart-journald", watch: dropin, command: command
+  action "restart-journald", watch: dropin, on_install: :skip, command: command
 end

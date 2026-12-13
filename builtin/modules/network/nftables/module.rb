@@ -220,4 +220,4 @@ systemd.service unit, enabled: true do
 end
 
 action "reload-dotm-nftables", watch: [config, "/etc/systemd/system/#{unit}"],
-  command: ["/usr/bin/systemctl", "reload", unit]
+  on_install: :skip, command: ["/usr/bin/systemctl", "reload", unit]

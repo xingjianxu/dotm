@@ -59,6 +59,8 @@ use_module "network/dnsmasq", role: :router,
 
 <!--@include: ../../../../spec/network/dnsmasq.md#validation-->
 
+[安装动作与重试](../../../ruby-api.md#action)
+
 [文件落盘前校验](../../../ruby-api.md#file-validation)
 
 ## 常见场景与协作
