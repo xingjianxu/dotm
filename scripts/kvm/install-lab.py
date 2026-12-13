@@ -215,7 +215,7 @@ def launch(machine, state):
     role = lab.ROLES[state["role"]]
     args = [
         QEMU, "-machine", "q35,accel=kvm", "-cpu", "host",
-        "-m", role["ram"], "-smp", role["cpu"],
+        "-m", str(state["memory_mib"]), "-smp", role["cpu"],
         "-nodefaults", "-no-user-config", "-no-reboot", "-daemonize",
         "-name", f"dotm-install-{state['id']}", "-pidfile", pidfile,
         "-qmp", f"unix:{escaped(machine / 'qmp.sock')},server=on,wait=off",
@@ -314,6 +314,7 @@ def collect(machine, state, root, snapshot=None):
         marker.update(preserved=result.returncode == 0, output=result.stdout + result.stderr)
     report = {
         "run": state["id"], "stage": state["stage"], "role": state["role"],
+        "memory_mib": state["memory_mib"],
         "firmware": state["firmware"], "ovmf": state["ovmf"], "offline": state["offline"],
         "qemu": lab.output(QEMU, "--version").splitlines()[0], "guest": guest, "disks": disks,
         "real_iso": state["real_iso"], "resources_iso": state["resources_iso"],
@@ -341,6 +342,15 @@ def options(parser):
     parser.add_argument("--resources-iso-sha256")
 
 
+def parse_memory_mib(value):
+    digits = value.lstrip("0")
+    if re.fullmatch(r"[0-9]{4,6}", digits):
+        size = int(digits)
+        if 1024 <= size <= 131072:
+            return size
+    raise argparse.ArgumentTypeError("memory must be a decimal integer from 1024 to 131072 MiB")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -351,6 +361,8 @@ def main():
     up.add_argument("run_id", type=lab.parse_run_id)
     options(up)
     up.add_argument("--role", choices=lab.ROLES, default="b")
+    up.add_argument("--memory-mib", type=parse_memory_mib, metavar="N",
+                    help="guest memory in MiB (1024-131072, defaults to the role quota)")
     up.add_argument("--offline", action="store_true", help="start with no network devices")
     up.add_argument("--simulated-system", action="store_true",
                     help="use a preinstalled role overlay for the simulated disk-only boot")
@@ -389,6 +401,7 @@ def main():
         run.mkdir()
         machine.mkdir()
         state = {"id": args.run_id, "role": args.role, "stage": "installer",
+                 "memory_mib": args.memory_mib or int(lab.ROLES[args.role]["ram"]),
                  "firmware": args.firmware, "ovmf": ovmf, "offline": args.offline,
                  "templates": roles, "real_iso": real_iso, "resources_iso": resources_iso,
                  "simulated_system": args.simulated_system, "cleaned": False}
@@ -402,6 +415,7 @@ def main():
     directory(machine)
     with lab.locked(machine / ".lock"):
         state = json.loads((machine / "state.json").read_text())
+        state.setdefault("memory_mib", int(lab.ROLES[state["role"]]["ram"]))
         if state["cleaned"]:
             if args.command == "collect" and args.snapshot:
                 raise lab.LabError("this run was cleaned; snapshots require the run disks")

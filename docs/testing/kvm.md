@@ -61,6 +61,8 @@ scripts/kvm/lab.sh down milestone-1
 
 每批使用全新的运行 ID。默认配额来自 VM-B，可用 `--role a` 选择 VM-A。系统盘 `DOTM-SYSTEM` 是选定角色的独立覆盖盘，其中零簇覆盖整个虚拟容量，初始没有分区或文件系统。另有一块独立 4 GiB 数据盘 `DOTM-DATA`，初始 1 MiB 偏移处放置 4096 字节的 `0x5a` 标记。用客体的 `lsblk -o NAME,SIZE,TYPE,SERIAL` 核对盘的角色，再在安装器中选择目标。系统盘与数据盘通常分别对应 `/dev/vda` 和 `/dev/vdb`。
 
+VM-A 默认分配 4096 MiB 内存，VM-B 默认分配 2048 MiB。用 `up --memory-mib N` 可为大型离线包解包和 LiveCD 临时文件分配更多空间，取值为 1024 至 131072 的整数。后续 `boot` 沿用该批配置，报告的 `memory_mib` 记录分配值。
+
 使用本地制作或预先核验的安装 ISO，保留输入路径、摘要及制作或来源信息。有离线包、脚本和其他输入时，可把它们放进另一张只读 ISO，并在 `up` 增加 `--resources-iso <路径> --resources-iso-sha256 <摘要>`。固件可选 `--firmware bios` 或 `--firmware uefi`。默认接入 QEMU NAT，指定 `--offline` 后省略客体网卡，串口和 VNC 仍经本机 Unix socket 接入。
 
 ```bash
@@ -68,7 +70,7 @@ scripts/kvm/lab.sh down milestone-1
 scripts/kvm/lab.sh check
 scripts/kvm/install-lab.sh check --firmware uefi \
   --iso "$INSTALL_ISO" --iso-sha256 "$INSTALL_SHA256"
-scripts/kvm/install-lab.sh up install-uefi --firmware uefi --offline \
+scripts/kvm/install-lab.sh up install-uefi --firmware uefi --offline --memory-mib 6144 \
   --iso "$INSTALL_ISO" --iso-sha256 "$INSTALL_SHA256"
 socat STDIO,rawer,escape=0x1d UNIX-CONNECT:/data/dotm/runs/install-uefi/install/serial.sock
 scripts/kvm/install-lab.sh collect install-uefi

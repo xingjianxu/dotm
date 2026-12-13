@@ -188,13 +188,24 @@ printf 'synthetic OVMF variables\n' > "$DOTM_LAB_OVMF_VARS"
 sha256sum -- "$medium" "$DOTM_LAB_OVMF_CODE" "$DOTM_LAB_OVMF_VARS" >> "$scratch/baselines.sha256"
 
 run_lab check
-run_lab up simulated --role b --firmware bios --simulated-system
+for value in 0 -1 1023 131073 1.5 nope 99999999999999999999; do
+    expect_failure 'memory-mib|memory' up bad-memory --memory-mib "$value"
+    [[ ! -e $DOTM_LAB_ROOT/runs/bad-memory && ! -e $scratch/qemu.jsonl ]]
+done
+expect_failure 'memory-mib|memory' up bad-memory --memory-mib
+[[ ! -e $DOTM_LAB_ROOT/runs/bad-memory && ! -e $scratch/qemu.jsonl ]]
+for limit in 1024 131072; do
+    DOTM_LAB_ROOT="$scratch/absent-root" expect_failure 'directory' up memory-limit --memory-mib "$limit"
+done
+
+run_lab up simulated --role b --firmware bios --simulated-system --memory-mib 6144
 run=$DOTM_LAB_ROOT/runs/simulated/install
+jq -e '.memory_mib == 6144' "$run/state.json"
 expect_failure 'exists|running|already|reserved' up simulated --role b
 run_lab collect simulated
 jq -e '
     .stage == "installer" and .guest.running and (.guest.network_devices | length) > 0
-    and .real_iso == null and .simulation != null and .templates_unchanged
+    and .real_iso == null and .simulation != null and .templates_unchanged and .memory_mib == 6144
 ' "$run/report.json"
 sha256sum -- "$run/data.qcow2" > "$scratch/data.sha256"
 
@@ -202,7 +213,7 @@ run_lab boot simulated --offline
 run_lab collect simulated
 jq -e '
     .stage == "system" and .guest.running and .guest.network_devices == []
-    and .disks.system != null and .disks.data != null and .templates_unchanged
+    and .disks.system != null and .disks.data != null and .templates_unchanged and .memory_mib == 6144
 ' "$run/report.json"
 sha256sum --check --status "$scratch/data.sha256"
 expect_failure 'running|shut down|snapshot' collect simulated --snapshot post-boot
@@ -214,11 +225,16 @@ import socket
 import sys
 
 installer, system = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
+for phase in (installer, system):
+    assert phase[phase.index("-m") + 1] == "6144", phase
 assert any("live.qcow2" in arg for arg in installer), installer
 assert any("seed.iso" in arg for arg in installer), installer
+assert any("/system.qcow2" in arg for arg in installer), installer
+assert not any("preinstalled-system.qcow2" in arg for arg in installer), installer
 assert not any("live.qcow2" in arg or ".iso" in arg for arg in system), system
 assert "-netdev" not in system and "-nic" in system and system[system.index("-nic") + 1] == "none", system
-for disk in ("system.qcow2", "data.qcow2"):
+assert not any("/system.qcow2" in arg for arg in system), system
+for disk in ("preinstalled-system.qcow2", "data.qcow2"):
     assert any(disk in arg for arg in system), system
 
 with socket.socket(socket.AF_UNIX) as serial:
@@ -237,11 +253,12 @@ optical=$DOTM_LAB_ROOT/runs/optical/install
 run_lab collect optical
 jq -e '
     .stage == "installer" and .guest.running and .guest.network_devices == []
-    and .real_iso != null and .simulation == null and .templates_unchanged
+    and .real_iso != null and .simulation == null and .templates_unchanged and .memory_mib == 4096
 ' "$optical/report.json"
 tail -n 1 "$scratch/qemu.jsonl" |
     jq -e --arg iso "$medium" --arg code "$DOTM_LAB_OVMF_CODE" --arg run "$optical/" '
-        any(.[]; contains($iso)) and any(.[]; contains($code))
+        .[index("-m") + 1] == "4096"
+        and any(.[]; contains($iso)) and any(.[]; contains($code))
         and any(.[]; contains("if=pflash") and contains($run))
     '
 
@@ -278,7 +295,7 @@ jq -e '
 
 run_lab down simulated
 [[ -s $run/report.json && -s $run/serial.log ]]
-for path in live.qcow2 system.qcow2 data.qcow2 seed.iso qmp.sock serial.sock qemu.pid; do
+for path in live.qcow2 system.qcow2 preinstalled-system.qcow2 data.qcow2 seed.iso qmp.sock serial.sock qemu.pid; do
     [[ ! -e $run/$path ]]
 done
 if [[ -r /proc/$pid/cmdline ]] && tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fxq -- "$run/qemu.pid"; then
