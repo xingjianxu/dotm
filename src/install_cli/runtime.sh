@@ -271,13 +271,30 @@ install_disk_summary() {
 }
 
 install_network_close() {
-    [[ $INSTALL_NETWORK_WORK ]] || return 0
-    if ! live_network_cleanup "$INSTALL_NETWORK_WORK"; then
-        install_error "temporary network cleanup still needed at $INSTALL_NETWORK_WORK; retry online with the same --work-dir"
+    local work=${1:-$INSTALL_NETWORK_WORK}
+    [[ $work ]] || return 0
+    if ! live_network_cleanup "$work"; then
+        install_error "temporary network cleanup still needed at $work; retry online with the same --work-dir"
         return 1
     fi
-    rmdir -- "$INSTALL_NETWORK_WORK" || return
-    INSTALL_NETWORK_WORK=''
+    rmdir -- "$work" || return
+    if [[ $work == "$INSTALL_NETWORK_WORK" ]]; then INSTALL_NETWORK_WORK=''; fi
+}
+
+install_network_open() {
+    local work="$INSTALL_WORK_BASE/dotm-live-network-$HOST"
+    local record="$work/live-network.json"
+    if [[ -e $work || -L $work ]]; then
+        install_metadata path "$work" private || return
+        if [[ ! -e $record && ! -L $record ]]; then
+            install_error "existing temporary network directory has no recovery record: $work"
+            return 1
+        fi
+        install_metadata control "$record" || return
+        install_network_close "$work" || return
+    fi
+    mkdir -m 0700 -- "$work" || return
+    INSTALL_NETWORK_WORK=$work
 }
 
 install_check_key_path() {
@@ -498,13 +515,7 @@ install_run() {
     INSTALL_BATCH=$(mktemp -d -- "$INSTALL_WORK_BASE/dotm-stage.XXXXXXXX") || return
     export DOTM_ARCH_WORK_DIR="$INSTALL_BATCH"
     if [[ $INSTALL_MODE == online ]] && ((!resume)); then
-        INSTALL_NETWORK_WORK="$INSTALL_WORK_BASE/dotm-live-network-$HOST"
-        if [[ -e $INSTALL_NETWORK_WORK || -L $INSTALL_NETWORK_WORK ]]; then
-            install_metadata path "$INSTALL_NETWORK_WORK" private || return
-            install_network_close || return
-            INSTALL_NETWORK_WORK="$INSTALL_WORK_BASE/dotm-live-network-$HOST"
-        fi
-        mkdir -m 0700 -- "$INSTALL_NETWORK_WORK" || return
+        install_network_open || return
         live_network_connect "$INSTALL_DIR" "$INSTALL_NETWORK_WORK" || network_status=$?
         if ((network_status == 20)); then
             install_network_close || return

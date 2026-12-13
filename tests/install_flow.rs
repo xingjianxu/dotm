@@ -95,6 +95,7 @@ impl Workspace {
             "readlink",
             "realpath",
             "rm",
+            "rmdir",
             "sed",
             "sha256sum",
             "sort",
@@ -518,6 +519,61 @@ install_on_exit 1
         b"network attempted\n"
     );
     assert!(!batch.exists());
+}
+
+#[test]
+fn online_preflight_leaves_an_existing_unowned_network_directory_intact() {
+    for (mode, diagnostic) in [
+        (0o755, "installer directory must have mode 0700"),
+        (
+            0o700,
+            "existing temporary network directory has no recovery record",
+        ),
+    ] {
+        let site = Workspace::new();
+        let inputs = site.unpack_preflight("");
+        let network = site.path().join("dotm-live-network-lab");
+        fs::create_dir(&network).unwrap();
+        fs::set_permissions(&network, fs::Permissions::from_mode(mode)).unwrap();
+        let original = fs::metadata(&network).unwrap();
+        let output = Command::new(&site.bash)
+            .current_dir(site.path())
+            .env("PATH", site.path().join("bin"))
+            .args([
+                "-c",
+                r#"
+source "${1%/*}/preflight.sh"
+source "$1"
+HOST=lab
+INSTALL_WORK_BASE=$PWD
+INSTALL_STAGE=preflight
+INSTALL_STATE_ACTIVE=0
+INSTALL_STATE_CREATED=0
+INSTALL_LEVEL=0
+INSTALL_NETWORK_WORK=''
+INSTALL_BATCH=''
+INSTALL_ONLINE_CACHE=''
+cleanup_disk_mounts() { return 0; }
+install_metadata() {
+    [[ $# == 3 && $1 == path && $2 == "$PWD/dotm-live-network-lab" && $3 == private ]] || return 2
+    [[ $(stat -c '%a' -- "$2") == 700 ]] || install_error 'installer directory must have mode 0700'
+}
+live_network_cleanup() { printf 'unexpected cleanup\n' > network-cleanup.log; }
+trap 'install_on_exit "$?"' EXIT
+install_network_open
+"#,
+                "installer-network-directory-test",
+            ])
+            .arg(inputs.join("runtime.sh"))
+            .output()
+            .unwrap();
+        rejected(output, diagnostic);
+        let retained = fs::metadata(&network).unwrap();
+        assert_eq!(retained.ino(), original.ino());
+        assert_eq!(retained.mode() & 0o777, mode);
+        assert!(fs::read_dir(&network).unwrap().next().is_none());
+        assert!(!site.path().join("network-cleanup.log").exists());
+    }
 }
 
 #[test]
