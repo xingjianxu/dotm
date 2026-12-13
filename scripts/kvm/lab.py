@@ -69,6 +69,10 @@ def require_tools():
     missing = [tool for tool in required if not shutil.which(tool)]
     if missing:
         raise LabError("missing host tools: " + ", ".join(missing))
+    require_kvm_host()
+
+
+def require_kvm_host():
     if sys.platform != "linux" or os.uname().machine != "x86_64":
         raise LabError("an x86_64 Linux KVM host is required")
     try:
