@@ -29,6 +29,7 @@
 | `network/dnsmasq` 内置模块 | [本机 DNS、双栈地址池与路由通告](docs/spec/network/dnsmasq.md) |
 | `network/easytier` 内置模块 | [EasyTier 私有组网](docs/spec/network/easytier.md) |
 | `network/fail2ban` 内置模块 | [Fail2Ban SSH 封禁](docs/spec/network/fail2ban.md) |
+| `network/networkmanager` 内置模块 | [双栈网络连接与虚拟接口](docs/spec/network/networkmanager.md) |
 | `network/nftables` 内置模块 | [主机防火墙与 IPv4 NAT](docs/spec/network/nftables.md) |
 | `network/smbd` 内置模块 | [Samba 文件共享与局域网发现](docs/spec/network/smbd.md) |
 | `network/ssh` 内置模块 | [用户 SSH 配置](docs/spec/network/ssh.md) |

@@ -130,6 +130,15 @@ const builtinModules = [
     targets: '50-dotm-sshd.local · fail2ban.service',
   },
   {
+    name: 'network/networkmanager',
+    link: '/builtin/modules/network/networkmanager.html',
+    scope: 'system',
+    pkg: 'networkmanager',
+    pkgSource: 'official',
+    summary: '管理双栈以太网、Wi-Fi、Bond、VLAN 和网桥连接。',
+    targets: '/etc/NetworkManager/system-connections/ · NetworkManager.service',
+  },
+  {
     name: 'network/nftables',
     link: '/builtin/modules/network/nftables.html',
     scope: 'system',

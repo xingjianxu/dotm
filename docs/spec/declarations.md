@@ -199,7 +199,7 @@ ERB 模板和 `systemd` 声明块提供只读 `port(:name)` 及 `port(:name, hos
 
 `use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "builtin/name"` 直接选择内置 feature。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。正式包提供 [`dev`](dev.md) 和 [`shell`](shell.md)。前者组合 Rust、JS、Git、GitHub CLI 与开发工具，后者通过 [`shell/fish`](shell/fish.md) 汇总 Fish 配置。
 
-只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`ai/antigravity`](ai/antigravity.md)、[`ai/codex`](ai/codex.md)、[`ai/pi`](ai/pi.md)、[`dev/gh`](dev/gh.md)、[`dev/git`](dev/git.md)、[`dev/js`](dev/js.md)、[`dev/rust`](dev/rust.md)、[`network/caddy`](network/caddy.md)、[`network/ddns-go`](network/ddns-go.md)、[`network/dnsmasq`](network/dnsmasq.md)、[`network/easytier`](network/easytier.md)、[`network/fail2ban`](network/fail2ban.md)、[`network/nftables`](network/nftables.md)、[`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`package-manager/arch`](package-manager/arch.md)、[`shell/fish`](shell/fish.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`system/users`](system/users.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
+只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`ai/antigravity`](ai/antigravity.md)、[`ai/codex`](ai/codex.md)、[`ai/pi`](ai/pi.md)、[`dev/gh`](dev/gh.md)、[`dev/git`](dev/git.md)、[`dev/js`](dev/js.md)、[`dev/rust`](dev/rust.md)、[`network/caddy`](network/caddy.md)、[`network/ddns-go`](network/ddns-go.md)、[`network/dnsmasq`](network/dnsmasq.md)、[`network/easytier`](network/easytier.md)、[`network/fail2ban`](network/fail2ban.md)、[`network/networkmanager`](network/networkmanager.md)、[`network/nftables`](network/nftables.md)、[`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`package-manager/arch`](package-manager/arch.md)、[`shell/fish`](shell/fish.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`system/users`](system/users.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
 
 <a id="templates"></a>
 
@@ -232,11 +232,13 @@ ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`
 
 `secret(...)` 在发起端返回一个不透明的占位对象，可直接放入 `<%= ... %>`、`content:`、`concat(...)` 或 `json_content(...)`（需配合 `format: :json_string`）。`account` 的 `password_hash:` 接受单个主机级 `:raw` 占位对象。以上用法均由目标端解密。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。 [账号密码哈希](system-resources.md#accounts)
 
-`secret(name, scope: nil, format: :raw | :json_string | :toml_string | :url_userinfo)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token", format: :json_string) %>}`，占位符无需再加双引号。`format: :toml_string` 使用相同的 UTF-8 检查和尾随 CR/LF 处理，输出完整的 TOML 1.0 基本字符串，供 `concat(...)` 或 ERB 在值位置写入。`format: :url_userinfo` 在目标端执行同样的 UTF-8 检查和尾随 CR/LF 处理，拒绝空文本或剩余控制字符，将非 RFC 3986 非保留字符的 UTF-8 字节编码为大写 `%HH`。可用于 `concat(...)` 或 ERB 中 URL 的单个用户名或密码组件。格式不改变敏感项的作用域或授权。[age 敏感配置与密钥](secrets.md#secrets)
+`secret(name, scope: nil, format: :raw | :json_string | :toml_string | :url_userinfo | :nm_psk)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token", format: :json_string) %>}`，占位符无需再加双引号。`format: :toml_string` 使用相同的 UTF-8 检查和尾随 CR/LF 处理，输出完整的 TOML 1.0 基本字符串，供 `concat(...)` 或 ERB 在值位置写入。`format: :url_userinfo` 在目标端执行同样的 UTF-8 检查和尾随 CR/LF 处理，拒绝空文本或剩余控制字符，将非 RFC 3986 非保留字符的 UTF-8 字节编码为大写 `%HH`。可用于 `concat(...)` 或 ERB 中 URL 的单个用户名或密码组件。`format: :nm_psk` 在目标端去除尾随 CR/LF，接受 8–63 字节的可打印 ASCII 口令或 64 字节十六进制密钥，再转义为 NetworkManager keyfile 的 `psk=` 值。格式不改变敏感项的作用域或授权。[age 敏感配置与密钥](secrets.md#secrets)
 
 目标路径中的 `~` 在目标端按对应账号的实际家目录展开。若既未设置 `default_user` 也不在 `for_user` 块内（或处于 `for_system` 块内），声明以 `~` 开头的目标路径必须在构建阶段报错，绝不默认展开为 `root` 家目录。`symlink` 的 `to` 按原值保留，包括相对路径。`file`、`directory`、`symlink` 仅接受显式定义的关键字参数（`mode`、`owner`、`group` 等），未知关键字与非法属性值在构建阶段立即报错。用户配置默认归目标用户；已有资源的其他未声明属性保持原样。
 
 `file` 和 `symlink` 的 `validate:` 可指定非空字符串数组或 `nil`。首项须为以 `/` 开头且不含控制字符的程序路径，每项均不得包含 NUL，至少一个参数须精确等于 `"%s"`。目标端直接执行该程序，将每个 `"%s"` 参数替换为同目录的暂存文件或暂存链接路径，其他参数原样传递。该属性支持 `default(...)` 和 `force(...)`，生效值为 `nil` 时清除下层校验命令，省略该属性时沿用其他有效声明。[目标端落盘前校验](target.md#writes)
+
+`file` 的 `backup: :hidden` 为首次覆盖备份的文件名添加前导点。该属性独立于文件内容合并，支持 `default(...)` 和 `force(...)`。省略时沿用其他有效声明，生效值为 `nil` 或无声明时按常规名称备份。包含此属性的包要求目标端支持 `file_hidden_backup`，包括显式传入 `nil` 的声明。[首次覆盖已有文件时原位备份](target.md#backups)
 
 ### 递归部署目录
 
@@ -298,7 +300,7 @@ include_file "common/keymaps.rb"
 
 1. **定位资源。** 展开目标路径，按最终路径归并文件类资源。systemd unit 还要区分系统或用户作用域及目标用户。
 2. **确定类型。** 同一路径先决定是普通文件、目录还是符号链接，再仅合并最终类型的声明。主机可以将 feature 提供的文件覆盖为相对链接。
-3. **独立合并属性。** 文件按内容、`mode`、`owner`、`group`、`validate` 分别合并。`validate` 的命令数组按整体择一，`nil` 同样参与优先级与冲突判定。主机只指定新 `source` 时，可沿用 feature 的执行权限。目录按权限和归属合并。符号链接保留最终生效的链接目标。
+3. **独立合并属性。** 文件按内容、`mode`、`owner`、`group`、`validate`、`backup` 分别合并。`validate` 的命令数组按整体择一，`nil` 同样参与优先级与冲突判定。主机只指定新 `source` 时，可沿用 feature 的执行权限。目录按权限和归属合并。符号链接保留最终生效的链接目标。
 4. **比较实机。** 得到最终期望状态后才判定新增、内容变化、属性变化、首次接管或已符合声明。敏感内容的相等性只在目标端判定。
 
 ```ruby

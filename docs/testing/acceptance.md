@@ -140,6 +140,10 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 从本地 Arch A/B 基线创建覆盖盘，在 A 构建本次原生包并安装到 A、B。运行 `tests/e2e/fish-module.sh /data/dotm/runs/<run-id>`，在两个目标应用同摘要配置包。脚本用新启动的交互与非交互 Fish 进程验证环境、PATH、别名和缩写，调用函数并使用 `complete -C` 检查实际候选。另行核对语法错误时的原件与备份、重复应用、逐项撤回及备份恢复。在运行目录的 `fish-module.*/` 中查阅实测输出和各步退出状态。[本地 VM 模板](kvm.md#local-vm-templates) · [Fish 验收脚本](../../tests/e2e/fish-module.sh)
 
+## NetworkManager 内置模块
+
+从本地角色模板启动一组新的 Arch A/B 覆盖盘，在 A 构建原生包并将同一包安装到 A、B。B 初始由 systemd-networkd 管理网络，须支持 `mac80211_hwsim`。运行 [networkmanager-module.sh](../../tests/e2e/networkmanager-module.sh)，传入 `/data/dotm/runs/<run-id>`。脚本为测试安装 dnsmasq、iw 和 hostapd，使用隔离网络及虚拟无线接入点。验收连接文件、冲突服务阻断、静态双栈与自动地址、Bond 主备切换、VLAN、网桥、无线认证、激活与重试、幂等、隐藏备份、坏配置保护和撤回恢复。证据在运行目录的 `networkmanager-module.*/`。LACP 协商需要另一个配置了链路聚合的对端。
+
 ## nftables 内置模块
 
 从本地角色模板启动一组新的 Arch A/B 覆盖盘，按 [KVM 环境规程](kvm.md#local-vm-templates)在 A 构建原生包，并将同一包安装到 A、B。用 [nftables-module.sh](../../tests/e2e/nftables-module.sh) 传入 `/data/dotm/runs/<run-id>`。A 经 SSH 在 B 预览和应用，并重连管理入口。B 使用独立 LAN/WAN 网络命名空间核对双栈入站、三类 IPv4 NAT、默认转发边界、重载、幂等、重启、撤回和备份恢复。脚本保留未受管规则的对照，并检查非法配置无法替换文件。证据保存在运行目录的 `nftables-module.*/`。
