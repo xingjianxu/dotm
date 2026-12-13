@@ -487,6 +487,9 @@ install_on_exit 1
         .unwrap();
     rejected(output, "temporary network cleanup still needed");
     assert_eq!(fs::read(&record).unwrap(), b"synthetic recovery record");
-    assert_eq!(fs::read(site.path().join("network-cleanup.log")).unwrap(), b"network attempted\n");
+    assert_eq!(
+        fs::read(site.path().join("network-cleanup.log")).unwrap(),
+        b"network attempted\n"
+    );
     assert!(!batch.exists());
 }
