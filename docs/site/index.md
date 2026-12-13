@@ -46,7 +46,7 @@ dotm 能帮你统一管理：
 | --- | --- |
 | [内置配置单元总览](./builtin/index.md) | 查看内置单元目录、按名称调用的查找顺序与本地同名封装示例。 |
 | [`ai/antigravity`](./builtin/modules/ai/antigravity.md) | 安装 Google Antigravity CLI。 |
-| [`ai/codex`](./builtin/modules/ai/codex.md) | 按目标用户配置 Codex CLI 的访问权限、API key 和 ChatGPT 登录。 |
+| [`ai/codex`](./builtin/modules/ai/codex.md) | 按目标用户配置 Codex CLI 的访问权限、API key 和 ChatGPT 登录，默认部署多 Agent 角色和协作指令。 |
 | [`ai/pi`](./builtin/modules/ai/pi.md) | 为 Pi 配置 OpenAI 等服务商的 API key、自定义模型及启动设置。 |
 | [`dev`](./builtin/features/dev.md) | 准备 Rust 和 JS 工具链，在同一处配置 Git 与 GitHub CLI。 |
 | [`dev/gh`](./builtin/modules/dev/gh.md) | 安装 GitHub CLI 并为目标用户部署登录令牌。 |

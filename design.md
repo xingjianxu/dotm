@@ -16,7 +16,7 @@
 | 4. Ruby 声明、feature 与模板 | [主机与功能组合](docs/spec/declarations.md#ruby)、[可复用的 module](docs/spec/declarations.md#modules)、[账号](docs/spec/system-resources.md#accounts)、[软件包](docs/spec/system-resources.md#packages)、[环境变量](docs/spec/environment.md#environment)、[普通文件与 ERB](docs/spec/declarations.md#templates) |
 | 内置配置单元统一原则 | [内置配置单元设计与实现原则](docs/spec/builtin.md)（所有内置 module 与 feature 均须遵循；遇冲突须先提醒用户确认） |
 | `ai/antigravity` 内置模块 | [Antigravity CLI 安装](docs/spec/ai/antigravity.md) |
-| `ai/codex` 内置模块 | [Codex CLI 用户配置与认证](docs/spec/ai/codex.md) |
+| `ai/codex` 内置模块 | [Codex CLI 用户配置、认证与多 Agent 协作](docs/spec/ai/codex.md) |
 | `ai/pi` 内置模块 | [Pi 多服务商配置与认证](docs/spec/ai/pi.md) |
 | `dev` 内置 feature | [开发工具组合](docs/spec/dev.md) |
 | `dev/gh` 内置模块 | [GitHub CLI 登录与配置](docs/spec/dev/gh.md) |
