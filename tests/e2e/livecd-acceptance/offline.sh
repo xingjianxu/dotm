@@ -7,6 +7,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fixture=$here/offline
 
 prepare() (
+    set +x
     local dotm output password workspace
     [[ $EUID != 0 && -e /etc/arch-release && $(uname -m) == x86_64 ]]
     [[ $(systemd-detect-virt --vm) == kvm ]]
@@ -17,7 +18,7 @@ prepare() (
     read -r password
     [[ $password =~ ^[a-f0-9]{16,}-aA9$ ]]
     mkdir -- "$output"
-    workspace=$(mktemp -d /var/tmp/dotm-t2-offline.XXXXXXXX)
+    workspace=$(mktemp -d -- "$(dirname -- "$output")/.dotm-t2-offline.XXXXXXXX")
     trap 'rm -rf -- "$workspace"' EXIT
     export XDG_CONFIG_HOME=$workspace/config XDG_CACHE_HOME=$workspace/cache
     export XDG_DATA_HOME=$workspace/data XDG_STATE_HOME=$workspace/state TMPDIR=$workspace/tmp

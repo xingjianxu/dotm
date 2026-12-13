@@ -22,7 +22,7 @@ prepare() (
     ruby --disable-gems -rerb -e 'abort "Ruby 3.4.x required" unless RUBY_VERSION.start_with?("3.4."); puts RUBY_VERSION'
     dotm=$(realpath -e -- "$1")
     output=$(realpath -m -- "$2")
-    workspace=$(mktemp -d /var/tmp/dotm-t2-firmware.XXXXXXXX)
+    workspace=$(mktemp -d -- "${output%/*}/.dotm-t2-firmware.XXXXXXXX")
     trap 'rm -rf -- "$workspace"' EXIT
     # No encrypted identity is needed. The installer obtains root authorization
     # and the initial password directly from its controlling terminal.
@@ -128,6 +128,7 @@ check_report() {
     local input=$1 report=$2 release=$3 commit=$4
     local mode=offline disabled='[]'
     if [[ $scenario == online ]]; then mode=online; disabled='["manual"]'; fi
+    python3 -B "$input/firmware/installer-pty.py" --check-report "$input/fixture-pass" "$report" || return
     jq -e --arg host "$host" --arg mode "$mode" --arg strategy "$strategy" \
         --arg version "$release" --arg commit "$commit" --argjson disabled "$disabled" '
         .schema == 1 and .host == $host and .mode == $mode and .stage == "complete" and
@@ -147,11 +148,6 @@ check_report() {
             (.actions | any(.name == "networkmanager-00-reload" and .status == "skipped_install")) and
             (.actions | any(.name == "reload-dotm-nftables" and .status == "skipped_install"))
         ' "$report" >/dev/null
-    fi
-    if grep -Fq -f "$input/fixture-pass" "$report" ||
-        grep -Eq 'AGE-SECRET-KEY-|\$6\$[A-Za-z0-9./]+\$' "$report"; then
-        printf 'Credential material appeared in the installer report\n' >&2
-        return 1
     fi
     jq -c '{host,install_id,stage,status,mode,boot_strategy,resource_manifest_sha256,dotm,
         disks,network_autoconnect_disabled,actions,services}' "$report"

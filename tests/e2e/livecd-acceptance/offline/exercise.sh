@@ -81,13 +81,14 @@ cleanup_exercise() {
 
 check_report() {
     local report=$1
+    python3 "$fixture/terminal.py" check-report "$report" < "$input/fixture-pass" || return
     jq -e --arg sha "$(< "$input/expected-sha")" --arg version "$(< "$input/expected-version")" \
         --arg bundle "$(sha256sum < "$input/ordinary-bundle.tar.zst" | cut -d ' ' -f1)" \
         '.schema == 1 and .host == "t2offline" and .mode == "offline" and
         .login_account == "root" and .boot_strategy == "systemd-boot-uki" and
         .bundle_sha256 == $bundle and (.resource_manifest_sha256 | test("^[0-9a-f]{64}$")) and
         .dotm.git_sha == $sha and (.dotm.version + "-" + (.dotm.pkgrel | tostring)) == $version and
-        (.install_id | test("^[0-9a-f]{32}$"))' "$report"
+        (.install_id | test("^[0-9a-f]{32}$"))' "$report" >/dev/null
 }
 
 seed_snapshots() {
@@ -196,6 +197,9 @@ exercise() (
         rm -- "$work/$name.sh" "$work/$name.tar.zst"
     done
     [[ ! -e $work/damaged-state && ! -e $work/wrong-passphrase-state && ! -e $work/medium-state ]]
+    reject_unchanged erase-cancelled cancel-erase 'dotm disk: reinstall cancelled' \
+        "${installer[@]}" "${options[@]}" --state "$work/cancel-state"
+    [[ ! -e $work/cancel-state ]]
     assert_unmounted
 
     rc=0

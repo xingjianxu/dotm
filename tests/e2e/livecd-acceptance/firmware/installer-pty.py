@@ -1,6 +1,7 @@
 """Drive only the expected console login and disk authorization prompts."""
 
 import errno
+import json
 import os
 from pathlib import Path
 import pty
@@ -10,6 +11,34 @@ import signal
 import sys
 import termios
 import time
+
+
+CREDENTIAL = re.compile(
+    rb"AGE-SECRET-KEY-|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+    rb"|\$(?:[156]|2[aby]|g?y)\$[./A-Za-z0-9=]+\$"
+)
+
+
+def read_password(path):
+    password = Path(path).read_bytes().rstrip(b"\n")
+    if not re.fullmatch(rb"[A-Za-z0-9._-]{16,128}", password):
+        raise SystemExit("invalid synthetic fixture password")
+    return password
+
+
+def contains_credential(data, password):
+    return password in data or CREDENTIAL.search(data) is not None
+
+
+def check_report(path, password):
+    report = Path(path).read_bytes()
+    # JSON escape sequences can conceal a credential until the report is rendered.
+    if contains_credential(report, password) or contains_credential(
+        json.dumps(json.loads(report)).encode(), password
+    ):
+        print("Credential material appeared in the installer report", file=sys.stderr)
+        return 1
+    return 0
 
 
 def drive(terminal, password, host, timeout):
@@ -35,9 +64,13 @@ def drive(terminal, password, host, timeout):
         if not data:
             break
         output += data
+        # Inspect the unfinished line too, before forwarding output or
+        # answering another prompt. A credential can span multiple PTY reads.
+        if contains_credential(output, password):
+            raise RuntimeError("credential material appeared in installer output")
         last_line = output.rfind(b"\n") + 1
         if last_line:
-            sys.stdout.buffer.write(output[:last_line].replace(password, b"[redacted]"))
+            sys.stdout.buffer.write(output[:last_line])
             sys.stdout.buffer.flush()
             output = output[last_line:]
         pending = (pending + data)[-4096:]
@@ -51,7 +84,7 @@ def drive(terminal, password, host, timeout):
             raise RuntimeError("installer requested an unexpected authorization")
     else:
         raise TimeoutError("installer PTY exceeded the time limit")
-    sys.stdout.buffer.write(output.replace(password, b"[redacted]"))
+    sys.stdout.buffer.write(output)
     sys.stdout.buffer.flush()
     if prompts:
         print(f"Installer stopped with {len(prompts)} expected prompts pending", file=sys.stderr)
@@ -59,10 +92,11 @@ def drive(terminal, password, host, timeout):
 
 
 def main():
+    if sys.argv[1] == "--check-report":
+        _, path, report = sys.argv[1:]
+        return check_report(report, read_password(path))
     path, host, *command = sys.argv[1:]
-    password = Path(path).read_bytes().rstrip(b"\n")
-    if not re.fullmatch(rb"[A-Za-z0-9._-]{16,128}", password):
-        raise SystemExit("invalid synthetic fixture password")
+    password = read_password(path)
     pid, terminal = pty.fork()
     if pid == 0:
         os.execvp(command[0], command)

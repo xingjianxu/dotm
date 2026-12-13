@@ -1,6 +1,7 @@
 """Drive the fixture's real password and confirmation prompts on a PTY."""
 
 import errno
+import json
 import os
 import pty
 import re
@@ -9,6 +10,25 @@ import signal
 import sys
 import termios
 import time
+
+
+CREDENTIAL_MARKER = re.compile(rb"AGE-SECRET-KEY-|\$(?:1|2[abxy]|5|6|y|gy|argon2(?:id|i|d))\$")
+
+
+def contains_credential(data, protected):
+    return any(secret in data for secret in protected) or CREDENTIAL_MARKER.search(data) is not None
+
+
+def check_report(path, protected):
+    try:
+        with open(path, "rb") as stream:
+            # Decode JSON escapes and keep every entry of each object, including duplicate keys.
+            report = json.load(stream, object_pairs_hook=list)
+        data = json.dumps(report).encode("ascii")
+    except (ValueError, RecursionError):
+        raise RuntimeError("invalid installer report") from None
+    if contains_credential(data, protected):
+        raise RuntimeError("credential material appeared in the installer report")
 
 
 def drive(command, turns, protected, log):
@@ -66,10 +86,8 @@ def drive(command, turns, protected, log):
 
 
 def publish(log, data, protected):
-    if any(secret in data for secret in protected):
-        raise RuntimeError("a fixture passphrase appeared in terminal output")
-    if re.search(rb"AGE-SECRET-KEY-[A-Z0-9]+|\$6\$[./A-Za-z0-9]+\$", data):
-        raise RuntimeError("private key or password hash appeared in terminal output")
+    if contains_credential(data, protected):
+        raise RuntimeError("credential material appeared in terminal output")
     log.write(data)
     log.flush()
     sys.stdout.buffer.write(data)
@@ -77,12 +95,18 @@ def publish(log, data, protected):
 
 
 def main():
-    log_path, mode, *command = sys.argv[1:]
     password = sys.stdin.buffer.readline().rstrip(b"\n")
     if not re.fullmatch(rb"[a-f0-9]{16,}-aA9", password):
         raise SystemExit("expected a synthetic random fixture password")
     management = password + b"-management"
     wrong = password + b"-wrong"
+    protected = (password, management, wrong)
+    if sys.argv[1] == "check-report":
+        _, _, path = sys.argv
+        check_report(path, protected)
+        return
+
+    log_path, mode, *command = sys.argv[1:]
     if mode == "init":
         turns = [(b"Passphrase: ", management, True),
                  (b"Confirm passphrase: ", management, True)]
@@ -90,18 +114,19 @@ def main():
         turns = [(b"Passphrase: ", management, True),
                  (b"Installation passphrase: ", password, True),
                  (b"Confirm installation passphrase: ", password, True)]
-    elif mode in ("install", "resume", "wrong", "unlock"):
+    elif mode in ("install", "cancel-erase", "resume", "wrong", "unlock"):
         turns = [(b"Enter passphrase: ", wrong if mode == "wrong" else password, True)]
-        if mode == "install":
+        if mode in ("install", "cancel-erase"):
+            erase = b"ERASE t2offline/system /dev/vda"
             turns += [(b"Type exactly: LOGIN root\r\n> ", b"LOGIN root", False),
-                      (b"Type exactly: ERASE t2offline/system /dev/vda\r\n> ",
-                       b"ERASE t2offline/system /dev/vda", False)]
+                      (b"Type exactly: " + erase + b"\r\n> ",
+                       erase if mode == "install" else b"cancel", False)]
     elif mode == "none":
         turns = []
     else:
         raise SystemExit(f"unknown terminal conversation {mode}")
     with open(log_path, "wb") as log:
-        raise SystemExit(drive(command, turns, (password, management, wrong), log))
+        raise SystemExit(drive(command, turns, protected, log))
 
 
 if __name__ == "__main__":
