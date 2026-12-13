@@ -19,11 +19,13 @@ use_feature "builtin/shell"
 | --- | --- | --- | --- |
 | `login_shell:` | `Symbol \| nil` | `:fish` | `:fish` 选择 `/usr/bin/fish`。显式传 `nil` 保留账户当前登录 shell，并解除此前的撤回登记。 |
 | `package:` | `String \| Array<String> \| nil` | `["ripgrep", "fd", "fzf", "bat", "eza", "zoxide"]` | 选择一个附加工具或非空列表，限于默认值所列包名。传 `nil` 跳过附加包。 |
-| `fish:` | `Hash` | `{}` | 向 `shell/fish` 转发公开参数，包括 `env:`、`integrations:` 和 `extra_config:`。传 `fish: { package: nil }` 跳过 Fish 包。登录 shell 由顶层 `login_shell:` 选择，`fish:` 中传入 `login_shell:` 或 `as_login_shell:` 会报错。 |
+| `fish:` | `Hash` | `{}` | 向 `shell/fish` 转发公开参数，包括 `env:`、`path_prepend:`、`integrations:` 和 `extra_config:`。传 `fish: { package: nil }` 跳过 Fish 包。登录 shell 由顶层 `login_shell:` 选择，`fish:` 中传入 `login_shell:` 或 `as_login_shell:` 会报错。 |
+
+省略 `fish:` 中的 `path_prepend:` 时，feature 向 `shell/fish` 传入 `"~/.local/bin"`。传 `nil` 关闭前置，传单个路径或非空列表整体替换默认值。直接使用 `shell/fish` 时该参数仍默认为 `nil`。跳过 Fish 包安装仍会生成已启用的启动配置，目标机须提供 Fish 用于校验。
 
 选择 `fzf` 和 `zoxide` 包时默认启用对应的 Fish 集成。用 `fish: { integrations: { fzf: false } }` 可关闭该集成并继续安装所选工具。工具由目标机另行提供时，可以用 `fish: { integrations: { fzf: true } }` 启用对应的初始化。
 
-同一账户可同时由其他 feature 配置 Fish。要为一台主机裁决冲突，用主机入口的 `use_module "shell/fish"` 指定该用户的模块参数。比如，传 `as_login_shell: false` 保留该用户的当前登录 shell 并清除撤回登记。对 `integrations:` 使用相同的 Symbol 键逐项覆盖，其他集成继续采用各自的汇总值。
+同一账户可同时由其他 feature 配置 Fish。要为一台主机裁决冲突，用主机入口的 `use_module "shell/fish"` 指定该用户的模块参数。比如，传 `as_login_shell: false` 保留该用户的当前登录 shell 并清除撤回登记。若其他 feature 提供不同的 `path_prepend:`，须在主机入口显式裁决整个参数，包括需要保留的所有路径。对 `integrations:` 使用相同的 Symbol 键逐项覆盖，其他集成继续采用各自的汇总值。
 
 <!-- #endregion params -->
 
@@ -48,6 +50,7 @@ use_feature "builtin/shell"
 
 - 发起端校验包名、feature 参数以及汇总后的 Fish 模块参数。构建无需调用 Fish、fzf 或 zoxide，同一输入可复用缓存。
 - 目标端由 `shell/fish` 对待写脚本执行 `/usr/bin/fish --no-config --no-execute`。通过校验并完成配置写入后，具备权限的应用才会切换登录 shell。
+- 新交互和非交互 Fish 会话加载启动配置时，按目标用户的家目录展开 `~/`，将已有目录移到 `PATH` 前部。缺失的目录会跳过，dotm 不创建目录。该设置不写入 Fish 通用变量、PAM 或 systemd 用户环境。
 - 新交互 Fish 会话使用 fzf 的原生启动脚本注册 `Ctrl+R`、`Ctrl+T`、`Alt+C`，并在支持的版本中注册 `Shift+Tab`。同键的会话绑定可能被替换，可通过后加载的 `config.fish` 重设，或关闭该项集成。
 - zoxide 仅为启动时尚无同名命令或缩写的 `z`、`zi` 注册跳转函数，保留已有同名命令和缩写。`zi` 依赖 `fzf` 命令进行交互选择，包括关闭 fzf 快捷键的场景。启动时跳过找不到对应命令的集成。另行安装工具时须提供支持 `fzf --fish` 或 `zoxide init fish --no-cmd` 的版本。
 - 登录 shell 变更在下一次登录时可见。用 `getent passwd` 查看账户路径，再开新会话检查启动和快捷键。
@@ -60,9 +63,10 @@ use_feature "builtin/shell"
 
 Fish 文件首次覆盖时由模块保留同目录 `.bak` 备份。调整登录 shell 前，确认账户的 Bash 登录脚本及 SSH 命令依赖，保留一条可用的管理员会话。
 
-1. 撤回单项集成时用 `fish: { integrations: { fzf: nil } }` 或相应的工具键。要保留当前登录 shell 并解除自动切回登记，先应用 `login_shell: nil`。
-2. 直接撤回 feature 时，预览可撤回的 Fish 文件与登录 shell。若账户仍使用 dotm 实际设置的 `/usr/bin/fish` 且身份匹配，应用会切回 `/usr/bin/bash`。原本已使用该路径，或手动换过 shell 的账户保留现状。已安装的软件包和 zoxide 的目录历史保留。
-3. 恢复接管前的配置文件时，先结束该路径的管理，再从原目录实际生成的 `.bak` 或编号备份恢复，并核对属主与权限。
-4. 从新终端或 SSH 会话确认登录和快捷键。必要时可从已有会话运行 `fish --no-config` 诊断启动代码。
+1. 用 `fish: { path_prepend: nil }` 关闭路径前置。若这是最后一项启动配置，应用时需确认删除 `conf.d/50-dotm.fish`，保留旧文件会让前置继续生效。其他来源提供的路径会保留。
+2. 撤回单项集成时用 `fish: { integrations: { fzf: nil } }` 或相应的工具键。要保留当前登录 shell 并解除自动切回登记，先应用 `login_shell: nil`。
+3. 直接撤回 feature 时，预览可撤回的 Fish 文件与登录 shell。若账户仍使用 dotm 实际设置的 `/usr/bin/fish` 且身份匹配，应用会切回 `/usr/bin/bash`。原本已使用该路径，或手动换过 shell 的账户保留现状。已安装的软件包和 zoxide 的目录历史保留。
+4. 恢复接管前的配置文件时，先结束该路径的管理，再从原目录实际生成的 `.bak` 或编号备份恢复，并核对属主与权限。
+5. 从新终端或 SSH 会话确认登录和快捷键。必要时可从已有会话运行 `fish --no-config` 诊断启动代码。
 
 <!-- #endregion withdrawal -->

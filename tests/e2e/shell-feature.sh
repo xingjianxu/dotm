@@ -99,7 +99,7 @@ diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 
 manifest <<'RUBY'
 default_user "dotm_shell_other"
-use_feature "builtin/shell", login_shell: nil, package: ["ripgrep"], fish: { package: nil }
+use_feature "builtin/shell", login_shell: nil, package: ["ripgrep"], fish: { package: nil, path_prepend: nil }
 RUBY
 for role in a b; do
     record 0 "$role-selected-plan" dotm_target "$role" plan
@@ -143,7 +143,7 @@ default_user "dotm_shell_default"
 use_feature "builtin/shell",
   fish: { greeting: "", env: { DOTM_SHELL_CONFIG: "active" }, extra_config: "set -g DOTM_SHELL_EXTRA active" }
 for_user "dotm_shell_other" do
-  use_feature "builtin/shell", fish: { integrations: { fzf: false } }
+  use_feature "builtin/shell", fish: { path_prepend: nil, integrations: { fzf: false } }
   use_module "shell/fish", as_login_shell: false
 end
 RUBY
@@ -179,11 +179,29 @@ sudo -n bash -c '
     grep -Fx "set -gx DOTM_USER retained" "$dir/config.fish"
 ' bash "$dir"
 GUEST
+    record 0 "$role-path" remote "admin-$role" 'bash -s' <<'GUEST'
+set -euo pipefail
+sudo -n runuser -u dotm_shell_default -- env PATH=/usr/bin fish -c '
+    not test -e "$HOME/.local/bin"
+    and not contains -- "$HOME/.local/bin" $PATH
+    and mkdir -p "$HOME/.local/bin"
+'
+sudo -n runuser -u dotm_shell_default -- env PATH=/usr/bin fish -c 'fish -c "$argv[1]"' '
+    test "$PATH[1]" = "$HOME/.local/bin"
+    and test (count (string match -- "$HOME/.local/bin" $PATH)) -eq 1
+'
+sudo -n runuser -u dotm_shell_other -- mkdir -p /home/dotm_shell_other/.local/bin
+sudo -n runuser -u dotm_shell_other -- env PATH=/usr/bin fish -c '
+    test -d "$HOME/.local/bin"
+    and not contains -- "$HOME/.local/bin" $PATH
+'
+GUEST
     record 0 "$role-noninteractive" remote "admin-$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 sudo -n runuser -l dotm_shell_default -c '
     status is-login
     and not status is-interactive
+    and test "$PATH[1]" = "$HOME/.local/bin"
     and test "$DOTM_SHELL_CONFIG:$DOTM_SHELL_EXTRA:$DOTM_LOCAL:$DOTM_USER" = active:active:retained:retained
     and not functions --query z
     and not functions --query fzf-history-widget
@@ -196,6 +214,7 @@ GUEST
 set -euo pipefail
 sudo -n runuser -u dotm_shell_default -- env TERM=xterm /usr/bin/fish -ic '
     status is-interactive
+    and test "$PATH[1]" = "$HOME/.local/bin"
     and test -z "$fish_greeting"
     and functions --query fzf-history-widget
     and bind \cr | string match --quiet "*fzf-history-widget*"
@@ -237,7 +256,7 @@ use_feature "builtin/shell",
   fish: { greeting: "", env: { DOTM_SHELL_CONFIG: "active" }, extra_config: "set -g DOTM_SHELL_EXTRA active" }
 use_module "shell/fish", as_login_shell: false
 for_user "dotm_shell_other" do
-  use_feature "builtin/shell", login_shell: nil, fish: { integrations: { fzf: false } }
+  use_feature "builtin/shell", login_shell: nil, fish: { path_prepend: nil, integrations: { fzf: false } }
   use_module "shell/fish", as_login_shell: true
 end
 RUBY
@@ -293,6 +312,8 @@ sudo -n chmod 0640 "$dir/conf.d/50-dotm.fish"
 sudo -n runuser -l dotm_shell_default -c '
     test "$DOTM_ORIGINAL:$DOTM_LOCAL:$DOTM_USER" = retained:retained:retained
     and not set -q DOTM_SHELL_CONFIG
+    and test -d "$HOME/.local/bin"
+    and not contains -- "$HOME/.local/bin" $PATH
 '
 pacman -Q fish ripgrep fd fzf bat eza zoxide
 GUEST

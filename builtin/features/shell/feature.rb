@@ -25,4 +25,5 @@ integrations = {}
 integrations[:fzf] = true if requested.include?("fzf")
 integrations[:zoxide] = true if requested.include?("zoxide")
 fish[:integrations] = integrations.merge(configured)
+fish[:path_prepend] = "~/.local/bin" unless fish.key?(:path_prepend)
 use_module "shell/fish", **fish, as_login_shell: params[:login_shell] == :fish
