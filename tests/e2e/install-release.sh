@@ -21,6 +21,15 @@ trust=(--trusted-root "$scratch/trusted.pem")
 cat > "$scratch/bin/gh" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
+case "$1 $2" in
+    'api --paginate')
+        [[ $* == 'api --paginate --slurp repos/xingjianxu/dotm/releases?per_page=100' ]]
+        cat -- "$DOTM_RELEASE_FIXTURE/responses/formal-pages.json"
+        exit ;;
+    'release edit')
+        printf '%s\n' "$*" >> "$DOTM_RELEASE_FIXTURE/release-edits"
+        exit ;;
+esac
 [[ $1 == attestation && $2 == verify ]]
 manifest=$3
 shift 3
@@ -184,5 +193,42 @@ git --git-dir="$scratch/remote.git" show "$index_ref:dotm-install-channel.json" 
 cmp -- "$scratch/published.json" "$responses/latest.json"
 run_channel advance-latest "$scratch/remote.git" "$scratch/older.json"
 [[ $(git --git-dir="$scratch/remote.git" rev-parse "$index_ref") == "$latest_commit" ]]
+
+formal_pages=$responses/formal-pages.json
+# The current highest published formal tag is on a later API page.
+cat > "$formal_pages" <<'JSON'
+[
+  [
+    {"tag_name":"v2.0.0","draft":true,"prerelease":false},
+    {"tag_name":"v2.1.0","draft":false,"prerelease":true},
+    {"tag_name":"v1.9.0","draft":false,"prerelease":false}
+  ],
+  [{"tag_name":"v1.10.0","draft":false,"prerelease":false}]
+]
+JSON
+bash "$channel" publish-stable v1.9.1
+bash "$channel" publish-stable v1.11.0
+bash "$channel" publish-stable v1.10.0
+[[ $(< "$scratch/release-edits") == 'release edit v1.9.1 --repo xingjianxu/dotm --draft=false --latest=false
+release edit v1.11.0 --repo xingjianxu/dotm --draft=false --latest=true' ]]
+
+printf '%s\n' '[[]]' > "$formal_pages"
+bash "$channel" publish-stable v0.1.0
+[[ $(tail -n 1 "$scratch/release-edits") == 'release edit v0.1.0 --repo xingjianxu/dotm --draft=false --latest=true' ]]
+cp -- "$scratch/release-edits" "$scratch/expected-edits"
+for invalid in '[]' '[{"tag_name":"v1.0.0"}]' '[[{"tag_name":"v1.0.0","draft":false}]]'; do
+    printf '%s\n' "$invalid" > "$formal_pages"
+    if bash "$channel" publish-stable v1.2.3; then
+        printf 'Unexpected publish with malformed release list %s\n' "$invalid" >&2
+        exit 1
+    fi
+    cmp -- "$scratch/release-edits" "$scratch/expected-edits"
+done
+rm -- "$formal_pages"
+if bash "$channel" publish-stable v1.2.3; then
+    printf '%s\n' 'Unexpected publish after API failure' >&2
+    exit 1
+fi
+cmp -- "$scratch/release-edits" "$scratch/expected-edits"
 
 printf '%s\n' 'Install release channel fixture passed.'

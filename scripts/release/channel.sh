@@ -19,6 +19,7 @@ usage() {
     die 'usage: channel.sh resolve <latest|stable|vX.Y.Z> [--require CAP] [--trusted-root FILE] [--index-out FILE]
        channel.sh verify <latest|stable|vX.Y.Z> INDEX --trusted-root FILE [--require CAP] [--package FILE]
        channel.sh trusted-root
+       channel.sh publish-stable TAG
        channel.sh advance-latest REMOTE INDEX --trusted-root FILE'
 }
 
@@ -128,6 +129,38 @@ resolve_index() {
     printf '%s\n' "$data"
 }
 
+publish_stable() {
+    local tag=$1 releases published_tags newest make_latest=false
+    [[ "$tag" =~ $formal_tag ]] || die "invalid formal release tag: $tag"
+    require_tool gh
+    require_tool jq
+
+    # The workflow serializes formal publishers across the read and the edit.
+    releases=$(gh api --paginate --slurp "repos/$repository/releases?per_page=100") ||
+        die 'cannot read published formal releases'
+    published_tags=$(jq -ers --arg pattern "$formal_tag" '
+        if length == 1 then .[0] else error("expected one release listing") end |
+        if type == "array" and length > 0 and all(.[]; type == "array") then .
+        else error("expected release listing pages") end |
+        [ .[][] | if (.draft | type) != "boolean" or (.prerelease | type) != "boolean" then
+            error("invalid release state")
+        elif .draft or .prerelease then empty
+        elif (.tag_name | type == "string" and test($pattern; "s")) then .tag_name
+        else error("invalid formal release tag") end ] |
+        join("\n")
+    ' <<<"$releases") || die 'cannot determine current formal release version'
+
+    if grep -Fxq -- "$tag" <<<"$published_tags"; then
+        printf 'dotm release: formal release %s is already published\n' "$tag" >&2
+        return 0
+    fi
+    newest=$(printf '%s\n' "$published_tags" "$tag" | LC_ALL=C sort -V | tail -n 1)
+    if [[ "$newest" == "$tag" ]]; then
+        make_latest=true
+    fi
+    gh release edit "$tag" --repo "$repository" --draft=false "--latest=$make_latest"
+}
+
 advance_latest() {
     local remote=$1 index=$2 data candidate master old current_data current next tree blob attempt observed
     require_tool git
@@ -184,6 +217,7 @@ main() {
     local requirements=()
     case "$command" in
         trusted-root) [[ $# == 1 ]] || usage; trusted_root; return ;;
+        publish-stable) [[ $# == 2 ]] || usage; publish_stable "$2"; return ;;
         resolve) [[ $# -ge 2 ]] || usage; selector=$2; shift 2 ;;
         verify) [[ $# -ge 3 ]] || usage; selector=$2; index=$3; shift 3 ;;
         advance-latest) [[ $# -ge 3 ]] || usage; remote=$2; index=$3; shift 3 ;;
