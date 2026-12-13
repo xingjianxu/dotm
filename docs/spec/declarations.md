@@ -219,7 +219,9 @@ endpoint = <%= params[:endpoint] %>
 token = <%= secret("backup.token") %>
 ```
 
-`file` 的 `source` 与 `content` 二选一。标准入口中的 `source` 与 `template(...)` 路径均以主机、feature 或 module 的同名资源目录为基准，[拆分声明](#split-files)中的 `source` 与 `template(...)` 均以声明文件所在目录为基准（入口定位见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(name, **locals)`、单个 `secret(...)` 或 `concat(...)`。例如 `concat("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
+`file` 最多指定 `source` 与 `content` 中的一项。只声明属性时两者均可省略。显式 `content: nil`（包括优先级修饰后的空值）在构建时拒绝，清空文件请写 `content: ""`。`validate: nil` 仍清除下层校验。资源路径须为绝对路径、`~` 或 `~/` 下的路径，不接受 `..` 分量。符号链接的 `to:` 保留相对文本。数值属主与属组须在 `0..4294967294` 范围内。发起端与目标端分别校验。
+
+标准入口中的 `source` 与 `template(...)` 路径均以主机、feature 或 module 的同名资源目录为基准，[拆分声明](#split-files)中的 `source` 与 `template(...)` 均以声明文件所在目录为基准（入口定位见[配置仓库布局](cli.md#hosts)）；`content` 可接受普通 Ruby 计算结果、`template(name, **locals)`、单个 `secret(...)` 或 `concat(...)`。例如 `concat("token=", secret("backup.token"), "\n")` 可组成一行配置。单独使用 `content: secret("backup.credentials")` 时按解密得到的原始字节写入，适用于整份敏感文件。
 
 `resource_text(path)` 在主机、feature 或 module 的调用处按 `template` 的资源路径规则读取 UTF-8 原文，返回普通 Ruby String。参数接受相对于该资源目录的文件路径。文件缺失、传入目录或编码非法时构建报错。换行及 ERB 标记按原文保留。工作区的读取内容参与构建指纹，内置资源随所属定义计算指纹；重新构建会检查源文件变化。读取结果可传入模块参数或用作 `file` 的 `content:`。
 
