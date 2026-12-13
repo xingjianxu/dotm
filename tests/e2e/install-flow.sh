@@ -7,12 +7,16 @@ export LC_ALL=C
 # exercise INPUT_MOUNT from the offline UEFI install-lab ISO with DOTM-SYSTEM/DATA disks.
 # verify after booting only the two installed disks and logging in at the serial getty.
 
+require_arch_builder() {
+    [[ $EUID != 0 && -e /etc/arch-release && $(uname -m) == x86_64 ]]
+    ruby --disable-gems -rerb -e 'abort "Ruby 3.4.x required" unless RUBY_VERSION.start_with?("3.4."); puts RUBY_VERSION'
+}
+
 prepare() (
     local dotm output password workspace path
     dotm=$(realpath -e -- "$1")
     output=$(realpath -m -- "$2")
-    [[ $EUID != 0 && -e /etc/arch-release && $(uname -m) == x86_64 ]]
-    ruby --disable-gems -rerb -e 'abort "Ruby 3.4.x required" unless RUBY_VERSION.start_with?("3.4."); puts RUBY_VERSION'
+    require_arch_builder
     read -r password
     [[ -n $password ]]
     mkdir -- "$output"
@@ -82,6 +86,39 @@ RUBY
     (cd -- "$output" && sha256sum install-lab.{sh,tar.zst} firmware.{sh,tar.zst} ordinary-bundle.tar.zst)
 )
 
+prepare_capacity() (
+    local dotm output workspace mount=$3
+    dotm=$(realpath -e -- "$1")
+    output=$(realpath -m -- "$2")
+    [[ $mount == /usr || $mount == /var ]]
+    require_arch_builder
+    mkdir -- "$output"
+    workspace=$(mktemp -d /var/tmp/dotm-i1-capacity.XXXXXXXX)
+    trap 'rm -rf -- "$workspace"' EXIT
+    export XDG_CONFIG_HOME="$workspace/config" XDG_CACHE_HOME="$workspace/cache"
+    export XDG_DATA_HOME="$workspace/data" XDG_STATE_HOME="$workspace/state"
+    mkdir -- "$workspace/hosts"
+    cat > "$workspace/hosts/capacity.rb" <<RUBY
+disks do
+  disk :system, device: :runtime do
+    gpt do
+      partition :esp, type: :esp, size: '1GiB', label: 'ESP' do
+        filesystem :vfat, mountpoint: '/efi'
+      end
+      partition :small, size: '64MiB' do
+        filesystem :ext4, mountpoint: '$mount'
+      end
+      partition :root, size: :remaining do
+        filesystem :ext4, mountpoint: '/'
+      end
+    end
+  end
+end
+RUBY
+    cd -- "$workspace"
+    "$dotm" install generate --host capacity --offline --no-identities --output "$output/installer.sh"
+)
+
 launch() {
     local log=$1
     shift
@@ -124,6 +161,9 @@ with open(log, "wb") as transcript:
         if expected and f"Type exactly: {expected[0]}\r\n> ".encode() in pending:
             os.write(terminal, (expected[1] + "\n").encode())
             expected = next(answers, None)
+            pending = b""
+        elif expected is None and b"Type exactly:" in pending and pending.endswith(b"\r\n> "):
+            os.write(terminal, b"cancel\n")
             pending = b""
     else:
         os.killpg(pid, signal.SIGTERM)
@@ -179,15 +219,55 @@ volume_identity() {
     done
 }
 
-exercise() {
-    local input work rc id partition_table check root
-    input=$(realpath -e -- "$1")
+reject_target_database_drift() {
+    local root=$1 id=$2
+    shift 2
+    local db="$root/var/lib/dotm/state.db"
+    local successful="install_id = '$id' AND name = 'a-initialize' AND status = 'succeeded'"
+    mount -o subvol=@root /dev/vda2 "$root"
+    [[ $(sqlite3 -readonly "$db" "SELECT count(*) FROM install_actions WHERE $successful") == 1 ]]
+    mv -- "$db" "$db.fixture"
+    umount -- "$root"
+
+    reject_unchanged missing-state 'target installation state' -- "$@"
+    mount -o subvol=@root /dev/vda2 "$root"
+    [[ ! -e $db ]]
+    cp --preserve=mode,ownership -- "$db.fixture" "$db"
+    [[ $(sqlite3 "$db" "DELETE FROM install_actions WHERE $successful; SELECT changes()") == 1 ]]
+    umount -- "$root"
+
+    reject_unchanged rolled-back-state 'target installation state' -- "$@"
+    mount -o subvol=@root /dev/vda2 "$root"
+    mv -- "$db.fixture" "$db"
+    umount -- "$root"
+}
+
+check_livecd_fixture() {
+    local input=$1
     [[ $EUID == 0 && -e /etc/arch-release && -d /run/archiso && -d /sys/firmware/efi ]]
     [[ $(lsblk -dn -o SERIAL /dev/vda) == DOTM-SYSTEM && $(lsblk -dn -o SERIAL /dev/vdb) == DOTM-DATA ]]
     [[ $(lsblk -nr -o TYPE /dev/vda) == disk && $(lsblk -nr -o TYPE /dev/vdb) == disk ]]
     [[ $(ip -o link show | cut -d: -f2 | xargs) == lo ]]
     findmnt -rn -M "$input" -o OPTIONS | grep -qw ro
     [[ -z $(command -v dotm) && -z $(command -v age) ]]
+}
+
+exercise_capacity() {
+    local input work mount=$2
+    input=$(realpath -e -- "$1")
+    [[ $mount == /usr || $mount == /var ]]
+    check_livecd_fixture "$input"
+    work=$(mktemp -d /run/dotm-i1-capacity.XXXXXXXX)
+    reject_unchanged "capacity-${mount#/}" "mount $mount requires.*available space" -- \
+        bash "$input/${mount#/}/installer.sh" --offline --device system=/dev/vda \
+        --state "$work/state"
+    [[ ! -e $work/state ]]
+}
+
+exercise() {
+    local input work rc id partition_table check root
+    input=$(realpath -e -- "$1")
+    check_livecd_fixture "$input"
 
     work=$(mktemp -d /run/dotm-i1-flow.XXXXXXXX)
     printf 'fixture evidence %s\n' "$work"
@@ -239,6 +319,11 @@ exercise() {
     sfdisk --disk-id /dev/vda "$partition_table"
     cmp -- "$work/failed-report.json" "$state/report.json"
 
+    root="$work/target"
+    mkdir -- "$root"
+    reject_target_database_drift "$root" "$id" "${install[@]}" "${bind[@]}" --state "$state" --resume
+    cmp -- "$work/failed-report.json" "$state/report.json"
+
     launch "$work/resumed.log" -- "${install[@]}" "${bind[@]}" --state "$state" --resume
     jq -e --arg id "$id" '.install_id == $id and .stage == "complete" and .status == "succeeded" and
         .boot_strategy == "systemd-boot-uki" and
@@ -268,8 +353,6 @@ exercise() {
     printf 'Same install ID and partition/subvolume identities after resume: %s\n' "$id"
 
     # Supply the ordinary plan input directly to the isolated target for the next boot.
-    root="$work/target"
-    mkdir -- "$root"
     mount -o subvol=@root /dev/vda2 "$root"
     install -d -m 0700 "$root/root/dotm-i1-fixture"
     install -m 0600 "$input/ordinary-bundle.tar.zst" "$input/install-flow.sh" "$root/root/dotm-i1-fixture/"
@@ -322,7 +405,9 @@ verify() {
 
 case ${1:-} in
     prepare) [[ $# == 3 ]]; prepare "$2" "$3" ;;
+    prepare-capacity) [[ $# == 4 ]]; prepare_capacity "$2" "$3" "$4" ;;
+    exercise-capacity) [[ $# == 3 ]]; exercise_capacity "$2" "$3" ;;
     exercise) [[ $# == 2 ]]; exercise "$2" ;;
     verify) [[ $# == 1 ]]; verify ;;
-    *) printf 'Usage: %s prepare DOTM OUTPUT_DIR | exercise INPUT_MOUNT | verify\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s prepare DOTM OUTPUT_DIR | prepare-capacity DOTM OUTPUT_DIR MOUNT | exercise-capacity INPUT_MOUNT MOUNT | exercise INPUT_MOUNT | verify\n' "$0" >&2; exit 2 ;;
 esac

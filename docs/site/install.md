@@ -54,7 +54,7 @@ bash /run/media/installer/install-lab.sh --device system=/dev/vda
 bash /run/media/installer/install-lab.sh --offline --device system=/dev/vda --preserve-data
 ```
 
-现场会重新核对固件、磁盘、资源、密钥和登录方式。数据盘默认保留，询问时只有明确同意才进入重建候选。可用 `--preserve-data` 保留全部数据盘，或用 `--format-data data` 明确申请重建某块数据盘。用 `--keep system/root/@home` 或 `--rebuild system/root/@root` 明确选择对象，实际名称以预览和磁盘声明为准。系统盘兼容现有布局时默认重建系统根。独立 HOME 中已有的账户目录需要匹配声明的 UID 和数字 `primary_group`。
+现场会重新核对固件、磁盘、资源、密钥和登录方式。根、`/usr` 及安装要执行程序的路径必须允许执行。安装所需的 `/etc`、`/var` 等路径必须可写。独立文件系统按实际包写入位置核对可用空间，共用同一 Btrfs 分区的子卷合用该分区的容量。数据盘默认保留，询问时只有明确同意才进入重建候选。可用 `--preserve-data` 保留全部数据盘，或用 `--format-data data` 明确申请重建某块数据盘。用 `--keep system/root/@home` 或 `--rebuild system/root/@root` 明确选择对象，实际名称以预览和磁盘声明为准。系统盘兼容现有布局时默认重建系统根。独立 HOME 中已有的账户目录需要匹配声明的 UID 和数字 `primary_group`，并确保该组在新系统存在。
 
 有可用的本地密码账号时，按提示输入 `LOGIN <账号>` 确认。若需要设置初始密码，在控制终端输入两遍，脚本会校验并在装机时写入新系统。随后对每块将擦除的磁盘输入安装器显示的 `ERASE <主机>/<逻辑盘名> <设备路径>`。等待全部核验和确认完成后，安装器才开始写盘。
 
@@ -72,4 +72,4 @@ bash /run/media/installer/install-lab.sh --resume \
   --device system=/dev/vda
 ```
 
-重试恢复已确认的选择，核对安装输入、设备和已完成步骤，再继续未完成的阶段。磁盘操作中断且结果无法核对时停止，报告需要人工检查的对象。恢复时保留原安装 ID，已成功的安装动作按配置应用记录跳过。
+重试恢复已确认的选择，核对安装输入、设备和已完成步骤，再继续未完成的阶段。磁盘操作中断且结果无法核对时停止，报告需要人工检查的对象。恢复时保留原安装 ID，已成功的安装动作按配置应用记录跳过。安装器会核对目标端配置库，只在确认此前的成功记录仍在时继续。

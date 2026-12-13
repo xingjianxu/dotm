@@ -4,7 +4,7 @@
 
 ## 安装脚本接口
 
-脚本将 `network.sh` 和 `network.py` 展开到同一目录，再从 Bash 加载 `network.sh`。以 LiveCD 的 root 身份调用 `live_network_connect DIR WORK`。`WORK` 由调用方创建，归当前用户所有，组和其他用户无访问权限。
+脚本将 `network.sh`、`network.py` 和提供 Arch 快照规则的 `resources.py` 展开到同一目录，再从 Bash 加载 `network.sh`。以 LiveCD 的 root 身份调用 `live_network_connect DIR WORK`。`WORK` 由调用方创建，归当前用户所有，组和其他用户无访问权限。
 
 `DIR/network.json` 为 UTF-8 JSON。
 
@@ -18,7 +18,9 @@
 }
 ```
 
-- `sources` 至少含一个无内嵌凭据的 HTTP 或 HTTPS URL。生成器应列出安装预检所需的实际来源。模块先发送 HEAD，遇到 405 或 501 时改用限定范围的 GET。对每个请求设置连接与传输时限。
+- `sources` 至少含一个无内嵌凭据的 HTTP 或 HTTPS URL。生成器应列出安装预检所需的来源。模块先发送 HEAD，遇到 405 或 501 时改用限定范围的 GET。对每个请求设置连接与传输时限，HTTPS 请求只跟随 HTTPS 重定向。
+- 生成器以 `https://archive.archlinux.org/repos/` 表示 Arch 快照。LiveCD 按软件事务的快照规则解析 `DOTM_ARCH_SNAPSHOT` 和 `DOTM_ARCH_SNAPSHOT_SERVER`，探测同一 HTTPS 仓库下的 `core/os/x86_64/core.db`。选择合法的本地 `file:///` 快照时，只略过这个网络探测，软件准备阶段继续核对本地仓库。无效的日期或仓库地址在尝试接入前报错。[Arch 软件事务](install-resources.md#arch-软件事务)
+- `latest` 探测发布索引所在路径。`stable` 和固定正式标签探测 GitHub 仓库端点，具体 Release 的存在性和签名由发布验证器核对。[发布渠道](install-release.md#渠道)
 - `connections` 是 [NetworkManager 内置模块](network/networkmanager.md)中合并后的 `connections:`，Ruby Symbol 按字符串序列化，已取消的连接可省略或写成 `null`。未声明目标网络时可传空对象。
 - WPA-PSK 连接的 `psk_secret` 是全局敏感项名称。调用方按原名把对应的已解密字节放在 `DIR/secrets/<name>`。敏感目录须位于 tmpfs，目录和文件归当前用户所有且禁止组和其他用户访问。模块按目标端规则检查整个文件，去掉尾随 CR/LF 后接受 8–63 字节 ASCII 口令或 64 字节十六进制密钥。
 

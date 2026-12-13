@@ -154,7 +154,7 @@ impl Workspace {
         self.dir.path()
     }
 
-    fn generate(&self) -> Output {
+    fn dotm(&self, arguments: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_dotm"))
             .current_dir(self.path())
             .env("HOME", self.path().join("home"))
@@ -162,9 +162,13 @@ impl Workspace {
             .env("XDG_CONFIG_HOME", self.path().join("config"))
             .env("XDG_DATA_HOME", self.path().join("data"))
             .env("XDG_STATE_HOME", self.path().join("state"))
-            .args(["install", "generate", "--host", "lab", "--no-identities"])
+            .args(arguments)
             .output()
             .unwrap()
+    }
+
+    fn generate(&self) -> Output {
+        self.dotm(&["install", "generate", "--host", "lab", "--no-identities"])
     }
 
     fn livecd(&self, options: &[&str]) -> Output {
@@ -766,4 +770,131 @@ install_preflight_key
     assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o644);
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
     checked(preflight("3"));
+}
+
+#[test]
+fn install_rejects_incompatible_system_mount_options_but_disk_generate_accepts_them() {
+    let noexec_root = r#"
+disks do
+  disk :system, device: :runtime, preset: :gpt_xfs, mount_options: ['noexec']
+end
+"#;
+    let auxiliary = |mount: &str| {
+        format!(
+            r#"
+disks do
+  disk :system, device: :runtime, preset: :gpt_xfs
+  disk :aux, device: :runtime do
+    gpt do
+      partition :system_files, size: '4GiB' do
+        filesystem :ext4, mountpoint: '{mount}', mount_options: ['ro']
+      end
+    end
+  end
+end
+"#
+        )
+    };
+    let mut accepted = Vec::new();
+    for (declaration, mount, option) in [
+        (noexec_root.to_owned(), "/", "noexec"),
+        (auxiliary("/usr"), "/usr", "ro"),
+        (auxiliary("/var"), "/var", "ro"),
+    ] {
+        let site = Workspace::new();
+        fs::write(site.path().join("hosts/lab.rb"), declaration).unwrap();
+        checked(site.dotm(&["disk", "generate", "--host", "lab"]));
+        assert!(site.path().join("disk-lab.sh").is_file());
+        let output = site.generate();
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        if output.status.success() {
+            accepted.push((mount, option));
+            continue;
+        }
+        assert!(
+            diagnostic.contains(mount) && diagnostic.contains(option),
+            "{diagnostic}"
+        );
+        assert!(!site.path().join(SCRIPT).exists());
+    }
+    assert!(accepted.is_empty(), "installer accepted {accepted:?}");
+}
+
+#[test]
+fn install_accepts_btrfs_home_and_restrictive_data_mount_options() {
+    let site = Workspace::new();
+    fs::write(
+        site.path().join("hosts/lab.rb"),
+        r#"
+disks do
+  disk :system, device: :runtime, preset: :gpt_btrfs, home: true,
+       snapper: {root: true, home: true}
+  disk :archive, device: :runtime do
+    gpt do
+      partition :data, size: '64MiB' do
+        filesystem :ext4, mountpoint: '/archive', mount_options: ['ro', 'noexec', 'nodev']
+      end
+    end
+  end
+end
+"#,
+    )
+    .unwrap();
+    checked(site.generate());
+    let report = checked(site.livecd(&["plan", "--online", "--preserve-data"]));
+    preview_decision(&report, "'/home' '@home'", "keep");
+    preview_decision(&report, "data:", "keep");
+}
+
+#[test]
+fn install_rejects_declarations_that_replace_snapper_history_or_transaction_state() {
+    for path in [
+        "/var/lib/dotm-disk/config.root",
+        "/var/lib/dotm/state.db",
+        "/var/lib/dotm-install/apply.lock",
+    ] {
+        let site = Workspace::new();
+        fs::write(
+            site.path().join("hosts/lab.rb"),
+            format!(
+                r#"
+disks do
+  disk :system, device: :runtime, preset: :gpt_btrfs, snapper: {{root: true}}
+end
+file '{path}', content: 'fixture contents'
+"#
+            ),
+        )
+        .unwrap();
+        let output = site.generate();
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "installer accepted a file at {path}"
+        );
+        assert!(
+            diagnostic.contains(path) && diagnostic.contains("conflict"),
+            "{diagnostic}"
+        );
+        assert!(!site.path().join(SCRIPT).exists());
+    }
+}
+
+#[test]
+fn install_preflight_rejects_an_unlocked_account_without_a_usable_password_hash() {
+    for other_accounts in ["account 'root', locked: true\n", "account 'bob'\n"] {
+        let site = Workspace::new();
+        let inputs =
+            site.unpack_preflight(&format!("{other_accounts}account 'alice', locked: false\n"));
+        let output = site.preflight(&inputs, "accounts", &[]);
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "installation accepted an unlocked alice without a password hash"
+        );
+        assert!(
+            diagnostic.contains("alice") && diagnostic.contains("password"),
+            "{diagnostic}"
+        );
+    }
 }

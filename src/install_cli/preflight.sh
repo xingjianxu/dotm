@@ -63,6 +63,7 @@ install_entry() {
     fi
     install_payload || return
     python3 -I "$INSTALL_DIR/preflight.py" validate "$INSTALL_DIR" || return
+    python3 -I "$INSTALL_DIR/mounts.py" layout "$INSTALL_DIR/layout.json" || return
     source "$INSTALL_DIR/resources.sh" || return
     source "$INSTALL_DIR/boot.sh" || return
     source "$INSTALL_DIR/runtime.sh" || return

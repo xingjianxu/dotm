@@ -39,6 +39,8 @@ const MODULES: &[(&str, &str)] = &[
     ("online.sh", include_str!("online.sh")),
     ("recovery.sh", include_str!("recovery.sh")),
     ("installer.py", include_str!("installer.py")),
+    ("mounts.py", include_str!("mounts.py")),
+    ("install_state.py", include_str!("install_state.py")),
     ("runtime.sh", include_str!("runtime.sh")),
 ];
 
@@ -115,7 +117,17 @@ pub(super) fn run(options: Options<'_>) -> io::Result<u8> {
     }
     let mut layout_json = serde_json::to_value(layout)?;
     layout_json["schema"] = json!(1);
-    write_json(&description.join("layout.json"), &layout_json)?;
+    let layout_path = description.join("layout.json");
+    write_json(&layout_path, &layout_json)?;
+    checked(
+        Command::new("python3")
+            .arg("-I")
+            .arg(description.join("mounts.py"))
+            .arg("layout")
+            .arg(&layout_path)
+            .status()?,
+        "validate installation mount layout",
+    )?;
     write_json(&description.join("install.json"), &install)?;
     create_staged_file(&description.join("disk-data.sh"))?
         .write_all(disk_cli::script_data(host, layout).as_bytes())?;
@@ -395,6 +407,18 @@ fn check_resource_conflicts(
         ("/etc/group".to_owned(), "installation accounts"),
         ("/etc/gshadow".to_owned(), "installation accounts"),
         (
+            "/var/lib/dotm/state.db".to_owned(),
+            "target configuration state",
+        ),
+        (
+            "/var/lib/dotm/state.db-journal".to_owned(),
+            "target configuration state",
+        ),
+        (
+            "/var/lib/dotm-install/apply.lock".to_owned(),
+            "target configuration lock",
+        ),
+        (
             "/var/lib/dotm-install-resources/".to_owned(),
             "installation resources",
         ),
@@ -419,6 +443,10 @@ fn check_resource_conflicts(
         }
     }
     if !layout.snapshots.is_empty() {
+        owned.insert(
+            "/var/lib/dotm-disk/".to_owned(),
+            "Snapper installation state",
+        );
         owned.insert("/etc/conf.d/snapper".to_owned(), layout_source);
         for snapshot in &layout.snapshots {
             owned.insert(
@@ -546,7 +574,9 @@ fn requirements(
             && let Some(BlobData::Plain { blob }) =
                 declaration.content.as_ref().map(|content| &content.data)
         {
-            rust.push(serde_json::from_slice::<Value>(&bundle.blobs[blob])?);
+            let mut request = serde_json::from_slice::<Value>(&bundle.blobs[blob])?;
+            request["account"] = json!(declaration.target_user.as_deref().unwrap_or("root"));
+            rust.push(request);
         }
     }
     let mut sources = BTreeSet::from([
@@ -554,7 +584,7 @@ fn requirements(
         "https://github.com/xingjianxu/dotm".to_owned(),
     ]);
     sources.insert(if channel == "latest" {
-        "https://raw.githubusercontent.com/xingjianxu/dotm/master/README.md".to_owned()
+        "https://raw.githubusercontent.com/xingjianxu/dotm/install-release-index/dotm-install-channel.json".to_owned()
     } else {
         "https://api.github.com/repos/xingjianxu/dotm".to_owned()
     });

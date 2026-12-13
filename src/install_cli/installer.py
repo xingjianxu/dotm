@@ -144,6 +144,8 @@ def accounts(directory):
             require(uid not in uids, f"UID {uid} is declared for both {uids.get(uid)} and {name}")
             uids[uid] = name
         password = account.pop("password", None)
+        if account.get("locked") is False:
+            require(password is not None, f"explicitly unlocked account {name} requires a password_hash for installation")
         if password:
             data = (directory / "secrets" / password).read_bytes().rstrip(b"\r\n")
             require(LOGIN_HASH.fullmatch(data), f"invalid local login password hash for {name}")
@@ -368,19 +370,6 @@ def archive_space(path, workspace):
             f"offline resources require {needed // MIB} MiB in the work directory; select --work-dir")
 
 
-def target_space(resources):
-    index = json.loads((resources / "manifest.json").read_bytes())
-    # Include headroom for boot images, pacman's database and filesystem metadata.
-    needed = 512 * MIB
-    for item in index["packages"]:
-        info = contents_at(resources / item["file"], ".PKGINFO")
-        match = re.search(rb"^size = ([0-9]+)$", info, re.MULTILINE)
-        require(match is not None, f"cannot read installed size for {item['name']}")
-        needed += int(match[1])
-    needed += sum(item["bytes"] for item in index["files"] if item["file"].startswith("rust/"))
-    print(needed)
-
-
 def fstab(root, expected_file, mode):
     expected = expected_file.read_text().splitlines()
     path = root / "etc/fstab"
@@ -503,8 +492,6 @@ def main(command, *args):
         cleanup_target_resources(Path(args[0]), Path(args[1]), args[2])
     elif command == "archive-space":
         archive_space(*(Path(arg) for arg in args))
-    elif command == "target-space":
-        target_space(Path(args[0]))
     elif command == "fstab":
         fstab(Path(args[0]), Path(args[1]), args[2])
     elif command == "no-autoconnect":

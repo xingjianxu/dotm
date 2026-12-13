@@ -679,6 +679,25 @@ def preflight(resources, req, root=None):
     return digest
 
 
+def arch_snapshot_source():
+    snapshot = os.environ.get("DOTM_ARCH_SNAPSHOT") or (
+        datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=2)
+    ).isoformat()
+    require(datetime.date.fromisoformat(snapshot).isoformat() == snapshot,
+            "DOTM_ARCH_SNAPSHOT requires YYYY-MM-DD")
+    path = snapshot.replace("-", "/")
+    server = os.environ.get("DOTM_ARCH_SNAPSHOT_SERVER") or (
+        f"https://archive.archlinux.org/repos/{path}")
+    parsed = urlsplit(server)
+    safe_url = (parsed.scheme == "https" and parsed.hostname is not None) or (
+        parsed.scheme == "file" and server.startswith("file:///") and not parsed.netloc)
+    require(safe_url and not parsed.username and not parsed.password
+            and not parsed.query and not parsed.fragment and parsed.path.rstrip("/").endswith("/" + path)
+            and not any(char.isspace() or char in "$\\" for char in server),
+            "snapshot server must identify the same dated HTTPS or local-file archive")
+    return snapshot, server.rstrip("/")
+
+
 class Official:
     """One Arch snapshot and a clean temporary pacman database."""
 
@@ -687,22 +706,7 @@ class Official:
         self.keys = keys
         for name in ("resolve", "db", "archives", "empty-cache"):
             (workspace / name).mkdir()
-        self.snapshot = os.environ.get("DOTM_ARCH_SNAPSHOT") or (
-            datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=2)
-        ).isoformat()
-        require(datetime.date.fromisoformat(self.snapshot).isoformat() == self.snapshot,
-                "DOTM_ARCH_SNAPSHOT requires YYYY-MM-DD")
-        path = self.snapshot.replace("-", "/")
-        server = os.environ.get("DOTM_ARCH_SNAPSHOT_SERVER") or (
-            f"https://archive.archlinux.org/repos/{path}")
-        parsed = urlsplit(server)
-        safe_url = (parsed.scheme == "https" and parsed.hostname is not None) or (
-            parsed.scheme == "file" and server.startswith("file:///") and not parsed.netloc)
-        require(safe_url and not parsed.username and not parsed.password
-                and not parsed.query and not parsed.fragment and parsed.path.rstrip("/").endswith("/" + path)
-                and not any(char.isspace() or char in "$\\" for char in server),
-                "snapshot server must identify the same dated HTTPS or local-file archive")
-        self.server = server.rstrip("/")
+        self.snapshot, self.server = arch_snapshot_source()
         self.conf = local_conf(workspace / "snapshot.conf", keys)
         with self.conf.open("a", encoding="ascii") as output:
             output.write('XferCommand = /usr/bin/curl --disable --fail --silent --show-error '
