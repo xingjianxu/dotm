@@ -1408,3 +1408,50 @@ fn exclusions_report_independent_modes_even_below_skipped_directories() {
             .contains("0o600")
     );
 }
+
+#[test]
+fn build_port_prescan_and_import_share_the_same_workspace_semantics() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let repo = root.join("repo");
+    let entry = "hosts/lab.rb";
+    let input = root.join("prefs");
+    let host = "file '/service', content: port(:service).to_s\nuse_module '@/listener'\n";
+    put(&repo, entry, host);
+    put(
+        &repo,
+        "modules/listener.rb",
+        "port :service, default: 8080\nif false\n  port :disabled, fixed: 8080\nend\n",
+    );
+    fs::write(&input, "contents").unwrap();
+    let check = || {
+        let result = build::evaluate(&repo, "lab").unwrap();
+        assert!(result.inputs.reusable);
+        assert_eq!(result.ports.len(), 1);
+        assert_eq!(result.ports[0].source.path, "modules/listener.rb");
+        assert_eq!(result.ports[0].source.line, 1);
+        let build::FileData::Plain { bytes } =
+            &result.declarations[0].content.as_ref().unwrap().data
+        else {
+            panic!()
+        };
+        assert_eq!(bytes, b"8080");
+    };
+    check();
+    success(import(&repo, &input, &[entry]));
+    check();
+    let updated = fs::read_to_string(repo.join(entry)).unwrap();
+    assert!(updated.starts_with(host) && updated.contains("prefs"));
+    put(
+        &repo,
+        "modules/listener.rb",
+        "use_module '@/listener'\nport :service, default: 8080",
+    );
+    let err = build::evaluate(&repo, "lab").unwrap_err().to_string();
+    assert!(
+        err.contains("module cycle") && err.contains("modules/listener.rb:1"),
+        "{err}"
+    );
+    assert!(!import(&repo, &input, &[entry]).status.success());
+    assert_eq!(fs::read_to_string(repo.join(entry)).unwrap(), updated);
+}

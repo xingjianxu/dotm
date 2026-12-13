@@ -18,7 +18,20 @@ mod tree;
 pub use excludes::{Excludes, scope_exclude};
 pub use tree::{TREE_DIRECTORY_MODE, legacy_tree_error, legacy_tree_path, tree_file_mode};
 
-const RUBY_API: &str = include_str!("build/evaluate.rb");
+// Ruby compiles repeated -e arguments as one script. This keeps __FILE__
+// stable for input tracking and avoids a single oversized command argument.
+// Definitions precede the entry point, which invokes Evaluation after setup.
+const RUBY_API: &[&str] = &[
+    include_str!("build/prelude.rb"),
+    include_str!("build/content.rb"),
+    include_str!("build/validator.rb"),
+    include_str!("build/ports.rb"),
+    include_str!("build/modules.rb"),
+    include_str!("build/evaluation.rb"),
+    include_str!("build/systemd.rb"),
+    include_str!("build/context.rb"),
+    include_str!("build/evaluate.rb"),
+];
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Evaluation {
@@ -482,9 +495,10 @@ fn evaluate_entry(
     })?;
     let builtin_root = builtin.as_ref().map(tempfile::TempDir::path);
     let mut ruby = ruby_command(workspace);
+    for source in RUBY_API {
+        ruby.arg("-e").arg(source);
+    }
     ruby.args([
-        "-e",
-        RUBY_API,
         "--",
         host,
         &entry.path,
