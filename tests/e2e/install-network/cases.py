@@ -108,7 +108,13 @@ class Case:
               ''' + reconfigure + '''
           fi''')
         self.tool("resolvectl", "exit 0")
-        self.tool("systemctl", '[[ ${1:-} != is-active || ${*: -1} == systemd-networkd* ]]')
+        self.tool("systemctl", '''
+            if [[ $1 == show ]]; then
+                if [[ ${*: -1} == systemd-networkd.service ]]; then echo active; else echo inactive; fi
+            elif [[ $1 == is-active && ${*: -1} != systemd-networkd.service ]]; then
+                exit 3
+            fi
+        ''')
 
 
 def existing_source(root):
@@ -246,20 +252,21 @@ def topology_case(root, fail_reconfigure):
     print(f"{name}: real Bond → VLAN → bridge via veth and cleanup")
 
 
-def wifi_cases(root):
+def wifi_cases(root, scenarios=("declared", "interactive", "cleanup-retry", "oversized-secret")):
     ssid = "$(touch injected)"
     key = b"Wi-Fi test only $() \"'\\"
     psk = hashlib.pbkdf2_hmac("sha1", key, ssid.encode(), 4096, 32).hex().encode()
-    for use_declaration in (True, False):
-        label = "declared Wi-Fi" if use_declaration else "interactive Wi-Fi"
+    for scenario in scenarios:
+        use_declaration = scenario != "interactive"
         declaration = {"wireless": {"type": "wifi", "interface": "dotmtest0", "ssid": ssid,
                                     "hidden": True, "psk_secret": "radio"}}
-        case = Case(root, "wifi-declared" if use_declaration else "wifi-manual",
+        case = Case(root, f"wifi-{scenario}",
                     ["https://127.0.0.1:9/source"], declaration if use_declaration else None)
         if use_declaration:
             secrets = case.config / "secrets"
             secrets.mkdir(mode=0o700)
-            (secrets / "radio").write_bytes(key)
+            value = key if scenario != "oversized-secret" else key.ljust(4097, b"\n") + b"trailing-data"
+            (secrets / "radio").write_bytes(value)
         case.mocked_network()
         case.tool("iw", '''
             if [[ $# == 1 ]]; then
@@ -272,12 +279,28 @@ def wifi_cases(root):
         ''')
         case.tool("wpa_supplicant", "exit 99")
         case.tool("systemctl", '''
+            unit=${*: -1}
             case "$1" in
-                is-active)
-                    [[ ${*: -1} == systemd-networkd.service ||
-                        ( ${*: -1} == dotm-live-network-*.service && -e $root/wifi-running ) ]]
+                show|is-active)
+                    state=inactive
+                    if [[ $unit == dotm-live-network-*.service && -e $root/query-unavailable ]]; then
+                        exit 124
+                    fi
+                    if [[ $unit == systemd-networkd.service ||
+                          ( $unit == iwd.service && -e $root/iwd-running ) ||
+                          ( $unit == dotm-live-network-*.service && -e $root/wifi-running ) ]]; then
+                        state=active
+                    fi
+                    if [[ $1 == show ]]; then
+                        echo "$state"
+                    elif [[ $state == inactive ]]; then
+                        exit 3
+                    fi
                     ;;
-                stop) test -e "$root/wifi-running" && rm "$root/wifi-running" ;;
+                stop)
+                    if [[ $unit == iwd.service ]]; then rm "$root/iwd-running"; else rm "$root/wifi-running"; fi
+                    ;;
+                start) [[ $unit == iwd.service ]] && touch "$root/iwd-running" ;;
             esac
         ''')
         (case.root / "expected-key").write_bytes(key)
@@ -285,6 +308,7 @@ def wifi_cases(root):
             f"ssid={ssid.encode().hex()}\nscan_ssid=1\n".encode() + b"psk=" + psk + b"\n"
         )
         case.tool("systemd-run", '''
+            [[ ! -e $root/iwd-running ]]
             args=$(printf '%s\\n' "$@")
             grep -Fxq -- '--property=StandardOutput=null' <<< "$args"
             grep -Fxq -- '--property=StandardError=null' <<< "$args"
@@ -302,7 +326,14 @@ def wifi_cases(root):
             ("安全类型 [open/wpa_psk]（默认 wpa_psk）: ".encode(), b""),
             ("隐藏网络 [y/N]: ".encode(), b"y"), ("Wi-Fi 口令: ".encode(), key),
         ]
-        output = case.execute('''
+        if scenario == "oversized-secret":
+            case.execute('live_network_connect "$2" "$3"', status=20,
+                         conversation=[*conversation, (MENU, b"6")], secret=key)
+            assert "systemd-run" not in case.calls()
+            verify_cleanup(case)
+            print("oversized Wi-Fi secret: data after 4097-byte valid-looking prefix rejected")
+            continue
+        script = '''
             set -e
             live_network_connect "$2" "$3"
             python3 - "$3/live-network.json" <<'PY'
@@ -315,14 +346,35 @@ key = Path("expected-key").read_text()
 digest = Path("expected.conf").read_text().split("psk=", 1)[1].strip()
 assert key not in state and json.dumps(key)[1:-1] not in state and digest not in state
 PY
-            live_network_cleanup "$3"
-        ''', conversation=conversation, secret=key)
+        '''
+        if scenario == "cleanup-retry":
+            (case.root / "iwd-running").touch()
+            script += '''
+                touch query-unavailable
+                if live_network_cleanup "$3"; then
+                    echo 'Wi-Fi cleanup succeeded despite an unavailable unit query' >&2
+                    exit 99
+                fi
+                test -f "$3/live-network.json"
+                test -e wifi-running
+                test ! -e iwd-running
+                if compgen -G '/run/dotm-live-network-*/dotmtest0.conf' >/dev/null; then exit 99; fi
+                rm query-unavailable
+                live_network_cleanup "$3"
+                test -e iwd-running
+            '''
+        else:
+            script += 'live_network_cleanup "$3"'
+        output = case.execute(script, conversation=conversation, secret=key)
         assert psk not in output, "derived Wi-Fi key appeared in PTY output or shell trace"
         assert case.calls().count("systemd-run") == 1 and "wpa_supplicant" not in case.calls()
         assert not (case.root / "injected").exists() and not (case.root / "wifi-running").exists()
         assert not list(Path("/run").glob("dotm-live-network-*"))
         verify_cleanup(case)
-        print(f"{label}: hidden WPA2, literal SSID, private configuration and clean terminal trace")
+        if scenario == "cleanup-retry":
+            print("Wi-Fi cleanup: failed unit query kept retry state, and iwd resumed only after retry succeeded")
+        else:
+            print(f"{scenario} Wi-Fi: hidden WPA2, literal SSID, private configuration and clean terminal trace")
 
 
 if __name__ == "__main__":

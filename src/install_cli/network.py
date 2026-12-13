@@ -72,6 +72,28 @@ def tool_ok(*args, timeout=15):
     return result is not None and result.returncode == 0
 
 
+def service_active_state(service):
+    result = run("systemctl", "show", "--property=ActiveState", "--value", "--", service, required=False)
+    if result is not None and result.returncode == 0:
+        state = result.stdout.strip()
+        if state in {
+            b"inactive", b"failed", b"active", b"reloading", b"activating",
+            b"deactivating", b"maintenance", b"refreshing",
+        }:
+            return state
+    raise NetworkError(f"无法确认 {service} 的运行状态")
+
+
+def service_running(service):
+    return service_active_state(service) not in {b"inactive", b"failed"}
+
+
+def stop_service(service):
+    run("systemctl", "stop", service)
+    if service_running(service):
+        raise NetworkError(f"{service} 尚未停止")
+
+
 def read_json(path):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -356,9 +378,9 @@ def check_manager(interfaces):
         *(f"{service}@{interface}.service"
           for interface in interfaces for service in ("dhcpcd", "netctl-auto", "netctl-ifplugd")),
     ):
-        if tool_ok("systemctl", "is-active", "--quiet", service):
+        if service_running(service):
             raise NetworkError(f"{service} 正在运行，无法接管安装接口")
-    if not tool_ok("systemctl", "is-active", "--quiet", "systemd-networkd.service"):
+    if service_active_state("systemd-networkd.service") not in {b"active", b"reloading"}:
         raise NetworkError("LiveCD 的 systemd-networkd 未运行")
 
 
@@ -435,7 +457,13 @@ def wifi_key(path):
             mode = os.fstat(secret.fileno())
             if not stat.S_ISREG(mode.st_mode) or mode.st_uid != os.geteuid() or mode.st_mode & 0o077:
                 raise NetworkError("Wi-Fi 敏感项权限无效")
-            return secret.read(4097).rstrip(b"\r\n")
+            # Read one byte past the longest key, then check the whole tail.
+            # The target allows any number of trailing CR/LF bytes.
+            key = secret.read(65).rstrip(b"\r\n")
+            tail = iter(lambda: secret.read(4096), b"")
+            if len(key) > 64 or any(chunk.strip(b"\r\n") for chunk in tail):
+                raise NetworkError("Wi-Fi 密钥须为 8–63 字节的 ASCII 口令或 64 位十六进制密钥")
+            return key
     except OSError:
         raise NetworkError("Wi-Fi 敏感项不可用") from None
 
@@ -605,11 +633,11 @@ class Attempt:
         for tool in ("iw", "wpa_supplicant", "systemd-run"):
             if not shutil.which(tool):
                 raise NetworkError(f"缺少 Wi-Fi 工具 {tool}")
-        if tool_ok("systemctl", "is-active", "--quiet", "wpa_supplicant.service") or tool_ok(
-            "systemctl", "is-active", "--quiet", f"wpa_supplicant@{interface}.service"
+        if service_running("wpa_supplicant.service") or service_running(
+            f"wpa_supplicant@{interface}.service"
         ):
             raise NetworkError("已有 wpa_supplicant 服务")
-        active_iwd = tool_ok("systemctl", "is-active", "--quiet", "iwd.service")
+        active_iwd = service_running("iwd.service")
         for adapter in sorted(wifi if active_iwd else {interface}):
             status = run("iw", "dev", adapter, "link").stdout
             if status.strip() != b"Not connected.":
@@ -625,7 +653,7 @@ class Attempt:
         self.state["resume_iwd"] = active_iwd
         self.save()
         if active_iwd:
-            run("systemctl", "stop", "iwd.service")
+            stop_service("iwd.service")
             if not tool_ok("ip", "link", "show", "dev", interface):
                 if not phy:
                     raise NetworkError(f"无法重新创建 iwd 接口 {interface}")
@@ -662,8 +690,8 @@ class Attempt:
         try:
             for interface in self.state["wifi"]:
                 unit = self.wifi_unit(interface)
-                if tool_ok("systemctl", "is-active", "--quiet", unit):
-                    run("systemctl", "stop", unit)
+                if service_running(unit):
+                    stop_service(unit)
         finally:
             for interface in self.state["wifi"]:
                 (self.runtime / f"{interface}.conf").unlink(missing_ok=True)
@@ -776,7 +804,7 @@ def static_declaration(tty, interface, kind="ethernet"):
 
 def interactive_wifi(tty, wifi):
     interface = choose_interface(tty, sorted(wifi))
-    if tool_ok("systemctl", "is-active", "--quiet", "iwd.service"):
+    if service_running("iwd.service"):
         run("iwctl", "--dont-ask", "station", interface, "scan")
         time.sleep(1)
         scan = run("iwctl", "--dont-ask", "station", interface, "get-networks").stdout
