@@ -31,11 +31,18 @@ pub struct PreflightError {
     pub permission_denied: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceResult {
+    Completed,
+    Failed,
+}
+
 #[derive(Debug)]
 pub struct ApplyOutcome {
     pub plan: Plan,
     pub exit_code: u8,
     pub completed: usize,
+    pub results: BTreeMap<PathBuf, ResourceResult>,
     pub backups: BTreeMap<PathBuf, PathBuf>,
     pub withdrawals: BTreeMap<PathBuf, Resolution>,
 }
@@ -226,11 +233,11 @@ impl PreparedApply<'_> {
             actions::preflight(&mut self.plan, decisions);
             exit_code = self.exit_code();
         }
-        let mut completed = 0;
+        let mut results = BTreeMap::new();
         let mut backups = BTreeMap::new();
         let mut withdrawals = BTreeMap::new();
         if exit_code == 0
-            && let Err(issue) = self.run(decisions, &mut completed, &mut backups, &mut withdrawals)
+            && let Err(issue) = self.run(decisions, &mut results, &mut backups, &mut withdrawals)
         {
             self.plan.errors.push(issue);
             exit_code = 1;
@@ -241,7 +248,11 @@ impl PreparedApply<'_> {
         ApplyOutcome {
             plan: self.plan,
             exit_code,
-            completed,
+            completed: results
+                .values()
+                .filter(|&&v| v == ResourceResult::Completed)
+                .count(),
+            results,
             backups,
             withdrawals,
         }
@@ -250,7 +261,7 @@ impl PreparedApply<'_> {
     fn run(
         &mut self,
         decisions: Option<&Decisions>,
-        completed: &mut usize,
+        results: &mut BTreeMap<PathBuf, ResourceResult>,
         backups: &mut BTreeMap<PathBuf, PathBuf>,
         withdrawals: &mut BTreeMap<PathBuf, Resolution>,
     ) -> Result<(), Issue> {
@@ -400,7 +411,7 @@ impl PreparedApply<'_> {
             .recover_action_writes(&self.plan.actions)
             .and_then(|()| store.register_actions(run, &self.plan.actions))
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
-        self.apply_resources(&mut store, run, completed, backups, false)?;
+        self.apply_resources(&mut store, run, results, backups, false)?;
         for path in &self.plan.pam_retired {
             store
                 .finish_pam_retirement(path)
@@ -457,7 +468,7 @@ impl PreparedApply<'_> {
         }
         actions::run(&mut self.plan.actions, &mut store, run, true, None)
             .map_err(|issue| record_failure(&mut store, run, None, issue))?;
-        self.apply_resources(&mut store, run, completed, backups, true)?;
+        self.apply_resources(&mut store, run, results, backups, true)?;
         for unit in &mut self.plan.systemd_units {
             unit.change_running().map_err(|error| {
                 record_failure(&mut store, run, None, unit.issue("running", error))
@@ -482,7 +493,7 @@ impl PreparedApply<'_> {
         &self,
         store: &mut ApplyStore<'_>,
         run: i64,
-        completed: &mut usize,
+        results: &mut BTreeMap<PathBuf, ResourceResult>,
         backups: &mut BTreeMap<PathBuf, PathBuf>,
         retiring_unit_values: bool,
     ) -> Result<(), Issue> {
@@ -503,6 +514,10 @@ impl PreparedApply<'_> {
             if after_reload != retiring_unit_values {
                 continue;
             }
+            // All early exits below fail this resource, including journal errors.
+            let status = results
+                .entry(resource.desired.path.clone())
+                .or_insert(ResourceResult::Failed);
             if let target::DesiredKind::Sensitive(contents) = &resource.desired.kind {
                 store
                     .protect_sensitive(&resource.desired.path, &contents.backup_recipients)
@@ -610,7 +625,7 @@ impl PreparedApply<'_> {
                     issue,
                 ));
             }
-            *completed += 1;
+            *status = ResourceResult::Completed;
         }
         Ok(())
     }

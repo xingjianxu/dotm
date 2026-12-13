@@ -772,7 +772,7 @@ fn needs_replacement(
     if replace && needs_backup(resource, stat) {
         if resource.backup_path.is_none() {
             return Err(conflict(
-                "an unplanned ordinary file would require a backup",
+                "an unplanned ordinary file would require a backup. The file was preserved. A package may have installed it. Run dotm plan again to review the backup before retrying apply",
             ));
         }
         if desired.kind() != ResourceKind::File {

@@ -52,6 +52,7 @@ struct Outcome {
     plan: Plan,
     exit_code: u8,
     completed: Option<usize>,
+    results: BTreeMap<PathBuf, apply::ResourceResult>,
     backups: BTreeMap<PathBuf, PathBuf>,
     withdrawals: BTreeMap<PathBuf, Resolution>,
 }
@@ -800,6 +801,7 @@ fn apply_package(
     outcome.plan = result.plan;
     outcome.exit_code = result.exit_code;
     outcome.completed = ready.then_some(result.completed);
+    outcome.results = result.results;
     outcome.backups = result.backups;
     outcome.withdrawals = result.withdrawals;
     Ok(needs_sudo)
@@ -853,23 +855,14 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
             .plan
             .resources
             .iter()
-            .enumerate()
-            .map(|(position, resource)| {
+            .map(|resource| {
                 let mut report = ResourceReport::from(resource);
                 report.actual_backup_path = outcome.backups.get(report.path).map(PathBuf::as_path);
-                if let Some(completed) = outcome.completed {
-                    report.result = Some(if position < completed {
-                        "completed"
-                    } else if position == completed
-                        && outcome
-                            .plan
-                            .errors
-                            .iter()
-                            .any(|issue| issue.path.as_deref() == Some(report.path))
-                    {
-                        "failed"
-                    } else {
-                        "pending"
+                if outcome.completed.is_some() {
+                    report.result = Some(match outcome.results.get(report.path) {
+                        Some(apply::ResourceResult::Completed) => "completed",
+                        Some(apply::ResourceResult::Failed) => "failed",
+                        None => "pending",
                     });
                 }
                 report
