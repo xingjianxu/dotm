@@ -2516,7 +2516,7 @@ module Dotm
           entries = Array === raw_entries ? raw_entries : [raw_entries]
           valid = entries.all? do |entry|
             directory = Modifier === entry && ["first", "last"].include?(entry.kind) ? entry.value : entry
-            valid_environment_directory?(directory)
+            valid_environment_directory?(directory) || (target_account && valid_home_fragment?(directory))
           end
           raise EvaluationError, "invalid PATH #{kind} directory" unless valid
 
@@ -3219,6 +3219,11 @@ module Dotm
       if value.start_with?("~") && user.nil?
         raise EvaluationError, "target path #{value.inspect} requires a target user"
       end
+    end
+
+    def valid_home_fragment?(value)
+      String === value && value.start_with?("~/") && !value.match?(/[:\x00\r\n]/) &&
+        value.split("/", -1).none? { |part| ["", ".", ".."].include?(part) }
     end
 
     def valid_environment_directory?(value)

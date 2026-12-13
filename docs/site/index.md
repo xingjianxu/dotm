@@ -50,6 +50,7 @@ dotm 能帮你统一管理：
 | [`ai/pi`](./builtin/modules/ai/pi.md) | 为 Pi 配置 OpenAI 等服务商的 API key、自定义模型及启动设置。 |
 | [`dev/gh`](./builtin/modules/dev/gh.md) | 安装 GitHub CLI 并为目标用户部署登录令牌。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | 安装 Git 并管理用户的全局配置和 HTTPS 凭据。 |
+| [`dev/js`](./builtin/modules/dev/js.md) | 用 npm 为每位用户全局安装 TypeScript、pnpm 等开发工具，可选 Bun。 |
 | [`dev/rust`](./builtin/modules/dev/rust.md) | 用 rustup 安装指定版本的 Rust 工具链，配置 Rust 和 Cargo 镜像。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | 通过原生 Caddyfile 和站点快捷入口部署反向代理、静态网站以及带插件的 Caddy。 |
 | [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | 将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用主机级 age Token。 |

@@ -63,6 +63,56 @@ fn evaluates_environment_and_resolves_path_order_in_target_plan() {
 }
 
 #[test]
+fn expands_user_path_fragments_before_deduplication_using_the_target_account() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    let account = nix::unistd::User::from_uid(nix::unistd::geteuid())
+        .unwrap()
+        .unwrap();
+    let bin = account.dir.join(".local/bin");
+    let tools = account.dir.join("tools");
+    fs::write(
+        root.join("hosts/lab.rb"),
+        format!(
+            "default_user {:?}\n\
+             env 'PATH', prepend: ['/opt/bin', first('~/.local/bin')], append: [{:?}, last('~/tools')]\n",
+            account.name, bin,
+        ),
+    )
+    .unwrap();
+    let mut verified = build(&Cache::at(root.join("cache")), root);
+    assert_eq!(
+        verified.manifest.required_capabilities,
+        ["env", "env_user_home"]
+    );
+    let plan = target::plan(&verified, None);
+    let snapshot = plan
+        .environment
+        .iter()
+        .find(|entry| entry.account.as_deref() == Some(&account.name) && entry.entry.is_none())
+        .unwrap();
+    assert_eq!(
+        snapshot.variables[0].after,
+        Some(json!({"prepend": [bin, "/opt/bin"], "append": [tools]}))
+    );
+
+    for invalid in ["~/../bin", "~//bin", "~/./bin", "~/bin/", "~/bin:bad", "~/"] {
+        verified.manifest.declarations[0]
+            .attributes
+            .insert("prepend".to_owned(), json!([invalid]));
+        let plan = target::plan(&verified, None);
+        assert!(
+            plan.errors
+                .iter()
+                .any(|issue| issue.message.contains("PATH")),
+            "{invalid}: {:?}",
+            plan.errors
+        );
+    }
+}
+
+#[test]
 fn rejects_invalid_literals_in_ruby_and_conflicting_forced_values_in_target() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
@@ -76,6 +126,22 @@ fn rejects_invalid_literals_in_ruby_and_conflicting_forced_values_in_target() {
         (r#"env 'BAD_TEXT', "bad\0value""#, "BAD_TEXT"),
         ("env 'PATH', prepend: ['relative/bin']", "PATH"),
         ("env 'PATH', ['/a:/b']", "PATH"),
+        ("env 'PATH', prepend: '~/bin'", "PATH"),
+        ("for_user('alice') { env 'PATH', append: '~/' }", "PATH"),
+        ("for_user('alice') { env 'PATH', ['~/bin'] }", "PATH"),
+        (
+            "for_user('alice') { env 'PATH', append: '~/../bin' }",
+            "PATH",
+        ),
+        (
+            "for_user('alice') { env 'PATH', prepend: '~//bin' }",
+            "PATH",
+        ),
+        ("for_user('alice') { env 'PATH', append: '~/bin/' }", "PATH"),
+        (
+            "for_user('alice') { env 'PATH', append: '~/bin:bad' }",
+            "PATH",
+        ),
         ("env 'TOKEN', secret('test.only')", "TOKEN"),
     ] {
         fs::write(&host, declaration).unwrap();

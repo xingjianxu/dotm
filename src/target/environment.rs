@@ -186,7 +186,7 @@ pub(super) fn resources<'a>(
         if declaration.kind != "env" {
             continue;
         }
-        let Some((name, rank, value, user_scope)) = parse(declaration) else {
+        let Some((name, rank, mut value, user_scope)) = parse(declaration) else {
             resolve::invalid(
                 report,
                 declaration,
@@ -231,6 +231,18 @@ pub(super) fn resources<'a>(
         } else {
             (Scope::System, None)
         };
+        if let (Some(user), Setting::Modify { prepend, append }) = (&user, &mut value)
+            && !expand_home_fragments(user, prepend.iter_mut().chain(append))
+        {
+            resolve::invalid(
+                report,
+                declaration,
+                None,
+                "environment",
+                "invalid PATH after expanding the target user home",
+            );
+            continue;
+        }
         let current = scopes.entry(scope).or_default();
         current.user = user;
         current
@@ -470,8 +482,8 @@ fn parse(declaration: &EnvDeclaration) -> Option<(&str, Rank, Setting, bool)> {
             name,
             Rank::Normal,
             Setting::Modify {
-                prepend: parse_paths(prepend)?,
-                append: parse_paths(append)?,
+                prepend: parse_paths(prepend, user)?,
+                append: parse_paths(append, user)?,
             },
             user,
         )),
@@ -507,7 +519,35 @@ pub(super) fn literal(name: &str, raw: &Value) -> Option<(Rank, Setting)> {
     Some((rank, setting))
 }
 
-fn parse_paths(value: Option<&Value>) -> Option<Vec<(Order, String)>> {
+fn expand_home_fragments<'a>(
+    user: &TargetUser,
+    fragments: impl Iterator<Item = &'a mut (Order, String)>,
+) -> bool {
+    for (_, entry) in fragments {
+        if let Some(relative) = entry.strip_prefix("~/") {
+            let Ok(expanded) = user.home.join(relative).into_os_string().into_string() else {
+                return false;
+            };
+            if !valid_directory(&expanded) {
+                return false;
+            }
+            *entry = expanded;
+        }
+    }
+    true
+}
+
+fn valid_home_fragment(value: &str) -> bool {
+    valid_literal(value)
+        && !value.contains(':')
+        && value.strip_prefix("~/").is_some_and(|suffix| {
+            suffix
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | ".."))
+        })
+}
+
+fn parse_paths(value: Option<&Value>, user_scope: bool) -> Option<Vec<(Order, String)>> {
     let Some(value) = value else {
         return Some(Vec::new());
     };
@@ -530,7 +570,9 @@ fn parse_paths(value: Option<&Value>) -> Option<Vec<(Order, String)>> {
                 order,
                 directory
                     .as_str()
-                    .filter(|path| valid_directory(path))?
+                    .filter(|path| {
+                        valid_directory(path) || (user_scope && valid_home_fragment(path))
+                    })?
                     .to_owned(),
             ))
         })
