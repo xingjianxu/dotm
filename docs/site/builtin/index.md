@@ -36,8 +36,8 @@ const builtinModules = [
     scope: 'user',
     pkg: 'openai-codex、python',
     pkgSource: 'official',
-    summary: '按用户管理 Codex CLI 访问权限，在同一会话目录中切换 API key 和 ChatGPT 登录。',
-    targets: '~/.codex/config.toml · ~/.codex/dotm/',
+    summary: '按用户管理 Codex CLI 访问权限、双身份认证及多 Agent 协作。',
+    targets: '~/.codex/config.toml · ~/.codex/AGENTS.md · ~/.codex/agents/ · ~/.codex/dotm/',
   },
   {
     name: 'ai/pi',

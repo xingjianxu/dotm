@@ -1,7 +1,8 @@
-"""Target-side checks and one-time import for file-backed Codex credentials."""
+"""Target-side Codex configuration checks and one-time credential import."""
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -68,6 +69,48 @@ def check_storage(using_chatgpt):
         raise MigrationError("Codex credential storage would change. Migrate the existing store first.")
 
 
+def cli_environment(tmp):
+    return {"HOME": tmp, "CODEX_HOME": tmp, "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+
+
+def check_agent(candidate, name):
+    with candidate.open("rb") as source:
+        role = tomllib.load(source)
+    fields = {"name", "description", "developer_instructions", "model", "model_reasoning_effort"}
+    if (name not in ("worker", "tester", "explorer", "reviewer") or set(role) != fields
+            or not all(isinstance(v, str) and v.strip() for v in role.values())
+            or role["name"] != name or role["model_reasoning_effort"] != "xhigh"
+            or not re.fullmatch(r"[A-Za-z0-9._:/-]+", role["model"])):
+        raise MigrationError("Invalid Codex agent definition.")
+
+    # A malformed role can produce only a startup warning and a successful exit.
+    # Keep stdin open until config/read confirms startup notifications were sent.
+    with tempfile.TemporaryDirectory() as tmp:
+        agents = Path(tmp) / "agents"
+        agents.mkdir()
+        shutil.copyfile(candidate, agents / f"{name}.toml")
+        with subprocess.Popen(
+            ["/usr/bin/codex", "app-server", "--strict-config"], cwd=tmp, env=cli_environment(tmp),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as server:
+            try:
+                server.stdin.write(
+                    b'{"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotm","version":"1"}}}\n'
+                    b'{"method":"initialized"}\n'
+                    b'{"id":2,"method":"config/read","params":{}}\n'
+                )
+                server.stdin.flush()
+                for line in server.stdout:
+                    event = json.loads(line)
+                    if event.get("method") == "configWarning" or "error" in event:
+                        break
+                    if event.get("id") == 2 and "result" in event:
+                        return
+            finally:
+                server.terminate()
+    raise MigrationError(f"Codex rejected the candidate {name} role or reported a startup warning.")
+
+
 def check_with_codex(candidate, is_auth):
     # Codex writes caches even for local queries. Use an empty home and working directory.
     with tempfile.TemporaryDirectory() as tmp:
@@ -79,7 +122,7 @@ def check_with_codex(candidate, is_auth):
         args = ["login", "status"] if is_auth else ["features", "list"]
         result = subprocess.run(
             ["/usr/bin/codex", *args], cwd=home,
-            env={"HOME": tmp, "CODEX_HOME": tmp, "PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+            env=cli_environment(tmp),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if is_auth else subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
         )
@@ -118,6 +161,9 @@ def main():
         initialize()
         return
     candidate = Path(sys.argv[2])
+    if operation == "agent":
+        check_agent(candidate, sys.argv[3])
+        return
     if operation == "seed":
         managed_chatgpt(candidate)
         return

@@ -13,6 +13,40 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
+AGENT_MODELS = {"worker": "gpt-6.2-sol", "tester": "gpt-6.2-sol", "default": "gpt-6.2-sol",
+                "reviewer": "gpt-6.3-astra", "explorer": "gpt-6-luna"}
+
+
+def spawn_calls(body, roles):
+    # The snapshot CLI advertises V1 for models outside its bundled catalog.
+    # Newer clients can also advertise tools inside additional_tools items.
+    tools = list(body.get("tools", []))
+    for item in body["input"]:
+        tools.extend(item.get("tools", []))
+    namespace = next(t["name"] for t in tools if t.get("name") in ("collaboration", "multi_agent_v1"))
+    for role in roles:
+        args = {"message": f"Probe role {role}"}
+        if namespace == "collaboration":
+            args["task_name"] = role
+        if role != "default":
+            args["agent_type"] = role
+        yield {"type": "response.output_item.done",
+               "item": {"type": "function_call", "namespace": namespace, "name": "spawn_agent",
+                        "arguments": json.dumps(args), "call_id": f"call_{role}",
+                        "encrypted_function_args": []}}
+
+
+def requested_role(body):
+    # V1 sends the prompt as a user message; V2 wraps it in a task message.
+    for item in reversed(body["input"]):
+        if item.get("role") == "user" or item["type"] == "agent_message":
+            for part in item["content"]:
+                text = part.get("text", "").rpartition("Payload:\n")[2]
+                if text.startswith("Probe role "):
+                    return text.removeprefix("Probe role ")
+    return "main"
+
+
 def jwt(claims):
     def encode(value):
         return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
@@ -77,6 +111,10 @@ def probe(args):
         auth_file.write_text(json.dumps(active))
     received = []
     refreshes = []
+    requests = {}
+    children_seen = threading.Event()
+    failure_reported = threading.Event()
+    roles = {"explorer": AGENT_MODELS["explorer"]} if args.unavailable == "explorer" else AGENT_MODELS
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -114,10 +152,30 @@ def probe(args):
                 if not authorized:
                     self.reply(401, b'{"error":{"message":"synthetic expired credential"}}')
                     return
-                event = {"type": "response.completed",
-                         "response": {"id": "resp_e2e", "object": "response", "status": "completed",
-                                      "output": []}}
-                self.reply(200, f"data: {json.dumps(event)}\n\n".encode(), "text/event-stream")
+                response_id = f"resp_{len(received)}"
+                events = [{"type": "response.created", "response": {"id": response_id}}]
+                if args.agents or args.unavailable:
+                    body = json.loads(request)
+                    role = requested_role(body)
+                    first = not requests
+                    requests.setdefault(role, set()).add((body["model"], body["reasoning"]["effort"]))
+                    if roles.keys() <= requests.keys():
+                        children_seen.set()
+                    if args.unavailable == role:
+                        self.reply(404, b'{"error":{"message":"model unavailable","code":"model_not_found"}}')
+                        return
+                    if first:
+                        events.extend(spawn_calls(body, roles))
+                    elif role == "main":
+                        if b"model unavailable" in request:
+                            failure_reported.set()
+                        # A parent follow-up can arrive before the last child starts.
+                        children_seen.wait(10)
+                events.append({"type": "response.completed",
+                               "response": {"id": response_id, "object": "response", "status": "completed",
+                                            "output": []}})
+                self.reply(200, "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode(),
+                           "text/event-stream")
             else:
                 self.reply(404, b"{}")
 
@@ -128,23 +186,36 @@ def probe(args):
     env = {"HOME": os.environ["HOME"], "PATH": "/usr/bin",
            "OPENAI_BASE_URL": endpoint + "/v1",
            "CODEX_REFRESH_TOKEN_URL_OVERRIDE": endpoint + "/oauth/token"}
-    command = ["codex", "exec", "--skip-git-repo-check", "--json", "-m", "gpt-5.4",
+    command = ["codex", "exec", "--skip-git-repo-check", "--json",
                "-c", f'chatgpt_base_url="{endpoint}/backend-api/"',
                "-c", f'openai_base_url="{endpoint}/v1"']
     if args.identity == "api":
         command.extend(["-c", f'model_providers.dotm-api.base_url="{endpoint}/v1"'])
     if args.profile != "default":
         command.extend(["--profile", args.profile])
-    command.append("Reply OK.")
+    command.append("Delegate to the requested agents." if args.agents or args.unavailable == "explorer"
+                   else "Reply OK.")
     with tempfile.TemporaryDirectory() as work:
         completed = subprocess.run(command, cwd=work, env=env, capture_output=True, timeout=55)
     server.shutdown()
     server.server_close()
+    if args.unavailable == "main":
+        assert completed.returncode != 0 and received and all(received)
+        assert requests == {"main": {("gpt-6.3-astra", "xhigh")}}
+        print("Unavailable main model reported without substitution")
+        return
     if completed.returncode != 0 or not received or not received[-1]:
         # Keep credentials, prompts and HTTP bodies out of diagnostics.
         raise RuntimeError(f"Codex exited {completed.returncode}. Authentication matched on "
                            f"{sum(received)}/{len(received)} Responses requests, "
                            f"{sum(refreshes)}/{len(refreshes)} OAuth refreshes.")
+    if args.agents or args.unavailable == "explorer":
+        assert all(received)
+        expected_models = {"main": "gpt-6.3-astra", **roles}
+        assert requests == {role: {(model, "xhigh")} for role, model in expected_models.items()}, requests
+        if args.unavailable == "explorer":
+            assert failure_reported.is_set(), "missing failure notification to parent"
+        print("Verified xhigh Responses requests for", expected_models)
     if args.refresh:
         assert refreshes == [True]
         active = json.loads((Path.home() / ".codex/auth.json").read_bytes())
@@ -165,6 +236,8 @@ request.add_argument("profile", choices=["default", "dotm-chatgpt", "dotm-api"])
 request.add_argument("identity", choices=["api", "chatgpt"])
 request.add_argument("version")
 request.add_argument("--refresh", action="store_true")
+request.add_argument("--agents", action="store_true")
+request.add_argument("--unavailable", choices=["main", "explorer"])
 args = parser.parse_args()
 if args.command == "seed":
     print(json.dumps(seed(args.version)))

@@ -60,7 +60,10 @@ record 0 secrets-existing chat_secret "$second" unused
 record 0 prior-first as_user "$first" bash -s <<'GUEST'
 set -eu
 umask 077
-mkdir -m 700 ~/.codex/dotm
+mkdir -m 700 ~/.codex/{dotm,agents}
+echo 'Previous guidance' > ~/.codex/AGENTS.md
+echo 'name = "old-worker"' > ~/.codex/agents/worker.toml
+echo '# user file' > ~/.codex/agents/saved.txt
 echo 'model = "previous"' > ~/.codex/config.toml
 echo fixture-codex-retired > ~/.codex/dotm/api-key
 GUEST
@@ -151,10 +154,14 @@ cmp "$out/prior-second.stdout" "$out/existing-unchanged.stdout"
 record 0 initial-files as_user "$first" bash -s <<'GUEST'
 set -euo pipefail
 cd ~/.codex
-for file in config.toml dotm-{api,chatgpt}.config.toml dotm/{api-key,chatgpt-auth.seed,chatgpt-auth.initialized} auth.json; do
+for file in config.toml dotm-{api,chatgpt}.config.toml dotm/{api-key,chatgpt-auth.seed,chatgpt-auth.initialized} auth.json \
+            AGENTS.md agents/{worker,tester,explorer,reviewer}.toml; do
     [[ $(stat -c %a:%U "$file") == 600:"$(id -un)" ]]
 done
 [[ $(stat -c %a:%U dotm) == 700:"$(id -un)" ]]
+[[ $(stat -c %a:%U agents) == 700:"$(id -un)" ]]
+cmp AGENTS.md.bak <(echo 'Previous guidance')
+cmp agents/worker.toml.bak <(echo 'name = "old-worker"')
 [[ ! dotm/chatgpt-auth.seed -ef auth.json ]]
 cmp dotm/chatgpt-auth.seed auth.json
 grep -Fq 'model_reasoning_effort = "low"' config.toml
@@ -168,12 +175,31 @@ record 0 chat-profile request "$first" dotm-chatgpt chatgpt one
 record 0 existing-chat-default request "$second" default chatgpt existing
 record 0 repeat apply
 nothing_changed "$out/repeat.stdout"
+
+# Override just the content so that the module's real pre-write validator runs.
+role_state() {
+    as_user "$first" bash -c 'cd ~/.codex/agents && sha256sum worker.toml{,.bak} && stat -c "%i" worker.toml && test ! -e worker.toml.bak.1'
+}
+record 0 before-reject-role role_state
+on_a 'cat >> hosts/lab.rb' <<RUBY
+for_user("$first") do
+  file "~/.codex/agents/worker.toml", content: 'name = "worker"'
+end
+RUBY
+record 1 reject-incomplete-role apply
+grep -Fq 'Invalid Codex agent definition' "$out/reject-incomplete-role.stdout"
+record 0 after-reject-role role_state
+cmp "$out/before-reject-role.stdout" "$out/after-reject-role.stdout"
+
 record 0 rotated-secret api_secret api-key fixture-codex-api-two
 write_host "$both, default_auth: :chatgpt, access: :workspace"
 record 0 switch-default apply
 record 0 workspace-access check_settings "$first" workspace-write on-request openai
 record 0 chat-default request "$first" default chatgpt one
 record 0 rotated-api-profile request "$first" dotm-api api two
+record 0 agent-models request "$first" dotm-api api two --agents
+record 0 unavailable-model request "$first" dotm-api api two --unavailable main
+record 0 unavailable-explorer request "$first" dotm-api api two --unavailable explorer
 record 0 shared-sessions as_user "$first" python - <<'PYCODE'
 import json
 from pathlib import Path
@@ -242,6 +268,12 @@ write_host 'api_key_secret: "api-key", extra_config: '\''approval_policy = "neve
 record 2 reserved-extra on_a 'dotm build --host lab'
 write_host "$both, default_auth: :chatgpt"
 record 0 restore-policy apply
+write_host "$both, default_auth: :chatgpt, multi_agent: false"
+record 0 disable-agents-plan plan
+jq -e --arg dir "/home/$first/.codex/" '
+  [.hosts[0].delete_candidates[].path | select(startswith($dir)) | ltrimstr($dir)] | sort ==
+  ["AGENTS.md","agents/explorer.toml","agents/reviewer.toml","agents/tester.toml","agents/worker.toml"]
+' "$out/disable-agents-plan.stdout" > /dev/null
 
 on_a 'echo "# Codex withdrawn" > hosts/lab.rb'
 record 0 withdrawn-plan plan
@@ -258,7 +290,8 @@ digest = hashlib.sha256(payload).hexdigest()
 assert digest == host["bundle_sha256"]
 roots = tuple(f"/home/{user}/.codex/" for user in sys.argv[2:])
 items = [i for i in host["delete_candidates"] if i["path"].startswith(roots)]
-common = {"config.toml", "dotm-chatgpt.config.toml", "dotm/chatgpt-auth.seed"}
+common = {"config.toml", "dotm-chatgpt.config.toml", "dotm/chatgpt-auth.seed", "AGENTS.md",
+          "agents/worker.toml", "agents/tester.toml", "agents/reviewer.toml", "agents/explorer.toml"}
 expected = {f"/home/{user}/.codex/{path}" for user in sys.argv[2:] for path in common}
 expected.update(f"/home/{sys.argv[2]}/.codex/{path}" for path in ("dotm-api.config.toml", "dotm/api-key"))
 assert {i["path"] for i in items} == expected
@@ -272,6 +305,13 @@ set -euo pipefail
 cd ~/.codex
 for f in config.toml dotm-api.config.toml dotm-chatgpt.config.toml dotm/api-key dotm/chatgpt-auth.seed auth.json; do [[ ! -e $f ]]; done
 test -f dotm/chatgpt-auth.initialized
+test ! -e AGENTS.md
+for role in worker tester explorer reviewer; do test ! -e "agents/$role.toml"; done
+cmp agents/saved.txt <(echo '# user file')
+mv AGENTS.md.bak AGENTS.md
+mv agents/worker.toml.bak agents/worker.toml
+cmp AGENTS.md <(echo 'Previous guidance')
+cmp agents/worker.toml <(echo 'name = "old-worker"')
 mv config.toml.bak config.toml
 cmp config.toml <(echo 'model = "previous"')
 dotm decrypt dotm/api-key.bak -o dotm/api-key
