@@ -56,7 +56,6 @@ fn models(result: &Evaluation) -> Vec<u8> {
         match part {
             FileFragment::Literal { bytes: literal } => bytes.extend(literal),
             FileFragment::Secret { item, format, .. } => {
-                assert_eq!(item.user.as_deref(), Some("alice"));
                 assert_eq!(*format, SecretFormat::JsonString);
                 serde_json::to_writer(&mut bytes, &item.name).unwrap();
             }

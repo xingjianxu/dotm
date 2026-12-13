@@ -10,7 +10,7 @@ for_user "alice" do
 end
 ```
 
-启用模块即为该用户选择完整访问。该默认值是经确认的[内置安全默认例外](https://github.com/xingjianxu/dotm/issues/144)。包和受管文件遵循[目标端生命周期](../target.md)，凭据按[目标用户的 age 条目](../secrets.md)分发。
+启用模块即为该用户选择完整访问。该默认值是经确认的[内置安全默认例外](https://github.com/xingjianxu/dotm/issues/144)。包和受管文件遵循[目标端生命周期](../target.md)，凭据按[工作区 age 条目](../secrets.md)分发。
 
 ## 参数与逃生舱
 

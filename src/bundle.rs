@@ -46,6 +46,7 @@ const FILE_VALIDATE_CAPABILITY: &str = "file_validate";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const LOGIN_SHELL_CAPABILITY: &str = "login_shell";
 const PACKAGES_CAPABILITY: &str = "packages";
+const WORKSPACE_AGE_KEY_CAPABILITY: &str = "workspace_age_key";
 const SECRET_FORMAT_CAPABILITY: &str = "secret_format";
 const NM_PSK_CAPABILITY: &str = "secret_format_nm_psk";
 const TOML_STRING_CAPABILITY: &str = "secret_format_toml_string";
@@ -61,13 +62,15 @@ pub struct Manifest {
     pub required_capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age_recipient: Option<String>,
     pub declarations: Vec<Declaration<BlobContent>>,
 }
 
 impl Manifest {
     fn is_current_format(&self) -> bool {
         self.format_version != FORMAT_VERSION
-            || required_capabilities(&self.declarations).is_empty()
+            || required_capabilities(&self.declarations, self.age_recipient.is_some()).is_empty()
     }
 }
 
@@ -116,7 +119,10 @@ fn uses_home_fragment<C>(declaration: &Declaration<C>) -> bool {
             })
 }
 
-fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) -> Vec<String> {
+fn required_capabilities<C: HasSecretFormat>(
+    declarations: &[Declaration<C>],
+    has_age_key: bool,
+) -> Vec<String> {
     let declared = |kind| {
         declarations
             .iter()
@@ -168,6 +174,7 @@ fn required_capabilities<C: HasSecretFormat>(declarations: &[Declaration<C>]) ->
         uses_secret_format(SecretFormat::NmPsk).then_some(NM_PSK_CAPABILITY),
         uses_secret_format(SecretFormat::TomlString).then_some(TOML_STRING_CAPABILITY),
         uses_secret_format(SecretFormat::UrlUserinfo).then_some(URL_USERINFO_CAPABILITY),
+        has_age_key.then_some(WORKSPACE_AGE_KEY_CAPABILITY),
         declarations
             .iter()
             .any(|declaration| {
@@ -244,7 +251,6 @@ pub enum BlobFragment {
     Secret {
         blob: String,
         item: SecretItem,
-        recipients: Vec<String>,
         #[serde(default, skip_serializing_if = "SecretFormat::is_raw")]
         format: SecretFormat,
     },
@@ -363,6 +369,7 @@ fn fingerprint(inputs: &Inputs, manifest: &Manifest) -> io::Result<String> {
             &manifest.declarations,
             &manifest.required_capabilities,
             &manifest.default_user,
+            &manifest.age_recipient,
         ))
     }
     .map_err(io::Error::other)?;
@@ -375,7 +382,9 @@ fn encode(
     workspace_id: &str,
 ) -> Result<EncodedBundle, BundleError> {
     Declarations::read(&evaluation.declarations).map_err(invalid)?;
-    let required_capabilities = required_capabilities(&evaluation.declarations);
+    let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
+    let required_capabilities =
+        required_capabilities(&evaluation.declarations, authorized.recipient.is_some());
     let default_user = if required_capabilities
         .iter()
         .any(|cap| cap == PACKAGES_CAPABILITY)
@@ -384,14 +393,13 @@ fn encode(
     } else {
         None
     };
-    let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
     evaluation.inputs.missing_paths.sort_unstable();
     evaluation.inputs.missing_paths.dedup();
     let mut blobs = BTreeMap::new();
     let mut secret_digests = BTreeMap::new();
-    for (item, secret) in authorized {
-        let blob = insert_blob(&mut blobs, secret.bytes);
-        secret_digests.insert(item, (blob, secret.recipients));
+    for (item, bytes) in authorized.items {
+        let blob = insert_blob(&mut blobs, bytes);
+        secret_digests.insert(item, blob);
     }
     let declarations: Vec<_> = evaluation
         .declarations
@@ -428,10 +436,9 @@ fn encode(
                                         blob: insert_blob(&mut blobs, bytes),
                                     },
                                     FileFragment::Secret { item, format, .. } => {
-                                        let (blob, recipients) = &secret_digests[&item];
+                                        let blob = &secret_digests[&item];
                                         BlobFragment::Secret {
                                             blob: blob.clone(),
-                                            recipients: recipients.clone(),
                                             item,
                                             format,
                                         }
@@ -460,6 +467,7 @@ fn encode(
         workspace_fingerprint: String::new(),
         required_capabilities,
         default_user,
+        age_recipient: authorized.recipient,
         declarations,
     };
     manifest.workspace_fingerprint = fingerprint(&evaluation.inputs, &manifest)?;
@@ -674,6 +682,9 @@ fn verify_blob_references(
 ) -> Result<(), BundleError> {
     let mut used = BTreeSet::new();
     let mut secret_items = BTreeMap::new();
+    if let Some(recipient) = &manifest.age_recipient {
+        secrets::validate_recipient(recipient).map_err(|error| invalid(error.to_string()))?;
+    }
     for declaration in &manifest.declarations {
         let Some(content) = &declaration.content else {
             continue;
@@ -689,12 +700,12 @@ fn verify_blob_references(
                 if declaration.kind == "ensure_user" {
                     if !matches!(
                         secret_parts.as_slice(),
-                        [BlobFragment::Secret { format: SecretFormat::Raw, item, .. }]
-                            if item.user.is_none()
+                        [BlobFragment::Secret {
+                            format: SecretFormat::Raw,
+                            ..
+                        }]
                     ) {
-                        return Err(invalid(
-                            "ensure_user requires a single system-level raw secret",
-                        ));
+                        return Err(invalid("ensure_user requires a single raw secret"));
                     }
                 } else if declaration.kind != "file"
                     || !secret_parts
@@ -710,24 +721,15 @@ fn verify_blob_references(
                         BlobFragment::Literal { blob } => {
                             used.insert(blob);
                         }
-                        BlobFragment::Secret {
-                            blob,
-                            item,
-                            recipients,
-                            ..
-                        } => {
-                            if !item.valid()
-                                || item.user.as_ref().is_some_and(|user| {
-                                    Some(user) != declaration.target_user.as_ref()
-                                })
-                            {
-                                return Err(invalid(
-                                    "secret reference has an invalid name or account scope",
-                                ));
+                        BlobFragment::Secret { blob, item, .. } => {
+                            if !item.valid() {
+                                return Err(invalid("secret reference has an invalid name"));
                             }
-                            let value = (blob, recipients);
-                            if let Some(earlier) = secret_items.insert(item, value) {
-                                if earlier != value {
+                            let recipient = manifest.age_recipient.as_deref().ok_or_else(|| {
+                                invalid("sensitive content requires a workspace age public key")
+                            })?;
+                            if let Some(earlier) = secret_items.insert(item, blob) {
+                                if earlier != blob {
                                     return Err(invalid(
                                         "inconsistent references to the same secret item",
                                     ));
@@ -736,8 +738,7 @@ fn verify_blob_references(
                                 let bytes = blobs
                                     .get(blob)
                                     .ok_or_else(|| invalid(format!("missing blob {blob}")))?;
-                                secrets::validate_recipients(recipients)
-                                    .and_then(|()| secrets::verify_ciphertext(bytes))
+                                secrets::verify_ciphertext(bytes, recipient)
                                     .map_err(|error| invalid(error.to_string()))?;
                             }
                             used.insert(blob);
@@ -787,7 +788,7 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
         return Err(invalid("invalid workspace identity or fingerprint"));
     }
     Declarations::read(&manifest.declarations).map_err(invalid)?;
-    let required = required_capabilities(&manifest.declarations);
+    let required = required_capabilities(&manifest.declarations, manifest.age_recipient.is_some());
     let valid = match manifest.format_version {
         FORMAT_VERSION => {
             manifest.required_capabilities.is_empty()
@@ -834,6 +835,7 @@ mod tests {
             host: "lab".into(),
             workspace_id: "0".repeat(64),
             workspace_fingerprint: "0".repeat(64),
+            age_recipient: None,
             required_capabilities: Vec::new(),
             default_user: None,
             declarations: Vec::new(),

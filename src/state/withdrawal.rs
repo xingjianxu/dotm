@@ -75,7 +75,7 @@ pub(crate) struct WithdrawalRecords {
     pub fingerprints: BTreeMap<PathBuf, String>,
     pub pending: BTreeSet<PathBuf>,
     pub previous: BTreeMap<PathBuf, PreviousAttributes>,
-    pub sensitive: BTreeMap<PathBuf, Vec<String>>,
+    pub sensitive: BTreeMap<PathBuf, String>,
     pub environment_files: BTreeMap<PathBuf, environment::History>,
     pub pam_blocks: BTreeMap<PathBuf, PamBlock>,
 }
@@ -182,15 +182,15 @@ impl WithdrawalRecords {
             records.sensitive = statement
                 .query_map([], |row| {
                     let path = PathBuf::from(row.get::<_, String>(0)?);
-                    let recipients: String = row.get(1)?;
-                    let recipients = serde_json::from_str(&recipients).map_err(|error| {
+                    let recipient: String = row.get(1)?;
+                    crate::secrets::workspace::validate_recipient(&recipient).map_err(|error| {
                         rusqlite::Error::FromSqlConversionFailure(
                             1,
                             rusqlite::types::Type::Text,
                             Box::new(error),
                         )
                     })?;
-                    Ok((path, recipients))
+                    Ok((path, recipient))
                 })?
                 .collect::<Result<_>>()?;
         }

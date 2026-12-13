@@ -1,22 +1,19 @@
-use std::collections::BTreeMap;
+use std::cell::OnceCell;
 use std::fmt;
 use std::io;
+#[cfg(test)]
 use std::path::Path;
 
-use nix::unistd::User;
 use toml_writer::{TomlStringBuilder, WriteTomlValue};
 use zeroize::Zeroizing;
 
 use crate::build::SecretFormat;
 use crate::bundle::{BlobFragment, VerifiedBundle};
-use crate::config::MachineSettings;
 use crate::secrets::{self, Identity};
-
-use super::{descriptor_path, open_parent, open_regular};
 
 pub struct SensitiveFile {
     bytes: Zeroizing<Vec<u8>>,
-    pub(crate) backup_recipients: Vec<String>,
+    pub(crate) backup_recipient: String,
 }
 
 impl SensitiveFile {
@@ -32,76 +29,80 @@ impl fmt::Debug for SensitiveFile {
 }
 
 #[derive(Default)]
-struct Keys {
-    identities: Vec<Identity>,
-    permission_denied: bool,
+pub(crate) struct TargetKey {
+    identity: OnceCell<io::Result<Identity>>,
+    #[cfg(test)]
+    test_path: Option<std::path::PathBuf>,
 }
 
-impl Keys {
-    fn load(&mut self, path: &Path) {
-        let keys = (|| {
-            let parent = open_parent(path)?.ok_or(io::ErrorKind::NotFound)?;
-            let file = open_regular(
-                &descriptor_path(&parent).join(path.file_name().expect("identity file name")),
-            )?;
-            secrets::read_identities(io::BufReader::new(file))
-        })();
-        match keys {
-            Ok(keys) => self.identities.extend(keys),
-            Err(error) => self.permission_denied |= error.kind() == io::ErrorKind::PermissionDenied,
+impl TargetKey {
+    #[cfg(test)]
+    pub(crate) fn from_path(path: &Path) -> Self {
+        Self {
+            identity: OnceCell::new(),
+            test_path: Some(path.to_owned()),
         }
+    }
+
+    pub(super) fn get(&self, recipient: &str) -> io::Result<&Identity> {
+        let identity = self
+            .identity
+            .get_or_init(|| {
+                #[cfg(test)]
+                if let Some(path) = &self.test_path {
+                    return secrets::management::read_explicit(path);
+                }
+                secrets::load_target_identity()
+            })
+            .as_ref()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        if identity.recipient != recipient {
+            return Err(io::Error::other(
+                "target private key does not match the bundle public key",
+            ));
+        }
+        Ok(identity)
     }
 }
 
 pub(super) fn materialize(
     bundle: &VerifiedBundle,
     fragments: &[BlobFragment],
-    machine: &MachineSettings,
+    key: &TargetKey,
 ) -> Result<SensitiveFile, (String, bool)> {
     let mut bytes = Zeroizing::new(Vec::new());
-    let mut keys = BTreeMap::new();
-    let mut shared_recipients = None::<Vec<String>>;
+    let recipient = bundle.manifest.age_recipient.as_ref().ok_or_else(|| {
+        (
+            "sensitive content requires a workspace age public key".to_owned(),
+            false,
+        )
+    })?;
+    let identity = key.get(recipient).map_err(|error| {
+        (
+            format!(
+                "cannot decrypt age items using {}: {error}",
+                secrets::SYSTEM_IDENTITY
+            ),
+            error.kind() == io::ErrorKind::PermissionDenied,
+        )
+    })?;
     for fragment in fragments {
         match fragment {
             BlobFragment::Literal { blob } => bytes.extend_from_slice(&bundle.blobs[blob]),
-            BlobFragment::Secret {
-                blob,
-                item,
-                recipients,
-                format,
-            } => {
-                let identities = keys.entry(item.user.as_deref()).or_insert_with(|| {
-                    let mut keys = Keys::default();
-                    if let Some(user) = item.user.as_deref() {
-                        if let Some(path) = machine.user_age_identities.get(user) {
-                            keys.load(path);
-                        } else if let Ok(Some(account)) = User::from_name(user)
-                            && account.dir.is_absolute()
-                        {
-                            keys.load(&secrets::target_user_identity_path(&account.dir));
-                        }
-                    }
-                    keys.load(secrets::host_identity_path(machine));
-                    keys
-                });
+            BlobFragment::Secret { blob, item, format } => {
                 let decrypt_error = || {
                     (
                         format!(
-                            "cannot decrypt age item {:?} for {} using target identities",
-                            item.name,
-                            item.user.as_deref().unwrap_or("the host")
+                            "cannot decrypt age item {:?} using the target private key",
+                            item.name
                         ),
-                        identities.permission_denied,
+                        false,
                     )
                 };
                 match format {
                     SecretFormat::Raw => {
-                        if secrets::decrypt(
-                            bundle.blobs[blob].as_slice(),
-                            &identities.identities,
-                            &mut *bytes,
-                        )
-                        .is_err()
+                        if secrets::decrypt(bundle.blobs[blob].as_slice(), identity, &mut *bytes)
+                            .is_err()
                         {
                             return Err(decrypt_error());
                         }
@@ -113,7 +114,7 @@ pub(super) fn materialize(
                         let mut plaintext = Zeroizing::new(Vec::new());
                         if secrets::decrypt(
                             bundle.blobs[blob].as_slice(),
-                            &identities.identities,
+                            identity,
                             &mut *plaintext,
                         )
                         .is_err()
@@ -130,9 +131,8 @@ pub(super) fn materialize(
                         let text = std::str::from_utf8(&plaintext).map_err(|_| {
                             (
                                 format!(
-                                    "age item {:?} for {} is not valid UTF-8 for {format_name} format",
-                                    item.name,
-                                    item.user.as_deref().unwrap_or("the host")
+                                    "age item {:?} is not valid UTF-8 for {format_name} format",
+                                    item.name
                                 ),
                                 false,
                             )
@@ -140,11 +140,7 @@ pub(super) fn materialize(
                         let text = text.trim_end_matches(['\r', '\n']);
                         let encode_error = || {
                             (
-                                format!(
-                                    "cannot encode age item {:?} for {} as {format_name}",
-                                    item.name,
-                                    item.user.as_deref().unwrap_or("the host")
-                                ),
+                                format!("cannot encode age item {:?} as {format_name}", item.name),
                                 false,
                             )
                         };
@@ -206,16 +202,12 @@ pub(super) fn materialize(
                         }
                     }
                 }
-                match &mut shared_recipients {
-                    Some(common) => common.retain(|key| recipients.binary_search(key).is_ok()),
-                    None => shared_recipients = Some(recipients.clone()),
-                }
             }
         }
     }
     Ok(SensitiveFile {
         bytes,
-        backup_recipients: shared_recipients.unwrap_or_default(),
+        backup_recipient: recipient.clone(),
     })
 }
 

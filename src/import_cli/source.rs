@@ -36,7 +36,7 @@ pub(super) enum Request {
     Encrypt {
         path: String,
         stamp: FileStamp,
-        recipients: Vec<String>,
+        recipient: String,
     },
 }
 
@@ -184,14 +184,14 @@ fn handle(request: Request) -> io::Result<serde_json::Value> {
         Request::Encrypt {
             path,
             stamp,
-            recipients,
+            recipient,
         } => {
             use dotm::secrets::workspace::{encrypt_into, encryptor};
             let path = absolute(Path::new(&path))
                 .ok_or_else(|| io::Error::other("invalid source path"))?;
             let mut ciphertext = Vec::new();
             with_source_file(&path, &stamp, |file| {
-                encrypt_into(file, &mut ciphertext, encryptor(&recipients)?)
+                encrypt_into(file, &mut ciphertext, encryptor(&recipient)?)
             })
             .map_err(|error| at(&path, error))?;
             serde_json::to_value(STANDARD.encode(ciphertext))

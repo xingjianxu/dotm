@@ -82,7 +82,7 @@ def nm_connection(name, raw, global_extra)
     values[:hidden] = validate.bool(values.fetch(:hidden, false), "#{label} hidden")
     if security == :wpa_psk
       name_of_secret = validate.secret_name(values[:psk_secret], "#{label} psk_secret")
-      values[:psk] = secret(name_of_secret, scope: :system, format: :nm_psk)
+      values[:psk] = secret(name_of_secret, format: :nm_psk)
     elsif values.key?(:psk_secret)
       raise "#{label} psk_secret requires WPA-PSK"
     end

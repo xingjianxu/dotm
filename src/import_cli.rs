@@ -155,11 +155,10 @@ impl<'a> Options<'a> {
             }
             if !(dotm::secrets::workspace::SecretItem {
                 name: item.to_owned(),
-                user: user.map(str::to_owned),
             })
             .valid()
             {
-                return Err(Error::usage("invalid secret item name or user"));
+                return Err(Error::usage("invalid secret item name"));
             }
         }
         Ok(Self {
@@ -181,19 +180,14 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         .workspace(&std::env::current_dir()?)?
         .ok_or(config::Error::NoWorkspace)?
         .root;
-    let _lock = managed::lock(&workspace)?;
+    let _lock = dotm::secrets::workspace::lock(&workspace)?;
     let entry_path = destination::relative(&workspace, options.destination)?;
     let entry = source::utf8(&entry_path)?;
     let (owner, resources) = destination::classify(&workspace, &entry_path)?;
-    if options.secret.is_some() && !matches!(owner, Some(Owner::Host(_))) {
-        return Err(Error::usage(
-            "--secret requires a destination belonging to one host",
-        ));
-    }
     let mut managed = Managed::open(&workspace, &entry_path)?;
 
     let source_host = config::effective_host(&settings.machine, &StatePaths::default())?.name;
-    let mut evaluations = evaluate(
+    let evaluations = evaluate(
         &workspace,
         &source_host,
         owner,
@@ -264,7 +258,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     plan.inv
         .ensure_separate(&workspace, std::iter::once(entry_path.as_path()))?;
     if options.secret.is_some() {
-        return plan.import_secret(&workspace, &reader, &mut evaluations, output);
+        return plan.import_secret(&workspace, &reader, &evaluations, output);
     }
     let tree = plan.prepare(&workspace, selected, &evaluations)?;
     let Plan {
@@ -336,9 +330,7 @@ fn evaluate(
         .chain(std::iter::once(host).filter(|_| owner_host != Some(host)))
     {
         match build::evaluate_for_import(workspace, name) {
-            Err(error)
-                if error.kind == BuildErrorKind::MissingHostEntry
-                    && !(options.secret.is_some() && owner_host == Some(name)) => {}
+            Err(error) if error.kind == BuildErrorKind::MissingHostEntry => {}
             result => evaluations.push(with_diagnostics(result, diagnostics)?),
         }
     }

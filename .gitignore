@@ -1,1 +1,3 @@
 /target/
+/.dotm-secrets-stage-*/
+/.dotm-secrets-transaction/

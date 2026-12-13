@@ -5,7 +5,6 @@
 `network/xray` 声明 `scope :system`，每台主机合并为一个系统级实例，负责在 Arch Linux 上部署 VLESS + TCP + Reality（默认启用 XTLS Vision）配置、管理 `age` 凭据注入的 JSON 配置与 systemd drop-in，并维护 `xray.service` 自启及变更后安全重启。已设置 `default_user` 的主机可直接调用而无需包裹 `for_system`；显式置于 `for_user` 块内时输出构建告警并仍在系统作用域求值。普通客户端与透明代理网关共用 `role: :client`，设置 `tproxy_port:` 后自动启用透明代理入口。[内置模块解析与合并](../declarations.md#builtin) · [敏感项格式与授权](../secrets.md#secrets)
 
 ```ruby
-age_key
 
 use_module "network/xray",
   role: :server,
@@ -64,12 +63,12 @@ use_module "network/xray",
 | `server_name:` | `String \| Array<String>` | `["www.iqiyi.com", "iqiyi.com"]` | 单个域名或非空域名数组（点分标签由 ASCII 字母/数字起止，内部可含 `-`）；服务端写入全部 `serverNames`，客户端取首项写入 `serverName`。 |
 | `dest:` | `String` | `server_name` 首项 + `:443` | `[服务端]` Reality 回落目标，格式为 `主机:端口` 或 `[IP]:端口`（端口为无前导零十进制 `1..65535`）；默认值端口固定为 `443`，不随 `port:` 变化。 |
 | `uuid:` | `String \| Array<String>` | 与 `uuid_secret:` 二选一**必填** | 明文十六进制 `8-4-4-4-12` UUID；服务端接受单个或非空数组，客户端仅接受单个字符串。 |
-| `uuid_secret:` | `String \| Array<String>` | 与 `uuid:` 二选一**必填** | 主机级敏感项名称；服务端接受单个或非空数组（每项生成一个用户），客户端仅接受单个名称。 |
-| `private_key_secret:` | `String` | **必填** | `[服务端]` Reality 私钥对应的单个主机级敏感项名称（禁止明文）。 |
+| `uuid_secret:` | `String \| Array<String>` | 与 `uuid:` 二选一**必填** | 敏感项名称；服务端接受单个或非空数组（每项生成一个用户），客户端仅接受单个名称。 |
+| `private_key_secret:` | `String` | **必填** | `[服务端]` Reality 私钥对应的单个敏感项名称（禁止明文）。 |
 | `public_key:` | `String` | 与 `public_key_secret:` 二选一**必填** | `[客户端]` 规范无填充 43 字符 Base64URL（解码 32 字节，末字符低两位为零，拒绝 `=`）。 |
-| `public_key_secret:` | `String` | 与 `public_key:` 二选一**必填** | `[客户端]` Reality 公钥对应的单个主机级敏感项名称。 |
+| `public_key_secret:` | `String` | 与 `public_key:` 二选一**必填** | `[客户端]` Reality 公钥对应的单个敏感项名称。 |
 | `short_id:` | `String \| Array<String>` | 未指定时：服务端 `[""]`，客户端 `""` | 长度 `0..16` 的偶数个十六进制字符；服务端接受单个或非空数组，客户端仅接受单个字符串。 |
-| `short_id_secret:` | `String \| Array<String>` | 省略 | 与 `short_id:` 互斥的主机级敏感项名称；服务端接受单个或非空数组，客户端仅接受单个名称。 |
+| `short_id_secret:` | `String \| Array<String>` | 省略 | 与 `short_id:` 互斥的敏感项名称；服务端接受单个或非空数组，客户端仅接受单个名称。 |
 | `fingerprint:` | `String` | `"chrome"` | `[客户端]` Reality 客户端指纹，非空且不含空白或控制字符。 |
 | `flow:` | `:xtls_rprx_vision \| :none` | `:xtls_rprx_vision` | `:xtls_rprx_vision` 输出 `"flow": "xtls-rprx-vision"`；`:none` 省略用户配置中的 `flow` 字段。 |
 
@@ -77,7 +76,7 @@ use_module "network/xray",
 
 - 标有 `[服务端]` 或 `[客户端]` 的专属参数在非所属角色下严格拒绝，显式传 `nil` 也按非法传入报错。
 - 判断明文与敏感项（`uuid` / `public_key` / `short_id`）互斥时，显式 `nil` 视为省略；接受数组的参数均按首次出现顺序去重。
-- 敏感项名称须为非空单路径分量（禁止 `/`、NUL、`.`、 `..`）。模块通过 `secret(..., format: :json_string)` 引用主机级凭据，构建期检查名称与 `age_key` 授权，目标端解密后校验 UTF-8、移除末尾连续 `\r`/`\n` 并转义写入 JSON，实际凭据有效性由目标端 Xray 校验。
+- 敏感项名称须为非空单路径分量（禁止 `/`、NUL、`.`、 `..`）。模块通过 `secret(..., format: :json_string)` 引用仓库密文，构建期核对条目名称、公钥指纹与密文摘要，目标端解密后校验 UTF-8、移除末尾连续 `\r`/`\n` 并转义写入 JSON，实际凭据有效性由目标端 Xray 校验。
 
 <!-- #endregion params -->
 
@@ -115,7 +114,7 @@ use_module "network/xray",
 
 <!-- #region withdrawal -->
 
-- **首次覆盖与敏感备份**：首次替换未受管文件时，dotm 在原目录留存 `.bak`（或顺延编号）备份。当生成的 `/etc/xray/config.json` 引用敏感项时，原 JSON 备份使用所有敏感片段接收方公钥的交集加密；若交集为空且确需备份，预检会阻止写入。`50-dotm-config.conf` 按普通文件备份。新建文件、内容未变、仅改属性或更新已受管文件均不产生首次覆盖备份。
+- **首次覆盖与敏感备份**：首次替换未受管文件时，dotm 在原目录留存 `.bak`（或顺延编号）备份。当生成的 `/etc/xray/config.json` 引用敏感项时，原 JSON 备份使用工作区 age 公钥加密。`50-dotm-config.conf` 按普通文件备份。新建文件、内容未变、仅改属性或更新已受管文件均不产生首次覆盖备份。
 - **撤回与恢复步骤**：
   1. **单项调整与取消**：修改节点或入站参数、或通过 `extra_config: { <key>: nil }` 取消继承的扩展段后重新 `apply`，将经落盘前校验后原子更新并重启服务。
   2. **撤回整个模块**：移除最后一条 `xray` 声明后，`/etc/xray/config.json` 与 `50-dotm-config.conf` 进入受管文件删除候选（可保留、确认删除或延期），同时撤回 `restart-xray` 动作；已有软件包与 `xray.service` 启用/运行状态需按需处理。

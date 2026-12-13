@@ -6,7 +6,6 @@
 
 ```ruby
 default_user "alice"
-age_key user: "alice"
 
 use_module "dev/gh", credentials: {
   "github.com" => { username: "alice", token_secret: "gh.token" }
@@ -20,7 +19,7 @@ use_module "dev/gh", credentials: {
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `package:` | `String \| nil` | `"github-cli"` | 安装 Arch 官方 `github-cli` 包，有配置要写入时也安装用于校验的 `python`。传入 `nil` 跳过两个包声明，目标端需自行提供所需程序。 |
-| `credentials:` | `Hash<String 或 Symbol, Hash 或 nil>` | `{}` | **`by_key`**。每个 GitHub 站点声明一个账号和用户级 age 条目。用原键及 `nil` 取消继承的站点。 |
+| `credentials:` | `Hash<String 或 Symbol, Hash 或 nil>` | `{}` | **`by_key`**。每个 GitHub 站点声明一个账号和age 条目。用原键及 `nil` 取消继承的站点。 |
 | `extra_config:` | `Hash<String 或 Symbol, String 或 nil>` | `{}` | **`by_key`**。向原生 `config.yml` 合并 `editor`、`pager`、`browser` 三个选项。用原键及 `nil` 取消继承的选项。 |
 
 ### 站点和账号
@@ -30,9 +29,9 @@ use_module "dev/gh", credentials: {
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `username:` | `String` | **必填** | GitHub 登录名，首字符为 ASCII 字母或数字，后续可用字母、数字、下划线和连字符，可带 `[bot]` 后缀。 |
-| `token_secret:` | `String` | **必填** | 用户级 age 条目的名称。只接受密文条目引用。 |
+| `token_secret:` | `String` | **必填** | age 条目的名称。只接受密文条目引用。 |
 
-主机覆盖某个站点时，提供该站点的完整账号映射。各项令牌使用所属目标用户的 age 授权。若需要首次覆盖旧文件，所有令牌授权须有共同接收方，供旧文件加密备份。
+主机覆盖某个站点时，提供该站点的完整账号映射。解密令牌后写入目标用户的原生登录文件。首次覆盖旧文件时，使用工作区公钥加密备份。
 
 ### CLI 选项
 

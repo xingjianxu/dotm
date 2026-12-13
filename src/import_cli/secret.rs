@@ -3,16 +3,16 @@ use std::path::Path;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::build::{Evaluation, FileData, FileFragment, SecretFormat};
-use dotm::secrets::workspace::{SecretItem, SecretWrite, authorized_recipients, write_secret_then};
+use dotm::secrets::workspace::{METADATA, SecretItem, SecretWrite, public_key, write_secret_then};
 
-use super::{EntryKind, Error, Owner, Plan, Reader, Request, Resource, Target, managed, source};
+use super::{EntryKind, Error, Plan, Reader, Request, Resource, Target, managed, source};
 
 impl Plan<'_> {
     pub(super) fn import_secret(
         &mut self,
         workspace: &Path,
         reader: &Reader,
-        evaluations: &mut [Evaluation],
+        evaluations: &[Evaluation],
         output: &mut impl Write,
     ) -> Result<(), Error> {
         let [entry] = self.inv.scan.entries.as_slice() else {
@@ -36,40 +36,25 @@ impl Plan<'_> {
                 .secret
                 .expect("selected secret import")
                 .to_owned(),
-            user: target.user.clone(),
         };
         if !item.valid() {
-            return Err(Error::usage("invalid secret item name or user"));
+            return Err(Error::usage("invalid secret item name"));
         }
-        let Some(Owner::Host(host)) = self.owner else {
-            return Err(Error::usage("--secret requires a host destination"));
-        };
-        let evaluation = evaluations
-            .iter_mut()
-            .find(|evaluation| evaluation.host == host)
-            .ok_or_else(|| {
-                Error::usage(format!(
-                    "no host entry for {host} to determine secret authorization"
-                ))
-            })?;
-        let secret_dir = Path::new("hosts").join(host).join("secrets");
-        let ciphertext = secret_dir.join(item.relative_path());
-        let metadata = secret_dir.join("metadata.json");
-        validate_workspace_landing(workspace, &ciphertext, &metadata)?;
+        let ciphertext = std::path::PathBuf::from(item.relative_path());
+        let metadata = Path::new(METADATA);
+        validate_workspace_landing(workspace, &ciphertext, metadata)?;
         let item_exists = managed::metadata(&workspace.join(&ciphertext))?.is_some();
         let already_declared =
-            self.check_secret_declarations(evaluation, &target, &path, &item, item_exists)?;
-        self.inv.ensure_separate(
-            workspace,
-            [ciphertext.as_path(), metadata.as_path()].into_iter(),
-        )?;
+            self.check_secret_declarations(evaluations, &target, &path, &item, item_exists)?;
+        self.inv
+            .ensure_separate(workspace, [ciphertext.as_path(), metadata].into_iter())?;
         if item_exists && !already_declared {
             return Err(Error::conflict(format!(
                 "{}: item already exists; select its existing declaration or choose another secret name",
                 ciphertext.display()
             )));
         }
-        let recipients = authorized_recipients(workspace, evaluation, &item)?;
+        let recipient = public_key(workspace)?;
         if !already_declared {
             self.managed.append(
                 &target,
@@ -84,18 +69,17 @@ impl Plan<'_> {
         let encoded: String = reader.request(Request::Encrypt {
             path: self.inv.path.clone(),
             stamp: stamp.clone(),
-            recipients: recipients.clone(),
+            recipient: recipient.clone(),
         })?;
         let bytes = STANDARD.decode(encoded).map_err(io::Error::other)?;
-        validate_workspace_landing(workspace, &ciphertext, &metadata)?;
+        validate_workspace_landing(workspace, &ciphertext, metadata)?;
         self.managed.check_current()?;
         write_secret_then(
             workspace,
-            evaluation,
             &item,
             SecretWrite::Ciphertext {
                 bytes: &bytes,
-                recipients: &recipients,
+                recipient: &recipient,
                 replace: already_declared,
             },
             || match declaration {
@@ -126,7 +110,7 @@ impl Plan<'_> {
 
     fn check_secret_declarations(
         &self,
-        evaluation: &Evaluation,
+        evaluations: &[Evaluation],
         target: &Target,
         path: &Path,
         item: &SecretItem,
@@ -144,11 +128,14 @@ impl Plan<'_> {
                 )));
             }
             if decl.uncertain_secret
-                && !evaluation.declarations.iter().any(|active| {
-                    active.source.is_workspace_file(self.entry)
-                        && active.source.line == decl.line as u64
-                        && active.content.is_some()
-                })
+                && !evaluations
+                    .iter()
+                    .flat_map(|evaluation| &evaluation.declarations)
+                    .any(|active| {
+                        active.source.is_workspace_file(self.entry)
+                            && active.source.line == decl.line as u64
+                            && active.content.is_some()
+                    })
                 && item_exists
             {
                 return Err(Error::conflict(format!(
@@ -158,7 +145,10 @@ impl Plan<'_> {
             }
             already_declared |= same_file;
         }
-        for declaration in &evaluation.declarations {
+        for declaration in evaluations
+            .iter()
+            .flat_map(|evaluation| &evaluation.declarations)
+        {
             let owned = declaration.source.is_workspace_file(self.entry);
             let matches_target = self.matches(declaration, target, path);
             let fragments = match declaration.content.as_ref().map(|content| &content.data) {

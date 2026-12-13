@@ -221,12 +221,12 @@ pub struct ResourcePlan {
     pub change: Change,
     pub diff: Vec<Difference>,
     pub backup_path: Option<PathBuf>,
-    pub(crate) backup_recipients: Option<Vec<String>>,
+    pub(crate) backup_recipient: Option<String>,
 }
 
 impl ResourcePlan {
     pub fn encrypted_backup(&self) -> bool {
-        self.backup_recipients.is_some()
+        self.backup_recipient.is_some()
     }
 }
 
@@ -312,7 +312,23 @@ impl ObservedPath {
 pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan {
     plan_resources(
         bundle,
-        &MachineSettings::default(),
+        &sensitive::TargetKey::default(),
+        managed,
+        None,
+        &[],
+        None,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn plan_with_identity(
+    bundle: &VerifiedBundle,
+    managed: Option<&ManagedResources>,
+    path: &Path,
+) -> Plan {
+    plan_resources(
+        bundle,
+        &sensitive::TargetKey::from_path(path),
         managed,
         None,
         &[],
@@ -322,12 +338,20 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
 
 pub fn plan_with_snapshot(
     bundle: &VerifiedBundle,
-    machine: &MachineSettings,
+    _machine: &MachineSettings,
     managed: Option<&ManagedSnapshot>,
+) -> Plan {
+    plan_with_snapshot_and_key(bundle, managed, &sensitive::TargetKey::default())
+}
+
+pub(crate) fn plan_with_snapshot_and_key(
+    bundle: &VerifiedBundle,
+    managed: Option<&ManagedSnapshot>,
+    key: &sensitive::TargetKey,
 ) -> Plan {
     plan_resources(
         bundle,
-        machine,
+        key,
         managed.map(|snapshot| &snapshot.resources),
         managed.map(|snapshot| &snapshot.withdrawals),
         managed.map_or(&[], |snapshot| snapshot.pending_actions.as_slice()),
@@ -337,17 +361,17 @@ pub fn plan_with_snapshot(
 
 fn plan_resources(
     bundle: &VerifiedBundle,
-    machine: &MachineSettings,
+    key: &sensitive::TargetKey,
     managed: Option<&ManagedResources>,
     withdrawals: Option<&crate::state::WithdrawalRecords>,
     pending_actions: &[actions::PendingAction],
     login_shell_state: Option<&crate::state::login_shells::LoginShellState>,
 ) -> Plan {
     let mut report = Plan::default();
-    accounts::plan(bundle, machine, &mut report);
+    accounts::plan(bundle, key, &mut report);
     login_shells::plan(bundle, login_shell_state, &mut report);
     accounts::check_login_shell_conflicts(&mut report);
-    let mut desired = resolve::resources(bundle, machine, &mut report);
+    let mut desired = resolve::resources(bundle, key, &mut report);
     let layers = environment::resources(bundle, &mut desired, withdrawals, &mut report);
     let units = systemd::collect_units(bundle, &mut report);
     systemd::environment_resources(&layers, &units, &mut desired, &mut report);
@@ -426,16 +450,20 @@ fn plan_resources(
             None => false,
         };
         let neutral = report.neutral_environment_files.contains_key(&path);
-        let prior_recipients = withdrawals
-            .and_then(|entries| entries.sensitive.get(&path))
-            .map(Vec::as_slice);
+        let backup = SensitiveBackup {
+            prior: withdrawals
+                .and_then(|entries| entries.sensitive.get(&path))
+                .map(String::as_str),
+            recipient: bundle.manifest.age_recipient.as_deref(),
+            key,
+        };
         match compare_resource(
             &path,
             resource,
             &declared,
             managed,
             beneath_new_directory,
-            prior_recipients,
+            &backup,
         ) {
             Ok(Ok(result)) => {
                 if let Some(mut resource) = result.resource {
@@ -518,13 +546,19 @@ fn plan_resources(
     report
 }
 
+struct SensitiveBackup<'a> {
+    prior: Option<&'a str>,
+    recipient: Option<&'a str>,
+    key: &'a sensitive::TargetKey,
+}
+
 fn compare_resource(
     path: &Path,
     resource: resolve::ResolvedResource,
     declared: &BTreeSet<PathBuf>,
     managed: Option<&ManagedResources>,
     beneath_new_directory: bool,
-    prior_recipients: Option<&[String]>,
+    backup: &SensitiveBackup<'_>,
 ) -> io::Result<Result<Comparison, Issue>> {
     let observed = observe_path(path, beneath_new_directory)?;
     let existing = observed.kind();
@@ -567,7 +601,7 @@ fn compare_resource(
 
     let resource = match resource {
         resolve::ResolvedResource::Complete(resource) => {
-            match compare(resource, declared, managed, observed, prior_recipients)? {
+            match compare(resource, declared, managed, observed, backup)? {
                 Ok(resource) => Some(resource),
                 Err(issue) => return Ok(Err(issue)),
             }
@@ -608,7 +642,7 @@ fn compare(
     declared: &BTreeSet<PathBuf>,
     managed: Option<&ManagedResources>,
     observed: ObservedPath,
-    prior_recipients: Option<&[String]>,
+    backup: &SensitiveBackup<'_>,
 ) -> io::Result<Result<ResourcePlan, Issue>> {
     let path = &resource.path;
     let existing = observed.kind();
@@ -638,7 +672,7 @@ fn compare(
         // A later application would have to read this file before replacing it.
         open_regular(current_path())?;
     }
-    let sensitive = resource.kind.is_sensitive() || prior_recipients.is_some();
+    let sensitive = resource.kind.is_sensitive() || backup.prior.is_some();
     // A hidden backup can contain credentials from an unmanaged file.
     match &resource.kind {
         kind if (sensitive || resource.hidden_backup) && kind.file_contents().is_some() => {
@@ -750,32 +784,29 @@ fn compare(
     } else {
         Change::TakeOver
     };
-    let mut backup_recipients = None;
+    let mut backup_recipient = None;
     if backup_required {
-        let desired_recipients = match &resource.kind {
-            DesiredKind::Sensitive(contents) => Some(contents.backup_recipients.as_slice()),
-            _ => None,
+        let recipient = match &resource.kind {
+            DesiredKind::Sensitive(contents) => Some(contents.backup_recipient.as_str()),
+            _ => match (backup.prior, backup.recipient) {
+                (Some(prior), Some(current)) if prior != current => {
+                    backup.key.get(current)?;
+                    Some(current)
+                }
+                (prior, _) => prior,
+            },
         };
-        backup_recipients = match (prior_recipients, desired_recipients) {
-            (Some(prior), Some(desired)) => Some(
-                prior
-                    .iter()
-                    .filter(|key| desired.binary_search(key).is_ok())
-                    .cloned()
-                    .collect(),
-            ),
-            (recipients, None) | (None, recipients) => recipients.map(<[String]>::to_vec),
-        };
-        if let Some(recipients) = &backup_recipients
-            && let Err(error) = crate::secrets::workspace::encryptor(recipients)
-        {
-            let mut issue = Issue::at(
-                path,
-                "backup",
-                format!("cannot encrypt backup for the file's common age recipients: {error}"),
-            );
-            issue.sources = resource.sources.get("content").cloned().unwrap_or_default();
-            return Ok(Err(issue));
+        if let Some(recipient) = recipient {
+            if let Err(error) = crate::secrets::workspace::validate_recipient(recipient) {
+                let mut issue = Issue::at(
+                    path,
+                    "backup",
+                    format!("cannot encrypt backup using the workspace public key: {error}"),
+                );
+                issue.sources = resource.sources.get("content").cloned().unwrap_or_default();
+                return Ok(Err(issue));
+            }
+            backup_recipient = Some(recipient.to_owned());
         }
     }
     let backup_path = backup_required
@@ -795,7 +826,7 @@ fn compare(
         change,
         diff,
         backup_path,
-        backup_recipients,
+        backup_recipient,
     }))
 }
 
@@ -826,7 +857,7 @@ pub(crate) fn open_parent(path: &Path) -> io::Result<Option<fs::File>> {
     Ok(Some(directory))
 }
 
-fn descriptor_path(file: &fs::File) -> PathBuf {
+pub(crate) fn descriptor_path(file: &fs::File) -> PathBuf {
     PathBuf::from("/proc/self/fd").join(file.as_raw_fd().to_string())
 }
 

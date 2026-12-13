@@ -12,6 +12,7 @@ out=$(mktemp -d "$1/dev-feature.XXXXXXXX")
 echo "Evidence directory $out"
 
 remote() { timeout 35m ssh -T -o BatchMode=yes -o ConnectTimeout=5 -F "$config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 record() {
     local expected=$1 label=$2 actual=0
     shift 2
@@ -47,12 +48,9 @@ GUEST
 done
 diff <(head -1 "$out/a-version.stdout") <(head -1 "$out/b-version.stdout")
 
-on_a 'mkdir -p hosts/lab/keys/users keys/admins && dotm key init > hosts/lab/keys/users/runner.pub'
-remote b 'dotm key init' | on_a 'cat > keys/admins/target-b.pub'
+record 0 age-fixture seed_age_fixture "$workspace" a b
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 default_user "runner"
-age_key user: "runner"
-age_recipient "gh.token", user: "runner", admin: "target-b"
 RUBY
 on_a 'cp hosts/lab.rb withdrawn && cat >> hosts/lab.rb' <<'RUBY'
 use_feature "builtin/dev",
@@ -62,7 +60,7 @@ use_feature "builtin/dev",
         extra_config: { editor: "vim", pager: "cat" } }
 RUBY
 
-printf 'dev-fixture-new' | record 0 seed on_a 'dotm secret set --host lab --user runner gh.token'
+printf 'dev-fixture-new' | record 0 seed on_a 'dotm secret set gh.token'
 record 0 build on_a 'dotm build --host lab'
 digest=$(jq -er .sha256 "$out/build.stdout")
 bundle=$(jq -er .path "$out/build.stdout")
@@ -148,12 +146,12 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
     record 0 "$role-withdraw" remote "admin-$role" 'sudo -n dotm apply --bundle - --json' < "$out/$role.frame"
+    record 0 "$role-decrypt-backup" restore_age_fixture "$role" runner .config/gh/hosts.yml
     record 0 "$role-restore" remote "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
-[[ ! -e ~/.gitconfig && ! -e ~/.config/gh/hosts.yml && ! -e ~/.config/gh/config.yml ]]
+[[ ! -e ~/.gitconfig && ! -e ~/.config/gh/config.yml ]]
 [[ ! -e ~/.cargo/config.toml && ! -e ~/.config/dotm/rust-toolchains.json ]]
 mv ~/.gitconfig.bak ~/.gitconfig
-dotm decrypt ~/.config/gh/hosts.yml.bak -o ~/.config/gh/hosts.yml
 [[ $(git config --global user.name) == Previous ]]
 [[ $(gh auth token --hostname github.com) == dev-fixture-old ]]
 pacman -Q git github-cli rustup typescript cmake ninja just jq shellcheck shfmt uv

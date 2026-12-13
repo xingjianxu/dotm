@@ -8,9 +8,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use super::sensitive::TargetKey;
 use crate::build::{Declaration, SecretFormat};
 use crate::bundle::{BlobContent, BlobData, BlobFragment, VerifiedBundle};
-use crate::config::MachineSettings;
 
 use super::resolve::{
     AttributeError, Candidate, attributes, choose, invalid, prioritized, select, source,
@@ -291,7 +291,7 @@ pub(crate) fn linger_enabled(user: &TargetUser) -> io::Result<bool> {
         .try_exists()
 }
 
-pub(super) fn plan(bundle: &VerifiedBundle, machine: &MachineSettings, report: &mut Plan) {
+pub(super) fn plan(bundle: &VerifiedBundle, key: &TargetKey, report: &mut Plan) {
     let mut by_account = BTreeMap::<_, (Option<TargetUser>, Vec<&Declaration<BlobContent>>)>::new();
     for declaration in &bundle.manifest.declarations {
         if declaration.kind != "ensure_user" {
@@ -443,7 +443,7 @@ pub(super) fn plan(bundle: &VerifiedBundle, machine: &MachineSettings, report: &
                 || declaration.attributes.keys().any(|key| key != "linger")
         }) {
             account.has_managed_attributes = true;
-            plan_attributes(&mut account, &declarations, bundle, machine, report);
+            plan_attributes(&mut account, &declarations, bundle, key, report);
         }
         if let Some(uid) = account.desired_uid
             && let Some(other) = planned_uids.insert(uid, account.name.clone())
@@ -599,7 +599,7 @@ fn plan_attributes(
     account: &mut AccountPlan,
     declarations: &[&Declaration<BlobContent>],
     bundle: &VerifiedBundle,
-    machine: &MachineSettings,
+    key: &TargetKey,
     report: &mut Plan,
 ) {
     let name = account.name.clone();
@@ -859,7 +859,7 @@ fn plan_attributes(
         local,
         declarations,
         bundle,
-        machine,
+        key,
         sources.remove("locked"),
         report,
     );
@@ -1018,8 +1018,13 @@ fn password_candidate<'a>(
             continue;
         };
         if let BlobData::Sensitive { secret_parts } = &content.data
-            && matches!(secret_parts.as_slice(),
-                [BlobFragment::Secret { format: SecretFormat::Raw, item, .. }] if item.user.is_none())
+            && matches!(
+                secret_parts.as_slice(),
+                [BlobFragment::Secret {
+                    format: SecretFormat::Raw,
+                    ..
+                }]
+            )
         {
             candidates.push(Candidate {
                 declaration,
@@ -1066,7 +1071,7 @@ fn plan_password(
     local: Option<&LocalAccount>,
     declarations: &[&Declaration<BlobContent>],
     bundle: &VerifiedBundle,
-    machine: &MachineSettings,
+    key: &TargetKey,
     locked_sources: Option<Vec<Source>>,
     report: &mut Plan,
 ) {
@@ -1100,7 +1105,7 @@ fn plan_password(
             needs_change: false,
             sources,
         });
-        account.password_material = match sensitive::materialize(bundle, parts, machine) {
+        account.password_material = match sensitive::materialize(bundle, parts, key) {
             Ok(content) => match validate_hash(content.bytes()) {
                 Ok(hash) => Some(Zeroizing::new(hash.to_owned())),
                 Err(message) => {

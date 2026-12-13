@@ -13,6 +13,7 @@ printf 'Evidence directory %s\n' "$out"
 password_hash=
 invalid_hash=dotmu-fixture-invalid-crypt-hash
 remote() { timeout 180 ssh -T -o BatchMode=yes -o ConnectTimeout=5 -F "$config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 root_guest() { remote "admin-$1" "sudo -n $2"; }
 record() {
     local expected=$1 label=$2 actual=0 scan=0
@@ -102,7 +103,6 @@ write_manifest() {
     local label=$1 groups=$2 lock=${3-} shell=${4-$fish_shell}
     local password=${5-$valid_password} extra=${6-}
     record 0 "$label-manifest" on_a 'tee hosts/lab.rb' <<RUBY
-age_key
 packages "fish"
 use_module "system/users", users: {
   "dotmunew" => {
@@ -224,44 +224,19 @@ awk -F: '$1=="dotmuexist" {if ($2 !~ /^!*[*]?$/) exit 1; found=1} END {if (!foun
 GUEST
 done
 
-trap 'on_a "rm -f -- .users-test.age" || true' EXIT
-record 0 host-public-key on_a 'mkdir -p hosts/lab/keys &&
-    /usr/bin/dotm key init -i .users-test.age > hosts/lab/keys/host.pub &&
-    cat hosts/lab/keys/host.pub'
-install_identity() {
-    local code
-    code=$(cat <<'GUEST'
-set -euo pipefail
-umask 077
-key=/etc/dotm/age/keys.txt
-install -d -m 0755 /etc/dotm/age
-test ! -L "$key"
-if [[ -e $key ]]; then
-    test ! -e "$key.before-users-module" && test ! -L "$key.before-users-module"
-    cp -p -- "$key" "$key.before-users-module"
-fi
-install -m 0600 -- /dev/null "$key"
-cat > "$key"
-test -s "$key"
-GUEST
-    )
-    root_guest "$1" "bash -c $(printf '%q' "$code")"
-}
+record 0 age-fixture seed_age_fixture "$workspace" a b
 for role in a b; do
-    on_a 'cat .users-test.age' | record 0 "$role-install-age" install_identity "$role"
-    record 0 "$role-age-public" root_guest "$role" '/usr/bin/dotm key public --system'
-    cmp "$out/host-public-key.stdout" "$out/$role-age-public.stdout"
+    record 0 "$role-age-metadata" root_guest "$role" 'stat -c "%U:%G:%a" /etc/dotm/age/keys.txt'
+    grep -Fx 'root:root:600' "$out/$role-age-metadata.stdout"
 done
-on_a 'rm -f -- .users-test.age'
-trap - EXIT
 
 write_manifest initial "$groups_append"
 password_hash=$(on_a "printf '%s\n' 'users-e2e-only' | /usr/bin/openssl passwd -6 -stdin")
 [[ $password_hash == \$6\$* && $password_hash != *$'\n'* ]]
 printf '%s\n' "$password_hash" |
-    record 0 password-secret on_a '/usr/bin/dotm secret set --host lab --system dotmunew.passwd'
+    record 0 password-secret on_a '/usr/bin/dotm secret set dotmunew.passwd'
 printf '%s\n' "$invalid_hash" |
-    record 0 invalid-secret on_a '/usr/bin/dotm secret set --host lab --system dotmunew.invalid'
+    record 0 invalid-secret on_a '/usr/bin/dotm secret set dotmunew.invalid'
 build_stage initial
 initial_digest=$digest
 archive=$(jq -er '.path' "$out/initial-build.stdout")

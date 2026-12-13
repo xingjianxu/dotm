@@ -70,11 +70,10 @@ vim
 
 ### 为 GitHub CLI 配置登录
 
-在 `hosts/workstation.rb` 声明目标用户的 age 公钥和条目名。已有 `dev` 调用时，把下面的 `gh:` 选项合入该调用。
+在 `hosts/workstation.rb` 为目标用户引用工作区敏感项。已有 `dev` 调用时，把下面的 `gh:` 选项合入该调用。
 
 ```ruby
 default_user "alice"
-age_key user: "alice"
 
 use_feature "builtin/dev",
   gh: {
@@ -85,7 +84,7 @@ use_feature "builtin/dev",
   }
 ```
 
-准备好[用户密钥](../../secrets.md)后，运行 `dotm secret edit --host workstation --user alice gh.token` 录入令牌。Git 的 HTTPS 凭据由 [`git:` 选项](../modules/dev/git.md#参数参考)单独管理。
+准备好[工作区密钥](../../secrets.md)后，运行 `dotm secret edit gh.token` 录入令牌。Git 的 HTTPS 凭据由 [`git:` 选项](../modules/dev/git.md#参数参考)单独管理。
 
 ### 精简附加工具并保留已有 Cargo 设置
 

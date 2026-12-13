@@ -1,17 +1,54 @@
-use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use age::secrecy::ExposeSecret;
+
+#[allow(dead_code)]
+#[path = "support/age_fixture.rs"]
+mod age_fixture;
+#[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+
+use age_fixture::native_identity;
+use terminal::{PASSPHRASE, run};
+
 fn dotm(directory: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    let state = directory.parent().unwrap();
     command
         .current_dir(directory)
-        .env("XDG_CONFIG_HOME", directory.join("config"))
+        .env("HOME", state)
+        .env("XDG_CONFIG_HOME", state.join("config"))
+        .env("XDG_CACHE_HOME", state.join("cache"))
+        .env("XDG_DATA_HOME", state.join("data"))
         .env_remove("VISUAL")
         .env_remove("EDITOR");
     command
+}
+
+fn workspace(root: &Path) {
+    fs::create_dir(root.join("hosts")).unwrap();
+    fs::write(root.join("hosts/lab.rb"), "# test host\n").unwrap();
+}
+
+fn private_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(contents.as_bytes())
+}
+
+fn interactive(root: &Path, args: &[&str], answers: &[&str]) -> Output {
+    let mut command = dotm(root);
+    command.args(args);
+    run(command, answers)
 }
 
 fn successful(output: Output) -> Vec<u8> {
@@ -20,122 +57,187 @@ fn successful(output: Output) -> Vec<u8> {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.stderr.is_empty());
     output.stdout
 }
 
+fn rejected(output: Output) {
+    assert!(!output.status.success(), "{output:?}");
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(
+            !stream
+                .windows(PASSPHRASE.len())
+                .any(|window| window == PASSPHRASE.as_bytes())
+        );
+        assert!(
+            !stream
+                .windows(b"AGE-SECRET-KEY-".len())
+                .any(|window| window == b"AGE-SECRET-KEY-")
+        );
+    }
+}
+
 #[test]
-fn key_init_uses_xdg_and_preserves_existing_identity() {
+fn livecd_k1_contract_key_init_uses_xdg_and_preserves_existing_identity() {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let identity = root.join("config/dotm/age/keys.txt");
-    let public = successful(dotm(root).args(["key", "init"]).output().unwrap());
+    let worktree = directory.path().join("repo");
+    fs::create_dir(&worktree).unwrap();
+    let root = worktree.as_path();
+    workspace(root);
+    let identity = directory.path().join("data/dotm/identity.age");
+    let mut noninteractive = dotm(root);
+    noninteractive.args(["key", "init"]);
+    // A caller running cargo from a terminal must not supply the test passphrase.
+    unsafe {
+        noninteractive.pre_exec(|| {
+            nix::unistd::setsid()?;
+            Ok(())
+        });
+    }
+    assert!(!noninteractive.output().unwrap().status.success());
+    assert!(!identity.exists());
+    assert!(!root.join("keys/dotm.pub").exists());
+    successful(interactive(
+        root,
+        &["key", "init"],
+        &[PASSPHRASE, PASSPHRASE],
+    ));
+    let public = fs::read(root.join("keys/dotm.pub")).unwrap();
     assert!(public.starts_with(b"age1"));
     assert_eq!(public.iter().filter(|&&byte| byte == b'\n').count(), 1);
     let before = fs::read(&identity).unwrap();
     let metadata = fs::metadata(&identity).unwrap();
     assert_eq!(metadata.mode() & 0o777, 0o600);
+    assert!(
+        age::Decryptor::new_buffered(before.as_slice())
+            .unwrap()
+            .is_scrypt()
+    );
     assert_eq!(
         successful(dotm(root).args(["key", "public"]).output().unwrap()),
         public
     );
-    assert_eq!(
-        dotm(root)
-            .args(["key", "init"])
-            .output()
-            .unwrap()
-            .status
-            .code(),
-        Some(1)
-    );
+    rejected(dotm(root).args(["key", "init"]).output().unwrap());
     assert_eq!(fs::read(&identity).unwrap(), before);
     assert_eq!(fs::metadata(&identity).unwrap().ino(), metadata.ino());
-    assert_eq!(
-        dotm(root)
-            .args(["key", "public", "--system", "-i", "keys.txt"])
-            .output()
-            .unwrap()
-            .status
-            .code(),
-        Some(2)
-    );
+    assert_eq!(fs::read(root.join("keys/dotm.pub")).unwrap(), public);
 }
 
 #[test]
-fn key_edit_rejects_invalid_key_and_preserves_concurrent_replacement() {
+fn encrypted_export_requires_correct_password_and_cannot_overwrite() {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let identity = root.join("keys.txt");
-    successful(
-        dotm(root)
-            .args(["key", "init", "-i", "keys.txt"])
-            .output()
-            .unwrap(),
-    );
-    let editor = root.join("test editor.sh");
-    fs::write(
-        &editor,
-        r#"set -eu
-test "$(stat -c %a "$2")" = 600
-test "$(stat -c %a "$(dirname "$2")")" = 700
-case "$1" in
-  good) printf '# accepted\n' >>"$2"; cp "$2" "$2.bak" ;;
-  invalid) printf 'REDACTED-FIXTURE-MARKER\n' >>"$2"; cat "$2"; exit 0 ;;
-  concurrent) cp keys.txt other; printf '# concurrent\n' >>other; mv other keys.txt; printf '# stale\n' >>"$2" ;;
-  failure) printf '# discarded\n' >>"$2"; exit 11 ;;
-esac
-"#,
-    )
-    .unwrap();
-    let edit = |action| {
-        dotm(root)
-            .env("VISUAL", format!("sh '{}' {action}", editor.display()))
-            .env("EDITOR", "/nonexistent")
-            .args(["key", "edit", "--identity", "keys.txt"])
-            .output()
+    let worktree = directory.path().join("repo");
+    fs::create_dir(&worktree).unwrap();
+    let root = worktree.as_path();
+    workspace(root);
+    successful(interactive(
+        root,
+        &["key", "init"],
+        &[PASSPHRASE, PASSPHRASE],
+    ));
+    let identity = directory.path().join("data/dotm/identity.age");
+    let saved = fs::read(&identity).unwrap();
+    rejected(interactive(
+        root,
+        &["key", "export", "../export.age"],
+        &["incorrect-passphrase"],
+    ));
+    assert!(!directory.path().join("export.age").exists());
+    successful(interactive(
+        root,
+        &["key", "export", "../export.age"],
+        &[PASSPHRASE],
+    ));
+    let export = directory.path().join("export.age");
+    let before = fs::read(&export).unwrap();
+    assert!(
+        age::Decryptor::new_buffered(before.as_slice())
             .unwrap()
-    };
-    let original = fs::metadata(&identity).unwrap();
-    assert!(successful(edit("good")).is_empty());
-    let saved = fs::metadata(&identity).unwrap();
-    assert_ne!(saved.ino(), original.ino());
-    assert_eq!(saved.uid(), original.uid());
-    assert_eq!(saved.gid(), original.gid());
-    assert_eq!(saved.permissions().mode() & 0o777, 0o600);
+            .is_scrypt()
+    );
+    assert_eq!(fs::metadata(&export).unwrap().mode() & 0o777, 0o600);
+    rejected(interactive(
+        root,
+        &["key", "export", "../export.age"],
+        &[PASSPHRASE],
+    ));
+    assert_eq!(fs::read(&export).unwrap(), before);
+    assert_eq!(fs::read(&identity).unwrap(), saved);
 
-    let before = fs::read(&identity).unwrap();
-    for action in ["invalid", "failure", "concurrent"] {
-        let output = edit(action);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("REDACTED-FIXTURE-MARKER"));
-        if action != "concurrent" {
-            assert_eq!(fs::metadata(&identity).unwrap().ino(), saved.ino());
-            assert_eq!(fs::read(&identity).unwrap(), before);
-        }
+    fs::remove_file(&identity).unwrap();
+    rejected(interactive(
+        root,
+        &["key", "import", "../export.age"],
+        &["incorrect-passphrase"],
+    ));
+    assert!(!identity.exists());
+    successful(interactive(
+        root,
+        &["key", "import", "../export.age"],
+        &[PASSPHRASE],
+    ));
+    assert_eq!(fs::metadata(identity).unwrap().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn livecd_k1_contract_rejects_multiple_identities_and_wrong_public_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let worktree = directory.path().join("repo");
+    fs::create_dir(&worktree).unwrap();
+    let root = worktree.as_path();
+    workspace(root);
+    let other = native_identity(&root.join("other.txt"));
+    let expected = native_identity(&root.join("expected.txt"));
+    fs::create_dir(root.join("keys")).unwrap();
+    fs::write(root.join("keys/dotm.pub"), format!("{expected}\n")).unwrap();
+    let mut multiple = fs::read_to_string(root.join("other.txt")).unwrap();
+    multiple.push('\n');
+    multiple.push_str(&fs::read_to_string(root.join("expected.txt")).unwrap());
+    private_file(&root.join("multiple.txt"), &multiple).unwrap();
+    let identity = directory.path().join("data/dotm/identity.age");
+    for path in ["other.txt", "multiple.txt"] {
+        rejected(dotm(root).args(["key", "import", path]).output().unwrap());
+        assert!(!identity.exists());
+        assert_eq!(
+            fs::read_to_string(root.join("keys/dotm.pub"))
+                .unwrap()
+                .trim(),
+            expected
+        );
     }
-    let mut concurrent = before;
-    concurrent.extend_from_slice(b"# concurrent\n");
-    assert_eq!(fs::read(&identity).unwrap(), concurrent);
+    assert_ne!(other, expected);
+    successful(interactive(
+        root,
+        &["key", "import", "expected.txt"],
+        &[PASSPHRASE, PASSPHRASE],
+    ));
+    assert!(identity.is_file());
+}
+
+#[test]
+fn key_init_defaults_to_the_home_data_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let worktree = directory.path().join("repo");
+    fs::create_dir(&worktree).unwrap();
+    let root = worktree.as_path();
+    workspace(root);
+    let mut command = dotm(root);
+    command.env_remove("XDG_DATA_HOME").args(["key", "init"]);
+    successful(run(command, &[PASSPHRASE, PASSPHRASE]));
     assert_eq!(
-        fs::read_dir(root)
+        fs::metadata(directory.path().join(".local/share/dotm/identity.age"))
             .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect::<std::collections::BTreeSet<_>>(),
-        ["keys.txt", "test editor.sh"].map(OsString::from).into()
+            .mode()
+            & 0o777,
+        0o600
     );
+    assert!(!directory.path().join(".config/dotm/age/keys.txt").exists());
 }
 
 #[test]
 fn decrypt_rejects_non_age_input_without_creating_output() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    successful(
-        dotm(root)
-            .args(["key", "init", "-i", "keys.txt"])
-            .output()
-            .unwrap(),
-    );
+    native_identity(&root.join("keys.txt"));
     fs::write(root.join("plain.bak"), b"not an age file\n".repeat(4)).unwrap();
     let output = dotm(root)
         .args(["decrypt", "plain.bak", "-i", "keys.txt", "-o", "restored"])
@@ -148,25 +250,12 @@ fn decrypt_rejects_non_age_input_without_creating_output() {
 
 #[test]
 fn decrypt_preserves_binary_data_and_never_publishes_truncated_output() {
-    use std::io::Write;
-
-    use age::secrecy::ExposeSecret;
-
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let identity = age::pq::Identity::generate();
     let key = identity.to_string();
-    fs::write(root.join("keys.txt"), key.expose_secret()).unwrap();
+    private_file(&root.join("keys.txt"), key.expose_secret()).unwrap();
     let recipient = identity.to_public();
-    assert_eq!(
-        successful(
-            dotm(root)
-                .args(["key", "public", "-i", "keys.txt"])
-                .output()
-                .unwrap()
-        ),
-        format!("{recipient}\n").as_bytes()
-    );
 
     let plaintext = b"\0\xff\nplaintext fixture\n".repeat(5000);
     let mut ciphertext = Vec::new();
@@ -198,60 +287,4 @@ fn decrypt_preserves_binary_data_and_never_publishes_truncated_output() {
     }
     assert!(!root.join("partial").exists());
     assert!(fs::read(&restored).unwrap() == plaintext);
-}
-
-#[test]
-fn configured_user_identity_replaces_xdg_default_and_explicit_path_wins() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let generate = |args: &[&str]| {
-        let mut command = dotm(root);
-        successful(command.args(["key", "init"]).args(args).output().unwrap())
-    };
-    let old_public = generate(&[]);
-    let path = root.join("personal identity");
-    let config = dotm(root)
-        .args(["config", "set", "age_identity"])
-        .arg(&path)
-        .output()
-        .unwrap();
-    successful(config);
-    let public = generate(&[]);
-    assert_ne!(public, old_public);
-    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
-    for (arguments, expected) in [
-        (&[][..], &public),
-        (&["-i", "config/dotm/age/keys.txt"][..], &old_public),
-    ] {
-        assert_eq!(
-            successful(
-                dotm(root)
-                    .args(["key", "public"])
-                    .args(arguments)
-                    .output()
-                    .unwrap()
-            ),
-            *expected
-        );
-    }
-
-    fs::remove_file(path).unwrap();
-    assert!(
-        !dotm(root)
-            .args(["key", "public"])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    successful(
-        dotm(root)
-            .args(["config", "unset", "age_identity"])
-            .output()
-            .unwrap(),
-    );
-    assert_eq!(
-        successful(dotm(root).args(["key", "public"]).output().unwrap()),
-        old_public
-    );
 }

@@ -27,7 +27,6 @@ use_module "network/networkmanager", connections: {
 ~~~
 
 ~~~ruby [个人 Wi-Fi]
-age_key
 use_module "network/networkmanager", connections: {
   home_wifi: {
     type: :wifi, interface: "wlan0",
@@ -85,7 +84,7 @@ use_module "network/networkmanager", connections: {
 
 ### 录入 Wi-Fi 密钥 {#wifi-secret}
 
-先为目标主机准备 age 密钥和公钥声明。运行 `dotm secret edit --host lab --system wifi.home`，在编辑器中录入口令并保存。如需核对部署结果，在目标机使用 `nmcli connection show home_wifi` 查看配置，或用 `nmcli connection show --active` 确认接入状态。[敏感配置与密钥初始化](../../../secrets.md)
+先初始化工作区 age 密钥。运行 `dotm secret edit wifi.home`，在编辑器中录入口令并保存。如需核对部署结果，在目标机使用 `nmcli connection show home_wifi` 查看配置，或用 `nmcli connection show --active` 确认接入状态。[敏感配置与密钥初始化](../../../secrets.md)
 
 ### 多个 feature 提供连接
 

@@ -14,7 +14,7 @@ mod plan_cli;
 mod ports_cli;
 mod secret_cli;
 
-const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm ports [--host <name> ...] [--json]\n       dotm ports get <name> [--host <name>] [--json]\n       dotm disk <generate|prepare-packages> [options]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--exclude <pattern> ...] [--sudo]\n       dotm key <init|edit|public> [--system | -i <identity>]\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm env exec -- <program> [arguments...]\n       dotm secret <set|edit|rekey> --host <name> (--system | --user <account>) <name>";
+const USAGE: &str = "Usage: dotm build [--host <name> ...]\n       dotm ports [--host <name> ...] [--json]\n       dotm ports get <name> [--host <name>] [--json]\n       dotm disk <generate|prepare-packages> [options]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm apply [--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--exclude <pattern> ...] [--sudo]\n       dotm key <init|public|rotate>\n       dotm key <import|export> <path>\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm env exec -- <program> [arguments...]\n       dotm secret set <name> [--from-file <path>]\n       dotm secret <edit|remove> <name>\n       dotm secret list";
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
@@ -208,29 +208,6 @@ fn show_config(paths: &ConfigPaths, state: &StatePaths) -> Result<(), config::Er
         match settings.machine.aur_user {
             Some(user) => writeln!(stdout, "aur_user = {user:?} ({})", paths.machine.display())?,
             None => writeln!(stdout, "aur_user = (unset)")?,
-        }
-        match &settings.user.age_identity {
-            Some(path) => writeln!(stdout, "age_identity = {path:?} ({})", paths.user.display())?,
-            None => writeln!(stdout, "age_identity = (unset)")?,
-        }
-        match &settings.machine.host_age_identity {
-            Some(path) => writeln!(
-                stdout,
-                "host_age_identity = {path:?} ({})",
-                paths.machine.display()
-            )?,
-            None => writeln!(
-                stdout,
-                "host_age_identity = {:?} (default)",
-                dotm::secrets::SYSTEM_IDENTITY
-            )?,
-        }
-        for (account, path) in &settings.machine.user_age_identities {
-            writeln!(
-                stdout,
-                "user_age_identities.{account} = {path:?} ({})",
-                paths.machine.display()
-            )?;
         }
         match workspace {
             Some(workspace) if workspace.source == WorkspaceSource::CurrentDirectory => {

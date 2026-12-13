@@ -22,7 +22,6 @@
 
 ```ruby [服务端（hosts/edge.rb）]
 default_user "ops"
-age_key
 
 use_module "network/xray",
            role: :server,
@@ -40,13 +39,11 @@ use_module "network/xray",
 
 # hosts/desktop.rb
 default_user "ops"
-age_key
 use_feature "xray-client"
 ```
 
 ```ruby [网关 TPROXY 客户端（hosts/ros.rb）]
 default_user "ops"
-age_key
 
 use_feature "xray-client"
 use_module "network/xray",
@@ -123,23 +120,14 @@ LoadCredential=config.json:/etc/xray/config.json
 
 ## 常见场景与协作
 
-### 1. 录入主机 age 密钥与敏感项 {#xray-age}
+### 1. 录入工作区敏感项 {#xray-age}
 
-先在每台使用敏感项的目标机上初始化主机 age 密钥，将输出的公钥放入配置仓库的 `hosts/<host>/keys/host.pub`，并在对应主机入口保留 `age_key`（私钥留在目标机）：
-
-```bash
-sudo dotm key init --system
-```
-
-准备好 Xray 生成的 UUID 与一对 Reality 密钥（存放于配置仓库之外的本机文件中），将同一个 UUID 分别加密给各主机，服务端录入私钥，客户端录入配对公钥：
+[初始化工作区 age 密钥](../../../secrets.md)后，在管理机录入 Xray UUID 及一对 Reality 密钥。各主机按名称引用同一条 UUID。服务端引用 Reality 私钥，客户端引用配对公钥。
 
 ```bash
-dotm secret set --host edge --system xray.uuid --from-file /path/to/uuid.txt
-dotm secret set --host edge --system xray.private_key --from-file /path/to/reality-private.txt
-dotm secret set --host desktop --system xray.uuid --from-file /path/to/uuid.txt
-dotm secret set --host desktop --system xray.public_key --from-file /path/to/reality-public.txt
-dotm secret set --host ros --system xray.uuid --from-file /path/to/uuid.txt
-dotm secret set --host ros --system xray.public_key --from-file /path/to/reality-public.txt
+dotm secret set xray.uuid --from-file /path/to/uuid.txt
+dotm secret set xray.private_key --from-file /path/to/reality-private.txt
+dotm secret set xray.public_key --from-file /path/to/reality-public.txt
 ```
 
 随后可从管理机批量预览与部署：
@@ -158,7 +146,6 @@ dotm apply --host edge --host desktop --host ros --sudo
 ```ruby
 # hosts/ros.rb
 default_user "ops"
-age_key
 
 use_feature "xray-client"
 use_module "network/xray",
@@ -171,7 +158,7 @@ use_module "network/xray",
 ## 安全边界、迁移与撤回
 
 > [!WARNING]
-> HTTP 与 SOCKS 入站不设认证：当 `listen:` 指向局域网地址（如网关 `10.0.0.1`）时，请务必配合系统防火墙限制可访问来源。此外，首次覆盖已有 `/etc/xray/config.json` 且新配置含敏感项时，需确保所有敏感片段存在共同的接收方公钥，否则预检将阻止覆盖。
+> HTTP 与 SOCKS 入站不设认证：当 `listen:` 指向局域网地址（如网关 `10.0.0.1`）时，请务必配合系统防火墙限制可访问来源。首次覆盖已有 `/etc/xray/config.json` 时，核对应用结果中的原位备份路径。
 
 ### 备份、撤回与恢复
 

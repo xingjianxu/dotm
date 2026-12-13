@@ -45,7 +45,7 @@ validate.keyed_entries(params[:users], "users", case_insensitive: false).sort.ea
 
   unless entry[:password_hash_secret].nil?
     secret_name = validate.secret_name(entry[:password_hash_secret], "#{label} password_hash_secret")
-    options[:password_hash] = secret(secret_name, scope: :system)
+    options[:password_hash] = secret(secret_name)
   end
   account(name, **options)
   if entry.key?(:shell) && shell != :nologin

@@ -413,7 +413,6 @@ use_module "network/networkmanager", connections: {
             FileFragment::Secret { item, format, .. } => {
                 assert_eq!(serde_json::to_value(format).unwrap(), "nm_psk");
                 assert_eq!(item.name, "wifi.home");
-                assert_eq!(item.user, None);
                 rendered.extend_from_slice(b"TEST_VALUE");
                 secrets += 1;
             }

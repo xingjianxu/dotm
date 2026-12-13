@@ -7,3 +7,7 @@ pub mod secrets;
 pub mod state;
 pub mod target;
 pub mod transport;
+
+#[cfg(test)]
+#[path = "../tests/support/target_sensitive.rs"]
+mod target_sensitive_tests;

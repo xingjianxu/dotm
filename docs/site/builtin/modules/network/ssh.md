@@ -76,11 +76,10 @@ Host *
 
 ### 1. 用 `age` 加密分发默认私钥
 
-先在主机入口声明目标用户的 age 公钥，再用 `dotm secret set` 录入私钥，随后在 `ssh` 中通过 `identity_secret:` 引用：
+先准备工作区 age 密钥，再用 `dotm secret set` 录入 SSH 私钥。随后在 `ssh` 中通过 `identity_secret:` 引用。
 
 ```ruby
 # hosts/laptop.rb
-age_key user: "alice"
 default_user "alice"
 
 use_module "network/ssh",
@@ -94,7 +93,7 @@ use_module "network/ssh",
 录入私钥并预览、应用：
 
 ```bash
-dotm secret set --host laptop --user alice ssh-deploy < ~/.ssh/id_deploy
+dotm secret set ssh-deploy < ~/.ssh/id_deploy
 dotm plan --host laptop
 dotm apply --host laptop
 ```

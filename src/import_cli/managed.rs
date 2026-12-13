@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs::{self, File, Permissions};
+use std::fs::{self, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -154,12 +154,7 @@ impl Managed {
             }
             Resource::Secret { item, mode } => {
                 let name = ruby_string(&item.name);
-                let scope = if item.user.is_none() {
-                    ", scope: :system"
-                } else {
-                    ""
-                };
-                format!("file({path}, content: secret({name}{scope}), mode: 0o{mode:o})")
+                format!("file({path}, content: secret({name}), mode: 0o{mode:o})")
             }
             Resource::Tree {
                 source,
@@ -676,11 +671,6 @@ pub(super) fn validate_copies(
         }
     }
     Ok(())
-}
-
-pub(super) fn lock(root: &Path) -> io::Result<nix::fcntl::Flock<File>> {
-    use nix::fcntl::{Flock, FlockArg};
-    Flock::lock(File::open(root)?, FlockArg::LockExclusive).map_err(|(_, error)| at(root, error))
 }
 
 #[cfg(test)]

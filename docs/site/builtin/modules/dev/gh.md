@@ -1,6 +1,6 @@
 # `dev/gh` {#builtin-dev-gh}
 
-安装 GitHub CLI，并把目标用户的 age 令牌部署到 `gh` 的原生登录文件。
+安装 GitHub CLI，并把 age 令牌部署到目标用户的 `gh` 原生登录文件。
 
 <BuiltinMeta
   kind="Module"
@@ -22,7 +22,6 @@
 
 ```ruby [hosts/workstation.rb]
 default_user "alice"
-age_key user: "alice"
 
 use_module "dev/gh", credentials: {
   "github.com" => { username: "alice", token_secret: "gh.token" }
@@ -66,7 +65,7 @@ use_module "dev/gh", credentials: {
 
 ### 录入与轮换令牌
 
-配置目标用户的 age 公钥后，在管理机运行 `dotm secret edit --host workstation --user alice gh.token`，录入令牌并保存。轮换时用同一命令更新条目，再运行 `dotm apply --host workstation`。 [age 密钥与录入流程](../../../secrets.md)
+初始化工作区 age 密钥后，在管理机运行 `dotm secret edit gh.token`，录入令牌并保存。轮换时用同一命令更新条目，再运行 `dotm apply --host workstation`。 [age 密钥与录入流程](../../../secrets.md)
 
 ### 在一台机器配置多个站点
 

@@ -38,7 +38,7 @@ fn file<'a>(evaluation: &'a Evaluation, user: &str, path: &str) -> &'a Declarati
     file
 }
 
-fn rendered(file: &Declaration, user: &str) -> String {
+fn rendered(file: &Declaration) -> String {
     match &file.content.as_ref().unwrap().data {
         FileData::Plain { bytes } => std::str::from_utf8(bytes).unwrap().to_owned(),
         FileData::Sensitive { fragments } => {
@@ -49,7 +49,6 @@ fn rendered(file: &Declaration, user: &str) -> String {
                         output.push_str(std::str::from_utf8(bytes).unwrap());
                     }
                     FileFragment::Secret { item, format, .. } => {
-                        assert_eq!(item.user.as_deref(), Some(user));
                         assert_eq!(*format, SecretFormat::JsonString);
                         output.push_str(
                             &json!({"alice.cloud": "cloud", "alice.server": "server",
@@ -152,7 +151,7 @@ end
                 .iter()
                 .any(|decl| decl.kind == "packages")
         );
-        let alice = rendered(file(&evaluation, "alice", HOSTS), "alice");
+        let alice = rendered(file(&evaluation, "alice", HOSTS));
         assert_eq!(
             yaml_object(&alice),
             json!({
@@ -165,13 +164,13 @@ end
         if let Some(prior) = previous.replace(alice.clone()) {
             assert_eq!(alice, prior);
         }
-        let bob = rendered(file(&evaluation, "bob", HOSTS), "bob");
+        let bob = rendered(file(&evaluation, "bob", HOSTS));
         assert_eq!(
             yaml_object(&bob),
             json!({"github.com": {"user": "bob", "oauth_token": "bob",
                 "users": {"bob": {"oauth_token": "bob"}}}})
         );
-        let config = rendered(file(&evaluation, "alice", CONFIG), "alice");
+        let config = rendered(file(&evaluation, "alice", CONFIG));
         assert_eq!(
             yaml_object(&config),
             json!({"version": "1", "editor": "nvim -f"})

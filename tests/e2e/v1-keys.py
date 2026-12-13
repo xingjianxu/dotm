@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Run offline authorization checks on Arch A and standalone key checks on Arch B."""
+"""Verify offline workspace key management and target-only backup recovery."""
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,15 +15,12 @@ import tempfile
 
 
 DOTM = "/usr/bin/dotm"
-HOST_VALUE = b"dotm-v1-fixture-host\x00\xff\n"
-USER_VALUE = b"dotm-v1-fixture-user\x00\xfe\n"
-EDITED = USER_VALUE + b"edited\n"
-XDG_VALUE = b"dotm-v1-fixture-xdg\x00\xfd\n" * 4096
-ORIGINAL = b"dotm-v1-fixture-original\x00\xfc\n"
-MARKER = b"dotm-v1-fixture-"
-IDENTITY = Path("dotm/age/keys.txt")
-HOST_ITEM = ("--host", "lab", "--system", "token")
-USER_ITEM = ("--host", "lab", "--user", "alice", "token")
+SHARED = b"dotm-k1-fixture-shared\x00\xff\n"
+EDITED = SHARED + b"edited\n"
+LARGE = b"dotm-k1-fixture-large\x00\xfd\n" * 4096
+ORIGINAL = b"dotm-k1-fixture-original\x00\xfc\n"
+MARKER = b"dotm-k1-fixture-"
+TARGET_KEY = Path("/etc/dotm/age/keys.txt")
 
 
 def require(condition, message):
@@ -43,7 +41,7 @@ def trace(**fields):
 
 
 def output_safe(data):
-    return MARKER not in data and b"AGE-SECRET-KEY-" not in data
+    return all(value not in data for value in (MARKER, b"AGE-SECRET-KEY-", b"dotm-lab-passphrase-fixture"))
 
 
 def check(*command, expected=0, data=None, env=None, diagnostics=(), plaintext=None):
@@ -69,159 +67,164 @@ def put(path, content):
     path.write_bytes(content)
 
 
-def user_env(root, *, xdg=True, **extra):
-    env = dict(os.environ, HOME=str(root / "fake-home"), XDG_CACHE_HOME=str(root / "cache"))
-    env.pop("XDG_CONFIG_HOME", None)
-    if xdg:
-        env["XDG_CONFIG_HOME"] = str(root / "config")
-    return dict(env, **extra)
-
-
-def authorizations(root, target, nss_public, xdg_public, outside_net):
-    root.mkdir(mode=0o700)
+def offline(root, target, outside_net):
+    spec = importlib.util.spec_from_file_location("age_pty", Path(__file__).with_name("age-pty.py"))
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
     workspace = root / "workspace"
-    workspace.mkdir()
+    workspace.mkdir(mode=0o700)
     os.chdir(workspace)
-    env = user_env(root)
+    env = dict(os.environ, HOME=str(root / "home"), XDG_CACHE_HOME=str(root / "cache"),
+               XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"))
     interfaces = [link["ifname"] for link in json.loads(check("ip", "-j", "link", "show"))]
-    inside_net = os.readlink("/proc/self/ns/net")
-    require(inside_net != outside_net, "network namespace did not change")
-    require(interfaces == ["lo"], "offline build has a network interface other than lo")
-    require(check("ip", "route", "show") == b"", "offline build has a network route")
-    trace(network_namespace=inside_net, outside_namespace=outside_net, interfaces=interfaces)
+    network = os.readlink("/proc/self/ns/net")
+    require(network != outside_net and interfaces == ["lo"], "expected isolated loopback")
+    require(check("ip", "route", "show") == b"", "offline workspace has an IP route")
+    trace(network_namespace=network, outside_namespace=outside_net, interfaces=interfaces)
 
     def cli(*arguments, **options):
         return check(DOTM, *arguments, env=options.pop("env", env), **options)
 
-    def identity(filename, public_path):
-        public = cli("key", "init", "-i", root / filename)
-        put(public_path, public)
-        return public.decode().strip()
+    def interactive(*command, prompts=1, expected=0, answers=None, environment=env):
+        replies = [driver.PASSPHRASE] * prompts if answers is None else answers
+        code, transcript = driver.run(list(map(str, command)), replies, env=environment)
+        trace(command=[str(arg) for arg in command], expected=expected, actual=code)
+        require(output_safe(transcript), "secret in terminal transcript")
+        require(code == expected, f"unexpected terminal status: {transcript!r}")
+        return transcript
 
-    entry = Path("hosts/lab.rb")
+    host = Path("hosts/lab.rb")
     erb = Path("hosts/lab/client.erb")
-    host_public = Path("hosts/lab/keys/host.pub")
-    user_public = Path("hosts/lab/keys/users/alice.pub")
-    base = Path("hosts/lab/secrets")
-    host_ciphertext = base / "host/token.age"
-    user_ciphertext = base / "users/alice/token.age"
-    metadata = base / "metadata.json"
-    old = identity("old.key", host_public)
-    ops = identity("ops.key", "keys/admins/ops.pub")
-    audit = identity("audit.key", "keys/admins/audit.pub")
-    identity("spare.key", "keys/admins/spare.pub")
-    put(user_public, (nss_public + "\n").encode())
-    put("keys/admins/alternate.pub", (ops + "\n").encode())
-    grants = sorted(((ops, "ops"), (audit, "audit")), reverse=True)
-    auth = b'age_key\nage_key user: "alice"\n' + b"".join(
-        f'age_recipient "token", user: "alice", admin: "{name}"\n'.encode()
-        for name in (grants[0][1], grants[1][1], "alternate")
-    )
-    declarations = b'''file "/var/tmp/dotm-v1-offline", content: secret("token")
-for_user "alice" do
-  file "~/.dotm-v1-offline", content: template("client.erb")
-  file "~/.dotm-v1-shared", content: secret("token", scope: :system)
+    put(host, f"""for_user "alice" do
+  file {json.dumps(target)}, content: secret("token"), mode: 0o600
+  file "~/.{root.name}-rendered", content: template("client.erb"), mode: 0o600
 end
-'''
-    put(entry, auth + declarations)
+""".encode())
+    put("hosts/desktop.rb", b'file "/var/tmp/dotm-workspace-fixture", content: secret("token")\n')
     put(erb, b"user=<%= target_user %>;token=<%= secret('token') %>\n")
+    interactive(DOTM, "key", "init", prompts=2)
+    identity = root / "data/dotm/identity.age"
+    public_path = Path("keys/dotm.pub")
+    public = cli("key", "public")
+    require(public_path.read_bytes() == public and mode(identity) == 0o600, "wrong workspace key")
+    saved_identity = identity.read_bytes()
+    cli("key", "init", expected=1)
+    require(identity.read_bytes() == saved_identity, "repeated init changed the identity")
 
-    def pair(ciphertext):
-        return ciphertext.read_bytes(), metadata.read_bytes()
+    exported = root / "old.age"
+    interactive(DOTM, "key", "export", exported)
+    require(mode(exported) == 0o600 and exported.read_bytes() == saved_identity, "wrong encrypted export")
+    old_key = root / "old.txt"
+    interactive("age", "-d", "-o", old_key, exported)
+    old_key.chmod(0o600)
+    require(check("age-keygen", "-y", old_key) == public, "exported recipient differs")
+    wrong = root / "wrong.txt"
+    check("age-keygen", "-o", wrong)
+    multiple = root / "multiple.txt"
+    put(multiple, old_key.read_bytes() + b"\n" + wrong.read_bytes())
+    empty_store = dict(env, XDG_DATA_HOME=str(root / "inactive"))
+    cli("key", "import", wrong, expected=1, env=empty_store,
+        diagnostics=(b"does not match keys/dotm.pub",))
+    cli("key", "import", multiple, expected=1, env=empty_store,
+        diagnostics=(b"exactly one native age private key",))
+    require(not (root / "inactive/dotm/identity.age").exists(), "failed import published an identity")
+    interactive(DOTM, "key", "import", exported, environment=empty_store)
+    require(mode(root / "inactive/dotm/identity.age") == 0o600, "wrong imported identity mode")
 
-    def verify_record(ciphertext, recipients):
-        record = json.loads(metadata.read_bytes())[str(ciphertext.relative_to(base))]
-        expected = {"recipients": sorted(set(recipients)),
-                    "ciphertext_sha256": digest(ciphertext.read_bytes())}
-        require(record == expected, f"wrong recipient metadata for {ciphertext}")
-        trace(ciphertext=str(ciphertext), **record)
-
-    cli("secret", "set", *HOST_ITEM, data=HOST_VALUE)
-    cli("build", "--host", "lab", expected=2,
-        diagnostics=(b"referenced ciphertext is missing", b"hosts/lab/secrets/users/alice/token.age",
-                     b"hosts/lab/client.erb:1"))
-    require(not user_ciphertext.exists(), "user ciphertext appeared after failed build")
-    put(root / "input", USER_VALUE)
-    cli("secret", "set", *USER_ITEM, "--from-file", root / "input")
+    token = Path("secrets/token.age")
+    unused = Path("secrets/unused.age")
+    metadata = Path("secrets/metadata.json")
+    cli("build", "--host", "lab", expected=4,
+        diagnostics=(b"referenced ciphertext is missing", b"secrets/token.age"))
+    require(not token.exists(), "failed build created ciphertext")
+    put(root / "input", SHARED)
+    cli("secret", "set", "token", "--from-file", root / "input")
     (root / "input").unlink()
-    verify_record(host_ciphertext, [old])
-    verify_record(user_ciphertext, [nss_public, ops, audit])
-    cli("decrypt", user_ciphertext, "-i", root / "ops.key", plaintext=USER_VALUE)
-    cli("decrypt", user_ciphertext, "-i", root / "spare.key", expected=1, plaintext=b"")
+    cli("secret", "set", "unused", data=LARGE)
+    require(cli("secret", "list").splitlines() == [b"token", b"unused"], "wrong global names")
 
+    def snapshot():
+        return [path.read_bytes() for path in (public_path, token, unused, metadata, identity)]
+
+    def verify_record():
+        value = json.loads(metadata.read_bytes())
+        require(value == {"public_key_sha256": digest(public_path.read_bytes().strip()),
+                          "items": {"token": digest(token.read_bytes()),
+                                    "unused": digest(unused.read_bytes())}},
+                "key or ciphertext digest differs from metadata")
+        trace(metadata=value)
+
+    verify_record()
+    cli("decrypt", token, "-i", old_key, plaintext=SHARED)
+    cli("decrypt", token, "-i", wrong, expected=1, plaintext=b"")
     editor = root / "secret editor.py"
     put(editor, f"""import pathlib, stat, sys
 path = pathlib.Path(sys.argv[1])
 assert stat.S_IMODE(path.stat().st_mode) == 0o600
 assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-assert path.read_bytes() == {USER_VALUE!r}
+assert path.read_bytes() == {SHARED!r}
 path.write_bytes({EDITED!r})
 """.encode())
-    before = user_ciphertext.read_bytes()
-    cli("secret", "edit", *USER_ITEM, "-i", root / "ops.key",
-        env=dict(env, VISUAL=shlex.join(["python3", str(editor)]), EDITOR="/missing-editor"))
-    require(user_ciphertext.read_bytes() != before, "secret edit left ciphertext unchanged")
-    require(not list(base.rglob(".dotm-*")), "secret edit left a temporary file")
-    verify_record(user_ciphertext, [nss_public, ops, audit])
-    cli("decrypt", user_ciphertext, "-i", root / "ops.key", plaintext=EDITED)
-    cli("build", "--host", "lab")
+    before = token.read_bytes()
+    interactive(DOTM, "secret", "edit", "token",
+                environment=dict(env, VISUAL=shlex.join(["python3", str(editor)]), EDITOR="/missing"))
+    require(token.read_bytes() != before, "editing left ciphertext unchanged")
+    require(not list(workspace.rglob(".dotm-*")), "editing left a staging file")
+    verify_record()
+    cli("decrypt", token, "-i", old_key, plaintext=EDITED)
 
-    classic = pair(host_ciphertext)
-    pq = root / "post-quantum.key"
-    check("age-keygen", "-pq", "-o", pq)
-    put("keys/admins/pq.pub", check("age-keygen", "-y", pq))
-    put(entry, auth + b'age_recipient "token", admin: "pq"\n' + declarations)
-    cli("secret", "set", *HOST_ITEM, data=HOST_VALUE, expected=1,
-        diagnostics=(b"classic X25519 and native post-quantum keys",))
-    require(pair(host_ciphertext) == classic, "mixed recipients changed ciphertext or metadata")
-    put(entry, auth + declarations)
-    pq.unlink()
-
-    saved_public = user_public.read_bytes()
-    saved_pair = pair(user_ciphertext)
-    user_public.unlink()
-    cli("build", "--host", "lab", expected=4,
-        diagnostics=(b"missing public key file", b"hosts/lab/keys/users/alice.pub"))
-    cli("secret", "set", *USER_ITEM, data=USER_VALUE, expected=1,
-        diagnostics=(b"missing public key file", b"hosts/lab/keys/users/alice.pub"))
-    require(pair(user_ciphertext) == saved_pair, "missing explicit key changed ciphertext or metadata")
-    put(user_public, saved_public)
-
-    records = json.loads(metadata.read_bytes())
-    records["host/token.age"]["ciphertext_sha256"] = "0" * 64
-    put(metadata, json.dumps(records).encode())
-    stale = pair(host_ciphertext)
-    rekey = b"dotm secret rekey --host lab --system token"
-    cli("build", "--host", "lab", expected=4,
-        diagnostics=(b"ciphertext does not match secrets/metadata.json", rekey))
-    require(pair(host_ciphertext) == stale, "build rewrote the mismatched ciphertext or metadata")
-    cli("secret", "rekey", *HOST_ITEM, "-i", root / "old.key")
-    verify_record(host_ciphertext, [old])
-    cli("build", "--host", "lab")
-
-    new = identity("new.key", host_public)
-    old_pair = pair(host_ciphertext)
+    before = snapshot()
+    put(public_path, check("age-keygen", "-y", wrong))
+    invalid = snapshot()
     for command in ("build", "plan", "apply"):
-        cli(command, "--host", "lab", expected=4,
-            diagnostics=(b"current recipients differ from secrets/metadata.json", rekey))
-        require(pair(host_ciphertext) == old_pair, f"{command} rewrote obsolete authorization")
-    cli("secret", "rekey", *HOST_ITEM, "-i", root / "new.key", expected=1)
-    require(pair(host_ciphertext) == old_pair, "wrong rekey identity changed the encrypted pair")
-    cli("secret", "rekey", *HOST_ITEM, "-i", root / "old.key")
-    verify_record(host_ciphertext, [new])
-    cli("decrypt", host_ciphertext, "-i", root / "new.key", plaintext=HOST_VALUE)
-    cli("decrypt", host_ciphertext, "-i", root / "old.key", expected=1, plaintext=b"")
-    cli("build", "--host", "lab")
+        cli(command, "--host", "lab", expected=4, diagnostics=(b"metadata.json",))
+        require(snapshot() == invalid, f"{command} rewrote an invalid workspace")
+    cli("secret", "set", "token", data=SHARED, expected=1)
+    require(snapshot() == invalid, "invalid public key changed workspace files")
+    put(public_path, before[0])
+    put(token, unused.read_bytes())
+    invalid = snapshot()
+    cli("build", "--host", "lab", expected=4,
+        diagnostics=(b"ciphertext does not match secrets/metadata.json",))
+    require(snapshot() == invalid, "ciphertext validation altered workspace files")
+    put(token, before[1])
+    public_path.unlink()
+    cli("build", "--host", "lab", expected=4, diagnostics=(b"keys/dotm.pub",))
+    require(not public_path.exists(), "missing public key was recreated")
+    put(public_path, before[0])
 
+    build = json.loads(cli("build", "--host", "lab"))
+    desktop = json.loads(cli("build", "--host", "desktop"))
+    for report in (build, desktop):
+        contents = check("zstd", "-dc", report["path"])
+        require(digest(Path(report["path"]).read_bytes()) == report["sha256"], "bundle hash differs")
+        require(token.read_bytes() in contents and unused.read_bytes() not in contents,
+                "bundle did not select only referenced ciphertext")
+
+    interactive(DOTM, "key", "rotate", expected=1, answers=[b"incorrect-fixture-passphrase"])
+    require(snapshot() == before, "wrong passphrase changed workspace files")
+    put(root / "historical.age", token.read_bytes())
+    output = interactive(DOTM, "key", "rotate")
+    require(b"Redeploy" in output, "rotation report omitted target redeployment")
+    require(all(left != right for left, right in zip(before, snapshot())),
+            "rotation did not update all files")
+    verify_record()
+    active_key = root / "active.txt"
+    interactive("age", "-d", "-o", active_key, identity)
+    active_key.chmod(0o600)
+    cli("decrypt", root / "historical.age", "-i", old_key, plaintext=EDITED)
+    cli("decrypt", token, "-i", old_key, expected=1, plaintext=b"")
+    cli("decrypt", token, "-i", active_key, plaintext=EDITED)
+    cli("decrypt", unused, "-i", active_key, plaintext=LARGE)
+
+    original_template = erb.read_bytes()
     put(erb, b"line one\n<%= secret('token').strip %>\n")
     cli("build", "--host", "lab", expected=2, diagnostics=(b"hosts/lab/client.erb:2", b"opaque"))
-
-    put(entry, auth + f"for_user 'alice' do\n  file {json.dumps(target)}, content: secret('token'), mode: 0o600\nend\n".encode())
-    package = json.loads(cli("build", "--host", "lab"))
-    require(digest(Path(package["path"]).read_bytes()) == package["sha256"], "bundle SHA-256 differs")
-    check("age", "-r", xdg_public, "-o", root / "xdg.age", data=XDG_VALUE)
-    print(json.dumps({"bundle": package, "user": str(user_ciphertext.resolve()),
-                      "xdg": str(root / "xdg.age")}))
+    put(erb, original_template)
+    bundle = json.loads(cli("build", "--host", "lab"))
+    require(bundle["sha256"] != build["sha256"], "rotation reused the stale cached bundle")
+    print(json.dumps({"bundle": bundle, "token": str(token.resolve()), "large": str(unused.resolve()),
+                      "active": str(active_key), "wrong": str(wrong)}))
 
 
 def seed_target(root):
@@ -232,90 +235,54 @@ def seed_target(root):
     require(os.geteuid() == account.pw_uid and home == Path("/srv/home/alice"), "wrong target NSS account")
     trace(uid=account.pw_uid, gid=account.pw_gid, nss_home=str(home),
           xdg_config_home=str(root / "config"), home_override=str(root / "fake-home"))
-    nss = home / ".config" / IDENTITY
-    xdg = root / "config" / IDENTITY
-    env = user_env(root)
-    nss_env = user_env(root, xdg=False)
-    nss_public = check(DOTM, "key", "public" if nss.exists() else "init", env=nss_env)
-    require(check(DOTM, "key", "public", env=dict(nss_env, XDG_CONFIG_HOME="")) == nss_public,
-            "empty XDG_CONFIG_HOME did not use NSS home")
-    public = check(DOTM, "key", "init", env=env)
-    require(check(DOTM, "key", "public", env=env) == public, "XDG public key differs")
-    before = xdg.read_bytes()
-    check(DOTM, "key", "init", env=env, expected=1)
-    require(xdg.read_bytes() == before, "repeated key init changed an existing key")
-
-    extra = root / "explicit.key"
-    extra_public = check(DOTM, "key", "init", "--identity", extra)
-    require(check(DOTM, "key", "public", "-i", extra) == extra_public, "explicit public key differs")
-    editor = root / "key editor.py"
-    put(editor, b"""import pathlib, stat, sys
-path = pathlib.Path(sys.argv[2])
-assert stat.S_IMODE(path.stat().st_mode) == 0o600
-assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-with path.open('ab') as file:
-    file.write(pathlib.Path(sys.argv[1]).read_bytes())
-""")
-    check(DOTM, "key", "edit", env=dict(env, VISUAL=shlex.join(["python3", str(editor), str(extra)])))
-    require(check(DOTM, "key", "public", env=env) == public + extra_public, "edited identity lost a public key")
-    saved = xdg.read_bytes()
-    put(root / "malformed", b"invalid key fixture\n")
-    check(DOTM, "key", "edit", expected=1,
-          env=dict(env, VISUAL=shlex.join(["python3", str(editor), str(root / "malformed")])))
-    require(xdg.read_bytes() == saved, "rejected edit changed the key")
-    for key in (nss, xdg, extra):
-        require(mode(key) == 0o600 and key.stat().st_uid == account.pw_uid, f"wrong mode or owner for {key}")
-        trace(identity=str(key), mode=oct(mode(key)), uid=key.stat().st_uid)
-    require(not (root / "fake-home").exists(), "HOME overrode NSS or XDG")
-    require(not list(root.rglob(".dotm-*")), "key edit left a temporary file")
-
     target = home / root.name
     put(target, ORIGINAL)
-    put(Path(str(target) + ".bak"), b"existing backup fixture\n")
-    print(json.dumps({"nss_public": nss_public.decode().strip(),
-                      "xdg_public": public.decode().strip(), "target": str(target)}))
+    put(Path(f"{target}.bak"), b"existing backup fixture\n")
+    print(str(target))
 
 
 def decrypt_target(root, target, phase):
     os.chdir(root)
-    ordinary = root / "token.age"
-    xdg = root / "xdg.age"
+    token = root / "token.age"
+    large = root / "large.age"
     output = root / "recovered.bin"
-    plain_backup = Path(str(target) + ".bak")
-    env = user_env(root)
-    nss_env = user_env(root, xdg=False)
+    plain_backup = Path(f"{target}.bak")
+    env = dict(os.environ, HOME=str(root / "fake-home"), XDG_DATA_HOME=str(root / "foreign"),
+               XDG_CONFIG_HOME=str(root / "foreign"))
+    require(mode(TARGET_KEY) == 0o600 and TARGET_KEY.stat().st_uid == TARGET_KEY.stat().st_gid == 0,
+            "wrong target key ownership or mode")
     if phase == "backup":
-        backup = Path(str(target) + ".bak.1")
-        check(DOTM, "decrypt", backup, "-i", Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".config" / IDENTITY,
-              "-o", output, env=env)
+        backup = Path(f"{target}.bak.1")
+        check(DOTM, "decrypt", backup, "-o", output, env=env)
         require(output.read_bytes() == ORIGINAL, "encrypted .bak.1 yielded different bytes")
-        require(mode(backup) == 0o600 and mode(output) == 0o600, "encrypted backup or output mode is not 0600")
-        require(target.read_bytes() == EDITED and mode(target) == 0o600, "target materialization differs")
+        require(mode(backup) == 0o600 and mode(output) == 0o600, "backup or output mode is not 0600")
+        require(target.read_bytes() == EDITED and mode(target) == 0o600, "materialized bytes differ")
         require(plain_backup.read_bytes() == b"existing backup fixture\n", "preexisting backup changed")
         trace(backup=str(backup), backup_mode=oct(mode(backup)), output_mode=oct(mode(output)))
         output.unlink()
         return
 
-    check(DOTM, "decrypt", ordinary, env=nss_env, plaintext=EDITED)
-    check(DOTM, "decrypt", xdg, env=env, plaintext=XDG_VALUE)
-    check(DOTM, "decrypt", ordinary, "-o", output, env=env, expected=1, plaintext=b"")
-    require(not output.exists(), "wrong default identity published plaintext")
-    check(DOTM, "decrypt", xdg, "-o", output, env=env)
-    require(output.read_bytes() == XDG_VALUE and mode(output) == 0o600, "decryption output bytes or mode differ")
-    check(DOTM, "decrypt", xdg, "-o", output, env=env, expected=1, plaintext=b"")
-    require(output.read_bytes() == XDG_VALUE, "decrypt overwrote an existing output")
+    check(DOTM, "decrypt", token, env=env, plaintext=EDITED)
+    check(DOTM, "decrypt", large, env=env, plaintext=LARGE)
+    check(DOTM, "decrypt", large, "-i", root / "wrong.txt", "-o", output,
+          env=env, expected=1, plaintext=b"")
+    require(not output.exists(), "wrong explicit identity published plaintext")
+    check(DOTM, "decrypt", large, "-o", output, env=env)
+    require(output.read_bytes() == LARGE and mode(output) == 0o600, "decrypted bytes or mode differ")
+    check(DOTM, "decrypt", large, "-o", output, env=env, expected=1, plaintext=b"")
+    require(output.read_bytes() == LARGE, "decrypt overwrote an existing output")
     output.unlink()
     damaged = root / "truncated.age"
-    put(damaged, xdg.read_bytes()[:-1])
-    for invalid, environment in ((damaged, env), (plain_backup, nss_env)):
-        check(DOTM, "decrypt", invalid, "-o", output, env=environment, expected=1, plaintext=b"")
+    put(damaged, large.read_bytes()[:-1])
+    for invalid in (damaged, plain_backup):
+        check(DOTM, "decrypt", invalid, "-o", output, env=env, expected=1, plaintext=b"")
         require(not output.exists(), f"failed decrypt published {output}")
-        trace(invalid=str(invalid), output_exists=output.exists())
     require(not list(root.rglob(".dotm-*")), "decrypt left staging files")
 
 
 def lab(run):
-    source = Path(__file__).read_bytes()
+    this = Path(__file__)
+    source = this.read_bytes()
     checkout = Path(__file__).resolve().parents[2]
     snapshot = json.loads((checkout / "scripts/kvm/image.lock.json").read_bytes())["archive_server"]
     evidence = Path(tempfile.mkdtemp(prefix="v1-keys.", dir=run))
@@ -325,7 +292,7 @@ def lab(run):
 
     def ssh(label, node, command, *, data=None, binary=False):
         arguments = ["ssh", "-T", "-F", str(config), node, command]
-        result = subprocess.run(arguments, input=data, capture_output=True, timeout=180)
+        result = subprocess.run(arguments, input=data, capture_output=True, timeout=300)
         with (evidence / "commands.jsonl").open("a") as log:
             print(json.dumps({"label": label, "command": arguments,
                               "expected": 0, "actual": result.returncode}), file=log)
@@ -352,39 +319,52 @@ printf 'ruby, git, age, config repository and host filesystem mounts absent\n'
     mirror = shlex.join(["grep", "-Fx", f"Server = {snapshot}", "/etc/pacman.d/mirrorlist"])
     ssh("tools-a", "admin-a", f"set -eu; {mirror}; "
         "pacman -Q age || sudo -n pacman -Sy --needed --noconfirm age; python3 --version; pacman -Q age")
-    ssh("role-a", "a", "ruby --disable-gems -rerb -e 'puts ERB.new(RUBY_VERSION).result' && age --version")
+    ruby = ssh("role-a", "a", "ruby --disable-gems -rerb -e 'puts ERB.new(RUBY_VERSION).result'")
+    require(ruby.startswith(b"3.4."), "Ruby 3.4 is required")
     ssh("role-b-before", "b", target_role)
     state = "sudo -n sha256sum /var/lib/dotm/state.db && sudo -n ls -A /var/lib/dotm"
     state_before = ssh("state-before-keys", "admin-b", state)
     sudo_alice = ["sudo", "-n", "runuser", "-u", "alice", "--"]
-    seed = json.loads(ssh("key-management", "admin-b", shlex.join([
+    target = ssh("target-fixture", "admin-b", shlex.join([
         *sudo_alice, "python3", "-", "seed", str(root),
-    ]), data=source))
-    target = seed["target"]
-    vim = 'if command -v vim >/dev/null; then set -- --vim /usr/bin/vim; else set --; fi; '
-    ssh("job-control", "admin-b", vim + shlex.join([*sudo_alice, "python3", "-", DOTM]) + ' "$@"',
-        data=Path(__file__).with_name("key-job-control.py").read_bytes())
-    require(state_before == ssh("state-after-keys", "admin-b", state), "standalone key management altered dotm state")
+    ]), data=source).decode().strip()
 
-    offline = shlex.join(["sudo", "-n", "unshare", "--net", "--", "runuser", "-u", "runner", "--",
-                          "python3", "-", "authorize", str(root), target,
-                          seed["nss_public"], seed["xdg_public"]])
-    result = json.loads(ssh("authorization-offline", "admin-a", offline + ' "$(readlink /proc/self/ns/net)"', data=source))
-    for key, name in (("user", "token.age"), ("xdg", "xdg.age")):
-        ciphertext = ssh(f"fetch-{name}", "a", shlex.join(["cat", result[key]]), binary=True)
-        write = shlex.join([*sudo_alice, "sh", "-c", 'umask 077; cat > "$1"', "sh", str(root / name)])
-        ssh(f"transfer-{name}", "admin-b", write, data=ciphertext)
+    ssh("workspace-dir", "a", f"umask 077; mkdir '{root}'")
+    for filename in (this.name, "age-pty.py", "key-job-control.py"):
+        ssh("upload-" + filename, "a", f"umask 077; cat > '{root / filename}'",
+            data=this.with_name(filename).read_bytes())
+    ssh("terminal-job-control", "a", f"cd '{root}'; "
+        "if command -v vim >/dev/null; then set -- --vim /usr/bin/vim; else set --; fi; "
+        'python3 key-job-control.py /usr/bin/dotm "$@"')
+    offline_command = shlex.join([
+        "sudo", "-n", "unshare", "--net", "--", "runuser", "-u", "runner", "--",
+        "python3", str(root / this.name), "offline", str(root), target,
+    ])
+    result = json.loads(ssh("key-management-offline", "admin-a",
+                            offline_command + ' "$(readlink /proc/self/ns/net)"'))
+    require(state_before == ssh("state-after-keys", "admin-b", state),
+            "key management altered target state")
 
-    decrypt = shlex.join([*sudo_alice, "python3", "-", "decrypt", str(root), target])
+    for key, name in (("token", "token.age"), ("large", "large.age"),
+                      ("wrong", "wrong.txt"), ("active", str(TARGET_KEY))):
+        contents = ssh(f"fetch-{key}", "a", shlex.join(["cat", result[key]]), binary=True)
+        destination = root / name
+        install = ["sudo", "-n", "install", "-D", "-o", "root", "-g", "root",
+                   "-m", "0600", "/dev/stdin", str(destination)]
+        ssh(f"transfer-{key}", "admin-b", shlex.join(install), data=contents)
+    ssh("private-a-cleanup", "a", shlex.join(["rm", "-f", result["active"], result["wrong"],
+                                            str(root / "old.txt"), str(root / "multiple.txt")]))
+    decrypt = shlex.join(["sudo", "-n", "python3", "-", "decrypt", str(root), target])
     ssh("standalone-decrypt", "admin-b", decrypt + " ordinary", data=source)
-    require(state_before == ssh("state-after-standalone", "admin-b", state), "standalone decryption altered dotm state")
+    require(state_before == ssh("state-after-standalone", "admin-b", state),
+            "standalone decryption altered dotm state")
 
     bundle = result["bundle"]
     payload = ssh("fetch-bundle", "a", shlex.join(["cat", bundle["path"]]), binary=True)
     require(digest(payload) == bundle["sha256"], "transferred bundle SHA-256 differs")
     frame = json.dumps({"frame_version": 1, "expect_sha256": bundle["sha256"],
                         "bundle_size": len(payload), "delete_decisions": []}).encode() + b"\n" + payload
-    receive = ["sudo", "-n", "env", f"HOME={root / 'fake-home'}", f"XDG_CONFIG_HOME={root / 'config'}", DOTM]
+    receive = ["sudo", "-n", "env", f"HOME={root / 'fake-home'}", f"XDG_DATA_HOME={root / 'foreign'}", DOTM]
     plan = json.loads(ssh("target-plan", "admin-b", shlex.join([*receive, "plan", "--bundle", "-", "--json"]), data=frame))
     preview = plan["hosts"][0]
     require(preview["bundle_sha256"] == bundle["sha256"], "target planned a different bundle")
@@ -402,7 +382,7 @@ printf 'ruby, git, age, config repository and host filesystem mounts absent\n'
     ssh("numbered-backup-decrypt", "admin-b", decrypt + " backup", data=source)
     require(after_apply == ssh("state-after-backup-decrypt", "admin-b", state), "backup decryption altered dotm state")
     ssh("role-b-after", "b", target_role)
-    print(f"Offline authorization, standalone keys and encrypted backup passed. Bundle {bundle['sha256']}")
+    print(f"Offline single-key management, target decryption and encrypted backup passed. Bundle {bundle['sha256']}")
 
 
 if __name__ == "__main__":
@@ -411,8 +391,8 @@ if __name__ == "__main__":
     root = Path(directory)
     if stage == "lab":
         lab(root.resolve())
-    elif stage == "authorize":
-        authorizations(root, *arguments)
+    elif stage == "offline":
+        offline(root, *arguments)
     elif stage == "seed":
         seed_target(root)
     elif stage == "decrypt":

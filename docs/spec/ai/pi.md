@@ -30,7 +30,7 @@ end
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `api_key_secret:` | `String` | **必填** | 目标用户的 age 条目名。目标端解密后填入原生 `apiKey`。禁止直接传入 `apiKey` 或 `headers`。 |
+| `api_key_secret:` | `String` | **必填** | 工作区 age 条目名。目标端解密后填入原生 `apiKey`。禁止直接传入 `apiKey` 或 `headers`。 |
 | `name:` | `String` | 省略 | 服务商显示名。 |
 | `baseUrl:` | `String` | 省略 | API 根地址。使用 HTTPS，仅 `localhost`、`127.0.0.1` 和 `[::1]` 可用 HTTP。禁止 URL 用户信息、查询和片段。 |
 | `api:` | `String` | 省略 | Pi 的协议标识，例如 `"openai-completions"` 或 `"openai-responses"`。 |
@@ -97,7 +97,7 @@ end
 
 <!-- #region withdrawal -->
 
-首次覆盖现有文件时，dotm 在原目录保存 `.bak`，同名已占用则顺延至 `.bak.1` 等。`models.json` 的备份用所有引用条目共同授权的 age 公钥加密。需要备份但没有共同接收方时，预检停止写入。`settings.json` 使用普通差异和备份，预览前应移走旧设置中的敏感信息。
+首次覆盖现有文件时，dotm 在原目录保存 `.bak`，同名已占用则顺延至 `.bak.1` 等。`models.json` 的备份用工作区 age 公钥加密。`settings.json` 使用普通差异和备份，预览前应移走旧设置中的敏感信息。
 
 1. 撤回一家服务商或一项设置时，移除对应声明或由主机用同键 `nil` 取消。同步调整默认模型和服务商。仍有其他项时重写对应文件，最后一项撤回时处理该文件的删除候选。保留文件会保留其中的密钥。
 2. 撤回整模块时，移除该用户的所有 `use_module "ai/pi"` 调用，预览后应用，逐项确认文件的保留或删除。已安装的软件包、目录及 Pi 登录状态继续保留。要让旧密钥失效，须在服务商处撤销。

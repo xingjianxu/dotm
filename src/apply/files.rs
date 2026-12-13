@@ -227,7 +227,7 @@ pub(super) fn execute(
                 .filter(|stat| needs_backup(resource, stat))
                 .map(|stat| {
                     let backup_key = resource
-                        .backup_recipients
+                        .backup_recipient
                         .as_deref()
                         .map(encryptor)
                         .transpose()?;
@@ -1356,7 +1356,7 @@ mod tests {
             change: Change::Add,
             diff: Vec::new(),
             backup_path: None,
-            backup_recipients: None,
+            backup_recipient: None,
         }
     }
 

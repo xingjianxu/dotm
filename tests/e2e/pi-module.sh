@@ -12,6 +12,7 @@ printf 'Evidence directory %s\n' "$out"
 trap 'echo "Stopped at line $LINENO. Evidence in $out" >&2' ERR
 
 remote() { timeout 15m ssh -T -F "$config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 record() {
     local expected=$1 label=$2 status=0
     shift 2
@@ -26,7 +27,7 @@ on_a() { remote a "cd '$workspace' && $1"; }
 as_user() { remote admin-b "cd /tmp && sudo -n runuser -u $account -- $1"; }
 plan() { on_a 'dotm plan --host lab --sudo --json'; }
 apply() { on_a 'dotm apply --host lab --sudo --json'; }
-secret() { printf '%s\n' "$2" | on_a "dotm secret set --host lab --user $account $1"; }
+secret() { printf '%s\n' "$2" | on_a "dotm secret set $1"; }
 probe() {
     remote admin-b "sudo -n unshare --net bash -c 'set -e; ip link set lo up
         cd /home/$account; exec runuser -u $account -- timeout 90 python - $1'" \
@@ -54,14 +55,13 @@ echo '{"theme":"light"}' > settings.json
 echo '{"groq":{"type":"api_key","key":"fixture-pi-login"}}' > auth.json
 sha256sum auth.json
 GUEST
-on_a "mkdir -p hosts/lab/keys/users && echo 'age_key user: \"$account\"' > hosts/lab.rb"
-as_user 'dotm key init' | on_a "cat > hosts/lab/keys/users/$account.pub"
+on_a 'mkdir -p hosts'
+record 0 age-fixture seed_age_fixture "$workspace" b
 for name in openai anthropic company; do
     record 0 "seed-$name" secret "$name.key" "fixture-pi-$name-one"
 done
 write_host() {
     on_a 'cat > hosts/lab.rb' <<RUBY
-age_key user: "$account"
 for_user "$account" do
   use_module "ai/pi", $1
     providers: {
@@ -98,7 +98,6 @@ cd ~/.pi/agent
 for file in models.json models.json.bak settings.json; do
     [[ $(stat -c %a:%U "$file") == 600:"$(id -un)" ]]
 done
-cmp <(dotm decrypt models.json.bak) <(echo '{"providers":{"openai":{"apiKey":"fixture-pi-retired"}}}')
 cmp settings.json.bak <(echo '{"theme":"light"}')
 GUEST
 record 0 probe-initial probe initial
@@ -144,11 +143,11 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(payload), d
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + payload)
 PY
 record 0 withdraw remote admin-b 'sudo -n dotm apply --bundle - --json' < "$out/withdrawn.frame"
+record 0 decrypt-backup restore_age_fixture b "$account" .pi/agent/models.json
 record 0 restore as_user 'bash -s' <<'GUEST'
 set -euo pipefail
 cd ~/.pi/agent
-[[ ! -e models.json && ! -e settings.json ]]
-dotm decrypt models.json.bak -o models.json
+[[ ! -e settings.json ]]
 mv settings.json.bak settings.json
 [[ $(stat -c %a models.json) == 600 ]]
 cmp models.json <(echo '{"providers":{"openai":{"apiKey":"fixture-pi-retired"}}}')

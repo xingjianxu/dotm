@@ -21,7 +21,6 @@
 ::: code-group
 
 ~~~ruby [hosts/office.rb]
-age_key
 use_module "network/easytier",
   network_name: "office-mesh",
   network_key_secret: "easytier.office",
@@ -30,7 +29,6 @@ use_module "network/easytier",
 ~~~
 
 ~~~ruby [hosts/laptop.rb]
-age_key
 use_module "network/easytier",
   network_name: "office-mesh",
   network_key_secret: "easytier.office",
@@ -62,11 +60,10 @@ use_module "network/easytier",
 
 ### 录入组网密钥
 
-先按敏感配置指南为每台主机准备 age 密钥。运行以下命令，在提示时输入同一个组网密钥。
+[初始化工作区 age 密钥](../../../secrets.md)后，录入一份组网密钥供 `office` 与 `laptop` 引用。
 
 ~~~bash
-dotm secret set --host office --system easytier.office
-dotm secret set --host laptop --system easytier.office
+dotm secret edit easytier.office
 ~~~
 
 [敏感配置与密钥初始化](../../../secrets.md)

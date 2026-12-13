@@ -5,7 +5,6 @@
 `network/easytier` 声明 `scope :system`，每台主机合并为一个私有组网实例。需要主动连接还是接受连接，由对等地址与监听地址共同决定。主机入口可裁决 feature 提供的参数。[内置模块解析与合并](../declarations.md#builtin) · [Arch 软件包](https://archlinux.org/packages/extra/x86_64/easytier-core/)
 
 ~~~ruby
-age_key
 use_module "network/easytier",
   network_name: "office-mesh",
   network_key_secret: "easytier.office",
@@ -20,7 +19,7 @@ use_module "network/easytier",
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `network_name:` | `String` | **必填** | 组网名称。接受 1–64 个 ASCII 字母、数字、点、下划线或连字符，首字符须为字母或数字。 |
-| `network_key_secret:` | `String` | **必填** | 主机级 age 条目名。组网成员使用相同的密钥，由目标机解密为 TOML 的 `network_secret`。 |
+| `network_key_secret:` | `String` | **必填** | age 条目名。组网成员使用相同的密钥，由目标机解密为 TOML 的 `network_secret`。 |
 | `ipv4:` | `String \| nil` | `nil` | 虚拟网卡的静态 IPv4 地址，支持 `/1` 至 `/31`，省略前缀按 `/24`。 |
 | `dhcp:` | `Boolean` | 由 `ipv4:` 决定 | 省略静态地址时默认由 EasyTier 分配地址。显式传 `false` 时须提供静态地址。静态地址与 `true` 互斥。 |
 | `peers:` | `String \| Array<String> \| nil` | `nil` | 初始对等节点，按首见顺序去重。可用 `nil` 清空继承值。 |

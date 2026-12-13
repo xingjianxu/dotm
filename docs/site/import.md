@@ -100,13 +100,13 @@ include_file "common/keymaps.rb"
 dotm import /etc/example/private.conf hosts/lab.rb --sudo --secret app.credentials
 ```
 
-- `--secret` 只能导入单个普通文件，且不能与 `--as` 同时使用。
-- 目标 `.rb` 必须能明确对应到某台主机（即 `hosts/<名称>.rb` 或 `hosts/<名称>/` 下的 `.rb` 文件）。显式传入 `--user` 时，敏感项归属该账号。省略时，当前账号家目录内的文件归属该账号，其他文件归属主机。
-- 本机读取进程直接用目标主机配置的 age 公钥加密文件。
-- 密文和授权元数据保存在 `hosts/<名称>/secrets/`，Ruby 文件中会写入 `content: secret(...)` 声明。
+- `--secret` 导入单个普通文件，与 `--as`、`--exclude` 互斥。
+- 目标 Ruby 文件和 `--user` 沿用普通导入的资源定位规则。
+- 本机读取进程用工作区公钥 `keys/dotm.pub` 加密文件。
+- 密文保存在 `secrets/<名称>.age`，校验摘要写入 `secrets/metadata.json`。指定的 Ruby 文件添加 `content: secret(...)` 声明。
 - 想刷新已有的敏感条目时，再次把导入目标指向包含原声明的同一个 Ruby 文件即可。
 
-关于公钥授权与解密，请阅读 [敏感配置与密钥管理](./secrets.md)。
+关于工作区密钥与解密，请阅读 [敏感配置与密钥管理](./secrets.md)。
 
 ## 重复导入、重名与跳过规则
 

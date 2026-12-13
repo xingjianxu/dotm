@@ -11,6 +11,7 @@ fixture=$(dirname "$0")/codex/probe.py
 printf 'Evidence directory %s\n' "$out"
 trap 'echo "Stopped at line $LINENO. Evidence in $out" >&2' ERR
 remote() { timeout 150 ssh -T -F "$config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 record() {
     local expected=$1 label=$2 status=0
     shift 2
@@ -43,16 +44,11 @@ for name; do
     runuser -u "$name" -- mkdir -m 0700 "/home/$name/.codex"
 done
 GUEST
-on_a 'mkdir -p hosts/lab/keys/users && cat > hosts/lab.rb' <<RUBY
-age_key user: "$first"
-age_key user: "$second"
-RUBY
-for user in "$first" "$second"; do
-    as_user "$user" dotm key init | on_a "cat > hosts/lab/keys/users/$user.pub"
-done
-api_secret() { printf '%s\n' "$2" | on_a "dotm secret set --host lab --user '$first' '$1'"; }
+on_a 'mkdir -p hosts'
+record 0 age-fixture seed_age_fixture "$workspace" b
+api_secret() { printf '%s\n' "$2" | on_a "dotm secret set '$1'"; }
 chat_secret() {
-    python3 "$fixture" seed "$2" | on_a "dotm secret set --host lab --user '$1' chat-login"
+    python3 "$fixture" seed "$2" | on_a "dotm secret set chat-login-$1"
 }
 record 0 secrets-api api_secret api-key fixture-codex-api-one
 record 0 secrets-chat chat_secret "$first" one
@@ -75,19 +71,17 @@ sha256sum ~/.codex/auth.json
 GUEST
 
 write_host() {
-    # Second account has a separate key and an existing active ChatGPT login.
+    # The second account has an existing active ChatGPT login.
     on_a 'cat > hosts/lab.rb' <<RUBY
-age_key user: "$first"
-age_key user: "$second"
 for_user("$first") do
   use_module "ai/codex", $1
 end
 for_user("$second") do
-  use_module "ai/codex", chatgpt_auth_secret: "chat-login", access: :read_only, package: nil
+  use_module "ai/codex", chatgpt_auth_secret: "chat-login-$second", access: :read_only, package: nil
 end
 RUBY
 }
-both='api_key_secret: "api-key", chatgpt_auth_secret: "chat-login"'
+both="api_key_secret: \"api-key\", chatgpt_auth_secret: \"chat-login-$first\""
 apply() { on_a 'dotm apply --host lab --sudo --json'; }
 plan() { on_a 'dotm plan --host lab --sudo --json'; }
 nothing_changed() {
@@ -109,8 +103,7 @@ check_settings() { offline "$1" settings "${@:2}"; }
 
 # A malformed existing login must be rejected before taking over config.toml.
 on_a 'cat > hosts/lab.rb' <<RUBY
-age_key user: "$second"
-for_user("$second") { use_module "ai/codex", chatgpt_auth_secret: "chat-login" }
+for_user("$second") { use_module "ai/codex", chatgpt_auth_secret: "chat-login-$second" }
 RUBY
 as_user "$second" bash -s <<'GUEST'
 set -eu
@@ -166,7 +159,6 @@ cmp agents/worker.toml.bak <(echo 'name = "old-worker"')
 cmp dotm/chatgpt-auth.seed auth.json
 grep -Fq 'model_reasoning_effort = "low"' config.toml
 [[ $(stat -c %a:%U dotm/api-key.bak) == 600:"$(id -un)" ]]
-cmp <(dotm decrypt dotm/api-key.bak) <(echo fixture-codex-retired)
 cmp config.toml.bak <(echo 'model = "previous"')
 GUEST
 record 0 distinct-user as_user "$second" bash -c "test ! -e ~/.codex/dotm/api-key && ! test -r /home/$first/.codex/auth.json"
@@ -224,12 +216,12 @@ snapshot() {
     as_user "$first" bash -c 'cd ~/.codex && sha256sum auth.json config.toml{,.bak} dotm/api-key{,.bak} dotm/chatgpt-auth.seed'
 }
 record 0 private-before snapshot
-printf 'fixture-codex-invalid api\n' | on_a "dotm secret set --host lab --user '$first' api-key"
+printf 'fixture-codex-invalid api\n' | on_a "dotm secret set api-key"
 record 1 reject-invalid-api apply
 record 0 private-after-api snapshot
 cmp "$out/private-before.stdout" "$out/private-after-api.stdout"
 record 0 restore-api api_secret api-key fixture-codex-api-two
-printf '%s' '{"tokens":"fixture-codex-invalid-json"}' | on_a "dotm secret set --host lab --user '$first' chat-login"
+printf '%s' '{"tokens":"fixture-codex-invalid-json"}' | on_a "dotm secret set chat-login-$first"
 record 1 reject-invalid-seed apply
 record 0 private-after-seed snapshot
 cmp "$out/private-before.stdout" "$out/private-after-seed.stdout"
@@ -239,7 +231,7 @@ for variant in missing-timestamp ambiguous-login; do
         ambiguous-login) change='del(.auth_mode) | .OPENAI_API_KEY = ""' ;;
     esac
     python3 "$fixture" seed unusable | jq -c "$change" |
-        on_a "dotm secret set --host lab --user '$first' chat-login"
+        on_a "dotm secret set chat-login-$first"
     record 1 "reject-$variant" apply
     record 0 "after-$variant" snapshot
     cmp "$out/private-before.stdout" "$out/after-$variant.stdout"
@@ -314,7 +306,11 @@ cmp AGENTS.md <(echo 'Previous guidance')
 cmp agents/worker.toml <(echo 'name = "old-worker"')
 mv config.toml.bak config.toml
 cmp config.toml <(echo 'model = "previous"')
-dotm decrypt dotm/api-key.bak -o dotm/api-key
+GUEST
+record 0 decrypt-backup restore_age_fixture b "$first" .codex/dotm/api-key
+record 0 verify-backup as_user "$first" bash -s <<'GUEST'
+set -euo pipefail
+cd ~/.codex
 [[ $(stat -c %a dotm/api-key) == 600 ]]
 cmp dotm/api-key <(echo fixture-codex-retired)
 GUEST

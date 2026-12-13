@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::bundle::sha256;
-use crate::secrets::workspace::{Authorizations, SecretItem};
+use crate::secrets::workspace::SecretItem;
 
 mod builtin;
 mod excludes;
@@ -47,8 +47,6 @@ pub struct Evaluation {
     #[serde(default, skip_serializing)]
     pub workspace_includes: Vec<String>,
     pub inputs: Inputs,
-    #[serde(skip_serializing)]
-    pub(crate) authorizations: Authorizations,
     #[serde(skip)]
     pub logs: Vec<u8>,
 }

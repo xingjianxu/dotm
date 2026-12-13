@@ -77,10 +77,10 @@ Git 用户配置的读取顺序见 [Git 配置文档](https://git-scm.com/docs/g
 
 ### 按站点部署 HTTPS 凭据
 
-先为目标用户 `alice` 配置 age 接收方，再录入 token。此例的逻辑主机是 `workstation`。
+初始化工作区 age 密钥后，在管理机录入 token。此例部署到 `workstation` 的用户 `alice`。
 
 ```bash
-dotm secret edit --host workstation --user alice git.example.token
+dotm secret edit git.example.token
 ```
 
 ```ruby

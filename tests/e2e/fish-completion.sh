@@ -129,12 +129,10 @@ expect_candidates 'dotm decrypt --identity=iden'
 expect_candidates 'dotm decrypt -i=iden'
 expect_candidates 'dotm config ' set unset
 for action in set unset; do
-    for key in aur_user host jobs repo age_identity host_age_identity user_age_identities.root; do
+    for key in aur_user host jobs repo; do
         require_candidate "dotm config $action " "$key"
     done
 done
-require_candidate "dotm config set age_identity '$workspace/iden'" "$workspace/identity.age"
-require_candidate "dotm config set user_age_identities.root '$workspace/iden'" "$workspace/identity.age"
 require_candidate 'dotm config set repo ' /
 require_candidate "dotm config set repo '$scratch/work'" "$workspace/"
 expect_candidates 'dotm config set repo import-s'
@@ -142,18 +140,18 @@ require_candidate 'dotm config set repo $DOTM_COMPLETION_WORKSPACE/s' '$DOTM_COM
 require_candidate 'dotm config set repo "$DOTM_COMPLETION_WORKSPACE"/s' '$DOTM_COMPLETION_WORKSPACE/subdir/'
 expect_candidates 'dotm config set repo $DOTM_COMPLETION_MULTIPLE_DIRS/s'
 reject_candidate 'dotm config set aur_user ' root
-expect_candidates 'dotm key ' edit init public
-expect_candidates 'dotm key public --' --identity --system
-expect_candidates 'dotm key public --system --'
-expect_candidates 'dotm key public -i --'
+expect_candidates 'dotm key ' export import init public rotate
+expect_candidates 'dotm key public --'
+require_candidate 'dotm key import iden' identity.age
+require_candidate 'dotm key export iden' identity.age
 expect_candidates 'dotm env ' exec
 expect_candidates 'dotm env exec ' --
 require_candidate 'dotm env exec -- prin' printf
 expect_candidates 'dotm env exec -- printf --fixture-' --fixture-option
-expect_candidates 'dotm secret ' edit rekey set
-expect_candidates 'dotm secret set --' --from-file --host --system --user
-expect_candidates 'dotm secret edit --' --host --identity --system --user
-expect_candidates 'dotm secret rekey --system --' --host --identity
+expect_candidates 'dotm secret ' edit list remove set
+expect_candidates 'dotm secret set --' --from-file
+expect_candidates 'dotm secret edit --'
+expect_candidates 'dotm secret remove --'
 
 expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm ports --host ' -dash lab lab-link lab-nested 'lab spaced'
@@ -165,7 +163,6 @@ expect_candidates 'dotm apply --host lab --host ' lab lab-link lab-nested
 expect_candidates 'dotm config set host lab\ s' 'lab spaced'
 expect_candidates 'dotm build --host -d' -dash
 expect_candidates 'dotm apply --host -d'
-expect_candidates 'dotm secret set --host -d' -dash
 expect_candidates 'dotm import --' --as --exclude --secret --sudo --user
 expect_candidates 'dotm import --as copy --' --exclude --sudo --user
 expect_candidates 'dotm import --as --user --' --exclude --sudo --user
@@ -202,7 +199,6 @@ reject_candidate 'dotm decrypt --identity ' segments.age
 reject_candidate 'dotm decrypt --identity ' with
 require_candidate 'dotm decrypt --output iden' identity.age
 reject_candidate 'dotm decrypt --output ' -escaped-path
-reject_candidate 'dotm key public -i ' -escaped-path
 require_candidate 'dotm decrypt -- iden' identity.age
 require_candidate 'dotm decrypt -- -escaped' -escaped-path
 require_candidate 'dotm import -- -escaped' -escaped-path

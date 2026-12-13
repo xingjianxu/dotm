@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "support/age_fixture.rs"]
+mod age_fixture;
+
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -218,13 +222,12 @@ fn assert_secret(build: &Evaluation, user: &str, path: &str, name: Option<&str>)
     let declaration = declaration.unwrap_or_else(|| panic!("missing {path} for {user}"));
     assert_private_file(declaration, user);
     let FileData::Sensitive { fragments } = &declaration.content.as_ref().unwrap().data else {
-        panic!("{path} must reference a user age item");
+        panic!("{path} must reference an age item");
     };
     let [FileFragment::Secret { item, format, .. }] = fragments.as_slice() else {
         panic!("expected just the credential at {path}");
     };
     assert_eq!(item.name, name);
-    assert_eq!(item.user.as_deref(), Some(user));
     assert_eq!(format, &SecretFormat::Raw);
 }
 
@@ -526,9 +529,9 @@ fn dotm(root: &TempDir) -> Command {
     command
 }
 
-fn set_user_secret(root: &TempDir, name: &str, value: &str) {
+fn set_secret(root: &TempDir, name: &str, value: &str) {
     let mut child = dotm(root)
-        .args(["secret", "set", "--host", "lab", "--user", "alice", name])
+        .args(["secret", "set", name])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -551,18 +554,14 @@ fn set_user_secret(root: &TempDir, name: &str, value: &str) {
 #[test]
 fn build_reuses_a_dual_credential_bundle_and_detects_rotation() {
     let root = workspace();
-    let keys = root.path().join("hosts/lab/keys/users");
-    fs::create_dir_all(&keys).unwrap();
-    let recipient = dotm::secrets::init(&root.path().join("alice.key")).unwrap();
-    fs::write(keys.join("alice.pub"), recipient).unwrap();
-    host(&root, "age_key user: 'alice'\n");
+    age_fixture::workspace_identity(root.path(), &root.path().join("alice.key"));
     let key = "fixture-key-distinctive-for-codex";
     let auth = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fixture-session-distinctive-for-codex","id_token":"fixture-id","refresh_token":"fixture-refresh"}}"#;
-    set_user_secret(&root, "codex.api", key);
-    set_user_secret(&root, "codex.auth", auth);
+    set_secret(&root, "codex.api", key);
+    set_secret(&root, "codex.auth", auth);
     host(
         &root,
-        "age_key user: 'alice'\ndefault_user 'alice'\nuse_module 'ai/codex', api_key_secret: 'codex.api', chatgpt_auth_secret: 'codex.auth'\n",
+        "default_user 'alice'\nuse_module 'ai/codex', api_key_secret: 'codex.api', chatgpt_auth_secret: 'codex.auth'\n",
     );
 
     let build = |without_ruby| -> BundleInfo {
@@ -593,7 +592,7 @@ fn build_reuses_a_dual_credential_bundle_and_detects_rotation() {
                 .all(|b| !b.windows(marker.len()).any(|w| w == marker.as_bytes()))
         );
     }
-    set_user_secret(&root, "codex.api", "rotated-synthetic-key");
+    set_secret(&root, "codex.api", "rotated-synthetic-key");
     assert_ne!(build(false).sha256, first.sha256);
 }
 

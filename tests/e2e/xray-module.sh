@@ -12,6 +12,7 @@ out=$(mktemp -d "$run/xray-module.XXXXXXXX")
 printf 'Evidence directory %s\n' "$out"
 
 remote() { timeout 8m ssh -T -F "$config" "$@"; }
+source "$(dirname "$0")/age-fixture.sh"
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-xray.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
 root_guest() {
@@ -70,11 +71,7 @@ cmp "$out/a-xray-version.stdout" "$out/b-xray-version.stdout"
 
 record a-preset root_guest a '/usr/bin/dotm config set host client'
 record b-preset root_guest b '/usr/bin/dotm config set host lab'
-record a-age-key root_guest a '/usr/bin/dotm key init -i /etc/dotm/age/keys.txt'
-record b-age-key root_guest b '/usr/bin/dotm key init -i /etc/dotm/age/keys.txt'
-on_a 'mkdir -p hosts/client/keys hosts/lab/keys'
-on_a 'cat > hosts/client/keys/host.pub' < "$out/a-age-key.stdout"
-on_a 'cat > hosts/lab/keys/host.pub' < "$out/b-age-key.stdout"
+record age-fixture seed_age_fixture "$workspace" a b
 
 record declarations-and-plans on_a 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -88,18 +85,15 @@ public_key=$(awk -F ': ' '$1 ~ /^(Public ?[Kk]ey|Password( \([Pp]ublic ?[Kk]ey\)
 [[ -n $uuid && -n $private_key && -n $public_key ]]
 
 cat > hosts/lab.rb <<'RUBY'
-age_key
 use_module "network/xray", role: :server, uuid_secret: "xray.uuid", private_key_secret: "xray.private_key"
 RUBY
 cat > hosts/client.rb <<RUBY
-age_key
 use_module "network/xray", role: :client, server: "$server", uuid_secret: "xray.uuid", public_key_secret: "xray.public_key",
   log_level: :warning, extra_config: {stats: {}, log: {dnsLog: false}}
 RUBY
-printf '%s\r\n' "$uuid" | dotm secret set --host lab --system xray.uuid
-printf '%s\n' "$private_key" | dotm secret set --host lab --system xray.private_key
-printf '%s\r\n' "$uuid" | dotm secret set --host client --system xray.uuid
-printf '%s\n' "$public_key" | dotm secret set --host client --system xray.public_key
+printf '%s\n' "$private_key" | dotm secret set xray.private_key
+printf '%s\r\n' "$uuid" | dotm secret set xray.uuid
+printf '%s\n' "$public_key" | dotm secret set xray.public_key
 
 dotm build --host lab > lab.build
 dotm build --host client > client.build
