@@ -933,6 +933,10 @@ module Dotm
     INPUT_METHODS = {
       Kernel => KERNEL_INPUT,
       Kernel.singleton_class => KERNEL_INPUT,
+      Time.singleton_class => %i[now],
+      Time => %i[initialize],
+      Random.singleton_class => %i[rand bytes new_seed urandom],
+      Random::Formatter => %i[random_number],
       IO => IO_INPUT
     }.freeze
     INPUT_CLASSES = [IO.singleton_class, File, File.singleton_class, FileTest, FileTest.singleton_class,
@@ -1576,7 +1580,8 @@ module Dotm
         # Built-in File.join only combines path components; Ruby callbacks are still traced.
         next if event.event == :c_call && owner == File.singleton_class && event.method_id == :join
 
-        if INPUT_CLASSES.include?(owner) || INPUT_METHODS[owner]&.include?(event.method_id) || event.self.equal?(ENV)
+        random_input = Random === event.self && %i[initialize rand bytes].include?(event.method_id)
+        if random_input || INPUT_CLASSES.include?(owner) || INPUT_METHODS[owner]&.include?(event.method_id) || event.self.equal?(ENV)
           # The snapshot covers the DSL's own reads. A path and the bytes read
           # are unavailable here for arbitrary Ruby and subprocess inputs.
           mark_non_reusable!
@@ -2710,6 +2715,11 @@ module Dotm
       end
     end
 
+    # For dependencies the Ruby runtime cannot trace.
+    def disable_cache!
+      @evaluation.mark_non_reusable!
+    end
+
     def file(path, source: UNSET, content: UNSET, mode: UNSET, owner: UNSET, group: UNSET, validate: UNSET)
       if !source.equal?(UNSET) && !content.equal?(UNSET)
         raise EvaluationError, "file accepts only one of source and content"
@@ -2727,6 +2737,9 @@ module Dotm
         file_content(@evaluation.source_bytes(resource, builtin_resources: (@entry.resources if @entry.builtin)), {kind: "source", path: resource}, priority)
       elsif !content.equal?(UNSET)
         value, priority = priority_value(content)
+        if nil.equal?(value)
+          raise EvaluationError, 'file content cannot be nil. Omit content to inherit it or pass "" to write an empty file'
+        end
         if OpaqueContent === value
           origin = SensitiveTemplate === value ? {kind: "template", path: value.dotm_path} : {kind: "literal"}
           fragments = value.dotm_parts.map do |part|
@@ -2856,9 +2869,9 @@ module Dotm
     def validate_identity_attribute(value, label)
       identity, = priority_value(value)
       valid = (String === identity && !identity.empty? && !identity.include?("\0")) ||
-        (Integer === identity && identity >= 0)
+        (Integer === identity && identity.between?(0, 0xffff_fffe))
       unless valid
-        raise EvaluationError, "#{label} must be a nonempty string or nonnegative integer"
+        raise EvaluationError, "#{label} must be a nonempty string or nonnegative integer below 4294967295"
       end
       value
     end
@@ -3215,6 +3228,9 @@ module Dotm
       value, = priority_value(path)
       unless String === value && !value.empty? && !value.include?("\0")
         raise EvaluationError, "target path must be a nonempty path string"
+      end
+      unless (value == "~" || value.start_with?("/", "~/")) && !value.split("/").include?("..")
+        raise EvaluationError, "target path must be absolute or home-relative without '..'"
       end
       if value.start_with?("~") && user.nil?
         raise EvaluationError, "target path #{value.inspect} requires a target user"

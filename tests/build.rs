@@ -2457,3 +2457,55 @@ use_module "@/team/tools""#,
         "{error}"
     );
 }
+
+#[test]
+fn dynamic_inputs_disable_reuse_and_static_literals_remain_cacheable() {
+    let dir = TempDir::new().unwrap();
+    for expr in [
+        "Time.now",
+        "Time.new",
+        "Random.rand",
+        "Random.new.rand",
+        "rand",
+        "disable_cache!",
+    ] {
+        put(
+            dir.path(),
+            "hosts/lab.rb",
+            format!("{expr}\nfile '/x', content: 'ok'"),
+        );
+        assert_eq!(
+            evaluation(dir.path(), "lab")["inputs"]["reusable"],
+            false,
+            "{expr}"
+        );
+    }
+    put(
+        dir.path(),
+        "hosts/lab.rb",
+        "file '/x', content: ''\nfile '/x', mode: 0o600, validate: nil\nsymlink '/y', to: '../x'",
+    );
+    assert_eq!(evaluation(dir.path(), "lab")["inputs"]["reusable"], true);
+}
+
+#[test]
+fn build_rejects_nil_content_and_invalid_static_attributes() {
+    let dir = TempDir::new().unwrap();
+    for (script, expected) in [
+        ("file '/x', content: nil", "content cannot be nil"),
+        ("file '/x', content: default(nil)", "content cannot be nil"),
+        ("file '/x', content: force(nil)", "content cannot be nil"),
+        ("file 'x', content: 'x'", "target path"),
+        ("directory '/a/../b'", "target path"),
+        ("file '/x', owner: 4294967295", "file owner"),
+        ("file '/x', group: 4294967296", "file group"),
+    ] {
+        put(dir.path(), "hosts/lab.rb", script);
+        let output = build(dir.path(), &["lab"]);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && err.contains(expected) && err.contains("hosts/lab.rb:1"),
+            "{script}: {err}"
+        );
+    }
+}

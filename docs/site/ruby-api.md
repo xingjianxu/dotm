@@ -304,9 +304,13 @@ file "/etc/example/config.json", content: config
 - **配套文件位置**：单文件入口（`features/editor.rb`）与目录入口（`features/editor/feature.rb`）里的 `source:`、`template(...)` 和 `resource_text(...)` 都默认从同名资源目录 `features/editor/` 读取；主机从 `hosts/<名称>/` 读取，module 从 `modules/<名称>/` 读取；拆分文件从其所在目录读取。
 - `resource_text(path)` 读取调用处资源目录下的 UTF-8 文件，返回普通 Ruby 字符串，保留换行和字面的 ERB 标记。可用 `completions: { deploy: resource_text("deploy.fish") }` 将脚本传入 Fish 模块。工作区源文件参与构建指纹，改动后重新求值。
 - **参数早校验**：`file`、`directory`、`symlink` 只接受显式定义的关键字参数，拼写错误（如 `mod:`）或非法属性值在构建阶段即刻报错。
-- **属主与权限**：`mode:` 接收 `0..0o7777` 整数；`owner:` 和 `group:` 接收非空字符串或非负整数 UID/GID。新建用户文件默认归 `target_user` 所有；已有资源的未声明属性保持原样。
+- **属主与权限**：`mode:` 接收 `0..0o7777` 整数；`owner:` 和 `group:` 接收非空字符串或`0..4294967294` 范围内的整数 UID/GID。新建用户文件默认归 `target_user` 所有；已有资源的未声明属性保持原样。
+
+目标路径须以 `/` 开头，或在用户上下文使用 `~`、`~/` 开头的路径，不能含 `..` 分量。符号链接的 `to:` 可以是相对路径。
 
 ### `file`
+
+省略 `content:` 可以继承已有内容声明，显式传入 `nil` 会导致构建失败。确实需要清空内容时写 `content: ""`。读取必填值时推荐 `params.fetch(:name)`，以便在缺失时定位参数。
 
 ```ruby
 file(path, source: ..., content: ..., mode: ..., owner: ..., group: ..., validate: ...)
@@ -743,3 +747,7 @@ end
 | 只写 `systemd.enable "nginx.service"` 期望改配置自动重启 | `systemd.enable` 只确保自启和运行，不自动重启已有进程 | 配合 `action "reload-nginx", scope: :system, watch: "...", command: ["systemctl", "reload", "nginx.service"]` |
 
 想看更底层的边界条件与规范定义，可查阅项目规范：[声明与合并](https://github.com/xingjianxu/dotm/blob/master/docs/spec/declarations.md)、[软件包与 systemd](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system-resources.md)、[环境变量](https://github.com/xingjianxu/dotm/blob/master/docs/spec/environment.md)。
+
+## 动态输入与构建缓存
+
+当配置依赖求值时刻或随机数时，常用的 `Time.now`、`Time.new`、`rand`、`Random.rand` 和 `Random.new.rand` 会触发下次重新求值。追踪无法覆盖任意 Ruby 扩展。在依赖其他动态数据的主机、feature 或 module 中调用 `disable_cache!`，即可让当前主机下次重新求值。生成的包仍可保存，静态配置无需调用。
