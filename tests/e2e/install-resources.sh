@@ -97,7 +97,8 @@ archive_cases() {
     python3 "$fixture" fixture "$incomplete" --without-glibc
     cmp "$requirements/requirements.json" "$incomplete/requirements/requirements.json"
     runs missing-glibc rejection resources_check "$incomplete/resources" "$incomplete/requirements"
-    grep -Eq 'dotm resources: .*glibc' "$work/missing-glibc.err"
+    grep -Fx 'dotm resources: base transaction is incomplete (missing packages: glibc)' \
+        "$work/missing-glibc.err"
 }
 
 native_cases() {

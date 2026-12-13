@@ -89,6 +89,31 @@ scripts/kvm/install-lab.sh down install-uefi
 
 `/data/dotm/runs/<运行 ID>/install/` 保存累计串口日志 `serial.log`、初始零簇范围 `blank-system-map.json`、最新的 `report.json` 及各阶段最后一次在线采集的报告。在线报告用 QMP 记录网卡和挂接的介质。关机后核对数据盘标记，可用 `collect --snapshot <名称>` 同时对系统盘和数据盘创建 qcow2 快照，并归档快照元数据。`down` 停止本批客体、采集关机报告并删除本批覆盖盘、种子盘、OVMF 变量与连接文件，保留日志和报告。同一运行 ID 随后可回读报告，重新测试时使用新 ID。独立夹具可通过 `DOTM_LAB_ROOT` 指向不同的绝对数据根，根目录内保持相同的 `images/` 和 `runs/` 结构。
 
+<a id="livecd-acceptance-environment"></a>
+
+#### LiveCD 联合验收环境
+
+在宿主机用 `scripts/kvm/lab.sh check` 核对 KVM、工具和数据根。另准备 Bash、Python 3.11+、Git、SSH、`gh`、`jq`、GNU coreutils、tar 和 `zstd`，供验签、取包、介质准备和串口编排使用。检查本地 VM-A/B 模板和完整镜像链、UEFI 固件，以及足够容纳 LiveCD 临时空间的内存和磁盘资源。VM-A 使用已有本地基线派生的测试客体，准备 Ruby 3.4.x 与 ERB、本地暂存空间、Arch/AUR 构建工具和安装资源。仅 VM-A 制作输入。联合验收依次启动独立 VM-B，每例分配 32768 MiB 内存，写盘操作限于当例的客体测试盘。
+
+| 环境变量 | 填写要求 |
+| --- | --- |
+| `INSTALL_ISO`、`INSTALL_SHA256` | 已有本地 Arch x86_64 安装 ISO 的绝对路径和 SHA-256。可使用预先核验的 ISO，或从现有 Arch 客体用 `archiso` 的 `releng` 配置制作，记录来源、配置和内核版本。UEFI 和 BIOS 均应引导至主机名 `archiso` 的测试 LiveCD，启用 `console=ttyS0,115200n8` 和 `ttyS0` 上的 root 自动登录。介质提供 `jq` 和 Python 3，起始无 dotm、Ruby、age 和 `gh`。 |
+| `DOTM_LIVECD_SSH_CONFIG` | 宿主机可读的 VM-A SSH 配置绝对路径。别名 `admin-a` 使用普通用户并可非交互 `sudo`，以便从本轮 Arch 工具链准备实际安装材料。 |
+| `DOTM_LIVECD_RELEASE_DIR` | 宿主机上的只读发行输入目录，包含 `trusted-root.jsonl`、`verified-index.json`、`verified.json` 和单个匹配的 `dotm-*.pkg.tar.zst`。按下文保存真实 `latest` 认证结果。 |
+| `DOTM_LIVECD_PRODUCT_SHA` | 上述发行包对应的完整 Git SHA，应在本地 `origin/master` 的历史上。检出相同的产品源码。若测试或文档另有改动，确认产品源码和构建输入仍与该发行提交一致，并记录验收脚本所在提交或差异。 |
+| `DOTM_LIVECD_KERNEL` | 用于在线场景升级的 Arch `linux-*.pkg.tar.zst` 绝对路径，旁边应有同名追加 `.sig` 的官方包签名。选择比安装快照中内核更新且可在同一客体启动的版本。 |
+| `DOTM_ARCH_SNAPSHOT` | Arch 软件源快照日期，格式 `YYYY-MM-DD`。选择与 VM-A 和 LiveCD 信任材料相容的快照，保留日期和来源。 |
+| `DOTM_ARCH_AUR_CACHE` | `offline` 场景必需。VM-A 内事先准备的 root 专用 `0700` 缓存目录的绝对路径，供构建离线资源。该目录不挂入测试目标。 |
+| `DOTM_LAB_ROOT` | 可选。已存在的绝对数据根，默认为 `/data/dotm`，包含同一套 `images/` 和 `runs/` 结构。数据根使用实际路径，数据根和 `runs/` 均由当前用户拥有。 |
+
+在选定的发行输入目录中，使用 [发布渠道校验入口](../spec/install-release.md#手工调用与离线验证)生成 `trusted-root.jsonl`，用 `resolve latest --index-out` 保存 `verified-index.json`。按解析出的固定 URL 取得软件包，再用 `verify latest` 对照索引、信任根和软件包，传入 `--require install-apply-v1`，将验证输出保存为 `verified.json`。核对 `git_sha` 与 `DOTM_LIVECD_PRODUCT_SHA` 一致，记录包的 SHA-256。同轮准备和目标安装须使用这个提交的构建。如果 `latest` 在运行中切换，记录不匹配并用当前版本的匹配源码和发行材料重新准备。完成环境后运行 [LiveCD 联合验收](acceptance.md#livecd-acceptance)。
+
+测试入口为每例派生独立的 VM-B 角色覆盖盘，先确认空白 `DOTM-SYSTEM`、带标记的 `DOTM-DATA` 及要保护的光盘。原生 Arch LiveCD 与 `DOTMINPUT` 分别只读挂接。`DOTMINPUT` 含生成的安装脚本与适用的配对归档、验证脚本、`expected-sha`、`expected-version` 和 `fixtures.sha256`，在线例另附 `kernel/`。断网场景完全省略客体网卡。首次开机前拔除两张光盘，冷启动前后通过 QMP 和客体报告回读设备。`report.json` 的 `real_iso` 应有输入摘要，`simulation` 应为空。`--simulated-system` 只覆盖实验室生命周期和预装系统引导，真实安装仍须用 ISO、生成脚本和配套材料走完写盘与开机。
+
+联合运行目录 `runs/<run-id>/` 保存 `preflight.log`、`environment.txt`、`release.json` 和 `results.tsv`。各场景子目录的 `guest.txt` 指向独立客体运行 ID，`fixtures.sha256` 和 `resources.iso.sha256` 保存材料摘要，`prepare.log`、`exercise.log`、`verify.log` 和在线例的 `updated.log` 保存各阶段脱敏输出。`installer-running.json`、`first-boot-running.json` 和在线例的 `updated-boot-running.json` 记录 QMP 设备与网络。底层客体运行目录的 `install/` 另存串口和模板、设备、数据标记报告。
+
+清理前核对 `templates_unchanged` 和关机报告的 `data_marker.preserved`。所有测试凭据均为临时合成数据，用受限文件传递，归档只保留脱敏证据。测试入口清理本轮 QEMU、覆盖盘、固件变量、资源 ISO 和 VM-A 私有准备目录，确认本轮连接文件和凭据没有残留，保留本地模板、发行输入与验收记录。检查 `results.tsv` 的清理状态，若需手动收尾，使用 `guest.txt` 中的客体运行 ID 执行 `scripts/kvm/install-lab.sh down <客体运行 ID>`，并按该例的 `cleanup.log` 核对其他残留。[虚拟机清理约定](#task-vm-cleanup)
+
 ### 构建和安装 dotm Arch 包
 
 将待验收的 Git 树复制到 VM-A，由非 root 构建账号使用快照里的 Rust 和 `base-devel` 打包。从检出的 `packaging/arch` 目录运行 `makepkg`。用 `BUILDDIR` 和 `PKGDEST` 指定客体内的构建及产物目录，并记录 Git 提交与包的 SHA-256。在 A、B 上分别用 `sudo pacman -U <dotm 包路径>` 安装同一份包。包安装后，可在全新 A 上用 root 运行 `tests/e2e/arch-sudo.sh`，验证本机权限与两段式收包并生成供 B 使用的帧。运行脚本需要 `sqlite` 和 `python`。
