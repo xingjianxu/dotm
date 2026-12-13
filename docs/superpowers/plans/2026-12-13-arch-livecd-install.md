@@ -49,7 +49,7 @@
 
 第一批可分别启动 K1、P1、D1、T1，以及仅依赖已定脚本接口的 N1、B1、R1。按可用并发槽和独立审查资源分组。N1、B1、R1 可用测试清单验证模块，真实生产者与消费者在 I1 一起验收。第二批按各自前置放行 D2、C1、G1。第三批 C2 依赖 C1。第四批 I1 贯通全链路。最终 T2 对同一已交付版本独立验收。
 
-K1 先改普通包密文和公共 DSL。C1 负责动作字段及目标模式，G1 负责安装声明、脚本输出和安装 CLI。D1 → D2 依次拥有磁盘运行时，G1 通过只读导出消费布局。G1 与 C1 修改公共入口时由主 Agent 逐项合并，G1 不改动作字段。R1 只消费 P1 规定的发行清单。C2 只输出额外资源需求。I1 最后接管脚本调度。公共索引、主帮助与 Fish 按合并顺序复核。安装阶段交换 UTF-8 JSON 清单和受限临时目录，禁止 eval 外部内容。
+K1 先改普通包密文和公共 DSL。C1 负责动作字段及目标模式，G1 负责安装声明、脚本输出和安装 CLI。D1 → D2 依次拥有磁盘运行时，G1 通过只读导出消费布局。D2 交还 src/disk_cli.rs 后 G1 才能添加只读导出。C1 交还 src/main.rs 和 src/build/context.rb 后 G1 才能注册安装入口。独立文件可以并行开发。G1 不改动作字段。R1 只消费 P1 规定的发行清单。C2 只输出额外资源需求。I1 最后接管脚本调度。公共索引、主帮助与 Fish 按合并顺序复核。安装阶段交换 UTF-8 JSON 清单和受限临时目录，禁止 eval 外部内容。
 
 ### 每卡共同检查
 
@@ -93,10 +93,10 @@ K1 先改普通包密文和公共 DSL。C1 负责动作字段及目标模式，G
 
 `disk(..., home: true|false, home_size: ...)，dotm disk generate --host <host> 默认输出当前目录 disk-<host>.sh`。
 
-- [ ] tester 在列出的测试入口新增 `livecd_d1_contract` 场景。缺 home_size 的 XFS 拒绝生成。Btrfs 禁用 home 后无 @home，home 快照或 home_size 报错。小盘和 4Kn 边界不越界。
+- [ ] tester 在列出的测试入口新增 `livecd_d1_contract` 场景。XFS 仅在 home: true 且缺少 home_size: 时因缺少大小拒绝生成。省略 home: 或设为 false 时生成无独立 HOME 的布局。Btrfs 禁用 home 后无 @home，home 快照或 home_size 报错。小盘和 4Kn 边界不越界。
 - [ ] 运行 `cargo test --test disk_cli`，先确认可复现上述缺失行为，排除工具链与夹具错误。
 - [ ] 保留 Btrfs 默认 @home 和 XFS 默认无 HOME。XFS 仅允许正 MiB 整数或 MiB/GiB。先保留尾部固定 HOME，再算 ROOT。手写 :remaining 仍须末尾。
-- [ ] 统一生成、只读规划、实际写盘和回读的容量算法。默认和显式输出均拒绝覆盖，保持独立脚本选盘、Snapper 及菜单可用。
+- [ ] 统一生成、只读规划、实际写盘和回读的容量算法。默认和显式输出均拒绝覆盖，保持独立脚本选盘、Snapper 及分阶段命令可用。
 - [ ] 复跑 `cargo test --test disk_cli` 至退出 0，核对输入与断言。再验证实际入口。dotm disk generate --host lab，bash disk-lab.sh plan，在客体临时盘验证实际扇区、UUID 与挂载。
 - [ ] 执行共同检查，将实际版本与结果写回 [D1 #205](https://github.com/xingjianxu/dotm/issues/205)。按本卡范围提交、独立复审、合并并在交付版本上复验。
 
@@ -243,13 +243,13 @@ K1 先改普通包密文和公共 DSL。C1 负责动作字段及目标模式，G
 
 `bash tests/e2e/livecd-acceptance.sh <run-id> 对应同一已合并提交，记录脚本、资源包、dotm、固件、模板及结果证据`。
 
-- [ ] tester 在列出的测试入口新增 `livecd_t2_contract` 场景。无网络、无预装目标缓存、无配置工作区仍完成部署；失败重试不破坏保留对象，移除介质可独立启动，首次正常 plan 无虚假动作。
-- [ ] 运行 `bash -n tests/e2e/livecd-acceptance.sh`，先确认可复现上述缺失行为，排除工具链与夹具错误。
+- [ ] tester 在列出的测试入口新增 `livecd_t2_contract` 场景。同一提交在无网卡、无预装目标缓存、无配置工作区的目标上，使用实际配套包完成 AUR 与 Rust 工具链安装。错误口令、版本不兼容、缺依赖、资源包损坏和选中介质盘均在写盘前拒绝。失败重试保留原有对象且不重复清盘。移除介质可独立启动，常规 plan、apply 无虚假接管或动作。
+- [ ] 先运行 `bash -n tests/e2e/livecd-acceptance.sh` 检查脚本语法，再用独立运行 ID 验证失败夹具会得到预期诊断。
 - [ ] 建立在线和断网、两种 UEFI 挂载点及 BIOS、XFS 与 Btrfs、空盘与选择性重装的验收矩阵。比较每条拒绝路径的写盘前后证据。
 - [ ] 核对登录、网络、权限、服务、Snapper、nftables 和更新内核后重启。记录真实 LiveCD 与模拟环境差异，失败归原卡，复测归档再清理。
-- [ ] 复跑 `bash -n tests/e2e/livecd-acceptance.sh` 至退出 0，核对输入与断言。再验证实际入口。运行完整验收入口，逐例记录退出码、状态、标记内容和日志，缺真实介质不可报真实 LiveCD 通过。
+- [ ] 运行 `bash tests/e2e/livecd-acceptance.sh <run-id>`，核对上述断言，逐例记录退出码、状态、标记内容和日志，缺真实介质不可报真实 LiveCD 通过。
 - [ ] 执行共同检查，将实际版本与结果写回 [T2 #215](https://github.com/xingjianxu/dotm/issues/215)。按本卡范围提交、独立复审、合并并在交付版本上复验。
 
 ## 联合验收与交接
 
-T2 核对同一提交的 Git SHA、包和脚本摘要、VM 模板、启动模式、运行 ID 与串口记录。至少覆盖在线 UEFI /boot XFS、断网 UEFI /efi Btrfs、BIOS MBR、选择性重装与断点恢复。用成功及拒绝记录分别证明系统可启动、终端授权生效、数据和快照可追溯、服务开机生效、密钥不泄漏、重试不重复清盘。项目要求的归档位于 `/data/dotm/runs/<run-id>/`。清理运行期密钥、覆盖盘和临时网络，保留基线及脱敏证据。
+T2 核对同一提交的 Git SHA、包和脚本摘要、VM 模板、启动模式、运行 ID 与串口记录。至少覆盖在线 UEFI /boot XFS、断网 UEFI /efi Btrfs、BIOS MBR、选择性重装与断点恢复。按 T2 实际入口验收离线 AUR 与工具链、各类写前拒绝和开机后的常规部署。用成功及拒绝记录分别证明系统可启动、终端授权生效、数据和快照可追溯、服务开机生效、密钥不泄漏、重试不重复清盘。项目要求的归档位于 `/data/dotm/runs/<run-id>/`。清理运行期密钥、覆盖盘和临时网络，保留基线及脱敏证据。
