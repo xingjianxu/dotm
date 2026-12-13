@@ -201,44 +201,44 @@ def preview_install_policies(directory):
     print("  Live service state changes are skipped during installation")
 
 
+def preview_choices(directory, layout):
+    disk_count = len(layout["devices"])
+    partition_count = len(layout["partitions"])
+    mount_count = len(layout["mounts"])
+
+    def read(filename, count, allowed):
+        values = (directory / filename).read_text().splitlines()
+        require(len(values) == count and all(value in allowed for value in values),
+                "invalid disk selection preview")
+        return values
+
+    sizes = disk_count + partition_count + mount_count
+    default = read("preview-default", sizes, {"keep", "rebuild"})
+    alternate = read("preview-alternate", sizes, {"keep", "rebuild"})
+    pending = read("preview-pending", disk_count, {"none", "data", "system"})
+
+    def describe(index, disk):
+        first, second = default[index], alternate[index]
+        if first == second:
+            if first == "rebuild" and pending[disk] == "data":
+                return "rebuild if data disk is authorized"
+            return first
+        if pending[disk] == "system":
+            return f"{first} with an existing layout, {second} if the system disk is blank"
+        return f"{first} by default, {second} if data disk is authorized"
+
+    return (describe,
+            lambda part: disk_count + part,
+            lambda mount: disk_count + partition_count + mount,
+            pending)
+
+
 def plan(directory, mode, archive, arguments):
     install = read_json(directory, "install.json")
     layout = read_json(directory, "layout.json")
     requirements = read_json(directory, "requirements.json")
-    devices = {device["name"]: device for device in layout["devices"]}
-    system_mount, = [mount for mount in layout["mounts"] if mount["path"] == "/"]
-    system_partition = layout["partitions"][system_mount["part"]]
-    system_disk = layout["devices"][system_partition["disk"]]["name"]
-    bindings = {}
-    for value in arguments.device:
-        disk, separator, path = value.partition("=")
-        require(separator and disk in devices and disk not in bindings and path.startswith("/"),
-                "--device requires one DISK=/absolute/path per named runtime disk")
-        require(devices[disk]["device"] == "runtime", f"device for {disk} is fixed by the layout")
-        bindings[disk] = path
-    format_disks = set(arguments.format_data)
-    require(len(format_disks) == len(arguments.format_data) and format_disks <= devices.keys()
-            and system_disk not in format_disks, "--format-data requires distinct named data disks")
-    require(not (format_disks and arguments.preserve_data),
-            "--preserve-data and --format-data are mutually exclusive")
-
-    choices = {}
-    for action, requested in (("keep", arguments.keep), ("rebuild", arguments.rebuild)):
-        for item in requested:
-            require(item not in choices, f"conflicting or duplicate selection for {item}")
-            fields = item.split("/")
-            require(1 <= len(fields) <= 3 and fields[0] in devices,
-                    f"unknown disk selection {item}")
-            chosen = devices[fields[0]]
-            idx = layout["devices"].index(chosen)
-            if len(fields) >= 2:
-                part = next((i for i, spec in enumerate(layout["partitions"])
-                             if spec["disk"] == idx and spec["name"] == fields[1]), None)
-                require(part is not None, f"unknown partition selection {item}")
-                if len(fields) == 3:
-                    require(any(mount["part"] == part and mount["subvol"] == fields[2]
-                                for mount in layout["mounts"]), f"unknown subvolume selection {item}")
-            choices[item] = action
+    bindings = dict(value.split("=", 1) for value in arguments.device)
+    describe, part_choice, mount_choice, pending = preview_choices(directory, layout)
 
     print(f"Host: {install['host']}")
     print(f"Mode: {mode}")
@@ -260,17 +260,9 @@ def plan(directory, mode, archive, arguments):
     for index, disk in enumerate(layout["devices"]):
         name = disk["name"]
         path = bindings.get(name, disk["device"])
-        if name in choices:
-            action = f"explicit {choices[name]} request; compatibility and authorization pending"
-        elif name == system_disk:
-            action = "system root rebuild by default; layout and authorization pending"
-        elif name in format_disks:
-            action = "data rebuild requested; confirmation pending"
-        elif arguments.preserve_data:
-            action = "preserve data"
-        else:
-            action = "preserve data by default; confirmation pending"
-        print(f"Disk {name} ({disk['table']}): {action}")
+        print(f"Disk {name} ({disk['table']}): {describe(index, index)}")
+        if pending[index] == "data":
+            print("  Data disk erase authorization defaults to no")
         if path == "runtime":
             print("  Device binding pending")
         elif not Path(path).is_block_device():
@@ -284,27 +276,18 @@ def plan(directory, mode, archive, arguments):
         for part_index, partition in enumerate(layout["partitions"]):
             if partition["disk"] != index:
                 continue
-            part_name = f"{name}/{partition['name']}"
-            disposition = choices.get(part_name, choices.get(name))
-            if disposition is None:
-                if name in format_disks:
-                    disposition = "rebuild requested"
-                elif partition is system_partition and not system_mount["subvol"]:
-                    disposition = "rebuild system root by default"
-                else:
-                    disposition = "keep with a compatible existing layout"
-            print(f"  {partition['name']}: {partition['fs']} {partition['size']} ({disposition})")
-            for mount in layout["mounts"]:
-                if mount["part"] != part_index:
-                    continue
-                mount_choice = choices.get(f"{part_name}/{mount['subvol']}") if mount["subvol"] else None
-                if mount is system_mount and mount["subvol"] and mount_choice is None:
-                    mount_choice = "rebuild system root by default"
-                print(f"    {mount['path']!r} {mount['subvol']!r} ({mount_choice or disposition})")
-    if not any(mount["path"] == "/home" for mount in layout["mounts"]):
-        print("  /home is part of the system root and follows its rebuild")
-    for item, action in choices.items():
-        print(f"Requested {action} {item}; layout compatibility and authorization pending")
+            print(f"  {partition['name']}: {partition['fs']} {partition['size']} "
+                  f"({describe(part_choice(part_index), index)})")
+            for mount_index, mount in enumerate(layout["mounts"]):
+                if mount["part"] == part_index:
+                    print(f"    {mount['path']!r} {mount['subvol']!r} "
+                          f"({describe(mount_choice(mount_index), index)})")
+    root, = (index for index, mount in enumerate(layout["mounts"]) if mount["path"] == "/")
+    mounts = layout["mounts"]
+    if not any(mount["path"] == "/home" for mount in mounts):
+        disk = layout["partitions"][mounts[root]["part"]]["disk"]
+        print(f"  /home has no separate mount and follows / ({describe(mount_choice(root), disk)})")
+    print("A kept system root must be empty. Retained filesystem layout and HOME ownership still need verification.")
     print("Write authorization and configuration application skipped")
 
 

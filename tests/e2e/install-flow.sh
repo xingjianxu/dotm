@@ -288,6 +288,7 @@ assert_unmounted() {
 }
 
 verify() {
+    local bundle=/root/dotm-i1-fixture/ordinary-bundle.tar.zst hash size
     [[ $EUID == 0 && -d /sys/firmware/efi && ! -e /run/archiso ]]
     [[ $(findmnt -n -o FSTYPE /) == btrfs && $(findmnt -n -o FSROOT /) == /@root ]]
     [[ $(findmnt -n -o FSTYPE /efi) == vfat ]]
@@ -295,7 +296,7 @@ verify() {
     [[ $(findmnt -n -o FSROOT /home/.snapshots) == /@home_snapshots ]]
     [[ $(ip -o link show | cut -d: -f2 | xargs) == lo ]]
     [[ $(lsblk -dn -o TYPE | sort -u) == disk ]]
-    [[ $(hostname) == lab ]]
+    [[ $(< /proc/sys/kernel/hostname) == lab ]]
     [[ -e /run/dotm-i1-service ]]
     [[ $(< /home/i1-retained) == retained-from-first-attempt ]]
     [[ $(< /var/tmp/dotm-i1-initialized) == init && $(< /var/tmp/dotm-i1-retries) == retry ]]
@@ -308,7 +309,11 @@ verify() {
     bootctl status --no-pager
     pacman -Q dotm snapper
     cd /
-    dotm plan --bundle /root/dotm-i1-fixture/ordinary-bundle.tar.zst --json > /run/dotm-i1-ordinary-plan.json
+    hash=$(sha256sum < "$bundle")
+    size=$(stat -c %s -- "$bundle")
+    { printf '{"frame_version":1,"expect_sha256":"%s","bundle_size":%s,"delete_decisions":[]}\n' \
+          "${hash%% *}" "$size"; cat -- "$bundle"; } |
+        dotm plan --bundle - --json > /run/dotm-i1-ordinary-plan.json
     jq -e '.command == "plan" and (.hosts | length == 1) and
         (.hosts[0] | .host == "lab" and (.will_bind | not) and
         (.actions | length == 0) and (.changes | all(.change == "unchanged")))' /run/dotm-i1-ordinary-plan.json

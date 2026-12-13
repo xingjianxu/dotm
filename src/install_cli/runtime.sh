@@ -281,22 +281,28 @@ install_network_close() {
 }
 
 install_check_key_path() {
-    local path=$1
+    local path=$1 expect=${2:-0}
     assert_safe_path "${path%/*}"
     if [[ -e $path || -L $path ]]; then
         [[ -n $INSTALL_IDENTITY && -f $path && ! -L $path && $(stat -c '%u:%g:%a:%h' -- "$path") == 0:0:600:1 ]] &&
             cmp -s -- "$INSTALL_IDENTITY" "$path" ||
             { install_error 'target workspace identity differs or its permissions are unsafe'; return 1; }
+    elif [[ $INSTALL_IDENTITY && $expect == 1 ]]; then
+        install_error 'target workspace identity is missing'; return 1
     fi
 }
 
 install_preflight_key() {
-    local logical=/etc/dotm/age/keys.txt row path
+    local logical=/etc/dotm/age/keys.txt row path expect=0
     row=$(reinstall_path_mount "$logical") || return
-    [[ ${REINSTALL_MOUNT_ACTION[row]} == keep ]] || return 0
+    if (( INSTALL_LEVEL >= 3 )); then
+        expect=1
+    elif [[ ${REINSTALL_MOUNT_ACTION[row]} != keep ]]; then
+        return 0
+    fi
     reinstall_open_inspection "$row"
     path=$(reinstall_mount_relative "$row" "$logical") || return
-    install_check_key_path "$path" || return
+    install_check_key_path "$path" "$expect" || return
     reinstall_close_inspection
 }
 
@@ -307,6 +313,7 @@ install_key() {
         install -d -m 0700 -- "${path%/*}" || return
         install_metadata write "$path" <"$INSTALL_IDENTITY" || return
     fi
+    install_check_key_path "$path" 1
 }
 
 install_configure() {
@@ -332,37 +339,72 @@ install_configure() {
 }
 
 install_on_exit() {
-    local status=$1 problem=0
+    local status=$1 problem=0 finalizing=0
     [[ ${INSTALL_STAGE:-} ]] || return 0
+    if (( status == 0 )) && [[ $INSTALL_STAGE == cleanup ]]; then finalizing=1; fi
     cleanup_disk_mounts || problem=1
     install_network_close || problem=1
     if [[ ${INSTALL_BATCH:-} ]]; then
-        if (( ! INSTALL_STATE_ACTIVE || INSTALL_LEVEL == 5 )) || [[ $INSTALL_ONLINE_CACHE != "$INSTALL_BATCH/"* ]]; then
+        if (( ! INSTALL_STATE_ACTIVE )) || [[ $INSTALL_ONLINE_CACHE != "$INSTALL_BATCH/"* ]]; then
             rm -rf --one-file-system -- "$INSTALL_BATCH" || problem=1
         else
             rm -rf --one-file-system -- "$INSTALL_BATCH/prepare" || problem=1
         fi
     fi
-    if (( INSTALL_LEVEL == 5 )) && [[ ${INSTALL_ONLINE_CACHE:-} && -d $INSTALL_ONLINE_CACHE ]]; then
+    if (( finalizing && problem == 0 )) && [[ ${INSTALL_ONLINE_CACHE:-} && -d $INSTALL_ONLINE_CACHE ]]; then
         rm -rf --one-file-system -- "${INSTALL_ONLINE_CACHE%/*}" || problem=1
     fi
     if (( ! INSTALL_STATE_ACTIVE )); then
         if (( INSTALL_STATE_CREATED )); then rm -rf --one-file-system -- "$INSTALL_STATE" || problem=1; fi
-    elif ((status == 0 && problem == 0)); then
-        install_report succeeded || problem=1
+        if (( status != 0 )); then
+            printf 'Installation stopped at %s before disk operations.\n' "$INSTALL_STAGE" >&2
+        fi
+        return "$problem"
+    fi
+    if (( finalizing && problem == 0 )); then
+        INSTALL_STAGE=complete
+        if INSTALL_FINAL_REPORT=$(install_report_data succeeded) &&
+           INSTALL_FINAL_CHECKPOINT=$(install_phase_proof 5); then
+            INSTALL_FINALIZE=1
+            return 0
+        fi
+        INSTALL_STAGE=cleanup
+        problem=1
+    fi
+    if install_report failed; then
+        printf 'Installation stopped at %s. Report: %s/report.json\n' "$INSTALL_STAGE" "$INSTALL_STATE" >&2
+    else
+        printf 'Installation stopped at %s. Could not update %s/report.json.\n' "$INSTALL_STAGE" "$INSTALL_STATE" >&2
+        problem=1
+    fi
+    if [[ $INSTALL_STAGE == cleanup ]]; then
+        printf '%s\n' 'The installed system passed verification. Check remaining installer mounts and temporary data before rebooting.' >&2
+        [[ ! $INSTALL_BATCH || ! -d $INSTALL_BATCH ]] ||
+            printf 'Installer work directory: %s\n' "$INSTALL_BATCH" >&2
+        [[ ! $INSTALL_ONLINE_CACHE || ! -d ${INSTALL_ONLINE_CACHE%/*} ]] ||
+            printf 'Online resource directory: %s\n' "${INSTALL_ONLINE_CACHE%/*}" >&2
+    else
+        printf 'Reuse this state with --resume --state %s and the same device bindings.\n' "$INSTALL_STATE" >&2
+    fi
+    return "$problem"
+}
+
+# The bootstrap has removed the payload by now. Publish the prepared JSON
+# using D2's atomic state writer, which depends only on the live shell tools.
+install_finalize() {
+    local status=$1 REINSTALL_STATE=$INSTALL_STATE failed
+    if ((status == 0)) &&
+       reinstall_state_write report.json "$INSTALL_FINAL_REPORT" &&
+       reinstall_state_write checkpoint "$INSTALL_FINAL_CHECKPOINT"; then
         printf '\nInstalled dotm %s with %s. Report: %s/report.json\n' \
             "$(jq -r '.version + "-" + (.pkgrel | tostring)' <<< "$INSTALL_RELEASE")" \
             "$INSTALL_BOOT_STRATEGY" "$INSTALL_STATE"
         printf '%s\n' 'Remove the LiveCD and installation media, then reboot when ready.'
-    else
-        install_report failed || problem=1
-        printf 'Installation stopped at %s. Report: %s/report.json\n' "$INSTALL_STAGE" "$INSTALL_STATE" >&2
-        printf 'Reuse this state with --resume --state %s and the same device bindings.\n' "$INSTALL_STATE" >&2
+        return 0
     fi
-    if (( status != 0 && ! INSTALL_STATE_ACTIVE )); then
-        printf 'Installation stopped at %s before disk operations.\n' "$INSTALL_STAGE" >&2
-    fi
-    return "$problem"
+    failed=$(jq -c '.stage = "cleanup" | .status = "failed"' <<< "$INSTALL_FINAL_REPORT") &&
+        reinstall_state_write report.json "$failed" || :
+    install_error 'the installed system passed verification; inspect the private payload cleanup and state directory before rebooting'
 }
 
 install_run() {
@@ -513,6 +555,7 @@ install_run() {
         install_check_homes "$INSTALL_STATE/homes.json" || return
         install_preflight_key || return
         install_recheck_boot || return
+        if (( INSTALL_LEVEL < 2 )); then install_check_space || return; fi
         reinstall_apply || return
     fi
     if ((INSTALL_LEVEL < 1)); then install_checkpoint 1 || return; fi
@@ -528,6 +571,9 @@ install_run() {
             CLEANUP_MOUNTS+=("$mount ${VERIFIED_NUMBER[M_PART[mount]]}")
     done
 
+    if (( INSTALL_LEVEL >= 3 )); then
+        install_check_key_path "$INSTALL_ROOT/etc/dotm/age/keys.txt" 1 || return
+    fi
     if [[ ! -f $INSTALL_BOOT_PLAN/bound.json ]]; then
         boot_bind "$INSTALL_ROOT" "$INSTALL_BOOT_PLAN" "${DEVICE_PATH[REINSTALL_SYSTEM_DISK]}" >/dev/null || return
     fi
@@ -561,9 +607,8 @@ install_run() {
     ensure_existing_mounts "$INSTALL_ROOT" 1
     install_metadata fstab "$INSTALL_ROOT" "$INSTALL_DIR/fstab.expected" verify || return
     install_metadata login-verify "$INSTALL_ROOT" "$INSTALL_LOGIN_ACCOUNT" || return
+    install_check_key_path "$INSTALL_ROOT/etc/dotm/age/keys.txt" 1 || return
     boot_verify "$INSTALL_ROOT" "$INSTALL_BOOT_PLAN" >/dev/null || return
     install_sync_target || return
-    cleanup_disk_mounts || return
-    INSTALL_STAGE=complete
-    install_checkpoint 5
+    INSTALL_STAGE=cleanup
 }

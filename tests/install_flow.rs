@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use dotm::bundle::read_verified;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -195,9 +196,17 @@ impl Workspace {
         fs::create_dir(&inputs).unwrap();
         let bundle = payload(&script, "bundle.tar.zst");
         fs::write(inputs.join("bundle.tar.zst"), &bundle).unwrap();
-        for name in ["installer.py", "layout.json", "preflight.sh", "runtime.sh"] {
+        for name in [
+            "installer.py",
+            "layout.json",
+            "network.json",
+            "network.py",
+            "runtime.sh",
+        ] {
             fs::write(inputs.join(name), payload(&script, name)).unwrap();
         }
+        let (bootstrap, _) = script.split_once("\ninstall_payload() {\n").unwrap();
+        fs::write(inputs.join("preflight.sh"), bootstrap).unwrap();
 
         // The same archive bytes feed the helper on hosts without Arch's bsdtar.
         let bsdtar = self.path().join("bin/bsdtar");
@@ -435,13 +444,30 @@ fn resume_accepts_an_automatically_allocated_home_verified_by_target_passwd() {
         ),
     )
     .unwrap();
-    checked(
-        site.preflight_command(&inputs, "local-accounts")
-            .arg(passwd)
-            .arg(inputs.join("local-accounts.json"))
-            .output()
+    let scanned = inputs.join("local-accounts.json");
+    let output = site
+        .preflight_command(&inputs, "local-accounts")
+        .arg(&passwd)
+        .arg(&scanned)
+        .output()
+        .unwrap();
+    if fs::metadata(&passwd).unwrap().uid() == 0 {
+        checked(output);
+    } else {
+        rejected(
+            output,
+            "unsafe target local account database during recovery",
+        );
+        assert!(!scanned.exists());
+        fs::write(
+            scanned,
+            serde_json::to_vec(&serde_json::json!({
+                "alice": {"uid": owner.uid(), "gid": owner.gid(), "home": "/home/alice"}
+            }))
             .unwrap(),
-    );
+        )
+        .unwrap();
+    }
     checked(site.preflight(&inputs, "home-check", &resume));
 }
 
@@ -492,4 +518,196 @@ install_on_exit 1
         b"network attempted\n"
     );
     assert!(!batch.exists());
+}
+
+#[test]
+fn install_preview_reports_the_disabled_target_connection() {
+    let site = Workspace::new();
+    let inputs = site.unpack_preflight(
+        r#"
+use_module 'network/networkmanager', connections: {
+  manual: { type: :ethernet, interface: 'enp1s0', autoconnect: false },
+  automatic: { type: :ethernet, interface: 'enp2s0' }
+}
+"#,
+    );
+    let report = checked(site.livecd(&["plan", "--online"]));
+    assert!(
+        report.contains("Target connection 'manual' has autoconnect disabled"),
+        "{report}"
+    );
+    assert!(
+        !report.contains("Target connection 'automatic' has autoconnect disabled"),
+        "{report}"
+    );
+    let network: Value =
+        serde_json::from_slice(&fs::read(inputs.join("network.json")).unwrap()).unwrap();
+    assert_eq!(network["connections"]["manual"]["autoconnect"], false);
+    let skipped = checked(site.preflight(&inputs, "no-autoconnect", &[]));
+    assert_eq!(
+        serde_json::from_str::<Value>(&skipped).unwrap(),
+        serde_json::json!(["manual"])
+    );
+
+    let package = fs::read(inputs.join("bundle.tar.zst")).unwrap();
+    let bundle = read_verified(&package, &format!("{:x}", Sha256::digest(&package))).unwrap();
+    assert!(bundle.blobs.values().any(|blob| {
+        String::from_utf8_lossy(blob)
+            .lines()
+            .any(|line| line == "autoconnect=false")
+    }));
+    checked(
+        Command::new(program("python3").unwrap())
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"
+import json
+from pathlib import Path
+import runpy
+import sys
+
+fixture = Path(sys.argv[1])
+network = runpy.run_path(str(fixture / 'network.py'))
+connections = json.loads((fixture / 'network.json').read_bytes())['connections']
+profiles, controllers = network['plan_connections'](connections)
+assert set(profiles) == {'manual', 'automatic'} and not controllers
+"#,
+            ])
+            .arg(inputs)
+            .output()
+            .unwrap(),
+    );
+}
+
+fn preview_decision(report: &str, object: &str, decision: &str) {
+    assert!(
+        report
+            .lines()
+            .any(|line| line.trim_start().starts_with(object) && line.contains(decision)),
+        "expected {object:?} to show {decision:?}: {report}"
+    );
+}
+
+#[test]
+fn preview_keeps_disk_tables_and_only_rebuilds_selected_partitions() {
+    let site = Workspace::new();
+    fs::write(
+        site.path().join("hosts/lab.rb"),
+        r#"
+disks do
+  disk :system, device: :runtime, preset: :gpt_xfs
+  disk :archive, device: :runtime do
+    gpt do
+      partition :saved, size: '1GiB' do
+        filesystem :ext4, mountpoint: '/data/saved'
+      end
+      partition :replace, size: :remaining do
+        filesystem :ext4, mountpoint: '/data/replace'
+      end
+    end
+  end
+end
+"#,
+    )
+    .unwrap();
+    checked(site.generate());
+    let report = checked(site.livecd(&[
+        "plan",
+        "--online",
+        "--keep",
+        "system",
+        "--format-data",
+        "archive",
+        "--rebuild",
+        "archive/replace",
+    ]));
+    preview_decision(&report, "root:", "rebuild");
+    preview_decision(&report, "esp:", "keep");
+    preview_decision(&report, "saved:", "keep");
+    preview_decision(&report, "replace:", "rebuild");
+}
+
+#[test]
+fn preview_rebuilds_btrfs_root_subvolume_inside_a_retained_parent() {
+    let site = Workspace::new();
+    checked(site.generate());
+    let report = checked(site.livecd(&[
+        "plan",
+        "--online",
+        "--keep",
+        "system",
+        "--rebuild",
+        "system/root/@cache",
+    ]));
+    preview_decision(&report, "root:", "keep");
+    preview_decision(&report, "'/' '@root'", "rebuild");
+    preview_decision(&report, "'/home' '@home'", "keep");
+    preview_decision(&report, "'/var/cache' '@cache'", "rebuild");
+    rejected(
+        site.livecd(&[
+            "plan",
+            "--online",
+            "--keep",
+            "system",
+            "--rebuild",
+            "system/root",
+        ]),
+        "subvolume",
+    );
+}
+
+#[test]
+fn resume_after_configure_requires_the_same_private_key_and_mode() {
+    let site = Workspace::new();
+    let inputs = site.unpack_preflight("");
+    let identity = site.path().join("original-identity");
+    let target = site.path().join("target-key");
+    fs::write(&identity, b"synthetic immutable identity").unwrap();
+
+    let preflight = |level: &str| {
+        Command::new(&site.bash)
+            .env("PATH", site.path().join("bin"))
+            .args([
+                "-c",
+                r#"
+source "${1%/*}/preflight.sh"
+source "$1"
+INSTALL_LEVEL=$4
+INSTALL_IDENTITY=$2
+target=$3
+REINSTALL_MOUNT_ACTION=(rebuild)
+assert_safe_path() { [[ -d $1 && ! -L $1 ]]; }
+reinstall_path_mount() { printf '0\n'; }
+reinstall_open_inspection() { return 0; }
+reinstall_mount_relative() { printf '%s\n' "$target"; }
+reinstall_close_inspection() { return 0; }
+# Model root ownership in the isolated test directory while reading real modes and links.
+stat() { printf '0:0:%s\n' "$(command stat -c '%a:%h' -- "$target")"; }
+install_preflight_key
+"#,
+                "installer-resume-key-test",
+            ])
+            .arg(inputs.join("runtime.sh"))
+            .arg(&identity)
+            .arg(&target)
+            .arg(level)
+            .output()
+            .unwrap()
+    };
+
+    checked(preflight("2"));
+    rejected(preflight("3"), "identity");
+    assert!(!target.exists());
+    fs::write(&target, b"another synthetic identity").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    rejected(preflight("3"), "identity");
+    assert_eq!(fs::read(&target).unwrap(), b"another synthetic identity");
+    fs::write(&target, fs::read(&identity).unwrap()).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    rejected(preflight("3"), "identity");
+    assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o644);
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    checked(preflight("3"));
 }

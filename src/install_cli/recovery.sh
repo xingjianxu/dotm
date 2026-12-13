@@ -50,7 +50,7 @@ install_stage() {
     if (( INSTALL_STATE_ACTIVE )); then install_report running; fi
 }
 
-install_report() {
+install_report_data() {
     local status=$1 summary='{"actions":[],"services":[]}'
     if [[ -f $INSTALL_STATE/configuration.json ]]; then
         install_metadata control "$INSTALL_STATE/configuration.json" || return
@@ -65,8 +65,13 @@ install_report() {
         '{schema:1,host:$host,install_id:$id,mode:$mode,stage:$stage,status:$status,
           boot_strategy:$boot,resource_manifest_sha256:$resources,bundle_sha256:$bundle,
           login_account:$login,dotm:$dotm,disks:$decisions,network_autoconnect_disabled:$network,
-          actions:$configuration.actions,services:$configuration.services}' |
-        install_metadata write "$INSTALL_STATE/report.json"
+          actions:$configuration.actions,services:$configuration.services}'
+}
+
+install_report() {
+    local report
+    report=$(install_report_data "$1") || return
+    install_metadata write "$INSTALL_STATE/report.json" <<< "$report"
 }
 
 install_read_state() {

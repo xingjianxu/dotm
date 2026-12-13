@@ -317,6 +317,9 @@ def package_readback(resources, root):
 
 def cleanup_target_resources(resources, root, digest):
     import shutil
+    index = json.loads((resources / "manifest.json").read_bytes())
+    if not index["rust"]:
+        return
     target = root / "var/lib/dotm-install-resources"
     if not os.path.lexists(target):
         return
@@ -327,11 +330,10 @@ def cleanup_target_resources(resources, root, digest):
             "staged Rust resource directory has a mount")
     marker = target / "manifest.json"
     if not any(target.iterdir()):
-        target.rmdir()
         return
-    require(marker.is_file() and not marker.is_symlink() and marker.read_text().strip() == digest,
+    require(marker.is_file() and not marker.is_symlink() and marker.stat().st_uid == 0
+            and marker.stat().st_nlink == 1 and marker.read_text().strip() == digest,
             "staged Rust resources belong to another installation")
-    index = json.loads((resources / "manifest.json").read_bytes())
     names = {item["file"] for item in index["rust"]}
     files = {item["file"]: item["sha256"] for item in index["files"] if item["file"] in names}
     dirs = {str(parent) for name in files for parent in Path(name).parents}

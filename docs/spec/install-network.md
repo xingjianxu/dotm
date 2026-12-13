@@ -35,7 +35,7 @@
 标准 Arch 安装介质上的 `systemd-networkd` 管理临时地址、路由及向 `systemd-resolved` 提供的 DNS。已运行其他网络管理器或无法确认其状态时，自动配置拒绝接管相关接口。识别不了的硬件或管理方式可在临时 Shell 现场处理，由操作者管理 Shell 内的变更。自动配置尝试失败后撤回本轮临时接口、网络配置及无线关联，再返回选择。
 
 - 有线 DHCP 使用 IPv4 DHCP 和 IPv6 自动配置。静态地址可独立为 IPv4、IPv6 设置地址及可选网关、DNS。
-- 使用主机声明时，按依赖准备有线端口、Bond、VLAN 和网桥。在控制器端口和默认禁用地址的 VLAN 父连接上只准备链路。尝试有线拓扑后，按 `autoconnect_priority:` 从高到低试用 Wi-Fi 候选。一条可用路径足以完成接入。LiveCD 的显式试用与目标端的 `activate:`、`autoconnect:` 相互独立。
+- 使用主机声明时，按依赖准备有线端口、Bond、VLAN 和网桥。在控制器端口和默认禁用地址的 VLAN 父连接上只准备链路。尝试有线拓扑后，按 `autoconnect_priority:` 从高到低试用 Wi-Fi 候选。一条可用路径足以完成接入。LiveCD 的显式试用与目标端的 `activate:`、`autoconnect:` 相互独立。 预览和安装报告列出目标声明中明确设置 `autoconnect: false` 的连接名。
 - 使用 `iwctl` 或 `iw` 扫描，再由本轮临时 `wpa_supplicant` 单元关联。支持开放网络、RSN WPA-PSK 和隐藏 SSID。连接前检查已有无线关联，必要时暂停空闲的 iwd。如果 iwd 随之注销站点接口，就在原无线设备上创建同名临时站点接口。清理时撤回临时接口，确认临时单元已经停止后再恢复 iwd。Wi-Fi 口令从无回显的终端读取。PSK 仅写入 `/run` tmpfs 内归 root 所有的私有配置，退出或失败时移除该配置。
 - 各接口使用 `/run/systemd/network/` 内仅匹配该接口的临时文件。清理时移除文件并重载原规则，删除本轮创建的虚拟设备。已有的目标 NetworkManager 连接仍由原模块负责生成和部署。
 

@@ -189,7 +189,7 @@ reinstall_data_choices() {
 }
 
 reinstall_choices() {
-  local p j disk key selected sub
+  local p j disk key selected sub root_partition='' root_mount=''
   local -a explicit=()
   for p in "${!REINSTALL_PART_CHOICE[@]}"; do explicit[${P_DISK[p]}]=1; done
   for j in "${!REINSTALL_MOUNT_CHOICE[@]}"; do explicit[${P_DISK[${M_PART[j]}]}]=1; done
@@ -205,14 +205,15 @@ reinstall_choices() {
   p=${M_PART[REINSTALL_ROOT]}
   if [[ ${REINSTALL_DISK_ACTION[REINSTALL_SYSTEM_DISK]} == keep && ! ${REINSTALL_PART_CHOICE[p]:-} ]]; then
     if [[ ${M_SUBVOL[REINSTALL_ROOT]} ]]; then
-      REINSTALL_MOUNT_CHOICE[REINSTALL_ROOT]=${REINSTALL_MOUNT_CHOICE[REINSTALL_ROOT]:-rebuild}
+      root_mount=${REINSTALL_CANONICAL_MOUNT[REINSTALL_ROOT]}
     else
-      REINSTALL_PART_CHOICE[p]=rebuild
+      root_partition=$p
     fi
   fi
   for p in "${!P_DISK[@]}"; do
     disk=${P_DISK[p]}
     selected=${REINSTALL_PART_CHOICE[p]:-}
+    if [[ ! $selected && $p == "$root_partition" ]]; then selected=rebuild; fi
     if [[ ${REINSTALL_DISK_ACTION[disk]} == rebuild ]]; then
       [[ $selected != keep ]] || die "cannot rebuild ${D_NAME[disk]} and keep partition ${P_NAME[p]}"
       selected=rebuild
@@ -225,6 +226,7 @@ reinstall_choices() {
     key=${REINSTALL_CANONICAL_MOUNT[j]}
     sub=${M_SUBVOL[j]}
     selected=${REINSTALL_MOUNT_CHOICE[key]:-}
+    if [[ ! $selected && $key == "$root_mount" ]]; then selected=rebuild; fi
     if [[ ${REINSTALL_PART_ACTION[p]} == rebuild ]]; then
       [[ $selected != keep ]] || die "cannot rebuild ${D_NAME[disk]}/${P_NAME[p]} and keep subvolume $sub"
       if [[ $sub && ${REINSTALL_DISK_ACTION[disk]} == keep && $selected != rebuild ]]; then
@@ -237,7 +239,7 @@ reinstall_choices() {
 }
 
 reinstall_validate_choices() {
-  local p j disk action
+  local defer_data_authorization=${1:-0} p j disk action
   local -A writes=()
   for disk in "${!D_NAME[@]}"; do
     if [[ ${REINSTALL_DISK_ACTION[disk]} == rebuild ]]; then writes[$disk]=1; fi
@@ -263,6 +265,7 @@ reinstall_validate_choices() {
   done
   for disk in "${!writes[@]}"; do
     [[ $disk == "$REINSTALL_SYSTEM_DISK" || ${REINSTALL_FORMAT_DATA[disk]:-} == yes ]] ||
+      (( defer_data_authorization && ! REINSTALL_PRESERVE )) ||
       die "data disk ${D_NAME[disk]} has no erase authorization"
     if (( REINSTALL_RESUME )); then
       [[ ${REINSTALL_APPROVED_DISK[disk]:-} == yes ]] ||
@@ -955,12 +958,9 @@ reinstall_plan() {
   reinstall_plan_for "" 0 "$@"
 }
 
-reinstall_plan_for() {
-  local script=$1 retry=$2
-  shift 2
-  local disk j i key parent signatures node part
-  local LC_ALL=C.UTF-8
-  export LC_ALL
+reinstall_initialize() {
+  local retry=$1 i j key
+  shift
   declare -ga DEVICE_BINDING=() DEVICE_INPUT=() DEVICE_PATH=() DEVICE_NUMBER=() DEVICE_SYS=()
   declare -ga PART_PATH=() PART_NUMBER=() PART_START=() PART_SECTORS=()
   declare -ga EXPECTED_TYPE=() EXPECTED_START=() EXPECTED_SECTORS=() VERIFIED_PATH=() VERIFIED_NUMBER=() VERIFIED_UUID=()
@@ -975,7 +975,6 @@ reinstall_plan_for() {
   declare -g REINSTALL_STATE='' REINSTALL_SCRIPT='' REINSTALL_PREVIEW=0 REINSTALL_PRESERVE=0 REINSTALL_RESUME=0 REINSTALL_POSITION=0
   declare -g REINSTALL_CONFIRMED=0 PROVISION_STEP='' PROVISION_DONE=''
   declare -g REINSTALL_EMBEDDED_RETRY=$retry REINSTALL_HOLD_LOCKS=0
-  if [[ $script ]]; then REINSTALL_HOLD_LOCKS=1; fi
   for j in "${!M_PATH[@]}"; do
     if [[ ${M_PATH[j]} == / ]]; then
       [[ ! $REINSTALL_ROOT ]] || die 'reinstall requires exactly one root mount'
@@ -994,6 +993,69 @@ reinstall_plan_for() {
   esac
   [[ ,${M_OPTS[REINSTALL_ROOT]}, != *,ro,* ]] || die 'reinstall requires a writable root filesystem'
   reinstall_parse "$@"
+}
+
+# A generated installer can show the exact D2 selection rules without mounting
+# filesystems, contacting the network, or requesting erase authorization.
+reinstall_preview_choices() {
+  local directory=$1 disk path blank
+  local -a pending=()
+  shift
+  reinstall_initialize 0 --plan "$@"
+  for disk in "${!D_NAME[@]}"; do
+    REINSTALL_BLANK[disk]=0
+    pending[disk]=none
+    if [[ $disk == "$REINSTALL_SYSTEM_DISK" ]]; then
+      path=${DEVICE_BINDING[disk]:-${D_DEVICE[disk]}}
+      if blank=$(reinstall_preview_blank "$disk" "$path" 2>/dev/null); then
+        REINSTALL_BLANK[disk]=$blank
+      else
+        pending[disk]=system
+      fi
+    elif (( ! REINSTALL_PRESERVE )) && [[ ! ${REINSTALL_FORMAT_DATA[disk]:-} ]]; then
+      pending[disk]=data
+    fi
+  done
+  reinstall_choices
+  reinstall_validate_choices 1
+  reinstall_selection > "$directory/preview-default" || return
+  printf '%s\n' "${pending[@]}" > "$directory/preview-pending" || return
+  for disk in "${!D_NAME[@]}"; do
+    case ${pending[disk]} in
+      system) REINSTALL_BLANK[disk]=1 ;;
+      data) REINSTALL_FORMAT_DATA[disk]=yes ;;
+    esac
+  done
+  reinstall_choices
+  reinstall_validate_choices
+  reinstall_selection > "$directory/preview-alternate"
+}
+
+reinstall_preview_blank() {
+  local disk=$1 device=$2
+  resolve_disk "$device" || return 1
+  DEVICE_PATH[disk]=$LIVE_DISK
+  read_partitions "$SYS_DISK" || return 1
+  DISK_PARTITIONS=$(partition_state "$disk") || return 1
+  reinstall_disk_blank "$disk" || return 1
+  printf '%s\n' "${REINSTALL_BLANK[disk]}"
+}
+
+reinstall_disk_blank() {
+  local disk=$1 signatures
+  signatures=$(signature_types "${DEVICE_PATH[disk]}") || return 1
+  REINSTALL_BLANK[disk]=0
+  [[ $signatures || ${PART_PATH[*]} || $DISK_PARTITIONS ]] || REINSTALL_BLANK[disk]=1
+}
+
+reinstall_plan_for() {
+  local script=$1 retry=$2
+  shift 2
+  local disk j i key parent node part
+  local LC_ALL=C.UTF-8
+  export LC_ALL
+  reinstall_initialize "$retry" "$@"
+  if [[ $script ]]; then REINSTALL_HOLD_LOCKS=1; fi
   (( EUID == 0 )) || die 'reinstall requires root to inspect block devices'
   need_tools lsblk realpath stat blockdev blkid sfdisk wipefs readlink flock sleep awk sha256sum \
     mount umount mkdir rmdir mktemp chmod chown cat mv rm sync || die 'reinstall dependencies are missing'
@@ -1024,9 +1086,7 @@ reinstall_plan_for() {
   for disk in "${!D_NAME[@]}"; do
     reinstall_probe "$disk"
     REINSTALL_DISK_ID[disk]=$DISK_IDENTITY
-    signatures=$(signature_types "${DEVICE_PATH[disk]}") || die 'cannot identify existing disk signatures'
-    REINSTALL_BLANK[disk]=0
-    [[ $signatures || ${PART_PATH[*]} || $DISK_PARTITIONS ]] || REINSTALL_BLANK[disk]=1
+    reinstall_disk_blank "$disk" || die 'cannot identify existing disk signatures'
     printf '\nDisk %s (%s -> %s)\n' "${D_NAME[disk]}" "${DEVICE_INPUT[disk]}" "${DEVICE_PATH[disk]}"
     lsblk -bn -o PATH,MAJ:MIN,SIZE,TYPE,RO,MODEL,SERIAL,WWN,MOUNTPOINTS -- "${DEVICE_PATH[disk]}" ||
       die 'cannot list selected disk'

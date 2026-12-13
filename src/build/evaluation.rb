@@ -82,9 +82,9 @@ module Dotm
     def record_install_connections(connections)
       return unless @install_connections
 
-      # LiveCD network consumes connection settings and secret names; the
-      # target-only extension maps and action options stay in the normal bundle.
-      fields = %w[type interface ssid security psk_secret hidden autoconnect_priority ipv4 ipv6 ports mode stp parent vlan_id]
+      # The installer records autoconnect as target policy. LiveCD connection
+      # attempts use the topology, address and secret-reference fields.
+      fields = %w[type interface ssid security psk_secret hidden autoconnect autoconnect_priority ipv4 ipv6 ports mode stp parent vlan_id]
       connections.each do |name, connection|
         next if connection.nil?
 
