@@ -25,7 +25,15 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: ${{ matrix.ruby }}
-      - run: sudo apt-get update && sudo apt-get install -y fish zstd
+      - name: Install the Fish version used for Arch completion checks
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/fish-shell/fish-shell/releases/download/4.9.3/fish-4.9.3-linux-x86_64.tar.xz -o fish.tar.xz
+          echo '8f643d10ad1abb0ef7072764c01ceb5cf61b2d373fda400cf60f0bad69b7e095  fish.tar.xz' | sha256sum -c -
+          mkdir fish-bin
+          tar -xJf fish.tar.xz -C fish-bin fish
+          ./fish-bin/fish --version
+          echo "$PWD/fish-bin" >> "$GITHUB_PATH"
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
