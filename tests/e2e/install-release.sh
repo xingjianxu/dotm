@@ -57,7 +57,9 @@ fi
 [[ $(value --custom-trusted-root) == "$DOTM_RELEASE_FIXTURE/trusted.pem" ]]
 signature=$(mktemp "$DOTM_RELEASE_FIXTURE/signature.XXXXXX")
 trap 'rm -- "$signature"' EXIT
-jq -er .signature "$(value --bundle)" | base64 -d > "$signature"
+bundle=$(value --bundle)
+[[ $bundle == *.json || $bundle == *.jsonl ]]
+jq -er .signature "$bundle" | base64 -d > "$signature"
 openssl pkeyutl -verify -rawin -pubin -inkey "$(value --custom-trusted-root)" \
     -in "$manifest" -sigfile "$signature" >&2
 jq -n --arg id "${DOTM_FIXTURE_SIGNER_ID:-1488475180}" \
