@@ -84,9 +84,22 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build config decrypt env import key plan ports secret
+expect_candidates 'dotm ' apply build config decrypt disk env import key plan ports secret
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm build --' --host
+expect_candidates 'dotm disk ' generate prepare-packages
+expect_candidates 'dotm disk --' --help
+expect_candidates 'dotm disk generate --' --arch-packages --help --host --output
+expect_candidates 'dotm disk generate --host lab --' --arch-packages --output
+expect_candidates 'dotm disk generate --arch-packages --host --' --host --output
+expect_candidates 'dotm disk generate --host=la'
+expect_candidates 'dotm disk generate --host ' -dash lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm disk generate --arch-packages la' lab:dir/
+expect_candidates 'dotm disk generate --output lab:con' lab:config
+expect_candidates 'dotm disk prepare-packages --' --arch-root --help --output
+expect_candidates 'dotm disk prepare-packages --arch-root lab:dir --' --output
+expect_candidates 'dotm disk prepare-packages --arch-root la' lab:dir/
+expect_candidates 'dotm disk prepare-packages --output la' lab:dir/
 expect_candidates 'dotm plan --' --bundle --host --json --sudo
 expect_candidates 'dotm ports ' get
 reject_candidate 'dotm ports --host lab ' get

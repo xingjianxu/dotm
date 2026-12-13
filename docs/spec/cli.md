@@ -34,6 +34,8 @@ dotm ports get sshd --host lab
 | `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录，输出路径和 SHA-256。省略 `--host` 时按本机配置选择规则构建当前主机。 |
 | `dotm ports [--host <name> ...] [--json]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
 | `dotm ports get <name> [--host <name>] [--json]` | 在发起端离线读取指定主机的单个生效端口值。工作区与默认主机的选择规则同 `build`。 |
+| `dotm disk generate --host <名称> --output <脚本> [--arch-packages <目录>]` | 从主机声明生成独立的离线 Bash 脚本。见[磁盘布局与离线安装](disks.md#disk-entry)。 |
+| `dotm disk prepare-packages --arch-root <目录> --output <目录>` | 为匹配的 Arch 基线准备签名的 Snapper 包集。见[离线软件安装](disks.md#disk-offline-setup)。 |
 | `plan` | 在目标端比较声明与实际状态，展示差异、来源、待处理动作及删除候选。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
 | `config` | 显示 dotm 的有效设置、来源与配置文件路径。用 `set` 或 `unset` 修改指定项。 |
@@ -55,6 +57,8 @@ dotm ports get sshd --host lab
 `--host` 和 `config set host` 的候选名称来自工作区入口。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。`plan --host` 和 `apply --host` 的候选遵循 SSH 别名规则。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
 
 `dotm ports` 补全子命令 `get`。端口查询的 `--host` 与 `dotm build --host` 均补全本地工作区的逻辑主机名，名称作为独立参数传入。列表查询可重复补全 `--host`，`--json` 只补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会触发 Ruby 求值。
+
+`dotm disk` 补全 `generate` 和 `prepare-packages`。生成命令的 `--host` 查询本地工作区主机名，不运行 Ruby。包集路径与 Arch 基线目录按本机目录补全。
 
 ### dotm 自身的本地设置
 
@@ -212,6 +216,7 @@ Usage: dotm ports [--host <name> ...] [--json]
 | `hosts.rb` | 可选的 SSH 地址表。 |
 | `ports.rb` | 可选的仓库端口表，保存全局覆写和指定主机的覆写，供本机和跨主机查询。 |
 | `hosts/<host>.rb` 或 `hosts/<host>/host.rb` | 主机入口。两种写法使用同一个逻辑 host 名。 |
+| `hosts/<host>/disks.rb` | 可选的[离线磁盘声明](disks.md#disk-entry)，也可改用主机入口内联的顶层 `disks` 块。 |
 | `features/<名称>.rb` 或 `features/<名称>/feature.rb` | feature 入口。两种写法都通过 `use_feature "名称"` 启用。 |
 | `modules/<名称>.rb` 或 `modules/<名称>/module.rb` | module 入口。通过 `use_module "@/名称"` 启用。名称支持目录分层，配套文件放在 `modules/<名称>/`。 |
 | 工作区内的其他 `.rb` 文件 | 可作为导入声明的目标，通过 `include_file` 从入口显式执行。拆分声明的 `source:` 与 `template(...)` 均相对于声明文件所在目录。 |

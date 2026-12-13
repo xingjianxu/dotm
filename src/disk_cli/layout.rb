@@ -1,0 +1,360 @@
+module DotmDisk
+  class Layout
+    FS_LABEL_BYTES = {xfs: 12, ext4: 16, btrfs: 255, vfat: 11, swap: 15}.freeze
+    MAX_MIB = 999_999_999_999
+    KEEP = {hourly: 6, daily: 7, weekly: 4, monthly: 0, quarterly: 0, yearly: 0}.freeze
+    COMMON_OPTIONS = %w[defaults ro rw noatime relatime strictatime nodev nosuid noexec].freeze
+    FS_OPTIONS = {
+      btrfs: /\A(?:compress(?:-force)?=(?:zstd(?::(?:[1-9]|1[0-5]))?|lzo|zlib(?::[1-9])?)|discard(?:=async|=sync)?|space_cache=v2|ssd|nossd)\z/,
+      xfs: /\Adiscard\z/,
+      ext4: /\Adiscard\z/,
+      vfat: /\A(?:umask|fmask|dmask)=[0-7]{3,4}\z/
+    }.freeze
+
+    def initialize
+      @devices = []
+      @partitions = []
+      @mounts = []
+      @snapshots = []
+      @disk_names = {}
+      @fixed_paths = {}
+      @partition_labels = {}
+      @filesystem_labels = {}
+      @mount_paths = {}
+      @config_names = {}
+    end
+
+    def compile(disks)
+      raise Invalid, "no disk declarations" if disks.empty?
+
+      disks.each { |disk| add_disk(disk) }
+      check_snapshot_paths
+      @mounts.sort_by! { |mount| [mount[:path] == "none" ? 1 : 0, mount[:path].count("/"), mount[:path]] }
+      indices = @mounts.each_with_index.to_h { |mount, index| [mount[:path], index] }
+      @snapshots.each do |snapshot|
+        snapshot[:source] = indices.fetch(snapshot[:source])
+        snapshot[:store] = indices.fetch(snapshot[:store])
+      end
+      {devices: @devices, partitions: @partitions, mounts: @mounts, snapshots: @snapshots}
+    end
+
+    private
+
+    def add_disk(disk)
+      name = identifier(disk.name, "disk name", disk.site)
+      unique(@disk_names, name, "disk name", disk.site)
+      device = if disk.device == :runtime
+        "runtime"
+      else
+        path = absolute_path(disk.device, "device", disk.site)
+        raise Invalid, "#{disk.site}: device must name an absolute whole-disk path" if path == "/"
+
+        unique(@fixed_paths, path, "fixed device path", disk.site)
+        path
+      end
+      max_partitions = disk.table == :gpt ? 128 : 4
+      unless disk.partitions.length.between?(1, max_partitions)
+        raise Invalid, "#{disk.site}: #{disk.table} disk #{name.inspect} requires 1 to #{max_partitions} partitions"
+      end
+
+      index = @devices.length
+      @devices << {name: name, device: device, table: disk.table}
+      names = {}
+      total = 0
+      disk.partitions.each_with_index do |partition, offset|
+        number = offset + 1
+        size = size_in_mib(partition.size, partition.site)
+        if size == "remaining"
+          unless number == disk.partitions.length
+            raise Invalid, "#{partition.site}: a :remaining partition must be last on disk #{name.inspect}"
+          end
+        else
+          total += size.to_i
+          raise Invalid, "#{partition.site}: total partition size on disk #{name.inspect} is too large" if total > MAX_MIB
+        end
+        part_name = identifier(partition.name, "partition name", partition.site)
+        unique(names, part_name, "partition name on disk #{name.inspect}", partition.site)
+        begin
+          add_partition(disk, index, partition, number, part_name, size)
+        rescue Invalid => error
+          raise Invalid, "#{error.message} (disk #{name.inspect}, partition #{part_name.inspect})"
+        end
+      end
+    end
+
+    def add_partition(disk, disk_index, partition, number, name, size)
+      content = partition.content
+      fs = content.kind
+      raise Invalid, "#{content.site}: unsupported filesystem #{fs.inspect}" unless FS_LABEL_BYTES.key?(fs)
+
+      type = optional(partition.type, fs == :swap ? :swap : :linux)
+      unless %i[linux swap esp].include?(type)
+        raise Invalid, "#{partition.site}: unsupported partition type #{type.inspect}"
+      end
+      if type == :esp && (disk.table != :gpt || fs != :vfat)
+        raise Invalid, "#{partition.site}: an ESP requires GPT and a vfat (FAT32) filesystem"
+      end
+      if (type == :swap) != (fs == :swap)
+        raise Invalid, "#{partition.site}: swap partition type and content must be used together"
+      end
+
+      label, fslabel = labels(disk.table, partition)
+      index = @partitions.length
+      @partitions << {disk: disk_index, num: number, name: name, size: size, type: type,
+        label: label, fs: fs, fslabel: fslabel}
+      options = mount_options(content.options, fs, content.site)
+      if fs == :swap
+        @mounts << {part: index, path: "none", subvol: "", options: options, store: 0}
+      elsif fs == :btrfs
+        add_btrfs(content, index, name, options)
+      else
+        unless content.snapper.equal?(UNSET)
+          raise Invalid, "#{content.site}: Snapper requires Btrfs"
+        end
+        unless content.mountpoint.equal?(UNSET)
+          path = absolute_path(content.mountpoint, "mountpoint", content.site)
+          if type == :esp && path == "/"
+            raise Invalid, "#{content.site}: ESP cannot be mounted at /"
+          end
+          add_mount(index, path, "", options, 0, content.site)
+        end
+      end
+    end
+
+    def labels(table, partition)
+      content = partition.content
+      label = optional(partition.label, "")
+      if !partition.label.equal?(UNSET)
+        label = label_string(label, table == :gpt ? "GPT partition label" : "volume label", partition.site)
+        if table == :gpt
+          unless label.length <= 36 && label.each_codepoint.all? { |cp| cp <= 0xffff }
+            raise Invalid, "#{partition.site}: GPT partition label must fit in 36 BMP characters"
+          end
+          if label.include?('"')
+            raise Invalid, "#{partition.site}: GPT partition label cannot contain a double quote"
+          end
+          unique(@partition_labels, label, "GPT partition label", partition.site)
+        end
+      end
+
+      volume = optional(content.label, label)
+      if table == :mbr && !partition.label.equal?(UNSET) && volume != label
+        raise Invalid, "#{content.site}: MBR partition and filesystem labels must agree"
+      end
+      unless partition.label.equal?(UNSET) && content.label.equal?(UNSET)
+        volume = label_string(volume, "filesystem label", content.site)
+        max = FS_LABEL_BYTES.fetch(content.kind)
+        if volume.bytesize > max
+          raise Invalid, "#{content.site}: #{content.kind} volume label exceeds #{max} bytes"
+        end
+        if content.kind == :vfat && (!/\A[A-Z0-9 _-]+\z/.match?(volume) || volume == "NO NAME")
+          raise Invalid, "#{content.site}: FAT label requires uppercase ASCII letters, digits, spaces, _ or - and cannot be \"NO NAME\""
+        end
+        unique(@filesystem_labels, volume, "filesystem label", content.site)
+      end
+      [table == :gpt ? label : "", volume]
+    end
+
+    def add_btrfs(content, index, name, options)
+      subvolumes = content.subvolumes
+      if subvolumes.empty?
+        if content.mountpoint.equal?(UNSET)
+          if snapper_enabled?(content.snapper)
+            raise Invalid, "#{content.site}: Snapper requires a mounted Btrfs subvolume"
+          end
+          return
+        end
+        subvolumes = [Row.new(name: "@#{name}", path: content.mountpoint,
+          snapper: content.snapper, site: content.site)]
+      elsif !content.mountpoint.equal?(UNSET) || !content.snapper.equal?(UNSET)
+        raise Invalid, "#{content.site}: set mountpoint: and snapper: on subvolume declarations when using a Btrfs block"
+      end
+
+      names = {}
+      subvolumes.each do |row|
+        source = subvolume_name(row.name, row.site)
+        unique(names, source, "Btrfs subvolume name in this filesystem", row.site)
+        path = absolute_path(row.path, "mountpoint", row.site)
+        add_mount(index, path, source, options, 0, row.site)
+        add_snapshot(row.snapper, index, path, names, options, row.site) if snapper_enabled?(row.snapper)
+      end
+    end
+
+    def snapper_enabled?(value)
+      !value.equal?(UNSET) && value != false
+    end
+
+    def add_snapshot(policy, index, path, subvolumes, options, site)
+      if options.split(",").include?("ro")
+        raise Invalid, "#{site}: Snapper requires a writable source mount"
+      end
+      if path.match?(/["\\\x60$]/)
+        raise Invalid, "#{site}: Snapper source mountpoint cannot contain double quotes, backslashes, backticks or dollar signs"
+      end
+      keys = %i[name snapshots_subvolume snapshots_mountpoint also_mount_at timeline keep min_age]
+      policy = policy == true ? {} : DotmDisk.option_hash(policy, keys, "snapper: must be a boolean or options hash", site)
+
+      default_name = {"/" => :root, "/home" => :home}[path]
+      name = identifier(policy.fetch(:name, default_name), "Snapper configuration name", site)
+      unique(@config_names, name, "Snapper configuration name", site)
+
+      canonical_path = "#{path.delete_suffix('/')}/.snapshots"
+      store_path = absolute_path(policy.fetch(:snapshots_mountpoint, canonical_path), "Snapper mountpoint", site)
+      if store_path != canonical_path
+        raise Invalid, "#{site}: Snapper snapshots_mountpoint: must be #{canonical_path.inspect} (use also_mount_at: for another path)"
+      end
+      store_name = subvolume_name(policy.fetch(:snapshots_subvolume, "@#{name}_snapshots"), site)
+      unique(subvolumes, store_name, "Btrfs subvolume name in this filesystem", site)
+      add_mount(index, store_path, store_name, options, 1, site)
+
+      if policy.key?(:also_mount_at)
+        extra_path = absolute_path(policy[:also_mount_at], "additional Snapper mountpoint", site)
+        add_mount(index, extra_path, store_name, options, 1, site)
+      end
+
+      timeline = policy.fetch(:timeline, true)
+      unless timeline == true || timeline == false
+        raise Invalid, "#{site}: Snapper timeline: must be true or false"
+      end
+      if timeline == false && (policy.key?(:keep) || policy.key?(:min_age))
+        raise Invalid, "#{site}: Snapper keep: and min_age: require timeline: true"
+      end
+      keep = KEEP.merge(DotmDisk.option_hash(policy.fetch(:keep, {}), KEEP.keys, "Snapper keep: expects a hash", site))
+      keep.each { |period, value| snapper_integer(value, "keep #{period}", site) }
+      if keep.values.all?(&:zero?)
+        raise Invalid, "#{site}: Snapper keep: requires at least one positive retention count"
+      end
+      age = snapper_integer(policy.fetch(:min_age, 3600), "min_age", site)
+      @snapshots << {name: name, source: path, store: store_path, timeline: timeline ? "yes" : "no",
+        age: age, **keep}
+    end
+
+    def add_mount(index, path, subvol, options, store, site)
+      unique(@mount_paths, path, "mountpoint", site)
+      @mounts << {part: index, path: path, subvol: subvol, options: options, store: store}
+    end
+
+    def check_snapshot_paths
+      @mounts.each do |mount|
+        next unless mount[:store] == 1
+
+        path = mount[:path]
+        prefix = path == "/" ? "/" : "#{path}/"
+        if path == "/"
+          raise Invalid, "#{@mount_paths.fetch(path)}: a snapshot subvolume cannot be mounted at /"
+        end
+        occupied = @mount_paths.keys.find { |other| other != path && other.start_with?(prefix) }
+        if occupied
+          raise Invalid, "#{@mount_paths.fetch(occupied)}: #{occupied.inspect} overlaps the snapshot mount #{path.inspect} at #{@mount_paths.fetch(path)}"
+        end
+      end
+    end
+
+    def mount_options(value, kind, site)
+      return "defaults" if value.equal?(UNSET)
+
+      unless value.is_a?(Array)
+        raise Invalid, "#{site}: mount_options: must be an array of strings"
+      end
+
+      groups = {}
+      value.each do |option|
+        unless option.is_a?(String) && (COMMON_OPTIONS.include?(option) || FS_OPTIONS[kind]&.match?(option))
+          raise Invalid, "#{site}: unsupported #{kind} mount option #{option.inspect}"
+        end
+        key = case option.split("=", 2).first
+        when "ro", "rw" then "read/write"
+        when "noatime", "relatime", "strictatime" then "access time"
+        when "compress", "compress-force" then "compression"
+        when "ssd", "nossd" then "SSD policy"
+        else option.split("=", 2).first
+        end
+        unique(groups, key, "mount option group", site)
+      end
+      explicit = value - ["defaults"]
+      explicit.empty? ? "defaults" : explicit.join(",")
+    end
+
+    def absolute_path(value, label, site)
+      path = utf8_string(value, label, site)
+      if path == "/"
+        return path
+      end
+      unless path.start_with?("/") &&
+          path.delete_prefix("/").split("/", -1).none? { |part| ["", ".", ".."].include?(part) } &&
+          !path.match?(/\p{Cc}/)
+        raise Invalid, "#{site}: #{label} must be a normalized absolute path, found #{path.inspect}"
+      end
+      path
+    end
+
+    def subvolume_name(value, site)
+      name = utf8_string(value, "subvolume name", site)
+      unless name.bytesize.between?(1, 255) && /\A[A-Za-z0-9_@][A-Za-z0-9_@.-]*\z/.match?(name)
+        raise Invalid, "#{site}: expected a single Btrfs subvolume name, found #{name.inspect}"
+      end
+      name
+    end
+
+    def label_string(value, kind, site)
+      label = utf8_string(value, kind, site)
+      if label.empty? || label.match?(%r{[\\/\p{Cc}]|\A[[:space:]]|[[:space:]]\z})
+        raise Invalid, "#{site}: invalid #{kind} #{label.inspect}"
+      end
+      label
+    end
+
+    def identifier(value, kind, site)
+      name = value.is_a?(Symbol) ? value.to_s : value
+      unless name.is_a?(String) && name.bytesize <= 255 && /\A[a-z][a-z0-9_-]*\z/.match?(name)
+        raise Invalid, "#{site}: #{kind} must match [a-z][a-z0-9_-]*, found #{value.inspect}"
+      end
+      name
+    end
+
+    def utf8_string(value, kind, site)
+      raise Invalid, "#{site}: #{kind} must be a string, found #{value.inspect}" unless value.is_a?(String)
+
+      utf8 = value.encode(Encoding::UTF_8)
+      raise Invalid, "#{site}: #{kind} must contain valid UTF-8" unless utf8.valid_encoding?
+
+      utf8
+    rescue EncodingError
+      raise Invalid, "#{site}: #{kind} must contain valid UTF-8"
+    end
+
+    def unique(index, value, kind, site)
+      previous = index[value]
+      raise Invalid, "#{site}: duplicate #{kind} #{value.inspect} (first declared at #{previous})" if previous
+
+      index[value] = site
+    end
+
+    def size_in_mib(size, site)
+      return "remaining" if size == :remaining
+
+      if size.is_a?(String)
+        match = /\A([1-9][0-9]*)(MiB|GiB)\z/.match(size)
+        if match
+          amount = Integer(match[1], 10)
+          size = match[2] == "GiB" ? amount * 1024 : amount
+        end
+      end
+      unless size.is_a?(Integer) && size.between?(1, MAX_MIB)
+        raise Invalid, "#{site}: size: expects a positive MiB integer, a MiB/GiB string, or :remaining"
+      end
+      size.to_s
+    end
+
+    def snapper_integer(value, field, site)
+      unless value.is_a?(Integer) && value.between?(0, 2**31 - 1)
+        raise Invalid, "#{site}: Snapper #{field} expects a nonnegative integer up to #{2**31 - 1}"
+      end
+      value
+    end
+
+    def optional(value, fallback)
+      value.equal?(UNSET) ? fallback : value
+    end
+  end
+end

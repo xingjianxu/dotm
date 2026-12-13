@@ -23,7 +23,7 @@ end
 function __dotm_seen
     set -l words (commandline -opc)
     set -l first 3
-    if contains -- "$words[2]" key secret; or test "$words[2]" = ports -a "$words[3]" = get
+    if contains -- "$words[2]" disk key secret; or test "$words[2]" = ports -a "$words[3]" = get
         set first 4
     end
     set -l option
@@ -40,7 +40,7 @@ function __dotm_seen
             contains -- -- $argv; and return 0
             set positional_mode yes
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
-            if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output
+            if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -115,6 +115,10 @@ function __dotm_workspace_names
     command "$words[1]" __complete $argv 2>/dev/null
 end
 
+function __dotm_directories
+    __dotm_adjusted_file_paths | string match -r -- '^.*/$'
+end
+
 function __dotm_import_targets
     __dotm_adjusted_file_paths | string match -r -- '^.*(/|\.rb)$'
 end
@@ -163,12 +167,22 @@ complete -c dotm -n __dotm_at -a apply -d 'Apply configuration'
 complete -c dotm -n __dotm_at -a build -d 'Build configuration bundles'
 complete -c dotm -n __dotm_at -a config -d 'Show or edit local settings'
 complete -c dotm -n __dotm_at -a decrypt -d 'Decrypt an age file'
+complete -c dotm -n __dotm_at -a disk -d 'Generate offline disk scripts'
 complete -c dotm -n __dotm_at -a env -d 'Run with deployed environment variables'
 complete -c dotm -n __dotm_at -a import -d 'Import a file, directory or symlink'
 complete -c dotm -n __dotm_at -a key -d 'Manage age identities'
 complete -c dotm -n __dotm_at -a plan -d 'Preview configuration changes'
 complete -c dotm -n __dotm_at -a ports -d 'Show resolved host ports'
 complete -c dotm -n __dotm_at -a secret -d 'Manage encrypted configuration items'
+
+complete -c dotm -n '__dotm_at disk; or __dotm_at disk generate; or __dotm_at disk prepare-packages' -s h -l help -d 'Show help'
+complete -c dotm -n '__dotm_at disk' -a generate -d 'Generate a Bash script for a host'
+complete -c dotm -n '__dotm_at disk' -a prepare-packages -d 'Prepare an offline Arch package set for Snapper'
+complete -c dotm -n '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c dotm -n '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --arch-packages' -l arch-packages -x -a '(__dotm_directories)' -d 'Read an offline Arch package set'
+complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --arch-root' -l arch-root -x -a '(__dotm_directories)' -d 'Select the Arch installation baseline'
+__dotm_path_option '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --output' '' -l output -d 'Write a Bash script to a new path'
+complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --output' -l output -x -a '(__dotm_directories)' -d 'Write offline packages to a new directory'
 
 complete -c dotm -n '__dotm_at ports' -a get -d 'Get a host port value'
 complete -c dotm -n '__dotm_options; and __dotm_command build ports; and not __dotm_action ports get' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'

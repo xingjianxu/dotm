@@ -108,3 +108,9 @@
 | 删除决定、确认后变化、动作失败或未知结果的重试 | [#11](https://github.com/xingjianxu/dotm/issues/11)、[#12](https://github.com/xingjianxu/dotm/issues/12)、[#17](https://github.com/xingjianxu/dotm/issues/17) |
 | 环境四步：显式执行、systemd、PAM、撤回与恢复 | [#21](https://github.com/xingjianxu/dotm/issues/21)、[#22](https://github.com/xingjianxu/dotm/issues/22)、[#23](https://github.com/xingjianxu/dotm/issues/23)、[#24](https://github.com/xingjianxu/dotm/issues/24) |
 | 同一构建的整版回归与结果归档 | [#25](https://github.com/xingjianxu/dotm/issues/25) |
+
+## 离线安装盘
+
+| 任务卡 | 直接前置 |
+| --- | --- |
+| [#199 按主机声明磁盘布局，生成离线分区、挂载与 Snapper 安装脚本](https://github.com/xingjianxu/dotm/issues/199) | 无 |

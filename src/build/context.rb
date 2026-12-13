@@ -59,6 +59,15 @@ module Dotm
       end
     end
 
+    def disks(&block)
+      unless block && @entry.path.start_with?("hosts/") && source_location[:path] == @entry.path
+        raise EvaluationError, "disks requires a block in the host entry"
+      end
+
+      # The dedicated disk generator evaluates this block independently.
+      nil
+    end
+
     def host_id
       @evaluation.host
     end

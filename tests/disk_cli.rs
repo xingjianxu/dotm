@@ -1,0 +1,1034 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::json;
+use tempfile::TempDir;
+
+struct Workspace(TempDir);
+
+impl Workspace {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn put(&self, relative: &str, content: impl AsRef<[u8]>) {
+        let path = self.path().join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn dotm(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+        command
+            .current_dir(self.path())
+            .env("XDG_CONFIG_HOME", self.path().join("config"))
+            .env("XDG_CACHE_HOME", self.path().join("cache"))
+            .args(args);
+        command
+    }
+
+    fn generate(&self, output: &str, extras: &[&str]) -> Output {
+        self.dotm(&["disk", "generate", "--host", "lab", "--output", output])
+            .args(extras)
+            .output()
+            .unwrap()
+    }
+
+    fn disks(&self, declaration: &str) {
+        self.put("hosts/lab/host.rb", "default_user 'alice'\n");
+        self.put("hosts/lab/disks.rb", declaration);
+    }
+
+    fn bash(&self) -> Command {
+        // Resolve Bash before changing the child's search path for offline tests.
+        let bash: PathBuf = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|directory| directory.join("bash"))
+            .find(|path| path.is_file())
+            .expect("Bash is required by the generated script");
+        let mut command = Command::new(bash);
+        command
+            .current_dir(self.path())
+            .env_remove("BASH_ENV")
+            .env_remove("ENV");
+        command
+    }
+
+    fn generated_requirements(&self, script: &str) -> String {
+        stdout(
+            self.bash()
+                .env("PATH", "")
+                .args([script, "requirements"])
+                .output()
+                .unwrap(),
+        )
+    }
+
+    fn mock_package_manifest(&self) {
+        // This target baseline already provides all required software packages.
+        self.put(
+            "arch-packages/manifest.json",
+            json!({
+                "version": 1,
+                "architecture": "x86_64",
+                "requirements": [
+                    {"name": "snapper", "version": "1.2-1", "dependencies": []},
+                    {"name": "btrfs-progs", "version": "6.2-1", "dependencies": []}
+                ],
+                "packages": []
+            })
+            .to_string(),
+        );
+    }
+
+    // Inspect generated functions without dispatching a device operation.
+    fn inspect(&self, script: &str, args: &[&str], commands: &str) -> String {
+        let output = self.bash().args(["-n", script]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let source = fs::read_to_string(self.path().join(script)).unwrap();
+        let data_and_functions = source
+            .trim_end()
+            .strip_suffix("disk_main \"$@\"")
+            .expect("the script should end with dispatch");
+        let mut bash = self
+            .bash()
+            .args(["-s", "--"])
+            .args(args)
+            .env("PATH", "")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut input = bash.stdin.take().unwrap();
+            writeln!(input, "{data_and_functions}").unwrap();
+            input.write_all(commands.as_bytes()).unwrap();
+        }
+        stdout(bash.wait_with_output().unwrap())
+    }
+
+    fn columns(&self, script: &str, names: &[&str]) -> BTreeMap<String, Vec<String>> {
+        let output = self.inspect(
+            script,
+            names,
+            r#"for name; do
+  declare -n column="$name"
+  printf '%s\0' "$name" "${#column[@]}" "${column[@]}"
+done
+"#,
+        );
+        let mut fields = output.split_terminator('\0');
+        names
+            .iter()
+            .map(|name| {
+                assert_eq!(fields.next(), Some(*name));
+                let length: usize = fields.next().unwrap().parse().unwrap();
+                (
+                    (*name).to_owned(),
+                    (0..length)
+                        .map(|_| fields.next().unwrap().to_owned())
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+}
+
+fn stdout(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "exit {}\nstdout {}\nstderr {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn stderr(output: Output) -> String {
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!output.stderr.is_empty(), "{output:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+const GPT_BTRFS: &str = "disk :system, device: :runtime, preset: :gpt_btrfs";
+const PACKAGES: &[&str] = &["--arch-packages", "arch-packages"];
+
+#[test]
+fn host_disk_entry_points_evaluate_only_the_disk_configuration() {
+    let declaration = r#"disk :system, device: :runtime do
+  gpt do
+    partition :root, size: :remaining, label: "ROOT" do
+      filesystem :xfs, mountpoint: "/"
+    end
+  end
+end
+"#;
+    let workspace = Workspace::new();
+    workspace.put(
+        "hosts/lab.rb",
+        format!(
+            "# disks do\nignored_text = 'disks do ... end'\nraise 'ordinary host evaluated'\ndisks do\n{declaration}end\n"
+        ),
+    );
+    stdout(workspace.generate("inline.sh", &[]));
+    fs::remove_file(workspace.path().join("hosts/lab.rb")).unwrap();
+
+    workspace.put(
+        "hosts/lab/host.rb",
+        format!("raise 'ordinary host evaluated'\ndisks do\n{declaration}end\n"),
+    );
+    stdout(workspace.generate("directory.sh", &[]));
+
+    workspace.put("hosts/lab/host.rb", "raise 'ordinary host evaluated'\n");
+    workspace.put("hosts/lab/disks.rb", declaration);
+    stdout(workspace.generate("independent.sh", &[]));
+
+    let names = ["D_NAME", "D_DEVICE", "P_LABEL", "P_FS", "M_PATH"];
+    let expected = workspace.columns("independent.sh", &names);
+    assert_eq!(expected["D_NAME"], ["system"]);
+    assert_eq!(expected["D_DEVICE"], ["runtime"]);
+    assert_eq!(expected["P_LABEL"], ["ROOT"]);
+    assert_eq!(expected["P_FS"], ["xfs"]);
+    assert_eq!(expected["M_PATH"], ["/"]);
+    for script in ["inline.sh", "directory.sh"] {
+        assert_eq!(workspace.columns(script, &names), expected);
+    }
+
+    workspace.put("hosts/lab/host.rb", format!("disks do\n{declaration}end\n"));
+    let error = stderr(workspace.generate("conflict.sh", &[]));
+    assert!(
+        error.contains("disks.rb") && error.contains("host.rb"),
+        "{error}"
+    );
+    assert!(!workspace.path().join("conflict.sh").exists());
+}
+
+#[test]
+fn ordinary_build_ignores_disk_blocks_and_independent_declarations() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "hosts/lab.rb",
+        r#"default_user "alice"
+packages "git"
+
+disks do
+  File.write("inline-disk-executed", "")
+  raise "ordinary build evaluated an inline disk"
+end
+"#,
+    );
+    stdout(
+        workspace
+            .dotm(&["build", "--host", "lab"])
+            .output()
+            .unwrap(),
+    );
+    assert!(!workspace.path().join("inline-disk-executed").exists());
+
+    workspace.put("hosts/lab.rb", "default_user 'alice'\npackages 'git'\n");
+    workspace.put("hosts/lab/disks.rb", "this is invalid Ruby syntax {{{\n");
+    stdout(
+        workspace
+            .dotm(&["build", "--host", "lab"])
+            .output()
+            .unwrap(),
+    );
+}
+
+#[test]
+fn installation_presets_produce_expected_partition_labels_and_mounts() {
+    let workspace = Workspace::new();
+    let cases = [
+        (
+            "gpt_xfs",
+            "gpt",
+            vec!["esp", "linux"],
+            vec!["ESP", "ROOT"],
+            vec!["vfat", "xfs"],
+            vec!["/", "/boot"],
+        ),
+        (
+            "gpt_btrfs",
+            "gpt",
+            vec!["esp", "linux"],
+            vec!["ESP", "ROOT"],
+            vec!["vfat", "btrfs"],
+            vec!["/", "/efi", "/home", "/var/cache", "/var/log"],
+        ),
+        (
+            "mbr_xfs",
+            "mbr",
+            vec!["linux"],
+            vec!["ROOT"],
+            vec!["xfs"],
+            vec!["/"],
+        ),
+    ];
+    for (preset, table, types, labels, filesystems, expected_mounts) in cases {
+        workspace.disks(&format!(
+            "disk :system, device: '/dev/no-such-device', preset: :{preset}\n"
+        ));
+        let script = format!("{preset}.sh");
+        stdout(workspace.generate(&script, &[]));
+        let actual = workspace.columns(
+            &script,
+            &[
+                "D_TABLE",
+                "P_SIZE",
+                "P_TYPE",
+                "P_LABEL",
+                "P_FSLABEL",
+                "P_FS",
+                "M_PART",
+                "M_PATH",
+                "M_SUBVOL",
+                "S_NAME",
+            ],
+        );
+        assert_eq!(actual["D_TABLE"], [table], "{preset}");
+        assert_eq!(actual["P_TYPE"], types, "{preset}");
+        assert_eq!(actual["P_FSLABEL"], labels, "{preset}");
+        assert_eq!(actual["P_FS"], filesystems, "{preset}");
+        let (expected_labels, expected_sizes) = if table == "gpt" {
+            (vec!["ESP", "ROOT"], vec!["1024", "remaining"])
+        } else {
+            (vec![""], vec!["remaining"])
+        };
+        assert_eq!(actual["P_LABEL"], expected_labels, "{preset}");
+        assert_eq!(actual["P_SIZE"], expected_sizes, "{preset}");
+        let mut mounts = actual["M_PATH"].clone();
+        mounts.sort();
+        assert_eq!(mounts, expected_mounts, "{preset}");
+        assert_eq!(actual["M_PATH"][0], "/");
+        let root_partition = actual["M_PART"][0].parse::<usize>().unwrap();
+        assert_eq!(actual["P_FSLABEL"][root_partition], "ROOT");
+        assert!(actual["S_NAME"].is_empty());
+        if preset == "gpt_btrfs" {
+            assert_eq!(actual["M_SUBVOL"][0], "@root");
+        }
+        let requirements = workspace.generated_requirements(&script);
+        assert!(requirements.contains("wipefs"), "{requirements}");
+        assert!(requirements.contains("sfdisk"), "{requirements}");
+        assert!(!requirements.contains("arch-chroot"), "{requirements}");
+    }
+}
+
+#[test]
+fn esp_options_and_independent_partition_labels_are_preserved() {
+    let workspace = Workspace::new();
+    workspace.disks(
+        r#"disk :system, device: :runtime, preset: :gpt_btrfs,
+  esp: {size: "2GiB", mountpoint: "/boot", label: "BOOT"}
+disk :data, device: "/dev/disk/by-path/pci-0000:00:04.0" do
+  gpt do
+    partition :data, size: :remaining, label: "projects-parent" do
+      filesystem :xfs, label: "PROJECTS", mountpoint: "/srv/projects"
+    end
+  end
+end
+"#,
+    );
+    stdout(workspace.generate("lab.sh", &[]));
+    let actual = workspace.columns(
+        "lab.sh",
+        &[
+            "D_DEVICE",
+            "P_LABEL",
+            "P_FSLABEL",
+            "P_SIZE",
+            "P_TYPE",
+            "M_PATH",
+            "M_PART",
+        ],
+    );
+    assert_eq!(
+        actual["D_DEVICE"],
+        ["runtime", "/dev/disk/by-path/pci-0000:00:04.0"]
+    );
+    assert_eq!(actual["P_LABEL"], ["BOOT", "ROOT", "projects-parent"]);
+    assert_eq!(actual["P_FSLABEL"], ["BOOT", "ROOT", "PROJECTS"]);
+    assert_eq!(actual["P_SIZE"], ["2048", "remaining", "remaining"]);
+    assert_eq!(actual["P_TYPE"], ["esp", "linux", "linux"]);
+    let mounts: BTreeMap<_, _> = actual["M_PATH"]
+        .iter()
+        .zip(&actual["M_PART"])
+        .map(|(path, part)| (path.as_str(), part.as_str()))
+        .collect();
+    assert_eq!(mounts["/boot"], "0");
+    assert_eq!(mounts["/"], "1");
+    assert_eq!(mounts["/srv/projects"], "2");
+    assert!(!mounts.contains_key("/efi"));
+}
+
+#[test]
+fn generation_keeps_existing_output_and_quotes_fixed_paths() {
+    let workspace = Workspace::new();
+    let device = "/absent/drive's $(touch outside-dispatch)";
+    workspace.disks(&format!(
+        "disk :system, device: \"{device}\", preset: :gpt_xfs\n"
+    ));
+    stdout(workspace.generate("lab.sh", &[]));
+    let original = fs::read(workspace.path().join("lab.sh")).unwrap();
+    assert_eq!(
+        workspace.columns("lab.sh", &["D_DEVICE"])["D_DEVICE"],
+        [device]
+    );
+    workspace.generated_requirements("lab.sh");
+    assert!(!workspace.path().join("outside-dispatch").exists());
+
+    stderr(workspace.generate("lab.sh", &[]));
+    assert_eq!(fs::read(workspace.path().join("lab.sh")).unwrap(), original);
+}
+
+#[test]
+fn invalid_declarations_never_publish_an_artifact() {
+    let workspace = Workspace::new();
+    let cases = [
+        "disk :system, device: :runtime, preset: :gpt_xfs, esp: false\n",
+        "disk :system, device: :runtime, preset: :gpt_btrfs, esp: nil\n",
+        "disk :system, device: :runtime, preset: :mbr_xfs, esp: true\n",
+        "disk :system, device: :runtime, preset: :mbr_xfs, label: 'WRONG'\n",
+        "disk :system, device: :runtime, preset: :gpt_btrfs, mountpoint: '/elsewhere'\n",
+        "disk :system, device: 'sda', preset: :gpt_xfs\n",
+        "disk :one, device: :runtime, preset: :gpt_xfs\n\
+         disk :two, device: :runtime, preset: :mbr_xfs\n",
+        "disk :system, device: :runtime, preset: :gpt_xfs do\n\
+         gpt {}\nend\n",
+        r#"disk :system, device: :runtime do
+          gpt do
+            partition :one, size: :remaining, label: "abcdefghijklmn" do
+              filesystem :xfs, mountpoint: "/"
+            end
+          end
+        end"#,
+        r#"disk :system, device: :runtime do
+          gpt do
+            partition :one, size: "1GiB", label: "PART" do
+              filesystem :ext4, mountpoint: "/duplicate"
+            end
+            partition :two, size: :remaining, label: "OTHER" do
+              filesystem :ext4, mountpoint: "/duplicate"
+            end
+          end
+        end"#,
+        r#"disk :system, device: :runtime do
+          gpt do
+            partition :one, size: "1GiB", label: "DUP" do
+              filesystem :ext4, mountpoint: "/data"
+            end
+            partition :two, size: :remaining, label: "DUP" do
+              filesystem :ext4, mountpoint: "/backup"
+            end
+          end
+        end"#,
+        r#"disk :system, device: :runtime do
+          mbr do
+            partition :boot, type: :esp, size: :remaining, label: "ESP" do
+              filesystem :vfat, mountpoint: "/efi"
+            end
+          end
+        end"#,
+        r#"disk :system, device: :runtime do
+          gpt do
+            partition :root, size: :remaining, label: "ROOT" do
+              filesystem :ext4, mountpoint: "/escape/../data"
+            end
+          end
+        end"#,
+    ];
+    for declaration in cases {
+        workspace.disks(declaration);
+        let error = stderr(workspace.generate("invalid.sh", &[]));
+        assert!(error.contains("disks.rb"), "{declaration}\n{error}");
+        assert!(
+            !workspace.path().join("invalid.sh").exists(),
+            "{declaration}"
+        );
+    }
+}
+
+#[test]
+fn snapper_preset_keeps_root_and_home_sources_independent() {
+    let workspace = Workspace::new();
+    workspace.mock_package_manifest();
+    let cases = [
+        ("false", &[] as &[&str]),
+        ("true", &["root"]),
+        ("{ home: true }", &["home"]),
+        (
+            "{ root: { keep: { hourly: 3 } }, home: { timeline: false } }",
+            &["home", "root"],
+        ),
+    ];
+    for (index, (option, sources)) in cases.iter().enumerate() {
+        workspace.disks(&format!("{GPT_BTRFS}, snapper: {option}\n"));
+        let script = format!("case-{index}.sh");
+        let extras = if sources.is_empty() { &[] } else { PACKAGES };
+        stdout(workspace.generate(&script, extras));
+        let actual = workspace.columns(
+            &script,
+            &[
+                "P_FS",
+                "M_PART",
+                "M_PATH",
+                "M_SUBVOL",
+                "M_STORE",
+                "S_NAME",
+                "S_SOURCE",
+                "S_STORE",
+                "S_TIMELINE",
+                "S_HOURLY",
+            ],
+        );
+        assert_eq!(actual["P_FS"], ["vfat", "btrfs"]);
+        assert_eq!(actual["M_PATH"].len(), 5 + sources.len());
+        let mut names = actual["S_NAME"].clone();
+        names.sort();
+        assert_eq!(names, *sources);
+        for (index, name) in actual["S_NAME"].iter().enumerate() {
+            let source = actual["S_SOURCE"][index].parse::<usize>().unwrap();
+            let store = actual["S_STORE"][index].parse::<usize>().unwrap();
+            assert_eq!(actual["M_PART"][source], actual["M_PART"][store]);
+            assert_eq!(actual["M_STORE"][source], "0");
+            assert_eq!(actual["M_STORE"][store], "1");
+            assert_eq!(actual["M_SUBVOL"][store], format!("@{name}_snapshots"));
+            let (subvolume, mount, snapshots) = if name == "root" {
+                ("@root", "/", "/.snapshots")
+            } else {
+                ("@home", "/home", "/home/.snapshots")
+            };
+            assert_eq!(actual["M_SUBVOL"][source], subvolume);
+            assert_eq!(actual["M_PATH"][source], mount);
+            assert_eq!(actual["M_PATH"][store], snapshots);
+            assert!(
+                source < store,
+                "{name} mount must come before its snapshot mount"
+            );
+            if sources.len() == 2 {
+                if name == "root" {
+                    assert_eq!(actual["S_HOURLY"][index], "3");
+                    assert_eq!(actual["S_TIMELINE"][index], "yes");
+                } else {
+                    assert_eq!(actual["S_TIMELINE"][index], "no");
+                }
+            }
+        }
+        let requirements = workspace.generated_requirements(&script);
+        assert_eq!(
+            requirements.contains("arch-chroot"),
+            !sources.is_empty(),
+            "{requirements}"
+        );
+    }
+}
+
+#[test]
+fn hand_written_snapper_source_and_alias_use_one_storage_subvolume() {
+    let workspace = Workspace::new();
+    workspace.mock_package_manifest();
+    workspace.disks(
+        r#"disk :data, device: :runtime do
+  gpt do
+    partition :projects, size: :remaining, label: "PROJECTS" do
+      filesystem :btrfs, mount_options: ["compress=zstd:3"] do
+        subvolume "@projects", mountpoint: "/srv/projects",
+          snapper: {
+            name: :projects, snapshots_subvolume: "@history",
+            snapshots_mountpoint: "/srv/projects/.snapshots",
+            also_mount_at: "/history/projects"
+          }
+      end
+    end
+  end
+end
+"#,
+    );
+    stdout(workspace.generate("lab.sh", PACKAGES));
+    let actual = workspace.columns(
+        "lab.sh",
+        &[
+            "M_PATH", "M_SUBVOL", "M_STORE", "M_PART", "S_NAME", "S_SOURCE", "S_STORE",
+        ],
+    );
+    assert_eq!(actual["S_NAME"], ["projects"]);
+    let source = actual["S_SOURCE"][0].parse::<usize>().unwrap();
+    let store = actual["S_STORE"][0].parse::<usize>().unwrap();
+    assert_eq!(actual["M_PATH"][source], "/srv/projects");
+    assert_eq!(actual["M_PATH"][store], "/srv/projects/.snapshots");
+    let alias = actual["M_PATH"]
+        .iter()
+        .position(|path| path == "/history/projects")
+        .unwrap();
+    assert_eq!(actual["M_SUBVOL"][source], "@projects");
+    assert_eq!(actual["M_SUBVOL"][store], "@history");
+    assert_eq!(actual["M_SUBVOL"][alias], "@history");
+    assert_eq!(actual["M_PART"][store], actual["M_PART"][alias]);
+    assert_eq!(actual["M_PART"][source], actual["M_PART"][store]);
+    assert_eq!(actual["M_STORE"][alias], "1");
+}
+
+#[test]
+fn single_mount_btrfs_keeps_data_subvolume_when_snapper_is_disabled() {
+    let workspace = Workspace::new();
+    workspace.mock_package_manifest();
+    for enabled in [true, false] {
+        let option = if enabled {
+            "{ name: :photos }"
+        } else {
+            "false"
+        };
+        workspace.disks(&format!(
+            r#"disk :data, device: :runtime do
+  mbr do
+    partition :media, size: :remaining, label: "MEDIA" do
+      filesystem :btrfs, mountpoint: "/data", snapper: {option}
+    end
+  end
+end
+"#
+        ));
+        let script = format!("lab-{enabled}.sh");
+        stdout(workspace.generate(&script, if enabled { PACKAGES } else { &[] }));
+        let actual = workspace.columns(&script, &["M_PATH", "M_SUBVOL", "M_STORE", "S_NAME"]);
+        assert_eq!(actual["M_PATH"][0], "/data");
+        assert_eq!(actual["M_SUBVOL"][0], "@media");
+        assert_eq!(actual["M_STORE"][0], "0");
+        assert_eq!(actual["S_NAME"].len(), usize::from(enabled));
+        if enabled {
+            assert_eq!(actual["M_SUBVOL"][1], "@photos_snapshots");
+            assert_eq!(actual["M_PATH"][1], "/data/.snapshots");
+        }
+    }
+}
+
+#[test]
+fn snapper_requires_package_manifest_and_rejects_invalid_sources() {
+    let workspace = Workspace::new();
+    workspace.disks(&format!("{GPT_BTRFS}, snapper: true\n"));
+    let error = stderr(workspace.generate("missing.sh", &[]));
+    assert!(error.contains("--arch-packages"), "{error}");
+    assert!(!workspace.path().join("missing.sh").exists());
+
+    workspace.put("arch-packages/manifest.json", "invalid manifest data\n");
+    stderr(workspace.generate("bad.sh", PACKAGES));
+    assert!(!workspace.path().join("bad.sh").exists());
+
+    workspace.mock_package_manifest();
+    let cases = [
+        "disk :system, device: :runtime, preset: :gpt_xfs, snapper: true\n",
+        "disk :system, device: :runtime, preset: :gpt_btrfs, snapper: {other: true}\n",
+        "disk :system, device: :runtime, preset: :gpt_btrfs, snapper: {root: {timeline: false, keep: {daily: 3}}}\n",
+        r#"disk :system, device: :runtime do
+          gpt do
+            partition :root, size: :remaining, label: "ROOT" do
+              filesystem :xfs, mountpoint: "/", snapper: true
+            end
+          end
+        end"#,
+        r#"disk :system, device: :runtime do
+          gpt do
+            partition :root, size: :remaining, label: "ROOT" do
+              filesystem :btrfs do
+                subvolume "@root", mountpoint: "/",
+                  snapper: { snapshots_mountpoint: "/elsewhere" }
+              end
+            end
+          end
+        end"#,
+        r#"disk :system, device: :runtime do
+          gpt do
+            partition :root, size: :remaining, label: "ROOT" do
+              filesystem :btrfs do
+                subvolume "@root", mountpoint: "/", snapper: true
+                subvolume "@conflict", mountpoint: "/.snapshots/read-only"
+              end
+            end
+          end
+        end"#,
+    ];
+    for declaration in cases {
+        workspace.disks(declaration);
+        let error = stderr(workspace.generate("bad.sh", PACKAGES));
+        assert!(error.contains("disks.rb"), "{declaration}\n{error}");
+        assert!(!workspace.path().join("bad.sh").exists(), "{declaration}");
+    }
+}
+
+#[test]
+fn offline_script_rejects_invalid_requests_with_only_bash_available() {
+    let workspace = Workspace::new();
+    workspace.disks(
+        "disk :system, device: '/absent/device', preset: :gpt_xfs\n\
+         disk :data, device: :runtime do\n\
+           gpt do\n\
+             partition :data, size: :remaining do\n\
+               filesystem :ext4, mountpoint: '/data'\n\
+             end\n\
+           end\n\
+         end\n",
+    );
+    stdout(workspace.generate("lab.sh", &[]));
+    // Only parse failures are exercised here. Every supplied device is absent.
+    for (args, diagnostic) in [
+        (vec!["unrecognized"], "unknown command"),
+        (vec!["list", "--bogus"], "list takes no arguments"),
+        (vec!["provision"], "requires one disk name"),
+        (vec!["provision", "system", "data"], "accepts one disk name"),
+        (vec!["mount"], "requires --root"),
+        (vec!["unmount"], "requires --root"),
+        (
+            vec!["plan", "--device", "system=/absent/ignored"],
+            "fixed device path",
+        ),
+        (
+            vec!["plan", "--device", "unknown=/absent/ignored"],
+            "unknown disk",
+        ),
+        (
+            vec![
+                "plan",
+                "--device",
+                "data=/absent/one",
+                "--device",
+                "data=/absent/two",
+            ],
+            "specified more than once",
+        ),
+        (vec!["setup", "--root", "/"], "other than /"),
+    ] {
+        let error = stderr(
+            workspace
+                .bash()
+                .env("PATH", "")
+                .arg("lab.sh")
+                .args(&args)
+                .output()
+                .unwrap(),
+        );
+        assert!(error.contains(diagnostic), "{args:?}: {error}");
+    }
+}
+
+#[test]
+fn generator_embeds_arch_payload_and_rejects_byte_changes() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+
+    let workspace = Workspace::new();
+    workspace.disks(&format!("{GPT_BTRFS}, snapper: true\n"));
+    let filename = "snapper-1.2-1-x86_64.pkg.tar.zst";
+    let archive_path = format!("arch-packages/{filename}");
+    let signature_path = format!("{archive_path}.sig");
+    // Fake payload bytes test transport integrity. No package tool runs.
+    let archive = b"offline payload fixture";
+    let signature = b"detached signature fixture";
+    workspace.put(&archive_path, archive);
+    workspace.put(&signature_path, signature);
+    let mut manifest = json!({
+        "version": 1,
+        "architecture": "x86_64",
+        "requirements": [
+            {"name": "btrfs-progs", "version": "6.2-1", "dependencies": []}
+        ],
+        "packages": [{
+            "name": "snapper",
+            "version": "1.2-1",
+            "architecture": "x86_64",
+            "filename": filename,
+            "size": archive.len(),
+            "sha256": format!("{:x}", Sha256::digest(archive)),
+            "signature_size": signature.len(),
+            "signature_sha256": format!("{:x}", Sha256::digest(signature)),
+            "dependencies": ["btrfs-progs"]
+        }]
+    });
+    workspace.put("arch-packages/manifest.json", manifest.to_string());
+    stdout(workspace.generate("with-payload.sh", PACKAGES));
+    let script = fs::read_to_string(workspace.path().join("with-payload.sh")).unwrap();
+    for encoded in [STANDARD.encode(archive), STANDARD.encode(signature)] {
+        assert!(script.lines().any(|line| line == encoded));
+    }
+    for (path, original) in [
+        (archive_path, archive.as_slice()),
+        (signature_path, signature.as_slice()),
+    ] {
+        // Keep the byte count unchanged so length checks alone cannot pass.
+        let mut changed = original.to_owned();
+        changed[0] ^= 1;
+        workspace.put(&path, changed);
+        let error = stderr(workspace.generate("corrupt.sh", PACKAGES));
+        assert!(error.contains("SHA-256"), "{error}");
+        assert!(!workspace.path().join("corrupt.sh").exists());
+        workspace.put(&path, original);
+    }
+    manifest["packages"][0]["dependencies"] = json!(["btrfs-progs", "unpacked-library"]);
+    workspace.put("arch-packages/manifest.json", manifest.to_string());
+    let error = stderr(workspace.generate("missing-from-payload.sh", PACKAGES));
+    assert!(
+        error.contains("missing dependency unpacked-library"),
+        "{error}"
+    );
+    assert!(!workspace.path().join("missing-from-payload.sh").exists());
+}
+
+#[test]
+fn fstab_uses_one_uuid_for_subvolumes_and_escapes_system_paths() {
+    let workspace = Workspace::new();
+    workspace.disks(&format!(
+        r#"{GPT_BTRFS}
+disk :data, device: :runtime do
+  gpt do
+    partition :documents, size: "1GiB" do
+      filesystem :ext4, mountpoint: "/srv/stored data"
+    end
+    partition :swap, size: :remaining do
+      swap label: "SWAP"
+    end
+  end
+end
+"#
+    ));
+    stdout(workspace.generate("fstab.sh", &[]));
+    let fstab = workspace.inspect(
+        "fstab.sh",
+        &[],
+        "VERIFIED_UUID=(esp-uuid root-uuid data-uuid swap-uuid)\nemit_fstab\n",
+    );
+    let rows: Vec<_> = fstab
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .collect();
+    assert_eq!(rows.len(), 7);
+    assert_eq!(&rows[0][..3], ["UUID=root-uuid", "/", "btrfs"]);
+    assert!(rows[0][3].split(',').any(|option| option == "subvol=@root"));
+    assert!(rows.iter().any(|row| {
+        row[..3] == ["UUID=root-uuid", "/home", "btrfs"]
+            && row[3].split(',').any(|option| option == "subvol=@home")
+    }));
+    assert!(
+        rows.iter()
+            .any(|row| row[..3] == ["UUID=esp-uuid", "/efi", "vfat"])
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row[..3] == ["UUID=data-uuid", r"/srv/stored\040data", "ext4"])
+    );
+    assert_eq!(
+        rows.last().unwrap()[..3],
+        ["UUID=swap-uuid", "none", "swap"]
+    );
+}
+
+#[test]
+fn snapper_config_plan_renders_independent_policy_and_merges_registration() {
+    let workspace = Workspace::new();
+    workspace.mock_package_manifest();
+    workspace.disks(&format!(
+        "{GPT_BTRFS}, snapper: {{ root: {{ keep: {{ weekly: 8 }} }}, home: {{ timeline: false }} }}\n"
+    ));
+    stdout(workspace.generate("lab.sh", PACKAGES));
+    workspace.put(
+        "previous-index",
+        "# keep local settings\nSNAPPER_CONFIGS=\"existing home\" # maintained locally\nEXAMPLE=\"value\"\n",
+    );
+    let configs = workspace.inspect(
+        "lab.sh",
+        &[],
+        r#"cat() { local line; while IFS= read -r line; do printf '%s\n' "$line"; done; }
+for i in "${!S_NAME[@]}"; do
+  printf 'config %s\n' "${S_NAME[i]}"
+  snap_emit_config "$i"
+done
+snap_read_index previous-index merged-index
+"#,
+    );
+    let mut policies = BTreeMap::new();
+    for config in configs.split("config ").skip(1) {
+        let (name, body) = config.split_once('\n').unwrap();
+        policies.insert(name, body.lines().collect::<Vec<_>>());
+    }
+    assert!(policies["root"].contains(&r#"SUBVOLUME="/""#));
+    assert!(policies["root"].contains(&r#"TIMELINE_CREATE="yes""#));
+    assert!(policies["root"].contains(&r#"TIMELINE_LIMIT_WEEKLY="8""#));
+    assert!(policies["home"].contains(&r#"SUBVOLUME="/home""#));
+    assert!(policies["home"].contains(&r#"TIMELINE_CREATE="no""#));
+    assert!(policies["home"].contains(&r#"TIMELINE_CLEANUP="no""#));
+    let index = fs::read_to_string(workspace.path().join("merged-index")).unwrap();
+    assert_eq!(
+        index,
+        "# keep local settings\nSNAPPER_CONFIGS=\"existing home root\" # maintained locally\nEXAMPLE=\"value\"\n"
+    );
+    workspace.inspect("lab.sh", &[], "snap_read_index merged-index second-index\n");
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("second-index")).unwrap(),
+        index
+    );
+}
+
+#[test]
+fn snapper_fstab_plan_preserves_equivalent_entries_and_detects_conflicts() {
+    let workspace = Workspace::new();
+    workspace.mock_package_manifest();
+    workspace.disks(&format!("{GPT_BTRFS}, snapper: true\n"));
+    stdout(workspace.generate("lab.sh", PACKAGES));
+    workspace.put(
+        "declared-fstab",
+        "UUID=root-uuid / btrfs subvol=@root,compress=zstd:3 0 0\n\
+         UUID=root-uuid /home btrfs subvol=@home,compress=zstd:3 0 0\n",
+    );
+    let external = "# existing fstab\n\
+        UUID=root-uuid / btrfs rw,compress=zstd:3,subvol=/@root 0 0 # retained\n\
+        tmpfs /scratch tmpfs mode=0755 0 0\n";
+    workspace.put("existing-fstab", external);
+    workspace.put(
+        "conflicting-fstab",
+        "UUID=other-drive / btrfs subvol=@root,compress=zstd:3 0 0\n",
+    );
+
+    for (fixture, path) in [("trailing-slash", "/home/"), ("double-slash", "//home")] {
+        workspace.put(
+            fixture,
+            format!("UUID=other-drive {path} btrfs subvol=@home,compress=zstd:3 0 0\n"),
+        );
+    }
+
+    let awk = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|directory| directory.join("awk"))
+        .find(|path| path.is_file())
+        .expect("awk is required by the Snapper fstab merger");
+    workspace.inspect(
+        "lab.sh",
+        &[awk.to_str().unwrap()],
+        r#"AWK=$1
+awk() { "$AWK" "$@"; }
+begin='# BEGIN dotm disk lab'
+end='# END dotm disk lab'
+if snap_merge_fstab declared-fstab existing-fstab "$begin" "$end" 0 > preview 2> missing; then
+  exit 91
+fi
+snap_merge_fstab declared-fstab existing-fstab "$begin" "$end" 1 > merged-fstab
+snap_merge_fstab declared-fstab merged-fstab "$begin" "$end" 1 > repeated-fstab
+for fixture in conflicting-fstab trailing-slash double-slash; do
+  if snap_merge_fstab declared-fstab "$fixture" "$begin" "$end" 1 > preview 2> "$fixture.error"; then
+    exit 92
+  fi
+done
+"#,
+    );
+    let contents = |path: &str| fs::read_to_string(workspace.path().join(path)).unwrap();
+    assert!(contents("missing").contains("missing /home"));
+    assert!(contents("conflicting-fstab.error").contains("conflicting entry for /"));
+    for fixture in ["trailing-slash", "double-slash"] {
+        let error = contents(&format!("{fixture}.error"));
+        assert!(
+            error.contains("conflicting entry for /home")
+                || error.contains("noncanonical mountpoint"),
+            "{fixture}: {error}"
+        );
+    }
+    let updated = contents("merged-fstab");
+    assert!(updated.starts_with(external));
+    assert_eq!(updated.matches("UUID=root-uuid / ").count(), 1);
+    assert!(updated.contains("UUID=root-uuid /home "));
+    assert_eq!(contents("existing-fstab"), external);
+    assert_eq!(contents("repeated-fstab"), updated);
+}
+
+#[test]
+fn arch_manifest_must_cover_direct_and_transitive_dependencies() {
+    let workspace = Workspace::new();
+    workspace.disks(&format!("{GPT_BTRFS}, snapper: true\n"));
+    let mut requirements = vec![
+        json!({"name": "snapper", "version": "1.2-1", "dependencies": ["libexample.so=1-64"]}),
+        json!({"name": "btrfs-progs", "version": "6.2-1", "dependencies": []}),
+    ];
+    let write_manifest = |workspace: &Workspace, requirements: &[serde_json::Value]| {
+        workspace.put(
+            "arch-packages/manifest.json",
+            json!({
+                "version": 1, "architecture": "x86_64",
+                "requirements": requirements, "packages": []
+            })
+            .to_string(),
+        );
+    };
+    write_manifest(&workspace, &requirements);
+    let error = stderr(workspace.generate("missing.sh", PACKAGES));
+    assert!(
+        error.contains("missing dependency libexample.so"),
+        "{error}"
+    );
+    assert!(!workspace.path().join("missing.sh").exists());
+
+    requirements.push(json!({
+        "name": "example-library", "version": "1-1",
+        "dependencies": ["transitive-runtime"], "provides": ["libexample.so=1-64"]
+    }));
+    write_manifest(&workspace, &requirements);
+    let error = stderr(workspace.generate("missing.sh", PACKAGES));
+    assert!(
+        error.contains("missing dependency transitive-runtime"),
+        "{error}"
+    );
+    assert!(!workspace.path().join("missing.sh").exists());
+
+    requirements.push(json!({
+        "name": "transitive-runtime", "version": "1-1", "dependencies": []
+    }));
+    write_manifest(&workspace, &requirements);
+    stdout(workspace.generate("complete.sh", PACKAGES));
+}
+
+#[test]
+fn snapper_payload_preflight_stops_when_a_required_tool_is_missing() {
+    let workspace = Workspace::new();
+    workspace.mock_package_manifest();
+    workspace.disks(&format!("{GPT_BTRFS}, snapper: true\n"));
+    stdout(workspace.generate("lab.sh", PACKAGES));
+    workspace.inspect(
+        "lab.sh",
+        &[],
+        r#"base64() { printf '%s\n' 'called base64' > unexpected-execution; }
+mktemp() { printf '%s\n' 'called mktemp' > unexpected-execution; }
+set +e
+snapper_preflight 2> diagnostic
+status=$?
+[[ $status == 1 && ! -e unexpected-execution ]]
+"#,
+    );
+    let error = fs::read_to_string(workspace.path().join("diagnostic")).unwrap();
+    assert!(error.contains("Snapper setup needs arch-chroot"), "{error}");
+}
+
+#[test]
+fn disk_generation_accepts_unicode_labels_in_the_c_locale() {
+    let workspace = Workspace::new();
+    workspace.disks(
+        r#"disk :data, device: :runtime do
+  gpt do
+    partition :data, size: :remaining, label: "项目数据" do
+      filesystem :btrfs, mountpoint: "/data"
+    end
+  end
+end
+"#,
+    );
+    stdout(
+        workspace
+            .dotm(&["disk", "generate", "--host", "lab", "--output", "lab.sh"])
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap(),
+    );
+    let actual = workspace.columns("lab.sh", &["P_LABEL", "P_FSLABEL"]);
+    assert_eq!(actual["P_LABEL"], ["项目数据"]);
+    assert_eq!(actual["P_FSLABEL"], ["项目数据"]);
+}

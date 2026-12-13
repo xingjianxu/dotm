@@ -8,6 +8,8 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 
 用统一端口表让服务、防火墙和跨主机客户端引用同一个端口名。部署前运行 `dotm ports --host lab` 可离线查看生效值、占用状态和声明来源，发现同一主机已登记的端口声明之间的冲突。外部脚本可用 `dotm ports get <name>` 读取单个端口的生效值。[端口表 DSL](docs/spec/declarations.md#ports)
 
+将磁盘布局写在主机配置中，用 `dotm disk generate` 生成独立脚本。离线安装环境可手动分区、格式化、挂载、导出 fstab，并在基础 Arch 系统落盘后安装和配置 Snapper。日常部署跳过磁盘声明。[离线磁盘安装指南](https://xingjianxu.github.io/dotm/disks.html)
+
 使用 `use_module "@/git", editor: "nvim"` 启用配置单元。多处引用同一个 module 时，dotm 为每台主机上的每个目标用户合并参数。[Module 规则和示例](docs/spec/declarations.md#modules)
 
 `use_module "network/ssh"` 引用内置模块，`use_module "@/network/ssh"` 引用工作区模块。[内置定义解析规则](docs/spec/declarations.md#builtin)

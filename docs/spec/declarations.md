@@ -4,6 +4,8 @@
 
 ## Ruby 声明、feature 与模板
 
+主机也可用独立的[磁盘 DSL](disks.md#disk-dsl)声明分区、挂载和快照。磁盘块只由 `dotm disk generate` 求值，普通构建跳过。
+
 ### 主机与功能组合
 
 ```ruby

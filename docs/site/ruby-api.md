@@ -9,6 +9,7 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 
 - [核心心智模型与全量速查](#核心心智模型与全量速查)
 - [上下文、作用域与 SSH 地址](#上下文作用域与-ssh-地址)
+- [磁盘布局与快照](#disks)
 - [统一端口表](#ports)
 - [复用与拆分：Feature、Module 与 include_file](#reuse-configuration)
 - [构建期校验](#core-dsl-helpers)
@@ -134,6 +135,10 @@ file "~/.bashrc.local", source: "bashrc.local"      # 自动恢复为 alice
 host "lab", ip: "192.0.2.20"
 host "workstation"                # 省略 ip 时完全交给 OpenSSH 配置解析
 ```
+
+## 磁盘布局与快照 {#disks}
+
+用 `hosts/<host>/disks.rb` 或主机入口中的顶层 `disks do … end` 写磁盘声明。可选择安装盘预设、用 `gpt` 或 `mbr` 手写 `partition`、指定 `filesystem`、Btrfs 子卷、挂载点及 Snapper 策略。发起端只在运行 `dotm disk generate` 时求值磁盘声明。完整语法示例和离线操作步骤见[离线分区与 Snapper](./disks.md)。
 
 ## 统一端口表 {#ports}
 

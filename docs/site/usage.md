@@ -72,7 +72,8 @@ dotfiles/
 │   │       ├── metadata.json
 │   │       └── host/demo.token.age
 │   └── server/
-│       └── host.rb                 # 目录写法的主机入口（与 server.rb 二选一）
+│       ├── host.rb                 # 目录写法的主机入口（与 server.rb 二选一）
+│       └── disks.rb                # 可选的独立磁盘声明
 ├── features/
 │   ├── tools.rb                    # 单文件写法的 feature
 │   └── editor/
@@ -85,6 +86,8 @@ dotfiles/
 └── common/
     └── keymaps.rb                  # 可选：拆分出来的普通 Ruby 片段（需手动加载）
 ```
+
+需要在离线安装环境分区时，见[离线分区与 Snapper](./disks.md)。磁盘声明随主机维护，并由独立脚本执行。
 
 ### 单文件写法与目录写法
 
