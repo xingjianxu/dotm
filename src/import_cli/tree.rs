@@ -17,7 +17,7 @@ pub(super) struct TreeSource {
     source: PathBuf,
     mode: Mode,
     file_mode: Mode,
-    line: Option<u64>,
+    pub(super) line: Option<u64>,
     target: String,
     exclude: Option<Vec<String>>,
     exclude_edit: Option<managed::ExcludeEdit>,

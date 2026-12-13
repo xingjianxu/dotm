@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -248,12 +248,17 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     if check_directory && !inv.scan.directory {
         return Err(Error::usage("--exclude requires a directory source"));
     }
+    let remaining =
+        plan.excluded_declarations(&input, selected.as_ref().and_then(|t| t.line), &evaluations);
     if plan.inv.scan.entries.is_empty() && !plan.inv.scan.excluded.is_empty() {
         writeln!(
             output,
             "Skipped {}: excluded by directory rule",
             input.display()
         )?;
+        for note in remaining {
+            writeln!(output, "{note}")?;
+        }
         return Ok(());
     }
     plan.inv
@@ -297,6 +302,9 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
             "Skipped {}: excluded by directory rule",
             input.join(path).display()
         )?;
+    }
+    for note in remaining {
+        writeln!(output, "{note}")?;
     }
     for (path, reason) in &skipped {
         writeln!(output, "Skipped {path}: {reason}")?;
@@ -447,6 +455,72 @@ impl<'a> Plan<'a> {
         let target = self.resolve_target(&root)?;
         self.plan_entry(target, &root, &inventory[0], &basename, evaluations)?;
         Ok(None)
+    }
+
+    // An exclude applies to the recursive source only. Report independent
+    // declarations even under a skipped directory, without walking its contents.
+    fn excluded_declarations(
+        &self,
+        input: &Path,
+        tree_line: Option<u64>,
+        evaluations: &[Evaluation],
+    ) -> BTreeSet<String> {
+        let mut notes = BTreeSet::new();
+        if self.inv.scan.excluded.is_empty() {
+            return notes;
+        }
+        let excluded: BTreeSet<_> = self
+            .inv
+            .scan
+            .excluded
+            .iter()
+            .map(|p| input.join(p))
+            .collect();
+        let mut check = |raw: &str, user: Option<&str>, file: &str, line: u64| {
+            let path = if let Ok(relative) = Path::new(raw).strip_prefix("~") {
+                let user = match user {
+                    None if file == self.entry => &self.inv.scope_user,
+                    Some("dotm-import") => &self.inv.scope_user,
+                    Some(user) => user,
+                    None => return,
+                };
+                let Some(home) = self.inv.homes.get(user) else {
+                    return;
+                };
+                home.join(relative)
+            } else {
+                PathBuf::from(raw)
+            };
+            if path.ancestors().any(|p| excluded.contains(p)) {
+                notes.insert(format!("Still declared: {} at {file}:{line}. Review this declaration to stop managing the path.", path.display()));
+            }
+        };
+        for decl in &self.managed.declarations {
+            if !decl.recursive
+                && !decl.conditional
+                && let Some(path) = &decl.path
+            {
+                check(path, decl.user.as_deref(), self.entry, decl.line as u64);
+            }
+        }
+        for eval in evaluations {
+            for decl in &eval.declarations {
+                if matches!(decl.kind.as_str(), "file" | "directory" | "symlink")
+                    && self.destination_includes(eval, decl)
+                    && !(decl.source.is_workspace_file(self.entry)
+                        && Some(decl.source.line) == tree_line)
+                    && let Some(path) = declared_path(decl)
+                {
+                    check(
+                        path,
+                        decl.target_user.as_deref(),
+                        &decl.source.path,
+                        decl.source.line,
+                    );
+                }
+            }
+        }
+        notes
     }
 
     fn resolve_target(&self, path: &Path) -> Result<Target, Error> {
