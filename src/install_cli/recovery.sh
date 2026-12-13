@@ -12,7 +12,7 @@ install_hash() {
 }
 
 install_phase_proof() {
-    local level=$1 bundle disk='' packages='' result='' bound=''
+    local level=$1 bundle disk='' packages='' result='' bound='' progress=''
     bundle=$(install_hash "$INSTALL_STATE/context.json") || return
     if ((level >= 1)); then
         install_metadata path "$INSTALL_STATE/disk" private || return
@@ -30,11 +30,13 @@ install_phase_proof() {
             all(.actions[]; .status == "succeeded" or .status == "already_succeeded" or .status == "skipped_install")' \
             "$INSTALL_STATE/configuration.json" >/dev/null || return
         result=$(install_hash "$INSTALL_STATE/configuration.json") || return
+        install_metadata control "$INSTALL_STATE/target-progress.json" || return
+        progress=$(install_hash "$INSTALL_STATE/target-progress.json") || return
     fi
     jq -n --argjson level "$level" --arg id "$INSTALL_ID" --arg context "$bundle" --arg disk "$disk" \
-        --arg packages "$packages" --arg result "$result" --arg bound "$bound" \
+        --arg packages "$packages" --arg result "$result" --arg bound "$bound" --arg progress "$progress" \
         '{schema:1,level:$level,install_id:$id,context:$context,disk:$disk,
-          resources:$packages,configuration:$result,bound:$bound}'
+          resources:$packages,configuration:$result,bound:$bound,target_progress:$progress}'
 }
 
 install_checkpoint() {

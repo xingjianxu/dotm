@@ -159,20 +159,34 @@ install_preflight_boot() {
 }
 
 install_check_space() {
-    local part need free raw
-
-    need=$(install_metadata target-space "$INSTALL_RESOURCES") || return
-    part=${M_PART[REINSTALL_ROOT]}
-    if [[ ${REINSTALL_PART_ACTION[part]} == rebuild ]]; then
-        compute_layout "${P_DISK[part]}"
-        raw=$((EXPECTED_SECTORS[part] * 512))
-        free=$((raw * 9 / 10))
-    else
-        reinstall_open_inspection "$REINSTALL_ROOT"
-        free=$(df -B1 --output=avail -- "$CLEANUP_TEMP" | tail -n 1) || return
-        reinstall_close_inspection
-    fi
-    ((free >= need)) || { install_error "installation root needs at least $((need / 1048576)) MiB of available space"; return 1; }
+    local row bytes part disk stage free raw
+    local -a needed=() mounts=() sized=()
+    while IFS=$'\t' read -r row bytes; do
+        part=${M_PART[row]}
+        needed[part]=$(("${needed[part]:-0}" + bytes))
+        mounts[part]+="${mounts[part]:+ and }${M_PATH[row]}"
+    done <"$INSTALL_DIR/target-space.tsv"
+    for part in "${!needed[@]}"; do
+        disk=${P_DISK[part]}
+        stage=${REINSTALL_STAGE_DISK[disk]:-${REINSTALL_STAGE_PART[part]:-}}
+        if [[ $stage && $stage -ge $REINSTALL_POSITION ]]; then
+            if [[ ! ${sized[disk]:-} ]]; then
+                compute_layout "$disk"
+                sized[disk]=1
+            fi
+            raw=$((EXPECTED_SECTORS[part] * 512))
+            free=$((raw * 9 / 10))
+        else
+            # A Btrfs partition can contain several target subvolumes. Inspect
+            # its shared free space once, including data and snapshots it will retain.
+            reinstall_open_partition "$part" / ro
+            free=$(df -B1 --output=avail -- "$CLEANUP_TEMP" | tail -n 1) || return
+            reinstall_close_inspection
+        fi
+        bytes=${needed[part]}
+        (( free >= bytes )) ||
+            { install_error "mount ${mounts[part]} requires at least $(((bytes + 1048575) / 1048576)) MiB of available space; $((free / 1048576)) MiB available"; return 1; }
+    done
 }
 
 install_check_homes() {
@@ -333,11 +347,32 @@ install_key() {
     install_check_key_path "$path" 1
 }
 
+install_target_state() {
+    local phase=$1
+    shift
+    python3 -I "$INSTALL_DIR/install_state.py" "$phase" "$INSTALL_ROOT" "$INSTALL_STATE" \
+        "$HOST" "$INSTALL_ID" "$INSTALL_BUNDLE_SHA" "$@"
+}
+
+install_preflight_state() {
+    (( INSTALL_LEVEL >= 2 )) || return 0
+    local logical=/var/lib/dotm/state.db row path phase=precheck
+    if (( INSTALL_LEVEL >= 3 )); then phase=preverify; fi
+    row=$(reinstall_path_mount "$logical") || return
+    reinstall_open_inspection "$row"
+    path=$(reinstall_mount_relative "$row" "$logical") || return
+    python3 -I "$INSTALL_DIR/install_state.py" "$phase" "$CLEANUP_TEMP" "$INSTALL_STATE" \
+        "$HOST" "$INSTALL_ID" "$INSTALL_BUNDLE_SHA" "$path" || return
+    reinstall_close_inspection
+}
+
 install_configure() {
     local status=0 summary_status=0
     install_key || return
+    install_target_state begin || return
     install_apply "$INSTALL_ROOT" "$INSTALL_ID" "$INSTALL_DIR/bundle.tar.zst" "$INSTALL_BUNDLE_SHA" \
         >"$INSTALL_DIR/configuration.raw" 2>"$INSTALL_DIR/configuration.err" || status=$?
+    install_target_state capture "$INSTALL_DIR/configuration.raw" || return
     if [[ -s $INSTALL_DIR/configuration.raw ]]; then
         install_metadata summarize "$INSTALL_DIR/configuration.raw" "$INSTALL_STATE/configuration.json" \
             "$INSTALL_ID" || summary_status=$?
@@ -512,6 +547,7 @@ install_run() {
     fi
 
     install_preflight_key || return
+    install_preflight_state || return
     INSTALL_BATCH=$(mktemp -d -- "$INSTALL_WORK_BASE/dotm-stage.XXXXXXXX") || return
     export DOTM_ARCH_WORK_DIR="$INSTALL_BATCH"
     if [[ $INSTALL_MODE == online ]] && ((!resume)); then
@@ -547,9 +583,13 @@ install_run() {
         install_recover_boot || return
     else
         install_preflight_boot || return
-        install_check_space || return
     fi
     resources_preflight "$INSTALL_RESOURCES" "$INSTALL_DIR" >/dev/null || return
+    if ((!REINSTALL_COMPLETE)); then
+        python3 -I "$INSTALL_DIR/mounts.py" space "$INSTALL_RESOURCES" "$INSTALL_DIR" "$INSTALL_BOOT_PLAN" \
+            >"$INSTALL_DIR/target-space.tsv" || return
+        install_check_space || return
+    fi
     INSTALL_RELEASE=$(jq -cer '.dotm | {version,pkgrel,git_sha,sha256}' "$INSTALL_RESOURCES/manifest.json") || return
     INSTALL_DECISIONS=$(install_disk_summary) || return
     INSTALL_NO_AUTOCONNECT=$(install_metadata no-autoconnect "$INSTALL_DIR") || return
@@ -559,6 +599,7 @@ install_run() {
     install_login_preflight || return
     if ((!resume)); then install_record_state || return; fi
     reinstall_confirm
+    install_preflight_state || return
     INSTALL_STATE_ACTIVE=1
 
     install_stage disks || return
@@ -607,6 +648,7 @@ install_run() {
         install_sync_target || return
         install_checkpoint 3 || return
     fi
+    install_target_state verify || return
     install_metadata cleanup-rust "$INSTALL_RESOURCES" "$INSTALL_ROOT" "$INSTALL_RESOURCE_SHA" || return
     if ((INSTALL_LEVEL < 4)); then
         install_stage boot || return
@@ -615,6 +657,7 @@ install_run() {
         install_checkpoint 4 || return
     fi
     install_stage verify || return
+    install_target_state verify || return
     ensure_existing_mounts "$INSTALL_ROOT" 1
     install_metadata fstab "$INSTALL_ROOT" "$INSTALL_DIR/fstab.expected" verify || return
     install_metadata login-verify "$INSTALL_ROOT" "$INSTALL_LOGIN_ACCOUNT" || return

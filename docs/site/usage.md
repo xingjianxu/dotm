@@ -63,7 +63,7 @@ scripts/release/channel.sh verify "$channel" "$work/index.json" \
   --trusted-root "$work/trusted-root.jsonl" --package "$package" && sudo pacman -U "$package"
 ```
 
-离线时先在联网机器上准备所选包、索引和 Sigstore 信任根，经可信介质转移到运行 `verify` 的机器。校验使用本地 `github-cli` 和 `jq`，纯目标机也可在已认证的管理机完成校验，再通过可信传输复制该包。缺少正式版、验签失败或包摘要有误时，命令会退出。详见 [发布与验签规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/install-release.md)。
+手工离线校验单个发行包时，先在联网机器上准备所选包、索引和 Sigstore 信任根，经可信介质转移到运行 `verify` 的机器。校验使用本地 `github-cli` 和 `jq`，纯目标机也可在已认证的管理机完成校验，再通过可信传输复制该包。缺少正式版、验签失败或包摘要有误时，命令会退出。参见 [发布与验签规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/install-release.md)及 [Arch LiveCD 配对安装流程](./install.md)。
 
 ### 安装到纯远程目标机
 

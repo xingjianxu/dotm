@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import signal
 import stat
@@ -24,6 +25,7 @@ import warnings
 
 RUNTIME = Path("/run")
 NETWORK_DIR = RUNTIME / "systemd/network"
+ARCH_SNAPSHOT = "https://archive.archlinux.org/repos/"
 DEVICE = re.compile(r"[a-zA-Z0-9_.-]{1,15}")
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
 VIRTUAL_TYPES = {"bond", "bridge", "vlan"}
@@ -121,12 +123,29 @@ def parse_sources(data):
     return list(dict.fromkeys(sources))
 
 
+def effective_sources(sources):
+    if ARCH_SNAPSHOT not in sources:
+        return sources
+    # G1 records the archive root because the snapshot is selected on the LiveCD.
+    # Use the same dated source and validation as the Arch transaction.
+    arch = runpy.run_path(str(Path(__file__).with_name("resources.py")))
+    try:
+        _, server = arch["arch_snapshot_source"]()
+    except ValueError:
+        raise NetworkError("Arch 快照须使用有效的日期和同日 HTTPS 或本地 file 仓库") from None
+    if urlsplit(server).scheme == "file":
+        return [source for source in sources if source != ARCH_SNAPSHOT]
+    database = f"{server}/core/os/x86_64/core.db"
+    return list(dict.fromkeys(database if source == ARCH_SNAPSHOT else source for source in sources))
+
+
 def probe(sources):
     for source in sources:
+        protocols = "=https" if urlsplit(source).scheme == "https" else "=http,https"
         args = (
             "curl", "--disable", "--silent", "--globoff", "--location", "--max-redirs", "5",
-            "--connect-timeout", "3", "--max-time", "5", "--proto", "=http,https",
-            "--proto-redir", "=http,https", "--output", "/dev/null",
+            "--connect-timeout", "3", "--max-time", "5", "--proto", protocols,
+            "--proto-redir", protocols, "--output", "/dev/null",
             "--write-out", "%{response_code}",
         )
         result = run(*args, "--head", "--", source, required=False, timeout=6)
@@ -914,7 +933,7 @@ def network_lock():
 
 def connect(source_dir, work):
     data = read_json(source_dir / "network.json")
-    sources = parse_sources(data)
+    sources = effective_sources(parse_sources(data))
     if probe(sources):
         message("已可访问安装源")
         return 0
