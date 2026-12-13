@@ -115,3 +115,9 @@
 | 任务卡 | 直接前置 |
 | --- | --- |
 | [#199 按主机声明磁盘布局，生成离线分区、挂载与 Snapper 安装脚本](https://github.com/xingjianxu/dotm/issues/199) | 无 |
+
+## Arch LiveCD 一键安装
+
+[设计与选择](superpowers/specs/2026-12-13-arch-livecd-install-design.md) · [执行计划、13 张 Issue 及直接前置](superpowers/plans/2026-12-13-arch-livecd-install.md)
+
+从同一份主机声明生成联网脚本或配套的离线资源包。每项能力和独立验收分别由计划索引中的 GitHub Issue 跟踪。
