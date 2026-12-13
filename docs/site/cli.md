@@ -11,7 +11,7 @@
 | `dotm build` | 仅在管理机离线构建 `.tar.zst` 配置包。 |
 | `dotm ports` | 在管理机离线查看一台或多台主机的端口值、占用状态与声明来源。 |
 | `dotm ports get` | 按名称读取一台主机的生效端口值，供脚本使用。 |
-| [`dotm install generate`](./install.md) | 为一台主机生成 Arch LiveCD 安装脚本及可选离线资源。 |
+| [`dotm install generate`](./install.md) | 生成一台主机的 Arch LiveCD 安装器及可选离线资源。 |
 | [`dotm disk`](#disk) | 生成独立离线磁盘脚本，或准备 Snapper 签名包集。 |
 | `dotm config` | 查看或修改本机与当前用户的本地配置。 |
 | `dotm import` | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
@@ -19,6 +19,14 @@
 | `dotm secret` | 创建、编辑或重新加密仓库中的敏感配置项。 |
 | `dotm decrypt` | 解密单个 `.age` 文件或加密的 `.bak` 备份。 |
 | `dotm env exec` | 在已部署的系统和当前账号环境变量下运行指定程序。 |
+
+## 生成 LiveCD 安装器
+
+```bash
+dotm install generate --host <名称> [--output <脚本路径>] [--offline] [--no-identities]
+```
+
+默认脚本为当前目录下的 `install-<名称>.sh`。`--offline` 还会生成配对软件归档，需在原生 Arch Linux x86_64 管理机执行。`--no-identities` 要求在 LiveCD 提供工作区私钥。在 LiveCD 上运行 `bash SCRIPT --help` 查看预览、设备绑定、保留或重建、工作目录和恢复选项。 [Arch LiveCD 安装](./install.md)
 
 ## 核心部署命令：`plan`、`apply`、`build`
 

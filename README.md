@@ -43,6 +43,10 @@ makepkg -si
 
 发起端需要 Ruby 3.2+ 和 ERB。纯 SSH 目标端用 `sudo pacman -U <包路径>` 安装同一构建的 Arch 包即可。配置包由发起端通过 SSH 发送，Ruby 和配置工作区只留在发起端。 [安装与部署指南](https://xingjianxu.github.io/dotm/usage.html)
 
+## 从 Arch LiveCD 安装主机
+
+在工作区用 `dotm install generate --host lab` 生成主机安装脚本。在原生 Arch 管理机可加 `--offline` 一并准备配套软件。进入目标机的 Arch LiveCD 后先运行 `bash install-lab.sh plan` 检查方案，再运行脚本、绑定目标设备并确认擦除范围。安装器会在首次启动前应用主机配置，完成后提示移除介质并重启。 [LiveCD 安装与恢复](https://xingjianxu.github.io/dotm/install.html)
+
 ## 快速开始
 
 在尚未预设或绑定 dotm 主机名的机器上，用普通账号运行下列命令。示例以当前 hostname 为配置名，在当前用户的家目录写入一个测试文件。

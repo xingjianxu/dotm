@@ -465,7 +465,7 @@ fn columns<const N: usize>(
         }
     }
     for (name, entries) in names.iter().zip(values) {
-        writeln!(script, "declare -ar {name}=({entries})")
+        writeln!(script, "declare -gra {name}=({entries})")
             .expect("writing to a String cannot fail");
     }
 }

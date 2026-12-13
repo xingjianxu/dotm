@@ -178,6 +178,29 @@ def preview_software_sources(directory, install, archive):
         print("Network access and package preparation skipped")
 
 
+def preview_install_policies(directory):
+    result = subprocess.run(["tar", "--zstd", "-xOf", directory / "bundle.tar.zst", "manifest.json"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    require(result.returncode == 0, "cannot read installation action policies from the configuration package")
+    declarations = json.loads(result.stdout)["declarations"]
+    actions = {}
+    for entry in declarations:
+        if entry["kind"] != "action":
+            continue
+        user = entry.get("target_user") or "system"
+        name = entry["arguments"][0]
+        runs = entry["attributes"].get("on_install") == "run"
+        actions[(user, name)] = actions.get((user, name), False) or runs
+    for (user, name), runs in sorted(actions.items()):
+        if not runs:
+            print(f"  Installation skips action {name!r} ({user!r})")
+    connections = read_json(directory, "network.json")["connections"]
+    for name, connection in sorted(connections.items()):
+        if connection.get("autoconnect") is False:
+            print(f"  Target connection {name!r} has autoconnect disabled")
+    print("  Live service state changes are skipped during installation")
+
+
 def plan(directory, mode, archive, arguments):
     install = read_json(directory, "install.json")
     layout = read_json(directory, "layout.json")
@@ -199,6 +222,24 @@ def plan(directory, mode, archive, arguments):
     require(not (format_disks and arguments.preserve_data),
             "--preserve-data and --format-data are mutually exclusive")
 
+    choices = {}
+    for action, requested in (("keep", arguments.keep), ("rebuild", arguments.rebuild)):
+        for item in requested:
+            require(item not in choices, f"conflicting or duplicate selection for {item}")
+            fields = item.split("/")
+            require(1 <= len(fields) <= 3 and fields[0] in devices,
+                    f"unknown disk selection {item}")
+            chosen = devices[fields[0]]
+            idx = layout["devices"].index(chosen)
+            if len(fields) >= 2:
+                part = next((i for i, spec in enumerate(layout["partitions"])
+                             if spec["disk"] == idx and spec["name"] == fields[1]), None)
+                require(part is not None, f"unknown partition selection {item}")
+                if len(fields) == 3:
+                    require(any(mount["part"] == part and mount["subvol"] == fields[2]
+                                for mount in layout["mounts"]), f"unknown subvolume selection {item}")
+            choices[item] = action
+
     print(f"Host: {install['host']}")
     print(f"Mode: {mode}")
     print(f"Configuration bundle SHA-256: {install['bundle_sha256']}")
@@ -208,6 +249,9 @@ def plan(directory, mode, archive, arguments):
     print(f"Official packages: {', '.join(requirements['packages'])}")
     if requirements["aur"]:
         print(f"AUR packages: {', '.join(requirements['aur'])}")
+    if not archive:
+        print("Release capabilities, package availability, and staging capacity pending live preflight")
+    preview_install_policies(directory)
     if install["age_recipient"]:
         print("Workspace identity and referenced secrets: " +
               ("verified" if (directory / "identity.txt").exists() else "unlock pending"))
@@ -216,8 +260,10 @@ def plan(directory, mode, archive, arguments):
     for index, disk in enumerate(layout["devices"]):
         name = disk["name"]
         path = bindings.get(name, disk["device"])
-        if name == system_disk:
-            action = "system root rebuild; other objects pending"
+        if name in choices:
+            action = f"explicit {choices[name]} request; compatibility and authorization pending"
+        elif name == system_disk:
+            action = "system root rebuild by default; layout and authorization pending"
         elif name in format_disks:
             action = "data rebuild requested; confirmation pending"
         elif arguments.preserve_data:
@@ -238,12 +284,27 @@ def plan(directory, mode, archive, arguments):
         for part_index, partition in enumerate(layout["partitions"]):
             if partition["disk"] != index:
                 continue
-            print(f"  {partition['name']}: {partition['fs']} {partition['size']}")
+            part_name = f"{name}/{partition['name']}"
+            disposition = choices.get(part_name, choices.get(name))
+            if disposition is None:
+                if name in format_disks:
+                    disposition = "rebuild requested"
+                elif partition is system_partition and not system_mount["subvol"]:
+                    disposition = "rebuild system root by default"
+                else:
+                    disposition = "keep with a compatible existing layout"
+            print(f"  {partition['name']}: {partition['fs']} {partition['size']} ({disposition})")
             for mount in layout["mounts"]:
-                if mount["part"] == part_index:
-                    print(f"    {mount['path']!r} {mount['subvol']!r}")
+                if mount["part"] != part_index:
+                    continue
+                mount_choice = choices.get(f"{part_name}/{mount['subvol']}") if mount["subvol"] else None
+                if mount is system_mount and mount["subvol"] and mount_choice is None:
+                    mount_choice = "rebuild system root by default"
+                print(f"    {mount['path']!r} {mount['subvol']!r} ({mount_choice or disposition})")
     if not any(mount["path"] == "/home" for mount in layout["mounts"]):
         print("  /home is part of the system root and follows its rebuild")
+    for item, action in choices.items():
+        print(f"Requested {action} {item}; layout compatibility and authorization pending")
     print("Write authorization and configuration application skipped")
 
 
@@ -263,6 +324,8 @@ def main(argv):
         parser.add_argument("--device", action="append", default=[])
         parser.add_argument("--format-data", action="append", default=[])
         parser.add_argument("--preserve-data", action="store_true")
+        parser.add_argument("--keep", action="append", default=[])
+        parser.add_argument("--rebuild", action="append", default=[])
         plan(Path(directory), mode, archive, parser.parse_args(options))
     else:
         raise ValueError("unknown preflight operation")

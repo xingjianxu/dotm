@@ -132,6 +132,10 @@ reinstall_layout_context() {
 # to the installation record. I1 also binds package and resource content.
 reinstall_context() {
   local path i metadata
+  local -a protected=("${REINSTALL_PROTECT[@]}")
+  if (( REINSTALL_HOLD_LOCKS )); then
+    mapfile -d '' -t protected < <(printf '%s\0' "${protected[@]}" | LC_ALL=C sort -z)
+  fi
   printf '%s\n' 'dotm-reinstall-v1' "$REINSTALL_STATE"
   reinstall_layout_context || return 1
   if [[ $REINSTALL_SCRIPT ]]; then
@@ -140,7 +144,7 @@ reinstall_context() {
   for i in "${!D_NAME[@]}"; do
     printf '%s\n' "${DEVICE_INPUT[i]}"
   done
-  for path in "${REINSTALL_PROTECT[@]}"; do
+  for path in "${protected[@]}"; do
     metadata=$(stat -Lc '%d:%i:%f' -- "$path") || return 1
     printf '%s\n' "$path" "$metadata"
   done
@@ -748,10 +752,11 @@ reinstall_check_sensitive() {
 }
 
 reinstall_check_retained() {
-  local j p path mount parent prefix lost=0
+  local j p path mount parent prefix lost=0 installed=0
   local -a sensitive=(/var/lib/pacman /var/lib/dotm /var/lib/dotm-login-shells)
-  if [[ ${REINSTALL_MOUNT_ACTION[REINSTALL_ROOT]} == keep ]] ||
-     { (( ! REINSTALL_COMPLETE )) && reinstall_mount_rebuilt "$REINSTALL_ROOT"; }; then
+  if (( REINSTALL_COMPLETE && REINSTALL_EMBEDDED_RETRY )); then installed=1; fi
+  if (( ! installed )) && { [[ ${REINSTALL_MOUNT_ACTION[REINSTALL_ROOT]} == keep ]] ||
+     { (( ! REINSTALL_COMPLETE )) && reinstall_mount_rebuilt "$REINSTALL_ROOT"; }; }; then
     p=${M_PART[REINSTALL_ROOT]}
     [[ ${P_FS[p]} != ext4 ]] || lost=1
     reinstall_open_inspection "$REINSTALL_ROOT"
@@ -759,14 +764,16 @@ reinstall_check_retained() {
       die 'existing root / is nonempty; select the root for rebuilding'
     reinstall_close_inspection
   fi
-  for path in "${sensitive[@]}"; do
-    mount=$(reinstall_path_mount "$path") || exit $?
-    reinstall_check_sensitive "$mount" "$path"
-    for j in "${!M_PATH[@]}"; do
-      [[ ${M_PATH[j]} == "$path/"* ]] || continue
-      reinstall_check_sensitive "$j" "${M_PATH[j]}"
+  if (( ! installed )); then
+    for path in "${sensitive[@]}"; do
+      mount=$(reinstall_path_mount "$path") || exit $?
+      reinstall_check_sensitive "$mount" "$path"
+      for j in "${!M_PATH[@]}"; do
+        [[ ${M_PATH[j]} == "$path/"* ]] || continue
+        reinstall_check_sensitive "$j" "${M_PATH[j]}"
+      done
     done
-  done
+  fi
   for j in "${!M_PATH[@]}"; do
     [[ ${P_FS[${M_PART[j]}]} != swap ]] || continue
     path=${M_PATH[j]}
@@ -936,7 +943,21 @@ reinstall_print_plan() {
   fi
 }
 
+# The embedded installer supplies its published script and can retain locks
+# until all target mounts have been removed. Standalone disk_main passes neither.
+reinstall_install_plan() {
+  local script=$1 retry=$2
+  shift 2
+  reinstall_plan_for "$script" "$retry" "$@"
+}
+
 reinstall_plan() {
+  reinstall_plan_for "" 0 "$@"
+}
+
+reinstall_plan_for() {
+  local script=$1 retry=$2
+  shift 2
   local disk j i key parent signatures node part
   local LC_ALL=C.UTF-8
   export LC_ALL
@@ -953,6 +974,8 @@ reinstall_plan() {
   declare -g REINSTALL_ROOT='' REINSTALL_SYSTEM_DISK REINSTALL_EXPECTED='' REINSTALL_CONTEXT='' REINSTALL_AUTHORIZATION='' REINSTALL_COMPLETE=0
   declare -g REINSTALL_STATE='' REINSTALL_SCRIPT='' REINSTALL_PREVIEW=0 REINSTALL_PRESERVE=0 REINSTALL_RESUME=0 REINSTALL_POSITION=0
   declare -g REINSTALL_CONFIRMED=0 PROVISION_STEP='' PROVISION_DONE=''
+  declare -g REINSTALL_EMBEDDED_RETRY=$retry REINSTALL_HOLD_LOCKS=0
+  if [[ $script ]]; then REINSTALL_HOLD_LOCKS=1; fi
   for j in "${!M_PATH[@]}"; do
     if [[ ${M_PATH[j]} == / ]]; then
       [[ ! $REINSTALL_ROOT ]] || die 'reinstall requires exactly one root mount'
@@ -981,13 +1004,15 @@ reinstall_plan() {
       break
     fi
   done
-  if [[ -f ${BASH_SOURCE[0]} ]]; then
-    REINSTALL_SCRIPT=$(realpath -e -- "${BASH_SOURCE[0]}") || die 'cannot resolve script media'
+  script=${script:-${BASH_SOURCE[0]}}
+  if [[ -f $script ]]; then
+    REINSTALL_SCRIPT=$(realpath -e -- "$script") || die 'cannot resolve script media'
     REINSTALL_PROTECT+=("$REINSTALL_SCRIPT")
   fi
   if [[ $REINSTALL_STATE ]]; then
     parent=${REINSTALL_STATE%/*}
     assert_safe_path "$REINSTALL_STATE"
+    if (( REINSTALL_HOLD_LOCKS )); then parent=${parent%/*}; fi
     [[ -d ${parent:-/} ]] || die 'reinstall state parent must exist'
     if (( ! REINSTALL_RESUME )); then
       [[ ! -e $REINSTALL_STATE ]] || die 'reinstall state already exists; use --resume with the same installation'
@@ -1304,9 +1329,11 @@ reinstall_apply() {
   printf '\n'
   PROVISION_DONE=''
   REINSTALL_CONFIRMED=0
-  for lock in "${REINSTALL_LOCK[@]}"; do exec {lock}<&-; done
-  REINSTALL_LOCK=()
-  exec {REINSTALL_STATE_LOCK}<&-
+  if (( ! REINSTALL_HOLD_LOCKS )); then
+    for lock in "${REINSTALL_LOCK[@]}"; do exec {lock}<&-; done
+    REINSTALL_LOCK=()
+    exec {REINSTALL_STATE_LOCK}<&-
+  fi
 }
 
 reinstall_check_complete() {

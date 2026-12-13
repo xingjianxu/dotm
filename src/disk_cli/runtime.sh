@@ -2,7 +2,7 @@
 # The generator supplies HOST and the D_, P_, M_, and S_ arrays.
 
 # EXIT can run after disk_main's local variables have gone out of scope.
-declare -a CLEANUP_MOUNTS=()
+declare -ga CLEANUP_MOUNTS=()
 CLEANUP_ROOT=''
 CLEANUP_TEMP=''
 CLEANUP_TEMP_NUMBER=''

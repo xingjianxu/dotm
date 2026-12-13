@@ -13,6 +13,9 @@ install_cleanup() {
         install_on_exit "$status" || { ((status != 0)) || status=1; }
     fi
     if [[ -n ${INSTALL_DIR:-} ]]; then
+        if [[ ${INSTALL_PAYLOAD_MOUNTED:-} == 1 ]]; then
+            umount -- "$INSTALL_DIR" || { ((status != 0)) || status=1; }
+        fi
         rm -rf -- "$INSTALL_DIR" || { ((status != 0)) || status=1; }
     fi
     exit "$status"
@@ -47,6 +50,13 @@ install_entry() {
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    INSTALL_PAYLOAD_MOUNTED=0
+    if [[ -n ${DOTM_INSTALL_PRIVATE_MOUNT_NS:-} &&
+          ${DOTM_INSTALL_PRIVATE_MOUNT_NS} == "$(readlink /proc/$PPID/ns/mnt)" &&
+          ${DOTM_INSTALL_PRIVATE_MOUNT_NS} != "$(readlink /proc/self/ns/mnt)" ]]; then
+        mount -t tmpfs -o mode=0700,nosuid,nodev tmpfs "$INSTALL_DIR" || return
+        INSTALL_PAYLOAD_MOUNTED=1
+    fi
     install_payload || return
     python3 -I "$INSTALL_DIR/preflight.py" validate "$INSTALL_DIR" || return
     source "$INSTALL_DIR/resources.sh" || return
