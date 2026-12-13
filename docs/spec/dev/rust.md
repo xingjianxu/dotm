@@ -17,7 +17,7 @@ use_module "dev/rust"
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `package:` | `String \| nil` | `"rustup"` | 只接受 `"rustup"` 或 `nil`。后者跳过全部软件包声明，目标端自行提供 rustup、Python 3.11+ 和本机构建依赖。 |
+| `package:` | `String \| nil` | `"rustup"` | 只接受 `"rustup"` 或 `nil`。后者跳过全部软件包声明，目标端自行提供 `/usr/bin/rustup`、`/usr/bin/python`（Python 3.11+）和本机构建依赖。 |
 | `default_toolchain:` | `String` | `"stable"` | 安装并设为用户默认工具链。单独指定版本时只安装该版本。 |
 | `toolchains:` | `Hash` | `{}` | **`by_key`**。以工具链名称字符串为键，值为下表所列选项或 `nil`。可配置默认工具链，也可增加其他版本。 |
 | `profile:` | `Symbol` | `:default` | 各工具链共用的安装配置，支持 `:minimal` 和 `:default`。 |

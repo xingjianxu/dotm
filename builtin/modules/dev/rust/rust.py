@@ -92,7 +92,10 @@ def install(data):
     default = data["default_toolchain"]
     # rustup implicitly sets a default on first install. Undo that side effect
     # if a later download fails on an account without a previous default.
-    had_default = "default" in rustup("toolchain", "list")
+    previous = subprocess.run(["/usr/bin/rustup", "default"], text=True, capture_output=True)
+    if previous.returncode and "no default toolchain is configured" not in previous.stderr:
+        raise ValueError(previous.stderr.strip() or "cannot query the rustup default")
+    had_default = previous.returncode == 0
     for name, spec in data["toolchains"].items():
         try:
             ensure(name, spec)
@@ -100,7 +103,7 @@ def install(data):
             if not had_default:
                 rustup("default", "none")
             hint = " Try mirror: :official for older snapshots." if data["mirror"] == "tuna" else ""
-            raise ValueError(f"rustup failed for {name}: {error}.{hint}") from error
+            raise ValueError(f"rustup failed for {name}: {error}{hint}") from error
     rustup("default", default)
     require(rustup("default").startswith(default + "-"), "unexpected rustup default")
 
