@@ -34,7 +34,7 @@ pub(in crate::target) fn resources(
         } = resolved;
         let path = if let Some(user) = user {
             environment_accounts.insert(user.uid);
-            let manager = Manager::for_user(user.clone());
+            let manager = Manager::user_for_mode(user.clone(), report.installing);
             if !usable_config_home(&manager, sources, report) {
                 continue;
             }

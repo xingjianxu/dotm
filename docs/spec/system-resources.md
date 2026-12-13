@@ -217,3 +217,11 @@ action "reload-nginx",
 | 动作已启动，结果未及写入 SQLite | 标记“上次执行结果未知”，列出触发路径。默认以当前声明重试一次；命令跨中断可能实际执行两次。 |
 | 动作被移除，或不再关注任何触发路径 | 清除待重试记录。 |
 | 文件已删除，重载失败 | 保留动作与触发路径，文件删除记为已完成。重试不要求原文件存在。 |
+
+### 安装动作
+
+`action` 接受 `on_install: :run` 或 `:skip`，默认 `:skip`。安装器完成静态资源写入与验证后，以声明的身份运行选中的动作。每个新安装标识会运行一次 `:run` 动作，保留家目录且监听文件内容相同时也会执行。同一安装标识重试时，已记录成功的动作返回 `already_succeeded`。失败或结果未知的动作可以重试，动作编写者须保证重复执行安全。被跳过的动作返回 `skipped_install`，携带声明来源，且不进入普通应用的待执行记录。
+
+安装期动作和 `validate:` 命令收到 `DOTM_INSTALL_MODE=1`、`SYSTEMD_OFFLINE=1` 和 `DOTM_INSTALL_RUST_DIST_DIR=/var/lib/dotm-install-resources/rust`。安装期运行环境没有外部网络与 LiveCD 运行时套接字。正常 `apply` 继续按 `watch` 触发。安装报告用退出状态、动作名称、目标账户和声明来源定位失败，且省略子进程输出。
+
+安装期用目标系统的 `systemctl --root=/` 写入和回读启用链接。用户级配置使用目标账号家目录下的 `.config`，linger 使用 logind 的磁盘标记。安装期求值 `refuse_if_active` 时，检查目标系统已启用或声明将启用的冲突服务。运行状态、即时启停、管理器重载和即时 `systemd-tmpfiles --create` 在安装期记为跳过。启用的单元在对应管理器启动后加载，tmpfiles 声明由启动流程处理。

@@ -23,6 +23,9 @@ use crate::target::{Issue, Plan, ResourceKind, TargetUser};
 pub(super) fn preflight(plan: &mut Plan, decisions: Option<&Decisions>) {
     let mut failures = Vec::new();
     for action in &plan.actions {
+        if plan.installing && !action.run_on_install {
+            continue;
+        }
         let confirmed_deletion = decisions.is_some_and(|decisions| {
             plan.delete_candidates.iter().any(|candidate| {
                 action.watch.contains(&candidate.path)
@@ -172,7 +175,7 @@ pub(super) fn run(
                 .apply_tmpfiles(&action.paths)
                 .map(|()| ActionStatus::Succeeded)
                 .map_err(|error| error.to_string()),
-            None => execute(action, executable).map(|()| ActionStatus::Succeeded),
+            None => execute(action, executable, false).map(|()| ActionStatus::Succeeded),
         };
         action.status = Some(result.as_ref().copied().unwrap_or(ActionStatus::Failed));
         store
@@ -188,7 +191,40 @@ pub(super) fn run(
     Ok(())
 }
 
-fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
+pub(super) fn run_install(
+    actions: &mut [Action],
+    store: &mut ApplyStore<'_>,
+    run: i64,
+    install_id: &str,
+    executable: Option<&Path>,
+) -> Result<(), Issue> {
+    for action in actions.iter_mut().filter(|action| action.run_on_install) {
+        if !store
+            .begin_install_action(install_id, run, action)
+            .map_err(|error| issue(action, error))?
+        {
+            action.status = Some(ActionStatus::AlreadySucceeded);
+            continue;
+        }
+        let result = execute(action, executable, true);
+        let success = result.is_ok();
+        store
+            .finish_install_action(run, action, success)
+            .map_err(|error| {
+                action.status = Some(ActionStatus::Unknown);
+                issue(action, error)
+            })?;
+        action.status = Some(if success {
+            ActionStatus::Succeeded
+        } else {
+            ActionStatus::Failed
+        });
+        result.map_err(|error| issue(action, error))?;
+    }
+    Ok(())
+}
+
+fn execute(action: &Action, executable: Option<&Path>, installing: bool) -> Result<(), String> {
     let credentials = credentials(action).map_err(|error| error.to_string())?;
     // The helper reads the user's deployed snapshot only after dropping to
     // that account. It execs the real action in the same monitored process.
@@ -204,11 +240,14 @@ fn execute(action: &Action, executable: Option<&Path>) -> Result<(), String> {
     };
     command.args(&action.command[1..]);
     command_environment(&mut command, action.user.as_ref());
+    if installing {
+        super::installation::command_environment(&mut command);
+    }
     run_command(
         command,
         credentials,
         Duration::from_secs(action.timeout),
-        false,
+        installing,
         None,
     )
 }
@@ -220,6 +259,7 @@ pub(super) fn run_validation(
     kind: ResourceKind,
     user: Option<&TargetUser>,
     sensitive: bool,
+    installing: bool,
 ) -> io::Result<()> {
     let credentials = match user {
         Some(user) => user_credentials(user, &format!("{} validation", kind.as_str()))?,
@@ -254,11 +294,14 @@ pub(super) fn run_validation(
         }
     }));
     command_environment(&mut validator, user);
+    if installing {
+        super::installation::command_environment(&mut validator);
+    }
     run_command(
         validator,
         credentials,
         Duration::from_secs(30),
-        sensitive,
+        sensitive || installing,
         directory,
     )
     .map_err(|mut diagnostic| {

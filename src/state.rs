@@ -18,9 +18,11 @@ use crate::target::ResourceKind;
 
 mod actions;
 mod apply;
+mod installation;
 pub(crate) mod login_shells;
 mod withdrawal;
 pub(crate) use apply::ApplyStore;
+pub(crate) use installation::{InstalledPackages, PackageGroups};
 pub use withdrawal::ManagedSnapshot;
 pub(crate) use withdrawal::{DeletionIntent, PamBlock, WithdrawalRecords};
 
@@ -40,11 +42,21 @@ pub type ManagedResources = BTreeMap<PathBuf, ResourceKind>;
 
 const SYSTEM_DATABASE: &str = "/var/lib/dotm/state.db";
 const SYSTEM_APPLY_LOCK: &str = "/run/dotm/apply.lock";
+const INSTALL_APPLY_LOCK: &str = "/var/lib/dotm-install/apply.lock";
 
 #[derive(Debug)]
 pub struct StatePaths {
     pub database: PathBuf,
     pub apply_lock: PathBuf,
+}
+
+impl StatePaths {
+    pub fn installation() -> Self {
+        Self {
+            apply_lock: PathBuf::from(INSTALL_APPLY_LOCK),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for StatePaths {
@@ -308,14 +320,18 @@ fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
         .parent()
         .ok_or_else(|| io::Error::other("lock has no parent directory"))?;
     let privileged = geteuid().is_root();
-    let system_lock = path == Path::new(SYSTEM_APPLY_LOCK);
-    let group = if privileged || system_lock {
+    let install_lock = path == Path::new(INSTALL_APPLY_LOCK);
+    let system_lock = install_lock || path == Path::new(SYSTEM_APPLY_LOCK);
+    let group = if !install_lock && (privileged || system_lock) {
         Group::from_name("dotm")?
     } else {
         None
     };
     if privileged {
-        match DirBuilder::new().mode(0o2775).create(parent) {
+        match DirBuilder::new()
+            .mode(if install_lock { 0o700 } else { 0o2775 })
+            .create(parent)
+        {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
@@ -332,7 +348,12 @@ fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
         result => result?,
     };
     if system_lock {
-        check_system_permissions(&directory, 0o2775, group.as_ref(), false)?;
+        check_system_permissions(
+            &directory,
+            if install_lock { 0o700 } else { 0o2775 },
+            group.as_ref(),
+            false,
+        )?;
     } else {
         set_lock_permissions(&directory, 0o2775, group.as_ref())?;
     }
@@ -348,7 +369,11 @@ fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound && privileged => {
             let temporary = tempfile::NamedTempFile::new_in(parent)?;
-            set_lock_permissions(temporary.as_file(), 0o660, group.as_ref())?;
+            set_lock_permissions(
+                temporary.as_file(),
+                if install_lock { 0o600 } else { 0o660 },
+                group.as_ref(),
+            )?;
             // Publish a ready inode without replacing a lock another caller may already hold.
             match temporary.persist_noclobber(path) {
                 Ok(file) => file,
@@ -367,7 +392,12 @@ fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
         return Err(io::Error::other("apply lock is not a regular file"));
     }
     if system_lock {
-        check_system_permissions(&file, 0o660, group.as_ref(), true)?;
+        check_system_permissions(
+            &file,
+            if install_lock { 0o600 } else { 0o660 },
+            group.as_ref(),
+            true,
+        )?;
     } else {
         set_lock_permissions(&file, 0o660, group.as_ref())?;
     }

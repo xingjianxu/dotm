@@ -814,6 +814,71 @@ fn conflicting_actions_for_a_new_account_fail_before_binding() {
 }
 
 #[test]
+fn incompatible_install_policies_for_one_action_fail_before_binding() {
+    let fixture = Fixture::new();
+    let path = fixture.path("watched");
+    let bundle = fixture.package(format!(
+        "file {path:?}, content: 'do not write'\n\
+         action 'update', watch: {path:?}, command: ['/bin/true'], on_install: :run\n\
+         action 'update', watch: {path:?}, command: ['/bin/true'], on_install: :skip\n"
+    ));
+    let prepared = fixture.prepare(&bundle);
+    assert_eq!(prepared.exit_code(), 4, "{:?}", prepared.plan());
+    let issue = &prepared.plan().errors[0];
+    assert!(issue.message.contains("conflicting definitions for action"));
+    assert_eq!(issue.sources.len(), 2);
+    assert_eq!(prepared.execute().exit_code, 4);
+    assert_eq!(fixture.state.read_binding().unwrap(), None);
+    assert!(!path.exists());
+}
+
+#[test]
+fn ordinary_apply_keeps_watch_semantics_for_both_install_policies() {
+    let fixture = Fixture::new();
+    let watched = fixture.path("watched");
+    let log = fixture.path("calls");
+    let account = nix::unistd::User::from_uid(geteuid())
+        .unwrap()
+        .unwrap()
+        .name;
+    fs::write(&watched, "first").unwrap();
+    let declaration = |content| {
+        let run = format!("printf 'run\\n' >> '{}'", log.display());
+        let skip = format!("printf 'skip\\n' >> '{}'", log.display());
+        format!(
+            "for_user {account:?} do\n\
+             file {watched:?}, content: {content:?}\n\
+             action 'run', watch: {watched:?}, command: ['/bin/sh', '-c', {run:?}], on_install: :run\n\
+             action 'skip', watch: {watched:?}, command: ['/bin/sh', '-c', {skip:?}], on_install: :skip\n\
+             end\n"
+        )
+    };
+    let first = fixture.package(declaration("first"));
+    let initial = fixture.prepare(&first).execute();
+    assert_eq!(initial.exit_code, 0, "{:?}", initial.plan);
+    assert!(!log.exists(), "adopting matching bytes ran an action");
+
+    let changed = fixture.package(declaration("changed"));
+    let updated = fixture.prepare(&changed);
+    if updated.needs_privilege() && !geteuid().is_root() {
+        assert!(
+            updated.plan().incomplete_reasons[0]
+                .message
+                .contains("and its groups")
+        );
+        return;
+    }
+    let result = updated.execute();
+    assert_eq!(result.exit_code, 0, "{:?}", result.plan);
+    let contents = fs::read_to_string(&log).unwrap();
+    let mut calls: Vec<_> = contents.lines().collect();
+    calls.sort_unstable();
+    assert_eq!(calls, ["run", "skip"]);
+    assert_eq!(fixture.prepare(&changed).execute().exit_code, 0);
+    assert_eq!(fs::read_to_string(&log).unwrap(), contents);
+}
+
+#[test]
 fn recovers_only_the_published_inode_after_an_action_write_checkpoint() {
     for replace_externally in [false, true] {
         let fixture = Fixture::new();

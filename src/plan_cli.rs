@@ -98,6 +98,8 @@ impl Outcome {
 struct Report<'a, Host> {
     schema_version: u32,
     command: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    install_id: Option<&'a str>,
     hosts: Vec<Host>,
     #[serde(skip_serializing_if = "<[Issue]>::is_empty")]
     incomplete_reasons: &'a [Issue],
@@ -169,6 +171,52 @@ impl<'a> From<&'a ResourcePlan> for ResourceReport<'a> {
             result: None,
         }
     }
+}
+
+pub fn install(arguments: &[OsString]) -> io::Result<u8> {
+    let mut outcome = Outcome::default();
+    let mut install_id = None;
+    if !matches!(arguments, [bundle, input, json] if bundle == "--bundle" && input == "-" && json == "--json")
+    {
+        outcome.failure(2, "Usage: dotm __install-apply --bundle - --json");
+    } else {
+        match apply::InstallContext::verify() {
+            Err(error) => outcome.failure(4, error),
+            Ok(context) => match transport::receive_install(io::stdin().lock()) {
+                Err(error) => outcome.failure(error.exit_code(), error),
+                Ok(request) => {
+                    let id = request
+                        .install_id
+                        .expect("an installation frame has an install ID");
+                    outcome.set_bundle(&request.bundle, &request.sha256);
+                    let state = StatePaths::installation();
+                    match apply::prepare_install(
+                        &context,
+                        &request.bundle,
+                        &state,
+                        Path::new(ConfigPaths::MACHINE),
+                        &id,
+                    ) {
+                        Ok(prepared) => finish_apply(
+                            &mut outcome,
+                            prepared.with_action_executable(env::current_exe()?),
+                            None,
+                        ),
+                        Err(error) => outcome.failure(error.code, error.issue),
+                    }
+                    install_id = Some(id);
+                }
+            },
+        }
+    }
+    write_report(
+        &mut io::stdout().lock(),
+        &outcome,
+        true,
+        "install-apply",
+        install_id.as_deref(),
+    )?;
+    Ok(outcome.exit_code)
 }
 
 pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
@@ -823,6 +871,17 @@ fn apply_package(
     if ready {
         display(outcome, prepared.plan())?;
     }
+    finish_apply(outcome, prepared, decisions);
+    Ok(needs_sudo)
+}
+
+fn finish_apply(
+    outcome: &mut Outcome,
+    prepared: apply::PreparedApply<'_>,
+    decisions: Option<&Decisions>,
+) {
+    outcome.will_bind = prepared.will_bind;
+    let ready = prepared.exit_code() == 0;
     let result = match decisions {
         Some(decisions) => prepared.execute_with_decisions(decisions),
         None => prepared.execute(),
@@ -833,7 +892,6 @@ fn apply_package(
     outcome.results = result.results;
     outcome.backups = result.backups;
     outcome.withdrawals = result.withdrawals;
-    Ok(needs_sudo)
 }
 
 #[derive(Serialize)]
@@ -890,9 +948,26 @@ fn current_package(
 }
 
 fn write_json(stdout: &mut impl Write, outcome: &Outcome, apply: bool) -> io::Result<()> {
+    write_report(
+        stdout,
+        outcome,
+        apply,
+        if apply { "apply" } else { "plan" },
+        None,
+    )
+}
+
+fn write_report(
+    stdout: &mut impl Write,
+    outcome: &Outcome,
+    apply: bool,
+    command: &'static str,
+    install_id: Option<&str>,
+) -> io::Result<()> {
     let mut report = Report {
         schema_version: 1,
-        command: if apply { "apply" } else { "plan" },
+        command,
+        install_id,
         hosts: Vec::new(),
         incomplete_reasons: &[],
         errors: &[],

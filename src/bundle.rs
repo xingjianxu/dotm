@@ -30,6 +30,7 @@ const CAPABILITY_FORMAT_VERSION: u32 = 2;
 const ACCOUNT_ATTRIBUTES_CAPABILITY: &str = "account_attributes";
 const MODULE_CAPABILITY: &str = "module_resource_resolution";
 const ACTION_CAPABILITY: &str = "action";
+const ACTION_ON_INSTALL_CAPABILITY: &str = "action_on_install";
 const SYMLINK_VALIDATE_CAPABILITY: &str = "symlink_validate";
 const SYMLINK_OWNERSHIP_CAPABILITY: &str = "symlink_ownership";
 const SYSTEMD_ENVIRONMENT_CAPABILITY: &str = "systemd_environment";
@@ -146,6 +147,13 @@ fn required_capabilities<C: HasSecretFormat>(
             })
             .then_some(ACCOUNT_ATTRIBUTES_CAPABILITY),
         declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| {
+                declaration.kind == ACTION_CAPABILITY
+                    && declaration.attributes.contains_key("on_install")
+            })
+            .then_some(ACTION_ON_INSTALL_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
         declarations
             .iter()

@@ -152,6 +152,7 @@ pub(super) fn execute(
     declared: &BTreeSet<PathBuf>,
     pam_edit: Option<&crate::target::pam::Edit>,
     expected_environment: Option<&str>,
+    installing: bool,
     report_backup: impl FnOnce(PathBuf),
     record_replacement: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -217,6 +218,7 @@ pub(super) fn execute(
             &desired.path,
             desired.user.as_ref(),
             desired.validate.as_deref(),
+            installing,
         ),
         &desired.kind,
         replacement_attributes(desired, current.as_ref()),
@@ -628,7 +630,7 @@ fn open_parent(parent: &Path, desired: &DesiredResource) -> io::Result<File> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 replace(
                     &directory,
-                    (&path, None, None),
+                    (&path, None, None, false),
                     &DesiredKind::Directory,
                     implicit_directory(desired, &path),
                     None,
@@ -1078,7 +1080,12 @@ fn set_attributes(file: &File, attrs: Attributes) -> io::Result<()> {
 
 fn replace<'a>(
     directory: &'a File,
-    (target_path, user, validate): (&Path, Option<&TargetUser>, Option<&[String]>),
+    (target_path, user, validate, installing): (
+        &Path,
+        Option<&TargetUser>,
+        Option<&[String]>,
+        bool,
+    ),
     kind: &DesiredKind,
     attrs: Attributes,
     current: Option<&FileStat>,
@@ -1114,6 +1121,7 @@ fn replace<'a>(
             kind.kind(),
             user,
             matches!(kind, DesiredKind::Sensitive(_)),
+            installing,
         )?;
         if !same_state(&fstat(&staged.file)?, &before) {
             return Err(conflict("temporary object changed during validation"));
@@ -1333,7 +1341,15 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     fn execute(resource: &ResourcePlan) -> io::Result<()> {
-        super::execute(resource, &BTreeSet::new(), None, None, |_| {}, |_| Ok(()))
+        super::execute(
+            resource,
+            &BTreeSet::new(),
+            None,
+            None,
+            false,
+            |_| {},
+            |_| Ok(()),
+        )
     }
 
     fn file(path: PathBuf, existing: Option<ResourceKind>) -> ResourcePlan {
@@ -1470,7 +1486,7 @@ mod tests {
         let mut reported = None;
         let result = replace(
             &directory,
-            (&path, None, None),
+            (&path, None, None, false),
             &plan.desired.kind,
             replacement_attributes(&plan.desired, Some(&original)),
             Some(&original),

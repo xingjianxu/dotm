@@ -232,6 +232,8 @@ impl ResourcePlan {
 
 #[derive(Debug, Default)]
 pub struct Plan {
+    pub(crate) installing: bool,
+    pub(crate) installed_package_groups: Option<crate::state::PackageGroups>,
     pub packages: PackagePlan,
     pub accounts: Vec<AccountPlan>,
     pub login_shells: Vec<LoginShellPlan>,
@@ -317,6 +319,7 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
         None,
         &[],
         None,
+        false,
     )
 }
 
@@ -333,6 +336,7 @@ pub(crate) fn plan_with_identity(
         None,
         &[],
         None,
+        false,
     )
 }
 
@@ -341,22 +345,31 @@ pub fn plan_with_snapshot(
     _machine: &MachineSettings,
     managed: Option<&ManagedSnapshot>,
 ) -> Plan {
-    plan_with_snapshot_and_key(bundle, managed, &sensitive::TargetKey::default())
+    plan_with_snapshot_and_key(bundle, managed, &sensitive::TargetKey::default(), false)
 }
 
 pub(crate) fn plan_with_snapshot_and_key(
     bundle: &VerifiedBundle,
     managed: Option<&ManagedSnapshot>,
     key: &sensitive::TargetKey,
+    installing: bool,
 ) -> Plan {
-    plan_resources(
+    let mut plan = plan_resources(
         bundle,
         key,
         managed.map(|snapshot| &snapshot.resources),
         managed.map(|snapshot| &snapshot.withdrawals),
-        managed.map_or(&[], |snapshot| snapshot.pending_actions.as_slice()),
+        managed
+            .filter(|_| !installing)
+            .map_or(&[], |snapshot| snapshot.pending_actions.as_slice()),
         managed.map(|snapshot| &snapshot.login_shells),
-    )
+        installing,
+    );
+    plan.installed_package_groups = managed
+        .and_then(|snapshot| snapshot.installed_packages.as_ref())
+        .filter(|installed| installed.bundle_sha256 == bundle.sha256())
+        .map(|installed| installed.groups.clone());
+    plan
 }
 
 fn plan_resources(
@@ -366,8 +379,12 @@ fn plan_resources(
     withdrawals: Option<&crate::state::WithdrawalRecords>,
     pending_actions: &[actions::PendingAction],
     login_shell_state: Option<&crate::state::login_shells::LoginShellState>,
+    installing: bool,
 ) -> Plan {
-    let mut report = Plan::default();
+    let mut report = Plan {
+        installing,
+        ..Plan::default()
+    };
     accounts::plan(bundle, key, &mut report);
     login_shells::plan(bundle, login_shell_state, &mut report);
     accounts::check_login_shell_conflicts(&mut report);

@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::{fs, io};
@@ -8,7 +9,7 @@ use zeroize::Zeroizing;
 
 use crate::state::ApplyLock;
 use crate::target::accounts::{
-    AccountPlan, GroupDatabase, LingerPlan, NOLOGIN, account_issue, linger_enabled,
+    AccountPlan, GroupDatabase, LingerPlan, NOLOGIN, account_issue, linger_enabled, linger_marker,
     password_change, read_local_account, read_passwd, read_shadow,
 };
 use crate::target::{Issue, Plan, TargetUser};
@@ -80,10 +81,11 @@ pub(super) fn preflight(plan: &mut Plan) {
                 blockers.push((issue, error.kind() == io::ErrorKind::PermissionDenied));
             }
         }
-        if let Some(linger) = account
-            .linger
-            .as_ref()
-            .filter(|linger| linger.needs_change())
+        if !plan.installing
+            && let Some(linger) = account
+                .linger
+                .as_ref()
+                .filter(|linger| linger.needs_change())
         {
             let check = usable_login_manager().and_then(|()| can_set_linger(account.user.as_ref()));
             let permission = matches!(check, Ok(false));
@@ -495,13 +497,20 @@ fn write_password(
     written.map_err(|error| issue(format!("cannot write to chpasswd stdin: {error}")))
 }
 
-pub(super) fn set_linger(user: &TargetUser, linger: &LingerPlan) -> Result<(), Issue> {
+pub(super) fn set_linger(
+    user: &TargetUser,
+    linger: &LingerPlan,
+    installing: bool,
+) -> Result<(), Issue> {
     let error =
         |message: String| account_issue(&user.name, "linger", message, linger.sources.clone());
     let read =
         || linger_enabled(user).map_err(|cause| error(format!("cannot read linger: {cause}")));
     if read()? == linger.after {
         return Ok(());
+    }
+    if installing {
+        return write_linger_marker(user, linger.after).map_err(|cause| error(cause.to_string()));
     }
     let verb = if linger.after {
         "enable-linger"
@@ -519,6 +528,57 @@ pub(super) fn set_linger(user: &TargetUser, linger: &LingerPlan) -> Result<(), I
         return Err(error(format!(
             "{verb} succeeded but the requested linger state was not observed"
         )));
+    }
+    Ok(())
+}
+
+fn write_linger_marker(user: &TargetUser, enabled: bool) -> io::Result<()> {
+    let marker = linger_marker(user)?;
+    let parent = marker.parent().expect("linger marker has a parent");
+    if enabled {
+        for path in [
+            parent
+                .parent()
+                .expect("systemd state directory has a parent"),
+            parent,
+        ] {
+            let directory = crate::target::open_parent(path)?
+                .ok_or_else(|| io::Error::other("missing parent of systemd state directory"))?;
+            let child = crate::target::descriptor_path(&directory).join(
+                path.file_name()
+                    .expect("systemd state directory has a name"),
+            );
+            match fs::create_dir(&child) {
+                Ok(()) => fs::File::open(crate::target::descriptor_path(&directory))?.sync_all()?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    let directory = crate::target::open_parent(&marker)?;
+    let Some(directory) = directory else {
+        return if enabled {
+            Err(io::Error::other("linger directory disappeared"))
+        } else {
+            Ok(())
+        };
+    };
+    let marker = crate::target::descriptor_path(&directory)
+        .join(marker.file_name().expect("linger marker has a file name"));
+    if enabled {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&marker)?;
+    } else {
+        fs::remove_file(&marker)?;
+    }
+    fs::File::open(crate::target::descriptor_path(&directory))?.sync_all()?;
+    if linger_enabled(user)? != enabled {
+        return Err(io::Error::other(
+            "failed to attain requested persisted linger state",
+        ));
     }
     Ok(())
 }

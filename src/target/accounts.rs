@@ -248,6 +248,10 @@ impl TargetUser {
 // Use the same escaped name and persistent marker as logind. A user without
 // a session may have no login1 user object, including right after disabling linger.
 pub(crate) fn linger_enabled(user: &TargetUser) -> io::Result<bool> {
+    linger_marker(user)?.try_exists()
+}
+
+pub(crate) fn linger_marker(user: &TargetUser) -> io::Result<PathBuf> {
     // login1's SetUserLinger takes a UID and looks up its canonical passwd name.
     let canonical = User::from_uid(Uid::from_raw(user.uid))?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "account UID disappeared"))?;
@@ -286,9 +290,7 @@ pub(crate) fn linger_enabled(user: &TargetUser) -> io::Result<bool> {
             }
         });
     }
-    Path::new("/var/lib/systemd/linger")
-        .join(escaped)
-        .try_exists()
+    Ok(Path::new("/var/lib/systemd/linger").join(escaped))
 }
 
 pub(super) fn plan(bundle: &VerifiedBundle, key: &TargetKey, report: &mut Plan) {

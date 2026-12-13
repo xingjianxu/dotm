@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use rusqlite::{Connection, Result};
 
 use super::login_shells::{self, LoginShellState};
-use super::{ApplyLock, ManagedResources, ReadBindingError, StatePaths, table_exists};
+use super::{
+    ApplyLock, InstalledPackages, ManagedResources, ReadBindingError, StatePaths, table_exists,
+};
 use crate::target::ResourceKind;
 use crate::target::environment::withdrawal as environment;
 use crate::target::withdrawal::PreviousAttributes;
@@ -63,6 +65,7 @@ pub struct ManagedSnapshot {
     pub(crate) withdrawals: WithdrawalRecords,
     pub(crate) has_deletion_intents: bool,
     pub(crate) login_shells: LoginShellState,
+    pub(crate) installed_packages: Option<InstalledPackages>,
 }
 
 pub(crate) struct PamBlock {
@@ -115,6 +118,7 @@ impl StatePaths {
                     |row| row.get(0),
                 )?;
             let pending_actions = super::actions::read(&transaction)?;
+            let installed_packages = InstalledPackages::read(&transaction)?;
             transaction.commit()?;
             Ok(ManagedSnapshot {
                 resources,
@@ -122,6 +126,7 @@ impl StatePaths {
                 withdrawals,
                 has_deletion_intents,
                 login_shells,
+                installed_packages,
             })
         };
         read().map_err(|error| self.read_sqlite_error(error))

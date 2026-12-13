@@ -320,7 +320,7 @@ module Dotm
       Modifier.new("last", value)
     end
 
-    def action(name, watch:, command:, timeout: 120, scope: nil)
+    def action(name, watch:, command:, timeout: 120, scope: nil, on_install: :skip)
       unless name.is_a?(String) && !name.empty? && !name.include?("\0")
         raise EvaluationError, "action name must be a nonempty string"
       end
@@ -343,7 +343,12 @@ module Dotm
       unless timeout.is_a?(Integer) && timeout.between?(1, (1 << 63) - 1)
         raise EvaluationError, "action timeout must be a positive number of seconds"
       end
-      declare("action", [name], {watch: paths, command: command, timeout: timeout}, nil, target_account)
+      unless %i[run skip].include?(on_install)
+        raise EvaluationError, "action on_install must be :run or :skip"
+      end
+      attributes = {watch: paths, command: command, timeout: timeout}
+      attributes[:on_install] = on_install.to_s if on_install == :run
+      declare("action", [name], attributes, nil, target_account)
     end
 
     SYSTEMD_UNIT_TYPES = %w[service timer socket path target slice mount automount swap].freeze
