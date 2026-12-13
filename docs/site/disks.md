@@ -154,4 +154,17 @@ bash ./lab-disks.sh unmount --root /mnt --device system=/dev/vdb
 
 装好启动后，用 `sudo snapper list-configs` 查看启用的配置，用 `sudo snapper -c root list` 或 `sudo snapper -c home list` 查看相应历史。
 
+### 离线启动后检查定时快照
+
+如果启动镜像启用了 `systemd-time-wait-sync.service`，完全断网时它可能继续等待同步，使每小时运行的 `snapper-timeline.timer` 延后激活。清理定时器使用相对计时。`setup` 沿用 Arch 软件包的定时器和主机现有的校时策略。[systemd 定时器依赖](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html#Default%20Dependencies)
+
+核对系统时间和硬件时钟（RTC），再检查等待同步的服务与时间线定时器状态。
+
+```bash
+timedatectl
+systemctl status systemd-time-wait-sync.service snapper-timeline.timer
+```
+
+按主机的校时策略处理。等待期间如需立即留下一个根快照，可以运行 `sudo snapper -c root create --description "offline checkpoint"`。将 `root` 换成已启用的其他配置名即可。
+
 <!--@include: ../spec/disks.md#disk-target-cli-->

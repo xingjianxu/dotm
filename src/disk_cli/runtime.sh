@@ -111,7 +111,7 @@ valid_absolute_path() {
 # Use sysfs DEVNAME for the canonical node, even when a fixed path is a separate
 # manually-created device node. The sysfs path and numbers are stable until unplug.
 resolve_disk() {
-  local supplied=$1 mm live_type prop node=
+  local supplied=$1 mm canonical_mm live_type prop node=
   mm=$(device_number "$supplied") || return 1
   SYS_DISK=$(realpath -e -- "/sys/dev/block/$mm") || return 1
   [[ ! -e $SYS_DISK/partition && -r $SYS_DISK/uevent ]] || return 1
@@ -119,7 +119,8 @@ resolve_disk() {
     [[ $prop == DEVNAME=* ]] && node="/dev/${prop#DEVNAME=}"
   done < "$SYS_DISK/uevent"
   [[ $node && $node != *[[:space:]]* && -b $node ]] || return 1
-  [[ $(device_number "$node") == "$mm" ]] || return 1
+  canonical_mm=$(device_number "$node") || return 1
+  [[ $canonical_mm == "$mm" ]] || return 1
   live_type=$(lsblk -dn -o TYPE -- "$node") || return 1
   [[ $live_type == disk ]] || return 1
   LIVE_DISK=$node
@@ -155,7 +156,7 @@ choose_disks() {
 
 # Inspect partitions from sysfs rather than constructing device names from disk names.
 read_partitions() {
-  local disk_sys=$1 marker entry prop node number mm start sectors
+  local disk_sys=$1 marker entry prop node number mm canonical_mm start sectors
   PART_PATH=() PART_NUMBER=() PART_START=() PART_SECTORS=()
   for marker in "$disk_sys"/*/partition; do
     [[ -e $marker ]] || continue
@@ -171,7 +172,9 @@ read_partitions() {
     while IFS= read -r prop; do
       [[ $prop == DEVNAME=* ]] && node="/dev/${prop#DEVNAME=}"
     done < "$entry/uevent"
-    [[ $node && $node != *[[:space:]]* && $(device_number "$node") == "$mm" ]] || return 1
+    [[ $node && $node != *[[:space:]]* ]] || return 1
+    canonical_mm=$(device_number "$node") || return 1
+    [[ $canonical_mm == "$mm" ]] || return 1
     PART_PATH[number]=$node
     PART_NUMBER[number]=$mm
     PART_START[number]=$start
@@ -254,7 +257,7 @@ signature_types() {
 }
 
 disk_identity() {
-  local disk=$1 seq bytes data
+  local disk=$1 seq bytes data read_only
   resolve_disk "${DEVICE_INPUT[disk]}" || die "cannot verify selected disk ${DEVICE_INPUT[disk]}"
   [[ $LIVE_DISK == "${DEVICE_PATH[disk]}" && $LIVE_NUMBER == "${DEVICE_NUMBER[disk]}" &&
     $SYS_DISK == "${DEVICE_SYS[disk]}" ]] || die 'selected disk or alias changed'
@@ -262,7 +265,8 @@ disk_identity() {
   bytes=$(blockdev --getsize64 "$LIVE_DISK") || die 'cannot verify disk capacity'
   data=$(lsblk -dn -P -o MODEL,SERIAL,WWN -- "$LIVE_DISK") || die 'cannot verify disk hardware identity'
   [[ $seq =~ ^[1-9][0-9]*$ && $bytes =~ ^[1-9][0-9]*$ ]] || die 'invalid disk identity or capacity'
-  [[ $(blockdev --getro "$LIVE_DISK") == 0 ]] || die "$LIVE_DISK is read-only or unreadable"
+  read_only=$(blockdev --getro "$LIVE_DISK") || die "cannot check whether $LIVE_DISK is read-only"
+  [[ $read_only == 0 ]] || die "$LIVE_DISK is read-only or unreadable"
   printf '%s\n' "$LIVE_DISK $LIVE_NUMBER $SYS_DISK $seq $bytes" "$data"
 }
 
@@ -392,6 +396,12 @@ signature_state() {
   done
 }
 
+verify_confirmation_signatures() {
+  local disk=$1 expected_signatures=$2 current_signatures
+  current_signatures=$(signature_state "$disk") || die 'cannot recheck signatures after preview'
+  [[ $current_signatures == "$expected_signatures" ]] || die 'signatures changed after preview'
+}
+
 probe_idle_disk() {
   local disk=$1
   DISK_IDENTITY=$(disk_identity "$disk") || exit $?
@@ -466,8 +476,9 @@ preview_disk() {
 }
 
 verify_table() {
-  local disk=$1 node=${DEVICE_PATH[$1]} i part type label
-  [[ $(blkid -p -s PTTYPE -o value -- "$node") == "$TABLE_LABEL" ]] || die "unexpected partition table on $node"
+  local disk=$1 node=${DEVICE_PATH[$1]} i part type label table
+  table=$(blkid -p -s PTTYPE -o value -- "$node") || die "cannot read the partition table type on $node"
+  [[ $table == "$TABLE_LABEL" ]] || die "unexpected partition table on $node"
   read_partitions "${DEVICE_SYS[disk]}" || die "cannot identify partitions on $node"
   ((${#PART_PATH[@]} == EXPECTED_COUNT)) || die "unexpected number of partitions on $node"
   for i in "${!P_DISK[@]}"; do
@@ -549,10 +560,11 @@ record_provision_step() {
 }
 
 provision_guard() {
-  local disk=$1
+  local disk=$1 locked_device
   probe_idle_disk "$disk"
   [[ $DISK_IDENTITY == "$CONFIRMED_IDENTITY" ]] || die 'disk identity changed during provisioning'
-  [[ $(device_number "/proc/$$/fd/$DISK_LOCK") == "${DEVICE_NUMBER[disk]}" ]] || die 'disk lock no longer identifies the selected device'
+  locked_device=$(device_number "/proc/$$/fd/$DISK_LOCK") || die 'cannot identify the locked disk'
+  [[ $locked_device == "${DEVICE_NUMBER[disk]}" ]] || die 'disk lock no longer identifies the selected device'
   [[ $DISK_PARTITIONS == "$CONFIRMED_PARTITIONS" ]] || die 'partition nodes or boundaries changed during provisioning'
 }
 
@@ -600,7 +612,7 @@ wait_for_partition_layout() {
 }
 
 create_subvolumes() {
-  local disk=$1 i j subvolume
+  local disk=$1 i j subvolume permissions
   local -A created=()
   for i in "${!P_DISK[@]}"; do
     [[ ${P_DISK[i]} == "$disk" && ${P_FS[i]} == btrfs ]] || continue
@@ -616,7 +628,8 @@ create_subvolumes() {
       btrfs subvolume create "$CLEANUP_TEMP/$subvolume" || die "cannot create subvolume $subvolume"
       if [[ ${M_STORE[j]} == 1 ]]; then
         chown 0:0 -- "$CLEANUP_TEMP/$subvolume" && chmod 0700 -- "$CLEANUP_TEMP/$subvolume" || die "cannot protect subvolume $subvolume"
-        [[ $(stat -c '%u:%g:%a' -- "$CLEANUP_TEMP/$subvolume") == 0:0:700 ]] || die "incorrect owner or mode for $subvolume"
+        permissions=$(stat -c '%u:%g:%a' -- "$CLEANUP_TEMP/$subvolume") || die "cannot check owner and mode for $subvolume"
+        [[ $permissions == 0:0:700 ]] || die "incorrect owner or mode for $subvolume"
       fi
       created[$i/$subvolume]=1
     done
@@ -646,7 +659,7 @@ provision_disk() {
   exec {DISK_LOCK}< "${DEVICE_PATH[disk]}" || die 'cannot open selected disk for locking'
   flock -w 5 -x "$DISK_LOCK" || die 'cannot acquire the selected disk lock within five seconds'
   provision_guard "$disk"
-  [[ $(signature_state "$disk") == "$confirmed_signatures" ]] || die 'signatures changed after preview'
+  verify_confirmation_signatures "$disk" "$confirmed_signatures"
   record_provision_step
 
   # Remove visible signatures on old partitions first, while their kernel nodes
@@ -804,7 +817,7 @@ check_mount_options() {
 }
 
 verify_mount() {
-  local root=$1 i=$2 part=${M_PART[$2]} target fsroot number
+  local root=$1 i=$2 part=${M_PART[$2]} target fsroot number permissions
   target=$(mount_path "$root" "$i")
   assert_safe_path "$target"
   read_exact_mount "$target"
@@ -818,13 +831,14 @@ verify_mount() {
   [[ $number == "${VERIFIED_NUMBER[part]}" && $MOUNT_TYPE == "${P_FS[part]}" && $MOUNT_FSROOT == "$fsroot" ]] ||
     die "unexpected mount at $target ($MOUNT_SOURCE, $MOUNT_TYPE, root $MOUNT_FSROOT)"
   check_mount_options "$target" "${M_OPTS[i]}"
-  if [[ ${M_STORE[i]} == 1 && $(stat -c '%u:%g:%a' -- "$target") != 0:0:700 ]]; then
-    die "snapshot mount $target must have owner root:root and mode 0700"
+  if [[ ${M_STORE[i]} == 1 ]]; then
+    permissions=$(stat -c '%u:%g:%a' -- "$target") || die "cannot check owner and mode for $target"
+    [[ $permissions == 0:0:700 ]] || die "snapshot mount $target must have owner root:root and mode 0700"
   fi
 }
 
 check_install_root() {
-  local root=$1 require_mounted=$2 live_device live_source
+  local root=$1 require_mounted=$2 live_device live_source live_number install_number
   assert_safe_path "$root"
   [[ ! $root -ef / ]] || die "$root is an alias of the live root"
   read_exact_mount /
@@ -834,8 +848,10 @@ check_install_root() {
   read_exact_mount "$root"
   if ((MOUNT_PRESENT)); then
     [[ $MOUNT_DEVICE != "$live_device" ]] || die "$root uses the live root filesystem"
-    if [[ -b $MOUNT_SOURCE && -b $live_source && $(device_number "$MOUNT_SOURCE") == "$(device_number "$live_source")" ]]; then
-      die "$root uses the live root block device"
+    if [[ -b $MOUNT_SOURCE && -b $live_source ]]; then
+      install_number=$(device_number "$MOUNT_SOURCE") || die "cannot identify the installation root block device"
+      live_number=$(device_number "$live_source") || die "cannot identify the live root block device"
+      [[ $install_number != "$live_number" ]] || die "$root uses the live root block device"
     fi
   elif ((require_mounted)); then
     die "$root must be an independently mounted installation root"
@@ -873,7 +889,7 @@ ensure_existing_mounts() {
 # Preserve previously mounted filesystems. Only mounts opened by this invocation
 # are rolled back by the EXIT handler on failure.
 apply_mounts() {
-  local root=$1 i part path options test_file resolved
+  local root=$1 i part path options test_file resolved number
   local -a files=()
   check_submounts "$root"
   CLEANUP_ROOT=$root
@@ -898,7 +914,8 @@ apply_mounts() {
     if [[ ${M_STORE[i]} == 1 ]]; then
       chown 0:0 -- "$path" && chmod 0700 -- "$path" || die "cannot protect snapshot mountpoint $path"
     fi
-    [[ $(device_number "${VERIFIED_PATH[part]}") == "${VERIFIED_NUMBER[part]}" ]] || die 'partition changed before mount'
+    number=$(device_number "${VERIFIED_PATH[part]}") || die 'cannot identify the partition before mount'
+    [[ $number == "${VERIFIED_NUMBER[part]}" ]] || die 'partition changed before mount'
     resolved=$(blkid -p -s UUID -o value -- "${VERIFIED_PATH[part]}") || die 'cannot recheck partition UUID'
     [[ $resolved == "${VERIFIED_UUID[part]}" ]] || die 'partition UUID changed before mount'
     options=$(mount_options "$i")

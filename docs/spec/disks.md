@@ -150,6 +150,8 @@ end
 
 每个源生成 `/etc/snapper/configs/<名称>`，其中 `SUBVOLUME` 为目标系统内源路径，`FSTYPE="btrfs"`。Snapper 在源目录下的 `.snapshots` 找到预建的快照子卷。脚本合并 `/etc/conf.d/snapper` 的 `SNAPPER_CONFIGS`，并验证 Snapper 能读取新配置。至少一个时间线源开启时，在新系统启用 `snapper-timeline.timer` 和 `snapper-cleanup.timer`。定时器共享，各源的策略仍然独立。安装阶段不启动它们。
 
+离线启动时，已启用的 `systemd-time-wait-sync.service` 若仍在等待同步，可能延迟使用 `OnCalendar=hourly` 的 `snapper-timeline.timer` 激活。`snapper-cleanup.timer` 使用相对计时。`setup` 保留系统校时策略，沿用软件包的定时器定义。[systemd 定时器依赖](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html#Default%20Dependencies) · [Snapper 时间线定时器](https://github.com/openSUSE/snapper/blob/master/data/timeline.timer) · [Snapper 清理定时器](https://github.com/openSUSE/snapper/blob/master/data/cleanup.timer)
+
 `setup` 校验源和存储的设备、子卷、路径和权限。首次接管要求快照仓库为空。非空仓库须与安装根的既有受管记录匹配。拒绝外部配置冲突、未知快照历史及加入定时器后会改变其他配置处理结果的情况。`--write-fstab` 合并已核对的挂载条目，保留无关条目。未指定该选项时，仅验证已有 `/etc/fstab`。安装、配置及启用分阶段执行，可独立重试。重试使用 `setup`，保留分区与已有快照。
 
 整盘重建之外的无损重分区、完整操作系统安装、引导器、自动启动回滚、LUKS、LVM、RAID 与跨盘存储池由其他工具或流程完成。

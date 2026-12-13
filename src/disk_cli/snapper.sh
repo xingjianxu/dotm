@@ -3,7 +3,7 @@
 snapper_requirements() {
     printf '%s\n' \
         'Snapper payload: base64, sha256sum, uname, stat, mktemp' \
-        'Snapper setup (live installer): arch-chroot, unshare, systemctl, tar, awk, btrfs, findmnt, flock, find, diff, cmp, coreutils' \
+        'Snapper setup (live installer): arch-chroot, unshare, systemctl, tar, awk, btrfs, blkid, findmnt, flock, find, diff, cmp, coreutils' \
         'Snapper setup (mounted Arch x86_64 system): Bash, pacman, trusted populated pacman keyring, GnuPG, bsdtar, tar, mount, coreutils'
 }
 
@@ -390,16 +390,99 @@ snap_check_config_conflicts() {
 }
 
 
+
+# Translate fstab escapes without interpreting other backslash syntax.
+snap_decode_swap_source() {
+    local raw=$1 output='' byte escaped
+    while [[ $raw == *\\* ]]; do
+        output+=${raw%%\\*}
+        raw=${raw#*\\}
+        [[ ${raw:0:3} =~ ^[0-7]{3}$ ]] || return 1
+        byte=$((8#${raw:0:3}))
+        (( byte == 9 || byte >= 32 && byte <= 255 && byte != 127 )) || return 1
+        printf -v escaped '%b' "\\0${raw:0:3}"
+        output+=$escaped
+        raw=${raw:3}
+    done
+    printf '%s%s\n' "$output" "$raw"
+}
+
+snap_swap_device_uuid() {
+    local device=$1 details key value kind='' uuid=''
+    [[ -b $device ]] || return 1
+    details=$(blkid -p -s TYPE -s UUID -o export -- "$device") || return 1
+    while IFS='=' read -r key value; do
+        case "$key" in
+            TYPE) kind=$value ;;
+            UUID) uuid=$value ;;
+        esac
+    done <<< "$details"
+    [[ $kind == swap && $uuid =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] ||
+        return 1
+    printf 'UUID=%s\n' "${uuid,,}"
+}
+
+snap_swap_source_identity() {
+    local raw=$1 root=$2 source device uuid
+    source=$(snap_decode_swap_source "$raw") || return 1
+    case "$source" in
+        UUID=*)
+            uuid=${source#UUID=}
+            if [[ $uuid == \"*\" ]]; then uuid=${uuid:1:-1}; fi
+            [[ $uuid =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] ||
+                return 1
+            printf 'UUID=%s\n' "${uuid,,}"
+            ;;
+        LABEL=*|PARTLABEL=*|PARTUUID=*)
+            # Do not let blkid use cached tags or select the first of duplicate labels.
+            device=$(blkid -c /dev/null -t "$source" -o device) || return 1
+            [[ $device == /* && $device != *$'\n'* ]] || return 1
+            snap_swap_device_uuid "$device"
+            ;;
+        /*)
+            [[ $source != */../* && $source != */.. ]] || return 1
+            source=$(realpath --canonicalize-missing --no-symlinks -- "$source") || return 1
+            if [[ $source == /dev/* ]]; then
+                snap_swap_device_uuid "$source"
+            else
+                # A regular swapfile in the target is separate from block swap.
+                [[ -n $root && -f $root$source && ! -L $root$source ]] || return 1
+                [[ $(realpath -e -- "$root$source") == "$root$source" ]] || return 1
+                printf 'file:%s\n' "$raw"
+            fi
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+snap_swap_aliases() {
+    local wanted=$1 existing=$2 root=$3 sources raw identity
+    # Any existing swap entry is irrelevant when the layout declares none.
+    if ! LC_ALL=C awk '$1 !~ /^#/ && $3 == "swap" { found = 1 } END { exit !found }' "$wanted"; then
+        return 0
+    fi
+    sources=$(LC_ALL=C awk '$1 !~ /^#/ && $3 == "swap" && !seen[$1]++ { print $1 }' "$existing") ||
+        die 'could not read existing fstab swap sources'
+    while IFS= read -r raw; do
+        [[ -n $raw ]] || continue
+        identity=$(snap_swap_source_identity "$raw" "$root") ||
+            die "cannot identify existing swap source $raw; resolve it before merging fstab"
+        printf '%s\t%s\n' "$raw" "$identity"
+    done <<< "$sources"
+}
+
+
 # Match fstab fields without executing or mounting entries.
 snap_merge_fstab() {
-    local wanted=$1 existing=$2 begin=$3 end=$4 write=$5
+    local wanted=$1 existing=$2 begin=$3 end=$4 write=$5 root=${6-} aliases
+    aliases=$(snap_swap_aliases "$wanted" "$existing" "$root") || return 1
     LC_ALL=C awk -v begin="$begin" -v end="$end" -v change="$write" '
         function fail(message) { print "fstab: " message > "/dev/stderr"; failed = 1; exit 1 }
-        function order_options(raw, set, parts, n, i, j, value, ordered, output, subvol, main) {
+        function order_options(raw, type, set, parts, n, i, j, value, ordered, output, main) {
             n = split(raw, parts, ",")
             for (i = 1; i <= n; i++) {
                 value = parts[i]
-                if (value == "" || value == "defaults" || value == "rw") continue
+                if (value == "" || value == "defaults" || value == "rw" || type == "swap" && value == "sw") continue
                 if (value ~ /^subvol=\//) sub(/^subvol=\//, "subvol=", value)
                 main = value
                 sub(/=.*/, "", main)
@@ -446,20 +529,33 @@ snap_merge_fstab() {
             }
             return (output == "" ? "/" : output)
         }
-        function key(cols, source) {
-            if (cols[3] != "swap") return normalized_path(decoded(cols[2]))
+        function source_identity(cols, source) {
+            if (cols[3] != "swap") return decoded(cols[1])
+            if (cols[1] in swap_id) return swap_id[cols[1]]
             source = decoded(cols[1])
-            if (source ~ /^\//) source = normalized_path(source)
-            return "swap " source
+            if (source ~ /^UUID=/) return "UUID=" tolower(substr(source, 6))
+            return source
+        }
+        function key(cols) {
+            if (cols[3] == "swap") return "swap " source_identity(cols)
+            return normalized_path(decoded(cols[2]))
         }
         function spec(cols, count, set) {
             count = cols[3]
-            return decoded(cols[1]) "\t" count "\t" order_options(cols[4], set) "\t" \
+            return source_identity(cols) "\t" count "\t" order_options(cols[4], count, set) "\t" \
                 (cols[5] + 0) "\t" (cols[6] + 0)
         }
         FILENAME == ARGV[1] {
+            if (NF > 0) {
+                split($0, alias, "\t")
+                swap_id[alias[1]] = alias[2]
+            }
+            next
+        }
+        FILENAME == ARGV[2] {
             n = fields($0, field)
             if (n != 6) fail("invalid generated entry")
+            if (field[3] == "swap") declared_swap = 1
             target = key(field)
             if (target in expected) fail("generated duplicate " target)
             expected[target] = spec(field)
@@ -484,6 +580,11 @@ snap_merge_fstab() {
         {
             n = fields($0, field)
             if (n < 3 || n > 6) fail("could not parse line " FNR)
+            if (field[3] == "swap" && !declared_swap) {
+                if (open_block) fail("stale managed swap entry")
+                print
+                next
+            }
             target = key(field)
             if (target in expected) {
                 if ((n >= 5 && field[5] !~ /^[0-9]+$/) || (n == 6 && field[6] !~ /^[0-9]+$/))
@@ -509,7 +610,7 @@ snap_merge_fstab() {
             }
             if (wrote) print end
         }
-    ' "$wanted" "$existing"
+    ' <(printf '%s\n' "$aliases") "$wanted" "$existing"
 }
 
 snap_fstab_block() {
@@ -544,7 +645,7 @@ snap_plan_fstab() {
     elif [[ $current != - ]]; then
         die 'the target has a managed fstab block without an ownership record'
     fi
-    snap_merge_fstab "$work/layout.fstab" "$source" "$begin" "$end" "$write" > "$work/fstab" ||
+    snap_merge_fstab "$work/layout.fstab" "$source" "$begin" "$end" "$write" "$root" > "$work/fstab" ||
         die 'could not verify or merge the target fstab'
     if (( write )); then
         snap_fstab_block "$work/fstab" "$begin" "$end" > "$work/next.fstab" ||
@@ -583,7 +684,7 @@ snap_check_root() {
 
 snap_validate_live_tools() {
     local tool
-    for tool in arch-chroot unshare systemctl tar awk btrfs findmnt flock base64 \
+    for tool in arch-chroot unshare systemctl tar awk btrfs blkid realpath findmnt flock base64 \
         sha256sum uname stat mktemp find chmod chown rm mv cmp cp mkdir cat diff; do
         command -v "$tool" >/dev/null || die "Snapper setup needs $tool on the live installer"
     done

@@ -886,7 +886,8 @@ fn snapper_fstab_plan_preserves_equivalent_entries_and_detects_conflicts() {
     );
     let external = "# existing fstab\n\
         UUID=root-uuid / btrfs rw,compress=zstd:3,subvol=/@root 0 0 # retained\n\
-        tmpfs /scratch tmpfs mode=0755 0 0\n";
+        tmpfs /scratch tmpfs mode=0755 0 0\n\
+        LABEL=UNRELATED_SWAP none swap sw 0 0\n";
     workspace.put("existing-fstab", external);
     workspace.put(
         "conflicting-fstab",
@@ -899,6 +900,12 @@ fn snapper_fstab_plan_preserves_equivalent_entries_and_detects_conflicts() {
             format!("UUID=other-drive {path} btrfs subvol=@home,compress=zstd:3 0 0\n"),
         );
     }
+
+    let generated_swap = "UUID=f4172535-0d21-4f4e-947c-5219b93e3d2e none swap sw 0 0\n";
+    let existing_swap = "LABEL=TEST_SWAP none swap defaults 0 0\n";
+    workspace.put("declared-swap", generated_swap);
+    workspace.put("label-swap", existing_swap);
+    workspace.put("ambiguous-swap", "LABEL=AMBIGUOUS none swap defaults 0 0\n");
 
     let awk = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|directory| directory.join("awk"))
@@ -921,6 +928,23 @@ for fixture in conflicting-fstab trailing-slash double-slash; do
     exit 92
   fi
 done
+blkid() {
+  [[ $# == 6 && $1 == -c && $2 == /dev/null && $3 == -t && $5 == -o && $6 == device ]] ||
+    return 1
+  case $4 in
+    LABEL=TEST_SWAP) printf '%s\n' /dev/mock ;;
+    LABEL=AMBIGUOUS) printf '%s\n' /dev/mock /dev/second ;;
+    *) return 1 ;;
+  esac
+}
+snap_swap_device_uuid() {
+  [[ $1 == /dev/mock ]] || return 1
+  printf '%s\n' UUID=f4172535-0d21-4f4e-947c-5219b93e3d2e
+}
+snap_merge_fstab declared-swap label-swap "$begin" "$end" 1 > swap-plan
+if snap_merge_fstab declared-swap ambiguous-swap "$begin" "$end" 1 > ambiguous-plan 2> swap.error; then
+  exit 93
+fi
 "#,
     );
     let contents = |path: &str| fs::read_to_string(workspace.path().join(path)).unwrap();
@@ -940,6 +964,14 @@ done
     assert!(updated.contains("UUID=root-uuid /home "));
     assert_eq!(contents("existing-fstab"), external);
     assert_eq!(contents("repeated-fstab"), updated);
+    assert_eq!(contents("label-swap"), existing_swap);
+    assert_eq!(contents("swap-plan"), existing_swap);
+    assert!(contents("ambiguous-plan").is_empty());
+    let error = contents("swap.error");
+    assert!(
+        error.contains("cannot identify existing swap source LABEL=AMBIGUOUS"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1031,4 +1063,74 @@ end
     let actual = workspace.columns("lab.sh", &["P_LABEL", "P_FSLABEL"]);
     assert_eq!(actual["P_LABEL"], ["项目数据"]);
     assert_eq!(actual["P_FSLABEL"], ["项目数据"]);
+}
+
+#[test]
+fn provisioning_signature_recheck_blocks_writes_when_probe_fails() {
+    let workspace = Workspace::new();
+    workspace.disks("disk :system, device: :runtime, preset: :mbr_xfs\n");
+    stdout(workspace.generate("lab.sh", &[]));
+
+    let signature = "disk: 0x1fe dos";
+    for (case, expected, observed, probe_status, rejection) in [
+        ("matches", signature, signature, "0", None),
+        (
+            "same-text-failed",
+            signature,
+            signature,
+            "1",
+            Some("cannot recheck signatures after preview"),
+        ),
+        (
+            "empty-failed",
+            "",
+            "",
+            "1",
+            Some("cannot recheck signatures after preview"),
+        ),
+        (
+            "changed",
+            signature,
+            "disk: 0x200 gpt",
+            "0",
+            Some("signatures changed after preview"),
+        ),
+    ] {
+        let result = workspace.inspect(
+            "lab.sh",
+            &[case, expected, observed, probe_status],
+            r#"test_case=$1 expected_signatures=$2 observed_signatures=$3 probe_status=$4
+
+signature_state() {
+  printf '%s' "$observed_signatures"
+  return "$probe_status"
+}
+
+wipefs() { printf '%s\n' 'simulated write' > "$test_case.write"; }
+
+if (
+  verify_confirmation_signatures 0 "$expected_signatures"
+  wipefs --all -- /absent/disk
+) 2> "$test_case.diagnostic"; then
+  printf '%s\n' allowed
+else
+  printf '%s\n' rejected
+fi
+"#,
+        );
+        let wrote = workspace.path().join(format!("{case}.write")).exists();
+        if let Some(expected_diagnostic) = rejection {
+            assert_eq!(result.trim(), "rejected", "{case}");
+            assert!(!wrote, "{case}: the write tool was reached");
+            let diagnostic =
+                fs::read_to_string(workspace.path().join(format!("{case}.diagnostic"))).unwrap();
+            assert!(
+                diagnostic.contains(expected_diagnostic),
+                "{case}: {diagnostic}"
+            );
+        } else {
+            assert_eq!(result.trim(), "allowed", "{case}");
+            assert!(wrote, "{case}: the write tool was never reached");
+        }
+    }
 }
