@@ -87,6 +87,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 
 <!-- #region validation -->
 
+- 两种角色均以 `:dnsmasq` 登记固定 DNS 端口 `53`。离线检查按整台主机判重，监听地址或协议不同也会冲突。DHCP 与 RA 的实际网络环境仍需另行核对。
 - 发起端检查角色、地址与地址族、地址池范围、键冲突及扩展指令。声明生成确定性配置，发起端无需安装 dnsmasq，构建可复用缓存。
 - 全新 Arch 目标有两种首装路径。可先单独应用 `packages "dnsmasq"`，再加入模块并预览接管。也可直接应用模块。首次 `apply` 安装软件包后，pacman 会创建预览时尚不存在的 `/etc/dnsmasq.conf`，dotm 报 `an unplanned ordinary file would require a backup` 并停止，保留包自带配置。此时重新执行 `plan` 核对备份路径和差异，再执行 `apply`，即可备份并接管该文件。
 - 目标端写入前执行 `/usr/bin/dnsmasq --test -C %s`，其中 `%s` 是同目录暂存文件。语法错误会阻断发布、首次覆盖备份及本次配置重启，原文件继续使用。预览不会执行此命令。

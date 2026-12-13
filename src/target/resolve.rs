@@ -59,6 +59,14 @@ impl<T> Candidate<'_, T> {
         self.declaration.module_origin.is_none() && self.declaration.feature_calls.is_empty()
     }
 
+    fn compare_modules(&self) -> bool {
+        match self.rank {
+            Rank::Normal => !self.is_host(),
+            Rank::Default => self.declaration.module_origin.is_some(),
+            Rank::Force => false,
+        }
+    }
+
     fn precedence(&self, other: &Self) -> Ordering {
         self.rank.cmp(&other.rank).then_with(|| {
             let by_module = self
@@ -122,8 +130,8 @@ pub(super) fn choose_with_module_equivalence<'a, T: Eq>(
             issue.sources = sources;
             return Err(issue);
         }
-    } else if winner.rank == Rank::Normal && !winner.is_host() {
-        let per_module = ordinary_modules(candidates);
+    } else if winner.compare_modules() {
+        let per_module = modules_at_rank(candidates, winner.rank);
         if let Some(first) = per_module.values().next()
             && per_module.len() > 1
         {
@@ -156,14 +164,12 @@ pub(super) fn choose_with_module_equivalence<'a, T: Eq>(
 }
 
 // Within a module instance, the last declaration for the attribute wins.
-fn ordinary_modules<'a, 'd, T>(
+fn modules_at_rank<'a, 'd, T>(
     candidates: &'a [Candidate<'d, T>],
+    rank: Rank,
 ) -> BTreeMap<(&'d str, Option<&'d str>), &'a Candidate<'d, T>> {
     let mut modules = BTreeMap::new();
-    for candidate in candidates
-        .iter()
-        .filter(|candidate| candidate.rank == Rank::Normal)
-    {
+    for candidate in candidates.iter().filter(|candidate| candidate.rank == rank) {
         if let Some(origin) = &candidate.declaration.module_origin {
             modules.insert((origin.name.as_str(), origin.user.as_deref()), candidate);
         }
@@ -764,8 +770,8 @@ pub(super) fn attributes<'a, T>(
     else {
         return Vec::new();
     };
-    let modules = ordinary_modules(&candidates);
-    let compare_modules = winner.rank == Rank::Normal && !winner.is_host() && modules.len() > 1;
+    let modules = modules_at_rank(&candidates, winner.rank);
+    let compare_modules = winner.compare_modules() && modules.len() > 1;
     // Account names only need to exist for effective values. Resolve all forced candidates
     // so aliases of the same UID or GID can still be recognized as equal.
     candidates

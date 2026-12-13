@@ -564,7 +564,7 @@ module Dotm
 
       value = declaration.value
       check_frozen(name, value, site)
-      @reads[name] ||= [value, site]
+      @reads[name] ||= [value, site, declaration.site]
       Range === value ? value.to_a : value.dup
     end
 
@@ -623,7 +623,7 @@ module Dotm
         resolved = declaration
       end
       @claims[name][site] = @claims[name].fetch(site, true) && shared
-      @reads[name] ||= [resolved.value, site]
+      @reads[name] ||= [resolved.value, site, resolved.site]
       resolved.value.dup
     end
 
@@ -722,7 +722,7 @@ module Dotm
     def check_frozen(name, value, site)
       read = @reads[name]
       if read && !same_ports?(read[0], value)
-        raise EvaluationError, "#{location(site)}: port #{name.inspect} is frozen at #{read[0].inspect} by its first read at #{location(read[1])}; cannot change it to #{value.inspect}"
+        raise EvaluationError, "#{location(site)}: port #{name.inspect} is frozen at #{read[0].inspect} by its first read at #{location(read[1])}; cannot change it to #{value.inspect}. Value from #{location(read[2])}. Place overrides before the first read"
       end
     end
 
@@ -858,12 +858,22 @@ module Dotm
       end
     end
 
+    def canonical_set(value, parameter)
+      return nil if nil.equal?(value)
+
+      items = Array === value ? value : [value]
+      unless !items.empty? && (items.all? { |v| String === v } || items.all? { |v| Symbol === v })
+        raise EvaluationError, "#{parameter} requires a nonempty list of strings or symbols of one type"
+      end
+      items.uniq.sort
+    end
+
     def parameter(origin, calls, name, merge, site, unset)
       entries = calls.filter_map do |call|
         [call.arguments.fetch(name), call] if call.arguments.key?(name)
       end
       return unset if entries.empty?
-      return select(origin, name.inspect, entries) if merge.nil?
+      return select(origin, name.inspect, entries, merge) unless merge == :by_key
 
       values = {}
       entries.each do |value, call|
@@ -879,9 +889,12 @@ module Dotm
 
     private
 
-    def select(origin, parameter, entries)
+    def select(origin, parameter, entries, merge = nil)
       host_values = entries.select { |_, call| call.host? }
       candidates = host_values.empty? ? entries : host_values
+      if merge == :set
+        candidates = candidates.map { |value, call| [canonical_set(value, parameter), call] }
+      end
       value = candidates.first.first
       if candidates.any? { |other, _| !value.eql?(other) }
         sites = candidates.map { |_, call| location(call.site) }.uniq
@@ -3016,14 +3029,17 @@ module Dotm
     def module_param(name, required, default, merge, values)
       raise EvaluationError, "module param requires a symbol" unless Symbol === name
       raise EvaluationError, "duplicate module parameter #{name.inspect}" if params.key?(name)
-      unless merge.nil? || merge == :by_key
-        raise EvaluationError, "module parameter #{name.inspect}: merge must be :by_key"
+      unless merge.nil? || merge == :by_key || merge == :set
+        raise EvaluationError, "module parameter #{name.inspect}: merge must be :by_key or :set"
       end
       if merge == :by_key && !default.equal?(UNSET) &&
           !(Hash === default && default.keys.all? { |key| String === key || Symbol === key })
         raise EvaluationError, "module parameter #{name.inspect}: default must be a map with string or symbol keys"
       end
 
+      if merge == :set && !default.equal?(UNSET)
+        default = @evaluation.modules.canonical_set(default, name.inspect)
+      end
       value = @evaluation.modules.parameter(@module_origin, @module_calls, name, merge, source_location, UNSET)
       provided = !value.equal?(UNSET)
       resolved = if provided

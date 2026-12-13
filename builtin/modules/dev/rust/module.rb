@@ -2,12 +2,12 @@ scope :user
 
 param :package, default: "rustup", values: ["rustup", nil]
 param :base_devel, default: true, values: [true, false]
-param :tools
+param :tools, merge: :set
 param :default_toolchain, default: "stable"
 param :toolchains, merge: :by_key, default: {}
 param :profile, default: :default, values: [:default, :minimal]
-param :components, default: ["rust-analyzer", "rust-src"]
-param :targets
+param :components, merge: :set, default: ["rust-analyzer", "rust-src"]
+param :targets, merge: :set
 param :mirror, default: :tuna, values: [:tuna, :official]
 param :manage_cargo, default: true, values: [true, false]
 param :extra_config

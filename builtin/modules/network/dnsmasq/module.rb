@@ -9,6 +9,8 @@ param :hosts, merge: :by_key, default: {}
 param :pools, merge: :by_key, default: {}
 param :extra_config
 
+port :dnsmasq, fixed: 53
+
 def interface_name(value, label)
   unless String === value && value.match?(/\A[A-Za-z0-9_.-]{1,15}\z/) && ![".", ".."].include?(value)
     raise "#{label} requires a literal Linux interface name"
