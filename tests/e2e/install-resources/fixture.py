@@ -14,24 +14,27 @@ def encode(document):
     return json.dumps(document, sort_keys=True, separators=(",", ":")).encode() + b"\n"
 
 
-def fixture(work):
+def fixture(work, *, with_glibc=True):
     requirements = {"schema": 1, "host": "lab", "packages": ["base"], "aur": [], "rust": [],
                     "dotm_channel": "stable", "required_capabilities": ["bundle-v2"]}
     (work / "requirements").mkdir()
     (work / "requirements/requirements.json").write_bytes(encode(requirements))
     resources = work / "resources"
     (resources / "packages").mkdir(parents=True)
+    package_versions = [("base", "3-1", "any"), ("archlinux-keyring", "1-1", "any")]
+    if with_glibc:
+        package_versions.append(("glibc", "2.44-1", "x86_64"))
+    package_versions.append(("dotm", "0.1.0-2", "x86_64"))
     packages = []
-    for name, version, arch in (("base", "3-1", "any"), ("archlinux-keyring", "1-1", "any"),
-                                ("dotm", "0.1.0-2", "x86_64")):
+    for name, version, arch in package_versions:
         path = f"packages/{name}-{version}-{arch}.pkg.tar.zst"
         (resources / path).write_bytes(f"placeholder package for archive test: {name}\n".encode())
         (resources / f"{path}.sig").write_bytes(f"placeholder signature: {name}\n".encode())
         packages.append({"name": name, "version": version, "arch": arch, "file": path,
                          "signature": f"{path}.sig"})
-    for package in packages[:2]:
+    for package in packages[:-1]:
         package.update(origin="official", repository="core", source="https://archive.archlinux.org/")
-    dotm = packages[2]
+    dotm = packages[-1]
     dotm.update(origin="dotm", source="https://github.com/xingjianxu/dotm/releases/download/"
                                            f"v0.1.0/{Path(dotm['file']).name}")
     (resources / "transaction.gpg").write_bytes(b"placeholder public key for archive test\n")
@@ -101,7 +104,9 @@ def forge_signature(resources):
 
 command, path, *arguments = sys.argv[1:]
 if command == "fixture":
-    fixture(Path(path))
+    if arguments not in ([], ["--without-glibc"]):
+        raise ValueError(arguments)
+    fixture(Path(path), with_glibc=not arguments)
 elif command == "archive":
     archive(Path(path), *arguments)
 elif command == "forge-signature":
