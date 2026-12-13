@@ -58,6 +58,15 @@ const builtinModules = [
     targets: '~/.gitconfig · ~/.git-credentials',
   },
   {
+    name: 'dev/rust',
+    link: '/builtin/modules/dev/rust.html',
+    scope: 'user',
+    pkg: 'rustup、base-devel、python',
+    pkgSource: 'official',
+    summary: '用 rustup 安装指定版本的工具链、组件和编译目标，默认使用清华 TUNA 镜像。',
+    targets: '~/.config/dotm/rust-toolchains.json · ~/.cargo/config.toml',
+  },
+  {
     name: 'network/caddy',
     link: '/builtin/modules/network/caddy.html',
     scope: 'system',
