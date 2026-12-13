@@ -19,12 +19,12 @@
 
 | 命令 | 行为 |
 | --- | --- |
-| `dotm disk generate --host <名称> --output <脚本> [--arch-packages <目录>]` | 读取指定主机的布局，生成单个 Bash 文件。启用 Snapper 时必须传入离线包目录。 |
+| `dotm disk generate --host <名称> [--output <脚本>] [--arch-packages <目录>]` | 读取指定主机的布局，默认在当前目录生成 `disk-<名称>.sh`。启用 Snapper 时必须传入离线包目录。 |
 | `dotm disk prepare-packages --arch-root <目录> --output <目录>` | 为匹配的 Arch Linux x86_64 基础系统准备带签名的 Snapper 软件包集。 |
 
 <!-- #endregion disk-author-cli -->
 
-生成命令沿用当前目录向上查找工作区和 `repo` 回退规则。`--host` 必须显式指定，生成端不探测所声明的设备。`--output` 使用新路径，现有输出不覆盖。发起端从受信任的 Ruby 配置生成脚本，在可信通道另行核对输出 SHA-256 后再传入安装环境。脚本内的包摘要可发现损坏。
+生成命令沿用当前目录向上查找工作区和 `repo` 回退规则。`--host` 必须显式指定，生成端不探测所声明的设备。默认路径和 `--output` 指定的路径都必须是新文件。发起端从受信任的 Ruby 配置生成脚本，在可信通道另行核对输出 SHA-256 后再传入安装环境。脚本内的包摘要可发现损坏。
 
 <a id="disk-dsl"></a>
 
@@ -36,17 +36,19 @@
 
 <!-- #region disk-presets -->
 
-| 预设 | ESP | 根分区 |
-| --- | --- | --- |
-| `:gpt_xfs` | 1 GiB FAT32，默认挂载 `/boot` | XFS，挂载 `/` |
-| `:gpt_btrfs` | 1 GiB FAT32，默认挂载 `/efi` | Btrfs，子卷 `@root` 挂载 `/` |
-| `:mbr_xfs` | 无 | 一个 XFS 主分区，挂载 `/` |
+| 预设 | ESP | 根分区 | `/home` |
+| --- | --- | --- | --- |
+| `:gpt_xfs` | 1 GiB FAT32，默认挂载 `/boot` | XFS，挂载 `/` | 默认位于 ROOT 内，`home: true` 时使用独立 XFS 分区 |
+| `:gpt_btrfs` | 1 GiB FAT32，默认挂载 `/efi` | Btrfs，子卷 `@root` 挂载 `/` | 默认挂载 `@home`，`home: false` 时位于 `@root` 内 |
+| `:mbr_xfs` | 无 | 一个 XFS 主分区，挂载 `/` | 位于 ROOT 内 |
 
 每台主机至多用一个安装盘预设，其余盘可手写。根分区占剩余空间，文件系统卷标固定为 `ROOT`。GPT 根分区的 `PARTLABEL` 也为 `ROOT`。GPT 的 ESP 固定在第一分区，默认 FAT 卷标及 `PARTLABEL` 都为 `ESP`，使用 `umask=0077`。可用 `esp: { size: "2GiB", mountpoint: "/boot", label: "BOOT" }` 改变大小、挂载点和两个标签。GPT 预设不接受 `esp: false`。MBR 预设省略 `esp:` 或设为 `false`。
 
+`home:` 仅两个 GPT 预设支持，取值为 `true` 或 `false`。`:gpt_xfs` 的 `home: true` 必须用 `home_size:` 给出固定大小，支持正整数 MiB 和带 `MiB` 或 `GiB` 后缀的字符串。HOME 位于 ROOT 之后，分区和文件系统的标签均为 `HOME`。脚本先从 GPT 可用空间中扣除 ESP 和 HOME，按 1 MiB 对齐 HOME 起点，余下空间分给 ROOT。`plan` 和 `provision` 在写盘前检查所有分区是否足以容纳所选文件系统，两个 XFS 分区各至少需要 300 MiB。`home_size:` 仅用于启用独立 HOME 的 XFS 预设。
+
 <!-- #endregion disk-presets -->
 
-`:gpt_btrfs` 固定创建同级的 `@root`、`@home`、`@log` 和 `@cache`，分别挂载在 `/`、`/home`、`/var/log` 和 `/var/cache`。默认统一用 `compress=zstd:3`。显式根子卷选项为 `subvol=@root`。引导器如需内核启动参数，使用导出时取得的实际根 UUID 组成 `root=UUID=<UUID> rootflags=subvol=@root`。将普通内核与 initramfs 放在 ESP 时，将预设 ESP 挂到 `/boot`。仅把 UKI 放在 ESP 时可保留 `/efi`。根快照不包含 ESP。显式 `subvol=` 在启动时继续选中固定子卷名，单独调用 `snapper rollback` 无法使系统自动选中新子卷启动。
+`:gpt_btrfs` 默认创建同级的 `@root`、`@home`、`@log` 和 `@cache`，分别挂载在 `/`、`/home`、`/var/log` 和 `/var/cache`。这些子卷共享 ROOT 分区的空间，默认统一用 `compress=zstd:3`。显式根子卷选项为 `subvol=@root`。引导器如需内核启动参数，使用导出时取得的实际根 UUID 组成 `root=UUID=<UUID> rootflags=subvol=@root`。将普通内核与 initramfs 放在 ESP 时，将预设 ESP 挂到 `/boot`。仅把 UKI 放在 ESP 时可保留 `/efi`。根快照不包含 ESP。显式 `subvol=` 在启动时继续选中固定子卷名，单独调用 `snapper rollback` 无法使系统自动选中新子卷启动。
 
 ### 手写布局
 
@@ -87,7 +89,7 @@ end
 | `root` | `snapper: { root: true }` | `@root` | `@root_snapshots` | `/.snapshots` |
 | `home` | `snapper: { home: true }` | `@home` | `@home_snapshots` | `/home/.snapshots` |
 
-双开用 `snapper: { root: true, home: true }`。两份存储与各自的源同在 ROOT 文件系统，按需创建并共享容量。启用 Snapper 不增加物理分区。Btrfs 快照不递归包含其他子卷。根快照包含系统文件及默认 pacman 数据库，但不包含 `@home`、`@log`、`@cache` 的数据。
+双开用 `snapper: { root: true, home: true }`。两份存储与各自的源同在 ROOT 文件系统，按需创建并共享容量。启用 Snapper 不增加物理分区。Btrfs 根快照包含 `@root` 中的系统文件和默认 pacman 数据库，`home: false` 时也包含其中普通 `/home` 目录的数据。独立的 `@home`、`@log`、`@cache` 子卷不在根快照中。设置 `home: false` 时，`snapper` 中的 `home` 只能省略或设为 `false`。
 
 <!-- #endregion disk-snapper-presets -->
 

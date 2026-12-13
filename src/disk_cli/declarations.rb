@@ -4,10 +4,11 @@ module DotmDisk
   class Invalid < StandardError; end
 
   UNSET = Object.new.freeze
+  MAX_MIB = 999_999_999_999
   Row = Struct.new(:name, :path, :snapper, :site, keyword_init: true)
   Content = Struct.new(:kind, :label, :mountpoint, :options, :snapper, :subvolumes, :site, keyword_init: true)
   Partition = Struct.new(:name, :size, :type, :label, :content, :site, keyword_init: true)
-  Disk = Struct.new(:name, :device, :table, :partitions, :site, keyword_init: true)
+  Disk = Struct.new(:name, :device, :table, :partitions, :site, :preset, keyword_init: true)
 
   class Scope
     def initialize(files, host)
@@ -51,9 +52,12 @@ module DotmDisk
     end
 
     def disk(name, device:, preset: UNSET, esp: UNSET, snapper: UNSET,
-      label: UNSET, mountpoint: UNSET, mount_options: UNSET, &block)
+      label: UNSET, mountpoint: UNSET, mount_options: UNSET, home: UNSET, home_size: UNSET, &block)
       location = site
       if preset.equal?(UNSET)
+        unless home.equal?(UNSET) && home_size.equal?(UNSET)
+          raise Invalid, "#{location}: home: and home_size: require a GPT preset; declare HOME in a custom disk's partitions"
+        end
         unless [esp, snapper, label, mountpoint, mount_options].all? { |value| value.equal?(UNSET) }
           raise Invalid, "#{location}: set ESP, labels, mounts and Snapper inside a custom disk's partitions"
         end
@@ -75,7 +79,8 @@ module DotmDisk
         raise Invalid, "#{location}: only one installation disk preset is allowed (first declared at #{@preset_site})"
       end
       @preset_site = location
-      @entries << Presets.build(name, device, preset, esp, snapper, label, mountpoint, mount_options, location)
+      @entries << Presets.build(name, device, preset, location, esp: esp, snapper: snapper,
+        label: label, mountpoint: mountpoint, options: mount_options, home: home, home_size: home_size)
       nil
     end
   end
@@ -192,7 +197,7 @@ module DotmDisk
   end
 
   module Presets
-    def self.build(name, device, preset, esp, snapper, label, mountpoint, options, site)
+    def self.build(name, device, preset, site, esp:, snapper:, label:, mountpoint:, options:, home:, home_size:)
       unless %i[gpt_xfs gpt_btrfs mbr_xfs].include?(preset)
         raise Invalid, "#{site}: unknown disk preset #{preset.inspect}"
       end
@@ -201,6 +206,19 @@ module DotmDisk
       end
 
       table = preset == :mbr_xfs ? :mbr : :gpt
+      unless home.equal?(UNSET)
+        raise Invalid, "#{site}: home: requires a GPT preset" if table == :mbr
+        raise Invalid, "#{site}: home: must be true or false" unless home.equal?(true) || home.equal?(false)
+      end
+      home = preset == :gpt_btrfs if home.equal?(UNSET)
+      if preset == :gpt_xfs && home
+        raise Invalid, "#{site}: home: true on gpt_xfs requires home_size:" if home_size.equal?(UNSET)
+
+        home_size = DotmDisk.size_in_mib(home_size, site, field: "home_size", allow_remaining: false)
+      elsif !home_size.equal?(UNSET)
+        raise Invalid, "#{site}: home_size: requires the gpt_xfs preset with home: true"
+      end
+
       partitions = []
       if table == :gpt
         partitions << esp_partition(esp, preset == :gpt_btrfs ? "/efi" : "/boot", site)
@@ -209,7 +227,7 @@ module DotmDisk
       end
 
       root = if preset == :gpt_btrfs
-        btrfs_root(snapper, options, site)
+        btrfs_root(snapper, options, home, site)
       else
         raise Invalid, "#{site}: snapper: requires the gpt_btrfs preset" unless snapper.equal?(UNSET)
 
@@ -218,7 +236,13 @@ module DotmDisk
       end
       partitions << Partition.new(name: :root, size: :remaining, type: :linux,
         label: "ROOT", content: root, site: site)
-      Disk.new(name: name, device: device, table: table, partitions: partitions, site: site)
+      unless home_size.equal?(UNSET)
+        content = Content.new(kind: :xfs, label: "HOME", mountpoint: "/home", options: UNSET,
+          snapper: UNSET, subvolumes: [], site: site)
+        partitions << Partition.new(name: :home, size: home_size, type: :linux,
+          label: "HOME", content: content, site: site)
+      end
+      Disk.new(name: name, device: device, table: table, partitions: partitions, site: site, preset: preset)
     end
 
     def self.esp_partition(esp, path, site)
@@ -234,15 +258,19 @@ module DotmDisk
         label: label, content: content, site: site)
     end
 
-    def self.btrfs_root(snapper, options, site)
+    def self.btrfs_root(snapper, options, home, site)
       profiles = case snapper
       when UNSET, false then {}
       when true then {root: true}
       else DotmDisk.option_hash(snapper, %i[root home], "snapper: must be a boolean or a root/home options hash", site)
       end
+      if !home && profiles.fetch(:home, false) != false
+        raise Invalid, "#{site}: snapper home: requires home: true and the @home subvolume"
+      end
 
-      sources = [["@root", "/", :root], ["@home", "/home", :home],
-        ["@log", "/var/log", nil], ["@cache", "/var/cache", nil]]
+      sources = [["@root", "/", :root]]
+      sources << ["@home", "/home", :home] if home
+      sources.concat([["@log", "/var/log", nil], ["@cache", "/var/cache", nil]])
       subvolumes = sources.map do |name, path, key|
         policy = profiles.fetch(key, false)
         if policy != false
@@ -256,6 +284,24 @@ module DotmDisk
       Content.new(kind: :btrfs, label: "ROOT", mountpoint: UNSET, options: options,
         snapper: UNSET, subvolumes: subvolumes, site: site)
     end
+  end
+
+  def self.size_in_mib(size, site, field: "size", allow_remaining: true)
+    return :remaining if allow_remaining && size == :remaining
+
+    if size.is_a?(String)
+      match = /\A([1-9][0-9]*)(MiB|GiB)\z/.match(size)
+      if match
+        amount = Integer(match[1], 10)
+        size = match[2] == "GiB" ? amount * 1024 : amount
+      end
+    end
+    unless size.is_a?(Integer) && size.between?(1, MAX_MIB)
+      sizes = allow_remaining ? "a positive MiB integer, a MiB/GiB string, or :remaining" :
+        "a positive MiB integer or a MiB/GiB string"
+      raise Invalid, "#{site}: #{field}: expects #{sizes}"
+    end
+    size
   end
 
   def self.option_hash(value, keys, diagnostic, site)

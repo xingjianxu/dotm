@@ -369,6 +369,237 @@ end
 }
 
 #[test]
+fn livecd_d1_contract_default_output_refuses_to_overwrite() {
+    let workspace = Workspace::new();
+    workspace.disks(GPT_BTRFS);
+    let caller = workspace.path().join("out");
+    fs::create_dir(&caller).unwrap();
+    let output = caller.join("disk-lab.sh");
+    let generate = || {
+        workspace
+            .dotm(&["disk", "generate", "--host", "lab"])
+            .current_dir(&caller)
+            .output()
+            .unwrap()
+    };
+
+    stdout(generate());
+    let original = fs::read(&output).unwrap();
+    assert!(!original.is_empty());
+    assert!(!workspace.path().join("disk-lab.sh").exists());
+    stderr(generate());
+    assert_eq!(fs::read(&output).unwrap(), original);
+}
+
+#[test]
+fn livecd_d1_contract_home_options() {
+    let workspace = Workspace::new();
+    workspace.mock_package_manifest();
+    workspace.disks(&format!(
+        "{GPT_BTRFS}, home: false, snapper: {{ root: true, home: false }}\n"
+    ));
+    stdout(workspace.generate("no-home.sh", PACKAGES));
+    let columns = workspace.columns("no-home.sh", &["M_PATH", "M_SUBVOL", "S_NAME"]);
+    let mut mounts = columns["M_PATH"].clone();
+    mounts.sort();
+    assert_eq!(
+        mounts,
+        ["/", "/.snapshots", "/efi", "/var/cache", "/var/log"]
+    );
+    assert!(!columns["M_SUBVOL"].iter().any(|name| name == "@home"));
+    assert_eq!(columns["S_NAME"], ["root"]);
+
+    let gpt_xfs = "disk :system, device: :runtime, preset: :gpt_xfs";
+    workspace.disks(&format!("{gpt_xfs}, home: false\n"));
+    stdout(workspace.generate("xfs-no-home.sh", &[]));
+    let columns = workspace.columns("xfs-no-home.sh", &["P_FS", "M_PATH"]);
+    assert_eq!(columns["P_FS"], ["vfat", "xfs"]);
+    assert!(!columns["M_PATH"].iter().any(|mount| mount == "/home"));
+
+    for (i, (size, mib)) in [("512", "512"), ("'512MiB'", "512"), ("'2GiB'", "2048")]
+        .into_iter()
+        .enumerate()
+    {
+        let script = format!("xfs-home-{i}.sh");
+        workspace.disks(&format!("{gpt_xfs}, home: true, home_size: {size}\n"));
+        stdout(workspace.generate(&script, &[]));
+        let columns = workspace.columns(
+            &script,
+            &["P_LABEL", "P_FSLABEL", "P_SIZE", "P_FS", "M_PATH", "M_PART"],
+        );
+        assert_eq!(columns["P_LABEL"], ["ESP", "ROOT", "HOME"]);
+        assert_eq!(columns["P_FSLABEL"], ["ESP", "ROOT", "HOME"]);
+        assert_eq!(columns["P_SIZE"], ["1024", "remaining", mib]);
+        assert_eq!(columns["P_FS"], ["vfat", "xfs", "xfs"]);
+        let home = columns["M_PATH"].iter().position(|mount| mount == "/home");
+        assert_eq!(
+            home.map(|index| columns["M_PART"][index].as_str()),
+            Some("2")
+        );
+    }
+
+    for (declaration, diagnostic) in [
+        (format!("{gpt_xfs}, home: true"), "home_size"),
+        (
+            format!("{gpt_xfs}, home: false, home_size: 512"),
+            "home_size",
+        ),
+        (format!("{gpt_xfs}, home_size: 512"), "home_size"),
+        (format!("{gpt_xfs}, home: nil"), "home"),
+        (
+            format!("{GPT_BTRFS}, home: true, home_size: 512"),
+            "home_size",
+        ),
+        (
+            format!("{GPT_BTRFS}, home: false, home_size: 512"),
+            "home_size",
+        ),
+        (
+            format!("{GPT_BTRFS}, home: false, snapper: {{ home: true }}"),
+            "home",
+        ),
+        (
+            "disk :system, device: :runtime, preset: :mbr_xfs, home: false".to_owned(),
+            "home",
+        ),
+    ]
+    .into_iter()
+    .chain(
+        [":remaining", "nil", "0", "-1", "1.5", "'512MB'", "'0GiB'"]
+            .into_iter()
+            .map(|size| {
+                (
+                    format!("{gpt_xfs}, home: true, home_size: {size}"),
+                    "home_size",
+                )
+            }),
+    ) {
+        workspace.disks(&format!("{declaration}\n"));
+        let error = stderr(workspace.generate("invalid-home.sh", PACKAGES));
+        assert!(
+            error.contains("disks.rb") && error.contains(diagnostic),
+            "{declaration}\n{error}"
+        );
+        assert!(!workspace.path().join("invalid-home.sh").exists());
+    }
+}
+
+#[test]
+fn livecd_d1_contract_fixed_home_respects_small_disk_and_sector_boundaries() {
+    let workspace = Workspace::new();
+    workspace.disks(
+        "disk :system, device: :runtime, preset: :gpt_xfs, home: true, home_size: '300MiB'\n",
+    );
+    stdout(workspace.generate("lab.sh", &[]));
+
+    const MIB: u64 = 1_048_576;
+    for logical_sector in [512_u64, 4096] {
+        let minimum_capacity = 1625 * MIB + 16384 + logical_sector;
+        let sectors_per_mib = MIB / logical_sector;
+        for (size, disk_bytes, should_fit) in [
+            ("exact", minimum_capacity, true),
+            (
+                "unaligned-tail",
+                minimum_capacity + 3 * logical_sector,
+                true,
+            ),
+            ("one-sector-short", minimum_capacity - logical_sector, false),
+        ] {
+            let case = format!("{logical_sector}-{size}");
+            let layout = workspace.inspect(
+                "lab.sh",
+                &[&case, &disk_bytes.to_string(), &logical_sector.to_string()],
+                r#"test_case=$1 disk_bytes=$2 logical_sector=$3
+DEVICE_PATH=(/absent/disk)
+
+blockdev() {
+  [[ $# == 2 && $2 == /absent/disk ]] || return 1
+  case $1 in
+    --getsize64) printf '%s\n' "$disk_bytes" ;;
+    --getss) printf '%s\n' "$logical_sector" ;;
+    *) return 1 ;;
+  esac
+}
+
+if (
+  compute_layout 0
+  printf '%s' "$SFDISK_INPUT"
+  printf 'sysfs=%s,%s\n' "${EXPECTED_START[2]}" "${EXPECTED_SECTORS[2]}"
+) 2> "$test_case.diagnostic"; then
+  :
+else
+  printf '%s\n' rejected
+fi
+"#,
+            );
+            if should_fit {
+                let esp_start = sectors_per_mib;
+                let esp_size = 1024 * sectors_per_mib;
+                let root_start = esp_start + esp_size;
+                let xfs_size = 300 * sectors_per_mib;
+                let home_start = root_start + xfs_size;
+                let last_lba = disk_bytes / logical_sector - (16_384 / logical_sector) - 2;
+                assert!(
+                    layout.contains(&format!("last-lba: {last_lba}\n")),
+                    "{case}: {layout}"
+                );
+                for (name, start, count) in [
+                    ("ESP", esp_start, esp_size),
+                    ("ROOT", root_start, xfs_size),
+                    ("HOME", home_start, xfs_size),
+                ] {
+                    let partition = format!("start={start}, size={count},");
+                    assert!(
+                        layout.lines().any(|line| line.starts_with(&partition)
+                            && line.ends_with(&format!("name=\"{name}\""))),
+                        "{case}: expected {partition} {name} in\n{layout}"
+                    );
+                }
+                let sysfs_scale = logical_sector / 512;
+                assert!(
+                    layout.contains(&format!(
+                        "sysfs={},{}\n",
+                        home_start * sysfs_scale,
+                        xfs_size * sysfs_scale
+                    )),
+                    "{case}: {layout}"
+                );
+            } else {
+                assert_eq!(layout.trim(), "rejected", "{case}");
+                let diagnostic =
+                    fs::read_to_string(workspace.path().join(format!("{case}.diagnostic")))
+                        .unwrap();
+                assert!(diagnostic.contains("too small"), "{case}: {diagnostic}");
+            }
+        }
+    }
+}
+
+#[test]
+fn livecd_d1_contract_custom_layout_still_requires_remaining_to_be_last() {
+    let workspace = Workspace::new();
+    workspace.disks(
+        r#"disk :system, device: :runtime do
+  gpt do
+    partition :root, size: :remaining, label: "ROOT" do
+      filesystem :xfs, mountpoint: "/"
+    end
+    partition :home, size: "512MiB", label: "HOME" do
+      filesystem :xfs, mountpoint: "/home"
+    end
+  end
+end
+"#,
+    );
+    let error = stderr(workspace.generate("custom.sh", &[]));
+    assert!(
+        error.contains(":remaining") && error.contains("last"),
+        "{error}"
+    );
+    assert!(!workspace.path().join("custom.sh").exists());
+}
+
+#[test]
 fn generation_keeps_existing_output_and_quotes_fixed_paths() {
     let workspace = Workspace::new();
     let device = "/absent/drive's $(touch outside-dispatch)";

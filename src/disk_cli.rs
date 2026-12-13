@@ -14,7 +14,7 @@ use tempfile::NamedTempFile;
 
 mod snapper;
 
-pub(super) const USAGE: &str = "Usage: dotm disk generate --host <name> --output <file> [--arch-packages <dir>]\n       dotm disk prepare-packages --arch-root <dir> --output <dir>";
+pub(super) const USAGE: &str = "Usage: dotm disk generate --host <name> [--output <file>] [--arch-packages <dir>]\n       dotm disk prepare-packages --arch-root <dir> --output <dir>\n\nThe default output for generate is disk-<name>.sh in the current directory.";
 
 const RUBY_API: &[&str] = &[
     include_str!("disk_cli/declarations.rb"),
@@ -85,7 +85,7 @@ enum Options<'a> {
     Help,
     Generate {
         host: &'a str,
-        output: &'a Path,
+        output: Option<&'a Path>,
         packages: Option<&'a Path>,
     },
     Prepare {
@@ -131,7 +131,7 @@ fn parse(arguments: &[OsString]) -> Option<Options<'_>> {
     if generate {
         Some(Options::Generate {
             host: host?,
-            output: output?,
+            output,
             packages,
         })
     } else {
@@ -168,7 +168,7 @@ pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
     }
 }
 
-fn generate(host: &str, output: &Path, packages: Option<&Path>) -> io::Result<u8> {
+fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::Result<u8> {
     if host.chars().any(char::is_control) {
         eprintln!("dotm: host name cannot contain control characters");
         return Ok(2);
@@ -255,6 +255,8 @@ fn generate(host: &str, output: &Path, packages: Option<&Path>) -> io::Result<u8
     script.push('\n');
     script.push_str(&payload);
     script.push_str("\ndisk_main \"$@\"\n");
+    let default_output = format!("disk-{host}.sh");
+    let output = output.unwrap_or_else(|| Path::new(&default_output));
     publish(output, script.as_bytes())?;
 
     let mut stdout = io::stdout().lock();

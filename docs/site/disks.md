@@ -41,6 +41,15 @@ end
 | `@log` | `/var/log` |
 | `@cache` | `/var/cache` |
 
+要让 `/home` 成为 `@root` 内的普通目录，可用 `preset: :gpt_btrfs, home: false`。
+
+要为 XFS 的 `/home` 分配独立容量，在预设中指定大小。
+
+```ruby
+disk :system, device: :runtime, preset: :gpt_xfs,
+  home: true, home_size: "200GiB"
+```
+
 安装引导器时使用正确的根子卷。默认 `/efi` 让 `/boot` 中的普通内核和 initramfs 留在根文件系统内。如果引导流程将这些文件安装到 ESP，可用 `esp: { mountpoint: "/boot" }`。从 `fstab` 取得真实 UUID，引导配置需要指定 Btrfs 根时用 `root=UUID=<ROOT 的 UUID> rootflags=subvol=@root`。安装和更新引导器由你已有的装机流程完成。
 
 ### 独立配置根和家目录快照
@@ -103,32 +112,32 @@ dotm disk prepare-packages --arch-root /srv/arch/base --output ./arch-packages
 把包目录放到运行 dotm 的管理机上，在配置工作区中为 `lab` 生成脚本。
 
 ```bash
-dotm disk generate --host lab --arch-packages ./arch-packages --output ./lab-disks.sh
+dotm disk generate --host lab --arch-packages ./arch-packages
 ```
 
-未启用 Snapper 时省略 `--arch-packages`。生成器不会查询目标设备，管理机上无需存在所声明的设备路径。已有脚本不会被覆写。检查新文件和生成时报告的 SHA-256，通过可信渠道传给目标机。
+未启用 Snapper 时省略 `--arch-packages`。脚本默认写入当前目录的 `disk-lab.sh`。需要另选路径时用 `--output` 指定新文件。生成器不会查询目标设备，管理机上无需存在所声明的设备路径。已有脚本不会被覆写。检查新文件和生成时报告的 SHA-256，通过可信渠道传给目标机。
 
 ## 在离线安装环境重建硬盘
 
 安装环境需要 Bash、磁盘工具及相应的文件系统工具。先核对脚本列出的需求。下例假设 `list` 的实际输出确认 `/dev/vdb` 是要清空的系统盘。需操作额外的数据盘时，给它分配另一个实际设备，单独执行该盘的 `provision`。
 
 ```bash
-bash ./lab-disks.sh requirements
-bash ./lab-disks.sh list
-bash ./lab-disks.sh plan system --device system=/dev/vdb
+bash ./disk-lab.sh requirements
+bash ./disk-lab.sh list
+bash ./disk-lab.sh plan system --device system=/dev/vdb
 ```
 
 在 root 控制终端，根据核对后的设备路径操作。只有确定放弃原数据时才运行下列命令，并准确输入脚本提示的确认文本，例如 `ERASE lab/system /dev/vdb`。
 
 ```bash
-bash ./lab-disks.sh provision system --device system=/dev/vdb
+bash ./disk-lab.sh provision system --device system=/dev/vdb
 ```
 
 再把该主机的全部声明挂载到安装根。主机级命令在有多个现场选盘时需要给出所有映射。固定路径盘不用提供 `--device`。
 
 ```bash
-bash ./lab-disks.sh mount --root /mnt --device system=/dev/vdb
-bash ./lab-disks.sh fstab --root /mnt --device system=/dev/vdb
+bash ./disk-lab.sh mount --root /mnt --device system=/dev/vdb
+bash ./disk-lab.sh fstab --root /mnt --device system=/dev/vdb
 ```
 
 `fstab` 输出的路径属于新系统，例如 `/home/.snapshots`，不会含 `/mnt` 前缀。可独立导出并合并到 `/mnt/etc/fstab`。确认导出成功后再写入配置，避免直接重定向覆盖已有文件。
@@ -138,8 +147,8 @@ bash ./lab-disks.sh fstab --root /mnt --device system=/dev/vdb
 按已有的离线安装流程将基础 Arch、持久化的 pacman 数据库与密钥环装入 `/mnt`。当启用 Snapper 时，预览并执行安装设置。
 
 ```bash
-bash ./lab-disks.sh setup --root /mnt --device system=/dev/vdb --write-fstab --plan
-bash ./lab-disks.sh setup --root /mnt --device system=/dev/vdb --write-fstab
+bash ./disk-lab.sh setup --root /mnt --device system=/dev/vdb --write-fstab --plan
+bash ./disk-lab.sh setup --root /mnt --device system=/dev/vdb --write-fstab
 ```
 
 `--plan` 预览设置，有冲突时可在写入前停下。`--write-fstab` 明确允许把挂载条目合并到新系统的 fstab，保留无关条目。已手工安装 fstab 时可省略这个选项，让脚本验证现有内容。
@@ -149,7 +158,7 @@ bash ./lab-disks.sh setup --root /mnt --device system=/dev/vdb --write-fstab
 完成所需引导配置后卸载安装根。
 
 ```bash
-bash ./lab-disks.sh unmount --root /mnt --device system=/dev/vdb
+bash ./disk-lab.sh unmount --root /mnt --device system=/dev/vdb
 ```
 
 装好启动后，用 `sudo snapper list-configs` 查看启用的配置，用 `sudo snapper -c root list` 或 `sudo snapper -c home list` 查看相应历史。

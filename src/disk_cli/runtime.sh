@@ -186,6 +186,8 @@ read_partitions() {
 # uses 1 MiB alignment and the standard GPT table of 128 entries of 128 bytes.
 compute_layout() {
   local disk=$1 sector total total_bytes first limit cursor i count=0 size minimum tail
+  local fixed=0 remaining='' last=''
+  local -a sizes=()
   total_bytes=$(blockdev --getsize64 "${DEVICE_PATH[disk]}") || die 'cannot read disk capacity'
   sector=$(blockdev --getss "${DEVICE_PATH[disk]}") || die 'cannot read the logical sector size'
   [[ $total_bytes =~ ^[1-9][0-9]{0,17}$ && $sector =~ ^[1-9][0-9]{0,6}$ ]] || die 'unsupported disk geometry'
@@ -202,6 +204,32 @@ compute_layout() {
     TABLE_LABEL=dos
   fi
   ((limit > first)) || die "${DEVICE_PATH[disk]} is too small for ${D_TABLE[disk]}"
+
+  # Reserve fixed partitions before sizing ROOT. If a fixed HOME follows ROOT,
+  # leave any partial MiB at the end so the HOME start remains aligned.
+  for i in "${!P_DISK[@]}"; do
+    [[ ${P_DISK[i]} == "$disk" ]] || continue
+    last=$i
+    size=${P_SIZE[i]}
+    if [[ $size == remaining ]]; then
+      [[ ! $remaining ]] || die 'more than one remaining partition in generated layout'
+      remaining=$i
+      continue
+    fi
+    [[ $size =~ ^[1-9][0-9]{0,11}$ ]] || die "partition ${P_NAME[i]} has an unsupported size"
+    size=$((size * first))
+    ((size <= limit - first - fixed)) || die "partition ${P_NAME[i]} does not fit on ${DEVICE_PATH[disk]}"
+    sizes[i]=$size
+    fixed=$((fixed + size))
+  done
+  if [[ $remaining ]]; then
+    size=$((limit - first - fixed))
+    if [[ $remaining != "$last" ]]; then
+      size=$((size / first * first))
+    fi
+    sizes[remaining]=$size
+  fi
+
   printf -v SFDISK_INPUT 'label: %s\nunit: sectors\n' "$TABLE_LABEL"
   if [[ $TABLE_LABEL == gpt ]]; then
     printf -v SFDISK_INPUT '%stable-length: 128\nfirst-lba: %s\nlast-lba: %s\n' "$SFDISK_INPUT" "$first" "$((limit - 1))"
@@ -211,13 +239,7 @@ compute_layout() {
     [[ ${P_DISK[i]} == "$disk" ]] || continue
     count=$((count + 1))
     [[ ${P_NUM[i]} == "$count" ]] || die 'invalid partition number sequence in generated layout'
-    size=${P_SIZE[i]}
-    if [[ $size == remaining ]]; then
-      size=$((limit - cursor))
-    else
-      [[ $size =~ ^[1-9][0-9]{0,11}$ ]] || die "partition ${P_NAME[i]} has an unsupported size"
-      size=$((size * first))
-    fi
+    size=${sizes[i]}
     ((size > 0 && size <= limit - cursor)) || die "partition ${P_NAME[i]} does not fit on ${DEVICE_PATH[disk]}"
     # Check the minimum filesystem sizes before changing signatures or the table.
     case ${P_FS[i]} in

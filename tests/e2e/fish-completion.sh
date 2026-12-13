@@ -96,6 +96,9 @@ expect_candidates 'dotm disk generate --host=la'
 expect_candidates 'dotm disk generate --host ' -dash lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm disk generate --arch-packages la' lab:dir/
 expect_candidates 'dotm disk generate --output lab:con' lab:config
+expect_candidates 'dotm disk generate --host lab --ou' --output
+expect_candidates 'dotm disk generate --host lab --output lab:con' lab:config
+expect_candidates 'dotm disk generate --host lab --output lab:config --' --arch-packages
 expect_candidates 'dotm disk prepare-packages --' --arch-root --help --output
 expect_candidates 'dotm disk prepare-packages --arch-root lab:dir --' --output
 expect_candidates 'dotm disk prepare-packages --arch-root la' lab:dir/
