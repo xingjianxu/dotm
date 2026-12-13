@@ -178,26 +178,67 @@ def preview_software_sources(directory, install, archive):
         print("Network access and package preparation skipped")
 
 
+def preview_install_policies(directory):
+    result = subprocess.run(["tar", "--zstd", "-xOf", directory / "bundle.tar.zst", "manifest.json"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    require(result.returncode == 0, "cannot read installation action policies from the configuration package")
+    declarations = json.loads(result.stdout)["declarations"]
+    actions = {}
+    for entry in declarations:
+        if entry["kind"] != "action":
+            continue
+        user = entry.get("target_user") or "system"
+        name = entry["arguments"][0]
+        runs = entry["attributes"].get("on_install") == "run"
+        actions[(user, name)] = actions.get((user, name), False) or runs
+    for (user, name), runs in sorted(actions.items()):
+        if not runs:
+            print(f"  Installation skips action {name!r} ({user!r})")
+    connections = read_json(directory, "network.json")["connections"]
+    for name, connection in sorted(connections.items()):
+        if connection.get("autoconnect") is False:
+            print(f"  Target connection {name!r} has autoconnect disabled")
+    print("  Live service state changes are skipped during installation")
+
+
+def preview_choices(directory, layout):
+    disk_count = len(layout["devices"])
+    partition_count = len(layout["partitions"])
+    mount_count = len(layout["mounts"])
+
+    def read(filename, count, allowed):
+        values = (directory / filename).read_text().splitlines()
+        require(len(values) == count and all(value in allowed for value in values),
+                "invalid disk selection preview")
+        return values
+
+    sizes = disk_count + partition_count + mount_count
+    default = read("preview-default", sizes, {"keep", "rebuild"})
+    alternate = read("preview-alternate", sizes, {"keep", "rebuild"})
+    pending = read("preview-pending", disk_count, {"none", "data", "system"})
+
+    def describe(index, disk):
+        first, second = default[index], alternate[index]
+        if first == second:
+            if first == "rebuild" and pending[disk] == "data":
+                return "rebuild if data disk is authorized"
+            return first
+        if pending[disk] == "system":
+            return f"{first} with an existing layout, {second} if the system disk is blank"
+        return f"{first} by default, {second} if data disk is authorized"
+
+    return (describe,
+            lambda part: disk_count + part,
+            lambda mount: disk_count + partition_count + mount,
+            pending)
+
+
 def plan(directory, mode, archive, arguments):
     install = read_json(directory, "install.json")
     layout = read_json(directory, "layout.json")
     requirements = read_json(directory, "requirements.json")
-    devices = {device["name"]: device for device in layout["devices"]}
-    system_mount, = [mount for mount in layout["mounts"] if mount["path"] == "/"]
-    system_partition = layout["partitions"][system_mount["part"]]
-    system_disk = layout["devices"][system_partition["disk"]]["name"]
-    bindings = {}
-    for value in arguments.device:
-        disk, separator, path = value.partition("=")
-        require(separator and disk in devices and disk not in bindings and path.startswith("/"),
-                "--device requires one DISK=/absolute/path per named runtime disk")
-        require(devices[disk]["device"] == "runtime", f"device for {disk} is fixed by the layout")
-        bindings[disk] = path
-    format_disks = set(arguments.format_data)
-    require(len(format_disks) == len(arguments.format_data) and format_disks <= devices.keys()
-            and system_disk not in format_disks, "--format-data requires distinct named data disks")
-    require(not (format_disks and arguments.preserve_data),
-            "--preserve-data and --format-data are mutually exclusive")
+    bindings = dict(value.split("=", 1) for value in arguments.device)
+    describe, part_choice, mount_choice, pending = preview_choices(directory, layout)
 
     print(f"Host: {install['host']}")
     print(f"Mode: {mode}")
@@ -208,6 +249,9 @@ def plan(directory, mode, archive, arguments):
     print(f"Official packages: {', '.join(requirements['packages'])}")
     if requirements["aur"]:
         print(f"AUR packages: {', '.join(requirements['aur'])}")
+    if not archive:
+        print("Release capabilities, package availability, and staging capacity pending live preflight")
+    preview_install_policies(directory)
     if install["age_recipient"]:
         print("Workspace identity and referenced secrets: " +
               ("verified" if (directory / "identity.txt").exists() else "unlock pending"))
@@ -216,15 +260,9 @@ def plan(directory, mode, archive, arguments):
     for index, disk in enumerate(layout["devices"]):
         name = disk["name"]
         path = bindings.get(name, disk["device"])
-        if name == system_disk:
-            action = "system root rebuild; other objects pending"
-        elif name in format_disks:
-            action = "data rebuild requested; confirmation pending"
-        elif arguments.preserve_data:
-            action = "preserve data"
-        else:
-            action = "preserve data by default; confirmation pending"
-        print(f"Disk {name} ({disk['table']}): {action}")
+        print(f"Disk {name} ({disk['table']}): {describe(index, index)}")
+        if pending[index] == "data":
+            print("  Data disk erase authorization defaults to no")
         if path == "runtime":
             print("  Device binding pending")
         elif not Path(path).is_block_device():
@@ -238,12 +276,18 @@ def plan(directory, mode, archive, arguments):
         for part_index, partition in enumerate(layout["partitions"]):
             if partition["disk"] != index:
                 continue
-            print(f"  {partition['name']}: {partition['fs']} {partition['size']}")
-            for mount in layout["mounts"]:
+            print(f"  {partition['name']}: {partition['fs']} {partition['size']} "
+                  f"({describe(part_choice(part_index), index)})")
+            for mount_index, mount in enumerate(layout["mounts"]):
                 if mount["part"] == part_index:
-                    print(f"    {mount['path']!r} {mount['subvol']!r}")
-    if not any(mount["path"] == "/home" for mount in layout["mounts"]):
-        print("  /home is part of the system root and follows its rebuild")
+                    print(f"    {mount['path']!r} {mount['subvol']!r} "
+                          f"({describe(mount_choice(mount_index), index)})")
+    root, = (index for index, mount in enumerate(layout["mounts"]) if mount["path"] == "/")
+    mounts = layout["mounts"]
+    if not any(mount["path"] == "/home" for mount in mounts):
+        disk = layout["partitions"][mounts[root]["part"]]["disk"]
+        print(f"  /home has no separate mount and follows / ({describe(mount_choice(root), disk)})")
+    print("A kept system root must be empty. Retained filesystem layout and HOME ownership still need verification.")
     print("Write authorization and configuration application skipped")
 
 
@@ -263,6 +307,8 @@ def main(argv):
         parser.add_argument("--device", action="append", default=[])
         parser.add_argument("--format-data", action="append", default=[])
         parser.add_argument("--preserve-data", action="store_true")
+        parser.add_argument("--keep", action="append", default=[])
+        parser.add_argument("--rebuild", action="append", default=[])
         plan(Path(directory), mode, archive, parser.parse_args(options))
     else:
         raise ValueError("unknown preflight operation")

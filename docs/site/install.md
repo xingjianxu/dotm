@@ -43,6 +43,33 @@ bash install-lab.sh plan --offline --resources /usb/install-lab.tar.zst
 bash install-lab.sh plan --identity /usb/identity.txt --device system=/dev/vda
 ```
 
-有同名归档时先检查配对，否则预览联网方案。可以用 `--online` 忽略同目录归档，或用 `--offline` 要求资源在现场可读。配对错误会终止预览。预览展示选盘、启动模式、软件来源和待确认项，不联网或修改目标盘。加 `--unlock` 可以提前验证脚本内置密钥及该主机的全部引用密文。
+有同名归档时先检查配对，否则预览联网方案。可以用 `--online` 忽略同目录归档，或用 `--offline` 要求资源在现场可读。配对错误会终止预览。预览展示选盘、启动模式、软件来源和待确认项，不联网或修改目标盘。选盘未绑定时，分别列出已有布局和空白系统盘对应的重建范围。加 `--unlock` 可以提前验证脚本内置密钥及该主机的全部引用密文。
 
-本阶段提供生成和预检。完整安装写入入口待安装流程接通后开放。
+## 在 LiveCD 上安装
+
+从 Arch Linux x86_64 LiveCD 启动，以 root 运行脚本。先检查选盘、安装介质和归档。安装器使用 LiveCD 的 `/mnt`，请先卸载其下的挂载并清空目录。脚本、资源包和现场私钥应位于独立介质。
+
+```bash
+bash /run/media/installer/install-lab.sh --device system=/dev/vda
+bash /run/media/installer/install-lab.sh --offline --device system=/dev/vda --preserve-data
+```
+
+现场会重新核对固件、磁盘、资源、密钥和登录方式。数据盘默认保留，询问时只有明确同意才进入重建候选。可用 `--preserve-data` 保留全部数据盘，或用 `--format-data data` 明确申请重建某块数据盘。用 `--keep system/root/@home` 或 `--rebuild system/root/@root` 明确选择对象，实际名称以预览和磁盘声明为准。系统盘兼容现有布局时默认重建系统根。独立 HOME 中已有的账户目录需要匹配声明的 UID 和数字 `primary_group`。
+
+有可用的本地密码账号时，按提示输入 `LOGIN <账号>` 确认。若需要设置初始密码，在控制终端输入两遍，脚本会校验并在装机时写入新系统。随后对每块将擦除的磁盘输入安装器显示的 `ERASE <主机>/<逻辑盘名> <设备路径>`。等待全部核验和确认完成后，安装器才开始写盘。
+
+软件从预先验证的本地事务安装，主机配置通过 chroot 在交付前应用。安装器输出报告路径，列出已完成的阶段、按策略跳过的动作、将在新系统启动时生效的服务，以及关闭独立自动连接的目标 NetworkManager 连接。完成后移除介质，手动重启。
+
+## 暂存与恢复
+
+软件暂存在 LiveCD 的 `/tmp`。临时空间不足时，用 `--work-dir DIR` 选择容量足够且由 root 管控的绝对目录。联网安装还需要可执行的暂存文件系统。需要跨 LiveCD 重启保留安装记录时，首轮使用 `--state DIR` 指向独立可写介质上的新目录，联网时还需要保留同一工作目录中的资源。默认状态目录 `/run/dotm-install-<主机>` 随 LiveCD 重启丢失。
+
+写盘中断后查看状态目录中的 `report.json`。沿用同一脚本、介质、设备绑定、密钥及暂存位置运行：
+
+```bash
+bash /run/media/installer/install-lab.sh --resume \
+  --state /run/media/state/lab --work-dir /run/media/state/cache \
+  --device system=/dev/vda
+```
+
+重试恢复已确认的选择，核对安装输入、设备和已完成步骤，再继续未完成的阶段。磁盘操作中断且结果无法核对时停止，报告需要人工检查的对象。恢复时保留原安装 ID，已成功的安装动作按配置应用记录跳过。

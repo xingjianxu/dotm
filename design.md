@@ -13,7 +13,7 @@
 | 1. 使用方式与配置来源 | [CLI 与本地设置](docs/spec/cli.md#commands)、[工作区指纹与包缓存](docs/spec/bundle.md#cache)、[退出码与 JSON](docs/spec/cli.md#exit-codes) |
 | 2. 两个运行角色与 Rust 工程 | [运行角色与工程约定](docs/spec/bundle.md#roles) |
 | 3. 配置仓库、连接与主机绑定 | [配置仓库与主机绑定](docs/spec/cli.md#hosts)、[SSH 连接](docs/spec/cli.md#ssh-host) |
-| Arch LiveCD 安装脚本 | [安装脚本与现场预检](docs/spec/install.md) |
+| Arch LiveCD 安装脚本 | [生成、预检、安装与恢复](docs/spec/install.md) |
 | 主机磁盘布局与离线安装 | [磁盘与快照规范](docs/spec/disks.md) |
 | 4. Ruby 声明、feature 与模板 | [主机与功能组合](docs/spec/declarations.md#ruby)、[可复用的 module](docs/spec/declarations.md#modules)、[账号](docs/spec/system-resources.md#accounts)、[软件包](docs/spec/system-resources.md#packages)、[环境变量](docs/spec/environment.md#environment)、[普通文件与 ERB](docs/spec/declarations.md#templates) |
 | 内置配置单元统一原则 | [内置配置单元设计与实现原则](docs/spec/builtin.md)（所有内置 module 与 feature 均须遵循；遇冲突须先提醒用户确认） |

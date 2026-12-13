@@ -701,7 +701,17 @@ snap_validate_live_tools() {
     [[ $(uname -m) == x86_64 ]] || die 'Snapper payload targets Arch Linux x86_64'
 }
 
-setup_snapper() (
+setup_snapper() {
+    _setup_snapper 0 "$@"
+}
+
+setup_installed_snapper() {
+    _setup_snapper 1 "$1" 0 1 "$2"
+}
+
+_setup_snapper() (
+    local packages_ready=$1
+    shift
     local root=$1 plan=$2 write=$3 state="$1/var/lib/dotm-disk" reinstall_state=${4:-}
     local work i name value lock confirmed explicit_root=0
     local needs_timeline=0 new_create=0 new_cleanup=0
@@ -714,18 +724,20 @@ setup_snapper() (
     flock -n "$lock" || die "another Snapper setup is using $root"
     work=$(mktemp -d) || die 'could not create a Snapper setup workspace'
     trap 'rm -rf -- "$work"' EXIT
-    mkdir "$work/packages" || die 'could not create a package workspace'
-    snap_unpack "$work/packages"
-    for i in "${!SNAP_REQUIRED_NAME[@]}"; do
-        printf '%s\t%s\n' "${SNAP_REQUIRED_NAME[i]}" "${SNAP_REQUIRED_VERSION[i]}"
-    done > "$work/packages/required"
-    for i in "${!SNAP_PKG_NAME[@]}"; do
-        printf '%s\t%s\t%s\n' "${SNAP_PKG_NAME[i]}" "${SNAP_PKG_VERSION[i]}" "${SNAP_PKG_FILENAME[i]}"
-    done > "$work/packages/packages"
-    : > "$work/packages/dependencies"
-    if (( ${#SNAP_DEPENDENCIES[@]} )); then
-        printf '%s\n' "${SNAP_DEPENDENCIES[@]}" > "$work/packages/dependencies" ||
-            die 'could not stage Arch dependency requirements'
+    if (( ! packages_ready )); then
+        mkdir "$work/packages" || die 'could not create a package workspace'
+        snap_unpack "$work/packages"
+        for i in "${!SNAP_REQUIRED_NAME[@]}"; do
+            printf '%s\t%s\n' "${SNAP_REQUIRED_NAME[i]}" "${SNAP_REQUIRED_VERSION[i]}"
+        done > "$work/packages/required"
+        for i in "${!SNAP_PKG_NAME[@]}"; do
+            printf '%s\t%s\t%s\n' "${SNAP_PKG_NAME[i]}" "${SNAP_PKG_VERSION[i]}" "${SNAP_PKG_FILENAME[i]}"
+        done > "$work/packages/packages"
+        : > "$work/packages/dependencies"
+        if (( ${#SNAP_DEPENDENCIES[@]} )); then
+            printf '%s\n' "${SNAP_DEPENDENCIES[@]}" > "$work/packages/dependencies" ||
+                die 'could not stage Arch dependency requirements'
+        fi
     fi
 
     for value in "${M_PATH[@]}"; do
@@ -748,8 +760,10 @@ setup_snapper() (
     snap_read_index "$global" "$work/index"
     snap_check_config_conflicts "$root" "$state"
     snap_plan_fstab "$root" "$work" "$state" "$write"
-    snap_package_run "$root" "$work/packages" plan ||
-        die 'offline package validation failed before changes. Correct the target baseline and retry setup.'
+    if (( ! packages_ready )); then
+        snap_package_run "$root" "$work/packages" plan ||
+            die 'offline package validation failed before changes. Correct the target baseline and retry setup.'
+    fi
     if (( plan )); then
         printf 'Snapper configuration plan for %s\n' "$root"
         for i in "${!S_NAME[@]}"; do
@@ -768,9 +782,11 @@ setup_snapper() (
         return 0
     fi
 
-    snap_package_run "$root" "$work/packages" install ||
-        die 'offline package installation failed. Review pacman output and retry setup.'
-    printf 'Arch package transaction completed. Configuring Snapper for %s.\n' "$HOST" >&2
+    if (( ! packages_ready )); then
+        snap_package_run "$root" "$work/packages" install ||
+            die 'offline package installation failed. Review pacman output and retry setup.'
+        printf 'Arch package transaction completed. Configuring Snapper for %s.\n' "$HOST" >&2
+    fi
     snap_check_root "$root"
     [[ -x $root/usr/bin/snapper && -d $root/etc/conf.d && -d $root/etc/snapper/configs ]] ||
         die 'installed package did not provide the expected Snapper paths'

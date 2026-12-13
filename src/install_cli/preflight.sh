@@ -13,7 +13,13 @@ install_cleanup() {
         install_on_exit "$status" || { ((status != 0)) || status=1; }
     fi
     if [[ -n ${INSTALL_DIR:-} ]]; then
+        if [[ ${INSTALL_PAYLOAD_MOUNTED:-} == 1 ]]; then
+            umount -- "$INSTALL_DIR" || { ((status != 0)) || status=1; }
+        fi
         rm -rf -- "$INSTALL_DIR" || { ((status != 0)) || status=1; }
+    fi
+    if [[ ${INSTALL_FINALIZE:-} == 1 ]]; then
+        install_finalize "$status" || { ((status != 0)) || status=1; }
     fi
     exit "$status"
 }
@@ -47,6 +53,14 @@ install_entry() {
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    INSTALL_PAYLOAD_MOUNTED=0
+    INSTALL_FINALIZE=0
+    if [[ -n ${DOTM_INSTALL_PRIVATE_MOUNT_NS:-} &&
+          ${DOTM_INSTALL_PRIVATE_MOUNT_NS} == "$(readlink /proc/$PPID/ns/mnt)" &&
+          ${DOTM_INSTALL_PRIVATE_MOUNT_NS} != "$(readlink /proc/self/ns/mnt)" ]]; then
+        mount -t tmpfs -o mode=0700,nosuid,nodev tmpfs "$INSTALL_DIR" || return
+        INSTALL_PAYLOAD_MOUNTED=1
+    fi
     install_payload || return
     python3 -I "$INSTALL_DIR/preflight.py" validate "$INSTALL_DIR" || return
     source "$INSTALL_DIR/resources.sh" || return
@@ -145,6 +159,12 @@ install_unlock() {
 }
 
 install_plan() {
+    (
+        source "$INSTALL_DIR/disk-data.sh"
+        source "$INSTALL_DIR/disk-runtime.sh"
+        source "$INSTALL_DIR/reinstall.sh"
+        reinstall_preview_choices "$INSTALL_DIR" "$@"
+    ) || return
     python3 -I "$INSTALL_DIR/preflight.py" plan "$INSTALL_DIR" "$INSTALL_MODE" "$INSTALL_RESOURCES_ARCHIVE" "$@" || return
     if boot_plan "$INSTALL_DIR" "$INSTALL_DIR" >"$INSTALL_DIR/boot-preview.json" 2>"$INSTALL_DIR/boot-preview.err"; then
         jq -r '"Live firmware: \(.firmware); boot strategy: \(.strategy)"' "$INSTALL_DIR/boot-preview.json"

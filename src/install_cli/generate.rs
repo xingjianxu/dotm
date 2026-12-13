@@ -33,6 +33,12 @@ const MODULES: &[(&str, &str)] = &[
     ),
     ("preflight.py", include_str!("preflight.py")),
     ("disk-runtime.sh", disk_cli::RUNTIME),
+    ("reinstall.sh", include_str!("../disk_cli/reinstall.sh")),
+    ("snapper.sh", include_str!("../disk_cli/snapper.sh")),
+    ("apply.sh", include_str!("apply.sh")),
+    ("online.sh", include_str!("online.sh")),
+    ("recovery.sh", include_str!("recovery.sh")),
+    ("installer.py", include_str!("installer.py")),
     ("runtime.sh", include_str!("runtime.sh")),
 ];
 
@@ -381,7 +387,18 @@ fn check_resource_conflicts(
     boot_paths: &[String],
     layout_source: &str,
 ) -> io::Result<()> {
-    let mut owned = BTreeMap::from([("/etc/fstab".to_owned(), layout_source)]);
+    let mut owned = BTreeMap::from([
+        ("/etc/fstab".to_owned(), layout_source),
+        ("/etc/dotm/age/keys.txt".to_owned(), "installation identity"),
+        ("/etc/passwd".to_owned(), "installation accounts"),
+        ("/etc/shadow".to_owned(), "installation accounts"),
+        ("/etc/group".to_owned(), "installation accounts"),
+        ("/etc/gshadow".to_owned(), "installation accounts"),
+        (
+            "/var/lib/dotm-install-resources/".to_owned(),
+            "installation resources",
+        ),
+    ]);
     for path in boot_paths {
         owned.insert(path.clone(), "installation boot plan");
     }

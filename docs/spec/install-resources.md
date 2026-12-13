@@ -16,6 +16,14 @@
 
 `rust` 的每项沿用内置 `dev/rust` 管理的工具链 JSON，含 `mirror`、`default_toolchain` 与 `toolchains`。工具链条目含 `profile`、`components` 和 `targets`。声明 Rust 资源时，目标事务须包含官方 `rustup` 与 `python` 包。Rustup 使用同一镜像下锁定的渠道清单、组件和目标包。准备时核对上游清单和组件的 SHA-256。缺少请求的工具链、组件或目标时停止准备。
 
+## 联网预取
+
+LiveCD 连通软件来源后，在独立于待安装磁盘的私有工作区预取资源。验签工具、包数据库、下载缓存和密钥环也放在此工作区。工作区须允许执行程序，并有足够空间容纳临时验证环境和完整的软件事务。
+
+安装器从本轮选定的 Arch 快照解析 `github-cli` 及其依赖，使用 LiveCD 自带的 Arch 信任材料核对每个包的官方签名，通过空包数据库事务检查依赖，再将已验证的文件暂存到临时 Arch 根。获取 GitHub 和 Sigstore 的信任根及核对发行证明时，`gh` 在该根中使用临时配置及 LiveCD 的 DNS 和 TLS 信任。LiveCD 的全局 pacman 配置、已装软件和密钥环保持原状。此阶段遇到签名、依赖或连接错误即停止预取。[Arch 官方 github-cli 包](https://archlinux.org/packages/extra/x86_64/github-cli/) · [GitHub CLI 信任根](https://cli.github.com/manual/gh_attestation_trusted-root)
+
+安装器按脚本指定的 dotm 渠道取得一次发行索引，核对发布者、全部所需能力和配套软件包的 SHA-256。随后释放临时验证环境，在同一 Arch 快照上调用 `prepare-arch.sh`。该入口单独取得软件需求和已验发行物，构建环境不接收配置包、解锁密钥或网络凭据。输出目录和解包归档遵守同一清单格式，授权擦除前仍须核对资源及空白 pacman 事务。
+
 ## Arch 软件事务
 
 - 路径默认使用 Arch Linux Archive 中 UTC 两天前的同一日期快照。可用 `DOTM_ARCH_SNAPSHOT=YYYY-MM-DD` 指定日期。可用 `DOTM_ARCH_SNAPSHOT_SERVER` 指定同一日期的 HTTPS 或本地文件快照目录，末段应为 `/YYYY/MM/DD`。三份官方仓库共用该目录。[Arch Linux Archive](https://wiki.archlinux.org/title/Arch_Linux_Archive)
