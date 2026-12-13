@@ -119,7 +119,7 @@ dotm disk generate --host lab --arch-packages ./arch-packages
 
 ## 在离线安装环境重建硬盘
 
-安装环境需要 Bash、磁盘工具及相应的文件系统工具。先核对脚本列出的需求。下例假设 `list` 的实际输出确认 `/dev/vdb` 是要清空的系统盘。需操作额外的数据盘时，给它分配另一个实际设备，单独执行该盘的 `provision`。
+安装环境需要 Bash、磁盘工具及相应的文件系统工具。先核对脚本列出的需求。下例假设 `list` 的实际输出确认 `/dev/vdb` 是要清空的系统盘。需要保留现有分区、HOME 或快照时，使用下文的 `reinstall`。单独对数据盘执行 `provision` 会清除该盘的全部分区和内容。
 
 ```bash
 bash ./disk-lab.sh requirements
@@ -141,6 +141,30 @@ bash ./disk-lab.sh fstab --root /mnt --device system=/dev/vdb
 ```
 
 `fstab` 输出的路径属于新系统，例如 `/home/.snapshots`，不会含 `/mnt` 前缀。可独立导出并合并到 `/mnt/etc/fstab`。确认导出成功后再写入配置，避免直接重定向覆盖已有文件。
+
+## 重装并保留现有数据
+
+布局匹配时，`reinstall` 默认只重建根。独立的 `/home`、ESP 和通过身份校验的快照存储可以保留。若 `/home` 位于根文件系统内，重建根会清除它。先预览，并比对实际路径、容量、序列号、卷 UUID 和选择范围。
+
+```bash
+bash ./disk-lab.sh reinstall --plan --preserve-data \
+  --device system=/dev/vdb --device data=/dev/vdc
+```
+
+确认后使用 LiveCD 上的新状态目录执行，并按提示为每块将发生擦除的盘输入完整的 `ERASE` 确认文本。需要核对已知的目标账号时，可附加例如 `--home-owner alice=1000:1000`。
+
+```bash
+bash ./disk-lab.sh reinstall --state /run/dotm-lab-reinstall --preserve-data \
+  --device system=/dev/vdb --device data=/dev/vdc
+```
+
+此例假设声明了名为 `data` 的动态设备。没有声明该盘时，省略对应的 `--device`。如需清除 `data` 整盘，使用 `--format-data data`。若只想格式化其 `projects` 分区，同时加上 `--rebuild data/projects`。分区或子卷重建仍须经过对应盘的最终确认。
+
+完成磁盘阶段后，使用前文的 `mount` 和 `fstab`，再安装新基础系统。若保留了 Snapper 历史，向下面的 `setup` 传入 `--reinstall-state /run/dotm-lab-reinstall` 重新登记经本轮验证的身份。
+
+中断后卸载安装目标，用原绑定、原保护路径、原状态目录和 `--resume` 继续。脚本重新核对原确认、保留 HOME 的属主、旧包库和可能遮蔽内容的挂载点，并跳过已完成回读的操作。某项写入如果在回读确认前中断，脚本会在开始新写入前报告该项。
+
+<!--@include: ../spec/disks.md#disk-reinstall-options-->
 
 ## 安装基础系统并配置 Snapper
 

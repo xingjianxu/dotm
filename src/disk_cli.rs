@@ -253,6 +253,8 @@ fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::R
     layout.emit_data(&mut script);
     script.push_str(include_str!("disk_cli/runtime.sh"));
     script.push('\n');
+    script.push_str(include_str!("disk_cli/reinstall.sh"));
+    script.push('\n');
     script.push_str(&payload);
     script.push_str("\ndisk_main \"$@\"\n");
     let default_output = format!("disk-{host}.sh");

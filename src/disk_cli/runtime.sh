@@ -6,16 +6,21 @@ declare -a CLEANUP_MOUNTS=()
 CLEANUP_ROOT=''
 CLEANUP_TEMP=''
 CLEANUP_TEMP_NUMBER=''
+CLEANUP_TEMP_FS=btrfs
+CLEANUP_TEMP_FSROOT=/
 
 usage() {
   printf '%s\n' \
     'Usage: bash SCRIPT requirements | list' \
     '       bash SCRIPT plan [DISK] [--device DISK=/absolute/path] ...' \
     '       bash SCRIPT provision DISK [--device DISK=/absolute/path] ...' \
+    '       bash SCRIPT reinstall [--plan | --resume] [--state DIR] [--device DISK=PATH] ...' \
+    '         [--format-data DISK ... | --preserve-data] [--rebuild OBJECT] ... [--keep OBJECT] ...' \
+    '         [--home-owner NAME=UID:GID] ... [--protect PATH] ...' \
     '       bash SCRIPT mount --root DIR [--device DISK=/absolute/path] ...' \
     '       bash SCRIPT fstab [--root DIR] [--device DISK=/absolute/path] ...' \
     '       bash SCRIPT unmount --root DIR [--device DISK=/absolute/path] ...' \
-    '       bash SCRIPT setup --root DIR [--plan] [--write-fstab] [--device DISK=/absolute/path] ...' \
+    '       bash SCRIPT setup --root DIR [--plan] [--write-fstab] [--reinstall-state DIR] [--device DISK=/absolute/path] ...' \
     '' 'provision erases the selected whole disk after confirmation on the controlling terminal.'
 }
 
@@ -79,6 +84,7 @@ requirements() {
   printf '%s\n' 'list: lsblk realpath' \
     'plan: lsblk realpath stat blockdev blkid wipefs sfdisk readlink' \
     'provision: plan tools plus flock sleep and the selected formatters' \
+    'reinstall: provision tools plus mount umount mkdir rmdir mktemp chmod chown awk sha256sum cat mv rm sync' \
     'fstab: lsblk realpath stat blockdev blkid sfdisk' \
     'mount and unmount: fstab tools plus mkdir mount umount' \
     'Formatters for this layout:'
@@ -641,6 +647,8 @@ create_subvolumes() {
     PROVISION_STEP="create subvolumes on ${VERIFIED_PATH[i]}"
     provision_guard "$disk"
     CLEANUP_TEMP_NUMBER=${VERIFIED_NUMBER[i]}
+    CLEANUP_TEMP_FS=btrfs
+    CLEANUP_TEMP_FSROOT=/
     CLEANUP_TEMP=$(mktemp -d /run/dotm-disk.XXXXXXXX) || die 'cannot make temporary mount directory'
     mount -t btrfs -o subvolid=5,nosuid,nodev,noexec -- "${VERIFIED_PATH[i]}" "$CLEANUP_TEMP" || die "cannot mount the Btrfs top level on ${VERIFIED_PATH[i]}"
     for j in "${!M_PART[@]}"; do
@@ -663,7 +671,7 @@ create_subvolumes() {
 }
 
 provision_disk() {
-  local disk=$1 tty response expected i part confirmed_signatures after_partition_wipe
+  local disk=$1 tty response expected confirmed_signatures
   PROVISION_STEP='preview and confirm the selected disk'
   preview_disk "$disk"
   CONFIRMED_IDENTITY=$DISK_IDENTITY
@@ -683,7 +691,11 @@ provision_disk() {
   provision_guard "$disk"
   verify_confirmation_signatures "$disk" "$confirmed_signatures"
   record_provision_step
+  provision_apply_confirmed "$disk"
+}
 
+provision_apply_confirmed() {
+  local disk=$1 i part after_partition_wipe
   # Remove visible signatures on old partitions first, while their kernel nodes
   # still refer to the same sectors. Keep the whole disk locked across all steps.
   for i in "${!PART_PATH[@]}"; do
@@ -1016,26 +1028,44 @@ cleanup_mount() (
   umount -- "$path"
 )
 
-cleanup_disk_command() {
-  local status=$? i path part mount_row device fsroot
-  trap - EXIT
-  trap '' INT TERM
+# An embedding installer can call this from its own cleanup handler.
+cleanup_disk_mounts() {
+  local i path part mount_row device fsroot failed=0
+  local -a pending=("${!CLEANUP_MOUNTS[@]}")
   if [[ $CLEANUP_TEMP ]]; then
-    if cleanup_mount "$CLEANUP_TEMP" "$CLEANUP_TEMP_NUMBER" btrfs /; then
-      rmdir -- "$CLEANUP_TEMP" 2>/dev/null || printf 'Could not remove temporary directory %s\n' "$CLEANUP_TEMP" >&2
-    else
+    if ! cleanup_mount "$CLEANUP_TEMP" "$CLEANUP_TEMP_NUMBER" "$CLEANUP_TEMP_FS" "$CLEANUP_TEMP_FSROOT"; then
       printf 'Could not unmount temporary directory %s\n' "$CLEANUP_TEMP" >&2
+      failed=1
+    elif ! rmdir -- "$CLEANUP_TEMP"; then
+      printf 'Could not remove temporary directory %s\n' "$CLEANUP_TEMP" >&2
+      failed=1
+    else
+      CLEANUP_TEMP=''
     fi
   fi
-  for ((i = ${#CLEANUP_MOUNTS[@]} - 1; i >= 0; i--)); do
+  local index
+  for ((index = ${#pending[@]} - 1; index >= 0; index--)); do
+    i=${pending[index]}
     IFS=' ' read -r mount_row device <<< "${CLEANUP_MOUNTS[i]}"
     path=$(mount_path "$CLEANUP_ROOT" "$mount_row")
     part=${M_PART[mount_row]}
     fsroot=/
     [[ ! ${M_SUBVOL[mount_row]} ]] || fsroot="/${M_SUBVOL[mount_row]}"
-    cleanup_mount "$path" "$device" "${P_FS[part]}" "$fsroot" ||
+    if cleanup_mount "$path" "$device" "${P_FS[part]}" "$fsroot"; then
+      unset 'CLEANUP_MOUNTS[i]'
+    else
       printf 'Could not roll back mount at %s\n' "$path" >&2
+      failed=1
+    fi
   done
+  return "$failed"
+}
+
+cleanup_disk_command() {
+  local status=$?
+  trap - EXIT
+  trap '' INT TERM
+  cleanup_disk_mounts || :
   exit "$status"
 }
 
@@ -1061,6 +1091,19 @@ disk_main() {
       list_devices
       return
       ;;
+    reinstall)
+      trap cleanup_disk_command EXIT
+      trap 'interrupt_disk_command 130 INT' INT
+      trap 'interrupt_disk_command 143 TERM' TERM
+      reinstall_plan "$@"
+      if (( ${#S_NAME[@]} )); then snapper_preflight; fi
+      if (( ! REINSTALL_PREVIEW )); then
+        reinstall_confirm
+        reinstall_apply
+      fi
+      trap - EXIT INT TERM
+      return
+      ;;
     plan|provision|mount|fstab|unmount|setup) ;;
     *) usage >&2; die "unknown command $command" ;;
   esac
@@ -1072,7 +1115,7 @@ disk_main() {
   local CONFIRMED_IDENTITY CONFIRMED_PARTITIONS DISK_LOCK PROVISION_STEP='' PROVISION_DONE=''
   local MOUNT_PRESENT MOUNT_DEVICE MOUNT_FSROOT MOUNT_TYPE MOUNT_SOURCE MOUNT_OPTIONS
   local MOUNT_STEP='' MOUNT_DONE=''
-  local INSTALL_ROOT='' setup_plan=0 write_fstab=0 chosen='' mapping disk name i
+  local INSTALL_ROOT='' setup_plan=0 write_fstab=0 setup_reinstall_state='' chosen='' mapping disk name i
   local LC_ALL=C.UTF-8
   export LC_ALL
   umask 022
@@ -1107,6 +1150,13 @@ disk_main() {
         [[ $command == setup && $setup_plan == 0 ]] || die '--plan is only allowed once with setup'
         setup_plan=1
         shift
+        ;;
+      --reinstall-state)
+        [[ $command == setup && ! $setup_reinstall_state ]] || die '--reinstall-state is only allowed once with setup'
+        (($# >= 2)) || die '--reinstall-state requires a directory'
+        valid_absolute_path "$2" || die '--reinstall-state requires a canonical absolute path other than /'
+        setup_reinstall_state=$2
+        shift 2
         ;;
       --write-fstab)
         [[ $command == setup && $write_fstab == 0 ]] || die '--write-fstab is only allowed once with setup'
@@ -1180,7 +1230,7 @@ disk_main() {
         setup)
           check_install_root "$INSTALL_ROOT" 1
           ensure_existing_mounts "$INSTALL_ROOT" 1
-          setup_snapper "$INSTALL_ROOT" "$setup_plan" "$write_fstab"
+          setup_snapper "$INSTALL_ROOT" "$setup_plan" "$write_fstab" "$setup_reinstall_state"
           ;;
       esac
       ;;
