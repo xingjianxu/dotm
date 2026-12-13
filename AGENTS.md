@@ -41,7 +41,7 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 | 环境 | 准备与检查 |
 | --- | --- |
 | 文档与建卡 | Git、GitHub CLI、已获授权的 GitHub 账号。用 `git remote -v` 和 `gh repo view xingjianxu/dotm` 核对目标。仅处理文档和建卡时，这些工具已足够。 |
-| Rust 开发与发起端测试 | 在开发账号安装 Rust/Cargo、rustfmt、Clippy、C 工具链和 OpenSSH。求值测试需要 Ruby 3.2+ 与 ERB。分别用 `rustc -V`、`cargo -V`、`cargo fmt --version`、`cargo clippy -V` 和 `ruby --disable-gems -rerb -e 'puts RUBY_VERSION'` 检查。 |
+| Rust 开发与发起端测试 | 在开发账号安装 Rust/Cargo、rustfmt、Clippy、C 工具链和 OpenSSH。求值测试使用 Ruby 3.4.x 与 ERB。分别用 `rustc -V`、`cargo -V`、`cargo fmt --version`、`cargo clippy -V` 和 `ruby --disable-gems -rerb -e 'puts RUBY_VERSION'` 检查。 |
 | KVM 宿主机 | 运行双机用例时准备 KVM、支持 Unix socket SSH 转发和 stream 网卡的 QEMU（含 `qemu-img`）、Python 3.11+、OpenSSH、socat、curl、GnuPG 与 xorriso。用 `scripts/kvm/lab.sh check` 检查当前账号的 KVM、QEMU 和数据目录。宿主机负责编排，dotm 的系统写入用例在客体内运行。 |
 | Arch VM-A，发起端兼目标端 | 在锁定日期的 Arch 仓库快照内用 pacman 安装 Ruby/ERB、Git、OpenSSH、sudo、base-devel 及用例依赖；用非 root 构建账号安装 paru，安装本轮 dotm 的 Arch 包。验证 Ruby/ERB、SSH 和 `paru --version`。 |
 | Arch VM-B，纯目标端 | 用相同基线安装 dotm 及目标运行依赖、OpenSSH 服务端、sudo。按用例准备带或缺少 paru 的覆盖盘。验收前后核对无 Ruby、无测试配置仓库、无宿主工作树挂载。 |
@@ -50,6 +50,7 @@ NixOS 开发机上可用 `nix profile add` 给当前账号补齐缺少的工具�
 
 ## 构建和验收
 
+- **所有任务的 Ruby 测试只使用 3.4.x。** 本机、CI 和 Arch VM-A 均遵守此规则，不追加其他 Ruby 版本的测试。产品运行时的最低版本要求按[配置包规范](docs/spec/bundle.md)维护。
 - 每次变更公开命令、子命令、选项、参数或取值规则时，在同一个 PR 中同步更新 [Fish 补全](completions/dotm.fish)和受影响的验收用例。运行 `fish -n completions/dotm.fish` 和 [Fish 补全验收脚本](tests/e2e/fish-completion.sh)中的相应 `complete -C` 检查。
 - 从开发工作树读取源码。Cargo 编译输出设置为 `CARGO_TARGET_DIR=/data/dotm/build/target`，Cargo 下载缓存放在 `/data/dotm/cache/`。Cargo 包落地后，从包根目录运行 `cargo fmt --check`、`cargo clippy --all-targets` 和 `cargo test`，再执行卡内的实际入口。
 - 镜像与角色基线放在 `/data/dotm/images/`，测试包和二进制放在 `/data/dotm/build/`，每次运行的覆盖盘、日志与报告放在 `/data/dotm/runs/<run-id>/`。脚本与测试夹具随源码维护。实际交付的实验室入口由路线图中的 KVM 环境卡跟踪。[KVM 环境与产物约定](docs/testing/kvm.md)
