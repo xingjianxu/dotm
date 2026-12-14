@@ -86,6 +86,8 @@ use_module "network/dae", node_secrets: "dae.office-node"
 
 启用 WAN 或 LAN 绑定需要 Linux 5.17 或更新内核及 dae 所需的 eBPF、BTF 等内核选项。部署前核对现有 dae 单元、接口、默认路由、策略路由、流量控制和防火墙。dotm 只声明配置与服务。作为网关使用时，管理员须配置下游路由、转发和防火墙。即使 `auto_config_kernel_parameter: false`，dae 启动仍会为透明代理设置自己的运行时网络参数，包括主机的 IPv4 反向路径和 ARP 过滤设置及 `dae0` 虚拟接口参数。[内核要求](https://github.com/daeuniverse/dae/blob/v2.1.3/docs/en/README.md#linux-kernel-requirements) · [网关内核参数](https://github.com/daeuniverse/dae/blob/v2.1.3/docs/en/user-guide/kernel-parameters.md)
 
+部署前检查 `dae0` 接口和 `daens` 网络命名空间是否与现有资源冲突，保留独立管理通道，并为使用其他命名空间的服务准备恢复方案。dae 2.1.3 恢复被内核锁定的旧 `daens` 挂载时，可能用 tmpfs 覆盖 `/run/netns`，导致同目录的其他条目在停止 dae 后仍不可见。[dae 命名空间恢复实现](https://github.com/daeuniverse/dae/blob/v2.1.3/control/netns_utils.go#L710-L770)
+
 首次覆盖未受管的 `/etc/dae/config.dae` 内容时，dotm 用工作区 age 公钥加密原件，在同目录创建 `.bak` 后缀备份，并报告实际路径。检查旧配置引用的文件和原有服务 drop-in，以便恢复原启动方式。
 
 1. **撤回单项**。从域名、接口、节点或订阅列表移除对应项；传 `nil` 可以清空其中一组。至少保留一侧接口绑定以及一个节点或订阅。先预览再应用，服务重启时经 dae 的连接可能中断。先解除所有引用，再删除不用的 age 条目。
