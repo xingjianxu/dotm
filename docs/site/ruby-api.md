@@ -558,13 +558,29 @@ end
 
 - `systemd.service(name, scope: ..., enabled: ...) { ... }`：定义完整 `.service`，必须声明 `exec_start`。支持一等字段：
   - `[Unit]`：`description`（自动转义 `%` → `%%`）、`after`、`wants`、`requires`（单 unit 名或数组）
-  - `[Service]`：`type`（`simple`/`exec`/`forking`/`oneshot`/`dbus`/`notify`/`notify-reload`/`idle`）、`working_directory`、`user` / `group`（仅限 `:system`）、`exec_start`（绝对路径与参数数组，按字面值转义）、`restart`、`restart_sec`
+  - `[Service]`：`type`（`simple`/`exec`/`forking`/`oneshot`/`dbus`/`notify`/`notify-reload`/`idle`）、`working_directory`、`user` / `group` / `dynamic_user` / `sysuser`（仅限 `:system`）、`exec_start`（绝对路径与参数数组，按字面值转义）、`restart`、`restart_sec`
   - 专用环境：`env("KEY" => "VAL", ...)`（等价于同作用域的 `systemd.env`，不可在 drop-in 中使用）
   - `[Install]`：`wanted_by`（单个 `.target` 或数组）
   - 受控逃生舱：`unit({...})`、`service({...})`、`install({...})`（保留 `%` specifier 原样）
 - `systemd.timer(name, scope: ..., enabled: ...) { ... }`：定义完整 `.timer`，必须至少声明一个触发条件（`on_calendar`、`on_boot_sec`、`on_startup_sec`、`on_active_sec`、`on_unit_active_sec`、`on_unit_inactive_sec` 或 `timer` 逃生舱中的 `OnClockChange`/`OnTimezoneChange`），支持 `accuracy_sec`、`randomized_delay_sec`、`persistent`、`wake_system`、`target_unit`（写入 `[Timer] Unit=`）、`after`/`wants`/`requires`、`wanted_by` 及 `unit`/`timer`/`install` 逃生舱。
 - `systemd.dropin(name, fragment, scope: ...) { ... }`：支持 `service`、`timer`、`socket`、`path`、`target`、`slice`、`mount`、`automount`、`swap` 九种单元类型，在 `<unit>.d/` 下写入具名 `.conf`。设置 `exec_start` 或定时器触发器时会自动先输出 `Key=` 清除原值；支持匹配后缀的逃生舱（`socket`/`path`/`slice`/`mount`/`automount`/`swap`）。
 - 可选 `enabled: true / false`（支持 `default(...)` / `force(...)`）等价于同时声明同作用域的 `systemd.enable` / `systemd.disable`。
+
+### 系统服务的运行身份 {#service-users}
+
+`dynamic_user true` 让 systemd 在服务运行期间管理临时用户和组。可同时用 `user` 指定名称。systemd 会复用同名静态身份。`dynamic_user false` 写入 `DynamicUser=no`，可覆盖其他片段中的动态用户设置。
+
+`sysuser "worker"` 为服务指定静态运行账号和同名主组。`plan` 显示创建计划，`apply` 在处理依赖该账号的文件和服务之前执行创建。名称支持 1 到 31 个 ASCII 字母、数字、下划线或连字符，须以字母或下划线开头，且不能是 `root` 或 `nobody`。同一个块中只写 `sysuser`，它已经设置 `User=`、`Group=` 和 `DynamicUser=no`。普通 `user` 和 `group` 指定已有身份。
+
+两个字段均适用于系统级 `.service` drop-in。例如为已有的 `worker.service` 指定专用静态账号：
+
+```ruby
+systemd.dropin "worker.service", "50-user.conf", scope: :system do
+  sysuser "worker"
+end
+```
+
+多个服务可以声明同名 `sysuser`，由 dotm 统一管理一份 `/etc/sysusers.d/dotm-<名称>.conf`。已有同名身份必须满足本地系统账号和组的条件，同名 `account` 声明会报错。最后一条声明撤回后，片段进入删除候选，已创建的账号和组继续保留。[配置示例](./examples.md#systemd-service-users) · [服务运行身份规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system-resources.md#service-users)
 
 ### `systemd.enable`、`systemd.disable` 与 `systemd.env`
 

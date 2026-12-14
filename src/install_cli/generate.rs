@@ -487,6 +487,7 @@ fn check_resource_conflicts(
         };
         let path = match declaration.kind.as_str() {
             "file" | "symlink" | "directory" if name.starts_with('/') => name.into(),
+            "systemd_sysuser" => format!("/etc/sysusers.d/dotm-{name}.conf"),
             "systemd_unit_file" | "systemd_service"
                 if declaration.attributes.get("scope").and_then(Value::as_str)
                     == Some("system") =>

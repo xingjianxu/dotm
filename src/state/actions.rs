@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, Result, Transaction, params};
 
 use crate::target::actions::identity::{self, Identity};
-use crate::target::actions::{Action, ActionStatus, PendingAction};
+use crate::target::actions::{Action, ActionStatus, EarlyWatch, PendingAction};
 
 use super::{ApplyStore, ReadBindingError, table_exists};
 
@@ -87,6 +87,37 @@ pub(super) fn read(connection: &Connection) -> Result<Vec<PendingAction>> {
         .collect()
 }
 
+const INSERT_WATCH: &str =
+    "INSERT OR IGNORE INTO action_watches (run_id, source, account, name, path)
+                           VALUES (?1, ?2, ?3, ?4, ?5)";
+
+fn record_watches(
+    tx: &Transaction<'_>,
+    run: i64,
+    actions: &[Action],
+    only_paths: Option<&BTreeSet<PathBuf>>,
+) -> Result<()> {
+    let mut insert = tx.prepare_cached(INSERT_WATCH)?;
+    for action in actions {
+        for source in &action.sources {
+            for path in action
+                .watch
+                .iter()
+                .filter(|path| only_paths.is_none_or(|paths| paths.contains(*path)))
+            {
+                insert.execute(params![
+                    run,
+                    source.path,
+                    action.account_key(),
+                    action.key(),
+                    path.to_str()
+                ])?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ApplyStore<'_> {
     pub(crate) fn register_actions(
         &mut self,
@@ -112,15 +143,29 @@ impl ApplyStore<'_> {
                     )?;
                 }
             }
-            let mut insert = tx.prepare_cached(
-                "INSERT OR IGNORE INTO action_watches (run_id, source, account, name, path)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-            for action in actions {
-                for source in &action.sources {
-                    for path in &action.watch {
-                        insert.execute(params![run, source.path, action.account_key(), action.key(), path.to_str()])?;
-                    }
+            record_watches(tx, run, actions, None)
+        })
+    }
+
+    pub(crate) fn register_sysuser_watches(
+        &mut self,
+        run: i64,
+        actions: &[Action],
+        deferred: &[EarlyWatch],
+        paths: &BTreeSet<PathBuf>,
+    ) -> std::result::Result<(), ReadBindingError> {
+        self.transaction(|tx| {
+            record_watches(tx, run, actions, Some(paths))?;
+            let mut insert = tx.prepare_cached(INSERT_WATCH)?;
+            for watch in deferred {
+                for source in &watch.sources {
+                    insert.execute(params![
+                        run,
+                        source.path,
+                        watch.account,
+                        watch.action,
+                        watch.path.to_str()
+                    ])?;
                 }
             }
             Ok(())
@@ -164,6 +209,7 @@ impl ApplyStore<'_> {
     pub(crate) fn recover_action_writes(
         &mut self,
         actions: &[Action],
+        early_paths: Option<&BTreeSet<PathBuf>>,
     ) -> std::result::Result<(), ReadBindingError> {
         let intents = || -> Result<Vec<(i64, String, String)>> {
             let mut statement = self
@@ -184,8 +230,12 @@ impl ApplyStore<'_> {
         for (run, path, recorded) in
             intents().map_err(|error| self.paths.read_sqlite_error(error))?
         {
-            // Removed declarations and watches do not need publication evidence.
-            let published = watched.contains(Path::new(&path))
+            if early_paths.is_some_and(|paths| !paths.contains(Path::new(&path))) {
+                continue;
+            }
+            // During early recovery preserve publication evidence until account
+            // creation lets the ordinary registration validate all watches.
+            let published = (early_paths.is_some() || watched.contains(Path::new(&path)))
                 && identity::published(Path::new(&path), &recorded).map_err(|source| {
                     ReadBindingError::Io {
                         path: PathBuf::from(&path),

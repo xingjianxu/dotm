@@ -651,6 +651,9 @@ fn write_text(
         if preview {
             let status = if create { "create" } else { "reuse" };
             writeln!(stdout, "Account {name}: {status}")?;
+            if let Some(group_create) = account["sysuser"]["group_create"].as_bool() {
+                super::write_sysuser_group(stdout, name, group_create)?;
+            }
         }
         for row in account["attributes"].as_array().into_iter().flatten() {
             let Some(attribute) = row["attribute"].as_str() else {

@@ -244,6 +244,31 @@ end
 > [!TIP]
 > 演示结束后想彻底停掉 `dotm-demo.timer`，记得先改用 `systemd.disable "dotm-demo.timer", scope: :system`（或将 `enabled:` 改为 `false`）运行一次 `dotm apply`，然后再从主机配置中移除 `use_feature "systemd-demo"` 并在下一次 `apply` 时确认删除两个 unit 文件。
 
+### 为系统级服务指定运行账号 {#systemd-service-users}
+
+下面的两个服务使用不同的身份。将程序和参数替换成目标机上的实际入口。
+
+```ruby
+systemd.service "cache-worker.service", scope: :system, enabled: true do
+  dynamic_user true
+  exec_start ["/usr/local/bin/cache-worker"]
+  wanted_by "multi-user.target"
+end
+
+for_system do
+  file "/etc/report-worker.conf", content: "format=json\n", mode: 0o600,
+    owner: "report-worker", group: "report-worker"
+end
+
+systemd.service "report-worker.service", scope: :system, enabled: true do
+  sysuser "report-worker"
+  exec_start ["/usr/local/bin/report-worker", "--config", "/etc/report-worker.conf"]
+  wanted_by "multi-user.target"
+end
+```
+
+先运行 `dotm plan --sudo` 确认创建计划，再运行 `dotm apply`。systemd 为 `cache-worker.service` 分配临时账号。dotm 为 `report-worker.service` 创建静态账号及同名组，再用该身份设置配置文件的属主与属组。可以用 `systemctl show cache-worker.service -p DynamicUser` 和 `stat -c '%U:%G' /etc/report-worker.conf` 核对。[Ruby DSL 参考](./ruby-api.md#service-users)
+
 ## 场景 7：两个 feature 共用 Git module {#shared-git-module}
 
 开发环境与运维环境都需要 Git。把软件包和配置模板放在 module，两个 feature 分别提供参数。

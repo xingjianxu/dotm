@@ -185,8 +185,9 @@ module Dotm
     RESTART_POLICIES = %w[no on-success on-failure on-abnormal on-watchdog on-abort always].freeze
     SERVICE_TYPES = %w[simple exec forking oneshot dbus notify notify-reload idle].freeze
     ACCOUNT_TOKEN = /\A(?:0|[1-9][0-9]*|[A-Za-z_][A-Za-z0-9_.-]*\$?)\z/
+    SYSUSER_NAME = /\A[A-Za-z_][A-Za-z0-9_-]{0,30}\z/
 
-    attr_reader :env_entries
+    attr_reader :env_entries, :sysuser_name
 
     def initialize(context, drop_in, scope: :system)
       super(context, drop_in, "Service")
@@ -226,6 +227,30 @@ module Dotm
       end
       formatted = format_account_token(value, "group")
       assign("Service", "Group", [formatted])
+    end
+
+    def dynamic_user(value)
+      unless @scope == :system
+        raise EvaluationError, "dynamic_user is only valid for scope: :system"
+      end
+      validate.bool(value, "dynamic_user")
+      assign("Service", "DynamicUser", [value ? "yes" : "no"])
+    end
+
+    def sysuser(name)
+      unless @scope == :system
+        raise EvaluationError, "sysuser is only valid for scope: :system"
+      end
+      unless String === name && name.ascii_only? && SYSUSER_NAME.match?(name) && !%w[root nobody].include?(name)
+        raise EvaluationError, "invalid sysuser name #{name.inspect}"
+      end
+
+      name = name.dup.freeze
+      assign("Service", "User", [name])
+      assign("Service", "Group", [name])
+      assign("Service", "DynamicUser", ["no"])
+      @sysuser_name = name
+      nil
     end
 
     def env(values)

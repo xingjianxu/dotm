@@ -56,6 +56,14 @@ pub struct Action {
     pub(crate) run_on_install: bool,
 }
 
+#[derive(Debug)]
+pub(crate) struct EarlyWatch {
+    pub account: String,
+    pub action: String,
+    pub path: PathBuf,
+    pub sources: Vec<Source>,
+}
+
 pub(crate) struct PendingAction {
     pub source: String,
     pub account: String,
@@ -237,6 +245,23 @@ fn resolve_action(
                 .iter()
                 .any(|entry| entry.create && entry.name == account)
             {
+                for path in &report.sysuser_files {
+                    if first.watch.iter().any(|watch| {
+                        if let Ok(relative) = Path::new(watch).strip_prefix("~") {
+                            // Check the prospective alias again once the action's home resolves.
+                            path.ends_with(relative)
+                        } else {
+                            resolve::absolute_path(watch, None).as_ref() == Some(path)
+                        }
+                    }) {
+                        report.deferred_sysuser_watches.push(EarlyWatch {
+                            account: account.clone(),
+                            action: name.clone(),
+                            path: path.clone(),
+                            sources: sources.clone(),
+                        });
+                    }
+                }
                 report.deferred_resources.push(super::DeferredResource {
                     account,
                     path: PathBuf::from(&name),

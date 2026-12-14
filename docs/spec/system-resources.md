@@ -140,6 +140,8 @@ end
 | `systemd.service` / `.service` drop-in | `type` | `[Service] Type=` | `simple`、`exec`、`forking`、`oneshot`、`dbus`、`notify`、`notify-reload` 或 `idle` |
 | `systemd.service` / `.service` drop-in | `working_directory` | `[Service] WorkingDirectory=` | 绝对路径（可选 `-/` 前缀，按字面值转义 `%` → `%%`） |
 | `systemd.service` / `.service` drop-in | `user` / `group` | `[Service] User=` / `Group=` | 合法账号/组名或数字 ID（仅限 `scope: :system`） |
+| `systemd.service` / `.service` drop-in | `dynamic_user` | `[Service] DynamicUser=` | 布尔值，渲染为 `yes` 或 `no`（仅限 `scope: :system`） |
+| `systemd.service` / `.service` drop-in | `sysuser` | `[Service] User=`、`Group=`、`DynamicUser=no` | 需创建或复用的系统账号名（仅限 `scope: :system`） |
 | `systemd.service` / `.service` drop-in | `exec_start` | `[Service] ExecStart=` | 单条命令的字符串数组，首项为可执行文件的绝对路径（按字面值转义） |
 | `systemd.service` / `.service` drop-in | `restart` | `[Service] Restart=` | `no`、`on-success`、`on-failure`、`on-abnormal`、`on-watchdog`、`on-abort` 或 `always` |
 | `systemd.service` / `.service` drop-in | `restart_sec` | `[Service] RestartSec=` | 非负数值字符串，可带 `us`、`ms`、`s`、`m`、`min`、`h`、`d` 或 `w` 单位；省略单位时按秒处理 |
@@ -156,6 +158,20 @@ end
 命令参数通过 `exec_start` 按字面值传递，包括空参数、空格、美元符号和百分号。受控逃生舱校验指令名（`[A-Za-z][A-Za-z0-9-]*`）、禁止控制字符与末尾反斜杠续行、布尔值序列化为 `yes`/`no`；在 drop-in 中允许空字符串 `""` 显式清空列表指令。drop-in 中的 `exec_start` 与定时器触发器专用方法（`on_calendar`、`on_*_sec`）自动先输出 `Key=` 清除已有值，再写入新值。省略字段时由 systemd 继承主文件及其他片段。不同文件名的片段按 systemd 顺序读取。
 
 系统 unit 写入 `/etc/systemd/system/`，用户 unit 使用在线管理器的配置目录，离线时沿用缺省目录 `~/.config/systemd/user/`。片段写入 `<unit>.d/<片段名>.conf`。发起端渲染文件内容，目标端按最终路径把整份内容作为普通文件合并。`.service` 的 `60-dotm-environment.conf` 保留给 `systemd.env`，使用此名称的 DSL 片段在预检阶段报错。文件和片段的撤回复用受管文件的删除确认。配置变化由对应管理器合并重载，已运行的进程可通过显式动作重启。`.service` 与 `.service` drop-in 继续要求清单 v2 的 `systemd_service` 能力；`systemd.timer`、`systemd.mount`、`systemd.automount` 及非 `.service` drop-in 要求 `systemd_unit_file` 能力。
+
+<a id="service-users"></a>
+
+### 服务运行身份
+
+`dynamic_user true` 让 systemd 在服务启动时分配临时用户与组，服务停止后释放。可以配合 `user` 指定名称。systemd 在指定名称已有静态身份时复用该身份。`dynamic_user false` 写入 `DynamicUser=no`，可在 drop-in 中覆盖上游设置。动态用户使用现有 `systemd_service` 包能力。[systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+
+`sysuser "worker"` 声明显式创建或复用静态系统账号及同名主组。名称由 1 到 31 个 ASCII 字母、数字、下划线或连字符组成，以字母或下划线开头，且排除 `root`、`nobody`。同一个服务块内，`sysuser` 与 `user`、`group`、`dynamic_user` 互斥，`service({...})` 中对应的原始指令也参与重复校验。主机上多个服务可共用同一个 `sysuser`。同名 `account` 声明构成冲突。对同一账号，`login_shell` 的配置或撤回若会指定 `/usr/bin/nologin` 及其等价路径之外的 shell，也构成冲突。`login_shell(nil)` 可以解除管理。
+
+每个 `sysuser` 对应 `/etc/sysusers.d/dotm-<名称>.conf`，归属为 `root:root`，权限为 `0644`。该路径由 `sysuser` 专用，同轮其他资源声明写入此路径会报冲突。片段内容为 `u! <名称> - - / /usr/bin/nologin`，新建账号锁定登录，自动分配 UID 和 GID，家目录字段为 `/`。目标端核对同名账号和组在 NSS 中对应唯一的本地条目，UID 和 GID 均在 `1..999`，shell 为 `/usr/bin/nologin`（接受其等价路径），主组为同名组。账号缺失但同名组已存在时，首次声明报告冲突。若 dotm 已登记对应片段且片段内容匹配，重试时可复用符合条件的同名本地系统组，前提是组无显式成员，也没有其他账号以其为主组。其他同名身份报告冲突。[sysusers.d](https://man.archlinux.org/man/sysusers.d.5.en)
+
+`plan` 在文件变更中列出片段，在账号明细中报告用户和组的创建计划。JSON 账号条目的 `create` 和 `sysuser.group_create` 分别表示待创建用户和待创建同名组。`apply` 在主机锁内安装软件包后，复核身份、写入受管片段，仅用受管规则调用 `systemd-sysusers` 创建缺少的身份。目标端回读用户和组并重新解析依赖资源，再处理依赖这些身份的文件和服务。创建失败时保留已写入的片段。重试按实机状态继续，账号仍缺失且通过上述身份核对时，即使片段内容相同也会执行创建。离线安装时在目标根内完成创建，已启用的服务由首次启动加载。
+
+最后一条 `sysuser` 声明撤回时，片段进入普通文件的删除确认流程。账号、主组及数据保留。[删除候选与交互](target.md#withdrawal) · [配置包能力](bundle.md#bundle)
 
 ### 挂载单元与 tmpfiles 声明
 

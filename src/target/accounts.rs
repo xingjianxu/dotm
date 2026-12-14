@@ -48,6 +48,8 @@ pub struct AccountPlan {
     pub create: bool,
     pub user: Option<TargetUser>,
     pub linger: Option<LingerPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sysuser: Option<super::sysusers::SysuserPlan>,
     pub sources: Vec<Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub creation_result: Option<AccountResult>,
@@ -93,6 +95,7 @@ impl std::fmt::Debug for AccountPlan {
             .field("create", &self.create)
             .field("user", &self.user)
             .field("linger", &self.linger)
+            .field("sysuser", &self.sysuser)
             .field("sources", &self.sources)
             .field("creation", &self.creation)
             .field("attributes", &self.attributes)
@@ -103,6 +106,39 @@ impl std::fmt::Debug for AccountPlan {
 }
 
 impl AccountPlan {
+    pub(super) fn for_sysuser(
+        name: &str,
+        sources: Vec<Source>,
+        identity: super::sysusers::Identity,
+        recover_group: bool,
+    ) -> Self {
+        let mut account = Self {
+            name: name.to_owned(),
+            sources,
+            desired_nologin: true,
+            ..Self::default()
+        };
+        account.set_sysuser_identity(identity, recover_group);
+        account
+    }
+
+    pub(crate) fn set_sysuser_identity(
+        &mut self,
+        identity: super::sysusers::Identity,
+        recover_group: bool,
+    ) {
+        self.create = identity.user.is_none();
+        self.user = identity.user;
+        self.creation = self.create.then_some(AccountCreationPlan {
+            system: true,
+            create_home: false,
+        });
+        self.sysuser = Some(super::sysusers::SysuserPlan {
+            group_create: !identity.group_exists,
+            recover_group,
+        });
+    }
+
     pub fn needs_update(&self) -> bool {
         self.needs_usermod() || self.needs_password_update()
     }
@@ -949,10 +985,17 @@ pub(crate) fn validate_groups(plan: &mut Plan) {
             return;
         }
     };
+    let pending_sysuser_groups: BTreeSet<_> = plan
+        .accounts
+        .iter()
+        .filter(|account| account.user.is_none() && account.sysuser.is_some())
+        .map(|account| account.name.clone())
+        .collect();
     for account in &mut plan.accounts {
         account.compare_groups(&db, &mut BTreeMap::new());
         if let Some(primary) = &account.desired_primary_group
             && primary.gid.is_none()
+            && !matches!(&primary.requested, PrimaryGroup::Name(name) if pending_sysuser_groups.contains(name))
         {
             let group = json!(primary.requested);
             plan.errors.push(account.issue(
@@ -964,7 +1007,7 @@ pub(crate) fn validate_groups(plan: &mut Plan) {
             let missing: Vec<_> = groups
                 .add
                 .iter()
-                .filter(|name| db.gid(name).is_none())
+                .filter(|name| db.gid(name).is_none() && !pending_sysuser_groups.contains(*name))
                 .collect();
             if !missing.is_empty() {
                 plan.errors.push(account.issue(
@@ -984,9 +1027,15 @@ pub(super) fn check_login_shell_conflicts(plan: &mut Plan) {
     {
         if let Some(shell) = plan.login_shells.iter().find(|shell| {
             shell.name == account.name
-                && shell.after.is_some()
                 && shell.operation != LoginShellOperation::Release
-                && !shell.sources.is_empty()
+                && if account.sysuser.is_some() {
+                    shell
+                        .after
+                        .as_deref()
+                        .is_some_and(|path| !super::sysusers::is_nologin(path))
+                } else {
+                    shell.after.is_some() && !shell.sources.is_empty()
+                }
         }) {
             let mut issue =
                 account.issue("nologin", "nologin conflicts with a declared login_shell");

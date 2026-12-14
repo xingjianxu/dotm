@@ -29,6 +29,7 @@ pub(crate) mod pam;
 mod resolve;
 pub(crate) mod sensitive;
 pub mod systemd;
+pub(crate) mod sysusers;
 pub mod withdrawal;
 
 pub use accounts::{
@@ -236,6 +237,8 @@ pub struct Plan {
     pub(crate) installed_package_groups: Option<crate::state::PackageGroups>,
     pub packages: PackagePlan,
     pub accounts: Vec<AccountPlan>,
+    pub(crate) sysuser_files: BTreeSet<PathBuf>,
+    pub(crate) deferred_sysuser_watches: Vec<actions::EarlyWatch>,
     pub login_shells: Vec<LoginShellPlan>,
     pub(crate) login_shell_recovery: BTreeMap<String, login_shells::Recovery>,
     pub actions: Vec<actions::Action>,
@@ -386,9 +389,11 @@ fn plan_resources(
         ..Plan::default()
     };
     accounts::plan(bundle, key, &mut report);
+    sysusers::plan(bundle, managed, &mut report);
     login_shells::plan(bundle, login_shell_state, &mut report);
     accounts::check_login_shell_conflicts(&mut report);
     let mut desired = resolve::resources(bundle, key, &mut report);
+    sysusers::resources(&mut desired, &mut report);
     let layers = environment::resources(bundle, &mut desired, withdrawals, &mut report);
     let units = systemd::collect_units(bundle, &mut report);
     systemd::environment_resources(&layers, &units, &mut desired, &mut report);
@@ -492,7 +497,17 @@ fn plan_resources(
                         .ancestors()
                         .find_map(|path| deferred_paths.get(path).map(|account| (path, account)));
                     if let Some((parent, account)) = dependency {
-                        if parent != path {
+                        if report.sysuser_files.contains(&path) {
+                            let mut issue = Issue::at(
+                                &path,
+                                "systemd_sysuser",
+                                format!(
+                                    "configuration path depends on pending account {account:?}"
+                                ),
+                            );
+                            issue.sources.clone_from(&resource.desired.sources["type"]);
+                            report.errors.push(issue);
+                        } else if parent != path {
                             report.deferred_resources.push(DeferredResource {
                                 account: account.clone(),
                                 path: path.clone(),
