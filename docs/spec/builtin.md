@@ -59,6 +59,7 @@
 | `ai/codex`、`ai/pi`、`dev/gh`、`dev/git`、`dev/rust`、`shell/fish` | 现有本地格式与应用检查，包括各 CLI 的本地解析。 |
 | `system/base`、`system/sudo`、`package-manager/arch` | 目标根内检查时区、locale、虚拟控制台、已安装各内核的模块、sudoers 和软件包管理器配置。 |
 | `network/caddy` | 使用目标根的原生 `caddy validate`，按服务身份、目录访问约束、XDG 路径和可安全读取的服务凭据运行。 |
+| `network/dae` | 在目标根用 Python 检查解密后的节点和订阅 URI，并运行原生 `dae validate -c`。服务在目标系统开机时加载配置。 |
 | `network/ddns-go`、`network/dnsmasq`、`network/easytier`、`network/fail2ban`、`network/smbd`、`network/sshd`、`network/xray` | 现有本地配置检查。Fail2Ban 在临时树校验，sshd 在需要时使用临时主机密钥。 |
 | `network/networkmanager` | `nmcli --offline` 解析暂存连接文件。 |
 | `network/nftables` | 在安装的独立网络命名空间执行 `nft -c`。规则由目标启动时的 `dotm-nftables.service` 加载。 |
