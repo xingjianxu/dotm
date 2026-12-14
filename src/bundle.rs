@@ -35,6 +35,7 @@ const SYMLINK_VALIDATE_CAPABILITY: &str = "symlink_validate";
 const SYMLINK_OWNERSHIP_CAPABILITY: &str = "symlink_ownership";
 const SYSTEMD_ENVIRONMENT_CAPABILITY: &str = "systemd_environment";
 const SYSTEMD_SERVICE_CAPABILITY: &str = "systemd_service";
+const SYSTEMD_SYSUSERS_CAPABILITY: &str = "systemd_sysusers";
 const SYSTEMD_TMPFILES_CAPABILITY: &str = "systemd_tmpfiles";
 const SYSTEMD_CAPABILITY: &str = "systemd_unit";
 const SYSTEMD_UNIT_FILE_CAPABILITY: &str = "systemd_unit_file";
@@ -205,6 +206,7 @@ fn required_capabilities<C: HasSecretFormat>(
             })
             .then_some(SYSTEMD_ENVIRONMENT_CAPABILITY),
         declared(SYSTEMD_SERVICE_CAPABILITY).then_some(SYSTEMD_SERVICE_CAPABILITY),
+        declared("systemd_sysuser").then_some(SYSTEMD_SYSUSERS_CAPABILITY),
         declared(SYSTEMD_TMPFILES_CAPABILITY).then_some(SYSTEMD_TMPFILES_CAPABILITY),
         declared(SYSTEMD_CAPABILITY).then_some(SYSTEMD_CAPABILITY),
         declared(SYSTEMD_UNIT_FILE_CAPABILITY).then_some(SYSTEMD_UNIT_FILE_CAPABILITY),
@@ -232,6 +234,61 @@ fn required_capabilities<C: HasSecretFormat>(
     .flatten()
     .map(str::to_owned)
     .collect()
+}
+
+pub(crate) fn valid_sysuser_name(name: &str) -> bool {
+    !matches!(name, "root" | "nobody")
+        && name.len() <= 31
+        && name.as_bytes().split_first().is_some_and(|(&first, rest)| {
+            (first.is_ascii_alphabetic() || first == b'_')
+                && rest
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
+}
+
+pub(crate) fn sysuser_name<C>(declaration: &Declaration<C>) -> Option<&str> {
+    if declaration.kind != "systemd_sysuser"
+        || !declaration.attributes.is_empty()
+        || declaration.content.is_some()
+        || declaration.target_user.is_some()
+    {
+        return None;
+    }
+    let [name] = declaration.arguments.as_slice() else {
+        return None;
+    };
+    name.as_str().filter(|name| valid_sysuser_name(name))
+}
+
+fn validate_sysusers<C>(declarations: &[Declaration<C>]) -> Result<(), BundleError> {
+    let accounts: BTreeMap<_, _> = declarations
+        .iter()
+        .filter(|declaration| declaration.kind == "ensure_user")
+        .filter_map(|declaration| {
+            let name = declaration.arguments.first()?.as_str()?;
+            Some((name, &declaration.source))
+        })
+        .collect();
+    for declaration in declarations
+        .iter()
+        .filter(|declaration| declaration.kind == "systemd_sysuser")
+    {
+        let source = &declaration.source;
+        let name = sysuser_name(declaration).ok_or_else(|| {
+            invalid(format!(
+                "invalid systemd_sysuser declaration at {}:{}",
+                source.path, source.line,
+            ))
+        })?;
+        if let Some(account) = accounts.get(name) {
+            return Err(invalid(format!(
+                "sysuser {name:?} at {}:{} conflicts with account at {}:{}",
+                source.path, source.line, account.path, account.line,
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -424,6 +481,7 @@ fn encode(
     workspace_id: &str,
 ) -> Result<EncodedBundle, BundleError> {
     Declarations::read(&evaluation.declarations).map_err(invalid)?;
+    validate_sysusers(&evaluation.declarations)?;
     let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
     let required_capabilities =
         required_capabilities(&evaluation.declarations, authorized.recipient.is_some());
@@ -830,6 +888,7 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
         return Err(invalid("invalid workspace identity or fingerprint"));
     }
     Declarations::read(&manifest.declarations).map_err(invalid)?;
+    validate_sysusers(&manifest.declarations)?;
     let required = required_capabilities(&manifest.declarations, manifest.age_recipient.is_some());
     let valid = match manifest.format_version {
         FORMAT_VERSION => {

@@ -12,7 +12,7 @@ use crate::target::accounts::{
     AccountPlan, GroupDatabase, LingerPlan, NOLOGIN, account_issue, linger_enabled, linger_marker,
     password_change, read_local_account, read_passwd, read_shadow,
 };
-use crate::target::{Issue, Plan, TargetUser};
+use crate::target::{Issue, Plan, TargetUser, sysusers};
 
 const USERADD: &str = "/usr/bin/useradd";
 const USERMOD: &str = "/usr/bin/usermod";
@@ -25,8 +25,13 @@ pub(super) fn preflight(plan: &mut Plan) {
     for index in 0..plan.accounts.len() {
         let account = &plan.accounts[index];
         let mut blockers = Vec::new();
+        let create_program = if account.sysuser.is_some() {
+            sysusers::PROGRAM
+        } else {
+            USERADD
+        };
         for (needed, program, operation) in [
-            (account.create, USERADD, "creating the account"),
+            (account.create, create_program, "creating the account"),
             (account.needs_usermod(), USERMOD, "updating the account"),
             (
                 account.needs_password_update(),
@@ -47,7 +52,11 @@ pub(super) fn preflight(plan: &mut Plan) {
                 blockers.push((
                     account_issue(
                         &account.name,
-                        "ensure_user",
+                        if account.sysuser.is_some() {
+                            "systemd_sysuser"
+                        } else {
+                            "ensure_user"
+                        },
                         message,
                         account.sources.clone(),
                     ),
@@ -183,6 +192,33 @@ pub(super) fn create(account: &AccountPlan, lock: &ApplyLock) -> Result<TargetUs
     }
     read()?.1.ok_or_else(|| {
         error("useradd succeeded but the account is absent from /etc/passwd".to_owned())
+    })
+}
+
+pub(super) fn create_sysuser(account: &AccountPlan, lock: &ApplyLock) -> Result<TargetUser, Issue> {
+    let error = |message: String| account.issue("systemd_sysuser", message);
+    let read = |recover_group| {
+        sysusers::inspect(&account.name, recover_group)
+            .map_err(|cause| error(format!("cannot verify local service identity: {cause}")))
+    };
+    let recover_group = account
+        .sysuser
+        .as_ref()
+        .is_some_and(|sysuser| sysuser.recover_group);
+    if let Some(existing) = read(recover_group)?.user {
+        return Ok(existing);
+    }
+    let mut command = command(sysusers::PROGRAM);
+    lock.inherit_in(&mut command);
+    let output = command
+        .args(["--inline", &sysusers::line(&account.name)])
+        .output()
+        .map_err(|cause| error(format!("cannot run {}: {cause}", sysusers::PROGRAM)))?;
+    if !output.status.success() {
+        return Err(error(command_error("systemd-sysusers", &output)));
+    }
+    read(false)?.user.ok_or_else(|| {
+        error("systemd-sysusers did not create the local service account".to_owned())
     })
 }
 

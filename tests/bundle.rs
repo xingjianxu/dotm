@@ -9,6 +9,9 @@ use std::process::{Command, Output};
 use dotm::bundle::{BundleInfo, BundleSelector, Cache, read_verified};
 use tempfile::TempDir;
 
+#[path = "support/service_identity.rs"]
+mod service_identity;
+
 fn put(workspace: &Path, path: &str, content: impl AsRef<[u8]>) {
     let path = workspace.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();

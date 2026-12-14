@@ -1067,6 +1067,11 @@ fn account_attribute_completed(attribute: &str, created: bool, updated: bool) ->
     updated || (created && !matches!(attribute, "password" | "locked"))
 }
 
+fn write_sysuser_group(stdout: &mut impl Write, name: &str, create: bool) -> io::Result<()> {
+    let status = if create { "create" } else { "reuse" };
+    writeln!(stdout, "  primary group {name}: {status}")
+}
+
 fn write_account_attribute(
     stdout: &mut impl Write,
     attribute: &str,
@@ -1102,6 +1107,9 @@ fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Re
     for account in &plan.accounts {
         let status = if account.create { "create" } else { "reuse" };
         writeln!(stdout, "Account {}: {status}", account.name)?;
+        if let Some(sysuser) = &account.sysuser {
+            write_sysuser_group(stdout, &account.name, sysuser.group_create)?;
+        }
         for row in &account.attributes {
             write_account_attribute(
                 stdout,

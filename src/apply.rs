@@ -7,7 +7,7 @@ use crate::config;
 use crate::state::{ApplyLock, ApplyStore, StatePaths};
 use crate::target::accounts::AccountResult;
 use crate::target::withdrawal::{self, Candidate, Decision, Decisions, Resolution};
-use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan};
+use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan, sysusers};
 
 mod accounts;
 mod actions;
@@ -38,6 +38,13 @@ pub struct PreflightError {
 pub enum ResourceResult {
     Completed,
     Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResourceStage {
+    Sysusers,
+    Ordinary,
+    RetiredUnitValues,
 }
 
 #[derive(Debug)]
@@ -404,23 +411,60 @@ impl PreparedApply<'_> {
             return Err(record_failure(&mut store, run, None, issue));
         }
         let mut refresh = false;
+        if !self.plan.sysuser_files.is_empty() {
+            for account in &mut self.plan.accounts {
+                let Some(sysuser) = &account.sysuser else {
+                    continue;
+                };
+                let recover_group =
+                    sysuser.recover_group && sysusers::config_matches(&account.name);
+                let identity =
+                    sysusers::inspect(&account.name, recover_group).map_err(|error| {
+                        let issue = account.issue("systemd_sysuser", error);
+                        record_failure(&mut store, run, None, issue)
+                    })?;
+                refresh |= account.user != identity.user;
+                account.set_sysuser_identity(identity, recover_group);
+            }
+            if !installing {
+                store
+                    .recover_action_writes(&self.plan.actions, Some(&self.plan.sysuser_files))
+                    .and_then(|()| {
+                        store.register_sysuser_watches(
+                            run,
+                            &self.plan.actions,
+                            &self.plan.deferred_sysuser_watches,
+                            &self.plan.sysuser_files,
+                        )
+                    })
+                    .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+            }
+            self.apply_resources(&mut store, run, results, backups, ResourceStage::Sysusers)?;
+            for account in &mut self.plan.accounts {
+                if account.sysuser.is_some() && account.create {
+                    let result = accounts::create_sysuser(account, store.apply_lock());
+                    create_account(&mut store, run, account, result)?;
+                    refresh = true;
+                }
+            }
+            target::accounts::validate_groups(&mut self.plan);
+            if let Some(issue) = self
+                .plan
+                .errors
+                .pop()
+                .or_else(|| self.plan.incomplete_reasons.pop())
+            {
+                return Err(record_failure(&mut store, run, None, issue));
+            }
+        }
         for account in self
             .plan
             .accounts
             .iter_mut()
-            .filter(|account| account.create)
+            .filter(|account| account.create && account.sysuser.is_none())
         {
             let result = accounts::create(account, store.apply_lock());
-            account.creation_result = Some(if result.is_ok() {
-                AccountResult::Completed
-            } else {
-                AccountResult::Failed
-            });
-            let recorded =
-                store.record_account(run, &account.name, "create", result.as_ref().err());
-            account.user =
-                Some(result.map_err(|issue| record_failure(&mut store, run, None, issue))?);
-            recorded.map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+            create_account(&mut store, run, account, result)?;
             refresh = true;
         }
         for account in self.plan.accounts.iter_mut().filter(|account| {
@@ -496,6 +540,17 @@ impl PreparedApply<'_> {
                     }
                 }
             }
+            let mut early_resources: BTreeMap<_, _> = std::mem::take(&mut self.plan.resources)
+                .into_iter()
+                .filter(|resource| self.plan.sysuser_files.contains(&resource.desired.path))
+                .map(|resource| (resource.desired.path.clone(), resource))
+                .collect();
+            // Keep the applied changes and backup paths in the final report.
+            for resource in &mut refreshed.resources {
+                if let Some(original) = early_resources.remove(&resource.desired.path) {
+                    *resource = original;
+                }
+            }
             refreshed.accounts = std::mem::take(&mut self.plan.accounts);
             refreshed.packages = std::mem::take(&mut self.plan.packages);
             self.plan = refreshed;
@@ -527,11 +582,11 @@ impl PreparedApply<'_> {
         }
         if !installing {
             store
-                .recover_action_writes(&self.plan.actions)
+                .recover_action_writes(&self.plan.actions, None)
                 .and_then(|()| store.register_actions(run, &self.plan.actions))
                 .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
         }
-        self.apply_resources(&mut store, run, results, backups, false)?;
+        self.apply_resources(&mut store, run, results, backups, ResourceStage::Ordinary)?;
         for path in &self.plan.pam_retired {
             store
                 .finish_pam_retirement(path)
@@ -593,7 +648,13 @@ impl PreparedApply<'_> {
             actions::run(&mut self.plan.actions, &mut store, run, true, None)
                 .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         }
-        self.apply_resources(&mut store, run, results, backups, true)?;
+        self.apply_resources(
+            &mut store,
+            run,
+            results,
+            backups,
+            ResourceStage::RetiredUnitValues,
+        )?;
         if !installing {
             for unit in &mut self.plan.systemd_units {
                 unit.change_running().map_err(|error| {
@@ -632,7 +693,7 @@ impl PreparedApply<'_> {
         run: i64,
         results: &mut BTreeMap<PathBuf, ResourceResult>,
         backups: &mut BTreeMap<PathBuf, PathBuf>,
-        retiring_unit_values: bool,
+        stage: ResourceStage,
     ) -> Result<(), Issue> {
         let declared = self
             .plan
@@ -648,7 +709,14 @@ impl PreparedApply<'_> {
                 .is_some_and(|(artifact, _)| {
                     *artifact == target::environment::withdrawal::Artifact::UnitValues
                 });
-            if after_reload != retiring_unit_values {
+            let resource_stage = if self.plan.sysuser_files.contains(&resource.desired.path) {
+                ResourceStage::Sysusers
+            } else if after_reload {
+                ResourceStage::RetiredUnitValues
+            } else {
+                ResourceStage::Ordinary
+            };
+            if resource_stage != stage {
                 continue;
             }
             // All early exits below fail this resource, including journal errors.
@@ -725,6 +793,13 @@ impl PreparedApply<'_> {
                         actions::check_privilege(action)?;
                         action_write = true;
                     }
+                    action_write |= !self.plan.installing
+                        && stage == ResourceStage::Sysusers
+                        && self
+                            .plan
+                            .deferred_sysuser_watches
+                            .iter()
+                            .any(|watch| watch.path == *path);
                     if action_write {
                         let identity = target::actions::identity::Identity::from_file(staged)?;
                         store
@@ -767,6 +842,22 @@ impl PreparedApply<'_> {
         }
         Ok(())
     }
+}
+
+fn create_account(
+    store: &mut ApplyStore<'_>,
+    run: i64,
+    account: &mut target::AccountPlan,
+    result: Result<target::TargetUser, Issue>,
+) -> Result<(), Issue> {
+    account.creation_result = Some(if result.is_ok() {
+        AccountResult::Completed
+    } else {
+        AccountResult::Failed
+    });
+    let recorded = store.record_account(run, &account.name, "create", result.as_ref().err());
+    account.user = Some(result.map_err(|issue| record_failure(store, run, None, issue))?);
+    recorded.map_err(|error| record_failure(store, run, None, Issue::message(error.to_string())))
 }
 
 fn check_unit_permissions(plan: &mut Plan) {

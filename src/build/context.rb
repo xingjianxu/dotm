@@ -965,8 +965,13 @@ module Dotm
       body = file_content(definition.render, {kind: "literal"}, "normal")
       kind = suffix == "service" ? "systemd_service" : "systemd_unit_file"
       declare(kind, [name, fragment].compact, {scope: resolved_scope.to_s}, body, target_account)
-      if suffix == "service" && !fragment && !definition.env_entries.empty?
-        declare_systemd_env(name, definition.env_entries, scope: resolved_scope)
+      if suffix == "service"
+        if definition.sysuser_name
+          declare("systemd_sysuser", [definition.sysuser_name], {}, nil, nil)
+        end
+        if !fragment && !definition.env_entries.empty?
+          declare_systemd_env(name, definition.env_entries, scope: resolved_scope)
+        end
       end
     end
 

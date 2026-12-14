@@ -55,6 +55,8 @@
 
 含 `login_shell` 声明的包使用格式版本 2 并要求同名能力。显式解除管理的 `login_shell(nil)` 同样需要此能力。配置包声明账号、目标路径和可选撤回路径；当前路径与既有切换记录在目标端解析。[登录 shell](system-resources.md#accounts)
 
+服务块内的 `sysuser` 生成 `systemd_sysuser` 声明，唯一位置参数为账号名，属性为空，且省略内容与目标用户。目标端按账号名合并重复声明并生成 sysusers.d 片段。此声明要求清单版本 2 及 `systemd_sysusers` 能力，旧目标端在写入前拒绝。`dynamic_user` 已渲染为服务文件指令，沿用 `systemd_service` 能力。[服务运行身份](system-resources.md#service-users)
+
 `file` 或 `symlink` 声明带有 `validate` 属性时，包使用格式版本 2，并在 `required_capabilities` 中分别列出 `file_validate` 或 `symlink_validate`。显式 `nil` 和带优先级修饰符的值同样要求此能力，即使目标端合并后没有校验命令。清单缺少该能力或目标端不支持该能力时，接收端在资源写入前拒绝该包，返回 4。[落盘前校验](target.md#writes)
 
 `file` 带有 `backup` 属性时，包使用格式版本 2 并要求 `file_hidden_backup`。属性存为 `"hidden"` 或 `null`，也可带优先级修饰符。显式 `nil` 同样要求此能力。接收端缺少该能力时，在任何目标写入前拒绝该包，返回 4。[备份命名](target.md#backups)
