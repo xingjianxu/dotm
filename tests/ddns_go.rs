@@ -107,6 +107,12 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
     ] {
         assert!(text.contains(setting), "missing {setting} in {text}");
     }
+    assert!(!text.lines().any(|line| line.starts_with("DynamicUser=")));
+    assert!(
+        !declarations
+            .iter()
+            .any(|entry| entry.kind == "systemd_sysuser")
+    );
     assert!(declarations.iter().any(|entry| {
         entry.kind == "systemd_unit"
             && entry.arguments == ["ddns-go.service"]
@@ -155,7 +161,15 @@ fn combines_features_and_applies_host_replacements_and_tombstones() {
     };
     let dropin = std::str::from_utf8(bytes).unwrap();
     assert!(dropin.contains("/usr/bin/id -u"));
-    assert!(!dropin.contains("User=") && !dropin.contains("Group="));
+    assert!(!dropin.lines().any(|line| {
+        line.starts_with("User=") || line.starts_with("Group=") || line.starts_with("DynamicUser=")
+    }));
+    assert!(
+        !result
+            .declarations
+            .iter()
+            .any(|entry| entry.kind == "systemd_sysuser")
+    );
     let config: Value = serde_json::from_str(&rendered(&result.declarations)).unwrap();
     assert!(config.get("lang").is_none());
     assert_eq!(config["dnsconf"].as_array().unwrap().len(), 2);

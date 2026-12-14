@@ -119,7 +119,10 @@ end
 file config_path, content: config, owner: "root", group: "root", mode: 0o600, validate: check
 
 systemd.dropin "ddns-go.service", "50-dotm-config.conf" do
-  service "User" => "ddns-go", "Group" => "ddns-go" unless params[:package].nil?
+  unless params[:package].nil?
+    user "ddns-go"
+    group "ddns-go"
+  end
   service "EnvironmentFile" => "",
           "LoadCredential" => "ddns-go.json:#{config_path}",
           "LimitCORE" => "0",
