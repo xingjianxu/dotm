@@ -94,6 +94,15 @@ const builtinModules = [
     targets: '/etc/caddy/Caddyfile · caddy.service',
   },
   {
+    name: 'network/dae',
+    link: '/builtin/modules/network/dae.html',
+    scope: 'system',
+    pkg: 'dae、python',
+    pkgSource: 'official',
+    summary: '为本机或下游 LAN 部署 dae 透明代理，通过 age 引用节点和 HTTPS 订阅。',
+    targets: '/etc/dae/config.dae · dae.service',
+  },
+  {
     name: 'network/ddns-go',
     link: '/builtin/modules/network/ddns-go.html',
     scope: 'system',

@@ -148,6 +148,12 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 从本地角色模板启动一组新的 Arch A/B 覆盖盘，按 [KVM 环境规程](kvm.md#local-vm-templates)在 A 构建原生包，并将同一包安装到 A、B。用 [nftables-module.sh](../../tests/e2e/nftables-module.sh) 传入 `/data/dotm/runs/<run-id>`。A 经 SSH 在 B 预览和应用，并重连管理入口。B 使用独立 LAN/WAN 网络命名空间核对双栈入站、三类 IPv4 NAT、默认转发边界、重载、幂等、重启、撤回和备份恢复。脚本保留未受管规则的对照，并检查非法配置无法替换文件。证据保存在运行目录的 `nftables-module.*/`。
 
+## dae 内置模块
+
+从本地 Arch A/B 模板派生覆盖盘，在 A 构建 dotm 原生包，并安装同一版本到两台客体。A 使用 Ruby 3.4.x，B 从已同步的 Arch 官方仓库满足 `dae` 和 `python` 包依赖。使用合成节点与隔离网络，从宿主机运行 `tests/e2e/dae-module.sh /data/dotm/runs/<run-id>`。[本地 VM 模板](kvm.md#local-vm-templates) · [dae 验收脚本](../../tests/e2e/dae-module.sh)
+
+从 A 构包并通过 SSH 在 B 预览和应用。核对官方包首次部署及加密备份预览、配置与权限、开机启用与运行状态、受控扩展、内容变更后重启、幂等、直连与代理路径及管理连接。解密后的坏输入应在替换前拒绝，保留原文件，没有新备份或凭据诊断。另核对安装时跳过重启动作、撤回服务与 drop-in、从加密备份恢复原件。保存命令、版本、包摘要和未覆盖项至运行目录 `dae-module.*/`。
+
 ## OpenSSH 内置模块
 
 从双机本地模板的新覆盖盘启动，按 [KVM 环境规程](kvm.md#local-vm-templates)在 Arch A 构建原生包并安装到 A、B。从宿主机运行 `tests/e2e/openssh-modules.sh /data/dotm/runs/<run-id>`。脚本在 A 构建和应用 `network/ssh` 用户配置，用工作区 age 项部署测试私钥；B 从同版本的 A 接收 `network/ssh` 入站公钥与 `network/sshd` 服务配置，验收前后核对纯目标角色。

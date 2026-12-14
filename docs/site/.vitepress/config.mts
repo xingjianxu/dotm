@@ -56,6 +56,7 @@ export default defineConfig({
               { text: 'dev/js', link: '/builtin/modules/dev/js' },
               { text: 'dev/rust', link: '/builtin/modules/dev/rust' },
               { text: 'network/caddy', link: '/builtin/modules/network/caddy' },
+              { text: 'network/dae', link: '/builtin/modules/network/dae' },
               { text: 'network/ddns-go', link: '/builtin/modules/network/ddns-go' },
               { text: 'network/dnsmasq', link: '/builtin/modules/network/dnsmasq' },
               { text: 'network/easytier', link: '/builtin/modules/network/easytier' },

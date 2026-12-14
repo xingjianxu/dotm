@@ -26,6 +26,7 @@
 | `dev/js` 内置模块 | [JavaScript 与 TypeScript 工具链](docs/spec/dev/js.md) |
 | `dev/rust` 内置模块 | [Rust 工具链与 Cargo 镜像](docs/spec/dev/rust.md) |
 | `network/caddy` 内置模块 | [Caddy 站点与插件包](docs/spec/network/caddy.md) |
+| `network/dae` 内置模块 | [dae 透明代理](docs/spec/network/dae.md) |
 | `network/ddns-go` 内置模块 | [Cloudflare 动态 DNS](docs/spec/network/ddns-go.md) |
 | `network/dnsmasq` 内置模块 | [本机 DNS、双栈地址池与路由通告](docs/spec/network/dnsmasq.md) |
 | `network/easytier` 内置模块 | [EasyTier 私有组网](docs/spec/network/easytier.md) |
