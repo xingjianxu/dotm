@@ -60,6 +60,7 @@ dotm 能帮你统一管理：
 | [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 配置本机 DNS 缓存，或为直连网段提供 DHCPv4、DHCPv6 与 IPv6 路由通告。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | 部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听和 age 密钥。 |
 | [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | 使用 journald 和 nftables 保护 SSH，自动探测有效监听端口。 |
+| [`network/imnulogin`](./builtin/modules/network/imnulogin.md) | 使用加密配置登录 IMNU 校园网，支持定时登录和普通用户手动触发。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | 用 NetworkManager 管理双栈以太网、Wi-Fi、Bond、VLAN 和网桥连接。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | 管理主机入站防火墙、IPv4 出网转换和入站端口转发。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | 管理 Samba 认证共享、访客共享和可选的 WSD、NetBIOS 发现。 |
