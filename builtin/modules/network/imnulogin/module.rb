@@ -69,11 +69,11 @@ systemd.service service_name do
   wants "network-online.target"
   unit "StopPropagatedFrom" => timer_name
   type "oneshot"
+  dynamic_user true
   exec_start [*python, client, "--timeout", timeout.to_s]
   restart(enabled ? "on-failure" : "no")
   restart_sec retry_delay
-  service "DynamicUser" => true,
-          "NoNewPrivileges" => true,
+  service "NoNewPrivileges" => true,
           "PrivateTmp" => true,
           "ProtectHome" => true,
           "LoadCredential" => credentials.keys.map { |name| "#{name}:#{config_dir}/#{name}" },

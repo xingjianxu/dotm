@@ -133,7 +133,11 @@ fn defaults_generate_two_sensitive_files_and_a_dynamic_user_service() {
     );
     assert!(service.contains(CLIENT));
     assert!(service.contains(r#""--timeout" "15""#));
-    assert!(!entries.iter().any(|entry| entry.kind == "account"));
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| matches!(entry.kind.as_str(), "account" | "systemd_sysuser"))
+    );
     assert!(
         !entries.iter().any(|entry| {
             entry.kind == "systemd_unit" && entry.arguments == ["imnulogin.service"]
@@ -297,6 +301,13 @@ fn cached_bundle_carries_ciphertext_for_both_secrets() {
     assert_eq!(first.info.path, second.info.path);
     let bytes = fs::read(first.info.path).unwrap();
     let bundle = read_verified(&bytes, &first.info.sha256).unwrap();
+    assert!(
+        !bundle
+            .manifest
+            .required_capabilities
+            .iter()
+            .any(|capability| capability == "systemd_sysusers")
+    );
 
     for ((path, name, _), ciphertext) in markers.into_iter().zip(ciphertexts) {
         let file = declaration(&bundle.manifest.declarations, "file", path);

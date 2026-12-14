@@ -523,8 +523,7 @@ systemd scope: :system do
     type "simple"
     after "network-online.target"
     working_directory "/opt/worker"
-    user "worker"
-    group "worker"
+    sysuser "worker"
     exec_start ["/opt/worker/bin/worker", "--config", "/etc/worker.toml"]
     restart "on-failure"
     restart_sec "5s"
@@ -551,6 +550,8 @@ systemd scope: :system do
   disable "bluetooth.service", priority: :default
 end
 ```
+
+示例用 `sysuser` 为 `worker.service` 创建专用系统账号。账号由软件包或管理员提供时，可用 `user` 和 `group` 指定已有身份。[服务运行身份](#service-users)
 
 在 `systemd` 块以及 `service` / `timer` / `mount` / `automount` / `dropin` / `tmpfiles` 块内，均可以直接访问 `host_id`、`target_user`、`params` 和 `default` / `force` / `first` / `last`。
 
