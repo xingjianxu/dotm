@@ -61,6 +61,7 @@ export default defineConfig({
               { text: 'network/dnsmasq', link: '/builtin/modules/network/dnsmasq' },
               { text: 'network/easytier', link: '/builtin/modules/network/easytier' },
               { text: 'network/fail2ban', link: '/builtin/modules/network/fail2ban' },
+              { text: 'network/imnulogin', link: '/builtin/modules/network/imnulogin' },
               { text: 'network/networkmanager', link: '/builtin/modules/network/networkmanager' },
               { text: 'network/nftables', link: '/builtin/modules/network/nftables' },
               { text: 'network/smbd', link: '/builtin/modules/network/smbd' },

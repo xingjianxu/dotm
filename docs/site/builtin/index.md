@@ -139,6 +139,15 @@ const builtinModules = [
     targets: '50-dotm-sshd.local · fail2ban.service',
   },
   {
+    name: 'network/imnulogin',
+    link: '/builtin/modules/network/imnulogin.html',
+    scope: 'system',
+    pkg: 'python、polkit',
+    pkgSource: 'official',
+    summary: '登录 IMNU 校园网，通过动态用户服务执行定时登录和普通用户触发的登录。',
+    targets: '/etc/imnulogin/ · imnulogin.service · imnulogin.timer',
+  },
+  {
     name: 'network/networkmanager',
     link: '/builtin/modules/network/networkmanager.html',
     scope: 'system',

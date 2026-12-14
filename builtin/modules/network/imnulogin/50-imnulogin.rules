@@ -1,0 +1,9 @@
+// Managed by dotm (builtin/network/imnulogin)
+
+polkit.addRule(function(action) {
+    if (action.id === "org.freedesktop.policykit.exec" &&
+        action.lookup("program") === "/usr/local/bin/imnulogin" &&
+        action.lookup("user") === "root") {
+        return polkit.Result.YES;
+    }
+});
