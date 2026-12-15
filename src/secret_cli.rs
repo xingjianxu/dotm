@@ -1,79 +1,69 @@
-use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::PathBuf;
 
+use clap::Subcommand;
 use dotm::secrets::workspace::{self, SecretItem, SecretWrite};
 
-pub const USAGE: &str = "Usage: dotm secret set <name> [--from-file <path>]\n       dotm secret <edit|remove> <name>\n       dotm secret list";
+use crate::cli::path_without_dash;
 
-enum Operation<'a> {
+#[derive(Subcommand)]
+pub(super) enum SecretCommand {
+    /// Create or replace a secret
+    Set {
+        #[arg(value_parser = secret_item)]
+        name: SecretItem,
+        /// Read the secret from this file
+        #[arg(long, value_name = "PATH", value_parser = path_without_dash())]
+        from_file: Option<PathBuf>,
+    },
+    /// Edit a secret
+    Edit {
+        #[arg(value_parser = secret_item)]
+        name: SecretItem,
+    },
+    /// Remove a secret
+    Remove {
+        #[arg(value_parser = secret_item)]
+        name: SecretItem,
+    },
+    /// List secrets in the current workspace
     List,
-    Remove(SecretItem),
-    Write(SecretItem, SecretWrite<'a>),
 }
 
-pub fn run(arguments: &[OsString]) -> io::Result<u8> {
-    if matches!(arguments, [flag] if flag == "--help" || flag == "-h") {
-        writeln!(io::stdout().lock(), "{USAGE}")?;
-        return Ok(0);
-    }
-    let Some(operation) = parse(arguments) else {
-        eprintln!("{USAGE}");
-        return Ok(2);
-    };
+pub(super) fn run(command: SecretCommand) -> io::Result<u8> {
     let (workspace_path, _) = match crate::prepare_build(false) {
         Ok(workspace) => workspace,
         Err(error) => return crate::handle_config(Err(error)),
     };
-    match operation {
-        Operation::List => {
+    match command {
+        SecretCommand::List => {
             let mut output = io::stdout().lock();
             for name in workspace::list(&workspace_path)? {
                 writeln!(output, "{name}")?;
             }
         }
-        Operation::Remove(item) => workspace::remove(&workspace_path, &item)?,
-        Operation::Write(item, method) => workspace::write_secret(&workspace_path, &item, method)?,
+        SecretCommand::Remove { name } => workspace::remove(&workspace_path, &name)?,
+        SecretCommand::Edit { name } => {
+            workspace::write_secret(&workspace_path, &name, SecretWrite::Edit)?
+        }
+        SecretCommand::Set { name, from_file } => {
+            workspace::write_secret(
+                &workspace_path,
+                &name,
+                SecretWrite::Set(from_file.as_deref()),
+            )?;
+        }
     }
     Ok(0)
 }
 
-fn parse(arguments: &[OsString]) -> Option<Operation<'_>> {
-    let (action, rest) = arguments.split_first()?;
-    if action == "list" {
-        return rest.is_empty().then_some(Operation::List);
+fn secret_item(name: &str) -> Result<SecretItem, &'static str> {
+    let item = SecretItem {
+        name: name.to_owned(),
+    };
+    if item.valid() {
+        Ok(item)
+    } else {
+        Err("invalid secret item name")
     }
-    let mut name = None;
-    let mut from_file = None;
-    let mut positional = false;
-    let mut rest = rest.iter();
-    while let Some(argument) = rest.next() {
-        if !positional && argument == "--" {
-            positional = true;
-            continue;
-        }
-        match argument.to_str() {
-            Some("--from-file") if !positional && from_file.is_none() && action == "set" => {
-                from_file = Some(Path::new(value(rest.next()?)?));
-            }
-            Some(value_name) if name.is_none() && (positional || value(argument).is_some()) => {
-                name = Some(value_name.to_owned());
-            }
-            _ => return None,
-        }
-    }
-    let item = SecretItem { name: name? };
-    if !item.valid() {
-        return None;
-    }
-    match action.to_str()? {
-        "set" => Some(Operation::Write(item, SecretWrite::Set(from_file))),
-        "edit" => Some(Operation::Write(item, SecretWrite::Edit)),
-        "remove" => Some(Operation::Remove(item)),
-        _ => None,
-    }
-}
-
-fn value(argument: &OsStr) -> Option<&OsStr> {
-    (!argument.is_empty() && !argument.as_encoded_bytes().starts_with(b"-")).then_some(argument)
 }

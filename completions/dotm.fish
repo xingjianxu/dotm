@@ -171,6 +171,16 @@ complete -c dotm -n __dotm_at -a plan -d 'Preview configuration changes'
 complete -c dotm -n __dotm_at -a ports -d 'Show resolved host ports'
 complete -c dotm -n __dotm_at -a secret -d 'Manage encrypted configuration items'
 
+for command in apply build config 'config set' 'config unset' env 'env exec' import plan ports 'ports get'
+    complete -c dotm -n "__dotm_at $command" -s h -l help -d 'Show help'
+end
+for action in export import init public rotate
+    complete -c dotm -n "__dotm_at key $action" -s h -l help -d 'Show help'
+end
+for action in edit list remove set
+    complete -c dotm -n "__dotm_at secret $action" -s h -l help -d 'Show help'
+end
+
 complete -c dotm -n '__dotm_at disk; or __dotm_at disk generate; or __dotm_at disk prepare-packages' -s h -l help -d 'Show help'
 complete -c dotm -n '__dotm_at disk' -a generate -d 'Generate a Bash script for a host'
 complete -c dotm -n '__dotm_at disk' -a prepare-packages -d 'Prepare an offline Arch package set for Snapper'

@@ -1,5 +1,4 @@
 use std::env;
-use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
@@ -7,6 +6,7 @@ use dotm::bundle::{BundleError, BundleInfo, Cache};
 use dotm::config::{self, ConfigPaths, HostSource, WorkspaceSource};
 use dotm::state::StatePaths;
 
+mod cli;
 mod completion_cli;
 mod disk_cli;
 mod import_cli;
@@ -17,142 +17,56 @@ mod plan_cli;
 mod ports_cli;
 mod secret_cli;
 
-use output::{Color, Output, Tone, clean};
-
-const USAGE: &str = "Usage: dotm build [--host <name> ...] [--json] [--color auto|always|never]\n       dotm ports [--host <name> ...] [--json] [--color auto|always|never]\n       dotm ports get <name> [--host <name>] [--json]\n       dotm disk <generate|prepare-packages> [options]\n       dotm install generate --host <name> [--output <file>] [--offline] [--no-identities]\n       dotm config [set <key> <value> | unset <key>]\n       dotm plan [--host <name> ...] [--json] [--color auto|always|never] [--verbose] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm apply [--host <name> ...] [--json] [--color auto|always|never] [--verbose] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]\n       dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--exclude <pattern> ...] [--sudo]\n       dotm key <init|public|rotate>\n       dotm key <import|export> <path>\n       dotm decrypt <input> [-i <identity>] [-o <output>]\n       dotm env exec -- <program> [arguments...]\n       dotm secret set <name> [--from-file <path>]\n       dotm secret <edit|remove> <name>\n       dotm secret list";
+use cli::{Cli, Command, ConfigCommand, EnvCommand, HostListArgs};
+use output::{Output, Tone, clean};
 
 fn run() -> io::Result<u8> {
-    let arguments: Vec<_> = env::args_os().skip(1).collect();
-    match arguments.as_slice() {
-        [flag] if flag == "--help" || flag == "-h" => {
-            writeln!(io::stdout().lock(), "{USAGE}")?;
-            return Ok(0);
-        }
-        [flag] if flag == "--version" || flag == "-V" => {
-            writeln!(io::stdout().lock(), "dotm {}", env!("CARGO_PKG_VERSION"))?;
-            return Ok(0);
-        }
-        _ => {}
-    }
-
-    let Some((command, options)) = arguments.split_first() else {
-        eprintln!("{USAGE}");
-        return Ok(2);
+    let arguments: Vec<_> = env::args_os().collect();
+    let cli = match Cli::parse_arguments(&arguments) {
+        Ok(cli) => cli,
+        Err(error) => return cli::report_error(&arguments, error),
     };
-    if command == "__complete" {
-        return completion_cli::run(options);
+    match cli.command {
+        Command::Build(options) => run_build(options),
+        Command::Ports(options) => ports_cli::run(options),
+        Command::Disk(command) => disk_cli::run(command),
+        Command::Install(command) => install_cli::run(command),
+        Command::Config { command } => handle_config(run_config(command)),
+        Command::Plan(options) => plan_cli::run(&options, false),
+        Command::Apply(options) => plan_cli::run(&options, true),
+        Command::Import(options) => import_cli::run(&options),
+        Command::Key(command) => key_cli::key(command),
+        Command::Decrypt(options) => key_cli::decrypt(&options),
+        Command::Env(EnvCommand::Exec(options)) => options.run(false),
+        Command::Secret(command) => secret_cli::run(command),
+        Command::Complete { kind } => completion_cli::run(kind),
+        Command::ImportRead => import_cli::serve(),
+        Command::InitializeState => initialize_state(),
+        Command::InstallApply { .. } => plan_cli::install(),
+        Command::ActionEnvExec(options) => options.run(true),
     }
-    if command == "import" {
-        return import_cli::run(options);
-    }
-    if command == "__import-read" {
-        return import_cli::serve(options);
-    }
-    if command == "key" {
-        return key_cli::key(options);
-    }
-    if command == "secret" {
-        return secret_cli::run(options);
-    }
-    if command == "decrypt" {
-        return key_cli::decrypt(options);
-    }
-    if command == "env" || command == "__action-env-exec" {
-        let action = command == "__action-env-exec";
-        let mut rest = options;
-        if !action {
-            match rest.split_first() {
-                Some((subcommand, options)) if subcommand == "exec" => rest = options,
-                _ => rest = &[],
-            }
-        }
-        match rest {
-            [separator, program, arguments @ ..] if separator == "--" && !program.is_empty() => {
-                return Err(dotm::target::environment::exec(program, arguments, action));
-            }
-            _ => {
-                eprintln!("Usage: dotm env exec -- <program> [arguments...]");
-                return Ok(2);
-            }
-        }
-    }
-    if command == "config" {
-        return handle_config(run_config(options));
-    }
-    if command == "__initialize-state" && options.is_empty() {
-        if !nix::unistd::geteuid().is_root() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "state installation requires root",
-            ));
-        }
-        let state = StatePaths::default();
-        let lock = state.lock_apply()?;
-        state.initialize_database(&lock).map_err(io::Error::other)?;
-        return Ok(0);
-    }
-    if command == "__install-apply" {
-        return plan_cli::install(options);
-    }
-    if command == "plan" || command == "apply" {
-        return plan_cli::run(options, command == "apply");
-    }
-    if command == "disk" {
-        return disk_cli::run(options);
-    }
-    if command == "install" {
-        return install_cli::run(options);
-    }
-    if command == "ports" {
-        return ports_cli::run(options);
-    }
-    if command == "build" {
-        return run_build(options);
-    }
-    eprintln!("{USAGE}");
-    Ok(2)
 }
 
-struct BuildOptions {
-    hosts: Vec<String>,
-    json: bool,
-    color: Color,
-}
-
-fn parse_build_options(arguments: &[OsString]) -> Option<BuildOptions> {
-    let mut hosts = Vec::new();
-    let mut json = false;
-    let mut color = None;
-    let mut arguments = arguments.iter();
-    while let Some(flag) = arguments.next() {
-        match flag.to_str()? {
-            "--host" => {
-                let host = arguments.next()?.to_str().filter(|host| !host.is_empty())?;
-                hosts.push(host.to_owned());
-            }
-            "--json" if !json => json = true,
-            "--color" if color.is_none() => color = Some(Color::parse(arguments.next()?)?),
-            _ => return None,
-        }
+fn initialize_state() -> io::Result<u8> {
+    if !nix::unistd::geteuid().is_root() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "state installation requires root",
+        ));
     }
-    Some(BuildOptions {
-        hosts,
-        json,
-        color: color.unwrap_or_default(),
-    })
+    let state = StatePaths::default();
+    let lock = state.lock_apply()?;
+    state.initialize_database(&lock).map_err(io::Error::other)?;
+    Ok(0)
 }
 
-fn run_build(arguments: &[OsString]) -> io::Result<u8> {
-    let Some(BuildOptions {
+fn run_build(
+    HostListArgs {
         mut hosts,
         json,
         color,
-    }) = parse_build_options(arguments)
-    else {
-        eprintln!("{USAGE}");
-        return Ok(2);
-    };
-
+    }: HostListArgs,
+) -> io::Result<u8> {
     let ui = Output::new(color, false);
     // build originally emitted JSON Lines unconditionally. Keep that stream for scripts.
     let json = json || !ui.terminal;
@@ -243,21 +157,18 @@ fn prepare_build(local: bool) -> Result<(std::path::PathBuf, Option<String>), co
     Ok((workspace.root, host))
 }
 
-fn run_config(arguments: &[std::ffi::OsString]) -> Result<(), config::Error> {
+fn run_config(command: Option<ConfigCommand>) -> Result<(), config::Error> {
     let paths = ConfigPaths::from_environment()?;
     let state = StatePaths::default();
-    let invalid_arguments = || config::Error::Invalid(USAGE.to_owned());
-    match arguments {
-        [] => show_config(&paths, &state),
-        [command, key, value] if command == "set" => paths.update(
-            &state,
-            key.to_str().ok_or_else(invalid_arguments)?,
-            Some(value.to_str().ok_or_else(invalid_arguments)?),
-        ),
-        [command, key] if command == "unset" => {
-            paths.update(&state, key.to_str().ok_or_else(invalid_arguments)?, None)
+    match command {
+        None => show_config(&paths, &state),
+        Some(ConfigCommand::Set { setting }) => {
+            let [key, value] = setting.as_slice() else {
+                unreachable!("clap requires a key and value");
+            };
+            paths.update(&state, key, Some(value))
         }
-        _ => Err(invalid_arguments()),
+        Some(ConfigCommand::Unset { key }) => paths.update(&state, &key, None),
     }
 }
 

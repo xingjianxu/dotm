@@ -7,6 +7,8 @@ publish = false
 [dependencies]
 age = { version = "0.13", default-features = false, features = ["armor", "legacy"] }
 base64 = "0.22"
+# Clap's fuzzy suggestions can include hidden commands and options.
+clap = { version = "4", default-features = false, features = ["color", "derive", "error-context", "help", "std", "usage"] }
 console = "0.16"
 nix = { version = "0.30", features = ["fs", "hostname", "poll", "signal", "term", "user"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
