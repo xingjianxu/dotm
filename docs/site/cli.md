@@ -31,14 +31,16 @@ dotm install generate --host <名称> [--output <脚本路径>] [--offline] [--n
 ## 核心部署命令：`plan`、`apply`、`build`
 
 ```bash
-dotm build [--host <名称> ...]
-dotm plan  [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径> [--strict-bundle]]
-dotm apply [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径> [--strict-bundle]]
+dotm build [--host <名称> ...] [--json] [--color auto|always|never]
+dotm plan  [--host <名称> ...] [--sudo] [--json] [--verbose] [--color auto|always|never]
+           [--bundle <SHA-256或路径> [--strict-bundle]]
+dotm apply [--host <名称> ...] [--sudo] [--json] [--verbose] [--color auto|always|never]
+           [--bundle <SHA-256或路径> [--strict-bundle]]
 ```
 
-- **`dotm build`**：读取当前工作区，为每台指定主机（省略 `--host` 时按本机规则选择）构建配置包并缓存到 `$XDG_CACHE_HOME/dotm/bundles/`（默认 `~/.cache/dotm/bundles/`）。每台成功主机在标准输出打印一行 JSON，包含包路径和 `sha256`。
-- **`dotm plan`**：对比声明与实机状态，展示变更项、来源文件、待执行动作和删除候选。完整检查后**即使存在待变更项，退出码也是 `0`**。
-- **`dotm apply`**：日常入口。自动准备配置包（有有效缓存则复用），在目标机加锁重算计划，预检通过后写入。常规变更自动应用；若存在已撤回文件的删除候选，交互模式下会逐项询问处理方式。
+- **`dotm build`**：读取当前工作区，为每台指定主机（省略 `--host` 时按本机规则选择）构建配置包并缓存到 `$XDG_CACHE_HOME/dotm/bundles/`（默认 `~/.cache/dotm/bundles/`）。终端报告列出每台成功主机的包路径和 SHA-256。通过管道、重定向或 `--json` 读取时，每台成功主机输出一行 JSON。
+- **`dotm plan`**：对比声明与实机状态，按主机展示变更项、待执行动作和删除候选。加 `--verbose` 可查看未变资源和声明来源。预览完整时返回 `0`，包括发现待变更项的情况。
+- **`dotm apply`**：日常入口。自动准备配置包（有有效缓存则复用），在目标机加锁重算计划，预检通过后展示本轮计划，执行结束后报告结果。常规变更自动应用。交互模式会逐项询问如何处理删除候选。
 
 ### 常用选项
 
@@ -46,19 +48,36 @@ dotm apply [--host <名称> ...] [--sudo] [--json] [--bundle <SHA-256或路径> 
 | --- | --- |
 | `--host <名称>` | 指定目标主机，可重复传入以批量执行。**只要指定了 `--host`，`plan` 和 `apply` 就一定通过 SSH 连接**（即使名称和本机一样）；操作本机请省略此选项。 |
 | `--sudo` | 显式请求目标端提权。本机 `apply` 省略时会自动按需提权；但单独运行 `plan`、以及所有通过 SSH 发起的远程操作，必须显式加上 `--sudo` 才会提权。 |
-| `--json` | 将结构化结果作为单个 JSON 对象输出到标准输出，诊断信息写入标准错误，适合脚本和 CI 集成。 |
+| `--json` | 将无色机器结果写入标准输出，适合脚本和 CI。诊断仍写入标准错误。 |
+| `--verbose` | 为 `plan` 和 `apply` 的文本报告展开未变资源、差异详情和声明来源。 |
+| `--color <模式>` | 控制文本报告的颜色，可选 `auto`（默认）、`always`、`never`。 |
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
 | `--bundle -` | 内部传输协议入口：目标端从标准输入读取控制帧和配置包字节流。常规 SSH 和本机提权部署会自动使用，无需手动调用。 |
 
+### 颜色与输出模式 {#report-output}
+
+`plan`、`apply`、`build` 和 `ports` 列表会在终端中自动启用颜色。符号和文字也会标明变更类型及执行状态。窄终端会简化排版并保留完整路径。
+
+用 `--color never` 关闭颜色，或用非空的 `NO_COLOR` 环境变量关闭自动着色。自动模式在 `TERM=dumb` 或输出重定向时也关闭颜色。`--color always` 可为文本报告强制着色，例如将报告传给支持 ANSI 的分页器。
+
+```bash
+dotm plan --host lab --verbose
+dotm plan --host lab --color never > plan.txt
+dotm plan --host lab --json > plan.json
+dotm build --host lab --host workstation --json > bundles.jsonl
+```
+
+脚本建议显式使用 `--json`。JSON 输出不受 `--color` 和 `--verbose` 影响。`build` 重定向时依旧输出逐行 JSON，即使指定了 `--color always`。
+
 ## 查询主机端口 {#ports}
 
 ```bash
-dotm ports [--host <name> ...] [--json]
+dotm ports [--host <name> ...] [--json] [--color auto|always|never]
 dotm ports get <name> [--host <name>] [--json]
 ```
 
-省略 `--host` 时按本机配置选择主机。用 `dotm ports --host lab --host workstation` 按给定顺序查询两台主机，无需 SSH 连接。每个 `Host <name>:` 下按名称列出端口值、状态和来源文件行号，另有占用来源时附上 `claims`。空表显示 `(no ports)`。
+省略 `--host` 时按本机配置选择主机。用 `dotm ports --host lab --host workstation` 按给定顺序查询两台主机，无需 SSH 连接。输出按主机分组，按端口名称排序，展示端口值、状态和来源文件行号。另有占用来源时会一并列出。空表显示 `(no ports)`。
 
 `active` 表示已登记占用，`fixed` 表示固定端口，`reserved` 表示保留端口，`defined` 表示只设了值。可共享的占用带 `(shared)`。示例见[用端口表配置 OpenSSH 和防火墙](./examples.md#openssh-modules)。
 
@@ -156,14 +175,17 @@ dotm env exec -- <程序> [参数...]
 
 ## 退出码与 `--json` 输出
 
-写脚本或做自动化集成时，可按以下退出码判断结果：
+脚本和自动化流程可按下表判断退出状态。
 
 <!--@include: ../spec/cli.md#cli-exit-code-table-->
 
-使用 `plan --json` 或 `apply --json` 时，标准输出返回单个 JSON 对象，顶层包含：
-- `schema_version`：结构版本号
-- `command`：当前命令名
-- `hosts`：逐主机结果数组，每项包含 `host`、`status`、`exit_code`、`bundle_sha256`、`workspace_fingerprint`、`changes`、`delete_candidates`、`actions`、`incomplete_reasons`、`errors`（`apply` 如有撤回处置还包含 `withdrawal_results`）
+`build --json` 为每台成功主机按顺序输出一行 JSON，包含 `host`、`path`、`sha256` 和 `workspace_fingerprint`。要读取单台主机的包路径，可运行 `dotm build --host lab --json | jq -r .path`。
+
+`plan --json` 和 `apply --json` 各返回一个 JSON 对象，其中包含以下顶层字段。
+
+- `schema_version` 是结构版本号。
+- `command` 是当前命令名。
+- `hosts` 是逐主机结果数组。每项包含 `host`、`status`、`exit_code`、`bundle_sha256`、`workspace_fingerprint`、`changes`、`delete_candidates`、`actions`、`incomplete_reasons`、`errors`（`apply` 如有撤回处置还包含 `withdrawal_results`）
 
 批量执行部分失败时，进程返回最严重的非零退出码，同时仍输出每台主机的详细结果。完整字段定义见 [CLI 与 JSON 规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/cli.md#exit-codes)。
 
@@ -182,6 +204,7 @@ source ./completions/dotm.fish
 支持的智能补全包括：
 - 所有子命令、选项和本地文件路径。
 - `--host` 和 `dotm config set host` 会自动从当前工作区（或 `repo` 设置）读取主机名候选。
+- `plan`、`apply`、`build` 和 `ports` 列表会补全 `--color` 和颜色模式。`plan` 和 `apply` 也补全 `--verbose`。
 - `dotm ports` 会补全 `get`。列表查询可重复补全 `--host`，`--json` 只补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会运行 Ruby。
 - `dotm disk` 补全 `generate` 和 `prepare-packages`，提供逻辑主机名、离线包目录、Arch 基线目录和输出路径的候选。
 - `dotm import` 的第一个参数补全本机文件和目录，包括带冒号的名称。第二个参数补全本机目录和 `.rb` 文件，`--user` 补全本机账号。

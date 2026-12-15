@@ -89,7 +89,7 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + data)
 PY
 
 for role in a b; do
-    step 0 "plan-text-$role" remote "admin-$role" 'cd / && sudo -n dotm plan --bundle -' < "$out/bundle.frame"
+    step 0 "plan-text-$role" remote "admin-$role" 'cd / && sudo -n dotm plan --bundle - --verbose' < "$out/bundle.frame"
     grep -Fq 'builtin/modules/fixtures/sample/module.rb:3' "$out/plan-text-$role.stdout"
     grep -Fq 'called at hosts/lab.rb:3' "$out/plan-text-$role.stdout"
     grep -Fq 'builtin/modules/system/base/module.rb:' "$out/plan-text-$role.stdout"

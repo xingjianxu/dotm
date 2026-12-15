@@ -31,12 +31,12 @@ dotm ports get sshd --host lab
 
 | 命令或选项 | 行为 |
 |---|---|
-| `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录，输出路径和 SHA-256。省略 `--host` 时按本机配置选择规则构建当前主机。 |
-| `dotm ports [--host <name> ...] [--json]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
+| `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录。省略 `--host` 时按本机配置选择规则构建当前主机。结果包含路径和 SHA-256。 |
+| `dotm ports [--host <name> ...] [--json] [--color <模式>]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
 | `dotm ports get <name> [--host <name>] [--json]` | 在发起端离线读取指定主机的单个生效端口值。工作区与默认主机的选择规则同 `build`。 |
 | `dotm disk generate --host <名称> [--output <脚本>] [--arch-packages <目录>]` | 从主机声明生成独立的离线 Bash 脚本，默认写到当前目录的 `disk-<名称>.sh`。见[磁盘布局与离线安装](disks.md#disk-entry)。 |
 | `dotm disk prepare-packages --arch-root <目录> --output <目录>` | 为匹配的 Arch 基线准备签名的 Snapper 包集。见[离线软件安装](disks.md#disk-offline-setup)。 |
-| `plan` | 在目标端比较声明与实际状态，展示差异、来源、待处理动作及删除候选。完整预览无论有无变化都返回 0。 |
+| `plan` | 在目标端比较声明与实际状态，展示差异、待处理动作及删除候选。可用 `--verbose` 查看声明来源。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
 | `config` | 显示 dotm 的有效设置、来源与配置文件路径。用 `set` 或 `unset` 修改指定项。 |
 | `--host <名称>` | `plan` 和 `apply` 省略此选项时操作本机，显式指定时通过 SSH 访问指定主机，即使名称与本机配置名相同。`plan` 和 `apply` 可重复指定多个 host。`build --host <名称>` 仅在发起端构建该主机的配置包。 |
@@ -50,13 +50,31 @@ dotm ports get sshd --host lab
 | `key init`、`key public`、`key import <路径>`、`key export <路径>`、`key rotate` | 管理配置仓库的唯一 age 密钥。 |
 | `secret set`、`secret edit`、`secret list`、`secret remove` | 管理仓库的敏感项与密文摘要。[命令参数](secrets.md#keys) |
 
+<a id="report-output"></a>
+
+### 终端报告
+
+`plan`、`apply` 和 `ports` 列表默认生成文本报告。`build` 在标准输出连接终端时生成文本报告，显示成功主机的完整缓存路径和 SHA-256。标准输出重定向或接入管道时，`build` 继续按主机输出逐行 JSON。
+
+`plan` 和 `apply` 的文本报告按主机分组，用文字和符号区分新增、修改、接管、风险和执行状态。默认突出变更，将未变资源纳入统计，可用 `--verbose` 展开未变资源、差异详情和声明来源。预览仍须展示首次绑定、备份、删除候选与待处理动作。完整且无需处理任何项目的预览可显示 `No changes`。应用通过锁内预检后先刷新预览，再显示实际完成、失败或尚未尝试的结果。多台主机的最终汇总按请求顺序排列。详细模式须遵循同样的敏感信息脱敏规则。
+
+上述四条命令接受 `--color <模式>`。参数值单独传入，精确为 `auto`、`always` 或 `never`。每条命令至多指定一次，缺值、未知取值或重复指定返回 `2`。
+
+| 模式 | 标准输出中的文本报告 |
+| --- | --- |
+| `auto`（默认） | 标准输出连接终端时启用颜色。非空 `NO_COLOR` 或 `TERM=dumb` 禁用颜色。 |
+| `always` | 强制启用颜色，适用于支持 ANSI 的分页器或日志查看器。 |
+| `never` | 禁用颜色。 |
+
+窄终端使用缩进布局，保留完整的路径和值。颜色设置只影响文本报告。显式 `--json` 始终输出无样式的机器结果，不受 `--color` 或 `--verbose` 影响。`build` 在非终端上的逐行 JSON 遵循同一规则。日志与诊断仍走标准错误。`ports get` 默认仍输出一行端口值。
+
 ### Fish 补全
 
 安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。
 
 `--host` 和 `config set host` 的候选名称来自工作区入口。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。`plan --host` 和 `apply --host` 的候选遵循 SSH 别名规则。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
 
-`dotm ports` 补全子命令 `get`。端口查询的 `--host` 与 `dotm build --host` 均补全本地工作区的逻辑主机名，名称作为独立参数传入。列表查询可重复补全 `--host`，`--json` 只补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会触发 Ruby 求值。
+`dotm ports` 补全子命令 `get`。端口查询的 `--host` 与 `dotm build --host` 均补全本地工作区的逻辑主机名，名称作为独立参数传入。列表查询可重复补全 `--host`。`build`、`plan`、`apply` 和 `ports` 列表补全 `--json`、`--color` 及三个颜色模式，`plan` 和 `apply` 另补全 `--verbose`。这些选项各补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会触发 Ruby 求值。
 
 `dotm disk` 补全 `generate` 和 `prepare-packages`。生成命令的 `--host` 查询本地工作区主机名，不运行 Ruby。包集路径与 Arch 基线目录按本机目录补全。
 
@@ -117,6 +135,8 @@ jobs = 4
 
 所有主机成功时，批量命令返回 `0`。部分或全部失败时，按严重程度返回对应的非零码，并逐台输出结果。
 
+`build --json` 按请求顺序在标准输出为每台成功主机写一行 JSON，每行包含 `host`、`path`、`sha256` 和 `workspace_fingerprint`，并以换行符结束。失败主机的诊断和 Ruby 日志写入标准错误。标准输出未连接终端时，省略 `--json` 也采用此格式。
+
 `plan --json` 与 `apply --json` 在标准输出写入一个 JSON 对象。诊断写入标准错误，交互提示使用发起端终端。
 
 | 层级 | 字段与含义 |
@@ -130,16 +150,16 @@ jobs = 4
 
 ### `dotm ports` 输出
 
-仅当 `ports` 后的首个参数为 `get` 时查询单个端口。`dotm ports --host get` 列出名为 `get` 的主机的端口表。列表查询可重复指定 `--host <name>`。单端口查询需要一个 `<name>`，可与 `--host <name>`、`--json` 交错传入，`--host` 至多一次。两种查询都只接受一次 `--json`。`--host` 的值必须是独立的非空参数，可以以 `--` 开头。
+仅当 `ports` 后的首个参数为 `get` 时查询单个端口。`dotm ports --host get` 列出名为 `get` 的主机的端口表。列表查询可重复指定 `--host <name>`，可指定一次 `--color <模式>`。单端口查询需要一个 `<name>`，可与 `--host <name>`、`--json` 交错传入，`--host` 至多一次。两种查询都只接受一次 `--json`。`--host` 的值必须是独立的非空参数，可以以 `--` 开头。
 
 未知选项、非 UTF-8 参数、缺少或多余的参数、空值或重复使用限一次的选项，均在求值前返回 `2`。标准输出为空，标准错误给出两行用法。
 
 ```text
-Usage: dotm ports [--host <name> ...] [--json]
+Usage: dotm ports [--host <name> ...] [--json] [--color auto|always|never]
        dotm ports get <name> [--host <name>] [--json]
 ```
 
-列表查询的文本输出以 `Host <name>:` 开头，每个成功主机之间空一行。没有条目时显示 `(no ports)`。端口按名称升序列出名称、值、状态和 `path:line` 来源。列表用逗号分隔，范围显示为 `start..end`，共享状态附加 `(shared)`。占用来源有多处或与生效来源不同时，额外显示 `claims:`。条目状态见[统一端口表](declarations.md#ports)。
+列表查询的文本输出按主机分组。没有条目时显示 `(no ports)`。端口按名称升序展示名称、值、状态和 `path:line` 来源，宽度足够时使用 `NAME`、`PORT`、`STATUS`、`SOURCE` 列，否则分行缩进。列表用逗号分隔，范围显示为 `start..end`，共享状态附加 `(shared)`。占用来源有多处或与生效来源不同时，另列占用来源。条目状态见[统一端口表](declarations.md#ports)。
 
 `ports --json` 在标准输出写一个 JSON 对象并以换行结束。以下两项分别示例成功和求值失败的主机：
 

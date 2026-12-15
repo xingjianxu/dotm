@@ -159,8 +159,9 @@ TOML
 result 0 explicit-build-account root_a '/usr/bin/dotm plan --json'
 package_plan explicit-build-account 'xorg-font-util' hello dotm-aur-build
 result 0 explicit-build-account-text root_a '/usr/bin/dotm plan'
-grep -F 'Official packages to install: xorg-font-util' "$out/explicit-build-account-text.stdout"
-grep -F 'AUR packages to install with paru as dotm-aur-build: hello' "$out/explicit-build-account-text.stdout"
+grep -E 'xorg-font-util[[:space:]]+official' "$out/explicit-build-account-text.stdout"
+grep -E 'hello[[:space:]]+AUR' "$out/explicit-build-account-text.stdout"
+grep -F 'Install AUR packages with paru as dotm-aur-build' "$out/explicit-build-account-text.stdout"
 admin_a 'cmp /var/log/pacman.log /var/tmp/dotm-issue14-pacman-before'
 admin_a 'mv /usr/bin/paru /usr/bin/paru.issue14-parked'
 result 3 missing-paru root_a '/usr/bin/dotm apply --json'

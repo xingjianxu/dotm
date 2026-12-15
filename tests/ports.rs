@@ -874,34 +874,29 @@ port :sshd, fixed: 2222
     assert_eq!(rows[0], "Host lab:");
     assert_eq!(
         rows[1].split_whitespace().collect::<Vec<_>>(),
-        ["range", "15888..15899", "reserved", "hosts/lab.rb:4"]
+        ["NAME", "PORT", "STATUS", "SOURCE"]
     );
-    assert_eq!(
-        rows[2].split_whitespace().collect::<Vec<_>>(),
-        [
-            "sshd",
-            "2222",
-            "fixed",
-            "hosts/lab.rb:5",
-            "claims:",
-            "hosts/lab.rb:5,",
-            "hosts/lab.rb:6"
-        ]
+    let data_rows: Vec<_> = rows[2..]
+        .iter()
+        .copied()
+        .filter(|row| !row.trim_start().starts_with("claims:"))
+        .collect();
+    assert_eq!(data_rows.len(), 3, "{rows:?}");
+    for (row, expected) in data_rows.iter().zip([
+        &["range", "15888..15899", "reserved", "hosts/lab.rb:4"][..],
+        &["sshd", "2222", "fixed", "hosts/lab.rb:5"],
+        &["web", "8080,8081", "active", "(shared)", "hosts/lab.rb:2"],
+    ]) {
+        let data = row.split_once("claims:").map_or(*row, |(data, _)| data);
+        assert_eq!(data.split_whitespace().collect::<Vec<_>>(), expected);
+    }
+    assert!(
+        lab.contains("claims: hosts/lab.rb:5, hosts/lab.rb:6"),
+        "{lab}"
     );
-    assert_eq!(
-        rows[3].split_whitespace().collect::<Vec<_>>(),
-        [
-            "web",
-            "8080,8081",
-            "active",
-            "(shared)",
-            "hosts/lab.rb:2",
-            "claims:",
-            "hosts/lab.rb:3"
-        ]
-    );
-    assert_eq!(rows[1].find("15888"), rows[2].find("2222"));
-    assert_eq!(rows[1].find("15888"), rows[3].find("8080"));
+    assert!(lab.contains("claims: hosts/lab.rb:3"), "{lab}");
+    assert_eq!(data_rows[0].find("15888"), data_rows[1].find("2222"));
+    assert_eq!(data_rows[0].find("15888"), data_rows[2].find("8080"));
 
     let machine = config::load_machine(Path::new(ConfigPaths::MACHINE)).unwrap();
     let local = config::effective_host(&machine, &StatePaths::default())
@@ -914,7 +909,14 @@ port :sshd, fixed: 2222
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.starts_with(&format!("Host {local}:\n")), "{stdout}");
-    assert!(stdout.contains("local  1234  defined"), "{stdout}");
+    assert!(
+        stdout.lines().any(|line| {
+            line.split_whitespace()
+                .collect::<Vec<_>>()
+                .starts_with(&["local", "1234", "defined"])
+        }),
+        "{stdout}"
+    );
     let output = ports_cli(root, &["get", "local"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"1234\n");
@@ -1071,7 +1073,7 @@ fn ports_cli_rejects_invalid_options_with_its_usage() {
     assert!(!workspace.path().join("evaluated").exists());
 }
 
-const PORTS_USAGE: &[u8] = b"Usage: dotm ports [--host <name> ...] [--json]\n       dotm ports get <name> [--host <name>] [--json]\n";
+const PORTS_USAGE: &[u8] = b"Usage: dotm ports [--host <name> ...] [--json] [--color auto|always|never]\n       dotm ports get <name> [--host <name>] [--json]\n";
 
 #[test]
 fn ports_get_rejects_invalid_names_before_evaluating_ruby() {
@@ -1118,9 +1120,14 @@ fn ports_get_prints_effective_values_and_keeps_host_values_literal() {
     }
     let list = ports_cli(root, &["--host", "get"]);
     assert!(list.status.success(), "{list:?}");
-    assert_eq!(
-        list.stdout,
-        b"Host get:\n  sshd  2202  defined  hosts/get.rb:1\n"
+    let stdout = String::from_utf8(list.stdout).unwrap();
+    assert!(stdout.starts_with("Host get:\n"), "{stdout}");
+    assert!(
+        stdout.lines().any(|line| {
+            line.split_whitespace().collect::<Vec<_>>()
+                == ["sshd", "2202", "defined", "hosts/get.rb:1"]
+        }),
+        "{stdout}"
     );
     assert!(!root.join(".cache").exists());
 }

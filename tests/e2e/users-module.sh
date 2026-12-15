@@ -336,7 +336,7 @@ for role in a b; do
     ' "$out/$role-lock-plan.stdout" >/dev/null
     record 0 "$role-lock-text-apply" dotm_target "$role" apply --sudo --bundle "$digest"
     grep -Fq 'Account dotmunew: updated' "$out/$role-lock-text-apply.stdout"
-    grep -Fq 'locked: false -> true' "$out/$role-lock-text-apply.stdout"
+    grep -Fq 'locked: false → true' "$out/$role-lock-text-apply.stdout"
     record 0 "$role-lock-state" state_bundle "$role"
     check_shadow "$role" locked '!'
 done

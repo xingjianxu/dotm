@@ -40,7 +40,7 @@ function __dotm_seen
             contains -- -- $argv; and return 0
             set positional_mode yes
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
-            if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages
+            if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -194,7 +194,9 @@ complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __do
 complete -c dotm -n '__dotm_command build ports; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
 __dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' '(__dotm_bundle_stdin)' -l bundle -d 'Select a bundle by digest or path'
 complete -c dotm -n '__dotm_command plan apply; and __dotm_seen value-of:--bundle; and not __dotm_options' -a '(__dotm_bundle_stdin)'
-complete -c dotm -n '__dotm_options; and __dotm_command plan apply ports; and not __dotm_seen --json' -l json -d 'Print JSON'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply build ports; and not __dotm_seen --json' -l json -d 'Print JSON'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply build ports; and not __dotm_action ports get; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
+complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --verbose' -l verbose -d 'Show unchanged items and declaration sources'
 complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --sudo bundle-stdin' -l sudo -d 'Use elevated permissions on the target'
 
 complete -c dotm -n '__dotm_at config' -a set -d 'Set a local setting'

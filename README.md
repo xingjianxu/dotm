@@ -69,6 +69,8 @@ cat "$HOME/dotm-demo.conf"
 
 `plan` 显示将新增的文件。首次 `apply` 在通过预检后绑定本机的逻辑主机名，并按需请求 sudo 授权。最后一条命令应输出 `managed by dotm`。部署到远程主机时使用 `dotm plan --host lab` 和 `dotm apply --host lab`，将 `lab` 换成你的逻辑主机名。 [SSH 与多主机示例](https://xingjianxu.github.io/dotm/examples.html)
 
+终端中的 `plan` 和 `apply` 按主机分组，标出新增、更新、接管和风险。用 `--verbose` 展开详情，用 `--color never` 关闭颜色。脚本可给 `plan`、`apply`、`build` 和 `ports` 加上 `--json` 读取结构化结果。 [命令行参考](https://xingjianxu.github.io/dotm/cli.html#report-output)
+
 ## 导入现有配置
 
 在配置工作区用 `dotm import <本机路径> <目标.rb>` 导入本机文件、目录或符号链接。路径里的冒号是普通字符，`lab:config` 指当前目录下的同名文件。第二个参数指定写入声明的 Ruby 文件。把示例中的 `hosts/lab.rb` 换成你的主机入口。

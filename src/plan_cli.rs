@@ -12,19 +12,22 @@ use dotm::config::{self, ConfigPaths};
 use dotm::state::{ReadBindingError, StatePaths};
 use dotm::target::withdrawal::{Candidate, Decisions, Resolution};
 use dotm::target::{
-    self, AccountPlan, AccountResult, Change, DeferredResource, Difference, Issue, PackagePlan,
-    Plan, ResourceKind, ResourcePlan, Source,
+    self, AccountPlan, Change, DeferredResource, Difference, Issue, PackagePlan, Plan,
+    ResourceKind, ResourcePlan, Source,
 };
 use dotm::transport::{self, Frame};
 
+use crate::output::{Color, Output, clean};
+
 mod remote;
+mod render;
 mod sudo;
 mod withdrawal;
 
+use render::Phase;
 use withdrawal::Terminal;
 
-const OPTIONS: &str =
-    "[--host <name> ...] [--json] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]";
+const OPTIONS: &str = "[--host <name> ...] [--json] [--verbose] [--color auto|always|never] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]";
 
 #[derive(Default)]
 struct Options<'a> {
@@ -36,12 +39,27 @@ struct Options<'a> {
     host_probe: bool,
     withdrawal_preflight: bool,
     json: bool,
+    color: Option<Color>,
+    verbose: bool,
+    local_output_width: Option<u16>,
+}
+
+impl Options<'_> {
+    fn output(&self) -> Output {
+        let mut output = Output::new(self.color.unwrap_or_default(), self.verbose);
+        if let Some(width) = self.local_output_width {
+            output.terminal = true;
+            output.width = usize::from(width);
+        }
+        output
+    }
 }
 
 struct WorkspaceRequest<'a> {
     options: Options<'a>,
     apply: bool,
     state: &'a StatePaths,
+    output: Output,
 }
 
 #[derive(Default)]
@@ -54,7 +72,7 @@ struct Outcome {
     plan: Plan,
     exit_code: u8,
     selection: Option<BundleSelection>,
-    completed: Option<usize>,
+    report_results: bool,
     results: BTreeMap<PathBuf, apply::ResourceResult>,
     backups: BTreeMap<PathBuf, PathBuf>,
     withdrawals: BTreeMap<PathBuf, Resolution>,
@@ -227,10 +245,21 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
     let mut stderr = io::stderr().lock();
     let mut stdout = io::stdout().lock();
     let state = StatePaths::default();
-    match parse_options(arguments) {
+    let parsed = parse_options(arguments);
+    let ui = parsed
+        .as_ref()
+        .map_or_else(|_| Output::new(Color::default(), false), Options::output);
+    match parsed {
         Ok(options) if !options.hosts.is_empty() => {
             let mut terminal = apply.then(Terminal::open).flatten();
-            return remote::run(options, apply, terminal.as_mut(), &mut stdout, &mut stderr);
+            return remote::run(
+                options,
+                apply,
+                terminal.as_mut(),
+                &mut stdout,
+                &mut stderr,
+                ui,
+            );
         }
         Ok(options) if options.stdin => {
             let mut input = io::stdin().lock();
@@ -308,7 +337,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                                         remote::write_apply_preview(&mut stdout, outcome, plan)?;
                                         stdout.flush()?;
                                     } else if !json {
-                                        write_text(&mut stdout, outcome, plan)?;
+                                        write_preview(&mut stdout, ui, outcome, plan)?;
                                         stdout.flush()?;
                                     }
                                     Ok(())
@@ -328,6 +357,7 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
                 options,
                 apply,
                 state: &state,
+                output: ui,
             };
             // A privileged child reports the received bytes. Only the initiator
             // knows how the explicit workspace selector resolved.
@@ -360,85 +390,21 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
         } else {
             "preview"
         };
+        let reason = diagnostic(reason, json);
         writeln!(stderr, "dotm: {stage} incomplete: {reason}")?;
     }
     for error in &outcome.plan.errors {
-        writeln!(stderr, "dotm: {error}")?;
+        writeln!(stderr, "dotm: {}", diagnostic(error, json))?;
     }
     if json {
         write_json(&mut stdout, &outcome, report_apply)?;
-    } else if let Some(completed) = outcome.completed {
-        for account in &outcome.plan.accounts {
-            let created = matches!(account.creation_result, Some(AccountResult::Completed));
-            let updated = matches!(account.update_result, Some(AccountResult::Completed));
-            if created {
-                writeln!(stdout, "Account {}: created", account.name)?;
-            } else if matches!(account.creation_result, Some(AccountResult::Failed)) {
-                writeln!(stdout, "Account {}: creation failed", account.name)?;
-            }
-            if updated {
-                writeln!(stdout, "Account {}: updated", account.name)?;
-            } else if matches!(account.update_result, Some(AccountResult::Failed)) {
-                writeln!(stdout, "Account {}: update failed", account.name)?;
-            }
-            for row in &account.attributes {
-                if row.needs_change && account_attribute_completed(row.attribute, created, updated)
-                {
-                    write_account_attribute(
-                        &mut stdout,
-                        row.attribute,
-                        &row.before,
-                        &row.after,
-                        true,
-                        false,
-                    )?;
-                }
-            }
-            if let Some(linger) = &account.linger
-                && let Some(AccountResult::Completed) = linger.result
-            {
-                writeln!(
-                    stdout,
-                    "Account {}: set linger to {}",
-                    account.name, linger.after
-                )?;
-            }
-        }
-        for shell in &outcome.plan.login_shells {
-            if matches!(shell.result, Some(AccountResult::Completed)) {
-                write_login_shell(&mut stdout, shell)?;
-            }
-        }
-        for (original, backup) in &outcome.backups {
-            writeln!(
-                stdout,
-                "{}: {} {}",
-                original.display(),
-                if outcome.plan.resources.iter().any(|resource| {
-                    resource.desired.path == *original && resource.encrypted_backup()
-                }) {
-                    "encrypted backup at"
-                } else {
-                    "backed up to"
-                },
-                backup.display()
-            )?;
-        }
-        for (path, result) in &outcome.withdrawals {
-            writeln!(stdout, "{}: {}", path.display(), result.description())?;
-        }
-        let status = if outcome.exit_code == 0 {
-            "succeeded"
-        } else {
-            "failed"
+    } else if let Some(report) = host_report(&outcome, &outcome.plan, report_apply) {
+        let phase = match (report_apply, outcome.report_results) {
+            (true, true) => Phase::Applied,
+            (true, false) => Phase::PreflightFailed,
+            (false, _) => Phase::Plan,
         };
-        writeln!(
-            stdout,
-            "Apply {status}. Completed {completed} of {} resources.",
-            outcome.plan.resources.len()
-        )?;
-    } else {
-        write_text(&mut stdout, &outcome, &outcome.plan)?;
+        render::host(&mut stdout, ui, &serde_json::to_value(report)?, phase)?;
     }
     Ok(outcome.exit_code)
 }
@@ -456,6 +422,24 @@ fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
             options.hosts.push(host);
         } else if flag == "--json" && !options.json {
             options.json = true;
+        } else if flag == "--color" && options.color.is_none() {
+            options.color = Some(
+                arguments
+                    .next()
+                    .and_then(|value| Color::parse(value))
+                    .ok_or(())?,
+            );
+        } else if flag == "--verbose" && !options.verbose {
+            options.verbose = true;
+        } else if flag == sudo::OUTPUT_WIDTH && options.local_output_width.is_none() {
+            options.local_output_width = Some(
+                arguments
+                    .next()
+                    .and_then(|width| width.to_str())
+                    .and_then(|width| width.parse::<u16>().ok())
+                    .filter(|&width| width != 0)
+                    .ok_or(())?,
+            );
         } else if flag == "--sudo" && !options.sudo {
             options.sudo = true;
         } else if flag == sudo::HOST_PROBE && !options.host_probe {
@@ -492,6 +476,7 @@ fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
     if options.strict_bundle && options.selector.is_none()
         || options.stdin && (options.sudo || !options.hosts.is_empty())
         || (options.host_probe || options.withdrawal_preflight) && !options.stdin
+        || options.local_output_width.is_some() && (!options.stdin || options.json)
     {
         return Err(());
     }
@@ -518,6 +503,7 @@ fn run_workspace(
         options,
         apply,
         state,
+        output,
     } = request;
     let (settings, root) = match workspace() {
         Ok(value) => value,
@@ -544,9 +530,14 @@ fn run_workspace(
             stderr,
             "dotm: sudo needed to read the machine's host binding: {error}"
         )?;
-        let Some(mut privileged) =
-            start_sudo(outcome, apply, options.json, true, terminal.is_some())
-        else {
+        let Some(mut privileged) = start_sudo(
+            outcome,
+            apply,
+            options.json,
+            true,
+            terminal.is_some(),
+            output,
+        ) else {
             return Ok(None);
         };
         let Some(probe) = privileged.binding()? else {
@@ -589,7 +580,7 @@ fn run_workspace(
             decisions.as_ref(),
             |outcome, plan| {
                 if !options.json {
-                    write_text(stdout, outcome, plan)?;
+                    write_preview(stdout, output, outcome, plan)?;
                     stdout.flush()?;
                 }
                 Ok(())
@@ -600,6 +591,7 @@ fn run_workspace(
             return Ok(None);
         }
         for reason in &outcome.plan.incomplete_reasons {
+            let reason = diagnostic(reason, options.json);
             writeln!(stderr, "dotm: sudo needed for local application: {reason}")?;
         }
         outcome.plan = Plan::default();
@@ -610,7 +602,14 @@ fn run_workspace(
     }
 
     let interactive_preflight = decisions.is_none() && terminal.is_some();
-    match start_sudo(outcome, apply, options.json, false, interactive_preflight) {
+    match start_sudo(
+        outcome,
+        apply,
+        options.json,
+        false,
+        interactive_preflight,
+        output,
+    ) {
         Some(target) => apply_via_sudo(
             target,
             &package,
@@ -629,8 +628,9 @@ fn start_sudo(
     json: bool,
     probe: bool,
     withdrawal_preflight: bool,
+    output: Output,
 ) -> Option<sudo::Target> {
-    match sudo::Target::start(apply, json, probe, withdrawal_preflight) {
+    match sudo::Target::start(apply, json, probe, withdrawal_preflight, output) {
         Ok(target) => Some(target),
         Err(error) => {
             outcome.failure(
@@ -888,7 +888,7 @@ fn finish_apply(
     };
     outcome.plan = result.plan;
     outcome.exit_code = result.exit_code;
-    outcome.completed = ready.then_some(result.completed);
+    outcome.report_results = ready;
     outcome.results = result.results;
     outcome.backups = result.backups;
     outcome.withdrawals = result.withdrawals;
@@ -972,7 +972,7 @@ fn write_report(
         incomplete_reasons: &[],
         errors: &[],
     };
-    if let Some(host) = host_report(outcome, apply) {
+    if let Some(host) = host_report(outcome, &outcome.plan, apply) {
         report.hosts.push(host);
     } else {
         report.incomplete_reasons = &outcome.plan.incomplete_reasons;
@@ -982,7 +982,7 @@ fn write_report(
     writeln!(stdout)
 }
 
-fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
+fn host_report<'a>(outcome: &'a Outcome, plan: &'a Plan, apply: bool) -> Option<HostReport<'a>> {
     Some(HostReport {
         host: outcome.host.as_deref()?,
         status: Outcome::status(outcome.exit_code, apply),
@@ -992,14 +992,13 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
         workspace_fingerprint: outcome.workspace_fingerprint.as_deref(),
         entry: outcome.entry.as_deref(),
         will_bind: outcome.will_bind,
-        changes: outcome
-            .plan
+        changes: plan
             .resources
             .iter()
             .map(|resource| {
                 let mut report = ResourceReport::from(resource);
                 report.actual_backup_path = outcome.backups.get(report.path).map(PathBuf::as_path);
-                if outcome.completed.is_some() {
+                if outcome.report_results {
                     report.result = Some(match outcome.results.get(report.path) {
                         Some(apply::ResourceResult::Completed) => "completed",
                         Some(apply::ResourceResult::Failed) => "failed",
@@ -1009,289 +1008,40 @@ fn host_report(outcome: &Outcome, apply: bool) -> Option<HostReport<'_>> {
                 report
             })
             .collect(),
-        accounts: &outcome.plan.accounts,
-        login_shells: &outcome.plan.login_shells,
-        systemd_units: &outcome.plan.systemd_units,
-        packages: &outcome.plan.packages,
-        deferred_resources: &outcome.plan.deferred_resources,
-        delete_candidates: &outcome.plan.delete_candidates,
+        accounts: &plan.accounts,
+        login_shells: &plan.login_shells,
+        systemd_units: &plan.systemd_units,
+        packages: &plan.packages,
+        deferred_resources: &plan.deferred_resources,
+        delete_candidates: &plan.delete_candidates,
         withdrawal_results: &outcome.withdrawals,
-        environment: &outcome.plan.environment,
-        pam_login: outcome.plan.pam_login,
-        actions: outcome
-            .plan
+        environment: &plan.environment,
+        pam_login: plan.pam_login,
+        actions: plan
             .actions
             .iter()
             .filter(|action| action.status.is_some())
             .collect(),
-        incomplete_reasons: &outcome.plan.incomplete_reasons,
-        errors: &outcome.plan.errors,
+        incomplete_reasons: &plan.incomplete_reasons,
+        errors: &plan.errors,
     })
 }
 
-fn write_login_shell(stdout: &mut impl Write, shell: &target::LoginShellPlan) -> io::Result<()> {
-    let operation = match shell.operation {
-        target::LoginShellOperation::Set => "set",
-        target::LoginShellOperation::Restore => "restore",
-        target::LoginShellOperation::Unchanged => "unchanged",
-        target::LoginShellOperation::Release => "release",
-    };
-    write_login_shell_change(
-        stdout,
-        &shell.name,
-        shell.before.as_deref(),
-        shell.after.as_deref(),
-        operation,
-    )
+fn preview_report(outcome: &Outcome, plan: &Plan) -> io::Result<serde_json::Value> {
+    let report = host_report(outcome, plan, false).expect("verified package host");
+    Ok(serde_json::to_value(report)?)
 }
 
-fn write_login_shell_change(
-    stdout: &mut impl Write,
-    name: &str,
-    before: Option<&str>,
-    after: Option<&str>,
-    operation: &str,
+fn write_preview(
+    out: &mut impl Write,
+    ui: Output,
+    outcome: &Outcome,
+    plan: &Plan,
 ) -> io::Result<()> {
-    let before = before.unwrap_or("(account missing)");
-    if let Some(after) = after {
-        writeln!(
-            stdout,
-            "Account {name} login shell: {before} -> {after} ({operation})"
-        )
-    } else {
-        writeln!(stdout, "Account {name} login shell: {before} ({operation})")
-    }
+    render::host(out, ui, &preview_report(outcome, plan)?, Phase::Preview)
 }
 
-fn account_attribute_completed(attribute: &str, created: bool, updated: bool) -> bool {
-    updated || (created && !matches!(attribute, "password" | "locked"))
-}
-
-fn write_sysuser_group(stdout: &mut impl Write, name: &str, create: bool) -> io::Result<()> {
-    let status = if create { "create" } else { "reuse" };
-    writeln!(stdout, "  primary group {name}: {status}")
-}
-
-fn write_account_attribute(
-    stdout: &mut impl Write,
-    attribute: &str,
-    before: &serde_json::Value,
-    after: &serde_json::Value,
-    needs_change: bool,
-    after_creation: bool,
-) -> io::Result<()> {
-    let when = if after_creation {
-        " after creation"
-    } else {
-        ""
-    };
-    if attribute == "password" {
-        let change = if needs_change { "update" } else { "unchanged" };
-        return writeln!(stdout, "  password{when}: {change} (redacted)");
-    }
-    writeln!(stdout, "  {attribute}{when}: {before} -> {after}")
-}
-
-fn write_text(stdout: &mut impl Write, outcome: &Outcome, plan: &Plan) -> io::Result<()> {
-    if let Some(host) = &outcome.host {
-        if let Some(entry) = &outcome.entry {
-            writeln!(stdout, "Host {host}: {entry}")?;
-        } else if outcome.bundle_sha256.is_some() {
-            writeln!(stdout, "Host {host}")?;
-        }
-        if outcome.will_bind {
-            writeln!(stdout, "First apply will bind this machine to {host}.")?;
-        }
-    }
-    write_packages(stdout, &plan.packages)?;
-    for account in &plan.accounts {
-        let status = if account.create { "create" } else { "reuse" };
-        writeln!(stdout, "Account {}: {status}", account.name)?;
-        if let Some(sysuser) = &account.sysuser {
-            write_sysuser_group(stdout, &account.name, sysuser.group_create)?;
-        }
-        for row in &account.attributes {
-            write_account_attribute(
-                stdout,
-                row.attribute,
-                &row.before,
-                &row.after,
-                row.needs_change,
-                account.create,
-            )?;
-        }
-        if let Some(linger) = &account.linger {
-            if let Some(before) = linger.before {
-                writeln!(stdout, "  linger: {before} -> {}", linger.after)?;
-            } else {
-                writeln!(stdout, "  linger after creation: {}", linger.after)?;
-            }
-        }
-    }
-    for shell in &plan.login_shells {
-        write_login_shell(stdout, shell)?;
-    }
-    for dependency in &plan.deferred_resources {
-        writeln!(
-            stdout,
-            "{}: resolve {} after creating account {}",
-            dependency.path.display(),
-            dependency.attribute,
-            dependency.account
-        )?;
-    }
-    if let Some(stage) = plan.pam_login {
-        writeln!(stdout, "{stage}")?;
-    }
-    for resource in &plan.resources {
-        let change = match resource.change {
-            Change::Add => "add",
-            Change::Update => "update",
-            Change::TakeOver => "take over without modifying",
-            Change::Unchanged => "unchanged",
-            Change::ManagementUnknown => "management state unknown",
-        };
-        let path = &resource.desired.path;
-        writeln!(stdout, "{}: {change}", path.display())?;
-        if let Some(backup) = &resource.backup_path {
-            writeln!(
-                stdout,
-                "  {} before replacing: {}",
-                if resource.encrypted_backup() {
-                    "encrypt backup in place"
-                } else {
-                    "back up in place"
-                },
-                backup.display()
-            )?;
-        }
-        for difference in &resource.diff {
-            writeln!(
-                stdout,
-                "  {}: {} -> {}",
-                difference.attribute, difference.before, difference.after
-            )?;
-        }
-        for (attribute, sources) in &resource.desired.sources {
-            for source in sources {
-                writeln!(stdout, "  {attribute} from {source}")?;
-            }
-        }
-    }
-    for unit in &plan.systemd_units {
-        let account = unit.account.as_deref().unwrap_or("system");
-        for (attribute, setting) in [("enabled", &unit.enabled), ("running", &unit.running)] {
-            if let Some(setting) = setting {
-                let before = setting
-                    .before
-                    .map_or("unknown", |value| if value { "true" } else { "false" });
-                let suffix = if attribute == "running"
-                    && unit.running_status == Some(target::actions::ActionStatus::SkippedOffline)
-                {
-                    " (skipped_offline)"
-                } else {
-                    ""
-                };
-                writeln!(
-                    stdout,
-                    "Systemd unit {} ({account}): {attribute} {before} -> {}{suffix}",
-                    unit.name, setting.after
-                )?;
-                for source in &setting.sources {
-                    writeln!(stdout, "  {attribute} from {source}")?;
-                }
-            }
-        }
-    }
-    for environment in &plan.environment {
-        let account = environment.account.as_deref().unwrap_or("system");
-        let entry = environment
-            .entry
-            .unwrap_or("the next env exec or user action");
-        writeln!(
-            stdout,
-            "Environment ({account}), used on {entry} at {}:",
-            environment.path.display()
-        )?;
-        for notice in &environment.overrides {
-            writeln!(
-                stdout,
-                "  {} may be overridden by {}",
-                notice.name,
-                notice.path.display()
-            )?;
-            for source in &notice.sources {
-                writeln!(stdout, "    {source}")?;
-            }
-        }
-        for variable in &environment.variables {
-            writeln!(
-                stdout,
-                "  {}: {} -> {}",
-                variable.name,
-                variable.before.as_ref().unwrap_or(&serde_json::Value::Null),
-                variable.after.as_ref().unwrap_or(&serde_json::Value::Null)
-            )?;
-            for source in &variable.sources {
-                writeln!(stdout, "    {source}")?;
-            }
-        }
-    }
-    for action in &plan.actions {
-        if let Some(status) = action.status {
-            let account = action.account.as_deref().unwrap_or("system");
-            writeln!(
-                stdout,
-                "Action {} ({account}): {}",
-                action.name,
-                status.as_str()
-            )?;
-            for path in &action.paths {
-                writeln!(stdout, "  {}", path.display())?;
-            }
-        }
-    }
-    for candidate in &plan.delete_candidates {
-        write_candidate(stdout, candidate)?;
-    }
-    Ok(())
-}
-
-fn write_packages(stdout: &mut impl Write, packages: &PackagePlan) -> io::Result<()> {
-    if !packages.official.is_empty() {
-        writeln!(
-            stdout,
-            "Official packages to install: {}",
-            packages.official.join(", ")
-        )?;
-    }
-    if !packages.aur.is_empty() {
-        let user = packages.aur_user.as_deref().unwrap_or("unavailable");
-        writeln!(
-            stdout,
-            "AUR packages to install with paru as {user}: {}",
-            packages.aur.join(", ")
-        )?;
-        if packages.aur_authorization.is_some() {
-            writeln!(
-                stdout,
-                "  sudo checks each actual pacman command at install time."
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn write_candidate(stdout: &mut impl Write, candidate: &Candidate) -> io::Result<()> {
-    writeln!(
-        stdout,
-        "{}: delete candidate{}{}",
-        candidate.path.display(),
-        withdrawal::candidate_note(candidate),
-        if candidate.pending {
-            " (pending decision)"
-        } else {
-            ""
-        },
-    )
+fn diagnostic(message: impl std::fmt::Display, json: bool) -> String {
+    let message = message.to_string();
+    if json { message } else { clean(&message) }
 }

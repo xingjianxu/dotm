@@ -237,6 +237,8 @@ dotm apply --host lab --host workstation --sudo
 - **并发控制**：一次指定多个 `--host` 时，dotm 默认最多同时处理 4 台主机，并按你传入的顺序汇总结果。想改成逐台串行执行，可以运行 `dotm config set jobs 1`。
 - **远程首次绑定**：远程主机首次 `apply` 通过预检后，会自动绑定你在 `--host` 里指定的逻辑主机名。
 
+用 `--verbose` 展开计划中的资源和声明来源。批量任务的脚本可用 `--json` 读取每台主机的结果，并用进程退出码判断整批是否成功。 [颜色与输出模式](./cli.md#report-output)
+
 ## 手动构建与复用配置包
 
 日常使用直接跑 `dotm plan` 和 `dotm apply` 就够了，它们会自动构建并缓存配置包。但在离线排查、审计包内容，或希望核对部署摘要时，也可以手动构建：
@@ -246,7 +248,7 @@ dotm apply --host lab --host workstation --sudo
 dotm build --host lab
 ```
 
-`build` 会把 `.tar.zst` 配置包写入本地缓存目录（`$XDG_CACHE_HOME/dotm/bundles/`，默认 `~/.cache/dotm/bundles/`），并在标准输出打印一行 JSON，包含包路径和 SHA-256 摘要。
+`build` 把 `.tar.zst` 配置包写入本地缓存目录（`$XDG_CACHE_HOME/dotm/bundles/`，默认 `~/.cache/dotm/bundles/`），并在终端显示完整包路径和 SHA-256 摘要。用 `dotm build --host lab --json` 可读取同样的信息。管道和重定向还会自动沿用逐行 JSON 格式。
 
 随后可以把摘要或文件路径传给 `plan` 或 `apply`：
 
