@@ -1,6 +1,6 @@
 # 命令行参考
 
-运行 `dotm --help`（或 `-h`）查看命令摘要，运行 `dotm --version`（或 `-V`）查看当前版本号。
+运行 `dotm --help`（或 `-h`）查看命令摘要。把 `--help` 放在命令名后可查看该命令的参数，例如 `dotm ports get --help`。运行 `dotm --version`（或 `-V`）查看当前版本号。
 
 ## 命令速查
 

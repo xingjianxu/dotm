@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use clap::Subcommand;
+use clap::builder::NonEmptyStringValueParser;
 use dotm::build::{self, ruby_command};
 use dotm::bundle::lock_workspace_reader;
 use serde::{Deserialize, Serialize};
@@ -14,8 +16,6 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 mod snapper;
-
-pub(super) const USAGE: &str = "Usage: dotm disk generate --host <name> [--output <file>] [--arch-packages <dir>]\n       dotm disk prepare-packages --arch-root <dir> --output <dir>\n\nThe default output for generate is disk-<name>.sh in the current directory.";
 
 const RUBY_API: &[&str] = &[
     include_str!("disk_cli/declarations.rb"),
@@ -93,89 +93,45 @@ pub(super) struct Snapshot {
 
 pub(super) const RUNTIME: &str = include_str!("disk_cli/runtime.sh");
 
-enum Options<'a> {
-    Help,
+#[derive(Subcommand)]
+pub(super) enum DiskCommand {
+    /// Generate the disk setup script
     Generate {
-        host: &'a str,
-        output: Option<&'a Path>,
-        packages: Option<&'a Path>,
+        /// Select a logical host
+        #[arg(long, value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+        host: String,
+        /// Set the output path (defaults to disk-<name>.sh)
+        #[arg(long, value_name = "FILE", allow_hyphen_values = true)]
+        output: Option<PathBuf>,
+        /// Use packages from an offline package set
+        #[arg(long, allow_hyphen_values = true, value_name = "DIR")]
+        arch_packages: Option<PathBuf>,
     },
-    Prepare {
-        root: &'a Path,
-        output: &'a Path,
+    /// Build an offline package set from an existing Arch root
+    PreparePackages {
+        /// Read packages from this Arch root
+        #[arg(long, allow_hyphen_values = true, value_name = "DIR")]
+        arch_root: PathBuf,
+        /// Set the destination directory
+        #[arg(long, allow_hyphen_values = true, value_name = "DIR")]
+        output: PathBuf,
     },
 }
 
-fn parse(arguments: &[OsString]) -> Option<Options<'_>> {
-    let (command, arguments) = arguments.split_first()?;
-    let generate = command == "generate";
-    let prepare = command == "prepare-packages";
-    if matches!(command.to_str()?, "--help" | "-h") && arguments.is_empty()
-        || (generate || prepare) && matches!(arguments, [flag] if flag == "--help" || flag == "-h")
-    {
-        return Some(Options::Help);
-    }
-    if !(generate || prepare) {
-        return None;
-    }
-
-    let mut host = None;
-    let mut root = None;
-    let mut output = None;
-    let mut packages = None;
-    let (pairs, rest) = arguments.as_chunks::<2>();
-    if !rest.is_empty() {
-        return None;
-    }
-    for [flag, value] in pairs {
-        if value.is_empty() {
-            return None;
-        }
-        let path = Path::new(value);
-        match flag.to_str()? {
-            "--host" if generate && host.is_none() => host = Some(value.to_str()?),
-            "--arch-packages" if generate && packages.is_none() => packages = Some(path),
-            "--arch-root" if prepare && root.is_none() => root = Some(path),
-            "--output" if output.is_none() => output = Some(path),
-            _ => return None,
-        }
-    }
-    if generate {
-        Some(Options::Generate {
-            host: host?,
-            output,
-            packages,
-        })
-    } else {
-        Some(Options::Prepare {
-            root: root?,
-            output: output?,
-        })
-    }
-}
-
-pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
-    match parse(arguments) {
-        Some(Options::Help) => {
-            writeln!(io::stdout().lock(), "{USAGE}")?;
-            Ok(0)
-        }
-        Some(Options::Generate {
+pub(super) fn run(command: DiskCommand) -> io::Result<u8> {
+    match command {
+        DiskCommand::Generate {
             host,
             output,
-            packages,
-        }) => generate(host, output, packages),
-        Some(Options::Prepare { root, output }) => {
-            snapper::prepare(root, output)?;
+            arch_packages,
+        } => generate(&host, output.as_deref(), arch_packages.as_deref()),
+        DiskCommand::PreparePackages { arch_root, output } => {
+            snapper::prepare(&arch_root, &output)?;
             writeln!(
                 io::stdout().lock(),
                 "Prepared Arch package set at {output:?}"
             )?;
             Ok(0)
-        }
-        None => {
-            eprintln!("{USAGE}");
-            Ok(2)
         }
     }
 }

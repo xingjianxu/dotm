@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::{Builder, NamedTempFile};
 
-use super::Options;
+use super::InstallArgs;
 use crate::disk_cli::{self, DiskError, EvaluatedLayout, Layout};
 
 mod age_tools;
@@ -44,21 +44,24 @@ const MODULES: &[(&str, &str)] = &[
     ("runtime.sh", include_str!("runtime.sh")),
 ];
 
-pub(super) fn run(options: Options<'_>) -> io::Result<u8> {
+pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     let (workspace, _) = match crate::prepare_build(false) {
         Ok(result) => result,
         Err(error) => return crate::handle_config(Err(error)),
     };
     let workspace = fs::canonicalize(workspace)?;
     let _reader = bundle::lock_workspace_reader(&workspace)?;
-    let Options {
+    let InstallArgs {
         host,
         output,
         offline,
         no_identities,
     } = options;
+    let host = host.as_str();
     let default_output = format!("install-{host}.sh");
-    let output = output.unwrap_or_else(|| Path::new(&default_output));
+    let output = output
+        .as_deref()
+        .unwrap_or_else(|| Path::new(&default_output));
     if !super::valid_host_name(host) {
         eprintln!("dotm: invalid install host name {host:?}");
         return Ok(2);

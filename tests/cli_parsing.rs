@@ -1,0 +1,248 @@
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+fn dotm(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    command
+        .current_dir(root)
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .stdin(Stdio::null());
+    command
+}
+
+fn run(root: &Path, args: &[&str]) -> Output {
+    dotm(root).args(args).output().unwrap()
+}
+
+fn successful_stdout(output: &Output) -> &str {
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    std::str::from_utf8(&output.stdout).unwrap()
+}
+
+#[test]
+fn root_help_and_version_keep_their_streams() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    for flag in ["-h", "--help"] {
+        let output = run(root, &[flag]);
+        let help = successful_stdout(&output);
+        for public in ["build", "ports", "plan", "apply", "install", "env"] {
+            assert!(
+                help.split_ascii_whitespace().any(|word| word == public),
+                "{public}: {help}"
+            );
+        }
+        for hidden in [
+            "__complete",
+            "__import-read",
+            "__initialize-state",
+            "__install-apply",
+            "__action-env-exec",
+        ] {
+            assert!(!help.contains(hidden), "{help}");
+        }
+    }
+    for flag in ["-V", "--version"] {
+        let output = run(root, &[flag]);
+        assert_eq!(
+            successful_stdout(&output),
+            concat!("dotm ", env!("CARGO_PKG_VERSION"), "\n")
+        );
+    }
+    for args in [&[][..], &["unknown-command"]] {
+        let output = run(root, args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(!output.stderr.is_empty(), "{output:?}");
+    }
+}
+
+#[test]
+fn subcommand_help_lists_only_its_public_arguments() {
+    let workspace = tempfile::tempdir().unwrap();
+    let plan = run(workspace.path(), &["plan", "--help"]);
+    let help = successful_stdout(&plan);
+    for option in ["--host", "--bundle", "--strict-bundle"] {
+        assert!(help.contains(option), "{help}");
+    }
+    assert!(!help.contains("--local-"), "{help}");
+
+    let get = run(workspace.path(), &["ports", "get", "-h"]);
+    let help = successful_stdout(&get);
+    assert!(help.contains("Usage: dotm ports get"), "{help}");
+    assert!(help.contains("--host") && help.contains("--json"), "{help}");
+    assert!(!help.contains("--color"), "{help}");
+
+    let set = run(workspace.path(), &["config", "set", "--help"]);
+    let help = successful_stdout(&set);
+    assert!(help.contains("Usage: dotm config set"), "{help}");
+}
+
+#[test]
+fn config_values_that_look_like_flags_reach_config_validation() {
+    let workspace = tempfile::tempdir().unwrap();
+    for value in ["--help", "--help=example", "--", "-h"] {
+        let output = run(workspace.path(), &["config", "set", "jobs", value]);
+        assert_eq!(output.status.code(), Some(2), "{value}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(
+            diagnostic.contains("jobs: expected a positive integer"),
+            "{diagnostic}"
+        );
+    }
+    assert!(!workspace.path().join("config/dotm/config.toml").exists());
+}
+
+#[test]
+fn local_host_values_take_precedence_over_option_syntax() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    for host in ["--help", "--host=lab", "--", "get"] {
+        fs::write(root.join("hosts").join(format!("{host}.rb")), "").unwrap();
+    }
+
+    let output = run(root, &["build", "--host", "--help"]);
+    let report: Value = serde_json::from_str(successful_stdout(&output)).unwrap();
+    assert_eq!(report["host"], "--help");
+
+    let output = run(
+        root,
+        &[
+            "ports",
+            "--host",
+            "--host=lab",
+            "--host",
+            "--",
+            "--host",
+            "get",
+            "--json",
+        ],
+    );
+    let report: Value = serde_json::from_str(successful_stdout(&output)).unwrap();
+    let names: Vec<_> = report["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|host| host["host"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["--host=lab", "--", "get"]);
+}
+
+#[test]
+fn argument_errors_keep_the_deployment_json_protocol() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    for args in [
+        &["plan", "--json", "--strict-bundle"][..],
+        &["plan", "--bundle", "--json"],
+        &["apply", "--json", "--bundle", "-", "--sudo"],
+        &["apply", "--json", "--"],
+    ] {
+        let output = run(root, args);
+        let report = argument_error_report(&output, args[0]);
+        assert!(!report["errors"][0]["message"].as_str().unwrap().is_empty());
+        assert!(!output.stderr.is_empty(), "{output:?}");
+    }
+
+    for args in [
+        &["__install-apply", "--bundle", "-"][..],
+        &["__install-apply", "--json", "--bundle", "-"],
+    ] {
+        let output = run(root, args);
+        let report = argument_error_report(&output, "install-apply");
+        assert_eq!(
+            report["errors"][0]["message"],
+            "Usage: dotm __install-apply --bundle - --json"
+        );
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}
+
+fn argument_error_report(output: &Output, command: &str) -> Value {
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(stdout.ends_with('\n'), "{stdout}");
+    let report: Value = serde_json::from_str(stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["command"], command);
+    assert_eq!(report["hosts"], json!([]));
+    assert_eq!(report["errors"].as_array().unwrap().len(), 1);
+    assert!(report.get("install_id").is_none(), "{report}");
+    report
+}
+
+#[test]
+fn attached_short_values_and_unexpected_separators_are_rejected() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    fs::write(
+        root.join("hosts/lab.rb"),
+        "File.write('evaluated', 'yes')\nport :sshd, fixed: 2222",
+    )
+    .unwrap();
+
+    for args in [
+        &["decrypt", "-ooutput", "missing-input"][..],
+        &["decrypt", "-", "-i", "identity"],
+        &["decrypt", "missing-input", "-o", "-"],
+        &["ports", "get", "--host", "lab", "--", "sshd"],
+        &["ports", "--host", "lab", "get", "sshd"],
+        &["build", "--host", "lab", "--"],
+    ] {
+        let output = run(root, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}: {output:?}");
+    }
+    assert!(!root.join("evaluated").exists());
+}
+
+#[test]
+fn exec_requires_separator_and_a_nonempty_program() {
+    let workspace = tempfile::tempdir().unwrap();
+    for prefix in [&["env", "exec"][..], &["__action-env-exec"]] {
+        for rest in [&["/bin/sh", "-c", "true"][..], &["--"], &["--", ""]] {
+            let output = dotm(workspace.path())
+                .args(prefix)
+                .args(rest)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{prefix:?} {rest:?}: {output:?}"
+            );
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(!output.stderr.is_empty(), "{output:?}");
+        }
+    }
+}
+
+#[test]
+fn exec_passes_program_arguments_as_raw_bytes() {
+    let workspace = tempfile::tempdir().unwrap();
+    for prefix in [&["env", "exec"][..], &["__action-env-exec"]] {
+        let output = dotm(workspace.path())
+            .args(prefix)
+            .args(["--", "/bin/sh", "-c", "printf '%s\\0' \"$@\"", "probe"])
+            .args(["", "two words", "-h", "--", "--host=lab"])
+            .arg(OsString::from_vec(vec![0xff]))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{prefix:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert_eq!(output.stdout, b"\0two words\0-h\0--\0--host=lab\0\xff\0");
+    }
+}

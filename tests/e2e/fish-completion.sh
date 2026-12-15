@@ -86,7 +86,7 @@ reject_candidate() {
 cd "$workspace"
 expect_candidates 'dotm ' apply build config decrypt disk env import install key plan ports secret
 expect_candidates 'dotm --' --help --version
-expect_candidates 'dotm build --' --color --host --json
+expect_candidates 'dotm build --' --color --help --host --json
 expect_candidates 'dotm disk ' generate prepare-packages
 expect_candidates 'dotm disk --' --help
 expect_candidates 'dotm disk generate --' --arch-packages --help --host --output
@@ -111,13 +111,13 @@ expect_candidates 'dotm install generate --host -d'
 expect_candidates 'dotm install generate --host lab --' --no-identities --offline --output
 expect_candidates 'dotm install generate --host lab --output lab:con' lab:config
 expect_candidates 'dotm install generate --host lab --offline --no-identities --output lab:config --'
-expect_candidates 'dotm plan --' --bundle --color --host --json --sudo --verbose
+expect_candidates 'dotm plan --' --bundle --color --help --host --json --sudo --verbose
 expect_candidates 'dotm ports ' get
 reject_candidate 'dotm ports --host lab ' get
-expect_candidates 'dotm ports --' --color --host --json
+expect_candidates 'dotm ports --' --color --help --host --json
 expect_candidates 'dotm ports --json --' --color --host
 expect_candidates 'dotm ports --host get --' --color --host --json
-expect_candidates 'dotm ports get --' --host --json
+expect_candidates 'dotm ports get --' --help --host --json
 expect_candidates 'dotm ports get sshd --' --host --json
 expect_candidates 'dotm ports get --host lab --' --json
 expect_candidates 'dotm ports get --json --' --host
@@ -144,7 +144,9 @@ expect_candidates 'dotm import --user=root'
 expect_candidates 'dotm decrypt --identity=iden'
 expect_candidates 'dotm decrypt -i=iden'
 expect_candidates 'dotm config ' set unset
+expect_candidates 'dotm config --' --help
 for action in set unset; do
+    expect_candidates "dotm config $action --" --help
     for key in aur_user host jobs repo; do
         require_candidate "dotm config $action " "$key"
     done
@@ -157,17 +159,21 @@ require_candidate 'dotm config set repo "$DOTM_COMPLETION_WORKSPACE"/s' '$DOTM_C
 expect_candidates 'dotm config set repo $DOTM_COMPLETION_MULTIPLE_DIRS/s'
 reject_candidate 'dotm config set aur_user ' root
 expect_candidates 'dotm key ' export import init public rotate
-expect_candidates 'dotm key public --'
+expect_candidates 'dotm key public --' --help
+require_candidate 'dotm key import --h' --help
 require_candidate 'dotm key import iden' identity.age
 require_candidate 'dotm key export iden' identity.age
 expect_candidates 'dotm env ' exec
+expect_candidates 'dotm env --' --help
 expect_candidates 'dotm env exec ' --
+expect_candidates 'dotm env exec --h' --help
 require_candidate 'dotm env exec -- prin' printf
 expect_candidates 'dotm env exec -- printf --fixture-' --fixture-option
 expect_candidates 'dotm secret ' edit list remove set
-expect_candidates 'dotm secret set --' --from-file
-expect_candidates 'dotm secret edit --'
-expect_candidates 'dotm secret remove --'
+expect_candidates 'dotm secret set --' --from-file --help
+expect_candidates 'dotm secret edit --' --help
+expect_candidates 'dotm secret remove --' --help
+expect_candidates 'dotm secret list --' --help
 
 expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm ports --host ' -dash lab lab-link lab-nested 'lab spaced'
@@ -179,7 +185,7 @@ expect_candidates 'dotm apply --host lab --host ' lab lab-link lab-nested
 expect_candidates 'dotm config set host lab\ s' 'lab spaced'
 expect_candidates 'dotm build --host -d' -dash
 expect_candidates 'dotm apply --host -d'
-expect_candidates 'dotm import --' --as --exclude --secret --sudo --user
+expect_candidates 'dotm import --' --as --exclude --help --secret --sudo --user
 expect_candidates 'dotm import --as copy --' --exclude --sudo --user
 expect_candidates 'dotm import --as --user --' --exclude --sudo --user
 expect_candidates 'dotm import --secret token --' --sudo --user

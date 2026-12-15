@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
+use clap::Args;
 use serde::Serialize;
 
 use dotm::apply;
@@ -17,6 +17,7 @@ use dotm::target::{
 };
 use dotm::transport::{self, Frame};
 
+use crate::cli::nonempty_without_dash;
 use crate::output::{Color, Output, clean};
 
 mod remote;
@@ -29,7 +30,37 @@ use withdrawal::Terminal;
 
 const OPTIONS: &str = "[--host <name> ...] [--json] [--verbose] [--color auto|always|never] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]";
 
-#[derive(Default)]
+#[derive(Args)]
+pub(super) struct PlanArgs {
+    /// Select a target host. Repeat to select several hosts.
+    #[arg(long = "host", value_name = "NAME", value_parser = nonempty_without_dash)]
+    hosts: Vec<String>,
+    /// Write machine-readable JSON
+    #[arg(long)]
+    json: bool,
+    /// Set terminal report coloring
+    #[arg(long, value_enum, default_value = "auto")]
+    color: Color,
+    /// Show details and unchanged resources
+    #[arg(long)]
+    verbose: bool,
+    /// Request sudo on the target
+    #[arg(long)]
+    sudo: bool,
+    /// Select a bundle by SHA-256 or path. Use '-' for the receiver protocol.
+    #[arg(long, value_name = "SHA256-OR-PATH")]
+    bundle: Option<PathBuf>,
+    /// Require the selected bundle to match the current host and workspace
+    #[arg(long, requires = "bundle")]
+    strict_bundle: bool,
+    #[arg(long = sudo::HOST_PROBE.trim_start_matches("--"), hide = true)]
+    host_probe: bool,
+    #[arg(long = sudo::WITHDRAWAL_PREFLIGHT.trim_start_matches("--"), hide = true)]
+    withdrawal_preflight: bool,
+    #[arg(long = sudo::OUTPUT_WIDTH.trim_start_matches("--"), hide = true, conflicts_with = "json", value_parser = clap::value_parser!(u16).range(1..))]
+    local_output_width: Option<u16>,
+}
+
 struct Options<'a> {
     selector: Option<BundleSelector<'a>>,
     strict_bundle: bool,
@@ -39,14 +70,14 @@ struct Options<'a> {
     host_probe: bool,
     withdrawal_preflight: bool,
     json: bool,
-    color: Option<Color>,
+    color: Color,
     verbose: bool,
     local_output_width: Option<u16>,
 }
 
 impl Options<'_> {
     fn output(&self) -> Output {
-        let mut output = Output::new(self.color.unwrap_or_default(), self.verbose);
+        let mut output = Output::new(self.color, self.verbose);
         if let Some(width) = self.local_output_width {
             output.terminal = true;
             output.width = usize::from(width);
@@ -191,41 +222,49 @@ impl<'a> From<&'a ResourcePlan> for ResourceReport<'a> {
     }
 }
 
-pub fn install(arguments: &[OsString]) -> io::Result<u8> {
+pub(super) fn install_usage_error() -> io::Result<u8> {
+    let mut outcome = Outcome::default();
+    outcome.failure(2, "Usage: dotm __install-apply --bundle - --json");
+    write_report(
+        &mut io::stdout().lock(),
+        &outcome,
+        true,
+        "install-apply",
+        None,
+    )?;
+    Ok(outcome.exit_code)
+}
+
+pub(super) fn install() -> io::Result<u8> {
     let mut outcome = Outcome::default();
     let mut install_id = None;
-    if !matches!(arguments, [bundle, input, json] if bundle == "--bundle" && input == "-" && json == "--json")
-    {
-        outcome.failure(2, "Usage: dotm __install-apply --bundle - --json");
-    } else {
-        match apply::InstallContext::verify() {
-            Err(error) => outcome.failure(4, error),
-            Ok(context) => match transport::receive_install(io::stdin().lock()) {
-                Err(error) => outcome.failure(error.exit_code(), error),
-                Ok(request) => {
-                    let id = request
-                        .install_id
-                        .expect("an installation frame has an install ID");
-                    outcome.set_bundle(&request.bundle, &request.sha256);
-                    let state = StatePaths::installation();
-                    match apply::prepare_install(
-                        &context,
-                        &request.bundle,
-                        &state,
-                        Path::new(ConfigPaths::MACHINE),
-                        &id,
-                    ) {
-                        Ok(prepared) => finish_apply(
-                            &mut outcome,
-                            prepared.with_action_executable(env::current_exe()?),
-                            None,
-                        ),
-                        Err(error) => outcome.failure(error.code, error.issue),
-                    }
-                    install_id = Some(id);
+    match apply::InstallContext::verify() {
+        Err(error) => outcome.failure(4, error),
+        Ok(context) => match transport::receive_install(io::stdin().lock()) {
+            Err(error) => outcome.failure(error.exit_code(), error),
+            Ok(request) => {
+                let id = request
+                    .install_id
+                    .expect("an installation frame has an install ID");
+                outcome.set_bundle(&request.bundle, &request.sha256);
+                let state = StatePaths::installation();
+                match apply::prepare_install(
+                    &context,
+                    &request.bundle,
+                    &state,
+                    Path::new(ConfigPaths::MACHINE),
+                    &id,
+                ) {
+                    Ok(prepared) => finish_apply(
+                        &mut outcome,
+                        prepared.with_action_executable(env::current_exe()?),
+                        None,
+                    ),
+                    Err(error) => outcome.failure(error.code, error.issue),
                 }
-            },
-        }
+                install_id = Some(id);
+            }
+        },
     }
     write_report(
         &mut io::stdout().lock(),
@@ -237,15 +276,21 @@ pub fn install(arguments: &[OsString]) -> io::Result<u8> {
     Ok(outcome.exit_code)
 }
 
-pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
-    let json = arguments.iter().any(|arg| arg == "--json");
+pub(super) fn run(options: &PlanArgs, apply: bool) -> io::Result<u8> {
+    run_target(options.resolve(), apply, options.json)
+}
+
+pub(super) fn usage_error(apply: bool, json: bool) -> io::Result<u8> {
+    run_target(Err(()), apply, json)
+}
+
+fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::Result<u8> {
     let command = if apply { "apply" } else { "plan" };
     let mut outcome = Outcome::default();
     let mut report_apply = apply;
     let mut stderr = io::stderr().lock();
     let mut stdout = io::stdout().lock();
     let state = StatePaths::default();
-    let parsed = parse_options(arguments);
     let ui = parsed
         .as_ref()
         .map_or_else(|_| Output::new(Color::default(), false), Options::output);
@@ -409,78 +454,46 @@ pub fn run(arguments: &[OsString], apply: bool) -> io::Result<u8> {
     Ok(outcome.exit_code)
 }
 
-fn parse_options(arguments: &[OsString]) -> Result<Options<'_>, ()> {
-    let mut options = Options::default();
-    let mut arguments = arguments.iter();
-    while let Some(flag) = arguments.next() {
-        if flag == "--host" {
-            let host = arguments
-                .next()
-                .and_then(|value| value.to_str())
-                .filter(|value| !value.is_empty() && !value.starts_with('-'))
-                .ok_or(())?;
-            options.hosts.push(host);
-        } else if flag == "--json" && !options.json {
-            options.json = true;
-        } else if flag == "--color" && options.color.is_none() {
-            options.color = Some(
-                arguments
-                    .next()
-                    .and_then(|value| Color::parse(value))
-                    .ok_or(())?,
-            );
-        } else if flag == "--verbose" && !options.verbose {
-            options.verbose = true;
-        } else if flag == sudo::OUTPUT_WIDTH && options.local_output_width.is_none() {
-            options.local_output_width = Some(
-                arguments
-                    .next()
-                    .and_then(|width| width.to_str())
-                    .and_then(|width| width.parse::<u16>().ok())
-                    .filter(|&width| width != 0)
-                    .ok_or(())?,
-            );
-        } else if flag == "--sudo" && !options.sudo {
-            options.sudo = true;
-        } else if flag == sudo::HOST_PROBE && !options.host_probe {
-            options.host_probe = true;
-        } else if flag == sudo::WITHDRAWAL_PREFLIGHT && !options.withdrawal_preflight {
-            options.withdrawal_preflight = true;
-        } else if flag == "--strict-bundle" && !options.strict_bundle {
-            options.strict_bundle = true;
-        } else if flag == "--bundle" && !options.stdin && options.selector.is_none() {
-            let value = arguments
-                .next()
-                .filter(|value| {
-                    *value == "-"
-                        || !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-")
-                })
-                .ok_or(())?;
-            if value == "-" {
-                options.stdin = true;
-            } else {
-                options.selector = Some(match value.to_str() {
+impl PlanArgs {
+    fn resolve(&self) -> Result<Options<'_>, ()> {
+        let (stdin, selector) = match self.bundle.as_deref() {
+            Some(path) if path == Path::new("-") => (true, None),
+            Some(path) => {
+                let selector = match path.to_str() {
                     Some(value)
                         if value.len() == 64
                             && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
                     {
                         BundleSelector::Digest(value)
                     }
-                    _ => BundleSelector::Path(Path::new(value)),
-                });
+                    _ => BundleSelector::Path(path),
+                };
+                (false, Some(selector))
             }
-        } else {
+            None => (false, None),
+        };
+        if stdin && (self.strict_bundle || self.sudo || !self.hosts.is_empty())
+            || !stdin
+                && (self.host_probe
+                    || self.withdrawal_preflight
+                    || self.local_output_width.is_some())
+        {
             return Err(());
         }
+        Ok(Options {
+            selector,
+            strict_bundle: self.strict_bundle,
+            hosts: self.hosts.iter().map(String::as_str).collect(),
+            stdin,
+            sudo: self.sudo,
+            host_probe: self.host_probe,
+            withdrawal_preflight: self.withdrawal_preflight,
+            json: self.json,
+            color: self.color,
+            verbose: self.verbose,
+            local_output_width: self.local_output_width,
+        })
     }
-    if options.strict_bundle && options.selector.is_none()
-        || options.stdin && (options.sudo || !options.hosts.is_empty())
-        || (options.host_probe || options.withdrawal_preflight) && !options.stdin
-        || options.local_output_width.is_some() && (!options.stdin || options.json)
-    {
-        return Err(());
-    }
-    Ok(options)
 }
 
 fn workspace() -> Result<(config::Settings, std::path::PathBuf), config::Error> {

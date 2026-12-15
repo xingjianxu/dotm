@@ -1,5 +1,7 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -326,6 +328,20 @@ fn decrypt_preserves_binary_data_and_never_publishes_truncated_output() {
     let restored = root.join("restored");
     assert!(fs::read(&restored).unwrap() == plaintext);
     assert_eq!(fs::metadata(&restored).unwrap().mode() & 0o777, 0o600);
+
+    let native_input = OsStr::from_bytes(b"--output=\xff");
+    let native_output = OsStr::from_bytes(b"restored-\xfe");
+    fs::write(root.join(native_input), &ciphertext).unwrap();
+    successful(
+        dotm(root)
+            .args(["decrypt", "--identity", "keys.txt", "--output"])
+            .arg(native_output)
+            .arg("--")
+            .arg(native_input)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(root.join(native_output)).unwrap(), plaintext);
 
     ciphertext.pop();
     fs::write(root.join("backup.bak.1"), &ciphertext).unwrap();

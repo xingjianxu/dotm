@@ -1,31 +1,39 @@
-use std::ffi::OsString;
 use std::io::{self, Write};
 
+use clap::builder::NonEmptyStringValueParser;
+use clap::{Args, Subcommand};
 use console::measure_text_width;
 use dotm::build::{self, PortEntry, PortStatus, PortValue, SourceLocation};
 use dotm::bundle::lock_workspace_reader;
 use serde::Serialize;
 
-use crate::output::{Color, Output, Tone, clean};
+use crate::cli::{HostListArgs, nonempty_without_dash};
+use crate::output::{Output, Tone, clean};
 
 const USAGE: &str = "Usage: dotm ports [--host <name> ...] [--json] [--color auto|always|never]\n       dotm ports get <name> [--host <name>] [--json]";
 
-enum Command {
-    List {
-        hosts: Vec<String>,
-        json: bool,
-        color: Color,
-    },
-    Get {
-        name: String,
-        host: Option<String>,
-        json: bool,
-    },
+#[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub(super) struct PortsArgs {
+    #[command(flatten)]
+    list: HostListArgs,
+    #[command(subcommand)]
+    command: Option<PortsCommand>,
 }
 
-enum ParseError {
-    Usage,
-    InvalidPortName(String),
+#[derive(Subcommand)]
+enum PortsCommand {
+    /// Print the port value for a single name
+    Get {
+        #[arg(value_parser = nonempty_without_dash)]
+        name: String,
+        /// Select a logical host
+        #[arg(long, value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+        host: Option<String>,
+        /// Write machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -56,23 +64,28 @@ struct GetReport {
     errors: Vec<String>,
 }
 
-pub fn run(arguments: &[OsString]) -> io::Result<u8> {
-    match parse_options(arguments) {
-        Ok(Command::List { hosts, json, color }) => {
-            run_list(hosts, json, Output::new(color, false))
-        }
-        Ok(Command::Get { name, host, json }) => run_get(name, host, json),
-        Err(ParseError::Usage) => {
-            eprintln!("{USAGE}");
-            Ok(2)
-        }
-        Err(ParseError::InvalidPortName(name)) => {
-            eprintln!(
-                "dotm: invalid port name {name:?}; expected 1 to 64 lowercase ASCII letters, digits, or underscores starting with a letter"
-            );
-            Ok(2)
+pub(super) fn run(options: PortsArgs) -> io::Result<u8> {
+    match options.command {
+        None => run_list(
+            options.list.hosts,
+            options.list.json,
+            Output::new(options.list.color, false),
+        ),
+        Some(PortsCommand::Get { name, host, json }) => {
+            if !valid_port_name(&name) {
+                eprintln!(
+                    "dotm: invalid port name {name:?}; expected 1 to 64 lowercase ASCII letters, digits, or underscores starting with a letter"
+                );
+                return Ok(2);
+            }
+            run_get(name, host, json)
         }
     }
+}
+
+pub(super) fn usage_error() -> io::Result<u8> {
+    writeln!(io::stderr().lock(), "{USAGE}")?;
+    Ok(2)
 }
 
 fn run_list(mut hosts: Vec<String>, json: bool, ui: Output) -> io::Result<u8> {
@@ -186,55 +199,6 @@ fn run_get(name: String, host: Option<String>, json: bool) -> io::Result<u8> {
         }
     }
     Ok(exit_code)
-}
-
-fn parse_options(arguments: &[OsString]) -> Result<Command, ParseError> {
-    let (get, arguments) = match arguments {
-        [first, rest @ ..] if first == "get" => (true, rest),
-        _ => (false, arguments),
-    };
-    let mut arguments = arguments.iter();
-    let mut hosts = Vec::new();
-    let mut name = None;
-    let mut json = false;
-    let mut color = None;
-    while let Some(argument) = arguments.next() {
-        match argument.to_str().ok_or(ParseError::Usage)? {
-            "--host" if !get || hosts.is_empty() => {
-                let host = arguments
-                    .next()
-                    .and_then(|host| host.to_str())
-                    .filter(|host| !host.is_empty())
-                    .ok_or(ParseError::Usage)?;
-                hosts.push(host.to_owned());
-            }
-            "--json" if !json => json = true,
-            "--color" if !get && color.is_none() => {
-                let value = arguments.next().ok_or(ParseError::Usage)?;
-                color = Some(Color::parse(value).ok_or(ParseError::Usage)?);
-            }
-            value if get && name.is_none() && !value.is_empty() && !value.starts_with('-') => {
-                name = Some(value.to_owned());
-            }
-            _ => return Err(ParseError::Usage),
-        }
-    }
-    if !get {
-        return Ok(Command::List {
-            hosts,
-            json,
-            color: color.unwrap_or_default(),
-        });
-    }
-    let name = name.ok_or(ParseError::Usage)?;
-    if !valid_port_name(&name) {
-        return Err(ParseError::InvalidPortName(name));
-    }
-    Ok(Command::Get {
-        name,
-        host: hosts.pop(),
-        json,
-    })
 }
 
 fn valid_port_name(name: &str) -> bool {

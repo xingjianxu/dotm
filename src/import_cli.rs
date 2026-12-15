@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use clap::Args;
+use clap::builder::NonEmptyStringValueParser;
 use dotm::build::{
     self, BuildErrorKind, ContentOrigin, Declaration, Evaluation, Excludes, FileData,
 };
@@ -21,13 +22,32 @@ use source::{EntryKind, Inventory, Reader, Request};
 
 pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--exclude <pattern> ...] [--sudo]";
 
-pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
-    if matches!(arguments, [flag] if flag == "--help" || flag == "-h") {
-        writeln!(io::stdout().lock(), "Usage: {USAGE}")?;
-        return Ok(0);
-    }
+#[derive(Args)]
+pub(super) struct ImportArgs {
+    #[arg(value_name = "LOCAL-PATH")]
+    source: String,
+    #[arg(value_name = "DESTINATION.RB")]
+    destination: String,
+    /// Read the local path as this account
+    #[arg(long, value_name = "ACCOUNT", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    user: Option<String>,
+    /// Store the imported content under a relative name
+    #[arg(long = "as", value_name = "RELATIVE-NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    name: Option<String>,
+    /// Store the imported file as a named secret
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["name", "exclude"], allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    secret: Option<String>,
+    /// Read with sudo when needed
+    #[arg(long)]
+    sudo: bool,
+    /// Skip entries matching this pattern. Repeat for multiple patterns.
+    #[arg(long, value_name = "PATTERN", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    exclude: Vec<String>,
+}
+
+pub(super) fn run(arguments: &ImportArgs) -> io::Result<u8> {
     let result =
-        Options::parse(arguments).and_then(|options| import(options, &mut io::stdout().lock()));
+        Options::from_args(arguments).and_then(|options| import(options, &mut io::stdout().lock()));
     match result {
         Ok(()) => Ok(0),
         Err(Error(code, reason)) => {
@@ -37,10 +57,7 @@ pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
     }
 }
 
-pub(super) fn serve(arguments: &[OsString]) -> io::Result<u8> {
-    if !arguments.is_empty() {
-        return Ok(2);
-    }
+pub(super) fn serve() -> io::Result<u8> {
     source::serve(io::stdin().lock(), io::stdout().lock())?;
     Ok(0)
 }
@@ -94,80 +111,36 @@ struct Options<'a> {
 }
 
 impl<'a> Options<'a> {
-    fn parse(arguments: &'a [OsString]) -> Result<Self, Error> {
-        let mut positional = Vec::new();
-        let mut user = None;
-        let mut name = None;
-        let mut secret = None;
-        let mut sudo = false;
-        let mut exclude = Vec::new();
-        let mut arguments = arguments.iter();
-        while let Some(argument) = arguments.next() {
-            let argument = argument
-                .to_str()
-                .ok_or_else(|| Error::usage("arguments must be UTF-8"))?;
-            let mut value = || {
-                arguments
-                    .next()
-                    .and_then(|path| path.to_str())
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| Error::usage("missing or invalid option value"))
-            };
-            match argument {
-                "--user" if user.is_none() => user = Some(value()?),
-                "--as" if name.is_none() => {
-                    name = Some(source::safe_relative(Path::new(value()?)).ok_or_else(|| {
-                        Error::usage("--as must be relative and contain no '..' components")
-                    })?);
-                }
-                "--secret" if secret.is_none() => secret = Some(value()?),
-                "--exclude" => {
-                    let pattern = value()?.to_owned();
-                    if !exclude.contains(&pattern) {
-                        exclude.push(pattern);
-                    }
-                }
-                "--sudo" if !sudo => sudo = true,
-                "--" => {
-                    for arg in arguments.by_ref() {
-                        positional.push(
-                            arg.to_str()
-                                .ok_or_else(|| Error::usage("arguments must be UTF-8"))?,
-                        );
-                    }
-                }
-                path if !path.is_empty() && !path.starts_with('-') => positional.push(path),
-                _ => return Err(Error::usage("unexpected or repeated import option")),
-            }
-        }
-        let [source, destination] = positional.as_slice() else {
-            return Err(Error::usage(
-                "expected a source path and destination Ruby file",
-            ));
-        };
-        Excludes::new(&exclude).map_err(Error::usage)?;
-        if let Some(item) = secret {
-            if !exclude.is_empty() {
-                return Err(Error::usage("--exclude cannot be combined with --secret"));
-            }
-            if name.is_some() {
-                return Err(Error::usage("--secret cannot be combined with --as"));
-            }
-            if !(dotm::secrets::workspace::SecretItem {
-                name: item.to_owned(),
+    fn from_args(args: &'a ImportArgs) -> Result<Self, Error> {
+        let name = args
+            .name
+            .as_deref()
+            .map(|value| {
+                source::safe_relative(Path::new(value)).ok_or_else(|| {
+                    Error::usage("--as must be relative and contain no '..' components")
+                })
             })
-            .valid()
-            {
-                return Err(Error::usage("invalid secret item name"));
-            }
+            .transpose()?;
+        let mut seen = BTreeSet::new();
+        let exclude: Vec<_> = args
+            .exclude
+            .iter()
+            .filter(|pattern| seen.insert(pattern.as_str()))
+            .cloned()
+            .collect();
+        Excludes::new(&exclude).map_err(Error::usage)?;
+        if let Some(item) = &args.secret
+            && !(dotm::secrets::workspace::SecretItem { name: item.clone() }).valid()
+        {
+            return Err(Error::usage("invalid secret item name"));
         }
         Ok(Self {
-            source,
-            destination,
-            user,
+            source: &args.source,
+            destination: &args.destination,
+            user: args.user.as_deref(),
             name,
-            secret,
-            sudo,
+            secret: args.secret.as_deref(),
+            sudo: args.sudo,
             exclude,
         })
     }

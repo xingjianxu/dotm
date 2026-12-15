@@ -3,9 +3,10 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
 
+use clap::ValueEnum;
 use console::{Style, Term, measure_text_width};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Color {
     #[default]
     Auto,
@@ -14,15 +15,6 @@ pub(crate) enum Color {
 }
 
 impl Color {
-    pub(crate) fn parse(value: &OsStr) -> Option<Self> {
-        match value.to_str()? {
-            "auto" => Some(Self::Auto),
-            "always" => Some(Self::Always),
-            "never" => Some(Self::Never),
-            _ => None,
-        }
-    }
-
     fn enabled(self, terminal: bool, no_color: Option<OsString>, term: Option<OsString>) -> bool {
         match self {
             Self::Auto => {

@@ -1,61 +1,73 @@
-use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::PathBuf;
 
+use clap::{Args, Subcommand};
 use dotm::secrets::{self, management, workspace};
 
-pub const KEY_USAGE: &str =
-    "Usage: dotm key <init|public|rotate>\n       dotm key <import|export> <path>";
-pub const DECRYPT_USAGE: &str = "Usage: dotm decrypt <input> [-i <identity>] [-o <output>]";
+use crate::cli::path_without_dash;
 
-pub fn key(arguments: &[OsString]) -> io::Result<u8> {
-    let Some((action, options)) = arguments.split_first() else {
-        return usage_error(KEY_USAGE);
-    };
-    if options.is_empty() && help(action) {
-        writeln!(io::stdout().lock(), "{KEY_USAGE}")?;
-        return Ok(0);
-    }
-    let path = match (action.to_str(), options) {
-        (Some("init" | "public" | "rotate"), []) => None,
-        (Some("import" | "export"), [path]) if option_path(path) => Some(Path::new(path)),
-        _ => return usage_error(KEY_USAGE),
-    };
+#[derive(Subcommand)]
+pub(super) enum KeyCommand {
+    /// Initialize the workspace age key
+    Init,
+    /// Print the verified public recipient
+    Public,
+    /// Import an encrypted workspace age key
+    Import {
+        #[arg(value_parser = path_without_dash())]
+        path: PathBuf,
+    },
+    /// Export the current workspace age key under encryption
+    Export {
+        #[arg(value_parser = path_without_dash())]
+        path: PathBuf,
+    },
+    /// Rotate the current workspace age key
+    Rotate,
+}
+
+pub(super) fn key(command: KeyCommand) -> io::Result<u8> {
     let (workspace, _) = match crate::prepare_build(false) {
         Ok(workspace) => workspace,
         Err(error) => return crate::handle_config(Err(error)),
     };
     let mut stdout = io::stdout().lock();
-    match (action.to_str(), path) {
-        (Some("init"), None) => writeln!(stdout, "{}", management::init(&workspace)?)?,
-        (Some("public"), None) => {
+    match command {
+        KeyCommand::Init => writeln!(stdout, "{}", management::init(&workspace)?)?,
+        KeyCommand::Public => {
             let _lock = workspace::lock(&workspace)?;
             writeln!(stdout, "{}", management::verified_recipient(&workspace)?)?;
         }
-        (Some("import"), Some(path)) => {
-            writeln!(stdout, "{}", management::import(&workspace, path)?)?
+        KeyCommand::Import { path } => {
+            writeln!(stdout, "{}", management::import(&workspace, &path)?)?
         }
-        (Some("export"), Some(path)) => management::export(&workspace, path)?,
-        (Some("rotate"), None) => {
+        KeyCommand::Export { path } => management::export(&workspace, &path)?,
+        KeyCommand::Rotate => {
             writeln!(stdout, "{}", management::rotate(&workspace)?)?;
             eprintln!(
                 "Redeploy the workspace private key, regenerate installation scripts, and withdraw old copies. Keep an encrypted export of the old key offline to restore historical backups."
             );
         }
-        _ => unreachable!(),
     }
     Ok(0)
 }
 
-pub fn decrypt(arguments: &[OsString]) -> io::Result<u8> {
-    if matches!(arguments, [flag] if help(flag)) {
-        writeln!(io::stdout().lock(), "{DECRYPT_USAGE}")?;
-        return Ok(0);
-    }
-    let Some((input, identity, output)) = decrypt_arguments(arguments) else {
-        return usage_error(DECRYPT_USAGE);
-    };
+#[derive(Args)]
+pub(super) struct DecryptArgs {
+    input: PathBuf,
+    /// Use this age identity file
+    #[arg(short, long, value_parser = path_without_dash())]
+    identity: Option<PathBuf>,
+    /// Write to a file instead of standard output
+    #[arg(short, long, value_parser = path_without_dash())]
+    output: Option<PathBuf>,
+}
+
+pub(super) fn decrypt(options: &DecryptArgs) -> io::Result<u8> {
+    let input = &options.input;
+    let identity = options.identity.as_deref();
+    let output = options.output.as_deref();
     let ciphertext = File::open(input).map_err(|error| secrets::path_error(input, error))?;
     let identity = match identity {
         Some(path) => management::read_explicit(path)?,
@@ -66,48 +78,4 @@ pub fn decrypt(arguments: &[OsString]) -> io::Result<u8> {
         None => secrets::decrypt(ciphertext, &identity, io::stdout().lock())?,
     }
     Ok(0)
-}
-
-fn decrypt_arguments(arguments: &[OsString]) -> Option<(&Path, Option<&Path>, Option<&Path>)> {
-    let (mut input, mut identity, mut output) = (None, None, None);
-    let mut arguments = arguments.iter();
-    let mut positional = false;
-    while let Some(argument) = arguments.next() {
-        if !positional && argument == "--" {
-            positional = true;
-            continue;
-        }
-        let (slot, value) = match argument.to_str() {
-            Some("-i" | "--identity") if !positional => (
-                &mut identity,
-                arguments.next().filter(|path| option_path(path))?,
-            ),
-            Some("-o" | "--output") if !positional => (
-                &mut output,
-                arguments.next().filter(|path| option_path(path))?,
-            ),
-            _ if positional || !argument.as_encoded_bytes().starts_with(b"-") => {
-                (&mut input, argument)
-            }
-            _ => return None,
-        };
-        if slot.is_some() || value.is_empty() {
-            return None;
-        }
-        *slot = Some(Path::new(value));
-    }
-    Some((input?, identity, output))
-}
-
-fn option_path(path: &OsStr) -> bool {
-    !path.is_empty() && !path.as_encoded_bytes().starts_with(b"-")
-}
-
-fn help(argument: &OsStr) -> bool {
-    argument == "--help" || argument == "-h"
-}
-
-fn usage_error(usage: &str) -> io::Result<u8> {
-    writeln!(io::stderr().lock(), "{usage}")?;
-    Ok(2)
 }

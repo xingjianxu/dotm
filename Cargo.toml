@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 age = { version = "0.13", default-features = false, features = ["armor", "legacy"] }
 base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
 console = "0.16"
 nix = { version = "0.30", features = ["fs", "hostname", "poll", "signal", "term", "user"] }
 rusqlite = { version = "0.37", features = ["bundled"] }

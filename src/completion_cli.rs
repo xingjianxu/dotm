@@ -1,13 +1,21 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 
+use clap::ValueEnum;
 use dotm::build::find_host_entry;
 use dotm::transport::ssh;
 
-pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
-    if matches!(arguments, [kind] if kind == "secrets") {
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(super) enum Kind {
+    Hosts,
+    SshHosts,
+    InstallHosts,
+    Secrets,
+}
+
+pub(super) fn run(kind: Kind) -> io::Result<u8> {
+    if kind == Kind::Secrets {
         let Ok((workspace, _)) = crate::prepare_build(false) else {
             return Ok(0);
         };
@@ -22,10 +30,6 @@ pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
         }
         return Ok(0);
     }
-    let kind = match arguments {
-        [kind] if matches!(kind.to_str(), Some("hosts" | "ssh-hosts" | "install-hosts")) => kind,
-        _ => return Ok(2),
-    };
     let Ok((workspace, _)) = crate::prepare_build(false) else {
         return Ok(0);
     };
@@ -47,8 +51,8 @@ pub(super) fn run(arguments: &[OsString]) -> io::Result<u8> {
         };
         // Fish treats newlines as candidate separators and tabs as description separators.
         if !name.chars().any(char::is_control)
-            && (kind != "ssh-hosts" || ssh::valid_alias(name))
-            && (kind != "install-hosts" || crate::install_cli::valid_host_name(name))
+            && (kind != Kind::SshHosts || ssh::valid_alias(name))
+            && (kind != Kind::InstallHosts || crate::install_cli::valid_host_name(name))
             && let Ok(entry) = find_host_entry(&workspace, name)
             && workspace.join(entry.path).is_file()
         {
