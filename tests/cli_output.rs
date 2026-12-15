@@ -431,6 +431,11 @@ fn plan_distinguishes_service_changes_from_unchanged_environment_and_incomplete_
         assert!(output.status.success(), "{output:?}");
         let text = stdout(&output);
         assert!(text.contains("No changes"), "{args:?}: {text}");
+        assert_eq!(
+            text.contains("DOTM_CONFIG: \"configured\" (declared)"),
+            args.contains(&"--verbose"),
+            "{args:?}: {text}"
+        );
     }
 
     let mut incomplete = response;
