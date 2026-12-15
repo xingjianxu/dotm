@@ -8,8 +8,10 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::bundle::sha256;
+use crate::resources;
 use crate::secrets::workspace::SecretItem;
 
 mod builtin;
@@ -22,16 +24,28 @@ pub use tree::{TREE_DIRECTORY_MODE, legacy_tree_error, legacy_tree_path, tree_fi
 // stable for input tracking and avoids a single oversized command argument.
 // Definitions precede the entry point, which invokes Evaluation after setup.
 const RUBY_API: &[&str] = &[
-    include_str!("build/prelude.rb"),
-    include_str!("build/content.rb"),
-    include_str!("build/validator.rb"),
-    include_str!("build/ports.rb"),
-    include_str!("build/modules.rb"),
-    include_str!("build/evaluation.rb"),
-    include_str!("build/systemd.rb"),
-    include_str!("build/context.rb"),
-    include_str!("build/evaluate.rb"),
+    "src/build/prelude.rb",
+    "src/build/content.rb",
+    "src/build/validator.rb",
+    "src/build/ports.rb",
+    "src/build/modules.rb",
+    "src/build/evaluation.rb",
+    "src/build/systemd.rb",
+    "src/build/context.rb",
+    "src/build/evaluate.rb",
 ];
+
+fn read_ruby_api() -> io::Result<(Vec<String>, String)> {
+    let mut digest = Sha256::new();
+    let mut sources = Vec::with_capacity(RUBY_API.len());
+    for path in RUBY_API {
+        let source = resources::read_text(path)?;
+        digest.update((source.len() as u64).to_le_bytes());
+        digest.update(source.as_bytes());
+        sources.push(source);
+    }
+    Ok((sources, format!("{:x}", digest.finalize())))
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Evaluation {
@@ -161,6 +175,8 @@ pub struct Inputs {
     // Paths are relative to the workspace. Values are SHA-256 of the bytes read.
     pub read_files: BTreeMap<String, String>,
     pub missing_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ruby_api_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     builtin_definitions: BTreeMap<String, Option<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -188,6 +204,9 @@ impl Inputs {
                 relative_path(path)
                     && fs::symlink_metadata(workspace.join(path))
                         .is_err_and(|error| missing(&error))
+            })
+            && self.ruby_api_sha256.as_ref().is_some_and(|expected| {
+                read_ruby_api().is_ok_and(|(_, digest)| digest == *expected)
             })
             && builtin::matches(&self.builtin_definitions)
             && self.trees.iter().all(|tree| tree.matches(workspace))
@@ -505,8 +524,10 @@ fn evaluate_entry(
         )
     })?;
     let builtin_root = builtin.as_ref().map(tempfile::TempDir::path);
+    let (ruby_api, ruby_api_sha256) = read_ruby_api()
+        .map_err(|cause| error(BuildErrorKind::Io, cause.to_string(), Vec::new()))?;
     let mut ruby = ruby_command(workspace);
-    for source in RUBY_API {
+    for source in ruby_api {
         ruby.arg("-e").arg(source);
     }
     ruby.args(["--", host, &entry.path, &entry.missing_alternate, mode]);
@@ -535,6 +556,7 @@ fn evaluate_entry(
                     output.stderr,
                 ));
             }
+            evaluation.inputs.ruby_api_sha256 = Some(ruby_api_sha256);
             evaluation.inputs.reusable &= !inspecting;
             evaluation.logs = output.stderr;
             Ok(*evaluation)

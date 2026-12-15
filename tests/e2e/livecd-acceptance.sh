@@ -90,6 +90,7 @@ prepare_release() {
     commit=$(jq -er .git_sha "$report/release.json")
     [[ $commit == "$DOTM_LIVECD_PRODUCT_SHA" ]] || die 'attested package Git SHA differs from the selected product SHA'
     expected_version=$(jq -er '"\(.version)-\(.pkgrel)"' "$report/release.json")
+    package_sha=$(jq -er .sha256 "$report/release.json")
     manifest_name="dotm-$expected_version-x86_64.pkg.tar.zst"
     [[ ${package##*/} == "$manifest_name" ]] || die 'dotm package basename differs from the verified release'
     binary_sha=$(tar -xOf "$package" usr/bin/dotm | sha256sum)
@@ -129,7 +130,8 @@ prepare_medium() {
     # OpenSSH sends a shell command line, including any shell quoting verbatim.
     local remote_args
     printf -v remote_args '%q ' "$remote" "$case" "$component" "$expected_version" \
-        "$binary_sha" "$expected_cli" "$DOTM_LIVECD_PRODUCT_SHA" "$DOTM_ARCH_SNAPSHOT" "${DOTM_ARCH_AUR_CACHE:-}"
+        "$binary_sha" "$expected_cli" "$DOTM_LIVECD_PRODUCT_SHA" "$DOTM_ARCH_SNAPSHOT" "${DOTM_ARCH_AUR_CACHE:-}" \
+        "$package_sha"
     timeout 30 "${ssh_a[@]}" "umask 077 && cat > '$remote/prepare.sh'" \
         < "$tools/prepare.sh" >> "$private/prepare.log" 2>&1
     timeout --kill-after=10 2700 "${ssh_a[@]}" "bash '$remote/prepare.sh' $remote_args" \

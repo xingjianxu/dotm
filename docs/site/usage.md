@@ -39,8 +39,10 @@ dotm --version
 ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 ```
 
-这个 Arch 包会自动完成以下初始化工作（见 [PKGBUILD](https://github.com/xingjianxu/dotm/blob/master/packaging/arch/PKGBUILD)）：
-- 安装可执行文件 `/usr/bin/dotm` 和 Fish 自动补全脚本。
+同一个 Arch 包安装可执行文件 `/usr/bin/dotm` 和 Fish 自动补全脚本，并将内置模块、feature、配套文件和运行时脚本安装到 `/usr/share/dotm/`。可以用 `pacman -Ql dotm` 查看安装清单。 [PKGBUILD](https://github.com/xingjianxu/dotm/blob/master/packaging/arch/PKGBUILD)
+
+安装还会初始化本机运行状态。
+
 - 创建系统组 `dotm`。
 - 创建状态目录 `/var/lib/dotm`、锁文件 `/run/dotm/apply.lock`，并初始化状态数据库 `/var/lib/dotm/state.db`。
 

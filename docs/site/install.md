@@ -18,7 +18,7 @@ end
 
 ## 在管理机上生成
 
-生成需要普通构建使用的 Ruby，以及 Bash 和 Python 3。需要下载 age 组件或安装资源时使用 curl。
+在管理机上生成，需准备 Ruby、Bash 和 Python 3。使用 Arch 包时，生成器从 `/usr/share/dotm/` 读取脚本素材，将其写入可在 LiveCD 上独立运行的安装脚本。下载 age 组件或安装资源时使用 curl。
 
 ```bash
 dotm install generate --host lab

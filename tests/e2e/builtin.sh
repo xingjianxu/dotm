@@ -12,10 +12,38 @@ out=$(mktemp -d "$run/builtin.XXXXXXXX")
 echo "Evidence directory $out"
 config=$run/current/ssh_config
 fixtures=$(dirname -- "$0")/builtin
+resources=/usr/share/dotm
+unused_module=builtin/modules/fixtures/unused/module.rb
+used_asset=builtin/modules/fixtures/leaf/leaf.txt
+evaluator=src/build/prelude.rb
+disk_runtime=src/disk_cli/runtime.sh
+install_preflight=src/install_cli/preflight.sh
+changed_resources=("$unused_module" "$used_asset" "$evaluator" "$disk_runtime" "$install_preflight")
 remote() { ssh -T -F "$config" "$@"; }
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-builtin.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $*"; }
 root_a() { remote admin-a "cd / && sudo -n sh -c 'cd \"$workspace\" && $*'"; }
+a_backup=
+b_backup=
+restore_a() {
+    local path
+    for path in "${changed_resources[@]}"; do
+        remote admin-a "sudo -n cp -a -- '$a_backup/$path' '$resources/$path'" || return
+    done
+    remote admin-a "sudo -n rm -rf -- '$a_backup'" || return
+    a_backup=
+}
+restore_b() {
+    remote admin-b "sudo -n mv -T -- '$b_backup/dotm' '$resources' && sudo -n rmdir -- '$b_backup'" || return
+    b_backup=
+}
+cleanup() {
+    local status=$?
+    if [[ -n $a_backup ]]; then restore_a || status=1; fi
+    if [[ -n $b_backup ]]; then restore_b || status=1; fi
+    exit "$status"
+}
+trap cleanup EXIT
 step() {
     local expected=$1 label=$2 code=0
     shift 2
@@ -24,7 +52,9 @@ step() {
     printf '\n' >> "$out/commands"
     "$@" > "$out/$label.stdout" 2> "$out/$label.stderr" || code=$?
     printf '%s\t%s\n' "$label" "$code" | tee -a "$out/status"
-    if [[ $code != "$expected" ]]; then
+    if [[ $expected == reject && $code != 0 || $code == "$expected" ]]; then
+        return 0
+    else
         cat "$out/$label.stdout" "$out/$label.stderr" >&2
         return 1
     fi
@@ -36,12 +66,17 @@ plan_digest() { jq -er '.hosts[0].bundle_sha256' "$out/$1.stdout"; }
 stamp() { on_a "stat -c '%i:%y' '$1'"; }
 build() { on_a "XDG_CACHE_HOME=\$PWD/cache ${1:-dotm} build --host ${2:-lab}"; }
 target_only() {
-    remote b "set -e; ! command -v ruby; ! command -v git; test ! -e '$workspace'; ! findmnt -rn -t 9p,virtiofs"
+    remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 }
 
-step 0 version-a remote a 'pacman -Q dotm; sha256sum /usr/bin/dotm; ruby --disable-gems -rerb -e "puts RUBY_VERSION"; uname -r'
+step 0 version-a remote a 'set -e; pacman -Q dotm; sha256sum /usr/bin/dotm; ruby --disable-gems -rerb -e "abort unless RUBY_VERSION.start_with?(%q[3.4.]); puts RUBY_VERSION"; uname -r'
 step 0 version-b remote b 'pacman -Q dotm; sha256sum /usr/bin/dotm; uname -r'
-diff <(sed -n 2p "$out/version-a.stdout") <(sed -n 2p "$out/version-b.stdout")
+diff <(head -n 2 "$out/version-a.stdout") <(head -n 2 "$out/version-b.stdout")
+for role in a b; do
+    step 0 "package-$role" remote "admin-$role" 'set -e; systemd-detect-virt --vm --quiet
+        sudo -n pacman -Qkk dotm
+        pacman -Qo /usr/share/dotm/{builtin/features/group/feature.rb,builtin/modules/fixtures/sample/values.erb,src/build/evaluate.rb,src/disk_cli/runtime.sh,src/install_cli/installer.py}'
+done
 step 0 target-before target_only
 step 0 preset-a remote admin-a 'sudo -n dotm config set host lab'
 step 0 preset-b remote admin-b 'sudo -n dotm config set host lab'
@@ -88,6 +123,9 @@ header = {"frame_version": 1, "bundle_size": len(data), "expect_sha256": sys.arg
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + data)
 PY
 
+# Check syntax and run the generated artifacts below on B with the package resources hidden.
+b_backup=$(remote admin-b "sudo -n mktemp -d /usr/share/.dotm-builtin.XXXXXXXX")
+step 0 hide-target-resources remote admin-b "sudo -n mv -T -- '$resources' '$b_backup/dotm'"
 for role in a b; do
     step 0 "plan-text-$role" remote "admin-$role" 'cd / && sudo -n dotm plan --bundle - --verbose' < "$out/bundle.frame"
     grep -Fq 'builtin/modules/fixtures/sample/module.rb:3' "$out/plan-text-$role.stdout"
@@ -203,10 +241,21 @@ step 0 import-same-name on_a 'mkdir -p modules/fixtures && printf "workspace imp
 step 0 no-host-edits on_a 'cat hosts/lab.rb'
 cmp "$fixtures/host.rb" "$out/no-host-edits.stdout"
 
-# Keep the workspace and cache fixed while swapping independently compiled binaries.
-step 0 unused-change build /home/runner/issue118/unused-dotm
+# Keep one executable, workspace and cache while changing package-owned inputs.
+a_backup=$(remote admin-a "cd '$resources' && sudo -n bash -ec '
+    backup=\$(mktemp -d /var/tmp/dotm-packaged.XXXXXXXX)
+    cp -a --parents -- $unused_module $used_asset $evaluator $disk_runtime $install_preflight \"\$backup\"
+    printf \"%s\\n\" \"\$backup\"
+'")
+step 0 admin-base root_a 'XDG_CACHE_HOME=$PWD/admin-cache dotm build --host lab'
+admin_initial=$(digest admin-base)
+admin_path=$(bundle_path admin-base)
+[[ $admin_initial == "$initial" ]]
+step 0 patch-unused remote admin-a "sudo -n tee -a '$resources/$unused_module'" <<< '# unused definition change'
+step 0 unused-change build
 [[ $(digest unused-change) == "$initial" && $(stamp "$bundle") == "$original_stamp" ]]
-step 0 used-change build /home/runner/issue118/used-dotm
+step 0 patch-used remote admin-a "sudo -n tee '$resources/$used_asset'" <<< 'changed leaf asset'
+step 0 used-change build
 updated=$(digest used-change)
 [[ $updated != "$initial" ]]
 step 0 used-bytes on_a "cat '$(bundle_path used-change)'"
@@ -216,15 +265,51 @@ tar --zstd -xOf "$out/used-bytes.stdout" manifest.json | jq -e '
 
 # Use an independent cache owned by the administrative caller. Test unselected
 # plan, explicit stale path and digest, and apply against the current library.
-step 0 admin-base root_a 'XDG_CACHE_HOME=$PWD/admin-cache dotm build --host lab'
-admin_initial=$(digest admin-base)
-admin_path=$(bundle_path admin-base)
-[[ $admin_initial == "$initial" ]]
-step 0 refresh-plan root_a 'XDG_CACHE_HOME=$PWD/admin-cache /home/runner/issue118/used-dotm plan --json'
+step 0 refresh-plan root_a 'XDG_CACHE_HOME=$PWD/admin-cache dotm plan --json'
 [[ $(plan_digest refresh-plan) == "$updated" ]]
-step 0 refresh-preview root_a "XDG_CACHE_HOME=\$PWD/admin-cache /home/runner/issue118/used-dotm plan --bundle '$admin_path' --json"
+step 0 refresh-preview root_a "XDG_CACHE_HOME=\$PWD/admin-cache dotm plan --bundle '$admin_path' --json"
 [[ $(plan_digest refresh-preview) == "$updated" ]]
-step 0 refresh-apply root_a "XDG_CACHE_HOME=\$PWD/admin-cache /home/runner/issue118/used-dotm apply --bundle '$admin_initial' --json"
+step 0 refresh-apply root_a "XDG_CACHE_HOME=\$PWD/admin-cache dotm apply --bundle '$admin_initial' --json"
 [[ $(plan_digest refresh-apply) == "$updated" ]]
 step 0 refreshed-file remote a 'grep -Fx "changed leaf asset" "$HOME/dotm-builtin/leaf"'
-printf 'initial_bundle=%s\nupdated_bundle=%s\n' "$initial" "$updated" | tee "$out/digests"
+step 0 patch-evaluator remote admin-a "sudo -n tee -a '$resources/$evaluator'" <<< '# same DSL behavior, new evaluator bytes'
+step 0 evaluator-change build
+changed_evaluator=$(digest evaluator-change)
+[[ $changed_evaluator != "$updated" ]]
+step 0 restore-evaluator remote admin-a "sudo -n cp -a -- '$a_backup/$evaluator' '$resources/$evaluator'"
+step 0 evaluator-restored build
+[[ $(digest evaluator-restored) == "$updated" ]]
+
+step 0 generator-host on_a 'cat > hosts/generator.rb' <<'RUBY'
+disks do
+  disk :system, device: :runtime, preset: :gpt_btrfs
+end
+RUBY
+step 0 disk-script on_a 'dotm disk generate --host generator --output disk.sh'
+step 0 install-script on_a 'dotm install generate --host generator --no-identities --output install.sh'
+b_scripts=$(remote b 'mktemp -d /var/tmp/dotm-generator.XXXXXXXX')
+for command in disk install; do
+    step 0 "copy-$command-script" on_a "cat $command.sh"
+    step 0 "send-$command-script" remote b "cat > '$b_scripts/$command.sh'" < "$out/copy-$command-script.stdout"
+    step 0 "syntax-$command-script" remote b "cd '$b_scripts' && bash -n -- $command.sh"
+done
+step 0 disk-requirements remote b "cd '$b_scripts' && bash disk.sh requirements"
+step 0 install-help remote b "cd '$b_scripts' && bash install.sh --help"
+grep -Fq 'Usage: bash SCRIPT' "$out/install-help.stdout"
+
+for case in "disk:$disk_runtime" "install:$install_preflight"; do
+    command=${case%%:*}
+    asset=${case#*:}
+    step 0 "hide-$command-source" remote admin-a "sudo -n rm -- '$resources/$asset'"
+    step reject "missing-$command-source" on_a "dotm $command generate --host generator --output missing-$command.sh"
+    grep -Fq "$resources/$asset" "$out/missing-$command-source.stderr"
+    step 0 "no-$command-output" on_a "test ! -e missing-$command.sh && test ! -e missing-$command.tar.zst"
+    step 0 "restore-$command-source" remote admin-a "sudo -n cp -a -- '$a_backup/$asset' '$resources/$asset'"
+done
+step 0 restore-initiator-resources restore_a
+step 0 restore-target-resources restore_b
+step 0 check-initiator-resources remote admin-a 'sudo -n pacman -Qkk dotm'
+step 0 check-target-resources remote admin-b 'sudo -n pacman -Qkk dotm'
+step 0 elf-after remote a 'sha256sum /usr/bin/dotm'
+diff <(sed -n 2p "$out/version-a.stdout") "$out/elf-after.stdout"
+printf 'initial_bundle=%s\nupdated_bundle=%s\nchanged_evaluator_bundle=%s\n' "$initial" "$updated" "$changed_evaluator" | tee "$out/digests"

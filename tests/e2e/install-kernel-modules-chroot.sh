@@ -5,6 +5,7 @@ umask 077
 # The two target trees must come from different, verified Arch kernel packages.
 # Build their indices with depmod -b TREE_ROOT RELEASE before running this test.
 # The disposable root needs base, sudo and dotm, with no kernel installed.
+# Install the same dotm package in the Arch VM to build the input configuration.
 if [[ $# != 4 || $EUID != 0 ]] || ! systemd-detect-virt --vm --quiet; then
     echo 'Run as root in a disposable Arch VM: install-kernel-modules-chroot.sh ROOT INSTALL_APPLY_SH MODULE_TREE_A MODULE_TREE_B' >&2
     exit 2
@@ -12,6 +13,10 @@ fi
 root=$(realpath -e -- "$1")
 [[ $root == /var/tmp/*/root && -f $root/etc/arch-release && $(stat -c %u "$root") == 0 ]]
 [[ $(ruby --disable-gems -rerb -e 'puts RUBY_VERSION') == 3.4.* ]]
+initiator_dotm=/usr/bin/dotm
+target_dotm=$root/usr/bin/dotm
+pacman -Q dotm
+cmp -- "$initiator_dotm" "$target_dotm"
 # shellcheck source=/dev/null
 source "$(realpath -e -- "$2")"
 first=$(realpath -e -- "$3")
@@ -38,7 +43,7 @@ cleanup() {
 trap cleanup EXIT
 printf 'Live kernel %s, first target %s (%s), second target %s (%s)\n' \
     "$running" "$release_a" "$(< "$first/pkgbase")" "$release_b" "$(< "$second/pkgbase")"
-sha256sum "$root/usr/bin/dotm" "$first/modules.dep.bin" "$second/modules.dep.bin"
+sha256sum "$initiator_dotm" "$target_dotm" "$first/modules.dep.bin" "$second/modules.dep.bin"
 
 record() {
     local expected=$1 name=$2 status=0
@@ -54,7 +59,6 @@ record() {
 export XDG_CACHE_HOME=$work/cache XDG_CONFIG_HOME=$work/config
 mkdir "$work/hosts"
 cd "$work"
-dotm=$root/usr/bin/dotm
 mount --bind "$root" "$root"
 mounted=true
 
@@ -67,7 +71,7 @@ import json
 import sys
 print('use_module "system/base", kernel_modules: ' + json.dumps(sys.argv[1:]))
 PY
-    record 0 "$label-build" "$dotm" build --host lab
+    record 0 "$label-build" "$initiator_dotm" build --host lab
     readarray -t built < <(python -c 'import json, sys; d=json.load(sys.stdin); print(d["path"]); print(d["sha256"])' < "$work/$label-build.json")
     [[ ${#built[@]} == 2 ]]
 }

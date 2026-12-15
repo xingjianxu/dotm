@@ -7,6 +7,7 @@ umask 077
 # verified R1 mirror tree with official/dist/ and stable minimal + rustfmt
 # + wasm32-unknown-unknown. PACMAN_SYNC is the verified Arch snapshot's
 # sync database directory. Re-run against a fresh copy of the root.
+# Install the same dotm package in the Arch VM to build the input configuration.
 if [[ $# != 5 || $EUID != 0 ]] || ! systemd-detect-virt --vm --quiet; then
     echo 'Run as root in a disposable Arch VM: install-modules-chroot.sh TARGET_ROOT INSTALL_APPLY_SH RUST_DIST CODEX_PROBE_PY PACMAN_SYNC' >&2
     exit 2
@@ -22,13 +23,16 @@ pacman_sync=$(realpath -e -- "$5")
 [[ ! -e $root/usr/bin/ruby && ! -e $root/var/lib/pacman/sync/core.db && ! -e $root/var/lib/pacman/sync/extra.db ]]
 [[ -s $pacman_sync/core.db && -s $pacman_sync/extra.db ]]
 [[ $(ruby --disable-gems -rerb -e 'puts RUBY_VERSION') == 3.4.* ]]
+initiator_dotm=/usr/bin/dotm
+target_dotm=$root/usr/bin/dotm
+pacman -Q dotm
+cmp -- "$initiator_dotm" "$target_dotm"
 # shellcheck source=/dev/null
 source "$installer"
 
 work=$(mktemp -d /var/tmp/dotm-c2-evidence.XXXXXXXX)
 machine=${work##*/}
 machine=${machine,,}
-dotm=$root/usr/bin/dotm
 home=$root/home/c2alice
 profile=/etc/NetworkManager/system-connections/50-dotm-wifi.nmconnection
 firewall=/etc/dotm-nftables.nft
@@ -88,10 +92,10 @@ guest_state() {
 printf 'Evidence %s\n' "$work"
 uname -r
 pacman --root "$root" -Q dotm systemd networkmanager wpa_supplicant nftables caddy rustup python age
-"$dotm" --version
+"$initiator_dotm" --version
 "$root/usr/bin/codex" --version
 printf 'Ruby %s\n' "$(ruby --disable-gems -rerb -e 'puts RUBY_VERSION')"
-sha256sum "$dotm" "$installer" "$rust_dist/official/dist/channel-rust-stable.toml"
+sha256sum "$initiator_dotm" "$target_dotm" "$installer" "$rust_dist/official/dist/channel-rust-stable.toml"
 unshare --net -- nft list ruleset
 guest_state > "$work/guest-before.json"
 
@@ -108,8 +112,8 @@ cd "$workspace"
 install -D -o root -g root -m 0600 "$work/keys.txt" "$root/etc/dotm/age/keys.txt"
 rm "$work/keys.txt"
 wifi_marker=fixture-private-install-wifi
-record 0 seed-wifi "$dotm" secret set install-wifi <<< "$wifi_marker"
-python "$codex_probe" seed c2 | record 0 seed-codex "$dotm" secret set install-login
+record 0 seed-wifi "$initiator_dotm" secret set install-wifi <<< "$wifi_marker"
+python "$codex_probe" seed c2 | record 0 seed-codex "$initiator_dotm" secret set install-login
 
 cat > "$work/manifest.rb" <<'RUBY'
 default_user "c2alice"
@@ -131,7 +135,7 @@ RUBY
 cp "$work/manifest.rb" hosts/lab.rb
 
 build_bundle() {
-    record 0 "$1-build" "$dotm" build --host lab
+    record 0 "$1-build" "$initiator_dotm" build --host lab
     readarray -t built < <(python -c 'import json, sys; d=json.load(sys.stdin); print(d["path"]); print(d["sha256"])' < "$work/$1-build.json")
     [[ ${#built[@]} == 2 ]]
 }
