@@ -55,7 +55,7 @@ impl TargetKey {
                 secrets::load_target_identity()
             })
             .as_ref()
-            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+            .map_err(target_key_error)?;
         if identity.recipient != recipient {
             return Err(io::Error::other(
                 "target private key does not match the bundle public key",
@@ -63,6 +63,20 @@ impl TargetKey {
         }
         Ok(identity)
     }
+}
+
+fn target_key_error(error: &io::Error) -> io::Error {
+    let kind = error.kind();
+    let message = if kind == io::ErrorKind::PermissionDenied {
+        let path = secrets::SYSTEM_IDENTITY;
+        format!(
+            "permission denied reading the target age private key at {path}. \
+             If the target is running without root privileges, re-run the command with --sudo"
+        )
+    } else {
+        error.to_string()
+    };
+    io::Error::new(kind, message)
 }
 
 pub(super) fn materialize(
@@ -78,13 +92,16 @@ pub(super) fn materialize(
         )
     })?;
     let identity = key.get(recipient).map_err(|error| {
-        (
+        let permission_denied = error.kind() == io::ErrorKind::PermissionDenied;
+        let message = if permission_denied {
+            format!("cannot decrypt age items. {error}")
+        } else {
             format!(
                 "cannot decrypt age items using {}: {error}",
                 secrets::SYSTEM_IDENTITY
-            ),
-            error.kind() == io::ErrorKind::PermissionDenied,
-        )
+            )
+        };
+        (message, permission_denied)
     })?;
     for fragment in fragments {
         match fragment {
@@ -224,6 +241,40 @@ pub(crate) fn matches_bytes(mut input: impl io::Read, mut expected: &[u8]) -> io
         match expected.strip_prefix(&buffer[..count]) {
             Some(remaining) => expected = remaining,
             None => return Ok(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_key_error_suggests_sudo_for_permission_denied() {
+        let error = target_key_error(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cannot read target identity",
+        ));
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let message = error.to_string();
+        assert!(message.contains("permission denied"));
+        assert!(message.contains(secrets::SYSTEM_IDENTITY));
+        assert!(message.contains("--sudo"));
+    }
+
+    #[test]
+    fn target_key_error_preserves_non_permission_errors() {
+        for (kind, reason) in [
+            (io::ErrorKind::NotFound, "missing key"),
+            (io::ErrorKind::InvalidData, "invalid key"),
+            (
+                io::ErrorKind::Other,
+                "target private key does not match the bundle public key",
+            ),
+        ] {
+            let error = target_key_error(&io::Error::new(kind, reason));
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.to_string(), reason);
         }
     }
 }
