@@ -3,6 +3,7 @@ pub(crate) mod withdrawal;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
+use std::fmt::Write;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use nix::unistd::{User, getegid, geteuid, getgid, getuid};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 
 use crate::build::Declaration;
@@ -120,8 +121,24 @@ pub struct EnvironmentPlan {
 #[derive(Debug, Serialize)]
 pub struct EnvironmentOverride {
     pub name: String,
+    #[serde(serialize_with = "serialize_override_path")]
     pub path: PathBuf,
     pub sources: Vec<Source>,
+}
+
+fn serialize_override_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    if let Some(path) = path.to_str() {
+        return serializer.serialize_str(path);
+    }
+    // External environment.d files can have arbitrary bytes in their names.
+    let mut display = String::new();
+    for chunk in path.as_os_str().as_encoded_bytes().utf8_chunks() {
+        display.push_str(&chunk.valid().replace('\\', "\\\\"));
+        for byte in chunk.invalid() {
+            write!(display, "\\x{byte:02x}").expect("writing to a String");
+        }
+    }
+    serializer.serialize_str(&display)
 }
 
 pub(super) fn record_systemd(
@@ -715,4 +732,27 @@ fn apply_path_rule(rule: &PathRule, inherited: Vec<OsString>) -> Vec<OsString> {
     let mut seen = BTreeSet::new();
     paths.retain(|part| part.is_empty() || seen.insert(part.clone()));
     paths
+}
+
+#[cfg(test)]
+#[test]
+fn override_path_serializes_non_utf8_bytes_as_escapes() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut entry = EnvironmentOverride {
+        name: "DOTM_TEST".into(),
+        path: r"/etc/environment.d/配置\override.conf".into(),
+        sources: Vec::new(),
+    };
+    let report = serde_json::to_value(&entry).unwrap();
+    assert_eq!(report["path"], r"/etc/environment.d/配置\override.conf");
+
+    let mut bytes = "/etc/environment.d/配置".as_bytes().to_vec();
+    bytes.extend_from_slice(b"\\override\xff\xfe.conf");
+    entry.path = OsString::from_vec(bytes).into();
+    let report = serde_json::to_value(&entry).unwrap();
+    assert_eq!(
+        report["path"],
+        r"/etc/environment.d/配置\\override\xff\xfe.conf"
+    );
 }

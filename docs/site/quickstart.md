@@ -133,15 +133,15 @@ theme=dark
 dotm plan
 ```
 
-因为系统状态已经和配置完全一致，这次会显示没有任何变更。
+系统状态与配置完全一致时，预览会显示 `No changes` 和未变资源的数量。
 
-接着试着把 `hosts/<你的主机名>.rb` 里的 `theme: "dark"` 改成 `theme: "light"`，然后直接运行：
+把 `hosts/<你的主机名>.rb` 里的 `theme: "dark"` 改成 `theme: "light"` 并保存，然后展开差异详情。
 
 ```bash
-dotm plan
+dotm plan --verbose
 ```
 
-预览会显示 `theme` 从 `dark` 改成 `light`。保存文件后即可预览，无需先提交到 Git。
+预览会列出待更新的文件、内容差异和声明来源。dotm 直接读取保存后的文件，因此保存后即可预览。
 
 ## 清理演示环境（可选）
 

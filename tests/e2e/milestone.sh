@@ -201,8 +201,8 @@ hostname_a=$(guest_admin a 'cat /proc/sys/kernel/hostname')
 [[ $hostname_a == dotm-control ]]
 step hostname-entry 0 on_a "cp hosts/lab/host.rb hosts/$hostname_a.rb"
 step hostname-plan 0 root_a 'dotm plan'
-grep -Fx "Host $hostname_a: hosts/$hostname_a.rb" "$out/hostname-plan.stdout"
-grep -Fx "$file_a: add" "$out/hostname-plan.stdout"
+grep -F "hosts/$hostname_a.rb" "$out/hostname-plan.stdout"
+grep -F "+ $file_a" "$out/hostname-plan.stdout"
 snapshot a "$file_a" > "$out/a-after-hostname-plan"
 cmp "$out/a-initial" "$out/a-after-hostname-plan"
 
@@ -272,10 +272,10 @@ wait "$child"
 trap - EXIT
 GUEST
 grep -Fx "$log_marker" "$out/direct-apply.stderr"
-grep -Fx 'Host lab: hosts/lab/host.rb' "$out/direct-apply.stdout"
-grep -Fx 'First apply will bind this machine to lab.' "$out/direct-apply.stdout"
-grep -Fx "$file_a: add" "$out/direct-apply.stdout"
-grep -F 'Apply succeeded.' "$out/direct-apply.stdout"
+grep -F 'hosts/lab/host.rb' "$out/direct-apply.stdout"
+grep -F 'First apply will bind this machine to lab.' "$out/direct-apply.stdout"
+grep -F "+ $file_a" "$out/direct-apply.stdout"
+grep -F 'Apply succeeded' "$out/direct-apply.stdout"
 [[ $(binding standalone) == lab ]]
 expect_file standalone-created standalone "$file_a" hello
 
@@ -404,14 +404,18 @@ cmp "$out/b-initial" "$out/b-after-invalid-frames"
 
 snapshot a "$file_a" > "$out/a-before-remote"
 step b-remote-apply 0 on_a 'dotm apply --host lab --sudo'
-grep -Fx "Bundle SHA-256: $sha" "$out/b-remote-apply.stdout"
-python3 - "$out/b-remote-apply.stdout" "$file_b" <<'PYTHON'
+python3 - "$out/b-remote-apply.stdout" "$file_b" "$sha" <<'PYTHON'
 import pathlib
+import re
 import sys
 
-report, path = sys.argv[1:]
+report, path, digest = sys.argv[1:]
 text = pathlib.Path(report).read_text()
-assert text.index(f"{path}: add\n") < text.index("Host lab: succeeded\n")
+lines = text.splitlines()
+planned = next(i for i, line in enumerate(lines) if line.lstrip().startswith(f"+ {path}"))
+completed = next(i for i, line in enumerate(lines) if "Apply succeeded" in line)
+assert planned < completed, text
+assert re.search(rf"Bundle SHA-256:\s+{re.escape(digest)}\b", text), text
 PYTHON
 [[ $(successful a) == "$sha" && $(successful b) == "$sha" && $(binding b) == lab ]]
 [[ $(cache_stamp "$bundle") == "$initial_cache_stamp" ]]

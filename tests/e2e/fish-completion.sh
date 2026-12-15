@@ -86,7 +86,7 @@ reject_candidate() {
 cd "$workspace"
 expect_candidates 'dotm ' apply build config decrypt disk env import install key plan ports secret
 expect_candidates 'dotm --' --help --version
-expect_candidates 'dotm build --' --host
+expect_candidates 'dotm build --' --color --host --json
 expect_candidates 'dotm disk ' generate prepare-packages
 expect_candidates 'dotm disk --' --help
 expect_candidates 'dotm disk generate --' --arch-packages --help --host --output
@@ -111,20 +111,28 @@ expect_candidates 'dotm install generate --host -d'
 expect_candidates 'dotm install generate --host lab --' --no-identities --offline --output
 expect_candidates 'dotm install generate --host lab --output lab:con' lab:config
 expect_candidates 'dotm install generate --host lab --offline --no-identities --output lab:config --'
-expect_candidates 'dotm plan --' --bundle --host --json --sudo
+expect_candidates 'dotm plan --' --bundle --color --host --json --sudo --verbose
 expect_candidates 'dotm ports ' get
 reject_candidate 'dotm ports --host lab ' get
-expect_candidates 'dotm ports --' --host --json
-expect_candidates 'dotm ports --json --' --host
-expect_candidates 'dotm ports --host get --' --host --json
+expect_candidates 'dotm ports --' --color --host --json
+expect_candidates 'dotm ports --json --' --color --host
+expect_candidates 'dotm ports --host get --' --color --host --json
 expect_candidates 'dotm ports get --' --host --json
 expect_candidates 'dotm ports get sshd --' --host --json
 expect_candidates 'dotm ports get --host lab --' --json
 expect_candidates 'dotm ports get --json --' --host
 expect_candidates 'dotm ports get --host --json --' --json
 expect_candidates 'dotm ports get --host lab --json --'
-expect_candidates 'dotm apply --host lab --' --bundle --host --json --sudo
-expect_candidates 'dotm plan --bundle - --' --json
+expect_candidates 'dotm apply --host lab --' --bundle --color --host --json --sudo --verbose
+expect_candidates 'dotm plan --bundle - --' --color --json --verbose
+for command in build plan apply ports; do
+    expect_candidates "dotm $command --color " always auto never
+    expect_candidates "dotm $command --color=au"
+    reject_candidate "dotm $command --color auto --" --color
+done
+reject_candidate 'dotm build --json --' --json
+reject_candidate 'dotm apply --verbose --' --verbose
+require_candidate 'dotm plan --json --' --verbose
 require_candidate 'dotm plan --bundle demo.tar.zst --' --strict-bundle
 reject_candidate 'dotm apply --bundle demo.tar.zst --strict-bundle --' --strict-bundle
 reject_candidate 'dotm apply --strict-bundle --bundle ' -

@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -234,20 +235,22 @@ puts File.read('target-report.json')
     assert!(report["hosts"][0]["bundle_sha256"].is_null());
 }
 
-#[test]
-fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
+fn apply_preview_fixture() -> (tempfile::TempDir, Value) {
     let temp = tempfile::tempdir().unwrap();
     let workspace = temp.path();
     fs::create_dir(workspace.join("hosts")).unwrap();
     fs::write(workspace.join("hosts/lab.rb"), "# empty configuration\n").unwrap();
+    fs::write(workspace.join("hosts/idle.rb"), "# empty configuration\n").unwrap();
     fs::write(
         workspace.join("ssh"),
         r#"#!/usr/bin/env ruby
 require 'json'
-abort 'expected a single apply request' unless ARGV == ['-T', '--', 'lab', 'sudo', '-n', '--', '/usr/bin/dotm', 'apply', '--bundle', '-', '--json']
+host = ARGV.fetch(2)
+abort 'expected a single apply request' unless ['lab', 'idle'].include?(host) &&
+  ARGV == ['-T', '--', host, 'sudo', '-n', '--', '/usr/bin/dotm', 'apply', '--bundle', '-', '--json']
 header = JSON.parse(STDIN.gets)
 STDIN.read
-report = JSON.parse(File.read('target-report.json'))
+report = JSON.parse(File.read(host == 'lab' ? 'target-report.json' : 'target-idle-report.json'))
 if File.exist?('legacy-receiver')
   if header['frame_version'] != 1
     warn 'dotm: invalid bundle: stdin: unsupported frame_version'
@@ -258,7 +261,28 @@ if File.exist?('legacy-receiver')
 end
 if header['frame_version'] == 2
   STDOUT.sync = true
-  puts JSON.generate(apply_plan: '/target/demo: add', host: 'lab', bundle_sha256: header.fetch('expect_sha256'))
+  preview = {apply_plan: '/target/demo: add', host: host, bundle_sha256: header.fetch('expect_sha256')}
+  if File.exist?('structured-preview')
+    preview[:preview_report] = report.fetch('hosts').first.merge(
+      'status' => 'complete',
+      'exit_code' => 0, 'errors' => [],
+      'changes' => [
+        { 'path' => '/target/demo', 'change' => 'add',
+          'sources' => { 'content' => [{ 'path' => 'features/visible.rb', 'line' => 2 }] } },
+        { 'path' => '/target/unchanged', 'change' => 'unchanged' }
+      ]
+    )
+    preview[:apply_plan] = 'legacy fallback marker'
+    if File.exist?('invalid-preview')
+      field = File.read('invalid-preview')
+      if field == 'null'
+        preview[:preview_report] = nil
+      else
+        preview[:preview_report][field] = 'does not match'
+      end
+    end
+  end
+  puts JSON.generate(preview)
   200.times do
     break if File.exist?('plan-seen')
     sleep 0.05
@@ -266,6 +290,9 @@ if header['frame_version'] == 2
   abort 'initiator did not show the plan before completion' unless File.exist?('plan-seen')
 end
 puts JSON.generate(report)
+code = report.fetch('hosts').first.fetch('exit_code')
+warn 'fixture: write failed' if code == 1
+exit code
 "#,
     )
     .unwrap();
@@ -284,6 +311,13 @@ puts JSON.generate(report)
         }]
     });
     fs::write(workspace.join("target-report.json"), report.to_string()).unwrap();
+    (temp, report)
+}
+
+#[test]
+fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
+    let (temp, report) = apply_preview_fixture();
+    let workspace = temp.path();
     let legacy = workspace.join("legacy-receiver");
     fs::write(&legacy, "").unwrap();
     let output = run(workspace, &["apply", "--host", "lab", "--sudo"]);
@@ -291,38 +325,176 @@ puts JSON.generate(report)
     assert_eq!(output.status.code(), Some(4), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported frame_version"));
     fs::remove_file(legacy).unwrap();
-    let mut child = dotm(workspace, &["apply", "--host", "lab", "--sudo"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let (send, receive) = std::sync::mpsc::channel();
-    let stdout = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            send.send(line.unwrap()).unwrap();
+    for structured in [false, true] {
+        let mut args = vec!["apply", "--host", "lab", "--sudo"];
+        if structured {
+            fs::write(workspace.join("structured-preview"), "").unwrap();
+            args.push("--verbose");
         }
-    });
-    let timely = receive
-        .iter()
-        .take_while(|line| !line.contains("succeeded"))
-        .any(|line| line == "/target/demo: add");
-    fs::write(workspace.join("plan-seen"), "").unwrap();
-    let output = child.wait_with_output().unwrap();
-    reader.join().unwrap();
-    let lines: Vec<_> = receive.try_iter().collect();
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        timely,
-        "preview was not printed before the result: {lines:?}"
-    );
-    assert!(lines.iter().any(|line| line.contains("succeeded")));
+        let mut child = dotm(workspace, &args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let stdout = child.stdout.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                send.send(line.unwrap()).unwrap();
+            }
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut preview = Vec::new();
+        let expected = if structured {
+            "features/visible.rb:2"
+        } else {
+            "/target/demo: add"
+        };
+        let mut timely = false;
+        while let Ok(line) =
+            receive.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            timely = line.contains(expected);
+            preview.push(line);
+            if timely || Instant::now() >= deadline {
+                break;
+            }
+        }
+        // In both protocol forms the fake target blocks before reporting success.
+        fs::write(workspace.join("plan-seen"), "").unwrap();
+        let output = child.wait_with_output().unwrap();
+        reader.join().unwrap();
+        let lines: Vec<_> = receive.try_iter().collect();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            timely,
+            "missing {expected:?} before apply completed: {preview:?} {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("Apply succeeded")),
+            "{lines:?}"
+        );
+        if structured {
+            let text = preview
+                .iter()
+                .chain(&lines)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("/target/demo"), "{text}");
+            assert!(text.contains("/target/unchanged"), "{text}");
+            assert!(!text.contains("legacy fallback marker"), "{text}");
+        }
+        fs::remove_file(workspace.join("plan-seen")).unwrap();
+    }
     let output = run(workspace, &["apply", "--host", "lab", "--sudo", "--json"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
         report
     );
+}
+
+#[test]
+fn invalid_structured_preview_is_rejected_without_showing_legacy_text() {
+    let (temp, _) = apply_preview_fixture();
+    let workspace = temp.path();
+    fs::write(workspace.join("structured-preview"), "").unwrap();
+    fs::write(workspace.join("plan-seen"), "").unwrap();
+    for invalid_field in ["host", "bundle_sha256", "workspace_fingerprint", "null"] {
+        fs::write(workspace.join("invalid-preview"), invalid_field).unwrap();
+        let output = run(workspace, &["apply", "--host", "lab", "--sudo"]);
+        assert_eq!(output.status.code(), Some(1), "{invalid_field}: {output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(!text.contains("legacy fallback marker"), "{text}");
+        assert!(!text.contains("/target/demo"), "{text}");
+        assert!(!text.contains("Apply succeeded"), "{text}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("SSH apply preview does not match the request"),
+            "{invalid_field}: {error}"
+        );
+    }
+}
+
+#[test]
+fn partial_apply_reports_pending_resources_even_if_their_content_is_unchanged() {
+    let (temp, mut partial) = apply_preview_fixture();
+    let workspace = temp.path();
+    fs::write(workspace.join("structured-preview"), "").unwrap();
+    let host = &mut partial["hosts"][0];
+    host["status"] = serde_json::json!("failed");
+    host["exit_code"] = serde_json::json!(1);
+    host["changes"] = serde_json::json!([
+        {"path": "/target/demo", "change": "add", "result": "completed"},
+        {"path": "/target/mid", "change": "update", "result": "failed",
+            "actual_backup_path": "/target/mid.bak"},
+        {"path": "/target/last", "change": "unchanged", "result": "pending"},
+    ]);
+    host["errors"] = serde_json::json!([{"message": "fixture: write failed"}]);
+    fs::write(workspace.join("target-report.json"), partial.to_string()).unwrap();
+    fs::write(workspace.join("plan-seen"), "").unwrap();
+    let output = run(workspace, &["apply", "--host", "lab", "--sudo"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let (_, result) = text.split_once("Ready to apply").unwrap();
+    for (path, status) in [
+        ("/target/demo", "created"),
+        ("/target/mid", "failed"),
+        ("/target/last", "pending"),
+    ] {
+        assert!(
+            result
+                .lines()
+                .any(|line| line.contains(path) && line.ends_with(status)),
+            "{path}: {status} missing from {result}"
+        );
+    }
+    for part in [
+        "Apply failed",
+        "1 completed",
+        "1 failed",
+        "1 pending",
+        "/target/mid.bak",
+    ] {
+        assert!(result.contains(part), "{part:?} missing from {result}");
+    }
+    assert!(!result.contains("Apply succeeded"), "{result}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("fixture: write failed"));
+
+    let built = run(workspace, &["build", "--host", "idle"]);
+    assert!(built.status.success(), "{built:?}");
+    let build: Value = serde_json::from_slice(&built.stdout).unwrap();
+    let idle = serde_json::json!({
+        "schema_version": 1, "command": "apply",
+        "hosts": [{
+            "host": "idle", "status": "succeeded", "exit_code": 0,
+            "bundle_sha256": build["sha256"], "workspace_fingerprint": build["workspace_fingerprint"],
+            "changes": [], "delete_candidates": [], "actions": [],
+            "incomplete_reasons": [], "errors": []
+        }]
+    });
+    fs::write(workspace.join("target-idle-report.json"), idle.to_string()).unwrap();
+    let output = run(
+        workspace,
+        &["apply", "--host", "idle", "--host", "lab", "--sudo"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let (_, summary) = text.split_once("Deployment summary").unwrap();
+    let mut lines = summary.lines().filter(|line| !line.trim().is_empty());
+    let header = lines.next().unwrap();
+    let pending_column = header
+        .split_whitespace()
+        .position(|column| column == "PENDING")
+        .unwrap();
+    for (expected_host, expected_pending) in [("idle", "0"), ("lab", "1")] {
+        let row = lines.next().unwrap().split_whitespace().collect::<Vec<_>>();
+        assert_eq!(row[0], expected_host, "{summary}");
+        // The status symbol occupies a display column of its own.
+        assert_eq!(row[pending_column + 1], expected_pending, "{summary}");
+    }
 }
 
 #[test]

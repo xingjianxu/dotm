@@ -10,11 +10,15 @@ use serde_json::Value;
 
 use dotm::bundle::{BundleError, BundleSelector, Cache, LocatedBundle};
 use dotm::target::Plan;
-use dotm::target::withdrawal::{Candidate, Decisions, Resolution};
+use dotm::target::withdrawal::{Candidate, Decisions};
 use dotm::transport::{self, ssh};
 
+use crate::output::{Output, clean};
+
+use super::render::{self, Phase};
 use super::{
-    Options, Outcome, Report, Terminal, current_package, host_report, workspace, write_candidate,
+    Options, Outcome, Report, Terminal, current_package, diagnostic, host_report, preview_report,
+    workspace,
 };
 
 #[derive(Deserialize)]
@@ -33,6 +37,23 @@ struct ApplyPreview<'a> {
     host: &'a str,
     bundle_sha256: &'a str,
     apply_plan: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    preview_report: Option<Value>,
+}
+
+fn present_value<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+enum Preview {
+    Structured(Value),
+    Legacy(String),
 }
 
 pub(super) fn write_apply_preview(
@@ -45,9 +66,17 @@ pub(super) fn write_apply_preview(
         .bundle_sha256
         .as_deref()
         .expect("verified package digest");
+    let report = preview_report(outcome, plan)?;
+    // Older initiators display this string. Keep it plain and include the
+    // details that those versions used to show.
+    let fallback = Output {
+        color: false,
+        width: 80,
+        verbose: true,
+        terminal: false,
+    };
     let mut text = Vec::new();
-    writeln!(text, "Bundle SHA-256: {bundle_sha256}")?;
-    super::write_text(&mut text, outcome, plan)?;
+    render::host(&mut text, fallback, &report, Phase::Preview)?;
     let apply_plan = String::from_utf8(text).map_err(io::Error::other)?;
     serde_json::to_writer(
         &mut *stdout,
@@ -55,6 +84,7 @@ pub(super) fn write_apply_preview(
             host,
             bundle_sha256,
             apply_plan,
+            preview_report: Some(report),
         },
     )?;
     writeln!(stdout)
@@ -66,8 +96,10 @@ pub(super) fn run(
     terminal: Option<&mut Terminal>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
+    ui: Output,
 ) -> io::Result<u8> {
     let command = if apply { "apply" } else { "plan" };
+    let multi_host = options.hosts.len() > 1;
     let workspace = workspace().and_then(|(settings, root)| {
         let addresses = ssh::addresses(&root, stderr)?;
         let cache = Cache::from_environment().map_err(dotm::config::Error::Io)?;
@@ -97,7 +129,10 @@ pub(super) fn run(
                 &options,
                 apply,
                 terminal,
-                stdout,
+                |host, preview| {
+                    write_preview(stdout, ui, preview, &host, multi_host)?;
+                    stdout.flush()
+                },
             )?
         }
         Err(error) => options
@@ -124,25 +159,35 @@ pub(super) fn run(
         let (code, mut host_result, showed_plan) = match result {
             Ok(result) => result,
             Err((code, reason)) => {
-                writeln!(stderr, "dotm: SSH {name:?}: {reason}")?;
+                writeln!(
+                    stderr,
+                    "dotm: SSH {name:?}: {}",
+                    diagnostic(&reason, options.json)
+                )?;
                 (code, failed_host(name, code, &reason, apply), false)
             }
         };
         exit_code = exit_code.max(code);
-        if options.json {
-            if options.selector.is_some()
-                && let Some(selection) = host.selection
-            {
-                host_result["bundle_selection"] = serde_json::to_value(selection)?;
-            }
-            report.hosts.push(host_result);
-        } else {
-            write_text(stdout, name, &host_result, showed_plan)?;
+        if options.selector.is_some()
+            && let Some(selection) = host.selection
+        {
+            host_result["bundle_selection"] = serde_json::to_value(selection)?;
         }
+        if !options.json {
+            let phase = match (apply, showed_plan) {
+                (true, true) => Phase::Applied,
+                (true, false) => Phase::PreflightFailed,
+                (false, _) => Phase::Plan,
+            };
+            render::host(stdout, ui, &host_result, phase)?;
+        }
+        report.hosts.push(host_result);
     }
     if options.json {
         serde_json::to_writer(&mut *stdout, &report)?;
         writeln!(stdout)?;
+    } else if report.hosts.len() > 1 {
+        render::summary(stdout, ui, &report.hosts, apply)?;
     }
     Ok(exit_code)
 }
@@ -180,11 +225,10 @@ fn run_hosts<'a>(
     options: &Options<'_>,
     apply: bool,
     terminal: Option<&mut Terminal>,
-    stdout: &mut impl Write,
+    display: impl FnMut(String, Preview) -> io::Result<()>,
 ) -> io::Result<Vec<(HostRun<'a>, HostResult)>> {
-    let label_preview = hosts.len() > 1;
     let show_plan = apply && !options.json;
-    let hosts = if label_preview && jobs > 1 && ssh::may_prompt() {
+    let hosts = if hosts.len() > 1 && jobs > 1 && ssh::may_prompt() {
         run_jobs(
             hosts,
             jobs,
@@ -193,7 +237,7 @@ fn run_hosts<'a>(
                 host.check_connection(options.sudo, apply);
                 host
             },
-            |_| Ok(()),
+            |_, _| Ok(()),
         )?
     } else {
         hosts
@@ -207,7 +251,7 @@ fn run_hosts<'a>(
                 let preview = host.preflight(workspace, options);
                 (host, preview)
             },
-            |_| Ok(()),
+            |_, _| Ok(()),
         )?;
         checked
             .into_iter()
@@ -239,25 +283,41 @@ fn run_hosts<'a>(
                     approval.as_ref(),
                     show_plan,
                     |plan| {
-                        let text = if label_preview {
-                            format!("Host {name}: apply preview\n{plan}")
-                        } else {
-                            plan.to_owned()
-                        };
                         events
-                            .send(Event::Preview(text))
+                            .send(Event::Preview(name.to_owned(), plan))
                             .map_err(|_| io::ErrorKind::BrokenPipe.into())
                     },
                 ),
             };
             (host, result)
         },
-        |preview| writeln!(stdout, "{preview}").and_then(|()| stdout.flush()),
+        display,
     )
 }
 
+fn write_preview(
+    stdout: &mut impl Write,
+    ui: Output,
+    preview: Preview,
+    host: &str,
+    label: bool,
+) -> io::Result<()> {
+    match preview {
+        Preview::Structured(report) => render::host(stdout, ui, &report, Phase::Preview),
+        Preview::Legacy(plan) => {
+            if label {
+                writeln!(stdout, "Host {}: apply preview", clean(host))?;
+            }
+            for line in plan.trim_end_matches('\n').lines() {
+                writeln!(stdout, "{}", clean(line))?;
+            }
+            Ok(())
+        }
+    }
+}
+
 enum Event<R> {
-    Preview(String),
+    Preview(String, Preview),
     Finished(usize, R),
 }
 
@@ -268,7 +328,7 @@ fn run_jobs<T: Send, R: Send>(
     jobs: usize,
     needs_prompt: impl Fn(&T) -> bool,
     work: impl Fn(T, &Sender<Event<R>>) -> R + Sync,
-    mut display: impl FnMut(String) -> io::Result<()>,
+    mut display: impl FnMut(String, Preview) -> io::Result<()>,
 ) -> io::Result<Vec<R>> {
     let mut results: Vec<_> = (0..inputs.len()).map(|_| None).collect();
     let (parallel, interactive): (Vec<_>, Vec<_>) = inputs
@@ -287,7 +347,7 @@ fn run_queue<T: Send, R: Send>(
     inputs: Vec<(usize, T)>,
     jobs: usize,
     work: &(impl Fn(T, &Sender<Event<R>>) -> R + Sync),
-    display: &mut impl FnMut(String) -> io::Result<()>,
+    display: &mut impl FnMut(String, Preview) -> io::Result<()>,
     results: &mut [Option<R>],
 ) -> io::Result<()> {
     let count = inputs.len();
@@ -312,8 +372,8 @@ fn run_queue<T: Send, R: Send>(
         let mut displayed = Ok(());
         for event in receive {
             match event {
-                Event::Preview(text) if displayed.is_ok() => displayed = display(text),
-                Event::Preview(_) => {}
+                Event::Preview(host, plan) if displayed.is_ok() => displayed = display(host, plan),
+                Event::Preview(..) => {}
                 Event::Finished(index, result) => results[index] = Some(result),
             }
         }
@@ -409,7 +469,7 @@ impl HostRun<'_> {
         apply: bool,
         approval: Option<&Decisions>,
         show_plan: bool,
-        display: impl FnOnce(&str) -> io::Result<()>,
+        display: impl FnOnce(Preview) -> io::Result<()>,
     ) -> HostResult {
         let ssh = self.connect(options.sudo, if apply { "apply" } else { "plan" })?;
         let selector = options
@@ -446,7 +506,7 @@ fn exchange(
     host: &str,
     package: &LocatedBundle,
     request: Exchange<'_>,
-    display: impl FnOnce(&str) -> io::Result<()>,
+    display: impl FnOnce(Preview) -> io::Result<()>,
     stderr: &mut impl Write,
 ) -> Result<(u8, Value, bool), (u8, String)> {
     let withdrawal_preview = matches!(request, Exchange::WithdrawalPreview);
@@ -489,7 +549,7 @@ fn exchange(
             output,
             show_apply_plan.then_some(display),
             host,
-            &package.info.sha256,
+            &package.info,
         );
         (
             child.wait(),
@@ -543,21 +603,8 @@ fn exchange(
         }
         if response.command == command && response.hosts.len() == 1 {
             let result = response.hosts.remove(0);
-            if result["host"] == host
-                && result["exit_code"] == code
-                && (code != 0 || !show_apply_plan || showed_plan)
-                && result["status"] == Outcome::status(code, command == "apply")
-                && result["bundle_sha256"] == package.info.sha256
-                && result["workspace_fingerprint"] == package.info.workspace_fingerprint
-                && [
-                    "changes",
-                    "delete_candidates",
-                    "actions",
-                    "incomplete_reasons",
-                    "errors",
-                ]
-                .iter()
-                .all(|field| result[field].is_array())
+            if (code != 0 || !show_apply_plan || showed_plan)
+                && valid_host_report(&result, host, &package.info, code, command == "apply")
             {
                 return Ok((code, result, showed_plan));
             }
@@ -568,9 +615,9 @@ fn exchange(
 
 fn read_response(
     output: impl Read,
-    display: Option<impl FnOnce(&str) -> io::Result<()>>,
+    display: Option<impl FnOnce(Preview) -> io::Result<()>>,
     host: &str,
-    digest: &str,
+    bundle: &dotm::bundle::BundleInfo,
 ) -> io::Result<(Vec<u8>, bool)> {
     let mut output = BufReader::new(output);
     let mut response = Vec::new();
@@ -578,14 +625,25 @@ fn read_response(
     if let Some(display) = display {
         output.read_until(b'\n', &mut response)?;
         if let Ok(frame) = serde_json::from_slice::<ApplyPreview<'_>>(&response) {
-            preview = Some(if frame.host == host && frame.bundle_sha256 == digest {
-                display(frame.apply_plan.trim_end_matches('\n'))
-            } else {
-                Err(io::Error::new(
+            let mismatch = || {
+                io::Error::new(
                     io::ErrorKind::InvalidData,
                     "SSH apply preview does not match the request",
-                ))
-            });
+                )
+            };
+            preview = Some(
+                if frame.host != host || frame.bundle_sha256 != bundle.sha256 {
+                    Err(mismatch())
+                } else {
+                    match frame.preview_report {
+                        Some(report) if valid_host_report(&report, host, bundle, 0, false) => {
+                            display(Preview::Structured(report))
+                        }
+                        Some(_) => Err(mismatch()),
+                        None => display(Preview::Legacy(frame.apply_plan)),
+                    }
+                },
+            );
             response.clear();
         }
     }
@@ -596,251 +654,37 @@ fn read_response(
     Ok((response, showed_plan))
 }
 
+fn valid_host_report(
+    report: &Value,
+    host: &str,
+    bundle: &dotm::bundle::BundleInfo,
+    code: u8,
+    apply: bool,
+) -> bool {
+    report["host"] == host
+        && report["exit_code"] == code
+        && report["status"] == Outcome::status(code, apply)
+        && report["bundle_sha256"] == bundle.sha256
+        && report["workspace_fingerprint"] == bundle.workspace_fingerprint
+        && [
+            "changes",
+            "delete_candidates",
+            "actions",
+            "incomplete_reasons",
+            "errors",
+        ]
+        .iter()
+        .all(|field| report[field].is_array())
+}
+
 fn failed_host(host: &str, code: u8, reason: &str, apply: bool) -> Value {
     let mut outcome = Outcome {
         host: Some(host.to_owned()),
         ..Outcome::default()
     };
     outcome.failure(code, reason);
-    serde_json::to_value(host_report(&outcome, apply)).expect("serializable host result")
-}
-
-fn write_text(
-    stdout: &mut impl Write,
-    host: &str,
-    result: &Value,
-    showed_plan: bool,
-) -> io::Result<()> {
-    let status = result["status"].as_str().unwrap_or("failed");
-    writeln!(stdout, "Host {host}: {status}")?;
-    if !showed_plan && let Some(digest) = result["bundle_sha256"].as_str() {
-        writeln!(stdout, "Bundle SHA-256: {digest}")?;
-    }
-    if result["will_bind"] == true && status == "complete" {
-        writeln!(stdout, "First apply will bind this machine to {host}.")?;
-    }
-    if !showed_plan
-        && let Some(value) = result.get("packages")
-        && let Ok(packages) = dotm::target::PackagePlan::deserialize(value)
-    {
-        super::write_packages(stdout, &packages)?;
-    }
-    if !showed_plan && let Some(stage) = result["pam_login"].as_str() {
-        writeln!(stdout, "{stage}")?;
-    }
-    for account in result["accounts"].as_array().into_iter().flatten() {
-        let Some(name) = account["name"].as_str() else {
-            continue;
-        };
-        let created = account["creation_result"] == "completed";
-        let updated = account["update_result"] == "completed";
-        let preview = !showed_plan
-            && account["creation_result"].is_null()
-            && account["update_result"].is_null();
-        let create = account["create"] == true;
-        if created {
-            writeln!(stdout, "Account {name}: created")?;
-        } else if account["creation_result"] == "failed" {
-            writeln!(stdout, "Account {name}: creation failed")?;
-        }
-        if updated {
-            writeln!(stdout, "Account {name}: updated")?;
-        } else if account["update_result"] == "failed" {
-            writeln!(stdout, "Account {name}: update failed")?;
-        }
-        if preview {
-            let status = if create { "create" } else { "reuse" };
-            writeln!(stdout, "Account {name}: {status}")?;
-            if let Some(group_create) = account["sysuser"]["group_create"].as_bool() {
-                super::write_sysuser_group(stdout, name, group_create)?;
-            }
-        }
-        for row in account["attributes"].as_array().into_iter().flatten() {
-            let Some(attribute) = row["attribute"].as_str() else {
-                continue;
-            };
-            let needs_change = row["needs_change"] == true;
-            if preview
-                || (needs_change && super::account_attribute_completed(attribute, created, updated))
-            {
-                super::write_account_attribute(
-                    stdout,
-                    attribute,
-                    &row["before"],
-                    &row["after"],
-                    needs_change,
-                    preview && create,
-                )?;
-            }
-        }
-        let linger = &account["linger"];
-        if let Some(after) = linger["after"].as_bool() {
-            if linger["result"] == "completed" {
-                writeln!(stdout, "Account {name}: set linger to {after}")?;
-            } else if preview {
-                if let Some(before) = linger["before"].as_bool() {
-                    writeln!(stdout, "  linger: {before} -> {after}")?;
-                } else {
-                    writeln!(stdout, "  linger after creation: {after}")?;
-                }
-            }
-        }
-    }
-    for shell in result["login_shells"].as_array().into_iter().flatten() {
-        if showed_plan && shell["result"] != "completed" {
-            continue;
-        }
-        if let (Some(name), Some(operation)) = (shell["name"].as_str(), shell["operation"].as_str())
-        {
-            super::write_login_shell_change(
-                stdout,
-                name,
-                shell["before"].as_str(),
-                shell["after"].as_str(),
-                operation,
-            )?;
-        }
-    }
-    for change in result["changes"].as_array().into_iter().flatten() {
-        let backup_label = if change["encrypted_backup"] == true {
-            "encrypted backup"
-        } else {
-            "backup"
-        };
-        let Some(path) = change["path"].as_str() else {
-            continue;
-        };
-        if showed_plan {
-            if let Some(result) = change["result"].as_str() {
-                writeln!(stdout, "{path}: {result}")?;
-            }
-            if let Some(backup) = change["actual_backup_path"].as_str() {
-                if change["encrypted_backup"] == true {
-                    writeln!(stdout, "  encrypted backup: {backup}")?;
-                } else {
-                    writeln!(stdout, "  backed up to {backup}")?;
-                }
-            }
-            continue;
-        }
-        let action = match change["change"].as_str() {
-            Some("take_over") => "take over without modifying",
-            Some("management_unknown") => "management state unknown",
-            Some(action) => action,
-            None => continue,
-        };
-        writeln!(stdout, "{path}: {action}")?;
-        if let Some(backup) = change["actual_backup_path"]
-            .as_str()
-            .or_else(|| change["backup_path"].as_str())
-        {
-            writeln!(stdout, "  {backup_label}: {backup}")?;
-        }
-        if let Some(result) = change["result"].as_str() {
-            writeln!(stdout, "  result: {result}")?;
-        }
-        for diff in change["diff"].as_array().into_iter().flatten() {
-            if let Some(attribute) = diff["attribute"].as_str() {
-                writeln!(
-                    stdout,
-                    "  {attribute}: {} -> {}",
-                    diff["before"], diff["after"]
-                )?;
-            }
-        }
-        if let Some(sources) = change["sources"].as_object() {
-            for (attribute, sites) in sources {
-                for site in sites.as_array().into_iter().flatten() {
-                    if let (Some(path), Some(line)) = (site["path"].as_str(), site["line"].as_u64())
-                    {
-                        writeln!(stdout, "  {attribute} from {path}:{line}")?;
-                    }
-                }
-            }
-        }
-    }
-    if !showed_plan {
-        for unit in result["systemd_units"].as_array().into_iter().flatten() {
-            let Some(name) = unit["name"].as_str() else {
-                continue;
-            };
-            let account = unit["account"].as_str().unwrap_or("system");
-            let running_status = unit["running_status"].as_str();
-            for attribute in ["enabled", "running"] {
-                let setting = &unit[attribute];
-                if let Some(after) = setting["after"].as_bool() {
-                    let before = setting["before"]
-                        .as_bool()
-                        .map_or("unknown", |value| if value { "true" } else { "false" });
-                    let suffix =
-                        if attribute == "running" && running_status == Some("skipped_offline") {
-                            " (skipped_offline)"
-                        } else {
-                            ""
-                        };
-                    writeln!(
-                        stdout,
-                        "Systemd unit {name} ({account}): {attribute} {before} -> {after}{suffix}"
-                    )?;
-                }
-            }
-        }
-        for environment in result["environment"].as_array().into_iter().flatten() {
-            let account = environment["account"].as_str().unwrap_or("system");
-            let entry = environment["entry"]
-                .as_str()
-                .unwrap_or("the next env exec or user action");
-            let path = environment["path"].as_str().unwrap_or_default();
-            writeln!(
-                stdout,
-                "Environment ({account}), used on {entry} at {path}:"
-            )?;
-            for notice in environment["overrides"].as_array().into_iter().flatten() {
-                if let (Some(name), Some(path)) = (notice["name"].as_str(), notice["path"].as_str())
-                {
-                    writeln!(stdout, "  {name} may be overridden by {path}")?;
-                }
-                for source in notice["sources"].as_array().into_iter().flatten() {
-                    if let (Some(path), Some(line)) =
-                        (source["path"].as_str(), source["line"].as_u64())
-                    {
-                        writeln!(stdout, "    {path}:{line}")?;
-                    }
-                }
-            }
-            for variable in environment["variables"].as_array().into_iter().flatten() {
-                if let Some(name) = variable["name"].as_str() {
-                    writeln!(
-                        stdout,
-                        "  {name}: {} -> {}",
-                        variable["before"], variable["after"]
-                    )?;
-                    for source in variable["sources"].as_array().into_iter().flatten() {
-                        if let (Some(path), Some(line)) =
-                            (source["path"].as_str(), source["line"].as_u64())
-                        {
-                            writeln!(stdout, "    {path}:{line}")?;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if !showed_plan && let Some(candidates) = result["delete_candidates"].as_array() {
-        for candidate in candidates {
-            if let Ok(candidate) = serde_json::from_value(candidate.clone()) {
-                write_candidate(stdout, &candidate)?;
-            }
-        }
-    }
-    if let Some(withdrawals) = result["withdrawal_results"].as_object() {
-        for (path, result) in withdrawals {
-            if let Ok(result) = serde_json::from_value::<Resolution>(result.clone()) {
-                writeln!(stdout, "{path}: {}", result.description())?;
-            }
-        }
-    }
-    Ok(())
+    serde_json::to_value(host_report(&outcome, &outcome.plan, apply))
+        .expect("serializable host result")
 }
 
 #[cfg(test)]
@@ -848,7 +692,9 @@ fn write_text(
 fn account_text_redacts_passwords_for_remote_preview_and_apply() {
     let hash = "$6$fixture$synthetic-remote-password-hash";
     let mut report = serde_json::json!({
+        "host": "lab",
         "status": "complete",
+        "exit_code": 0,
         "accounts": [{
             "name": "alice",
             "create": true,
@@ -858,8 +704,14 @@ fn account_text_redacts_passwords_for_remote_preview_and_apply() {
             ],
         }],
     });
+    let output = Output {
+        color: false,
+        width: 80,
+        verbose: true,
+        terminal: false,
+    };
     let mut preview = Vec::new();
-    write_text(&mut preview, "lab", &report, false).unwrap();
+    render::host(&mut preview, output, &report, Phase::Preview).unwrap();
     let preview = String::from_utf8(preview).unwrap();
     assert!(preview.contains("Account alice: create"));
     assert!(preview.contains("password after creation: update (redacted)"));
@@ -867,12 +719,13 @@ fn account_text_redacts_passwords_for_remote_preview_and_apply() {
 
     report["accounts"][0]["creation_result"] = "completed".into();
     report["accounts"][0]["update_result"] = "completed".into();
+    report["status"] = "succeeded".into();
     let mut applied = Vec::new();
-    write_text(&mut applied, "lab", &report, true).unwrap();
+    render::host(&mut applied, output, &report, Phase::Applied).unwrap();
     let applied = String::from_utf8(applied).unwrap();
     assert!(applied.contains("Account alice: created"));
     assert!(applied.contains("Account alice: updated"));
-    assert!(applied.contains("comment: null -> \"Alice\""));
+    assert!(applied.contains(r#"comment: null → "Alice""#));
     assert!(applied.contains("password: update (redacted)"));
     assert!(!applied.contains(hash));
 }

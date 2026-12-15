@@ -215,10 +215,18 @@ wait "$parallel_pid"
 wait "$local_pid"
 [[ $(admin a "cat '$base/gates.log'") == $'serial\nparallel' ]]
 expect 0 text-batch on_a 'dotm apply --host node-a --host node-b --sudo'
-for host in node-a node-b; do
-    grep -Fx "Host $host: apply preview" "$out/text-batch.json"
-    grep -Fx "Host $host: succeeded" "$out/text-batch.json"
-done
+python3 - "$out/text-batch.json" <<'PYTHON'
+from pathlib import Path
+import sys
+
+text = Path(sys.argv[1]).read_text()
+main, summary = text.split("Deployment summary", 1)
+for host in ("node-a", "node-b"):
+    assert any(host in line and "Apply preview" in line for line in main.splitlines()), text
+    assert any(host in line and "succeeded" in line for line in summary.splitlines()), text
+assert main.count("Apply succeeded") == 2, text
+assert summary.index("node-a") < summary.index("node-b"), text
+PYTHON
 
 admin b "tee '$policy' >/dev/null && chmod 0440 '$policy' && visudo -cf '$policy'" <<'SUDOERS'
 runner ALL=(root) !/usr/bin/dotm

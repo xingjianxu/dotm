@@ -94,12 +94,16 @@ assert_code 0 b-plan-alias on_a 'dotm plan --host lab --sudo --json'
 on_a 'dotm apply --host lab --sudo' > "$out/b-apply.txt" 2> "$out/b-apply.err"
 python3 - "$name" "$digest" "$out/b-apply.txt" <<'PYTHON'
 from pathlib import Path
+import re
 import sys
 
 name, digest, path = sys.argv[1:]
 text = Path(path).read_text()
-assert text.index(f"/srv/home/alice/{name}: add") < text.index("Host lab: succeeded"), text
-assert f"Bundle SHA-256: {digest}" in text, text
+lines = text.splitlines()
+planned = next(i for i, line in enumerate(lines) if line.lstrip().startswith(f"+ /srv/home/alice/{name}"))
+completed = next(i for i, line in enumerate(lines) if "Apply succeeded" in line)
+assert planned < completed, text
+assert re.search(rf"Bundle SHA-256:\s+{re.escape(digest)}\b", text), text
 PYTHON
 assert_code 0 b-apply-alias on_a 'dotm apply --host lab --sudo --json'
 [[ $(value bundle_sha256 < "$out/b-plan-alias.json") == "$digest" ]]
@@ -110,7 +114,7 @@ assert_code 0 b-apply-alias on_a 'dotm apply --host lab --sudo --json'
 [[ $(sql_b 'SELECT bundle_sha256 FROM last_success') == "$digest" ]]
 remote admin-b "sudo -n cat /var/log/dotm-ssh-acceptance.log" > "$out/b-sudo.log"
 rg 'COMMAND=/usr/bin/dotm apply --bundle - --json$' "$out/b-sudo.log"
-on_a 'dotm plan --host lab --sudo' > "$out/b-plan.txt" 2> "$out/b-plan.err"
+on_a 'dotm plan --host lab --sudo --verbose' > "$out/b-plan.txt" 2> "$out/b-plan.err"
 rg -F "$digest" "$out/b-plan.txt"
 rg -F "/srv/home/alice/$name" "$out/b-plan.txt"
 printf 'A local and B remote used one package digest %s with distinct home directories.\n' "$digest"

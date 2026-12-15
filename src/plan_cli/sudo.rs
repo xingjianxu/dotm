@@ -8,10 +8,13 @@ use dotm::bundle::LocatedBundle;
 use dotm::target::withdrawal::{Candidate, Decisions};
 use dotm::transport;
 
+use crate::output::Output;
+
 use super::{Outcome, Terminal};
 
 pub(super) const WITHDRAWAL_PREFLIGHT: &str = "--local-withdrawal-preflight";
 pub(super) const HOST_PROBE: &str = "--local-host-probe";
+pub(super) const OUTPUT_WIDTH: &str = "--local-output-width";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +54,7 @@ impl Target {
         json: bool,
         probe: bool,
         withdrawal_preflight: bool,
+        output: Output,
     ) -> io::Result<Self> {
         let mut command = Command::new("/usr/bin/sudo");
         if File::open("/dev/tty").is_err() {
@@ -64,6 +68,18 @@ impl Target {
             .current_dir("/");
         if json {
             command.arg("--json");
+        } else if output.color || output.terminal || output.verbose {
+            // The child's stdout is a pipe. Apply the initiator's resolved
+            // settings without relying on sudo's environment or terminal.
+            command.args(["--color", if output.color { "always" } else { "never" }]);
+            if output.verbose {
+                command.arg("--verbose");
+            }
+            if output.terminal {
+                command
+                    .arg(OUTPUT_WIDTH)
+                    .arg(output.width.max(1).to_string());
+            }
         }
         if probe {
             command.arg(HOST_PROBE);

@@ -1,16 +1,20 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 
+use console::measure_text_width;
 use dotm::build::{self, PortEntry, PortStatus, PortValue, SourceLocation};
 use dotm::bundle::lock_workspace_reader;
 use serde::Serialize;
 
-const USAGE: &str = "Usage: dotm ports [--host <name> ...] [--json]\n       dotm ports get <name> [--host <name>] [--json]";
+use crate::output::{Color, Output, Tone, clean};
+
+const USAGE: &str = "Usage: dotm ports [--host <name> ...] [--json] [--color auto|always|never]\n       dotm ports get <name> [--host <name>] [--json]";
 
 enum Command {
     List {
         hosts: Vec<String>,
         json: bool,
+        color: Color,
     },
     Get {
         name: String,
@@ -54,7 +58,9 @@ struct GetReport {
 
 pub fn run(arguments: &[OsString]) -> io::Result<u8> {
     match parse_options(arguments) {
-        Ok(Command::List { hosts, json }) => run_list(hosts, json),
+        Ok(Command::List { hosts, json, color }) => {
+            run_list(hosts, json, Output::new(color, false))
+        }
         Ok(Command::Get { name, host, json }) => run_get(name, host, json),
         Err(ParseError::Usage) => {
             eprintln!("{USAGE}");
@@ -69,7 +75,7 @@ pub fn run(arguments: &[OsString]) -> io::Result<u8> {
     }
 }
 
-fn run_list(mut hosts: Vec<String>, json: bool) -> io::Result<u8> {
+fn run_list(mut hosts: Vec<String>, json: bool, ui: Output) -> io::Result<u8> {
     let (workspace, local_host) = match crate::prepare_build(hosts.is_empty()) {
         Ok(result) => result,
         Err(error) => return crate::handle_config(Err(error)),
@@ -118,7 +124,7 @@ fn run_list(mut hosts: Vec<String>, json: bool) -> io::Result<u8> {
             if printed_host {
                 writeln!(stdout)?;
             }
-            write_table(&mut stdout, &outcome.host, &outcome.ports)?;
+            write_table(&mut stdout, &outcome.host, &outcome.ports, ui)?;
             printed_host = true;
         }
     }
@@ -191,6 +197,7 @@ fn parse_options(arguments: &[OsString]) -> Result<Command, ParseError> {
     let mut hosts = Vec::new();
     let mut name = None;
     let mut json = false;
+    let mut color = None;
     while let Some(argument) = arguments.next() {
         match argument.to_str().ok_or(ParseError::Usage)? {
             "--host" if !get || hosts.is_empty() => {
@@ -202,6 +209,10 @@ fn parse_options(arguments: &[OsString]) -> Result<Command, ParseError> {
                 hosts.push(host.to_owned());
             }
             "--json" if !json => json = true,
+            "--color" if !get && color.is_none() => {
+                let value = arguments.next().ok_or(ParseError::Usage)?;
+                color = Some(Color::parse(value).ok_or(ParseError::Usage)?);
+            }
             value if get && name.is_none() && !value.is_empty() && !value.starts_with('-') => {
                 name = Some(value.to_owned());
             }
@@ -209,7 +220,11 @@ fn parse_options(arguments: &[OsString]) -> Result<Command, ParseError> {
         }
     }
     if !get {
-        return Ok(Command::List { hosts, json });
+        return Ok(Command::List {
+            hosts,
+            json,
+            color: color.unwrap_or_default(),
+        });
     }
     let name = name.ok_or(ParseError::Usage)?;
     if !valid_port_name(&name) {
@@ -243,65 +258,147 @@ fn format_value(value: &PortValue) -> String {
     }
 }
 
-fn write_table(output: &mut impl Write, host: &str, ports: &[PortEntry]) -> io::Result<()> {
-    writeln!(output, "Host {host}:")?;
+struct PortRow<'a> {
+    name: &'a str,
+    value: String,
+    status: String,
+    tone: Tone,
+    source: String,
+    claims: Vec<String>,
+}
+
+impl<'a> From<&'a PortEntry> for PortRow<'a> {
+    fn from(port: &'a PortEntry) -> Self {
+        let (status, tone) = match port.status {
+            PortStatus::Active => ("active", Tone::Good),
+            PortStatus::Fixed => ("fixed", Tone::Info),
+            PortStatus::Reserved => ("reserved", Tone::Warn),
+            PortStatus::Defined => ("defined", Tone::Muted),
+        };
+        let status = if port.shared {
+            format!("{status} (shared)")
+        } else {
+            status.to_owned()
+        };
+        let claims = if port.claims.as_slice() == std::slice::from_ref(&port.source) {
+            Vec::new()
+        } else {
+            port.claims.iter().map(format_location).collect()
+        };
+        Self {
+            name: &port.name,
+            value: format_value(&port.value),
+            status,
+            tone,
+            source: format_location(&port.source),
+            claims,
+        }
+    }
+}
+
+fn write_table(
+    output: &mut impl Write,
+    host: &str,
+    ports: &[PortEntry],
+    ui: Output,
+) -> io::Result<()> {
+    let label = if ui.terminal { "Ports" } else { "" };
+    ui.header(output, host, label)?;
     if ports.is_empty() {
-        return writeln!(output, "  (no ports)");
+        return writeln!(output, "  {}", ui.paint(Tone::Muted, "(no ports)"));
     }
 
-    let rows: Vec<_> = ports
-        .iter()
-        .map(|port| {
-            let status = match port.status {
-                PortStatus::Active => "active",
-                PortStatus::Fixed => "fixed",
-                PortStatus::Reserved => "reserved",
-                PortStatus::Defined => "defined",
-            };
-            let status = if port.shared {
-                format!("{status} (shared)")
-            } else {
-                status.to_owned()
-            };
-            (port, format_value(&port.value), status)
-        })
-        .collect();
-    let name_width = rows
-        .iter()
-        .map(|(port, _, _)| port.name.len())
-        .max()
-        .unwrap_or(0);
-    let value_width = rows
-        .iter()
-        .map(|(_, value, _)| value.len())
-        .max()
-        .unwrap_or(0);
-    let status_width = rows
-        .iter()
-        .map(|(_, _, status)| status.len())
-        .max()
-        .unwrap_or(0);
-    for (port, value, status) in rows {
+    let rows: Vec<_> = ports.iter().map(PortRow::from).collect();
+    let [name_width, value_width, status_width, source_width] =
+        rows.iter().fold([4, 4, 6, 6], |mut widths, row| {
+            for (width, text) in
+                widths
+                    .iter_mut()
+                    .zip([row.name, &row.value, &row.status, &row.source])
+            {
+                *width = (*width).max(measure_text_width(text));
+            }
+            widths
+        });
+    let leading_width = 8 + name_width + value_width + status_width;
+    if leading_width + source_width > ui.width {
+        for row in rows {
+            write_port_details(output, ui, row)?;
+        }
+        return Ok(());
+    }
+
+    writeln!(
+        output,
+        "  {}",
+        ui.paint(
+            Tone::Title,
+            format_args!(
+                "{:<name_width$}  {:<value_width$}  {:<status_width$}  SOURCE",
+                "NAME", "PORT", "STATUS"
+            ),
+        ),
+    )?;
+    for row in rows {
+        let PortRow {
+            name,
+            value,
+            status,
+            tone,
+            source,
+            claims,
+        } = row;
+        let status = ui.paint(tone, format_args!("{status:<status_width$}"));
         write!(
             output,
-            "  {:<name_width$}  {value:<value_width$}  {status:<status_width$}  {}",
-            port.name,
-            format_location(&port.source),
+            "  {name:<name_width$}  {value:<value_width$}  {status}  {source}",
         )?;
-        if !port.claims.is_empty() && port.claims.as_slice() != std::slice::from_ref(&port.source) {
-            let claims = port
-                .claims
-                .iter()
-                .map(format_location)
-                .collect::<Vec<_>>()
-                .join(", ");
-            write!(output, "  claims: {claims}")?;
+        if claims.is_empty() {
+            writeln!(output)?;
+            continue;
         }
-        writeln!(output)?;
+        let joined = claims.join(", ");
+        if leading_width + measure_text_width(&source) + 10 + measure_text_width(&joined)
+            <= ui.width
+        {
+            writeln!(output, "  claims: {joined}")?;
+        } else {
+            writeln!(output)?;
+            write_claims(output, ui, &claims)?;
+        }
     }
     Ok(())
 }
 
+fn write_port_details(output: &mut impl Write, ui: Output, row: PortRow<'_>) -> io::Result<()> {
+    let status = ui.paint(row.tone, &row.status);
+    if 6 + row.name.len() + row.value.len() + row.status.len() <= ui.width {
+        writeln!(output, "  {}  {}  {status}", row.name, row.value)?;
+    } else {
+        writeln!(output, "  {}", ui.paint(Tone::Title, row.name))?;
+        writeln!(output, "    port: {}", row.value)?;
+        writeln!(output, "    status: {status}")?;
+    }
+    writeln!(output, "    source: {}", row.source)?;
+    write_claims(output, ui, &row.claims)
+}
+
+fn write_claims(output: &mut impl Write, ui: Output, claims: &[String]) -> io::Result<()> {
+    if claims.is_empty() {
+        return Ok(());
+    }
+    let joined = claims.join(", ");
+    if 12 + measure_text_width(&joined) <= ui.width {
+        writeln!(output, "    claims: {joined}")
+    } else {
+        writeln!(output, "    claims:")?;
+        for source in claims {
+            writeln!(output, "      {source}")?;
+        }
+        Ok(())
+    }
+}
+
 fn format_location(location: &SourceLocation) -> String {
-    format!("{}:{}", location.path, location.line)
+    format!("{}:{}", clean(&location.path), location.line)
 }

@@ -176,7 +176,8 @@ for scope in a b; do
         [[ $(remote admin-b "sha256sum '$db'") == "$before" ]]
         target "test ! -e '$(home b)/$base'"
         python3 "$out/tty.py" "$config" b "$repo" "$(home b)" empty > "$out/b-strict-empty.txt"
-        rg -F 'Host lab: succeeded' "$out/b-strict-empty.txt"
+        rg -F 'Host lab' "$out/b-strict-empty.txt"
+        rg -F 'Apply succeeded' "$out/b-strict-empty.txt"
         [[ $(sql b 'SELECT count(*) FROM apply_runs') == 1 ]]
         allow_baseline_b
     fi
