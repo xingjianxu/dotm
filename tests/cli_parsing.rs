@@ -103,6 +103,44 @@ fn config_values_that_look_like_flags_reach_config_validation() {
 }
 
 #[test]
+fn help_and_version_flags_do_not_bypass_argument_validation() {
+    let workspace = tempfile::tempdir().unwrap();
+    for args in [
+        &["--version", "bogus"][..],
+        &["--version", "--version"],
+        &["ports", "get", "--help", "--unknown"],
+    ] {
+        let output = run(workspace.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}: {output:?}");
+    }
+}
+
+#[test]
+fn unknown_commands_do_not_suggest_internal_entry_points() {
+    let workspace = tempfile::tempdir().unwrap();
+    let output = run(workspace.path(), &["__initialize-stat"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(!diagnostic.is_empty());
+    assert!(!diagnostic.contains("__initialize-state"), "{diagnostic}");
+}
+
+#[test]
+fn unexpected_secret_set_argument_is_not_echoed() {
+    let workspace = tempfile::tempdir().unwrap();
+    let private_value = "EXAMPLE_PRIVATE_VALUE";
+    let output = run(workspace.path(), &["secret", "set", "name", private_value]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(diagnostic.contains("Usage"), "{diagnostic}");
+    assert!(!diagnostic.contains(private_value), "{diagnostic}");
+}
+
+#[test]
 fn local_host_values_take_precedence_over_option_syntax() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
@@ -144,8 +182,10 @@ fn argument_errors_keep_the_deployment_json_protocol() {
     let root = workspace.path();
     for args in [
         &["plan", "--json", "--strict-bundle"][..],
+        &["plan", "--json", "--strict-bundle", "--help"],
         &["plan", "--bundle", "--json"],
         &["apply", "--json", "--bundle", "-", "--sudo"],
+        &["apply", "--json", "--bundle", "-", "--sudo", "--help"],
         &["apply", "--json", "--"],
     ] {
         let output = run(root, args);

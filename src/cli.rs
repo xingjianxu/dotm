@@ -137,10 +137,47 @@ impl Cli {
     pub fn parse_arguments(arguments: &[OsString]) -> Result<Self, clap::Error> {
         let mut command = Self::command();
         command.build();
-        check_spelling(&command, arguments.get(1..).unwrap_or_default())?;
-        let mut matches = command.try_get_matches_from(arguments)?;
+        let tokens = arguments.get(1..).unwrap_or_default();
+        check_spelling(&command, tokens)?;
+        let mut matches = match command.try_get_matches_from_mut(arguments) {
+            Ok(matches) => matches,
+            // Clap can report help or version before checking later arguments.
+            Err(error)
+                if error.kind() == ErrorKind::DisplayHelp && !standalone_help(&command, tokens) =>
+            {
+                return Err(command.error(
+                    ErrorKind::UnknownArgument,
+                    "request help with only a command path followed by --help or -h",
+                ));
+            }
+            Err(error)
+                if error.kind() == ErrorKind::DisplayVersion
+                    && !matches!(tokens, [flag] if flag == "--version" || flag == "-V") =>
+            {
+                return Err(command.error(
+                    ErrorKind::UnknownArgument,
+                    "request the version with only --version or -V",
+                ));
+            }
+            Err(error) => return Err(error),
+        };
         Self::from_arg_matches_mut(&mut matches)
     }
+}
+
+fn standalone_help(root: &clap::Command, tokens: &[OsString]) -> bool {
+    let Some((flag, path)) = tokens.split_last() else {
+        return false;
+    };
+    (flag == "--help" || flag == "-h")
+        && path
+            .iter()
+            .try_fold(root, |command, name| {
+                command
+                    .find_subcommand(name.to_str()?)
+                    .filter(|command| !command.is_hide_set())
+            })
+            .is_some()
 }
 
 pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Result<u8> {
@@ -148,13 +185,20 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
     if code == 2 {
         let command = arguments.get(1).and_then(|arg| arg.to_str());
         match command {
-            Some("build") => {
+            Some(name @ ("build" | "secret")) => {
                 let mut root = Cli::command();
                 root.build();
-                let build = root
-                    .find_subcommand_mut("build")
-                    .expect("build is a subcommand");
-                writeln!(io::stderr().lock(), "{}", build.render_usage())?;
+                let command = root.find_subcommand_mut(name).expect("public subcommand");
+                // Secret arguments can contain plaintext accidentally supplied by a caller.
+                let usage = match arguments
+                    .get(2)
+                    .and_then(|arg| arg.to_str())
+                    .and_then(|arg| command.find_subcommand_mut(arg))
+                {
+                    Some(subcommand) => subcommand.render_usage(),
+                    None => command.render_usage(),
+                };
+                writeln!(io::stderr().lock(), "{usage}")?;
                 return Ok(2);
             }
             Some("ports") => return ports_cli::usage_error(),
