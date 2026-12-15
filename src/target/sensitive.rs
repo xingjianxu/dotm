@@ -65,6 +65,23 @@ impl TargetKey {
     }
 }
 
+fn identity_diagnostic(error: io::Error) -> (String, bool) {
+    let path = secrets::SYSTEM_IDENTITY;
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        return (
+            format!(
+                "permission denied reading the target age private key at {path}. \
+                 If the target is running without root privileges, re-run the command with --sudo"
+            ),
+            true,
+        );
+    }
+    (
+        format!("cannot decrypt age items using {path}: {error}"),
+        false,
+    )
+}
+
 pub(super) fn materialize(
     bundle: &VerifiedBundle,
     fragments: &[BlobFragment],
@@ -77,15 +94,7 @@ pub(super) fn materialize(
             false,
         )
     })?;
-    let identity = key.get(recipient).map_err(|error| {
-        (
-            format!(
-                "cannot decrypt age items using {}: {error}",
-                secrets::SYSTEM_IDENTITY
-            ),
-            error.kind() == io::ErrorKind::PermissionDenied,
-        )
-    })?;
+    let identity = key.get(recipient).map_err(identity_diagnostic)?;
     for fragment in fragments {
         match fragment {
             BlobFragment::Literal { blob } => bytes.extend_from_slice(&bundle.blobs[blob]),
@@ -224,6 +233,40 @@ pub(crate) fn matches_bytes(mut input: impl io::Read, mut expected: &[u8]) -> io
         match expected.strip_prefix(&buffer[..count]) {
             Some(remaining) => expected = remaining,
             None => return Ok(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_diagnostic_suggests_sudo_for_permission_denied() {
+        let (message, permission_denied) = identity_diagnostic(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cannot read target identity",
+        ));
+        assert!(permission_denied);
+        assert!(message.contains("permission denied"));
+        assert!(message.contains(secrets::SYSTEM_IDENTITY));
+        assert!(message.contains("--sudo"));
+    }
+
+    #[test]
+    fn identity_diagnostic_preserves_non_permission_errors() {
+        for (kind, reason) in [
+            (io::ErrorKind::NotFound, "missing key"),
+            (io::ErrorKind::InvalidData, "invalid key"),
+            (
+                io::ErrorKind::Other,
+                "target private key does not match the bundle public key",
+            ),
+        ] {
+            let (message, permission_denied) = identity_diagnostic(io::Error::new(kind, reason));
+            assert!(!permission_denied);
+            assert!(message.contains(reason));
+            assert!(!message.contains("--sudo"));
         }
     }
 }
