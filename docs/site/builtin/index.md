@@ -269,7 +269,7 @@ const builtinModules = [
 
 # 内置配置单元
 
-dotm 随可执行文件内置了一组常用配置单元，你可以像调用自己仓库里的 `module` 或 `feature` 一样直接启用它们，无需在每个配置仓库中重复编写相同模板。
+dotm 的 Arch 包把常用配置单元安装到 `/usr/share/dotm/builtin/`。你可以按名称启用这些模块和 feature，多个配置仓库可以共用随包提供的模板。
 
 ## 目录与现有内置单元
 

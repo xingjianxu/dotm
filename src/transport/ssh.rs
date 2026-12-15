@@ -6,6 +6,7 @@ use std::process::Command;
 
 use crate::build;
 use crate::config;
+use crate::resources;
 
 /// Resolve the workspace's optional SSH address table on the initiating machine.
 pub fn addresses(
@@ -16,8 +17,9 @@ pub fn addresses(
     if !path.try_exists().map_err(config::Error::Io)? {
         return Ok(BTreeMap::new());
     }
+    let code = resources::read_text("src/transport/hosts.rb").map_err(config::Error::Io)?;
     let output = build::ruby_command(workspace)
-        .args(["-e", include_str!("hosts.rb")])
+        .args(["-e", &code])
         .output()
         .map_err(config::Error::Io)?;
     stderr

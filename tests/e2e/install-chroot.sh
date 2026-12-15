@@ -4,6 +4,7 @@ umask 077
 
 # The caller provisions an expendable native Arch root, with base, sudo, dotm,
 # xorg-fonts and the hello test package installed, on a dedicated Arch VM overlay.
+# Install the same dotm package in the Arch VM to build the input configuration.
 if [[ $# != 2 || $EUID != 0 ]] || ! systemd-detect-virt --vm --quiet; then
     echo 'Run in a disposable Arch VM as root: install-chroot.sh TARGET_ROOT INSTALL_APPLY_SH' >&2
     exit 2
@@ -14,13 +15,16 @@ installer=$(realpath -e -- "$2")
 [[ $(stat -c %u "$root") == 0 ]]
 [[ ! -e $root/etc/dotm-c1.conf && ! -e $root/home/c1alice ]]
 [[ $(ruby --disable-gems -rerb -e 'puts RUBY_VERSION') == 3.4.* ]]
+initiator_dotm=/usr/bin/dotm
+target_dotm=$root/usr/bin/dotm
+pacman -Q dotm
+cmp -- "$initiator_dotm" "$target_dotm"
 # shellcheck source=/dev/null
 source "$installer"
 work=$(mktemp -d /var/tmp/dotm-c1-evidence.XXXXXXXX)
 machine=${work##*/}
 machine=${machine,,}
 db=$root/var/lib/dotm/state.db
-dotm=$root/usr/bin/dotm
 user_home=$root/home/c1alice
 first_id=0123456789abcdef0123456789abcdef
 second_id=abcdef0123456789abcdef0123456789
@@ -69,8 +73,8 @@ fingerprint() {
 printf 'Evidence %s\n' "$work"
 uname -r
 pacman --root "$root" -Q base systemd dotm xorg-font-util xorg-fonts-encodings hello
-"$dotm" --version
-sha256sum "$dotm" "$installer"
+"$initiator_dotm" --version
+sha256sum "$initiator_dotm" "$target_dotm" "$installer"
 printf 'Ruby %s\n' "$(ruby --disable-gems -rerb -e 'puts RUBY_VERSION')"
 [[ ! -e $root/usr/bin/ruby && ! -e $root/var/lib/pacman/sync/core.db ]]
 chroot "$root" pacman -T sh
@@ -138,7 +142,7 @@ action 'user-initialize', watch: '~/.dotm-c1/input', on_install: :run,
 RUBY
 
 build_bundle() {
-    "$dotm" build --host "${2:-lab}" > "$work/$1.json"
+    "$initiator_dotm" build --host "${2:-lab}" > "$work/$1.json"
     readarray -t build_info < <(python -c 'import json, sys; d=json.load(sys.stdin); print(d["path"]); print(d["sha256"])' < "$work/$1.json")
 }
 build_bundle bundle
@@ -164,9 +168,9 @@ frame '' > "$work/normal.frame"
 guest_before=$(fingerprint /var/lib/dotm/state.db)
 guest_file_before=$(fingerprint /etc/dotm-c1.conf)
 record reject ordinary-root env DOTM_INSTALL_CONTEXT=1 DOTM_INSTALL_MODE=1 \
-    "$dotm" __install-apply --bundle - --json < "$work/install.frame"
+    "$target_dotm" __install-apply --bundle - --json < "$work/install.frame"
 grep -Fq 'installation requires an isolated target chroot' "$work/ordinary-root.json" "$work/ordinary-root.err"
-record reject ordinary-frame "$dotm" plan --bundle - --json < "$work/install.frame"
+record reject ordinary-frame "$target_dotm" plan --bundle - --json < "$work/install.frame"
 grep -Fq 'install_id is only accepted by installation mode' "$work/ordinary-frame.json" "$work/ordinary-frame.err"
 [[ $(fingerprint /var/lib/dotm/state.db) == "$guest_before" ]]
 [[ $(fingerprint /etc/dotm-c1.conf) == "$guest_file_before" ]]

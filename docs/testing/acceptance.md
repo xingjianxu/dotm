@@ -126,16 +126,11 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 ## 内置 module 与 feature
 
-按 [KVM 测试环境](kvm.md#local-vm-templates) 从现有模板启动两台客体。将待验收源码复制到 VM-A 的临时目录，在副本根目录执行 `cp -a tests/e2e/builtin/{modules,features} builtin/`。在副本的 `packaging/arch` 运行 `makepkg`，将输出包安装到 A、B。夹具仅拷入本轮构建副本。
+按 [KVM 测试环境](kvm.md#local-vm-templates) 从现有模板启动两台客体。在 VM-A 将待验收源码复制到临时目录，从 `packaging/arch` 运行 `makepkg` 生成发行候选包。先在 A 安装上一版本包并从工作区构包，再用 `pacman -U` 升级发行候选包。保持同一工作区和缓存再次构包，核对缓存重新生成和已安装资源归属。在干净的 B 上用同一发行候选包完成首次安装的发布冒烟。
 
-保留已安装的二进制，在 A 使用同一份源码和 Cargo 锁文件生成两个发起端对照二进制。以 `runner` 构建，并在 A、B 均创建名为 `other` 的普通目标用户。
+随后在构建副本执行 `cp -a tests/e2e/builtin/{modules,features} builtin/`，重新打包，在 A、B 安装同一份含夹具的测试包，并创建名为 `other` 的普通目标用户。夹具仅加入这份测试包。再从宿主机运行 `tests/e2e/builtin.sh /data/dotm/runs/<run-id>`。脚本核对 pacman 文件清单及二进制摘要，用安装后的发起端构包，并在两台客体预览、应用和再次预览。B 无 Ruby，且验收期间暂移 `/usr/share/dotm`，用于验证配置包与生成的磁盘和 LiveCD 脚本可以独立运行。
 
-| 对照构建 | 在副本中修改 | 在 A 保存编译结果 |
-| --- | --- | --- |
-| 未用定义改动 | 在 `builtin/modules/fixtures/unused/module.rb` 追加一行注释 | `/home/runner/issue118/unused-dotm` |
-| 已用传递依赖改动 | 恢复上一步文件，将 `builtin/modules/fixtures/leaf/leaf.txt` 写成一行 `changed leaf asset` | `/home/runner/issue118/used-dotm` |
-
-从宿主机运行 `tests/e2e/builtin.sh /data/dotm/runs/<run-id>`。脚本用安装后的发起端和仅含 host 的工作区构包，将同一份帧交给两台客体验证预览、应用和再次预览。随后核对显式工作区封装、来源隔离、诊断、导入和两组对照二进制下的缓存行为。脚本写出命令、状态、清单和包摘要供归档。
+随后核对显式工作区封装、来源隔离、诊断与导入。脚本使用同一二进制，修改 A 上未用定义、已用依赖的素材和 Ruby 求值器，分别核对缓存命中和失效。移去磁盘与 LiveCD 生成所需的素材时，核对报错路径和输出未发布。结束时恢复两端资料并回读包文件状态，归档命令、状态、清单和摘要。
 
 ## Fish 内置模块
 
@@ -200,7 +195,9 @@ run_id="livecd-$(date +%Y%m%d-%H%M%S)"
 env -u DOTM_LIVECD_CASES bash tests/e2e/livecd-acceptance.sh "$run_id"
 ```
 
-联合验收依次运行下列场景，每例从独立空白系统盘启动真实 Arch LiveCD。运行 ID 长度为 1 至 24 个字符，以小写字母或数字开头，其余可用小写字母、数字和连字符。`DOTM_LIVECD_CASES` 可选空格分隔的 `online`、`offline` 或 `bios`，方便用新运行 ID 单独排查。子集运行记为 `partial`，整卡须核对完整矩阵的 `full` 汇总为 0。
+联合验收为每个场景在专用 VM-A 安装已验签包，并在独立工作区生成输入。VM-A 核对传入包摘要、pacman 安装完整性、已安装版本及二进制摘要。每例从独立空白系统盘启动真实 Arch LiveCD。
+
+运行 ID 长度为 1 至 24 个字符，以小写字母或数字开头，其余可用小写字母、数字和连字符。`DOTM_LIVECD_CASES` 可选空格分隔的 `online`、`offline` 或 `bios`，方便用新运行 ID 单独排查。子集运行记为 `partial`，整卡须核对完整矩阵的 `full` 汇总为 0。
 
 | 场景 | 安装方式 | 通过条件 |
 | --- | --- | --- |

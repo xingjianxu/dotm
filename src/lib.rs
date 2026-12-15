@@ -3,6 +3,8 @@ pub mod build;
 pub mod bundle;
 pub mod config;
 mod packages;
+#[doc(hidden)]
+pub mod resources;
 pub mod secrets;
 pub mod state;
 pub mod target;

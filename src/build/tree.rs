@@ -118,7 +118,7 @@ impl Inputs {
 
 impl TreeInput {
     pub(super) fn matches(&self, workspace: &Path) -> bool {
-        // The embedded tree is covered by its definition's digest.
+        // A built-in tree is covered by its definition's digest.
         self.builtin
             || Excludes::new(&self.exclude).is_ok_and(|exclude| {
                 scan(workspace, &self.source, self.inspect, &exclude, |_, _| {})

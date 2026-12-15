@@ -66,11 +66,44 @@ build() {
     )
 }
 
+verify_resources() {
+    local directory=/usr/share/dotm owned path relative mode source_mode
+    owned=$(pacman -Qlq dotm)
+    diff -r --no-dereference -- "$source_root/builtin" "$directory/builtin" ||
+        die 'installed built-in resources differ from the source checkout'
+    while IFS= read -r relative; do
+        path="$directory/$relative"
+        if [[ ! -f "$path" || -L "$path" ]] || ! cmp -s -- "$source_root/$relative" "$path"; then
+            die "installed runtime script differs from source: $path"
+        fi
+    done < "$source_root/packaging/arch/runtime-files"
+
+    find "$directory" -print0 | while IFS= read -r -d '' path; do
+        [[ $(stat -c '%u:%g' -- "$path") == 0:0 ]] || die "wrong resource owner: $path"
+        if [[ -d "$path" && ! -L "$path" ]]; then
+            mode=755
+            grep -Fxq -- "$path/" <<<"$owned" || die "resource directory is outside the package: $path"
+        else
+            grep -Fxq -- "$path" <<<"$owned" || die "resource file is outside the package: $path"
+            [[ -L "$path" ]] && continue
+            [[ -f "$path" ]] || die "unsupported resource file: $path"
+            relative=${path#"$directory/"}
+            source_mode=$(stat -c '%a' -- "$source_root/$relative")
+            mode=644
+            if (( 8#$source_mode & 0100 )); then
+                mode=755
+            fi
+        fi
+        [[ $(stat -c '%a' -- "$path") == "$mode" ]] || die "wrong resource mode: $path"
+    done
+    pacman -Qkk dotm
+}
+
 smoke() {
     local package=$1 manifest=$2 installed state=/var/lib/dotm/state.db pkgver version digest
     [[ $EUID == 0 ]] || die 'run the package smoke check as root in an isolated Arch guest or container'
     if pacman -Q dotm >/dev/null 2>&1 || getent group dotm >/dev/null ||
-        [[ -e /var/lib/dotm || -e /run/dotm ]]; then
+        [[ -e /var/lib/dotm || -e /run/dotm || -e /usr/share/dotm || -L /usr/share/dotm ]]; then
         die 'the package smoke check needs an Arch environment with no existing dotm state'
     fi
     digest=$(sha256sum <"$package")
@@ -81,6 +114,7 @@ smoke() {
     installed=$(pacman -Q dotm)
     [[ "$installed" == "dotm $pkgver" && $(/usr/bin/dotm --version) == "dotm $version" ]] ||
         die 'installed package or executable version differs from the manifest'
+    verify_resources
     getent group dotm
     [[ $(stat -c '%U:%G %a' /usr/bin/dotm) == 'root:root 755' &&
         $(stat -c '%U:%G %a' /var/lib/dotm) == 'root:dotm 2775' &&

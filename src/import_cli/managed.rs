@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use dotm::resources;
 use dotm::secrets::workspace::SecretItem;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -291,10 +292,11 @@ impl Managed {
 
 fn inspect_ruby(root: &Path, relative: &Path, bytes: &[u8]) -> Result<Inspection, Error> {
     use std::process::{Command, Stdio};
+    let code = resources::read_text("src/import_cli/inspect.rb")?;
     let mut inspector = Command::new("ruby")
         .arg("--disable-gems")
         .env_remove("RUBYOPT")
-        .args(["-e", include_str!("inspect.rb"), "--"])
+        .args(["-e", &code, "--"])
         .arg(relative)
         .current_dir(root)
         .stdin(Stdio::piped())

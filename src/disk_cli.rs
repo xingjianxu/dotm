@@ -10,6 +10,7 @@ use clap::Subcommand;
 use clap::builder::NonEmptyStringValueParser;
 use dotm::build::{self, ruby_command};
 use dotm::bundle::lock_workspace_reader;
+use dotm::resources;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -17,10 +18,38 @@ use tempfile::NamedTempFile;
 
 mod snapper;
 
-const RUBY_API: &[&str] = &[
-    include_str!("disk_cli/declarations.rb"),
-    include_str!("disk_cli/layout.rb"),
-];
+const RUBY_API: &[&str] = &["src/disk_cli/declarations.rb", "src/disk_cli/layout.rb"];
+const EVALUATOR: &str = "src/disk_cli/evaluate.rb";
+pub(super) const RUNTIME: &str = "src/disk_cli/runtime.sh";
+pub(super) const REINSTALL: &str = "src/disk_cli/reinstall.sh";
+pub(super) const SNAPPER: &str = "src/disk_cli/snapper.sh";
+
+/// Capture the scripts used in this generation and recheck them before publishing.
+#[derive(Default)]
+pub(super) struct ScriptSources(BTreeMap<&'static str, String>);
+
+impl ScriptSources {
+    pub(super) fn read(&mut self, path: &'static str) -> io::Result<&str> {
+        use std::collections::btree_map::Entry;
+
+        Ok(match self.0.entry(path) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(resources::read_text(path)?),
+        })
+    }
+
+    pub(super) fn check_current(&self) -> io::Result<()> {
+        for (path, source) in &self.0 {
+            if resources::read_text(path)? != *source {
+                return Err(io::Error::other(format!(
+                    "{} changed during script generation",
+                    resources::root().join(path).display()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -91,8 +120,6 @@ pub(super) struct Snapshot {
     pub yearly: u32,
 }
 
-pub(super) const RUNTIME: &str = include_str!("disk_cli/runtime.sh");
-
 #[derive(Subcommand)]
 pub(super) enum DiskCommand {
     /// Generate the disk setup script
@@ -146,7 +173,8 @@ fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::R
         Err(error) => return crate::handle_config(Err(error)),
     };
     let _reader = lock_workspace_reader(&workspace)?;
-    let layout = match evaluate_layout(&workspace, host, None) {
+    let mut scripts = ScriptSources::default();
+    let layout = match evaluate_layout(&workspace, host, None, &mut scripts) {
         Ok(evaluation) => evaluation.layout,
         Err(DiskError::Configuration { message, exit_code }) => {
             eprintln!("dotm: {message}");
@@ -157,7 +185,7 @@ fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::R
 
     let payload = match (layout.snapshots.is_empty(), packages) {
         (true, _) => String::new(),
-        (false, Some(path)) => snapper::render(path)?,
+        (false, Some(path)) => snapper::render(path, scripts.read(SNAPPER)?)?,
         (false, None) => {
             eprintln!(
                 "dotm: host {host:?} enables Snapper; provide a prepared package set with --arch-packages"
@@ -168,15 +196,15 @@ fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::R
 
     let mut script = String::from("#!/usr/bin/env bash\nset -Eeuo pipefail\n");
     script.push_str(&script_data(host, &layout));
-    script.push_str(RUNTIME);
+    script.push_str(scripts.read(RUNTIME)?);
     script.push('\n');
-    script.push_str(include_str!("disk_cli/reinstall.sh"));
+    script.push_str(scripts.read(REINSTALL)?);
     script.push('\n');
     script.push_str(&payload);
     script.push_str("\ndisk_main \"$@\"\n");
     let default_output = format!("disk-{host}.sh");
     let output = output.unwrap_or_else(|| Path::new(&default_output));
-    publish(output, script.as_bytes())?;
+    publish(output, script.as_bytes(), &scripts)?;
 
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "Generated {output:?}")?;
@@ -208,7 +236,8 @@ impl From<io::Error> for DiskError {
 pub(super) fn evaluate_layout(
     workspace: &Path,
     host: &str,
-    install_dsl: Option<&str>,
+    install_dsl: Option<&'static str>,
+    scripts: &mut ScriptSources,
 ) -> Result<EvaluatedLayout, DiskError> {
     let entry =
         build::find_host_entry(workspace, host).map_err(|error| DiskError::Configuration {
@@ -236,18 +265,18 @@ pub(super) fn evaluate_layout(
     };
 
     let mut ruby = ruby_command(workspace);
-    // The first embedded file declares the script encoding. Set the same
+    // The first fragment declares the script encoding. Set the same
     // encoding for argv, filesystem paths and IO even under the C locale.
     ruby.arg("--encoding=UTF-8:UTF-8");
-    for code in RUBY_API {
-        ruby.args(["-e", code]);
+    for path in RUBY_API {
+        ruby.args(["-e", scripts.read(path)?]);
     }
-    if let Some(source) = install_dsl {
-        ruby.args(["-e", source]);
+    if let Some(path) = install_dsl {
+        ruby.args(["-e", scripts.read(path)?]);
     }
     ruby.args([
         "-e",
-        include_str!("disk_cli/evaluate.rb"),
+        scripts.read(EVALUATOR)?,
         "--",
         host,
         &entry.path,
@@ -294,7 +323,7 @@ pub(super) fn script_data(host: &str, layout: &Layout) -> String {
     script
 }
 
-fn publish(output: &Path, bytes: &[u8]) -> io::Result<()> {
+fn publish(output: &Path, bytes: &[u8], scripts: &ScriptSources) -> io::Result<()> {
     let parent = output
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -305,6 +334,7 @@ fn publish(output: &Path, bytes: &[u8]) -> io::Result<()> {
         .set_permissions(fs::Permissions::from_mode(0o700))?;
     staged.write_all(bytes)?;
     staged.as_file().sync_all()?;
+    scripts.check_current()?;
     staged.persist_noclobber(output).map_err(|error| {
         io::Error::new(
             error.error.kind(),

@@ -191,11 +191,13 @@ ERB 模板和 `systemd` 声明块提供只读 `port(:name)` 及 `port(:name, hos
 
 ### 内置 module 与 feature
 
-`use_module "network/ssh"` 按完整名称查找可执行文件中的内置模块。`use_module "@/network/ssh"` 查找工作区的 `modules/network/ssh.rb` 和 `modules/network/ssh/module.rb`。两种调用都只检查所选来源。两个本地入口同时存在时报错。所有调用位置采用同一规则，包括模块依赖。
+Arch 包将内置库安装到 `/usr/share/dotm/builtin/`，Cargo 开发构建从构建时的源码检出读取内置库。
+
+`use_module "network/ssh"` 按完整名称查找内置库中的模块。`use_module "@/network/ssh"` 查找工作区的 `modules/network/ssh.rb` 和 `modules/network/ssh/module.rb`。两种调用都只检查所选来源。两个本地入口同时存在时报错。所有调用位置采用同一规则，包括模块依赖。
 
 模块名由 `/` 分隔。每段须非空，且不能是 `.`、`..` 或含 NUL。开头的 `@/` 用于选择工作区。模块完整名称不得以 `@` 开头，首段 `builtin` 保留。内置与工作区同名模块拥有各自的实例。循环检测采用解析后的来源和名称。
 
-内置模块在 `builtin/modules/<完整名称>/module.rb` 定义。构建递归查找入口，遇到 `module.rb` 就以所在目录为模块根目录并打包其资源。工作区里已定义的模块目录也属于该模块，子目录用于配套资源或拆分声明。主入口中的 `template`、`file source:` 和 `directory source:` 以模块根目录为基准。直接读取的内置资源须位于所属模块根目录内。递归目录沿用权限、链接、空目录和排除规则。
+内置模块在 `builtin/modules/<完整名称>/module.rb` 定义。发起端从磁盘准备内置库快照时递归查找入口，遇到 `module.rb` 就以所在目录为模块根目录。工作区里已定义的模块目录也属于该模块，子目录用于配套资源或拆分声明。主入口中的 `template`、`file source:` 和 `directory source:` 以模块根目录为基准。直接读取的内置资源须位于所属模块根目录内。递归目录沿用权限、链接、空目录和排除规则。
 
 `use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "builtin/name"` 直接选择内置 feature。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。正式包提供 [`dev`](dev.md) 和 [`shell`](shell.md)。前者组合 Rust、JS、Git、GitHub CLI 与开发工具，后者通过 [`shell/fish`](shell/fish.md) 汇总 Fish 配置。
 

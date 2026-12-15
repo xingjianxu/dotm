@@ -241,7 +241,7 @@ fn bash_array<'a>(script: &mut String, name: &str, entries: impl IntoIterator<It
     script.push_str(" )\n");
 }
 
-pub(super) fn render(dir: &Path) -> io::Result<String> {
+pub(super) fn render(dir: &Path, runtime: &str) -> io::Result<String> {
     let manifest_path = dir.join(MANIFEST);
     let manifest: Manifest = serde_json::from_slice(&read_file(&manifest_path, MAX_MANIFEST)?)
         .map_err(|error| invalid(format!("{}: {error}", manifest_path.display())))?;
@@ -337,7 +337,7 @@ pub(super) fn render(dir: &Path) -> io::Result<String> {
         script.push_str("DOTM_ARCH_PAYLOAD\n            ;;\n");
     }
     script.push_str("        *) return 1 ;;\n    esac\n}\n");
-    script.push_str(include_str!("snapper.sh"));
+    script.push_str(runtime);
     Ok(script)
 }
 

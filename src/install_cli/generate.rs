@@ -14,34 +14,32 @@ use sha2::{Digest, Sha256};
 use tempfile::{Builder, NamedTempFile};
 
 use super::InstallArgs;
-use crate::disk_cli::{self, DiskError, EvaluatedLayout, Layout};
+use crate::disk_cli::{self, DiskError, EvaluatedLayout, Layout, ScriptSources};
 
 mod age_tools;
 
-const DSL: &str = include_str!("declarations.rb");
+const DSL: &str = "src/install_cli/declarations.rb";
+const PREFLIGHT: &str = "src/install_cli/preflight.sh";
 const MODULES: &[(&str, &str)] = &[
-    ("boot.sh", include_str!("boot.sh")),
-    ("boot.py", include_str!("boot.py")),
-    ("network.sh", include_str!("network.sh")),
-    ("network.py", include_str!("network.py")),
-    ("resources.sh", include_str!("resources.sh")),
-    ("resources.py", include_str!("resources.py")),
-    ("prepare-arch.sh", include_str!("prepare-arch.sh")),
-    (
-        "channel.sh",
-        include_str!("../../scripts/release/channel.sh"),
-    ),
-    ("preflight.py", include_str!("preflight.py")),
+    ("boot.sh", "src/install_cli/boot.sh"),
+    ("boot.py", "src/install_cli/boot.py"),
+    ("network.sh", "src/install_cli/network.sh"),
+    ("network.py", "src/install_cli/network.py"),
+    ("resources.sh", "src/install_cli/resources.sh"),
+    ("resources.py", "src/install_cli/resources.py"),
+    ("prepare-arch.sh", "src/install_cli/prepare-arch.sh"),
+    ("channel.sh", "scripts/release/channel.sh"),
+    ("preflight.py", "src/install_cli/preflight.py"),
     ("disk-runtime.sh", disk_cli::RUNTIME),
-    ("reinstall.sh", include_str!("../disk_cli/reinstall.sh")),
-    ("snapper.sh", include_str!("../disk_cli/snapper.sh")),
-    ("apply.sh", include_str!("apply.sh")),
-    ("online.sh", include_str!("online.sh")),
-    ("recovery.sh", include_str!("recovery.sh")),
-    ("installer.py", include_str!("installer.py")),
-    ("mounts.py", include_str!("mounts.py")),
-    ("install_state.py", include_str!("install_state.py")),
-    ("runtime.sh", include_str!("runtime.sh")),
+    ("reinstall.sh", disk_cli::REINSTALL),
+    ("snapper.sh", disk_cli::SNAPPER),
+    ("apply.sh", "src/install_cli/apply.sh"),
+    ("online.sh", "src/install_cli/online.sh"),
+    ("recovery.sh", "src/install_cli/recovery.sh"),
+    ("installer.py", "src/install_cli/installer.py"),
+    ("mounts.py", "src/install_cli/mounts.py"),
+    ("install_state.py", "src/install_cli/install_state.py"),
+    ("runtime.sh", "src/install_cli/runtime.sh"),
 ];
 
 pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
@@ -79,7 +77,8 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
             .unwrap_or_else(|| Path::new(".")),
     )?;
 
-    let evaluated = match disk_cli::evaluate_layout(&workspace, host, Some(DSL)) {
+    let mut scripts = ScriptSources::default();
+    let evaluated = match disk_cli::evaluate_layout(&workspace, host, Some(DSL), &mut scripts) {
         Ok(evaluated) => evaluated,
         Err(DiskError::Configuration { message, exit_code }) => {
             eprintln!("dotm: {message}");
@@ -115,9 +114,11 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         .tempdir_in(&parent)?;
     let description = staged.path().join("description");
     DirBuilder::new().mode(0o700).create(&description)?;
-    for (name, bytes) in MODULES {
-        create_staged_file(&description.join(name))?.write_all(bytes.as_bytes())?;
+    for (name, path) in MODULES {
+        let source = scripts.read(path)?;
+        create_staged_file(&description.join(name))?.write_all(source.as_bytes())?;
     }
+    let preflight = scripts.read(PREFLIGHT)?;
     let mut layout_json = serde_json::to_value(layout)?;
     layout_json["schema"] = json!(1);
     let layout_path = description.join("layout.json");
@@ -213,7 +214,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         None
     };
     let mut output_file = NamedTempFile::new_in(staged.path())?;
-    render(&mut output_file, &description, &payload)?;
+    render(&mut output_file, &description, &payload, preflight)?;
     output_file
         .as_file()
         .set_permissions(fs::Permissions::from_mode(0o700))?;
@@ -227,7 +228,8 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     let script_sha = file_sha256(output_file.path())?;
 
     check_inputs(&workspace, &built, &evaluated)?;
-    recheck_evaluators(&workspace, host, &built, &evaluated)?;
+    recheck_evaluators(&workspace, host, &built, &evaluated, &mut scripts)?;
+    scripts.check_current()?;
     if let Some((archive, destination)) = prepared_archive.as_ref().zip(resource_output.as_ref()) {
         publish_pair(output_file, output, archive, destination)?;
     } else {
@@ -293,12 +295,14 @@ fn recheck_evaluators(
     host: &str,
     built: &InstallationBundle,
     evaluated: &EvaluatedLayout,
+    scripts: &mut ScriptSources,
 ) -> io::Result<()> {
-    let current =
-        disk_cli::evaluate_layout(workspace, host, Some(DSL)).map_err(|error| match error {
+    let current = disk_cli::evaluate_layout(workspace, host, Some(DSL), scripts).map_err(
+        |error| match error {
             DiskError::Configuration { message, .. } => io::Error::other(message),
             DiskError::Io(error) => error,
-        })?;
+        },
+    )?;
     if current.read_files != evaluated.read_files
         || current.missing_paths != evaluated.missing_paths
         || current.install != evaluated.install
@@ -802,9 +806,14 @@ fn summarize_resource_sources(manifest: &Value, dotm: &Value) -> io::Result<Valu
     }))
 }
 
-fn render(output: &mut impl Write, description: &Path, payload: &[&str]) -> io::Result<()> {
+fn render(
+    output: &mut impl Write,
+    description: &Path,
+    payload: &[&str],
+    preflight: &str,
+) -> io::Result<()> {
     writeln!(output, "#!/usr/bin/env bash\nset -Eeuo pipefail\numask 077")?;
-    writeln!(output, "{}", include_str!("preflight.sh"))?;
+    writeln!(output, "{preflight}")?;
     // A separate literal and digest for each fixed basename limit the bootstrap
     // to writing exactly those files, without a general archive extractor.
     writeln!(output, "install_payload() {{")?;

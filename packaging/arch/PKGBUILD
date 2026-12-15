@@ -1,7 +1,7 @@
 # Run makepkg from this directory inside a dotm source checkout.
 pkgname=dotm
 pkgver=${DOTM_ARCH_PKGVER:-0.1.0}
-pkgrel=2
+pkgrel=3
 pkgdesc='Build and apply host configuration bundles'
 arch=('x86_64')
 url='https://github.com/xingjianxu/dotm'
@@ -19,10 +19,30 @@ prepare() {
 
 build() {
     cd "$startdir/../.."
-    cargo build --release --frozen --target-dir "$srcdir/target"
+    DOTM_RESOURCE_ROOT=/usr/share/dotm \
+        cargo build --release --frozen --target-dir "$srcdir/target"
 }
 
 package() {
+    local checkout="$startdir/../.." resources="$pkgdir/usr/share/dotm"
+    local resource mode
+
+    install -d -m755 "$resources"
+    cp -a -- "$checkout/builtin" "$resources/"
+    find "$resources/builtin" -type d -exec chmod 0755 {} +
+    find "$resources/builtin" -type f -perm -u=x -exec chmod 0755 {} +
+    find "$resources/builtin" -type f ! -perm -u=x -exec chmod 0644 {} +
+    while IFS= read -r resource; do
+        mode=$(stat -c '%a' -- "$checkout/$resource")
+        if (( 8#$mode & 0100 )); then
+            mode=0755
+        else
+            mode=0644
+        fi
+        install -Dm"$mode" "$checkout/$resource" "$resources/$resource"
+    done < "$startdir/runtime-files"
+    chown -hR 0:0 "$resources"
+
     install -Dm755 "$srcdir/target/release/dotm" "$pkgdir/usr/bin/dotm"
     install -Dm644 "$startdir/../../completions/dotm.fish" \
         "$pkgdir/usr/share/fish/vendor_completions.d/dotm.fish"
