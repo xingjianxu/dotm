@@ -81,7 +81,7 @@ dotm ports get sshd --host lab
 
 `dotm disk` 补全 `generate` 和 `prepare-packages`。生成命令的 `--host` 查询本地工作区主机名，不运行 Ruby。包集路径与 Arch 基线目录按本机目录补全。
 
-`dotm installer` 补全 `build`。构建命令的 `--host` 补全本地工作区中可用于生成安装器的逻辑主机名，`--output` 补全本机路径。
+`dotm installer` 补全 `build`。构建命令的 `--host` 按安装器的命名规则筛选本地工作区的逻辑主机名，`--output` 补全本机路径。
 
 `dotm key` 和 `dotm secret` 补全子命令。导入及导出私钥时补全本机路径，敏感项命令按工作区列出已使用的名称。
 
