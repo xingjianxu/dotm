@@ -84,7 +84,7 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build config decrypt disk env import install key plan ports secret
+expect_candidates 'dotm ' apply build config decrypt disk env import installer key plan ports secret
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm build --' --color --help --host --json
 expect_candidates 'dotm disk ' generate prepare-packages
@@ -103,14 +103,15 @@ expect_candidates 'dotm disk prepare-packages --' --arch-root --help --output
 expect_candidates 'dotm disk prepare-packages --arch-root lab:dir --' --output
 expect_candidates 'dotm disk prepare-packages --arch-root la' lab:dir/
 expect_candidates 'dotm disk prepare-packages --output la' lab:dir/
-expect_candidates 'dotm install ' generate
-expect_candidates 'dotm install --' --help
+expect_candidates 'dotm installer ' build
+expect_candidates 'dotm installer --' --help
+expect_candidates 'dotm installer build --' --help --host --no-identities --offline --output
 expect_candidates 'dotm install generate --' --help --host --no-identities --offline --output
-expect_candidates 'dotm install generate --host ' lab lab-link lab-nested
-expect_candidates 'dotm install generate --host -d'
-expect_candidates 'dotm install generate --host lab --' --no-identities --offline --output
-expect_candidates 'dotm install generate --host lab --output lab:con' lab:config
-expect_candidates 'dotm install generate --host lab --offline --no-identities --output lab:config --'
+expect_candidates 'dotm installer build --host ' lab lab-link lab-nested
+expect_candidates 'dotm installer build --host -d'
+expect_candidates 'dotm installer build --host lab --' --no-identities --offline --output
+expect_candidates 'dotm installer build --host lab --output lab:con' lab:config
+expect_candidates 'dotm installer build --host lab --offline --no-identities --output lab:config --'
 expect_candidates 'dotm plan --' --bundle --color --help --host --json --sudo --verbose
 expect_candidates 'dotm ports ' get
 reject_candidate 'dotm ports --host lab ' get
@@ -237,7 +238,7 @@ reject_candidate 'dotm apply --sudo --bundle ' -
 printf 'repo = "%s"\n' "$fallback" > "$XDG_CONFIG_HOME/dotm/config.toml"
 cd "$workspace/subdir"
 expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
-expect_candidates 'dotm install generate --host ' lab lab-link lab-nested
+expect_candidates 'dotm installer build --host ' lab lab-link lab-nested
 cd "$scratch/outside"
 expect_candidates 'dotm build --host ' other
 printf 'repo = [\n' > "$XDG_CONFIG_HOME/dotm/config.toml"

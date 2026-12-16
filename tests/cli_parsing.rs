@@ -34,12 +34,18 @@ fn root_help_and_version_keep_their_streams() {
     for flag in ["-h", "--help"] {
         let output = run(root, &[flag]);
         let help = successful_stdout(&output);
-        for public in ["build", "ports", "plan", "apply", "install", "env"] {
+        for public in ["build", "ports", "plan", "apply", "installer", "env"] {
             assert!(
                 help.split_ascii_whitespace().any(|word| word == public),
                 "{public}: {help}"
             );
         }
+        assert!(
+            !help
+                .lines()
+                .any(|line| line.split_ascii_whitespace().next() == Some("install")),
+            "{help}"
+        );
         for hidden in [
             "__complete",
             "__import-read",
@@ -84,6 +90,28 @@ fn subcommand_help_lists_only_its_public_arguments() {
     let set = run(workspace.path(), &["config", "set", "--help"]);
     let help = successful_stdout(&set);
     assert!(help.contains("Usage: dotm config set"), "{help}");
+}
+
+#[test]
+fn installer_help_shows_build_and_hides_the_legacy_alias() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let installer = run(root, &["installer", "--help"]);
+    let help = successful_stdout(&installer);
+    assert!(help.contains("Usage: dotm installer"), "{help}");
+    let entries: Vec<_> = help
+        .lines()
+        .filter_map(|line| line.split_ascii_whitespace().next())
+        .collect();
+    assert!(entries.contains(&"build"), "{help}");
+    assert!(!entries.contains(&"generate"), "{help}");
+
+    let build = run(root, &["installer", "build", "--help"]);
+    let help = successful_stdout(&build);
+    assert!(help.contains("Usage: dotm installer build"), "{help}");
+    for option in ["--host", "--output", "--offline", "--no-identities"] {
+        assert!(help.contains(option), "{help}");
+    }
 }
 
 #[test]

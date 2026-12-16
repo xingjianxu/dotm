@@ -286,7 +286,7 @@ disks do
 end
 RUBY
 step 0 disk-script on_a 'dotm disk generate --host generator --output disk.sh'
-step 0 install-script on_a 'dotm install generate --host generator --no-identities --output install.sh'
+step 0 install-script on_a 'dotm installer build --host generator --no-identities --output install.sh'
 b_scripts=$(remote b 'mktemp -d /var/tmp/dotm-generator.XXXXXXXX')
 for command in disk install; do
     step 0 "copy-$command-script" on_a "cat $command.sh"

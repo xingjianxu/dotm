@@ -22,7 +22,7 @@ mod age_fixture;
 #[path = "support/terminal.rs"]
 mod terminal;
 
-const INSTALL: &[&str] = &["install", "generate", "--host", "lab"];
+const INSTALL: &[&str] = &["installer", "build", "--host", "lab"];
 const SCRIPT: &str = "install-lab.sh";
 const RESOURCES: &str = "install-lab.tar.zst";
 const DISK: &str = "disk :system, device: :runtime, preset: :gpt_btrfs";
@@ -265,6 +265,23 @@ fn defaults_to_current_directory_and_preserves_existing_outputs() {
     failure(site.generate(&["--output", "dangling.sh"]), "exist");
     assert_eq!(fs::read_link(link).unwrap(), target);
     assert!(!target.exists());
+}
+
+#[test]
+fn legacy_install_generate_builds_a_working_installer() {
+    let site = Workspace::new();
+    let report = success(
+        site.dotm(&["install", "generate", "--host", "lab", "--no-identities"])
+            .output()
+            .unwrap(),
+    );
+    assert!(report.contains(SCRIPT), "{report}");
+    assert_eq!(site.outputs(), [SCRIPT]);
+
+    site.restrict_runtime();
+    let preview = success(site.plan(&[]));
+    assert!(preview.contains("Host: lab"), "{preview}");
+    assert!(preview.contains("Mode: online"), "{preview}");
 }
 
 #[test]

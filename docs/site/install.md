@@ -21,16 +21,18 @@ end
 在管理机上生成，需准备 Ruby、Bash 和 Python 3。使用 Arch 包时，生成器从 `/usr/share/dotm/` 读取脚本素材，将其写入可在 LiveCD 上独立运行的安装脚本。下载 age 组件或安装资源时使用 curl。
 
 ```bash
-dotm install generate --host lab
-dotm install generate --host lab --output /media/usb/node.sh --no-identities
+dotm installer build --host lab
+dotm installer build --host lab --output /media/usb/node.sh --no-identities
 ```
+
+已有自动化可以继续使用旧命令 `dotm install generate`。
 
 默认文件 `install-lab.sh` 输出到当前目录。已有输出会使生成失败。如果工作区已初始化密钥，默认在控制终端解锁管理身份，再为脚本内的私钥单独设置安装口令。选择 `--no-identities` 时，在 LiveCD 上通过 `--identity` 提供工作区私钥。完全未初始化密钥的工作区可以直接生成无敏感项的脚本。
 
 在原生 Arch Linux x86_64 管理机上可准备离线材料。选一个尚无同名产物的输出目录。
 
 ```bash
-dotm install generate --host lab --offline
+dotm installer build --host lab --offline
 ```
 
 生成后，将脚本和 `install-lab.tar.zst` 一起复制到 LiveCD 能访问的介质。生成器输出两个文件的 SHA-256，可经可信渠道复核。配套文件包含软件和安装材料，密钥保存在脚本的口令加密载荷里，或由操作者单独带到现场。
