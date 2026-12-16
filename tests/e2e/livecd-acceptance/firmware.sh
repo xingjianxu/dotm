@@ -77,7 +77,7 @@ RUBY
         flags+=(--offline)
     fi
     mkdir -- "$output"
-    "$dotm" install generate --host "$host" --output "$output/install-$host.sh" "${flags[@]}"
+    "$dotm" installer build --host "$host" --output "$output/install-$host.sh" "${flags[@]}"
     "$dotm" build --host "$host" > "$workspace/build.json"
     bundle=$(jq -er .path "$workspace/build.json")
     install -m 0600 -- "$bundle" "$output/ordinary-bundle.tar.zst"

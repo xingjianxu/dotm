@@ -21,13 +21,13 @@
 
 ```bash
 # 管理机，在当前目录生成 install-lab.sh
-dotm install generate --host lab
+dotm installer build --host lab
 
 # 在原生 Arch 管理机另选空目录，生成脚本及 install-lab.tar.zst
-dotm install generate --host lab --offline
+dotm installer build --host lab --offline
 
 # 可改名，也可改为装机现场单独提供私钥
-dotm install generate --host lab --output /media/usb/node.sh --no-identities
+dotm installer build --host lab --output /media/usb/node.sh --no-identities
 ```
 
 默认文件名相对于调用者当前目录，即使从工作区子目录启动也一样。建议资源包名取脚本文件名去掉末尾 `.sh` 再加 `.tar.zst`。先在目标目录暂存和校验，拒绝覆盖已有输出，生成失败不留下可被误认为完整的配套产物。脚本及资源包按私有文件发布，输出摘要供经可信渠道核对。

@@ -61,12 +61,12 @@ RUBY
         cd -- "$workspace/main"
         printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set i1-root-password
         unset password
-        "$dotm" install generate --host lab --offline --no-identities --output "$output/install-lab.sh"
+        "$dotm" installer build --host lab --offline --no-identities --output "$output/install-lab.sh"
         "$dotm" build --host lab > "$workspace/build.json"
         path=$(jq -er .path "$workspace/build.json")
         cp -- "$path" "$output/ordinary-bundle.tar.zst"
         printf '\nfile "/etc/fstab", content: "conflicting fixture"\n' >> hosts/lab.rb
-        if "$dotm" install generate --host lab --no-identities --output "$output/conflict.sh" >"$workspace/conflict.log" 2>&1; then
+        if "$dotm" installer build --host lab --no-identities --output "$output/conflict.sh" >"$workspace/conflict.log" 2>&1; then
             echo 'Installer generation accepted a conflicting fstab declaration' >&2
             return 1
         fi
@@ -80,7 +80,7 @@ end
 RUBY
     (
         cd -- "$workspace/wrong"
-        "$dotm" install generate --host firmware --offline --no-identities --output "$output/firmware.sh"
+        "$dotm" installer build --host firmware --offline --no-identities --output "$output/firmware.sh"
     )
     cp -- "${BASH_SOURCE[0]}" "$output/install-flow.sh"
     (cd -- "$output" && sha256sum install-lab.{sh,tar.zst} firmware.{sh,tar.zst} ordinary-bundle.tar.zst)
@@ -116,7 +116,7 @@ disks do
 end
 RUBY
     cd -- "$workspace"
-    "$dotm" install generate --host capacity --offline --no-identities --output "$output/installer.sh"
+    "$dotm" installer build --host capacity --offline --no-identities --output "$output/installer.sh"
 )
 
 launch() {

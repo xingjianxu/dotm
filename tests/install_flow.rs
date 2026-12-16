@@ -168,7 +168,7 @@ impl Workspace {
     }
 
     fn generate(&self) -> Output {
-        self.dotm(&["install", "generate", "--host", "lab", "--no-identities"])
+        self.dotm(&["installer", "build", "--host", "lab", "--no-identities"])
     }
 
     fn livecd(&self, options: &[&str]) -> Output {

@@ -30,7 +30,7 @@ prepare() (
     python3 "$fixture/terminal.py" "$workspace/key-init.log" init "$dotm" key init <<< "$password"
     printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set t2-root-password
     python3 "$fixture/terminal.py" "$workspace/generate.log" generate \
-        "$dotm" install generate --host t2offline --offline --output "$output/install-t2offline.sh" <<< "$password"
+        "$dotm" installer build --host t2offline --offline --output "$output/install-t2offline.sh" <<< "$password"
     unset password
     bash -n "$output/install-t2offline.sh"
     python3 "$fixture/payload.py" extract "$output/install-t2offline.sh" bundle.tar.zst "$output/ordinary-bundle.tar.zst"

@@ -30,7 +30,7 @@ fn run() -> io::Result<u8> {
         Command::Build(options) => run_build(options),
         Command::Ports(options) => ports_cli::run(options),
         Command::Disk(command) => disk_cli::run(command),
-        Command::Install(command) => install_cli::run(command),
+        Command::Installer(command) => install_cli::run(command),
         Command::Config { command } => handle_config(run_config(command)),
         Command::Plan(options) => plan_cli::run(&options, false),
         Command::Apply(options) => plan_cli::run(&options, true),

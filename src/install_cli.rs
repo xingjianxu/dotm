@@ -9,14 +9,15 @@ use crate::cli::path_without_dash;
 mod generate;
 
 #[derive(Subcommand)]
-pub(super) enum InstallCommand {
-    /// Generate an installer from a host's disk and configuration declarations
-    Generate(InstallArgs),
+pub(super) enum InstallerCommand {
+    /// Build an installer from a host's disk and configuration declarations
+    #[command(alias = "generate")]
+    Build(InstallArgs),
 }
 
 #[derive(Args)]
 pub(super) struct InstallArgs {
-    /// Select the host to install
+    /// Select the logical host to build an installer for
     #[arg(long, value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     host: String,
     /// Set the output path (defaults to install-<name>.sh)
@@ -30,9 +31,9 @@ pub(super) struct InstallArgs {
     no_identities: bool,
 }
 
-pub(super) fn run(command: InstallCommand) -> io::Result<u8> {
+pub(super) fn run(command: InstallerCommand) -> io::Result<u8> {
     match command {
-        InstallCommand::Generate(options) => generate::run(options),
+        InstallerCommand::Build(options) => generate::run(options),
     }
 }
 

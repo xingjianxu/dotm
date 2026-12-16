@@ -33,9 +33,9 @@ pub(super) enum Command {
     /// Generate disk scripts or prepare Arch packages
     #[command(subcommand)]
     Disk(disk_cli::DiskCommand),
-    /// Generate an Arch LiveCD installer
-    #[command(subcommand)]
-    Install(install_cli::InstallCommand),
+    /// Work with Arch LiveCD installers
+    #[command(subcommand, alias = "install")]
+    Installer(install_cli::InstallerCommand),
     /// Show or update local dotm settings
     Config {
         #[command(subcommand)]

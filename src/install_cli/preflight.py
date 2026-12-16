@@ -303,7 +303,7 @@ def main(argv):
         decrypt_secrets(Path(args[0]))
     elif command == "plan":
         directory, mode, archive, *options = args
-        parser = argparse.ArgumentParser(prog="dotm install plan", allow_abbrev=False)
+        parser = argparse.ArgumentParser(prog="bash SCRIPT plan", allow_abbrev=False)
         parser.add_argument("--device", action="append", default=[])
         parser.add_argument("--format-data", action="append", default=[])
         parser.add_argument("--preserve-data", action="store_true")
