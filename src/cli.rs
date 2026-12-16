@@ -34,7 +34,7 @@ pub(super) enum Command {
     #[command(subcommand)]
     Disk(disk_cli::DiskCommand),
     /// Work with Arch LiveCD installers
-    #[command(subcommand, alias = "install")]
+    #[command(subcommand)]
     Installer(install_cli::InstallerCommand),
     /// Show or update local dotm settings
     Config {

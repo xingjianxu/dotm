@@ -18,16 +18,12 @@ function __dotm_action --argument-names command
     test "$words[2]" = "$command"; and contains -- "$words[3]" $argv[2..-1]
 end
 
-function __dotm_installer_build
-    __dotm_action installer build; or __dotm_action install generate
-end
-
 # Look for options or a positional argument among completed tokens.
 # Option values may themselves look like options.
 function __dotm_seen
     set -l words (commandline -opc)
     set -l first 3
-    if contains -- "$words[2]" disk install installer key secret; or test "$words[2]" = ports -a "$words[3]" = get
+    if contains -- "$words[2]" disk installer key secret; or test "$words[2]" = ports -a "$words[3]" = get
         set first 4
     end
     set -l option
@@ -194,12 +190,12 @@ complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; an
 __dotm_path_option '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: disk-<host>.sh)'
 complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --output' -l output -x -a '(__dotm_directories)' -d 'Write offline packages to a new directory'
 
-complete -c dotm -n '__dotm_at installer; or __dotm_at installer build; or __dotm_at install; or __dotm_at install generate' -s h -l help -d 'Show help'
+complete -c dotm -n '__dotm_at installer; or __dotm_at installer build' -s h -l help -d 'Show help'
 complete -c dotm -n '__dotm_at installer' -a build -d 'Build an Arch LiveCD installer for a host'
-complete -c dotm -n '__dotm_options; and __dotm_installer_build; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names install-hosts)' -d 'Select a logical host'
-__dotm_path_option '__dotm_options; and __dotm_installer_build; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: install-<host>.sh)'
-complete -c dotm -n '__dotm_options; and __dotm_installer_build; and not __dotm_seen --offline' -l offline -d 'Prepare paired offline installation resources'
-complete -c dotm -n '__dotm_options; and __dotm_installer_build; and not __dotm_seen --no-identities' -l no-identities -d 'Supply the private key at installation time'
+complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names install-hosts)' -d 'Select a logical host'
+__dotm_path_option '__dotm_options; and __dotm_action installer build; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: install-<host>.sh)'
+complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --offline' -l offline -d 'Prepare paired offline installation resources'
+complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --no-identities' -l no-identities -d 'Supply the private key at installation time'
 
 complete -c dotm -n '__dotm_at ports' -a get -d 'Get a host port value'
 complete -c dotm -n '__dotm_options; and __dotm_command build ports; and not __dotm_action ports get' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'

@@ -1,6 +1,6 @@
 # Arch LiveCD 安装脚本
 
-`dotm installer build --host <名称> [--output <路径>] [--offline] [--no-identities]` 在管理机为指定主机生成 Linux x86_64 Arch LiveCD 可执行的 Bash 脚本。旧写法 `dotm install generate` 兼容相同参数，公开帮助和命令补全展示 `installer build`。
+`dotm installer build --host <名称> [--output <路径>] [--offline] [--no-identities]` 在管理机为指定主机生成 Linux x86_64 Arch LiveCD 可执行的 Bash 脚本。
 
 ## 工作区声明和生成
 
