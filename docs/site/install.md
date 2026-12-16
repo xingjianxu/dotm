@@ -25,8 +25,6 @@ dotm installer build --host lab
 dotm installer build --host lab --output /media/usb/node.sh --no-identities
 ```
 
-已有自动化可以继续使用旧命令 `dotm install generate`。
-
 默认文件 `install-lab.sh` 输出到当前目录。已有输出会使生成失败。如果工作区已初始化密钥，默认在控制终端解锁管理身份，再为脚本内的私钥单独设置安装口令。选择 `--no-identities` 时，在 LiveCD 上通过 `--identity` 提供工作区私钥。完全未初始化密钥的工作区可以直接生成无敏感项的脚本。
 
 在原生 Arch Linux x86_64 管理机上可准备离线材料。选一个尚无同名产物的输出目录。

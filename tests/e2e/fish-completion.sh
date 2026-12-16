@@ -106,7 +106,8 @@ expect_candidates 'dotm disk prepare-packages --output la' lab:dir/
 expect_candidates 'dotm installer ' build
 expect_candidates 'dotm installer --' --help
 expect_candidates 'dotm installer build --' --help --host --no-identities --offline --output
-expect_candidates 'dotm install generate --' --help --host --no-identities --offline --output
+expect_candidates 'dotm install generate --'
+expect_candidates 'dotm installer generate --'
 expect_candidates 'dotm installer build --host ' lab lab-link lab-nested
 expect_candidates 'dotm installer build --host -d'
 expect_candidates 'dotm installer build --host lab --' --no-identities --offline --output

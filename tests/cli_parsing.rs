@@ -93,7 +93,7 @@ fn subcommand_help_lists_only_its_public_arguments() {
 }
 
 #[test]
-fn installer_help_shows_build_and_hides_the_legacy_alias() {
+fn installer_help_lists_build_and_its_options() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
     let installer = run(root, &["installer", "--help"]);

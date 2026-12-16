@@ -11,7 +11,6 @@ mod generate;
 #[derive(Subcommand)]
 pub(super) enum InstallerCommand {
     /// Build an installer from a host's disk and configuration declarations
-    #[command(alias = "generate")]
     Build(InstallArgs),
 }
 

@@ -268,20 +268,26 @@ fn defaults_to_current_directory_and_preserves_existing_outputs() {
 }
 
 #[test]
-fn legacy_install_generate_builds_a_working_installer() {
+fn removed_installer_commands_are_rejected_without_writing() {
     let site = Workspace::new();
-    let report = success(
-        site.dotm(&["install", "generate", "--host", "lab", "--no-identities"])
+    for (command, action, rejected) in [
+        ("install", "generate", "install"),
+        ("install", "build", "install"),
+        ("installer", "generate", "generate"),
+    ] {
+        let output = site
+            .dotm(&[command, action, "--host", "lab", "--no-identities"])
             .output()
-            .unwrap(),
-    );
-    assert!(report.contains(SCRIPT), "{report}");
-    assert_eq!(site.outputs(), [SCRIPT]);
-
-    site.restrict_runtime();
-    let preview = success(site.plan(&[]));
-    assert!(preview.contains("Host: lab"), "{preview}");
-    assert!(preview.contains("Mode: online"), "{preview}");
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains(&format!("unrecognized subcommand '{rejected}'")),
+            "{error}"
+        );
+        assert!(site.outputs().is_empty());
+    }
 }
 
 #[test]
