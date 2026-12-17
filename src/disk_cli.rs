@@ -122,50 +122,58 @@ pub(super) struct Snapshot {
 
 #[derive(Subcommand)]
 pub(super) enum DiskCommand {
-    /// Generate the disk setup script
+    /// 生成离线磁盘配置脚本
     Generate {
-        /// Select a logical host
+        /// 选择逻辑主机名
         #[arg(long, value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
         host: String,
-        /// Set the output path (defaults to disk-<name>.sh)
+        /// 指定输出路径（默认为 disk-<name>.sh）
         #[arg(long, value_name = "FILE", allow_hyphen_values = true)]
         output: Option<PathBuf>,
-        /// Use packages from an offline package set
+        /// 使用离线软件包目录
         #[arg(long, allow_hyphen_values = true, value_name = "DIR")]
         arch_packages: Option<PathBuf>,
     },
-    /// Build an offline package set from an existing Arch root
+    /// 从已有 Arch 根目录准备离线软件包集合
     PreparePackages {
-        /// Read packages from this Arch root
+        /// 从此 Arch 根目录读取软件包
         #[arg(long, allow_hyphen_values = true, value_name = "DIR")]
         arch_root: PathBuf,
-        /// Set the destination directory
+        /// 指定输出目录
         #[arg(long, allow_hyphen_values = true, value_name = "DIR")]
         output: PathBuf,
     },
 }
 
 pub(super) fn run(command: DiskCommand) -> io::Result<u8> {
+    let ui = crate::output::Output::new(crate::output::Color::Auto, false);
     match command {
         DiskCommand::Generate {
             host,
             output,
             arch_packages,
-        } => generate(&host, output.as_deref(), arch_packages.as_deref()),
+        } => generate(&host, output.as_deref(), arch_packages.as_deref(), ui),
         DiskCommand::PreparePackages { arch_root, output } => {
             snapper::prepare(&arch_root, &output)?;
             writeln!(
                 io::stdout().lock(),
-                "Prepared Arch package set at {output:?}"
+                "{} 已准备 Arch 软件包集合: {}",
+                ui.paint(crate::output::Tone::Good, "✓"),
+                crate::output::clean(&output.to_string_lossy()),
             )?;
             Ok(0)
         }
     }
 }
 
-fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::Result<u8> {
+fn generate(
+    host: &str,
+    output: Option<&Path>,
+    packages: Option<&Path>,
+    ui: crate::output::Output,
+) -> io::Result<u8> {
     if host.chars().any(char::is_control) {
-        eprintln!("dotm: host name cannot contain control characters");
+        crate::output::eprint_error(crate::output::Color::Auto, "主机名不能包含控制字符");
         return Ok(2);
     }
     let (workspace, _) = match crate::prepare_build(false) {
@@ -177,7 +185,7 @@ fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::R
     let layout = match evaluate_layout(&workspace, host, None, &mut scripts) {
         Ok(evaluation) => evaluation.layout,
         Err(DiskError::Configuration { message, exit_code }) => {
-            eprintln!("dotm: {message}");
+            crate::output::eprint_error(crate::output::Color::Auto, message);
             return Ok(exit_code);
         }
         Err(DiskError::Io(error)) => return Err(error),
@@ -187,8 +195,11 @@ fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::R
         (true, _) => String::new(),
         (false, Some(path)) => snapper::render(path, scripts.read(SNAPPER)?)?,
         (false, None) => {
-            eprintln!(
-                "dotm: host {host:?} enables Snapper; provide a prepared package set with --arch-packages"
+            crate::output::eprint_error(
+                crate::output::Color::Auto,
+                format!(
+                    "主机 {host:?} 启用了 Snapper；请通过 --arch-packages 提供已准备的软件包集合"
+                ),
             );
             return Ok(2);
         }
@@ -207,17 +218,29 @@ fn generate(host: &str, output: Option<&Path>, packages: Option<&Path>) -> io::R
     publish(output, script.as_bytes(), &scripts)?;
 
     let mut stdout = io::stdout().lock();
-    writeln!(stdout, "Generated {output:?}")?;
-    writeln!(stdout, "SHA-256 {:x}", Sha256::digest(script.as_bytes()))?;
     writeln!(
         stdout,
-        "Target formatters: {}",
-        layout.formatters().join(", ")
+        "{} 已生成 {}",
+        ui.paint(crate::output::Tone::Good, "✓"),
+        crate::output::clean(&output.to_string_lossy()),
     )?;
     writeln!(
         stdout,
-        "Full target requirements: bash -- {} requirements",
-        shell_display(output.as_os_str())
+        "  {}  {:x}",
+        ui.paint(crate::output::Tone::Muted, "SHA-256  "),
+        Sha256::digest(script.as_bytes()),
+    )?;
+    writeln!(
+        stdout,
+        "  {}  {}",
+        ui.paint(crate::output::Tone::Muted, "格式化工具"),
+        layout.formatters().join(", "),
+    )?;
+    writeln!(
+        stdout,
+        "  {}  bash -- {} requirements",
+        ui.paint(crate::output::Tone::Muted, "完整依赖  "),
+        shell_display(output.as_os_str()),
     )?;
     Ok(0)
 }

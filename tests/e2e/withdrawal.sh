@@ -103,7 +103,7 @@ with subprocess.Popen(["ssh", "-tt", "-F", config, "a", cmd],
         sys.stdout.buffer.write(output)
         sys.stdout.flush()
         text += output
-        for match in re.finditer(rb'Withdrawn "([^"]+)"[^\r\n]*\? ', text):
+        for match in re.finditer(rb'已撤回 "([^"]+)"[^\r\n]*\? ', text):
             name = Path(os.fsdecode(match[1])).name
             if name in seen:
                 continue
@@ -176,8 +176,8 @@ for scope in a b; do
         [[ $(remote admin-b "sha256sum '$db'") == "$before" ]]
         target "test ! -e '$(home b)/$base'"
         python3 "$out/tty.py" "$config" b "$repo" "$(home b)" empty > "$out/b-strict-empty.txt"
-        rg -F 'Host lab' "$out/b-strict-empty.txt"
-        rg -F 'Apply succeeded' "$out/b-strict-empty.txt"
+        rg -F '主机 lab' "$out/b-strict-empty.txt"
+        rg -F '应用成功' "$out/b-strict-empty.txt"
         [[ $(sql b 'SELECT count(*) FROM apply_runs') == 1 ]]
         allow_baseline_b
     fi

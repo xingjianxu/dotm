@@ -93,13 +93,13 @@ fn subcommand_help_lists_only_its_public_arguments() {
 
     let get = run(workspace.path(), &["ports", "get", "-h"]);
     let help = successful_stdout(&get);
-    assert!(help.contains("Usage: dotm ports get"), "{help}");
+    assert!(help.contains("用法: dotm ports get"), "{help}");
     assert!(help.contains("--host") && help.contains("--json"), "{help}");
     assert!(!help.contains("--color"), "{help}");
 
     let set = run(workspace.path(), &["config", "set", "--help"]);
     let help = successful_stdout(&set);
-    assert!(help.contains("Usage: dotm config set"), "{help}");
+    assert!(help.contains("用法: dotm config set"), "{help}");
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn installer_help_lists_build_and_its_options() {
     let root = workspace.path();
     let installer = run(root, &["installer", "--help"]);
     let help = successful_stdout(&installer);
-    assert!(help.contains("Usage: dotm installer"), "{help}");
+    assert!(help.contains("用法: dotm installer"), "{help}");
     let entries: Vec<_> = help
         .lines()
         .filter_map(|line| line.split_ascii_whitespace().next())
@@ -144,7 +144,7 @@ fn installer_help_lists_build_and_its_options() {
 
     let build = run(root, &["installer", "build", "--help"]);
     let help = successful_stdout(&build);
-    assert!(help.contains("Usage: dotm installer build"), "{help}");
+    assert!(help.contains("用法: dotm installer build"), "{help}");
     for option in ["--host", "--output", "--offline", "--no-identities"] {
         assert!(help.contains(option), "{help}");
     }
@@ -200,7 +200,7 @@ fn unexpected_secret_set_argument_is_not_echoed() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
-    assert!(diagnostic.contains("Usage"), "{diagnostic}");
+    assert!(diagnostic.contains("用法"), "{diagnostic}");
     assert!(!diagnostic.contains(private_value), "{diagnostic}");
 }
 

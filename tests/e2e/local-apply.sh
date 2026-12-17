@@ -254,5 +254,5 @@ install -d /etc/sudoers.d
 printf '%s\n' 'dotm_outside ALL=(root) !/usr/bin/dotm' > /etc/sudoers.d/zz-dotm-local-apply
 chmod 0440 /etc/sudoers.d/zz-dotm-local-apply
 reject 1 outside as_user dotm_outside "$dotm" apply --json </dev/null
-grep -q 'sudo needed for local application' "$base/outside.err"
+grep -q '本机应用需要 sudo' "$base/outside.err"
 printf '%s\n' 'Non-root dotm group member wrote and recorded its own file. Sudo denied the outside account.'

@@ -220,11 +220,11 @@ from pathlib import Path
 import sys
 
 text = Path(sys.argv[1]).read_text()
-main, summary = text.split("Deployment summary", 1)
+main, summary = text.split("部署汇总", 1)
 for host in ("node-a", "node-b"):
-    assert any(host in line and "Apply preview" in line for line in main.splitlines()), text
-    assert any(host in line and "succeeded" in line for line in summary.splitlines()), text
-assert main.count("Apply succeeded") == 2, text
+    assert any(host in line and "应用前预览" in line for line in main.splitlines()), text
+    assert any(host in line and "成功" in line for line in summary.splitlines()), text
+assert main.count("应用成功") == 2, text
 assert summary.index("node-a") < summary.index("node-b"), text
 PYTHON
 
@@ -274,7 +274,7 @@ with subprocess.Popen(["ssh", "-tt", "-F", config, "a", cmd], stdin=subprocess.P
         sys.stdout.buffer.write(data)
         sys.stdout.flush()
         text += data
-        matches = list(re.finditer(rb'(node-[ab]): Withdrawn "([^"]+)"[^\r\n]*\? ', text))
+        matches = list(re.finditer(rb'(node-[ab]): 已撤回 "([^"]+)"[^\r\n]*\? ', text))
         for match in matches[len(seen):]:
             host, file = match.groups()
             name = os.fsencode(Path(os.fsdecode(file)).name)

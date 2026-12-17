@@ -9,21 +9,21 @@ use crate::cli::path_without_dash;
 
 #[derive(Subcommand)]
 pub(super) enum KeyCommand {
-    /// Initialize the workspace age key
+    /// 初始化工作区 age 密钥
     Init,
-    /// Print the verified public recipient
+    /// 打印已验证的工作区公钥
     Public,
-    /// Import an encrypted workspace age key
+    /// 导入加密的工作区 age 私钥
     Import {
         #[arg(value_parser = path_without_dash())]
         path: PathBuf,
     },
-    /// Export the current workspace age key under encryption
+    /// 加密导出当前工作区 age 私钥
     Export {
         #[arg(value_parser = path_without_dash())]
         path: PathBuf,
     },
-    /// Rotate the current workspace age key
+    /// 轮换当前工作区 age 密钥
     Rotate,
 }
 
@@ -45,8 +45,9 @@ pub(super) fn key(command: KeyCommand) -> io::Result<u8> {
         KeyCommand::Export { path } => management::export(&workspace, &path)?,
         KeyCommand::Rotate => {
             writeln!(stdout, "{}", management::rotate(&workspace)?)?;
-            eprintln!(
-                "Redeploy the workspace private key, regenerate installation scripts, and withdraw old copies. Keep an encrypted export of the old key offline to restore historical backups."
+            crate::output::eprint_warning(
+                crate::output::Color::Auto,
+                "请重新部署工作区私钥、重新生成安装脚本，并收回旧密钥副本；建议离线保留一份加密导出的旧密钥以恢复历史备份",
             );
         }
     }
@@ -56,10 +57,10 @@ pub(super) fn key(command: KeyCommand) -> io::Result<u8> {
 #[derive(Args)]
 pub(super) struct DecryptArgs {
     input: PathBuf,
-    /// Use this age identity file
+    /// 指定 age 私钥文件
     #[arg(short, long, value_parser = path_without_dash())]
     identity: Option<PathBuf>,
-    /// Write to a file instead of standard output
+    /// 写入指定文件，而不是标准输出
     #[arg(short, long, value_parser = path_without_dash())]
     output: Option<PathBuf>,
 }

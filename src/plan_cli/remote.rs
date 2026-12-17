@@ -13,7 +13,7 @@ use dotm::target::Plan;
 use dotm::target::withdrawal::{Candidate, Decisions};
 use dotm::transport::{self, ssh};
 
-use crate::output::{Output, clean};
+use crate::output::{self, Output, Tone, clean};
 
 use super::render::{self, Phase};
 use super::{
@@ -159,10 +159,10 @@ pub(super) fn run(
         let (code, mut host_result, showed_plan) = match result {
             Ok(result) => result,
             Err((code, reason)) => {
-                writeln!(
+                output::write_error(
                     stderr,
-                    "dotm: SSH {name:?}: {}",
-                    diagnostic(&reason, options.json)
+                    options.color,
+                    format!("SSH {}: {}", clean(name), diagnostic(&reason, options.json)),
                 )?;
                 (code, failed_host(name, code, &reason, apply), false)
             }
@@ -306,7 +306,7 @@ fn write_preview(
         Preview::Structured(report) => render::host(stdout, ui, &report, Phase::Preview),
         Preview::Legacy(plan) => {
             if label {
-                writeln!(stdout, "Host {}: apply preview", clean(host))?;
+                writeln!(stdout, "主机 {} · 应用前预览", clean(host))?;
             }
             for line in plan.trim_end_matches('\n').lines() {
                 writeln!(stdout, "{}", clean(line))?;
@@ -562,7 +562,9 @@ fn exchange(
     let status = status.map_err(collect_error)?;
     let diagnostics = diagnostics.map_err(collect_error)?;
     if !diagnostics.is_empty() {
-        writeln!(stderr, "dotm: SSH {host:?} diagnostics:")
+        let label = Output::stderr(crate::output::Color::Auto)
+            .paint(Tone::Muted, format!("SSH {} 诊断:", clean(host)));
+        writeln!(stderr, "{label}")
             .and_then(|()| stderr.write_all(&diagnostics))
             .map_err(|error| (1, error.to_string()))?;
     }
@@ -713,8 +715,8 @@ fn account_text_redacts_passwords_for_remote_preview_and_apply() {
     let mut preview = Vec::new();
     render::host(&mut preview, output, &report, Phase::Preview).unwrap();
     let preview = String::from_utf8(preview).unwrap();
-    assert!(preview.contains("Account alice: create"));
-    assert!(preview.contains("password after creation: update (redacted)"));
+    assert!(preview.contains("账号 alice: 新建"));
+    assert!(preview.contains("密码（创建后）: 更新（已脱敏）"));
     assert!(!preview.contains(hash));
 
     report["accounts"][0]["creation_result"] = "completed".into();
@@ -723,9 +725,9 @@ fn account_text_redacts_passwords_for_remote_preview_and_apply() {
     let mut applied = Vec::new();
     render::host(&mut applied, output, &report, Phase::Applied).unwrap();
     let applied = String::from_utf8(applied).unwrap();
-    assert!(applied.contains("Account alice: created"));
-    assert!(applied.contains("Account alice: updated"));
+    assert!(applied.contains("账号 alice: 已新建"));
+    assert!(applied.contains("账号 alice: 已更新"));
     assert!(applied.contains(r#"comment: null → "Alice""#));
-    assert!(applied.contains("password: update (redacted)"));
+    assert!(applied.contains("密码: 更新（已脱敏）"));
     assert!(!applied.contains(hash));
 }

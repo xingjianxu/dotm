@@ -18,7 +18,7 @@ use dotm::target::{
 use dotm::transport::{self, Frame};
 
 use crate::cli::nonempty_without_dash;
-use crate::output::{Color, Output, clean};
+use crate::output::{self, Color, Output, clean};
 
 mod remote;
 mod render;
@@ -28,29 +28,29 @@ mod withdrawal;
 use render::Phase;
 use withdrawal::Terminal;
 
-const OPTIONS: &str = "[--host <name> ...] [--json] [--verbose] [--color auto|always|never] [--sudo] [--bundle <sha256-or-path|->] [--strict-bundle]";
+const OPTIONS: &str = "[--host <名称> ...] [--json] [--verbose] [--color auto|always|never] [--sudo] [--bundle <SHA-256或路径|->] [--strict-bundle]";
 
 #[derive(Args)]
 pub(super) struct PlanArgs {
-    /// Select a target host. Repeat to select several hosts.
+    /// 选择目标主机，可重复指定多个主机
     #[arg(long = "host", value_name = "NAME", value_parser = nonempty_without_dash)]
     hosts: Vec<String>,
-    /// Write machine-readable JSON
+    /// 输出机器可读的 JSON
     #[arg(long)]
     json: bool,
-    /// Set terminal report coloring
+    /// 设置终端输出颜色
     #[arg(long, value_enum, default_value = "auto")]
     color: Color,
-    /// Show details and unchanged resources
+    /// 展开未变更资源、差异详情和声明来源
     #[arg(long)]
     verbose: bool,
-    /// Request sudo on the target
+    /// 请求在目标端使用 sudo 提权
     #[arg(long)]
     sudo: bool,
-    /// Select a bundle by SHA-256 or path. Use '-' for the receiver protocol.
+    /// 按 SHA-256 或路径选择配置包；'-' 表示从标准输入接收
     #[arg(long, value_name = "SHA256-OR-PATH")]
     bundle: Option<PathBuf>,
-    /// Require the selected bundle to match the current host and workspace
+    /// 要求所选配置包必须与当前主机和工作区匹配
     #[arg(long, requires = "bundle")]
     strict_bundle: bool,
     #[arg(long = sudo::HOST_PROBE.trim_start_matches("--"), hide = true)]
@@ -297,6 +297,7 @@ fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::R
     let ui = parsed
         .as_ref()
         .map_or_else(|_| Output::new(Color::default(), false), Options::output);
+    let err_color = parsed.as_ref().map_or(Color::Auto, |o| o.color);
     match parsed {
         Ok(options) if !options.hosts.is_empty() => {
             let mut terminal = apply.then(Terminal::open).flatten();
@@ -430,19 +431,19 @@ fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::R
                 return Ok(code);
             }
         }
-        Err(()) => outcome.failure(2, format!("Usage: dotm {command} {OPTIONS}")),
+        Err(()) => outcome.failure(2, format!("用法: dotm {command} {OPTIONS}")),
     }
     for reason in &outcome.plan.incomplete_reasons {
         let stage = if report_apply {
-            "application preflight"
+            "应用预检"
         } else {
-            "preview"
+            "预览"
         };
         let reason = diagnostic(reason, json);
-        writeln!(stderr, "dotm: {stage} incomplete: {reason}")?;
+        output::write_warning(&mut stderr, err_color, format!("{stage}不完整: {reason}"))?;
     }
     for error in &outcome.plan.errors {
-        writeln!(stderr, "dotm: {}", diagnostic(error, json))?;
+        output::write_error(&mut stderr, err_color, diagnostic(error, json))?;
     }
     if json {
         write_json(&mut stdout, &outcome, report_apply)?;
@@ -542,9 +543,10 @@ fn run_workspace(
         && let Err(error) = &binding
         && error.permission_denied()
     {
-        writeln!(
+        output::write_warning(
             stderr,
-            "dotm: sudo needed to read the machine's host binding: {error}"
+            options.color,
+            format!("需要 sudo 读取本机主机绑定: {error}"),
         )?;
         let Some(mut privileged) = start_sudo(
             outcome,
@@ -576,7 +578,6 @@ fn run_workspace(
     }
     let mut decisions = None;
     if options.sudo && unprivileged {
-        writeln!(stderr, "dotm: sudo requested for the local target")?;
     } else if apply {
         if let Some(terminal) = &mut terminal {
             let mut preflight = Outcome::default();
@@ -608,7 +609,11 @@ fn run_workspace(
         }
         for reason in &outcome.plan.incomplete_reasons {
             let reason = diagnostic(reason, options.json);
-            writeln!(stderr, "dotm: sudo needed for local application: {reason}")?;
+            output::write_warning(
+                stderr,
+                options.color,
+                format!("本机应用需要 sudo: {reason}"),
+            )?;
         }
         outcome.plan = Plan::default();
         outcome.exit_code = 0;
@@ -901,9 +906,12 @@ fn finish_apply(
     if ready {
         for resource in &prepared.plan().resources {
             if resource.overwrites_local_changes {
-                eprintln!(
-                    "dotm: warning: overwriting local changes to {}",
-                    clean(&resource.desired.path.to_string_lossy())
+                output::eprint_warning(
+                    Color::Auto,
+                    format!(
+                        "将覆盖 {} 的本地修改",
+                        clean(&resource.desired.path.to_string_lossy())
+                    ),
                 );
             }
         }
@@ -956,20 +964,18 @@ fn current_package(
             return Err(bundle::BundleError::Invalid(reason));
         }
         report.decision = "fallback_missing_or_stale";
-        writeln!(
+        output::write_warning(
             stderr,
-            "dotm: {reason}. Selecting from the current workspace."
+            Color::Auto,
+            format!(
+                "主机 {}: 所选配置包 {} 缺失或已过期，改用当前工作区构建",
+                clean(host),
+                clean(&report.requested)
+            ),
         )?;
     }
     let output = cache.build_located(root, host)?;
     stderr.write_all(&output.logs)?;
-    if selector.is_some() {
-        writeln!(
-            stderr,
-            "dotm: host {host:?}: selected SHA-256 {}",
-            output.bundle.info.sha256
-        )?;
-    }
     Ok(output.bundle)
 }
 

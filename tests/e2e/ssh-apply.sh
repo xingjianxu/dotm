@@ -101,9 +101,9 @@ name, digest, path = sys.argv[1:]
 text = Path(path).read_text()
 lines = text.splitlines()
 planned = next(i for i, line in enumerate(lines) if line.lstrip().startswith(f"+ /srv/home/alice/{name}"))
-completed = next(i for i, line in enumerate(lines) if "Apply succeeded" in line)
+completed = next(i for i, line in enumerate(lines) if "应用成功" in line)
 assert planned < completed, text
-assert re.search(rf"Bundle SHA-256:\s+{re.escape(digest)}\b", text), text
+assert re.search(rf"配置包 SHA-256:\s+{re.escape(digest)}\b", text), text
 PYTHON
 assert_code 0 b-apply-alias on_a 'dotm apply --host lab --sudo --json'
 [[ $(value bundle_sha256 < "$out/b-plan-alias.json") == "$digest" ]]

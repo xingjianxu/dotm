@@ -7,7 +7,9 @@ use dotm::bundle::{BlobData, VerifiedBundle};
 use dotm::sync::{Entry, Status};
 use serde::Serialize;
 
-use super::{Report, clean};
+use crate::output::{Color, Output, Tone, clean};
+
+use super::Report;
 
 #[derive(Serialize)]
 pub(super) struct Row {
@@ -22,14 +24,14 @@ pub(super) struct Row {
 
 pub(super) fn advice(status: Status) -> &'static str {
     match status {
-        Status::Unchanged => "contents match",
-        Status::Converged => "both sides match. Apply to refresh the deployment baseline",
-        Status::Workspace => "workspace changed. Review dotm plan before applying",
-        Status::Target => "target changed. Preview with dotm pull --dry-run",
-        Status::Unknown => "no safe comparison. Check the last deployment and file type",
-        Status::Conflict => "both sides changed. Reconcile manually before applying",
-        Status::Deleted => "missing on target. Review before removing from the source tree",
-        Status::Added => "new target file in a managed tree. Review before importing",
+        Status::Unchanged => "内容一致",
+        Status::Converged => "两端一致，可运行 dotm apply 刷新部署基线",
+        Status::Workspace => "工作区已修改，应用前请运行 dotm plan 检查",
+        Status::Target => "目标端已修改，可用 dotm pull --dry-run 预览",
+        Status::Unknown => "无法安全比较，请检查上次部署与文件类型",
+        Status::Conflict => "两端均已修改，应用前请手动合并",
+        Status::Deleted => "目标端缺失该文件，删除源码前请确认",
+        Status::Added => "受管目录树中新增文件，导入前请确认",
     }
 }
 
@@ -41,13 +43,13 @@ pub(super) fn row(
     let decl = &bundle.manifest.declarations[entry.declaration];
     let mut source = format!("{}:{}", decl.source.path, decl.source.line);
     for site in call_locations(&decl.feature_calls, decl.module_origin.as_deref()) {
-        source.push_str(&format!(" (called at {}:{})", site.path, site.line));
+        source.push_str(&format!(" (调用自 {}:{})", site.path, site.line));
     }
     let mut diff = Vec::new();
     if let Some(content) = &decl.content {
         match &content.origin {
-            ContentOrigin::Source { path } => source.push_str(&format!(" (source {path})")),
-            ContentOrigin::Template { path } => source.push_str(&format!(" (template {path})")),
+            ContentOrigin::Source { path } => source.push_str(&format!(" (源文件 {path})")),
+            ContentOrigin::Template { path } => source.push_str(&format!(" (模板 {path})")),
             ContentOrigin::Literal => {}
         }
         if !entry.hidden
@@ -56,7 +58,7 @@ pub(super) fn row(
         {
             let before = &bundle.blobs[blob];
             if before.len() > 64 * 1024 || data.len() > 88 * 1024 {
-                diff.push("Large file, content omitted".into());
+                diff.push("大文件，已省略内容".into());
             } else if let Ok(after) = STANDARD.decode(data) {
                 diff = changes(before, &after);
             }
@@ -80,10 +82,10 @@ pub(super) fn row(
 // during comparison so a final newline change is visible.
 fn changes(before: &[u8], after: &[u8]) -> Vec<String> {
     let (Ok(left), Ok(right)) = (std::str::from_utf8(before), std::str::from_utf8(after)) else {
-        return vec!["Binary file, content omitted".into()];
+        return vec!["二进制文件，已省略内容".into()];
     };
     if left.contains('\0') || right.contains('\0') {
-        return vec!["Binary file, content omitted".into()];
+        return vec!["二进制文件，已省略内容".into()];
     }
     let left: Vec<_> = left.split_inclusive('\n').collect();
     let right: Vec<_> = right.split_inclusive('\n').collect();
@@ -105,45 +107,89 @@ fn changes(before: &[u8], after: &[u8]) -> Vec<String> {
             }
             output.push(text);
             if !line.ends_with('\n') {
-                output.push("\\ No newline at end of file".into());
+                output.push("\\ 文件末尾无换行符".into());
             }
         }
         if changed.len() > 24 {
-            output.push(format!("{sign} … {} more lines", changed.len() - 24));
+            output.push(format!("{sign} … 其余 {} 行已省略", changed.len() - 24));
         }
     }
     output
 }
 
+fn status_badge(status: Status) -> (Tone, &'static str, &'static str) {
+    match status {
+        Status::Unchanged => (Tone::Muted, "·", "未变更"),
+        Status::Target => (Tone::Info, "↓", "目标端已改"),
+        Status::Workspace => (Tone::Warn, "↑", "工作区已改"),
+        Status::Converged => (Tone::Info, "=", "两端已一致"),
+        Status::Conflict => (Tone::Bad, "✗", "双向冲突"),
+        Status::Deleted => (Tone::Bad, "-", "目标端缺失"),
+        Status::Added => (Tone::Good, "+", "目标端新增"),
+        Status::Unknown => (Tone::Warn, "!", "无法比较"),
+    }
+}
+
 pub(super) fn write(out: &mut impl Write, report: &Report) -> io::Result<()> {
-    let host = clean(report.host.as_deref().unwrap_or_default());
-    let preview = if report.dry_run { " (dry run)" } else { "" };
-    writeln!(out, "{host}  {}{preview}", report.command)?;
+    let ui = Output::new(Color::Auto, false);
+    let host = report.host.as_deref().unwrap_or("(未知主机)");
+    let action = if report.command == "pull" {
+        if report.dry_run {
+            "回拉（演练）"
+        } else {
+            "回拉"
+        }
+    } else {
+        "差异"
+    };
+    ui.header(out, host, action)?;
     let mut count = 0;
     for row in &report.entries {
         if row.status == Status::Unchanged {
             continue;
         }
         count += 1;
-        let status = format!("{:?}", row.status).to_lowercase();
-        let flag = if row.blocked { "blocked: " } else { "" };
+        let (tone, mark, label) = status_badge(row.status);
+        let badge = if row.blocked {
+            ui.paint(Tone::Bad, format!("已阻塞 · {label}"))
+        } else {
+            ui.paint(tone, label)
+        };
         writeln!(
             out,
-            "  {flag}{status}  {}",
-            clean(&row.path.to_string_lossy())
+            "  {} {}  {badge}",
+            ui.paint(tone, mark),
+            clean(&row.path.to_string_lossy()),
         )?;
-        writeln!(out, "    {}", clean(&row.source))?;
+        writeln!(out, "    {}", ui.paint(Tone::Muted, clean(&row.source)))?;
         writeln!(out, "    {}", clean(&row.message))?;
         for line in &row.diff {
-            writeln!(out, "    {}", clean(line))?;
+            let line = clean(line);
+            let styled = if line.starts_with("+ ") {
+                ui.paint(Tone::Good, &line)
+            } else if line.starts_with("- ") {
+                ui.paint(Tone::Bad, &line)
+            } else {
+                ui.paint(Tone::Muted, &line)
+            };
+            writeln!(out, "    {styled}")?;
         }
     }
     if count == 0 {
-        writeln!(out, "  No content changes")?;
+        writeln!(out, "\n  {} 无内容变更", ui.paint(Tone::Good, "✓"))?;
     } else if report.exit_code == 4 {
-        writeln!(out, "  Pull blocked. No workspace files changed")?;
+        writeln!(
+            out,
+            "\n  {} {}",
+            ui.paint(Tone::Bad, "✗"),
+            ui.paint(Tone::Bad, "回拉已阻塞，未修改任何工作区文件")
+        )?;
     } else if report.command == "pull" && !report.dry_run {
-        writeln!(out, "  Review git diff and dotm plan before applying")?;
+        writeln!(
+            out,
+            "\n  {} 请检查 git diff，并在应用前运行 dotm plan",
+            ui.paint(Tone::Good, "✓")
+        )?;
     }
     Ok(())
 }

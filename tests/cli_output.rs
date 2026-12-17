@@ -163,7 +163,7 @@ fn ports_uses_color_policy_and_adapts_columns_to_the_terminal() {
     assert!(
         wide_text
             .lines()
-            .any(|line| line.contains("NAME") && line.contains("SOURCE")),
+            .any(|line| line.contains("名称") && line.contains("来源")),
         "{wide_text}"
     );
     assert!(
@@ -250,7 +250,7 @@ fn malformed_output_options_stop_before_building_or_connecting() {
             assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
             assert!(output.stdout.is_empty(), "{args:?} {output:?}");
             assert!(
-                String::from_utf8_lossy(&output.stderr).contains("Usage"),
+                String::from_utf8_lossy(&output.stderr).contains("用法"),
                 "{args:?} {output:?}"
             );
         }
@@ -332,20 +332,22 @@ puts File.read("#{host}.reply")
         "mode: 0644 → 0600",
         "/etc/old.bak",
         "/etc/withdrawn",
-        "locally modified",
+        "本地已修改",
         "reload-profile",
-        "No changes",
-        "Plan summary",
+        "无变更",
+        "预览汇总",
+        "broken configuration",
     ] {
         assert!(text.contains(part), "missing {part:?} in {text}");
     }
+    assert!(!text.contains("diagnostic on stderr"), "{text}");
     assert!(!text.contains(unchanged_path), "{text}");
     assert!(!text.contains("features/source.rb"), "{text}");
     assert!(
         !text.contains('\x1b') && !text.contains("\nconfig"),
         "{text}"
     );
-    let summary = text.split("Plan summary").nth(1).unwrap();
+    let summary = text.split("预览汇总").nth(1).unwrap();
     assert!(summary.find("lab").unwrap() < summary.find("broken").unwrap());
     assert!(summary.find("broken").unwrap() < summary.find("idle").unwrap());
     assert!(String::from_utf8_lossy(&output.stderr).contains("broken configuration"));
@@ -355,7 +357,7 @@ puts File.read("#{host}.reply")
     let text = stdout(&verbose);
     assert!(text.contains(unchanged_path), "{text}");
     assert!(text.contains("features/source.rb:4"), "{text}");
-    assert!(!text.contains("No changes"), "{text}");
+    assert!(!text.contains("无变更"), "{text}");
 
     let output = run(root, &["plan", "--host", "lab", "--json"]);
     let decorated = run(
@@ -407,7 +409,7 @@ fn plan_distinguishes_service_changes_from_unchanged_environment_and_incomplete_
     assert!(text.contains("demo.service"), "{text}");
     assert!(text.contains("enabled: false → true"), "{text}");
     assert!(text.contains("running: true → true"), "{text}");
-    assert!(!text.contains("No changes"), "{text}");
+    assert!(!text.contains("无变更"), "{text}");
 
     let mut unchanged = response.clone();
     let report = &mut unchanged["hosts"][0];
@@ -430,9 +432,9 @@ fn plan_distinguishes_service_changes_from_unchanged_environment_and_incomplete_
         let output = run(root, args);
         assert!(output.status.success(), "{output:?}");
         let text = stdout(&output);
-        assert!(text.contains("No changes"), "{args:?}: {text}");
+        assert!(text.contains("无变更"), "{args:?}: {text}");
         assert_eq!(
-            text.contains("DOTM_CONFIG: \"configured\" (declared)"),
+            text.contains("DOTM_CONFIG: \"configured\"（已声明）"),
             args.contains(&"--verbose"),
             "{args:?}: {text}"
         );
@@ -453,7 +455,43 @@ fn plan_distinguishes_service_changes_from_unchanged_environment_and_incomplete_
     let output = run(root, &["plan", "--host", "lab"]);
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     let text = stdout(&output);
-    assert!(text.contains("Plan incomplete"), "{text}");
-    assert!(!text.contains("No changes"), "{text}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("permission denied"));
+    assert!(text.contains("预览不完整"), "{text}");
+    assert!(text.contains("permission denied"), "{text}");
+    assert!(!text.contains("无变更"), "{text}");
+    let stderr_text = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr_text.contains("SSH lab 诊断:") && stderr_text.contains("permission denied"),
+        "{stderr_text}"
+    );
+}
+
+#[test]
+fn config_and_error_output_are_concise_chinese_and_respect_color_policy() {
+    let workspace = workspace();
+    let root = workspace.path();
+
+    let cfg = run(root, &["config"]);
+    assert!(cfg.status.success(), "{cfg:?}");
+    let cfg_text = stdout(&cfg);
+    assert!(
+        cfg_text.contains("当前设置") && cfg_text.contains("配置文件"),
+        "{cfg_text}"
+    );
+    assert!(cfg_text.contains("当前工作区"), "{cfg_text}");
+    assert!(!cfg_text.contains('\x1b'), "{cfg_text}");
+
+    let err_plain = run(root, &["build", "--host", "broken"]);
+    assert_eq!(err_plain.status.code(), Some(2), "{err_plain:?}");
+    let err_text = String::from_utf8_lossy(&err_plain.stderr);
+    assert!(err_text.starts_with("错误: "), "{err_text}");
+    assert!(err_text.contains("broken configuration"), "{err_text}");
+    assert!(!err_text.contains('\x1b'), "{err_text}");
+
+    let err_colored = run(root, &["build", "--color", "always", "--host", "broken"]);
+    assert_eq!(err_colored.status.code(), Some(2), "{err_colored:?}");
+    assert!(
+        err_colored.stderr.windows(2).any(|bytes| bytes == b"\x1b["),
+        "{:?}",
+        String::from_utf8_lossy(&err_colored.stderr)
+    );
 }

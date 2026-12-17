@@ -46,12 +46,24 @@ pub(crate) enum Tone {
     Muted,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DiagnosticKind {
+    Error,
+    Warning,
+}
+
 impl Output {
     pub(crate) fn new(color: Color, verbose: bool) -> Self {
-        let terminal = io::stdout().is_terminal();
+        Self::for_stream(io::stdout().is_terminal(), Term::stdout(), color, verbose)
+    }
+
+    pub(crate) fn stderr(color: Color) -> Self {
+        Self::for_stream(io::stderr().is_terminal(), Term::stderr(), color, false)
+    }
+
+    fn for_stream(terminal: bool, term: Term, color: Color, verbose: bool) -> Self {
         let width = if terminal {
-            Term::stdout()
-                .size_checked()
+            term.size_checked()
                 .map(|(_, cols)| usize::from(cols))
                 .filter(|&cols| cols != 0)
                 .unwrap_or(80)
@@ -67,6 +79,14 @@ impl Output {
     }
 
     pub(crate) fn paint(self, tone: Tone, text: impl Display) -> String {
+        self.apply_style(tone, false, text)
+    }
+
+    pub(crate) fn paint_bold(self, tone: Tone, text: impl Display) -> String {
+        self.apply_style(tone, true, text)
+    }
+
+    fn apply_style(self, tone: Tone, bold: bool, text: impl Display) -> String {
         if !self.color {
             return text.to_string();
         }
@@ -79,30 +99,84 @@ impl Output {
             Tone::Info => style.cyan(),
             Tone::Muted => style.dim(),
         };
+        let style = if bold { style.bold() } else { style };
         style.force_styling(true).apply_to(text).to_string()
     }
 
     pub(crate) fn header(self, out: &mut impl Write, host: &str, label: &str) -> io::Result<()> {
-        let title = format!("Host {}", clean(host));
+        let title = format!("主机 {}", clean(host));
         let label = clean(label);
-        let heading_width = measure_text_width(&title) + measure_text_width(&label) + 8;
-        if self.terminal && self.width >= 60 && heading_width < self.width && !label.is_empty() {
-            let rule = "─".repeat(self.width - heading_width);
-            writeln!(
-                out,
-                "{} {} {} {} {}",
-                self.paint(Tone::Muted, "╭─"),
-                self.paint(Tone::Title, title),
-                self.paint(Tone::Muted, rule),
-                self.paint(Tone::Title, label),
-                self.paint(Tone::Muted, "─╮"),
-            )
-        } else if label.is_empty() {
+        if label.is_empty() {
             writeln!(out, "{}", self.paint(Tone::Title, format!("{title}:")))
         } else {
-            writeln!(out, "{}  {label}", self.paint(Tone::Title, title))
+            writeln!(
+                out,
+                "{} {}",
+                self.paint(Tone::Title, title),
+                self.paint(Tone::Muted, format!("· {label}"))
+            )
         }
     }
+}
+
+pub(crate) fn write_diagnostic(
+    out: &mut impl Write,
+    color: Color,
+    kind: DiagnosticKind,
+    message: &str,
+) -> io::Result<()> {
+    let ui = Output::stderr(color);
+    let (tone, prefix) = match kind {
+        DiagnosticKind::Error => (Tone::Bad, "错误:"),
+        DiagnosticKind::Warning => (Tone::Warn, "警告:"),
+    };
+    let label = ui.paint_bold(tone, prefix);
+    let mut lines = message.lines();
+    let Some(first) = lines.next() else {
+        return writeln!(out, "{label}");
+    };
+    writeln!(out, "{label} {}", clean(first))?;
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        writeln!(out, "{}", ui.paint(Tone::Muted, clean(line)))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_error(
+    out: &mut impl Write,
+    color: Color,
+    message: impl Display,
+) -> io::Result<()> {
+    write_diagnostic(out, color, DiagnosticKind::Error, &message.to_string())
+}
+
+pub(crate) fn write_warning(
+    out: &mut impl Write,
+    color: Color,
+    message: impl Display,
+) -> io::Result<()> {
+    write_diagnostic(out, color, DiagnosticKind::Warning, &message.to_string())
+}
+
+pub(crate) fn eprint_error(color: Color, message: impl Display) {
+    let _ = write_error(&mut io::stderr().lock(), color, message);
+}
+
+pub(crate) fn eprint_warning(color: Color, message: impl Display) {
+    let _ = write_warning(&mut io::stderr().lock(), color, message);
+}
+
+pub(crate) fn pad_right(text: &str, width: usize) -> String {
+    let padding = width.saturating_sub(measure_text_width(text));
+    format!("{text}{:padding$}", "")
+}
+
+pub(crate) fn pad_left(text: &str, width: usize) -> String {
+    let padding = width.saturating_sub(measure_text_width(text));
+    format!("{:padding$}{text}", "")
 }
 
 pub(crate) fn clean(text: &str) -> String {

@@ -283,7 +283,7 @@ fn removed_installer_commands_are_rejected_without_writing() {
         assert!(output.stdout.is_empty(), "{output:?}");
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
-            error.contains(&format!("unrecognized subcommand '{rejected}'")),
+            error.contains(&format!("未知命令 \"{rejected}\"")),
             "{error}"
         );
         assert!(site.outputs().is_empty());

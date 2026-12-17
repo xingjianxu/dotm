@@ -10,22 +10,22 @@ mod generate;
 
 #[derive(Subcommand)]
 pub(super) enum InstallerCommand {
-    /// Build an installer from a host's disk and configuration declarations
+    /// 根据主机的磁盘和配置声明构建安装器
     Build(InstallArgs),
 }
 
 #[derive(Args)]
 pub(super) struct InstallArgs {
-    /// Select the logical host to build an installer for
+    /// 选择要构建安装器的逻辑主机名
     #[arg(long, value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     host: String,
-    /// Set the output path (defaults to install-<name>.sh)
+    /// 指定输出路径（默认为 install-<name>.sh）
     #[arg(long, value_name = "FILE", value_parser = path_without_dash())]
     output: Option<PathBuf>,
-    /// Include installation resources for offline use
+    /// 打包离线安装资源
     #[arg(long)]
     offline: bool,
-    /// Skip embedding workspace identities in the installer
+    /// 不将工作区私钥嵌入安装器
     #[arg(long)]
     no_identities: bool,
 }

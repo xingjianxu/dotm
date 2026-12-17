@@ -28,19 +28,19 @@ pub(super) struct ImportArgs {
     source: String,
     #[arg(value_name = "DESTINATION.RB")]
     destination: String,
-    /// Read the local path as this account
+    /// 以指定账号身份读取本地路径
     #[arg(long, value_name = "ACCOUNT", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     user: Option<String>,
-    /// Store the imported content under a relative name
+    /// 以指定相对名称保存导入内容
     #[arg(long = "as", value_name = "RELATIVE-NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     name: Option<String>,
-    /// Store the imported file as a named secret
+    /// 将导入文件保存为指定名称的敏感项
     #[arg(long, value_name = "NAME", conflicts_with_all = ["name", "exclude"], allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     secret: Option<String>,
-    /// Read with sudo when needed
+    /// 需要时使用 sudo 读取
     #[arg(long)]
     sudo: bool,
-    /// Skip entries matching this pattern. Repeat for multiple patterns.
+    /// 跳过匹配此模式的条目，可重复指定多个模式
     #[arg(long, value_name = "PATTERN", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     exclude: Vec<String>,
 }
@@ -51,7 +51,7 @@ pub(super) fn run(arguments: &ImportArgs) -> io::Result<u8> {
     match result {
         Ok(()) => Ok(0),
         Err(Error(code, reason)) => {
-            eprintln!("dotm: {reason}");
+            crate::output::eprint_error(crate::output::Color::Auto, &reason);
             Ok(code)
         }
     }
@@ -67,7 +67,7 @@ struct Error(u8, String);
 
 impl Error {
     fn usage(message: impl std::fmt::Display) -> Self {
-        Self(2, format!("{message}\nUsage: {USAGE}"))
+        Self(2, format!("{message}\n用法: {USAGE}"))
     }
 
     fn conflict(message: impl Into<String>) -> Self {
@@ -218,11 +218,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     let remaining =
         plan.excluded_declarations(&input, selected.as_ref().and_then(|t| t.line), &evaluations);
     if plan.inv.scan.entries.is_empty() && !plan.inv.scan.excluded.is_empty() {
-        writeln!(
-            output,
-            "Skipped {}: excluded by directory rule",
-            input.display()
-        )?;
+        writeln!(output, "已跳过 {}: 被目录规则排除", input.display())?;
         for note in remaining {
             writeln!(output, "{note}")?;
         }
@@ -257,16 +253,17 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     };
     let copied = copies.len();
     managed::commit(&workspace, copies, bytes, &managed, tree.as_ref())?;
+    let ui = crate::output::Output::new(crate::output::Color::Auto, false);
     for note in mode_notes {
         writeln!(output, "{note}")?;
     }
     for path in retained {
-        writeln!(output, "Retained {path}: missing from import source")?;
+        writeln!(output, "已保留 {path}: 导入源中缺失")?;
     }
     for path in &inv.scan.excluded {
         writeln!(
             output,
-            "Skipped {}: excluded by directory rule",
+            "已跳过 {}: 被目录规则排除",
             input.join(path).display()
         )?;
     }
@@ -274,11 +271,12 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         writeln!(output, "{note}")?;
     }
     for (path, reason) in &skipped {
-        writeln!(output, "Skipped {path}: {reason}")?;
+        writeln!(output, "已跳过 {path}: {reason}")?;
     }
     writeln!(
         output,
-        "Imported {} entries into {} ({copied} file sources, {} skipped)",
+        "{} 已导入 {} 项到 {}（复制 {copied} 个文件源，跳过 {} 项）",
+        ui.paint(crate::output::Tone::Good, "✓"),
         inv.scan.entries.len() - skipped.len(),
         entry,
         skipped.len() + inv.scan.excluded.len()
@@ -457,7 +455,10 @@ impl<'a> Plan<'a> {
                 PathBuf::from(raw)
             };
             if path.ancestors().any(|p| excluded.contains(p)) {
-                notes.insert(format!("Still declared: {} at {file}:{line}. Review this declaration to stop managing the path.", path.display()));
+                notes.insert(format!(
+                    "仍存在声明: {} 位于 {file}:{line}；若不再管理请检查该声明",
+                    path.display()
+                ));
             }
         };
         for decl in &self.managed.declarations {

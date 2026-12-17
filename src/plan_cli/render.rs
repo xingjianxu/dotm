@@ -8,7 +8,7 @@ use serde_json::Value;
 use dotm::build::{FeatureCall, ModuleOrigin, call_locations};
 use dotm::target::withdrawal::Resolution;
 
-use crate::output::{Output, Tone, clean};
+use crate::output::{Output, Tone, clean, pad_left, pad_right};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -21,9 +21,9 @@ pub(super) enum Phase {
 impl Phase {
     fn title(self) -> &'static str {
         match self {
-            Self::Plan => "Plan",
-            Self::Preview => "Apply preview",
-            Self::Applied | Self::PreflightFailed => "Apply",
+            Self::Plan => "预览",
+            Self::Preview => "应用前预览",
+            Self::Applied | Self::PreflightFailed => "应用",
         }
     }
 }
@@ -86,6 +86,11 @@ impl Row {
         self
     }
 
+    fn maybe_status(mut self, status: Option<&'static str>) -> Self {
+        self.status = status;
+        self
+    }
+
     fn sources(&mut self, attribute: Option<&str>, values: &Value) {
         for item in items(values) {
             if let Ok(source) = SourceDisplay::deserialize(item) {
@@ -94,15 +99,15 @@ impl Row {
                 for site in call_locations(&source.feature_calls, source.module_origin.as_ref()) {
                     if seen.insert((&site.path, site.line)) {
                         location.push_str(&format!(
-                            " (called at {}:{})",
+                            " (调用自 {}:{})",
                             clean(&site.path),
                             site.line
                         ));
                     }
                 }
                 self.details.push(match attribute {
-                    Some(attribute) => format!("{} from {location}", clean(attribute)),
-                    None => format!("from {location}"),
+                    Some(attribute) => format!("{} 源自 {location}", clean(attribute)),
+                    None => format!("源自 {location}"),
                 });
             }
         }
@@ -168,17 +173,11 @@ fn section(out: &mut impl Write, ui: Output, name: &str, rows: &[Row]) -> io::Re
     if rows.is_empty() {
         return Ok(false);
     }
-    let count = rows.len();
-    let gap = 40usize
-        .min(ui.width)
-        .saturating_sub(2 + measure_text_width(name) + count.to_string().len())
-        .max(2);
     writeln!(
         out,
-        "\n  {}{:<gap$}{}",
+        "\n  {} {}",
         ui.paint(Tone::Title, name),
-        "",
-        ui.paint(Tone::Muted, count),
+        ui.paint(Tone::Muted, format!("({})", rows.len())),
     )?;
     for row in rows {
         row.write(out, ui)?;
@@ -194,13 +193,10 @@ pub(super) fn host(
     report: &Value,
     phase: Phase,
 ) -> io::Result<()> {
-    ui.header(
-        out,
-        string(&report["host"], "(unknown host)"),
-        phase.title(),
-    )?;
+    let host_name = string(&report["host"], "(未知主机)");
+    ui.header(out, host_name, phase.title())?;
     if phase != Phase::Applied {
-        for (key, label) in [("entry", "Entry"), ("bundle_sha256", "Bundle SHA-256")] {
+        for (key, label) in [("entry", "入口"), ("bundle_sha256", "配置包 SHA-256")] {
             if key == "bundle_sha256" && !ui.verbose && report["entry"].is_string() {
                 continue;
             }
@@ -224,30 +220,22 @@ pub(super) fn host(
         work |= section(
             out,
             ui,
-            "Packages",
-            &packages(&report["packages"], planning),
+            "软件包",
+            &packages(&report["packages"], planning, ui.verbose),
         )?;
     }
-    work |= section(out, ui, "Accounts", &accounts(report, planning, ui.verbose))?;
-    work |= section(
-        out,
-        ui,
-        "Resources",
-        &resources(changes, planning, ui.verbose),
-    )?;
-    work |= section(out, ui, "Services", &services(report, planning, ui.verbose))?;
+    work |= section(out, ui, "账号", &accounts(report, planning, ui.verbose))?;
+    work |= section(out, ui, "资源", &resources(changes, planning, ui.verbose))?;
+    work |= section(out, ui, "服务", &services(report, planning, ui.verbose))?;
     if planning {
-        work |= section(out, ui, "Environment", &environment(report, ui.verbose))?;
+        work |= section(out, ui, "环境", &environment(report, ui.verbose))?;
     }
-    work |= section(out, ui, "Actions", &actions(report, ui.verbose))?;
-    work |= section(
-        out,
-        ui,
-        "Attention",
-        &attention(report, planning, ui.verbose),
-    )?;
+    work |= section(out, ui, "动作", &actions(report, ui.verbose))?;
+    work |= section(out, ui, "注意", &attention(report, planning, ui.verbose))?;
 
-    let issue_count = items(&report["errors"]).len() + items(&report["incomplete_reasons"]).len();
+    let errors = items(&report["errors"]);
+    let incomplete_reasons = items(&report["incomplete_reasons"]);
+    let issue_count = errors.len() + incomplete_reasons.len();
     let unchanged = changes
         .iter()
         .filter(|row| row["change"] == "unchanged")
@@ -263,38 +251,94 @@ pub(super) fn host(
         status.mark()
     };
     let title = if no_changes {
-        "No changes"
+        "无变更"
     } else if phase == Phase::Preview && status.success() {
-        "Ready to apply"
+        "准备应用"
     } else {
         status.heading(phase)
     };
-    writeln!(
-        out,
-        "\n  {} {}",
-        mark.paint(ui),
-        ui.paint(mark.style().0, title)
-    )?;
     let mut counts = match phase {
         Phase::Plan | Phase::Preview => plan_counts(changes),
         Phase::Applied => result_counts(changes),
         Phase::PreflightFailed => Vec::new(),
     };
     if unchanged != 0 && phase != Phase::Applied {
-        counts.push(format!("{unchanged} unchanged"));
+        counts.push(format!("未变更 {unchanged}"));
     }
     let candidates = items(&report["delete_candidates"]).len();
     if planning && candidates != 0 {
-        counts.push(counted(candidates, "delete candidate", "delete candidates"));
+        counts.push(format!("删除候选 {candidates}"));
     }
-    if issue_count != 0 {
-        counts.push(counted(
-            issue_count,
-            "diagnostic on stderr",
-            "diagnostics on stderr",
-        ));
+    write_status_line(out, ui, mark, title, &counts)?;
+    for item in errors {
+        write_issue(out, ui, Mark::Failure, item, host_name)?;
     }
-    write_counts(out, ui.width, &counts)
+    for item in incomplete_reasons {
+        write_issue(out, ui, Mark::Warning, item, host_name)?;
+    }
+    Ok(())
+}
+
+fn write_status_line(
+    out: &mut impl Write,
+    ui: Output,
+    mark: Mark,
+    title: &str,
+    counts: &[String],
+) -> io::Result<()> {
+    let summary = counts.join(" · ");
+    let inline = !counts.is_empty()
+        && 7 + measure_text_width(title) + measure_text_width(&summary) <= ui.width;
+    if inline {
+        writeln!(
+            out,
+            "\n  {} {}  {}",
+            mark.paint(ui),
+            ui.paint(mark.style().0, title),
+            ui.paint(Tone::Muted, summary),
+        )
+    } else {
+        writeln!(
+            out,
+            "\n  {} {}",
+            mark.paint(ui),
+            ui.paint(mark.style().0, title)
+        )?;
+        write_counts(out, ui.width, counts)
+    }
+}
+
+fn write_issue(
+    out: &mut impl Write,
+    ui: Output,
+    mark: Mark,
+    item: &Value,
+    host_name: &str,
+) -> io::Result<()> {
+    let raw = item["message"].as_str().or_else(|| item.as_str());
+    let Some(raw) = raw else {
+        return Ok(());
+    };
+    let prefix = format!("host {host_name:?}: ");
+    let trimmed = raw.strip_prefix(&prefix).unwrap_or(raw);
+    let mut lines = trimmed.lines();
+    let Some(first) = lines.next() else {
+        return Ok(());
+    };
+    writeln!(
+        out,
+        "    {} {}",
+        mark.paint(ui),
+        ui.paint(mark.style().0, clean(first))
+    )?;
+    if ui.verbose {
+        for line in lines {
+            if !line.trim().is_empty() {
+                writeln!(out, "      {}", ui.paint(Tone::Muted, clean(line.trim())))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn write_counts(out: &mut impl Write, width: usize, counts: &[String]) -> io::Result<()> {
@@ -318,30 +362,26 @@ fn write_counts(out: &mut impl Write, width: usize, counts: &[String]) -> io::Re
     Ok(())
 }
 
-fn counted(count: usize, singular: &str, plural: &str) -> String {
-    format!("{count} {}", if count == 1 { singular } else { plural })
-}
-
 fn plan_counts(changes: &[Value]) -> Vec<String> {
     [
-        ("add", "added"),
-        ("update", "updated"),
-        ("take_over", "taken over"),
-        ("management_unknown", "with unknown management state"),
+        ("add", "新增"),
+        ("update", "更新"),
+        ("take_over", "接管"),
+        ("management_unknown", "管理状态未知"),
     ]
     .into_iter()
     .filter_map(|(change, label)| {
         let count = changes.iter().filter(|row| row["change"] == change).count();
-        (count != 0).then(|| format!("{count} {label}"))
+        (count != 0).then(|| format!("{label} {count}"))
     })
     .collect()
 }
 
 fn result_counts(changes: &[Value]) -> Vec<String> {
     [
-        ("completed", "completed"),
-        ("failed", "failed"),
-        ("pending", "pending"),
+        ("completed", "完成"),
+        ("failed", "失败"),
+        ("pending", "未执行"),
     ]
     .into_iter()
     .filter_map(|(result, label)| {
@@ -352,35 +392,24 @@ fn result_counts(changes: &[Value]) -> Vec<String> {
                 row["result"] == result && (result != "completed" || row["change"] != "unchanged")
             })
             .count();
-        (count != 0).then(|| format!("{count} {label}"))
+        (count != 0).then(|| format!("{label} {count}"))
     })
     .collect()
 }
 
-fn packages(report: &Value, planning: bool) -> Vec<Row> {
+fn packages(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     let mark = if planning { Mark::Add } else { Mark::Success };
-    let official = if planning {
-        "official"
-    } else {
-        "official package available"
-    };
-    let aur = if planning {
-        "AUR"
-    } else {
-        "AUR package available"
-    };
-    for (key, label) in [("official", official), ("aur", aur)] {
+    for (key, label) in [("official", None), ("aur", Some("AUR"))] {
         let mut first = true;
         for entry in items(&report[key]).iter().filter_map(Value::as_str) {
-            let mut row = Row::new(mark, clean(entry)).status(label);
+            let mut row = Row::new(mark, clean(entry)).maybe_status(label);
             if planning && key == "aur" && first {
-                let user = clean(string(&report["aur_user"], "(unavailable)"));
-                row.details
-                    .push(format!("Install AUR packages with paru as {user}"));
-                if report["aur_authorization"] == "checked_at_install" {
+                let user = clean(string(&report["aur_user"], "(不可用)"));
+                row.details.push(format!("由 {user} 通过 paru 安装"));
+                if verbose && report["aur_authorization"] == "checked_at_install" {
                     row.details
-                        .push("sudo checks each actual pacman command at install time".to_owned());
+                        .push("安装时由 sudo 逐条校验实际 pacman 命令".to_owned());
                 }
             }
             rows.push(row);
@@ -403,39 +432,40 @@ fn resources(changes: &[Value], planning: bool, verbose: bool) -> Vec<Row> {
             };
             let (mark, status) = if planning {
                 match operation {
-                    "add" => (Mark::Add, "add"),
-                    "update" => (Mark::Update, "update"),
-                    "take_over" => (Mark::Adopt, "take over without modifying"),
-                    "unchanged" => (Mark::Unchanged, "unchanged"),
-                    _ => (Mark::Warning, "management state unknown"),
+                    "add" => (Mark::Add, None),
+                    "update" => (Mark::Update, None),
+                    "take_over" => (Mark::Adopt, Some("接管")),
+                    "unchanged" => (Mark::Unchanged, None),
+                    _ => (Mark::Warning, Some("管理状态未知")),
                 }
             } else {
                 match (change["result"].as_str(), operation) {
-                    (Some("failed"), _) => (Mark::Failure, "failed"),
-                    (Some("completed"), "unchanged") => (Mark::Unchanged, "unchanged"),
-                    (Some("completed"), "add") => (Mark::Success, "created"),
-                    (Some("completed"), "update") => (Mark::Success, "updated"),
-                    (Some("completed"), "take_over") => (Mark::Success, "taken over"),
-                    (Some("completed"), _) => (Mark::Success, "completed"),
-                    (Some("pending"), _) => (Mark::Pending, "pending"),
-                    (_, _) if backup.is_string() => (Mark::Warning, "backup recorded"),
+                    (Some("failed"), _) => (Mark::Failure, Some("失败")),
+                    (Some("completed"), "unchanged") => (Mark::Unchanged, None),
+                    (Some("completed"), "add") => (Mark::Success, Some("已创建")),
+                    (Some("completed"), "update") => (Mark::Success, Some("已更新")),
+                    (Some("completed"), "take_over") => (Mark::Success, Some("已接管")),
+                    (Some("completed"), _) => (Mark::Success, Some("已完成")),
+                    (Some("pending"), _) => (Mark::Pending, Some("未执行")),
+                    (_, _) if backup.is_string() => (Mark::Warning, Some("已记录备份")),
                     _ => return None,
                 }
             };
             if !verbose && mark == Mark::Unchanged && backup.is_null() {
                 return None;
             }
-            let mut row = Row::new(mark, path).status(status);
+            let mut row = Row::new(mark, path).maybe_status(status);
             if planning && change["overwrites_local_changes"] == true {
-                row.details.push("warning: apply will overwrite local changes. Review with dotm diff or recover with dotm pull first".into());
+                row.details
+                    .push("警告: 将覆盖本地修改（可用 dotm diff 查看或 dotm pull 同步）".into());
             }
             if let Some(path) = backup.as_str() {
                 let encrypted = change["encrypted_backup"] == true;
                 let label = match (planning, encrypted) {
-                    (true, true) => "encrypt backup before replacing at",
-                    (true, false) => "back up before replacing at",
-                    (false, true) => "encrypted backup at",
-                    (false, false) => "backed up to",
+                    (true, true) => "替换前加密备份至",
+                    (true, false) => "替换前备份至",
+                    (false, true) => "已加密备份至",
+                    (false, false) => "已备份至",
                 };
                 row.details.push(format!("{label} {}", clean(path)));
             }
@@ -463,10 +493,10 @@ fn resources(changes: &[Value], planning: bool, verbose: bool) -> Vec<Row> {
 
 fn resource_difference(attribute: &str, before: &Value, after: &Value, verbose: bool) -> String {
     if attribute == "content" && (before == "redacted" || after == "redacted") {
-        return "content: changed (redacted)".to_owned();
+        return "内容: 已变更（已脱敏）".to_owned();
     }
     if attribute == "content" && !verbose {
-        return "content: changed".to_owned();
+        return "内容: 已变更".to_owned();
     }
     let render = |value: &Value| {
         match attribute {
@@ -508,14 +538,14 @@ fn accounts(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
                 continue;
             }
             let (mark, label) = match (create, changed) {
-                (true, _) => (Mark::Add, "create"),
-                (false, true) => (Mark::Update, "update"),
-                (false, false) => (Mark::Unchanged, "reuse"),
+                (true, _) => (Mark::Add, "新建"),
+                (false, true) => (Mark::Update, "更新"),
+                (false, false) => (Mark::Unchanged, "复用"),
             };
-            let mut row = Row::new(mark, format!("Account {name}: {label}"));
+            let mut row = Row::new(mark, format!("账号 {name}: {label}"));
             if let Some(group_create) = group {
-                let status = if group_create { "create" } else { "reuse" };
-                row.details.push(format!("primary group {name}: {status}"));
+                let status = if group_create { "新建" } else { "复用" };
+                row.details.push(format!("主组 {name}: {status}"));
             }
             account_attributes(&mut row, account, create, false, verbose);
             if let Some(after) = linger["after"].as_bool()
@@ -523,7 +553,7 @@ fn accounts(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
             {
                 row.details.push(match linger["before"].as_bool() {
                     Some(before) => format!("linger: {before} → {after}"),
-                    None => format!("linger after creation: {after}"),
+                    None => format!("创建后 linger: {after}"),
                 });
                 if verbose {
                     row.sources(Some("linger"), &linger["sources"]);
@@ -535,12 +565,12 @@ fn accounts(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
             rows.push(row);
         } else {
             for (key, success, failure) in [
-                ("creation_result", "created", "creation failed"),
-                ("update_result", "updated", "update failed"),
+                ("creation_result", "已新建", "新建失败"),
+                ("update_result", "已更新", "更新失败"),
             ] {
                 match account[key].as_str() {
                     Some("completed") => {
-                        let mut row = Row::new(Mark::Success, format!("Account {name}: {success}"));
+                        let mut row = Row::new(Mark::Success, format!("账号 {name}: {success}"));
                         account_attributes(
                             &mut row,
                             account,
@@ -553,10 +583,9 @@ fn accounts(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
                         }
                         rows.push(row);
                     }
-                    Some("failed") => rows.push(Row::new(
-                        Mark::Failure,
-                        format!("Account {name}: {failure}"),
-                    )),
+                    Some("failed") => {
+                        rows.push(Row::new(Mark::Failure, format!("账号 {name}: {failure}")))
+                    }
                     _ => {}
                 }
             }
@@ -565,13 +594,13 @@ fn accounts(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
                     if let Some(after) = linger["after"].as_bool() {
                         rows.push(Row::new(
                             Mark::Success,
-                            format!("Account {name}: set linger to {after}"),
+                            format!("账号 {name}: 已设 linger 为 {after}"),
                         ));
                     }
                 }
                 Some("failed") => rows.push(Row::new(
                     Mark::Failure,
-                    format!("Account {name}: setting linger failed"),
+                    format!("账号 {name}: 设置 linger 失败"),
                 )),
                 _ => {}
             }
@@ -583,18 +612,18 @@ fn accounts(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
             continue;
         };
         let (mark, label) = match (planning, shell["result"].as_str(), operation) {
-            (true, _, "set") => (Mark::Update, "set"),
-            (true, _, "restore") => (Mark::Update, "restore"),
-            (true, _, "release") => (Mark::Adopt, "release"),
-            (true, _, _) if verbose => (Mark::Unchanged, "unchanged"),
-            (false, Some("failed"), _) => (Mark::Failure, "failed"),
-            (false, Some("completed"), "set") => (Mark::Success, "set"),
-            (false, Some("completed"), "restore") => (Mark::Success, "restored"),
-            (false, Some("completed"), "release") => (Mark::Success, "released"),
-            (false, Some("completed"), _) if verbose => (Mark::Unchanged, "unchanged"),
+            (true, _, "set") => (Mark::Update, "设置"),
+            (true, _, "restore") => (Mark::Update, "恢复"),
+            (true, _, "release") => (Mark::Adopt, "释放"),
+            (true, _, _) if verbose => (Mark::Unchanged, "未变更"),
+            (false, Some("failed"), _) => (Mark::Failure, "失败"),
+            (false, Some("completed"), "set") => (Mark::Success, "已设置"),
+            (false, Some("completed"), "restore") => (Mark::Success, "已恢复"),
+            (false, Some("completed"), "release") => (Mark::Success, "已释放"),
+            (false, Some("completed"), _) if verbose => (Mark::Unchanged, "未变更"),
             _ => continue,
         };
-        let mut row = Row::new(mark, format!("Account {} login shell", clean(name))).status(label);
+        let mut row = Row::new(mark, format!("账号 {} 登录 shell", clean(name))).status(label);
         if shell["after"].is_string() {
             row.details
                 .push(difference("shell", &shell["before"], &shell["after"]));
@@ -628,14 +657,14 @@ fn account_attributes(
             continue;
         }
         let suffix = if after_creation {
-            " after creation"
+            "（创建后）"
         } else {
             ""
         };
         if attribute == "password" {
-            let status = if needs_change { "update" } else { "unchanged" };
+            let status = if needs_change { "更新" } else { "未变更" };
             row.details
-                .push(format!("password{suffix}: {status} (redacted)"));
+                .push(format!("密码{suffix}: {status}（已脱敏）"));
         } else {
             row.details.push(difference(
                 &format!("{attribute}{suffix}"),
@@ -649,15 +678,26 @@ fn account_attributes(
     }
 }
 
+fn format_scoped(name: &str, account: &Value, verbose: bool) -> String {
+    let name = clean(name);
+    match account.as_str() {
+        Some(account) if account != "system" => format!("{name} ({})", clean(account)),
+        _ if verbose => format!("{name} (system)"),
+        _ => name,
+    }
+}
+
 fn services(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     let succeeded = report["status"] == "succeeded";
     for unit in items(&report["systemd_units"]) {
-        let Some(name) = unit["name"].as_str().map(clean) else {
+        let Some(name) = unit["name"].as_str() else {
             continue;
         };
-        let account = clean(string(&unit["account"], "system"));
-        let mut row = Row::new(Mark::Unchanged, format!("{name} ({account})"));
+        let mut row = Row::new(
+            Mark::Unchanged,
+            format_scoped(name, &unit["account"], verbose),
+        );
         for (attribute, status_key) in [
             ("enabled", "enablement_status"),
             ("running", "running_status"),
@@ -669,19 +709,19 @@ fn services(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
             let before = setting["before"].as_bool();
             let changed = before != Some(after);
             let (mark, status) = match (planning, unit[status_key].as_str()) {
-                (_, Some("skipped_offline")) => (Mark::Warning, " (skipped, manager offline)"),
-                (_, Some("skipped_install")) => (Mark::Warning, " (skipped during installation)"),
-                (_, Some("on_boot")) => (Mark::Action, " (on boot)"),
-                (_, Some("failed")) => (Mark::Failure, " (failed)"),
-                (false, Some("succeeded")) => (Mark::Success, " (completed)"),
+                (_, Some("skipped_offline")) => (Mark::Warning, "（跳过，管理器离线）"),
+                (_, Some("skipped_install")) => (Mark::Warning, "（安装阶段跳过）"),
+                (_, Some("on_boot")) => (Mark::Action, "（重启后生效）"),
+                (_, Some("failed")) => (Mark::Failure, "（失败）"),
+                (false, Some("succeeded")) => (Mark::Success, "（已完成）"),
                 (false, _) if succeeded && changed && attribute == "enabled" => {
-                    (Mark::Success, " (completed)")
+                    (Mark::Success, "（已完成）")
                 }
                 (true, _) if changed => (Mark::Update, ""),
                 (_, _) if verbose && !changed => (Mark::Unchanged, ""),
                 _ => continue,
             };
-            let before = before.map_or("unknown", |value| if value { "true" } else { "false" });
+            let before = before.map_or("未知", |value| if value { "true" } else { "false" });
             row.details
                 .push(format!("{attribute}: {before} → {after}{status}"));
             if verbose {
@@ -707,13 +747,12 @@ fn services(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
 fn environment(report: &Value, verbose: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     for environment in items(&report["environment"]) {
-        let account = clean(string(&environment["account"], "system"));
-        let entry = clean(string(
-            &environment["entry"],
-            "the next env exec or user action",
-        ));
-        let path = string(&environment["path"], "(unknown path)");
-        let mut row = Row::new(Mark::Unchanged, format!("{} ({account})", clean(path)));
+        let entry = clean(string(&environment["entry"], "下次 env exec 或用户动作"));
+        let path = string(&environment["path"], "(未知路径)");
+        let mut row = Row::new(
+            Mark::Unchanged,
+            format_scoped(path, &environment["account"], verbose),
+        );
         // Systemd reports only the desired layer. The generated resources
         // determine whether anything needs to be written.
         let systemd = environment["entry"].is_string();
@@ -733,7 +772,7 @@ fn environment(report: &Value, verbose: bool) -> Vec<Row> {
                     continue;
                 }
                 row.details
-                    .push(format!("{}: {} (declared)", clean(name), literal(after)));
+                    .push(format!("{}: {}（已声明）", clean(name), literal(after)));
             } else {
                 let changed = before != after;
                 if !verbose && !changed {
@@ -749,7 +788,7 @@ fn environment(report: &Value, verbose: bool) -> Vec<Row> {
             }
         }
         if !row.details.is_empty() {
-            row.details.insert(0, format!("used on {entry}"));
+            row.details.insert(0, format!("生效于 {entry}"));
             rows.push(row);
         }
     }
@@ -767,18 +806,18 @@ fn actions(report: &Value, verbose: bool) -> Vec<Row> {
             continue;
         };
         let (mark, label) = match status {
-            "pending" => (Mark::Action, "pending"),
-            "failed" => (Mark::Failure, "failed"),
-            "unknown" => (Mark::Warning, "outcome unknown"),
-            "succeeded" => (Mark::Success, "succeeded"),
-            "skipped_offline" => (Mark::Warning, "skipped, manager offline"),
-            "skipped_install" => (Mark::Warning, "skipped during installation"),
-            "already_succeeded" if verbose => (Mark::Unchanged, "already succeeded"),
+            "pending" => (Mark::Action, Some("待执行")),
+            "failed" => (Mark::Failure, Some("失败")),
+            "unknown" => (Mark::Warning, Some("结果未知")),
+            "succeeded" => (Mark::Success, None),
+            "skipped_offline" => (Mark::Warning, Some("跳过（管理器离线）")),
+            "skipped_install" => (Mark::Warning, Some("跳过（安装阶段）")),
+            "already_succeeded" if verbose => (Mark::Unchanged, Some("已执行")),
             "already_succeeded" => continue,
-            _ => (Mark::Warning, "unknown status"),
+            _ => (Mark::Warning, Some("状态未知")),
         };
-        let account = clean(string(&action["account"], "system"));
-        let mut row = Row::new(mark, format!("{} ({account})", clean(name))).status(label);
+        let mut row =
+            Row::new(mark, format_scoped(name, &action["account"], verbose)).maybe_status(label);
         row.details.extend(
             items(&action["paths"])
                 .iter()
@@ -787,7 +826,7 @@ fn actions(report: &Value, verbose: bool) -> Vec<Row> {
         );
         if verbose {
             if let Some(timeout) = action["timeout"].as_u64() {
-                row.details.push(format!("timeout: {timeout}s"));
+                row.details.push(format!("超时: {timeout}s"));
             }
             row.sources(None, &action["sources"]);
         }
@@ -800,19 +839,19 @@ fn attention(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     if planning {
         if report["will_bind"] == true {
-            let host = clean(string(&report["host"], "(unknown host)"));
+            let host = clean(string(&report["host"], "(未知主机)"));
             rows.push(Row::new(
                 Mark::Warning,
-                format!("First apply will bind this machine to {host}."),
+                format!("首次应用将把本机绑定到 {host}"),
             ));
         }
         for dependency in items(&report["deferred_resources"]) {
-            let path = clean(string(&dependency["path"], "(unknown path)"));
-            let attribute = clean(string(&dependency["attribute"], "attributes"));
-            let name = clean(string(&dependency["account"], "(unknown account)"));
-            let mut row = Row::new(Mark::Warning, path).status("deferred");
+            let path = clean(string(&dependency["path"], "(未知路径)"));
+            let attribute = clean(string(&dependency["attribute"], "属性"));
+            let name = clean(string(&dependency["account"], "(未知账号)"));
+            let mut row = Row::new(Mark::Warning, path).status("延迟");
             row.details
-                .push(format!("resolve {attribute} after creating account {name}"));
+                .push(format!("将在创建账号 {name} 后解析 {attribute}"));
             if verbose {
                 row.sources(None, &dependency["sources"]);
             }
@@ -822,14 +861,14 @@ fn attention(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
             let Some(path) = candidate["path"].as_str() else {
                 continue;
             };
-            let mut row = Row::new(Mark::Warning, clean(path)).status("delete candidate");
+            let mut row = Row::new(Mark::Warning, clean(path)).status("删除候选");
             match candidate["locally_modified"].as_bool() {
-                Some(true) => row.details.push("locally modified".into()),
+                Some(true) => row.details.push("本地已修改".into()),
                 Some(false) => {}
-                None => row.details.push("prior file state unknown".into()),
+                None => row.details.push("原有文件状态未知".into()),
             }
             if candidate["pending"] == true {
-                row.details.push("pending decision".into());
+                row.details.push("待决定".into());
             }
             rows.push(row);
         }
@@ -839,7 +878,7 @@ fn attention(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
                 {
                     let mut row = Row::new(
                         Mark::Notice,
-                        format!("{} may be overridden by {}", clean(name), clean(path)),
+                        format!("{} 可能被 {} 覆盖", clean(name), clean(path)),
                     );
                     if verbose {
                         row.sources(None, &notice["sources"]);
@@ -853,13 +892,14 @@ fn attention(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
         if let Some(withdrawals) = withdrawals {
             for (path, value) in withdrawals {
                 if let Ok(result) = Resolution::deserialize(value) {
-                    let mark = match result {
-                        Resolution::Deleted => Mark::Delete,
-                        Resolution::Kept => Mark::Success,
-                        Resolution::Deferred | Resolution::SkippedChanged => Mark::Warning,
-                        Resolution::Failed => Mark::Failure,
+                    let (mark, status) = match result {
+                        Resolution::Deleted => (Mark::Delete, "已删除"),
+                        Resolution::Kept => (Mark::Success, "已保留"),
+                        Resolution::Deferred => (Mark::Warning, "已延后"),
+                        Resolution::SkippedChanged => (Mark::Warning, "已跳过（本地已修改）"),
+                        Resolution::Failed => (Mark::Failure, "删除失败"),
                     };
-                    rows.push(Row::new(mark, clean(path)).status(result.description()));
+                    rows.push(Row::new(mark, clean(path)).status(status));
                 }
             }
         }
@@ -869,7 +909,7 @@ fn attention(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
             if let Some(path) = candidate["path"].as_str()
                 && !withdrawals.is_some_and(|withdrawals| withdrawals.contains_key(path))
             {
-                rows.push(Row::new(Mark::Warning, clean(path)).status("delete candidate"));
+                rows.push(Row::new(Mark::Warning, clean(path)).status("删除候选"));
             }
         }
     }
@@ -905,11 +945,11 @@ impl HostStatus {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Complete => "complete",
-            Self::Succeeded => "succeeded",
-            Self::Incomplete => "incomplete",
-            Self::Conflict => "conflict",
-            Self::Failed => "failed",
+            Self::Complete => "完成",
+            Self::Succeeded => "成功",
+            Self::Incomplete => "不完整",
+            Self::Conflict => "冲突",
+            Self::Failed => "失败",
         }
     }
 
@@ -927,14 +967,14 @@ impl HostStatus {
 
     fn heading(self, phase: Phase) -> &'static str {
         match (phase, self) {
-            (Phase::Plan, Self::Complete | Self::Succeeded) => "Plan complete",
-            (Phase::Plan, Self::Incomplete) => "Plan incomplete",
-            (Phase::Plan, Self::Conflict) => "Plan conflict",
-            (Phase::Plan, Self::Failed) => "Plan failed",
-            (_, Self::Complete | Self::Succeeded) => "Apply succeeded",
-            (_, Self::Incomplete) => "Apply preflight incomplete",
-            (_, Self::Conflict) => "Apply conflict",
-            (_, Self::Failed) => "Apply failed",
+            (Phase::Plan, Self::Complete | Self::Succeeded) => "预览完成",
+            (Phase::Plan, Self::Incomplete) => "预览不完整",
+            (Phase::Plan, Self::Conflict) => "预览冲突",
+            (Phase::Plan, Self::Failed) => "预览失败",
+            (_, Self::Complete | Self::Succeeded) => "应用成功",
+            (_, Self::Incomplete) => "应用预检不完整",
+            (_, Self::Conflict) => "应用冲突",
+            (_, Self::Failed) => "应用失败",
         }
     }
 }
@@ -949,30 +989,34 @@ pub(super) fn summary(
         return Ok(());
     }
     let title = if apply {
-        "Deployment summary"
+        "部署汇总"
     } else {
-        "Plan summary"
+        "预览汇总"
     };
     writeln!(out, "\n  {}", ui.paint(Tone::Title, title))?;
     let host_width = reports
         .iter()
-        .map(|report| measure_text_width(&clean(string(&report["host"], "(unknown host)"))))
+        .map(|report| measure_text_width(&clean(string(&report["host"], "(未知主机)"))))
         .max()
         .unwrap_or_default()
         .max(4);
-    let pending_header = if apply { "  PENDING" } else { "" };
-    let table = ui.width >= 60 && host_width + 33 + pending_header.len() <= ui.width;
-    let changed_label = if apply { "CHANGED" } else { "PLANNED" };
+    let status_col_width = 8;
+    let pending_header = if apply { "  未执行" } else { "" };
+    let table = ui.width >= 60 && host_width + 26 + measure_text_width(pending_header) <= ui.width;
+    let changed_label = if apply { "已变更" } else { "计划" };
     if table {
-        writeln!(
-            out,
-            "  {:<host_width$}  {:<12}  {changed_label:>7}  {:>6}{pending_header}",
-            "HOST", "STATUS", "FAILED"
-        )?;
+        let header = format!(
+            "{}  {}  {}  {}{pending_header}",
+            pad_right("主机", host_width),
+            pad_right("状态", status_col_width),
+            pad_left(changed_label, 6),
+            pad_left("失败", 4),
+        );
+        writeln!(out, "  {}", ui.paint(Tone::Muted, header))?;
     }
     let mut totals = BTreeMap::new();
     for report in reports {
-        let name = clean(string(&report["host"], "(unknown host)"));
+        let name = clean(string(&report["host"], "(未知主机)"));
         let status = HostStatus::of(report, apply);
         *totals.entry(status).or_insert(0) += 1;
         let changes = items(&report["changes"]);
@@ -994,41 +1038,41 @@ pub(super) fn summary(
         let mark = status.mark();
         let text = ui.paint(mark.style().0, status.name());
         if table {
-            let padding = host_width.saturating_sub(measure_text_width(&name));
-            let status_padding = 10usize.saturating_sub(status.name().len());
+            let status_padding =
+                status_col_width.saturating_sub(2 + measure_text_width(status.name()));
             write!(
                 out,
-                "  {name}{:<padding$}  {} {text}{:<status_padding$}  {changed:>7}  {failed:>6}",
-                "",
+                "  {}  {} {text}{:status_padding$}  {:>6}  {:>4}",
+                pad_right(&name, host_width),
                 mark.paint(ui),
                 "",
+                changed,
+                failed,
             )?;
             if apply {
-                write!(out, "  {pending:>7}")?;
+                write!(out, "  {:>6}", pending)?;
             }
             writeln!(out)?;
         } else {
             writeln!(out, "    {} {name}  {text}", mark.paint(ui))?;
-            let label = changed_label.to_ascii_lowercase();
             let counts = if apply {
-                format!("{changed} {label} · {failed} failed · {pending} pending")
+                format!("{changed_label} {changed} · 失败 {failed} · 未执行 {pending}")
             } else {
-                format!("{changed} {label} · {failed} failed")
+                format!("{changed_label} {changed} · 失败 {failed}")
             };
             if 6 + measure_text_width(&counts) <= ui.width {
                 writeln!(out, "      {counts}")?;
             } else {
-                writeln!(out, "      {changed} {label}\n      {failed} failed")?;
+                writeln!(out, "      {changed_label} {changed}\n      失败 {failed}")?;
                 if apply {
-                    writeln!(out, "      {pending} pending")?;
+                    writeln!(out, "      未执行 {pending}")?;
                 }
             }
         }
     }
     let totals = totals
         .iter()
-        .map(|(status, count)| format!("{count} {}", status.name()))
+        .map(|(status, count)| format!("{} {count}", status.name()))
         .collect::<Vec<_>>();
-    writeln!(out)?;
     write_counts(out, ui.width, &totals)
 }
