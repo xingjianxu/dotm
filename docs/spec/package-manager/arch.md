@@ -54,7 +54,7 @@ use_module "package-manager/arch"
 <!-- #region validation -->
 - 发起端校验参数并确定性生成文本，构建可复用。目标机须有 `pacman-conf`。设为 `official_mirrors: nil` 时，目标机的镜像列表应提供有效的官方仓库地址。
 - 首次应用前，管理员在目标机的现有 pacman 配置中启用 `archlinuxcn`、建立签名信任并同步数据库。dotm 在写入新配置前使用当前配置补装缺失的 `paru`，沿用目标机的签名策略和同步库。已安装的 `paru` 保留。若其他声明需要补装 AUR 包，先完成 `paru` 的安装，再应用这些声明。
-- Arch LiveCD 的资源准备使用官方仓库快照及独立的 AUR 构建流程。安装配置可为模块传入 `package: nil`，并通过 `aur_packages "paru"` 让安装器在应用配置前为目标根准备 paru。
+- Arch LiveCD 的资源准备从官方仓库快照解析 `packages`。新装系统可在安装结束后先准备 Arch Linux CN，再用常规 `dotm apply` 启用此模块。若安装配置以 `package: nil` 调用模块，验证配置前须在目标根另行提供 `/usr/bin/paru`。
 - `apply` 在每份文件写入前离线验证候选。pacman 使用 `pacman-conf --config` 解析并核对仓库顺序、镜像地址及每个仓库的有效包签名策略。paru 用隔离的 HOME 和 XDG 环境，通过 `PARU_CONF` 解析候选后查询版本。解析诊断或非零退出均阻止对应文件替换与备份。
 - 配置在下一次相应程序启动时生效。通过模块新增的其他仓库，可在配置应用后由管理员建立签名信任并随完整系统更新同步数据库，再声明需要从这些仓库补装的软件。
 <!-- #endregion validation -->

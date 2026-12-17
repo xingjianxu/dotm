@@ -71,10 +71,17 @@ printf '[archlinuxcn]\n%s\n' "$server"
 PARU_CONF=/etc/paru.conf paru --version
 GUEST
 
-record b-repeat-plan on_a 'dotm plan --host lab --sudo --json'
+install_state() {
+    remote admin-b 'pacman -Q paru && sudo -n sha256sum /var/log/pacman.log /etc/{pacman,paru}.conf'
+}
+record b-before-repeat install_state
+record b-repeat-apply on_a 'dotm apply --host lab --sudo --json'
 jq -e '.hosts[0] |
     ((.packages.official // []) | length == 0) and
     ((.packages.aur // []) | length == 0) and
-    (.changes | length == 2 and all(.kind == "file" and .change == "unchanged"))' \
-    "$out/b-repeat-plan.stdout" >/dev/null
+    (.changes | map(.path) | sort == ["/etc/pacman.conf", "/etc/paru.conf"]) and
+    (.changes | all(.kind == "file" and .change == "unchanged"))' \
+    "$out/b-repeat-apply.stdout" >/dev/null
+record b-after-repeat install_state
+cmp "$out/b-before-repeat.stdout" "$out/b-after-repeat.stdout"
 record b-target-after target_only
