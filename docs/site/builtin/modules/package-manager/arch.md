@@ -61,7 +61,9 @@ Provides
 
 ### 首次应用前准备 Arch Linux CN
 
-在目标机的现有 `/etc/pacman.conf` 启用 `[archlinuxcn]`，按仓库指南建立签名信任并随完整系统更新同步数据库。用 `pacman -Si archlinuxcn/paru` 确认 pacman 能从同步库找到该包，再运行 `dotm plan` 和 `dotm apply`。目标机已用其他方式安装 paru 时，可传入 `package: nil` 仅接管配置。 [Arch Linux CN 仓库指南](https://www.archlinuxcn.org/archlinux-cn-repo-and-mirror/)
+在目标机的现有 `/etc/pacman.conf` 启用 `[archlinuxcn]`，按仓库指南建立签名信任并随完整系统更新同步数据库。用 `pacman -Si archlinuxcn/paru` 确认 pacman 能从同步库找到该包，再运行 `dotm plan` 和 `dotm apply`。 [Arch Linux CN 仓库指南](https://www.archlinuxcn.org/archlinux-cn-repo-and-mirror/)
+
+如果首次应用在包安装后提示 `/etc/paru.conf` 需要备份，重新预览并应用即可接管。目标机已用其他方式安装 paru 时，可传入 `package: nil` 仅接管配置。
 
 ### 启用多架构仓库
 
