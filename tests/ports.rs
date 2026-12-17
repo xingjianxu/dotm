@@ -837,13 +837,13 @@ end
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
-        b"Host lab:\n  (no ports)\n\nHost other:\n  (no ports)\n"
+        "主机 lab:\n  (无端口)\n\n主机 other:\n  (无端口)\n".as_bytes()
     );
     let output = ports_cli(workspace.path(), &["get", "missing", "--host", "lab"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(
         output.stderr,
-        b"host \"lab\": port \"missing\" is not defined\n"
+        "错误: host \"lab\": port \"missing\" is not defined\n".as_bytes()
     );
 }
 
@@ -869,32 +869,32 @@ port :sshd, fixed: 2222
     assert!(!root.join(".cache").exists());
     let stdout = String::from_utf8(output.stdout).unwrap();
     let (empty, lab) = stdout.split_once("\n\n").unwrap();
-    assert_eq!(empty, "Host empty:\n  (no ports)");
+    assert_eq!(empty, "主机 empty:\n  (无端口)");
     let rows: Vec<_> = lab.lines().collect();
-    assert_eq!(rows[0], "Host lab:");
+    assert_eq!(rows[0], "主机 lab:");
     assert_eq!(
         rows[1].split_whitespace().collect::<Vec<_>>(),
-        ["NAME", "PORT", "STATUS", "SOURCE"]
+        ["名称", "端口", "状态", "来源"]
     );
     let data_rows: Vec<_> = rows[2..]
         .iter()
         .copied()
-        .filter(|row| !row.trim_start().starts_with("claims:"))
+        .filter(|row| !row.trim_start().starts_with("占用:"))
         .collect();
     assert_eq!(data_rows.len(), 3, "{rows:?}");
     for (row, expected) in data_rows.iter().zip([
-        &["range", "15888..15899", "reserved", "hosts/lab.rb:4"][..],
-        &["sshd", "2222", "fixed", "hosts/lab.rb:5"],
-        &["web", "8080,8081", "active", "(shared)", "hosts/lab.rb:2"],
+        &["range", "15888..15899", "保留", "hosts/lab.rb:4"][..],
+        &["sshd", "2222", "固定", "hosts/lab.rb:5"],
+        &["web", "8080,8081", "已占用", "(共享)", "hosts/lab.rb:2"],
     ]) {
-        let data = row.split_once("claims:").map_or(*row, |(data, _)| data);
+        let data = row.split_once("占用:").map_or(*row, |(data, _)| data);
         assert_eq!(data.split_whitespace().collect::<Vec<_>>(), expected);
     }
     assert!(
-        lab.contains("claims: hosts/lab.rb:5, hosts/lab.rb:6"),
+        lab.contains("占用: hosts/lab.rb:5, hosts/lab.rb:6"),
         "{lab}"
     );
-    assert!(lab.contains("claims: hosts/lab.rb:3"), "{lab}");
+    assert!(lab.contains("占用: hosts/lab.rb:3"), "{lab}");
     assert_eq!(data_rows[0].find("15888"), data_rows[1].find("2222"));
     assert_eq!(data_rows[0].find("15888"), data_rows[2].find("8080"));
 
@@ -908,12 +908,12 @@ port :sshd, fixed: 2222
     let output = ports_cli(root, &[]);
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.starts_with(&format!("Host {local}:\n")), "{stdout}");
+    assert!(stdout.starts_with(&format!("主机 {local}:\n")), "{stdout}");
     assert!(
         stdout.lines().any(|line| {
             line.split_whitespace()
                 .collect::<Vec<_>>()
-                .starts_with(&["local", "1234", "defined"])
+                .starts_with(&["local", "1234", "已定义"])
         }),
         "{stdout}"
     );
@@ -982,9 +982,12 @@ fn ports_cli_keeps_evaluating_hosts_after_a_conflict() {
 
     let text = ports_cli(root, &["--host", "lab", "--host", "other"]);
     assert_eq!(text.status.code(), Some(2));
-    assert_eq!(text.stderr, format!("ruby log\n{diagnostic}\n").as_bytes());
+    assert_eq!(
+        text.stderr,
+        format!("ruby log\n错误: {diagnostic}\n").as_bytes()
+    );
     let stdout = String::from_utf8(text.stdout).unwrap();
-    assert!(stdout.starts_with("Host other:\n"), "{stdout}");
+    assert!(stdout.starts_with("主机 other:\n"), "{stdout}");
 
     let json = ports_cli(root, &["--host", "lab", "--host", "other", "--json"]);
     assert_eq!(json.status.code(), Some(2));
@@ -1004,7 +1007,10 @@ fn ports_cli_keeps_evaluating_hosts_after_a_conflict() {
     let text = ports_cli(root, &["get", "first", "--host", "lab"]);
     assert_eq!(text.status.code(), Some(2));
     assert!(text.stdout.is_empty());
-    assert_eq!(text.stderr, format!("ruby log\n{diagnostic}\n").as_bytes());
+    assert_eq!(
+        text.stderr,
+        format!("ruby log\n错误: {diagnostic}\n").as_bytes()
+    );
 
     let output = ports_cli(root, &["get", "first", "--host", "lab", "--json"]);
     assert_eq!(output.status.code(), Some(2));
@@ -1026,7 +1032,7 @@ fn ports_cli_accepts_host_names_starting_with_two_dashes() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
-        b"Host --staging:\n  (no ports)\n\nHost --json:\n  (no ports)\n"
+        "主机 --staging:\n  (无端口)\n\n主机 --json:\n  (无端口)\n".as_bytes()
     );
 }
 
@@ -1073,7 +1079,7 @@ fn ports_cli_rejects_invalid_options_with_its_usage() {
     assert!(!workspace.path().join("evaluated").exists());
 }
 
-const PORTS_USAGE: &[u8] = b"Usage: dotm ports [--host <name> ...] [--json] [--color auto|always|never]\n       dotm ports get <name> [--host <name>] [--json]\n";
+const PORTS_USAGE: &[u8] = "用法: dotm ports [--host <名称> ...] [--json] [--color auto|always|never]\n      dotm ports get <名称> [--host <名称>] [--json]\n".as_bytes();
 
 #[test]
 fn ports_get_rejects_invalid_names_before_evaluating_ruby() {
@@ -1085,7 +1091,7 @@ fn ports_get_rejects_invalid_names_before_evaluating_ruby() {
         assert_eq!(
             String::from_utf8(output.stderr).unwrap(),
             format!(
-                "dotm: invalid port name {name:?}; expected 1 to 64 lowercase ASCII letters, digits, or underscores starting with a letter\n"
+                "错误: 端口名 {name:?} 无效；须为 1 至 64 个以小写字母开头的 ASCII 小写字母、数字或下划线\n"
             )
         );
     }
@@ -1121,11 +1127,11 @@ fn ports_get_prints_effective_values_and_keeps_host_values_literal() {
     let list = ports_cli(root, &["--host", "get"]);
     assert!(list.status.success(), "{list:?}");
     let stdout = String::from_utf8(list.stdout).unwrap();
-    assert!(stdout.starts_with("Host get:\n"), "{stdout}");
+    assert!(stdout.starts_with("主机 get:\n"), "{stdout}");
     assert!(
         stdout.lines().any(|line| {
             line.split_whitespace().collect::<Vec<_>>()
-                == ["sshd", "2202", "defined", "hosts/get.rb:1"]
+                == ["sshd", "2202", "已定义", "hosts/get.rb:1"]
         }),
         "{stdout}"
     );
@@ -1155,7 +1161,7 @@ fn ports_get_reports_the_entry_or_an_undefined_name() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         output.stderr,
-        b"ruby log\nhost \"lab\": port \"missing\" is not defined\n"
+        "ruby log\n错误: host \"lab\": port \"missing\" is not defined\n".as_bytes()
     );
     for name in ["missing", "a", &format!("a_{}", "9".repeat(62))] {
         let output = ports_cli(root, &["get", name, "--json", "--host", "lab"]);

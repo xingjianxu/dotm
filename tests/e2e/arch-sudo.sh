@@ -104,7 +104,7 @@ at_workspace "$outside" /usr/bin/dotm apply --json > "$base/outside-apply.json" 
 [[ $(json_value status < "$base/outside-apply.json") == succeeded ]]
 [[ $(stat -c '%U %a' /home/dotm_outside/.dotm-issue7-outside) == 'dotm_outside 600' ]]
 [[ $(attempts) == $((before + 1)) ]]
-grep -q 'sudo needed.*apply.lock' "$base/outside-apply.err"
+grep -q '本机应用需要 sudo.*apply.lock' "$base/outside-apply.err"
 printf 'Noninteractive outside application used one sudo. Digest %s\n' \
     "$(json_value bundle_sha256 < "$base/outside-apply.json")"
 
@@ -242,7 +242,7 @@ chmod 0600 "$db"
 before=$(attempts)
 invoke 0 unreadable-state at_workspace "$outside" /usr/bin/dotm apply --json
 [[ $(attempts) == $((before + 1)) ]]
-grep -q 'sudo needed to read the machine.s host binding' "$base/unreadable-state.err"
+grep -q '需要 sudo 读取本机主机绑定' "$base/unreadable-state.err"
 grep -q "initiating uid=$(id -u "$outside")" "$base/unreadable-state.err"
 [[ $(cat /home/dotm_outside/.dotm-issue7-restricted-state) == 'used stored binding' ]]
 [[ $(stat -c '%U:%G %a' "$db") == 'root:dotm 664' ]]

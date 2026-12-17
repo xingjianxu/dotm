@@ -76,7 +76,7 @@ pub(crate) fn serve(host_probe: bool) -> io::Result<u8> {
         }
         Err(error) => {
             let Failure(code, message) = error.into();
-            eprintln!("dotm: {}", crate::output::clean(&message));
+            crate::output::eprint_error(crate::output::Color::Auto, &message);
             Ok(code)
         }
     }

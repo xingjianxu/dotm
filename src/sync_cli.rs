@@ -11,7 +11,7 @@ use dotm::{config, secrets, target};
 use serde::Serialize;
 
 use crate::cli::nonempty_without_dash;
-use crate::output::clean;
+use crate::output::{self, Color};
 
 mod adapter;
 mod exchange;
@@ -22,16 +22,16 @@ pub(super) use exchange::serve;
 
 #[derive(Args)]
 pub(super) struct TargetArgs {
-    /// Inspect this SSH host instead of the local machine
+    /// 通过 SSH 检查指定主机，而不是本机
     #[arg(long, value_name = "NAME", value_parser = nonempty_without_dash)]
     host: Option<String>,
-    /// Read the target as root
+    /// 使用 sudo 读取目标端
     #[arg(long)]
     sudo: bool,
-    /// Print one JSON report
+    /// 输出单行 JSON 报告
     #[arg(long)]
     json: bool,
-    /// Select a target file or subtree (absolute path or quoted ~/path)
+    /// 选择目标文件或子树（绝对路径或带引号的 ~/路径）
     #[arg(value_parser = target_path)]
     path: Option<PathBuf>,
 }
@@ -41,7 +41,7 @@ fn target_path(value: &str) -> Result<PathBuf, &'static str> {
     if !(path.is_absolute() || path.starts_with("~"))
         || path.components().any(|part| part == Component::ParentDir)
     {
-        return Err("use an absolute target path or quoted ~/path without '..'");
+        return Err("请使用目标绝对路径或带引号的 ~/路径（不能包含 '..'）");
     }
     Ok(path.components().collect())
 }
@@ -50,16 +50,16 @@ fn target_path(value: &str) -> Result<PathBuf, &'static str> {
 pub(super) struct PullArgs {
     #[command(flatten)]
     pub target: TargetArgs,
-    /// Check the entire selection without publishing changes
+    /// 仅预演检查，不写入工作区改动
     #[arg(long)]
     dry_run: bool,
-    /// Allow deleting missing files from recursive directory sources
+    /// 允许删除递归目录源中在目标端已缺失的文件
     #[arg(long)]
     delete: bool,
-    /// Allow changes to sources shared by multiple hosts or paths
+    /// 允许修改被多个主机或路径共享的源文件
     #[arg(long)]
     allow_shared: bool,
-    /// Authorize encrypted whole-file secret updates
+    /// 允许更新整文件加密的敏感项
     #[arg(long)]
     secret: bool,
 }
@@ -111,7 +111,7 @@ pub(super) fn run(args: &TargetArgs, pull: Option<&PullArgs>) -> io::Result<u8> 
         error: None,
     };
     if let Err(Failure(code, message)) = inspect(args, pull, &mut report) {
-        eprintln!("dotm: {}", clean(&message));
+        output::eprint_error(Color::Auto, &message);
         report.exit_code = code;
         report.error = Some(message);
     }

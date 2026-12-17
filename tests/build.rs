@@ -752,7 +752,10 @@ fn looks_up_host_entries_without_treating_resource_directories_as_entries() {
         .to_string();
     let output = build(root, &["lab"]);
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), duplicate);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        format!("错误: {duplicate}")
+    );
 }
 
 #[test]

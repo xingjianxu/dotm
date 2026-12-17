@@ -59,7 +59,7 @@ dotm apply [--host <名称> ...] [--sudo] [--json] [--verbose] [--color auto|alw
 
 ### 颜色与输出模式 {#report-output}
 
-`plan`、`apply`、`build` 和 `ports` 列表会在终端中自动启用颜色。符号和文字也会标明变更类型及执行状态。窄终端会简化排版并保留完整路径。
+`plan`、`apply`、`build`、`ports` 列表、`diff` 和 `pull` 会在终端中自动启用彩色中文输出，用符号和颜色标明变更类型、执行状态以及 `错误:` / `警告:` 诊断。窄终端会简化排版并保留完整路径。
 
 用 `--color never` 关闭颜色，或用非空的 `NO_COLOR` 环境变量关闭自动着色。自动模式在 `TERM=dumb` 或输出重定向时也关闭颜色。`--color always` 可为文本报告强制着色，例如将报告传给支持 ANSI 的分页器。
 
@@ -79,9 +79,9 @@ dotm ports [--host <name> ...] [--json] [--color auto|always|never]
 dotm ports get <name> [--host <name>] [--json]
 ```
 
-省略 `--host` 时按本机配置选择主机。用 `dotm ports --host lab --host workstation` 按给定顺序查询两台主机，无需 SSH 连接。输出按主机分组，按端口名称排序，展示端口值、状态和来源文件行号。另有占用来源时会一并列出。空表显示 `(no ports)`。
+省略 `--host` 时按本机配置选择主机。用 `dotm ports --host lab --host workstation` 按给定顺序查询两台主机，无需 SSH 连接。输出按主机分组，按端口名称排序，展示端口值、状态和来源文件行号。另有占用来源时会一并列出。空表显示 `(无端口)`。
 
-`active` 表示已登记占用，`fixed` 表示固定端口，`reserved` 表示保留端口，`defined` 表示只设了值。可共享的占用带 `(shared)`。示例见[用端口表配置 OpenSSH 和防火墙](./examples.md#openssh-modules)。
+`已占用`（JSON 中为 `active`）表示已登记占用，`固定`（`fixed`）表示固定端口，`保留`（`reserved`）表示保留端口，`已定义`（`defined`）表示只设了值。可共享的占用带 `(共享)`。示例见[用端口表配置 OpenSSH 和防火墙](./examples.md#openssh-modules)。
 
 脚本可以用 `get` 直接读取一个值。例如，若 `lab` 的 `sshd` 端口为 `2222`，下面的命令会将 `2222` 存入变量。
 

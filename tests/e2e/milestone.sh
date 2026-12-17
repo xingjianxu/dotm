@@ -273,9 +273,9 @@ trap - EXIT
 GUEST
 grep -Fx "$log_marker" "$out/direct-apply.stderr"
 grep -F 'hosts/lab/host.rb' "$out/direct-apply.stdout"
-grep -F 'First apply will bind this machine to lab.' "$out/direct-apply.stdout"
+grep -F '首次应用将把本机绑定到 lab' "$out/direct-apply.stdout"
 grep -F "+ $file_a" "$out/direct-apply.stdout"
-grep -F 'Apply succeeded' "$out/direct-apply.stdout"
+grep -F '应用成功' "$out/direct-apply.stdout"
 [[ $(binding standalone) == lab ]]
 expect_file standalone-created standalone "$file_a" hello
 
@@ -413,9 +413,9 @@ report, path, digest = sys.argv[1:]
 text = pathlib.Path(report).read_text()
 lines = text.splitlines()
 planned = next(i for i, line in enumerate(lines) if line.lstrip().startswith(f"+ {path}"))
-completed = next(i for i, line in enumerate(lines) if "Apply succeeded" in line)
+completed = next(i for i, line in enumerate(lines) if "应用成功" in line)
 assert planned < completed, text
-assert re.search(rf"Bundle SHA-256:\s+{re.escape(digest)}\b", text), text
+assert re.search(rf"配置包 SHA-256:\s+{re.escape(digest)}\b", text), text
 PYTHON
 [[ $(successful a) == "$sha" && $(successful b) == "$sha" && $(binding b) == lab ]]
 [[ $(cache_stamp "$bundle") == "$initial_cache_stamp" ]]

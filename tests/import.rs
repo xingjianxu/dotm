@@ -238,7 +238,7 @@ fn skips_an_inherited_sensitive_file_even_when_importing_into_the_host() {
     );
     let output = import(repo, &origin, &["hosts/lab.rb"]);
     let stdout = success(output);
-    assert!(stdout.contains("Skipped ") && stdout.contains("features/demo.rb:1"));
+    assert!(stdout.contains("已跳过 ") && stdout.contains("features/demo.rb:1"));
     assert!(!stdout.contains(std::str::from_utf8(fixture).unwrap()));
     assert!(!repo.join("hosts/lab/opaque").exists());
     assert!(!repo.join("hosts/lab/imports.rb").exists());
@@ -961,10 +961,7 @@ fn reimport_reports_a_missing_path_with_an_independent_static_source() {
     fs::remove_file(&private).unwrap();
     let stdout = success(import(&repo, &tree, &["hosts/lab.rb"]));
     assert!(
-        stdout.contains(&format!(
-            "Retained {}: missing from import source",
-            private.display()
-        )),
+        stdout.contains(&format!("已保留 {}: 导入源中缺失", private.display())),
         "{stdout}"
     );
     assert_eq!(
@@ -987,10 +984,10 @@ fn reimport_reports_evaluated_ruby_permissions_only_when_different() {
     put(&tree, "private", "first");
     fs::set_permissions(&private, fs::Permissions::from_mode(0o640)).unwrap();
     let stdout = success(import(&repo, &tree, &["hosts/lab.rb"]));
-    assert!(!stdout.contains("permissions:"), "{stdout}");
+    assert!(!stdout.contains("权限:"), "{stdout}");
     fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
     let stdout = success(import(&repo, &tree, &["hosts/lab.rb"]));
-    assert!(stdout.contains("Ruby 0640, source 0600"), "{stdout}");
+    assert!(stdout.contains("Ruby 0640, 源文件 0600"), "{stdout}");
 }
 
 #[test]
@@ -1104,7 +1101,7 @@ fn directory_excludes_are_saved_and_scoped_to_the_imported_subtree() {
             &tree.join("lua/nested/local.tmp"),
             &["hosts/lab.rb"]
         ))
-        .contains("Skipped")
+        .contains("已跳过")
     );
     success(import(&repo, &tree, &["hosts/lab.rb"]));
     let evaluation = build::evaluate(&repo, "lab").unwrap();
@@ -1391,7 +1388,7 @@ fn exclusions_report_independent_modes_even_below_skipped_directories() {
     let stdout = success(import(&repo, &tree, &args));
     let notes: Vec<_> = stdout
         .lines()
-        .filter(|l| l.starts_with("Still declared:"))
+        .filter(|l| l.starts_with("仍存在声明:"))
         .collect();
     assert_eq!(notes.len(), 1, "{stdout}");
     assert!(
@@ -1399,7 +1396,7 @@ fn exclusions_report_independent_modes_even_below_skipped_directories() {
         "{stdout}"
     );
     let direct = success(import(&repo, &tree.join("cache/token"), &["hosts/lab.rb"]));
-    assert!(direct.contains("Still declared:"), "{direct}");
+    assert!(direct.contains("仍存在声明:"), "{direct}");
     assert!(
         fs::read_to_string(repo.join("hosts/lab.rb"))
             .unwrap()

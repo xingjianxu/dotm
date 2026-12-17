@@ -61,7 +61,10 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         .as_deref()
         .unwrap_or_else(|| Path::new(&default_output));
     if !super::valid_host_name(host) {
-        eprintln!("dotm: invalid install host name {host:?}");
+        crate::output::eprint_error(
+            crate::output::Color::Auto,
+            format!("安装主机名 {host:?} 无效"),
+        );
         return Ok(2);
     }
     let resource_output = offline.then(|| resource_path(output));
@@ -81,7 +84,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     let evaluated = match disk_cli::evaluate_layout(&workspace, host, Some(DSL), &mut scripts) {
         Ok(evaluated) => evaluated,
         Err(DiskError::Configuration { message, exit_code }) => {
-            eprintln!("dotm: {message}");
+            crate::output::eprint_error(crate::output::Color::Auto, message);
             return Ok(exit_code);
         }
         Err(DiskError::Io(error)) => return Err(error),
@@ -239,12 +242,20 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     }
     File::open(&parent)?.sync_all()?;
 
+    let ui = crate::output::Output::new(crate::output::Color::Auto, false);
     let mut stdout = io::stdout().lock();
-    writeln!(stdout, "Generated {output:?}\nSHA-256 {script_sha}")?;
+    let ok = ui.paint(crate::output::Tone::Good, "✓");
+    let sha_label = ui.paint(crate::output::Tone::Muted, "SHA-256");
+    writeln!(
+        stdout,
+        "{ok} 已生成 {}\n  {sha_label}  {script_sha}",
+        crate::output::clean(&output.to_string_lossy()),
+    )?;
     if let Some(path) = resource_output {
         writeln!(
             stdout,
-            "Generated {path:?}\nSHA-256 {}",
+            "{ok} 已生成 {}\n  {sha_label}  {}",
+            crate::output::clean(&path.to_string_lossy()),
             install["resource_archive_sha256"].as_str().unwrap()
         )?;
     }
@@ -255,7 +266,7 @@ fn report_bundle_error(error: BundleError) -> io::Result<u8> {
     if let BundleError::Build(error) = &error {
         io::stderr().lock().write_all(&error.logs)?;
     }
-    eprintln!("dotm: {error}");
+    crate::output::eprint_error(crate::output::Color::Auto, &error);
     Ok(error.exit_code())
 }
 

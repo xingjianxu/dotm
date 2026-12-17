@@ -19,7 +19,7 @@ mod secret_cli;
 mod sync_cli;
 
 use cli::{Cli, Command, ConfigCommand, EnvCommand, HostListArgs};
-use output::{Output, Tone, clean};
+use output::{Color, Output, Tone, clean, eprint_error, pad_right};
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().collect();
@@ -105,7 +105,7 @@ fn run_build(
                 if let BundleError::Build(error) = &error {
                     stderr.write_all(&error.logs)?;
                 }
-                writeln!(stderr, "{error}")?;
+                output::write_error(&mut stderr, color, &error)?;
                 exit_code = exit_code.max(error.exit_code());
             }
         }
@@ -114,18 +114,26 @@ fn run_build(
 }
 
 fn write_build_result(stdout: &mut impl Write, ui: Output, info: &BundleInfo) -> io::Result<()> {
-    ui.header(stdout, &info.host, "Build")?;
-    writeln!(stdout, "  {}", ui.paint(Tone::Good, "✓ Built"))?;
+    writeln!(
+        stdout,
+        "{} {} {}",
+        ui.paint(Tone::Good, "✓"),
+        ui.paint(Tone::Title, format!("主机 {}", clean(&info.host))),
+        ui.paint(Tone::Muted, "· 构建完成"),
+    )?;
     for (label, value) in [
-        ("Bundle", clean(&info.path.to_string_lossy())),
+        ("配置包", clean(&info.path.to_string_lossy())),
         ("SHA-256", info.sha256.clone()),
     ] {
         if 12 + console::measure_text_width(&value) <= ui.width {
-            let label = format!("{label:<7}");
-            writeln!(stdout, "   {}  {value}", ui.paint(Tone::Title, label))?;
+            writeln!(
+                stdout,
+                "  {}  {value}",
+                ui.paint(Tone::Muted, pad_right(label, 7))
+            )?;
         } else {
-            writeln!(stdout, "   {}", ui.paint(Tone::Title, label))?;
-            writeln!(stdout, "     {value}")?;
+            writeln!(stdout, "  {}", ui.paint(Tone::Muted, label))?;
+            writeln!(stdout, "    {value}")?;
         }
     }
     Ok(())
@@ -135,7 +143,7 @@ fn handle_config(result: Result<(), config::Error>) -> io::Result<u8> {
     Ok(match result {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("dotm: {error}");
+            eprint_error(Color::Auto, &error);
             error.exit_code()
         }
     })
@@ -180,48 +188,92 @@ fn show_config(paths: &ConfigPaths, state: &StatePaths) -> Result<(), config::Er
     let settings = paths.load()?;
     let host = config::effective_host(&settings.machine, state)?;
     let host_source = match host.source {
-        HostSource::Preset => format!("preset in {}", paths.machine.display()),
-        HostSource::Binding => format!("binding in {}", state.database.display()),
-        HostSource::Hostname => "system hostname".to_owned(),
+        HostSource::Preset => format!("预设 ({})", paths.machine.display()),
+        HostSource::Binding => format!("绑定 ({})", state.database.display()),
+        HostSource::Hostname => "系统主机名".to_owned(),
     };
     let cwd = env::current_dir().map_err(config::Error::Io)?;
     let workspace = settings.user.workspace(&cwd)?;
+    let ui = Output::new(Color::Auto, false);
     let mut stdout = io::stdout().lock();
     let result = (|| -> io::Result<()> {
-        writeln!(stdout, "Machine config: {}", paths.machine.display())?;
-        writeln!(stdout, "User config: {}", paths.user.display())?;
-        writeln!(stdout, "host = {:?} ({host_source})", host.name)?;
+        writeln!(stdout, "{}", ui.paint(Tone::Title, "当前设置"))?;
+        let mut write_row = |key: &str, value: String, source: Option<&str>| -> io::Result<()> {
+            let key_col = ui.paint(Tone::Muted, pad_right(key, 8));
+            match source {
+                Some(source)
+                    if 16
+                        + console::measure_text_width(&value)
+                        + console::measure_text_width(source)
+                        <= ui.width =>
+                {
+                    writeln!(
+                        stdout,
+                        "  {key_col}  {}  {}",
+                        pad_right(&value, 18),
+                        ui.paint(Tone::Muted, source)
+                    )
+                }
+                Some(source) => {
+                    writeln!(stdout, "  {key_col}  {value}")?;
+                    writeln!(stdout, "              {}", ui.paint(Tone::Muted, source))
+                }
+                None => writeln!(stdout, "  {key_col}  {}", ui.paint(Tone::Muted, value)),
+            }
+        };
+        write_row("host", clean(&host.name), Some(&host_source))?;
         match settings.machine.aur_user {
-            Some(user) => writeln!(stdout, "aur_user = {user:?} ({})", paths.machine.display())?,
-            None => writeln!(stdout, "aur_user = (unset)")?,
+            Some(user) => write_row(
+                "aur_user",
+                clean(&user),
+                Some(&paths.machine.display().to_string()),
+            )?,
+            None => write_row("aur_user", "(未设置)".to_owned(), None)?,
         }
         match workspace {
             Some(workspace) if workspace.source == WorkspaceSource::CurrentDirectory => {
-                writeln!(stdout, "repo = {:?} (current workspace)", workspace.root)?;
+                write_row(
+                    "repo",
+                    clean(&workspace.root.to_string_lossy()),
+                    Some("当前工作区"),
+                )?;
             }
             Some(workspace) => {
-                writeln!(
-                    stdout,
-                    "repo = {:?} ({})",
-                    workspace.root,
-                    paths.user.display()
+                write_row(
+                    "repo",
+                    clean(&workspace.root.to_string_lossy()),
+                    Some(&paths.user.display().to_string()),
                 )?;
             }
             None if let Some(repo) = settings.user.repo.as_ref() => {
-                writeln!(
-                    stdout,
-                    "repo = {repo:?} (no workspace at configured path in {})",
-                    paths.user.display()
+                write_row(
+                    "repo",
+                    clean(&repo.to_string_lossy()),
+                    Some(&format!("配置路径无有效工作区 ({})", paths.user.display())),
                 )?;
             }
-            None => writeln!(stdout, "repo = (unset)")?,
+            None => write_row("repo", "(未设置)".to_owned(), None)?,
         }
         let jobs_source = if settings.user.jobs.is_some() {
             paths.user.display().to_string()
         } else {
-            "default".to_owned()
+            "默认".to_owned()
         };
-        writeln!(stdout, "jobs = {} ({jobs_source})", settings.user.jobs())
+        write_row("jobs", settings.user.jobs().to_string(), Some(&jobs_source))?;
+
+        writeln!(stdout, "\n{}", ui.paint(Tone::Title, "配置文件"))?;
+        writeln!(
+            stdout,
+            "  {}  {}",
+            ui.paint(Tone::Muted, pad_right("机器级", 8)),
+            paths.machine.display()
+        )?;
+        writeln!(
+            stdout,
+            "  {}  {}",
+            ui.paint(Tone::Muted, pad_right("用户级", 8)),
+            paths.user.display()
+        )
     })();
     result.map_err(config::Error::Io)
 }
@@ -230,7 +282,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("dotm: {error}");
+            eprint_error(Color::Auto, error);
             ExitCode::FAILURE
         }
     }

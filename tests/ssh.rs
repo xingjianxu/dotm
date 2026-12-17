@@ -17,6 +17,7 @@ fn dotm(workspace: &Path, arguments: &[&str]) -> Command {
     command
         .args(arguments)
         .current_dir(workspace)
+        .stdin(Stdio::null())
         .env("PATH", path)
         .env("XDG_CACHE_HOME", workspace.join("cache"))
         .env("XDG_CONFIG_HOME", workspace.join("config"));
@@ -245,9 +246,14 @@ fn apply_preview_fixture() -> (tempfile::TempDir, Value) {
         workspace.join("ssh"),
         r#"#!/usr/bin/env ruby
 require 'json'
-host = ARGV.fetch(2)
+sep = ARGV.index('--')
+abort 'expected -- separator' unless sep
+prefix = ARGV[0...sep]
+rest = ARGV[(sep + 1)..]
+host = rest.first
 abort 'expected a single apply request' unless ['lab', 'idle'].include?(host) &&
-  ARGV == ['-T', '--', host, 'sudo', '-n', '--', '/usr/bin/dotm', 'apply', '--bundle', '-', '--json']
+  (prefix == ['-T'] || prefix == ['-T', '-o', 'BatchMode=yes']) &&
+  rest == [host, 'sudo', '-n', '--', '/usr/bin/dotm', 'apply', '--bundle', '-', '--json']
 header = JSON.parse(STDIN.gets)
 STDIN.read
 report = JSON.parse(File.read(host == 'lab' ? 'target-report.json' : 'target-idle-report.json'))
@@ -372,7 +378,7 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
             "missing {expected:?} before apply completed: {preview:?} {lines:?}"
         );
         assert!(
-            lines.iter().any(|line| line.contains("Apply succeeded")),
+            lines.iter().any(|line| line.contains("应用成功")),
             "{lines:?}"
         );
         if structured {
@@ -409,7 +415,7 @@ fn invalid_structured_preview_is_rejected_without_showing_legacy_text() {
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(!text.contains("legacy fallback marker"), "{text}");
         assert!(!text.contains("/target/demo"), "{text}");
-        assert!(!text.contains("Apply succeeded"), "{text}");
+        assert!(!text.contains("应用成功"), "{text}");
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
             error.contains("SSH apply preview does not match the request"),
@@ -438,11 +444,11 @@ fn partial_apply_reports_pending_resources_even_if_their_content_is_unchanged() 
     let output = run(workspace, &["apply", "--host", "lab", "--sudo"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
-    let (_, result) = text.split_once("Ready to apply").unwrap();
+    let (_, result) = text.split_once("准备应用").unwrap();
     for (path, status) in [
-        ("/target/demo", "created"),
-        ("/target/mid", "failed"),
-        ("/target/last", "pending"),
+        ("/target/demo", "已创建"),
+        ("/target/mid", "失败"),
+        ("/target/last", "未执行"),
     ] {
         assert!(
             result
@@ -452,15 +458,15 @@ fn partial_apply_reports_pending_resources_even_if_their_content_is_unchanged() 
         );
     }
     for part in [
-        "Apply failed",
-        "1 completed",
-        "1 failed",
-        "1 pending",
+        "应用失败",
+        "完成 1",
+        "失败 1",
+        "未执行 1",
         "/target/mid.bak",
     ] {
         assert!(result.contains(part), "{part:?} missing from {result}");
     }
-    assert!(!result.contains("Apply succeeded"), "{result}");
+    assert!(!result.contains("应用成功"), "{result}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("fixture: write failed"));
 
     let built = run(workspace, &["build", "--host", "idle"]);
@@ -482,12 +488,12 @@ fn partial_apply_reports_pending_resources_even_if_their_content_is_unchanged() 
     );
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
-    let (_, summary) = text.split_once("Deployment summary").unwrap();
+    let (_, summary) = text.split_once("部署汇总").unwrap();
     let mut lines = summary.lines().filter(|line| !line.trim().is_empty());
     let header = lines.next().unwrap();
     let pending_column = header
         .split_whitespace()
-        .position(|column| column == "PENDING")
+        .position(|column| column == "未执行")
         .unwrap();
     for (expected_host, expected_pending) in [("idle", "0"), ("lab", "1")] {
         let row = lines.next().unwrap().split_whitespace().collect::<Vec<_>>();

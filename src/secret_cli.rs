@@ -8,25 +8,25 @@ use crate::cli::path_without_dash;
 
 #[derive(Subcommand)]
 pub(super) enum SecretCommand {
-    /// Create or replace a secret
+    /// 创建或替换敏感配置项
     Set {
         #[arg(value_parser = secret_item)]
         name: SecretItem,
-        /// Read the secret from this file
+        /// 从指定文件读取敏感内容
         #[arg(long, value_name = "PATH", value_parser = path_without_dash())]
         from_file: Option<PathBuf>,
     },
-    /// Edit a secret
+    /// 编辑敏感配置项
     Edit {
         #[arg(value_parser = secret_item)]
         name: SecretItem,
     },
-    /// Remove a secret
+    /// 移除敏感配置项
     Remove {
         #[arg(value_parser = secret_item)]
         name: SecretItem,
     },
-    /// List secrets in the current workspace
+    /// 列出当前工作区的敏感配置项
     List,
 }
 
@@ -64,6 +64,6 @@ fn secret_item(name: &str) -> Result<SecretItem, &'static str> {
     if item.valid() {
         Ok(item)
     } else {
-        Err("invalid secret item name")
+        Err("敏感配置项名称无效")
     }
 }

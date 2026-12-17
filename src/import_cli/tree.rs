@@ -744,11 +744,11 @@ impl Plan<'_> {
         match setting {
             Mode::Implicit => return source != default,
             Mode::Literal(mode) if mode != source => self.mode_notes.push(format!(
-                "Retained {} permissions: Ruby {:04o}, source {:04o}",
+                "保留 {} 权限: Ruby {:04o}, 源文件 {:04o}",
                 target.path, mode, source
             )),
             Mode::Expression => self.mode_notes.push(format!(
-                "Retained {} permissions: Ruby expression, source {:04o}",
+                "保留 {} 权限: Ruby 表达式, 源文件 {:04o}",
                 target.path, source
             )),
             Mode::Literal(_) => (),

@@ -3,10 +3,10 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use clap::builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser};
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ErrorKind};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
-use crate::output::Color;
+use crate::output::{self, Color, Output, Tone};
 use crate::{
     completion_cli, disk_cli, import_cli, install_cli, key_cli, plan_cli, ports_cli, secret_cli,
     sync_cli,
@@ -17,7 +17,7 @@ use crate::{
     name = "dotm",
     bin_name = "dotm",
     version,
-    about = "Build and deploy configuration bundles",
+    about = "构建并部署 dotm 配置包",
     disable_help_subcommand = true
 )]
 pub(super) struct Cli {
@@ -27,45 +27,45 @@ pub(super) struct Cli {
 
 #[derive(Subcommand)]
 pub(super) enum Command {
-    /// Build configuration bundles locally
+    /// 在本地离线构建配置包
     Build(HostListArgs),
-    /// List or query ports in the current workspace
+    /// 列出或查询当前工作区端口
     Ports(ports_cli::PortsArgs),
-    /// Generate disk scripts or prepare Arch packages
+    /// 生成磁盘脚本或准备 Arch 软件包
     #[command(subcommand)]
     Disk(disk_cli::DiskCommand),
-    /// Work with Arch LiveCD installers
+    /// 生成 Arch LiveCD 安装器
     #[command(subcommand)]
     Installer(install_cli::InstallerCommand),
-    /// Show or update local dotm settings
+    /// 查看或修改本地 dotm 设置
     Config {
         #[command(subcommand)]
         command: Option<ConfigCommand>,
     },
-    /// Preview changes on the target
+    /// 预览目标机上的变更
     Plan(plan_cli::PlanArgs),
-    /// Apply changes on the target
+    /// 在目标机上应用变更
     Apply(plan_cli::PlanArgs),
-    /// Compare managed files with the workspace and last successful deployment
+    /// 对比受管文件与工作区及上次成功部署的差异
     Diff(sync_cli::TargetArgs),
-    /// Bring target file edits back into the workspace
+    /// 将目标机受管文件修改同步回工作区
     Pull(sync_cli::PullArgs),
     #[command(name = "__sync-read", hide = true, disable_help_flag = true)]
     SyncRead {
         #[arg(long)]
         host_probe: bool,
     },
-    /// Import a local path into the workspace
+    /// 将本地路径导入当前工作区
     Import(import_cli::ImportArgs),
-    /// Manage the workspace age key
+    /// 管理工作区 age 密钥
     #[command(subcommand)]
     Key(key_cli::KeyCommand),
-    /// Decrypt an age file
+    /// 解密单个 age 文件
     Decrypt(key_cli::DecryptArgs),
-    /// Run a command in the deployed environment
+    /// 在已部署环境中运行命令
     #[command(subcommand)]
     Env(EnvCommand),
-    /// Manage workspace secrets
+    /// 管理工作区敏感配置项
     #[command(subcommand)]
     Secret(secret_cli::SecretCommand),
     #[command(name = "__complete", hide = true, disable_help_flag = true)]
@@ -90,26 +90,26 @@ pub(super) enum Command {
 
 #[derive(Args)]
 pub(super) struct HostListArgs {
-    /// Select a logical host. Repeat to select several hosts.
+    /// 选择逻辑主机名，可重复指定多个主机
     #[arg(long = "host", value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     pub hosts: Vec<String>,
-    /// Write machine-readable JSON
+    /// 输出机器可读的 JSON
     #[arg(long)]
     pub json: bool,
-    /// Set terminal report coloring
+    /// 设置终端输出颜色
     #[arg(long, value_enum, default_value = "auto")]
     pub color: Color,
 }
 
 #[derive(Subcommand)]
 pub(super) enum ConfigCommand {
-    /// Set a local setting
+    /// 设置本地配置项
     #[command(override_usage = "dotm config set <KEY> <VALUE>")]
     Set {
         #[arg(required = true, num_args = 2, allow_hyphen_values = true, value_names = ["KEY", "VALUE"])]
         setting: Vec<String>,
     },
-    /// Unset a local setting
+    /// 清除本地配置项
     Unset {
         #[arg(allow_hyphen_values = true)]
         key: String,
@@ -118,14 +118,14 @@ pub(super) enum ConfigCommand {
 
 #[derive(Subcommand)]
 pub(super) enum EnvCommand {
-    /// Execute a program with the deployed system and user environment
+    /// 在已部署的系统和用户环境变量下运行指定程序
     #[command(override_usage = "dotm env exec -- <PROGRAM> [ARGS]...")]
     Exec(ExecArgs),
 }
 
 #[derive(Args)]
 pub(super) struct ExecArgs {
-    /// Program followed by any arguments
+    /// 要运行的程序及其参数
     #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
     argv: Vec<OsString>,
 }
@@ -136,17 +136,46 @@ impl ExecArgs {
             unreachable!("clap requires a program");
         };
         if program.is_empty() {
-            eprintln!("Usage: dotm env exec -- <program> [arguments...]");
+            writeln!(
+                io::stderr().lock(),
+                "用法: dotm env exec -- <program> [arguments...]"
+            )?;
             return Ok(2);
         }
         Err(dotm::target::environment::exec(program, args, action))
     }
 }
 
+fn localized_command() -> clap::Command {
+    fn style(command: clap::Command) -> clap::Command {
+        let mut command = command
+            .help_template("{about-with-newline}\n用法: {usage}\n\n{all-args}{after-help}")
+            .subcommand_help_heading("命令")
+            .mut_args(|arg| {
+                let heading = if arg.is_positional() {
+                    "参数"
+                } else {
+                    "选项"
+                };
+                let arg = arg.help_heading(heading);
+                match arg.get_id().as_str() {
+                    "help" => arg.help("显示帮助"),
+                    "version" => arg.help("显示版本"),
+                    _ => arg,
+                }
+            })
+            .mut_subcommands(style);
+        command.build();
+        command
+    }
+    let mut command = Cli::command();
+    command.build();
+    style(command)
+}
+
 impl Cli {
     pub fn parse_arguments(arguments: &[OsString]) -> Result<Self, clap::Error> {
-        let mut command = Self::command();
-        command.build();
+        let mut command = localized_command();
         let tokens = arguments.get(1..).unwrap_or_default();
         check_spelling(&command, tokens)?;
         let mut matches = match command.try_get_matches_from_mut(arguments) {
@@ -157,7 +186,7 @@ impl Cli {
             {
                 return Err(command.error(
                     ErrorKind::UnknownArgument,
-                    "request help with only a command path followed by --help or -h",
+                    "请仅在命令路径末尾单独传入 --help 或 -h 查看帮助",
                 ));
             }
             Err(error)
@@ -166,7 +195,7 @@ impl Cli {
             {
                 return Err(command.error(
                     ErrorKind::UnknownArgument,
-                    "request the version with only --version or -V",
+                    "请仅单独传入 --version 或 -V 查看版本",
                 ));
             }
             Err(error) => return Err(error),
@@ -191,13 +220,19 @@ fn standalone_help(root: &clap::Command, tokens: &[OsString]) -> bool {
 }
 
 pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Result<u8> {
+    if matches!(
+        error.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+    ) {
+        error.print()?;
+        return Ok(0);
+    }
     let code = error.exit_code() as u8;
     if code == 2 {
         let command = arguments.get(1).and_then(|arg| arg.to_str());
         match command {
             Some(name @ ("build" | "secret")) => {
-                let mut root = Cli::command();
-                root.build();
+                let mut root = localized_command();
                 let command = root.find_subcommand_mut(name).expect("public subcommand");
                 // Secret arguments can contain plaintext accidentally supplied by a caller.
                 let usage = match arguments
@@ -208,7 +243,9 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
                     Some(subcommand) => subcommand.render_usage(),
                     None => command.render_usage(),
                 };
-                writeln!(io::stderr().lock(), "{usage}")?;
+                let usage = usage.to_string();
+                let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage);
+                writeln!(io::stderr().lock(), "用法: {usage}")?;
                 return Ok(2);
             }
             Some("ports") => return ports_cli::usage_error(),
@@ -221,14 +258,88 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
             _ => {}
         }
     }
-    error.print()?;
+    let mut stderr = io::stderr().lock();
+    output::write_error(&mut stderr, Color::Auto, format_clap_error(&error))?;
+    if let Some(usage) = error.get(ContextKind::Usage) {
+        let ui = Output::stderr(Color::Auto);
+        let usage = usage.to_string();
+        let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage);
+        writeln!(
+            stderr,
+            "{}",
+            ui.paint(Tone::Muted, format!("用法: {usage}"))
+        )?;
+    }
     Ok(code)
+}
+
+fn format_clap_error(error: &clap::Error) -> String {
+    match error.kind() {
+        ErrorKind::InvalidSubcommand => {
+            let sub = error
+                .get(ContextKind::InvalidSubcommand)
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            let mut message = format!("未知命令 {sub:?}");
+            if let Some(suggestion) = error.get(ContextKind::SuggestedSubcommand) {
+                message.push_str(&format!("（是不是要输入 {suggestion}？）"));
+            }
+            message
+        }
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand | ErrorKind::MissingSubcommand => {
+            "缺少子命令".to_owned()
+        }
+        ErrorKind::MissingRequiredArgument => {
+            let args = error
+                .get(ContextKind::InvalidArg)
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            if args.is_empty() {
+                "缺少必要参数".to_owned()
+            } else {
+                format!("缺少必要参数: {args}")
+            }
+        }
+        ErrorKind::UnknownArgument => {
+            if let Some(arg) = error.get(ContextKind::InvalidArg) {
+                format!("未知参数或选项 {arg}")
+            } else {
+                first_clap_line(error)
+            }
+        }
+        ErrorKind::ArgumentConflict => {
+            if let (Some(arg), Some(prior)) = (
+                error.get(ContextKind::InvalidArg),
+                error.get(ContextKind::PriorArg),
+            ) {
+                format!("参数 {arg} 不能与 {prior} 同时使用")
+            } else {
+                first_clap_line(error)
+            }
+        }
+        ErrorKind::InvalidValue | ErrorKind::ValueValidation => {
+            match (
+                error.get(ContextKind::InvalidArg),
+                error.get(ContextKind::InvalidValue),
+            ) {
+                (Some(arg), Some(val)) => format!("参数 {arg} 取值 {val:?} 无效"),
+                _ => first_clap_line(error),
+            }
+        }
+        _ => first_clap_line(error),
+    }
+}
+
+fn first_clap_line(error: &clap::Error) -> String {
+    let rendered = error.render().to_string();
+    let line = rendered.lines().next().unwrap_or(&rendered);
+    line.strip_prefix("error: ").unwrap_or(line).to_owned()
 }
 
 pub(super) fn path_without_dash() -> impl TypedValueParser<Value = PathBuf> {
     PathBufValueParser::new().try_map(|path| {
         if path.as_os_str().as_encoded_bytes().starts_with(b"-") {
-            Err("path must not start with '-'; use './' before a relative path")
+            Err("路径不能以 '-' 开头；相对路径请加上 './'")
         } else {
             Ok(path)
         }
@@ -237,7 +348,7 @@ pub(super) fn path_without_dash() -> impl TypedValueParser<Value = PathBuf> {
 
 pub(super) fn nonempty_without_dash(value: &str) -> Result<String, &'static str> {
     if value.is_empty() || value.starts_with('-') {
-        Err("expected a non-empty value that does not start with '-'")
+        Err("参数值不能为空且不能以 '-' 开头")
     } else {
         Ok(value.to_owned())
     }
@@ -250,10 +361,7 @@ fn check_spelling(root: &clap::Command, arguments: &[OsString]) -> Result<(), cl
         && name == "__install-apply"
         && !matches!(options, [bundle, stdin, json] if bundle == "--bundle" && stdin == "-" && json == "--json")
     {
-        return Err(clap::Error::raw(
-            ErrorKind::InvalidValue,
-            "invalid installation arguments",
-        ));
+        return Err(clap::Error::raw(ErrorKind::InvalidValue, "无效的安装参数"));
     }
 
     let mut command = root;
@@ -276,13 +384,13 @@ fn check_spelling(root: &clap::Command, arguments: &[OsString]) -> Result<(), cl
             }
             return Err(command
                 .clone()
-                .error(ErrorKind::UnknownArgument, "unexpected argument '--'"));
+                .error(ErrorKind::UnknownArgument, "此处不允许传入 '--'"));
         }
 
         if token == "-" && takes_path_operands || token.is_empty() && bin == Some("dotm import") {
             return Err(command.clone().error(
                 ErrorKind::InvalidValue,
-                format!("unexpected path or name {token:?}"),
+                format!("无效的路径或名称 {token:?}"),
             ));
         }
 
@@ -306,7 +414,7 @@ fn check_spelling(root: &clap::Command, arguments: &[OsString]) -> Result<(), cl
             if attached {
                 return Err(command.clone().error(
                     ErrorKind::UnknownArgument,
-                    format!("use a separate argument for the value in {token:?}"),
+                    format!("请将 {token:?} 的选项值作为独立参数传入"),
                 ));
             }
             if arg.get_action().takes_values()

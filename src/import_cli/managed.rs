@@ -430,7 +430,7 @@ fn install_all(staged: Vec<Staged<'_>>) -> Result<(), Error> {
             Err(error) => {
                 for change in installed.into_iter().rev() {
                     if let Err(cause) = change.undo() {
-                        eprintln!("dotm: {}", cause.1);
+                        crate::output::eprint_error(crate::output::Color::Auto, &cause.1);
                     }
                 }
                 return Err(error);

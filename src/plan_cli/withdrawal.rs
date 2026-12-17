@@ -31,7 +31,7 @@ impl Terminal {
             loop {
                 write!(
                     self.0.get_mut(),
-                    "{host}: Withdrawn {:?}{note}. [K]eep (default), [d]elete, [s]kip for now? ",
+                    "{host}: 已撤回 {:?}{note}。[K]保留(默认), [d]删除, [s]暂跳过? ",
                     candidate.path,
                 )?;
                 self.0.get_mut().flush()?;
@@ -39,7 +39,7 @@ impl Terminal {
                 if self.0.read_line(&mut response)? == 0 {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
-                        "deletion confirmation ended before a decision",
+                        "删除确认在作出决定前已结束",
                     ));
                 }
                 let decision = match response.trim().to_ascii_lowercase().as_str() {
@@ -58,8 +58,8 @@ impl Terminal {
 
 pub(super) fn candidate_note(candidate: &Candidate) -> &'static str {
     match candidate.locally_modified {
-        Some(true) => " (locally modified)",
+        Some(true) => " (本地已修改)",
         Some(false) => "",
-        None => " (prior file state unknown)",
+        None => " (原有文件状态未知)",
     }
 }

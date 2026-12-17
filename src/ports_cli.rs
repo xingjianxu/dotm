@@ -8,9 +8,9 @@ use dotm::bundle::lock_workspace_reader;
 use serde::Serialize;
 
 use crate::cli::{HostListArgs, nonempty_without_dash};
-use crate::output::{Output, Tone, clean};
+use crate::output::{self, Color, Output, Tone, clean, pad_right};
 
-const USAGE: &str = "Usage: dotm ports [--host <name> ...] [--json] [--color auto|always|never]\n       dotm ports get <name> [--host <name>] [--json]";
+const USAGE: &str = "用法: dotm ports [--host <名称> ...] [--json] [--color auto|always|never]\n      dotm ports get <名称> [--host <名称>] [--json]";
 
 #[derive(Args)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -23,14 +23,14 @@ pub(super) struct PortsArgs {
 
 #[derive(Subcommand)]
 enum PortsCommand {
-    /// Print the port value for a single name
+    /// 打印单个端口的有效值
     Get {
         #[arg(value_parser = nonempty_without_dash)]
         name: String,
-        /// Select a logical host
+        /// 选择逻辑主机名
         #[arg(long, value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
         host: Option<String>,
-        /// Write machine-readable JSON
+        /// 输出机器可读的 JSON
         #[arg(long)]
         json: bool,
     },
@@ -66,15 +66,14 @@ struct GetReport {
 
 pub(super) fn run(options: PortsArgs) -> io::Result<u8> {
     match options.command {
-        None => run_list(
-            options.list.hosts,
-            options.list.json,
-            Output::new(options.list.color, false),
-        ),
+        None => run_list(options.list.hosts, options.list.json, options.list.color),
         Some(PortsCommand::Get { name, host, json }) => {
             if !valid_port_name(&name) {
-                eprintln!(
-                    "dotm: invalid port name {name:?}; expected 1 to 64 lowercase ASCII letters, digits, or underscores starting with a letter"
+                output::eprint_error(
+                    Color::Auto,
+                    format!(
+                        "端口名 {name:?} 无效；须为 1 至 64 个以小写字母开头的 ASCII 小写字母、数字或下划线"
+                    ),
                 );
                 return Ok(2);
             }
@@ -88,7 +87,8 @@ pub(super) fn usage_error() -> io::Result<u8> {
     Ok(2)
 }
 
-fn run_list(mut hosts: Vec<String>, json: bool, ui: Output) -> io::Result<u8> {
+fn run_list(mut hosts: Vec<String>, json: bool, color: Color) -> io::Result<u8> {
+    let ui = Output::new(color, false);
     let (workspace, local_host) = match crate::prepare_build(hosts.is_empty()) {
         Ok(result) => result,
         Err(error) => return crate::handle_config(Err(error)),
@@ -132,7 +132,7 @@ fn run_list(mut hosts: Vec<String>, json: bool, ui: Output) -> io::Result<u8> {
         if json {
             report.hosts.push(outcome);
         } else if let Some(error) = outcome.errors.first() {
-            writeln!(stderr, "{error}")?;
+            output::write_error(&mut stderr, color, error)?;
         } else {
             if printed_host {
                 writeln!(stdout)?;
@@ -195,7 +195,7 @@ fn run_get(name: String, host: Option<String>, json: bool) -> io::Result<u8> {
         writeln!(stdout, "{}", format_value(&entry.value))?;
     } else {
         for message in errors {
-            writeln!(stderr, "{message}")?;
+            output::write_error(&mut stderr, Color::Auto, message)?;
         }
     }
     Ok(exit_code)
@@ -234,13 +234,13 @@ struct PortRow<'a> {
 impl<'a> From<&'a PortEntry> for PortRow<'a> {
     fn from(port: &'a PortEntry) -> Self {
         let (status, tone) = match port.status {
-            PortStatus::Active => ("active", Tone::Good),
-            PortStatus::Fixed => ("fixed", Tone::Info),
-            PortStatus::Reserved => ("reserved", Tone::Warn),
-            PortStatus::Defined => ("defined", Tone::Muted),
+            PortStatus::Active => ("已占用", Tone::Good),
+            PortStatus::Fixed => ("固定", Tone::Info),
+            PortStatus::Reserved => ("保留", Tone::Warn),
+            PortStatus::Defined => ("已定义", Tone::Muted),
         };
         let status = if port.shared {
-            format!("{status} (shared)")
+            format!("{status} (共享)")
         } else {
             status.to_owned()
         };
@@ -266,15 +266,15 @@ fn write_table(
     ports: &[PortEntry],
     ui: Output,
 ) -> io::Result<()> {
-    let label = if ui.terminal { "Ports" } else { "" };
+    let label = if ui.terminal { "端口" } else { "" };
     ui.header(output, host, label)?;
     if ports.is_empty() {
-        return writeln!(output, "  {}", ui.paint(Tone::Muted, "(no ports)"));
+        return writeln!(output, "  {}", ui.paint(Tone::Muted, "(无端口)"));
     }
 
     let rows: Vec<_> = ports.iter().map(PortRow::from).collect();
     let [name_width, value_width, status_width, source_width] =
-        rows.iter().fold([4, 4, 6, 6], |mut widths, row| {
+        rows.iter().fold([4, 4, 6, 4], |mut widths, row| {
             for (width, text) in
                 widths
                     .iter_mut()
@@ -296,10 +296,12 @@ fn write_table(
         output,
         "  {}",
         ui.paint(
-            Tone::Title,
-            format_args!(
-                "{:<name_width$}  {:<value_width$}  {:<status_width$}  SOURCE",
-                "NAME", "PORT", "STATUS"
+            Tone::Muted,
+            format!(
+                "{}  {}  {}  来源",
+                pad_right("名称", name_width),
+                pad_right("端口", value_width),
+                pad_right("状态", status_width),
             ),
         ),
     )?;
@@ -312,20 +314,21 @@ fn write_table(
             source,
             claims,
         } = row;
-        let status = ui.paint(tone, format_args!("{status:<status_width$}"));
+        let status = ui.paint(tone, pad_right(&status, status_width));
         write!(
             output,
-            "  {name:<name_width$}  {value:<value_width$}  {status}  {source}",
+            "  {}  {}  {status}  {source}",
+            pad_right(name, name_width),
+            pad_right(&value, value_width),
         )?;
         if claims.is_empty() {
             writeln!(output)?;
             continue;
         }
         let joined = claims.join(", ");
-        if leading_width + measure_text_width(&source) + 10 + measure_text_width(&joined)
-            <= ui.width
+        if leading_width + measure_text_width(&source) + 8 + measure_text_width(&joined) <= ui.width
         {
-            writeln!(output, "  claims: {joined}")?;
+            writeln!(output, "  {} {joined}", ui.paint(Tone::Muted, "占用:"))?;
         } else {
             writeln!(output)?;
             write_claims(output, ui, &claims)?;
@@ -336,14 +339,18 @@ fn write_table(
 
 fn write_port_details(output: &mut impl Write, ui: Output, row: PortRow<'_>) -> io::Result<()> {
     let status = ui.paint(row.tone, &row.status);
-    if 6 + row.name.len() + row.value.len() + row.status.len() <= ui.width {
+    if 6 + measure_text_width(row.name)
+        + measure_text_width(&row.value)
+        + measure_text_width(&row.status)
+        <= ui.width
+    {
         writeln!(output, "  {}  {}  {status}", row.name, row.value)?;
     } else {
         writeln!(output, "  {}", ui.paint(Tone::Title, row.name))?;
-        writeln!(output, "    port: {}", row.value)?;
-        writeln!(output, "    status: {status}")?;
+        writeln!(output, "    端口: {}", row.value)?;
+        writeln!(output, "    状态: {status}")?;
     }
-    writeln!(output, "    source: {}", row.source)?;
+    writeln!(output, "    来源: {}", row.source)?;
     write_claims(output, ui, &row.claims)
 }
 
@@ -352,10 +359,10 @@ fn write_claims(output: &mut impl Write, ui: Output, claims: &[String]) -> io::R
         return Ok(());
     }
     let joined = claims.join(", ");
-    if 12 + measure_text_width(&joined) <= ui.width {
-        writeln!(output, "    claims: {joined}")
+    if 10 + measure_text_width(&joined) <= ui.width {
+        writeln!(output, "    占用: {joined}")
     } else {
-        writeln!(output, "    claims:")?;
+        writeln!(output, "    占用:")?;
         for source in claims {
             writeln!(output, "      {source}")?;
         }

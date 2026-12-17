@@ -100,9 +100,11 @@ impl Plan<'_> {
             io::ErrorKind::AlreadyExists => Error::conflict(error.to_string()),
             _ => error.into(),
         })?;
+        let ui = crate::output::Output::new(crate::output::Color::Auto, false);
         writeln!(
             output,
-            "Imported encrypted file to {}",
+            "{} 已导入加密文件至 {}",
+            ui.paint(crate::output::Tone::Good, "✓"),
             ciphertext.display()
         )?;
         Ok(())
