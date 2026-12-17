@@ -65,6 +65,20 @@ NewsOnUpgrade
 
 在需要 32 位库的主机上设置 `multilib: true`。首次应用后，在目标机上结合完整系统更新同步仓库。
 
+### 指定官方仓库镜像
+
+在主机配置中按尝试顺序列出 HTTPS 镜像。pacman 会将路径里的 `$repo` 和 `$arch` 展开为仓库名和架构。
+
+```ruby
+use_module "package-manager/arch",
+  official_mirrors: [
+    "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch",
+    "https://mirrors.ustc.edu.cn/archlinux/$repo/os/$arch"
+  ]
+```
+
+省略参数时读取目标机现有的 `/etc/pacman.d/mirrorlist`。
+
 ### 更换 Arch Linux CN 镜像
 
 用 `pacman_repositories: { archlinuxcn: "https://repo.archlinuxcn.org/$arch" }` 为当前主机覆盖镜像。首先根据仓库说明准备和核对 Arch Linux CN 密钥环。[Arch Linux CN 仓库指南](https://github.com/archlinuxcn/repo#usage)

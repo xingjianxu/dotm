@@ -42,6 +42,7 @@ target_only='! command -v ruby && ! findmnt -rn -t 9p,virtiofs'
 record 0 a-version remote admin-a 'sha256sum /usr/bin/dotm; pacman -Q dotm pacman; paru --version; ruby -v; uname -r'
 record 0 b-version remote admin-b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm pacman && paru --version && uname -r"
 diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
+grep -Eq '^ruby 3\.4\.' "$out/a-version.stdout"
 record 0 workspace on_a 'mkdir hosts'
 
 snapshot() {
@@ -62,6 +63,10 @@ find /var/lib/pacman/sync -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha25
 GUEST
 }
 
+mirrorlist_checksum() {
+    root_guest "$1" 'sha256sum /etc/pacman.d/mirrorlist'
+}
+
 for role in a b; do
     record 0 "$role-bind" root_guest "$role" 'dotm config set host lab'
     record 0 "$role-original" root_guest "$role" 'sha256sum /etc/{pacman,paru}.conf'
@@ -69,6 +74,7 @@ for role in a b; do
     diff "$out/$role-original-attributes.stdout" <(printf '%s\n' '/etc/pacman.conf 644 root:root' '/etc/paru.conf 644 root:root')
     record 0 "$role-before-plan" snapshot "$role"
     record 0 "$role-package-state-before" package_state "$role"
+    record 0 "$role-mirrorlist-before" mirrorlist_checksum "$role"
 done
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
@@ -106,6 +112,9 @@ done
 jq -e --slurp '.[0].hosts[0].bundle_sha256 == .[1].hosts[0].bundle_sha256' \
     "$out/a-default-apply.stdout" "$out/b-default-apply.stdout" >/dev/null
 
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+use_module "package-manager/arch", official_mirrors: nil
+RUBY
 record 0 a-idempotent on_a 'dotm apply --sudo --json'
 record 0 b-idempotent on_a 'dotm apply --host lab --sudo --json'
 for role in a b; do
@@ -115,9 +124,30 @@ for role in a b; do
 done
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
+use_module "package-manager/arch", official_mirrors: "https://single.example/$repo/os/$arch"
+RUBY
+record 0 a-single-mirror-apply on_a 'dotm apply --sudo --json'
+record 0 b-single-mirror-apply on_a 'dotm apply --host lab --sudo --json'
+for role in a b; do
+    record 0 "$role-single-mirror-effective" root_guest "$role" 'bash -s' <<'GUEST'
+set -euo pipefail
+repos=$(pacman-conf --repo-list)
+diff <(printf '%s\n' "$repos") <(printf '%s\n' core extra archlinuxcn)
+for repo in core extra; do
+    servers=$(pacman-conf --repo "$repo" Server)
+    diff <(printf '%s\n' "$servers") <(printf 'https://single.example/%s/os/x86_64\n' "$repo")
+    printf '[%s]\n%s\n' "$repo" "$servers"
+done
+GUEST
+    record 0 "$role-mirrorlist-after-single" mirrorlist_checksum "$role"
+    cmp "$out/$role-mirrorlist-before.stdout" "$out/$role-mirrorlist-after-single.stdout"
+done
+
+on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "package-manager/arch", multilib: true, extra_config: "VerbosePkgLists",
   paru_extra_config: ["NewsOnUpgrade", "CleanAfter"],
-  pacman_repositories: { archlinuxcn: nil },
+  official_mirrors: ["https://z.example/$repo/os/$arch", "https://a.example/$repo/$arch", "https://z.example/$repo/os/$arch"],
+  pacman_repositories: { archlinuxcn: nil, fixture: "https://third-party.example/$repo/$arch" },
   paru_repositories: { evine: nil, fixture: "https://pkgbuild.example/tools.git" }
 RUBY
 record 0 a-custom-apply on_a 'dotm apply --sudo --json'
@@ -125,7 +155,26 @@ record 0 b-custom-apply on_a 'dotm apply --host lab --sudo --json'
 for role in a b; do
     record 0 "$role-custom-effective" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
-diff <(pacman-conf --repo-list) <(printf '%s\n' core extra multilib)
+repos=$(pacman-conf --repo-list)
+diff <(printf '%s\n' "$repos") <(printf '%s\n' core extra multilib fixture)
+for repo in core extra multilib; do
+    servers=$(pacman-conf --repo "$repo" Server)
+    diff <(printf '%s\n' "$servers") <(
+        printf 'https://z.example/%s/os/x86_64\nhttps://a.example/%s/x86_64\n' "$repo" "$repo"
+    )
+    printf '[%s]\n%s\n' "$repo" "$servers"
+done
+servers=$(pacman-conf --repo fixture Server)
+diff <(printf '%s\n' "$servers") <(printf '%s\n' 'https://third-party.example/fixture/x86_64')
+printf '[fixture]\n%s\n' "$servers"
+global_policy=$(pacman-conf --verbose SigLevel)
+for repo in core extra multilib fixture; do
+    policy=$(pacman-conf --repo "$repo" --verbose SigLevel)
+    policy=${policy:-$global_policy}
+    grep -Fxq 'SigLevel = PackageRequired' <<<"$policy"
+    grep -Fxq 'SigLevel = PackageTrustedOnly' <<<"$policy"
+    printf '[%s]\n%s\n' "$repo" "$policy"
+done
 grep -Fxq VerbosePkgLists <(pacman-conf --verbose VerbosePkgLists)
 if grep -Fqx '[evine]' /etc/paru.conf; then exit 1; fi
 grep -Fxq '[fixture]' /etc/paru.conf
@@ -134,7 +183,35 @@ grep -Fxq NewsOnUpgrade /etc/paru.conf
 grep -Fxq CleanAfter /etc/paru.conf
 runuser -u runner -- env PARU_CONF=/etc/paru.conf paru --version
 GUEST
-    record 0 "$role-custom-state" snapshot "$role"
+    record 0 "$role-mirrorlist-after-custom" mirrorlist_checksum "$role"
+    cmp "$out/$role-mirrorlist-before.stdout" "$out/$role-mirrorlist-after-custom.stdout"
+done
+
+on_a 'sed -i "/^[[:space:]]*official_mirrors:/d" hosts/lab.rb'
+record 0 a-mirrorlist-fallback-apply on_a 'dotm apply --sudo --json'
+record 0 b-mirrorlist-fallback-apply on_a 'dotm apply --host lab --sudo --json'
+for role in a b; do
+    record 0 "$role-mirrorlist-fallback-effective" root_guest "$role" 'bash -s' <<'GUEST'
+set -euo pipefail
+expected_config=$(mktemp)
+trap 'rm -f "$expected_config"' EXIT
+{
+    printf '%s\n' '[options]' 'Architecture = auto'
+    for repo in core extra multilib; do
+        printf '[%s]\nInclude = /etc/pacman.d/mirrorlist\n' "$repo"
+    done
+} > "$expected_config"
+for repo in core extra multilib; do
+    expected=$(pacman-conf --config "$expected_config" --repo "$repo" Server)
+    servers=$(pacman-conf --repo "$repo" Server)
+    [[ -n $expected ]]
+    diff <(printf '%s\n' "$servers") <(printf '%s\n' "$expected")
+    printf '[%s]\n%s\n' "$repo" "$servers"
+done
+GUEST
+    record 0 "$role-mirrorlist-after-fallback" mirrorlist_checksum "$role"
+    cmp "$out/$role-mirrorlist-before.stdout" "$out/$role-mirrorlist-after-fallback.stdout"
+    record 0 "$role-fallback-state" snapshot "$role"
 done
 
 # A repository policy can be injected by a pre-existing mirror list.
@@ -150,18 +227,18 @@ root_guest b 'mv -- /etc/pacman.d/mirrorlist.issue129 /etc/pacman.d/mirrorlist'
 (( mirror_rejection == 0 ))
 validation_error b-mirror-signature-rejection /etc/pacman.conf 'must require trusted package signatures'
 record 0 b-mirror-signature-rejection-state snapshot b
-cmp "$out/b-custom-state.stdout" "$out/b-mirror-signature-rejection-state.stdout"
+cmp "$out/b-fallback-state.stdout" "$out/b-mirror-signature-rejection-state.stdout"
 on_a 'mv original-host.rb hosts/lab.rb'
 
 record 0 module-validators on_a 'bash -s' <<'GUEST'
 set -euo pipefail
-bundle=$(dotm build | python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')
+bundle=$(dotm build --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')
 bsdtar -xOf "$bundle" manifest.json > original-manifest.json
 GUEST
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "package-manager/arch", extra_config: "SigLevel = Never", paru_extra_config: "SkipReview"
 RUBY
-record 2 invalid-extra on_a 'dotm build'
+record 2 invalid-extra on_a 'dotm build --json'
 
 # Pass malformed staged data to the actual validation attributes emitted by the module.
 for manager in pacman paru; do
@@ -184,12 +261,12 @@ PY
     for role in a b; do
         validation_error "$role-$manager-native-rejection" "/etc/$manager.conf" DotmUnknownDirective
         record 0 "$role-$manager-after-rejection" snapshot "$role"
-        cmp "$out/$role-custom-state.stdout" "$out/$role-$manager-after-rejection.stdout"
+        cmp "$out/$role-fallback-state.stdout" "$out/$role-$manager-after-rejection.stdout"
     done
 done
 
 on_a 'echo "# Withdraw package-manager/arch" > hosts/lab.rb'
-record 0 withdrawal-build on_a 'dotm build'
+record 0 withdrawal-build on_a 'dotm build --json'
 archive=$(jq -r .path "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"
 
@@ -224,7 +301,7 @@ PY
     fi
     jq -e '.hosts[0].delete_candidates == []' "$out/$role-withdrawal-follow-up.stdout" >/dev/null
     record 0 "$role-state-kept" snapshot "$role"
-    cmp "$out/$role-custom-state.stdout" "$out/$role-state-kept.stdout"
+    cmp "$out/$role-fallback-state.stdout" "$out/$role-state-kept.stdout"
     record 0 "$role-restored" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 for config in /etc/{pacman,paru}.conf; do

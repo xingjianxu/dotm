@@ -3,6 +3,7 @@ scope :system
 param :color, default: true
 param :progress_bar, default: true
 param :multilib, default: false
+param :official_mirrors
 param :pacman_repositories, merge: :by_key, default: {}
 param :extra_config
 param :pgp_fetch, default: true
@@ -40,6 +41,12 @@ https_url = lambda do |value, label, mirror: false|
   end
 
   value
+end
+
+mirror_servers = lambda do |value, label|
+  validate.list(value, label, allow_single: true) do |address, address_label|
+    https_url.call(address, address_label, mirror: true)
+  end.map { |address| "Server = #{address}" }
 end
 
 repositories = lambda do |parameter, defaults, reserved, allow_dots: true, &render|
@@ -97,13 +104,16 @@ pacman_repos = repositories.call(
   { "archlinuxcn" => "https://mirrors.ustc.edu.cn/archlinuxcn/$arch" },
   %w[options local core extra multilib core-testing extra-testing multilib-testing core-staging extra-staging multilib-staging]
 ) do |name, value, label|
-  addresses = validate.list(value, label, allow_single: true) do |address, address_label|
-    https_url.call(address, address_label, mirror: true)
-  end
-  ["[#{name}]", *addresses.map { |address| "Server = #{address}" }]
+  ["[#{name}]", *mirror_servers.call(value, label)]
+end
+official_mirrors = params[:official_mirrors]
+official_sources = if official_mirrors.nil?
+  ["Include = /etc/pacman.d/mirrorlist"]
+else
+  mirror_servers.call(official_mirrors, "official_mirrors")
 end
 pacman_sections = [pacman_options]
-official_repos.each { |repo| pacman_sections << ["[#{repo}]", "Include = /etc/pacman.d/mirrorlist"] }
+official_repos.each { |repo| pacman_sections << ["[#{repo}]", *official_sources] }
 pacman_sections.concat(pacman_repos.values)
 append_options.call(pacman_sections, :extra_config, ["VerbosePkgLists"])
 

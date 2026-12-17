@@ -76,6 +76,79 @@ fn default_system_instance_manages_both_files_with_native_validation() {
 }
 
 #[test]
+fn shares_ordered_official_mirrors_across_enabled_repositories() {
+    let root = workspace();
+    host(
+        &root,
+        &format!(
+            r#"use_module "{MODULE}", multilib: true,
+  official_mirrors: ["https://z.example/$repo/os/$arch", "https://a.example/$repo/$arch", "https://z.example/$repo/os/$arch"],
+  pacman_repositories: {{ fixture: "https://third-party.example/$arch" }}
+"#
+        ),
+    );
+
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    assert!(evaluation.inputs.reusable);
+    let [pacman, _] = evaluation.declarations.as_slice() else {
+        panic!("expected exactly two files");
+    };
+    let pacman = content(pacman);
+    assert!(pacman.contains("\nSigLevel = Required DatabaseOptional\n"));
+    assert!(pacman.ends_with(concat!(
+        "[core]\nServer = https://z.example/$repo/os/$arch\nServer = https://a.example/$repo/$arch\n\n",
+        "[extra]\nServer = https://z.example/$repo/os/$arch\nServer = https://a.example/$repo/$arch\n\n",
+        "[multilib]\nServer = https://z.example/$repo/os/$arch\nServer = https://a.example/$repo/$arch\n\n",
+        "[archlinuxcn]\nServer = https://mirrors.ustc.edu.cn/archlinuxcn/$arch\n\n",
+        "[fixture]\nServer = https://third-party.example/$arch\n",
+    )));
+}
+
+#[test]
+fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
+    let root = workspace();
+    host(&root, &format!("use_module '{MODULE}'"));
+    let defaults = evaluate(root.path(), "lab").unwrap();
+    fs::write(
+        root.path().join("features/mirrors.rb"),
+        format!(
+            r#"use_module "{MODULE}", official_mirrors: ["https://one.example/$repo/$arch", "https://two.example/$repo/$arch"]"#
+        ),
+    )
+    .unwrap();
+
+    host(&root, "use_feature 'mirrors'");
+    let inherited = evaluate(root.path(), "lab").unwrap();
+    assert!(content(&inherited.declarations[0]).contains(concat!(
+        "[core]\nServer = https://one.example/$repo/$arch\n",
+        "Server = https://two.example/$repo/$arch\n",
+    )));
+
+    host(
+        &root,
+        &format!(
+            "use_feature 'mirrors'\nuse_module '{MODULE}', official_mirrors: 'https://host.example/$repo/os/$arch'"
+        ),
+    );
+    let overridden = evaluate(root.path(), "lab").unwrap();
+    assert!(content(&overridden.declarations[0]).ends_with(concat!(
+        "[core]\nServer = https://host.example/$repo/os/$arch\n\n",
+        "[extra]\nServer = https://host.example/$repo/os/$arch\n\n",
+        "[archlinuxcn]\nServer = https://mirrors.ustc.edu.cn/archlinuxcn/$arch\n",
+    )));
+
+    host(
+        &root,
+        &format!("use_feature 'mirrors'\nuse_module '{MODULE}', official_mirrors: nil"),
+    );
+    let fallback = evaluate(root.path(), "lab").unwrap();
+    assert_eq!(
+        content(&fallback.declarations[0]),
+        content(&defaults.declarations[0]),
+    );
+}
+
+#[test]
 fn merges_and_withdraws_repositories_with_stable_output() {
     let root = workspace();
     fs::write(
@@ -161,6 +234,33 @@ fn rejects_invalid_parameters_and_config_that_can_override_trust() {
     for (input, diagnostic) in [
         ("color: nil", "color"),
         ("multilib: 'true'", "multilib"),
+        ("official_mirrors: []", "official_mirrors"),
+        ("official_mirrors: ''", "official_mirrors"),
+        ("official_mirrors: 1", "official_mirrors"),
+        (
+            "official_mirrors: ['https://mirror.example/$repo/$arch', nil]",
+            "official_mirrors",
+        ),
+        (
+            "official_mirrors: 'http://mirror.example/$repo/$arch'",
+            "official_mirrors",
+        ),
+        (
+            "official_mirrors: 'https://user:pass@mirror.example/$repo/$arch'",
+            "official_mirrors",
+        ),
+        (
+            "official_mirrors: 'https://mirror.example/$repo/$machine'",
+            "official_mirrors",
+        ),
+        (
+            "official_mirrors: 'https://mirror.example/%zz'",
+            "official_mirrors",
+        ),
+        (
+            r#"official_mirrors: "https://mirror.example/$repo/$arch\nSigLevel = Never""#,
+            "official_mirrors",
+        ),
         ("search_order: 'bottom_up'", "search_order"),
         ("devel_suffixes: []", "devel_suffixes"),
         (r#"devel_suffixes: "-git\nSkipReview""#, "devel_suffixes"),
