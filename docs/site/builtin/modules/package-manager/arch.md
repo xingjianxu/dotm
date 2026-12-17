@@ -1,14 +1,14 @@
 # `package-manager/arch` {#builtin-package-manager-arch}
 
-用一个模块管理 Arch 主机上的 pacman 与 paru 系统配置。模块启用官方稳定仓库、Arch Linux CN 和 evine，后两者可按名称撤回。
+用一个模块管理 Arch 主机上的 pacman 与 paru 系统配置。模块启用官方稳定仓库、Arch Linux CN 和 evine。官方仓库与 Arch Linux CN 默认使用 TUNA 镜像。模块会通过已准备好的 Arch Linux CN 仓库补装缺失的 `paru`。
 
 <BuiltinMeta
   kind="Module"
   scope="system"
   call='use_module "package-manager/arch"'
   path="builtin/modules/package-manager/arch/module.rb"
-  pkg="预装 pacman 与 paru"
-  pkg-source="none"
+  pkg="paru"
+  pkg-source="archlinuxcn"
   validate="pacman-conf · paru --version"
   targets="/etc/pacman.conf · /etc/paru.conf"
 />
@@ -21,24 +21,22 @@
 ::: code-group
 
 ```ruby [配置声明]
-use_module "package-manager/arch",
-  pacman_repositories: { archlinuxcn: nil },
-  paru_repositories: { evine: nil },
-  extra_config: "VerbosePkgLists",
-  paru_extra_config: "NewsOnUpgrade"
+use_module "package-manager/arch"
 ```
 
 ```ini [pacman 配置节选]
 [extra]
-Include = /etc/pacman.d/mirrorlist
+Server = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch
 
-[options]
-VerbosePkgLists
+[archlinuxcn]
+Server = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch
 ```
 
 ```ini [paru 配置节选]
 [options]
-NewsOnUpgrade
+PgpFetch
+Devel
+Provides
 ```
 
 :::
@@ -61,9 +59,29 @@ NewsOnUpgrade
 
 ## 常见场景与协作
 
+### 首次应用前准备 Arch Linux CN
+
+在目标机的现有 `/etc/pacman.conf` 启用 `[archlinuxcn]`，按仓库指南建立签名信任并随完整系统更新同步数据库。用 `pacman -Si archlinuxcn/paru` 确认 pacman 能从同步库找到该包，再运行 `dotm plan` 和 `dotm apply`。 [Arch Linux CN 仓库指南](https://www.archlinuxcn.org/archlinux-cn-repo-and-mirror/)
+
+如果首次应用在包安装后提示 `/etc/paru.conf` 需要备份，重新预览并应用即可接管。目标机已用其他方式安装 paru 时，可传入 `package: nil` 仅接管配置。
+
 ### 启用多架构仓库
 
 在需要 32 位库的主机上设置 `multilib: true`。首次应用后，在目标机上结合完整系统更新同步仓库。
+
+### 指定官方仓库镜像
+
+在主机配置中按尝试顺序列出 HTTPS 镜像。pacman 会将路径里的 `$repo` 和 `$arch` 展开为仓库名和架构。
+
+```ruby
+use_module "package-manager/arch",
+  official_mirrors: [
+    "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch",
+    "https://mirrors.ustc.edu.cn/archlinux/$repo/os/$arch"
+  ]
+```
+
+设为 `official_mirrors: nil` 时读取目标机现有的 `/etc/pacman.d/mirrorlist`。
 
 ### 更换 Arch Linux CN 镜像
 

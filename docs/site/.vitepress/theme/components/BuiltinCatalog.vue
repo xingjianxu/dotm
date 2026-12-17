@@ -6,7 +6,7 @@ export interface BuiltinCatalogItem {
   link: string
   scope: 'system' | 'user'
   pkg: string
-  pkgSource?: 'official' | 'aur' | 'none'
+  pkgSource?: 'official' | 'aur' | 'archlinuxcn' | 'none'
   summary: string
   targets: string
 }

@@ -25,8 +25,18 @@ fn content(file: &Declaration<FileContent>) -> &str {
     std::str::from_utf8(bytes).unwrap()
 }
 
+fn config_file<'a>(
+    declarations: &'a [Declaration<FileContent>],
+    path: &str,
+) -> &'a Declaration<FileContent> {
+    declarations
+        .iter()
+        .find(|file| file.kind == "file" && file.arguments == [json!(path)])
+        .unwrap_or_else(|| panic!("expected a file declaration for {path}"))
+}
+
 #[test]
-fn default_system_instance_manages_both_files_with_native_validation() {
+fn default_system_instance_declares_paru_and_manages_both_files_with_native_validation() {
     let root = workspace();
     host(
         &root,
@@ -35,16 +45,18 @@ fn default_system_instance_manages_both_files_with_native_validation() {
 
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
-    let [pacman, paru] = evaluation.declarations.as_slice() else {
-        panic!("expected exactly two files");
-    };
+    assert_eq!(evaluation.declarations.len(), 3);
+    let package = evaluation
+        .declarations
+        .iter()
+        .find(|declaration| declaration.kind == "packages")
+        .expect("expected a pacman package declaration");
+    assert_eq!(package.arguments, [json!("paru")]);
+    assert!(package.target_user.is_none());
+    let pacman = config_file(&evaluation.declarations, "/etc/pacman.conf");
+    let paru = config_file(&evaluation.declarations, "/etc/paru.conf");
 
-    for (file, path, validator) in [
-        (pacman, "/etc/pacman.conf", "/usr/bin/pacman-conf"),
-        (paru, "/etc/paru.conf", "/usr/bin/paru"),
-    ] {
-        assert_eq!(file.kind, "file");
-        assert_eq!(file.arguments, [json!(path)]);
+    for (file, validator) in [(pacman, "/usr/bin/pacman-conf"), (paru, "/usr/bin/paru")] {
         assert!(file.target_user.is_none());
         assert_eq!(file.attributes["owner"], "root");
         assert_eq!(file.attributes["group"], "root");
@@ -64,15 +76,109 @@ fn default_system_instance_manages_both_files_with_native_validation() {
     assert!(pacman.contains("\nSigLevel = Required DatabaseOptional\n"));
     assert!(!pacman.contains("\nNoProgressBar\n"));
     assert!(pacman.ends_with(concat!(
-        "[core]\nInclude = /etc/pacman.d/mirrorlist\n\n",
-        "[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n",
-        "[archlinuxcn]\nServer = https://mirrors.ustc.edu.cn/archlinuxcn/$arch\n",
+        "[core]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch\n\n",
+        "[extra]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch\n\n",
+        "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n",
     )));
     let paru = content(paru);
     assert!(paru.contains("PgpFetch\nDevel\nProvides\n"));
     assert!(paru.contains("DevelSuffixes = -git -cvs -svn -bzr -darcs -always -hg -fossil\n"));
     assert!(paru.contains("BottomUp\n"));
     assert!(paru.ends_with("[evine]\nUrl = https://gitee.com/evine/wechat-bin\n"));
+}
+
+#[test]
+fn package_nil_skips_the_install_request_and_preserves_both_validated_files() {
+    let root = workspace();
+    host(&root, &format!("use_module '{MODULE}', package: 'paru'"));
+    let configured = evaluate(root.path(), "lab").unwrap();
+    assert!(configured.declarations.iter().any(|declaration| {
+        declaration.kind == "packages" && declaration.arguments == [json!("paru")]
+    }));
+
+    host(&root, &format!("use_module '{MODULE}', package: nil"));
+    let skipped = evaluate(root.path(), "lab").unwrap();
+    assert!(skipped.inputs.reusable);
+    assert_eq!(skipped.declarations.len(), 2);
+    for path in ["/etc/pacman.conf", "/etc/paru.conf"] {
+        let configured = config_file(&configured.declarations, path);
+        let skipped = config_file(&skipped.declarations, path);
+        assert_eq!(content(skipped), content(configured));
+        assert_eq!(skipped.attributes, configured.attributes);
+        assert_eq!(skipped.target_user, configured.target_user);
+    }
+}
+
+#[test]
+fn shares_ordered_official_mirrors_across_enabled_repositories() {
+    let root = workspace();
+    host(
+        &root,
+        &format!(
+            r#"use_module "{MODULE}", multilib: true,
+  official_mirrors: ["https://z.example/$repo/os/$arch", "https://a.example/$repo/$arch", "https://z.example/$repo/os/$arch"],
+  pacman_repositories: {{ fixture: "https://third-party.example/$arch" }}
+"#
+        ),
+    );
+
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    assert!(evaluation.inputs.reusable);
+    let pacman = content(config_file(&evaluation.declarations, "/etc/pacman.conf"));
+    assert!(pacman.contains("\nSigLevel = Required DatabaseOptional\n"));
+    assert!(pacman.ends_with(concat!(
+        "[core]\nServer = https://z.example/$repo/os/$arch\nServer = https://a.example/$repo/$arch\n\n",
+        "[extra]\nServer = https://z.example/$repo/os/$arch\nServer = https://a.example/$repo/$arch\n\n",
+        "[multilib]\nServer = https://z.example/$repo/os/$arch\nServer = https://a.example/$repo/$arch\n\n",
+        "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n\n",
+        "[fixture]\nServer = https://third-party.example/$arch\n",
+    )));
+}
+
+#[test]
+fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
+    let root = workspace();
+    fs::write(
+        root.path().join("features/mirrors.rb"),
+        format!(
+            r#"use_module "{MODULE}", official_mirrors: ["https://one.example/$repo/$arch", "https://two.example/$repo/$arch"]"#
+        ),
+    )
+    .unwrap();
+
+    host(&root, "use_feature 'mirrors'");
+    let inherited = evaluate(root.path(), "lab").unwrap();
+    let inherited = content(config_file(&inherited.declarations, "/etc/pacman.conf"));
+    assert!(inherited.contains(concat!(
+        "[core]\nServer = https://one.example/$repo/$arch\n",
+        "Server = https://two.example/$repo/$arch\n",
+    )));
+
+    host(
+        &root,
+        &format!(
+            "use_feature 'mirrors'\nuse_module '{MODULE}', official_mirrors: 'https://host.example/$repo/os/$arch'"
+        ),
+    );
+    let overridden = evaluate(root.path(), "lab").unwrap();
+    let overridden = content(config_file(&overridden.declarations, "/etc/pacman.conf"));
+    assert!(overridden.ends_with(concat!(
+        "[core]\nServer = https://host.example/$repo/os/$arch\n\n",
+        "[extra]\nServer = https://host.example/$repo/os/$arch\n\n",
+        "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n",
+    )));
+
+    host(
+        &root,
+        &format!("use_feature 'mirrors'\nuse_module '{MODULE}', official_mirrors: nil"),
+    );
+    let fallback = evaluate(root.path(), "lab").unwrap();
+    let fallback = content(config_file(&fallback.declarations, "/etc/pacman.conf"));
+    assert!(fallback.ends_with(concat!(
+        "[core]\nInclude = /etc/pacman.d/mirrorlist\n\n",
+        "[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n",
+        "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n",
+    )));
 }
 
 #[test]
@@ -126,9 +232,8 @@ use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
             ),
         );
         let evaluation = evaluate(root.path(), "lab").unwrap();
-        let [pacman, paru] = evaluation.declarations.as_slice() else {
-            panic!("expected both files");
-        };
+        let pacman = config_file(&evaluation.declarations, "/etc/pacman.conf");
+        let paru = config_file(&evaluation.declarations, "/etc/paru.conf");
         outputs.push((content(pacman).to_owned(), content(paru).to_owned()));
     }
     assert_eq!(outputs[0], outputs[1]);
@@ -139,7 +244,7 @@ use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
         assert!(!pacman.contains(removed), "{pacman}");
     }
     assert!(pacman.ends_with(concat!(
-        "[multilib]\nInclude = /etc/pacman.d/mirrorlist\n\n",
+        "[multilib]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch\n\n",
         "[lab]\nServer = https://first.example/$arch\nServer = https://second.example\n\n",
         "[Zed]\nServer = https://zed.example/$repo/$arch\n\n",
         "[options]\n# extra\nVerbosePkgLists\n",
@@ -159,8 +264,37 @@ use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
 fn rejects_invalid_parameters_and_config_that_can_override_trust() {
     let root = workspace();
     for (input, diagnostic) in [
+        ("package: 'paru-bin'", "parameter :package must be"),
+        ("package: :paru", "parameter :package must be"),
         ("color: nil", "color"),
         ("multilib: 'true'", "multilib"),
+        ("official_mirrors: []", "official_mirrors"),
+        ("official_mirrors: ''", "official_mirrors"),
+        ("official_mirrors: 1", "official_mirrors"),
+        (
+            "official_mirrors: ['https://mirror.example/$repo/$arch', nil]",
+            "official_mirrors",
+        ),
+        (
+            "official_mirrors: 'http://mirror.example/$repo/$arch'",
+            "official_mirrors",
+        ),
+        (
+            "official_mirrors: 'https://user:pass@mirror.example/$repo/$arch'",
+            "official_mirrors",
+        ),
+        (
+            "official_mirrors: 'https://mirror.example/$repo/$machine'",
+            "official_mirrors",
+        ),
+        (
+            "official_mirrors: 'https://mirror.example/%zz'",
+            "official_mirrors",
+        ),
+        (
+            r#"official_mirrors: "https://mirror.example/$repo/$arch\nSigLevel = Never""#,
+            "official_mirrors",
+        ),
         ("search_order: 'bottom_up'", "search_order"),
         ("devel_suffixes: []", "devel_suffixes"),
         (r#"devel_suffixes: "-git\nSkipReview""#, "devel_suffixes"),
