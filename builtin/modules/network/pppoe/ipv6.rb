@@ -1,7 +1,10 @@
 def pppoe_ipv6(interface, ifname, enabled, prefix_delegation)
+  service_name = "dotm-pppoe-ipv6.service"
   unless enabled
     raise "prefix_delegation requires ipv6: true" unless prefix_delegation.nil?
 
+    # The process may still be active when apply removes the unit file.
+    systemd.disable service_name
     return []
   end
 
@@ -39,7 +42,6 @@ def pppoe_ipv6(interface, ifname, enabled, prefix_delegation)
   check = "/etc/ppp/dotm-ipv6-check.sh"
   up_hook = "/etc/ppp/ipv6-up.d/50-dotm-pppoe.sh"
   down_hook = "/etc/ppp/ipv6-down.d/50-dotm-pppoe.sh"
-  service_name = "dotm-pppoe-ipv6.service"
   peer_unit = "ppp@dotm_pppoe.service"
   state_dir = "dotm-pppoe-ipv6"
   ownership = {owner: "root", group: "root"}
@@ -51,7 +53,9 @@ def pppoe_ipv6(interface, ifname, enabled, prefix_delegation)
   file up_hook, **ownership, mode: 0o755, content: <<~SH
     #!/usr/bin/sh
     # Managed by dotm (builtin/network/pppoe)
-    if [ "${6:-}" = dotm_pppoe ] && [ "${1:-}" = '#{ifname}' ]; then
+    # The old PPP process or hook can outlive a configuration change.
+    if [ "${6:-}" = dotm_pppoe ] && [ "${1:-}" = '#{ifname}' ] &&
+        /usr/bin/grep -Fqx -- '+ipv6' /etc/ppp/peers/dotm_pppoe 2>/dev/null; then
       exec /usr/bin/systemctl start --no-block --job-mode=fail #{service_name}
     fi
   SH

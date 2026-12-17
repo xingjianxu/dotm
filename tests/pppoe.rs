@@ -325,6 +325,43 @@ fn ipv6_prefix_delegation_limits_the_client_to_the_wan_and_named_lan() {
 }
 
 #[test]
+fn turning_off_ipv6_stops_its_client_independently_of_ppp_restart_policy() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    for (enabled, restart) in [(true, false), (false, true), (true, true)] {
+        host(
+            root,
+            &format!("{REQUIRED}, ipv6: false, enabled: {enabled}, restart_on_change: {restart}"),
+        );
+        let entries = &lab(root).declarations;
+        assert_unit(entries, PPP_UNIT, enabled);
+        assert_unit(entries, IPV6_UNIT, false);
+        assert_lines(&peer(entries).0, &["noipv6"]);
+        assert!(entries.iter().all(|d| {
+            !matches!(
+                (d.kind.as_str(), d.arguments.first().and_then(Value::as_str)),
+                ("systemd_service", Some(IPV6_UNIT)) | ("file", Some(IPV6_CONFIG))
+            )
+        }));
+        let actions: Vec<_> = entries.iter().filter(|d| d.kind == "action").collect();
+        if enabled && restart {
+            let [reconnect] = actions.as_slice() else {
+                panic!("expected one reconnect action");
+            };
+            assert_eq!(reconnect.arguments, ["pppoe-restart"]);
+            assert!(
+                reconnect
+                    .attributes
+                    .get("on_install")
+                    .is_none_or(|value| value == "skip")
+            );
+        } else {
+            assert!(actions.is_empty(), "unexpected live action: {actions:?}");
+        }
+    }
+}
+
+#[test]
 fn rejects_invalid_parameters_and_extra_options_at_evaluation() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
