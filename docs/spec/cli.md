@@ -41,12 +41,14 @@ dotm ports get sshd --host lab
 | `dotm installer build --host <名称> [--output <脚本>] [--offline] [--no-identities]` | 在管理机为指定主机构建 Arch LiveCD 安装脚本和可选的配套离线归档。见[安装脚本](install.md)。 |
 | `plan` | 在目标端比较声明与实际状态，展示差异、待处理动作及删除候选。可用 `--verbose` 查看声明来源。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
+| `diff [路径]` | 对比上次成功部署、本次工作区内容与实机文件。支持 `--host <名称>`、`--sudo`、`--json`。 |
+| `pull [路径]` | 将选定的实机修改写回工作区。除 `diff` 的选项外支持 `--dry-run`、`--delete`、`--allow-shared` 和 `--secret`。见[反向同步](import.md#pull)。 |
 | `config` | 显示 dotm 的有效设置、来源与配置文件路径。用 `set` 或 `unset` 修改指定项。 |
 | `--host <名称>` | `plan` 和 `apply` 省略此选项时操作本机，显式指定时通过 SSH 访问指定主机，即使名称与本机配置名相同。`plan` 和 `apply` 可重复指定多个 host。`build --host <名称>` 仅在发起端构建该主机的配置包。 |
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
 | `--bundle -` | 目标端从标准输入按两段式帧协议接收控制请求头与完整包，核对整包摘要后，从清单读取逻辑 host，在接收端执行。 |
-| `--sudo` | 对 `plan`、`apply` 请求目标端提权，对 `import` 请求本机读取进程提权。省略时仅从工作区发起的本机 `apply` 按需提权。 |
+| `--sudo` | 对 `plan`、`apply`、`diff`、`pull` 请求目标端提权，对 `import` 请求本机读取进程提权。省略时仅从工作区发起的本机 `apply` 按需提权。 |
 | `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
 | `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
 | `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
@@ -75,7 +77,7 @@ dotm ports get sshd --host lab
 
 安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。
 
-`--host` 和 `config set host` 的候选名称来自工作区入口。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。`plan --host` 和 `apply --host` 的候选遵循 SSH 别名规则。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
+`--host` 和 `config set host` 的候选名称来自工作区入口。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收条目名。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
 
 `dotm ports` 补全子命令 `get`。端口查询的 `--host` 与 `dotm build --host` 均补全本地工作区的逻辑主机名，名称作为独立参数传入。列表查询可重复补全 `--host`。`build`、`plan`、`apply` 和 `ports` 列表补全 `--json`、`--color` 及三个颜色模式，`plan` 和 `apply` 另补全 `--verbose`。这些选项各补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会触发 Ruby 求值。
 
@@ -113,6 +115,21 @@ jobs = 4
 直接运行 `dotm config` 显示有效值及其来源，包括 host 是手工预设、已绑定还是取自系统 hostname。`dotm config set <键> <值>` 和 `dotm config unset <键>` 按键选择文件，在成功校验后原子保存该项，保留同文件内的其他设置。写入 `/etc/dotm/config.toml` 需要相应权限，用户级设置由当前账号自行维护。
 
 系统文件保存 host 预设，SQLite 保存首次实际应用建立的绑定。`config unset host` 只在应用锁保护下清除 TOML 中的键，不因机器已绑定而拒绝。手工编辑 TOML 后若预设与绑定冲突，`plan` 和 `apply` 报告两个名称并停止。SSH 地址继续由仓库根目录的 `hosts.rb` 管理，默认编辑器沿用 `VISUAL` 和 `EDITOR`。
+
+### 比较和回收实机改动
+
+`diff` 和 `pull` 每次选择一台主机。省略 `--host` 按本机设置、绑定和 hostname 选择，显式指定时通过 SSH 读取。路径为目标端绝对路径或带引号的 `~/路径`，不允许 `..`。选择目录时包含其子树。家目录写法按声明的目标账号匹配，可能匹配多个账号，指定绝对路径可限定账号。省略路径检查所有生效的受管文件内容声明和可发现的递归新增项。`--sudo` 仅授权目标端读取，远程要求免交互 sudo。
+
+两条命令的 `--json` 结果为单个对象，包含 `schema_version: 1`、`command`、`host`、`dry_run`、`exit_code`、`entries` 和失败时的 `error`。每项列出目标 `path`、`status`、`source`、`message`、`blocked`，可附有从工作区到实机方向的 `diff` 摘要。普通文本按共同前后缀截取，每侧至多显示 24 行。二进制、大文件和受保护内容不输出正文。终端略去 `unchanged` 项。
+
+| 文件状态 | 含义 |
+| --- | --- |
+| `unchanged` / `converged` | 内容相同，后者表示双方都改变后达成一致 |
+| `workspace` / `target` | 只有工作区或实机改动 |
+| `conflict` / `unknown` | 两边改动不同，或无法安全判定 |
+| `added` / `deleted` | 递归目录新增文件，或实机缺失受管文件 |
+
+完整比较即使发现冲突也返回 0。显式路径没有匹配项返回 4。`pull` 和预演遇到阻塞项时整批停止并返回 4，只有实际写回成功时才能把报告中的更新视为已完成。参数错误返回 2。权限不足时可加 `--sudo` 重试。
 
 ### 直接执行 apply
 

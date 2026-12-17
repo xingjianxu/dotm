@@ -38,6 +38,8 @@ module Dotm
       @declarations = []
       @file_bytes = {}
       @read_files = {}
+      @ruby_files = {}
+      @resource_reads = {}
       @missing_paths = {missing_entry_path => true}
       @next_order = @initial_calls.length
     end
@@ -46,7 +48,7 @@ module Dotm
       port_entries = nil
       reusable = track_external_inputs do
         if present?("ports.rb")
-          source = read("ports.rb").dup.force_encoding(Encoding::UTF_8)
+          source = read_code("ports.rb").dup.force_encoding(Encoding::UTF_8)
           PortsCatalog.new(self).instance_eval(source, "ports.rb", 1)
         end
         ports.close_catalog!
@@ -74,7 +76,8 @@ module Dotm
         } : [],
         workspace_includes: @workspace_includes.keys,
         install_connections: @install_connections,
-        inputs: {read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort,
+        inputs: {ruby_files: @ruby_files.keys.sort, resource_reads: @resource_reads.keys.sort,
+          read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort,
           builtin_definitions: @builtin_definitions, reusable: reusable}
       }
     end
@@ -211,6 +214,16 @@ module Dotm
       raise EvaluationError, "cannot check #{path}: #{error.message}"
     end
 
+    def read_resource(path, builtin_resources: nil)
+      @resource_reads[path] = true unless builtin_resources
+      read(path, builtin_resources: builtin_resources)
+    end
+
+    def read_code(path, builtin_resources: nil)
+      @ruby_files[path] = true unless builtin_resources
+      read(path, builtin_resources: builtin_resources)
+    end
+
     def read(path, builtin_resources: nil)
       builtin = !builtin_resources.nil?
       @file_bytes.fetch([builtin, path]) do
@@ -338,7 +351,7 @@ module Dotm
         return if seen[path]
 
         seen[path] = true
-        source = read(path).dup.force_encoding(Encoding::UTF_8)
+        source = read_code(path).dup.force_encoding(Encoding::UTF_8)
         ast = parse_ruby(source, path)
       rescue EvaluationError, SyntaxError
         return
@@ -418,7 +431,7 @@ module Dotm
     end
 
     def analyze_unit(entry, kind)
-      source = read(entry.path, builtin_resources: (entry.resources if entry.builtin)).dup.force_encoding(Encoding::UTF_8)
+      source = read_code(entry.path, builtin_resources: (entry.resources if entry.builtin)).dup.force_encoding(Encoding::UTF_8)
       ast = parse_ruby(source, entry.path)
       unless ast
         RubyVM::InstructionSequence.compile(source, entry.path)

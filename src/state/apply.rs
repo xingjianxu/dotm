@@ -390,10 +390,9 @@ impl<'a> ApplyStore<'a> {
                     "SELECT EXISTS (SELECT 1 FROM sensitive_paths WHERE path = ?1)",
                     [path], |row| row.get(0),
                 )?,
-                _ => {
-                    tx.execute("DELETE FROM sensitive_paths WHERE path = ?1", [path])?;
-                    false
-                }
+                // A previously protected path may have been affected before a
+                // later step fails. Retire its marker only on complete success.
+                _ => false,
             };
             let attributes = json!({
                 "content_sha256": content_sha256,
@@ -567,8 +566,22 @@ impl<'a> ApplyStore<'a> {
         read().map_err(|error| self.paths.read_sqlite_error(error))
     }
 
-    pub(crate) fn record_success(&mut self, run: i64) -> Result<(), ReadBindingError> {
+    pub(crate) fn record_success(
+        &mut self,
+        run: i64,
+        sync_records: &[(PathBuf, Option<super::sync::Record>)],
+        resources: &[ResourcePlan],
+    ) -> Result<(), ReadBindingError> {
         self.transaction(|tx| {
+            super::sync::record_success(tx, run, sync_records)?;
+            let mut clear_sensitive = tx.prepare("DELETE FROM sensitive_paths WHERE path = ?1")?;
+            for resource in resources {
+                if matches!(resource.desired.kind, DesiredKind::File { content: Some(_) }
+                    | DesiredKind::Directory | DesiredKind::Symlink { .. })
+                {
+                    clear_sensitive.execute([resource.desired.path.to_str().expect("resolved UTF-8 path")])?;
+                }
+            }
             tx.execute("UPDATE apply_runs SET status = 'succeeded', finished_at = CURRENT_TIMESTAMP WHERE id = ?1", [run])?;
             tx.execute(
                 "INSERT INTO last_success (singleton, run_id, workspace_id, bundle_sha256, finished_at)
@@ -614,6 +627,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
     schema.execute_batch(super::withdrawal::SCHEMA)?;
     schema.execute_batch(super::actions::SCHEMA)?;
     schema.execute_batch(super::installation::SCHEMA)?;
+    schema.execute_batch(super::sync::SCHEMA)?;
     schema.commit()?;
     Ok(connection)
 }

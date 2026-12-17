@@ -174,6 +174,12 @@ pub struct ModuleCall {
 pub struct Inputs {
     // Paths are relative to the workspace. Values are SHA-256 of the bytes read.
     pub read_files: BTreeMap<String, String>,
+    /// Ruby and ERB inputs must never be replaced with raw target bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ruby_files: Vec<String>,
+    /// Files also consumed as data by a generated declaration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_reads: Vec<String>,
     pub missing_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ruby_api_sha256: Option<String>,

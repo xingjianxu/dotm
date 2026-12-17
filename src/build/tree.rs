@@ -57,6 +57,8 @@ fn valid_path(path: &str) -> bool {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct TreeInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    declaration: Option<usize>,
     source: String,
     location: SourceLocation,
     inspect: bool,
@@ -72,6 +74,48 @@ pub(super) struct TreeInput {
 }
 
 impl Inputs {
+    pub fn workspace_tree(
+        &self,
+        declaration: usize,
+    ) -> Option<(&str, &SourceLocation, &str, &[String])> {
+        self.trees
+            .iter()
+            .find(|tree| !tree.builtin && tree.declaration == Some(declaration))
+            .map(|tree| {
+                (
+                    tree.source.as_str(),
+                    &tree.location,
+                    tree.target.as_str(),
+                    tree.exclude.as_slice(),
+                )
+            })
+    }
+
+    pub fn workspace_trees(
+        &self,
+    ) -> impl Iterator<Item = (&str, &SourceLocation, &str, &[String])> {
+        self.trees.iter().filter(|tree| !tree.builtin).map(|tree| {
+            (
+                tree.source.as_str(),
+                &tree.location,
+                tree.target.as_str(),
+                tree.exclude.as_slice(),
+            )
+        })
+    }
+
+    pub(crate) fn sync_trees(&self) -> impl Iterator<Item = crate::sync::Tree> {
+        self.trees
+            .iter()
+            .filter(|tree| !tree.builtin)
+            .filter_map(|tree| {
+                Some(crate::sync::Tree {
+                    declaration: tree.declaration?,
+                    exclude: tree.exclude.clone(),
+                })
+            })
+    }
+
     /// Companion roots owned by active recursive declarations.
     pub fn directory_sources(&self) -> impl Iterator<Item = (&str, &SourceLocation)> {
         self.trees
@@ -169,6 +213,8 @@ pub(super) fn expand(
                 decl.source.path, decl.source.line
             ))
         })?;
+        // The pre-order walk emits the root directory first.
+        let declaration = evaluation.declarations.len();
         let digest = scan(resources, source, inspect, &matcher, |relative, item| {
             let target = if relative.is_empty() {
                 path.to_owned()
@@ -259,6 +305,7 @@ pub(super) fn expand(
         };
         let modes = (declared_mode("mode"), declared_mode("file_mode"));
         evaluation.inputs.trees.push(TreeInput {
+            declaration: Some(declaration),
             source: source.to_owned(),
             location: decl.source,
             inspect,

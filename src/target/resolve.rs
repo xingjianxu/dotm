@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use nix::unistd::{Group, User};
@@ -182,6 +182,15 @@ pub(super) enum ResolvedResource {
     TypeOnly(TypePossibilities),
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct Origin {
+    pub(super) declaration: usize,
+    pub(super) content: Option<usize>,
+    pub(super) ambiguous_content: bool,
+    pub(super) tree: Option<usize>,
+    pub(super) user: Option<TargetUser>,
+}
+
 pub(super) struct TypePossibilities {
     pub(super) kind: Option<ResourceKind>,
     pub(super) directory_possible: bool,
@@ -198,8 +207,23 @@ pub(super) fn resources(
     key: &TargetKey,
     report: &mut Plan,
 ) -> BTreeMap<PathBuf, Option<ResolvedResource>> {
+    resources_filtered(bundle, key, report, |_, _| true)
+}
+
+pub(super) fn resources_filtered(
+    bundle: &VerifiedBundle,
+    key: &TargetKey,
+    report: &mut Plan,
+    include: impl Fn(&Path, Option<&TargetUser>) -> bool,
+) -> BTreeMap<PathBuf, Option<ResolvedResource>> {
     let mut by_path = BTreeMap::<_, Vec<_>>::new();
     let mut by_pending_user = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
+    let tree_roots = bundle
+        .manifest
+        .directory_trees
+        .iter()
+        .map(|tree| tree.declaration)
+        .collect::<BTreeSet<_>>();
     for (order, declaration) in bundle.manifest.declarations.iter().enumerate() {
         if matches!(
             declaration.kind.as_str(),
@@ -301,6 +325,13 @@ pub(super) fn resources(
     let mut uncertain_parents = BTreeMap::<PathBuf, String>::new();
     let mut resolved = BTreeMap::new();
     for (path, candidates) in by_path {
+        if !candidates
+            .iter()
+            .any(|candidate| include(&path, candidate.user.as_ref()))
+        {
+            resolved.insert(path, None);
+            continue;
+        }
         let aliases = aliases.get(&path);
         let ancestor = path
             .ancestors()
@@ -344,6 +375,21 @@ pub(super) fn resources(
             }
         } else {
             let resource = merge(bundle, key, &path, &candidates, true, report);
+            if resource
+                .as_ref()
+                .is_some_and(|resource| matches!(resource.kind, DesiredKind::Directory))
+            {
+                let mut roots = candidates
+                    .iter()
+                    .map(|candidate| candidate.order)
+                    .filter(|order| tree_roots.contains(order));
+                if let Some(root) = roots.next()
+                    && roots.next().is_none()
+                    && let Some(origin) = report.sync_declarations.get_mut(&path)
+                {
+                    origin.tree = Some(root);
+                }
+            }
             resolved.insert(path, resource.map(ResolvedResource::Complete));
         }
     }
@@ -525,6 +571,13 @@ fn merge(
     let winner = selected.index;
     let mut sources = BTreeMap::from([("type", selected.sources)]);
     let selected = selected.value;
+    let mut origin = Origin {
+        declaration: all[winner].order,
+        content: None,
+        ambiguous_content: false,
+        tree: None,
+        user: all[winner].user.clone(),
+    };
 
     let errors_before = report.errors.len();
     let incomplete_before = report.incomplete_reasons.len();
@@ -573,7 +626,26 @@ fn merge(
                     })
                 })
                 .collect::<Vec<_>>();
-            match select(&contents, path, "content", &mut sources, report).copied() {
+            let content = choose(&contents, path, "content")
+                .map_err(|issue| report.errors.push(issue))
+                .ok()
+                .flatten()
+                .map(|choice| {
+                    let declaration = contents[choice.index].declaration;
+                    origin.content = all
+                        .iter()
+                        .find(|candidate| std::ptr::eq(candidate.declaration, declaration))
+                        .map(|candidate| candidate.order);
+                    origin.ambiguous_content = choice.sources.len() > 1;
+                    sources.insert("content", choice.sources);
+                    choice.value
+                });
+            if locate_user {
+                report
+                    .sync_declarations
+                    .insert(path.to_owned(), origin.clone());
+            }
+            match content.copied() {
                 Some(BlobData::Plain { blob }) => {
                     let Some(bytes) = bundle.blobs.get(blob) else {
                         let mut issue = Issue::at(path, "content", "missing verified content");
@@ -711,6 +783,10 @@ fn merge(
         }
     };
     let uid = uid.or_else(|| user.as_ref().map(|user| user.uid));
+    if locate_user {
+        origin.user.clone_from(&user);
+        report.sync_declarations.insert(path.to_owned(), origin);
+    }
     Some(DesiredResource {
         path: path.to_owned(),
         kind,
@@ -1162,6 +1238,8 @@ mod tests {
             }],
             backup_path: None,
             backup_recipient: None,
+            overwrites_local_changes: false,
+            preflight_object: None,
         });
         super::super::systemd::plan(BTreeMap::new(), None, &[], &mut report);
         assert!(report.actions.iter().any(|action| {

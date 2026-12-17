@@ -32,4 +32,5 @@ src/install_cli/recovery.sh
 src/install_cli/resources.py
 src/install_cli/resources.sh
 src/install_cli/runtime.sh
+src/sync_cli/adapter/git.rb
 src/transport/hosts.rb

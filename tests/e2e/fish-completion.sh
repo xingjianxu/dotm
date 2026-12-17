@@ -84,7 +84,7 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build config decrypt disk env import installer key plan ports secret
+expect_candidates 'dotm ' apply build config decrypt diff disk env import installer key plan ports pull secret
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm build --' --color --help --host --json
 expect_candidates 'dotm disk ' generate prepare-packages
@@ -114,6 +114,20 @@ expect_candidates 'dotm installer build --host lab --' --no-identities --offline
 expect_candidates 'dotm installer build --host lab --output lab:con' lab:config
 expect_candidates 'dotm installer build --host lab --offline --no-identities --output lab:config --'
 expect_candidates 'dotm plan --' --bundle --color --help --host --json --sudo --verbose
+expect_candidates 'dotm diff --' --help --host --json --sudo
+expect_candidates 'dotm pull --' --allow-shared --delete --dry-run --help --host --json --secret --sudo
+for command in diff pull; do
+    expect_candidates "dotm $command --host " lab lab-link lab-nested
+    expect_candidates "dotm $command --host -d"
+    expect_candidates "dotm $command --host=la"
+    reject_candidate "dotm $command --host lab --" --host
+    reject_candidate "dotm $command --json --" --json
+    reject_candidate "dotm $command import-s" import-source
+    reject_candidate "dotm $command -- import-s" import-source
+    require_candidate "dotm $command $workspace/import-s" "$workspace/import-source"
+    reject_candidate "dotm $command --host lab $workspace/import-s" "$workspace/import-source"
+done
+expect_candidates 'dotm pull --dry-run --delete --allow-shared --secret --' --host --json --sudo
 expect_candidates 'dotm ports ' get
 reject_candidate 'dotm ports --host lab ' get
 expect_candidates 'dotm ports --' --color --help --host --json

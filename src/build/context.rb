@@ -590,7 +590,7 @@ module Dotm
 
     def resource_text(name)
       path = @evaluation.resource_path(source_directory, name)
-      bytes = @evaluation.read(path, builtin_resources: (@entry.resources if @entry.builtin))
+      bytes = @evaluation.read_resource(path, builtin_resources: (@entry.resources if @entry.builtin))
       text = bytes.dup.force_encoding(Encoding::UTF_8)
       raise EvaluationError, "resource_text requires valid UTF-8: #{path}" unless text.valid_encoding?
 
@@ -599,7 +599,7 @@ module Dotm
 
     def template(name, **locals)
       path = @evaluation.resource_path(source_directory, name)
-      erb = TemplateERB.new(@evaluation.read(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8))
+      erb = TemplateERB.new(@evaluation.read_code(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8))
       erb.filename = path
       context = TemplateContext.new(self, locals)
       template_binding = ::Kernel.instance_method(:instance_variable_get).bind_call(context, :@template_binding)
@@ -976,7 +976,7 @@ module Dotm
     end
 
     def evaluate_file(path)
-      code = @evaluation.read(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8)
+      code = @evaluation.read_code(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8)
       instance_eval(code, path, 1)
     end
 

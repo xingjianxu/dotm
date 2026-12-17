@@ -197,6 +197,8 @@ struct ResourceReport<'a> {
     change: Change,
     diff: &'a [Difference],
     sources: &'a BTreeMap<&'static str, Vec<Source>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    overwrites_local_changes: bool,
     backup_path: Option<&'a Path>,
     #[serde(skip_serializing_if = "Option::is_none")]
     encrypted_backup: Option<bool>,
@@ -214,6 +216,7 @@ impl<'a> From<&'a ResourcePlan> for ResourceReport<'a> {
             change: resource.change,
             diff: &resource.diff,
             sources: &resource.desired.sources,
+            overwrites_local_changes: resource.overwrites_local_changes,
             backup_path: resource.backup_path.as_deref(),
             encrypted_backup: resource.encrypted_backup().then_some(true),
             actual_backup_path: None,
@@ -895,6 +898,16 @@ fn finish_apply(
 ) {
     outcome.will_bind = prepared.will_bind;
     let ready = prepared.exit_code() == 0;
+    if ready {
+        for resource in &prepared.plan().resources {
+            if resource.overwrites_local_changes {
+                eprintln!(
+                    "dotm: warning: overwriting local changes to {}",
+                    clean(&resource.desired.path.to_string_lossy())
+                );
+            }
+        }
+    }
     let result = match decisions {
         Some(decisions) => prepared.execute_with_decisions(decisions),
         None => prepared.execute(),

@@ -369,6 +369,7 @@ impl IndexEntry {
         if manifest.workspace_id != self.workspace_id
             || manifest.workspace_fingerprint != self.workspace_fingerprint
             || manifest.host != self.host
+            || manifest.directory_trees.len() != self.inputs.workspace_directory_sources().count()
             || manifest.workspace_fingerprint != fingerprint(&self.inputs, manifest)?
         {
             return Err(invalid("manifest does not match cache index"));
@@ -396,6 +397,18 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     temp.as_file().sync_all()?;
     temp.persist(path)?;
     Ok(())
+}
+
+/// Diff and pull previews must not publish a previous writer's journal.
+pub fn lock_workspace_preview(workspace: &Path) -> io::Result<File> {
+    let file = File::open(workspace)?;
+    file.lock_shared()?;
+    if crate::secrets::workspace::recovery_pending(workspace)? {
+        return Err(io::Error::other(
+            "pending workspace secret transaction. Run dotm build to recover before previewing",
+        ));
+    }
+    Ok(file)
 }
 
 /// Hold a shared workspace lock throughout evaluation so import can publish files atomically.

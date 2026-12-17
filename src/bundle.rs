@@ -17,7 +17,7 @@ use crate::secrets::workspace::{self as secrets, SecretItem};
 mod cache;
 pub use cache::{
     BuildOutput, BuiltBundle, BundleInfo, BundleSelector, Cache, LocatedBundle,
-    lock_workspace_reader,
+    lock_workspace_preview, lock_workspace_reader,
 };
 
 pub const MAX_BUNDLE_BYTES: usize = 256 * 1024 * 1024;
@@ -66,6 +66,8 @@ pub struct Manifest {
     pub default_user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age_recipient: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directory_trees: Vec<crate::sync::Tree>,
     pub declarations: Vec<Declaration<BlobContent>>,
 }
 
@@ -424,12 +426,21 @@ struct EncodedBundle {
     logs: Vec<u8>,
 }
 
-pub struct InstallationBundle {
+pub type InstallationBundle = EvaluatedBundle;
+
+pub struct EvaluatedBundle {
     pub bytes: Vec<u8>,
     pub verified: VerifiedBundle,
     pub inputs: Inputs,
     pub connections: BTreeMap<String, serde_json::Value>,
     pub logs: Vec<u8>,
+}
+
+/// Keep the exact source inputs for reverse mapping. The caller holds the
+/// workspace lock across evaluation, target inspection and publication.
+pub fn encode_sync(workspace: &Path, host: &str) -> Result<EvaluatedBundle, BundleError> {
+    let evaluation = crate::build::evaluate(workspace, host).map_err(BundleError::Build)?;
+    encode_with_inputs(workspace, evaluation)
 }
 
 /// Produce the usual host bundle and retain the inputs used to generate it.
@@ -438,8 +449,15 @@ pub fn encode_installation(
     workspace: &Path,
     host: &str,
 ) -> Result<InstallationBundle, BundleError> {
-    let mut evaluation =
+    let evaluation =
         crate::build::evaluate_installation(workspace, host).map_err(BundleError::Build)?;
+    encode_with_inputs(workspace, evaluation)
+}
+
+fn encode_with_inputs(
+    workspace: &Path,
+    mut evaluation: Evaluation,
+) -> Result<EvaluatedBundle, BundleError> {
     let connections = evaluation.install_connections.take().unwrap_or_default();
     let workspace_id = sha256(workspace.as_os_str().as_encoded_bytes());
     let EncodedBundle {
@@ -449,7 +467,7 @@ pub fn encode_installation(
         ..
     } = encode(evaluation, workspace, &workspace_id)?;
     let verified = read_verified(&bytes, &sha256(&bytes))?;
-    Ok(InstallationBundle {
+    Ok(EvaluatedBundle {
         bytes,
         verified,
         inputs,
@@ -568,6 +586,7 @@ fn encode(
         required_capabilities,
         default_user,
         age_recipient: authorized.recipient,
+        directory_trees: evaluation.inputs.sync_trees().collect(),
         declarations,
     };
     manifest.workspace_fingerprint = fingerprint(&evaluation.inputs, &manifest)?;
@@ -887,6 +906,18 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     if !is_sha256(&manifest.workspace_id) || !is_sha256(&manifest.workspace_fingerprint) {
         return Err(invalid("invalid workspace identity or fingerprint"));
     }
+    let mut roots = BTreeSet::new();
+    for tree in &manifest.directory_trees {
+        if !roots.insert(tree.declaration)
+            || !manifest
+                .declarations
+                .get(tree.declaration)
+                .is_some_and(|decl| decl.kind == "directory" && !decl.source.builtin)
+            || crate::build::Excludes::new(&tree.exclude).is_err()
+        {
+            return Err(invalid("invalid recursive directory root in manifest.json"));
+        }
+    }
     Declarations::read(&manifest.declarations).map_err(invalid)?;
     validate_sysusers(&manifest.declarations)?;
     let required = required_capabilities(&manifest.declarations, manifest.age_recipient.is_some());
@@ -937,6 +968,7 @@ mod tests {
             workspace_id: "0".repeat(64),
             workspace_fingerprint: "0".repeat(64),
             age_recipient: None,
+            directory_trees: Vec::new(),
             required_capabilities: Vec::new(),
             default_user: None,
             declarations: Vec::new(),

@@ -28,6 +28,7 @@ pub(crate) mod packages;
 pub(crate) mod pam;
 mod resolve;
 pub(crate) mod sensitive;
+pub mod sync;
 pub mod systemd;
 pub(crate) mod sysusers;
 pub mod withdrawal;
@@ -221,8 +222,20 @@ pub struct ResourcePlan {
     pub managed: Option<ResourceKind>,
     pub change: Change,
     pub diff: Vec<Difference>,
+    pub overwrites_local_changes: bool,
+    pub(crate) preflight_object: Option<PreflightObject>,
     pub backup_path: Option<PathBuf>,
     pub(crate) backup_recipient: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) enum PreflightObject {
+    Missing,
+    File(sync::ContentDigest),
+    Other {
+        kind: ResourceKind,
+        fingerprint: String,
+    },
 }
 
 impl ResourcePlan {
@@ -250,6 +263,7 @@ pub struct Plan {
     pub(crate) inert_environment_files: BTreeSet<PathBuf>,
     pub(crate) pam_retired: BTreeSet<PathBuf>,
     pub(crate) pam_edits: BTreeMap<PathBuf, pam::Edit>,
+    sync_declarations: BTreeMap<PathBuf, resolve::Origin>,
     pub pam_login: Option<&'static str>,
     pub deferred_resources: Vec<DeferredResource>,
     pub resources: Vec<ResourcePlan>,
@@ -320,8 +334,6 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
         &sensitive::TargetKey::default(),
         managed,
         None,
-        &[],
-        None,
         false,
     )
 }
@@ -336,8 +348,6 @@ pub(crate) fn plan_with_identity(
         bundle,
         &sensitive::TargetKey::from_path(path),
         managed,
-        None,
-        &[],
         None,
         false,
     )
@@ -357,17 +367,7 @@ pub(crate) fn plan_with_snapshot_and_key(
     key: &sensitive::TargetKey,
     installing: bool,
 ) -> Plan {
-    let mut plan = plan_resources(
-        bundle,
-        key,
-        managed.map(|snapshot| &snapshot.resources),
-        managed.map(|snapshot| &snapshot.withdrawals),
-        managed
-            .filter(|_| !installing)
-            .map_or(&[], |snapshot| snapshot.pending_actions.as_slice()),
-        managed.map(|snapshot| &snapshot.login_shells),
-        installing,
-    );
+    let mut plan = plan_resources(bundle, key, None, managed, installing);
     plan.installed_package_groups = managed
         .and_then(|snapshot| snapshot.installed_packages.as_ref())
         .filter(|installed| installed.bundle_sha256 == bundle.sha256())
@@ -378,12 +378,18 @@ pub(crate) fn plan_with_snapshot_and_key(
 fn plan_resources(
     bundle: &VerifiedBundle,
     key: &sensitive::TargetKey,
-    managed: Option<&ManagedResources>,
-    withdrawals: Option<&crate::state::WithdrawalRecords>,
-    pending_actions: &[actions::PendingAction],
-    login_shell_state: Option<&crate::state::login_shells::LoginShellState>,
+    resources: Option<&ManagedResources>,
+    snapshot: Option<&ManagedSnapshot>,
     installing: bool,
 ) -> Plan {
+    let managed = snapshot.map(|snapshot| &snapshot.resources).or(resources);
+    let withdrawals = snapshot.map(|snapshot| &snapshot.withdrawals);
+    let baselines = snapshot.map(|snapshot| &snapshot.sync_baselines);
+    let pending_actions = snapshot
+        .filter(|_| !installing)
+        .map(|snapshot| snapshot.pending_actions.as_slice())
+        .unwrap_or_default();
+    let login_shell_state = snapshot.map(|snapshot| &snapshot.login_shells);
     let mut report = Plan {
         installing,
         ..Plan::default()
@@ -478,6 +484,9 @@ fn plan_resources(
                 .map(String::as_str),
             recipient: bundle.manifest.age_recipient.as_deref(),
             key,
+            baseline: baselines.and_then(|state| state.get(&bundle.manifest.workspace_id, &path)),
+            protected: baselines.is_some_and(|state| state.is_protected(&path)),
+            fingerprint: withdrawals.and_then(|state| state.fingerprints.get(&path)),
         };
         match compare_resource(
             &path,
@@ -582,6 +591,9 @@ struct SensitiveBackup<'a> {
     prior: Option<&'a str>,
     recipient: Option<&'a str>,
     key: &'a sensitive::TargetKey,
+    baseline: Option<&'a crate::state::sync::Record>,
+    protected: bool,
+    fingerprint: Option<&'a String>,
 }
 
 fn compare_resource(
@@ -696,6 +708,10 @@ fn compare(
     }
     let known_management = managed.is_some();
     let managed = managed.and_then(|resources| resources.get(path)).copied();
+    let guard_file =
+        managed.is_some() && [managed, existing, Some(wanted)].contains(&Some(ResourceKind::File));
+    let guard_contents =
+        guard_file && !matches!(resource.kind, DesiredKind::File { content: None });
     let unmanaged_file = existing == Some(ResourceKind::File)
         && known_management
         && managed != Some(ResourceKind::File);
@@ -705,13 +721,25 @@ fn compare(
         open_regular(current_path())?;
     }
     let sensitive = resource.kind.is_sensitive() || backup.prior.is_some();
+    let mut modifies_content = existing != Some(wanted);
+    let mut live_digest = None;
     // A hidden backup can contain credentials from an unmanaged file.
     match &resource.kind {
-        kind if (sensitive || resource.hidden_backup) && kind.file_contents().is_some() => {
+        kind if (sensitive || backup.protected || resource.hidden_backup)
+            && kind.file_contents().is_some() =>
+        {
             let after = kind.file_contents().expect("file contents known");
             let same = existing == Some(ResourceKind::File)
                 && sensitive::matches_bytes(open_regular(current_path())?, after)?;
+            if guard_contents && existing == Some(ResourceKind::File) {
+                live_digest = Some(if same {
+                    sync::digest(after)
+                } else {
+                    sync::digest_reader(open_regular(current_path())?)?
+                });
+            }
             if !same {
+                modifies_content = true;
                 diff.push(Difference {
                     attribute: "content",
                     before: if existing == Some(ResourceKind::File) {
@@ -736,7 +764,11 @@ fn compare(
             } else {
                 None
             };
+            if guard_contents {
+                live_digest = before.as_deref().map(sync::digest);
+            }
             if before.as_ref() != Some(after) {
+                modifies_content = true;
                 diff.push(Difference {
                     attribute: "content",
                     before: before
@@ -851,12 +883,32 @@ fn compare(
             )
         })
         .transpose()?;
+    if guard_contents && existing == Some(ResourceKind::File) && live_digest.is_none() {
+        live_digest = Some(sync::digest_reader(open_regular(current_path())?)?);
+    }
+    let overwrites_local_changes = if modifies_content {
+        sync::overwrites_local_changes(managed, &observed, live_digest.as_deref(), backup)?
+    } else {
+        false
+    };
+    let preflight_object = guard_file.then(|| match (existing, live_digest) {
+        (Some(ResourceKind::File), Some(digest)) => {
+            PreflightObject::File(sync::ContentDigest(digest))
+        }
+        (Some(kind), _) => PreflightObject::Other {
+            kind,
+            fingerprint: withdrawal::metadata_fingerprint(observed.metadata.as_ref().unwrap()),
+        },
+        (None, _) => PreflightObject::Missing,
+    });
     Ok(Ok(ResourcePlan {
         desired: resource,
         existing,
         managed,
         change,
         diff,
+        overwrites_local_changes,
+        preflight_object,
         backup_path,
         backup_recipient,
     }))

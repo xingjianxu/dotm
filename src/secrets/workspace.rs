@@ -15,7 +15,10 @@ use crate::secrets::path_error;
 pub(super) mod transaction;
 pub(crate) use transaction::{recover, recovery_pending};
 mod write;
-pub use write::{SecretWrite, encrypt_into, list, lock, remove, write_secret, write_secret_then};
+pub use write::{
+    CiphertextUpdate, SecretWrite, commit_ciphertext_updates, encrypt_into, list, lock,
+    prepare_ciphertext_updates, remove, write_secret, write_secret_then,
+};
 pub(super) use write::{cancellable_lock, rotate_items};
 
 pub const PUBLIC_KEY: &str = "keys/dotm.pub";

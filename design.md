@@ -49,6 +49,7 @@
 | 5. 声明合并与目标端判定 | [资源定位、优先级与实机差异](docs/spec/declarations.md#merge) |
 | 6. 配置包与远程执行 | [包格式](docs/spec/bundle.md#bundle)、[两段式 stdin](docs/spec/bundle.md#framing)、[多机并发](docs/spec/bundle.md#batch) |
 | 7. age 敏感配置与密钥 | [公钥与密文](docs/spec/secrets.md#secrets)、[工作区密钥管理](docs/spec/secrets.md#keys)、[独立文件解密](docs/spec/secrets.md#decrypt) |
+| 实机文件改动 | [三方比较](docs/spec/target.md#sync)、[反向同步](docs/spec/import.md#pull) |
 | 8. 导入现有配置 | [来源、回写与冲突处理](docs/spec/import.md#import) |
 | 9. 预览、应用与受管文件撤回 | [目标端应用](docs/spec/target.md#apply)、[按需提权](docs/spec/target.md#sudo)、[首次覆盖备份](docs/spec/target.md#backups)、[删除候选](docs/spec/target.md#withdrawal) |
 | 10. systemd 与文件变更动作 | [服务与定时器](docs/spec/system-resources.md#systemd)、[变更动作与重试](docs/spec/system-resources.md#actions) |

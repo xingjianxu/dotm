@@ -21,7 +21,8 @@ use crate::secrets::workspace::{encrypt_into, encryptor};
 use crate::state::{ApplyStore, DeletionIntent};
 use crate::target::withdrawal::{self, Candidate, Observed};
 use crate::target::{
-    DesiredKind, DesiredResource, Issue, ResourceKind, ResourcePlan, TargetUser, backup_candidates,
+    DesiredKind, DesiredResource, Issue, PreflightObject, ResourceKind, ResourcePlan, TargetUser,
+    backup_candidates,
 };
 
 use super::actions;
@@ -161,6 +162,9 @@ pub(super) fn execute(
     validate_link(&desired.kind)?;
     let directory = open_parent(parent, desired)?;
     let current = stat_at(&directory, name)?;
+    if let Some(preflight) = &resource.preflight_object {
+        check_preflight_object(&directory, name, current.as_ref(), preflight)?;
+    }
     if let Some(expected) = expected_environment {
         let stat = current
             .as_ref()
@@ -739,6 +743,40 @@ fn open_regular(directory: &File, name: &OsStr, stat: &FileStat) -> io::Result<F
     }
     // Opening the pinned regular inode cannot accidentally open a newly substituted device.
     File::open(fd_path(&inode))
+}
+
+fn check_preflight_object(
+    directory: &File,
+    name: &OsStr,
+    current: Option<&FileStat>,
+    preflight: &PreflightObject,
+) -> io::Result<()> {
+    let matches = match (current, preflight) {
+        (None, PreflightObject::Missing) => true,
+        (Some(stat), PreflightObject::File(expected))
+            if current_kind(stat) == ResourceKind::File =>
+        {
+            let file = open_regular(directory, name, stat)?;
+            let digest = crate::target::sync::digest_reader(file)?;
+            stat_at(directory, name)?.is_some_and(|actual| same_state(&actual, stat))
+                && *digest == *expected.0
+        }
+        (Some(stat), PreflightObject::Other { kind, fingerprint })
+            if current_kind(stat) == *kind =>
+        {
+            let file = open_child(directory, name, OBJECT_FLAGS)?;
+            ensure_current(&file, stat)?;
+            withdrawal::metadata_fingerprint(&file.metadata()?) == *fingerprint
+        }
+        _ => false,
+    };
+    if matches {
+        Ok(())
+    } else {
+        Err(conflict(
+            "managed file changed after preflight; rerun dotm plan before applying",
+        ))
+    }
 }
 
 fn needs_replacement(
@@ -1373,6 +1411,8 @@ mod tests {
             diff: Vec::new(),
             backup_path: None,
             backup_recipient: None,
+            overwrites_local_changes: false,
+            preflight_object: None,
         }
     }
 

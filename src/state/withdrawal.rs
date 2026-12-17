@@ -61,9 +61,11 @@ pub(crate) struct DeletionIntent {
 #[derive(Default)]
 pub struct ManagedSnapshot {
     pub(crate) resources: ManagedResources,
+    pub(crate) sync_baselines: super::sync::Baselines,
     pub(crate) pending_actions: Vec<crate::target::actions::PendingAction>,
     pub(crate) withdrawals: WithdrawalRecords,
-    pub(crate) has_deletion_intents: bool,
+    pub(crate) deletion_intents: BTreeSet<PathBuf>,
+    pub(crate) has_unfinished_apply: bool,
     pub(crate) login_shells: LoginShellState,
     pub(crate) installed_packages: Option<InstalledPackages>,
 }
@@ -110,21 +112,34 @@ impl StatePaths {
         let read = || -> Result<_> {
             let transaction = connection.unchecked_transaction()?;
             let resources = Self::managed_resources(&transaction)?;
+            let sync_baselines = super::sync::Baselines::read(&transaction)?;
             let withdrawals = WithdrawalRecords::read(&transaction)?;
-            let has_deletion_intents = table_exists(&transaction, "deletion_intents")?
+            let deletion_intents = if table_exists(&transaction, "deletion_intents")? {
+                let mut statement = transaction.prepare("SELECT path FROM deletion_intents")?;
+                statement
+                    .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?
+                    .collect::<Result<_>>()?
+            } else {
+                BTreeSet::new()
+            };
+            let pending_actions = super::actions::read(&transaction)?;
+            let installed_packages = InstalledPackages::read(&transaction)?;
+            let has_unfinished_apply = table_exists(&transaction, "apply_runs")?
+                && table_exists(&transaction, "last_success")?
                 && transaction.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM deletion_intents)",
+                    "SELECT EXISTS (SELECT 1 FROM apply_runs WHERE status != 'succeeded'
+                     AND id > COALESCE((SELECT run_id FROM last_success WHERE singleton = 1), 0))",
                     [],
                     |row| row.get(0),
                 )?;
-            let pending_actions = super::actions::read(&transaction)?;
-            let installed_packages = InstalledPackages::read(&transaction)?;
             transaction.commit()?;
             Ok(ManagedSnapshot {
                 resources,
+                sync_baselines,
                 pending_actions,
                 withdrawals,
-                has_deletion_intents,
+                deletion_intents,
+                has_unfinished_apply,
                 login_shells,
                 installed_packages,
             })

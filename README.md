@@ -73,6 +73,8 @@ cat "$HOME/dotm-demo.conf"
 
 ## 导入现有配置
 
+已经部署过的文件如果在实机上改过，先用 `dotm diff` 核对，再用 `dotm pull --dry-run '~/.config/nvim'` 预演。确认后去掉 `--dry-run` 写回工作区。远程主机加 `--host lab`。请在 `apply` 覆盖文件之前[回收要保留的修改](https://xingjianxu.github.io/dotm/import.html#pull)。
+
 在配置工作区用 `dotm import <本机路径> <目标.rb>` 导入本机文件、目录或符号链接。路径里的冒号是普通字符，`lab:config` 指当前目录下的同名文件。第二个参数指定写入声明的 Ruby 文件。把示例中的 `hosts/lab.rb` 换成你的主机入口。
 
 ```bash

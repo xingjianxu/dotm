@@ -34,7 +34,16 @@ fn root_help_and_version_keep_their_streams() {
     for flag in ["-h", "--help"] {
         let output = run(root, &[flag]);
         let help = successful_stdout(&output);
-        for public in ["build", "ports", "plan", "apply", "installer", "env"] {
+        for public in [
+            "build",
+            "ports",
+            "plan",
+            "apply",
+            "diff",
+            "pull",
+            "installer",
+            "env",
+        ] {
             assert!(
                 help.split_ascii_whitespace().any(|word| word == public),
                 "{public}: {help}"
@@ -49,6 +58,7 @@ fn root_help_and_version_keep_their_streams() {
         for hidden in [
             "__complete",
             "__import-read",
+            "__sync-read",
             "__initialize-state",
             "__install-apply",
             "__action-env-exec",
@@ -90,6 +100,32 @@ fn subcommand_help_lists_only_its_public_arguments() {
     let set = run(workspace.path(), &["config", "set", "--help"]);
     let help = successful_stdout(&set);
     assert!(help.contains("Usage: dotm config set"), "{help}");
+}
+
+#[test]
+fn reverse_sync_help_lists_target_selection_and_pull_permissions() {
+    let workspace = tempfile::tempdir().unwrap();
+    for command in ["diff", "pull"] {
+        let help = run(workspace.path(), &[command, "--help"]);
+        let help = successful_stdout(&help);
+        assert!(help.contains("[PATH]"), "{help}");
+        for option in ["--host", "--sudo", "--json"] {
+            assert!(help.contains(option), "{help}");
+        }
+        for option in ["--dry-run", "--delete", "--allow-shared", "--secret"] {
+            assert_eq!(help.contains(option), command == "pull", "{help}");
+        }
+        for args in [
+            vec![command, "/one", "/two"],
+            vec![command, "relative/path"],
+            vec![command, "/one/../two"],
+            vec![command, "--host", "one", "--host", "two"],
+        ] {
+            let output = run(workspace.path(), &args);
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+            assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        }
+    }
 }
 
 #[test]

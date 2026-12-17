@@ -44,6 +44,8 @@
 | `manifest.json` | 格式版本、逻辑 host、工作区来源标识、资源声明与来源、候选值、优先级与排序标记，以及可选的工作区单个 age 公钥 `age_recipient`（核对目标端私钥及加密原位备份）。目标路径、权限、属主、属组、链接目标及文件的 `validate` 与 `backup` 属性保存在清单中。 |
 | `blobs/<sha256>` | 普通文件内容或 age 密文。摘要基于实际存储字节，相同内容只存一份。含敏感值的生成文件以文本片段和敏感引用表示。 |
 
+工作区递归目录额外在可选的 `directory_trees` 数组中记录根目录声明的零起始索引 `declaration` 与 `exclude`。验证时检查索引唯一、指向工作区目录且模式有效。旧包缺少此字段仍可部署，重新构建并成功应用后方可识别递归新增。
+
 递归声明在发起端展开为普通资源。显式设置链接属主或属组时，包使用版本 2 并要求 `symlink_ownership` 能力。旧目标端校验失败后在写入前停止。
 
 只需基础清单的包保留格式版本 1。版本 2 在 `required_capabilities` 中声明本包所需的目标能力。含工作区公钥的包使用 `workspace_age_key`，敏感片段引用该公钥下的密文。每项敏感引用记录名称、blob 和可选格式。动作使用 `action`，环境变量使用 `env`，非空 `packages` 或 `aur_packages` 使用 `packages`，systemd 单元启停与服务专用环境使用 `systemd_unit`（服务专用环境另加 `systemd_environment`，涉及 `.service`/`.timer` 以外的受管后缀另加 `systemd_unit_types`，`refuse_if_active:` 启用保护另加 `systemd_unit_refuse_if_active`），Ruby 生成的服务文件与 `.service` drop-in 使用 `systemd_service`，`systemd.timer`、`systemd.mount`、`systemd.automount` 及其他受管 unit 文件与 drop-in 使用 `systemd_unit_file`，`systemd.tmpfiles` 使用 `systemd_tmpfiles`。使用软件包能力时，清单同时携带已声明的主机 `default_user`。目标端遇到未知版本、未知能力或版本 2 的能力与声明不一致时，在任何目标写入前返回 4。动作、环境变量和 systemd 单元要求版本 2。目标端可以读取含软件包声明的历史版本 1 清单；发起端则从当前工作区重建这类旧格式缓存再分发。
@@ -65,6 +67,10 @@
 任一敏感片段使用非 `:raw` 格式时，包使用格式版本 2，并在 `required_capabilities` 中声明对应能力。JSON 字符串片段记录 `"format": "json_string"`，对应 `secret_format`。TOML 基本字符串片段记录 `"format": "toml_string"`，对应 `secret_format_toml_string`。URL 用户信息组件记录 `"format": "url_userinfo"`，对应 `secret_format_url_userinfo`。NetworkManager Wi-Fi 密钥片段记录 `"format": "nm_psk"`，对应 `secret_format_nm_psk`。密文保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。`:raw` 片段只要求 `workspace_age_key` 及资源本身的能力。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)
 
 含 module 资源声明的包用版本 2 清单声明 `module_resource_resolution` 能力。每项资源保存 module 名称、实例目标用户和引用来源。目标端据此检查同级 module 资源冲突及报告来源。需要此能力的包须由支持该能力的 dotm 接收。
+
+### 反向同步的只读请求
+
+SSH 和本机提权读取使用固定的 `/usr/bin/dotm __sync-read`。首行 JSON 指明 `path` 选区及是否允许回收整份敏感项的 `secret` 标志，后接标准控制头和经摘要校验的配置包。目标端以声明索引标识文件，返回 `bundle_sha256` 和文件比较结果。普通改动内容或已授权的 age 密文使用 Base64。发起端核对包摘要、索引、路径及选区，按本地声明定位工作区写入点。实机数据不作为 SSH 命令参数。两端需支持此入口。远程主机必须可信，账号对应的家目录、实际生效的声明和实机比较结果由目标端确定。发起端能核对家目录相对路径的后缀，无法离线证明远端账号与绝对路径的对应关系。
 
 <a id="framing"></a>
 

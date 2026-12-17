@@ -130,7 +130,7 @@ dotm config set repo /home/alice/dotfiles
 ```
 
 > [!TIP]
-> 每次执行 `build`、`plan` 或 `apply` 时，dotm 都会直接读取磁盘上的当前文件——**未提交到 Git 的修改也会立即生效**，方便本地边改边测。
+> 每次执行 `build`、`plan`、`apply`、`diff` 或 `pull` 时，dotm 都会直接读取磁盘上的当前文件——**未提交到 Git 的修改也会立即生效**，方便本地边改边测。
 
 ## 统一设置服务和防火墙端口
 
@@ -170,6 +170,8 @@ use_module "network/sshd"
 随时可以运行 `dotm config` 查看当前机器生效的配置名及其来源（是手动预设、已绑定，还是取自系统 hostname）。
 
 ## 本机部署与按需提权
+
+若实机文件有要保留的手工修改，请先用 `dotm diff` 核对，再用 [`dotm pull`](./import.md#pull) 回收。即使出现手改警告，`apply` 仍会按声明覆盖文件。
 
 日常在本机更新配置只需要两条命令：
 
