@@ -8,7 +8,7 @@ const props = withDefaults(
     call: string
     path: string
     pkg: string
-    pkgSource?: 'official' | 'aur' | 'none'
+    pkgSource?: 'official' | 'aur' | 'archlinuxcn' | 'none'
     validate?: string
     targets: string
   }>(),
@@ -26,6 +26,7 @@ const scopeDetail = computed(() =>
 )
 const pkgSourceLabel = computed(() => {
   if (props.pkgSource === 'aur') return 'AUR 软件包'
+  if (props.pkgSource === 'archlinuxcn') return 'Arch Linux CN 软件包'
   if (props.pkgSource === 'none') return '不安装软件包'
   return 'Arch 官方包'
 })

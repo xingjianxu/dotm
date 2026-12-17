@@ -93,7 +93,7 @@ for role in a b; do
 done
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "package-manager/arch"
+use_module "package-manager/arch", package: nil
 RUBY
 record 0 a-default-plan on_a 'dotm plan --sudo --json'
 record 0 b-default-plan on_a 'dotm plan --host lab --sudo --json'
@@ -137,7 +137,8 @@ for role in a b; do
 done
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "package-manager/arch", official_mirrors: "https://single.example/$repo/os/$arch"
+use_module "package-manager/arch", package: nil,
+  official_mirrors: "https://single.example/$repo/os/$arch"
 RUBY
 record 0 a-single-mirror-apply on_a 'dotm apply --sudo --json'
 record 0 b-single-mirror-apply on_a 'dotm apply --host lab --sudo --json'
@@ -157,7 +158,7 @@ GUEST
 done
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "package-manager/arch", multilib: true, extra_config: "VerbosePkgLists",
+use_module "package-manager/arch", package: nil, multilib: true, extra_config: "VerbosePkgLists",
   paru_extra_config: ["NewsOnUpgrade", "CleanAfter"],
   official_mirrors: ["https://z.example/$repo/os/$arch", "https://a.example/$repo/$arch", "https://z.example/$repo/os/$arch"],
   pacman_repositories: { archlinuxcn: nil, fixture: "https://third-party.example/$repo/$arch" },

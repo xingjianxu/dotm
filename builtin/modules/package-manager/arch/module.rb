@@ -1,5 +1,6 @@
 scope :system
 
+param :package, default: "paru", values: ["paru", nil]
 param :color, default: true
 param :progress_bar, default: true
 param :multilib, default: false
@@ -13,6 +14,8 @@ param :devel_suffixes, default: %w[-git -cvs -svn -bzr -darcs -always -hg -fossi
 param :search_order, default: :bottom_up, values: [:bottom_up, :top_down]
 param :paru_repositories, merge: :by_key, default: {}
 param :paru_extra_config
+
+packages params[:package] unless params[:package].nil?
 
 boolean = ->(name) { validate.bool(params[name], name.to_s) }
 

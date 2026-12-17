@@ -21,7 +21,7 @@
 
 | 约定项 | 统一规则 |
 | --- | --- |
-| `package:` | 凡安装软件包的内置模块**必须**提供 `package:` 参数。默认指向约定的 Arch 包名（官方包用 `packages`，AUR 包用 `aur_packages`），以白名单限制合法包名并接受 `nil`；传入 `nil` 时省略包声明，目标机须另行提供对应二进制与系统单元。 |
+| `package:` | 凡安装软件包的内置模块**必须**提供 `package:` 参数。默认指向约定的 Arch 包名（pacman 同步仓库包用 `packages`，AUR 包用 `aur_packages`），以白名单限制合法包名并接受 `nil`；传入 `nil` 时省略包声明，目标机须另行提供对应二进制与系统单元。 |
 | `extra_config:` | 所有内置模块**必须**提供统一的受控逃生舱参数 `extra_config:`。行式文本配置模块接受 `nil`、`String` 或 `Array<String>`（经 `validate.extra_lines` 校验），追加在模块生成的主配置末尾；结构化 JSON 配置模块声明 `merge: :by_key, default: {}`（经 `validate.extra_json` 校验），顶层 `nil` 取消继承项（跨层覆盖或取消时沿用原声明的键类型与拼写），其余键值通过 `json_content(..., merge: ...)` 递归深合并到最终配置对象。具体模块须在自身规范中明示 `extra_config:` 的合并语义及对受管字段的边界约束，合并后的最终配置仍须通过目标端校验。 |
 | 封闭枚举与通配符 | 所有封闭枚举与通配符统一使用 **Symbol**（如 `:server`、`:client`、`:public_key`、`:certificate`、`:all`、`:warning`、`:tcp_udp`）。软件包名、路径、主机名、域名、用户名等外部系统字面值使用 String。 |
 | 单值与列表 | 可重复项列表参数统一接受单个合法值或非空数组（使用 `validate.list(..., allow_single: true)`），保留首次出现顺序去重；对语义无序的集合（如监听端口列表）按稳定顺序排序。仅明确需要“接管并清空”语义的参数（如 `authorized_keys: []`）允许空数组。 |
@@ -96,7 +96,7 @@
 ### 2. VitePress 用户文档格式（`docs/site/builtin/{modules,features}/<名称>.md`）
 
 1. **固定七段页面骨架**：
-   - **标题与元信息卡**：``# `<name>` {#builtin-<slug>}``（slug 将分层名称中的斜杠写为连字符） + 1–2 句用户向定位导语 + `<BuiltinMeta kind="Module|Feature" scope="system|user" call='...' path="..." pkg="..." pkg-source="official|aur|none" [validate="..."] targets="..." />`（存在目标端落盘前校验时传入 `validate`，否则省略以自动展示「构建期校验」）+ `> [!NOTE]`（说明本地模块用 `@/<name>` 引用，内置 feature 用 `builtin/<name>` 显式引用）。
+   - **标题与元信息卡**：``# `<name>` {#builtin-<slug>}``（slug 将分层名称中的斜杠写为连字符） + 1–2 句用户向定位导语 + `<BuiltinMeta kind="Module|Feature" scope="system|user" call='...' path="..." pkg="..." pkg-source="official|aur|archlinuxcn|none" [validate="..."] targets="..." />`（存在目标端落盘前校验时传入 `validate`，否则省略以自动展示「构建期校验」）+ `> [!NOTE]`（说明本地模块用 `@/<name>` 引用，内置 feature 用 `builtin/<name>` 显式引用）。
    - **`## 快速示例`**：使用 VitePress `::: code-group` 展示「配置声明 / 生成结果」对照或多角色配置切页，按需附 `> [!TIP]` 或 `> [!IMPORTANT]`。
    - **`## 参数参考`**：直接写入 `<!--@include: <到 docs/spec 的相对路径>/<名称>.md#params-->`，不重复手写参数表。
    - **`## 受管资源与生效机制`**：固定包含 `### 受管资源`（`@include` `#resources`）、可选 `### 生成配置示例`（必要时用 `::: code-group` 展示典型产物）与 `### 校验与生效`（`@include` `#validation` + 用户文档交叉链接）。

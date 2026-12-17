@@ -25,8 +25,18 @@ fn content(file: &Declaration<FileContent>) -> &str {
     std::str::from_utf8(bytes).unwrap()
 }
 
+fn config_file<'a>(
+    declarations: &'a [Declaration<FileContent>],
+    path: &str,
+) -> &'a Declaration<FileContent> {
+    declarations
+        .iter()
+        .find(|file| file.kind == "file" && file.arguments == [json!(path)])
+        .unwrap_or_else(|| panic!("expected a file declaration for {path}"))
+}
+
 #[test]
-fn default_system_instance_manages_both_files_with_native_validation() {
+fn default_system_instance_declares_paru_and_manages_both_files_with_native_validation() {
     let root = workspace();
     host(
         &root,
@@ -35,16 +45,18 @@ fn default_system_instance_manages_both_files_with_native_validation() {
 
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
-    let [pacman, paru] = evaluation.declarations.as_slice() else {
-        panic!("expected exactly two files");
-    };
+    assert_eq!(evaluation.declarations.len(), 3);
+    let package = evaluation
+        .declarations
+        .iter()
+        .find(|declaration| declaration.kind == "packages")
+        .expect("expected a pacman package declaration");
+    assert_eq!(package.arguments, [json!("paru")]);
+    assert!(package.target_user.is_none());
+    let pacman = config_file(&evaluation.declarations, "/etc/pacman.conf");
+    let paru = config_file(&evaluation.declarations, "/etc/paru.conf");
 
-    for (file, path, validator) in [
-        (pacman, "/etc/pacman.conf", "/usr/bin/pacman-conf"),
-        (paru, "/etc/paru.conf", "/usr/bin/paru"),
-    ] {
-        assert_eq!(file.kind, "file");
-        assert_eq!(file.arguments, [json!(path)]);
+    for (file, validator) in [(pacman, "/usr/bin/pacman-conf"), (paru, "/usr/bin/paru")] {
         assert!(file.target_user.is_none());
         assert_eq!(file.attributes["owner"], "root");
         assert_eq!(file.attributes["group"], "root");
@@ -76,6 +88,28 @@ fn default_system_instance_manages_both_files_with_native_validation() {
 }
 
 #[test]
+fn package_nil_skips_the_install_request_and_preserves_both_validated_files() {
+    let root = workspace();
+    host(&root, &format!("use_module '{MODULE}', package: 'paru'"));
+    let configured = evaluate(root.path(), "lab").unwrap();
+    assert!(configured.declarations.iter().any(|declaration| {
+        declaration.kind == "packages" && declaration.arguments == [json!("paru")]
+    }));
+
+    host(&root, &format!("use_module '{MODULE}', package: nil"));
+    let skipped = evaluate(root.path(), "lab").unwrap();
+    assert!(skipped.inputs.reusable);
+    assert_eq!(skipped.declarations.len(), 2);
+    for path in ["/etc/pacman.conf", "/etc/paru.conf"] {
+        let configured = config_file(&configured.declarations, path);
+        let skipped = config_file(&skipped.declarations, path);
+        assert_eq!(content(skipped), content(configured));
+        assert_eq!(skipped.attributes, configured.attributes);
+        assert_eq!(skipped.target_user, configured.target_user);
+    }
+}
+
+#[test]
 fn shares_ordered_official_mirrors_across_enabled_repositories() {
     let root = workspace();
     host(
@@ -90,10 +124,7 @@ fn shares_ordered_official_mirrors_across_enabled_repositories() {
 
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
-    let [pacman, _] = evaluation.declarations.as_slice() else {
-        panic!("expected exactly two files");
-    };
-    let pacman = content(pacman);
+    let pacman = content(config_file(&evaluation.declarations, "/etc/pacman.conf"));
     assert!(pacman.contains("\nSigLevel = Required DatabaseOptional\n"));
     assert!(pacman.ends_with(concat!(
         "[core]\nServer = https://z.example/$repo/os/$arch\nServer = https://a.example/$repo/$arch\n\n",
@@ -117,7 +148,8 @@ fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
 
     host(&root, "use_feature 'mirrors'");
     let inherited = evaluate(root.path(), "lab").unwrap();
-    assert!(content(&inherited.declarations[0]).contains(concat!(
+    let inherited = content(config_file(&inherited.declarations, "/etc/pacman.conf"));
+    assert!(inherited.contains(concat!(
         "[core]\nServer = https://one.example/$repo/$arch\n",
         "Server = https://two.example/$repo/$arch\n",
     )));
@@ -129,7 +161,8 @@ fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
         ),
     );
     let overridden = evaluate(root.path(), "lab").unwrap();
-    assert!(content(&overridden.declarations[0]).ends_with(concat!(
+    let overridden = content(config_file(&overridden.declarations, "/etc/pacman.conf"));
+    assert!(overridden.ends_with(concat!(
         "[core]\nServer = https://host.example/$repo/os/$arch\n\n",
         "[extra]\nServer = https://host.example/$repo/os/$arch\n\n",
         "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n",
@@ -140,7 +173,8 @@ fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
         &format!("use_feature 'mirrors'\nuse_module '{MODULE}', official_mirrors: nil"),
     );
     let fallback = evaluate(root.path(), "lab").unwrap();
-    assert!(content(&fallback.declarations[0]).ends_with(concat!(
+    let fallback = content(config_file(&fallback.declarations, "/etc/pacman.conf"));
+    assert!(fallback.ends_with(concat!(
         "[core]\nInclude = /etc/pacman.d/mirrorlist\n\n",
         "[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n",
         "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n",
@@ -198,9 +232,8 @@ use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
             ),
         );
         let evaluation = evaluate(root.path(), "lab").unwrap();
-        let [pacman, paru] = evaluation.declarations.as_slice() else {
-            panic!("expected both files");
-        };
+        let pacman = config_file(&evaluation.declarations, "/etc/pacman.conf");
+        let paru = config_file(&evaluation.declarations, "/etc/paru.conf");
         outputs.push((content(pacman).to_owned(), content(paru).to_owned()));
     }
     assert_eq!(outputs[0], outputs[1]);
@@ -231,6 +264,8 @@ use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
 fn rejects_invalid_parameters_and_config_that_can_override_trust() {
     let root = workspace();
     for (input, diagnostic) in [
+        ("package: 'paru-bin'", "parameter :package must be"),
+        ("package: :paru", "parameter :package must be"),
         ("color: nil", "color"),
         ("multilib: 'true'", "multilib"),
         ("official_mirrors: []", "official_mirrors"),

@@ -1,14 +1,14 @@
 # `package-manager/arch` {#builtin-package-manager-arch}
 
-用一个模块管理 Arch 主机上的 pacman 与 paru 系统配置。模块启用官方稳定仓库、Arch Linux CN 和 evine。官方仓库与 Arch Linux CN 默认使用 TUNA 镜像。
+用一个模块管理 Arch 主机上的 pacman 与 paru 系统配置。模块启用官方稳定仓库、Arch Linux CN 和 evine。官方仓库与 Arch Linux CN 默认使用 TUNA 镜像。模块会通过已准备好的 Arch Linux CN 仓库补装缺失的 `paru`。
 
 <BuiltinMeta
   kind="Module"
   scope="system"
   call='use_module "package-manager/arch"'
   path="builtin/modules/package-manager/arch/module.rb"
-  pkg="预装 pacman 与 paru"
-  pkg-source="none"
+  pkg="paru"
+  pkg-source="archlinuxcn"
   validate="pacman-conf · paru --version"
   targets="/etc/pacman.conf · /etc/paru.conf"
 />
@@ -21,24 +21,22 @@
 ::: code-group
 
 ```ruby [配置声明]
-use_module "package-manager/arch",
-  pacman_repositories: { archlinuxcn: nil },
-  paru_repositories: { evine: nil },
-  extra_config: "VerbosePkgLists",
-  paru_extra_config: "NewsOnUpgrade"
+use_module "package-manager/arch"
 ```
 
 ```ini [pacman 配置节选]
 [extra]
 Server = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch
 
-[options]
-VerbosePkgLists
+[archlinuxcn]
+Server = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch
 ```
 
 ```ini [paru 配置节选]
 [options]
-NewsOnUpgrade
+PgpFetch
+Devel
+Provides
 ```
 
 :::
@@ -60,6 +58,10 @@ NewsOnUpgrade
 先用 `dotm plan` 核对两份系统配置的差异。[预览与应用](../../../usage.md)
 
 ## 常见场景与协作
+
+### 首次应用前准备 Arch Linux CN
+
+在目标机的现有 `/etc/pacman.conf` 启用 `[archlinuxcn]`，按仓库指南建立签名信任并随完整系统更新同步数据库。用 `pacman -Si archlinuxcn/paru` 确认 pacman 能从同步库找到该包，再运行 `dotm plan` 和 `dotm apply`。目标机已用其他方式安装 paru 时，可传入 `package: nil` 仅接管配置。 [Arch Linux CN 仓库指南](https://www.archlinuxcn.org/archlinux-cn-repo-and-mirror/)
 
 ### 启用多架构仓库
 
