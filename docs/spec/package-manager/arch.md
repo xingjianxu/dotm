@@ -18,8 +18,8 @@ use_module "package-manager/arch"
 | `color:` | Boolean | `true` | 启用 pacman 的 `Color`。 |
 | `progress_bar:` | Boolean | `true` | 设为 `false` 时写入 `NoProgressBar`。 |
 | `multilib:` | Boolean | `false` | 启用官方 `multilib`，与其他官方仓库共用镜像。 |
-| `official_mirrors:` | nil、String 或 Array&lt;String&gt; | `nil` | 为 `core`、`extra` 和已启用的 `multilib` 指定一个 HTTPS 镜像地址或非空数组。按首次出现顺序去重，整个值参与优先级裁决。`nil` 使用目标机的 `/etc/pacman.d/mirrorlist`。 |
-| `pacman_repositories:` | Hash | 启用 `archlinuxcn` | **`by_key`**。名称映射到一个 HTTPS 镜像地址或非空数组，按首次出现顺序去重。默认镜像为 `https://mirrors.ustc.edu.cn/archlinuxcn/$arch`。 |
+| `official_mirrors:` | nil、String 或 Array&lt;String&gt; | TUNA | 为 `core`、`extra` 和已启用的 `multilib` 指定一个 HTTPS 镜像地址或非空数组。按首次出现顺序去重，整个值参与优先级裁决。默认地址为 `https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`。`nil` 使用目标机的 `/etc/pacman.d/mirrorlist`。 |
+| `pacman_repositories:` | Hash | 启用 `archlinuxcn` | **`by_key`**。名称映射到一个 HTTPS 镜像地址或非空数组，按首次出现顺序去重。默认镜像为 `https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch`。 |
 | `pgp_fetch:` | Boolean | `true` | 让 paru 提示导入 PKGBUILD 声明的未知 PGP 密钥。 |
 | `devel:` | Boolean | `true` | 启用开发版本检查。 |
 | `provides:` | Boolean | `true` | 解析目标和缺失依赖的 AUR 提供者。 |
@@ -44,14 +44,14 @@ use_module "package-manager/arch"
 <!-- #region resources -->
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
-| `/etc/pacman.conf` | `root:root`、`0644` | 启用模块 | 完整配置。稳定官方仓库使用 `official_mirrors:` 生成的 `Server` 指令，默认引用 `/etc/pacman.d/mirrorlist`。仓库包使用 `SigLevel = Required DatabaseOptional`。 |
+| `/etc/pacman.conf` | `root:root`、`0644` | 启用模块 | 完整配置。稳定官方仓库使用 `official_mirrors:` 生成的 `Server` 指令，传入 `nil` 时引用 `/etc/pacman.d/mirrorlist`。仓库包使用 `SigLevel = Required DatabaseOptional`。 |
 | `/etc/paru.conf` | `root:root`、`0644` | 启用模块 | 完整系统配置。交互运行 paru 时，`PARU_CONF` 和已有用户配置按上游顺序优先。 |
 <!-- #endregion resources -->
 
 ### 校验与生效
 
 <!-- #region validation -->
-- 发起端校验参数并确定性生成文本，构建可复用。启用前确保目标机已经有 `pacman-conf` 与 `paru`。使用默认配置时，目标机的镜像列表应提供有效的官方仓库地址。
+- 发起端校验参数并确定性生成文本，构建可复用。启用前确保目标机已经有 `pacman-conf` 与 `paru`。设为 `official_mirrors: nil` 时，目标机的镜像列表应提供有效的官方仓库地址。
 - `apply` 在每份文件写入前离线验证候选。pacman 使用 `pacman-conf --config` 解析并核对仓库顺序、镜像地址及每个仓库的有效包签名策略。paru 用隔离的 HOME 和 XDG 环境，通过 `PARU_CONF` 解析候选后查询版本。解析诊断或非零退出均阻止对应文件替换与备份。
 - 配置在下一次相应程序启动时生效。管理员建立第三方仓库的签名信任后，可在首轮配置应用完成后安排完整系统更新并同步数据库，再使用新仓库安装软件。dotm 的包补装阶段在文件写入前执行，需使用新仓库的包应在仓库同步后的应用中另行声明。
 <!-- #endregion validation -->
@@ -59,7 +59,7 @@ use_module "package-manager/arch"
 ## 安全边界、备份与撤回
 
 <!-- #region withdrawal -->
-1. **撤回镜像或仓库**。将 `official_mirrors:` 设为 `nil`，预览并应用，即可恢复读取目标机的镜像列表。撤回额外仓库时，在相应映射为该键传入 `nil`。包、密钥及同步库缓存继续由管理员维护。
+1. **撤回镜像或仓库**。将 `official_mirrors:` 设为 `nil`，预览并应用，即可读取目标机的镜像列表。移除该参数会使用 TUNA。撤回额外仓库时，在相应映射为该键传入 `nil`。包、密钥及同步库缓存继续由管理员维护。
 2. **撤回模块**。移除所有调用，预览两份文件的撤回候选，交互选择保留以结束管理并维持包管理器可用。
 3. **恢复接管前配置**。首次替换未受管的普通文件时，从应用结果取得实际 `.bak` 路径。备份权限收紧为原属主可访问，应在接管前记录原属主、属组和模式，恢复原件时一并设回。迁移前核对原有 `Include`、镜像列表和系统选项。如果现有配置是符号链接，先独立记录链接目标并保存原件，以便恢复链接。
 4. **实机核验**。恢复后运行 `pacman-conf --repo-list` 和 `paru --version`，确认官方仓库和原有配置能解析。启用新仓库前核对其包签名、信任链及镜像可达性。采用无签名包的源需先提供可验证的签名和可信密钥。

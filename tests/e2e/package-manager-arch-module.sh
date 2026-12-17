@@ -67,6 +67,21 @@ mirrorlist_checksum() {
     root_guest "$1" 'sha256sum /etc/pacman.d/mirrorlist'
 }
 
+tuna_mirrors() {
+    local role=$1
+    shift
+    root_guest "$role" "bash -s -- $*" <<'GUEST'
+set -euo pipefail
+for repo do
+    servers=$(pacman-conf --repo "$repo" Server)
+    diff <(printf '%s\n' "$servers") <(
+        printf 'https://mirrors.tuna.tsinghua.edu.cn/archlinux/%s/os/x86_64\n' "$repo"
+    )
+    printf '[%s]\n%s\n' "$repo" "$servers"
+done
+GUEST
+}
+
 for role in a b; do
     record 0 "$role-bind" root_guest "$role" 'dotm config set host lab'
     record 0 "$role-original" root_guest "$role" 'sha256sum /etc/{pacman,paru}.conf'
@@ -100,11 +115,12 @@ diff <(pacman-conf --repo-list) <(printf '%s\n' core extra archlinuxcn)
 grep -Fxq Color <(pacman-conf --verbose Color)
 grep -Fxq 'SigLevel = PackageRequired' <(pacman-conf --verbose SigLevel)
 grep -Fxq 'SigLevel = PackageTrustedOnly' <(pacman-conf --verbose SigLevel)
-grep -Fxq 'https://mirrors.ustc.edu.cn/archlinuxcn/x86_64' <(pacman-conf -r archlinuxcn Server)
+grep -Fxq 'https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/x86_64' <(pacman-conf -r archlinuxcn Server)
 grep -Fxq '[evine]' /etc/paru.conf
 if grep -Fqx SkipReview /etc/paru.conf; then exit 1; fi
 runuser -u runner -- env PARU_CONF=/etc/paru.conf paru --version
 GUEST
+    record 0 "$role-default-official-mirrors" tuna_mirrors "$role" core extra
     record 0 "$role-backup" root_guest "$role" 'sha256sum /etc/{pacman,paru}.conf.bak | sed "s/\.bak$//"'
     cmp "$out/$role-original.stdout" "$out/$role-backup.stdout"
     record 0 "$role-default-state" snapshot "$role"
@@ -112,9 +128,6 @@ done
 jq -e --slurp '.[0].hosts[0].bundle_sha256 == .[1].hosts[0].bundle_sha256' \
     "$out/a-default-apply.stdout" "$out/b-default-apply.stdout" >/dev/null
 
-on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "package-manager/arch", official_mirrors: nil
-RUBY
 record 0 a-idempotent on_a 'dotm apply --sudo --json'
 record 0 b-idempotent on_a 'dotm apply --host lab --sudo --json'
 for role in a b; do
@@ -188,6 +201,15 @@ GUEST
 done
 
 on_a 'sed -i "/^[[:space:]]*official_mirrors:/d" hosts/lab.rb'
+record 0 a-default-mirrors-restored on_a 'dotm apply --sudo --json'
+record 0 b-default-mirrors-restored on_a 'dotm apply --host lab --sudo --json'
+for role in a b; do
+    record 0 "$role-default-mirrors-restored-effective" tuna_mirrors "$role" core extra multilib
+done
+
+on_a 'cat >> hosts/lab.rb' <<'RUBY'
+use_module "package-manager/arch", official_mirrors: nil
+RUBY
 record 0 a-mirrorlist-fallback-apply on_a 'dotm apply --sudo --json'
 record 0 b-mirrorlist-fallback-apply on_a 'dotm apply --host lab --sudo --json'
 for role in a b; do

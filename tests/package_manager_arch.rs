@@ -64,9 +64,9 @@ fn default_system_instance_manages_both_files_with_native_validation() {
     assert!(pacman.contains("\nSigLevel = Required DatabaseOptional\n"));
     assert!(!pacman.contains("\nNoProgressBar\n"));
     assert!(pacman.ends_with(concat!(
-        "[core]\nInclude = /etc/pacman.d/mirrorlist\n\n",
-        "[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n",
-        "[archlinuxcn]\nServer = https://mirrors.ustc.edu.cn/archlinuxcn/$arch\n",
+        "[core]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch\n\n",
+        "[extra]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch\n\n",
+        "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n",
     )));
     let paru = content(paru);
     assert!(paru.contains("PgpFetch\nDevel\nProvides\n"));
@@ -99,7 +99,7 @@ fn shares_ordered_official_mirrors_across_enabled_repositories() {
         "[core]\nServer = https://z.example/$repo/os/$arch\nServer = https://a.example/$repo/$arch\n\n",
         "[extra]\nServer = https://z.example/$repo/os/$arch\nServer = https://a.example/$repo/$arch\n\n",
         "[multilib]\nServer = https://z.example/$repo/os/$arch\nServer = https://a.example/$repo/$arch\n\n",
-        "[archlinuxcn]\nServer = https://mirrors.ustc.edu.cn/archlinuxcn/$arch\n\n",
+        "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n\n",
         "[fixture]\nServer = https://third-party.example/$arch\n",
     )));
 }
@@ -107,8 +107,6 @@ fn shares_ordered_official_mirrors_across_enabled_repositories() {
 #[test]
 fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
     let root = workspace();
-    host(&root, &format!("use_module '{MODULE}'"));
-    let defaults = evaluate(root.path(), "lab").unwrap();
     fs::write(
         root.path().join("features/mirrors.rb"),
         format!(
@@ -134,7 +132,7 @@ fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
     assert!(content(&overridden.declarations[0]).ends_with(concat!(
         "[core]\nServer = https://host.example/$repo/os/$arch\n\n",
         "[extra]\nServer = https://host.example/$repo/os/$arch\n\n",
-        "[archlinuxcn]\nServer = https://mirrors.ustc.edu.cn/archlinuxcn/$arch\n",
+        "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n",
     )));
 
     host(
@@ -142,10 +140,11 @@ fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
         &format!("use_feature 'mirrors'\nuse_module '{MODULE}', official_mirrors: nil"),
     );
     let fallback = evaluate(root.path(), "lab").unwrap();
-    assert_eq!(
-        content(&fallback.declarations[0]),
-        content(&defaults.declarations[0]),
-    );
+    assert!(content(&fallback.declarations[0]).ends_with(concat!(
+        "[core]\nInclude = /etc/pacman.d/mirrorlist\n\n",
+        "[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n",
+        "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n",
+    )));
 }
 
 #[test]
@@ -212,7 +211,7 @@ use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
         assert!(!pacman.contains(removed), "{pacman}");
     }
     assert!(pacman.ends_with(concat!(
-        "[multilib]\nInclude = /etc/pacman.d/mirrorlist\n\n",
+        "[multilib]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch\n\n",
         "[lab]\nServer = https://first.example/$arch\nServer = https://second.example\n\n",
         "[Zed]\nServer = https://zed.example/$repo/$arch\n\n",
         "[options]\n# extra\nVerbosePkgLists\n",

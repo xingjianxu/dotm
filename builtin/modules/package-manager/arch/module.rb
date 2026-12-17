@@ -3,7 +3,7 @@ scope :system
 param :color, default: true
 param :progress_bar, default: true
 param :multilib, default: false
-param :official_mirrors
+param :official_mirrors, default: "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"
 param :pacman_repositories, merge: :by_key, default: {}
 param :extra_config
 param :pgp_fetch, default: true
@@ -101,7 +101,7 @@ pacman_options << "NoProgressBar" unless boolean.call(:progress_bar)
 
 pacman_repos = repositories.call(
   :pacman_repositories,
-  { "archlinuxcn" => "https://mirrors.ustc.edu.cn/archlinuxcn/$arch" },
+  { "archlinuxcn" => "https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch" },
   %w[options local core extra multilib core-testing extra-testing multilib-testing core-staging extra-staging multilib-staging]
 ) do |name, value, label|
   ["[#{name}]", *mirror_servers.call(value, label)]

@@ -1,6 +1,6 @@
 # `package-manager/arch` {#builtin-package-manager-arch}
 
-用一个模块管理 Arch 主机上的 pacman 与 paru 系统配置。模块启用官方稳定仓库、Arch Linux CN 和 evine，后两者可按名称撤回。
+用一个模块管理 Arch 主机上的 pacman 与 paru 系统配置。模块启用官方稳定仓库、Arch Linux CN 和 evine。官方仓库与 Arch Linux CN 默认使用 TUNA 镜像。
 
 <BuiltinMeta
   kind="Module"
@@ -30,7 +30,7 @@ use_module "package-manager/arch",
 
 ```ini [pacman 配置节选]
 [extra]
-Include = /etc/pacman.d/mirrorlist
+Server = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch
 
 [options]
 VerbosePkgLists
@@ -77,7 +77,7 @@ use_module "package-manager/arch",
   ]
 ```
 
-省略参数时读取目标机现有的 `/etc/pacman.d/mirrorlist`。
+设为 `official_mirrors: nil` 时读取目标机现有的 `/etc/pacman.d/mirrorlist`。
 
 ### 更换 Arch Linux CN 镜像
 
