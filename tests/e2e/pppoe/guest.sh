@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# Run as root in a disposable Arch VM. Simulated ISP and LAN use separate netns.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+fixture=/run/dotm-pppoe-e2e
+ppp=ppp@dotm_pppoe.service
+ipv6=dotm-pppoe-ipv6.service
+isp4=dotm-pppoe-e2e-isp4.service
+isp6=dotm-pppoe-e2e-isp6.service
+internet=dotm-pppoe-isp
+lan=dotm-pppoe-lan
+peer=/etc/ppp/peers/dotm_pppoe
+ppp_link=doe-ppp
+veth=doe-wan
+lan_link=doe-lan
+snapshot_resolv() {
+    stat -c '%F' /etc/resolv.conf
+    sha256sum /etc/resolv.conf
+}
+nm_address() {
+    ip -4 -o address show dev doe-nm | grep -F 'inet 198.18.26.1/24 '
+}
+management_nm() {
+    nmcli -g GENERAL.STATE,GENERAL.CONNECTION device show doe-nm
+    nm_address
+    nmcli -t -f UUID,DEVICE connection show --active | grep -F ":doe-nm"
+}
+nm_ready() {
+    local state
+    state=$(nmcli -g GENERAL.STATE,GENERAL.CONNECTION device show doe-nm) || return 1
+    [[ $state == $'100 (connected)\ndotm-pppoe-e2e' ]] && nm_address >/dev/null
+}
+wait_until() {
+    local deadline=$((SECONDS + $1))
+    shift
+    until "$@"; do
+        if (( SECONDS >= deadline )); then
+            printf 'Timed out waiting for %q ' "$@" >&2
+            echo >&2
+            return 1
+        fi
+        sleep 0.25
+    done
+}
+ppp_address() {
+    ip -4 -o address show dev "$ppp_link" 2>/dev/null |
+        grep -Eq 'inet 192\.0\.2\.2 peer 192\.0\.2\.1(/32)? '
+}
+lan_address() {
+    ip -6 -o address show scope global dev "$lan_link" |
+        grep -Ev ' (tentative|dadfailed|deprecated)( |$)' |
+        grep -F "inet6 ${1}::1/64 "
+}
+old_address_absent() {
+    ! ip -6 -o address show scope global dev "$lan_link" |
+        grep -Fq "inet6 ${1}:"
+}
+wait_client_slaac() {
+    ip -n "$lan" -6 -o address show scope global dev eth0 |
+        grep -Ev ' (tentative|dadfailed|deprecated)( |$)' |
+        grep -F "inet6 ${1}:"
+}
+isp_ppp_ready() {
+    ip -n "$internet" -6 -o address show scope link dev doe-isp-ppp 2>/dev/null | grep -F 'inet6 fe80::1 peer '
+}
+setup() {
+    test ! -e "$peer"
+    for ns in "$internet" "$lan"; do
+        ip netns add "$ns"
+        ip -n "$ns" link set lo up
+    done
+    ip link add "$veth" type veth peer name eth0 netns "$internet"
+    ip link add "$lan_link" type veth peer name eth0 netns "$lan"
+    ip link set "$veth" up
+    ip link set "$lan_link" up
+    ip -n "$internet" link set eth0 up
+    ip -n "$lan" link set eth0 up
+    ip -n "$internet" -6 address add 2001:db8:260::1/128 dev lo
+    sysctl -n net.ipv6.conf.all.forwarding > "$fixture/ip6-forwarding.before"
+    sysctl -q -w net.ipv6.conf.all.forwarding=1
+
+    # Only the ISP's systemd service sees this private /etc/ppp.
+    install -d "$fixture/isp"
+    : > "$fixture/isp/options"
+    : > "$fixture/prefix"
+    install -D -m 0600 /dev/stdin "$fixture/prior-peer"
+    install -D -o root -g root -m 0600 "$fixture/prior-peer" "$peer"
+    cp -a -- /etc/resolv.conf "$fixture/original-resolv.conf"
+    snapshot_resolv > "$fixture/resolv.before"
+    # Keep the VM's networkd-managed SSH interface outside NetworkManager.
+    if systemctl is-active --quiet NetworkManager.service; then
+        echo 'The disposable VM must start with NetworkManager stopped' >&2
+        return 1
+    fi
+    install -d /run/NetworkManager/conf.d
+    cat > /run/NetworkManager/conf.d/95-dotm-pppoe-e2e.conf <<'NM'
+[main]
+dns=none
+rc-manager=unmanaged
+[keyfile]
+unmanaged-devices=*,except:interface-name:doe-nm
+NM
+    systemctl start NetworkManager.service
+    nmcli connection add type dummy ifname doe-nm con-name dotm-pppoe-e2e \
+        connection.autoconnect no ipv4.method manual ipv4.addresses 198.18.26.1/24 \
+        ipv4.never-default yes ipv6.method disabled
+    nmcli --wait 10 connection up dotm-pppoe-e2e
+    wait_until 10 nm_ready
+    management_nm > "$fixture/nm.before"
+    ip route show table main | grep -v "dev $ppp_link " > "$fixture/management.before"
+}
+start_isp() {
+    local protocol=$1
+    case "$protocol" in
+        pap|chap) ;;
+        *) return 2 ;;
+    esac
+    systemctl stop "$isp4" 2>/dev/null || true
+    if ! systemctl is-active --quiet "$isp4"; then
+        systemctl reset-failed "$isp4" 2>/dev/null || true
+    fi
+    python -c '
+import sys
+from pathlib import Path
+password = sys.stdin.read().rstrip("\r\n")
+escaped = password.replace("\\", "\\\\").replace(chr(34), "\\" + chr(34))
+for protocol in ("pap", "chap"):
+    path = Path(sys.argv[1], protocol + "-secrets")
+    path.write_text(f"dotm-e2e dotm-isp {chr(34)}{escaped}{chr(34)} *\n")
+' "$fixture/isp"
+    cat > "$fixture/isp/pppoe-server-options" <<EOF
+name dotm-isp
+require-$protocol
+mtu 1492
+mru 1492
+ipv6 ::1,::2
++ipv6
+nodefaultroute
+noproxyarp
+ifname doe-isp-ppp
+ms-dns 192.0.2.53
+hide-password
+EOF
+    local plugin
+    plugin=$(pacman -Qlq ppp | grep '/pppoe\.so$')
+    systemd-run --quiet --collect --unit="$isp4" \
+        -p "NetworkNamespacePath=/run/netns/$internet" \
+        -p "BindPaths=$fixture/isp:/etc/ppp" \
+        /usr/bin/pppoe-server -F -I eth0 -C dotm-isp -S dotm-lab -L 192.0.2.1 -R 192.0.2.2 \
+        -N 1 -O /etc/ppp/pppoe-server-options -k -g "$plugin"
+}
+diagnostics() {
+    for ns in "$internet" "$lan"; do
+        ip -n "$ns" -br address || true
+        ip -n "$ns" route show || true
+        ip -n "$ns" -6 route show || true
+    done
+    ip -br address
+    ip route show
+    ip -6 route show
+    # Only simulated passwords appear in this disposable fixture.
+    journalctl --no-pager -n 250 -u "$ppp" -u "$ipv6" -u "$isp4" -u "$isp6" -u dnsmasq.service
+}
+cleanup() {
+    for unit in "$ppp" "$ipv6" "$isp4" "$isp6" dnsmasq.service; do
+        systemctl stop "$unit" 2>/dev/null || true
+    done
+    if [[ -f /run/NetworkManager/conf.d/95-dotm-pppoe-e2e.conf ]]; then
+        nmcli connection delete dotm-pppoe-e2e 2>/dev/null || true
+        systemctl stop NetworkManager.service
+        ip link delete doe-nm 2>/dev/null || true
+        rm -f /run/NetworkManager/conf.d/95-dotm-pppoe-e2e.conf
+    fi
+    if [[ -f $fixture/ip6-forwarding.before ]]; then
+        sysctl -q -w "net.ipv6.conf.all.forwarding=$(cat "$fixture/ip6-forwarding.before")"
+    fi
+    if [[ -f $fixture/resolv.before ]] && ! snapshot_resolv | cmp -s "$fixture/resolv.before" -; then
+        cp -a --remove-destination -- "$fixture/original-resolv.conf" /etc/resolv.conf
+    fi
+    ip link delete "$veth" 2>/dev/null || true
+    ip link delete "$lan_link" 2>/dev/null || true
+    for ns in "$internet" "$lan"; do
+        ip netns delete "$ns" 2>/dev/null || true
+    done
+    rm -rf -- "$fixture"
+}
+
+case "$1" in
+    setup) setup ;;
+    isp) start_isp "$2" ;;
+    isp6)
+        systemd-run --quiet --collect --unit="$isp6" -p "NetworkNamespacePath=/run/netns/$internet" \
+            /usr/bin/python "$fixture/isp6.py" doe-isp-ppp "$fixture/prefix"
+        ;;
+    prefix)
+        printf '%s\n' "${2:-}" > "$fixture/.prefix"
+        mv -f "$fixture/.prefix" "$fixture/prefix"
+        ;;
+    uplink)
+        wait_until 45 ppp_address
+        ping -I "$ppp_link" -w 8 -c 2 192.0.2.1
+        ;;
+    ipv6)
+        wait_until 15 isp_ppp_ready
+        for attempt in $(seq 1 40); do
+            if ip -6 -o address show dev "$ppp_link" |
+                grep -Fq 'inet6 2001:db8:260:1::2/128 '; then
+                break
+            fi
+            sleep 1
+        done
+        ip -6 -o address show dev "$ppp_link" | grep -F 'inet6 2001:db8:260:1::2/128 '
+        ip -6 route show default dev "$ppp_link" | grep -F 'via fe80::1'
+        ;;
+    lan)
+        wait_until 45 lan_address "$2"
+        ip -n "$internet" -6 route replace "$2::/64" dev doe-isp-ppp
+        wait_until 60 wait_client_slaac "$2"
+        client_route() {
+            ip -n "$lan" -6 route show default dev eth0 | grep -F 'via fe80:'
+        }
+        wait_until 20 client_route
+        wait_until 20 ip netns exec "$lan" ping -6 -W 1 -w 3 -c 2 2001:db8:260::1
+        ;;
+    renew)
+        renewals() { journalctl -b --no-pager -u "$isp6" | grep -c 'DHCPv6 type=5' || true; }
+        before=$(renewals)
+        renewed() { (( $(renewals) > before )); }
+        wait_until 20 renewed
+        ;;
+    down)
+        link_down() { ! ppp_address; }
+        wait_until 15 link_down
+        ;;
+    failed)
+        failed() { systemctl is-failed --quiet "$ppp"; }
+        wait_until 30 failed
+        systemctl show "$ppp" -p Result -p ExecMainStatus
+        test "$(systemctl show "$ppp" --value -p ExecMainStatus)" -ne 0
+        ;;
+    ipv6-down)
+        ipv6_down() { ! systemctl is-active --quiet "$ipv6"; }
+        wait_until 15 ipv6_down
+        test ! -e /etc/ppp/dotm-ipv6.conf
+        test ! -e /etc/systemd/system/dotm-pppoe-ipv6.service
+        ;;
+    no-prefix)
+        wait_until 35 old_address_absent "$2"
+        ;;
+    snapshot)
+        stat -c '%i %y %a' "$peer"
+        systemctl show "$ppp" -p InvocationID -p MainPID
+        ;;
+    routes)
+        ip -4 route show default
+        ;;
+    management)
+        snapshot_resolv | cmp "$fixture/resolv.before" -
+        management_nm | cmp "$fixture/nm.before" -
+        ip route show table main | grep -v "dev $ppp_link " | cmp "$fixture/management.before" -
+        ;;
+    diagnostics) diagnostics ;;
+    cleanup) cleanup ;;
+    *) exit 2 ;;
+esac

@@ -166,6 +166,15 @@ const builtinModules = [
     targets: '/etc/dotm-nftables.nft · dotm-nftables.service',
   },
   {
+    name: 'network/pppoe',
+    link: '/builtin/modules/network/pppoe.html',
+    scope: 'system',
+    pkg: 'ppp，IPv6 启用时另装 dhcpcd',
+    pkgSource: 'official',
+    summary: '管理单条 PPPoE 宽带线路、PPP 协商参数、断线重拨与 IPv6 前缀委派。',
+    targets: '/etc/ppp/peers/dotm_pppoe · ppp@dotm_pppoe.service',
+  },
+  {
     name: 'network/smbd',
     link: '/builtin/modules/network/smbd.html',
     scope: 'system',

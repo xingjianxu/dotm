@@ -64,7 +64,7 @@
 
 `file` 带有 `backup` 属性时，包使用格式版本 2 并要求 `file_hidden_backup`。属性存为 `"hidden"` 或 `null`，也可带优先级修饰符。显式 `nil` 同样要求此能力。接收端缺少该能力时，在任何目标写入前拒绝该包，返回 4。[备份命名](target.md#backups)
 
-任一敏感片段使用非 `:raw` 格式时，包使用格式版本 2，并在 `required_capabilities` 中声明对应能力。JSON 字符串片段记录 `"format": "json_string"`，对应 `secret_format`。TOML 基本字符串片段记录 `"format": "toml_string"`，对应 `secret_format_toml_string`。URL 用户信息组件记录 `"format": "url_userinfo"`，对应 `secret_format_url_userinfo`。NetworkManager Wi-Fi 密钥片段记录 `"format": "nm_psk"`，对应 `secret_format_nm_psk`。密文保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。`:raw` 片段只要求 `workspace_age_key` 及资源本身的能力。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)
+任一敏感片段使用非 `:raw` 格式时，包使用格式版本 2，并在 `required_capabilities` 中声明对应能力。JSON 字符串片段记录 `"format": "json_string"`，对应 `secret_format`。TOML 基本字符串片段记录 `"format": "toml_string"`，对应 `secret_format_toml_string`。URL 用户信息组件记录 `"format": "url_userinfo"`，对应 `secret_format_url_userinfo`。NetworkManager Wi-Fi 密钥片段记录 `"format": "nm_psk"`，对应 `secret_format_nm_psk`。PPP 配置词片段记录 `"format": "ppp_word"`，对应 `secret_format_ppp_word`。密文保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。`:raw` 片段只要求 `workspace_age_key` 及资源本身的能力。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)
 
 含 module 资源声明的包用版本 2 清单声明 `module_resource_resolution` 能力。每项资源保存 module 名称、实例目标用户和引用来源。目标端据此检查同级 module 资源冲突及报告来源。需要此能力的包须由支持该能力的 dotm 接收。
 

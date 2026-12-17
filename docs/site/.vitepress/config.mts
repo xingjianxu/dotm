@@ -64,6 +64,7 @@ export default defineConfig({
               { text: 'network/imnulogin', link: '/builtin/modules/network/imnulogin' },
               { text: 'network/networkmanager', link: '/builtin/modules/network/networkmanager' },
               { text: 'network/nftables', link: '/builtin/modules/network/nftables' },
+              { text: 'network/pppoe', link: '/builtin/modules/network/pppoe' },
               { text: 'network/smbd', link: '/builtin/modules/network/smbd' },
               { text: 'network/ssh', link: '/builtin/modules/network/ssh' },
               { text: 'network/sshd', link: '/builtin/modules/network/sshd' },

@@ -48,6 +48,8 @@ file "~/.config/app/token.env",
 
 ERB 模板可用 `<%= secret("demo.token") %>`。在 JSON 或 TOML 的值位置使用 `format: :json_string` 或 `format: :toml_string`，目标端会转义并加双引号。NetworkManager 的 `psk_secret:` 同样按条目名称引用。Ruby 字符串插值和对占位对象调用 `.strip`、`+` 等字符串方法会触发构建错误。[敏感占位符语法](./ruby-api.md#json-string-secret)
 
+PPPoE 模块通过 `password_secret:` 和 `username_secret:` 引用加密条目。目标端按 PPP 语法写入带引号的值。[PPPoE 凭据示例](./builtin/modules/network/pppoe.md#录入口令和账号)
+
 ## 管理、换钥与恢复备份
 
 - 用 `dotm secret list` 查看名称。删除前先移除引用，随后运行 `dotm secret remove <名称>`。

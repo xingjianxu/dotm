@@ -127,7 +127,8 @@ pub(super) fn materialize(
                     SecretFormat::JsonString
                     | SecretFormat::TomlString
                     | SecretFormat::UrlUserinfo
-                    | SecretFormat::NmPsk => {
+                    | SecretFormat::NmPsk
+                    | SecretFormat::PppWord => {
                         let mut plaintext = Zeroizing::new(Vec::new());
                         if secrets::decrypt(
                             bundle.blobs[blob].as_slice(),
@@ -143,6 +144,7 @@ pub(super) fn materialize(
                             SecretFormat::TomlString => "toml_string",
                             SecretFormat::UrlUserinfo => "url_userinfo",
                             SecretFormat::NmPsk => "nm_psk",
+                            SecretFormat::PppWord => "ppp_word",
                             SecretFormat::Raw => unreachable!(),
                         };
                         let text = std::str::from_utf8(&plaintext).map_err(|_| {
@@ -214,6 +216,22 @@ pub(super) fn materialize(
                                         _ => bytes.push(byte),
                                     }
                                 }
+                            }
+                            SecretFormat::PppWord => {
+                                // pppd's username and password buffers include the terminating NUL.
+                                if !(1..=255).contains(&text.len())
+                                    || text.chars().any(char::is_control)
+                                {
+                                    return Err(encode_error());
+                                }
+                                bytes.push(b'"');
+                                for byte in text.bytes() {
+                                    if matches!(byte, b'"' | b'\\') {
+                                        bytes.push(b'\\');
+                                    }
+                                    bytes.push(byte);
+                                }
+                                bytes.push(b'"');
                             }
                             SecretFormat::Raw => unreachable!(),
                         }

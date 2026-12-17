@@ -476,8 +476,8 @@ module Dotm
     end
 
     def secret(name, format: :raw)
-      unless [:raw, :json_string, :toml_string, :url_userinfo, :nm_psk].include?(format)
-        raise EvaluationError, "secret #{name.inspect}: format must be :raw, :json_string, :toml_string, :url_userinfo or :nm_psk"
+      unless [:raw, :json_string, :toml_string, :url_userinfo, :nm_psk, :ppp_word].include?(format)
+        raise EvaluationError, "secret #{name.inspect}: format must be :raw, :json_string, :toml_string, :url_userinfo, :nm_psk or :ppp_word"
       end
       item = {name: validate.secret_name(name, "name").dup.freeze}
       part = {kind: "secret", item: item, source: source_location}

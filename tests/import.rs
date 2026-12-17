@@ -400,6 +400,42 @@ fn skips_sensitive_content_in_an_inactive_features_dependencies() {
 }
 
 #[test]
+fn import_detects_a_ppp_word_reference_in_an_inactive_feature() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let peer = temp.path().join("peer");
+    let other = temp.path().join("other");
+    let marker = "local-plaintext-ppp-test";
+    fs::write(&other, marker).unwrap();
+    let key = age::pq::Identity::generate().to_public();
+    put(&repo, "keys/dotm.pub", format!("{key}\n"));
+    put(&repo, "hosts/base.rb", "# unrelated host\n");
+    let declaration = format!(
+        "file {peer:?}, content: concat('password ', secret('ppp.pass', format: :ppp_word))\n"
+    );
+    put(&repo, "features/pppoe.rb", &declaration);
+
+    let output = import(
+        &repo,
+        &other,
+        &["features/pppoe.rb", "--secret", "ppp.pass"],
+    );
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostic.contains("features/pppoe.rb:1"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("secret import conflicts with an existing declaration"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains(marker), "{diagnostic}");
+    assert!(!repo.join("secrets/ppp.pass.age").exists());
+    assert_eq!(
+        fs::read_to_string(repo.join("features/pppoe.rb")).unwrap(),
+        declaration
+    );
+}
+
+#[test]
 fn ignores_unrelated_ruby_receivers_in_a_split() {
     let temp = tempfile::tempdir().unwrap();
     let repo = &temp.path().join("repo");

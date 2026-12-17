@@ -263,6 +263,7 @@ pub enum SecretFormat {
     TomlString,
     UrlUserinfo,
     NmPsk,
+    PppWord,
 }
 
 impl SecretFormat {
