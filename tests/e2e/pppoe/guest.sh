@@ -2,6 +2,7 @@
 # Run as root in a disposable Arch VM. Simulated ISP and LAN use separate netns.
 set -euo pipefail
 umask 077
+export LC_ALL=C
 
 fixture=/run/dotm-pppoe-e2e
 ppp=ppp@dotm_pppoe.service
@@ -18,8 +19,18 @@ snapshot_resolv() {
     stat -c '%F' /etc/resolv.conf
     sha256sum /etc/resolv.conf
 }
+nm_address() {
+    ip -4 -o address show dev doe-nm | grep -F 'inet 198.18.26.1/24 '
+}
 management_nm() {
-    nmcli -g GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS device show doe-nm
+    nmcli -g GENERAL.STATE,GENERAL.CONNECTION device show doe-nm
+    nm_address
+    nmcli -t -f UUID,DEVICE connection show --active | grep -F ":doe-nm"
+}
+nm_ready() {
+    local state
+    state=$(nmcli -g GENERAL.STATE,GENERAL.CONNECTION device show doe-nm) || return 1
+    [[ $state == $'100 (connected)\ndotm-pppoe-e2e' ]] && nm_address >/dev/null
 }
 wait_until() {
     local deadline=$((SECONDS + $1))
@@ -96,6 +107,7 @@ NM
         connection.autoconnect no ipv4.method manual ipv4.addresses 198.18.26.1/24 \
         ipv4.never-default yes ipv6.method disabled
     nmcli --wait 10 connection up dotm-pppoe-e2e
+    wait_until 10 nm_ready
     management_nm > "$fixture/nm.before"
     ip route show table main | grep -v "dev $ppp_link " > "$fixture/management.before"
 }
@@ -158,6 +170,7 @@ cleanup() {
     if [[ -f /run/NetworkManager/conf.d/95-dotm-pppoe-e2e.conf ]]; then
         nmcli connection delete dotm-pppoe-e2e 2>/dev/null || true
         systemctl stop NetworkManager.service
+        ip link delete doe-nm 2>/dev/null || true
         rm -f /run/NetworkManager/conf.d/95-dotm-pppoe-e2e.conf
     fi
     if [[ -f $fixture/ip6-forwarding.before ]]; then
