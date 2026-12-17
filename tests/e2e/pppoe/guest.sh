@@ -39,6 +39,7 @@ ppp_address() {
 }
 lan_address() {
     ip -6 -o address show scope global dev "$lan_link" |
+        grep -Ev ' (tentative|dadfailed|deprecated)( |$)' |
         grep -F "inet6 ${1}::1/64 "
 }
 old_address_absent() {
@@ -47,7 +48,7 @@ old_address_absent() {
 }
 wait_client_slaac() {
     ip -n "$lan" -6 -o address show scope global dev eth0 |
-        grep -v ' tentative ' |
+        grep -Ev ' (tentative|dadfailed|deprecated)( |$)' |
         grep -F "inet6 ${1}:"
 }
 isp_ppp_ready() {
@@ -202,9 +203,13 @@ case "$1" in
         ;;
     lan)
         wait_until 45 lan_address "$2"
-        wait_until 25 wait_client_slaac "$2"
         ip -n "$internet" -6 route replace "$2::/64" dev doe-isp-ppp
-        ip netns exec "$lan" ping -6 -w 8 -c 2 2001:db8:260::1
+        wait_until 60 wait_client_slaac "$2"
+        client_route() {
+            ip -n "$lan" -6 route show default dev eth0 | grep -F 'via fe80:'
+        }
+        wait_until 20 client_route
+        wait_until 20 ip netns exec "$lan" ping -6 -W 1 -w 3 -c 2 2001:db8:260::1
         ;;
     renew)
         renewals() { journalctl -b --no-pager -u "$isp6" | grep -c 'DHCPv6 type=5' || true; }
