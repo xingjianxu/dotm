@@ -68,7 +68,7 @@ set -euo pipefail
 ! compgen -G '/etc/paru.conf.bak*' || exit 1
 package=$(LC_ALL=C pacman -Qii paru)
 printf '%s\n' "$package" >&2
-grep -Eq '^UNMODIFIED[[:space:]]+/etc/paru\.conf$' <<<"$package"
+grep -F '/etc/paru.conf' <<<"$package" | grep -F '[unmodified]' >&2
 cat /etc/paru.conf
 GUEST
 
