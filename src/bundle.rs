@@ -51,6 +51,7 @@ const PACKAGES_CAPABILITY: &str = "packages";
 const WORKSPACE_AGE_KEY_CAPABILITY: &str = "workspace_age_key";
 const SECRET_FORMAT_CAPABILITY: &str = "secret_format";
 const NM_PSK_CAPABILITY: &str = "secret_format_nm_psk";
+const PPP_WORD_CAPABILITY: &str = "secret_format_ppp_word";
 const TOML_STRING_CAPABILITY: &str = "secret_format_toml_string";
 const URL_USERINFO_CAPABILITY: &str = "secret_format_url_userinfo";
 
@@ -183,6 +184,7 @@ fn required_capabilities<C: HasSecretFormat>(
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
         uses_secret_format(SecretFormat::JsonString).then_some(SECRET_FORMAT_CAPABILITY),
         uses_secret_format(SecretFormat::NmPsk).then_some(NM_PSK_CAPABILITY),
+        uses_secret_format(SecretFormat::PppWord).then_some(PPP_WORD_CAPABILITY),
         uses_secret_format(SecretFormat::TomlString).then_some(TOML_STRING_CAPABILITY),
         uses_secret_format(SecretFormat::UrlUserinfo).then_some(URL_USERINFO_CAPABILITY),
         has_age_key.then_some(WORKSPACE_AGE_KEY_CAPABILITY),

@@ -40,7 +40,10 @@
 - `:raw` 保留所有解密字节，可用于二进制文件、整份敏感文件和账号密码哈希。
 - `:json_string`、`:toml_string` 校验 UTF-8，移除末尾连续的 CR/LF，将值转义为带双引号的 JSON 或 TOML 字符串。JSON 值可配合 `json_content(...)`。
 - `:url_userinfo` 同样检查 UTF-8 并移除尾随 CR/LF，拒绝空文本和剩余控制字符。RFC 3986 的非保留字符原样输出，其余 UTF-8 字节编码为大写 `%HH`。
-- `:nm_psk` 移除尾随 CR/LF，接受 8–63 字节可打印 ASCII 口令或 64 字节十六进制密钥。将空格转为 `\s`、反斜杠转为 `\\` 后写入 NetworkManager keyfile 的 `psk=`。各格式的能力标记见[配置包格式](bundle.md#bundle)。
+- `:nm_psk` 移除尾随 CR/LF，接受 8–63 字节可打印 ASCII 口令或 64 字节十六进制密钥。将空格转为 `\s`、反斜杠转为 `\\` 后写入 NetworkManager keyfile 的 `psk=`。
+- `:ppp_word` 校验 UTF-8，去除尾随 CR/LF，接受 1–255 字节且没有控制字符的文本。目标端使用 PPP 配置语法转义双引号和反斜杠，生成含外层双引号的单个配置词。用于 `user` 或 `password` 的值。
+
+各格式的能力标记见[配置包格式](bundle.md#bundle)。
 
 包仅携带该次构建的声明引用的敏感项密文。发起端记录公钥、元数据及被引用密文的输入摘要，无需私钥即可构建。引用的密文缺失、格式错误或摘要不匹配时构建返回 4。使用 `dotm import --secret` 时，本机读取进程用工作区公钥加密文件后，才把密文交给配置写入进程。[整份敏感文件导入](import.md#整份敏感文件)
 

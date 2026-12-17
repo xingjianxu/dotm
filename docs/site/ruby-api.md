@@ -241,6 +241,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/imnulogin`](./builtin/modules/network/imnulogin.md) | `scope :system`。声明登录凭据和站点密文，管理手动登录、定时器和动态用户服务。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | `scope :system`。按名称管理以太网、Wi-Fi、Bond、VLAN 和网桥配置，支持静态双栈和按需激活。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单与 IPv4 网关，使用专用表并在落盘前校验。 |
+| [`network/pppoe`](./builtin/modules/network/pppoe.md) | `scope :system`。配置单条 PPPoE 线路、LCP 探测、自动重拨和可选的 DHCPv6-PD。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。默认监听所有网卡并使用目标机的系统主机名。主配置落盘前由 `testparm -s` 校验。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
 | [`network/sshd`](./builtin/modules/network/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
@@ -747,6 +748,10 @@ file "/etc/example.json",
 ### 在 NetworkManager keyfile 中插入 Wi-Fi 密钥 {#nm-psk-secret}
 
 `format: :nm_psk` 去除尾随 CR/LF，接受 8–63 字节的可打印 ASCII 口令或 64 字节十六进制密钥。目标端将每个空格转为 `\s`、每个反斜杠转为 `\\`。使用 `concat("psk=", secret("wifi.home", format: :nm_psk), "\n")`，将编码结果直接放到 `psk=` 后。使用此格式的包要求目标端支持 `secret_format_nm_psk`。[NetworkManager Wi-Fi 示例](./builtin/modules/network/networkmanager.md)
+
+### 在 PPP 配置中插入敏感项 {#ppp-word-secret}
+
+`format: :ppp_word` 去除尾随 CR/LF，接受 1–255 字节且没有控制字符的 UTF-8 文本，并按 PPP 语法转义成一个带双引号的配置词。可用 `concat("password ", secret("broadband.password", format: :ppp_word), "\n")` 写入 `password` 的值。占位符已经包含外层双引号。使用此格式的包要求目标端支持 `secret_format_ppp_word`。[PPPoE 模块示例](./builtin/modules/network/pppoe.md)
 
 完整流程、密文路径和换钥步骤见 [敏感配置与密钥管理](./secrets.md)。
 

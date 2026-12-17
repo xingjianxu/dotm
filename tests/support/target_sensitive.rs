@@ -370,6 +370,114 @@ fn nm_psk_renders_valid_values_and_encrypts_the_hidden_backup() {
 }
 
 #[test]
+fn ppp_word_quotes_credentials_and_rejects_invalid_decrypted_values() {
+    const SECRET_NAME: &str = "broadband.pass";
+    const MARKER: &str = "private-ppp-fixture";
+    let directory = TempDir::new().unwrap();
+    let root = directory.path();
+    let identity = age_workspace(root);
+    let state = state_at(root);
+    let machine = root.join("machine.toml");
+    let target = root.join("peer");
+    put(
+        root,
+        HOST,
+        format!(
+            "file {target:?}, mode: 0o600, content: \
+             concat('password ', secret('{SECRET_NAME}', format: :ppp_word), \"\n\")"
+        ),
+    );
+
+    let pass = format!(" {MARKER} \"#'\\密码 \r\n\n");
+    let encoded = format!("password \" {MARKER} \\\"#'\\\\密码 \"\n");
+    let limit = format!("{}a", "é".repeat(127));
+    assert_eq!(limit.len(), 255);
+    for (input, expected) in [
+        (pass.as_str(), encoded),
+        ("#", "password \"#\"\n".to_owned()),
+        (&limit, format!("password \"{limit}\"\n")),
+    ] {
+        seal(root, SECRET_NAME, input.as_bytes());
+        let bundle = build(root);
+        assert_eq!(bundle.manifest.format_version, 2);
+        assert_eq!(
+            bundle.manifest.required_capabilities,
+            ["secret_format_ppp_word", "workspace_age_key"]
+        );
+        let prepared = apply::prepare_with_identity(&bundle, &state, &machine, &identity).unwrap();
+        assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
+        assert!(!format!("{:?}", prepared.plan()).contains(MARKER));
+        let applied = prepared.execute();
+        assert_eq!(applied.exit_code, 0, "{:?}", applied.plan);
+        assert!(!format!("{:?}", applied.plan).contains(MARKER));
+        assert_eq!(fs::read_to_string(&target).unwrap(), expected);
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    let previous = fs::read(&target).unwrap();
+    let over_limit = "é".repeat(128);
+    for invalid in [
+        b"\r\n".as_slice(),
+        b"private-ppp-fixture\0",
+        b"private-ppp-fixture\rbad",
+        b"private-ppp-fixture\nbad",
+        b"private-ppp-fixture\tbad",
+        b"private-ppp-fixture\x7f",
+        b"private-ppp-fixture\xff",
+        "private-ppp-fixture\u{0085}bad".as_bytes(),
+        over_limit.as_bytes(),
+    ] {
+        seal(root, SECRET_NAME, invalid);
+        let bundle = build(root);
+        let rejected = apply::prepare_with_identity(&bundle, &state, &machine, &identity).unwrap();
+        assert_eq!(rejected.exit_code(), 3, "{:?}", rejected.plan());
+        let diagnostic = format!("{:?}", rejected.plan());
+        assert!(diagnostic.contains("ppp_word"), "{diagnostic}");
+        assert!(!diagnostic.contains(MARKER), "{diagnostic}");
+        assert_eq!(fs::read(&target).unwrap(), previous);
+    }
+
+    let shell = program("sh");
+    let validator =
+        r#"IFS= read -r line < "$1"; printf '%s\n' "$line"; printf '%s\n' "$line" >&2; exit 37"#;
+    seal(root, SECRET_NAME, pass.as_bytes());
+    put(
+        root,
+        HOST,
+        format!(
+            "file {target:?}, mode: 0o600, backup: :hidden, \
+             content: concat('password ', secret('{SECRET_NAME}', format: :ppp_word), \"\n\"), \
+             validate: [{shell:?}, '-c', {validator:?}, 'validate', '%s']"
+        ),
+    );
+    let bundle = build(root);
+    let prepared = apply::prepare_with_identity(&bundle, &state, &machine, &identity).unwrap();
+    assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
+    let rejected = prepared.execute();
+    assert_ne!(rejected.exit_code, 0);
+    assert!(rejected.backups.is_empty());
+    let diagnostic = format!("{:?}", rejected.plan);
+    assert!(diagnostic.contains("37"), "{diagnostic}");
+    assert!(!diagnostic.contains(MARKER), "{diagnostic}");
+    assert_eq!(fs::read(&target).unwrap(), previous);
+    assert_no_staged_files(root);
+    assert!(!root.join(".peer.bak").exists());
+    let db = rusqlite::Connection::open(&state.database).unwrap();
+    let error: String = db
+        .query_row(
+            "SELECT error FROM apply_runs WHERE status = 'failed' ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(error.contains("37"), "{error}");
+    assert!(!error.contains(MARKER), "{error}");
+}
+
+#[test]
 fn sensitive_validation_failure_keeps_original_and_never_publishes_a_backup() {
     let directory = TempDir::new().unwrap();
     let root = directory.path();

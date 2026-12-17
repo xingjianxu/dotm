@@ -63,6 +63,7 @@
 | `network/ddns-go`、`network/dnsmasq`、`network/easytier`、`network/fail2ban`、`network/smbd`、`network/sshd`、`network/xray` | 现有本地配置检查。Fail2Ban 在临时树校验，sshd 在需要时使用临时主机密钥。 |
 | `network/networkmanager` | `nmcli --offline` 解析暂存连接文件。 |
 | `network/nftables` | 在安装的独立网络命名空间执行 `nft -c`。规则由目标启动时的 `dotm-nftables.service` 加载。 |
+| `network/pppoe` | 对暂存拨号文件在隔离网络命名空间中用临时以太网接口执行 `pppd dryrun`。专用 IPv6 配置用 `dhcpcd --variables` 检查。服务由目标开机时启动。 |
 
 ## 实现架构、缓存纯度与发起端工具
 
