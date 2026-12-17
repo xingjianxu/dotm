@@ -7,6 +7,7 @@ mod packages;
 pub mod resources;
 pub mod secrets;
 pub mod state;
+pub mod sync;
 pub mod target;
 pub mod transport;
 

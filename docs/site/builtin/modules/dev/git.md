@@ -71,6 +71,15 @@ Git 用户配置的读取顺序见 [Git 配置文档](https://git-scm.com/docs/g
 
 ## 常见场景与协作
 
+### 回收已部署主机上的 Git 身份改动
+
+以受管用户身份更新已声明的邮箱，再回到发起端的工作区预览回写。确认预览后去掉 `--dry-run` 执行回写。通过 SSH 操作 `lab` 时，给 `dotm pull` 加上 `--host lab`。
+
+```bash
+git config --global user.email alice@work.example.org
+dotm pull --dry-run '~/.gitconfig'
+```
+
 ### 在多台主机共享别名
 
 在共用 feature 中声明 `aliases: { st: "status", lg: "log --oneline" }`。某台主机可以再用 `aliases: { st: "status --short", lg: nil }` 调整该用户的别名。

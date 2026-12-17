@@ -20,6 +20,7 @@ mod actions;
 mod apply;
 mod installation;
 pub(crate) mod login_shells;
+pub(crate) mod sync;
 mod withdrawal;
 pub(crate) use apply::ApplyStore;
 pub(crate) use installation::{InstalledPackages, PackageGroups};
@@ -51,6 +52,49 @@ pub struct StatePaths {
 }
 
 impl StatePaths {
+    /// Use the apply lock without creating it or adjusting ownership and permissions.
+    pub(crate) fn lock_sync_read_only(&self) -> io::Result<Option<File>> {
+        let open = || -> io::Result<File> {
+            let parent = crate::target::open_parent(&self.apply_lock)?
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            let name = self.apply_lock.file_name().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid apply lock path")
+            })?;
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+                .open(crate::target::descriptor_path(&parent).join(name))?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.nlink() != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "apply lock must be a regular file with one link",
+                ));
+            }
+            if self.apply_lock == Path::new(SYSTEM_APPLY_LOCK)
+                || self.apply_lock == Path::new(INSTALL_APPLY_LOCK)
+            {
+                check_system_owner(&metadata, true)?;
+            }
+            file.lock_shared()?;
+            Ok(file)
+        };
+        match open() {
+            Ok(lock) => Ok(Some(lock)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match fs::symlink_metadata(&self.database) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(error),
+                    Ok(_) => Err(uninitialized_lock()),
+                }
+            }
+            Err(error) => Err(io::Error::new(
+                error.kind(),
+                format!("{}: {error}", self.apply_lock.display()),
+            )),
+        }
+    }
+
     pub fn installation() -> Self {
         Self {
             apply_lock: PathBuf::from(INSTALL_APPLY_LOCK),

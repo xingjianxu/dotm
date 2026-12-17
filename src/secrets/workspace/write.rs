@@ -82,6 +82,96 @@ fn previous(
     Ok(bytes)
 }
 
+pub struct CiphertextUpdate {
+    pub path: String,
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+/// Prepare replacements for an existing workspace store under the workspace lock.
+pub fn prepare_ciphertext_updates(
+    workspace: &Path,
+    recipient: &str,
+    items: &BTreeMap<SecretItem, Vec<u8>>,
+) -> io::Result<Vec<CiphertextUpdate>> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    if public_key(workspace)? != recipient {
+        return Err(io::Error::other("workspace public key changed during pull"));
+    }
+    let before = read_optional(workspace, METADATA)?
+        .ok_or_else(|| io::Error::other("missing secrets/metadata.json"))?;
+    let mut metadata = Metadata::decode(Some(&before), recipient)?;
+    let mut updates = Vec::new();
+    for (item, ciphertext) in items {
+        if !item.valid() {
+            return Err(io::Error::other("invalid secret name"));
+        }
+        let path = item.relative_path();
+        let before = previous(workspace, item, &metadata, recipient)?
+            .ok_or_else(|| io::Error::other("missing secret ciphertext"))?;
+        super::verify_ciphertext(ciphertext, recipient)
+            .map_err(|error| path_error(Path::new(&path), error))?;
+        metadata.items.insert(item.name.clone(), sha256(ciphertext));
+        updates.push(CiphertextUpdate {
+            path,
+            before,
+            after: ciphertext.clone(),
+        });
+    }
+    updates.push(CiphertextUpdate {
+        path: METADATA.to_owned(),
+        before,
+        after: metadata.encode()?,
+    });
+    Ok(updates)
+}
+
+/// Under the exclusive workspace lock, publish a prepared secret batch through the durable
+/// secret journal. The error flag identifies failures after the journal became authoritative.
+pub fn commit_ciphertext_updates(
+    workspace: &Path,
+    recipient: &str,
+    updates: Vec<CiphertextUpdate>,
+) -> Result<(), (bool, io::Error)> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let cancellation = Cancellation::watch().map_err(|error| (false, error))?;
+    let (expected, changes): (BTreeMap<_, _>, BTreeMap<_, _>) = updates
+        .into_iter()
+        .map(|update| {
+            (
+                (update.path.clone(), update.before),
+                (update.path, Some(update.after)),
+            )
+        })
+        .unzip();
+    transaction::publish(
+        workspace,
+        changes,
+        || cancellation.check(),
+        || {
+            if public_key(workspace)? != recipient {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "workspace public key changed during pull. Retry the command",
+                ));
+            }
+            for (path, before) in expected {
+                if read_optional(workspace, &path)?.as_deref() != Some(before.as_slice()) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{path:?} changed during pull. Retry the command"),
+                    ));
+                }
+            }
+            cancellation.check()
+        },
+    )
+}
+
 fn write(
     workspace: &Path,
     item: &SecretItem,

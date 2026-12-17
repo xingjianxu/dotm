@@ -16,6 +16,7 @@ mod output;
 mod plan_cli;
 mod ports_cli;
 mod secret_cli;
+mod sync_cli;
 
 use cli::{Cli, Command, ConfigCommand, EnvCommand, HostListArgs};
 use output::{Output, Tone, clean};
@@ -34,6 +35,9 @@ fn run() -> io::Result<u8> {
         Command::Config { command } => handle_config(run_config(command)),
         Command::Plan(options) => plan_cli::run(&options, false),
         Command::Apply(options) => plan_cli::run(&options, true),
+        Command::Diff(options) => sync_cli::run(&options, None),
+        Command::Pull(options) => sync_cli::run(&options.target, Some(&options)),
+        Command::SyncRead { host_probe } => sync_cli::serve(host_probe),
         Command::Import(options) => import_cli::run(&options),
         Command::Key(command) => key_cli::key(command),
         Command::Decrypt(options) => key_cli::decrypt(&options),

@@ -8,6 +8,45 @@ dotm import <本机路径> <目标.rb> [选项]
 
 第一个参数指定本机来源。相对路径从当前目录解析，例如 `lab:config` 指当前目录下的同名文件，冒号是文件名的一部分。第二个参数指定写入声明的 Ruby 文件，可使用相对于当前目录的路径或绝对路径，文件须在配置工作区内。导入阶段只写配置工作区。检查生成的声明和配套文件后，用 `dotm plan` 预览，执行 `dotm apply` 时目标端才会接管文件。
 
+<a id="pull"></a>
+
+## 把实机修改同步回仓库
+
+直接改过受管文件后，先运行 `dotm diff`。**在保留手工改动之前不要运行 `apply`**，它会按工作区声明覆盖实机文件。首次使用反向同步时，如果旧版部署没有留下比较基线，请先备份需要保留的实机内容，再用原有的 `import` 或手动合并更新源文件。
+
+例如，已经部署过带 `source:` 的 Neovim 目录，在本机修改了 `init.lua` 后，可以只回收这一个文件。
+
+```bash
+dotm diff '~/.config/nvim/init.lua'
+dotm pull --dry-run '~/.config/nvim/init.lua'
+dotm pull '~/.config/nvim/init.lua'
+git status --short
+git diff
+dotm plan
+```
+
+普通文本里 `-` 是工作区原文，`+` 是实机内容。看到 `target` 表示只有实机改过，`workspace` 表示只有仓库改过，`conflict` 表示双方改动不同。遇到冲突先人工合并。看到 `converged` 表示双方已经一致，下一次成功的 `apply` 会更新比较基线。`pull` 不提交 Git，也不会部署或重载服务。
+
+远程主机同样从管理机的配置仓库操作。以下例子假设 `lab` 已部署过这个文件。
+
+```bash
+dotm diff --host lab --sudo /etc/example/app.conf
+dotm pull --host lab --sudo --dry-run /etc/example/app.conf
+dotm pull --host lab --sudo /etc/example/app.conf
+dotm plan --host lab --sudo
+```
+
+| 遇到的情况 | 处理方法 |
+| --- | --- |
+| 新增了目录内的普通文件 | 预演整个目录，核对新增项和排除规则。新文件可能含私密数据，先排除这种文件并单独加密管理。 |
+| 实机删了文件 | 核对后用 `--delete` 确认从递归源目录删除。独立声明需手动修改。 |
+| 多个主机或路径共用同一个源 | 核对报告中的其他使用位置，确认都应变化再加 `--allow-shared`。 |
+| 整份敏感文件 | 用 `--secret` 显式授权加密回收。拼接或经转义的敏感项需要单独编辑。 |
+| ERB、Ruby 或内置模块生成的配置 | 根据报告修改模板或声明。[`dev/git`](./builtin/modules/dev/git.md) 可回收直接声明的用户名和邮箱。 |
+| 状态为 `unknown` | 核对部署历史、文件类型和读取权限。保留实机副本，人工核对来源后再处理。 |
+
+不给路径时，一项冲突就会挡住本次所有回写。可以指定路径单独处理其他文件。引号里的 `~` 按声明中的目标账号匹配。如果多位用户都有相同的相对路径，请用目标端绝对路径选定一位用户。
+
 ## 导入本机文件
 
 假设你想把当前用户的 Git 配置收进 `modules/git/module.rb`：

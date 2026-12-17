@@ -29,6 +29,29 @@ pub(in crate::secrets) fn commit(
     changes: BTreeMap<String, Option<Vec<u8>>>,
     check: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
+    publish(workspace, changes, check, || Ok(())).map_err(|(_, error)| error)
+}
+
+/// A true error flag means the journal was published and recovery must complete it.
+pub(in crate::secrets) fn publish(
+    workspace: &Path,
+    changes: BTreeMap<String, Option<Vec<u8>>>,
+    check: impl Fn() -> io::Result<()>,
+    validate: impl FnOnce() -> io::Result<()>,
+) -> Result<(), (bool, io::Error)> {
+    stage(workspace, changes, check, validate).map_err(|error| (false, error))?;
+    File::open(workspace)
+        .and_then(|root| root.sync_all())
+        .and_then(|()| recover(workspace))
+        .map_err(|error| (true, error))
+}
+
+fn stage(
+    workspace: &Path,
+    changes: BTreeMap<String, Option<Vec<u8>>>,
+    check: impl Fn() -> io::Result<()>,
+    validate: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let staging = Builder::new()
         .prefix(".dotm-secrets-stage-")
         .tempdir_in(workspace)?;
@@ -72,9 +95,8 @@ pub(in crate::secrets) fn commit(
         NamedTempFile::new_in(parent)?;
     }
     check()?;
-    fs::rename(staging.path(), workspace.join(JOURNAL))?;
-    File::open(workspace)?.sync_all()?;
-    recover(workspace)
+    validate()?;
+    fs::rename(staging.path(), workspace.join(JOURNAL))
 }
 
 pub(crate) fn recover(workspace: &Path) -> io::Result<()> {

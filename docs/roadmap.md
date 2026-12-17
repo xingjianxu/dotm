@@ -110,6 +110,10 @@
 | 环境四步：显式执行、systemd、PAM、撤回与恢复 | [#21](https://github.com/xingjianxu/dotm/issues/21)、[#22](https://github.com/xingjianxu/dotm/issues/22)、[#23](https://github.com/xingjianxu/dotm/issues/23)、[#24](https://github.com/xingjianxu/dotm/issues/24) |
 | 同一构建的整版回归与结果归档 | [#25](https://github.com/xingjianxu/dotm/issues/25) |
 
+## 受管文件反向同步
+
+[#254 比较并回收本机或 SSH 目标的手工修改](https://github.com/xingjianxu/dotm/issues/254) 依赖 [#5](https://github.com/xingjianxu/dotm/issues/5)、[#59](https://github.com/xingjianxu/dotm/issues/59) 和 [#203](https://github.com/xingjianxu/dotm/issues/203)。
+
 ## 离线安装盘
 
 | 任务卡 | 直接前置 |

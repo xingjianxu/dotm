@@ -27,6 +27,10 @@ file "~/dotm-demo.conf", content: "managed by dotm\n", mode: 0o600
 - New workspace or reusable declarations. [Quickstart](https://xingjianxu.github.io/dotm/quickstart.html) · [Ruby DSL](https://xingjianxu.github.io/dotm/ruby-api.html) · [Examples](https://xingjianxu.github.io/dotm/examples.html)
 - Existing files to migrate or secrets to manage. [Import](https://xingjianxu.github.io/dotm/import.html) · [Sensitive configuration](https://xingjianxu.github.io/dotm/secrets.html)
 
+## Recover edits made on a managed host
+
+Before applying over a hand-edited file, inspect it with `dotm diff --json '/absolute/path'` or a quoted `'~/path'`. Add `--host <name>` for SSH. Use `dotm pull --dry-run` with the same selection to check the source and affected hosts. When asked to recover changes, run `dotm pull` after resolving conflicts and reviewing any requested deletion, shared-source or encrypted-file permissions. Check `git status`, `git diff` and the next plan. The next successful apply refreshes the baseline. [Recover target edits](https://xingjianxu.github.io/dotm/import.html#pull)
+
 ## Build, preview, and deploy
 
 - For an offline check, run `dotm build --host <name>` or `dotm build` for the local host selection. `build --host` selects a configuration without connecting. A successful build validates Ruby evaluation and bundle creation. Use `plan` for checks against live target state.

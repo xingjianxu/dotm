@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -195,7 +195,7 @@ fn prepare_with_key<'a>(
     if let Some(lock) = &lock
         && managed
             .as_ref()
-            .is_ok_and(|snapshot| snapshot.has_deletion_intents)
+            .is_ok_and(|snapshot| !snapshot.deletion_intents.is_empty())
     {
         if installing {
             return Err(PreflightError {
@@ -528,6 +528,25 @@ impl PreparedApply<'_> {
             {
                 return Err(record_failure(&mut store, run, None, issue));
             }
+            let reviewed_overwrites: BTreeSet<_> = self
+                .plan
+                .resources
+                .iter()
+                .filter(|resource| resource.overwrites_local_changes)
+                .map(|resource| resource.desired.path.as_path())
+                .collect();
+            if let Some(resource) = refreshed.resources.iter().find(|resource| {
+                let path = resource.desired.path.as_path();
+                resource.overwrites_local_changes
+                    && !self.plan.sysuser_files.contains(path)
+                    && !reviewed_overwrites.contains(path)
+            }) {
+                let issue = resource_error(
+                    resource,
+                    "account changes revealed a local modification that would be overwritten; rerun dotm plan before applying",
+                );
+                return Err(record_failure(&mut store, run, None, issue));
+            }
             for account in &mut self.plan.accounts {
                 if let Some(current) = refreshed
                     .accounts
@@ -540,15 +559,22 @@ impl PreparedApply<'_> {
                     }
                 }
             }
-            let mut early_resources: BTreeMap<_, _> = std::mem::take(&mut self.plan.resources)
+            let mut original_resources: BTreeMap<_, _> = std::mem::take(&mut self.plan.resources)
                 .into_iter()
-                .filter(|resource| self.plan.sysuser_files.contains(&resource.desired.path))
                 .map(|resource| (resource.desired.path.clone(), resource))
                 .collect();
-            // Keep the applied changes and backup paths in the final report.
+            // Keep results from already applied sysusers files and use the original
+            // observation for file operations still to be performed.
             for resource in &mut refreshed.resources {
-                if let Some(original) = early_resources.remove(&resource.desired.path) {
-                    *resource = original;
+                if let Some(original) = original_resources.remove(&resource.desired.path) {
+                    if self.plan.sysuser_files.contains(&resource.desired.path) {
+                        *resource = original;
+                    } else {
+                        resource.overwrites_local_changes |= original.overwrites_local_changes;
+                        if original.preflight_object.is_some() {
+                            resource.preflight_object = original.preflight_object;
+                        }
+                    }
                 }
             }
             refreshed.accounts = std::mem::take(&mut self.plan.accounts);
@@ -682,8 +708,12 @@ impl PreparedApply<'_> {
             )
             .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         }
+        let sync_records =
+            target::sync::successful_records(self.bundle, &self.plan).map_err(|error| {
+                record_failure(&mut store, run, None, Issue::message(error.to_string()))
+            })?;
         store
-            .record_success(run)
+            .record_success(run, &sync_records, &self.plan.resources)
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))
     }
 

@@ -9,6 +9,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use crate::output::Color;
 use crate::{
     completion_cli, disk_cli, import_cli, install_cli, key_cli, plan_cli, ports_cli, secret_cli,
+    sync_cli,
 };
 
 #[derive(Parser)]
@@ -45,6 +46,15 @@ pub(super) enum Command {
     Plan(plan_cli::PlanArgs),
     /// Apply changes on the target
     Apply(plan_cli::PlanArgs),
+    /// Compare managed files with the workspace and last successful deployment
+    Diff(sync_cli::TargetArgs),
+    /// Bring target file edits back into the workspace
+    Pull(sync_cli::PullArgs),
+    #[command(name = "__sync-read", hide = true, disable_help_flag = true)]
+    SyncRead {
+        #[arg(long)]
+        host_probe: bool,
+    },
     /// Import a local path into the workspace
     Import(import_cli::ImportArgs),
     /// Manage the workspace age key
@@ -207,7 +217,7 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
                 return plan_cli::usage_error(command == Some("apply"), json);
             }
             Some("__install-apply") => return plan_cli::install_usage_error(),
-            Some("__import-read" | "__complete") => return Ok(2),
+            Some("__import-read" | "__sync-read" | "__complete") => return Ok(2),
             _ => {}
         }
     }

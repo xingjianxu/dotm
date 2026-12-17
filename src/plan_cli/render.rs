@@ -426,6 +426,9 @@ fn resources(changes: &[Value], planning: bool, verbose: bool) -> Vec<Row> {
                 return None;
             }
             let mut row = Row::new(mark, path).status(status);
+            if planning && change["overwrites_local_changes"] == true {
+                row.details.push("warning: apply will overwrite local changes. Review with dotm diff or recover with dotm pull first".into());
+            }
             if let Some(path) = backup.as_str() {
                 let encrypted = change["encrypted_backup"] == true;
                 let label = match (planning, encrypted) {

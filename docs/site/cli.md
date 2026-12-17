@@ -14,6 +14,8 @@
 | [`dotm installer build`](./install.md) | 生成一台主机的 Arch LiveCD 安装器及可选离线资源。 |
 | [`dotm disk`](#disk) | 生成独立离线磁盘脚本，或准备 Snapper 签名包集。 |
 | `dotm config` | 查看或修改本机与当前用户的本地配置。 |
+| [`dotm diff`](./import.md#pull) | 比较上次成功部署、工作区和实机的文件内容。 |
+| [`dotm pull`](./import.md#pull) | 把受管文件的实机改动同步回工作区。 |
 | `dotm import` | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
 | `dotm key` | 生成、编辑本地 age 私钥或导出公钥。 |
 | `dotm secret` | 创建、编辑或重新加密仓库中的敏感配置项。 |
@@ -131,6 +133,15 @@ jobs = 4
 ```
 
 ## 导入、密钥、敏感配置与环境命令
+
+### 查看和回收实机修改
+
+```bash
+dotm diff [--host <名称>] [--sudo] [--json] [路径]
+dotm pull [--host <名称>] [--sudo] [--json] [--dry-run] [--delete] [--allow-shared] [--secret] [路径]
+```
+
+每次检查一台主机，用绝对路径或带引号的 `~/路径` 选择受管文件或目录。省略路径会扫描全部受管文件内容。显式指定 `--host` 走 SSH。使用 `--sudo` 只为目标端读取提权。预演和正式回收如果被阻塞，均返回 4。详见[按路径回收、确认共享和删除](./import.md#pull)。
 
 ### 导入配置
 
