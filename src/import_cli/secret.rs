@@ -170,8 +170,10 @@ impl Plan<'_> {
                 || !same_file && (matches_target || decl.secret_uses.contains(item))
             {
                 return Err(Error::conflict(format!(
-                    "{}:{}: secret import conflicts with an existing declaration",
-                    self.entry, decl.line
+                    "{}:{}: secret import conflicts with an existing declaration for {}",
+                    self.entry,
+                    decl.line,
+                    ciphertext.display(),
                 )));
             }
             if decl.uncertain_secret
@@ -198,8 +200,10 @@ impl Plan<'_> {
         {
             if tree_includes(ciphertext, Path::new(root), exclude) {
                 return Err(Error::conflict(format!(
-                    "{}:{}: secret import conflicts with an existing directory declaration",
-                    site.path, site.line,
+                    "{}:{}: secret import conflicts with an existing directory declaration for {}",
+                    site.path,
+                    site.line,
+                    ciphertext.display(),
                 )));
             }
         }
@@ -241,8 +245,10 @@ impl Plan<'_> {
                             && (owned || declaration.source.builtin || !fragments.is_empty()))
             {
                 return Err(Error::conflict(format!(
-                    "{}:{}: secret import conflicts with an existing declaration",
-                    declaration.source.path, declaration.source.line,
+                    "{}:{}: secret import conflicts with an existing declaration for {}",
+                    declaration.source.path,
+                    declaration.source.line,
+                    ciphertext.display(),
                 )));
             }
             already_declared |= same_file;
