@@ -32,6 +32,24 @@ record() {
     fi
 }
 apply() { record "$1" "$2" on_a 'dotm apply --host lab --sudo --json'; }
+configure_router() {
+    local status=0
+    on_a 'dotm apply --host lab --sudo --json' > "$out/configure.stdout" \
+        2> "$out/configure.stderr" || status=$?
+    if (( status == 0 )); then
+        printf 'configure\t0\t0\n' | tee -a "$out/status"
+        return
+    fi
+    if (( status != 1 )) || ! grep -Fq 'unit dnsmasq.service (system): systemctl start:' "$out/configure.stderr"; then
+        cat "$out/configure.stderr" >&2
+        return "$status"
+    fi
+    printf 'configure-stock-dnsmasq\t1\t1\n' | tee -a "$out/status"
+    record 0 fixture-dnsmasq-sandbox guest recover-dnsmasq-sandbox
+    # Retry the same full bundle. Reapplying the smaller bootstrap bundle here
+    # would retire its pending reload and restart actions.
+    apply 0 configure-retry
+}
 gate() { record 0 "$1" guest gate "$2"; }
 query() {
     local label=$1 address=$2 protocol=$3 name=$4 expected=$5
@@ -148,7 +166,7 @@ RUBY
 record 0 build on_a 'dotm build --host lab --json'
 record 0 ports on_a 'dotm ports --host lab --json'
 record 0 plan on_a 'dotm plan --host lab --sudo --json'
-apply 0 configure
+configure_router
 record 0 no-isp-yet root_b 'test ! -e /run/pppoe-dns.conf'
 gate without-isp 1
 record 2 wrong-health-destination root_b "$guard enable dns_entry 10.73.0.1 2053"

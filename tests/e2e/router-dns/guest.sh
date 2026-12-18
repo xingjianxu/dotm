@@ -27,22 +27,6 @@ prepare() {
     cp -P -- /etc/resolv.conf "$fixture/resolv.before"
     systemd-run --quiet --collect --wait --pipe --unit=dns273-networkd-takeover \
         /usr/bin/bash "$fixture/guest.sh" freeze-networkd
-    local namespace_status=0
-    systemd-run --quiet --collect --wait --unit=dns273-device-probe \
-        -p PrivateDevices=yes -p ProtectSystem=full /usr/bin/true || namespace_status=$?
-    if (( namespace_status == 226 )); then
-        journalctl -b --no-pager -u dns273-device-probe.service \
-            | grep -F 'Failed to set up mount namespacing: /dev: Inappropriate ioctl for device'
-        # The pinned disposable VM kernel and systemd fail this mount setup
-        # before exec. Exercise the packaged dnsmasq with only that test
-        # sandbox option relaxed. The product unit stays untouched.
-        install -d /run/systemd/system/dnsmasq.service.d
-        printf '%s\n' '[Service]' 'PrivateDevices=no' \
-            > /run/systemd/system/dnsmasq.service.d/99-dns273-lab-kernel.conf
-        systemctl daemon-reload
-    elif (( namespace_status != 0 )); then
-        return "$namespace_status"
-    fi
     install -d /run/NetworkManager/conf.d
     printf '[keyfile]\nunmanaged-devices=*,except:interface-name:%s\n' "$lan" \
         > /run/NetworkManager/conf.d/20-dotm-router-dns-e2e.conf
@@ -69,6 +53,21 @@ prepare() {
     systemd-run --quiet --collect --unit=dns273-upstream \
         -p "NetworkNamespacePath=/run/netns/$isp" \
         /usr/bin/python "$fixture/fixture.py" isp
+}
+
+recover_dnsmasq_sandbox() {
+    local dropin=/run/systemd/system/dnsmasq.service.d/99-dns273-lab-kernel.conf
+    test ! -e "$dropin"
+    journalctl -b --no-pager -u dnsmasq.service -n 50 \
+        | grep -F 'Failed to set up mount namespacing: /dev: Inappropriate ioctl for device'
+    # The pinned disposable VM kernel and systemd fail this mount setup
+    # before exec. Exercise the packaged dnsmasq with only that test sandbox
+    # option relaxed. The package's unit file stays untouched.
+    systemctl stop dnsmasq.service
+    systemctl reset-failed dnsmasq.service
+    install -d "$(dirname "$dropin")"
+    printf '%s\n' '[Service]' 'PrivateDevices=no' > "$dropin"
+    systemctl daemon-reload
 }
 
 freeze_networkd() {
@@ -151,7 +150,12 @@ gate() {
     fi
 }
 
-start_check() { systemctl start "$health.service"; }
+start_check() {
+    # Manually drive rounds while the timer is paused, within systemd's normal
+    # start rate limit. Five checks per ten seconds arrive faster than the timer.
+    sleep 2.5
+    systemctl start "$health.service"
+}
 
 existing_flows() (
     local marker="$fixture/conntrack-${BASHPID}" child
@@ -169,6 +173,7 @@ existing_flows() (
 case ${1:-} in
     prepare) prepare ;;
     freeze-networkd) freeze_networkd ;;
+    recover-dnsmasq-sandbox) recover_dnsmasq_sandbox ;;
     isp) start_isp "$2" ;;
     ppp-up) ppp_up "$2" ;;
     ppp-down) wait_for 25 ppp_down ;;
