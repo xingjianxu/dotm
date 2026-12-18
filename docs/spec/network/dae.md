@@ -131,7 +131,7 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 
 1. 保留独立管理连接，确认基础 DNS 已就绪。对曾启用旧探测的目标机，运行 `sudo systemctl disable --now dotm-dae-dns-health.timer`，再运行 `sudo systemctl stop dotm-dae-dns-health.service`。用 `sudo /etc/dotm-nftables/local-redirect-health disable <规则名>` 撤回原授权。使用新的 TCP、UDP 查询验证基础 DNS 路径，已有连接的 NAT 映射会随连接结束或到期。
 2. 从工作区各处删去 `dns_health_check:`，包括值为 `nil` 的声明。要让查询直接进入基础 DNS，撤回对应的 nftables `local_redirect:` 规则。若这是最后一条，先应用显式空映射或用同键 `nil` 取消继承，确认重定向服务停用后再省略声明。要固定转发到 dae，确认 `dns.bind:` 匹配重定向地址、端口及协议，再去掉该规则的 `health_timeout:`。固定转发在 dae 故障时仍然生效。若使用 dnsmasq，保留使基础 DNS 和 dnsmasq 上游查询绕过 dae 透明代理的规则。
-3. 预览并应用新配置。首次应用可推迟处理旧检查文件，等 dae 的新 drop-in 生效并确认 DNS 查询正常后，再预览并确认删除旧脚本 `/etc/dae/dotm-dns-health.py`、旧 service 和 timer 单元文件以及 `/etc/tmpfiles.d/50-dotm-dae-dns-health.conf`。旧运行状态 `/run/dotm-dae-dns-health` 会在下次重启时清空。检查本机和 LAN 客户端的 DNS 查询。
+3. 预览并应用新配置。首次交互式应用时，为旧检查文件选择 `[s] 暂跳过`，让 dotm 在下次预览时继续列出这些候选。默认的 `[K] 保留` 会结束跟踪。等 dae 的新 drop-in 生效，并确认本机和 LAN 客户端的 DNS 查询正常后，再预览并确认删除旧脚本 `/etc/dae/dotm-dns-health.py`、旧 service 和 timer 单元文件以及 `/etc/tmpfiles.d/50-dotm-dae-dns-health.conf`。旧运行状态 `/run/dotm-dae-dns-health` 会在下次重启时清空。
 
 <!-- #endregion withdrawal -->
 
