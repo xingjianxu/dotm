@@ -75,6 +75,7 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 | 文件 | `symlink(path, to:, owner:, group:, validate:)` | 随上下文 | 管理符号链接，可在发布前校验暂存链接 |
 | 文件 | `resource_text(path)` | 主机 / Feature / Module | 读取配套 UTF-8 文本，原文可传入模块参数 |
 | 文件 | `workspace_resource_text(path)` | 主机 / Feature / Module | 相对工作区根目录读取 UTF-8 文本 |
+| 文件 | `workspace_resource_bytes(path)` | 主机 / Feature / Module | 相对工作区根目录读取原始字节 |
 | 文件 | `template(name, **locals)` / `concat(*values)` | 随上下文 | 渲染 ERB 模板 / 安全拼接字符串与 `secret` |
 | 文件 | `json_content(object, merge: nil)` | 主机 / Feature / Module 及其中的 ERB 模板 | 渲染确定性 JSON，支持深合并与敏感占位 |
 | 软件包 | `packages(*names)` / `aur_packages(*names)` | 主机全局 | 声明官方包 / AUR 包（支持变参或数组） |
@@ -235,7 +236,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`dev/js`](./builtin/modules/dev/js.md) | `scope :system`。通过 pacman 安装 Node.js、npm、TypeScript 及开发工具。`bun: true` 加装 Bun，`package: nil` 跳过全部安装。 |
 | [`dev/rust`](./builtin/modules/dev/rust.md) | `scope :user`。用 `default_toolchain:` 和 `toolchains:` 指定默认版本及各版本的组件与编译目标。默认使用清华 TUNA，`manage_cargo: false` 保留用户的 Cargo 配置。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | `scope :system`。通过 `caddy.host` 或现有 Caddyfile 管理站点，复用软件包提供的服务。 |
-| [`network/dae`](./builtin/modules/network/dae.md) | `scope :system`。绑定 WAN 或 LAN 接口，通过 age 节点与 HTTPS 订阅提供透明代理与域名分流。 |
+| [`network/dae`](./builtin/modules/network/dae.md) | `scope :system`。绑定 WAN 或 LAN 接口，通过 age 节点与 HTTPS 订阅提供透明代理，可配置 DNS、原生分流规则与 Geo 数据。 |
 | [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | `scope :system`。按名称合并 Cloudflare 更新条目，支持 A、AAAA 和age Token。 |
 | [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | `scope :system`。用 `role: :dns` 配置 DNS 上游和本地记录，用 `role: :router` 增加按名称合并的 IPv4、IPv6 地址池。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | `scope :system`。每台主机一个私有组网，支持静态地址或 DHCP、TCP/UDP 对等节点和监听。组网密钥使用工作区 age 条目。 |
@@ -316,6 +317,7 @@ file "/etc/example/config.json", content: config
 - **配套文件位置**：单文件入口（`features/editor.rb`）与目录入口（`features/editor/feature.rb`）里的 `source:`、`template(...)` 和 `resource_text(...)` 都默认从同名资源目录 `features/editor/` 读取；主机从 `hosts/<名称>/` 读取，module 从 `modules/<名称>/` 读取；拆分文件从其所在目录读取。
 - `resource_text(path)` 读取调用处资源目录下的 UTF-8 文件，返回普通 Ruby 字符串，保留换行和字面的 ERB 标记。可用 `completions: { deploy: resource_text("deploy.fish") }` 将脚本传入 Fish 模块。工作区源文件参与构建指纹，改动后重新求值。
 - `workspace_resource_text(path)` 以工作区根目录为基准读取 UTF-8 原文。路径及其符号链接解析后的文件都必须在工作区内。文件内容参与构建指纹。
+- `workspace_resource_bytes(path)` 沿用相同的路径与指纹规则，返回原始字节。可将读取结果作为 `file` 的 `content:`。
 - **参数早校验**：`file`、`directory`、`symlink` 只接受显式定义的关键字参数，拼写错误（如 `mod:`）或非法属性值在构建阶段即刻报错。
 - **属主与权限**：`mode:` 接收 `0..0o7777` 整数；`owner:` 和 `group:` 接收非空字符串或`0..4294967294` 范围内的整数 UID/GID。新建用户文件默认归 `target_user` 所有；已有资源的未声明属性保持原样。
 

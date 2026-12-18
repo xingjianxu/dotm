@@ -1,6 +1,6 @@
 # `network/dae` {#builtin-network-dae}
 
-让 Arch 主机使用 dae 透明代理本机或下游 LAN 流量。节点链接及订阅保存在工作区的 age 条目中。
+让 Arch 主机使用 dae 透明代理本机或下游 LAN 流量，支持自定义 DNS、分流规则和 Geo 数据。节点链接及订阅保存在工作区的 age 条目中。
 
 <BuiltinMeta
   kind="Module"
@@ -10,7 +10,7 @@
   pkg="dae、python"
   pkg-source="official"
   validate="Python URI 检查、dae validate -c"
-  targets="/etc/dae/config.dae、dae.service"
+  targets="/etc/dae/config.dae、/etc/dae/assets、dae.service"
 />
 
 > [!NOTE]
@@ -84,6 +84,42 @@ dotm secret edit dae.office-subscription
 ### 仅代理指定域名
 
 设置 `proxy_domains: ["service.example.org"]` 和 `fallback: :direct`。用实际客户端的 DNS 设置验证该域名命中代理规则，再核对未命中规则的连接走直连。若主机还有其他监听或保留端口，用 `dotm ports --host office` 核对 `:dae` 取值及冲突。[统一端口表](../../../ruby-api.md#ports)
+
+### 在拨号网关使用原生分流
+
+将 `geoip.dat` 和 `geosite.dat` 放入工作区 `assets/dae/`。示例使用 GeoIP 的 `private`、`cn` 和 GeoSite 的 `cn` 分类。WAN 使用自动探测，并在 PPPoE 接口出现时绑定 `ppp0`。
+
+~~~ruby
+ssh_ports = Array(port(:sshd, default: 22)).join(", ")
+
+use_module "network/dae",
+  node_secrets: "dae.office-node",
+  lan_interface: "br-lan",
+  wan_interface: [:auto, "ppp0"],
+  geo_data: "assets/dae",
+  routing_rules: <<~DAE,
+    pname(NetworkManager, ssh, sshd, sshd-session, sshd-auth) -> direct
+    l4proto(tcp) && sport(#{ssh_ports}) -> direct
+    l4proto(tcp) && dport(#{ssh_ports}) -> direct
+    dip(geoip:private) -> direct
+    dip(geoip:cn) -> direct
+    domain(geosite:cn) -> direct
+  DAE
+  fallback: :proxy,
+  dns: {
+    upstreams: {
+      primary: "udp://223.5.5.5:53",
+      secondary: "tcp+udp://dns.google:53"
+    },
+    request: { fallback: :primary },
+    response: { rules: [
+      "upstream(secondary) -> accept",
+      "ip(geoip:private) && !qname(geosite:cn) -> secondary"
+    ] }
+  }
+~~~
+
+用 `dotm build --host office` 在发起端生成配置包。需要核对规则和数据能否配合使用时，在隔离环境中用 dae 2.1.3 的 `dae validate -c` 检查渲染后的配置。
 
 ## 安全边界、迁移与撤回
 

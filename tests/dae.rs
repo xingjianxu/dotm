@@ -3,6 +3,7 @@
 mod age_fixture;
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -11,6 +12,7 @@ use dotm::build::{
 };
 use dotm::bundle::{BlobData, BlobFragment, BundleInfo, read_verified};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 const HOST: &str = "hosts/lab.rb";
@@ -19,6 +21,10 @@ const CONFIG: &str = "/etc/dae/config.dae";
 const DROPIN: &str = "/etc/systemd/system/dae.service.d/50-dotm-config.conf";
 const NODE: &str = "node_secrets: 'dae.node'";
 const SUBSCRIPTION: &str = "subscription_secrets: 'dae.subscription'";
+const ASSETS: &str = "/etc/dae/assets";
+// Single-category V2Ray protobuf data for TEST, with 198.51.100.35/32 and test.invalid.
+const GEOIP: &[u8] = b"\x0a\x10\x0a\x04TEST\x12\x08\x0a\x04\xc6\x33\x64\x23\x10\x20";
+const GEOSITE: &[u8] = b"\x0a\x18\x0a\x04TEST\x12\x10\x08\x02\x12\x0ctest.invalid";
 
 fn put(root: &Path, name: &str, bytes: impl AsRef<[u8]>) {
     let path = root.join(name);
@@ -145,6 +151,12 @@ fn defaults_register_the_port_and_declare_the_sensitive_system_service() {
     }
     assert!(!text.contains("lan_interface:"));
     assert!(!text.contains("allow_insecure: true"));
+    assert!(!text.contains("dns {"));
+    assert!(
+        !declarations.iter().any(|entry| {
+            entry.arguments.first().and_then(|value| value.as_str()) == Some(ASSETS)
+        })
+    );
 
     let dropin = declaration(declarations, "systemd_service", "dae.service");
     assert_eq!(dropin.arguments, ["dae.service", "50-dotm-config.conf"]);
@@ -380,10 +392,11 @@ fn rejects_invalid_sources_interfaces_policy_domains_and_package() {
         ("wan_interface: nil, lan_interface: nil", "wan_interface"),
         ("wan_interface: []", "wan_interface"),
         ("wan_interface: 'auto'", "wan_interface"),
-        ("wan_interface: ['wan0', :auto]", "wan_interface"),
+        ("wan_interface: ['wan0', 'auto']", "wan_interface"),
         ("wan_interface: 'wan0', lan_interface: 'wan0'", "interface"),
         ("lan_interface: []", "lan_interface"),
         ("lan_interface: :auto", "lan_interface"),
+        ("lan_interface: ['lan0', :auto]", "lan_interface"),
         ("lan_interface: 'a/b'", "lan_interface"),
         ("lan_interface: 'abcdefghijklmnoq'", "lan_interface"),
         (
@@ -408,6 +421,174 @@ fn rejects_invalid_sources_interfaces_policy_domains_and_package() {
     ] {
         put(root, HOST, format!("{MODULE}, {NODE}, {options}\n"));
         let error = evaluate(root, "lab").unwrap_err().to_string();
+        assert!(error.contains(diagnostic), "{options}: {error}");
+    }
+}
+
+fn geo_asset_path(name: &str, bytes: &[u8]) -> String {
+    format!("{ASSETS}/{name}-{:x}.dat", Sha256::digest(bytes))
+}
+
+#[test]
+fn renders_ordered_native_routing_and_dns_with_workspace_geo_assets() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "geo/geoip.dat", GEOIP);
+    put(root, "geo/geosite.dat", GEOSITE);
+    let output = module(
+        root,
+        &format!(
+            r#"{NODE}, wan_interface: [:auto, 'ppp0', 'ppp0'], lan_interface: 'lan0',
+            geo_data: 'geo', fallback: :direct,
+            routing_rules: ['dip(geoip:test) -> must_direct', "domain(full: 'geosite:test') -> proxy", 'domain(geosite:test) -> block'],
+            dns: {{
+                upstreams: {{main: 'udp://192.0.2.53:53', doh: 'https://dns.example.test/dns-query'}},
+                request: {{rules: 'qname(geosite:test) -> main', fallback: 'main'}},
+                response: {{rules: ['upstream(main) -> accept', 'ip(geoip:test) -> doh']}}
+            }}"#,
+        ),
+    );
+    let (text, secrets) = config(&output.declarations);
+    assert_eq!(secrets, ["dae.node"]);
+    has_line(&text, "wan_interface: 'auto,ppp0'");
+    has_line(&text, "lan_interface: 'lan0'");
+    assert!(!text.contains("pname(NetworkManager"));
+    let geoip = geo_asset_path("geoip", GEOIP);
+    let geosite = geo_asset_path("geosite", GEOSITE);
+    let relative_ip = geoip.strip_prefix("/etc/dae/").unwrap();
+    let relative_site = geosite.strip_prefix("/etc/dae/").unwrap();
+    assert!(text.contains(&format!("{relative_ip}:test")));
+    assert!(text.contains(&format!("{relative_site}:test")));
+    let routing = text.lines().map(str::trim).collect::<Vec<_>>();
+    let traffic = routing
+        .iter()
+        .position(|line| line.contains("-> must_direct"))
+        .unwrap();
+    assert!(routing[traffic].contains(relative_ip));
+    assert_eq!(
+        routing[traffic + 1],
+        "domain(full: 'geosite:test') -> proxy"
+    );
+    assert!(routing[traffic + 2].contains(relative_site));
+    assert!(routing[traffic + 2].ends_with("-> block"));
+    assert_eq!(routing[traffic + 3], "fallback: direct");
+    has_line(&text, "main: 'udp://192.0.2.53:53'");
+    has_line(&text, "doh: 'https://dns.example.test/dns-query'");
+    has_line(&text, "fallback: main");
+    has_line(&text, "fallback: accept");
+    let first_response = routing
+        .iter()
+        .position(|line| *line == "upstream(main) -> accept")
+        .unwrap();
+    assert!(routing[first_response + 1].contains(relative_ip));
+    assert!(routing[first_response + 1].ends_with("-> doh"));
+    assert!(routing.iter().any(|line| line.starts_with("qname(")
+        && line.contains(relative_site)
+        && line.ends_with("-> main")));
+
+    let directory = declaration(&output.declarations, "directory", ASSETS);
+    assert_eq!(
+        json!(directory.attributes),
+        json!({"group": "root", "mode": 0o755, "owner": "root"})
+    );
+    let action = declaration(&output.declarations, "action", "restart-dae");
+    for (name, path, expected) in [("geoip", &geoip, GEOIP), ("geosite", &geosite, GEOSITE)] {
+        let file = declaration(&output.declarations, "file", path);
+        assert_eq!(
+            json!(file.attributes),
+            json!({"group": "root", "mode": 0o644, "owner": "root"})
+        );
+        let FileData::Plain { bytes } = &file.content.as_ref().unwrap().data else {
+            panic!("expected plain binary Geo data");
+        };
+        assert_eq!(bytes, expected);
+        assert_eq!(
+            output.inputs.read_files[&format!("geo/{name}.dat")],
+            format!("{:x}", Sha256::digest(expected))
+        );
+        assert!(
+            action.attributes["watch"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(path))
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_advanced_options_and_rules_that_escape_their_section() {
+    let workspace = TempDir::new().unwrap();
+    put(workspace.path(), "geo/geoip.dat", GEOIP);
+    put(workspace.path(), "geo/geosite.dat", GEOSITE);
+    for (options, diagnostic) in [
+        (
+            "routing_rules: 'pname(ssh) -> direct', direct_domains: 'example.test'",
+            "routing_rules",
+        ),
+        (
+            "routing_rules: 'pname(ssh) -> direct', proxy_domains: 'example.test'",
+            "routing_rules",
+        ),
+        ("routing_rules: 'fallback: direct'", "routing_rules"),
+        (
+            "routing_rules: ['include { /etc/dae/private.dae }']",
+            "routing_rules",
+        ),
+        ("routing_rules: 'pname(ssh) -> unknown'", "routing_rules"),
+        (
+            r#"routing_rules: "domain(ext:'../outside.dat:test') -> proxy""#,
+            "routing_rules",
+        ),
+        (
+            r#"routing_rules: ["pname(ssh) -> direct\npname(sshd) -> proxy"]"#,
+            "routing_rules",
+        ),
+        (
+            r#"routing_rules: 'pname(ssh) -> direct } node { x: "http://x"'"#,
+            "routing_rules",
+        ),
+        ("dns: 'upstream { a: example.test }'", "dns"),
+        ("dns: {typo: {}}", "dns"),
+        (
+            "dns: {request: {rules: 'qname(full: a.example) -> missing'}}",
+            "dns",
+        ),
+        ("dns: {request: {fallback: :accept}}", "dns"),
+        ("dns: {response: {fallback: 'missing'}}", "dns"),
+        (
+            "dns: {upstreams: {office: 'http://resolver.example/dns-query'}}",
+            "dns",
+        ),
+        (
+            "dns: {upstreams: {office: 'udp://resolver.example:65536'}}",
+            "dns",
+        ),
+        (
+            "dns: {upstreams: {office: 'udp://user@resolver.example:53'}}",
+            "dns",
+        ),
+        (
+            "dns: {upstreams: {office: 'udp://a:53', 'office' => 'udp://b:53'}}",
+            "dns",
+        ),
+        (
+            "dns: {upstreams: {office: 'udp://a:53'}, response: {rules: 'qname(full: a.test) && !upstream(undefined) -> accept'}}",
+            "unknown upstream",
+        ),
+        (
+            "geo_data: 'geo', routing_rules: 'sip(geoip:test) -> direct'",
+            "sip",
+        ),
+        ("geo_data: '../outside'", "workspace_resource_bytes"),
+        ("geo_data: '/etc/dae'", "workspace_resource_bytes"),
+        ("geo_data: 'missing'", "geoip.dat"),
+    ] {
+        put(
+            workspace.path(),
+            HOST,
+            format!("{MODULE}, {NODE}, {options}\n"),
+        );
+        let error = evaluate(workspace.path(), "lab").unwrap_err().to_string();
         assert!(error.contains(diagnostic), "{options}: {error}");
     }
 }
@@ -565,4 +746,85 @@ fn cli_build_caches_verified_bundles_and_carries_only_referenced_ciphertext() {
             assert_no_bytes(blob, cleartext);
         }
     }
+}
+
+#[test]
+fn cli_build_tracks_geo_asset_updates_and_rechecks_symlinks_on_cache_hits() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        HOST,
+        format!(
+            "warn 'geo fixture evaluated'\n{MODULE}, {NODE}, geo_data: 'geo', routing_rules: ['dip(geoip:test) -> direct', 'domain(geosite:test) -> proxy']\n"
+        ),
+    );
+    let outside = TempDir::new().unwrap();
+    let geosite_path = root.join("geo/geosite.dat");
+    put(root, "geo/geoip.dat", GEOIP);
+    put(root, "data/geosite.dat", GEOSITE);
+    symlink("../data/geosite.dat", &geosite_path).unwrap();
+    age_fixture::workspace_identity(root, &root.join("lab.key"));
+    let node = b"socks5://geo-fixture-credential@proxy.example:1080";
+    let ciphertext = age_fixture::seal(root, "dae.node", node);
+
+    let build = || {
+        let output = dotm(root, &["build", "--host", "lab", "--json"])
+            .output()
+            .unwrap();
+        successful(&output);
+        assert_no_bytes(&output.stdout, node);
+        assert_no_bytes(&output.stderr, node);
+        let info = serde_json::from_slice::<BundleInfo>(&output.stdout).unwrap();
+        (info, output.stderr)
+    };
+    let (first, first_log) = build();
+    let (cached, cached_log) = build();
+    assert_eq!(first_log, b"geo fixture evaluated\n");
+    assert!(cached_log.is_empty());
+    assert_eq!(first.sha256, cached.sha256);
+
+    let mut updated_ip = GEOIP.to_vec();
+    updated_ip[15] += 1;
+    put(root, "geo/geoip.dat", &updated_ip);
+    let (updated, updated_log) = build();
+    assert_eq!(updated_log, first_log);
+    assert_ne!(updated.sha256, first.sha256);
+    assert_eq!(
+        fs::read(root.join("secrets/dae.node.age")).unwrap(),
+        ciphertext
+    );
+    let bundle = read_verified(&fs::read(&updated.path).unwrap(), &updated.sha256).unwrap();
+    assert!(bundle.blobs.values().all(|blob| blob != GEOIP));
+    for (name, bytes) in [("geoip", updated_ip.as_slice()), ("geosite", GEOSITE)] {
+        let path = geo_asset_path(name, bytes);
+        let asset = declaration(&bundle.manifest.declarations, "file", &path);
+        let BlobData::Plain { blob } = &asset.content.as_ref().unwrap().data else {
+            panic!("expected ordinary Geo data blob");
+        };
+        assert_eq!(bundle.blobs[blob], bytes);
+    }
+    let file = declaration(&bundle.manifest.declarations, "file", CONFIG);
+    let BlobData::Sensitive { secret_parts } = &file.content.as_ref().unwrap().data else {
+        panic!("expected verified sensitive config blobs");
+    };
+    assert!(secret_parts.iter().any(|part| matches!(part,
+        BlobFragment::Secret { blob, item, format: SecretFormat::JsonString }
+            if item.name == "dae.node" && bundle.blobs[blob] == ciphertext)));
+    for blob in bundle.blobs.values() {
+        assert_no_bytes(blob, node);
+    }
+
+    put(outside.path(), "same-bytes.dat", GEOSITE);
+    fs::remove_file(&geosite_path).unwrap();
+    symlink(outside.path().join("same-bytes.dat"), &geosite_path).unwrap();
+    let refused = dotm(root, &["build", "--host", "lab", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("geo/geosite.dat") && stderr.contains("workspace"),
+        "{stderr}"
+    );
 }

@@ -1,0 +1,122 @@
+def dae_rules(value, label, outbounds, geo_files, phase: :traffic, upstreams: [])
+  identifier = /[A-Za-z_][A-Za-z0-9_]*/
+  quoted = /"[^"\\{};#]*"|'[^'\\{};#]*'/
+  literal = %r{(?:#{quoted}|[A-Za-z0-9_.!/@+*?=-]+)}
+  argument = /(?:#{identifier}[ \t]*:[ \t]*)?#{literal}/
+  matcher = /!?(?!(?:include|fallback)[ \t]*\()#{identifier}[ \t]*\([ \t]*(?:#{argument}(?:[ \t]*,[ \t]*#{argument})*)?[ \t]*\)/
+  rule = /\A(#{matcher}(?:[ \t]*&&[ \t]*#{matcher})*)[ \t]*->[ \t]*(#{identifier})\z/
+  tagged_argument = /#{quoted}|(#{identifier})[ \t]*:[ \t]*(#{literal})/
+  geo_matchers = case phase
+  when :request then {"qname" => "geosite"}
+  when :response then {"qname" => "geosite", "ip" => "geoip"}
+  else {"domain" => "geosite", "ip" => "geoip", "dip" => "geoip"}
+  end
+
+  validate.extra_lines(value, label).each_with_index.filter_map do |source, index|
+    line = source.strip
+    next if line.empty? || line.start_with?("#")
+
+    site = "#{label} line #{index + 1}"
+    clauses = rule.match(line)
+    unless clauses
+      raise "#{site} must be a single dae rule in the form matcher(...) -> outbound"
+    end
+    predicate, outbound = clauses.captures
+    raise "#{site} has unknown outbound #{outbound.inspect}" unless outbounds.include?(outbound)
+
+    predicate = predicate.gsub(matcher) do |call|
+      prefix, arguments = call.split("(", 2)
+      function = prefix.strip.delete_prefix("!")
+      arguments = arguments.delete_suffix(")")
+      if phase == :response && function == "upstream"
+        tags = arguments.split(",", -1).map { |tag| dae_unquote(tag.strip) }
+        if tags.empty? || (tags - upstreams).any?
+          raise "#{site} has unknown upstream in upstream(...); use tags declared in dns upstreams"
+        end
+      end
+
+      # Match whole quoted tokens first, so an argument such as 'geoip:cn'
+      # inside another literal never changes the selected data file.
+      arguments = arguments.gsub(tagged_argument) do |token|
+        key, argument_text = Regexp.last_match.captures
+        raise "#{site} does not accept ext: data paths" if key == "ext"
+        next token unless %w[geoip geosite].include?(key)
+
+        category = dae_unquote(argument_text)
+        unless category.match?(/\A[A-Za-z0-9_.!@-]+\z/)
+          raise "#{site} requires a valid #{key} category"
+        end
+        filename = geo_files[key]
+        next token unless filename
+
+        unless geo_matchers[function] == key
+          raise "#{site} does not support #{key}: with #{function}(...) and custom geo_data"
+        end
+        "ext:'assets/#{filename}:#{category}'"
+      end
+      "#{prefix}(#{arguments})"
+    end
+    "#{predicate} -> #{outbound}"
+  end
+end
+
+def dae_unquote(value)
+  value.start_with?("'", '"') ? value[1...-1] : value
+end
+
+def dae_dns(value, geo_files)
+  dns = validate.mapping(value, %i[upstreams request response], "dns")
+  upstreams = validate.keyed_entries(dns.fetch(:upstreams, {}), "dns upstreams", case_insensitive: false)
+  upstream_lines = upstreams.sort.map do |name, url|
+    unless name.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/) && !%w[asis accept reject].include?(name)
+      raise "dns upstreams require distinct tags other than asis, accept, or reject"
+    end
+    dae_dns_url(url, "dns upstream #{name.inspect}")
+    "        #{name}: '#{url}'\n"
+  end
+
+  lines = ["\ndns {\n"]
+  unless upstream_lines.empty?
+    lines.concat(["    upstream {\n", *upstream_lines, "    }\n"])
+  end
+  lines << "    routing {\n"
+  {request: :asis, response: :accept}.each do |phase, default|
+    label = "dns #{phase}"
+    options = validate.mapping(dns.fetch(phase, {}), %i[rules fallback], label)
+    outbounds = [default.to_s, "reject", *upstreams.keys]
+    fallback = options.fetch(:fallback, default)
+    unless (String === fallback || Symbol === fallback) && outbounds.include?(fallback.to_s)
+      raise "#{label} fallback must match a named upstream or one of #{outbounds.first(2).join(', ')}"
+    end
+
+    lines << "        #{phase} {\n"
+    rules = dae_rules(options[:rules], "#{label} rules", outbounds, geo_files, phase: phase, upstreams: upstreams.keys)
+    rules.each do |rule|
+      lines << "            #{rule}\n"
+    end
+    lines << "            fallback: #{fallback}\n        }\n"
+  end
+  lines.concat(["    }\n", "}\n"])
+end
+
+def dae_dns_url(value, label)
+  endpoint = %r{\A(udp|tcp|tcp\+udp|tls|quic|https|h3|http3)://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?(/[A-Za-z0-9._~!$&()*+,=:@/%-]*)?\z}
+  parsed = endpoint.match(value) if String === value && value.ascii_only?
+  raise "#{label} must be a supported DNS upstream URI" unless parsed
+
+  scheme, host, port, path = parsed.captures
+  if path && (!%w[https h3 http3].include?(scheme) || path.match?(/%(?![0-9A-Fa-f]{2})/))
+    raise "#{label} only permits an optional URI path for HTTPS and HTTP/3"
+  end
+  if host.start_with?("[")
+    ip = host[1...-1]
+    raise "#{label} requires IPv6 inside brackets" unless ip.include?(":")
+
+    validate.ip(ip, label)
+  elsif host.match?(/\A[0-9.]+\z/) && host.include?(".")
+    validate.ip(host, label)
+  else
+    validate.domain(host.delete_suffix("."), label)
+  end
+  validate.port(port.to_i, label) if port
+end
