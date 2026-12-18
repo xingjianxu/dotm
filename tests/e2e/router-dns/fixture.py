@@ -77,9 +77,6 @@ class SocksDNS(socketserver.StreamRequestHandler):
             self.wfile.write(b"\x05\x04\x00\x01" + bytes(6))
             return
         self.wfile.write(b"\x05\x00\x00\x01" + bytes(6))
-        if self.server.blackhole.exists():
-            time.sleep(5)
-            return
         reply_stream(self.rfile, self.wfile, self.server.answer)
 
 
@@ -141,13 +138,12 @@ match sys.argv[1:]:
                 servers.append(server)
         servers.append(StreamServer(("192.0.2.55", 18088), NatEcho))
         serve(*servers)
-    case ["proxy", address, blackhole]:
+    case ["proxy", address]:
         server = StreamServer((address, 18087), SocksDNS)
-        server.blackhole = Path(blackhole)
         server.upstream = socket.inet_aton("198.51.100.61") + (15354).to_bytes(2, "big")
         server.answer = ipaddress.ip_address("192.0.2.99").packed
         serve(server)
     case ["connections", marker]:
         check_existing_flows(Path(marker))
     case _:
-        sys.exit("Expected isp, proxy ADDRESS BLACKHOLE, or connections MARKER")
+        sys.exit("Expected isp, proxy ADDRESS, or connections MARKER")

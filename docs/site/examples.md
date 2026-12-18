@@ -421,22 +421,21 @@ use_module "system/sudo",
 
 生成的 `/etc/sudoers.d/50-dotm` 允许 `ops` 组以 root 查看 SSH 服务状态，保留 `EDITOR` 环境变量，并在规则末尾追加 `Defaults lecture=never`。dotm 用目标机的 `visudo -cf` 校验后才替换该文件。[sudo 参数与应用](./builtin/modules/system/sudo.md)
 
-## 场景 11：为 PPPoE 网关配置 DNS 降级 {#gateway-dns}
+## 场景 11：为 PPPoE 网关配置 DHCP 和 DNS {#gateway-dns}
 
-网关和 DHCP 客户端都查询 `10.0.0.1:53`。dnsmasq 在 LAN 和回环接口上提供本地解析，并从 PPPoE 发布的专用文件读取运营商 DNS。dae 健康时接收 LAN 和本机的 DNS 查询，再通过 `127.0.0.1:53` 查询 dnsmasq。转发的健康授权撤回或到期后，新查询直接进入 dnsmasq。
+网关和 DHCP 客户端都查询 `10.0.0.1:53`。dnsmasq 在 LAN 和回环接口上提供本地解析，并从 PPPoE 发布的专用文件读取运营商 DNS。
 
-各模块使用一致的地址、端口和规则名。
+各模块使用一致的网关地址和上游文件路径。
 
 | 内置模块 | 配置 |
 | --- | --- |
 | [`network/pppoe`](./builtin/modules/network/pppoe.md) | 设置 `use_peer_dns: "/run/pppoe-dns.conf"`，以专用文件发布拨号下发的 DNS。 |
-| [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 使用 `role: :router`、`resolv_file: "/run/pppoe-dns.conf"`，在 LAN 池发布网关和 DNS 地址。声明一个返回稳定 A 记录的本地域名供探测使用。 |
+| [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 使用 `role: :router`、`resolv_file: "/run/pppoe-dns.conf"`，在 LAN 池发布网关和 DNS 地址。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | 用 `static_nameservers: "10.0.0.1"` 让网关本机也使用这条 DNS 路径。 |
-| [`network/nftables`](./builtin/modules/network/nftables.md) | 用网关角色声明 `local_redirect:`。为规则指定 LAN 入接口、目的地址 `10.0.0.1`、`protocol: :tcp_udp`、`port: 53`、`to_port: 1053`、`local_output: true` 和 `health_timeout: 20`。 |
-| [`network/dae`](./builtin/modules/network/dae.md) | 用 `dns.bind:` 监听 `10.0.0.1:1053` 的 TCP 和 UDP，设置上游 `udp://127.0.0.1:53`，并在 `dns_health_check:` 引用同名转发规则。 |
+| [`network/nftables`](./builtin/modules/network/nftables.md) | 网关启用 `input_policy: :drop` 时，在 LAN 接口放行 TCP 和 UDP 53，以及 DHCPv4 使用的 UDP 67。 |
 
-在 dae 流量规则中，网关 DNS 地址和 dnsmasq 发出的 DNS 查询使用 `must_direct`。这使网关的 DNS 流量可以到达 nftables 入口，降级时可以到达 dnsmasq，并使 dnsmasq 的运营商查询绕过 dae。为代理探测指定明确经过代理的 DNS 上游。选择两个能对每次新查询返回 A 记录的独立探测域。
+网关同时使用 [dae](./builtin/modules/network/dae.md) 做透明代理时，在 dae 流量规则中为发往网关 DNS 地址的查询和 dnsmasq 发出的上游查询设置 `must_direct`。这些查询由 dnsmasq 和运营商 DNS 处理。
 
 首次向已运行的目标机应用时，先应用 LAN 连接及 sysctl，再启用 dae。核对 LAN 地址、`net.ipv4.ip_forward` 及 LAN 接口的 IPv6 转发状态，并关闭全局和 LAN 接口的 IPv4 ICMP 重定向（`send_redirects`）。dae 2.1.3 在绑定 LAN 时检查这些设置。
 
-从 LAN 和网关本机各用 TCP、UDP 查询本地域名和公网域名。中断代理连通性时，验证 dae 仍运行且新查询回到 dnsmasq。恢复代理后，核对 nftables 规则计数和代理探测结果。旧 NAT 映射随各连接结束或到期。
+从 LAN 客户端确认 DHCP 下发了网关和 DNS 地址。分别在客户端和网关本机用 TCP、UDP 查询本地及公网域名。PPPoE 重拨更新上游文件后，用新的公网域名查询验证 dnsmasq 已使用最新地址。

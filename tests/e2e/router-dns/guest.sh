@@ -9,7 +9,6 @@ client=dns273-client
 isp=dns273-isp
 ppp=dns273-ppp
 guard=/etc/dotm-nftables/local-redirect-health
-health=dotm-dae-dns-health
 
 wait_for() {
     local deadline=$((SECONDS + $1))
@@ -174,13 +173,6 @@ gate() {
     fi
 }
 
-start_check() {
-    # Manually drive rounds while the timer is paused, within systemd's normal
-    # start rate limit. Five checks per ten seconds arrive faster than the timer.
-    sleep 2.5
-    systemctl start "$health.service"
-}
-
 existing_flows() (
     local marker="$fixture/conntrack-${BASHPID}" child
     ip netns exec "$client" /usr/bin/python "$fixture/fixture.py" connections "$marker" &
@@ -207,16 +199,15 @@ case ${1:-} in
     nat-probe) nat_probe ;;
     gate) gate "$2" ;;
     wait-gate) wait_for "$2" gate "$3" ;;
-    check) start_check ;;
     existing-flows) existing_flows ;;
     diagnostics)
-        systemctl show -p ActiveState -p SubState -p Result "dae.service" "$health.service" \
-            "$health.timer" ppp@dotm_pppoe.service dotm-nftables-local-redirect.service || true
+        systemctl show -p ActiveState -p SubState -p Result dae.service \
+            ppp@dotm_pppoe.service dotm-nftables-local-redirect.service || true
         nft -j list table ip dotm_local_redirect || true
         nft list table ip dotm_nat || true
         nft list table ip dotm_pppoe_mss || true
-        journalctl -b --no-pager -u dnsmasq.service -u "$health.service" \
-            -u "$health.timer" -u dotm-nftables-local-redirect.service -u dns273-isp.service || true
+        journalctl -b --no-pager -u dnsmasq.service \
+            -u dotm-nftables-local-redirect.service -u dns273-isp.service || true
         ;;
     *) exit 2 ;;
 esac

@@ -118,7 +118,7 @@ fn dns_listener_is_rendered_for_each_protocol_and_registers_its_port() {
 }
 
 #[test]
-fn optional_dns_health_schedules_probes_and_routes_test_suffixes() {
+fn native_dns_does_not_declare_the_removed_health_check() {
     let workspace = TempDir::new().unwrap();
     let result = module(
         workspace.path(),
@@ -126,43 +126,34 @@ fn optional_dns_health_schedules_probes_and_routes_test_suffixes() {
             r#"{NODE},
   dns: {{
     bind: {{address: '10.0.0.1', port: 1053, protocol: :tcp_udp}},
-    upstreams: {{primary: 'udp://127.0.0.1:53', probe: 'tcp://192.0.2.53:15353'}},
+    upstreams: {{primary: 'udp://127.0.0.1:53'}},
     request: {{fallback: :primary}}
-  }},
-  dns_health_check: {{
-    redirect: 'gateway_dns', backend: '127.0.0.1',
-    local_name: 'router.lan', expected_address: '10.0.0.1',
-    direct_name: 'direct.health.test', proxy_name: 'proxy.health.test',
-    direct_upstream: :primary, proxy_upstream: :probe,
-    interval: 5, timeout: 2, failure_threshold: 3, recovery_threshold: 3
   }}
 "#,
         ),
     );
-    let declarations = &result.declarations;
-    declaration(
-        declarations,
-        "systemd_service",
-        "dotm-dae-dns-health.service",
+    let (text, _) = config(&result.declarations);
+    has_line(&text, "primary: 'udp://127.0.0.1:53'");
+    has_line(&text, "fallback: primary");
+    assert!(!text.contains("dotm-dae-"));
+    assert!(!result.declarations.iter().any(|entry| {
+        entry.arguments.iter().any(|argument| {
+            argument
+                .as_str()
+                .is_some_and(|name| name.contains("dns-health"))
+        })
+    }));
+
+    put(
+        workspace.path(),
+        HOST,
+        format!("{MODULE}, {NODE}, dns_health_check: nil\n"),
     );
-    declaration(
-        declarations,
-        "systemd_unit_file",
-        "dotm-dae-dns-health.timer",
+    let error = evaluate(workspace.path(), "lab").unwrap_err().to_string();
+    assert!(
+        error.contains("unknown module parameter") && error.contains("dns_health_check"),
+        "{error}"
     );
-    let (text, _) = config(declarations);
-    for (name, upstream) in [
-        ("direct.health.test", "primary"),
-        ("proxy.health.test", "probe"),
-    ] {
-        let nonce_suffix = name.replace('.', "[.]");
-        assert!(
-            text.lines().any(|line| {
-                line.contains(&nonce_suffix) && line.contains(&format!("-> {upstream}"))
-            }),
-            "{text}"
-        );
-    }
 }
 
 #[test]
