@@ -777,7 +777,7 @@ fn target_rejects_non_utf8_json_string_secrets_without_disclosing_bytes() {
     assert_eq!(issue.path.as_deref(), Some(target.as_path()));
     assert_eq!(
         issue.message,
-        r#"age item "bad" is not valid UTF-8 for json_string format"#
+        r#"age item "secrets/bad.age" is not valid UTF-8 for json_string format"#
     );
     assert!(!format!("{outcome:?}").contains("private-invalid-marker-"));
     assert!(!target.exists());

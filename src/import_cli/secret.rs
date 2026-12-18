@@ -145,7 +145,7 @@ impl Plan<'_> {
                     .source
                     .as_deref()
                     .and_then(companion)
-                    // Evaluated trees emit their included files as source declarations below.
+                    // Use the effective excludes for evaluated trees below.
                     .filter(|root| {
                         !evaluations.iter().any(|evaluation| {
                             evaluation
@@ -158,12 +158,12 @@ impl Plan<'_> {
                                 })
                         })
                     })
-                    .and_then(|root| ciphertext.strip_prefix(root).ok())
-                    .is_some_and(|relative| {
-                        decl.exclude
-                            .as_deref()
-                            .and_then(|patterns| Excludes::new(patterns).ok())
-                            .is_none_or(|excludes| !excludes.matches_or_ancestor(relative))
+                    .is_some_and(|root| {
+                        tree_includes(
+                            ciphertext,
+                            &root,
+                            decl.exclude.as_deref().unwrap_or_default(),
+                        )
                     });
             if shares_companion
                 || shares_tree
@@ -191,6 +191,17 @@ impl Plan<'_> {
                 )));
             }
             already_declared |= same_file;
+        }
+        for (root, site, _, exclude) in evaluations
+            .iter()
+            .flat_map(|evaluation| evaluation.inputs.workspace_trees())
+        {
+            if tree_includes(ciphertext, Path::new(root), exclude) {
+                return Err(Error::conflict(format!(
+                    "{}:{}: secret import conflicts with an existing directory declaration",
+                    site.path, site.line,
+                )));
+            }
         }
         for declaration in evaluations
             .iter()
@@ -253,6 +264,12 @@ impl Plan<'_> {
         self.check_configuration_input(ciphertext, evaluations)?;
         Ok(already_declared)
     }
+}
+
+fn tree_includes(ciphertext: &Path, root: &Path, exclude: &[String]) -> bool {
+    ciphertext.strip_prefix(root).is_ok_and(|relative| {
+        Excludes::new(exclude).map_or(true, |excludes| !excludes.matches_or_ancestor(relative))
+    })
 }
 
 fn relative_reference(entry: &Path, ciphertext: &Path) -> Result<String, Error> {

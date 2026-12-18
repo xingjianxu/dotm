@@ -715,6 +715,52 @@ fn refuses_secret_refresh_when_the_ciphertext_is_used_by_an_ordinary_file() {
 }
 
 #[test]
+fn first_secret_import_requires_the_ciphertext_to_be_excluded_from_the_deployed_tree() {
+    let site = Workspace::new();
+    site.key();
+    let source = tempfile::NamedTempFile::new().unwrap();
+    fs::write(source.path(), SECRET).unwrap();
+    let ciphertext = "hosts/lab/files/token.age";
+    let ordinary = "hosts/lab/files/ordinary.txt";
+    site.put(ordinary, b"ordinary input");
+    let arguments = [
+        "import",
+        source.path().to_str().unwrap(),
+        HOST_ENTRY,
+        "--secret",
+        ciphertext,
+    ];
+    let tree = "directory '/tmp/secret-import-tree', source: 'files'\n";
+    site.put(HOST_ENTRY, tree);
+
+    failure(site.run(&arguments), 4, &["token.age"]);
+    assert!(!site.path(ciphertext).exists());
+    assert_eq!(fs::read(site.path(HOST_ENTRY)).unwrap(), tree.as_bytes());
+
+    site.put(
+        HOST_ENTRY,
+        "excludes = ['token.age']\ndirectory '/tmp/secret-import-tree', source: 'files', exclude: excludes\n",
+    );
+    site.ok(&arguments);
+    assert_eq!(
+        site.ok(&["decrypt", ciphertext, "-i", "host.id"]).stdout,
+        SECRET
+    );
+    let bundle = site.verified_bundle();
+    let declarations = &bundle.manifest.declarations;
+    assert!(
+        declarations
+            .iter()
+            .any(|file| file.arguments == ["/tmp/secret-import-tree/ordinary.txt"])
+    );
+    assert!(
+        declarations
+            .iter()
+            .all(|file| file.arguments != ["/tmp/secret-import-tree/token.age"])
+    );
+}
+
+#[test]
 fn refuses_to_write_imported_ciphertext_outside_the_workspace() {
     use std::os::unix::fs::symlink;
 
