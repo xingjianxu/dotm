@@ -93,8 +93,8 @@ publish() {
     if [ -n "$previous" ]; then
         /usr/bin/mv -fT -- "$temporary" "$path"
     else
-        # Creating the destination atomically must also refuse an existing file.
-        /usr/bin/ln -T -- "$temporary" "$path"
+        # A rename notifies resolver file watchers and refuses a new occupant.
+        /usr/bin/mv --no-copy --update=none-fail -T -- "$temporary" "$path"
     fi
 }
 

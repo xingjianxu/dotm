@@ -25,7 +25,24 @@ wait_for() {
 
 prepare() {
     cp -P -- /etc/resolv.conf "$fixture/resolv.before"
-    systemctl stop systemd-networkd.socket systemd-networkd.service
+    systemd-run --quiet --collect --wait --pipe --unit=dns273-networkd-takeover \
+        /usr/bin/bash "$fixture/guest.sh" freeze-networkd
+    local namespace_status=0
+    systemd-run --quiet --collect --wait --unit=dns273-device-probe \
+        -p PrivateDevices=yes -p ProtectSystem=full /usr/bin/true || namespace_status=$?
+    if (( namespace_status == 226 )); then
+        journalctl -b --no-pager -u dns273-device-probe.service \
+            | grep -F 'Failed to set up mount namespacing: /dev: Inappropriate ioctl for device'
+        # The pinned disposable VM kernel and systemd fail this mount setup
+        # before exec. Exercise the packaged dnsmasq with only that test
+        # sandbox option relaxed. The product unit stays untouched.
+        install -d /run/systemd/system/dnsmasq.service.d
+        printf '%s\n' '[Service]' 'PrivateDevices=no' \
+            > /run/systemd/system/dnsmasq.service.d/99-dns273-lab-kernel.conf
+        systemctl daemon-reload
+    elif (( namespace_status != 0 )); then
+        return "$namespace_status"
+    fi
     install -d /run/NetworkManager/conf.d
     printf '[keyfile]\nunmanaged-devices=*,except:interface-name:%s\n' "$lan" \
         > /run/NetworkManager/conf.d/20-dotm-router-dns-e2e.conf
@@ -52,6 +69,22 @@ prepare() {
     systemd-run --quiet --collect --unit=dns273-upstream \
         -p "NetworkNamespacePath=/run/netns/$isp" \
         /usr/bin/python "$fixture/fixture.py" isp
+}
+
+freeze_networkd() {
+    local link
+    local -a links
+    mapfile -t links < <(ip -4 -o address show scope global | awk '{print $2}' | sort -u)
+    ip -4 address save > "$fixture/management-addresses"
+    ip -4 route save table main > "$fixture/management-routes"
+    # The detached unit restores the lab SSH routes even while networkd drops
+    # its configuration. Only the disposable VM's management links are saved.
+    systemctl stop --no-block 'systemd-networkd*.socket'
+    systemctl stop systemd-networkd.service
+    for link in "${links[@]}"; do ip link set "$link" up; done
+    ip -4 address restore < "$fixture/management-addresses"
+    ip -4 route restore < "$fixture/management-routes"
+    ! systemctl is-active --quiet systemd-networkd.service
 }
 
 start_isp() {
@@ -99,6 +132,7 @@ lease() {
     ip -n "$client" link set eth0 down
     ip -n "$client" link set eth0 address "$1"
     ip -n "$client" link set eth0 up
+    ip -n "$client" route replace default via 10.73.0.1
     ip netns exec "$client" busybox udhcpc -i eth0 -f -q -n -t 4 -T 1 \
         -O 51 -O 119 -s "$fixture/lease.sh"
 }
@@ -134,6 +168,7 @@ existing_flows() (
 
 case ${1:-} in
     prepare) prepare ;;
+    freeze-networkd) freeze_networkd ;;
     isp) start_isp "$2" ;;
     ppp-up) ppp_up "$2" ;;
     ppp-down) wait_for 25 ppp_down ;;

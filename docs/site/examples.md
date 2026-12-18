@@ -437,4 +437,6 @@ use_module "system/sudo",
 
 在 dae 流量规则中，网关 DNS 地址和 dnsmasq 发出的 DNS 查询使用 `must_direct`。这使网关的 DNS 流量可以到达 nftables 入口，降级时可以到达 dnsmasq，并使 dnsmasq 的运营商查询绕过 dae。为代理探测指定明确经过代理的 DNS 上游。选择两个能对每次新查询返回 A 记录的独立探测域。
 
+首次向已运行的目标机应用时，先应用 LAN 连接及 sysctl，再启用 dae。核对 LAN 地址、`net.ipv4.ip_forward` 及 LAN 接口的 IPv6 转发状态，并关闭全局和 LAN 接口的 IPv4 ICMP 重定向（`send_redirects`）。dae 2.1.3 在绑定 LAN 时检查这些设置。
+
 从 LAN 和网关本机各用 TCP、UDP 查询本地域名和公网域名。中断代理连通性时，验证 dae 仍运行且新查询回到 dnsmasq。恢复代理后，核对 nftables 规则计数和代理探测结果。旧 NAT 映射随各连接结束或到期。

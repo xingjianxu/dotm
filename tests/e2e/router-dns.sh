@@ -66,8 +66,8 @@ diff -u <(sed -n '3p' "$out/version-a.stdout") <(sed -n '3p' "$out/version-b.std
 record 0 deps root_b 'pacman -S --noconfirm --needed dae dnsmasq nftables networkmanager bind busybox python ppp rp-pppoe'
 record 0 native-versions remote b 'pacman -Q dae dnsmasq nftables networkmanager bind busybox python ppp rp-pppoe'
 record 0 safe-target root_b "bash -ec 'test ! -e /etc/dotm/age/keys.txt;
-    test ! -e $fixture && test ! -e /run/pppoe-dns.conf && test -L /etc/resolv.conf;
-    ! systemctl is-active --quiet dae NetworkManager dnsmasq'"
+    test ! -e $fixture; test ! -e /run/pppoe-dns.conf; test -L /etc/resolv.conf;
+    if systemctl is-active --quiet dae NetworkManager dnsmasq; then exit 1; fi'"
 root_b "install -d -m 0700 '$fixture'"
 tar -C "$sources/router-dns" -cf - . | root_b "tar -xf - -C '$fixture'"
 root_b "chmod 0700 '$fixture/lease.sh'"
@@ -86,13 +86,27 @@ record 0 start-proxy root_a "systemd-run --quiet --collect --unit=$prefix-proxy 
 printf 'socks5://%s:18087\n' "$proxy_ip" | record 0 proxy-secret on_a 'dotm secret set secrets/proxy.age'
 printf '%s\n' 'dotm-273-test-only' | record 0 ppp-secret on_a 'dotm secret set secrets/ppp.age'
 
-record 0 workspace on_a 'tee normal.rb > hosts/lab.rb' <<RUBY
-use_module "system/base", sysctl: { "net.ipv4.ip_forward" => true }
-use_module "network/networkmanager", static_nameservers: "10.73.0.1", connections: {
+record 0 stage-lan-declaration on_a 'cat > base.rb; printf "%s\n" "include_file \"base.rb\"" > hosts/lab.rb' <<'RUBY'
+use_module "system/base", sysctl: {
+  "net.ipv4.ip_forward" => true,
+  "net/ipv6/conf/dns273-lan/forwarding" => true,
+  "net.ipv4.conf.all.send_redirects" => false,
+  "net/ipv4/conf/dns273-lan/send_redirects" => false
+}
+use_module "network/networkmanager", connections: {
   lan: {interface: "dns273-lan", type: :ethernet,
         ipv4: {method: :manual, addresses: "10.73.0.1/24", never_default: true},
         ipv6: {method: :disabled}}
 }
+RUBY
+apply 0 stage-lan
+record 0 staged-forwarding root_b "bash -ec 'test \"\$(sysctl -n net.ipv4.ip_forward)\" -eq 1;
+    test \"\$(cat /proc/sys/net/ipv6/conf/dns273-lan/forwarding)\" -eq 1;
+    test \"\$(cat /proc/sys/net/ipv4/conf/dns273-lan/send_redirects)\" -eq 0'"
+
+record 0 workspace on_a 'cat > hosts/lab.rb' <<RUBY
+include_file "base.rb"
+use_module "network/networkmanager", static_nameservers: "10.73.0.1"
 systemd.disable "systemd-resolved.service", scope: :system
 use_module "network/pppoe", interface: "dns273-wan", ifname: "dns273-ppp",
   username: "fixture", password_secret: "@/secrets/ppp.age",
@@ -137,8 +151,11 @@ record 0 plan on_a 'dotm plan --host lab --sudo --json'
 apply 0 configure
 record 0 no-isp-yet root_b 'test ! -e /run/pppoe-dns.conf'
 gate without-isp 1
+record 2 wrong-health-destination root_b "$guard enable dns_entry 10.73.0.1 2053"
+gate unmatched-health-did-not-arm 1
 record 0 resolver root_b "bash -ec 'test ! -L /etc/resolv.conf; grep -Fx \"nameserver 10.73.0.1\" /etc/resolv.conf;
-    ! systemctl is-active --quiet systemd-resolved; nmcli general reload dns-rc;
+    if systemctl is-active --quiet systemd-resolved; then exit 1; fi;
+    nmcli general reload dns-rc;
     grep -Fx \"nameserver 10.73.0.1\" /etc/resolv.conf'"
 query fallback-local-udp local udp router.lan 10.73.0.1
 query fallback-lan-tcp client tcp router.lan 10.73.0.1
@@ -160,9 +177,14 @@ for file in sys.argv[1:]:
     assert result["search"].split() == ["lan", "local", "example.test"], result
 PY
 
+record 0 dnsmasq-before-isp root_b 'systemctl show -P MainPID dnsmasq.service'
+grep -Ex '[1-9][0-9]*' "$out/dnsmasq-before-isp.stdout"
 record 0 start-isp guest isp 192.0.2.53
 record 0 ppp-dns-first guest ppp-up 192.0.2.53
 record 0 healthy guest wait-gate 32 0
+record 0 dnsmasq-after-first-publication root_b 'systemctl show -P MainPID dnsmasq.service'
+cmp "$out/dnsmasq-before-isp.stdout" "$out/dnsmasq-after-first-publication.stdout"
+record 0 explicit-health-destination root_b "$guard status dns_entry 10.73.0.1 1053"
 record 0 pause-health-timer root_b "systemctl stop '$timer'"
 query healthy-lan-udp client udp healthy-lan-udp.exercise.proxy.test 192.0.2.99
 query healthy-lan-tcp client tcp healthy-lan-tcp.exercise.proxy.test 192.0.2.99
@@ -242,6 +264,8 @@ query local-during-ppp-outage client udp router.lan 10.73.0.1
 record 0 change-isp-dns guest isp 192.0.2.54
 record 0 ppp-dns-replaced guest ppp-up 192.0.2.54
 record 0 ppp-redial-recovery guest wait-gate 32 0
+record 0 dnsmasq-after-new-publication root_b 'systemctl show -P MainPID dnsmasq.service'
+cmp "$out/dnsmasq-before-isp.stdout" "$out/dnsmasq-after-new-publication.stdout"
 query changed-isp-answer client tcp changed-isp.direct.health.test 192.0.2.102
 record 0 nat-after-redial guest nat-probe
 
@@ -259,7 +283,7 @@ cmp "$out/before-repeat.stdout" "$out/after-rejection.stdout"
 query previous-still-serving client udp invalid-keeps-previous.exercise.proxy.test 192.0.2.99
 
 record 0 withdrawal-input on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "system/base", sysctl: { "net.ipv4.ip_forward" => true }
+include_file "base.rb"
 use_module "network/nftables", role: :gateway,
   source_nat: {lan_to_ppp: {in_interface: "dns273-lan", out_interface: "dns273-ppp", source: "10.73.0.0/24"}},
   local_redirect: { dns_entry: nil }
@@ -295,7 +319,9 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
 record 0 withdrawal-apply root_b 'dotm apply --bundle - --json' < "$out/withdrawal.frame"
 record 0 withdrawal-state root_b "bash -ec 'test ! -e $guard;
-    ! systemctl is-active --quiet $redirect; ! nft list table ip dotm_local_redirect;
+    if systemctl is-active --quiet $redirect; then exit 1; fi;
+    tables=\$(nft list tables);
+    if grep -Fxq \"table ip dotm_local_redirect\" <<< \"\$tables\"; then exit 1; fi;
     nft list table ip dotm_nat; test ! -e /etc/resolv.conf;
     test ! -e /etc/NetworkManager/conf.d/50-dotm-static-dns.conf'"
 record 0 nat-after-withdrawal guest nat-probe
