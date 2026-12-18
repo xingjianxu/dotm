@@ -54,6 +54,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         output,
         offline,
         no_identities,
+        identity,
     } = options;
     let host = host.as_str();
     let default_output = format!("install-{host}.sh");
@@ -108,6 +109,12 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     install["resource_manifest_sha256"] = Value::Null;
     install["resource_archive_sha256"] = Value::Null;
     install["resource_sources"] = Value::Null;
+    if identity.is_some() && built.verified.manifest.age_recipient.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--identity requires a workspace public key",
+        ));
+    }
     let secrets = secret_blobs(&built.verified);
     install["secret_blobs"] = json!(secrets);
 
@@ -191,7 +198,9 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     payload.extend(MODULES.iter().map(|(name, _)| *name));
     if let Some(recipient) = &built.verified.manifest.age_recipient {
         if !no_identities {
-            let sealed = dotm::secrets::management::seal_for_installation(&workspace, recipient)
+            let sealed = dotm::secrets::management::seal_for_installation(
+                &workspace, recipient, identity.as_deref(),
+            )
                 .map_err(|error| io::Error::new(error.kind(), format!(
                     "cannot include the workspace identity: {error}; use --no-identities to provide a key on the LiveCD"
                 )))?;

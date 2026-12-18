@@ -1,98 +1,175 @@
 use std::collections::BTreeMap;
-use std::env;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use age::armor::ArmoredReader;
 use age::secrecy::{ExposeSecret, SecretString};
+use nix::errno::Errno;
+use nix::fcntl::{RenameFlags, renameat2};
+use nix::sys::stat::{Mode, mkdirat};
 use nix::sys::termios::{LocalFlags, SetArg, Termios, tcgetattr, tcsetattr};
-use nix::unistd::geteuid;
+use nix::unistd::{Gid, fchown, geteuid};
 use zeroize::Zeroizing;
 
 use super::cancel::Cancellation;
 use super::private_file;
 use super::workspace::{self, PUBLIC_KEY, transaction};
-use super::{Identity, generate_identity, path_error, read_identity, read_identity_bytes};
+use super::{
+    Identity, SYSTEM_IDENTITY, check_system_identity, generate_identity, path_error, read_identity,
+    read_identity_bytes,
+};
 use crate::bundle::sha256;
+use crate::target::{descriptor_path, open_parent};
 
-const IDENTITY: &str = "identity.age";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Read,
+    Write,
+    Create,
+}
+
+enum ExpectedIdentity {
+    Absent,
+    Digest(String),
+}
+
+impl ExpectedIdentity {
+    fn parse(value: &str) -> Option<Self> {
+        if value == "absent" {
+            Some(Self::Absent)
+        } else if crate::bundle::is_sha256(value) {
+            Some(Self::Digest(value.to_owned()))
+        } else {
+            None
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Absent => "absent",
+            Self::Digest(value) => value,
+        }
+    }
+}
+
+struct NewIdentity<'a> {
+    recipient: &'a str,
+    encoded: &'a [u8],
+    expected: ExpectedIdentity,
+}
+
+struct PendingIdentity {
+    path: PathBuf,
+    expected: ExpectedIdentity,
+}
 
 struct Store {
     path: PathBuf,
+    name: OsString,
     directory: File,
-    workspace_id: String,
+    pending_prefix: String,
+    recover: bool,
+    system: bool,
 }
 
 impl Store {
-    fn open(workspace: &Path, create: bool, cancellation: &Cancellation) -> io::Result<Self> {
-        let base = env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|home| home.join(".local/share"))
+    fn open(
+        workspace: &Path,
+        identity: Option<&Path>,
+        access: Access,
+        cancellation: &Cancellation,
+    ) -> io::Result<Self> {
+        let path = identity.unwrap_or_else(|| Path::new(SYSTEM_IDENTITY));
+        let name = path
+            .file_name()
+            .filter(|name| {
+                path.as_os_str()
+                    .as_encoded_bytes()
+                    .rsplit(|byte| *byte == b'/')
+                    .next()
+                    == Some(name.as_encoded_bytes())
             })
-            .ok_or_else(|| io::Error::other("cannot locate the management data directory"))?;
-        let path = base.join("dotm");
-        if create {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&path)?;
-        }
-        outside_workspace(workspace, &path)?;
-        let directory = workspace::directory(&path).map_err(|error| path_error(&path, error))?;
-        if directory.metadata()?.uid() != geteuid().as_raw()
-            || directory.metadata()?.mode() & 0o022 != 0
-        {
+            .ok_or_else(|| {
+                path_error(path, io::Error::other("expected a private key file path"))
+            })?;
+        let system = path == Path::new(SYSTEM_IDENTITY);
+        let parent = parent_directory(path);
+        let (directory, physical_parent) = if system {
+            if access == Access::Create {
+                create_system_directory()?;
+            }
+            let directory = open_parent(path)?
+                .ok_or_else(|| path_error(path, io::Error::from(io::ErrorKind::NotFound)))?;
+            (
+                File::open(descriptor_path(&directory)).map_err(|error| path_error(path, error))?,
+                parent.to_owned(),
+            )
+        } else {
+            let physical_parent =
+                fs::canonicalize(parent).map_err(|error| path_error(path, error))?;
+            (
+                workspace::directory(&physical_parent).map_err(|error| path_error(path, error))?,
+                physical_parent,
+            )
+        };
+        let canonical_workspace = fs::canonicalize(workspace)?;
+        let outside_workspace = !physical_parent.starts_with(&canonical_workspace);
+        let metadata = directory.metadata()?;
+        let protected = metadata.uid() == geteuid().as_raw() && metadata.mode() & 0o022 == 0;
+        let recover = outside_workspace && protected;
+        if access != Access::Read && !recover {
             return Err(path_error(
-                &path,
-                io::Error::other(
-                    "management data directory must be owned by the caller and protected from other writers",
+                path,
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "private key storage must be outside the workspace in a directory owned by the caller and protected from other writers",
                 ),
             ));
         }
-        cancellation.lock(&directory)?;
-        let workspace_id = sha256(fs::canonicalize(workspace)?.as_os_str().as_encoded_bytes());
+        if recover {
+            cancellation.lock(&directory)?;
+        }
+        let workspace_id = sha256(canonical_workspace.as_os_str().as_encoded_bytes());
+        let identity_id = sha256(name.as_encoded_bytes());
+        let store_id = sha256(format!("{workspace_id}:{identity_id}").as_bytes());
+        let pending_prefix = format!(".identity-{store_id}-");
         Ok(Self {
-            path,
+            path: path.to_owned(),
+            name: name.to_owned(),
             directory,
-            workspace_id,
+            pending_prefix,
+            recover,
+            system,
         })
     }
 
     fn identity_path(&self) -> PathBuf {
-        self.path.join(IDENTITY)
+        descriptor_path(&self.directory).join(&self.name)
     }
 
-    fn staged_path(&self, recipient: &str) -> PathBuf {
-        self.path.join(format!(
-            "{}{}.pending",
-            self.pending_prefix(),
-            sha256(recipient.as_bytes())
-        ))
-    }
-
-    fn pending_prefix(&self) -> String {
-        format!(".identity-{}-", self.workspace_id)
+    fn parse_pending<'a>(&self, name: &'a OsStr) -> Option<(&'a str, ExpectedIdentity)> {
+        let (recipient, expected) = name
+            .to_str()?
+            .strip_prefix(&self.pending_prefix)?
+            .strip_suffix(".pending")?
+            .split_once('-')?;
+        if !crate::bundle::is_sha256(recipient) {
+            return None;
+        }
+        Some((recipient, ExpectedIdentity::parse(expected)?))
     }
 
     fn clean_unselected(&self, recipient: Option<&str>) -> io::Result<()> {
-        let selected = recipient.map(|value| self.staged_path(value));
-        let prefix = self.pending_prefix();
+        let selected = recipient.map(|value| sha256(value.as_bytes()));
         let mut removed = false;
-        for entry in fs::read_dir(&self.path)? {
+        for entry in fs::read_dir(descriptor_path(&self.directory))? {
             let entry = entry?;
-            let name = entry.file_name();
-            if name
-                .to_str()
-                .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".pending"))
-                .is_some_and(crate::bundle::is_sha256)
-                && selected.as_ref().is_none_or(|path| *path != entry.path())
+            if self
+                .parse_pending(&entry.file_name())
+                .is_some_and(|(hash, _)| selected.as_deref() != Some(hash))
                 && entry.file_type()?.is_file()
             {
                 fs::remove_file(entry.path())?;
@@ -105,32 +182,82 @@ impl Store {
         Ok(())
     }
 
-    fn pending(&self, recipient: &str) -> io::Result<Option<PathBuf>> {
-        let path = self.staged_path(recipient);
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() => Ok(Some(path)),
-            Ok(_) => Err(path_error(
-                &path,
-                io::Error::other("invalid pending management identity"),
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
+    fn pending(&self, recipient: &str) -> io::Result<Option<PendingIdentity>> {
+        let hash = sha256(recipient.as_bytes());
+        let mut pending = None;
+        for entry in fs::read_dir(descriptor_path(&self.directory))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((candidate, expected)) = self.parse_pending(&name) else {
+                continue;
+            };
+            if candidate != hash {
+                continue;
+            }
+            if !entry.file_type()?.is_file() || pending.is_some() {
+                return Err(path_error(
+                    &self.path,
+                    io::Error::other("invalid or multiple pending private keys for this recipient"),
+                ));
+            }
+            pending = Some(PendingIdentity {
+                path: entry.path(),
+                expected,
+            });
+        }
+        Ok(pending)
+    }
+
+    fn check_expected(&self, expected: &ExpectedIdentity) -> io::Result<()> {
+        match expected {
+            ExpectedIdentity::Absent => self.check_unused(),
+            ExpectedIdentity::Digest(digest) => {
+                let unchanged = private_file::open_identity(&self.identity_path())
+                    .and_then(read_identity_bytes)
+                    .is_ok_and(|bytes| sha256(&bytes) == digest.as_str());
+                if !unchanged {
+                    return Err(path_error(
+                        &self.path,
+                        io::Error::other("active private key changed or is missing"),
+                    ));
+                }
+                Ok(())
+            }
         }
     }
 
-    fn promote(&self, recipient: &str) -> io::Result<()> {
-        if let Some(path) = self.pending(recipient)? {
-            fs::rename(path, self.identity_path())?;
-            self.directory.sync_all()?;
-        }
-        Ok(())
+    fn promote(&self, pending: &PendingIdentity) -> io::Result<()> {
+        let promote = || {
+            match &pending.expected {
+                ExpectedIdentity::Absent => renameat2(
+                    &self.directory,
+                    pending.path.file_name().expect("pending identity name"),
+                    &self.directory,
+                    self.name.as_os_str(),
+                    RenameFlags::RENAME_NOREPLACE,
+                )?,
+                expected @ ExpectedIdentity::Digest(_) => {
+                    self.check_expected(expected)?;
+                    fs::rename(&pending.path, self.identity_path())?;
+                }
+            }
+            self.directory.sync_all()
+        };
+        promote().map_err(|error| {
+            path_error(
+                &self.path,
+                io::Error::new(
+                    error.kind(),
+                    format!("could not promote pending private key: {error}"),
+                ),
+            )
+        })
     }
 
     fn check_unused(&self) -> io::Result<()> {
-        let path = self.identity_path();
-        match fs::symlink_metadata(&path) {
+        match fs::symlink_metadata(self.identity_path()) {
             Ok(_) => Err(path_error(
-                &path,
+                &self.path,
                 io::Error::from(io::ErrorKind::AlreadyExists),
             )),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -138,78 +265,158 @@ impl Store {
         }
     }
 
-    fn stage(&self, recipient: &str, ciphertext: &[u8]) -> io::Result<PathBuf> {
-        let path = self.staged_path(recipient);
-        if self.pending(recipient)?.is_some() {
-            // Public workspace recovery already ran while taking the workspace
-            // lock. A pending file for an uncommitted public key can be replaced.
-            fs::remove_file(&path)?;
-        }
-        private_file::create(&path, false, |file, _| file.write_all(ciphertext))
-            .map_err(|error| path_error(&path, error))?;
-        self.directory.sync_all()?;
-        Ok(path)
+    fn create(&self, destination: &Path, raw: &[u8]) -> io::Result<()> {
+        private_file::create(destination, false, |file, _| {
+            if self.system {
+                fchown(&*file, None, Some(Gid::from_raw(0)))?;
+            }
+            file.write_all(raw)
+        })
+        .map_err(|error| path_error(&self.path, error))
     }
 
-    fn read(&self, recipient: &str, cancellation: &Cancellation) -> io::Result<Unlocked> {
-        // A newly selected public key identifies which sealed file belongs to it,
-        // including when the workspace commit survived a process interruption.
-        let pending = self.pending(recipient)?;
+    fn stage(&self, identity: NewIdentity<'_>) -> io::Result<PendingIdentity> {
+        let hash = sha256(identity.recipient.as_bytes());
+        let expected = identity.expected;
+        let path = descriptor_path(&self.directory).join(format!(
+            "{}{hash}-{}.pending",
+            self.pending_prefix,
+            expected.as_str(),
+        ));
+        self.create(&path, identity.encoded)?;
+        self.directory.sync_all()?;
+        Ok(PendingIdentity { path, expected })
+    }
+
+    fn read(
+        &self,
+        recipient: &str,
+        access: Access,
+        cancellation: &Cancellation,
+    ) -> io::Result<Unlocked> {
+        // The recovered public key selects the staged identity if publication
+        // completed but promotion did not.
+        let pending = if self.recover {
+            self.pending(recipient)?
+        } else {
+            None
+        };
         let path = pending
-            .as_deref()
-            .map_or_else(|| self.identity_path(), Path::to_owned);
-        let file = private_file::open_identity(&path)?;
-        let metadata = file.metadata()?;
-        if metadata.uid() != geteuid().as_raw() || metadata.mode() & 0o7777 != 0o600 {
+            .as_ref()
+            .map_or_else(|| self.identity_path(), |pending| pending.path.clone());
+        let read = || {
+            let file = private_file::open_identity(&path)?;
+            if self.system {
+                check_system_identity(&file)?;
+            } else if pending.is_some() || access == Access::Write {
+                let metadata = file.metadata()?;
+                if metadata.uid() != geteuid().as_raw() || metadata.mode() & 0o7777 != 0o600 {
+                    return Err(io::Error::other(
+                        "expected private key owned by the caller with mode 0600",
+                    ));
+                }
+            }
+            let unlocked = unlock_file(file, !self.system, cancellation)?;
+            matches_workspace(&unlocked.identity, recipient)?;
+            Ok(unlocked)
+        };
+        let unlocked = read().map_err(|error| path_error(&self.path, error))?;
+        if let Some(pending) = pending {
+            self.promote(&pending)?;
+        }
+        if self.recover {
+            self.clean_unselected(Some(recipient))?;
+        }
+        Ok(unlocked)
+    }
+}
+
+fn parent_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn create_system_directory() -> io::Result<()> {
+    if !geteuid().is_root() {
+        return Err(path_error(
+            Path::new(SYSTEM_IDENTITY),
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "writing the system private key requires root",
+            ),
+        ));
+    }
+    for (directory, mode) in [("/etc/dotm", 0o755), ("/etc/dotm/age", 0o700)] {
+        let directory = Path::new(directory);
+        let parent = open_parent(directory)?
+            .ok_or_else(|| path_error(directory, io::Error::from(io::ErrorKind::NotFound)))?;
+        let metadata = parent.metadata()?;
+        if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
             return Err(path_error(
-                &path,
-                io::Error::other("expected management identity owned by the caller with mode 0600"),
+                parent_directory(directory),
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "system private key directories require root ownership and protection from other writers",
+                ),
             ));
         }
-        let encoded = read_identity_bytes(file)?;
-        let passphrase = prompt("Passphrase: ", cancellation)?;
-        let raw = unseal(&encoded, &passphrase)?;
-        let identity = read_identity(&raw)?;
-        matches_workspace(&identity, recipient)?;
-        if pending.is_some() {
-            self.promote(recipient)?;
+        let name = directory.file_name().expect("fixed private key directory");
+        match mkdirat(&parent, name, Mode::from_bits_truncate(mode)) {
+            Ok(()) => File::open(descriptor_path(&parent))?.sync_all()?,
+            Err(Errno::EEXIST) => (),
+            Err(error) => return Err(path_error(directory, error.into())),
         }
-        self.clean_unselected(Some(recipient))?;
-        Ok(Unlocked {
-            identity,
-            raw,
-            passphrase,
-            encoded,
-        })
     }
+    Ok(())
 }
 
 struct Unlocked {
     identity: Identity,
     raw: Zeroizing<Vec<u8>>,
-    passphrase: SecretString,
-    encoded: Zeroizing<Vec<u8>>,
+    passphrase: Option<SecretString>,
+    encrypted: Option<Zeroizing<Vec<u8>>>,
 }
 
-pub fn init(workspace_path: &Path) -> io::Result<String> {
+fn unlock_file(
+    file: File,
+    allow_encrypted: bool,
+    cancellation: &Cancellation,
+) -> io::Result<Unlocked> {
+    let encoded = read_identity_bytes(file)?;
+    let (raw, passphrase, encrypted) = if allow_encrypted && is_encrypted(&encoded) {
+        let passphrase = prompt("Passphrase: ", cancellation)?;
+        let raw = unseal(&encoded, &passphrase)?;
+        (raw, Some(passphrase), Some(encoded))
+    } else {
+        (encoded, None, None)
+    };
+    let identity = read_identity(&raw)?;
+    Ok(Unlocked {
+        identity,
+        raw,
+        passphrase,
+        encrypted,
+    })
+}
+
+pub fn init(workspace_path: &Path, selected: Option<&Path>) -> io::Result<String> {
     let cancellation = Cancellation::watch()?;
     let _workspace = workspace::cancellable_lock(workspace_path, &cancellation)?;
-    if workspace::optional_public(workspace_path)?.is_some() {
-        return Err(io::Error::other("keys/dotm.pub already exists"));
-    }
-    check_no_ciphertext(workspace_path, &cancellation)?;
-    let store = Store::open(workspace_path, true, &cancellation)?;
+    check_uninitialized(workspace_path, &cancellation)?;
+    let store = Store::open(workspace_path, selected, Access::Create, &cancellation)?;
     store.check_unused()?;
     store.clean_unselected(None)?;
-    let passphrase = new_passphrase(&cancellation)?;
     let raw = generate_identity();
     let identity = read_identity(raw.as_bytes())?;
-    let encoded = protect(raw.as_bytes(), passphrase)?;
     install(
         workspace_path,
         &store,
-        &identity.recipient,
-        &encoded,
+        NewIdentity {
+            recipient: &identity.recipient,
+            encoded: raw.as_bytes(),
+            expected: ExpectedIdentity::Absent,
+        },
         BTreeMap::new(),
         &cancellation,
         || check_uninitialized(workspace_path, &cancellation),
@@ -217,90 +424,97 @@ pub fn init(workspace_path: &Path) -> io::Result<String> {
     Ok(identity.recipient)
 }
 
-pub fn import(workspace_path: &Path, input: &Path) -> io::Result<String> {
+pub fn import(workspace_path: &Path, input: &Path, selected: Option<&Path>) -> io::Result<String> {
     let cancellation = Cancellation::watch()?;
     let _workspace = workspace::cancellable_lock(workspace_path, &cancellation)?;
     let recipient = workspace::optional_public(workspace_path)?;
     if recipient.is_none() {
         check_no_ciphertext(workspace_path, &cancellation)?;
     }
-    let encoded = read_identity_bytes(private_file::open_identity(input)?)?;
-    let (identity, encrypted) = if is_encrypted(&encoded) {
-        let passphrase = prompt("Passphrase: ", &cancellation)?;
-        (open_sealed(&encoded, &passphrase)?, encoded)
-    } else {
-        let identity = read_identity(&encoded)?;
-        if let Some(recipient) = &recipient {
-            matches_workspace(&identity, recipient)?;
-        }
-        let passphrase = new_passphrase(&cancellation)?;
-        let encrypted = Zeroizing::new(protect(&encoded, passphrase)?);
-        (identity, encrypted)
-    };
+    let unlocked = unlock_file(private_file::open_identity(input)?, true, &cancellation)
+        .map_err(|error| path_error(input, error))?;
     if let Some(recipient) = &recipient {
-        matches_workspace(&identity, recipient)?;
+        matches_workspace(&unlocked.identity, recipient)?;
     }
-    let store = Store::open(workspace_path, true, &cancellation)?;
-    if store.pending(&identity.recipient)?.is_some() && recipient.is_some() {
+    let store = Store::open(workspace_path, selected, Access::Create, &cancellation)?;
+    let identity = unlocked.identity.recipient;
+    if recipient.is_some() && store.pending(&identity)?.is_some() {
         return Err(io::Error::other(
-            "a management identity already exists for this workspace",
+            "a private key already exists for this workspace",
         ));
     }
     store.check_unused()?;
     store.clean_unselected(recipient.as_deref())?;
     if recipient.is_some() {
-        private_file::create(&store.identity_path(), false, |file, _| {
-            file.write_all(&encrypted)
-        })?;
+        store.create(&store.identity_path(), &unlocked.raw)?;
     } else {
         install(
             workspace_path,
             &store,
-            &identity.recipient,
-            &encrypted,
+            NewIdentity {
+                recipient: &identity,
+                encoded: &unlocked.raw,
+                expected: ExpectedIdentity::Absent,
+            },
             BTreeMap::new(),
             &cancellation,
             || check_uninitialized(workspace_path, &cancellation),
         )?;
     }
-    Ok(identity.recipient)
+    Ok(identity)
 }
 
-pub fn export(workspace_path: &Path, output: &Path) -> io::Result<()> {
+pub fn export(workspace_path: &Path, output: &Path, selected: Option<&Path>) -> io::Result<()> {
     let cancellation = Cancellation::watch()?;
     let _workspace = workspace::cancellable_lock(workspace_path, &cancellation)?;
     let recipient = verified_recipient(workspace_path)?;
-    let parent = output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    outside_workspace(workspace_path, parent)?;
-    let unlocked =
-        Store::open(workspace_path, false, &cancellation)?.read(&recipient, &cancellation)?;
-    private_file::create(output, false, |file, _| file.write_all(&unlocked.encoded))
+    outside_workspace(workspace_path, parent_directory(output))?;
+    let unlocked = Store::open(workspace_path, selected, Access::Read, &cancellation)?.read(
+        &recipient,
+        Access::Read,
+        &cancellation,
+    )?;
+    let encoded = match unlocked.encrypted {
+        Some(encoded) => encoded,
+        None => Zeroizing::new(protect(&unlocked.raw, new_passphrase(&cancellation)?)?),
+    };
+    private_file::create(output, false, |file, _| file.write_all(&encoded))
         .map_err(|error| path_error(output, error))
 }
 
-pub fn rotate(workspace_path: &Path) -> io::Result<String> {
+pub fn rotate(workspace_path: &Path, selected: Option<&Path>) -> io::Result<String> {
     let cancellation = Cancellation::watch()?;
     let _workspace = workspace::cancellable_lock(workspace_path, &cancellation)?;
     let recipient = verified_recipient(workspace_path)?;
-    let store = Store::open(workspace_path, false, &cancellation)?;
-    let unlocked = store.read(&recipient, &cancellation)?;
-    let raw = generate_identity();
-    let new = read_identity(raw.as_bytes())?;
+    let store = Store::open(workspace_path, selected, Access::Write, &cancellation)?;
+    let unlocked = store.read(&recipient, Access::Write, &cancellation)?;
+    let generated = generate_identity();
+    let new = read_identity(generated.as_bytes())?;
     let rotation = workspace::rotate_items(
         workspace_path,
         &unlocked.identity,
         &new.recipient,
         &cancellation,
     )?;
-    let encoded = protect(raw.as_bytes(), unlocked.passphrase)?;
+    let previous_digest = sha256(
+        unlocked
+            .encrypted
+            .as_deref()
+            .map_or_else(|| unlocked.raw.as_slice(), Vec::as_slice),
+    );
+    let encrypted = unlocked
+        .passphrase
+        .map(|passphrase| protect(generated.as_bytes(), passphrase))
+        .transpose()?;
+    let encoded = encrypted.as_deref().unwrap_or_else(|| generated.as_bytes());
     install(
         workspace_path,
         &store,
-        &new.recipient,
-        &encoded,
+        NewIdentity {
+            recipient: &new.recipient,
+            encoded,
+            expected: ExpectedIdentity::Digest(previous_digest),
+        },
         rotation.changes,
         &cancellation,
         || {
@@ -335,30 +549,35 @@ pub fn rotate(workspace_path: &Path) -> io::Result<String> {
 fn install(
     workspace_path: &Path,
     store: &Store,
-    recipient: &str,
-    ciphertext: &[u8],
+    identity: NewIdentity<'_>,
     mut changes: BTreeMap<String, Option<Vec<u8>>>,
     cancellation: &Cancellation,
     validate: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     changes.insert(
         PUBLIC_KEY.to_owned(),
-        Some(format!("{recipient}\n").into_bytes()),
+        Some(format!("{}\n", identity.recipient).into_bytes()),
     );
     cancellation.check()?;
-    let pending = store.stage(recipient, ciphertext)?;
-    if let Err((committed, error)) =
-        transaction::publish(workspace_path, changes, || cancellation.check(), validate)
-    {
+    let pending = store.stage(identity)?;
+    if let Err((committed, error)) = transaction::publish(
+        workspace_path,
+        changes,
+        || cancellation.check(),
+        || {
+            validate()?;
+            store.check_expected(&pending.expected)
+        },
+    ) {
         // Before journal publication this identity was never selected. Once
         // committed it must survive until readers finish applying the journal.
         if !committed {
-            fs::remove_file(pending)?;
+            fs::remove_file(pending.path)?;
             store.directory.sync_all()?;
         }
         return Err(error);
     }
-    store.promote(recipient)
+    store.promote(&pending)
 }
 
 fn outside_workspace(workspace: &Path, directory: &Path) -> io::Result<()> {
@@ -393,20 +612,33 @@ fn check_no_ciphertext(workspace: &Path, cancellation: &Cancellation) -> io::Res
 pub(super) fn unlock(
     workspace_path: &Path,
     recipient: &str,
+    selected: Option<&Path>,
     cancellation: &Cancellation,
 ) -> io::Result<Identity> {
-    Ok(Store::open(workspace_path, false, cancellation)?
-        .read(recipient, cancellation)?
-        .identity)
+    Ok(
+        Store::open(workspace_path, selected, Access::Read, cancellation)?
+            .read(recipient, Access::Read, cancellation)?
+            .identity,
+    )
 }
 
 /// Re-encrypt the selected workspace identity in memory for an installation script.
-pub fn seal_for_installation(workspace_path: &Path, recipient: &str) -> io::Result<Vec<u8>> {
+pub fn seal_for_installation(
+    workspace_path: &Path,
+    recipient: &str,
+    selected: Option<&Path>,
+) -> io::Result<Vec<u8>> {
     let cancellation = Cancellation::watch()?;
-    let unlocked =
-        Store::open(workspace_path, false, &cancellation)?.read(recipient, &cancellation)?;
+    let unlocked = Store::open(workspace_path, selected, Access::Read, &cancellation)?.read(
+        recipient,
+        Access::Read,
+        &cancellation,
+    )?;
     let passphrase = prompt("Installation passphrase: ", &cancellation)?;
-    if passphrase.expose_secret() == unlocked.passphrase.expose_secret() {
+    if unlocked
+        .passphrase
+        .is_some_and(|old| passphrase.expose_secret() == old.expose_secret())
+    {
         return Err(io::Error::other("use a separate installation passphrase"));
     }
     let confirmation = prompt("Confirm installation passphrase: ", &cancellation)?;
@@ -418,16 +650,10 @@ pub fn seal_for_installation(workspace_path: &Path, recipient: &str) -> io::Resu
 }
 
 pub fn read_explicit(path: &Path) -> io::Result<Identity> {
-    let encoded = read_identity_bytes(private_file::open_identity(path)?)?;
-    let read = || {
-        if is_encrypted(&encoded) {
-            let cancellation = Cancellation::watch()?;
-            open_sealed(&encoded, &prompt("Passphrase: ", &cancellation)?)
-        } else {
-            read_identity(&encoded)
-        }
-    };
-    read().map_err(|error| path_error(path, error))
+    let cancellation = Cancellation::watch()?;
+    unlock_file(private_file::open_identity(path)?, true, &cancellation)
+        .map(|unlocked| unlocked.identity)
+        .map_err(|error| path_error(path, error))
 }
 
 fn is_encrypted(encoded: &[u8]) -> bool {
@@ -435,12 +661,8 @@ fn is_encrypted(encoded: &[u8]) -> bool {
         || encoded.starts_with(b"-----BEGIN AGE ENCRYPTED FILE-----")
 }
 
-fn open_sealed(ciphertext: &[u8], passphrase: &SecretString) -> io::Result<Identity> {
-    read_identity(&unseal(ciphertext, passphrase)?)
-}
-
 fn unseal(ciphertext: &[u8], passphrase: &SecretString) -> io::Result<Zeroizing<Vec<u8>>> {
-    let invalid = || io::Error::other("expected an age passphrase-encrypted management identity");
+    let invalid = || io::Error::other("expected an age passphrase-encrypted private key");
     let decryptor =
         age::Decryptor::new_buffered(ArmoredReader::new(ciphertext)).map_err(|_| invalid())?;
     if !decryptor.is_scrypt() {
@@ -449,7 +671,7 @@ fn unseal(ciphertext: &[u8], passphrase: &SecretString) -> io::Result<Zeroizing<
     let key = age::scrypt::Identity::new(passphrase.clone());
     let mut raw = Zeroizing::new(Vec::new());
     super::decrypt_with(ciphertext, &key, &mut *raw).map_err(|_| {
-        io::Error::other("cannot unlock management identity (wrong passphrase or damaged file)")
+        io::Error::other("cannot unlock private key (wrong passphrase or damaged file)")
     })?;
     Ok(raw)
 }

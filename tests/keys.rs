@@ -4,10 +4,11 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use age::secrecy::ExposeSecret;
+use sha2::{Digest, Sha256};
 
 #[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
@@ -18,6 +19,8 @@ mod terminal;
 
 use age_fixture::native_identity;
 use terminal::{PASSPHRASE, run};
+
+const IDENTITY: &str = "../keys.txt";
 
 fn dotm(directory: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
@@ -79,53 +82,47 @@ fn rejected(output: Output) {
 }
 
 #[test]
-fn livecd_k1_contract_key_init_uses_xdg_and_preserves_existing_identity() {
+fn key_init_creates_only_the_selected_native_identity() {
     let directory = tempfile::tempdir().unwrap();
     let worktree = directory.path().join("repo");
     fs::create_dir(&worktree).unwrap();
     let root = worktree.as_path();
     workspace(root);
-    let identity = directory.path().join("data/dotm/identity.age");
-    let mut noninteractive = dotm(root);
-    noninteractive.args(["key", "init"]);
-    // A caller running cargo from a terminal must not supply the test passphrase.
-    unsafe {
-        noninteractive.pre_exec(|| {
-            nix::unistd::setsid()?;
-            Ok(())
-        });
-    }
-    assert!(!noninteractive.output().unwrap().status.success());
-    assert!(!identity.exists());
-    assert!(!root.join("keys/dotm.pub").exists());
-    successful(interactive(
-        root,
-        &["key", "init"],
-        &[PASSPHRASE, PASSPHRASE],
-    ));
+    let identity = root.join(IDENTITY);
+    let init = || {
+        dotm(root)
+            .args(["key", "init", "--identity", IDENTITY])
+            .output()
+            .unwrap()
+    };
+    successful(init());
     let public = fs::read(root.join("keys/dotm.pub")).unwrap();
     assert!(public.starts_with(b"age1"));
     assert_eq!(public.iter().filter(|&&byte| byte == b'\n').count(), 1);
     let before = fs::read(&identity).unwrap();
     let metadata = fs::metadata(&identity).unwrap();
     assert_eq!(metadata.mode() & 0o777, 0o600);
+    let native = dotm::secrets::read_identity(&before).unwrap();
+    assert_eq!(native.recipient.as_bytes(), public.trim_ascii_end());
+    assert!(!directory.path().join("data/dotm/identity.age").exists());
     assert!(
-        age::Decryptor::new_buffered(before.as_slice())
-            .unwrap()
-            .is_scrypt()
+        !directory
+            .path()
+            .join(".local/share/dotm/identity.age")
+            .exists()
     );
     assert_eq!(
         successful(dotm(root).args(["key", "public"]).output().unwrap()),
         public
     );
-    rejected(dotm(root).args(["key", "init"]).output().unwrap());
+    rejected(init());
     assert_eq!(fs::read(&identity).unwrap(), before);
     assert_eq!(fs::metadata(&identity).unwrap().ino(), metadata.ino());
     assert_eq!(fs::read(root.join("keys/dotm.pub")).unwrap(), public);
 }
 
 #[test]
-fn encrypted_export_requires_correct_password_and_cannot_overwrite() {
+fn native_identity_exports_with_a_new_passphrase_and_round_trips() {
     let directory = tempfile::tempdir().unwrap();
     let worktree = directory.path().join("repo");
     fs::create_dir(&worktree).unwrap();
@@ -133,21 +130,21 @@ fn encrypted_export_requires_correct_password_and_cannot_overwrite() {
     workspace(root);
     successful(interactive(
         root,
-        &["key", "init"],
-        &[PASSPHRASE, PASSPHRASE],
+        &["key", "init", "--identity", IDENTITY],
+        &[],
     ));
-    let identity = directory.path().join("data/dotm/identity.age");
+    let identity = root.join(IDENTITY);
     let saved = fs::read(&identity).unwrap();
     rejected(interactive(
         root,
-        &["key", "export", "../export.age"],
-        &["incorrect-passphrase"],
+        &["key", "export", "../export.age", "--identity", IDENTITY],
+        &[PASSPHRASE, "different-passphrase"],
     ));
     assert!(!directory.path().join("export.age").exists());
     successful(interactive(
         root,
-        &["key", "export", "../export.age"],
-        &[PASSPHRASE],
+        &["key", "export", "../export.age", "--identity", IDENTITY],
+        &[PASSPHRASE, PASSPHRASE],
     ));
     let export = directory.path().join("export.age");
     let before = fs::read(&export).unwrap();
@@ -159,8 +156,8 @@ fn encrypted_export_requires_correct_password_and_cannot_overwrite() {
     assert_eq!(fs::metadata(&export).unwrap().mode() & 0o777, 0o600);
     rejected(interactive(
         root,
-        &["key", "export", "../export.age"],
-        &[PASSPHRASE],
+        &["key", "export", "../export.age", "--identity", IDENTITY],
+        &[PASSPHRASE, PASSPHRASE],
     ));
     assert_eq!(fs::read(&export).unwrap(), before);
     assert_eq!(fs::read(&identity).unwrap(), saved);
@@ -168,16 +165,21 @@ fn encrypted_export_requires_correct_password_and_cannot_overwrite() {
     fs::remove_file(&identity).unwrap();
     rejected(interactive(
         root,
-        &["key", "import", "../export.age"],
+        &["key", "import", "../export.age", "--identity", IDENTITY],
         &["incorrect-passphrase"],
     ));
     assert!(!identity.exists());
     successful(interactive(
         root,
-        &["key", "import", "../export.age"],
+        &["key", "import", "../export.age", "--identity", IDENTITY],
         &[PASSPHRASE],
     ));
-    assert_eq!(fs::metadata(identity).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(fs::metadata(&identity).unwrap().mode() & 0o777, 0o600);
+    let restored = dotm::secrets::read_identity(&fs::read(identity).unwrap()).unwrap();
+    assert_eq!(
+        restored.recipient,
+        dotm::secrets::read_identity(&saved).unwrap().recipient
+    );
 }
 
 #[test]
@@ -189,34 +191,38 @@ fn historical_backup_can_be_restored_using_pre_rotation_encrypted_export() {
     workspace(root);
     let previous_public = successful(interactive(
         root,
-        &["key", "init"],
-        &[PASSPHRASE, PASSPHRASE],
+        &["key", "init", "--identity", IDENTITY],
+        &[],
     ));
     successful(interactive(
         root,
-        &["key", "export", "../old.age"],
-        &[PASSPHRASE],
+        &["key", "export", "../old.age", "--identity", IDENTITY],
+        &[PASSPHRASE, PASSPHRASE],
     ));
     let exported = fs::read(directory.path().join("old.age")).unwrap();
     let plaintext = b"synthetic historic contents\0\xff\n";
     let backup = age_fixture::seal(root, "old-file", plaintext);
     fs::write(root.join("old-file.bak"), &backup).unwrap();
     assert_ne!(
-        successful(interactive(root, &["key", "rotate"], &[PASSPHRASE])),
+        successful(interactive(
+            root,
+            &["key", "rotate", "--identity", IDENTITY],
+            &[]
+        )),
         previous_public
     );
 
-    let decrypt_historical = |identity, passphrase| {
+    let decrypt_historical = |identity, answers: &[&str]| {
         interactive(
             root,
             &["decrypt", "old-file.bak", "-i", identity, "-o", "restored"],
-            &[passphrase],
+            answers,
         )
     };
-    rejected(decrypt_historical("../old.age", "incorrect-passphrase"));
-    rejected(decrypt_historical("../data/dotm/identity.age", PASSPHRASE));
+    rejected(decrypt_historical("../old.age", &["incorrect-passphrase"]));
+    rejected(decrypt_historical(IDENTITY, &[]));
     assert!(!root.join("restored").exists());
-    assert!(successful(decrypt_historical("../old.age", PASSPHRASE)).is_empty());
+    assert!(successful(decrypt_historical("../old.age", &[PASSPHRASE])).is_empty());
     let restored = root.join("restored");
     assert_eq!(fs::read(&restored).unwrap(), plaintext);
     assert_eq!(fs::metadata(restored).unwrap().mode() & 0o777, 0o600);
@@ -242,9 +248,14 @@ fn livecd_k1_contract_rejects_multiple_identities_and_wrong_public_key() {
     multiple.push('\n');
     multiple.push_str(&fs::read_to_string(root.join("expected.txt")).unwrap());
     private_file(&root.join("multiple.txt"), &multiple).unwrap();
-    let identity = directory.path().join("data/dotm/identity.age");
+    let identity = root.join(IDENTITY);
     for path in ["other.txt", "multiple.txt"] {
-        rejected(dotm(root).args(["key", "import", path]).output().unwrap());
+        rejected(
+            dotm(root)
+                .args(["key", "import", path, "--identity", IDENTITY])
+                .output()
+                .unwrap(),
+        );
         assert!(!identity.exists());
         assert_eq!(
             fs::read_to_string(root.join("keys/dotm.pub"))
@@ -256,30 +267,204 @@ fn livecd_k1_contract_rejects_multiple_identities_and_wrong_public_key() {
     assert_ne!(other, expected);
     successful(interactive(
         root,
-        &["key", "import", "expected.txt"],
-        &[PASSPHRASE, PASSPHRASE],
+        &["key", "import", "expected.txt", "--identity", IDENTITY],
+        &[],
     ));
     assert!(identity.is_file());
 }
 
 #[test]
-fn key_init_defaults_to_the_home_data_directory() {
+fn legacy_user_identity_is_only_read_when_explicitly_selected() {
     let directory = tempfile::tempdir().unwrap();
     let worktree = directory.path().join("repo");
     fs::create_dir(&worktree).unwrap();
     let root = worktree.as_path();
     workspace(root);
-    let mut command = dotm(root);
-    command.env_remove("XDG_DATA_HOME").args(["key", "init"]);
-    successful(run(command, &[PASSPHRASE, PASSPHRASE]));
+    let legacy = "../data/dotm/identity.age";
+    fs::create_dir_all(root.join(legacy).parent().unwrap()).unwrap();
+    successful(interactive(
+        root,
+        &["key", "init", "--identity", IDENTITY],
+        &[],
+    ));
+    successful(interactive(
+        root,
+        &["key", "export", legacy, "--identity", IDENTITY],
+        &[PASSPHRASE, PASSPHRASE],
+    ));
+    let legacy_bytes = fs::read(root.join(legacy)).unwrap();
+    let default = interactive(root, &["key", "export", "../default.age"], &[]);
+    rejected(default);
+    assert!(!root.join("../default.age").exists());
+    successful(interactive(
+        root,
+        &["key", "export", "../explicit.age", "--identity", legacy],
+        &[PASSPHRASE],
+    ));
     assert_eq!(
-        fs::metadata(directory.path().join(".local/share/dotm/identity.age"))
-            .unwrap()
-            .mode()
-            & 0o777,
-        0o600
+        fs::read(root.join("../explicit.age")).unwrap(),
+        legacy_bytes
     );
-    assert!(!directory.path().join(".config/dotm/age/keys.txt").exists());
+    assert_eq!(fs::read(root.join(legacy)).unwrap(), legacy_bytes);
+}
+
+fn sha(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn pending_identity(
+    root: &Path,
+    public: &[u8],
+    next_key: &str,
+    original: Option<&[u8]>,
+) -> PathBuf {
+    let identity = root.join(IDENTITY);
+    let store_id = sha(format!(
+        "{}:{}",
+        sha(root.canonicalize().unwrap().as_os_str().as_bytes()),
+        sha(identity.file_name().unwrap().as_bytes()),
+    )
+    .as_bytes());
+    let recipient = sha(public.trim_ascii_end());
+    let original = original.map_or_else(|| "absent".to_owned(), sha);
+    let pending = identity.parent().unwrap().join(format!(
+        ".identity-{store_id}-{recipient}-{original}.pending"
+    ));
+    private_file(&pending, next_key).unwrap();
+    pending
+}
+
+fn committed_secret_journal(root: &Path, changes: &[(&str, &[u8])]) -> PathBuf {
+    let journal = root.join(".dotm-secrets-transaction");
+    fs::create_dir(&journal).unwrap();
+    let mut operations = serde_json::Map::new();
+    for &(path, bytes) in changes {
+        let digest = sha(bytes);
+        fs::write(journal.join(&digest), bytes).unwrap();
+        operations.insert(path.to_owned(), serde_json::Value::String(digest));
+    }
+    fs::write(
+        journal.join("operations.json"),
+        serde_json::to_vec(&operations).unwrap(),
+    )
+    .unwrap();
+    journal
+}
+
+#[test]
+fn recovers_the_selected_private_key_after_an_interrupted_rotation() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("repo");
+    let next = directory.path().join("next");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&next).unwrap();
+    workspace(&root);
+    let identity = root.join(IDENTITY);
+    age_fixture::workspace_identity(&root, &identity);
+    let original = fs::read(&identity).unwrap();
+    let plaintext = b"synthetic rotation recovery";
+    age_fixture::seal(&root, "token", plaintext);
+
+    let next_key = next.join("keys.txt");
+    age_fixture::workspace_identity(&next, &next_key);
+    let next_public = fs::read(next.join("keys/dotm.pub")).unwrap();
+    let next_ciphertext = age_fixture::seal(&next, "token", plaintext);
+    let next_key = fs::read_to_string(next_key).unwrap();
+    let pending = pending_identity(&root, &next_public, &next_key, Some(&original));
+    let journal = committed_secret_journal(
+        &root,
+        &[
+            ("keys/dotm.pub", &next_public),
+            ("secrets/token.age", &next_ciphertext),
+        ],
+    );
+
+    assert_eq!(
+        successful(interactive(&root, &["key", "public"], &[])),
+        next_public
+    );
+    assert!(!journal.exists());
+    assert!(fs::read(&identity).unwrap() == original);
+    successful(interactive(
+        &root,
+        &["key", "export", "../recovered.age", "--identity", IDENTITY],
+        &[PASSPHRASE, PASSPHRASE],
+    ));
+    assert!(!pending.exists());
+    assert!(fs::read(&identity).unwrap() == next_key.as_bytes());
+    assert_eq!(fs::metadata(&identity).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(
+        successful(interactive(
+            &root,
+            &["decrypt", "secrets/token.age", "-i", IDENTITY],
+            &[],
+        )),
+        plaintext
+    );
+}
+
+#[test]
+fn interrupted_key_publication_preserves_a_different_workspaces_active_identity() {
+    for rotating in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        for root in [&first, &second] {
+            fs::create_dir(root).unwrap();
+            workspace(root);
+        }
+        let identity = first.join(IDENTITY);
+        let original = rotating.then(|| {
+            age_fixture::workspace_identity(&first, &identity);
+            fs::read(&identity).unwrap()
+        });
+        let next_path = directory.path().join("candidate.txt");
+        let next_public = format!("{}\n", native_identity(&next_path));
+        let next_key = fs::read_to_string(next_path).unwrap();
+        let pending = pending_identity(
+            &first,
+            next_public.as_bytes(),
+            &next_key,
+            original.as_deref(),
+        );
+        committed_secret_journal(&first, &[("keys/dotm.pub", next_public.as_bytes())]);
+
+        if rotating {
+            fs::rename(&identity, directory.path().join("original.txt")).unwrap();
+        }
+        let second_public = successful(interactive(
+            &second,
+            &["key", "init", "--identity", IDENTITY],
+            &[],
+        ));
+        let active = fs::read(&identity).unwrap();
+
+        let mut command = dotm(&first);
+        command.args(["key", "export", "../conflicted.age", "--identity", IDENTITY]);
+        // A regression must fail quickly even if it reaches an export prompt.
+        unsafe {
+            command.pre_exec(|| {
+                nix::unistd::setsid()?;
+                Ok(())
+            });
+        }
+        let blocked = command.output().unwrap();
+        assert!(
+            !String::from_utf8_lossy(&blocked.stderr).contains("requires a controlling terminal")
+        );
+        rejected(blocked);
+        assert!(fs::read(&identity).unwrap() == active);
+        assert!(fs::read(&pending).unwrap() == next_key.as_bytes());
+        assert!(!first.join("../conflicted.age").exists());
+        assert_eq!(
+            successful(interactive(&second, &["key", "public"], &[])),
+            second_public
+        );
+        assert_eq!(
+            fs::read(first.join("keys/dotm.pub")).unwrap(),
+            next_public.as_bytes()
+        );
+    }
 }
 
 #[test]

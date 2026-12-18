@@ -1,6 +1,6 @@
 # Arch LiveCD 安装脚本
 
-`dotm installer build --host <名称> [--output <路径>] [--offline] [--no-identities]` 在管理机为指定主机生成 Linux x86_64 Arch LiveCD 可执行的 Bash 脚本。
+`dotm installer build --host <名称> [--output <路径>] [--offline] [--identity <私钥路径> | --no-identities]` 在管理机为指定主机生成 Linux x86_64 Arch LiveCD 可执行的 Bash 脚本。
 
 ## 工作区声明和生成
 
@@ -18,7 +18,9 @@
 
 ## 工作区身份和现场解锁
 
-初始化工作区密钥后，生成器通过控制终端解锁管理身份并要求另一个安装口令，将同一把原生 age 私钥重新加密后内嵌。选用 `--no-identities` 时由操作者通过 `--identity PATH` 在现场提供原生 age 私钥文件或口令加密的导出文件。新工作区无公钥且无敏感项时跳过身份处理。配置包仅包含所选主机引用的密文。
+初始化工作区密钥后，生成器默认读取发起端的 `/etc/dotm/age/keys.txt`。可用 `--identity PATH` 指定调用者可读的原生私钥或口令加密副本。生成器核对私钥与工作区公钥匹配，再用控制终端输入并确认的安装口令加密私钥并嵌入脚本。选用加密副本时，先用原口令解锁，再设置不同的安装口令。
+
+`--no-identities` 与生成时的 `--identity` 互斥。选用 `--no-identities` 时，由操作者在 LiveCD 上通过脚本的 `--identity PATH` 提供原生私钥或口令加密副本。新工作区无公钥且无敏感项时跳过身份处理。配置包仅包含所选主机引用的密文。
 
 带公钥的脚本附带固定的 Arch x86_64 age 和 age-keygen。生成器从 Arch 已验签版本 `age-1.3.2-1` 的包提取这两个程序，固定软件包和每个程序的 SHA-256。生成时优先使用 Arch 软件缓存 `/var/cache/pacman/pkg`，也可通过 `DOTM_INSTALL_AGE_PACKAGE` 指定同一个本地软件包，缺包时从 Arch Linux Archive 下载。LiveCD 预检验证工具载荷，核对恰好一把原生私钥及其公钥，并对配置包内所有引用密文验证解密。口令交给控制终端，明文身份和解密数据只保存在受限 tmpfs，脚本退出时清理。
 

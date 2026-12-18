@@ -22,10 +22,15 @@ end
 
 ```bash
 dotm installer build --host lab
+dotm installer build --host lab --identity /安全位置/lab-identity.age --output install-lab-embedded.sh
 dotm installer build --host lab --output /media/usb/node.sh --no-identities
 ```
 
-默认文件 `install-lab.sh` 输出到当前目录。已有输出会使生成失败。如果工作区已初始化密钥，默认在控制终端解锁管理身份，再为脚本内的私钥单独设置安装口令。选择 `--no-identities` 时，在 LiveCD 上通过 `--identity` 提供工作区私钥。完全未初始化密钥的工作区可以直接生成无敏感项的脚本。
+默认文件 `install-lab.sh` 输出到当前目录。已有输出会使生成失败。工作区已初始化密钥时，生成器默认读取发起端的 `/etc/dotm/age/keys.txt`，再提示设置加密脚本内私钥的安装口令。
+
+普通用户可以通过 `--identity` 指定自己有权读取的原生私钥文件或加密导出。例如，使用上例的加密导出时，先输入导出口令，再设置不同的安装口令。私钥必须与工作区公钥配对。
+
+选择 `--no-identities` 时，构建阶段跳过私钥读取，在 LiveCD 上通过脚本的 `--identity` 提供工作区私钥。完全未初始化密钥的工作区可以直接生成无敏感项的脚本。
 
 在原生 Arch Linux x86_64 管理机上可准备离线材料。选一个尚无同名产物的输出目录。
 

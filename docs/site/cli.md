@@ -27,10 +27,10 @@
 ## 生成 LiveCD 安装器
 
 ```bash
-dotm installer build --host <名称> [--output <脚本路径>] [--offline] [--no-identities]
+dotm installer build --host <名称> [--output <脚本路径>] [--offline] [--identity <私钥路径> | --no-identities]
 ```
 
-默认脚本为当前目录下的 `install-<名称>.sh`。`--offline` 还会生成配对软件归档，需在原生 Arch Linux x86_64 管理机执行。`--no-identities` 要求在 LiveCD 提供工作区私钥。在 LiveCD 上运行 `bash SCRIPT --help` 查看预览、设备绑定、保留或重建、工作目录和恢复选项。 [Arch LiveCD 安装](./install.md)
+默认脚本为当前目录下的 `install-<名称>.sh`。`--offline` 还会生成配对软件归档，需在原生 Arch Linux x86_64 管理机执行。默认从 `/etc/dotm/age/keys.txt` 读取待嵌入的工作区私钥，也可用 `--identity` 指定其他文件。`--no-identities` 要求在 LiveCD 提供工作区私钥。在 LiveCD 上运行 `bash SCRIPT --help` 查看预览、设备绑定、保留或重建、工作目录和恢复选项。 [Arch LiveCD 安装](./install.md)
 
 ## 核心部署命令：`plan`、`apply`、`build`
 
@@ -156,12 +156,13 @@ dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | 
 ### 工作区密钥与解密
 
 ```text
-dotm key <init|public|rotate>
-dotm key <import|export> <路径>
+dotm key public
+dotm key <init|rotate> [--identity <私钥路径>]
+dotm key <import|export> <路径> [--identity <私钥路径>]
 dotm decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
 ```
 
-`key init` 初始化仓库的一对密钥，`key public` 输出公钥，`key import` 导入单个私钥，`key export` 输出口令加密副本，`key rotate` 换钥并重新加密本仓库所有敏感项。需要的口令从终端输入。
+`key init` 初始化仓库的一对密钥，`key public` 输出公钥，`key import` 导入单个私钥，`key export` 输出口令加密副本，`key rotate` 换钥并重新加密本仓库所有敏感项。私钥文件默认是 `/etc/dotm/age/keys.txt`。用 `--identity` 指定的文件是 `init`、`import` 的写入目标，或 `export`、`rotate` 的私钥来源。需要的口令从终端输入。
 
 `decrypt` 解密 `.age` 密文或加密 `.bak` 备份。默认使用 `/etc/dotm/age/keys.txt` 并把原始字节写到标准输出。可用 `-i`（`--identity`）指定单个私钥或加密导出，用 `-o`（`--output`）写入新文件。
 
@@ -169,12 +170,12 @@ dotm decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
 
 ```text
 dotm secret set <密文路径> [--from-file <路径>]
-dotm secret edit <密文路径>
+dotm secret edit <密文路径> [--identity <私钥路径>]
 dotm secret list
 dotm secret remove <密文路径>
 ```
 
-`set` 从标准输入或指定文件读取内容。已有条目用 `edit` 时，由管理机解密到内存文件系统上的 `0600` 临时文件，编辑结束后重新加密。密文路径以工作区根目录为基准，包含 `.age` 后缀。`list` 按路径排序列出条目，`remove` 删除指定密文。
+`set` 从标准输入或指定文件读取内容。`edit` 使用系统私钥或 `--identity` 指定的私钥，将已有条目解密到内存文件系统上的 `0600` 临时文件，编辑结束后重新加密。密文路径以工作区根目录为基准，包含 `.age` 后缀。`list` 按路径排序列出条目，`remove` 删除指定密文。
 
 详细用法见 [敏感配置与密钥管理](./secrets.md)。
 

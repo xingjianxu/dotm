@@ -22,6 +22,9 @@ pub(super) enum SecretCommand {
         /// 工作区相对的 .age 密文路径
         #[arg(value_name = "PATH", value_parser = secret_item)]
         path: SecretItem,
+        /// 指定 age 私钥文件（默认 /etc/dotm/age/keys.txt）
+        #[arg(long, value_name = "PATH", value_parser = path_without_dash())]
+        identity: Option<PathBuf>,
     },
     /// 移除敏感配置项
     Remove {
@@ -46,9 +49,11 @@ pub(super) fn run(command: SecretCommand) -> io::Result<u8> {
             }
         }
         SecretCommand::Remove { path } => workspace::remove(&workspace_path, &path)?,
-        SecretCommand::Edit { path } => {
-            workspace::write_secret(&workspace_path, &path, SecretWrite::Edit)?
-        }
+        SecretCommand::Edit { path, identity } => workspace::write_secret(
+            &workspace_path,
+            &path,
+            SecretWrite::Edit(identity.as_deref()),
+        )?,
         SecretCommand::Set { path, from_file } => {
             workspace::write_secret(
                 &workspace_path,
