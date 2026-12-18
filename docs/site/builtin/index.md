@@ -108,8 +108,8 @@ const builtinModules = [
     scope: 'system',
     pkg: 'dae、python',
     pkgSource: 'official',
-    summary: '为本机或下游 LAN 部署 dae 透明代理，配置 DNS、原生分流规则与 Geo 数据。',
-    targets: '/etc/dae/config.dae · /etc/dae/assets · dae.service',
+    summary: '为本机或下游 LAN 部署 dae 透明代理，支持 DNS 分流和自动更新的 Loyalsoldier Geo 数据。',
+    targets: '/etc/dae/config.dae · dae.service · Loyalsoldier Geo 更新定时器',
   },
   {
     name: 'network/ddns-go',

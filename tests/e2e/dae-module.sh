@@ -18,6 +18,11 @@ probe_unit=dotm-dae-$tag.service
 config=/etc/dae/config.dae
 vendor=/usr/lib/systemd/system/dae.service
 dropin=/etc/systemd/system/dae.service.d/50-dotm-config.conf
+geo_state=/var/lib/loyalsoldier-v2ray-rules-dat
+geo_seed=/usr/share/dotm/geo/loyalsoldier-v2ray-rules-dat
+geo_updater=/usr/local/lib/dotm/dae-geo-update.py
+geo_service=loyalsoldier-v2ray-rules-dat-update.service
+geo_timer=loyalsoldier-v2ray-rules-dat-update.timer
 target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 
 printf 'Evidence directory %s\n' "$out"
@@ -226,9 +231,9 @@ for label in ("clean-plan", "takeover-plan", "first-apply"):
 PY
 
 service() {
-    root_guest b "bash -s -- '$config' '$dropin' '$vendor' '$1'" <<'GUEST'
+    root_guest b "bash -s -- '$config' '$dropin' '$vendor' '$1' '${2:-}'" <<'GUEST'
 set -euo pipefail
-config=$1 dropin=$2 vendor=$3 check_interval=$4
+config=$1 dropin=$2 vendor=$3 check_interval=$4 geo_dir=$5
 stat -c '%U:%G %a' "$config" | grep -Fx 'root:root 600'
 head -n1 "$config" | grep -Fx '# Managed by dotm (builtin/network/dae)'
 systemctl is-enabled dae.service
@@ -239,7 +244,7 @@ test "$(systemctl show -P StandardError dae.service)" = null
 test "$(systemctl show -P LimitCORE dae.service)" = 0
 grep -Eq '^[[:space:]]*tproxy_port_protect:[[:space:]]*true$' "$config"
 grep -Eq "^[[:space:]]*check_interval:[[:space:]]*$check_interval$" "$config"
-dae validate -c "$config" >/dev/null 2>&1 || {
+DAE_LOCATION_ASSET="$geo_dir" dae validate -c "$config" >/dev/null 2>&1 || {
     printf '%s\n' 'Native dae validation failed (details redacted)' >&2
     exit 1
 }
@@ -381,6 +386,81 @@ PY
 record 0 after-install target_snapshot
 cmp "$out/before-invalid.stdout" "$out/after-install.stdout"
 
+# Keep the timer disabled while checking the package's offline first boot data.
+record 0 builtin-geo-declaration on_a "bash -s -- '$a_ip'" <<'WORKSPACE'
+set -euo pipefail
+cp updated.rb hosts/lab.rb
+cat >> hosts/lab.rb <<RUBY
+use_module "network/dae",
+  geo_update: false,
+  dns: { request: { rules: "qname(geosite:cn) -> asis" } },
+  routing_rules: <<~RULES
+    pname(NetworkManager, ssh, sshd, sshd-session, sshd-auth) -> direct
+    l4proto(tcp) && sport(22) -> direct
+    l4proto(tcp) && dport(22) -> direct
+    dip($1) -> direct
+    dip(geoip:cn) -> direct
+  RULES
+RUBY
+WORKSPACE
+record 0 packaged-geo-before root_guest b "bash -s -- '$geo_seed' '$geo_state'" <<'GUEST'
+set -euo pipefail
+test ! -e "$2"
+for path in "$1"/geoip.dat "$1"/geosite.dat; do
+    pacman -Qo "$path" >&2
+    test "$(stat -c '%U:%G %a' "$path")" = 'root:root 644'
+    sha256sum "$path"
+done
+GUEST
+record 0 builtin-geo-first-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 builtin-geo-dae service 50s "$geo_state"
+record 0 builtin-geo-first-state root_guest b "bash -s -- '$geo_seed' '$geo_state' '$geo_timer'" <<'GUEST'
+set -euo pipefail
+seed=$1 state=$2 timer=$3
+test "$(stat -c '%U:%G %a' "$state")" = 'root:root 755'
+test "$(systemctl show -P UnitFileState "$timer")" = disabled
+systemctl show -P Environment dae.service | grep -F "DAE_LOCATION_ASSET=$state"
+for name in geoip.dat geosite.dat; do
+    test -f "$state/$name" && test ! -L "$state/$name"
+    test "$(stat -c '%U:%G %a' "$state/$name")" = 'root:root 644'
+    cmp -- "$seed/$name" "$state/$name"
+done
+GUEST
+
+# Replace GeoIP with a valid CN category containing the probe IP. The fixture
+# represents the output of a successful one-file update with the timer off.
+printf '\012\016\012\002CN\022\010\012\004\306\063\144\043\020\040' |
+    record 0 builtin-geo-fixture root_guest b "tee '$geo_state/geoip.dat' >/dev/null"
+record 0 builtin-geo-reload root_guest b 'systemctl reload dae.service'
+record 0 builtin-geo-reloaded-probe probe "$probe_ip"
+printf direct | cmp - "$out/builtin-geo-reloaded-probe.stdout"
+
+geo_state_snapshot() {
+    root_guest b "bash -s -- '$geo_state' '$geo_seed'" <<'GUEST'
+set -euo pipefail
+test "$(find "$1" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)" = $'geoip.dat\ngeosite.dat'
+sha256sum "$1/geoip.dat" "$1/geosite.dat" "$2/geoip.dat" "$2/geosite.dat"
+GUEST
+}
+record 0 builtin-geo-updated-state geo_state_snapshot
+record 0 builtin-geo-idempotent on_a 'dotm apply --host lab --sudo --json'
+record 0 builtin-geo-dae-idempotent service 50s "$geo_state"
+cmp "$out/builtin-geo-dae.stdout" "$out/builtin-geo-dae-idempotent.stdout"
+record 0 builtin-geo-idempotent-state geo_state_snapshot
+cmp "$out/builtin-geo-updated-state.stdout" "$out/builtin-geo-idempotent-state.stdout"
+
+record 0 builtin-geo-enable-timer on_a "sed -i '/^  geo_update: false,$/d' hosts/lab.rb"
+record 0 builtin-geo-apply-timer on_a 'dotm apply --host lab --sudo --json'
+record 0 builtin-geo-timer root_guest b "bash -s -- '$geo_timer' '$geo_service'" <<'GUEST'
+set -euo pipefail
+systemctl is-enabled "$1"
+systemctl is-active "$1"
+test "$(systemctl show -P Unit "$1")" = "$2"
+test "$(systemctl show -P Persistent "$1")" = yes
+test "$(systemctl show -P RandomizedDelayUSec "$1")" = 15min
+test "$(systemctl show -P StateDirectory "$2")" = loyalsoldier-v2ray-rules-dat
+GUEST
+
 geoip_fixture() {
     # V2Ray GeoIP list with a single TEST entry and 198.51.100.<octal>/32.
     printf '%b' "\012\020\012\004TEST\022\010\012\004\306\063\144\\$1\020\040"
@@ -391,6 +471,7 @@ geosite_fixture() {
 }
 record 0 geo-declaration on_a "bash -s -- '$a_ip'" <<'WORKSPACE'
 set -euo pipefail
+cp updated.rb hosts/lab.rb
 mkdir geo
 cat >> hosts/lab.rb <<RUBY
 use_module "network/dae",
@@ -418,6 +499,12 @@ geosite=/etc/dae/assets/geosite-$geosite_sha.dat
 
 record 0 geo-first-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 running-geo-first service 50s
+record 0 geo-source-switch root_guest b "bash -s -- '$geo_timer'" <<'GUEST'
+set -euo pipefail
+test "$(systemctl show -P UnitFileState "$1")" = disabled
+test "$(systemctl show -P ActiveState "$1")" = inactive
+! systemctl show -P Environment dae.service | grep -q 'DAE_LOCATION_ASSET='
+GUEST
 record 0 geo-direct probe "$probe_ip"
 printf direct | cmp - "$out/geo-direct.stdout"
 geoip_fixture 044 | record 0 geoip-update on_a 'cat > geo/geoip.dat'
@@ -452,12 +539,14 @@ cmp "$out/geo-files-before-rejection.stdout" "$out/geo-files-after-rejection.std
 record 0 geo-rejected-still-proxy probe "$probe_ip"
 printf proxy | cmp - "$out/geo-rejected-still-proxy.stdout"
 
-record 0 disable-declaration on_a 'printf "%s\n" "systemd.disable \"dae.service\", scope: :system" > hosts/lab.rb'
+record 0 disable-declaration on_a "printf '%s\n' 'systemd.disable \"dae.service\", \"$geo_timer\", scope: :system' > hosts/lab.rb"
 record 0 disable-service on_a 'dotm apply --host lab --sudo --json'
 record 0 withdraw-plan on_a 'dotm plan --host lab --sudo --json'
 record 0 withdraw-build on_a 'dotm build --host lab'
 copy_bundle withdraw > "$out/withdraw.bundle"
-python3 - "$out" "$config" "$dropin" "$geoip_first" "$geoip_update" "$geosite" > "$out/withdraw.frame" <<'PY'
+python3 - "$out" "$config" "$dropin" "$geoip_first" "$geoip_update" "$geosite" \
+    "$geo_updater" "/etc/systemd/system/$geo_timer" "/etc/systemd/system/$geo_service" \
+    > "$out/withdraw.frame" <<'PY'
 import hashlib
 import json
 import re
@@ -489,6 +578,8 @@ rm -- "$out/withdraw.frame" "$out/withdraw.bundle"
 record 0 restore root_guest b "bash -ec '
     test ! -e \"$config\" && test ! -e \"$dropin\"
     test ! -e \"$geoip_first\" && test ! -e \"$geoip_update\" && test ! -e \"$geosite\"
+    test ! -e \"$geo_updater\" && test ! -e /etc/systemd/system/$geo_timer && test ! -e /etc/systemd/system/$geo_service
+    test -f \"$geo_state/geoip.dat\" && test -f \"$geo_state/geosite.dat\"
     test \"\$(systemctl show -P ActiveState dae.service)\" = inactive
     test \"\$(systemctl show -P UnitFileState dae.service)\" = disabled
     dotm decrypt \"$config.bak\" -o \"$config\"
@@ -499,7 +590,7 @@ record 0 restore root_guest b "bash -ec '
 cmp <(tail -n2 "$out/b-package.stdout") "$out/restore.stdout"
 record 0 withdrawn-direct probe "$probe_ip"
 printf direct | cmp - "$out/withdrawn-direct.stdout"
-record 0 journal root_guest b 'journalctl -b --no-pager -u dae.service'
+record 0 journal root_guest b "journalctl -b --no-pager -u dae.service -u '$geo_service'"
 record 0 state-redacted root_guest b "bash -c 'grep -aqF \"$prefix\" /var/lib/dotm/state.db*; [[ \$? == 1 ]]'"
 record 0 b-target-only remote b "$target_only"
 printf 'dae module acceptance passed. Evidence directory %s\n' "$out"

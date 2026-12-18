@@ -1,7 +1,7 @@
 # Run makepkg from this directory inside a dotm source checkout.
 pkgname=dotm
 pkgver=${DOTM_ARCH_PKGVER:-0.1.0}
-pkgrel=3
+pkgrel=4
 pkgdesc='Build and apply host configuration bundles'
 arch=('x86_64')
 url='https://github.com/xingjianxu/dotm'
@@ -11,6 +11,21 @@ optdepends=('ruby: evaluate configuration on the initiating machine'
             'ruby-erb: render templates on the initiating machine')
 # rustc's linker cannot read GCC LTO objects from bundled SQLite and zstd.
 options=('!debug' '!lto')
+
+_geo_name='loyalsoldier-v2ray-rules-dat'
+_geo_release='202612172205'
+_geo_prefix="$_geo_name-$_geo_release"
+_geo_seed_dir="geo/$_geo_name"
+_geo_license_dir="usr/share/licenses/dotm/$_geo_name"
+_geo_releases="https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/$_geo_release"
+_geoip_sha256='ccffaf79d3d76e0474ebdf5c9abc33cd6912f68a22898abddf32c8c063f0eeef'
+_geosite_sha256='3074cfdfdfd12cde82245f4de14cc1ffc12cdec8e677e056a7f3aa33c12daabe'
+_geo_license_sha256='3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
+source=("$_geo_prefix-geoip.dat::$_geo_releases/geoip.dat"
+        "$_geo_prefix-geosite.dat::$_geo_releases/geosite.dat"
+        "$_geo_prefix-LICENSE::https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/$_geo_release/LICENSE")
+sha256sums=("$_geoip_sha256" "$_geosite_sha256" "$_geo_license_sha256")
+noextract=("$_geo_prefix-geoip.dat" "$_geo_prefix-geosite.dat")
 
 prepare() {
     cd "$startdir/../.."
@@ -41,8 +56,13 @@ package() {
         fi
         install -Dm"$mode" "$checkout/$resource" "$resources/$resource"
     done < "$startdir/runtime-files"
+    for resource in geoip.dat geosite.dat; do
+        install -Dm644 -- "$srcdir/$_geo_prefix-$resource" "$resources/$_geo_seed_dir/$resource"
+    done
     chown -hR 0:0 "$resources"
 
+    install -Dm644 -- "$srcdir/$_geo_prefix-LICENSE" "$pkgdir/$_geo_license_dir/LICENSE"
+    install -Dm644 -- "$startdir/loyalsoldier-v2ray-rules-dat.NOTICE" "$pkgdir/$_geo_license_dir/NOTICE"
     install -Dm755 "$srcdir/target/release/dotm" "$pkgdir/usr/bin/dotm"
     install -Dm644 "$startdir/../../completions/dotm.fish" \
         "$pkgdir/usr/share/fish/vendor_completions.d/dotm.fish"

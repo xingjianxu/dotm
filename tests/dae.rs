@@ -22,6 +22,10 @@ const DROPIN: &str = "/etc/systemd/system/dae.service.d/50-dotm-config.conf";
 const NODE: &str = "node_secrets: 'dae.node'";
 const SUBSCRIPTION: &str = "subscription_secrets: 'dae.subscription'";
 const ASSETS: &str = "/etc/dae/assets";
+const LOYALSOLDIER_DATA: &str = "/var/lib/loyalsoldier-v2ray-rules-dat";
+const GEO_UPDATER: &str = "/usr/local/lib/dotm/dae-geo-update.py";
+const GEO_UPDATE_SERVICE: &str = "loyalsoldier-v2ray-rules-dat-update.service";
+const GEO_UPDATE_TIMER: &str = "loyalsoldier-v2ray-rules-dat-update.timer";
 // Single-category V2Ray protobuf data for TEST, with 198.51.100.35/32 and test.invalid.
 const GEOIP: &[u8] = b"\x0a\x10\x0a\x04TEST\x12\x08\x0a\x04\xc6\x33\x64\x23\x10\x20";
 const GEOSITE: &[u8] = b"\x0a\x18\x0a\x04TEST\x12\x10\x08\x02\x12\x0ctest.invalid";
@@ -82,6 +86,27 @@ fn has_line(text: &str, expected: &str) {
         text.lines().any(|line| line.trim() == expected),
         "missing {expected:?} in {text}"
     );
+}
+
+fn plain_text(declaration: &Declaration) -> &str {
+    let FileData::Plain { bytes } = &declaration.content.as_ref().unwrap().data else {
+        panic!("expected a plain file");
+    };
+    std::str::from_utf8(bytes).unwrap()
+}
+
+fn assert_geo_update_unused(declarations: &[Declaration]) {
+    let dropin = plain_text(declaration(declarations, "systemd_service", "dae.service"));
+    assert!(!dropin.contains("DAE_LOCATION_ASSET"));
+    assert!(!dropin.contains("--seed"));
+    assert!(!declarations.iter().any(|entry| {
+        (entry.kind == "file" && entry.arguments[0] == GEO_UPDATER)
+            || (entry.kind == "systemd_service" && entry.arguments[0] == GEO_UPDATE_SERVICE)
+            || (entry.kind == "systemd_unit_file" && entry.arguments[0] == GEO_UPDATE_TIMER)
+    }));
+    let timer = declaration(declarations, "systemd_unit", GEO_UPDATE_TIMER);
+    assert_eq!(timer.attributes["enabled"], false);
+    assert_eq!(timer.attributes["running"], false);
 }
 
 #[test]
@@ -174,6 +199,7 @@ fn defaults_register_the_port_and_declare_the_sensitive_system_service() {
         has_line(text, line);
     }
     assert!(!text.contains("ExecStart"));
+    assert_geo_update_unused(declarations);
     let unit = declaration(declarations, "systemd_unit", "dae.service");
     assert_eq!(unit.attributes["scope"], "system");
     assert_eq!(unit.attributes["enabled"], true);
@@ -430,6 +456,182 @@ fn geo_asset_path(name: &str, bytes: &[u8]) -> String {
 }
 
 #[test]
+fn default_geo_source_follows_native_references_in_traffic_and_dns() {
+    let workspace = TempDir::new().unwrap();
+    for (options, rule) in [
+        (
+            "routing_rules: 'dip(geoip:cn) -> direct'",
+            "dip(geoip:cn) -> direct",
+        ),
+        (
+            "dns: { request: { rules: 'qname(geosite:cn) -> asis' } }",
+            "qname(geosite:cn) -> asis",
+        ),
+        (
+            "geo_data: :loyalsoldier, dns: { response: { rules: 'ip(geoip:cn) -> accept' } }",
+            "ip(geoip:cn) -> accept",
+        ),
+    ] {
+        let result = module(workspace.path(), &format!("{NODE}, {options}"));
+        let declarations = &result.declarations;
+        let (config, secrets) = config(declarations);
+        has_line(&config, rule);
+        has_line(&config, "# Geo data source: Loyalsoldier");
+        assert_eq!(secrets, ["dae.node"]);
+
+        let dropin = plain_text(declaration(declarations, "systemd_service", "dae.service"));
+        has_line(
+            dropin,
+            &format!("Environment=DAE_LOCATION_ASSET={LOYALSOLDIER_DATA}"),
+        );
+        assert!(dropin.lines().any(|line| line.starts_with("ExecCondition=")
+            && line.contains(GEO_UPDATER)
+            && line.contains("--seed")));
+
+        let validator = &declaration(declarations, "file", CONFIG).attributes["validate"];
+        let args = validator.as_array().unwrap();
+        assert_eq!(args[args.len() - 2..], ["%s", "--loyalsoldier"]);
+
+        let updater = declaration(declarations, "file", GEO_UPDATER);
+        assert_eq!(updater.attributes["owner"], "root");
+        assert_eq!(updater.attributes["group"], "root");
+        assert_eq!(updater.attributes["mode"], 0o644);
+        assert!(!declarations.iter().any(|entry| {
+            entry.kind == "file"
+                && entry.arguments[0]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with(".dat"))
+        }));
+
+        let service = plain_text(declaration(
+            declarations,
+            "systemd_service",
+            GEO_UPDATE_SERVICE,
+        ));
+        has_line(service, "Type=oneshot");
+        has_line(service, "StateDirectory=loyalsoldier-v2ray-rules-dat");
+        assert!(service.lines().any(|line| line.starts_with("ExecStart=")
+            && line.contains(GEO_UPDATER)
+            && !line.contains("--seed")));
+
+        let timer = plain_text(declaration(
+            declarations,
+            "systemd_unit_file",
+            GEO_UPDATE_TIMER,
+        ));
+        for line in [
+            "OnCalendar=*-*-* 07:00:00 Asia/Shanghai",
+            "Persistent=yes",
+            "RandomizedDelaySec=15m",
+            "Unit=loyalsoldier-v2ray-rules-dat-update.service",
+            "WantedBy=timers.target",
+        ] {
+            has_line(timer, line);
+        }
+        let unit = declaration(declarations, "systemd_unit", GEO_UPDATE_TIMER);
+        assert_eq!(unit.attributes["enabled"], true);
+        assert_eq!(unit.attributes["running"], true);
+    }
+}
+
+#[test]
+fn native_geo_and_quoted_geo_text_do_not_activate_loyalsoldier() {
+    let workspace = TempDir::new().unwrap();
+    for options in [
+        "geo_data: nil, routing_rules: 'dip(geoip:cn) -> direct'",
+        r##"routing_rules: ["# dip(geoip:cn) -> direct", "domain(full: 'geosite:cn') -> direct"]"##,
+        "geo_data: :loyalsoldier, direct_domains: 'example.test'",
+    ] {
+        let result = module(workspace.path(), &format!("{NODE}, {options}"));
+        assert_geo_update_unused(&result.declarations);
+        assert!(
+            !config(&result.declarations)
+                .0
+                .contains("# Geo data source:")
+        );
+        assert!(
+            !declaration(&result.declarations, "file", CONFIG).attributes["validate"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == "--loyalsoldier")
+        );
+    }
+}
+
+#[test]
+fn can_stop_the_geo_timer_while_retaining_first_boot_and_manual_updates() {
+    let workspace = TempDir::new().unwrap();
+    let result = module(
+        workspace.path(),
+        &format!(
+            "{NODE}, geo_update: false, package: nil, routing_rules: 'dip(geoip:cn) -> direct'"
+        ),
+    );
+    let entries = &result.declarations;
+    assert!(entries.iter().all(|entry| entry.kind != "packages"));
+    let dropin = plain_text(declaration(entries, "systemd_service", "dae.service"));
+    assert!(dropin.contains("--seed"));
+    declaration(entries, "file", GEO_UPDATER);
+    declaration(entries, "systemd_service", GEO_UPDATE_SERVICE);
+    let timer = declaration(entries, "systemd_unit", GEO_UPDATE_TIMER);
+    assert_eq!(timer.attributes["enabled"], false);
+    assert_eq!(timer.attributes["running"], false);
+}
+
+#[test]
+fn rendered_geo_updater_uses_isolated_files_and_release_fixtures() {
+    let workspace = TempDir::new().unwrap();
+    let result = module(
+        workspace.path(),
+        &format!("{NODE}, routing_rules: 'dip(geoip:cn) -> direct'"),
+    );
+    let updater = declaration(&result.declarations, "file", GEO_UPDATER);
+    let scratch = TempDir::new().unwrap();
+    put(scratch.path(), "geo_update.py", plain_text(updater));
+    let output = Command::new("python3")
+        .args(["-I", "-B"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dae_geo_update.py"
+        ))
+        .arg(scratch.path().join("geo_update.py"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "rendered updater failed\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_no_bytes(&output.stdout, b"dae-geo-private-fixture-canary");
+    assert_no_bytes(&output.stderr, b"dae-geo-private-fixture-canary");
+}
+
+#[test]
+fn staged_geo_validator_rejects_insecure_live_asset_permissions() {
+    let workspace = TempDir::new().unwrap();
+    let result = module(
+        workspace.path(),
+        &format!("{NODE}, routing_rules: 'dip(geoip:cn) -> direct'"),
+    );
+    let validate = &declaration(&result.declarations, "file", CONFIG).attributes["validate"];
+    let scratch = TempDir::new().unwrap();
+    let script = scratch.path().join("validate.py");
+    fs::write(&script, validate[4].as_str().unwrap()).unwrap();
+    let output = Command::new("python3")
+        .args(["-I", "-B"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dae_geo_validate.py"
+        ))
+        .arg(script)
+        .output()
+        .unwrap();
+    successful(&output);
+}
+
+#[test]
 fn renders_ordered_native_routing_and_dns_with_workspace_geo_assets() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
@@ -487,6 +689,7 @@ fn renders_ordered_native_routing_and_dns_with_workspace_geo_assets() {
         && line.ends_with("-> main")));
 
     let directory = declaration(&output.declarations, "directory", ASSETS);
+    assert_geo_update_unused(&output.declarations);
     assert_eq!(
         json!(directory.attributes),
         json!({"group": "root", "mode": 0o755, "owner": "root"})
@@ -582,6 +785,11 @@ fn rejects_invalid_advanced_options_and_rules_that_escape_their_section() {
         ("geo_data: '../outside'", "workspace_resource_bytes"),
         ("geo_data: '/etc/dae'", "workspace_resource_bytes"),
         ("geo_data: 'missing'", "geoip.dat"),
+        ("geo_data: :missing", "geo_data"),
+        ("geo_update: 'true'", "geo_update"),
+        ("geo_update: nil", "geo_update"),
+        ("geo_data: nil, geo_update: true", "geo_update"),
+        ("geo_data: 'geo', geo_update: true", "geo_update"),
     ] {
         put(
             workspace.path(),

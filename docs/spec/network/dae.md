@@ -14,7 +14,7 @@ use_module "network/dae", node_secrets: "dae.office-node"
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `package:` | `String \| nil` | `"dae"` | 安装 Arch 官方包 `dae` 和 `python`。传 `nil` 跳过本模块的全部包声明，目标机须自行提供兼容的 `/usr/bin/dae`、`/usr/bin/python`（Python 3）和读取 `/etc/dae/config.dae` 的 `dae.service`。 |
+| `package:` | `String \| nil` | `"dae"` | 安装 Arch 官方包 `dae` 和 `python`。传 `nil` 跳过本模块的全部包声明，目标机须自行提供兼容的 `/usr/bin/dae`、`/usr/bin/python`（Python 3）和读取 `/etc/dae/config.dae` 的 `dae.service`。内置数据另有 Python 版本、服务重载和初始文件要求。 |
 | `node_secrets:` | `String \| Array<String> \| nil` | `nil` | age 条目名。每项解密为一条 dae 节点 URI。 |
 | `subscription_secrets:` | `String \| Array<String> \| nil` | `nil` | age 条目名。每项解密为一个 HTTPS 订阅 URL。 |
 | `wan_interface:` | `:auto \| String \| Array<String \| :auto> \| nil` | `:auto` | 绑定 WAN 接口以代理本机流量。`:auto` 可与显式接口写在同一列表中，`nil` 关闭 WAN 绑定。 |
@@ -27,7 +27,8 @@ use_module "network/dae", node_secrets: "dae.office-node"
 | `fallback:` | `Symbol` | `:proxy` | 应用到未匹配任何规则的流量，接受 `:proxy` 或 `:direct`。 |
 | `routing_rules:` | `String \| Array<String> \| nil` | `nil` | 按顺序声明完整的流量匹配规则，通过 `fallback:` 设置兜底。与 `direct_domains:`、`proxy_domains:` 互斥。 |
 | `dns:` | `Hash \| nil` | `nil` | 配置 DNS 上游以及请求、响应分流。省略时使用 dae 自身的 DNS 行为。 |
-| `geo_data:` | `String \| nil` | `nil` | 包含 `geoip.dat` 和 `geosite.dat` 的工作区相对目录。省略时由 dae 查找默认数据。 |
+| `geo_data:` | `:loyalsoldier \| String \| nil` | `:loyalsoldier` | 选择内置 Loyalsoldier 数据、工作区相对目录或 dae 原生数据查找。 |
+| `geo_update:` | `Boolean` | `true` | 为内置数据开启定时更新。设为 `false` 停用定时器。选择工作区目录或 `nil` 时不能显式设为 `true`。 |
 | `extra_config:` | `String \| Array<String> \| nil` | `nil` | 在原生 `global` 段末尾追加白名单项。可写多行字符串或单行字符串数组。 |
 
 ### 节点、订阅与接口
@@ -61,7 +62,10 @@ use_module "network/dae", node_secrets: "dae.office-node"
 
 ### GeoIP 和 GeoSite 数据
 
-`geo_data:` 所在目录须含非空二进制文件 `geoip.dat` 与 `geosite.dat`。从工作区根目录解释此路径，符号链接解析后也须留在工作区内。两份文件的字节都参与构建指纹。设置 `geo_data:` 时，以下匹配项会引用相应的摘要文件。规则使用的分类须存在于所选数据中。
+- 省略 `geo_data:` 或设置 `:loyalsoldier` 时，仅在 DNS 或流量规则实际引用 `geoip:` 或 `geosite:` 分类时启用内置数据。普通字符串中的同名文本和注释不会触发。
+- 传入目录时，目录须含非空二进制文件 `geoip.dat` 与 `geosite.dat`。从工作区根目录解释此路径，符号链接解析后也须留在工作区内。两份文件的字节都参与构建指纹。模块将下表匹配项改为引用相应的摘要文件。
+- 显式设置 `geo_data: nil` 时，保留规则的原生写法，由 dae 按自身顺序查找数据。所有模式下，规则使用的分类都须存在于所选数据中。
+- 内置数据更新器用 `hashlib.file_digest` 计算摘要，需要 Python 3.11 或更新版。传 `package: nil` 时，管理员须自行提供相应的 `/usr/bin/python`，并确保 `dae.service` 配有 `ExecReload=`，可通过 `systemctl reload dae.service` 重载。首次离线部署还需要 dotm Arch 包提供的初始数据。
 
 | 分类 | 流量规则 | DNS 规则 | 数据文件 |
 | --- | --- | --- | --- |
@@ -83,13 +87,17 @@ use_module "network/dae", node_secrets: "dae.office-node"
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | 官方包 `dae` | — | `package:` 非 `nil` | 提供 `/usr/bin/dae` 和系统服务单元。 |
-| 官方包 `python` | — | `package:` 非 `nil` | 提供落盘前校验器的运行环境。 |
-| `/etc/dae/assets` | `root:root`，`0755` | 设置 `geo_data:` | 存放工作区提供的规则数据。 |
-| `/etc/dae/assets/geoip-<sha256>.dat`、`geosite-<sha256>.dat` | `root:root`，`0644` | 设置 `geo_data:` | 文件名使用各自内容的 SHA-256。 |
+| 官方包 `python` | — | `package:` 非 `nil` | 提供落盘前校验器和数据更新程序的运行环境。 |
+| `/etc/dae/assets` | `root:root`，`0755` | `geo_data:` 为工作区目录 | 存放工作区提供的规则数据。 |
+| `/etc/dae/assets/geoip-<sha256>.dat`、`geosite-<sha256>.dat` | `root:root`，`0644` | `geo_data:` 为工作区目录 | 文件名使用各自内容的 SHA-256。 |
+| `/usr/share/dotm/geo/loyalsoldier-v2ray-rules-dat/` | `root:root`，目录 `0755`，数据 `0644` | 安装 dotm Arch 包 | 提供经过打包校验的固定版初始数据。 |
+| `/var/lib/loyalsoldier-v2ray-rules-dat/` | `root:root`，目录 `0755`，数据 `0644` | 启用内置数据 | 持久保存当前使用的 `geoip.dat` 和 `geosite.dat`。正常完成更新后仅保留这两份文件。 |
+| `/usr/local/lib/dotm/dae-geo-update.py` | `root:root`，`0644` | 启用内置数据 | 初始化和更新数据。由 Python 执行。 |
 | `/etc/dae/config.dae` | `root:root`，`0600` | 始终声明 | 原生主配置，含目标端解密的节点或订阅。 |
-| `/etc/systemd/system/dae.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 设置 `StandardOutput=null`、`StandardError=null` 和 `LimitCORE=0`，限制含凭据的诊断和 core 转储。 |
+| `/etc/systemd/system/dae.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 设置 `StandardOutput=null`、`StandardError=null` 和 `LimitCORE=0`。使用内置数据时，通过 `ExecCondition=` 初始化数据，并设置 `DAE_LOCATION_ASSET=/var/lib/loyalsoldier-v2ray-rules-dat`。 |
+| `loyalsoldier-v2ray-rules-dat-update.service` 和 `loyalsoldier-v2ray-rules-dat-update.timer` | `root:root`，单元文件 `0644` | 启用内置数据 | 执行单次更新并安排定期触发。仅在 `geo_update: true` 时启用定时器。 |
 | `systemd.enable "dae.service"` | — | 始终声明 | 使用包提供的服务入口，设置开机自启并确保运行。 |
-| `action "restart-dae"` | `root` | 主配置、drop-in 或受管规则数据内容变化 | 用 `systemctl try-restart dae.service` 重启运行中的服务。 |
+| `action "restart-dae"` | `root` | 主配置、drop-in、更新程序或受管的工作区数据内容变化 | 用 `systemctl try-restart dae.service` 重启运行中的服务。 |
 
 <!-- #endregion resources -->
 
@@ -98,10 +106,13 @@ use_module "network/dae", node_secrets: "dae.office-node"
 <!-- #region validation -->
 
 - **构建**。发起端检查参数及扩展键，使用确定性配置和 age 占位符，构建保持 `reusable: true`。节点和订阅密文随包传输，预览只报告敏感文件路径、属性和内容是否变化。
-- **规则数据更新**。新摘要的数据文件先落盘，主配置校验及发布后才使用这些文件。校验失败时，原主配置及其引用的数据仍可用。切换成功后，旧数据按 dotm 的删除候选流程处理。
+- **工作区数据更新**。新摘要的数据文件先落盘，主配置校验及发布后才使用这些文件。校验失败时，原主配置及其引用的数据仍可用。切换成功后，旧数据按 dotm 的删除候选流程处理。
+- **内置数据初始化**。dotm Arch 包随附从固定发布取得并核对 SHA-256 的两份数据，许可和署名见软件包中的 `/usr/share/licenses/dotm/loyalsoldier-v2ray-rules-dat/`。模块增加本地 drop-in，在软件包原有的启动前校验之前初始化运行目录，并指定数据查找路径。目标端落盘校验和服务启动均优先使用运行目录中的完整数据。两份都缺失时使用随包数据，可离线完成首次部署。已更新的数据跨重启保留，重复应用配置或升级软件包也不会覆盖它们。[Loyalsoldier 数据发布](https://github.com/Loyalsoldier/v2ray-rules-dat/releases)
+- **内置数据权限**。运行目录须归 `root` 所有，属组和其他用户均不可写。已有数据须是由 `root` 所有的 `0644` 非空普通文件。目录或文件不符合要求、存在符号链接或只缺一份数据时，配置落盘校验及数据初始化或更新会拒绝继续。
+- **内置数据更新**。定时器每天北京时间 07:00 触发，随机延迟最多 15 分钟，恢复运行后补触发错过的执行。目标机通过 HTTPS 查询 GitHub 最新发布，只下载 SHA-256 发生变化的文件。服务按同一发布的摘要核对两份候选文件，并用候选数据执行 `dae validate`。校验通过后替换文件，对运行中的 dae 执行 `systemctl reload dae.service`。数据相同时跳过重载。下载或校验失败保留现用数据，替换或重载报错时尝试恢复。日志只报告更新阶段和结果，隐藏 dae 校验与重载的原始输出。
 - **落盘前校验**。应用时目标机用 age 解密，检查 UTF-8 并移除尾随 CR/LF，按 `format: :json_string` 转义节点或订阅。`validate:` 用 Python 标准库离线检查 URI，再用 `/usr/bin/dae validate -c <路径>` 检查最终配置和规则引用的数据。为满足 dae 的 `.dae` 后缀要求，校验器在同目录创建并清理指向暂存文件的临时链接。失败时清理暂存文件、保留原配置及已有备份，本次不生成该文件的备份，也不执行重启动作。dotm 隐藏敏感文件校验输出。
 - **首次安装软件包**。若 pacman 在预检之后创建默认配置，而本轮预览未列出覆盖所需的加密备份，dotm 保留已安装的软件包及其原配置并停止。重新预览核对备份，再应用一次。
-- **运行**。`systemd.enable` 启用包提供的服务。配置、drop-in 或受管规则数据内容变化后，`restart-dae` 让已运行的服务读取新配置。systemd 屏蔽进程原始输出并限制 core 转储，继续报告单元状态和退出码。离线校验通过后，仍须在服务运行时核验接口、端口占用、eBPF 加载、实际命中规则以及节点认证与连通性。
+- **运行**。`systemd.enable` 启用包提供的服务。`restart-dae` 在受管资源变化后让已运行的服务重新读取配置。systemd 屏蔽进程原始输出并限制 core 转储，继续报告单元状态和退出码。离线校验通过后，仍须在服务运行时核验接口、端口占用、eBPF 加载、实际命中规则以及节点认证与连通性。
 - **订阅下载**。配置 `disable_waiting_network: true` 跳过 dae 启动时的通用外网探测。dae 在运行时下载订阅，按照自身 HTTP 客户端规则处理重定向。请使用可信的订阅源并确认其重定向保持 HTTPS。dae 2.1.3 将有效的远程订阅缓存到 `/etc/dae/persist.d/`，新建目录和缓存文件的权限分别为 `0700` 和 `0600`，获取失败时可使用已有缓存。[dae 订阅与缓存实现](https://github.com/daeuniverse/dae/blob/v2.1.3/common/subscription/subscription.go)
 - **Arch LiveCD 安装**。使用目标根的校验工具检查暂存配置，持久化服务开机启用状态。即时启停和 `restart-dae` 在安装阶段跳过，服务从目标系统开机时加载配置。
 
@@ -119,9 +130,9 @@ use_module "network/dae", node_secrets: "dae.office-node"
 
 首次覆盖未受管的 `/etc/dae/config.dae` 内容时，dotm 用工作区 age 公钥加密原件，在同目录创建 `.bak` 后缀备份，并报告实际路径。检查旧配置引用的文件和原有服务 drop-in，以便恢复原启动方式。
 
-1. **撤回单项**。从分流、DNS、接口、节点或订阅中移除对应项。传 `nil` 可清空相应参数。至少保留一侧接口绑定以及一个节点或订阅。撤掉 `geo_data:` 前核对剩余规则能否使用默认数据。先预览再应用，服务重启时经 dae 的连接可能中断。先解除所有引用，再删除不用的 age 条目。保留旧配置恢复所需的数据，再处理其余删除候选。
-2. **撤回模块**。通过控制台或独立管理通道停用服务，移除所有模块引用并显式声明 `systemd.disable "dae.service", scope: :system`。预览后应用，确认停止和关闭自启，再处理配置、drop-in 与规则数据的删除候选。按原先的恢复计划检查加密备份及 dae 自行写入的 `/etc/dae/persist.d/` 订阅缓存，停止服务后按需清理含凭据的缓存。
-3. **恢复接管前配置**。确认 dotm 的 drop-in 已移除。用 `dotm decrypt <备份路径> -o <受保护的新文件>` 解密到仅管理员可访问的临时路径，恢复备份配置引用的 GeoIP 和 GeoSite 文件。离线校验通过后，按旧启动方式恢复配置与文件权限。重新加载 systemd，再按原先的服务启用状态启动或维持停止。
+1. **撤回单项**。从分流、DNS、接口、节点或订阅中移除对应项。传 `nil` 可清空相应参数。至少保留一侧接口绑定以及一个节点或订阅。用 `geo_update: false` 停止定时更新，仍可手动启动更新服务。切换 `geo_data:` 时，先核对剩余规则在新来源中使用的分类。停用内置数据后，dotm 停止定时器，更新脚本和单元文件进入删除候选。先预览再应用，服务重启时经 dae 的连接可能中断。先解除所有引用，再删除不用的 age 条目。保留旧配置恢复所需的数据，再处理其余删除候选。
+2. **撤回模块**。通过控制台或独立管理通道操作。若使用内置数据，先停用 `loyalsoldier-v2ray-rules-dat-update.timer`，并等待正在运行的更新服务结束。移除所有模块引用并显式声明 `systemd.disable "dae.service", scope: :system`。预览和应用后，确认 dae 已停止并关闭自启，再处理配置、drop-in、更新单元与工作区数据的删除候选。检查加密备份和 `/etc/dae/persist.d/` 订阅缓存。确认无需恢复且没有其他消费者后，再按需清理 `/var/lib/loyalsoldier-v2ray-rules-dat/` 和含凭据的缓存。
+3. **恢复接管前配置**。确认 dotm 的 drop-in 已移除。用 `dotm decrypt <备份路径> -o <受保护的新文件>` 解密到仅管理员可访问的临时路径，恢复备份配置引用的 GeoIP 和 GeoSite 文件。离线校验通过后，按旧启动方式恢复配置与文件权限。重新加载 systemd，再按原先的服务启用状态启动或维持停止。若仍使用内置数据但运行目录受损，先停止 dae 和更新单元，再恢复一对已知可用的数据，或移除两份运行数据并重新启动 dae 来恢复随包数据。
 4. **实机核验及防自锁**。首次应用、绑定接口变更及撤回时，保持带外控制台或独立 SSH 路径可用。TCP 22 与进程直连规则不能覆盖所有定制 SSH 端口、转发路径和 VPN 管理流量。用独立的新会话确认能登录，核对 `systemctl status dae.service`、实际路由及上下游连通，再结束原管理会话。撤回后依据原网络基线核对转发及运行时内核参数。
 
 <!-- #endregion withdrawal -->

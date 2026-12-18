@@ -1,4 +1,4 @@
-def dae_rules(value, label, outbounds, geo_files, phase: :traffic, upstreams: [])
+def dae_rules(value, label, outbounds, geo_files, phase: :traffic, upstreams: [], &record_geo_reference)
   identifier = /[A-Za-z_][A-Za-z0-9_]*/
   quoted = /"[^"\\{};#]*"|'[^'\\{};#]*'/
   literal = %r{(?:#{quoted}|[A-Za-z0-9_.!/@+*?=-]+)}
@@ -46,6 +46,7 @@ def dae_rules(value, label, outbounds, geo_files, phase: :traffic, upstreams: []
         unless category.match?(/\A[A-Za-z0-9_.!@-]+\z/)
           raise "#{site} requires a valid #{key} category"
         end
+        record_geo_reference.call
         filename = geo_files[key]
         next token unless filename
 
@@ -64,7 +65,7 @@ def dae_unquote(value)
   value.start_with?("'", '"') ? value[1...-1] : value
 end
 
-def dae_dns(value, geo_files)
+def dae_dns(value, geo_files, &record_geo_reference)
   dns = validate.mapping(value, %i[upstreams request response], "dns")
   upstreams = validate.keyed_entries(dns.fetch(:upstreams, {}), "dns upstreams", case_insensitive: false)
   upstream_lines = upstreams.sort.map do |name, url|
@@ -90,7 +91,8 @@ def dae_dns(value, geo_files)
     end
 
     lines << "        #{phase} {\n"
-    rules = dae_rules(options[:rules], "#{label} rules", outbounds, geo_files, phase: phase, upstreams: upstreams.keys)
+    rules = dae_rules(options[:rules], "#{label} rules", outbounds, geo_files,
+                      phase: phase, upstreams: upstreams.keys, &record_geo_reference)
     rules.each do |rule|
       lines << "            #{rule}\n"
     end

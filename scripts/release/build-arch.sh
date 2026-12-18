@@ -40,7 +40,8 @@ build() {
     (
         trap 'rm -rf -- "$staging" "$work"' EXIT
         cd "$source_root/packaging/arch"
-        export DOTM_ARCH_PKGVER="$version" PKGDEST="$staging" BUILDDIR="$work"
+        mkdir -- "$work/sources"
+        export DOTM_ARCH_PKGVER="$version" PKGDEST="$staging" BUILDDIR="$work" SRCDEST="$work/sources"
         export SOURCE_DATE_EPOCH
         SOURCE_DATE_EPOCH=$(git -C "$source_root" log -1 --format=%ct)
         makepkg --cleanbuild --clean --noconfirm >&2
@@ -66,8 +67,21 @@ build() {
     )
 }
 
-verify_resources() {
-    local directory=/usr/share/dotm owned path relative mode source_mode
+verify_fixed_resource() {
+    local path=$1 expected=$2 owned=$3 sum
+    [[ -f "$path" && ! -L "$path" ]] || die "missing or unsupported resource file: $path"
+    [[ $(stat -c '%u:%g:%a' -- "$path") == 0:0:644 ]] || die "wrong resource owner or mode: $path"
+    grep -Fxq -- "$path" <<<"$owned" || die "resource file is outside the package: $path"
+    sum=$(sha256sum < "$path")
+    [[ ${sum%% *} == "$expected" ]] || die "wrong resource SHA-256: $path"
+}
+
+verify_resources() (
+    local directory=/usr/share/dotm owned path relative mode source_mode notice_digest
+    # Read the same release pins makepkg used, with its variables and functions
+    # scoped to this subshell.
+    # shellcheck source=../../packaging/arch/PKGBUILD
+    source "$source_root/packaging/arch/PKGBUILD"
     owned=$(pacman -Qlq dotm)
     diff -r --no-dereference -- "$source_root/builtin" "$directory/builtin" ||
         die 'installed built-in resources differ from the source checkout'
@@ -77,6 +91,12 @@ verify_resources() {
             die "installed runtime script differs from source: $path"
         fi
     done < "$source_root/packaging/arch/runtime-files"
+
+    verify_fixed_resource "$directory/$_geo_seed_dir/geoip.dat" "$_geoip_sha256" "$owned"
+    verify_fixed_resource "$directory/$_geo_seed_dir/geosite.dat" "$_geosite_sha256" "$owned"
+    verify_fixed_resource "/$_geo_license_dir/LICENSE" "$_geo_license_sha256" "$owned"
+    notice_digest=$(sha256sum < "$source_root/packaging/arch/loyalsoldier-v2ray-rules-dat.NOTICE")
+    verify_fixed_resource "/$_geo_license_dir/NOTICE" "${notice_digest%% *}" "$owned"
 
     find "$directory" -print0 | while IFS= read -r -d '' path; do
         [[ $(stat -c '%u:%g' -- "$path") == 0:0 ]] || die "wrong resource owner: $path"
@@ -88,16 +108,21 @@ verify_resources() {
             [[ -L "$path" ]] && continue
             [[ -f "$path" ]] || die "unsupported resource file: $path"
             relative=${path#"$directory/"}
-            source_mode=$(stat -c '%a' -- "$source_root/$relative")
             mode=644
-            if (( 8#$source_mode & 0100 )); then
-                mode=755
-            fi
+            case "$relative" in
+                "$_geo_seed_dir/geoip.dat" | "$_geo_seed_dir/geosite.dat") ;;
+                *)
+                    source_mode=$(stat -c '%a' -- "$source_root/$relative")
+                    if (( 8#$source_mode & 0100 )); then
+                        mode=755
+                    fi
+                    ;;
+            esac
         fi
         [[ $(stat -c '%a' -- "$path") == "$mode" ]] || die "wrong resource mode: $path"
     done
     pacman -Qkk dotm
-}
+)
 
 smoke() {
     local package=$1 manifest=$2 installed state=/var/lib/dotm/state.db pkgver version digest

@@ -6,6 +6,8 @@
 
 pacman 从同一个 Arch 包安装 `/usr/bin/dotm` 和 `/usr/share/dotm/`。资源根下包含完整的 `builtin/` 树及 [运行时脚本清单](../../packaging/arch/runtime-files)所列的 Ruby、Shell 和 Python 文件，沿用仓库相对路径。目录和文件归 `root:root` 所有。目录为 `0755`，普通文件按源码的属主执行位安装为 `0644` 或 `0755`，符号链接保留链接文本。
 
+Arch 包还在 `/usr/share/dotm/geo/loyalsoldier-v2ray-rules-dat/` 放入 [network/dae](network/dae.md) 首次离线部署可用的两份初始数据。[PKGBUILD](../../packaging/arch/PKGBUILD) 固定上游发布版本和 SHA-256，`makepkg` 校验发布文件和许可证。发布冒烟检查再次核对数据摘要、许可文件、权限和软件包归属。
+
 Arch 构建固定使用 `/usr/share/dotm/` 作为资源根。普通 Cargo 开发构建和测试使用编译时的 dotm 源码目录。磁盘和 LiveCD 生成器把运行所需的脚本素材写入产物，供独立安装环境使用。
 
 ## 渠道

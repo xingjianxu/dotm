@@ -1,6 +1,6 @@
 # `network/dae` {#builtin-network-dae}
 
-让 Arch 主机使用 dae 透明代理本机或下游 LAN 流量，支持自定义 DNS、分流规则和 Geo 数据。节点链接及订阅保存在工作区的 age 条目中。
+让 Arch 主机使用 dae 透明代理本机或下游 LAN 流量，按 DNS 和分流规则使用内置 Loyalsoldier Geo 数据。节点链接及订阅保存在工作区的 age 条目中。
 
 <BuiltinMeta
   kind="Module"
@@ -10,7 +10,7 @@
   pkg="dae、python"
   pkg-source="official"
   validate="Python URI 检查、dae validate -c"
-  targets="/etc/dae/config.dae、/etc/dae/assets、dae.service"
+  targets="/etc/dae/config.dae、dae.service、Loyalsoldier Geo 数据及更新定时器"
 />
 
 > [!NOTE]
@@ -87,7 +87,7 @@ dotm secret edit dae.office-subscription
 
 ### 在拨号网关使用原生分流
 
-将 `geoip.dat` 和 `geosite.dat` 放入工作区 `assets/dae/`。示例使用 GeoIP 的 `private`、`cn` 和 GeoSite 的 `cn` 分类。WAN 使用自动探测，并在 PPPoE 接口出现时绑定 `ppp0`。
+示例直接引用 Loyalsoldier 数据中的 GeoIP `private`、`cn` 和 GeoSite `cn` 分类。WAN 使用自动探测，并在 PPPoE 接口出现时绑定 `ppp0`。
 
 ~~~ruby
 ssh_ports = Array(port(:sshd, default: 22)).join(", ")
@@ -96,7 +96,6 @@ use_module "network/dae",
   node_secrets: "dae.office-node",
   lan_interface: "br-lan",
   wan_interface: [:auto, "ppp0"],
-  geo_data: "assets/dae",
   routing_rules: <<~DAE,
     pname(NetworkManager, ssh, sshd, sshd-session, sshd-auth) -> direct
     l4proto(tcp) && sport(#{ssh_ports}) -> direct
@@ -119,7 +118,15 @@ use_module "network/dae",
   }
 ~~~
 
-用 `dotm build --host office` 在发起端生成配置包。需要核对规则和数据能否配合使用时，在隔离环境中用 dae 2.1.3 的 `dae validate -c` 检查渲染后的配置。
+用 `dotm build --host office` 在发起端生成配置包。若已在工作区 `assets/dae/` 维护两份自定义数据，可在示例中添加 `geo_data: "assets/dae"`。
+
+初装后可在目标机立即检查更新，并查看更新时间和结果。
+
+~~~bash
+sudo systemctl start loyalsoldier-v2ray-rules-dat-update.service
+systemctl list-timers loyalsoldier-v2ray-rules-dat-update.timer
+sudo journalctl -u loyalsoldier-v2ray-rules-dat-update.service
+~~~
 
 ## 安全边界、迁移与撤回
 
