@@ -382,7 +382,7 @@ record 0 dns-native-after guest dns-native-files
 cmp "$out/dns-native-before.stdout" "$out/dns-native-after.stdout"
 
 record 0 unavailable-isp root_a "systemctl stop '$isp'"
-write_host chap true false 1492 false nil false 2
+write_host chap true true 1492 false nil false 2
 apply 0 retry-limit-apply
 record 0 retry-exhausted guest failed
 write_host chap false false 1492 false nil
