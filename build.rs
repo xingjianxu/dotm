@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -33,10 +34,25 @@ fn git_commit() -> Option<String> {
         if git_dir != common_dir {
             watch(&git_dir.join("reftable/tables.list"));
         }
-    } else if let Some(branch) = git(&["symbolic-ref", "--quiet", "HEAD"]) {
-        let loose_ref = common_dir.join(branch);
+    } else {
+        watch_ref_chain(common_dir)?;
+    }
+
+    git(&["rev-parse", "--verify", "HEAD^{commit}"])
+}
+
+fn watch_ref_chain(common_dir: &Path) -> Option<()> {
+    let mut reference = String::from("HEAD");
+    let mut seen = HashSet::new();
+    // Every symbolic ref can be redirected independently of its target.
+    while let Some(target) = git(&["symbolic-ref", "--quiet", "--no-recurse", &reference]) {
+        if !seen.insert(reference) {
+            break;
+        }
+        let path = git(&["rev-parse", "--path-format=absolute", "--git-path", &target])?;
+        let loose_ref = Path::new(&path);
         if loose_ref.is_file() {
-            watch(&loose_ref);
+            watch(loose_ref);
         } else {
             // Watch the parent of an absent ref so creating a loose ref after
             // a commit to a packed branch also invalidates the build.
@@ -47,10 +63,11 @@ fn git_commit() -> Option<String> {
             if packed_refs.is_file() {
                 watch(&packed_refs);
             }
+            break;
         }
+        reference = target;
     }
-
-    git(&["rev-parse", "--verify", "HEAD^{commit}"])
+    Some(())
 }
 
 fn git(args: &[&str]) -> Option<String> {
