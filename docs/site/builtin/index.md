@@ -1,6 +1,15 @@
 <script setup>
 const builtinFeatures = [
   {
+    name: 'base',
+    link: '/builtin/features/base.html',
+    scope: 'user',
+    pkg: 'fish、openssh',
+    pkgSource: 'official',
+    summary: '设置主机名、时区和语言，为主账号配置 Fish 与 SSH 公钥登录。',
+    targets: '主机名 · 时区与语言 · 主账号 · SSH 登录',
+  },
+  {
     name: 'dev',
     link: '/builtin/features/dev.html',
     scope: 'user',
