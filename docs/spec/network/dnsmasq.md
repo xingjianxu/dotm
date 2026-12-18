@@ -8,7 +8,7 @@
 use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 ~~~
 
-[内置配置单元设计与实现原则](../builtin.md) · [dnsmasq 上游手册](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html) · [Issue #143](https://github.com/xingjianxu/dotm/issues/143)
+[内置配置单元设计与实现原则](../builtin.md) · [dnsmasq 上游手册](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html) · [Issue #143](https://github.com/xingjianxu/dotm/issues/143) · [Issue #273](https://github.com/xingjianxu/dotm/issues/273)
 
 ## 参数与逃生舱
 
@@ -19,10 +19,15 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 | `role:` | Symbol | `:dns` | `:dns` 提供 DNS 服务，`:router` 同时按地址池提供 DHCP 或 RA。 |
 | `package:` | String / nil | `"dnsmasq"` | Arch 官方包。传 `nil` 跳过包安装，目标机须已有兼容的 `/usr/bin/dnsmasq` 和 `dnsmasq.service`。 |
 | `interfaces:` | String / `Array<String>` / nil | `nil`（回环） | `[:dns]` 单个接口名或非空列表。默认只接受回环查询。显式指定接口时也保留回环。 |
-| `upstreams:` | String / `Array<String>` / nil | `nil` | 默认从目标机的 `/etc/resolv.conf` 读取上游。传 IPv4、IPv6 字面地址或非空地址列表时，生成 `no-resolv`，仅从指定上游中选择。 |
+| `upstreams:` | String / `Array<String>` / nil | `nil` | 传 IPv4、IPv6 字面地址或非空地址列表时，生成 `no-resolv` 并使用指定上游。与 `resolv_file:` 二选一，两项均省略时读取目标机的 `/etc/resolv.conf`。 |
+| `resolv_file:` | String / nil | `nil` | 指定存放动态上游的 resolv.conf 格式文件，例如 `"/run/pppoe-dns.conf"`。至少含一层目录。路径分量使用 ASCII 字母、数字、下划线、点或连字符，排除 `.` 和 `..`。 |
+| `cache_size:` | Integer / nil | `nil` | DNS 缓存中的记录数，范围 `0..5000000`。使用 `0` 禁用缓存，省略时使用 dnsmasq 默认值。 |
 | `forward_zones:` | Hash | `{}` | **`by_key`** 按域名后缀字符串合并。每个后缀指向一个上游 IP 或非空列表。该域与子域的查询转给匹配的上游，更具体的后缀优先。 |
 | `hosts:` | Hash | `{}` | **`by_key`** 按主机名字符串合并。每个名称指向一个 IP 或非空列表，可同时返回 A 和 AAAA 记录。 |
 | `pools:` | Hash | `{}` | **`by_key`** `[:router]` 按逻辑名称合并地址池。路由器最终至少保留一个池。 |
+| `dhcp_authoritative:` | Boolean | `false` | `[:router]` 让 dnsmasq 作为本网段的权威 DHCP 服务器。确认这些网络上的 DHCP 都由此实例提供后再启用。 |
+| `domain:` | String / nil | `nil` | `[:router]` DHCP 使用的 DNS 域，例如 `"lan"`。dnsmasq 将该后缀加到获得租约的非限定主机名。 |
+| `domain_search:` | String / `Array<String>` / nil | `nil` | `[:router]` DHCPv4 option 119 的搜索域，按声明顺序下发。 |
 | `extra_config:` | String / `Array<String>` / nil | `nil` | 在生成配置末尾追加扩展行。允许的指令见下文。 |
 
 同名池、主机记录或分域上游由主机按同键整体替换，用同键 `nil` 撤回继承项。跨层使用原键的类型和拼写，大小写变体及同名 String/Symbol 键会报错。域名和主机名使用 ASCII 字符，每个标签最长 63 字节，全名最长 253 字节。角色专属参数在另一角色下显式传入即报错，包括 `nil`。
@@ -44,9 +49,14 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 | `subnet:` | String | **必填** | IPv4 网络地址和前缀长度，如 `"192.168.40.0/24"`。目标机须已在相应网段配置接口地址。 |
 | `start:` | String | **必填** | 动态租约起始 IPv4 地址，须位于本子网。 |
 | `end:` | String | **必填** | 动态租约末尾 IPv4 地址，须位于本子网且不小于起始地址。 |
-| `reservations:` | Hash | `{}` | 以客户端以太网 MAC 地址为键，值为同子网的固定 IPv4 地址。例如 `{ "02:00:00:00:40:10" => "192.168.40.10" }`。 |
+| `lease_time:` | String / Symbol / nil | `nil` | 租期，例如 `"24h"`。时长由十进制整数与 `s`、`m`、`h`、`d` 或 `w` 构成，折合 120 到 2147483647 秒。用 `:infinite` 指定无限租期。省略时使用 dnsmasq 默认值。 |
+| `gateway:` | String / nil | `nil` | 通过 DHCPv4 option 3 下发的同子网网关 IPv4 地址。 |
+| `dns_servers:` | String / `Array<String>` / nil | `nil` | 通过 DHCPv4 option 6 下发的 IPv4 DNS 地址。列表按声明顺序下发。 |
+| `reservations:` | Hash | `{}` | 以客户端以太网 MAC 地址为键。值可为固定 IPv4 地址，例如 `"192.168.40.10"`，或为带主机名的 `{ address: "192.168.40.10", hostname: "printer" }`。 |
 
-保留地址可以位于动态范围以外，各项须使用不同的保留 IP。对前缀长度不大于 30 的子网，动态与保留地址均排除网络地址、广播地址。可能作用于同一接口的池不得声明重叠的动态范围，也不得在重叠子网中为同一 MAC 声明两个保留地址。
+网关和 DNS 选项跟随客户端实际获得地址的池，同一接口上的多个子网可各自配置。省略这两项时使用 dnsmasq 的默认 DHCP 行为。
+
+保留地址可以位于动态范围以外，各项须使用不同的保留 IP 和主机名。主机名使用单个 DNS 标签，避开 `ignore`、`infinite`、纯数字和形如 `24h` 的租期。对前缀长度不大于 30 的子网，动态地址、保留地址和网关均排除网络地址和广播地址。可能作用于同一接口的池不得声明重叠的动态范围，也不得在重叠子网中为同一 MAC 声明两个保留地址。
 
 ### IPv6 前缀与通告
 
@@ -92,6 +102,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 - 全新 Arch 目标有两种首装路径。可先单独应用 `packages "dnsmasq"`，再加入模块并预览接管。也可直接应用模块。首次 `apply` 安装软件包后，pacman 会创建预览时尚不存在的 `/etc/dnsmasq.conf`，dotm 报 `an unplanned ordinary file would require a backup` 并停止，保留包自带配置。此时重新执行 `plan` 核对备份路径和差异，再执行 `apply`，即可备份并接管该文件。
 - 目标端写入前执行 `/usr/bin/dnsmasq --test -C %s`，其中 `%s` 是同目录暂存文件。语法错误会阻断发布、首次覆盖备份及本次配置重启，原文件继续使用。预览不会执行此命令。
 - 原生校验只检查语法。应用前核对接口地址及现有 DNS、DHCP 和 RA 服务，避免抢占端口或在同一链路重复分配地址。实际启动、客户端租约和通告须在目标网段核验。
+- `resolv_file:` 的父目录须在服务启动前存在。文件可由 PPPoE 等服务稍后发布。上游首次发布前仍可使用本地 DNS 和 DHCP。dnsmasq 监视文件的发布和替换，变更后用新域名查询核对上游，旧的 DNS 缓存仍按 TTL 过期。
 - 相同配置再次成功应用时，服务保持运行，无需重启。服务启动或重启失败时查看 `journalctl -u dnsmasq.service`，修正后重新应用。
 - Arch LiveCD 安装时使用 `dnsmasq --test` 校验暂存配置并持久化启用。重启动作记为跳过，服务开机加载。
 
@@ -103,7 +114,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 
 首次覆盖已有文件前，dotm 按预览提示原位备份，如 `/etc/dnsmasq.conf.bak`。接管前核对旧配置的 `conf-file`、`conf-dir`、现有地址池和静态租约，并分别用 `systemctl is-active dnsmasq.service` 和 `systemctl is-enabled dnsmasq.service` 记录原运行状态及开机启用状态。模块接管整份配置，旧配置包含的文件须先评估并迁移其必要设置。租约数据库由 dnsmasq 管理。
 
-1. 撤回单项时，移除对应声明，或在主机用同键 `nil` 撤回继承的记录、分域或整池。预览并应用后，用新查询或新租约核验；已发出的租约可能继续有效至释放或到期。
+1. 撤回单项时，移除对应声明，或在主机用同键 `nil` 撤回继承的记录、分域或整池。撤回 `resolv_file:` 前，确认恢复的上游适用当前系统解析配置。预览并应用后，用新查询或新租约核验。已发出的租约可能继续有效至释放或到期。
 2. 撤回整模块时，移除最后一次引用，预览并应用，在文件撤回提示中选择保留主配置。软件包仍保留。按接管前记录安排服务的启停。
 3. 恢复接管前配置时，按实际备份路径先校验原件，再恢复到 `/etc/dnsmasq.conf`。执行 `dnsmasq --test -C /etc/dnsmasq.conf`。按先前记录分别恢复服务的两项状态。开机原为 `enabled` 或 `disabled` 时，分别执行 `systemctl enable dnsmasq.service` 或 `systemctl disable dnsmasq.service`。接管前正在运行时执行 `systemctl restart dnsmasq.service` 读取原配置，原先停止时执行 `systemctl stop dnsmasq.service`。
 4. 从每个受影响的网段核对实际 DNS 应答、租约、IPv6 通告及客户端默认路由。经本机网关远程维护时保留控制台或独立管理链路，确认替代 DNS、DHCP 与路由可用后再切换客户端。

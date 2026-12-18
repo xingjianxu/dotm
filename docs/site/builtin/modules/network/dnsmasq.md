@@ -34,16 +34,32 @@ use_module "network/dnsmasq", role: :router,
       interface: "br0",
       ipv4: {
         subnet: "192.168.40.0/24", start: "192.168.40.100", end: "192.168.40.199",
-        reservations: { "02:00:00:00:40:10" => "192.168.40.10" }
+        reservations: { "02:00:00:00:40:10" => { address: "192.168.40.10", hostname: "printer" } }
       },
       ipv6: { prefix: :interface, mode: :stateless }
     }
   }
 ~~~
 
+~~~ruby [PPPoE 网关]
+use_module "network/dnsmasq", role: :router,
+  resolv_file: "/run/pppoe-dns.conf",
+  dhcp_authoritative: true, domain: "lan", domain_search: ["lan", "home.arpa"],
+  hosts: { "gateway.lan" => "192.168.40.1" },
+  pools: {
+    office: {
+      interface: "br0",
+      ipv4: {
+        subnet: "192.168.40.0/24", start: "192.168.40.100", end: "192.168.40.199",
+        lease_time: "24h", gateway: "192.168.40.1", dns_servers: "192.168.40.1"
+      }
+    }
+  }
+~~~
+
 :::
 
-把上游示例地址换成实际可达的解析器。网关示例假定 `br0` 已配置 `192.168.40.1/24`，且有一个可用于构造前缀的 IPv6 /64 地址。用 `dotm plan --host gateway --sudo` 预览，再用 `dotm apply --host gateway --sudo` 应用。若在全新目标机上直接启用模块，首次应用安装软件包后会在接管配置前停下，也可先单独安装软件包。两种操作见[校验与生效](#校验与生效)。
+把上游示例地址换成实际可达的解析器。网关示例使用 `br0` 的 `192.168.40.1/24`。双栈示例还需要可用于构造前缀的 IPv6 地址。PPPoE 网关通过 `network/pppoe` 的 `use_peer_dns: "/run/pppoe-dns.conf"` 发布动态上游。用 `dotm plan --host gateway --sudo` 预览，再用 `dotm apply --host gateway --sudo` 应用。首次接管的两种安装路径见[校验与生效](#校验与生效)。
 
 ## 参数参考
 
@@ -69,7 +85,7 @@ use_module "network/dnsmasq", role: :router,
 
 部署前运行 `dotm ports --host lab`，核对 `dnsmasq` 及其他服务登记的端口。
 
-先用 `dig @127.0.0.1 printer.home.arpa A` 和 `dig @127.0.0.1 printer.home.arpa AAAA` 核对本地记录，再查询内部域与外部域。当系统解析器指向本机 dnsmasq 时，用 `upstreams:` 指定独立的上游，避免 `/etc/resolv.conf` 指回自身。模块保留系统解析器的现有设置。
+先用 `dig @127.0.0.1 printer.home.arpa A` 和 `dig @127.0.0.1 printer.home.arpa AAAA` 核对本地记录，再查询内部域与外部域。当系统解析器指向本机 DNS 服务时，用 `upstreams:` 或 `resolv_file:` 指定独立的上游，避免解析回环。
 
 ### 在两个直连网段分配地址
 
@@ -98,5 +114,6 @@ use_module "network/dnsmasq", role: :router,
 
 - [内置配置单元总览](../../index.md)
 - [主机内核设置](../system/base.md) · [网关防火墙](./nftables.md)
+- [PPPoE 动态上游](./pppoe.md)
 - [软件包、服务和动作的组合示例](../../../examples.md)
 - [dnsmasq 内置模块规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/network/dnsmasq.md)

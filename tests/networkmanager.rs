@@ -97,6 +97,39 @@ fn watches(action: &Declaration) -> BTreeSet<&str> {
 }
 
 #[test]
+fn opt_in_static_resolver_is_owned_and_preserves_nameserver_preference() {
+    let workspace = TempDir::new().unwrap();
+    let declarations = evaluate_host(
+        workspace.path(),
+        r#"use_module "network/networkmanager", static_nameservers: ["10.0.0.1", "2001:db8::53", "10.0.0.1"]"#,
+    );
+    let resolver = declarations
+        .iter()
+        .find(|entry| entry.kind == "file" && entry.arguments == [json!("/etc/resolv.conf")])
+        .unwrap();
+    assert_eq!(resolver.attributes["mode"], 0o644);
+    assert_eq!(resolver.attributes["owner"], "root");
+    assert_eq!(
+        plain(resolver)
+            .lines()
+            .filter(|line| line.starts_with("nameserver "))
+            .collect::<Vec<_>>(),
+        ["nameserver 10.0.0.1", "nameserver 2001:db8::53"]
+    );
+    let drop_in = declarations
+        .iter()
+        .find(|entry| {
+            entry.kind == "file"
+                && entry.arguments[0]
+                    .as_str()
+                    .is_some_and(|path| path.starts_with("/etc/NetworkManager/conf.d/"))
+        })
+        .unwrap();
+    assert!(drop_in.attributes["validate"].is_array());
+    assert_eq!(keyfile(plain(drop_in))["main"]["dns"], "none");
+}
+
+#[test]
 fn defaults_use_arch_package_and_guarded_service_with_offline_profile_validation() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();

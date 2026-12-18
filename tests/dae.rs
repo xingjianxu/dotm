@@ -85,6 +85,87 @@ fn has_line(text: &str, expected: &str) {
 }
 
 #[test]
+fn dns_listener_is_rendered_for_each_protocol_and_registers_its_port() {
+    let workspace = TempDir::new().unwrap();
+    for (protocol, bind) in [
+        ("tcp", "tcp://10.0.0.1:1053"),
+        ("udp", "udp://10.0.0.1:1053"),
+        ("tcp_udp", "tcp+udp://10.0.0.1:1053"),
+    ] {
+        let result = module(
+            workspace.path(),
+            &format!(
+                "{NODE}, dns: {{bind: {{address: '10.0.0.1', port: 1053, protocol: :{protocol}}}}}"
+            ),
+        );
+        let (text, _) = config(&result.declarations);
+        assert!(text.contains(bind), "{text}");
+        let listener = result.ports.iter().find(|port| port.name == "dae_dns");
+        assert_eq!(listener.unwrap().value, PortValue::Single { port: 1053 });
+    }
+    put(
+        workspace.path(),
+        HOST,
+        format!(
+            "port :other, claim: 1053\n{MODULE}, {NODE}, dns: {{bind: {{address: '10.0.0.1', port: 1053, protocol: :tcp_udp}}}}"
+        ),
+    );
+    let error = evaluate(workspace.path(), "lab").unwrap_err().to_string();
+    assert!(
+        error.contains("dae_dns") && error.contains("1053"),
+        "{error}"
+    );
+}
+
+#[test]
+fn optional_dns_health_schedules_probes_and_routes_test_suffixes() {
+    let workspace = TempDir::new().unwrap();
+    let result = module(
+        workspace.path(),
+        &format!(
+            r#"{NODE},
+  dns: {{
+    bind: {{address: '10.0.0.1', port: 1053, protocol: :tcp_udp}},
+    upstreams: {{primary: 'udp://127.0.0.1:53', probe: 'tcp://192.0.2.53:15353'}},
+    request: {{fallback: :primary}}
+  }},
+  dns_health_check: {{
+    redirect: 'gateway_dns', backend: '127.0.0.1',
+    local_name: 'router.lan', expected_address: '10.0.0.1',
+    direct_name: 'direct.health.test', proxy_name: 'proxy.health.test',
+    direct_upstream: :primary, proxy_upstream: :probe,
+    interval: 5, timeout: 2, failure_threshold: 3, recovery_threshold: 3
+  }}
+"#,
+        ),
+    );
+    let declarations = &result.declarations;
+    declaration(
+        declarations,
+        "systemd_service",
+        "dotm-dae-dns-health.service",
+    );
+    declaration(
+        declarations,
+        "systemd_unit_file",
+        "dotm-dae-dns-health.timer",
+    );
+    let (text, _) = config(declarations);
+    for (name, upstream) in [
+        ("direct.health.test", "primary"),
+        ("proxy.health.test", "probe"),
+    ] {
+        let nonce_suffix = name.replace('.', "[.]");
+        assert!(
+            text.lines().any(|line| {
+                line.contains(&nonce_suffix) && line.contains(&format!("-> {upstream}"))
+            }),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn defaults_register_the_port_and_declare_the_sensitive_system_service() {
     let workspace = TempDir::new().unwrap();
     let result = module(workspace.path(), NODE);

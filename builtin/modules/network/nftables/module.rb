@@ -7,11 +7,12 @@ param :forward_policy, default: :drop, values: [:unmanaged, :drop]
 param :allow_input, merge: :by_key, default: {}
 param :source_nat, merge: :by_key, default: {}
 param :port_forward, merge: :by_key, default: {}
+param :local_redirect, merge: :by_key, default: {}
 param :extra_config
 
 gateway = params[:role] == :gateway
 unless gateway
-  [:input_policy, :forward_policy, :source_nat, :port_forward].each do |name|
+  [:input_policy, :forward_policy, :source_nat, :port_forward, :local_redirect].each do |name|
     raise "#{name}: requires role: :gateway" if param_provided?(name)
   end
 end
@@ -118,6 +119,55 @@ port_forward.group_by { |rule| rule.values_at(:ingress, :protocol, :port) }.each
   end
 end
 
+redirects = validate.keyed_entries(params[:local_redirect], "local_redirect").sort.flat_map do |name, raw|
+  next [] if raw.nil?
+
+  label = "local_redirect #{name.inspect}"
+  unless name.match?(/\A[a-z][a-z0-9_]{0,31}\z/)
+    raise "#{label}: name must start with an ASCII lowercase letter and contain at most 32 lowercase letters, digits or underscores"
+  end
+  required = [:in_interface, :destination, :protocol, :port, :to_port]
+  rule = validate.mapping(raw, [*required, :local_output, :health_timeout], label, required: required)
+  ingress = interface.call(rule[:in_interface], "#{label} in_interface")
+  destination = address.call(rule[:destination], "#{label} destination", ipv4: true)
+  port = validate.port(rule[:port], "#{label} port")
+  target_port = validate.port(rule[:to_port], "#{label} to_port")
+  raise "#{label} requires different port and to_port values" if port == target_port
+
+  local_output = validate.bool(rule.fetch(:local_output, false), "#{label} local_output")
+  timeout = rule[:health_timeout]
+  unless timeout.nil? || (Integer === timeout && (1..86_400).cover?(timeout))
+    raise "#{label} health_timeout must be an integer from 1 to 86400 seconds"
+  end
+
+  selected_protocols = protocols.call(rule[:protocol], "#{label} protocol")
+  if timeout
+    # A helper from the previous configuration cannot authorize a changed rule.
+    signature = [ingress, destination, rule[:protocol], port, target_port, local_output, timeout].join("|")
+    gate = "healthy_#{name}_#{Digest::SHA256.hexdigest(signature)[0, 16]}"
+  end
+  selected_protocols.map do |protocol|
+    { name: name, label: label, ingress: ingress, protocol: protocol, port: port,
+      destination: destination, target_port: target_port, local_output: local_output,
+      timeout: timeout, gate: gate, declared_protocol: rule[:protocol] }
+  end
+end
+
+redirects.group_by { |rule| rule.values_at(:destination, :protocol, :port) }.each_value do |rules|
+  rules.combination(2).each do |left, right|
+    if left[:ingress] == right[:ingress] || (left[:local_output] && right[:local_output])
+      raise "#{left[:label]} and #{right[:label]} have overlapping local redirect matches"
+    end
+  end
+end
+redirects.each do |rule|
+  conflict = port_forward.find do |other|
+    other.values_at(:ingress, :protocol, :port) == rule.values_at(:ingress, :protocol, :port) &&
+      (other[:destination].nil? || other[:destination] == rule[:destination])
+  end
+  raise "#{rule[:label]} and #{conflict[:label]} have overlapping DNAT matches" if conflict
+end
+
 postrouting = []
 prerouting = []
 forward = []
@@ -221,3 +271,8 @@ end
 
 action "reload-dotm-nftables", watch: [config, "/etc/systemd/system/#{unit}"],
   on_install: :skip, command: ["/usr/bin/systemctl", "reload", unit]
+
+if param_provided?(:local_redirect)
+  include_file "local_redirect.rb"
+  declare_local_redirects(redirects)
+end

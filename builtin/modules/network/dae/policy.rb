@@ -64,8 +64,25 @@ def dae_unquote(value)
   value.start_with?("'", '"') ? value[1...-1] : value
 end
 
-def dae_dns(value, geo_files)
-  dns = validate.mapping(value, %i[upstreams request response], "dns")
+def dae_dns_options(value)
+  return {} if value.nil?
+
+  dns = validate.mapping(value, %i[bind upstreams request response], "dns")
+  if dns[:bind]
+    keys = %i[address port protocol]
+    bind = validate.mapping(dns[:bind], keys, "dns bind", required: keys)
+    dns[:bind] = {
+      address: IPAddr.new(validate.ip(bind[:address], "dns bind address")).to_s,
+      port: validate.port(bind[:port], "dns bind port"),
+      protocol: validate.enum(bind[:protocol], %i[tcp udp tcp_udp], "dns bind protocol")
+    }
+  elsif dns.key?(:bind) && !dns[:bind].nil?
+    raise "dns bind must be a mapping or nil"
+  end
+  dns
+end
+
+def dae_dns(dns, geo_files, health)
   upstreams = validate.keyed_entries(dns.fetch(:upstreams, {}), "dns upstreams", case_insensitive: false)
   upstream_lines = upstreams.sort.map do |name, url|
     unless name.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/) && !%w[asis accept reject].include?(name)
@@ -76,6 +93,11 @@ def dae_dns(value, geo_files)
   end
 
   lines = ["\ndns {\n"]
+  if (bind = dns[:bind])
+    address = bind[:address]
+    address = "[#{address}]" if address.include?(":")
+    lines << "    bind: '#{bind[:protocol].to_s.tr('_', '+')}://#{address}:#{bind[:port]}'\n"
+  end
   unless upstream_lines.empty?
     lines.concat(["    upstream {\n", *upstream_lines, "    }\n"])
   end
@@ -90,6 +112,7 @@ def dae_dns(value, geo_files)
     end
 
     lines << "        #{phase} {\n"
+    dae_dns_health_rules(health, phase).each { |line| lines << "            #{line}\n" }
     rules = dae_rules(options[:rules], "#{label} rules", outbounds, geo_files, phase: phase, upstreams: upstreams.keys)
     rules.each do |rule|
       lines << "            #{rule}\n"

@@ -13,10 +13,12 @@ param :proxy_domains
 param :routing_rules
 param :fallback, default: :proxy, values: [:proxy, :direct]
 param :dns
+param :dns_health_check
 param :geo_data
 param :extra_config
 
 include_file "policy.rb"
+include_file "dns-health.rb"
 
 nodes, subscriptions = [:node_secrets, :subscription_secrets].map do |name|
   next [] if params[name].nil?
@@ -66,6 +68,10 @@ end
 kernel_auto = validate.bool(params[:auto_config_kernel_parameter], "auto_config_kernel_parameter")
 listener = validate.port(port(:dae, default: 12345), "dae port")
 policy = params[:policy] == :fixed ? "fixed(0)" : params[:policy]
+dns = dae_dns_options(params[:dns])
+dns_bind = dns[:bind]
+port :dae_dns, claim: dns_bind.fetch(:port) if dns_bind
+health = dae_dns_health(params[:dns_health_check], dns)
 
 time_units = {"ms" => 1, "s" => 1000, "m" => 60_000, "h" => 3_600_000}
 durations = {}
@@ -117,7 +123,7 @@ content = ["# Managed by dotm (builtin/network/dae)\n"]
   end
   content << "}\n"
 end
-content.concat(dae_dns(params[:dns], geo_files)) unless params[:dns].nil?
+content.concat(dae_dns(dns, geo_files, health)) unless params[:dns].nil?
 
 content << <<~DAE
 
@@ -170,12 +176,22 @@ config = "/etc/dae/config.dae"
 drop_in = "50-dotm-config.conf"
 unit = "dae.service"
 packages params[:package], "python" if params[:package]
+packages "bind" if params[:package] && health
 file config, owner: "root", group: "root", mode: 0o600, content: concat(*content),
      validate: ["/usr/bin/python", "-I", "-B", "-c", resource_text("validate.py"), "%s"]
+health_paths = health ? dae_dns_health_resources(health, dns_bind) : []
+health_command = dae_dns_health_reset(health) if health
+network_bound = dns_bind && !IPAddr.new(dns_bind[:address]).loopback?
 systemd.dropin unit, drop_in do
+  if network_bound
+    wants "network-online.target"
+    after "network-online.target"
+  end
   service "LimitCORE" => "0", "StandardOutput" => "null", "StandardError" => "null"
+  service "ExecStartPre" => health_command, "ExecStopPost" => health_command if health_command
 end
 systemd.enable unit
+systemd.disable "dotm-dae-dns-health.timer" if !health && param_provided?(:dns_health_check)
 asset_paths = geo_files.values.map { |filename| "#{assets}/#{filename}" }
-action "restart-dae", watch: [config, "/etc/systemd/system/#{unit}.d/#{drop_in}", *asset_paths],
+action "restart-dae", watch: [config, "/etc/systemd/system/#{unit}.d/#{drop_in}", *asset_paths, *health_paths],
        on_install: :skip, command: ["/usr/bin/systemctl", "try-restart", unit]

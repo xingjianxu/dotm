@@ -81,6 +81,8 @@ dotm secret edit secrets/dae.office-subscription.age
 
 在网关设置 `wan_interface: nil` 和 `lan_interface: "br-lan"`，把 `br-lan` 换成实际下游接口。确认客户端的网关指向这台主机，依据实际拓扑配置转发和防火墙。应用后从 LAN 客户端分别核对直连与代理出口。[网关内核参数](https://github.com/daeuniverse/dae/blob/v2.1.3/docs/en/user-guide/kernel-parameters.md)
 
+首次在线接管时，先应用并核对 LAN 地址及转发设置，再启用 dae。使用 `system/base` 管理 IPv4 全局转发及每个代理 LAN 的 IPv6 转发。启用 DNS 监听后，直接查询声明的地址和端口验收应答。 [主机内核参数](../system/base.md)
+
 ### 仅代理指定域名
 
 设置 `proxy_domains: ["service.example.org"]` 和 `fallback: :direct`。用实际客户端的 DNS 设置验证该域名命中代理规则，再核对未命中规则的连接走直连。若主机还有其他监听或保留端口，用 `dotm ports --host office` 核对 `:dae` 取值及冲突。[统一端口表](../../../ruby-api.md#ports)
@@ -120,6 +122,8 @@ use_module "network/dae",
 ~~~
 
 用 `dotm build --host office` 在发起端生成配置包。需要核对规则和数据能否配合使用时，在隔离环境中用 dae 2.1.3 的 `dae validate -c` 检查渲染后的配置。
+
+网关已有 dnsmasq 时，可在 `dns.bind:` 声明 `{ address: "192.168.40.1", port: 1053, protocol: :tcp_udp }`，把回环上的 dnsmasq 设为默认 DNS 上游。用 `dns_health_check:` 绑定带健康超时的本地重定向，并为直连与代理探测选择支持随机子域查询的专用 DNS 后缀。将代理上游端点的流量明确送入代理组。应用后用新 TCP、UDP 查询和 `journalctl -u dotm-dae-dns-health.service` 核对降级与恢复。 [nftables 模块](./nftables.md)
 
 ## 安全边界、迁移与撤回
 

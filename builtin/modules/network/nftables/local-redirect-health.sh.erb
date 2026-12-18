@@ -1,0 +1,58 @@
+#!/usr/bin/sh
+# Managed by dotm (builtin/network/nftables)
+set -eu
+export LC_ALL=C
+
+usage() {
+  printf 'Usage: %s enable|renew|status NAME [ADDRESS PORT]\n       %s disable NAME\n' "$0" "$0" >&2
+  exit 2
+}
+
+[ "$#" -eq 2 ] || [ "$#" -eq 4 ] || usage
+case "$1" in
+  enable|renew|status) ;;
+  disable) [ "$#" -eq 2 ] || usage ;;
+  *) usage ;;
+esac
+
+case "$2" in<% gates.each do |rule| %>
+  '<%= rule[:name] %>')
+    gate=<%= rule[:gate] %> address=<%= rule[:destination] %> target_port=<%= rule[:target_port] %>
+    protocol=<%= rule[:declared_protocol] %> timeout=<%= rule[:timeout] %>s
+    ;;
+<% end %>  *) printf 'Unknown health-gated local redirect\n' >&2; exit 2 ;;
+esac
+
+if [ "$#" -eq 4 ] && { [ "$3" != "$address" ] || [ "$4" != "$target_port" ] || [ "$protocol" != tcp_udp ]; }; then
+  printf 'Health-gated local redirect does not match the TCP/UDP endpoint\n' >&2
+  exit 2
+fi
+
+element="element ip dotm_local_redirect $gate"
+replace() {
+  # The delete operation fails atomically if a renewal lost its authorization.
+  /usr/bin/nft -f - <<NFT
+$1 $element { $address }
+add $element { $address timeout $timeout }
+NFT
+}
+
+if output=$(case "$1" in
+  enable) replace destroy ;;
+  renew) replace delete ;;
+  disable) /usr/bin/nft "destroy $element { $address }" ;;
+  status) /usr/bin/nft "get $element { $address }" ;;
+esac 2>&1); then
+  exit 0
+fi
+
+case "$output" in
+  *'Error: No such file or directory'*|*'Error: Could not process rule: No such file or directory'*)
+    case "$1" in
+      disable) exit 0 ;;
+      renew|status) exit 1 ;;
+    esac
+    ;;
+esac
+printf '%s\n' "$output" >&2
+exit 2

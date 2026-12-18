@@ -1,6 +1,6 @@
 # `network/nftables` {#builtin-network-nftables}
 
-管理 Arch 主机的入站端口白名单，或为 IPv4 网关配置出网转换和入站端口转发。
+管理 Arch 主机的入站端口白名单，或为 IPv4 网关配置出网转换、入站端口转发和本地端口重定向。
 
 <BuiltinMeta
   kind="Module"
@@ -71,6 +71,18 @@ WAN 地址由 DHCP 等机制分配时，省略 `snat_to:`。出口有固定转�
 ### 让既有防火墙管理转发
 
 已有转发白名单时，设置 `forward_policy: :unmanaged`，并在既有规则中放行所需的出网和 DNAT 流量。核对入站 DNAT 后的目的地址及端口。
+
+### 在 DNS 服务健康时重定向查询
+
+~~~ruby
+use_module "network/nftables", role: :gateway,
+  local_redirect: {
+    dns: { in_interface: "lan0", destination: "10.10.0.1", protocol: :tcp_udp,
+           port: 53, to_port: 1053, local_output: true, health_timeout: 20 }
+  }
+~~~
+
+应用后，客户端查询先由 `10.10.0.1:53` 上的服务处理。健康检查确认 `10.10.0.1:1053` 可用后，以 root 执行 `local-redirect-health enable dns`，再用 `renew dns` 持续续期。停止续期或撤销后，用新的连接验证查询能回到 `:53`。脚本完整路径见参数参考。
 
 ### 在主机层撤回继承规则
 
