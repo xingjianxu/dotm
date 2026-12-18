@@ -59,7 +59,7 @@ record 0 age-fixture seed_age_fixture "$workspace" a
 record 0 client-declaration on_a 'cat > hosts/client.rb' <<RUBY
 default_user "alice"
 use_module "network/ssh",
-  identity_file: "~/.ssh/dotm-client", identity_secret: "client-login",
+  identity_file: "~/.ssh/dotm-client", identity_secret: "@/secrets/client-login.age",
   extra_config: ["Host *", "  ServerAliveInterval 60"]
 use_feature "raw-host"
 use_feature "signed-host"
@@ -70,7 +70,7 @@ RUBY
 record 0 signed-host on_a 'cat > features/signed-host.rb' <<RUBY
 use_module "network/ssh", hosts: {signed: {hostname: "$tunnel_host", user: "alice", port: 2223, certificate_file: "~/.ssh/trusted%key.pub"}}
 RUBY
-record 0 seal-private-key on_a 'dotm secret set client-login' < "$keys/login"
+record 0 seal-private-key on_a 'dotm secret set secrets/client-login.age' < "$keys/login"
 record 0 client-manifest on_a 'bash -s' <<'GUEST'
 set -euo pipefail
 bundle=$(dotm build | python -c 'import json,sys; print(json.load(sys.stdin)["path"])')

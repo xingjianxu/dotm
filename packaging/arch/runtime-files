@@ -6,6 +6,7 @@ src/build/evaluation.rb
 src/build/modules.rb
 src/build/ports.rb
 src/build/prelude.rb
+src/build/secret_path.rb
 src/build/systemd.rb
 src/build/validator.rb
 src/disk_cli/declarations.rb

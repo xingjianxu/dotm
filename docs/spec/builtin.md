@@ -25,7 +25,7 @@
 | `extra_config:` | 所有内置模块**必须**提供统一的受控逃生舱参数 `extra_config:`。行式文本配置模块接受 `nil`、`String` 或 `Array<String>`（经 `validate.extra_lines` 校验），追加在模块生成的主配置末尾；结构化 JSON 配置模块声明 `merge: :by_key, default: {}`（经 `validate.extra_json` 校验），顶层 `nil` 取消继承项（跨层覆盖或取消时沿用原声明的键类型与拼写），其余键值通过 `json_content(..., merge: ...)` 递归深合并到最终配置对象。具体模块须在自身规范中明示 `extra_config:` 的合并语义及对受管字段的边界约束，合并后的最终配置仍须通过目标端校验。 |
 | 封闭枚举与通配符 | 所有封闭枚举与通配符统一使用 **Symbol**（如 `:server`、`:client`、`:public_key`、`:certificate`、`:all`、`:warning`、`:tcp_udp`）。软件包名、路径、主机名、域名、用户名等外部系统字面值使用 String。 |
 | 单值与列表 | 可重复项列表参数统一接受单个合法值或非空数组（使用 `validate.list(..., allow_single: true)`），保留首次出现顺序去重；对语义无序的集合（如监听端口列表）按稳定顺序排序。仅明确需要“接管并清空”语义的参数（如 `authorized_keys: []`）允许空数组。 |
-| 明文与敏感项成对命名 | 可选敏感化的字段使用 `<field>:` 与 `<field>_secret:` 成对互斥；纯敏感字段（如私钥）只提供 `<field>_secret:`，禁止接受明文。判断明文与敏感项互斥时，显式 `nil` 视为省略。 |
+| 明文与敏感项成对命名 | 可选敏感化的字段使用 `<field>:` 与 `<field>_secret:` 成对互斥；纯敏感字段（如私钥）只提供 `<field>_secret:`，禁止接受明文。密文参数使用以 `@/` 为前缀的工作区 `.age` 路径。判断明文与敏感项互斥时，显式 `nil` 视为省略。 |
 | `merge: :by_key` 映射 | 按键合并的映射参数使用 `validate.keyed_entries` 统一检查大小写变体及 String/Symbol 同名冲突；主机用同键 `nil` 取消下层继承项。 |
 | 确定性输出与文件头 | 相同语义参数无论哈希插入顺序或调用顺序如何，必须生成逐字节一致的产物。可注释的文本配置文件统一以 `# Managed by dotm (builtin/<名称>)` 作为首行；纯数据或不支持注释的格式（如 JSON、纯公钥行列表）不加注释头。 |
 | drop-in 命名 | 上游支持 `*.d/` drop-in 且无安全基线收口需求时优先使用 drop-in，统一采用 `50-` 序号前缀（如 `/etc/sudoers.d/50-<dropin>`、`50-dotm-config.conf`）。 |
@@ -69,7 +69,7 @@
 
 1. **复用 Core Ruby DSL，禁止复制粘贴校验代码。** 内置模块统一使用 [declarations.md](declarations.md#core-dsl-helpers) 提供的核心能力：
    - `param(..., values: ...)` 与 `param_provided?(name)`；
-   - `validate.*` 通用校验命名空间（端口、IP、主机名、域名、Unix 账号名、敏感项名、布尔、枚举、单值/列表、映射、键冲突、OpenSSH 公钥、文本与 JSON 逃生舱）；
+   - `validate.*` 通用校验命名空间（端口、IP、主机名、域名、Unix 账号名、敏感项路径、布尔、枚举、单值/列表、映射、键冲突、OpenSSH 公钥、文本与 JSON 逃生舱）；
    - `json_content(object, merge: ...)` 确定性 JSON 序列化（原生支持内嵌 `secret(..., format: :json_string)`）。
    若新模块出现跨模块共性的校验或序列化需求，应优先讨论下沉到 Core DSL，而非在 `builtin/modules/` 中重复实现。
 2. **保持构建缓存可复用（`reusable: true`）。** 内置模块求值不得自行调用 `require`、`File.read`、`ENV` 或未受控的子进程，确保在常规发起端环境下引用内置模块的主机始终保持 `inputs.reusable == true`。

@@ -85,15 +85,15 @@ public_key=$(awk -F ': ' '$1 ~ /^(Public ?[Kk]ey|Password( \([Pp]ublic ?[Kk]ey\)
 [[ -n $uuid && -n $private_key && -n $public_key ]]
 
 cat > hosts/lab.rb <<'RUBY'
-use_module "network/xray", role: :server, uuid_secret: "xray.uuid", private_key_secret: "xray.private_key"
+use_module "network/xray", role: :server, uuid_secret: "@/secrets/xray.uuid.age", private_key_secret: "@/secrets/xray.private_key.age"
 RUBY
 cat > hosts/client.rb <<RUBY
-use_module "network/xray", role: :client, server: "$server", uuid_secret: "xray.uuid", public_key_secret: "xray.public_key",
+use_module "network/xray", role: :client, server: "$server", uuid_secret: "@/secrets/xray.uuid.age", public_key_secret: "@/secrets/xray.public_key.age",
   log_level: :warning, extra_config: {stats: {}, log: {dnsLog: false}}
 RUBY
-printf '%s\n' "$private_key" | dotm secret set xray.private_key
-printf '%s\r\n' "$uuid" | dotm secret set xray.uuid
-printf '%s\n' "$public_key" | dotm secret set xray.public_key
+printf '%s\n' "$private_key" | dotm secret set secrets/xray.private_key.age
+printf '%s\r\n' "$uuid" | dotm secret set secrets/xray.uuid.age
+printf '%s\n' "$public_key" | dotm secret set secrets/xray.public_key.age
 
 dotm build --host lab > lab.build
 dotm build --host client > client.build

@@ -331,7 +331,7 @@ use_module "network/ssh",
   extra_config: ["Host *", "  ServerAliveInterval 60"]
 ```
 
-应用后用 `ssh build` 连接。若主机要使用单独的私钥，可在对应主机的配置中加 `identity_file:`。需要随包部署默认私钥时，先为目标用户设置 [age 敏感项](./secrets.md)，再把名称传给 `identity_secret:`。
+应用后用 `ssh build` 连接。若主机要使用单独的私钥，可在对应主机的配置中加 `identity_file:`。需要随包部署默认私钥时，先为目标用户设置 [age 敏感项](./secrets.md)，再把以 `@/` 为前缀的密文路径传给 `identity_secret:`。
 
 迁移期间，构建机仍需接受旧端口 `22` 上的连接。在主机入口覆写本机监听集合，让防火墙和 sshd 同时启用新旧端口。把 Alice 的公钥放在工作区根目录下的 `keys/ssh/alice.pub`。
 
@@ -364,8 +364,8 @@ dotm ports get sshd --host build
 # hosts/edge.rb
 default_user "ops"
 use_module "network/xray", role: :server,
-  uuid_secret: "xray.uuid",
-  private_key_secret: "xray.private_key",
+  uuid_secret: "@/secrets/xray.uuid.age",
+  private_key_secret: "@/secrets/xray.private_key.age",
   flow: :xtls_rprx_vision,
   log_level: :warning,
   extra_config: {stats: {}, log: {dnsLog: false}}
@@ -374,8 +374,8 @@ use_module "network/xray", role: :server,
 ```ruby
 # features/xray-client.rb
 use_module "network/xray", role: :client, server: "example.com",
-  uuid_secret: "xray.uuid",
-  public_key_secret: "xray.public_key"
+  uuid_secret: "@/secrets/xray.uuid.age",
+  public_key_secret: "@/secrets/xray.public_key.age"
 ```
 
 桌面主机只启用共享 feature，沿用 `127.0.0.1:6464` 的 SOCKS 和 `127.0.0.1:6465` 的 HTTP 入口。

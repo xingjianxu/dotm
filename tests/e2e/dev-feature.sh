@@ -56,11 +56,11 @@ on_a 'cp hosts/lab.rb withdrawn && cat >> hosts/lab.rb' <<'RUBY'
 use_feature "builtin/dev",
   git: { name: "Dev", email: "dev@example.org", aliases: { st: "status" },
          extra_config: "[fetch]\nprune = true" },
-  gh: { credentials: { "github.com" => { username: "runner", token_secret: "gh.token" } },
+  gh: { credentials: { "github.com" => { username: "runner", token_secret: "@/secrets/gh.token.age" } },
         extra_config: { editor: "vim", pager: "cat" } }
 RUBY
 
-printf 'dev-fixture-new' | record 0 seed on_a 'dotm secret set gh.token'
+printf 'dev-fixture-new' | record 0 seed on_a 'dotm secret set secrets/gh.token.age'
 record 0 build on_a 'dotm build --host lab'
 digest=$(jq -er .sha256 "$out/build.stdout")
 bundle=$(jq -er .path "$out/build.stdout")

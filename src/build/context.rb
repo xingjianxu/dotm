@@ -475,12 +475,20 @@ module Dotm
       declare("login_shell", [], {shell: setting}, nil, user)
     end
 
-    def secret(name, format: :raw)
+    def secret(path, format: :raw)
       unless [:raw, :json_string, :toml_string, :url_userinfo, :nm_psk, :ppp_word].include?(format)
-        raise EvaluationError, "secret #{name.inspect}: format must be :raw, :json_string, :toml_string, :url_userinfo, :nm_psk or :ppp_word"
+        raise EvaluationError, "secret #{path.inspect}: format must be :raw, :json_string, :toml_string, :url_userinfo, :nm_psk or :ppp_word"
       end
-      item = {name: validate.secret_name(name, "name").dup.freeze}
-      part = {kind: "secret", item: item, source: source_location}
+      site = source_location
+      validate.secret_name(path, "path")
+      if site[:builtin] && !path.start_with?("@/")
+        raise EvaluationError, "secret #{path.inspect} in a built-in definition must start with @/"
+      end
+      relative = SecretPath.resolve(path, source: (site[:path] unless site[:builtin]))
+      unless relative
+        raise EvaluationError, "secret #{path.inspect} must resolve to a usable path inside the workspace"
+      end
+      part = {kind: "secret", item: {name: relative.freeze}, source: site}
       part[:format] = format.to_s unless format == :raw
       Secret.new([part])
     end

@@ -77,11 +77,11 @@ impl Workspace {
     }
 
     fn set(&self) -> Output {
-        set_secret(&mut self.command(&[]), "token", SECRET)
+        set_secret(&mut self.command(&[]), SEALED, SECRET)
     }
 
-    fn snapshot(&self) -> [Vec<u8>; 3] {
-        [KEY, META, SEALED].map(|path| fs::read(self.path(path)).unwrap())
+    fn snapshot(&self) -> [Vec<u8>; 2] {
+        [KEY, SEALED].map(|path| fs::read(self.path(path)).unwrap())
     }
 
     fn build(&self) -> Output {
@@ -132,7 +132,7 @@ fn livecd_k1_contract_shares_only_referenced_ciphertext() {
     let public = age::pq::Identity::generate().to_public();
     site.put("keys/dotm.pub", format!("{public}\n"));
     site.put("fixture-input", SECRET);
-    for name in ["wifi-password", "unused"] {
+    for name in ["secrets/wifi-password.age", "secrets/unused.age"] {
         site.ok(&["secret", "set", name, "--from-file", "fixture-input"]);
     }
     let selected = fs::read(site.path("secrets/wifi-password.age")).unwrap();
@@ -141,11 +141,11 @@ fn livecd_k1_contract_shares_only_referenced_ciphertext() {
     for (host, declaration) in [
         (
             "lab",
-            "file '/tmp/site', content: secret('wifi-password')\n",
+            "file '/tmp/site', content: secret('@/secrets/wifi-password.age')\n",
         ),
         (
             "desk",
-            "for_user('alice') { file '~/site', content: secret('wifi-password') }\n",
+            "for_user('alice') { file '~/site', content: secret('@/secrets/wifi-password.age') }\n",
         ),
     ] {
         site.put(&format!("hosts/{host}.rb"), declaration);
@@ -163,60 +163,179 @@ fn livecd_k1_contract_shares_only_referenced_ciphertext() {
 }
 
 #[test]
-fn livecd_k1_contract_rejects_replaced_public_key_and_ciphertext_even_on_cache_hit() {
+fn builds_without_catalog_and_invalidates_the_cache_for_ciphertext_and_key_changes() {
     let site = Workspace::new();
     site.key();
-    site.put(HOST_ENTRY, "file '/tmp/site', content: secret('token')\n");
+    site.put(
+        HOST_ENTRY,
+        "file '/tmp/site', content: secret('../secrets/token.age')\n",
+    );
     success(site.set());
+    assert!(!site.path(META).exists());
     let first = site.verified_bundle();
     assert_eq!(first.sha256(), site.verified_bundle().sha256());
-    let [public, metadata, before] = site.snapshot();
+
+    site.put(META, "obsolete, invalid JSON");
+    assert_eq!(first.sha256(), site.verified_bundle().sha256());
+    assert_eq!(site.ok(&["secret", "list"]).stdout, b"secrets/token.age\n");
+
+    let [public, before] = site.snapshot();
     let other = native_identity(&site.path("other.id"));
     site.put(KEY, format!("{other}\n"));
-    let invalid = site.snapshot();
-    for command in ["build", "plan", "apply"] {
-        failure(site.run(&[command, "--host", "lab"]), 4, &[]);
-        assert_eq!(site.snapshot(), invalid);
-    }
+    let with_new_key = site.verified_bundle();
+    assert_ne!(first.sha256(), with_new_key.sha256());
+    assert_eq!(
+        with_new_key.manifest.age_recipient.as_deref(),
+        Some(other.as_str())
+    );
     site.put(KEY, &public);
-    let another_site = Workspace::new();
-    another_site.put(KEY, &public);
-    success(set_secret(
-        &mut another_site.command(&[]),
-        "second",
-        b"other content",
-    ));
-    let other_ciphertext = fs::read(another_site.path("secrets/second.age")).unwrap();
-    site.put(SEALED, &other_ciphertext);
-    let invalid = site.snapshot();
-    for command in ["build", "plan", "apply"] {
-        failure(site.run(&[command, "--host", "lab"]), 4, &[]);
-        assert_eq!(site.snapshot(), invalid);
-    }
-    site.put(SEALED, &before);
+
+    let replacement = age_fixture::seal_path(&site.path(""), SEALED, b"replacement");
+    let replaced = site.verified_bundle();
+    assert_ne!(first.sha256(), replaced.sha256());
+    assert!(replaced.blobs.values().any(|blob| blob == &replacement));
+
+    site.put(SEALED, b"not an age file");
+    failure(site.build(), 4, &["token.age", "invalid age ciphertext"]);
+    site.put(SEALED, before);
     assert_eq!(first.sha256(), site.verified_bundle().sha256());
-    fs::remove_file(site.path(META)).unwrap();
-    failure(site.build(), 4, &["metadata.json"]);
-    site.put(META, metadata);
+    success(site.set());
+    assert_eq!(
+        fs::read(site.path(META)).unwrap(),
+        b"obsolete, invalid JSON"
+    );
 }
 
 #[test]
-fn rejects_a_half_written_secret_pair_until_consistent_bytes_are_restored() {
+fn recovers_an_older_journal_without_republishing_its_catalog() {
+    use sha2::{Digest, Sha256};
+
     let site = Workspace::new();
     site.key();
-    site.put(HOST_ENTRY, "file '/tmp/site', content: secret('token')\n");
-    success(site.set());
-    let previous = fs::read(site.path(META)).unwrap();
-    site.verified_bundle();
-    success(site.set());
-    let current = fs::read(site.path(META)).unwrap();
-    site.put(META, previous);
-    failure(site.build(), 4, &["token"]);
-    let invalid = site.snapshot();
-    failure(site.set(), 1, &["token"]);
-    assert_eq!(site.snapshot(), invalid);
-    site.put(META, current);
-    site.verified_bundle();
+    site.put(
+        HOST_ENTRY,
+        "file '/tmp/site', content: secret('../secrets/token.age')",
+    );
+    let updated = age_fixture::seal_path(&site.path(""), SEALED, b"updated");
+    let previous = age_fixture::seal_path(&site.path(""), SEALED, b"previous");
+    site.put(META, "old catalog on disk");
+    let journal = site.path(".dotm-secrets-transaction");
+    fs::create_dir(&journal).unwrap();
+    let entries = [
+        (SEALED, updated.as_slice()),
+        (META, b"staged legacy catalog"),
+    ]
+    .map(|(path, bytes)| {
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        fs::write(journal.join(&digest), bytes).unwrap();
+        (path, digest)
+    });
+    fs::write(
+        journal.join("operations.json"),
+        serde_json::to_vec(&std::collections::BTreeMap::from(entries)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(site.path(SEALED)).unwrap(), previous);
+
+    let bundle = site.verified_bundle();
+    assert_eq!(fs::read(site.path(SEALED)).unwrap(), updated);
+    assert!(bundle.blobs.values().any(|blob| blob == &updated));
+    assert_eq!(fs::read(site.path(META)).unwrap(), b"old catalog on disk");
+    assert!(!journal.exists());
+}
+
+#[test]
+fn resolves_secret_paths_at_the_call_site_and_distinguishes_same_named_files() {
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        HOST_ENTRY,
+        r#"
+include_file "hosts/lab/split/settings.rb"
+file "/tmp/host-item", content: secret("same.age")
+file "/tmp/host-alias", content: secret("@/hosts/./same.age")
+file "/tmp/erb-item", content: template("secret.erb")
+use_module "@/local"
+"#,
+    );
+    site.put(
+        "hosts/lab/split/settings.rb",
+        r#"file "/tmp/split-item", content: secret("same.age")"#,
+    );
+    site.put("hosts/lab/secret.erb", r#"<%= secret("same.age") %>"#);
+    site.put(
+        "modules/local.rb",
+        r#"file "/tmp/module-item", content: secret("nested/same.age")"#,
+    );
+    let ciphertexts = [
+        "hosts/same.age",
+        "hosts/lab/split/same.age",
+        "hosts/lab/same.age",
+        "modules/nested/same.age",
+        "unused/same.age",
+    ]
+    .map(|path| {
+        (
+            path,
+            age_fixture::seal_path(&site.path(""), path, path.as_bytes()),
+        )
+    });
+    let bundle = site.verified_bundle();
+    assert_eq!(bundle.blobs.len(), 4);
+    assert!(!bundle.blobs.values().any(|blob| blob == &ciphertexts[4].1));
+    let manifest = serde_json::to_value(&bundle.manifest).unwrap();
+    let files = manifest["declarations"].as_array().unwrap();
+    let expected = [
+        ("/tmp/host-item", &ciphertexts[0]),
+        ("/tmp/host-alias", &ciphertexts[0]),
+        ("/tmp/split-item", &ciphertexts[1]),
+        ("/tmp/erb-item", &ciphertexts[2]),
+        ("/tmp/module-item", &ciphertexts[3]),
+    ];
+    for (target, (path, ciphertext)) in expected {
+        let file = files
+            .iter()
+            .find(|file| file["arguments"][0] == target)
+            .unwrap();
+        let part = &file["content"]["secret_parts"][0];
+        assert_eq!(&part["item"]["name"], path);
+        assert_eq!(&bundle.blobs[part["blob"].as_str().unwrap()], ciphertext);
+    }
+}
+
+#[test]
+fn refuses_paths_outside_the_workspace_and_symlinked_ciphertext() {
+    use std::os::unix::fs::symlink;
+
+    let site = Workspace::new();
+    site.key();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("secret.age"), b"outside").unwrap();
+    symlink(outside.path(), site.path("link")).unwrap();
+    symlink(outside.path().join("secret.age"), site.path("direct.age")).unwrap();
+    for path in ["../link/secret.age", "../direct.age"] {
+        site.put(
+            HOST_ENTRY,
+            format!("file '/tmp/secret', content: secret({path:?})"),
+        );
+        failure(site.build(), 4, &["secret"]);
+    }
+    for path in ["../../outside.age", "/absolute.age"] {
+        site.put(
+            HOST_ENTRY,
+            format!("file '/tmp/secret', content: secret({path:?})"),
+        );
+        failure(site.build(), 2, &["secret"]);
+    }
+    for path in ["link/secret.age", "direct.age"] {
+        let command = &mut site.command(&[]);
+        failure(set_secret(command, path, SECRET), 1, &[]);
+    }
+    assert_eq!(
+        fs::read(outside.path().join("secret.age")).unwrap(),
+        b"outside"
+    );
+    assert_eq!(site.ok(&["secret", "list"]).stdout, b"");
 }
 
 #[test]
@@ -224,19 +343,27 @@ fn livecd_k1_contract_rotates_all_items_and_wrong_passphrase_preserves_workspace
     let site = Workspace::new();
     site.key();
     site.import_key();
-    site.put(HOST_ENTRY, "file '/tmp/site', content: secret('token')\n");
+    site.put(
+        HOST_ENTRY,
+        "file '/tmp/site', content: secret('@/secrets/token.age')\n",
+    );
     success(site.set());
-    success(set_secret(&mut site.command(&[]), "unused", SECRET));
+    let adjacent = "a.age";
+    let nested = "a/x.age";
+    success(set_secret(&mut site.command(&[]), adjacent, SECRET));
+    success(set_secret(&mut site.command(&[]), nested, SECRET));
     let identity_path = site.path("../data/dotm/identity.age");
     let old_identity = fs::read(&identity_path).unwrap();
     let old = site.snapshot();
-    let second_path = site.path("secrets/unused.age");
+    let second_path = site.path(nested);
     let old_second = fs::read(&second_path).unwrap();
+    let old_adjacent = fs::read(site.path(adjacent)).unwrap();
     let original_bundle = site.verified_bundle();
     let denied = run(site.command(&["key", "rotate"]), &["incorrect-passphrase"]);
     failure(denied, 1, &[]);
     assert_eq!(site.snapshot(), old);
     assert_eq!(fs::read(&second_path).unwrap(), old_second);
+    assert_eq!(fs::read(site.path(adjacent)).unwrap(), old_adjacent);
     assert_eq!(fs::read(&identity_path).unwrap(), old_identity);
 
     let output = run(site.command(&["key", "rotate"]), &[PASSPHRASE]);
@@ -245,9 +372,10 @@ fn livecd_k1_contract_rotates_all_items_and_wrong_passphrase_preserves_workspace
         assert_ne!(*before, after);
     }
     assert_ne!(fs::read(&second_path).unwrap(), old_second);
+    assert_ne!(fs::read(site.path(adjacent)).unwrap(), old_adjacent);
     assert_ne!(fs::read(&identity_path).unwrap(), old_identity);
     assert_ne!(original_bundle.sha256(), site.verified_bundle().sha256());
-    for file in [SEALED, "secrets/unused.age"] {
+    for file in [SEALED, adjacent, nested] {
         assert!(
             !site
                 .run(&["decrypt", file, "-i", "host.id"])
@@ -281,13 +409,13 @@ fn packages_erb_parts_and_whole_file_with_bytes_left_encrypted() {
         r#"
 default_user "alice"
 file "/tmp/site-erb", content: template("site.erb")
-file "/tmp/site-parts", content: concat("user=", secret("token"), "\n")
-file "/tmp/site-whole", content: secret("token")
+file "/tmp/site-parts", content: concat("user=", secret("@/secrets/token.age"), "\n")
+file "/tmp/site-whole", content: secret("@/secrets/token.age")
 "#,
     );
     site.put(
         "hosts/lab/site.erb",
-        b"<% 2.times do |i| %><%= i %>:<%= secret('token') %>\n<% end %>",
+        b"<% 2.times do |i| %><%= i %>:<%= secret('@/secrets/token.age') %>\n<% end %>",
     );
     let bundle = site.verified_bundle();
     let manifest = serde_json::to_value(&bundle.manifest).unwrap();
@@ -316,9 +444,9 @@ file "/tmp/site-whole", content: secret("token")
     );
 
     for expression in [
-        "secret('token').strip",
-        "secret('token') + 'x'",
-        r##""#{secret('token')}""##,
+        "secret('@/secrets/token.age').strip",
+        "secret('@/secrets/token.age') + 'x'",
+        r##""#{secret('@/secrets/token.age')}""##,
     ] {
         site.put(
             "hosts/lab/site.erb",
@@ -329,7 +457,7 @@ file "/tmp/site-whole", content: secret("token")
 }
 
 #[test]
-fn edits_privately_and_keeps_the_previous_pair_if_the_editor_fails() {
+fn edits_privately_and_preserves_ciphertext_if_the_editor_fails() {
     let site = Workspace::new();
     site.key();
     let editor = site.path("editor");
@@ -353,7 +481,7 @@ fi
     fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
     site.import_key();
     let edit = || {
-        let mut cmd = site.command(&["secret", "edit", "token"]);
+        let mut cmd = site.command(&["secret", "edit", SEALED]);
         cmd.env("EDITOR", "false")
             .env("VISUAL", format!("'{}' --wait", editor.display()))
             .env_remove("EDIT_EXISTING")
@@ -365,14 +493,13 @@ fi
         site.ok(&["decrypt", SEALED, "-i", "host.id"]).stdout,
         b"synthetic edit"
     );
-    let saved = fs::read(site.path(META)).unwrap();
     let ciphertext = fs::read(site.path(SEALED)).unwrap();
     let mut command = edit();
     command.env("EDIT_EXISTING", "1").env("FAIL_EDIT", "1");
     let failed = run(command, &[PASSPHRASE]);
     failure(failed.clone(), 1, &["editor did not exit successfully"]);
     assert!(!String::from_utf8_lossy(&failed.stderr).contains("editor should stay private"));
-    assert_eq!(fs::read(site.path(META)).unwrap(), saved);
+    assert!(!site.path(META).exists());
     assert_eq!(fs::read(site.path(SEALED)).unwrap(), ciphertext);
     assert_eq!(
         fs::read_dir(site.path("secrets"))
@@ -392,7 +519,7 @@ fi
 fn uses_one_canonical_key_and_builds_ordinary_resources_without_it() {
     let site = Workspace::new();
     let plain = "file '/tmp/site', content: 'ordinary'\n";
-    let sensitive = "file '/tmp/site', content: secret('token')\n";
+    let sensitive = "file '/tmp/site', content: secret('@/secrets/token.age')\n";
     site.put(HOST_ENTRY, plain);
     assert!(site.verified_bundle().manifest.age_recipient.is_none());
     site.put(HOST_ENTRY, sensitive);
@@ -410,8 +537,8 @@ fn uses_one_canonical_key_and_builds_ordinary_resources_without_it() {
     );
     failure(site.set(), 1, &["keys/dotm.pub"]);
     failure(site.build(), 4, &["keys/dotm.pub"]);
-    assert_eq!(fs::read(site.path(META)).unwrap(), before[1]);
-    assert_eq!(fs::read(site.path(SEALED)).unwrap(), before[2]);
+    assert!(!site.path(META).exists());
+    assert_eq!(fs::read(site.path(SEALED)).unwrap(), before[1]);
 
     site.put(KEY, "invalid age public key");
     failure(site.build(), 4, &["keys/dotm.pub"]);
@@ -420,24 +547,34 @@ fn uses_one_canonical_key_and_builds_ordinary_resources_without_it() {
 }
 
 #[test]
-fn lists_and_removes_global_secrets_without_touching_other_items() {
+fn lists_and_removes_nested_ciphertext_without_touching_other_items() {
     let site = Workspace::new();
     site.key();
     success(site.set());
-    success(set_secret(&mut site.command(&[]), "keep", b"kept"));
-    let retained = fs::read(site.path("secrets/keep.age")).unwrap();
+    success(set_secret(
+        &mut site.command(&[]),
+        "other/deeper/keep.age",
+        b"kept",
+    ));
+    let retained = fs::read(site.path("other/deeper/keep.age")).unwrap();
     let listed = site.ok(&["secret", "list"]);
     assert_eq!(
         String::from_utf8(listed.stdout)
             .unwrap()
             .lines()
             .collect::<Vec<_>>(),
-        ["keep", "token"]
+        ["other/deeper/keep.age", SEALED]
     );
-    success(site.run(&["secret", "remove", "token"]));
+    success(site.run(&["secret", "remove", SEALED]));
     assert!(!site.path(SEALED).exists());
-    assert_eq!(fs::read(site.path("secrets/keep.age")).unwrap(), retained);
-    assert_eq!(site.ok(&["secret", "list"]).stdout, b"keep\n");
+    assert_eq!(
+        fs::read(site.path("other/deeper/keep.age")).unwrap(),
+        retained
+    );
+    assert_eq!(
+        site.ok(&["secret", "list"]).stdout,
+        b"other/deeper/keep.age\n"
+    );
 }
 
 #[test]
@@ -452,7 +589,7 @@ fn blocks_apply_if_a_pending_home_path_may_select_sensitive_content() {
     success(site.set());
     let absolute = site.path("config");
     let declarations = format!(
-        "account {account:?}\nfor_user({account:?}) {{ file '~/config', content: secret('token') }}\nfile {absolute:?}, content: 'ordinary'\n",
+        "account {account:?}\nfor_user({account:?}) {{ file '~/config', content: secret('@/secrets/token.age') }}\nfile {absolute:?}, content: 'ordinary'\n",
     );
     site.put(HOST_ENTRY, &declarations);
     let bundle = site.verified_bundle();
@@ -491,7 +628,7 @@ fn blocks_apply_if_a_pending_home_path_may_select_sensitive_content() {
     site.put(
         HOST_ENTRY,
         format!(
-            "account {account:?}\nfor_user({account:?}) do\n  file '~/config', content: force(secret('token'))\n  directory '~/config'\nend\nfile {absolute:?}, content: 'ordinary'\n",
+            "account {account:?}\nfor_user({account:?}) do\n  file '~/config', content: force(secret('@/secrets/token.age'))\n  directory '~/config'\nend\nfile {absolute:?}, content: 'ordinary'\n",
         ),
     );
     let alias_only = site.verified_bundle();
@@ -512,7 +649,7 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
     let source = tempfile::NamedTempFile::new().unwrap();
     fs::write(source.path(), SECRET).unwrap();
     let source = source.path().to_str().unwrap().to_owned();
-    let options = ["import", &source, HOST_ENTRY, "--secret", "token"];
+    let options = ["import", &source, HOST_ENTRY, "--secret", SEALED];
     let imported = site.ok(&options);
     assert!(
         !imported
@@ -522,7 +659,7 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
     );
     let declaration = site.path(HOST_ENTRY);
     let initial = fs::read_to_string(&declaration).unwrap();
-    assert!(initial.contains("content: secret(\"token\")"));
+    assert!(initial.contains("content: secret(\"../secrets/token.age\")"));
     let first = site.verified_bundle();
     assert!(
         first
@@ -553,6 +690,77 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
 }
 
 #[test]
+fn refuses_secret_refresh_when_the_ciphertext_is_used_by_an_ordinary_file() {
+    let site = Workspace::new();
+    site.key();
+    let source = tempfile::NamedTempFile::new().unwrap();
+    fs::write(source.path(), SECRET).unwrap();
+    let source_path = source.path().to_str().unwrap();
+    let ciphertext = "hosts/lab/shared.age";
+    let arguments = ["import", source_path, HOST_ENTRY, "--secret", ciphertext];
+    site.ok(&arguments);
+    let declaration = fs::read_to_string(site.path(HOST_ENTRY)).unwrap();
+    let declaration = format!("{declaration}\nfile '/tmp/copied-age', source: 'shared.age'\n");
+    site.put(HOST_ENTRY, &declaration);
+    site.verified_bundle();
+    let original = fs::read(site.path(ciphertext)).unwrap();
+    fs::write(source.path(), b"replacement token").unwrap();
+
+    failure(site.run(&arguments), 4, &["shared.age"]);
+    assert_eq!(fs::read(site.path(ciphertext)).unwrap(), original);
+    assert_eq!(
+        fs::read_to_string(site.path(HOST_ENTRY)).unwrap(),
+        declaration
+    );
+}
+
+#[test]
+fn first_secret_import_requires_the_ciphertext_to_be_excluded_from_the_deployed_tree() {
+    let site = Workspace::new();
+    site.key();
+    let source = tempfile::NamedTempFile::new().unwrap();
+    fs::write(source.path(), SECRET).unwrap();
+    let ciphertext = "hosts/lab/files/token.age";
+    let ordinary = "hosts/lab/files/ordinary.txt";
+    site.put(ordinary, b"ordinary input");
+    let arguments = [
+        "import",
+        source.path().to_str().unwrap(),
+        HOST_ENTRY,
+        "--secret",
+        ciphertext,
+    ];
+    let tree = "directory '/tmp/secret-import-tree', source: 'files'\n";
+    site.put(HOST_ENTRY, tree);
+
+    failure(site.run(&arguments), 4, &["token.age"]);
+    assert!(!site.path(ciphertext).exists());
+    assert_eq!(fs::read(site.path(HOST_ENTRY)).unwrap(), tree.as_bytes());
+
+    site.put(
+        HOST_ENTRY,
+        "excludes = ['token.age']\ndirectory '/tmp/secret-import-tree', source: 'files', exclude: excludes\n",
+    );
+    site.ok(&arguments);
+    assert_eq!(
+        site.ok(&["decrypt", ciphertext, "-i", "host.id"]).stdout,
+        SECRET
+    );
+    let bundle = site.verified_bundle();
+    let declarations = &bundle.manifest.declarations;
+    assert!(
+        declarations
+            .iter()
+            .any(|file| file.arguments == ["/tmp/secret-import-tree/ordinary.txt"])
+    );
+    assert!(
+        declarations
+            .iter()
+            .all(|file| file.arguments != ["/tmp/secret-import-tree/token.age"])
+    );
+}
+
+#[test]
 fn refuses_to_write_imported_ciphertext_outside_the_workspace() {
     use std::os::unix::fs::symlink;
 
@@ -563,7 +771,7 @@ fn refuses_to_write_imported_ciphertext_outside_the_workspace() {
     let source = tempfile::NamedTempFile::new().unwrap();
     fs::write(source.path(), SECRET).unwrap();
     let source = source.path().to_str().unwrap();
-    let outcome = site.run(&["import", source, "hosts/lab/split.rb", "--secret", "token"]);
+    let outcome = site.run(&["import", source, "hosts/lab/split.rb", "--secret", SEALED]);
     assert_eq!(outcome.status.code(), Some(4));
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     assert!(!site.path("hosts/lab/split.rb").exists());
@@ -577,7 +785,7 @@ fn imports_a_secret_into_an_unreferenced_nested_host_file() {
     fs::write(source.path(), SECRET).unwrap();
     let path = source.path().to_str().unwrap();
     let dest = "hosts/lab/conf/credentials.rb";
-    let args = ["import", path, dest, "--secret", "token"];
+    let args = ["import", path, dest, "--secret", SEALED];
     site.ok(&args);
     let declaration = fs::read(site.path(dest)).unwrap();
     assert_eq!(
@@ -588,10 +796,16 @@ fn imports_a_secret_into_an_unreferenced_nested_host_file() {
     assert_eq!(fs::read(site.path(dest)).unwrap(), declaration);
     assert!(site.verified_bundle().manifest.declarations.is_empty());
     let common = "common/credentials.rb";
-    site.ok(&["import", path, common, "--secret", "shared-token"]);
+    site.ok(&[
+        "import",
+        path,
+        common,
+        "--secret",
+        "common/shared-token.age",
+    ]);
     let declaration = fs::read_to_string(site.path(common)).unwrap();
-    assert!(declaration.contains("content: secret(\"shared-token\")"));
-    assert!(site.path("secrets/shared-token.age").is_file());
+    assert!(declaration.contains("content: secret(\"shared-token.age\")"));
+    assert!(site.path("common/shared-token.age").is_file());
 }
 
 #[test]
@@ -601,7 +815,7 @@ fn refuses_to_import_a_ciphertext_onto_itself() {
     success(site.set());
     let before = fs::read(site.path(SEALED)).unwrap();
     let destination = "hosts/lab/credentials.rb";
-    let result = site.run(&["import", SEALED, destination, "--secret", "token"]);
+    let result = site.run(&["import", SEALED, destination, "--secret", SEALED]);
     assert_eq!(result.status.code(), Some(4));
     assert_eq!(fs::read(site.path(SEALED)).unwrap(), before);
     assert!(!site.path(destination).exists());
@@ -620,20 +834,19 @@ fn refuses_to_replace_a_secret_owned_by_an_unloaded_split_file() {
         first.path().to_str().unwrap(),
         "hosts/lab/a.rb",
         "--secret",
-        "token",
+        SEALED,
     ]);
     let before = fs::read(site.path(SEALED)).unwrap();
-    let metadata = fs::read(site.path(META)).unwrap();
     let result = site.run(&[
         "import",
         second.path().to_str().unwrap(),
         "hosts/lab/b.rb",
         "--secret",
-        "token",
+        SEALED,
     ]);
     failure(result, 4, &["token"]);
     assert_eq!(fs::read(site.path(SEALED)).unwrap(), before);
-    assert_eq!(fs::read(site.path(META)).unwrap(), metadata);
+    assert!(!site.path(META).exists());
     assert!(!site.path("hosts/lab/b.rb").exists());
 }
 
@@ -643,11 +856,10 @@ fn a_rejected_ruby_edit_releases_the_new_secret_name() {
     let site = Workspace::new();
     site.key();
     success(site.set());
-    let original = fs::read(site.path(META)).unwrap();
     let ciphertext = fs::read(site.path(SEALED)).unwrap();
     let root = site.path("");
     let item = SecretItem {
-        name: "second".into(),
+        name: "secrets/second.age".into(),
     };
     let _locked = lock(&root).unwrap();
     let key = fs::read_to_string(site.path(KEY)).unwrap();
@@ -664,6 +876,6 @@ fn a_rejected_ruby_edit_releases_the_new_secret_name() {
     .unwrap_err();
     assert_eq!(error.to_string(), "destination changed");
     assert!(!site.path("secrets/second.age").exists());
-    assert_eq!(fs::read(site.path(META)).unwrap(), original);
+    assert!(!site.path(META).exists());
     assert_eq!(fs::read(site.path(SEALED)).unwrap(), ciphertext);
 }

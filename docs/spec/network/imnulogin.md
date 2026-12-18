@@ -6,8 +6,8 @@
 
 ~~~ruby
 use_module "network/imnulogin",
-  credentials_secret: "imnu.credentials",
-  site_secret: "imnu.site"
+  credentials_secret: "@/secrets/imnu.credentials.age",
+  site_secret: "@/secrets/imnu.site.age"
 ~~~
 
 ## 参数与逃生舱
@@ -16,8 +16,8 @@ use_module "network/imnulogin",
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `credentials_secret:` | `String` | **必填** | age 敏感项名称，解密后为 UTF-8 文本，第一行是用户名，第二行是密码，均不能为空。支持 LF 和 CRLF，末尾换行可省略。文件上限为 16 KiB。 |
-| `site_secret:` | `String` | **必填** | age 敏感项名称，解密后为下述站点 JSON。 |
+| `credentials_secret:` | `String` | **必填** | 以 `@/` 为前缀的工作区 `.age` 路径，解密后为 UTF-8 文本，第一行是用户名，第二行是密码，均不能为空。支持 LF 和 CRLF，末尾换行可省略。文件上限为 16 KiB。 |
+| `site_secret:` | `String` | **必填** | 以 `@/` 为前缀的工作区 `.age` 路径，解密后为下述站点 JSON。 |
 | `enabled:` | `Boolean` | `true` | 启用并启动定时器。设为 `false` 关闭自动登录，仍可手动触发。 |
 | `boot_delay:` | `String` | `"1min"` | 开机到第一次自动登录的时间。 |
 | `interval:` | `String` | `"1h"` | 距服务上次触发的间隔。 |
@@ -69,7 +69,7 @@ use_module "network/imnulogin",
 
 <!-- #region validation -->
 
-- **发起端**。Ruby 校验敏感项名称、布尔值、时间、超时范围和定时器扩展字段。引用保持 `reusable: true`，发起端构建无需 Python 或门户连通性。
+- **发起端**。Ruby 校验敏感项路径、布尔值、时间、超时范围和定时器扩展字段。引用保持 `reusable: true`，发起端构建无需 Python 或门户连通性。
 - **落盘前**。目标端 Python 校验器检查暂存凭据和站点 JSON，校验失败的文件保留旧内容。Arch LiveCD 安装在目标根内执行同样的离线校验。本地检查验证格式，门户连通性及认证结果由服务运行时核对。
 - **服务启动**。systemd 通过 `LoadCredential=` 向动态用户提供两份只读凭据。服务在 `network-online.target` 和 NetworkManager 之后启动，运行时读取当前凭据。客户端拒绝重定向，每个响应体上限为 256 KiB。systemd 启动超时为 `3 × timeout + 5` 秒。失败时仅记录阶段与结果。内部退出码 `0` 表示成功，`78` 表示配置错误，`77` 表示登录接口返回 HTTP 401、403 或非 1200 的整数业务码，`75` 表示网络或其他门户响应异常。启用自动登录时配置错误与认证拒绝不触发快速重试。
 - **手动授权**。包装程序通过 `pkexec` 请求执行固定的启动操作。规则不授予 systemd 单元管理权限。普通用户可以触发登录和读取命令的结果，账号密码、授权头和站点配置只供管理员及运行中的登录服务读取。

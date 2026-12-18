@@ -85,7 +85,7 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 | 动作 | `action(name, watch:, command:, timeout: 120, scope:, on_install:)` | `:system` / `:user` | 监听文件内容变化或确认撤回后执行命令 |
 | 环境 | `env(name, value, scope:, prepend:, append:)` | `:system` / `:user` | 声明系统/用户环境变量与 `PATH` 规则 |
 | 环境 | `login_env(*services)` | 仅主机顶层 | 接入 Arch 白名单 PAM 登录会话环境 |
-| 敏感 | `secret(name, format: :raw)` | 全仓库名称 | 引用加密敏感项，按指定格式填入 |
+| 敏感 | `secret(path, format: :raw)` | 调用所在文件目录或 `@/` | 引用加密敏感项，按指定格式填入 |
 | 修饰符 | `default(v)` / `force(v)` / `first(v)` / `last(v)` | 任意 | 属性优先级与 `PATH` 列表排序 |
 
 ## 上下文、作用域与 SSH 地址 {#上下文作用域与-ssh-地址}
@@ -284,7 +284,7 @@ include_file "common/keymaps.rb"
 | `hostname(value, label)` | 符合 `domain` 规则的主机名或 IPv4 写法，也接受符合 `ip` 规则的裸 IPv6。拒绝 `example.org:443`、`#abc` 和 `[::1]` |
 | `domain(value, label)` | ASCII 域名。每段以字母或数字开头和结尾，段内可用连字符 |
 | `unix_name(value, label)` | 以小写字母或下划线开头，随后可用小写字母、数字、下划线和连字符，末尾可带 `$` |
-| `secret_name(value, label)` | 非空单路径分量，禁止 `/`、`\0`、`.`、`..` |
+| `secret_name(value, label)` | `.age` 密文引用路径，支持工作区根目录前缀 `@/` |
 | `bool(value, label)` | `true` 或 `false` |
 | `enum(value, allowed, label)` | 与非空 `allowed` 数组中某一元素按 `eql?` 相等的值 |
 | `list(value, label, allow_single: false, allow_empty: false, uniq: true)` | 按选项接受单值或空数组，可用块转换每项，默认按首次出现顺序去重 |
@@ -445,7 +445,7 @@ end
 
 # 拼接普通文本与敏感值
 file "~/.config/app/token.env",
-     content: concat("API_TOKEN=", secret("app.token"), "\n"),
+     content: concat("API_TOKEN=", secret("app.token.age"), "\n"),
      mode: 0o600
 ```
 
@@ -456,7 +456,7 @@ file "~/.config/app/token.env",
 ```ruby
 file "/etc/example.json",
      content: json_content(
-       {server: {port: 443}, token: secret("example.token", format: :json_string)},
+       {server: {port: 443}, token: secret("example.token.age", format: :json_string)},
        merge: {"server" => {host: "api.example.org"}}
      ),
      owner: "root", group: "root", mode: 0o600
@@ -495,7 +495,7 @@ account "reportd", system: true, primary_group: "users",
 - `comment:` 设置 GECOS 注释，支持空字符串和 UTF-8 文本，禁止冒号和控制字符。`linger: true` 或 `false` 开启或关闭 systemd linger。
 - `groups:` 和 `remove_groups:` 接受单个组名或数组。`groups_mode: :append` 对跨声明的加入和移除清单分别取并集。用 `:exact` 按优先级选择整份 `groups:` 清单，`groups: []` 清空附加组。`:exact` 禁止使用 `remove_groups:`。
 - `nologin: true` 使用 `/usr/bin/nologin`，与同一账号的有效 `login_shell` 路径互斥。
-- `password_hash:` 仅接受单个 `:raw` 敏感项，例如 `secret("alice.password_hash")`。`locked: true` 锁定密码认证，`locked: false` 只有在已有或同轮设置可用哈希时才允许。只设置哈希默认启用该密码。
+- `password_hash:` 仅接受单个 `:raw` 敏感项，例如 `secret("alice.password_hash.age")`。`locked: true` 锁定密码认证，`locked: false` 只有在已有或同轮设置可用哈希时才允许。只设置哈希默认启用该密码。
 
 `root` 禁止设置 `uid:`、`primary_group:`、`home:`、`system:`、`create_home:`、`move_home:` 或 `groups_mode: :exact`。按用户名维护多条账号声明及录入加密哈希的示例见 [`system/users`](./builtin/modules/system/users.md)。
 
@@ -714,17 +714,17 @@ env "PATH", prepend: [first("~/.local/bin")], append: "/opt/alice/tools"
 
 ## 敏感配置与密钥授权 {#敏感配置与密钥授权}
 
-在主机、feature、module 和 ERB 模板中使用 `secret(...)`。条目名称按工作区查询。
+在主机、feature、module 和 ERB 模板中使用 `secret(...)`。路径默认相对于调用所在 Ruby 或 ERB 文件。用 `@/` 显式以工作区根目录为基准。内置模块的密文路径参数使用 `@/`。
 
 ```ruby
 # hosts/lab.rb
 
 default_user "alice"
-file "~/.config/backup/token", content: secret("backup.token"), mode: 0o600
-file "~/.config/shared.key", content: secret("shared.key"), mode: 0o600
+file "~/.config/backup/token", content: secret("backup.token.age"), mode: 0o600
+file "~/.config/shared.key", content: secret("shared.key.age"), mode: 0o600
 ```
 
-- `secret(name, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。使用同一名称时，系统与用户资源引用同一份密文。写入文件时默认的 `format: :raw` 保留全部解密字节。`:raw` 引用也可用作 [账号密码哈希](#account)。
+- `secret(path, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。规范化到同一工作区路径的引用共用一份密文。写入文件时默认的 `format: :raw` 保留全部解密字节。`:raw` 引用也可用作 [账号密码哈希](#account)。
 
 ### 在 JSON 和 TOML 中插入敏感项 {#json-string-secret}
 
@@ -732,19 +732,19 @@ file "~/.config/shared.key", content: secret("shared.key"), mode: 0o600
 
 ```ruby
 file "/etc/example.json",
-     content: concat('{"token": ', secret("example.token", format: :json_string), "}\n"),
+     content: concat('{"token": ', secret("example.token.age", format: :json_string), "}\n"),
      owner: "root", group: "root", mode: 0o600
 ```
 
 同一个值也可写在 ERB 模板中。
 
 ```erb
-{"token": <%= secret("example.token", format: :json_string) %>}
+{"token": <%= secret("example.token.age", format: :json_string) %>}
 ```
 
 占位符已包含 JSON 字符串所需的双引号。无效 UTF-8 会阻止目标写入，预览与格式错误均隐藏明文。使用此格式的包需要目标端支持 `secret_format` 能力。[Xray 模块示例](./builtin/modules/network/xray.md)
 
-使用 `format: :toml_string` 也会检查 UTF-8、移除尾随 CR/LF，再生成 TOML 基本字符串值。例如 `concat('token = ', secret('example.token', format: :toml_string), "\n")`。该格式要求目标端支持 `secret_format_toml_string`。 [EasyTier 模块示例](./builtin/modules/network/easytier.md)
+使用 `format: :toml_string` 也会检查 UTF-8、移除尾随 CR/LF，再生成 TOML 基本字符串值。例如 `concat('token = ', secret('example.token.age', format: :toml_string), "\n")`。该格式要求目标端支持 `secret_format_toml_string`。 [EasyTier 模块示例](./builtin/modules/network/easytier.md)
 
 ### 在 URL 用户信息中插入敏感项
 
@@ -752,11 +752,11 @@ file "/etc/example.json",
 
 ### 在 NetworkManager keyfile 中插入 Wi-Fi 密钥 {#nm-psk-secret}
 
-`format: :nm_psk` 去除尾随 CR/LF，接受 8–63 字节的可打印 ASCII 口令或 64 字节十六进制密钥。目标端将每个空格转为 `\s`、每个反斜杠转为 `\\`。使用 `concat("psk=", secret("wifi.home", format: :nm_psk), "\n")`，将编码结果直接放到 `psk=` 后。使用此格式的包要求目标端支持 `secret_format_nm_psk`。[NetworkManager Wi-Fi 示例](./builtin/modules/network/networkmanager.md)
+`format: :nm_psk` 去除尾随 CR/LF，接受 8–63 字节的可打印 ASCII 口令或 64 字节十六进制密钥。目标端将每个空格转为 `\s`、每个反斜杠转为 `\\`。使用 `concat("psk=", secret("wifi.home.age", format: :nm_psk), "\n")`，将编码结果直接放到 `psk=` 后。使用此格式的包要求目标端支持 `secret_format_nm_psk`。[NetworkManager Wi-Fi 示例](./builtin/modules/network/networkmanager.md)
 
 ### 在 PPP 配置中插入敏感项 {#ppp-word-secret}
 
-`format: :ppp_word` 去除尾随 CR/LF，接受 1–255 字节且没有控制字符的 UTF-8 文本，并按 PPP 语法转义成一个带双引号的配置词。可用 `concat("password ", secret("broadband.password", format: :ppp_word), "\n")` 写入 `password` 的值。占位符已经包含外层双引号。使用此格式的包要求目标端支持 `secret_format_ppp_word`。[PPPoE 模块示例](./builtin/modules/network/pppoe.md)
+`format: :ppp_word` 去除尾随 CR/LF，接受 1–255 字节且没有控制字符的 UTF-8 文本，并按 PPP 语法转义成一个带双引号的配置词。可用 `concat("password ", secret("broadband.password.age", format: :ppp_word), "\n")` 写入 `password` 的值。占位符已经包含外层双引号。使用此格式的包要求目标端支持 `secret_format_ppp_word`。[PPPoE 模块示例](./builtin/modules/network/pppoe.md)
 
 完整流程、密文路径和换钥步骤见 [敏感配置与密钥管理](./secrets.md)。
 
@@ -787,7 +787,7 @@ end
 | 误区写法 | 问题原因 | 推荐写法 |
 | --- | --- | --- |
 | 在 `default_user "alice"` 之后直接写 `file "/etc/nginx/nginx.conf", source: "nginx.conf"`（未写 `owner:`/`group:`） | 新建文件会继承 `target_user = "alice"` 作为默认属主 | 用 `for_system { file "/etc/nginx/nginx.conf", source: "nginx.conf" }` 或显式指定 `owner: "root", group: "root"` |
-| `"TOKEN=#{secret('app.token')}\n"` | 对不透明占位对象做字符串插值会在构建期报错 | `concat("TOKEN=", secret("app.token"), "\n")` 或在 ERB 中写 `TOKEN=<%= secret("app.token") %>` |
+| `"TOKEN=#{secret('app.token.age')}\n"` | 对不透明占位对象做字符串插值会在构建期报错 | `concat("TOKEN=", secret("app.token.age"), "\n")` 或在 ERB 中写 `TOKEN=<%= secret("app.token.age") %>` |
 | `instance_eval(File.read("common/a.rb"))` | 绕过 DSL 读取，静默破坏配置包缓存复用 | `include_file "common/a.rb"` |
 | `systemd.enable default("nginx.service")` | 不能用修饰符包裹资源名 | `systemd.enable "nginx.service", priority: :default` |
 | 只写 `systemd.enable "nginx.service"` 期望改配置自动重启 | `systemd.enable` 只确保自启和运行，不自动重启已有进程 | 配合 `action "reload-nginx", scope: :system, watch: "...", command: ["systemctl", "reload", "nginx.service"]` |

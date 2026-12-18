@@ -19,8 +19,8 @@ const HOST: &str = "hosts/lab.rb";
 const MODULE: &str = "use_module 'network/dae'";
 const CONFIG: &str = "/etc/dae/config.dae";
 const DROPIN: &str = "/etc/systemd/system/dae.service.d/50-dotm-config.conf";
-const NODE: &str = "node_secrets: 'dae.node'";
-const SUBSCRIPTION: &str = "subscription_secrets: 'dae.subscription'";
+const NODE: &str = "node_secrets: '@/secrets/dae.node.age'";
+const SUBSCRIPTION: &str = "subscription_secrets: '@/secrets/dae.subscription.age'";
 const ASSETS: &str = "/etc/dae/assets";
 // Single-category V2Ray protobuf data for TEST, with 198.51.100.35/32 and test.invalid.
 const GEOIP: &[u8] = b"\x0a\x10\x0a\x04TEST\x12\x08\x0a\x04\xc6\x33\x64\x23\x10\x20";
@@ -135,7 +135,7 @@ fn defaults_register_the_port_and_declare_the_sensitive_system_service() {
     }
 
     let (text, secrets) = config(declarations);
-    assert_eq!(secrets, ["dae.node"]);
+    assert_eq!(secrets, ["secrets/dae.node.age"]);
     assert!(text.starts_with("# Managed by dotm (builtin/network/dae)\n"));
     for line in [
         "tproxy_port: 12345",
@@ -266,7 +266,10 @@ fn merges_one_system_instance_and_resolves_feature_conflicts_at_the_host() {
     let result = evaluate(root, "lab").unwrap();
     assert!(result.inputs.reusable);
     let (text, secrets) = config(&result.declarations);
-    assert_eq!(secrets, ["dae.node", "dae.subscription"]);
+    assert_eq!(
+        secrets,
+        ["secrets/dae.node.age", "secrets/dae.subscription.age"]
+    );
     has_line(&text, "policy: random");
 
     put(
@@ -302,7 +305,7 @@ fn merges_one_system_instance_and_resolves_feature_conflicts_at_the_host() {
         .unwrap();
     assert_eq!(port.value, PortValue::Single { port: 23456 });
     let (text, secrets) = config(&result.declarations);
-    assert_eq!(secrets, ["dae.subscription"]);
+    assert_eq!(secrets, ["secrets/dae.subscription.age"]);
     assert!(!text.contains("wan_interface:"));
     let lan = text
         .lines()
@@ -327,7 +330,7 @@ fn merges_one_system_instance_and_resolves_feature_conflicts_at_the_host() {
 fn preserves_secret_source_order_and_places_extra_lines_at_the_end_of_global() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    let common = "node_secrets: ['second.node', 'first.node', 'second.node'], subscription_secrets: ['second.sub', 'first.sub', 'second.sub'], wan_interface: 'wan0', lan_interface: 'lan0', policy: :random, log_level: :error";
+    let common = "node_secrets: ['@/secrets/second.node.age', '@/secrets/first.node.age', '@/secrets/second.node.age'], subscription_secrets: ['@/secrets/second.sub.age', '@/secrets/first.sub.age', '@/secrets/second.sub.age'], wan_interface: 'wan0', lan_interface: 'lan0', policy: :random, log_level: :error";
     let lines = [
         "# health check timing",
         "",
@@ -346,7 +349,12 @@ fn preserves_secret_source_order_and_places_extra_lines_at_the_end_of_global() {
     assert_eq!(secrets, second_secrets);
     assert_eq!(
         secrets,
-        ["second.node", "first.node", "second.sub", "first.sub"]
+        [
+            "secrets/second.node.age",
+            "secrets/first.node.age",
+            "secrets/second.sub.age",
+            "secrets/first.sub.age"
+        ]
     );
 
     let global = text
@@ -375,7 +383,7 @@ fn rejects_invalid_sources_interfaces_policy_domains_and_package() {
         (", node_secrets: :node", "node_secrets"),
         (", subscription_secrets: []", "subscription_secrets"),
         (
-            ", subscription_secrets: ['sub', nil]",
+            ", subscription_secrets: ['@/secrets/sub.age', nil]",
             "subscription_secrets",
         ),
         (
@@ -449,7 +457,7 @@ fn renders_ordered_native_routing_and_dns_with_workspace_geo_assets() {
         ),
     );
     let (text, secrets) = config(&output.declarations);
-    assert_eq!(secrets, ["dae.node"]);
+    assert_eq!(secrets, ["secrets/dae.node.age"]);
     has_line(&text, "wan_interface: 'auto,ppp0'");
     has_line(&text, "lan_interface: 'lan0'");
     assert!(!text.contains("pname(NetworkManager"));
@@ -688,7 +696,11 @@ fn cli_build_caches_verified_bundles_and_carries_only_referenced_ciphertext() {
         ("unused", b"unused-fixture-credential"),
     ];
     for (name, cleartext) in fixtures {
-        let output = age_fixture::set_secret(&mut dotm(root, &[]), name, cleartext);
+        let output = age_fixture::set_secret(
+            &mut dotm(root, &[]),
+            &format!("secrets/{name}.age"),
+            cleartext,
+        );
         successful(&output);
         assert_no_bytes(&output.stdout, cleartext);
         assert_no_bytes(&output.stderr, cleartext);
@@ -730,12 +742,15 @@ fn cli_build_caches_verified_bundles_and_carries_only_referenced_ciphertext() {
     for part in secret_parts {
         if let BlobFragment::Secret { blob, item, format } = part {
             assert_eq!(*format, SecretFormat::JsonString);
-            let ciphertext = fs::read(root.join(format!("secrets/{}.age", item.name))).unwrap();
+            let ciphertext = fs::read(root.join(&item.name)).unwrap();
             assert_eq!(bundle.blobs[blob], ciphertext);
             names.push(item.name.as_str());
         }
     }
-    assert_eq!(names, ["dae.node", "dae.subscription"]);
+    assert_eq!(
+        names,
+        ["secrets/dae.node.age", "secrets/dae.subscription.age"]
+    );
 
     let manifest = serde_json::to_vec(&bundle.manifest).unwrap();
     let unused = fs::read(root.join("secrets/unused.age")).unwrap();
@@ -810,7 +825,7 @@ fn cli_build_tracks_geo_asset_updates_and_rechecks_symlinks_on_cache_hits() {
     };
     assert!(secret_parts.iter().any(|part| matches!(part,
         BlobFragment::Secret { blob, item, format: SecretFormat::JsonString }
-            if item.name == "dae.node" && bundle.blobs[blob] == ciphertext)));
+            if item.name == "secrets/dae.node.age" && bundle.blobs[blob] == ciphertext)));
     for blob in bundle.blobs.values() {
         assert_no_bytes(blob, node);
     }

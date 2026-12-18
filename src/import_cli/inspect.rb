@@ -104,7 +104,7 @@ class ImportDeclarations
       opts = keywords(options)
       return unless (opts.keys - [:format]).empty?
     end
-    item = string(value)
+    item = Dotm::SecretPath.resolve(string(value), source: ARGV.first)
     return unless item
     if opts.key?(:format)
       format_name = symbol(opts[:format])
@@ -121,7 +121,7 @@ class ImportDeclarations
 
   # A literal or a combination of known literal/secret fragments cannot
   # reference other items. Templates and arbitrary expressions need runtime
-  # evidence before a secret name can be reused.
+  # evidence before a secret path can be reused.
   def uncertain_secret?(node)
     return false if node.nil? || string(node) || secret_item(node)
     name, args = call(node)

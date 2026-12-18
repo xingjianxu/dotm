@@ -12,7 +12,7 @@
 | `kernel` | 一个或多个不同的 `:linux`、`:linux_lts`、`:linux_zen`、`:linux_hardened`。按声明顺序保存，第一个用于默认启动 | `:linux` |
 | `dotm_channel` | `:latest`、`:stable` 或正式版本标签字符串，例如 `"v1.2.3"` | `:latest` |
 
-生成器复用普通配置包的求值、密文验证和编码，取有效声明中的 Arch 软件、AUR 软件、内置 Rust 工具链和 NetworkManager 连接。网络描述中的 Wi-Fi 口令只保留全局敏感项名称。磁盘和安装选项的求值记录其读取文件。发布前复核普通包与安装描述所用的文件和声明，拒绝发布发生变更的输入。安装器拥有 `/etc/fstab`、磁盘声明中挂载点的系统 mount/automount 单元、磁盘声明所需的 Snapper 文件和引导策略的受控路径。生成时按路径组件检查冲突，并按 FAT 规则比较 ESP 内文件名的大小写。错误会列出主机声明及安装器所管理路径的来源。
+生成器复用普通配置包的求值、密文验证和编码，取有效声明中的 Arch 软件、AUR 软件、内置 Rust 工具链和 NetworkManager 连接。网络描述中的 Wi-Fi 口令用配置包内的密文 blob 摘要标识。磁盘和安装选项的求值记录其读取文件。发布前复核普通包与安装描述所用的文件和声明，拒绝发布发生变更的输入。安装器拥有 `/etc/fstab`、磁盘声明中挂载点的系统 mount/automount 单元、磁盘声明所需的 Snapper 文件和引导策略的受控路径。生成时按路径组件检查冲突，并按 FAT 规则比较 ESP 内文件名的大小写。错误会列出主机声明及安装器所管理路径的来源。
 
 默认在调用者当前目录生成 `install-<名称>.sh`。若指定 `--offline`，在本机原生 Arch Linux x86_64 上按发布渠道选定并核验 dotm 发布证明和软件包 SHA-256，再准备配对资源归档。归档取脚本路径去掉末尾 `.sh` 并追加 `.tar.zst`。两个产物先在输出目录内新建的 `0700` 私有目录中暂存并验证。脚本以 `0700`、归档以 `0600` 发布，已有文件或符号链接会阻止覆盖。生成器输出每个产物的 SHA-256。离线资源包含签名软件和安装材料；包格式、来源及构建环境见安装资源规范。生成联网脚本时，发布物的选择留到现场。
 
@@ -56,10 +56,10 @@
 | 变量或函数 | 约定 |
 | --- | --- |
 | `INSTALL_SCRIPT`、`INSTALL_DIR` | 实际脚本绝对路径、已验证的私有描述目录 |
-| `install.json` | 版本 `schema: 1`、主机、引导器、有序内核、dotm 发布渠道、配置包摘要、工作区公钥、引用密文的名称与 blob 摘要。离线生成另含配对资源清单与归档 SHA-256，以及取自同一清单的 `resource_sources` 来源摘要 |
+| `install.json` | 版本 `schema: 1`、主机、引导器、有序内核、dotm 发布渠道、配置包摘要、工作区公钥、引用密文的工作区相对路径与 blob 摘要。离线生成另含配对资源清单与归档 SHA-256，以及取自同一清单的 `resource_sources` 来源摘要 |
 | `layout.json`、`network.json`、`requirements.json` | 磁盘、LiveCD 网络和软件需求描述，各使用 `schema: 1` |
 | `bundle.tar.zst`、`disk-data.sh`、`disk-runtime.sh` | 普通配置包、磁盘常量和可复用的分阶段磁盘函数 |
 | `install_select_resources MODE EXPLICIT_PATH` | `MODE` 为 `auto`、`online` 或 `offline`。成功会设置 `INSTALL_MODE`，离线时同时设置经校验的 `INSTALL_RESOURCES_ARCHIVE` |
 | `install_check_resources OUTPUT_DIR` | 离线时通过固定清单 SHA-256 检查并解包归档。调用方提供安全暂存区内尚不存在的输出目录 |
-| `install_unlock EXPLICIT_IDENTITY` | 私钥验证成功后设置 `INSTALL_IDENTITY`。可供 LiveCD 网络读取的单项在 `$INSTALL_SECRETS/<名称>`，即 `$INSTALL_DIR/secrets/<名称>`。无密钥时保持为空 |
+| `install_unlock EXPLICIT_IDENTITY` | 私钥验证成功后设置 `INSTALL_IDENTITY`。可供 LiveCD 网络读取的单项在 `$INSTALL_SECRETS/<blob SHA-256>`，即 `$INSTALL_DIR/secrets/<blob SHA-256>`。无密钥时保持为空 |
 | `install_on_exit STATUS` | 编排可定义此钩子，先清理其拥有的挂载、临时网络及软件暂存，再由引导代码删除 `INSTALL_DIR` |

@@ -74,7 +74,7 @@ fn account_preserves_priorities_and_normalizes_groups() {
   move_home: force(false), comment: default(""), groups: force(["wheel", "staff", "wheel"]),
   groups_mode: default(:append), remove_groups: default(["video", "audio", "audio"]),
   nologin: force(true), locked: default(false),
-  password_hash: force(secret("alice-hash"))
+  password_hash: force(secret("@/secrets/alice-hash.age"))
 account "alice", move_home: true
 account "bob", uid: 1, groups_mode: :exact, groups: []
 account "root", comment: "管理员", groups: "wheel", groups_mode: :append
@@ -109,7 +109,7 @@ account "root", comment: "管理员", groups: "wheel", groups_mode: :append
         FileData::Sensitive { fragments } if matches!(
             fragments.as_slice(),
             [FileFragment::Secret { item, format: SecretFormat::Raw, .. }]
-                if item.name == "alice-hash"
+                if item.name == "secrets/alice-hash.age"
         )
     ));
     assert_eq!(json!(items[1].attributes), json!({"move_home": true}));
@@ -187,17 +187,21 @@ fn account_rejects_invalid_attributes() {
 fn account_rejects_password_contents_other_than_a_raw_secret() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    put(root, "hosts/lab/one.erb", "<%= secret('hash') %>");
+    put(
+        root,
+        "hosts/lab/one.erb",
+        "<%= secret('@/secrets/hash.age') %>",
+    );
     put(root, "hosts/lab/plain.erb", "synthetic-plaintext");
     for expression in [
         "'synthetic-plaintext'",
         "template('plain.erb')",
         "template('one.erb')",
-        "concat(secret('hash'))",
-        "secret('hash', format: :json_string)",
-        "secret('hash', format: :toml_string)",
-        "secret('hash', format: :url_userinfo)",
-        "Dotm::Secret.new(secret('hash').dotm_parts * 2)",
+        "concat(secret('@/secrets/hash.age'))",
+        "secret('@/secrets/hash.age', format: :json_string)",
+        "secret('@/secrets/hash.age', format: :toml_string)",
+        "secret('@/secrets/hash.age', format: :url_userinfo)",
+        "Dotm::Secret.new(secret('@/secrets/hash.age').dotm_parts * 2)",
     ] {
         rejects(
             root,
@@ -483,11 +487,11 @@ fn users_package_password_hash_as_single_age_ciphertext() {
     put(
         root,
         HOST,
-        "use_module 'system/users', users: {alice: {password_hash_secret: 'login-hash'}}",
+        "use_module 'system/users', users: {alice: {password_hash_secret: '@/secrets/login-hash.age'}}",
     );
     assert!(evaluate(root, "lab").unwrap().inputs.reusable);
     let item = SecretItem {
-        name: "login-hash".into(),
+        name: "secrets/login-hash.age".into(),
     };
     let password_hash = b"$6$fixture$synthetic-password-hash-for-packaging";
     let ciphertext = age_fixture::seal(root, "login-hash", password_hash);
@@ -499,6 +503,7 @@ fn users_package_password_hash_as_single_age_ciphertext() {
         [
             "account_attributes",
             "module_resource_resolution",
+            "secret_paths",
             "workspace_age_key"
         ]
     );
@@ -556,6 +561,7 @@ fn users_package_password_hash_as_single_age_ciphertext() {
             json!([
                 "account_attributes",
                 "module_resource_resolution",
+                "secret_paths",
                 "workspace_age_key"
             ]),
         ),
@@ -573,6 +579,7 @@ fn users_package_password_hash_as_single_age_ciphertext() {
                 "account_attributes",
                 "module_resource_resolution",
                 "secret_format",
+                "secret_paths",
                 "workspace_age_key"
             ]),
         ),
@@ -603,6 +610,11 @@ fn users_package_password_hash_as_single_age_ciphertext() {
         );
     }
     let mut manifest = original;
+    manifest["required_capabilities"] = json!([
+        "account_attributes",
+        "module_resource_resolution",
+        "workspace_age_key"
+    ]);
     manifest["declarations"][0]["content"] =
         json!({"blob": digest, "origin": {"kind": "literal"}, "priority": "normal"});
     reject_manifest(&bundle, &manifest, "ensure_user");

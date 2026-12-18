@@ -5,8 +5,6 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use age::secrecy::ExposeSecret;
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 pub fn native_identity(path: &Path) -> String {
     let identity = age::pq::Identity::generate();
@@ -27,9 +25,9 @@ pub fn workspace_identity(root: &Path, identity: &Path) {
     fs::write(root.join("keys/dotm.pub"), format!("{public}\n")).unwrap();
 }
 
-pub fn set_secret(command: &mut Command, name: &str, bytes: &[u8]) -> Output {
+pub fn set_secret(command: &mut Command, path: &str, bytes: &[u8]) -> Output {
     let mut child = command
-        .args(["secret", "set", name])
+        .args(["secret", "set", path])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -40,6 +38,10 @@ pub fn set_secret(command: &mut Command, name: &str, bytes: &[u8]) -> Output {
 }
 
 pub fn seal(root: &Path, name: &str, bytes: &[u8]) -> Vec<u8> {
+    seal_path(root, &format!("secrets/{name}.age"), bytes)
+}
+
+pub fn seal_path(root: &Path, path: &str, bytes: &[u8]) -> Vec<u8> {
     let public = fs::read_to_string(root.join("keys/dotm.pub")).unwrap();
     let recipient: age::pq::Recipient = public.trim().parse().unwrap();
     let mut ciphertext = Vec::new();
@@ -50,19 +52,8 @@ pub fn seal(root: &Path, name: &str, bytes: &[u8]) -> Vec<u8> {
             .unwrap();
     writer.write_all(bytes).unwrap();
     writer.finish().unwrap();
-    let path = root.join("secrets");
-    fs::create_dir_all(&path).unwrap();
-    fs::write(path.join(format!("{name}.age")), &ciphertext).unwrap();
-    let metadata = path.join("metadata.json");
-    let mut manifest: Value = match fs::read(&metadata) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({
-            "public_key_sha256": format!("{:x}", Sha256::digest(public.trim())),
-            "items": {},
-        }),
-        Err(error) => panic!("{error}"),
-    };
-    manifest["items"][name] = json!(format!("{:x}", Sha256::digest(&ciphertext)));
-    fs::write(&metadata, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, &ciphertext).unwrap();
     ciphertext
 }

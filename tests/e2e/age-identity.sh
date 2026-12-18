@@ -64,18 +64,18 @@ step 0 fixture-a on_a "bash -s -- '$base' '$tag'" <<'BASH'
 set -euo pipefail
 base=$1 tag=$2
 cat > hosts/lab.rb <<RUBY
-file '$base/host.conf', content: secret('wifi-password'), mode: 0o600
-for_user('alice') { file '~/$tag.conf', content: secret('alice'), mode: 0o600 }
-for_user('bob') { file '~/$tag.conf', content: secret('bob'), mode: 0o600 }
-for_user('runner') { file '~/$tag.conf', content: secret('fallback'), mode: 0o600 }
+file '$base/host.conf', content: secret('@/secrets/wifi-password.age'), mode: 0o600
+for_user('alice') { file '~/$tag.conf', content: secret('@/secrets/alice.age'), mode: 0o600 }
+for_user('bob') { file '~/$tag.conf', content: secret('@/secrets/bob.age'), mode: 0o600 }
+for_user('runner') { file '~/$tag.conf', content: secret('@/secrets/fallback.age'), mode: 0o600 }
 RUBY
-printf 'fixture-host-63\0\377' | dotm secret set wifi-password
-printf 'fixture-alice-63' | dotm secret set alice
-printf 'fixture-bob-63' | dotm secret set bob
-printf 'fixture-fallback-63' | dotm secret set fallback
-printf 'fixture-unused-63' | dotm secret set unused
+printf 'fixture-host-63\0\377' | dotm secret set secrets/wifi-password.age
+printf 'fixture-alice-63' | dotm secret set secrets/alice.age
+printf 'fixture-bob-63' | dotm secret set secrets/bob.age
+printf 'fixture-fallback-63' | dotm secret set secrets/fallback.age
+printf 'fixture-unused-63' | dotm secret set secrets/unused.age
 cat > hosts/desktop.rb <<RUBY
-for_user('alice') { file '~/$tag.conf', content: secret('wifi-password'), mode: 0o600 }
+for_user('alice') { file '~/$tag.conf', content: secret('@/secrets/wifi-password.age'), mode: 0o600 }
 RUBY
 BASH
 step 0 second-host on_a 'dotm build --host desktop'

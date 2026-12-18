@@ -18,8 +18,7 @@ const CONFIG: &str = "/etc/xray/config.json";
 const DROPIN: &str = "/etc/systemd/system/xray.service.d/50-dotm-config.conf";
 const UUID: &str = "3d7ac508-f8b0-45d7-9b4c-fa76dc228967";
 const PUBLIC_KEY: &str = "m2GQFKUheTrE1yHZKFL1dS9ID8bGsig5uI6URCEoL0Y";
-const SERVER_PARAMS: &str =
-    r#"role: :server, uuid_secret: "xray.uuid", private_key_secret: "xray.private_key""#;
+const SERVER_PARAMS: &str = r#"role: :server, uuid_secret: "@/secrets/xray.uuid.age", private_key_secret: "@/secrets/xray.private_key.age""#;
 const CLIENT_PARAMS: &str = r#"role: :client, server: "example.com""#;
 
 fn put(root: &Path, name: &str, bytes: impl AsRef<[u8]>) {
@@ -52,15 +51,20 @@ fn config(declarations: &[Declaration], secrets: &[(&str, &str)]) -> Value {
                     FileFragment::Secret { item, format, .. } => {
                         assert_eq!(*format, SecretFormat::JsonString);
                         names.push(item.name.as_str());
-                        let (_, value) =
-                            secrets.iter().find(|(name, _)| *name == item.name).unwrap();
+                        let (_, value) = secrets
+                            .iter()
+                            .find(|(name, _)| format!("secrets/{name}.age") == item.name)
+                            .unwrap();
                         serde_json::to_writer(&mut bytes, value).unwrap();
                     }
                 }
             }
             assert_eq!(
                 names,
-                secrets.iter().map(|(name, _)| *name).collect::<Vec<_>>()
+                secrets
+                    .iter()
+                    .map(|(name, _)| format!("secrets/{name}.age"))
+                    .collect::<Vec<_>>()
             );
             bytes
         }
@@ -92,7 +96,9 @@ fn server_defaults_include_credentials_dropin_enablement_and_restart() {
             vec![("xray.uuid", UUID), ("xray.private_key", "private-fixture")],
         ),
         (
-            format!(r#"role: :server, uuid: {UUID:?}, private_key_secret: "xray.private_key""#),
+            format!(
+                r#"role: :server, uuid: {UUID:?}, private_key_secret: "@/secrets/xray.private_key.age""#
+            ),
             vec![("xray.private_key", "private-fixture")],
         ),
     ] {
@@ -207,8 +213,8 @@ fn server_defaults_include_credentials_dropin_enablement_and_restart() {
 #[test]
 fn server_accepts_multiple_users_short_ids_and_package_overrides() {
     let root = TempDir::new().unwrap();
-    let params = r#"role: :server, port: 10443, uuid_secret: ["xray.uuid", "xray.other"],
-      private_key_secret: "xray.private_key", server_name: ["cover.example", "other.example"],
+    let params = r#"role: :server, port: 10443, uuid_secret: ["@/secrets/xray.uuid.age", "@/secrets/xray.other.age"],
+      private_key_secret: "@/secrets/xray.private_key.age", server_name: ["cover.example", "other.example"],
       dest: "[2001:db8::1]:8443", flow: :none, log_level: :info"#;
     let other_uuid = "cfbf884e-75c0-4fad-8d35-1db8edac2f45";
     let secrets = [
@@ -239,7 +245,9 @@ fn server_accepts_multiple_users_short_ids_and_package_overrides() {
 
     let declarations = module(
         root.path(),
-        &format!(r#"{params}, short_id_secret: ["xray.sid1", "xray.sid2"], package: nil"#),
+        &format!(
+            r#"{params}, short_id_secret: ["@/secrets/xray.sid1.age", "@/secrets/xray.sid2.age"], package: nil"#
+        ),
     );
     assert!(
         declarations
@@ -326,7 +334,7 @@ fn ros_merges_shared_client_features_with_gateway_listeners() {
     put(
         root.path(),
         "features/xray-client.rb",
-        r#"use_module "network/xray", role: :client, server: "example.com", uuid_secret: "xray.uuid"
+        r#"use_module "network/xray", role: :client, server: "example.com", uuid_secret: "@/secrets/xray.uuid.age"
 use_feature "xray-reality"
 "#,
     );
@@ -805,7 +813,7 @@ fn xray_rejects_cross_role_and_invalid_reality_parameters() {
     for (base, options, expected) in [
         (
             "",
-            "private_key_secret: 'xray.private_key'",
+            "private_key_secret: '@/secrets/xray.private_key.age'",
             "missing required parameter :role",
         ),
         ("role: :relay", "", "parameter :role must be one of"),
@@ -831,7 +839,7 @@ fn xray_rejects_cross_role_and_invalid_reality_parameters() {
         ),
         (
             &client,
-            "private_key_secret: 'xray.private_key'",
+            "private_key_secret: '@/secrets/xray.private_key.age'",
             "private_key_secret is only valid for role: :server",
         ),
         (
@@ -846,16 +854,16 @@ fn xray_rejects_cross_role_and_invalid_reality_parameters() {
         ),
         (
             SERVER_PARAMS,
-            "short_id: 'ab', short_id_secret: 'xray.sid'",
+            "short_id: 'ab', short_id_secret: '@/secrets/xray.sid.age'",
             "specify only one of short_id and short_id_secret",
         ),
         (
             &client,
-            "public_key_secret: 'xray.public_key'",
+            "public_key_secret: '@/secrets/xray.public_key.age'",
             "specify only one of public_key and public_key_secret",
         ),
         (
-            r#"role: :server, private_key_secret: "xray.private_key""#,
+            r#"role: :server, private_key_secret: "@/secrets/xray.private_key.age""#,
             "uuid: 'broken-uuid'",
             "must be a valid UUID",
         ),
@@ -944,7 +952,7 @@ fn build_bundle(root: &Path) -> BundleInfo {
 }
 
 fn set_secret(root: &Path, name: &str, value: &[u8]) {
-    let mut child = dotm(root, &["secret", "set", name])
+    let mut child = dotm(root, &["secret", "set", &format!("secrets/{name}.age")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -967,7 +975,7 @@ fn verified_reader_rejects_forged_json_string_bundle_without_capability() {
     put(
         root,
         HOST,
-        r#"file "/tmp/xray-json-string", content: secret("token", format: :json_string)
+        r#"file "/tmp/xray-json-string", content: secret("@/secrets/token.age", format: :json_string)
 "#,
     );
     set_secret(root, "token", b"private-capability-marker");
@@ -975,7 +983,7 @@ fn verified_reader_rejects_forged_json_string_bundle_without_capability() {
     let mut bundle = read_verified(&fs::read(info.path).unwrap(), &info.sha256).unwrap();
     assert_eq!(
         bundle.manifest.required_capabilities,
-        ["secret_format", "workspace_age_key"]
+        ["secret_format", "secret_paths", "workspace_age_key"]
     );
     bundle
         .manifest
@@ -1019,7 +1027,7 @@ fn secret_import_refuses_to_overwrite_a_single_json_string_fragment() {
     age_workspace(root);
     let target = root.join("incoming");
     let declaration = format!(
-        r#"file {target:?}, content: secret("token", format: :json_string), mode: 0o600
+        r#"file {target:?}, content: secret("@/secrets/token.age", format: :json_string), mode: 0o600
 "#
     );
     put(root, HOST, &declaration);
@@ -1028,7 +1036,6 @@ fn secret_import_refuses_to_overwrite_a_single_json_string_fragment() {
     let sealed = root.join("secrets/token.age");
     let metadata = root.join("secrets/metadata.json");
     let before = fs::read(&sealed).unwrap();
-    let before_metadata = fs::read(&metadata).unwrap();
     let output = dotm(
         root,
         &[
@@ -1036,7 +1043,7 @@ fn secret_import_refuses_to_overwrite_a_single_json_string_fragment() {
             target.to_str().unwrap(),
             HOST,
             "--secret",
-            "token",
+            "secrets/token.age",
         ],
     )
     .output()
@@ -1051,5 +1058,5 @@ fn secret_import_refuses_to_overwrite_a_single_json_string_fragment() {
     assert!(!String::from_utf8_lossy(&output.stdout).contains("private-import"));
     assert_eq!(fs::read_to_string(root.join(HOST)).unwrap(), declaration);
     assert_eq!(fs::read(sealed).unwrap(), before);
-    assert_eq!(fs::read(metadata).unwrap(), before_metadata);
+    assert!(!metadata.exists());
 }

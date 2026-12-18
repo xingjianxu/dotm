@@ -59,9 +59,8 @@ module Dotm
     end
 
     def secret_name(value, label)
-      unless String === value && !value.empty? && !value.include?("/") &&
-          !value.include?("\0") && ![".", ".."].include?(value)
-        raise EvaluationError, "invalid secret #{label}; expected one path component"
+      unless SecretPath.valid_reference?(value)
+        raise EvaluationError, "invalid secret #{label}; expected a relative .age path"
       end
 
       value

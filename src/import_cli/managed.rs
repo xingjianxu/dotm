@@ -27,7 +27,7 @@ pub(super) enum Resource {
         mode: u32,
     },
     Secret {
-        item: SecretItem,
+        reference: String,
         mode: u32,
     },
     Tree {
@@ -153,9 +153,9 @@ impl Managed {
                 let resource = ruby_string(source.to_str().expect("UTF-8 resource"));
                 format!("file({path}, source: {resource}, mode: 0o{mode:o})")
             }
-            Resource::Secret { item, mode } => {
-                let name = ruby_string(&item.name);
-                format!("file({path}, content: secret({name}), mode: 0o{mode:o})")
+            Resource::Secret { reference, mode } => {
+                let reference = ruby_string(reference);
+                format!("file({path}, content: secret({reference}), mode: 0o{mode:o})")
             }
             Resource::Tree {
                 source,
@@ -292,7 +292,11 @@ impl Managed {
 
 fn inspect_ruby(root: &Path, relative: &Path, bytes: &[u8]) -> Result<Inspection, Error> {
     use std::process::{Command, Stdio};
-    let code = resources::read_text("src/import_cli/inspect.rb")?;
+    let code = format!(
+        "{}\n{}",
+        resources::read_text("src/build/secret_path.rb")?,
+        resources::read_text("src/import_cli/inspect.rb")?,
+    );
     let mut inspector = Command::new("ruby")
         .arg("--disable-gems")
         .env_remove("RUBYOPT")
@@ -648,6 +652,16 @@ pub(super) fn validate_copies(
         let path = workspace.join(&copy.path);
         ensure_parents(workspace, path.parent().expect("resource parent"), false)?;
         let existing = metadata(&path)?;
+        if existing.is_some()
+            && path
+                .file_name()
+                .is_some_and(|name| name.as_encoded_bytes().ends_with(b".age"))
+        {
+            return Err(Error::conflict(format!(
+                "{}: existing .age files require --secret to replace",
+                path.display()
+            )));
+        }
         let allowed = existing
             .as_ref()
             .is_none_or(|metadata| copy.replace && metadata.is_file());

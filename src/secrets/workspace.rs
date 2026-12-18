@@ -1,15 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
-use std::path::Path;
+use std::os::fd::AsRawFd;
+use std::path::{Component, Path, PathBuf};
 
 use age::armor::ArmoredReader;
+use nix::errno::Errno;
+use nix::fcntl::{OFlag, open, openat};
+use nix::sys::stat::{Mode, mkdirat};
 use serde::{Deserialize, Serialize};
 
-use crate::build::{
-    BuildError, BuildErrorKind, Evaluation, FileData, FileFragment, Inputs, missing,
-};
-use crate::bundle::{is_sha256, sha256};
+use crate::build::{BuildError, BuildErrorKind, Evaluation, FileData, FileFragment, Inputs};
+use crate::bundle::sha256;
 use crate::secrets::path_error;
 
 pub(super) mod transaction;
@@ -22,7 +25,6 @@ pub use write::{
 pub(super) use write::{cancellable_lock, rotate_items};
 
 pub const PUBLIC_KEY: &str = "keys/dotm.pub";
-pub const METADATA: &str = "secrets/metadata.json";
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -32,130 +34,148 @@ pub struct SecretItem {
 
 impl SecretItem {
     pub fn valid(&self) -> bool {
-        valid_name(&self.name)
+        valid_ciphertext_path(&self.name)
+    }
+
+    pub(crate) fn valid_legacy_name(&self) -> bool {
+        valid_legacy_name(&self.name)
     }
 
     pub fn relative_path(&self) -> String {
-        format!("secrets/{}.age", self.name)
+        self.name.clone()
     }
 }
 
-fn valid_name(value: &str) -> bool {
-    !value.is_empty() && !matches!(value, "." | "..") && !value.contains(['/', '\0'])
+fn reserved_component(component: &OsStr) -> bool {
+    let name = component.as_encoded_bytes();
+    matches!(name, b".git" | b".dotm-secrets-transaction")
+        || name.starts_with(b".dotm-secrets-stage-")
+        || name.starts_with(b".dotm-pull-")
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Metadata {
-    public_key_sha256: String,
-    items: BTreeMap<String, String>,
+fn valid_workspace_path(path: &str) -> bool {
+    !path.contains(['\0', '\r', '\n'])
+        && path
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | "..") && !reserved_component(OsStr::new(part)))
 }
 
-impl Metadata {
-    pub(super) fn new(recipient: &str) -> Self {
-        Self {
-            public_key_sha256: sha256(recipient.as_bytes()),
-            items: BTreeMap::new(),
-        }
-    }
+fn valid_ciphertext_path(path: &str) -> bool {
+    path.ends_with(".age") && valid_workspace_path(path)
+}
 
-    pub(super) fn load(workspace: &Path, recipient: &str) -> io::Result<Self> {
-        Self::decode(read_optional(workspace, METADATA)?.as_deref(), recipient)
-    }
+fn valid_legacy_name(name: &str) -> bool {
+    !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\0'])
+}
 
-    fn decode(bytes: Option<&[u8]>, recipient: &str) -> io::Result<Self> {
-        let Some(bytes) = bytes else {
-            return Ok(Self::new(recipient));
+const NOFOLLOW: OFlag = OFlag::O_NOFOLLOW.union(OFlag::O_CLOEXEC);
+const DIRECTORY: OFlag = NOFOLLOW.union(OFlag::O_DIRECTORY);
+
+pub(super) fn directory(path: &Path) -> io::Result<File> {
+    Ok(open(path, DIRECTORY, Mode::empty())?.into())
+}
+
+fn fd_path(file: &File) -> PathBuf {
+    PathBuf::from("/proc/self/fd").join(file.as_raw_fd().to_string())
+}
+
+fn open_directory(root: &File, path: &Path, create: bool) -> io::Result<Option<File>> {
+    let mut directory = root.try_clone()?;
+    for component in path.components() {
+        let Component::Normal(name) = component else {
+            return Err(io::Error::other("invalid workspace directory"));
         };
-        let metadata: Self = serde_json::from_slice(bytes)
-            .map_err(|_| io::Error::other("invalid secrets/metadata.json"))?;
-        if metadata.public_key_sha256 != sha256(recipient.as_bytes()) {
-            return Err(io::Error::other(
-                "workspace public key does not match secrets/metadata.json",
-            ));
-        }
-        if metadata
-            .items
-            .iter()
-            .any(|(name, digest)| !valid_name(name) || !is_sha256(digest))
-        {
-            return Err(io::Error::other(
-                "invalid item name or digest in secrets/metadata.json",
-            ));
-        }
-        Ok(metadata)
-    }
-
-    pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
-        let mut bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        bytes.push(b'\n');
-        Ok(bytes)
-    }
-
-    fn verify(&self, item: &SecretItem, bytes: &[u8], recipient: &str) -> io::Result<()> {
-        if !self
-            .items
-            .get(&item.name)
-            .is_some_and(|digest| *digest == sha256(bytes))
-        {
-            return Err(io::Error::other(
-                "ciphertext does not match secrets/metadata.json",
-            ));
-        }
-        verify_ciphertext(bytes, recipient)
-    }
-
-    pub(super) fn checked_items(&self, workspace: &Path) -> io::Result<BTreeSet<String>> {
-        let mut names = BTreeSet::new();
-        let path = workspace.join("secrets");
-        match directory(&path) {
-            Ok(_) => {
-                for entry in fs::read_dir(path)? {
-                    let entry = entry?;
-                    let name = entry.file_name();
-                    let Some(bytes) = name.as_encoded_bytes().strip_suffix(b".age") else {
-                        continue;
-                    };
-                    let name = std::str::from_utf8(bytes).map_err(io::Error::other)?;
-                    if !valid_name(name) || !entry.file_type()?.is_file() {
-                        return Err(io::Error::other("invalid ciphertext entry in secrets/"));
-                    }
-                    names.insert(name.to_owned());
+        let child = match openat(&directory, name, DIRECTORY, Mode::empty()) {
+            Ok(child) => child,
+            Err(Errno::ENOENT) if create => {
+                match mkdirat(&directory, name, Mode::from_bits_truncate(0o777)) {
+                    Ok(()) => directory.sync_all()?,
+                    Err(Errno::EEXIST) => {}
+                    Err(error) => return Err(error.into()),
                 }
+                openat(&directory, name, DIRECTORY, Mode::empty())?
             }
-            Err(error) if missing(&error) => {}
-            Err(error) => return Err(error),
+            Err(Errno::ENOENT) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        directory = child.into();
+    }
+    Ok(Some(directory))
+}
+
+fn open_regular(parent: &File, name: &OsStr) -> io::Result<Option<File>> {
+    match openat(parent, name, NOFOLLOW | OFlag::O_PATH, Mode::empty()) {
+        Ok(fd) => {
+            let file = File::from(fd);
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("expected a regular workspace file"));
+            }
+            Ok(Some(file))
         }
-        if !names.iter().eq(self.items.keys()) {
-            return Err(io::Error::other(
-                "ciphertext entries do not match secrets/metadata.json",
-            ));
-        }
-        Ok(names)
+        Err(Errno::ENOENT) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
-pub(super) fn directory(path: &Path) -> io::Result<fs::File> {
-    if !fs::symlink_metadata(path)?.is_dir() {
-        return Err(io::Error::other("expected a real directory"));
+fn read_optional_file(workspace: &File, path: &str) -> io::Result<Option<File>> {
+    if !valid_workspace_path(path) {
+        return Err(io::Error::other("invalid workspace path"));
     }
-    fs::File::open(path)
+    let path = Path::new(path);
+    let Some(parent) = open_directory(workspace, path.parent().expect("relative file"), false)?
+    else {
+        return Ok(None);
+    };
+    open_regular(&parent, path.file_name().expect("relative file"))
+}
+
+pub(crate) fn is_regular_input(workspace: &Path, path: &str) -> bool {
+    File::open(workspace)
+        .and_then(|root| read_optional_file(&root, path))
+        .is_ok_and(|file| file.is_some())
 }
 
 pub(super) fn read_optional(workspace: &Path, path: &str) -> io::Result<Option<Vec<u8>>> {
-    let absolute = workspace.join(path);
     let read = || {
-        directory(absolute.parent().expect("workspace data has a parent"))?;
-        if !fs::symlink_metadata(&absolute)?.is_file() {
-            return Err(io::Error::other("expected a regular file"));
-        }
-        fs::read(&absolute)
+        let root = File::open(workspace)?;
+        read_optional_file(&root, path)?
+            .map(|file| fs::read(fd_path(&file)))
+            .transpose()
     };
-    match read() {
-        Err(error) if missing(&error) => Ok(None),
-        Err(error) => Err(super::path_error(Path::new(path), error)),
-        Ok(bytes) => Ok(Some(bytes)),
+    read().map_err(|error| path_error(Path::new(path), error))
+}
+
+pub(super) fn ciphertext_paths(
+    workspace: &Path,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<BTreeSet<PathBuf>> {
+    let root = File::open(workspace)?;
+    let mut dirs = vec![PathBuf::new()];
+    let mut paths = BTreeSet::new();
+    while let Some(path) = dirs.pop() {
+        check()?;
+        let Some(dir) =
+            open_directory(&root, &path, false).map_err(|error| path_error(&path, error))?
+        else {
+            continue;
+        };
+        for entry in fs::read_dir(fd_path(&dir))? {
+            check()?;
+            let entry = entry?;
+            let name = entry.file_name();
+            if reserved_component(&name) {
+                continue;
+            }
+            let file_type = entry.file_type()?;
+            let child = path.join(&name);
+            if file_type.is_dir() {
+                dirs.push(child);
+            } else if file_type.is_file() && name.as_encoded_bytes().ends_with(b".age") {
+                paths.insert(child);
+            }
+        }
     }
+    Ok(paths)
 }
 
 fn record_read(workspace: &Path, path: &str, inputs: &mut Inputs) -> io::Result<Option<Vec<u8>>> {
@@ -192,18 +212,12 @@ pub(crate) fn resolve(
     workspace: &Path,
     evaluation: &mut Evaluation,
 ) -> Result<ResolvedSecrets, BuildError> {
-    let resolve = |inputs: &mut Inputs| {
+    let resolve = |inputs: &mut Inputs| -> io::Result<ResolvedSecrets> {
         let public = record_read(workspace, PUBLIC_KEY, inputs)?;
-        let metadata = record_read(workspace, METADATA, inputs)?;
         let recipient = public
             .as_deref()
             .map(parse_workspace_public_key)
             .transpose()?;
-        let metadata = match &recipient {
-            Some(recipient) => Some(Metadata::decode(metadata.as_deref(), recipient)?),
-            None if metadata.is_some() => return Err(io::Error::other("missing keys/dotm.pub")),
-            None => None,
-        };
         let mut items = BTreeMap::new();
         for declaration in &evaluation.declarations {
             let Some(FileData::Sensitive { fragments }) =
@@ -221,17 +235,14 @@ pub(crate) fn resolve(
                 let path = item.relative_path();
                 let bytes = (|| {
                     if !item.valid() {
-                        return Err(io::Error::other("invalid secret name"));
+                        return Err(io::Error::other("invalid workspace secret path"));
                     }
                     let recipient = recipient
                         .as_deref()
                         .ok_or_else(|| io::Error::other("missing keys/dotm.pub"))?;
                     let bytes = record_read(workspace, &path, inputs)?
                         .ok_or_else(|| io::Error::other("referenced ciphertext is missing"))?;
-                    metadata
-                        .as_ref()
-                        .expect("recipient has metadata")
-                        .verify(item, &bytes, recipient)?;
+                    verify_ciphertext(&bytes, recipient)?;
                     Ok(bytes)
                 })()
                 .map_err(|error| {

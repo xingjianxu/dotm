@@ -14,7 +14,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 const MODULE: &str = "use_module 'network/pppoe'";
-const REQUIRED: &str = "interface: 'enp1s0', username: 'example@isp', password_secret: 'ppp.pass'";
+const REQUIRED: &str =
+    "interface: 'enp1s0', username: 'example@isp', password_secret: '@/secrets/ppp.pass.age'";
 const PEER: &str = "/etc/ppp/peers/dotm_pppoe";
 const PPP_UNIT: &str = "ppp@dotm_pppoe.service";
 const IPV6_CONFIG: &str = "/etc/ppp/dotm-ipv6.conf";
@@ -149,7 +150,7 @@ fn defaults_enable_one_line_and_stage_a_sensitive_peer() {
     }
 
     let (configured, names) = peer(entries);
-    assert_eq!(names, ["ppp.pass"]);
+    assert_eq!(names, ["secrets/ppp.pass.age"]);
     assert!(configured.starts_with("# Managed by dotm (builtin/network/pppoe)\n"));
     assert!(configured.contains("pppoe.so"), "{configured}");
     assert!(configured.contains("nic-enp1s0"), "{configured}");
@@ -169,7 +170,7 @@ fn defaults_enable_one_line_and_stage_a_sensitive_peer() {
             "pppoe-padi-attempts 3",
             "defaultroute",
             "defaultroute-metric 600",
-            "password \"SECRET:ppp.pass\"",
+            "password \"SECRET:secrets/ppp.pass.age\"",
             "+ipv6",
         ],
     );
@@ -279,8 +280,8 @@ fn overrides_dial_parameters_and_appends_extra_configuration_in_order() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
     let settings = r#"
-  interface: "uplink.7", ifname: "wanppp", username_secret: "ppp.login",
-  password_secret: "ppp.pass", package: nil, enabled: false, ipv6: false,
+  interface: "uplink.7", ifname: "wanppp", username_secret: "@/secrets/ppp.login.age",
+  password_secret: "@/secrets/ppp.pass.age", package: nil, enabled: false, ipv6: false,
   mtu: 1500, mru: 1450, auth: :pap, persist: true, holdoff: 21, maxfail: 4,
   lcp_echo_interval: 3, lcp_echo_failure: 6, lcp_echo_adaptive: false,
   service_name: "ISP service", ac_name: "edge-7", padi_timeout: 4, padi_attempts: 5,
@@ -303,7 +304,7 @@ fn overrides_dial_parameters_and_appends_extra_configuration_in_order() {
         let (configured, names) = peer(entries);
         assert_eq!(
             names.into_iter().collect::<BTreeSet<_>>(),
-            BTreeSet::from(["ppp.login", "ppp.pass"])
+            BTreeSet::from(["secrets/ppp.login.age", "secrets/ppp.pass.age"])
         );
         assert!(configured.contains("nic-uplink.7"), "{configured}");
         assert!(configured.contains("wanppp"), "{configured}");
@@ -327,7 +328,7 @@ fn overrides_dial_parameters_and_appends_extra_configuration_in_order() {
                 "noipv6",
                 r#"pppoe-service "ISP service""#,
                 r#"pppoe-ac "edge-7""#,
-                "user \"SECRET:ppp.login\"",
+                "user \"SECRET:secrets/ppp.login.age\"",
             ],
         );
         assert!(!configured.lines().any(|line| matches!(
@@ -468,11 +469,11 @@ fn rejects_invalid_parameters_and_extra_options_at_evaluation() {
     let root = workspace.path();
     for (options, expected) in [
         (
-            "username: 'example@isp', password_secret: 'ppp.pass'",
+            "username: 'example@isp', password_secret: '@/secrets/ppp.pass.age'",
             "interface",
         ),
         (
-            "interface: 'enp1s0', password_secret: 'ppp.pass'",
+            "interface: 'enp1s0', password_secret: '@/secrets/ppp.pass.age'",
             "username",
         ),
         (
@@ -484,11 +485,11 @@ fn rejects_invalid_parameters_and_extra_options_at_evaluation() {
             "password",
         ),
         (
-            "interface: '../wan', username: 'example@isp', password_secret: 'ppp.pass'",
+            "interface: '../wan', username: 'example@isp', password_secret: '@/secrets/ppp.pass.age'",
             "interface",
         ),
         (
-            "interface: 'enp1s0', username: '', password_secret: 'ppp.pass'",
+            "interface: 'enp1s0', username: '', password_secret: '@/secrets/ppp.pass.age'",
             "username",
         ),
         (
@@ -500,7 +501,7 @@ fn rejects_invalid_parameters_and_extra_options_at_evaluation() {
         reject(root, options, expected);
     }
     for (options, expected) in [
-        ("username_secret: 'ppp.login'", "username"),
+        ("username_secret: '@/secrets/ppp.login.age'", "username"),
         ("ifname: 'enp1s0'", "ifname"),
         ("ifname: 'an interface'", "ifname"),
         ("enabled: 1", "enabled"),
@@ -613,7 +614,7 @@ fn packages_only_encrypted_credentials_and_registers_the_new_capability() {
     age_fixture::seal(root, "unrelated", b"unused");
     host(
         root,
-        "interface: 'enp1s0', username_secret: 'ppp.login', password_secret: 'ppp.pass'",
+        "interface: 'enp1s0', username_secret: '@/secrets/ppp.login.age', password_secret: '@/secrets/ppp.pass.age'",
     );
     let cache = Cache::at(root.join("cache"));
     let info = cache.build(root, "lab").unwrap().info;

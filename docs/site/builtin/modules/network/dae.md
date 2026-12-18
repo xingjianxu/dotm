@@ -22,7 +22,7 @@
 
 ~~~ruby [hosts/office.rb]
 use_module "network/dae",
-  node_secrets: "dae.office-node",
+  node_secrets: "@/secrets/dae.office-node.age",
   direct_domains: "office.example.org",
   extra_config: "check_interval: 45s"
 ~~~
@@ -70,11 +70,11 @@ dotm apply --host office --sudo
 
 ### 录入节点或订阅
 
-初始化工作区密钥后，每个条目只录入一行。使用手工节点时录入 `dae.office-node`，或录入 `dae.office-subscription` 并在 `subscription_secrets:` 引用它。部署时把工作区私钥交给目标机。[敏感配置与密钥部署](../../../secrets.md)
+初始化工作区密钥后，每个条目只录入一行。使用手工节点时录入 `secrets/dae.office-node.age`，或把订阅录入 `secrets/dae.office-subscription.age` 并在 `subscription_secrets:` 引用 `@/secrets/dae.office-subscription.age`。部署时把工作区私钥交给目标机。[敏感配置与密钥部署](../../../secrets.md)
 
 ~~~bash
-dotm secret edit dae.office-node
-dotm secret edit dae.office-subscription
+dotm secret edit secrets/dae.office-node.age
+dotm secret edit secrets/dae.office-subscription.age
 ~~~
 
 ### 只代理下游 LAN
@@ -93,7 +93,7 @@ dotm secret edit dae.office-subscription
 ssh_ports = Array(port(:sshd, default: 22)).join(", ")
 
 use_module "network/dae",
-  node_secrets: "dae.office-node",
+  node_secrets: "@/secrets/dae.office-node.age",
   lan_interface: "br-lan",
   wan_interface: [:auto, "ppp0"],
   geo_data: "assets/dae",

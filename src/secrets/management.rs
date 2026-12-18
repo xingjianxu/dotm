@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use super::cancel::Cancellation;
 use super::private_file;
-use super::workspace::{self, METADATA, Metadata, PUBLIC_KEY, transaction};
+use super::workspace::{self, PUBLIC_KEY, transaction};
 use super::{Identity, generate_identity, path_error, read_identity, read_identity_bytes};
 use crate::bundle::sha256;
 
@@ -197,6 +197,7 @@ pub fn init(workspace_path: &Path) -> io::Result<String> {
     if workspace::optional_public(workspace_path)?.is_some() {
         return Err(io::Error::other("keys/dotm.pub already exists"));
     }
+    check_no_ciphertext(workspace_path, &cancellation)?;
     let store = Store::open(workspace_path, true, &cancellation)?;
     store.check_unused()?;
     store.clean_unselected(None)?;
@@ -211,6 +212,7 @@ pub fn init(workspace_path: &Path) -> io::Result<String> {
         &encoded,
         BTreeMap::new(),
         &cancellation,
+        || check_uninitialized(workspace_path, &cancellation),
     )?;
     Ok(identity.recipient)
 }
@@ -219,8 +221,8 @@ pub fn import(workspace_path: &Path, input: &Path) -> io::Result<String> {
     let cancellation = Cancellation::watch()?;
     let _workspace = workspace::cancellable_lock(workspace_path, &cancellation)?;
     let recipient = workspace::optional_public(workspace_path)?;
-    if let Some(recipient) = &recipient {
-        Metadata::load(workspace_path, recipient)?;
+    if recipient.is_none() {
+        check_no_ciphertext(workspace_path, &cancellation)?;
     }
     let encoded = read_identity_bytes(private_file::open_identity(input)?)?;
     let (identity, encrypted) = if is_encrypted(&encoded) {
@@ -258,6 +260,7 @@ pub fn import(workspace_path: &Path, input: &Path) -> io::Result<String> {
             &encrypted,
             BTreeMap::new(),
             &cancellation,
+            || check_uninitialized(workspace_path, &cancellation),
         )?;
     }
     Ok(identity.recipient)
@@ -286,7 +289,7 @@ pub fn rotate(workspace_path: &Path) -> io::Result<String> {
     let unlocked = store.read(&recipient, &cancellation)?;
     let raw = generate_identity();
     let new = read_identity(raw.as_bytes())?;
-    let changes = workspace::rotate_items(
+    let rotation = workspace::rotate_items(
         workspace_path,
         &unlocked.identity,
         &new.recipient,
@@ -298,8 +301,33 @@ pub fn rotate(workspace_path: &Path) -> io::Result<String> {
         &store,
         &new.recipient,
         &encoded,
-        changes,
+        rotation.changes,
         &cancellation,
+        || {
+            let paths = workspace::ciphertext_paths(workspace_path, || cancellation.check())?;
+            let paths_match = paths.len() == rotation.before.len()
+                && rotation
+                    .before
+                    .keys()
+                    .all(|path| paths.contains(Path::new(path)));
+            if workspace::public_key(workspace_path)? != recipient || !paths_match {
+                return Err(io::Error::other(
+                    "workspace changed during key rotation; retry",
+                ));
+            }
+            for (path, before) in rotation.before {
+                cancellation.check()?;
+                let unchanged = workspace::read_optional(workspace_path, &path)?
+                    .is_some_and(|bytes| sha256(&bytes) == before);
+                if !unchanged {
+                    return Err(path_error(
+                        Path::new(&path),
+                        io::Error::other("ciphertext changed during key rotation; retry"),
+                    ));
+                }
+            }
+            Ok(())
+        },
     )?;
     Ok(new.recipient)
 }
@@ -311,31 +339,20 @@ fn install(
     ciphertext: &[u8],
     mut changes: BTreeMap<String, Option<Vec<u8>>>,
     cancellation: &Cancellation,
+    validate: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    if !changes.contains_key(METADATA) {
-        // Initializing is only valid for a workspace without an existing store.
-        if workspace::read_optional(workspace_path, METADATA)?.is_some() {
-            return Err(io::Error::other(
-                "secret metadata exists without keys/dotm.pub",
-            ));
-        }
-        let metadata = Metadata::new(recipient);
-        metadata.checked_items(workspace_path)?;
-        changes.insert(METADATA.to_owned(), Some(metadata.encode()?));
-    }
     changes.insert(
         PUBLIC_KEY.to_owned(),
         Some(format!("{recipient}\n").into_bytes()),
     );
     cancellation.check()?;
     let pending = store.stage(recipient, ciphertext)?;
-    if let Err(error) = transaction::commit(workspace_path, changes, || cancellation.check()) {
+    if let Err((committed, error)) =
+        transaction::publish(workspace_path, changes, || cancellation.check(), validate)
+    {
         // Before journal publication this identity was never selected. Once
         // committed it must survive until readers finish applying the journal.
-        if transaction::recovery_pending(workspace_path).is_ok_and(|pending| !pending)
-            && workspace::optional_public(workspace_path)
-                .is_ok_and(|key| key.as_deref() != Some(recipient))
-        {
+        if !committed {
             fs::remove_file(pending)?;
             store.directory.sync_all()?;
         }
@@ -354,9 +371,23 @@ fn outside_workspace(workspace: &Path, directory: &Path) -> io::Result<()> {
 }
 
 pub fn verified_recipient(workspace_path: &Path) -> io::Result<String> {
-    let recipient = workspace::public_key(workspace_path)?;
-    Metadata::load(workspace_path, &recipient)?;
-    Ok(recipient)
+    workspace::public_key(workspace_path)
+}
+
+fn check_uninitialized(workspace: &Path, cancellation: &Cancellation) -> io::Result<()> {
+    if workspace::optional_public(workspace)?.is_some() {
+        return Err(io::Error::other("keys/dotm.pub already exists"));
+    }
+    check_no_ciphertext(workspace, cancellation)
+}
+
+fn check_no_ciphertext(workspace: &Path, cancellation: &Cancellation) -> io::Result<()> {
+    if !workspace::ciphertext_paths(workspace, || cancellation.check())?.is_empty() {
+        return Err(io::Error::other(
+            "workspace age ciphertext exists without keys/dotm.pub",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn unlock(

@@ -50,6 +50,7 @@ const LOGIN_SHELL_CAPABILITY: &str = "login_shell";
 const PACKAGES_CAPABILITY: &str = "packages";
 const WORKSPACE_AGE_KEY_CAPABILITY: &str = "workspace_age_key";
 const SECRET_FORMAT_CAPABILITY: &str = "secret_format";
+const SECRET_PATHS_CAPABILITY: &str = "secret_paths";
 const NM_PSK_CAPABILITY: &str = "secret_format_nm_psk";
 const PPP_WORD_CAPABILITY: &str = "secret_format_ppp_word";
 const TOML_STRING_CAPABILITY: &str = "secret_format_toml_string";
@@ -74,8 +75,30 @@ pub struct Manifest {
 
 impl Manifest {
     fn is_current_format(&self) -> bool {
-        self.format_version != FORMAT_VERSION
-            || required_capabilities(&self.declarations, self.age_recipient.is_some()).is_empty()
+        (self.uses_secret_paths() || self.secret_items().next().is_none())
+            && (self.format_version != FORMAT_VERSION
+                || required_capabilities(&self.declarations, self.age_recipient.is_some(), false)
+                    .is_empty())
+    }
+
+    fn uses_secret_paths(&self) -> bool {
+        self.required_capabilities
+            .iter()
+            .any(|capability| capability == SECRET_PATHS_CAPABILITY)
+    }
+
+    fn secret_items(&self) -> impl Iterator<Item = &SecretItem> {
+        self.declarations
+            .iter()
+            .filter_map(|declaration| declaration.content.as_ref())
+            .flat_map(|content| match &content.data {
+                BlobData::Sensitive { secret_parts } => secret_parts.as_slice(),
+                BlobData::Plain { .. } => &[],
+            })
+            .filter_map(|fragment| match fragment {
+                BlobFragment::Secret { item, .. } => Some(item),
+                BlobFragment::Literal { .. } => None,
+            })
     }
 }
 
@@ -127,6 +150,7 @@ fn uses_home_fragment<C>(declaration: &Declaration<C>) -> bool {
 fn required_capabilities<C: HasSecretFormat>(
     declarations: &[Declaration<C>],
     has_age_key: bool,
+    has_secret_paths: bool,
 ) -> Vec<String> {
     let declared = |kind| {
         declarations
@@ -187,6 +211,7 @@ fn required_capabilities<C: HasSecretFormat>(
         uses_secret_format(SecretFormat::PppWord).then_some(PPP_WORD_CAPABILITY),
         uses_secret_format(SecretFormat::TomlString).then_some(TOML_STRING_CAPABILITY),
         uses_secret_format(SecretFormat::UrlUserinfo).then_some(URL_USERINFO_CAPABILITY),
+        has_secret_paths.then_some(SECRET_PATHS_CAPABILITY),
         has_age_key.then_some(WORKSPACE_AGE_KEY_CAPABILITY),
         declarations
             .iter()
@@ -503,8 +528,11 @@ fn encode(
     Declarations::read(&evaluation.declarations).map_err(invalid)?;
     validate_sysusers(&evaluation.declarations)?;
     let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
-    let required_capabilities =
-        required_capabilities(&evaluation.declarations, authorized.recipient.is_some());
+    let required_capabilities = required_capabilities(
+        &evaluation.declarations,
+        authorized.recipient.is_some(),
+        !authorized.items.is_empty(),
+    );
     let default_user = if required_capabilities
         .iter()
         .any(|cap| cap == PACKAGES_CAPABILITY)
@@ -803,6 +831,7 @@ fn verify_blob_references(
 ) -> Result<(), BundleError> {
     let mut used = BTreeSet::new();
     let mut secret_items = BTreeMap::new();
+    let uses_secret_paths = manifest.uses_secret_paths();
     if let Some(recipient) = &manifest.age_recipient {
         secrets::validate_recipient(recipient).map_err(|error| invalid(error.to_string()))?;
     }
@@ -843,8 +872,13 @@ fn verify_blob_references(
                             used.insert(blob);
                         }
                         BlobFragment::Secret { blob, item, .. } => {
-                            if !item.valid() {
-                                return Err(invalid("secret reference has an invalid name"));
+                            let valid = if uses_secret_paths {
+                                item.valid()
+                            } else {
+                                item.valid_legacy_name()
+                            };
+                            if !valid {
+                                return Err(invalid("invalid bundle secret reference"));
                             }
                             let recipient = manifest.age_recipient.as_deref().ok_or_else(|| {
                                 invalid("sensitive content requires a workspace age public key")
@@ -922,7 +956,11 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     }
     Declarations::read(&manifest.declarations).map_err(invalid)?;
     validate_sysusers(&manifest.declarations)?;
-    let required = required_capabilities(&manifest.declarations, manifest.age_recipient.is_some());
+    let required = required_capabilities(
+        &manifest.declarations,
+        manifest.age_recipient.is_some(),
+        manifest.uses_secret_paths() && manifest.secret_items().next().is_some(),
+    );
     let valid = match manifest.format_version {
         FORMAT_VERSION => {
             manifest.required_capabilities.is_empty()

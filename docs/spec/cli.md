@@ -53,7 +53,7 @@ dotm ports get sshd --host lab
 | `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
 | `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
 | `key init`、`key public`、`key import <路径>`、`key export <路径>`、`key rotate` | 管理配置仓库的唯一 age 密钥。 |
-| `secret set`、`secret edit`、`secret list`、`secret remove` | 管理仓库的敏感项与密文摘要。[命令参数](secrets.md#keys) |
+| `secret set`、`secret edit`、`secret list`、`secret remove` | 管理仓库内的 `.age` 密文。[命令参数](secrets.md#keys) |
 
 <a id="report-output"></a>
 
@@ -77,7 +77,7 @@ dotm ports get sshd --host lab
 
 安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。
 
-`--host` 和 `config set host` 的候选名称来自工作区入口。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收条目名。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
+`--host` 和 `config set host` 的候选名称来自工作区入口。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。`import --secret` 和 `secret set/edit/remove` 补全工作区相对密文路径。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收密文路径。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
 
 `dotm ports` 补全子命令 `get`。端口查询的 `--host` 与 `dotm build --host` 均补全本地工作区的逻辑主机名，名称作为独立参数传入。列表查询可重复补全 `--host`。`build`、`plan`、`apply` 和 `ports` 列表补全 `--json`、`--color` 及三个颜色模式，`plan` 和 `apply` 另补全 `--verbose`。这些选项各补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会触发 Ruby 求值。
 
@@ -85,7 +85,7 @@ dotm ports get sshd --host lab
 
 `dotm installer` 补全 `build`。构建命令的 `--host` 按安装器的命名规则筛选本地工作区的逻辑主机名，`--output` 补全本机路径。
 
-`dotm key` 和 `dotm secret` 补全子命令。导入及导出私钥时补全本机路径，敏感项命令按工作区列出已使用的名称。
+`dotm key` 和 `dotm secret` 补全子命令。导入及导出私钥时补全本机路径，敏感项命令列出已存在的工作区相对密文路径及其所在目录。
 
 ### dotm 自身的本地设置
 
@@ -254,7 +254,7 @@ jobs = 4
 | `features/<名称>.rb` 或 `features/<名称>/feature.rb` | feature 入口。两种写法都通过 `use_feature "名称"` 启用。 |
 | `modules/<名称>.rb` 或 `modules/<名称>/module.rb` | module 入口。通过 `use_module "@/名称"` 启用。名称支持目录分层，配套文件放在 `modules/<名称>/`。 |
 | 工作区内的其他 `.rb` 文件 | 可作为导入声明的目标，通过 `include_file` 从入口显式执行。拆分声明的 `source:` 与 `template(...)` 均相对于声明文件所在目录。 |
-| `keys/dotm.pub`、`secrets/` | 唯一的工作区公钥及全仓库的敏感项密文。元数据记录公钥指纹和密文摘要。[age 敏感配置与密钥](secrets.md#secrets) |
+| `keys/dotm.pub` 与工作区内的 `.age` 文件 | 唯一的工作区公钥与各路径下的敏感项密文。[age 敏感配置与密钥](secrets.md#secrets) |
 
 ```ruby
 # hosts.rb

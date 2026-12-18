@@ -95,7 +95,7 @@ def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False)
             cwd=root, env=environment,
         )
         assert status == 0, output
-        subprocess.run([dotm, "secret", "set", "token"], input=INITIAL, cwd=root,
+        subprocess.run([dotm, "secret", "set", "secrets/token.age"], input=INITIAL, cwd=root,
                        env=environment, check=True)
         ciphertext = root / "secrets/token.age"
         before = ciphertext.read_bytes()
@@ -112,7 +112,7 @@ def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False)
         shell = Shell(root, visual, environment)
         try:
             shell.expect(PROMPT, "Bash did not present an interactive prompt")
-            shell.send(f"{shlex.quote(dotm)} secret edit token\n".encode())
+            shell.send(f"{shlex.quote(dotm)} secret edit secrets/token.age\n".encode())
             shell.expect(b"Passphrase: ", "dotm did not request a passphrase")
             assert not termios.tcgetattr(shell.terminal)[3] & termios.ECHO
             shell.send(age_pty.PASSPHRASE + b"\n")
@@ -179,7 +179,7 @@ def stopped_without_job_control(dotm):
             'readlink -f "$1" > copy\nkill -STOP "$$"\n'
         )
         output = subprocess.run(
-            [dotm, "secret", "edit", "new-token"],
+            [dotm, "secret", "edit", "secrets/new-token.age"],
             cwd=root,
             env=dict(environment, VISUAL="sh editor.sh"),
             start_new_session=True,

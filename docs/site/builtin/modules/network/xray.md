@@ -25,8 +25,8 @@ default_user "ops"
 
 use_module "network/xray",
            role: :server,
-           uuid_secret: "xray.uuid",
-           private_key_secret: "xray.private_key"
+           uuid_secret: "@/secrets/xray.uuid.age",
+           private_key_secret: "@/secrets/xray.private_key.age"
 ```
 
 ```ruby [普通客户端（features/xray-client.rb + hosts/desktop.rb）]
@@ -34,8 +34,8 @@ use_module "network/xray",
 use_module "network/xray",
            role: :client,
            server: "example.com",
-           uuid_secret: "xray.uuid",
-           public_key_secret: "xray.public_key"
+           uuid_secret: "@/secrets/xray.uuid.age",
+           public_key_secret: "@/secrets/xray.public_key.age"
 
 # hosts/desktop.rb
 default_user "ops"
@@ -127,9 +127,9 @@ LoadCredential=config.json:/etc/xray/config.json
 [初始化工作区 age 密钥](../../../secrets.md)后，在管理机录入 Xray UUID 及一对 Reality 密钥。各主机按名称引用同一条 UUID。服务端引用 Reality 私钥，客户端引用配对公钥。
 
 ```bash
-dotm secret set xray.uuid --from-file /path/to/uuid.txt
-dotm secret set xray.private_key --from-file /path/to/reality-private.txt
-dotm secret set xray.public_key --from-file /path/to/reality-public.txt
+dotm secret set secrets/xray.uuid.age --from-file /path/to/uuid.txt
+dotm secret set secrets/xray.private_key.age --from-file /path/to/reality-private.txt
+dotm secret set secrets/xray.public_key.age --from-file /path/to/reality-public.txt
 ```
 
 随后可从管理机批量预览与部署：

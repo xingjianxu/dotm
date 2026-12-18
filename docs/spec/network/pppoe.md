@@ -8,7 +8,7 @@
 use_module "network/pppoe",
   interface: "enp1s0",
   username: "example@isp",
-  password_secret: "broadband.password"
+  password_secret: "@/secrets/broadband.password.age"
 ~~~
 
 [内置配置单元设计与实现原则](../builtin.md) · [Arch ppp 软件包](https://archlinux.org/packages/core/x86_64/ppp/) · [pppd 手册](https://man.archlinux.org/man/pppd.8.en) · [dhcpcd.conf 手册](https://man.archlinux.org/man/dhcpcd.conf.5.en) · [nft 手册](https://man.archlinux.org/man/nft.8.en) · [Issue #260](https://github.com/xingjianxu/dotm/issues/260) · [Issue #266](https://github.com/xingjianxu/dotm/issues/266)
@@ -23,8 +23,8 @@ use_module "network/pppoe",
 | `interface:` | String | **必填** | 承载 PPPoE 的已有以太网或 VLAN 接口，如 `"enp1s0"` 或 `"enp1s0.35"`。 |
 | `ifname:` | String | `"ppp0"` | PPP 虚拟接口名，不可与承载接口或已有接口重名。 |
 | `username:` | String / nil | 与 `username_secret:` 二选一 | 运营商提供的账号，写入 `user` 指令。 |
-| `username_secret:` | String / nil | 与 `username:` 二选一 | 账号的 age 敏感项名称。 |
-| `password_secret:` | String | **必填** | 密码的 age 敏感项名称，写入 `password` 指令。 |
+| `username_secret:` | String / nil | 与 `username:` 二选一 | 账号的 以 `@/` 为前缀的工作区 `.age` 路径。 |
+| `password_secret:` | String | **必填** | 密码的 以 `@/` 为前缀的工作区 `.age` 路径，写入 `password` 指令。 |
 | `enabled:` | Boolean | `true` | 开机自动拨号并在普通应用时确保服务运行。设为 `false` 后停止服务并关闭自启，保留配置供手动启动。 |
 | `restart_on_change:` | Boolean | `false` | 拨号配置变化时主动重拨。默认由服务下次启动时读取配置。 |
 | `mtu:` / `mru:` | Integer | `1492` | PPP 发包上限和接收协商上限，范围 `128..1500`。启用 IPv6 时须至少为 1280。使用 1500 还需承载链路及运营商支持。 |
@@ -47,7 +47,7 @@ use_module "network/pppoe",
 | `prefix_delegation:` | Hash / nil | `nil` | 声明后请求 DHCPv6-PD，并给一个 LAN 接口分配 `/64`。要求 `ipv6: true`。 |
 | `extra_config:` | String / `Array<String>` / nil | `nil` | 采用普通参数覆盖规则。单行或多行文本按声明顺序追加到拨号配置末尾，具体范围见下文。 |
 
-账号和密码使用 UTF-8，长度为 1–255 字节，禁止控制字符。敏感项在目标端去除尾随 CR/LF 后检查并转义。密码和按敏感项录入的账号在工作区保存为密文，声明引用条目名称。`holdoff:`、`maxfail:`、两项 LCP 探测整数和 `route_metric:` 的范围均为 `0..2147483647`。非零的 `lcp_echo_failure:` 要求正的探测间隔。将两项均设为 0 可关闭探测。正间隔配合 `lcp_echo_failure: 0` 时仍会探测，无响应不会触发断线。
+账号和密码使用 UTF-8，长度为 1–255 字节，禁止控制字符。敏感项在目标端去除尾随 CR/LF 后检查并转义。密码和按敏感项录入的账号在工作区保存为密文，声明引用密文路径。`holdoff:`、`maxfail:`、两项 LCP 探测整数和 `route_metric:` 的范围均为 `0..2147483647`。非零的 `lcp_echo_failure:` 要求正的探测间隔。将两项均设为 0 可关闭探测。正间隔配合 `lcp_echo_failure: 0` 时仍会探测，无响应不会触发断线。
 
 接口名为 1–15 个 ASCII 字节，仅含字母、数字、点、下划线或连字符，排除 `.`、`..` 和 `lo`。服务名和接入集中器名均为 1–255 字节且没有控制字符的 UTF-8 文本，由模块转义为字面值。设备类型、接口管理归属及实际协商报文长度需在目标机核对。
 

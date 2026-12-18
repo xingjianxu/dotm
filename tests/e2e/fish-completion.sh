@@ -17,7 +17,7 @@ mkdir -p "$XDG_CONFIG_HOME/dotm"
 workspace=$scratch/workspace
 fallback=$scratch/fallback
 export DOTM_COMPLETION_WORKSPACE=$workspace
-mkdir -p "$workspace"/{hosts/{lab-nested,conflict,assets},features/{editor,assets},modules/{git,team/editor},subdir} \
+mkdir -p "$workspace"/{credentials/nested,hosts/{lab-nested,conflict,assets},features/{editor,assets},modules/{git,team/editor},subdir} \
     "$workspace/lab:dir" "$fallback/hosts" "$scratch/outside"
 cat > "$workspace/hosts/lab.rb" <<'RUBY'
 File.write(ENV.fetch("DOTM_COMPLETION_SENTINEL"), "evaluated")
@@ -27,6 +27,7 @@ touch "$workspace/hosts/lab-nested/host.rb" "$workspace/hosts/lab spaced.rb" \
     "$workspace/features/editor/feature.rb" "$workspace/features/desktop.rb" \
     "$workspace/modules/git/module.rb" "$workspace/modules/ssh.rb" "$workspace/modules/team/editor/module.rb" \
     "$workspace/lab:config" "$workspace/import-source" "$workspace/import-target.rb" "$workspace/identity.age" "$workspace/package.dotm" \
+    "$workspace/credentials/nested/token.age" "$workspace/credentials/nested/plain.txt" \
     "$workspace/with space.age" "$workspace/literal*star.age" "$workspace/-" \
     "$workspace/"$'two\nsegments.age' "$workspace/"$'with\ttab.age' \
     "$fallback/hosts/other.rb" "$workspace/-escaped-path" \
@@ -204,7 +205,7 @@ expect_candidates 'dotm apply --host -d'
 expect_candidates 'dotm import --' --as --exclude --help --secret --sudo --user
 expect_candidates 'dotm import --as copy --' --exclude --sudo --user
 expect_candidates 'dotm import --as --user --' --exclude --sudo --user
-expect_candidates 'dotm import --secret token --' --sudo --user
+expect_candidates 'dotm import --secret secrets/token.age --' --sudo --user
 expect_candidates 'dotm import --exclude .git --' --as --exclude --sudo --user
 expect_candidates 'dotm import --exclude .git import-source import-' import-target.rb
 expect_candidates 'dotm import la' lab:config lab:dir/
@@ -240,6 +241,11 @@ reject_candidate 'dotm decrypt --output ' -escaped-path
 require_candidate 'dotm decrypt -- iden' identity.age
 require_candidate 'dotm decrypt -- -escaped' -escaped-path
 require_candidate 'dotm import -- -escaped' -escaped-path
+require_candidate 'dotm secret set cre' credentials/
+require_candidate 'dotm secret edit credentials/nested/to' credentials/nested/token.age
+require_candidate 'dotm secret remove credentials/nested/to' credentials/nested/token.age
+reject_candidate 'dotm secret remove credentials/nested/' credentials/nested/plain.txt
+require_candidate 'dotm import --secret credentials/n' credentials/nested/
 require_candidate 'dotm secret set --from-file iden' identity.age
 reject_candidate 'dotm secret set --from-file ' -escaped-path
 require_candidate 'dotm apply --bundle pack' package.dotm

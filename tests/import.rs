@@ -5,6 +5,10 @@ use std::process::{Command, Output};
 
 use dotm::build::{self, ContentOrigin};
 
+#[allow(dead_code)]
+#[path = "support/age_fixture.rs"]
+mod age_fixture;
+
 fn put(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -234,7 +238,10 @@ fn skips_an_inherited_sensitive_file_even_when_importing_into_the_host() {
     put(
         repo,
         "features/demo.rb",
-        format!("file {:?}, content: secret('fixture')\n", origin),
+        format!(
+            "file {:?}, content: secret('@/secrets/fixture.age')\n",
+            origin
+        ),
     );
     let output = import(repo, &origin, &["hosts/lab.rb"]);
     let stdout = success(output);
@@ -384,7 +391,10 @@ fn skips_sensitive_content_in_an_inactive_features_dependencies() {
     put(
         repo,
         "features/child.rb",
-        format!("file {:?}, content: secret('token')\n", origin),
+        format!(
+            "file {:?}, content: secret('@/secrets/token.age')\n",
+            origin
+        ),
     );
     fs::write(&origin, b"synthetic private").unwrap();
     let output = success(import(repo, &origin, &["features/parent.rb"]));
@@ -411,14 +421,14 @@ fn import_detects_a_ppp_word_reference_in_an_inactive_feature() {
     put(&repo, "keys/dotm.pub", format!("{key}\n"));
     put(&repo, "hosts/base.rb", "# unrelated host\n");
     let declaration = format!(
-        "file {peer:?}, content: concat('password ', secret('ppp.pass', format: :ppp_word))\n"
+        "file {peer:?}, content: concat('password ', secret('@/secrets/ppp.pass.age', format: :ppp_word))\n"
     );
     put(&repo, "features/pppoe.rb", &declaration);
 
     let output = import(
         &repo,
         &other,
-        &["features/pppoe.rb", "--secret", "ppp.pass"],
+        &["features/pppoe.rb", "--secret", "secrets/ppp.pass.age"],
     );
     assert_eq!(output.status.code(), Some(4), "{output:?}");
     let diagnostic = String::from_utf8(output.stderr).unwrap();
@@ -466,7 +476,6 @@ fn preserves_end_data_and_refuses_reserved_companions_from_workspace_root() {
         "features/new/feature.rb",
         "hosts.rb",
         "keys/dotm.pub",
-        "secrets/private.age",
     ] {
         assert_eq!(
             import(repo, &origin, &["shared.rb", "--as", reserved])
@@ -485,6 +494,27 @@ fn preserves_end_data_and_refuses_reserved_companions_from_workspace_root() {
     );
     success(import(repo, &origin, &["shared.rb"]));
     assert_eq!(fs::read_to_string(repo.join("shared.rb")).unwrap(), text);
+}
+
+#[test]
+fn ordinary_import_preserves_ciphertext_outside_the_secrets_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = &temp.path().join("repo");
+    let origin = temp.path().join("config");
+    let ciphertext = "shared/credentials/token.age";
+    put(repo, "hosts/base.rb", "# host\n");
+    put(repo, "shared.rb", "# shared\n");
+    fs::write(&origin, b"new plain resource").unwrap();
+    age_fixture::workspace_identity(repo, &temp.path().join("identity"));
+    let encrypted = age_fixture::seal_path(repo, ciphertext, b"original token");
+
+    let result = import(repo, &origin, &["shared.rb", "--as", ciphertext]);
+    assert_eq!(result.status.code(), Some(4), "{result:?}");
+    assert_eq!(fs::read(repo.join(ciphertext)).unwrap(), encrypted);
+    assert_eq!(
+        fs::read_to_string(repo.join("shared.rb")).unwrap(),
+        "# shared\n"
+    );
 }
 
 #[test]
@@ -696,7 +726,7 @@ fn tree_import_locates_inherited_static_and_sensitive_items() {
     let tree = temp.path().join("tree");
     put(&repo, "hosts/lab.rb", "use_feature 'other'\n");
     let feature = format!(
-        "file {:?}, source: 'owned'\nfile {:?}, content: secret('token')\n",
+        "file {:?}, source: 'owned'\nfile {:?}, content: secret('@/secrets/token.age')\n",
         tree.join("a"),
         tree.join("s")
     );
@@ -800,7 +830,7 @@ fn a_source_hosts_static_declaration_does_not_take_ownership_from_the_destinatio
         &repo,
         &source_file,
         format!(
-            "file {:?}, source: 'source-only'\nfile {:?}, content: secret('private')\n",
+            "file {:?}, source: 'source-only'\nfile {:?}, content: secret('@/secrets/private.age')\n",
             tree.join("a"),
             tree.join("s")
         ),
@@ -1177,7 +1207,13 @@ fn import_excludes_preserve_comments_and_refuse_to_rewrite_dynamic_rules() {
         (tree.clone(), vec!["hosts/lab.rb", "--exclude", "../bad"]),
         (
             tree.join("keep"),
-            vec!["hosts/lab.rb", "--secret", "item", "--exclude", "*.tmp"],
+            vec![
+                "hosts/lab.rb",
+                "--secret",
+                "secrets/item.age",
+                "--exclude",
+                "*.tmp",
+            ],
         ),
     ] {
         assert_eq!(import(&repo, &source, &args).status.code(), Some(2));

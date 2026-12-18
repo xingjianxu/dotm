@@ -25,7 +25,7 @@ use_module "network/ssh",
 | --- | --- | --- | --- |
 | `package:` | `String \| nil` | `"openssh"` | 仅接受 `"openssh"` 或 `nil`。默认通过 `packages` 声明安装；传 `nil` 省略包声明。 |
 | `identity_file:` | `String \| nil` | `nil` | 未单独指定身份的主机所使用的默认私钥路径，须为绝对路径或 `~/` 路径。 |
-| `identity_secret:` | `String \| nil` | `nil` | 目标用户的 `age` 敏感项名称；设置后将解密后的原始字节以 `0600` 写入 `identity_file:`。 |
+| `identity_secret:` | `String \| nil` | `nil` | 目标用户的 以 `@/` 为前缀的工作区 `.age` 路径；设置后将解密后的原始字节以 `0600` 写入 `identity_file:`。 |
 | `hosts:` | `Hash` | `{}` | **`by_key`** 按字面 SSH 别名合并。主机可用同类型、同拼写的键赋值为 `nil` 取消继承项。 |
 | `authorized_keys:` | `String \| Array<String> \| nil` | `nil` | 入站授权公钥，接受单条公钥、非空数组或用于接管并清空的 `[]`。 |
 | `authorized_keys_files:` | `String \| Array<String> \| nil` | `nil` | 单个公钥路径或非空路径数组，相对于发起端的工作区根目录。每个 UTF-8 文件存放一条 OpenSSH 公钥。 |

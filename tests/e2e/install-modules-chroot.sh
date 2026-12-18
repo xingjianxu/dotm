@@ -112,8 +112,8 @@ cd "$workspace"
 install -D -o root -g root -m 0600 "$work/keys.txt" "$root/etc/dotm/age/keys.txt"
 rm "$work/keys.txt"
 wifi_marker=fixture-private-install-wifi
-record 0 seed-wifi "$initiator_dotm" secret set install-wifi <<< "$wifi_marker"
-python "$codex_probe" seed c2 | record 0 seed-codex "$initiator_dotm" secret set install-login
+record 0 seed-wifi "$initiator_dotm" secret set secrets/install-wifi.age <<< "$wifi_marker"
+python "$codex_probe" seed c2 | record 0 seed-codex "$initiator_dotm" secret set secrets/install-login.age
 
 cat > "$work/manifest.rb" <<'RUBY'
 default_user "c2alice"
@@ -122,7 +122,7 @@ use_module "system/base", hostname: "c2-install-lab",
   locale: {lang: "en_NZ.UTF-8"}, locale_gen: "en_NZ.UTF-8",
   sysctl: {"net.ipv4.ip_unprivileged_port_start" => 18000}
 use_module "network/networkmanager", connections: {
-  wifi: {type: :wifi, ssid: "dotm-install-wifi", psk_secret: "install-wifi",
+  wifi: {type: :wifi, ssid: "dotm-install-wifi", psk_secret: "@/secrets/install-wifi.age",
     interface: "c2-wifi0"}
 }
 use_module "network/nftables", role: :host
@@ -130,7 +130,7 @@ use_module "network/caddy"
 caddy.host "http://127.0.0.1:18091", body: "respond install-ready"
 use_module "dev/rust", mirror: :official, base_devel: false, profile: :minimal,
   components: "rustfmt", targets: "wasm32-unknown-unknown"
-use_module "ai/codex", package: nil, multi_agent: false, chatgpt_auth_secret: "install-login"
+use_module "ai/codex", package: nil, multi_agent: false, chatgpt_auth_secret: "@/secrets/install-login.age"
 RUBY
 cp "$work/manifest.rb" hosts/lab.rb
 
@@ -227,7 +227,7 @@ invalid invalid-caddy-home "$caddy" 44444444444444444444444444444444
 
 # Override the content while keeping the builtin's validator and sensitive backup policy.
 cp "$work/manifest.rb" hosts/lab.rb
-printf '%s\n' "file '$profile', content: force(secret('install-wifi'))" >> hosts/lab.rb
+printf '%s\n' "file '$profile', content: force(secret('@/secrets/install-wifi.age'))" >> hosts/lab.rb
 invalid invalid-wifi "$profile" 33333333333333333333333333333333
 if grep -Fq -e "$wifi_marker" -e fixture-codex-refresh-c2 "$work"/*.json "$work"/*.err; then
     echo 'A fixture secret entered the install report' >&2

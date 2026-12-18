@@ -117,6 +117,21 @@ function __dotm_workspace_names
     command "$words[1]" __complete $argv 2>/dev/null
 end
 
+function __dotm_secret_paths
+    set -l paths (__dotm_workspace_names secrets)
+    if not __dotm_seen --
+        set paths (string replace -r -- '^-' './-' $paths)
+    end
+    for path in $paths
+        printf '%s\n' "$path"
+        set -l directory (path dirname -- "$path")
+        while not contains -- "$directory" . ""
+            printf '%s/\n' "$directory"
+            set directory (path dirname -- "$directory")
+        end
+    end
+end
+
 function __dotm_directories
     __dotm_adjusted_file_paths | string match -r -- '^.*/$'
 end
@@ -235,7 +250,7 @@ __dotm_path_operand '__dotm_command import; and not __dotm_seen positional optio
 complete -c dotm -n '__dotm_command import; and __dotm_seen positional; and not __dotm_seen second-positional option-value; and __dotm_file_operand' -a '(__dotm_import_targets)'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(__fish_complete_users)' -d 'Local source account'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative name for the accompanying source'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as --exclude' -l secret -x -d 'Import as an encrypted item'
+complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as --exclude' -l secret -x -a '(__dotm_secret_paths)' -d 'Write to a workspace-relative .age path'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret' -l exclude -x -d 'Skip entries matching a glob when importing a directory'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --sudo' -l sudo -d 'Use elevated permissions on the source'
 
@@ -255,7 +270,7 @@ complete -c dotm -n '__dotm_at secret' -a set -d 'Create or replace a secret'
 complete -c dotm -n '__dotm_at secret' -a edit -d 'Edit a secret'
 complete -c dotm -n '__dotm_at secret' -a list -d 'List encrypted items'
 complete -c dotm -n '__dotm_at secret' -a remove -d 'Remove an encrypted item'
-complete -c dotm -n '__dotm_action secret set edit remove; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_workspace_names secrets)'
+complete -c dotm -n '__dotm_action secret set edit remove; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_secret_paths)'
 __dotm_path_option '__dotm_options; and __dotm_action secret set; and not __dotm_seen -- --from-file' '' -l from-file -d 'Read plaintext from a file'
 
 complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and __dotm_seen --bundle; and not __dotm_seen --strict-bundle bundle-stdin' -l strict-bundle -d 'Require the specified current bundle'

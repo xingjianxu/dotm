@@ -229,7 +229,7 @@ done
 
 step 4 import-conflict on_a 'dotm import "$HOME/dotm-builtin/static" hosts/lab.rb'
 grep -Fq 'builtin/modules/fixtures/sample/module.rb:4' "$out/import-conflict.stderr"
-step 4 secret-conflict on_a 'dotm import "$HOME/dotm-builtin/static" hosts/lab.rb --secret builtin-fixture'
+step 4 secret-conflict on_a 'dotm import "$HOME/dotm-builtin/static" hosts/lab.rb --secret secrets/builtin-fixture.age'
 grep -Fq 'builtin/modules/fixtures/sample/module.rb:4' "$out/secret-conflict.stderr"
 step 0 no-secret-files on_a 'test ! -e secrets'
 step 4 tree-conflict on_a 'dotm import "$HOME/dotm-builtin/tree/nested/run" hosts/lab.rb'

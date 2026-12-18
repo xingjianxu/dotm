@@ -35,7 +35,7 @@ use_module "system/users", users: {
 ```ruby [用 age 设置密码哈希]
 
 use_module "system/users", users: {
-  "alice" => { password_hash_secret: "alice.password_hash" }
+  "alice" => { password_hash_secret: "@/secrets/alice.password_hash.age" }
 }
 ```
 

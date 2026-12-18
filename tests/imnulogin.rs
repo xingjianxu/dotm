@@ -11,7 +11,8 @@ use dotm::bundle::{BlobData, BlobFragment, Cache, read_verified};
 use tempfile::TempDir;
 
 const MODULE: &str = "use_module 'network/imnulogin'";
-const OPTIONS: &str = "credentials_secret: 'imnu.credentials', site_secret: 'imnu.site'";
+const OPTIONS: &str =
+    "credentials_secret: '@/secrets/imnu.credentials.age', site_secret: '@/secrets/imnu.site.age'";
 const CLIENT: &str = "/usr/local/lib/imnulogin/login.py";
 const COMMAND: &str = "/usr/local/bin/imnulogin";
 const POLICY: &str = "/etc/polkit-1/rules.d/50-imnulogin.rules";
@@ -95,7 +96,7 @@ fn defaults_generate_two_sensitive_files_and_a_dynamic_user_service() {
             panic!("{path} must contain only its secret");
         };
         assert_eq!(*format, SecretFormat::Raw);
-        assert_eq!(item.name, name);
+        assert_eq!(item.name, format!("secrets/{name}.age"));
         let command = file.attributes["validate"].as_array().unwrap();
         assert_eq!(command[0], "/usr/bin/python");
         assert_eq!(command[1], "-I");
@@ -242,14 +243,20 @@ fn host_cancels_a_feature_override_and_disables_only_automation() {
 #[test]
 fn rejects_invalid_parameters_and_removed_access_options() {
     for (options, expected) in [
-        ("site_secret: 'imnu.site'", "credentials_secret"),
-        ("credentials_secret: 'imnu.credentials'", "site_secret"),
         (
-            "credentials_secret: '../credentials', site_secret: 'imnu.site'",
+            "site_secret: '@/secrets/imnu.site.age'",
             "credentials_secret",
         ),
         (
-            "credentials_secret: 'imnu.credentials', site_secret: nil",
+            "credentials_secret: '@/secrets/imnu.credentials.age'",
+            "site_secret",
+        ),
+        (
+            "credentials_secret: '../credentials', site_secret: '@/secrets/imnu.site.age'",
+            "credentials_secret",
+        ),
+        (
+            "credentials_secret: '@/secrets/imnu.credentials.age', site_secret: nil",
             "site_secret",
         ),
     ] {
@@ -317,7 +324,7 @@ fn cached_bundle_carries_ciphertext_for_both_secrets() {
         let [BlobFragment::Secret { blob, item, format }] = secret_parts.as_slice() else {
             panic!("{path} must carry exactly one secret");
         };
-        assert_eq!(item.name, name);
+        assert_eq!(item.name, format!("secrets/{name}.age"));
         assert_eq!(*format, SecretFormat::Raw);
         assert_eq!(bundle.blobs[blob], ciphertext);
     }

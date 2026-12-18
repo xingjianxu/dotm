@@ -27,7 +27,7 @@ on_a() { remote a "cd '$workspace' && $1"; }
 as_user() { remote admin-b "cd /tmp && sudo -n runuser -u $account -- $1"; }
 plan() { on_a 'dotm plan --host lab --sudo --json'; }
 apply() { on_a 'dotm apply --host lab --sudo --json'; }
-secret() { printf '%s\n' "$2" | on_a "dotm secret set $1"; }
+secret() { printf '%s\n' "$2" | on_a "dotm secret set secrets/$1.age"; }
 probe() {
     remote admin-b "sudo -n unshare --net bash -c 'set -e; ip link set lo up
         cd /home/$account; exec runuser -u $account -- timeout 90 python - $1'" \
@@ -65,10 +65,10 @@ write_host() {
 for_user "$account" do
   use_module "ai/pi", $1
     providers: {
-      openai: { api_key_secret: "openai.key" },
+      openai: { api_key_secret: "@/secrets/openai.key.age" },
       $2
       company: {
-        api_key_secret: "company.key", baseUrl: "http://127.0.0.1:18324/v1",
+        api_key_secret: "@/secrets/company.key.age", baseUrl: "http://127.0.0.1:18324/v1",
         api: "openai-completions",
         models: [{ id: "dotm-test", reasoning: true, contextWindow: 128000, maxTokens: 4096 }]
       }
@@ -78,7 +78,7 @@ end
 RUBY
 }
 
-write_host '' 'anthropic: { api_key_secret: "anthropic.key" },'
+write_host '' 'anthropic: { api_key_secret: "@/secrets/anthropic.key.age" },'
 record 0 build on_a 'dotm build --host lab'
 bundle=$(jq -er '.path' "$out/build.stdout")
 on_a "zstd -dc -- '$bundle'" > "$out/build.tar"

@@ -53,8 +53,8 @@ write_host() {
     local dns=${7:-} maxfail=${8:-0} clamp=${9:-} ifname=${10:-doe-ppp}
     on_a 'cat > hosts/lab.rb' <<RUBY
 use_module "network/pppoe",
-  interface: "doe-wan", ifname: "$ifname", username_secret: "pppoe-user",
-  password_secret: "pppoe-password", auth: :$auth,
+  interface: "doe-wan", ifname: "$ifname", username_secret: "@/secrets/pppoe-user.age",
+  password_secret: "@/secrets/pppoe-password.age", auth: :$auth,
   enabled: $enabled, restart_on_change: $restart,
   mtu: $mtu, mru: $mtu, persist: true, holdoff: 1, maxfail: $maxfail,
   lcp_echo_interval: 2, lcp_echo_failure: 3, lcp_echo_adaptive: false,
@@ -136,8 +136,8 @@ installed=true
 printf '# Original peer before dotm takeover\n' | record 0 fixture guest setup
 record 0 age seed_age_fixture "$workspace" a
 record 0 bind root_a 'dotm config set host lab'
-printf '%s\n' 'dotm-e2e' | record 0 username on_a 'dotm secret set pppoe-user'
-with_password "$old_password" record 0 password on_a 'dotm secret set pppoe-password'
+printf '%s\n' 'dotm-e2e' | record 0 username on_a 'dotm secret set secrets/pppoe-user.age'
+with_password "$old_password" record 0 password on_a 'dotm secret set secrets/pppoe-password.age'
 with_password "$old_password" record 0 isp-pap guest isp pap 192.0.2.53 192.0.2.54
 
 write_host pap true false 1492 false nil
@@ -171,12 +171,12 @@ apply 0 repeat
 snapshot repeat-after
 cmp "$out/repeat-before.stdout" "$out/repeat-after.stdout"
 
-printf '%s\n' "$initial_marker" "extra line" | record 0 invalid-password on_a 'dotm secret set pppoe-password'
+printf '%s\n' "$initial_marker" "extra line" | record 0 invalid-password on_a 'dotm secret set secrets/pppoe-password.age'
 apply 3 invalid-password-apply
 grep -Fq 'ppp_word' "$out/invalid-password-apply.stdout" "$out/invalid-password-apply.stderr"
 snapshot invalid-password-after
 cmp "$out/repeat-after.stdout" "$out/invalid-password-after.stdout"
-with_password "$old_password" record 0 password-restored on_a 'dotm secret set pppoe-password'
+with_password "$old_password" record 0 password-restored on_a 'dotm secret set secrets/pppoe-password.age'
 
 first_pid=$(pid)
 write_host pap true false 1422 false nil
@@ -204,7 +204,7 @@ write_host pap false false 1492 false nil
 apply 0 manually-stopped
 record 0 manually-down guest down
 with_password "$new_password" record 0 isp-chap guest isp chap
-with_password "$new_password" record 0 rotated-password on_a 'dotm secret set pppoe-password'
+with_password "$new_password" record 0 rotated-password on_a 'dotm secret set secrets/pppoe-password.age'
 record 0 isp6 guest isp6
 record 0 offered-56 guest prefix 2001:db8:5600:100::/56
 write_host chap true false 1492 true '{interface: "doe-lan", prefix_length: 56, subnet_id: 3}'

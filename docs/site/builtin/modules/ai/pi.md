@@ -25,7 +25,7 @@
 ```ruby [仅 OpenAI]
 # hosts/workstation.rb
 for_user "alice" do
-  use_module "ai/pi", providers: { openai: { api_key_secret: "openai.api_key" } }
+  use_module "ai/pi", providers: { openai: { api_key_secret: "@/secrets/openai.api_key.age" } }
 end
 ```
 
@@ -44,9 +44,9 @@ end
 for_user "alice" do
   use_module "ai/pi",
              providers: {
-               openai: { api_key_secret: "openai.api_key" },
-               anthropic: { api_key_secret: "anthropic.api_key" },
-               google: { api_key_secret: "google.api_key" }
+               openai: { api_key_secret: "@/secrets/openai.api_key.age" },
+               anthropic: { api_key_secret: "@/secrets/anthropic.api_key.age" },
+               google: { api_key_secret: "@/secrets/google.api_key.age" }
              },
              extra_config: {
                defaultProvider: "openai",
@@ -82,9 +82,9 @@ end
 先[初始化工作区 age 密钥](../../../secrets.md)，在发起端为每家服务商录入独立条目。以下命令会打开编辑器，每次只填入对应密钥。
 
 ```bash
-dotm secret edit openai.api_key
-dotm secret edit anthropic.api_key
-dotm secret edit google.api_key
+dotm secret edit secrets/openai.api_key.age
+dotm secret edit secrets/anthropic.api_key.age
+dotm secret edit secrets/google.api_key.age
 ```
 
 轮换时只需更新相应条目，运行 `dotm plan --host workstation --sudo` 核对变更，再运行 `dotm apply --host workstation --sudo`。以 Alice 身份启动 Pi，输入 `/model` 核对模型列表。
@@ -97,11 +97,11 @@ dotm secret edit google.api_key
 for_user "alice" do
   use_module "ai/pi",
              providers: {
-               openai: { api_key_secret: "openai.api_key" },
+               openai: { api_key_secret: "@/secrets/openai.api_key.age" },
                company: {
                  baseUrl: "https://api.example.com/v1",
                  api: "openai-completions",
-                 api_key_secret: "company.api_key",
+                 api_key_secret: "@/secrets/company.api_key.age",
                  models: [
                    {
                      id: "model-a",

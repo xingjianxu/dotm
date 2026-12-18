@@ -26,6 +26,7 @@ pub use tree::{TREE_DIRECTORY_MODE, legacy_tree_error, legacy_tree_path, tree_fi
 const RUBY_API: &[&str] = &[
     "src/build/prelude.rb",
     "src/build/content.rb",
+    "src/build/secret_path.rb",
     "src/build/validator.rb",
     "src/build/ports.rb",
     "src/build/modules.rb",

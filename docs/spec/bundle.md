@@ -17,7 +17,7 @@
 
 ## 工作区指纹、探测清单与包缓存
 
-工作区指纹用于判断预览或缓存包是否过期。它覆盖实际参与构建的路径和内容，包括主机、feature 与 module 脚本、显式读取的拆分声明、配套文件、ERB 模板、工作区 age 公钥、引用的 age 密文及 `secrets/metadata.json`；新建、修改、删除构建输入都会影响判定。只看 Git 提交 ID 或“工作区有修改”标记无法识别同一文件的连续修改。
+工作区指纹用于判断预览或缓存包是否过期。它覆盖实际参与构建的路径和内容，包括主机、feature 与 module 脚本、显式读取的拆分声明、配套文件、ERB 模板、工作区 age 公钥、引用的 age 密文；新建、修改、删除构建输入都会影响判定。只看 Git 提交 ID 或“工作区有修改”标记无法识别同一文件的连续修改。
 
 发起端将构建输入写入缓存索引，复用前核对以下证据。
 
@@ -48,7 +48,7 @@
 
 递归声明在发起端展开为普通资源。显式设置链接属主或属组时，包使用版本 2 并要求 `symlink_ownership` 能力。旧目标端校验失败后在写入前停止。
 
-只需基础清单的包保留格式版本 1。版本 2 在 `required_capabilities` 中声明本包所需的目标能力。含工作区公钥的包使用 `workspace_age_key`，敏感片段引用该公钥下的密文。每项敏感引用记录名称、blob 和可选格式。动作使用 `action`，环境变量使用 `env`，非空 `packages` 或 `aur_packages` 使用 `packages`，systemd 单元启停与服务专用环境使用 `systemd_unit`（服务专用环境另加 `systemd_environment`，涉及 `.service`/`.timer` 以外的受管后缀另加 `systemd_unit_types`，`refuse_if_active:` 启用保护另加 `systemd_unit_refuse_if_active`），Ruby 生成的服务文件与 `.service` drop-in 使用 `systemd_service`，`systemd.timer`、`systemd.mount`、`systemd.automount` 及其他受管 unit 文件与 drop-in 使用 `systemd_unit_file`，`systemd.tmpfiles` 使用 `systemd_tmpfiles`。使用软件包能力时，清单同时携带已声明的主机 `default_user`。目标端遇到未知版本、未知能力或版本 2 的能力与声明不一致时，在任何目标写入前返回 4。动作、环境变量和 systemd 单元要求版本 2。目标端可以读取含软件包声明的历史版本 1 清单；发起端则从当前工作区重建这类旧格式缓存再分发。
+只需基础清单的包保留格式版本 1。版本 2 在 `required_capabilities` 中声明本包所需的目标能力。含工作区公钥的包使用 `workspace_age_key`，敏感片段引用该公钥下的密文。每项敏感引用记录工作区相对密文路径、blob 和可选格式。动作使用 `action`，环境变量使用 `env`，非空 `packages` 或 `aur_packages` 使用 `packages`，systemd 单元启停与服务专用环境使用 `systemd_unit`（服务专用环境另加 `systemd_environment`，涉及 `.service`/`.timer` 以外的受管后缀另加 `systemd_unit_types`，`refuse_if_active:` 启用保护另加 `systemd_unit_refuse_if_active`），Ruby 生成的服务文件与 `.service` drop-in 使用 `systemd_service`，`systemd.timer`、`systemd.mount`、`systemd.automount` 及其他受管 unit 文件与 drop-in 使用 `systemd_unit_file`，`systemd.tmpfiles` 使用 `systemd_tmpfiles`。使用软件包能力时，清单同时携带已声明的主机 `default_user`。目标端遇到未知版本、未知能力或版本 2 的能力与声明不一致时，在任何目标写入前返回 4。动作、环境变量和 systemd 单元要求版本 2。目标端可以读取含软件包声明的历史版本 1 清单；发起端则从当前工作区重建这类旧格式缓存再分发。
 
 整包 SHA-256 在打包后对最终字节计算，保存在包外。接收端须完整收包并核对预期摘要，之后才能使用本机的比较或应用入口。传输截断或摘要不符时，本次包不能触发资源写入、绑定或成功记录更新。
 
@@ -64,7 +64,7 @@
 
 `file` 带有 `backup` 属性时，包使用格式版本 2 并要求 `file_hidden_backup`。属性存为 `"hidden"` 或 `null`，也可带优先级修饰符。显式 `nil` 同样要求此能力。接收端缺少该能力时，在任何目标写入前拒绝该包，返回 4。[备份命名](target.md#backups)
 
-任一敏感片段使用非 `:raw` 格式时，包使用格式版本 2，并在 `required_capabilities` 中声明对应能力。JSON 字符串片段记录 `"format": "json_string"`，对应 `secret_format`。TOML 基本字符串片段记录 `"format": "toml_string"`，对应 `secret_format_toml_string`。URL 用户信息组件记录 `"format": "url_userinfo"`，对应 `secret_format_url_userinfo`。NetworkManager Wi-Fi 密钥片段记录 `"format": "nm_psk"`，对应 `secret_format_nm_psk`。PPP 配置词片段记录 `"format": "ppp_word"`，对应 `secret_format_ppp_word`。密文保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。`:raw` 片段只要求 `workspace_age_key` 及资源本身的能力。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)
+使用工作区相对密文路径的包使用格式版本 2，并在 `required_capabilities` 中声明 `secret_paths`。敏感片段的 `item.name` 记录规范化路径。目标端仍可读取此前以单个名称标识条目的包。任一敏感片段使用非 `:raw` 格式时，包还须声明对应格式能力。JSON 字符串片段记录 `"format": "json_string"`，对应 `secret_format`。TOML 基本字符串片段记录 `"format": "toml_string"`，对应 `secret_format_toml_string`。URL 用户信息组件记录 `"format": "url_userinfo"`，对应 `secret_format_url_userinfo`。NetworkManager Wi-Fi 密钥片段记录 `"format": "nm_psk"`，对应 `secret_format_nm_psk`。PPP 配置词片段记录 `"format": "ppp_word"`，对应 `secret_format_ppp_word`。密文保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。`:raw` 片段沿用包的工作区密钥与路径能力。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)
 
 含 module 资源声明的包用版本 2 清单声明 `module_resource_resolution` 能力。每项资源保存 module 名称、实例目标用户和引用来源。目标端据此检查同级 module 资源冲突及报告来源。需要此能力的包须由支持该能力的 dotm 接收。
 

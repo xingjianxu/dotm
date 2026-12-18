@@ -8,6 +8,7 @@ use dotm::build::{
     self, BuildErrorKind, ContentOrigin, Declaration, Evaluation, Excludes, FileData,
 };
 use dotm::config::{self, ConfigPaths};
+use dotm::secrets::workspace::SecretItem;
 use dotm::state::StatePaths;
 
 mod destination;
@@ -20,7 +21,7 @@ use destination::Owner;
 use managed::{Copy, Managed, Resource, StaticDeclaration, Target};
 use source::{EntryKind, Inventory, Reader, Request};
 
-pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <name>] [--exclude <pattern> ...] [--sudo]";
+pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <workspace-path.age>] [--exclude <pattern> ...] [--sudo]";
 
 #[derive(Args)]
 pub(super) struct ImportArgs {
@@ -34,8 +35,8 @@ pub(super) struct ImportArgs {
     /// 以指定相对名称保存导入内容
     #[arg(long = "as", value_name = "RELATIVE-NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     name: Option<String>,
-    /// 将导入文件保存为指定名称的敏感项
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["name", "exclude"], allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    /// 将导入文件加密保存到指定的工作区相对 .age 路径
+    #[arg(long, value_name = "WORKSPACE-PATH.AGE", conflicts_with_all = ["name", "exclude"], allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     secret: Option<String>,
     /// 需要时使用 sudo 读取
     #[arg(long)]
@@ -105,7 +106,7 @@ struct Options<'a> {
     destination: &'a str,
     user: Option<&'a str>,
     name: Option<PathBuf>,
-    secret: Option<&'a str>,
+    secret: Option<SecretItem>,
     sudo: bool,
     exclude: Vec<String>,
 }
@@ -129,17 +130,28 @@ impl<'a> Options<'a> {
             .cloned()
             .collect();
         Excludes::new(&exclude).map_err(Error::usage)?;
-        if let Some(item) = &args.secret
-            && !(dotm::secrets::workspace::SecretItem { name: item.clone() }).valid()
-        {
-            return Err(Error::usage("invalid secret item name"));
-        }
+        let secret = args
+            .secret
+            .as_deref()
+            .map(|path| {
+                let item = SecretItem {
+                    name: path.strip_prefix("./").unwrap_or(path).to_owned(),
+                };
+                if item.valid() {
+                    Ok(item)
+                } else {
+                    Err(Error::usage(
+                        "--secret requires a workspace-relative .age path",
+                    ))
+                }
+            })
+            .transpose()?;
         Ok(Self {
             source: &args.source,
             destination: &args.destination,
             user: args.user.as_deref(),
             name,
-            secret: args.secret.as_deref(),
+            secret,
             sudo: args.sudo,
             exclude,
         })

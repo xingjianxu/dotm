@@ -52,7 +52,7 @@ record 0 start-portal root_b "systemd-run --quiet --collect --unit=imnulogin-fix
 record 0 await-portal remote b "curl -q --noproxy '*' --retry 6 --retry-connrefused --retry-delay 1 --max-time 3 --fail --silent --show-error http://127.0.0.1:18765/ready"
 
 seed_secret() {
-    python3 -I "$portal" "$1" | on_a "dotm secret set '$2'"
+    python3 -I "$portal" "$1" | on_a "dotm secret set 'secrets/$2.age'"
 }
 
 # Seed an existing credential so takeover has to create an encrypted backup.
@@ -69,7 +69,7 @@ record 0 initial-site seed_secret site imnu.site
 declaration() {
     on_a 'cat > hosts/lab.rb' <<RUBY
 use_module "network/imnulogin",
-  credentials_secret: "imnu.credentials", site_secret: "imnu.site",
+  credentials_secret: "@/secrets/imnu.credentials.age", site_secret: "@/secrets/imnu.site.age",
   enabled: $1, boot_delay: "${3:-1s}", interval: "$2", retry_delay: "2s",
   timeout: 4, package: ${4:-\"python\"}, extra_config: {accuracy_sec: "1s"}
 RUBY
@@ -217,13 +217,13 @@ config_hashes() {
     root_b 'bash -ec "find /etc/imnulogin -maxdepth 1 -type f -exec sha256sum {} + | sort"'
 }
 record 0 config-before-invalid config_hashes
-printf 'imnu-fixture-malformed-secret\n' | record 0 bad-credentials on_a 'dotm secret set imnu.credentials'
+printf 'imnu-fixture-malformed-secret\n' | record 0 bad-credentials on_a 'dotm secret set secrets/imnu.credentials.age'
 record 1 block-credentials apply_module
 record 0 config-after-credentials config_hashes
 cmp "$out/config-before-invalid.stdout" "$out/config-after-credentials.stdout"
 record 0 good-credentials seed_secret rotated-credentials imnu.credentials
 printf '{"authorization":"imnu-fixture-malformed-secret"}\n' |
-    record 0 bad-site on_a 'dotm secret set imnu.site'
+    record 0 bad-site on_a 'dotm secret set secrets/imnu.site.age'
 record 1 block-site apply_module
 record 0 config-after-site config_hashes
 cmp "$out/config-before-invalid.stdout" "$out/config-after-site.stdout"

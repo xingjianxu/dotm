@@ -7,7 +7,7 @@
 ~~~ruby
 use_module "network/ddns-go", updates: {
   home: {
-    token_secret: "cloudflare.home",
+    token_secret: "@/secrets/cloudflare.home.age",
     ipv4: { domains: "home.example.net" },
     ipv6: { domains: "home.example.net", interface: "wan0" }
   }
@@ -31,7 +31,7 @@ use_module "network/ddns-go", updates: {
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `token_secret:` | `String` | **必填** | age 条目名。使用限定至相关 zone 的 Cloudflare API Token，授予 Zone Read 和 DNS Edit 权限。 |
+| `token_secret:` | `String` | **必填** | 以 `@/` 为前缀的工作区 `.age` 路径。使用限定至相关 zone 的 Cloudflare API Token，授予 Zone Read 和 DNS Edit 权限。 |
 | `ipv4:` | `Hash \| nil` | `nil` | 启用 A 记录更新，子键见下。 |
 | `ipv6:` | `Hash \| nil` | `nil` | 启用 AAAA 记录更新，子键见下。 |
 | `ttl:` | `Symbol \| Integer` | `:auto` | Cloudflare TTL。指定整数时范围为 60–86400 秒。Cloudflare 代理记录使用 `:auto`。ddns-go 在创建记录或更新地址时发送 TTL。 |
@@ -72,7 +72,7 @@ use_module "network/ddns-go", updates: {
 
 <!-- #region validation -->
 
-- **发起端**。Ruby 校验域名、来源、时间值、合并冲突及敏感项名称，使用 Core DSL 生成确定性配置。构建保持 `reusable: true`。
+- **发起端**。Ruby 校验域名、来源、时间值、合并冲突及敏感项路径，使用 Core DSL 生成确定性配置。构建保持 `reusable: true`。
 - **落盘前**。ddns-go 无离线校验参数。目标端使用 `jq` 检查最终结构、启用的地址族及 Bearer Token 字符串。配置不得超过 systemd 单元的 1 MiB 凭据上限。解密时按 JSON 字符串转义并移除尾随 CR/LF。失败时旧文件继续保留，本次不生成备份。Token 的权限和实际 DNS 更新须在运行时核验。
 - **服务启动**。本地 drop-in 清除 AUR 单元的 `EnvironmentFile`，使用 `LoadCredential` 将独立的配置交给包自带的非 root 服务。AUR 默认配置目录可由服务组写入，默认配置权限为 `0664`。模块使用独立路径和 `-noweb`，默认显式使用包提供的 `ddns-go` 用户和组，避免上游安装留下的同名本地单元以 root 运行。传 `package: nil` 时沿用目标机配置的账号。启动前检查服务用户为非 root。
 - **应用与诊断**。服务每次启动前复查只读凭据。敏感预览和落盘校验输出隐藏明文。单元屏蔽进程的标准输出和错误输出，禁用 core dump。通过 systemd 查看启停和退出状态，在 Cloudflare 核对记录实际地址。

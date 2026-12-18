@@ -21,7 +21,7 @@ use_module "network/nftables", role: :host
 use_module "network/caddy"
 caddy.host "http://127.0.0.1:18091", body: "respond ready"
 use_module "dev/rust", mirror: :official, profile: :minimal, components: nil
-use_module "ai/codex", chatgpt_auth_secret: "fixture-login", package: nil, multi_agent: false
+use_module "ai/codex", chatgpt_auth_secret: "@/secrets/fixture-login.age", package: nil, multi_agent: false
 "#,
     )
     .unwrap();

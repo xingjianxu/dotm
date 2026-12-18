@@ -81,7 +81,7 @@ use_module "dev/git",
     "git.example.org" => :store, "keyring.example.org" => :libsecret
   },
   credentials: {
-    "git.example.org" => { username: "runner@example.org", token_secret: "git.token" }
+    "git.example.org" => { username: "runner@example.org", token_secret: "@/secrets/git.token.age" }
   }
 RUBY
     fi
@@ -217,7 +217,7 @@ RUBY
 record 0 a-previous-module on_a 'dotm apply --sudo --json'
 
 write_host $'[fetch]\n  prune = true' credentials
-printf 'fixture-token:@%%/é\r\n' | record 0 a-token on_a 'dotm secret set git.token'
+printf 'fixture-token:@%%/é\r\n' | record 0 a-token on_a 'dotm secret set secrets/git.token.age'
 build_bundle valid
 frame valid
 record 0 a-first-apply on_a 'dotm apply --sudo --json'
@@ -255,7 +255,7 @@ cmp "$out/b-managed.stdout" "$out/b-managed-after-invalid.stdout"
 record 0 b-effective-after-invalid check_config b
 
 write_host $'[fetch]\n  prune = true' credentials
-printf 'fixture-malformed\0' | record 0 a-invalid-token on_a 'dotm secret set git.token'
+printf 'fixture-malformed\0' | record 0 a-invalid-token on_a 'dotm secret set secrets/git.token.age'
 build_bundle invalid-token
 frame invalid-token
 record 3 b-invalid-token root_guest b 'dotm apply --bundle - --json' < "$out/invalid-token.frame"

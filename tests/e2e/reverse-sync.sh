@@ -84,8 +84,8 @@ directory "$base", owner: "runner", mode: 0o700
 directory "$remote_path", owner: "runner", mode: 0o700
 use_feature "shared"
 file "$remote_path/ordinary", source: "ordinary", mode: 0o600
-file "$remote_path/private", content: secret("reverse.whole"), mode: 0o600
-file "$remote_path/composed", content: concat("value=", secret("reverse.part")), mode: 0o600
+file "$remote_path/private", content: secret("lab/credentials/reverse.whole.age"), mode: 0o600
+file "$remote_path/composed", content: concat("value=", secret("lab/credentials/reverse.part.age")), mode: 0o600
 RUBY
 cat > features/shared.rb <<RUBY
 file "$base/shared", source: "shared"
@@ -97,8 +97,8 @@ GUEST
 record 0 age-fixture seed_age_fixture "$workspace" a b
 record 0 initial-secrets on_a 'bash -s' <<'GUEST'
 set -euo pipefail
-printf 'fixture-secret-original\0\377' | dotm secret set reverse.whole
-printf 'fixture-secret-part' | dotm secret set reverse.part
+printf 'fixture-secret-original\0\377' | dotm secret set hosts/lab/credentials/reverse.whole.age
+printf 'fixture-secret-part' | dotm secret set hosts/lab/credentials/reverse.part.age
 git add .
 git -c user.name=Fixture -c user.email=fixture@example.org commit --quiet -m baseline
 GUEST
@@ -236,15 +236,15 @@ record 4 private-default-pull on_a "dotm pull --host lab --sudo --json '$remote_
 blocked private-default-pull "$remote_path/private"
 record 4 private-composed-refused on_a "dotm pull --host lab --sudo --secret --json '$remote_path/composed'"
 blocked private-composed-refused "$remote_path/composed"
-record 0 private-preserved on_a 'git diff --exit-code -- secrets'
+record 0 private-preserved on_a 'git diff --exit-code -- hosts/lab/credentials'
 record 0 private-dry-run on_a "dotm pull --host lab --sudo --secret --dry-run --json '$remote_path/private'"
-record 0 private-dry-preserved on_a 'git diff --exit-code -- secrets'
+record 0 private-dry-preserved on_a 'git diff --exit-code -- hosts/lab/credentials'
 record 0 private-pull on_a "dotm pull --host lab --sudo --secret --json '$remote_path/private'"
-record 0 private-workspace on_a 'git diff --exit-code -- hosts/lab.rb secrets/reverse.part.age && git diff --name-only -- secrets'
-diff <(printf 'secrets/metadata.json\nsecrets/reverse.whole.age\n') "$out/private-workspace.stdout"
+record 0 private-workspace on_a 'git diff --exit-code -- hosts/lab.rb hosts/lab/credentials/reverse.part.age && git diff --name-only -- hosts/lab/credentials'
+diff <(printf 'hosts/lab/credentials/reverse.whole.age\n') "$out/private-workspace.stdout"
 record 0 private-decrypted remote admin-a "sudo -n bash -s -- '$workspace'" <<'GUEST'
 set -euo pipefail
-cmp <(dotm decrypt "$1/secrets/reverse.whole.age") <(printf 'fixture-secret-replaced\0\376')
+cmp <(dotm decrypt "$1/hosts/lab/credentials/reverse.whole.age") <(printf 'fixture-secret-replaced\0\376')
 GUEST
 if grep -alF 'fixture-secret-' "$out"/*.stdout "$out"/*.stderr "$out/commands"; then
     echo 'Synthetic secret bytes appeared in captured command output' >&2

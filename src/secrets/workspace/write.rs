@@ -11,7 +11,8 @@ use crate::secrets::private_file::edit_with_cancellation;
 use crate::secrets::{decrypt, path_error};
 
 use super::{
-    METADATA, Metadata, SecretItem, encryptor, public_key, read_optional, sha256, transaction,
+    SecretItem, ciphertext_paths, encryptor, public_key, read_optional, sha256, transaction,
+    valid_ciphertext_path, verify_ciphertext,
 };
 
 pub enum SecretWrite<'a> {
@@ -61,23 +62,10 @@ pub fn write_secret_then(
     write(workspace, item, method, publish, &Cancellation::watch()?)
 }
 
-fn previous(
-    workspace: &Path,
-    item: &SecretItem,
-    metadata: &Metadata,
-    recipient: &str,
-) -> io::Result<Option<Vec<u8>>> {
-    let relative = item.relative_path();
-    let bytes = read_optional(workspace, &relative)?;
+fn previous(workspace: &Path, path: &str, recipient: &str) -> io::Result<Option<Vec<u8>>> {
+    let bytes = read_optional(workspace, path)?;
     if let Some(bytes) = &bytes {
-        metadata
-            .verify(item, bytes, recipient)
-            .map_err(|error| path_error(Path::new(&relative), error))?;
-    } else if metadata.items.contains_key(&item.name) {
-        return Err(path_error(
-            Path::new(&relative),
-            io::Error::from(io::ErrorKind::NotFound),
-        ));
+        verify_ciphertext(bytes, recipient).map_err(|error| path_error(Path::new(path), error))?;
     }
     Ok(bytes)
 }
@@ -100,31 +88,22 @@ pub fn prepare_ciphertext_updates(
     if public_key(workspace)? != recipient {
         return Err(io::Error::other("workspace public key changed during pull"));
     }
-    let before = read_optional(workspace, METADATA)?
-        .ok_or_else(|| io::Error::other("missing secrets/metadata.json"))?;
-    let mut metadata = Metadata::decode(Some(&before), recipient)?;
     let mut updates = Vec::new();
     for (item, ciphertext) in items {
         if !item.valid() {
-            return Err(io::Error::other("invalid secret name"));
+            return Err(io::Error::other("invalid workspace secret path"));
         }
         let path = item.relative_path();
-        let before = previous(workspace, item, &metadata, recipient)?
+        let before = previous(workspace, &path, recipient)?
             .ok_or_else(|| io::Error::other("missing secret ciphertext"))?;
-        super::verify_ciphertext(ciphertext, recipient)
+        verify_ciphertext(ciphertext, recipient)
             .map_err(|error| path_error(Path::new(&path), error))?;
-        metadata.items.insert(item.name.clone(), sha256(ciphertext));
         updates.push(CiphertextUpdate {
             path,
             before,
             after: ciphertext.clone(),
         });
     }
-    updates.push(CiphertextUpdate {
-        path: METADATA.to_owned(),
-        before,
-        after: metadata.encode()?,
-    });
     Ok(updates)
 }
 
@@ -180,12 +159,11 @@ fn write(
     cancellation: &Cancellation,
 ) -> io::Result<()> {
     if !item.valid() {
-        return Err(io::Error::other("invalid secret name"));
+        return Err(io::Error::other("invalid workspace secret path"));
     }
     let path = item.relative_path();
     let recipient = public_key(workspace)?;
-    let mut metadata = Metadata::load(workspace, &recipient)?;
-    let previous = previous(workspace, item, &metadata, &recipient)?;
+    let previous = previous(workspace, &path, &recipient)?;
     let ciphertext = match method {
         SecretWrite::Set(input) => {
             let encryptor = encryptor(&recipient)?;
@@ -206,7 +184,7 @@ fn write(
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!(
-                        "{path:?}: item already exists; select its existing declaration or choose another secret name"
+                        "{path:?}: item already exists; select its existing declaration or choose another secret path"
                     ),
                 ));
             }
@@ -215,7 +193,7 @@ fn write(
                     "workspace public key changed during import; retry",
                 ));
             }
-            super::verify_ciphertext(bytes, &recipient)?;
+            verify_ciphertext(bytes, &recipient)?;
             bytes.to_vec()
         }
         SecretWrite::Edit => {
@@ -233,26 +211,24 @@ fn write(
         }
     };
 
-    let old_metadata = read_optional(workspace, METADATA)?;
-    metadata
-        .items
-        .insert(item.name.clone(), sha256(&ciphertext));
-    transaction::commit(
+    transaction::publish(
         workspace,
-        BTreeMap::from([
-            (path.clone(), Some(ciphertext)),
-            (METADATA.to_owned(), Some(metadata.encode()?)),
-        ]),
+        BTreeMap::from([(path.clone(), Some(ciphertext))]),
         || cancellation.check(),
-    )?;
+        || {
+            if public_key(workspace)? != recipient || read_optional(workspace, &path)? != previous {
+                return Err(io::Error::other(
+                    "workspace public key or ciphertext changed while writing the secret; retry",
+                ));
+            }
+            Ok(())
+        },
+    )
+    .map_err(|(_, error)| error)?;
     if let Err(error) = publish() {
         // Publication may fail after the encrypted item has become durable.
-        // Restore its original bytes and metadata before releasing the lock.
-        transaction::commit(
-            workspace,
-            BTreeMap::from([(path, previous), (METADATA.to_owned(), old_metadata)]),
-            || Ok(()),
-        )?;
+        // Restore its original bytes before releasing the lock.
+        transaction::commit(workspace, BTreeMap::from([(path, previous)]), || Ok(()))?;
         return Err(error);
     }
     Ok(())
@@ -260,46 +236,37 @@ fn write(
 
 pub fn list(workspace: &Path) -> io::Result<Vec<String>> {
     let _lock = lock(workspace)?;
-    let Some(recipient) = super::optional_public(workspace)? else {
-        let metadata = Metadata::new("");
-        return metadata.checked_items(workspace).and_then(|names| {
-            if read_optional(workspace, METADATA)?.is_some() {
-                Err(io::Error::other("missing keys/dotm.pub"))
-            } else {
-                Ok(names.into_iter().collect())
-            }
-        });
-    };
-    Ok(Metadata::load(workspace, &recipient)?
-        .checked_items(workspace)?
+    let mut paths: Vec<_> = ciphertext_paths(workspace, || Ok(()))?
         .into_iter()
-        .collect())
+        .filter_map(|path| path.into_os_string().into_string().ok())
+        .filter(|path| valid_ciphertext_path(path))
+        .collect();
+    paths.sort_unstable();
+    Ok(paths)
 }
 
 pub fn remove(workspace: &Path, item: &SecretItem) -> io::Result<()> {
     if !item.valid() {
-        return Err(io::Error::other("invalid secret name"));
+        return Err(io::Error::other("invalid workspace secret path"));
     }
     let cancellation = Cancellation::watch()?;
     let _lock = cancellable_lock(workspace, &cancellation)?;
     let recipient = public_key(workspace)?;
-    let mut metadata = Metadata::load(workspace, &recipient)?;
     let path = item.relative_path();
-    if previous(workspace, item, &metadata, &recipient)?.is_none() {
+    if previous(workspace, &path, &recipient)?.is_none() {
         return Err(path_error(
             Path::new(&path),
             io::Error::from(io::ErrorKind::NotFound),
         ));
     }
-    metadata.items.remove(&item.name);
-    transaction::commit(
-        workspace,
-        BTreeMap::from([
-            (path, None),
-            (METADATA.to_owned(), Some(metadata.encode()?)),
-        ]),
-        || cancellation.check(),
-    )
+    transaction::commit(workspace, BTreeMap::from([(path, None)]), || {
+        cancellation.check()
+    })
+}
+
+pub(in crate::secrets) struct RotatedCiphertexts {
+    pub before: BTreeMap<String, String>,
+    pub changes: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 pub(in crate::secrets) fn rotate_items(
@@ -307,32 +274,32 @@ pub(in crate::secrets) fn rotate_items(
     old: &crate::secrets::Identity,
     recipient: &str,
     cancellation: &Cancellation,
-) -> io::Result<BTreeMap<String, Option<Vec<u8>>>> {
-    let metadata = Metadata::load(workspace, &old.recipient)?;
-    let mut updated = Metadata::new(recipient);
+) -> io::Result<RotatedCiphertexts> {
+    let mut before = BTreeMap::new();
     let mut changes = BTreeMap::new();
-    for name in metadata.checked_items(workspace)? {
+    for path in ciphertext_paths(workspace, || cancellation.check())? {
         cancellation.check()?;
-        let item = SecretItem { name };
-        let path = item.relative_path();
-        let previous = previous(workspace, &item, &metadata, &old.recipient)?
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let path = path
+            .to_str()
+            .filter(|path| valid_ciphertext_path(path))
+            .ok_or_else(|| path_error(&path, io::Error::other("invalid workspace secret path")))?;
+        let previous = previous(workspace, path, &old.recipient)?
+            .ok_or_else(|| path_error(Path::new(path), io::ErrorKind::NotFound.into()))?;
         let mut ciphertext = Vec::new();
         let mut stream = encryptor(recipient)?
             .wrap_output(&mut ciphertext)
             .map_err(io::Error::other)?;
         decrypt(previous.as_slice(), old, &mut stream).map_err(|_| {
             path_error(
-                Path::new(&path),
+                Path::new(path),
                 io::Error::other("cannot decrypt with the current workspace private key"),
             )
         })?;
         stream.finish()?;
-        updated.items.insert(item.name, sha256(&ciphertext));
-        changes.insert(path, Some(ciphertext));
+        before.insert(path.to_owned(), sha256(&previous));
+        changes.insert(path.to_owned(), Some(ciphertext));
     }
-    changes.insert(METADATA.to_owned(), Some(updated.encode()?));
-    Ok(changes)
+    Ok(RotatedCiphertexts { before, changes })
 }
 
 fn encrypt(input: impl Read, encryptor: age::Encryptor) -> io::Result<Vec<u8>> {
