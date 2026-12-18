@@ -300,11 +300,11 @@ target_snapshot() {
 }
 record 0 before-invalid target_snapshot
 verify_rejected() {
-    local label=$1
+    local label=$1 baseline=${2:-before-invalid}
     record 1 "$label" on_a 'dotm apply --host lab --sudo --json'
     grep -Fq 'output redacted for sensitive file' "$out/$label.stdout"
     record 0 "after-$label" target_snapshot
-    cmp "$out/before-invalid.stdout" "$out/after-$label.stdout"
+    cmp "$out/$baseline.stdout" "$out/after-$label.stdout"
 }
 printf 'socks5://dotm:%s@%s:%s\nsecond-line' "$password" "$a_ip" "$socks_port" |
     record 0 bad-node-secret on_a 'dotm secret set dae.node'
@@ -381,14 +381,86 @@ PY
 record 0 after-install target_snapshot
 cmp "$out/before-invalid.stdout" "$out/after-install.stdout"
 
+geoip_fixture() {
+    # V2Ray GeoIP list with a single TEST entry and 198.51.100.<octal>/32.
+    printf '%b' "\012\020\012\004TEST\022\010\012\004\306\063\144\\$1\020\040"
+}
+geosite_fixture() {
+    # V2Ray GeoSite list with a single TEST entry for test.invalid.
+    printf '\012\030\012\004TEST\022\020\010\002\022\014test.invalid'
+}
+record 0 geo-declaration on_a "bash -s -- '$a_ip'" <<'WORKSPACE'
+set -euo pipefail
+mkdir geo
+cat >> hosts/lab.rb <<RUBY
+use_module "network/dae",
+  geo_data: "geo",
+  dns: { request: { rules: "qname(geosite:test) -> asis" } },
+  routing_rules: <<~RULES
+    pname(NetworkManager, ssh, sshd, sshd-session, sshd-auth) -> direct
+    l4proto(tcp) && sport(22) -> direct
+    l4proto(tcp) && dport(22) -> direct
+    dip($1) -> direct
+    dip(geoip:test) -> direct
+    domain(geosite:test) -> direct
+  RULES
+RUBY
+cp hosts/lab.rb geo-valid.rb
+WORKSPACE
+geoip_fixture 043 | record 0 geoip-first on_a 'cat > geo/geoip.dat'
+geosite_fixture | record 0 geosite on_a 'cat > geo/geosite.dat'
+read -r geoip_first_sha _ < <(geoip_fixture 043 | sha256sum)
+read -r geoip_update_sha _ < <(geoip_fixture 044 | sha256sum)
+read -r geosite_sha _ < <(geosite_fixture | sha256sum)
+geoip_first=/etc/dae/assets/geoip-$geoip_first_sha.dat
+geoip_update=/etc/dae/assets/geoip-$geoip_update_sha.dat
+geosite=/etc/dae/assets/geosite-$geosite_sha.dat
+
+record 0 geo-first-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 running-geo-first service 50s
+record 0 geo-direct probe "$probe_ip"
+printf direct | cmp - "$out/geo-direct.stdout"
+geoip_fixture 044 | record 0 geoip-update on_a 'cat > geo/geoip.dat'
+record 0 geo-update-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 running-geo-update service 50s
+if cmp -s "$out/running-geo-first.stdout" "$out/running-geo-update.stdout"; then
+    printf '%s\n' 'GeoIP-only update did not restart dae' >&2
+    exit 1
+fi
+record 0 geo-update-proxy probe "$probe_ip"
+printf proxy | cmp - "$out/geo-update-proxy.stdout"
+
+check_geo_files() {
+    root_guest b "bash -s -- '$geoip_first' '$geoip_update' '$geosite'" <<'GUEST'
+set -euo pipefail
+for path in "$@"; do
+    name=${path%.dat}
+    printf '%s  %s\n' "${name##*-}" "$path" | sha256sum --check
+    stat -c '%U:%G %a' "$path" | grep -Fx 'root:root 644'
+done
+GUEST
+}
+record 0 geo-files-before-rejection check_geo_files
+record 0 before-invalid-geo target_snapshot
+record 0 geo-missing-category on_a 'sed "s/geoip:test/geoip:missing/" geo-valid.rb > hosts/lab.rb'
+verify_rejected invalid-geo-rule before-invalid-geo
+record 0 geo-valid-declaration on_a 'cp geo-valid.rb hosts/lab.rb'
+printf '%s' 'not a V2Ray GeoIP file' | record 0 geo-corrupt-source on_a 'cat > geo/geoip.dat'
+verify_rejected invalid-geodata before-invalid-geo
+record 0 geo-files-after-rejection check_geo_files
+cmp "$out/geo-files-before-rejection.stdout" "$out/geo-files-after-rejection.stdout"
+record 0 geo-rejected-still-proxy probe "$probe_ip"
+printf proxy | cmp - "$out/geo-rejected-still-proxy.stdout"
+
 record 0 disable-declaration on_a 'printf "%s\n" "systemd.disable \"dae.service\", scope: :system" > hosts/lab.rb'
 record 0 disable-service on_a 'dotm apply --host lab --sudo --json'
 record 0 withdraw-plan on_a 'dotm plan --host lab --sudo --json'
 record 0 withdraw-build on_a 'dotm build --host lab'
 copy_bundle withdraw > "$out/withdraw.bundle"
-python3 - "$out" "$config" "$dropin" > "$out/withdraw.frame" <<'PY'
+python3 - "$out" "$config" "$dropin" "$geoip_first" "$geoip_update" "$geosite" > "$out/withdraw.frame" <<'PY'
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -398,7 +470,12 @@ digest = hashlib.sha256(bundle).hexdigest()
 host, = json.loads((out / "withdraw-plan.stdout").read_text())["hosts"]
 assert digest == host["bundle_sha256"], host
 candidates = host["delete_candidates"]
-assert {c["path"] for c in candidates} == set(sys.argv[2:]), candidates
+paths = {c["path"] for c in candidates}
+expected = set(sys.argv[2:])
+assert expected <= paths, candidates
+# A candidate data file can have been published before main configuration validation failed.
+assert all(re.fullmatch(r"/etc/dae/assets/geo(?:ip|site)-[0-9a-f]{64}\.dat", path)
+           for path in paths - expected), candidates
 header = dict(
     frame_version=1, expect_sha256=digest, bundle_size=len(bundle),
     delete_decisions=[
@@ -411,6 +488,7 @@ record 0 withdraw root_guest b 'dotm apply --bundle - --json' < "$out/withdraw.f
 rm -- "$out/withdraw.frame" "$out/withdraw.bundle"
 record 0 restore root_guest b "bash -ec '
     test ! -e \"$config\" && test ! -e \"$dropin\"
+    test ! -e \"$geoip_first\" && test ! -e \"$geoip_update\" && test ! -e \"$geosite\"
     test \"\$(systemctl show -P ActiveState dae.service)\" = inactive
     test \"\$(systemctl show -P UnitFileState dae.service)\" = disabled
     dotm decrypt \"$config.bak\" -o \"$config\"

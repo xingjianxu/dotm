@@ -108,8 +108,8 @@ const builtinModules = [
     scope: 'system',
     pkg: 'dae、python',
     pkgSource: 'official',
-    summary: '为本机或下游 LAN 部署 dae 透明代理，通过 age 引用节点和 HTTPS 订阅。',
-    targets: '/etc/dae/config.dae · dae.service',
+    summary: '为本机或下游 LAN 部署 dae 透明代理，配置 DNS、原生分流规则与 Geo 数据。',
+    targets: '/etc/dae/config.dae · /etc/dae/assets · dae.service',
   },
   {
     name: 'network/ddns-go',

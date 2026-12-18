@@ -599,6 +599,12 @@ module Dotm
       decode_resource_text(@evaluation.read_workspace_resource(path), path, "workspace_resource_text")
     end
 
+    def workspace_resource_bytes(name)
+      operation = "workspace_resource_bytes"
+      path = @evaluation.workspace_path(name, operation: operation)
+      @evaluation.read_workspace_resource(path, operation: operation)
+    end
+
     def template(name, **locals)
       path = @evaluation.resource_path(source_directory, name)
       erb = TemplateERB.new(@evaluation.read_code(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8))

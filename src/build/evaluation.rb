@@ -221,9 +221,9 @@ module Dotm
       read(path, builtin_resources: builtin_resources)
     end
 
-    def read_workspace_resource(path)
+    def read_workspace_resource(path, operation: "workspace_resource_text")
       unless File.realpath(physical_path(path, false)).start_with?(File.join(@workspace, ""))
-        raise EvaluationError, "workspace_resource_text path leaves workspace: #{path.inspect}"
+        raise EvaluationError, "#{operation} path leaves workspace: #{path.inspect}"
       end
 
       @workspace_resource_reads[path] = true
