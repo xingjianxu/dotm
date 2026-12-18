@@ -180,7 +180,9 @@ reinstall_data_choices() {
     if ! { exec {tty}<> /dev/tty; } 2>/dev/null || [[ ! -t $tty ]]; then
       return 0
     fi
-    printf 'Allow erasing data disk %s (%s)? [y/N] ' "${D_NAME[i]}" "${DEVICE_PATH[i]}" >&"$tty"
+    local note=''
+    if (( ${REINSTALL_BLANK[i]:-0} )); then note=', blank disk'; fi
+    printf 'Allow erasing data disk %s (%s%s)? [y/N] ' "${D_NAME[i]}" "${DEVICE_PATH[i]}" "$note" >&"$tty"
     if IFS= read -r -u "$tty" answer && [[ $answer == y || $answer == yes ]]; then
       REINSTALL_FORMAT_DATA[i]=yes
     fi
@@ -447,7 +449,15 @@ reinstall_inventory() {
     if [[ ${REINSTALL_DISK_ACTION[disk]} == rebuild && ${REINSTALL_STAGE_DISK[disk]} -ge $REINSTALL_POSITION ]]; then
       continue
     fi
+    if (( ! REINSTALL_RESUME )) && [[ ${REINSTALL_DISK_ACTION[disk]:-} != rebuild ]]; then
+      if [[ $disk == "$REINSTALL_SYSTEM_DISK" ]]; then
+        DISK_ERROR_HINT="To erase and rebuild the whole disk, re-run with --rebuild ${D_NAME[disk]}."
+      else
+        DISK_ERROR_HINT="To erase and rebuild this data disk, re-run with --format-data ${D_NAME[disk]}."
+      fi
+    fi
     verify_table "$disk"
+    DISK_ERROR_HINT=''
     for p in "${!P_DISK[@]}"; do
       [[ ${P_DISK[p]} == "$disk" ]] || continue
       verify_filesystem "$p"
@@ -688,7 +698,15 @@ reinstall_old_mount() {
   local mount=$1 p=${M_PART[$1]} disk=${P_DISK[${M_PART[$1]}]}
   if [[ ! ${VERIFIED_PATH[p]:-} ]]; then
     compute_layout "$disk"
+    if (( ! REINSTALL_RESUME )) && [[ ${REINSTALL_DISK_ACTION[disk]:-} != rebuild ]]; then
+      if [[ $disk == "$REINSTALL_SYSTEM_DISK" ]]; then
+        DISK_ERROR_HINT="To erase and rebuild the whole disk, re-run with --rebuild ${D_NAME[disk]}."
+      else
+        DISK_ERROR_HINT="To erase and rebuild this data disk, re-run with --format-data ${D_NAME[disk]}."
+      fi
+    fi
     verify_table "$disk"
+    DISK_ERROR_HINT=''
   fi
   verify_filesystem "$p"
   reinstall_open_inspection "$mount"
@@ -926,23 +944,40 @@ reinstall_load_state() {
 }
 
 reinstall_print_plan() {
-  local disk p j target
-  printf '\nFinal reinstall plan for %s\n' "$HOST"
+  local disk p j target action code line title first=1
+  title="=== Final reinstall plan for $HOST ==="
+  printf '\n%s\n%s\n' \
+    "$(_disk_paint 1 '1' "$title")" \
+    "$(_disk_paint 1 '2' "${title//?/-}")"
   for disk in "${!D_NAME[@]}"; do
-    printf '  %s %s (%s)\n' "${REINSTALL_DISK_ACTION[disk]}" "${D_NAME[disk]}" "${DEVICE_PATH[disk]}"
+    if (( ! first )); then printf '\n'; fi
+    first=0
+    action=${REINSTALL_DISK_ACTION[disk]}
+    if [[ $action == rebuild ]]; then code='1;33'; else code='32'; fi
+    printf '  %s\n' "$(_disk_paint 1 "$code" "$action ${D_NAME[disk]} (${DEVICE_PATH[disk]})")"
     for p in "${!P_DISK[@]}"; do
       [[ ${P_DISK[p]} == "$disk" ]] || continue
-      printf '    %s partition %s as %s, UUID %s\n' "${REINSTALL_PART_ACTION[p]}" "${P_NAME[p]}" "${P_FS[p]}" "${VERIFIED_UUID[p]:-(new)}"
+      action=${REINSTALL_PART_ACTION[p]}
+      if [[ $action == rebuild ]]; then code='33'; else code='2'; fi
+      printf -v line '%s partition %s as %s, UUID %s' "$action" "${P_NAME[p]}" "${P_FS[p]}" "${VERIFIED_UUID[p]:-(new)}"
+      printf '    %s\n' "$(_disk_paint 1 "$code" "$line")"
       for j in "${!M_PART[@]}"; do
         [[ ${M_PART[j]} == "$p" ]] || continue
         target=${M_PATH[j]}
-        printf '      %s %s %s\n' "${REINSTALL_MOUNT_ACTION[j]}" "${M_SUBVOL[j]}" "$target"
+        action=${REINSTALL_MOUNT_ACTION[j]}
+        if [[ $action == rebuild ]]; then code='33'; else code='2'; fi
+        if [[ -n ${M_SUBVOL[j]} ]]; then
+          printf -v line '%s %s %s' "$action" "${M_SUBVOL[j]}" "$target"
+        else
+          printf -v line '%s %s' "$action" "$target"
+        fi
+        printf '      %s\n' "$(_disk_paint 1 "$code" "$line")"
       done
     done
   done
   if [[ ${REINSTALL_MOUNT_ACTION[REINSTALL_ROOT]} == rebuild ]]; then
     for target in "${M_PATH[@]}"; do [[ $target != /home ]] || return 0; done
-    printf '%s\n' '  /home is inside the root filesystem. Rebuilding root will erase its data.'
+    printf '  %s\n' "$(_disk_paint 1 '33' '[!] /home is inside the root filesystem. Rebuilding root will erase its data.')"
   fi
 }
 
@@ -1042,10 +1077,52 @@ reinstall_preview_blank() {
 }
 
 reinstall_disk_blank() {
-  local disk=$1 signatures
-  signatures=$(signature_types "${DEVICE_PATH[disk]}") || return 1
+  local disk=$1 signatures usage_lines usage type line
+  local has_pmbr=0 has_gpt=0 has_other_pt=0 pmbr_only=0 saw_label=0 ee_count=0
   REINSTALL_BLANK[disk]=0
-  [[ $signatures || ${PART_PATH[*]} || $DISK_PARTITIONS ]] || REINSTALL_BLANK[disk]=1
+  [[ ! ${PART_PATH[*]} ]] || return 0
+  signatures=$(signature_types "${DEVICE_PATH[disk]}") || return 1
+  if [[ ! $signatures && ! $DISK_PARTITIONS ]]; then
+    REINSTALL_BLANK[disk]=1
+    return 0
+  fi
+  # A disk carrying only an empty partition table (and no filesystem, RAID,
+  # crypto, or other signatures) is treated as blank. Require a readable sfdisk
+  # dump so a wiped primary GPT with an intact backup GPT is not treated as blank.
+  [[ $DISK_PARTITIONS ]] || return 0
+  usage_lines=$(wipefs --noheadings --output USAGE,TYPE -- "${DEVICE_PATH[disk]}") || return 1
+  [[ $usage_lines ]] || return 0
+  while read -r usage type; do
+    [[ $usage || $type ]] || continue
+    [[ $usage == partition-table ]] || return 0
+    case $type in
+      PMBR) has_pmbr=1 ;;
+      gpt) has_gpt=1 ;;
+      *) has_other_pt=1 ;;
+    esac
+  done <<< "$usage_lines"
+  # A lone PMBR (no GPT header and no other table) exposes one synthetic
+  # type=ee entry in sfdisk --dump. Any other table must have zero entries.
+  if (( has_pmbr && ! has_gpt && ! has_other_pt )); then
+    pmbr_only=1
+  fi
+  while IFS= read -r line; do
+    [[ $line ]] || continue
+    if [[ $line =~ ^label:[[:space:]] ]]; then
+      saw_label=1
+      continue
+    fi
+    if [[ $line =~ ^[a-z-]+:[[:space:]] ]]; then
+      continue
+    fi
+    if (( pmbr_only && ee_count == 0 )) && [[ $line =~ (^|,[[:space:]])type=[eE][eE]([[:space:]]*,|$) ]]; then
+      ee_count=1
+      continue
+    fi
+    return 0
+  done <<< "$DISK_PARTITIONS"
+  (( saw_label )) || return 0
+  REINSTALL_BLANK[disk]=1
 }
 
 reinstall_plan_for() {
@@ -1087,10 +1164,36 @@ reinstall_plan_for() {
     reinstall_probe "$disk"
     REINSTALL_DISK_ID[disk]=$DISK_IDENTITY
     reinstall_disk_blank "$disk" || die 'cannot identify existing disk signatures'
-    printf '\nDisk %s (%s -> %s)\n' "${D_NAME[disk]}" "${DEVICE_INPUT[disk]}" "${DEVICE_PATH[disk]}"
-    lsblk -bn -o PATH,MAJ:MIN,SIZE,TYPE,RO,MODEL,SERIAL,WWN,MOUNTPOINTS -- "${DEVICE_PATH[disk]}" ||
+    local status_tag lsblk_out sig_line
+    local -a sig_lines=()
+    if (( REINSTALL_BLANK[disk] )); then
+      status_tag=$(_disk_paint 1 '32' '[blank]')
+    else
+      status_tag=$(_disk_paint 1 '33' '[existing]')
+    fi
+    if [[ ${DEVICE_INPUT[disk]} == "${DEVICE_PATH[disk]}" ]]; then
+      printf '\n%s %s\n' "$(_disk_paint 1 '1' "Disk ${D_NAME[disk]} (${DEVICE_PATH[disk]})")" "$status_tag"
+    else
+      printf '\n%s %s\n' "$(_disk_paint 1 '1' "Disk ${D_NAME[disk]} (${DEVICE_INPUT[disk]} -> ${DEVICE_PATH[disk]})")" "$status_tag"
+    fi
+    lsblk_out=$(lsblk -o PATH,SIZE,TYPE,RO,MODEL,SERIAL,FSTYPE,PARTLABEL,MOUNTPOINTS -- "${DEVICE_PATH[disk]}") ||
       die 'cannot list selected disk'
-    printf '%s\n' "$DISK_SIGNATURES"
+    while IFS= read -r sig_line; do
+      printf '  %s\n' "$sig_line"
+    done <<< "$lsblk_out"
+    sig_lines=()
+    while IFS= read -r sig_line; do
+      [[ $sig_line && $sig_line != "disk ${DEVICE_PATH[disk]}" ]] || continue
+      sig_lines+=("$sig_line")
+    done <<< "$DISK_SIGNATURES"
+    if (( ${#sig_lines[@]} == 0 )); then
+      printf '  %s\n' "$(_disk_paint 1 '2' 'Signatures: none')"
+    else
+      printf '  %s\n' "$(_disk_paint 1 '2' 'Signatures:')"
+      for sig_line in "${sig_lines[@]}"; do
+        printf '    %s\n' "$sig_line"
+      done
+    fi
   done
   if (( REINSTALL_RESUME )); then
     reinstall_load_state
@@ -1127,8 +1230,11 @@ reinstall_plan_for() {
           [[ $(blockdev --getro "$node") == 0 ]] || die "partition is read-only or unreadable: $node"
         done
         compute_layout "$j"
-        sfdisk --no-act --lock=no --wipe=always --wipe-partitions=always -- "${DEVICE_PATH[j]}" <<< "$SFDISK_INPUT" ||
+        local sfdisk_check
+        if ! sfdisk_check=$(sfdisk --no-act --lock=no --wipe=always --wipe-partitions=always -- "${DEVICE_PATH[j]}" <<< "$SFDISK_INPUT" 2>&1); then
+          [[ -z $sfdisk_check ]] || printf '%s\n' "$sfdisk_check" >&2
           die "sfdisk rejected the proposed table for ${D_NAME[j]}"
+        fi
         ;;
       partition|subvolume)
         part=$j
@@ -1163,7 +1269,9 @@ reinstall_confirm() {
     for disk in "${!D_NAME[@]}"; do
       [[ ${writes[$disk]:-} ]] || continue
       expected="ERASE $HOST/${D_NAME[disk]} ${DEVICE_PATH[disk]}"
-      printf '\nType exactly: %s\n> ' "$expected" >&"$tty"
+      printf '\n%s\nType exactly: %s\n> ' \
+        "$(_disk_paint "$tty" '1;31' "! WARNING: Selected data on ${D_NAME[disk]} (${DEVICE_PATH[disk]}) will be permanently erased.")" \
+        "$expected" >&"$tty"
       IFS= read -r -u "$tty" response && [[ $response == "$expected" ]] || die 'reinstall cancelled'
       REINSTALL_APPROVED_DISK[disk]=yes
     done

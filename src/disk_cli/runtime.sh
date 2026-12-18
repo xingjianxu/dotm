@@ -8,6 +8,7 @@ CLEANUP_TEMP=''
 CLEANUP_TEMP_NUMBER=''
 CLEANUP_TEMP_FS=btrfs
 CLEANUP_TEMP_FSROOT=/
+DISK_ERROR_HINT=''
 
 usage() {
   printf '%s\n' \
@@ -30,8 +31,20 @@ report_provision_stop() {
   printf '%s\n' 'Later steps were skipped. Inspect the disk before trying again.' >&2
 }
 
+_disk_paint() {
+  local fd=$1 code=$2 text=$3
+  if [[ -t $fd && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+    printf '\033[%sm%s\033[0m' "$code" "$text"
+  else
+    printf '%s' "$text"
+  fi
+}
+
 die() {
-  printf 'dotm disk: %s\n' "$*" >&2
+  printf '%s\n' "$(_disk_paint 2 '1;31' "dotm disk: $*")" >&2
+  if [[ ${DISK_ERROR_HINT:-} ]]; then
+    printf '%s\n' "$(_disk_paint 2 '2' "Hint: $DISK_ERROR_HINT")" >&2
+  fi
   if [[ ${PROVISION_STEP:-} || ${PROVISION_DONE:-} ]]; then
     report_provision_stop
   fi
@@ -504,9 +517,17 @@ preview_disk() {
 }
 
 verify_table() {
-  local disk=$1 node=${DEVICE_PATH[$1]} i part type label table
-  table=$(blkid -p -s PTTYPE -o value -- "$node") || die "cannot read the partition table type on $node"
-  [[ $table == "$TABLE_LABEL" ]] || die "unexpected partition table on $node"
+  local disk=$1 node=${DEVICE_PATH[$1]} i part type label table status
+  if table=$(blkid -p -s PTTYPE -o value -- "$node"); then
+    :
+  else
+    status=$?
+    if [[ $status == 2 ]]; then
+      die "no partition table on $node (expected '$TABLE_LABEL')"
+    fi
+    die "cannot read the partition table type on $node"
+  fi
+  [[ $table == "$TABLE_LABEL" ]] || die "unexpected partition table on $node (detected '${table:-none}', expected '$TABLE_LABEL')"
   read_partitions "${DEVICE_SYS[disk]}" || die "cannot identify partitions on $node"
   ((${#PART_PATH[@]} == EXPECTED_COUNT)) || die "unexpected number of partitions on $node"
   for i in "${!P_DISK[@]}"; do
@@ -572,7 +593,7 @@ require_unique_uuids() {
 verify_layout() {
   local i
   for i in "${!D_NAME[@]}"; do
-    printf 'Verified target %s: %s -> %s\n' "${D_NAME[i]}" "${DEVICE_INPUT[i]}" "${DEVICE_PATH[i]}" >&2
+    printf '  %s\n' "$(_disk_paint 2 '2' "* Verified target ${D_NAME[i]}: ${DEVICE_INPUT[i]} -> ${DEVICE_PATH[i]}")" >&2
     compute_layout "$i"
     verify_table "$i"
   done
@@ -640,7 +661,7 @@ wait_for_partition_layout() {
 }
 
 create_subvolumes() {
-  local disk=$1 i j subvolume permissions
+  local disk=$1 i j subvolume permissions btrfs_out
   local -A created=()
   for i in "${!P_DISK[@]}"; do
     [[ ${P_DISK[i]} == "$disk" && ${P_FS[i]} == btrfs ]] || continue
@@ -655,7 +676,11 @@ create_subvolumes() {
       [[ ${M_PART[j]} == "$i" && -n ${M_SUBVOL[j]} ]] || continue
       subvolume=${M_SUBVOL[j]}
       [[ ! ${created[$i/$subvolume]:-} ]] || continue
-      btrfs subvolume create "$CLEANUP_TEMP/$subvolume" || die "cannot create subvolume $subvolume"
+      printf '  %s Creating Btrfs subvolume %s\n' "$(_disk_paint 1 '36' '*')" "$subvolume"
+      if ! btrfs_out=$(btrfs subvolume create "$CLEANUP_TEMP/$subvolume" 2>&1); then
+        [[ -z $btrfs_out ]] || printf '%s\n' "$btrfs_out" >&2
+        die "cannot create subvolume $subvolume"
+      fi
       if [[ ${M_STORE[j]} == 1 ]]; then
         chown 0:0 -- "$CLEANUP_TEMP/$subvolume" && chmod 0700 -- "$CLEANUP_TEMP/$subvolume" || die "cannot protect subvolume $subvolume"
         permissions=$(stat -c '%u:%g:%a' -- "$CLEANUP_TEMP/$subvolume") || die "cannot check owner and mode for $subvolume"
@@ -680,7 +705,9 @@ provision_disk() {
   expected="ERASE $HOST/${D_NAME[disk]} ${DEVICE_PATH[disk]}"
   exec {tty}<> /dev/tty || die 'provision requires a controlling terminal'
   [[ -t $tty ]] || die 'provision requires a controlling terminal'
-  printf '\nAll data and snapshots on %s will be lost.\nType exactly: %s\n> ' "${DEVICE_PATH[disk]}" "$expected" >&"$tty"
+  printf '\n%s\nType exactly: %s\n> ' \
+    "$(_disk_paint "$tty" '1;31' "! WARNING: All data and snapshots on ${DEVICE_PATH[disk]} will be lost.")" \
+    "$expected" >&"$tty"
   IFS= read -r -u "$tty" response || die 'provision cancelled'
   exec {tty}>&-
   [[ $response == "$expected" ]] || die 'provision cancelled'
@@ -695,19 +722,21 @@ provision_disk() {
 }
 
 provision_apply_confirmed() {
-  local disk=$1 i part after_partition_wipe
+  local disk=$1 i part after_partition_wipe sfdisk_out
   # Remove visible signatures on old partitions first, while their kernel nodes
   # still refer to the same sectors. Keep the whole disk locked across all steps.
   for i in "${!PART_PATH[@]}"; do
     provision_guard "$disk"
     part=${PART_PATH[i]}
     PROVISION_STEP="remove signatures from $part"
-    wipefs --all --lock=no -- "$part" || die "cannot remove signatures from $part"
+    printf '  %s Wiping signatures on %s\n' "$(_disk_paint 1 '36' '*')" "$part"
+    wipefs --all --lock=no --quiet -- "$part" || die "cannot remove signatures from $part"
     record_provision_step
   done
   PROVISION_STEP="remove signatures from ${DEVICE_PATH[disk]}"
   provision_guard "$disk"
-  wipefs --all --lock=no -- "${DEVICE_PATH[disk]}" || die 'cannot remove disk-level signatures'
+  printf '  %s Wiping signatures on %s\n' "$(_disk_paint 1 '36' '*')" "${DEVICE_PATH[disk]}"
+  wipefs --all --lock=no --quiet -- "${DEVICE_PATH[disk]}" || die 'cannot remove disk-level signatures'
   record_provision_step
 
   PROVISION_STEP='write the partition table'
@@ -715,7 +744,11 @@ provision_apply_confirmed() {
   [[ $after_partition_wipe == "$CONFIRMED_IDENTITY" ]] || die 'disk identity changed after removing the old table'
   read_partitions "${DEVICE_SYS[disk]}" || die 'cannot inspect partitions after clearing the disk'
   check_disk_idle "$disk"
-  sfdisk --lock=no --wipe=always --wipe-partitions=always -- "${DEVICE_PATH[disk]}" <<< "$SFDISK_INPUT" || die 'cannot write partition table'
+  printf '  %s Writing %s partition table to %s\n' "$(_disk_paint 1 '36' '*')" "$TABLE_LABEL" "${DEVICE_PATH[disk]}"
+  if ! sfdisk_out=$(sfdisk --lock=no --wipe=always --wipe-partitions=always -- "${DEVICE_PATH[disk]}" <<< "$SFDISK_INPUT" 2>&1); then
+    [[ -z $sfdisk_out ]] || printf '%s\n' "$sfdisk_out" >&2
+    die 'cannot write partition table'
+  fi
   wait_for_partition_layout "$disk"
   verify_table "$disk"
   CONFIRMED_PARTITIONS=$(partition_state "$disk") || die 'cannot verify the new partition table'
@@ -725,13 +758,14 @@ provision_apply_confirmed() {
     [[ ${P_DISK[i]} == "$disk" ]] || continue
     PROVISION_STEP="format ${VERIFIED_PATH[i]} as ${P_FS[i]}"
     provision_guard "$disk"
+    printf '  %s Formatting %s (%s) as %s\n' "$(_disk_paint 1 '36' '*')" "${VERIFIED_PATH[i]}" "${P_NAME[i]}" "${P_FS[i]}"
     make_filesystem "$i" || die "cannot format ${VERIFIED_PATH[i]}"
     verify_filesystem "$i"
     record_provision_step
   done
   require_unique_uuids
   create_subvolumes "$disk"
-  printf '\nProvisioned %s on %s\n' "${D_NAME[disk]}" "${DEVICE_PATH[disk]}"
+  printf '\n%s\n' "$(_disk_paint 1 '1;32' "[ok] Provisioned ${D_NAME[disk]} on ${DEVICE_PATH[disk]}")"
   for i in "${!M_PATH[@]}"; do
     part=${M_PART[i]}
     if [[ ${P_DISK[part]} == "$disk" && ${M_PATH[i]} == / ]]; then
@@ -959,7 +993,7 @@ apply_mounts() {
     mount -t "${P_FS[part]}" -o "$options" -- "${VERIFIED_PATH[part]}" "$path" || die "cannot mount $path"
     verify_mount "$root" "$i" || die "cannot verify new mount at $path"
     MOUNT_DONE+="${MOUNT_DONE:+; }$path"
-    printf 'Mounted %s at %s\n' "${VERIFIED_PATH[part]}" "$path"
+    printf '  %s Mounted %s at %s\n' "$(_disk_paint 1 '32' '[ok]')" "${VERIFIED_PATH[part]}" "$path"
   done
   CLEANUP_MOUNTS=()
 }
@@ -972,7 +1006,7 @@ unmount_layout() {
     if verify_mount "$root" "$i"; then
       path=$(mount_path "$root" "$i")
       umount -- "$path" || die "cannot unmount $path"
-      printf 'Unmounted %s\n' "$path"
+      printf '  %s\n' "$(_disk_paint 1 '2' "* Unmounted $path")"
     fi
   done
 }

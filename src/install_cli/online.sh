@@ -19,6 +19,13 @@ import subprocess
 import sys
 
 
+def _status(message):
+    if sys.stderr.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb":
+        print(f"  \033[36m*\033[0m dotm install: {message}", file=sys.stderr, flush=True)
+    else:
+        print(f"  * dotm install: {message}", file=sys.stderr, flush=True)
+
+
 def load_resources(path):
     spec = importlib.util.spec_from_file_location("dotm_resources", path)
     module = importlib.util.module_from_spec(spec)
@@ -91,7 +98,7 @@ def prepare(source, work, output):
     request = arch.requirements(inputs)
     channel = request.get("dotm_channel", "latest")
 
-    print("dotm install: preparing the Arch-signed release verifier", file=sys.stderr, flush=True)
+    _status("preparing the Arch-signed release verifier")
     bootstrap = work / "verifier"
     root, snapshot, server = prepare_verifier(arch, bootstrap)
     home = work / "home"
@@ -102,7 +109,7 @@ def prepare(source, work, output):
         args.extend(("--require", capability))
     # Relative scratch paths from channel.sh are valid both here and inside
     # gh's chroot. Resolving the channel once also pins its exact asset URL.
-    print("dotm install: verifying the dotm release", file=sys.stderr, flush=True)
+    _status("verifying the dotm release")
     selected = arch.run(
         ["/usr/bin/bash", work / "channel.sh", "resolve", channel, *args],
         capture=True, cwd=root,
@@ -122,8 +129,7 @@ def prepare(source, work, output):
     (inputs / "dotm.json").write_bytes(arch.json_bytes(release))
     shutil.rmtree(bootstrap)
 
-    print("dotm install: preparing and checking the local Arch transaction",
-          file=sys.stderr, flush=True)
+    _status("preparing and checking the local Arch transaction")
     env |= {
         "TMPDIR": str(work),
         "DOTM_ARCH_WORK_DIR": str(work),

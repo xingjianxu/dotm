@@ -452,12 +452,29 @@ def summarize(source, output, expected_id):
                      for item in actions))
     write_json(output, {"schema": 1, "install_id": expected_id, "succeeded": succeeded,
                         "actions": actions, "services": units})
+    color = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+
+    def paint(code, text):
+        return f"\033[{code}m{text}\033[0m" if color and code else text
+
+    action_tones = {
+        "succeeded": ("32", "[ok]"),
+        "already_succeeded": ("32", "[ok]"),
+        "skipped_install": ("2", "[--]"),
+        "pending": ("33", "[..]"),
+        "failed": ("1;31", "[!!]"),
+        "unknown": ("1;31", "[??]"),
+    }
     for item in actions:
+        tone, badge = action_tones.get(item["status"], ("", "[*]"))
         for site in item["source"] or [{"path": "(source unavailable)", "line": 0}]:
-            print(f"  action {item['name'] or '(name unavailable)'} {item['status']} at {site['path']}:{site['line']}")
+            text = f"action {item['name'] or '(name unavailable)'} {item['status']} at {site['path']}:{site['line']}"
+            print(f"  {paint(tone, f'{badge} {text}')}")
     for item in units:
-        print(f"  service {item['name'] or '(name unavailable)'} "
-              f"{item.get('enablement_status', '')} {item.get('running_status', '')}".rstrip())
+        statuses = f"{item.get('enablement_status', '')} {item.get('running_status', '')}".rstrip()
+        tone = "32" if "on_boot" in statuses else "2"
+        text = f"service {item['name'] or '(name unavailable)'} {statuses}".rstrip()
+        print(f"  {paint(tone, f'[*] {text}')}")
     require(succeeded, "one or more installation resources or actions did not complete")
 
 
@@ -512,5 +529,8 @@ if __name__ == "__main__":
     except (ValueError, OSError, EOFError, KeyError, TypeError, subprocess.CalledProcessError,
             getpass.GetPassWarning) as error:
         diagnostic = str(error) if type(error) is ValueError else "cannot verify or write installer data"
-        print(f"dotm install: {diagnostic}", file=sys.stderr)
+        line = f"dotm install: {diagnostic}"
+        if sys.stderr.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb":
+            line = f"\033[1;31m{line}\033[0m"
+        print(line, file=sys.stderr)
         sys.exit(1)
