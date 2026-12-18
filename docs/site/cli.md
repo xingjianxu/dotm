@@ -1,6 +1,8 @@
 # 命令行参考
 
-运行 `dotm --help`（或 `-h`）查看命令摘要。在子命令名后单独传入 `--help` 可查看该命令的参数，例如 `dotm ports get --help`。运行 `dotm --version`（或 `-V`）查看当前版本号。
+运行 `dotm --help`（或 `-h`）查看命令摘要。在子命令名后单独传入 `--help` 可查看该命令的参数，例如 `dotm ports get --help`。
+
+运行 `dotm --version`（或 `-V`）查看版本和构建时的完整 Git 提交 ID。输出格式为 `dotm <版本号> (<Git 提交 ID>)`。无法取得提交 ID 时显示 `unknown`。
 
 ## 命令速查
 

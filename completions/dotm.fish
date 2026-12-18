@@ -174,7 +174,7 @@ end
 
 complete -c dotm -f
 complete -c dotm -n __dotm_at -s h -l help -d 'Show help'
-complete -c dotm -n __dotm_at -s V -l version -d 'Show version'
+complete -c dotm -n __dotm_at -s V -l version -d 'Show version and Git commit ID'
 complete -c dotm -n __dotm_at -a apply -d 'Apply configuration'
 complete -c dotm -n __dotm_at -a build -d 'Build configuration bundles'
 complete -c dotm -n __dotm_at -a config -d 'Show or edit local settings'

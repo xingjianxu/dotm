@@ -70,7 +70,13 @@ fn root_help_and_version_keep_their_streams() {
         let output = run(root, &[flag]);
         assert_eq!(
             successful_stdout(&output),
-            concat!("dotm ", env!("CARGO_PKG_VERSION"), "\n")
+            concat!(
+                "dotm ",
+                env!("CARGO_PKG_VERSION"),
+                " (",
+                env!("DOTM_GIT_COMMIT"),
+                ")\n"
+            )
         );
     }
     for args in [&[][..], &["unknown-command"]] {
