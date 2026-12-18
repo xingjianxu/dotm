@@ -52,7 +52,7 @@ fi
 stat -c '%i %a %U:%G %N' "${files[@]}"
 sha256sum "${files[@]}"
 cat /proc/sys/kernel/hostname
-getent passwd dotm_base || [[ $? == 2 ]]
+getent passwd dotm_base
 GUEST
 }
 
@@ -65,8 +65,10 @@ for role in a b; do
     record 0 "$role-fixture" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 for entry in dotm_base dotm_base_denied dotm-deploy 29102; do
-    if getent passwd "$entry"; then
-        printf 'The account fixture is already in use: %s\n' "$entry" >&2
+    status=0
+    getent passwd "$entry" || status=$?
+    if [[ $status != 2 ]]; then
+        printf 'Expected getent passwd %s to report no entry, got exit %s\n' "$entry" "$status" >&2
         exit 1
     fi
 done
@@ -172,7 +174,7 @@ for role in a b; do
         .hosts[0] | select(any(.login_shells[]; .name == "dotm_base" and .operation == "restore" and
             .before == "/usr/bin/fish" and .after == "/usr/bin/bash")) |
         .delete_candidates | select((map(.path) | sort) ==
-            ["/etc/hostname", "/etc/localtime", "/etc/locale.conf", "/etc/locale.gen",
+            ["/etc/hostname", "/etc/locale.conf", "/etc/locale.gen", "/etc/localtime",
              "/etc/ssh/sshd_config", "/home/dotm_base_home/.ssh/authorized_keys"]) |
         {frame_version: 1, expect_sha256: $digest, bundle_size: $size,
          delete_decisions: map({path, fingerprint, action:
@@ -186,7 +188,9 @@ set -euo pipefail
 account=$(getent passwd dotm_base)
 [[ ${account##*:} == /usr/bin/bash ]]
 [[ -d /home/dotm_base_home/.ssh && ! -e /home/dotm_base_home/.ssh/authorized_keys ]]
-! getent passwd dotm-deploy
+status=0
+getent passwd dotm-deploy || status=$?
+[[ $status == 2 ]]
 before=/var/tmp/dotm-base-before
 for dest in /etc/hostname /etc/localtime /etc/locale.conf /etc/locale.gen; do
     source=$before/${dest##*/}
