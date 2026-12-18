@@ -35,7 +35,7 @@
 | `network/imnulogin` 内置模块 | [IMNU 校园网登录](docs/spec/network/imnulogin.md) |
 | `network/networkmanager` 内置模块 | [双栈网络连接与虚拟接口](docs/spec/network/networkmanager.md) |
 | `network/nftables` 内置模块 | [主机防火墙与 IPv4 NAT](docs/spec/network/nftables.md) |
-| `network/pppoe` 内置模块 | [宽带拨号与 IPv6 前缀委派](docs/spec/network/pppoe.md) |
+| `network/pppoe` 内置模块 | [宽带拨号、运营商 DNS、IPv6 前缀委派与 IPv4 转发 MSS](docs/spec/network/pppoe.md) |
 | `network/smbd` 内置模块 | [Samba 文件共享与局域网发现](docs/spec/network/smbd.md) |
 | `network/ssh` 内置模块 | [用户 SSH 配置](docs/spec/network/ssh.md) |
 | `network/sshd` 内置模块 | [系统 OpenSSH 服务端](docs/spec/network/sshd.md) |

@@ -19,6 +19,8 @@ const PEER: &str = "/etc/ppp/peers/dotm_pppoe";
 const PPP_UNIT: &str = "ppp@dotm_pppoe.service";
 const IPV6_CONFIG: &str = "/etc/ppp/dotm-ipv6.conf";
 const IPV6_UNIT: &str = "dotm-pppoe-ipv6.service";
+const MSS_CONFIG: &str = "/etc/ppp/dotm-mss.nft";
+const MSS_UNIT: &str = "dotm-pppoe-mss.service";
 
 fn put(root: &Path, path: &str, contents: &str) {
     let path = root.join(path);
@@ -105,6 +107,12 @@ fn assert_unit(entries: &[Declaration], name: &str, enabled: bool) {
     assert_eq!(unit.attributes["running"], enabled);
 }
 
+fn has_resource(entries: &[Declaration], kind: &str, name: &str) -> bool {
+    entries
+        .iter()
+        .any(|entry| entry.kind == kind && entry.arguments.first().is_some_and(|arg| arg == name))
+}
+
 #[test]
 fn defaults_enable_one_line_and_stage_a_sensitive_peer() {
     let workspace = TempDir::new().unwrap();
@@ -166,6 +174,9 @@ fn defaults_enable_one_line_and_stage_a_sensitive_peer() {
         ],
     );
     assert!(!configured.lines().any(|line| line == "usepeerdns"));
+    assert!(!packages(entries).contains("nftables"));
+    assert!(!has_resource(entries, "file", MSS_CONFIG));
+    assert!(!has_resource(entries, "systemd_service", MSS_UNIT));
     assert!(
         entries
             .iter()
@@ -174,6 +185,93 @@ fn defaults_enable_one_line_and_stage_a_sensitive_peer() {
     );
     declaration(entries, "file", IPV6_CONFIG);
     declaration(entries, "systemd_service", IPV6_UNIT);
+}
+
+#[test]
+fn dns_modes_are_reusable_and_keep_boolean_compatibility() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let evaluate_mode = |setting: &str| {
+        host(root, &format!("{REQUIRED}, ipv6: false{setting}"));
+        peer(&lab(root).declarations).0
+    };
+
+    let default = evaluate_mode("");
+    for setting in [", use_peer_dns: :none", ", use_peer_dns: false"] {
+        assert_eq!(evaluate_mode(setting), default);
+    }
+    assert!(!default.lines().any(|line| line == "usepeerdns"));
+    assert_lines(&default, &["noresolvconf"]);
+
+    let system = evaluate_mode(", use_peer_dns: :system");
+    assert_eq!(evaluate_mode(", use_peer_dns: true"), system);
+    assert_lines(&system, &["usepeerdns"]);
+
+    let file = evaluate_mode(", use_peer_dns: '/run/pppoe-dns.conf'");
+    assert_lines(&file, &["usepeerdns"]);
+    assert_ne!(file, system);
+
+    let longest_file =
+        evaluate_mode(r#", use_peer_dns: "/" + (["a" * 250] * 3 + ["b" * 249]).join("/")"#);
+    assert_lines(&longest_file, &["usepeerdns"]);
+}
+
+#[test]
+fn clamp_mss_packages_and_manages_only_its_own_rule_and_unit() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    for (package, dial) in [("'ppp'", true), ("nil", false)] {
+        host(
+            root,
+            &format!(
+                "{REQUIRED}, ifname: 'wanppp', ipv6: false, clamp_mss: true, package: {package}, enabled: {dial}"
+            ),
+        );
+        let entries = &lab(root).declarations;
+        if package == "nil" {
+            assert!(packages(entries).is_empty());
+        } else {
+            assert!(packages(entries).contains("nftables"));
+        }
+        assert_unit(entries, PPP_UNIT, dial);
+
+        let rules = declaration(entries, "file", MSS_CONFIG);
+        let command = rules.attributes["validate"].as_array().unwrap();
+        for argument in ["/usr/bin/nft", "-c", "-f", "%s"] {
+            assert!(command.iter().any(|part| part == argument), "{command:?}");
+        }
+        let content = plain(rules);
+        for expected in [
+            "destroy table ip dotm_pppoe_mss",
+            "table ip dotm_pppoe_mss {",
+            "hook forward priority mangle",
+            r#"oifname "wanppp" tcp flags & (syn | ack) == syn tcp option maxseg size set rt mtu"#,
+        ] {
+            assert!(content.contains(expected), "{content}");
+        }
+        assert!(!content.contains("flush ruleset"), "{content}");
+
+        let service = plain(declaration(entries, "systemd_service", MSS_UNIT));
+        for expected in [
+            "Type=oneshot",
+            "RemainAfterExit=yes",
+            "ExecStart=",
+            "ExecReload=",
+            "ExecStop=",
+            MSS_CONFIG,
+            "dotm_pppoe_mss",
+        ] {
+            assert!(service.contains(expected), "{service}");
+        }
+        assert!(!has_resource(entries, "systemd_unit", "nftables.service"));
+    }
+
+    host(root, &format!("{REQUIRED}, ipv6: false, clamp_mss: false"));
+    let entries = &lab(root).declarations;
+    assert!(!packages(entries).contains("nftables"));
+    assert!(!has_resource(entries, "file", MSS_CONFIG));
+    assert!(!has_resource(entries, "systemd_service", MSS_UNIT));
+    assert_unit(entries, MSS_UNIT, false);
 }
 
 #[test]
@@ -343,7 +441,10 @@ fn turning_off_ipv6_stops_its_client_independently_of_ppp_restart_policy() {
                 ("systemd_service", Some(IPV6_UNIT)) | ("file", Some(IPV6_CONFIG))
             )
         }));
-        let actions: Vec<_> = entries.iter().filter(|d| d.kind == "action").collect();
+        let actions: Vec<_> = entries
+            .iter()
+            .filter(|d| d.kind == "action" && d.arguments == ["pppoe-restart"])
+            .collect();
         if enabled && restart {
             let [reconnect] = actions.as_slice() else {
                 panic!("expected one reconnect action");
@@ -420,6 +521,21 @@ fn rejects_invalid_parameters_and_extra_options_at_evaluation() {
         ("default_route: nil", "default_route"),
         ("route_metric: -1", "route_metric"),
         ("use_peer_dns: 'yes'", "use_peer_dns"),
+        ("use_peer_dns: :auto", "use_peer_dns"),
+        ("use_peer_dns: nil", "use_peer_dns"),
+        ("use_peer_dns: []", "use_peer_dns"),
+        ("use_peer_dns: 1", "use_peer_dns"),
+        ("use_peer_dns: '/'", "use_peer_dns"),
+        ("use_peer_dns: '/run/sub/../dns.conf'", "use_peer_dns"),
+        ("use_peer_dns: '/etc/resolv.conf'", "use_peer_dns"),
+        ("use_peer_dns: '/run//dns.conf'", "use_peer_dns"),
+        (
+            r#"use_peer_dns: "/" + (["a" * 250] * 4).join("/")"#,
+            "use_peer_dns",
+        ),
+        (r#"use_peer_dns: "/run/dns\n.conf""#, "use_peer_dns"),
+        ("clamp_mss: 'true'", "clamp_mss"),
+        ("clamp_mss: nil", "clamp_mss"),
         ("padi_timeout: 0", "padi_timeout"),
         ("padi_attempts: 0", "padi_attempts"),
         ("padi_attempts: 6", "padi_attempts"),
