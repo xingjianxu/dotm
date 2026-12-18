@@ -5,7 +5,7 @@
 <BuiltinMeta
   kind="Feature"
   scope="user"
-  call='use_feature "builtin/base", hostname: ..., authorized_keys: ...'
+  call='use_feature "builtin/base", hostname: ..., authorized_keys_files: ...'
   path="builtin/features/base/feature.rb"
   pkg="fish、openssh"
   pkg-source="official"
@@ -18,7 +18,7 @@
 
 ## 快速示例
 
-将公钥放在 `hosts/wks-lab/keys/ssh/xingjian.pub`，从主机入口读取。
+将公钥放在工作区根目录下的 `keys/ssh/xingjian.pub`。
 
 ::: code-group
 
@@ -27,7 +27,7 @@ default_user "xingjian"
 
 use_feature "builtin/base",
             hostname: "wks-lab",
-            authorized_keys: resource_text("keys/ssh/xingjian.pub").strip
+            authorized_keys_files: "keys/ssh/xingjian.pub"
 ```
 
 ```text [生成的 SSH 服务端配置节选]
@@ -73,9 +73,9 @@ use_feature "builtin/base",
             uid: 1001,
             home: "/srv/home/alice",
             groups: "wheel",
-            authorized_keys: [
-              resource_text("keys/ssh/alice-laptop.pub").strip,
-              resource_text("keys/ssh/alice-backup.pub").strip
+            authorized_keys_files: [
+              "keys/ssh/alice-laptop.pub",
+              "keys/ssh/alice-backup.pub"
             ],
             ssh_ports: 2222,
             ssh_extra_users: []
@@ -90,7 +90,7 @@ default_user "alice"
 
 use_feature "builtin/base",
             hostname: "wks-dev",
-            authorized_keys: resource_text("keys/ssh/alice.pub").strip
+            authorized_keys_files: "keys/ssh/alice.pub"
 use_feature "builtin/shell"
 use_module "shell/fish", as_login_shell: false, env: { EDITOR: "nvim" }
 ```

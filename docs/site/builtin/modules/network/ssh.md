@@ -28,7 +28,7 @@ use_module "network/ssh",
              build: { hostname: "build.example.org", user: "ci", port: 2222 },
              git: { hostname: "git.example.org", user: "git", identity_file: "~/.ssh/id_git" }
            },
-           authorized_keys: File.read("keys/ssh/alice.pub").strip,
+           authorized_keys_files: "keys/ssh/alice.pub",
            extra_config: ["Host *", "  ServerAliveInterval 60"]
 ```
 
@@ -131,14 +131,14 @@ use_module "network/ssh",
 
 ### 3. 仅为服务器账号配置入站公钥
 
-不需要出站 `~/.ssh/config` 时，可以只传 `authorized_keys:`，配合 [`sshd`](./sshd.md) 使用：
+只管理入站公钥时，把公钥放在工作区根目录下的 `keys/ssh/alice.pub`，再配合 [`sshd`](./sshd.md) 使用。
 
 ```ruby
 # hosts/build.rb
 default_user "alice"
 
 use_module "network/ssh",
-           authorized_keys: [File.read("keys/ssh/alice.pub").strip]
+           authorized_keys_files: "keys/ssh/alice.pub"
 
 use_module "network/sshd", ports: [22, 2222]
 ```
@@ -153,11 +153,11 @@ default_user "alice"
 account "deploy"
 
 use_module "network/ssh",
-           authorized_keys: [File.read("keys/ssh/alice.pub").strip]
+           authorized_keys_files: "keys/ssh/alice.pub"
 
 for_user "deploy" do
   use_module "network/ssh",
-             authorized_keys: [File.read("keys/ssh/deploy.pub").strip]
+             authorized_keys_files: "keys/ssh/deploy.pub"
 end
 ```
 

@@ -5,6 +5,7 @@ param :identity_file
 param :identity_secret
 param :hosts, merge: :by_key, default: {}
 param :authorized_keys
+param :authorized_keys_files
 param :extra_config
 
 path_argument = lambda do |path, label|
@@ -26,7 +27,17 @@ unless identity_secret.nil?
 end
 
 authorized_keys = params[:authorized_keys]
-unless authorized_keys.nil?
+authorized_keys_files = params[:authorized_keys_files]
+if !authorized_keys.nil? && !authorized_keys_files.nil?
+  raise "authorized_keys and authorized_keys_files are mutually exclusive"
+end
+
+if !authorized_keys_files.nil?
+  authorized_keys = validate.list(authorized_keys_files, "authorized_keys_files", allow_single: true) do |path, label|
+    key = workspace_resource_text(path).gsub(/\A[[:space:]]+|[[:space:]]+\z/, "")
+    validate.openssh_public_key(key, "#{label} (#{path.inspect})")
+  end
+elsif !authorized_keys.nil?
   authorized_keys = validate.list(authorized_keys, "authorized_keys", allow_single: true, allow_empty: true) do |key, label|
     validate.openssh_public_key(key, label)
   end

@@ -40,6 +40,7 @@ module Dotm
       @read_files = {}
       @ruby_files = {}
       @resource_reads = {}
+      @workspace_resource_reads = {}
       @missing_paths = {missing_entry_path => true}
       @next_order = @initial_calls.length
     end
@@ -77,6 +78,7 @@ module Dotm
         workspace_includes: @workspace_includes.keys,
         install_connections: @install_connections,
         inputs: {ruby_files: @ruby_files.keys.sort, resource_reads: @resource_reads.keys.sort,
+          workspace_resource_reads: @workspace_resource_reads.keys.sort,
           read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort,
           builtin_definitions: @builtin_definitions, reusable: reusable}
       }
@@ -219,6 +221,17 @@ module Dotm
       read(path, builtin_resources: builtin_resources)
     end
 
+    def read_workspace_resource(path)
+      unless File.realpath(physical_path(path, false)).start_with?(File.join(@workspace, ""))
+        raise EvaluationError, "workspace_resource_text path leaves workspace: #{path.inspect}"
+      end
+
+      @workspace_resource_reads[path] = true
+      read_resource(path)
+    rescue SystemCallError => error
+      raise EvaluationError, "cannot read #{path}: #{logical_message(error.message)}"
+    end
+
     def read_code(path, builtin_resources: nil)
       @ruby_files[path] = true unless builtin_resources
       read(path, builtin_resources: builtin_resources)
@@ -270,17 +283,18 @@ module Dotm
       path
     end
 
-    def workspace_path(name)
+    def workspace_path(name, operation: "include_file")
       unless name.is_a?(String) && !name.empty? && !name.start_with?("/") && !name.include?("\0")
-        raise EvaluationError, "include_file path must be relative to the workspace: #{name.inspect}"
+        raise EvaluationError, "#{operation} path must be relative to the workspace: #{name.inspect}"
       end
 
       absolute = File.absolute_path(name, @workspace)
-      unless absolute.start_with?("#{@workspace}/")
-        raise EvaluationError, "include_file path leaves workspace: #{name.inspect}"
+      prefix = File.join(@workspace, "")
+      unless absolute.start_with?(prefix) && absolute != @workspace
+        raise EvaluationError, "#{operation} path leaves workspace: #{name.inspect}"
       end
 
-      absolute.delete_prefix("#{@workspace}/")
+      absolute.delete_prefix(prefix)
     end
 
     def feature_call(name, site)

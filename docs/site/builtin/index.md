@@ -344,11 +344,12 @@ scope :user
 
 param :hosts, merge: :by_key, default: {}
 param :authorized_keys
+param :authorized_keys_files
 
 use_module "network/ssh",
            identity_file: "~/.ssh/id_ed25519",
            hosts: params[:hosts],
-           authorized_keys: params[:authorized_keys]
+           **params.slice(:authorized_keys, :authorized_keys_files).compact
 ```
 
 主机和 feature 用 `use_module "@/network/ssh"` 启用此工作区封装。

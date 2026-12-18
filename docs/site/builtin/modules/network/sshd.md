@@ -118,7 +118,7 @@ TrustedUserCAKeys /etc/ssh/dotm-user-ca-keys.pub
 default_user "alice"
 
 use_module "network/ssh",
-           authorized_keys: File.read("keys/ssh/alice.pub").strip
+           authorized_keys_files: "keys/ssh/alice.pub"
 use_module "network/sshd", ports: [22, 2222]
 ```
 

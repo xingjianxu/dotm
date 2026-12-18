@@ -94,7 +94,7 @@ diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 record 0 declaration on_a 'cat > hosts/lab.rb' <<'RUBY'
 default_user "dotm_base"
 use_feature "builtin/base", hostname: "dotm-base-lab", uid: 29102, home: "/home/dotm_base_home",
-  authorized_keys: File.read("keys/login.pub").strip, ssh_extra_users: %w[dotm-deploy runner labadmin]
+  authorized_keys_files: "keys/login.pub", ssh_extra_users: %w[dotm-deploy runner labadmin]
 RUBY
 build_stage valid
 for role in a b; do
