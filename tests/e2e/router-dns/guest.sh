@@ -25,6 +25,7 @@ wait_for() {
 
 prepare() {
     cp -P -- /etc/resolv.conf "$fixture/resolv.before"
+    systemctl is-enabled systemd-resolved.service > "$fixture/resolved-enabled.before" || true
     systemd-run --quiet --collect --wait --pipe --unit=dns273-networkd-takeover \
         /usr/bin/bash "$fixture/guest.sh" freeze-networkd
     install -d /run/NetworkManager/conf.d
@@ -55,19 +56,42 @@ prepare() {
         /usr/bin/python "$fixture/fixture.py" isp
 }
 
-recover_dnsmasq_sandbox() {
-    local dropin=/run/systemd/system/dnsmasq.service.d/99-dns273-lab-kernel.conf
+recover_device_sandbox() {
+    local unit=$1 since=$2 report
+    case "$unit" in dnsmasq.service|systemd-resolved.service) ;; *) return 2 ;; esac
+    local dropin="/run/systemd/system/$unit.d/99-dns273-lab-kernel.conf"
     test ! -e "$dropin"
-    journalctl -b --no-pager -u dnsmasq.service -n 50 \
-        | grep -F 'Failed to set up mount namespacing: /dev: Inappropriate ioctl for device'
+    report=$(journalctl -b --no-pager -u "$unit" --since="@$since")
+    grep -Fq 'status=226/NAMESPACE' <<< "$report"
+    grep -F 'Failed to set up mount namespacing: /dev: Inappropriate ioctl for device' <<< "$report"
     # The pinned disposable VM kernel and systemd fail this mount setup
-    # before exec. Exercise the packaged dnsmasq with only that test sandbox
+    # before exec. Exercise the packaged service with only that test sandbox
     # option relaxed. The package's unit file stays untouched.
-    systemctl stop dnsmasq.service
-    systemctl reset-failed dnsmasq.service
+    systemctl stop "$unit"
+    systemctl reset-failed "$unit"
     install -d "$(dirname "$dropin")"
     printf '%s\n' '[Service]' 'PrivateDevices=no' > "$dropin"
     systemctl daemon-reload
+}
+
+restore_resolver() {
+    local unit=systemd-resolved.service since enabled
+    cp -P --remove-destination -- "$fixture/resolv.before" /etc/resolv.conf
+    enabled=$(cat "$fixture/resolved-enabled.before")
+    case "$enabled" in
+        enabled) systemctl enable "$unit" ;;
+        disabled) : ;;
+        *) printf 'Unsupported initial resolver enablement: %s\n' "$enabled" >&2; return 1 ;;
+    esac
+    since=$(date +%s)
+    if ! systemctl start "$unit"; then
+        recover_device_sandbox "$unit" "$since"
+        systemctl start "$unit"
+    fi
+    nmcli general reload conf
+    test -L /etc/resolv.conf
+    cmp <(readlink /etc/resolv.conf) <(readlink "$fixture/resolv.before")
+    systemctl is-active "$unit"
 }
 
 freeze_networkd() {
@@ -173,7 +197,8 @@ existing_flows() (
 case ${1:-} in
     prepare) prepare ;;
     freeze-networkd) freeze_networkd ;;
-    recover-dnsmasq-sandbox) recover_dnsmasq_sandbox ;;
+    recover-device-sandbox) recover_device_sandbox "$2" "$3" ;;
+    restore-resolver) restore_resolver ;;
     isp) start_isp "$2" ;;
     ppp-up) ppp_up "$2" ;;
     ppp-down) wait_for 25 ppp_down ;;

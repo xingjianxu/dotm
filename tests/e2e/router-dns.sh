@@ -33,7 +33,8 @@ record() {
 }
 apply() { record "$1" "$2" on_a 'dotm apply --host lab --sudo --json'; }
 configure_router() {
-    local status=0
+    local status=0 since
+    since=$(remote b 'date +%s')
     on_a 'dotm apply --host lab --sudo --json' > "$out/configure.stdout" \
         2> "$out/configure.stderr" || status=$?
     if (( status == 0 )); then
@@ -45,7 +46,7 @@ configure_router() {
         return "$status"
     fi
     printf 'configure-stock-dnsmasq\t1\t1\n' | tee -a "$out/status"
-    record 0 fixture-dnsmasq-sandbox guest recover-dnsmasq-sandbox
+    record 0 fixture-dnsmasq-sandbox guest recover-device-sandbox dnsmasq.service "$since"
     # Retry the same full bundle. Reapplying the smaller bootstrap bundle here
     # would retire its pending reload and restart actions.
     apply 0 configure-retry
@@ -295,7 +296,7 @@ record 0 force-invalid on_a 'cat >> hosts/lab.rb' <<'RUBY'
 file "/etc/dnsmasq.conf", content: force("unrecognized-dnsmasq-setting\n")
 RUBY
 apply 1 native-rejection
-grep -F 'validation failed' "$out/native-rejection.stdout" "$out/native-rejection.stderr"
+grep -Fq 'validation failed' "$out/native-rejection.stdout" "$out/native-rejection.stderr"
 record 0 after-rejection root_b 'systemctl show -p InvocationID dae.service dnsmasq.service dotm-nftables-local-redirect.service'
 cmp "$out/before-repeat.stdout" "$out/after-rejection.stdout"
 query previous-still-serving client udp invalid-keeps-previous.exercise.proxy.test 192.0.2.99
@@ -343,6 +344,4 @@ record 0 withdrawal-state root_b "bash -ec 'test ! -e $guard;
     nft list table ip dotm_nat; test ! -e /etc/resolv.conf;
     test ! -e /etc/NetworkManager/conf.d/50-dotm-static-dns.conf'"
 record 0 nat-after-withdrawal guest nat-probe
-record 0 resolver-recovery root_b "bash -ec 'cp -P -- $fixture/resolv.before /etc/resolv.conf;
-    systemctl start systemd-resolved; nmcli general reload conf;
-    test -L /etc/resolv.conf; cmp <(readlink /etc/resolv.conf) <(readlink $fixture/resolv.before)'"
+record 0 resolver-recovery guest restore-resolver
