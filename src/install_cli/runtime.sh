@@ -1,12 +1,18 @@
 # shellcheck shell=bash
 
 install_usage() {
-    printf '%s\n' 'Usage: bash SCRIPT [plan] [--online | --offline] [--resources PATH]' \
-        '       [--identity PATH] [--device DISK=PATH ...] [--preserve-data | --format-data DISK ...]' \
-        '       [--rebuild OBJECT ...] [--keep OBJECT ...] [--work-dir DIR] [--state DIR] [--resume]' \
-        '       plan accepts --unlock to verify the included identity interactively.' \
-        '       --resume uses saved disk selections; supply the same device bindings and state directory.' \
-        '       Work defaults to /tmp and state to /run/dotm-install-HOST.'
+    printf '%s\n' \
+        "$(_install_paint 1 '1' 'Usage:')" \
+        '  bash SCRIPT [plan] [--online | --offline] [--resources PATH]' \
+        '              [--identity PATH] [--device DISK=PATH ...]' \
+        '              [--preserve-data | --format-data DISK ...]' \
+        '              [--rebuild OBJECT ...] [--keep OBJECT ...]' \
+        '              [--work-dir DIR] [--state DIR] [--resume]' \
+        '' \
+        "$(_install_paint 1 '1' 'Notes:')" \
+        '  - plan accepts --unlock to verify the included identity interactively.' \
+        '  - --resume uses saved disk selections; supply the same device bindings and state directory.' \
+        '  - Work defaults to /tmp and state to /run/dotm-install-HOST.'
 }
 
 install_main() {
@@ -248,7 +254,9 @@ install_login_preflight() {
     else
         exec {tty}<>/dev/tty || { install_error 'installation requires a controlling terminal'; return 1; }
         expected="LOGIN $INSTALL_LOGIN_ACCOUNT"
-        printf '\nConfirm the local console login.\nType exactly: %s\n> ' "$expected" >&"$tty"
+        printf '\n%s\nConfirm the local console login (%s, mode: %s).\nType exactly: %s\n> ' \
+            "$(_install_paint "$tty" '1;33' '--- Console login confirmation ---')" \
+            "$INSTALL_LOGIN_ACCOUNT" "$INSTALL_LOGIN_MODE" "$expected" >&"$tty"
         if ! IFS= read -r -u "$tty" response || [[ $response != "$expected" ]]; then
             exec {tty}>&-
             install_error 'console login confirmation cancelled'; return 1
@@ -409,7 +417,7 @@ install_on_exit() {
     if (( ! INSTALL_STATE_ACTIVE )); then
         if (( INSTALL_STATE_CREATED )); then rm -rf --one-file-system -- "$INSTALL_STATE" || problem=1; fi
         if (( status != 0 )); then
-            printf 'Installation stopped at %s before disk operations.\n' "$INSTALL_STAGE" >&2
+            printf '%s\n' "$(_install_paint 2 '31' "Installation stopped at $INSTALL_STAGE before disk operations.")" >&2
         fi
         return "$problem"
     fi
@@ -424,19 +432,19 @@ install_on_exit() {
         problem=1
     fi
     if install_report failed; then
-        printf 'Installation stopped at %s. Report: %s/report.json\n' "$INSTALL_STAGE" "$INSTALL_STATE" >&2
+        printf '%s\n' "$(_install_paint 2 '1;31' "Installation stopped at $INSTALL_STAGE. Report: $INSTALL_STATE/report.json")" >&2
     else
-        printf 'Installation stopped at %s. Could not update %s/report.json.\n' "$INSTALL_STAGE" "$INSTALL_STATE" >&2
+        printf '%s\n' "$(_install_paint 2 '1;31' "Installation stopped at $INSTALL_STAGE. Could not update $INSTALL_STATE/report.json.")" >&2
         problem=1
     fi
     if [[ $INSTALL_STAGE == cleanup ]]; then
-        printf '%s\n' 'The installed system passed verification. Check remaining installer mounts and temporary data before rebooting.' >&2
+        printf '%s\n' "$(_install_paint 2 '33' 'The installed system passed verification. Check remaining installer mounts and temporary data before rebooting.')" >&2
         [[ ! $INSTALL_BATCH || ! -d $INSTALL_BATCH ]] ||
             printf 'Installer work directory: %s\n' "$INSTALL_BATCH" >&2
         [[ ! $INSTALL_ONLINE_CACHE || ! -d ${INSTALL_ONLINE_CACHE%/*} ]] ||
             printf 'Online resource directory: %s\n' "${INSTALL_ONLINE_CACHE%/*}" >&2
     else
-        printf 'Reuse this state with --resume --state %s and the same device bindings.\n' "$INSTALL_STATE" >&2
+        printf '%s\n' "$(_install_paint 2 '36' "Reuse this state with --resume --state $INSTALL_STATE and the same device bindings.")" >&2
     fi
     return "$problem"
 }
@@ -448,9 +456,9 @@ install_finalize() {
     if ((status == 0)) &&
        reinstall_state_write report.json "$INSTALL_FINAL_REPORT" &&
        reinstall_state_write checkpoint "$INSTALL_FINAL_CHECKPOINT"; then
-        printf '\nInstalled dotm %s with %s. Report: %s/report.json\n' \
-            "$(jq -r '.version + "-" + (.pkgrel | tostring)' <<< "$INSTALL_RELEASE")" \
-            "$INSTALL_BOOT_STRATEGY" "$INSTALL_STATE"
+        printf '\n%s\n%s\n' \
+            "$(_install_paint 1 '1;32' '[ok] Installation complete')" \
+            "$(_install_paint 1 '32' "Installed dotm $(jq -r '.version + "-" + (.pkgrel | tostring)' <<< "$INSTALL_RELEASE") with $INSTALL_BOOT_STRATEGY. Report: $INSTALL_STATE/report.json")"
         printf '%s\n' 'Remove the LiveCD and installation media, then reboot when ready.'
         return 0
     fi
@@ -493,6 +501,12 @@ install_run() {
     INSTALL_LAYOUT_SHA=$(install_hash "$INSTALL_DIR/layout.json") || return
     INSTALL_SCRIPT_SHA=$(install_hash "$INSTALL_SCRIPT") || return
     mkdir -m 0700 -- "$INSTALL_BOOT_PLAN" || return
+    if ((resume)); then
+        printf '\n%s\n' "$(_install_paint 1 '1;36' "==> dotm installer: $HOST (resuming)")"
+    else
+        printf '\n%s\n' "$(_install_paint 1 '1;36' "==> dotm installer: $HOST")"
+    fi
+    install_info 'Checking LiveCD environment and installation paths'
     need_tools jq bsdtar openssl pacman pacman-key arch-chroot unshare flock findmnt sync chpasswd mountpoint ||
         { install_error 'missing Arch LiveCD installation tools'; return 1; }
     [[ $(uname -m) == x86_64 && -f /etc/arch-release ]] ||
@@ -535,6 +549,8 @@ install_run() {
     fi
     boot_plan "$INSTALL_DIR" "$INSTALL_DIR" >"$INSTALL_BOOT_PLAN/boot.json" || return
     INSTALL_BOOT_STRATEGY=$(jq -er .strategy "$INSTALL_BOOT_PLAN/boot.json") || return
+    install_info "Mode: $INSTALL_MODE; boot strategy: $INSTALL_BOOT_STRATEGY"
+    install_info 'Inspecting target disks and verifying layout'
     reinstall_install_plan "$INSTALL_SCRIPT" "$resume" --state "$INSTALL_STATE/disk" "${inspect[@]}" "${protections[@]}" "$@" ||
         return
     ((INSTALL_LEVEL == 0 || REINSTALL_COMPLETE)) ||
@@ -571,6 +587,7 @@ install_run() {
 
     if [[ $INSTALL_MODE == offline ]]; then
         INSTALL_RESOURCES=$INSTALL_BATCH/resources
+        install_info 'Unpacking and verifying offline resources'
         install_metadata archive-space "$INSTALL_RESOURCES_ARCHIVE" "$INSTALL_BATCH" || return
         install_check_resources "$INSTALL_RESOURCES" || return
     else
@@ -594,7 +611,7 @@ install_run() {
     INSTALL_DECISIONS=$(install_disk_summary) || return
     INSTALL_NO_AUTOCONNECT=$(install_metadata no-autoconnect "$INSTALL_DIR") || return
     if [[ $INSTALL_NO_AUTOCONNECT != '[]' ]]; then
-        printf 'Target connections with autoconnect disabled: %s\n' "$INSTALL_NO_AUTOCONNECT"
+        install_warn "Target connections with autoconnect disabled: $INSTALL_NO_AUTOCONNECT"
     fi
     install_login_preflight || return
     if ((!resume)); then install_record_state || return; fi

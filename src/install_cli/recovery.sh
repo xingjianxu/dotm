@@ -47,8 +47,23 @@ install_checkpoint() {
 }
 
 install_stage() {
-    INSTALL_STAGE=$1
-    printf '\n==> Install stage: %s\n' "$INSTALL_STAGE"
+    local stage=$1 step='' label=''
+    INSTALL_STAGE=$stage
+    case $stage in
+        disks) step='1/6'; label='Preparing disks' ;;
+        mount) step='2/6'; label='Mounting target filesystems' ;;
+        packages) step='3/6'; label='Installing packages' ;;
+        configure) step='4/6'; label='Configuring target system' ;;
+        boot) step='5/6'; label='Installing bootloader' ;;
+        verify) step='6/6'; label='Verifying installation' ;;
+    esac
+    if [[ -n $step ]]; then
+        printf '\n%s %s\n' \
+            "$(_install_paint 1 '1;36' "==> [$step]")" \
+            "$(_install_paint 1 '1' "Install stage: $stage - $label")"
+    else
+        printf '\n%s\n' "$(_install_paint 1 '1;36' "==> Install stage: $stage")"
+    fi
     if (( INSTALL_STATE_ACTIVE )); then install_report running; fi
 }
 

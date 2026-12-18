@@ -1,7 +1,24 @@
 # shellcheck shell=bash
 
+_install_paint() {
+    local fd=$1 code=$2 text=$3
+    if [[ -t $fd && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+        printf '\033[%sm%s\033[0m' "$code" "$text"
+    else
+        printf '%s' "$text"
+    fi
+}
+
+install_info() {
+    printf '  %s %s\n' "$(_install_paint 1 '36' '*')" "$*"
+}
+
+install_warn() {
+    printf '  %s %s\n' "$(_install_paint 1 '33' '[!]')" "$*"
+}
+
 install_error() {
-    printf 'dotm install: %s\n' "$*" >&2
+    printf '%s\n' "$(_install_paint 2 '1;31' "dotm install: $*")" >&2
     return 1
 }
 
@@ -168,9 +185,11 @@ install_plan() {
     ) || return
     python3 -I "$INSTALL_DIR/preflight.py" plan "$INSTALL_DIR" "$INSTALL_MODE" "$INSTALL_RESOURCES_ARCHIVE" "$@" || return
     if boot_plan "$INSTALL_DIR" "$INSTALL_DIR" >"$INSTALL_DIR/boot-preview.json" 2>"$INSTALL_DIR/boot-preview.err"; then
-        jq -r '"Live firmware: \(.firmware); boot strategy: \(.strategy)"' "$INSTALL_DIR/boot-preview.json"
+        local boot_line
+        boot_line=$(jq -r '"Live firmware: \(.firmware); boot strategy: \(.strategy)"' "$INSTALL_DIR/boot-preview.json") || return
+        printf '%s\n' "$(_install_paint 1 '32' "$boot_line")"
     else
-        printf '%s\n' 'Live boot compatibility needs confirmation:'
+        printf '%s\n' "$(_install_paint 1 '33' 'Live boot compatibility needs confirmation:')"
         cat -- "$INSTALL_DIR/boot-preview.err"
     fi
 }

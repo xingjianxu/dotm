@@ -1468,3 +1468,220 @@ fi
         }
     }
 }
+
+#[test]
+fn reinstall_blank_disk_detection_handles_empty_tables_and_rejects_data() {
+    let workspace = Workspace::new();
+    workspace.disks(&format!("{GPT_BTRFS}\n"));
+    stdout(workspace.generate("lab.sh", &[]));
+
+    let dos_empty =
+        "label: dos\nlabel-id: 0x00000000\ndevice: /dev/mock\nunit: sectors\nsector-size: 512\n";
+    let gpt_empty = "label: gpt\nlabel-id: 11111111-2222-3333-4444-555555555555\ndevice: /dev/mock\nunit: sectors\nfirst-lba: 2048\nlast-lba: 20446\nsector-size: 512\n";
+    let pmbr_dump = "label: dos\nlabel-id: 0x00000000\ndevice: /dev/mock\nunit: sectors\nsector-size: 512\n\n/dev/mock1 : start= 1, size= 20479, type=ee\n";
+    let hybrid_dump = "label: dos\nlabel-id: 0x00000000\ndevice: /dev/mock\nunit: sectors\nsector-size: 512\n\n/dev/mock1 : start= 1, size= 20479, type=ee\n/dev/mock2 : start= 20480, size= 4096, type=83\n";
+    let dos_part = "label: dos\nlabel-id: 0x12345678\ndevice: /dev/mock\nunit: sectors\nsector-size: 512\n\n/dev/mock1 : start= 2048, size= 4096, type=83\n";
+    let gpt_part = "label: gpt\nlabel-id: 11111111-2222-3333-4444-555555555555\ndevice: /dev/mock\nunit: sectors\n\n/dev/mock1 : start= 2048, size= 4096, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n";
+
+    let cases = [
+        ("zeroed", "", "", "", "", "1"),
+        (
+            "empty-dos",
+            "0x1fe dos",
+            "partition-table dos",
+            dos_empty,
+            "",
+            "1",
+        ),
+        (
+            "empty-gpt",
+            "0x200 gpt\n0x9ffe00 gpt\n0x1fe PMBR",
+            "partition-table gpt\npartition-table gpt\npartition-table PMBR",
+            gpt_empty,
+            "",
+            "1",
+        ),
+        (
+            "pmbr-only",
+            "0x1fe PMBR",
+            "partition-table PMBR",
+            pmbr_dump,
+            "",
+            "1",
+        ),
+        (
+            "hybrid-pmbr",
+            "0x1fe PMBR",
+            "partition-table PMBR",
+            hybrid_dump,
+            "",
+            "0",
+        ),
+        (
+            "dos-with-part",
+            "0x1fe dos",
+            "partition-table dos",
+            dos_part,
+            "",
+            "0",
+        ),
+        (
+            "gpt-with-part",
+            "0x200 gpt",
+            "partition-table gpt",
+            gpt_part,
+            "",
+            "0",
+        ),
+        (
+            "kernel-part-present",
+            "0x1fe dos",
+            "partition-table dos",
+            dos_empty,
+            "/dev/mock1",
+            "0",
+        ),
+        (
+            "backup-gpt-unreadable",
+            "0x9ffe00 gpt",
+            "partition-table gpt",
+            "",
+            "",
+            "0",
+        ),
+        (
+            "ext4-superfloppy",
+            "0x438 ext4",
+            "filesystem ext4",
+            "",
+            "",
+            "0",
+        ),
+        (
+            "vfat-and-dos",
+            "0x1fe dos\n0x36 vfat",
+            "partition-table dos\nfilesystem vfat",
+            dos_empty,
+            "",
+            "0",
+        ),
+        (
+            "luks-and-dos",
+            "0x1fe dos\n0x0 crypto_LUKS",
+            "partition-table dos\ncrypto crypto_LUKS",
+            dos_empty,
+            "",
+            "0",
+        ),
+        (
+            "missing-label-header",
+            "0x1fe dos",
+            "partition-table dos",
+            "unit: sectors\n",
+            "",
+            "0",
+        ),
+        ("dump-without-usage", "0x1fe dos", "", dos_empty, "", "0"),
+    ];
+
+    for (name, sigs, usages, dump, part, expected) in cases {
+        let out = workspace.inspect(
+            "lab.sh",
+            &[sigs, usages, dump, part],
+            r#"
+sigs=$1 usages=$2 dump=$3 part=$4
+DEVICE_PATH=(/dev/mock)
+REINSTALL_BLANK=()
+PART_PATH=()
+if [[ -n $part ]]; then PART_PATH[1]=$part; fi
+DISK_PARTITIONS=$dump
+signature_types() { printf '%s' "$sigs"; }
+wipefs() {
+  [[ $* == *USAGE,TYPE* ]] || return 2
+  printf '%s' "$usages"
+}
+reinstall_disk_blank 0
+printf '%s\n' "${REINSTALL_BLANK[0]}"
+"#,
+        );
+        assert_eq!(out.trim(), expected, "case {name}");
+    }
+
+    // Also verify a wipefs failure fails closed (non-zero return).
+    let fail = workspace.inspect(
+        "lab.sh",
+        &[],
+        r#"
+DEVICE_PATH=(/dev/mock)
+REINSTALL_BLANK=()
+PART_PATH=()
+DISK_PARTITIONS=$'label: dos\n'
+signature_types() { printf '%s\n' '0x1fe dos'; }
+wipefs() { return 1; }
+set +e
+reinstall_disk_blank 0
+printf '%s %s\n' "$?" "${REINSTALL_BLANK[0]}"
+"#,
+    );
+    assert_eq!(fail.trim(), "1 0");
+}
+
+#[test]
+fn verify_table_reports_detected_vs_expected_and_reinstall_hint() {
+    let workspace = Workspace::new();
+    workspace.disks(&format!("{GPT_BTRFS}\n"));
+    stdout(workspace.generate("lab.sh", &[]));
+
+    for (case, blkid_rc, blkid_out, hint, expected_parts) in [
+        (
+            "wrong-table",
+            "0",
+            "dos",
+            "To erase and rebuild the whole disk, re-run with --rebuild system.",
+            vec![
+                "unexpected partition table on /dev/mock (detected 'dos', expected 'gpt')",
+                "Hint: To erase and rebuild the whole disk, re-run with --rebuild system.",
+            ],
+        ),
+        (
+            "missing-table",
+            "2",
+            "",
+            "To erase and rebuild this data disk, re-run with --format-data data.",
+            vec![
+                "no partition table on /dev/mock (expected 'gpt')",
+                "Hint: To erase and rebuild this data disk, re-run with --format-data data.",
+            ],
+        ),
+        (
+            "probe-error",
+            "1",
+            "",
+            "",
+            vec!["cannot read the partition table type on /dev/mock"],
+        ),
+    ] {
+        workspace.inspect(
+            "lab.sh",
+            &[case, blkid_rc, blkid_out, hint],
+            r#"
+case_name=$1 rc=$2 out=$3 hint=$4
+DEVICE_PATH=(/dev/mock)
+TABLE_LABEL=gpt
+DISK_ERROR_HINT=$hint
+blkid() { printf '%s' "$out"; return "$rc"; }
+set +e
+(verify_table 0) 2> "$case_name.err"
+[[ $? == 1 ]]
+"#,
+        );
+        let err = fs::read_to_string(workspace.path().join(format!("{case}.err"))).unwrap();
+        for part in expected_parts {
+            assert!(err.contains(part), "{case}: missing {part:?} in {err}");
+        }
+        assert!(
+            !err.contains('\x1b'),
+            "{case}: unexpected ANSI in pipe: {err}"
+        );
+    }
+}

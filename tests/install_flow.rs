@@ -1123,3 +1123,87 @@ except ValueError as error:
     assert!(!recovery.join("target-progress.json").exists());
     assert!(!target.join("var/lib/dotm/state.db").exists());
 }
+
+#[test]
+fn installer_plan_and_stage_output_format_cleanly_and_respect_no_color() {
+    let site = Workspace::new();
+    checked(site.generate());
+
+    let plain = checked(site.livecd(&["plan", "--online"]));
+    for section in [
+        "=== dotm install plan: lab ===",
+        "[Overview]",
+        "[Software]",
+        "[Policies]",
+        "[Disks]",
+        "[Notes]",
+    ] {
+        assert!(plain.contains(section), "missing {section:?} in:\n{plain}");
+    }
+    assert!(
+        !plain.contains('\x1b'),
+        "unexpected ANSI escape in non-TTY plan output:\n{plain}"
+    );
+
+    let run_pty = |extra_env: &str| {
+        let output = Command::new(program("python3").unwrap())
+            .current_dir(site.path())
+            .args([
+                "-c",
+                r#"
+import errno, os, pty, sys
+env = {
+    "HOME": sys.argv[1],
+    "PATH": sys.argv[2],
+    "LC_ALL": "C",
+    "TERM": "xterm-256color",
+}
+if sys.argv[4]:
+    k, v = sys.argv[4].split("=", 1)
+    env[k] = v
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve(sys.argv[3], [sys.argv[3], "install-lab.sh", "plan", "--online"], env)
+chunks = []
+while True:
+    try:
+        data = os.read(fd, 8192)
+    except OSError as e:
+        if e.errno == errno.EIO:
+            break
+        raise
+    if not data:
+        break
+    chunks.append(data)
+os.close(fd)
+_, status = os.waitpid(pid, 0)
+assert os.waitstatus_to_exitcode(status) == 0, chunks
+sys.stdout.buffer.write(b"".join(chunks))
+"#,
+            ])
+            .arg(site.path().join("home"))
+            .arg(site.path().join("bin"))
+            .arg(&site.bash)
+            .arg(extra_env)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let colored = run_pty("");
+    assert!(
+        colored.contains("\x1b["),
+        "expected ANSI styling on TTY:\n{colored}"
+    );
+    assert!(
+        colored.contains("=== dotm install plan: lab ==="),
+        "expected contiguous title:\n{colored}"
+    );
+
+    let no_color = run_pty("NO_COLOR=1");
+    assert!(
+        !no_color.contains('\x1b'),
+        "NO_COLOR=1 must disable ANSI styling on TTY:\n{no_color}"
+    );
+}

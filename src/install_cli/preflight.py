@@ -233,6 +233,40 @@ def preview_choices(directory, layout):
             pending)
 
 
+def _color_enabled(stream):
+    return stream.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+
+
+def _paint(text, code, stream=None):
+    target = sys.stdout if stream is None else stream
+    return f"\033[{code}m{text}\033[0m" if _color_enabled(target) and code else text
+
+
+def _section(title):
+    print()
+    print(_paint(f"[{title}]", "1;36"))
+
+
+def _format_device_lines(node, indent="    "):
+    lines = []
+    size = node.get("size") or "?"
+    kind = node.get("type") or ""
+    details = [part for part in (
+        (node.get("model") or "").strip(),
+        (node.get("serial") or "").strip(),
+        (node.get("fstype") or "").strip(),
+        f"label={node['partlabel']}" if node.get("partlabel") else "",
+    ) if part]
+    mounts = [m for m in (node.get("mountpoints") or []) if m]
+    if mounts:
+        details.append(f"mounted={','.join(mounts)}")
+    suffix = f"  {' '.join(details)}" if details else ""
+    lines.append(f"{indent}{node.get('path', '?')}  {size}  {kind}{suffix}")
+    for child in node.get("children") or []:
+        lines.extend(_format_device_lines(child, indent + "  "))
+    return lines
+
+
 def plan(directory, mode, archive, arguments):
     install = read_json(directory, "install.json")
     layout = read_json(directory, "layout.json")
@@ -240,9 +274,19 @@ def plan(directory, mode, archive, arguments):
     bindings = dict(value.split("=", 1) for value in arguments.device)
     describe, part_choice, mount_choice, pending = preview_choices(directory, layout)
 
+    print(_paint(f"=== dotm install plan: {install['host']} ===", "1"))
+
+    _section("Overview")
     print(f"Host: {install['host']}")
     print(f"Mode: {mode}")
     print(f"Configuration bundle SHA-256: {install['bundle_sha256']}")
+    if install["age_recipient"]:
+        if (directory / "identity.txt").exists():
+            print(_paint("Workspace identity and referenced secrets: verified", "32"))
+        else:
+            print(_paint("Workspace identity and referenced secrets: unlock pending", "33"))
+
+    _section("Software")
     preview_software_sources(directory, install, archive)
     print(f"Requested bootloader: {install['bootloader']}")
     print(f"Kernels: {', '.join(install['kernels'])}")
@@ -250,45 +294,65 @@ def plan(directory, mode, archive, arguments):
     if requirements["aur"]:
         print(f"AUR packages: {', '.join(requirements['aur'])}")
     if not archive:
-        print("Release capabilities, package availability, and staging capacity pending live preflight")
-    preview_install_policies(directory)
-    if install["age_recipient"]:
-        print("Workspace identity and referenced secrets: " +
-              ("verified" if (directory / "identity.txt").exists() else "unlock pending"))
+        print(_paint("Release capabilities, package availability, and staging capacity pending live preflight", "2"))
 
+    _section("Policies")
+    preview_install_policies(directory)
+
+    _section("Disks")
     used = set()
     for index, disk in enumerate(layout["devices"]):
         name = disk["name"]
         path = bindings.get(name, disk["device"])
-        print(f"Disk {name} ({disk['table']}): {describe(index, index)}")
+        disk_desc = describe(index, index)
+        disk_tone = "1;33" if "rebuild" in disk_desc else "1"
+        print(_paint(f"Disk {name} ({disk['table']}): {disk_desc}", disk_tone))
         if pending[index] == "data":
-            print("  Data disk erase authorization defaults to no")
+            print("  " + _paint("Data disk erase authorization defaults to no", "2"))
         if path == "runtime":
-            print("  Device binding pending")
+            print("  " + _paint("Device binding pending", "33"))
         elif not Path(path).is_block_device():
             require(name not in bindings, f"invalid block device for {name}")
-            print(f"  Declared device {path!r} is unavailable; verification pending")
+            print("  " + _paint(f"Declared device {path!r} is unavailable; verification pending", "33"))
         else:
             whole = os.stat(path).st_rdev
             require(whole not in used, f"same block device selected more than once ({name})")
             used.add(whole)
-            print("  Existing layout: " + json.dumps(device_view(path), ensure_ascii=True))
+            view = device_view(path)
+            print("  Existing layout:")
+            for line in _format_device_lines(view):
+                print(_paint(line, "2"))
+            if not view.get("children"):
+                print("    " + _paint("(no partitions)", "2"))
         for part_index, partition in enumerate(layout["partitions"]):
             if partition["disk"] != index:
                 continue
-            print(f"  {partition['name']}: {partition['fs']} {partition['size']} "
-                  f"({describe(part_choice(part_index), index)})")
+            p_desc = describe(part_choice(part_index), index)
+            p_tone = "33" if "rebuild" in p_desc else ""
+            print("  " + _paint(
+                f"{partition['name']}: {partition['fs']} {partition['size']} ({p_desc})",
+                p_tone,
+            ))
             for mount_index, mount in enumerate(layout["mounts"]):
                 if mount["part"] == part_index:
-                    print(f"    {mount['path']!r} {mount['subvol']!r} "
-                          f"({describe(mount_choice(mount_index), index)})")
+                    m_desc = describe(mount_choice(mount_index), index)
+                    m_tone = "33" if "rebuild" in m_desc else "2"
+                    print("    " + _paint(
+                        f"{mount['path']!r} {mount['subvol']!r} ({m_desc})",
+                        m_tone,
+                    ))
     root, = (index for index, mount in enumerate(layout["mounts"]) if mount["path"] == "/")
     mounts = layout["mounts"]
     if not any(mount["path"] == "/home" for mount in mounts):
         disk = layout["partitions"][mounts[root]["part"]]["disk"]
-        print(f"  /home has no separate mount and follows / ({describe(mount_choice(root), disk)})")
-    print("A kept system root must be empty. Retained filesystem layout and HOME ownership still need verification.")
-    print("Write authorization and configuration application skipped")
+        print("  " + _paint(
+            f"/home has no separate mount and follows / ({describe(mount_choice(root), disk)})",
+            "33",
+        ))
+
+    _section("Notes")
+    print(_paint("A kept system root must be empty. Retained filesystem layout and HOME ownership still need verification.", "2"))
+    print(_paint("Write authorization and configuration application skipped", "2"))
 
 
 def main(argv):
@@ -319,5 +383,5 @@ if __name__ == "__main__":
         main(sys.argv[1:])
     except (KeyError, TypeError, ValueError, OSError, tarfile.TarError) as error:
         detail = str(error) if type(error) is ValueError else "cannot read installation data"
-        print(f"dotm install: {detail}", file=sys.stderr)
+        print(_paint(f"dotm install: {detail}", "1;31", stream=sys.stderr), file=sys.stderr)
         sys.exit(1)
