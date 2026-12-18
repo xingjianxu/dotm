@@ -40,6 +40,7 @@ export default defineConfig({
             text: '内置 Feature',
             collapsed: false,
             items: [
+              { text: 'base', link: '/builtin/features/base' },
               { text: 'dev', link: '/builtin/features/dev' },
               { text: 'shell', link: '/builtin/features/shell' },
             ],

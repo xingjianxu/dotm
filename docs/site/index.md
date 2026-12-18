@@ -49,6 +49,7 @@ dotm 能帮你统一管理：
 | [`ai/antigravity`](./builtin/modules/ai/antigravity.md) | 安装 Google Antigravity CLI。 |
 | [`ai/codex`](./builtin/modules/ai/codex.md) | 按目标用户配置 Codex CLI 的访问权限、API key 和 ChatGPT 登录，默认部署多 Agent 角色和协作指令。 |
 | [`ai/pi`](./builtin/modules/ai/pi.md) | 为 Pi 配置 OpenAI 等服务商的 API key、自定义模型及启动设置。 |
+| [`base`](./builtin/features/base.md) | 为 Arch 主机配置主机名、时区和语言，为主账号配置 Fish 与 SSH 公钥登录。 |
 | [`dev`](./builtin/features/dev.md) | 准备 Rust 和 JS 工具链，在同一处配置 Git 与 GitHub CLI。 |
 | [`dev/gh`](./builtin/modules/dev/gh.md) | 安装 GitHub CLI 并为目标用户部署登录令牌。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | 安装 Git 并管理用户的全局配置和 HTTPS 凭据。 |
