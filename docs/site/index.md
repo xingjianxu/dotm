@@ -64,7 +64,7 @@ dotm 能帮你统一管理：
 | [`network/imnulogin`](./builtin/modules/network/imnulogin.md) | 使用加密配置登录 IMNU 校园网，支持定时登录和普通用户手动触发。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | 用 NetworkManager 管理双栈以太网、Wi-Fi、Bond、VLAN 和网桥连接。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | 管理主机入站防火墙、IPv4 出网转换和入站端口转发。 |
-| [`network/pppoe`](./builtin/modules/network/pppoe.md) | 管理 PPPoE 宽带拨号、PPP 参数和 IPv6 前缀委派。 |
+| [`network/pppoe`](./builtin/modules/network/pppoe.md) | 管理 PPPoE 拨号、运营商 DNS、IPv6 前缀委派和 IPv4 转发 MSS。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | 管理 Samba 认证共享、访客共享和可选的 WSD、NetBIOS 发现。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | 管理目标用户的 `~/.ssh/config`、`age` 私钥分发与 `~/.ssh/authorized_keys`。 |
 | [`network/sshd`](./builtin/modules/network/sshd.md) | 管理整机 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 证书认证与安全重载。 |

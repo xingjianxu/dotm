@@ -61,6 +61,7 @@
 | [#178 新增 dev 内置 feature，组合开发工具链并开放 Git 和 GitHub CLI 配置](https://github.com/xingjianxu/dotm/issues/178) | [#126](https://github.com/xingjianxu/dotm/issues/126)、[#160](https://github.com/xingjianxu/dotm/issues/160)、[#170](https://github.com/xingjianxu/dotm/issues/170)、[#176](https://github.com/xingjianxu/dotm/issues/176) |
 | [#201 新增 NetworkManager 内置模块管理双栈、有线、Wi-Fi 与虚拟网络](https://github.com/xingjianxu/dotm/issues/201) | 无 |
 | [#260 新增 network/pppoe 内置模块管理宽带拨号、PPP 参数与 IPv6 前缀委派](https://github.com/xingjianxu/dotm/issues/260) | 无 |
+| [#266 扩展 network/pppoe 的运营商 DNS 处理与 IPv4 转发 MSS 调整](https://github.com/xingjianxu/dotm/issues/266) | [#260](https://github.com/xingjianxu/dotm/issues/260) |
 
 ## Arch 系统资源
 

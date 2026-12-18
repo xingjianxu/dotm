@@ -9,9 +9,12 @@ ppp=ppp@dotm_pppoe.service
 ipv6=dotm-pppoe-ipv6.service
 isp4=dotm-pppoe-e2e-isp4.service
 isp6=dotm-pppoe-e2e-isp6.service
+dns_watch=dotm-pppoe-e2e-dns-watch.service
+mss=dotm-pppoe-mss.service
 internet=dotm-pppoe-isp
 lan=dotm-pppoe-lan
 peer=/etc/ppp/peers/dotm_pppoe
+dns_file=/run/pppoe-dns.conf
 ppp_link=doe-ppp
 veth=doe-wan
 lan_link=doe-lan
@@ -67,6 +70,7 @@ isp_ppp_ready() {
 }
 setup() {
     test ! -e "$peer"
+    test ! -e "$dns_file" && test ! -L "$dns_file"
     for ns in "$internet" "$lan"; do
         ip netns add "$ns"
         ip -n "$ns" link set lo up
@@ -113,6 +117,7 @@ NM
 }
 start_isp() {
     local protocol=$1
+    shift
     case "$protocol" in
         pap|chap) ;;
         *) return 2 ;;
@@ -140,9 +145,11 @@ ipv6 ::1,::2
 nodefaultroute
 noproxyarp
 ifname doe-isp-ppp
-ms-dns 192.0.2.53
 hide-password
 EOF
+    for dns in "$@"; do
+        printf 'ms-dns %s\n' "$dns" >> "$fixture/isp/pppoe-server-options"
+    done
     local plugin
     plugin=$(pacman -Qlq ppp | grep '/pppoe\.so$')
     systemd-run --quiet --collect --unit="$isp4" \
@@ -151,6 +158,95 @@ EOF
         /usr/bin/pppoe-server -F -I eth0 -C dotm-isp -S dotm-lab -L 192.0.2.1 -R 192.0.2.2 \
         -N 1 -O /etc/ppp/pppoe-server-options -k -g "$plugin"
 }
+
+start_dns_watch() {
+    systemd-run --quiet --collect --unit="$dns_watch" \
+        -p "StandardOutput=file:$fixture/dns.events" \
+        /usr/bin/python "$fixture/dns_events.py" "$fixture/dns.ready" \
+        "$dns_file" /etc/ppp/resolv.conf /etc/resolv.conf "$(readlink -f /etc/resolv.conf)"
+    wait_until 10 test -f "$fixture/dns.ready"
+}
+
+expect_dns() {
+    local path=$1
+    shift
+    local prefix=${path##*/}
+    for address in "$@"; do
+        printf 'nameserver %s\n' "$address"
+    done > "$fixture/$prefix.expected"
+    if [[ $path == /etc/resolv.conf ]]; then
+        system_nameservers() {
+            grep '^nameserver ' "$path" | cmp -s "$fixture/$prefix.expected" -
+        }
+        wait_until 10 system_nameservers
+        cat "$path"
+    else
+        wait_until 10 cmp -s "$fixture/$prefix.expected" "$path"
+        stat -c '%U:%G:%a' "$path"
+        cat "$path"
+    fi
+}
+
+setup_mss_routes() {
+    sysctl -n net.ipv4.ip_forward > "$fixture/ip4-forwarding.before"
+    sysctl -q -w net.ipv4.ip_forward=1
+    ip -4 address add 198.51.100.1/24 dev "$lan_link"
+    ip -n "$lan" -4 address add 198.51.100.2/24 dev eth0
+    ip -n "$lan" -4 route add 192.0.2.1/32 via 198.51.100.1
+    ip -n "$lan" -4 route add 203.0.113.2/32 via 198.51.100.1
+    ip link add doe-alt type veth peer name doe-isp-alt netns "$internet"
+    ip link set doe-alt mtu 1400 up
+    ip -n "$internet" link set doe-isp-alt up
+    ip -4 address add 203.0.113.1/24 dev doe-alt
+    ip -n "$internet" -4 address add 203.0.113.2/24 dev doe-isp-alt
+    ip -6 address add 2001:db8:266:1::1/64 dev "$lan_link" nodad
+    ip -n "$lan" -6 address add 2001:db8:266:1::2/64 dev eth0 nodad
+    ip -6 route replace 2001:db8:260::1/128 dev "$ppp_link"
+    ip -n "$lan" -6 route add 2001:db8:260::1/128 via 2001:db8:266:1::1
+}
+
+cleanup_mss_routes() {
+    if [[ -f $fixture/ip4-forwarding.before ]]; then
+        sysctl -q -w "net.ipv4.ip_forward=$(cat "$fixture/ip4-forwarding.before")"
+        rm -f "$fixture/ip4-forwarding.before"
+    fi
+    ip -6 route delete 2001:db8:260::1/128 dev "$ppp_link" 2>/dev/null || true
+    ip -6 address delete 2001:db8:266:1::1/64 dev "$lan_link" 2>/dev/null || true
+    ip -4 address delete 198.51.100.1/24 dev "$lan_link" 2>/dev/null || true
+    ip link delete doe-alt 2>/dev/null || true
+}
+
+probe_mss() {
+    local scenario=$1 expected=$2 source destination interface sport flags display_flags
+    local -a origin=(ip netns exec "$lan")
+    source=198.51.100.2 destination=192.0.2.1 interface=doe-isp-ppp
+    flags=syn display_flags=S sport=54620
+    case "$scenario" in
+        forwarded) ;;
+        synack) flags=synack display_flags='S.' sport=54621 ;;
+        local) source=192.0.2.2 origin=() sport=54622 ;;
+        other) destination=203.0.113.2 interface=doe-isp-alt sport=54623 ;;
+        ipv6) source=2001:db8:266:1::2 destination=2001:db8:260::1 sport=54624 ;;
+        *) return 2 ;;
+    esac
+    ip netns exec "$internet" timeout 8 tcpdump -i "$interface" -l -nnvv -c 1 \
+        "tcp src port $sport and dst port 54626" > "$fixture/mss.capture" 2> "$fixture/mss.stderr" &
+    local capture=$!
+    if ! wait_until 5 grep -Fq 'listening on' "$fixture/mss.stderr"; then
+        cat "$fixture/mss.stderr" >&2
+        wait "$capture" || true
+        return 1
+    fi
+    "${origin[@]}" python "$fixture/tcp_probe.py" "$source" "$destination" "$sport" "$flags"
+    local status=0
+    wait "$capture" || status=$?
+    cat "$fixture/mss.stderr" >&2
+    cat "$fixture/mss.capture"
+    [[ $status == 0 ]]
+    grep -Fq "Flags [$display_flags]" "$fixture/mss.capture"
+    grep -Fq "options [mss $expected]" "$fixture/mss.capture"
+}
+
 diagnostics() {
     for ns in "$internet" "$lan"; do
         ip -n "$ns" -br address || true
@@ -161,10 +257,11 @@ diagnostics() {
     ip route show
     ip -6 route show
     # Only simulated passwords appear in this disposable fixture.
-    journalctl --no-pager -n 250 -u "$ppp" -u "$ipv6" -u "$isp4" -u "$isp6" -u dnsmasq.service
+    journalctl --no-pager -n 250 -u "$ppp" -u "$ipv6" -u "$isp4" -u "$isp6" \
+        -u "$mss" -u "$dns_watch" -u dnsmasq.service
 }
 cleanup() {
-    for unit in "$ppp" "$ipv6" "$isp4" "$isp6" dnsmasq.service; do
+    for unit in "$ppp" "$ipv6" "$isp4" "$isp6" "$mss" "$dns_watch" dnsmasq.service; do
         systemctl stop "$unit" 2>/dev/null || true
     done
     if [[ -f /run/NetworkManager/conf.d/95-dotm-pppoe-e2e.conf ]]; then
@@ -176,6 +273,7 @@ cleanup() {
     if [[ -f $fixture/ip6-forwarding.before ]]; then
         sysctl -q -w "net.ipv6.conf.all.forwarding=$(cat "$fixture/ip6-forwarding.before")"
     fi
+    cleanup_mss_routes
     if [[ -f $fixture/resolv.before ]] && ! snapshot_resolv | cmp -s "$fixture/resolv.before" -; then
         cp -a --remove-destination -- "$fixture/original-resolv.conf" /etc/resolv.conf
     fi
@@ -189,7 +287,7 @@ cleanup() {
 
 case "$1" in
     setup) setup ;;
-    isp) start_isp "$2" ;;
+    isp) shift; start_isp "$@" ;;
     isp6)
         systemd-run --quiet --collect --unit="$isp6" -p "NetworkNamespacePath=/run/netns/$internet" \
             /usr/bin/python "$fixture/isp6.py" doe-isp-ppp "$fixture/prefix"
@@ -260,6 +358,46 @@ case "$1" in
         snapshot_resolv | cmp "$fixture/resolv.before" -
         management_nm | cmp "$fixture/nm.before" -
         ip route show table main | grep -v "dev $ppp_link " | cmp "$fixture/management.before" -
+        ;;
+    management-wait)
+        management_resolver() { snapshot_resolv | cmp -s "$fixture/resolv.before" -; }
+        wait_until 10 management_resolver
+        ;;
+    dns-native-files)
+        if command -v resolvconf; then
+            echo 'This fixture exercises Arch PPP with the native resolv.conf fallback' >&2
+            exit 1
+        fi
+        sha256sum /etc/ppp/ip-{up,down} /etc/ppp/ip-{up,down}.d/00-dns.sh
+        ;;
+    dns-system) shift; expect_dns /etc/resolv.conf "$@" ;;
+    dns-file) shift; expect_dns "$dns_file" "$@" ;;
+    dns-absent) wait_until 10 test ! -e "$dns_file" ;;
+    dns-external)
+        printf 'nameserver 203.0.113.53\n' > "$fixture/foreign-dns.conf"
+        mv -f "$fixture/foreign-dns.conf" "$dns_file"
+        ;;
+    dns-external-cleanup)
+        cmp -s "$fixture/pppoe-dns.conf.expected" "$dns_file"
+        rm "$dns_file"
+        ;;
+    dns-watch-start) start_dns_watch ;;
+    dns-watch-report)
+        systemctl is-active --quiet "$dns_watch"
+        cat "$fixture/dns.events"
+        ;;
+    mss-routes) setup_mss_routes ;;
+    mss-routes-cleanup) cleanup_mss_routes ;;
+    mss-probe) probe_mss "$2" "$3" ;;
+    mss-snapshot)
+        nft -j -a list table ip dotm_pppoe_mss
+        systemctl show "$mss" -p InvocationID -p UnitFileState -p ActiveState
+        ;;
+    mss-off)
+        test ! -L "/etc/systemd/system/multi-user.target.wants/$mss" &&
+        ! systemctl is-active --quiet "$mss" &&
+        ! systemctl is-enabled --quiet "$mss" &&
+        ! nft list table ip dotm_pppoe_mss
         ;;
     diagnostics) diagnostics ;;
     cleanup) cleanup ;;

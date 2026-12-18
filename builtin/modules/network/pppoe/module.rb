@@ -23,12 +23,15 @@ param :padi_timeout, default: 5
 param :padi_attempts, default: 3
 param :default_route, default: true
 param :route_metric, default: 600
-param :use_peer_dns, default: false
+param :use_peer_dns, default: :none
+param :clamp_mss, default: false
 param :ipv6, default: true
 param :prefix_delegation
 param :extra_config
 
+include_file "dns.rb"
 include_file "ipv6.rb"
+include_file "mss.rb"
 
 def pppoe_interface_name(value, label)
   unless String === value && value.ascii_only? && value.match?(/\A[A-Za-z0-9_.-]{1,15}\z/) && !%w[. .. lo].include?(value)
@@ -76,8 +79,9 @@ interface = pppoe_interface_name(params[:interface], "interface")
 ifname = pppoe_interface_name(params[:ifname], "ifname")
 raise "interface and ifname must differ" if interface == ifname
 
-flags = [:enabled, :restart_on_change, :persist, :lcp_echo_adaptive, :default_route, :use_peer_dns, :ipv6]
+flags = [:enabled, :restart_on_change, :persist, :lcp_echo_adaptive, :default_route, :ipv6, :clamp_mss]
   .to_h { |name| [name, validate.bool(params[name], name.to_s)] }
+dns = pppoe_dns_mode(params[:use_peer_dns])
 ipv6 = flags.fetch(:ipv6)
 packet_size = (ipv6 ? 1280 : 128)..1500
 ranges = {
@@ -131,7 +135,7 @@ if flags.fetch(:default_route)
 else
   lines << "nodefaultroute"
 end
-lines << (flags.fetch(:use_peer_dns) ? "usepeerdns" : "noresolvconf")
+lines.concat(pppoe_dns_options(dns))
 lines << (ipv6 ? "+ipv6" : "noipv6")
 content = concat("#{lines.join("\n")}\nuser ", username, "\npassword ", password, "\n",
                  *pppoe_extra_lines(params[:extra_config], ipv6).map { |line| "#{line}\n" })
@@ -139,6 +143,7 @@ content = concat("#{lines.join("\n")}\nuser ", username, "\npassword ", password
 if params[:package]
   packages params[:package], "iproute2", "util-linux"
   packages "dhcpcd" if ipv6
+  packages "nftables" if flags.fetch(:clamp_mss)
 end
 
 peer = "/etc/ppp/peers/dotm_pppoe"
@@ -149,23 +154,31 @@ file peer, owner: "root", group: "root", mode: 0o600, backup: :hidden, content: 
      validate: ["/usr/bin/unshare", "--mount", "--propagation", "private", "--net", "--",
                 "/usr/bin/sh", "-ec", resource_text("validate-peer.sh"), "sh", "%s", interface]
 
-# Keep pppd's retries running while the ISP is unavailable. The package's
-# ExecStart still owns the foreground process, but link negotiation is asynchronous.
+# Keep pppd's retries running while the ISP is unavailable. Link negotiation
+# is asynchronous, including when the private DNS setup precedes pppd.
 device = "sys-subsystem-net-devices-#{interface.gsub("-") { "\\x2d" }.sub(/\A\./) { "\\x2e" }}.device"
+dns_service = pppoe_dns_service(dns)
+inaccessible = ["-/dev/log", "-/run/systemd/journal/dev-log"]
+inaccessible.concat(["-/etc/ppp/ip-up.d/00-dns.sh", "-/etc/ppp/ip-down.d/00-dns.sh"]) if dns == :none
 systemd.dropin unit_name, dropin do
   type "exec"
+  if dns != :none
+    exec_start ["/usr/bin/sh", "/etc/ppp/dotm-dns.sh", "start", dns == :system ? "system" : "file"]
+  end
   unit "BindsTo" => device, "After" => device, "JobTimeoutSec" => "60s"
   service "ExecStartPre" => "/usr/bin/ip link set dev #{interface} up",
           "TimeoutStartSec" => "30s", "LimitCORE" => "0",
           "StandardOutput" => "null", "StandardError" => "null",
-          "InaccessiblePaths" => "-/dev/log -/run/systemd/journal/dev-log"
+          "InaccessiblePaths" => inaccessible.join(" "), **dns_service
 end
 
+dns_paths = pppoe_dns_resources(dns)
 ipv6_paths = pppoe_ipv6(interface, ifname, ipv6, params[:prefix_delegation])
+pppoe_mss(ifname, flags.fetch(:clamp_mss))
 if flags.fetch(:enabled)
   systemd.enable unit_name
   if flags.fetch(:restart_on_change)
-    watched = [peer, dropin_path, *ipv6_paths]
+    watched = [peer, dropin_path, *dns_paths, *ipv6_paths]
     action "pppoe-restart", watch: watched, on_install: :skip,
            command: ["/usr/bin/sh", "-ec", resource_text("restart-peer.sh"), "sh", unit_name, *watched]
   end

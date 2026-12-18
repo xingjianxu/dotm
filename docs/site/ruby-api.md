@@ -243,7 +243,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/imnulogin`](./builtin/modules/network/imnulogin.md) | `scope :system`。声明登录凭据和站点密文，管理手动登录、定时器和动态用户服务。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | `scope :system`。按名称管理以太网、Wi-Fi、Bond、VLAN 和网桥配置，支持静态双栈和按需激活。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单与 IPv4 网关，使用专用表并在落盘前校验。 |
-| [`network/pppoe`](./builtin/modules/network/pppoe.md) | `scope :system`。配置单条 PPPoE 线路、LCP 探测、自动重拨和可选的 DHCPv6-PD。 |
+| [`network/pppoe`](./builtin/modules/network/pppoe.md) | `scope :system`。配置单条 PPPoE 线路，支持自动重拨、运营商 DNS、DHCPv6-PD 和 IPv4 转发 MSS 调整。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。默认监听所有网卡并使用目标机的系统主机名。主配置落盘前由 `testparm -s` 校验。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理出站配置、私钥和入站公钥。用 `authorized_keys:` 传公钥字符串或用 `authorized_keys_files:` 传路径。文本 `extra_config:` 追加到出站配置。 |
 | [`network/sshd`](./builtin/modules/network/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
