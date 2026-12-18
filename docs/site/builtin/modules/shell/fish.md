@@ -40,7 +40,11 @@ if status is-interactive
     function ll --wraps 'ls -lh' --description 'alias ll ls -lh'
         ls -lh $argv
     end
+    builtin abbr --add -- '..' 'cd ..'
+    builtin abbr --add -- '...' 'cd ../..'
     builtin abbr --add -- 'gst' 'git status'
+    builtin abbr --add -- 'md' 'mkdir -p'
+    builtin abbr --add -- 'se' 'sudoedit'
 end
 ```
 
@@ -103,9 +107,15 @@ complete -c deploy -f -a 'staging production'
 
 若共享 feature 配置了 `abbreviations: { gst: "git status", gc: "git commit" }`，可在某台主机为同一用户只声明 `use_module "shell/fish", abbreviations: { gc: nil }`。部署后重新打开 Fish，`gst` 仍可用。
 
-### 与 Shell feature 一起配置 Fish
+### 让 Shell feature 启用 Fish 插件
 
-使用 `builtin/shell` 引入现代命令行工具后，可以用本模块在一台主机为同一用户裁决设置。例如，`use_module "shell/fish", integrations: { zoxide: false }` 关闭该用户的 zoxide 初始化。
+通过 `fish:` 转发模块参数，为该用户启用括号配对和 systemd 快捷命令。
+
+```ruby
+use_feature "builtin/shell", fish: { plugins: { autopair: true, systemd: true } }
+```
+
+若插件设置由共享 feature 提供，可在某台主机用 `use_module "shell/fish", plugins: { systemd: false }` 单独关闭 systemd 插件。
 
 ### 使用自定义 XDG 配置目录
 

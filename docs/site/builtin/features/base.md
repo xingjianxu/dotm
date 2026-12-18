@@ -83,7 +83,7 @@ use_feature "builtin/base",
 
 ### 与 Shell feature 共用 Fish
 
-`builtin/base` 可以和 `builtin/shell` 一起启用。它们为同一个用户汇总 Fish 配置。若两者提供不同的登录 shell 选项，可在主机入口裁决，同时补充需要的启动设置。
+`builtin/base` 可以和 `builtin/shell` 一起启用。它们为同一个用户汇总 Fish 配置。可在主机入口为该用户裁决登录 shell 选项、关闭默认 Fish 快捷项或补充启动设置。
 
 ```ruby
 default_user "alice"
@@ -92,7 +92,7 @@ use_feature "builtin/base",
             hostname: "wks-dev",
             authorized_keys_files: "keys/ssh/alice.pub"
 use_feature "builtin/shell"
-use_module "shell/fish", as_login_shell: false, env: { EDITOR: "nvim" }
+use_module "shell/fish", as_login_shell: false, shortcuts: false, env: { EDITOR: "nvim" }
 ```
 
 ### 让防火墙与 SSH 使用相同端口

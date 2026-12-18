@@ -99,7 +99,8 @@ diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 
 manifest <<'RUBY'
 default_user "dotm_shell_other"
-use_feature "builtin/shell", login_shell: nil, package: ["ripgrep"], fish: { package: nil, path_prepend: nil }
+use_feature "builtin/shell", login_shell: nil, package: ["ripgrep"],
+  fish: { package: nil, path_prepend: nil, shortcuts: false }
 RUBY
 for role in a b; do
     record 0 "$role-selected-plan" dotm_target "$role" plan
@@ -118,7 +119,7 @@ done
 
 manifest <<'RUBY'
 default_user "dotm_shell_default"
-use_feature "builtin/shell", fish: { extra_config: "if true" }
+use_feature "builtin/shell", fish: { shortcuts: false, extra_config: "if true" }
 RUBY
 for role in a b; do
     record 0 "$role-original" snapshot "$role"
@@ -216,6 +217,8 @@ sudo -n runuser -u dotm_shell_default -- env TERM=xterm /usr/bin/fish -ic '
     status is-interactive
     and test "$PATH[1]" = "$HOME/.local/bin"
     and test -z "$fish_greeting"
+    and builtin abbr --query md
+    and functions --query take
     and functions --query fzf-history-widget
     and bind \cr | string match --quiet "*fzf-history-widget*"
     and functions --query z zi
@@ -243,7 +246,7 @@ GUEST
     jq -e --arg digest "$digest" '
         .hosts[0] | .bundle_sha256 == $digest and
         ((.packages.official // []) | length == 0) and (.delete_candidates | length == 0) and
-        (.changes | length == 2 and all(.change == "unchanged")) and
+        (.changes | length == 4 and all(.change == "unchanged")) and
         any(.login_shells[]; .name == "dotm_shell_default" and .operation == "unchanged")
     ' "$out/$role-repeat-plan.stdout" >/dev/null
     record 0 "$role-files-repeat" snapshot "$role"
@@ -291,7 +294,9 @@ for role in a b; do
           .before == "/usr/bin/fish" and .after == "/usr/bin/bash")) |
         .delete_candidates |
         select((map(.path) | sort) == ["/home/dotm_shell_default/.config/fish/conf.d/50-dotm.fish",
-                                      "/home/dotm_shell_other/.config/fish/conf.d/50-dotm.fish"]) |
+                                      "/home/dotm_shell_default/.config/fish/functions/take.fish",
+                                      "/home/dotm_shell_other/.config/fish/conf.d/50-dotm.fish",
+                                      "/home/dotm_shell_other/.config/fish/functions/take.fish"]) |
         {frame_version: 1, expect_sha256: $digest, bundle_size: $size,
          delete_decisions: map({path, fingerprint, action: "delete"})}
     ' < "$out/$role-withdraw-plan.stdout" > "$out/$role-withdraw.frame-header"
@@ -303,6 +308,7 @@ for role in a b; do
 set -euo pipefail
 for user in dotm_shell_default dotm_shell_other; do
     sudo -n test ! -e "/home/$user/.config/fish/conf.d/50-dotm.fish"
+    sudo -n test ! -e "/home/$user/.config/fish/functions/take.fish"
 done
 dir=/home/dotm_shell_default/.config/fish
 sudo -n mv -- "$dir/conf.d/50-dotm.fish.bak" "$dir/conf.d/50-dotm.fish"
