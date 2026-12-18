@@ -61,7 +61,7 @@ scripts/release/channel.sh verify latest dotm-install-channel.json \
 ## 发布与故障恢复
 
 - 公开发行仓库收到 `master` 或正式版标签的 push 时调用 `master` 上的可复用发布工作流。工作流要求来源提交属于 `master` 历史，正式标签须与 Cargo 版本相同。仓库须允许这两个工作流和其中固定版本的操作，并向发布 job 提供可写入 Release 的 `GITHUB_TOKEN`、`attestations: write` 和 OIDC。保留 `master` 作为工作流的唯一同名引用，保护正式标签及 `master`、`install-release-index` 的历史。更新索引分支需要允许工作流创建分支和快进推送。
-- 在 Ruby 3.4.x 环境检查 Rust 工程，以 Arch 非 root 账号和现有 PKGBUILD 构建锁定依赖。签名前在全新 Arch 环境用 `pacman -U` 安装产物，检查二进制版本、资源内容与 pacman 归属、系统组、tmpfiles 路径、文件权限和已初始化的空 SQLite 数据库。`build-arch.sh build SOURCE_REF OUTPUT_DIR` 产出包及待签清单。`build-arch.sh smoke PACKAGE MANIFEST` 从对应的源码检出在一次性 Arch 环境内实际安装、检查并打印证据。
+- 在 Ruby 3.4.x 环境检查 Rust 工程，以 Arch 非 root 账号和现有 PKGBUILD 构建锁定依赖。签名前在全新 Arch 环境用 `pacman -U` 安装产物，核对 pacman 包版本、`dotm --version` 中的 Cargo 版本及待签清单中的完整 `git_sha`。同时检查资源内容与 pacman 归属、系统组、tmpfiles 路径、文件权限和已初始化的空 SQLite 数据库。`build-arch.sh build SOURCE_REF OUTPUT_DIR` 产出包及待签清单。`build-arch.sh smoke PACKAGE MANIFEST` 从对应的源码检出在一次性 Arch 环境内实际安装、检查并打印证据。
 - 生成认证后先在草稿中放入包和完整索引，再下载并验签包。发布 job 使用可复用工作流所在提交的发布脚本，构建和认证仍绑定触发事件的源提交。重跑复核已经公开的文件，草稿的文件则可重新准备。工作流无法获得签名或发布权限时会停止。已有公开版本保持原字节。正式标签创建前，仓库可启用 GitHub 的不可变 Release 设置来约束后续更改。
 - 所有正式标签共用一个发布队列。GitHub Actions 的 `queue: max` 允许最多 100 个等待任务，超出容量的任务可重新运行。`channel.sh publish-stable TAG` 在队列中的 job 验签草稿资产后执行。它读取 GitHub 的全部公开正式版并逐段比较版本号。首个正式版本或高于所有现有正式版本的草稿公开时设置 GitHub Latest。迟到的较旧标签照常公开，供固定标签下载，现有 Latest 保持原版本。读取失败或正式标签格式不符时，草稿继续保留。正式版发布和 Latest 标记由同一队列控制。
 - `channel.sh advance-latest REMOTE INDEX --trusted-root FILE` 在发布预发行资产之后执行。它读取并认证旧索引，比较两份清单所记载的 Git 提交。候选必须位于 `master` 上并是当前已发布提交的后继。同一提交或更旧的祖先保持原索引，分叉停止。通过独立分支的一次 Git 快进提交原子切换完整索引。并发推送冲突时重新读取并验证当前索引后判断。保留已发布的版本资产，供已经固定下载地址的消费者使用。

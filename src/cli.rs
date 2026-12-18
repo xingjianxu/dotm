@@ -16,7 +16,7 @@ use crate::{
 #[command(
     name = "dotm",
     bin_name = "dotm",
-    version,
+    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("DOTM_GIT_COMMIT"), ")"),
     about = "构建并部署 dotm 配置包",
     disable_help_subcommand = true
 )]
@@ -160,7 +160,7 @@ fn localized_command() -> clap::Command {
                 let arg = arg.help_heading(heading);
                 match arg.get_id().as_str() {
                     "help" => arg.help("显示帮助"),
-                    "version" => arg.help("显示版本"),
+                    "version" => arg.help("显示版本与 Git 提交 ID"),
                     _ => arg,
                 }
             })

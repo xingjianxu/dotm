@@ -100,7 +100,7 @@ verify_resources() {
 }
 
 smoke() {
-    local package=$1 manifest=$2 installed state=/var/lib/dotm/state.db pkgver version digest
+    local package=$1 manifest=$2 installed state=/var/lib/dotm/state.db pkgver version git_sha digest
     [[ $EUID == 0 ]] || die 'run the package smoke check as root in an isolated Arch guest or container'
     if pacman -Q dotm >/dev/null 2>&1 || getent group dotm >/dev/null ||
         [[ -e /var/lib/dotm || -e /run/dotm || -e /usr/share/dotm || -L /usr/share/dotm ]]; then
@@ -110,9 +110,11 @@ smoke() {
     [[ "${digest%% *}" == "$(jq -er '.sha256' "$manifest")" ]] || die 'package SHA-256 digest differs'
     pkgver=$(jq -er '"\(.version)-\(.pkgrel)"' "$manifest")
     version=$(jq -er '.version | split(".r")[0]' "$manifest")
+    git_sha=$(jq -er '.git_sha' "$manifest")
+    [[ "$git_sha" =~ ^[a-f0-9]{40}$ ]] || die 'manifest Git SHA must be a full commit ID'
     pacman -U --noconfirm -- "$package"
     installed=$(pacman -Q dotm)
-    [[ "$installed" == "dotm $pkgver" && $(/usr/bin/dotm --version) == "dotm $version" ]] ||
+    [[ "$installed" == "dotm $pkgver" && $(/usr/bin/dotm --version) == "dotm $version ($git_sha)" ]] ||
         die 'installed package or executable version differs from the manifest'
     verify_resources
     getent group dotm

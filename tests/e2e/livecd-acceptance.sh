@@ -97,6 +97,7 @@ prepare_release() {
     binary_sha=${binary_sha%% *}
     expected_cli=$(sed -nE '/^\[package\]/,/^\[/s/^version = "([^"]+)"$/\1/p' "$repo/Cargo.toml")
     [[ $expected_cli =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'cannot read the product CLI version'
+    expected_cli+=" ($commit)"
     {
         printf 'test_checkout=%s\n' "$(git -C "$repo" rev-parse HEAD)"
         printf 'product_sha=%s\npackage_version=%s\nbinary_sha256=%s\ncli_version=%s\n' \
