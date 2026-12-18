@@ -569,7 +569,7 @@ fn generation_keeps_staged_inputs_private_while_waiting_for_the_workspace_key() 
     let site = Workspace::new();
     let identity = site.path("identity.txt");
     age_fixture::workspace_identity(&site.path("repo"), &identity);
-    site.host("file '/tmp/install-private-fixture', content: secret('fixture')");
+    site.host("file '/tmp/install-private-fixture', content: secret('@/secrets/fixture.age')");
     age_fixture::seal(
         &site.path("repo"),
         "fixture",
@@ -626,13 +626,14 @@ fn livecd_secret_preflight_without_installed_age_or_dotm() {
     assert!(env::var_os("DOTM_INSTALL_AGE_PACKAGE").is_some());
     let site = Workspace::new();
     site.host(
-        r#"use_module 'network/networkmanager', connections: {
-  labwireless: { type: :wifi, ssid: 'test-213', psk_secret: 'wifi.lab' }
+        r#"disable_cache!
+use_module 'network/networkmanager', connections: {
+  labwireless: { type: :wifi, ssid: 'test-213', psk_secret: '@/secrets/wifi.lab.age' }
 }"#,
     );
     site.put(
         "repo/hosts/other.rb",
-        "file '/tmp/sensitive', content: secret('other')\n",
+        "file '/tmp/sensitive', content: secret('@/secrets/other.age')\n",
     );
     let identity = site.path("identity.txt");
     age_fixture::workspace_identity(&site.path("repo"), &identity);
@@ -668,14 +669,24 @@ fn livecd_secret_preflight_without_installed_age_or_dotm() {
     );
     assert_eq!(
         manifest["secret_blobs"],
-        serde_json::json!({"wifi.lab": format!("{:x}", Sha256::digest(&selected))})
+        serde_json::json!({"secrets/wifi.lab.age": format!("{:x}", Sha256::digest(&selected))})
+    );
+    let requirements: Value =
+        serde_json::from_slice(&payload(&script, "requirements.json").unwrap()).unwrap();
+    assert!(
+        requirements["required_capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "secret-paths"),
+        "{requirements}"
     );
     assert!(payload(&script, "identity.age").is_none());
     let network: Value =
         serde_json::from_slice(&payload(&script, "network.json").unwrap()).unwrap();
     assert_eq!(
         network["connections"]["labwireless"]["psk_secret"],
-        "wifi.lab"
+        format!("{:x}", Sha256::digest(&selected))
     );
     assert!(!script.contains(std::str::from_utf8(WIFI_PSK).unwrap()));
     assert_eq!(

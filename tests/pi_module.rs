@@ -85,7 +85,9 @@ fn package_only_and_optional_files() {
             .is_empty()
     );
 
-    let result = build("use_module 'ai/pi', providers: {openai: {api_key_secret: 'openai.key'}}");
+    let result = build(
+        "use_module 'ai/pi', providers: {openai: {api_key_secret: '@/secrets/openai.key.age'}}",
+    );
     assert!(
         result
             .declarations
@@ -109,7 +111,7 @@ fn package_only_and_optional_files() {
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&models(&result)).unwrap(),
-        json!({"providers":{"openai":{"apiKey":"openai.key"}}})
+        json!({"providers":{"openai":{"apiKey":"secrets/openai.key.age"}}})
     );
 
     let result = build("use_module 'ai/pi', package: nil, extra_config: {theme: 'dark'}");
@@ -130,8 +132,8 @@ fn native_models_and_settings_keep_their_json_shape() {
         r#"
 use_module "ai/pi", package: nil,
   providers: {
-    openai: {api_key_secret: "primary", modelOverrides: {"gpt-5.4" => {maxTokens: 1024}}},
-    company: {api_key_secret: "other", api: "openai-completions", baseUrl: "https://example.com/v1",
+    openai: {api_key_secret: "@/secrets/primary.age", modelOverrides: {"gpt-5.4" => {maxTokens: 1024}}},
+    company: {api_key_secret: "@/secrets/other.age", api: "openai-completions", baseUrl: "https://example.com/v1",
       compat: {supportsStore: false}, models: [
         {id: "a/b", reasoning: true, input: ["text", "image"], contextWindow: 8192,
          thinkingLevelMap: {high: "high", max: nil}},
@@ -151,8 +153,8 @@ use_module "ai/pi", package: nil,
     assert_eq!(
         serde_json::from_slice::<Value>(&models(&result)).unwrap(),
         json!({"providers":{
-            "openai":{"apiKey":"primary","modelOverrides":{"gpt-5.4":{"maxTokens":1024}}},
-            "company":{"apiKey":"other","api":"openai-completions","baseUrl":"https://example.com/v1",
+            "openai":{"apiKey":"secrets/primary.age","modelOverrides":{"gpt-5.4":{"maxTokens":1024}}},
+            "company":{"apiKey":"secrets/other.age","api":"openai-completions","baseUrl":"https://example.com/v1",
                 "compat":{"supportsStore":false},"models":[
                     {"id":"a/b","reasoning":true,"input":["text","image"],"contextWindow":8192,
                      "thinkingLevelMap":{"high":"high","max":null}},
@@ -175,13 +177,13 @@ fn host_resolves_per_provider_conflicts_and_cancels_inherited_entries() {
         let path = root.path().join("features").join(name);
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("feature.rb"), format!(
-            "use_module 'ai/pi', providers: {{openai: {{api_key_secret: '{name}'}}, {other}: {{api_key_secret: '{other}'}}}}, extra_config: {{theme: 'light'}}"
+            "use_module 'ai/pi', providers: {{openai: {{api_key_secret: '@/secrets/{name}.age'}}, {other}: {{api_key_secret: '@/secrets/{other}.age'}}}}, extra_config: {{theme: 'light'}}"
         )).unwrap();
     }
     let error = evaluate(root.path(), "lab").unwrap_err().to_string();
     assert!(error.contains("providers"), "{error}");
     fs::write(root.path().join("hosts/lab.rb"),format!(
-        "default_user 'alice'\n{features}\nuse_module 'ai/pi', providers: {{openai: {{api_key_secret: 'chosen'}}, google: nil}}, extra_config: {{theme: nil}}"
+        "default_user 'alice'\n{features}\nuse_module 'ai/pi', providers: {{openai: {{api_key_secret: '@/secrets/chosen.age'}}, google: nil}}, extra_config: {{theme: nil}}"
     )).unwrap();
     let result = evaluate(root.path(), "lab").unwrap();
     assert!(result.inputs.reusable);
@@ -192,7 +194,7 @@ fn host_resolves_per_provider_conflicts_and_cancels_inherited_entries() {
             .any(|d| d.arguments == [SETTINGS])
     );
     let direct = build(
-        "use_module 'ai/pi', providers: {anthropic: {api_key_secret: 'anthropic'}, openai: {api_key_secret: 'chosen'}}",
+        "use_module 'ai/pi', providers: {anthropic: {api_key_secret: '@/secrets/anthropic.age'}, openai: {api_key_secret: '@/secrets/chosen.age'}}",
     );
     assert_eq!(models(&result), models(&direct));
 }
@@ -205,19 +207,19 @@ fn rejects_unmanaged_credentials_and_invalid_native_fields() {
         "providers: {openai: {apiKey: 'raw-value'}}",
         "providers: {openai: {api_key_secret: '../bad'}}",
         "providers: {openai: {}, 'openai' => nil}",
-        "providers: {OpenAI: {api_key_secret: 'key'}}",
-        "providers: {openai: {api_key_secret: 'key', headers: {Authorization: 'raw-value'}}}",
-        "providers: {openai: {api_key_secret: 'key', modelOverrides: {gpt: {apiKey: 'raw-value'}}}}",
-        "providers: {openai: {api_key_secret: 'key', models: [{id: 'test', headers: {}}]}}",
-        "providers: {openai: {api_key_secret: 'key', models: [{id: 'a'}, {id: 'a'}]}}",
-        "providers: {openai: {api_key_secret: 'key', models: [{id: 'a', maxTokens: 0}]}}",
-        "providers: {openai: {api_key_secret: 'key', models: [{name: 'a'}]}}",
-        "providers: {openai: {api_key_secret: 'key', baseUrl: 'http://example.com'}}",
-        "providers: {openai: {api_key_secret: 'key', baseUrl: 'https://raw-value@example.com'}}",
-        "providers: {openai: {api_key_secret: 'key', baseUrl: 'https://example.com?key=raw-value'}}",
-        "providers: {openai: {api_key_secret: 'key', compat: {supportsStore: 'yes'}}}",
-        "providers: {openai: {api_key_secret: 'key', api: 'invalid protocol'}}",
-        "providers: {openai: {api_key_secret: 'key', compat: {thinkingFormat: 'bad'}}}",
+        "providers: {OpenAI: {api_key_secret: '@/secrets/key.age'}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', headers: {Authorization: 'raw-value'}}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', modelOverrides: {gpt: {apiKey: 'raw-value'}}}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{id: 'test', headers: {}}]}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{id: 'a'}, {id: 'a'}]}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{id: 'a', maxTokens: 0}]}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{name: 'a'}]}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', baseUrl: 'http://example.com'}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', baseUrl: 'https://raw-value@example.com'}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', baseUrl: 'https://example.com?key=raw-value'}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', compat: {supportsStore: 'yes'}}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', api: 'invalid protocol'}}",
+        "providers: {openai: {api_key_secret: '@/secrets/key.age', compat: {thinkingFormat: 'bad'}}}",
         "extra_config: {theme: 'light', Theme: nil}",
         "extra_config: {apiKey: 'raw-value'}",
         "extra_config: {providers: {}}",
@@ -232,7 +234,8 @@ fn rejects_unmanaged_credentials_and_invalid_native_fields() {
 
 #[test]
 fn validates_resolved_keys_without_echoing_them() {
-    let result = build("use_module 'ai/pi', providers: {openai: {api_key_secret: 'key'}}");
+    let result =
+        build("use_module 'ai/pi', providers: {openai: {api_key_secret: '@/secrets/key.age'}}");
     let validate = file(&result, MODELS).attributes["validate"]
         .as_array()
         .unwrap();

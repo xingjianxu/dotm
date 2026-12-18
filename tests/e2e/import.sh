@@ -253,8 +253,8 @@ set -euo pipefail
 tag=$1
 cp hosts/dotm-control.rb before-secret-import.rb
 printf 'use_feature "sensitive-fixture"\n' >> hosts/dotm-control.rb
-printf 'file "/var/tmp/%s-sensitive", content: secret("import-fixture")\n' "$tag" > features/sensitive-fixture.rb
-printf 'synthetic deployed plaintext\n' | dotm secret set import-fixture
+printf 'file "/var/tmp/%s-sensitive", content: secret("@/secrets/import-fixture.age")\n' "$tag" > features/sensitive-fixture.rb
+printf 'synthetic deployed plaintext\n' | dotm secret set secrets/import-fixture.age
 cp hosts/dotm-control.rb with-secret.rb
 cp hosts/lab.rb other-owner.rb
 A

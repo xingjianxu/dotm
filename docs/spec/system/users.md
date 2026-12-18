@@ -38,20 +38,20 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 | `shell:` | `String \| Symbol \| nil` | 省略 | 可执行的绝对路径、`:nologin` 或显式 `nil`。省略时不发出 shell 声明。 |
 | `shell_on_withdrawal:` | `String` | 省略 | 撤回登录 shell 管理时使用的绝对路径。仅当 `shell:` 为路径时可用。 |
 | `linger:` | `Boolean` | 保留现值 | 开启或关闭该账号的 systemd linger。 |
-| `password_hash_secret:` | `String` | 保留现值 | age 敏感项名称，解密结果为 crypt 密码哈希。 |
+| `password_hash_secret:` | `String` | 保留现值 | 以 `@/` 为前缀的工作区 `.age` 路径，解密结果为 crypt 密码哈希。 |
 | `locked:` | `Boolean` | 省略 | `true` 锁定密码认证，`false` 解锁。只设置密码哈希时启用该密码。 |
 
 ### 附加组、登录 Shell 与密码规则
 
 - `:append` 保留未声明的附加组，加入 `groups:` 并移除 `remove_groups:`。`:exact` 在提供 `groups:` 时收敛到该集合，`groups: []` 清空附加组。`:exact` 禁止搭配 `remove_groups:`。两种模式均排除主组。
 - 指定绝对路径时使用 `login_shell` 管理。显式 `shell: nil` 发出 `login_shell(nil)`，保留当前 shell 并清除原有撤回登记。服务账号可用 `shell: :nologin` 设为 `/usr/bin/nologin`，此时禁止同时声明有效的登录 shell。若由 `shell/fish` 负责切换，省略 `system/users` 条目中的 `shell:`。
-- 整个配置仓库共用一对 age 密钥。尚未初始化时，在发起端运行 `dotm key init`。生成 yescrypt 哈希后，将输出通过管道交给 `dotm secret set`，使用工作区公钥加密并保存为敏感项 `alice.password_hash`。
+- 整个配置仓库共用一对 age 密钥。尚未初始化时，在发起端运行 `dotm key init`。生成 yescrypt 哈希后，将输出通过管道交给 `dotm secret set`，使用工作区公钥加密并保存为密文 `secrets/alice.password_hash.age`。
 
   ```sh
-  mkpasswd -m yescrypt | dotm secret set alice.password_hash
+  mkpasswd -m yescrypt | dotm secret set secrets/alice.password_hash.age
   ```
 
-  在账号条目设置 `password_hash_secret: "alice.password_hash"`。有密码哈希声明时，默认启用该密码，可用 `locked: true` 保持锁定。仅声明 `locked: false` 时，账号必须已有可用的密码哈希。
+  在账号条目设置 `password_hash_secret: "@/secrets/alice.password_hash.age"`。有密码哈希声明时，默认启用该密码，可用 `locked: true` 保持锁定。仅声明 `locked: false` 时，账号必须已有可用的密码哈希。
 - `root` 禁止设置 `uid:`、`primary_group:`、`home:`、`system:`、`create_home:`、`move_home:` 及 `groups_mode: :exact`。
 <!-- #endregion params -->
 

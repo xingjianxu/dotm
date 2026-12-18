@@ -266,7 +266,7 @@ fn rejects_invalid_credential_declarations_before_loading_secrets() {
         ),
         ("credentials: []", "credentials"),
         (
-            "credentials: { '*.example.org' => { username: 'alice', token_secret: 'git.token' } }",
+            "credentials: { '*.example.org' => { username: 'alice', token_secret: '@/secrets/git.token.age' } }",
             "credentials",
         ),
         (
@@ -278,11 +278,11 @@ fn rejects_invalid_credential_declarations_before_loading_secrets() {
             "token_secret",
         ),
         (
-            "credentials: { 'git.example.org' => { username: '', token_secret: 'git.token' } }",
+            "credentials: { 'git.example.org' => { username: '', token_secret: '@/secrets/git.token.age' } }",
             "username",
         ),
         (
-            r#"credentials: { "git.example.org" => { username: "one\ttwo", token_secret: "git.token" } }"#,
+            r#"credentials: { "git.example.org" => { username: "one\ttwo", token_secret: "@/secrets/git.token.age" } }"#,
             "username",
         ),
         (
@@ -308,7 +308,7 @@ fn declared_credentials_use_global_encrypted_items() {
         .current_dir(root.path())
         .env("XDG_CACHE_HOME", root.path().join("cache"))
         .env("XDG_CONFIG_HOME", root.path().join("config"))
-        .args(["secret", "set", "git.token"])
+        .args(["secret", "set", "secrets/git.token.age"])
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -318,8 +318,8 @@ fn declared_credentials_use_global_encrypted_items() {
     fs::write(
         root.path().join("features/git_credentials.rb"),
         r#"use_module "dev/git", package: nil, credentials: {
-            "old.example.org" => { username: "old", token_secret: "unused" },
-            "GIT.example.org" => { username: "wrong", token_secret: "unused" }
+            "old.example.org" => { username: "old", token_secret: "@/secrets/unused.age" },
+            "GIT.example.org" => { username: "wrong", token_secret: "@/secrets/unused.age" }
         }"#,
     )
     .unwrap();
@@ -329,7 +329,7 @@ fn declared_credentials_use_global_encrypted_items() {
 use_feature "git_credentials"
 use_module "dev/git", credential_helpers: { default: :store }, credentials: {
     "old.example.org" => nil,
-    "GIT.example.org" => { username: "aléx@example.org", token_secret: "git.token" }
+    "GIT.example.org" => { username: "aléx@example.org", token_secret: "@/secrets/git.token.age" }
 }
 for_user("bob") { use_module "dev/git", package: nil, credential_helpers: { default: :store } }
 "#,
@@ -354,7 +354,7 @@ for_user("bob") { use_module "dev/git", package: nil, credential_helpers: { defa
         panic!("expected a single secret reference between URL components");
     };
     assert_eq!(prefix, b"https://al%C3%A9x%40example.org:");
-    assert_eq!(item.name, "git.token");
+    assert_eq!(item.name, "secrets/git.token.age");
     assert_eq!(serde_json::to_value(format).unwrap(), "url_userinfo");
     assert_eq!(suffix, b"@git.example.org\n");
     for file in &evaluation.declarations {
@@ -372,7 +372,7 @@ for_user("bob") { use_module "dev/git", package: nil, credential_helpers: { defa
         &root,
         r#"default_user "alice"
 use_module "dev/git", package: nil, credentials: {
-    "git.example.org" => { username: "alice", token_secret: "git.token" }
+    "git.example.org" => { username: "alice", token_secret: "@/secrets/git.token.age" }
 }
 "#,
     );

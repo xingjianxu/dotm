@@ -1321,7 +1321,7 @@ fn livecd_k1_contract_verified_reader_requires_one_global_recipient() {
     fs::create_dir(root.join("hosts")).unwrap();
     fs::write(
         root.join("hosts/lab.rb"),
-        "file '/tmp/sample', content: secret('sample')",
+        "file '/tmp/sample', content: secret('@/secrets/sample.age')",
     )
     .unwrap();
     age_fixture::workspace_identity(root, &root.join("host.id"));
@@ -1334,13 +1334,25 @@ fn livecd_k1_contract_verified_reader_requires_one_global_recipient() {
     let manifest = serde_json::to_value(&bundle.manifest).unwrap();
     let recipient = manifest["age_recipient"].as_str().unwrap();
     let another = age::pq::Identity::generate().to_public().to_string();
-    for replacement in [
+    let mut variants = [
         json!(null),
         json!([recipient, another]),
         json!("invalid recipient"),
-    ] {
+    ]
+    .into_iter()
+    .map(|replacement| {
         let mut manifest = manifest.clone();
         manifest["age_recipient"] = replacement;
+        (manifest, false)
+    })
+    .collect::<Vec<_>>();
+    let mut unnamed = manifest;
+    unnamed["required_capabilities"] = json!(["workspace_age_key"]);
+    variants.push((unnamed.clone(), false));
+    unnamed["declarations"][0]["content"]["secret_parts"][0]["item"]["name"] = json!("sample");
+    variants.push((unnamed, true));
+
+    for (manifest, expected_legacy_compatibility) in variants {
         let encoded = serde_json::to_vec(&manifest).unwrap();
         let encoder = zstd::stream::Encoder::new(Vec::new(), 0).unwrap();
         let mut archive = tar::Builder::new(encoder);
@@ -1357,6 +1369,11 @@ fn livecd_k1_contract_verified_reader_requires_one_global_recipient() {
         }
         let compressed = archive.into_inner().unwrap().finish().unwrap();
         let digest = format!("{:x}", Sha256::digest(&compressed));
-        assert!(dotm::bundle::read_verified(&compressed, &digest).is_err());
+        let verified = dotm::bundle::read_verified(&compressed, &digest);
+        assert_eq!(
+            verified.is_ok(),
+            expected_legacy_compatibility,
+            "{verified:?}"
+        );
     }
 }

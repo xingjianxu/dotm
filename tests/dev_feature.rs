@@ -104,7 +104,7 @@ use_feature "builtin/dev", package: %w[uv jq uv],
   rust: { mirror: :official, extra_config: "[net]\nretry = 4" },
   js: { pnpm: false, bun: true },
   git: { "name" => "Alice", email: "alice@example.com", aliases: { co: "checkout" } },
-  gh: { credentials: { "github.com" => {username: "alice", token_secret: "gh.token"} },
+  gh: { credentials: { "github.com" => {username: "alice", token_secret: "@/secrets/gh.token.age"} },
         extra_config: {editor: "vim"} }
 for_user "bob" do
   use_feature "builtin/dev", package: nil, git: { name: "Bob" }

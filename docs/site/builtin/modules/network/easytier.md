@@ -23,7 +23,7 @@
 ~~~ruby [hosts/office.rb]
 use_module "network/easytier",
   network_name: "office-mesh",
-  network_key_secret: "easytier.office",
+  network_key_secret: "@/secrets/easytier.office.age",
   ipv4: "10.144.144.10/24",
   listeners: "tcp://192.0.2.10:11010"
 ~~~
@@ -31,7 +31,7 @@ use_module "network/easytier",
 ~~~ruby [hosts/laptop.rb]
 use_module "network/easytier",
   network_name: "office-mesh",
-  network_key_secret: "easytier.office",
+  network_key_secret: "@/secrets/easytier.office.age",
   ipv4: "10.144.144.11/24",
   peers: "tcp://192.0.2.10:11010"
 ~~~
@@ -65,7 +65,7 @@ use_module "network/easytier",
 [初始化工作区 age 密钥](../../../secrets.md)后，录入一份组网密钥供 `office` 与 `laptop` 引用。
 
 ~~~bash
-dotm secret edit easytier.office
+dotm secret edit secrets/easytier.office.age
 ~~~
 
 [敏感配置与密钥初始化](../../../secrets.md)

@@ -100,13 +100,8 @@ fn new_workspace(directory: &Path) -> PathBuf {
     root
 }
 
-fn workspace_bytes(root: &Path) -> [Vec<u8>; 3] {
-    [
-        "keys/dotm.pub",
-        "secrets/metadata.json",
-        "secrets/token.age",
-    ]
-    .map(|name| fs::read(root.join(name)).unwrap())
+fn workspace_bytes(root: &Path) -> [Vec<u8>; 2] {
+    ["keys/dotm.pub", "secrets/token.age"].map(|name| fs::read(root.join(name)).unwrap())
 }
 
 fn wait_until_interruptible_wait(process: &mut Process, signal: Signal) {
@@ -147,7 +142,7 @@ fn secret_set_cancels_fifo_open_without_a_writer() {
     for signal in [Signal::SIGINT, Signal::SIGTERM] {
         let mut child = Process(
             dotm(&root)
-                .args(["secret", "set", "token", "--from-file", "input"])
+                .args(["secret", "set", "secrets/token.age", "--from-file", "input"])
                 .spawn()
                 .unwrap(),
         );
@@ -184,7 +179,7 @@ fn secret_set_does_not_change_the_callers_stdin_flags() {
         writer.write_all(b"synthetic stdin fixture").unwrap();
         let mut child = Process(
             dotm(&root)
-                .args(["secret", "set", "token"])
+                .args(["secret", "set", "secrets/token.age"])
                 .stdin(Stdio::from(reader.try_clone().unwrap()))
                 .spawn()
                 .unwrap(),
@@ -213,7 +208,7 @@ fn secret_set_does_not_change_the_callers_stdin_flags() {
                     .unwrap())
                 .success()
             );
-            assert_ne!(workspace_bytes(&root)[2], before[2]);
+            assert_ne!(workspace_bytes(&root)[1], before[1]);
         }
         assert_eq!(
             fcntl(&reader, FcntlArg::F_GETFL).unwrap(),
@@ -309,7 +304,7 @@ wait
     let mut command = dotm(root);
     command
         .env("VISUAL", "sh editor.sh")
-        .args(["secret", "edit", "token"]);
+        .args(["secret", "edit", "secrets/token.age"]);
     let mut dotm = terminal::Terminal::spawn(command);
     dotm.prompt();
     dotm.send(terminal::PASSPHRASE);
@@ -421,7 +416,7 @@ fn livecd_k1_contract_rotate_interrupted_at_passphrase_preserves_the_workspace()
     fs::create_dir_all(root.join("hosts")).unwrap();
     fs::write(
         root.join("hosts/lab.rb"),
-        "file '/tmp/token', content: secret('token')",
+        "file '/tmp/token', content: secret('@/secrets/token.age')",
     )
     .unwrap();
     age_fixture::workspace_identity(root, &root.join("keys.txt"));
@@ -433,7 +428,6 @@ fn livecd_k1_contract_rotate_interrupted_at_passphrase_preserves_the_workspace()
     let paths = [
         "keys/dotm.pub",
         "secrets/token.age",
-        "secrets/metadata.json",
         "../data/dotm/identity.age",
     ];
     let saved = paths.map(|path| fs::read(root.join(path)).unwrap());

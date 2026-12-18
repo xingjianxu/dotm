@@ -51,12 +51,12 @@ record 0 age-fixture seed_age_fixture "$workspace" a b
 
 on_a 'cat > hosts/client.rb' <<RUBY
 use_module "network/easytier", network_name: "dotm-lab",
-  network_key_secret: "easytier.lab", ipv4: "10.0.0.21/24",
+  network_key_secret: "@/secrets/easytier.lab.age", ipv4: "10.0.0.21/24",
   peers: "tcp://$lan_b:11040"
 RUBY
 on_a 'cat > lab-good.rb' <<RUBY
 use_module "network/easytier", network_name: "dotm-lab",
-  network_key_secret: "easytier.lab", ipv4: "10.0.0.22/24",
+  network_key_secret: "@/secrets/easytier.lab.age", ipv4: "10.0.0.22/24",
   listeners: ["tcp://$lan_b:11040", "udp://$lan_b:11041"], extra_config: "latency_first = FLAGS_VALUE"
 RUBY
 write_lab() { on_a "sed s/FLAGS_VALUE/$1/ lab-good.rb > hosts/lab.rb"; }
@@ -64,7 +64,7 @@ write_lab() { on_a "sed s/FLAGS_VALUE/$1/ lab-good.rb > hosts/lab.rb"; }
 write_lab 1
 marker=private-easytier-acceptance-key
 key="$marker "'" ${ET_UNUSED} \backslash'
-printf '%s\r\n' "$key" | record 0 shared-secret on_a 'dotm secret set easytier.lab'
+printf '%s\r\n' "$key" | record 0 shared-secret on_a 'dotm secret set secrets/easytier.lab.age'
 
 record 0 b-previous-config root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -161,11 +161,11 @@ cmp "$out/b-after-update.stdout" "$out/b-failed-update-preserved.stdout"
 record 0 a-to-b-after-rejection ping_mesh a 10.0.0.22
 
 write_lab true
-printf '\r\n' | record 0 lab-empty-secret on_a 'dotm secret set easytier.lab'
+printf '\r\n' | record 0 lab-empty-secret on_a 'dotm secret set secrets/easytier.lab.age'
 record 1 empty-key-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 b-empty-key-preserved root_guest b "$snapshot"
 cmp "$out/b-after-update.stdout" "$out/b-empty-key-preserved.stdout"
-printf '%s\r\n' "$key" | record 0 lab-reset-secret on_a 'dotm secret set easytier.lab'
+printf '%s\r\n' "$key" | record 0 lab-reset-secret on_a 'dotm secret set secrets/easytier.lab.age'
 
 on_a "sed -i 's/ipv4: \"10.0.0.21\/24\",/dhcp: true,/' hosts/client.rb"
 record 0 client-dhcp-apply on_a 'dotm apply --sudo --json'

@@ -14,7 +14,7 @@ use super::{
     read_verified, secrets, sha256,
 };
 
-const INDEX_VERSION: u32 = 9;
+const INDEX_VERSION: u32 = 10;
 const BUNDLES_PER_HOST: usize = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -70,6 +70,8 @@ struct IndexEntry {
     host: String,
     workspace_fingerprint: String,
     inputs: Inputs,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    secret_paths: BTreeSet<String>,
 }
 
 impl Cache {
@@ -160,6 +162,10 @@ impl Cache {
             mut logs,
         } = encode(evaluation, &workspace, &workspace_id)?;
         let entry = IndexEntry {
+            secret_paths: manifest
+                .secret_items()
+                .map(|item| item.name.clone())
+                .collect(),
             sha256: sha256(&bytes),
             workspace_id,
             host: manifest.host,
@@ -167,7 +173,7 @@ impl Cache {
             inputs,
         };
         let _lock = self.lock()?;
-        if !entry.inputs.matches_workspace(&workspace) {
+        if !entry.matches_workspace(&workspace) {
             return Err(BundleError::WorkspaceChanged(host.to_owned()));
         }
         let mut index = self.read_index()?;
@@ -302,7 +308,7 @@ impl Default for Index {
 impl Index {
     fn upgrade(mut self) -> Self {
         if (2..INDEX_VERSION).contains(&self.version) {
-            // Old indices predate directory tracking, built-in resolution, port validation, or dynamic input checks.
+            // Old indices may contain packages whose secret inputs were resolved by name.
             // Rebuild entries while retaining responsibility for cached files.
             self.pending_prune
                 .extend(self.entries.drain(..).map(|entry| entry.sha256));
@@ -352,13 +358,23 @@ impl IndexEntry {
         self.workspace_id == workspace_id
             && self.host == host
             && self.inputs.reusable
-            && [secrets::PUBLIC_KEY, secrets::METADATA].iter().all(|path| {
-                self.inputs.read_files.contains_key(*path)
-                    || self
-                        .inputs
-                        .missing_paths
-                        .iter()
-                        .any(|missing| missing == path)
+            && self.matches_workspace(workspace)
+    }
+
+    fn matches_workspace(&self, workspace: &Path) -> bool {
+        let public_key = secrets::PUBLIC_KEY;
+        let public_key_matches = if self.inputs.read_files.contains_key(public_key) {
+            secrets::is_regular_input(workspace, public_key)
+        } else {
+            self.inputs
+                .missing_paths
+                .iter()
+                .any(|path| path == public_key)
+        };
+        public_key_matches
+            && self.secret_paths.iter().all(|path| {
+                self.inputs.read_files.contains_key(path)
+                    && secrets::is_regular_input(workspace, path)
             })
             && self.inputs.matches_workspace(workspace)
     }
@@ -370,6 +386,11 @@ impl IndexEntry {
             || manifest.workspace_fingerprint != self.workspace_fingerprint
             || manifest.host != self.host
             || manifest.directory_trees.len() != self.inputs.workspace_directory_sources().count()
+            || manifest
+                .secret_items()
+                .map(|item| &item.name)
+                .collect::<BTreeSet<_>>()
+                != self.secret_paths.iter().collect::<BTreeSet<_>>()
             || manifest.workspace_fingerprint != fingerprint(&self.inputs, manifest)?
         {
             return Err(invalid("manifest does not match cache index"));

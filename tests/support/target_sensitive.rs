@@ -67,7 +67,7 @@ fn apply_rejects_symlink_and_uses_only_one_expected_identity() {
     put(
         root,
         HOST,
-        format!("file {target:?}, content: secret('sample'), mode: 0o600"),
+        format!("file {target:?}, content: secret('@/secrets/sample.age'), mode: 0o600"),
     );
     seal(root, "sample", b"test secret");
     let bundle = build(root);
@@ -117,7 +117,9 @@ fn file_validate_sensitive_failures_redact_both_streams() {
     put(
         root,
         HOST,
-        format!("file {path:?}, content: secret('token'), mode: 0o600, validate: {validator}"),
+        format!(
+            "file {path:?}, content: secret('@/secrets/token.age'), mode: 0o600, validate: {validator}"
+        ),
     );
     let bundle = build(root);
     let applied = apply::prepare_with_identity(&bundle, &state, &machine, &identity)
@@ -143,7 +145,9 @@ fn url_userinfo_secret_is_encoded_only_on_target_and_rejects_invalid_bytes() {
     put(
         root,
         HOST,
-        format!("file {target:?}, content: secret('token', format: :url_userinfo), mode: 0o600"),
+        format!(
+            "file {target:?}, content: secret('@/secrets/token.age', format: :url_userinfo), mode: 0o600"
+        ),
     );
     let build_case = |value: &[u8]| {
         seal(root, "token", value);
@@ -155,7 +159,11 @@ fn url_userinfo_secret_is_encoded_only_on_target_and_rejects_invalid_bytes() {
     assert_eq!(bundle.manifest.format_version, 2);
     assert_eq!(
         bundle.manifest.required_capabilities,
-        ["secret_format_url_userinfo", "workspace_age_key"]
+        [
+            "secret_format_url_userinfo",
+            "secret_paths",
+            "workspace_age_key"
+        ]
     );
     assert!(
         bundle
@@ -202,13 +210,17 @@ fn toml_string_secret_applies_literal_data_and_redacts_validation_errors() {
         root,
         HOST,
         format!(
-            "file {target:?}, content: concat('key = ', secret('key', format: :toml_string), \"\\n\"), mode: 0o600\n"
+            "file {target:?}, content: concat('key = ', secret('@/secrets/key.age', format: :toml_string), \"\\n\"), mode: 0o600\n"
         ),
     );
     let bundle = build(root);
     assert_eq!(
         bundle.manifest.required_capabilities,
-        ["secret_format_toml_string", "workspace_age_key"]
+        [
+            "secret_format_toml_string",
+            "secret_paths",
+            "workspace_age_key"
+        ]
     );
     assert!(
         bundle
@@ -258,7 +270,7 @@ fn nm_psk_renders_valid_values_and_encrypts_the_hidden_backup() {
     fs::write(&target, previous).unwrap();
     let declaration = format!(
         "file {target:?}, mode: 0o600, backup: :hidden, \
-         content: concat('psk=', secret('wifi.key', format: :nm_psk), \"\\n\")\n"
+         content: concat('psk=', secret('@/secrets/wifi.key.age', format: :nm_psk), \"\\n\")\n"
     );
 
     let rendered_secret = " private-fixture \\ #;= ";
@@ -282,6 +294,7 @@ fn nm_psk_renders_valid_values_and_encrypts_the_hidden_backup() {
             [
                 "file_hidden_backup",
                 "secret_format_nm_psk",
+                "secret_paths",
                 "workspace_age_key"
             ]
         );
@@ -384,7 +397,7 @@ fn ppp_word_quotes_credentials_and_rejects_invalid_decrypted_values() {
         HOST,
         format!(
             "file {target:?}, mode: 0o600, content: \
-             concat('password ', secret('{SECRET_NAME}', format: :ppp_word), \"\n\")"
+             concat('password ', secret('@/secrets/{SECRET_NAME}.age', format: :ppp_word), \"\n\")"
         ),
     );
 
@@ -402,7 +415,11 @@ fn ppp_word_quotes_credentials_and_rejects_invalid_decrypted_values() {
         assert_eq!(bundle.manifest.format_version, 2);
         assert_eq!(
             bundle.manifest.required_capabilities,
-            ["secret_format_ppp_word", "workspace_age_key"]
+            [
+                "secret_format_ppp_word",
+                "secret_paths",
+                "workspace_age_key"
+            ]
         );
         let prepared = apply::prepare_with_identity(&bundle, &state, &machine, &identity).unwrap();
         assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
@@ -449,7 +466,7 @@ fn ppp_word_quotes_credentials_and_rejects_invalid_decrypted_values() {
         HOST,
         format!(
             "file {target:?}, mode: 0o600, backup: :hidden, \
-             content: concat('password ', secret('{SECRET_NAME}', format: :ppp_word), \"\n\"), \
+             content: concat('password ', secret('@/secrets/{SECRET_NAME}.age', format: :ppp_word), \"\n\"), \
              validate: [{shell:?}, '-c', {validator:?}, 'validate', '%s']"
         ),
     );
@@ -495,7 +512,7 @@ fn sensitive_validation_failure_keeps_original_and_never_publishes_a_backup() {
         root,
         HOST,
         format!(
-            "file {target:?}, content: concat(secret('wifi.key', format: :nm_psk), \"\\n\"), \
+            "file {target:?}, content: concat(secret('@/secrets/wifi.key.age', format: :nm_psk), \"\\n\"), \
          backup: :hidden, mode: 0o600, validate: [{shell:?}, '-c', {validator:?}, 'check', '%s']"
         ),
     );
@@ -538,7 +555,7 @@ fn failed_xray_test_does_not_leak_decrypted_key_in_apply_or_sqlite() {
     put(
         root,
         HOST,
-        "use_module 'network/xray', role: :server, uuid_secret: 'xray.uuid', private_key_secret: 'xray.private_key'",
+        "use_module 'network/xray', role: :server, uuid_secret: '@/secrets/xray.uuid.age', private_key_secret: '@/secrets/xray.private_key.age'",
     );
     let declarations = crate::build::evaluate(root, "lab").unwrap().declarations;
     let restart = declarations
@@ -570,7 +587,7 @@ fn failed_xray_test_does_not_leak_decrypted_key_in_apply_or_sqlite() {
 
     let identity = age_workspace(root);
     let file_and_action = format!(
-        r#"file {target:?}, content: concat('{{"privateKey":', secret("xray.private_key", format: :json_string), "}}"), mode: 0o600
+        r#"file {target:?}, content: concat('{{"privateKey":', secret("@/secrets/xray.private_key.age", format: :json_string), "}}"), mode: 0o600
 action "restart-xray", watch: [{target:?}], command: {command:?}
 "#
     );
@@ -673,9 +690,9 @@ fn json_string_secrets_build_plan_and_apply_with_redaction_and_escaping() {
         root,
         "hosts/lab/config.erb",
         r#"{
-  "uuid": <%= secret("uuid", format: :json_string) %>,
-  "key": <%= secret("key", format: :json_string) %>,
-  "quoted": <%= secret("quoted", format: :json_string) %>
+  "uuid": <%= secret("@/secrets/uuid.age", format: :json_string) %>,
+  "key": <%= secret("@/secrets/key.age", format: :json_string) %>,
+  "quoted": <%= secret("@/secrets/quoted.age", format: :json_string) %>
 }
 "#,
     );
@@ -683,7 +700,7 @@ fn json_string_secrets_build_plan_and_apply_with_redaction_and_escaping() {
     assert_eq!(bundle.manifest.format_version, 2);
     assert_eq!(
         bundle.manifest.required_capabilities,
-        ["secret_format", "workspace_age_key"]
+        ["secret_format", "secret_paths", "workspace_age_key"]
     );
     for blob in bundle.blobs.values() {
         for (_, _, plaintext) in credentials {
@@ -741,7 +758,7 @@ fn target_rejects_non_utf8_json_string_secrets_without_disclosing_bytes() {
         root,
         HOST,
         format!(
-            r#"file {target:?}, content: secret("bad", format: :json_string)
+            r#"file {target:?}, content: secret("@/secrets/bad.age", format: :json_string)
 "#
         ),
     );
@@ -778,8 +795,8 @@ fn default_and_explicit_raw_secrets_keep_original_bytes() {
         root,
         HOST,
         format!(
-            r#"file {implicit:?}, content: secret("raw"), mode: 0o600
-file {explicit:?}, content: secret("raw", format: :raw), mode: 0o600
+            r#"file {implicit:?}, content: secret("@/secrets/raw.age"), mode: 0o600
+file {explicit:?}, content: secret("@/secrets/raw.age", format: :raw), mode: 0o600
 "#
         ),
     );
@@ -787,7 +804,10 @@ file {explicit:?}, content: secret("raw", format: :raw), mode: 0o600
     seal(root, "raw", original);
     let bundle = build(root);
     assert_eq!(bundle.manifest.format_version, 2);
-    assert_eq!(bundle.manifest.required_capabilities, ["workspace_age_key"]);
+    assert_eq!(
+        bundle.manifest.required_capabilities,
+        ["secret_paths", "workspace_age_key"]
+    );
     let manifest = serde_json::to_value(&bundle.manifest).unwrap();
     for file in manifest["declarations"].as_array().unwrap() {
         let [fragment] = file["content"]["secret_parts"]
@@ -820,7 +840,7 @@ fn target_password_plan_redacts_hash_and_blocks_unprivileged_shadow_reads() {
         root,
         HOST,
         format!(
-            "use_module 'system/users', users: {{{name:?} => {{password_hash_secret: 'login-hash', locked: true}}}}"
+            "use_module 'system/users', users: {{{name:?} => {{password_hash_secret: '@/secrets/login-hash.age', locked: true}}}}"
         ),
     );
     let hash = "$6$fixture$synthetic-password-hash-for-target-planning";

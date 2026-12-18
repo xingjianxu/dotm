@@ -62,22 +62,22 @@ base=$1 tag=$2
 mkdir -m 0700 private
 mkdir -p hosts/lab
 cat > hosts/lab.rb <<RUBY
-file '$base/whole', content: secret('whole'), mode: 0o600
+file '$base/whole', content: secret('@/secrets/whole.age'), mode: 0o600
 for_user 'alice' do
   file '~/$tag/rendered', content: template('rendered.erb'), mode: 0o600
 end
-for_user('runner') { file '~/$tag-fallback', content: secret('fallback'), mode: 0o600 }
+for_user('runner') { file '~/$tag-fallback', content: secret('@/secrets/fallback.age'), mode: 0o600 }
 RUBY
 cat > hosts/lab/rendered.erb <<'ERB'
-user=<%= secret('userpart') %>
-host=<%= secret('hostpart') %>
+user=<%= secret('@/secrets/userpart.age') %>
+host=<%= secret('@/secrets/hostpart.age') %>
 ERB
-printf 'private-whole-20\0\377\n' | dotm secret set whole
-printf 'private-user-20' | dotm secret set userpart
-printf 'private-host-20' | dotm secret set hostpart
-printf 'private-fallback-20' | dotm secret set fallback
-printf 'private-disjoint-host-20' | dotm secret set lone-host
-printf 'private-disjoint-user-20' | dotm secret set lone-user
+printf 'private-whole-20\0\377\n' | dotm secret set secrets/whole.age
+printf 'private-user-20' | dotm secret set secrets/userpart.age
+printf 'private-host-20' | dotm secret set secrets/hostpart.age
+printf 'private-fallback-20' | dotm secret set secrets/fallback.age
+printf 'private-disjoint-host-20' | dotm secret set secrets/lone-host.age
+printf 'private-disjoint-user-20' | dotm secret set secrets/lone-user.age
 BASH
 record 0 plan on_a 'dotm plan --host lab --sudo --json'
 python3 - "$out/plan.stdout" "$base/whole" "$user_path/rendered" <<'PY'
@@ -128,7 +128,7 @@ record 0 redact-previous on_a 'dotm plan --host lab --sudo --json'
 record 0 reset-configuration on_a 'cp private/host-original hosts/lab.rb'
 record 0 disjoint-source on_b "sudo -n install -m 0600 /dev/null '$user_path/disjoint'; sudo -n bash -c \"printf original > '$user_path/disjoint'\""
 on_a "cat >> hosts/lab.rb" <<RUBY
-for_user('alice') { file '~/$tag/disjoint', content: concat(secret('lone-user'), secret('lone-host')) }
+for_user('alice') { file '~/$tag/disjoint', content: concat(secret('@/secrets/lone-user.age'), secret('@/secrets/lone-host.age')) }
 RUBY
 record 0 shared-key-backup on_a 'dotm plan --host lab --sudo --json'
 jq -e --arg path "$user_path/disjoint" '.hosts[0].changes[] | select(.path == $path) | .encrypted_backup == true' "$out/shared-key-backup.stdout"
@@ -136,17 +136,17 @@ record 0 remove-unmanaged-source on_b "sudo -n rm '$user_path/disjoint'"
 record 0 disjoint-without-backup on_a 'dotm plan --host lab --sudo --json'
 record 0 reset-after-disjoint on_a 'cp private/host-original hosts/lab.rb'
 
-record 2 import-invalid-target on_a "dotm import '$source_dir/import' features/auth.txt --user alice --secret imported --sudo"
-record 1 import-insufficient on_a "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret imported"
+record 2 import-invalid-target on_a "dotm import '$source_dir/import' features/auth.txt --user alice --secret secrets/imported.age --sudo"
+record 1 import-insufficient on_a "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age"
 grep -Fiq 'permission denied' "$out/import-insufficient.stderr"
 record 0 import-no-write on_a 'test ! -e features/auth.rb && test ! -e hosts/lab/auth.rb && test ! -e secrets/imported.age'
-record 0 import on_a "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret imported --sudo"
+record 0 import on_a "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age --sudo"
 record 0 check-import on_a 'bash -s' <<'BASH'
 set -euo pipefail
 grep -q 'content: secret' hosts/lab/auth.rb
 ruby -c hosts/lab/auth.rb
 test ! -e hosts/lab/import
-for path in hosts/lab/auth.rb secrets/imported.age secrets/metadata.json; do
+for path in hosts/lab/auth.rb secrets/imported.age; do
     [[ $(stat -c '%U' "$path") == runner ]]
 done
 if grep -raqF 'private-origin-import-20' hosts; then exit 1; fi
@@ -163,7 +163,7 @@ record 0 refresh-fixture remote admin-a "sudo -n bash -s -- '$source_dir'" <<'BA
 set -euo pipefail
 printf 'private-origin-refresh-20\0\374\n' > "$1/import"
 BASH
-record 0 import-refresh on_a "dotm import '~/$tag/import' hosts/lab/auth.rb --user alice --secret imported --sudo"
+record 0 import-refresh on_a "dotm import '~/$tag/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age --sudo"
 record 0 check-refresh on_a 'bash -s' <<'BASH'
 set -euo pipefail
 cmp hosts/lab/auth.rb private/import-before.rb
@@ -204,7 +204,7 @@ BASH
 # Run a real ENOSPC during encryption, expand the same filesystem, and retry.
 record 0 failure-fixture on_b "sudo -n mkdir -p '$base/limited' && sudo -n mount -t tmpfs -o size=1M tmpfs '$base/limited' && sudo -n dd if=/dev/zero of='$base/limited/blocked' bs=1024 count=960 status=none && sudo -n chmod 600 '$base/limited/blocked'"
 on_a 'cat >> hosts/lab.rb' <<RUBY
-file '$base/limited/blocked', content: secret('whole'), mode: 0o600
+file '$base/limited/blocked', content: secret('@/secrets/whole.age'), mode: 0o600
 RUBY
 last_success() { on_b "sudo -n sqlite3 /var/lib/dotm/state.db \"SELECT bundle_sha256 FROM apply_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1\""; }
 record 0 before-failure last_success
@@ -219,7 +219,7 @@ record 0 recovered-backup on_b "sudo -n bash -c 'dotm decrypt \"$base/limited/bl
 # A later ordinary declaration must still protect the old bytes and their backup.
 record 0 checkpoint-fixture on_b "sudo -n sqlite3 /var/lib/dotm/state.db \"CREATE TRIGGER i20_failure BEFORE INSERT ON apply_run_resources WHEN NEW.path='$base/unrecorded' BEGIN SELECT RAISE(ABORT,'sensitive completion checkpoint'); END;\""
 on_a "cp hosts/lab.rb private/before-checkpoint && cat >> hosts/lab.rb" <<RUBY
-file '$base/unrecorded', content: secret('whole'), mode: 0o600
+file '$base/unrecorded', content: secret('@/secrets/whole.age'), mode: 0o600
 RUBY
 record 1 checkpoint-failure on_a 'dotm apply --host lab --sudo --json'
 record 0 still-sensitive on_b "sudo -n bash -s -- '$base'" <<'BASH'

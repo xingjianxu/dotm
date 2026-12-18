@@ -100,13 +100,13 @@ record 0 b-host root_guest b 'dotm config set host lab'
 record 0 workspace on_a "bash -s -- '$wan'" <<'WORKSPACE'
 set -euo pipefail
 cat > hosts/lab.rb <<RUBY
-use_module "network/dae", node_secrets: "dae.node", wan_interface: "$1",
+use_module "network/dae", node_secrets: "@/secrets/dae.node.age", wan_interface: "$1",
   policy: :fixed, fallback: :direct, extra_config: "check_interval: 45s"
 RUBY
 cp hosts/lab.rb initial.rb
 WORKSPACE
 printf 'socks5://dotm:%s@%s:%s' "$password" "$a_ip" "$socks_port" |
-    record 0 secret on_a 'dotm secret set dae.node'
+    record 0 secret on_a 'dotm secret set secrets/dae.node.age'
 
 record 0 fixture-script on_a 'cat > probe.py' <<'PY'
 import socket
@@ -307,20 +307,20 @@ verify_rejected() {
     cmp "$out/$baseline.stdout" "$out/after-$label.stdout"
 }
 printf 'socks5://dotm:%s@%s:%s\nsecond-line' "$password" "$a_ip" "$socks_port" |
-    record 0 bad-node-secret on_a 'dotm secret set dae.node'
+    record 0 bad-node-secret on_a 'dotm secret set secrets/dae.node.age'
 verify_rejected invalid-multiline-node
-printf %s 'vmess://x' | record 0 bad-vmess-secret on_a 'dotm secret set dae.node'
+printf %s 'vmess://x' | record 0 bad-vmess-secret on_a 'dotm secret set secrets/dae.node.age'
 verify_rejected invalid-vmess-node
-printf %s 'vless://127.0.0.1:443' | record 0 bad-vless-secret on_a 'dotm secret set dae.node'
+printf %s 'vless://127.0.0.1:443' | record 0 bad-vless-secret on_a 'dotm secret set secrets/dae.node.age'
 verify_rejected invalid-vless-node
 printf 'socks5://dotm:%s@%s:%s' "$password" "$a_ip" "$socks_port" |
-    record 0 fixed-node-secret on_a 'dotm secret set dae.node'
+    record 0 fixed-node-secret on_a 'dotm secret set secrets/dae.node.age'
 printf 'http://%s/%s' "$a_ip" "$password" |
-    record 0 bad-subscription-secret on_a 'dotm secret set dae.subscription'
-record 0 bad-subscription-declaration on_a 'cp hosts/lab.rb updated.rb; sed -i "s/policy: :fixed/subscription_secrets: \"dae.subscription\", policy: :fixed/" hosts/lab.rb'
+    record 0 bad-subscription-secret on_a 'dotm secret set secrets/dae.subscription.age'
+record 0 bad-subscription-declaration on_a 'cp hosts/lab.rb updated.rb; sed -i "s|policy: :fixed|subscription_secrets: \"@/secrets/dae.subscription.age\", policy: :fixed|" hosts/lab.rb'
 verify_rejected invalid-http-subscription
 printf 'https://[:]/%s' "$password" |
-    record 0 invalid-ipv6-subscription-secret on_a 'dotm secret set dae.subscription'
+    record 0 invalid-ipv6-subscription-secret on_a 'dotm secret set secrets/dae.subscription.age'
 verify_rejected invalid-ipv6-subscription
 record 0 still-proxy probe "$probe_ip"
 printf proxy | cmp - "$out/still-proxy.stdout"

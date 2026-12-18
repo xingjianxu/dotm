@@ -98,7 +98,7 @@ groups_append='groups: "dotmugrp3", remove_groups: "dotmugrp2"'
 groups_exact='groups_mode: :exact, groups: ["dotmugrp3"]'
 groups_empty='groups_mode: :exact, groups: []'
 fish_shell='shell: "/usr/bin/fish", shell_on_withdrawal: "/usr/bin/bash",'
-valid_password='password_hash_secret: "dotmunew.passwd",'
+valid_password='password_hash_secret: "@/secrets/dotmunew.passwd.age",'
 write_manifest() {
     local label=$1 groups=$2 lock=${3-} shell=${4-$fish_shell}
     local password=${5-$valid_password} extra=${6-}
@@ -234,9 +234,9 @@ write_manifest initial "$groups_append"
 password_hash=$(on_a "printf '%s\n' 'users-e2e-only' | /usr/bin/openssl passwd -6 -stdin")
 [[ $password_hash == \$6\$* && $password_hash != *$'\n'* ]]
 printf '%s\n' "$password_hash" |
-    record 0 password-secret on_a '/usr/bin/dotm secret set dotmunew.passwd'
+    record 0 password-secret on_a '/usr/bin/dotm secret set secrets/dotmunew.passwd.age'
 printf '%s\n' "$invalid_hash" |
-    record 0 invalid-secret on_a '/usr/bin/dotm secret set dotmunew.invalid'
+    record 0 invalid-secret on_a '/usr/bin/dotm secret set secrets/dotmunew.invalid.age'
 build_stage initial
 initial_digest=$digest
 archive=$(jq -er '.path' "$out/initial-build.stdout")
@@ -375,7 +375,7 @@ write_manifest missing-group 'groups: "dotmu_missing"'
 reject_stage missing-group 'missing supplementary groups in /etc/group: ["dotmu_missing"]'
 write_manifest nologin-conflict "$groups_empty" '' "$fish_shell" "$valid_password" 'account "dotmunew", nologin: true'
 reject_stage nologin-conflict 'nologin conflicts with a declared login_shell'
-write_manifest invalid-hash "$groups_empty" '' "$fish_shell" 'password_hash_secret: "dotmunew.invalid",'
+write_manifest invalid-hash "$groups_empty" '' "$fish_shell" 'password_hash_secret: "@/secrets/dotmunew.invalid.age",'
 reject_stage invalid-hash 'invalid crypt(3) password hash'
 
 write_manifest protected-root "$groups_empty" '' "$fish_shell" "$valid_password" 'account "root", uid: 29103'

@@ -7,7 +7,8 @@ use tempfile::TempDir;
 
 const CONFIG: &str = "/etc/dotm/ddns-go.json";
 const DROPIN: &str = "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf";
-const HOME: &str = "{token_secret: 'cloudflare.home', ipv4: {domains: 'Home.Example.Net'}}";
+const HOME: &str =
+    "{token_secret: '@/secrets/cloudflare.home.age', ipv4: {domains: 'Home.Example.Net'}}";
 
 fn put(root: &Path, name: &str, text: &str) {
     let path = root.join(name);
@@ -77,7 +78,7 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
     let update = &config["dnsconf"][0];
     assert_eq!(
         update["dns"],
-        json!({"name": "cloudflare", "secret": "cloudflare.home"})
+        json!({"name": "cloudflare", "secret": "secrets/cloudflare.home.age"})
     );
     assert_eq!(
         update["ipv4"],
@@ -127,7 +128,7 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
 #[test]
 fn combines_features_and_applies_host_replacements_and_tombstones() {
     let root = workspace(
-        "updates: {six: {token_secret: 'second', ipv6: {domains: 'EXAMPLE.NET'}, ttl: 120},          first: nil}, extra_config: {lang: nil}, package: nil, interval_seconds: 60",
+        "updates: {six: {token_secret: '@/secrets/second.age', ipv6: {domains: 'EXAMPLE.NET'}, ttl: 120},          first: nil}, extra_config: {lang: nil}, package: nil, interval_seconds: 60",
     );
     put(
         root.path(),
@@ -139,7 +140,7 @@ fn combines_features_and_applies_host_replacements_and_tombstones() {
     put(
         root.path(),
         "features/b/feature.rb",
-        "use_module 'network/ddns-go', updates: {wan: {token_secret: 'router', ipv4: {domains: 'wan.example.net', interface: 'wan0'}}}",
+        "use_module 'network/ddns-go', updates: {wan: {token_secret: '@/secrets/router.age', ipv4: {domains: 'wan.example.net', interface: 'wan0'}}}",
     );
     let host = fs::read_to_string(root.path().join("hosts/lab.rb")).unwrap();
     put(
@@ -185,7 +186,7 @@ fn combines_features_and_applies_host_replacements_and_tombstones() {
 
 #[test]
 fn preserves_url_order_and_renders_independently_of_mapping_order() {
-    let a = "{token_secret: 'a', ipv6: {domains: ['A.example.net', 'a.EXAMPLE.net'], urls: ['https://first.example.net/path?a=b', 'https://[2001:db8::1]:8443/ip', 'https://first.example.net/path?a=b']}}";
+    let a = "{token_secret: '@/secrets/a.age', ipv6: {domains: ['A.example.net', 'a.EXAMPLE.net'], urls: ['https://first.example.net/path?a=b', 'https://[2001:db8::1]:8443/ip', 'https://first.example.net/path?a=b']}}";
     let first = workspace(&format!(
         "updates: {{z: {HOME}, a: {a}}}, extra_config: {{lang: 'zh-CN'}}"
     ));
@@ -211,7 +212,10 @@ fn preserves_url_order_and_renders_independently_of_mapping_order() {
 fn rejects_invalid_and_conflicting_inputs() {
     for (options, diagnostic) in [
         ("updates: {}", "updates"),
-        ("updates: {x: {token_secret: 'a'}}", "ipv4 or ipv6"),
+        (
+            "updates: {x: {token_secret: '@/secrets/a.age'}}",
+            "ipv4 or ipv6",
+        ),
         (
             "updates: {x: {token_secret: '../a', ipv4: {domains: 'a.example.net'}}}",
             "token_secret",
@@ -221,43 +225,43 @@ fn rejects_invalid_and_conflicting_inputs() {
             "unknown keys",
         ),
         (
-            "updates: {x: {token_secret: 'a', ipv4: {domains: []}}}",
+            "updates: {x: {token_secret: '@/secrets/a.age', ipv4: {domains: []}}}",
             "domains",
         ),
         (
-            "updates: {x: {token_secret: 'a', ipv4: {domains: 'localhost'}}}",
+            "updates: {x: {token_secret: '@/secrets/a.age', ipv4: {domains: 'localhost'}}}",
             "domain",
         ),
         (
-            "updates: {x: {token_secret: 'a', ipv4: {domains: '*.example.net'}}}",
+            "updates: {x: {token_secret: '@/secrets/a.age', ipv4: {domains: '*.example.net'}}}",
             "domain",
         ),
         (
-            "updates: {x: {token_secret: 'a', ipv6: {domains: 'a.example.net', interface: 'wan0', urls: 'https://ip.example.net'}}}",
+            "updates: {x: {token_secret: '@/secrets/a.age', ipv6: {domains: 'a.example.net', interface: 'wan0', urls: 'https://ip.example.net'}}}",
             "mutually exclusive",
         ),
         (
-            "updates: {x: {token_secret: 'a', ipv4: {domains: 'a.example.net', interface: 'bad/interface'}}}",
+            "updates: {x: {token_secret: '@/secrets/a.age', ipv4: {domains: 'a.example.net', interface: 'bad/interface'}}}",
             "interface",
         ),
         (
-            "updates: {x: {token_secret: 'a', ipv4: {domains: 'a.example.net', urls: 'http://ip.example.net'}}}",
+            "updates: {x: {token_secret: '@/secrets/a.age', ipv4: {domains: 'a.example.net', urls: 'http://ip.example.net'}}}",
             "HTTPS",
         ),
         (
-            "updates: {x: {token_secret: 'a', ipv4: {domains: 'a.example.net', urls: 'https://user@ip.example.net'}}}",
+            "updates: {x: {token_secret: '@/secrets/a.age', ipv4: {domains: 'a.example.net', urls: 'https://user@ip.example.net'}}}",
             "HTTPS",
         ),
         (
-            "updates: {x: {token_secret: 'a', ipv4: {domains: 'a.example.net', urls: 'https://ip.example.net:65536'}}}",
+            "updates: {x: {token_secret: '@/secrets/a.age', ipv4: {domains: 'a.example.net', urls: 'https://ip.example.net:65536'}}}",
             "port",
         ),
         (
-            "updates: {x: {token_secret: 'a', ipv4: {domains: 'a.example.net', urls: 'https://ip.example.net,https://other.example.net'}}}",
+            "updates: {x: {token_secret: '@/secrets/a.age', ipv4: {domains: 'a.example.net', urls: 'https://ip.example.net,https://other.example.net'}}}",
             "HTTPS",
         ),
         (
-            "updates: {x: {token_secret: 'a', ipv4: {domains: 'a.example.net', urls: []}}}",
+            "updates: {x: {token_secret: '@/secrets/a.age', ipv4: {domains: 'a.example.net', urls: []}}}",
             "urls",
         ),
     ] {
@@ -279,7 +283,8 @@ fn rejects_invalid_and_conflicting_inputs() {
         (format!("a: {HOME}, b: {HOME}"), "already managed"),
         (format!("a: {HOME}, A: {HOME}"), "duplicate"),
         (
-            "a: {token_secret: 'a', ipv4: {domains: 'a.example.net'}, ttl: 30}".to_owned(),
+            "a: {token_secret: '@/secrets/a.age', ipv4: {domains: 'a.example.net'}, ttl: 30}"
+                .to_owned(),
             "ttl",
         ),
     ] {

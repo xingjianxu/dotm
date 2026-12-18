@@ -66,11 +66,11 @@ RUBY
     fi
     on_a 'cat >> hosts/lab.rb' <<'RUBY'
 use_module "dev/gh", credentials: {
-  "github.com" => { username: "runner", token_secret: "gh.cloud" },
+  "github.com" => { username: "runner", token_secret: "@/secrets/gh.cloud.age" },
 RUBY
     if [[ $mode == full ]]; then
         on_a 'cat >> hosts/lab.rb' <<'RUBY'
-  "github.example.org" => { username: "enterprise-runner", token_secret: "gh.server" }
+  "github.example.org" => { username: "enterprise-runner", token_secret: "@/secrets/gh.server.age" }
 RUBY
     fi
     on_a 'cat >> hosts/lab.rb' <<'RUBY'
@@ -78,7 +78,7 @@ RUBY
 RUBY
 }
 
-secret_set() { on_a "dotm secret set $1"; }
+secret_set() { on_a "dotm secret set secrets/$1.age"; }
 
 snapshot() {
     remote "$1" 'cd ~/.config/gh && stat -c "%a %U:%G %i %n" hosts.yml'

@@ -158,13 +158,16 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     {
         sources.extend(rust_manifest_sources(&description)?);
     }
-    for connection in built.connections.values() {
-        if let Some(secret) = connection.get("psk_secret").and_then(Value::as_str)
-            && !secrets.contains_key(secret)
-        {
-            return Err(io::Error::other(
-                "LiveCD Wi-Fi secret is missing from the selected host bundle",
-            ));
+    let mut connections = built.connections.clone();
+    for connection in connections.values_mut() {
+        if let Some(secret) = connection.get_mut("psk_secret") {
+            let digest = secret
+                .as_str()
+                .and_then(|path| secrets.get(path))
+                .ok_or_else(|| {
+                    io::Error::other("LiveCD Wi-Fi secret is missing from the selected host bundle")
+                })?;
+            *secret = json!(digest);
         }
     }
     write_json(
@@ -172,7 +175,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         &json!({
             "schema": 1,
             "sources": sources,
-            "connections": built.connections,
+            "connections": connections,
         }),
     )?;
 
@@ -631,6 +634,14 @@ fn requirements(
     ];
     if bundle.manifest.age_recipient.is_some() {
         capabilities.push("workspace-age-key".to_owned());
+    }
+    if bundle
+        .manifest
+        .required_capabilities
+        .iter()
+        .any(|capability| capability == "secret_paths")
+    {
+        capabilities.push("secret-paths".to_owned());
     }
     Ok((
         json!({

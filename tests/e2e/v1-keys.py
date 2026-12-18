@@ -96,12 +96,12 @@ def offline(root, target, outside_net):
     host = Path("hosts/lab.rb")
     erb = Path("hosts/lab/client.erb")
     put(host, f"""for_user "alice" do
-  file {json.dumps(target)}, content: secret("token"), mode: 0o600
+  file {json.dumps(target)}, content: secret("@/secrets/token.age"), mode: 0o600
   file "~/.{root.name}-rendered", content: template("client.erb"), mode: 0o600
 end
 """.encode())
-    put("hosts/desktop.rb", b'file "/var/tmp/dotm-workspace-fixture", content: secret("token")\n')
-    put(erb, b"user=<%= target_user %>;token=<%= secret('token') %>\n")
+    put("hosts/desktop.rb", b'file "/var/tmp/dotm-workspace-fixture", content: secret("@/secrets/token.age")\n')
+    put(erb, b"user=<%= target_user %>;token=<%= secret('@/secrets/token.age') %>\n")
     interactive(DOTM, "key", "init", prompts=2)
     identity = root / "data/dotm/identity.age"
     public_path = Path("keys/dotm.pub")
@@ -132,29 +132,22 @@ end
     require(mode(root / "inactive/dotm/identity.age") == 0o600, "wrong imported identity mode")
 
     token = Path("secrets/token.age")
-    unused = Path("secrets/unused.age")
+    unused = Path("hosts/lab/unreferenced/unused.age")
     metadata = Path("secrets/metadata.json")
     cli("build", "--host", "lab", expected=4,
         diagnostics=(b"referenced ciphertext is missing", b"secrets/token.age"))
     require(not token.exists(), "failed build created ciphertext")
     put(root / "input", SHARED)
-    cli("secret", "set", "token", "--from-file", root / "input")
+    cli("secret", "set", token, "--from-file", root / "input")
     (root / "input").unlink()
-    cli("secret", "set", "unused", data=LARGE)
-    require(cli("secret", "list").splitlines() == [b"token", b"unused"], "wrong global names")
+    cli("secret", "set", unused, data=LARGE)
+    require(cli("secret", "list").splitlines() == [os.fsencode(unused), os.fsencode(token)], "wrong ciphertext paths")
 
     def snapshot():
-        return [path.read_bytes() for path in (public_path, token, unused, metadata, identity)]
+        return [path.read_bytes() for path in (public_path, token, unused, identity)]
 
-    def verify_record():
-        value = json.loads(metadata.read_bytes())
-        require(value == {"public_key_sha256": digest(public_path.read_bytes().strip()),
-                          "items": {"token": digest(token.read_bytes()),
-                                    "unused": digest(unused.read_bytes())}},
-                "key or ciphertext digest differs from metadata")
-        trace(metadata=value)
-
-    verify_record()
+    require(not metadata.exists(), "setting ciphertext created a metadata file")
+    put(metadata, b"obsolete")
     cli("decrypt", token, "-i", old_key, plaintext=SHARED)
     cli("decrypt", token, "-i", wrong, expected=1, plaintext=b"")
     editor = root / "secret editor.py"
@@ -166,26 +159,17 @@ assert path.read_bytes() == {SHARED!r}
 path.write_bytes({EDITED!r})
 """.encode())
     before = token.read_bytes()
-    interactive(DOTM, "secret", "edit", "token",
+    interactive(DOTM, "secret", "edit", token,
                 environment=dict(env, VISUAL=shlex.join(["python3", str(editor)]), EDITOR="/missing"))
     require(token.read_bytes() != before, "editing left ciphertext unchanged")
     require(not list(workspace.rglob(".dotm-*")), "editing left a staging file")
-    verify_record()
+    require(metadata.read_bytes() == b"obsolete", "rewrote obsolete metadata")
     cli("decrypt", token, "-i", old_key, plaintext=EDITED)
 
     before = snapshot()
-    put(public_path, check("age-keygen", "-y", wrong))
+    put(token, b"not an age file")
     invalid = snapshot()
-    for command in ("build", "plan", "apply"):
-        cli(command, "--host", "lab", expected=4, diagnostics=(b"metadata.json",))
-        require(snapshot() == invalid, f"{command} rewrote an invalid workspace")
-    cli("secret", "set", "token", data=SHARED, expected=1)
-    require(snapshot() == invalid, "invalid public key changed workspace files")
-    put(public_path, before[0])
-    put(token, unused.read_bytes())
-    invalid = snapshot()
-    cli("build", "--host", "lab", expected=4,
-        diagnostics=(b"ciphertext does not match secrets/metadata.json",))
+    cli("build", "--host", "lab", expected=4, diagnostics=(b"invalid age ciphertext",))
     require(snapshot() == invalid, "ciphertext validation altered workspace files")
     put(token, before[1])
     public_path.unlink()
@@ -205,10 +189,10 @@ path.write_bytes({EDITED!r})
     require(snapshot() == before, "wrong passphrase changed workspace files")
     put(root / "historical.age", token.read_bytes())
     output = interactive(DOTM, "key", "rotate")
-    require(b"Redeploy" in output, "rotation report omitted target redeployment")
+    require("请重新部署工作区私钥".encode() in output, "rotation report omitted target redeployment")
     require(all(left != right for left, right in zip(before, snapshot())),
             "rotation did not update all files")
-    verify_record()
+    require(metadata.read_bytes() == b"obsolete", "rewrote obsolete metadata")
     active_key = root / "active.txt"
     interactive("age", "-d", "-o", active_key, identity)
     active_key.chmod(0o600)
@@ -218,7 +202,7 @@ path.write_bytes({EDITED!r})
     cli("decrypt", unused, "-i", active_key, plaintext=LARGE)
 
     original_template = erb.read_bytes()
-    put(erb, b"line one\n<%= secret('token').strip %>\n")
+    put(erb, b"line one\n<%= secret('@/secrets/token.age').strip %>\n")
     cli("build", "--host", "lab", expected=2, diagnostics=(b"hosts/lab/client.erb:2", b"opaque"))
     put(erb, original_template)
     bundle = json.loads(cli("build", "--host", "lab"))

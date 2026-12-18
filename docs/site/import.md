@@ -133,16 +133,16 @@ include_file "common/keymaps.rb"
 
 ## 导入整份敏感文件
 
-如果待导入的文件包含密码、私钥或令牌，**不要用普通导入**（否则明文会进入仓库），而是加上 `--secret <条目名>`：
+如果待导入的文件包含密码、私钥或令牌，**不要用普通导入**（否则明文会进入仓库），而是加上 `--secret <密文路径>`：
 
 ```bash
-dotm import /etc/example/private.conf hosts/lab.rb --sudo --secret app.credentials
+dotm import /etc/example/private.conf hosts/lab.rb --sudo --secret hosts/lab.credentials.age
 ```
 
 - `--secret` 导入单个普通文件，与 `--as`、`--exclude` 互斥。
 - 目标 Ruby 文件和 `--user` 沿用普通导入的资源定位规则。
 - 本机读取进程用工作区公钥 `keys/dotm.pub` 加密文件。
-- 密文保存在 `secrets/<名称>.age`，校验摘要写入 `secrets/metadata.json`。指定的 Ruby 文件添加 `content: secret(...)` 声明。
+- 密文写到指定的工作区相对 `.age` 路径。示例会在 `hosts/lab.rb` 中添加 `content: secret("lab.credentials.age")`，相对于该文件解析。
 - 想刷新已有的敏感条目时，再次把导入目标指向包含原声明的同一个 Ruby 文件即可。
 
 关于工作区密钥与解密，请阅读 [敏感配置与密钥管理](./secrets.md)。

@@ -142,7 +142,7 @@ fn rejects_invalid_literals_in_ruby_and_conflicting_forced_values_in_target() {
             "for_user('alice') { env 'PATH', append: '~/bin:bad' }",
             "PATH",
         ),
-        ("env 'TOKEN', secret('test.only')", "TOKEN"),
+        ("env 'TOKEN', secret('@/secrets/test.only.age')", "TOKEN"),
     ] {
         fs::write(&host, declaration).unwrap();
         let error = cache.build(root, "lab").unwrap_err().to_string();

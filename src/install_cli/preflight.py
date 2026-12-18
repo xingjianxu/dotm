@@ -23,8 +23,15 @@ def require(condition, diagnostic):
         raise ValueError(diagnostic)
 
 
-def valid_secret_name(name):
-    return isinstance(name, str) and bool(name) and name not in {".", ".."} and "/" not in name and "\0" not in name
+def secret_members(install):
+    secrets = install["secret_blobs"]
+    require(isinstance(secrets, dict), "invalid secret references in install.json")
+    members = {}
+    for name, digest in secrets.items():
+        require(isinstance(digest, str) and SHA.fullmatch(digest),
+                "invalid secret digest in install.json")
+        members.setdefault("blobs/" + digest, name)
+    return members
 
 
 def read_json(directory, basename):
@@ -45,12 +52,10 @@ def validate(directory):
     with (directory / "bundle.tar.zst").open("rb") as bundle:
         require(hashlib.file_digest(bundle, "sha256").hexdigest() == install["bundle_sha256"],
                 "configuration bundle SHA-256 differs")
-    require(all(valid_secret_name(name) and SHA.fullmatch(digest)
-                for name, digest in install["secret_blobs"].items()),
-            "invalid secret reference in install.json")
+    members = secret_members(install)
     recipient = install["age_recipient"]
     if recipient is None:
-        require(not install["secret_blobs"] and not (directory / "identity.age").exists(),
+        require(not members and not (directory / "identity.age").exists(),
                 "secret references require a workspace public key")
     else:
         require(isinstance(recipient, str) and recipient.startswith("age1")
@@ -101,22 +106,18 @@ def single_key(path):
 
 
 def decrypt_secrets(directory):
-    install = read_json(directory, "install.json")
-    secrets = install["secret_blobs"]
-    if not secrets:
+    pending = secret_members(read_json(directory, "install.json"))
+    if not pending:
         return
     output = directory / "secrets"
     output.mkdir(mode=0o700)
-    pending = {}
-    for name, digest in secrets.items():
-        pending.setdefault("blobs/" + digest, []).append(name)
     command = ["zstd", "-q", "-d", "-c", "--", str(directory / "bundle.tar.zst")]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as decompressor:
         try:
             with tarfile.open(fileobj=decompressor.stdout, mode="r|") as archive:
                 for entry in archive:
-                    names = pending.pop(entry.name, None)
-                    if names is None:
+                    name = pending.pop(entry.name, None)
+                    if name is None:
                         continue
                     require(entry.isfile(), "expected a regular encrypted blob")
                     with archive.extractfile(entry) as source, tempfile.TemporaryFile(dir=directory) as ciphertext:
@@ -124,14 +125,13 @@ def decrypt_secrets(directory):
                         ciphertext.seek(0)
                         digest = hashlib.file_digest(ciphertext, "sha256").hexdigest()
                         require("blobs/" + digest == entry.name, "encrypted blob SHA-256 differs")
-                        for name in names:
-                            ciphertext.seek(0)
-                            command = [str(directory / "age"), "--decrypt", "--identity",
-                                       str(directory / "identity.txt")]
-                            with (output / name).open("xb") as plaintext:
-                                result = subprocess.run(command, stdin=ciphertext, stdout=plaintext,
-                                                        stderr=subprocess.DEVNULL, check=False)
-                            require(result.returncode == 0, f"cannot decrypt referenced secret {name!r}")
+                        ciphertext.seek(0)
+                        command = [str(directory / "age"), "--decrypt", "--identity",
+                                   str(directory / "identity.txt")]
+                        with (output / digest).open("xb") as plaintext:
+                            result = subprocess.run(command, stdin=ciphertext, stdout=plaintext,
+                                                    stderr=subprocess.DEVNULL, check=False)
+                        require(result.returncode == 0, f"cannot decrypt referenced secret {name!r}")
             while decompressor.stdout.read(64 * 1024):
                 pass
             require(decompressor.wait() == 0 and not pending,

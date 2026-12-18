@@ -39,7 +39,7 @@ disks do
        esp: { size: '1GiB', mountpoint: '/efi' },
        snapper: { root: { timeline: false }, home: { timeline: false } }
 end
-account 'root', password_hash: secret('i1-root-password')
+account 'root', password_hash: secret('@/secrets/i1-root-password.age')
 account 'autorecover', create_home: true
 packages 'jq'
 file '/etc/hostname', content: "lab\n"
@@ -59,7 +59,7 @@ action 'skipped', watch: '/etc/dotm-i1.conf', on_install: :skip,
 RUBY
     (
         cd -- "$workspace/main"
-        printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set i1-root-password
+        printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set secrets/i1-root-password.age
         unset password
         "$dotm" installer build --host lab --offline --no-identities --output "$output/install-lab.sh"
         "$dotm" build --host lab > "$workspace/build.json"

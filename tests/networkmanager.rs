@@ -395,7 +395,7 @@ fn wifi_profiles_accept_alternatives_and_emit_only_host_secret_reference() {
 use_module "network/networkmanager", connections: {
   home: {
     type: :wifi, interface: "wlan0", ssid: "新家 ; 99",
-    psk_secret: "wifi.home", hidden: true
+    psk_secret: "@/secrets/wifi.home.age", hidden: true
   },
   guest: { type: :wifi, interface: "wlan0", ssid: "Guest", security: :open }
 }
@@ -412,7 +412,7 @@ use_module "network/networkmanager", connections: {
             FileFragment::Literal { bytes } => rendered.extend_from_slice(bytes),
             FileFragment::Secret { item, format, .. } => {
                 assert_eq!(serde_json::to_value(format).unwrap(), "nm_psk");
-                assert_eq!(item.name, "wifi.home");
+                assert_eq!(item.name, "secrets/wifi.home.age");
                 rendered.extend_from_slice(b"TEST_VALUE");
                 secrets += 1;
             }
@@ -484,7 +484,7 @@ fn rejects_invalid_profile_names_topologies_addresses_and_extensions() {
         ("type: :wifi, ssid: 'a' * 33", "ssid"),
         ("type: :wifi, ssid: 'Home'", "psk_secret"),
         (
-            "type: :wifi, ssid: 'Home', security: :open, psk_secret: 'key'",
+            "type: :wifi, ssid: 'Home', security: :open, psk_secret: '@/secrets/key.age'",
             "psk_secret",
         ),
         ("type: :wifi, ssid: 'Home', psk: 'password!'", "psk"),

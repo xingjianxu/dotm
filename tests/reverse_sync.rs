@@ -390,35 +390,28 @@ fn pull_recovers_a_partially_published_secret_transaction_before_reading_the_wor
 
     let identity = fixture.root.path().join("identity.txt");
     age_fixture::workspace_identity(&fixture.repo, &identity);
-    let original = age_fixture::seal(&fixture.repo, "token", b"original synthetic token");
-    let replacement = age_fixture::seal(&fixture.repo, "token", b"replacement synthetic token");
-    let metadata = fixture.repo.join("secrets/metadata.json");
-    let next_metadata = fs::read(&metadata).unwrap();
+    let ciphertext = "hosts/credentials/lab/token.age";
+    let original = age_fixture::seal_path(&fixture.repo, ciphertext, b"original synthetic token");
+    let replacement =
+        age_fixture::seal_path(&fixture.repo, ciphertext, b"replacement synthetic token");
     fs::write(
         &fixture.manifest,
-        format!("{initial}file {protected:?}, content: secret('token')\n"),
+        format!("{initial}file {protected:?}, content: secret('credentials/lab/token.age')\n"),
     )
     .unwrap();
     fixture.capture(Some(&ordinary));
 
-    // Simulate interruption after publishing metadata and before replacing the ciphertext.
+    // Simulate interruption after publishing the journal and before replacing the ciphertext.
     let journal = fixture.repo.join(".dotm-secrets-transaction");
     fs::create_dir(&journal).unwrap();
-    let mut operations = serde_json::Map::new();
-    for (path, bytes) in [
-        ("secrets/metadata.json", &next_metadata),
-        ("secrets/token.age", &replacement),
-    ] {
-        let digest = format!("{:x}", Sha256::digest(bytes));
-        fs::write(journal.join(&digest), bytes).unwrap();
-        operations.insert(path.to_owned(), json!(digest));
-    }
+    let digest = format!("{:x}", Sha256::digest(&replacement));
+    fs::write(journal.join(&digest), &replacement).unwrap();
     fs::write(
         journal.join("operations.json"),
-        json!(operations).to_string(),
+        json!({ciphertext: digest}).to_string(),
     )
     .unwrap();
-    let token = fixture.repo.join("secrets/token.age");
+    let token = fixture.repo.join(ciphertext);
     fs::write(&token, &original).unwrap();
 
     for command in [&["diff"][..], &["pull", "--dry-run"][..]] {
@@ -432,7 +425,6 @@ fn pull_recovers_a_partially_published_secret_transaction_before_reading_the_wor
         assert_eq!(result.status.code(), Some(1), "{command:?}: {result:?}");
         assert!(journal.join("operations.json").is_file());
         assert_eq!(fs::read(&token).unwrap(), original);
-        assert_eq!(fs::read(&metadata).unwrap(), next_metadata);
         assert_eq!(fs::read(&source).unwrap(), b"baseline\n");
         assert!(!fixture.root.path().join("selector.json").exists());
     }
@@ -440,7 +432,6 @@ fn pull_recovers_a_partially_published_secret_transaction_before_reading_the_wor
     fixture.exchange("pull", &[], Some(&ordinary), 0);
     assert_eq!(fs::read(&source).unwrap(), b"target edit\n");
     assert_eq!(fs::read(&token).unwrap(), replacement);
-    assert_eq!(fs::read(&metadata).unwrap(), next_metadata);
     assert!(!journal.exists());
     let decrypted = fixture
         .command()

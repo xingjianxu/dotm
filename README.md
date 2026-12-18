@@ -88,7 +88,7 @@ dotm import /etc/example/app.conf hosts/lab.rb --sudo
 
 ## 管理敏感配置
 
-在配置仓库运行 `dotm key init` 生成仓库密钥，或用 `dotm key import <路径>` 导入已有私钥。用 `dotm secret set <名称>` 加密内容，通过 `secret("名称")` 在声明中引用。部署时将同一私钥安装到目标机的 `/etc/dotm/age/keys.txt`。[敏感配置](https://xingjianxu.github.io/dotm/secrets.html)
+在配置仓库运行 `dotm key init` 生成仓库密钥，或用 `dotm key import <路径>` 导入已有私钥。用 `dotm secret set <密文路径.age>` 加密内容，通过 `secret("密文路径.age")` 从声明文件所在目录引用。用 `@/` 可从工作区根目录引用。部署时将同一私钥安装到目标机的 `/etc/dotm/age/keys.txt`。[敏感配置](https://xingjianxu.github.io/dotm/secrets.html)
 
 ## 文档与反馈
 

@@ -51,8 +51,8 @@ fn rendered(file: &Declaration) -> String {
                     FileFragment::Secret { item, format, .. } => {
                         assert_eq!(*format, SecretFormat::JsonString);
                         output.push_str(
-                            &json!({"alice.cloud": "cloud", "alice.server": "server",
-                            "bob.cloud": "bob"})
+                            &json!({"secrets/alice.cloud.age": "cloud", "secrets/alice.server.age": "server",
+                            "secrets/bob.cloud.age": "bob"})
                             .get(&item.name)
                             .unwrap()
                             .to_string(),
@@ -100,17 +100,17 @@ fn credential_hosts_merge_per_user_and_keep_encrypted_references() {
     fs::write(
         root.path().join("features/login.rb"),
         r#"use_module "dev/gh", credentials: {
-          "github.com" => { username: "old", token_secret: "unused" },
-          "old.example.org" => { username: "old", token_secret: "unused" },
-          "Git.EXAMPLE.org" => { username: "alice_emu", token_secret: "alice.server" }
+          "github.com" => { username: "old", token_secret: "@/secrets/unused.age" },
+          "old.example.org" => { username: "old", token_secret: "@/secrets/unused.age" },
+          "Git.EXAMPLE.org" => { username: "alice_emu", token_secret: "@/secrets/alice.server.age" }
         }, extra_config: { editor: "vim", pager: "less" }"#,
     )
     .unwrap();
 
     let mut previous = None;
     for entries in [
-        r#""old.example.org" => nil, "github.com" => { username: "alice", token_secret: "alice.cloud" }"#,
-        r#""github.com" => { username: "alice", token_secret: "alice.cloud" }, "old.example.org" => nil"#,
+        r#""old.example.org" => nil, "github.com" => { username: "alice", token_secret: "@/secrets/alice.cloud.age" }"#,
+        r#""github.com" => { username: "alice", token_secret: "@/secrets/alice.cloud.age" }, "old.example.org" => nil"#,
     ] {
         write_host(
             &root,
@@ -121,7 +121,7 @@ use_module "dev/gh", package: nil, credentials: {{ {entries} }},
   extra_config: {{ editor: "nvim -f", pager: nil }}
 for_user "bob" do
   use_module "dev/gh", package: nil, credentials: {{
-    "github.com" => {{ username: "bob", token_secret: "bob.cloud" }}
+    "github.com" => {{ username: "bob", token_secret: "@/secrets/bob.cloud.age" }}
   }}
 end
 "#
@@ -203,7 +203,7 @@ fn refuses_plaintext_tokens_invalid_keys_and_unsafe_configuration() {
             "token_secret",
         ),
         (
-            "credentials: {'github.com' => {username: 'not alice', token_secret: 'x'}}",
+            "credentials: {'github.com' => {username: 'not alice', token_secret: '@/secrets/x.age'}}",
             "username",
         ),
         (
@@ -238,7 +238,7 @@ fn configured_module_installs_and_declares_target_validation() {
         &root,
         r#"default_user "alice"
 use_module "dev/gh", credentials: {
-  "github.com" => { username: "alice", token_secret: "alice.cloud" }
+  "github.com" => { username: "alice", token_secret: "@/secrets/alice.cloud.age" }
 }, extra_config: { pager: "less" }"#,
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();

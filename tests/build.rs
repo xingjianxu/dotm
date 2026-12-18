@@ -134,7 +134,7 @@ fn openssh_identity_secret_keeps_evaluation_reusable() {
         root,
         "hosts/lab.rb",
         r#"default_user "alice"
-use_module "network/ssh", identity_file: "~/.ssh/id_dotm", identity_secret: "login"
+use_module "network/ssh", identity_file: "~/.ssh/id_dotm", identity_secret: "@/secrets/login.age"
 "#,
     );
     let result = dotm::build::evaluate(root, "lab").unwrap();
@@ -406,7 +406,7 @@ fn openssh_modules_reject_wrong_scope_and_invalid_inputs_during_build() {
         ),
         (
             "reserved-secret-target",
-            "default_user \"alice\"\nuse_module \"network/ssh\", identity_file: \"~/.ssh/authorized_keys\", identity_secret: \"login\"",
+            "default_user \"alice\"\nuse_module \"network/ssh\", identity_file: \"~/.ssh/authorized_keys\", identity_secret: \"@/secrets/login.age\"",
             "private-key file directly under ~/.ssh",
         ),
         (
@@ -933,7 +933,7 @@ fn core_dsl_validates_values_with_entry_labels() {
 %w[example.org localhost 192.0.2.1 2001:db8::1].each { |name| raise unless v.hostname(name, "host") == name }
 raise unless v.domain("A-1.example.org", "domain") == "A-1.example.org"
 raise unless v.unix_name("_daemon-1$", "user") == "_daemon-1$"
-name = +"app.token"
+name = +"nested/app.token.age"
 raise unless v.secret_name(name, "secret").equal?(name)
 raise unless v.bool(true, "enabled") && v.bool(false, "enabled") == false
 raise unless v.enum(:server, [:server, :client], "role") == :server
@@ -973,7 +973,7 @@ end
 ["Root", "9user", "user$$", "user.name", :user].each do |user|
   reject.call("account name") { v.unix_name(user, "account name") }
 end
-["", ".", "..", "a/b", "a\0", :secret].each do |name|
+["", ".", "..", "a/b", "a\0", "@//x.age", "a\n.age", "a\r.age", :secret].each do |name|
   reject.call("secret entry") { v.secret_name(name, "secret entry") }
 end
 reject.call("enabled flag") { v.bool(1, "enabled flag") }
@@ -996,7 +996,7 @@ end
   reject.call("extra_config") { v.extra_lines(lines) }
 end
 [nil, {a: nil, "a" => 1}, {a: [{b: 1, "b" => 2}]}, {a: {1 => 2}}, {1 => 2}, {a: "\xff".b},
- {a: Float::INFINITY}, {a: Float::NAN}, {a: Object.new}, {a: secret("token", format: :json_string)}].each do |json|
+ {a: Float::INFINITY}, {a: Float::NAN}, {a: Object.new}, {a: secret("@/secrets/token.age", format: :json_string)}].each do |json|
   reject.call("extra settings") { v.extra_json(json, "extra settings") }
 end
 cycle = []
@@ -1285,7 +1285,7 @@ raise unless json_content([{}, []]) == "[\n  {},\n  []\n]\n"
 raise unless json_content({"é".encode("ISO-8859-1") => 1}, merge: {"é" => 2}) == "{\n  \"é\": 2\n}\n"
 file "/tmp/plain", content: rendered
 file "/tmp/sensitive", mode: 0o600, content: json_content({z: []}, merge: {
-  a: [secret("token", format: :json_string)]
+  a: [secret("@/secrets/token.age", format: :json_string)]
 })
 "#,
     );
@@ -1307,7 +1307,7 @@ file "/tmp/sensitive", mode: 0o600, content: json_content({z: []}, merge: {
         b"{\n  \"a\": [\n    "
     );
     assert_eq!(fragments[1]["kind"], "secret");
-    assert_eq!(fragments[1]["item"]["name"], "token");
+    assert_eq!(fragments[1]["item"]["name"], "secrets/token.age");
     assert_eq!(fragments[1]["format"], "json_string");
     assert_eq!(
         STANDARD
@@ -1318,11 +1318,11 @@ file "/tmp/sensitive", mode: 0o600, content: json_content({z: []}, merge: {
 
     for (expression, expected) in [
         (
-            "json_content({token: secret('token')})",
+            "json_content({token: secret('@/secrets/token.age')})",
             "format: :json_string",
         ),
         (
-            "json_content([concat(secret('token', format: :json_string))])",
+            "json_content([concat(secret('@/secrets/token.age', format: :json_string))])",
             "opaque",
         ),
         ("json_content({}, merge: [])", "Hash"),
@@ -2048,14 +2048,14 @@ file "~/vhost.conf", content: template("vhost.erb", domain: "a.example", port: 8
         "hosts/lab.rb",
         r#"
 default_user "alice"
-file "~/opaque.conf", content: template("opaque.erb", template_binding: "ok", define_singleton_method: "safe", auth: concat("Bearer ", secret("tok")))
-file "~/nested.conf", content: concat("pre:", concat("mid:", secret("tok")), ":post")
+file "~/opaque.conf", content: template("opaque.erb", template_binding: "ok", define_singleton_method: "safe", auth: concat("Bearer ", secret("@/secrets/tok.age")))
+file "~/nested.conf", content: concat("pre:", concat("mid:", secret("@/secrets/tok.age")), ":post")
 "#,
     );
     put(
         root,
         "hosts/lab/opaque.erb",
-        "<%= template_binding %>|<%= define_singleton_method %>|<%= auth %>|<%= concat('x=', secret('tok')) %>\n",
+        "<%= template_binding %>|<%= define_singleton_method %>|<%= auth %>|<%= concat('x=', secret('@/secrets/tok.age')) %>\n",
     );
     let result = evaluation(root, "lab");
     let opaque = &result["declarations"][0]["content"]["fragments"];

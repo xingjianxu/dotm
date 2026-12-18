@@ -30,7 +30,7 @@ use_module "network/networkmanager", connections: {
 use_module "network/networkmanager", connections: {
   home_wifi: {
     type: :wifi, interface: "wlan0",
-    ssid: "Home", psk_secret: "wifi.home"
+    ssid: "Home", psk_secret: "@/secrets/wifi.home.age"
   }
 }
 ~~~
@@ -86,7 +86,7 @@ use_module "network/networkmanager", connections: {
 
 ### 录入 Wi-Fi 密钥 {#wifi-secret}
 
-先初始化工作区 age 密钥。运行 `dotm secret edit wifi.home`，在编辑器中录入口令并保存。如需核对部署结果，在目标机使用 `nmcli connection show home_wifi` 查看配置，或用 `nmcli connection show --active` 确认接入状态。[敏感配置与密钥初始化](../../../secrets.md)
+先初始化工作区 age 密钥。运行 `dotm secret edit secrets/wifi.home.age`，在编辑器中录入口令并保存。如需核对部署结果，在目标机使用 `nmcli connection show home_wifi` 查看配置，或用 `nmcli connection show --active` 确认接入状态。[敏感配置与密钥初始化](../../../secrets.md)
 
 ### 多个 feature 提供连接
 

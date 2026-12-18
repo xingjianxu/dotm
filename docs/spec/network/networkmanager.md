@@ -44,7 +44,7 @@ use_module "network/networkmanager", connections: {
 | --- | --- | --- | --- |
 | `ssid:` | String | **必填** | `[:wifi]` 1–32 字节的 UTF-8 SSID，禁止控制字符。 |
 | `security:` | Symbol | `:wpa_psk` | `[:wifi]` 个人 WPA-PSK，使用 RSN 协议。开放网络须显式声明 `:open`。 |
-| `psk_secret:` | String | WPA-PSK 必填 | `[:wifi]` age 敏感项名称。开放网络须省略此项。 |
+| `psk_secret:` | String | WPA-PSK 必填 | `[:wifi]` 以 `@/` 为前缀的工作区 `.age` 路径。开放网络须省略此项。 |
 | `hidden:` | Boolean | `false` | `[:wifi]` 主动扫描隐藏 SSID。 |
 
 Wi-Fi 口令通过 `psk_secret:` 引用。目标端移除敏感项尾随的 CR/LF 后，接受 8–63 字节的可打印 ASCII 口令或 64 字节十六进制密钥。企业级 802.1X、热点和 VPN 由调用方使用其他配置管理。

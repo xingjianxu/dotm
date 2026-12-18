@@ -196,7 +196,10 @@ fn unknown_commands_do_not_suggest_internal_entry_points() {
 fn unexpected_secret_set_argument_is_not_echoed() {
     let workspace = tempfile::tempdir().unwrap();
     let private_value = "EXAMPLE_PRIVATE_VALUE";
-    let output = run(workspace.path(), &["secret", "set", "name", private_value]);
+    let output = run(
+        workspace.path(),
+        &["secret", "set", "nested/name.age", private_value],
+    );
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     let diagnostic = std::str::from_utf8(&output.stderr).unwrap();

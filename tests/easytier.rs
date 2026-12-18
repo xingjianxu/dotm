@@ -9,7 +9,7 @@ use toml_edit::DocumentMut;
 const HOST: &str = "hosts/lab.rb";
 const CONFIG: &str = "/etc/easytier/dotm.toml";
 const DROPIN: &str = "/etc/systemd/system/easytier.service.d/50-dotm-config.conf";
-const REQUIRED: &str = "network_name: 'lab-mesh', network_key_secret: 'easytier.key'";
+const REQUIRED: &str = "network_name: 'lab-mesh', network_key_secret: '@/secrets/easytier.key.age'";
 
 fn put(root: &Path, name: &str, data: impl AsRef<[u8]>) {
     let path = root.join(name);
@@ -41,7 +41,7 @@ fn config(declarations: &[Declaration]) -> String {
             }
         }
     }
-    assert_eq!(names, ["easytier.key"]);
+    assert_eq!(names, ["secrets/easytier.key.age"]);
     String::from_utf8(bytes).unwrap()
 }
 
@@ -237,7 +237,7 @@ fn rejects_invalid_parameters_and_unsafe_extensions() {
     let root = TempDir::new().unwrap();
     for (params, expected) in [
         (
-            "network_key_secret: 'key', peers: 'tcp://x:1'",
+            "network_key_secret: '@/secrets/key.age', peers: 'tcp://x:1'",
             "network_name",
         ),
         (
@@ -245,7 +245,7 @@ fn rejects_invalid_parameters_and_unsafe_extensions() {
             "network_key_secret",
         ),
         (
-            "network_name: '*', network_key_secret: 'key'",
+            "network_name: '*', network_key_secret: '@/secrets/key.age'",
             "network_name",
         ),
         (

@@ -11,7 +11,7 @@ disks do
 end
 
 default_user 't2rust'
-account 'root', password_hash: secret('t2-root-password')
+account 'root', password_hash: secret('@/secrets/t2-root-password.age')
 account 't2rust', uid: 12345, primary_group: 982, create_home: true
 packages 'jq'
 aur_packages 'hello'

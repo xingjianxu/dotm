@@ -79,7 +79,7 @@ pub(super) fn pull(
             );
             continue;
         }
-        if let Usage::Source = proposal.usage
+        if matches!(proposal.usage, Usage::Source | Usage::Secret(_))
             && executable_input(workspace, &proposal.path, bundle, inputs, &others)
         {
             notes[*index] = (
@@ -92,7 +92,7 @@ pub(super) fn pull(
             continue;
         }
         let (impacted, required) = shared_consumers(workspace, bundle, inputs, &others, proposal);
-        let resource_users = if matches!(proposal.usage, Usage::Source) {
+        let resource_users = if matches!(proposal.usage, Usage::Source | Usage::Secret(_)) {
             resource_consumers(
                 workspace,
                 &bundle.manifest.host,
@@ -212,7 +212,7 @@ pub(super) fn pull(
             let before = Expected::File(digest(&update.before));
             if selected
                 .get(path)
-                .is_some_and(|(_, change)| change.expected != before)
+                .is_none_or(|(_, change)| change.expected != before)
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -528,6 +528,15 @@ fn read_bytes(entry: &Entry) -> Result<Vec<u8>, String> {
 }
 
 fn source_path(path: PathBuf) -> Result<PathBuf, String> {
+    if path
+        .file_name()
+        .is_some_and(|name| name.as_encoded_bytes().ends_with(b".age"))
+    {
+        return Err(format!(
+            "cannot write ordinary content to age ciphertext path {}",
+            path.display()
+        ));
+    }
     if !safe_relative(&path)
         || ["keys", "secrets", "hosts.rb", "ports.rb"]
             .iter()
@@ -732,10 +741,12 @@ fn shared_consumers(
             Usage::Source => content.is_some_and(|content| {
                 is_source(workspace, decl, &content.origin, &proposal.path, &absolute)
             }),
-            Usage::Secret(item) => matches!(content.map(|c| &c.data),
-                Some(BlobData::Sensitive { secret_parts })
-                    if secret_parts.iter().any(|part| matches!(part,
-                        BlobFragment::Secret { item: used, .. } if used == item))),
+            Usage::Secret(item) => content.is_some_and(|content| {
+                is_source(workspace, decl, &content.origin, &proposal.path, &absolute)
+                    || matches!(&content.data, BlobData::Sensitive { secret_parts }
+                        if secret_parts.iter().any(|part| matches!(part,
+                            BlobFragment::Secret { item: used, .. } if used == item)))
+            }),
             Usage::ModuleCall(call) => module_call(decl, call, &proposal.selected.target),
         };
         if references && let Some(target) = target_path(decl) {
@@ -754,10 +765,12 @@ fn shared_consumers(
                 Usage::Source => content.is_some_and(|content| {
                     is_source(workspace, decl, &content.origin, &proposal.path, &absolute)
                 }),
-                Usage::Secret(item) => matches!(content.map(|c| &c.data),
-                    Some(FileData::Sensitive { fragments })
-                        if fragments.iter().any(|part| matches!(part,
-                            FileFragment::Secret { item: used, .. } if used == item))),
+                Usage::Secret(item) => content.is_some_and(|content| {
+                    is_source(workspace, decl, &content.origin, &proposal.path, &absolute)
+                        || matches!(&content.data, FileData::Sensitive { fragments }
+                            if fragments.iter().any(|part| matches!(part,
+                                FileFragment::Secret { item: used, .. } if used == item)))
+                }),
                 Usage::ModuleCall(call) => module_call(decl, call, &proposal.selected.target),
             };
             if references && let Some(target) = target_path(decl) {

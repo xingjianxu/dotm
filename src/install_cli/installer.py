@@ -130,7 +130,10 @@ def accounts(directory):
         content = entry.get("content")
         if content:
             secret, = content["secret_parts"]
-            account["password"].append((RANK[content["priority"]], secret["item"]["name"]))
+            digest = secret["blob"]
+            require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest),
+                    "invalid password secret blob digest")
+            account["password"].append((RANK[content["priority"]], (secret["item"]["name"], digest)))
     result = {}
     uids = {}
     for name in sorted(declared):
@@ -147,7 +150,8 @@ def accounts(directory):
         if account.get("locked") is False:
             require(password is not None, f"explicitly unlocked account {name} requires a password_hash for installation")
         if password:
-            data = (directory / "secrets" / password).read_bytes().rstrip(b"\r\n")
+            _, digest = password
+            data = (directory / "secrets" / digest).read_bytes().rstrip(b"\r\n")
             require(LOGIN_HASH.fullmatch(data), f"invalid local login password hash for {name}")
             account["credential"] = True
         result[name] = account

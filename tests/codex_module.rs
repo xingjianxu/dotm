@@ -227,7 +227,7 @@ fn assert_secret(build: &Evaluation, user: &str, path: &str, name: Option<&str>)
     let [FileFragment::Secret { item, format, .. }] = fragments.as_slice() else {
         panic!("expected just the credential at {path}");
     };
-    assert_eq!(item.name, name);
+    assert_eq!(item.name, format!("secrets/{name}.age"));
     assert_eq!(format, &SecretFormat::Raw);
 }
 
@@ -244,10 +244,10 @@ fn credential_selection_projects_only_the_requested_identities() {
     ] {
         let mut args = vec!["package: nil".to_owned()];
         if api {
-            args.push("api_key_secret: 'codex.api'".into());
+            args.push("api_key_secret: '@/secrets/codex.api.age'".into());
         }
         if chatgpt {
-            args.push("chatgpt_auth_secret: 'codex.chatgpt'".into());
+            args.push("chatgpt_auth_secret: '@/secrets/codex.chatgpt.age'".into());
         }
         if let Some(selection) = selection {
             args.push(format!("default_auth: :{selection}"));
@@ -301,7 +301,7 @@ fn host_overrides_feature_settings_without_changing_other_users() {
         features.join("develop.rb"),
         r#"use_module 'ai/codex', package: nil, access: :workspace,
   worker_model: 'feature-worker', explorer_model: 'feature-explorer',
-  api_key_secret: 'inherited', extra_config: 'model = "feature-model"'"#,
+  api_key_secret: '@/secrets/inherited.age', extra_config: 'model = "feature-model"'"#,
     )
     .unwrap();
     fs::write(
@@ -386,8 +386,8 @@ fn disabling_multi_agent_preserves_credential_and_extra_config_behavior() {
 
     let build = module(
         &root,
-        r#"package: nil, multi_agent: false, api_key_secret: 'codex.api',
-          chatgpt_auth_secret: 'codex.chatgpt', default_auth: :chatgpt,
+        r#"package: nil, multi_agent: false, api_key_secret: '@/secrets/codex.api.age',
+          chatgpt_auth_secret: '@/secrets/codex.chatgpt.age', default_auth: :chatgpt,
           extra_config: ['model = "custom-main"', 'model_reasoning_effort = "high"']"#,
     );
     let main = config(&build, "alice", CONFIG);
@@ -430,11 +430,11 @@ fn rejects_invalid_parameters_and_only_accepts_controlled_extra_toml() {
         ("default_auth: :api_key", "default_auth"),
         ("default_auth: :chatgpt", "default_auth"),
         (
-            "default_auth: :api_key, chatgpt_auth_secret: 'other'",
+            "default_auth: :api_key, chatgpt_auth_secret: '@/secrets/other.age'",
             "default_auth",
         ),
         (
-            "default_auth: :chatgpt, api_key_secret: 'other'",
+            "default_auth: :chatgpt, api_key_secret: '@/secrets/other.age'",
             "default_auth",
         ),
         ("multi_agent: nil", "multi_agent"),
@@ -531,7 +531,7 @@ fn dotm(root: &TempDir) -> Command {
 
 fn set_secret(root: &TempDir, name: &str, value: &str) {
     let mut child = dotm(root)
-        .args(["secret", "set", name])
+        .args(["secret", "set", &format!("secrets/{name}.age")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -561,7 +561,7 @@ fn build_reuses_a_dual_credential_bundle_and_detects_rotation() {
     set_secret(&root, "codex.auth", auth);
     host(
         &root,
-        "default_user 'alice'\nuse_module 'ai/codex', api_key_secret: 'codex.api', chatgpt_auth_secret: 'codex.auth'\n",
+        "default_user 'alice'\nuse_module 'ai/codex', api_key_secret: '@/secrets/codex.api.age', chatgpt_auth_secret: '@/secrets/codex.auth.age'\n",
     );
 
     let build = |without_ruby| -> BundleInfo {

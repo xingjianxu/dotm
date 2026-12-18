@@ -89,14 +89,14 @@ dotm pull --dry-run '~/.gitconfig'
 初始化工作区 age 密钥后，在管理机录入 token。此例部署到 `workstation` 的用户 `alice`。
 
 ```bash
-dotm secret edit git.example.token
+dotm secret edit secrets/git.example.token.age
 ```
 
 ```ruby
 use_module "dev/git",
            credential_helpers: { default: :cache, "git.example.org" => :store },
            credentials: {
-             "git.example.org" => { username: "alice", token_secret: "git.example.token" }
+             "git.example.org" => { username: "alice", token_secret: "@/secrets/git.example.token.age" }
            }
 ```
 

@@ -146,7 +146,7 @@ dotm pull [--host <名称>] [--sudo] [--json] [--dry-run] [--delete] [--allow-sh
 ### 导入配置
 
 ```bash
-dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | --secret <条目名>] [--exclude <模式> ...] [--sudo]
+dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | --secret <密文路径>] [--exclude <模式> ...] [--sudo]
 ```
 
 从运行命令的机器采集文件、目录或符号链接到配置仓库。冒号按文件名字符处理。读取受保护的文件时，显式传入 `--sudo` 为本机读取进程提权。整目录导入时可重复传入 `--exclude`，跳过匹配项并把规则写入 Ruby 声明。详见 [导入现有配置](./import.md)。
@@ -166,13 +166,13 @@ dotm decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
 ### 管理仓库中的敏感项
 
 ```text
-dotm secret set <条目名> [--from-file <路径>]
-dotm secret edit <条目名>
+dotm secret set <密文路径> [--from-file <路径>]
+dotm secret edit <密文路径>
 dotm secret list
-dotm secret remove <条目名>
+dotm secret remove <密文路径>
 ```
 
-`set` 从标准输入或指定文件读取内容。已有条目用 `edit` 时，由管理机解密到内存文件系统上的 `0600` 临时文件，编辑结束后重新加密。`list` 按名称列出条目，`remove` 删除单个条目。
+`set` 从标准输入或指定文件读取内容。已有条目用 `edit` 时，由管理机解密到内存文件系统上的 `0600` 临时文件，编辑结束后重新加密。密文路径以工作区根目录为基准，包含 `.age` 后缀。`list` 按路径排序列出条目，`remove` 删除指定密文。
 
 详细用法见 [敏感配置与密钥管理](./secrets.md)。
 

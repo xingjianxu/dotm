@@ -1,15 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tempfile::{Builder, NamedTempFile};
 
-use super::{METADATA, PUBLIC_KEY, directory, valid_name};
+use super::{
+    PUBLIC_KEY, directory, fd_path, open_directory, open_regular, valid_ciphertext_path,
+    valid_legacy_name,
+};
 use crate::bundle::sha256;
 
 const JOURNAL: &str = ".dotm-secrets-transaction";
 const OPERATIONS: &str = "operations.json";
+const LEGACY_METADATA: &str = "secrets/metadata.json";
 
 pub(crate) fn recovery_pending(workspace: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(workspace.join(JOURNAL)) {
@@ -52,21 +57,22 @@ fn stage(
     check: impl Fn() -> io::Result<()>,
     validate: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    let root = File::open(workspace)?;
+    let workspace = fd_path(&root);
     let staging = Builder::new()
         .prefix(".dotm-secrets-stage-")
-        .tempdir_in(workspace)?;
+        .tempdir_in(&workspace)?;
     let mut operations = BTreeMap::new();
     let mut parents = BTreeSet::new();
     for (relative, data) in changes {
         check()?;
-        let target = destination(workspace, &relative)?;
+        let target = destination(&relative, false)?;
+        let parent = target.parent().expect("relative file");
+        if let Some(directory) = open_directory(&root, parent, false)? {
+            open_regular(&directory, target.file_name().expect("relative file"))?;
+        }
         if data.is_some() {
-            parents.insert(
-                target
-                    .parent()
-                    .expect("workspace data directory")
-                    .to_owned(),
-            );
+            parents.insert(parent.to_owned());
         }
         let digest = match data {
             Some(data) => {
@@ -91,8 +97,8 @@ fn stage(
     // journal becomes authoritative.
     for parent in parents {
         check()?;
-        ensure_directory(&parent)?;
-        NamedTempFile::new_in(parent)?;
+        let directory = open_directory(&root, &parent, true)?.expect("created directory");
+        NamedTempFile::new_in(fd_path(&directory))?;
     }
     check()?;
     validate()?;
@@ -103,97 +109,94 @@ pub(crate) fn recover(workspace: &Path) -> io::Result<()> {
     if !recovery_pending(workspace)? {
         return Ok(());
     }
+    let root = File::open(workspace)?;
+    let workspace = fd_path(&root);
     let journal = workspace.join(JOURNAL);
+    let journal_dir = directory(&journal)?;
+    let manifest = journal_file(&journal_dir, OPERATIONS)?;
     let operations: BTreeMap<String, Option<String>> =
-        serde_json::from_slice(&fs::read(journal.join(OPERATIONS))?).map_err(io::Error::other)?;
+        serde_json::from_slice(&fs::read(fd_path(&manifest))?).map_err(io::Error::other)?;
+
     // Validate complete recovery evidence before modifying a destination.
     let mut replacements = Vec::new();
+    let legacy = operations.contains_key(LEGACY_METADATA);
     for (relative, digest) in operations {
-        let target = destination(workspace, &relative)?;
-        let source = digest
-            .map(|digest| {
-                if !crate::bundle::is_sha256(&digest) {
-                    return Err(io::Error::other(
-                        "invalid workspace secret transaction digest",
-                    ));
-                }
-                let source = journal.join(&digest);
-                if !fs::symlink_metadata(&source)?.is_file() {
-                    return Err(io::Error::other(
-                        "invalid workspace secret transaction file",
-                    ));
-                }
-                let bytes = fs::read(&source)?;
-                if sha256(&bytes) != digest {
-                    return Err(io::Error::other(
-                        "workspace secret transaction digest mismatch",
-                    ));
-                }
-                Ok(source)
-            })
-            .transpose()?;
-        replacements.push((target, source));
-    }
-    for (target, source) in replacements {
-        let parent = target.parent().expect("workspace data directory");
-        match source {
-            Some(source) => {
-                let directory = ensure_directory(parent)?;
-                let mut staging = NamedTempFile::new_in(parent)?;
-                io::copy(&mut File::open(source)?, &mut staging)?;
-                staging.as_file().sync_all()?;
-                staging.persist(&target).map_err(|error| error.error)?;
-                directory.sync_all()?;
+        let target = if relative == LEGACY_METADATA {
+            // An older release may have committed a transaction containing its
+            // metadata. Verify the staged bytes and recover only live inputs.
+            None
+        } else {
+            let target = destination(&relative, legacy)?;
+            if let Some(parent) =
+                open_directory(&root, target.parent().expect("relative file"), false)?
+            {
+                open_regular(&parent, target.file_name().expect("relative file"))?;
             }
-            None => match fs::remove_file(&target) {
-                Ok(()) => directory(parent)?.sync_all()?,
+            Some(target.to_owned())
+        };
+        if let Some(digest) = &digest {
+            if !crate::bundle::is_sha256(digest) {
+                return Err(io::Error::other(
+                    "invalid workspace secret transaction digest",
+                ));
+            }
+            let source = journal_file(&journal_dir, digest)?;
+            if sha256(&fs::read(fd_path(&source))?) != *digest {
+                return Err(io::Error::other(
+                    "workspace secret transaction digest mismatch",
+                ));
+            }
+        }
+        if let Some(target) = target {
+            replacements.push((target, digest));
+        }
+    }
+    for (target, digest) in replacements {
+        let parent = target.parent().expect("relative file");
+        let name = target.file_name().expect("relative file");
+        if let Some(digest) = digest {
+            let directory = open_directory(&root, parent, true)?.expect("created directory");
+            let path = fd_path(&directory);
+            let mut staging = NamedTempFile::new_in(&path)?;
+            let source = journal_file(&journal_dir, &digest)?;
+            io::copy(&mut File::open(fd_path(&source))?, &mut staging)?;
+            staging.as_file().sync_all()?;
+            staging
+                .persist(path.join(name))
+                .map_err(|error| error.error)?;
+            directory.sync_all()?;
+        } else if let Some(directory) = open_directory(&root, parent, false)? {
+            match fs::remove_file(fd_path(&directory).join(name)) {
+                Ok(()) => directory.sync_all()?,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
-            },
+            }
         }
     }
     // Unpublish the complete journal atomically before deleting its evidence.
     let completed = Builder::new()
         .prefix(".dotm-secrets-stage-")
-        .tempdir_in(workspace)?;
+        .tempdir_in(&workspace)?;
     fs::rename(&journal, completed.path().join("completed"))?;
-    File::open(workspace)?.sync_all()?;
+    root.sync_all()?;
     Ok(())
 }
 
-fn ensure_directory(path: &Path) -> io::Result<File> {
-    if let Err(error) = fs::create_dir(path)
-        && error.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(error);
-    }
-    directory(path)
+fn journal_file(directory: &File, name: &str) -> io::Result<File> {
+    open_regular(directory, OsStr::new(name))?
+        .ok_or_else(|| io::Error::other("missing workspace secret transaction file"))
 }
 
-fn destination(workspace: &Path, relative: &str) -> io::Result<PathBuf> {
-    if !matches!(relative, PUBLIC_KEY | METADATA)
-        && !relative
+fn destination(relative: &str, legacy: bool) -> io::Result<&Path> {
+    let legacy_path = legacy
+        && relative
             .strip_prefix("secrets/")
-            .and_then(|name| name.strip_suffix(".age"))
-            .is_some_and(valid_name)
-    {
+            .and_then(|path| path.strip_suffix(".age"))
+            .is_some_and(valid_legacy_name);
+    if relative != PUBLIC_KEY && !valid_ciphertext_path(relative) && !legacy_path {
         return Err(io::Error::other(
             "invalid workspace secret transaction destination",
         ));
     }
-    let target = workspace.join(relative);
-    let parent = target.parent().expect("workspace data directory");
-    match directory(parent) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        other => {
-            other?;
-        }
-    }
-    match fs::symlink_metadata(&target) {
-        Ok(metadata) if metadata.is_file() => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-        Ok(_) => return Err(io::Error::other("expected a regular workspace secret file")),
-    }
-    Ok(target)
+    Ok(Path::new(relative))
 }

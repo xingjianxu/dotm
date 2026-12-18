@@ -17,7 +17,7 @@
 | `comment:` | UTF-8 GECOS 注释，允许空字符串，禁止冒号和控制字符。 |
 | `groups:`、`groups_mode:`、`remove_groups:` | 附加组加入与移除清单见下述合并规则。 |
 | `nologin:` | 布尔值，为 `true` 时设置 `/usr/bin/nologin`。此路径须可执行，无需列在 `/etc/shells` 中。 |
-| `password_hash:`、`locked:` | 密码哈希仅接受单个 `:raw` age 敏感引用，如 `secret("alice.password_hash")`。`locked:` 用布尔值控制密码锁定。 |
+| `password_hash:`、`locked:` | 密码哈希仅接受单个 `:raw` age 敏感引用，如 `secret("alice.password_hash.age")`。`locked:` 用布尔值控制密码锁定。 |
 
 所有可选属性均支持 `default(...)` 与 `force(...)`。标量按属性独立裁决，密码密文引用按内容优先级裁决，同一最高优先级的不同引用报冲突。组名接受单个字符串或字符串数组，去重后按名称排序。
 

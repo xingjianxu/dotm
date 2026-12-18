@@ -24,7 +24,7 @@
 use_module "network/pppoe",
   interface: "enp1s0",
   username: "example@isp",
-  password_secret: "broadband.password",
+  password_secret: "@/secrets/broadband.password.age",
   mtu: 1492,
   mru: 1492,
   lcp_echo_interval: 30,
@@ -50,7 +50,7 @@ ipcp-max-configure 20
 use_module "network/pppoe",
   interface: "enp1s0",
   username: "example@isp",
-  password_secret: "broadband.password",
+  password_secret: "@/secrets/broadband.password.age",
   prefix_delegation: { interface: "br0" }
 
 use_module "system/base",
@@ -67,7 +67,7 @@ use_module "network/pppoe",
   interface: "enp1s0",
   ifname: "ppp0",
   username: "example@isp",
-  password_secret: "broadband.password",
+  password_secret: "@/secrets/broadband.password.age",
   use_peer_dns: "/run/pppoe-dns.conf",
   clamp_mss: true
 ~~~
@@ -96,7 +96,7 @@ use_module "network/pppoe",
 
 ### 录入口令和账号
 
-在已初始化密钥的工作区运行 `dotm secret edit broadband.password`，写入运营商提供的密码。账号也需要加密时，运行 `dotm secret edit broadband.username`，将示例中的 `username:` 改为 `username_secret: "broadband.username"`。密码轮换后重新应用。从控制台按需运行 `sudo systemctl restart ppp@dotm_pppoe.service` 以使用新凭据。
+在已初始化密钥的工作区运行 `dotm secret edit secrets/broadband.password.age`，写入运营商提供的密码。账号也需要加密时，运行 `dotm secret edit secrets/broadband.username.age`，将示例中的 `username:` 改为 `username_secret: "@/secrets/broadband.username.age"`。密码轮换后重新应用。从控制台按需运行 `sudo systemctl restart ppp@dotm_pppoe.service` 以使用新凭据。
 
 ### 选择运营商 DNS 的使用方式
 

@@ -456,7 +456,7 @@ fn walking_literal_port_dependencies_preserves_cycle_diagnostics() {
 
 #[test]
 fn built_in_listeners_conflict_across_module_boundaries() {
-    let easytier = "use_module 'network/easytier', network_name: 'mesh', network_key_secret: 'key', listeners: 'udp://[::]:11010'";
+    let easytier = "use_module 'network/easytier', network_name: 'mesh', network_key_secret: '@/secrets/key.age', listeners: 'udp://[::]:11010'";
     for (number, module, port_name) in [
         (22, "use_module 'network/sshd'", ":sshd"),
         (445, "use_module 'network/smbd'", ":smb"),
@@ -481,7 +481,7 @@ fn built_in_listeners_conflict_across_module_boundaries() {
         );
     }
     rejects(
-        "caddy.host 'example.test', body: 'respond ok'\nuse_module 'network/xray', role: :server, uuid_secret: 'uuid', private_key_secret: 'key'",
+        "caddy.host 'example.test', body: 'respond ok'\nuse_module 'network/xray', role: :server, uuid_secret: '@/secrets/uuid.age', private_key_secret: '@/secrets/key.age'",
         &[],
         &[
             "port 443 conflict",

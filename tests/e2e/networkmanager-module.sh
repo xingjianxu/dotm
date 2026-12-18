@@ -55,7 +55,7 @@ use_module "network/networkmanager", extra_config: "autoconnect-retries=2", conn
   dhcp: {type: :ethernet, interface: "dnmdhcp", ipv4: {method: :auto, never_default: true},
          ipv6: {method: :disabled}},
   radio: {
-    type: :wifi, interface: "dnmwifi", ssid: "dotm-arch-wifi", psk_secret: "arch-wifi",
+    type: :wifi, interface: "dnmwifi", ssid: "dotm-arch-wifi", psk_secret: "@/secrets/arch-wifi.age",
     autoconnect: false, activate: $active,
     ipv4: {method: :manual, addresses: "10.201.60.2/24", never_default: true},
     ipv6: {method: :disabled}
@@ -165,7 +165,7 @@ spare_entry='{type: :ethernet, interface: "dnmspare", autoconnect: false}'
 retry_entry='{type: :ethernet, interface: "dnmretry", autoconnect: false, activate: true,
   ipv4: {method: :manual, addresses: "10.201.70.2/24", never_default: true}, ipv6: {method: :disabled}}'
 write_config false 1 "$spare_entry" nil
-printf '%s\r\n' "$wifi_passphrase" | record 0 secret-set on_a 'dotm secret set arch-wifi'
+printf '%s\r\n' "$wifi_passphrase" | record 0 secret-set on_a 'dotm secret set secrets/arch-wifi.age'
 plan 0 initial-plan
 apply 0 initial-apply
 record 0 b-service root_b "bash -ec 'systemctl is-enabled $service && systemctl is-active $service &&
@@ -220,14 +220,14 @@ activation_action dependency-update lan first
 record 0 b-routes-after-activation root_b "bash '$fixture/guest.sh' check-lan"
 
 printf '%s\n[connection]\n' "$wifi_marker" | record 0 invalid-secret \
-    on_a 'dotm secret set arch-wifi'
+    on_a 'dotm secret set secrets/arch-wifi.age'
 record 0 b-before-invalid-secret root_b "$snapshot"
 apply 3 invalid-secret-apply
 grep -Fq 'nm_psk' "$out/invalid-secret-apply.stdout" "$out/invalid-secret-apply.stderr"
 record 0 b-after-invalid-secret root_b "$snapshot"
 cmp "$out/b-before-invalid-secret.stdout" "$out/b-after-invalid-secret.stdout"
 printf '%s\r\n' "$wifi_passphrase" | record 0 secret-restored \
-    on_a 'dotm secret set arch-wifi'
+    on_a 'dotm secret set secrets/arch-wifi.age'
 
 write_config true 2 "$spare_entry" "$retry_entry"
 apply 1 activation-fails

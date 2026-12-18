@@ -84,7 +84,7 @@ default_user "alice"
 
 use_module "network/ssh",
            identity_file: "~/.ssh/id_deploy",
-           identity_secret: "ssh-deploy",
+           identity_secret: "@/secrets/ssh-deploy.age",
            hosts: {
              build: { hostname: "build.example.org", user: "ci" }
            }
@@ -93,7 +93,7 @@ use_module "network/ssh",
 录入私钥并预览、应用：
 
 ```bash
-dotm secret set ssh-deploy < ~/.ssh/id_deploy
+dotm secret set secrets/ssh-deploy.age < ~/.ssh/id_deploy
 dotm plan --host laptop
 dotm apply --host laptop
 ```
