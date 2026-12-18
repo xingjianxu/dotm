@@ -123,7 +123,7 @@ use_module "network/dae",
 
 用 `dotm build --host office` 在发起端生成配置包。需要核对规则和数据能否配合使用时，在隔离环境中用 dae 2.1.3 的 `dae validate -c` 检查渲染后的配置。
 
-网关已有 dnsmasq 时，可在 `dns.bind:` 声明 `{ address: "192.168.40.1", port: 1053, protocol: :tcp_udp }`，把回环上的 dnsmasq 设为默认 DNS 上游。用 `dns_health_check:` 绑定带健康超时的本地重定向，并为直连与代理探测选择支持随机子域查询的专用 DNS 后缀。将代理上游端点的流量明确送入代理组。应用后用新 TCP、UDP 查询和 `journalctl -u dotm-dae-dns-health.service` 核对降级与恢复。 [nftables 模块](./nftables.md)
+网关已有 dnsmasq 时，可在 `dns.bind:` 声明 `{ address: "192.168.40.1", port: 1053, protocol: :tcp_udp }`，把回环上的 dnsmasq 设为默认 DNS 上游。需要把网关的 53 端口转到 dae 时，可用 nftables 声明静态本地重定向。为发往网关 DNS 端口和 dnsmasq 上游的查询设置 `must_direct`，使其绕过 dae 的透明代理钩子。应用后从 LAN 测试新的 TCP、UDP 查询。[nftables 模块](./nftables.md)
 
 ## 安全边界、迁移与撤回
 

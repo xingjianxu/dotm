@@ -10,8 +10,6 @@ config=$1/current/ssh_config
 sources=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d "$1/router-dns.XXXXXXXX")
 fixture=/run/dotm-router-dns-e2e
-timer=dotm-dae-dns-health.timer
-check=dotm-dae-dns-health.service
 guard=/etc/dotm-nftables/local-redirect-health
 redirect=dotm-nftables-local-redirect.service
 prefix=dns273
@@ -52,6 +50,7 @@ configure_router() {
     apply 0 configure-retry
 }
 gate() { record 0 "$1" guest gate "$2"; }
+authorize() { record 0 "$1" root_b "$guard enable dns_entry 10.73.0.1 1053"; }
 query() {
     local label=$1 address=$2 protocol=$3 name=$4 expected=$5
     record 0 "$label" guest query "$address" "$protocol" 10.73.0.1 "$name" "$expected"
@@ -101,7 +100,7 @@ record 0 fixture-key seed_age_fixture "$workspace" b
 record 0 target-name root_b 'dotm config set host lab'
 record 0 proxy-fixture on_a 'cat > fixture.py' < "$sources/router-dns/fixture.py"
 record 0 start-proxy root_a "systemd-run --quiet --collect --unit=$prefix-proxy --uid=runner \
-    /usr/bin/python '$workspace/fixture.py' proxy '$proxy_ip' '$workspace/blackhole'"
+    /usr/bin/python '$workspace/fixture.py' proxy '$proxy_ip'"
 printf 'socks5://%s:18087\n' "$proxy_ip" | record 0 proxy-secret on_a 'dotm secret set secrets/proxy.age'
 printf '%s\n' 'dotm-273-test-only' | record 0 ppp-secret on_a 'dotm secret set secrets/ppp.age'
 
@@ -155,19 +154,22 @@ use_module "network/dae", node_secrets: "@/secrets/proxy.age", policy: :fixed,
   ],
   dns: {
     bind: {address: "10.73.0.1", port: 1053, protocol: :tcp_udp},
-    upstreams: {primary: "udp://127.0.0.1:53", proxy_probe: "tcp://198.51.100.61:15354"},
-    request: {rules: ["qname(suffix:exercise.proxy.test) -> proxy_probe"], fallback: :primary}
-  },
-  dns_health_check: {redirect: "dns_entry", backend: "127.0.0.1",
-    local_name: "router.lan", expected_address: "10.73.0.1",
-    direct_name: "direct.health.test", proxy_name: "proxy.health.test",
-    direct_upstream: :primary, proxy_upstream: :proxy_probe,
-    interval: 5, timeout: 2, failure_threshold: 3, recovery_threshold: 3}
+    upstreams: {primary: "udp://127.0.0.1:53", proxied: "tcp://198.51.100.61:15354"},
+    request: {rules: ["qname(suffix:exercise.proxy.test) -> proxied"], fallback: :primary}
+  }
 RUBY
 record 0 build on_a 'dotm build --host lab --json'
 record 0 ports on_a 'dotm ports --host lab --json'
 record 0 plan on_a 'dotm plan --host lab --sudo --json'
 configure_router
+record 0 no-dae-health-artifacts root_b "bash -ec '
+    test ! -e /etc/dae/dotm-dns-health.py
+    test ! -e /etc/tmpfiles.d/50-dotm-dae-dns-health.conf
+    test ! -e /run/dotm-dae-dns-health
+    for unit in dotm-dae-dns-health.service dotm-dae-dns-health.timer; do
+        test \"\$(systemctl show -P LoadState \"\$unit\")\" = not-found
+    done
+'"
 record 0 no-isp-yet root_b 'test ! -e /run/pppoe-dns.conf'
 gate without-isp 1
 record 2 wrong-health-destination root_b "$guard enable dns_entry 10.73.0.1 2053"
@@ -200,92 +202,46 @@ record 0 dnsmasq-before-isp root_b 'systemctl show -P MainPID dnsmasq.service'
 grep -Ex '[1-9][0-9]*' "$out/dnsmasq-before-isp.stdout"
 record 0 start-isp guest isp 192.0.2.53
 record 0 ppp-dns-first guest ppp-up 192.0.2.53
-record 0 healthy guest wait-gate 32 0
 record 0 dnsmasq-after-first-publication root_b 'systemctl show -P MainPID dnsmasq.service'
 cmp "$out/dnsmasq-before-isp.stdout" "$out/dnsmasq-after-first-publication.stdout"
+query first-isp-answer client tcp first-isp.upstream.test 192.0.2.101
+
+# Exercise nftables' independent health authorization interface explicitly.
+authorize enable-redirect
 record 0 explicit-health-destination root_b "$guard status dns_entry 10.73.0.1 1053"
-record 0 pause-health-timer root_b "systemctl stop '$timer'"
-query healthy-lan-udp client udp healthy-lan-udp.exercise.proxy.test 192.0.2.99
-query healthy-lan-tcp client tcp healthy-lan-tcp.exercise.proxy.test 192.0.2.99
-query healthy-local-udp local udp healthy-local-udp.exercise.proxy.test 192.0.2.99
-query healthy-local-tcp local tcp healthy-local-tcp.exercise.proxy.test 192.0.2.99
-query healthy-direct client udp healthy-direct.direct.health.test 192.0.2.101
-record 0 nat-while-healthy guest nat-probe
-record 0 mss-rule root_b "nft list table ip dotm_pppoe_mss"
+query redirected-lan-udp client udp redirected-lan-udp.exercise.proxy.test 192.0.2.99
+query redirected-lan-tcp client tcp redirected-lan-tcp.exercise.proxy.test 192.0.2.99
+query redirected-local-udp local udp redirected-local-udp.exercise.proxy.test 192.0.2.99
+query redirected-local-tcp local tcp redirected-local-tcp.exercise.proxy.test 192.0.2.99
+query redirected-default-upstream client udp default-upstream.upstream.test 192.0.2.101
+record 0 nat-while-redirected guest nat-probe
+record 0 mss-rule root_b 'nft list table ip dotm_pppoe_mss'
+authorize enable-before-flow-test
 record 0 existing-flows guest existing-flows
 for protocol in UDP TCP; do
     grep -Fx "$protocol after: proxied" "$out/existing-flows.stdout"
 done
-record 0 resume-after-flow-test root_b "systemctl start '$timer'"
-record 0 new-flows-recovered guest wait-gate 32 0
-record 0 pause-health-for-thresholds root_b "systemctl stop '$timer'"
-record 0 health-refresh guest check
+gate withdrawn-for-new-flows 1
+record 0 nat-without-redirect guest nat-probe
 
-# The proxy stays up and accepts SOCKS CONNECT, but no longer answers the
-# tunneled DNS query. DNS sent directly to dnsmasq remains healthy.
-record 0 break-proxy on_a 'touch blackhole'
-for i in 1 2 3; do
-    record 0 "failed-round-$i" guest check
-    if (( i < 3 )); then gate "failure-threshold-$i" 0; else gate fallback 1; fi
-done
-record 0 active-dae-during-proxy-failure root_b 'systemctl is-active dae.service'
-query degraded-lan-udp client udp degraded-lan-udp.exercise.proxy.test 192.0.2.101
-query degraded-lan-tcp client tcp degraded-lan-tcp.exercise.proxy.test 192.0.2.101
-query degraded-local-udp local udp degraded-local-udp.exercise.proxy.test 192.0.2.101
-query degraded-local-tcp local tcp degraded-local-tcp.exercise.proxy.test 192.0.2.101
-record 0 nat-while-degraded guest nat-probe
-record 0 restore-proxy on_a 'rm blackhole'
-for i in 1 2 3; do
-    record 0 "successful-round-$i" guest check
-    if (( i < 3 )); then gate "recovery-threshold-$i" 1; else gate recovered 0; fi
-done
-query recovered-lan client tcp recovered.exercise.proxy.test 192.0.2.99
-
+authorize enable-before-reload
 record 0 base-nft-reload root_b 'systemctl reload dotm-nftables.service'
 gate base-nft-keeps-gate 0
 record 0 redirect-reload root_b "systemctl reload '$redirect'"
 gate redirect-reload-gate-empty 1
 record 0 nat-after-redirect-reload guest nat-probe
-for i in 1 2 3; do
-    record 0 "reload-check-$i" guest check
-    if (( i < 3 )); then gate "reload-threshold-$i" 1; else gate reload-recovered 0; fi
-done
-
-record 0 break-proxy-for-crash on_a 'touch blackhole'
-record 0 terminate-probe root_b "bash -se" <<GUEST
-systemctl start --no-block '$check'
-for i in {1..50}; do
-    pid=\$(systemctl show -P MainPID '$check')
-    if (( pid > 0 )); then kill -KILL "\$pid"; exit 0; fi
-    sleep 0.02
-done
-exit 1
-GUEST
-gate after-probe-crash-still-armed 0
+authorize enable-before-expiry
 record 0 gate-expired guest wait-gate 24 1
 query expired-fallback client udp expired.exercise.proxy.test 192.0.2.101
-record 0 resume-proxy on_a 'rm blackhole'
-for i in 1 2 3; do
-    record 0 "crash-recovery-check-$i" guest check
-    if (( i < 3 )); then gate "crash-recovery-threshold-$i" 1; else gate crash-recovered 0; fi
-done
-record 0 stop-listener root_b 'systemctl stop dae.service'
-gate dae-stop-withdrawal 1
-query stopped-fallback client tcp stopped.exercise.proxy.test 192.0.2.101
-record 0 restart-listener root_b 'systemctl start dae.service'
-record 0 restart-probe-schedule root_b "systemctl start '$timer'"
-record 0 restart-recovers guest wait-gate 30 0
 
 record 0 drop-ppp root_b "systemctl stop '$prefix-isp.service'"
 record 0 ppp-dns-absent guest ppp-down
-record 0 lost-isp-withdrawn guest wait-gate 26 1
 query local-during-ppp-outage client udp router.lan 10.73.0.1
 record 0 change-isp-dns guest isp 192.0.2.54
 record 0 ppp-dns-replaced guest ppp-up 192.0.2.54
-record 0 ppp-redial-recovery guest wait-gate 32 0
 record 0 dnsmasq-after-new-publication root_b 'systemctl show -P MainPID dnsmasq.service'
 cmp "$out/dnsmasq-before-isp.stdout" "$out/dnsmasq-after-new-publication.stdout"
-query changed-isp-answer client tcp changed-isp.direct.health.test 192.0.2.102
+query changed-isp-answer client tcp changed-isp.upstream.test 192.0.2.102
 record 0 nat-after-redial guest nat-probe
 
 record 0 before-repeat root_b 'systemctl show -p InvocationID dae.service dnsmasq.service dotm-nftables-local-redirect.service'
@@ -299,6 +255,7 @@ apply 1 native-rejection
 grep -Fq 'validation failed' "$out/native-rejection.stdout" "$out/native-rejection.stderr"
 record 0 after-rejection root_b 'systemctl show -p InvocationID dae.service dnsmasq.service dotm-nftables-local-redirect.service'
 cmp "$out/before-repeat.stdout" "$out/after-rejection.stdout"
+authorize enable-after-rejection
 query previous-still-serving client udp invalid-keeps-previous.exercise.proxy.test 192.0.2.99
 
 record 0 withdrawal-input on_a 'cat > hosts/lab.rb' <<'RUBY'
@@ -306,7 +263,7 @@ include_file "base.rb"
 use_module "network/nftables", role: :gateway,
   source_nat: {lan_to_ppp: {in_interface: "dns273-lan", out_interface: "dns273-ppp", source: "10.73.0.0/24"}},
   local_redirect: { dns_entry: nil }
-systemd.disable "dotm-dae-dns-health.timer", "dae.service", scope: :system
+systemd.disable "dae.service", scope: :system
 RUBY
 record 0 withdrawal-plan on_a 'dotm plan --host lab --sudo --json'
 record 0 withdrawal-build on_a 'dotm build --host lab --json'

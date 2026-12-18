@@ -82,7 +82,7 @@ def dae_dns_options(value)
   dns
 end
 
-def dae_dns(dns, geo_files, health)
+def dae_dns(dns, geo_files)
   upstreams = validate.keyed_entries(dns.fetch(:upstreams, {}), "dns upstreams", case_insensitive: false)
   upstream_lines = upstreams.sort.map do |name, url|
     unless name.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/) && !%w[asis accept reject].include?(name)
@@ -112,7 +112,6 @@ def dae_dns(dns, geo_files, health)
     end
 
     lines << "        #{phase} {\n"
-    dae_dns_health_rules(health, phase).each { |line| lines << "            #{line}\n" }
     rules = dae_rules(options[:rules], "#{label} rules", outbounds, geo_files, phase: phase, upstreams: upstreams.keys)
     rules.each do |rule|
       lines << "            #{rule}\n"
