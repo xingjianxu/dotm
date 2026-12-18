@@ -8,18 +8,14 @@ use tempfile::TempDir;
 #[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
-#[allow(dead_code)]
-#[path = "support/terminal.rs"]
-mod terminal;
-
 use age_fixture::{native_identity, set_secret, workspace_identity};
-use terminal::{PASSPHRASE, run};
 
 const SECRET: &[u8] = b"synthetic-private-content\0\xff\n";
 const HOST_ENTRY: &str = "hosts/lab.rb";
 const META: &str = "secrets/metadata.json";
 const KEY: &str = "keys/dotm.pub";
 const SEALED: &str = "secrets/token.age";
+const IDENTITY: &str = "../active.id";
 
 struct Workspace(TempDir);
 
@@ -69,11 +65,7 @@ impl Workspace {
     }
 
     fn import_key(&self) {
-        let result = run(
-            self.command(&["key", "import", "host.id"]),
-            &[PASSPHRASE, PASSPHRASE],
-        );
-        assert!(result.status.success(), "{result:?}");
+        self.ok(&["key", "import", "host.id", "--identity", IDENTITY]);
     }
 
     fn set(&self) -> Output {
@@ -339,7 +331,7 @@ fn refuses_paths_outside_the_workspace_and_symlinked_ciphertext() {
 }
 
 #[test]
-fn livecd_k1_contract_rotates_all_items_and_wrong_passphrase_preserves_workspace() {
+fn rotates_all_items_and_a_mismatched_identity_preserves_workspace() {
     let site = Workspace::new();
     site.key();
     site.import_key();
@@ -352,22 +344,25 @@ fn livecd_k1_contract_rotates_all_items_and_wrong_passphrase_preserves_workspace
     let nested = "a/x.age";
     success(set_secret(&mut site.command(&[]), adjacent, SECRET));
     success(set_secret(&mut site.command(&[]), nested, SECRET));
-    let identity_path = site.path("../data/dotm/identity.age");
+    let identity_path = site.path(IDENTITY);
     let old_identity = fs::read(&identity_path).unwrap();
     let old = site.snapshot();
     let second_path = site.path(nested);
     let old_second = fs::read(&second_path).unwrap();
     let old_adjacent = fs::read(site.path(adjacent)).unwrap();
     let original_bundle = site.verified_bundle();
-    let denied = run(site.command(&["key", "rotate"]), &["incorrect-passphrase"]);
-    failure(denied, 1, &[]);
+    let wrong_path = site.path("../wrong.id");
+    native_identity(&wrong_path);
+    let wrong_before = fs::read(&wrong_path).unwrap();
+    let denied = site.run(&["key", "rotate", "--identity", "../wrong.id"]);
+    failure(denied, 1, &["does not match"]);
     assert_eq!(site.snapshot(), old);
     assert_eq!(fs::read(&second_path).unwrap(), old_second);
     assert_eq!(fs::read(site.path(adjacent)).unwrap(), old_adjacent);
     assert_eq!(fs::read(&identity_path).unwrap(), old_identity);
+    assert_eq!(fs::read(wrong_path).unwrap(), wrong_before);
 
-    let output = run(site.command(&["key", "rotate"]), &[PASSPHRASE]);
-    assert!(output.status.success(), "{output:?}");
+    let output = site.ok(&["key", "rotate", "--identity", IDENTITY]);
     for (before, after) in old.iter().zip(site.snapshot()) {
         assert_ne!(*before, after);
     }
@@ -382,11 +377,7 @@ fn livecd_k1_contract_rotates_all_items_and_wrong_passphrase_preserves_workspace
                 .status
                 .success()
         );
-        let result = run(
-            site.command(&["decrypt", file, "-i", "../data/dotm/identity.age"]),
-            &[PASSPHRASE],
-        );
-        assert!(result.status.success(), "{result:?}");
+        let result = site.ok(&["decrypt", file, "-i", IDENTITY]);
         assert_eq!(result.stdout, SECRET);
     }
     let report = format!(
@@ -394,7 +385,7 @@ fn livecd_k1_contract_rotates_all_items_and_wrong_passphrase_preserves_workspace
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    for marker in ["AGE-SECRET-KEY-", PASSPHRASE, "synthetic-private-content"] {
+    for marker in ["AGE-SECRET-KEY-", "synthetic-private-content"] {
         assert!(!report.contains(marker));
     }
 }
@@ -470,7 +461,7 @@ test "$(stat -Lc %a "$(dirname "$2")")" = 700 || exit 3
 if [ -n "$EDIT_EXISTING" ]; then
   test "$(cat "$2")" = "synthetic edit" || exit 4
 fi
-printf 'synthetic edit' > "$2"
+printf '%s' "${NEW_CONTENT:-synthetic edit}" > "$2"
 if [ -n "$FAIL_EDIT" ]; then
   printf 'editor should stay private' >&2
   exit 5
@@ -481,11 +472,12 @@ fi
     fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
     site.import_key();
     let edit = || {
-        let mut cmd = site.command(&["secret", "edit", SEALED]);
+        let mut cmd = site.command(&["secret", "edit", SEALED, "--identity", IDENTITY]);
         cmd.env("EDITOR", "false")
             .env("VISUAL", format!("'{}' --wait", editor.display()))
             .env_remove("EDIT_EXISTING")
-            .env_remove("FAIL_EDIT");
+            .env_remove("FAIL_EDIT")
+            .env_remove("NEW_CONTENT");
         cmd
     };
     success(edit().output().unwrap());
@@ -496,11 +488,22 @@ fi
     let ciphertext = fs::read(site.path(SEALED)).unwrap();
     let mut command = edit();
     command.env("EDIT_EXISTING", "1").env("FAIL_EDIT", "1");
-    let failed = run(command, &[PASSPHRASE]);
+    let failed = command.output().unwrap();
     failure(failed.clone(), 1, &["editor did not exit successfully"]);
     assert!(!String::from_utf8_lossy(&failed.stderr).contains("editor should stay private"));
     assert!(!site.path(META).exists());
     assert_eq!(fs::read(site.path(SEALED)).unwrap(), ciphertext);
+    success(
+        edit()
+            .env("EDIT_EXISTING", "1")
+            .env("NEW_CONTENT", "updated synthetic edit")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        site.ok(&["decrypt", SEALED, "-i", IDENTITY]).stdout,
+        b"updated synthetic edit"
+    );
     assert_eq!(
         fs::read_dir(site.path("secrets"))
             .unwrap()

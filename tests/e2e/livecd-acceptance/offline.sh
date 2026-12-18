@@ -27,10 +27,11 @@ prepare() (
     cd -- "$workspace/project"
     "$dotm" --version
     sha256sum < "$dotm" | cut -d ' ' -f1 > "$output/generator.sha256"
-    python3 "$fixture/terminal.py" "$workspace/key-init.log" init "$dotm" key init <<< "$password"
+    "$dotm" key init --identity "$workspace/keys.txt" > "$workspace/key-init.log"
     printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set secrets/t2-root-password.age
     python3 "$fixture/terminal.py" "$workspace/generate.log" generate \
-        "$dotm" installer build --host t2offline --offline --output "$output/install-t2offline.sh" <<< "$password"
+        "$dotm" installer build --host t2offline --offline --identity "$workspace/keys.txt" \
+        --output "$output/install-t2offline.sh" <<< "$password"
     unset password
     bash -n "$output/install-t2offline.sh"
     python3 "$fixture/payload.py" extract "$output/install-t2offline.sh" bundle.tar.zst "$output/ordinary-bundle.tar.zst"

@@ -28,6 +28,9 @@ pub(super) struct InstallArgs {
     /// 不将工作区私钥嵌入安装器
     #[arg(long)]
     no_identities: bool,
+    /// 指定用于嵌入安装器的 age 私钥文件（默认 /etc/dotm/age/keys.txt）
+    #[arg(long, value_name = "PATH", value_parser = path_without_dash(), conflicts_with = "no_identities")]
+    identity: Option<PathBuf>,
 }
 
 pub(super) fn run(command: InstallerCommand) -> io::Result<u8> {

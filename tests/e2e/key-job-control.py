@@ -90,8 +90,10 @@ def workspace(dotm, directory):
 def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False):
     with tempfile.TemporaryDirectory(prefix="dotm-job-control-") as directory:
         root, identity, environment = workspace(dotm, Path(directory))
+        encrypted = identity.with_suffix(".age")
         status, output = age_pty.run(
-            [dotm, "key", "import", str(identity)], [age_pty.PASSPHRASE] * 2,
+            [dotm, "key", "export", str(encrypted), "--identity", str(identity)],
+            [age_pty.PASSPHRASE] * 2,
             cwd=root, env=environment,
         )
         assert status == 0, output
@@ -112,7 +114,9 @@ def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False)
         shell = Shell(root, visual, environment)
         try:
             shell.expect(PROMPT, "Bash did not present an interactive prompt")
-            shell.send(f"{shlex.quote(dotm)} secret edit secrets/token.age\n".encode())
+            shell.send((shlex.join([
+                dotm, "secret", "edit", "secrets/token.age", "--identity", str(encrypted)
+            ]) + "\n").encode())
             shell.expect(b"Passphrase: ", "dotm did not request a passphrase")
             assert not termios.tcgetattr(shell.terminal)[3] & termios.ECHO
             shell.send(age_pty.PASSPHRASE + b"\n")

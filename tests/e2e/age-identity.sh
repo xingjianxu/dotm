@@ -37,16 +37,22 @@ step 0 build-a on_a "$build"
 step 0 build-b on_b "$build"
 cmp "$out/build-a.stdout" "$out/build-b.stdout"
 step 0 role-before on_b "$role"
-step 0 age-on-a remote admin-a 'pacman -Q age || sudo -n pacman -Sy --needed --noconfirm age'
+step 0 installer-tools-a remote admin-a 'pacman -Q age jq || sudo -n pacman -Sy --needed --noconfirm age jq'
 step 0 workspace on_a 'mkdir -p hosts && touch hosts/lab.rb'
 management=$(remote a 'umask 077; mktemp -d /dev/shm/dotm-age-management.XXXXXXXX')
 step 0 terminal-driver remote a "cat > '$management/age-pty.py'" < "$(dirname "$0")/age-pty.py"
-step 0 key-init on_a "XDG_DATA_HOME='$management/data' python3 '$management/age-pty.py' 2 dotm key init"
+step 0 key-init on_a "XDG_DATA_HOME='$management/data' dotm key init --identity '$management/keys.txt' &&
+    test ! -e '$management/data/dotm/identity.age'"
 step 0 get-public on_a 'dotm key public'
+step 0 key-export on_a "python3 '$management/age-pty.py' 2 dotm key export '$management/export.age' \
+    --identity '$management/keys.txt'"
 step 0 key-decrypt remote a "umask 077; python3 '$management/age-pty.py' 1 age --decrypt \
-    -o '$management/keys.txt' '$management/data/dotm/identity.age'"
+    -o '$management/export.txt' '$management/export.age' &&
+    cmp '$management/keys.txt' '$management/export.txt'"
 step 0 key-compare remote a "age-keygen -y '$management/keys.txt'"
 cmp "$out/get-public.stdout" "$out/key-compare.stdout"
+step 0 system-key-a remote admin-a "sudo -n test ! -e /etc/dotm/age/keys.txt &&
+    sudo -n install -D -o root -g root -m 0600 '$management/keys.txt' /etc/dotm/age/keys.txt"
 remote a "cat '$management/keys.txt'" |
     step 0 key-b on_b 'sudo -n install -D -o root -g root -m 0600 /dev/stdin /etc/dotm/age/keys.txt'
 step 0 key-alternative remote a "umask 077; age-keygen -o '$management/wrong.txt'"
@@ -77,6 +83,41 @@ printf 'fixture-unused-63' | dotm secret set secrets/unused.age
 cat > hosts/desktop.rb <<RUBY
 for_user('alice') { file '~/$tag.conf', content: secret('@/secrets/wifi-password.age'), mode: 0o600 }
 RUBY
+BASH
+step 0 default-key-a on_a "sudo -n dotm decrypt secrets/wifi-password.age |
+    cmp - <(printf 'fixture-host-63\0\377')"
+step 0 installer-default-key-a remote admin-a "sudo -n bash -s -- '$management' '$repo'" <<'BASH'
+set -euo pipefail
+umask 077
+management=$1 repo=$2
+scratch=$management/installer-check
+terminal=$management/age-pty.py
+export XDG_DATA_HOME=$scratch/installer-data
+installer=$scratch/install-lab.sh
+legacy=$XDG_DATA_HOME/dotm/identity.age
+mkdir -p "$XDG_DATA_HOME/dotm" "$scratch/other-repo/hosts" "$scratch/install-repo/hosts"
+
+cd "$scratch/other-repo"
+touch hosts/other.rb
+dotm key import "$management/wrong.txt" --identity "$scratch/other.txt"
+python3 "$terminal" 2 dotm key export "$legacy" --identity "$scratch/other.txt"
+legacy_digest=$(sha256sum < "$legacy")
+
+cd "$scratch/install-repo"
+install -D -m 0600 "$repo/keys/dotm.pub" keys/dotm.pub
+install -D -m 0600 "$repo/secrets/wifi-password.age" secrets/wifi-password.age
+cat > hosts/lab.rb <<'RUBY'
+disks do
+  disk :system, device: :runtime, preset: :gpt_btrfs
+end
+file '/etc/dotm-install-fixture', content: secret('@/secrets/wifi-password.age'), mode: 0o600
+RUBY
+python3 "$terminal" 2 dotm installer build --host lab --output "$installer"
+test "$(stat -c '%U:%G:%a' "$installer")" = root:root:700
+test "$(sha256sum < "$legacy")" = "$legacy_digest"
+python3 "$terminal" 1 bash "$installer" plan --online --unlock |
+    tee "$scratch/installer-preview.log"
+grep -Fq 'referenced secrets: verified' "$scratch/installer-preview.log"
 BASH
 step 0 second-host on_a 'dotm build --host desktop'
 step 0 build on_a 'dotm build --host lab'
@@ -143,7 +184,8 @@ if runuser -u alice -- dotm decrypt "$base/alice.age" > /dev/null; then
 fi
 dotm decrypt "$base/alice.age" | cmp - <(printf 'fixture-alice-63')
 BASH
-step 0 remove-key-fixtures remote a "rm -rf '$management'"
+step 0 remove-system-key-a remote admin-a 'sudo -n rm /etc/dotm/age/keys.txt'
+step 0 remove-key-fixtures remote admin-a "sudo -n rm -rf '$management'"
 step 0 ssh-replay on_a "dotm apply --host lab --sudo --bundle '$digest' --json"
 step 0 role-after on_b "$role"
 if rg -a -l 'fixture-(host|alice|bob|fallback|unused)-63' "$out"/*.stdout "$out"/*.stderr; then

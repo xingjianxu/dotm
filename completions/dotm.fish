@@ -214,7 +214,8 @@ complete -c dotm -n '__dotm_at installer' -a build -d 'Build an Arch LiveCD inst
 complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names install-hosts)' -d 'Select a logical host'
 __dotm_path_option '__dotm_options; and __dotm_action installer build; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: install-<host>.sh)'
 complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --offline' -l offline -d 'Prepare paired offline installation resources'
-complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --no-identities' -l no-identities -d 'Supply the private key at installation time'
+__dotm_path_option '__dotm_options; and __dotm_action installer build; and not __dotm_seen -- --identity --no-identities' '' -l identity -d 'Read the private key to embed'
+complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen -- --identity --no-identities' -l no-identities -d 'Supply the private key at installation time'
 
 complete -c dotm -n '__dotm_at ports' -a get -d 'Get a host port value'
 complete -c dotm -n '__dotm_options; and __dotm_command build ports; and not __dotm_action ports get' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
@@ -260,7 +261,8 @@ complete -c dotm -n '__dotm_at key' -a public -d 'Print the workspace public key
 complete -c dotm -n '__dotm_at key' -a import -d 'Import a workspace private key'
 complete -c dotm -n '__dotm_at key' -a export -d 'Export an encrypted private key'
 complete -c dotm -n '__dotm_at key' -a rotate -d 'Rotate the key and re-encrypt all items'
-__dotm_path_operand '__dotm_action key import export; and not __dotm_seen positional; and __dotm_file_operand'
+__dotm_path_operand '__dotm_action key import export; and not __dotm_seen positional option-value; and __dotm_file_operand'
+__dotm_path_option '__dotm_options; and __dotm_action key init import export rotate; and not __dotm_seen -- --identity' '' -l identity -d 'Select the workspace private key file'
 
 __dotm_path_operand '__dotm_command decrypt; and not __dotm_seen positional option-value; and __dotm_file_operand'
 __dotm_path_option '__dotm_options; and __dotm_command decrypt; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'
@@ -272,5 +274,6 @@ complete -c dotm -n '__dotm_at secret' -a list -d 'List encrypted items'
 complete -c dotm -n '__dotm_at secret' -a remove -d 'Remove an encrypted item'
 complete -c dotm -n '__dotm_action secret set edit remove; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_secret_paths)'
 __dotm_path_option '__dotm_options; and __dotm_action secret set; and not __dotm_seen -- --from-file' '' -l from-file -d 'Read plaintext from a file'
+__dotm_path_option '__dotm_options; and __dotm_action secret edit; and not __dotm_seen -- --identity' '' -l identity -d 'Read the private key for an existing item'
 
 complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and __dotm_seen --bundle; and not __dotm_seen --strict-bundle bundle-stdin' -l strict-bundle -d 'Require the specified current bundle'

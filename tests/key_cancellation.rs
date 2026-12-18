@@ -228,10 +228,22 @@ fn key_commands_can_be_cancelled_while_waiting_for_the_workspace_lock() {
     let lock = File::open(&root).unwrap();
     lock.lock().unwrap();
     for arguments in [
-        ["key", "init"].as_slice(),
-        &["key", "rotate"],
-        &["key", "import", "synthetic.key"],
-        &["key", "export", "../export.age"],
+        ["key", "init", "--identity", "../keys.txt"].as_slice(),
+        &["key", "rotate", "--identity", "../keys.txt"],
+        &[
+            "key",
+            "import",
+            "synthetic.key",
+            "--identity",
+            "../keys.txt",
+        ],
+        &[
+            "key",
+            "export",
+            "../export.age",
+            "--identity",
+            "../keys.txt",
+        ],
     ] {
         let mut child = Process(dotm(&root).args(arguments).spawn().unwrap());
         wait_until_interruptible_wait(&mut child, Signal::SIGTERM);
@@ -243,36 +255,45 @@ fn key_commands_can_be_cancelled_while_waiting_for_the_workspace_lock() {
     }
     drop(lock);
     assert_eq!(workspace_bytes(&root), before);
-    assert!(!directory.path().join("data/dotm/identity.age").exists());
+    assert!(!directory.path().join("keys.txt").exists());
     assert!(!directory.path().join("export.age").exists());
 }
 
 #[test]
-fn key_commands_can_be_cancelled_while_waiting_for_the_management_lock() {
+fn key_commands_can_be_cancelled_while_waiting_for_the_identity_directory_lock() {
     let directory = tempfile::tempdir().unwrap();
     let root = new_workspace(directory.path());
-    age_fixture::workspace_identity(&root, &root.join("synthetic.key"));
+    let identity_directory = directory.path().join("private");
+    fs::create_dir(&identity_directory).unwrap();
+    let identity = identity_directory.join("keys.txt");
+    age_fixture::workspace_identity(&root, &identity);
     age_fixture::seal(&root, "token", b"original bytes");
     let before = workspace_bytes(&root);
-    let management = directory.path().join("data/dotm");
-    fs::create_dir_all(&management).unwrap();
-    let lock = File::open(&management).unwrap();
+    let saved = fs::read(&identity).unwrap();
+    let lock = File::open(&identity_directory).unwrap();
     lock.lock().unwrap();
     for arguments in [
-        ["key", "rotate"].as_slice(),
-        &["key", "export", "../export.age"],
+        ["key", "rotate", "--identity", "../private/keys.txt"].as_slice(),
+        &[
+            "key",
+            "export",
+            "../export.age",
+            "--identity",
+            "../private/keys.txt",
+        ],
     ] {
         let mut child = Process(dotm(&root).args(arguments).spawn().unwrap());
         wait_until_interruptible_wait(&mut child, Signal::SIGINT);
         cancel_waiting_child(
             &mut child,
             Signal::SIGINT,
-            "key command hung waiting for the management lock",
+            "key command hung waiting for the identity directory lock",
         );
     }
     drop(lock);
     assert_eq!(workspace_bytes(&root), before);
-    assert!(fs::read_dir(management).unwrap().next().is_none());
+    assert_eq!(fs::read(identity).unwrap(), saved);
+    assert_eq!(fs::read_dir(identity_directory).unwrap().count(), 1);
     assert!(!directory.path().join("export.age").exists());
 }
 
@@ -283,12 +304,8 @@ fn interrupted_edit_cleans_copy_and_stops_editor_processes() {
     let root = worktree.as_path();
     fs::create_dir_all(root.join("hosts")).unwrap();
     fs::write(root.join("hosts/lab.rb"), "# empty test host\n").unwrap();
-    age_fixture::workspace_identity(root, &root.join("keys.txt"));
+    age_fixture::workspace_identity(root, &directory.path().join("keys.txt"));
     let encrypted = age_fixture::seal(root, "token", b"synthetic plaintext");
-    let mut import = dotm(root);
-    import.args(["key", "import", "keys.txt"]);
-    let result = terminal::run(import, &[terminal::PASSPHRASE, terminal::PASSPHRASE]);
-    assert!(result.status.success(), "{result:?}");
     fs::write(
         root.join("editor.sh"),
         r#"set -eu
@@ -302,12 +319,14 @@ wait
     .unwrap();
 
     let mut command = dotm(root);
-    command
-        .env("VISUAL", "sh editor.sh")
-        .args(["secret", "edit", "secrets/token.age"]);
-    let mut dotm = terminal::Terminal::spawn(command);
-    dotm.prompt();
-    dotm.send(terminal::PASSPHRASE);
+    command.env("VISUAL", "sh editor.sh").args([
+        "secret",
+        "edit",
+        "secrets/token.age",
+        "--identity",
+        "../keys.txt",
+    ]);
+    let dotm = terminal::Terminal::spawn(command);
     let pids = until("editor did not start", || {
         fs::read_to_string(root.join("ready")).ok()
     });
@@ -419,21 +438,23 @@ fn livecd_k1_contract_rotate_interrupted_at_passphrase_preserves_the_workspace()
         "file '/tmp/token', content: secret('@/secrets/token.age')",
     )
     .unwrap();
-    age_fixture::workspace_identity(root, &root.join("keys.txt"));
+    age_fixture::workspace_identity(root, &directory.path().join("keys.txt"));
     age_fixture::seal(root, "token", b"synthetic plaintext");
-    let mut import = dotm(root);
-    import.args(["key", "import", "keys.txt"]);
-    let output = terminal::run(import, &[terminal::PASSPHRASE, terminal::PASSPHRASE]);
+    let mut export = dotm(root);
+    export.args([
+        "key",
+        "export",
+        "../legacy.age",
+        "--identity",
+        "../keys.txt",
+    ]);
+    let output = terminal::run(export, &[terminal::PASSPHRASE, terminal::PASSPHRASE]);
     assert!(output.status.success(), "{output:?}");
-    let paths = [
-        "keys/dotm.pub",
-        "secrets/token.age",
-        "../data/dotm/identity.age",
-    ];
+    let paths = ["keys/dotm.pub", "secrets/token.age", "../legacy.age"];
     let saved = paths.map(|path| fs::read(root.join(path)).unwrap());
     for interrupt in [Signal::SIGINT, Signal::SIGHUP, Signal::SIGTERM] {
         let mut rotate = dotm(root);
-        rotate.args(["key", "rotate"]);
+        rotate.args(["key", "rotate", "--identity", "../legacy.age"]);
         let mut child = terminal::Terminal::spawn(rotate);
         child.prompt();
         kill(child.pid(), interrupt).unwrap();

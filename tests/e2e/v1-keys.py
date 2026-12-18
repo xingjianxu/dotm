@@ -102,34 +102,37 @@ end
 """.encode())
     put("hosts/desktop.rb", b'file "/var/tmp/dotm-workspace-fixture", content: secret("@/secrets/token.age")\n')
     put(erb, b"user=<%= target_user %>;token=<%= secret('@/secrets/token.age') %>\n")
-    interactive(DOTM, "key", "init", prompts=2)
-    identity = root / "data/dotm/identity.age"
+    identity = root / "active.txt"
+    cli("key", "init", "--identity", identity)
+    require(not (root / "data/dotm/identity.age").exists(), "init created the former XDG identity")
     public_path = Path("keys/dotm.pub")
     public = cli("key", "public")
     require(public_path.read_bytes() == public and mode(identity) == 0o600, "wrong workspace key")
     saved_identity = identity.read_bytes()
-    cli("key", "init", expected=1)
+    cli("key", "init", "--identity", identity, expected=1)
     require(identity.read_bytes() == saved_identity, "repeated init changed the identity")
 
     exported = root / "old.age"
-    interactive(DOTM, "key", "export", exported)
-    require(mode(exported) == 0o600 and exported.read_bytes() == saved_identity, "wrong encrypted export")
+    interactive(DOTM, "key", "export", exported, "--identity", identity, prompts=2)
+    require(mode(exported) == 0o600 and exported.read_bytes() != saved_identity, "wrong encrypted export")
     old_key = root / "old.txt"
     interactive("age", "-d", "-o", old_key, exported)
     old_key.chmod(0o600)
+    require(old_key.read_bytes() == saved_identity, "exported identity bytes differ")
     require(check("age-keygen", "-y", old_key) == public, "exported recipient differs")
     wrong = root / "wrong.txt"
     check("age-keygen", "-o", wrong)
     multiple = root / "multiple.txt"
     put(multiple, old_key.read_bytes() + b"\n" + wrong.read_bytes())
-    empty_store = dict(env, XDG_DATA_HOME=str(root / "inactive"))
-    cli("key", "import", wrong, expected=1, env=empty_store,
+    imported = root / "imported.txt"
+    cli("key", "import", wrong, "--identity", imported, expected=1,
         diagnostics=(b"does not match keys/dotm.pub",))
-    cli("key", "import", multiple, expected=1, env=empty_store,
+    cli("key", "import", multiple, "--identity", imported, expected=1,
         diagnostics=(b"exactly one native age private key",))
-    require(not (root / "inactive/dotm/identity.age").exists(), "failed import published an identity")
-    interactive(DOTM, "key", "import", exported, environment=empty_store)
-    require(mode(root / "inactive/dotm/identity.age") == 0o600, "wrong imported identity mode")
+    require(not imported.exists(), "failed import published an identity")
+    interactive(DOTM, "key", "import", exported, "--identity", imported)
+    require(mode(imported) == 0o600 and imported.read_bytes() == saved_identity,
+            "imported identity differs or has the wrong mode")
 
     token = Path("secrets/token.age")
     unused = Path("hosts/lab/unreferenced/unused.age")
@@ -159,8 +162,8 @@ assert path.read_bytes() == {SHARED!r}
 path.write_bytes({EDITED!r})
 """.encode())
     before = token.read_bytes()
-    interactive(DOTM, "secret", "edit", token,
-                environment=dict(env, VISUAL=shlex.join(["python3", str(editor)]), EDITOR="/missing"))
+    cli("secret", "edit", token, "--identity", identity,
+        env=dict(env, VISUAL=shlex.join(["python3", str(editor)]), EDITOR="/missing"))
     require(token.read_bytes() != before, "editing left ciphertext unchanged")
     require(not list(workspace.rglob(".dotm-*")), "editing left a staging file")
     require(metadata.read_bytes() == b"obsolete", "rewrote obsolete metadata")
@@ -185,17 +188,16 @@ path.write_bytes({EDITED!r})
         require(token.read_bytes() in contents and unused.read_bytes() not in contents,
                 "bundle did not select only referenced ciphertext")
 
-    interactive(DOTM, "key", "rotate", expected=1, answers=[b"incorrect-fixture-passphrase"])
-    require(snapshot() == before, "wrong passphrase changed workspace files")
+    cli("key", "rotate", "--identity", wrong, expected=1,
+        diagnostics=(b"does not match keys/dotm.pub",))
+    require(snapshot() == before, "wrong key changed workspace files")
     put(root / "historical.age", token.read_bytes())
-    output = interactive(DOTM, "key", "rotate")
-    require("请重新部署工作区私钥".encode() in output, "rotation report omitted target redeployment")
+    require(cli("key", "rotate", "--identity", identity) != before[0],
+            "rotation reported the old recipient")
     require(all(left != right for left, right in zip(before, snapshot())),
             "rotation did not update all files")
     require(metadata.read_bytes() == b"obsolete", "rewrote obsolete metadata")
-    active_key = root / "active.txt"
-    interactive("age", "-d", "-o", active_key, identity)
-    active_key.chmod(0o600)
+    active_key = identity
     cli("decrypt", root / "historical.age", "-i", old_key, plaintext=EDITED)
     cli("decrypt", token, "-i", old_key, expected=1, plaintext=b"")
     cli("decrypt", token, "-i", active_key, plaintext=EDITED)
@@ -337,7 +339,8 @@ printf 'ruby, git, age, config repository and host filesystem mounts absent\n'
                    "-m", "0600", "/dev/stdin", str(destination)]
         ssh(f"transfer-{key}", "admin-b", shlex.join(install), data=contents)
     ssh("private-a-cleanup", "a", shlex.join(["rm", "-f", result["active"], result["wrong"],
-                                            str(root / "old.txt"), str(root / "multiple.txt")]))
+                                            str(root / "old.txt"), str(root / "multiple.txt"),
+                                            str(root / "imported.txt")]))
     decrypt = shlex.join(["sudo", "-n", "python3", "-", "decrypt", str(root), target])
     ssh("standalone-decrypt", "admin-b", decrypt + " ordinary", data=source)
     require(state_before == ssh("state-after-standalone", "admin-b", state),

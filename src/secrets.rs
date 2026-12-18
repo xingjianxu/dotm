@@ -45,8 +45,6 @@ pub fn load_target_identity() -> io::Result<Identity> {
 }
 
 fn load_system_identity(path: &Path) -> io::Result<Identity> {
-    use std::os::unix::fs::MetadataExt;
-
     let parent = crate::target::open_parent(path)?
         .ok_or_else(|| path_error(path, io::Error::from(io::ErrorKind::NotFound)))?;
     let file = private_file::open_identity(
@@ -60,14 +58,18 @@ fn load_system_identity(path: &Path) -> io::Result<Identity> {
         )
     })?;
 
+    check_system_identity(&file).map_err(|error| path_error(path, error))?;
+    read_identity(&read_identity_bytes(file)?).map_err(|error| path_error(path, error))
+}
+
+fn check_system_identity(file: &File) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
     let metadata = file.metadata()?;
     if metadata.uid() != 0 || metadata.gid() != 0 || metadata.mode() & 0o7777 != 0o600 {
-        return Err(path_error(
-            path,
-            io::Error::other("expected root:root and mode 0600"),
-        ));
+        return Err(io::Error::other("expected root:root and mode 0600"));
     }
-    read_identity(&read_identity_bytes(file)?).map_err(|error| path_error(path, error))
+    Ok(())
 }
 
 fn generate_identity() -> Zeroizing<String> {

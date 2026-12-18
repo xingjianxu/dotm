@@ -98,21 +98,16 @@ def main():
     password = sys.stdin.buffer.readline().rstrip(b"\n")
     if not re.fullmatch(rb"[a-f0-9]{16,}-aA9", password):
         raise SystemExit("expected a synthetic random fixture password")
-    management = password + b"-management"
     wrong = password + b"-wrong"
-    protected = (password, management, wrong)
+    protected = (password, wrong)
     if sys.argv[1] == "check-report":
         _, _, path = sys.argv
         check_report(path, protected)
         return
 
     log_path, mode, *command = sys.argv[1:]
-    if mode == "init":
-        turns = [(b"Passphrase: ", management, True),
-                 (b"Confirm passphrase: ", management, True)]
-    elif mode == "generate":
-        turns = [(b"Passphrase: ", management, True),
-                 (b"Installation passphrase: ", password, True),
+    if mode == "generate":
+        turns = [(b"Installation passphrase: ", password, True),
                  (b"Confirm installation passphrase: ", password, True)]
     elif mode in ("install", "cancel-erase", "resume", "wrong", "unlock"):
         turns = [(b"Enter passphrase: ", wrong if mode == "wrong" else password, True)]

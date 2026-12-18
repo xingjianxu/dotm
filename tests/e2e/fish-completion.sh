@@ -106,12 +106,15 @@ expect_candidates 'dotm disk prepare-packages --arch-root la' lab:dir/
 expect_candidates 'dotm disk prepare-packages --output la' lab:dir/
 expect_candidates 'dotm installer ' build
 expect_candidates 'dotm installer --' --help
-expect_candidates 'dotm installer build --' --help --host --no-identities --offline --output
+expect_candidates 'dotm installer build --' --help --host --identity --no-identities --offline --output
 expect_candidates 'dotm install generate --'
 expect_candidates 'dotm installer generate --'
 expect_candidates 'dotm installer build --host ' lab lab-link lab-nested
 expect_candidates 'dotm installer build --host -d'
-expect_candidates 'dotm installer build --host lab --' --no-identities --offline --output
+expect_candidates 'dotm installer build --host lab --' --identity --no-identities --offline --output
+require_candidate 'dotm installer build --identity iden' identity.age
+reject_candidate 'dotm installer build --identity identity.age --' --no-identities
+reject_candidate 'dotm installer build --no-identities --' --identity
 expect_candidates 'dotm installer build --host lab --output lab:con' lab:config
 expect_candidates 'dotm installer build --host lab --offline --no-identities --output lab:config --'
 expect_candidates 'dotm plan --' --bundle --color --help --host --json --sudo --verbose
@@ -177,9 +180,15 @@ expect_candidates 'dotm config set repo $DOTM_COMPLETION_MULTIPLE_DIRS/s'
 reject_candidate 'dotm config set aur_user ' root
 expect_candidates 'dotm key ' export import init public rotate
 expect_candidates 'dotm key public --' --help
+for action in init import export rotate; do
+    expect_candidates "dotm key $action --" --help --identity
+    require_candidate "dotm key $action --identity iden" identity.age
+done
 require_candidate 'dotm key import --h' --help
 require_candidate 'dotm key import iden' identity.age
 require_candidate 'dotm key export iden' identity.age
+require_candidate 'dotm key import --identity identity.age import-' import-source
+require_candidate 'dotm key export --identity identity.age import-' import-source
 expect_candidates 'dotm env ' exec
 expect_candidates 'dotm env --' --help
 expect_candidates 'dotm env exec ' --
@@ -188,7 +197,8 @@ require_candidate 'dotm env exec -- prin' printf
 expect_candidates 'dotm env exec -- printf --fixture-' --fixture-option
 expect_candidates 'dotm secret ' edit list remove set
 expect_candidates 'dotm secret set --' --from-file --help
-expect_candidates 'dotm secret edit --' --help
+expect_candidates 'dotm secret edit --' --help --identity
+require_candidate 'dotm secret edit --identity iden' identity.age
 expect_candidates 'dotm secret remove --' --help
 expect_candidates 'dotm secret list --' --help
 

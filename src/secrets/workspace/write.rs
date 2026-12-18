@@ -22,7 +22,7 @@ pub enum SecretWrite<'a> {
         recipient: &'a str,
         replace: bool,
     },
-    Edit,
+    Edit(Option<&'a Path>),
 }
 
 pub fn lock(workspace: &Path) -> io::Result<File> {
@@ -196,10 +196,10 @@ fn write(
             verify_ciphertext(bytes, &recipient)?;
             bytes.to_vec()
         }
-        SecretWrite::Edit => {
+        SecretWrite::Edit(selected) => {
             let mut initial = Zeroizing::new(Vec::new());
             if let Some(previous) = &previous {
-                let identity = management::unlock(workspace, &recipient, cancellation)?;
+                let identity = management::unlock(workspace, &recipient, selected, cancellation)?;
                 decrypt(previous.as_slice(), &identity, &mut *initial)
                     .map_err(|error| path_error(Path::new(&path), error))?;
             }

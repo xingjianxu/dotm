@@ -565,7 +565,7 @@ fn generation_umask(command: &mut Command) {
 }
 
 #[test]
-fn generation_keeps_staged_inputs_private_while_waiting_for_the_workspace_key() {
+fn generation_keeps_staged_inputs_private_while_waiting_for_the_installation_passphrase() {
     let site = Workspace::new();
     let identity = site.path("identity.txt");
     age_fixture::workspace_identity(&site.path("repo"), &identity);
@@ -575,11 +575,6 @@ fn generation_keeps_staged_inputs_private_while_waiting_for_the_workspace_key() 
         "fixture",
         b"synthetic-private-fixture-213",
     );
-    success(terminal::run(
-        site.dotm(&["key", "import", identity.to_str().unwrap()]),
-        &[terminal::PASSPHRASE, terminal::PASSPHRASE],
-    ));
-
     let shared = site.path("shared");
     fs::create_dir(&shared).unwrap();
     for path in [site.0.path(), shared.as_path()] {
@@ -587,7 +582,11 @@ fn generation_keeps_staged_inputs_private_while_waiting_for_the_workspace_key() 
     }
     let output = shared.join(SCRIPT);
     let mut command = site.dotm(INSTALL);
-    command.arg("--output").arg(&output);
+    command
+        .arg("--identity")
+        .arg(&identity)
+        .arg("--output")
+        .arg(&output);
     generation_umask(&mut command);
 
     let mut terminal = terminal::Terminal::spawn(command);
@@ -612,12 +611,31 @@ fn generation_keeps_staged_inputs_private_while_waiting_for_the_workspace_key() 
     let (directory, mode) = staging[0];
     assert!(
         directory,
-        "only staging directories may exist before unlocking the key"
+        "only staging directories may exist before setting the installation passphrase"
     );
     assert_eq!(
         mode, 0o700,
         "staging mode while waiting for the key was {mode:04o}"
     );
+}
+
+#[test]
+fn rejects_conflicting_or_mismatched_installer_identity_options() {
+    let site = Workspace::new();
+    let identity = site.path("identity.txt");
+    age_fixture::workspace_identity(&site.path("repo"), &identity);
+    let wrong = site.path("wrong.txt");
+    age_fixture::native_identity(&wrong);
+    failure(
+        site.generate(&["--identity", identity.to_str().unwrap(), "--no-identities"]),
+        "--no-identities",
+    );
+    let error = failure(
+        site.generate(&["--identity", wrong.to_str().unwrap()]),
+        "does not match",
+    );
+    assert!(!error.contains("AGE-SECRET-KEY-"));
+    assert!(site.outputs().is_empty());
 }
 
 #[test]
@@ -720,17 +738,13 @@ use_module 'network/networkmanager', connections: {
     let report = success(site.plan(&["--identity", identity_path]));
     assert!(report.contains("referenced secrets: verified"), "{report}");
 
-    success(terminal::run(
-        site.dotm(&["key", "import", identity_path]),
-        &[terminal::PASSPHRASE, terminal::PASSPHRASE],
-    ));
     let embedded = "with-identity.sh";
     let mut generate = site.dotm(INSTALL);
-    generate.args(["--output", embedded]);
+    generate.args(["--output", embedded, "--identity", identity_path]);
     generation_umask(&mut generate);
     success(terminal::run(
         generate,
-        &[terminal::PASSPHRASE, INSTALL_PASSPHRASE, INSTALL_PASSPHRASE],
+        &[INSTALL_PASSPHRASE, INSTALL_PASSPHRASE],
     ));
     let embedded_path = site.path(&format!("repo/subdir/{embedded}"));
     assert_eq!(
@@ -770,5 +784,26 @@ use_module 'network/networkmanager', connections: {
     assert!(!report.contains(INSTALL_PASSPHRASE));
     assert!(!report.contains(std::str::from_utf8(WIFI_PSK).unwrap()));
     assert!(!site.path("forbidden.log").exists());
+    site.assert_cleanup();
+
+    let legacy = site.path("data/dotm/identity.age");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    let legacy = legacy.to_str().unwrap();
+    success(terminal::run(
+        site.dotm(&["key", "export", legacy, "--identity", identity_path]),
+        &[terminal::PASSPHRASE, terminal::PASSPHRASE],
+    ));
+    let embedded = "with-legacy-identity.sh";
+    let mut generate = site.dotm(INSTALL);
+    generate.args(["--output", embedded, "--identity", legacy]);
+    success(terminal::run(
+        generate,
+        &[terminal::PASSPHRASE, INSTALL_PASSPHRASE, INSTALL_PASSPHRASE],
+    ));
+    let report = success(terminal::run(
+        site.bash(&[embedded, "plan", "--unlock"]),
+        &[INSTALL_PASSPHRASE],
+    ));
+    assert!(report.contains("referenced secrets: verified"), "{report}");
     site.assert_cleanup();
 }
