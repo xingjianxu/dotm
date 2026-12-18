@@ -282,5 +282,8 @@ if __name__ == "__main__":
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.CalledProcessError,
             tarfile.TarError) as error:
         detail = str(error) if type(error) is ValueError else "cannot verify installation mounts or package capacity"
-        print(f"dotm install: {detail}", file=sys.stderr)
+        line = f"dotm install: {detail}"
+        if sys.stderr.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb":
+            line = f"\033[1;31m{line}\033[0m"
+        print(line, file=sys.stderr)
         sys.exit(1)

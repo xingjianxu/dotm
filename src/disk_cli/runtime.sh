@@ -593,7 +593,7 @@ require_unique_uuids() {
 verify_layout() {
   local i
   for i in "${!D_NAME[@]}"; do
-    printf 'Verified target %s: %s -> %s\n' "${D_NAME[i]}" "${DEVICE_INPUT[i]}" "${DEVICE_PATH[i]}" >&2
+    printf '  %s\n' "$(_disk_paint 2 '2' "* Verified target ${D_NAME[i]}: ${DEVICE_INPUT[i]} -> ${DEVICE_PATH[i]}")" >&2
     compute_layout "$i"
     verify_table "$i"
   done
@@ -661,7 +661,7 @@ wait_for_partition_layout() {
 }
 
 create_subvolumes() {
-  local disk=$1 i j subvolume permissions
+  local disk=$1 i j subvolume permissions btrfs_out
   local -A created=()
   for i in "${!P_DISK[@]}"; do
     [[ ${P_DISK[i]} == "$disk" && ${P_FS[i]} == btrfs ]] || continue
@@ -676,7 +676,11 @@ create_subvolumes() {
       [[ ${M_PART[j]} == "$i" && -n ${M_SUBVOL[j]} ]] || continue
       subvolume=${M_SUBVOL[j]}
       [[ ! ${created[$i/$subvolume]:-} ]] || continue
-      btrfs subvolume create "$CLEANUP_TEMP/$subvolume" || die "cannot create subvolume $subvolume"
+      printf '  %s Creating Btrfs subvolume %s\n' "$(_disk_paint 1 '36' '*')" "$subvolume"
+      if ! btrfs_out=$(btrfs subvolume create "$CLEANUP_TEMP/$subvolume" 2>&1); then
+        [[ -z $btrfs_out ]] || printf '%s\n' "$btrfs_out" >&2
+        die "cannot create subvolume $subvolume"
+      fi
       if [[ ${M_STORE[j]} == 1 ]]; then
         chown 0:0 -- "$CLEANUP_TEMP/$subvolume" && chmod 0700 -- "$CLEANUP_TEMP/$subvolume" || die "cannot protect subvolume $subvolume"
         permissions=$(stat -c '%u:%g:%a' -- "$CLEANUP_TEMP/$subvolume") || die "cannot check owner and mode for $subvolume"
@@ -989,7 +993,7 @@ apply_mounts() {
     mount -t "${P_FS[part]}" -o "$options" -- "${VERIFIED_PATH[part]}" "$path" || die "cannot mount $path"
     verify_mount "$root" "$i" || die "cannot verify new mount at $path"
     MOUNT_DONE+="${MOUNT_DONE:+; }$path"
-    printf 'Mounted %s at %s\n' "${VERIFIED_PATH[part]}" "$path"
+    printf '  %s Mounted %s at %s\n' "$(_disk_paint 1 '32' '[ok]')" "${VERIFIED_PATH[part]}" "$path"
   done
   CLEANUP_MOUNTS=()
 }
@@ -1002,7 +1006,7 @@ unmount_layout() {
     if verify_mount "$root" "$i"; then
       path=$(mount_path "$root" "$i")
       umount -- "$path" || die "cannot unmount $path"
-      printf 'Unmounted %s\n' "$path"
+      printf '  %s\n' "$(_disk_paint 1 '2' "* Unmounted $path")"
     fi
   done
 }

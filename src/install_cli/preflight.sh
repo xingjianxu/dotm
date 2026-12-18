@@ -187,9 +187,9 @@ install_plan() {
     if boot_plan "$INSTALL_DIR" "$INSTALL_DIR" >"$INSTALL_DIR/boot-preview.json" 2>"$INSTALL_DIR/boot-preview.err"; then
         local boot_line
         boot_line=$(jq -r '"Live firmware: \(.firmware); boot strategy: \(.strategy)"' "$INSTALL_DIR/boot-preview.json") || return
-        printf '%s\n' "$(_install_paint 1 '32' "$boot_line")"
+        printf '  %s\n' "$(_install_paint 1 '32' "$boot_line")"
     else
-        printf '%s\n' "$(_install_paint 1 '33' 'Live boot compatibility needs confirmation:')"
+        printf '  %s\n' "$(_install_paint 1 '33' 'Live boot compatibility needs confirmation:')"
         cat -- "$INSTALL_DIR/boot-preview.err"
     fi
 }

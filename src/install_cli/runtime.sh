@@ -456,8 +456,11 @@ install_finalize() {
     if ((status == 0)) &&
        reinstall_state_write report.json "$INSTALL_FINAL_REPORT" &&
        reinstall_state_write checkpoint "$INSTALL_FINAL_CHECKPOINT"; then
-        printf '\n%s\n%s\n' \
+        local rule='========================================'
+        printf '\n%s\n%s\n%s\n%s\n' \
+            "$(_install_paint 1 '32' "$rule")" \
             "$(_install_paint 1 '1;32' '[ok] Installation complete')" \
+            "$(_install_paint 1 '32' "$rule")" \
             "$(_install_paint 1 '32' "Installed dotm $(jq -r '.version + "-" + (.pkgrel | tostring)' <<< "$INSTALL_RELEASE") with $INSTALL_BOOT_STRATEGY. Report: $INSTALL_STATE/report.json")"
         printf '%s\n' 'Remove the LiveCD and installation media, then reboot when ready.'
         return 0

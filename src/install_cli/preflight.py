@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 
 
 SHA = re.compile(r"[0-9a-f]{64}")
@@ -154,28 +155,28 @@ def device_view(path):
 def preview_software_sources(directory, install, archive):
     channel = install["dotm_channel"]
     if archive:
-        print(f"Offline resources verified: {archive!r}")
-        print(f"Resource manifest SHA-256: {install['resource_manifest_sha256']}")
+        print(f"  Offline resources verified: {archive!r}")
+        print(f"  Resource manifest SHA-256: {install['resource_manifest_sha256']}")
         sources = install["resource_sources"]
         release = sources["dotm"]
-        print(f"dotm channel: {channel}, version: {release['version']}-{release['pkgrel']}")
-        print(f"dotm Git commit: {release['git_sha']}")
-        print(f"dotm package SHA-256: {release['sha256']}")
-        print(f"dotm package source: {release['url']}")
-        print(f"Arch snapshot: {sources['arch_snapshot']} from " +
+        print(f"  dotm channel: {channel}, version: {release['version']}-{release['pkgrel']}")
+        print(f"  dotm Git commit: {release['git_sha']}")
+        print(f"  dotm package SHA-256: {release['sha256']}")
+        print(f"  dotm package source: {release['url']}")
+        print(f"  Arch snapshot: {sources['arch_snapshot']} from " +
               ", ".join(repr(source) for source in sources["arch_sources"]))
         for package in sources["aur"]:
-            print(f"AUR source: {package['name']} {package['version']} "
+            print(f"  AUR source: {package['name']} {package['version']} "
                   f"from {package['source']!r} at {package['commit']}")
         for toolchain in sources["rust"]:
-            print(f"Rust source: {toolchain['channel']} {toolchain['version']!r} "
+            print(f"  Rust source: {toolchain['channel']} {toolchain['version']!r} "
                   f"from {toolchain['source']!r}")
     else:
-        print(f"dotm channel: {channel} (release selection pending)")
-        print("Arch snapshot selection and software versions pending")
+        print(f"  dotm channel: {channel} (release selection pending)")
+        print("  Arch snapshot selection and software versions pending")
         network = read_json(directory, "network.json")
-        print("Expected software sources: " + ", ".join(network["sources"]))
-        print("Network access and package preparation skipped")
+        print(_wrap_field("Expected software sources", ", ".join(network["sources"])))
+        print("  " + _paint("Network access and package preparation skipped", "2"))
 
 
 def preview_install_policies(directory):
@@ -247,6 +248,32 @@ def _section(title):
     print(_paint(f"[{title}]", "1;36"))
 
 
+def _format_size(size):
+    if size == "remaining":
+        return "remaining"
+    try:
+        mib = int(size)
+    except (TypeError, ValueError):
+        return str(size)
+    if mib >= 1024 and mib % 1024 == 0:
+        return f"{mib // 1024} GiB"
+    if mib >= 1024:
+        return f"{mib / 1024:.1f} GiB"
+    return f"{mib} MiB"
+
+
+def _wrap_field(label, value, width=96):
+    prefix = f"  {label}: "
+    return textwrap.fill(
+        value,
+        width=width,
+        initial_indent=prefix,
+        subsequent_indent=" " * len(prefix),
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+
+
 def _format_device_lines(node, indent="    "):
     lines = []
     size = node.get("size") or "?"
@@ -274,27 +301,29 @@ def plan(directory, mode, archive, arguments):
     bindings = dict(value.split("=", 1) for value in arguments.device)
     describe, part_choice, mount_choice, pending = preview_choices(directory, layout)
 
-    print(_paint(f"=== dotm install plan: {install['host']} ===", "1"))
+    title = f"=== dotm install plan: {install['host']} ==="
+    print(_paint(title, "1"))
+    print(_paint("-" * len(title), "2"))
 
     _section("Overview")
-    print(f"Host: {install['host']}")
-    print(f"Mode: {mode}")
-    print(f"Configuration bundle SHA-256: {install['bundle_sha256']}")
+    print(f"  Host: {install['host']}")
+    print(f"  Mode: {mode}")
+    print(f"  Configuration bundle SHA-256: {install['bundle_sha256']}")
     if install["age_recipient"]:
         if (directory / "identity.txt").exists():
-            print(_paint("Workspace identity and referenced secrets: verified", "32"))
+            print("  " + _paint("Workspace identity and referenced secrets: verified", "32"))
         else:
-            print(_paint("Workspace identity and referenced secrets: unlock pending", "33"))
+            print("  " + _paint("Workspace identity and referenced secrets: unlock pending", "33"))
 
     _section("Software")
     preview_software_sources(directory, install, archive)
-    print(f"Requested bootloader: {install['bootloader']}")
-    print(f"Kernels: {', '.join(install['kernels'])}")
-    print(f"Official packages: {', '.join(requirements['packages'])}")
+    print(f"  Requested bootloader: {install['bootloader']}")
+    print(f"  Kernels: {', '.join(install['kernels'])}")
+    print(_wrap_field("Official packages", ", ".join(requirements["packages"])))
     if requirements["aur"]:
-        print(f"AUR packages: {', '.join(requirements['aur'])}")
+        print(_wrap_field("AUR packages", ", ".join(requirements["aur"])))
     if not archive:
-        print(_paint("Release capabilities, package availability, and staging capacity pending live preflight", "2"))
+        print("  " + _paint("Release capabilities, package availability, and staging capacity pending live preflight", "2"))
 
     _section("Policies")
     preview_install_policies(directory)
@@ -302,42 +331,44 @@ def plan(directory, mode, archive, arguments):
     _section("Disks")
     used = set()
     for index, disk in enumerate(layout["devices"]):
+        if index > 0:
+            print()
         name = disk["name"]
         path = bindings.get(name, disk["device"])
         disk_desc = describe(index, index)
         disk_tone = "1;33" if "rebuild" in disk_desc else "1"
-        print(_paint(f"Disk {name} ({disk['table']}): {disk_desc}", disk_tone))
+        print("  " + _paint(f"Disk {name} ({disk['table']}): {disk_desc}", disk_tone))
         if pending[index] == "data":
-            print("  " + _paint("Data disk erase authorization defaults to no", "2"))
+            print("    " + _paint("Data disk erase authorization defaults to no", "2"))
         if path == "runtime":
-            print("  " + _paint("Device binding pending", "33"))
+            print("    " + _paint("Device binding pending", "33"))
         elif not Path(path).is_block_device():
             require(name not in bindings, f"invalid block device for {name}")
-            print("  " + _paint(f"Declared device {path!r} is unavailable; verification pending", "33"))
+            print("    " + _paint(f"Declared device {path!r} is unavailable; verification pending", "33"))
         else:
             whole = os.stat(path).st_rdev
             require(whole not in used, f"same block device selected more than once ({name})")
             used.add(whole)
             view = device_view(path)
-            print("  Existing layout:")
-            for line in _format_device_lines(view):
+            print("    Existing layout:")
+            for line in _format_device_lines(view, indent="      "):
                 print(_paint(line, "2"))
             if not view.get("children"):
-                print("    " + _paint("(no partitions)", "2"))
+                print("      " + _paint("(no partitions)", "2"))
         for part_index, partition in enumerate(layout["partitions"]):
             if partition["disk"] != index:
                 continue
             p_desc = describe(part_choice(part_index), index)
             p_tone = "33" if "rebuild" in p_desc else ""
-            print("  " + _paint(
-                f"{partition['name']}: {partition['fs']} {partition['size']} ({p_desc})",
+            print("    " + _paint(
+                f"{partition['name']}: {partition['fs']} {_format_size(partition['size'])} ({p_desc})",
                 p_tone,
             ))
             for mount_index, mount in enumerate(layout["mounts"]):
                 if mount["part"] == part_index:
                     m_desc = describe(mount_choice(mount_index), index)
                     m_tone = "33" if "rebuild" in m_desc else "2"
-                    print("    " + _paint(
+                    print("      " + _paint(
                         f"{mount['path']!r} {mount['subvol']!r} ({m_desc})",
                         m_tone,
                     ))
@@ -345,14 +376,14 @@ def plan(directory, mode, archive, arguments):
     mounts = layout["mounts"]
     if not any(mount["path"] == "/home" for mount in mounts):
         disk = layout["partitions"][mounts[root]["part"]]["disk"]
-        print("  " + _paint(
+        print("    " + _paint(
             f"/home has no separate mount and follows / ({describe(mount_choice(root), disk)})",
             "33",
         ))
 
     _section("Notes")
-    print(_paint("A kept system root must be empty. Retained filesystem layout and HOME ownership still need verification.", "2"))
-    print(_paint("Write authorization and configuration application skipped", "2"))
+    print("  " + _paint("A kept system root must be empty. Retained filesystem layout and HOME ownership still need verification.", "2"))
+    print("  " + _paint("Write authorization and configuration application skipped", "2"))
 
 
 def main(argv):

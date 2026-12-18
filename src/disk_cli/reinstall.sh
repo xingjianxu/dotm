@@ -944,9 +944,14 @@ reinstall_load_state() {
 }
 
 reinstall_print_plan() {
-  local disk p j target action code line
-  printf '\n%s\n' "$(_disk_paint 1 '1' "=== Final reinstall plan for $HOST ===")"
+  local disk p j target action code line title first=1
+  title="=== Final reinstall plan for $HOST ==="
+  printf '\n%s\n%s\n' \
+    "$(_disk_paint 1 '1' "$title")" \
+    "$(_disk_paint 1 '2' "${title//?/-}")"
   for disk in "${!D_NAME[@]}"; do
+    if (( ! first )); then printf '\n'; fi
+    first=0
     action=${REINSTALL_DISK_ACTION[disk]}
     if [[ $action == rebuild ]]; then code='1;33'; else code='32'; fi
     printf '  %s\n' "$(_disk_paint 1 "$code" "$action ${D_NAME[disk]} (${DEVICE_PATH[disk]})")"

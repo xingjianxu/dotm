@@ -212,5 +212,8 @@ if __name__ == "__main__":
                            Path(raw[0]) if raw else None)
     except (OSError, ValueError, KeyError, TypeError, IndexError, sqlite3.Error) as error:
         detail = str(error) if type(error) is ValueError else "cannot read or record target installation state"
-        print(f"dotm install: {detail}", file=sys.stderr)
+        line = f"dotm install: {detail}"
+        if sys.stderr.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb":
+            line = f"\033[1;31m{line}\033[0m"
+        print(line, file=sys.stderr)
         sys.exit(1)
