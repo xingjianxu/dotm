@@ -47,7 +47,9 @@ snapshot() {
 set -euo pipefail
 files=(/etc/hostname /etc/localtime /etc/locale.conf /etc/locale.gen /etc/ssh/sshd_config)
 if [[ -e /home/dotm_base_home/.ssh/authorized_keys ]]; then
-    files+=(/home/dotm_base_home/.ssh/authorized_keys)
+    files+=(/home/dotm_base_home/.ssh/authorized_keys
+        /home/dotm_base_home/.config/fish/conf.d/50-dotm.fish
+        /home/dotm_base_home/.config/fish/functions/take.fish)
 fi
 stat -c '%i %a %U:%G %N' "${files[@]}"
 sha256sum "${files[@]}"
@@ -117,6 +119,9 @@ grep -Fx 'en_US.UTF-8 UTF-8' /etc/locale.gen
 locale -a | grep -Fxi en_US.utf8
 [[ $(stat -c '%a:%U' "$account_home/.ssh") == 700:dotm_base ]]
 [[ $(stat -c '%a:%U' "$account_home/.ssh/authorized_keys") == 600:dotm_base ]]
+for file in conf.d/50-dotm.fish functions/take.fish; do
+    [[ $(stat -c '%a:%U' "$account_home/.config/fish/$file") == 600:dotm_base ]]
+done
 cmp /var/tmp/dotm-base-before/sshd_config /etc/ssh/sshd_config.bak
 systemctl is-enabled --quiet sshd.service
 systemctl is-active --quiet sshd.service
@@ -175,10 +180,12 @@ for role in a b; do
             .before == "/usr/bin/fish" and .after == "/usr/bin/bash")) |
         .delete_candidates | select((map(.path) | sort) ==
             ["/etc/hostname", "/etc/locale.conf", "/etc/locale.gen", "/etc/localtime",
-             "/etc/ssh/sshd_config", "/home/dotm_base_home/.ssh/authorized_keys"]) |
+             "/etc/ssh/sshd_config", "/home/dotm_base_home/.config/fish/conf.d/50-dotm.fish",
+             "/home/dotm_base_home/.config/fish/functions/take.fish",
+             "/home/dotm_base_home/.ssh/authorized_keys"]) |
         {frame_version: 1, expect_sha256: $digest, bundle_size: $size,
          delete_decisions: map({path, fingerprint, action:
-           (if .path == "/home/dotm_base_home/.ssh/authorized_keys" then "delete" else "keep" end)})}
+           (if (.path | startswith("/home/dotm_base_home/")) then "delete" else "keep" end)})}
     ' "$out/$role-withdraw-plan.stdout" > "$out/$role-withdraw.frame-header"
     cat "$out/$role-withdraw.frame-header" "$out/withdraw.bundle" |
         record 0 "$role-withdraw" root_guest "$role" 'dotm apply --bundle - --json'
@@ -188,6 +195,8 @@ set -euo pipefail
 account=$(getent passwd dotm_base)
 [[ ${account##*:} == /usr/bin/bash ]]
 [[ -d /home/dotm_base_home/.ssh && ! -e /home/dotm_base_home/.ssh/authorized_keys ]]
+[[ ! -e /home/dotm_base_home/.config/fish/conf.d/50-dotm.fish ]]
+[[ ! -e /home/dotm_base_home/.config/fish/functions/take.fish ]]
 status=0
 getent passwd dotm-deploy || status=$?
 [[ $status == 2 ]]

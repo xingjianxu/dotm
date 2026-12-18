@@ -56,6 +56,7 @@ use_feature "builtin/base",
 | `/etc/localtime` | 链接属主 `root:root` | 启用 feature | 链接指向声明的 zoneinfo 文件。 |
 | 主账号与附加组 | 由系统账号工具维护 | 启用 feature | 创建缺少的账号，更新显式声明的属性和组成员关系。 |
 | 主账号登录 shell | 由管理员变更 | `as_login_shell: true` 或撤回已登记的切换 | 设为 `/usr/bin/fish`，下次登录时生效。 |
+| Fish 的 `conf.d/50-dotm.fish`、`functions/take.fish` | 主账号，`0600` | Fish 模块默认启用快捷项 | 默认写入 `~/.config/fish`。可在主机入口对 `shell/fish` 传 `shortcuts: false` 关闭默认快捷项。 |
 | `~/.ssh`、`~/.ssh/authorized_keys` | 主账号，目录 `0700`、文件 `0600` | 启用 feature | 以账号的实际家目录为基准，接管整份公钥文件。 |
 | `/etc/ssh/sshd_config`、`sshd.service` | 配置文件 `root:root`，`0644` | 启用 feature | 接管服务端主配置、启用并启动服务。主配置变化时触发校验和重载。 |
 | 官方包 `fish`、`openssh` | 由 pacman 管理 | 相应模块的包声明生效 | 按主机补装缺少的软件包。 |
@@ -70,7 +71,7 @@ use_feature "builtin/base",
 - 应用时由账号模块检查 UID 占用及本地组，先就绪账号和家目录，再落盘用户文件。默认的 `wheel` 和 `dotm` 组须在目标机提供。修改既有家目录路径前，应检查原目录内的数据并另行安排迁移。
 - 系统模块在发布前检查时区链接目标和 locale 配置。主机名文件变化时刷新运行时主机名，locale 文件变化时重新生成 glibc locale archive。
 - SSH 模块在写入主配置前运行 `sshd -t` 校验暂存文件。校验失败保留原配置且不会为它新增备份。主配置变化后再用 `sshd -t` 校验生效配置并重载服务。
-- Fish 模块在写入配置后切换登录 shell，由账号机制检查 shell 路径是否可执行且列在 `/etc/shells` 中。若同一账号通过其他调用启用了 Fish 启动脚本，由 Fish 模块在发布脚本前运行语法校验。
+- Fish 模块在发布脚本前运行语法校验。若声明了登录 shell，配置写入后由账号机制检查 shell 路径是否可执行且列在 `/etc/shells` 中，再执行切换。
 
 <!-- #endregion validation -->
 

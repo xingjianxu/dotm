@@ -65,7 +65,7 @@ diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 on_a 'mkdir -p hosts/lab/functions hosts/lab/completions features'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 default_user "runner"
-use_module "shell/fish", extra_config: "if true"
+use_module "shell/fish", shortcuts: false, extra_config: "if true"
 RUBY
 for role in a b; do
     record 0 "$role-old" snapshot "$role"
@@ -77,7 +77,8 @@ done
 
 on_a 'cat > features/fish_defaults.rb' <<'RUBY'
 use_module "shell/fish", env: { Gone: "retire me" }, functions: { fish_fixture_drop: "echo drop" },
-  completions: { fish_fixture_drop: "complete -c fish_fixture_drop -f -a 'stay stop'" }
+  completions: { fish_fixture_drop: "complete -c fish_fixture_drop -f -a 'stay stop'" },
+  plugins: { autopair: true, systemd: true }
 RUBY
 on_a 'cat > hosts/lab/functions/fish_fixture_tool.fish' <<'FISH'
 function fish_fixture_tool
@@ -115,7 +116,8 @@ pacman -Q fish
 for dir in functions completions; do
     [[ $(stat -c '%a:%U' "$dir") == 755:runner && -w $dir ]]
 done
-for file in conf.d/50-dotm.fish functions/fish_fixture_{inline,tool,drop}.fish completions/fish_fixture_{tool,drop}.fish; do
+for file in conf.d/50-dotm.fish functions/fish_fixture_{inline,tool,drop}.fish completions/fish_fixture_{tool,drop}.fish \
+    functions/{take,systemctl}.fish functions/_autopair_{backspace,insert_left,insert_right,insert_same,tab}.fish; do
     [[ $(stat -c '%a:%U' "$file") == 600:runner ]]
     head -1 "$file" | grep -Fx '# Managed by dotm (builtin/shell/fish)'
 done
@@ -128,6 +130,7 @@ fish -c '
     and test (count (string match -- "$HOME/path-two" $PATH)) -eq 1
     and test "$DOTM_LOCAL:$DOTM_NEIGHBOR:$DOTM_EXTRA" = yes:yes:ok
     and not functions -q fish_fixture_alias; and not abbr --query gst
+    and not abbr --query md; and not abbr --query scu; and not set -q autopair_pairs
     and test "$fish_greeting" != "Fish fixture welcome"
 '
 fish -c 'printenv DOTM_LITERAL' | cmp - <(printf "%s\n" "\$HOME 'c' \\ test")
@@ -138,6 +141,38 @@ fish --no-config -c 'not set -qU fish_user_paths'
 fish -ic 'abbr --query gst; and test "$fish_greeting" = "Fish fixture welcome"; and fish_fixture_alias two' | grep -Fx 'alias two'
 fish -ic 'complete -C "fish_fixture_tool st"' | cmp - <(printf '%s\n' start stop)
 fish -ic 'complete -C "fish_fixture_drop st"' | cmp - <(printf '%s\n' stay stop)
+
+probe_dir=$(mktemp -d)
+trap 'rm -rf -- "$probe_dir"' EXIT
+fish -c 'take "$argv[1]/two words"; and test "$PWD" = "$argv[1]/two words"' "$probe_dir"
+fish -ic '
+    for name in .. ... md se sc scu jr jru
+        builtin abbr --query -- "$name"; or exit 1
+    end
+    functions --query _autopair_insert_left
+    and bind --mode default "(" | string match -q -- "*_autopair_insert_left*"
+'
+
+mkdir "$probe_dir/bin"
+cat > "$probe_dir/bin/systemctl" <<'MOCK'
+#!/bin/sh
+printf 'systemctl\n'
+printf '<%s>\n' "$@"
+MOCK
+cat > "$probe_dir/bin/sudo" <<'MOCK'
+#!/bin/sh
+printf 'sudo\n'
+printf '<%s>\n' "$@"
+MOCK
+chmod 700 "$probe_dir/bin/"{systemctl,sudo}
+fish -ic '
+    set -gx PATH "$argv[1]"
+    functions --query systemctl
+    and systemctl --user restart dotm-fixture.service
+    and systemctl status dotm-fixture.service
+    and systemctl restart dotm-fixture.service
+' "$probe_dir/bin" | cmp - <(printf '%s\n' systemctl '<--user>' '<restart>' '<dotm-fixture.service>' \
+    systemctl '<status>' '<dotm-fixture.service>' sudo '<systemctl>' '<restart>' '<dotm-fixture.service>')
 GUEST
     record 0 "$role-files" snapshot "$role"
     record 0 "$role-repeat" dotm_target "$role" apply
@@ -191,22 +226,30 @@ withdraw() {
     done
 }
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
-use_module "shell/fish", functions: { fish_fixture_drop: nil }, completions: { fish_fixture_drop: nil }
+use_module "shell/fish", functions: { fish_fixture_drop: nil }, completions: { fish_fixture_drop: nil },
+  plugins: { autopair: false, systemd: nil }
 RUBY
-withdraw partial functions/fish_fixture_drop.fish completions/fish_fixture_drop.fish
+withdraw partial functions/fish_fixture_drop.fish completions/fish_fixture_drop.fish functions/systemctl.fish \
+    functions/_autopair_{backspace,insert_left,insert_right,insert_same,tab}.fish
 for role in a b; do
     record 0 "$role-partial-effective" remote "$role" "fish -c 'not functions -q fish_fixture_drop
       and test ! -e ~/.config/fish/completions/fish_fixture_drop.fish
       and test (fish_fixture_inline retained) = retained
       and test (count (complete -C \"fish_fixture_tool st\")) -eq 2'"
+    record 0 "$role-partial-interactive" remote "$role" "fish -ic 'builtin abbr --query md
+      and not builtin abbr --query scu
+      and not set -q autopair_pairs
+      and not functions -q systemctl
+      and not functions -q _autopair_insert_left
+      and functions -q take'"
 done
 on_a 'echo "# Fish module withdrawn" > hosts/lab.rb'
-withdraw entire conf.d/50-dotm.fish functions/fish_fixture_{inline,tool}.fish completions/fish_fixture_tool.fish
+withdraw entire conf.d/50-dotm.fish functions/fish_fixture_{inline,tool}.fish functions/take.fish completions/fish_fixture_tool.fish
 for role in a b; do
     record 0 "$role-restore" remote "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 cd ~/.config/fish
-for file in conf.d/50-dotm.fish completions/fish_fixture_tool.fish functions/fish_fixture_{inline,tool}.fish; do
+for file in conf.d/50-dotm.fish completions/fish_fixture_tool.fish functions/fish_fixture_{inline,tool}.fish functions/take.fish; do
     test ! -e "$file"
 done
 mv conf.d/50-dotm.fish.bak conf.d/50-dotm.fish

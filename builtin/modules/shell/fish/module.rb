@@ -6,8 +6,10 @@ param :env, merge: :by_key, default: {}
 param :path_prepend
 param :aliases, merge: :by_key, default: {}
 param :abbreviations, merge: :by_key, default: {}
+param :shortcuts, default: true, values: [true, false]
 param :greeting
 param :integrations, merge: :by_key, default: {}
+param :plugins, merge: :by_key, default: {}
 param :as_login_shell, default: false, values: [true, false]
 param :functions, merge: :by_key, default: {}
 param :completions, merge: :by_key, default: {}
@@ -30,18 +32,51 @@ entries = lambda do |parameter, name_pattern|
   map.each_key do |name|
     raise "invalid #{parameter} name #{name.inspect}" unless name.match?(name_pattern)
   end
-  map.compact.sort.to_h
+  map.sort.to_h
 end
 
 command_name = /\A[A-Za-z0-9_][A-Za-z0-9_.+-]*\z/
-environment = entries.call(:env, /\A[A-Za-z_][A-Za-z0-9_]*\z/)
-aliases = entries.call(:aliases, command_name)
-abbreviations = entries.call(:abbreviations, /\A[^[:space:][:cntrl:]]+\z/)
-functions = entries.call(:functions, command_name)
-completions = entries.call(:completions, command_name)
+environment = entries.call(:env, /\A[A-Za-z_][A-Za-z0-9_]*\z/).compact
+aliases = entries.call(:aliases, command_name).compact
+custom_abbreviations = entries.call(:abbreviations, /\A[^[:space:][:cntrl:]]+\z/)
+custom_functions = entries.call(:functions, command_name)
+completions = entries.call(:completions, command_name).compact
 
-conflicts = aliases.keys & functions.keys
+conflicts = aliases.keys & custom_functions.compact.keys
 raise "aliases and functions share the names #{conflicts.inspect}" unless conflicts.empty?
+
+plugins = validate.mapping(params[:plugins], [:autopair, :systemd], "plugins")
+plugins.compact.each { |name, enabled| validate.bool(enabled, "plugins #{name}") }
+
+bundled_abbreviations = {}
+bundled_functions = {}
+if params[:shortcuts]
+  bundled_abbreviations.merge!(".." => "cd ..", "..." => "cd ../..", "md" => "mkdir -p", "se" => "sudoedit")
+  bundled_functions["take"] = { script: <<~'FISH' }
+    function take --description 'Create a directory and set CWD'
+        mkdir -p -- "$argv[1]"; and cd -- "$argv[1]"
+    end
+  FISH
+end
+
+if plugins[:systemd]
+  bundled_abbreviations.merge!("sc" => "systemctl", "scu" => "systemctl --user",
+                               "jr" => "journalctl", "jru" => "journalctl --user")
+  bundled_functions["systemctl"] = { script: resource_text("plugins/systemd/systemctl.fish") }
+end
+
+autopair_init = nil
+if plugins[:autopair]
+  license = resource_text("plugins/autopair/LICENSE.md").lines(chomp: true).map { |line| "# #{line}".rstrip }.join("\n")
+  autopair_init = "#{license}\n\n#{resource_text('plugins/autopair/autopair.fish')}"
+  %w[_autopair_backspace _autopair_insert_left _autopair_insert_right _autopair_insert_same _autopair_tab].each do |name|
+    bundled_functions[name] = { script: "#{license}\n\n#{resource_text("plugins/autopair/#{name}.fish")}" }
+  end
+end
+
+explicit_commands = aliases.keys | custom_functions.compact.keys
+abbreviations = bundled_abbreviations.except(*explicit_commands).merge(custom_abbreviations).compact.sort.to_h
+functions = bundled_functions.except(*aliases.keys).merge(custom_functions).compact.sort.to_h
 
 reserved = %w[_ and argparse begin break builtin case command continue else end eval exec for
               function if not or read return set status string switch test time while]
@@ -94,6 +129,7 @@ if integrations[:zoxide]
   end
   interactive << "end"
 end
+interactive.concat(validate.extra_lines(autopair_init, "autopair initialization"))
 unless params[:greeting].nil?
   greeting = validate.extra_lines([params[:greeting]], "greeting").first
   interactive << "set -g fish_greeting #{quote.call(greeting)}"
