@@ -591,10 +591,12 @@ module Dotm
     def resource_text(name)
       path = @evaluation.resource_path(source_directory, name)
       bytes = @evaluation.read_resource(path, builtin_resources: (@entry.resources if @entry.builtin))
-      text = bytes.dup.force_encoding(Encoding::UTF_8)
-      raise EvaluationError, "resource_text requires valid UTF-8: #{path}" unless text.valid_encoding?
+      decode_resource_text(bytes, path, "resource_text")
+    end
 
-      text
+    def workspace_resource_text(name)
+      path = @evaluation.workspace_path(name, operation: "workspace_resource_text")
+      decode_resource_text(@evaluation.read_workspace_resource(path), path, "workspace_resource_text")
     end
 
     def template(name, **locals)
@@ -620,6 +622,13 @@ module Dotm
     end
 
     private
+
+    def decode_resource_text(bytes, path, operation)
+      text = bytes.dup.force_encoding(Encoding::UTF_8)
+      raise EvaluationError, "#{operation} requires valid UTF-8: #{path}" unless text.valid_encoding?
+
+      text
+    end
 
     def require_host_ports!
       unless @feature_calls.empty? && !@module_origin

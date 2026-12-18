@@ -3,7 +3,9 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use dotm::build::{Declaration, PortStatus, PortValue, evaluate};
-use dotm::bundle::{BlobContent, BlobData, BundleInfo, VerifiedBundle, read_verified};
+use dotm::bundle::{
+    BlobContent, BlobData, BundleInfo, BundleSelector, Cache, VerifiedBundle, read_verified,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -55,14 +57,18 @@ fn run(root: &Path, code: &str) -> Output {
 }
 
 fn bundle(root: &Path, code: &str) -> VerifiedBundle {
+    let info = bundle_info(root, code);
+    read_verified(&fs::read(info.path).unwrap(), &info.sha256).unwrap()
+}
+
+fn bundle_info(root: &Path, code: &str) -> BundleInfo {
     let output = run(root, code);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let info: BundleInfo = serde_json::from_slice(&output.stdout).unwrap();
-    read_verified(&fs::read(info.path).unwrap(), &info.sha256).unwrap()
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn reject(root: &Path, code: &str, diagnostic: &str) {
@@ -222,6 +228,136 @@ end"#
 }
 
 #[test]
+fn authorized_keys_files_from_base_are_tracked_in_the_build_cache() {
+    let (root, key) = workspace();
+    let root = root.path();
+    let key_path = "keys/ssh/xingjian.pub";
+    let code = r#"default_user "alice"
+use_feature "builtin/base", hostname: "wks-lab", authorized_keys: nil, authorized_keys_files: "keys/ssh/xingjian.pub""#;
+    put(root, key_path, &format!(" \t{key}  \r\n"));
+
+    let first = bundle_info(root, code);
+    let cache = Cache::at(root.join(".test-cache/dotm/bundles"));
+    let cached = cache
+        .find_current(root, "lab", BundleSelector::Digest(&first.sha256))
+        .unwrap()
+        .expect("public-key file build should be reusable");
+    assert_eq!(
+        file_text(&cached.verified, "~/.ssh/authorized_keys"),
+        format!("{key}\n")
+    );
+    let keys = declaration(&cached.verified, "file", "~/.ssh/authorized_keys");
+    assert_eq!(keys.target_user.as_deref(), Some("alice"));
+    assert_eq!(keys.attributes["mode"], 0o600);
+
+    let rotated = public_key(&root.join("keys/ssh/rotated.pub"));
+    put(root, key_path, &rotated);
+    let next = bundle_info(root, code);
+    assert_ne!(first.sha256, next.sha256);
+    assert_ne!(first.workspace_fingerprint, next.workspace_fingerprint);
+    let rebuilt = read_verified(&fs::read(&next.path).unwrap(), &next.sha256).unwrap();
+    assert_eq!(
+        file_text(&rebuilt, "~/.ssh/authorized_keys"),
+        format!("{rotated}\n")
+    );
+
+    let outside = TempDir::new().unwrap();
+    put(outside.path(), "xingjian.pub", &rotated);
+    fs::remove_file(root.join(key_path)).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("xingjian.pub"), root.join(key_path)).unwrap();
+    // Even with identical content, a link to a key outside the workspace invalidates the cache.
+    reject(root, code, "leaves workspace");
+}
+
+#[test]
+fn authorized_keys_file_list_from_a_feature_preserves_order_and_deduplicates() {
+    let (root, first) = workspace();
+    let root = root.path();
+    let second = public_key(&root.join("keys/ssh/other.pub"));
+    put(root, "keys/ssh/duplicate.pub", &format!("{second}\n"));
+    put(
+        root,
+        "features/access/feature.rb",
+        r#"use_module "network/ssh", authorized_keys_files: %w[
+  keys/ssh/other.pub keys/ssh/xingjian.pub keys/ssh/other.pub keys/ssh/duplicate.pub
+]"#,
+    );
+    let built = bundle(
+        root,
+        r#"default_user "alice"
+use_feature "access""#,
+    );
+    assert_eq!(
+        file_text(&built, "~/.ssh/authorized_keys"),
+        format!("{second}\n{first}\n")
+    );
+}
+
+#[test]
+fn rejects_inline_keys_with_key_files_in_one_call_or_across_features() {
+    let (root, key) = workspace();
+    let root = root.path();
+    let expected = "authorized_keys and authorized_keys_files are mutually exclusive";
+    for use_unit in [
+        r#"use_feature "builtin/base", hostname: "wks-lab""#,
+        r#"use_module "network/ssh""#,
+    ] {
+        reject(
+            root,
+            &format!(
+                "default_user 'alice'\n{use_unit}, authorized_keys: {key:?}, authorized_keys_files: 'keys/ssh/xingjian.pub'"
+            ),
+            expected,
+        );
+    }
+
+    put(
+        root,
+        "features/inline.rb",
+        &format!("use_module 'network/ssh', authorized_keys: {key:?}"),
+    );
+    put(
+        root,
+        "features/files.rb",
+        "use_module 'network/ssh', authorized_keys_files: 'keys/ssh/xingjian.pub'",
+    );
+    reject(
+        root,
+        "default_user 'alice'\nuse_feature 'inline'\nuse_feature 'files'",
+        expected,
+    );
+}
+
+#[test]
+fn rejects_invalid_authorized_keys_files_during_build() {
+    let (root, key) = workspace();
+    let root = root.path();
+    put(root, "keys/ssh/blank.pub", " \t\r\n");
+    put(root, "keys/ssh/invalid.pub", "ssh-ed25519 AAAA\n");
+    put(root, "keys/ssh/multiline.pub", &format!("{key}\n{key}\n"));
+    let absolute_path = root.join("keys/ssh/xingjian.pub");
+    for (value, diagnostic) in [
+        ("[]", "authorized_keys_files must not be empty"),
+        ("0", "relative to the workspace"),
+        (&format!("{absolute_path:?}"), "relative to the workspace"),
+        ("'../outside.pub'", "leaves workspace"),
+        ("'keys/ssh'", "not a regular input file"),
+        ("'keys/missing.pub'", "cannot read keys/missing.pub"),
+        ("'keys/ssh/blank.pub'", "valid OpenSSH public-key line"),
+        ("'keys/ssh/invalid.pub'", "valid OpenSSH public-key line"),
+        ("'keys/ssh/multiline.pub'", "valid OpenSSH public-key line"),
+    ] {
+        reject(
+            root,
+            &format!(
+                "default_user 'alice'\nuse_module 'network/ssh', authorized_keys_files: {value}"
+            ),
+            diagnostic,
+        );
+    }
+}
+
+#[test]
 fn can_use_the_host_port_table_without_extra_accounts_or_account_defaults() {
     let (root, _) = workspace();
     let built = bundle(
@@ -288,7 +424,7 @@ use_feature "builtin/base", authorized_keys: []"#
             r#"default_user "alice"
 use_feature "builtin/base", hostname: "wks-lab""#
                 .to_owned(),
-            "missing required feature parameter :authorized_keys",
+            "base feature requires either authorized_keys or authorized_keys_files",
         ),
         (
             r#"default_user "alice"

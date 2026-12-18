@@ -333,7 +333,7 @@ use_module "network/ssh",
 
 应用后用 `ssh build` 连接。若主机要使用单独的私钥，可在对应主机的配置中加 `identity_file:`。需要随包部署默认私钥时，先为目标用户设置 [age 敏感项](./secrets.md)，再把名称传给 `identity_secret:`。
 
-迁移期间，构建机仍需接受旧端口 `22` 上的连接。在主机入口覆写本机监听集合，让防火墙和 sshd 同时启用新旧端口。把 Alice 的公钥放在 `hosts/build/keys/ssh/alice.pub`。
+迁移期间，构建机仍需接受旧端口 `22` 上的连接。在主机入口覆写本机监听集合，让防火墙和 sshd 同时启用新旧端口。把 Alice 的公钥放在工作区根目录下的 `keys/ssh/alice.pub`。
 
 ```ruby
 # hosts/build.rb
@@ -341,7 +341,7 @@ default_user "alice"
 ports sshd: [22, 2222]
 use_module "network/nftables", role: :host,
   allow_input: {ssh: {protocol: :tcp, ports: port(:sshd)}}
-use_module "network/ssh", authorized_keys: resource_text("keys/ssh/alice.pub").strip
+use_module "network/ssh", authorized_keys_files: "keys/ssh/alice.pub"
 use_module "network/sshd", extra_config: "ClientAliveInterval 60"
 ```
 
@@ -352,7 +352,7 @@ dotm ports get sshd --host build
 
 `build` 下的 `sshd` 应为 `22,2222`、状态为 `active`。工作站跨主机查询只读 `ports.rb` 中的 `2222`，不会占用工作站的监听端口。验证新连接后，删除 `hosts/build.rb` 中的 `ports sshd: [22, 2222]`，再次查表应只剩 `2222`，防火墙和 sshd 会一同更新。
 
-`ssh` 和 `sshd` 默认声明安装 `openssh`，目标机已提供所需程序时可传 `package: nil`。省略 `authorized_keys:` 时不声明授权文件，传 `[]` 接管并清空，传单条或多条公钥时管理完整文件。系统级 `sshd` 可直接在 `default_user` 下调用，主配置通过 `sshd -t -f` 校验后才会替换。首次安装且没有默认主机密钥时，校验只使用退出后会清理的临时密钥。
+`ssh` 和 `sshd` 默认声明安装 `openssh`，目标机已提供所需程序时可传 `package: nil`。也可以用 `authorized_keys:` 直接提供公钥字符串，或传 `authorized_keys: []` 接管并清空授权文件。系统级 `sshd` 可直接在 `default_user` 下调用，主配置通过 `sshd -t -f` 校验后才会替换。首次安装且没有默认主机密钥时，校验只使用退出后会清理的临时密钥。
 
 要切换到 CA 签发的用户证书，在 `sshd` 的调用中加 `authentication: :certificate, trusted_user_ca_keys: resource_text("keys/ssh/user-ca.pub").strip`。先准备 principal 为登录账号名的证书，并保留已有会话，用新连接验证后再退出。完整参数与行为见 [`network/ssh`](./builtin/modules/network/ssh.md)、[`network/sshd`](./builtin/modules/network/sshd.md) 与 [内置配置单元总览](./builtin/index.md)。
 

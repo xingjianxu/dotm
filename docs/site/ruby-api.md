@@ -74,6 +74,7 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 | 文件 | `directory(path, source:, mode:, file_mode:, owner:, group:, exclude:)` | 随上下文 | 管理单个目录或整棵递归目录 |
 | 文件 | `symlink(path, to:, owner:, group:, validate:)` | 随上下文 | 管理符号链接，可在发布前校验暂存链接 |
 | 文件 | `resource_text(path)` | 主机 / Feature / Module | 读取配套 UTF-8 文本，原文可传入模块参数 |
+| 文件 | `workspace_resource_text(path)` | 主机 / Feature / Module | 相对工作区根目录读取 UTF-8 文本 |
 | 文件 | `template(name, **locals)` / `concat(*values)` | 随上下文 | 渲染 ERB 模板 / 安全拼接字符串与 `secret` |
 | 文件 | `json_content(object, merge: nil)` | 主机 / Feature / Module 及其中的 ERB 模板 | 渲染确定性 JSON，支持深合并与敏感占位 |
 | 软件包 | `packages(*names)` / `aur_packages(*names)` | 主机全局 | 声明官方包 / AUR 包（支持变参或数组） |
@@ -220,7 +221,7 @@ use_feature "git", email: "alice@example.org", signing: true
 
 | 内置 feature | 作用域与参数 |
 | --- | --- |
-| [`base`](./builtin/features/base.md) | `scope :user`。组合主机设置、主账号、Fish 和 SSH 公钥登录，必填 `hostname:` 和 `authorized_keys:`。 |
+| [`base`](./builtin/features/base.md) | `scope :user`。组合主机设置、主账号、Fish 和 SSH 公钥登录。必填 `hostname:`，公钥须从 `authorized_keys:` 或 `authorized_keys_files:` 之一提供。 |
 | [`dev`](./builtin/features/dev.md) | `scope :user`。用 `git:`、`gh:`、`js:`、`rust:` 转发模块选项，`package:` 选择附加工具。 |
 | [`shell`](./builtin/features/shell.md) | `scope :user`。组合 Fish 和现代命令行工具，可保留当前登录 shell 或选择工具。 |
 
@@ -244,7 +245,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单与 IPv4 网关，使用专用表并在落盘前校验。 |
 | [`network/pppoe`](./builtin/modules/network/pppoe.md) | `scope :system`。配置单条 PPPoE 线路、LCP 探测、自动重拨和可选的 DHCPv6-PD。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。默认监听所有网卡并使用目标机的系统主机名。主配置落盘前由 `testparm -s` 校验。 |
-| [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理 `identity_file:`、`identity_secret:`、`hosts:` 和 `authorized_keys:`。主机别名可用同键 `nil` 取消，公钥接受单条、数组或用于清空的 `[]`。文本 `extra_config:` 追加到出站配置。 |
+| [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理出站配置、私钥和入站公钥。用 `authorized_keys:` 传公钥字符串或用 `authorized_keys_files:` 传路径。文本 `extra_config:` 追加到出站配置。 |
 | [`network/sshd`](./builtin/modules/network/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
 | [`network/xray`](./builtin/modules/network/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
 | [`package-manager/arch`](./builtin/modules/package-manager/arch.md) | `scope :system`。管理 `/etc/pacman.conf` 与 `/etc/paru.conf`，可指定官方仓库共用镜像。默认从目标机已配置的 Arch Linux CN 仓库补装 `paru`。 |
@@ -314,6 +315,7 @@ file "/etc/example/config.json", content: config
 - **目标路径中的 `~/`**：在目标机上按当前 `target_user` 的真实家目录展开。系统上下文下（`target_user == nil`）使用 `~/` 会在构建阶段报错，绝不偷偷展开为 `/root`。
 - **配套文件位置**：单文件入口（`features/editor.rb`）与目录入口（`features/editor/feature.rb`）里的 `source:`、`template(...)` 和 `resource_text(...)` 都默认从同名资源目录 `features/editor/` 读取；主机从 `hosts/<名称>/` 读取，module 从 `modules/<名称>/` 读取；拆分文件从其所在目录读取。
 - `resource_text(path)` 读取调用处资源目录下的 UTF-8 文件，返回普通 Ruby 字符串，保留换行和字面的 ERB 标记。可用 `completions: { deploy: resource_text("deploy.fish") }` 将脚本传入 Fish 模块。工作区源文件参与构建指纹，改动后重新求值。
+- `workspace_resource_text(path)` 以工作区根目录为基准读取 UTF-8 原文。路径及其符号链接解析后的文件都必须在工作区内。文件内容参与构建指纹。
 - **参数早校验**：`file`、`directory`、`symlink` 只接受显式定义的关键字参数，拼写错误（如 `mod:`）或非法属性值在构建阶段即刻报错。
 - **属主与权限**：`mode:` 接收 `0..0o7777` 整数；`owner:` 和 `group:` 接收非空字符串或`0..4294967294` 范围内的整数 UID/GID。新建用户文件默认归 `target_user` 所有；已有资源的未声明属性保持原样。
 

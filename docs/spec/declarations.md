@@ -230,6 +230,8 @@ token = <%= secret("backup.token") %>
 
 `resource_text(path)` 在主机、feature 或 module 的调用处按 `template` 的资源路径规则读取 UTF-8 原文，返回普通 Ruby String。参数接受相对于该资源目录的文件路径。文件缺失、传入目录或编码非法时构建报错。换行及 ERB 标记按原文保留。工作区的读取内容参与构建指纹，内置资源随所属定义计算指纹；重新构建会检查源文件变化。读取结果可传入模块参数或用作 `file` 的 `content:`。
 
+`workspace_resource_text(path)` 从发起端的工作区根目录读取 UTF-8 普通文件。在主机、feature 或 module 中都使用同一基准目录。路径必须相对于工作区，解析后的文件必须位于工作区内。返回原文，保留换行与 ERB 标记。文件内容参与构建指纹，复用构建前也会检查路径仍位于工作区内。
+
 ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`template("vhost.erb", domain: "a.example", port: 8080)`）和 dotm 上下文。`host_id` 是逻辑 host 名，`target_user` 是当前配置的目标账号，`params` 是当前 feature/module 的参数哈希。局部变量名不得与保留名（`host_id`、`target_user`、`params`、`param_provided?`、`validate`、`secret`、`concat`、`json_content`、`binding`）冲突。传入 `port: 8080` 时，`<%= port %>` 读取局部值，`<%= port(:sshd) %>` 仍调用只读端口查询。
 
 `secret(...)` 在发起端返回一个不透明的占位对象，可直接放入 `<%= ... %>`、`content:`、`concat(...)` 或 `json_content(...)`（需配合 `format: :json_string`）。`account` 的 `password_hash:` 接受单个 `:raw` 占位对象。以上用法均由目标端解密。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。 [账号密码哈希](system-resources.md#accounts)

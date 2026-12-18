@@ -180,6 +180,9 @@ pub struct Inputs {
     /// Files also consumed as data by a generated declaration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resource_reads: Vec<String>,
+    /// Inputs whose symbolic links must keep resolving inside the workspace.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    workspace_resource_reads: Vec<String>,
     pub missing_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ruby_api_sha256: Option<String>,
@@ -194,6 +197,18 @@ pub struct Inputs {
 impl Inputs {
     /// Verify the bytes and absences used by the current evaluation.
     pub fn matches_workspace(&self, workspace: &Path) -> bool {
+        if !self.workspace_resource_reads.is_empty() {
+            let Ok(root) = fs::canonicalize(workspace) else {
+                return false;
+            };
+            if !self.workspace_resource_reads.iter().all(|path| {
+                relative_path(path)
+                    && fs::canonicalize(root.join(path))
+                        .is_ok_and(|resolved| resolved != root && resolved.starts_with(&root))
+            }) {
+                return false;
+            }
+        }
         let untracked_catalog = (!self.read_files.contains_key("ports.rb")
             && !self.missing_paths.iter().any(|path| path == "ports.rb"))
         .then_some("ports.rb");
