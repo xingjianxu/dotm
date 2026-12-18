@@ -2,6 +2,7 @@ scope :system
 
 param :package, default: "networkmanager", values: ["networkmanager", nil]
 param :connections, merge: :by_key, default: {}
+param :static_nameservers
 param :extra_config
 
 include_file "configuration.rb"
@@ -31,6 +32,31 @@ profiles.values.filter_map { |profile| profile[:interface] }.uniq.sort.each do |
   end
 end
 systemd.enable "NetworkManager.service", refuse_if_active: conflicts
+
+unless params[:static_nameservers].nil?
+  nameservers = validate.list(params[:static_nameservers], "static_nameservers", allow_single: true) do |value, label|
+    IPAddr.new(validate.ip(value, label)).to_s
+  end
+  raise "static_nameservers accepts up to three distinct nameservers" if nameservers.length > 3
+
+  header = "# Managed by dotm (builtin/network/networkmanager)"
+  dns_settings = "/etc/NetworkManager/conf.d/50-dotm-static-dns.conf"
+  resolver = "/etc/resolv.conf"
+  resolver_content = ([header] + nameservers.map { |address| "nameserver #{address}" }).join("\n") + "\n"
+  dns_tool = resource_text("static-dns.sh")
+
+  config = <<~CONF
+    #{header}
+    [main]
+    dns=none
+    systemd-resolved=false
+  CONF
+  file dns_settings, owner: "root", group: "root", mode: 0o644, content: config,
+       validate: ["/bin/sh", "-ec", dns_tool, "sh", "validate", "%s"]
+  file resolver, owner: "root", group: "root", mode: 0o644, content: resolver_content
+  action "networkmanager-00-apply-static-dns", watch: [dns_settings, resolver], on_install: :skip,
+         command: ["/bin/sh", "-ec", dns_tool, "sh", "reload", resolver_content]
+end
 
 check = 'exec /usr/bin/nmcli --offline connection modify <"$1" >/dev/null 2>&1'
 profiles.each do |name, profile|

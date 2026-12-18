@@ -9,8 +9,8 @@
   path="builtin/modules/network/networkmanager/module.rb"
   pkg="networkmanager"
   pkg-source="official"
-  validate="nmcli --offline connection modify"
-  targets="/etc/NetworkManager/system-connections/、NetworkManager.service"
+  validate="nmcli --offline connection modify、NetworkManager --print-config"
+  targets="/etc/NetworkManager/system-connections/、/etc/NetworkManager/conf.d/、/etc/resolv.conf、NetworkManager.service"
 />
 
 > [!NOTE]
@@ -96,9 +96,11 @@ use_module "network/networkmanager", connections: {
 
 如果想先载入配置再手动切换，同时设置 `autoconnect: false` 和 `activate: false`。使用 Bond、VLAN 或网桥时，一并核对成员、控制器和上层连接的设置。确认新配置已载入后，用 `sudo nmcli connection up id uplink` 从控制台切换。
 
-### 使用多条上行链路
+### 让路由器使用自己的 DNS 入口
 
-为次要链路配置较高的 `route_metric:`。若某条链路仅用于访问本地子网或所声明的静态路由，可设置 `never_default: true`。用 `ip route` 和 `ip -6 route` 分别检查两种地址族的实际下一跳。
+例如在 LAN 网关的主机入口声明 `use_module "network/networkmanager", static_nameservers: "10.0.0.1"`。如果拨号还会下发运营商 DNS，将它写入单独文件，供路由器的 DNS 后端读取。[PPPoE 上游 DNS](./pppoe.md)
+
+多条上行链路可按 `route_metric:` 区分优先级。若某条链路仅用于访问本地子网或所声明的静态路由，可设置 `never_default: true`。用 `ip route` 和 `ip -6 route` 分别检查两种地址族的实际下一跳。
 
 ## 安全边界、迁移与撤回
 

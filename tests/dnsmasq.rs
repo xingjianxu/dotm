@@ -70,6 +70,81 @@ fn default_local_dns_uses_the_packaged_service_and_validates_before_installation
 }
 
 #[test]
+fn router_options_render_isp_resolver_and_scoped_dhcp_values() {
+    let workspace = TempDir::new().unwrap();
+    let declarations = build(
+        workspace.path(),
+        r#"
+use_module "network/dnsmasq", role: :router, resolv_file: "/run/pppoe-dns.conf",
+  cache_size: 4096, dhcp_authoritative: true, domain: "lan",
+  domain_search: ["lan", "local", "example.test"], pools: {
+    lan: { interface: "lan0", ipv4: {
+      subnet: "10.0.0.0/24", start: "10.0.0.50", end: "10.0.0.220",
+      lease_time: "24h", gateway: "10.0.0.1", dns_servers: "10.0.0.1",
+      reservations: {
+        "02:00:00:00:00:20" => "10.0.0.20",
+        "04:7c:16:b5:3f:1f" => { address: "10.0.0.30", hostname: "wks-hl" }
+      }
+    }}
+  }
+"#,
+    );
+    let rendered = config(&declarations);
+    for fragment in [
+        "resolv-file=/run/pppoe-dns.conf",
+        "cache-size=4096",
+        "dhcp-authoritative",
+        "domain=lan",
+        "lan,local,example.test",
+        "10.0.0.50,10.0.0.220,255.255.255.0,",
+        "02:00:00:00:00:20,10.0.0.20",
+    ] {
+        assert!(
+            rendered.contains(fragment),
+            "missing {fragment}: {rendered}"
+        );
+    }
+    assert!(!rendered.contains("no-resolv"), "{rendered}");
+    let reservation = rendered
+        .lines()
+        .find(|line| line.starts_with("dhcp-host=") && line.contains("04:7c:16:b5:3f:1f"))
+        .unwrap();
+    assert!(reservation.contains("wks-hl") && reservation.contains("10.0.0.30"));
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.starts_with("dhcp-option=") && line.contains("10.0.0.1"))
+            .count(),
+        2,
+        "{rendered}"
+    );
+}
+
+#[test]
+fn resolver_file_conflicts_and_router_only_options_fail_at_build() {
+    let workspace = TempDir::new().unwrap();
+    for (options, diagnostic) in [
+        (
+            r#"resolv_file: "/run/pppoe-dns.conf", upstreams: "192.0.2.53""#,
+            "resolv_file",
+        ),
+        (r#"resolv_file: "pppoe-dns.conf""#, "resolv_file"),
+        (r#"resolv_file: "/run/dns\nno-resolv""#, "resolv_file"),
+        ("dhcp_authoritative: false", "dhcp_authoritative"),
+        (r#"domain_search: "lan""#, "domain_search"),
+        ("cache_size: -1", "cache_size"),
+    ] {
+        put(
+            workspace.path(),
+            "hosts/lab.rb",
+            &format!("{USE}, {options}"),
+        );
+        let error = evaluate(workspace.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains(diagnostic), "{options}: {error}");
+    }
+}
+
+#[test]
 fn wildcard_and_explicit_interfaces_select_matching_links() {
     let temp = TempDir::new().unwrap();
     let router = |binding: &str| {

@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{fs, path::Path, process::Command};
 
 use dotm::build::evaluate;
 use dotm::bundle::{BlobData, Cache, VerifiedBundle, read_verified};
@@ -91,6 +91,115 @@ fn host_declares_a_dual_stack_firewall_and_a_dedicated_loader() {
         item.kind == "action"
             && item.attributes["command"] == json!(["/usr/bin/systemctl", "reload", UNIT])
     }));
+}
+
+#[test]
+fn local_dns_redirect_has_its_own_validated_rules_and_expiring_guard() {
+    const REDIRECT: &str = "/etc/dotm-nftables/local-redirect.nft";
+    const HELPER: &str = "/etc/dotm-nftables/local-redirect-health";
+    const REDIRECT_UNIT: &str = "dotm-nftables-local-redirect.service";
+    let root = TempDir::new().unwrap();
+    let bundle = build(
+        root.path(),
+        r#"
+use_module "network/nftables", role: :gateway,
+  source_nat: {internet: {in_interface: "enp2s0", out_interface: "ppp0", source: "10.0.0.0/24"}},
+  local_redirect: {dns: {
+    in_interface: "enp2s0", destination: "10.0.0.1", protocol: :tcp_udp,
+    port: 53, to_port: 1053, local_output: true, health_timeout: 20
+  }}
+"#,
+    );
+    let base = render_blob(&bundle, "file", CONFIG);
+    let rules = render_blob(&bundle, "file", REDIRECT);
+    assert!(base.contains("masquerade"));
+    assert!(!base.contains("dotm_local_redirect"), "{base}");
+    assert!(!rules.contains("flush ruleset"), "{rules}");
+    for fragment in [
+        "destroy table ip dotm_local_redirect",
+        "hook prerouting",
+        "hook output",
+        "iifname \"enp2s0\"",
+        "10.0.0.1",
+        "flags timeout",
+        "dnat to 10.0.0.1:1053",
+    ] {
+        assert!(rules.contains(fragment), "missing {fragment}: {rules}");
+    }
+    let helper = bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|entry| entry.kind == "file" && entry.arguments == [json!(HELPER)])
+        .unwrap();
+    assert_eq!(helper.attributes["owner"], "root");
+    assert_eq!(helper.attributes["mode"], 0o700);
+    let BlobData::Plain { blob } = &helper.content.as_ref().unwrap().data else {
+        panic!("expected a literal helper script");
+    };
+    let script = std::str::from_utf8(&bundle.blobs[blob]).unwrap();
+    assert!(script.contains("timeout=20s"), "{script}");
+    let dedicated = render_blob(&bundle, "systemd_service", REDIRECT_UNIT);
+    assert!(dedicated.contains("ExecReload="));
+    assert!(dedicated.contains("ExecStop="));
+}
+
+#[test]
+fn local_redirect_rejects_nonlocal_type_and_conflicting_output_matches() {
+    let root = TempDir::new().unwrap();
+    let rule = r#"{in_interface: "lan0", destination: "10.0.0.1", protocol: :udp, port: 53, to_port: 1053, local_output: true}"#;
+    for (role, rules) in [
+        ("host", format!("dns: {rule}")),
+        (
+            "gateway",
+            format!(
+                "dns: {rule}, duplicate: {}",
+                rule.replace("lan0", "lan1").replace("1053", "2053")
+            ),
+        ),
+        (
+            "gateway",
+            format!("dns: {}", rule.replace("10.0.0.1", "2001:db8::1")),
+        ),
+    ] {
+        put(
+            root.path(),
+            "hosts/lab.rb",
+            &format!("use_module 'network/nftables', role: :{role}, local_redirect: {{{rules}}}"),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains("local_redirect"), "{role} {rules}: {error}");
+    }
+}
+
+#[test]
+fn local_redirect_health_helper_quotes_shell_keyword_rule_names() {
+    let root = TempDir::new().unwrap();
+    let bundle = build(
+        root.path(),
+        r#"
+use_module "network/nftables", role: :gateway, local_redirect: {
+  esac: {in_interface: "lan0", destination: "10.0.0.1", protocol: :udp, port: 53, to_port: 1053, health_timeout: 20}
+}
+"#,
+    );
+    let declaration = bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|entry| entry.arguments == [json!("/etc/dotm-nftables/local-redirect-health")])
+        .unwrap();
+    let BlobData::Plain { blob } = &declaration.content.as_ref().unwrap().data else {
+        panic!("expected a literal helper script");
+    };
+    let script = root.path().join("health");
+    fs::write(&script, &bundle.blobs[blob]).unwrap();
+    let output = Command::new("sh").arg("-n").arg(script).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

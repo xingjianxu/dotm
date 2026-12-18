@@ -420,3 +420,21 @@ use_module "system/sudo",
 ```
 
 生成的 `/etc/sudoers.d/50-dotm` 允许 `ops` 组以 root 查看 SSH 服务状态，保留 `EDITOR` 环境变量，并在规则末尾追加 `Defaults lecture=never`。dotm 用目标机的 `visudo -cf` 校验后才替换该文件。[sudo 参数与应用](./builtin/modules/system/sudo.md)
+
+## 场景 11：为 PPPoE 网关配置 DNS 降级 {#gateway-dns}
+
+网关和 DHCP 客户端都查询 `10.0.0.1:53`。dnsmasq 在 LAN 和回环接口上提供本地解析，并从 PPPoE 发布的专用文件读取运营商 DNS。dae 健康时接收 LAN 和本机的 DNS 查询，再通过 `127.0.0.1:53` 查询 dnsmasq。转发的健康授权撤回或到期后，新查询直接进入 dnsmasq。
+
+各模块使用一致的地址、端口和规则名。
+
+| 内置模块 | 配置 |
+| --- | --- |
+| [`network/pppoe`](./builtin/modules/network/pppoe.md) | 设置 `use_peer_dns: "/run/pppoe-dns.conf"`，以专用文件发布拨号下发的 DNS。 |
+| [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 使用 `role: :router`、`resolv_file: "/run/pppoe-dns.conf"`，在 LAN 池发布网关和 DNS 地址。声明一个返回稳定 A 记录的本地域名供探测使用。 |
+| [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | 用 `static_nameservers: "10.0.0.1"` 让网关本机也使用这条 DNS 路径。 |
+| [`network/nftables`](./builtin/modules/network/nftables.md) | 用网关角色声明 `local_redirect:`。为规则指定 LAN 入接口、目的地址 `10.0.0.1`、`protocol: :tcp_udp`、`port: 53`、`to_port: 1053`、`local_output: true` 和 `health_timeout: 20`。 |
+| [`network/dae`](./builtin/modules/network/dae.md) | 用 `dns.bind:` 监听 `10.0.0.1:1053` 的 TCP 和 UDP，设置上游 `udp://127.0.0.1:53`，并在 `dns_health_check:` 引用同名转发规则。 |
+
+在 dae 流量规则中，网关 DNS 地址和 dnsmasq 发出的 DNS 查询使用 `must_direct`。这使网关的 DNS 流量可以到达 nftables 入口，降级时可以到达 dnsmasq，并使 dnsmasq 的运营商查询绕过 dae。为代理探测指定明确经过代理的 DNS 上游。选择两个能对每次新查询返回 A 记录的独立探测域。
+
+从 LAN 和网关本机各用 TCP、UDP 查询本地域名和公网域名。中断代理连通性时，验证 dae 仍运行且新查询回到 dnsmasq。恢复代理后，核对 nftables 规则计数和代理探测结果。旧 NAT 映射随各连接结束或到期。
