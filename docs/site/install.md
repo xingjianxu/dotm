@@ -12,6 +12,8 @@ end
 
 `boot` 默认使用 Arch 官方 `linux` 内核。要同时提供 LTS 内核并设置启动参数，可写 `boot bootloader: :systemd_boot, kernels: [:linux, :linux_lts], kernel_params: %w[quiet loglevel=4]`。列表首项用于默认启动。装好后按常规运行 `dotm plan` 和 `dotm apply` 更新配置，参数在下次启动时生效。旧的安装专用引导声明仍可用，同一主机任选一种写法。磁盘配置见[离线分区与 Snapper](./disks.md)。
 
+新装系统第一次应用改动后的配置包前，联网运行 `sudo pacman -Syu` 初始化软件包同步库。离线维护可提供对应 Arch 仓库快照的同步库。dotm 使用同步库检查软件包和组，再决定本轮需要补装的包。
+
 可选的 `install do … end` 块设置 `dotm_channel` 和 `mirror`。pacman 默认使用清华 TUNA 镜像源。`mirror` 支持镜像根地址（如 `"https://mirrors.ustc.edu.cn/archlinux"`，会自动补全 `/$repo/os/$arch`）或含 `$repo` 和 `$arch` 的完整模板。
 
 ## 在管理机上生成
