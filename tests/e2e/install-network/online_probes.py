@@ -340,7 +340,7 @@ print(official_class(work, work / "keys", default_mirror=install.get("arch_mirro
                 timeout=30, start_new_session=True,
             )
             self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
-            prefix = "Expected software sources: "
+            prefix = "预计软件源: "
             lines = result.stdout.splitlines()
             start = next(i for i, line in enumerate(lines) if line.lstrip().startswith(prefix))
             collected = [lines[start].lstrip().removeprefix(prefix)]
@@ -600,7 +600,7 @@ print(official_class(work, work / "keys", default_mirror=install.get("arch_mirro
             env=self.env, capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(bad_cli.returncode, 1)
-        self.assertIn("unsupported pacman transfer source", bad_cli.stderr)
+        self.assertIn("不支持的 pacman 传输来源", bad_cli.stderr)
         bad_argc = subprocess.run(
             [sys.executable, "-I", script, "pacman-xfer", self.root / "cli.part"],
             env=self.env, capture_output=True, text=True, timeout=15,

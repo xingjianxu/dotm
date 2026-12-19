@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if (( $# != 2 )); then
-    printf '%s\n' 'Usage: prepare-arch.sh REQUIREMENTS_DIR OUTPUT_DIR' >&2
+    printf '%s\n' '用法: prepare-arch.sh REQUIREMENTS_DIR OUTPUT_DIR' >&2
     exit 2
 fi
 

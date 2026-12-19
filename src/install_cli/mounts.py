@@ -66,31 +66,31 @@ class Layout:
 
     def check(self, idx, option, path):
         target = self.mounts[idx]["path"]
-        description = "read-only (ro)" if option == "ro" else "non-executable (noexec)"
+        description = "只读（ro）" if option == "ro" else "不可执行（noexec）"
         require(option not in self.options[idx],
-                f"mount {target!r} is {description}; installation requires {path!r}")
+                f"挂载点 {target!r} 为{description}，安装路径 {path!r} 不允许该属性")
 
     def writable(self, idx, path):
         self.check(idx, "ro", path)
 
     def verify(self):
-        require("/" in self.by_path, "installation requires a root mount")
+        require("/" in self.by_path, "安装布局必须包含根挂载 /")
         for path, idx in self.by_path.items():
             for reserved in (*API_MOUNTS, *ARCH_ALIASES):
                 require(not underneath(path, reserved),
-                        f"installation cannot mount {path!r} separately; {reserved!r} is reserved for Arch or the chroot")
+                        f"不能单独挂载 {path!r}，{reserved!r} 为 Arch 或 chroot 保留路径")
             for reserved in (*STATE_DB_FILES, "/etc/fstab", "/etc/passwd", "/etc/shadow",
                              "/etc/group", "/etc/gshadow", "/etc/dotm/age/keys.txt",
                              "/var/lib/dotm-install/apply.lock", "/var/lib/pacman/db.lck",
                              "/var/log/pacman.log", RUST_STORE):
                 require(not underneath(path, reserved),
-                        f"installation cannot mount {path!r} separately; it owns {reserved!r}")
+                        f"不能单独挂载 {path!r}，路径 {reserved!r} 由安装器管理")
             for transaction_store in (PACMAN_LOCAL, PACMAN_KEYRING):
                 require(not path.startswith(transaction_store + "/"),
-                        f"installation cannot mount {path!r} within the pacman transaction directory {transaction_store!r}")
+                        f"不能在 pacman 事务目录 {transaction_store!r} 内挂载 {path!r}")
             if self.snapshots:
                 require(not underneath(path, "/var/lib/dotm-disk"),
-                        f"installation cannot mount {path!r} separately; Snapper owns '/var/lib/dotm-disk'")
+                        f"不能单独挂载 {path!r}，'/var/lib/dotm-disk' 由 Snapper 管理")
             if self.partitions[self.mounts[idx]["part"]]["type"] == "esp" and path in WRITABLE_ESP:
                 self.writable(idx, path)
 
@@ -100,7 +100,7 @@ class Layout:
             self.writable(idx, path)
             part = self.partitions[self.mounts[idx]["part"]]
             require(part["fs"] != "vfat" or path == "/boot" and part["type"] == "esp",
-                    f"mount {self.mounts[idx]['path']!r} needs a Unix filesystem for {path!r}")
+                    f"挂载点 {self.mounts[idx]['path']!r} 需要 Unix 文件系统以承载 {path!r}")
         for path in REQUIRED_EXEC:
             self.check(self.index(path), "noexec", path)
 
@@ -124,7 +124,7 @@ def tar_stream(path):
 
 def package_path(name):
     path = PurePosixPath(os.fsdecode(name))
-    require(not path.is_absolute() and ".." not in path.parts, "unsafe path in package inventory")
+    require(not path.is_absolute() and ".." not in path.parts, "软件包清单中存在不安全路径")
     if not path.parts or str(path) in PACKAGE_METADATA:
         return None
     return "/" + str(path)
@@ -152,7 +152,7 @@ def mtree_records(stream):
                 continue
             kind = entry.get(b"type", defaults.get(b"type", b"file"))
             size = int(entry.get(b"size", defaults.get(b"size", b"0"))) if kind == b"file" else 0
-            require(size >= 0, "invalid file size in package inventory")
+            require(size >= 0, "软件包清单中的文件大小无效")
             yield path, kind, size
 
 
@@ -181,7 +181,7 @@ def rust_expanded(path):
             fields = line.split("\t")
             if fields[0] == "file":
                 return int(fields[4])
-        raise ValueError("cannot determine expanded Rust component size")
+        raise ValueError("无法计算解压后的 Rust 组件大小")
     with tar_stream(path) as archive:
         return sum(aligned(member.size) for member in archive)
 
@@ -230,13 +230,13 @@ def target_space(resources, directory, boot_directory):
                 add(path, aligned(size))
                 if kind != b"dir":
                     require(path not in layout.by_path and path not in layout.mount_ancestors,
-                            f"package destination {path!r} conflicts with a declared mount")
+                            f"软件包目标路径 {path!r} 与已声明挂载冲突")
                     idx = layout.index(path)
                     fs = layout.partitions[layout.mounts[idx]["part"]]["fs"]
                     require(fs != "vfat" or kind == b"file",
-                            f"mount {layout.mounts[idx]['path']!r} cannot store package link {path!r}")
+                            f"挂载点 {layout.mounts[idx]['path']!r} 不支持存放软件包链接 {path!r}")
         except (OSError, tarfile.TarError) as error:
-            raise ValueError(f"cannot read target file inventory for package {item['name']}") from error
+            raise ValueError(f"无法读取软件包 {item['name']} 的文件清单") from error
 
     # ALPM stores local metadata, signatures and file lists. Also leave space
     # for system-generated files and the initial journal.
@@ -277,7 +277,7 @@ def main(operation, *args):
     elif operation == "space":
         target_space(*(Path(item) for item in args))
     else:
-        raise ValueError("unknown installation mount check")
+        raise ValueError("未知的安装挂载检查操作")
 
 
 if __name__ == "__main__":
@@ -285,8 +285,8 @@ if __name__ == "__main__":
         main(*sys.argv[1:])
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.CalledProcessError,
             tarfile.TarError) as error:
-        detail = str(error) if type(error) is ValueError else "cannot verify installation mounts or package capacity"
-        line = f"dotm install: {detail}"
+        detail = str(error) if type(error) is ValueError else "无法验证安装挂载或软件包容量"
+        line = f"dotm 安装: {detail}"
         if sys.stderr.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb":
             line = f"\033[1;31m{line}\033[0m"
         print(line, file=sys.stderr)

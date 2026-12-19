@@ -840,7 +840,7 @@ def interactive_wifi(tty, wifi):
     tty.write("".join(char for char in scan.decode("utf-8", "replace") if char == "\n" or char.isprintable()))
     ssid = prompt(tty, "SSID: ", trim=False)
     security = prompt(tty, "安全类型 [open/wpa_psk]（默认 wpa_psk）: ") or "wpa_psk"
-    hidden = prompt(tty, "隐藏网络 [y/N]: ").casefold() == "y"
+    hidden = prompt(tty, "隐藏网络 [y/N]: ").casefold() in ("y", "yes")
     profile = {
         "type": "wifi", "interface": interface, "ssid": ssid, "security": security, "hidden": hidden,
     }

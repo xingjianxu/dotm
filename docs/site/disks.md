@@ -127,7 +127,7 @@ bash ./disk-lab.sh list
 bash ./disk-lab.sh plan system --device system=/dev/vdb
 ```
 
-在 root 控制终端，根据核对后的设备路径操作。只有确定放弃原数据时才运行下列命令，并准确输入脚本提示的确认文本，例如 `ERASE lab/system /dev/vdb`。
+在 root 控制终端，根据核对后的设备路径操作。只有确定放弃原数据时才运行下列命令，并按提示输入 `y` 确认。
 
 ```bash
 bash ./disk-lab.sh provision system --device system=/dev/vdb
@@ -151,7 +151,7 @@ bash ./disk-lab.sh reinstall --plan --preserve-data \
   --device system=/dev/vdb --device data=/dev/vdc
 ```
 
-确认后使用 LiveCD 上的新状态目录执行，并按提示为每块将发生擦除的盘输入完整的 `ERASE` 确认文本。需要核对已知的目标账号时，可附加例如 `--home-owner alice=1000:1000`。
+确认后使用 LiveCD 上的新状态目录执行，并按提示为每块将发生擦除的盘输入 `y` 确认。需要核对已知的目标账号时，可附加例如 `--home-owner alice=1000:1000`。
 
 ```bash
 bash ./disk-lab.sh reinstall --state /run/dotm-lab-reinstall --preserve-data \

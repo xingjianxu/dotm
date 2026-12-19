@@ -156,29 +156,29 @@ exercise() (
     disk_evidence vdb > "$work/data.before"
     disk_evidence vda vdb > "$work/blank"
     launch blank-plan unlock "${installer[@]}" plan --unlock "${bind[@]}"
-    grep -F -- "dotm Git commit: $(< "$input/expected-sha")" "$work/blank-plan.log"
-    grep -F -- "dotm channel: latest, version: $(< "$input/expected-version")" "$work/blank-plan.log"
-    grep -F 'AUR source: hello ' "$work/blank-plan.log"
-    grep -F 'Rust source: 1.100.1 ' "$work/blank-plan.log"
-    grep -F 'boot strategy: systemd-boot-uki' "$work/blank-plan.log"
-    grep -F 'referenced secrets: verified' "$work/blank-plan.log"
+    grep -F -- "dotm Git 提交: $(< "$input/expected-sha")" "$work/blank-plan.log"
+    grep -F -- "dotm 渠道: latest，版本: $(< "$input/expected-version")" "$work/blank-plan.log"
+    grep -F 'AUR 来源: hello ' "$work/blank-plan.log"
+    grep -F 'Rust 来源: 1.100.1 ' "$work/blank-plan.log"
+    grep -F '引导策略: systemd-boot-uki' "$work/blank-plan.log"
+    grep -F '工作区私钥与引用密文: 已验证' "$work/blank-plan.log"
     disk_evidence vda vdb > "$work/after-plan"
     assert_disk_unchanged "$work/blank" "$work/after-plan"
 
     printf 'deliberately damaged resource\n' > "$work/damaged.tar.zst"
-    reject_unchanged damaged-resource none 'offline resource archive SHA-256 differs' \
+    reject_unchanged damaged-resource none '离线资源归档 SHA-256 校验失败' \
         "${installer[@]}" "${options[@]}" --resources "$work/damaged.tar.zst" --state "$work/damaged-state"
-    reject_unchanged wrong-passphrase wrong 'cannot unlock the workspace identity' \
+    reject_unchanged wrong-passphrase wrong '无法解锁工作区私钥' \
         "${installer[@]}" "${options[@]}" --state "$work/wrong-passphrase-state"
-    reject_unchanged medium-selected unlock "$media is not an available, supported whole-disk block device" \
+    reject_unchanged medium-selected unlock "$media 不是可用于 system 的整盘块设备" \
         "${installer[@]}" --offline --device "system=$media" --work-dir "$work" --state "$work/medium-state"
 
     for name in missing-dependency missing-libc wrong-version missing-capability; do
         case $name in
             missing-dependency) diagnostic='could not satisfy dependencies|unable to satisfy dependency.*boost-libs' ;;
-            missing-libc) diagnostic='base transaction is incomplete \(missing packages: glibc\)' ;;
-            wrong-version) diagnostic='manifest does not match ALPM metadata: dotm' ;;
-            missing-capability) diagnostic='dotm release lacks required capabilities' ;;
+            missing-libc) diagnostic='基础软件包事务不完整（缺少: glibc）' ;;
+            wrong-version) diagnostic='资源清单与 ALPM 元数据不符: dotm' ;;
+            missing-capability) diagnostic='dotm 发布包缺少所需能力' ;;
         esac
         python3 "$fixture/payload.py" "$name" "$input/install-t2offline.sh" \
             "$input/install-t2offline.tar.zst" "$work/$name.sh"
@@ -197,7 +197,7 @@ exercise() (
         rm -- "$work/$name.sh" "$work/$name.tar.zst"
     done
     [[ ! -e $work/damaged-state && ! -e $work/wrong-passphrase-state && ! -e $work/medium-state ]]
-    reject_unchanged erase-cancelled cancel-erase 'dotm disk: reinstall cancelled' \
+    reject_unchanged erase-cancelled cancel-erase 'dotm 磁盘: 已取消重装' \
         "${installer[@]}" "${options[@]}" --state "$work/cancel-state"
     [[ ! -e $work/cancel-state ]]
     assert_unmounted
@@ -223,7 +223,7 @@ exercise() (
     umount -- "$work/top"
 
     cp -- "$state/report.json" "$work/failed-report.json"
-    reject_unchanged wrong-resume-device unlock 'reinstall state belongs to another layout, binding or protected medium' \
+    reject_unchanged wrong-resume-device unlock '重装状态属于其他布局、设备绑定或受保护介质' \
         "${installer[@]}" --offline --device system=/dev/vdb --work-dir "$work" --state "$state" --resume
     cmp -- "$state/report.json" "$work/failed-report.json"
     launch resume resume "${installer[@]}" "${options[@]}" --state "$state" --resume
@@ -261,10 +261,10 @@ exercise() (
 
     disk_evidence vda vdb > "$work/reinstall-plan.before"
     launch reinstall-plan unlock "${installer[@]}" plan --unlock "${bind[@]}" "${selection[@]}"
-    grep -F "'/' '@root' (rebuild)" "$work/reinstall-plan.log"
-    grep -F "'/home' '@home' (keep)" "$work/reinstall-plan.log"
-    grep -F "'/.snapshots' '@root_snapshots' (keep)" "$work/reinstall-plan.log"
-    grep -F "'/home/.snapshots' '@home_snapshots' (keep)" "$work/reinstall-plan.log"
+    grep -F "'/' '@root'（重建）" "$work/reinstall-plan.log"
+    grep -F "'/home' '@home'（保留）" "$work/reinstall-plan.log"
+    grep -F "'/.snapshots' '@root_snapshots'（保留）" "$work/reinstall-plan.log"
+    grep -F "'/home/.snapshots' '@home_snapshots'（保留）" "$work/reinstall-plan.log"
     disk_evidence vda vdb > "$work/reinstall-plan.after"
     assert_disk_unchanged "$work/reinstall-plan.before" "$work/reinstall-plan.after"
 

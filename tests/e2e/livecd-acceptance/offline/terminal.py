@@ -112,10 +112,9 @@ def main():
     elif mode in ("install", "cancel-erase", "resume", "wrong", "unlock"):
         turns = [(b"Enter passphrase: ", wrong if mode == "wrong" else password, True)]
         if mode in ("install", "cancel-erase"):
-            erase = b"ERASE t2offline/system /dev/vda"
-            turns += [(b"Type exactly: LOGIN root\r\n> ", b"LOGIN root", False),
-                      (b"Type exactly: " + erase + b"\r\n> ",
-                       erase if mode == "install" else b"cancel", False)]
+            turns += [("确认本地控制台登录账号：root（已有密码）。是否继续？[y/N] ".encode(), b"y", False),
+                      ("确认擦除 t2offline/system（/dev/vda）上选定的数据？[y/N] ".encode(),
+                       b"y" if mode == "install" else b"n", False)]
     elif mode == "none":
         turns = []
     else:

@@ -278,10 +278,10 @@ fn livecd_i1_contract() {
         assert!(help.contains(option), "missing {option} from {help}");
     }
     let preview = checked(site.livecd(&["plan", "--online"]));
-    assert!(preview.contains("Device binding pending"), "{preview}");
+    assert!(preview.contains("设备绑定待指定"), "{preview}");
 
     for (options, diagnostic) in [
-        (&["--online", "--offline"][..], "mode"),
+        (&["--online", "--offline"][..], "模式"),
         (
             &["--online", "--resources", "bad.tar.zst"][..],
             "--resources",
@@ -329,11 +329,11 @@ fn livecd_i1_contract() {
                 "--mirror",
                 "http://insecure.example/archlinux",
             ][..],
-            "Arch mirror",
+            "Arch 镜像源",
         ),
         (
             &["plan", "--online", "--mirror", "https://[:::]/archlinux"][..],
-            "Arch mirror",
+            "Arch 镜像源",
         ),
         (
             &[
@@ -342,7 +342,7 @@ fn livecd_i1_contract() {
                 "--mirror",
                 "https://[fe80::1%`id`]/archlinux",
             ][..],
-            "Arch mirror",
+            "Arch 镜像源",
         ),
         (
             &["--preserve-data", "--format-data", "archive"][..],
@@ -353,10 +353,10 @@ fn livecd_i1_contract() {
             "system/root",
         ),
         (&["--resume", "--format-data", "archive"][..], "--resume"),
-        (&["plan", "--offline"][..], "resource"),
+        (&["plan", "--offline"][..], "资源"),
         (
             &["plan", "--online", "--identity", "wrong-key.txt"][..],
-            "key",
+            "age 公钥",
         ),
     ] {
         rejected(site.livecd(options), diagnostic);
@@ -385,7 +385,7 @@ fn corrupt_embedded_configuration_is_rejected_before_execution() {
     .unwrap();
     rejected(
         site.livecd(&["--online"]),
-        "embedded bundle.tar.zst SHA-256 differs",
+        "内嵌文件 bundle.tar.zst 的 SHA-256 校验失败",
     );
 }
 
@@ -467,7 +467,7 @@ fn retained_home_rejects_another_accounts_uid_with_an_implicit_or_named_gid() {
                 "home-check",
                 &[&mount, Path::new("/home"), Path::new("")],
             ),
-            "/home/bob: UID requested by alice",
+            "/home/bob 的 UID 已被账号 alice 声明",
         );
         assert!(!mount.join("alice").exists());
         let after = fs::metadata(&retained).unwrap();
@@ -509,7 +509,7 @@ fn resume_accepts_an_automatically_allocated_home_verified_by_target_passwd() {
     let resume: [&Path; 3] = [&mount, Path::new("/home"), &record];
     rejected(
         site.preflight(&inputs, "home-check", &resume),
-        "does not match an account",
+        "与本次安装的账号不匹配",
     );
     let passwd = site.path().join("passwd");
     fs::write(
@@ -531,10 +531,7 @@ fn resume_accepts_an_automatically_allocated_home_verified_by_target_passwd() {
     if fs::metadata(&passwd).unwrap().uid() == 0 {
         checked(output);
     } else {
-        rejected(
-            output,
-            "unsafe target local account database during recovery",
-        );
+        rejected(output, "恢复期间目标本地账号数据库不安全");
         assert!(!scanned.exists());
         fs::write(
             scanned,
@@ -588,7 +585,7 @@ install_on_exit 1
         .arg(&batch)
         .output()
         .unwrap();
-    rejected(output, "temporary network cleanup still needed");
+    rejected(output, "临时网络尚未清理完成");
     assert_eq!(fs::read(&record).unwrap(), b"synthetic recovery record");
     assert_eq!(
         fs::read(site.path().join("network-cleanup.log")).unwrap(),
@@ -600,11 +597,8 @@ install_on_exit 1
 #[test]
 fn online_preflight_leaves_an_existing_unowned_network_directory_intact() {
     for (mode, diagnostic) in [
-        (0o755, "installer directory must have mode 0700"),
-        (
-            0o700,
-            "existing temporary network directory has no recovery record",
-        ),
+        (0o755, "安装目录权限必须为 0700"),
+        (0o700, "已存在的临时网络目录缺少恢复记录"),
     ] {
         let site = Workspace::new();
         let inputs = site.unpack_preflight("");
@@ -632,7 +626,7 @@ INSTALL_ONLINE_CACHE=''
 cleanup_disk_mounts() { return 0; }
 install_metadata() {
     [[ $# == 3 && $1 == path && $2 == "$PWD/dotm-live-network-lab" && $3 == private ]] || return 2
-    [[ $(stat -c '%a' -- "$2") == 700 ]] || install_error 'installer directory must have mode 0700'
+    [[ $(stat -c '%a' -- "$2") == 700 ]] || install_error '安装目录权限必须为 0700'
 }
 live_network_cleanup() { printf 'unexpected cleanup\n' > network-cleanup.log; }
 trap 'install_on_exit "$?"' EXIT
@@ -665,11 +659,11 @@ use_module 'network/networkmanager', connections: {
     );
     let report = checked(site.livecd(&["plan", "--online"]));
     assert!(
-        report.contains("Target connection 'manual' has autoconnect disabled"),
+        report.contains("目标连接 'manual' 已关闭自动连接"),
         "{report}"
     );
     assert!(
-        !report.contains("Target connection 'automatic' has autoconnect disabled"),
+        !report.contains("目标连接 'automatic' 已关闭自动连接"),
         "{report}"
     );
     let network: Value =
@@ -755,10 +749,10 @@ end
         "--rebuild",
         "archive/replace",
     ]));
-    preview_decision(&report, "root:", "rebuild");
-    preview_decision(&report, "esp:", "keep");
-    preview_decision(&report, "saved:", "keep");
-    preview_decision(&report, "replace:", "rebuild");
+    preview_decision(&report, "root:", "重建");
+    preview_decision(&report, "esp:", "保留");
+    preview_decision(&report, "saved:", "保留");
+    preview_decision(&report, "replace:", "重建");
 }
 
 #[test]
@@ -773,10 +767,10 @@ fn preview_rebuilds_btrfs_root_subvolume_inside_a_retained_parent() {
         "--rebuild",
         "system/root/@cache",
     ]));
-    preview_decision(&report, "root:", "keep");
-    preview_decision(&report, "'/' '@root'", "rebuild");
-    preview_decision(&report, "'/home' '@home'", "keep");
-    preview_decision(&report, "'/var/cache' '@cache'", "rebuild");
+    preview_decision(&report, "root:", "保留");
+    preview_decision(&report, "'/' '@root'", "重建");
+    preview_decision(&report, "'/home' '@home'", "保留");
+    preview_decision(&report, "'/var/cache' '@cache'", "重建");
     rejected(
         site.livecd(&[
             "plan",
@@ -786,7 +780,7 @@ fn preview_rebuilds_btrfs_root_subvolume_inside_a_retained_parent() {
             "--rebuild",
             "system/root",
         ]),
-        "subvolume",
+        "子卷",
     );
 }
 
@@ -830,15 +824,15 @@ install_preflight_key
     };
 
     checked(preflight("2"));
-    rejected(preflight("3"), "identity");
+    rejected(preflight("3"), "工作区私钥");
     assert!(!target.exists());
     fs::write(&target, b"another synthetic identity").unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-    rejected(preflight("3"), "identity");
+    rejected(preflight("3"), "工作区私钥");
     assert_eq!(fs::read(&target).unwrap(), b"another synthetic identity");
     fs::write(&target, fs::read(&identity).unwrap()).unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
-    rejected(preflight("3"), "identity");
+    rejected(preflight("3"), "工作区私钥");
     assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o644);
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
     checked(preflight("3"));
@@ -929,8 +923,8 @@ end
     .unwrap();
     checked(site.generate());
     let report = checked(site.livecd(&["plan", "--online", "--preserve-data"]));
-    preview_decision(&report, "'/home' '@home'", "keep");
-    preview_decision(&report, "data:", "keep");
+    preview_decision(&report, "'/home' '@home'", "保留");
+    preview_decision(&report, "data:", "保留");
 }
 
 #[test]
@@ -1051,7 +1045,7 @@ install_check_space
                 "prospective capacity\n"
             );
         } else {
-            rejected(result, "mount / requires at least 64 MiB");
+            rejected(result, "挂载点 / 至少需要 64 MiB");
             assert_eq!(fs::read_to_string(&trace).unwrap(), "existing capacity\n");
         }
     }
@@ -1180,10 +1174,7 @@ except ValueError as error:
     .unwrap();
     fs::write(&configuration, &recorded).unwrap();
     fs::set_permissions(&configuration, fs::Permissions::from_mode(0o600)).unwrap();
-    rejected(
-        verify(),
-        "missing recovery evidence for reported successful actions",
-    );
+    rejected(verify(), "缺少已报告成功动作的恢复凭证");
     assert_eq!(fs::read(configuration).unwrap(), recorded);
     assert!(!recovery.join("target-progress.json").exists());
     assert!(!target.join("var/lib/dotm/state.db").exists());
@@ -1196,12 +1187,12 @@ fn installer_plan_and_stage_output_format_cleanly_and_respect_no_color() {
 
     let plain = checked(site.livecd(&["plan", "--online"]));
     for section in [
-        "=== dotm install plan: lab ===",
-        "[Overview]",
-        "[Software]",
-        "[Policies]",
-        "[Disks]",
-        "[Notes]",
+        "=== dotm 安装预览：lab ===",
+        "[概览]",
+        "[软件]",
+        "[策略]",
+        "[磁盘]",
+        "[说明]",
     ] {
         assert!(plain.contains(section), "missing {section:?} in:\n{plain}");
     }
@@ -1262,7 +1253,7 @@ sys.stdout.buffer.write(b"".join(chunks))
         "expected ANSI styling on TTY:\n{colored}"
     );
     assert!(
-        colored.contains("=== dotm install plan: lab ==="),
+        colored.contains("=== dotm 安装预览：lab ==="),
         "expected contiguous title:\n{colored}"
     );
 
@@ -1271,4 +1262,109 @@ sys.stdout.buffer.write(b"".join(chunks))
         !no_color.contains('\x1b'),
         "NO_COLOR=1 must disable ANSI styling on TTY:\n{no_color}"
     );
+}
+
+#[test]
+fn console_login_confirmation_uses_chinese_yes_no_prompt() {
+    let site = Workspace::new();
+    let inputs = site.unpack_preflight("");
+    let python = program("python3").unwrap();
+
+    for (reply, expect_ok) in [
+        ("y", true),
+        ("Y", true),
+        ("yes", true),
+        ("", false),
+        ("n", false),
+        ("LOGIN root", false),
+    ] {
+        let output = Command::new(&python)
+            .current_dir(site.path())
+            .args([
+                "-c",
+                r#"
+import errno, os, pty, select, sys
+
+bash, runtime, reply = sys.argv[1:4]
+script = """
+source "${1%/*}/preflight.sh"
+source "$1"
+INSTALL_DIR=/tmp
+INSTALL_LEVEL=0
+INSTALL_RESUME_CONTEXT=''
+install_metadata() {
+    if [[ $1 == login ]]; then
+        printf 'root initial\n'
+        return 0
+    fi
+    if [[ $1 == password ]]; then
+        printf 'PASSWORD_PROMPT_REACHED %s\n' "$3"
+        return 0
+    fi
+    return 1
+}
+install_login_preflight
+"""
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(bash, [bash, "-c", script, "login-confirm-test", runtime])
+
+chunks = bytearray()
+answered = False
+while True:
+    if not select.select([fd], [], [], 5)[0]:
+        raise SystemExit("timeout waiting for login prompt")
+    try:
+        data = os.read(fd, 4096)
+    except OSError as error:
+        if error.errno == errno.EIO:
+            break
+        raise
+    if not data:
+        break
+    chunks.extend(data)
+    if not answered and b"[y/N] " in chunks:
+        os.write(fd, (reply + "\n").encode())
+        answered = True
+os.close(fd)
+_, status = os.waitpid(pid, 0)
+sys.stdout.buffer.write(bytes(chunks))
+sys.exit(os.waitstatus_to_exitcode(status))
+"#,
+            ])
+            .arg(&site.bash)
+            .arg(inputs.join("runtime.sh"))
+            .arg(reply)
+            .output()
+            .unwrap();
+        let transcript = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            transcript.contains("确认本地控制台登录账号：root（设置初始密码）。是否继续？[y/N] "),
+            "reply={reply:?}: {transcript}"
+        );
+        assert!(
+            !transcript.contains("Type exactly:"),
+            "reply={reply:?}: unexpected legacy prompt in {transcript}"
+        );
+        if expect_ok {
+            assert!(
+                output.status.success(),
+                "reply={reply:?} failed: {transcript}"
+            );
+            assert!(
+                transcript.contains("PASSWORD_PROMPT_REACHED root"),
+                "reply={reply:?}: {transcript}"
+            );
+        } else {
+            assert!(
+                !output.status.success(),
+                "reply={reply:?} unexpectedly succeeded: {transcript}"
+            );
+            assert!(
+                transcript.contains("已取消本地登录确认")
+                    && !transcript.contains("PASSWORD_PROMPT_REACHED"),
+                "reply={reply:?}: {transcript}"
+            );
+        }
+    }
 }

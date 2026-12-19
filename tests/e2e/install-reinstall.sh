@@ -78,7 +78,7 @@ with_terminal() {
 
 provision() {
     local script=$1 role=$2 device=$3
-    answers=("ERASE lab/$role $device")
+    answers=("y")
     with_terminal bash "$script" provision "$role" "${bindings[@]}"
 }
 
@@ -115,7 +115,7 @@ chmod +x "$work/inject/sync"
 interrupt_reinstall() {
     local position=$1 state=$2 script=$3
     shift 3
-    expected_failure 'interrupted.*TERM' with_terminal env PATH="$work/inject:$PATH" \
+    expected_failure '收到信号 TERM|已中断' with_terminal env PATH="$work/inject:$PATH" \
         DOTM_D2_REAL_SYNC="$(command -v sync)" DOTM_D2_STATE="$state" DOTM_D2_CUT_POSITION="$position" \
         bash -c 'export DOTM_D2_RUN_PID=$$; exec bash "$@"' -- "$script" reinstall --state "$state" "$@"
 }
@@ -166,30 +166,30 @@ RUBY
     if [[ $scenario == all ]]; then
         bash xfs.sh reinstall --plan --state "$work/preview" "${bindings[@]}" "${expect_home[@]}"
         [[ ! -e $work/preview ]]
-        expected_failure 'home|owner|uid' bash xfs.sh reinstall --plan "${bindings[@]}" --home-owner alice=12346:12346
+        expected_failure 'HOME|属主|UID' bash xfs.sh reinstall --plan "${bindings[@]}" --home-owner alice=12346:12346
         ln -s -- "$xfs" "$work/system-alias"
-        expected_failure 'same|duplicate|alias' bash xfs.sh reinstall --plan \
+        expected_failure '同一|重复|设备' bash xfs.sh reinstall --plan \
             --device "system=$xfs" --device "archive=$work/system-alias" "${expect_home[@]}"
-        expected_failure 'missing|device|resolve' bash xfs.sh reinstall --plan --device "system=$xfs" \
+        expected_failure '无法解析|设备|不存在' bash xfs.sh reinstall --plan --device "system=$xfs" \
             --device "archive=/dev/dotm-d2-missing" "${expect_home[@]}"
-        expected_failure 'protected|media|in use' bash xfs.sh reinstall --plan \
+        expected_failure '受保护|承载|占用' bash xfs.sh reinstall --plan \
             "${bindings[@]}" "${expect_home[@]}" --protect "${xfs}2"
 
         # A different declared ESP size must not be accepted for a selective reinstall.
         sed -i '1s/home: true/esp: { size: "2GiB" }, home: true/' hosts/lab/disks.rb
         "$dotm" disk generate --host lab --output mismatched.sh
-        expected_failure 'partition|boundary|layout|sector' bash mismatched.sh reinstall --plan \
+        expected_failure '分区|边界|布局|扇区' bash mismatched.sh reinstall --plan \
             "${bindings[@]}" "${expect_home[@]}"
 
         # Authorizing archive still requires its own final confirmation.
-        answers=("ERASE lab/system $xfs" "cancel")
-        expected_failure 'cancel|confirm|authorization' with_terminal bash xfs.sh reinstall --state "$work/refused" \
+        answers=("y" "n")
+        expected_failure '已取消|确认|授权' with_terminal bash xfs.sh reinstall --state "$work/refused" \
             "${bindings[@]}" "${expect_home[@]}" --format-data archive
         cmp xfs.before <(fingerprint "$xfs")
         cmp archive.before <(fingerprint "$archive")
 
         # An empty response for archive leaves the filesystem and data intact.
-        answers=("" "ERASE lab/system $xfs")
+        answers=("" "y")
         with_terminal bash xfs.sh reinstall --state "$work/reinstalled-xfs" "${bindings[@]}" "${expect_home[@]}"
         [[ $(part_uuid "${xfs}2") != "$old_root_uuid" && $(part_uuid "${xfs}3") == "$home_uuid" ]]
         cmp xfs.table <(sfdisk --dump "$xfs")
@@ -208,7 +208,7 @@ RUBY
     [[ $scenario == resume-home ]] || resume_checks+=(var)
     for check in "${resume_checks[@]}"; do
         state=$work/resume-$check
-        answers=("ERASE lab/system $xfs" "ERASE lab/archive $archive")
+        answers=("y" "y")
         interrupt_reinstall 1 "$state" xfs.sh "${bindings[@]}" "${expect_home[@]}" \
             --format-data archive --rebuild archive/replace
         preserved_target_uuid=$(part_uuid "${archive}3")
@@ -217,13 +217,13 @@ RUBY
             mount -t xfs -- "${xfs}3" "$top"
             chown 12346:12346 -- "$top/alice"
             umount -- "$top"
-            diagnostic='HOME identity conflict'
+            diagnostic='HOME 属主冲突'
         else
             mount -t ext4 -- "${archive}2" "$top"
             mkdir -p -- "$top/lib/pacman/local"
             printf 'stale package entry\n' > "$top/lib/pacman/local/marker"
             umount -- "$top"
-            diagnostic='existing installer or package state.*pacman|old.*pacman'
+            diagnostic='既有安装或软件包状态.*pacman|旧.*pacman|pacman'
         fi
         expected_failure "$diagnostic" bash xfs.sh reinstall --resume --state "$state" "${bindings[@]}"
         [[ $(part_uuid "${archive}3") == "$preserved_target_uuid" ]]
@@ -272,11 +272,11 @@ RUBY
     old_root_uuid=$(part_uuid "${ext4}1")
     keep_uuid=$(part_uuid "${ext4}2")
     old_replace_uuid=$(part_uuid "${ext4}3")
-    expected_failure 'nonempty|not empty|clean' bash ext4.sh reinstall --plan "${bindings[@]}" --keep system/root
+    expected_failure '非空|不为空' bash ext4.sh reinstall --plan "${bindings[@]}" --keep system/root
 
     state=$work/reinstalled-ext4
     other_state=$work/reinstall-other-selection
-    answers=("ERASE lab/system $ext4")
+    answers=("y")
     interrupt_reinstall 0 "$other_state" ext4.sh "${bindings[@]}" --rebuild system/keep
     interrupt_reinstall 1 "$state" ext4.sh "${bindings[@]}" --rebuild system/replace
     new_root_uuid=$(part_uuid "${ext4}1")
@@ -291,7 +291,7 @@ RUBY
     cp -- "$state/selection" "$work/original-selection"
     cat -- "$other_state/selection" > "$state/selection"
     fingerprint "$ext4" > ext4.before-resume
-    expected_failure 'authorization record changed|selection.*(changed|invalid|mismatch)' \
+    expected_failure '重装授权记录.*变化|选择.*(变化|无效|不匹配)' \
         bash ext4.sh reinstall --resume --state "$state" "${bindings[@]}"
     cmp ext4.before-resume <(fingerprint "$ext4")
     mount -t ext4 -o ro,noload -- "${ext4}2" "$top"
@@ -334,10 +334,10 @@ RUBY
     fingerprint "$ext4" > swap.before
     sfdisk --dump "$ext4" > swap.table
     swapon -- "$test_swap"
-    expected_failure 'swap|in use' bash ext4-swap.sh reinstall --plan "${bindings[@]}"
+    expected_failure '交换区|占用' bash ext4-swap.sh reinstall --plan "${bindings[@]}"
     swapoff -- "$test_swap"
     cmp swap.before <(fingerprint "$ext4")
-    answers=("ERASE lab/system $ext4")
+    answers=("y")
     with_terminal bash ext4-swap.sh reinstall --state "$work/reinstalled-with-swap" "${bindings[@]}"
     [[ $(part_uuid "$test_swap") == "$swap_uuid" && $(part_uuid "${ext4}2") != "$old_root_uuid" ]]
     cmp swap.table <(sfdisk --dump "$ext4")
@@ -393,7 +393,7 @@ XML
     snapshot_uuid=$(subvol_uuid "$top/@root_snapshots/1/snapshot")
     filesystem_uuid=$(part_uuid "${btrfs}2")
     umount -- "$top"
-    expected_failure 'snapper|snapshot|history|ownership' bash btrfs.sh reinstall --plan "${bindings[@]}"
+    expected_failure 'Snapper|快照|历史|归属' bash btrfs.sh reinstall --plan "${bindings[@]}"
 
     # Seed the ownership record format used by earlier dotm builds.
     mount -t btrfs -o subvolid=5 -- "${btrfs}2" "$top"
@@ -409,7 +409,7 @@ XML
     cp -- "$owner" "$work/old-snapper-owner"
     umount -- "$top"
     sfdisk --dump "$btrfs" > btrfs.table
-    expected_failure 'undeclared Snapper|unknown snapshot history' \
+    expected_failure '未声明的 Snapper|未知快照历史' \
         bash btrfs-no-snapper.sh reinstall --plan "${bindings[@]}"
     cmp btrfs.table <(sfdisk --dump "$btrfs")
     mount -t btrfs -o ro,rescue=nologreplay,subvolid=5 -- "${btrfs}2" "$top"
@@ -419,7 +419,7 @@ XML
     cmp -- "$work/old-snapper-owner" "$owner"
     umount -- "$top"
 
-    answers=("ERASE lab/system $btrfs")
+    answers=("y")
     state=$work/reinstalled-btrfs
     with_terminal bash btrfs.sh reinstall --state "$state" "${bindings[@]}"
     [[ $(part_uuid "${btrfs}2") == "$filesystem_uuid" ]]
@@ -446,7 +446,7 @@ XML
     printf 'root:x:0:\n' > "$root/etc/group"
     printf 'SNAPPER_CONFIGS=""\n' > "$root/etc/conf.d/snapper"
     owner=$root/var/lib/dotm-disk/config.root
-    expected_failure 'refusing to take over nonempty snapshot storage' \
+    expected_failure '拒绝接管.*非空快照存储' \
         bash btrfs.sh setup --root "$root" --write-fstab "${bindings[@]}"
     [[ ! -e $owner ]]
     bash btrfs.sh setup --root "$root" --write-fstab --reinstall-state "$state" "${bindings[@]}"

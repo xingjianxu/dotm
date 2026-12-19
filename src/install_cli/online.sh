@@ -6,7 +6,7 @@ install_prepare_online() (
     set +x
     umask 077
     if (( $# != 3 || EUID != 0 )); then
-        printf '%s\n' 'dotm install: online preparation requires root and DIR WORK RESOURCES' >&2
+        printf '%s\n' 'dotm 安装: 在线准备需要 root 权限及参数 DIR WORK RESOURCES' >&2
         return 1
     fi
 
@@ -21,9 +21,9 @@ import sys
 
 def _status(message):
     if sys.stderr.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb":
-        print(f"  \033[36m*\033[0m dotm install: {message}", file=sys.stderr, flush=True)
+        print(f"  \033[36m*\033[0m dotm 安装: {message}", file=sys.stderr, flush=True)
     else:
-        print(f"  * dotm install: {message}", file=sys.stderr, flush=True)
+        print(f"  * dotm 安装: {message}", file=sys.stderr, flush=True)
 
 
 def load_resources(path):
@@ -43,9 +43,9 @@ def prepare_verifier(arch, bootstrap, default_mirror):
         for package in packages:
             actual = arch.package_info(package["archive"])
             arch.require(all(actual[key] == package[key] for key in ("name", "version", "arch")),
-                         "Arch verifier package differs from mirror metadata")
+                         "Arch 验证器软件包与镜像元数据不一致")
         arch.require(any(package["name"] == "github-cli" for package in packages),
-                     "Arch mirror lacks github-cli")
+                     "Arch 镜像缺少 github-cli 软件包")
         conf = arch.local_conf(bootstrap / "install.conf", keys)
         archives = [package["archive"] for package in packages]
         arch.install_transaction(root, archives, conf, simulate=True)
@@ -85,7 +85,7 @@ exec /usr/bin/unshare --mount --propagation private -- /usr/bin/bash -ec '
 def prepare(source, work, output):
     if (work.parent != output.parent or work == output
             or os.path.lexists(work) or os.path.lexists(output)):
-        raise ValueError("online preparation needs unused sibling work and output directories")
+        raise ValueError("在线准备需要同级且尚不存在的工作目录与输出目录")
     work.mkdir(mode=0o700)
     for name in ("resources.py", "prepare-arch.sh", "channel.sh"):
         shutil.copyfile(source / name, work / name)
@@ -100,7 +100,7 @@ def prepare(source, work, output):
     request = arch.requirements(inputs)
     channel = request.get("dotm_channel", "latest")
 
-    _status("preparing the Arch-signed release verifier")
+    _status("正在准备 Arch 签名发布验证环境")
     bootstrap = work / "verifier"
     root, mirror = prepare_verifier(arch, bootstrap, default_mirror)
     home = work / "home"
@@ -111,7 +111,7 @@ def prepare(source, work, output):
         args.extend(("--require", capability))
     # Relative scratch paths from channel.sh are valid both here and inside
     # gh's chroot. Resolving the channel once also pins its exact asset URL.
-    _status("verifying the dotm release")
+    _status("正在校验 dotm 发布版本")
     selected = arch.run(
         ["/usr/bin/bash", work / "channel.sh", "resolve", channel, *args],
         capture=True, cwd=root,
@@ -127,11 +127,11 @@ def prepare(source, work, output):
     package = inputs / filename
     arch.download(release["url"], package)
     arch.require(arch.file_digest(package)[1] == release["sha256"],
-                 "downloaded dotm package SHA-256 differs from attested release")
+                 "下载的 dotm 软件包 SHA-256 与已认证发布不一致")
     (inputs / "dotm.json").write_bytes(arch.json_bytes(release))
     shutil.rmtree(bootstrap)
 
-    _status("preparing and checking the local Arch transaction")
+    _status("正在准备并核验本地 Arch 软件包事务")
     env |= {
         "TMPDIR": str(work),
         "DOTM_ARCH_WORK_DIR": str(work),
@@ -145,9 +145,9 @@ def prepare(source, work, output):
 try:
     prepare(*(Path(arg).absolute() for arg in sys.argv[1:]))
 except subprocess.CalledProcessError as error:
-    sys.exit(f"dotm install: online preparation failed in {Path(error.cmd[0]).name} "
-             f"(exit {error.returncode})")
+    sys.exit(f"dotm 安装: 在线准备失败，命令 {Path(error.cmd[0]).name} "
+             f"退出码为 {error.returncode}")
 except (OSError, ValueError, KeyError, TypeError) as error:
-    sys.exit(f"dotm install: online preparation failed: {error}")
+    sys.exit(f"dotm 安装: 在线准备失败：{error}")
 PY
 )
