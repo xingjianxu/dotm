@@ -221,7 +221,7 @@ module DotmDisk
 
       partitions = []
       if table == :gpt
-        partitions << esp_partition(esp, preset == :gpt_btrfs ? "/efi" : "/boot", site)
+        partitions << esp_partition(esp, site)
       elsif !esp.equal?(UNSET) && esp != false
         raise Invalid, "#{site}: an MBR disk cannot have an ESP"
       end
@@ -245,14 +245,14 @@ module DotmDisk
       Disk.new(name: name, device: device, table: table, partitions: partitions, site: site, preset: preset)
     end
 
-    def self.esp_partition(esp, path, site)
+    def self.esp_partition(esp, site)
       parameters = if esp.equal?(UNSET) || esp == true
         {}
       else
         DotmDisk.option_hash(esp, %i[size mountpoint label], "GPT presets require esp: true or an ESP options hash", site)
       end
       label = parameters.fetch(:label, "ESP")
-      content = Content.new(kind: :vfat, label: label, mountpoint: parameters.fetch(:mountpoint, path),
+      content = Content.new(kind: :vfat, label: label, mountpoint: parameters.fetch(:mountpoint, "/boot"),
         options: ["umask=0077"], snapper: UNSET, subvolumes: [], site: site)
       Partition.new(name: :esp, size: parameters.fetch(:size, "1GiB"), type: :esp,
         label: label, content: content, site: site)

@@ -116,7 +116,7 @@ fn check_resource(
     match check_parent(parent, desired, declared)? {
         CheckedParent::Pending(attributes) => {
             virtual_access(attributes, 0o7)?;
-            check_ownership(replacement_attributes(desired, None), None)?;
+            check_ownership(replacement_attributes(resource, None), None)?;
         }
         CheckedParent::Existing(directory, planned) => {
             let current = stat_at(&directory, name)?;
@@ -132,7 +132,7 @@ fn check_resource(
                 return Ok(());
             }
             check_entry_write(&directory, planned, current.as_ref())?;
-            check_ownership(replacement_attributes(desired, current.as_ref()), None)?;
+            check_ownership(replacement_attributes(resource, current.as_ref()), None)?;
             if let Some(stat) = &current
                 && needs_backup(resource, stat)
             {
@@ -160,8 +160,23 @@ pub(super) fn execute(
     let desired = &resource.desired;
     let (parent, name) = split_path(&desired.path)?;
     validate_link(&desired.kind)?;
-    let directory = open_parent(parent, desired)?;
+    let directory = if let Some(mount_id) = resource.boot_mount {
+        let directory = crate::target::open_parent(&desired.path)?
+            .ok_or_else(|| conflict("boot configuration parent disappeared after preflight"))?;
+        crate::target::boot::verify_fd_mount(&directory, mount_id)?;
+        directory
+    } else {
+        open_parent(parent, desired)?
+    };
     let current = stat_at(&directory, name)?;
+    if let (Some(mount_id), Some(stat)) = (resource.boot_mount, &current) {
+        if current_kind(stat) != desired.kind.kind() {
+            return Err(conflict("boot configuration changed type after preflight"));
+        }
+        let file = open_child(&directory, name, OBJECT_FLAGS)?;
+        ensure_current(&file, stat)?;
+        crate::target::boot::verify_fd_mount(&file, mount_id)?;
+    }
     if let Some(preflight) = &resource.preflight_object {
         check_preflight_object(&directory, name, current.as_ref(), preflight)?;
     }
@@ -225,7 +240,7 @@ pub(super) fn execute(
             installing,
         ),
         &desired.kind,
-        replacement_attributes(desired, current.as_ref()),
+        replacement_attributes(resource, current.as_ref()),
         current.as_ref(),
         |synced_directory, staged| {
             let backup = current
@@ -671,7 +686,7 @@ fn check_parent(
             planned.filter(|plan| plan.desired.kind.kind() == ResourceKind::Directory);
         let attributes = planned_directory.map_or_else(
             || implicit_directory(desired, &path),
-            |plan| replacement_attributes(&plan.desired, None),
+            |plan| replacement_attributes(plan, None),
         );
         directory = match directory {
             CheckedParent::Pending(parent) => {
@@ -916,7 +931,12 @@ fn save_backup<'a>(
     unreachable!()
 }
 
-fn replacement_attributes(desired: &DesiredResource, old: Option<&FileStat>) -> Attributes {
+fn replacement_attributes(resource: &ResourcePlan, old: Option<&FileStat>) -> Attributes {
+    let desired = &resource.desired;
+    if resource.boot_mount.is_some() {
+        // VFAT derives permissions and ownership from the ESP mount options.
+        return Attributes::requested(desired);
+    }
     let kind = desired.kind.kind();
     let preserve = old.filter(|old| current_kind(old) == kind);
     let mut requested = Attributes::requested(desired);
@@ -1413,6 +1433,7 @@ mod tests {
             backup_recipient: None,
             overwrites_local_changes: false,
             preflight_object: None,
+            boot_mount: None,
         }
     }
 
@@ -1528,7 +1549,7 @@ mod tests {
             &directory,
             (&path, None, None, false),
             &plan.desired.kind,
-            replacement_attributes(&plan.desired, Some(&original)),
+            replacement_attributes(&plan, Some(&original)),
             Some(&original),
             |synced_directory, _| {
                 let backup = save_backup(

@@ -4,12 +4,13 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, EntryType, Header};
 
 use crate::build::{
     BuildError, ContentOrigin, Declaration, Evaluation, FileContent, FileData, FileFragment,
-    Inputs, Priority, SecretFormat,
+    Inputs, Priority, SecretFormat, SourceLocation,
 };
 use crate::packages::{self, Declarations};
 use crate::secrets::workspace::{self as secrets, SecretItem};
@@ -31,6 +32,8 @@ const ACCOUNT_ATTRIBUTES_CAPABILITY: &str = "account_attributes";
 const MODULE_CAPABILITY: &str = "module_resource_resolution";
 const ACTION_CAPABILITY: &str = "action";
 const ACTION_ON_INSTALL_CAPABILITY: &str = "action_on_install";
+pub const BOOT_SYSTEMD_CAPABILITY: &str = "boot_systemd";
+pub const BOOT_KERNEL_PARAMS_MAX_BYTES: usize = 1536;
 const SYMLINK_VALIDATE_CAPABILITY: &str = "symlink_validate";
 const SYMLINK_OWNERSHIP_CAPABILITY: &str = "symlink_ownership";
 const SYSTEMD_ENVIRONMENT_CAPABILITY: &str = "systemd_environment";
@@ -74,6 +77,10 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    pub fn boot_config(&self) -> Result<Option<BootConfig<'_>>, String> {
+        read_boot_config(&self.host, &self.declarations)
+    }
+
     fn is_current_format(&self) -> bool {
         (self.uses_secret_paths() || self.secret_items().next().is_none())
             && (self.format_version != FORMAT_VERSION
@@ -100,6 +107,131 @@ impl Manifest {
                 BlobFragment::Literal { .. } => None,
             })
     }
+}
+
+#[derive(Debug)]
+pub struct BootConfig<'a> {
+    pub source: &'a SourceLocation,
+    pub kernels: Vec<&'a str>,
+    pub kernel_params: Vec<&'a str>,
+}
+
+fn read_boot_config<'a, C>(
+    host: &str,
+    declarations: &'a [Declaration<C>],
+) -> Result<Option<BootConfig<'a>>, String> {
+    let mut boots = declarations
+        .iter()
+        .filter(|declaration| declaration.kind == "boot");
+    let Some(declaration) = boots.next() else {
+        return Ok(None);
+    };
+    let source = &declaration.source;
+    let issue = |message: &str| format!("{}:{}: {message}", source.path, source.line);
+    if let Some(second) = boots.next() {
+        return Err(format!(
+            "{}:{}: boot already declared at {}:{}",
+            second.source.path, second.source.line, source.path, source.line,
+        ));
+    }
+    if !declaration.arguments.is_empty()
+        || declaration.target_user.is_some()
+        || declaration.content.is_some()
+        || !declaration.feature_calls.is_empty()
+        || declaration.module_origin.is_some()
+        || source.builtin
+        || (source.path != format!("hosts/{host}.rb")
+            && source.path != format!("hosts/{host}/host.rb"))
+    {
+        return Err(issue("invalid host boot declaration"));
+    }
+    let attributes = &declaration.attributes;
+    if attributes.len() != 3
+        || attributes.get("bootloader").and_then(Value::as_str) != Some("systemd_boot")
+    {
+        return Err(issue("invalid boot declaration attributes or bootloader"));
+    }
+    let strings = |name| -> Option<Vec<&str>> {
+        attributes
+            .get(name)?
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect()
+    };
+    let kernels = strings("kernels").ok_or_else(|| issue("invalid boot kernels"))?;
+    let mut unique = BTreeSet::new();
+    if kernels.is_empty()
+        || !kernels.iter().all(|kernel| {
+            matches!(
+                *kernel,
+                "linux" | "linux-lts" | "linux-zen" | "linux-hardened"
+            ) && unique.insert(*kernel)
+        })
+    {
+        return Err(issue(
+            "boot kernels must be distinct supported kernel packages",
+        ));
+    }
+    let kernel_params =
+        strings("kernel_params").ok_or_else(|| issue("invalid boot kernel_params"))?;
+    if kernel_params
+        .iter()
+        .map(|parameter| parameter.len() + 1)
+        .sum::<usize>()
+        > BOOT_KERNEL_PARAMS_MAX_BYTES
+    {
+        return Err(issue(&format!(
+            "boot kernel_params exceeds {BOOT_KERNEL_PARAMS_MAX_BYTES} bytes including separators",
+        )));
+    }
+    if !kernel_params
+        .iter()
+        .all(|parameter| valid_boot_parameter(parameter))
+    {
+        return Err(issue("invalid or reserved boot kernel parameter"));
+    }
+    Ok(Some(BootConfig {
+        source,
+        kernels,
+        kernel_params,
+    }))
+}
+
+fn valid_boot_parameter(parameter: &str) -> bool {
+    let (key, value) = parameter
+        .split_once('=')
+        .map_or((parameter, None), |(key, value)| (key, Some(value)));
+    !matches!(
+        key,
+        "root" | "rootflags" | "rootfstype" | "ro" | "rw" | "initrd"
+    ) && key.as_bytes().split_first().is_some_and(|(&first, rest)| {
+        first.is_ascii_alphanumeric()
+            && rest
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(byte))
+    }) && value.is_none_or(|value| {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.,:/@%+=-".contains(&byte))
+    })
+}
+
+fn validate_boot_packages(
+    boot: Option<BootConfig<'_>>,
+    packages: &Declarations<'_>,
+) -> Result<(), BundleError> {
+    let Some(boot) = boot else { return Ok(()) };
+    for name in ["systemd", "mkinitcpio"].into_iter().chain(boot.kernels) {
+        if !packages.official.contains_key(name) {
+            return Err(invalid(format!(
+                "{}:{}: boot requires official package {name}",
+                boot.source.path, boot.source.line,
+            )));
+        }
+    }
+    Ok(())
 }
 
 trait HasSecretFormat {
@@ -182,6 +314,7 @@ fn required_capabilities<C: HasSecretFormat>(
                     && declaration.attributes.contains_key("on_install")
             })
             .then_some(ACTION_ON_INSTALL_CAPABILITY),
+        declared("boot").then_some(BOOT_SYSTEMD_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
         declarations
             .iter()
@@ -525,7 +658,11 @@ fn encode(
     workspace: &Path,
     workspace_id: &str,
 ) -> Result<EncodedBundle, BundleError> {
-    Declarations::read(&evaluation.declarations).map_err(invalid)?;
+    let packages = Declarations::read(&evaluation.declarations).map_err(invalid)?;
+    validate_boot_packages(
+        read_boot_config(&evaluation.host, &evaluation.declarations).map_err(invalid)?,
+        &packages,
+    )?;
     validate_sysusers(&evaluation.declarations)?;
     let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
     let required_capabilities = required_capabilities(
@@ -954,7 +1091,8 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
             return Err(invalid("invalid recursive directory root in manifest.json"));
         }
     }
-    Declarations::read(&manifest.declarations).map_err(invalid)?;
+    let packages = Declarations::read(&manifest.declarations).map_err(invalid)?;
+    validate_boot_packages(manifest.boot_config().map_err(invalid)?, &packages)?;
     validate_sysusers(&manifest.declarations)?;
     let required = required_capabilities(
         &manifest.declarations,

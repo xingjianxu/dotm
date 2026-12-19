@@ -165,6 +165,8 @@ install_preflight_boot() {
                 compute_layout "${P_DISK[part]}"
                 boot_preflight "$INSTALL_BOOT_PLAN" "$system" format \
                     --esp-bytes "$((EXPECTED_SECTORS[part] * 512))" >/dev/null || return
+            elif [[ $INSTALL_BOOT_STRATEGY == systemd-boot-native ]]; then
+                boot_preflight "$INSTALL_BOOT_PLAN" "$system" preserve >/dev/null || return
             else
                 reinstall_open_inspection "$path"
                 boot_preflight "$INSTALL_BOOT_PLAN" "$system" preserve "$CLEANUP_TEMP" >/dev/null || return
@@ -591,6 +593,9 @@ install_run() {
         return
     ((INSTALL_LEVEL == 0 || REINSTALL_COMPLETE)) ||
         { install_error 'disk state is incomplete for the recorded installation stage'; return 1; }
+    if ((!resume)) && [[ $INSTALL_BOOT_STRATEGY == systemd-boot-native ]]; then
+        install_preflight_boot || return
+    fi
 
     if ((resume)); then
         install_check_homes "$INSTALL_STATE/homes.json" || return
@@ -634,7 +639,7 @@ install_run() {
         [[ $INSTALL_RESOURCE_SHA == "$(jq -er .resources "$INSTALL_RESUME_CONTEXT")" ]] ||
             { install_error 'resource manifest SHA-256 differs from the recorded installation'; return 1; }
         install_recover_boot || return
-    else
+    elif [[ $INSTALL_BOOT_STRATEGY != systemd-boot-native ]]; then
         install_preflight_boot || return
     fi
     resources_preflight "$INSTALL_RESOURCES" "$INSTALL_DIR" >/dev/null || return

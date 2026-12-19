@@ -140,7 +140,9 @@ host "workstation"                # 省略 ip 时完全交给 OpenSSH 配置解�
 
 用 `hosts/<host>/disks.rb` 或主机入口中的顶层 `disks do … end` 写磁盘声明。可选择安装盘预设、用 `gpt` 或 `mbr` 手写 `partition`、指定 `filesystem`、Btrfs 子卷、挂载点及 Snapper 策略。发起端在 `dotm disk generate` 和 `dotm installer build` 中求值磁盘声明。完整磁盘语法和离线操作步骤见[离线分区与 Snapper](./disks.md)。
 
-主机入口可以另写一个顶层 `install do … end`，设置 `bootloader`、`kernel`、`dotm_channel` 和 `mirror`（pacman 镜像源，默认 TUNA）。`dotm installer build` 求值安装块，普通构建跳过块体。用法见[从 Arch LiveCD 安装](./install.md)。
+主机入口可用 `boot bootloader: :systemd_boot, kernels: [:linux], kernel_params: []` 管理原生 systemd-boot 菜单。`kernels:` 默认为 Arch 官方 `linux`，首项作为默认启动内核。`kernel_params:` 按声明顺序应用到各启动项，默认为空数组。自定义参数及其分隔空格合计至多 1536 字节。`dotm installer build` 与普通的 `dotm plan`、`dotm apply` 读取同一声明。
+
+顶层 `install do … end` 可设置 `dotm_channel` 和 `mirror`（pacman 镜像源，默认 TUNA）。已有的安装专用 `bootloader` 和 `kernel` 设置可用于只在装机时配置引导的主机。用法见[从 Arch LiveCD 安装](./install.md)。
 
 ## 统一端口表 {#ports}
 

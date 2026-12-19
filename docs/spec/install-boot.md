@@ -2,6 +2,18 @@
 
 本模块在已绑定的系统盘上规划、安装和复核引导。安装器用挂载到 `/` 的声明定位系统盘，完成盘和分区的授权与锁定，随后以相同的设备身份调用引导模块。系统盘上的 ESP 使用 GPT EFI System Partition 类型与 FAT32，并挂载到 `/efi` 或 `/boot`。
 
+<a id="native-systemd-boot"></a>
+
+## 原生 systemd-boot
+
+普通声明 `boot bootloader: :systemd_boot` 选择 `systemd-boot-native`。安装器要求关闭 Secure Boot 的 x86-64 UEFI、GPT 和挂载在 `/boot` 的 FAT32 ESP。此方案使用本轮获准新建或重建的 ESP，保留 ESP 的方案在擦除前报错。Arch 的 pacman 和 mkinitcpio 原生钩子生成内核与 initramfs，`bootctl install` 写入标准引导器、回退文件及固件启动项。目标系统启用 `systemd-boot-update.service`。
+
+安装器核对实测设备后写入 `/etc/dotm-install/boot-binding.json`，用于识别根文件系统、Btrfs 根子卷和 `/boot` 的 ESP。安装配置应用和普通 `apply` 使用同一菜单配置。`linux` 的菜单项为 `/boot/loader/entries/arch.conf`，其他内核使用 `arch-<软件包>.conf`。菜单引用发行版的软件包产物，并添加实测的根文件系统 UUID、适用的 Btrfs 根子卷和声明的内核参数。首个内核写入 loader 的默认设置。
+
+普通 `plan` 比较启动项、默认项及内核软件包。`apply` 在补装内核前核对 ESP，核对待写菜单所引用的内核与 initramfs 后再发布，最后设置默认项。配置撤回保留既有菜单项与软件包，管理员可另行决定何时清理。安装脚本在完成前回读启动项、映像与标准固件路径。
+
+## 安装块内的引导选项
+
 | 实测固件和声明 | `auto` | 显式 `systemd_boot` | 显式 `grub` |
 | --- | --- | --- | --- |
 | x86-64 UEFI，GPT，ESP 在 `/efi` | systemd-boot，UKI | systemd-boot，UKI | UEFI GRUB，普通内核和 initramfs 在根文件系统的 `/boot` |

@@ -11,6 +11,7 @@ module Dotm
 
   class Context
     UNSET = Object.new.freeze
+    BOOT_KERNEL_PARAMS_MAX_BYTES = 1536
 
     attr_reader :params
 
@@ -77,6 +78,49 @@ module Dotm
       end
 
       # The installation generator evaluates the block with the disk DSL.
+      nil
+    end
+
+    def boot(bootloader:, kernels: [:linux], kernel_params: [])
+      site = source_location
+      location = @evaluation.format_location(site)
+      unless @entry.path.start_with?("hosts/") && site[:path] == @entry.path &&
+          @feature_calls.empty? && !@module_origin && @user_override.nil? && !@system_override && !block_given?
+        raise EvaluationError, "#{location}: boot requires a call in the host entry"
+      end
+      if @boot_site
+        raise EvaluationError, "#{location}: boot already declared at #{@evaluation.format_location(@boot_site)}"
+      end
+      unless bootloader == :systemd_boot
+        raise EvaluationError, "#{location}: boot bootloader: must be :systemd_boot"
+      end
+      supported_kernels = %i[linux linux_lts linux_zen linux_hardened]
+      unless Array === kernels && !kernels.empty? && kernels.uniq == kernels &&
+          kernels.all? { |kernel| supported_kernels.include?(kernel) }
+        raise EvaluationError, "#{location}: boot kernels: requires an array of distinct :linux, :linux_lts, :linux_zen or :linux_hardened"
+      end
+      unless Array === kernel_params
+        raise EvaluationError, "#{location}: boot kernel_params: requires an array of strings"
+      end
+      parameter_bytes = kernel_params.sum do |parameter|
+        unless String === parameter && parameter.ascii_only? &&
+            /\A[A-Za-z0-9][A-Za-z0-9_.-]*(?:=[A-Za-z0-9_.,:\/@%+=-]+)?\z/.match?(parameter)
+          raise EvaluationError, "#{location}: boot kernel_params: invalid parameter #{parameter.inspect}"
+        end
+        name = parameter.split("=", 2).first
+        if %w[root rootflags rootfstype ro rw initrd].include?(name)
+          raise EvaluationError, "#{location}: boot kernel_params: #{name} is managed by the boot configuration"
+        end
+        parameter.bytesize + 1
+      end
+      if parameter_bytes > BOOT_KERNEL_PARAMS_MAX_BYTES
+        raise EvaluationError, "#{location}: boot kernel_params exceeds #{BOOT_KERNEL_PARAMS_MAX_BYTES} bytes including separators"
+      end
+
+      @boot_site = site
+      names = kernels.map { |kernel| kernel.to_s.tr("_", "-") }
+      declare("boot", [], {bootloader: bootloader.to_s, kernels: names, kernel_params: kernel_params}, nil, nil)
+      declare("packages", ["systemd", "mkinitcpio", *names], {}, nil, nil)
       nil
     end
 

@@ -52,6 +52,22 @@ install = dict(schema=1, host=host, bootloader=loader, kernels=kernels, dotm_cha
 PY
 }
 
+native_inputs() {
+    local esp=$1 size=$2
+    shift 2
+    inputs gpt "$esp" "$size" systemd_boot lab "$@"
+    python3 - "$work/install.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+install = json.loads(path.read_text())
+install.update(native_boot=True, kernel_params=["quiet", "loglevel=4"])
+path.write_text(json.dumps(install))
+PY
+}
+
 check_plan() {
     local name=$1 firmware=$2 cpu=$3 strategy=$4 selected_microcode=$5
     shift 5
@@ -121,6 +137,21 @@ check_plan uefi-explicit-grub uefi GenuineIntel grub-uefi intel-ucode grub efibo
 inputs gpt /boot 1024 systemd_boot lab linux-zen linux-hardened
 check_plan uefi-explicit-systemd-boot uefi AuthenticAMD systemd-boot-bls amd-ucode systemd efibootmgr
 reject_plan bios-systemd-boot bios GenuineIntel
+
+native_inputs /boot 1024 linux-lts linux
+check_plan uefi-native uefi GenuineIntel systemd-boot-native intel-ucode systemd
+python3 - "$work/plan.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+plan = json.loads(Path(sys.argv[1]).read_text())
+assert plan["kernel_params"] == ["quiet", "loglevel=4"], plan
+assert "systemd-ukify" not in plan["packages"], plan
+PY
+reject_plan bios-native bios GenuineIntel
+native_inputs /efi 1024 linux
+reject_plan native-without-boot-esp uefi GenuineIntel
 
 inputs gpt /efi 32 auto lab linux
 reject_plan undersized-esp uefi GenuineIntel

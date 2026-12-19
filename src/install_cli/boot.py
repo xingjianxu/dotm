@@ -30,6 +30,14 @@ GUARD_HOOK = "05-dotm-install-boot-check.hook"
 REFRESH_HOOK = "95-dotm-install-boot-refresh.hook"
 ESP_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 UUID = r"[0-9a-fA-F]{4,36}(?:-[0-9a-fA-F]{1,12}){0,4}"
+NATIVE = "systemd-boot-native"
+NATIVE_BINDING = "/etc/dotm-install/boot-binding.json"
+NATIVE_LOADER = "EFI/systemd/systemd-bootx64.efi"
+NATIVE_UPDATE_UNIT = "systemd-boot-update.service"
+KERNEL_PARAM = r"[A-Za-z0-9][A-Za-z0-9_.-]*(?:=[A-Za-z0-9_.,:/@%+=-]+)?"
+BOOT_FLAGS = {"root", "rootflags", "rootfstype", "ro", "rw", "initrd"}
+KERNEL_PARAMS_LIMIT = 1536
+CMDLINE_LIMIT = 2047
 
 
 class BootError(Exception):
@@ -132,8 +140,19 @@ def input_layout(layout_dir, install_dir):
     declared = install["bootloader"]
     require(declared in ("auto", "systemd_boot", "grub"), "unsupported bootloader")
     kernels = install["kernels"]
-    require(isinstance(kernels, list) and kernels and all(kernel in KERNELS for kernel in kernels)
+    require(isinstance(kernels, list) and kernels
+            and all(isinstance(kernel, str) and kernel in KERNELS for kernel in kernels)
             and len(set(kernels)) == len(kernels), "kernels must be distinct supported Arch kernel packages")
+    native = install.get("native_boot", False)
+    require(type(native) is bool and (not native or declared == "systemd_boot"), "invalid native boot declaration")
+    kernel_params = install.get("kernel_params", [])
+    require(isinstance(kernel_params, list)
+            and (native or not kernel_params)
+            and all(isinstance(param, str) and re.fullmatch(KERNEL_PARAM, param)
+                    and param.partition("=")[0] not in BOOT_FLAGS for param in kernel_params),
+            "invalid boot kernel parameters")
+    require(sum(len(param) + 1 for param in kernel_params) <= KERNEL_PARAMS_LIMIT,
+            f"内核自定义参数总长度不得超过 {KERNEL_PARAMS_LIMIT} 字节")
     mounts = layout["mounts"]
     root_mounts = [mount for mount in mounts if mount["path"] == "/"]
     require(len(root_mounts) == 1, "installation layout requires one root mount")
@@ -168,8 +187,22 @@ def input_layout(layout_dir, install_dir):
                 "invalid ESP size in MiB")
         esp = {"number": partition_number(part), "mountpoint": mount["path"], "size_mib": size}
         require(root["number"] != esp["number"], "the root and ESP resolve to the same partition number")
-    return {"schema": 1, "host": host, "declared": declared, "kernels": kernels,
+    boot = {"native_boot": True, "kernel_params": kernel_params} if native else {}
+    plan = {"schema": 1, "host": host, "declared": declared, "kernels": kernels, **boot,
             "disk": {"name": name, "table": table}, "root": root, "esp": esp}
+    if native:
+        # The supported root filesystems use 36-byte UUIDs; check layout feasibility
+        # before entering the disk transaction, then recheck the actual UUID at bind.
+        kernel_cmdline(plan, "00000000-0000-0000-0000-000000000000")
+    return plan
+
+
+def kernel_cmdline(plan, root_uuid):
+    rootflags = f" rootflags=subvol={plan['root']['subvol']}" if plan["root"]["subvol"] else ""
+    cmdline = " ".join((f"root=UUID={root_uuid}{rootflags} rw", *plan.get("kernel_params", [])))
+    require(not plan.get("native_boot") or len(cmdline.encode()) <= CMDLINE_LIMIT,
+            f"内核命令行总长度不得超过 {CMDLINE_LIMIT} 字节")
+    return cmdline
 
 
 def partition_number(part):
@@ -189,6 +222,10 @@ def select(base, firmware, cpu):
     require(cpu in MICROCODE, "invalid CPU microcode vendor")
     plan = {**base, "firmware": firmware, "microcode": MICROCODE[cpu]}
     declared, table, esp = plan["declared"], plan["disk"]["table"], plan["esp"]
+    native = plan.get("native_boot", False)
+    if native:
+        require(firmware == "uefi" and table == "gpt" and esp and esp["mountpoint"] == "/boot",
+                "native systemd-boot requires UEFI, GPT and an ESP mounted at /boot")
     if firmware == "bios":
         require(declared != "systemd_boot" and table == "mbr" and esp is None,
                 "BIOS requires GRUB on MBR without an ESP")
@@ -196,7 +233,9 @@ def select(base, firmware, cpu):
     else:
         require(table == "gpt" and esp is not None,
                 "UEFI requires a GPT system disk and an ESP mounted at /efi or /boot")
-        if declared == "grub":
+        if native:
+            strategy = NATIVE
+        elif declared == "grub":
             strategy = "grub-uefi"
         else:
             strategy = "systemd-boot-uki" if esp["mountpoint"] == "/efi" else "systemd-boot-bls"
@@ -207,7 +246,9 @@ def select(base, firmware, cpu):
                 f"ESP {esp['mountpoint']} requires at least {raw} MiB before FAT32 formatting "
                 f"({required} MiB usable) for {len(plan['kernels'])} kernel(s)")
         plan["esp"] = {**esp, "minimum_bytes": required * MIB, "minimum_raw_bytes": raw * MIB}
-    packages = {*plan["kernels"], "linux-firmware", "mkinitcpio", "python", FS_PACKAGE[plan["root"]["fs"]]}
+    packages = {*plan["kernels"], "linux-firmware", "mkinitcpio", FS_PACKAGE[plan["root"]["fs"]]}
+    if not native:
+        packages.add("python")
     packages.add("grub" if strategy.startswith("grub") else "systemd")
     if firmware == "uefi":
         packages.add("efibootmgr")
@@ -263,11 +304,31 @@ def app_dir(plan):
 
 
 def firmware_path(plan):
+    if plan["strategy"] == NATIVE:
+        return NATIVE_LOADER
     binary = "grubx64.efi" if plan["strategy"] == "grub-uefi" else "systemd-bootx64.efi"
     return f"{app_dir(plan)}/{binary}"
 
 
+def native_entry(kernel):
+    return "arch.conf" if kernel == "linux" else f"arch-{kernel}.conf"
+
+
+def native_items(kernel):
+    return f"/vmlinuz-{kernel}", f"/initramfs-{kernel}.img"
+
+
 def target_paths(plan):
+    if plan["strategy"] == NATIVE:
+        paths = [NATIVE_BINDING, f"/boot/{LOADER_CONF}", f"/boot/{FALLBACK}", "/boot/EFI/systemd/",
+                 "/boot/loader/random-seed", "/boot/loader/entries.srel",
+                 f"/etc/systemd/system/sysinit.target.wants/{NATIVE_UPDATE_UNIT}"]
+        paths.extend(f"{HOOK_DIR}/{hook}" for hook in (*MASKS, GUARD_HOOK, REFRESH_HOOK))
+        paths.extend(f"/boot/{vendor}.img" for vendor in MICROCODE.values() if vendor)
+        for kernel in sorted(KERNELS):
+            paths.extend(f"/boot{path}" for path in native_items(kernel))
+            paths.extend((f"/boot/initramfs-{kernel}-fallback.img", f"/boot/loader/entries/{native_entry(kernel)}"))
+        return paths
     paths = [HELPER, CONFIG] + [f"{HOOK_DIR}/{hook}" for hook in (*MASKS, GUARD_HOOK, REFRESH_HOOK)]
     paths += [f"/boot/{vendor}.img" for vendor in MICROCODE.values() if vendor]
     if not plan["strategy"] == "systemd-boot-uki":
@@ -453,6 +514,10 @@ def preflight(args):
         require(not args.rebuild and args.preserved_bios_root is None,
                 "BIOS rebuild and preserved-root options require BIOS firmware")
         require(args.policy in ("preserve", "format"), "UEFI requires a format or preserve ESP decision")
+        if plan["strategy"] == NATIVE:
+            require(args.policy == "format",
+                    "原生 systemd-boot 要求新建或授权重建 ESP，不能保留现有 ESP")
+            command("bootctl", "--variables=yes", "--install-source=image", "--version", capture=True)
         if args.policy == "preserve":
             require(args.preserved is not None, "provide the read-only mount of the preserved ESP")
             esp = secure_root(args.preserved)
@@ -500,12 +565,16 @@ def bind(args):
         esp = root / plan["esp"]["mountpoint"].lstrip("/")
         require(not prepared["preserved"] or binding["esp"] == prepared["preserved"],
                 "preserved ESP changed after preflight")
-        require(esp_conflicts(esp, plan) or firmware_entries() is not None,
-                "ESP fallback and NVRAM entry are both unavailable")
-    rootflags = f" rootflags=subvol={plan['root']['subvol']}" if plan["root"]["subvol"] else ""
+        if plan["strategy"] == NATIVE:
+            require(prepared["policy"] == "format", "原生 systemd-boot 要求已授权重建 ESP")
+            capacity(esp, plan["esp"]["minimum_bytes"])
+        else:
+            require(esp_conflicts(esp, plan) or firmware_entries() is not None,
+                    "ESP fallback and NVRAM entry are both unavailable")
+    cmdline = kernel_cmdline(plan, binding["root"]["uuid"])
     record = {"schema": 1, "plan_sha256": prepared["plan_sha256"], "root_path": str(root),
               "preflight_sha256": digest(directory / "preflight.json"),
-              "devices": binding, "cmdline": f"root=UUID={binding['root']['uuid']}{rootflags} rw"}
+              "devices": binding, "cmdline": cmdline}
     if not plan["esp"]:
         before_code, before_table = mbr(disk["device"])
         confirm_mbr_code(directory, prepared["mbr_before_sha256"], record, before_code, before_table)
@@ -523,6 +592,9 @@ def verified_binding(args):
             "system disk changed after boot binding")
     require(read_binding(root, plan, binding["devices"]["disk"]) == binding["devices"],
             "target mount identity changed after boot binding")
+    if plan["strategy"] == NATIVE:
+        require(binding["cmdline"] == kernel_cmdline(plan, binding["devices"]["root"]["uuid"]),
+                "记录的内核命令行与实际引导绑定不一致")
     preflight_record(directory, binding)
     return directory, plan, root, binding
 
@@ -550,13 +622,33 @@ def mask_paths(root, check=False):
             path.symlink_to("/dev/null")
 
 
+def native_binding(plan, binding):
+    devices = binding["devices"]
+    return {"schema": 1, "root_uuid": devices["root"]["uuid"], "root_subvol": plan["root"]["subvol"],
+            "esp_uuid": devices["esp"]["uuid"], "esp_partuuid": devices["esp"]["partuuid"]}
+
+
+def check_native_binding(root, plan, binding):
+    path = expected_file(protected_path(root, NATIVE_BINDING))
+    info = path.stat()
+    require(info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o600
+            and all(parent.stat().st_uid == 0 and parent.stat().st_mode & 0o022 == 0
+                    for parent in (path.parent, path.parent.parent))
+            and load(path) == native_binding(plan, binding),
+            "目标端引导绑定与已验证的根文件系统或 ESP 不一致")
+
+
 def prepare(args):
     _, plan, root, binding = verified_binding(args)
-    if plan["esp"]:
-        esp_conflicts(esp_dir(plan, root), plan, check_microcode=False, check_space=False)
-    mask_paths(root)
-    if plan["esp"] and plan["esp"]["mountpoint"] == "/boot":
-        handoff_microcode(root, plan, binding["devices"]["root"]["uuid"])
+    if plan["strategy"] == NATIVE:
+        place(root, NATIVE_BINDING, encode(native_binding(plan, binding)), 0o600)
+        check_native_binding(root, plan, binding)
+    else:
+        if plan["esp"]:
+            esp_conflicts(esp_dir(plan, root), plan, check_microcode=False, check_space=False)
+        mask_paths(root)
+        if plan["esp"] and plan["esp"]["mountpoint"] == "/boot":
+            handoff_microcode(root, plan, binding["devices"]["root"]["uuid"])
     return {"strategy": plan["strategy"], "hook_dir": str(root / HOOK_DIR.lstrip("/"))}
 
 
@@ -910,7 +1002,7 @@ def efi_entry(plan, esp_id):
     if output is None:
         return None
     loader = "\\" + firmware_path(plan).replace("/", "\\").lower()
-    label = token(plan).lower()
+    label = "linux boot manager" if plan["strategy"] == NATIVE else token(plan).lower()
     partuuid = esp_id["partuuid"].lower()
     order = re.search(r"^bootorder:[ \t]*([0-9a-f,]+)[ \t]*$", output.lower(), re.M)
     active = set(order[1].split(",")) if order else set()
@@ -1047,8 +1139,83 @@ def firmware_readback(plan, root, binding):
     return {"efi_entry": entry, "fallback": fallback}
 
 
+def native_menu_fields(file, fields):
+    result = {}
+    for line in expected_file(file).read_text(encoding="utf-8").splitlines():
+        parts = line.split(maxsplit=1)
+        if parts and parts[0] in fields:
+            require(len(parts) == 2 and parts[0] not in result, f"启动项字段不明确：{file}")
+            result[parts[0]] = parts[1]
+    return result
+
+
+def verify_native_images(root, plan, binding):
+    check_native_binding(root, plan, binding)
+    esp = esp_dir(plan, root)
+    installed = vmlinuz_for(plan["kernels"], root)
+    for kernel in plan["kernels"]:
+        linux, initrd = native_items(kernel)
+        image = expected_file(protected_path(esp, linux))
+        require(digest(image) == digest(installed[kernel][1]), f"内核文件与已安装的软件包不一致：{image}")
+        expected_file(protected_path(esp, initrd))
+        chroot(root, "lsinitcpio", f"/boot{initrd}")
+        file = protected_path(esp, f"loader/entries/{native_entry(kernel)}")
+        expected = {"linux": linux, "initrd": initrd, "options": binding["cmdline"]}
+        require(native_menu_fields(file, {*expected, "efi", "uki"}) == expected,
+                f"启动项与已绑定的引导配置不一致：{file}")
+    default = protected_path(esp, LOADER_CONF)
+    require(native_menu_fields(default, {"default"}) == {"default": native_entry(plan["kernels"][0])},
+            f"默认启动项与内核声明顺序不一致：{default}")
+
+
+def verify_native_firmware(root, plan, binding):
+    esp = esp_dir(plan, root)
+    loader = protected_path(esp, NATIVE_LOADER)
+    require(pe_image(loader), f"原生 EFI 引导器无效：{loader}")
+    fallback = protected_path(esp, FALLBACK)
+    has_fallback = fallback.is_file() and digest(fallback) == digest(loader)
+    entry = efi_entry(plan, binding["devices"]["esp"])
+    require(has_fallback or entry, "未找到可用的 EFI 回退文件或有效的固件启动项")
+    return {"efi_entry": entry, "fallback": has_fallback}
+
+
+def install_native(directory, root, plan, binding):
+    require(preflight_record(directory, binding)["policy"] == "format",
+            "原生 systemd-boot 要求已授权重建 ESP")
+    verify_native_images(root, plan, binding)
+    source = protected_path(root, "/usr/lib/systemd/boot/efi/systemd-bootx64.efi")
+    signed_source = source.with_suffix(".efi.signed")
+    if signed_source.exists() or signed_source.is_symlink():
+        source = expected_file(signed_source)
+    require(pe_image(source), f"目标 systemd 软件包缺少可用的 EFI 引导器：{source}")
+    expected_digest = digest(source)
+    esp = esp_dir(plan, root)
+    with open("/run/dotm-efi-boot.lock", "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        loader = protected_path(esp, NATIVE_LOADER)
+        fallback = protected_path(esp, FALLBACK)
+        for path in (loader, fallback):
+            require(not path.exists() or digest(expected_file(path)) == expected_digest,
+                    f"原生引导路径已有其他文件：{path}")
+        write_variables = readable_vars()
+        existing_entry = efi_entry(plan, binding["devices"]["esp"])
+        if not (loader.is_file() and fallback.is_file() and (existing_entry or not write_variables)):
+            variables = "yes" if write_variables else "no"
+            # Firmware write failures are recoverable when bootctl copied a usable fallback.
+            command("bootctl", f"--root={root}", "--esp-path=/boot", "--install-source=image",
+                    f"--variables={variables}", "install", check=not write_variables)
+        firmware = verify_native_firmware(root, plan, binding)
+    command("systemctl", f"--root={root}", "enable", NATIVE_UPDATE_UNIT)
+    atomic(directory / "installed.json", encode({"schema": 1, **firmware}), 0o600)
+    return firmware
+
+
 def install(args):
     directory, plan, root, binding = verified_binding(args)
+    if plan["strategy"] == NATIVE:
+        expected_packages(plan, root)
+        firmware = install_native(directory, root, plan, binding)
+        return {"strategy": NATIVE, "cmdline": binding["cmdline"], "kernels": plan["kernels"], **firmware}
     mask_paths(root, check=True)
     expected_packages(plan, root)
     if plan["esp"]:
@@ -1130,6 +1297,11 @@ def verify_images(root, config):
 
 def verify(args):
     directory, plan, root, binding = verified_binding(args)
+    if plan["strategy"] == NATIVE:
+        verify_native_images(root, plan, binding)
+        command("systemctl", f"--root={root}", "is-enabled", NATIVE_UPDATE_UNIT, capture=True)
+        firmware = verify_native_firmware(root, plan, binding)
+        return {"strategy": NATIVE, "cmdline": binding["cmdline"], "kernels": plan["kernels"], **firmware}
     config = load(protected_path(root, CONFIG))
     require(all(config.get(key) == value for key, value in target_config(plan, binding).items()),
             "installed boot configuration differs from the bound root")

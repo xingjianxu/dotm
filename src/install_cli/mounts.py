@@ -247,9 +247,13 @@ def target_space(resources, directory, boot_directory):
     add("/var/lib/dotm", 16 * MIB)
     esp = boot["esp"]
     images = 256 * MIB * len(boot["kernels"])
-    add("/var/tmp", images)
-    if boot["strategy"] != "systemd-boot-uki" and (not esp or esp["mountpoint"] != "/boot"):
-        add("/boot", images)
+    if boot["strategy"] == "systemd-boot-native":
+        # Native pacman hooks place generated kernels and initramfs on the ESP.
+        add("/boot", esp["minimum_bytes"])
+    else:
+        add("/var/tmp", images)
+        if boot["strategy"] != "systemd-boot-uki" and (not esp or esp["mountpoint"] != "/boot"):
+            add("/boot", images)
     if index["rust"]:
         add(RUST_STORE, sum(aligned(item["bytes"]) for item in index["files"]
                              if item["file"].startswith("rust/")))

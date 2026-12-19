@@ -1240,6 +1240,7 @@ mod tests {
             backup_recipient: None,
             overwrites_local_changes: false,
             preflight_object: None,
+            boot_mount: None,
         });
         super::super::systemd::plan(BTreeMap::new(), None, &[], &mut report);
         assert!(report.actions.iter().any(|action| {

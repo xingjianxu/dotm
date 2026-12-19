@@ -390,8 +390,8 @@ fn rejects_incomplete_layout_and_conflicting_configuration_before_publish() {
             "/etc/fstab",
         ),
         (
-            "file '/efi/loader/loader.conf', content: 'default other'",
-            "/efi/loader/loader.conf",
+            "file '/boot/loader/loader.conf', content: 'default other'",
+            "/boot/loader/loader.conf",
         ),
         (
             r#"systemd.mount '/home' do
@@ -431,7 +431,7 @@ fn catches_case_aliases_on_the_system_esp_with_an_earlier_sorting_data_esp() {
       end
     end
   end
-  {DISK}
+  {DISK}, esp: {{ mountpoint: "/efi" }}
 end
 "#
     );
@@ -497,6 +497,194 @@ fn payload(script: &str, entry: &str) -> Option<Vec<u8>> {
     let bytes = STANDARD.decode(encoded).unwrap();
     assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest, "{entry}");
     Some(bytes)
+}
+
+fn json_payload(script: &str, entry: &str) -> Value {
+    serde_json::from_slice(&payload(script, entry).unwrap()).unwrap()
+}
+
+fn plan_embedded_boot(site: &Workspace, script: &str, firmware: &str) -> Output {
+    for entry in ["boot.py", "layout.json", "install.json"] {
+        site.put(
+            &format!("boot-plan/{entry}"),
+            payload(script, entry).unwrap(),
+        );
+    }
+    Command::new(program("python3").unwrap())
+        .current_dir(site.path("boot-plan"))
+        .args([
+            "-I",
+            "-B",
+            "boot.py",
+            "plan",
+            ".",
+            ".",
+            firmware,
+            "GenuineIntel",
+        ])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn native_boot_uses_default_kernel_and_packages_on_the_default_system_esp() {
+    let site = Workspace::new();
+    site.host("boot bootloader: :systemd_boot");
+    success(site.generate(&[]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let install = json_payload(&script, "install.json");
+    let layout = json_payload(&script, "layout.json");
+    let requirements = json_payload(&script, "requirements.json");
+    assert_eq!(install["bootloader"], "systemd_boot");
+    assert_eq!(install["kernels"], serde_json::json!(["linux"]));
+    assert_eq!(install["kernel_params"], serde_json::json!([]));
+    assert_eq!(install["native_boot"], true);
+    let mounts = layout["mounts"].as_array().unwrap();
+    assert!(mounts.iter().any(|mount| mount["path"] == "/boot"));
+    assert!(!mounts.iter().any(|mount| mount["path"] == "/efi"));
+    let packages = requirements["packages"].as_array().unwrap();
+    for package in [
+        "linux",
+        "linux-firmware",
+        "systemd",
+        "mkinitcpio",
+        "intel-ucode",
+        "amd-ucode",
+    ] {
+        assert!(
+            packages.iter().any(|value| value == package),
+            "{requirements}"
+        );
+    }
+    assert!(!packages.iter().any(|value| value == "systemd-ukify"));
+    assert!(
+        requirements["required_capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|capability| capability == "boot_systemd"),
+        "{requirements}"
+    );
+
+    let plan: Value =
+        serde_json::from_str(&success(plan_embedded_boot(&site, &script, "uefi"))).unwrap();
+    assert_eq!(plan["strategy"], "systemd-boot-native");
+    assert_eq!(plan["esp"]["mountpoint"], "/boot");
+    assert_eq!(plan["kernels"], serde_json::json!(["linux"]));
+    failure(plan_embedded_boot(&site, &script, "bios"), "uefi");
+}
+
+#[test]
+fn native_boot_reuses_the_ordered_host_declaration_in_the_install_payload() {
+    let site = Workspace::new();
+    site.host(
+        r#"boot bootloader: :systemd_boot, kernels: [:linux_lts, :linux, :linux_zen],
+     kernel_params: %w[quiet console=tty0 console=ttyS0,115200n8 quiet]
+install do
+  dotm_channel :stable
+end"#,
+    );
+    success(site.generate(&[]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let install = json_payload(&script, "install.json");
+    let configuration = read_verified(
+        &payload(&script, "bundle.tar.zst").unwrap(),
+        install["bundle_sha256"].as_str().unwrap(),
+    )
+    .unwrap();
+    let declarations: Vec<_> = configuration
+        .manifest
+        .declarations
+        .iter()
+        .filter(|item| item.kind == "boot")
+        .collect();
+    assert_eq!(declarations.len(), 1);
+    assert_eq!(install["dotm_channel"], "stable");
+    assert_eq!(
+        install["kernels"],
+        serde_json::json!(["linux-lts", "linux", "linux-zen"])
+    );
+    assert_eq!(
+        install["kernel_params"],
+        serde_json::json!(["quiet", "console=tty0", "console=ttyS0,115200n8", "quiet"])
+    );
+    for key in ["bootloader", "kernels", "kernel_params"] {
+        assert_eq!(declarations[0].attributes[key], install[key]);
+    }
+    assert!(
+        configuration
+            .manifest
+            .required_capabilities
+            .iter()
+            .any(|capability| capability == "boot_systemd")
+    );
+}
+
+#[test]
+fn native_boot_rejects_invalid_or_conflicting_declarations() {
+    let site = Workspace::new();
+    for declaration in [
+        "boot bootloader: :grub",
+        "boot bootloader: :systemd_boot, kernels: []",
+        "boot bootloader: :systemd_boot, kernels: [:linux, :linux]",
+        "boot bootloader: :systemd_boot, kernel_params: ['root=UUID=wrong']",
+        "boot bootloader: :systemd_boot, kernel_params: ['rw']",
+        "boot bootloader: :systemd_boot, kernel_params: ['console=tty0 quiet']",
+        "boot bootloader: :systemd_boot, kernel_params: ['loglevel=4;quiet']",
+        "boot bootloader: :systemd_boot, kernel_params: ['p=' + 'x' * 1533, 'q']",
+        "boot bootloader: :systemd_boot\nboot bootloader: :systemd_boot",
+    ] {
+        site.host(declaration);
+        let error = failure(
+            site.dotm(&["build", "--host", "lab"]).output().unwrap(),
+            "boot",
+        );
+        assert!(error.contains("hosts/lab.rb"), "{error}");
+    }
+    for old in ["bootloader :systemd_boot", "kernel :linux"] {
+        site.host(&format!(
+            "boot bootloader: :systemd_boot\ninstall do\n  {old}\nend"
+        ));
+        let error = failure(site.generate(&[]), "install");
+        assert!(error.contains("hosts/lab.rb:4"), "{error}");
+        assert!(error.contains("hosts/lab.rb:6"), "{error}");
+        assert!(site.outputs().is_empty());
+    }
+}
+
+#[test]
+fn native_boot_reserves_other_supported_kernel_entries_but_allows_ancestor_directories() {
+    let site = Workspace::new();
+    site.host("boot bootloader: :systemd_boot\ndirectory '/etc'");
+    success(site.generate(&[]));
+    site.host(
+        "boot bootloader: :systemd_boot\n\
+         file '/boot/loader/entries/arch-linux-lts.conf', content: 'title separate configuration'",
+    );
+    failure(
+        site.generate(&["--output", "conflict.sh"]),
+        "/boot/loader/entries/arch-linux-lts.conf",
+    );
+    assert_eq!(site.outputs(), [SCRIPT]);
+}
+
+#[test]
+fn explicit_efi_still_plans_legacy_uki_and_rejects_native_boot() {
+    let site = Workspace::new();
+    let layout = format!("disks do\n  {DISK}, esp: {{ mountpoint: '/efi' }}\nend\n");
+    site.put("repo/hosts/lab.rb", &layout);
+    success(site.generate(&[]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let plan: Value =
+        serde_json::from_str(&success(plan_embedded_boot(&site, &script, "uefi"))).unwrap();
+    assert_eq!(plan["strategy"], "systemd-boot-uki");
+    assert_eq!(plan["esp"]["mountpoint"], "/efi");
+    site.put(
+        "repo/hosts/lab.rb",
+        format!("{layout}boot bootloader: :systemd_boot\n"),
+    );
+    failure(site.generate(&["--output", "native.sh"]), "/boot");
+    assert_eq!(site.outputs(), [SCRIPT]);
 }
 
 #[test]

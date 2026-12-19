@@ -50,7 +50,7 @@ disk :system, device: :runtime, preset: :gpt_xfs,
   home: true, home_size: "200GiB"
 ```
 
-安装引导器时使用正确的根子卷。默认 `/efi` 让 `/boot` 中的普通内核和 initramfs 留在根文件系统内。如果引导流程将这些文件安装到 ESP，可用 `esp: { mountpoint: "/boot" }`。从 `fstab` 取得真实 UUID，引导配置需要指定 Btrfs 根时用 `root=UUID=<ROOT 的 UUID> rootflags=subvol=@root`。使用独立磁盘脚本时，由你的装机流程安装和更新引导器。[完整 LiveCD 安装器](./install.md)会根据实际布局完成引导安装和验证。
+GPT 系统盘预设默认把 ESP 挂载到 `/boot`，供 Arch 原生内核和 initramfs 使用。给已有的 `/efi` 布局重新生成脚本时，显式设置 `esp: { mountpoint: "/efi" }`。从 `fstab` 取得真实 UUID，引导配置需要指定 Btrfs 根时用 `root=UUID=<ROOT 的 UUID> rootflags=subvol=@root`。使用独立磁盘脚本时，由你的装机流程安装和更新引导器。[完整 LiveCD 安装器](./install.md)会根据实际布局完成引导安装和验证。
 
 ### 独立配置根和家目录快照
 

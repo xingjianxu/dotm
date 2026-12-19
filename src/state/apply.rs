@@ -396,6 +396,7 @@ impl<'a> ApplyStore<'a> {
             };
             let attributes = json!({
                 "content_sha256": content_sha256,
+                "boot_managed": resource.boot_mount.is_some(),
                 "environment_origin_recorded": true,
                 "target_user": resource.desired.user.as_ref().map(|user| &user.name),
                 "sensitive": sensitive,

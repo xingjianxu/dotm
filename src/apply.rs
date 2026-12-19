@@ -44,6 +44,7 @@ pub enum ResourceResult {
 enum ResourceStage {
     Sysusers,
     Ordinary,
+    Boot,
     RetiredUnitValues,
 }
 
@@ -397,6 +398,10 @@ impl PreparedApply<'_> {
             (id, groups)
         });
         let run = store.start(self.bundle, install).map_err(state_error)?;
+        if let Some(boot) = &self.plan.boot {
+            boot.verify(installing, false)
+                .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+        }
         if !installing {
             target::packages::install(&self.plan.packages)
                 .map_err(|issue| record_failure(&mut store, run, None, issue))?;
@@ -579,6 +584,10 @@ impl PreparedApply<'_> {
             }
             refreshed.accounts = std::mem::take(&mut self.plan.accounts);
             refreshed.packages = std::mem::take(&mut self.plan.packages);
+            if let Some(boot) = &self.plan.boot {
+                boot.verify(installing, false)
+                    .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+            }
             self.plan = refreshed;
         }
         login_shells::check_changes(&self.plan)
@@ -613,6 +622,11 @@ impl PreparedApply<'_> {
                 .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
         }
         self.apply_resources(&mut store, run, results, backups, ResourceStage::Ordinary)?;
+        if let Some(boot) = &self.plan.boot {
+            boot.verify(installing, true)
+                .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+            self.apply_resources(&mut store, run, results, backups, ResourceStage::Boot)?;
+        }
         for path in &self.plan.pam_retired {
             store
                 .finish_pam_retirement(path)
@@ -743,6 +757,8 @@ impl PreparedApply<'_> {
                 ResourceStage::Sysusers
             } else if after_reload {
                 ResourceStage::RetiredUnitValues
+            } else if resource.boot_mount.is_some() {
+                ResourceStage::Boot
             } else {
                 ResourceStage::Ordinary
             };

@@ -261,7 +261,7 @@ fn installation_presets_produce_expected_partition_labels_and_mounts() {
             vec!["esp", "linux"],
             vec!["ESP", "ROOT"],
             vec!["vfat", "btrfs"],
-            vec!["/", "/efi", "/home", "/var/cache", "/var/log"],
+            vec!["/", "/boot", "/home", "/var/cache", "/var/log"],
         ),
         (
             "mbr_xfs",
@@ -404,7 +404,7 @@ fn livecd_d1_contract_home_options() {
     mounts.sort();
     assert_eq!(
         mounts,
-        ["/", "/.snapshots", "/efi", "/var/cache", "/var/log"]
+        ["/", "/.snapshots", "/boot", "/var/cache", "/var/log"]
     );
     assert!(!columns["M_SUBVOL"].iter().any(|name| name == "@home"));
     assert_eq!(columns["S_NAME"], ["root"]);
@@ -1149,7 +1149,7 @@ end
     }));
     assert!(
         rows.iter()
-            .any(|row| row[..3] == ["UUID=esp-uuid", "/efi", "vfat"])
+            .any(|row| row[..3] == ["UUID=esp-uuid", "/boot", "vfat"])
     );
     assert!(
         rows.iter()

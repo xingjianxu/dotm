@@ -27,8 +27,10 @@ def expect(connection, pattern, seconds):
 
 def main():
     password = sys.stdin.buffer.readline().rstrip(b"\r\n")
-    if len(sys.argv) != 2 or not password:
-        raise SystemExit("Usage: boot-login.py SERIAL_SOCKET < FIXTURE_PASSWORD_FILE")
+    phase = sys.argv[2] if len(sys.argv) == 3 else "verify"
+    if (len(sys.argv) not in (2, 3) or not password
+            or phase not in ("verify", "verify-native", "verify-native-reboot")):
+        raise SystemExit("Usage: boot-login.py SERIAL_SOCKET [VERIFY_PHASE] < FIXTURE_PASSWORD_FILE")
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(1)
@@ -44,7 +46,8 @@ def main():
 
         marker = f"I1_BOOT_{secrets.token_hex(8)}".encode()
         connection.sendall(
-            b"bash /root/dotm-i1-fixture/install-flow.sh verify; printf '" + marker + b"=%d\\n' \"$?\"\r"
+            b"bash /root/dotm-i1-fixture/install-flow.sh " + phase.encode()
+            + b"; printf '" + marker + b"=%d\\n' \"$?\"\r"
         )
         logs, result = expect(connection, rb"\r\n" + marker + rb"=([0-9]+)\r\n", 180)
         sys.stdout.buffer.write(logs)

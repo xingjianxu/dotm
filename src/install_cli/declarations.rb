@@ -110,6 +110,7 @@ module DotmInstall
 
       @sites[key] = location
       @options[key] = value
+      @options[:legacy_boot_site] ||= location if %i[bootloader kernels].include?(key)
       nil
     end
   end

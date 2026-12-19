@@ -119,6 +119,8 @@ pub(crate) struct PreviousAttributes {
     pub(crate) target_user: Option<String>,
     pub(crate) content_sha256: Option<String>,
     #[serde(default)]
+    pub(crate) boot_managed: bool,
+    #[serde(default)]
     pub(crate) environment_origin_recorded: bool,
     to: Option<PathBuf>,
     mode: Option<u32>,

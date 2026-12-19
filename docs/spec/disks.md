@@ -39,16 +39,16 @@
 | 预设 | ESP | 根分区 | `/home` |
 | --- | --- | --- | --- |
 | `:gpt_xfs` | 1 GiB FAT32，默认挂载 `/boot` | XFS，挂载 `/` | 默认位于 ROOT 内，`home: true` 时使用独立 XFS 分区 |
-| `:gpt_btrfs` | 1 GiB FAT32，默认挂载 `/efi` | Btrfs，子卷 `@root` 挂载 `/` | 默认挂载 `@home`，`home: false` 时位于 `@root` 内 |
+| `:gpt_btrfs` | 1 GiB FAT32，默认挂载 `/boot` | Btrfs，子卷 `@root` 挂载 `/` | 默认挂载 `@home`，`home: false` 时位于 `@root` 内 |
 | `:mbr_xfs` | 无 | 一个 XFS 主分区，挂载 `/` | 位于 ROOT 内 |
 
-每台主机至多用一个安装盘预设，其余盘可手写。根分区占剩余空间，文件系统卷标固定为 `ROOT`。GPT 根分区的 `PARTLABEL` 也为 `ROOT`。GPT 的 ESP 固定在第一分区，默认 FAT 卷标及 `PARTLABEL` 都为 `ESP`，使用 `umask=0077`。可用 `esp: { size: "2GiB", mountpoint: "/boot", label: "BOOT" }` 改变大小、挂载点和两个标签。GPT 预设不接受 `esp: false`。MBR 预设省略 `esp:` 或设为 `false`。
+每台主机至多用一个安装盘预设，其余盘可手写。根分区占剩余空间，文件系统卷标固定为 `ROOT`。GPT 根分区的 `PARTLABEL` 也为 `ROOT`。GPT 的 ESP 固定在第一分区，默认挂载到 `/boot`，默认 FAT 卷标及 `PARTLABEL` 都为 `ESP`，使用 `umask=0077`。可用 `esp: { size: "2GiB", mountpoint: "/efi", label: "BOOT" }` 改变大小、挂载点和两个标签。GPT 预设不接受 `esp: false`。MBR 预设省略 `esp:` 或设为 `false`。
 
 `home:` 仅两个 GPT 预设支持，取值为 `true` 或 `false`。`:gpt_xfs` 的 `home: true` 必须用 `home_size:` 给出固定大小，支持正整数 MiB 和带 `MiB` 或 `GiB` 后缀的字符串。HOME 位于 ROOT 之后，分区和文件系统的标签均为 `HOME`。脚本先从 GPT 可用空间中扣除 ESP 和 HOME，按 1 MiB 对齐 HOME 起点，余下空间分给 ROOT。`plan` 和 `provision` 在写盘前检查所有分区是否足以容纳所选文件系统，两个 XFS 分区各至少需要 300 MiB。`home_size:` 仅用于启用独立 HOME 的 XFS 预设。
 
 <!-- #endregion disk-presets -->
 
-`:gpt_btrfs` 默认创建同级的 `@root`、`@home`、`@log` 和 `@cache`，分别挂载在 `/`、`/home`、`/var/log` 和 `/var/cache`。这些子卷共享 ROOT 分区的空间，默认统一用 `compress=zstd:3`。显式根子卷选项为 `subvol=@root`。引导器如需内核启动参数，使用导出时取得的实际根 UUID 组成 `root=UUID=<UUID> rootflags=subvol=@root`。将普通内核与 initramfs 放在 ESP 时，将预设 ESP 挂到 `/boot`。仅把 UKI 放在 ESP 时可保留 `/efi`。根快照不包含 ESP。显式 `subvol=` 在启动时继续选中固定子卷名，单独调用 `snapper rollback` 无法使系统自动选中新子卷启动。
+`:gpt_btrfs` 默认创建同级的 `@root`、`@home`、`@log` 和 `@cache`，分别挂载在 `/`、`/home`、`/var/log` 和 `/var/cache`。这些子卷共享 ROOT 分区的空间，默认统一用 `compress=zstd:3`。显式根子卷选项为 `subvol=@root`。引导器如需内核启动参数，使用导出时取得的实际根 UUID 组成 `root=UUID=<UUID> rootflags=subvol=@root`。默认 `/boot` 支持 Arch 普通内核和 initramfs。若已有安装或 UKI 布局使用 `/efi`，生成匹配的脚本时声明 `esp: { mountpoint: "/efi" }`。根快照不包含 ESP。显式 `subvol=` 在启动时继续选中固定子卷名，单独调用 `snapper rollback` 无法使系统自动选中新子卷启动。
 
 ### 手写布局
 

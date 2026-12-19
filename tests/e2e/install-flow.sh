@@ -3,17 +3,24 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 
-# prepare DOTM OUTPUT_DIR on native Arch VM-A, using a disposable test password from stdin.
-# exercise INPUT_MOUNT from the offline UEFI install-lab ISO with DOTM-SYSTEM/DATA disks.
-# verify after booting only the two installed disks and logging in at the serial getty.
+# prepare/prepare-native DOTM OUTPUT_DIR on Arch VM-A, using a disposable password from stdin.
+# exercise/exercise-native INPUT_MOUNT in the offline UEFI install-lab guest.
+# verify/verify-native after booting only the two installed disks and logging in at the serial getty.
+# verify-native-reboot after verify-native has updated the boot parameter and the guest reboots.
 
 require_arch_builder() {
     [[ $EUID != 0 && -e /etc/arch-release && $(uname -m) == x86_64 ]]
     ruby --disable-gems -rerb -e 'abort "Ruby 3.4.x required" unless RUBY_VERSION.start_with?("3.4."); puts RUBY_VERSION'
 }
 
+build_fixture_bundle() {
+    local dotm=$1 path
+    path=$("$dotm" build --host lab | jq -er .path)
+    cp -- "$path" "$2"
+}
+
 prepare() (
-    local dotm output password workspace path
+    local dotm output password workspace native=${3:-}
     dotm=$(realpath -e -- "$1")
     output=$(realpath -m -- "$2")
     require_arch_builder
@@ -57,6 +64,12 @@ action 'z-retry', watch: '/etc/dotm-i1.conf', on_install: :run,
 action 'skipped', watch: '/etc/dotm-i1.conf', on_install: :skip,
   command: ['/usr/bin/touch', '/var/tmp/dotm-i1-skipped']
 RUBY
+    if [[ $native ]]; then
+        sed -i '/^  bootloader :auto$/d; /^  kernel :linux$/d; /^       esp: /d' \
+            "$workspace/main/hosts/lab.rb"
+        printf '%s\n' 'boot bootloader: :systemd_boot, kernel_params: %w[console=ttyS0,115200n8 loglevel=4]' \
+            >> "$workspace/main/hosts/lab.rb"
+    fi
     (
         cd -- "$workspace/main"
         printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set secrets/i1-root-password.age
@@ -69,9 +82,14 @@ RUBY
         bash -n -- "$output/install-lab.sh"
         bash "$output/install-lab.sh" plan --offline > "$workspace/offline-plan.log"
         grep -q 'Mode: offline' "$workspace/offline-plan.log"
-        "$dotm" build --host lab > "$workspace/build.json"
-        path=$(jq -er .path "$workspace/build.json")
-        cp -- "$path" "$output/ordinary-bundle.tar.zst"
+        build_fixture_bundle "$dotm" "$output/ordinary-bundle.tar.zst"
+        if [[ $native ]]; then
+            sed -i 's/loglevel=4/loglevel=5/' hosts/lab.rb
+            build_fixture_bundle "$dotm" "$output/updated-boot-bundle.tar.zst"
+            sed -i 's/bootloader: :systemd_boot, kernel_params:/bootloader: :systemd_boot, kernels: [:linux_lts, :linux], kernel_params:/' \
+                hosts/lab.rb
+            build_fixture_bundle "$dotm" "$output/add-kernel-bundle.tar.zst"
+        fi
         printf '\nfile "/etc/fstab", content: "conflicting fixture"\n' >> hosts/lab.rb
         if "$dotm" installer build --host lab --no-identities --output "$output/conflict.sh" >"$workspace/conflict.log" 2>&1; then
             echo 'Installer generation accepted a conflicting fstab declaration' >&2
@@ -90,7 +108,9 @@ RUBY
         "$dotm" installer build --host firmware --offline --no-identities --output "$output/firmware.sh"
     )
     cp -- "${BASH_SOURCE[0]}" "$output/install-flow.sh"
-    (cd -- "$output" && sha256sum install-lab.{sh,tar.zst} firmware.{sh,tar.zst} ordinary-bundle.tar.zst)
+    local -a artifacts=(install-lab.{sh,tar.zst} firmware.{sh,tar.zst} ordinary-bundle.tar.zst)
+    if [[ $native ]]; then artifacts+=(updated-boot-bundle.tar.zst add-kernel-bundle.tar.zst); fi
+    (cd -- "$output" && sha256sum "${artifacts[@]}")
 )
 
 prepare_capacity() (
@@ -275,10 +295,29 @@ exercise_capacity() {
     [[ ! -e $work/state ]]
 }
 
+reject_interrupted_boot() {
+    local esp=$1 work=$2 state=$3 rc=0
+    shift 3
+    mkdir -- "$esp"
+    mount /dev/vda1 "$esp"
+    mkdir -p -- "$esp/EFI/BOOT"
+    printf 'I1 deliberately occupied fallback\n' > "$esp/EFI/BOOT/BOOTX64.EFI"
+    umount -- "$esp"
+    launch "$work/native-boot-failure.log" -- "$@" || rc=$?
+    [[ $rc -gt 0 && $rc -lt 124 ]]
+    jq -e '.stage == "boot" and .status == "failed"' "$state/report.json"
+    assert_unmounted
+    mount /dev/vda1 "$esp"
+    grep -Fx 'I1 deliberately occupied fallback' "$esp/EFI/BOOT/BOOTX64.EFI"
+    rm -- "$esp/EFI/BOOT/BOOTX64.EFI"
+    umount -- "$esp"
+}
+
 exercise() {
-    local input work rc id partition_table check root
+    local input work rc id partition_table check root native=${2:-} strategy=systemd-boot-uki
     input=$(realpath -e -- "$1")
     check_livecd_fixture "$input"
+    if [[ $native ]]; then strategy=systemd-boot-native; fi
 
     work=$(mktemp -d /run/dotm-i1-flow.XXXXXXXX)
     printf 'fixture evidence %s\n' "$work"
@@ -335,9 +374,14 @@ exercise() {
     reject_target_database_drift "$root" "$id" "$state" "${install[@]}" "${bind[@]}" --state "$state" --resume
     cmp -- "$work/failed-report.json" "$state/report.json"
 
+    if [[ $native ]]; then
+        reject_interrupted_boot "$work/target-esp" "$work" "$state" \
+            "${install[@]}" "${bind[@]}" --state "$state" --resume
+    fi
     launch "$work/resumed.log" -- "${install[@]}" "${bind[@]}" --state "$state" --resume
-    jq -e --arg id "$id" '.install_id == $id and .stage == "complete" and .status == "succeeded" and
-        .boot_strategy == "systemd-boot-uki" and
+    jq -e --arg id "$id" --arg strategy "$strategy" '
+        .install_id == $id and .stage == "complete" and .status == "succeeded" and
+        .boot_strategy == $strategy and
         (.actions | any(.name == "a-initialize" and .status == "already_succeeded")) and
         (.actions | any(.name == "z-retry" and .status == "succeeded")) and
         (.actions | any(.name == "skipped" and .status == "skipped_install")) and
@@ -362,11 +406,19 @@ exercise() {
     assert_disk_unchanged "$work/data.before" "$work/data.after"
     cat -- "$state/report.json"
     printf 'Same install ID and partition/subvolume identities after resume: %s\n' "$id"
+    if [[ $native ]]; then
+        reject_unchanged retained-esp 'ESP|EFI' -- "${install[@]}" "${bind[@]}" \
+            --state "$work/keep-esp-state" --keep system/esp
+    fi
 
     # Supply the ordinary plan input directly to the isolated target for the next boot.
     mount -o subvol=@root /dev/vda2 "$root"
     install -d -m 0700 "$root/root/dotm-i1-fixture"
     install -m 0600 "$input/ordinary-bundle.tar.zst" "$input/install-flow.sh" "$root/root/dotm-i1-fixture/"
+    if [[ $native ]]; then
+        install -m 0600 "$input/updated-boot-bundle.tar.zst" "$input/add-kernel-bundle.tar.zst" \
+            "$root/root/dotm-i1-fixture/"
+    fi
     umount -- "$root"
     assert_unmounted
 }
@@ -381,11 +433,21 @@ assert_unmounted() {
     done
 }
 
+bundle_command() {
+    local command=$1 bundle=$2 hash size
+    hash=$(sha256sum < "$bundle")
+    size=$(stat -c %s -- "$bundle")
+    { printf '{"frame_version":1,"expect_sha256":"%s","bundle_size":%s,"delete_decisions":[]}\n' \
+          "${hash%% *}" "$size"; cat -- "$bundle"; } |
+        dotm "$command" --bundle - --json
+}
+
 verify() {
-    local bundle=/root/dotm-i1-fixture/ordinary-bundle.tar.zst hash size
+    local esp=/efi bundle=/root/dotm-i1-fixture/ordinary-bundle.tar.zst native=${1:-}
+    if [[ $native ]]; then esp=/boot; fi
     [[ $EUID == 0 && -d /sys/firmware/efi && ! -e /run/archiso ]]
     [[ $(findmnt -n -o FSTYPE /) == btrfs && $(findmnt -n -o FSROOT /) == /@root ]]
-    [[ $(findmnt -n -o FSTYPE /efi) == vfat ]]
+    [[ $(findmnt -n -o FSTYPE "$esp") == vfat ]]
     [[ $(findmnt -n -o FSROOT /.snapshots) == /@root_snapshots ]]
     [[ $(findmnt -n -o FSROOT /home/.snapshots) == /@home_snapshots ]]
     [[ $(ip -o link show | cut -d: -f2 | xargs) == lo ]]
@@ -403,22 +465,98 @@ verify() {
     bootctl status --no-pager
     pacman -Q dotm snapper
     cd /
-    hash=$(sha256sum < "$bundle")
-    size=$(stat -c %s -- "$bundle")
-    { printf '{"frame_version":1,"expect_sha256":"%s","bundle_size":%s,"delete_decisions":[]}\n' \
-          "${hash%% *}" "$size"; cat -- "$bundle"; } |
-        dotm plan --bundle - --json > /run/dotm-i1-ordinary-plan.json
+    bundle_command plan "$bundle" > /run/dotm-i1-ordinary-plan.json
     jq -e '.command == "plan" and (.hosts | length == 1) and
         (.hosts[0] | .host == "lab" and (.will_bind | not) and
         (.actions | length == 0) and (.changes | all(.change == "unchanged")))' /run/dotm-i1-ordinary-plan.json
-    printf '%s\n' 'Serial login, booted Btrfs/UKI, Snapper, enabled service and ordinary plan verified.'
+    printf 'Serial login, booted Btrfs, ESP at %s, Snapper, enabled service and ordinary plan verified.\n' "$esp"
+}
+
+verify_native_boot() {
+    local level=$1
+    [[ $EUID == 0 && -d /sys/firmware/efi && ! -e /run/archiso ]]
+    [[ $(lsblk -dn -o SERIAL /dev/vda) == DOTM-SYSTEM && $(findmnt -n -M /boot -o SOURCE) == /dev/vda1 ]]
+    grep -Fx linux "/usr/lib/modules/$(uname -r)/pkgbase"
+    grep -Eq "(^| )loglevel=$level( |$)" /proc/cmdline
+    grep -Eq '(^| )rootflags=subvol=@root( |$)' /proc/cmdline
+    systemctl is-enabled systemd-boot-update.service
+    [[ -s /boot/vmlinuz-linux && -s /boot/initramfs-linux.img ]]
+    [[ ! -L /etc/pacman.d/hooks/60-mkinitcpio-remove.hook ]]
+    [[ ! -L /etc/pacman.d/hooks/90-mkinitcpio-install.hook ]]
+    grep -Eq "^options .* loglevel=$level( |$)" /boot/loader/entries/arch.conf
+}
+
+reject_native_esp() {
+    local mode=$1 bundle=$2 log=/run/dotm-i1-$1-esp
+    export -f bundle_command
+    if unshare --mount --propagation private bash -ec '
+        umount /boot
+        if [[ $1 == wrong ]]; then mount -t tmpfs tmpfs /boot; fi
+        printf "Fixture prepared ESP state\n" >&2
+        bundle_command apply "$2"
+    ' bash "$mode" "$bundle" >"$log.json" 2>"$log.err"; then
+        printf 'Native apply unexpectedly accepted ESP state %s\n' "$mode" >&2
+        return 1
+    fi
+    grep -Fx 'Fixture prepared ESP state' "$log.err"
+    grep -Eiq '/boot|EFI system partition' "$log.json" "$log.err"
+}
+
+reject_native_corrupt_initramfs() (
+    local bundle=$1 before=$2 boot_entry=$3 initrd=/boot/initramfs-linux.img scratch
+    scratch=$(mktemp -d /boot/.dotm-i1-initramfs.XXXXXXXX)
+    mv -- "$initrd" "$scratch/original"
+    trap 'mv -- "$scratch/original" "$initrd"; rmdir -- "$scratch"' EXIT
+    printf 'I1 deliberately corrupt initramfs\n' > "$initrd"
+    if bundle_command apply "$bundle" > /run/dotm-i1-corrupt-initramfs.json; then
+        printf 'Native apply unexpectedly accepted an invalid initramfs\n' >&2
+        return 1
+    fi
+    grep -Eiq 'initramfs|lsinitcpio' /run/dotm-i1-corrupt-initramfs.json
+    [[ $(sha256sum "$boot_entry" /boot/loader/loader.conf) == "$before" ]]
+)
+
+verify_native() {
+    local bundle=/root/dotm-i1-fixture/updated-boot-bundle.tar.zst entry=/boot/loader/entries/arch.conf
+    local add_kernel=/root/dotm-i1-fixture/add-kernel-bundle.tar.zst before
+    verify native
+    verify_native_boot 4
+    before=$(sha256sum "$entry" /boot/loader/loader.conf)
+    reject_native_esp missing "$bundle"
+    reject_native_esp wrong "$bundle"
+    [[ $(sha256sum "$entry" /boot/loader/loader.conf) == "$before" ]]
+    reject_native_corrupt_initramfs "$bundle" "$before" "$entry"
+    # The fixture installed the default kernel and removed both network and input media.
+    [[ -z $(pacman -Q linux-lts 2>/dev/null || :) ]]
+    if bundle_command apply "$add_kernel" > /run/dotm-i1-kernel-install-offline.json; then
+        printf 'Native apply unexpectedly installed linux-lts with no package source\n' >&2
+        return 1
+    fi
+    [[ -z $(pacman -Q linux-lts 2>/dev/null || :) ]]
+    [[ $(sha256sum "$entry" /boot/loader/loader.conf) == "$before" ]]
+    [[ ! -e /boot/loader/entries/arch-linux-lts.conf ]]
+    bundle_command plan "$bundle" > /run/dotm-i1-boot-update-plan.json
+    jq -e --arg entry "$entry" 'any(.hosts[0].changes[]; .path == $entry and .change != "unchanged")' \
+        /run/dotm-i1-boot-update-plan.json
+    [[ $(sha256sum "$entry" /boot/loader/loader.conf) == "$before" ]]
+    bundle_command apply "$bundle" > /run/dotm-i1-boot-update-apply.json
+    grep -Eq '^options .* loglevel=5( |$)' "$entry"
+    grep -Eq '(^| )loglevel=4( |$)' /proc/cmdline
+    bundle_command plan "$bundle" > /run/dotm-i1-boot-update-repeat.json
+    jq -e '.hosts[0].exit_code == 0 and all(.hosts[0].changes[]; .change == "unchanged")' \
+        /run/dotm-i1-boot-update-repeat.json
+    printf 'Native boot menu updated, ready for the reboot verification.\n'
 }
 
 case ${1:-} in
     prepare) [[ $# == 3 ]]; prepare "$2" "$3" ;;
+    prepare-native) [[ $# == 3 ]]; prepare "$2" "$3" native ;;
     prepare-capacity) [[ $# == 4 ]]; prepare_capacity "$2" "$3" "$4" ;;
     exercise-capacity) [[ $# == 3 ]]; exercise_capacity "$2" "$3" ;;
     exercise) [[ $# == 2 ]]; exercise "$2" ;;
+    exercise-native) [[ $# == 2 ]]; exercise "$2" native ;;
     verify) [[ $# == 1 ]]; verify ;;
-    *) printf 'Usage: %s prepare DOTM OUTPUT_DIR | prepare-capacity DOTM OUTPUT_DIR MOUNT | exercise-capacity INPUT_MOUNT MOUNT | exercise INPUT_MOUNT | verify\n' "$0" >&2; exit 2 ;;
+    verify-native) [[ $# == 1 ]]; verify_native ;;
+    verify-native-reboot) [[ $# == 1 ]]; verify_native_boot 5; bootctl status --no-pager ;;
+    *) printf 'Usage: %s prepare[-native] DOTM OUTPUT_DIR | prepare-capacity DOTM OUTPUT_DIR MOUNT | exercise-capacity INPUT_MOUNT MOUNT | exercise[-native] INPUT_MOUNT | verify | verify-native | verify-native-reboot\n' "$0" >&2; exit 2 ;;
 esac

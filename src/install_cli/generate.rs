@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use dotm::bundle::{self, BlobData, BlobFragment, BundleError, InstallationBundle, VerifiedBundle};
+use dotm::bundle::{
+    self, BOOT_SYSTEMD_CAPABILITY, BlobData, BlobFragment, BundleError, InstallationBundle,
+    VerifiedBundle,
+};
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -115,6 +118,10 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         .install
         .clone()
         .expect("install evaluator options");
+    if let Err(message) = set_boot_options(&mut install, &built.verified) {
+        crate::output::eprint_error(crate::output::Color::Auto, message);
+        return Ok(2);
+    }
     let host_mirror = match install["arch_mirror"].as_str() {
         Some(value) => Some(normalize_arch_mirror(value).map_err(io::Error::other)?),
         None => None,
@@ -470,6 +477,11 @@ fn check_resource_conflicts(
     boot_paths: &[String],
     layout_source: &str,
 ) -> io::Result<()> {
+    let native_boot = bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|declaration| declaration.kind == "boot");
     let mut owned = BTreeMap::from([
         ("/etc/fstab".to_owned(), layout_source),
         ("/etc/dotm/age/keys.txt".to_owned(), "installation identity"),
@@ -571,12 +583,25 @@ fn check_resource_conflicts(
                 .collect::<Vec<_>>()
                 .join("/")
         );
-        if let Some((reserved, owner)) = owned.iter().find(|(reserved, _)| {
-            overlaps(&path, reserved, &esp_paths, declaration.kind != "directory")
-        }) {
+        let blocks_descendants = declaration.kind != "directory";
+        if let Some((reserved, owner)) = owned
+            .iter()
+            .find(|(reserved, _)| overlaps(&path, reserved, &esp_paths, blocks_descendants))
+        {
             return Err(io::Error::other(format!(
                 "installation path conflict: {path} declared at {}:{} overlaps {reserved} from {owner}",
                 declaration.source.path, declaration.source.line
+            )));
+        }
+        if let Some(boot) = native_boot
+            && dotm::target::native_boot_conflicts(Path::new(&path), blocks_descendants)
+        {
+            return Err(io::Error::other(format!(
+                "installation path conflict: {path} declared at {}:{} overlaps boot declared at {}:{}",
+                declaration.source.path,
+                declaration.source.line,
+                boot.source.path,
+                boot.source.line
             )));
         }
     }
@@ -765,6 +790,27 @@ fn expand_arch_mirror(mirror: &str, repo: &str, arch: &str) -> String {
     result
 }
 
+fn set_boot_options(install: &mut Value, bundle: &VerifiedBundle) -> Result<(), String> {
+    let legacy_site = install
+        .as_object_mut()
+        .expect("install evaluator options are an object")
+        .remove("legacy_boot_site");
+    let Some(boot) = bundle.manifest.boot_config()? else {
+        return Ok(());
+    };
+    if let Some(site) = legacy_site.as_ref().and_then(Value::as_str) {
+        return Err(format!(
+            "{}:{}: boot 与 {site} 的 install 引导声明冲突",
+            boot.source.path, boot.source.line
+        ));
+    }
+    install["bootloader"] = json!("systemd_boot");
+    install["kernels"] = json!(boot.kernels);
+    install["kernel_params"] = json!(boot.kernel_params);
+    install["native_boot"] = json!(true);
+    Ok(())
+}
+
 fn requirements(
     bundle: &VerifiedBundle,
     layout: &Layout,
@@ -848,6 +894,14 @@ fn requirements(
         .any(|capability| capability == "secret_paths")
     {
         capabilities.push("secret-paths".to_owned());
+    }
+    if bundle
+        .manifest
+        .required_capabilities
+        .iter()
+        .any(|capability| capability == BOOT_SYSTEMD_CAPABILITY)
+    {
+        capabilities.push(BOOT_SYSTEMD_CAPABILITY.to_owned());
     }
     Ok((
         json!({
