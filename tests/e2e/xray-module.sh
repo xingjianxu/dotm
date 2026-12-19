@@ -136,13 +136,9 @@ for guest in a b; do
 set -euo pipefail
 config=/etc/xray/config.json
 dropin=/etc/systemd/system/xray.service.d/50-dotm-config.conf
-credential=/run/credentials/xray.service/config.json
-stat -c '%a %U %G %n' "$config" | grep -Fx "600 root root $config"
-grep -Fx 'LoadCredential=config.json:/etc/xray/config.json' "$dropin"
-grep -Fx 'ExecStart=' "$dropin"
-grep -Fx 'ExecStart=/usr/bin/xray run -config %d/config.json' "$dropin"
-grep '^ExecStartPre=' "$dropin" | grep -F 'xray configuration test failed (details redacted)'
-systemctl show -p DropInPaths --value xray.service | grep -F "$dropin"
+stat -c '%a %U %G %n' "$config" | grep -Fx "640 root xray $config"
+test ! -e "$dropin"
+! systemctl show -p DropInPaths --value xray.service | grep -F "$dropin"
 systemctl is-enabled xray.service
 listeners_ready() {
     if [[ $1 == a ]]; then
@@ -165,9 +161,8 @@ for attempt in {1..20}; do
     sleep 0.2
 done
 mapfile -d '' -t command < "/proc/$pid/cmdline"
-[[ "${command[*]}" == "/usr/bin/xray run -config $credential" ]]
-cmp "/proc/$pid/root$credential" "$config"
-xray run -test -config "/proc/$pid/root$credential" >/dev/null 2>&1 || {
+[[ "${command[*]}" == "/usr/bin/xray run -config $config" ]]
+xray run -test -config "$config" >/dev/null 2>&1 || {
     echo 'xray configuration test failed (details redacted)' >&2
     exit 1
 }

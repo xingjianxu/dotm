@@ -1,6 +1,6 @@
 # `network/xray` {#builtin-network-xray}
 
-`xray` 是系统级 Xray 配置模块，在 Arch Linux 上部署 VLESS + TCP + Reality（默认启用 XTLS Vision），支持服务端、本机 SOCKS/HTTP 客户端与透明代理（TPROXY）网关三种形态，统一管理 JSON 配置、`age` 凭据注入、systemd 凭据加载与脱敏校验重启。
+`xray` 是系统级 Xray 配置模块，在 Arch Linux 上部署 VLESS + TCP + Reality（默认启用 XTLS Vision），支持服务端、本机 SOCKS/HTTP 客户端与透明代理（TPROXY）网关三种形态，统一管理 `/etc/xray/config.json`（`root:xray`、`0640`）、`age` 凭据注入与脱敏校验重启，沿用软件包自带的 `xray.service`。
 
 <BuiltinMeta
   kind="Module"
@@ -10,7 +10,7 @@
   pkg="xray-bin"
   pkg-source="aur"
   validate="xray run -test (stdin)"
-  targets="/etc/xray/config.json、xray.service.d drop-in、xray.service、restart-xray"
+  targets="/etc/xray/config.json、xray.service、restart-xray"
 />
 
 > [!NOTE]
@@ -69,8 +69,6 @@ use_module "network/xray",
 
 ### 生成配置示例
 
-::: code-group
-
 ```json [服务端 /etc/xray/config.json]
 {
   "inbounds": [
@@ -99,16 +97,6 @@ use_module "network/xray",
   "outbounds": [{ "protocol": "freedom", "settings": {}, "tag": "direct" }]
 }
 ```
-
-```ini [systemd drop-in（50-dotm-config.conf）]
-[Service]
-ExecStart=
-ExecStart=/usr/bin/xray run -config %d/config.json
-ExecStartPre=/bin/sh -ec '/usr/bin/xray run -test -config "$1" >/dev/null 2>&1 || { echo "xray configuration test failed (details redacted)" >&2; exit 1; }' sh %d/config.json
-LoadCredential=config.json:/etc/xray/config.json
-```
-
-:::
 
 客户端模式下，HTTP（`udp: false`）与 SOCKS 入站均使用 `noauth`；VLESS 出站标签为 `proxy`，其 `vnext` 写入远端地址、端口与单用户（`encryption: "none"`），Reality 出站使用 `server_name` 首项及配置的公钥、指纹与 short ID。
 
