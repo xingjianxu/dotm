@@ -1,0 +1,792 @@
+use std::env;
+use std::ffi::CString;
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use age::secrecy::SecretString;
+use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+use nix::sys::socket::{getsockopt, sockopt};
+use nix::sys::stat::{SFlag, fstat};
+use nix::unistd::{Group, Uid, User, geteuid, getgrouplist};
+use zeroize::Zeroizing;
+
+use crate::config::{self, ConfigPaths};
+use crate::secrets::{self, Identity};
+use crate::state::StatePaths;
+
+use super::protocol::{
+    Envelope, ErrorKindWire, ErrorPayload, FrameTag, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Request,
+    STREAM_CHUNK_BYTES, TargetRequest, read_frame, read_frame_zeroizing, write_error, write_exit,
+    write_frame,
+};
+
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const POLL_SLICE: Duration = Duration::from_millis(200);
+const SD_LISTEN_FDS_START: i32 = 3;
+const DOTM_GROUP: &str = "dotm";
+
+static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_shutdown_signal(_signal: std::ffi::c_int) {
+    SIGNAL_SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthPolicy {
+    /// Require root daemon and peer membership in root or the `dotm` system group.
+    Production,
+    /// Allow peers with the given UID (for non-root integration tests).
+    SameUid(u32),
+    /// Reject every peer (for negative authorization tests).
+    DenyAll,
+}
+
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub auth: AuthPolicy,
+    pub idle_timeout: Option<Duration>,
+    pub executable: Option<PathBuf>,
+    pub identity_path: Option<PathBuf>,
+    pub machine_config: Option<PathBuf>,
+    pub state_paths: Option<StatePaths>,
+    pub inherit_env: bool,
+}
+
+impl ServerConfig {
+    pub fn production() -> Self {
+        Self {
+            auth: AuthPolicy::Production,
+            idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
+            executable: None,
+            identity_path: None,
+            machine_config: None,
+            state_paths: None,
+            inherit_env: false,
+        }
+    }
+}
+
+pub struct Server {
+    config: Arc<ServerConfig>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl Server {
+    pub fn new(config: ServerConfig) -> Self {
+        Self {
+            config: Arc::new(config),
+            shutdown: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn shutdown_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shutdown)
+    }
+
+    pub fn serve(&self, listener: UnixListener) -> io::Result<()> {
+        if self.config.auth == AuthPolicy::Production && !geteuid().is_root() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "dotm daemon requires root privileges",
+            ));
+        }
+        listener.set_nonblocking(true)?;
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let last_activity = Arc::new(Mutex::new(Instant::now()));
+        let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
+
+        loop {
+            workers.retain(|handle| !handle.is_finished());
+            if self.is_shutting_down() {
+                break;
+            }
+            if let Some(timeout) = self.config.idle_timeout
+                && active.load(Ordering::Acquire) == 0
+                && last_activity.lock().expect("idle tracker").elapsed() >= timeout
+            {
+                break;
+            }
+
+            let mut poll_fds = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
+            let slice_ms = POLL_SLICE.as_millis() as u16;
+            match poll(&mut poll_fds, PollTimeout::from(slice_ms)) {
+                Ok(0) => continue,
+                Ok(_) => {}
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        if stream.set_nonblocking(false).is_err() {
+                            continue;
+                        }
+                        let guard =
+                            ActiveGuard::enter(Arc::clone(&active), Arc::clone(&last_activity));
+                        let config = Arc::clone(&self.config);
+                        workers.push(thread::spawn(move || {
+                            let _guard = guard;
+                            let _ = handle_connection(stream, &config);
+                        }));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+
+        for worker in workers {
+            let _ = worker.join();
+        }
+        Ok(())
+    }
+
+    fn is_shutting_down(&self) -> bool {
+        self.shutdown.load(Ordering::Acquire) || SIGNAL_SHUTDOWN.load(Ordering::Acquire)
+    }
+}
+
+struct ActiveGuard {
+    active: Arc<AtomicUsize>,
+    last_activity: Arc<Mutex<Instant>>,
+}
+
+impl ActiveGuard {
+    fn enter(active: Arc<AtomicUsize>, last_activity: Arc<Mutex<Instant>>) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        *last_activity.lock().expect("idle tracker") = Instant::now();
+        Self {
+            active,
+            last_activity,
+        }
+    }
+}
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        if let Ok(mut last) = self.last_activity.lock() {
+            *last = Instant::now();
+        }
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub fn serve_production() -> io::Result<()> {
+    if !geteuid().is_root() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "dotm __daemon requires root privileges",
+        ));
+    }
+    install_signal_handlers()?;
+    let listener = activated_listener()?.ok_or_else(|| {
+        io::Error::other(
+            "dotm __daemon expects a systemd-activated socket (start dotm.socket instead)",
+        )
+    })?;
+    Server::new(ServerConfig::production()).serve(listener)
+}
+
+fn install_signal_handlers() -> io::Result<()> {
+    SIGNAL_SHUTDOWN.store(false, Ordering::SeqCst);
+    let action = SigAction::new(
+        SigHandler::Handler(handle_shutdown_signal),
+        SaFlags::empty(),
+        SigSet::empty(),
+    );
+    for signal in [Signal::SIGTERM, Signal::SIGINT] {
+        // SAFETY: `handle_shutdown_signal` only performs an async-signal-safe atomic store.
+        unsafe { sigaction(signal, &action) }.map_err(io::Error::from)?;
+    }
+    Ok(())
+}
+
+pub fn activated_listener() -> io::Result<Option<UnixListener>> {
+    let Some(listen_fds) = env::var_os("LISTEN_FDS") else {
+        return Ok(None);
+    };
+    let Some(listen_pid) = env::var_os("LISTEN_PID") else {
+        return Ok(None);
+    };
+    let pid: u32 = listen_pid
+        .to_str()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid LISTEN_PID"))?;
+    if pid != std::process::id() {
+        return Ok(None);
+    }
+    let count: i32 = listen_fds
+        .to_str()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid LISTEN_FDS"))?;
+    if count != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("expected exactly 1 systemd socket fd, got {count}"),
+        ));
+    }
+
+    // SAFETY: systemd passes listening socket descriptors starting at fd 3 when LISTEN_PID matches.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(SD_LISTEN_FDS_START) };
+    let stat = fstat(borrowed).map_err(io::Error::from)?;
+    if !SFlag::from_bits_truncate(stat.st_mode).contains(SFlag::S_IFSOCK) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "systemd passed descriptor is not a socket",
+        ));
+    }
+    fcntl(borrowed, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(io::Error::from)?;
+    // SAFETY: validated above as an open socket fd inherited for this PID.
+    let owned = unsafe { OwnedFd::from_raw_fd(SD_LISTEN_FDS_START) };
+    Ok(Some(UnixListener::from(owned)))
+}
+
+fn authorize(stream: &UnixStream, policy: &AuthPolicy) -> io::Result<()> {
+    let credentials = getsockopt(stream, sockopt::PeerCredentials).map_err(io::Error::from)?;
+    let uid = credentials.uid();
+    let gid = credentials.gid();
+    match policy {
+        AuthPolicy::DenyAll => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "dotm daemon denied peer connection",
+        )),
+        AuthPolicy::SameUid(expected) => {
+            if uid == *expected {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "dotm daemon peer UID mismatch",
+                ))
+            }
+        }
+        AuthPolicy::Production => {
+            if uid == 0 || is_in_dotm_group(uid, gid) {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "dotm daemon requires root or membership in the dotm group",
+                ))
+            }
+        }
+    }
+}
+
+fn is_in_dotm_group(uid: u32, gid: u32) -> bool {
+    let Ok(Some(group)) = Group::from_name(DOTM_GROUP) else {
+        return false;
+    };
+    if gid == group.gid.as_raw() {
+        return true;
+    }
+    let Ok(Some(user)) = User::from_uid(Uid::from_raw(uid)) else {
+        return false;
+    };
+    if group.mem.iter().any(|member| member == &user.name) {
+        return true;
+    }
+    let Ok(name) = CString::new(user.name.as_str()) else {
+        return false;
+    };
+    getgrouplist(&name, user.gid).is_ok_and(|groups| groups.contains(&group.gid))
+}
+
+fn handle_connection(mut stream: UnixStream, config: &ServerConfig) -> io::Result<()> {
+    if let Err(error) = authorize(&stream, &config.auth) {
+        let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+        return Ok(());
+    }
+
+    let Some((tag, payload)) = read_frame_zeroizing(&mut stream, MAX_REQUEST_BYTES)? else {
+        return Ok(());
+    };
+    if tag != FrameTag::Request {
+        let _ = write_error(
+            &mut stream,
+            &ErrorPayload {
+                kind: ErrorKindWire::InvalidData,
+                message: "expected daemon request frame".to_owned(),
+                exit_code: None,
+            },
+        );
+        return Ok(());
+    }
+    let envelope: Envelope = match serde_json::from_slice(&payload) {
+        Ok(envelope) => envelope,
+        Err(error) => {
+            let _ = write_error(
+                &mut stream,
+                &ErrorPayload {
+                    kind: ErrorKindWire::InvalidData,
+                    message: format!("invalid daemon request: {error}"),
+                    exit_code: None,
+                },
+            );
+            return Ok(());
+        }
+    };
+    if envelope.version != PROTOCOL_VERSION {
+        let _ = write_error(
+            &mut stream,
+            &ErrorPayload {
+                kind: ErrorKindWire::InvalidData,
+                message: format!("unsupported daemon protocol version {}", envelope.version),
+                exit_code: None,
+            },
+        );
+        return Ok(());
+    }
+
+    match &envelope.request {
+        Request::Target(target) => handle_target(stream, config, target.clone()),
+        Request::SyncRead { host_probe } => handle_sync_read(stream, config, *host_probe),
+        Request::Decrypt { expected_recipient } => {
+            handle_decrypt(stream, config, expected_recipient.as_deref())
+        }
+        Request::CheckIdentity { expected_recipient } => {
+            handle_check_identity(stream, config, expected_recipient)
+        }
+        Request::SealIdentity {
+            expected_recipient,
+            passphrase,
+        } => {
+            let secret = SecretString::from(passphrase.as_str());
+            handle_seal_identity(stream, config, expected_recipient, secret)
+        }
+        Request::ConfigUpdate { key, value } => {
+            handle_config_update(stream, config, key, value.as_deref())
+        }
+    }
+}
+
+fn handle_target(
+    mut stream: UnixStream,
+    config: &ServerConfig,
+    request: TargetRequest,
+) -> io::Result<()> {
+    let mut args = vec![
+        if request.apply { "apply" } else { "plan" }.to_owned(),
+        "--bundle".to_owned(),
+        "-".to_owned(),
+    ];
+    if request.json {
+        args.push("--json".to_owned());
+    } else {
+        if let Some(color) = request.color {
+            if !matches!(color.as_str(), "auto" | "always" | "never") {
+                return send_error(
+                    &mut stream,
+                    ErrorKindWire::InvalidInput,
+                    format!("invalid color mode {color:?}"),
+                );
+            }
+            args.push("--color".to_owned());
+            args.push(color);
+        }
+        if request.verbose {
+            args.push("--verbose".to_owned());
+        }
+        if let Some(width) = request.output_width {
+            if width == 0 {
+                return send_error(
+                    &mut stream,
+                    ErrorKindWire::InvalidInput,
+                    "output width must be positive".to_owned(),
+                );
+            }
+            args.push("--local-output-width".to_owned());
+            args.push(width.to_string());
+        }
+    }
+    if request.host_probe {
+        args.push("--local-host-probe".to_owned());
+    }
+    if request.withdrawal_preflight {
+        args.push("--local-withdrawal-preflight".to_owned());
+    }
+    run_child(stream, config, &args)
+}
+
+fn handle_sync_read(stream: UnixStream, config: &ServerConfig, host_probe: bool) -> io::Result<()> {
+    let mut args = vec!["__sync-read".to_owned()];
+    if host_probe {
+        args.push("--host-probe".to_owned());
+    }
+    run_child(stream, config, &args)
+}
+
+fn run_child(mut stream: UnixStream, config: &ServerConfig, args: &[String]) -> io::Result<()> {
+    let executable = match &config.executable {
+        Some(path) => path.clone(),
+        None => env::current_exe()?,
+    };
+    let mut command = Command::new(&executable);
+    if !config.inherit_env {
+        command
+            .env_clear()
+            .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin")
+            .env("HOME", "/root")
+            .env("USER", "root");
+        for key in ["LANG", "LC_ALL", "LC_CTYPE"] {
+            if let Some(value) = env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+    }
+    command
+        .args(args)
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+            return Ok(());
+        }
+    };
+
+    let mut child_stdin = child.stdin.take().expect("piped stdin");
+    let mut child_stdout = child.stdout.take().expect("piped stdout");
+    let mut child_stderr = child.stderr.take().expect("piped stderr");
+
+    let mut reader = stream.try_clone()?;
+    let writer = Arc::new(Mutex::new(stream.try_clone()?));
+
+    thread::scope(|scope| {
+        let stdin_pump = scope.spawn(move || {
+            loop {
+                match read_frame(&mut reader) {
+                    Ok(Some((FrameTag::StdinData, bytes))) => {
+                        if child_stdin.write_all(&bytes).is_err() {
+                            break;
+                        }
+                        let _ = child_stdin.flush();
+                    }
+                    Ok(Some((FrameTag::StdinEof, _))) | Ok(None) | Err(_) => break,
+                    Ok(Some(_)) => break,
+                }
+            }
+            drop(child_stdin);
+        });
+
+        let stdout_writer = Arc::clone(&writer);
+        let stdout_pump = scope.spawn(move || {
+            let mut buffer = [0u8; STREAM_CHUNK_BYTES];
+            loop {
+                match child_stdout.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        let mut locked = stdout_writer.lock().expect("socket writer");
+                        if write_frame(&mut *locked, FrameTag::StdoutData, &buffer[..count])
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let stderr_writer = Arc::clone(&writer);
+        let stderr_pump = scope.spawn(move || {
+            let mut buffer = [0u8; STREAM_CHUNK_BYTES];
+            loop {
+                match child_stderr.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        let mut locked = stderr_writer.lock().expect("socket writer");
+                        if write_frame(&mut *locked, FrameTag::StderrData, &buffer[..count])
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let _ = stdout_pump.join();
+        let _ = stderr_pump.join();
+        let status = child.wait();
+        {
+            let mut locked = writer.lock().expect("socket writer");
+            match status {
+                Ok(status) => {
+                    let code = status
+                        .code()
+                        .filter(|code| (0..=4).contains(code))
+                        .unwrap_or(1) as u8;
+                    let _ = write_exit(&mut *locked, code);
+                }
+                Err(error) => {
+                    let _ = write_error(&mut *locked, &ErrorPayload::from_io(&error));
+                }
+            }
+        }
+        // Wake the stdin pump if the child exited before the client closed stdin.
+        let _ = stream.shutdown(Shutdown::Both);
+        let _ = stdin_pump.join();
+    });
+    Ok(())
+}
+
+fn load_identity(config: &ServerConfig) -> io::Result<Identity> {
+    match &config.identity_path {
+        Some(path) => {
+            let bytes = secrets::read_identity_file_bytes(path)?;
+            secrets::read_identity(&bytes).map_err(|error| secrets::path_error(path, error))
+        }
+        None => secrets::load_target_identity(),
+    }
+}
+
+fn load_raw_identity(config: &ServerConfig) -> io::Result<Zeroizing<Vec<u8>>> {
+    match &config.identity_path {
+        Some(path) => secrets::read_identity_file_bytes(path),
+        None => secrets::load_system_identity_bytes(),
+    }
+}
+
+fn verify_recipient(identity: &Identity, expected: &str) -> io::Result<()> {
+    if identity.recipient == expected {
+        Ok(())
+    } else {
+        Err(io::Error::other("private key does not match keys/dotm.pub"))
+    }
+}
+
+fn handle_check_identity(
+    mut stream: UnixStream,
+    config: &ServerConfig,
+    expected_recipient: &str,
+) -> io::Result<()> {
+    let result = (|| -> io::Result<()> {
+        let identity = load_identity(config)?;
+        verify_recipient(&identity, expected_recipient)
+    })();
+    match result {
+        Ok(()) => write_exit(&mut stream, 0),
+        Err(error) => write_error(&mut stream, &ErrorPayload::from_io(&error)),
+    }
+}
+
+fn handle_seal_identity(
+    mut stream: UnixStream,
+    config: &ServerConfig,
+    expected_recipient: &str,
+    passphrase: SecretString,
+) -> io::Result<()> {
+    let result = (|| -> io::Result<Vec<u8>> {
+        use age::secrecy::ExposeSecret;
+        if passphrase.expose_secret().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "passphrase must be nonempty",
+            ));
+        }
+        let raw = load_raw_identity(config)?;
+        let identity = secrets::read_identity(&raw)?;
+        verify_recipient(&identity, expected_recipient)?;
+        secrets::management::protect(&raw, passphrase)
+    })();
+    match result {
+        Ok(ciphertext) => {
+            for chunk in ciphertext.chunks(STREAM_CHUNK_BYTES) {
+                write_frame(&mut stream, FrameTag::StdoutData, chunk)?;
+            }
+            write_exit(&mut stream, 0)
+        }
+        Err(error) => write_error(&mut stream, &ErrorPayload::from_io(&error)),
+    }
+}
+
+fn handle_decrypt(
+    mut stream: UnixStream,
+    config: &ServerConfig,
+    expected_recipient: Option<&str>,
+) -> io::Result<()> {
+    let identity = match (|| -> io::Result<Identity> {
+        let identity = load_identity(config)?;
+        if let Some(expected) = expected_recipient {
+            verify_recipient(&identity, expected)?;
+        }
+        Ok(identity)
+    })() {
+        Ok(identity) => identity,
+        Err(error) => return write_error(&mut stream, &ErrorPayload::from_io(&error)),
+    };
+
+    let mut reader_stream = stream.try_clone()?;
+    let mut frame_reader = FrameStdinReader::new(&mut reader_stream);
+    let mut frame_writer = FrameStdoutWriter::new(&mut stream);
+    match secrets::decrypt(&mut frame_reader, &identity, &mut frame_writer)
+        .and_then(|()| frame_writer.flush())
+    {
+        Ok(()) => write_exit(&mut stream, 0),
+        Err(error) => write_error(&mut stream, &ErrorPayload::from_io(&error)),
+    }
+}
+
+fn handle_config_update(
+    mut stream: UnixStream,
+    config: &ServerConfig,
+    key: &str,
+    value: Option<&str>,
+) -> io::Result<()> {
+    let machine_path = config
+        .machine_config
+        .as_deref()
+        .unwrap_or_else(|| std::path::Path::new(ConfigPaths::MACHINE));
+    let state = config.state_paths.clone().unwrap_or_default();
+    match ConfigPaths::update_machine(machine_path, &state, key, value) {
+        Ok(()) => write_exit(&mut stream, 0),
+        Err(error) => {
+            let kind = match &error {
+                config::Error::Io(io_error) => io_error.kind().into(),
+                config::Error::Invalid(_) => ErrorKindWire::InvalidInput,
+                _ => ErrorKindWire::Other,
+            };
+            write_error(
+                &mut stream,
+                &ErrorPayload {
+                    kind,
+                    message: error.to_string(),
+                    exit_code: Some(error.exit_code()),
+                },
+            )
+        }
+    }
+}
+
+fn send_error(stream: &mut UnixStream, kind: ErrorKindWire, message: String) -> io::Result<()> {
+    write_error(
+        stream,
+        &ErrorPayload {
+            kind,
+            message,
+            exit_code: None,
+        },
+    )
+}
+
+struct FrameStdinReader<'a> {
+    stream: &'a mut UnixStream,
+    buffer: Vec<u8>,
+    offset: usize,
+    eof: bool,
+}
+
+impl<'a> FrameStdinReader<'a> {
+    fn new(stream: &'a mut UnixStream) -> Self {
+        Self {
+            stream,
+            buffer: Vec::new(),
+            offset: 0,
+            eof: false,
+        }
+    }
+}
+
+impl Read for FrameStdinReader<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.offset < self.buffer.len() {
+                let count = (self.buffer.len() - self.offset).min(output.len());
+                output[..count].copy_from_slice(&self.buffer[self.offset..self.offset + count]);
+                self.offset += count;
+                if self.offset == self.buffer.len() {
+                    self.buffer.clear();
+                    self.offset = 0;
+                }
+                return Ok(count);
+            }
+            if self.eof {
+                return Ok(0);
+            }
+            match read_frame(self.stream)? {
+                Some((FrameTag::StdinData, data)) => {
+                    self.buffer = data;
+                    self.offset = 0;
+                }
+                Some((FrameTag::StdinEof, _)) | None => {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                Some(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unexpected frame while reading daemon stdin",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+struct FrameStdoutWriter<'a> {
+    stream: &'a mut UnixStream,
+    buffer: Zeroizing<Vec<u8>>,
+}
+
+impl<'a> FrameStdoutWriter<'a> {
+    fn new(stream: &'a mut UnixStream) -> Self {
+        Self {
+            stream,
+            buffer: Zeroizing::new(Vec::with_capacity(STREAM_CHUNK_BYTES)),
+        }
+    }
+}
+
+impl Write for FrameStdoutWriter<'_> {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        self.buffer.extend_from_slice(input);
+        while self.buffer.len() >= STREAM_CHUNK_BYTES {
+            write_frame(
+                self.stream,
+                FrameTag::StdoutData,
+                &self.buffer[..STREAM_CHUNK_BYTES],
+            )?;
+            self.buffer.drain(..STREAM_CHUNK_BYTES);
+        }
+        Ok(input.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.buffer.is_empty() {
+            write_frame(self.stream, FrameTag::StdoutData, &self.buffer)?;
+            self.buffer.clear();
+        }
+        self.stream.flush()
+    }
+}

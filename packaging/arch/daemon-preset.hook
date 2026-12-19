@@ -1,0 +1,9 @@
+[Trigger]
+Type = Path
+Operation = Install
+Target = usr/lib/systemd/system/dotm.socket
+
+[Action]
+Description = Applying systemd preset for dotm.socket...
+When = PostTransaction
+Exec = /usr/bin/systemctl preset dotm.socket

@@ -52,4 +52,14 @@ package() {
         "$pkgdir/usr/lib/tmpfiles.d/dotm.conf"
     install -Dm644 "$startdir/state.hook" \
         "$pkgdir/usr/share/libalpm/hooks/22-dotm-state.hook"
+    install -Dm644 "$startdir/dotm.socket" \
+        "$pkgdir/usr/lib/systemd/system/dotm.socket"
+    install -Dm644 "$startdir/dotm.service" \
+        "$pkgdir/usr/lib/systemd/system/dotm.service"
+    install -Dm644 "$startdir/50-dotm.preset" \
+        "$pkgdir/usr/lib/systemd/system-preset/50-dotm.preset"
+    install -Dm644 "$startdir/daemon-preset.hook" \
+        "$pkgdir/usr/share/libalpm/hooks/23-dotm-daemon-preset.hook"
+    install -Dm644 "$startdir/daemon-reload.hook" \
+        "$pkgdir/usr/share/libalpm/hooks/31-dotm-daemon-reload.hook"
 }

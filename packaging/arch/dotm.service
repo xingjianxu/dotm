@@ -1,0 +1,17 @@
+[Unit]
+Description=dotm privileged operations service
+Documentation=https://xingjianxu.github.io/dotm/
+Requires=dotm.socket
+After=dotm.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/dotm __daemon
+User=root
+Group=root
+WorkingDirectory=/
+UMask=0022
+KillMode=process
+StandardInput=null
+StandardOutput=journal
+StandardError=journal

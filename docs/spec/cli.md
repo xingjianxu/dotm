@@ -50,7 +50,7 @@ dotm ports get sshd --host lab
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
 | `--bundle -` | 目标端从标准输入按两段式帧协议接收控制请求头与完整包，核对整包摘要后，从清单读取逻辑 host，在接收端执行。 |
-| `--sudo` | 对 `plan`、`apply`、`diff`、`pull` 请求目标端提权，对 `import` 请求本机读取进程提权。省略时仅从工作区发起的本机 `apply` 按需提权。 |
+| `--sudo` | 对 `plan`、`apply`、`diff`、`pull` 显式请求目标端经 `sudo` 提权，对 `import` 请求本机读取进程提权。省略时，若目标机启用了 `dotm.socket` 且登录账号属于 `dotm` 组，本机和远程均自动经 `/run/dotm/dotm.sock` 完成特权执行；否则仅从工作区发起的本机 `apply` 按需调用 `sudo`。 |
 | `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
 | `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
 | `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
@@ -114,7 +114,7 @@ repo = "/home/alice/dotfiles"
 jobs = 4
 ```
 
-直接运行 `dotm config` 显示有效值及其来源，包括 host 是手工预设、已绑定还是取自系统 hostname。`dotm config set <键> <值>` 和 `dotm config unset <键>` 按键选择文件，在成功校验后原子保存该项，保留同文件内的其他设置。写入 `/etc/dotm/config.toml` 需要相应权限，用户级设置由当前账号自行维护。
+直接运行 `dotm config` 显示有效值及其来源，包括 host 是手工预设、已绑定还是取自系统 hostname。`dotm config set <键> <值>` 和 `dotm config unset <键>` 按键选择文件，在成功校验后原子保存该项，保留同文件内的其他设置。修改 `/etc/dotm/config.toml` 时，`dotm` 组账号在启用 `dotm.socket` 后可自动通过 `/run/dotm/dotm.sock` 完成写入，否则需要 `root` 权限；用户级设置由当前账号自行维护。
 
 系统文件保存 host 预设，SQLite 保存首次实际应用建立的绑定。`config unset host` 只在应用锁保护下清除 TOML 中的键，不因机器已绑定而拒绝。手工编辑 TOML 后若预设与绑定冲突，`plan` 和 `apply` 报告两个名称并停止。SSH 地址继续由仓库根目录的 `hosts.rb` 管理，默认编辑器沿用 `VISUAL` 和 `EDITOR`。
 

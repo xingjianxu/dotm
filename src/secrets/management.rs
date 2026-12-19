@@ -469,6 +469,14 @@ pub fn export(workspace_path: &Path, output: &Path, selected: Option<&Path>) -> 
     let _workspace = workspace::cancellable_lock(workspace_path, &cancellation)?;
     let recipient = verified_recipient(workspace_path)?;
     outside_workspace(workspace_path, parent_directory(output))?;
+    if selected.is_none() && crate::daemon::client::try_check_identity(&recipient)? {
+        let passphrase = new_passphrase(&cancellation)?;
+        cancellation.check()?;
+        let encoded = crate::daemon::client::try_seal_identity(&recipient, &passphrase)?
+            .ok_or_else(|| io::Error::other("dotm daemon became unavailable during export"))?;
+        return private_file::create(output, false, |file, _| file.write_all(&encoded))
+            .map_err(|error| path_error(output, error));
+    }
     let unlocked = Store::open(workspace_path, selected, Access::Read, &cancellation)?.read(
         &recipient,
         Access::Read,
@@ -629,6 +637,16 @@ pub fn seal_for_installation(
     selected: Option<&Path>,
 ) -> io::Result<Vec<u8>> {
     let cancellation = Cancellation::watch()?;
+    if selected.is_none() && crate::daemon::client::try_check_identity(recipient)? {
+        let passphrase = prompt("Installation passphrase: ", &cancellation)?;
+        let confirmation = prompt("Confirm installation passphrase: ", &cancellation)?;
+        if passphrase.expose_secret() != confirmation.expose_secret() {
+            return Err(io::Error::other("installation passphrases do not match"));
+        }
+        cancellation.check()?;
+        return crate::daemon::client::try_seal_identity(recipient, &passphrase)?
+            .ok_or_else(|| io::Error::other("dotm daemon became unavailable during sealing"));
+    }
     let unlocked = Store::open(workspace_path, selected, Access::Read, &cancellation)?.read(
         recipient,
         Access::Read,
@@ -676,7 +694,7 @@ fn unseal(ciphertext: &[u8], passphrase: &SecretString) -> io::Result<Zeroizing<
     Ok(raw)
 }
 
-fn protect(raw: &[u8], passphrase: SecretString) -> io::Result<Vec<u8>> {
+pub(crate) fn protect(raw: &[u8], passphrase: SecretString) -> io::Result<Vec<u8>> {
     let mut ciphertext = Vec::new();
     workspace::encrypt_into(
         raw,

@@ -45,6 +45,7 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 
 - 创建系统组 `dotm`。
 - 创建状态目录 `/var/lib/dotm`、锁文件 `/run/dotm/apply.lock`，并初始化状态数据库 `/var/lib/dotm/state.db`。
+- 安装并默认启用按需拉起的特权 socket 单元 `dotm.socket`（`/run/dotm/dotm.sock`，`root:dotm`、`0660`）与 `dotm.service`（空闲自动退出）。
 
 ### 使用已发布的 Arch 包
 
@@ -180,17 +181,17 @@ dotm apply    # 自动打包、重新检查并应用变更
 
 ### 什么时候需要 `sudo`？
 
-dotm 在本机采用了**尽量少提权**的设计：
+dotm 在 Arch Linux 上通过 `dotm.socket`（`/run/dotm/dotm.sock`）提供按需拉起的本地特权服务，同时保留 `sudo` 回退路径：
 
-- **`dotm apply`（本机自动按需提权）**：
-  - 如果你只需要修改自己家目录下的文件和用户级服务，**并且你的账号在 `dotm` 系统组中**，那么 `dotm apply` 全程免 `sudo` 直接完成。
-  - 如果本轮变更涉及 `/etc/`、安装软件包、管理系统服务、修改其他用户文件，或者你的账号不在 `dotm` 组（无法写 `/var/lib/dotm/state.db`），dotm 会在写入任何内容前说明原因，并自动调用 `sudo` 完成一次提权。
-  - 即使触发了 `sudo`，**读取配置仓库、执行 Ruby 代码和打包仍然以你的普通账号运行**，只有写入目标系统那一步才提权。
-- **`dotm plan`（默认不自动提权）**：
-  - 任意本地用户都可以不加 `sudo` 直接预览。
-  - 如果涉及需要 root 权限才能读取的系统文件或主机私钥，预览会提示不完整（退出码 `3`），此时显式加上 `dotm plan --sudo` 即可。
+- **加入 `dotm` 组（推荐日常用法，免 `sudo`）**：
+  - 当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，本机 `dotm plan`、`dotm apply`、`dotm diff`、`dotm pull`、默认使用系统私钥的 `dotm decrypt` / `dotm secret edit` / `dotm key export` / `dotm installer build` 以及 `dotm config set host` 均自动通过 `/run/dotm/dotm.sock` 执行，无需 `sudo` 或 `--sudo`，`/etc/dotm/age/keys.txt` 保持 `root:root` `0600` 不暴露给非 root 用户。
+  - **读取配置仓库、执行 Ruby 代码和打包始终以你的普通账号运行**；只有目标端写入或受控密钥解密在按需拉起的 `dotm.service`（空闲 30 秒自动退出）中执行。
+  - 注意：加入 `dotm` 组在安全边界上等价于授予本机管理员权限，请仅把受信任的管理员或部署账号加入该组。
+- **未加入 `dotm` 组或未启用 `dotm.socket`（按需回退 `sudo`）**：
+  - `dotm apply` 遇到需要管理员权限的资源或私钥时，会在写入前说明原因并自动调用 `sudo` 完成一次提权。
+  - `dotm plan` 遇到需要 root 权限的系统文件或私钥时提示预览不完整（退出码 `3`），此时显式加上 `dotm plan --sudo` 即可。
 
-如果你信任当前账号并希望平时改个人 dotfiles 时不再弹密码提示，可以把自己加入 `dotm` 组（重新登录后生效）：
+把受信任的管理员账号加入 `dotm` 组（重新登录后生效）：
 
 ```bash
 sudo usermod -aG dotm "$(id -un)"
@@ -221,21 +222,21 @@ host "lab", ip: "192.0.2.20"
 ### 2. 单机与批量部署
 
 ```bash
-# 预览并部署单台远程主机
+# 目标机已启用 dotm.socket 且 SSH 登录账号在 dotm 组时，无需 --sudo
 dotm plan --host lab
 dotm apply --host lab
 
-# 需要 root 权限时，远程操作必须显式加上 --sudo
+# 目标机未启用 dotm.socket 或登录账号不在 dotm 组时，可显式加上 --sudo
 dotm plan --host lab --sudo
 dotm apply --host lab --sudo
 
 # 同时预览或部署多台主机
-dotm plan --host lab --host workstation --sudo
-dotm apply --host lab --host workstation --sudo
+dotm plan --host lab --host workstation
+dotm apply --host lab --host workstation
 ```
 
 关于远程部署的几点说明：
-- **远程提权**：通过 SSH 执行时，dotm 不会自动弹交互式 sudo 密码提示，而是通过 `sudo -n` 执行。因此加上 `--sudo` 时，目标机的 sudoers 策略需要允许该 SSH 登录账号非交互执行 `/usr/bin/dotm`。
+- **远程提权**：目标机默认启用 `dotm.socket`，当 SSH 登录账号属于 `dotm` 组时，远端 `dotm` 会自动经本机 `/run/dotm/dotm.sock` 执行，无需 `--sudo` 和免密 `sudoers`。若未启用 `dotm.socket` 而显式传入 `--sudo`，dotm 会通过 `sudo -n` 执行，此时目标机的 sudoers 策略需要允许该 SSH 登录账号非交互执行 `/usr/bin/dotm`。
 - **并发控制**：一次指定多个 `--host` 时，dotm 默认最多同时处理 4 台主机，并按你传入的顺序汇总结果。想改成逐台串行执行，可以运行 `dotm config set jobs 1`。
 - **远程首次绑定**：远程主机首次 `apply` 通过预检后，会自动绑定你在 `--host` 里指定的逻辑主机名。
 

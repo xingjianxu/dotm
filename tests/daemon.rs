@@ -1,0 +1,587 @@
+use std::fs::{self, Permissions};
+use std::io::{self, Cursor, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use age::secrecy::{ExposeSecret, SecretString};
+use dotm::config::ConfigPaths;
+use dotm::daemon::protocol::{
+    Envelope, FrameTag, PROTOCOL_VERSION, Request, TargetRequest, read_frame, write_frame,
+};
+use dotm::daemon::{AuthPolicy, Client, Server, ServerConfig};
+use dotm::secrets;
+use dotm::state::StatePaths;
+use nix::unistd::geteuid;
+use tempfile::TempDir;
+
+struct RunningServer {
+    socket_path: std::path::PathBuf,
+    shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<thread::JoinHandle<io::Result<()>>>,
+}
+
+impl RunningServer {
+    fn start(dir: &Path, config: ServerConfig) -> Self {
+        let socket_path = dir.join("dotm.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind test daemon socket");
+        let server = Server::new(config);
+        let shutdown = server.shutdown_handle();
+        let handle = thread::spawn(move || server.serve(listener));
+        Self {
+            socket_path,
+            shutdown,
+            handle: Some(handle),
+        }
+    }
+
+    fn connect(&self) -> Client {
+        Client::connect_to(&self.socket_path, Some(geteuid().as_raw()))
+            .expect("connect to test daemon")
+            .expect("test daemon should be reachable")
+    }
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn generate_test_identity(dir: &Path) -> (std::path::PathBuf, String) {
+    let key = age::pq::Identity::generate();
+    let recipient = key.to_public().to_string();
+    let path = dir.join("keys.txt");
+    fs::write(&path, format!("{}\n", key.to_string().expose_secret())).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    (path, recipient)
+}
+
+fn encrypt_for_recipient(recipient: &str, plaintext: &[u8]) -> Vec<u8> {
+    let parsed: age::pq::Recipient = recipient.parse().expect("valid age recipient");
+    let encryptor =
+        age::Encryptor::with_recipients(std::iter::once(&parsed as &dyn age::Recipient))
+            .expect("encryptor");
+    let mut output = Vec::new();
+    let mut writer = encryptor.wrap_output(&mut output).unwrap();
+    writer.write_all(plaintext).unwrap();
+    writer.finish().unwrap();
+    output
+}
+
+fn test_config() -> ServerConfig {
+    ServerConfig {
+        auth: AuthPolicy::SameUid(geteuid().as_raw()),
+        idle_timeout: None,
+        executable: None,
+        identity_path: None,
+        machine_config: None,
+        state_paths: None,
+        inherit_env: false,
+    }
+}
+
+#[test]
+fn decrypt_streams_small_and_large_ciphertexts_and_checks_recipient() {
+    let temp = TempDir::new().unwrap();
+    let (identity_path, recipient) = generate_test_identity(temp.path());
+    let mut config = test_config();
+    config.identity_path = Some(identity_path);
+    let server = RunningServer::start(temp.path(), config);
+
+    let small_plain = b"hello dotm daemon secret\n";
+    let small_cipher = encrypt_for_recipient(&recipient, small_plain);
+    let decrypted = server
+        .connect()
+        .decrypt_bytes(&small_cipher, Some(&recipient))
+        .expect("decrypt small secret");
+    assert_eq!(decrypted.as_slice(), small_plain);
+
+    // Multi-chunk streaming (> 192 KiB)
+    let large_plain: Vec<u8> = (0..220_000).map(|i| (i % 251) as u8).collect();
+    let large_cipher = encrypt_for_recipient(&recipient, &large_plain);
+    let mut streamed = Vec::new();
+    server
+        .connect()
+        .decrypt(Cursor::new(large_cipher), None, &mut streamed)
+        .expect("decrypt large secret");
+    assert_eq!(streamed, large_plain);
+
+    // Mismatched expected recipient must fail.
+    let (_, other_recipient) = generate_test_identity(&temp.path().join("other").tap_mkdir());
+    let mismatch = server
+        .connect()
+        .decrypt_bytes(&small_cipher, Some(&other_recipient))
+        .unwrap_err();
+    assert!(
+        mismatch.to_string().contains("does not match"),
+        "unexpected mismatch error: {mismatch}"
+    );
+
+    // Corrupted ciphertext must fail cleanly.
+    let bad = server
+        .connect()
+        .decrypt_bytes(b"not an age ciphertext", None)
+        .unwrap_err();
+    assert_ne!(bad.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn decrypt_early_broken_pipe_does_not_deadlock() {
+    struct FailAfterFirstWrite(bool);
+
+    impl Write for FailAfterFirstWrite {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if !self.0 {
+                self.0 = true;
+                Ok(buf.len())
+            } else {
+                Err(io::Error::from(io::ErrorKind::BrokenPipe))
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let temp = TempDir::new().unwrap();
+    let (identity_path, recipient) = generate_test_identity(temp.path());
+    let mut config = test_config();
+    config.identity_path = Some(identity_path);
+    let server = RunningServer::start(temp.path(), config);
+
+    // 1.5 MiB plaintext exceeds typical Unix socket buffer sizes so missing
+    // socket shutdown on early output error would deadlock permanently.
+    let huge_plain: Vec<u8> = (0..1_500_000).map(|i| (i % 251) as u8).collect();
+    let huge_cipher = encrypt_for_recipient(&recipient, &huge_plain);
+    let started = Instant::now();
+    let err = server
+        .connect()
+        .decrypt(
+            Cursor::new(huge_cipher),
+            Some(&recipient),
+            FailAfterFirstWrite(false),
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "decrypt took too long on broken pipe"
+    );
+
+    // Server must remain responsive after client aborted mid-stream.
+    server
+        .connect()
+        .check_identity(&recipient)
+        .expect("server should remain healthy after broken pipe");
+}
+
+#[test]
+fn check_and_seal_identity_with_passphrase() {
+    let temp = TempDir::new().unwrap();
+    let (identity_path, recipient) = generate_test_identity(temp.path());
+    let mut config = test_config();
+    config.identity_path = Some(identity_path);
+    let server = RunningServer::start(temp.path(), config);
+
+    server
+        .connect()
+        .check_identity(&recipient)
+        .expect("matching recipient should succeed");
+
+    let (_, other_recipient) = generate_test_identity(&temp.path().join("other").tap_mkdir());
+    assert!(server.connect().check_identity(&other_recipient).is_err());
+
+    let empty = SecretString::from("");
+    let err = server
+        .connect()
+        .seal_identity(&recipient, &empty)
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+    let passphrase = SecretString::from("correct horse battery staple");
+    let sealed = server
+        .connect()
+        .seal_identity(&recipient, &passphrase)
+        .expect("seal identity");
+
+    // Verify the sealed output decrypts with the passphrase back to the exact identity.
+    let decryptor = age::Decryptor::new_buffered(sealed.as_slice()).expect("valid age header");
+    assert!(decryptor.is_scrypt());
+    let scrypt = age::scrypt::Identity::new(passphrase);
+    let mut raw = Vec::new();
+    io::Read::read_to_end(
+        &mut decryptor
+            .decrypt(std::iter::once(&scrypt as &dyn age::Identity))
+            .unwrap(),
+        &mut raw,
+    )
+    .unwrap();
+    let parsed = secrets::read_identity(&raw).expect("valid native age identity");
+    assert_eq!(parsed.recipient, recipient);
+}
+
+#[test]
+fn config_update_writes_machine_keys_and_preserves_exit_codes() {
+    let temp = TempDir::new().unwrap();
+    let machine_config = temp.path().join("etc/dotm/config.toml");
+    fs::create_dir_all(temp.path().join("var/lib/dotm")).unwrap();
+    fs::create_dir_all(temp.path().join("run/dotm")).unwrap();
+    let state_paths = StatePaths {
+        database: temp.path().join("var/lib/dotm/state.db"),
+        apply_lock: temp.path().join("run/dotm/apply.lock"),
+    };
+    fs::write(&state_paths.apply_lock, b"").unwrap();
+    let mut config = test_config();
+    config.machine_config = Some(machine_config.clone());
+    config.state_paths = Some(state_paths.clone());
+    let server = RunningServer::start(temp.path(), config);
+
+    server
+        .connect()
+        .config_update("host", Some("lab"))
+        .expect("set host");
+    server
+        .connect()
+        .config_update("aur_user", Some("builder"))
+        .expect("set aur_user");
+    let loaded = dotm::config::load_machine(&machine_config).expect("load updated machine config");
+    assert_eq!(loaded.host.as_deref(), Some("lab"));
+    assert_eq!(loaded.aur_user.as_deref(), Some("builder"));
+
+    server
+        .connect()
+        .config_update("host", None)
+        .expect("unset host");
+    let loaded = dotm::config::load_machine(&machine_config).expect("load after unset");
+    assert_eq!(loaded.host, None);
+    assert_eq!(loaded.aur_user.as_deref(), Some("builder"));
+
+    // User-scoped key must be rejected with exit code 2.
+    let user_key_err = server
+        .connect()
+        .config_update("repo", Some("/tmp/repo"))
+        .unwrap_err();
+    assert_eq!(user_key_err.exit_code(), 2);
+
+    // Invalid host name must be rejected with exit code 2.
+    let invalid_err = server
+        .connect()
+        .config_update("host", Some("bad/host"))
+        .unwrap_err();
+    assert_eq!(invalid_err.exit_code(), 2);
+
+    // Binding conflict must preserve exit code 4.
+    let connection = rusqlite::Connection::open(&state_paths.database).unwrap();
+    connection
+        .execute_batch(dotm::state::HOST_BINDING_SCHEMA)
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO host_binding (singleton, host) VALUES (1, ?)",
+            ["prod"],
+        )
+        .unwrap();
+    drop(connection);
+    let conflict_err = server
+        .connect()
+        .config_update("host", Some("lab"))
+        .unwrap_err();
+    assert_eq!(conflict_err.exit_code(), 4);
+    assert!(conflict_err.to_string().contains("host binding conflict"));
+
+    // Direct helper verifies machine key filter.
+    assert!(ConfigPaths::is_machine_key("host"));
+    assert!(ConfigPaths::is_machine_key("aur_user"));
+    assert!(!ConfigPaths::is_machine_key("repo"));
+}
+
+#[test]
+fn target_and_sync_read_proxy_streaming_argv_and_clean_env() {
+    let temp = TempDir::new().unwrap();
+    let script = temp.path().join("fake-dotm.sh");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+set -eu
+printf 'ARGS:%s\n' "$*"
+printf 'ENV_SECRET:%s\n' "${DOTM_UNTRUSTED_CALLER_VAR:-clean}"
+printf 'WARN:live stderr\n' >&2
+case " $* " in
+  *" --local-host-probe "*)
+    printf '{"binding":"lab"}\n'
+    ;;
+esac
+case " $* " in
+  *" --local-withdrawal-preflight "*)
+    IFS= read -r first_line || true
+    printf 'PREFLIGHT_IN:%s\n' "$first_line"
+    printf '{"host":"lab","bundle_sha256":"abc","delete_candidates":[]}\n'
+    ;;
+esac
+while IFS= read -r line; do
+  printf 'STDIN:%s\n' "$line"
+done
+exit 3
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, Permissions::from_mode(0o755)).unwrap();
+
+    let mut config = test_config();
+    config.executable = Some(script);
+    config.inherit_env = false;
+    let server = RunningServer::start(temp.path(), config);
+
+    // 1. Streaming proxy_stdio for Target (SSH remote path).
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let code = server
+        .connect()
+        .proxy_stdio(
+            Request::Target(TargetRequest {
+                apply: true,
+                json: true,
+                color: None,
+                verbose: false,
+                output_width: None,
+                host_probe: false,
+                withdrawal_preflight: false,
+            }),
+            Cursor::new(b"bundle-payload\n".to_vec()),
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("proxy target");
+    assert_eq!(code, 3);
+    let out = String::from_utf8(stdout).unwrap();
+    let err = String::from_utf8(stderr).unwrap();
+    assert!(out.contains("ARGS:apply --bundle - --json\n"), "out={out}");
+    assert!(out.contains("ENV_SECRET:clean\n"), "out={out}");
+    assert!(out.contains("STDIN:bundle-payload\n"), "out={out}");
+    assert!(err.contains("WARN:live stderr\n"), "err={err}");
+
+    // 2. Interactive TargetSession (host_probe + withdrawal_preflight).
+    let mut session = server
+        .connect()
+        .start_target(TargetRequest {
+            apply: true,
+            json: false,
+            color: Some("always".to_owned()),
+            verbose: true,
+            output_width: Some(100),
+            host_probe: true,
+            withdrawal_preflight: true,
+        })
+        .expect("start target session");
+    let mut session_stderr = Vec::new();
+    let args_line = session
+        .read_stdout_line(&mut session_stderr)
+        .unwrap()
+        .unwrap();
+    assert!(
+        args_line.contains("apply --bundle - --color always --verbose --local-output-width 100 --local-host-probe --local-withdrawal-preflight"),
+        "args_line={args_line}"
+    );
+    let env_line = session
+        .read_stdout_line(&mut session_stderr)
+        .unwrap()
+        .unwrap();
+    assert_eq!(env_line, "ENV_SECRET:clean\n");
+    let probe_line = session
+        .read_stdout_line(&mut session_stderr)
+        .unwrap()
+        .unwrap();
+    assert_eq!(probe_line, "{\"binding\":\"lab\"}\n");
+
+    session.write_stdin(b"preflight-frame\n").unwrap();
+    let preflight_echo = session
+        .read_stdout_line(&mut session_stderr)
+        .unwrap()
+        .unwrap();
+    assert_eq!(preflight_echo, "PREFLIGHT_IN:preflight-frame\n");
+    let preview_line = session
+        .read_stdout_line(&mut session_stderr)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        preview_line,
+        "{\"host\":\"lab\",\"bundle_sha256\":\"abc\",\"delete_candidates\":[]}\n"
+    );
+
+    let mut final_stdout = Vec::new();
+    let (exit_code, reported) = session
+        .finish(
+            Some(b"final-apply-frame\n".to_vec()),
+            &mut final_stdout,
+            &mut session_stderr,
+        )
+        .unwrap();
+    assert_eq!(exit_code, 3);
+    assert!(reported);
+    assert_eq!(
+        String::from_utf8(final_stdout).unwrap(),
+        "STDIN:final-apply-frame\n"
+    );
+
+    // 3. SyncRead with --host-probe.
+    let mut sync_out = Vec::new();
+    let mut sync_err = Vec::new();
+    let sync_code = server
+        .connect()
+        .proxy_stdio(
+            Request::SyncRead { host_probe: true },
+            io::empty(),
+            &mut sync_out,
+            &mut sync_err,
+        )
+        .expect("proxy sync read");
+    assert_eq!(sync_code, 3);
+    let sync_out = String::from_utf8(sync_out).unwrap();
+    assert!(
+        sync_out.contains("ARGS:__sync-read --host-probe\n"),
+        "sync_out={sync_out}"
+    );
+}
+
+#[test]
+fn rejects_unauthorized_peers_spoofed_server_and_invalid_requests() {
+    let temp = TempDir::new().unwrap();
+
+    // 1. Server rejects unauthorized peer (DenyAll policy).
+    let mut denied_config = test_config();
+    denied_config.auth = AuthPolicy::DenyAll;
+    let denied_server =
+        RunningServer::start(&temp.path().join("denied").tap_mkdir(), denied_config);
+    let err = denied_server
+        .connect()
+        .check_identity("age1example")
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+    // 2. Client refuses daemon socket owned by an unexpected UID.
+    let ok_dir = temp.path().join("ok").tap_mkdir();
+    let ok_server = RunningServer::start(&ok_dir, test_config());
+    let wrong_uid = geteuid().as_raw().wrapping_add(1);
+    let spoofed = Client::connect_to(&ok_server.socket_path, Some(wrong_uid)).err();
+    assert_eq!(
+        spoofed.map(|e| e.kind()),
+        Some(io::ErrorKind::PermissionDenied)
+    );
+
+    // 3. Server rejects unsupported protocol version and invalid Target flags.
+    let mut raw = UnixStream::connect(&ok_server.socket_path).unwrap();
+    let bad_version = serde_json::to_vec(&Envelope {
+        version: PROTOCOL_VERSION + 1,
+        request: Request::SyncRead { host_probe: false },
+    })
+    .unwrap();
+    write_frame(&mut raw, FrameTag::Request, &bad_version).unwrap();
+    let (tag, payload) = read_frame(&mut raw).unwrap().unwrap();
+    assert_eq!(tag, FrameTag::Error);
+    assert!(String::from_utf8_lossy(&payload).contains("unsupported daemon protocol version"));
+
+    let mut bad_out = Vec::new();
+    let mut bad_err = Vec::new();
+    let bad_color = ok_server
+        .connect()
+        .proxy_stdio(
+            Request::Target(TargetRequest {
+                apply: false,
+                json: false,
+                color: Some("purple".to_owned()),
+                verbose: false,
+                output_width: None,
+                host_probe: false,
+                withdrawal_preflight: false,
+            }),
+            io::empty(),
+            &mut bad_out,
+            &mut bad_err,
+        )
+        .unwrap_err();
+    assert_eq!(bad_color.kind(), io::ErrorKind::InvalidInput);
+
+    let zero_width = ok_server
+        .connect()
+        .proxy_stdio(
+            Request::Target(TargetRequest {
+                apply: false,
+                json: false,
+                color: None,
+                verbose: false,
+                output_width: Some(0),
+                host_probe: false,
+                withdrawal_preflight: false,
+            }),
+            io::empty(),
+            &mut bad_out,
+            &mut bad_err,
+        )
+        .unwrap_err();
+    assert_eq!(zero_width.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn server_exits_after_idle_timeout() {
+    let temp = TempDir::new().unwrap();
+    let socket_path = temp.path().join("idle.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+
+    let mut config = test_config();
+    config.idle_timeout = Some(Duration::from_millis(150));
+    let server = Server::new(config);
+    let started = Instant::now();
+    let handle = thread::spawn(move || server.serve(listener));
+
+    // Confirm a request works before idle exit.
+    let client = Client::connect_to(&socket_path, Some(geteuid().as_raw()))
+        .unwrap()
+        .unwrap();
+    let _ = client.check_identity("age1unused");
+
+    handle
+        .join()
+        .expect("server thread panicked")
+        .expect("server should exit cleanly on idle timeout");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn cli_daemon_commands_require_root() {
+    if geteuid().is_root() {
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_dotm");
+    for subcommand in ["__daemon", "__reload-daemon"] {
+        let output = Command::new(bin).arg(subcommand).output().unwrap();
+        assert!(
+            !output.status.success(),
+            "expected {subcommand} to fail when non-root"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("requires root"),
+            "unexpected stderr for {subcommand}: {stderr}"
+        );
+    }
+}
+
+trait TapMkdir {
+    fn tap_mkdir(self) -> std::path::PathBuf;
+}
+
+impl TapMkdir for std::path::PathBuf {
+    fn tap_mkdir(self) -> std::path::PathBuf {
+        fs::create_dir_all(&self).unwrap();
+        self
+    }
+}

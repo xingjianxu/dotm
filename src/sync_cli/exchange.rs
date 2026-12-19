@@ -44,7 +44,39 @@ pub(super) fn local_host() -> Result<String, Failure> {
     Ok(serde_json::from_slice(&probe.stdout).map_err(io::Error::other)?)
 }
 
+pub(super) fn local_host_via_daemon() -> Result<Option<String>, Failure> {
+    let Some(client) = dotm::daemon::Client::connect()? else {
+        return Ok(None);
+    };
+    let mut stdout = Vec::new();
+    let code = client.proxy_stdio(
+        dotm::daemon::Request::SyncRead { host_probe: true },
+        io::empty(),
+        &mut stdout,
+        io::stderr().lock(),
+    )?;
+    if code != 0 {
+        return Err(Failure(
+            3,
+            "cannot read the local host binding via dotm daemon".into(),
+        ));
+    }
+    Ok(Some(
+        serde_json::from_slice(&stdout).map_err(io::Error::other)?,
+    ))
+}
+
 pub(crate) fn serve(host_probe: bool) -> io::Result<u8> {
+    if !nix::unistd::geteuid().is_root()
+        && let Some(client) = dotm::daemon::Client::connect()?
+    {
+        return client.proxy_stdio(
+            dotm::daemon::Request::SyncRead { host_probe },
+            io::stdin(),
+            io::stdout().lock(),
+            io::stderr().lock(),
+        );
+    }
     if host_probe {
         let machine = dotm::config::load_machine(Path::new(dotm::config::ConfigPaths::MACHINE))
             .map_err(io::Error::other)?;
@@ -140,4 +172,45 @@ pub(super) fn read(
         return Err(Failure(4, "target inspected a different bundle".into()));
     }
     Ok(result.entries)
+}
+
+pub(super) fn try_read_via_daemon(
+    request: &Request,
+    package: &EvaluatedBundle,
+) -> Result<Option<Vec<Entry>>, Failure> {
+    let Some(client) = dotm::daemon::Client::connect()? else {
+        return Ok(None);
+    };
+    let digest = package.verified.sha256();
+    let mut stdin_bytes = Vec::new();
+    serde_json::to_writer(&mut stdin_bytes, request).map_err(io::Error::other)?;
+    stdin_bytes.push(b'\n');
+    transport::send(&mut stdin_bytes, &package.bytes, digest)?;
+
+    let mut bytes = Vec::new();
+    let code = client.proxy_stdio(
+        dotm::daemon::Request::SyncRead { host_probe: false },
+        io::Cursor::new(stdin_bytes),
+        &mut bytes,
+        io::stderr().lock(),
+    )?;
+    if code != 0 {
+        return Err(Failure(
+            match code {
+                3 => 3,
+                4 => 4,
+                _ => 1,
+            },
+            format!("target inspection failed (exit status: {code})"),
+        ));
+    }
+    if bytes.len() as u64 > bundle::MAX_UNCOMPRESSED_BYTES {
+        return Err(Failure(4, "target response exceeds size limit".into()));
+    }
+    let result: Response = serde_json::from_slice(&bytes)
+        .map_err(|_| Failure(4, "invalid target inspection response".into()))?;
+    if result.bundle_sha256 != digest {
+        return Err(Failure(4, "target inspected a different bundle".into()));
+    }
+    Ok(Some(result.entries))
 }

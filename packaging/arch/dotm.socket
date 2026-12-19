@@ -1,0 +1,15 @@
+[Unit]
+Description=dotm privileged operations socket
+Documentation=https://xingjianxu.github.io/dotm/
+After=systemd-tmpfiles-setup.service
+
+[Socket]
+ListenStream=/run/dotm/dotm.sock
+SocketUser=root
+SocketGroup=dotm
+SocketMode=0660
+DirectoryMode=2775
+Accept=no
+
+[Install]
+WantedBy=sockets.target

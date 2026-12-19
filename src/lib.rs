@@ -2,6 +2,7 @@ pub mod apply;
 pub mod build;
 pub mod bundle;
 pub mod config;
+pub mod daemon;
 mod packages;
 #[doc(hidden)]
 pub mod resources;

@@ -311,6 +311,41 @@ fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::R
             );
         }
         Ok(options) if options.stdin => {
+            if !nix::unistd::geteuid().is_root() {
+                match dotm::daemon::Client::connect() {
+                    Ok(Some(client)) => {
+                        let color = (!json).then(|| {
+                            match options.color {
+                                Color::Auto => "auto",
+                                Color::Always => "always",
+                                Color::Never => "never",
+                            }
+                            .to_owned()
+                        });
+                        let request = dotm::daemon::Request::Target(dotm::daemon::TargetRequest {
+                            apply,
+                            json,
+                            color,
+                            verbose: !json && options.verbose,
+                            output_width: (!json).then_some(options.local_output_width).flatten(),
+                            host_probe: options.host_probe,
+                            withdrawal_preflight: options.withdrawal_preflight,
+                        });
+                        return client.proxy_stdio(request, io::stdin(), &mut stdout, &mut stderr);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        outcome.failure(1, error);
+                        for error in &outcome.plan.errors {
+                            output::write_error(&mut stderr, err_color, diagnostic(error, json))?;
+                        }
+                        if json {
+                            write_json(&mut stdout, &outcome, report_apply)?;
+                        }
+                        return Ok(outcome.exit_code);
+                    }
+                }
+            }
             let mut input = io::stdin().lock();
             let ready = if options.host_probe {
                 match probe_binding(&mut stdout, &state, apply) {
@@ -539,42 +574,106 @@ fn run_workspace(
         state.read_binding()
     };
     let mut target = None;
-    if consider_sudo
-        && let Err(error) = &binding
-        && error.permission_denied()
-    {
-        output::write_warning(
-            stderr,
-            options.color,
-            format!("需要 sudo 读取本机主机绑定: {error}"),
-        )?;
-        let Some(mut privileged) = start_sudo(
-            outcome,
-            apply,
-            options.json,
-            true,
-            terminal.is_some(),
-            output,
-        ) else {
-            return Ok(None);
-        };
-        let Some(probe) = privileged.binding()? else {
-            return finish_sudo(privileged, None, None, outcome, stdout);
-        };
-        binding = Ok(probe.binding);
-        target = Some(privileged);
+    let binding_permission_error = if unprivileged {
+        binding
+            .as_ref()
+            .err()
+            .filter(|error| error.permission_denied())
+            .map(ToString::to_string)
+    } else {
+        None
+    };
+    if let Some(error) = binding_permission_error {
+        if !options.sudo {
+            match sudo::Target::connect_daemon(
+                apply,
+                options.json,
+                true,
+                apply && terminal.is_some(),
+                output,
+            ) {
+                Ok(Some(mut privileged)) => {
+                    let Some(probe) = privileged.binding(stderr)? else {
+                        return finish_sudo(privileged, None, None, outcome, stdout, stderr);
+                    };
+                    binding = Ok(probe.binding);
+                    target = Some(privileged);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    outcome.failure(1, error);
+                    return Ok(None);
+                }
+            }
+        }
+        if target.is_none() && consider_sudo {
+            output::write_warning(
+                stderr,
+                options.color,
+                format!("需要 sudo 读取本机主机绑定: {error}"),
+            )?;
+            let Some(mut privileged) = start_sudo(
+                outcome,
+                apply,
+                options.json,
+                true,
+                terminal.is_some(),
+                output,
+            ) else {
+                return Ok(None);
+            };
+            let Some(probe) = privileged.binding(stderr)? else {
+                return finish_sudo(privileged, None, None, outcome, stdout, stderr);
+            };
+            binding = Ok(probe.binding);
+            target = Some(privileged);
+        }
     }
 
     outcome.host = machine.host.clone();
     let package = prepare_package(outcome, &options, apply, &machine, &root, binding, stderr)?;
     let Some(package) = package else {
         if let Some(target) = target {
-            target.finish(None, None, &mut io::sink())?;
+            target.finish(None, None, &mut io::sink(), stderr)?;
         }
         return Ok(None);
     };
     if let Some(target) = target {
-        return apply_via_sudo(target, &package, None, terminal.as_mut(), outcome, stdout);
+        return apply_via_sudo(
+            target,
+            &package,
+            None,
+            terminal.as_mut(),
+            outcome,
+            stdout,
+            stderr,
+        );
+    }
+    if unprivileged && !options.sudo {
+        match sudo::Target::connect_daemon(
+            apply,
+            options.json,
+            false,
+            apply && terminal.is_some(),
+            output,
+        ) {
+            Ok(Some(daemon_target)) => {
+                return apply_via_sudo(
+                    daemon_target,
+                    &package,
+                    None,
+                    terminal.as_mut(),
+                    outcome,
+                    stdout,
+                    stderr,
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                outcome.failure(1, error);
+                return Ok(None);
+            }
+        }
     }
     let mut decisions = None;
     if options.sudo && unprivileged {
@@ -638,6 +737,7 @@ fn run_workspace(
             terminal.as_mut(),
             outcome,
             stdout,
+            stderr,
         ),
         None => Ok(None),
     }
@@ -670,12 +770,13 @@ fn apply_via_sudo(
     terminal: Option<&mut Terminal>,
     outcome: &mut Outcome,
     stdout: &mut impl Write,
+    stderr: &mut impl Write,
 ) -> io::Result<Option<u8>> {
     if let (None, Some(terminal)) = (decisions, terminal) {
-        let collected = match target.confirm(package, terminal) {
+        let collected = match target.confirm(package, terminal, stderr) {
             Ok(collected) => collected,
             Err(error) => {
-                let _ = target.finish(None, None, &mut io::sink());
+                let _ = target.finish(None, None, &mut io::sink(), stderr);
                 return Err(error);
             }
         };
@@ -685,9 +786,10 @@ fn apply_via_sudo(
             collected.as_ref(),
             outcome,
             stdout,
+            stderr,
         );
     }
-    finish_sudo(target, Some(package), decisions, outcome, stdout)
+    finish_sudo(target, Some(package), decisions, outcome, stdout, stderr)
 }
 
 fn finish_sudo(
@@ -696,10 +798,15 @@ fn finish_sudo(
     decisions: Option<&Decisions>,
     outcome: &mut Outcome,
     stdout: &mut impl Write,
+    stderr: &mut impl Write,
 ) -> io::Result<Option<u8>> {
-    let (code, reported) = target.finish(package, decisions, stdout)?;
+    let label = if target.is_daemon() { "daemon" } else { "sudo" };
+    let (code, reported) = target.finish(package, decisions, stdout, stderr)?;
     if !reported && code != 0 {
-        outcome.failure(code, "sudo target stopped before reporting a result");
+        outcome.failure(
+            code,
+            format!("{label} target stopped before reporting a result"),
+        );
         Ok(None)
     } else {
         Ok(Some(code))
