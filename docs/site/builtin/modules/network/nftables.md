@@ -44,6 +44,8 @@ use_module "network/nftables", role: :gateway,
 
 把接口、地址和 SSH 端口换成实机值。网关示例将 WAN 上发往本机 TCP 8443 的新连接转发到 `10.10.0.20:443`。
 
+普通应用首次在目标机接管主配置时，按[校验与生效](#校验与生效)中的首装步骤核对备份。
+
 ## 参数参考
 
 <!--@include: ../../../../spec/network/nftables.md#params-->

@@ -103,6 +103,7 @@ use_module "network/nftables", role: :host,
 
 <!-- #region validation -->
 - 发起端校验规则结构、字面量、地址族及 NAT 匹配冲突。按规则名和端口稳定渲染，求值无需发起端安装 nft 或访问外部资源，保持构建缓存可复用。
+- 普通应用首次接管尚未安装 nftables 的主机时，可以先单独应用 `packages "nftables"`，再加入模块并预览。若直接应用模块，pacman 会安装软件包并写入原先不存在的 `/etc/nftables.conf`。默认加载方式此时报告 `an unplanned ordinary file would require a backup` 并停止，保留包自带配置。重新执行 `plan` 核对备份路径和差异，再执行 `apply` 备份并接管。
 - 目标端落盘前由 root 执行 `/usr/bin/nft -c -f %s` 检查完整候选主配置或独立规则片段。非法扩展规则阻断替换和重载，保留当前文件及在线规则。
 - 默认由 `nftables.service` 在开机和即时启动时读取原生主配置。该单元使用发行版提供的 `ExecStart`。本地 drop-in 增加 `RemainAfterExit=yes` 和 `ExecReload`，使包的 oneshot 单元能够重载。主配置或 drop-in 的内容变化后，执行 `systemctl reload nftables.service`。加载在一次事务中替换基础保留表。重载失败按 dotm 的动作状态重试，重复应用相同资源不触发重载。Arch 的 `fail2ban.service` 声明了对 `nftables.service` 的 `PartOf=`，停止或重启 nftables 前须核对这种依赖。
 - 外部加载方式由管理员在既有规则入口使用 `include "/etc/nftables.d/50-dotm.nft"`，运行该管理器的完整配置检查、首次加载和后续重载。应用只验证和更新片段，基础规则继续由当前管理器负责。该管理器须将片段作为基础保留表的唯一来源，且不得全局清表。带健康授权的重定向仍由 dotm 独立加载。
@@ -111,7 +112,7 @@ use_module "network/nftables", role: :host,
 - 入站白名单允许回环、已建立及关联连接、ICMP 和 ICMPv6，并丢弃其他未放行的入站流量。需要 DHCP 客户端、管理连接或其他监听端口时，为相应接口和端口声明放行规则。
 - 网关转发白名单只过滤 IPv4。放行已建立及关联流量、匹配出网规则的新连接，以及匹配原始连接和改写后的目标的 DNAT 流量。模块在受管转发模式下用 conntrack 标签位 127 标记自己执行的 DNAT，主机上的其他规则管理器须为 dotm 保留该位。其他 IPv4 新连接默认丢弃。调用方负责 IP 地址、路由和 `net.ipv4.ip_forward`。
 - 模块加载、重载和动态服务停止只操作保留表。停止包单元后基础表仍由内核保留。其他基础链仍会影响数据包结果，现有的 drop 策略也能拦截本模块允许的流量。
-- Arch LiveCD 安装时在隔离的网络命名空间使用 `nft -c` 校验暂存规则，通过后写入配置并持久化启用本模块管理的单元。重载动作记为跳过，启用的单元开机后按正常顺序加载规则。健康开关使用超时集合和 `destroy element`，需要目标端内核及 nft 支持。
+- Arch LiveCD 安装先完成目标根内的软件包事务，再预检并应用配置。包自带配置在预检时已可见，由安装过程按常规规则备份和接管。安装时在隔离的网络命名空间使用 `nft -c` 校验暂存规则，通过后写入配置并持久化启用本模块管理的单元。重载动作记为跳过，启用的单元开机后按正常顺序加载规则。健康开关使用超时集合和 `destroy element`，需要目标端内核及 nft 支持。
 
 <!-- #endregion validation -->
 
