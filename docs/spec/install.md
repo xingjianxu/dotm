@@ -68,3 +68,15 @@
 | `install_check_resources OUTPUT_DIR` | 离线时通过固定清单 SHA-256 检查并解包归档。调用方提供安全暂存区内尚不存在的输出目录 |
 | `install_unlock EXPLICIT_IDENTITY` | 私钥验证成功后设置 `INSTALL_IDENTITY`。可供 LiveCD 网络读取的单项在 `$INSTALL_SECRETS/<blob SHA-256>`，即 `$INSTALL_DIR/secrets/<blob SHA-256>`。无密钥时保持为空 |
 | `install_on_exit STATUS` | 编排可定义此钩子，先清理其拥有的挂载、临时网络及软件暂存，再由引导代码删除 `INSTALL_DIR` |
+
+<a id="build-image"></a>
+
+## 裸盘镜像与 systemd-repart
+
+`dotm installer build-image --host <名称> [--output <镜像路径>] [--mirror <URL>] [--identity <私钥路径> | --no-identities]` 在原生 Arch Linux x86_64 管理机以 root 身份运行，复用现有主机求值、配置包编码、资源准备（`prepare-arch.sh` / `resources.py`）、`install_apply`、`boot.py` 与登录校验逻辑，输出可直接 `dd` 写入新系统硬盘的未压缩 GPT raw 镜像（默认当前目录 `install-<名称>.raw`，权限 `0600`）。
+
+- **布局范围**：首版仅支持单块 GPT 磁盘布局，包含固定容量的 FAT32 ESP（挂载 `/boot`）与 Linux 根分区（`btrfs`、`xfs` 或 `ext4`），支持 Btrfs 子卷、Snapper 及声明的附加分区；多盘、MBR、ESP `:remaining` 以及同时将根和附加分区设为 `:remaining` 的布局在准备资源前拒绝。
+- **分区与扩容**：镜像内仅创建最小适配容量的 ESP 与根分区（根分区使用 GPT x86-64 root 类型 GUID `4f68bce3-e8cd-4db1-96e7-fbcaf984b709`）。首次启动复用 Arch 原生启用的 `systemd-repart.service`（不改动默认 `mkinitcpio` 钩子），按 `/etc/repart.d/20-root.conf`（`GrowFileSystem=yes`）自动将 GPT 备用头迁移到盘尾并扩容根分区与文件系统。声明的附加分区写入 `/etc/repart.d/30-*.conf`，使用 `PARTUUID` 与 `/etc/fstab` 对齐，并附加 `/etc/systemd/system/systemd-repart.service.d/10-dotm-order.conf` 确保在 `local-fs-pre.target` 和 `swap.target` 前完成创建与格式化。
+- **引导与 NVRAM**：调用 `boot.py install/verify --no-variables` 安装 `systemd-boot`、`EFI/BOOT/BOOTX64.EFI` 回退文件及启动项，避免改动构建机自身的 UEFI NVRAM。
+- **私钥与登录**：工作区存在公钥且未传 `--no-identities` 时，默认与 `dotm installer build` 一致将私钥以 `root:root 0600` 写入镜像内 `/etc/dotm/age/keys.txt` 并给出安全提示；传 `--no-identities` 时跳过私钥写入，但配置若引用敏感密文则报错拒绝。若配置中不存在已设密码的可登录账户，构建时通过控制终端交互设置初始密码并在写入后复核。
+- **冲突保留路径**：额外保留 `/etc/repart.d/` 和 `/etc/systemd/system/systemd-repart.service.d/`，避免主机声明与其冲突。

@@ -146,6 +146,7 @@ fn installer_help_lists_build_and_its_options() {
         .filter_map(|line| line.split_ascii_whitespace().next())
         .collect();
     assert!(entries.contains(&"build"), "{help}");
+    assert!(entries.contains(&"build-image"), "{help}");
     assert!(!entries.contains(&"generate"), "{help}");
 
     let build = run(root, &["installer", "build", "--help"]);
@@ -154,6 +155,20 @@ fn installer_help_lists_build_and_its_options() {
     for option in ["--host", "--output", "--offline", "--no-identities"] {
         assert!(help.contains(option), "{help}");
     }
+
+    let build_image = run(root, &["installer", "build-image", "--help"]);
+    let help = successful_stdout(&build_image);
+    assert!(help.contains("用法: dotm installer build-image"), "{help}");
+    for option in [
+        "--host",
+        "--output",
+        "--mirror",
+        "--identity",
+        "--no-identities",
+    ] {
+        assert!(help.contains(option), "{help}");
+    }
+    assert!(!help.contains("--offline"), "{help}");
 }
 
 #[test]

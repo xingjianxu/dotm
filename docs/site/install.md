@@ -39,6 +39,29 @@ dotm installer build --host lab --offline
 
 生成后，将脚本和 `install-lab.tar.zst` 一起复制到 LiveCD 能访问的介质。生成器输出两个文件的 SHA-256，可经可信渠道复核。配套文件包含软件和安装材料，密钥保存在脚本的口令加密载荷里，或由操作者单独带到现场。如果之后改为联网生成，现场可用 `--online` 跳过以前生成的同名归档。
 
+<a id="build-image"></a>
+
+## 构建可直接 dd 的裸盘镜像
+
+在原生 Arch Linux x86_64 管理机以 root 身份运行，可直接生成写入新系统硬盘的未压缩 GPT raw 镜像（默认 `install-<名称>.raw`，权限 `0600`）：
+
+```bash
+sudo dotm installer build-image --host lab
+sudo dotm installer build-image --host lab --mirror https://mirrors.ustc.edu.cn/archlinux --output lab.raw
+sudo dotm installer build-image --host lab --no-identities --output lab.raw
+```
+
+写入目标硬盘示例：
+
+```bash
+sudo dd if=install-lab.raw of=/dev/<目标盘> bs=4M status=progress conv=fsync
+```
+
+- 仅支持单块 GPT 磁盘布局（固定大小 ESP + 根分区，支持 Btrfs 子卷、Snapper 及附加分区），镜像按最小适配容量生成。
+- 首次启动复用 Arch 原生的 `systemd-repart.service`（不改动默认 `mkinitcpio` 钩子），按 `/etc/repart.d/*.conf` 自动将 GPT 备用头移至盘尾、扩容根分区及文件系统，并在存在声明的附加分区时按顺序创建与格式化。
+- 工作区已初始化密钥且未指定 `--no-identities` 时，镜像内默认包含 `root:root 0600` 的 `/etc/dotm/age/keys.txt`；若无敏感密文，可加 `--no-identities` 跳过。若配置中没有已设密码的可登录账户，构建时会在控制终端提示设置初始密码。
+- 构建过程使用 `EFI/BOOT/BOOTX64.EFI` 回退文件且不修改构建机自身的 UEFI NVRAM。
+
 ## 在 LiveCD 上预览
 
 ```bash

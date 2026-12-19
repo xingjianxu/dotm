@@ -104,9 +104,10 @@ expect_candidates 'dotm disk prepare-packages --' --arch-root --help --output
 expect_candidates 'dotm disk prepare-packages --arch-root lab:dir --' --output
 expect_candidates 'dotm disk prepare-packages --arch-root la' lab:dir/
 expect_candidates 'dotm disk prepare-packages --output la' lab:dir/
-expect_candidates 'dotm installer ' build
+expect_candidates 'dotm installer ' build build-image
 expect_candidates 'dotm installer --' --help
 expect_candidates 'dotm installer build --' --help --host --identity --mirror --no-identities --offline --output
+expect_candidates 'dotm installer build-image --' --help --host --identity --mirror --no-identities --output
 expect_candidates 'dotm install generate --'
 expect_candidates 'dotm installer generate --'
 expect_candidates 'dotm installer build --host ' lab lab-link lab-nested
@@ -118,6 +119,12 @@ reject_candidate 'dotm installer build --no-identities --' --identity
 reject_candidate 'dotm installer build --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --' --mirror
 expect_candidates 'dotm installer build --host lab --output lab:con' lab:config
 expect_candidates 'dotm installer build --host lab --offline --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --no-identities --output lab:config --'
+expect_candidates 'dotm installer build-image --host ' lab lab-link lab-nested
+expect_candidates 'dotm installer build-image --host lab --' --identity --mirror --no-identities --output
+reject_candidate 'dotm installer build-image --identity identity.age --' --no-identities
+reject_candidate 'dotm installer build-image --no-identities --' --identity
+reject_candidate 'dotm installer build-image --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --' --mirror
+expect_candidates 'dotm installer build-image --host lab --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --no-identities --output lab:config --'
 expect_candidates 'dotm plan --' --bundle --color --help --host --json --sudo --verbose
 expect_candidates 'dotm diff --' --help --host --json --sudo
 expect_candidates 'dotm pull --' --allow-shared --delete --dry-run --help --host --json --secret --sudo
