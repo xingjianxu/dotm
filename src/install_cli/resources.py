@@ -17,7 +17,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote_to_bytes, urlencode, urlsplit
 
 
 ARCH = "x86_64"
@@ -30,6 +30,7 @@ RUST_SOURCES = {
 ARCHIVE_LIMIT = 64 * 1024**3
 FILE_LIMIT = 8 * 1024**3
 INDEX_LIMIT = 8 * 1024**2
+PACMAN_XFER_LIMIT = 67108864
 MANIFEST = "manifest.json"
 PUBLIC_KEY = "transaction.gpg"
 RELEASE = "https://github.com/xingjianxu/dotm/releases/download/"
@@ -811,6 +812,75 @@ def arch_mirror_source(default_mirror=None):
     return normalize_arch_mirror(raw)
 
 
+def pacman_xfer_arg(value):
+    text = os.fspath(value)
+    require(bool(text) and text.isascii()
+            and not any(ord(char) < 32 or ord(char) == 127 or char in "\"'\\#%" for char in text),
+            f"unsafe pacman XferCommand argument: {text}")
+    return f'"{text}"' if any(char.isspace() for char in text) else text
+
+
+def local_file_missing(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def pacman_xfer(output, url, *, env=None):
+    parsed = urlsplit(url)
+    safe_scheme = (parsed.scheme == "https" and parsed.hostname is not None) or (
+        parsed.scheme == "file" and url.startswith("file:///") and not parsed.netloc
+    )
+    require(safe_scheme and parsed.username is None and parsed.password is None
+            and not parsed.query and not parsed.fragment
+            and not re.search(r"[\s\x00-\x1f\x7f\\?#]", url),
+            f"unsupported pacman transfer source: {url}")
+    local_path = None
+    if parsed.scheme == "file":
+        require(re.search(r"%(?![0-9A-Fa-f]{2})", parsed.path) is None,
+                f"unsupported pacman transfer source: {url}")
+        local_path = unquote_to_bytes(parsed.path)
+        require(local_path.startswith(b"/")
+                and not any(byte < 32 or byte == 127 for byte in local_path),
+                f"unsupported pacman transfer source: {url}")
+    output_path = Path(output).absolute()
+    if env is None:
+        env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/root"}
+    result = subprocess.run(
+        ["curl", "--disable", "--fail", "--silent", "--show-error",
+         "--location", "--proto", "=https,file", "--proto-redir", "=https",
+         "--connect-timeout", "20", "--max-time", "90", "--retry", "2",
+         "--retry-delay", "1", "--max-filesize", str(PACMAN_XFER_LIMIT),
+         "--write-out", "%{http_code}", "--output", os.fspath(output_path), "--", url],
+        env=env, stdin=subprocess.DEVNULL, text=True, errors="replace",
+        capture_output=True, check=False,
+    )
+    if result.returncode == 0:
+        return 0
+    output_path.unlink(missing_ok=True)
+    status = result.returncode if result.returncode > 0 else 128 - result.returncode
+    http_code = result.stdout.strip()
+    optional_sig = parsed.path.endswith(".db.sig")
+    missing_https_sig = (
+        optional_sig and parsed.scheme == "https" and result.returncode == 22 and http_code == "404"
+    )
+    missing_file_sig = (
+        optional_sig and parsed.scheme == "file" and result.returncode == 37
+        and local_path is not None and local_file_missing(local_path)
+    )
+    if not (missing_https_sig or missing_file_sig):
+        detail = result.stderr.strip() or (
+            f"HTTP {http_code}" if parsed.scheme == "https" and http_code and http_code != "000"
+            else f"curl exited with status {status}"
+        )
+        print(f"dotm resources: failed to fetch {url}: {detail}", file=sys.stderr, flush=True)
+    return status
+
+
 class Official:
     """One Arch pacman mirror and a clean temporary pacman database."""
 
@@ -821,11 +891,10 @@ class Official:
             (workspace / name).mkdir()
         self.mirror = arch_mirror_source(default_mirror)
         self.conf = local_conf(workspace / "mirror.conf", keys)
+        python = pacman_xfer_arg(sys.executable)
+        script = pacman_xfer_arg(Path(__file__).resolve())
         with self.conf.open("a", encoding="ascii") as output:
-            output.write('XferCommand = /usr/bin/curl --disable --fail --silent --show-error '
-                         '--location --proto =https,file --proto-redir =https --connect-timeout 20 '
-                         '--max-time 90 --retry 2 --retry-delay 1 --max-filesize 67108864 '
-                         '--output "%o" -- "%u"\n')
+            output.write(f'XferCommand = {python} -I {script} pacman-xfer "%o" "%u"\n')
             for repo in ("core", "extra", "multilib"):
                 output.write(f"\n[{repo}]\nServer = {self.mirror}\n")
         try:
@@ -1495,12 +1564,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("check", "pack", "unpack", "preflight",
                                               "install", "prepare", "rust-manifests", "arch-mirror",
-                                              "build-command", "build-dependencies", "install-command"))
+                                              "pacman-xfer", "build-command", "build-dependencies",
+                                              "install-command"))
     parser.add_argument("args", nargs=argparse.REMAINDER)
     parsed = parser.parse_args()
     operation, args = parsed.operation, parsed.args
     count = {"check": 2, "pack": 2, "unpack": 4, "preflight": 2, "install": 3,
-             "prepare": 2, "rust-manifests": 1, "arch-mirror": 1}
+             "prepare": 2, "rust-manifests": 1, "arch-mirror": 1, "pacman-xfer": 2}
     if operation in count and len(args) != count[operation]:
         parser.error(f"invalid number of arguments for {operation}")
     paths = [Path(value).absolute() for value in args]
@@ -1520,6 +1590,10 @@ def main():
     elif operation == "arch-mirror":
         install = parse_json(read_file(paths[0]))
         result = arch_mirror_source(install.get("arch_mirror"))
+    elif operation == "pacman-xfer":
+        status = pacman_xfer(paths[0], args[1])
+        if status != 0:
+            sys.exit(status)
     elif operation == "build-command":
         build_sandbox(paths[0], args[1:])
     elif operation == "build-dependencies":
