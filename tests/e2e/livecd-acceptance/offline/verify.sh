@@ -22,11 +22,11 @@ verify() (
     [[ ! -e /var/lib/dotm-install-resources && ! -e "$here/fixture-pass" ]]
     [[ -z $(find /etc/systemd/system /usr/lib/systemd/system -iname '*dotm*install*' -print -quit) ]]
     [[ $(stat -c '%u:%g:%a' /etc/dotm/age/keys.txt) == 0:0:600 ]]
-    for unit in serial-getty@ttyS0.service dotm-t2-offline.service dotm-nftables.service; do
+    for unit in serial-getty@ttyS0.service dotm-t2-offline.service nftables.service; do
         systemctl is-enabled "$unit"
     done
     systemctl is-active dotm-t2-offline.service
-    systemctl is-active dotm-nftables.service
+    systemctl is-active nftables.service
     nft -s list ruleset | tee /run/t2-offline-nft.txt
     grep -F 'hook input' /run/t2-offline-nft.txt
     [[ -e /run/dotm-t2-offline-active && ! -e /var/tmp/dotm-t2-skipped ]]

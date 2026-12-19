@@ -10,7 +10,7 @@
   pkg="nftables"
   pkg-source="official"
   validate="nft -c -f %s"
-  targets="/etc/dotm-nftables.nft、dotm-nftables.service"
+  targets="/etc/nftables.conf、nftables.service"
 />
 
 > [!NOTE]
@@ -44,6 +44,8 @@ use_module "network/nftables", role: :gateway,
 
 把接口、地址和 SSH 端口换成实机值。网关示例将 WAN 上发往本机 TCP 8443 的新连接转发到 `10.10.0.20:443`。
 
+普通应用首次在目标机接管主配置时，按[校验与生效](#校验与生效)中的首装步骤核对备份。
+
 ## 参数参考
 
 <!--@include: ../../../../spec/network/nftables.md#params-->
@@ -70,7 +72,7 @@ WAN 地址由 DHCP 等机制分配时，省略 `snat_to:`。出口有固定转�
 
 ### 让既有防火墙管理转发
 
-已有转发白名单时，设置 `forward_policy: :unmanaged`，并在既有规则中放行所需的出网和 DNAT 流量。核对入站 DNAT 后的目的地址及端口。
+已有转发白名单时，设置 `forward_policy: :unmanaged`，并在既有规则中放行所需的出网和 DNAT 流量。若主配置也由现有管理器持有，设置 `loader: :external`。按参数参考配置该管理器加载片段，并在应用后核对入站 DNAT 后的目的地址及端口。
 
 ### 在 DNS 服务健康时重定向查询
 

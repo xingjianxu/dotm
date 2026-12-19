@@ -55,7 +55,7 @@ use_module "ai/codex", chatgpt_auth_secret: "@/secrets/fixture-login.age", packa
             ("install-rust-toolchains", Some("run")),
             ("networkmanager-00-reload", None),
             ("networkmanager-10-activate-00000-wifi", None),
-            ("reload-dotm-nftables", None),
+            ("reload-nftables", None),
         ])
     );
 }

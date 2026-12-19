@@ -146,7 +146,7 @@ check_report() {
     if [[ $scenario == online ]]; then
         jq -e '
             (.actions | any(.name == "networkmanager-00-reload" and .status == "skipped_install")) and
-            (.actions | any(.name == "reload-dotm-nftables" and .status == "skipped_install"))
+            (.actions | any(.name == "reload-nftables" and .status == "skipped_install"))
         ' "$report" >/dev/null
     fi
     jq -c '{host,install_id,stage,status,mode,boot_strategy,resource_manifest_sha256,dotm,
@@ -276,7 +276,7 @@ check_online() {
     [[ $up == yes ]]
     ip -4 route show default dev enp0s2 | grep '^default '
     systemctl is-active --quiet NetworkManager.service
-    systemctl is-active --quiet dotm-nftables.service
+    systemctl is-active --quiet nftables.service
     for profile in uplink manual; do
         [[ $(stat -c '%a %u:%g' "/etc/NetworkManager/system-connections/50-dotm-$profile.nmconnection") == '600 0:0' ]]
     done

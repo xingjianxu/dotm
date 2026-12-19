@@ -35,7 +35,7 @@ machine=${work##*/}
 machine=${machine,,}
 home=$root/home/c2alice
 profile=/etc/NetworkManager/system-connections/50-dotm-wifi.nmconnection
-firewall=/etc/dotm-nftables.nft
+firewall=/etc/nftables.conf
 caddy=/etc/caddy/Caddyfile
 auth=$home/.codex/auth.json
 manifest=$home/.config/dotm/rust-toolchains.json
@@ -82,11 +82,11 @@ guest_state() {
     nft -s list ruleset
     local path
     for path in /etc/hostname /etc/locale.conf /etc/locale.gen /etc/caddy/Caddyfile \
-        /etc/dotm-nftables.nft /var/lib/dotm/state.db; do
+        /etc/nftables.conf /var/lib/dotm/state.db; do
         if [[ -f $path ]]; then sha256sum -- "$path"; else printf '%s absent\n' "$path"; fi
     done
     systemctl show -p ActiveState -p MainPID \
-        NetworkManager.service dotm-nftables.service caddy.service || [[ $? == 1 ]]
+        NetworkManager.service nftables.service caddy.service || [[ $? == 1 ]]
 }
 
 printf 'Evidence %s\n' "$work"
@@ -183,7 +183,7 @@ chmod -R a+rX "$rust_resources/rust"
 
 record 0 resumed install_apply "$root" "$first_id" "$bundle" "$sha"
 record 0 same-install install_apply "$root" "$first_id" "$bundle" "$sha"
-[[ -L $root/etc/systemd/system/multi-user.target.wants/dotm-nftables.service ]]
+[[ -L $root/etc/systemd/system/multi-user.target.wants/nftables.service ]]
 [[ -L $root/etc/systemd/system/multi-user.target.wants/NetworkManager.service ]]
 [[ -L $root/etc/systemd/system/multi-user.target.wants/caddy.service ]]
 [[ ! -S $root/run/systemd/private && ! -S $root/run/dbus/system_bus_socket ]]
@@ -301,7 +301,7 @@ for ((i=0; i<450; i++)); do
     leader=$(machinectl show "$machine" -p Leader --value 2>/dev/null || true)
     if [[ $leader =~ ^[1-9][0-9]*$ ]] && target_command /usr/bin/bash -ec \
         'for unit do systemctl is-active --quiet "$unit"; done' \
-        bash dotm-nftables.service NetworkManager.service caddy.service 2> "$work/boot-readiness.err"; then
+        bash nftables.service NetworkManager.service caddy.service 2> "$work/boot-readiness.err"; then
         ready=true
         break
     fi
@@ -364,10 +364,10 @@ for stage, initializer, rust in [
         assert actions[name]["status"] == initializer, actions
     assert actions["install-rust-toolchains"]["status"] == rust, actions
     for name in ("apply-system-hostname", "apply-system-sysctl", "networkmanager-00-reload",
-                 "reload-dotm-nftables", "apply-caddy-config"):
+                 "reload-nftables", "apply-caddy-config"):
         assert actions[name]["status"] == "skipped_install" and actions[name]["sources"], actions
     units = {item["name"]: item for item in host["systemd_units"]}
-    for unit in ("dotm-nftables.service", "NetworkManager.service", "caddy.service"):
+    for unit in ("nftables.service", "NetworkManager.service", "caddy.service"):
         assert units[unit]["enablement_status"] == "on_boot", units
         assert units[unit]["running_status"] == "skipped_install", units
 
