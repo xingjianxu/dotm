@@ -164,10 +164,7 @@ fn config_values_that_look_like_flags_reach_config_validation() {
         assert_eq!(output.status.code(), Some(2), "{value}: {output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
-        assert!(
-            diagnostic.contains("jobs: expected a positive integer"),
-            "{diagnostic}"
-        );
+        assert!(diagnostic.contains("jobs: 需要正整数"), "{diagnostic}");
     }
     assert!(!workspace.path().join("config/dotm/config.toml").exists());
 }

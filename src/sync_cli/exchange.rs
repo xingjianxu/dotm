@@ -159,17 +159,17 @@ pub(super) fn read(
                 Some(4) => 4,
                 _ => 1,
             },
-            format!("target inspection failed ({status})"),
+            format!("目标端检查失败（{status}）"),
         ));
     }
     sent?;
     if bytes.len() as u64 > bundle::MAX_UNCOMPRESSED_BYTES {
-        return Err(Failure(4, "target response exceeds size limit".into()));
+        return Err(Failure(4, "目标端响应超出大小限制".into()));
     }
-    let result: Response = serde_json::from_slice(&bytes)
-        .map_err(|_| Failure(4, "invalid target inspection response".into()))?;
+    let result: Response =
+        serde_json::from_slice(&bytes).map_err(|_| Failure(4, "目标端检查响应无效".into()))?;
     if result.bundle_sha256 != digest {
-        return Err(Failure(4, "target inspected a different bundle".into()));
+        return Err(Failure(4, "目标端检查的配置包与当前请求不符".into()));
     }
     Ok(result.entries)
 }
@@ -201,16 +201,16 @@ pub(super) fn try_read_via_daemon(
                 4 => 4,
                 _ => 1,
             },
-            format!("target inspection failed (exit status: {code})"),
+            format!("目标端检查失败（退出码 {code}）"),
         ));
     }
     if bytes.len() as u64 > bundle::MAX_UNCOMPRESSED_BYTES {
-        return Err(Failure(4, "target response exceeds size limit".into()));
+        return Err(Failure(4, "目标端响应超出大小限制".into()));
     }
-    let result: Response = serde_json::from_slice(&bytes)
-        .map_err(|_| Failure(4, "invalid target inspection response".into()))?;
+    let result: Response =
+        serde_json::from_slice(&bytes).map_err(|_| Failure(4, "目标端检查响应无效".into()))?;
     if result.bundle_sha256 != digest {
-        return Err(Failure(4, "target inspected a different bundle".into()));
+        return Err(Failure(4, "目标端检查的配置包与当前请求不符".into()));
     }
     Ok(Some(result.entries))
 }

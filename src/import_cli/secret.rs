@@ -19,16 +19,16 @@ impl Plan<'_> {
         output: &mut impl Write,
     ) -> Result<(), Error> {
         let [entry] = self.inv.scan.entries.as_slice() else {
-            return Err(Error::usage("--secret requires a single regular file"));
+            return Err(Error::usage("--secret 需要单个常规文件"));
         };
         let EntryKind::File { stamp } = &entry.kind else {
-            return Err(Error::usage("--secret requires a single regular file"));
+            return Err(Error::usage("--secret 需要单个常规文件"));
         };
         if !entry.relative.is_empty() {
-            return Err(io::Error::other("invalid source inventory").into());
+            return Err(io::Error::other("来源清单无效").into());
         }
         let path = source::absolute(Path::new(&self.inv.path))
-            .ok_or_else(|| io::Error::other("source returned invalid absolute path"))?;
+            .ok_or_else(|| io::Error::other("来源返回的绝对路径无效"))?;
         let mut target = self.resolve_target(&path)?;
         if self.options.user.is_some() {
             target.user = Some(self.inv.scope_user.clone());

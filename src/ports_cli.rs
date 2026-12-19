@@ -168,7 +168,7 @@ fn run_get(name: String, host: Option<String>, json: bool) -> io::Result<u8> {
             {
                 Some(entry) => (Some(entry), Vec::new(), 0),
                 None => {
-                    let message = format!("host {host:?}: port {name:?} is not defined");
+                    let message = format!("主机 {host:?}：端口 {name:?} 未定义");
                     (None, vec![message], 1)
                 }
             }

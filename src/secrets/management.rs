@@ -92,9 +92,7 @@ impl Store {
                     .next()
                     == Some(name.as_encoded_bytes())
             })
-            .ok_or_else(|| {
-                path_error(path, io::Error::other("expected a private key file path"))
-            })?;
+            .ok_or_else(|| path_error(path, io::Error::other("需要私钥文件路径")))?;
         let system = path == Path::new(SYSTEM_IDENTITY);
         let parent = parent_directory(path);
         let (directory, physical_parent) = if system {
@@ -248,7 +246,7 @@ impl Store {
                 &self.path,
                 io::Error::new(
                     error.kind(),
-                    format!("could not promote pending private key: {error}"),
+                    format!("无法将待定私钥提升为正式私钥: {error}"),
                 ),
             )
         })
@@ -385,7 +383,7 @@ fn unlock_file(
 ) -> io::Result<Unlocked> {
     let encoded = read_identity_bytes(file)?;
     let (raw, passphrase, encrypted) = if allow_encrypted && is_encrypted(&encoded) {
-        let passphrase = prompt("Passphrase: ", cancellation)?;
+        let passphrase = prompt("口令: ", cancellation)?;
         let raw = unseal(&encoded, &passphrase)?;
         (raw, Some(passphrase), Some(encoded))
     } else {
@@ -603,16 +601,14 @@ pub fn verified_recipient(workspace_path: &Path) -> io::Result<String> {
 
 fn check_uninitialized(workspace: &Path, cancellation: &Cancellation) -> io::Result<()> {
     if workspace::optional_public(workspace)?.is_some() {
-        return Err(io::Error::other("keys/dotm.pub already exists"));
+        return Err(io::Error::other("keys/dotm.pub 已存在"));
     }
     check_no_ciphertext(workspace, cancellation)
 }
 
 fn check_no_ciphertext(workspace: &Path, cancellation: &Cancellation) -> io::Result<()> {
     if !workspace::ciphertext_paths(workspace, || cancellation.check())?.is_empty() {
-        return Err(io::Error::other(
-            "workspace age ciphertext exists without keys/dotm.pub",
-        ));
+        return Err(io::Error::other("工作区存在 age 密文但缺少 keys/dotm.pub"));
     }
     Ok(())
 }
@@ -638,30 +634,30 @@ pub fn seal_for_installation(
 ) -> io::Result<Vec<u8>> {
     let cancellation = Cancellation::watch()?;
     if selected.is_none() && crate::daemon::client::try_check_identity(recipient)? {
-        let passphrase = prompt("Installation passphrase: ", &cancellation)?;
-        let confirmation = prompt("Confirm installation passphrase: ", &cancellation)?;
+        let passphrase = prompt("安装口令: ", &cancellation)?;
+        let confirmation = prompt("确认安装口令: ", &cancellation)?;
         if passphrase.expose_secret() != confirmation.expose_secret() {
-            return Err(io::Error::other("installation passphrases do not match"));
+            return Err(io::Error::other("两次输入的安装口令不一致"));
         }
         cancellation.check()?;
         return crate::daemon::client::try_seal_identity(recipient, &passphrase)?
-            .ok_or_else(|| io::Error::other("dotm daemon became unavailable during sealing"));
+            .ok_or_else(|| io::Error::other("封装私钥期间 dotm 守护进程不可用"));
     }
     let unlocked = Store::open(workspace_path, selected, Access::Read, &cancellation)?.read(
         recipient,
         Access::Read,
         &cancellation,
     )?;
-    let passphrase = prompt("Installation passphrase: ", &cancellation)?;
+    let passphrase = prompt("安装口令: ", &cancellation)?;
     if unlocked
         .passphrase
         .is_some_and(|old| passphrase.expose_secret() == old.expose_secret())
     {
-        return Err(io::Error::other("use a separate installation passphrase"));
+        return Err(io::Error::other("请使用独立的安装口令"));
     }
-    let confirmation = prompt("Confirm installation passphrase: ", &cancellation)?;
+    let confirmation = prompt("确认安装口令: ", &cancellation)?;
     if passphrase.expose_secret() != confirmation.expose_secret() {
-        return Err(io::Error::other("installation passphrases do not match"));
+        return Err(io::Error::other("两次输入的安装口令不一致"));
     }
     cancellation.check()?;
     protect(&unlocked.raw, passphrase)
@@ -680,7 +676,7 @@ fn is_encrypted(encoded: &[u8]) -> bool {
 }
 
 fn unseal(ciphertext: &[u8], passphrase: &SecretString) -> io::Result<Zeroizing<Vec<u8>>> {
-    let invalid = || io::Error::other("expected an age passphrase-encrypted private key");
+    let invalid = || io::Error::other("需要经口令加密的 age 私钥文件");
     let decryptor =
         age::Decryptor::new_buffered(ArmoredReader::new(ciphertext)).map_err(|_| invalid())?;
     if !decryptor.is_scrypt() {
@@ -688,9 +684,8 @@ fn unseal(ciphertext: &[u8], passphrase: &SecretString) -> io::Result<Zeroizing<
     }
     let key = age::scrypt::Identity::new(passphrase.clone());
     let mut raw = Zeroizing::new(Vec::new());
-    super::decrypt_with(ciphertext, &key, &mut *raw).map_err(|_| {
-        io::Error::other("cannot unlock private key (wrong passphrase or damaged file)")
-    })?;
+    super::decrypt_with(ciphertext, &key, &mut *raw)
+        .map_err(|_| io::Error::other("无法解锁私钥（口令错误或文件已损坏）"))?;
     Ok(raw)
 }
 
@@ -708,15 +703,15 @@ fn matches_workspace(identity: &Identity, recipient: &str) -> io::Result<()> {
     if identity.recipient == recipient {
         Ok(())
     } else {
-        Err(io::Error::other("private key does not match keys/dotm.pub"))
+        Err(io::Error::other("私钥与 keys/dotm.pub 不匹配"))
     }
 }
 
 fn new_passphrase(cancellation: &Cancellation) -> io::Result<SecretString> {
-    let passphrase = prompt("Passphrase: ", cancellation)?;
-    let confirmation = prompt("Confirm passphrase: ", cancellation)?;
+    let passphrase = prompt("口令: ", cancellation)?;
+    let confirmation = prompt("确认口令: ", cancellation)?;
     if passphrase.expose_secret() != confirmation.expose_secret() {
-        return Err(io::Error::other("passphrases do not match"));
+        return Err(io::Error::other("两次输入的口令不一致"));
     }
     Ok(passphrase)
 }
@@ -737,7 +732,7 @@ fn prompt(label: &str, cancellation: &Cancellation) -> io::Result<SecretString> 
         .read(true)
         .write(true)
         .open("/dev/tty")
-        .map_err(|_| io::Error::other("passphrase entry requires a controlling terminal"))?;
+        .map_err(|_| io::Error::other("输入口令需要控制终端"))?;
     let original = tcgetattr(&tty)?;
     let mut hidden = original.clone();
     hidden
@@ -758,7 +753,7 @@ fn prompt(label: &str, cancellation: &Cancellation) -> io::Result<SecretString> 
         passphrase.pop();
     }
     if passphrase.is_empty() {
-        return Err(io::Error::other("passphrase must be nonempty"));
+        return Err(io::Error::other("口令不能为空"));
     }
     Ok(SecretString::from(passphrase.as_str()))
 }

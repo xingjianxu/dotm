@@ -67,7 +67,7 @@ impl Terminal {
                 .unwrap()
                 .local_flags
                 .contains(LocalFlags::ECHO);
-            if !echo && prompt.iter().any(u8::is_ascii_alphabetic) {
+            if !echo && prompt.contains(&b':') {
                 return;
             }
             assert!(

@@ -211,7 +211,7 @@ fn login_account() -> io::Result<User> {
     } else {
         effective
     };
-    User::from_uid(uid)?.ok_or_else(|| io::Error::other(format!("source UID {uid} has no account")))
+    User::from_uid(uid)?.ok_or_else(|| io::Error::other(format!("来源 UID {uid} 没有对应账号")))
 }
 
 fn locate(
@@ -222,7 +222,7 @@ fn locate(
 ) -> io::Result<Inventory> {
     let scope = match user {
         Some(name) => User::from_name(name)?
-            .ok_or_else(|| io::Error::other(format!("unknown source account {name:?}")))?,
+            .ok_or_else(|| io::Error::other(format!("未知的来源账号 {name:?}")))?,
         None => login_account()?,
     };
     let path = if path == "~" || path.starts_with("~/") {
@@ -338,12 +338,12 @@ fn inspect(
 }
 
 fn read(root: &str, files: BTreeMap<String, FileStamp>) -> io::Result<BTreeMap<String, String>> {
-    let root = absolute(Path::new(root)).ok_or_else(|| io::Error::other("invalid source root"))?;
+    let root = absolute(Path::new(root)).ok_or_else(|| io::Error::other("来源根目录无效"))?;
     let mut result = BTreeMap::new();
     for (relative, expected) in files {
         let file = Path::new(&relative);
         if !relative.is_empty() && safe_relative(file).is_none() {
-            return Err(io::Error::other("invalid relative source path"));
+            return Err(io::Error::other("来源相对路径无效"));
         }
         let path = if relative.is_empty() {
             root.clone()
@@ -435,7 +435,7 @@ pub(super) fn safe_relative(path: &Path) -> Option<PathBuf> {
 
 pub(super) fn utf8(path: &Path) -> io::Result<&str> {
     path.to_str()
-        .ok_or_else(|| io::Error::other(format!("path must be UTF-8: {}", path.display())))
+        .ok_or_else(|| io::Error::other(format!("路径必须是有效的 UTF-8: {}", path.display())))
 }
 
 pub(super) fn at(path: &Path, error: impl Into<io::Error>) -> io::Error {

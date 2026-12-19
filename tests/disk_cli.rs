@@ -1107,7 +1107,7 @@ fn generator_embeds_arch_payload_and_rejects_byte_changes() {
     workspace.put("arch-packages/manifest.json", manifest.to_string());
     let error = stderr(workspace.generate("missing-from-payload.sh", PACKAGES));
     assert!(
-        error.contains("missing dependency unpacked-library"),
+        error.contains("Arch 软件包清单缺少依赖 unpacked-library"),
         "{error}"
     );
     assert!(!workspace.path().join("missing-from-payload.sh").exists());
@@ -1328,7 +1328,7 @@ fn arch_manifest_must_cover_direct_and_transitive_dependencies() {
     write_manifest(&workspace, &requirements);
     let error = stderr(workspace.generate("missing.sh", PACKAGES));
     assert!(
-        error.contains("missing dependency libexample.so"),
+        error.contains("Arch 软件包清单缺少依赖 libexample.so"),
         "{error}"
     );
     assert!(!workspace.path().join("missing.sh").exists());
@@ -1340,7 +1340,7 @@ fn arch_manifest_must_cover_direct_and_transitive_dependencies() {
     write_manifest(&workspace, &requirements);
     let error = stderr(workspace.generate("missing.sh", PACKAGES));
     assert!(
-        error.contains("missing dependency transitive-runtime"),
+        error.contains("Arch 软件包清单缺少依赖 transitive-runtime"),
         "{error}"
     );
     assert!(!workspace.path().join("missing.sh").exists());

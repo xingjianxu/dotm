@@ -48,13 +48,19 @@ impl fmt::Display for Error {
         match self {
             Self::Invalid(message) => formatter.write_str(message),
             Self::Io(error) => error.fmt(formatter),
-            Self::State(error) => write!(formatter, "cannot read host binding: {error}"),
-            Self::Conflict { expected, requested } => {
-                write!(formatter, "host binding conflict: {expected:?} vs {requested:?}")
+            Self::State(error) => write!(formatter, "无法读取主机绑定: {error}"),
+            Self::Conflict {
+                expected,
+                requested,
+            } => {
+                write!(
+                    formatter,
+                    "主机绑定冲突: 预期 {expected:?}，实际 {requested:?}"
+                )
             }
-            Self::Entry { source, hint } => write!(formatter, "{source}; {hint}"),
+            Self::Entry { source, hint } => write!(formatter, "{source}；{hint}"),
             Self::NoWorkspace => formatter.write_str(
-                "no dotm workspace found; enter a configuration repository or run dotm config set repo <absolute-path>",
+                "未找到 dotm 工作区；请进入配置仓库目录，或运行 dotm config set repo <绝对路径>",
             ),
             Self::Daemon { message, .. } => formatter.write_str(message),
         }
@@ -77,11 +83,7 @@ impl ConfigPaths {
             Some(value) => PathBuf::from(value),
             None => env::home_dir()
                 .filter(|home| !home.as_os_str().is_empty())
-                .ok_or_else(|| {
-                    Error::Io(io::Error::other(
-                        "cannot determine the current user's home directory",
-                    ))
-                })?
+                .ok_or_else(|| Error::Io(io::Error::other("无法确定当前用户的主目录")))?
                 .join(".config"),
         };
         Ok(Self {
@@ -128,7 +130,7 @@ impl ConfigPaths {
     pub fn update(&self, state: &StatePaths, key: &str, value: Option<&str>) -> Result<(), Error> {
         let key: Key = key
             .parse()
-            .map_err(|()| Error::Invalid(format!("unknown setting {key:?}")))?;
+            .map_err(|()| Error::Invalid(format!("未知设置项 {key:?}")))?;
         let scope = key.scope();
         let path = match scope {
             Scope::Machine => &self.machine,
@@ -413,7 +415,7 @@ impl Key {
             Self::Jobs => value
                 .parse::<i64>()
                 .map(toml_edit::value)
-                .map_err(|_| invalid_setting(path, self.name(), "expected a positive integer")),
+                .map_err(|_| invalid_setting(path, self.name(), "需要正整数")),
             _ => Ok(toml_edit::value(value)),
         }
     }
@@ -423,9 +425,9 @@ fn parse_settings(document: &DocumentMut, path: &Path, scope: Scope) -> Result<S
     let mut settings = Settings::default();
     for (name, value) in document.iter() {
         let invalid = |message| invalid_setting(path, name, message);
-        let key: Key = name.parse().map_err(|()| invalid("unknown setting"))?;
+        let key: Key = name.parse().map_err(|()| invalid("未知设置项"))?;
         if key.scope() != scope {
-            return Err(invalid("setting belongs in the other configuration file"));
+            return Err(invalid("该设置项属于另一个配置文件"));
         }
         parse_value(&mut settings, path, key, value)?;
     }
@@ -439,7 +441,7 @@ fn parse_value(settings: &mut Settings, path: &Path, key: Key, value: &Item) -> 
             let host = value
                 .as_str()
                 .filter(|host| build::valid_host_name(host))
-                .ok_or_else(|| invalid("expected a non-empty logical host name"))?;
+                .ok_or_else(|| invalid("需要非空的逻辑主机名"))?;
             settings.machine.host = Some(host.to_owned());
         }
         Key::AurUser => {

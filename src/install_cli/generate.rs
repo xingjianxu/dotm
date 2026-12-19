@@ -239,7 +239,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
                 &workspace, recipient, identity.as_deref(),
             )
                 .map_err(|error| io::Error::new(error.kind(), format!(
-                    "cannot include the workspace identity: {error}; use --no-identities to provide a key on the LiveCD"
+                    "无法包含工作区私钥: {error}；如需在 LiveCD 现场提供私钥，请加上 --no-identities"
                 )))?;
             create_staged_file(&description.join("identity.age"))?.write_all(&sealed)?;
             payload.push("identity.age");
@@ -1014,19 +1014,15 @@ fn prepare_offline(
             .bytes()
             .all(|byte| b"0123456789abcdef".contains(&byte))
     {
-        return Err(io::Error::other(
-            "invalid offline resource manifest SHA-256",
-        ));
+        return Err(io::Error::other("离线资源清单 SHA-256 无效"));
     }
     let raw = fs::read(resources.join("manifest.json"))?;
     if format!("{:x}", Sha256::digest(&raw)) != digest {
-        return Err(io::Error::other("packed resource manifest SHA-256 differs"));
+        return Err(io::Error::other("已打包资源清单的 SHA-256 校验失败"));
     }
     let manifest: Value = serde_json::from_slice(&raw)?;
     if manifest["dotm"] != selected {
-        return Err(io::Error::other(
-            "packed dotm release differs from the attested selection",
-        ));
+        return Err(io::Error::other("已打包的 dotm 发布包与已校验选择不一致"));
     }
     Ok((digest, summarize_resource_sources(&manifest, &selected)?))
 }
@@ -1034,25 +1030,25 @@ fn prepare_offline(
 fn summarize_resource_sources(manifest: &Value, dotm: &Value) -> io::Result<Value> {
     let arch_mirror = manifest["arch_mirror"]
         .as_str()
-        .ok_or_else(|| io::Error::other("missing arch_mirror in resource manifest"))?;
+        .ok_or_else(|| io::Error::other("资源清单缺少 arch_mirror 字段"))?;
     let arch_mirror = normalize_arch_mirror(arch_mirror).map_err(io::Error::other)?;
     let packages = manifest["packages"]
         .as_array()
-        .ok_or_else(|| io::Error::other("missing packages in resource manifest"))?;
+        .ok_or_else(|| io::Error::other("资源清单缺少 packages 字段"))?;
     let rust = manifest["rust"]
         .as_array()
-        .ok_or_else(|| io::Error::other("missing Rust materials in resource manifest"))?;
+        .ok_or_else(|| io::Error::other("资源清单缺少 rust 字段"))?;
     let mut aur_sources = Vec::new();
     for package in packages {
         match package["origin"].as_str() {
             Some("official") => {
                 let Some(source) = package["source"].as_str() else {
-                    return Err(io::Error::other("missing official package source"));
+                    return Err(io::Error::other("官方软件包缺少来源地址"));
                 };
                 let repo = package["repository"].as_str().unwrap_or_default();
                 let prefix = format!("{}/", expand_arch_mirror(&arch_mirror, repo, "x86_64"));
                 if !source.starts_with(&prefix) {
-                    return Err(io::Error::other("invalid official package source"));
+                    return Err(io::Error::other("官方软件包来源地址无效"));
                 }
             }
             Some("aur") => aur_sources.push(json!({
@@ -1260,7 +1256,7 @@ fn replaceable_output(path: &Path) -> io::Result<bool> {
         Ok(metadata) if metadata.is_file() || metadata.is_symlink() => Ok(true),
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("output must be a regular file or symbolic link: {path:?}"),
+            format!("输出路径必须是常规文件或符号链接: {path:?}"),
         )),
     }
 }

@@ -188,7 +188,7 @@ fn builds_without_catalog_and_invalidates_the_cache_for_ciphertext_and_key_chang
     assert!(replaced.blobs.values().any(|blob| blob == &replacement));
 
     site.put(SEALED, b"not an age file");
-    failure(site.build(), 4, &["token.age", "invalid age ciphertext"]);
+    failure(site.build(), 4, &["token.age", "age 密文无效"]);
     site.put(SEALED, before);
     assert_eq!(first.sha256(), site.verified_bundle().sha256());
     success(site.set());
@@ -355,7 +355,7 @@ fn rotates_all_items_and_a_mismatched_identity_preserves_workspace() {
     native_identity(&wrong_path);
     let wrong_before = fs::read(&wrong_path).unwrap();
     let denied = site.run(&["key", "rotate", "--identity", "../wrong.id"]);
-    failure(denied, 1, &["does not match"]);
+    failure(denied, 1, &["不匹配"]);
     assert_eq!(site.snapshot(), old);
     assert_eq!(fs::read(&second_path).unwrap(), old_second);
     assert_eq!(fs::read(site.path(adjacent)).unwrap(), old_adjacent);

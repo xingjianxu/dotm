@@ -522,7 +522,7 @@ fn exchange(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| (1, format!("cannot start ssh: {error}")))?;
+        .map_err(|error| (1, format!("无法启动 ssh: {error}")))?;
     let input = child.stdin.take().expect("piped stdin");
     let output = child.stdout.take().expect("piped stdout");
     let mut diagnostics = child.stderr.take().expect("piped stderr");
@@ -558,7 +558,7 @@ fn exchange(
             sender.join().expect("SSH request writer"),
         )
     });
-    let collect_error = |error| (1, format!("cannot collect ssh output: {error}"));
+    let collect_error = |error| (1, format!("无法收集 ssh 输出: {error}"));
     let status = status.map_err(collect_error)?;
     let diagnostics = diagnostics.map_err(collect_error)?;
     if !diagnostics.is_empty() {
@@ -569,7 +569,7 @@ fn exchange(
             .map_err(|error| (1, error.to_string()))?;
     }
     if status.success() {
-        sent.map_err(|error| (1, format!("cannot send bundle: {error}")))?;
+        sent.map_err(|error| (1, format!("无法发送配置包: {error}")))?;
     }
     let (output, showed_plan) = response.map_err(collect_error)?;
     let code = status.code().and_then(|code| u8::try_from(code).ok());
@@ -581,7 +581,7 @@ fn exchange(
             1,
             match cause {
                 Some(cause) => cause.to_owned(),
-                None => format!("SSH target returned {} without a valid report", status),
+                None => format!("SSH 目标返回 {status}，且未包含有效报告"),
             },
         ));
     };
@@ -593,12 +593,7 @@ fn exchange(
             && (response.command == command || withdrawal_preview && response.command == "apply")
             && (!response.errors.is_empty() || !response.incomplete_reasons.is_empty())
         {
-            let mut result = failed_host(
-                host,
-                code,
-                "remote target rejected the request",
-                command == "apply",
-            );
+            let mut result = failed_host(host, code, "远程目标拒绝了请求", command == "apply");
             result["errors"] = response.errors.into();
             result["incomplete_reasons"] = response.incomplete_reasons.into();
             return Ok((code, result, showed_plan));
@@ -612,7 +607,7 @@ fn exchange(
             }
         }
     }
-    Err((1, "SSH target report does not match the request".to_owned()))
+    Err((1, "SSH 目标返回的报告与请求不匹配".to_owned()))
 }
 
 fn read_response(

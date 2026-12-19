@@ -203,7 +203,7 @@ impl Target {
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "sudo withdrawal preflight does not match the request",
+                        "sudo 撤回预检结果与请求不匹配",
                     ));
                 }
                 initial_output.clear();
@@ -237,7 +237,7 @@ impl Target {
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "daemon withdrawal preflight does not match the request",
+                        "守护进程撤回预检结果与请求不匹配",
                     ));
                 }
                 terminal

@@ -296,7 +296,7 @@ fn config_update_writes_machine_keys_and_preserves_exit_codes() {
         .config_update("host", Some("lab"))
         .unwrap_err();
     assert_eq!(conflict_err.exit_code(), 4);
-    assert!(conflict_err.to_string().contains("host binding conflict"));
+    assert!(conflict_err.to_string().contains("主机绑定冲突"));
 
     // Direct helper verifies machine key filter.
     assert!(ConfigPaths::is_machine_key("host"));
@@ -569,7 +569,7 @@ fn cli_daemon_commands_require_root() {
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("requires root"),
+            stderr.contains("requires root") || stderr.contains("需要 root"),
             "unexpected stderr for {subcommand}: {stderr}"
         );
     }
