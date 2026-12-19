@@ -93,7 +93,8 @@ use_module "network/pppoe",
 | `ppp@dotm_pppoe.service` | Arch 软件包模板 | 引用模块 | 使用原生模板实例，以 `call dotm_pppoe` 运行 pppd。 |
 | `/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf` | `root:root 0644` | 引用模块 | 等待承载接口并将其置为启用，限制启动等待，设置 `Type=exec`，按 DNS 模式配置本实例的钩子和退出清理。 |
 | `/etc/ppp/dotm-dns.sh` | `root:root 0755` | DNS 系统或文件模式 | 每次拨号清空专用 DNS 输入，并衔接包钩子或发布专用文件。 |
-| `/run/dotm-pppoe-dns-private` | `root:root 0700` | DNS 系统或文件模式的拨号服务启动 | systemd 创建的运行目录，仅把其中的输入文件绑定到拨号实例所见的 `/etc/ppp/resolv.conf`。 |
+| `dotm-pppoe-dns-input.service` | 系统管理器 | DNS 系统或文件模式 | 拨号服务启动前创建私有输入，拨号服务停止且无其他依赖时释放。 |
+| `/run/dotm-pppoe-dns-private` | `root:root 0700` | DNS 输入服务运行 | systemd 创建的运行目录，仅把其中的输入文件绑定到拨号实例所见的 `/etc/ppp/resolv.conf`。 |
 | `/var/lib/dotm-pppoe-dns` | `root:root 0700` | DNS 文件模式的拨号服务启动 | systemd 创建的发布状态目录。 |
 | `use_peer_dns:` 指定的文件 | `root:root 0644` | DNS 文件模式且对端下发地址 | 由拨号钩子原子发布，供下游服务读取。 |
 | `/etc/ppp/dotm-ipv6.conf` | `root:root 0644` | `ipv6: true` | 专用 dhcpcd 配置，将 IPv6 管理限制在 PPP 接口和指定 LAN。 |
@@ -117,7 +118,7 @@ use_module "network/pppoe",
 - 普通应用遇到 `ipv6: false` 时，显式关闭 `dotm-pppoe-ipv6.service` 的自启并停止专用客户端，即使保留相关删除候选或未启用主动重拨。若保留 IPv6 上行钩子，钩子仍会检查当前拨号文件中的 `+ipv6` 指令，确认 IPv6 已启用后才启动客户端。已运行的 pppd 在服务下次启动时读取 `noipv6`。
 - 专用客户端只处理 IPv6，保留现有 IPv4 地址与 DNS 管理。NetworkManager 可以继续管理其他网卡，也可配置承载链路和 LAN 的 IPv4。专用客户端启动时检查 `dhcpcd.service` 及 PPP、LAN 对应的 `dhcpcd@.service` 实例，若已有活跃单元则停止启动。使用自定义单元或手动运行其他 IPv6 客户端时，由管理员核对接口管理范围。同一 LAN 仅保留计划使用的 RA 服务。
 - IPv4 默认路由由 pppd 随链路增加或撤回。应用前核对当前路由，选择明确的 route metric。
-- DNS 系统和文件模式沿用包的拨号启动命令，实例 drop-in 用 `BindPaths=` 隔离单个 `/etc/ppp/resolv.conf` 写入路径。每次拨号前清空输入；主机上的同名文件保留原内容，路径须为普通文件或尚不存在。若尚不存在，启动前创建空挂载点；绑定失败时拒绝启动。系统模式继续执行 Arch DNS 钩子。没有 `resolvconf` 时，只有 Arch 上行 DNS 钩子在临时挂载命名空间中读取可移动的副本，以兼容它的重命名操作。文件模式遮蔽 Arch DNS 钩子，并原子发布本次 DNS。忽略模式也隔离这两个钩子，无需 DNS 输入文件或运行目录。应用时，根据当前拨号文件撤回此前发布的专用文件；重启服务后，pppd 按新设置协商。用当前解析器的状态、`/etc/resolv.conf` 或声明的专用文件验证 DNS，断线后再次核对对应结果。
+- DNS 系统和文件模式沿用包的拨号启动命令。私有输入由拨号实例依赖的单次服务在启动前创建。实例用强制的 `BindPaths=` 隔离单个 `/etc/ppp/resolv.conf` 写入路径。准备或绑定失败时，拨号进程无法启动。每次拨号前清空输入。主机上的同名文件保留原内容，路径须为普通文件或尚不存在。若尚不存在，准备服务创建空挂载点。系统模式继续执行 Arch DNS 钩子。没有 `resolvconf` 时，Arch 上行 DNS 钩子在临时挂载命名空间中读取可移动的副本，以兼容它的重命名操作，其他上行钩子继续通过包的入口执行一次。文件模式遮蔽 Arch DNS 钩子，并原子发布本次 DNS。忽略模式也隔离这两个钩子，无需准备服务、DNS 输入文件或运行目录。应用时，根据当前拨号文件撤回此前发布的专用文件。重启服务后，pppd 按新设置协商。用当前解析器的状态、`/etc/resolv.conf` 或声明的专用文件验证 DNS，断线后再次核对对应结果。
 - MSS 规则落盘前用 `nft -c -f` 校验。应用时启动并启用 `dotm-pppoe-mss.service`，规则或服务配置变化时重载。关闭 `clamp_mss:` 后停止服务并撤回专用表。若在同次应用中确认删除规则文件或服务单元，清理动作移除残留的专用表和指向该单元的自启链接。Arch LiveCD 安装时在隔离的网络命名空间校验规则，持久化相关服务启用状态，跳过在线重载和清理动作。用 `nft list table ip dotm_pppoe_mss` 核对规则，并从 LAN 发起 TCP 连接，在 PPP 出口抓取 SYN 验证 MSS。
 - 用 `systemctl status ppp@dotm_pppoe.service`、`ip link show dev ppp0`、`ip -4 route` 和实际连通性验证拨号。密码明文保存在受权限保护的拨号文件，由 pppd 从文件读取。实例屏蔽 pppd 的标准输出、标准错误和系统日志套接字，并禁用 core 转储。
 

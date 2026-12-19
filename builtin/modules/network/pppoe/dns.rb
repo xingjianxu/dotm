@@ -27,12 +27,7 @@ def pppoe_dns_service(mode)
   return {} if mode == :none
 
   script = "/etc/ppp/dotm-dns.sh"
-  private_dir = "dotm-pppoe-dns-private"
-  settings = {
-    "RuntimeDirectory" => private_dir,
-    "RuntimeDirectoryMode" => "0700",
-    "BindPaths" => "-/run/#{private_dir}/input:/etc/ppp/resolv.conf"
-  }
+  settings = {"BindPaths" => "/run/dotm-pppoe-dns-private/input:/etc/ppp/resolv.conf"}
   if String === mode
     settings.merge!("StateDirectory" => "dotm-pppoe-dns", "StateDirectoryMode" => "0700")
     settings["ExecStopPost"] = "/usr/bin/sh #{script} clear"
@@ -40,14 +35,22 @@ def pppoe_dns_service(mode)
   settings
 end
 
-def pppoe_dns_resources(mode, peer)
+def pppoe_dns_resources(mode, peer, input_unit)
   script = "/etc/ppp/dotm-dns.sh"
   unless mode == :none
     file script, owner: "root", group: "root", mode: 0o755, source: "dns.sh",
          validate: ["/usr/bin/sh", "-n", "%s"]
+    systemd.service input_unit do
+      description "Prepare the private DNS input for PPPoE"
+      unit "StopWhenUnneeded" => true
+      type "oneshot"
+      exec_start ["/usr/bin/sh", script, "prepare"]
+      service "RemainAfterExit" => true, "RuntimeDirectory" => "dotm-pppoe-dns-private",
+              "RuntimeDirectoryMode" => "0700"
+    end
   end
   # Reconcile even if the running daemon will keep its previous peer options.
   action "pppoe-dns-reconcile", watch: [peer], on_install: :skip,
          command: ["/usr/bin/sh", "-ec", resource_text("dns.sh"), "sh", "reconcile"]
-  mode == :none ? [] : [script]
+  mode == :none ? [] : [script, "/etc/systemd/system/#{input_unit}"]
 end

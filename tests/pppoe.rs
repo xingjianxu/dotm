@@ -19,6 +19,7 @@ const REQUIRED: &str =
 const PEER: &str = "/etc/ppp/peers/dotm_pppoe";
 const PPP_UNIT: &str = "ppp@dotm_pppoe.service";
 const DNS_HELPER: &str = "/etc/ppp/dotm-dns.sh";
+const DNS_INPUT_UNIT: &str = "dotm-pppoe-dns-input.service";
 const IPV6_CONFIG: &str = "/etc/ppp/dotm-ipv6.conf";
 const IPV6_UNIT: &str = "dotm-pppoe-ipv6.service";
 const MSS_CONFIG: &str = "/etc/ppp/dotm-mss.nft";
@@ -237,11 +238,15 @@ fn dns_modes_keep_native_pppd_start_and_bind_only_the_dns_input() {
         assert!(dropin.contains("Type=exec\n"), "{dropin}");
         assert!(!dropin.contains("\nExecStart="), "{dropin}");
         assert_eq!(
-            dropin.contains("BindPaths=-/run/dotm-pppoe-dns-private/input:/etc/ppp/resolv.conf\n"),
+            dropin.contains("BindPaths=/run/dotm-pppoe-dns-private/input:/etc/ppp/resolv.conf\n"),
             uses_dns
         );
+        assert_eq!(
+            has_resource(entries, "systemd_service", DNS_INPUT_UNIT),
+            uses_dns
+        );
+        assert_eq!(dropin.contains(DNS_INPUT_UNIT), uses_dns);
         assert_eq!(has_resource(entries, "file", DNS_HELPER), uses_dns);
-        assert_eq!(dropin.contains("RuntimeDirectory="), uses_dns);
         assert_eq!(dropin.contains("StateDirectory="), writes_file);
         assert_eq!(dropin.contains("ExecStopPost="), writes_file);
     }

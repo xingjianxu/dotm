@@ -115,7 +115,8 @@ run_arch_dns_with_movable_input() (
         # Continue with the other supplied hooks in their ordinary view.
         /usr/bin/mount --bind /dev/null /etc/ppp/ip-up.d/00-dns.sh
         if [ -x /etc/ppp/ip-up ]; then
-            exec /etc/ppp/ip-up "$@"
+            # A hook failure must not make the caller dispatch the hooks again.
+            /etc/ppp/ip-up "$@" || :
         fi
     ' sh "$scratch" "$original_umask" "$@" 3</etc/ppp/ip-up.d/00-dns.sh
 )
@@ -171,14 +172,7 @@ if [ "$1" = prepare ]; then
     fi
     safe_dir "$private"
     /usr/bin/install -m 0600 -- /dev/null "$private/input"
-    if [ "${2:-}" = file ]; then
-        /usr/bin/sh "$script" clear
-    fi
     exit 0
-fi
-if [ "$1" = check-input ]; then
-    [ "$raw" -ef "$private/input" ]
-    exit
 fi
 
 [ -d "$state" ] || exit 0

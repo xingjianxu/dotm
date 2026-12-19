@@ -318,8 +318,10 @@ record 0 negotiated-dns-single guest dns-system 192.0.2.55
 restart_isp dns-system-no-dns
 test "$(pid)" = "$dns_pid"
 record 0 dns-system-no-dns-management guest management-wait
+record 0 dns-system-local-hook-setup guest local-ip-up-setup
 restart_isp dns-system-return 192.0.2.57 192.0.2.58
 record 0 dns-system-returned guest dns-system 192.0.2.57 192.0.2.58
+record 0 dns-system-local-hook-once guest local-ip-up-once
 
 write_host chap false false 1492 false nil true
 apply 0 stop-dns
@@ -331,6 +333,7 @@ record 0 negotiated-dns-legacy guest dns-system 192.0.2.57 192.0.2.58
 write_host chap false false 1492 false nil :system
 apply 0 stop-legacy-dns
 record 0 legacy-dns-restored guest management
+record 0 dns-bind-fails-closed guest bind-failure
 
 record 0 watch-dns guest dns-watch-start
 write_host chap true true 1492 false nil '"/run/pppoe-dns.conf"'
@@ -360,6 +363,20 @@ record 0 dns-file-no-dns-management guest management
 restart_isp dns-file-return 192.0.2.56 0.0.0.0
 test "$(pid)" = "$dns_pid"
 record 0 dns-file-returned guest dns-file 192.0.2.56
+
+write_host chap true false 1492 false nil :none
+apply 0 dns-file-withdraw-without-restart
+test "$(pid)" = "$dns_pid"
+record 0 dns-file-withdrawn-without-restart guest dns-absent
+record 0 old-pppd-keeps-private-bind guest native-pppd file
+restart_isp dns-withdrawn-same-pppd 192.0.2.56 192.0.2.57
+test "$(pid)" = "$dns_pid"
+record 0 dns-file-not-republished guest dns-absent
+record 0 dns-withdrawn-management guest management
+write_host chap true true 1492 false nil '"/run/pppoe-dns.conf"'
+apply 0 dns-file-resume
+record 0 dns-file-resume-uplink guest uplink
+record 0 dns-file-resumed guest dns-file 192.0.2.56 192.0.2.57
 record 0 dns-file-overwritten-externally guest dns-external
 
 write_host chap true true 1492 false nil :none
@@ -378,9 +395,9 @@ record 0 dns-legacy-none-no-output guest dns-absent
 record 0 watch-dns-report guest dns-watch-report
 # Linking a completed temporary file emits create. Renaming it emits moved-to.
 # Writing the destination directly would also emit close-write.
-test "$(grep -Ec '^(create|moved-to) /run/pppoe-dns\.conf$' "$out/watch-dns-report.stdout")" -eq 4
-test "$(grep -Fxc 'delete /run/pppoe-dns.conf' "$out/watch-dns-report.stdout")" -eq 3
-test "$(wc -l < "$out/watch-dns-report.stdout")" -eq 7
+test "$(grep -Ec '^(create|moved-to) /run/pppoe-dns\.conf$' "$out/watch-dns-report.stdout")" -eq 5
+test "$(grep -Fxc 'delete /run/pppoe-dns.conf' "$out/watch-dns-report.stdout")" -eq 4
+test "$(wc -l < "$out/watch-dns-report.stdout")" -eq 9
 record 0 dns-native-after guest dns-native-files
 cmp "$out/dns-native-before.stdout" "$out/dns-native-after.stdout"
 
