@@ -230,7 +230,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
     write_json(&description.join("requirements.json"), &requirements)?;
 
     let archive = staged.path().join("resources.tar.zst");
-    let (manifest_sha, _sources) = prepare_offline(
+    let (_manifest_sha, _sources) = prepare_offline(
         &description,
         staged.path(),
         channel,
@@ -240,21 +240,6 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         &archive,
     )?;
     let resources_dir = staged.path().join("resources");
-    checked(
-        bash()
-            .args([
-                "-c",
-                "source \"$1/resources.sh\"; resources_unpack \"$2\" \"$3\" \"$1\" \"$4\" >/dev/null",
-                "dotm-image-unpack",
-            ])
-            .arg(&description)
-            .arg(&archive)
-            .arg(&manifest_sha)
-            .arg(&resources_dir)
-            .stderr(Stdio::inherit())
-            .status()?,
-        "unpack verified Arch resources",
-    )?;
 
     let image_staged = staged.path().join("image.raw");
     let build_output = bash()
@@ -546,5 +531,28 @@ mod tests {
         assert!(home_conf.contains("Format=xfs"));
         assert!(home_conf.contains("SizeMinBytes=8192M"));
         assert!(home_conf.contains("SizeMaxBytes=8192M"));
+    }
+
+    #[test]
+    fn emit_image_fstab_adds_growfs_only_to_root() {
+        let output = std::process::Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                "import importlib.util; s=importlib.util.spec_from_file_location('b', 'src/install_cli/build_image.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); layout={'partitions':[{'fs':'vfat'},{'fs':'btrfs'}],'mounts':[{'part':0,'path':'/boot','subvol':'','options':'umask=0077'},{'part':1,'path':'/','subvol':'@root','options':'compress=zstd:3'},{'part':1,'path':'/home','subvol':'@home','options':'compress=zstd:3'}]}; plan={'esp_index':0,'root_index':1,'extras':[]}; print(m.emit_image_fstab(layout, plan, '1111-2222', 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'), end='')",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let fstab = String::from_utf8(output.stdout).unwrap();
+        let lines: Vec<_> = fstab.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(!lines[0].contains("x-systemd.growfs"));
+        assert!(lines[1].contains("subvol=@root,x-systemd.growfs"));
+        assert!(!lines[2].contains("x-systemd.growfs"));
     }
 }

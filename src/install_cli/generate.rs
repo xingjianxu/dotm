@@ -998,6 +998,8 @@ pub(super) fn prepare_offline(
     let resources = stage.join("resources");
     let mut prepare_arch = bash();
     prepare_arch
+        .env_remove("SUDO_UID")
+        .env_remove("SUDO_GID")
         .arg(description.join("prepare-arch.sh"))
         .arg(&input)
         .arg(&resources)
