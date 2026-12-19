@@ -260,6 +260,27 @@ fn overwrites_default_and_explicit_outputs() {
 }
 
 #[test]
+fn overwrites_outputs_in_the_workspace_root() {
+    let site = Workspace::new();
+    let script = "repo/install-lab.sh";
+    for (directory, options) in [
+        ("repo", &[][..]),
+        ("repo/subdir", &["--output", "../install-lab.sh"][..]),
+    ] {
+        site.put(script, "old installer\n");
+        let mut command = site.dotm(INSTALL);
+        command.current_dir(site.path(directory)).args(options);
+        success(terminal::run(command, &[]));
+        assert!(
+            fs::read(site.path(script))
+                .unwrap()
+                .starts_with(b"#!/usr/bin/env bash\n")
+        );
+    }
+    assert!(site.outputs().is_empty());
+}
+
+#[test]
 fn output_replaces_symlink_without_writing_its_target() {
     let site = Workspace::new();
     site.put("untouched", "keep this file\n");

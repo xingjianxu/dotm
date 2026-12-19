@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
@@ -49,7 +50,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         Err(error) => return crate::handle_config(Err(error)),
     };
     let workspace = fs::canonicalize(workspace)?;
-    let _reader = bundle::lock_workspace_reader(&workspace)?;
+    let reader = bundle::lock_workspace_reader(&workspace)?;
     let InstallArgs {
         host,
         output,
@@ -243,16 +244,19 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         .and_then(|status| checked(status, "generated script Bash syntax"))?;
     let script_sha = file_sha256(output_file.path())?;
 
-    check_inputs(&workspace, &built, &evaluated)?;
-    recheck_evaluators(&workspace, host, &built, &evaluated, &mut scripts)?;
-    scripts.check_current()?;
-    publish_outputs(
-        &parent,
-        &mut staged,
-        output_file,
-        output,
-        prepared_archive.as_deref().zip(resource_output.as_deref()),
-    )?;
+    {
+        let (directory, _reader) = lock_publication(&workspace, reader, &parent)?;
+        check_inputs(&workspace, &built, &evaluated)?;
+        recheck_evaluators(&workspace, host, &built, &evaluated, &mut scripts)?;
+        scripts.check_current()?;
+        publish_outputs(
+            &directory,
+            &mut staged,
+            output_file,
+            output,
+            prepared_archive.as_deref().zip(resource_output.as_deref()),
+        )?;
+    }
 
     let ui = crate::output::Output::new(crate::output::Color::Auto, false);
     let mut stdout = io::stdout().lock();
@@ -865,16 +869,41 @@ fn render(
     writeln!(output, "}}\ninstall_entry \"$@\"")
 }
 
-fn publish_outputs(
+fn lock_publication(
+    workspace: &Path,
+    reader: File,
     parent: &Path,
+) -> io::Result<(File, Option<File>)> {
+    let directory = File::open(parent)?;
+    let source = reader.metadata()?;
+    let destination = directory.metadata()?;
+    // A workspace may also be another build's output directory. Lock by inode
+    // order even when the same directory is reached through different paths.
+    match (source.dev(), source.ino()).cmp(&(destination.dev(), destination.ino())) {
+        Ordering::Less => {
+            directory.lock()?;
+            Ok((directory, Some(reader)))
+        }
+        Ordering::Equal => {
+            drop(reader);
+            Ok((dotm::secrets::workspace::lock(workspace)?, None))
+        }
+        Ordering::Greater => {
+            drop(reader);
+            directory.lock()?;
+            let reader = bundle::lock_workspace_reader(workspace)?;
+            Ok((directory, Some(reader)))
+        }
+    }
+}
+
+fn publish_outputs(
+    directory: &File,
     staged: &mut TempDir,
     script: NamedTempFile,
     output: &Path,
     offline: Option<(&Path, &Path)>,
 ) -> io::Result<()> {
-    // Serialize publication without holding the lock during generation.
-    let directory = File::open(parent)?;
-    directory.lock()?;
     replaceable_output(output)?;
     if let Some((archive, resources)) = offline {
         publish_pair(staged, script, output, archive, resources)?;
