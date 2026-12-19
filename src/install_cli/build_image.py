@@ -68,6 +68,8 @@ def run(argv, *, capture=False, check=True, env=None, stdin=None):
         stdout=subprocess.PIPE if capture else sys.stderr,
         stderr=subprocess.PIPE if capture else sys.stderr,
         text=True,
+        encoding="utf-8" if capture else None,
+        errors="replace" if capture else None,
         env=merged_env,
         check=False,
     )
@@ -379,6 +381,11 @@ def emit_image_fstab(layout, plan, esp_uuid, root_uuid):
             else:
                 passno = 0
         options = mount_options_for(mount, is_btrfs=(fs == "btrfs"))
+        if target == "/":
+            option_list = [opt for opt in options.split(",") if opt]
+            if "x-systemd.growfs" not in option_list:
+                option_list.append("x-systemd.growfs")
+            options = ",".join(option_list)
         if fs == "swap" and options == "defaults":
             options = "sw"
         if idx == plan["esp_index"]:
@@ -625,8 +632,11 @@ def build_image(args):
              root_dir, boot_plan_dir])
 
         print("安装 Arch 软件包与配置...", file=sys.stderr)
-        resource_sha = run(["bash", "-c", 'source "$1/resources.sh"; resources_install "$2" "$1" "$3"',
-                            "dotm-image-install", description, resources, root_dir], capture=True).strip()
+        resource_out = run(["bash", "-c", 'source "$1/resources.sh"; resources_install "$2" "$1" "$3"',
+                            "dotm-image-install", description, resources, root_dir], capture=True)
+        resource_sha = resource_out.strip().splitlines()[-1].strip()
+        require(bool(re.fullmatch(r"[0-9a-f]{64}", resource_sha)),
+                f"无法从 resources_install 读取有效的清单 SHA-256")
         run(["python3", "-I", description / "installer.py", "packages", resources, root_dir])
 
         write_snapper_configs(root_dir, layout)
