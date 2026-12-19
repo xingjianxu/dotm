@@ -33,19 +33,19 @@ def load_resources(path):
     return module
 
 
-def prepare_verifier(arch, bootstrap):
+def prepare_verifier(arch, bootstrap, default_mirror):
     bootstrap.mkdir()
     root = bootstrap / "root"
     root.mkdir()
     with arch.key_home(bootstrap / "official", official=True) as keys:
-        official = arch.Official(bootstrap, keys)
+        official = arch.Official(bootstrap, keys, default_mirror=default_mirror)
         packages = official.archives(["github-cli"])
         for package in packages:
             actual = arch.package_info(package["archive"])
             arch.require(all(actual[key] == package[key] for key in ("name", "version", "arch")),
-                         "Arch verifier package differs from snapshot metadata")
+                         "Arch verifier package differs from mirror metadata")
         arch.require(any(package["name"] == "github-cli" for package in packages),
-                     "Arch snapshot lacks github-cli")
+                     "Arch mirror lacks github-cli")
         conf = arch.local_conf(bootstrap / "install.conf", keys)
         archives = [package["archive"] for package in packages]
         arch.install_transaction(root, archives, conf, simulate=True)
@@ -79,7 +79,7 @@ exec /usr/bin/unshare --mount --propagation private -- /usr/bin/bash -ec '
         encoding="ascii",
     )
     wrapper.chmod(0o700)
-    return root, official.snapshot, official.server
+    return root, official.mirror
 
 
 def prepare(source, work, output):
@@ -95,12 +95,14 @@ def prepare(source, work, output):
     arch = load_resources(work / "resources.py")
     arch.root_arch("pacman", "pacman-key", "gpg", "gpgconf", "bsdtar", "unshare",
                    "curl", "jq", "chroot", "mount")
+    install = arch.parse_json(arch.read_file(source / "install.json"))
+    default_mirror = install.get("arch_mirror")
     request = arch.requirements(inputs)
     channel = request.get("dotm_channel", "latest")
 
     _status("preparing the Arch-signed release verifier")
     bootstrap = work / "verifier"
-    root, snapshot, server = prepare_verifier(arch, bootstrap)
+    root, mirror = prepare_verifier(arch, bootstrap, default_mirror)
     home = work / "home"
     home.mkdir()
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LC_ALL": "C"}
@@ -133,8 +135,7 @@ def prepare(source, work, output):
     env |= {
         "TMPDIR": str(work),
         "DOTM_ARCH_WORK_DIR": str(work),
-        "DOTM_ARCH_SNAPSHOT": snapshot,
-        "DOTM_ARCH_SNAPSHOT_SERVER": server,
+        "DOTM_ARCH_MIRROR": mirror,
     }
     if "DOTM_ARCH_AUR_CACHE" in os.environ:
         env["DOTM_ARCH_AUR_CACHE"] = os.environ["DOTM_ARCH_AUR_CACHE"]

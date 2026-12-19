@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import datetime
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 
 ARCH = "x86_64"
+DEFAULT_ARCH_MIRROR = "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"
 RUST_HOST = "x86_64-unknown-linux-gnu"
 RUST_SOURCES = {
     "official": "https://static.rust-lang.org",
@@ -208,11 +210,16 @@ def release_filename(release, req):
 
 def manifest(raw, req=None):
     index = parse_json(raw)
+    arch_mirror = index.get("arch_mirror")
+    try:
+        valid_mirror = isinstance(arch_mirror, str) and normalize_arch_mirror(arch_mirror) == arch_mirror
+    except ValueError:
+        valid_mirror = False
     require(isinstance(index, dict) and type(index.get("schema")) is int
             and index["schema"] == 1 and index.get("arch") == ARCH
             and valid(SHA, index.get("requirements_sha256"))
-            and valid(r"\d{4}-\d{2}-\d{2}", index.get("arch_snapshot")),
-            "invalid resource schema, architecture or snapshot")
+            and valid_mirror,
+            "invalid resource schema, architecture or mirror")
     if req is not None:
         require(index["requirements_sha256"] == sha_bytes(json_bytes(req)),
                 "resources belong to a different requirements document")
@@ -730,47 +737,102 @@ def preflight(resources, req, root=None):
     return digest
 
 
-def arch_snapshot_source():
-    snapshot = os.environ.get("DOTM_ARCH_SNAPSHOT") or (
-        datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=2)
-    ).isoformat()
-    require(datetime.date.fromisoformat(snapshot).isoformat() == snapshot,
-            "DOTM_ARCH_SNAPSHOT requires YYYY-MM-DD")
-    path = snapshot.replace("-", "/")
-    server = os.environ.get("DOTM_ARCH_SNAPSHOT_SERVER") or (
-        f"https://archive.archlinux.org/repos/{path}")
-    parsed = urlsplit(server)
-    safe_url = (parsed.scheme == "https" and parsed.hostname is not None) or (
-        parsed.scheme == "file" and server.startswith("file:///") and not parsed.netloc)
-    require(safe_url and not parsed.username and not parsed.password
-            and not parsed.query and not parsed.fragment and parsed.path.rstrip("/").endswith("/" + path)
-            and not any(char.isspace() or char in "$\\" for char in server),
-            "snapshot server must identify the same dated HTTPS or local-file archive")
-    return snapshot, server.rstrip("/")
+def normalize_arch_mirror(value):
+    invalid = "Arch mirror must be an HTTPS or local file:/// pacman mirror URL without credentials, query or fragment"
+    require(isinstance(value, str) and bool(value)
+            and not re.search(r"[\s\x00-\x1f\x7f\\?#]", value), invalid)
+    if value.startswith("https://"):
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+        except ValueError as error:
+            raise ValueError(invalid) from error
+        require(parsed.scheme == "https" and parsed.hostname is not None
+                and parsed.username is None and parsed.password is None
+                and not parsed.query and not parsed.fragment
+                and (port is None or 1 <= port <= 65535), invalid)
+        if parsed.netloc.startswith("["):
+            end = parsed.netloc.find("]")
+            require(end > 1, invalid)
+            host_token = parsed.netloc[:end + 1]
+            port_tail = parsed.netloc[end + 1:]
+            require(re.fullmatch(r"\[[0-9A-Fa-f:.]+\]", host_token) is not None, invalid)
+            try:
+                address = ipaddress.IPv6Address(host_token[1:-1])
+            except ValueError as error:
+                raise ValueError(invalid) from error
+            require(address.scope_id is None, invalid)
+            if port_tail:
+                require(re.fullmatch(r":[1-9][0-9]{0,4}", port_tail) is not None, invalid)
+        else:
+            if ":" in parsed.netloc:
+                host_token, raw_port = parsed.netloc.split(":", 1)
+                require(re.fullmatch(r"[1-9][0-9]{0,4}", raw_port) is not None, invalid)
+            else:
+                host_token = parsed.netloc
+            require(bool(host_token) and not host_token.startswith(".") and not host_token.endswith(".")
+                    and ".." not in host_token and re.fullmatch(r"[A-Za-z0-9.-]+", host_token) is not None,
+                    invalid)
+        path = parsed.path
+        require(re.fullmatch(r"(?:/[A-Za-z0-9._~/%$+,:=@-]*)?", path) is not None, invalid)
+    elif value.startswith("file:///"):
+        try:
+            parsed = urlsplit(value)
+        except ValueError as error:
+            raise ValueError(invalid) from error
+        require(parsed.scheme == "file" and not parsed.netloc
+                and parsed.username is None and parsed.password is None
+                and not parsed.query and not parsed.fragment, invalid)
+        path = parsed.path
+        require(bool(path.rstrip("/")) and ".." not in path.split("/")
+                and re.fullmatch(r"/[A-Za-z0-9._~/%$+,:=@-]+", path) is not None, invalid)
+    else:
+        raise ValueError(invalid)
+
+    require(re.search(r"%(?![0-9A-Fa-f]{2})", path) is None,
+            "Arch mirror contains an invalid URL escape")
+    stripped = value.rstrip("/")
+    if "$" in stripped:
+        remaining = re.sub(r"\$(?:repo|arch)(?![A-Za-z0-9_])", "", path)
+        require("$" not in remaining and re.search(r"\$repo(?![A-Za-z0-9_])", path) is not None,
+                "Arch mirror template may use only $repo and $arch and must include $repo")
+        return stripped
+    return f"{stripped}/$repo/os/$arch"
+
+
+def expand_arch_mirror(mirror, repo, arch=ARCH):
+    expanded = re.sub(r"\$repo(?![A-Za-z0-9_])", repo, mirror)
+    return re.sub(r"\$arch(?![A-Za-z0-9_])", arch, expanded)
+
+
+def arch_mirror_source(default_mirror=None):
+    override = os.environ.get("DOTM_ARCH_MIRROR")
+    raw = override if override is not None else (default_mirror or DEFAULT_ARCH_MIRROR)
+    return normalize_arch_mirror(raw)
 
 
 class Official:
-    """One Arch snapshot and a clean temporary pacman database."""
+    """One Arch pacman mirror and a clean temporary pacman database."""
 
-    def __init__(self, workspace, keys):
+    def __init__(self, workspace, keys, *, default_mirror=None):
         self.workspace = workspace
         self.keys = keys
         for name in ("resolve", "db", "archives", "empty-cache"):
             (workspace / name).mkdir()
-        self.snapshot, self.server = arch_snapshot_source()
-        self.conf = local_conf(workspace / "snapshot.conf", keys)
+        self.mirror = arch_mirror_source(default_mirror)
+        self.conf = local_conf(workspace / "mirror.conf", keys)
         with self.conf.open("a", encoding="ascii") as output:
             output.write('XferCommand = /usr/bin/curl --disable --fail --silent --show-error '
                          '--location --proto =https,file --proto-redir =https --connect-timeout 20 '
                          '--max-time 90 --retry 2 --retry-delay 1 --max-filesize 67108864 '
                          '--output "%o" -- "%u"\n')
             for repo in ("core", "extra", "multilib"):
-                output.write(f"\n[{repo}]\nServer = {self.server}/$repo/os/$arch\n")
+                output.write(f"\n[{repo}]\nServer = {self.mirror}\n")
         try:
             self.pacman("-Sy", capture=False)
         except subprocess.CalledProcessError as error:
-            raise ValueError(f"cannot open Arch snapshot {self.snapshot} at {self.server}; "
-                             "check access or set DOTM_ARCH_SNAPSHOT to an available date") from error
+            raise ValueError(f"cannot open Arch mirror {self.mirror}; "
+                             "check access or set --mirror / DOTM_ARCH_MIRROR") from error
         self.available = {}
 
     def pacman(self, *args, capture=True, **kwargs):
@@ -804,11 +866,12 @@ class Official:
     def archive(self, row):
         repo, name, version, arch, filename, source, digest, signature, size = row.split("\t")
         size = int(size)
+        expected_source = f"{expand_arch_mirror(self.mirror, repo)}/{filename}"
         require(repo in ("core", "extra", "multilib") and valid(PKG_NAME, name)
                 and valid(PKG_VERSION, version) and arch in (ARCH, "any")
                 and valid(SAFE_NAME, filename) and valid(SHA, digest) and 0 <= size <= FILE_LIMIT
-                and source == f"{self.server}/{repo}/os/{ARCH}/{filename}",
-                f"invalid snapshot record: {name}")
+                and source == expected_source,
+                f"invalid mirror record: {name}")
         path = self.workspace / "archives" / filename
         if not path.exists():
             cached = Path("/var/cache/pacman/pkg") / filename
@@ -820,7 +883,7 @@ class Official:
                 shutil.copyfile(cached, path)
             else:
                 download(source, path, size or FILE_LIMIT, archive=True)
-            require(file_digest(path)[1] == digest, f"snapshot package digest differs: {name}")
+            require(file_digest(path)[1] == digest, f"mirror package digest differs: {name}")
             detached = path.with_name(path.name + ".sig")
             if signature and signature != "None":
                 detached.write_bytes(base64.b64decode(signature, validate=True))
@@ -984,7 +1047,7 @@ def cache_root():
 
 
 class Aur:
-    """Build the AUR graph in disposable Arch roots using one official snapshot."""
+    """Build the AUR graph in disposable Arch roots using one official mirror."""
 
     def __init__(self, workspace, official, conf, signing_home, signing_fingerprint):
         self.workspace = workspace
@@ -1070,7 +1133,7 @@ class Aur:
             path = root / directory
             path.mkdir(mode=0o700)
             os.chown(path, BUILD_USER, BUILD_USER)
-        # Snapshot makepkg sets destinations in its config. Override them using
+        # Chroot makepkg sets destinations in its config. Override them using
         # the builder account's private makepkg configuration.
         user_config = root / "work/home/.makepkg.conf"
         user_config.write_text("SRCDEST=/work/downloads\nBUILDDIR=/work/build\nPKGDEST=/work/output\n",
@@ -1362,8 +1425,7 @@ def prepare(inputs, destination):
         command = ["sudo"]
         if not sys.stdin.isatty():
             command.append("-n")
-        for name in ("DOTM_ARCH_SNAPSHOT", "DOTM_ARCH_SNAPSHOT_SERVER", "DOTM_ARCH_AUR_CACHE",
-                     "DOTM_ARCH_WORK_DIR"):
+        for name in ("DOTM_ARCH_MIRROR", "DOTM_ARCH_AUR_CACHE", "DOTM_ARCH_WORK_DIR"):
             if name in os.environ:
                 command.append(f"{name}={os.environ[name]}")
         subprocess.run([*command, "--", "/usr/bin/python3", "-I", Path(__file__).resolve(),
@@ -1409,7 +1471,7 @@ def prepare(inputs, destination):
                 require({"rustup", "python"} <= {item["name"] for item in packages},
                         "Rust install actions require the official rustup and python packages")
             index = {
-                "schema": 1, "arch": ARCH, "arch_snapshot": official.snapshot,
+                "schema": 1, "arch": ARCH, "arch_mirror": official.mirror,
                 "requirements_sha256": sha_bytes(json_bytes(req)), "dotm": release, "rust": rust,
                 "packages": [copy_package(item, resource_dir) for item in packages],
             }
@@ -1432,13 +1494,13 @@ def prepare(inputs, destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("check", "pack", "unpack", "preflight",
-                                              "install", "prepare", "rust-manifests", "build-command",
-                                              "build-dependencies", "install-command"))
+                                              "install", "prepare", "rust-manifests", "arch-mirror",
+                                              "build-command", "build-dependencies", "install-command"))
     parser.add_argument("args", nargs=argparse.REMAINDER)
     parsed = parser.parse_args()
     operation, args = parsed.operation, parsed.args
     count = {"check": 2, "pack": 2, "unpack": 4, "preflight": 2, "install": 3,
-             "prepare": 2, "rust-manifests": 1}
+             "prepare": 2, "rust-manifests": 1, "arch-mirror": 1}
     if operation in count and len(args) != count[operation]:
         parser.error(f"invalid number of arguments for {operation}")
     paths = [Path(value).absolute() for value in args]
@@ -1455,6 +1517,9 @@ def main():
         result = prepare(*paths)
     elif operation == "rust-manifests":
         result = json.dumps(rust_manifest_sources(requirements(paths[0])["rust"]))
+    elif operation == "arch-mirror":
+        install = parse_json(read_file(paths[0]))
+        result = arch_mirror_source(install.get("arch_mirror"))
     elif operation == "build-command":
         build_sandbox(paths[0], args[1:])
     elif operation == "build-dependencies":

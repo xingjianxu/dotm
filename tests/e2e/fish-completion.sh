@@ -106,17 +106,18 @@ expect_candidates 'dotm disk prepare-packages --arch-root la' lab:dir/
 expect_candidates 'dotm disk prepare-packages --output la' lab:dir/
 expect_candidates 'dotm installer ' build
 expect_candidates 'dotm installer --' --help
-expect_candidates 'dotm installer build --' --help --host --identity --no-identities --offline --output
+expect_candidates 'dotm installer build --' --help --host --identity --mirror --no-identities --offline --output
 expect_candidates 'dotm install generate --'
 expect_candidates 'dotm installer generate --'
 expect_candidates 'dotm installer build --host ' lab lab-link lab-nested
 expect_candidates 'dotm installer build --host -d'
-expect_candidates 'dotm installer build --host lab --' --identity --no-identities --offline --output
+expect_candidates 'dotm installer build --host lab --' --identity --mirror --no-identities --offline --output
 require_candidate 'dotm installer build --identity iden' identity.age
 reject_candidate 'dotm installer build --identity identity.age --' --no-identities
 reject_candidate 'dotm installer build --no-identities --' --identity
+reject_candidate 'dotm installer build --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --' --mirror
 expect_candidates 'dotm installer build --host lab --output lab:con' lab:config
-expect_candidates 'dotm installer build --host lab --offline --no-identities --output lab:config --'
+expect_candidates 'dotm installer build --host lab --offline --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --no-identities --output lab:config --'
 expect_candidates 'dotm plan --' --bundle --color --help --host --json --sudo --verbose
 expect_candidates 'dotm diff --' --help --host --json --sudo
 expect_candidates 'dotm pull --' --allow-shared --delete --dry-run --help --host --json --secret --sudo

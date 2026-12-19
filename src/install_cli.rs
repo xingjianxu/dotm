@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, Subcommand};
 
-use crate::cli::path_without_dash;
+use crate::cli::{nonempty_without_dash, path_without_dash};
 
 mod generate;
 
@@ -25,6 +25,9 @@ pub(super) struct InstallArgs {
     /// 打包离线安装资源
     #[arg(long)]
     offline: bool,
+    /// 指定 pacman 官方镜像源地址（默认 TUNA 镜像源）
+    #[arg(long, value_name = "URL", value_parser = nonempty_without_dash)]
+    mirror: Option<String>,
     /// 不将工作区私钥嵌入安装器
     #[arg(long)]
     no_identities: bool,

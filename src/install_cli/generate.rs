@@ -22,6 +22,7 @@ mod age_tools;
 
 const DSL: &str = "src/install_cli/declarations.rb";
 const PREFLIGHT: &str = "src/install_cli/preflight.sh";
+const DEFAULT_ARCH_MIRROR: &str = "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch";
 const MODULES: &[(&str, &str)] = &[
     ("boot.sh", "src/install_cli/boot.sh"),
     ("boot.py", "src/install_cli/boot.py"),
@@ -55,9 +56,20 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         host,
         output,
         offline,
+        mirror,
         no_identities,
         identity,
     } = options;
+    let cli_mirror = match mirror {
+        Some(value) => match normalize_arch_mirror(&value) {
+            Ok(normalized) => Some(normalized),
+            Err(message) => {
+                crate::output::eprint_error(crate::output::Color::Auto, message);
+                return Ok(2);
+            }
+        },
+        None => None,
+    };
     let host = host.as_str();
     let default_output = format!("install-{host}.sh");
     let output = output
@@ -103,9 +115,19 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         .install
         .clone()
         .expect("install evaluator options");
+    let host_mirror = match install["arch_mirror"].as_str() {
+        Some(value) => Some(normalize_arch_mirror(value).map_err(io::Error::other)?),
+        None => None,
+    };
+    let arch_mirror = cli_mirror
+        .as_deref()
+        .or(host_mirror.as_deref())
+        .unwrap_or(DEFAULT_ARCH_MIRROR)
+        .to_owned();
     let bundle_sha = built.verified.sha256();
     install["schema"] = json!(1);
     install["host"] = json!(host);
+    install["arch_mirror"] = json!(&arch_mirror);
     install["bundle_sha256"] = json!(bundle_sha);
     install["age_recipient"] = json!(built.verified.manifest.age_recipient);
     install["resource_manifest_sha256"] = Value::Null;
@@ -158,8 +180,13 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     )?;
 
     let channel = install["dotm_channel"].as_str().expect("install channel");
-    let (requirements, mut sources) =
-        requirements(&built.verified, layout, boot_packages, channel)?;
+    let (requirements, mut sources) = requirements(
+        &built.verified,
+        layout,
+        boot_packages,
+        channel,
+        &arch_mirror,
+    )?;
     write_json(&description.join("requirements.json"), &requirements)?;
     if requirements["rust"]
         .as_array()
@@ -183,6 +210,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         &description.join("network.json"),
         &json!({
             "schema": 1,
+            "arch_mirror": &arch_mirror,
             "sources": sources,
             "connections": connections,
         }),
@@ -219,6 +247,8 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
             &description,
             staged.path(),
             channel,
+            cli_mirror.as_deref(),
+            host_mirror.as_deref(),
             &requirements,
             &archive,
         )?;
@@ -576,11 +606,171 @@ fn overlaps(path: &str, reserved: &str, esp_paths: &[&Path], blocks_descendants:
     }
 }
 
+fn normalize_arch_mirror(value: &str) -> Result<String, String> {
+    let invalid = "镜像源须为无凭据、无查询参数和片段的 HTTPS 或本地 file:/// pacman 镜像地址";
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_ascii_control() || matches!(ch, '\\' | '?' | '#'))
+    {
+        return Err(invalid.to_owned());
+    }
+    let valid_path_byte =
+        |byte: u8| byte.is_ascii_alphanumeric() || b"._~/%$+,:=@-".contains(&byte);
+    let path = if let Some(rest) = value.strip_prefix("https://") {
+        let (authority, path) = match rest.find('/') {
+            Some(index) => (&rest[..index], &rest[index..]),
+            None => (rest, ""),
+        };
+        if authority.is_empty() || authority.contains('@') {
+            return Err(invalid.to_owned());
+        }
+        let port = if let Some(after_open) = authority.strip_prefix('[') {
+            let Some((host, remainder)) = after_open.split_once(']') else {
+                return Err(invalid.to_owned());
+            };
+            if host.parse::<std::net::Ipv6Addr>().is_err() {
+                return Err(invalid.to_owned());
+            }
+            if remainder.is_empty() {
+                None
+            } else if let Some(port) = remainder.strip_prefix(':') {
+                Some(port)
+            } else {
+                return Err(invalid.to_owned());
+            }
+        } else {
+            let (host, port) = match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            };
+            if host.is_empty()
+                || host.starts_with('.')
+                || host.ends_with('.')
+                || host.contains("..")
+                || !host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
+            {
+                return Err(invalid.to_owned());
+            }
+            port
+        };
+        if let Some(port) = port
+            && (port.is_empty()
+                || port.len() > 5
+                || port.starts_with('0')
+                || !port.bytes().all(|byte| byte.is_ascii_digit())
+                || port.parse::<u16>().ok().is_none_or(|value| value == 0))
+        {
+            return Err(invalid.to_owned());
+        }
+        if !path.bytes().all(valid_path_byte) {
+            return Err(invalid.to_owned());
+        }
+        path
+    } else if let Some(path) = value.strip_prefix("file://") {
+        if !path.starts_with('/')
+            || path.trim_end_matches('/').is_empty()
+            || path.split('/').any(|segment| segment == "..")
+            || !path.bytes().all(valid_path_byte)
+        {
+            return Err(invalid.to_owned());
+        }
+        path
+    } else {
+        return Err(invalid.to_owned());
+    };
+
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    let mut has_var = false;
+    let mut has_repo = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                if index + 2 >= bytes.len()
+                    || !bytes[index + 1].is_ascii_hexdigit()
+                    || !bytes[index + 2].is_ascii_hexdigit()
+                {
+                    return Err("镜像源包含无效的 URL 转义序列".to_owned());
+                }
+                index += 3;
+            }
+            b'$' => {
+                let tail = &path[index + 1..];
+                let token = if tail.starts_with("repo") {
+                    Some(("repo", 4))
+                } else if tail.starts_with("arch") {
+                    Some(("arch", 4))
+                } else {
+                    None
+                };
+                let Some((name, len)) = token else {
+                    return Err("镜像源仅支持 $repo 和 $arch 占位符".to_owned());
+                };
+                let next = bytes.get(index + 1 + len).copied();
+                if next.is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+                    return Err("镜像源仅支持 $repo 和 $arch 占位符".to_owned());
+                }
+                has_var = true;
+                if name == "repo" {
+                    has_repo = true;
+                }
+                index += 1 + len;
+            }
+            _ => index += 1,
+        }
+    }
+
+    let stripped = value.trim_end_matches('/');
+    if has_var {
+        if !has_repo {
+            return Err("含变量的镜像源模板必须包含 $repo".to_owned());
+        }
+        Ok(stripped.to_owned())
+    } else {
+        Ok(format!("{stripped}/$repo/os/$arch"))
+    }
+}
+
+fn expand_arch_mirror(mirror: &str, repo: &str, arch: &str) -> String {
+    let bytes = mirror.as_bytes();
+    let mut result = String::with_capacity(mirror.len() + repo.len() + arch.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'$' {
+            let tail = &mirror[index + 1..];
+            let next_after = |len: usize| {
+                bytes
+                    .get(index + 1 + len)
+                    .copied()
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            };
+            if tail.starts_with("repo") && !next_after(4) {
+                result.push_str(repo);
+                index += 5;
+                continue;
+            }
+            if tail.starts_with("arch") && !next_after(4) {
+                result.push_str(arch);
+                index += 5;
+                continue;
+            }
+        }
+        let ch = mirror[index..].chars().next().unwrap();
+        result.push(ch);
+        index += ch.len_utf8();
+    }
+    result
+}
+
 fn requirements(
     bundle: &VerifiedBundle,
     layout: &Layout,
     boot_packages: Vec<String>,
     channel: &str,
+    arch_mirror: &str,
 ) -> io::Result<(Value, BTreeSet<String>)> {
     let mut packages = boot_packages.into_iter().collect::<BTreeSet<_>>();
     packages.extend(["base".to_owned(), "archlinux-keyring".to_owned()]);
@@ -629,10 +819,13 @@ fn requirements(
             rust.push(request);
         }
     }
-    let mut sources = BTreeSet::from([
-        "https://archive.archlinux.org/repos/".to_owned(),
-        "https://github.com/xingjianxu/dotm".to_owned(),
-    ]);
+    let mut sources = BTreeSet::from(["https://github.com/xingjianxu/dotm".to_owned()]);
+    if arch_mirror.starts_with("https://") {
+        sources.insert(format!(
+            "{}/core.db",
+            expand_arch_mirror(arch_mirror, "core", "x86_64")
+        ));
+    }
     sources.insert(if channel == "latest" {
         "https://raw.githubusercontent.com/xingjianxu/dotm/install-release-index/dotm-install-channel.json".to_owned()
     } else {
@@ -686,6 +879,8 @@ fn prepare_offline(
     description: &Path,
     stage: &Path,
     channel: &str,
+    cli_mirror: Option<&str>,
+    host_mirror: Option<&str>,
     requirements: &Value,
     archive: &Path,
 ) -> io::Result<(String, Value)> {
@@ -728,12 +923,21 @@ fn prepare_offline(
     }
     write_json(&input.join("dotm.json"), &selected)?;
     let resources = stage.join("resources");
-    bash()
+    let mut prepare_arch = bash();
+    prepare_arch
         .arg(description.join("prepare-arch.sh"))
         .arg(&input)
         .arg(&resources)
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    if let Some(mirror) = cli_mirror {
+        prepare_arch.env("DOTM_ARCH_MIRROR", mirror);
+    } else if std::env::var_os("DOTM_ARCH_MIRROR").is_none()
+        && let Some(mirror) = host_mirror
+    {
+        prepare_arch.env("DOTM_ARCH_MIRROR", mirror);
+    }
+    prepare_arch
         .status()
         .and_then(|status| checked(status, "prepare offline Arch resources"))?;
     let result = bash().args([
@@ -774,13 +978,16 @@ fn prepare_offline(
 }
 
 fn summarize_resource_sources(manifest: &Value, dotm: &Value) -> io::Result<Value> {
+    let arch_mirror = manifest["arch_mirror"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("missing arch_mirror in resource manifest"))?;
+    let arch_mirror = normalize_arch_mirror(arch_mirror).map_err(io::Error::other)?;
     let packages = manifest["packages"]
         .as_array()
         .ok_or_else(|| io::Error::other("missing packages in resource manifest"))?;
     let rust = manifest["rust"]
         .as_array()
         .ok_or_else(|| io::Error::other("missing Rust materials in resource manifest"))?;
-    let mut arch_sources = BTreeSet::new();
     let mut aur_sources = Vec::new();
     for package in packages {
         match package["origin"].as_str() {
@@ -788,18 +995,10 @@ fn summarize_resource_sources(manifest: &Value, dotm: &Value) -> io::Result<Valu
                 let Some(source) = package["source"].as_str() else {
                     return Err(io::Error::other("missing official package source"));
                 };
-                if source.starts_with("file://") {
-                    arch_sources.insert("local Arch archive");
-                } else {
-                    let directory = format!(
-                        "/{}/os/x86_64/",
-                        package["repository"].as_str().unwrap_or_default()
-                    );
-                    let snapshot = source
-                        .rsplit_once(&directory)
-                        .map(|(snapshot, _)| snapshot)
-                        .ok_or_else(|| io::Error::other("invalid official package source"))?;
-                    arch_sources.insert(snapshot);
+                let repo = package["repository"].as_str().unwrap_or_default();
+                let prefix = format!("{}/", expand_arch_mirror(&arch_mirror, repo, "x86_64"));
+                if !source.starts_with(&prefix) {
+                    return Err(io::Error::other("invalid official package source"));
                 }
             }
             Some("aur") => aur_sources.push(json!({
@@ -826,9 +1025,13 @@ fn summarize_resource_sources(manifest: &Value, dotm: &Value) -> io::Result<Valu
             })
         })
         .collect();
+    let displayed_mirror = if arch_mirror.starts_with("file://") {
+        "local Arch mirror"
+    } else {
+        arch_mirror.as_str()
+    };
     Ok(json!({
-        "arch_snapshot": manifest["arch_snapshot"],
-        "arch_sources": arch_sources,
+        "arch_mirror": displayed_mirror,
         "aur": aur_sources,
         "rust": rust_sources,
         "dotm": {

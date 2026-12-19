@@ -28,12 +28,12 @@ usage() {
 prepare_environment() {
     local name tool
     for name in INSTALL_ISO INSTALL_SHA256 DOTM_LIVECD_SSH_CONFIG DOTM_LIVECD_RELEASE_DIR \
-                DOTM_LIVECD_PRODUCT_SHA DOTM_ARCH_SNAPSHOT; do
+                DOTM_LIVECD_PRODUCT_SHA; do
         [[ -n ${!name:-} ]] || die "$name must be set"
     done
     [[ $INSTALL_SHA256 =~ ^[a-fA-F0-9]{64}$ ]] || die 'INSTALL_SHA256 must be a SHA-256 digest'
     [[ $DOTM_LIVECD_PRODUCT_SHA =~ ^[a-f0-9]{40}$ ]] || die 'DOTM_LIVECD_PRODUCT_SHA must be a full Git SHA'
-    [[ $DOTM_ARCH_SNAPSHOT =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die 'DOTM_ARCH_SNAPSHOT must be YYYY-MM-DD'
+    DOTM_ARCH_MIRROR=${DOTM_ARCH_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/archlinux/\$repo/os/\$arch}
     [[ $INSTALL_ISO == /* && -f $INSTALL_ISO ]] || die 'INSTALL_ISO must be an absolute path to a local image'
     [[ $DOTM_LIVECD_SSH_CONFIG == /* && -r $DOTM_LIVECD_SSH_CONFIG ]] ||
         die 'DOTM_LIVECD_SSH_CONFIG must be a readable absolute path'
@@ -102,7 +102,7 @@ prepare_release() {
         printf 'test_checkout=%s\n' "$(git -C "$repo" rev-parse HEAD)"
         printf 'product_sha=%s\npackage_version=%s\nbinary_sha256=%s\ncli_version=%s\n' \
             "$commit" "$expected_version" "$binary_sha" "$expected_cli"
-        printf 'arch_snapshot=%s\ninstaller_iso_sha256=%s\n' "$DOTM_ARCH_SNAPSHOT" "${INSTALL_SHA256,,}"
+        printf 'arch_mirror=%s\ninstaller_iso_sha256=%s\n' "$DOTM_ARCH_MIRROR" "${INSTALL_SHA256,,}"
         uname -srmo
         python3 --version
         qemu-system-x86_64 --version | sed -n '1p'
@@ -131,7 +131,7 @@ prepare_medium() {
     # OpenSSH sends a shell command line, including any shell quoting verbatim.
     local remote_args
     printf -v remote_args '%q ' "$remote" "$case" "$component" "$expected_version" \
-        "$binary_sha" "$expected_cli" "$DOTM_LIVECD_PRODUCT_SHA" "$DOTM_ARCH_SNAPSHOT" "${DOTM_ARCH_AUR_CACHE:-}" \
+        "$binary_sha" "$expected_cli" "$DOTM_LIVECD_PRODUCT_SHA" "$DOTM_ARCH_MIRROR" "${DOTM_ARCH_AUR_CACHE:-}" \
         "$package_sha"
     timeout 30 "${ssh_a[@]}" "umask 077 && cat > '$remote/prepare.sh'" \
         < "$tools/prepare.sh" >> "$private/prepare.log" 2>&1
@@ -242,16 +242,16 @@ sha256sum --strict -c fixtures.sha256
 GUEST
         printf '[[ $(cat expected-sha) == %q && $(cat expected-version) == %q ]]\n' \
             "$DOTM_LIVECD_PRODUCT_SHA" "$expected_version"
-        printf 'DOTM_ARCH_SNAPSHOT=%q bash /run/medium/%s.sh exercise %s /run/medium\n' \
-            "$DOTM_ARCH_SNAPSHOT" "$component" "$case"
+        printf 'DOTM_ARCH_MIRROR=%q bash /run/medium/%s.sh exercise %s /run/medium\n' \
+            "$DOTM_ARCH_MIRROR" "$component" "$case"
     else
         printf '[[ $EUID == 0 && $(< /proc/sys/kernel/hostname) == t2%s && $(tty <&2) == /dev/ttyS0 ]]\n' "$case"
         printf '[[ $(pacman -Q dotm) == %q ]]\n' "dotm $expected_version"
         printf 'printf "%%s  /usr/bin/dotm\\n" %q | sha256sum -c -\n' "$binary_sha"
         printf 'printf "product_sha=%%s\\npackage=%%s\\n" %q %q\n' \
             "$DOTM_LIVECD_PRODUCT_SHA" "dotm $expected_version"
-        printf 'DOTM_ARCH_SNAPSHOT=%q bash /root/t2/%s.sh %s %s\n' \
-            "$DOTM_ARCH_SNAPSHOT" "$component" "$stage" "$case"
+        printf 'DOTM_ARCH_MIRROR=%q bash /root/t2/%s.sh %s %s\n' \
+            "$DOTM_ARCH_MIRROR" "$component" "$stage" "$case"
     fi
 }
 

@@ -42,7 +42,7 @@ function __dotm_seen
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
             if test "$words[2]" = pull; and test "$word" = --secret
                 contains -- "$word" $argv; and return 0
-            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color
+            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -214,6 +214,7 @@ complete -c dotm -n '__dotm_at installer' -a build -d 'Build an Arch LiveCD inst
 complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names install-hosts)' -d 'Select a logical host'
 __dotm_path_option '__dotm_options; and __dotm_action installer build; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: install-<host>.sh)'
 complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --offline' -l offline -d 'Prepare paired offline installation resources'
+complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --mirror' -l mirror -x -d 'Set the Arch pacman mirror URL (default: TUNA)'
 __dotm_path_option '__dotm_options; and __dotm_action installer build; and not __dotm_seen -- --identity --no-identities' '' -l identity -d 'Read the private key to embed'
 complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen -- --identity --no-identities' -l no-identities -d 'Supply the private key at installation time'
 

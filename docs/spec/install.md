@@ -1,6 +1,6 @@
 # Arch LiveCD 安装脚本
 
-`dotm installer build --host <名称> [--output <路径>] [--offline] [--identity <私钥路径> | --no-identities]` 在管理机为指定主机生成 Linux x86_64 Arch LiveCD 可执行的 Bash 脚本。
+`dotm installer build --host <名称> [--output <路径>] [--offline] [--mirror <URL>] [--identity <私钥路径> | --no-identities]` 在管理机为指定主机生成 Linux x86_64 Arch LiveCD 可执行的 Bash 脚本。
 
 ## 工作区声明和生成
 
@@ -11,6 +11,9 @@
 | `bootloader` | `:auto`、`:systemd_boot`、`:grub` | `:auto` |
 | `kernel` | 一个或多个不同的 `:linux`、`:linux_lts`、`:linux_zen`、`:linux_hardened`。按声明顺序保存，第一个用于默认启动 | `:linux` |
 | `dotm_channel` | `:latest`、`:stable` 或正式版本标签字符串，例如 `"v1.2.3"` | `:latest` |
+| `mirror` | HTTPS 或本地 `file:///` pacman 镜像地址（支持镜像根地址或含 `$repo`/`$arch` 模板） | `"https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"` |
+
+`dotm installer build --mirror <URL>` 可在构建时覆盖主机声明的 `mirror`（或默认 TUNA 镜像源），同时作用于离线资源准备和联网脚本的默认镜像源。现场执行或预览导出脚本时，可通过 `--mirror <URL>` 或 `DOTM_ARCH_MIRROR` 覆盖默认镜像源（优先级：脚本 `--mirror` > `DOTM_ARCH_MIRROR` > 构建 `--mirror` > `install { mirror }` > 默认 TUNA）。`--mirror` 与 `--offline`、`--resources`、`--resume` 互斥。
 
 生成器复用普通配置包的求值、密文验证和编码，取有效声明中的 Arch 软件、AUR 软件、内置 Rust 工具链和 NetworkManager 连接。网络描述中的 Wi-Fi 口令用配置包内的密文 blob 摘要标识。磁盘和安装选项的求值记录其读取文件。发布前复核普通包与安装描述所用的文件和声明，拒绝发布发生变更的输入。安装器拥有 `/etc/fstab`、磁盘声明中挂载点的系统 mount/automount 单元、磁盘声明所需的 Snapper 文件和引导策略的受控路径。生成时按路径组件检查冲突，并按 FAT 规则比较 ESP 内文件名的大小写。错误会列出主机声明及安装器所管理路径的来源。
 
@@ -31,7 +34,7 @@
 - 未指定模式时优先使用脚本同目录的同名配套归档。无配套文件时显示联网流程。
 - 显式 `--online` 忽略同目录资源。显式 `--offline` 要求本地资源。
 - `--resources PATH` 指定配对归档，不能与 `--online` 同用。两种模式互斥。
-- 发现损坏、错配或无法读取的配套文件时终止，禁止自动进入联网流程。预览按受信任脚本固定的整体 SHA-256 检查归档并展示已选 dotm 渠道、版本、提交、包摘要，以及 Arch 快照和配套的 AUR、Rust 来源。现场预检另核对资源清单和逐项内容。联网预览列出预计来源，快照和软件版本在现场选定。
+- 发现损坏、错配或无法读取的配套文件时终止，禁止自动进入联网流程。预览按受信任脚本固定的整体 SHA-256 检查归档并展示已选 dotm 渠道、版本、提交、包摘要，以及 Arch 镜像源和配套的 AUR、Rust 来源。现场预检另核对资源清单和逐项内容。联网预览列出当前生效的 Arch 镜像源与预计来源，软件版本在现场选定。
 
 ## 安装、登录和完成条件
 
@@ -58,7 +61,7 @@
 | 变量或函数 | 约定 |
 | --- | --- |
 | `INSTALL_SCRIPT`、`INSTALL_DIR` | 实际脚本绝对路径、已验证的私有描述目录 |
-| `install.json` | 版本 `schema: 1`、主机、引导器、有序内核、dotm 发布渠道、配置包摘要、工作区公钥、引用密文的工作区相对路径与 blob 摘要。离线生成另含配对资源清单与归档 SHA-256，以及取自同一清单的 `resource_sources` 来源摘要 |
+| `install.json` | 版本 `schema: 1`、主机、引导器、有序内核、dotm 发布渠道、默认 Arch 镜像源（`arch_mirror`）、配置包摘要、工作区公钥、引用密文的工作区相对路径与 blob 摘要。离线生成另含配对资源清单与归档 SHA-256，以及取自同一清单的 `resource_sources` 来源摘要 |
 | `layout.json`、`network.json`、`requirements.json` | 磁盘、LiveCD 网络和软件需求描述，各使用 `schema: 1` |
 | `bundle.tar.zst`、`disk-data.sh`、`disk-runtime.sh` | 普通配置包、磁盘常量和可复用的分阶段磁盘函数 |
 | `install_select_resources MODE EXPLICIT_PATH` | `MODE` 为 `auto`、`online` 或 `offline`。成功会设置 `INSTALL_MODE`，离线时同时设置经校验的 `INSTALL_RESOURCES_ARCHIVE` |

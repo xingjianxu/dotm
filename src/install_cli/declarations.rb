@@ -1,10 +1,12 @@
+require "ipaddr"
+
 module DotmInstall
   class Declarations < DotmDisk::Scope
     attr_reader :options
 
     def initialize(files, host)
       super
-      @options = {bootloader: "auto", kernels: ["linux"], dotm_channel: "latest"}
+      @options = {bootloader: "auto", kernels: ["linux"], dotm_channel: "latest", arch_mirror: nil}
       @sites = {}
     end
 
@@ -41,7 +43,65 @@ module DotmInstall
       set(:dotm_channel, value.to_s, location)
     end
 
+    def mirror(value)
+      location = site
+      normalized = normalize_mirror(value, location)
+      set(:arch_mirror, normalized, location)
+    end
+
     private
+
+    def normalize_mirror(value, location)
+      unless value.is_a?(String) && !value.empty? &&
+          !value.match?(/[\s\x00-\x1f\x7f\\?#]/)
+        raise DotmDisk::Invalid, "#{location}: mirror requires an HTTPS or local file:/// pacman mirror URL without credentials, query or fragment"
+      end
+
+      path =
+        if value.start_with?("https://")
+          match = %r{\Ahttps://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([1-9][0-9]{0,4}))?(/[A-Za-z0-9._~/%$+,:=@-]*)?\z}.match(value)
+          unless match
+            raise DotmDisk::Invalid, "#{location}: mirror requires an HTTPS or local file:/// pacman mirror URL without credentials, query or fragment"
+          end
+          host, port, raw_path = match.captures
+          if host.start_with?("[")
+            begin
+              raise DotmDisk::Invalid, "#{location}: mirror has an invalid IPv6 host" unless IPAddr.new(host[1..-2]).ipv6?
+            rescue IPAddr::InvalidAddressError
+              raise DotmDisk::Invalid, "#{location}: mirror has an invalid IPv6 host"
+            end
+          elsif host.empty? || host.start_with?(".") || host.end_with?(".") || host.include?("..")
+            raise DotmDisk::Invalid, "#{location}: mirror has an invalid host"
+          end
+          if port && (port.to_i < 1 || port.to_i > 65535)
+            raise DotmDisk::Invalid, "#{location}: mirror has an invalid port"
+          end
+          raw_path || ""
+        elsif value.start_with?("file:///")
+          raw_path = value.delete_prefix("file://")
+          if raw_path.sub(%r{/+\z}, "").empty? || raw_path.split("/").include?("..") || !raw_path.match?(%r{\A/[A-Za-z0-9._~/%$+,:=@-]+\z})
+            raise DotmDisk::Invalid, "#{location}: mirror local file:/// path is invalid"
+          end
+          raw_path
+        else
+          raise DotmDisk::Invalid, "#{location}: mirror requires an HTTPS or local file:/// pacman mirror URL"
+        end
+
+      if path.match?(/%(?![0-9A-Fa-f]{2})/)
+        raise DotmDisk::Invalid, "#{location}: mirror contains an invalid URL escape"
+      end
+
+      stripped = value.sub(%r{/+\z}, "")
+      if stripped.include?("$")
+        remaining = path.gsub(/\$(?:repo|arch)(?![A-Za-z0-9_])/, "")
+        if remaining.include?("$") || !path.match?(/\$repo(?![A-Za-z0-9_])/)
+          raise DotmDisk::Invalid, "#{location}: mirror template may use only $repo and $arch and must include $repo"
+        end
+        stripped
+      else
+        "#{stripped}/$repo/os/$arch"
+      end
+    end
 
     def set(key, value, location)
       if @sites.key?(key)

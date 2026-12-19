@@ -54,7 +54,7 @@ scripts/release/channel.sh verify latest dotm-install-channel.json \
 
 ## LiveCD 安装
 
-联网安装时，LiveCD 从本轮 Arch 快照取得临时 `github-cli` 及其依赖，在运行前核对官方包签名。发布验证器使用临时工具取得 Sigstore 信任根，核对发行索引的发布者和全部所需能力，再核对下载包的 SHA-256。随后将已验证的包交给本地软件事务准备流程。[联网预取](install-resources.md#联网预取)
+联网安装时，LiveCD 从本轮选定的 Arch pacman 镜像源取得临时 `github-cli` 及其依赖，在运行前核对官方包签名。发布验证器使用临时工具取得 Sigstore 信任根，核对发行索引的发布者和全部所需能力，再核对下载包的 SHA-256。随后将已验证的包交给本地软件事务准备流程。[联网预取](install-resources.md#联网预取)
 
 生成配对离线资源时，联网发起端完成同样的发布证明、能力和包摘要校验。生成器将通过校验的发行清单和包纳入资源，绑定整个归档和资源清单的 SHA-256 到配对脚本。断网现场凭受信脚本和配对归档校验资源。解包时核对固定摘要、脚本需求和每项文件内容。授权擦除前，使用 LiveCD 的 pacman 和 Arch 信任材料复核官方包签名、清单绑定的 dotm 与 AUR 事务签名、包元数据及空包数据库事务。校验失败即终止安装。[清单、归档与调用](install-resources.md#清单归档与调用)
 
