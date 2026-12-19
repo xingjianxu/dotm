@@ -155,35 +155,21 @@ install_live_media() {
 }
 
 install_preflight_boot() {
-    local system=${DEVICE_PATH[REINSTALL_SYSTEM_DISK]} esp part path
-    esp=$(jq -r '.esp.mountpoint // empty' "$INSTALL_BOOT_PLAN/boot.json") || return
-    if [[ $esp ]]; then
-        for path in "${!M_PATH[@]}"; do
-            [[ ${M_PATH[path]} == "$esp" ]] || continue
-            part=${M_PART[path]}
-            if [[ ${REINSTALL_PART_ACTION[part]} == rebuild ]]; then
-                compute_layout "${P_DISK[part]}"
-                boot_preflight "$INSTALL_BOOT_PLAN" "$system" format \
-                    --esp-bytes "$((EXPECTED_SECTORS[part] * 512))" >/dev/null || return
-            elif [[ $INSTALL_BOOT_STRATEGY == systemd-boot-native ]]; then
-                boot_preflight "$INSTALL_BOOT_PLAN" "$system" preserve >/dev/null || return
-            else
-                reinstall_open_inspection "$path"
-                boot_preflight "$INSTALL_BOOT_PLAN" "$system" preserve "$CLEANUP_TEMP" >/dev/null || return
-                reinstall_close_inspection
-            fi
-            break
-        done
-    elif [[ ${REINSTALL_DISK_ACTION[REINSTALL_SYSTEM_DISK]} == rebuild ]]; then
-        boot_preflight "$INSTALL_BOOT_PLAN" "$system" none --rebuild >/dev/null || return
-    else
-        # A selective non-Btrfs root rebuild did not populate VERIFIED_PATH
-        # for the replaced filesystem. Restore its original read-only view.
-        reinstall_old_mount "$REINSTALL_ROOT"
-        boot_preflight "$INSTALL_BOOT_PLAN" "$system" none --preserved-bios-root "$CLEANUP_TEMP" >/dev/null || return
-        reinstall_close_inspection
-    fi
-
+    local system=${DEVICE_PATH[REINSTALL_SYSTEM_DISK]} part mount
+    for mount in "${!M_PATH[@]}"; do
+        [[ ${M_PATH[mount]} == /boot ]] || continue
+        part=${M_PART[mount]}
+        if [[ ${REINSTALL_PART_ACTION[part]} != rebuild ]]; then
+            boot_preflight "$INSTALL_BOOT_PLAN" "$system" preserve >/dev/null
+            return
+        fi
+        compute_layout "${P_DISK[part]}" || return
+        boot_preflight "$INSTALL_BOOT_PLAN" "$system" format \
+            --esp-bytes "$((EXPECTED_SECTORS[part] * 512))" >/dev/null
+        return
+    done
+    install_error '安装布局缺少挂载到 /boot 的 ESP'
+    return 1
 }
 
 install_check_space() {
@@ -242,12 +228,6 @@ install_check_homes() {
 
 install_recheck_boot() {
     local recorded=$INSTALL_BOOT_PLAN
-    if [[ $(jq -r .firmware "$recorded/boot.json") == bios &&
-          ${REINSTALL_DISK_ACTION[REINSTALL_SYSTEM_DISK]} == keep ]] &&
-       reinstall_mount_rebuilt "$REINSTALL_ROOT"; then
-        install_metadata mbr "$recorded/preflight.json" "${DEVICE_PATH[REINSTALL_SYSTEM_DISK]}"
-        return
-    fi
     local INSTALL_BOOT_PLAN="$INSTALL_DIR/boot-locked"
     mkdir -m 0700 -- "$INSTALL_BOOT_PLAN" || return
     cp -- "$recorded/boot.json" "$INSTALL_BOOT_PLAN/boot.json" || return
@@ -596,7 +576,7 @@ install_run() {
         return
     ((INSTALL_LEVEL == 0 || REINSTALL_COMPLETE)) ||
         { install_error '磁盘状态未达到已记录的安装阶段'; return 1; }
-    if ((!resume)) && [[ $INSTALL_BOOT_STRATEGY == systemd-boot-native ]]; then
+    if ((!resume)); then
         install_preflight_boot || return
     fi
 
@@ -642,8 +622,6 @@ install_run() {
         [[ $INSTALL_RESOURCE_SHA == "$(jq -er .resources "$INSTALL_RESUME_CONTEXT")" ]] ||
             { install_error '资源清单 SHA-256 与已记录的安装不一致'; return 1; }
         install_recover_boot || return
-    elif [[ $INSTALL_BOOT_STRATEGY != systemd-boot-native ]]; then
-        install_preflight_boot || return
     fi
     resources_preflight "$INSTALL_RESOURCES" "$INSTALL_DIR" >/dev/null || return
     if ((!REINSTALL_COMPLETE)); then

@@ -7,13 +7,12 @@ phase=${1:-}
 scenario=${2:-}
 host=t2$scenario
 fixture=/root/t2
-boot_config=/etc/dotm-install/boot.json
+boot_binding=/etc/dotm-install/boot-binding.json
 trap 'printf "%s %s failed at %s:%s (exit %s)\n" "$phase" "$scenario" "${BASH_SOURCE[0]##*/}" "$LINENO" "$?" >&2' ERR
 
 case $scenario in
-    online) strategy=systemd-boot-bls; layout=gpt; root_device=/dev/vda2 ;;
-    bios) strategy=grub-bios; layout=dos; root_device=/dev/vda1 ;;
-    *) printf 'Expected online or bios, got %s\n' "$scenario" >&2; exit 2 ;;
+    online) strategy=systemd-boot-native; layout=gpt; root_device=/dev/vda2 ;;
+    *) printf 'Expected online, got %s\n' "$scenario" >&2; exit 2 ;;
 esac
 
 prepare() (
@@ -37,10 +36,9 @@ prepare() (
     cd -- "$workspace"
     cat > "hosts/$host.rb" <<RUBY
 install do
-  bootloader :auto
-  kernel :linux
   dotm_channel :latest
 end
+boot bootloader: :systemd_boot, kernel_params: %w[console=ttyS0,115200n8]
 use_module "system/base", hostname: "$host", kernel_modules: ["bridge"]
 packages "jq"
 systemd.enable "serial-getty@ttyS0.service", scope: :system
@@ -56,9 +54,7 @@ for_system do
     command: ["/usr/bin/touch", "/var/tmp/dotm-t2-firmware-skipped"]
 end
 RUBY
-    local -a flags=(--no-identities)
-    if [[ $scenario == online ]]; then
-        cat >> "hosts/$host.rb" <<'RUBY'
+    cat >> "hosts/$host.rb" <<'RUBY'
 disks do
   disk :system, device: :runtime, preset: :gpt_xfs, home: true, home_size: "6GiB"
 end
@@ -68,22 +64,12 @@ use_module "network/networkmanager", connections: {
 }
 use_module "network/nftables", role: :host
 RUBY
-    else
-        cat >> "hosts/$host.rb" <<'RUBY'
-disks do
-  disk :system, device: :runtime, preset: :mbr_xfs
-end
-RUBY
-        flags+=(--offline)
-    fi
     mkdir -- "$output"
-    "$dotm" installer build --host "$host" --output "$output/install-$host.sh" "${flags[@]}"
+    "$dotm" installer build --host "$host" --output "$output/install-$host.sh" --no-identities
     "$dotm" build --host "$host" > "$workspace/build.json"
     bundle=$(jq -er .path "$workspace/build.json")
     install -m 0600 -- "$bundle" "$output/ordinary-bundle.tar.zst"
-    local -a artifacts=("install-$host.sh" ordinary-bundle.tar.zst)
-    if [[ $scenario == bios ]]; then artifacts+=("install-$host.tar.zst"); fi
-    (cd -- "$output" && sha256sum -- "${artifacts[@]}")
+    (cd -- "$output" && sha256sum -- "install-$host.sh" ordinary-bundle.tar.zst)
 )
 
 check_disks() {
@@ -100,11 +86,7 @@ data_marker() {
 check_network_devices() {
     local -a links=()
     mapfile -t links < <(ls /sys/class/net)
-    if [[ $scenario == online ]]; then
-        [[ ${links[*]} == 'enp0s2 lo' ]]
-    else
-        [[ ${links[*]} == lo ]]
-    fi
+    [[ ${links[*]} == 'enp0s2 lo' ]]
 }
 
 disk_evidence() {
@@ -126,8 +108,7 @@ check_mount() {
 
 check_report() {
     local input=$1 report=$2 release=$3 commit=$4
-    local mode=offline disabled='[]'
-    if [[ $scenario == online ]]; then mode=online; disabled='["manual"]'; fi
+    local mode=online disabled='["manual"]'
     python3 -B "$input/firmware/installer-pty.py" --check-report "$input/fixture-pass" "$report" || return
     jq -e --arg host "$host" --arg mode "$mode" --arg strategy "$strategy" \
         --arg version "$release" --arg commit "$commit" --argjson disabled "$disabled" '
@@ -143,12 +124,10 @@ check_report() {
         (.services | any(.name == "dotm-t2-firmware.service" and .enabled == true and
             .enablement_status == "on_boot" and .running_status == "skipped_install"))
     ' "$report" >/dev/null
-    if [[ $scenario == online ]]; then
-        jq -e '
-            (.actions | any(.name == "networkmanager-00-reload" and .status == "skipped_install")) and
-            (.actions | any(.name == "reload-nftables" and .status == "skipped_install"))
-        ' "$report" >/dev/null
-    fi
+    jq -e '
+        (.actions | any(.name == "networkmanager-00-reload" and .status == "skipped_install")) and
+        (.actions | any(.name == "reload-nftables" and .status == "skipped_install"))
+    ' "$report" >/dev/null
     jq -c '{host,install_id,stage,status,mode,boot_strategy,resource_manifest_sha256,dotm,
         disks,network_autoconnect_disabled,actions,services}' "$report"
 }
@@ -167,13 +146,11 @@ stage_target_checks() (
     install -d -m 0700 -- "$target$fixture"
     install -m 0600 -- "$input/firmware.sh" "$input/ordinary-bundle.tar.zst" \
         "$input/expected-sha" "$input/expected-version" "$target$fixture/"
-    if [[ $scenario == online ]]; then
-        local -a packages=("$input"/kernel/linux-*.pkg.tar.zst)
-        local kernel=${packages[0]}
-        [[ ${#packages[@]} == 1 && -f $kernel && -f $kernel.sig ]]
-        install -d -m 0700 -- "$target$fixture/kernel"
-        install -m 0600 -- "$kernel" "$kernel.sig" "$target$fixture/kernel/"
-    fi
+    local -a packages=("$input"/kernel/linux-*.pkg.tar.zst)
+    local kernel=${packages[0]}
+    [[ ${#packages[@]} == 1 && -f $kernel && -f $kernel.sig ]]
+    install -d -m 0700 -- "$target$fixture/kernel"
+    install -m 0600 -- "$kernel" "$kernel.sig" "$target$fixture/kernel/"
 )
 
 exercise() (
@@ -188,14 +165,9 @@ exercise() (
     check_network_devices
     [[ $(lsblk -nr -o TYPE /dev/vda) == disk && -z $(wipefs -n /dev/vda) ]]
     [[ -z $(command -v dotm || :) && -z $(ls -A /var/cache/pacman/pkg) ]]
-    local mode=offline
-    if [[ $scenario == online ]]; then
-        [[ -d /sys/firmware/efi ]]
-        printf 'Arch mirror %s\n' "${DOTM_ARCH_MIRROR:-default}"
-        mode=online
-    else
-        [[ ! -d /sys/firmware/efi && -f $input/install-$host.tar.zst ]]
-    fi
+    local mode=online
+    [[ -d /sys/firmware/efi ]]
+    printf 'Arch mirror %s\n' "${DOTM_ARCH_MIRROR:-default}"
     release=$(< "$input/expected-version")
     commit=$(< "$input/expected-sha")
     [[ $release =~ ^[A-Za-z0-9_.+]+-[0-9]+$ && $commit =~ ^[a-f0-9]{40}$ ]]
@@ -220,13 +192,9 @@ exercise() (
     [[ $(blkid -p -s PTTYPE -o value /dev/vda) == "$layout" ]]
     [[ $(lsblk -nro MOUNTPOINT /dev/vda) =~ ^[[:space:]]*$ ]]
     [[ $(blkid -p -s TYPE -o value "$root_device") == xfs ]]
-    if [[ $scenario == online ]]; then
-        [[ $(blkid -p -s TYPE -o value /dev/vda1) == vfat ]]
-        [[ $(blkid -p -s LABEL -o value /dev/vda3) == HOME ]]
-        [[ $(blkid -p -s TYPE -o value /dev/vda3) == xfs ]]
-    else
-        [[ ! -e /dev/vda2 ]]
-    fi
+    [[ $(blkid -p -s TYPE -o value /dev/vda1) == vfat ]]
+    [[ $(blkid -p -s LABEL -o value /dev/vda3) == HOME ]]
+    [[ $(blkid -p -s TYPE -o value /dev/vda3) == xfs ]]
     stage_target_checks "$input" "$work"
     disk_evidence vdb > "$work/data.after"
     diff -u "$work/data.before" "$work/data.after"
@@ -251,7 +219,11 @@ check_system() {
     systemctl is-active --quiet dotm-t2-firmware.service
     systemctl is-enabled --quiet dotm-t2-firmware.service
     [[ $(pacman -Q dotm) == "dotm $(< "$fixture/expected-version")" ]]
-    [[ $(jq -er .boot.strategy "$boot_config") == "$strategy" ]]
+    [[ $(jq -er .schema "$boot_binding") == 1 ]]
+    [[ ! -L /etc/pacman.d/hooks/90-mkinitcpio-install.hook ]]
+    [[ ! -L /etc/pacman.d/hooks/60-mkinitcpio-remove.hook ]]
+    [[ ! -e /etc/pacman.d/hooks/95-dotm-install-boot-refresh.hook ]]
+    systemctl is-enabled --quiet systemd-boot-update.service
     [[ $(< "/usr/lib/modules/$(uname -r)/pkgbase") == linux ]]
     [[ -d /sys/module/bridge ]]
     printf 'Independent boot of %s, kernel %s, signed product commit %s\n' \
@@ -288,18 +260,6 @@ check_online() {
     findmnt -o SOURCE,FSTYPE,TARGET -M /home
 }
 
-check_bios() {
-    [[ ! -d /sys/firmware/efi && ! -e /dev/vda2 ]]
-    [[ $(findmnt -rn -T /boot -o SOURCE,FSTYPE,TARGET) == '/dev/vda1 xfs /' ]]
-    [[ $(findmnt -rn -T /home -o SOURCE,FSTYPE,TARGET) == '/dev/vda1 xfs /' ]]
-    pacman -Q grub
-    local -a configs=(/boot/dotm-*/grub/grub.cfg)
-    [[ ${#configs[@]} == 1 && -s ${configs[0]} ]]
-    grub-script-check "${configs[0]}"
-    grep -F 'insmod part_msdos' "${configs[0]}"
-    findmnt -o SOURCE,FSTYPE,TARGET -M /
-}
-
 verify_ordinary() (
     local bundle=$fixture/ordinary-bundle.tar.zst operation hash size work
     work=$(mktemp -d /run/dotm-t2-ordinary.XXXXXXXX)
@@ -325,21 +285,20 @@ verify_ordinary() (
 
 upgrade_kernel() {
     local -a packages=("$fixture"/kernel/linux-*.pkg.tar.zst)
-    local kernel=${packages[0]} old new version path previous_image image
+    local kernel=${packages[0]} old new version path previous_image image=/boot/vmlinuz-linux
     [[ ${#packages[@]} == 1 && -f $kernel && -f $kernel.sig ]]
     old=$(pacman -Q linux)
     new=$(pacman -Qp -- "$kernel")
     version=${new#linux }
     [[ $new == 'linux '* && $(vercmp "$version" "${old#linux }") == 1 ]]
-    previous_image=$(jq -er '.images.linux[0]' "$boot_config")
+    previous_image=$(sha256sum < "$image")
     path=$(pacman -Qlpq -- "$kernel" | sed -n 's@^/usr/lib/modules/\([^/]*\)/vmlinuz$@\1@p')
     [[ $path =~ ^[A-Za-z0-9_.+-]+$ && $path != "$(uname -r)" ]]
     pacman-key --verify "$kernel.sig"
     printf '[options]\nSigLevel = Required TrustedOnly\nLocalFileSigLevel = Required TrustedOnly\n' > "$fixture/pacman.conf"
     pacman -U --noconfirm --config "$fixture/pacman.conf" -- "$kernel"
     [[ $(pacman -Q linux) == "$new" ]]
-    image=$(jq -er '.images.linux[0]' "$boot_config")
-    [[ $image != "$previous_image" && $image == /boot/* ]]
+    [[ $(sha256sum < "$image") != "$previous_image" && -s /boot/initramfs-linux.img ]]
     cmp -- "$image" "/usr/lib/modules/$path/vmlinuz"
     printf '%s\n' "$path" > "$fixture/updated-release"
     cat /proc/sys/kernel/random/boot_id > "$fixture/previous-boot-id"
@@ -348,14 +307,13 @@ upgrade_kernel() {
 
 verify() {
     check_system
-    if [[ $scenario == online ]]; then check_online; else check_bios; fi
+    check_online
     verify_ordinary
-    if [[ $scenario == online ]]; then upgrade_kernel; fi
+    upgrade_kernel
     printf 'T2-VERIFY-OK %s\n' "$scenario"
 }
 
 updated() {
-    [[ $scenario == online ]]
     check_system
     check_online
     [[ $(uname -r) == "$(< "$fixture/updated-release")" &&

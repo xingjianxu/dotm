@@ -6,7 +6,7 @@ module DotmInstall
 
     def initialize(files, host)
       super
-      @options = {bootloader: "auto", kernels: ["linux"], dotm_channel: "latest", arch_mirror: nil}
+      @options = {dotm_channel: "latest", arch_mirror: nil}
       @sites = {}
     end
 
@@ -15,22 +15,12 @@ module DotmInstall
       instance_exec(&block)
     end
 
-    def bootloader(value)
-      location = site
-      unless %i[auto grub systemd_boot].include?(value)
-        raise DotmDisk::Invalid, "#{location}: bootloader requires :auto, :grub or :systemd_boot"
-      end
-
-      set(:bootloader, value.to_s, location)
+    def bootloader(*)
+      raise DotmDisk::Invalid, "#{site}: 请在主机入口使用 boot bootloader: :systemd_boot 声明引导"
     end
 
-    def kernel(*values)
-      location = site
-      unless !values.empty? && values.uniq == values && values.all? { |value| %i[linux linux_lts linux_zen linux_hardened].include?(value) }
-        raise DotmDisk::Invalid, "#{location}: kernel requires distinct :linux, :linux_lts, :linux_zen or :linux_hardened"
-      end
-
-      set(:kernels, values.map { |value| value.to_s.tr("_", "-") }, location)
+    def kernel(*)
+      raise DotmDisk::Invalid, "#{site}: 请在主机入口使用 boot 的 kernels: 参数声明内核"
     end
 
     def dotm_channel(value)
@@ -110,7 +100,6 @@ module DotmInstall
 
       @sites[key] = location
       @options[key] = value
-      @options[:legacy_boot_site] ||= location if %i[bootloader kernels].include?(key)
       nil
     end
   end

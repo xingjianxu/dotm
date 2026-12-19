@@ -53,13 +53,12 @@ prepare() (
     age-keygen -y "$output/identity.txt" > "$workspace/main/keys/dotm.pub"
     cat > "$workspace/main/hosts/lab.rb" <<'RUBY'
 install do
-  bootloader :auto
-  kernel :linux
   dotm_channel :latest
 end
+boot bootloader: :systemd_boot, kernel_params: %w[console=ttyS0,115200n8 loglevel=4]
 disks do
   disk :system, device: :runtime, preset: :gpt_btrfs, home: true,
-       esp: { size: '1GiB', mountpoint: '/efi' },
+       esp: { size: '1GiB', mountpoint: '/boot' },
        snapper: { root: { timeline: false }, home: { timeline: false } }
 end
 account 'root', password_hash: secret('@/secrets/i1-root-password.age')
@@ -81,12 +80,6 @@ action 'z-retry', watch: '/etc/dotm-i1.conf', on_install: :run,
 action 'skipped', watch: '/etc/dotm-i1.conf', on_install: :skip,
   command: ['/usr/bin/touch', '/var/tmp/dotm-i1-skipped']
 RUBY
-    if [[ $pacman_sync ]]; then
-        sed -i '/^  bootloader :auto$/d; /^  kernel :linux$/d; /^       esp: /d' \
-            "$workspace/main/hosts/lab.rb"
-        printf '%s\n' 'boot bootloader: :systemd_boot, kernel_params: %w[console=ttyS0,115200n8 loglevel=4]' \
-            >> "$workspace/main/hosts/lab.rb"
-    fi
     (
         cd -- "$workspace/main"
         printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set secrets/i1-root-password.age
@@ -98,7 +91,7 @@ RUBY
         [[ $(stat -c %a -- "$output/install-lab.tar.zst") == 600 ]]
         bash -n -- "$output/install-lab.sh"
         bash "$output/install-lab.sh" plan --offline > "$workspace/offline-plan.log"
-        grep -q 'Mode: offline' "$workspace/offline-plan.log"
+        grep -Eq '离线|offline' "$workspace/offline-plan.log"
         build_fixture_bundle "$dotm" "$output/ordinary-bundle.tar.zst"
         if [[ $pacman_sync ]]; then
             sed -i 's/loglevel=4/loglevel=5/' hosts/lab.rb
@@ -122,10 +115,14 @@ end
 RUBY
     (
         cd -- "$workspace/wrong"
-        "$dotm" installer build --host firmware --offline --no-identities --output "$output/firmware.sh"
+        if "$dotm" installer build --host firmware --no-identities --output "$output/firmware.sh" >"$workspace/firmware.log" 2>&1; then
+            echo 'Installer generation accepted an MBR system disk' >&2
+            return 1
+        fi
+        [[ -s $workspace/firmware.log && ! -e $output/firmware.sh ]]
     )
     cp -- "${BASH_SOURCE[0]}" "$output/install-flow.sh"
-    local -a artifacts=(install-lab.{sh,tar.zst} firmware.{sh,tar.zst} ordinary-bundle.tar.zst)
+    local -a artifacts=(install-lab.{sh,tar.zst} ordinary-bundle.tar.zst)
     if [[ $pacman_sync ]]; then
         for repo in core extra; do
             install -D -m 0644 -- "$pacman_sync/$repo.db" "$output/pacman-sync/$repo.db"
@@ -152,7 +149,7 @@ disks do
   disk :system, device: :runtime do
     gpt do
       partition :esp, type: :esp, size: '1GiB', label: 'ESP' do
-        filesystem :vfat, mountpoint: '/efi'
+        filesystem :vfat, mountpoint: '/boot'
       end
       partition :small, size: '64MiB' do
         filesystem :ext4, mountpoint: '$mount'
@@ -336,12 +333,11 @@ reject_interrupted_boot() {
 }
 
 exercise() {
-    local input work rc id partition_table check root repo native=${2:-} strategy=systemd-boot-uki
+    local input work rc id partition_table check root native=${2:-}
     input=$(realpath -e -- "$1")
     check_livecd_fixture "$input"
     if [[ $native ]]; then
         check_pacman_sync "$input/pacman-sync"
-        strategy=systemd-boot-native
     fi
 
     work=$(mktemp -d /run/dotm-i1-flow.XXXXXXXX)
@@ -357,8 +353,6 @@ exercise() {
         --resources "$work/damaged.tar.zst" --state "$work/corrupt-state"
     reject_unchanged wrong-key '私钥与工作区公钥不匹配' -- bash "$input/install-lab.sh" \
         --offline --identity "$input/wrong-identity.txt" "${bind[@]}" --state "$work/key-state"
-    reject_unchanged wrong-firmware 'UEFI.*GPT' -- bash "$input/firmware.sh" --offline \
-        "${bind[@]}" --state "$work/firmware-state"
     reject_unchanged missing-device '设备|绑定' -- "${install[@]}" --state "$work/unbound-state"
     reject_unchanged cancelled "已取消|确认|授权" "${login[@]}" \
         '确认擦除 lab/system（/dev/vda）上选定的数据？|n' -- "${install[@]}" "${bind[@]}" --state "$work/cancel-state"
@@ -404,9 +398,9 @@ exercise() {
             "${install[@]}" "${bind[@]}" --state "$state" --resume
     fi
     launch "$work/resumed.log" -- "${install[@]}" "${bind[@]}" --state "$state" --resume
-    jq -e --arg id "$id" --arg strategy "$strategy" '
+    jq -e --arg id "$id" '
         .install_id == $id and .stage == "complete" and .status == "succeeded" and
-        .boot_strategy == $strategy and
+        .boot_strategy == "systemd-boot-native" and
         (.actions | any(.name == "a-initialize" and .status == "already_succeeded")) and
         (.actions | any(.name == "z-retry" and .status == "succeeded")) and
         (.actions | any(.name == "skipped" and .status == "skipped_install")) and
@@ -472,8 +466,7 @@ bundle_command() {
 }
 
 verify() {
-    local esp=/efi bundle=/root/dotm-i1-fixture/ordinary-bundle.tar.zst native=${1:-}
-    if [[ $native ]]; then esp=/boot; fi
+    local esp=/boot bundle=/root/dotm-i1-fixture/ordinary-bundle.tar.zst
     [[ $EUID == 0 && -d /sys/firmware/efi && ! -e /run/archiso ]]
     [[ $(findmnt -n -o FSTYPE /) == btrfs && $(findmnt -n -o FSROOT /) == /@root ]]
     [[ $(findmnt -n -o FSTYPE "$esp") == vfat ]]
@@ -512,6 +505,7 @@ verify_native_boot() {
     [[ -s /boot/vmlinuz-linux && -s /boot/initramfs-linux.img ]]
     [[ ! -L /etc/pacman.d/hooks/60-mkinitcpio-remove.hook ]]
     [[ ! -L /etc/pacman.d/hooks/90-mkinitcpio-install.hook ]]
+    [[ ! -e /etc/pacman.d/hooks/95-dotm-install-boot-refresh.hook ]]
     grep -Eq "^options .* loglevel=$level( |$)" /boot/loader/entries/arch.conf
 }
 
@@ -566,7 +560,7 @@ verify_native() {
     local bundle=/root/dotm-i1-fixture/updated-boot-bundle.tar.zst entry=/boot/loader/entries/arch.conf
     local add_kernel=/root/dotm-i1-fixture/add-kernel-bundle.tar.zst before rc=0
     local report=/run/dotm-i1-kernel-install-offline.json
-    verify native
+    verify
     verify_native_boot 4
     before=$(sha256sum "$entry" /boot/loader/loader.conf)
     seed_native_sync "$bundle"

@@ -1,16 +1,14 @@
 # 从 Arch LiveCD 安装
 
-在工作区的主机入口声明引导和磁盘。GPT 系统盘预设将 ESP 挂载到 `/boot`。
+在工作区的主机入口声明磁盘。GPT 系统盘预设将 ESP 挂载到 `/boot`，安装器默认使用 systemd-boot 和 Arch 的 `linux` 内核。
 
 ```ruby
-boot bootloader: :systemd_boot
-
 disks do
   disk :system, device: :runtime, preset: :gpt_btrfs, home: true
 end
 ```
 
-`boot` 默认使用 Arch 官方 `linux` 内核。要同时提供 LTS 内核并设置启动参数，可写 `boot bootloader: :systemd_boot, kernels: [:linux, :linux_lts], kernel_params: %w[quiet loglevel=4]`。列表首项用于默认启动。装好后按常规运行 `dotm plan` 和 `dotm apply` 更新配置，参数在下次启动时生效。旧的安装专用引导声明仍可用，同一主机任选一种写法。磁盘配置见[离线分区与 Snapper](./disks.md)。
+要同时提供 LTS 内核并设置启动参数，在主机入口写 `boot bootloader: :systemd_boot, kernels: [:linux, :linux_lts], kernel_params: %w[quiet loglevel=4]`。列表首项用于默认启动。装好后可用同一条声明和 `dotm plan`、`dotm apply` 更新配置，参数在下次启动时生效。磁盘配置见[离线分区与 Snapper](./disks.md)。
 
 新装系统第一次应用改动后的配置包前，联网运行 `sudo pacman -Syu` 初始化软件包同步库。离线维护可提供对应 Arch 仓库快照的同步库。dotm 使用同步库检查软件包和组，再决定本轮需要补装的包。
 
@@ -64,7 +62,7 @@ bash /run/media/installer/install-lab.sh --offline --device system=/dev/vda --pr
 
 现场会重新核对固件、磁盘、资源、密钥和登录方式。根、`/usr` 及安装要执行程序的路径必须允许执行。安装所需的 `/etc`、`/var` 等路径必须可写。独立文件系统按实际包写入位置核对可用空间，共用同一 Btrfs 分区的子卷合用该分区的容量。数据盘默认保留，询问时只有明确同意才进入重建候选。可用 `--preserve-data` 保留全部数据盘，或用 `--format-data data` 明确申请重建某块数据盘。用 `--keep system/root/@home` 或 `--rebuild system/root/@root` 明确选择对象，实际名称以预览和磁盘声明为准。系统盘兼容现有布局时默认重建系统根。独立 HOME 中已有的账户目录需要匹配声明的 UID 和数字 `primary_group`，并确保该组在新系统存在。
 
-用 `boot` 安装时，LiveCD 须以 64 位 UEFI 模式启动，关闭 Secure Boot，并使用挂载到 `/boot` 的 GPT ESP。该 ESP 必须在本轮获准新建或重建。若选择保留现有 ESP，安装器在写盘前停止，因为 `bootctl install` 会写入 EFI 回退文件。引导器日后由 Arch 的 systemd 更新服务维护，内核和 initramfs 由原生 pacman 钩子维护。
+LiveCD 须以 64 位 UEFI 模式启动，关闭 Secure Boot，并使用挂载到 `/boot` 的 GPT ESP。生成脚本时会核对磁盘布局。可在管理机运行只读的 `plan`，预览会提示当前固件是否支持安装。该 ESP 必须在本轮获准新建或重建。例如在保留 HOME 的重装中，向脚本传入 `--rebuild system/esp`，具体盘和分区名称以预览为准。若选择保留现有 ESP，安装器在写盘前停止，因为 `bootctl install` 会写入 EFI 回退文件。引导器日后由 Arch 的 systemd 更新服务维护，内核和 initramfs 由原生 pacman 钩子维护。
 
 有可用的本地密码账号时，按提示输入 `y` 确认。若需要设置初始密码，在控制终端输入两遍，脚本会校验并在装机时写入新系统。随后对每块将擦除的磁盘按提示输入 `y` 确认。等待全部核验和确认完成后，安装器才开始写盘。
 

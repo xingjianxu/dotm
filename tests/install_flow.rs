@@ -1057,7 +1057,7 @@ fn install_space_budget_charges_the_pacman_database_to_the_local_mount() {
     let inputs = site.unpack_host_preflight(
         r#"
 disks do
-  disk :system, device: :runtime, preset: :gpt_btrfs, esp: { mountpoint: "/efi" }
+  disk :system, device: :runtime, preset: :gpt_btrfs
   disk :alpm, device: :runtime do
     gpt do
       partition :local, size: '128MiB' do
@@ -1085,7 +1085,7 @@ end
         br#"{"packages":[],"files":[],"rust":[]}"#,
     )
     .unwrap();
-    fs::write(boot.join("boot.json"), br#"{"esp":{"mountpoint":"/efi","minimum_bytes":536870912},"kernels":["linux"],"strategy":"systemd-boot-uki"}"#).unwrap();
+    fs::write(boot.join("boot.json"), br#"{"esp":{"mountpoint":"/boot","minimum_bytes":536870912},"kernels":["linux"],"strategy":"systemd-boot-native"}"#).unwrap();
     let result = checked(
         Command::new(program("python3").unwrap())
             .args(["-I", "-B"])

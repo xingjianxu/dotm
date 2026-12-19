@@ -6,12 +6,10 @@
 
 在 `hosts/<名称>.rb` 或 `hosts/<名称>/host.rb` 声明可选的顶层 `install do ... end`，磁盘布局继续使用内联 `disks` 或 `hosts/<名称>/disks.rb`。同一主机只能声明一块挂载到 `/` 的系统根。普通构建跳过 `install` 和 `disks` 的块体。
 
-主机入口的 `boot bootloader: :systemd_boot` 由普通构建求值。安装脚本从配置包读取同一份声明，按[原生 systemd-boot 流程](install-boot.md#native-systemd-boot)安装。`install` 块仍可设置 `dotm_channel` 和 `mirror`。若同一主机的 `boot` 声明与 `install` 块内的 `bootloader` 或 `kernel` 并存，生成器报告冲突。
+安装要求 x86-64 UEFI/GPT，并将本轮新建或获准重建的 FAT32 ESP 挂载到 `/boot`。默认通过[原生 systemd-boot 流程](install-boot.md#native-systemd-boot)安装 Arch 的 `linux` 内核。用主机入口的 `boot bootloader: :systemd_boot` 定制内核和启动参数，同一声明供日常 `plan` 和 `apply` 使用。安装生成器拒绝 `install` 块内的旧 `bootloader` 或 `kernel` 声明。
 
 | `install` 块声明 | 值 | 默认值 |
 | --- | --- | --- |
-| `bootloader` | `:auto`、`:systemd_boot`、`:grub` | `:auto` |
-| `kernel` | 一个或多个不同的 `:linux`、`:linux_lts`、`:linux_zen`、`:linux_hardened`。按声明顺序保存，第一个用于默认启动 | `:linux` |
 | `dotm_channel` | `:latest`、`:stable` 或正式版本标签字符串，例如 `"v1.2.3"` | `:latest` |
 | `mirror` | HTTPS 或本地 `file:///` pacman 镜像地址（支持镜像根地址或含 `$repo`/`$arch` 模板） | `"https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"` |
 
@@ -50,7 +48,7 @@
 
 ## 暂存、阶段报告和恢复
 
-软件默认在 `/tmp` 中暂存。用 `--work-dir DIR` 指定已有的安全目录。目录必须由 root 控制，联网准备需要可执行文件系统。软件、安装包解包和临时签名检查使用该目录，避免占用 LiveCD 根覆盖层。生成时校验根和关键操作系统路径的挂载语义。根及关键可执行路径须允许执行，安装路径须可写。chroot 和包事务会自己挂载 `/dev`、`/proc`、`/run`、`/sys` 和 `/tmp`，这些目录不能在安装布局中单设挂载。现场启动时复核布局。授权擦除前，安装器从已核验软件包的文件清单把空间预算按最长挂载路径分配至物理分区，Btrfs 同分区的各子卷使用同一可用空间。预算包括包库、日志、引导暂存、Rust 本地镜像和用户工具链。Pacman 的包缓存、已安装包数据库和目标密钥环目录必须可写。已安装包数据库的预算计入承载 `/var/lib/pacman/local` 的文件系统。ESP 使用引导预检的容量要求。持有磁盘锁后再次核对可用空间。
+软件默认在 `/tmp` 中暂存。用 `--work-dir DIR` 指定已有的安全目录。目录必须由 root 控制，联网准备需要可执行文件系统。软件、安装包解包和临时签名检查使用该目录，避免占用 LiveCD 根覆盖层。生成时校验根和关键操作系统路径的挂载语义。根及关键可执行路径须允许执行，安装路径须可写。chroot 和包事务会自己挂载 `/dev`、`/proc`、`/run`、`/sys` 和 `/tmp`，这些目录不能在安装布局中单设挂载。现场启动时复核布局。授权擦除前，安装器从已核验软件包的文件清单把空间预算按最长挂载路径分配至物理分区，Btrfs 同分区的各子卷使用同一可用空间。预算包括包库、日志、ESP 引导产物、Rust 本地镜像和用户工具链。Pacman 的包缓存、已安装包数据库和目标密钥环目录必须可写。已安装包数据库的预算计入承载 `/var/lib/pacman/local` 的文件系统。ESP 使用引导预检的容量要求。持有磁盘锁后再次核对可用空间。
 
 `--state DIR` 在执行磁盘操作前输出安装凭证，默认 `/run/dotm-install-<主机>`。跨 LiveCD 重启需要把状态保存在独立可写介质，在线安装还要保留已预取且固定摘要的软件目录。恢复命令为 `bash SCRIPT --resume --state DIR`，重传相同的设备绑定、现场私钥和自选暂存目录。离线恢复使用原配对归档，在线恢复使用之前预取的软件。保留原安装 ID 并重新核对脚本、主机、配置包、资源清单、介质、引导布局和设备证据。结果未能读回的磁盘操作停止恢复并要求检查。已核对完成的磁盘阶段直接继续挂载和安装。已成功的配置动作由目标应用状态判定，失败或结果未知的动作进入同一次安装的恢复逻辑。安装记录保留配置应用的阶段凭证。恢复时以只读方式核对目标 SQLite 状态库的主机绑定、安装 ID、配置包摘要、成功的运行及已记账的动作。状态库缺失、回退、无法验证或中断后的配置结果无法确定时停止，保留记录供检查。已有配置报告记载成功运行或动作而恢复凭证不足时，也会在写入前停止。
 

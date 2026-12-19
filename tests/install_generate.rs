@@ -431,25 +431,25 @@ fn catches_case_aliases_on_the_system_esp_with_an_earlier_sorting_data_esp() {
       end
     end
   end
-  {DISK}, esp: {{ mountpoint: "/efi" }}
+  {DISK}
 end
 "#
     );
     let host = "repo/hosts/lab.rb";
     site.put(host, &layout);
     success(site.generate(&["--output", "compatible.sh"]));
-    let declaration = "file '/efi/LOADER/LOADER.CONF', content: 'default other'";
+    let declaration = "file '/boot/LOADER/LOADER.CONF', content: 'default other'";
     site.put(host, format!("{layout}{declaration}\n"));
-    let error = failure(site.generate(&[]), "/efi/loader/loader.conf");
+    let error = failure(site.generate(&[]), "/boot/loader/loader.conf");
     assert!(error.contains("installation path conflict"), "{error}");
-    assert!(error.contains("/efi/LOADER/LOADER.CONF"), "{error}");
+    assert!(error.contains("/boot/LOADER/LOADER.CONF"), "{error}");
     assert_eq!(site.outputs(), ["compatible.sh"]);
 }
 
 #[test]
 fn generated_plan_is_read_only_and_rejects_unpaired_resources() {
     let site = Workspace::new();
-    site.host("packages 'git'\ninstall do\n  kernel :linux, :linux_lts\nend");
+    site.host("packages 'git'\nboot bootloader: :systemd_boot, kernels: [:linux, :linux_lts]");
     success(site.generate(&[]));
     site.restrict_runtime();
 
@@ -529,16 +529,30 @@ fn plan_embedded_boot(site: &Workspace, script: &str, firmware: &str) -> Output 
 #[test]
 fn native_boot_uses_default_kernel_and_packages_on_the_default_system_esp() {
     let site = Workspace::new();
-    site.host("boot bootloader: :systemd_boot");
+    site.host("");
     success(site.generate(&[]));
     let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
     let install = json_payload(&script, "install.json");
     let layout = json_payload(&script, "layout.json");
     let requirements = json_payload(&script, "requirements.json");
-    assert_eq!(install["bootloader"], "systemd_boot");
+    assert!(install.get("bootloader").is_none());
     assert_eq!(install["kernels"], serde_json::json!(["linux"]));
     assert_eq!(install["kernel_params"], serde_json::json!([]));
-    assert_eq!(install["native_boot"], true);
+    assert!(install.get("native_boot").is_none());
+    let configuration = read_verified(
+        &payload(&script, "bundle.tar.zst").unwrap(),
+        install["bundle_sha256"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        configuration
+            .manifest
+            .declarations
+            .iter()
+            .filter(|item| item.kind == "boot")
+            .count(),
+        1
+    );
     let mounts = layout["mounts"].as_array().unwrap();
     assert!(mounts.iter().any(|mount| mount["path"] == "/boot"));
     assert!(!mounts.iter().any(|mount| mount["path"] == "/efi"));
@@ -608,7 +622,8 @@ end"#,
         install["kernel_params"],
         serde_json::json!(["quiet", "console=tty0", "console=ttyS0,115200n8", "quiet"])
     );
-    for key in ["bootloader", "kernels", "kernel_params"] {
+    assert_eq!(declarations[0].attributes["bootloader"], "systemd_boot");
+    for key in ["kernels", "kernel_params"] {
         assert_eq!(declarations[0].attributes[key], install[key]);
     }
     assert!(
@@ -641,13 +656,12 @@ fn native_boot_rejects_invalid_or_conflicting_declarations() {
         );
         assert!(error.contains("hosts/lab.rb"), "{error}");
     }
-    for old in ["bootloader :systemd_boot", "kernel :linux"] {
-        site.host(&format!(
-            "boot bootloader: :systemd_boot\ninstall do\n  {old}\nend"
-        ));
-        let error = failure(site.generate(&[]), "install");
-        assert!(error.contains("hosts/lab.rb:4"), "{error}");
-        assert!(error.contains("hosts/lab.rb:6"), "{error}");
+    for (old, diagnostic) in [
+        ("bootloader :systemd_boot", "bootloader"),
+        ("kernel :linux", "kernel"),
+    ] {
+        site.host(&format!("install do\n  {old}\nend"));
+        failure(site.generate(&[]), diagnostic);
         assert!(site.outputs().is_empty());
     }
 }
@@ -669,22 +683,14 @@ fn native_boot_reserves_other_supported_kernel_entries_but_allows_ancestor_direc
 }
 
 #[test]
-fn explicit_efi_still_plans_legacy_uki_and_rejects_native_boot() {
+fn system_esp_at_efi_is_rejected_during_generation() {
     let site = Workspace::new();
-    let layout = format!("disks do\n  {DISK}, esp: {{ mountpoint: '/efi' }}\nend\n");
-    site.put("repo/hosts/lab.rb", &layout);
-    success(site.generate(&[]));
-    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
-    let plan: Value =
-        serde_json::from_str(&success(plan_embedded_boot(&site, &script, "uefi"))).unwrap();
-    assert_eq!(plan["strategy"], "systemd-boot-uki");
-    assert_eq!(plan["esp"]["mountpoint"], "/efi");
     site.put(
         "repo/hosts/lab.rb",
-        format!("{layout}boot bootloader: :systemd_boot\n"),
+        format!("disks do\n  {DISK}, esp: {{ mountpoint: '/efi' }}\nend\n"),
     );
-    failure(site.generate(&["--output", "native.sh"]), "/boot");
-    assert_eq!(site.outputs(), [SCRIPT]);
+    failure(site.generate(&[]), "/boot");
+    assert!(site.outputs().is_empty());
 }
 
 #[test]
@@ -693,8 +699,8 @@ fn generated_manifests_describe_the_selected_host_and_its_effective_packages() {
     site.put("repo/hosts/other.rb", "packages 'g1-other-host-package'\n");
     site.host(
         r#"packages 'git'
+boot bootloader: :systemd_boot, kernels: [:linux_lts, :linux]
 install do
-  kernel :linux_lts, :linux
   dotm_channel :stable
 end
 use_module 'network/networkmanager', connections: {
@@ -707,7 +713,7 @@ use_module 'network/networkmanager', connections: {
         serde_json::from_slice(&payload(&script, "install.json").unwrap()).unwrap();
     assert_eq!(manifest["schema"], 1);
     assert_eq!(manifest["host"], "lab");
-    assert_eq!(manifest["bootloader"], "auto");
+    assert!(manifest.get("bootloader").is_none());
     assert_eq!(
         manifest["kernels"],
         serde_json::json!(["linux-lts", "linux"])

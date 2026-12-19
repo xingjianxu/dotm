@@ -52,16 +52,10 @@ prepare_environment() {
         command -v "$tool" >/dev/null || die "missing host tool $tool"
     done
 
-    # Every selected scenario uses a real ISO and an existing local template.
-    local firmware
-    for firmware in uefi bios; do
-        if [[ $firmware == uefi && " ${cases[*]} " == ' bios ' ||
-              $firmware == bios && " ${cases[*]} " != *' bios '* ]]; then
-            continue
-        fi
-        timeout 300 "$lab" check --firmware "$firmware" \
-            --iso "$INSTALL_ISO" --iso-sha256 "$INSTALL_SHA256" > "$report/check-$firmware.json"
-    done
+    # Both scenarios use a real UEFI ISO and an existing local template.
+    timeout 300 "$lab" check --firmware uefi \
+        --iso "$INSTALL_ISO" --iso-sha256 "$INSTALL_SHA256" > "$report/check-uefi.json"
+
 }
 
 prepare_release() {
@@ -347,8 +341,6 @@ run_case() {
     local network=(--offline)
     if [[ $case == offline ]]; then
         component=offline
-    elif [[ $case == bios ]]; then
-        firmware=bios
     else
         offline=false
         network=()
@@ -424,16 +416,16 @@ cleanup_run() {
 main() {
     [[ $# == 1 && $1 =~ ^[a-z0-9][a-z0-9-]{0,23}$ ]] || usage
     local run_id=$1 requested
-    cases=(online offline bios)
+    cases=(online offline)
     if [[ -v DOTM_LIVECD_CASES ]]; then
         [[ $DOTM_LIVECD_CASES != *$'\n'* ]] || die 'DOTM_LIVECD_CASES must use a single space-separated line'
         read -ra cases <<< "$DOTM_LIVECD_CASES"
     fi
-    (( ${#cases[@]} )) || die 'select at least one of online, offline, and bios'
+    (( ${#cases[@]} )) || die 'select at least one of online and offline'
     local -A seen=()
     for requested in "${cases[@]}"; do
         case "$requested" in
-            online|offline|bios) ;;
+            online|offline) ;;
             *) die "unknown case: $requested" ;;
         esac
         [[ -z ${seen[$requested]:-} ]] || die "case selected more than once: $requested"

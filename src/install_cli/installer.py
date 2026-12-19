@@ -507,11 +507,6 @@ def main(command, *args):
         home_check(Path(directory), Path(mounted), Path(logical), Path(recorded) if recorded else None)
     elif command == "local-accounts":
         local_accounts(*(Path(arg) for arg in args))
-    elif command == "mbr":
-        preflight = json.loads(Path(args[0]).read_bytes())
-        with open(args[1], "rb") as disk:
-            digest = hashlib.sha256(disk.read(440)).hexdigest()
-        require(digest == preflight["mbr_before_sha256"], "恢复前 BIOS 引导代码已发生变化")
     elif command == "packages":
         package_readback(*(Path(arg) for arg in args))
     elif command == "cleanup-rust":

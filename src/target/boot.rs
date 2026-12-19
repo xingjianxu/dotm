@@ -596,8 +596,6 @@ pub fn native_boot_conflicts(path: &Path, blocks_descendants: bool) -> bool {
         "/etc/systemd/system/sysinit.target.wants/systemd-boot-update.service",
         "/etc/pacman.d/hooks/60-mkinitcpio-remove.hook",
         "/etc/pacman.d/hooks/90-mkinitcpio-install.hook",
-        "/etc/pacman.d/hooks/05-dotm-install-boot-check.hook",
-        "/etc/pacman.d/hooks/95-dotm-install-boot-refresh.hook",
     ];
     if system_paths.into_iter().map(Path::new).any(|reserved| {
         path.starts_with(reserved) || (blocks_descendants && reserved.starts_with(path))

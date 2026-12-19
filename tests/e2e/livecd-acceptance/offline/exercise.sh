@@ -45,8 +45,13 @@ subvolume_uuid() {
 }
 
 volume_identity() {
-    local top=$1 sub
+    local top=$1
     blkid -s UUID -o export /dev/vda1 /dev/vda2
+    subvolume_identities "$top"
+}
+
+subvolume_identities() {
+    local top=$1 sub
     for sub in @root @home @log @cache @root_snapshots @home_snapshots; do
         printf '%s ' "$sub"
         subvolume_uuid "$top/$sub"
@@ -85,7 +90,7 @@ check_report() {
     jq -e --arg sha "$(< "$input/expected-sha")" --arg version "$(< "$input/expected-version")" \
         --arg bundle "$(sha256sum < "$input/ordinary-bundle.tar.zst" | cut -d ' ' -f1)" \
         '.schema == 1 and .host == "t2offline" and .mode == "offline" and
-        .login_account == "root" and .boot_strategy == "systemd-boot-uki" and
+        .login_account == "root" and .boot_strategy == "systemd-boot-native" and
         .bundle_sha256 == $bundle and (.resource_manifest_sha256 | test("^[0-9a-f]{64}$")) and
         .dotm.git_sha == $sha and (.dotm.version + "-" + (.dotm.pkgrel | tostring)) == $version and
         (.install_id | test("^[0-9a-f]{32}$"))' "$report" >/dev/null
@@ -110,7 +115,8 @@ seed_snapshots() {
 preserved_identity() {
     local top=$1 root_snapshot=$2 home_snapshot=$3
     sfdisk --dump /dev/vda
-    volume_identity "$top" | awk '$1 != "@root"'
+    blkid -s UUID -o export /dev/vda2
+    subvolume_identities "$top" | awk '$1 != "@root"'
     local snapshot path
     for snapshot in "$top/@root_snapshots/$root_snapshot/snapshot" "$top/@home_snapshots/$home_snapshot/snapshot"; do
         subvolume_uuid "$snapshot"
@@ -149,7 +155,7 @@ exercise() (
     local -a installer=(bash "$input/install-t2offline.sh")
     local -a bind=(--offline --device system=/dev/vda)
     local -a options=("${bind[@]}" --work-dir "$work")
-    local -a selection=(--rebuild system/root/@root --keep system/esp --keep system/root/@home
+    local -a selection=(--rebuild system/root/@root --rebuild system/esp --keep system/root/@home
                          --keep system/root/@root_snapshots --keep system/root/@home_snapshots)
     local state=$work/first reinstall=$work/reinstall
 
@@ -160,7 +166,7 @@ exercise() (
     grep -F -- "dotm 渠道: latest，版本: $(< "$input/expected-version")" "$work/blank-plan.log"
     grep -F 'AUR 来源: hello ' "$work/blank-plan.log"
     grep -F 'Rust 来源: 1.100.1 ' "$work/blank-plan.log"
-    grep -F '引导策略: systemd-boot-uki' "$work/blank-plan.log"
+    grep -F '引导策略: systemd-boot-native' "$work/blank-plan.log"
     grep -F '工作区私钥与引用密文: 已验证' "$work/blank-plan.log"
     disk_evidence vda vdb > "$work/after-plan"
     assert_disk_unchanged "$work/blank" "$work/after-plan"
@@ -259,6 +265,14 @@ exercise() (
     preserved_identity "$work/top" "$root_snapshot" "$home_snapshot" > "$work/preserved.before"
     umount -- "$work/top"
 
+    reject_unchanged retain-esp unlock 'ESP' \
+        "${installer[@]}" "${options[@]}" --rebuild system/root/@root --keep system/esp \
+        --keep system/root/@home --keep system/root/@root_snapshots --keep system/root/@home_snapshots \
+        --state "$work/keep-esp-state"
+    [[ ! -e $work/keep-esp-state ]]
+    local old_esp_uuid
+    old_esp_uuid=$(blkid -s UUID -o value /dev/vda1)
+
     disk_evidence vda vdb > "$work/reinstall-plan.before"
     launch reinstall-plan unlock "${installer[@]}" plan --unlock "${bind[@]}" "${selection[@]}"
     grep -F "'/' '@root'（重建）" "$work/reinstall-plan.log"
@@ -271,9 +285,11 @@ exercise() (
     launch reinstall install "${installer[@]}" "${options[@]}" "${selection[@]}" --state "$reinstall"
     check_report "$reinstall/report.json"
     jq -e --arg id "$id" '.install_id != $id and .stage == "complete" and .status == "succeeded" and
-        (.disks[0] | .decision == "keep" and all(.partitions[]; .decision == "keep") and
-        ([.partitions[].mounts[] | select(.decision == "rebuild") | .subvolume] == ["@root"]))' "$reinstall/report.json"
+        (.disks[0] | .decision == "keep" and
+        ([.partitions[].decision] == ["rebuild", "keep"]) and
+        ([.partitions[].mounts[] | select(.decision == "rebuild" and .subvolume == "@root")] | length == 1))' "$reinstall/report.json"
     assert_unmounted
+    [[ $(blkid -s UUID -o value /dev/vda1) != "$old_esp_uuid" ]]
     mount -t btrfs -o ro,rescue=nologreplay,subvolid=5 /dev/vda2 "$work/top"
     new_root=$(subvolume_uuid "$work/top/@root")
     [[ $new_root && $old_root && $new_root != "$old_root" ]]
@@ -284,7 +300,7 @@ exercise() (
     preserved_identity "$work/top" "$root_snapshot" "$home_snapshot" > "$work/preserved.after"
     cmp -- "$work/preserved.before" "$work/preserved.after"
     umount -- "$work/top"
-    printf 'T2 offline reinstall replaced @root %s with %s, preserving GPT, ESP, HOME and Snapper snapshots\n' "$old_root" "$new_root"
+    printf 'T2 offline reinstall replaced @root %s with %s, reformatting ESP and preserving GPT, HOME and Snapper snapshots\n' "$old_root" "$new_root"
     cat -- "$work/preserved.after"
     jq -c '{stage,status,install_id,resource_manifest_sha256,dotm,disks,actions}' "$reinstall/report.json"
 

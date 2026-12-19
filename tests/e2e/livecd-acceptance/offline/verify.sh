@@ -8,7 +8,7 @@ verify() (
     [[ -z $(lsblk -dn -o TYPE | awk '$1 == "rom" {print}') ]]
     read -r fs subvolume < <(findmnt -rn -M / -o FSTYPE,FSROOT)
     [[ $fs == btrfs && $subvolume == /@root ]]
-    [[ $(findmnt -n -M /efi -o FSTYPE) == vfat ]]
+    [[ $(findmnt -n -M /boot -o FSTYPE) == vfat ]]
     [[ $(findmnt -n -M /home -o FSROOT) == /@home ]]
     [[ $(findmnt -n -M /.snapshots -o FSROOT) == /@root_snapshots ]]
     [[ $(findmnt -n -M /home/.snapshots -o FSROOT) == /@home_snapshots ]]

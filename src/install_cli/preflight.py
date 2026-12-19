@@ -334,11 +334,10 @@ def plan(directory, mode, archive, arguments):
 
     _section("软件")
     preview_software_sources(directory, install, archive)
-    print(f"  目标引导器: {install['bootloader']}")
+    print("  目标引导器: systemd-boot（ESP 挂载到 /boot）")
     print(f"  内核: {', '.join(install['kernels'])}")
-    if install.get("native_boot"):
-        params = " ".join(install["kernel_params"])
-        print(_wrap_field("内核参数", params or "（无）"))
+    params = " ".join(install["kernel_params"])
+    print(_wrap_field("内核参数", params or "（无）"))
     print(_wrap_field("官方软件包", ", ".join(requirements["packages"])))
     if requirements["aur"]:
         print(_wrap_field("AUR 软件包", ", ".join(requirements["aur"])))
@@ -347,8 +346,7 @@ def plan(directory, mode, archive, arguments):
 
     _section("策略")
     preview_install_policies(directory)
-    if install.get("native_boot"):
-        print("  " + _paint("原生 systemd-boot 要求新建或授权重建 ESP。保留现有 ESP 时会在写盘前停止。", "33"))
+    print("  " + _paint("原生 systemd-boot 要求新建或授权重建 ESP。保留现有 ESP 时会在写盘前停止。", "33"))
 
     _section("磁盘")
     used = set()

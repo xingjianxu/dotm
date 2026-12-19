@@ -30,7 +30,6 @@ REQUIRED_WRITE = ("/", "/etc", "/etc/dotm/age", "/etc/pacman.d", "/etc/pacman.d/
                   "/var/log", "/var/cache", "/var/cache/pacman", "/var/cache/pacman/pkg",
                   "/var/tmp", "/boot")
 REQUIRED_EXEC = ("/", "/usr", "/usr/bin", "/usr/lib", "/usr/libexec")
-WRITABLE_ESP = {"/efi", "/boot"}
 MTREE_ESCAPE = re.compile(rb"\\([0-7]{3})")
 
 
@@ -91,9 +90,6 @@ class Layout:
             if self.snapshots:
                 require(not underneath(path, "/var/lib/dotm-disk"),
                         f"不能单独挂载 {path!r}，'/var/lib/dotm-disk' 由 Snapper 管理")
-            if self.partitions[self.mounts[idx]["part"]]["type"] == "esp" and path in WRITABLE_ESP:
-                self.writable(idx, path)
-
         writes = REQUIRED_WRITE + (("/var/lib/dotm-disk", "/etc/snapper") if self.snapshots else ())
         for path in writes:
             idx = self.index(path)
@@ -246,14 +242,8 @@ def target_space(resources, directory, boot_directory):
     add("/var/log", 16 * MIB)
     add("/var/lib/dotm", 16 * MIB)
     esp = boot["esp"]
-    images = 256 * MIB * len(boot["kernels"])
-    if boot["strategy"] == "systemd-boot-native":
-        # Native pacman hooks place generated kernels and initramfs on the ESP.
-        add("/boot", esp["minimum_bytes"])
-    else:
-        add("/var/tmp", images)
-        if boot["strategy"] != "systemd-boot-uki" and (not esp or esp["mountpoint"] != "/boot"):
-            add("/boot", images)
+    # Native pacman hooks place generated kernels and initramfs on the ESP.
+    add("/boot", esp["minimum_bytes"])
     if index["rust"]:
         add(RUST_STORE, sum(aligned(item["bytes"]) for item in index["files"]
                              if item["file"].startswith("rust/")))
@@ -261,12 +251,10 @@ def target_space(resources, directory, boot_directory):
             add(home + "/.rustup", size)
             layout.check(layout.index(home + "/.rustup/toolchains"), "noexec", home + "/.rustup/toolchains")
 
-    if esp:
-        row = layout.index(esp["mountpoint"])
-        # B1 already checks usable FAT space, including its expected package
-        # and boot artifacts. Only a larger package allocation needs a second check.
-        if totals.get(row, 0) <= esp["minimum_bytes"]:
-            totals.pop(row, None)
+    row = layout.index("/boot")
+    # The boot preflight covers the artifact reserve. Check allocations beyond it separately.
+    if totals[row] <= esp["minimum_bytes"]:
+        totals.pop(row)
     for mount, size in sorted(totals.items()):
         print(f"{mount}\t{size}")
 

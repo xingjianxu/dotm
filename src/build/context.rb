@@ -34,8 +34,9 @@ module Dotm
       @provided_params = {}
     end
 
-    def evaluate
+    def evaluate(default_boot: false)
       evaluate_file(@entry.path)
+      declare_boot(["linux"], [], path: @entry.path, line: 1) if default_boot && !@boot_site
 
       if @unit_scope && !@unit_scope_executed
         raise EvaluationError, "#{@entry.path}:#{@unit_scope[:line]}: scope #{@unit_scope[:value].inspect} must execute once"
@@ -119,8 +120,7 @@ module Dotm
 
       @boot_site = site
       names = kernels.map { |kernel| kernel.to_s.tr("_", "-") }
-      declare("boot", [], {bootloader: bootloader.to_s, kernels: names, kernel_params: kernel_params}, nil, nil)
-      declare("packages", ["systemd", "mkinitcpio", *names], {}, nil, nil)
+      declare_boot(names, kernel_params, site)
       nil
     end
 
@@ -1107,13 +1107,19 @@ module Dotm
       File.dirname(path)
     end
 
-    def declare(kind, arguments, attributes = {}, content = nil, target_account = target_user)
+    def declare_boot(kernels, kernel_params, site)
+      declare("boot", [], {bootloader: "systemd_boot", kernels: kernels, kernel_params: kernel_params},
+        nil, nil, site)
+      declare("packages", ["systemd", "mkinitcpio", *kernels], {}, nil, nil, site)
+    end
+
+    def declare(kind, arguments, attributes = {}, content = nil, target_account = target_user, site = source_location)
       @evaluation.declare({
         kind: kind,
         arguments: encode(arguments),
         attributes: encode(attributes),
         target_user: target_account,
-        source: source_location,
+        source: site,
         feature_calls: @feature_calls,
         module_origin: @module_origin,
         content: content

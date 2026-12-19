@@ -791,23 +791,12 @@ fn expand_arch_mirror(mirror: &str, repo: &str, arch: &str) -> String {
 }
 
 fn set_boot_options(install: &mut Value, bundle: &VerifiedBundle) -> Result<(), String> {
-    let legacy_site = install
-        .as_object_mut()
-        .expect("install evaluator options are an object")
-        .remove("legacy_boot_site");
-    let Some(boot) = bundle.manifest.boot_config()? else {
-        return Ok(());
-    };
-    if let Some(site) = legacy_site.as_ref().and_then(Value::as_str) {
-        return Err(format!(
-            "{}:{}: boot 与 {site} 的 install 引导声明冲突",
-            boot.source.path, boot.source.line
-        ));
-    }
-    install["bootloader"] = json!("systemd_boot");
+    let boot = bundle
+        .manifest
+        .boot_config()?
+        .ok_or_else(|| "安装配置包缺少引导声明".to_owned())?;
     install["kernels"] = json!(boot.kernels);
     install["kernel_params"] = json!(boot.kernel_params);
-    install["native_boot"] = json!(true);
     Ok(())
 }
 
