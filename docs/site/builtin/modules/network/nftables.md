@@ -10,7 +10,7 @@
   pkg="nftables"
   pkg-source="official"
   validate="nft -c -f %s"
-  targets="/etc/dotm-nftables.nft、dotm-nftables.service"
+  targets="/etc/nftables.conf、nftables.service"
 />
 
 > [!NOTE]
@@ -70,7 +70,7 @@ WAN 地址由 DHCP 等机制分配时，省略 `snat_to:`。出口有固定转�
 
 ### 让既有防火墙管理转发
 
-已有转发白名单时，设置 `forward_policy: :unmanaged`，并在既有规则中放行所需的出网和 DNAT 流量。核对入站 DNAT 后的目的地址及端口。
+已有转发白名单时，设置 `forward_policy: :unmanaged`，并在既有规则中放行所需的出网和 DNAT 流量。若主配置也由现有管理器持有，设置 `loader: :external`。按参数参考配置该管理器加载片段，并在应用后核对入站 DNAT 后的目的地址及端口。
 
 ### 在 DNS 服务健康时重定向查询
 

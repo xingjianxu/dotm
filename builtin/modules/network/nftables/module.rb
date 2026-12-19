@@ -2,6 +2,7 @@ scope :system
 
 param :role, required: true, values: [:host, :gateway]
 param :package, default: "nftables", values: ["nftables", nil]
+param :loader, default: :systemd, values: [:systemd, :external]
 param :input_policy, default: :unmanaged, values: [:unmanaged, :drop]
 param :forward_policy, default: :drop, values: [:unmanaged, :drop]
 param :allow_input, merge: :by_key, default: {}
@@ -168,6 +169,9 @@ redirects.each do |rule|
   raise "#{rule[:label]} and #{conflict[:label]} have overlapping DNAT matches" if conflict
 end
 
+include_file "local_redirect.rb" if param_provided?(:local_redirect)
+fixed_redirects, dynamic_redirects = redirects.partition { |rule| rule[:gate].nil? }
+
 postrouting = []
 prerouting = []
 forward = []
@@ -248,31 +252,26 @@ if gateway
     [*prerouting, "jump prerouting_extra"])
   chain.call("postrouting", "type nat hook postrouting priority srcnat; policy accept;", "postrouting_extra",
     [*postrouting, "jump postrouting_extra"])
+  lines.concat(local_redirect_chains(fixed_redirects, prefix: "local_redirect_")) unless fixed_redirects.empty?
   lines << "}"
 end
 
 packages params[:package] unless params[:package].nil?
-config = "/etc/dotm-nftables.nft"
-unit = "dotm-nftables.service"
+native_loader = params[:loader] == :systemd
+config = native_loader ? "/etc/nftables.conf" : "/etc/nftables.d/50-dotm.nft"
+directory "/etc/nftables.d", owner: "root", group: "root", mode: 0o755 unless native_loader
 file config, content: [*lines, *extra].join("\n") + "\n", owner: "root", group: "root", mode: 0o644,
   validate: ["/usr/bin/nft", "-c", "-f", "%s"]
 
-systemd.service unit, enabled: true do
-  description "dotm nftables rules"
-  wants "network-pre.target"
-  unit "Before" => "network-pre.target"
-  type "oneshot"
-  exec_start ["/usr/bin/nft", "-f", config]
-  service "RemainAfterExit" => true,
-    "ExecReload" => "/usr/bin/nft -f #{config}",
-    "ExecStop" => "/usr/bin/nft \"#{cleanup.join('; ')}\""
-  wanted_by "multi-user.target"
+if native_loader
+  unit = "nftables.service"
+  dropin = "50-dotm-config.conf"
+  systemd.dropin unit, dropin do
+    service "RemainAfterExit" => true, "ExecReload" => "/usr/bin/nft -f #{config}"
+  end
+  systemd.enable unit
+  action "reload-nftables", watch: [config, "/etc/systemd/system/#{unit}.d/#{dropin}"],
+    on_install: :skip, command: ["/usr/bin/systemctl", "reload", unit]
 end
 
-action "reload-dotm-nftables", watch: [config, "/etc/systemd/system/#{unit}"],
-  on_install: :skip, command: ["/usr/bin/systemctl", "reload", unit]
-
-if param_provided?(:local_redirect)
-  include_file "local_redirect.rb"
-  declare_local_redirects(redirects)
-end
+declare_local_redirects(dynamic_redirects) if param_provided?(:local_redirect)

@@ -2,7 +2,7 @@
 
 ## 定位与作用域
 
-系统级模块，每台 Arch 主机一个实例。普通主机使用 `:host` 管理入站过滤。网关使用 `:gateway` 管理 IPv4 地址转换及转发过滤，可同时启用主机入站过滤。多个 feature 可分别声明规则，主机按名称裁决。模块使用 dotm 专用 nftables 表和 systemd 服务。
+系统级模块，每台 Arch 主机一个实例。普通主机使用 `:host` 管理入站过滤。网关使用 `:gateway` 管理 IPv4 地址转换及转发过滤，可同时启用主机入站过滤。多个 feature 可分别声明规则，主机按名称裁决。基础规则使用 dotm 专用表，由 Arch 的 `nftables.service` 或主机现有规则管理器加载。带健康授权的重定向有独立的加载入口。
 
 ~~~ruby
 use_module "network/nftables", role: :host,
@@ -19,14 +19,15 @@ use_module "network/nftables", role: :host,
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `role:` | Symbol | **必填** | `:host` 启用双栈入站过滤。`:gateway` 提供 IPv4 NAT 及转发策略。 |
-| `package:` | String / nil | `"nftables"` | Arch 官方包。传 `nil` 跳过安装，目标机须提供 `/usr/bin/nft` 及支持 `destroy table` 的内核。 |
+| `package:` | String / nil | `"nftables"` | Arch 官方包。传 `nil` 跳过安装，目标机须提供 `/usr/bin/nft` 和支持 `destroy table` 的内核，默认加载方式还需要兼容的 `nftables.service`。 |
+| `loader:` | Symbol | `:systemd` | `:systemd` 管理完整的 `/etc/nftables.conf`，使用 Arch 原生单元加载。`:external` 生成可由现有规则管理器显式引用的片段，将基础规则的加载时机交给该管理器。 |
 | `input_policy:` | Symbol | `:unmanaged` | `[:gateway]` `:drop` 启用主机入站白名单。`:unmanaged` 由已有输入策略处理。 |
 | `forward_policy:` | Symbol | `:drop` | `[:gateway]` `:drop` 限制 IPv4 转发到已声明 NAT 流量。`:unmanaged` 由已有防火墙处理转发。 |
 | `allow_input:` | Hash | `{}` | **`by_key`** 双栈入站放行规则。网关须启用 `input_policy: :drop`。 |
 | `source_nat:` | Hash | `{}` | **`by_key`** `[:gateway]` 按名称声明 IPv4 出网转换。 |
 | `port_forward:` | Hash | `{}` | **`by_key`** `[:gateway]` 按名称声明 IPv4 入站端口转发。 |
 | `local_redirect:` | Hash | `{}` | **`by_key`** `[:gateway]` 将发往网关指定 IPv4 地址的流量改写到该地址的另一端口。 |
-| `extra_config:` | String / `Array<String>` / nil | `nil` | 追加到主配置末尾的注释、空行和受控扩展规则。 |
+| `extra_config:` | String / `Array<String>` / nil | `nil` | 追加到生成的基础规则末尾的注释、空行和受控扩展规则。 |
 
 ### 入站放行 `allow_input:`
 
@@ -89,36 +90,38 @@ use_module "network/nftables", role: :host,
 <!-- #region resources -->
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
-| `nftables` 软件包 | 由 pacman 管理 | `package:` 非空 | 提供 `nft`。 |
-| `/etc/dotm-nftables.nft` | root:root，0644 | 模块启用 | 完整、自包含的事务，使用保留表 `inet dotm_filter` 和 `ip dotm_nat`。 |
-| `dotm-nftables.service` | 系统管理器，root:root，0644 | 模块启用 | 持久化的 oneshot 服务，排序在 `network-pre.target` 之前。 |
-| `/etc/dotm-nftables/local-redirect.nft` | root:root，0644 | `local_redirect:` 有生效规则 | 本地重定向事务，仅管理保留表 `ip dotm_local_redirect`。 |
+| `nftables` 软件包 | 由 pacman 管理 | `package:` 非空 | 提供 `nft` 和 Arch 原生加载单元。 |
+| `/etc/nftables.conf` | root:root，0644 | `loader: :systemd` | 完整的原生主配置，使用保留表 `inet dotm_filter` 和 `ip dotm_nat`。 |
+| `/etc/systemd/system/nftables.service.d/50-dotm-config.conf` | 系统管理器，root:root，0644 | `loader: :systemd` | 启用包单元的运行态重载，沿用包提供的启动命令和顺序。 |
+| `/etc/nftables.d/50-dotm.nft` | root:root，0644 | `loader: :external` | 自包含的基础规则片段，使用同一组保留表。由现有规则管理器引用及加载。 |
+| `/etc/dotm-nftables/local-redirect.nft` | root:root，0644 | 至少一条规则配置 `health_timeout:` | 本地重定向事务，仅管理保留表 `ip dotm_local_redirect`。 |
 | `/etc/dotm-nftables/local-redirect-health` | root:root，0700 | 至少一条规则配置 `health_timeout:` | 用于续期和撤销指定规则的健康授权。 |
-| `dotm-nftables-local-redirect.service` | 系统管理器，root:root，0644 | `local_redirect:` 显式声明 | 有生效规则时启用并装载本地重定向表，规则全部撤回时停用此服务。 |
+| `dotm-nftables-local-redirect.service` | 系统管理器，root:root，0644 | `local_redirect:` 显式声明 | 有健康授权规则时启用并装载动态重定向表。显式声明中不再含健康授权规则时停用此服务。 |
 <!-- #endregion resources -->
 
 ### 校验与生效
 
 <!-- #region validation -->
 - 发起端校验规则结构、字面量、地址族及 NAT 匹配冲突。按规则名和端口稳定渲染，求值无需发起端安装 nft 或访问外部资源，保持构建缓存可复用。
-- 目标端落盘前由 root 执行 `/usr/bin/nft -c -f %s` 检查完整配置。非法扩展规则阻断替换和重载，保留当前文件及在线规则。
-- 服务启动和重载在一个 nft 事务中替换模块的表。规则文件或服务定义内容变化会触发服务重载，重载失败按 dotm 的动作状态重试。重复应用相同资源不触发重载。
-- 本地重定向独立装载。重载 `dotm-nftables-local-redirect.service` 时清空该表的健康授权，重载 `dotm-nftables.service` 时保留授权。启动、撤销及超时只影响新连接跟踪流，已记录的 TCP 或 UDP 转换按内核的正常生命周期保留。验证切换时须使用新的连接或 UDP 源端口。
+- 目标端落盘前由 root 执行 `/usr/bin/nft -c -f %s` 检查完整候选主配置或独立规则片段。非法扩展规则阻断替换和重载，保留当前文件及在线规则。
+- 默认由 `nftables.service` 在开机和即时启动时读取原生主配置。该单元使用发行版提供的 `ExecStart`。本地 drop-in 增加 `RemainAfterExit=yes` 和 `ExecReload`，使包的 oneshot 单元能够重载。主配置或 drop-in 的内容变化后，执行 `systemctl reload nftables.service`。加载在一次事务中替换基础保留表。重载失败按 dotm 的动作状态重试，重复应用相同资源不触发重载。Arch 的 `fail2ban.service` 声明了对 `nftables.service` 的 `PartOf=`，停止或重启 nftables 前须核对这种依赖。
+- 外部加载方式由管理员在既有规则入口使用 `include "/etc/nftables.d/50-dotm.nft"`，运行该管理器的完整配置检查、首次加载和后续重载。应用只验证和更新片段，基础规则继续由当前管理器负责。该管理器须将片段作为基础保留表的唯一来源，且不得全局清表。带健康授权的重定向仍由 dotm 独立加载。
+- 固定重定向在加载基础规则时生效。重载 `dotm-nftables-local-redirect.service` 会清空动态表的健康授权，重载基础规则会保留这些授权。启动、撤销及超时只影响新连接跟踪流，已记录的 TCP 或 UDP 转换按内核的正常生命周期保留。验证切换时使用新的连接或 UDP 源端口。
 - 本地重定向匹配网关的本地目的地址，对 TCP 或 UDP 按声明改写端口。LAN 入站启用 `input_policy: :drop` 时，须放行健康期间改写后的端口及降级期间使用的原端口。
 - 入站白名单允许回环、已建立及关联连接、ICMP 和 ICMPv6，并丢弃其他未放行的入站流量。需要 DHCP 客户端、管理连接或其他监听端口时，为相应接口和端口声明放行规则。
 - 网关转发白名单只过滤 IPv4。放行已建立及关联流量、匹配出网规则的新连接，以及匹配原始连接和改写后的目标的 DNAT 流量。模块在受管转发模式下用 conntrack 标签位 127 标记自己执行的 DNAT，主机上的其他规则管理器须为 dotm 保留该位。其他 IPv4 新连接默认丢弃。调用方负责 IP 地址、路由和 `net.ipv4.ip_forward`。
-- 模块加载、重载和停止只操作保留表。其他基础链仍会影响数据包结果，现有的 drop 策略也能拦截本模块允许的流量。
-- Arch LiveCD 安装时在隔离的网络命名空间使用 `nft -c` 校验暂存规则，通过后写入配置并持久化启用。重载动作记为跳过，nftables 服务按正常启动次序加载规则。健康开关使用超时集合和 `destroy element`，需要目标端内核及 nft 支持。
+- 模块加载、重载和动态服务停止只操作保留表。停止包单元后基础表仍由内核保留。其他基础链仍会影响数据包结果，现有的 drop 策略也能拦截本模块允许的流量。
+- Arch LiveCD 安装时在隔离的网络命名空间使用 `nft -c` 校验暂存规则，通过后写入配置并持久化启用本模块管理的单元。重载动作记为跳过，启用的单元开机后按正常顺序加载规则。健康开关使用超时集合和 `destroy element`，需要目标端内核及 nft 支持。
 
 <!-- #endregion validation -->
 
 ## 安全边界、备份与撤回
 
 <!-- #region withdrawal -->
-首次覆盖相同路径的现有普通文件时，dotm 按通用规则保留覆盖前的备份。先核对保留表名以及现有服务是否会全局清表，并备份当前规则集和原有管理方式。
+默认加载方式接管完整主配置。预览会列出对已有文件的首次替换和预计原位备份路径，应用按通用规则保留原件。接管前核对原有 `include`、保留表名称和当前服务是否会全局清表，并备份当前规则集和原有管理方式。由其他管理器维护的主机配置适用外部加载方式。
 
-1. 单项撤回时删除该条规则，或以相同键设为 `nil` 取消继承。移除最后一条本地重定向时，先应用显式空映射 `local_redirect: {}` 或将所有继承键设为 `nil`，并保留删除候选。确认服务已停用且重定向表已经卸载后，再省略该参数并清理候选文件。应用后用新连接验证。已建立连接可能继续使用原连接跟踪映射。
-2. 整模块撤回前，从有备用管理路径的目标机停止并禁用已启用的 `dotm-nftables.service` 和 `dotm-nftables-local-redirect.service`，核对保留表已撤回。随后移除模块调用，预览并确认删除受管文件。若不再需要 IPv4 转发，按主机迁移方案另行恢复 sysctl 的持久化及当前值。
+1. 单项撤回时删除规则，或以相同键设为 `nil` 取消继承。移除最后一条健康授权规则时，先在 `local_redirect:` 显式保留剩余固定规则或空映射，并暂留动态服务及配置的删除候选。确认服务已停用且动态表已卸载后，再清理候选文件。外部方式由现有管理器重载固定规则。应用后用新连接验证。已建立连接可能继续使用原连接跟踪映射。
+2. 整模块撤回前，保留独立管理路径。停用本模块的动态重定向服务。默认方式用 `systemctl disable nftables.service` 取消本模块设置的开机启用状态，再按原有管理方案决定是否停止单元。外部方式从管理器配置中移除 dotm 片段的引用。使用 `nft 'destroy table inet dotm_filter; destroy table ip dotm_nat'` 显式撤回基础表。随后移除模块调用，预览并处理受管文件的删除候选。若不再需要 IPv4 转发，按主机迁移方案恢复 sysctl 的持久化及当前值。
 3. 恢复接管前的配置时，按预览和备份记录恢复原文件、原服务启用状态及先前由其他服务加载的规则。先用 `nft -c -f` 检查待恢复的规则文件，再按原方案载入。
-4. 首次接管或迁移前确认管理接口、实际 SSH 端口及源地址，保留控制台入口和当前会话。应用后，从管理端重建独立 SSH 连接并测试预期放行及阻断路径，再结束原会话。
+4. 首次接管或迁移前确认管理接口、实际 SSH 端口及源地址，保留控制台入口和当前会话。检查内核中已有的基础链，例如此前由 Arch 示例配置加载的 `inet filter`，并按其原管理方式交接或撤回。应用后，从管理端重建独立 SSH 连接并测试预期放行及阻断路径，再结束原会话。
 <!-- #endregion withdrawal -->

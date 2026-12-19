@@ -425,7 +425,7 @@ fn nftables_can_read_sshd_before_the_module_is_enabled() {
         let rules = result
             .declarations
             .iter()
-            .find(|d| d.arguments == ["/etc/dotm-nftables.nft"])
+            .find(|d| d.arguments == ["/etc/nftables.conf"])
             .unwrap();
         let build::FileData::Plain { bytes } = &rules.content.as_ref().unwrap().data else {
             panic!("expected nftables rules");

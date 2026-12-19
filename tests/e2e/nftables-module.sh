@@ -49,9 +49,8 @@ set -euo pipefail
 install -d -m 0755 /var/tmp/dotm-nft-test
 cd /var/tmp/dotm-nft-test
 dotm config set host lab
-printf '%s\n' '# configuration before dotm' > prior.nft
-install -m 0644 prior.nft /etc/dotm-nftables.nft
-sha256sum /etc/nftables.conf > vendor.sha
+cp -p /etc/nftables.conf prior.nft
+sha256sum /usr/lib/systemd/system/nftables.service > vendor.sha
 cat > client.py <<'PY'
 import socket
 import sys
@@ -141,7 +140,8 @@ record 0 host-build on_a 'dotm build --host lab'
 preview host-plan
 apply host-apply
 record 0 b-new-ssh remote a 'ssh -T -o ControlMaster=no -o ControlPath=none lab true'
-record 0 host-active root_b 'systemctl is-enabled dotm-nftables.service && systemctl is-active dotm-nftables.service && nft list table inet nft_test_external'
+record 0 host-active root_b 'systemctl is-enabled nftables.service && systemctl is-active nftables.service && nft list table inet nft_test_external'
+record 0 package-loader root_b 'test "$(systemctl show -p FragmentPath --value nftables.service)" = /usr/lib/systemd/system/nftables.service && test ! -e /etc/systemd/system/dotm-nftables.service'
 probe 0 input-v4-allowed nft-lan 10.201.0.1 18080 10.201.0.2
 probe 0 input-v6-allowed nft-lan 2001:db8:1::1 18080 2001:db8:1::2
 probe 1 input-v4-denied nft-lan 10.201.0.1 18081
@@ -159,7 +159,7 @@ assert all(change["change"] == "unchanged" for change in host["changes"]), host
 assert not host["actions"], host
 PY
 
-snapshot='sha256sum /etc/dotm-nftables.nft* && nft -s list ruleset && systemctl show -p ActiveEnterTimestampMonotonic dotm-nftables.service'
+snapshot='sha256sum /etc/nftables.conf* && nft -s list ruleset && systemctl show -p ActiveEnterTimestampMonotonic nftables.service'
 record 0 original-snapshot root_b "$snapshot"
 write_host <<'RUBY'
 use_module "network/nftables", role: :host,
@@ -173,7 +173,7 @@ import json
 import sys
 
 host, = json.load(open(sys.argv[1]))["hosts"]
-assert any(issue["path"] == "/etc/dotm-nftables.nft"
+assert any(issue["path"] == "/etc/nftables.conf"
            and "file validation failed" in issue["message"] for issue in host["errors"]), host
 PYTHON
 record 0 after-bad-snapshot root_b "$snapshot"
@@ -194,6 +194,10 @@ use_module "network/nftables", role: :gateway,
                to_address: "10.201.0.2", to_port: 18100 },
     any_local: { in_interface: "wn-dotm", protocol: :tcp, port: 18444,
                  to_address: "10.201.0.2", to_port: 18100 }
+  },
+  local_redirect: {
+    fixed: { in_interface: "ln-dotm", destination: "10.201.0.1", protocol: :tcp, port: 18500,
+             to_port: 18082, local_output: true }
   }
 RUBY
 write_host <<'RUBY'
@@ -224,6 +228,9 @@ probe 1 foreign-dnat-denied nft-wan 198.18.10.2 18444
 record 0 foreign-dnat-match root_b 'nft list table ip nft_test_external_nat | grep -E "counter packets [1-9][0-9]*"'
 probe 0 ipv6-forward nft-wan 2001:db8:1::2 18100 2001:db8:2::2
 probe 0 gateway-input-unmanaged nft-lan 10.201.0.1 18081 10.201.0.2
+probe 0 fixed-redirect-lan nft-lan 10.201.0.1 18500 10.201.0.2
+probe 0 fixed-redirect-local host 10.201.0.1 18500 10.201.0.1
+record 1 fixed-redirect-no-dynamic-table root_b 'nft list table ip dotm_local_redirect'
 
 before_boot=$(remote b 'cat /proc/sys/kernel/random/boot_id')
 root_b 'systemctl reboot --no-block'
@@ -234,7 +241,7 @@ for _ in {1..90}; do
     sleep 1
 done
 [[ -n $after_boot && $after_boot != "$before_boot" ]]
-record 0 b-after-reboot root_b 'systemctl is-active dotm-nftables.service && nft list table ip dotm_nat && sysctl -n net.ipv4.ip_forward | grep -Fx 1'
+record 0 b-after-reboot root_b 'systemctl is-active nftables.service && nft list table ip dotm_nat && sysctl -n net.ipv4.ip_forward | grep -Fx 1'
 record 0 b-rebuild-topology root_b 'bash /var/tmp/dotm-nft-test/topology.sh'
 probe 0 dnat-after-reboot nft-wan 198.18.0.1 18443 198.18.0.2
 
@@ -246,7 +253,7 @@ apply rule-withdrawal
 probe 1 withdrawn-dnat nft-wan 198.18.0.1 18443
 probe 0 masquerade-after-rule-withdrawal nft-lan 198.18.0.2 18100 198.18.0.1 10.201.0.2
 
-record 0 stop-and-disable root_b 'systemctl disable --now dotm-nftables.service'
+record 0 stop-and-disable root_b 'systemctl disable --now nftables.service && nft destroy table inet dotm_filter && nft destroy table ip dotm_nat'
 record 1 no-filter-table root_b 'nft list table inet dotm_filter'
 record 1 no-nat-table root_b 'nft list table ip dotm_nat'
 record 0 sentinel-after-stop root_b 'nft list chain inet nft_test_external sentinel'
@@ -272,7 +279,7 @@ digest = hashlib.sha256(bundle).hexdigest()
 assert digest == host["bundle_sha256"]
 candidates = host["delete_candidates"]
 assert {entry["path"] for entry in candidates} == {
-    "/etc/dotm-nftables.nft", "/etc/systemd/system/dotm-nftables.service",
+    "/etc/nftables.conf", "/etc/systemd/system/nftables.service.d/50-dotm-config.conf",
 }, candidates
 decisions = [dict(path=entry["path"], action="delete", fingerprint=entry["fingerprint"])
              for entry in candidates]
@@ -282,13 +289,13 @@ PY
 record 0 withdrawal-apply root_b '/usr/bin/dotm apply --bundle - --json' < "$out/withdrawal.frame"
 record 0 restore-backup root_b 'bash -s' <<'GUEST'
 set -euo pipefail
-test ! -e /etc/dotm-nftables.nft
-test ! -e /etc/systemd/system/dotm-nftables.service
+test ! -e /etc/nftables.conf
+test ! -e /etc/systemd/system/nftables.service.d/50-dotm-config.conf
 test "$(sysctl -n net.ipv4.ip_forward)" = 0
 cd /var/tmp/dotm-nft-test
-cmp prior.nft /etc/dotm-nftables.nft.bak
-nft -c -f /etc/dotm-nftables.nft.bak
-cp -p /etc/dotm-nftables.nft.bak /etc/dotm-nftables.nft
+cmp prior.nft /etc/nftables.conf.bak
+nft -c -f /etc/nftables.conf.bak
+cp -p /etc/nftables.conf.bak /etc/nftables.conf
 sha256sum -c vendor.sha
 nft list chain inet nft_test_external sentinel
 GUEST

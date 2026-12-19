@@ -225,7 +225,7 @@ gate withdrawn-for-new-flows 1
 record 0 nat-without-redirect guest nat-probe
 
 authorize enable-before-reload
-record 0 base-nft-reload root_b 'systemctl reload dotm-nftables.service'
+record 0 base-nft-reload root_b 'systemctl reload nftables.service'
 gate base-nft-keeps-gate 0
 record 0 redirect-reload root_b "systemctl reload '$redirect'"
 gate redirect-reload-gate-empty 1

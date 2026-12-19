@@ -5,8 +5,9 @@ use dotm::bundle::{BlobData, Cache, VerifiedBundle, read_verified};
 use serde_json::json;
 use tempfile::TempDir;
 
-const CONFIG: &str = "/etc/dotm-nftables.nft";
-const UNIT: &str = "dotm-nftables.service";
+const CONFIG: &str = "/etc/nftables.conf";
+const UNIT: &str = "nftables.service";
+const DROPIN: &str = "50-dotm-config.conf";
 
 fn put(root: &Path, path: &str, content: &str) {
     let path = root.join(path);
@@ -47,7 +48,7 @@ fn render_blob(bundle: &VerifiedBundle, kind: &str, name: &str) -> String {
 }
 
 #[test]
-fn host_declares_a_dual_stack_firewall_and_a_dedicated_loader() {
+fn host_declares_a_dual_stack_firewall_using_the_packaged_loader() {
     let root = TempDir::new().unwrap();
     let bundle = build(root.path(), "use_module 'network/nftables', role: :host");
     let rules = render_blob(&bundle, "file", CONFIG);
@@ -66,16 +67,30 @@ fn host_declares_a_dual_stack_firewall_and_a_dedicated_loader() {
     assert!(!rules.contains("flush ruleset"));
     assert!(!rules.contains("hook forward"));
     assert!(!rules.contains("hook prerouting"));
-    let unit = render_blob(&bundle, "systemd_service", UNIT);
-    for setting in [
-        "Before=network-pre.target",
-        "RemainAfterExit=yes",
-        "ExecReload=",
-        "ExecStop=",
-    ] {
-        assert!(unit.contains(setting), "{unit}");
-    }
     let declarations = &bundle.manifest.declarations;
+    let dropin = declarations
+        .iter()
+        .find(|entry| {
+            entry.kind == "systemd_service" && entry.arguments == [json!(UNIT), json!(DROPIN)]
+        })
+        .expect("missing packaged-service reload drop-in");
+    let BlobData::Plain { blob } = &dropin.content.as_ref().unwrap().data else {
+        panic!("expected a plain drop-in");
+    };
+    let unit = std::str::from_utf8(&bundle.blobs[blob]).unwrap();
+    assert!(unit.contains("RemainAfterExit=yes"), "{unit}");
+    assert!(
+        unit.contains("ExecReload=/usr/bin/nft -f /etc/nftables.conf"),
+        "{unit}"
+    );
+    assert!(!unit.contains("ExecStart="), "{unit}");
+    assert!(!unit.contains("ExecStop="), "{unit}");
+    assert!(
+        !declarations
+            .iter()
+            .any(|item| item.kind == "systemd_service"
+                && item.arguments.contains(&json!("dotm-nftables.service")))
+    );
     assert!(
         declarations
             .iter()
@@ -90,6 +105,49 @@ fn host_declares_a_dual_stack_firewall_and_a_dedicated_loader() {
     assert!(declarations.iter().any(|item| {
         item.kind == "action"
             && item.attributes["command"] == json!(["/usr/bin/systemctl", "reload", UNIT])
+    }));
+}
+
+#[test]
+fn fixed_redirects_are_loaded_with_the_base_rules() {
+    let root = TempDir::new().unwrap();
+    let bundle = build(
+        root.path(),
+        r#"
+use_module "network/nftables", role: :gateway,
+  local_redirect: {fixed_dns: {
+    in_interface: "lan0", destination: "10.0.0.1", protocol: :tcp_udp,
+    port: 53, to_port: 1053, local_output: true
+  }}
+"#,
+    );
+    let rules = render_blob(&bundle, "file", CONFIG);
+    assert!(rules.contains("local_redirect_prerouting"));
+    assert!(rules.contains("local_redirect_output"));
+    assert!(rules.contains("dnat to 10.0.0.1:1053"));
+    assert!(!bundle.manifest.declarations.iter().any(|item| {
+        item.kind == "systemd_unit"
+            && item
+                .arguments
+                .contains(&json!("dotm-nftables-local-redirect.service"))
+            && item.attributes["running"] == true
+    }));
+}
+
+#[test]
+fn external_loader_only_receives_a_native_rules_fragment() {
+    let root = TempDir::new().unwrap();
+    let bundle = build(
+        root.path(),
+        "use_module 'network/nftables', role: :host, loader: :external",
+    );
+    let rules = render_blob(&bundle, "file", "/etc/nftables.d/50-dotm.nft");
+    assert!(rules.contains("table inet dotm_filter"));
+    assert!(!bundle.manifest.declarations.iter().any(|item| {
+        item.arguments.contains(&json!(CONFIG))
+            || item.arguments.contains(&json!(DROPIN))
+            || item.arguments.contains(&json!(UNIT))
+            || item.arguments.contains(&json!("reload-nftables"))
     }));
 }
 

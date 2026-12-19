@@ -172,7 +172,7 @@ const builtinModules = [
     pkg: 'nftables',
     pkgSource: 'official',
     summary: '管理主机入站端口白名单、IPv4 出网转换和入站端口转发。',
-    targets: '/etc/dotm-nftables.nft · dotm-nftables.service',
+    targets: '/etc/nftables.conf · nftables.service',
   },
   {
     name: 'network/pppoe',
