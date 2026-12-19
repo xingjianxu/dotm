@@ -8,6 +8,7 @@ use tempfile::TempDir;
 const JAIL: &str = "/etc/fail2ban/jail.d/50-dotm-sshd.local";
 const UNIT: &str = "/etc/systemd/system/fail2ban.service.d/50-dotm-sshd.conf";
 const PORTS: &str = "/run/fail2ban/dotm-sshd-ports.local";
+const HELPER: &str = "/etc/fail2ban/jail.d/dotm-sshd.sh";
 
 fn workspace() -> TempDir {
     let root = TempDir::new().unwrap();
@@ -78,6 +79,8 @@ fn automatic_ports_are_resolved_by_the_target_and_can_be_disabled() {
     assert!(rendered(jail).contains("backend = systemd\n"));
     assert!(rendered(jail).contains("action = nftables["));
     assert!(rendered(file(items, UNIT)).contains("ExecStartPre="));
+    assert!(rendered(file(items, UNIT)).contains("ExecReload="));
+    file(items, HELPER);
     assert_eq!(jail.attributes["mode"], 0o644);
     assert_eq!(jail.attributes["owner"], "root");
     assert_eq!(jail.attributes["group"], "root");
@@ -97,6 +100,7 @@ fn automatic_ports_are_resolved_by_the_target_and_can_be_disabled() {
         rendered(file(&evaluation.declarations, JAIL)),
         "# Managed by dotm (builtin/network/fail2ban)\n[sshd]\nenabled = false\n"
     );
+    assert_native_unit(&evaluation.declarations);
     assert!(
         evaluation
             .declarations
@@ -134,6 +138,7 @@ use_module 'network/fail2ban', package: nil, sshd: {ports: [2222, 2200, 2222]},
     );
     assert!(config.contains("maxretry = 4\n"));
     assert!(config.ends_with("# site policy\nbantime.increment = true\nbantime.maxtime = 1200\n"));
+    assert_native_unit(&output.declarations);
 
     host(
         root.path(),
@@ -141,6 +146,14 @@ use_module 'network/fail2ban', package: nil, sshd: {ports: [2222, 2200, 2222]},
     );
     let output = evaluate(root.path(), "lab").unwrap();
     assert!(output.declarations.iter().all(|item| item.kind != "file"));
+}
+
+fn assert_native_unit(items: &[Declaration<FileContent>]) {
+    assert_eq!(
+        rendered(file(items, UNIT)),
+        "# Managed by dotm (builtin/network/fail2ban)\n[Service]\n"
+    );
+    assert!(!items.iter().any(|item| item.arguments == [json!(HELPER)]));
 }
 
 #[test]

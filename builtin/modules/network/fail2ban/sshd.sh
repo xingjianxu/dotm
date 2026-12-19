@@ -43,6 +43,11 @@ cleanup() {
     /usr/bin/rm -rf -- "$scratch"
 }
 
+check_config() {
+    "$client" -c "$1" -t >/dev/null 2>&1 ||
+        fail 'Fail2Ban rejected the effective configuration. Check existing jail, filter and action files.'
+}
+
 prepare() {
     candidate=$1
     scratch=$(/usr/bin/mktemp -d "$2/.dotm-fail2ban.XXXXXXXX")
@@ -62,8 +67,22 @@ prepare() {
             /usr/bin/sed -i "s|^before = $ports\$|before = $scratch/detected.local|" "$tree/$jail"
         fi
     fi
-    "$client" -c "$tree" -t >/dev/null 2>&1 ||
-        fail 'Fail2Ban rejected the effective configuration. Check existing jail, filter and action files.'
+    check_config "$tree"
+}
+
+wait_for_server() {
+    # Type=simple may report started before the Fail2Ban command socket is ready.
+    remaining=30
+    until /usr/bin/timeout 1 "$client" ping >/dev/null 2>&1; do
+        remaining=$((remaining - 1))
+        [ "$remaining" -gt 0 ] || fail 'Fail2Ban did not become ready for reload.'
+        /usr/bin/sleep 1
+    done
+}
+
+reload_sshd() {
+    # Reloading without restarting the jail keeps existing nftables port rules.
+    "$client" reload --restart --if-exists sshd
 }
 
 mode=$1
@@ -76,16 +95,19 @@ fi
 # The packaged service creates RuntimeDirectory=fail2ban before ExecStartPre.
 exec 9>/run/fail2ban/dotm-sshd.lock
 /usr/bin/flock -x 9
+
+if [ "$mode" = apply-native ]; then
+    check_config "$config"
+    wait_for_server
+    reload_sshd >/dev/null 2>&1 || fail 'Fail2Ban could not reload the validated configuration.'
+    /usr/bin/rm -f -- "$ports"
+    exit 0
+fi
+
 prepare "$config/$jail" /run/fail2ban
 
-# Type=simple may report started before the Fail2Ban command socket is ready.
 if [ "$mode" != start ]; then
-    remaining=30
-    until /usr/bin/timeout 1 "$client" ping >/dev/null 2>&1; do
-        remaining=$((remaining - 1))
-        [ "$remaining" -gt 0 ] || fail 'Fail2Ban did not become ready for reload.'
-        /usr/bin/sleep 1
-    done
+    wait_for_server
 fi
 
 ports_changed=false
@@ -108,7 +130,7 @@ fi
 
 reload() {
     if [ "$mode" = apply ] || [ "$ports_changed" = true ]; then
-        "$client" reload --restart --if-exists sshd || return 1
+        reload_sshd || return 1
     fi
     if [ "$mode" = reload ]; then
         "$client" reload || return 1

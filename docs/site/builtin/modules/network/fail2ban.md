@@ -69,6 +69,10 @@ use_module "network/fail2ban", sshd: {
 
 在目标端执行 `sudo fail2ban-client status sshd` 查看 jail 状态。触发过封禁后，可用 `sudo nft list table inet f2b-table` 核对匹配端口和被封禁的地址。
 
+### 使用固定 SSH 端口
+
+SSH 用自定义配置文件或服务启动参数时，用 `sshd: { enabled: true, ports: 2222 }` 指定实际端口。显式端口会使用 Fail2Ban 包提供的服务启动和重载命令。变更时同时更新 SSH 监听声明与 jail 端口。
+
 ### 由 feature 提供管理地址
 
 可在 feature 中设置 `sshd: { ignore_ips: "192.0.2.10" }`，由主机用 `sshd: { enabled: true, ports: 2222 }` 启用并覆盖端口。两个引用汇总到同一个系统实例。

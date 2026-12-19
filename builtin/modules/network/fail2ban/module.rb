@@ -104,16 +104,21 @@ unless enabled.nil?
 
   file jail_path, content: lines.join("\n") + "\n", owner: "root", group: "root", mode: 0o644,
        validate: ["/bin/sh", "-ec", helper, "sh", "validate", "%s"]
-  file helper_path, content: helper, owner: "root", group: "root", mode: 0o644
-  dropin = [
-    header, "[Service]",
-    "ExecStartPre=/bin/sh #{helper_path} start",
-    "ExecReload=",
-    "ExecReload=/bin/sh #{helper_path} reload"
-  ].join("\n") + "\n"
-  file service_path, content: dropin, owner: "root", group: "root", mode: 0o644
-
-  watched = [jail_path, helper_path, service_path]
-  watched << "/etc/ssh/sshd_config" if automatic
-  action "reload-fail2ban", watch: watched, on_install: :skip, command: ["/bin/sh", helper_path, "apply"]
+  dropin = [header, "[Service]"]
+  watched = [jail_path, service_path]
+  if automatic
+    file helper_path, content: helper, owner: "root", group: "root", mode: 0o644
+    dropin.concat [
+      "ExecStartPre=/bin/sh #{helper_path} start",
+      "ExecReload=",
+      "ExecReload=/bin/sh #{helper_path} reload"
+    ]
+    watched.concat [helper_path, "/etc/ssh/sshd_config"]
+    command = ["/bin/sh", helper_path, "apply"]
+  else
+    # Remove the automatic overrides even if the operator defers file withdrawal.
+    command = ["/bin/sh", "-ec", helper, "sh", "apply-native"]
+  end
+  file service_path, content: dropin.join("\n") + "\n", owner: "root", group: "root", mode: 0o644
+  action "reload-fail2ban", watch: watched, on_install: :skip, command: command
 end

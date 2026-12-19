@@ -84,6 +84,14 @@ RUBY
 assert_ports() {
     root_b "grep -Fx 'dotm_sshd_ports = $1' '$ports'"
 }
+assert_native_reload() {
+    root_b "bash -s -- '$ports'" <<'GUEST'
+set -euo pipefail
+[[ ! -e $1 ]]
+if systemctl show -p ExecStartPre --value fail2ban.service | grep -Fq 'dotm-sshd.sh'; then exit 1; fi
+systemctl show -p ExecReload --value fail2ban.service | grep -F 'argv[]=/usr/bin/fail2ban-client reload'
+GUEST
+}
 table() { root_b 'nft list table inet f2b-table'; }
 assert_rule() {
     local rules
@@ -185,9 +193,12 @@ root_b 'rm /etc/fail2ban/jail.d/99-dotm-invalid.local'
 write_host 'enabled: true, ports: 2224' '[22, 2224]'
 record 0 explicit-apply apply
 record 0 explicit-state root_b "grep -Fx 'port = 2224' '$jail' && test ! -e '$ports'"
+record 0 explicit-native-reload-config assert_native_reload
 record 0 explicit-rule assert_rule 'tcp dport 2224\b'
 record 0 other-port-reachable connect "$tester" 22
 record 1 explicit-port-blocked connect "$tester" 2224
+record 0 explicit-native-reload root_b 'systemctl reload fail2ban.service'
+record 0 explicit-native-reload-keeps-ban assert_rule 'tcp dport 2224\b'
 
 record 0 before-repeat root_b "stat -c '%i %Y' '$jail' && systemctl show -p MainPID fail2ban.service"
 record 0 repeat-apply apply
@@ -202,12 +213,26 @@ assert not host["actions"], host
 assert all(change["change"] == "unchanged" for change in host["changes"]), host
 PYTHON
 
+write_host 'enabled: true, ports: 22' '[22, 2224]'
+record 0 explicit-change-apply apply
+record 0 explicit-change-keeps-ban assert_rule 'tcp dport 22\b'
+record 0 formerly-blocked-port-reachable connect "$tester" 2224
+record 1 changed-port-blocked connect "$tester" 22
+
+write_host 'enabled: true' '[22, 2224]'
+record 0 auto-restore-apply apply
+record 0 auto-restore-ports assert_ports 22,2224
+record 0 auto-restore-reload-config root_b "systemctl show -p ExecReload --value fail2ban.service | grep -F 'dotm-sshd.sh reload'"
+record 0 auto-restore-keeps-ban assert_rule 'tcp dport \{ 22, 2224 \}'
+
 record 0 unban root_b "fail2ban-client set sshd unbanip '$tester'"
 record 0 unbanned-connect connect "$tester" 2224
 record 0 ban-before-disable root_b "fail2ban-client set sshd banip '$tester'"
 write_host 'enabled: false' '[22, 2224]'
 record 0 disable-apply apply
 record 0 disable-state root_b "systemctl is-active fail2ban.service && ! fail2ban-client status sshd && ! nft list table inet f2b-table"
+record 0 disabled-native-reload-config assert_native_reload
+record 0 disabled-native-reload root_b 'systemctl reload fail2ban.service'
 record 0 disabled-connect connect "$tester" 2224
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
