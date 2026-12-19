@@ -47,7 +47,7 @@ valid users = +staff
 
 :::
 
-这台服务器使用目标机的系统主机名和默认监听范围。如果只想服务局域网，可加上 `interfaces: "br-lan"`，并将网卡名换成目标机的实际名称。
+这台服务器使用目标机的系统主机名和默认监听范围。如果只想在局域网提供文件服务和 WSD 发现，可加上 `interfaces: "br-lan"`，并将网卡名换成目标机的实际名称。
 
 ## 参数参考
 
@@ -68,6 +68,10 @@ valid users = +staff
 可用 `dotm plan --host files --sudo` 核对文件、服务和备份变化，再运行 `dotm apply --host files --sudo`。[Ruby DSL 的落盘前校验](../../../ruby-api.md#file-validation)
 
 ## 常见场景与协作
+
+### 在固定地址提供文件服务
+
+使用 `listen_addresses: ["192.0.2.20", "2001:db8::20"]` 绑定目标机上已有的 IPv4 和 IPv6 地址。将示例地址替换为服务器的实际地址，省略 `discovery:` 和 `interfaces:`；如果此前继承了这两项，传 `nil` 撤回。应用后用 `ss -ltn 'sport = :445'` 核对实际监听。
 
 ### 给团队成员开通共享
 
@@ -96,7 +100,7 @@ use_module "network/smbd", shares: { public: nil }
 ## 安全边界、迁移与撤回
 
 > [!WARNING]
-> 默认监听所有网卡。接管前请核对目标机的防火墙、原有共享和配置覆盖，保留可用的管理连接。在多网卡服务器上，可通过 `interfaces:` 指定应提供文件服务和发现的网卡。
+> 默认监听所有网卡。接管前请核对目标机的防火墙、原有共享和配置覆盖，保留可用的管理连接。可通过 `interfaces:` 指定文件服务与发现使用的网卡，或通过 `listen_addresses:` 限定 SMB 地址。
 
 ### 备份、撤回与恢复
 

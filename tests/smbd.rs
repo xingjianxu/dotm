@@ -162,9 +162,10 @@ fn discovery_respects_explicit_interfaces_and_leaves_default_name_to_daemons() {
     let bundle = build(root.path());
     let config = rendered(&bundle, CONFIG);
     assert!(config.contains("bind interfaces only = yes\n"));
-    assert!(config.contains("interfaces = 127.0.0.1 ::1\n"));
+    assert!(config.contains("interfaces = 127.0.0.1/32 ::1\n"));
     let launcher = rendered(&bundle, LAUNCHER);
     assert!(launcher.contains("for interface in br-lan enp2s0; do"));
+    assert!(launcher.contains(r#"addresses="127.0.0.1/32 ::1""#));
     assert!(launcher.contains(r#"--option="interfaces=$addresses""#));
     for (unit, daemon, opts) in [
         ("smb", "smbd", "$SMBDOPTIONS"),
@@ -189,6 +190,45 @@ fn discovery_respects_explicit_interfaces_and_leaves_default_name_to_daemons() {
     );
     declaration(&bundle, "packages", "wsdd");
     assert_unit(&bundle, "nmb.service", true);
+}
+
+#[test]
+fn fixed_addresses_are_rendered_for_the_native_samba_service() {
+    let root = TempDir::new().unwrap();
+    put(
+        root.path(),
+        HOST,
+        "use_module 'network/smbd', listen_addresses: '192.0.2.53'",
+    );
+    let bundle = build(root.path());
+    assert!(rendered(&bundle, CONFIG).contains("interfaces = 127.0.0.1/32 ::1 192.0.2.53/32\n"));
+
+    put(
+        root.path(),
+        HOST,
+        "use_module 'network/smbd', listen_addresses: ['2001:db8:0::53', '192.0.2.53', '2001:db8::53']",
+    );
+    let bundle = build(root.path());
+    let config = rendered(&bundle, CONFIG);
+    assert!(config.contains("bind interfaces only = yes\n"));
+    assert!(config.contains("interfaces = 127.0.0.1/32 ::1 192.0.2.53/32 2001:db8::53\n"));
+    assert!(
+        !rendered(
+            &bundle,
+            "/etc/systemd/system/smb.service.d/50-dotm-config.conf"
+        )
+        .contains("ExecStart=")
+    );
+    assert!(
+        bundle
+            .manifest
+            .declarations
+            .iter()
+            .all(|item| item.arguments != [json!(LAUNCHER)])
+    );
+    assert_unit(&bundle, "smb.service", true);
+    assert_unit(&bundle, "nmb.service", false);
+    assert_unit(&bundle, "wsdd.service", false);
 }
 
 #[test]
@@ -242,6 +282,26 @@ fn rejects_invalid_or_out_of_scope_declarations() {
         ("interfaces: []", "interfaces"),
         ("interfaces: 'eth*'", "interfaces"),
         ("interfaces: '192.168.0.1'", "interfaces"),
+        ("listen_addresses: []", "listen_addresses"),
+        ("listen_addresses: '0.0.0.0'", "listen_addresses"),
+        ("listen_addresses: '::'", "listen_addresses"),
+        ("listen_addresses: '255.255.255.255'", "listen_addresses"),
+        ("listen_addresses: 'ff02::1'", "listen_addresses"),
+        ("listen_addresses: 'fe80::1'", "listen_addresses"),
+        ("listen_addresses: '::ffff:192.0.2.53'", "listen_addresses"),
+        ("listen_addresses: '192.0.2.0/24'", "listen_addresses"),
+        (
+            "listen_addresses: '192.0.2.53', interfaces: 'eth0'",
+            "interfaces",
+        ),
+        (
+            "listen_addresses: '192.0.2.53', discovery: :netbios",
+            "discovery",
+        ),
+        (
+            "listen_addresses: '192.0.2.53', discovery: :wsd",
+            "discovery",
+        ),
         ("server_name: 'bad name'", "server_name"),
         ("workgroup: '-bad'", "workgroup"),
         ("server_name: 'Lab', workgroup: 'LAB'", "workgroup"),
