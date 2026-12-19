@@ -162,9 +162,10 @@ fn discovery_respects_explicit_interfaces_and_leaves_default_name_to_daemons() {
     let bundle = build(root.path());
     let config = rendered(&bundle, CONFIG);
     assert!(config.contains("bind interfaces only = yes\n"));
-    assert!(config.contains("interfaces = 127.0.0.1 ::1\n"));
+    assert!(config.contains("interfaces = 127.0.0.1/32 ::1\n"));
     let launcher = rendered(&bundle, LAUNCHER);
     assert!(launcher.contains("for interface in br-lan enp2s0; do"));
+    assert!(launcher.contains(r#"addresses="127.0.0.1/32 ::1""#));
     assert!(launcher.contains(r#"--option="interfaces=$addresses""#));
     for (unit, daemon, opts) in [
         ("smb", "smbd", "$SMBDOPTIONS"),

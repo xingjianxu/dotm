@@ -20,6 +20,7 @@ cleanup() {
     on_a 'for credential in auth-*; do if [[ -f $credential ]]; then unlink "$credential"; fi; done' || true
     if $cleanup_host_alias; then
         root_b 'bash -c "if [[ -f /srv/dotm-smbd/original.hosts ]]; then cp -p /srv/dotm-smbd/original.hosts /etc/hosts; fi"' || true
+        root_b 'ip link delete 127.0.0.1' 2>/dev/null || true
     fi
     if $cleanup_fixed_addresses; then
         root_b "ip link delete '$target'" || true
@@ -312,18 +313,22 @@ record 0 b-fixed-bindings-after-restart assert_fixed_bindings
 record 0 smb-fixed-ipv4 smb public guest 'get readme fixed-ipv4.download'
 record 0 smb-fixed-ipv6 on_a "smbclient -s /dev/null -t 5 '//$target/public' -I '$fixed_ipv6' -N -U % -c 'get readme fixed-ipv6.download'"
 on_a "cmp fixed-ipv4.download fixed-ipv6.download && grep -Fx 'fixture download' fixed-ipv4.download"
-record 0 b-fixed-fixtures-remove root_b "ip link delete '$target' && ip -6 addr del '$fixed_ipv6/64' dev '$lan'"
+record 0 b-fixed-fixtures-remove root_b "bash -ec 'ip link delete $target && ip -6 addr del $fixed_ipv6/64 dev $lan'"
 record 0 a-fixed-fixture-remove remote admin-a "sudo -n ip -6 addr del '$source_ipv6/64' dev '$client_lan'"
 cleanup_fixed_addresses=false
 
-# Samba can otherwise resolve a nonexistent interface token through the host database.
+# Samba can resolve an absent interface name through the host database or
+# interpret an unmasked address as a device name.
 cleanup_host_alias=true
-record 0 b-host-alias root_b "bash -s -- '$target'" <<'GUEST'
+record 0 b-host-alias root_b "bash -s -- '$target' '$decoy_address'" <<'GUEST'
 set -euo pipefail
 if getent hosts testmissing108; then exit 1; fi
 cp -p /etc/hosts /srv/dotm-smbd/original.hosts
 printf '%s %s\n' "$1" testmissing108 >> /etc/hosts
 getent ahostsv4 testmissing108 | awk '{ print $1 }' | sort -u | grep -Fx "$1"
+ip link add name 127.0.0.1 type dummy
+ip addr add "$2/32" dev 127.0.0.1
+ip link set dev 127.0.0.1 up
 GUEST
 write_host 'discovery: nil, interfaces: "testmissing108"'
 record 0 missing-interface-apply on_a 'dotm apply --host lab --sudo --json'
@@ -333,6 +338,7 @@ bindings=$(ss -Hltn 'sport = :445' | awk '{print $4}')
 grep -Fx '127.0.0.1:445' <<< "$bindings"
 if grep -vFx -e '127.0.0.1:445' -e '[::1]:445' <<< "$bindings"; then exit 1; fi
 cp -p /srv/dotm-smbd/original.hosts /etc/hosts
+ip link delete 127.0.0.1
 GUEST
 cleanup_host_alias=false
 

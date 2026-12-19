@@ -149,7 +149,7 @@ bindings = if !listen_addresses.empty?
   (%w[127.0.0.1/32 ::1] + listen_addresses).uniq
 elsif !interfaces.empty?
   # The systemd launcher supplies numeric addresses on top of this safe fallback.
-  %w[127.0.0.1 ::1]
+  %w[127.0.0.1/32 ::1]
 else
   []
 end
@@ -195,7 +195,7 @@ unless interfaces.empty?
     set -eu
     daemon="$1"
     shift
-    addresses="127.0.0.1 ::1"
+    addresses="127.0.0.1/32 ::1"
     test -x /usr/bin/ip
     for interface in INTERFACES_PLACEHOLDER; do
       records=$(/usr/bin/ip -o address show up dev "$interface" 2>/dev/null) || continue
