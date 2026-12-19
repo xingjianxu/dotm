@@ -153,6 +153,7 @@ plan 0 pap-plan
 apply 0 pap-apply
 record 0 primary-service root_a "systemctl is-enabled '$service'"
 record 0 pap-uplink guest uplink
+record 0 native-pppd-without-dns guest native-pppd none
 record 0 pap-server-log root_a "journalctl -b --no-pager -u '$isp'"
 grep -Ei 'authenticated with PAP|PAP peer authentication succeeded' "$out/pap-server-log.stdout"
 record 0 peer-ownership root_a "stat -c '%U:%G:%a' '$peer'"
@@ -305,6 +306,7 @@ apply_withdrawals isp-dns /etc/ppp/dotm-ipv6.conf
 record 0 ipv6-service-removed guest ipv6-down
 record 0 disabled-ipv6-prefix-removed guest no-prefix 2001:db8:6400:101
 record 0 isp-dns-uplink guest uplink
+record 0 native-pppd-system-dns guest native-pppd system
 record 0 negotiated-dns guest dns-system 192.0.2.53 192.0.2.54
 dns_pid=$(pid)
 restart_isp dns-system-redial 192.0.2.57 192.0.2.58
@@ -335,6 +337,7 @@ write_host chap true true 1492 false nil '"/run/pppoe-dns.conf"'
 plan 0 dns-file-plan
 apply 0 dns-file
 record 0 dns-file-uplink guest uplink
+record 0 native-pppd-file-dns guest native-pppd file
 record 0 dns-file-pair guest dns-file 192.0.2.57 192.0.2.58
 grep -Fx 'root:root:644' "$out/dns-file-pair.stdout"
 record 0 dns-file-management guest management
@@ -387,6 +390,30 @@ apply 0 retry-limit-apply
 record 0 retry-exhausted guest failed
 write_host chap false false 1492 false nil
 apply 0 enablement-cleared
+
+# Exercise Arch's packaged registration hook with openresolv present. Its
+# subscriber writes a fixture file so the VM's management DNS stays available.
+record 0 openresolv-install root_a 'pacman -S --needed --noconfirm openresolv'
+record 0 openresolv-setup guest openresolv-setup
+with_password "$new_password" record 0 openresolv-isp guest isp chap 192.0.2.53 192.0.2.54
+write_host chap true true 1492 false nil :system
+apply 0 openresolv-apply
+record 0 openresolv-uplink guest uplink
+record 0 openresolv-pair guest openresolv-dns 192.0.2.53 192.0.2.54
+dns_pid=$(pid)
+restart_isp openresolv-one 192.0.2.55 0.0.0.0
+test "$(pid)" = "$dns_pid"
+record 0 openresolv-single guest openresolv-dns 192.0.2.55
+restart_isp openresolv-no-dns
+test "$(pid)" = "$dns_pid"
+record 0 openresolv-no-stale-dns guest openresolv-absent
+restart_isp openresolv-restored 192.0.2.56 192.0.2.57
+test "$(pid)" = "$dns_pid"
+record 0 openresolv-return guest openresolv-dns 192.0.2.56 192.0.2.57
+write_host chap false false 1492 false nil :system
+apply 0 openresolv-stop
+record 0 openresolv-unregistered guest openresolv-absent
+record 0 openresolv-management guest management
 
 record 0 connection-log root_a "journalctl -b --no-pager -u '$service' -u '$ipv6_service'"
 root_a "bash -ec '! grep -aFq \"$initial_marker\" /var/lib/dotm/state.db && ! grep -aFq \"$rotated_marker\" /var/lib/dotm/state.db'"

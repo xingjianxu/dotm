@@ -187,6 +187,43 @@ expect_dns() {
     fi
 }
 
+native_pppd() {
+    local mode=$1 packaged pid
+    packaged=$(sed -n 's/^ExecStart=//p' /usr/lib/systemd/system/ppp@.service)
+    [[ -n $packaged ]]
+    systemctl show "$ppp" -p ExecStart --value | grep -F "argv[]=${packaged//%I/dotm_pppoe} ;"
+    systemctl show "$ppp" -p Type --value | grep -Fx exec
+    pid=$(systemctl show "$ppp" -p MainPID --value)
+    [[ $pid =~ ^[1-9][0-9]*$ ]]
+    awk -v mode="$mode" '
+        $5 == "/etc/ppp" { full_directory = 1 }
+        $5 == "/etc/ppp/resolv.conf" { dns_input = 1; print }
+        END { exit(full_directory || dns_input != (mode != "none")) }
+    ' "/proc/$pid/mountinfo"
+    if [[ $mode == none ]]; then
+        [[ ! -e /etc/ppp/dotm-dns.sh && ! -e /run/dotm-pppoe-dns-private ]]
+        [[ ! -e /var/lib/dotm-pppoe-dns ]]
+    fi
+}
+
+configure_openresolv() {
+    cp -a /etc/resolvconf.conf "$fixture/resolvconf.before"
+    cat > /etc/resolvconf.conf <<CONF
+resolv_conf="$fixture/openresolv.conf"
+state_dir="$fixture/openresolv"
+CONF
+}
+
+expect_openresolv() {
+    printf 'nameserver %s\n' "$@" > "$fixture/openresolv.expected"
+    openresolv_nameservers() {
+        resolvconf -l "$ppp_link" | grep '^nameserver ' | cmp -s "$fixture/openresolv.expected" -
+    }
+    wait_until 10 openresolv_nameservers
+    resolvconf -l "$ppp_link"
+    grep '^nameserver ' "$fixture/openresolv.conf" | cmp "$fixture/openresolv.expected" -
+}
+
 setup_mss_routes() {
     sysctl -n net.ipv4.ip_forward > "$fixture/ip4-forwarding.before"
     sysctl -q -w net.ipv4.ip_forward=1
@@ -277,6 +314,9 @@ cleanup() {
     if [[ -f $fixture/resolv.before ]] && ! snapshot_resolv | cmp -s "$fixture/resolv.before" -; then
         cp -a --remove-destination -- "$fixture/original-resolv.conf" /etc/resolv.conf
     fi
+    if [[ -f $fixture/resolvconf.before ]]; then
+        cp -a "$fixture/resolvconf.before" /etc/resolvconf.conf
+    fi
     ip link delete "$veth" 2>/dev/null || true
     ip link delete "$lan_link" 2>/dev/null || true
     for ns in "$internet" "$lan"; do
@@ -298,7 +338,7 @@ case "$1" in
         ;;
     uplink)
         wait_until 45 ppp_address
-        ping -I "$ppp_link" -w 8 -c 2 192.0.2.1
+        wait_until 10 ping -I "$ppp_link" -w 3 -c 2 192.0.2.1
         ;;
     ipv6)
         wait_until 15 isp_ppp_ready
@@ -371,6 +411,13 @@ case "$1" in
         sha256sum /etc/ppp/ip-{up,down} /etc/ppp/ip-{up,down}.d/00-dns.sh
         ;;
     dns-system) shift; expect_dns /etc/resolv.conf "$@" ;;
+    native-pppd) native_pppd "$2" ;;
+    openresolv-setup) configure_openresolv ;;
+    openresolv-dns) shift; expect_openresolv "$@" ;;
+    openresolv-absent)
+        openresolv_unregistered() { [[ -z $(resolvconf -i "$ppp_link" 2>/dev/null) ]]; }
+        wait_until 10 openresolv_unregistered
+        ;;
     dns-file) shift; expect_dns "$dns_file" "$@" ;;
     dns-absent) wait_until 10 test ! -e "$dns_file" ;;
     dns-external)

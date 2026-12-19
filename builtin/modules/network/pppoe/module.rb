@@ -154,25 +154,27 @@ file peer, owner: "root", group: "root", mode: 0o600, backup: :hidden, content: 
      validate: ["/usr/bin/unshare", "--mount", "--propagation", "private", "--net", "--",
                 "/usr/bin/sh", "-ec", resource_text("validate-peer.sh"), "sh", "%s", interface]
 
-# Keep pppd's retries running while the ISP is unavailable. Link negotiation
-# is asynchronous, including when the private DNS setup precedes pppd.
+# Keep pppd's retries running while the ISP is unavailable.
 device = "sys-subsystem-net-devices-#{interface.gsub("-") { "\\x2d" }.sub(/\A\./) { "\\x2e" }}.device"
 dns_service = pppoe_dns_service(dns)
 inaccessible = ["-/dev/log", "-/run/systemd/journal/dev-log"]
-inaccessible.concat(["-/etc/ppp/ip-up.d/00-dns.sh", "-/etc/ppp/ip-down.d/00-dns.sh"]) if dns == :none
+inaccessible.concat(["-/etc/ppp/ip-up.d/00-dns.sh", "-/etc/ppp/ip-down.d/00-dns.sh"]) unless dns == :system
+start_pre = ["/usr/bin/ip link set dev #{interface} up"]
+if dns != :none
+  # The first command creates the source; the next command must see the bind.
+  start_pre.unshift("/usr/bin/sh /etc/ppp/dotm-dns.sh prepare#{' file' if String === dns}",
+                    "/usr/bin/sh /etc/ppp/dotm-dns.sh check-input")
+end
 systemd.dropin unit_name, dropin do
   type "exec"
-  if dns != :none
-    exec_start ["/usr/bin/sh", "/etc/ppp/dotm-dns.sh", "start", dns == :system ? "system" : "file"]
-  end
   unit "BindsTo" => device, "After" => device, "JobTimeoutSec" => "60s"
-  service "ExecStartPre" => "/usr/bin/ip link set dev #{interface} up",
+  service "ExecStartPre" => start_pre,
           "TimeoutStartSec" => "30s", "LimitCORE" => "0",
           "StandardOutput" => "null", "StandardError" => "null",
           "InaccessiblePaths" => inaccessible.join(" "), **dns_service
 end
 
-dns_paths = pppoe_dns_resources(dns)
+dns_paths = pppoe_dns_resources(dns, peer)
 ipv6_paths = pppoe_ipv6(interface, ifname, ipv6, params[:prefix_delegation])
 pppoe_mss(ifname, flags.fetch(:clamp_mss))
 if flags.fetch(:enabled)

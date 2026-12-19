@@ -7,7 +7,7 @@ umask 077
 state=/var/lib/dotm-pppoe-dns
 private=/run/dotm-pppoe-dns-private
 script=/etc/ppp/dotm-dns.sh
-config=/etc/dotm-pppoe-dns.conf
+peer=/etc/ppp/peers/dotm_pppoe
 raw=/etc/ppp/resolv.conf
 snapshot=$private/resolv.conf
 record=$state/result
@@ -41,7 +41,7 @@ identity() {
 }
 
 read_record() {
-    old_path= old_id= new_id=
+    old_path='' old_id='' new_id=''
     if [ -f "$record" ]; then
         { IFS= read -r old_path && IFS= read -r old_id && IFS= read -r new_id; } < "$record"
     fi
@@ -98,27 +98,56 @@ publish() {
     fi
 }
 
+run_arch_dns_with_movable_input() (
+    # Without resolvconf the packaged hook moves the input file. Give only
+    # that hook a disposable copy, since a bind mount cannot be renamed.
+    scratch=$(/usr/bin/mktemp -d "$private/arch-dns.XXXXXXXX") || return
+    trap '/usr/bin/rm -rf -- "$scratch"' EXIT
+    /usr/bin/cp -- "$raw" "$scratch/resolv.conf" || return
+    # shellcheck disable=SC2016
+    /usr/bin/unshare --mount --propagation private -- /usr/bin/sh -ec '
+        /usr/bin/mount --bind "$1" /etc/ppp
+        shift
+        umask "$1"
+        shift
+        /usr/bin/sh /proc/self/fd/3 "$@" || :
+        /usr/bin/umount /etc/ppp
+        # Continue with the other supplied hooks in their ordinary view.
+        /usr/bin/mount --bind /dev/null /etc/ppp/ip-up.d/00-dns.sh
+        if [ -x /etc/ppp/ip-up ]; then
+            exec /etc/ppp/ip-up "$@"
+        fi
+    ' sh "$scratch" "$original_umask" "$@" 3</etc/ppp/ip-up.d/00-dns.sh
+)
+
 run_hook() {
     hook=$PPP_SCRIPT_INSTANCE
-    if [ "${DOTM_PPPOE_DNS_PRIVATE:-}" = 1 ]; then
-        case $hook in
-            net-pre-up)
-                # pppd writes its file only when IPCP supplies DNS. The input
-                # starts absent even across persistent retries in one pppd.
-                /usr/bin/rm -f -- "$raw" "$snapshot"
-                ;;
-            ip-pre-up)
-                staging=$(/usr/bin/mktemp "$private/resolv.XXXXXXXX")
-                if [ -f "$raw" ]; then
-                    /usr/bin/grep -Ex 'nameserver ([0-9]{1,3}\.){3}[0-9]{1,3}' -- "$raw" > "$staging" || [ "$?" -eq 1 ]
-                    /usr/bin/rm -- "$raw"
+    case $hook in
+        net-pre-up)
+            # pppd only writes when IPCP supplies DNS. Reset the bind-mounted
+            # input before each negotiation, including in a persistent daemon.
+            : > "$raw"
+            /usr/bin/rm -f -- "$snapshot"
+            ;;
+        ip-pre-up)
+            staging=$(/usr/bin/mktemp "$private/resolv.XXXXXXXX")
+            /usr/bin/grep -Ex 'nameserver ([0-9]{1,3}\.){3}[0-9]{1,3}' -- "$raw" > "$staging" || [ "$?" -eq 1 ]
+            /usr/bin/mv -fT -- "$staging" "$snapshot"
+            ;;
+        ip-up)
+            if [ -n "${DOTM_PPPOE_DNS_PATH:-}" ]; then
+                /usr/bin/env -u PPP_SCRIPT_INSTANCE /usr/bin/sh "$script" publish || :
+            elif [ ! -s "$raw" ]; then
+                unset USEPEERDNS
+            elif [ ! -x /usr/bin/resolvconf ] && [ -x /etc/ppp/ip-up.d/00-dns.sh ]; then
+                if run_arch_dns_with_movable_input "$@"; then
+                    return
                 fi
-                /usr/bin/mv -fT -- "$staging" "$snapshot"
-                ;;
-            ip-up) /usr/bin/env -u PPP_SCRIPT_INSTANCE /usr/bin/sh "$script" publish || : ;;
-            ip-down) /usr/bin/env -u PPP_SCRIPT_INSTANCE /usr/bin/sh "$script" clear || : ;;
-        esac
-    fi
+                unset USEPEERDNS
+            fi
+            ;;
+        ip-down) /usr/bin/env -u PPP_SCRIPT_INSTANCE /usr/bin/sh "$script" clear || : ;;
+    esac
     if [ -x "/etc/ppp/$hook" ]; then
         umask "$original_umask"
         exec "/etc/ppp/$hook" "$@"
@@ -132,31 +161,24 @@ case ${PPP_SCRIPT_INSTANCE:-} in
         ;;
 esac
 
-if [ "$1" = start ]; then
-    /usr/bin/sh "$script" clear
-    # Keep the package's PPP configuration and hooks available as the lower
-    # layer, and isolate this daemon's generated resolver file.
-    /usr/bin/mount -t tmpfs -o mode=0700,nosuid,nodev,noexec tmpfs "$private"
-    /usr/bin/mkdir -m 0755 -- "$private/upper"
-    /usr/bin/mkdir -- "$private/work" "$private/host"
-    /usr/bin/mount --bind /etc/ppp "$private/host"
-    # Prevent the following overlay mount from propagating to this bind mount.
-    /usr/bin/mount --make-private "$private/host"
-    # Keep the peer file and IPv6 hooks live across dotm's atomic writes.
-    # The IPv6 up hook checks the current peer file even in an older pppd.
-    for entry in peers ipv6-up.d ipv6-down.d; do
-        /usr/bin/ln -s -- "$private/host/$entry" "$private/upper/$entry"
-    done
-    : > "$private/upper/resolv.conf"
-    if [ "$2" = file ]; then
-        /usr/bin/mkdir -m 0755 -- "$private/upper/ip-up.d" "$private/upper/ip-down.d"
-        : > "$private/upper/ip-up.d/00-dns.sh"
-        : > "$private/upper/ip-down.d/00-dns.sh"
+if [ "$1" = prepare ]; then
+    safe_dir /etc/ppp
+    if [ -L "$raw" ] || { [ -e "$raw" ] && [ ! -f "$raw" ]; }; then
+        exit 1
     fi
-    /usr/bin/mount -t overlay overlay \
-        -o "lowerdir=/etc/ppp,upperdir=$private/upper,workdir=$private/work" /etc/ppp
-    umask "$original_umask"
-    exec /usr/bin/pppd call dotm_pppoe nodetach nolog up_sdnotify set DOTM_PPPOE_DNS_PRIVATE=1
+    if [ ! -e "$raw" ]; then
+        (set -C; : > "$raw")
+    fi
+    safe_dir "$private"
+    /usr/bin/install -m 0600 -- /dev/null "$private/input"
+    if [ "${2:-}" = file ]; then
+        /usr/bin/sh "$script" clear
+    fi
+    exit 0
+fi
+if [ "$1" = check-input ]; then
+    [ "$raw" -ef "$private/input" ]
+    exit
 fi
 
 [ -d "$state" ] || exit 0
@@ -167,7 +189,7 @@ read_record
 case $1 in
     clear) clear_result ;;
     reconcile|publish)
-        desired=$(/usr/bin/sed -n '2p' -- "$config")
+        desired=$(/usr/bin/sed -n 's/^set DOTM_PPPOE_DNS_PATH=//p' -- "$peer")
         if [ "$1" = publish ]; then
             publish
         elif [ "$old_path" != "$desired" ]; then

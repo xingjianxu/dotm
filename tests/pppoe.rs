@@ -18,6 +18,7 @@ const REQUIRED: &str =
     "interface: 'enp1s0', username: 'example@isp', password_secret: '@/secrets/ppp.pass.age'";
 const PEER: &str = "/etc/ppp/peers/dotm_pppoe";
 const PPP_UNIT: &str = "ppp@dotm_pppoe.service";
+const DNS_HELPER: &str = "/etc/ppp/dotm-dns.sh";
 const IPV6_CONFIG: &str = "/etc/ppp/dotm-ipv6.conf";
 const IPV6_UNIT: &str = "dotm-pppoe-ipv6.service";
 const MSS_CONFIG: &str = "/etc/ppp/dotm-mss.nft";
@@ -215,6 +216,35 @@ fn dns_modes_are_reusable_and_keep_boolean_compatibility() {
     let longest_file =
         evaluate_mode(r#", use_peer_dns: "/" + (["a" * 250] * 3 + ["b" * 249]).join("/")"#);
     assert_lines(&longest_file, &["usepeerdns"]);
+}
+
+#[test]
+fn dns_modes_keep_native_pppd_start_and_bind_only_the_dns_input() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    for (mode, uses_dns, writes_file) in [
+        (":none", false, false),
+        (":system", true, false),
+        ("'/run/pppoe-dns.conf'", true, true),
+    ] {
+        host(
+            root,
+            &format!("{REQUIRED}, ipv6: false, use_peer_dns: {mode}"),
+        );
+        let evaluation = lab(root);
+        let entries = &evaluation.declarations;
+        let dropin = plain(declaration(entries, "systemd_service", PPP_UNIT));
+        assert!(dropin.contains("Type=exec\n"), "{dropin}");
+        assert!(!dropin.contains("\nExecStart="), "{dropin}");
+        assert_eq!(
+            dropin.contains("BindPaths=-/run/dotm-pppoe-dns-private/input:/etc/ppp/resolv.conf\n"),
+            uses_dns
+        );
+        assert_eq!(has_resource(entries, "file", DNS_HELPER), uses_dns);
+        assert_eq!(dropin.contains("RuntimeDirectory="), uses_dns);
+        assert_eq!(dropin.contains("StateDirectory="), writes_file);
+        assert_eq!(dropin.contains("ExecStopPost="), writes_file);
+    }
 }
 
 #[test]
