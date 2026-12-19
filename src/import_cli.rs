@@ -203,7 +203,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
             .collect(),
     })?;
     if check_directory && !inv.directory {
-        return Err(Error::usage("--exclude requires a directory source"));
+        return Err(Error::usage("--exclude 需要目录来源"));
     }
     let input = PathBuf::from(&inv.path);
     let (selected, prefix, exclude) = {
@@ -225,7 +225,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     let inv = Inventory { scan, ..inv };
     let mut plan = Plan::new(&resources, entry, owner, &inv, &mut managed, &options);
     if check_directory && !inv.scan.directory {
-        return Err(Error::usage("--exclude requires a directory source"));
+        return Err(Error::usage("--exclude 需要目录来源"));
     }
     let remaining =
         plan.excluded_declarations(&input, selected.as_ref().and_then(|t| t.line), &evaluations);

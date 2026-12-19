@@ -83,7 +83,7 @@ fn open_directory(root: &File, path: &Path, create: bool) -> io::Result<Option<F
     let mut directory = root.try_clone()?;
     for component in path.components() {
         let Component::Normal(name) = component else {
-            return Err(io::Error::other("invalid workspace directory"));
+            return Err(io::Error::other("工作区目录路径无效"));
         };
         let child = match openat(&directory, name, DIRECTORY, Mode::empty()) {
             Ok(child) => child,
@@ -108,7 +108,7 @@ fn open_regular(parent: &File, name: &OsStr) -> io::Result<Option<File>> {
         Ok(fd) => {
             let file = File::from(fd);
             if !file.metadata()?.is_file() {
-                return Err(io::Error::other("expected a regular workspace file"));
+                return Err(io::Error::other("需要工作区常规文件"));
             }
             Ok(Some(file))
         }
@@ -119,7 +119,7 @@ fn open_regular(parent: &File, name: &OsStr) -> io::Result<Option<File>> {
 
 fn read_optional_file(workspace: &File, path: &str) -> io::Result<Option<File>> {
     if !valid_workspace_path(path) {
-        return Err(io::Error::other("invalid workspace path"));
+        return Err(io::Error::other("工作区路径无效"));
     }
     let path = Path::new(path);
     let Some(parent) = open_directory(workspace, path.parent().expect("relative file"), false)?
@@ -319,12 +319,12 @@ fn parse_recipient(value: &str) -> io::Result<NativeRecipient> {
     } else if let Ok(recipient) = value.parse() {
         Ok(NativeRecipient::PostQuantum(recipient))
     } else {
-        Err(io::Error::other("expected one native age public key"))
+        Err(io::Error::other("需要一个原生 age 公钥"))
     }
 }
 
 pub(super) fn parse_public_key(bytes: &[u8]) -> io::Result<String> {
-    let invalid = || io::Error::other("expected exactly one native age public key");
+    let invalid = || io::Error::other("需要恰好一个原生 age 公钥");
     let mut lines = std::str::from_utf8(bytes)
         .map_err(|_| invalid())?
         .lines()
@@ -340,7 +340,7 @@ pub(super) fn parse_public_key(bytes: &[u8]) -> io::Result<String> {
 fn canonical_recipient(value: &str) -> io::Result<NativeRecipient> {
     let recipient = parse_recipient(value)?;
     if recipient.to_string() != value {
-        return Err(io::Error::other("expected a canonical age public key"));
+        return Err(io::Error::other("需要规范格式的 age 公钥"));
     }
     Ok(recipient)
 }
@@ -351,7 +351,7 @@ pub(crate) fn validate_recipient(value: &str) -> io::Result<()> {
 
 pub(crate) fn verify_ciphertext(bytes: &[u8], recipient: &str) -> io::Result<()> {
     let expected = canonical_recipient(recipient)?.stanza_tag();
-    let invalid = || io::Error::other("invalid age ciphertext");
+    let invalid = || io::Error::other("age 密文无效");
     age::Decryptor::new_buffered(ArmoredReader::new(bytes)).map_err(|_| invalid())?;
     let mut lines = BufReader::new(ArmoredReader::new(bytes)).lines();
     if lines.next().transpose()?.as_deref() != Some("age-encryption.org/v1") {

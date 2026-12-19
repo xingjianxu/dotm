@@ -754,10 +754,7 @@ fn start_sudo(
     match sudo::Target::start(apply, json, probe, withdrawal_preflight, output) {
         Ok(target) => Some(target),
         Err(error) => {
-            outcome.failure(
-                1,
-                format!("cannot start sudo for the local target: {error}"),
-            );
+            outcome.failure(1, format!("无法为本地目标启动 sudo: {error}"));
             None
         }
     }
@@ -800,13 +797,14 @@ fn finish_sudo(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> io::Result<Option<u8>> {
-    let label = if target.is_daemon() { "daemon" } else { "sudo" };
+    let label = if target.is_daemon() {
+        "守护进程"
+    } else {
+        "sudo"
+    };
     let (code, reported) = target.finish(package, decisions, stdout, stderr)?;
     if !reported && code != 0 {
-        outcome.failure(
-            code,
-            format!("{label} target stopped before reporting a result"),
-        );
+        outcome.failure(code, format!("{label} 目标在返回结果前已停止"));
         Ok(None)
     } else {
         Ok(Some(code))

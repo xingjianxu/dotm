@@ -39,9 +39,9 @@ fn command(program: &str) -> Command {
 
 fn capture(command: &mut Command) -> io::Result<String> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let result = command.output().map_err(|error| {
-        io::Error::new(error.kind(), format!("could not run {program}: {error}"))
-    })?;
+    let result = command
+        .output()
+        .map_err(|error| io::Error::new(error.kind(), format!("无法运行 {program}: {error}")))?;
     if !result.status.success() {
         return Err(io::Error::other(format!(
             "{program} {}: {}{}",
@@ -50,13 +50,12 @@ fn capture(command: &mut Command) -> io::Result<String> {
             String::from_utf8_lossy(&result.stderr),
         )));
     }
-    String::from_utf8(result.stdout)
-        .map_err(|_| invalid(format!("non-UTF-8 output from {program}")))
+    String::from_utf8(result.stdout).map_err(|_| invalid(format!("{program} 返回了非 UTF-8 输出")))
 }
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     if !fs::symlink_metadata(from)?.is_dir() {
-        return Err(invalid(format!("not a directory: {}", from.display())));
+        return Err(invalid(format!("不是目录: {}", from.display())));
     }
     fs::create_dir(to)?;
     for entry in fs::read_dir(from)? {
@@ -69,7 +68,7 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
             fs::copy(entry.path(), target)?;
         } else {
             return Err(invalid(format!(
-                "unexpected database entry {}",
+                "非预期的数据库条目 {}",
                 entry.path().display()
             )));
         }
@@ -91,10 +90,10 @@ fn installed_candidates(db: &Path) -> io::Result<BTreeMap<String, Candidate>> {
             .collect();
         let name = *fields
             .get("%NAME%")
-            .ok_or_else(|| invalid("missing %NAME% in local package database"))?;
+            .ok_or_else(|| invalid("本地软件包数据库缺少 %NAME%"))?;
         let release = *fields
             .get("%VERSION%")
-            .ok_or_else(|| invalid("missing %VERSION% in local package database"))?;
+            .ok_or_else(|| invalid("本地软件包数据库缺少 %VERSION%"))?;
         let dependencies = words(fields.get("%DEPENDS%").copied().unwrap_or(""));
         validate_id(name, release, &dependencies)?;
         let candidate = Candidate {
@@ -106,11 +105,11 @@ fn installed_candidates(db: &Path) -> io::Result<BTreeMap<String, Candidate>> {
             },
         };
         if packages.insert(name.to_owned(), candidate).is_some() {
-            return Err(invalid(format!("duplicate installed package {name}")));
+            return Err(invalid(format!("已安装的软件包重复: {name}")));
         }
     }
     if packages.is_empty() {
-        return Err(invalid("Arch baseline package database is empty"));
+        return Err(invalid("Arch 基线软件包数据库为空"));
     }
     Ok(packages)
 }
@@ -132,7 +131,7 @@ fn resolve_repositories(root: &Path, scratch: &Path) -> io::Result<(String, bool
     let mut config = String::from(PACMAN_LOCAL);
     for repository in repositories.lines() {
         if !ident(repository) {
-            return Err(invalid(format!("invalid Arch repository {repository:?}")));
+            return Err(invalid(format!("Arch 软件仓库名称无效: {repository:?}")));
         }
         let servers = capture(pacman_conf().args(["--repo", repository, "Server"]))?;
         if servers.is_empty() {
@@ -146,13 +145,11 @@ fn resolve_repositories(root: &Path, scratch: &Path) -> io::Result<(String, bool
                 || server.starts_with("http://")
             {
                 if server.contains(['#', '\r']) {
-                    return Err(invalid("unsupported Arch repository server"));
+                    return Err(invalid("不支持的 Arch 软件仓库地址"));
                 }
                 config.push_str(&format!("Server = {server}\n"));
             } else {
-                return Err(invalid(format!(
-                    "unsupported Arch repository server {server:?}"
-                )));
+                return Err(invalid(format!("不支持的 Arch 软件仓库地址 {server:?}")));
             }
         }
         let index_name = format!("{repository}.db");

@@ -44,7 +44,7 @@ pub(super) fn stage(description: &Path) -> io::Result<()> {
         .take(32 * 1024 * 1024)
         .read_to_end(&mut bytes)?;
     if format!("{:x}", Sha256::digest(&bytes)) != PACKAGE_SHA256 {
-        return Err(io::Error::other("fixed Arch age package SHA-256 differs"));
+        return Err(io::Error::other("内置 Arch age 软件包 SHA-256 校验失败"));
     }
     let mut archive = tar::Archive::new(zstd::Decoder::new(bytes.as_slice())?);
     let mut found = BTreeSet::new();

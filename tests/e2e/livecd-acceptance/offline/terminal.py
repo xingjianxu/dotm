@@ -107,8 +107,8 @@ def main():
 
     log_path, mode, *command = sys.argv[1:]
     if mode == "generate":
-        turns = [(b"Installation passphrase: ", password, True),
-                 (b"Confirm installation passphrase: ", password, True)]
+        turns = [("安装口令: ".encode(), password, True),
+                 ("确认安装口令: ".encode(), password, True)]
     elif mode in ("install", "cancel-erase", "resume", "wrong", "unlock"):
         turns = [(b"Enter passphrase: ", wrong if mode == "wrong" else password, True)]
         if mode in ("install", "cancel-erase"):

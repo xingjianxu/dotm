@@ -117,7 +117,7 @@ def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False)
             shell.send((shlex.join([
                 dotm, "secret", "edit", "secrets/token.age", "--identity", str(encrypted)
             ]) + "\n").encode())
-            shell.expect(b"Passphrase: ", "dotm did not request a passphrase")
+            shell.expect(b"\xe5\x8f\xa3\xe4\xbb\xa4: ", "dotm did not request a passphrase")
             assert not termios.tcgetattr(shell.terminal)[3] & termios.ECHO
             shell.send(age_pty.PASSPHRASE + b"\n")
 

@@ -70,7 +70,7 @@ fn reload_daemon() -> io::Result<u8> {
     if !nix::unistd::geteuid().is_root() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "daemon reload requires root",
+            "重载守护进程需要 root 权限",
         ));
     }
     if !std::path::Path::new("/run/systemd/system").is_dir() {
@@ -81,7 +81,7 @@ fn reload_daemon() -> io::Result<u8> {
         .arg("daemon-reload")
         .status()?;
     if !status.success() {
-        return Err(io::Error::other("systemctl daemon-reload failed"));
+        return Err(io::Error::other("systemctl daemon-reload 执行失败"));
     }
     if std::process::Command::new(systemctl)
         .args(["is-enabled", "-q", "dotm.socket"])
@@ -92,7 +92,7 @@ fn reload_daemon() -> io::Result<u8> {
             .args(["start", "dotm.socket"])
             .status()?;
         if !start.success() {
-            return Err(io::Error::other("systemctl start dotm.socket failed"));
+            return Err(io::Error::other("systemctl start dotm.socket 执行失败"));
         }
     }
     if std::process::Command::new(systemctl)

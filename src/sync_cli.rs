@@ -74,7 +74,7 @@ impl From<io::Error> for Failure {
             _ => 1,
         };
         let message = if code == 3 {
-            format!("{error}. Check permissions and consider --sudo for target reads")
+            format!("{error}。请检查权限，或尝试加上 --sudo 读取目标端")
         } else {
             error.to_string()
         };

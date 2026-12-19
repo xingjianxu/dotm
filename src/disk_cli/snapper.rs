@@ -131,7 +131,7 @@ fn validate_hash(hash: &str) -> bool {
 
 fn validate_manifest(manifest: &Manifest) -> io::Result<()> {
     if manifest.version != 1 || manifest.architecture != ARCH {
-        return Err(invalid("expected version 1 x86_64 Arch package manifest"));
+        return Err(invalid("需要版本为 1 的 x86_64 Arch 软件包清单"));
     }
     let mut names = BTreeSet::new();
     let mut provided_names = BTreeSet::new();
@@ -150,14 +150,14 @@ fn validate_manifest(manifest: &Manifest) -> io::Result<()> {
         );
     for (depends, provides) in package_metadata {
         for value in depends {
-            let (name, _, _) = dependency(value)
-                .ok_or_else(|| invalid(format!("invalid Arch dependency {value:?}")))?;
+            let (name, _, _) =
+                dependency(value).ok_or_else(|| invalid(format!("Arch 依赖项无效: {value:?}")))?;
             dependencies.insert(name);
         }
         for value in provides {
             let (name, _, _) = dependency(value)
                 .filter(|(_, operator, _)| matches!(*operator, "" | "="))
-                .ok_or_else(|| invalid(format!("invalid Arch provider {value:?}")))?;
+                .ok_or_else(|| invalid(format!("Arch 提供项无效: {value:?}")))?;
             provided_names.insert(name);
         }
     }
@@ -168,17 +168,14 @@ fn validate_manifest(manifest: &Manifest) -> io::Result<()> {
             &requirement.dependencies,
         )?;
         if !names.insert(requirement.name.as_str()) {
-            return Err(invalid(format!(
-                "duplicate Arch package {}",
-                requirement.name
-            )));
+            return Err(invalid(format!("Arch 软件包重复: {}", requirement.name)));
         }
     }
     for package in &manifest.packages {
         validate_id(&package.name, &package.version, &package.dependencies)?;
         validate_file_name(&package.name, &package.architecture, &package.filename)?;
         if !names.insert(package.name.as_str()) || !filenames.insert(&package.filename) {
-            return Err(invalid(format!("duplicate Arch package {}", package.name)));
+            return Err(invalid(format!("Arch 软件包重复: {}", package.name)));
         }
         if package.size == 0
             || package.size > MAX_PAYLOAD
@@ -187,26 +184,21 @@ fn validate_manifest(manifest: &Manifest) -> io::Result<()> {
             || !validate_hash(&package.sha256)
             || !validate_hash(&package.signature_sha256)
         {
-            return Err(invalid(format!(
-                "invalid size or digest for {}",
-                package.filename
-            )));
+            return Err(invalid(format!("{} 的大小或摘要无效", package.filename)));
         }
         total_size += package.size + package.signature_size;
         if total_size > MAX_PAYLOAD {
-            return Err(invalid("Arch package payload exceeds 128 MiB"));
+            return Err(invalid("Arch 软件包载荷超出 128 MiB"));
         }
     }
     for name in TARGETS {
         if !names.contains(name) {
-            return Err(invalid(format!("Arch package manifest is missing {name}")));
+            return Err(invalid(format!("Arch 软件包清单缺少 {name}")));
         }
     }
     for name in dependencies {
         if !names.contains(name) && !provided_names.contains(name) {
-            return Err(invalid(format!(
-                "Arch package manifest is missing dependency {name}"
-            )));
+            return Err(invalid(format!("Arch 软件包清单缺少依赖 {name}")));
         }
     }
     Ok(())

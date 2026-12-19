@@ -872,7 +872,7 @@ fn rejects_conflicting_or_mismatched_installer_identity_options() {
     );
     let error = failure(
         site.generate(&["--identity", wrong.to_str().unwrap()]),
-        "does not match",
+        "不匹配",
     );
     assert!(!error.contains("AGE-SECRET-KEY-"));
     assert!(site.outputs().is_empty());

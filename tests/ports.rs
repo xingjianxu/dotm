@@ -843,7 +843,7 @@ end
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(
         output.stderr,
-        "错误: host \"lab\": port \"missing\" is not defined\n".as_bytes()
+        "错误: 主机 \"lab\"：端口 \"missing\" 未定义\n".as_bytes()
     );
 }
 
@@ -1161,7 +1161,7 @@ fn ports_get_reports_the_entry_or_an_undefined_name() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         output.stderr,
-        "ruby log\n错误: host \"lab\": port \"missing\" is not defined\n".as_bytes()
+        "ruby log\n错误: 主机 \"lab\"：端口 \"missing\" 未定义\n".as_bytes()
     );
     for name in ["missing", "a", &format!("a_{}", "9".repeat(62))] {
         let output = ports_cli(root, &["get", name, "--json", "--host", "lab"]);
@@ -1172,7 +1172,7 @@ fn ports_get_reports_the_entry_or_an_undefined_name() {
             json!({
                 "schema_version": 1, "command": "ports get", "host": "lab", "name": name,
                 "status": "error", "exit_code": 1, "port": null,
-                "errors": [format!("host \"lab\": port {name:?} is not defined")]
+                "errors": [format!("主机 \"lab\"：端口 {name:?} 未定义")]
             })
         );
     }

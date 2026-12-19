@@ -132,7 +132,7 @@ pub(super) fn pull(
             if *other != &proposal.change {
                 for index in [*first, *index] {
                     notes[index] = (
-                        format!("different changes selected for {}", proposal.path.display()),
+                        format!("{} 存在冲突的拉取选择", proposal.path.display()),
                         true,
                     );
                 }
@@ -171,7 +171,7 @@ pub(super) fn pull(
             .find_map(|parent| selected.get(parent).map(|change| (parent, change)))
         {
             let reason = format!(
-                "selected workspace paths overlap: {} and {}",
+                "所选工作区路径存在重叠: {} 与 {}",
                 parent.display(),
                 path.display()
             );
@@ -216,7 +216,7 @@ pub(super) fn pull(
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("{path:?} changed during pull. Retry the command"),
+                    format!("{path:?} 在拉取过程中发生变化，请重试"),
                 ));
             }
         }
@@ -231,7 +231,7 @@ pub(super) fn pull(
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "workspace changed during pull. Retry the command",
+                "工作区在拉取过程中发生变化，请重试",
             ));
         }
         Ok(())
@@ -269,13 +269,13 @@ struct Proposal {
 impl Proposal {
     fn description(&self) -> String {
         let verb = match (&self.change.expected, &self.change.replacement) {
-            (_, None) => "remove",
-            (Expected::Missing, _) => "add",
-            (Expected::File(_), _) => "update",
+            (_, None) => "删除",
+            (Expected::Missing, _) => "新增",
+            (Expected::File(_), _) => "更新",
         };
         let mut description = format!("{verb} {}", self.path.display());
         if let Some(note) = &self.note {
-            description.push_str(". ");
+            description.push('。');
             description.push_str(note);
         }
         description
@@ -299,20 +299,20 @@ fn proposal(
     let declaration = manifest
         .declarations
         .get(entry.declaration)
-        .ok_or("target returned an invalid declaration index")?;
-    let target = target_path(declaration).ok_or("declaration has no file path")?;
+        .ok_or("目标端返回的声明索引无效")?;
+    let target = target_path(declaration).ok_or("该声明没有文件路径")?;
     let consumer = Consumer::new(&manifest.host, declaration, target.to_owned());
     if entry.status == Status::Added {
         let relative = entry
             .relative
             .as_deref()
             .filter(|relative| safe_relative(relative))
-            .ok_or("invalid path relative to the directory source")?;
+            .ok_or("相对于目录来源的路径无效")?;
         let tree = manifest
             .directory_trees
             .iter()
             .find(|tree| tree.declaration == entry.declaration)
-            .ok_or("target did not select a workspace directory source")?;
+            .ok_or("目标端未选择工作区目录来源")?;
         let (source, site, root_target, exclude) = inputs
             .workspace_tree(tree.declaration)
             .filter(|(_, site, root, exclude)| {
@@ -320,7 +320,7 @@ fn proposal(
                     && *root == target
                     && *exclude == tree.exclude.as_slice()
             })
-            .ok_or("directory source could not be matched to its declaration")?;
+            .ok_or("目录来源与声明不匹配")?;
         let target = join_target(root_target, relative);
         if !matches_target(&target, &entry.path)
             || entry.hidden
@@ -334,10 +334,7 @@ fn proposal(
                     })
             })
         {
-            return Err(
-                "new file overlaps a declaration or falls outside the selected directory"
-                    .to_owned(),
-            );
+            return Err("新增文件与已有声明重叠或超出所选目录范围".to_owned());
         }
         let path = source_path(Path::new(source).join(relative))?;
         let bytes = read_bytes(entry)?;
@@ -345,19 +342,18 @@ fn proposal(
         let mode = entry
             .mode
             .filter(|mode| *mode <= 0o7777)
-            .ok_or("target did not provide a valid file mode")?;
+            .ok_or("目标端未提供有效的文件权限")?;
         let repository_mode = build::tree_file_mode(mode);
         let mut modes = inputs
             .directory_modes(&site.path, site.line)
             .map(|(_, mode)| mode);
         let override_mode = modes.next().flatten();
         let note = if modes.any(|other| other != override_mode) {
-            Some("check the effective directory file mode before applying".to_owned())
+            Some("应用前请确认目录文件最终生效的权限".to_owned())
         } else {
             let deployed_mode = override_mode.unwrap_or(repository_mode);
-            (deployed_mode != mode).then(|| {
-                format!("directory rules deploy mode {deployed_mode:04o}, target has {mode:04o}")
-            })
+            (deployed_mode != mode)
+                .then(|| format!("目录规则部署权限为 {deployed_mode:04o}，目标端为 {mode:04o}"))
         };
         return Ok(Proposal {
             path,
@@ -375,12 +371,9 @@ fn proposal(
         || entry.relative.is_some()
         || !matches_target(target, &entry.path)
     {
-        return Err("target did not select a corresponding file declaration".to_owned());
+        return Err("目标端未选择对应的文件声明".to_owned());
     }
-    let content = declaration
-        .content
-        .as_ref()
-        .ok_or("no file content declaration")?;
+    let content = declaration.content.as_ref().ok_or("声明缺少文件内容")?;
     let mut note = None;
     let (path, expected, replacement, usage) = match &content.data {
         BlobData::Plain { blob } if !entry.hidden => match &content.origin {
@@ -388,18 +381,13 @@ fn proposal(
                 let path = source_path(PathBuf::from(path))?;
                 let replacement = if entry.status == Status::Deleted {
                     if !options.delete {
-                        return Err(
-                            "use --delete to confirm removal of a directory source file".to_owned()
-                        );
+                        return Err("请使用 --delete 确认删除目录来源中的文件".to_owned());
                     }
                     if !is_tree_file(bundle, inputs, declaration, target, &path) {
-                        return Err(
-                            "remove this standalone file declaration and its source manually"
-                                .to_owned(),
-                        );
+                        return Err("请手动删除此独立文件声明及其源文件".to_owned());
                     }
                     if entry.data.is_some() {
-                        return Err("target returned content for a removed file".to_owned());
+                        return Err("目标端为已删除的文件返回了内容".to_owned());
                     }
                     None
                 } else {
@@ -415,10 +403,7 @@ fn proposal(
                 && declaration.source.builtin
                 && let Some(origin) = declaration.module_origin.as_deref() =>
             {
-                let previous = bundle
-                    .blobs
-                    .get(blob)
-                    .ok_or("bundle is missing file content")?;
+                let previous = bundle.blobs.get(blob).ok_or("配置包缺少文件内容")?;
                 let edit = adapter::edit(
                     workspace,
                     &manifest.host,
@@ -427,22 +412,18 @@ fn proposal(
                     &read_bytes(entry)?,
                 )
                 .map_err(|error| {
-                    format!("{error}. {}", generated_input(declaration, &content.origin))
+                    format!("{error}。{}", generated_input(declaration, &content.origin))
                 })?;
-                let call = origin
-                    .calls
-                    .first()
-                    .ok_or("generated file has no module call")?;
+                let call = origin.calls.first().ok_or("生成的文件缺少模块调用")?;
                 if !safe_relative(&edit.path)
                     || !call
                         .site
                         .is_workspace_file(edit.path.to_str().unwrap_or(""))
                 {
-                    return Err("adapter did not return the workspace module call".to_owned());
+                    return Err("适配器未返回工作区模块调用".to_owned());
                 }
                 if edit.normalizes {
-                    note =
-                        Some("the next apply restores the generated Git config quoting".to_owned());
+                    note = Some("下次应用将恢复生成的 Git 配置引号格式".to_owned());
                 }
                 (
                     edit.path,

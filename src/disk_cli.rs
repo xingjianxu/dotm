@@ -279,11 +279,9 @@ pub(super) fn evaluate_layout(
             false
         }
         Err(error) => {
-            return Err(io::Error::new(
-                error.kind(),
-                format!("cannot inspect {independent}: {error}"),
-            )
-            .into());
+            return Err(
+                io::Error::new(error.kind(), format!("无法检查 {independent}: {error}")).into(),
+            );
         }
     };
 
@@ -313,10 +311,7 @@ pub(super) fn evaluate_layout(
         ruby.arg("install");
     }
     let result = ruby.output().map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot start system Ruby 3.2+: {error}"),
-        )
+        io::Error::new(error.kind(), format!("无法启动系统 Ruby 3.2+: {error}"))
     })?;
     io::stderr().lock().write_all(&result.stderr)?;
     match serde_json::from_slice(&result.stdout) {
@@ -327,14 +322,10 @@ pub(super) fn evaluate_layout(
             Ok(*evaluation)
         }
         Ok(RubyResponse::Error { diagnostic }) => Err(DiskError::Configuration {
-            message: format!("host {host:?}: {diagnostic}"),
+            message: format!("主机 {host:?}：{diagnostic}"),
             exit_code: 2,
         }),
-        _ => Err(io::Error::other(format!(
-            "disk declaration evaluator failed ({})",
-            result.status
-        ))
-        .into()),
+        _ => Err(io::Error::other(format!("磁盘声明求值器执行失败（{}）", result.status)).into()),
     }
 }
 
@@ -361,7 +352,7 @@ fn publish(output: &Path, bytes: &[u8], scripts: &ScriptSources) -> io::Result<(
     staged.persist_noclobber(output).map_err(|error| {
         io::Error::new(
             error.error.kind(),
-            format!("cannot publish {output:?}: {}", error.error),
+            format!("无法发布 {output:?}: {}", error.error),
         )
     })?;
     Ok(())
