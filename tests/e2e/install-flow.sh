@@ -3,7 +3,9 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 
-# prepare/prepare-native DOTM OUTPUT_DIR on Arch VM-A, using a disposable password from stdin.
+# prepare DOTM OUTPUT_DIR or prepare-native DOTM OUTPUT_DIR PACMAN_SYNC_DIR on Arch VM-A.
+# Both read a disposable password from stdin. PACMAN_SYNC_DIR contains core.db and extra.db
+# from the same Arch snapshot used to prepare the installation packages.
 # exercise/exercise-native INPUT_MOUNT in the offline UEFI install-lab guest.
 # verify/verify-native after booting only the two installed disks and logging in at the serial getty.
 # verify-native-reboot after verify-native has updated the boot parameter and the guest reboots.
@@ -19,11 +21,25 @@ build_fixture_bundle() {
     cp -- "$path" "$2"
 }
 
+check_pacman_sync() {
+    local snapshot=$1 repo
+    for repo in core extra; do
+        [[ -f $snapshot/$repo.db && -s $snapshot/$repo.db ]] || {
+            printf 'Missing Arch snapshot sync database: %s/%s.db\n' "$snapshot" "$repo" >&2
+            return 1
+        }
+    done
+}
+
 prepare() (
-    local dotm output password workspace native=${3:-}
+    local dotm output password workspace repo pacman_sync=${3:-}
     dotm=$(realpath -e -- "$1")
     output=$(realpath -m -- "$2")
     require_arch_builder
+    if [[ $pacman_sync ]]; then
+        pacman_sync=$(realpath -e -- "$pacman_sync")
+        check_pacman_sync "$pacman_sync"
+    fi
     read -r password
     [[ -n $password ]]
     mkdir -- "$output"
@@ -55,6 +71,7 @@ systemd.enable 'serial-getty@ttyS0.service'
 systemd.service 'dotm-i1-check.service', enabled: true do
   type 'oneshot'
   exec_start ['/usr/bin/touch', '/run/dotm-i1-service']
+  service 'RemainAfterExit' => true
   wanted_by 'multi-user.target'
 end
 action 'a-initialize', watch: '/etc/dotm-i1.conf', on_install: :run,
@@ -64,7 +81,7 @@ action 'z-retry', watch: '/etc/dotm-i1.conf', on_install: :run,
 action 'skipped', watch: '/etc/dotm-i1.conf', on_install: :skip,
   command: ['/usr/bin/touch', '/var/tmp/dotm-i1-skipped']
 RUBY
-    if [[ $native ]]; then
+    if [[ $pacman_sync ]]; then
         sed -i '/^  bootloader :auto$/d; /^  kernel :linux$/d; /^       esp: /d' \
             "$workspace/main/hosts/lab.rb"
         printf '%s\n' 'boot bootloader: :systemd_boot, kernel_params: %w[console=ttyS0,115200n8 loglevel=4]' \
@@ -83,7 +100,7 @@ RUBY
         bash "$output/install-lab.sh" plan --offline > "$workspace/offline-plan.log"
         grep -q 'Mode: offline' "$workspace/offline-plan.log"
         build_fixture_bundle "$dotm" "$output/ordinary-bundle.tar.zst"
-        if [[ $native ]]; then
+        if [[ $pacman_sync ]]; then
             sed -i 's/loglevel=4/loglevel=5/' hosts/lab.rb
             build_fixture_bundle "$dotm" "$output/updated-boot-bundle.tar.zst"
             sed -i 's/bootloader: :systemd_boot, kernel_params:/bootloader: :systemd_boot, kernels: [:linux_lts, :linux], kernel_params:/' \
@@ -109,7 +126,12 @@ RUBY
     )
     cp -- "${BASH_SOURCE[0]}" "$output/install-flow.sh"
     local -a artifacts=(install-lab.{sh,tar.zst} firmware.{sh,tar.zst} ordinary-bundle.tar.zst)
-    if [[ $native ]]; then artifacts+=(updated-boot-bundle.tar.zst add-kernel-bundle.tar.zst); fi
+    if [[ $pacman_sync ]]; then
+        for repo in core extra; do
+            install -D -m 0644 -- "$pacman_sync/$repo.db" "$output/pacman-sync/$repo.db"
+        done
+        artifacts+=(updated-boot-bundle.tar.zst add-kernel-bundle.tar.zst pacman-sync/{core,extra}.db)
+    fi
     (cd -- "$output" && sha256sum "${artifacts[@]}")
 )
 
@@ -314,10 +336,13 @@ reject_interrupted_boot() {
 }
 
 exercise() {
-    local input work rc id partition_table check root native=${2:-} strategy=systemd-boot-uki
+    local input work rc id partition_table check root repo native=${2:-} strategy=systemd-boot-uki
     input=$(realpath -e -- "$1")
     check_livecd_fixture "$input"
-    if [[ $native ]]; then strategy=systemd-boot-native; fi
+    if [[ $native ]]; then
+        check_pacman_sync "$input/pacman-sync"
+        strategy=systemd-boot-native
+    fi
 
     work=$(mktemp -d /run/dotm-i1-flow.XXXXXXXX)
     printf 'fixture evidence %s\n' "$work"
@@ -418,6 +443,10 @@ exercise() {
     if [[ $native ]]; then
         install -m 0600 "$input/updated-boot-bundle.tar.zst" "$input/add-kernel-bundle.tar.zst" \
             "$root/root/dotm-i1-fixture/"
+        for repo in core extra; do
+            install -D -m 0600 -- "$input/pacman-sync/$repo.db" \
+                "$root/root/dotm-i1-fixture/pacman-sync/$repo.db"
+        done
     fi
     umount -- "$root"
     assert_unmounted
@@ -516,22 +545,43 @@ reject_native_corrupt_initramfs() (
     [[ $(sha256sum "$boot_entry" /boot/loader/loader.conf) == "$before" ]]
 )
 
+seed_native_sync() {
+    local bundle=$1 snapshot=/root/dotm-i1-fixture/pacman-sync sync=/var/lib/pacman/sync
+    local report=/run/dotm-i1-boot-update-no-sync.json rc=0 repo
+    check_pacman_sync "$snapshot"
+    [[ ! -e $sync/core.db && ! -e $sync/extra.db ]]
+    bundle_command apply "$bundle" > "$report" || rc=$?
+    [[ $rc == 3 ]]
+    jq -e '.hosts[0] | .exit_code == 3 and
+        any(.incomplete_reasons[]; .message | contains("read pacman package groups failed"))' "$report"
+
+    # A different bundle needs group metadata. Supply it while the guest is offline.
+    for repo in core extra; do
+        install -D -m 0644 -- "$snapshot/$repo.db" "$sync/$repo.db"
+    done
+    pacman -Si -- linux-lts >/run/dotm-i1-linux-lts-sync.txt
+}
+
 verify_native() {
     local bundle=/root/dotm-i1-fixture/updated-boot-bundle.tar.zst entry=/boot/loader/entries/arch.conf
-    local add_kernel=/root/dotm-i1-fixture/add-kernel-bundle.tar.zst before
+    local add_kernel=/root/dotm-i1-fixture/add-kernel-bundle.tar.zst before rc=0
+    local report=/run/dotm-i1-kernel-install-offline.json
     verify native
     verify_native_boot 4
     before=$(sha256sum "$entry" /boot/loader/loader.conf)
+    seed_native_sync "$bundle"
+    [[ $(sha256sum "$entry" /boot/loader/loader.conf) == "$before" ]]
     reject_native_esp missing "$bundle"
     reject_native_esp wrong "$bundle"
     [[ $(sha256sum "$entry" /boot/loader/loader.conf) == "$before" ]]
     reject_native_corrupt_initramfs "$bundle" "$before" "$entry"
-    # The fixture installed the default kernel and removed both network and input media.
+    # The sync DB lists linux-lts. Neither network nor input media supplies its package.
     [[ -z $(pacman -Q linux-lts 2>/dev/null || :) ]]
-    if bundle_command apply "$add_kernel" > /run/dotm-i1-kernel-install-offline.json; then
-        printf 'Native apply unexpectedly installed linux-lts with no package source\n' >&2
-        return 1
-    fi
+    [[ -z $(find /var/cache/pacman/pkg -maxdepth 1 -name 'linux-lts-*.pkg.tar.*' -print -quit) ]]
+    bundle_command apply "$add_kernel" > "$report" || rc=$?
+    [[ $rc == 1 ]]
+    jq -e '.hosts[0] | .exit_code == 1 and .packages.official == ["linux-lts"] and
+        any(.errors[]; .message | contains("install official packages failed"))' "$report"
     [[ -z $(pacman -Q linux-lts 2>/dev/null || :) ]]
     [[ $(sha256sum "$entry" /boot/loader/loader.conf) == "$before" ]]
     [[ ! -e /boot/loader/entries/arch-linux-lts.conf ]]
@@ -550,7 +600,7 @@ verify_native() {
 
 case ${1:-} in
     prepare) [[ $# == 3 ]]; prepare "$2" "$3" ;;
-    prepare-native) [[ $# == 3 ]]; prepare "$2" "$3" native ;;
+    prepare-native) [[ $# == 4 && -n $4 ]]; prepare "$2" "$3" "$4" ;;
     prepare-capacity) [[ $# == 4 ]]; prepare_capacity "$2" "$3" "$4" ;;
     exercise-capacity) [[ $# == 3 ]]; exercise_capacity "$2" "$3" ;;
     exercise) [[ $# == 2 ]]; exercise "$2" ;;
@@ -558,5 +608,5 @@ case ${1:-} in
     verify) [[ $# == 1 ]]; verify ;;
     verify-native) [[ $# == 1 ]]; verify_native ;;
     verify-native-reboot) [[ $# == 1 ]]; verify_native_boot 5; bootctl status --no-pager ;;
-    *) printf 'Usage: %s prepare[-native] DOTM OUTPUT_DIR | prepare-capacity DOTM OUTPUT_DIR MOUNT | exercise-capacity INPUT_MOUNT MOUNT | exercise[-native] INPUT_MOUNT | verify | verify-native | verify-native-reboot\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s prepare DOTM OUTPUT_DIR | prepare-native DOTM OUTPUT_DIR PACMAN_SYNC_DIR | prepare-capacity DOTM OUTPUT_DIR MOUNT | exercise-capacity INPUT_MOUNT MOUNT | exercise[-native] INPUT_MOUNT | verify | verify-native | verify-native-reboot\n' "$0" >&2; exit 2 ;;
 esac
