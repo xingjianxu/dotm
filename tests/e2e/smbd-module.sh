@@ -15,10 +15,16 @@ root_b() { remote admin-b "sudo -n $*"; }
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-smbd.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
 cleanup_host_alias=false
+cleanup_fixed_addresses=false
 cleanup() {
     on_a 'for credential in auth-*; do if [[ -f $credential ]]; then unlink "$credential"; fi; done' || true
     if $cleanup_host_alias; then
         root_b 'bash -c "if [[ -f /srv/dotm-smbd/original.hosts ]]; then cp -p /srv/dotm-smbd/original.hosts /etc/hosts; fi"' || true
+    fi
+    if $cleanup_fixed_addresses; then
+        root_b "ip link delete '$target'" || true
+        root_b "ip -6 addr del '$fixed_ipv6/64' dev '$lan'" || true
+        remote admin-a "sudo -n ip -6 addr del '$source_ipv6/64' dev '$client_lan'" || true
     fi
 }
 trap cleanup EXIT
@@ -272,6 +278,43 @@ GUEST
 record 1 guest-share-revoked smb public guest 'ls'
 grep -F 'NT_STATUS_BAD_NETWORK_NAME' "$out/guest-share-revoked.stdout"
 record 0 b-share-data-preserved root_b "grep -Fx 'fixture download' /srv/dotm-smbd/public/readme"
+
+fixed_ipv6=2001:db8:104::11
+source_ipv6=2001:db8:104::10
+decoy_address=192.0.2.53
+cleanup_fixed_addresses=true
+record 0 a-fixed-ipv6-fixture remote admin-a "sudo -n ip -6 addr add '$source_ipv6/64' dev '$client_lan' nodad"
+record 0 b-fixed-address-fixture root_b "bash -s -- '$target' '$lan' '$fixed_ipv6' '$decoy_address'" <<'GUEST'
+set -euo pipefail
+ip -6 addr add "$3/64" dev "$2" nodad
+# A device can have an IPv4-looking name. Its address is outside the declaration.
+ip link add name "$1" type dummy
+ip addr add "$4/32" dev "$1"
+ip link set dev "$1" up
+GUEST
+assert_fixed_bindings() {
+    root_b "bash -s -- '$target' '$fixed_ipv6'" <<'GUEST'
+set -euo pipefail
+grep -Fx "interfaces = 127.0.0.1/32 ::1 $1/32 $2" /etc/samba/smb.conf
+systemctl show -p ExecStart --value smb.service | grep -F 'path=/usr/bin/smbd'
+for service in nmb wsdd; do
+    if systemctl is-enabled "$service.service" || systemctl is-active "$service.service"; then exit 1; fi
+done
+ss -Hltn 'sport = :445' | awk '{print $4}' | sort -u |
+    diff - <(printf '%s\n' "$1:445" "[$2]:445" '127.0.0.1:445' '[::1]:445' | sort -u)
+GUEST
+}
+write_host "listen_addresses: [\"$target\", \"$fixed_ipv6\"]"
+record 0 fixed-address-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 b-fixed-bindings assert_fixed_bindings
+record 0 b-fixed-restart root_b 'systemctl restart smb.service'
+record 0 b-fixed-bindings-after-restart assert_fixed_bindings
+record 0 smb-fixed-ipv4 smb public guest 'get readme fixed-ipv4.download'
+record 0 smb-fixed-ipv6 on_a "smbclient -s /dev/null -t 5 '//$target/public' -I '$fixed_ipv6' -N -U % -c 'get readme fixed-ipv6.download'"
+on_a "cmp fixed-ipv4.download fixed-ipv6.download && grep -Fx 'fixture download' fixed-ipv4.download"
+record 0 b-fixed-fixtures-remove root_b "ip link delete '$target' && ip -6 addr del '$fixed_ipv6/64' dev '$lan'"
+record 0 a-fixed-fixture-remove remote admin-a "sudo -n ip -6 addr del '$source_ipv6/64' dev '$client_lan'"
+cleanup_fixed_addresses=false
 
 # Samba can otherwise resolve a nonexistent interface token through the host database.
 cleanup_host_alias=true

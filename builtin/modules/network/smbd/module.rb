@@ -2,6 +2,7 @@ scope :system
 
 param :package, default: "samba", values: ["samba", nil]
 param :interfaces
+param :listen_addresses
 param :server_name
 param :workgroup, default: "WORKGROUP"
 param :discovery
@@ -31,12 +32,34 @@ unless params[:interfaces].nil?
   end.sort
 end
 
+listen_addresses = []
+unless params[:listen_addresses].nil?
+  raise "listen_addresses and interfaces cannot be combined" unless interfaces.empty?
+
+  multicast_ranges = %w[224.0.0.0/4 ff00::/8].map { |range| IPAddr.new(range) }
+  listen_addresses = validate.list(params[:listen_addresses], "listen_addresses", allow_single: true) do |value, label|
+    address = IPAddr.new(validate.ip(value, label))
+    if address.to_i.zero? || address.to_s == "255.255.255.255" || address.ipv4_mapped? ||
+       (address.ipv6? && address.link_local?) || multicast_ranges.any? { |range| range.include?(address) }
+      raise "#{label} must be a unicast address outside the IPv6 link-local and IPv4-mapped ranges"
+    end
+
+    # Samba checks interface names before addresses. A host mask forces an
+    # exact IPv4 address match even when a device has the same numeric name.
+    address.ipv4? ? "#{address}/32" : address.to_s
+  end.sort
+end
+
 discovery = []
 unless params[:discovery].nil?
   discovery = validate.list(params[:discovery], "discovery", allow_single: true) do |mode, label|
     validate.enum(mode, [:wsd, :netbios], label)
   end
 end
+unless listen_addresses.empty? || discovery.empty?
+  raise "listen_addresses requires discovery to be disabled; use interfaces for WSD or NetBIOS"
+end
+
 wsd = discovery.include?(:wsd)
 netbios = discovery.include?(:netbios)
 port(:smb, fixed: 445)
@@ -122,6 +145,14 @@ extra_lines = validate.extra_lines(params[:extra_config], "extra_config").map do
   "#{key} = #{value}"
 end
 
+bindings = if !listen_addresses.empty?
+  (%w[127.0.0.1/32 ::1] + listen_addresses).uniq
+elsif !interfaces.empty?
+  # The systemd launcher supplies numeric addresses on top of this safe fallback.
+  %w[127.0.0.1 ::1]
+else
+  []
+end
 header = "# Managed by dotm (builtin/network/smbd)"
 global = [
   "[global]",
@@ -139,10 +170,9 @@ global = [
   "disable spoolss = yes",
   "usershare max shares = 0",
   "registry shares = no",
-  "bind interfaces only = #{interfaces.empty? ? 'no' : 'yes'}"
+  "bind interfaces only = #{bindings.empty? ? 'no' : 'yes'}"
 ]
-# The systemd launcher supplies numeric addresses on top of this safe fallback.
-global << "interfaces = 127.0.0.1 ::1" unless interfaces.empty?
+global << "interfaces = #{bindings.join(' ')}" unless bindings.empty?
 global << "netbios name = #{server_name}" unless server_name.nil?
 
 config_path = "/etc/samba/smb.conf"
@@ -186,6 +216,8 @@ end
 
 samba_units.each do |unit, (daemon, options)|
   path = "/etc/systemd/system/#{unit}.d/50-dotm-config.conf"
+  # Rewrite the drop-in when leaving interface mode so a retained launcher
+  # cannot override the native smb.conf bindings.
   lines = [header, "[Service]"]
   unless interfaces.empty?
     lines.concat ["ExecStart=", "ExecStart=/bin/sh #{launcher_path} /usr/bin/#{daemon} #{options}"]
