@@ -2,7 +2,7 @@
 
 ## 定位与作用域
 
-`network/xray` 声明 `scope :system`，每台主机合并为一个系统级实例，负责在 Arch Linux 上部署 VLESS + TCP + Reality（默认启用 XTLS Vision）配置、管理 `age` 凭据注入的 JSON 配置与 systemd drop-in，并维护 `xray.service` 自启及变更后安全重启。已设置 `default_user` 的主机可直接调用而无需包裹 `for_system`；显式置于 `for_user` 块内时输出构建告警并仍在系统作用域求值。普通客户端与透明代理网关共用 `role: :client`，设置 `tproxy_port:` 后自动启用透明代理入口。[内置模块解析与合并](../declarations.md#builtin) · [敏感项格式与授权](../secrets.md#secrets)
+`network/xray` 声明 `scope :system`，每台主机合并为一个系统级实例，负责在 Arch Linux 上部署 VLESS + TCP + Reality（默认启用 XTLS Vision）配置、管理 `age` 凭据注入的 `/etc/xray/config.json`，并沿用软件包自带的 `xray.service` 维护自启及变更后安全重启。已设置 `default_user` 的主机可直接调用而无需包裹 `for_system`；显式置于 `for_user` 块内时输出构建告警并仍在系统作用域求值。普通客户端与透明代理网关共用 `role: :client`，设置 `tproxy_port:` 后自动启用透明代理入口。[内置模块解析与合并](../declarations.md#builtin) · [敏感项格式与授权](../secrets.md#secrets)
 
 ```ruby
 
@@ -26,7 +26,7 @@ use_module "network/xray",
 | `listen:` | `String` | 服务端 `"0.0.0.0"`，客户端 `"127.0.0.1"` | 服务端 VLESS 或客户端 HTTP/SOCKS 的监听地址；所有 IP 字面量须可由 `IPAddr` 解析，禁止空白、控制字符、`/` 及带 `%` 的 IPv6 区域标识。 |
 | `log_level:` | `Symbol` | `:warning` | 接受 `:debug`、`:info`、`:warning`、`:error`、`:none`，序列化为 JSON 字符串。 |
 | `sniffing:` | `Boolean \| Symbol \| Array<Symbol>` | `true` | `true` 启用 `http`、`tls`、`quic` 嗅探；`false` 关闭；也可传 `:http`、`:tls`、`:quic`、`:fakedns` 中的单个 Symbol 或非空数组（按首次出现去重）。 |
-| `package:` | `String \| nil` | `"xray-bin"` | 接受 `"xray-bin"`、`"xray"`（经 `aur_packages` 安装）或 `nil`；传 `nil` 省略包声明，目标机须已有 `/usr/bin/xray` 与 `xray.service`。 |
+| `package:` | `String \| nil` | `"xray-bin"` | 接受 `"xray-bin"`、`"xray"`（经 `aur_packages` 安装）或 `nil`；传 `nil` 省略包声明，目标机须已有 `/usr/bin/xray`、`xray` 组与 `xray.service`。 |
 | `extra_config:` | `Hash` | `{}` | **`by_key`** JSON 兼容 Hash 逃生舱；跨层按顶层键合并，顶层 `nil` 取消继承项，最终递归深合并至生成 JSON。 |
 
 `extra_config:` 边界约束：
@@ -89,10 +89,9 @@ use_module "network/xray",
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | `aur_packages` | — | `package:` 非 `nil`（默认 `"xray-bin"`） | 通过 AUR 安装 `xray-bin` 或 `xray`。 |
-| `/etc/xray/config.json` | `root:root`，`0600` | 始终声明 | 整份确定性 JSON 配置（无注释头）；包含敏感片段时预览隐藏内容。 |
-| `/etc/systemd/system/xray.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 配置 `LoadCredential=config.json:/etc/xray/config.json`、`ExecStartPre` 脱敏校验与 `ExecStart`。 |
-| `systemd.enable "xray.service"` | — | 始终声明 | 确保 `xray.service` 开机自启并处于运行状态。 |
-| `action "restart-xray"` | `root` | 监听 JSON 与 drop-in 文件 | 内容变更后先脱敏校验 `/etc/xray/config.json`，通过后重启 `xray.service`。 |
+| `/etc/xray/config.json` | `root:xray`，`0640` | 始终声明 | 整份确定性 JSON 配置（无注释头）；供包自带 `User=xray` 的 `xray.service` 直接读取，包含敏感片段时预览隐藏内容。 |
+| `systemd.enable "xray.service"` | — | 始终声明 | 确保软件包自带的 `xray.service` 开机自启并处于运行状态。 |
+| `action "restart-xray"` | `root` | 监听 `/etc/xray/config.json` | 内容变更后先脱敏校验 `/etc/xray/config.json`，通过后重启 `xray.service`。 |
 
 <!-- #endregion resources -->
 
@@ -103,8 +102,8 @@ use_module "network/xray",
 - 服务端只登记 `:xray_server`。客户端只登记实际开启的本地入站，连接远端的 `port:` 不占用本机端口。显式指定的本地端口须与端口表的生效覆写和此前读取的值一致。
 - 客户端的多个入站使用同号端口时，须先通过监听地址重叠检查。地址互不重叠时，这些入站均以 `shared: true` 登记。其他未声明共享的服务仍会与之冲突。
 - **目标端落盘前校验（`validate:`）**：替换 `/etc/xray/config.json` 前，dotm 对同目录暂存文件执行 `["/bin/sh", "-ec", 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"', "sh", "%s"]`（通过标准输入读取，绕过无 `.json` 后缀限制且不复制明文）。校验失败时原文件保持不变且不创建备份；含敏感片段时目标端自动屏蔽校验器的 stdout/stderr。
-- **凭据加载与启动前校验**：drop-in 通过 `LoadCredential=config.json:/etc/xray/config.json` 将配置注入服务凭据目录 `%d/config.json`，`ExecStartPre` 在首次及每次启动前校验 `%d/config.json`，通过后才执行 `ExecStart=/usr/bin/xray run -config %d/config.json`（先以空 `ExecStart=` 重置原命令）。
-- **敏感信息防泄漏红线**：`ExecStartPre` 与 `restart-xray` 均丢弃 Xray 校验进程的原始 stdout/stderr，失败时仅输出 `xray configuration test failed (details redacted)` 并退出 1，确保解密凭据与原始诊断绝不进入 systemd 日志、应用错误输出或 SQLite 状态库。动作失败后，修正配置重新 `apply` 即可重试。
+- **直接沿用包单元**：模块不再生成 `xray.service.d` drop-in，直接由软件包自带的 `xray.service`（`User=xray`）读取 `root:xray`、`0640` 的 `/etc/xray/config.json`。若选用 `package: "xray"`（其单元默认使用 `-confdir /etc/xray/`），须避免在 `/etc/xray/` 保留其他多余的配置文件。
+- **敏感信息防泄漏红线**：`restart-xray` 丢弃 Xray 校验进程的原始 stdout/stderr，失败时仅输出 `xray configuration test failed (details redacted)` 并退出 1，确保解密凭据与原始诊断绝不进入应用错误输出或 SQLite 状态库。动作失败后，修正配置重新 `apply` 即可重试。
 - Arch LiveCD 安装时仍用 `xray run -test` 检查暂存配置并屏蔽含凭据诊断。重启动作记为跳过，`xray.service` 开机加载。
 
 <!-- #endregion validation -->
@@ -115,12 +114,12 @@ use_module "network/xray",
 
 <!-- #region withdrawal -->
 
-- **首次覆盖与敏感备份**：首次替换未受管文件时，dotm 在原目录留存 `.bak`（或顺延编号）备份。当生成的 `/etc/xray/config.json` 引用敏感项时，原 JSON 备份使用工作区 age 公钥加密。`50-dotm-config.conf` 按普通文件备份。新建文件、内容未变、仅改属性或更新已受管文件均不产生首次覆盖备份。
+- **首次覆盖与敏感备份**：首次替换未受管文件时，dotm 在原目录留存 `.bak`（或顺延编号）备份。当生成的 `/etc/xray/config.json` 引用敏感项时，原 JSON 备份使用工作区 age 公钥加密。新建文件、内容未变、仅改属性或更新已受管文件均不产生首次覆盖备份。
 - **撤回与恢复步骤**：
   1. **单项调整与取消**：修改节点或入站参数、或通过 `extra_config: { <key>: nil }` 取消继承的扩展段后重新 `apply`，将经落盘前校验后原子更新并重启服务。
-  2. **撤回整个模块**：移除最后一条 `xray` 声明后，`/etc/xray/config.json` 与 `50-dotm-config.conf` 进入受管文件删除候选（可保留、确认删除或延期），同时撤回 `restart-xray` 动作；已有软件包与 `xray.service` 启用/运行状态需按需处理。
-  3. **恢复接管前配置**：结束对应文件管理后，从原目录 `.bak` 或编号备份恢复配置（若为加密 JSON 备份，先用对应私钥通过 `dotm decrypt` 解密并保持 `root:root`、`0600`）。
-  4. **校验并重启服务**：使用 `/usr/bin/xray run -test -config /etc/xray/config.json` 校验无误后，执行 `systemctl daemon-reload && systemctl restart xray.service` 验证运行状态。
+  2. **撤回整个模块**：移除最后一条 `xray` 声明后，`/etc/xray/config.json` 进入受管文件删除候选（可保留、确认删除或延期），同时撤回 `restart-xray` 动作；已有软件包与 `xray.service` 启用/运行状态需按需处理。
+  3. **恢复接管前配置**：结束对应文件管理后，从原目录 `.bak` 或编号备份恢复配置（若为加密 JSON 备份，先用对应私钥通过 `dotm decrypt` 解密并保持 `root:xray`、`0640`）。
+  4. **校验并重启服务**：使用 `/usr/bin/xray run -test -config /etc/xray/config.json` 校验无误后，执行 `systemctl restart xray.service` 验证运行状态。
 
 <!-- #endregion withdrawal -->
 

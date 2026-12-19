@@ -15,7 +15,6 @@ use tempfile::TempDir;
 
 const HOST: &str = "hosts/lab.rb";
 const CONFIG: &str = "/etc/xray/config.json";
-const DROPIN: &str = "/etc/systemd/system/xray.service.d/50-dotm-config.conf";
 const UUID: &str = "3d7ac508-f8b0-45d7-9b4c-fa76dc228967";
 const PUBLIC_KEY: &str = "m2GQFKUheTrE1yHZKFL1dS9ID8bGsig5uI6URCEoL0Y";
 const SERVER_PARAMS: &str = r#"role: :server, uuid_secret: "@/secrets/xray.uuid.age", private_key_secret: "@/secrets/xray.private_key.age""#;
@@ -88,7 +87,7 @@ fn module(root: &Path, params: &str) -> Vec<Declaration> {
 }
 
 #[test]
-fn server_defaults_include_credentials_dropin_enablement_and_restart() {
+fn server_defaults_manage_direct_config_enablement_and_restart() {
     let root = TempDir::new().unwrap();
     for (params, secrets) in [
         (
@@ -108,8 +107,8 @@ fn server_defaults_include_credentials_dropin_enablement_and_restart() {
         assert_eq!(file.kind, "file");
         assert_eq!(file.target_user, None);
         assert_eq!(file.attributes["owner"], "root");
-        assert_eq!(file.attributes["group"], "root");
-        assert_eq!(file.attributes["mode"], 0o600);
+        assert_eq!(file.attributes["group"], "xray");
+        assert_eq!(file.attributes["mode"], 0o640);
         assert_eq!(
             file.attributes["validate"],
             json!([
@@ -121,40 +120,10 @@ fn server_defaults_include_credentials_dropin_enablement_and_restart() {
             ])
         );
 
-        let dropin = declarations
-            .iter()
-            .find(|item| item.kind == "systemd_service")
-            .unwrap();
-        assert_eq!(dropin.arguments, ["xray.service", "50-dotm-config.conf"]);
-        assert_eq!(dropin.target_user, None);
-        assert_eq!(dropin.attributes["scope"], "system");
-        let FileData::Plain { bytes } = &dropin.content.as_ref().unwrap().data else {
-            panic!("expected a plain systemd drop-in");
-        };
-        let dropin = std::str::from_utf8(bytes).unwrap();
-        assert!(dropin.starts_with("[Service]\n"));
         assert!(
-            dropin
-                .lines()
-                .any(|line| line == "LoadCredential=config.json:/etc/xray/config.json")
-        );
-        assert_eq!(
-            dropin
-                .lines()
-                .find(|line| line.starts_with("ExecStartPre=")),
-            Some(
-                r#"ExecStartPre=/bin/sh -ec '/usr/bin/xray run -test -config "$1" >/dev/null 2>&1 || { echo "xray configuration test failed (details redacted)" >&2; exit 1; }' sh %d/config.json"#
-            ),
-        );
-        assert_eq!(
-            dropin
-                .lines()
-                .filter(|line| line.starts_with("ExecStart="))
-                .collect::<Vec<_>>(),
-            [
-                "ExecStart=",
-                "ExecStart=/usr/bin/xray run -config %d/config.json",
-            ],
+            !declarations
+                .iter()
+                .any(|item| item.kind == "systemd_service")
         );
         let service = declarations
             .iter()
@@ -169,7 +138,7 @@ fn server_defaults_include_credentials_dropin_enablement_and_restart() {
         let action = declaration(&declarations, "restart-xray");
         assert_eq!(action.kind, "action");
         assert_eq!(action.target_user, None);
-        assert_eq!(action.attributes["watch"], json!([CONFIG, DROPIN]));
+        assert_eq!(action.attributes["watch"], json!([CONFIG]));
         assert_eq!(
             action.attributes["command"],
             json!([
