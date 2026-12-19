@@ -1,17 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::bundle::{self, BlobData, BlobFragment, BundleError, InstallationBundle, VerifiedBundle};
+use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tempfile::{Builder, NamedTempFile};
+use tempfile::{Builder, NamedTempFile, TempDir};
 
 use super::InstallArgs;
 use crate::disk_cli::{self, DiskError, EvaluatedLayout, Layout, ScriptSources};
@@ -69,9 +70,9 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         return Ok(2);
     }
     let resource_output = offline.then(|| resource_path(output));
-    unused(output)?;
+    replaceable_output(output)?;
     if let Some(resource_output) = &resource_output {
-        unused(resource_output)?;
+        replaceable_output(resource_output)?;
         native_arch()?;
     }
     let parent = fs::canonicalize(
@@ -118,7 +119,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     let secrets = secret_blobs(&built.verified);
     install["secret_blobs"] = json!(secrets);
 
-    let staged = Builder::new()
+    let mut staged = Builder::new()
         .prefix(".dotm-install-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&parent)?;
@@ -245,14 +246,13 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     check_inputs(&workspace, &built, &evaluated)?;
     recheck_evaluators(&workspace, host, &built, &evaluated, &mut scripts)?;
     scripts.check_current()?;
-    if let Some((archive, destination)) = prepared_archive.as_ref().zip(resource_output.as_ref()) {
-        publish_pair(output_file, output, archive, destination)?;
-    } else {
-        output_file
-            .persist_noclobber(output)
-            .map_err(|error| error.error)?;
-    }
-    File::open(&parent)?.sync_all()?;
+    publish_outputs(
+        &parent,
+        &mut staged,
+        output_file,
+        output,
+        prepared_archive.as_deref().zip(resource_output.as_deref()),
+    )?;
 
     let ui = crate::output::Output::new(crate::output::Color::Auto, false);
     let mut stdout = io::stdout().lock();
@@ -865,43 +865,116 @@ fn render(
     writeln!(output, "}}\ninstall_entry \"$@\"")
 }
 
+fn publish_outputs(
+    parent: &Path,
+    staged: &mut TempDir,
+    script: NamedTempFile,
+    output: &Path,
+    offline: Option<(&Path, &Path)>,
+) -> io::Result<()> {
+    // Serialize publication without holding the lock during generation.
+    let directory = File::open(parent)?;
+    directory.lock()?;
+    replaceable_output(output)?;
+    if let Some((archive, resources)) = offline {
+        publish_pair(staged, script, output, archive, resources)?;
+    } else {
+        script.persist(output).map_err(|error| error.error)?;
+    }
+    directory.sync_all()
+}
+
 fn publish_pair(
+    staged: &mut TempDir,
     script: NamedTempFile,
     output: &Path,
     archive: &Path,
     resources: &Path,
 ) -> io::Result<()> {
-    use nix::fcntl::{RenameFlags, renameat2};
-    use std::os::unix::fs::MetadataExt;
-
     let identity = fs::metadata(archive)?;
-    let cwd = File::open(".")?;
-    renameat2(
-        &cwd,
-        archive,
-        &cwd,
-        resources,
-        RenameFlags::RENAME_NOREPLACE,
-    )
-    .map_err(io::Error::from)?;
-    if let Err(error) = script.persist_noclobber(output) {
-        if fs::symlink_metadata(resources)
-            .is_ok_and(|current| current.dev() == identity.dev() && current.ino() == identity.ino())
-        {
-            fs::remove_file(resources)?;
+    let previous = if replaceable_output(resources)? {
+        let previous = staged.path().join("previous-resources.tar.zst");
+        // A file at the backup path prevents a directory from being moved there.
+        create_staged_file(&previous)?;
+        fs::rename(resources, &previous)?;
+        Some(previous)
+    } else {
+        None
+    };
+    let publish_archive = || {
+        if let Some(previous) = &previous {
+            replaceable_output(previous)?;
         }
-        return Err(error.error);
+        rename_into_vacant_path(archive, resources)
+    };
+    let (error, published) = match publish_archive() {
+        Ok(()) => match script.persist(output) {
+            Ok(_) => return Ok(()),
+            Err(error) => (error.error, Some(identity)),
+        },
+        Err(error) => (error, None),
+    };
+    if let Err(rollback) = restore_archive(resources, previous.as_deref(), published.as_ref()) {
+        if let Some(previous) = previous {
+            staged.disable_cleanup(true);
+            return Err(io::Error::other(format!(
+                "{error}; could not restore {resources:?}: {rollback}; previous archive is at {previous:?}"
+            )));
+        }
+        return Err(io::Error::other(format!(
+            "{error}; could not roll back {resources:?}: {rollback}"
+        )));
+    }
+    Err(error)
+}
+
+fn restore_archive(
+    resources: &Path,
+    previous: Option<&Path>,
+    published: Option<&Metadata>,
+) -> io::Result<()> {
+    if let Some(published) = published {
+        match fs::symlink_metadata(resources) {
+            Ok(current) if current.dev() == published.dev() && current.ino() == published.ino() => {
+                return match previous {
+                    Some(previous) => fs::rename(previous, resources),
+                    None => fs::remove_file(resources),
+                };
+            }
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "resource archive changed during publication",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if let Some(previous) = previous {
+        rename_into_vacant_path(previous, resources)?;
     }
     Ok(())
 }
 
-fn unused(path: &Path) -> io::Result<()> {
+fn rename_into_vacant_path(source: &Path, destination: &Path) -> io::Result<()> {
+    renameat2(
+        AT_FDCWD,
+        source,
+        AT_FDCWD,
+        destination,
+        RenameFlags::RENAME_NOREPLACE,
+    )
+    .map_err(io::Error::from)
+}
+
+fn replaceable_output(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
+        Ok(metadata) if metadata.is_file() || metadata.is_symlink() => Ok(true),
         Ok(_) => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("output already exists: {path:?}"),
+            io::ErrorKind::InvalidInput,
+            format!("output must be a regular file or symbolic link: {path:?}"),
         )),
     }
 }
@@ -971,4 +1044,36 @@ fn download(url: &str, output: &Path) -> io::Result<()> {
         .arg(url)
         .status()
         .and_then(|status| checked(status, "download verified installation material"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_script_publication_rolls_back_archive() {
+        for had_previous in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut staged = tempfile::tempdir_in(directory.path()).unwrap();
+            let script = NamedTempFile::new_in(staged.path()).unwrap();
+            let archive = staged.path().join("resources.tar.zst");
+            fs::write(&archive, b"new archive").unwrap();
+            let output = directory.path().join("install.sh");
+            let resources = directory.path().join("install.tar.zst");
+            if had_previous {
+                fs::write(&resources, b"previous archive").unwrap();
+            }
+
+            // Simulate a directory appearing after the output type check.
+            fs::create_dir(&output).unwrap();
+            assert!(publish_pair(&mut staged, script, &output, &archive, &resources).is_err());
+
+            assert!(output.is_dir());
+            if had_previous {
+                assert_eq!(fs::read(&resources).unwrap(), b"previous archive");
+            } else {
+                assert!(!resources.exists());
+            }
+        }
+    }
 }

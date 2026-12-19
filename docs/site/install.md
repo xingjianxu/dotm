@@ -26,19 +26,19 @@ dotm installer build --host lab --identity /安全位置/lab-identity.age --outp
 dotm installer build --host lab --output /media/usb/node.sh --no-identities
 ```
 
-默认文件 `install-lab.sh` 输出到当前目录。已有输出会使生成失败。工作区已初始化密钥时，生成器默认读取发起端的 `/etc/dotm/age/keys.txt`，再提示设置加密脚本内私钥的安装口令。
+默认文件 `install-lab.sh` 输出到当前目录。新脚本验证通过后会直接覆盖同名文件。工作区已初始化密钥时，生成器默认读取发起端的 `/etc/dotm/age/keys.txt`，再提示设置加密脚本内私钥的安装口令。
 
 普通用户可以通过 `--identity` 指定自己有权读取的原生私钥文件或加密导出。例如，使用上例的加密导出时，先输入导出口令，再设置不同的安装口令。私钥必须与工作区公钥配对。
 
 选择 `--no-identities` 时，构建阶段跳过私钥读取，在 LiveCD 上通过脚本的 `--identity` 提供工作区私钥。完全未初始化密钥的工作区可以直接生成无敏感项的脚本。
 
-在原生 Arch Linux x86_64 管理机上可准备离线材料。选一个尚无同名产物的输出目录。
+在原生 Arch Linux x86_64 管理机上可准备离线材料。重新生成时，脚本和配套归档会覆盖各自的同名文件。
 
 ```bash
 dotm installer build --host lab --offline
 ```
 
-生成后，将脚本和 `install-lab.tar.zst` 一起复制到 LiveCD 能访问的介质。生成器输出两个文件的 SHA-256，可经可信渠道复核。配套文件包含软件和安装材料，密钥保存在脚本的口令加密载荷里，或由操作者单独带到现场。
+生成后，将脚本和 `install-lab.tar.zst` 一起复制到 LiveCD 能访问的介质。生成器输出两个文件的 SHA-256，可经可信渠道复核。配套文件包含软件和安装材料，密钥保存在脚本的口令加密载荷里，或由操作者单独带到现场。如果之后改为联网生成，现场可用 `--online` 跳过以前生成的同名归档。
 
 ## 在 LiveCD 上预览
 
