@@ -108,7 +108,7 @@ dotm config unset <键>          # 清除指定项，恢复默认行为
 ```
 
 dotm 有两份可选的 TOML 配置文件（默认值够用时两份文件均可省略）：
-- **机器级配置**：`/etc/dotm/config.toml`（修改需要 root 权限，如 `sudo dotm config set host lab`）
+- **机器级配置**：`/etc/dotm/config.toml`（`dotm` 组账号启用 `dotm.socket` 后可直接运行 `dotm config set host lab`，否则需要 root 权限）
 - **用户级配置**：`$XDG_CONFIG_HOME/dotm/config.toml`，未设置时为 `~/.config/dotm/config.toml`
 
 ### 全部配置键
@@ -164,7 +164,7 @@ dotm decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
 
 `key init` 初始化仓库的一对密钥，`key public` 输出公钥，`key import` 导入单个私钥，`key export` 输出口令加密副本，`key rotate` 换钥并重新加密本仓库所有敏感项。私钥文件默认是 `/etc/dotm/age/keys.txt`。用 `--identity` 指定的文件是 `init`、`import` 的写入目标，或 `export`、`rotate` 的私钥来源。需要的口令从终端输入。
 
-`decrypt` 解密 `.age` 密文或加密 `.bak` 备份。默认使用 `/etc/dotm/age/keys.txt` 并把原始字节写到标准输出。可用 `-i`（`--identity`）指定单个私钥或加密导出，用 `-o`（`--output`）写入新文件。
+`decrypt` 解密 `.age` 密文或加密 `.bak` 备份。默认使用 `/etc/dotm/age/keys.txt`（`dotm` 组账号启用 `dotm.socket` 时免 `sudo` 通过本地特权服务解密）并把原始字节写到标准输出。可用 `-i`（`--identity`）指定单个私钥或加密导出，用 `-o`（`--output`）以调用方权限写入新文件。
 
 ### 管理仓库中的敏感项
 

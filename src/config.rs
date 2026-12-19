@@ -24,6 +24,10 @@ pub enum Error {
         hint: &'static str,
     },
     NoWorkspace,
+    Daemon {
+        code: u8,
+        message: String,
+    },
 }
 
 impl Error {
@@ -34,6 +38,7 @@ impl Error {
             Self::Invalid(_) | Self::Entry { .. } | Self::NoWorkspace => 2,
             Self::State(_) => 3,
             Self::Conflict { .. } => 4,
+            Self::Daemon { code, .. } => *code,
         }
     }
 }
@@ -51,6 +56,7 @@ impl fmt::Display for Error {
             Self::NoWorkspace => formatter.write_str(
                 "no dotm workspace found; enter a configuration repository or run dotm config set repo <absolute-path>",
             ),
+            Self::Daemon { message, .. } => formatter.write_str(message),
         }
     }
 }
@@ -95,6 +101,28 @@ impl ConfigPaths {
     pub fn load_user(&self) -> Result<UserSettings, Error> {
         let (document, _) = read_document(&self.user)?;
         Ok(parse_settings(&document, &self.user, Scope::User)?.user)
+    }
+
+    pub fn is_machine_key(key: &str) -> bool {
+        matches!(key, "host" | "aur_user")
+    }
+
+    pub fn update_machine(
+        machine_path: &Path,
+        state: &StatePaths,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<(), Error> {
+        if !Self::is_machine_key(key) {
+            return Err(Error::Invalid(format!(
+                "setting {key:?} is not a machine setting"
+            )));
+        }
+        Self {
+            machine: machine_path.to_owned(),
+            user: PathBuf::new(),
+        }
+        .update(state, key, value)
     }
 
     pub fn update(&self, state: &StatePaths, key: &str, value: Option<&str>) -> Result<(), Error> {

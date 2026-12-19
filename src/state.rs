@@ -45,7 +45,7 @@ const SYSTEM_DATABASE: &str = "/var/lib/dotm/state.db";
 const SYSTEM_APPLY_LOCK: &str = "/run/dotm/apply.lock";
 const INSTALL_APPLY_LOCK: &str = "/var/lib/dotm-install/apply.lock";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StatePaths {
     pub database: PathBuf,
     pub apply_lock: PathBuf,

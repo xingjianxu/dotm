@@ -199,9 +199,18 @@ fn write(
         SecretWrite::Edit(selected) => {
             let mut initial = Zeroizing::new(Vec::new());
             if let Some(previous) = &previous {
-                let identity = management::unlock(workspace, &recipient, selected, cancellation)?;
-                decrypt(previous.as_slice(), &identity, &mut *initial)
-                    .map_err(|error| path_error(Path::new(&path), error))?;
+                if selected.is_none()
+                    && let Some(decrypted) =
+                        crate::daemon::client::try_decrypt_bytes(previous, Some(&recipient))
+                            .map_err(|error| path_error(Path::new(&path), error))?
+                {
+                    initial = decrypted;
+                } else {
+                    let identity =
+                        management::unlock(workspace, &recipient, selected, cancellation)?;
+                    decrypt(previous.as_slice(), &identity, &mut *initial)
+                        .map_err(|error| path_error(Path::new(&path), error))?;
+                }
             }
             // The editor's working copy belongs in volatile storage.
             let directory = File::open("/dev/shm")?;

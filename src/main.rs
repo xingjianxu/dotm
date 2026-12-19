@@ -46,6 +46,8 @@ fn run() -> io::Result<u8> {
         Command::Complete { kind } => completion_cli::run(kind),
         Command::ImportRead => import_cli::serve(),
         Command::InitializeState => initialize_state(),
+        Command::Daemon => dotm::daemon::server::serve_production().map(|()| 0),
+        Command::ReloadDaemon => reload_daemon(),
         Command::InstallApply { .. } => plan_cli::install(),
         Command::ActionEnvExec(options) => options.run(true),
     }
@@ -61,6 +63,65 @@ fn initialize_state() -> io::Result<u8> {
     let state = StatePaths::default();
     let lock = state.lock_apply()?;
     state.initialize_database(&lock).map_err(io::Error::other)?;
+    Ok(0)
+}
+
+fn reload_daemon() -> io::Result<u8> {
+    if !nix::unistd::geteuid().is_root() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "daemon reload requires root",
+        ));
+    }
+    if !std::path::Path::new("/run/systemd/system").is_dir() {
+        return Ok(0);
+    }
+    let systemctl = "/usr/bin/systemctl";
+    let status = std::process::Command::new(systemctl)
+        .arg("daemon-reload")
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other("systemctl daemon-reload failed"));
+    }
+    if std::process::Command::new(systemctl)
+        .args(["is-enabled", "-q", "dotm.socket"])
+        .status()?
+        .success()
+    {
+        let start = std::process::Command::new(systemctl)
+            .args(["start", "dotm.socket"])
+            .status()?;
+        if !start.success() {
+            return Err(io::Error::other("systemctl start dotm.socket failed"));
+        }
+    }
+    if std::process::Command::new(systemctl)
+        .args(["is-active", "-q", "dotm.service"])
+        .status()?
+        .success()
+    {
+        // Ask the running daemon's main PID to drain gracefully without blocking
+        // or signaling in-flight children (for example pacman running via apply).
+        let signaled = std::process::Command::new(systemctl)
+            .args([
+                "kill",
+                "--kill-whom=main",
+                "--signal=SIGTERM",
+                "dotm.service",
+            ])
+            .status()?
+            .success();
+        if !signaled
+            && std::process::Command::new(systemctl)
+                .args(["is-active", "-q", "dotm.service"])
+                .status()?
+                .success()
+        {
+            return Err(io::Error::other(
+                "systemctl kill dotm.service failed while service remained active",
+            ));
+        }
+    }
     Ok(0)
 }
 
@@ -178,9 +239,17 @@ fn run_config(command: Option<ConfigCommand>) -> Result<(), config::Error> {
             let [key, value] = setting.as_slice() else {
                 unreachable!("clap requires a key and value");
             };
+            if dotm::daemon::client::try_config_update(key, Some(value))? {
+                return Ok(());
+            }
             paths.update(&state, key, Some(value))
         }
-        Some(ConfigCommand::Unset { key }) => paths.update(&state, &key, None),
+        Some(ConfigCommand::Unset { key }) => {
+            if dotm::daemon::client::try_config_update(&key, None)? {
+                return Ok(());
+            }
+            paths.update(&state, &key, None)
+        }
     }
 }
 

@@ -127,9 +127,16 @@ pub(super) fn run(args: &TargetArgs, pull: Option<&PullArgs>) -> io::Result<u8> 
 
 fn inspect(args: &TargetArgs, pull: Option<&PullArgs>, report: &mut Report) -> Result<(), Failure> {
     let (root, local) = match crate::prepare_build(args.host.is_none()) {
-        Err(config::Error::State(error)) if args.sudo && error.permission_denied() => {
-            let (root, _) = crate::prepare_build(false)?;
-            (root, Some(exchange::local_host()?))
+        Err(config::Error::State(error)) if error.permission_denied() => {
+            if args.sudo {
+                let (root, _) = crate::prepare_build(false)?;
+                (root, Some(exchange::local_host()?))
+            } else if let Some(host) = exchange::local_host_via_daemon()? {
+                let (root, _) = crate::prepare_build(false)?;
+                (root, Some(host))
+            } else {
+                return Err(config::Error::State(error).into());
+            }
         }
         result => result?,
     };
@@ -156,6 +163,10 @@ fn inspect(args: &TargetArgs, pull: Option<&PullArgs>, report: &mut Report) -> R
     let bundle = &package.verified;
     let mut entries = if args.host.is_some() || (args.sudo && !nix::unistd::geteuid().is_root()) {
         exchange::read(&root, args, &request, &package)?
+    } else if !nix::unistd::geteuid().is_root()
+        && let Some(entries) = exchange::try_read_via_daemon(&request, &package)?
+    {
+        entries
     } else {
         target::sync::scan(bundle, &StatePaths::default(), &request)?
     };

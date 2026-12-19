@@ -77,6 +77,10 @@ pub(super) enum Command {
     ImportRead,
     #[command(name = "__initialize-state", hide = true, disable_help_flag = true)]
     InitializeState,
+    #[command(name = "__daemon", hide = true, disable_help_flag = true)]
+    Daemon,
+    #[command(name = "__reload-daemon", hide = true, disable_help_flag = true)]
+    ReloadDaemon,
     #[command(name = "__install-apply", hide = true, disable_help_flag = true)]
     InstallApply {
         #[arg(long, value_parser = ["-"])]

@@ -93,6 +93,17 @@ pub(super) fn decrypt(options: &DecryptArgs) -> io::Result<u8> {
     let identity = options.identity.as_deref();
     let output = options.output.as_deref();
     let ciphertext = File::open(input).map_err(|error| secrets::path_error(input, error))?;
+    if identity.is_none()
+        && let Some(client) = dotm::daemon::Client::connect()?
+    {
+        match output {
+            Some(output) => {
+                secrets::create_private_file(output, |file| client.decrypt(ciphertext, None, file))?
+            }
+            None => client.decrypt(ciphertext, None, io::stdout().lock())?,
+        }
+        return Ok(0);
+    }
     let identity = match identity {
         Some(path) => management::read_explicit(path)?,
         None => secrets::load_target_identity()?,

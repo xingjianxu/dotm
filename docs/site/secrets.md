@@ -1,6 +1,6 @@
 # 敏感配置与密钥管理
 
-dotm 为每个配置仓库使用一对 age 密钥。仓库里保存公钥 `keys/dotm.pub` 和逐项加密的 `.age` 文件。发起端和目标端默认从 `/etc/dotm/age/keys.txt` 读取原生私钥，该文件归 `root:root` 所有，权限为 `0600`。发起端可以用 `--identity` 显式指定其他私钥文件。 [age 加密工具](https://age-encryption.org/)
+dotm 为每个配置仓库使用一对 age 密钥。仓库里保存公钥 `keys/dotm.pub` 和逐项加密的 `.age` 文件。发起端和目标端默认从 `/etc/dotm/age/keys.txt` 读取原生私钥，该文件归 `root:root` 所有，权限为 `0600`。当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，`dotm decrypt`、`dotm secret edit`、`dotm key export`、`dotm installer build` 以及本机/远程 `plan`/`apply`/`diff`/`pull` 会自动通过 `/run/dotm/dotm.sock` 在特权服务内存中完成解密或口令封装，无需 `sudo` 且不暴露私钥文件。发起端也可以用 `--identity` 显式指定其他私钥文件。 [age 加密工具](https://age-encryption.org/)
 
 > [!IMPORTANT]
 > 持有该仓库私钥的机器可以解密它能取得的该公钥下的所有密文。把私钥和加密导出保存在配置仓库之外，按需要分发给受信任的目标机。
@@ -88,10 +88,10 @@ dotm key import <与当前公钥匹配的旧暂存文件> --identity <新的私�
 
 如果当前版本的换钥在切换私钥前中断，在同一工作区执行 `dotm key export <新的受保护输出路径>`。轮换时若用了 `--identity`，导出时继续指定同一个私钥文件。该操作按已提交的公钥恢复对应私钥，再生成加密导出。目标机应用配置时从固定的 `/etc/dotm/age/keys.txt` 读取私钥。
 
-首次覆盖已有敏感文件时，dotm 在同目录创建加密备份。可在目标机用当前私钥恢复，也可用备份对应的历史导出在离线环境中恢复。指定输出文件时，dotm 创建权限为 `0600` 的新文件。
+首次覆盖已有敏感文件时，dotm 在同目录创建加密备份。可在目标机用当前私钥恢复（`dotm` 组账号启用 `dotm.socket` 时免 `sudo`；否则需使用 `sudo`），也可用备份对应的历史导出在离线环境中恢复。指定输出文件时，dotm 以调用方自身权限创建 `0600` 的新文件。
 
 ```bash
-sudo dotm decrypt /etc/example/config.bak -o /受保护位置/config.recovered
+dotm decrypt /受保护位置/config.bak -o /受保护位置/config.recovered
 dotm decrypt config.bak -i /安全位置/old-identity.age -o config.recovered
 ```
 
