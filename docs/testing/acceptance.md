@@ -203,7 +203,7 @@ env -u DOTM_LIVECD_CASES bash tests/e2e/livecd-acceptance.sh "$run_id"
 
 | 场景 | 安装方式 | 通过条件 |
 | --- | --- | --- |
-| `online` | 有网卡，UEFI，ESP 挂在 `/boot`，XFS 与独立 XFS `/home` | 从已验签渠道和 Arch 快照预取后安装空盘。冷启动后核对 systemd-boot、普通内核及 initramfs、目标联网和登录。验证并安装随测试介质提供的签名内核升级包，再冷启动，核对新内核版本及刷新后的引导产物。 |
+| `online` | 有网卡，UEFI，ESP 挂在 `/boot`，XFS 与独立 XFS `/home` | 从已验签渠道和 Arch pacman 镜像源预取后安装空盘。冷启动后核对 systemd-boot、普通内核及 initramfs、目标联网和登录。验证并安装随测试介质提供的签名内核升级包，再冷启动，核对新内核版本及刷新后的引导产物。 |
 | `offline` | 无网卡，UEFI，ESP 挂在 `/efi`，Btrfs | 从实际配套包完成空盘安装。目标开机后核对 UKI、Rust 工具链、AUR `hello`、Snapper 历史、nftables 和用户状态。在同一客体完成中断后续装与选择性重装，比较安装 ID、分区 UUID、保留子卷和快照的身份及数据标记，证明恢复和重装按原决定执行。 |
 | `bios` | 无网卡，BIOS，MBR 与 XFS | 从实际配套包空盘安装并移除介质，从系统盘上的 GRUB 冷启动，核对固件、MBR、实际根文件系统和数据盘标记。 |
 

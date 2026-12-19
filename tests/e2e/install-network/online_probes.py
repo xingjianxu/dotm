@@ -23,9 +23,8 @@ LATEST_INDEX = (
     "https://raw.githubusercontent.com/xingjianxu/dotm/"
     "install-release-index/dotm-install-channel.json"
 )
-SNAPSHOT = "2026-12-01"
-ARCHIVE_ROOT = "https://archive.archlinux.org/repos/"
-ARCHIVE = ARCHIVE_ROOT + "2026/12/01"
+TUNA_MIRROR = "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"
+TUNA_CORE_DB = "https://mirrors.tuna.tsinghua.edu.cn/archlinux/core/os/x86_64/core.db"
 CORE_DB = "/core/os/x86_64/core.db"
 RUST_OFFICIAL = "https://static.rust-lang.org"
 RUST_TUNA = "https://mirrors.tuna.tsinghua.edu.cn/rustup"
@@ -81,7 +80,7 @@ if tool == "pacman":
     assert args[-1] == "-Sy", args
     config = Path(args[args.index("--config") + 1])
     assert config.is_relative_to(root), config
-    (root / "snapshot.conf").write_bytes(config.read_bytes())
+    (root / "mirror.conf").write_bytes(config.read_bytes())
     sys.exit(0)
 if tool == "ip" and args == ["-json", "-details", "link", "show"]:
     print("[]")
@@ -168,7 +167,7 @@ use_module "dev/rust", mirror: :official, base_devel: false, profile: :minimal, 
     script = (root / "install-lab.sh").read_text()
     inputs = root / "inputs"
     inputs.mkdir(mode=0o700)
-    for name in ("network.json", "requirements.json", "network.sh", "network.py",
+    for name in ("install.json", "network.json", "requirements.json", "network.sh", "network.py",
                  "resources.py", "channel.sh"):
         (inputs / name).write_bytes(payload(script, name))
     request = json.loads((inputs / "requirements.json").read_bytes())
@@ -208,10 +207,9 @@ class OnlineProbes(unittest.TestCase):
         self.env = os.environ | {
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "DOTM_TEST_PROBES": str(self.root),
-            "DOTM_ARCH_SNAPSHOT": SNAPSHOT,
             "TMPDIR": str(self.root),
         }
-        self.env.pop("DOTM_ARCH_SNAPSHOT_SERVER", None)
+        self.env.pop("DOTM_ARCH_MIRROR", None)
 
     def called(self, tool):
         return [args for name, args in self.calls() if name == tool]
@@ -236,10 +234,11 @@ class OnlineProbes(unittest.TestCase):
         self.assertEqual(list(self.work.iterdir()), [])
         return result
 
-    def r1_source(self, source, name="snapshot"):
+    def r1_source(self, source, name="r1-mirror"):
         work = self.root / name
         work.mkdir()
         command = """
+import json
 import os
 from pathlib import Path
 import runpy
@@ -257,21 +256,22 @@ def run_pacman(args, **kwargs):
 namespace["run"] = run_pacman
 
 work = Path(sys.argv[2])
-print(official_class(work, work / "keys").server)
+install = json.loads(Path(sys.argv[3]).read_bytes())
+print(official_class(work, work / "keys", default_mirror=install.get("arch_mirror")).mirror)
 """
         return subprocess.run(
-            [sys.executable, "-Ic", command, source / "resources.py", work],
+            [sys.executable, "-Ic", command, source / "resources.py", work, source / "install.json"],
             env=self.env, text=True, capture_output=True, timeout=15,
         )
 
-    def assert_shared_selection(self, source, server):
+    def assert_shared_selection(self, source, mirror):
         result = self.r1_source(source)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), server)
-        config = (self.root / "snapshot.conf").read_text()
+        self.assertEqual(result.stdout.strip(), mirror)
+        config = (self.root / "mirror.conf").read_text()
         self.assertIn("--proto =https,file --proto-redir =https", config)
         self.assertEqual([line for line in config.splitlines() if line.startswith("Server = ")],
-                         [f"Server = {server}/$repo/os/$arch"] * 3)
+                         [f"Server = {mirror}"] * 3)
         self.assertEqual(len(self.called("pacman")), 1)
 
     def assert_probe_set(self, expected):
@@ -312,11 +312,11 @@ print(official_class(work, work / "keys").server)
 
     def assert_rust_sources(self, declarations, expected, users):
         source = generate(self.root / "rust", "latest", declarations=declarations)
-        embedded = [ARCHIVE_ROOT, REPOSITORY, LATEST_INDEX, *expected]
-        selected = [ARCHIVE + CORE_DB, REPOSITORY, LATEST_INDEX, *expected]
+        selected = [TUNA_CORE_DB, REPOSITORY, LATEST_INDEX, *expected]
         with self.subTest(entry="generated sources"):
             network = json.loads((source / "network.json").read_bytes())
-            self.assertCountEqual(network["sources"], embedded)
+            self.assertEqual(network["arch_mirror"], TUNA_MIRROR)
+            self.assertCountEqual(network["sources"], selected)
         with self.subTest(entry="online preview"):
             result = subprocess.run(
                 ["bash", source.parent / "install-lab.sh", "plan", "--online", "--unlock"],
@@ -325,9 +325,15 @@ print(official_class(work, work / "keys").server)
             )
             self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
             prefix = "Expected software sources: "
-            sources, = [line.removeprefix(prefix) for line in result.stdout.splitlines()
-                        if line.startswith(prefix)]
-            self.assertCountEqual(sources.split(", "), embedded)
+            lines = result.stdout.splitlines()
+            start = next(i for i, line in enumerate(lines) if line.lstrip().startswith(prefix))
+            collected = [lines[start].lstrip().removeprefix(prefix)]
+            for line in lines[start + 1:]:
+                if line.startswith("    "):
+                    collected.append(line.strip())
+                else:
+                    break
+            self.assertCountEqual(" ".join(collected).split(", "), selected)
             self.assertEqual(self.calls(), [])
         with self.subTest(entry="network probe"):
             # Every unconfigured URL receives 503, including bare stable.
@@ -354,24 +360,23 @@ print(official_class(work, work / "keys").server)
             RUST_TUNA + "/dist/2026-12-01/channel-rust-stable.toml",
         ], 3)
 
-    def test_default_uses_dated_core_database_and_latest_index(self):
+    def test_default_uses_tuna_core_database_and_latest_index(self):
         source = self.installers["latest"]
-        urls = [REPOSITORY, ARCHIVE + CORE_DB, LATEST_INDEX]
+        urls = [REPOSITORY, TUNA_CORE_DB, LATEST_INDEX]
         self.respond(*urls)
         self.connect(source)
         self.assert_probe_set(urls)
-        self.assert_shared_selection(source, ARCHIVE)
+        self.assert_shared_selection(source, TUNA_MIRROR)
 
     def test_latest_reads_install_index_when_source_branch_is_unavailable(self):
-        # Both Arch endpoints can respond here, so the release probe decides
-        # whether we can continue. The source branch's README is unavailable.
-        self.respond(REPOSITORY, ARCHIVE_ROOT, ARCHIVE + CORE_DB, LATEST_INDEX)
+        self.respond(REPOSITORY, TUNA_CORE_DB, LATEST_INDEX)
         self.connect(self.installers["latest"])
-        self.assert_probe_set([REPOSITORY, ARCHIVE + CORE_DB, LATEST_INDEX])
+        self.assert_probe_set([REPOSITORY, TUNA_CORE_DB, LATEST_INDEX])
 
     def test_https_override_preserves_aur_and_rust_source_probes(self):
-        mirror = "https://arch-mirror.example.test/snapshots/2026/12/01"
-        self.env["DOTM_ARCH_SNAPSHOT_SERVER"] = mirror + "/"
+        mirror = "https://arch-mirror.example.test/archlinux"
+        expected_mirror = f"{mirror}/$repo/os/$arch"
+        self.env["DOTM_ARCH_MIRROR"] = mirror + "/"
         urls = [REPOSITORY, mirror + CORE_DB, LATEST_INDEX, "https://aur.archlinux.org/",
                 "https://static.rust-lang.org/dist/channel-rust-stable.toml"]
         self.respond(*urls)
@@ -380,40 +385,57 @@ print(official_class(work, work / "keys").server)
         selected, = [args for args in self.called("curl") if args[-1] == mirror + CORE_DB]
         for restriction in ("--proto", "--proto-redir"):
             self.assertEqual(selected[selected.index(restriction) + 1], "=https")
-        self.assert_shared_selection(self.extra, mirror)
+        self.assert_shared_selection(self.extra, expected_mirror)
 
-    def test_local_snapshot_only_probes_remaining_remote_sources(self):
-        snapshot = self.root / "mirror" / "2026/12/01"
+    def test_custom_template_mirror_override(self):
+        template = "https://arch-mirror.example.test/custom/$repo/$arch"
+        self.env["DOTM_ARCH_MIRROR"] = template
+        core_db = "https://arch-mirror.example.test/custom/core/x86_64/core.db"
+        urls = [REPOSITORY, core_db, LATEST_INDEX]
+        self.respond(*urls)
+        self.connect(self.installers["latest"])
+        self.assert_probe_set(urls)
+        self.assert_shared_selection(self.installers["latest"], template)
+
+    def test_local_mirror_only_probes_remaining_remote_sources(self):
+        mirror_dir = self.root / "mirror" / "archlinux"
         for repo in ("core", "extra", "multilib"):
-            database = snapshot / repo / "os/x86_64" / f"{repo}.db"
+            database = mirror_dir / repo / "os/x86_64" / f"{repo}.db"
             database.parent.mkdir(parents=True)
-            database.write_bytes(b"isolated snapshot fixture")
-        server = snapshot.as_uri()
-        self.env["DOTM_ARCH_SNAPSHOT_SERVER"] = server
+            database.write_bytes(b"isolated mirror fixture")
+        server = mirror_dir.as_uri()
+        self.env["DOTM_ARCH_MIRROR"] = server
         self.respond(REPOSITORY, LATEST_INDEX)
         self.connect(self.installers["latest"])
         self.assert_probe_set([REPOSITORY, LATEST_INDEX])
-        self.assert_shared_selection(self.installers["latest"], server)
+        self.assert_shared_selection(self.installers["latest"], f"{server}/$repo/os/$arch")
 
     def test_invalid_override_fails_before_probe_or_network_changes(self):
         self.respond(REPOSITORY, LATEST_INDEX)
         source = self.installers["latest"]
         for index, override in enumerate((
-            {"DOTM_ARCH_SNAPSHOT_SERVER": "https://archive.example.test/2026/12/02"},
-            {"DOTM_ARCH_SNAPSHOT_SERVER": "http://archive.example.test/2026/12/01"},
-            {"DOTM_ARCH_SNAPSHOT_SERVER": "file://other-host/2026/12/01"},
-            {"DOTM_ARCH_SNAPSHOT_SERVER": "https://a:b@archive.example.test/2026/12/01"},
-            {"DOTM_ARCH_SNAPSHOT_SERVER": "https://archive.example.test/2026/12/01#other"},
-            {"DOTM_ARCH_SNAPSHOT": "2026-02-30"},
+            {"DOTM_ARCH_MIRROR": "http://mirror.example.test/archlinux"},
+            {"DOTM_ARCH_MIRROR": "file://other-host/archlinux"},
+            {"DOTM_ARCH_MIRROR": "https://a:b@mirror.example.test/archlinux"},
+            {"DOTM_ARCH_MIRROR": "https://mirror.example.test/archlinux#other"},
+            {"DOTM_ARCH_MIRROR": "https://mirror.example.test/archlinux?x=1"},
+            {"DOTM_ARCH_MIRROR": "https://mirror.example.test/archlinux/$arch"},
+            {"DOTM_ARCH_MIRROR": "https://mirror.example.test/archlinux/$repo/$machine"},
+            {"DOTM_ARCH_MIRROR": "https://mirror.example.test:00080/archlinux"},
+            {"DOTM_ARCH_MIRROR": "https://[:::]/archlinux"},
+            {"DOTM_ARCH_MIRROR": "https://[fe80::1%eth0]/archlinux"},
+            {"DOTM_ARCH_MIRROR": "https://[fe80::1%`id`]/archlinux"},
+            {"DOTM_ARCH_MIRROR": "file:////"},
+            {"DOTM_ARCH_MIRROR": ""},
         )):
             with self.subTest(override=override):
                 env = self.env.copy()
                 self.env |= override
                 try:
                     result = self.connect(source, expected=1)
-                    self.assertIn("Arch 快照", result.stderr)
+                    self.assertIn("Arch 镜像源", result.stderr)
                     self.assertNotIn("a:b@", result.stderr)
-                    result = self.r1_source(source, f"snapshot-{index}")
+                    result = self.r1_source(source, f"mirror-{index}")
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(self.calls(), [])
                 finally:
@@ -426,7 +448,7 @@ print(official_class(work, work / "keys").server)
                 source = self.installers[selector]
                 endpoint = RELEASE_API + ("/releases/latest" if selector == "stable"
                                           else f"/releases/tags/{selector}")
-                self.respond(REPOSITORY, RELEASE_API, ARCHIVE_ROOT, ARCHIVE + CORE_DB,
+                self.respond(REPOSITORY, RELEASE_API, TUNA_CORE_DB,
                              extra={endpoint: {"GET": 404}})
                 self.connect(source)
                 probes = {args[-1] for args in self.called("curl")}
@@ -449,12 +471,12 @@ print(official_class(work, work / "keys").server)
         self.respond(
             REPOSITORY, extra={
                 LATEST_INDEX: {"HEAD": 405, "GET": 206},
-                ARCHIVE + CORE_DB: {"HEAD": 501, "GET": 206},
+                TUNA_CORE_DB: {"HEAD": 501, "GET": 206},
             },
         )
         self.connect(self.installers["latest"])
-        self.assert_probe_set([REPOSITORY, LATEST_INDEX, ARCHIVE + CORE_DB])
-        for url in (LATEST_INDEX, ARCHIVE + CORE_DB):
+        self.assert_probe_set([REPOSITORY, LATEST_INDEX, TUNA_CORE_DB])
+        for url in (LATEST_INDEX, TUNA_CORE_DB):
             head, get = [args for args in self.called("curl") if args[-1] == url]
             self.assertIn("--head", head)
             self.assertNotIn("--head", get)
@@ -463,7 +485,7 @@ print(official_class(work, work / "keys").server)
 
     def test_transport_failure_still_allows_offline_selection(self):
         self.respond(
-            ARCHIVE_ROOT, ARCHIVE + CORE_DB, extra={REPOSITORY: {"HEAD": 0}},
+            TUNA_CORE_DB, extra={REPOSITORY: {"HEAD": 0}},
         )
         status, _ = run_pty(self.connect_args(self.installers["latest"]), self.env,
                             [("选择 [1-7]: ".encode(), b"6")])

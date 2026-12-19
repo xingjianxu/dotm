@@ -267,7 +267,14 @@ fn livecd_i1_contract() {
     let site = Workspace::new();
     checked(site.generate());
     let help = checked(site.livecd(&["--help"]));
-    for option in ["--resume", "--state", "--work-dir", "--rebuild", "--keep"] {
+    for option in [
+        "--mirror",
+        "--resume",
+        "--state",
+        "--work-dir",
+        "--rebuild",
+        "--keep",
+    ] {
         assert!(help.contains(option), "missing {option} from {help}");
     }
     let preview = checked(site.livecd(&["plan", "--online"]));
@@ -278,6 +285,64 @@ fn livecd_i1_contract() {
         (
             &["--online", "--resources", "bad.tar.zst"][..],
             "--resources",
+        ),
+        (
+            &[
+                "--offline",
+                "--mirror",
+                "https://mirrors.ustc.edu.cn/archlinux",
+            ][..],
+            "--mirror",
+        ),
+        (
+            &[
+                "--resources",
+                "bad.tar.zst",
+                "--mirror",
+                "https://mirrors.ustc.edu.cn/archlinux",
+            ][..],
+            "--mirror",
+        ),
+        (
+            &[
+                "--resume",
+                "--mirror",
+                "https://mirrors.ustc.edu.cn/archlinux",
+            ][..],
+            "--mirror",
+        ),
+        (
+            &[
+                "plan",
+                "--online",
+                "--mirror",
+                "https://a.example/archlinux",
+                "--mirror",
+                "https://b.example/archlinux",
+            ][..],
+            "--mirror",
+        ),
+        (
+            &[
+                "plan",
+                "--online",
+                "--mirror",
+                "http://insecure.example/archlinux",
+            ][..],
+            "Arch mirror",
+        ),
+        (
+            &["plan", "--online", "--mirror", "https://[:::]/archlinux"][..],
+            "Arch mirror",
+        ),
+        (
+            &[
+                "plan",
+                "--online",
+                "--mirror",
+                "https://[fe80::1%`id`]/archlinux",
+            ][..],
+            "Arch mirror",
         ),
         (
             &["--preserve-data", "--format-data", "archive"][..],

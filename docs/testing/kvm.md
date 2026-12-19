@@ -101,8 +101,8 @@ scripts/kvm/install-lab.sh down install-uefi
 | `DOTM_LIVECD_SSH_CONFIG` | 宿主机可读的 VM-A SSH 配置绝对路径。别名 `admin-a` 使用普通用户并可非交互 `sudo`，以便从本轮 Arch 工具链准备实际安装材料。 |
 | `DOTM_LIVECD_RELEASE_DIR` | 宿主机上的只读发行输入目录，包含 `trusted-root.jsonl`、`verified-index.json`、`verified.json` 和单个匹配的 `dotm-*.pkg.tar.zst`。按下文保存真实 `latest` 认证结果。 |
 | `DOTM_LIVECD_PRODUCT_SHA` | 上述发行包对应的完整 Git SHA，应在本地 `origin/master` 的历史上。检出相同的产品源码。若测试或文档另有改动，确认产品源码和构建输入仍与该发行提交一致，并记录验收脚本所在提交或差异。 |
-| `DOTM_LIVECD_KERNEL` | 用于在线场景升级的 Arch `linux-*.pkg.tar.zst` 绝对路径，旁边应有同名追加 `.sig` 的官方包签名。选择比安装快照中内核更新且可在同一客体启动的版本。 |
-| `DOTM_ARCH_SNAPSHOT` | Arch 软件源快照日期，格式 `YYYY-MM-DD`。选择与 VM-A 和 LiveCD 信任材料相容的快照，保留日期和来源。 |
+| `DOTM_LIVECD_KERNEL` | 用于在线场景升级的 Arch `linux-*.pkg.tar.zst` 绝对路径，旁边应有同名追加 `.sig` 的官方包签名。选择比安装镜像源中内核更新且可在同一客体启动的版本。 |
+| `DOTM_ARCH_MIRROR` | 可选。Arch pacman 官方镜像源地址（HTTPS 或本地 `file:///`），未设置时默认使用 TUNA 镜像源 `https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`。 |
 | `DOTM_ARCH_AUR_CACHE` | `offline` 场景必需。VM-A 内事先准备的 root 专用 `0700` 缓存目录的绝对路径，供构建离线资源。该目录不挂入测试目标。 |
 | `DOTM_LAB_ROOT` | 可选。已存在的绝对数据根，默认为 `/data/dotm`，包含同一套 `images/` 和 `runs/` 结构。数据根使用实际路径，数据根和 `runs/` 均由当前用户拥有。 |
 

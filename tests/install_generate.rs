@@ -859,3 +859,192 @@ use_module 'network/networkmanager', connections: {
     assert!(report.contains("referenced secrets: verified"), "{report}");
     site.assert_cleanup();
 }
+
+#[test]
+fn installer_uses_tuna_pacman_mirror_by_default_and_supports_overrides() {
+    let site = Workspace::new();
+    let tuna = "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch";
+    let tuna_db = "https://mirrors.tuna.tsinghua.edu.cn/archlinux/core/os/x86_64/core.db";
+
+    success(site.generate(&[]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let install: Value =
+        serde_json::from_slice(&payload(&script, "install.json").unwrap()).unwrap();
+    assert_eq!(install["arch_mirror"], tuna);
+    let network: Value =
+        serde_json::from_slice(&payload(&script, "network.json").unwrap()).unwrap();
+    assert_eq!(network["arch_mirror"], tuna);
+    let sources = network["sources"].as_array().unwrap();
+    assert!(
+        sources.iter().any(|entry| entry == tuna_db),
+        "expected default TUNA core.db in {network}"
+    );
+    assert!(
+        !sources.iter().any(|entry| entry
+            .as_str()
+            .is_some_and(|s| s.contains("archive.archlinux.org"))),
+        "unexpected archive snapshot source in {network}"
+    );
+
+    site.restrict_runtime();
+    let default_plan = success(site.plan(&["--online"]));
+    assert!(
+        default_plan.contains(&format!("Arch mirror: {tuna}")),
+        "{default_plan}"
+    );
+    assert!(default_plan.contains(tuna_db), "{default_plan}");
+    assert!(!default_plan.contains("Arch snapshot"), "{default_plan}");
+
+    let ustc_root = "https://mirrors.ustc.edu.cn/archlinux/";
+    let ustc = "https://mirrors.ustc.edu.cn/archlinux/$repo/os/$arch";
+    let ustc_db = "https://mirrors.ustc.edu.cn/archlinux/core/os/x86_64/core.db";
+    let env_plan = success(
+        site.bash(&[SCRIPT, "plan", "--online"])
+            .env("DOTM_ARCH_MIRROR", ustc_root)
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        env_plan.contains(&format!("Arch mirror: {ustc}")),
+        "{env_plan}"
+    );
+    assert!(env_plan.contains(ustc_db), "{env_plan}");
+    assert!(!env_plan.contains(tuna_db), "{env_plan}");
+
+    let custom_template = "https://mirror.example.test/arch/$repo/$arch";
+    let custom_db = "https://mirror.example.test/arch/core/x86_64/core.db";
+    let flag_plan = success(
+        site.bash(&[SCRIPT, "plan", "--online", "--mirror", custom_template])
+            .env("DOTM_ARCH_MIRROR", ustc_root)
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        flag_plan.contains(&format!("Arch mirror: {custom_template}")),
+        "{flag_plan}"
+    );
+    assert!(flag_plan.contains(custom_db), "{flag_plan}");
+    assert!(!flag_plan.contains(ustc_db), "{flag_plan}");
+
+    site.host(&format!(
+        r#"
+install do
+  mirror "{ustc_root}"
+end
+"#
+    ));
+    success(site.generate(&[]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let install: Value =
+        serde_json::from_slice(&payload(&script, "install.json").unwrap()).unwrap();
+    assert_eq!(install["arch_mirror"], ustc);
+    let network: Value =
+        serde_json::from_slice(&payload(&script, "network.json").unwrap()).unwrap();
+    assert_eq!(network["arch_mirror"], ustc);
+    assert!(
+        network["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry == ustc_db),
+        "{network}"
+    );
+
+    success(site.generate(&["--mirror", custom_template]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let install: Value =
+        serde_json::from_slice(&payload(&script, "install.json").unwrap()).unwrap();
+    assert_eq!(install["arch_mirror"], custom_template);
+    let network: Value =
+        serde_json::from_slice(&payload(&script, "network.json").unwrap()).unwrap();
+    assert_eq!(network["arch_mirror"], custom_template);
+    assert!(
+        network["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry == custom_db),
+        "{network}"
+    );
+
+    let local_mirror = "file:///srv/local-arch";
+    success(site.generate(&["--mirror", local_mirror]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let network: Value =
+        serde_json::from_slice(&payload(&script, "network.json").unwrap()).unwrap();
+    assert_eq!(
+        network["arch_mirror"],
+        "file:///srv/local-arch/$repo/os/$arch"
+    );
+    assert!(
+        network["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| !entry.as_str().unwrap_or_default().starts_with("file://")),
+        "{network}"
+    );
+    let local_plan = success(site.plan(&["--online"]));
+    assert!(
+        local_plan.contains("Arch mirror: file:///srv/local-arch/$repo/os/$arch"),
+        "{local_plan}"
+    );
+
+    let ipv6_mirror = "https://[::1]:8443/archlinux";
+    success(site.generate(&["--mirror", ipv6_mirror]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let install: Value =
+        serde_json::from_slice(&payload(&script, "install.json").unwrap()).unwrap();
+    assert_eq!(
+        install["arch_mirror"],
+        "https://[::1]:8443/archlinux/$repo/os/$arch"
+    );
+    let ipv6_plan = success(site.plan(&["--online"]));
+    assert!(
+        ipv6_plan.contains("Arch mirror: https://[::1]:8443/archlinux/$repo/os/$arch"),
+        "{ipv6_plan}"
+    );
+
+    for bad in [
+        "http://mirrors.tuna.tsinghua.edu.cn/archlinux",
+        "https://user:pass@mirrors.tuna.tsinghua.edu.cn/archlinux",
+        "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$arch",
+        "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/$machine",
+        "https://mirrors.tuna.tsinghua.edu.cn/archlinux?x=1",
+        "https://mirrors.tuna.tsinghua.edu.cn:00080/archlinux",
+        "https://[:::]/archlinux",
+        "https://[fe80::1%eth0]/archlinux",
+        "https://[fe80::1%`id`]/archlinux",
+        "file://other-host/archlinux",
+        "file:///",
+        "file:////",
+    ] {
+        failure(site.generate(&["--mirror", bad]), "镜像源");
+    }
+
+    for bad in [
+        "http://insecure.example/archlinux",
+        "https://[:::]/archlinux",
+        "https://[fe80::1%eth0]/archlinux",
+        "https://mirror.example:00080/archlinux",
+        "file:////",
+    ] {
+        site.host(&format!(
+            r#"
+install do
+  mirror "{bad}"
+end
+"#
+        ));
+        failure(site.generate(&[]), "mirror");
+    }
+
+    site.host("");
+    success(site.generate(&[]));
+    site.put(&format!("repo/subdir/{RESOURCES}"), unrelated_archive());
+    failure(
+        site.plan(&["--mirror", "https://mirrors.ustc.edu.cn/archlinux"]),
+        "resource",
+    );
+    site.assert_cleanup();
+}

@@ -20,13 +20,13 @@
 
 LiveCD 连通软件来源后，在独立于待安装磁盘的私有工作区预取资源。验签工具、包数据库、下载缓存和密钥环也放在此工作区。工作区须允许执行程序，并有足够空间容纳临时验证环境和完整的软件事务。
 
-安装器从本轮选定的 Arch 快照解析 `github-cli` 及其依赖，使用 LiveCD 自带的 Arch 信任材料核对每个包的官方签名，通过空包数据库事务检查依赖，再将已验证的文件暂存到临时 Arch 根。获取 GitHub 和 Sigstore 的信任根及核对发行证明时，`gh` 在该根中使用临时配置及 LiveCD 的 DNS 和 TLS 信任。LiveCD 的全局 pacman 配置、已装软件和密钥环保持原状。此阶段遇到签名、依赖或连接错误即停止预取。[Arch 官方 github-cli 包](https://archlinux.org/packages/extra/x86_64/github-cli/) · [GitHub CLI 信任根](https://cli.github.com/manual/gh_attestation_trusted-root)
+安装器从本轮选定的最新 Arch pacman 镜像源解析 `github-cli` 及其依赖，使用 LiveCD 自带的 Arch 信任材料核对每个包的官方签名，通过空包数据库事务检查依赖，再将已验证的文件暂存到临时 Arch 根。获取 GitHub 和 Sigstore 的信任根及核对发行证明时，`gh` 在该根中使用临时配置及 LiveCD 的 DNS 和 TLS 信任。LiveCD 的全局 pacman 配置、已装软件和密钥环保持原状。此阶段遇到签名、依赖或连接错误即停止预取。[Arch 官方 github-cli 包](https://archlinux.org/packages/extra/x86_64/github-cli/) · [GitHub CLI 信任根](https://cli.github.com/manual/gh_attestation_trusted-root)
 
-安装器按脚本指定的 dotm 渠道取得一次发行索引，核对发布者、全部所需能力和配套软件包的 SHA-256。随后释放临时验证环境，在同一 Arch 快照上调用 `prepare-arch.sh`。该入口单独取得软件需求和已验发行物，构建环境不接收配置包、解锁密钥或网络凭据。输出目录和解包归档遵守同一清单格式，授权擦除前仍须核对资源及空白 pacman 事务。
+安装器按脚本指定的 dotm 渠道取得一次发行索引，核对发布者、全部所需能力和配套软件包的 SHA-256。随后释放临时验证环境，在同一 Arch 镜像源上调用 `prepare-arch.sh`。该入口单独取得软件需求和已验发行物，构建环境不接收配置包、解锁密钥或网络凭据。输出目录和解包归档遵守同一清单格式，授权擦除前仍须核对资源及空白 pacman 事务。
 
 ## Arch 软件事务
 
-- 路径默认使用 Arch Linux Archive 中 UTC 两天前的同一日期快照。可用 `DOTM_ARCH_SNAPSHOT=YYYY-MM-DD` 指定日期。可用 `DOTM_ARCH_SNAPSHOT_SERVER` 指定同一日期的 HTTPS 或本地文件快照目录，末段应为 `/YYYY/MM/DD`。三份官方仓库共用该目录。[Arch Linux Archive](https://wiki.archlinux.org/title/Arch_Linux_Archive)
+- 默认直接使用最新的 TUNA 官方镜像源 `https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`，不再使用 Arch Linux Archive 仓库快照。可通过主机声明 `install { mirror ... }`、构建选项 `dotm installer build --mirror <URL>`、安装脚本选项 `--mirror <URL>` 或环境变量 `DOTM_ARCH_MIRROR` 指定其他 HTTPS 或本地 `file:///` pacman 镜像源。传入镜像根地址（如 `https://mirrors.ustc.edu.cn/archlinux`）时自动规范化为 `/$repo/os/$arch` 模板；传入含占位符的模板地址时仅允许 `$repo` 与 `$arch` 且必须包含 `$repo`。`core`、`extra`、`multilib` 三份官方仓库共用该镜像模板。
 - 基础事务补齐 `base`、`archlinux-keyring`，并在全新的 pacman 数据库中展开官方包组、虚拟提供项和依赖。管理机已安装的软件不参与解析。生成器负责枚举现场可选的内核、固件、微码、引导器、文件系统工具和 Snapper。安装器在持有全部候选包的前提下执行现场决策。
 - 官方包使用 Arch 原生 OpenPGP 签名，在独立的 Arch 密钥环中核验发布者与包内容。仓库索引签名如存在也必须通过。AUR 和已验证的 dotm 发行包由本轮的独立事务密钥签名。只在隔离的临时 pacman 密钥环信任该公钥。安装前先用官方密钥环独立核对官方包，再引入清单约束的事务公钥。整个本地事务强制验证每个包的签名。[pacman 签名策略](https://man.archlinux.org/man/pacman.conf.5.en)
 - AUR 依据 HTTPS 提供的包信息及 Git 提交读取 `.SRCINFO`，解析官方与 AUR 构建依赖。虚拟依赖先搜索提供者名称，再批量查询包详情，按详情中的提供项及其版本筛选。包缺少唯一匹配的 AUR 提供者时报告失败。源签名核验与下载由 makepkg 在专用非 root 用户及临时 Arch 根中执行。依赖安装事务跳过构建根里的包脚本和 hook。实际构建在无外部网络的命名空间中运行。该步骤需要所有构建输入在源码获取阶段就绪。工作目录和环境不含管理机的家目录、私钥或配置包。[AUR RPC](https://wiki.archlinux.org/title/Aurweb_RPC_interface) · [AUR .SRCINFO](https://man.archlinux.org/man/SRCINFO.5.en)
@@ -34,7 +34,7 @@ LiveCD 连通软件来源后，在独立于待安装磁盘的私有工作区预�
 
 ## 清单、归档与调用
 
-`manifest.json` 版本为 1。记录架构、Arch 快照日期、需求的语义摘要、完整 dotm 发布清单、软件包和 Rust 资源。文件表为每个载荷记录安全相对路径、字节数和 SHA-256。包条目记录版本、架构、来源和签名路径。清单必须包含基础事务已准备的 `base`、`archlinux-keyring`、`dotm` 和 dotm 直接依赖的 `glibc`。缺少其中任意包时，清单校验会在求解 pacman 事务前点名缺项。AUR 包另有源提交、源码摘要、构建依赖版本和构建锁摘要。Rust 条目记录镜像来源、渠道和版本，组件条目同时记录目标三元组。
+`manifest.json` 版本为 1。记录架构、Arch 镜像源模板（`arch_mirror`）、需求的语义摘要、完整 dotm 发布清单、软件包和 Rust 资源。文件表为每个载荷记录安全相对路径、字节数和 SHA-256。包条目记录版本、架构、来源和签名路径。清单必须包含基础事务已准备的 `base`、`archlinux-keyring`、`dotm` 和 dotm 直接依赖的 `glibc`。缺少其中任意包时，清单校验会在求解 pacman 事务前点名缺项。AUR 包另有源提交、源码摘要、构建依赖版本和构建锁摘要。Rust 条目记录镜像来源、渠道和版本，组件条目同时记录目标三元组。
 
 使用受信安装脚本预先固定的清单 SHA-256 校验随附资源。资源归档使用 zstd 压缩的 ustar 流，首项是 `manifest.json`。校验器先核对完整清单及需求配对，再逐项流式校验并写入私有暂存目录。目录对外发布前拒绝额外、重复、越界、符号链接、硬链接、特殊文件和不匹配的数据。输入迭代不遵循归档中的路径权限或属主。安装脚本与清单的信任来自生成和交付流程。
 

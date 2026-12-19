@@ -25,7 +25,6 @@ import warnings
 
 RUNTIME = Path("/run")
 NETWORK_DIR = RUNTIME / "systemd/network"
-ARCH_SNAPSHOT = "https://archive.archlinux.org/repos/"
 DEVICE = re.compile(r"[a-zA-Z0-9_.-]{1,15}")
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
 VIRTUAL_TYPES = {"bond", "bridge", "vlan"}
@@ -123,20 +122,27 @@ def parse_sources(data):
     return list(dict.fromkeys(sources))
 
 
-def effective_sources(sources):
-    if ARCH_SNAPSHOT not in sources:
+def effective_sources(sources, default_mirror=None):
+    if default_mirror is None:
         return sources
-    # G1 records the archive root because the snapshot is selected on the LiveCD.
-    # Use the same dated source and validation as the Arch transaction.
+    # Resolve the effective Arch pacman mirror using the same rules as resources.py.
     arch = runpy.run_path(str(Path(__file__).with_name("resources.py")))
     try:
-        _, server = arch["arch_snapshot_source"]()
+        default_normalized = arch["normalize_arch_mirror"](default_mirror)
+        mirror = arch["arch_mirror_source"](default_normalized)
     except ValueError:
-        raise NetworkError("Arch 快照须使用有效的日期和同日 HTTPS 或本地 file 仓库") from None
-    if urlsplit(server).scheme == "file":
-        return [source for source in sources if source != ARCH_SNAPSHOT]
-    database = f"{server}/core/os/x86_64/core.db"
-    return list(dict.fromkeys(database if source == ARCH_SNAPSHOT else source for source in sources))
+        raise NetworkError("Arch 镜像源须为有效的 HTTPS 或本地 file:/// pacman 镜像地址") from None
+    default_db = (
+        f"{arch['expand_arch_mirror'](default_normalized, 'core')}/core.db"
+        if urlsplit(default_normalized).scheme == "https"
+        else None
+    )
+    if urlsplit(mirror).scheme == "file":
+        return [source for source in sources if source != default_db]
+    database = f"{arch['expand_arch_mirror'](mirror, 'core')}/core.db"
+    if default_db in sources:
+        return list(dict.fromkeys(database if source == default_db else source for source in sources))
+    return list(dict.fromkeys([*sources, database]))
 
 
 def probe(sources):
@@ -933,7 +939,7 @@ def network_lock():
 
 def connect(source_dir, work):
     data = read_json(source_dir / "network.json")
-    sources = effective_sources(parse_sources(data))
+    sources = effective_sources(parse_sources(data), data.get("arch_mirror"))
     if probe(sources):
         message("已可访问安装源")
         return 0

@@ -5,7 +5,7 @@ set -euo pipefail
 umask 077
 
 dir=$1 case=$2 component=$3 version=$4 binary_sha=$5 cli=$6
-export DOTM_LIVECD_PRODUCT_SHA=$7 DOTM_ARCH_SNAPSHOT=$8 DOTM_ARCH_AUR_CACHE=$9
+export DOTM_LIVECD_PRODUCT_SHA=$7 DOTM_ARCH_MIRROR=$8 DOTM_ARCH_AUR_CACHE=$9
 package_sha=${10}
 export DOTM_LIVECD_EXPECTED_VERSION=$version
 cd -- "$dir"

@@ -4,19 +4,20 @@ install_usage() {
     printf '%s\n' \
         "$(_install_paint 1 '1' 'Usage:')" \
         '  bash SCRIPT [plan] [--online | --offline] [--resources PATH]' \
-        '              [--identity PATH] [--device DISK=PATH ...]' \
+        '              [--mirror URL] [--identity PATH] [--device DISK=PATH ...]' \
         '              [--preserve-data | --format-data DISK ...]' \
         '              [--rebuild OBJECT ...] [--keep OBJECT ...]' \
         '              [--work-dir DIR] [--state DIR] [--resume]' \
         '' \
         "$(_install_paint 1 '1' 'Notes:')" \
+        '  - --mirror overrides the Arch pacman mirror for online mode (default: TUNA or build-time setting).' \
         '  - plan accepts --unlock to verify the included identity interactively.' \
         '  - --resume uses saved disk selections; supply the same device bindings and state directory.' \
         '  - Work defaults to /tmp and state to /run/dotm-install-HOST.'
 }
 
 install_main() {
-    local plan=0 mode=auto archive='' identity='' unlock=0 preserve=0 resume=0
+    local plan=0 mode=auto archive='' mirror='' identity='' unlock=0 preserve=0 resume=0
     local state='' work=''
     local -a devices=() format_disks=() choices=() policies=()
     local -A objects=()
@@ -33,12 +34,15 @@ install_main() {
                 mode=${1#--}
                 shift
                 ;;
-            --resources|--identity|--device|--format-data|--keep|--rebuild|--state|--work-dir)
+            --resources|--mirror|--identity|--device|--format-data|--keep|--rebuild|--state|--work-dir)
                 [[ ${2:-} && $2 != --* ]] || { install_error "$1 requires a value"; return 1; }
                 case $1 in
                     --resources)
                         [[ -z $archive ]] || { install_error '--resources was provided twice'; return 1; }
                         archive=$2 ;;
+                    --mirror)
+                        [[ -z $mirror ]] || { install_error '--mirror was provided twice'; return 1; }
+                        mirror=$2 ;;
                     --identity)
                         [[ -z $identity ]] || { install_error '--identity was provided twice'; return 1; }
                         identity=$2 ;;
@@ -83,8 +87,24 @@ install_main() {
     if [[ $mode == online && $archive ]]; then
         install_error '--resources and --online are mutually exclusive'; return 1
     fi
+    if [[ -n $mirror && ( $mode == offline || -n $archive ) ]]; then
+        install_error '--mirror cannot be used with --offline or --resources'; return 1
+    fi
+    if ((resume)) && [[ -n $mirror ]]; then
+        install_error '--mirror cannot be used with --resume'; return 1
+    fi
     if ((plan)); then
         install_select_resources "$mode" "$archive" || return
+        if [[ -n $mirror ]]; then
+            [[ $INSTALL_MODE == online ]] || {
+                install_error '--mirror cannot be used with offline resources; pass --online to install from a mirror'
+                return 1
+            }
+            export DOTM_ARCH_MIRROR=$mirror
+        fi
+        if [[ $INSTALL_MODE == online ]]; then
+            python3 -I "$INSTALL_DIR/resources.py" arch-mirror "$INSTALL_DIR/install.json" >/dev/null || return
+        fi
         if ((unlock)) || [[ -n $identity ]]; then install_unlock "$identity" || return; fi
         install_plan "${devices[@]}" "${policies[@]}" "${format_disks[@]}" "${choices[@]}"
         return
@@ -101,7 +121,7 @@ install_main() {
     [[ $(readlink /proc/self/ns/mnt) != "$DOTM_INSTALL_PRIVATE_MOUNT_NS" ]] ||
         { install_error 'could not isolate installation mounts'; return 1; }
     unset DOTM_INSTALL_PRIVATE_MOUNT_NS
-    install_run "$resume" "$mode" "$archive" "$identity" "$state" "$work" \
+    install_run "$resume" "$mode" "$archive" "$mirror" "$identity" "$state" "$work" \
         "${devices[@]}" "${policies[@]}" "${format_disks[@]}" "${choices[@]}"
 }
 
@@ -471,9 +491,9 @@ install_finalize() {
 }
 
 install_run() {
-    local resume=$1 mode=$2 archive=$3 identity=$4 state=$5 work=$6
-    shift 6
-    local i network_status=0 accounts mount live_media
+    local resume=$1 mode=$2 archive=$3 mirror=$4 identity=$5 state=$6 work=$7
+    shift 7
+    local i network_status=0 accounts mount live_media arch_mirror=''
     local -a inspect=() protections=()
 
     source "$INSTALL_DIR/disk-data.sh"
@@ -523,6 +543,16 @@ install_run() {
     else
         install_metadata path "$INSTALL_STATE" new || return
         install_select_resources "$mode" "$archive" || return
+        if [[ -n $mirror ]]; then
+            [[ $INSTALL_MODE == online ]] || {
+                install_error '--mirror cannot be used with offline resources; pass --online to install from a mirror'
+                return 1
+            }
+            export DOTM_ARCH_MIRROR=$mirror
+        fi
+        if [[ $INSTALL_MODE == online ]]; then
+            arch_mirror=$(python3 -I "$INSTALL_DIR/resources.py" arch-mirror "$INSTALL_DIR/install.json") || return
+        fi
         INSTALL_ID=$(install_metadata id) || return
     fi
     for i in "$INSTALL_STATE" "$INSTALL_WORK_BASE"; do
@@ -553,6 +583,9 @@ install_run() {
     boot_plan "$INSTALL_DIR" "$INSTALL_DIR" >"$INSTALL_BOOT_PLAN/boot.json" || return
     INSTALL_BOOT_STRATEGY=$(jq -er .strategy "$INSTALL_BOOT_PLAN/boot.json") || return
     install_info "Mode: $INSTALL_MODE; boot strategy: $INSTALL_BOOT_STRATEGY"
+    if [[ -n $arch_mirror ]]; then
+        install_info "Arch mirror: $arch_mirror"
+    fi
     install_info 'Inspecting target disks and verifying layout'
     reinstall_install_plan "$INSTALL_SCRIPT" "$resume" --state "$INSTALL_STATE/disk" "${inspect[@]}" "${protections[@]}" "$@" ||
         return

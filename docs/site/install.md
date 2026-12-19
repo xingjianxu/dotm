@@ -7,6 +7,7 @@ install do
   bootloader :auto
   kernel :linux
   dotm_channel :latest
+  mirror "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"
 end
 
 disks do
@@ -14,7 +15,7 @@ disks do
 end
 ```
 
-省略安装选项时使用上例设置。多个内核按声明顺序保存，例如 `kernel :linux, :linux_lts`，第一个作为默认启动项。磁盘配置见[离线分区与 Snapper](./disks.md)。
+省略安装选项时使用上例设置。多个内核按声明顺序保存，例如 `kernel :linux, :linux_lts`，第一个作为默认启动项。`mirror` 指定安装阶段使用的最新 pacman 官方镜像源，默认使用清华 TUNA 镜像源，支持写镜像根地址（如 `"https://mirrors.ustc.edu.cn/archlinux"`，会自动补全 `/$repo/os/$arch`）或完整的 pacman 模板地址。磁盘配置见[离线分区与 Snapper](./disks.md)。
 
 ## 在管理机上生成
 
@@ -22,11 +23,12 @@ end
 
 ```bash
 dotm installer build --host lab
+dotm installer build --host lab --mirror https://mirrors.ustc.edu.cn/archlinux
 dotm installer build --host lab --identity /安全位置/lab-identity.age --output install-lab-embedded.sh
 dotm installer build --host lab --output /media/usb/node.sh --no-identities
 ```
 
-默认文件 `install-lab.sh` 输出到当前目录。新脚本验证通过后会直接覆盖同名文件。工作区已初始化密钥时，生成器默认读取发起端的 `/etc/dotm/age/keys.txt`，再提示设置加密脚本内私钥的安装口令。
+默认文件 `install-lab.sh` 输出到当前目录。新脚本验证通过后会直接覆盖同名文件。导出脚本默认直接使用最新的 TUNA pacman 镜像源（不使用 Arch 仓库快照），构建时可用 `--mirror <URL>` 覆盖默认镜像源（同时对 `--offline` 离线拉包生效）。工作区已初始化密钥时，生成器默认读取发起端的 `/etc/dotm/age/keys.txt`，再提示设置加密脚本内私钥的安装口令。
 
 普通用户可以通过 `--identity` 指定自己有权读取的原生私钥文件或加密导出。例如，使用上例的加密导出时，先输入导出口令，再设置不同的安装口令。私钥必须与工作区公钥配对。
 
@@ -44,11 +46,12 @@ dotm installer build --host lab --offline
 
 ```bash
 bash install-lab.sh plan
+bash install-lab.sh plan --mirror https://mirrors.ustc.edu.cn/archlinux
 bash install-lab.sh plan --offline --resources /usb/install-lab.tar.zst
 bash install-lab.sh plan --identity /usb/identity.txt --device system=/dev/vda
 ```
 
-有同名归档时先检查配对，否则预览联网方案。可以用 `--online` 忽略同目录归档，或用 `--offline` 要求资源在现场可读。配对错误会终止预览。预览展示选盘、启动模式、软件来源和待确认项，不联网或修改目标盘。选盘未绑定时，分别列出已有布局和空白系统盘对应的重建范围。加 `--unlock` 可以提前验证脚本内置密钥及该主机的全部引用密文。
+有同名归档时先检查配对，否则预览联网方案。可以用 `--online` 忽略同目录归档，或用 `--offline` 要求资源在现场可读。配对错误会终止预览。联网模式下可用 `--mirror <URL>` 或环境变量 `DOTM_ARCH_MIRROR` 临时改用其他 pacman 镜像源（`--mirror` 不能与离线模式同用）。预览展示选盘、启动模式、镜像源、软件来源和待确认项，不联网或修改目标盘。选盘未绑定时，分别列出已有布局和空白系统盘对应的重建范围。加 `--unlock` 可以提前验证脚本内置密钥及该主机的全部引用密文。
 
 ## 在 LiveCD 上安装
 
@@ -56,6 +59,7 @@ bash install-lab.sh plan --identity /usb/identity.txt --device system=/dev/vda
 
 ```bash
 bash /run/media/installer/install-lab.sh --device system=/dev/vda
+bash /run/media/installer/install-lab.sh --mirror https://mirrors.ustc.edu.cn/archlinux --device system=/dev/vda
 bash /run/media/installer/install-lab.sh --offline --device system=/dev/vda --preserve-data
 ```
 

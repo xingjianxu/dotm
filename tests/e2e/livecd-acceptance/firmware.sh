@@ -190,8 +190,8 @@ exercise() (
     [[ -z $(command -v dotm || :) && -z $(ls -A /var/cache/pacman/pkg) ]]
     local mode=offline
     if [[ $scenario == online ]]; then
-        [[ -d /sys/firmware/efi && ${DOTM_ARCH_SNAPSHOT:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
-        printf 'Arch snapshot %s\n' "$DOTM_ARCH_SNAPSHOT"
+        [[ -d /sys/firmware/efi ]]
+        printf 'Arch mirror %s\n' "${DOTM_ARCH_MIRROR:-default}"
         mode=online
     else
         [[ ! -d /sys/firmware/efi && -f $input/install-$host.tar.zst ]]

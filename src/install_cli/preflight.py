@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -45,11 +46,17 @@ def read_json(directory, basename):
 def validate(directory):
     install = read_json(directory, "install.json")
     read_json(directory, "layout.json")
-    read_json(directory, "network.json")
+    network = read_json(directory, "network.json")
     requirements = read_json(directory, "requirements.json")
     require(install["host"] == requirements["host"]
             and install["dotm_channel"] == requirements["dotm_channel"],
             "installation description and requirements do not match")
+    arch = runpy.run_path(str(directory / "resources.py"))
+    arch_mirror = install.get("arch_mirror")
+    require(isinstance(arch_mirror, str)
+            and arch["normalize_arch_mirror"](arch_mirror) == arch_mirror
+            and network.get("arch_mirror") == arch_mirror,
+            "invalid arch_mirror in install.json")
     with (directory / "bundle.tar.zst").open("rb") as bundle:
         require(hashlib.file_digest(bundle, "sha256").hexdigest() == install["bundle_sha256"],
                 "configuration bundle SHA-256 differs")
@@ -163,8 +170,7 @@ def preview_software_sources(directory, install, archive):
         print(f"  dotm Git commit: {release['git_sha']}")
         print(f"  dotm package SHA-256: {release['sha256']}")
         print(f"  dotm package source: {release['url']}")
-        print(f"  Arch snapshot: {sources['arch_snapshot']} from " +
-              ", ".join(repr(source) for source in sources["arch_sources"]))
+        print(f"  Arch mirror: {sources['arch_mirror']}")
         for package in sources["aur"]:
             print(f"  AUR source: {package['name']} {package['version']} "
                   f"from {package['source']!r} at {package['commit']}")
@@ -173,9 +179,18 @@ def preview_software_sources(directory, install, archive):
                   f"from {toolchain['source']!r}")
     else:
         print(f"  dotm channel: {channel} (release selection pending)")
-        print("  Arch snapshot selection and software versions pending")
+        arch = runpy.run_path(str(directory / "resources.py"))
+        mirror = arch["arch_mirror_source"](install.get("arch_mirror"))
+        print(f"  Arch mirror: {mirror}")
         network = read_json(directory, "network.json")
-        print(_wrap_field("Expected software sources", ", ".join(network["sources"])))
+        net = runpy.run_path(str(directory / "network.py"))
+        try:
+            effective = net["effective_sources"](
+                net["parse_sources"](network), network.get("arch_mirror")
+            )
+        except Exception as error:
+            raise ValueError(str(error)) from None
+        print(_wrap_field("Expected software sources", ", ".join(effective)))
         print("  " + _paint("Network access and package preparation skipped", "2"))
 
 

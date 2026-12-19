@@ -33,12 +33,17 @@ def fixture(work, *, with_glibc=True):
         packages.append({"name": name, "version": version, "arch": arch, "file": path,
                          "signature": f"{path}.sig"})
     for package in packages[:-1]:
-        package.update(origin="official", repository="core", source="https://archive.archlinux.org/")
+        package.update(
+            origin="official",
+            repository="core",
+            source=f"https://mirrors.tuna.tsinghua.edu.cn/archlinux/core/os/x86_64/{Path(package['file']).name}",
+        )
     dotm = packages[-1]
     dotm.update(origin="dotm", source="https://github.com/xingjianxu/dotm/releases/download/"
                                            f"v0.1.0/{Path(dotm['file']).name}")
     (resources / "transaction.gpg").write_bytes(b"placeholder public key for archive test\n")
-    manifest = {"schema": 1, "arch": "x86_64", "arch_snapshot": "2026-12-01",
+    manifest = {"schema": 1, "arch": "x86_64",
+                "arch_mirror": "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch",
                 "requirements_sha256": digest(encode(requirements)), "packages": packages, "rust": [],
                 "dotm": {"schema": 1, "arch": dotm["arch"], "version": "0.1.0", "pkgrel": 2,
                          "tag": "v0.1.0", "git_sha": "a" * 40, "capabilities": ["bundle-v2"],
