@@ -334,6 +334,9 @@ def plan(directory, mode, archive, arguments):
     preview_software_sources(directory, install, archive)
     print(f"  Requested bootloader: {install['bootloader']}")
     print(f"  Kernels: {', '.join(install['kernels'])}")
+    if install.get("native_boot"):
+        params = " ".join(install["kernel_params"])
+        print(_wrap_field("Kernel parameters", params or "(none)"))
     print(_wrap_field("Official packages", ", ".join(requirements["packages"])))
     if requirements["aur"]:
         print(_wrap_field("AUR packages", ", ".join(requirements["aur"])))
@@ -342,6 +345,8 @@ def plan(directory, mode, archive, arguments):
 
     _section("Policies")
     preview_install_policies(directory)
+    if install.get("native_boot"):
+        print("  " + _paint("原生 systemd-boot 要求新建或授权重建 ESP。保留现有 ESP 时会在写盘前停止。", "33"))
 
     _section("Disks")
     used = set()

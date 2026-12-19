@@ -22,6 +22,7 @@ use crate::state::{ManagedResources, ManagedSnapshot};
 
 pub(crate) mod accounts;
 pub mod actions;
+pub(crate) mod boot;
 pub mod environment;
 pub(crate) mod login_shells;
 pub(crate) mod packages;
@@ -37,6 +38,7 @@ pub use accounts::{
     AccountAttributePlan, AccountCreationPlan, AccountPlan, AccountResult, DeferredResource,
     LingerPlan,
 };
+pub use boot::native_boot_conflicts;
 pub use login_shells::{LoginShellOperation, LoginShellPlan};
 pub use packages::PackagePlan;
 
@@ -224,6 +226,7 @@ pub struct ResourcePlan {
     pub diff: Vec<Difference>,
     pub overwrites_local_changes: bool,
     pub(crate) preflight_object: Option<PreflightObject>,
+    pub(crate) boot_mount: Option<u64>,
     pub backup_path: Option<PathBuf>,
     pub(crate) backup_recipient: Option<String>,
 }
@@ -247,6 +250,7 @@ impl ResourcePlan {
 #[derive(Debug, Default)]
 pub struct Plan {
     pub(crate) installing: bool,
+    pub(crate) boot: Option<boot::BootPlan>,
     pub(crate) installed_package_groups: Option<crate::state::PackageGroups>,
     pub packages: PackagePlan,
     pub accounts: Vec<AccountPlan>,
@@ -408,6 +412,7 @@ fn plan_resources(
         environment::withdrawal::plan(&mut desired, history, pending_actions, &mut report)
     });
     pam::check_retirement_references(&desired, withdrawals, &mut report);
+    boot::resources(bundle, &mut desired, managed, &mut report);
     // Also reserve paths whose declarations could not be resolved.
     let declared = desired
         .keys()
@@ -418,6 +423,13 @@ fn plan_resources(
                 .filter(|path| !report.inert_environment_files.contains(path)),
         )
         .chain(excluded)
+        .chain(
+            withdrawals
+                .into_iter()
+                .flat_map(|records| &records.previous)
+                .filter(|(path, previous)| previous.boot_managed && boot::retained_path(path))
+                .map(|(path, _)| path.clone()),
+        )
         .chain(report.pam_retired.iter().cloned())
         .chain(
             report
@@ -498,6 +510,35 @@ fn plan_resources(
         ) {
             Ok(Ok(result)) => {
                 if let Some(mut resource) = result.resource {
+                    if let Some(boot) = &report.boot
+                        && boot.contains(&path)
+                    {
+                        resource.boot_mount = Some(boot.mount_id());
+                        if resource.existing == Some(ResourceKind::File)
+                            && resource.managed != Some(ResourceKind::File)
+                        {
+                            if !resource.diff.is_empty() {
+                                let mut issue = Issue::at(
+                                    &path,
+                                    "boot",
+                                    "unmanaged boot configuration changed during planning",
+                                );
+                                issue.sources.clone_from(&resource.desired.sources["type"]);
+                                report.errors.push(issue);
+                                continue;
+                            }
+                            let content = resource
+                                .desired
+                                .kind
+                                .file_contents()
+                                .expect("boot file content is known");
+                            resource.preflight_object = Some(PreflightObject::File(
+                                sync::ContentDigest(sync::digest(content)),
+                            ));
+                        } else if resource.existing.is_none() {
+                            resource.preflight_object = Some(PreflightObject::Missing);
+                        }
+                    }
                     if neutral {
                         resource.backup_path = None;
                         resource.managed = Some(ResourceKind::File);
@@ -580,6 +621,13 @@ fn plan_resources(
                 || pam::publication_order(path, &report.pam_edits),
                 |(artifact, _)| artifact.cleanup_order(),
             )
+        });
+    }
+    if report.boot.is_some() {
+        report.resources.sort_by_key(|resource| {
+            let path = &resource.desired.path;
+            u8::from(resource.boot_mount.is_some())
+                + u8::from(path == Path::new("/boot/loader/loader.conf"))
         });
     }
     actions::plan(bundle, pending_actions, &mut report);
@@ -909,6 +957,7 @@ fn compare(
         diff,
         overwrites_local_changes,
         preflight_object,
+        boot_mount: None,
         backup_path,
         backup_recipient,
     }))

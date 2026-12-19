@@ -25,7 +25,7 @@ partition_disk() {
 
 root=$work/root
 esp=$work/esp
-mkdir "$root" "$esp" "$work/uki" "$work/format" "$work/bls" "$work/grub" "$work/bios"
+mkdir "$root" "$esp" "$work/uki" "$work/format" "$work/bls" "$work/grub" "$work/bios" "$work/native"
 minimum=$((576 * 1024 * 1024))
 raw_size_mib=587
 esp_sectors=$((raw_size_mib * 2048))
@@ -61,6 +61,12 @@ mkdir -p "$esp/EFI/other" "$esp/loader/entries"
 printf 'other system EFI fixture\n' > "$esp/EFI/other/loader.efi"
 printf 'other system menu fixture\n' > "$esp/loader/entries/other.conf"
 mount -o remount,ro "$esp"
+
+native_inputs /boot "$raw_size_mib" linux
+boot_plan_with_hardware "$work" "$work" uefi GenuineIntel > "$work/native/boot.json"
+reject native-preserved-esp 'ESP' boot_preflight "$work/native" "$gpt" preserve "$esp"
+[[ ! -e $work/native/preflight.json ]]
+[[ $(cat "$esp/loader/entries/other.conf") == 'other system menu fixture' ]]
 
 inputs gpt /efi remaining auto lab linux-lts linux
 boot_plan_with_hardware "$work" "$work" uefi GenuineIntel > "$work/uki/boot.json"
@@ -171,6 +177,49 @@ PY
     umount "$root/$position"
     printf '/%s: real ESP, Btrfs root UUID and hooks verified\n' "$position"
 done
+umount "$root"
+
+partition_disk native.img 2G <<'SFDISK'
+label: gpt
+start=2048,size=2097152,type=U
+start=2099200,type=L
+SFDISK
+native=$disk
+native_esp=${native}p1
+native_root=${native}p2
+native_inputs /boot 1024 linux
+boot_plan_with_hardware "$work" "$work" uefi GenuineIntel > "$work/native/boot.json"
+boot_preflight "$work/native" "$native" format --esp-bytes "$((1024 * 1024 * 1024))"
+mkfs.fat -F 32 "$native_esp" > "$work/mkfs-native-fat.log"
+mkfs.btrfs -q "$native_root"
+mount "$native_root" "$root"
+btrfs subvolume create "$root/@root"
+umount "$root"
+mount -o subvol=@root "$native_root" "$root"
+mkdir "$root/boot"
+mount "$native_esp" "$root/boot"
+boot_bind "$root" "$work/native" "$native"
+boot_prepare "$root" "$work/native"
+boot_prepare "$root" "$work/native"
+binding=$root/etc/dotm-install/boot-binding.json
+[[ $(stat -c '%u:%g:%a' "$binding") == 0:0:600 ]]
+[[ ! -L $root/etc/pacman.d/hooks/60-mkinitcpio-remove.hook ]]
+[[ ! -L $root/etc/pacman.d/hooks/90-mkinitcpio-install.hook ]]
+python3 - "$binding" "$(blkid -o value -s UUID "$native_root")" \
+    "$(blkid -o value -s UUID "$native_esp")" "$(blkid -o value -s PARTUUID "$native_esp")" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path, root_uuid, esp_uuid, esp_partuuid = sys.argv[1:]
+binding = json.loads(Path(path).read_text())
+assert binding["schema"] == 1, binding
+assert binding["root_uuid"] == root_uuid, binding
+assert binding["root_subvol"] == "@root", binding
+assert binding["esp_uuid"].casefold() == esp_uuid.casefold(), binding
+assert binding["esp_partuuid"].casefold() == esp_partuuid.casefold(), binding
+PY
+umount "$root/boot"
 umount "$root"
 
 partition_disk bios.img 700M <<'SFDISK'

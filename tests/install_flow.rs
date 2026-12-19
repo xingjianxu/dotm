@@ -1063,7 +1063,7 @@ fn install_space_budget_charges_the_pacman_database_to_the_local_mount() {
     let inputs = site.unpack_host_preflight(
         r#"
 disks do
-  disk :system, device: :runtime, preset: :gpt_btrfs
+  disk :system, device: :runtime, preset: :gpt_btrfs, esp: { mountpoint: "/efi" }
   disk :alpm, device: :runtime do
     gpt do
       partition :local, size: '128MiB' do

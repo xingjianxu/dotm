@@ -1,21 +1,18 @@
 # 从 Arch LiveCD 安装
 
-在工作区的主机入口声明磁盘和可选的安装选项。
+在工作区的主机入口声明引导和磁盘。GPT 系统盘预设将 ESP 挂载到 `/boot`。
 
 ```ruby
-install do
-  bootloader :auto
-  kernel :linux
-  dotm_channel :latest
-  mirror "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"
-end
+boot bootloader: :systemd_boot
 
 disks do
   disk :system, device: :runtime, preset: :gpt_btrfs, home: true
 end
 ```
 
-省略安装选项时使用上例设置。多个内核按声明顺序保存，例如 `kernel :linux, :linux_lts`，第一个作为默认启动项。`mirror` 指定安装阶段使用的最新 pacman 官方镜像源，默认使用清华 TUNA 镜像源，支持写镜像根地址（如 `"https://mirrors.ustc.edu.cn/archlinux"`，会自动补全 `/$repo/os/$arch`）或完整的 pacman 模板地址。磁盘配置见[离线分区与 Snapper](./disks.md)。
+`boot` 默认使用 Arch 官方 `linux` 内核。要同时提供 LTS 内核并设置启动参数，可写 `boot bootloader: :systemd_boot, kernels: [:linux, :linux_lts], kernel_params: %w[quiet loglevel=4]`。列表首项用于默认启动。装好后按常规运行 `dotm plan` 和 `dotm apply` 更新配置，参数在下次启动时生效。旧的安装专用引导声明仍可用，同一主机任选一种写法。磁盘配置见[离线分区与 Snapper](./disks.md)。
+
+可选的 `install do … end` 块设置 `dotm_channel` 和 `mirror`。pacman 默认使用清华 TUNA 镜像源。`mirror` 支持镜像根地址（如 `"https://mirrors.ustc.edu.cn/archlinux"`，会自动补全 `/$repo/os/$arch`）或含 `$repo` 和 `$arch` 的完整模板。
 
 ## 在管理机上生成
 
@@ -64,6 +61,8 @@ bash /run/media/installer/install-lab.sh --offline --device system=/dev/vda --pr
 ```
 
 现场会重新核对固件、磁盘、资源、密钥和登录方式。根、`/usr` 及安装要执行程序的路径必须允许执行。安装所需的 `/etc`、`/var` 等路径必须可写。独立文件系统按实际包写入位置核对可用空间，共用同一 Btrfs 分区的子卷合用该分区的容量。数据盘默认保留，询问时只有明确同意才进入重建候选。可用 `--preserve-data` 保留全部数据盘，或用 `--format-data data` 明确申请重建某块数据盘。用 `--keep system/root/@home` 或 `--rebuild system/root/@root` 明确选择对象，实际名称以预览和磁盘声明为准。系统盘兼容现有布局时默认重建系统根。独立 HOME 中已有的账户目录需要匹配声明的 UID 和数字 `primary_group`，并确保该组在新系统存在。
+
+用 `boot` 安装时，LiveCD 须以 64 位 UEFI 模式启动，关闭 Secure Boot，并使用挂载到 `/boot` 的 GPT ESP。该 ESP 必须在本轮获准新建或重建。若选择保留现有 ESP，安装器在写盘前停止，因为 `bootctl install` 会写入 EFI 回退文件。引导器日后由 Arch 的 systemd 更新服务维护，内核和 initramfs 由原生 pacman 钩子维护。
 
 有可用的本地密码账号时，按提示输入 `LOGIN <账号>` 确认。若需要设置初始密码，在控制终端输入两遍，脚本会校验并在装机时写入新系统。随后对每块将擦除的磁盘输入安装器显示的 `ERASE <主机>/<逻辑盘名> <设备路径>`。等待全部核验和确认完成后，安装器才开始写盘。
 

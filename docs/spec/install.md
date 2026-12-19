@@ -6,7 +6,9 @@
 
 在 `hosts/<名称>.rb` 或 `hosts/<名称>/host.rb` 声明可选的顶层 `install do ... end`，磁盘布局继续使用内联 `disks` 或 `hosts/<名称>/disks.rb`。同一主机只能声明一块挂载到 `/` 的系统根。普通构建跳过 `install` 和 `disks` 的块体。
 
-| 声明 | 值 | 默认值 |
+主机入口的 `boot bootloader: :systemd_boot` 由普通构建求值。安装脚本从配置包读取同一份声明，按[原生 systemd-boot 流程](install-boot.md#native-systemd-boot)安装。`install` 块仍可设置 `dotm_channel` 和 `mirror`。若同一主机的 `boot` 声明与 `install` 块内的 `bootloader` 或 `kernel` 并存，生成器报告冲突。
+
+| `install` 块声明 | 值 | 默认值 |
 | --- | --- | --- |
 | `bootloader` | `:auto`、`:systemd_boot`、`:grub` | `:auto` |
 | `kernel` | 一个或多个不同的 `:linux`、`:linux_lts`、`:linux_zen`、`:linux_hardened`。按声明顺序保存，第一个用于默认启动 | `:linux` |
