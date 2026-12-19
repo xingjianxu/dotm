@@ -61,7 +61,14 @@ RUBY
         cd -- "$workspace/main"
         printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set secrets/i1-root-password.age
         unset password
+        printf 'previous installer\n' > "$output/install-lab.sh"
+        printf 'previous resource archive\n' > "$output/install-lab.tar.zst"
         "$dotm" installer build --host lab --offline --no-identities --output "$output/install-lab.sh"
+        [[ $(stat -c %a -- "$output/install-lab.sh") == 700 ]]
+        [[ $(stat -c %a -- "$output/install-lab.tar.zst") == 600 ]]
+        bash -n -- "$output/install-lab.sh"
+        bash "$output/install-lab.sh" plan --offline > "$workspace/offline-plan.log"
+        grep -q 'Mode: offline' "$workspace/offline-plan.log"
         "$dotm" build --host lab > "$workspace/build.json"
         path=$(jq -er .path "$workspace/build.json")
         cp -- "$path" "$output/ordinary-bundle.tar.zst"

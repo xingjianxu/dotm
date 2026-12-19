@@ -234,37 +234,89 @@ fn failure(output: Output, diagnostic: &str) -> String {
 }
 
 #[test]
-fn defaults_to_current_directory_and_preserves_existing_outputs() {
+fn overwrites_default_and_explicit_outputs() {
     let site = Workspace::new();
     site.put("repo/hosts/other.rb", "raise 'unselected host ran'\n");
-
-    let report = success(site.generate(&[]));
-    assert!(report.contains(SCRIPT), "{report}");
-    assert_eq!(site.outputs(), [SCRIPT]);
-    assert!(!site.path("repo/install-lab.sh").exists());
-    let path = site.path("repo/subdir/install-lab.sh");
-    assert_eq!(
-        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    success(site.bash(&["-n", SCRIPT]).output().unwrap());
-
-    let before = fs::read(&path).unwrap();
-    failure(site.generate(&[]), "exist");
-    assert_eq!(fs::read(path).unwrap(), before);
-    assert_eq!(site.outputs(), [SCRIPT]);
-
     let renamed = "custom name.sh";
-    success(site.generate(&["--output", renamed]));
+    for (name, options) in [(SCRIPT, &[][..]), (renamed, &["--output", renamed][..])] {
+        let relative = format!("repo/subdir/{name}");
+        site.put(&relative, "old installer\n");
+        let report = success(site.generate(options));
+        assert!(report.contains(name), "{report}");
+        let path = site.path(&relative);
+        assert!(
+            fs::read(&path)
+                .unwrap()
+                .starts_with(b"#!/usr/bin/env bash\n")
+        );
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        success(site.bash(&["-n", name]).output().unwrap());
+    }
     assert_eq!(site.outputs(), [renamed, SCRIPT]);
+    assert!(!site.path("repo/install-lab.sh").exists());
+}
 
-    // A dangling symlink still occupies the output path.
+#[test]
+fn overwrites_outputs_in_the_workspace_root() {
+    let site = Workspace::new();
+    let script = "repo/install-lab.sh";
+    for (directory, options) in [
+        ("repo", &[][..]),
+        ("repo/subdir", &["--output", "../install-lab.sh"][..]),
+    ] {
+        site.put(script, "old installer\n");
+        let mut command = site.dotm(INSTALL);
+        command.current_dir(site.path(directory)).args(options);
+        success(terminal::run(command, &[]));
+        assert!(
+            fs::read(site.path(script))
+                .unwrap()
+                .starts_with(b"#!/usr/bin/env bash\n")
+        );
+    }
+    assert!(site.outputs().is_empty());
+}
+
+#[test]
+fn output_replaces_symlink_without_writing_its_target() {
+    let site = Workspace::new();
+    site.put("untouched", "keep this file\n");
     let target = site.path("untouched");
-    let link = site.path("repo/subdir/dangling.sh");
+    let link = site.path("repo/subdir/linked.sh");
     symlink(&target, &link).unwrap();
-    failure(site.generate(&["--output", "dangling.sh"]), "exist");
-    assert_eq!(fs::read_link(link).unwrap(), target);
-    assert!(!target.exists());
+
+    success(site.generate(&["--output", "linked.sh"]));
+    assert!(fs::symlink_metadata(link).unwrap().is_file());
+    assert_eq!(fs::read_to_string(target).unwrap(), "keep this file\n");
+    success(site.bash(&["-n", "linked.sh"]).output().unwrap());
+}
+
+#[test]
+fn failed_generation_preserves_existing_outputs() {
+    let site = Workspace::new();
+    site.put(
+        "repo/subdir/directory.sh/untouched",
+        "keep directory contents\n",
+    );
+    let output = site.generate(&["--output", "directory.sh"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(site.path("repo/subdir/directory.sh/untouched")).unwrap(),
+        "keep directory contents\n"
+    );
+
+    let script = "repo/subdir/install-lab.sh";
+    site.put(script, "old installer\n");
+    site.host("file '/etc/fstab', content: 'conflicting fixture'");
+    failure(site.generate(&[]), "/etc/fstab");
+    assert_eq!(
+        fs::read_to_string(site.path(script)).unwrap(),
+        "old installer\n"
+    );
+    assert_eq!(site.outputs(), ["directory.sh", SCRIPT]);
 }
 
 #[test]
