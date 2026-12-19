@@ -353,7 +353,7 @@ exercise() {
         --resources "$work/damaged.tar.zst" --state "$work/corrupt-state"
     reject_unchanged wrong-key '私钥与工作区公钥不匹配' -- bash "$input/install-lab.sh" \
         --offline --identity "$input/wrong-identity.txt" "${bind[@]}" --state "$work/key-state"
-    reject_unchanged missing-device '设备|绑定' -- "${install[@]}" --state "$work/unbound-state"
+    reject_unchanged missing-device '请使用 --device system=' -- "${install[@]}" --state "$work/unbound-state"
     reject_unchanged cancelled "已取消|确认|授权" "${login[@]}" \
         '确认擦除 lab/system（/dev/vda）上选定的数据？|n' -- "${install[@]}" "${bind[@]}" --state "$work/cancel-state"
 
