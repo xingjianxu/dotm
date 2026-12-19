@@ -10,6 +10,9 @@ ipv6=dotm-pppoe-ipv6.service
 isp4=dotm-pppoe-e2e-isp4.service
 isp6=dotm-pppoe-e2e-isp6.service
 dns_watch=dotm-pppoe-e2e-dns-watch.service
+dns_input=dotm-pppoe-dns-input.service
+ppp_test_override="/run/systemd/system/$ppp.d/99-dotm-pppoe-e2e-bind-failure.conf"
+local_ip_up=/etc/ppp/ip-up.d/99-dotm-pppoe-e2e-local.sh
 mss=dotm-pppoe-mss.service
 internet=dotm-pppoe-isp
 lan=dotm-pppoe-lan
@@ -187,6 +190,101 @@ expect_dns() {
     fi
 }
 
+native_pppd() {
+    local mode=$1 packaged pid
+    packaged=$(sed -n 's/^ExecStart=//p' /usr/lib/systemd/system/ppp@.service)
+    [[ -n $packaged ]]
+    systemctl show "$ppp" -p ExecStart --value | grep -F "argv[]=${packaged//%I/dotm_pppoe} ;"
+    systemctl show "$ppp" -p Type --value | grep -Fx exec
+    pid=$(systemctl show "$ppp" -p MainPID --value)
+    [[ $pid =~ ^[1-9][0-9]*$ ]]
+    awk -v mode="$mode" '
+        $5 == "/etc/ppp" { full_directory = 1 }
+        $5 == "/etc/ppp/resolv.conf" { dns_input = 1; print }
+        END { exit(full_directory || dns_input != (mode != "none")) }
+    ' "/proc/$pid/mountinfo"
+    if [[ $mode == none ]]; then
+        [[ ! -e /etc/ppp/dotm-dns.sh && ! -e /run/dotm-pppoe-dns-private ]]
+        [[ ! -e /var/lib/dotm-pppoe-dns ]]
+    fi
+}
+
+setup_local_ip_up() {
+    [[ ! -e $local_ip_up ]]
+    install -m 0755 /dev/stdin "$local_ip_up" <<'HOOK'
+#!/bin/sh
+if [ "$1" = doe-ppp ]; then
+    printf '%s\n' "$1" >> /run/dotm-pppoe-e2e/local-ip-up.calls
+    exit 1
+fi
+HOOK
+}
+
+check_local_ip_up() {
+    local pid group
+    pid=$(systemctl show "$ppp" -p MainPID --value)
+    group=$(systemctl show "$ppp" -p ControlGroup --value)
+    ip_up_done() {
+        [[ -s $fixture/local-ip-up.calls &&
+           $(cat "/sys/fs/cgroup$group/cgroup.procs") == "$pid" ]]
+    }
+    wait_until 10 ip_up_done
+    printf 'doe-ppp\n' | cmp "$fixture/local-ip-up.calls" -
+    rm "$local_ip_up"
+}
+
+verify_bind_failure() {
+    local ppp_resolv=/etc/ppp/resolv.conf
+    local expected="$fixture/anchor.expected"
+    systemctl stop "$ppp" "$dns_input"
+    if [[ -f $ppp_resolv ]]; then
+        cp -a "$ppp_resolv" "$fixture/anchor.before"
+    fi
+    printf 'nameserver 203.0.113.53\n' > "$expected"
+    install -m 0644 "$expected" "$ppp_resolv"
+    [[ ! -e $ppp_test_override ]]
+    install -D -m 0644 /dev/stdin "$ppp_test_override" <<'UNIT'
+[Service]
+ExecStartPre=/usr/bin/rm /run/dotm-pppoe-dns-private/input
+UNIT
+    systemctl daemon-reload
+    if systemctl start "$ppp"; then
+        echo 'The original pppd start unexpectedly succeeded without the DNS bind source.' >&2
+        return 1
+    fi
+    systemctl show "$ppp" -p ExecMainStatus --value | grep -Fx 226
+    systemctl show "$ppp" -p MainPID --value | grep -Fx 0
+    cmp "$expected" "$ppp_resolv"
+    rm "$ppp_test_override"
+    systemctl daemon-reload
+    systemctl stop "$dns_input"
+    systemctl reset-failed "$ppp"
+    if [[ -f $fixture/anchor.before ]]; then
+        cp -a "$fixture/anchor.before" "$ppp_resolv"
+    else
+        rm "$ppp_resolv"
+    fi
+    rm "$expected"
+}
+
+configure_openresolv() {
+    cp -a /etc/resolvconf.conf "$fixture/resolvconf.before"
+    cat > /etc/resolvconf.conf <<CONF
+resolv_conf="$fixture/openresolv.conf"
+state_dir="$fixture/openresolv"
+CONF
+}
+
+expect_openresolv() {
+    printf 'nameserver %s\n' "$@" > "$fixture/openresolv.expected"
+    openresolv_nameservers() {
+        resolvconf -l "$ppp_link" | grep '^nameserver ' | cmp -s "$fixture/openresolv.expected" -
+    }
+    wait_until 10 openresolv_nameservers
+    resolvconf -l "$ppp_link"
+    grep '^nameserver ' "$fixture/openresolv.conf" | cmp "$fixture/openresolv.expected" -
+}
+
 setup_mss_routes() {
     sysctl -n net.ipv4.ip_forward > "$fixture/ip4-forwarding.before"
     sysctl -q -w net.ipv4.ip_forward=1
@@ -261,9 +359,18 @@ diagnostics() {
         -u "$mss" -u "$dns_watch" -u dnsmasq.service
 }
 cleanup() {
+    rm -f -- "$ppp_test_override" "$local_ip_up"
     for unit in "$ppp" "$ipv6" "$isp4" "$isp6" "$mss" "$dns_watch" dnsmasq.service; do
         systemctl stop "$unit" 2>/dev/null || true
     done
+    if [[ -f $fixture/anchor.expected ]]; then
+        if [[ -f $fixture/anchor.before ]]; then
+            cp -a "$fixture/anchor.before" /etc/ppp/resolv.conf
+        else
+            rm -f /etc/ppp/resolv.conf
+        fi
+        systemctl daemon-reload
+    fi
     if [[ -f /run/NetworkManager/conf.d/95-dotm-pppoe-e2e.conf ]]; then
         nmcli connection delete dotm-pppoe-e2e 2>/dev/null || true
         systemctl stop NetworkManager.service
@@ -276,6 +383,9 @@ cleanup() {
     cleanup_mss_routes
     if [[ -f $fixture/resolv.before ]] && ! snapshot_resolv | cmp -s "$fixture/resolv.before" -; then
         cp -a --remove-destination -- "$fixture/original-resolv.conf" /etc/resolv.conf
+    fi
+    if [[ -f $fixture/resolvconf.before ]]; then
+        cp -a "$fixture/resolvconf.before" /etc/resolvconf.conf
     fi
     ip link delete "$veth" 2>/dev/null || true
     ip link delete "$lan_link" 2>/dev/null || true
@@ -298,7 +408,7 @@ case "$1" in
         ;;
     uplink)
         wait_until 45 ppp_address
-        ping -I "$ppp_link" -w 8 -c 2 192.0.2.1
+        wait_until 10 ping -I "$ppp_link" -w 3 -c 2 192.0.2.1
         ;;
     ipv6)
         wait_until 15 isp_ppp_ready
@@ -371,6 +481,16 @@ case "$1" in
         sha256sum /etc/ppp/ip-{up,down} /etc/ppp/ip-{up,down}.d/00-dns.sh
         ;;
     dns-system) shift; expect_dns /etc/resolv.conf "$@" ;;
+    native-pppd) native_pppd "$2" ;;
+    local-ip-up-setup) setup_local_ip_up ;;
+    local-ip-up-once) check_local_ip_up ;;
+    bind-failure) verify_bind_failure ;;
+    openresolv-setup) configure_openresolv ;;
+    openresolv-dns) shift; expect_openresolv "$@" ;;
+    openresolv-absent)
+        openresolv_unregistered() { [[ -z $(resolvconf -i "$ppp_link" 2>/dev/null) ]]; }
+        wait_until 10 openresolv_unregistered
+        ;;
     dns-file) shift; expect_dns "$dns_file" "$@" ;;
     dns-absent) wait_until 10 test ! -e "$dns_file" ;;
     dns-external)

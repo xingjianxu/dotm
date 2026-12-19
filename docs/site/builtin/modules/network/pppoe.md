@@ -100,7 +100,7 @@ use_module "network/pppoe",
 
 ### 选择运营商 DNS 的使用方式
 
-让网关使用运营商提供的 DNS 时，设置 `use_peer_dns: :system`。原配置中的 `use_peer_dns: true` 可以直接迁移到这个写法。启用前核对 NetworkManager 等现有 DNS 管理器如何接收 PPP 的解析器更新，以及它们怎样处理 `/etc/resolv.conf`。若主机已有针对 PPP 设置的 `dns=none` 覆盖，按迁移后的解析器归属决定是否保留。改用专用文件或 `:none` 并交还 NetworkManager 管理 DNS 时，先正常停止现有 PPP 连接，让 Arch PPP 钩子恢复解析器，再在原配置中撤回覆盖并重载 NetworkManager。
+让网关使用运营商提供的 DNS 时，设置 `use_peer_dns: :system`。启用前核对 NetworkManager 等现有 DNS 管理器如何接收 PPP 的解析器更新，以及它们怎样处理 `/etc/resolv.conf`。若主机已有针对 PPP 设置的 `dns=none` 覆盖，按迁移后的解析器归属决定是否保留。改用专用文件或 `:none` 并交还 NetworkManager 管理 DNS 时，先正常停止现有 PPP 连接，让 Arch PPP 钩子恢复解析器，再在原配置中撤回覆盖并重载 NetworkManager。
 
 对于只需要将运营商 DNS 提供给本机转发服务的网关，选用示例中的 `"/run/pppoe-dns.conf"`，并把转发服务的上游文件设为同一路径。拨号后查看文件中的 `nameserver` 行，再从下游发起查询。测试断线时确认转发服务按预期处理文件消失的情况。
 
