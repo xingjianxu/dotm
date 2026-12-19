@@ -23,10 +23,11 @@ use crate::disk_cli::{self, DiskError, EvaluatedLayout, Layout, ScriptSources};
 
 mod age_tools;
 
-const DSL: &str = "src/install_cli/declarations.rb";
+pub(super) const DSL: &str = "src/install_cli/declarations.rb";
 const PREFLIGHT: &str = "src/install_cli/preflight.sh";
-const DEFAULT_ARCH_MIRROR: &str = "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch";
-const MODULES: &[(&str, &str)] = &[
+pub(super) const DEFAULT_ARCH_MIRROR: &str =
+    "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch";
+pub(super) const MODULES: &[(&str, &str)] = &[
     ("boot.sh", "src/install_cli/boot.sh"),
     ("boot.py", "src/install_cli/boot.py"),
     ("network.sh", "src/install_cli/network.sh"),
@@ -185,6 +186,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         layout,
         &protected_paths,
         evaluated.layout_source.as_deref().unwrap(),
+        &[],
     )?;
 
     let channel = install["dotm_channel"].as_str().expect("install channel");
@@ -316,7 +318,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     Ok(0)
 }
 
-fn report_bundle_error(error: BundleError) -> io::Result<u8> {
+pub(super) fn report_bundle_error(error: BundleError) -> io::Result<u8> {
     if let BundleError::Build(error) = &error {
         io::stderr().lock().write_all(&error.logs)?;
     }
@@ -324,7 +326,7 @@ fn report_bundle_error(error: BundleError) -> io::Result<u8> {
     Ok(error.exit_code())
 }
 
-fn check_inputs(
+pub(super) fn check_inputs(
     workspace: &Path,
     built: &InstallationBundle,
     evaluated: &EvaluatedLayout,
@@ -355,7 +357,7 @@ fn check_inputs(
     }
 }
 
-fn recheck_evaluators(
+pub(super) fn recheck_evaluators(
     workspace: &Path,
     host: &str,
     built: &InstallationBundle,
@@ -391,13 +393,13 @@ fn recheck_evaluators(
     check_inputs(workspace, built, evaluated)
 }
 
-fn file_sha256(path: &Path) -> io::Result<String> {
+pub(super) fn file_sha256(path: &Path) -> io::Result<String> {
     let mut digest = Sha256::new();
     io::copy(&mut File::open(path)?, &mut digest)?;
     Ok(format!("{:x}", digest.finalize()))
 }
 
-fn create_staged_file(path: &Path) -> io::Result<File> {
+pub(super) fn create_staged_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -405,7 +407,7 @@ fn create_staged_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn write_json(path: &Path, value: &Value) -> io::Result<()> {
+pub(super) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
     // install.json is rewritten once the resource digests are available.
     let mut output = OpenOptions::new()
         .write(true)
@@ -417,7 +419,7 @@ fn write_json(path: &Path, value: &Value) -> io::Result<()> {
     writeln!(output)
 }
 
-fn secret_blobs(bundle: &VerifiedBundle) -> BTreeMap<&str, &str> {
+pub(super) fn secret_blobs(bundle: &VerifiedBundle) -> BTreeMap<&str, &str> {
     bundle
         .manifest
         .declarations
@@ -437,7 +439,7 @@ fn secret_blobs(bundle: &VerifiedBundle) -> BTreeMap<&str, &str> {
         .collect()
 }
 
-fn boot_query(description: &Path, operation: &str) -> io::Result<Vec<String>> {
+pub(super) fn boot_query(description: &Path, operation: &str) -> io::Result<Vec<String>> {
     let result = bash()
         .args([
             "-c",
@@ -473,11 +475,12 @@ fn mount_unit_name(path: &str) -> String {
     name
 }
 
-fn check_resource_conflicts(
+pub(super) fn check_resource_conflicts(
     bundle: &VerifiedBundle,
     layout: &Layout,
     boot_paths: &[String],
     layout_source: &str,
+    extra_owned: &[(&str, &str)],
 ) -> io::Result<()> {
     let native_boot = bundle
         .manifest
@@ -518,6 +521,9 @@ fn check_resource_conflicts(
     ]);
     for path in boot_paths {
         owned.insert(path.clone(), "installation boot plan");
+    }
+    for (path, owner) in extra_owned {
+        owned.insert((*path).to_owned(), owner);
     }
     let unit_roots = [
         "/etc/systemd/system",
@@ -633,7 +639,7 @@ fn overlaps(path: &str, reserved: &str, esp_paths: &[&Path], blocks_descendants:
     }
 }
 
-fn normalize_arch_mirror(value: &str) -> Result<String, String> {
+pub(super) fn normalize_arch_mirror(value: &str) -> Result<String, String> {
     let invalid = "镜像源须为无凭据、无查询参数和片段的 HTTPS 或本地 file:/// pacman 镜像地址";
     if value.is_empty()
         || value
@@ -792,7 +798,7 @@ fn expand_arch_mirror(mirror: &str, repo: &str, arch: &str) -> String {
     result
 }
 
-fn default_esp_masks(layout: &mut Layout) {
+pub(super) fn default_esp_masks(layout: &mut Layout) {
     let Some(esp) = layout.mounts.iter_mut().find(|mount| mount.path == "/boot") else {
         return;
     };
@@ -814,7 +820,7 @@ fn default_esp_masks(layout: &mut Layout) {
     esp.options.push_str(default);
 }
 
-fn set_boot_options(install: &mut Value, bundle: &VerifiedBundle) -> Result<(), String> {
+pub(super) fn set_boot_options(install: &mut Value, bundle: &VerifiedBundle) -> Result<(), String> {
     let boot = bundle
         .manifest
         .boot_config()?
@@ -824,7 +830,7 @@ fn set_boot_options(install: &mut Value, bundle: &VerifiedBundle) -> Result<(), 
     Ok(())
 }
 
-fn requirements(
+pub(super) fn requirements(
     bundle: &VerifiedBundle,
     layout: &Layout,
     boot_packages: Vec<String>,
@@ -942,7 +948,7 @@ fn rust_manifest_sources(description: &Path) -> io::Result<Vec<String>> {
     serde_json::from_slice(&result.stdout).map_err(io::Error::other)
 }
 
-fn prepare_offline(
+pub(super) fn prepare_offline(
     description: &Path,
     stage: &Path,
     channel: &str,
@@ -1135,7 +1141,7 @@ fn render(
     writeln!(output, "}}\ninstall_entry \"$@\"")
 }
 
-fn lock_publication(
+pub(super) fn lock_publication(
     workspace: &Path,
     reader: File,
     parent: &Path,
@@ -1262,7 +1268,7 @@ fn rename_into_vacant_path(source: &Path, destination: &Path) -> io::Result<()> 
     .map_err(io::Error::from)
 }
 
-fn replaceable_output(path: &Path) -> io::Result<bool> {
+pub(super) fn replaceable_output(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
@@ -1285,7 +1291,7 @@ fn resource_path(script: &Path) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(&raw))
 }
 
-fn native_arch() -> io::Result<()> {
+pub(super) fn native_arch() -> io::Result<()> {
     let release = fs::read_to_string("/usr/lib/os-release").unwrap_or_default();
     if std::env::consts::ARCH == "x86_64"
         && release
@@ -1300,13 +1306,13 @@ fn native_arch() -> io::Result<()> {
     }
 }
 
-fn bash() -> Command {
+pub(super) fn bash() -> Command {
     let mut command = Command::new("bash");
     command.env_remove("BASH_ENV").env_remove("ENV");
     command
 }
 
-fn checked(status: std::process::ExitStatus, operation: &str) -> io::Result<()> {
+pub(super) fn checked(status: std::process::ExitStatus, operation: &str) -> io::Result<()> {
     if status.success() {
         Ok(())
     } else {

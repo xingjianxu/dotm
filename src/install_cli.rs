@@ -6,12 +6,15 @@ use clap::{Args, Subcommand};
 
 use crate::cli::{nonempty_without_dash, path_without_dash};
 
+mod build_image;
 mod generate;
 
 #[derive(Subcommand)]
 pub(super) enum InstallerCommand {
     /// 根据主机的磁盘和配置声明构建安装器
     Build(InstallArgs),
+    /// 构建可直接 dd 写入新系统硬盘的裸盘镜像（首次启动通过 systemd-repart 扩容）
+    BuildImage(BuildImageArgs),
 }
 
 #[derive(Args)]
@@ -36,9 +39,29 @@ pub(super) struct InstallArgs {
     identity: Option<PathBuf>,
 }
 
+#[derive(Args)]
+pub(super) struct BuildImageArgs {
+    /// 选择要构建裸盘镜像的逻辑主机名
+    #[arg(long, value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    host: String,
+    /// 指定输出镜像路径（默认为 install-<name>.raw）
+    #[arg(long, value_name = "FILE", value_parser = path_without_dash())]
+    output: Option<PathBuf>,
+    /// 指定 pacman 官方镜像源地址（默认 TUNA 镜像源）
+    #[arg(long, value_name = "URL", value_parser = nonempty_without_dash)]
+    mirror: Option<String>,
+    /// 不将工作区私钥写入镜像
+    #[arg(long)]
+    no_identities: bool,
+    /// 指定用于写入镜像的 age 私钥文件（默认 /etc/dotm/age/keys.txt）
+    #[arg(long, value_name = "PATH", value_parser = path_without_dash(), conflicts_with = "no_identities")]
+    identity: Option<PathBuf>,
+}
+
 pub(super) fn run(command: InstallerCommand) -> io::Result<u8> {
     match command {
         InstallerCommand::Build(options) => generate::run(options),
+        InstallerCommand::BuildImage(options) => build_image::run(options),
     }
 }
 

@@ -533,18 +533,18 @@ def verify_native_images(root, plan, binding):
             f"默认启动项与内核声明顺序不一致：{default}")
 
 
-def verify_native_firmware(root, plan, binding):
+def verify_native_firmware(root, plan, binding, *, check_variables=True):
     esp = root / "boot"
     loader = protected_path(esp, NATIVE_LOADER)
     require(pe_image(loader), f"原生 EFI 引导器无效：{loader}")
     fallback = protected_path(esp, FALLBACK)
     has_fallback = fallback.is_file() and digest(fallback) == digest(loader)
-    entry = efi_entry(plan, binding["devices"]["esp"])
+    entry = efi_entry(plan, binding["devices"]["esp"]) if check_variables else None
     require(has_fallback or entry, "未找到可用的 EFI 回退文件或有效的固件启动项")
     return {"efi_entry": entry, "fallback": has_fallback}
 
 
-def install_native(directory, root, plan, binding):
+def install_native(directory, root, plan, binding, *, write_variables=None):
     verify_native_images(root, plan, binding)
     source = protected_path(root, "/usr/lib/systemd/boot/efi/systemd-bootx64.efi")
     signed_source = source.with_suffix(".efi.signed")
@@ -560,14 +560,15 @@ def install_native(directory, root, plan, binding):
         for path in (loader, fallback):
             require(not path.exists() or digest(expected_file(path)) == expected_digest,
                     f"原生引导路径已有其他文件：{path}")
-        write_variables = readable_vars()
-        existing_entry = efi_entry(plan, binding["devices"]["esp"])
+        if write_variables is None:
+            write_variables = readable_vars()
+        existing_entry = efi_entry(plan, binding["devices"]["esp"]) if write_variables else None
         if not (loader.is_file() and fallback.is_file() and (existing_entry or not write_variables)):
             variables = "yes" if write_variables else "no"
             # Firmware write failures are recoverable when bootctl copied a usable fallback.
             command("bootctl", f"--root={root}", "--esp-path=/boot", "--install-source=image",
                     f"--variables={variables}", "install", check=not write_variables)
-        firmware = verify_native_firmware(root, plan, binding)
+        firmware = verify_native_firmware(root, plan, binding, check_variables=write_variables)
     command("systemctl", f"--root={root}", "enable", NATIVE_UPDATE_UNIT)
     atomic(directory / "installed.json", encode({"schema": 1, **firmware}), 0o600)
     return firmware
@@ -576,7 +577,8 @@ def install_native(directory, root, plan, binding):
 def install(args):
     directory, plan, root, binding = verified_binding(args)
     expected_packages(plan, root)
-    firmware = install_native(directory, root, plan, binding)
+    write_variables = False if args.no_variables else None
+    firmware = install_native(directory, root, plan, binding, write_variables=write_variables)
     return {"strategy": NATIVE, "cmdline": binding["cmdline"], "kernels": plan["kernels"], **firmware}
 
 
@@ -584,7 +586,7 @@ def verify(args):
     _, plan, root, binding = verified_binding(args)
     verify_native_images(root, plan, binding)
     command("systemctl", f"--root={root}", "is-enabled", NATIVE_UPDATE_UNIT, capture=True)
-    firmware = verify_native_firmware(root, plan, binding)
+    firmware = verify_native_firmware(root, plan, binding, check_variables=not args.no_variables)
     return {"strategy": NATIVE, "cmdline": binding["cmdline"], "kernels": plan["kernels"], **firmware}
 
 
@@ -609,6 +611,8 @@ def main():
         entry.add_argument("plan")
         if action == "bind":
             entry.add_argument("disk")
+        if action in ("install", "verify"):
+            entry.add_argument("--no-variables", action="store_true")
     args = parser.parse_args()
     os.umask(0o022)
     if args.action == "plan":

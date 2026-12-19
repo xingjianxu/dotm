@@ -663,6 +663,21 @@ pub fn seal_for_installation(
     protect(&unlocked.raw, passphrase)
 }
 
+/// Read and validate the selected workspace identity in memory for embedding in a disk image.
+pub fn read_for_image(
+    workspace_path: &Path,
+    recipient: &str,
+    selected: Option<&Path>,
+) -> io::Result<Zeroizing<Vec<u8>>> {
+    let cancellation = Cancellation::watch()?;
+    let unlocked = Store::open(workspace_path, selected, Access::Read, &cancellation)?.read(
+        recipient,
+        Access::Read,
+        &cancellation,
+    )?;
+    Ok(unlocked.raw)
+}
+
 pub fn read_explicit(path: &Path) -> io::Result<Identity> {
     let cancellation = Cancellation::watch()?;
     unlock_file(private_file::open_identity(path)?, true, &cancellation)

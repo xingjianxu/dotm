@@ -19,6 +19,7 @@ src/import_cli/inspect.rb
 src/install_cli/apply.sh
 src/install_cli/boot.py
 src/install_cli/boot.sh
+src/install_cli/build_image.py
 src/install_cli/declarations.rb
 src/install_cli/install_state.py
 src/install_cli/installer.py
