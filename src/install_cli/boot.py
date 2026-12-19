@@ -110,6 +110,22 @@ def expected_file(path):
     return path
 
 
+def check_esp_masks(options, mounted=False):
+    masks = {}
+    for option in options:
+        key, _, value = option.partition("=")
+        if key in ("umask", "fmask", "dmask"):
+            require(key not in masks and re.fullmatch(r"[0-7]{3,4}", value),
+                    f"ESP /boot 权限掩码无效或重复: {option}")
+            masks[key] = int(value, 8)
+    require("umask" not in masks or len(masks) == 1, "ESP /boot 的 umask 不得与 fmask 或 dmask 混用")
+    require(not mounted or masks.keys() == {"dmask", "fmask"},
+            "ESP /boot 缺少可核对的文件或目录权限掩码")
+    default = masks.get("umask", 0o077)
+    require(all(masks.get(key, default) & 0o022 == 0o022 for key in ("fmask", "dmask")),
+            "ESP /boot 的文件和目录权限掩码必须禁止组和其他用户写入（至少屏蔽 0022）")
+
+
 def input_layout(layout_dir, install_dir):
     layout = load(Path(layout_dir) / "layout.json")
     install = load(Path(install_dir) / "install.json")
@@ -154,7 +170,9 @@ def input_layout(layout_dir, install_dir):
         require(part["disk"] == disk_index and part["type"] == "esp" and part["fs"] == "vfat"
                 and mount["path"] == "/boot" and not mount["subvol"] and esp is None,
                 f"不支持的安装引导挂载 {mount['path']}，ESP 必须挂载到 /boot")
-        require("ro" not in mount.get("options", "").split(","), f"ESP {mount['path']} 必须可写")
+        options = mount.get("options", "").split(",")
+        require("ro" not in options, f"ESP {mount['path']} 必须可写")
+        check_esp_masks(options)
         size = part["size"]
         require(size == "remaining" or (isinstance(size, str) and re.fullmatch(r"[1-9][0-9]{0,11}", size)),
                 "ESP 大小（MiB）无效")
@@ -291,7 +309,8 @@ def partition_mount(path, disk, spec, is_esp=False):
             f"{path} 处挂载的块设备标识不符")
     require(str(sysdir.parent) == disk["sysfs"] and (sysdir / "partition").read_text().strip() == str(spec["number"]),
             f"{path} 处挂载了错误的磁盘或分区")
-    require("rw" in mount["options"].split(","), f"{path} 必须以读写模式挂载")
+    options = mount["options"].split(",")
+    require("rw" in options, f"{path} 必须以读写模式挂载")
     fs = "vfat" if is_esp else spec["fs"]
     fsroot = "/" if is_esp else "/" + spec["subvol"]
     require(mount["fstype"] == fs and mount["fsroot"] == fsroot and probe(device, "TYPE") == fs,
@@ -300,6 +319,8 @@ def partition_mount(path, disk, spec, is_esp=False):
     if is_esp:
         require(probe(device, "PART_ENTRY_TYPE").lower() == ESP_GUID, f"{path} 处必须是 GPT ESP 分区")
         require(probe(device, "VERSION") == "FAT32", f"{path} 处的 ESP 必须使用 FAT32")
+        check_esp_masks(options, mounted=True)
+        require(path.stat().st_uid == 0, "ESP /boot 必须归 root 所有")
     return {"device": str(device), "number": major_minor, "uuid": uuid,
             "partuuid": match(UUID, probe(device, "PART_ENTRY_UUID"), "分区 UUID")}
 

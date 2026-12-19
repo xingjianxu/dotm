@@ -881,6 +881,12 @@ end
             "/etc/pacman.d/gnupg",
             "ro",
         ),
+        (auxiliary("/etc/dotm-install"), "/etc/dotm-install", "ro"),
+        (
+            auxiliary("/etc/systemd/system/sysinit.target.wants"),
+            "/etc/systemd/system/sysinit.target.wants",
+            "ro",
+        ),
     ] {
         let site = Workspace::new();
         fs::write(site.path().join("hosts/lab.rb"), declaration).unwrap();
@@ -899,6 +905,38 @@ end
         assert!(!site.path().join(SCRIPT).exists());
     }
     assert!(accepted.is_empty(), "installer accepted {accepted:?}");
+}
+
+#[test]
+fn install_rejects_mounts_at_and_below_the_native_boot_binding_file() {
+    for mount in [
+        "/etc/dotm-install/boot-binding.json",
+        "/etc/dotm-install/boot-binding.json/child",
+        "/etc/systemd/system/sysinit.target.wants/systemd-boot-update.service",
+    ] {
+        let site = Workspace::new();
+        fs::write(
+            site.path().join("hosts/lab.rb"),
+            format!(
+                r#"
+disks do
+  disk :system, device: :runtime, preset: :gpt_xfs
+  disk :aux, device: :runtime do
+    gpt do
+      partition :system_files, size: '4GiB' do
+        filesystem :ext4, mountpoint: '{mount}'
+      end
+    end
+  end
+end
+"#
+            ),
+        )
+        .unwrap();
+        checked(site.dotm(&["disk", "generate", "--host", "lab"]));
+        rejected(site.generate(), mount);
+        assert!(!site.path().join(SCRIPT).exists());
+    }
 }
 
 #[test]

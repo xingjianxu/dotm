@@ -136,18 +136,27 @@ PYDATA
 done
 inputs gpt /boot 32 lab linux
 reject_plan undersized-esp uefi GenuineIntel
-inputs gpt /boot 1024 lab linux
-python3 - "$work/layout.json" <<'PYDATA'
+esp_options() {
+    python3 - "$work/layout.json" "$1" <<'PYDATA'
 import json
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1])
 layout = json.loads(path.read_text())
-next(mount for mount in layout["mounts"] if mount["path"] == "/boot")["options"] = "defaults,rw,ro"
+next(mount for mount in layout["mounts"] if mount["path"] == "/boot")["options"] = sys.argv[2]
 path.write_text(json.dumps(layout))
 PYDATA
-reject_plan read-only-esp uefi GenuineIntel
+}
+
+for options in rw,ro fmask=0000 umask=0000 dmask=0002; do
+    inputs gpt /boot 1024 lab linux
+    esp_options "defaults,$options"
+    reject_plan "unsafe-esp-options-$options" uefi GenuineIntel
+done
+inputs gpt /boot 1024 lab linux
+esp_options 'defaults,fmask=0133,dmask=0022'
+check_plan safe-esp-masks uefi GenuineIntel systemd-boot-native intel-ucode systemd
 inputs gpt /boot 1024 lab linux linux
 reject_plan repeated-kernel uefi GenuineIntel
 inputs gpt /boot 1024 lab ../linux

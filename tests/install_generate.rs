@@ -554,7 +554,17 @@ fn native_boot_uses_default_kernel_and_packages_on_the_default_system_esp() {
         1
     );
     let mounts = layout["mounts"].as_array().unwrap();
-    assert!(mounts.iter().any(|mount| mount["path"] == "/boot"));
+    let esp = mounts
+        .iter()
+        .find(|mount| mount["path"] == "/boot")
+        .unwrap();
+    assert!(
+        esp["options"]
+            .as_str()
+            .unwrap()
+            .split(',')
+            .any(|option| option == "umask=0077")
+    );
     assert!(!mounts.iter().any(|mount| mount["path"] == "/efi"));
     let packages = requirements["packages"].as_array().unwrap();
     for package in [
@@ -691,6 +701,38 @@ fn system_esp_at_efi_is_rejected_during_generation() {
     );
     failure(site.generate(&[]), "/boot");
     assert!(site.outputs().is_empty());
+}
+
+#[test]
+fn generated_installer_rejects_a_writable_system_esp() {
+    let site = Workspace::new();
+    let declaration = |options: &str| {
+        format!(
+            r#"disks do
+  disk :system, device: :runtime do
+    gpt do
+      partition :esp, type: :esp, size: '1GiB' do
+        filesystem :vfat, mountpoint: '/boot', mount_options: [{options}]
+      end
+      partition :root, size: :remaining do
+        filesystem :ext4, mountpoint: '/'
+      end
+    end
+  end
+end
+"#
+        )
+    };
+    for options in ["'fmask=0000'", "'umask=0000'", "'dmask=0002'"] {
+        site.put("repo/hosts/lab.rb", declaration(options));
+        failure(site.generate(&[]), "/boot");
+        assert!(site.outputs().is_empty());
+    }
+    site.put(
+        "repo/hosts/lab.rb",
+        declaration("'fmask=0133', 'dmask=0022'"),
+    );
+    success(site.generate(&[]));
 }
 
 #[test]

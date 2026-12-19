@@ -64,6 +64,8 @@ bash /run/media/installer/install-lab.sh --offline --device system=/dev/vda --pr
 
 LiveCD 须以 64 位 UEFI 模式启动，关闭 Secure Boot，并使用挂载到 `/boot` 的 GPT ESP。生成脚本时会核对磁盘布局。可在管理机运行只读的 `plan`，预览会提示当前固件是否支持安装。该 ESP 必须在本轮获准新建或重建。例如在保留 HOME 的重装中，向脚本传入 `--rebuild system/esp`，具体盘和分区名称以预览为准。若选择保留现有 ESP，安装器在写盘前停止，因为 `bootctl install` 会写入 EFI 回退文件。引导器日后由 Arch 的 systemd 更新服务维护，内核和 initramfs 由原生 pacman 钩子维护。
 
+手写 ESP 挂载选项时，可使用 `umask=0077`。分别配置 `fmask` 和 `dmask` 时，两者都须禁止组和其他用户写入。安装器为省略的掩码使用 `0077`。
+
 有可用的本地密码账号时，按提示输入 `y` 确认。若需要设置初始密码，在控制终端输入两遍，脚本会校验并在装机时写入新系统。随后对每块将擦除的磁盘按提示输入 `y` 确认。等待全部核验和确认完成后，安装器才开始写盘。
 
 软件从预先验证的本地事务安装，主机配置通过 chroot 在交付前应用。安装器输出报告路径，列出已完成的阶段、按策略跳过的动作、将在新系统启动时生效的服务，以及关闭独立自动连接的目标 NetworkManager 连接。完成后移除介质，手动重启。

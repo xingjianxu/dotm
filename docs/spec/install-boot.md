@@ -2,6 +2,8 @@
 
 安装器从根挂载 `/` 的声明定位系统盘。系统盘使用 GPT，FAT32 EFI 系统分区（ESP）以读写方式挂载到 `/boot`。LiveCD 以 x86-64 UEFI 模式启动，关闭 Secure Boot。生成器拒绝不符合要求的磁盘布局。只读 `plan` 可在管理机查看，当前固件不符合条件时会给出提示。实际安装在写盘前拒绝不支持的固件模式和保留 ESP 的方案。支持 Btrfs、XFS 和 ext4 根文件系统。
 
+ESP 归 root 所有，文件和目录权限掩码都须至少屏蔽 `0022`。自定义布局可以用 `umask`，也可分别设置 `fmask` 和 `dmask`。生成器将省略的掩码设为 `0077`，拒绝混用及重复的掩码，安装器挂载后重新核对生效的掩码。安装引导绑定和系统更新服务启用目录须可写，绑定文件和服务启用链接的路径不得另作挂载点。
+
 <a id="native-systemd-boot"></a>
 
 ## 原生 systemd-boot
@@ -10,7 +12,7 @@
 
 1. 写盘前按安装布局、固件和授权选择检查 ESP。安装器要求本轮获准新建或重建 ESP。取得磁盘锁后，重新核对写盘前的引导预检。
 2. 写盘和挂载后，核对同一系统盘上的根和 ESP 分区、文件系统 UUID、分区 UUID 和实际 Btrfs 根子卷。在目标根写入 `/etc/dotm-install/boot-binding.json`。安装期间和日常应用都使用该绑定确认目标。
-3. Arch 的 pacman 和 mkinitcpio 钩子在 `/boot` 生成内核和 initramfs。按实测 CPU 选择 Intel 或 AMD 微码包。安装应用根据已验证的根 UUID、适用的 Btrfs 根子卷和声明参数写入 `/boot/loader/entries/arch.conf` 或 `arch-<软件包>.conf`。各启动项引用软件包生成的映像。
+3. 安装资源准备 Intel 和 AMD 微码包候选，引导计划按实测 CPU 确认所需的微码包可用。Arch 的 pacman 和 mkinitcpio 钩子在 `/boot` 生成内核和 initramfs。安装应用根据已验证的根 UUID、适用的 Btrfs 根子卷和声明参数写入 `/boot/loader/entries/arch.conf` 或 `arch-<软件包>.conf`。各启动项引用软件包生成的映像。
 4. `bootctl install` 安装标准引导器和回退文件。安装前核对这两处路径，已有不匹配的文件时停止。安装后核对内核和 initramfs、启动项、默认项，以及匹配 ESP 分区 UUID 的活动固件启动项或可用的 EFI 回退文件。安装器启用 `systemd-boot-update.service`。
 5. 内核升级继续由 Arch 原生钩子维护映像。普通 `apply` 在补装内核前验证 ESP，核对新启动项引用的映像后发布，再设置默认项。撤回日常引导声明时保留已有启动项和软件包。
 

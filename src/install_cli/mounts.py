@@ -24,8 +24,10 @@ STATE_DB = "/var/lib/dotm/state.db"
 STATE_DB_FILES = tuple(STATE_DB + suffix for suffix in ("", "-journal", "-wal", "-shm"))
 PACMAN_LOCAL = "/var/lib/pacman/local"
 PACMAN_KEYRING = "/etc/pacman.d/gnupg"
-REQUIRED_WRITE = ("/", "/etc", "/etc/dotm/age", "/etc/pacman.d", "/etc/pacman.d/hooks",
-                  PACMAN_KEYRING, "/etc/systemd/system", "/usr", "/usr/bin", "/usr/lib", "/var",
+BOOT_BINDING_DIR = "/etc/dotm-install"
+BOOT_UPDATE_WANTS = "/etc/systemd/system/sysinit.target.wants"
+REQUIRED_WRITE = ("/", "/etc", "/etc/dotm/age", BOOT_BINDING_DIR, "/etc/pacman.d", "/etc/pacman.d/hooks",
+                  PACMAN_KEYRING, "/etc/systemd/system", BOOT_UPDATE_WANTS, "/usr", "/usr/bin", "/usr/lib", "/var",
                   "/var/lib", "/var/lib/pacman", PACMAN_LOCAL, "/var/lib/dotm", "/var/lib/dotm-install",
                   "/var/log", "/var/cache", "/var/cache/pacman", "/var/cache/pacman/pkg",
                   "/var/tmp", "/boot")
@@ -80,6 +82,7 @@ class Layout:
                         f"不能单独挂载 {path!r}，{reserved!r} 为 Arch 或 chroot 保留路径")
             for reserved in (*STATE_DB_FILES, "/etc/fstab", "/etc/passwd", "/etc/shadow",
                              "/etc/group", "/etc/gshadow", "/etc/dotm/age/keys.txt",
+                             BOOT_BINDING_DIR + "/boot-binding.json", BOOT_UPDATE_WANTS + "/systemd-boot-update.service",
                              "/var/lib/dotm-install/apply.lock", "/var/lib/pacman/db.lck",
                              "/var/log/pacman.log", RUST_STORE):
                 require(not underneath(path, reserved),

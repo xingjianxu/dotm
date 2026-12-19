@@ -93,6 +93,11 @@ before=$(sha256sum "$binding")
 umount "$root/boot"
 reject native-missing-mounted-esp 'findmnt' boot_prepare "$root" "$plan"
 [[ $(sha256sum "$binding") == "$before" ]]
+mount -o fmask=0000,dmask=0022 "$esp_partition" "$root/boot"
+before_plan=$(sha256sum "$plan/bound.json")
+reject native-writable-fat-filesystem '/boot' boot_bind "$root" "$plan" "$gpt"
+[[ $(sha256sum "$plan/bound.json") == "$before_plan" ]]
+umount "$root/boot"
 mkfs.fat -F 16 "$esp_partition" > "$work/mkfs-invalid-fat.log"
 mount "$esp_partition" "$root/boot"
 before_plan=$(sha256sum "$plan/bound.json")
