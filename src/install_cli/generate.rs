@@ -99,7 +99,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     )?;
 
     let mut scripts = ScriptSources::default();
-    let evaluated = match disk_cli::evaluate_layout(&workspace, host, Some(DSL), &mut scripts) {
+    let mut evaluated = match disk_cli::evaluate_layout(&workspace, host, Some(DSL), &mut scripts) {
         Ok(evaluated) => evaluated,
         Err(DiskError::Configuration { message, exit_code }) => {
             crate::output::eprint_error(crate::output::Color::Auto, message);
@@ -113,6 +113,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     };
     io::stderr().lock().write_all(&built.logs)?;
     check_inputs(&workspace, &built, &evaluated)?;
+    default_esp_masks(&mut evaluated.layout);
     let layout = &evaluated.layout;
     let mut install = evaluated
         .install
@@ -361,12 +362,13 @@ fn recheck_evaluators(
     evaluated: &EvaluatedLayout,
     scripts: &mut ScriptSources,
 ) -> io::Result<()> {
-    let current = disk_cli::evaluate_layout(workspace, host, Some(DSL), scripts).map_err(
+    let mut current = disk_cli::evaluate_layout(workspace, host, Some(DSL), scripts).map_err(
         |error| match error {
             DiskError::Configuration { message, .. } => io::Error::other(message),
             DiskError::Io(error) => error,
         },
     )?;
+    default_esp_masks(&mut current.layout);
     if current.read_files != evaluated.read_files
         || current.missing_paths != evaluated.missing_paths
         || current.install != evaluated.install
@@ -790,24 +792,35 @@ fn expand_arch_mirror(mirror: &str, repo: &str, arch: &str) -> String {
     result
 }
 
-fn set_boot_options(install: &mut Value, bundle: &VerifiedBundle) -> Result<(), String> {
-    let legacy_site = install
-        .as_object_mut()
-        .expect("install evaluator options are an object")
-        .remove("legacy_boot_site");
-    let Some(boot) = bundle.manifest.boot_config()? else {
-        return Ok(());
+fn default_esp_masks(layout: &mut Layout) {
+    let Some(esp) = layout.mounts.iter_mut().find(|mount| mount.path == "/boot") else {
+        return;
     };
-    if let Some(site) = legacy_site.as_ref().and_then(Value::as_str) {
-        return Err(format!(
-            "{}:{}: boot 与 {site} 的 install 引导声明冲突",
-            boot.source.path, boot.source.line
-        ));
+    if layout.partitions[esp.part].fs != "vfat" {
+        return;
     }
-    install["bootloader"] = json!("systemd_boot");
+    let mut options = esp.options.split(',');
+    if options.clone().any(|option| option.starts_with("umask=")) {
+        return;
+    }
+    let has_files = options.clone().any(|option| option.starts_with("fmask="));
+    let has_dirs = options.any(|option| option.starts_with("dmask="));
+    let default = match (has_files, has_dirs) {
+        (false, false) => ",umask=0077",
+        (false, true) => ",fmask=0077",
+        (true, false) => ",dmask=0077",
+        (true, true) => return,
+    };
+    esp.options.push_str(default);
+}
+
+fn set_boot_options(install: &mut Value, bundle: &VerifiedBundle) -> Result<(), String> {
+    let boot = bundle
+        .manifest
+        .boot_config()?
+        .ok_or_else(|| "安装配置包缺少引导声明".to_owned())?;
     install["kernels"] = json!(boot.kernels);
     install["kernel_params"] = json!(boot.kernel_params);
-    install["native_boot"] = json!(true);
     Ok(())
 }
 

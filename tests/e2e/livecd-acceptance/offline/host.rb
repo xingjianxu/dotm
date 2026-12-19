@@ -1,12 +1,11 @@
 install do
-  bootloader :auto
-  kernel :linux
   dotm_channel :latest
 end
+boot bootloader: :systemd_boot, kernel_params: %w[console=ttyS0,115200n8]
 
 disks do
   disk :system, device: :runtime, preset: :gpt_btrfs, home: true,
-       esp: { size: '1GiB', mountpoint: '/efi' },
+       esp: { size: '1GiB', mountpoint: '/boot' },
        snapper: { root: { timeline: false }, home: { timeline: false } }
 end
 

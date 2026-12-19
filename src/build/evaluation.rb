@@ -55,7 +55,7 @@ module Dotm
         ports.close_catalog!
         if @initial_calls.empty?
           precollect_ports
-          Context.new(self, @entry, @initial_calls, @initial_user).evaluate
+          Context.new(self, @entry, @initial_calls, @initial_user).evaluate(default_boot: !@install_connections.nil?)
         else
           analysis = unit_analysis(@entry, "feature")
           resolved_user = resolve_unit_user(

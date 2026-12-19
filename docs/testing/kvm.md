@@ -97,7 +97,7 @@ scripts/kvm/install-lab.sh down install-uefi
 
 | 环境变量 | 填写要求 |
 | --- | --- |
-| `INSTALL_ISO`、`INSTALL_SHA256` | 已有本地 Arch x86_64 安装 ISO 的绝对路径和 SHA-256。可使用预先核验的 ISO，或从现有 Arch 客体用 `archiso` 的 `releng` 配置制作，记录来源、配置和内核版本。UEFI 和 BIOS 均应引导至主机名 `archiso` 的测试 LiveCD，启用 `console=ttyS0,115200n8` 和 `ttyS0` 上的 root 自动登录。介质提供 `jq` 和 Python 3，起始无 dotm、Ruby、age 和 `gh`。 |
+| `INSTALL_ISO`、`INSTALL_SHA256` | 已有本地 Arch x86_64 安装 ISO 的绝对路径和 SHA-256。可使用预先核验的 ISO，或从现有 Arch 客体用 `archiso` 的 `releng` 配置制作，记录来源、配置和内核版本。UEFI 引导至主机名 `archiso` 的测试 LiveCD，启用 `console=ttyS0,115200n8` 和 `ttyS0` 上的 root 自动登录。介质提供 `jq` 和 Python 3，起始无 dotm、Ruby、age 和 `gh`。 |
 | `DOTM_LIVECD_SSH_CONFIG` | 宿主机可读的 VM-A SSH 配置绝对路径。别名 `admin-a` 使用普通用户并可非交互 `sudo`，以便从本轮 Arch 工具链准备实际安装材料。 |
 | `DOTM_LIVECD_RELEASE_DIR` | 宿主机上的只读发行输入目录，包含 `trusted-root.jsonl`、`verified-index.json`、`verified.json` 和单个匹配的 `dotm-*.pkg.tar.zst`。按下文保存真实 `latest` 认证结果。 |
 | `DOTM_LIVECD_PRODUCT_SHA` | 上述发行包对应的完整 Git SHA，应在本地 `origin/master` 的历史上。检出相同的产品源码。若测试或文档另有改动，确认产品源码和构建输入仍与该发行提交一致，并记录验收脚本所在提交或差异。 |

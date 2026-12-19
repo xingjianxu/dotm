@@ -6,7 +6,7 @@
 
 主机也可用独立的[磁盘 DSL](disks.md#disk-dsl)声明分区、挂载和快照。磁盘块由 `dotm disk generate` 和 `dotm installer build` 求值，普通构建跳过。
 
-主机入口可声明一次 `boot bootloader: :systemd_boot`，供安装器和后续 `dotm plan`、`dotm apply` 使用。`kernels:` 默认为 `[:linux]`，接受非空且不重复的 `:linux`、`:linux_lts`、`:linux_zen`、`:linux_hardened` 列表，首项作为默认启动项。`kernel_params:` 默认为空数组，各项是单个 `key` 或 `key=value` 字符串，按声明顺序应用到各菜单项。每项计入一个分隔空格，合计至多 1536 字节，包含根参数的完整命令行至多 2047 字节。保留 `root`、`rootflags`、`rootfstype`、`ro`、`rw` 和 `initrd` 供引导方案使用。参见[原生 systemd-boot 生命周期](install-boot.md#native-systemd-boot)。
+主机入口可声明一次 `boot bootloader: :systemd_boot`，供安装器和后续 `dotm plan`、`dotm apply` 使用。省略时，安装使用默认的 `linux` 内核和空启动参数。`kernels:` 默认为 `[:linux]`，接受非空且不重复的 `:linux`、`:linux_lts`、`:linux_zen`、`:linux_hardened` 列表，首项作为默认启动项。`kernel_params:` 默认为空数组，各项是单个 `key` 或 `key=value` 字符串，按声明顺序应用到各菜单项。每项计入一个分隔空格，合计至多 1536 字节，包含根参数的完整命令行至多 2047 字节。保留 `root`、`rootflags`、`rootfstype`、`ro`、`rw` 和 `initrd` 供引导方案使用。参见[原生 systemd-boot 生命周期](install-boot.md#native-systemd-boot)。
 
 ### 主机与功能组合
 

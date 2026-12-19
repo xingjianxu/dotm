@@ -42,6 +42,8 @@ struct Mount {
     partuuid: Option<String>,
     #[serde(rename = "vfs-options")]
     vfs_options: String,
+    #[serde(rename = "fs-options")]
+    fs_options: Option<String>,
 }
 
 #[derive(Debug)]
@@ -334,9 +336,9 @@ fn exact_mount(path: &str, installing: bool) -> io::Result<Mount> {
     let columns = if installing {
         // The installer has already probed the UUIDs in the LiveCD and hides
         // real block devices and sysfs from its configuration chroot.
-        "TARGET,FSTYPE,FSROOT,ID,VFS-OPTIONS"
+        "TARGET,FSTYPE,FSROOT,ID,VFS-OPTIONS,FS-OPTIONS"
     } else {
-        "TARGET,FSTYPE,FSROOT,ID,VFS-OPTIONS,UUID,PARTUUID"
+        "TARGET,FSTYPE,FSROOT,ID,VFS-OPTIONS,FS-OPTIONS,UUID,PARTUUID"
     };
     let output = Command::new("/usr/bin/findmnt")
         .args([
@@ -393,6 +395,19 @@ fn verify_mounts(binding: &Binding, installing: bool) -> io::Result<(u64, u64)> 
     {
         return Err(invalid(
             "/boot must be the installed EFI system partition, mounted read-write",
+        ));
+    }
+    if !esp.fs_options.as_deref().is_some_and(|options| {
+        ["fmask=", "dmask="].into_iter().all(|key| {
+            options
+                .split(',')
+                .find_map(|option| option.strip_prefix(key))
+                .and_then(|mask| u32::from_str_radix(mask, 8).ok())
+                .is_some_and(|mask| mask & 0o022 == 0o022)
+        })
+    }) {
+        return Err(invalid(
+            "/boot file and directory masks must prevent group and other writes",
         ));
     }
     if !installing
@@ -596,8 +611,6 @@ pub fn native_boot_conflicts(path: &Path, blocks_descendants: bool) -> bool {
         "/etc/systemd/system/sysinit.target.wants/systemd-boot-update.service",
         "/etc/pacman.d/hooks/60-mkinitcpio-remove.hook",
         "/etc/pacman.d/hooks/90-mkinitcpio-install.hook",
-        "/etc/pacman.d/hooks/05-dotm-install-boot-check.hook",
-        "/etc/pacman.d/hooks/95-dotm-install-boot-refresh.hook",
     ];
     if system_paths.into_iter().map(Path::new).any(|reserved| {
         path.starts_with(reserved) || (blocks_descendants && reserved.starts_with(path))

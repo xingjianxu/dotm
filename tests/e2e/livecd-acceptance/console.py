@@ -174,7 +174,7 @@ def main():
     scrub.add_argument("paths", nargs="+", type=Path)
     guest = commands.add_parser("run")
     guest.add_argument("phase", choices=("exercise", "verify", "updated"))
-    guest.add_argument("case", choices=("online", "offline", "bios"))
+    guest.add_argument("case", choices=("online", "offline"))
     guest.add_argument("serial", type=Path)
     guest.add_argument("log", type=Path)
     guest.add_argument("seconds", type=int)

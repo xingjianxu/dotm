@@ -45,7 +45,7 @@ makepkg -si
 
 ## 从 Arch LiveCD 安装主机
 
-在工作区用 `dotm installer build --host lab` 生成主机安装脚本。在原生 Arch 管理机可加 `--offline` 一并准备配套软件。进入目标机的 Arch LiveCD 后先运行 `bash install-lab.sh plan` 检查方案，再运行脚本、绑定目标设备并确认擦除范围。安装器会在首次启动前应用主机配置，完成后提示移除介质并重启。 [LiveCD 安装与恢复](https://xingjianxu.github.io/dotm/install.html)
+在工作区用 `dotm installer build --host lab` 生成主机安装脚本。在原生 Arch 管理机可加 `--offline` 一并准备配套软件。安装目标以 64 位 UEFI 启动，并将本轮新建或重建的 GPT ESP 挂载到 `/boot`。进入 Arch LiveCD 后先运行 `bash install-lab.sh plan` 检查方案，再运行脚本、绑定目标设备并确认擦除范围。安装器会在首次启动前应用主机配置，完成后提示移除介质并重启。 [LiveCD 安装与恢复](https://xingjianxu.github.io/dotm/install.html)
 
 ## 快速开始
 

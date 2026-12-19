@@ -15,7 +15,7 @@ work=$(mktemp -d -p /var/tmp)
 loops=()
 cleanup() {
     local disk
-    for path in "$work/root/efi" "$work/root/boot" "$work/esp" "$work/root"; do
+    for path in "$work/root/boot" "$work/esp" "$work/root"; do
         if mountpoint -q "$path"; then
             umount "$path"
         fi
@@ -33,7 +33,7 @@ import json
 from pathlib import Path
 import sys
 
-work, table, esp, esp_size, loader, host, *kernels = sys.argv[1:]
+work, table, esp, esp_size, host, *kernels = sys.argv[1:]
 work = Path(work)
 partitions = [dict(disk=0, num=1, type="linux", name="root", size="remaining",
                    label="DOTM_ROOT", fs="btrfs", fslabel="DOTM_ROOT")]
@@ -46,25 +46,9 @@ if esp != "none":
     mounts.append(dict(part=0, path=esp, subvol="", options="defaults", store=0))
 layout = dict(schema=1, devices=[dict(name="system", device="runtime", table=table)],
               partitions=partitions, mounts=mounts, snapshots=[])
-install = dict(schema=1, host=host, bootloader=loader, kernels=kernels, dotm_channel="latest")
+install = dict(schema=1, host=host, kernels=kernels, kernel_params=["quiet", "loglevel=4"], dotm_channel="latest")
 (work / "layout.json").write_text(json.dumps(layout))
 (work / "install.json").write_text(json.dumps(install))
-PY
-}
-
-native_inputs() {
-    local esp=$1 size=$2
-    shift 2
-    inputs gpt "$esp" "$size" systemd_boot lab "$@"
-    python3 - "$work/install.json" <<'PY'
-import json
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-install = json.loads(path.read_text())
-install.update(native_boot=True, kernel_params=["quiet", "loglevel=4"])
-path.write_text(json.dumps(install))
 PY
 }
 
@@ -113,82 +97,89 @@ if [[ ${1:-} == --native-isolated ]]; then
     exit
 fi
 
-inputs gpt /efi 1024 auto lab linux-lts linux
-check_plan uefi-uki uefi GenuineIntel systemd-boot-uki intel-ucode systemd systemd-ukify efibootmgr
+inputs gpt /boot 1024 lab linux-lts linux
+check_plan uefi-native-intel uefi GenuineIntel systemd-boot-native intel-ucode systemd
 boot_packages "$work" "$work" > "$work/packages.json"
-python3 - "$work/packages.json" <<'PY'
+python3 - "$work" <<'PYDATA'
 import json
 from pathlib import Path
 import sys
 
-packages = json.loads(Path(sys.argv[1]).read_text())
-assert {"intel-ucode", "amd-ucode", "linux", "linux-lts", "systemd",
-        "systemd-ukify", "efibootmgr", "mkinitcpio", "linux-firmware"} <= set(packages), packages
-PY
-
-inputs gpt /boot 1024 auto lab linux linux-lts
-check_plan uefi-bls uefi AuthenticAMD systemd-boot-bls amd-ucode systemd efibootmgr
-inputs mbr none 0 auto lab linux-lts linux
-check_plan bios-grub bios none grub-bios none grub
-reject_plan uefi-mbr uefi GenuineIntel
-
-inputs gpt /efi 1024 grub lab linux
-check_plan uefi-explicit-grub uefi GenuineIntel grub-uefi intel-ucode grub efibootmgr
-inputs gpt /boot 1024 systemd_boot lab linux-zen linux-hardened
-check_plan uefi-explicit-systemd-boot uefi AuthenticAMD systemd-boot-bls amd-ucode systemd efibootmgr
-reject_plan bios-systemd-boot bios GenuineIntel
-
-native_inputs /boot 1024 linux-lts linux
-check_plan uefi-native uefi GenuineIntel systemd-boot-native intel-ucode systemd
-python3 - "$work/plan.json" <<'PY'
-import json
-from pathlib import Path
-import sys
-
-plan = json.loads(Path(sys.argv[1]).read_text())
+work = Path(sys.argv[1])
+packages = set(json.loads((work / "packages.json").read_text()))
+plan = json.loads((work / "plan.json").read_text())
+assert {"intel-ucode", "amd-ucode", "linux", "linux-lts",
+        "systemd", "mkinitcpio", "linux-firmware"} <= packages, packages
+assert not packages & {"grub", "systemd-ukify"}, packages
 assert plan["kernel_params"] == ["quiet", "loglevel=4"], plan
-assert "systemd-ukify" not in plan["packages"], plan
-PY
-reject_plan bios-native bios GenuineIntel
-native_inputs /efi 1024 linux
-reject_plan native-without-boot-esp uefi GenuineIntel
+PYDATA
+inputs gpt /boot 1024 lab linux-zen linux-hardened
+check_plan uefi-native-amd uefi AuthenticAMD systemd-boot-native amd-ucode systemd
+reject_plan bios bios GenuineIntel
+inputs mbr none 0 lab linux
+reject_plan mbr uefi GenuineIntel
+inputs gpt /efi 1024 lab linux
+reject_plan wrong-esp-mount uefi GenuineIntel
+for key in bootloader native_boot; do
+    inputs gpt /boot 1024 lab linux
+    python3 - "$work/install.json" "$key" <<'PYDATA'
+import json
+from pathlib import Path
+import sys
 
-inputs gpt /efi 32 auto lab linux
+path = Path(sys.argv[1])
+install = json.loads(path.read_text())
+install[sys.argv[2]] = "systemd_boot" if sys.argv[2] == "bootloader" else True
+path.write_text(json.dumps(install))
+PYDATA
+    reject_plan "obsolete-install-key-$key" uefi GenuineIntel
+done
+inputs gpt /boot 32 lab linux
 reject_plan undersized-esp uefi GenuineIntel
-inputs gpt /esp 1024 auto lab linux
-reject_plan unsupported-esp-mount uefi GenuineIntel
-inputs gpt /efi 1024 auto lab linux
-python3 - "$work/layout.json" <<'PY'
+esp_options() {
+    python3 - "$work/layout.json" "$1" <<'PYDATA'
 import json
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1])
 layout = json.loads(path.read_text())
-next(mount for mount in layout["mounts"] if mount["path"] == "/efi")["options"] = "defaults,rw,ro"
+next(mount for mount in layout["mounts"] if mount["path"] == "/boot")["options"] = sys.argv[2]
 path.write_text(json.dumps(layout))
-PY
-reject_plan read-only-esp uefi GenuineIntel
-inputs gpt /efi 1024 auto lab linux linux
+PYDATA
+}
+
+for options in rw,ro fmask=0000 umask=0000 dmask=0002; do
+    inputs gpt /boot 1024 lab linux
+    esp_options "defaults,$options"
+    reject_plan "unsafe-esp-options-$options" uefi GenuineIntel
+done
+inputs gpt /boot 1024 lab linux
+esp_options 'defaults,fmask=0133,dmask=0022'
+check_plan safe-esp-masks uefi GenuineIntel systemd-boot-native intel-ucode systemd
+inputs gpt /boot 1024 lab linux linux
 reject_plan repeated-kernel uefi GenuineIntel
-inputs gpt /efi 1024 auto lab ../linux
+inputs gpt /boot 1024 lab ../linux
 reject_plan invalid-kernel uefi GenuineIntel
-inputs gpt /efi 1024 auto ../other linux
+inputs gpt /boot 1024 ../other linux
 reject_plan invalid-host uefi AuthenticAMD
 
-firmware=bios
-if [[ -d /sys/firmware/efi ]]; then
-    firmware=uefi
-    inputs gpt /efi 1024 auto lab linux
-else
-    inputs mbr none 0 auto lab linux
-fi
+inputs gpt /boot 1024 lab linux
 cpu=$(awk '/^vendor_id/{print $NF; exit}' /proc/cpuinfo)
 case $cpu in
     GenuineIntel|AuthenticAMD) ;;
     *) cpu=none ;;
 esac
-boot_plan_with_hardware "$work" "$work" "$firmware" "$cpu" > "$work/expected.json"
-boot_plan "$work" "$work" > "$work/actual.json"
-cmp -- "$work/expected.json" "$work/actual.json"
-printf 'boot_plan: firmware=%s cpu=%s\n' "$firmware" "$cpu"
+if [[ -d /sys/firmware/efi ]]; then
+    boot_plan_with_hardware "$work" "$work" uefi "$cpu" > "$work/expected.json"
+    boot_plan "$work" "$work" > "$work/actual.json"
+    cmp -- "$work/expected.json" "$work/actual.json"
+    printf 'boot_plan: firmware=uefi cpu=%s\n' "$cpu"
+else
+    if boot_plan "$work" "$work" > "$work/actual.json" 2> "$work/error"; then
+        printf 'boot_plan unexpectedly accepted the current non-UEFI host\n' >&2
+        exit 1
+    fi
+    [[ -s $work/error && ! -s $work/actual.json ]]
+    printf 'boot_plan: current non-UEFI host rejected\n'
+fi
