@@ -454,18 +454,18 @@ fn generated_plan_is_read_only_and_rejects_unpaired_resources() {
     site.restrict_runtime();
 
     let report = success(site.plan(&[]));
-    for part in ["lab", "system", "online"] {
-        assert!(report.to_ascii_lowercase().contains(part), "{report}");
+    for part in ["lab", "system", "在线"] {
+        assert!(report.contains(part), "{report}");
     }
     assert_eq!(site.outputs(), [SCRIPT]);
-    failure(site.plan(&["--offline"]), "resource");
-    failure(site.plan(&["--online", "--offline"]), "mode");
+    failure(site.plan(&["--offline"]), "资源");
+    failure(site.plan(&["--online", "--offline"]), "模式");
 
     site.put(&format!("repo/subdir/{RESOURCES}"), unrelated_archive());
     let script = fs::read(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
-    let error = failure(site.plan(&[]), "resource");
+    let error = failure(site.plan(&[]), "资源");
     assert!(!error.contains("foreign-host"), "{error}");
-    failure(site.plan(&["--resources", RESOURCES]), "resource");
+    failure(site.plan(&["--resources", RESOURCES]), "资源");
     success(site.plan(&["--online"]));
     assert_eq!(
         fs::read(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap(),
@@ -955,10 +955,7 @@ use_module 'network/networkmanager', connections: {
     site.restrict_runtime();
     let wrong = site.path("wrong.txt");
     age_fixture::native_identity(&wrong);
-    failure(
-        site.plan(&["--identity", wrong.to_str().unwrap()]),
-        "private key",
-    );
+    failure(site.plan(&["--identity", wrong.to_str().unwrap()]), "私钥");
     let multiple = site.path("multiple.txt");
     let expected = fs::read_to_string(&identity).unwrap();
     site.put(
@@ -972,11 +969,11 @@ use_module 'network/networkmanager', connections: {
     fs::set_permissions(&multiple, fs::Permissions::from_mode(0o600)).unwrap();
     failure(
         site.plan(&["--identity", multiple.to_str().unwrap()]),
-        "exactly one",
+        "恰好包含一个",
     );
     let identity_path = identity.to_str().unwrap();
     let report = success(site.plan(&["--identity", identity_path]));
-    assert!(report.contains("referenced secrets: verified"), "{report}");
+    assert!(report.contains("工作区私钥与引用密文: 已验证"), "{report}");
 
     let embedded = "with-identity.sh";
     let mut generate = site.dotm(INSTALL);
@@ -1014,13 +1011,13 @@ use_module 'network/networkmanager', connections: {
             site.bash(&[embedded, "plan", "--unlock"]),
             &["wrong-test-passphrase"],
         ),
-        "unlock",
+        "解锁",
     );
     site.assert_cleanup();
 
     let trial = site.bash(&[embedded, "plan", "--unlock"]);
     let report = success(terminal::run(trial, &[INSTALL_PASSPHRASE]));
-    assert!(report.contains("referenced secrets: verified"), "{report}");
+    assert!(report.contains("工作区私钥与引用密文: 已验证"), "{report}");
     assert!(!report.contains(INSTALL_PASSPHRASE));
     assert!(!report.contains(std::str::from_utf8(WIFI_PSK).unwrap()));
     assert!(!site.path("forbidden.log").exists());
@@ -1044,7 +1041,7 @@ use_module 'network/networkmanager', connections: {
         site.bash(&[embedded, "plan", "--unlock"]),
         &[INSTALL_PASSPHRASE],
     ));
-    assert!(report.contains("referenced secrets: verified"), "{report}");
+    assert!(report.contains("工作区私钥与引用密文: 已验证"), "{report}");
     site.assert_cleanup();
 }
 
@@ -1077,7 +1074,7 @@ fn installer_uses_tuna_pacman_mirror_by_default_and_supports_overrides() {
     site.restrict_runtime();
     let default_plan = success(site.plan(&["--online"]));
     assert!(
-        default_plan.contains(&format!("Arch mirror: {tuna}")),
+        default_plan.contains(&format!("Arch 镜像源: {tuna}")),
         "{default_plan}"
     );
     assert!(default_plan.contains(tuna_db), "{default_plan}");
@@ -1093,7 +1090,7 @@ fn installer_uses_tuna_pacman_mirror_by_default_and_supports_overrides() {
             .unwrap(),
     );
     assert!(
-        env_plan.contains(&format!("Arch mirror: {ustc}")),
+        env_plan.contains(&format!("Arch 镜像源: {ustc}")),
         "{env_plan}"
     );
     assert!(env_plan.contains(ustc_db), "{env_plan}");
@@ -1108,7 +1105,7 @@ fn installer_uses_tuna_pacman_mirror_by_default_and_supports_overrides() {
             .unwrap(),
     );
     assert!(
-        flag_plan.contains(&format!("Arch mirror: {custom_template}")),
+        flag_plan.contains(&format!("Arch 镜像源: {custom_template}")),
         "{flag_plan}"
     );
     assert!(flag_plan.contains(custom_db), "{flag_plan}");
@@ -1174,7 +1171,7 @@ end
     );
     let local_plan = success(site.plan(&["--online"]));
     assert!(
-        local_plan.contains("Arch mirror: file:///srv/local-arch/$repo/os/$arch"),
+        local_plan.contains("Arch 镜像源: file:///srv/local-arch/$repo/os/$arch"),
         "{local_plan}"
     );
 
@@ -1189,7 +1186,7 @@ end
     );
     let ipv6_plan = success(site.plan(&["--online"]));
     assert!(
-        ipv6_plan.contains("Arch mirror: https://[::1]:8443/archlinux/$repo/os/$arch"),
+        ipv6_plan.contains("Arch 镜像源: https://[::1]:8443/archlinux/$repo/os/$arch"),
         "{ipv6_plan}"
     );
 
@@ -1232,7 +1229,7 @@ end
     site.put(&format!("repo/subdir/{RESOURCES}"), unrelated_archive());
     failure(
         site.plan(&["--mirror", "https://mirrors.ustc.edu.cn/archlinux"]),
-        "resource",
+        "资源",
     );
     site.assert_cleanup();
 }

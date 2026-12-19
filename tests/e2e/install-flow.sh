@@ -207,12 +207,12 @@ with open(log, "wb") as transcript:
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
         pending = (pending + data)[-4096:]
-        if expected and f"Type exactly: {expected[0]}\r\n> ".encode() in pending:
+        if expected and f"{expected[0]}[y/N] ".encode() in pending:
             os.write(terminal, (expected[1] + "\n").encode())
             expected = next(answers, None)
             pending = b""
-        elif expected is None and b"Type exactly:" in pending and pending.endswith(b"\r\n> "):
-            os.write(terminal, b"cancel\n")
+        elif expected is None and pending.endswith(b"[y/N] "):
+            os.write(terminal, b"n\n")
             pending = b""
     else:
         os.killpg(pid, signal.SIGTERM)
@@ -279,9 +279,9 @@ reject_target_database_drift() {
     mv -- "$db" "$db.fixture"
     umount -- "$root"
 
-    reject_unchanged missing-state 'target installation state' -- "$@"
+    reject_unchanged missing-state '目标安装状态' -- "$@"
     mv -- "$proof" "$work/target-progress.fixture"
-    reject_unchanged missing-state-and-proof 'missing recovery evidence for reported successful actions' -- "$@"
+    reject_unchanged missing-state-and-proof '缺少已报告成功动作的恢复凭证' -- "$@"
     mv -- "$work/target-progress.fixture" "$proof"
     mount -o subvol=@root /dev/vda2 "$root"
     [[ ! -e $db ]]
@@ -289,7 +289,7 @@ reject_target_database_drift() {
     [[ $(sqlite3 "$db" "DELETE FROM install_actions WHERE $successful; SELECT changes()") == 1 ]]
     umount -- "$root"
 
-    reject_unchanged rolled-back-state 'target installation state' -- "$@"
+    reject_unchanged rolled-back-state '目标安装状态' -- "$@"
     mount -o subvol=@root /dev/vda2 "$root"
     mv -- "$db.fixture" "$db"
     umount -- "$root"
@@ -311,7 +311,7 @@ exercise_capacity() {
     [[ $mount == /usr || $mount == /var ]]
     check_livecd_fixture "$input"
     work=$(mktemp -d /run/dotm-i1-capacity.XXXXXXXX)
-    reject_unchanged "capacity-${mount#/}" "mount $mount requires.*available space" -- \
+    reject_unchanged "capacity-${mount#/}" "挂载点 $mount 至少需要.*可用空间" -- \
         bash "$input/${mount#/}/installer.sh" --offline --device system=/dev/vda \
         --state "$work/state"
     [[ ! -e $work/state ]]
@@ -348,20 +348,20 @@ exercise() {
     printf 'fixture evidence %s\n' "$work"
     local -a install=(bash "$input/install-lab.sh" --offline --identity "$input/identity.txt")
     local -a bind=(--device system=/dev/vda)
-    local -a login=('LOGIN root|LOGIN root')
-    local -a erase=('ERASE lab/system /dev/vda|ERASE lab/system /dev/vda')
+    local -a login=('确认本地控制台登录账号：root（已有密码）。是否继续？|y')
+    local -a erase=('确认擦除 lab/system（/dev/vda）上选定的数据？|y')
     local state="$work/state"
     disk_evidence vdb > "$work/data.before"
     printf 'damaged offline resource fixture\n' > "$work/damaged.tar.zst"
-    reject_unchanged corrupt-resource 'resource.*sha-256 differs' -- "${install[@]}" "${bind[@]}" \
+    reject_unchanged corrupt-resource '资源.*SHA-256 校验失败' -- "${install[@]}" "${bind[@]}" \
         --resources "$work/damaged.tar.zst" --state "$work/corrupt-state"
-    reject_unchanged wrong-key 'private key does not match' -- bash "$input/install-lab.sh" \
+    reject_unchanged wrong-key '私钥与工作区公钥不匹配' -- bash "$input/install-lab.sh" \
         --offline --identity "$input/wrong-identity.txt" "${bind[@]}" --state "$work/key-state"
-    reject_unchanged wrong-firmware 'UEFI requires.*GPT' -- bash "$input/firmware.sh" --offline \
+    reject_unchanged wrong-firmware 'UEFI.*GPT' -- bash "$input/firmware.sh" --offline \
         "${bind[@]}" --state "$work/firmware-state"
-    reject_unchanged missing-device 'device|binding' -- "${install[@]}" --state "$work/unbound-state"
-    reject_unchanged cancelled "cancel|confirm|authoriz" "${login[@]}" \
-        'ERASE lab/system /dev/vda|cancel' -- "${install[@]}" "${bind[@]}" --state "$work/cancel-state"
+    reject_unchanged missing-device '设备|绑定' -- "${install[@]}" --state "$work/unbound-state"
+    reject_unchanged cancelled "已取消|确认|授权" "${login[@]}" \
+        '确认擦除 lab/system（/dev/vda）上选定的数据？|n' -- "${install[@]}" "${bind[@]}" --state "$work/cancel-state"
 
     rc=0
     launch "$work/failed.log" "${login[@]}" "${erase[@]}" -- \
@@ -385,11 +385,11 @@ exercise() {
     cut -d: -f1,2 "$work/after-failure.home" | cmp - "$work/allocated-owner"
     umount -- "$check"
 
-    reject_unchanged changed-binding 'device|binding|changed' -- "${install[@]}" \
+    reject_unchanged changed-binding '设备|绑定|变化|属于其他' -- "${install[@]}" \
         --device system=/dev/vdb --state "$state" --resume
     partition_table=$(sfdisk --disk-id /dev/vda)
     sfdisk --disk-id /dev/vda 8e09c860-6ed1-4ee0-be56-d6c9027db504
-    reject_unchanged changed-disk 'device|identity|changed|fingerprint' -- "${install[@]}" \
+    reject_unchanged changed-disk '设备|标识|变化|指纹' -- "${install[@]}" \
         "${bind[@]}" --state "$state" --resume
     sfdisk --disk-id /dev/vda "$partition_table"
     cmp -- "$work/failed-report.json" "$state/report.json"

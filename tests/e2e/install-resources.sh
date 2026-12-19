@@ -97,7 +97,7 @@ archive_cases() {
     python3 "$fixture" fixture "$incomplete" --without-glibc
     cmp "$requirements/requirements.json" "$incomplete/requirements/requirements.json"
     runs missing-glibc rejection resources_check "$incomplete/resources" "$incomplete/requirements"
-    grep -Fx 'dotm resources: base transaction is incomplete (missing packages: glibc)' \
+    grep -Fx 'dotm 资源: 基础软件包事务不完整（缺少: glibc）' \
         "$work/missing-glibc.err"
 }
 
@@ -110,7 +110,7 @@ native_cases() {
     python3 "$fixture" forge-signature "$work/forged-signature"
     runs native-forged-hashes success resources_check "$work/forged-signature" "$requirements"
     runs native-forged-signature rejection offline resources_preflight "$work/forged-signature" "$requirements"
-    grep -Eiq 'bad signature|signature .* (invalid|failed)|signature verification|signature could not be verified' \
+    grep -Eiq 'bad signature|signature .* (invalid|failed)|signature verification|signature could not be verified|签名|不受信任' \
         "$work/native-forged-signature.err"
     mkdir "$root"
     truncate -s 8G "$work/root.img"

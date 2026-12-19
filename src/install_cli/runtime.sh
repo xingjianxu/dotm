@@ -2,18 +2,18 @@
 
 install_usage() {
     printf '%s\n' \
-        "$(_install_paint 1 '1' 'Usage:')" \
+        "$(_install_paint 1 '1' '用法:')" \
         '  bash SCRIPT [plan] [--online | --offline] [--resources PATH]' \
         '              [--mirror URL] [--identity PATH] [--device DISK=PATH ...]' \
         '              [--preserve-data | --format-data DISK ...]' \
         '              [--rebuild OBJECT ...] [--keep OBJECT ...]' \
         '              [--work-dir DIR] [--state DIR] [--resume]' \
         '' \
-        "$(_install_paint 1 '1' 'Notes:')" \
-        '  - --mirror overrides the Arch pacman mirror for online mode (default: TUNA or build-time setting).' \
-        '  - plan accepts --unlock to verify the included identity interactively.' \
-        '  - --resume uses saved disk selections; supply the same device bindings and state directory.' \
-        '  - Work defaults to /tmp and state to /run/dotm-install-HOST.'
+        "$(_install_paint 1 '1' '说明:')" \
+        '  - --mirror 覆盖在线模式使用的 Arch pacman 镜像源（默认清华 TUNA 或构建时指定值）。' \
+        '  - plan 支持 --unlock，用于交互校验内嵌私钥与引用密文。' \
+        '  - --resume 沿用已保存的磁盘选择，需提供相同的设备绑定与状态目录。' \
+        '  - 工作目录默认为 /tmp，状态目录默认为 /run/dotm-install-HOST。'
 }
 
 install_main() {
@@ -30,74 +30,74 @@ install_main() {
     while (($#)); do
         case $1 in
             --online|--offline)
-                [[ $mode == auto ]] || { install_error 'select only one installation mode'; return 1; }
+                [[ $mode == auto ]] || { install_error '只能选择一种安装模式'; return 1; }
                 mode=${1#--}
                 shift
                 ;;
             --resources|--mirror|--identity|--device|--format-data|--keep|--rebuild|--state|--work-dir)
-                [[ ${2:-} && $2 != --* ]] || { install_error "$1 requires a value"; return 1; }
+                [[ ${2:-} && $2 != --* ]] || { install_error "选项 $1 需要一个参数值"; return 1; }
                 case $1 in
                     --resources)
-                        [[ -z $archive ]] || { install_error '--resources was provided twice'; return 1; }
+                        [[ -z $archive ]] || { install_error '选项 --resources 重复指定'; return 1; }
                         archive=$2 ;;
                     --mirror)
-                        [[ -z $mirror ]] || { install_error '--mirror was provided twice'; return 1; }
+                        [[ -z $mirror ]] || { install_error '选项 --mirror 重复指定'; return 1; }
                         mirror=$2 ;;
                     --identity)
-                        [[ -z $identity ]] || { install_error '--identity was provided twice'; return 1; }
+                        [[ -z $identity ]] || { install_error '选项 --identity 重复指定'; return 1; }
                         identity=$2 ;;
                     --state)
-                        [[ -z $state ]] || { install_error '--state was provided twice'; return 1; }
+                        [[ -z $state ]] || { install_error '选项 --state 重复指定'; return 1; }
                         state=$2 ;;
                     --work-dir)
-                        [[ -z $work ]] || { install_error '--work-dir was provided twice'; return 1; }
+                        [[ -z $work ]] || { install_error '选项 --work-dir 重复指定'; return 1; }
                         work=$2 ;;
                     --device) devices+=(--device "$2") ;;
                     --format-data) format_disks+=(--format-data "$2") ;;
                     --keep|--rebuild)
                         [[ ! ${objects[$2]+present} ]] ||
-                            { install_error "conflicting or duplicate selection for $2"; return 1; }
+                            { install_error "对象 $2 的选择重复或冲突"; return 1; }
                         objects[$2]=$1
                         choices+=("$1" "$2") ;;
                 esac
                 shift 2
                 ;;
             --preserve-data)
-                (( ! preserve )) || { install_error '--preserve-data was provided twice'; return 1; }
+                (( ! preserve )) || { install_error '选项 --preserve-data 重复指定'; return 1; }
                 preserve=1
                 policies+=(--preserve-data)
                 shift ;;
             --resume)
-                (( ! resume && ! plan )) || { install_error '--resume is accepted once with installation'; return 1; }
+                (( ! resume && ! plan )) || { install_error '--resume 仅可在实际安装时指定一次'; return 1; }
                 resume=1
                 shift ;;
             --unlock)
-                ((plan && !unlock)) || { install_error '--unlock is accepted once with plan'; return 1; }
+                ((plan && !unlock)) || { install_error '--unlock 仅可在 plan 预览时指定一次'; return 1; }
                 unlock=1
                 shift ;;
-            *) install_error "unknown argument $1"; return 1 ;;
+            *) install_error "未知参数 $1"; return 1 ;;
         esac
     done
     if ((preserve && ${#format_disks[@]})); then
-        install_error '--preserve-data and --format-data are mutually exclusive'; return 1
+        install_error '--preserve-data 与 --format-data 互斥'; return 1
     fi
     if ((resume && (preserve || ${#format_disks[@]} || ${#choices[@]}))); then
-        install_error '--resume uses the saved disk selections and cannot change them'; return 1
+        install_error '--resume 沿用已保存的磁盘选择，不能修改'; return 1
     fi
     if [[ $mode == online && $archive ]]; then
-        install_error '--resources and --online are mutually exclusive'; return 1
+        install_error '--resources 与 --online 互斥'; return 1
     fi
     if [[ -n $mirror && ( $mode == offline || -n $archive ) ]]; then
-        install_error '--mirror cannot be used with --offline or --resources'; return 1
+        install_error '--mirror 不能与 --offline 或 --resources 同时使用'; return 1
     fi
     if ((resume)) && [[ -n $mirror ]]; then
-        install_error '--mirror cannot be used with --resume'; return 1
+        install_error '--mirror 不能与 --resume 同时使用'; return 1
     fi
     if ((plan)); then
         install_select_resources "$mode" "$archive" || return
         if [[ -n $mirror ]]; then
             [[ $INSTALL_MODE == online ]] || {
-                install_error '--mirror cannot be used with offline resources; pass --online to install from a mirror'
+                install_error '--mirror 不能与离线资源同时使用；请改传 --online 以从镜像源安装'
                 return 1
             }
             export DOTM_ARCH_MIRROR=$mirror
@@ -110,7 +110,7 @@ install_main() {
         return
     fi
 
-    ((EUID == 0)) || { install_error 'installation requires root in the Arch LiveCD'; return 1; }
+    ((EUID == 0)) || { install_error '必须在 Arch LiveCD 中以 root 身份运行安装'; return 1; }
     if [[ -z ${DOTM_INSTALL_PRIVATE_MOUNT_NS:-} ||
           ${DOTM_INSTALL_PRIVATE_MOUNT_NS} != "$(readlink /proc/$PPID/ns/mnt)" ]]; then
         # Keep installation mounts out of the LiveCD (including on SIGKILL).
@@ -119,7 +119,7 @@ install_main() {
         return
     fi
     [[ $(readlink /proc/self/ns/mnt) != "$DOTM_INSTALL_PRIVATE_MOUNT_NS" ]] ||
-        { install_error 'could not isolate installation mounts'; return 1; }
+        { install_error '无法隔离安装挂载命名空间'; return 1; }
     unset DOTM_INSTALL_PRIVATE_MOUNT_NS
     install_run "$resume" "$mode" "$archive" "$mirror" "$identity" "$state" "$work" \
         "${devices[@]}" "${policies[@]}" "${format_disks[@]}" "${choices[@]}"
@@ -129,11 +129,11 @@ install_check_root() {
     install_metadata path "$INSTALL_ROOT" empty || return
     if mountpoint -q -- "$INSTALL_ROOT" ||
        findmnt -rn -o TARGET | awk -v root="$INSTALL_ROOT/" 'index($0, root) == 1 { found=1 } END { exit !found }'; then
-        install_error "installation root $INSTALL_ROOT already has mounts"; return 1
+        install_error "安装根目录 $INSTALL_ROOT 下已有挂载"; return 1
     fi
     exec {INSTALL_ROOT_LOCK}<"$INSTALL_ROOT" || return
     flock -nx "$INSTALL_ROOT_LOCK" ||
-        { install_error "another installer is using $INSTALL_ROOT"; return 1; }
+        { install_error "另一安装进程正在占用 $INSTALL_ROOT"; return 1; }
 }
 
 install_live_media() {
@@ -192,7 +192,7 @@ install_check_space() {
     while IFS=$'\t' read -r row bytes; do
         part=${M_PART[row]}
         needed[part]=$(("${needed[part]:-0}" + bytes))
-        mounts[part]+="${mounts[part]:+ and }${M_PATH[row]}"
+        mounts[part]+="${mounts[part]:+、}${M_PATH[row]}"
     done <"$INSTALL_DIR/target-space.tsv"
     for part in "${!needed[@]}"; do
         disk=${P_DISK[part]}
@@ -213,7 +213,7 @@ install_check_space() {
         fi
         bytes=${needed[part]}
         (( free >= bytes )) ||
-            { install_error "mount ${mounts[part]} requires at least $(((bytes + 1048575) / 1048576)) MiB of available space; $((free / 1048576)) MiB available"; return 1; }
+            { install_error "挂载点 ${mounts[part]} 至少需要 $(((bytes + 1048575) / 1048576)) MiB 可用空间，当前仅有 $((free / 1048576)) MiB"; return 1; }
     done
 }
 
@@ -253,7 +253,7 @@ install_recheck_boot() {
     cp -- "$recorded/boot.json" "$INSTALL_BOOT_PLAN/boot.json" || return
     install_preflight_boot || return
     cmp -s -- "$recorded/preflight.json" "$INSTALL_BOOT_PLAN/preflight.json" ||
-        { install_error 'locked boot preflight differs from the reviewed installation'; return 1; }
+        { install_error '加锁后的引导预检结果与预览时不一致'; return 1; }
 }
 
 install_sync_target() {
@@ -266,22 +266,23 @@ install_sync_target() {
 }
 
 install_login_preflight() {
-    local options tty response expected
+    local options tty response mode_label
     options=$(install_metadata login "$INSTALL_DIR") || return
     read -r INSTALL_LOGIN_ACCOUNT INSTALL_LOGIN_MODE <<< "$options"
     if [[ ${INSTALL_RESUME_CONTEXT:-} ]]; then
         [[ $(jq -er .login "$INSTALL_RESUME_CONTEXT") == "$INSTALL_LOGIN_ACCOUNT" &&
            $(jq -er .login_mode "$INSTALL_RESUME_CONTEXT") == "$INSTALL_LOGIN_MODE" ]] ||
-            { install_error 'console login selection differs from the recorded installation'; return 1; }
+            { install_error '本地登录账号选择与已记录的安装不一致'; return 1; }
     else
-        exec {tty}<>/dev/tty || { install_error 'installation requires a controlling terminal'; return 1; }
-        expected="LOGIN $INSTALL_LOGIN_ACCOUNT"
-        printf '\n%s\nConfirm the local console login (%s, mode: %s).\nType exactly: %s\n> ' \
-            "$(_install_paint "$tty" '1;33' '--- Console login confirmation ---')" \
-            "$INSTALL_LOGIN_ACCOUNT" "$INSTALL_LOGIN_MODE" "$expected" >&"$tty"
-        if ! IFS= read -r -u "$tty" response || [[ $response != "$expected" ]]; then
+        exec {tty}<>/dev/tty || { install_error '安装过程需要控制终端'; return 1; }
+        mode_label='已有密码'
+        if [[ $INSTALL_LOGIN_MODE == initial ]]; then mode_label='设置初始密码'; fi
+        printf '\n%s\n确认本地控制台登录账号：%s（%s）。是否继续？[y/N] ' \
+            "$(_install_paint "$tty" '1;33' '--- 本地登录确认 ---')" \
+            "$INSTALL_LOGIN_ACCOUNT" "$mode_label" >&"$tty"
+        if ! IFS= read -r -u "$tty" response || [[ ${response,,} != y && ${response,,} != yes ]]; then
             exec {tty}>&-
-            install_error 'console login confirmation cancelled'; return 1
+            install_error '已取消本地登录确认'; return 1
         fi
         exec {tty}>&-
     fi
@@ -318,7 +319,7 @@ install_network_close() {
     local work=${1:-$INSTALL_NETWORK_WORK}
     [[ $work ]] || return 0
     if ! live_network_cleanup "$work"; then
-        install_error "temporary network cleanup still needed at $work; retry online with the same --work-dir"
+        install_error "临时网络尚未清理完成（$work）；请使用相同的 --work-dir 重新执行在线安装"
         return 1
     fi
     rmdir -- "$work" || return
@@ -331,7 +332,7 @@ install_network_open() {
     if [[ -e $work || -L $work ]]; then
         install_metadata path "$work" private || return
         if [[ ! -e $record && ! -L $record ]]; then
-            install_error "existing temporary network directory has no recovery record: $work"
+            install_error "已存在的临时网络目录缺少恢复记录: $work"
             return 1
         fi
         install_metadata control "$record" || return
@@ -347,9 +348,9 @@ install_check_key_path() {
     if [[ -e $path || -L $path ]]; then
         [[ -n $INSTALL_IDENTITY && -f $path && ! -L $path && $(stat -c '%u:%g:%a:%h' -- "$path") == 0:0:600:1 ]] &&
             cmp -s -- "$INSTALL_IDENTITY" "$path" ||
-            { install_error 'target workspace identity differs or its permissions are unsafe'; return 1; }
+            { install_error '目标系统工作区私钥不一致或权限不安全'; return 1; }
     elif [[ $INSTALL_IDENTITY && $expect == 1 ]]; then
-        install_error 'target workspace identity is missing'; return 1
+        install_error '目标系统缺少工作区私钥'; return 1
     fi
 }
 
@@ -411,10 +412,10 @@ install_configure() {
     fi
     rm -f -- "$INSTALL_DIR/configuration.raw" "$INSTALL_DIR/configuration.err"
     ((status == 0 && summary_status == 0)) ||
-        { install_error 'target configuration failed; check the action statuses in the installation report'; return 1; }
+        { install_error '目标系统配置应用失败，请查看安装报告中的动作状态'; return 1; }
     if [[ $INSTALL_LOGIN_MODE == initial ]]; then
         chpasswd -R "$INSTALL_ROOT" -e <"$INSTALL_DIR/initial-password" >/dev/null 2>&1 ||
-            { install_error 'could not install the initial console password'; return 1; }
+            { install_error '无法写入本地控制台初始密码'; return 1; }
         rm -f -- "$INSTALL_DIR/initial-password"
     fi
     install_metadata login-verify "$INSTALL_ROOT" "$INSTALL_LOGIN_ACCOUNT"
@@ -439,7 +440,7 @@ install_on_exit() {
     if (( ! INSTALL_STATE_ACTIVE )); then
         if (( INSTALL_STATE_CREATED )); then rm -rf --one-file-system -- "$INSTALL_STATE" || problem=1; fi
         if (( status != 0 )); then
-            printf '%s\n' "$(_install_paint 2 '31' "Installation stopped at $INSTALL_STAGE before disk operations.")" >&2
+            printf '%s\n' "$(_install_paint 2 '31' "安装已在阶段 $INSTALL_STAGE 停止，尚未修改磁盘。")" >&2
         fi
         return "$problem"
     fi
@@ -454,19 +455,19 @@ install_on_exit() {
         problem=1
     fi
     if install_report failed; then
-        printf '%s\n' "$(_install_paint 2 '1;31' "Installation stopped at $INSTALL_STAGE. Report: $INSTALL_STATE/report.json")" >&2
+        printf '%s\n' "$(_install_paint 2 '1;31' "安装已在阶段 $INSTALL_STAGE 停止。报告: $INSTALL_STATE/report.json")" >&2
     else
-        printf '%s\n' "$(_install_paint 2 '1;31' "Installation stopped at $INSTALL_STAGE. Could not update $INSTALL_STATE/report.json.")" >&2
+        printf '%s\n' "$(_install_paint 2 '1;31' "安装已在阶段 $INSTALL_STAGE 停止，且无法更新 $INSTALL_STATE/report.json。")" >&2
         problem=1
     fi
     if [[ $INSTALL_STAGE == cleanup ]]; then
-        printf '%s\n' "$(_install_paint 2 '33' 'The installed system passed verification. Check remaining installer mounts and temporary data before rebooting.')" >&2
+        printf '%s\n' "$(_install_paint 2 '33' '目标系统已通过验证，请在重启前检查残留挂载与临时数据。')" >&2
         [[ ! $INSTALL_BATCH || ! -d $INSTALL_BATCH ]] ||
-            printf 'Installer work directory: %s\n' "$INSTALL_BATCH" >&2
+            printf '安装工作目录: %s\n' "$INSTALL_BATCH" >&2
         [[ ! $INSTALL_ONLINE_CACHE || ! -d ${INSTALL_ONLINE_CACHE%/*} ]] ||
-            printf 'Online resource directory: %s\n' "${INSTALL_ONLINE_CACHE%/*}" >&2
+            printf '在线资源目录: %s\n' "${INSTALL_ONLINE_CACHE%/*}" >&2
     else
-        printf '%s\n' "$(_install_paint 2 '36' "Reuse this state with --resume --state $INSTALL_STATE and the same device bindings.")" >&2
+        printf '%s\n' "$(_install_paint 2 '36' "可使用 --resume --state $INSTALL_STATE 及相同设备绑定继续安装。")" >&2
     fi
     return "$problem"
 }
@@ -481,15 +482,15 @@ install_finalize() {
         local rule='========================================'
         printf '\n%s\n%s\n%s\n%s\n' \
             "$(_install_paint 1 '32' "$rule")" \
-            "$(_install_paint 1 '1;32' '[ok] Installation complete')" \
+            "$(_install_paint 1 '1;32' '[完成] 安装成功')" \
             "$(_install_paint 1 '32' "$rule")" \
-            "$(_install_paint 1 '32' "Installed dotm $(jq -r '.version + "-" + (.pkgrel | tostring)' <<< "$INSTALL_RELEASE") with $INSTALL_BOOT_STRATEGY. Report: $INSTALL_STATE/report.json")"
-        printf '%s\n' 'Remove the LiveCD and installation media, then reboot when ready.'
+            "$(_install_paint 1 '32' "已安装 dotm $(jq -r '.version + "-" + (.pkgrel | tostring)' <<< "$INSTALL_RELEASE")（引导策略：$INSTALL_BOOT_STRATEGY）。报告: $INSTALL_STATE/report.json")"
+        printf '%s\n' '请移除 LiveCD 与安装介质，准备就绪后重启。'
         return 0
     fi
     failed=$(jq -c '.stage = "cleanup" | .status = "failed"' <<< "$INSTALL_FINAL_REPORT") &&
         reinstall_state_write report.json "$failed" || :
-    install_error 'the installed system passed verification; inspect the private payload cleanup and state directory before rebooting'
+    install_error '目标系统已通过验证；请在重启前检查私有载荷清理与状态目录'
 }
 
 install_run() {
@@ -527,15 +528,15 @@ install_run() {
     INSTALL_SCRIPT_SHA=$(install_hash "$INSTALL_SCRIPT") || return
     mkdir -m 0700 -- "$INSTALL_BOOT_PLAN" || return
     if ((resume)); then
-        printf '\n%s\n' "$(_install_paint 1 '1;36' "==> dotm installer: $HOST (resuming)")"
+        printf '\n%s\n' "$(_install_paint 1 '1;36' "==> dotm 安装器: $HOST（恢复继续）")"
     else
-        printf '\n%s\n' "$(_install_paint 1 '1;36' "==> dotm installer: $HOST")"
+        printf '\n%s\n' "$(_install_paint 1 '1;36' "==> dotm 安装器: $HOST")"
     fi
-    install_info 'Checking LiveCD environment and installation paths'
+    install_info '正在检查 LiveCD 环境与安装路径'
     need_tools jq bsdtar openssl pacman pacman-key arch-chroot unshare flock findmnt sync chpasswd mountpoint ||
-        { install_error 'missing Arch LiveCD installation tools'; return 1; }
+        { install_error '缺少 Arch LiveCD 安装所需工具'; return 1; }
     [[ $(uname -m) == x86_64 && -f /etc/arch-release ]] ||
-        { install_error 'installation requires an Arch Linux x86_64 LiveCD'; return 1; }
+        { install_error '必须在 Arch Linux x86_64 LiveCD 中运行安装'; return 1; }
     install_check_root || return
     install_metadata path "$INSTALL_WORK_BASE" directory || return
     if ((resume)); then
@@ -547,7 +548,7 @@ install_run() {
         install_select_resources "$mode" "$archive" || return
         if [[ -n $mirror ]]; then
             [[ $INSTALL_MODE == online ]] || {
-                install_error '--mirror cannot be used with offline resources; pass --online to install from a mirror'
+                install_error '--mirror 不能与离线资源同时使用；请改传 --online 以从镜像源安装'
                 return 1
             }
             export DOTM_ARCH_MIRROR=$mirror
@@ -560,12 +561,12 @@ install_run() {
     for i in "$INSTALL_STATE" "$INSTALL_WORK_BASE"; do
         [[ $i != "$INSTALL_ROOT" && $i != "$INSTALL_ROOT/"* &&
            $i != "$INSTALL_DIR" && $i != "$INSTALL_DIR/"* ]] ||
-            { install_error 'state and work directories must be outside the target and private extraction directory'; return 1; }
+            { install_error '状态目录与工作目录必须位于目标根和私有解包目录之外'; return 1; }
     done
     [[ $INSTALL_WORK_BASE != "$INSTALL_STATE" && $INSTALL_WORK_BASE != "$INSTALL_STATE/"* ]] ||
-        { install_error 'work directory must be outside installation state'; return 1; }
+        { install_error '工作目录必须位于安装状态目录之外'; return 1; }
     if [[ $identity ]]; then
-        [[ -f $identity && ! -L $identity ]] || { install_error 'identity must be a regular file'; return 1; }
+        [[ -f $identity && ! -L $identity ]] || { install_error '私钥必须是普通文件'; return 1; }
         identity=$(realpath -e -- "$identity") || return
     fi
     install_unlock "$identity" || return
@@ -584,15 +585,17 @@ install_run() {
     fi
     boot_plan "$INSTALL_DIR" "$INSTALL_DIR" >"$INSTALL_BOOT_PLAN/boot.json" || return
     INSTALL_BOOT_STRATEGY=$(jq -er .strategy "$INSTALL_BOOT_PLAN/boot.json") || return
-    install_info "Mode: $INSTALL_MODE; boot strategy: $INSTALL_BOOT_STRATEGY"
+    local mode_label='在线'
+    if [[ $INSTALL_MODE == offline ]]; then mode_label='离线'; fi
+    install_info "模式: $mode_label；引导策略: $INSTALL_BOOT_STRATEGY"
     if [[ -n $arch_mirror ]]; then
-        install_info "Arch mirror: $arch_mirror"
+        install_info "Arch 镜像源: $arch_mirror"
     fi
-    install_info 'Inspecting target disks and verifying layout'
+    install_info '正在检查目标磁盘并核验布局'
     reinstall_install_plan "$INSTALL_SCRIPT" "$resume" --state "$INSTALL_STATE/disk" "${inspect[@]}" "${protections[@]}" "$@" ||
         return
     ((INSTALL_LEVEL == 0 || REINSTALL_COMPLETE)) ||
-        { install_error 'disk state is incomplete for the recorded installation stage'; return 1; }
+        { install_error '磁盘状态未达到已记录的安装阶段'; return 1; }
     if ((!resume)) && [[ $INSTALL_BOOT_STRATEGY == systemd-boot-native ]]; then
         install_preflight_boot || return
     fi
@@ -628,7 +631,7 @@ install_run() {
 
     if [[ $INSTALL_MODE == offline ]]; then
         INSTALL_RESOURCES=$INSTALL_BATCH/resources
-        install_info 'Unpacking and verifying offline resources'
+        install_info '正在解包并校验离线资源'
         install_metadata archive-space "$INSTALL_RESOURCES_ARCHIVE" "$INSTALL_BATCH" || return
         install_check_resources "$INSTALL_RESOURCES" || return
     else
@@ -637,7 +640,7 @@ install_run() {
     INSTALL_RESOURCE_SHA=$(resources_check "$INSTALL_RESOURCES" "$INSTALL_DIR") || return
     if ((resume)); then
         [[ $INSTALL_RESOURCE_SHA == "$(jq -er .resources "$INSTALL_RESUME_CONTEXT")" ]] ||
-            { install_error 'resource manifest SHA-256 differs from the recorded installation'; return 1; }
+            { install_error '资源清单 SHA-256 与已记录的安装不一致'; return 1; }
         install_recover_boot || return
     elif [[ $INSTALL_BOOT_STRATEGY != systemd-boot-native ]]; then
         install_preflight_boot || return
@@ -652,7 +655,7 @@ install_run() {
     INSTALL_DECISIONS=$(install_disk_summary) || return
     INSTALL_NO_AUTOCONNECT=$(install_metadata no-autoconnect "$INSTALL_DIR") || return
     if [[ $INSTALL_NO_AUTOCONNECT != '[]' ]]; then
-        install_warn "Target connections with autoconnect disabled: $INSTALL_NO_AUTOCONNECT"
+        install_warn "以下目标连接已关闭自动连接: $INSTALL_NO_AUTOCONNECT"
     fi
     install_login_preflight || return
     if ((!resume)); then install_record_state || return; fi

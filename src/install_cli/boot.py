@@ -57,24 +57,24 @@ def load(path):
     with path.open(encoding="utf-8") as handle:
         value = json.load(handle)
     require(isinstance(value, dict) and type(value.get("schema")) is int and value["schema"] == 1,
-            f"{path.name} requires schema 1")
+            f"{path.name} 的 schema 必须为 1")
     return value
 
 
 def match(pattern, value, name):
-    require(isinstance(value, str) and re.fullmatch(pattern, value), f"invalid {name}")
+    require(isinstance(value, str) and re.fullmatch(pattern, value), f"{name}无效")
     return value
 
 
 def index(items, offset, name):
-    require(type(offset) is int and 0 <= offset < len(items), f"invalid {name} index")
+    require(type(offset) is int and 0 <= offset < len(items), f"{name}索引无效")
     return items[offset]
 
 
 def command(*argv, capture=False, check=True):
     result = subprocess.run(argv, stdout=subprocess.PIPE if capture else sys.stderr,
                             text=True, env={**os.environ, "LC_ALL": "C"}, check=False)
-    require(not check or result.returncode == 0, f"{Path(argv[0]).name} failed ({result.returncode})")
+    require(not check or result.returncode == 0, f"{Path(argv[0]).name} 执行失败（退出码 {result.returncode}）")
     return result.stdout if capture and result.returncode == 0 else None
 
 
@@ -105,21 +105,21 @@ def atomic(path, data, mode=0o644):
 def protected_path(base, relative, mkdir=False):
     path = base
     parts = Path(relative.lstrip("/")).parts
-    require(parts and ".." not in parts, "invalid boot path")
+    require(parts and ".." not in parts, "引导路径无效")
     for component in parts[:-1]:
         path /= component
-        require(not path.is_symlink(), f"symbolic link conflicts with boot path {path}")
+        require(not path.is_symlink(), f"符号链接与引导路径冲突: {path}")
         if mkdir:
             path.mkdir(mode=0o755, exist_ok=True)
-        require(not path.exists() or path.is_dir(), f"directory required for boot path {path}")
+        require(not path.exists() or path.is_dir(), f"引导路径需要目录: {path}")
     path /= parts[-1]
-    require(not path.is_symlink(), f"symbolic link conflicts with boot path {path}")
+    require(not path.is_symlink(), f"符号链接与引导路径冲突: {path}")
     return path
 
 
 def expected_file(path):
     require(path.is_file() and not path.is_symlink() and path.stat().st_size > 0,
-            f"missing or empty boot file {path}")
+            f"引导文件缺失或为空: {path}")
     return path
 
 
@@ -127,7 +127,7 @@ def place(base, relative, data, mode=0o644, owned=False):
     path = protected_path(base, relative, mkdir=True)
     if path.exists() and not owned:
         equal = (digest(path) == digest(data) if isinstance(data, Path) else path.read_bytes() == data)
-        require(path.is_file() and equal, f"existing file conflicts with boot path {path}")
+        require(path.is_file() and equal, f"既有文件与引导路径冲突: {path}")
     else:
         atomic(path, data, mode)
     return path
@@ -136,57 +136,57 @@ def place(base, relative, data, mode=0o644, owned=False):
 def input_layout(layout_dir, install_dir):
     layout = load(Path(layout_dir) / "layout.json")
     install = load(Path(install_dir) / "install.json")
-    host = match(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", install["host"], "host name")
+    host = match(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", install["host"], "主机名")
     declared = install["bootloader"]
-    require(declared in ("auto", "systemd_boot", "grub"), "unsupported bootloader")
+    require(declared in ("auto", "systemd_boot", "grub"), "不支持的引导器")
     kernels = install["kernels"]
     require(isinstance(kernels, list) and kernels
             and all(isinstance(kernel, str) and kernel in KERNELS for kernel in kernels)
-            and len(set(kernels)) == len(kernels), "kernels must be distinct supported Arch kernel packages")
+            and len(set(kernels)) == len(kernels), "内核必须是不重复且受支持的 Arch 内核软件包")
     native = install.get("native_boot", False)
-    require(type(native) is bool and (not native or declared == "systemd_boot"), "invalid native boot declaration")
+    require(type(native) is bool and (not native or declared == "systemd_boot"), "原生引导声明无效")
     kernel_params = install.get("kernel_params", [])
     require(isinstance(kernel_params, list)
             and (native or not kernel_params)
             and all(isinstance(param, str) and re.fullmatch(KERNEL_PARAM, param)
                     and param.partition("=")[0] not in BOOT_FLAGS for param in kernel_params),
-            "invalid boot kernel parameters")
+            "内核启动参数无效")
     require(sum(len(param) + 1 for param in kernel_params) <= KERNEL_PARAMS_LIMIT,
             f"内核自定义参数总长度不得超过 {KERNEL_PARAMS_LIMIT} 字节")
     mounts = layout["mounts"]
     root_mounts = [mount for mount in mounts if mount["path"] == "/"]
-    require(len(root_mounts) == 1, "installation layout requires one root mount")
+    require(len(root_mounts) == 1, "安装布局必须包含恰好一个根挂载 /")
     root_mount = root_mounts[0]
-    root_part = index(layout["partitions"], root_mount["part"], "root partition")
+    root_part = index(layout["partitions"], root_mount["part"], "根分区")
     disk_index = root_part["disk"]
-    disk = index(layout["devices"], disk_index, "system disk")
+    disk = index(layout["devices"], disk_index, "系统盘")
     table = disk["table"]
-    require(table in ("gpt", "mbr"), "unsupported system disk partition table")
-    name = match(r"[a-z][a-z0-9_-]*", disk["name"], "system disk name")
+    require(table in ("gpt", "mbr"), "不支持的系统盘分区表类型")
+    name = match(r"[a-z][a-z0-9_-]*", disk["name"], "系统盘名称")
     fs = root_part["fs"]
     require(root_part["type"] == "linux" and fs in ("btrfs", "xfs", "ext4"),
-            "root must be a Linux btrfs, xfs or ext4 partition")
+            "根分区必须为 Linux btrfs、xfs 或 ext4")
     subvol = root_mount["subvol"]
     if subvol:
-        match(r"[A-Za-z0-9_@.-]+(?:/[A-Za-z0-9_@.-]+)*", subvol, "root subvolume")
+        match(r"[A-Za-z0-9_@.-]+(?:/[A-Za-z0-9_@.-]+)*", subvol, "根子卷")
         require(fs == "btrfs" and not {".", ".."}.intersection(subvol.split("/")),
-                "unsupported root subvolume")
-    require(isinstance(subvol, str), "invalid root subvolume")
+                "不支持的根子卷")
+    require(isinstance(subvol, str), "根子卷无效")
     root = {"number": partition_number(root_part), "fs": fs, "subvol": subvol}
     esp = None
     boot_mounts = [mount for mount in mounts if any(mount["path"] == path or
                    mount["path"].startswith(path + "/") for path in ("/efi", "/boot"))]
     for mount in boot_mounts:
-        part = index(layout["partitions"], mount["part"], "boot partition")
+        part = index(layout["partitions"], mount["part"], "引导分区")
         require(part["disk"] == disk_index and part["type"] == "esp" and part["fs"] == "vfat"
                 and mount["path"] in ("/efi", "/boot") and not mount["subvol"] and esp is None,
-                f"unsupported installation boot mount {mount['path']}")
-        require("ro" not in mount.get("options", "").split(","), f"ESP {mount['path']} must be writable")
+                f"不支持的安装引导挂载: {mount['path']}")
+        require("ro" not in mount.get("options", "").split(","), f"ESP {mount['path']} 必须可写")
         size = part["size"]
         require(size == "remaining" or (isinstance(size, str) and re.fullmatch(r"[1-9][0-9]{0,11}", size)),
-                "invalid ESP size in MiB")
+                "ESP 大小（MiB）无效")
         esp = {"number": partition_number(part), "mountpoint": mount["path"], "size_mib": size}
-        require(root["number"] != esp["number"], "the root and ESP resolve to the same partition number")
+        require(root["number"] != esp["number"], "根分区与 ESP 分区编号不能相同")
     boot = {"native_boot": True, "kernel_params": kernel_params} if native else {}
     plan = {"schema": 1, "host": host, "declared": declared, "kernels": kernels, **boot,
             "disk": {"name": name, "table": table}, "root": root, "esp": esp}
@@ -207,7 +207,7 @@ def kernel_cmdline(plan, root_uuid):
 
 def partition_number(part):
     number = part["num"]
-    require(type(number) is int and 1 <= number <= 128, "invalid partition number")
+    require(type(number) is int and 1 <= number <= 128, "分区编号无效")
     return number
 
 
@@ -218,8 +218,8 @@ def minimum_raw_esp(usable_mib):
 
 
 def select(base, firmware, cpu):
-    require(firmware in ("uefi", "bios"), "unsupported firmware mode")
-    require(cpu in MICROCODE, "invalid CPU microcode vendor")
+    require(firmware in ("uefi", "bios"), "不支持的固件模式")
+    require(cpu in MICROCODE, "无效的 CPU 微码厂商")
     plan = {**base, "firmware": firmware, "microcode": MICROCODE[cpu]}
     declared, table, esp = plan["declared"], plan["disk"]["table"], plan["esp"]
     native = plan.get("native_boot", False)
@@ -228,11 +228,11 @@ def select(base, firmware, cpu):
                 "native systemd-boot requires UEFI, GPT and an ESP mounted at /boot")
     if firmware == "bios":
         require(declared != "systemd_boot" and table == "mbr" and esp is None,
-                "BIOS requires GRUB on MBR without an ESP")
+                "BIOS 模式要求 MBR 分区表、不使用 ESP 且使用 GRUB")
         strategy = "grub-bios"
     else:
         require(table == "gpt" and esp is not None,
-                "UEFI requires a GPT system disk and an ESP mounted at /efi or /boot")
+                "UEFI 模式要求 GPT 系统盘以及挂载在 /efi 或 /boot 的 ESP")
         if native:
             strategy = NATIVE
         elif declared == "grub":
@@ -243,8 +243,7 @@ def select(base, firmware, cpu):
             else 64 + 256 * len(plan["kernels"])
         raw = minimum_raw_esp(required)
         require(esp["size_mib"] == "remaining" or int(esp["size_mib"]) >= raw,
-                f"ESP {esp['mountpoint']} requires at least {raw} MiB before FAT32 formatting "
-                f"({required} MiB usable) for {len(plan['kernels'])} kernel(s)")
+                f"{len(plan['kernels'])} 个内核要求 ESP {esp['mountpoint']} 在 FAT32 格式化前至少有 {raw} MiB（可用 {required} MiB）")
         plan["esp"] = {**esp, "minimum_bytes": required * MIB, "minimum_raw_bytes": raw * MIB}
     packages = {*plan["kernels"], "linux-firmware", "mkinitcpio", FS_PACKAGE[plan["root"]["fs"]]}
     if not native:
@@ -266,26 +265,26 @@ def all_plans(args):
 
 
 def hardware():
-    require(os.uname().machine == "x86_64", "Arch boot installation requires x86_64")
+    require(os.uname().machine == "x86_64", "Arch 引导安装仅支持 x86_64")
     efi = Path("/sys/firmware/efi")
     firmware = "uefi" if efi.is_dir() else "bios"
     if firmware == "uefi":
-        require((efi / "fw_platform_size").read_text().strip() == "64", "64-bit UEFI is required")
+        require((efi / "fw_platform_size").read_text().strip() == "64", "需要 64 位 UEFI")
         secure_boot = efi / "efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
         require(not secure_boot.exists() or secure_boot.read_bytes()[4:] == b"\0",
-                "Secure Boot is enabled; the installation boot images are unsigned")
+                "当前已启用 Secure Boot，但安装引导镜像未签名")
     vendors = set(re.findall(r"^vendor_id\s*:\s*(\S+)\s*$", Path("/proc/cpuinfo").read_text(), re.M))
-    require(len(vendors) == 1, "cannot determine one CPU vendor on the installation host")
+    require(len(vendors) == 1, "无法确定安装主机的唯一 CPU 厂商")
     cpu = vendors.pop()
     return firmware, cpu if cpu in MICROCODE else "none"
 
 
 def plan_from(args):
     if args.firmware is None:
-        require(args.cpu is None, "hardware override requires firmware and CPU vendor")
+        require(args.cpu is None, "覆盖硬件参数时须同时指定固件模式与 CPU 厂商")
         firmware, cpu = hardware()
     else:
-        require(args.cpu is not None, "hardware override requires firmware and CPU vendor")
+        require(args.cpu is not None, "覆盖硬件参数时须同时指定固件模式与 CPU 厂商")
         firmware, cpu = args.firmware, args.cpu
     return select(input_layout(args.layout, args.install), firmware, cpu)
 
@@ -346,13 +345,13 @@ def filesystem_mount(path):
     result = command("findmnt", "--json", "--mountpoint", str(path), "--output",
                      "SOURCE,MAJ:MIN,FSTYPE,FSROOT,OPTIONS", capture=True)
     rows = json.loads(result)["filesystems"]
-    require(len(rows) == 1, f"expected a single exact mount at {path}")
+    require(len(rows) == 1, f"{path} 处需要恰好一个精确挂载")
     return rows[0]
 
 
 def device_info(path):
     device = Path(path).resolve(strict=True)
-    require(device.is_block_device(), f"not a block device: {device}")
+    require(device.is_block_device(), f"不是块设备: {device}")
     number = device.stat().st_rdev
     major_minor = f"{os.major(number)}:{os.minor(number)}"
     sysdir = (Path("/sys/dev/block") / major_minor).resolve(strict=True)
@@ -361,7 +360,7 @@ def device_info(path):
 
 def disk_identity(path):
     disk, number, sysdir = device_info(path)
-    require(not (sysdir / "partition").exists(), f"not a whole disk: {disk}")
+    require(not (sysdir / "partition").exists(), f"不是整盘设备: {disk}")
     return {"device": str(disk), "number": number, "sysfs": str(sysdir)}
 
 
@@ -374,20 +373,20 @@ def partition_mount(path, disk, spec, is_esp=False, readonly=False):
     device, major_minor, sysdir = device_info(mount["source"].split("[", 1)[0])
     # Btrfs reports a virtual ID for the mounted subvolume.
     require(mount["fstype"] == "btrfs" or major_minor == mount["maj:min"],
-            f"mounted block device identity differs at {path}")
+            f"{path} 处挂载的块设备标识不符")
     require(str(sysdir.parent) == disk["sysfs"] and (sysdir / "partition").read_text().strip() == str(spec["number"]),
-            f"wrong disk or partition mounted at {path}")
+            f"{path} 处挂载了错误的磁盘或分区")
     mode = "ro" if readonly else "rw"
-    require(mode in mount["options"].split(","), f"{path} must be mounted {mode}")
+    require(mode in mount["options"].split(","), f"{path} 必须以 {mode} 模式挂载")
     fs = "vfat" if is_esp else spec["fs"]
     fsroot = "/" if is_esp else "/" + spec["subvol"]
     require(mount["fstype"] == fs and mount["fsroot"] == fsroot and probe(device, "TYPE") == fs,
-            f"unexpected filesystem or subvolume at {path}")
-    uuid = match(UUID, probe(device, "UUID"), "filesystem UUID")
+            f"{path} 处的文件系统或子卷不符")
+    uuid = match(UUID, probe(device, "UUID"), "文件系统 UUID")
     if is_esp:
-        require(probe(device, "PART_ENTRY_TYPE").lower() == ESP_GUID, f"expected a GPT ESP at {path}")
+        require(probe(device, "PART_ENTRY_TYPE").lower() == ESP_GUID, f"{path} 处必须是 GPT ESP 分区")
     return {"device": str(device), "number": major_minor, "uuid": uuid,
-            "partuuid": match(UUID, probe(device, "PART_ENTRY_UUID"), "partition UUID")}
+            "partuuid": match(UUID, probe(device, "PART_ENTRY_UUID"), "分区 UUID")}
 
 
 def plan_files(directory):
@@ -395,17 +394,17 @@ def plan_files(directory):
     plan = load(directory / "boot.json")
     # Recompute file paths and package choices from the validated plan inputs.
     cpu = next((cpu for cpu, package in MICROCODE.items() if package == plan["microcode"]), None)
-    match(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", plan["host"], "host name")
+    match(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", plan["host"], "主机名")
     require(isinstance(plan["kernels"], list) and plan["kernels"] and
-            all(kernel in KERNELS for kernel in plan["kernels"]), "invalid planned kernel list")
-    require(select(plan, plan["firmware"], cpu) == plan, "boot plan has inconsistent fields")
+            all(kernel in KERNELS for kernel in plan["kernels"]), "计划的内核列表无效")
+    require(select(plan, plan["firmware"], cpu) == plan, "引导方案字段不一致")
     return directory, plan
 
 
 def secure_root(root):
     path = Path(root)
     require(path.is_absolute() and path != Path("/") and path.resolve(strict=True) == path,
-            "boot installation requires a canonical absolute mounted root other than /")
+            "引导安装需要非根目录的规范绝对挂载路径")
     return path
 
 
@@ -430,17 +429,17 @@ def available(path):
 
 def capacity(path, needed):
     free = available(path)
-    require(free >= needed, f"{path} has {free // MIB} MiB free; boot installation requires "
+    require(free >= needed, f"{path} 当前可用 {free // MIB} MiB；引导安装需要 "
             f"{(needed + MIB - 1) // MIB} MiB")
 
 
 def marker(esp, plan):
     path = protected_path(esp, f"{app_dir(plan)}/owner.json")
     if path.parent.exists():
-        require(path.is_file(), f"existing EFI directory has no dotm ownership record: {path.parent}")
+        require(path.is_file(), f"既有 EFI 目录缺少 dotm 归属记录: {path.parent}")
         data = load(path)
         require(data["host"] == plan["host"] and isinstance(data.get("files"), dict),
-                f"another installation owns {path.parent}")
+                f"{path.parent} 归属另一次安装")
         return path, data
     return path, {"schema": 1, "host": plan["host"], "files": {}}
 
@@ -467,9 +466,9 @@ def check_grub_tree(esp, owner, plan):
     for item in directory.rglob("*"):
         relative = item.relative_to(esp)
         allowed = relative in owned_dirs if item.is_dir() else owned_file(esp, owner, str(relative))
-        require(not item.is_symlink() and allowed, f"existing file conflicts with boot path {item}")
+        require(not item.is_symlink() and allowed, f"既有文件与引导路径冲突: {item}")
     require(not directory.exists() or (directory.is_dir() and directory.relative_to(esp) in owned_dirs),
-            f"existing directory conflicts with boot path {directory}")
+            f"既有目录与引导路径冲突: {directory}")
 
 
 def esp_conflicts(esp, plan, check_microcode=True, check_space=True):
@@ -483,11 +482,11 @@ def esp_conflicts(esp, plan, check_microcode=True, check_space=True):
         paths.extend(f"{app_dir(plan)}/{kernel}.efi" for kernel in plan["kernels"])
     if plan["esp"]["mountpoint"] == "/boot":
         data_dir = protected_path(esp, token(plan))
-        require(not data_dir.exists() or data_dir.is_dir(), f"directory required for boot path {data_dir}")
+        require(not data_dir.exists() or data_dir.is_dir(), f"引导路径需要目录: {data_dir}")
         require(not data_dir.exists() or protected_path(esp, f"{app_dir(plan)}/owner.json").is_file(),
-                f"other files already occupy boot directory {data_dir}")
+                f"引导目录 {data_dir} 已被其他文件占用")
         image_dir = protected_path(esp, f"{token(plan)}/images")
-        require(not image_dir.exists() or image_dir.is_dir(), f"directory required for boot path {image_dir}")
+        require(not image_dir.exists() or image_dir.is_dir(), f"引导路径需要目录: {image_dir}")
         if plan["strategy"] == "grub-uefi":
             check_grub_tree(esp, owner, plan)
         if check_microcode:
@@ -495,7 +494,7 @@ def esp_conflicts(esp, plan, check_microcode=True, check_space=True):
     for relative in paths:
         path = protected_path(esp, relative)
         require(not path.exists() or owned_file(esp, owner, relative),
-                f"existing file conflicts with boot path {path}")
+                f"既有文件与引导路径冲突: {path}")
     fallback = protected_path(esp, FALLBACK)
     return not fallback.exists() or owned_file(esp, owner, FALLBACK)
 
@@ -504,39 +503,39 @@ def preflight(args):
     directory, plan = plan_files(args.plan)
     disk = disk_identity(args.disk)
     if plan["firmware"] == "bios":
-        require(args.policy == "none" and args.preserved is None, "BIOS takes no ESP")
-        require(args.esp_bytes is None, "BIOS takes no ESP capacity")
+        require(args.policy == "none" and args.preserved is None, "BIOS 模式不使用 ESP")
+        require(args.esp_bytes is None, "BIOS 模式不支持 ESP 容量参数")
         sector = command("blockdev", "--getss", disk["device"], capture=True).strip()
-        require(sector == "512", "BIOS GRUB installation requires a 512-byte logical sector")
+        require(sector == "512", "BIOS GRUB 安装要求 512 字节逻辑扇区")
         before = check_bios_code(plan, disk, args.rebuild, args.preserved_bios_root)
         rec = {"fallback": False, "preserved": None, "mbr_before_sha256": before}
     else:
         require(not args.rebuild and args.preserved_bios_root is None,
-                "BIOS rebuild and preserved-root options require BIOS firmware")
-        require(args.policy in ("preserve", "format"), "UEFI requires a format or preserve ESP decision")
+                "BIOS 重建与旧根检查选项仅适用于 BIOS 固件")
+        require(args.policy in ("preserve", "format"), "UEFI 模式须指定保留或格式化 ESP")
         if plan["strategy"] == NATIVE:
             require(args.policy == "format",
                     "原生 systemd-boot 要求新建或授权重建 ESP，不能保留现有 ESP")
             command("bootctl", "--variables=yes", "--install-source=image", "--version", capture=True)
         if args.policy == "preserve":
-            require(args.preserved is not None, "provide the read-only mount of the preserved ESP")
+            require(args.preserved is not None, "请提供保留 ESP 的只读挂载路径")
             esp = secure_root(args.preserved)
             rec = {"preserved": partition_mount(esp, disk, plan["esp"], is_esp=True, readonly=True),
                    "fallback": esp_conflicts(esp, plan)}
             _, owner = marker(esp, plan)
             require("microcode_handoff" not in owner,
-                    "ESP has an unfinished microcode handoff; resume the bound installation")
+                    "ESP 中存在未完成的微码交接，请恢复已绑定的安装")
         else:
-            require(args.preserved is None, "an ESP scheduled for formatting takes no preserved mount")
+            require(args.preserved is None, "计划格式化的 ESP 不接受保留挂载路径")
             require(plan["esp"]["size_mib"] != "remaining" or args.esp_bytes is not None,
-                    "provide the planned size for an ESP with remaining capacity")
+                    "占用剩余空间的 ESP 需要提供计划容量")
             if args.esp_bytes is not None:
                 minimum = plan["esp"]["minimum_raw_bytes"] // MIB
                 require(args.esp_bytes >= plan["esp"]["minimum_raw_bytes"],
-                        f"planned ESP requires {minimum} MiB before FAT32 formatting")
+                        f"计划的 ESP 在 FAT32 格式化前至少需要 {minimum} MiB")
             rec = {"preserved": None, "fallback": True}
         require(rec["fallback"] or firmware_entries() is not None,
-                "existing ESP fallback belongs to another installation and EFI variables are unavailable")
+                "既有 EFI 回退引导属于其他安装且 EFI 变量不可用")
     record = {"schema": 1, **rec, "plan_sha256": digest(directory / "boot.json"),
               "disk": disk, "policy": args.policy}
     atomic(directory / "preflight.json", encode(record), 0o600)
@@ -545,7 +544,7 @@ def preflight(args):
 
 def read_binding(root, plan, disk):
     table = "dos" if plan["disk"]["table"] == "mbr" else "gpt"
-    require(probe(disk["device"], "PTTYPE") == table, "system disk partition table differs from boot plan")
+    require(probe(disk["device"], "PTTYPE") == table, "系统盘分区表类型与引导方案不一致")
     root_id = partition_mount(root, disk, plan["root"])
     esp_id = None
     if plan["esp"]:
@@ -559,18 +558,18 @@ def bind(args):
     prepared = load(directory / "preflight.json")
     disk = disk_identity(args.disk)
     require(disk == prepared["disk"] and prepared["plan_sha256"] == digest(directory / "boot.json"),
-            "system disk or boot plan changed after preflight")
+            "预检后系统盘或引导方案发生变化")
     binding = read_binding(root, plan, disk)
     if plan["esp"]:
         esp = root / plan["esp"]["mountpoint"].lstrip("/")
         require(not prepared["preserved"] or binding["esp"] == prepared["preserved"],
-                "preserved ESP changed after preflight")
+                "预检后保留的 ESP 发生变化")
         if plan["strategy"] == NATIVE:
             require(prepared["policy"] == "format", "原生 systemd-boot 要求已授权重建 ESP")
             capacity(esp, plan["esp"]["minimum_bytes"])
         else:
             require(esp_conflicts(esp, plan) or firmware_entries() is not None,
-                    "ESP fallback and NVRAM entry are both unavailable")
+                    "ESP 回退引导与 NVRAM 引导项均不可用")
     cmdline = kernel_cmdline(plan, binding["root"]["uuid"])
     record = {"schema": 1, "plan_sha256": prepared["plan_sha256"], "root_path": str(root),
               "preflight_sha256": digest(directory / "preflight.json"),
@@ -587,11 +586,11 @@ def verified_binding(args):
     root = secure_root(args.root)
     binding = load(directory / "bound.json")
     require(binding["root_path"] == str(root) and binding["plan_sha256"] == digest(directory / "boot.json"),
-            "install root or boot plan changed after device binding")
+            "设备绑定后安装根目录或引导方案发生变化")
     require(disk_identity(binding["devices"]["disk"]["device"]) == binding["devices"]["disk"],
-            "system disk changed after boot binding")
+            "引导绑定后系统盘发生变化")
     require(read_binding(root, plan, binding["devices"]["disk"]) == binding["devices"],
-            "target mount identity changed after boot binding")
+            "引导绑定后目标挂载标识发生变化")
     if plan["strategy"] == NATIVE:
         require(binding["cmdline"] == kernel_cmdline(plan, binding["devices"]["root"]["uuid"]),
                 "记录的内核命令行与实际引导绑定不一致")
@@ -603,21 +602,21 @@ def preflight_record(directory, binding):
     prepared = load(directory / "preflight.json")
     require(prepared["disk"] == binding["devices"]["disk"] and prepared["plan_sha256"] == binding["plan_sha256"] and
             digest(directory / "preflight.json") == binding["preflight_sha256"],
-            "boot preflight changed after device binding")
+            "设备绑定后引导预检记录发生变化")
     return prepared
 
 
 def mask_paths(root, check=False):
     directory = protected_path(root, HOOK_DIR)
-    require(not directory.exists() or directory.is_dir(), f"hook path conflicts with {directory}")
+    require(not directory.exists() or directory.is_dir(), f"钩子路径冲突: {directory}")
     if not check:
         directory = protected_path(root, f"{HOOK_DIR}/placeholder", mkdir=True).parent
     for name in MASKS:
         path = directory / name
         if path.is_symlink():
-            require(os.readlink(path) == "/dev/null", f"conflicting pacman hook {path}")
+            require(os.readlink(path) == "/dev/null", f"pacman 钩子冲突: {path}")
         elif check or path.exists():
-            raise BootError(f"required boot hook mask is missing or conflicts with {path}")
+            raise BootError(f"所需的引导钩子屏蔽项缺失或冲突: {path}")
         else:
             path.symlink_to("/dev/null")
 
@@ -659,7 +658,7 @@ def microcode_files():
 def packaged_microcode(root, name):
     database = protected_path(root, "/var/lib/pacman/local")
     matches = list(database.glob(f"{name.removesuffix('.img')}-*"))
-    require(len(matches) < 2, f"ambiguous local package records for {name}")
+    require(len(matches) < 2, f"{name} 存在多个冲突的本地软件包记录")
     if not matches:
         return None
     record = protected_path(database, f"{matches[0].name}/mtree")
@@ -668,8 +667,8 @@ def packaged_microcode(root, name):
             fields = line.split()
             if fields and fields[0] == f"./boot/{name}":
                 value = next((field[13:] for field in fields if field.startswith("sha256digest=")), None)
-                return match(r"[0-9a-f]{64}", value, f"package file digest for {name}")
-    raise BootError(f"local package record lacks /boot/{name}")
+                return match(r"[0-9a-f]{64}", value, f"{name} 的软件包文件摘要")
+    raise BootError(f"本地软件包记录缺少 /boot/{name}")
 
 
 def handoff_path(esp, plan, root_uuid, name):
@@ -680,24 +679,24 @@ def handoff_microcode(root, plan, root_uuid):
     esp = esp_dir(plan, root)
     path, owner = marker(esp, plan)
     handoff = owner.get("microcode_handoff", {"root_uuid": root_uuid, "files": {}})
-    require(handoff["root_uuid"] == root_uuid, "microcode handoff belongs to another installation root")
+    require(handoff["root_uuid"] == root_uuid, "微码交接记录属于其他安装根")
     for name in microcode_files():
         old = protected_path(esp, name)
         previous = handoff["files"].get(name)
         backup = handoff_path(esp, plan, root_uuid, name)
         require(not backup.exists() or digest(expected_file(backup)) == previous,
-                f"microcode backup conflicts with {backup}")
+                f"微码备份冲突: {backup}")
         if not old.exists():
             require(previous is None or backup.exists() or handoff.get("verified") is True,
-                    f"missing preserved microcode file {name}")
+                    f"缺少保留的微码文件 {name}")
             continue
         checksum = digest(expected_file(old))
         packaged = packaged_microcode(root, name)
         if packaged is not None:
-            require(checksum == packaged, f"microcode differs from the installed package at {old}")
+            require(checksum == packaged, f"{old} 处的微码与已安装软件包不一致")
             continue
         require(owned_file(esp, owner, name) and (previous is None or previous == checksum),
-                f"existing file conflicts with boot path {old}")
+                f"既有文件与引导路径冲突: {old}")
         handoff["files"][name] = checksum
         owner["microcode_handoff"] = handoff
         write_marker(path, owner)
@@ -713,13 +712,13 @@ def finish_microcode_handoff(root, plan, root_uuid):
     handoff = owner.get("microcode_handoff")
     if handoff is None:
         return
-    require(handoff["root_uuid"] == root_uuid, "microcode handoff belongs to another installation root")
+    require(handoff["root_uuid"] == root_uuid, "微码交接记录属于其他安装根")
     handoff["verified"] = True
     write_marker(path, owner)
     for name in microcode_files():
         backup = handoff_path(esp, plan, root_uuid, name)
         if backup.exists():
-            require(digest(expected_file(backup)) == handoff["files"].get(name), f"microcode backup changed at {backup}")
+            require(digest(expected_file(backup)) == handoff["files"].get(name), f"微码备份已变化: {backup}")
             backup.unlink()
     del owner["microcode_handoff"]
     write_marker(path, owner)
@@ -745,21 +744,21 @@ def check_update_mount(config):
     disk = {"sysfs": str(sysdir.parent)}
     root = partition_mount(Path("/"), disk, plan["root"])
     require(root["uuid"] == config["root_uuid"] and root["partuuid"] == config["root_partuuid"],
-            f"wrong mounted root for dotm boot refresh: {device}")
+            f"dotm 引导刷新检测到错误的已挂载根设备: {device}")
     if plan["esp"]:
         esp = partition_mount(esp_dir(plan), disk, plan["esp"], is_esp=True)
         require(esp["uuid"] == config["esp_uuid"] and esp["partuuid"] == config["esp_partuuid"],
-                "wrong mounted ESP for dotm boot refresh")
+                "dotm 引导刷新检测到错误的已挂载 ESP")
     if not plan["esp"] or plan["esp"]["mountpoint"] != "/boot":
         boot = protected_path(Path("/"), "/boot")
         require(boot.is_dir() and boot.stat().st_dev == Path("/").stat().st_dev and not boot.is_mount(),
-                "unexpected filesystem mounted at /boot")
+                "/boot 处存在非预期的文件系统挂载")
 
 
 def journal(esp, path, owner, relative, data):
     current = protected_path(esp, relative)
     require(not current.exists() or owned_file(esp, owner, relative),
-            f"existing file conflicts with boot path {current}")
+            f"既有文件与引导路径冲突: {current}")
     checksum = digest(data) if isinstance(data, Path) else hashlib.sha256(data).hexdigest()
     previous = owner["files"].get(relative, [])
     owner["files"][relative] = sorted(set(previous) | {checksum})
@@ -794,10 +793,10 @@ def reconcile_microcode(esp, path, owner):
         packaged = packaged_microcode(Path("/"), name)
         if target.exists():
             checksum = digest(expected_file(target))
-            require(checksum == packaged, f"microcode differs from the installed package at {target}")
+            require(checksum == packaged, f"{target} 处的微码与已安装软件包不一致")
             owner["files"][name] = [checksum]
         else:
-            require(packaged is None, f"installed package's microcode file is missing at {target}")
+            require(packaged is None, f"{target} 处缺少已安装软件包的微码文件")
             owner["files"].pop(name, None)
     write_marker(path, owner)
 
@@ -807,10 +806,10 @@ def vmlinuz_for(kernels, root=Path("/")):
     for pkgbase in (root / "usr/lib/modules").glob("*/pkgbase"):
         kernel = pkgbase.read_text().strip()
         if kernel in kernels:
-            require(kernel not in result, f"more than one installed image for {kernel}")
-            release = match(r"[A-Za-z0-9_.+-]+", pkgbase.parent.name, "installed kernel release")
+            require(kernel not in result, f"内核 {kernel} 存在多个已安装镜像")
+            release = match(r"[A-Za-z0-9_.+-]+", pkgbase.parent.name, "已安装内核版本")
             result[kernel] = (release, expected_file(pkgbase.parent / "vmlinuz"))
-    require(set(result) == set(kernels), f"installed kernel missing: {', '.join(sorted(set(kernels) - result.keys()))}")
+    require(set(result) == set(kernels), f"缺少已安装的内核: {', '.join(sorted(set(kernels) - result.keys()))}")
     return result
 
 
@@ -828,7 +827,7 @@ def stage_images(staging, config):
             microcode = ["--microcode", str(ucode)] if ucode else []
             command("ukify", "--config=/dev/null", "build", "--linux", str(vmlinuz), "--initrd", str(initrd),
                     *microcode, "--cmdline", config["cmdline"], "--uname", release, "--output", str(image))
-            require(pe_image(image), f"invalid unified kernel image for {kernel}")
+            require(pe_image(image), f"内核 {kernel} 的 UKI 镜像无效")
             result[kernel] = [image]
         else:
             result[kernel] = [vmlinuz, initrd]
@@ -931,7 +930,7 @@ def remove_old_generation(plan, old_images, current):
     pattern = rf"{re.escape(boot_dir(plan))}/images/([a-z-]+)-([0-9a-f]{{16}})/vmlinuz"
     generation = re.fullmatch(pattern, old_images[0])
     require(generation and old_images == ordinary_paths(plan, *generation.groups()),
-            "invalid boot generation path in target state")
+            "目标状态中的引导镜像代际路径无效")
     paths = [protected_path(Path("/"), relative) for relative in old_images]
     if all(path.is_file() for path in paths):
         checksum = hashlib.sha256(encode([digest(path) for path in paths])).hexdigest()[:16]
@@ -1031,7 +1030,7 @@ def standalone_grub(root, plan, binding, esp, path, owner, relative):
         chroot(root, "grub-mkstandalone", "--format=x86_64-efi",
                "--modules=part_gpt fat search search_fs_uuid configfile normal linux",
                f"--output={stage_target}/{image.name}", f"boot/grub/grub.cfg={stage_target}/{early.name}")
-        require(pe_image(image), "grub-mkstandalone did not produce an x86-64 EFI executable")
+        require(pe_image(image), "grub-mkstandalone 未生成有效的 x86-64 EFI 可执行文件")
         journal(esp, path, owner, relative, image)
 
 
@@ -1049,14 +1048,14 @@ def efi_install(plan, root, binding):
                    f"--efi-directory=/{staged.relative_to(root)}", f"--boot-directory={boot_dir(plan)}",
                    f"--bootloader-id={token(plan)}", "--recheck")
             loader = staged / relative
-            require(pe_image(loader), "grub-install did not produce an x86-64 EFI executable")
+            require(pe_image(loader), "grub-install 未生成有效的 x86-64 EFI 可执行文件")
             journal(esp, path, owner, relative, loader)
     else:
         loader = root / "usr/lib/systemd/boot/efi/systemd-bootx64.efi"
-        require(pe_image(loader), "systemd package is missing the x86-64 systemd-boot executable")
+        require(pe_image(loader), "systemd 软件包缺少 x86-64 systemd-boot 可执行文件")
         journal(esp, path, owner, relative, loader)
     loader = protected_path(esp, relative)
-    require(pe_image(loader), f"invalid UEFI loader at {loader}")
+    require(pe_image(loader), f"UEFI 引导程序无效: {loader}")
     publish_optional(esp, path, owner, FALLBACK, loader)
     esp_id = binding["devices"]["esp"]
     with open("/run/dotm-efi-boot.lock", "a", encoding="utf-8") as lock:
@@ -1071,30 +1070,30 @@ def efi_install(plan, root, binding):
 def mbr(disk):
     with open(disk, "rb") as handle:
         data = handle.read(512)
-    require(len(data) == 512 and data[510:] == b"\x55\xaa", "invalid MBR signature on selected system disk")
+    require(len(data) == 512 and data[510:] == b"\x55\xaa", "所选系统盘的 MBR 签名无效")
     return data[:440], data[440:]
 
 
 def check_bios_code(plan, disk, rebuild, preserved_root):
-    require(not rebuild or preserved_root is None, "choose a BIOS disk rebuild or preserved-root check")
+    require(not rebuild or preserved_root is None, "BIOS 整盘重建与旧根检查不能同时指定")
     if rebuild:
         return None
     sysfs = Path(disk["sysfs"])
     starts = [int(partition.with_name("start").read_text()) for partition in sysfs.glob("*/partition")]
-    require(not starts or min(starts) >= 2048, "existing BIOS disk has less than 1 MiB for GRUB embedding")
+    require(not starts or min(starts) >= 2048, "既有 BIOS 磁盘起始空间不足 1 MiB，无法嵌入 GRUB")
     with open(disk["device"], "rb") as handle:
         code = handle.read(440)
-    require(len(code) == 440, "could not read existing MBR boot code")
+    require(len(code) == 440, "无法读取既有 MBR 引导代码")
     checksum = hashlib.sha256(code).hexdigest()
     if not any(code):
         return checksum
-    require(preserved_root is not None, "existing MBR boot code conflicts; check the old root or authorize whole-disk rebuild")
+    require(preserved_root is not None, "既有 MBR 引导代码冲突；请检查旧根或授权整盘重建")
     root = secure_root(preserved_root)
     identity = partition_mount(root, disk, plan["root"], readonly=True)
     record = load(protected_path(root, f"{boot_dir(plan)}/owner.json"))
     require(record["host"] == plan["host"] and record.get("partuuid") == identity["partuuid"] and
             record.get("mbr_sha256") == checksum,
-            "existing MBR boot code is not owned by this installation")
+            "既有 MBR 引导代码不属于当前安装")
     return checksum
 
 
@@ -1106,7 +1105,7 @@ def confirm_mbr_code(directory, approved, binding, code, table):
         installed_path = directory / "installed.json"
         prior = load(installed_path) if installed_path.exists() else {}
         require(prior.get("mbr_sha256") == checksum and all(prior.get(key) == value for key, value in identity.items()),
-                "MBR boot code changed after preflight")
+                "预检后 MBR 引导代码发生变化")
     return identity
 
 
@@ -1117,8 +1116,8 @@ def bios_install(directory, plan, root, binding):
     identity = confirm_mbr_code(directory, approved, binding, before_code, before_table)
     chroot(root, "grub-install", "--target=i386-pc", f"--boot-directory={boot_dir(plan)}", "--recheck", disk)
     code, after_table = mbr(disk)
-    require(before_table == after_table, "GRUB changed the selected disk's MBR partition data")
-    require(b"GRUB" in code, "GRUB boot code is missing from the selected MBR")
+    require(before_table == after_table, "GRUB 修改了所选磁盘的 MBR 分区表数据")
+    require(b"GRUB" in code, "所选磁盘 MBR 中缺少 GRUB 引导代码")
     record = {"mbr_sha256": hashlib.sha256(code).hexdigest()}
     atomic(directory / "installed.json", encode({"schema": 1, **identity, **record}), 0o600)
     path = protected_path(root, f"{boot_dir(plan)}/owner.json")
@@ -1132,10 +1131,10 @@ def firmware_readback(plan, root, binding):
     _, owner = marker(esp, plan)
     loader = firmware_path(plan)
     require(owned_file(esp, owner, loader) and pe_image(protected_path(esp, loader)),
-            "UEFI loader failed ownership or executable readback")
+            "UEFI 引导程序归属或可执行回读校验失败")
     fallback = owned_file(esp, owner, FALLBACK) and digest(protected_path(esp, FALLBACK)) == digest(protected_path(esp, loader))
     entry = efi_entry(plan, binding["devices"]["esp"])
-    require(fallback or entry, "could not verify a usable EFI fallback loader or an active NVRAM entry")
+    require(fallback or entry, "无法验证可用的 EFI 回退引导或有效 NVRAM 引导项")
     return {"efi_entry": entry, "fallback": fallback}
 
 
@@ -1226,15 +1225,15 @@ def install(args):
     if plan["strategy"] != "systemd-boot-uki" and (not plan["esp"] or plan["esp"]["mountpoint"] != "/boot"):
         namespace = protected_path(root, f"{boot_dir(plan)}/owner.json", mkdir=True)
         if namespace.exists():
-            require(load(namespace)["host"] == plan["host"], f"another installation owns {namespace.parent}")
+            require(load(namespace)["host"] == plan["host"], f"{namespace.parent} 归属另一次安装")
         else:
-            require(not any(namespace.parent.iterdir()), f"another installation owns {namespace.parent}")
+            require(not any(namespace.parent.iterdir()), f"{namespace.parent} 归属另一次安装")
             atomic(namespace, encode({"schema": 1, "host": plan["host"]}))
     config = target_config(plan, binding)
     current = protected_path(root, CONFIG)
     if current.exists():
         existing = load(current)
-        require({key: existing.get(key) for key in config} == config, f"conflicting boot state at {current}")
+        require({key: existing.get(key) for key in config} == config, f"引导状态冲突: {current}")
     else:
         place(root, CONFIG, encode(config))
     place(root, HELPER, Path(__file__).resolve(), mode=0o644)
@@ -1254,7 +1253,7 @@ def install(args):
 def verify_images(root, config):
     plan = config["boot"]
     paths = config.get("images", {})
-    require(set(paths) == set(plan["kernels"]), "boot images do not cover the declared kernels")
+    require(set(paths) == set(plan["kernels"]), "引导镜像未覆盖全部声明内核")
     kernel_sources = vmlinuz_for(plan["kernels"], root)
     microcode = None
     if plan["microcode"]:
@@ -1263,35 +1262,35 @@ def verify_images(root, config):
         release, source = kernel_sources[kernel]
         kernel_hash = digest(source)
         if plan["strategy"] == "systemd-boot-uki":
-            require(files == [f"{app_dir(plan)}/{kernel}.efi"], "unexpected UKI image path")
+            require(files == [f"{app_dir(plan)}/{kernel}.efi"], "UKI 镜像路径不符合预期")
             mount = plan["esp"]["mountpoint"]
             name = f"{mount}/{files[0]}"
-            require(pe_image(protected_path(root, name)), f"invalid UKI at {name}")
+            require(pe_image(protected_path(root, name)), f"UKI 镜像无效: {name}")
             parsed = json.loads(chroot(root, "ukify", "--json=short", "inspect", name))
             require(parsed[".cmdline"]["text"].rstrip("\0\n") == config["cmdline"],
-                    f"UKI kernel command line readback failed for {kernel}")
+                    f"内核 {kernel} 的 UKI 命令行回读校验失败")
             require(parsed[".linux"]["sha256"] == kernel_hash and parsed[".initrd"]["size"] > 0 and
                     parsed[".uname"]["text"].rstrip("\0\n") == release and
                     (not microcode or parsed[".ucode"]["sha256"] == microcode),
-                    f"UKI kernel, initramfs or microcode readback failed for {kernel}")
+                    f"内核 {kernel} 的 UKI 内核、initramfs 或微码回读校验失败")
         else:
             pattern = rf"{re.escape(boot_dir(plan))}/images/{re.escape(kernel)}-([0-9a-f]{{16}})/vmlinuz"
             generation = re.fullmatch(pattern, files[0])
             require(generation and files == ordinary_paths(plan, kernel, generation[1]),
-                    f"unexpected ordinary boot image paths for {kernel}")
+                    f"内核 {kernel} 的常规引导镜像路径不符合预期")
             pair = [digest(expected_file(protected_path(root, relative))) for relative in files]
             require(pair[0] == kernel_hash and hashlib.sha256(encode(pair)).hexdigest()[:16] == generation[1],
-                    f"ordinary boot image readback failed for {kernel}")
+                    f"内核 {kernel} 的常规引导镜像回读校验失败")
             chroot(root, "lsinitcpio", files[1])
     if plan["strategy"].startswith("systemd-boot"):
         esp = esp_dir(plan, root)
         for number, (kernel, entry) in enumerate(zip(plan["kernels"], entry_names(plan)), 1):
             file = protected_path(esp, f"loader/entries/{entry}.conf")
             require(file.read_bytes() == bls_content(plan, kernel, number, paths[kernel], config["cmdline"]),
-                    f"systemd-boot entry readback failed for {kernel}")
+                    f"内核 {kernel} 的 systemd-boot 引导项回读校验失败")
     else:
         name = f"{boot_dir(plan)}/grub/grub.cfg"
-        require(protected_path(root, name).read_bytes() == grub_content(config, paths), "GRUB config readback failed")
+        require(protected_path(root, name).read_bytes() == grub_content(config, paths), "GRUB 配置回读校验失败")
         chroot(root, "grub-script-check", name)
 
 
@@ -1304,7 +1303,7 @@ def verify(args):
         return {"strategy": NATIVE, "cmdline": binding["cmdline"], "kernels": plan["kernels"], **firmware}
     config = load(protected_path(root, CONFIG))
     require(all(config.get(key) == value for key, value in target_config(plan, binding).items()),
-            "installed boot configuration differs from the bound root")
+            "已安装的引导配置与已绑定根设备不一致")
     mask_paths(root, check=True)
     for relative in (HELPER, f"{HOOK_DIR}/{GUARD_HOOK}", f"{HOOK_DIR}/{REFRESH_HOOK}"):
         expected_file(protected_path(root, relative))
@@ -1315,7 +1314,7 @@ def verify(args):
     else:
         firmware = {"mbr_sha256": hashlib.sha256(mbr(binding["devices"]["disk"]["device"])[0]).hexdigest()}
         installed = load(directory / "installed.json")
-        require(firmware["mbr_sha256"] == installed["mbr_sha256"], "MBR boot code changed after installation")
+        require(firmware["mbr_sha256"] == installed["mbr_sha256"], "安装后 MBR 引导代码发生变化")
     return {"strategy": plan["strategy"], "cmdline": binding["cmdline"], "kernels": plan["kernels"], **firmware}
 
 
@@ -1354,12 +1353,12 @@ def main():
     elif args.action == "paths":
         result = sorted({path for plan in all_plans(args) for path in target_paths(plan)})
     elif args.action in ("guard", "refresh"):
-        require(os.geteuid() == 0, "target boot refresh must run as root")
+        require(os.geteuid() == 0, "刷新目标引导需要 root 权限")
         with open("/run/dotm-boot.lock", "w", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             result = {"guard": target_guard, "refresh": target_refresh}[args.action](args)
     else:
-        require(os.geteuid() == 0, "boot disk and installation calls must run as root")
+        require(os.geteuid() == 0, "引导磁盘与安装操作需要 root 权限")
         result = {"preflight": preflight, "bind": bind, "prepare": prepare,
                   "install": install, "verify": verify}[args.action](args)
     sys.stdout.buffer.write(encode(result))
@@ -1369,7 +1368,7 @@ if __name__ == "__main__":
     try:
         main()
     except (BootError, OSError, ValueError, KeyError, TypeError) as error:
-        line = f"dotm boot: {error}"
+        line = f"dotm 引导: {error}"
         if sys.stderr.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb":
             line = f"\033[1;31m{line}\033[0m"
         print(line, file=sys.stderr)

@@ -9,7 +9,7 @@ boot_packages()            { _boot_call packages "$@"; }
 boot_paths()               { _boot_call paths "$@"; }
 boot_plan() {
     if (($# != 2)); then
-        printf 'usage: boot_plan LAYOUT INSTALL\n' >&2
+        printf '用法: boot_plan LAYOUT INSTALL\n' >&2
         return 2
     fi
     _boot_call plan "$@"
@@ -17,7 +17,7 @@ boot_plan() {
 
 boot_plan_with_hardware() {
     if (($# != 4)); then
-        printf 'usage: boot_plan_with_hardware LAYOUT INSTALL FIRMWARE CPU\n' >&2
+        printf '用法: boot_plan_with_hardware LAYOUT INSTALL FIRMWARE CPU\n' >&2
         return 2
     fi
     _boot_call plan "$@"

@@ -138,7 +138,7 @@ if inventory >"$work/rejected" 2>&1; then
     printf 'D2 accepted a rebuild with existing nested subvolumes\n' >&2
     exit 1
 fi
-grep -Fx 'dotm disk: refusing to remove subvolume @root with nested subvolumes' "$work/rejected"
+grep -Fx 'dotm 磁盘: 拒绝删除包含嵌套子卷的子卷 @root' "$work/rejected"
 mount -o ro,rescue=nologreplay,subvolid=5 "$loop" "$top"
 mount -o ro,rescue=nologreplay,subvol=@root "$loop" "$root"
 cmp -- "$work/before" <(nested_state)

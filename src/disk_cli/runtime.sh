@@ -12,23 +12,23 @@ DISK_ERROR_HINT=''
 
 usage() {
   printf '%s\n' \
-    'Usage: bash SCRIPT requirements | list' \
-    '       bash SCRIPT plan [DISK] [--device DISK=/absolute/path] ...' \
-    '       bash SCRIPT provision DISK [--device DISK=/absolute/path] ...' \
-    '       bash SCRIPT reinstall [--plan | --resume] [--state DIR] [--device DISK=PATH] ...' \
-    '         [--format-data DISK ... | --preserve-data] [--rebuild OBJECT] ... [--keep OBJECT] ...' \
-    '         [--home-owner NAME=UID:GID] ... [--protect PATH] ...' \
-    '       bash SCRIPT mount --root DIR [--device DISK=/absolute/path] ...' \
-    '       bash SCRIPT fstab [--root DIR] [--device DISK=/absolute/path] ...' \
-    '       bash SCRIPT unmount --root DIR [--device DISK=/absolute/path] ...' \
-    '       bash SCRIPT setup --root DIR [--plan] [--write-fstab] [--reinstall-state DIR] [--device DISK=/absolute/path] ...' \
-    '' 'provision erases the selected whole disk after confirmation on the controlling terminal.'
+    '用法: bash SCRIPT requirements | list' \
+    '      bash SCRIPT plan [DISK] [--device DISK=/绝对路径] ...' \
+    '      bash SCRIPT provision DISK [--device DISK=/绝对路径] ...' \
+    '      bash SCRIPT reinstall [--plan | --resume] [--state DIR] [--device DISK=PATH] ...' \
+    '        [--format-data DISK ... | --preserve-data] [--rebuild OBJECT] ... [--keep OBJECT] ...' \
+    '        [--home-owner NAME=UID:GID] ... [--protect PATH] ...' \
+    '      bash SCRIPT mount --root DIR [--device DISK=/绝对路径] ...' \
+    '      bash SCRIPT fstab [--root DIR] [--device DISK=/绝对路径] ...' \
+    '      bash SCRIPT unmount --root DIR [--device DISK=/绝对路径] ...' \
+    '      bash SCRIPT setup --root DIR [--plan] [--write-fstab] [--reinstall-state DIR] [--device DISK=/绝对路径] ...' \
+    '' 'provision 会在控制终端确认后清空并重建所选整盘。'
 }
 
 report_provision_stop() {
-  printf 'Provision stopped at: %s\n' "${PROVISION_STEP:-between steps}" >&2
-  printf 'Completed steps: %s\n' "${PROVISION_DONE:-none}" >&2
-  printf '%s\n' 'Later steps were skipped. Inspect the disk before trying again.' >&2
+  printf '初始化停止于: %s\n' "${PROVISION_STEP:-步骤之间}" >&2
+  printf '已完成步骤: %s\n' "${PROVISION_DONE:-无}" >&2
+  printf '%s\n' '后续步骤已跳过，请在重试前检查磁盘状态。' >&2
 }
 
 _disk_paint() {
@@ -41,9 +41,9 @@ _disk_paint() {
 }
 
 die() {
-  printf '%s\n' "$(_disk_paint 2 '1;31' "dotm disk: $*")" >&2
+  printf '%s\n' "$(_disk_paint 2 '1;31' "dotm 磁盘: $*")" >&2
   if [[ ${DISK_ERROR_HINT:-} ]]; then
-    printf '%s\n' "$(_disk_paint 2 '2' "Hint: $DISK_ERROR_HINT")" >&2
+    printf '%s\n' "$(_disk_paint 2 '2' "提示: $DISK_ERROR_HINT")" >&2
   fi
   if [[ ${PROVISION_STEP:-} || ${PROVISION_DONE:-} ]]; then
     report_provision_stop
@@ -53,12 +53,12 @@ die() {
 
 interrupt_disk_command() {
   local status=$1 signal=$2
-  printf 'dotm disk: interrupted by %s\n' "$signal" >&2
+  printf 'dotm 磁盘: 收到信号 %s，操作已中断\n' "$signal" >&2
   if [[ ${PROVISION_STEP:-} || ${PROVISION_DONE:-} ]]; then
     report_provision_stop
   elif [[ ${MOUNT_STEP:-} ]]; then
-    printf 'Mount stopped at: %s\n' "$MOUNT_STEP" >&2
-    printf 'Completed mounts: %s\n' "${MOUNT_DONE:-none}" >&2
+    printf '挂载停止于: %s\n' "$MOUNT_STEP" >&2
+    printf '已完成挂载: %s\n' "${MOUNT_DONE:-无}" >&2
   fi
   exit "$status"
 }
@@ -66,13 +66,13 @@ interrupt_disk_command() {
 need_tools() {
   local tool
   for tool in "$@"; do
-    command -v "$tool" >/dev/null || { printf 'Missing tool: %s\n' "$tool" >&2; return 1; }
+    command -v "$tool" >/dev/null || { printf '缺少工具: %s\n' "$tool" >&2; return 1; }
   done
 }
 
 list_devices() {
   local alias path
-  LC_ALL=C lsblk -o PATH,TYPE,SIZE,RO,MODEL,SERIAL,WWN,MOUNTPOINTS || die 'cannot list block devices'
+  LC_ALL=C lsblk -o PATH,TYPE,SIZE,RO,MODEL,SERIAL,WWN,MOUNTPOINTS || die '无法列出块设备'
   for alias in /dev/disk/by-id/* /dev/disk/by-path/*; do
     [[ -L $alias ]] || continue
     path=$(realpath -e -- "$alias") || continue
@@ -88,7 +88,7 @@ fs_tool() {
     btrfs) printf '%s' mkfs.btrfs ;;
     ext4) printf '%s' mkfs.ext4 ;;
     swap) printf '%s' mkswap ;;
-    *) die "unsupported filesystem: $1" ;;
+    *) die "不支持的文件系统: $1" ;;
   esac
 }
 
@@ -96,11 +96,11 @@ requirements() {
   local -A reported=()
   printf '%s\n' 'list: lsblk realpath' \
     'plan: lsblk realpath stat blockdev blkid wipefs sfdisk readlink' \
-    'provision: plan tools plus flock sleep and the selected formatters' \
-    'reinstall: provision tools plus mount umount mkdir rmdir mktemp chmod chown awk sha256sum cat mv rm sync' \
+    'provision: plan 所需工具，另需 flock sleep 及对应格式化工具' \
+    'reinstall: provision 所需工具，另需 mount umount mkdir rmdir mktemp chmod chown awk sha256sum cat mv rm sync' \
     'fstab: lsblk realpath stat blockdev blkid sfdisk' \
-    'mount and unmount: fstab tools plus mkdir mount umount' \
-    'Formatters for this layout:'
+    'mount / unmount: fstab 所需工具，另需 mkdir mount umount' \
+    '当前布局所需格式化工具:'
   local fs tool
   for fs in "${P_FS[@]}"; do
     tool=$(fs_tool "$fs")
@@ -109,7 +109,7 @@ requirements() {
     printf '  %s\n' "$tool"
   done
   if [[ ${reported[mkfs.btrfs]:-} ]]; then
-    printf '%s\n' 'Btrfs provisioning: btrfs mount umount mktemp rmdir chmod chown and Btrfs kernel support'
+    printf '%s\n' 'Btrfs 初始化: btrfs mount umount mktemp rmdir chmod chown 及内核 Btrfs 支持'
   fi
   if ((${#S_NAME[@]})); then
     snapper_requirements
@@ -155,15 +155,15 @@ choose_disks() {
       supplied=${DEVICE_BINDING[i]:-}
       if [[ -z $supplied ]]; then
         [[ -n $chosen && $i != "$chosen" ]] && continue
-        die "select ${D_NAME[i]} with --device ${D_NAME[i]}=/absolute/disk/path"
+        die "请使用 --device ${D_NAME[i]}=/绝对路径 指定磁盘 ${D_NAME[i]}"
       fi
     fi
     if ! resolve_disk "$supplied"; then
       [[ -n $chosen && $i != "$chosen" && ${D_DEVICE[i]} != runtime && ! -e $supplied ]] && continue
-      die "$supplied is not an available, supported whole-disk block device for ${D_NAME[i]}"
+      die "$supplied 不是可用于 ${D_NAME[i]} 的整盘块设备"
     fi
     if [[ ${seen_devices[$LIVE_NUMBER]:-} ]]; then
-      die "${D_NAME[i]} and ${seen_devices[$LIVE_NUMBER]} refer to the same disk $LIVE_DISK"
+      die "${D_NAME[i]} 与 ${seen_devices[$LIVE_NUMBER]} 指向同一块磁盘 $LIVE_DISK"
     fi
     seen_devices[$LIVE_NUMBER]=${D_NAME[i]}
     DEVICE_INPUT[i]=$supplied
@@ -207,10 +207,10 @@ compute_layout() {
   local disk=$1 sector total total_bytes first limit cursor i count=0 size minimum tail
   local fixed=0 remaining='' last=''
   local -a sizes=()
-  total_bytes=$(blockdev --getsize64 "${DEVICE_PATH[disk]}") || die 'cannot read disk capacity'
-  sector=$(blockdev --getss "${DEVICE_PATH[disk]}") || die 'cannot read the logical sector size'
-  [[ $total_bytes =~ ^[1-9][0-9]{0,17}$ && $sector =~ ^[1-9][0-9]{0,6}$ ]] || die 'unsupported disk geometry'
-  ((sector >= 512 && 1048576 % sector == 0 && total_bytes % sector == 0)) || die 'unsupported disk geometry'
+  total_bytes=$(blockdev --getsize64 "${DEVICE_PATH[disk]}") || die '无法读取磁盘容量'
+  sector=$(blockdev --getss "${DEVICE_PATH[disk]}") || die '无法读取逻辑扇区大小'
+  [[ $total_bytes =~ ^[1-9][0-9]{0,17}$ && $sector =~ ^[1-9][0-9]{0,6}$ ]] || die '不支持的磁盘几何参数'
+  ((sector >= 512 && 1048576 % sector == 0 && total_bytes % sector == 0)) || die '不支持的磁盘几何参数'
   total=$((total_bytes / sector))
   first=$((1048576 / sector))
   if [[ ${D_TABLE[disk]} == gpt ]]; then
@@ -218,11 +218,11 @@ compute_layout() {
     limit=$((total - tail))
     TABLE_LABEL=gpt
   else
-    ((total <= 4294967296)) || die "${DEVICE_PATH[disk]} is outside the MBR addressing limit"
+    ((total <= 4294967296)) || die "${DEVICE_PATH[disk]} 超出 MBR 寻址上限"
     limit=$total
     TABLE_LABEL=dos
   fi
-  ((limit > first)) || die "${DEVICE_PATH[disk]} is too small for ${D_TABLE[disk]}"
+  ((limit > first)) || die "${DEVICE_PATH[disk]} 容量过小，无法创建 ${D_TABLE[disk]} 分区表"
 
   # Reserve fixed partitions before sizing ROOT. If a fixed HOME follows ROOT,
   # leave any partial MiB at the end so the HOME start remains aligned.
@@ -231,13 +231,13 @@ compute_layout() {
     last=$i
     size=${P_SIZE[i]}
     if [[ $size == remaining ]]; then
-      [[ ! $remaining ]] || die 'more than one remaining partition in generated layout'
+      [[ ! $remaining ]] || die '生成的布局中包含多个占用剩余空间的分区'
       remaining=$i
       continue
     fi
-    [[ $size =~ ^[1-9][0-9]{0,11}$ ]] || die "partition ${P_NAME[i]} has an unsupported size"
+    [[ $size =~ ^[1-9][0-9]{0,11}$ ]] || die "分区 ${P_NAME[i]} 的大小不受支持"
     size=$((size * first))
-    ((size <= limit - first - fixed)) || die "partition ${P_NAME[i]} does not fit on ${DEVICE_PATH[disk]}"
+    ((size <= limit - first - fixed)) || die "分区 ${P_NAME[i]} 超出 ${DEVICE_PATH[disk]} 可用空间"
     sizes[i]=$size
     fixed=$((fixed + size))
   done
@@ -257,18 +257,18 @@ compute_layout() {
   for i in "${!P_DISK[@]}"; do
     [[ ${P_DISK[i]} == "$disk" ]] || continue
     count=$((count + 1))
-    [[ ${P_NUM[i]} == "$count" ]] || die 'invalid partition number sequence in generated layout'
+    [[ ${P_NUM[i]} == "$count" ]] || die '生成的布局中分区编号序列无效'
     size=${sizes[i]}
-    ((size > 0 && size <= limit - cursor)) || die "partition ${P_NAME[i]} does not fit on ${DEVICE_PATH[disk]}"
+    ((size > 0 && size <= limit - cursor)) || die "分区 ${P_NAME[i]} 超出 ${DEVICE_PATH[disk]} 可用空间"
     # Check the minimum filesystem sizes before changing signatures or the table.
     case ${P_FS[i]} in
       vfat) minimum=$((67584 * sector)) ;;
       btrfs) minimum=$((128 * 1048576)) ;;
       xfs) minimum=$((300 * 1048576)) ;;
       ext4|swap) minimum=$((1 * 1048576)) ;;
-      *) die "unknown format ${P_FS[i]}" ;;
+      *) die "未知文件系统格式 ${P_FS[i]}" ;;
     esac
-    ((size * sector >= minimum)) || die "partition ${P_NAME[i]} is too small for ${P_FS[i]} (needs at least $minimum bytes)"
+    ((size * sector >= minimum)) || die "分区 ${P_NAME[i]} 空间过小，无法格式化为 ${P_FS[i]}（至少需要 $minimum 字节）"
 
     case $TABLE_LABEL:${P_TYPE[i]} in
       gpt:esp) EXPECTED_TYPE[i]=c12a7328-f81f-11d2-ba4b-00a0c93ec93b ;;
@@ -276,10 +276,10 @@ compute_layout() {
       gpt:swap) EXPECTED_TYPE[i]=0657fd6d-a4ab-43c4-84e5-0933c84b4f4f ;;
       dos:linux) EXPECTED_TYPE[i]=83 ;;
       dos:swap) EXPECTED_TYPE[i]=82 ;;
-      *) die "unsupported partition type: $TABLE_LABEL:${P_TYPE[i]}" ;;
+      *) die "不支持的分区类型: $TABLE_LABEL:${P_TYPE[i]}" ;;
     esac
     if [[ ${P_LABEL[i]} == *[\"\\]* || ${P_LABEL[i]} == *[[:cntrl:]]* ]]; then
-      die "cannot write partition label for ${P_NAME[i]}"
+      die "无法为分区 ${P_NAME[i]} 写入分区标签"
     fi
     printf -v SFDISK_INPUT '%sstart=%s, size=%s, type=%s' "$SFDISK_INPUT" "$cursor" "$size" "${EXPECTED_TYPE[i]}"
     if [[ -n ${P_LABEL[i]} ]]; then
@@ -299,15 +299,15 @@ signature_types() {
 
 disk_identity() {
   local disk=$1 seq bytes data read_only
-  resolve_disk "${DEVICE_INPUT[disk]}" || die "cannot verify selected disk ${DEVICE_INPUT[disk]}"
+  resolve_disk "${DEVICE_INPUT[disk]}" || die "无法核验所选磁盘 ${DEVICE_INPUT[disk]}"
   [[ $LIVE_DISK == "${DEVICE_PATH[disk]}" && $LIVE_NUMBER == "${DEVICE_NUMBER[disk]}" &&
-    $SYS_DISK == "${DEVICE_SYS[disk]}" ]] || die 'selected disk or alias changed'
-  seq=$(blockdev --getdiskseq "$LIVE_DISK") || die 'cannot verify the kernel disk sequence number'
-  bytes=$(blockdev --getsize64 "$LIVE_DISK") || die 'cannot verify disk capacity'
-  data=$(lsblk -dn -P -o MODEL,SERIAL,WWN -- "$LIVE_DISK") || die 'cannot verify disk hardware identity'
-  [[ $seq =~ ^[1-9][0-9]*$ && $bytes =~ ^[1-9][0-9]*$ ]] || die 'invalid disk identity or capacity'
-  read_only=$(blockdev --getro "$LIVE_DISK") || die "cannot check whether $LIVE_DISK is read-only"
-  [[ $read_only == 0 ]] || die "$LIVE_DISK is read-only or unreadable"
+    $SYS_DISK == "${DEVICE_SYS[disk]}" ]] || die '所选磁盘或其设备别名已发生变化'
+  seq=$(blockdev --getdiskseq "$LIVE_DISK") || die '无法核验内核磁盘序号'
+  bytes=$(blockdev --getsize64 "$LIVE_DISK") || die '无法核验磁盘容量'
+  data=$(lsblk -dn -P -o MODEL,SERIAL,WWN -- "$LIVE_DISK") || die '无法核验磁盘硬件标识'
+  [[ $seq =~ ^[1-9][0-9]*$ && $bytes =~ ^[1-9][0-9]*$ ]] || die '磁盘标识或容量无效'
+  read_only=$(blockdev --getro "$LIVE_DISK") || die "无法检查 $LIVE_DISK 是否只读"
+  [[ $read_only == 0 ]] || die "$LIVE_DISK 为只读或不可读取"
   printf '%s\n' "$LIVE_DISK $LIVE_NUMBER $SYS_DISK $seq $bytes" "$data"
 }
 
@@ -328,16 +328,16 @@ check_mounts_for_busy_devices() {
   local mountinfo=$1 src number target separator
   local -a fields=()
   while IFS=' ' read -r -a fields; do
-    ((${#fields[@]} >= 10)) || die "cannot parse mount table $mountinfo"
+    ((${#fields[@]} >= 10)) || die "无法解析挂载表 $mountinfo"
     for ((separator = 6; separator < ${#fields[@]}; separator++)); do
       [[ ${fields[separator]} == - ]] && break
     done
-    ((separator + 3 < ${#fields[@]})) || die "cannot parse mount table $mountinfo"
+    ((separator + 3 < ${#fields[@]})) || die "无法解析挂载表 $mountinfo"
     number=${fields[2]}
     printf -v src '%b' "${fields[separator+2]}"
     if block_in_use "$number" "$src"; then
       printf -v target '%b' "${fields[4]}"
-      die "selected disk is mounted at $target ($src)"
+      die "所选磁盘已挂载在 $target（$src）"
     fi
   done < "$mountinfo"
 }
@@ -351,9 +351,9 @@ check_disk_idle() {
   done
   for number in "${!IN_SCOPE[@]}"; do
     sys_device=/sys/dev/block/$number
-    [[ -d $sys_device/holders ]] || die "cannot inspect holders for $number"
+    [[ -d $sys_device/holders ]] || die "无法检查设备 $number 的占用情况"
     for holder in "$sys_device"/holders/* "$sys_device"/slaves/*; do
-      [[ ! -e $holder ]] || die "$number is in use by a block mapping (${holder##*/})"
+      [[ ! -e $holder ]] || die "设备 $number 正被块设备映射（${holder##*/}）占用"
     done
   done
 
@@ -361,14 +361,14 @@ check_disk_idle() {
   # enumerate other members of mounted multi-device filesystems.
   for sys_device in /sys/fs/btrfs/*/devices/*/dev; do
     [[ -e $sys_device ]] || continue
-    read -r number < "$sys_device" || die 'cannot inspect mounted Btrfs devices'
-    [[ ! ${IN_SCOPE[$number]:-} ]] || die "$number belongs to a mounted Btrfs filesystem"
+    read -r number < "$sys_device" || die '无法检查已挂载的 Btrfs 设备'
+    [[ ! ${IN_SCOPE[$number]:-} ]] || die "设备 $number 属于已挂载的 Btrfs 文件系统"
   done
 
   check_mounts_for_busy_devices /proc/self/mountinfo
   # A detached mount namespace can still hold the chosen disk. Read each live
   # namespace once and fail closed if an extant namespace cannot be inspected.
-  ns=$(readlink /proc/self/ns/mnt) || die 'cannot identify the current mount namespace'
+  ns=$(readlink /proc/self/ns/mnt) || die '无法识别当前挂载命名空间'
   scanned[$ns]=1
   for proc in /proc/[0-9]*; do
     if ! ns=$(readlink "$proc/ns/mnt" 2>/dev/null); then
@@ -376,11 +376,11 @@ check_disk_idle() {
       if { exec {namespace_fd}< "$proc/mountinfo"; } 2>/dev/null; then
         # An empty table belongs to an exited process or a kernel thread.
         if IFS= read -r -u "$namespace_fd" _; then
-          die "cannot establish mount namespace of $proc"
+          die "无法确认进程 $proc 的挂载命名空间"
         fi
         exec {namespace_fd}<&-
       elif [[ -d $proc ]]; then
-        die "cannot inspect mount namespace of $proc"
+        die "无法检查进程 $proc 的挂载命名空间"
       fi
       continue
     fi
@@ -388,28 +388,28 @@ check_disk_idle() {
     info=$proc/mountinfo
     if [[ ! -r $info ]]; then
       [[ ! -d $proc ]] && continue
-      die "cannot inspect mount namespace $ns"
+      die "无法检查挂载命名空间 $ns"
     fi
     check_mounts_for_busy_devices "$info"
     scanned[$ns]=1
   done
-  [[ -r /proc/swaps ]] || die 'cannot inspect active swap'
+  [[ -r /proc/swaps ]] || die '无法检查活动交换区'
   while read -r swap_path _; do
     [[ $swap_path == Filename ]] && continue
     # Entries are whitespace separated, with escaping for whitespace in paths.
     printf -v swap_path '%b' "$swap_path"
     if [[ -b $swap_path ]]; then
-      number=$(device_number "$swap_path") || die 'cannot identify active swap device'
+      number=$(device_number "$swap_path") || die '无法识别活动交换区设备'
     elif [[ -e $swap_path ]]; then
-      number=$(stat -Lc '%Hd:%Ld' -- "$swap_path") || die 'cannot identify active swap file'
+      number=$(stat -Lc '%Hd:%Ld' -- "$swap_path") || die '无法识别活动交换文件'
     else
-      die "cannot verify the backing device of active swap $swap_path"
+      die "无法核验活动交换区 $swap_path 的底层设备"
     fi
-    [[ ! ${IN_SCOPE[$number]:-} ]] || die "selected disk backs active swap $swap_path"
+    [[ ! ${IN_SCOPE[$number]:-} ]] || die "所选磁盘正承载活动交换区 $swap_path"
   done < /proc/swaps
   if [[ -f ${BASH_SOURCE[0]} ]]; then
-    origin=$(stat -Lc '%Hd:%Ld' -- "${BASH_SOURCE[0]}") || die 'cannot identify script media'
-    [[ ! ${IN_SCOPE[$origin]:-} ]] || die 'selected disk backs the running script'
+    origin=$(stat -Lc '%Hd:%Ld' -- "${BASH_SOURCE[0]}") || die '无法识别脚本所在介质'
+    [[ ! ${IN_SCOPE[$origin]:-} ]] || die '所选磁盘正承载当前运行的脚本'
   fi
 }
 
@@ -439,16 +439,16 @@ signature_state() {
 
 verify_confirmation_signatures() {
   local disk=$1 expected_signatures=$2 current_signatures
-  current_signatures=$(signature_state "$disk") || die 'cannot recheck signatures after preview'
-  [[ $current_signatures == "$expected_signatures" ]] || die 'signatures changed after preview'
+  current_signatures=$(signature_state "$disk") || die '预览后无法复核磁盘签名'
+  [[ $current_signatures == "$expected_signatures" ]] || die '预览后磁盘签名发生变化'
 }
 
 probe_idle_disk() {
   local disk=$1
   DISK_IDENTITY=$(disk_identity "$disk") || exit $?
-  read_partitions "${DEVICE_SYS[disk]}" || die 'cannot inspect current partitions'
+  read_partitions "${DEVICE_SYS[disk]}" || die '无法检查当前分区'
   check_disk_idle "$disk"
-  DISK_PARTITIONS=$(partition_state "$disk") || die 'cannot inspect the partition table'
+  DISK_PARTITIONS=$(partition_state "$disk") || die '无法检查分区表'
 }
 
 # All decisions that can be taken on the existing disk happen before the lock and
@@ -459,11 +459,11 @@ check_formatters() {
     [[ ${P_DISK[i]} == "$disk" ]] || continue
     fs=${P_FS[i]}
     tool=$(fs_tool "$fs")
-    need_tools "$tool" || die "cannot format ${P_NAME[i]}"
+    need_tools "$tool" || die "无法格式化分区 ${P_NAME[i]}"
     if [[ $fs == btrfs ]]; then
-      need_tools btrfs mount umount mktemp rmdir chmod chown || die 'cannot create Btrfs subvolumes'
+      need_tools btrfs mount umount mktemp rmdir chmod chown || die '无法创建 Btrfs 子卷'
       if ! kernel_supports_btrfs; then
-        die 'cannot verify Btrfs kernel support'
+        die '无法确认内核支持 Btrfs'
       fi
     fi
   done
@@ -482,38 +482,38 @@ preview_disk() {
   probe_idle_disk "$disk"
   shown_identity=$DISK_IDENTITY
   shown_partitions=$DISK_PARTITIONS
-  shown_signatures=$(signature_state "$disk") || die 'cannot read signatures'
-  printf '\nHost %s, disk %s\n' "$HOST" "${D_NAME[disk]}"
-  printf 'Path: %s -> %s\n' "${DEVICE_INPUT[disk]}" "${DEVICE_PATH[disk]}"
-  lsblk -bn -o PATH,MAJ:MIN,SIZE,TYPE,RO,MODEL,SERIAL,WWN -- "${DEVICE_PATH[disk]}" || die 'cannot list the selected disk'
-  printf 'Current signatures (offset, type, UUID, filesystem label):\n%s\n' "$shown_signatures"
+  shown_signatures=$(signature_state "$disk") || die '无法读取磁盘签名'
+  printf '\n主机 %s，磁盘 %s\n' "$HOST" "${D_NAME[disk]}"
+  printf '设备路径: %s -> %s\n' "${DEVICE_INPUT[disk]}" "${DEVICE_PATH[disk]}"
+  lsblk -bn -o PATH,MAJ:MIN,SIZE,TYPE,RO,MODEL,SERIAL,WWN -- "${DEVICE_PATH[disk]}" || die '无法列出所选磁盘信息'
+  printf '现有签名（偏移、类型、UUID、卷标）:\n%s\n' "$shown_signatures"
   for i in "${!PART_PATH[@]}"; do
-    printf '  %s partition label: ' "${PART_PATH[i]}"
-    blkid -c /dev/null -s PARTLABEL -o value -- "${PART_PATH[i]}" || printf '%s\n' '(none or not detected)'
+    printf '  %s 分区标签: ' "${PART_PATH[i]}"
+    blkid -c /dev/null -s PARTLABEL -o value -- "${PART_PATH[i]}" || printf '%s\n' '（无或未检测到）'
   done
   compute_layout "$disk"
   check_formatters "$disk"
-  printf 'New partition table:\n%s' "$SFDISK_INPUT"
+  printf '计划写入的分区表:\n%s' "$SFDISK_INPUT"
   for i in "${!P_DISK[@]}"; do
     [[ ${P_DISK[i]} == "$disk" ]] || continue
-    printf '  %s #%s: %s, label=%q\n' "${P_NAME[i]}" "${P_NUM[i]}" "${P_FS[i]}" "${P_FSLABEL[i]}"
+    printf '  %s #%s: %s，卷标=%q\n' "${P_NAME[i]}" "${P_NUM[i]}" "${P_FS[i]}" "${P_FSLABEL[i]}"
     for j in "${!M_PART[@]}"; do
       [[ ${M_PART[j]} == "$i" ]] || continue
-      printf '    %s subvolume=%q options=%q\n' "${M_PATH[j]}" "${M_SUBVOL[j]}" "${M_OPTS[j]}"
+      printf '    %s 子卷=%q 选项=%q\n' "${M_PATH[j]}" "${M_SUBVOL[j]}" "${M_OPTS[j]}"
     done
   done
   for i in "${!S_NAME[@]}"; do
     j=${S_SOURCE[i]}
     [[ ${P_DISK[${M_PART[j]}]} == "$disk" ]] || continue
-    printf '  Snapper %s: %s -> %s (timeline: %s)\n' "${S_NAME[i]}" "${M_PATH[j]}" "${M_PATH[${S_STORE[i]}]}" "${S_TIMELINE[i]}"
+    printf '  Snapper %s: %s -> %s（时间线: %s）\n' "${S_NAME[i]}" "${M_PATH[j]}" "${M_PATH[${S_STORE[i]}]}" "${S_TIMELINE[i]}"
   done
   if ! sfdisk --no-act --lock=no --wipe=always --wipe-partitions=always -- "${DEVICE_PATH[disk]}" <<< "$SFDISK_INPUT"; then
-    die 'sfdisk rejected the proposed partition table'
+    die 'sfdisk 拒绝了计划的分区表'
   fi
   probe_idle_disk "$disk"
-  DISK_SIGNATURES=$(signature_state "$disk") || die 'cannot recheck signatures'
+  DISK_SIGNATURES=$(signature_state "$disk") || die '无法复核磁盘签名'
   [[ $DISK_IDENTITY == "$shown_identity" && $DISK_PARTITIONS == "$shown_partitions" &&
-    $DISK_SIGNATURES == "$shown_signatures" ]] || die 'disk identity, partition table or signatures changed during preview'
+    $DISK_SIGNATURES == "$shown_signatures" ]] || die '预览期间磁盘标识、分区表或签名发生变化'
 }
 
 verify_table() {
@@ -523,23 +523,23 @@ verify_table() {
   else
     status=$?
     if [[ $status == 2 ]]; then
-      die "no partition table on $node (expected '$TABLE_LABEL')"
+      die "$node 上无分区表（预期 '$TABLE_LABEL'）"
     fi
-    die "cannot read the partition table type on $node"
+    die "无法读取 $node 的分区表类型"
   fi
-  [[ $table == "$TABLE_LABEL" ]] || die "unexpected partition table on $node (detected '${table:-none}', expected '$TABLE_LABEL')"
-  read_partitions "${DEVICE_SYS[disk]}" || die "cannot identify partitions on $node"
-  ((${#PART_PATH[@]} == EXPECTED_COUNT)) || die "unexpected number of partitions on $node"
+  [[ $table == "$TABLE_LABEL" ]] || die "$node 的分区表类型不符（检测到 '${table:-无}'，预期 '$TABLE_LABEL'）"
+  read_partitions "${DEVICE_SYS[disk]}" || die "无法识别 $node 上的分区"
+  ((${#PART_PATH[@]} == EXPECTED_COUNT)) || die "$node 上的分区数量不符"
   for i in "${!P_DISK[@]}"; do
     [[ ${P_DISK[i]} == "$disk" ]] || continue
     part=${P_NUM[i]}
     [[ ${PART_PATH[part]:-} && ${PART_START[part]} == "${EXPECTED_START[i]}" &&
-      ${PART_SECTORS[part]} == "${EXPECTED_SECTORS[i]}" ]] || die "unexpected boundaries of partition #$part on $node"
-    type=$(sfdisk --part-type -- "$node" "$part") || die "cannot verify type of partition #$part on $node"
-    [[ ${type,,} == "${EXPECTED_TYPE[i]}" ]] || die "unexpected type of partition #$part on $node"
+      ${PART_SECTORS[part]} == "${EXPECTED_SECTORS[i]}" ]] || die "$node 上第 #$part 分区的边界不符"
+    type=$(sfdisk --part-type -- "$node" "$part") || die "无法核验 $node 上第 #$part 分区的类型"
+    [[ ${type,,} == "${EXPECTED_TYPE[i]}" ]] || die "$node 上第 #$part 分区的类型不符"
     if [[ $TABLE_LABEL == gpt ]]; then
-      label=$(sfdisk --part-label -- "$node" "$part") || die "cannot read partition name #$part on $node"
-      [[ $label == "${P_LABEL[i]}" ]] || die "unexpected partition label on ${PART_PATH[part]}"
+      label=$(sfdisk --part-label -- "$node" "$part") || die "无法读取 $node 上第 #$part 分区的名称"
+      [[ $label == "${P_LABEL[i]}" ]] || die "${PART_PATH[part]} 的分区标签不符"
     fi
     VERIFIED_PATH[i]=${PART_PATH[part]}
     VERIFIED_NUMBER[i]=${PART_NUMBER[part]}
@@ -548,7 +548,7 @@ verify_table() {
 
 verify_filesystem() {
   local i=$1 node=${VERIFIED_PATH[$1]} data key value type='' uuid='' label='' version='' status
-  data=$(blkid -p -s UUID -s TYPE -s VERSION -o export -- "$node") || die "cannot identify an unambiguous filesystem on $node"
+  data=$(blkid -p -s UUID -s TYPE -s VERSION -o export -- "$node") || die "无法明确识别 $node 上的文件系统"
   while IFS='=' read -r key value; do
     case $key in
       UUID) uuid=$value ;;
@@ -556,16 +556,16 @@ verify_filesystem() {
       VERSION) version=$value ;;
     esac
   done <<< "$data"
-  [[ $type == "${P_FS[i]}" && $uuid =~ ^[[:xdigit:]-]+$ ]] || die "unexpected or missing filesystem or UUID on $node"
+  [[ $type == "${P_FS[i]}" && $uuid =~ ^[[:xdigit:]-]+$ ]] || die "$node 上的文件系统或 UUID 缺失或不符"
   if label=$(blkid -p -s LABEL -o value -- "$node"); then
     :
   else
     status=$?
-    [[ $status == 2 ]] || die "cannot read the filesystem label on $node"
+    [[ $status == 2 ]] || die "无法读取 $node 的文件系统卷标"
   fi
-  [[ $label == "${P_FSLABEL[i]}" ]] || die "unexpected filesystem label on $node (detected '$label', expected '${P_FSLABEL[i]}')"
+  [[ $label == "${P_FSLABEL[i]}" ]] || die "$node 的文件系统卷标不符（检测到 '$label'，预期 '${P_FSLABEL[i]}'）"
   if [[ $type == vfat && $version != FAT32 ]]; then
-    die "$node is not FAT32"
+    die "$node 不是 FAT32 文件系统"
   fi
   VERIFIED_UUID[i]=$uuid
 }
@@ -575,25 +575,25 @@ require_unique_uuids() {
   local -A seen=()
   for i in "${!VERIFIED_UUID[@]}"; do
     if [[ ${seen[${VERIFIED_UUID[i],,}]:-} ]]; then
-      die "UUID ${VERIFIED_UUID[i]} occurs on two declared partitions"
+      die "UUID ${VERIFIED_UUID[i]} 出现在两个声明分区上"
     fi
     seen[${VERIFIED_UUID[i],,}]=1
-    found_devices=$(blkid -c /dev/null -t "UUID=${VERIFIED_UUID[i]}" -o device) || die "cannot resolve UUID ${VERIFIED_UUID[i]} on currently available devices"
+    found_devices=$(blkid -c /dev/null -t "UUID=${VERIFIED_UUID[i]}" -o device) || die "无法在当前可用设备上解析 UUID ${VERIFIED_UUID[i]}"
     count=0
     while IFS= read -r node; do
       [[ -n $node ]] || continue
-      found_number=$(device_number "$node") || die "cannot identify device $node"
-      [[ $found_number == "${VERIFIED_NUMBER[i]}" ]] || die "UUID ${VERIFIED_UUID[i]} also belongs to $node"
+      found_number=$(device_number "$node") || die "无法识别设备 $node"
+      [[ $found_number == "${VERIFIED_NUMBER[i]}" ]] || die "UUID ${VERIFIED_UUID[i]} 同时属于 $node"
       count=$((count + 1))
     done <<< "$found_devices"
-    ((count > 0)) || die "cannot resolve UUID ${VERIFIED_UUID[i]}"
+    ((count > 0)) || die "无法解析 UUID ${VERIFIED_UUID[i]}"
   done
 }
 
 verify_layout() {
   local i
   for i in "${!D_NAME[@]}"; do
-    printf '  %s\n' "$(_disk_paint 2 '2' "* Verified target ${D_NAME[i]}: ${DEVICE_INPUT[i]} -> ${DEVICE_PATH[i]}")" >&2
+    printf '  %s\n' "$(_disk_paint 2 '2' "* 已核验目标磁盘 ${D_NAME[i]}: ${DEVICE_INPUT[i]} -> ${DEVICE_PATH[i]}")" >&2
     compute_layout "$i"
     verify_table "$i"
   done
@@ -604,17 +604,17 @@ verify_layout() {
 }
 
 record_provision_step() {
-  PROVISION_DONE+="${PROVISION_DONE:+; }$PROVISION_STEP"
+  PROVISION_DONE+="${PROVISION_DONE:+；}$PROVISION_STEP"
   PROVISION_STEP=
 }
 
 provision_guard() {
   local disk=$1 locked_device
   probe_idle_disk "$disk"
-  [[ $DISK_IDENTITY == "$CONFIRMED_IDENTITY" ]] || die 'disk identity changed during provisioning'
-  locked_device=$(device_number "/proc/$$/fd/$DISK_LOCK") || die 'cannot identify the locked disk'
-  [[ $locked_device == "${DEVICE_NUMBER[disk]}" ]] || die 'disk lock no longer identifies the selected device'
-  [[ $DISK_PARTITIONS == "$CONFIRMED_PARTITIONS" ]] || die 'partition nodes or boundaries changed during provisioning'
+  [[ $DISK_IDENTITY == "$CONFIRMED_IDENTITY" ]] || die '初始化期间磁盘标识发生变化'
+  locked_device=$(device_number "/proc/$$/fd/$DISK_LOCK") || die '无法识别已加锁的磁盘'
+  [[ $locked_device == "${DEVICE_NUMBER[disk]}" ]] || die '磁盘锁不再指向所选设备'
+  [[ $DISK_PARTITIONS == "$CONFIRMED_PARTITIONS" ]] || die '初始化期间分区节点或边界发生变化'
 }
 
 make_filesystem() {
@@ -641,7 +641,7 @@ wait_for_partition_layout() {
   local disk=$1 try i part current ok
   for ((try = 0; try < 40; try++)); do
     current=$(disk_identity "$disk") || exit $?
-    [[ $current == "$CONFIRMED_IDENTITY" ]] || die 'disk identity changed while waiting for partitions'
+    [[ $current == "$CONFIRMED_IDENTITY" ]] || die '等待分区节点期间磁盘标识发生变化'
     if read_partitions "${DEVICE_SYS[disk]}" && ((${#PART_PATH[@]} == EXPECTED_COUNT)); then
       ok=1
       for i in "${!P_DISK[@]}"; do
@@ -657,7 +657,7 @@ wait_for_partition_layout() {
     fi
     sleep 0.25
   done
-  die 'kernel did not expose the expected partition nodes and boundaries in time'
+  die '内核未能在规定时间内暴露预期的分区节点和边界'
 }
 
 create_subvolumes() {
@@ -665,56 +665,55 @@ create_subvolumes() {
   local -A created=()
   for i in "${!P_DISK[@]}"; do
     [[ ${P_DISK[i]} == "$disk" && ${P_FS[i]} == btrfs ]] || continue
-    PROVISION_STEP="create subvolumes on ${VERIFIED_PATH[i]}"
+    PROVISION_STEP="在 ${VERIFIED_PATH[i]} 创建 Btrfs 子卷"
     provision_guard "$disk"
     CLEANUP_TEMP_NUMBER=${VERIFIED_NUMBER[i]}
     CLEANUP_TEMP_FS=btrfs
     CLEANUP_TEMP_FSROOT=/
-    CLEANUP_TEMP=$(mktemp -d /run/dotm-disk.XXXXXXXX) || die 'cannot make temporary mount directory'
-    mount -t btrfs -o subvolid=5,nosuid,nodev,noexec -- "${VERIFIED_PATH[i]}" "$CLEANUP_TEMP" || die "cannot mount the Btrfs top level on ${VERIFIED_PATH[i]}"
+    CLEANUP_TEMP=$(mktemp -d /run/dotm-disk.XXXXXXXX) || die '无法创建临时挂载目录'
+    mount -t btrfs -o subvolid=5,nosuid,nodev,noexec -- "${VERIFIED_PATH[i]}" "$CLEANUP_TEMP" || die "无法挂载 ${VERIFIED_PATH[i]} 的 Btrfs 顶层"
     for j in "${!M_PART[@]}"; do
       [[ ${M_PART[j]} == "$i" && -n ${M_SUBVOL[j]} ]] || continue
       subvolume=${M_SUBVOL[j]}
       [[ ! ${created[$i/$subvolume]:-} ]] || continue
-      printf '  %s Creating Btrfs subvolume %s\n' "$(_disk_paint 1 '36' '*')" "$subvolume"
+      printf '  %s 正在创建 Btrfs 子卷 %s\n' "$(_disk_paint 1 '36' '*')" "$subvolume"
       if ! btrfs_out=$(btrfs subvolume create "$CLEANUP_TEMP/$subvolume" 2>&1); then
         [[ -z $btrfs_out ]] || printf '%s\n' "$btrfs_out" >&2
-        die "cannot create subvolume $subvolume"
+        die "无法创建子卷 $subvolume"
       fi
       if [[ ${M_STORE[j]} == 1 ]]; then
-        chown 0:0 -- "$CLEANUP_TEMP/$subvolume" && chmod 0700 -- "$CLEANUP_TEMP/$subvolume" || die "cannot protect subvolume $subvolume"
-        permissions=$(stat -c '%u:%g:%a' -- "$CLEANUP_TEMP/$subvolume") || die "cannot check owner and mode for $subvolume"
-        [[ $permissions == 0:0:700 ]] || die "incorrect owner or mode for $subvolume"
+        chown 0:0 -- "$CLEANUP_TEMP/$subvolume" && chmod 0700 -- "$CLEANUP_TEMP/$subvolume" || die "无法设置快照子卷 $subvolume 权限"
+        permissions=$(stat -c '%u:%g:%a' -- "$CLEANUP_TEMP/$subvolume") || die "无法检查子卷 $subvolume 的属主和权限"
+        [[ $permissions == 0:0:700 ]] || die "子卷 $subvolume 的属主或权限不正确"
       fi
       created[$i/$subvolume]=1
     done
-    umount -- "$CLEANUP_TEMP" || die "cannot unmount $CLEANUP_TEMP"
-    rmdir -- "$CLEANUP_TEMP" || die "cannot delete temporary mount directory $CLEANUP_TEMP"
+    umount -- "$CLEANUP_TEMP" || die "无法卸载 $CLEANUP_TEMP"
+    rmdir -- "$CLEANUP_TEMP" || die "无法删除临时挂载目录 $CLEANUP_TEMP"
     CLEANUP_TEMP=
     record_provision_step
   done
 }
 
 provision_disk() {
-  local disk=$1 tty response expected confirmed_signatures
-  PROVISION_STEP='preview and confirm the selected disk'
+  local disk=$1 tty response confirmed_signatures
+  PROVISION_STEP='预览并确认所选磁盘'
   preview_disk "$disk"
   CONFIRMED_IDENTITY=$DISK_IDENTITY
   CONFIRMED_PARTITIONS=$DISK_PARTITIONS
   confirmed_signatures=$DISK_SIGNATURES
-  expected="ERASE $HOST/${D_NAME[disk]} ${DEVICE_PATH[disk]}"
-  exec {tty}<> /dev/tty || die 'provision requires a controlling terminal'
-  [[ -t $tty ]] || die 'provision requires a controlling terminal'
-  printf '\n%s\nType exactly: %s\n> ' \
-    "$(_disk_paint "$tty" '1;31' "! WARNING: All data and snapshots on ${DEVICE_PATH[disk]} will be lost.")" \
-    "$expected" >&"$tty"
-  IFS= read -r -u "$tty" response || die 'provision cancelled'
+  exec {tty}<> /dev/tty || die '格式化操作需要控制终端'
+  [[ -t $tty ]] || die '格式化操作需要控制终端'
+  printf '\n%s\n确认清空 %s/%s（%s）上的全部数据与快照？[y/N] ' \
+    "$(_disk_paint "$tty" '1;31' "! 警告：${DEVICE_PATH[disk]} 上的全部数据和快照都将丢失。")" \
+    "$HOST" "${D_NAME[disk]}" "${DEVICE_PATH[disk]}" >&"$tty"
+  IFS= read -r -u "$tty" response || die '已取消初始化'
   exec {tty}>&-
-  [[ $response == "$expected" ]] || die 'provision cancelled'
+  [[ ${response,,} == y || ${response,,} == yes ]] || die '已取消初始化'
 
-  PROVISION_STEP='lock and recheck selected disk'
-  exec {DISK_LOCK}< "${DEVICE_PATH[disk]}" || die 'cannot open selected disk for locking'
-  flock -w 5 -x "$DISK_LOCK" || die 'cannot acquire the selected disk lock within five seconds'
+  PROVISION_STEP='锁定并复核所选磁盘'
+  exec {DISK_LOCK}< "${DEVICE_PATH[disk]}" || die '无法打开所选磁盘以加锁'
+  flock -w 5 -x "$DISK_LOCK" || die '5 秒内未能获取所选磁盘的排他锁'
   provision_guard "$disk"
   verify_confirmation_signatures "$disk" "$confirmed_signatures"
   record_provision_step
@@ -728,48 +727,48 @@ provision_apply_confirmed() {
   for i in "${!PART_PATH[@]}"; do
     provision_guard "$disk"
     part=${PART_PATH[i]}
-    PROVISION_STEP="remove signatures from $part"
-    printf '  %s Wiping signatures on %s\n' "$(_disk_paint 1 '36' '*')" "$part"
-    wipefs --all --lock=no --quiet -- "$part" || die "cannot remove signatures from $part"
+    PROVISION_STEP="清除分区 $part 的签名"
+    printf '  %s 正在清除 %s 的签名\n' "$(_disk_paint 1 '36' '*')" "$part"
+    wipefs --all --lock=no --quiet -- "$part" || die "无法清除 $part 的签名"
     record_provision_step
   done
-  PROVISION_STEP="remove signatures from ${DEVICE_PATH[disk]}"
+  PROVISION_STEP="清除整盘 ${DEVICE_PATH[disk]} 的签名"
   provision_guard "$disk"
-  printf '  %s Wiping signatures on %s\n' "$(_disk_paint 1 '36' '*')" "${DEVICE_PATH[disk]}"
-  wipefs --all --lock=no --quiet -- "${DEVICE_PATH[disk]}" || die 'cannot remove disk-level signatures'
+  printf '  %s 正在清除 %s 的签名\n' "$(_disk_paint 1 '36' '*')" "${DEVICE_PATH[disk]}"
+  wipefs --all --lock=no --quiet -- "${DEVICE_PATH[disk]}" || die '无法清除整盘签名'
   record_provision_step
 
-  PROVISION_STEP='write the partition table'
+  PROVISION_STEP='写入分区表'
   after_partition_wipe=$(disk_identity "$disk") || exit $?
-  [[ $after_partition_wipe == "$CONFIRMED_IDENTITY" ]] || die 'disk identity changed after removing the old table'
-  read_partitions "${DEVICE_SYS[disk]}" || die 'cannot inspect partitions after clearing the disk'
+  [[ $after_partition_wipe == "$CONFIRMED_IDENTITY" ]] || die '清除旧分区表后磁盘标识发生变化'
+  read_partitions "${DEVICE_SYS[disk]}" || die '清盘后无法检查分区'
   check_disk_idle "$disk"
-  printf '  %s Writing %s partition table to %s\n' "$(_disk_paint 1 '36' '*')" "$TABLE_LABEL" "${DEVICE_PATH[disk]}"
+  printf '  %s 正在向 %s 写入 %s 分区表\n' "$(_disk_paint 1 '36' '*')" "${DEVICE_PATH[disk]}" "$TABLE_LABEL"
   if ! sfdisk_out=$(sfdisk --lock=no --wipe=always --wipe-partitions=always -- "${DEVICE_PATH[disk]}" <<< "$SFDISK_INPUT" 2>&1); then
     [[ -z $sfdisk_out ]] || printf '%s\n' "$sfdisk_out" >&2
-    die 'cannot write partition table'
+    die '无法写入分区表'
   fi
   wait_for_partition_layout "$disk"
   verify_table "$disk"
-  CONFIRMED_PARTITIONS=$(partition_state "$disk") || die 'cannot verify the new partition table'
+  CONFIRMED_PARTITIONS=$(partition_state "$disk") || die '无法核验新分区表'
   record_provision_step
 
   for i in "${!P_DISK[@]}"; do
     [[ ${P_DISK[i]} == "$disk" ]] || continue
-    PROVISION_STEP="format ${VERIFIED_PATH[i]} as ${P_FS[i]}"
+    PROVISION_STEP="将 ${VERIFIED_PATH[i]} 格式化为 ${P_FS[i]}"
     provision_guard "$disk"
-    printf '  %s Formatting %s (%s) as %s\n' "$(_disk_paint 1 '36' '*')" "${VERIFIED_PATH[i]}" "${P_NAME[i]}" "${P_FS[i]}"
-    make_filesystem "$i" || die "cannot format ${VERIFIED_PATH[i]}"
+    printf '  %s 正在将 %s（%s）格式化为 %s\n' "$(_disk_paint 1 '36' '*')" "${VERIFIED_PATH[i]}" "${P_NAME[i]}" "${P_FS[i]}"
+    make_filesystem "$i" || die "无法格式化 ${VERIFIED_PATH[i]}"
     verify_filesystem "$i"
     record_provision_step
   done
   require_unique_uuids
   create_subvolumes "$disk"
-  printf '\n%s\n' "$(_disk_paint 1 '1;32' "[ok] Provisioned ${D_NAME[disk]} on ${DEVICE_PATH[disk]}")"
+  printf '\n%s\n' "$(_disk_paint 1 '1;32' "[完成] 已在 ${DEVICE_PATH[disk]} 上初始化 ${D_NAME[disk]}")"
   for i in "${!M_PATH[@]}"; do
     part=${M_PART[i]}
     if [[ ${P_DISK[part]} == "$disk" && ${M_PATH[i]} == / ]]; then
-      printf 'Boot root: root=UUID=%s' "${VERIFIED_UUID[part]}"
+      printf '启动根参数: root=UUID=%s' "${VERIFIED_UUID[part]}"
       [[ ! ${M_SUBVOL[i]} ]] || printf ' rootflags=subvol=%s' "${M_SUBVOL[i]}"
       printf '\n'
     fi
@@ -782,14 +781,14 @@ read_exact_mount() {
   local -a fields=()
   MOUNT_PRESENT=0
   while IFS=' ' read -r -a fields; do
-    ((${#fields[@]} >= 10)) || die 'cannot read the current mount layout'
+    ((${#fields[@]} >= 10)) || die '无法读取当前挂载布局'
     printf -v target '%b' "${fields[4]}"
     [[ $target == "$wanted" ]] || continue
-    ((MOUNT_PRESENT == 0)) || die "stacked mounts at $wanted"
+    ((MOUNT_PRESENT == 0)) || die "$wanted 存在叠层挂载"
     for ((dash = 6; dash < ${#fields[@]}; dash++)); do
       [[ ${fields[dash]} == - ]] && break
     done
-    ((dash + 3 < ${#fields[@]})) || die 'cannot read the current mount layout'
+    ((dash + 3 < ${#fields[@]})) || die '无法读取当前挂载布局'
     MOUNT_PRESENT=1
     MOUNT_DEVICE=${fields[2]}
     printf -v MOUNT_FSROOT '%b' "${fields[3]}"
@@ -801,17 +800,17 @@ read_exact_mount() {
 
 assert_safe_path() {
   local path=$1 parent mode data owner
-  valid_absolute_path "$path" || die "expected a canonical absolute path other than /: $path"
+  valid_absolute_path "$path" || die "路径须为非根目录的规范绝对路径: $path"
   parent=$path
   while [[ $parent ]]; do
-    [[ ! -L $parent ]] || die "mount or installation path contains a symbolic link: $parent"
+    [[ ! -L $parent ]] || die "挂载或安装路径包含符号链接: $parent"
     if [[ -e $parent ]]; then
-      [[ -d $parent ]] || die "not a directory: $parent"
-      data=$(stat -c '%u %a' -- "$parent") || die "cannot check ownership of $parent"
+      [[ -d $parent ]] || die "路径不是目录: $parent"
+      data=$(stat -c '%u %a' -- "$parent") || die "无法检查 $parent 的属主"
       read -r owner mode <<< "$data"
-      [[ $mode =~ ^[0-7]{3,4}$ && $owner == 0 ]] || die "directory must be root-owned: $parent"
+      [[ $mode =~ ^[0-7]{3,4}$ && $owner == 0 ]] || die "目录必须归 root 所有: $parent"
       if (( (8#$mode & 0022) != 0 )) && { (( (8#$mode & 01000) == 0 )) || [[ $parent == "$path" ]]; }; then
-        die "group or other users can write the directory $parent"
+        die "目录 $parent 对同组或其他用户可写"
       fi
     fi
     parent=${parent%/*}
@@ -824,7 +823,7 @@ make_mount_directory() {
   local path=$1 i
   local -a missing=()
   while [[ ! -e $path ]]; do
-    [[ ! -L $path ]] || die "mount path contains a symbolic link: $path"
+    [[ ! -L $path ]] || die "挂载路径包含符号链接: $path"
     missing+=("$path")
     path=${path%/*}
     if [[ ! $path ]]; then
@@ -836,7 +835,7 @@ make_mount_directory() {
     assert_safe_path "$path"
   fi
   for ((i = ${#missing[@]} - 1; i >= 0; i--)); do
-    mkdir -- "${missing[i]}" || die "cannot create ${missing[i]} safely"
+    mkdir -- "${missing[i]}" || die "无法安全创建目录 ${missing[i]}"
   done
 }
 
@@ -857,30 +856,30 @@ check_mount_options() {
   for option in "${options[@]}"; do
     case $option in
       defaults) ;;
-      strictatime) [[ $MOUNT_OPTIONS != *,noatime,* && $MOUNT_OPTIONS != *,relatime,* ]] || die "mount options differ at $path (strictatime)" ;;
+      strictatime) [[ $MOUNT_OPTIONS != *,noatime,* && $MOUNT_OPTIONS != *,relatime,* ]] || die "$path 的挂载选项不符（strictatime）" ;;
       umask=*|fmask=*|dmask=*)
         value=${option#*=}
-        [[ $value =~ ^[0-7]{3,4}$ ]] || die "invalid mask at $path"
+        [[ $value =~ ^[0-7]{3,4}$ ]] || die "$path 的权限掩码无效"
         printf -v value '%04o' "$((8#$value))"
         if [[ $option != dmask=* && $MOUNT_OPTIONS != *,fmask="$value",* ]]; then
-          die "file mask differs at $path"
+          die "$path 的文件权限掩码不符"
         fi
         if [[ $option != fmask=* && $MOUNT_OPTIONS != *,dmask="$value",* ]]; then
-          die "directory mask differs at $path"
+          die "$path 的目录权限掩码不符"
         fi
         ;;
       discard|discard=sync)
-        [[ $MOUNT_OPTIONS == *,discard,* || $MOUNT_OPTIONS == *,discard=sync,* ]] || die "mount options differ at $path ($option)"
+        [[ $MOUNT_OPTIONS == *,discard,* || $MOUNT_OPTIONS == *,discard=sync,* ]] || die "$path 的挂载选项不符（$option）"
         ;;
       compress=zstd|compress=zlib|compress-force=zstd|compress-force=zlib)
-        [[ $MOUNT_OPTIONS == *,"$option",* || $MOUNT_OPTIONS == *,"$option:"[0-9]*,* ]] || die "mount options differ at $path ($option)"
+        [[ $MOUNT_OPTIONS == *,"$option",* || $MOUNT_OPTIONS == *,"$option:"[0-9]*,* ]] || die "$path 的挂载选项不符（$option）"
         ;;
       '') ;;
-      *) [[ $MOUNT_OPTIONS == *,"$option",* ]] || die "mount options differ at $path ($option)" ;;
+      *) [[ $MOUNT_OPTIONS == *,"$option",* ]] || die "$path 的挂载选项不符（$option）" ;;
     esac
   done
   if [[ ,$requested, != *,ro,* && $MOUNT_OPTIONS == *,ro,* ]]; then
-    die "mount is read-only at $path"
+    die "$path 为只读挂载"
   fi
 }
 
@@ -894,35 +893,35 @@ verify_mount() {
   [[ ! ${M_SUBVOL[i]} ]] || fsroot="/${M_SUBVOL[i]}"
   number=$MOUNT_DEVICE
   if [[ $MOUNT_TYPE == btrfs ]]; then
-    number=$(device_number "$MOUNT_SOURCE") || die "cannot identify the Btrfs device at $target"
+    number=$(device_number "$MOUNT_SOURCE") || die "无法识别 $target 的 Btrfs 设备"
   fi
   [[ $number == "${VERIFIED_NUMBER[part]}" && $MOUNT_TYPE == "${P_FS[part]}" && $MOUNT_FSROOT == "$fsroot" ]] ||
-    die "unexpected mount at $target ($MOUNT_SOURCE, $MOUNT_TYPE, root $MOUNT_FSROOT)"
+    die "$target 存在非预期挂载（$MOUNT_SOURCE，$MOUNT_TYPE，根 $MOUNT_FSROOT）"
   check_mount_options "$target" "${M_OPTS[i]}"
   if [[ ${M_STORE[i]} == 1 ]]; then
-    permissions=$(stat -c '%u:%g:%a' -- "$target") || die "cannot check owner and mode for $target"
-    [[ $permissions == 0:0:700 ]] || die "snapshot mount $target must have owner root:root and mode 0700"
+    permissions=$(stat -c '%u:%g:%a' -- "$target") || die "无法检查 $target 的属主和权限"
+    [[ $permissions == 0:0:700 ]] || die "快照挂载点 $target 必须归 root:root 所有且权限为 0700"
   fi
 }
 
 check_install_root() {
   local root=$1 require_mounted=$2 live_device live_source live_number install_number
   assert_safe_path "$root"
-  [[ ! $root -ef / ]] || die "$root is an alias of the live root"
+  [[ ! $root -ef / ]] || die "$root 与当前系统根目录相同"
   read_exact_mount /
-  ((MOUNT_PRESENT)) || die 'cannot determine the live root filesystem'
+  ((MOUNT_PRESENT)) || die '无法确定当前根文件系统'
   live_device=$MOUNT_DEVICE
   live_source=$MOUNT_SOURCE
   read_exact_mount "$root"
   if ((MOUNT_PRESENT)); then
-    [[ $MOUNT_DEVICE != "$live_device" ]] || die "$root uses the live root filesystem"
+    [[ $MOUNT_DEVICE != "$live_device" ]] || die "$root 使用了当前根文件系统"
     if [[ -b $MOUNT_SOURCE && -b $live_source ]]; then
-      install_number=$(device_number "$MOUNT_SOURCE") || die "cannot identify the installation root block device"
-      live_number=$(device_number "$live_source") || die "cannot identify the live root block device"
-      [[ $install_number != "$live_number" ]] || die "$root uses the live root block device"
+      install_number=$(device_number "$MOUNT_SOURCE") || die '无法识别安装根块设备'
+      live_number=$(device_number "$live_source") || die '无法识别当前根块设备'
+      [[ $install_number != "$live_number" ]] || die "$root 使用了当前根块设备"
     fi
   elif ((require_mounted)); then
-    die "$root must be an independently mounted installation root"
+    die "$root 必须是独立挂载的安装根目录"
   fi
 }
 
@@ -939,7 +938,7 @@ check_submounts() {
   while IFS=' ' read -r -a fields; do
     printf -v path '%b' "${fields[4]}"
     [[ $path == "$root"/* || ( $path == "$root" && $has_root == 1 ) ]] || continue
-    [[ ${declared[$path]:-} ]] || die "undeclared mount at $path"
+    [[ ${declared[$path]:-} ]] || die "$path 存在未声明的挂载"
   done < /proc/self/mountinfo
 }
 
@@ -949,7 +948,7 @@ ensure_existing_mounts() {
   for i in "${!M_PATH[@]}"; do
     [[ ${P_FS[${M_PART[i]}]} != swap ]] || continue
     if ! verify_mount "$root" "$i" && ((required)); then
-      die "required mount is missing at $(mount_path "$root" "$i")"
+      die "缺少必需的挂载: $(mount_path "$root" "$i")"
     fi
   done
 }
@@ -968,7 +967,7 @@ apply_mounts() {
       continue
     fi
     path=$(mount_path "$root" "$i")
-    MOUNT_STEP="mount $path"
+    MOUNT_STEP="挂载 $path"
     if [[ ! -d $path ]]; then
       make_mount_directory "$path"
     fi
@@ -978,22 +977,22 @@ apply_mounts() {
     while IFS= read -r -d '' test_file; do
       files+=("$test_file")
     done < <(shopt -s nullglob dotglob; printf '%s\0' "$path"/*)
-    [[ ! ${files[0]:-} ]] || die "mount would hide existing content at $path"
+    [[ ! ${files[0]:-} ]] || die "挂载点 $path 非空，挂载将遮蔽已有内容"
     if [[ ${M_STORE[i]} == 1 ]]; then
-      chown 0:0 -- "$path" && chmod 0700 -- "$path" || die "cannot protect snapshot mountpoint $path"
+      chown 0:0 -- "$path" && chmod 0700 -- "$path" || die "无法设置快照挂载点 $path 的权限"
     fi
-    number=$(device_number "${VERIFIED_PATH[part]}") || die 'cannot identify the partition before mount'
-    [[ $number == "${VERIFIED_NUMBER[part]}" ]] || die 'partition changed before mount'
-    resolved=$(blkid -p -s UUID -o value -- "${VERIFIED_PATH[part]}") || die 'cannot recheck partition UUID'
-    [[ $resolved == "${VERIFIED_UUID[part]}" ]] || die 'partition UUID changed before mount'
+    number=$(device_number "${VERIFIED_PATH[part]}") || die '挂载前无法识别分区'
+    [[ $number == "${VERIFIED_NUMBER[part]}" ]] || die '挂载前分区发生变化'
+    resolved=$(blkid -p -s UUID -o value -- "${VERIFIED_PATH[part]}") || die '挂载前无法复核分区 UUID'
+    [[ $resolved == "${VERIFIED_UUID[part]}" ]] || die '挂载前分区 UUID 发生变化'
     options=$(mount_options "$i")
     # Register the attempt before mount so a signal after the mount syscall
     # cannot leave it untracked. Cleanup verifies which mount actually appeared.
     CLEANUP_MOUNTS+=("$i ${VERIFIED_NUMBER[part]}")
-    mount -t "${P_FS[part]}" -o "$options" -- "${VERIFIED_PATH[part]}" "$path" || die "cannot mount $path"
-    verify_mount "$root" "$i" || die "cannot verify new mount at $path"
-    MOUNT_DONE+="${MOUNT_DONE:+; }$path"
-    printf '  %s Mounted %s at %s\n' "$(_disk_paint 1 '32' '[ok]')" "${VERIFIED_PATH[part]}" "$path"
+    mount -t "${P_FS[part]}" -o "$options" -- "${VERIFIED_PATH[part]}" "$path" || die "无法挂载 $path"
+    verify_mount "$root" "$i" || die "无法核验新建挂载 $path"
+    MOUNT_DONE+="${MOUNT_DONE:+；}$path"
+    printf '  %s 已将 %s 挂载至 %s\n' "$(_disk_paint 1 '32' '[完成]')" "${VERIFIED_PATH[part]}" "$path"
   done
   CLEANUP_MOUNTS=()
 }
@@ -1005,8 +1004,8 @@ unmount_layout() {
     [[ ${P_FS[${M_PART[i]}]} != swap ]] || continue
     if verify_mount "$root" "$i"; then
       path=$(mount_path "$root" "$i")
-      umount -- "$path" || die "cannot unmount $path"
-      printf '  %s\n' "$(_disk_paint 1 '2' "* Unmounted $path")"
+      umount -- "$path" || die "无法卸载 $path"
+      printf '  %s\n' "$(_disk_paint 1 '2' "* 已卸载 $path")"
     fi
   done
 }
@@ -1068,10 +1067,10 @@ cleanup_disk_mounts() {
   local -a pending=("${!CLEANUP_MOUNTS[@]}")
   if [[ $CLEANUP_TEMP ]]; then
     if ! cleanup_mount "$CLEANUP_TEMP" "$CLEANUP_TEMP_NUMBER" "$CLEANUP_TEMP_FS" "$CLEANUP_TEMP_FSROOT"; then
-      printf 'Could not unmount temporary directory %s\n' "$CLEANUP_TEMP" >&2
+      printf '无法卸载临时目录 %s\n' "$CLEANUP_TEMP" >&2
       failed=1
     elif ! rmdir -- "$CLEANUP_TEMP"; then
-      printf 'Could not remove temporary directory %s\n' "$CLEANUP_TEMP" >&2
+      printf '无法删除临时目录 %s\n' "$CLEANUP_TEMP" >&2
       failed=1
     else
       CLEANUP_TEMP=''
@@ -1088,7 +1087,7 @@ cleanup_disk_mounts() {
     if cleanup_mount "$path" "$device" "${P_FS[part]}" "$fsroot"; then
       unset 'CLEANUP_MOUNTS[i]'
     else
-      printf 'Could not roll back mount at %s\n' "$path" >&2
+      printf '无法回滚挂载点 %s\n' "$path" >&2
       failed=1
     fi
   done
@@ -1110,18 +1109,18 @@ disk_main() {
   if (($#)); then shift; fi
   case $command in
     -h|--help|help)
-      (($# == 0)) || die 'help takes no arguments'
+      (($# == 0)) || die 'help 不接受额外参数'
       usage
       return
       ;;
     requirements)
-      (($# == 0)) || die 'requirements takes no arguments'
+      (($# == 0)) || die 'requirements 不接受额外参数'
       requirements
       return
       ;;
     list)
-      (($# == 0)) || die 'list takes no arguments'
-      need_tools lsblk realpath || die 'lsblk and realpath are required'
+      (($# == 0)) || die 'list 不接受额外参数'
+      need_tools lsblk realpath || die '需要 lsblk 和 realpath'
       list_devices
       return
       ;;
@@ -1139,7 +1138,7 @@ disk_main() {
       return
       ;;
     plan|provision|mount|fstab|unmount|setup) ;;
-    *) usage >&2; die "unknown command $command" ;;
+    *) usage >&2; die "未知子命令 $command" ;;
   esac
   local -a DEVICE_BINDING=() DEVICE_INPUT=() DEVICE_PATH=() DEVICE_NUMBER=() DEVICE_SYS=()
   local -a PART_PATH=() PART_NUMBER=() PART_START=() PART_SECTORS=()
@@ -1157,69 +1156,69 @@ disk_main() {
   while (($#)); do
     case $1 in
       --device)
-        (($# >= 2)) || die '--device requires DISK=/absolute/path'
+        (($# >= 2)) || die '--device 需要参数 DISK=/绝对路径'
         mapping=$2
-        [[ $mapping == *=* ]] || die '--device requires DISK=/absolute/path'
+        [[ $mapping == *=* ]] || die '--device 需要参数 DISK=/绝对路径'
         name=${mapping%%=*}
         disk=
         for i in "${!D_NAME[@]}"; do
           [[ ${D_NAME[i]} != "$name" ]] || { disk=$i; break; }
         done
-        [[ $disk ]] || die "unknown disk $name"
-        [[ ${D_DEVICE[disk]} == runtime ]] || die "disk $name has a fixed device path"
-        [[ ! ${DEVICE_BINDING[disk]:-} ]] || die "device for $name was specified more than once"
+        [[ $disk ]] || die "未知磁盘 $name"
+        [[ ${D_DEVICE[disk]} == runtime ]] || die "磁盘 $name 使用固定设备路径，不可覆盖"
+        [[ ! ${DEVICE_BINDING[disk]:-} ]] || die "磁盘 $name 的设备路径重复指定"
         DEVICE_BINDING[disk]=${mapping#*=}
-        valid_absolute_path "${DEVICE_BINDING[disk]}" || die "invalid device path for $name"
+        valid_absolute_path "${DEVICE_BINDING[disk]}" || die "磁盘 $name 的设备路径无效"
         shift 2
         ;;
       --root)
-        [[ $command != plan && $command != provision ]] || die "--root is not supported by $command"
-        (($# >= 2)) || die '--root requires an installation directory'
-        [[ ! $INSTALL_ROOT ]] || die 'installation root was specified more than once'
+        [[ $command != plan && $command != provision ]] || die "$command 不支持 --root"
+        (($# >= 2)) || die '--root 需要指定安装根目录'
+        [[ ! $INSTALL_ROOT ]] || die '安装根目录重复指定'
         INSTALL_ROOT=$2
-        valid_absolute_path "$INSTALL_ROOT" || die 'installation root must be a canonical absolute path other than /'
+        valid_absolute_path "$INSTALL_ROOT" || die '安装根目录须为非根目录的规范绝对路径'
         shift 2
         ;;
       --plan)
-        [[ $command == setup && $setup_plan == 0 ]] || die '--plan is only allowed once with setup'
+        [[ $command == setup && $setup_plan == 0 ]] || die '--plan 仅可在 setup 中指定一次'
         setup_plan=1
         shift
         ;;
       --reinstall-state)
-        [[ $command == setup && ! $setup_reinstall_state ]] || die '--reinstall-state is only allowed once with setup'
-        (($# >= 2)) || die '--reinstall-state requires a directory'
-        valid_absolute_path "$2" || die '--reinstall-state requires a canonical absolute path other than /'
+        [[ $command == setup && ! $setup_reinstall_state ]] || die '--reinstall-state 仅可在 setup 中指定一次'
+        (($# >= 2)) || die '--reinstall-state 需要指定目录'
+        valid_absolute_path "$2" || die '--reinstall-state 需要非根目录的规范绝对路径'
         setup_reinstall_state=$2
         shift 2
         ;;
       --write-fstab)
-        [[ $command == setup && $write_fstab == 0 ]] || die '--write-fstab is only allowed once with setup'
+        [[ $command == setup && $write_fstab == 0 ]] || die '--write-fstab 仅可在 setup 中指定一次'
         write_fstab=1
         shift
         ;;
-      -*) die "unknown option $1" ;;
+      -*) die "未知选项 $1" ;;
       *)
-        [[ $command == plan || $command == provision ]] || die "unexpected argument $1"
-        [[ ! $chosen ]] || die "$command accepts one disk name"
+        [[ $command == plan || $command == provision ]] || die "意外参数 $1"
+        [[ ! $chosen ]] || die "$command 只接受一个磁盘名称"
         for i in "${!D_NAME[@]}"; do
           [[ ${D_NAME[i]} != "$1" ]] || { chosen=$i; break; }
         done
-        [[ $chosen ]] || die "unknown disk $1"
+        [[ $chosen ]] || die "未知磁盘 $1"
         shift
         ;;
     esac
   done
   case $command in
-    provision) [[ $chosen ]] || die 'provision requires one disk name' ;;
-    mount|unmount|setup) [[ $INSTALL_ROOT ]] || die "$command requires --root DIR" ;;
+    provision) [[ $chosen ]] || die 'provision 需要指定一个磁盘名称' ;;
+    mount|unmount|setup) [[ $INSTALL_ROOT ]] || die "$command 需要指定 --root DIR" ;;
   esac
-  if [[ $command == setup ]] && ((${#S_NAME[@]} == 0)); then die 'no Snapper configuration in this script'; fi
-  ((EUID == 0)) || die "$command requires root to inspect the block devices"
-  need_tools lsblk realpath stat blockdev blkid sfdisk || die 'cannot inspect the block devices'
+  if [[ $command == setup ]] && ((${#S_NAME[@]} == 0)); then die '当前脚本未包含 Snapper 配置'; fi
+  ((EUID == 0)) || die "$command 需要 root 权限以检查块设备"
+  need_tools lsblk realpath stat blockdev blkid sfdisk || die '缺少检查块设备所需的工具'
   case $command in
-    plan|provision) need_tools wipefs readlink || die 'cannot inspect disk signatures and mounts' ;;
-    mount) need_tools mount umount mkdir chmod chown || die 'cannot mount the declared layout' ;;
-    unmount) need_tools umount || die 'cannot unmount the declared layout' ;;
+    plan|provision) need_tools wipefs readlink || die '缺少检查磁盘签名与挂载所需的工具' ;;
+    mount) need_tools mount umount mkdir chmod chown || die '缺少挂载声明布局所需的工具' ;;
+    unmount) need_tools umount || die '缺少卸载声明布局所需的工具' ;;
   esac
   if [[ $INSTALL_ROOT ]]; then
     check_install_root "$INSTALL_ROOT" 0
@@ -1237,7 +1236,7 @@ disk_main() {
     plan|provision)
       if ((${#S_NAME[@]})); then snapper_preflight; fi
       if [[ $command == provision ]]; then
-        need_tools flock sleep || die 'cannot provision without flock and sleep'
+        need_tools flock sleep || die '缺少 flock 或 sleep，无法执行初始化'
         provision_disk "$chosen"
       elif [[ $chosen ]]; then
         preview_disk "$chosen"
@@ -1248,7 +1247,7 @@ disk_main() {
       fi
       ;;
     mount|fstab|unmount|setup)
-      if [[ $command == mount ]]; then MOUNT_STEP='inspect the disk and mount layout'; fi
+      if [[ $command == mount ]]; then MOUNT_STEP='检查磁盘与挂载布局'; fi
       verify_layout
       case $command in
         mount) apply_mounts "$INSTALL_ROOT" ;;
@@ -1256,7 +1255,7 @@ disk_main() {
           if [[ $INSTALL_ROOT ]]; then
             ensure_existing_mounts "$INSTALL_ROOT" 1
           elif [[ " ${M_SUBVOL[*]} " =~ [^[:space:]] ]]; then
-            printf '%s\n' 'Btrfs subvolumes were not checked. Use fstab --root DIR with the layout mounted to verify them.' >&2
+            printf '%s\n' '尚未检查 Btrfs 子卷；挂载布局后可执行 fstab --root DIR 进行核验。' >&2
           fi
           emit_fstab
           ;;

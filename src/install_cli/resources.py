@@ -60,14 +60,14 @@ def valid(pattern, value):
 def unique_object(entries):
     result = {}
     for name, value in entries:
-        require(name not in result, "duplicate JSON key")
+        require(name not in result, "JSON 存在重复键")
         result[name] = value
     return result
 
 
 def parse_json(raw):
     def invalid_constant(_):
-        raise ValueError("invalid JSON constant")
+        raise ValueError("无效的 JSON 常量")
 
     return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
                       parse_constant=invalid_constant)
@@ -88,14 +88,14 @@ def regular(path, limit=FILE_LIMIT):
     with os.fdopen(os.open(path, flags), "rb") as stream:
         info = os.fstat(stream.fileno())
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit,
-                f"expected a bounded regular file: {path.name}")
+                f"需要大小受限的常规文件: {path.name}")
         yield stream, info.st_size
 
 
 def read_file(path, limit=INDEX_LIMIT):
     with regular(path, limit) as (stream, size):
         data = stream.read(limit + 1)
-        require(len(data) == size, f"file changed while reading: {path.name}")
+        require(len(data) == size, f"读取过程中文件发生变化: {path.name}")
         return data
 
 
@@ -104,7 +104,7 @@ def digest_stream(stream, size, target=None):
     remaining = size
     while remaining:
         data = stream.read(min(remaining, 1024**2))
-        require(data, "truncated resource data")
+        require(data, "资源数据不完整")
         digest.update(data)
         if target is not None:
             target.write(data)
@@ -115,7 +115,7 @@ def digest_stream(stream, size, target=None):
 def file_digest(path, limit=FILE_LIMIT):
     with regular(path, limit) as (stream, size):
         digest = digest_stream(stream, size)
-        require(not stream.read(1), f"file changed while hashing: {path.name}")
+        require(not stream.read(1), f"计算摘要过程中文件发生变化: {path.name}")
         return size, digest
 
 
@@ -150,36 +150,36 @@ def requirements(path):
     data = parse_json(read_file(path / "requirements.json"))
     require(isinstance(data, dict) and type(data.get("schema")) is int and data["schema"] == 1
             and isinstance(data.get("host"), str) and data["host"],
-            "invalid requirements schema or host")
+            "依赖清单格式或主机名无效")
     for kind in ("packages", "aur"):
         require(isinstance(data.get(kind), list) and
-                all(valid(PKG_NAME, name) for name in data[kind]), f"invalid {kind} requirements")
+                all(valid(PKG_NAME, name) for name in data[kind]), f"{kind} 依赖项无效")
     require(set(data["packages"]).isdisjoint(data["aur"]) and "dotm" not in data["aur"],
-            "package names overlap official, AUR, or dotm inputs")
-    require(isinstance(data.get("rust"), list), "invalid Rust requirements")
+            "官方软件包、AUR 与 dotm 输入存在重名冲突")
+    require(isinstance(data.get("rust"), list), "Rust 依赖清单无效")
     for request in data["rust"]:
         require(isinstance(request, dict) and request.get("mirror") in RUST_SOURCES
                 and isinstance(request.get("toolchains"), dict)
                 and request.get("default_toolchain") in request["toolchains"],
-                "invalid Rust toolchain defaults")
+                "Rust 默认工具链配置无效")
         for channel, spec in request["toolchains"].items():
             require(valid(r"(?:stable|beta|nightly)(?:-\d{4}-\d{2}-\d{2})?|\d+\.\d+(?:\.\d+)?",
                           channel)
                     and isinstance(spec, dict) and spec.get("profile") in ("default", "minimal"),
-                    "invalid Rust channel or profile")
+                    "Rust 通道或 profile 无效")
             rust_manifest_path(channel)
             for kind, pattern in (
                 ("components", r"[a-z0-9]+(?:[-_][a-z0-9]+)*"),
                 ("targets", r"[a-z0-9_]+(?:-[a-z0-9_.]+)+"),
             ):
                 require(isinstance(spec.get(kind), list) and all(valid(pattern, x) for x in spec[kind]),
-                        f"invalid Rust {kind}")
+                        f"Rust {kind} 配置无效")
     caps = data.get("required_capabilities", [])
     require(isinstance(caps, list) and all(valid(r"[a-z0-9][a-z0-9._-]*", cap) for cap in caps),
-            "invalid required dotm capabilities")
+            "所需 dotm 能力声明无效")
     selector = data.get("dotm_channel", "latest")
     require(selector in ("latest", "stable") or valid(r"v\d+\.\d+\.\d+", selector),
-            "invalid dotm channel")
+            "dotm 渠道无效")
     return data
 
 
@@ -189,23 +189,23 @@ def release_filename(release, req):
             and valid(r"[a-f0-9]{40}", release.get("git_sha"))
             and valid(PKG_VERSION, release.get("version"))
             and type(release.get("pkgrel")) is int and release["pkgrel"] > 0,
-            "invalid verified dotm release")
+            "已校验的 dotm 发布记录无效")
     version, tag, commit = release["version"], release.get("tag"), release["git_sha"]
     selector = req.get("dotm_channel")
     if tag == "arch-master-" + commit:
         require(selector in (None, "latest") and
                 valid(r"\d+\.\d+\.\d+\.r[1-9]\d*\.g" + commit[:12], version),
-                "dotm release does not match latest channel")
+                "dotm 发布包与 latest 渠道不匹配")
     else:
         require(tag == "v" + version and valid(r"\d+\.\d+\.\d+", version)
-                and selector in (None, "stable", tag), "dotm release does not match formal channel")
+                and selector in (None, "stable", tag), "dotm 发布包与正式渠道不匹配")
     filename = f"dotm-{version}-{release['pkgrel']}-{ARCH}.pkg.tar.zst"
-    require(release.get("url") == f"{RELEASE}{tag}/{filename}", "invalid dotm release URL")
+    require(release.get("url") == f"{RELEASE}{tag}/{filename}", "dotm 发布包下载地址无效")
     caps = release.get("capabilities")
     require(isinstance(caps, list) and all(valid(r"[a-z0-9][a-z0-9._-]*", cap) for cap in caps)
             and len(set(caps)) == len(caps)
             and set(req.get("required_capabilities", [])) <= set(caps),
-            "dotm release lacks required capabilities")
+            "dotm 发布包缺少所需能力")
     return filename
 
 
@@ -220,29 +220,29 @@ def manifest(raw, req=None):
             and index["schema"] == 1 and index.get("arch") == ARCH
             and valid(SHA, index.get("requirements_sha256"))
             and valid_mirror,
-            "invalid resource schema, architecture or mirror")
+            "资源清单格式、架构或镜像源无效")
     if req is not None:
         require(index["requirements_sha256"] == sha_bytes(json_bytes(req)),
-                "resources belong to a different requirements document")
+                "离线资源与当前依赖清单不匹配")
     require(isinstance(index.get("files"), list) and isinstance(index.get("packages"), list)
-            and isinstance(index.get("rust"), list), "invalid resource lists")
+            and isinstance(index.get("rust"), list), "资源列表格式无效")
     files = {}
     for item in index["files"]:
         name = item.get("file") if isinstance(item, dict) else None
         require(relative_path(name) and name != MANIFEST and name not in files
                 and type(item.get("bytes")) is int and 0 < item["bytes"] <= FILE_LIMIT
-                and valid(SHA, item.get("sha256")), "invalid or repeated resource file")
+                and valid(SHA, item.get("sha256")), "资源文件条目无效或重复")
         files[name] = item
     for name in files:
         require(not any(str(parent) in files for parent in Path(name).parents),
-                "resource file is also a parent directory")
+                "资源文件路径与父目录冲突")
     require(sum(item["bytes"] for item in files.values()) <= ARCHIVE_LIMIT,
-            "resources exceed supported total size")
+            "离线资源总大小超出上限")
 
     claimed = {PUBLIC_KEY}
     filename = release_filename(index.get("dotm"), req or {})
     require(files.get(f"packages/{filename}", {}).get("sha256") == index["dotm"]["sha256"],
-            "dotm archive differs from the verified release")
+            "dotm 包与已校验发布记录不一致")
     names = set()
     for package in index["packages"]:
         name = package.get("name") if isinstance(package, dict) else None
@@ -254,11 +254,11 @@ def manifest(raw, req=None):
                 and archive.count("/") == 1 and archive not in claimed
                 and package.get("signature") == archive + ".sig"
                 and isinstance(package.get("source"), str),
-                "invalid or repeated resource package")
+                "资源软件包条目无效或重复")
         origin = package.get("origin")
         if origin == "official":
             require(package.get("repository") in ("core", "extra", "multilib") and name != "dotm",
-                    "invalid official repository")
+                    "官方软件仓库名称无效")
         elif origin == "aur":
             require(valid(PKG_NAME, package.get("pkgbase"))
                     and valid(r"[a-f0-9]{40}", package.get("commit"))
@@ -267,28 +267,28 @@ def manifest(raw, req=None):
                     and isinstance(package.get("build_dependencies"), dict)
                     and all(valid(PKG_NAME, dependency) and valid(PKG_VERSION, version)
                             for dependency, version in package["build_dependencies"].items()),
-                    "missing AUR build provenance")
+                    "缺少 AUR 构建溯源信息")
         else:
             require(origin == "dotm" and name == "dotm" and archive == f"packages/{filename}"
                     and package["arch"] == ARCH
                     and package["version"] == f"{index['dotm']['version']}-{index['dotm']['pkgrel']}"
-                    and package["source"] == index["dotm"]["url"], "invalid dotm package entry")
+                    and package["source"] == index["dotm"]["url"], "dotm 软件包条目无效")
         names.add(name)
         claimed.update((archive, package["signature"]))
     missing = sorted((set(BASE) | {"dotm", "glibc"}) - names)
-    require(not missing, f"base transaction is incomplete (missing packages: {', '.join(missing)})")
+    require(not missing, f"基础软件包事务不完整（缺少: {', '.join(missing)}）")
     for item in index["rust"]:
         name = item.get("file") if isinstance(item, dict) else None
         require(relative_path(name) and name.startswith(("rust/official/dist/", "rust/tuna/dist/"))
                 and name not in claimed and isinstance(item.get("source"), str),
-                "invalid or repeated Rust resource")
+                "Rust 资源条目无效或重复")
         claimed.add(name)
-    require(claimed == files.keys(), "manifest contains missing or unclaimed files")
+    require(claimed == files.keys(), "资源清单包含缺失或未声明的文件")
     return index, files
 
 
 def tree_files(path):
-    require(path.is_dir() and not path.is_symlink(), "expected a resource directory")
+    require(path.is_dir() and not path.is_symlink(), "需要资源目录")
 
     def inaccessible(error):
         raise error
@@ -297,8 +297,8 @@ def tree_files(path):
     for parent, dirs, entries in os.walk(path, onerror=inaccessible, followlinks=False):
         parent = Path(parent)
         require(all(not (parent / name).is_symlink() for name in dirs),
-                "symbolic link in resource directory")
-        require(entries or dirs, "empty directory in resources")
+                "资源目录中不允许包含符号链接")
+        require(entries or dirs, "资源目录中不允许包含空目录")
         found.update((parent / name).relative_to(path).as_posix() for name in entries)
     return found
 
@@ -306,16 +306,16 @@ def tree_files(path):
 def check(path, req=None):
     raw = read_file(path / MANIFEST)
     index, files = manifest(raw, req)
-    require(tree_files(path) == set(files) | {MANIFEST}, "missing or extra resource files")
+    require(tree_files(path) == set(files) | {MANIFEST}, "资源目录存在缺失或多余文件")
     for name, item in files.items():
         require(file_digest(path / name) == (item["bytes"], item["sha256"]),
-                f"resource digest or size differs: {name}")
+                f"资源文件摘要或大小不匹配: {name}")
     return index, sha_bytes(raw)
 
 
 def new_destination(destination):
     require(not os.path.lexists(destination) and destination.parent.is_dir(),
-            f"output must have an existing parent and must not already exist: {destination}")
+            f"输出路径的父目录必须存在且目标不能已存在: {destination}")
 
 
 def publish(staged, destination):
@@ -323,7 +323,7 @@ def publish(staged, destination):
     import ctypes
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.renameat2(-100, os.fsencode(staged), -100, os.fsencode(destination), 1) != 0:
-        raise OSError(ctypes.get_errno(), "could not publish output", destination)
+        raise OSError(ctypes.get_errno(), "无法发布输出文件", destination)
 
 
 def write_resource_tar(path, stream):
@@ -346,57 +346,57 @@ def pack(path, archive):
                 ["zstd", "-q", "-c"], stdin=subprocess.PIPE, stdout=stream) as compressor:
             write_resource_tar(path, compressor.stdin)
             compressor.stdin.close()
-            require(compressor.wait() == 0, "could not compress resource archive")
+            require(compressor.wait() == 0, "无法压缩资源归档")
         publish(staged, archive)
     return digest
 
 
 def archive_member(stream):
     header = stream.read(512)
-    require(len(header) == 512, "resource tar header is truncated")
+    require(len(header) == 512, "资源 tar 文件头不完整")
     if not any(header):
         return None
     require(header[257:265] == tarfile.POSIX_MAGIC and header[156:157] == tarfile.REGTYPE,
-            "resource archive must contain only regular ustar files")
+            "资源归档只能包含常规 ustar 文件")
     member = tarfile.TarInfo.frombuf(header, "ascii", "strict")
     require(relative_path(member.name) and 0 < member.size <= FILE_LIMIT and not member.linkname,
-            "unsafe resource archive member")
+            "资源归档包含不安全成员")
     return member
 
 
 def consume_padding(stream, size):
     padding = -size % 512
     data = stream.read(padding)
-    require(len(data) == padding and not any(data), "invalid resource tar padding")
+    require(len(data) == padding and not any(data), "资源 tar 填充字节无效")
 
 
 def extract(stream, staged, expected, req):
     entry = archive_member(stream)
     require(entry is not None and entry.name == MANIFEST and entry.size <= INDEX_LIMIT,
-            "resource archive must start with manifest.json")
+            "资源归档的首个成员必须是 manifest.json")
     raw = stream.read(entry.size)
     require(len(raw) == entry.size and sha_bytes(raw) == expected,
-            "resource manifest digest does not match the install script")
+            "资源清单摘要与安装脚本不匹配")
     _, files = manifest(raw, req)
     require(sum(item["bytes"] for item in files.values()) <= shutil.disk_usage(staged).free,
-            "insufficient staging space for resource archive")
+            "暂存目录剩余空间不足，无法解压资源归档")
     consume_padding(stream, entry.size)
     (staged / MANIFEST).write_bytes(raw)
     for _ in range(len(files)):
         entry = archive_member(stream)
-        require(entry is not None and entry.name in files, "unexpected or repeated archive member")
+        require(entry is not None and entry.name in files, "资源归档存在非预期或重复成员")
         item = files.pop(entry.name)
-        require(entry.size == item["bytes"], f"archive member size differs: {entry.name}")
+        require(entry.size == item["bytes"], f"归档成员大小不匹配: {entry.name}")
         target = staged / entry.name
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as output:
             require(digest_stream(stream, entry.size, output) == item["sha256"],
-                    f"archive member digest differs: {entry.name}")
+                    f"归档成员摘要不匹配: {entry.name}")
         consume_padding(stream, entry.size)
-    require(archive_member(stream) is None, "extra archive member")
+    require(archive_member(stream) is None, "资源归档包含多余成员")
     trailer = stream.read(tarfile.RECORDSIZE + 1)
     require(512 <= len(trailer) <= tarfile.RECORDSIZE and len(trailer) % 512 == 0
-            and not any(trailer), "invalid resource archive trailer")
+            and not any(trailer), "资源归档尾部数据无效")
 
 
 @contextmanager
@@ -410,13 +410,13 @@ def extract_destination(destination):
 
 
 def unpack(archive, expected, req, destination):
-    require(valid(SHA, expected), "expected the trusted resource manifest SHA-256")
+    require(valid(SHA, expected), "需要受信任的资源清单 SHA-256 摘要")
     with extract_destination(destination) as staged:
         with regular(archive, ARCHIVE_LIMIT) as (source, _), subprocess.Popen(
                 ["zstd", "-q", "-d", "-c"], stdin=source, stdout=subprocess.PIPE) as decompressor:
             try:
                 extract(decompressor.stdout, staged, expected, req)
-                require(decompressor.wait() == 0, "could not decompress resource archive")
+                require(decompressor.wait() == 0, "无法解压资源归档")
             finally:
                 if decompressor.poll() is None:
                     decompressor.kill()
@@ -439,7 +439,7 @@ def native_arch():
     require(sys.platform == "linux" and os.uname().machine == ARCH and
             release.is_file() and any(line in ("ID=arch", 'ID="arch"')
                                      for line in release.read_text().splitlines()),
-            "resource preparation and installation require native Arch Linux x86_64")
+            "资源准备与安装必须在原生 Arch Linux x86_64 环境下运行")
 
 
 def scratch_directory():
@@ -449,32 +449,32 @@ def scratch_directory():
     root = Path(selected)
     require(root.is_absolute() and root.is_dir() and root.resolve() == root and
             not any(ord(char) < 32 for char in selected),
-            "DOTM_ARCH_WORK_DIR must be a canonical absolute directory")
+            "DOTM_ARCH_WORK_DIR 必须是规范的绝对目录路径")
     info = root.stat()
     require(info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700,
-            "DOTM_ARCH_WORK_DIR must be a private root directory (mode 0700)")
+            "DOTM_ARCH_WORK_DIR 必须是归 root 所有的私有目录（权限 0700）")
     return root
 
 
 def root_arch(*commands):
     native_arch()
-    require(os.geteuid() == 0, "this operation requires root on Arch Linux")
+    require(os.geteuid() == 0, "此操作需要 Arch Linux 下的 root 权限")
     for command in commands:
-        require(Path(f"/usr/bin/{command}").is_file(), f"missing Arch command: {command}")
+        require(Path(f"/usr/bin/{command}").is_file(), f"缺少 Arch 命令: {command}")
 
 
 def download(url, path, limit=FILE_LIMIT, *, archive=False):
     scheme = urlsplit(url).scheme
-    require(scheme == "https" or (archive and scheme == "file"), "unsupported resource source")
+    require(scheme == "https" or (archive and scheme == "file"), "不支持的资源来源")
     try:
         run(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
              "--proto", "=https,file" if archive else "=https", "--proto-redir", "=https",
              "--connect-timeout", "20", "--retry", "2", "--retry-delay", "1",
              "--max-time", "1200", "--max-filesize", str(limit), "--output", path, "--", url])
     except subprocess.CalledProcessError as error:
-        raise ValueError(f"could not download required resource: {url}") from error
+        raise ValueError(f"无法下载所需资源: {url}") from error
     with regular(path, limit) as (_, size):
-        require(size > 0, f"empty download: {path.name}")
+        require(size > 0, f"下载的文件为空: {path.name}")
 
 
 @contextmanager
@@ -515,9 +515,9 @@ def verify_package(home, path, *, fingerprint=None):
     if fingerprint is None:
         require(len(valid_signers) == 1 and any(
             line.startswith(("[GNUPG:] TRUST_FULLY ", "[GNUPG:] TRUST_ULTIMATE ")) for line in status
-        ), f"untrusted Arch signature: {path.name}")
+        ), f"不受信任的 Arch 签名: {path.name}")
     else:
-        require(valid_signers == [fingerprint], f"unexpected transaction package signer: {path.name}")
+        require(valid_signers == [fingerprint], f"事务软件包签名者不符: {path.name}")
 
 
 def import_transaction_key(home, public):
@@ -525,7 +525,7 @@ def import_transaction_key(home, public):
     keys = [line.split()[-1] for line in status.splitlines()
             if line.startswith("[GNUPG:] IMPORT_OK ")]
     require(len(keys) == 1 and valid(r"[A-F0-9]{40}", keys[0]),
-            "expected a single transaction signing key")
+            "期望恰好一个事务签名密钥")
     run(["pacman-key", "--gpgdir", home, "--lsign-key", keys[0]], offline=True)
     return keys[0]
 
@@ -547,7 +547,7 @@ def package_info(path):
     version, = fields.get("pkgver", [])
     arch, = fields.get("arch", [])
     require(valid(PKG_NAME, name) and valid(PKG_VERSION, version) and arch in (ARCH, "any"),
-            f"invalid ALPM metadata: {path.name}")
+            f"ALPM 元数据无效: {path.name}")
     return {
         "name": name, "version": version, "arch": arch,
         "depends": fields.get("depend", []), "provides": fields.get("provides", []),
@@ -654,7 +654,7 @@ def verify_transaction(resources, index, workspace, keys):
     for item in index["packages"]:
         actual = package_info(resources / item["file"])
         require(all(actual[field] == item[field] for field in ("name", "version", "arch")),
-                f"manifest does not match ALPM metadata: {item['name']}")
+                f"资源清单与 ALPM 元数据不符: {item['name']}")
     conf = local_conf(workspace / "transaction.conf", keys)
     fresh = workspace / "blank"
     fresh.mkdir()
@@ -667,17 +667,17 @@ def stage_rust(root, resources, index, digest):
         return
     target = root / "var/lib/dotm-install-resources"
     require(root in target.resolve().parents and target.resolve() == target,
-            "unsafe Rust resource destination")
-    require(not target.is_symlink(), "Rust resource destination is a link")
+            "Rust 资源目标路径不安全")
+    require(not target.is_symlink(), "Rust 资源目标路径不能是符号链接")
     if target.exists():
         require(target.is_dir() and read_file(target / MANIFEST).decode("ascii").strip() == digest,
-                "existing Rust resources belong to another installation")
+                "既有 Rust 资源属于其他安装事务")
         require(tree_files(target) == {MANIFEST, *(item["file"] for item in index["rust"])},
-                "existing Rust resource directory differs from the verified resources")
+                "既有 Rust 资源目录与已校验资源不一致")
         for item in index["rust"]:
             name = item["file"]
             require(file_digest(target / name) == file_digest(resources / name),
-                    f"existing Rust resource differs: {name}")
+                    f"既有 Rust 资源内容不一致: {name}")
         return
     target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".dotm-rust-", dir=target.parent) as temp:
@@ -694,9 +694,9 @@ def stage_rust(root, resources, index, digest):
 def check_target(root):
     require(root.is_absolute() and root.is_dir() and root.resolve() == root and root != Path("/")
             and Path("/proc/1/root").resolve() == Path("/"),
-            "installation requires a separate, canonical Arch target root")
+            "安装需要独立且规范的 Arch 目标根目录")
     require(not os.path.samestat(root.stat(), Path("/").stat()),
-            "installation root aliases the live system root")
+            "安装根目录不能与当前 LiveCD 根目录相同")
     for relative in ("etc", "etc/pacman.d", "etc/pacman.d/hooks", "etc/pacman.d/gnupg",
                      "var", "var/lib",
                      "var/lib/pacman", "var/lib/pacman/local",
@@ -705,20 +705,20 @@ def check_target(root):
                      "var/log", "dev", "proc", "sys", "run", "tmp"):
         entry = root / relative
         require(not entry.is_symlink() and (not entry.exists() or entry.is_dir()),
-                f"unsafe target directory: {relative}")
+                f"目标目录不安全: {relative}")
     hooks = root / "etc/pacman.d/hooks"
     if hooks.is_dir():
         require(all(path.stat().st_uid == 0 and path.stat().st_mode & 0o022 == 0
                     for path in (hooks, hooks.parent, hooks.parent.parent)),
-                "target pacman hook directory must be controlled by root")
+                "目标 pacman 钩子目录必须归 root 控制")
         for hook in hooks.glob("*.hook"):
             info = hook.lstat()
             safe_mask = stat.S_ISLNK(info.st_mode) and os.readlink(hook) == "/dev/null"
             safe_file = stat.S_ISREG(info.st_mode) and info.st_mode & 0o022 == 0
             require(info.st_uid == 0 and (safe_mask or safe_file),
-                    f"unsafe target pacman hook: {hook.name}")
+                    f"目标 pacman 钩子不安全: {hook.name}")
     require(root.stat().st_dev != Path("/").stat().st_dev or root.is_mount(),
-            "target root must be a mounted installation filesystem")
+            "目标根目录必须是已挂载的安装文件系统")
 
 
 def preflight(resources, req, root=None):
@@ -739,7 +739,7 @@ def preflight(resources, req, root=None):
 
 
 def normalize_arch_mirror(value):
-    invalid = "Arch mirror must be an HTTPS or local file:/// pacman mirror URL without credentials, query or fragment"
+    invalid = "Arch 镜像源须为无凭据、无查询参数和片段的 HTTPS 或本地 file:/// pacman 镜像地址"
     require(isinstance(value, str) and bool(value)
             and not re.search(r"[\s\x00-\x1f\x7f\\?#]", value), invalid)
     if value.startswith("https://"):
@@ -791,12 +791,12 @@ def normalize_arch_mirror(value):
         raise ValueError(invalid)
 
     require(re.search(r"%(?![0-9A-Fa-f]{2})", path) is None,
-            "Arch mirror contains an invalid URL escape")
+            "Arch 镜像源包含无效的 URL 转义")
     stripped = value.rstrip("/")
     if "$" in stripped:
         remaining = re.sub(r"\$(?:repo|arch)(?![A-Za-z0-9_])", "", path)
         require("$" not in remaining and re.search(r"\$repo(?![A-Za-z0-9_])", path) is not None,
-                "Arch mirror template may use only $repo and $arch and must include $repo")
+                "Arch 镜像源模板仅允许使用 $repo 和 $arch，且必须包含 $repo")
         return stripped
     return f"{stripped}/$repo/os/$arch"
 
@@ -816,7 +816,7 @@ def pacman_xfer_arg(value):
     text = os.fspath(value)
     require(bool(text) and text.isascii()
             and not any(ord(char) < 32 or ord(char) == 127 or char in "\"'\\#%" for char in text),
-            f"unsafe pacman XferCommand argument: {text}")
+            f"不安全的 pacman XferCommand 参数: {text}")
     return f'"{text}"' if any(char.isspace() for char in text) else text
 
 
@@ -838,15 +838,15 @@ def pacman_xfer(output, url, *, env=None):
     require(safe_scheme and parsed.username is None and parsed.password is None
             and not parsed.query and not parsed.fragment
             and not re.search(r"[\s\x00-\x1f\x7f\\?#]", url),
-            f"unsupported pacman transfer source: {url}")
+            f"不支持的 pacman 传输来源: {url}")
     local_path = None
     if parsed.scheme == "file":
         require(re.search(r"%(?![0-9A-Fa-f]{2})", parsed.path) is None,
-                f"unsupported pacman transfer source: {url}")
+                f"不支持的 pacman 传输来源: {url}")
         local_path = unquote_to_bytes(parsed.path)
         require(local_path.startswith(b"/")
                 and not any(byte < 32 or byte == 127 for byte in local_path),
-                f"unsupported pacman transfer source: {url}")
+                f"不支持的 pacman 传输来源: {url}")
     output_path = Path(output).absolute()
     if env is None:
         env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/root"}
@@ -875,9 +875,9 @@ def pacman_xfer(output, url, *, env=None):
     if not (missing_https_sig or missing_file_sig):
         detail = result.stderr.strip() or (
             f"HTTP {http_code}" if parsed.scheme == "https" and http_code and http_code != "000"
-            else f"curl exited with status {status}"
+            else f"curl 退出码 {status}"
         )
-        print(f"dotm resources: failed to fetch {url}: {detail}", file=sys.stderr, flush=True)
+        print(f"dotm 资源: 获取 {url} 失败: {detail}", file=sys.stderr, flush=True)
     return status
 
 
@@ -900,8 +900,7 @@ class Official:
         try:
             self.pacman("-Sy", capture=False)
         except subprocess.CalledProcessError as error:
-            raise ValueError(f"cannot open Arch mirror {self.mirror}; "
-                             "check access or set --mirror / DOTM_ARCH_MIRROR") from error
+            raise ValueError(f"无法访问 Arch 镜像源 {self.mirror}；请检查网络或通过 --mirror / DOTM_ARCH_MIRROR 指定镜像源") from error
         self.available = {}
 
     def pacman(self, *args, capture=True, **kwargs):
@@ -940,7 +939,7 @@ class Official:
                 and valid(PKG_VERSION, version) and arch in (ARCH, "any")
                 and valid(SAFE_NAME, filename) and valid(SHA, digest) and 0 <= size <= FILE_LIMIT
                 and source == expected_source,
-                f"invalid mirror record: {name}")
+                f"镜像源软件包记录无效: {name}")
         path = self.workspace / "archives" / filename
         if not path.exists():
             cached = Path("/var/cache/pacman/pkg") / filename
@@ -952,7 +951,7 @@ class Official:
                 shutil.copyfile(cached, path)
             else:
                 download(source, path, size or FILE_LIMIT, archive=True)
-            require(file_digest(path)[1] == digest, f"mirror package digest differs: {name}")
+            require(file_digest(path)[1] == digest, f"镜像源软件包摘要不匹配: {name}")
             detached = path.with_name(path.name + ".sig")
             if signature and signature != "None":
                 detached.write_bytes(base64.b64decode(signature, validate=True))
@@ -969,13 +968,13 @@ BUILD_USER = 60000
 
 def dependency_name(spec):
     match = re.fullmatch(DEP_NAME, spec)
-    require(match is not None, f"invalid ALPM dependency: {spec}")
+    require(match is not None, f"ALPM 依赖项无效: {spec}")
     return match[1]
 
 
 def satisfies(package, spec):
     match = re.fullmatch(DEP_NAME, spec)
-    require(match is not None, f"invalid ALPM dependency: {spec}")
+    require(match is not None, f"ALPM 依赖项无效: {spec}")
     for candidate in [f"{package['name']}={package['version']}", *package["provides"]]:
         name, _, version = candidate.partition("=")
         if name != match[1]:
@@ -987,7 +986,7 @@ def satisfies(package, spec):
         order = int(run(["vercmp", version, match[3]], capture=True).strip())
         tests = {"=": order == 0, ">": order > 0, "<": order < 0,
                  ">=": order >= 0, "<=": order <= 0}
-        require(match[2] in tests, f"invalid ALPM comparison: {match[2]}")
+        require(match[2] in tests, f"ALPM 版本比较符无效: {match[2]}")
         if tests[match[2]]:
             return True
     return False
@@ -1004,17 +1003,17 @@ def source_info(path):
         if not row or row.startswith("#"):
             continue
         key, sep, value = row.partition(" = ")
-        require(sep and valid(r"[a-z][a-z0-9_]*", key), "invalid AUR .SRCINFO")
+        require(sep and valid(r"[a-z][a-z0-9_]*", key), "AUR .SRCINFO 格式无效")
         if key == "pkgbase":
-            require(pkgbase is None and valid(PKG_NAME, value), "invalid AUR pkgbase")
+            require(pkgbase is None and valid(PKG_NAME, value), "AUR pkgbase 无效")
             pkgbase = value
         elif key == "pkgname":
-            require(valid(PKG_NAME, value) and value not in outputs, "invalid AUR split package")
+            require(valid(PKG_NAME, value) and value not in outputs, "AUR 分包名称无效")
             current = {}
             outputs[value] = current
         else:
             current.setdefault(key, []).append(value)
-    require(pkgbase and outputs, "incomplete AUR .SRCINFO")
+    require(pkgbase and outputs, "AUR .SRCINFO 内容不完整")
     return pkgbase, base, outputs
 
 
@@ -1094,7 +1093,7 @@ def source_hash(root):
                     size, checksum = file_digest(path)
                     value = ["file", mode & 0o111, size, checksum]
                 else:
-                    require(stat.S_ISDIR(mode), "unsupported AUR source file")
+                    require(stat.S_ISDIR(mode), "不支持的 AUR 源码文件类型")
                     continue
                 state.update(json_bytes([directory, relative, value]))
     return state.hexdigest()
@@ -1106,12 +1105,12 @@ def cache_root():
         return None
     path = Path(location)
     require(path.is_absolute() and path.resolve() == path and path.is_dir(),
-            "DOTM_ARCH_AUR_CACHE must be a preexisting private root directory")
+            "DOTM_ARCH_AUR_CACHE 必须是已存在的私有 root 目录")
     for parent in (path, *path.parents):
         info = parent.stat()
         require(info.st_uid == 0 and info.st_mode & 0o022 == 0,
-                "AUR cache path must be controlled by root")
-    require(path.stat().st_mode & 0o077 == 0, "AUR cache must have mode 0700")
+                "AUR 缓存路径必须归 root 控制")
+    require(path.stat().st_mode & 0o077 == 0, "AUR 缓存目录权限必须为 0700")
     return path
 
 
@@ -1137,19 +1136,19 @@ class Aur:
         result = parse_json(read_file(query))
         require(isinstance(result, dict) and isinstance(result.get("results"), list)
                 and all(isinstance(item, dict) for item in result["results"]),
-                "invalid AUR RPC response")
+                "AUR RPC 响应无效")
         return result["results"]
 
     def provider_info(self, name):
         # Search returns package summaries. The info endpoint supplies Provides
         # (including versions), and has a request URI length limit.
         hits = [item.get("Name") for item in self.rpc(f"search/{quote(name)}?by=provides")]
-        require(all(valid(PKG_NAME, hit) for hit in hits), "invalid AUR search result")
+        require(all(valid(PKG_NAME, hit) for hit in hits), "AUR 搜索结果无效")
         batch = []
         length = 0
         for hit in sorted(set(hits)):
             argument = urlencode({"arg[]": hit})
-            require(len(argument) < 4000, "AUR package name exceeds the RPC query limit")
+            require(len(argument) < 4000, "AUR 软件包名称超出 RPC 查询长度限制")
             if length + len(argument) + 1 > 4000:
                 yield from self.rpc("info?" + "&".join(batch))
                 batch = []
@@ -1167,7 +1166,7 @@ class Aur:
             require(valid(PKG_NAME, item.get("PackageBase")) and
                     valid(PKG_NAME, item.get("Name")) and valid(PKG_VERSION, item.get("Version"))
                     and isinstance(provides, list) and all(isinstance(value, str) for value in provides),
-                    "invalid AUR RPC package")
+                    "AUR RPC 软件包条目无效")
             package = {"name": item["Name"], "version": item["Version"], "provides": provides}
             if satisfies(package, spec):
                 matches.add((item["Name"], item["PackageBase"]))
@@ -1178,7 +1177,7 @@ class Aur:
         candidates = self.matching_packages(self.rpc(f"info/{quote(name)}"), spec)
         if not candidates:
             candidates = self.matching_packages(self.provider_info(name), spec)
-        require(len(candidates) == 1, f"AUR dependency {spec} requires one provider; found {candidates}")
+        require(len(candidates) == 1, f"AUR 依赖 {spec} 需要唯一提供者，实际找到 {candidates}")
         return candidates[0]
 
     def recipe(self, package, pkgbase):
@@ -1214,9 +1213,9 @@ class Aur:
                                                "--", url, "/work/source"])
         commit = sandbox_command(root, "build-command", ["git", "rev-parse", "--verify", "HEAD"],
                                  capture=True).strip()
-        require(valid(r"[a-f0-9]{40}", commit), "invalid AUR git commit")
+        require(valid(r"[a-f0-9]{40}", commit), "AUR Git 提交哈希无效")
         actual_base, metadata, outputs = source_info(root / "work/source/.SRCINFO")
-        require(actual_base == pkgbase and package in outputs, "AUR source no longer matches RPC metadata")
+        require(actual_base == pkgbase and package in outputs, "AUR 源码已与 RPC 元数据不一致")
         value = root, url, commit, metadata, outputs
         self.recipes[pkgbase] = value
         return value
@@ -1226,7 +1225,7 @@ class Aur:
             if satisfies(package, spec):
                 return package
         name, pkgbase = self.lookup(spec)
-        require(pkgbase not in self.active, f"cyclic AUR build dependency at {pkgbase}")
+        require(pkgbase not in self.active, f"检测到 AUR 循环构建依赖: {pkgbase}")
         self.active.add(pkgbase)
         try:
             self.build(name, pkgbase)
@@ -1234,7 +1233,7 @@ class Aur:
             self.active.remove(pkgbase)
         item = self.built.get(name)
         require(item is not None and satisfies(item, spec),
-                f"built AUR package does not satisfy {spec}")
+                f"已构建的 AUR 软件包不满足依赖 {spec}")
         return item
 
     def build(self, name, pkgbase):
@@ -1258,7 +1257,7 @@ class Aur:
         sandbox_command(root, "build-dependencies", [self.conf, *(p["archive"] for p in all_inputs)],
                         offline=True)
         for key in metadata.get("validpgpkeys", []):
-            require(valid(r"[A-Fa-f0-9]{40}", key), "invalid AUR source key fingerprint")
+            require(valid(r"[A-Fa-f0-9]{40}", key), "AUR 源码密钥指纹无效")
             sandbox_command(root, "build-command", ["gpg", "--batch", "--keyserver",
                                                    "hkps://keyserver.ubuntu.com", "--recv-keys", key])
         sandbox_command(root, "build-command", ["makepkg", "--verifysource", "--noconfirm"])
@@ -1276,24 +1275,24 @@ class Aur:
             sandbox_command(root, "build-command",
                             ["makepkg", "--holdver", "--noconfirm", "--nosign"], offline=True)
             records = sorted(output.glob("*.pkg.tar.zst"))
-            require(records, f"AUR build returned no packages: {pkgbase}")
+            require(records, f"AUR 构建未产出任何软件包: {pkgbase}")
             if cached is not None:
                 self.write_cache(cached, records)
         for archive in records:
             size, digest = file_digest(archive)
             vetted = self.workspace / "aur-archives" / archive.name
             require(not vetted.exists() and valid(SAFE_NAME, archive.name),
-                    "duplicate or unsafe AUR package archive name")
+                    "AUR 软件包归档名重复或不安全")
             shutil.copyfile(archive, vetted)
-            require(file_digest(vetted) == (size, digest), "AUR artifact changed after build")
+            require(file_digest(vetted) == (size, digest), "构建后的 AUR 产物发生变化")
             actual = package_info(vetted)
             # makepkg can produce an extra debug package. It enters the closure
             # only when explicitly named by the committed SRCINFO.
             if actual["name"] not in outputs:
-                require(actual["name"] == pkgbase + "-debug", "unexpected AUR output name")
+                require(actual["name"] == pkgbase + "-debug", "AUR 构建产出了非预期包名")
                 vetted.unlink()
                 continue
-            require(actual["name"] not in self.built, "duplicate AUR package name")
+            require(actual["name"] not in self.built, "AUR 软件包名称重复")
             sign(self.signing_home, self.signing_fingerprint, vetted)
             self.built[actual["name"]] = {
                 **actual, "origin": "aur", "source": url, "archive": vetted,
@@ -1304,12 +1303,12 @@ class Aur:
     @staticmethod
     def read_cache(path):
         lock = parse_json(read_file(path / "files.json"))
-        require(isinstance(lock, dict) and lock, "invalid AUR cache metadata")
+        require(isinstance(lock, dict) and lock, "AUR 缓存元数据无效")
         records = []
         for name, expected in sorted(lock.items()):
             require(valid(SAFE_NAME, name) and name.endswith(".pkg.tar.zst")
                     and valid(SHA, expected) and file_digest(path / name)[1] == expected,
-                    "corrupt AUR cache archive")
+                    "AUR 缓存归档已损坏")
             records.append(path / name)
         return records
 
@@ -1320,11 +1319,11 @@ class Aur:
             staged.mkdir(mode=0o700)
             files = {}
             for source in records:
-                require(valid(SAFE_NAME, source.name), "invalid AUR cache archive name")
+                require(valid(SAFE_NAME, source.name), "AUR 缓存归档名无效")
                 size, digest = file_digest(source)
                 shutil.copyfile(source, staged / source.name)
                 require(file_digest(staged / source.name) == (size, digest),
-                        "AUR artifact changed before caching")
+                        "写入缓存前 AUR 产物发生变化")
                 files[source.name] = digest
             (staged / "files.json").write_bytes(json_bytes(files))
             try:
@@ -1351,7 +1350,7 @@ class Aur:
 def rust_selection(document, spec, channel):
     packages = document["pkg"]
     host = packages["rust"]["target"][RUST_HOST]
-    require(host.get("available"), f"Rust {channel} is unavailable for {RUST_HOST}")
+    require(host.get("available"), f"Rust {channel} 不支持主机平台 {RUST_HOST}")
     components = host.get("components", [])
     extensions = host.get("extensions", [])
     available = {entry["pkg"]: entry["target"] for entry in [*components, *extensions]
@@ -1371,11 +1370,11 @@ def rust_selection(document, spec, channel):
     chosen = set()
     for component in wanted:
         name = renames.get(component, {}).get("to", component)
-        require(name in available, f"Rust {channel} lacks host component {component}")
+        require(name in available, f"Rust {channel} 缺少主机组件 {component}")
         chosen.add((name, available[name]))
     targets = {(entry["pkg"], entry["target"]) for entry in [*components, *extensions]}
     for target in spec["targets"]:
-        require(("rust-std", target) in targets, f"Rust {channel} lacks target {target}")
+        require(("rust-std", target) in targets, f"Rust {channel} 缺少编译目标 {target}")
         chosen.add(("rust-std", target))
     return [(name, target, packages[name]["target"][target]) for name, target in sorted(chosen)]
 
@@ -1397,11 +1396,11 @@ def rust_resources(requests, destination):
                 download(url, path, INDEX_LIMIT)
                 expected = read_file(checksum, 4096).decode("ascii").split()[0]
                 require(valid(SHA, expected) and file_digest(path)[1] == expected,
-                        f"Rust distribution manifest digest differs: {mirror} {channel}")
+                        f"Rust 分发清单摘要不匹配: {mirror} {channel}")
                 document = tomllib.loads(read_file(path).decode("utf-8"))
                 require(document.get("manifest-version") == "2"
                         and valid(r"\d{4}-\d{2}-\d{2}", document.get("date")),
-                        f"unsupported Rust distribution manifest: {mirror} {channel}")
+                        f"不支持的 Rust 分发清单: {mirror} {channel}")
                 documents[mirror, channel] = document
                 for file, source in ((path, url), (checksum, url + ".sha256")):
                     name = file.relative_to(destination).as_posix()
@@ -1410,26 +1409,26 @@ def rust_resources(requests, destination):
             doc = documents[mirror, channel]
             for component, target, entry in rust_selection(doc, spec, channel):
                 require(entry.get("available"),
-                        f"Rust {channel} lacks component {component} for {target}")
+                        f"Rust {channel} 缺少目标 {target} 的组件 {component}")
                 formats = [kind for kind in ("zst_", "xz_") if entry.get(kind + "url")] or [""]
                 for kind in formats:
                     upstream = entry[kind + "url"]
                     expected = entry[kind + "hash"]
                     official = RUST_SOURCES["official"]
                     require(upstream.startswith(f"{official}/dist/") and valid(SHA, expected),
-                            f"invalid Rust component URL or digest: {channel} {component}")
+                            f"Rust 组件地址或摘要无效: {channel} {component}")
                     relative = upstream.removeprefix(official + "/")
-                    require(relative_path(relative), "unsafe Rust component path")
+                    require(relative_path(relative), "Rust 组件路径不安全")
                     file = f"{prefix}/{relative}"
                     if file in records:
-                        require(records[file]["sha256"] == expected, f"conflicting Rust package: {file}")
+                        require(records[file]["sha256"] == expected, f"Rust 软件包冲突: {file}")
                         continue
                     path = destination / file
                     path.parent.mkdir(parents=True, exist_ok=True)
                     url = f"{base}/{relative}"
                     download(url, path)
                     require(file_digest(path)[1] == expected,
-                            f"Rust component digest differs: {channel} {component} {target}")
+                            f"Rust 组件摘要不匹配: {channel} {component} {target}")
                     records[file] = {"file": file, "source": url, "channel": channel,
                                      "version": doc["pkg"][component]["version"],
                                      "sha256": expected, "component": component, "target": target}
@@ -1474,7 +1473,7 @@ def export_as_user(source, destination, digest, req, uid, gid):
                 extract(stream, staged, digest, req)
             status = 0
         except Exception as error:
-            print(f"dotm resources: cannot export to the invoking account: {error}",
+            print(f"dotm 资源: 无法导出到调用者账号: {error}",
                   file=sys.stderr, flush=True)
         finally:
             os._exit(status)
@@ -1484,7 +1483,7 @@ def export_as_user(source, destination, digest, req, uid, gid):
             write_resource_tar(source, stream)
     finally:
         _, status = os.waitpid(child, 0)
-    require(os.waitstatus_to_exitcode(status) == 0, "resource export failed")
+    require(os.waitstatus_to_exitcode(status) == 0, "导出资源失败")
 
 
 def prepare(inputs, destination):
@@ -1514,11 +1513,11 @@ def prepare(inputs, destination):
         dotm = work / filename
         with regular(inputs / filename) as (stream, size), dotm.open("xb") as output:
             require(digest_stream(stream, size, output) == release["sha256"],
-                    "selected dotm archive digest differs from P1 verification")
+                    "所选 dotm 归档摘要与发布校验记录不一致")
         package = package_info(dotm)
         require(package["name"] == "dotm" and package["arch"] == ARCH
                 and package["version"] == f"{release['version']}-{release['pkgrel']}",
-                "dotm package metadata differs from the release")
+                "dotm 软件包元数据与发布记录不一致")
         package |= {"archive": dotm, "source": release["url"], "origin": "dotm"}
         with key_home(work / "official", official=True) as keys, key_home(work / "sign") as signer:
             official = Official(work, keys)
@@ -1538,7 +1537,7 @@ def prepare(inputs, destination):
             rust = rust_resources(req["rust"], resource_dir)
             if rust:
                 require({"rustup", "python"} <= {item["name"] for item in packages},
-                        "Rust install actions require the official rustup and python packages")
+                        "Rust 安装动作需要官方 rustup 和 python 软件包")
             index = {
                 "schema": 1, "arch": ARCH, "arch_mirror": official.mirror,
                 "requirements_sha256": sha_bytes(json_bytes(req)), "dotm": release, "rust": rust,
@@ -1572,7 +1571,7 @@ def main():
     count = {"check": 2, "pack": 2, "unpack": 4, "preflight": 2, "install": 3,
              "prepare": 2, "rust-manifests": 1, "arch-mirror": 1, "pacman-xfer": 2}
     if operation in count and len(args) != count[operation]:
-        parser.error(f"invalid number of arguments for {operation}")
+        parser.error(f"操作 {operation} 的参数数量无效")
     paths = [Path(value).absolute() for value in args]
     result = None
     if operation == "check":
@@ -1608,6 +1607,6 @@ if __name__ == "__main__":
     try:
         main()
     except subprocess.CalledProcessError as error:
-        sys.exit(f"dotm resources: {Path(error.cmd[0]).name} exited with status {error.returncode}")
+        sys.exit(f"dotm 资源: {Path(error.cmd[0]).name} 执行失败（退出码 {error.returncode}）")
     except (OSError, TypeError, ValueError, KeyError, IndexError, tarfile.TarError) as error:
-        sys.exit(f"dotm resources: {error}")
+        sys.exit(f"dotm 资源: {error}")

@@ -43,11 +43,11 @@ def check_report(path, password):
 
 def drive(terminal, password, host, timeout):
     prompts = [
-        (b"Type exactly: LOGIN root\r\n> ", b"LOGIN root", False),
-        (b"Initial password for root: ", password, True),
-        (b"Repeat initial password: ", password, True),
-        (f"Type exactly: ERASE {host}/system /dev/vda\r\n> ".encode(),
-         f"ERASE {host}/system /dev/vda".encode(), False),
+        ("确认本地控制台登录账号：root（设置初始密码）。是否继续？[y/N] ".encode(), b"y", False),
+        ("请设置 root 的初始密码: ".encode(), password, True),
+        ("请再次输入初始密码: ".encode(), password, True),
+        (f"确认擦除 {host}/system（/dev/vda）上选定的数据？[y/N] ".encode(),
+         b"y", False),
     ]
     pending = b""
     output = b""
@@ -80,7 +80,7 @@ def drive(terminal, password, host, timeout):
                 raise RuntimeError("refused to enter an initial password while PTY echo is enabled")
             os.write(terminal, answer + b"\n")
             pending = b""
-        elif re.search(rb"Type exactly: [^\r\n]*\r\n> $", pending):
+        elif pending.endswith(b"[y/N] "):
             raise RuntimeError("installer requested an unexpected authorization")
     else:
         raise TimeoutError("installer PTY exceeded the time limit")

@@ -4,23 +4,23 @@
 install_apply() (
     set -o pipefail
     if [[ $# != 4 || $EUID != 0 || $1 != /* || ! $2 =~ ^[0-9a-f]{32}$ || ! $4 =~ ^[0-9a-f]{64}$ ]]; then
-        printf '%s\n' 'install_apply requires root, an absolute target root, an install ID, a bundle file and its SHA-256' >&2
+        printf '%s\n' 'install_apply 需要 root 权限、目标根绝对路径、安装 ID、配置包文件及其 SHA-256' >&2
         exit 2
     fi
     local root=$1 install_id=$2 bundle=$3 digest=$4 size dir
     root=$(realpath -e -- "$root") || exit
     if [[ $root -ef / ]] || ! mountpoint -q -- "$root" || [[ ! -x $root/usr/bin/dotm ]]; then
-        printf '%s\n' 'install_apply requires a mounted target distinct from the LiveCD root with dotm installed' >&2
+        printf '%s\n' 'install_apply 需要已挂载且不同于 LiveCD 根目录、并已安装 dotm 的目标根' >&2
         exit 1
     fi
     for dir in proc run dev sys; do
         if [[ ! -d $root/$dir || -L $root/$dir ]]; then
-            printf 'install_apply requires a real directory for /%s in the target\n' "$dir" >&2
+            printf 'install_apply 要求目标根中存在真实的 /%s 目录\n' "$dir" >&2
             exit 1
         fi
     done
     if [[ ! -f $bundle ]]; then
-        printf '%s\n' 'install_apply requires a regular bundle file' >&2
+        printf '%s\n' 'install_apply 需要普通文件形式的配置包' >&2
         exit 1
     fi
     size=$(stat -Lc %s -- "$bundle") || exit

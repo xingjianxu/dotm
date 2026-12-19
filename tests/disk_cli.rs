@@ -569,7 +569,7 @@ fi
                 let diagnostic =
                     fs::read_to_string(workspace.path().join(format!("{case}.diagnostic")))
                         .unwrap();
-                assert!(diagnostic.contains("too small"), "{case}: {diagnostic}");
+                assert!(diagnostic.contains("空间过小"), "{case}: {diagnostic}");
             }
         }
     }
@@ -928,12 +928,12 @@ end
 
     for (args, diagnostic) in [
         (vec![], "--state"),
-        (vec!["--plan", "--resume"], "mutually exclusive"),
+        (vec!["--plan", "--resume"], "互斥"),
         (
             vec!["--plan", "--preserve-data", "--format-data", "archive"],
-            "mutually exclusive",
+            "互斥",
         ),
-        (vec!["--plan", "--format-data", "system"], "system disk"),
+        (vec!["--plan", "--format-data", "system"], "系统盘"),
         (
             vec![
                 "--plan",
@@ -942,7 +942,7 @@ end
                 "--format-data",
                 "archive",
             ],
-            "duplicate authorization",
+            "重复指定",
         ),
         (
             vec![
@@ -952,11 +952,11 @@ end
                 "--device",
                 "archive=/absent/b",
             ],
-            "specified more than once",
+            "重复指定",
         ),
         (
             vec!["--plan", "--rebuild", "archive/other"],
-            "unknown reinstall object",
+            "未知的重装对象",
         ),
         (
             vec![
@@ -966,7 +966,7 @@ end
                 "--rebuild",
                 "system/root",
             ],
-            "duplicate selection",
+            "重复指定",
         ),
         (
             vec!["--plan", "--home-owner", "alice=123:mistyped"],
@@ -980,7 +980,7 @@ end
                 "--rebuild",
                 "system",
             ],
-            "recorded selection",
+            "沿用已记录的选择",
         ),
     ] {
         let error = stderr(
@@ -1012,19 +1012,19 @@ fn offline_script_rejects_invalid_requests_with_only_bash_available() {
     stdout(workspace.generate("lab.sh", &[]));
     // Only parse failures are exercised here. Every supplied device is absent.
     for (args, diagnostic) in [
-        (vec!["unrecognized"], "unknown command"),
-        (vec!["list", "--bogus"], "list takes no arguments"),
-        (vec!["provision"], "requires one disk name"),
-        (vec!["provision", "system", "data"], "accepts one disk name"),
-        (vec!["mount"], "requires --root"),
-        (vec!["unmount"], "requires --root"),
+        (vec!["unrecognized"], "未知子命令"),
+        (vec!["list", "--bogus"], "list 不接受额外参数"),
+        (vec!["provision"], "需要指定一个磁盘名称"),
+        (vec!["provision", "system", "data"], "只接受一个磁盘名称"),
+        (vec!["mount"], "需要指定 --root"),
+        (vec!["unmount"], "需要指定 --root"),
         (
             vec!["plan", "--device", "system=/absent/ignored"],
-            "fixed device path",
+            "固定设备路径",
         ),
         (
             vec!["plan", "--device", "unknown=/absent/ignored"],
-            "unknown disk",
+            "未知磁盘",
         ),
         (
             vec![
@@ -1034,9 +1034,9 @@ fn offline_script_rejects_invalid_requests_with_only_bash_available() {
                 "--device",
                 "data=/absent/two",
             ],
-            "specified more than once",
+            "重复指定",
         ),
-        (vec!["setup", "--root", "/"], "other than /"),
+        (vec!["setup", "--root", "/"], "非根目录"),
     ] {
         let error = stderr(
             workspace
@@ -1282,13 +1282,12 @@ fi
 "#,
     );
     let contents = |path: &str| fs::read_to_string(workspace.path().join(path)).unwrap();
-    assert!(contents("missing").contains("missing /home"));
-    assert!(contents("conflicting-fstab.error").contains("conflicting entry for /"));
+    assert!(contents("missing").contains("缺少条目 /home"));
+    assert!(contents("conflicting-fstab.error").contains("/ 的条目与声明冲突"));
     for fixture in ["trailing-slash", "double-slash"] {
         let error = contents(&format!("{fixture}.error"));
         assert!(
-            error.contains("conflicting entry for /home")
-                || error.contains("noncanonical mountpoint"),
+            error.contains("/home 的条目与声明冲突") || error.contains("非绝对路径挂载点"),
             "{fixture}: {error}"
         );
     }
@@ -1303,7 +1302,7 @@ fi
     assert!(contents("ambiguous-plan").is_empty());
     let error = contents("swap.error");
     assert!(
-        error.contains("cannot identify existing swap source LABEL=AMBIGUOUS"),
+        error.contains("无法识别既有交换区来源 LABEL=AMBIGUOUS"),
         "{error}"
     );
 }
@@ -1371,7 +1370,10 @@ status=$?
 "#,
     );
     let error = fs::read_to_string(workspace.path().join("diagnostic")).unwrap();
-    assert!(error.contains("Snapper setup needs arch-chroot"), "{error}");
+    assert!(
+        error.contains("Snapper 配置在 LiveCD 环境中需要工具 arch-chroot"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1413,21 +1415,15 @@ fn provisioning_signature_recheck_blocks_writes_when_probe_fails() {
             signature,
             signature,
             "1",
-            Some("cannot recheck signatures after preview"),
+            Some("预览后无法复核磁盘签名"),
         ),
-        (
-            "empty-failed",
-            "",
-            "",
-            "1",
-            Some("cannot recheck signatures after preview"),
-        ),
+        ("empty-failed", "", "", "1", Some("预览后无法复核磁盘签名")),
         (
             "changed",
             signature,
             "disk: 0x200 gpt",
             "0",
-            Some("signatures changed after preview"),
+            Some("预览后磁盘签名发生变化"),
         ),
     ] {
         let result = workspace.inspect(
@@ -1637,20 +1633,20 @@ fn verify_table_reports_detected_vs_expected_and_reinstall_hint() {
             "wrong-table",
             "0",
             "dos",
-            "To erase and rebuild the whole disk, re-run with --rebuild system.",
+            "如需清空并重建整盘，请加上 --rebuild system 重新执行。",
             vec![
-                "unexpected partition table on /dev/mock (detected 'dos', expected 'gpt')",
-                "Hint: To erase and rebuild the whole disk, re-run with --rebuild system.",
+                "/dev/mock 的分区表类型不符（检测到 'dos'，预期 'gpt'）",
+                "提示: 如需清空并重建整盘，请加上 --rebuild system 重新执行。",
             ],
         ),
         (
             "missing-table",
             "2",
             "",
-            "To erase and rebuild this data disk, re-run with --format-data data.",
+            "如需清空并重建此数据盘，请加上 --format-data data 重新执行。",
             vec![
-                "no partition table on /dev/mock (expected 'gpt')",
-                "Hint: To erase and rebuild this data disk, re-run with --format-data data.",
+                "/dev/mock 上无分区表（预期 'gpt'）",
+                "提示: 如需清空并重建此数据盘，请加上 --format-data data 重新执行。",
             ],
         ),
         (
@@ -1658,7 +1654,7 @@ fn verify_table_reports_detected_vs_expected_and_reinstall_hint() {
             "1",
             "",
             "",
-            vec!["cannot read the partition table type on /dev/mock"],
+            vec!["无法读取 /dev/mock 的分区表类型"],
         ),
     ] {
         workspace.inspect(
@@ -1682,6 +1678,172 @@ set +e
         assert!(
             !err.contains('\x1b'),
             "{case}: unexpected ANSI in pipe: {err}"
+        );
+    }
+}
+
+#[test]
+fn disk_interactive_confirmations_use_chinese_yes_no_prompts() {
+    let workspace = Workspace::new();
+    workspace.disks(&format!(
+        "{GPT_BTRFS}\n\
+         disk :archive, device: :runtime do\n\
+           gpt do\n\
+             partition :data, size: :remaining do\n\
+               filesystem :ext4, mountpoint: '/archive'\n\
+             end\n\
+           end\n\
+         end\n"
+    ));
+    stdout(workspace.generate("lab.sh", &[]));
+    let source = fs::read_to_string(workspace.path().join("lab.sh")).unwrap();
+    let library = source
+        .trim_end()
+        .strip_suffix("disk_main \"$@\"")
+        .expect("the script should end with dispatch");
+    workspace.put("lab-lib.sh", library);
+    workspace.put("mock-system", "");
+    workspace.put("mock-archive", "");
+
+    let find = |name: &str| -> PathBuf {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|directory| directory.join(name))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("{name} is required for PTY confirmation tests"))
+    };
+    let python = find("python3");
+    let bash = find("bash");
+
+    let run_pty = |snippet: &str, reply: &str| -> (bool, String) {
+        let output = Command::new(&python)
+            .current_dir(workspace.path())
+            .args([
+                "-c",
+                r#"
+import errno, os, pty, select, sys
+
+bash, snippet, reply = sys.argv[1:4]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(bash, [bash, "-c", "source ./lab-lib.sh\n" + snippet, "disk-confirm-test"])
+
+chunks = bytearray()
+answered = False
+while True:
+    if not select.select([fd], [], [], 10)[0]:
+        os.kill(pid, 9)
+        sys.stdout.buffer.write(bytes(chunks))
+        raise SystemExit("timeout waiting for disk prompt")
+    try:
+        data = os.read(fd, 4096)
+    except OSError as error:
+        if error.errno == errno.EIO:
+            break
+        raise
+    if not data:
+        break
+    chunks.extend(data)
+    if not answered and b"[y/N] " in chunks:
+        os.write(fd, (reply + "\n").encode())
+        answered = True
+os.close(fd)
+_, status = os.waitpid(pid, 0)
+sys.stdout.buffer.write(bytes(chunks))
+sys.exit(os.waitstatus_to_exitcode(status))
+"#,
+            ])
+            .arg(&bash)
+            .arg(snippet)
+            .arg(reply)
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+
+    let provision = r#"
+DEVICE_PATH=("$PWD/mock-system" "$PWD/mock-archive")
+preview_disk() { DISK_IDENTITY=id; DISK_PARTITIONS=parts; DISK_SIGNATURES=sigs; }
+flock() { printf 'PROVISION_WRITE_REACHED\n'; PROVISION_STEP=''; exit 0; }
+provision_disk 0
+"#;
+    for (reply, accepted) in [
+        ("y", true),
+        ("yes", true),
+        ("", false),
+        ("n", false),
+        ("ERASE lab/system /dev/mock", false),
+    ] {
+        let (ok, text) = run_pty(provision, reply);
+        assert!(
+            text.contains("上的全部数据与快照？[y/N] ") && text.contains("确认清空 lab/system（"),
+            "provision reply={reply:?}: {text}"
+        );
+        assert!(!text.contains("Type exactly:"), "{text}");
+        assert_eq!(ok, accepted, "provision reply={reply:?}: {text}");
+        assert_eq!(
+            text.contains("PROVISION_WRITE_REACHED"),
+            accepted,
+            "provision reply={reply:?}: {text}"
+        );
+        if !accepted {
+            assert!(text.contains("已取消初始化"), "{text}");
+        }
+    }
+
+    let reinstall = r#"
+DEVICE_PATH=("$PWD/mock-system" "$PWD/mock-archive")
+REINSTALL_PREVIEW=0
+REINSTALL_RESUME=0
+REINSTALL_POSITION=0
+REINSTALL_STEPS=('disk 0')
+flock() { printf 'REINSTALL_WRITE_REACHED\n'; exit 0; }
+reinstall_confirm
+"#;
+    for (reply, accepted) in [("Y", true), ("yes", true), ("", false), ("n", false)] {
+        let (ok, text) = run_pty(reinstall, reply);
+        assert!(
+            text.contains("确认擦除 lab/system（") && text.contains("上选定的数据？[y/N] "),
+            "reinstall reply={reply:?}: {text}"
+        );
+        assert!(!text.contains("Type exactly:"), "{text}");
+        assert_eq!(ok, accepted, "reinstall reply={reply:?}: {text}");
+        assert_eq!(
+            text.contains("REINSTALL_WRITE_REACHED"),
+            accepted,
+            "reinstall reply={reply:?}: {text}"
+        );
+        if !accepted {
+            assert!(text.contains("已取消重装"), "{text}");
+        }
+    }
+
+    let data_choice = r#"
+DEVICE_PATH=(/dev/mock /dev/mock-data)
+REINSTALL_PREVIEW=0
+REINSTALL_PRESERVE=0
+REINSTALL_SYSTEM_DISK=0
+REINSTALL_FORMAT_DATA=()
+REINSTALL_BLANK=(0 1)
+reinstall_data_choices
+printf 'DATA_CHOICE=%s\n' "${REINSTALL_FORMAT_DATA[1]:-no}"
+"#;
+    for (reply, expected) in [
+        ("y", "DATA_CHOICE=yes"),
+        ("", "DATA_CHOICE=no"),
+        ("n", "DATA_CHOICE=no"),
+    ] {
+        let (ok, text) = run_pty(data_choice, reply);
+        assert!(ok, "data choice reply={reply:?}: {text}");
+        assert!(
+            text.contains("是否允许擦除数据盘 archive（/dev/mock-data，空白盘）？[y/N] "),
+            "data choice reply={reply:?}: {text}"
+        );
+        assert!(
+            text.contains(expected),
+            "data choice reply={reply:?}: {text}"
         );
     }
 }
