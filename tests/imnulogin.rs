@@ -127,11 +127,11 @@ fn defaults_generate_two_sensitive_files_and_a_dynamic_user_service() {
             "Restart=on-failure",
             "RestartSec=30s",
             "RestartPreventExitStatus=77 78",
-            "LimitCORE=0",
             "LoadCredential=credentials:/etc/imnulogin/credentials",
             "LoadCredential=site.json:/etc/imnulogin/site.json",
         ],
     );
+    assert!(!service.contains("LimitCORE"));
     assert!(service.contains(CLIENT));
     assert!(service.contains(r#""--timeout" "15""#));
     assert!(
