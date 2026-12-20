@@ -72,6 +72,23 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
                 return Ok(2);
             }
         },
+        None if offline => match std::env::var("DOTM_ARCH_MIRROR") {
+            Ok(value) => match normalize_arch_mirror(&value) {
+                Ok(normalized) => Some(normalized),
+                Err(message) => {
+                    crate::output::eprint_error(crate::output::Color::Auto, message);
+                    return Ok(2);
+                }
+            },
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                crate::output::eprint_error(
+                    crate::output::Color::Auto,
+                    "镜像源须为无凭据、无查询参数和片段的 HTTPS 或本地 file:/// pacman 镜像地址",
+                );
+                return Ok(2);
+            }
+        },
         None => None,
     };
     let host = host.as_str();
@@ -580,6 +597,13 @@ pub(super) fn check_resource_conflicts(
                     Some(fragment) => format!("/etc/systemd/system/{name}.d/{fragment}"),
                     None => format!("/etc/systemd/system/{name}"),
                 }
+            }
+            "systemd_unit"
+                if declaration.attributes.get("scope").and_then(Value::as_str)
+                    == Some("system")
+                    && declaration.attributes.contains_key("environment") =>
+            {
+                format!("/etc/systemd/system/{name}.d/60-dotm-environment.conf")
             }
             _ => continue,
         };
@@ -1315,6 +1339,12 @@ fn rename_into_vacant_path(source: &Path, destination: &Path) -> io::Result<()> 
 }
 
 pub(super) fn replaceable_output(path: &Path) -> io::Result<bool> {
+    if path.as_os_str().as_bytes().ends_with(b"/") || path.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("输出路径必须是常规文件或符号链接: {path:?}"),
+        ));
+    }
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
@@ -1422,5 +1452,126 @@ mod tests {
                 assert!(!resources.exists());
             }
         }
+    }
+
+    #[test]
+    fn replaceable_output_rejects_trailing_slash_and_missing_file_name() {
+        for invalid in ["nonexistent/", "nested/nonexistent/", "", ".", "..", "/"] {
+            let error = replaceable_output(Path::new(invalid))
+                .expect_err(&format!("expected {invalid:?} to be rejected"));
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(
+                error
+                    .to_string()
+                    .contains("输出路径必须是常规文件或符号链接"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_resource_conflicts_detects_systemd_unit_environment_drop_in() {
+        let workspace = tempfile::tempdir().unwrap();
+        let hosts = workspace.path().join("hosts");
+        fs::create_dir(&hosts).unwrap();
+        fs::write(
+            hosts.join("lab.rb"),
+            concat!(
+                "disks do\n",
+                "  disk :system, device: :runtime, preset: :gpt_btrfs\n",
+                "end\n",
+                "systemd.env 'systemd-repart.service', { 'FOO' => 'bar' }\n",
+            ),
+        )
+        .unwrap();
+
+        let mut scripts = ScriptSources::default();
+        let evaluated =
+            match disk_cli::evaluate_layout(workspace.path(), "lab", Some(DSL), &mut scripts) {
+                Ok(evaluated) => evaluated,
+                Err(DiskError::Configuration { message, .. }) => {
+                    panic!("layout config error: {message}")
+                }
+                Err(DiskError::Io(error)) => panic!("layout io error: {error}"),
+            };
+        let mut built = bundle::encode_installation(workspace.path(), "lab").unwrap();
+        let extra_owned = &[(
+            "/etc/systemd/system/systemd-repart.service.d/",
+            "systemd-repart image ordering drop-in",
+        )];
+
+        let error = check_resource_conflicts(
+            &built.verified,
+            &evaluated.layout,
+            &[],
+            evaluated.layout_source.as_deref().unwrap(),
+            extra_owned,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("installation path conflict"), "{error}");
+        assert!(
+            error.contains("/etc/systemd/system/systemd-repart.service.d/60-dotm-environment.conf"),
+            "{error}"
+        );
+
+        let index = built
+            .verified
+            .manifest
+            .declarations
+            .iter()
+            .position(|item| item.kind == "systemd_unit")
+            .unwrap();
+
+        // User-scoped environment does not write to /etc/systemd/system/.
+        built.verified.manifest.declarations[index]
+            .attributes
+            .insert("scope".to_owned(), json!("user"));
+        check_resource_conflicts(
+            &built.verified,
+            &evaluated.layout,
+            &[],
+            evaluated.layout_source.as_deref().unwrap(),
+            extra_owned,
+        )
+        .unwrap();
+
+        // System-scoped systemd_unit with environment on a managed mount unit conflicts too.
+        built.verified.manifest.declarations[index]
+            .attributes
+            .insert("scope".to_owned(), json!("system"));
+        built.verified.manifest.declarations[index].arguments = vec![json!("home.mount")];
+        let mount_error = check_resource_conflicts(
+            &built.verified,
+            &evaluated.layout,
+            &[],
+            evaluated.layout_source.as_deref().unwrap(),
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            mount_error.contains("installation path conflict"),
+            "{mount_error}"
+        );
+        assert!(
+            mount_error.contains("/etc/systemd/system/home.mount.d/60-dotm-environment.conf"),
+            "{mount_error}"
+        );
+
+        // System-scoped systemd_unit without environment does not conflict.
+        built.verified.manifest.declarations[index]
+            .attributes
+            .remove("environment");
+        built.verified.manifest.declarations[index].arguments =
+            vec![json!("systemd-repart.service")];
+        check_resource_conflicts(
+            &built.verified,
+            &evaluated.layout,
+            &[],
+            evaluated.layout_source.as_deref().unwrap(),
+            extra_owned,
+        )
+        .unwrap();
     }
 }

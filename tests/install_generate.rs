@@ -1281,3 +1281,67 @@ end
     );
     site.assert_cleanup();
 }
+
+#[test]
+fn rejects_trailing_slash_output_path_early() {
+    let site = Workspace::new();
+
+    for subcommand in ["build", "build-image"] {
+        let output = site
+            .dotm(&[
+                "installer",
+                subcommand,
+                "--host",
+                "lab",
+                "--output",
+                "nonexistent/",
+            ])
+            .output()
+            .unwrap();
+        failure(output, "输出路径必须是常规文件或符号链接");
+        assert!(site.outputs().is_empty());
+        assert!(!site.path("repo/subdir/nonexistent").exists());
+    }
+}
+
+#[test]
+fn rejects_managed_mount_dropin_and_invalid_offline_env_mirror() {
+    let site = Workspace::new();
+    site.host(
+        r#"systemd.dropin 'home.mount', '60-dotm-environment.conf' do
+  description 'override managed mount'
+end"#,
+    );
+    let error = failure(
+        site.generate(&[]),
+        "/etc/systemd/system/home.mount.d/60-dotm-environment.conf",
+    );
+    assert!(error.contains("installation path conflict"), "{error}");
+    assert!(site.outputs().is_empty());
+
+    site.host("");
+    let bad_offline = site
+        .dotm(INSTALL)
+        .arg("--offline")
+        .env("DOTM_ARCH_MIRROR", "http://insecure.example/archlinux")
+        .output()
+        .unwrap();
+    assert_eq!(bad_offline.status.code(), Some(2), "{bad_offline:?}");
+    failure(bad_offline, "镜像源");
+    assert!(site.outputs().is_empty());
+
+    // Non-offline builds do not read build-time DOTM_ARCH_MIRROR.
+    let online_output = site
+        .dotm(INSTALL)
+        .env("DOTM_ARCH_MIRROR", "http://insecure.example/archlinux")
+        .output()
+        .unwrap();
+    success(online_output);
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let install: Value =
+        serde_json::from_slice(&payload(&script, "install.json").unwrap()).unwrap();
+    assert_eq!(
+        install["arch_mirror"],
+        "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"
+    );
+}
