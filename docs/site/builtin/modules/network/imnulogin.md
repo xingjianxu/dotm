@@ -122,7 +122,7 @@ dotm apply --host campus --sudo
 - **目录与文件写入**：所有路径属主为 `root:root`（无符号链接）。即使 `enabled: false`，仍会部署全部目录、凭据、脚本、Polkit 规则及两个 systemd 单元，仅把 service 改为 `Restart=no` 并禁用 timer。
 - **Polkit 授权**：写入 `/etc/polkit-1/rules.d/50-imnulogin.rules`，允许任意本地/调用者通过 `pkexec` 免密以 root 执行 `/usr/local/bin/imnulogin`（无参数），该入口再清空环境变量后触发 `systemctl start imnulogin.service`。
 - **服务与系统命令 / 动作**：
-  - `systemd.service "imnulogin.service"`：`Type=oneshot`、`DynamicUser=true`、`NoNewPrivileges=true`、`PrivateTmp=true`、`ProtectHome=true`、`LimitCORE=0`，通过 `LoadCredential` 注入 `credentials` 与 `site.json`，执行 `/usr/bin/python -I /usr/local/lib/imnulogin/login.py --timeout <timeout>`；
+  - `systemd.service "imnulogin.service"`：`Type=oneshot`、`DynamicUser=true`、`NoNewPrivileges=true`、`PrivateTmp=true`、`ProtectHome=true`，通过 `LoadCredential` 注入 `credentials` 与 `site.json`，执行 `/usr/bin/python -I /usr/local/lib/imnulogin/login.py --timeout <timeout>`；
   - `systemd.timer "imnulogin.timer"`（按 `enabled:` 启用或禁用）：按 `boot_delay` 与 `interval` 定时触发 `imnulogin.service`（`Persistent=true`）。
   - 模块本身不声明 `action`。
 - **校验动作**：`credentials` 与 `site.json` 落盘前分别执行 `/usr/bin/python -I -c <validate.py> <credentials|site> %s`，检查文件体积上限、行数、唯一 JSON 键及必填字段格式。

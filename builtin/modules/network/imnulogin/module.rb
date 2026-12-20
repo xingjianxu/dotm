@@ -77,7 +77,6 @@ systemd.service service_name do
           "PrivateTmp" => true,
           "ProtectHome" => true,
           "LoadCredential" => credentials.keys.map { |name| "#{name}:#{config_dir}/#{name}" },
-          "LimitCORE" => 0,
           "RestartPreventExitStatus" => "77 78",
           "TimeoutStartSec" => "#{3 * timeout + 5}s"
 end
