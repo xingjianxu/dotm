@@ -10,7 +10,7 @@
   pkg="附加工具 ripgrep、fd、fzf、bat、eza、zoxide"
   pkg-source="official"
   validate="fish --no-config --no-execute %s"
-  targets="Fish 启动配置 · 账户登录 shell"
+  targets="~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/*.fish · ~/.config/fish/completions/*.fish"
 />
 
 > [!NOTE]

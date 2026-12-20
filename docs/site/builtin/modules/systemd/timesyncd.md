@@ -9,7 +9,7 @@
   path="builtin/modules/systemd/timesyncd/module.rb"
   pkg="Arch systemd 基线"
   pkg-source="none"
-  targets="/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf、systemd-timesyncd.service"
+  targets="/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf"
 />
 
 > [!NOTE]

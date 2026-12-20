@@ -10,7 +10,7 @@
   pkg="ppp，按配置另装 dhcpcd 和 nftables"
   pkg-source="official"
   validate="pppd dryrun、dhcpcd --variables、nft -c"
-  targets="/etc/ppp/peers/dotm_pppoe、ppp@dotm_pppoe.service、dotm-pppoe-ipv6.service、dotm-pppoe-mss.service"
+  targets="/etc/ppp/peers/dotm_pppoe · /etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf · /etc/ppp/dotm-dns.sh · /etc/systemd/system/dotm-pppoe-dns-input.service · /etc/ppp/dotm-ipv6.conf · /etc/ppp/dotm-ipv6-check.sh · /etc/ppp/ipv6-up.d/50-dotm-pppoe.sh · /etc/ppp/ipv6-down.d/50-dotm-pppoe.sh · /etc/systemd/system/dotm-pppoe-ipv6.service · /etc/ppp/dotm-mss.nft · /etc/systemd/system/dotm-pppoe-mss.service"
 />
 
 > [!NOTE]

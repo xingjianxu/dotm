@@ -10,7 +10,7 @@
   pkg="openai-codex、python"
   pkg-source="official"
   validate="codex features list · 角色 TOML · 凭据校验"
-  targets="~/.codex/config.toml · ~/.codex/AGENTS.md · ~/.codex/agents/ · ~/.codex/dotm/"
+  targets="~/.codex/config.toml · ~/.codex/AGENTS.md · ~/.codex/agents/*.toml · ~/.codex/dotm/api-key · ~/.codex/dotm-api.config.toml · ~/.codex/dotm/chatgpt-auth.seed · ~/.codex/dotm-chatgpt.config.toml"
 />
 
 > [!NOTE]

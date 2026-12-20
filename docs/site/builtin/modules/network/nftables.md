@@ -10,7 +10,7 @@
   pkg="nftables"
   pkg-source="official"
   validate="nft -c -f %s"
-  targets="/etc/nftables.conf、nftables.service"
+  targets="/etc/nftables.conf · /etc/systemd/system/nftables.service.d/50-dotm-config.conf · /etc/nftables.d/50-dotm.nft · /etc/dotm-nftables/local-redirect.nft · /etc/dotm-nftables/local-redirect-health · /etc/systemd/system/dotm-nftables-local-redirect.service"
 />
 
 > [!NOTE]

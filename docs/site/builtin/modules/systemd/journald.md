@@ -9,7 +9,7 @@
   path="builtin/modules/systemd/journald/module.rb"
   pkg="Arch 系统基线"
   pkg-source="none"
-  targets="/etc/systemd/journald.conf.d/60-dotm-journald.conf · systemd-journald.service"
+  targets="/etc/systemd/journald.conf.d/60-dotm-journald.conf"
 />
 
 > [!NOTE]

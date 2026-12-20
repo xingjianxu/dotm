@@ -10,7 +10,7 @@
   pkg="fail2ban，启用 SSH jail 时另装 nftables"
   pkg-source="official"
   validate="fail2ban-client -t"
-  targets="50-dotm-sshd.local、fail2ban.service、reload-fail2ban"
+  targets="/etc/fail2ban/jail.d/50-dotm-sshd.local · /etc/fail2ban/jail.d/dotm-sshd.sh · /etc/systemd/system/fail2ban.service.d/50-dotm-sshd.conf"
 />
 
 > [!NOTE]

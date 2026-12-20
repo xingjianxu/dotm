@@ -10,7 +10,7 @@
   pkg="dae、python"
   pkg-source="official"
   validate="Python URI 检查、dae validate -c"
-  targets="/etc/dae/config.dae、/etc/dae/assets、dae.service"
+  targets="/etc/dae/config.dae · /etc/systemd/system/dae.service.d/50-dotm-config.conf · /etc/dae/assets/geoip-<sha256>.dat · /etc/dae/assets/geosite-<sha256>.dat"
 />
 
 > [!NOTE]

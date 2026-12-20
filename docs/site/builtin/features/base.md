@@ -10,7 +10,7 @@
   pkg="fish、openssh"
   pkg-source="official"
   validate="sshd -t · zoneinfo 与 glibc locale 校验"
-  targets="主机名 · 时区与语言 · 主账号 · Fish · SSH 公钥与登录名单"
+  targets="/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · ~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/take.fish · ~/.ssh/authorized_keys · /etc/ssh/sshd_config"
 />
 
 > [!NOTE]

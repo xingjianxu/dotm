@@ -9,7 +9,7 @@
   path="builtin/modules/ai/antigravity/module.rb"
   pkg="antigravity-cli"
   pkg-source="aur"
-  targets="antigravity-cli（提供 /usr/bin/agy）"
+  targets="无"
 />
 
 > [!NOTE]

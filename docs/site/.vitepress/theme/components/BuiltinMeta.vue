@@ -83,7 +83,7 @@ const validateLabel = computed(() => props.validate ?? '构建期校验')
         <dd><code>{{ validateLabel }}</code></dd>
       </div>
       <div class="dotm-meta-item">
-        <dt>核心受管目标</dt>
+        <dt>受管文件</dt>
         <dd class="dotm-meta-targets">{{ targets }}</dd>
       </div>
     </dl>

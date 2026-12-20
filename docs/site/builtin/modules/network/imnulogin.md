@@ -10,7 +10,7 @@
   pkg="python、polkit"
   pkg-source="official"
   validate="Python 凭据与站点配置校验器"
-  targets="/etc/imnulogin/、imnulogin.service、imnulogin.timer"
+  targets="/etc/imnulogin/credentials · /etc/imnulogin/site.json · /usr/local/lib/imnulogin/login.py · /usr/local/bin/imnulogin · /etc/polkit-1/rules.d/50-imnulogin.rules · /etc/systemd/system/imnulogin.service · /etc/systemd/system/imnulogin.timer"
 />
 
 > [!NOTE]

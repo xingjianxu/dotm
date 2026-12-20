@@ -10,7 +10,7 @@
   pkg="Git、GitHub CLI、Rust、JS 和七个附加工具"
   pkg-source="official"
   validate="Git 与 Python 离线检查"
-  targets="用户级 Git、gh 和 Rust 配置 · 全机共享 JS 工具"
+  targets="~/.config/dotm/rust-toolchains.json · ~/.cargo/config.toml · ~/.gitconfig · ~/.git-credentials · ~/.config/gh/hosts.yml · ~/.config/gh/config.yml"
 />
 
 > [!NOTE]

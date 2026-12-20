@@ -10,7 +10,7 @@
   pkg="openssh"
   pkg-source="official"
   validate="sshd -t -f"
-  targets="/etc/ssh/sshd_config、CA 公钥文件、sshd.service、reload-sshd"
+  targets="/etc/ssh/sshd_config · /etc/ssh/dotm-user-ca-keys.pub"
 />
 
 > [!NOTE]

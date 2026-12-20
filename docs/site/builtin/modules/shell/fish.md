@@ -10,7 +10,7 @@
   pkg="fish"
   pkg-source="official"
   validate="fish --no-config --no-execute %s"
-  targets="conf.d/50-dotm.fish · functions/ · completions/ · 登录 shell"
+  targets="<config_dir>/conf.d/50-dotm.fish · <config_dir>/functions/*.fish · <config_dir>/completions/*.fish"
 />
 
 > [!NOTE]

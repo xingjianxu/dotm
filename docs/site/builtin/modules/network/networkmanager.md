@@ -10,7 +10,7 @@
   pkg="networkmanager"
   pkg-source="official"
   validate="nmcli --offline connection modify、NetworkManager --print-config"
-  targets="/etc/NetworkManager/system-connections/、/etc/NetworkManager/conf.d/、/etc/resolv.conf、NetworkManager.service"
+  targets="/etc/NetworkManager/system-connections/50-dotm-<name>.nmconnection · /etc/NetworkManager/conf.d/50-dotm-static-dns.conf · /etc/resolv.conf"
 />
 
 > [!NOTE]

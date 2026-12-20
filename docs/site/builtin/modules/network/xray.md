@@ -10,7 +10,7 @@
   pkg="xray-bin"
   pkg-source="aur"
   validate="xray run -test (stdin)"
-  targets="/etc/xray/config.json、xray.service、restart-xray"
+  targets="/etc/xray/config.json"
 />
 
 > [!NOTE]

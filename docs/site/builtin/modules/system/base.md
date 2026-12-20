@@ -10,7 +10,7 @@
   pkg="Arch 系统基线"
   pkg-source="none"
   validate="时区数据、locale、键盘布局、字体和目标内核模块"
-  targets="/etc/hostname、/etc/sysctl.d/60-dotm-system.conf、/etc/localtime、/etc/locale.conf、/etc/locale.gen、/etc/vconsole.conf、/etc/hosts、/etc/modules-load.d/60-dotm-system.conf"
+  targets="/etc/hostname · /etc/sysctl.d/60-dotm-system.conf · /etc/localtime · /etc/locale.conf · /etc/locale.gen · /etc/vconsole.conf · /etc/hosts · /etc/modules-load.d/60-dotm-system.conf"
 />
 
 > [!NOTE]

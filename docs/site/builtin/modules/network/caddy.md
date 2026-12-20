@@ -10,7 +10,7 @@
   pkg="caddy，可选 caddy-cloudflare (AUR)"
   pkg-source="official"
   validate="caddy validate --adapter caddyfile"
-  targets="/etc/caddy/Caddyfile、caddy.service"
+  targets="/etc/caddy/Caddyfile"
 />
 
 > [!NOTE]

@@ -9,7 +9,7 @@
   path="builtin/modules/network/ssh/module.rb"
   pkg="openssh"
   pkg-source="official"
-  targets="~/.ssh、~/.ssh/config、受管私钥、~/.ssh/authorized_keys"
+  targets="~/.ssh/config · <identity_file> · ~/.ssh/authorized_keys"
 />
 
 > [!NOTE]

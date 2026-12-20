@@ -7,7 +7,7 @@ const builtinFeatures = [
     pkg: 'fish、openssh',
     pkgSource: 'official',
     summary: '设置主机名、时区和语言，为主账号配置 Fish 与 SSH 公钥登录。',
-    targets: '主机名 · 时区与语言 · 主账号 · SSH 登录',
+    targets: '/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · ~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/take.fish · ~/.ssh/authorized_keys · /etc/ssh/sshd_config',
   },
   {
     name: 'dev',
@@ -16,7 +16,7 @@ const builtinFeatures = [
     pkg: '四个模块与七个附加工具',
     pkgSource: 'official',
     summary: '安装 Rust 和 JS 工具链，按用户配置 Git 与 GitHub CLI。',
-    targets: 'Cargo 配置 · Git 身份 · gh 登录 · 共享 JS 工具',
+    targets: '~/.config/dotm/rust-toolchains.json · ~/.cargo/config.toml · ~/.gitconfig · ~/.git-credentials · ~/.config/gh/hosts.yml · ~/.config/gh/config.yml',
   },
   {
     name: 'shell',
@@ -25,7 +25,7 @@ const builtinFeatures = [
     pkg: 'Fish 与六个附加工具',
     pkgSource: 'official',
     summary: '组合 Fish、ripgrep、fzf 和 zoxide 等命令行工具。',
-    targets: 'Fish 启动配置 · 账户登录 shell',
+    targets: '~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/*.fish · ~/.config/fish/completions/*.fish',
   },
 ]
 
@@ -37,7 +37,7 @@ const builtinModules = [
     pkg: 'antigravity-cli',
     pkgSource: 'aur',
     summary: '安装 Google Antigravity CLI。登录和设置由目标用户通过 agy 管理。',
-    targets: 'antigravity-cli（提供 /usr/bin/agy）',
+    targets: '无',
   },
   {
     name: 'ai/codex',
@@ -46,7 +46,7 @@ const builtinModules = [
     pkg: 'openai-codex、python',
     pkgSource: 'official',
     summary: '按用户管理 Codex CLI 访问权限、双身份认证及多 Agent 协作。',
-    targets: '~/.codex/config.toml · ~/.codex/AGENTS.md · ~/.codex/agents/ · ~/.codex/dotm/',
+    targets: '~/.codex/config.toml · ~/.codex/AGENTS.md · ~/.codex/agents/*.toml · ~/.codex/dotm/api-key · ~/.codex/dotm-api.config.toml · ~/.codex/dotm/chatgpt-auth.seed · ~/.codex/dotm-chatgpt.config.toml',
   },
   {
     name: 'ai/pi',
@@ -82,7 +82,7 @@ const builtinModules = [
     pkg: 'nodejs、npm、typescript、typescript-language-server、node-gyp、gcc、make、python、biome、pnpm，可选 bun',
     pkgSource: 'official',
     summary: '通过 pacman 为整台主机安装 JavaScript 和 TypeScript 开发工具。',
-    targets: '系统开发工具（/usr/bin）',
+    targets: '无',
   },
   {
     name: 'dev/rust',
@@ -100,7 +100,7 @@ const builtinModules = [
     pkg: 'caddy，可选 AUR caddy-cloudflare',
     pkgSource: 'official',
     summary: '通过站点快捷入口和原生 Caddyfile 部署反代、静态网站及 Cloudflare DNS 插件。',
-    targets: '/etc/caddy/Caddyfile · caddy.service',
+    targets: '/etc/caddy/Caddyfile',
   },
   {
     name: 'network/dae',
@@ -109,7 +109,7 @@ const builtinModules = [
     pkg: 'dae、python',
     pkgSource: 'official',
     summary: '为本机或下游 LAN 部署 dae 透明代理，配置 DNS、原生分流规则与 Geo 数据。',
-    targets: '/etc/dae/config.dae · /etc/dae/assets · dae.service',
+    targets: '/etc/dae/config.dae · /etc/systemd/system/dae.service.d/50-dotm-config.conf · /etc/dae/assets/geoip-<sha256>.dat · /etc/dae/assets/geosite-<sha256>.dat',
   },
   {
     name: 'network/ddns-go',
@@ -118,7 +118,7 @@ const builtinModules = [
     pkg: 'ddns-go',
     pkgSource: 'aur',
     summary: '将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用age Token。',
-    targets: '/etc/dotm/ddns-go.json · ddns-go.service',
+    targets: '/etc/dotm/ddns-go.json · /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf',
   },
   {
     name: 'network/dnsmasq',
@@ -127,7 +127,7 @@ const builtinModules = [
     pkg: 'dnsmasq',
     pkgSource: 'official',
     summary: '管理 DNS 转发和本地记录，按网段提供 DHCPv4、DHCPv6 和 IPv6 路由通告。',
-    targets: '/etc/dnsmasq.conf · dnsmasq.service',
+    targets: '/etc/dnsmasq.conf',
   },
   {
     name: 'network/easytier',
@@ -136,7 +136,7 @@ const builtinModules = [
     pkg: 'easytier-core',
     pkgSource: 'official',
     summary: '部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听及 age 密钥。',
-    targets: '/etc/easytier/dotm.toml · easytier.service',
+    targets: '/etc/easytier/dotm.toml · /etc/systemd/system/easytier.service.d/50-dotm-config.conf',
   },
   {
     name: 'network/fail2ban',
@@ -145,7 +145,7 @@ const builtinModules = [
     pkg: 'fail2ban，启用 SSH jail 时另装 nftables',
     pkgSource: 'official',
     summary: '管理 Fail2Ban 的 SSH jail，支持 journald、自动端口探测与 nftables 封禁。',
-    targets: '50-dotm-sshd.local · fail2ban.service',
+    targets: '/etc/fail2ban/jail.d/50-dotm-sshd.local · /etc/fail2ban/jail.d/dotm-sshd.sh · /etc/systemd/system/fail2ban.service.d/50-dotm-sshd.conf',
   },
   {
     name: 'network/imnulogin',
@@ -154,7 +154,7 @@ const builtinModules = [
     pkg: 'python、polkit',
     pkgSource: 'official',
     summary: '登录 IMNU 校园网，通过动态用户服务执行定时登录和普通用户触发的登录。',
-    targets: '/etc/imnulogin/ · imnulogin.service · imnulogin.timer',
+    targets: '/etc/imnulogin/credentials · /etc/imnulogin/site.json · /usr/local/lib/imnulogin/login.py · /usr/local/bin/imnulogin · /etc/polkit-1/rules.d/50-imnulogin.rules · /etc/systemd/system/imnulogin.service · /etc/systemd/system/imnulogin.timer',
   },
   {
     name: 'network/networkmanager',
@@ -163,7 +163,7 @@ const builtinModules = [
     pkg: 'networkmanager',
     pkgSource: 'official',
     summary: '管理双栈以太网、Wi-Fi、Bond、VLAN 和网桥连接。',
-    targets: '/etc/NetworkManager/system-connections/ · NetworkManager.service',
+    targets: '/etc/NetworkManager/system-connections/50-dotm-<name>.nmconnection · /etc/NetworkManager/conf.d/50-dotm-static-dns.conf · /etc/resolv.conf',
   },
   {
     name: 'network/nftables',
@@ -172,7 +172,7 @@ const builtinModules = [
     pkg: 'nftables',
     pkgSource: 'official',
     summary: '管理主机入站端口白名单、IPv4 出网转换和入站端口转发。',
-    targets: '/etc/nftables.conf · nftables.service',
+    targets: '/etc/nftables.conf · /etc/systemd/system/nftables.service.d/50-dotm-config.conf · /etc/nftables.d/50-dotm.nft · /etc/dotm-nftables/local-redirect.nft · /etc/dotm-nftables/local-redirect-health · /etc/systemd/system/dotm-nftables-local-redirect.service',
   },
   {
     name: 'network/pppoe',
@@ -181,7 +181,7 @@ const builtinModules = [
     pkg: 'ppp，按配置另装 dhcpcd 和 nftables',
     pkgSource: 'official',
     summary: '管理单条 PPPoE 宽带线路、运营商 DNS、IPv6 前缀委派和 IPv4 转发 MSS。',
-    targets: '/etc/ppp/peers/dotm_pppoe · ppp@dotm_pppoe.service · dotm-pppoe-mss.service',
+    targets: '/etc/ppp/peers/dotm_pppoe · /etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf · /etc/ppp/dotm-dns.sh · /etc/systemd/system/dotm-pppoe-dns-input.service · /etc/ppp/dotm-ipv6.conf · /etc/ppp/dotm-ipv6-check.sh · /etc/ppp/ipv6-up.d/50-dotm-pppoe.sh · /etc/ppp/ipv6-down.d/50-dotm-pppoe.sh · /etc/systemd/system/dotm-pppoe-ipv6.service · /etc/ppp/dotm-mss.nft · /etc/systemd/system/dotm-pppoe-mss.service',
   },
   {
     name: 'network/smbd',
@@ -190,7 +190,7 @@ const builtinModules = [
     pkg: 'samba，启用 WSD 时另装 wsdd',
     pkgSource: 'official',
     summary: '管理 Samba 认证共享与访客共享，可启用 WSD 或 NetBIOS 发现，落盘前通过 testparm 校验。',
-    targets: '/etc/samba/smb.conf · smb.service',
+    targets: '/etc/samba/smb.conf · /etc/samba/dotm-smbd-interfaces.sh · /etc/systemd/system/smb.service.d/50-dotm-config.conf · /etc/systemd/system/nmb.service.d/50-dotm-config.conf · /etc/systemd/system/wsdd.service.d/50-dotm-config.conf',
   },
   {
     name: 'network/ssh',
@@ -199,7 +199,7 @@ const builtinModules = [
     pkg: 'openssh',
     pkgSource: 'official',
     summary: '管理目标用户的 ~/.ssh/config、通过 age 加密分发的默认私钥，以及 ~/.ssh/authorized_keys 入站授权公钥。',
-    targets: '~/.ssh/config · authorized_keys',
+    targets: '~/.ssh/config · <identity_file> · ~/.ssh/authorized_keys',
   },
   {
     name: 'network/sshd',
@@ -208,7 +208,7 @@ const builtinModules = [
     pkg: 'openssh',
     pkgSource: 'official',
     summary: '管理整机 /etc/ssh/sshd_config、多端口监听、公钥或 CA 用户证书认证、sshd.service 自启与校验后安全重载。',
-    targets: '/etc/ssh/sshd_config · sshd.service',
+    targets: '/etc/ssh/sshd_config · /etc/ssh/dotm-user-ca-keys.pub',
   },
   {
     name: 'network/xray',
@@ -216,8 +216,8 @@ const builtinModules = [
     scope: 'system',
     pkg: 'xray-bin',
     pkgSource: 'aur',
-    summary: '部署 VLESS + TCP + Reality 服务端、本机代理客户端或 TPROXY 透明代理网关，管理 JSON、age 凭据与 xray.service。',
-    targets: '/etc/xray/config.json · xray.service',
+    summary: '部署 VLESS + TCP + Reality 服务端、本机代理客户端或 TPROXY 透明代理网关，管理 JSON 配置与 age 凭据，沿用 xray.service。',
+    targets: '/etc/xray/config.json',
   },
   {
     name: 'package-manager/arch',
@@ -235,7 +235,7 @@ const builtinModules = [
     pkg: 'fish',
     pkgSource: 'official',
     summary: '管理 Fish 会话的变量与 PATH、交互别名和缩写，以及按名称加载的函数与补全。',
-    targets: 'conf.d/50-dotm.fish · functions/ · completions/',
+    targets: '<config_dir>/conf.d/50-dotm.fish · <config_dir>/functions/*.fish · <config_dir>/completions/*.fish',
   },
   {
     name: 'system/base',
@@ -244,7 +244,7 @@ const builtinModules = [
     pkg: 'Arch 系统基线',
     pkgSource: 'none',
     summary: '管理 Arch 主机名、时区、locale、虚拟控制台、本地名称表和内核设置。',
-    targets: '/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · /etc/vconsole.conf · /etc/hosts · sysctl.d · modules-load.d',
+    targets: '/etc/hostname · /etc/sysctl.d/60-dotm-system.conf · /etc/localtime · /etc/locale.conf · /etc/locale.gen · /etc/vconsole.conf · /etc/hosts · /etc/modules-load.d/60-dotm-system.conf',
   },
   {
     name: 'system/sudo',
@@ -262,7 +262,7 @@ const builtinModules = [
     pkg: 'Arch 系统基线',
     pkgSource: 'none',
     summary: '创建和管理本地账号，设置附加组、登录 shell、linger 与 age 加密的密码哈希。',
-    targets: '/etc/passwd · /etc/group · /etc/shadow · logind linger',
+    targets: '无',
   },
   {
     name: 'systemd/journald',
@@ -271,7 +271,7 @@ const builtinModules = [
     pkg: 'Arch 系统基线',
     pkgSource: 'none',
     summary: '管理系统日志的持久化、容量上限和保留期。',
-    targets: '/etc/systemd/journald.conf.d/60-dotm-journald.conf · systemd-journald.service',
+    targets: '/etc/systemd/journald.conf.d/60-dotm-journald.conf',
   },
   {
     name: 'systemd/timesyncd',
@@ -280,7 +280,7 @@ const builtinModules = [
     pkg: 'Arch systemd 基线',
     pkgSource: 'none',
     summary: '管理 NTP 和备用服务器，启用 systemd-timesyncd 前检查其他授时服务。',
-    targets: '/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf · systemd-timesyncd.service',
+    targets: '/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf',
   },
 ]
 </script>

@@ -10,7 +10,7 @@
   pkg="sudo"
   pkg-source="official"
   validate="visudo -cf %s"
-  targets="/etc/sudoers.d、/etc/sudoers.d/50-<dropin>"
+  targets="/etc/sudoers.d/50-<dropin>"
 />
 
 > [!NOTE]

@@ -10,7 +10,7 @@
   pkg="dnsmasq"
   pkg-source="official"
   validate="dnsmasq --test -C %s"
-  targets="/etc/dnsmasq.conf、dnsmasq.service"
+  targets="/etc/dnsmasq.conf"
 />
 
 > [!NOTE]

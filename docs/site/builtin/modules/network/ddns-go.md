@@ -10,7 +10,7 @@
   pkg="ddns-go"
   pkg-source="aur"
   validate="jq"
-  targets="/etc/dotm/ddns-go.json、ddns-go.service"
+  targets="/etc/dotm/ddns-go.json · /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf"
 />
 
 > [!NOTE]

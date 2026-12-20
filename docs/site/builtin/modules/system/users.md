@@ -10,7 +10,7 @@
   pkg="Arch 系统基线"
   pkg-source="none"
   validate="本地账号库、组存在性、UID 冲突与 crypt 哈希"
-  targets="/etc/passwd · /etc/group · /etc/shadow · logind linger"
+  targets="无"
 />
 
 > [!NOTE]

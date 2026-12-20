@@ -9,7 +9,7 @@
   path="builtin/modules/dev/js/module.rb"
   pkg="nodejs、npm、typescript、typescript-language-server、node-gyp、gcc、make、python、biome、pnpm，可选 bun"
   pkg-source="official"
-  targets="系统开发工具（/usr/bin）"
+  targets="无"
 />
 
 > [!NOTE]

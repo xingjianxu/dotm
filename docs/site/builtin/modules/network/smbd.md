@@ -10,7 +10,7 @@
   pkg="samba，启用 WSD 时另装 wsdd"
   pkg-source="official"
   validate="testparm -s"
-  targets="/etc/samba/smb.conf、smb.service、可选的 nmb.service 和 wsdd.service"
+  targets="/etc/samba/smb.conf · /etc/samba/dotm-smbd-interfaces.sh · /etc/systemd/system/smb.service.d/50-dotm-config.conf · /etc/systemd/system/nmb.service.d/50-dotm-config.conf · /etc/systemd/system/wsdd.service.d/50-dotm-config.conf"
 />
 
 > [!NOTE]
