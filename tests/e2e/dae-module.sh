@@ -233,10 +233,8 @@ stat -c '%U:%G %a' "$config" | grep -Fx 'root:root 600'
 head -n1 "$config" | grep -Fx '# Managed by dotm (builtin/network/dae)'
 systemctl is-enabled dae.service
 test "$(systemctl show -P FragmentPath dae.service)" = "$vendor"
-systemctl show -P DropInPaths dae.service | grep -Fx "$dropin"
-test "$(systemctl show -P StandardOutput dae.service)" = null
-test "$(systemctl show -P StandardError dae.service)" = null
-test "$(systemctl show -P LimitCORE dae.service)" = 0
+! systemctl show -P DropInPaths dae.service | grep -Fx "$dropin"
+test ! -e "$dropin"
 grep -Eq '^[[:space:]]*tproxy_port_protect:[[:space:]]*true$' "$config"
 grep -Eq "^[[:space:]]*check_interval:[[:space:]]*$check_interval$" "$config"
 dae validate -c "$config" >/dev/null 2>&1 || {
@@ -457,7 +455,7 @@ record 0 disable-service on_a 'dotm apply --host lab --sudo --json'
 record 0 withdraw-plan on_a 'dotm plan --host lab --sudo --json'
 record 0 withdraw-build on_a 'dotm build --host lab'
 copy_bundle withdraw > "$out/withdraw.bundle"
-python3 - "$out" "$config" "$dropin" "$geoip_first" "$geoip_update" "$geosite" > "$out/withdraw.frame" <<'PY'
+python3 - "$out" "$config" "$geoip_first" "$geoip_update" "$geosite" > "$out/withdraw.frame" <<'PY'
 import hashlib
 import json
 import re

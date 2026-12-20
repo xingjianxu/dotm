@@ -34,7 +34,7 @@
 
 <a id="package-owned-files"></a>
 
-优先复用软件包提供的服务单元和应用配置入口。尽量避免修改软件包安装的 systemd 单元、可执行文件和启动脚本等非应用配置文件。应用配置可按其原生格式和路径管理。确需调整服务定义时，优先使用覆盖所需字段的本地 drop-in，在原 Issue 和单元规范记录原因及撤回方式。对于 Caddy 的完整站点配置，直接管理原生 Caddyfile 可同时保留包的服务入口和全局配置能力。
+优先复用软件包提供的服务单元和应用配置入口。尽量避免修改软件包安装的 systemd 单元、可执行文件和启动脚本等非应用配置文件。应用配置一律使用软件包自带的原生格式与默认路径（如 `/etc/easytier/config.toml`、`/etc/ddns-go/config.yml`、`/etc/dae/config.dae`、`/etc/xray/config.json`）。**不为了防止泄露密钥等隐私信息而添加 systemd drop-in**（不新增 `LimitCORE=0`、`StandardOutput=null`、`StandardError=null`、`env -i`、`/dev/log` 遮蔽等）。确需调整服务定义以满足功能需求时，优先使用仅覆盖所需字段的最小本地 drop-in，在原 Issue 和单元规范记录原因及撤回方式。对于 Caddy 的完整站点配置，直接管理原生 Caddyfile 可同时保留包的服务入口和全局配置能力。
 
 1. **优先 drop-in，慎改主配置。** 仅当上游无可靠 drop-in 或必须收口整机安全基线（如 `sshd_config`）时接管主配置；规范文档须明确列出首次覆盖备份与原有 `Include`/`Match` 的迁移检查点。
 2. **最小权限显式声明。** 系统级文件、目录显式声明 `owner:`、`group:` 与 `mode:`。
@@ -43,7 +43,7 @@
    - **变更后校验与重载（`action`）**：涉及多文件联动或服务重载/重启时，配合 `action` 在内容变更后校验并执行 `systemctl reload/restart`。
 4. **敏感信息防泄漏红线。**
    - 敏感文件落盘前校验由目标端 `validate:` 自动屏蔽 stdout/stderr 诊断；
-   - 凡在 systemd `ExecStartPre` 或 `action` 中校验含敏感项的配置，必须显式重定向并脱敏校验器输出，禁止解密凭据进入 systemd 日志、应用错误输出或 SQLite 状态库。
+   - 预览、应用输出和 SQLite 状态库隐藏敏感明文；不在 `action` 中打印解密后的凭据。不再为阻止进程日志/core dump 或隔离环境变量而添加 systemd drop-in。
 5. **撤回与防自锁说明。** 每个内置模块规范必须显式说明单条目撤回、整模块撤回、配置恢复步骤，以及涉及远程管理通道（SSH、sudo、防火墙或网关路由等）时的防自锁操作建议。
 
 ### Arch LiveCD 安装

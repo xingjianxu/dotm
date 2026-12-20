@@ -120,7 +120,7 @@ use_module "network/pppoe",
 - IPv4 默认路由由 pppd 随链路增加或撤回。应用前核对当前路由，选择明确的 route metric。
 - DNS 系统和文件模式沿用包的拨号启动命令。私有输入由拨号实例依赖的单次服务在启动前创建。实例用强制的 `BindPaths=` 隔离单个 `/etc/ppp/resolv.conf` 写入路径。准备或绑定失败时，拨号进程无法启动。每次拨号前清空输入。主机上的同名文件保留原内容，路径须为普通文件或尚不存在。若尚不存在，准备服务创建空挂载点。系统模式继续执行 Arch DNS 钩子。没有 `resolvconf` 时，Arch 上行 DNS 钩子在临时挂载命名空间中读取可移动的副本，以兼容它的重命名操作，其他上行钩子继续通过包的入口执行一次。文件模式遮蔽 Arch DNS 钩子，并原子发布本次 DNS。忽略模式也隔离这两个钩子，无需准备服务、DNS 输入文件或运行目录。应用时，根据当前拨号文件撤回此前发布的专用文件。重启服务后，pppd 按新设置协商。用当前解析器的状态、`/etc/resolv.conf` 或声明的专用文件验证 DNS，断线后再次核对对应结果。
 - MSS 规则落盘前用 `nft -c -f` 校验。应用时启动并启用 `dotm-pppoe-mss.service`，规则或服务配置变化时重载。关闭 `clamp_mss:` 后停止服务并撤回专用表。若在同次应用中确认删除规则文件或服务单元，清理动作移除残留的专用表和指向该单元的自启链接。Arch LiveCD 安装时在隔离的网络命名空间校验规则，持久化相关服务启用状态，跳过在线重载和清理动作。用 `nft list table ip dotm_pppoe_mss` 核对规则，并从 LAN 发起 TCP 连接，在 PPP 出口抓取 SYN 验证 MSS。
-- 用 `systemctl status ppp@dotm_pppoe.service`、`ip link show dev ppp0`、`ip -4 route` 和实际连通性验证拨号。密码明文保存在受权限保护的拨号文件，由 pppd 从文件读取。实例屏蔽 pppd 的标准输出、标准错误和系统日志套接字，并禁用 core 转储。
+- 用 `systemctl status ppp@dotm_pppoe.service`、`ip link show dev ppp0`、`ip -4 route` 和实际连通性验证拨号。密码明文保存在受权限保护的拨号文件，由 pppd 从文件读取。实例 drop-in 仅保留运行所需设置，不再为防泄密屏蔽日志输出或禁用 core 转储。
 
 <!-- #endregion validation -->
 

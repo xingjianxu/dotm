@@ -176,12 +176,13 @@ packages params[:package], "python" if params[:package]
 file config, owner: "root", group: "root", mode: 0o600, content: concat(*content),
      validate: ["/usr/bin/python", "-I", "-B", "-c", resource_text("validate.py"), "%s"]
 network_bound = dns_bind && !IPAddr.new(dns_bind[:address]).loopback?
-systemd.dropin unit, drop_in do
-  if network_bound
+watched = [config]
+if network_bound
+  systemd.dropin unit, drop_in do
     wants "network-online.target"
     after "network-online.target"
   end
-  service "LimitCORE" => "0", "StandardOutput" => "null", "StandardError" => "null"
+  watched << "/etc/systemd/system/#{unit}.d/#{drop_in}"
 end
 asset_paths = geo_files.values.map { |filename| "#{assets}/#{filename}" }
-systemd.enable unit, try_restart_on: [config, "/etc/systemd/system/#{unit}.d/#{drop_in}", *asset_paths]
+systemd.enable unit, try_restart_on: [*watched, *asset_paths]

@@ -118,7 +118,7 @@ const builtinModules = [
     pkg: 'ddns-go',
     pkgSource: 'aur',
     summary: '将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用age Token。',
-    targets: '/etc/ddns-go/config.yml · /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf',
+    targets: '/etc/ddns-go/config.yml',
   },
   {
     name: 'network/dnsmasq',
@@ -136,7 +136,7 @@ const builtinModules = [
     pkg: 'easytier-core',
     pkgSource: 'official',
     summary: '部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听及 age 密钥。',
-    targets: '/etc/easytier/dotm.toml · /etc/systemd/system/easytier.service.d/50-dotm-config.conf',
+    targets: '/etc/easytier/config.toml',
   },
   {
     name: 'network/fail2ban',

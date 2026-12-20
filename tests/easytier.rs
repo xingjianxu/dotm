@@ -7,8 +7,7 @@ use tempfile::TempDir;
 use toml_edit::DocumentMut;
 
 const HOST: &str = "hosts/lab.rb";
-const CONFIG: &str = "/etc/easytier/dotm.toml";
-const DROPIN: &str = "/etc/systemd/system/easytier.service.d/50-dotm-config.conf";
+const CONFIG: &str = "/etc/easytier/config.toml";
 const REQUIRED: &str = "network_name: 'lab-mesh', network_key_secret: '@/secrets/easytier.key.age'";
 
 fn put(root: &Path, name: &str, data: impl AsRef<[u8]>) {
@@ -140,6 +139,8 @@ fn module_uses_official_package_sensitive_config_and_restricted_service() {
     assert!(rendered.starts_with("# Managed by dotm (builtin/network/easytier)\n"));
     let toml = rendered.parse::<DocumentMut>().unwrap();
     assert_eq!(toml["dhcp"].as_bool(), Some(true));
+    assert_eq!(toml["rpc_portal"].as_str(), Some("127.0.0.1:0"));
+    assert_eq!(toml["rpc_portal_whitelist"][0].as_str(), Some("::1/128"));
     assert!(toml.get("ipv4").is_none());
     assert!(toml["listeners"].as_array().unwrap().is_empty());
     assert_eq!(
@@ -158,44 +159,12 @@ fn module_uses_official_package_sensitive_config_and_restricted_service() {
         Some("lab-mesh")
     );
 
-    let dropin = declarations
-        .iter()
-        .find(|d| d.kind == "systemd_service")
-        .unwrap();
-    assert_eq!(
-        dropin.arguments,
-        ["easytier.service", "50-dotm-config.conf"]
-    );
-    let FileData::Plain { bytes } = &dropin.content.as_ref().unwrap().data else {
-        panic!("expected plain unit settings");
-    };
-    let text = std::str::from_utf8(bytes).unwrap();
-    assert!(
-        !text.contains("LoadCredential="),
-        "unexpected LoadCredential in {text}"
-    );
-    assert!(
-        !text.contains("%d/"),
-        "unexpected credential path in {text}"
-    );
-    for setting in [
-        "ExecStartPre=",
-        "sh /etc/easytier/dotm.toml",
-        "--config-file /etc/easytier/dotm.toml",
-        "--rpc-portal=127.0.0.1:0",
-        "--rpc-portal-whitelist=::1/128",
-        "--disable-env-parsing",
-        "StandardOutput=null",
-        "StandardError=null",
-        "--file-log-level=off",
-    ] {
-        assert!(text.contains(setting), "{setting} is missing from {text}");
-    }
+    assert!(!declarations.iter().any(|d| d.kind == "systemd_service"));
     assert!(declarations.iter().any(|d| {
         d.kind == "systemd_unit"
             && d.arguments == ["easytier.service"]
             && d.attributes["enabled"] == true
-            && d.attributes["try_restart_on"] == serde_json::json!([CONFIG, DROPIN])
+            && d.attributes["try_restart_on"] == serde_json::json!([CONFIG])
     }));
     assert!(!declarations.iter().any(|d| d.kind == "action"));
 }

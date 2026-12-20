@@ -39,7 +39,7 @@ diff <(head -n1 "$out/a-version.stdout") <(head -n1 "$out/b-version.stdout")
 
 for guest in a b; do
     record 0 "$guest-clean" root_guest "$guest" \
-        'bash -ec "! pacman -Q easytier-core && test ! -e /etc/easytier/dotm.toml"'
+        'bash -ec "! pacman -Q easytier-core && test ! -e /etc/easytier/config.toml"'
     record 0 "$guest-snapshot" root_guest "$guest" 'pacman -Sy --noconfirm'
 done
 
@@ -70,14 +70,14 @@ record 0 b-previous-config root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
 umask 077
 install -d -m 0755 /etc/easytier
-cat > /etc/easytier/dotm.toml <<'TOML'
+cat > /etc/easytier/config.toml <<'TOML'
 ipv4 = "10.0.0.23/24"
 listeners = []
 [network_identity]
 network_name = "previous-easytier"
 network_secret = "old-key"
 TOML
-sha256sum /etc/easytier/dotm.toml
+sha256sum /etc/easytier/config.toml
 GUEST
 
 record 0 lab-build on_a 'dotm build --host lab'
@@ -85,12 +85,11 @@ record 0 lab-plan on_a 'dotm plan --host lab --sudo --json'
 record 1 first-bad-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 b-prior-still-present root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
-[[ ! -e /etc/easytier/dotm.toml.bak ]]
+[[ ! -e /etc/easytier/config.toml.bak ]]
 [[ $(systemctl show -P ActiveState easytier.service) == inactive ]]
-sha256sum /etc/easytier/dotm.toml
+sha256sum /etc/easytier/config.toml
 GUEST
 cmp "$out/b-previous-config.stdout" "$out/b-prior-still-present.stdout"
-record 0 b-vendor-config root_guest b 'sha256sum /etc/easytier/config.toml'
 
 write_lab false
 record 0 lab-apply on_a 'dotm apply --host lab --sudo --json'
@@ -112,17 +111,20 @@ record 0 b-to-a ping_mesh b 10.0.0.21
 for guest in a b; do
     record 0 "$guest-service" root_guest "$guest" "bash -s -- '$guest' '$lan_b'" <<'GUEST'
 set -euo pipefail
-config=/etc/easytier/dotm.toml
+config=/etc/easytier/config.toml
 [[ $(stat -c '%U:%G:%a' "$config") == root:easytier:640 ]]
+[[ ! -e /etc/systemd/system/easytier.service.d/50-dotm-config.conf ]]
 [[ ! -e /run/credentials/easytier.service/easytier.toml ]]
 grep -Fxq 'relay_network_whitelist = "dotm-lab"' "$config"
+grep -Fxq 'rpc_portal = "127.0.0.1:0"' "$config"
+grep -Fxq 'rpc_portal_whitelist = ["::1/128"]' "$config"
 systemctl is-enabled easytier.service
 systemctl is-active easytier.service
 pid=$(systemctl show -P MainPID easytier.service)
 [[ $(ps -p "$pid" -o user=) == easytier ]]
 mapfile -t sockets < <(ss -Hltnp | awk -v pid="pid=$pid," 'index($0,pid) {sub(/%[^:]+:/, ":", $4); print $4}' | sort)
 printf '%s\n' "${sockets[@]}"
-printf '%s\n' "${sockets[@]}" | grep -Eq '^127\.0\.0\.1:158(8[89]|9[0-9])$'
+printf '%s\n' "${sockets[@]}" | grep -Eq '^127\.0\.0\.1:[0-9]+$'
 if [[ $1 == b ]]; then
     printf '%s\n' "${sockets[@]}" | grep -Fxq "$2:11040"
     [[ ${#sockets[@]} == 2 ]]
@@ -137,9 +139,9 @@ done
 
 rpc=$(awk '/^127\.0\.0\.1:/{print; exit}' "$out/b-service.stdout")
 record 1 b-rpc-denied remote b "timeout 15s easytier-cli --rpc-portal '$rpc' node"
-record 0 b-encrypted-backup root_guest b 'grep -aFxq "age-encryption.org/v1" /etc/easytier/dotm.toml.bak'
+record 0 b-encrypted-backup root_guest b 'grep -aFxq "age-encryption.org/v1" /etc/easytier/config.toml.bak'
 
-snapshot='stat -c "%i %Y" /etc/easytier/dotm.toml && systemctl show -p MainPID easytier.service'
+snapshot='stat -c "%i %Y" /etc/easytier/config.toml && systemctl show -p MainPID easytier.service'
 record 0 b-before-idempotent root_guest b "$snapshot"
 record 0 idempotent-lab on_a 'dotm apply --host lab --sudo --json'
 record 0 idempotent-client on_a 'dotm apply --sudo --json'
@@ -148,14 +150,14 @@ cmp "$out/b-before-idempotent.stdout" "$out/b-after-idempotent.stdout"
 
 write_lab true
 record 0 updated-lab on_a 'dotm apply --host lab --sudo --json'
-record 0 updated-flag root_guest b 'grep -Fx "latency_first = true" /etc/easytier/dotm.toml'
+record 0 updated-flag root_guest b 'grep -Fx "latency_first = true" /etc/easytier/config.toml'
 record 0 b-after-update root_guest b "$snapshot"
 [[ $(tail -n1 "$out/b-after-update.stdout") != "$(tail -n1 "$out/b-after-idempotent.stdout")" ]]
 record 0 a-to-b-after-restart ping_mesh a 10.0.0.22
 
 write_lab 1
 record 1 running-bad-apply on_a 'dotm apply --host lab --sudo --json'
-record 0 b-failed-update-preserved root_guest b "$snapshot && test ! -e /etc/easytier/dotm.toml.bak.1"
+record 0 b-failed-update-preserved root_guest b "$snapshot && test ! -e /etc/easytier/config.toml.bak.1"
 cmp "$out/b-after-update.stdout" "$out/b-failed-update-preserved.stdout"
 record 0 a-to-b-after-rejection ping_mesh a 10.0.0.22
 
@@ -193,7 +195,7 @@ def host(label):
     [result] = json.loads((out / f"{label}.stdout").read_text())["hosts"]
     return result
 
-config = "/etc/easytier/dotm.toml"
+config = "/etc/easytier/config.toml"
 change = next(change for change in host("lab-plan")["changes"] if change["path"] == config)
 content = next(diff for diff in change["diff"] if diff["attribute"] == "content")
 assert content["after"] == "redacted", content
@@ -243,7 +245,7 @@ bundle = Path(sys.argv[2]).read_bytes()
 digest = hashlib.sha256(bundle).hexdigest()
 assert digest == host["bundle_sha256"]
 candidates = host["delete_candidates"]
-paths = {"/etc/easytier/dotm.toml", "/etc/systemd/system/easytier.service.d/50-dotm-config.conf"}
+paths = {"/etc/easytier/config.toml"}
 assert {candidate["path"] for candidate in candidates} == paths, candidates
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=[
     dict(path=candidate["path"], action="delete", fingerprint=candidate["fingerprint"])
@@ -254,7 +256,7 @@ PYTHON
 record 0 withdrawal-apply root_guest b 'dotm apply --bundle - --json' < "$out/withdrawal.frame"
 record 0 b-restore root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
-path=/etc/easytier/dotm.toml
+path=/etc/easytier/config.toml
 [[ ! -e $path && ! -e /etc/systemd/system/easytier.service.d/50-dotm-config.conf ]]
 [[ $(systemctl show -P UnitFileState easytier.service) == disabled ]]
 [[ $(systemctl show -P ActiveState easytier.service) == inactive ]]

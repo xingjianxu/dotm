@@ -135,6 +135,20 @@ fn native_dns_does_not_declare_the_removed_health_check() {
     let (text, _) = config(&result.declarations);
     has_line(&text, "primary: 'udp://127.0.0.1:53'");
     has_line(&text, "fallback: primary");
+    let dropin = declaration(&result.declarations, "systemd_service", "dae.service");
+    assert_eq!(dropin.arguments, ["dae.service", "50-dotm-config.conf"]);
+    assert_eq!(dropin.attributes["scope"], "system");
+    let FileData::Plain { bytes } = &dropin.content.as_ref().unwrap().data else {
+        panic!("expected a plain systemd drop-in");
+    };
+    let dropin_text = std::str::from_utf8(bytes).unwrap();
+    has_line(dropin_text, "Wants=network-online.target");
+    has_line(dropin_text, "After=network-online.target");
+    for forbidden in ["StandardOutput", "StandardError", "LimitCORE", "ExecStart"] {
+        assert!(!dropin_text.contains(forbidden), "{dropin_text}");
+    }
+    let unit = declaration(&result.declarations, "systemd_unit", "dae.service");
+    assert_eq!(unit.attributes["try_restart_on"], json!([CONFIG, DROPIN]));
     assert!(!text.contains("dotm-dae-"));
     assert!(!result.declarations.iter().any(|entry| {
         entry.arguments.iter().any(|argument| {
@@ -230,27 +244,16 @@ fn defaults_register_the_port_and_declare_the_sensitive_system_service() {
         })
     );
 
-    let dropin = declaration(declarations, "systemd_service", "dae.service");
-    assert_eq!(dropin.arguments, ["dae.service", "50-dotm-config.conf"]);
-    assert_eq!(dropin.attributes["scope"], "system");
-    let FileData::Plain { bytes } = &dropin.content.as_ref().unwrap().data else {
-        panic!("expected a plain systemd drop-in");
-    };
-    let text = std::str::from_utf8(bytes).unwrap();
-    for line in [
-        "[Service]",
-        "StandardOutput=null",
-        "StandardError=null",
-        "LimitCORE=0",
-    ] {
-        has_line(text, line);
-    }
-    assert!(!text.contains("ExecStart"));
+    assert!(
+        !declarations
+            .iter()
+            .any(|entry| entry.kind == "systemd_service")
+    );
     let unit = declaration(declarations, "systemd_unit", "dae.service");
     assert_eq!(unit.attributes["scope"], "system");
     assert_eq!(unit.attributes["enabled"], true);
     assert_eq!(unit.attributes["running"], true);
-    assert_eq!(unit.attributes["try_restart_on"], json!([CONFIG, DROPIN]));
+    assert_eq!(unit.attributes["try_restart_on"], json!([CONFIG]));
     assert!(!declarations.iter().any(|d| d.kind == "action"));
 }
 

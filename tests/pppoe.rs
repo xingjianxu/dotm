@@ -237,6 +237,16 @@ fn dns_modes_keep_native_pppd_start_and_bind_only_the_dns_input() {
         let dropin = plain(declaration(entries, "systemd_service", PPP_UNIT));
         assert!(dropin.contains("Type=exec\n"), "{dropin}");
         assert!(!dropin.contains("\nExecStart="), "{dropin}");
+        for forbidden in [
+            "LimitCORE",
+            "StandardOutput",
+            "StandardError",
+            "/dev/log",
+            "journal/dev-log",
+        ] {
+            assert!(!dropin.contains(forbidden), "{dropin}");
+        }
+        assert_eq!(dropin.contains("InaccessiblePaths="), mode != ":system");
         assert_eq!(
             dropin.contains("BindPaths=/run/dotm-pppoe-dns-private/input:/etc/ppp/resolv.conf\n"),
             uses_dns

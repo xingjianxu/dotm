@@ -158,19 +158,21 @@ file peer, owner: "root", group: "root", mode: 0o600, backup: :hidden, content: 
 device = "sys-subsystem-net-devices-#{interface.gsub("-") { "\\x2d" }.sub(/\A\./) { "\\x2e" }}.device"
 dns_service = pppoe_dns_service(dns)
 dns_input_unit = "dotm-pppoe-dns-input.service"
-inaccessible = ["-/dev/log", "-/run/systemd/journal/dev-log"]
-inaccessible.concat(["-/etc/ppp/ip-up.d/00-dns.sh", "-/etc/ppp/ip-down.d/00-dns.sh"]) unless dns == :system
+inaccessible = dns == :system ? [] : ["-/etc/ppp/ip-up.d/00-dns.sh", "-/etc/ppp/ip-down.d/00-dns.sh"]
 start_pre = ["/usr/bin/ip link set dev #{interface} up"]
 start_pre.unshift("/usr/bin/sh /etc/ppp/dotm-dns.sh clear") if String === dns
 dependencies = [device]
 dependencies << dns_input_unit unless dns == :none
+service_settings = {
+  "ExecStartPre" => start_pre,
+  "TimeoutStartSec" => "30s",
+  **dns_service
+}
+service_settings["InaccessiblePaths"] = inaccessible.join(" ") unless inaccessible.empty?
 systemd.dropin unit_name, dropin do
   type "exec"
   unit "BindsTo" => dependencies.join(" "), "After" => dependencies.join(" "), "JobTimeoutSec" => "60s"
-  service "ExecStartPre" => start_pre,
-          "TimeoutStartSec" => "30s", "LimitCORE" => "0",
-          "StandardOutput" => "null", "StandardError" => "null",
-          "InaccessiblePaths" => inaccessible.join(" "), **dns_service
+  service service_settings
 end
 
 dns_paths = pppoe_dns_resources(dns, peer, dns_input_unit)
