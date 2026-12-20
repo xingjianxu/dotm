@@ -1,7 +1,6 @@
 scope :system
 
 param :package, default: "samba", values: ["samba", nil]
-param :interfaces
 param :listen_addresses
 param :server_name
 param :workgroup, default: "WORKGROUP"
@@ -21,21 +20,8 @@ workgroup = params[:workgroup]
 end
 raise "server_name and workgroup must differ" if server_name&.casecmp?(workgroup)
 
-interfaces = []
-unless params[:interfaces].nil?
-  interfaces = validate.list(params[:interfaces], "interfaces", allow_single: true) do |interface, label|
-    unless String === interface && interface.match?(/\A[A-Za-z][A-Za-z0-9_.-]{0,14}\z/)
-      raise "#{label} must be a literal interface name"
-    end
-
-    interface
-  end.sort
-end
-
 listen_addresses = []
 unless params[:listen_addresses].nil?
-  raise "listen_addresses and interfaces cannot be combined" unless interfaces.empty?
-
   multicast_ranges = %w[224.0.0.0/4 ff00::/8].map { |range| IPAddr.new(range) }
   listen_addresses = validate.list(params[:listen_addresses], "listen_addresses", allow_single: true) do |value, label|
     address = IPAddr.new(validate.ip(value, label))
@@ -57,7 +43,7 @@ unless params[:discovery].nil?
   end
 end
 unless listen_addresses.empty? || discovery.empty?
-  raise "listen_addresses requires discovery to be disabled; use interfaces for WSD or NetBIOS"
+  raise "listen_addresses requires discovery to be disabled"
 end
 
 wsd = discovery.include?(:wsd)
@@ -145,14 +131,7 @@ extra_lines = validate.extra_lines(params[:extra_config], "extra_config").map do
   "#{key} = #{value}"
 end
 
-bindings = if !listen_addresses.empty?
-  (%w[127.0.0.1/32 ::1] + listen_addresses).uniq
-elsif !interfaces.empty?
-  # The systemd launcher supplies numeric addresses on top of this safe fallback.
-  %w[127.0.0.1/32 ::1]
-else
-  []
-end
+bindings = listen_addresses.empty? ? [] : (%w[127.0.0.1/32 ::1] + listen_addresses).uniq
 header = "# Managed by dotm (builtin/network/smbd)"
 global = [
   "[global]",
@@ -185,59 +164,20 @@ end
 file config_path, content: config, owner: "root", group: "root", mode: 0o644,
      validate: ["/usr/bin/testparm", "-s", "%s"]
 
-samba_units = { "smb.service" => ["smbd", "$SMBDOPTIONS"] }
-samba_units["nmb.service"] = ["nmbd", "$NMBDOPTIONS"] if netbios
-watched = [config_path]
+samba_units = ["smb.service"]
+samba_units << "nmb.service" if netbios
 
-launcher_path = "/etc/samba/dotm-smbd-interfaces.sh"
-unless interfaces.empty?
-  launcher = <<~'SH'
-    set -eu
-    daemon="$1"
-    shift
-    addresses="127.0.0.1/32 ::1"
-    test -x /usr/bin/ip
-    for interface in INTERFACES_PLACEHOLDER; do
-      records=$(/usr/bin/ip -o address show up dev "$interface" 2>/dev/null) || continue
-      selected=$(printf '%s\n' "$records" | /usr/bin/awk '
-        $3 == "inet" || ($3 == "inet6" && $6 != "link") {
-          sub(/\/.*/, "", $4)
-          printf "%s ", $4
-        }
-      ')
-      addresses="$addresses $selected"
-    done
-    exec "$daemon" --foreground --no-process-group "$@" --option="interfaces=$addresses"
-  SH
-  launcher = launcher.sub("INTERFACES_PLACEHOLDER", (interfaces - ["lo"]).join(" "))
-  file launcher_path, content: "#{header}\n#{launcher}", owner: "root", group: "root", mode: 0o644
-  watched << launcher_path
-end
-
-samba_units.each do |unit, (daemon, options)|
-  path = "/etc/systemd/system/#{unit}.d/50-dotm-config.conf"
-  # Rewrite the drop-in when leaving interface mode so a retained launcher
-  # cannot override the native smb.conf bindings.
-  lines = [header, "[Service]"]
-  unless interfaces.empty?
-    lines.concat ["ExecStart=", "ExecStart=/bin/sh #{launcher_path} /usr/bin/#{daemon} #{options}"]
-  end
-  file path, content: lines.join("\n") + "\n", owner: "root", group: "root", mode: 0o644
-  watched << path
-end
-
-systemd.enable(*samba_units.keys)
+systemd.enable(*samba_units)
 systemd.disable "nmb.service" unless netbios
 action "restart-smbd",
-       watch: watched,
-       on_install: :skip, command: ["/bin/sh", "-ec", "/usr/bin/testparm -s #{config_path} >/dev/null && exec /usr/bin/systemctl try-restart #{samba_units.keys.join(' ')}"]
+       watch: config_path,
+       on_install: :skip, command: ["/bin/sh", "-ec", "/usr/bin/testparm -s #{config_path} >/dev/null && exec /usr/bin/systemctl try-restart #{samba_units.join(' ')}"]
 
 if wsd
   dropin_path = "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf"
   # Retain the packaged service's chroot and other unit settings.
   args = ["/usr/bin/wsdd", "--shortlog", "--chroot=/run/wsdd", "--workgroup", workgroup]
   args.concat ["--hostname", server_name] unless server_name.nil?
-  interfaces.each { |interface| args.concat ["--interface", interface] }
   dropin = [header, "[Service]", "ExecStart=", "ExecStart=#{args.join(' ')}"].join("\n") + "\n"
   file dropin_path, content: dropin, owner: "root", group: "root", mode: 0o644
   systemd.enable "wsdd.service", try_restart_on: [dropin_path]

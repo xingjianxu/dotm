@@ -19,22 +19,21 @@ use_module "network/smbd",
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `package:` | `String \| nil` | `"samba"` | 仅接受 `"samba"` 或 `nil`。启用 WSD 时一并安装官方 `wsdd`。传 `nil` 省略两项包声明，由目标机提供所用程序与系统单元。限定接口的 Arch 主机启动时还须有 `ip` 和 `awk`。 |
-| `interfaces:` | `String \| Array<String> \| nil` | `nil` | 默认监听目标机所有网卡。单个网卡名或非空数组限制文件服务与所选发现服务的接口范围。传 `nil` 取消继承的网卡限制。与 `listen_addresses:` 互斥。 |
-| `listen_addresses:` | `String \| Array<String> \| nil` | `nil` | 单个固定 IPv4 或 IPv6 地址，或非空数组。使用原生 Samba 配置限制 SMB 监听，自动保留 IPv4、IPv6 回环。与 `interfaces:` 和 `discovery:` 互斥。传 `nil` 取消继承的固定地址。 |
+| `package:` | `String \| nil` | `"samba"` | 仅接受 `"samba"` 或 `nil`。启用 WSD 时一并安装官方 `wsdd`。传 `nil` 省略两项包声明，由目标机提供所用程序与系统单元。 |
+| `listen_addresses:` | `String \| Array<String> \| nil` | `nil` | 单个固定 IPv4 或 IPv6 地址，或非空数组。使用原生 Samba 配置限制 SMB 监听，自动保留 IPv4、IPv6 回环。与 `discovery:` 互斥。传 `nil` 取消继承的固定地址。 |
 | `server_name:` | `String \| nil` | `nil` | 默认由 Samba 和 WSD 各自在目标机读取系统主机名的首段，并按协议处理大小写和长度。显式值同时用于 Samba 和 WSD。传 `nil` 恢复默认。 |
 | `workgroup:` | `String` | `"WORKGROUP"` | Samba 与 WSD 共用的工作组名。 |
 | `discovery:` | `:wsd \| :netbios \| Array<Symbol> \| nil` | `nil` | `:wsd` 用于 Windows 网络邻居，`:netbios` 启用 NetBIOS 名称发现。用非空数组同时开启两种，默认关闭发现。 |
 | `shares:` | `Hash` | `{}` | **`by_key`**，按共享名称合并。同名覆盖替换整个共享，传同键 `nil` 撤回继承的共享。 |
 | `extra_config:` | `String \| Array<String> \| nil` | `nil` | 追加在主配置末尾的全局段。只接受 `server string`、`log level`、`max log size` 及注释和空行。 |
 
-### 接口和名称
+### 监听、接口和名称
 
-- 网卡名以 ASCII 字母开头，最长 15 字符，其余字符为 ASCII 字母、数字、下划线、连字符或点。显式限定网卡时，Samba 服务启动时读取指定网卡的数字地址，并额外绑定回环地址。缺失或未启用的网卡不贡献地址。网卡地址变化后重启对应 Samba 服务以刷新绑定。WSD 继续按指定网卡名发现。
+- 默认监听目标机所有网卡。需要按网卡或网段限制访问范围时，通过防火墙（如内置 `network/nftables` 模块）控制入站规则。多网卡主机启用发现服务时，`nmbd` 与 `wsdd` 仍会向其他网卡发送广播或组播通告；如需限制对外通告，可在 `output` 链按出口网卡限制 UDP `3702`、`137`、`138`。
 - 固定地址接受字面单播地址，并对等价写法去重。拒绝主机名、网段、通配地址、组播、IPv4 广播、IPv4 映射 IPv6 及需指定接口作用域的 IPv6 链路本地地址。Samba 从内核获取已配置的地址；地址尚未配置时只监听仍可匹配的地址。生成的 IPv4 监听项使用主机掩码 `/32`，避免数字同名接口被解释为网卡名。
-- 固定地址用于 SMB 文件服务。需要发现时用 `interfaces:` 指定网卡。Samba 的 NetBIOS 发现会打开通配 UDP 套接字，wsdd 可以把同一个 IPv4 字面量解释为地址或网卡名；这些行为超出固定地址模式的监听范围。
+- 固定地址用于 SMB 文件服务，与 `discovery:` 互斥。Samba 的 NetBIOS 发现会打开通配 UDP 套接字，wsdd 可以把同一个 IPv4 字面量解释为地址或网卡名；这些行为超出固定地址模式的监听范围。
 - 显式的 `server_name:` 和 `workgroup:` 长度为 1–15 字符，仅由 ASCII 字母、数字和连字符组成，首尾必须是字母或数字。两项显式名称忽略大小写后须不同。系统主机名超过 NetBIOS 的名称长度时，可以显式指定较短的 `server_name:`。
-- 模块始终管理 TCP 445 的文件服务监听。NetBIOS 发现要求至少一个非回环的 IPv4 接口，使用 UDP 137、138，并增加 TCP 139 的文件服务监听。nmbd 可在 UDP 通配地址接收广播，并按允许的接口网段筛选来源。 启用 NetBIOS 而没有可用的非回环 IPv4 地址时，目标端会报告 `nmb.service` 启动失败。WSD 使用 UDP 3702 和 TCP 5357。防火墙访问范围由主机另行配置。
+- 模块始终管理 TCP 445 的文件服务监听。NetBIOS 发现要求至少一个非回环的 IPv4 接口，使用 UDP 137、138，并增加 TCP 139 的文件服务监听。nmbd 可在 UDP 通配地址接收广播，并按允许的接口网段筛选来源。启用 NetBIOS 而没有可用的非回环 IPv4 地址时，目标端会报告 `nmb.service` 启动失败。WSD 使用 UDP 3702 和 TCP 5357。防火墙访问范围由主机另行配置。
 
 ### `shares:` 共享属性
 
@@ -67,11 +66,9 @@ use_module "network/smbd",
 | --- | --- | --- | --- |
 | Arch 官方包 `samba`、`wsdd` | — | `package:` 非 `nil`，`wsdd` 还须启用 WSD | 提供 `smbd`、`nmbd`、`testparm` 及所需的 systemd 单元。 |
 | `/etc/samba/smb.conf` | `root:root`，`0644` | 始终声明 | 整文件管理，首行为 `# Managed by dotm (builtin/network/smbd)`。 |
-| `/etc/samba/dotm-smbd-interfaces.sh` | `root:root`，`0644` | 设置 `interfaces:` | 通过 `ip` 从网卡读取地址，交给 Samba 守护进程。主配置保存回环地址作为默认值。 |
-| `/etc/systemd/system/{smb,nmb}.service.d/50-dotm-config.conf` | `root:root`，`0644` | `smb` 始终声明，启用 NetBIOS 时声明 `nmb` | 按网卡名限制时设置地址启动脚本，其他模式下保留包的原启动命令。切换到固定地址后，原来受管的启动覆盖随配置更新撤回。 |
 | `/etc/systemd/system/wsdd.service.d/50-dotm-config.conf` | `root:root`，`0644` | 启用 WSD | 以相同的受管文件头记录来源，覆盖 `wsdd` 的启动参数并保留 Arch 单元的运行隔离。 |
 | `smb.service`、`nmb.service`、`wsdd.service` | — | 按模块和发现方式声明 | 持续启用并启动文件服务，按发现配置启停相应单元。 |
-| 文件变更动作 | `root` | 相应受管文件内容变化 | `smb.conf`、网卡启动脚本或 Samba drop-in 变更后校验并重启运行中的 Samba 单元，WSD drop-in 变更后重启运行中的 `wsdd.service`。 |
+| 文件变更动作 | `root` | 相应受管文件内容变化 | `smb.conf` 变更后校验并重启运行中的 Samba 单元，WSD drop-in 变更后重启运行中的 `wsdd.service`。 |
 
 <!-- #endregion resources -->
 
@@ -80,7 +77,7 @@ use_module "network/smbd",
 <!-- #region validation -->
 
 - 模块始终登记固定端口 `:smb`（`445`）。启用 `:netbios` 发现时额外登记 `:smb_netbios`（`137, 138, 139`），启用 `:wsd` 时登记 `:smb_wsd`（`3702, 5357`）。生效的固定端口自动参与整机冲突检查，同名覆写只接受相同端口集合。
-- **发起端**在 Ruby 求值中检查参数和转义边界，稳定渲染配置，构建保持 `reusable: true`。运行时的默认主机名和接口由目标机决定。
+- **发起端**在 Ruby 求值中检查参数和转义边界，稳定渲染配置，构建保持 `reusable: true`。运行时的默认主机名由目标机决定。
 - **目标端落盘前校验**执行 `/usr/bin/testparm -s %s`。失败时保留原文件且跳过此次备份。通过校验后再按需备份和原子发布配置。固定地址是否已配置需在目标机用 `ip address` 和 `ss -ltn` 核对。
 - **服务行为**固定独立服务器角色、最低 SMB2，关闭打印和动态共享，拒绝 `root` 连接。纯认证配置要求 SMB 签名。存在访客共享时允许访客协商，将未知账号映射为访客，已知账号的错误密码仍拒绝。
 - **重新加载服务**使用 systemd 的开机自启和运行状态声明。dotm 处理 drop-in 变更时重新加载 systemd 单元。变更动作执行 `systemctl try-restart`，因此会中断对应的已有客户连接。关闭 WSD 或 NetBIOS 时会停用相应单元。
@@ -97,8 +94,8 @@ use_module "network/smbd",
 
 首次替换未受管普通文件的内容时，校验通过后在同目录保留原位备份，例如 `/etc/samba/smb.conf.bak`。同名备份被占用时追加编号。接管前检查原配置的 `include`、配置路径覆盖以及已有 systemd drop-in。带凭据的旧文件应由管理员先安全迁移凭据，将留给 dotm 比较和备份的配置清理为普通文本。
 
-1. **撤回单项**。将继承的共享设为同键 `nil`，或删除它的最后一条定义，再应用。共享从 `smb.conf` 移除，目录和数据仍由管理员保管。通过 `listen_addresses: nil` 撤回固定地址前，按需用 `interfaces:` 指定网卡；两项均未设置时会恢复全网卡监听。从网卡模式切换到固定地址时，同时清除继承的 `interfaces:` 和 `discovery:`，应用后验证绑定，可从删除候选移除旧启动脚本。
-2. **撤回整套配置**。先显式禁用并停止 `smb.service` 与已安装的发现服务，再移除模块调用，预览并处理主配置、网卡启动脚本和各 drop-in 的删除候选。软件包与账号可继续保留。
+1. **撤回单项**。将继承的共享设为同键 `nil`，或删除它的最后一条定义，再应用。共享从 `smb.conf` 移除，目录和数据仍由管理员保管。通过 `listen_addresses: nil` 撤回固定地址后会恢复全网卡监听，可按需通过防火墙限制访问范围。
+2. **撤回整套配置**。先显式禁用并停止 `smb.service` 与已安装的发现服务，再移除模块调用，预览并处理主配置和 WSD drop-in 的删除候选。软件包与账号可继续保留。
 3. **恢复接管前设置**。按应用报告找到实际备份路径，将旧配置和原有 drop-in 恢复到原路径。用 `sudo testparm -s /etc/samba/smb.conf` 核对配置，再重载 systemd 并启动原先使用的服务。
 4. **核验服务**。接管和恢复期间保留可用的 SSH 或控制台管理路径。应用后从客户端验证已授权账号、读写和发现范围，再结束旧会话。
 

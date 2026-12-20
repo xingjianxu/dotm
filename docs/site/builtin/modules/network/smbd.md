@@ -10,7 +10,7 @@
   pkg="samba，启用 WSD 时另装 wsdd"
   pkg-source="official"
   validate="testparm -s"
-  targets="/etc/samba/smb.conf · /etc/samba/dotm-smbd-interfaces.sh · /etc/systemd/system/smb.service.d/50-dotm-config.conf · /etc/systemd/system/nmb.service.d/50-dotm-config.conf · /etc/systemd/system/wsdd.service.d/50-dotm-config.conf"
+  targets="/etc/samba/smb.conf · /etc/systemd/system/wsdd.service.d/50-dotm-config.conf"
 />
 
 > [!NOTE]
@@ -47,7 +47,7 @@ valid users = +staff
 
 :::
 
-这台服务器使用目标机的系统主机名和默认监听范围。如果只想在局域网提供文件服务和 WSD 发现，可加上 `interfaces: "br-lan"`，并将网卡名换成目标机的实际名称。
+这台服务器使用目标机的系统主机名并默认监听所有网卡。如需按网卡或网段限制访问范围，请配合 [`network/nftables`](./nftables.md) 配置防火墙规则。
 
 ## 参数参考
 
@@ -71,7 +71,7 @@ valid users = +staff
 
 ### 在固定地址提供文件服务
 
-使用 `listen_addresses: ["192.0.2.20", "2001:db8::20"]` 绑定目标机上已有的 IPv4 和 IPv6 地址。将示例地址替换为服务器的实际地址，省略 `discovery:` 和 `interfaces:`；如果此前继承了这两项，传 `nil` 撤回。应用后用 `ss -ltn 'sport = :445'` 核对实际监听。
+使用 `listen_addresses: ["192.0.2.20", "2001:db8::20"]` 绑定目标机上已有的 IPv4 和 IPv6 地址。将示例地址替换为服务器的实际地址，省略 `discovery:`；如果此前继承了 `discovery:`，传 `nil` 撤回。应用后用 `ss -ltn 'sport = :445'` 核对实际监听。
 
 ### 给团队成员开通共享
 
@@ -100,7 +100,7 @@ use_module "network/smbd", shares: { public: nil }
 ## 安全边界、迁移与撤回
 
 > [!WARNING]
-> 默认监听所有网卡。接管前请核对目标机的防火墙、原有共享和配置覆盖，保留可用的管理连接。可通过 `interfaces:` 指定文件服务与发现使用的网卡，或通过 `listen_addresses:` 限定 SMB 地址。
+> 默认监听所有网卡。接管前请核对目标机的防火墙、原有共享和配置覆盖，保留可用的管理连接。可通过 [`network/nftables`](./nftables.md) 按网卡或网段限制访问范围，或通过 `listen_addresses:` 限定 SMB 地址。
 
 ### 备份、撤回与恢复
 
@@ -115,16 +115,16 @@ use_module "network/smbd", shares: { public: nil }
 
 ## 实际系统操作与产出文件
 
-该模块（`scope :system`）安装 `samba`（启用 WSD 发现时追加 `wsdd`），接管 `/etc/samba/smb.conf` 及相关 systemd drop-in，按参数启停 `smb.service`、`nmb.service`、`wsdd.service` 并在配置变更时校验并 `try-restart` 对应服务。
+该模块（`scope :system`）安装 `samba`（启用 WSD 发现时追加 `wsdd`），接管 `/etc/samba/smb.conf` 及可选的 `wsdd.service` drop-in，按参数启停 `smb.service`、`nmb.service`、`wsdd.service` 并在配置变更时校验并 `try-restart` 对应服务。
 
 ### 实际配置操作
 
 - **软件包管理**：`package:` 非 `nil`（默认 `"samba"`）时声明 `packages "samba"`，且 `discovery` 包含 `:wsd` 时追加 `packages "wsdd"`；传入 `package: nil` 时同时省略两者。
 - **端口声明**：始终声明 `port(:smb, fixed: 445)`；包含 `:netbios` 时声明 `port(:smb_netbios, fixed: [137, 138, 139])`；包含 `:wsd` 时声明 `port(:smb_wsd, fixed: [3702, 5357])`。
-- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:root`、`0644` 写入 `/etc/samba/smb.conf` 与 `/etc/systemd/system/smb.service.d/50-dotm-config.conf`（`interfaces` 为空时也写入空 `[Service]` 以清理旧覆盖）；`interfaces` 非空时写入接口地址解析启动脚本 `/etc/samba/dotm-smbd-interfaces.sh`；按 `discovery` 选项分别写入 `nmb.service.d` 和 `wsdd.service.d` 的 drop-in。
+- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:root`、`0644` 写入 `/etc/samba/smb.conf`；`discovery` 包含 `:wsd` 时以相同属主和权限写入 `wsdd.service.d/50-dotm-config.conf`。不再管理 `smb.service` / `nmb.service` 的 drop-in 或接口解析脚本。
 - **服务与系统命令 / 动作**：
   - 始终启用 `smb.service`；包含 `:netbios` 时启用 `nmb.service`，否则禁用；包含 `:wsd` 时启用 `wsdd.service` 并声明 `try_restart_on: [wsdd drop-in]`（drop-in 内容变更后自动执行 `systemctl try-restart wsdd.service`），否则禁用；
-  - 声明 `action "restart-smbd"`（`watch:` 覆盖 `smb.conf`、启动脚本及 `smb`/`nmb` drop-in，`on_install: :skip`），执行 `/usr/bin/testparm -s /etc/samba/smb.conf >/dev/null` 后 `systemctl try-restart smb.service [nmb.service]`。
+  - 声明 `action "restart-smbd"`（`watch: "/etc/samba/smb.conf"`，`on_install: :skip`），执行 `/usr/bin/testparm -s /etc/samba/smb.conf >/dev/null` 后 `systemctl try-restart smb.service [nmb.service]`。
 - **校验动作**：`/etc/samba/smb.conf` 落盘前及 `restart-smbd` 执行前均调用 `/usr/bin/testparm -s`。
 
 ### 产出文件与目录
@@ -132,9 +132,6 @@ use_module "network/smbd", shares: { public: nil }
 | 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
 | --- | --- | --- | --- |
 | `/etc/samba/smb.conf` | 文件，`root:root`，`0644` | 始终 | Samba 全局配置、共享定义及受控 `extra_config` |
-| `/etc/samba/dotm-smbd-interfaces.sh` | 文件，`root:root`，`0644` | `interfaces` 非空 | 启动前通过 `ip -o address` 解析网卡地址并传入 `--option="interfaces=..."` 的包装脚本 |
-| `/etc/systemd/system/smb.service.d/50-dotm-config.conf` | 文件，`root:root`，`0644` | 始终 | `interfaces` 非空时改写 `ExecStart` 调用包装脚本；为空时为空 `[Service]` |
-| `/etc/systemd/system/nmb.service.d/50-dotm-config.conf` | 文件，`root:root`，`0644` | `discovery` 包含 `:netbios` | 同上，作用于 `/usr/bin/nmbd` |
-| `/etc/systemd/system/wsdd.service.d/50-dotm-config.conf` | 文件，`root:root`，`0644` | `discovery` 包含 `:wsd` | 改写 `ExecStart` 传入 `--workgroup`、可选 `--hostname` 与 `--interface` |
+| `/etc/systemd/system/wsdd.service.d/50-dotm-config.conf` | 文件，`root:root`，`0644` | `discovery` 包含 `:wsd` | 改写 `ExecStart` 传入 `--workgroup` 与可选 `--hostname` |
 
 运行时副作用：`systemd.enable` / `disable` 在 `/etc/systemd/system/` 下维护服务启用符号链接；Samba 服务运行期会自行在 `/var/lib/samba/`、`/var/log/samba/` 与 `/run/samba/` 维护状态与日志。首次覆盖已有受管文件时 dotm 会留存 `.bak` 备份。
