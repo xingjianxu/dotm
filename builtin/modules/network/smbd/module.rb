@@ -240,8 +240,7 @@ if wsd
   interfaces.each { |interface| args.concat ["--interface", interface] }
   dropin = [header, "[Service]", "ExecStart=", "ExecStart=#{args.join(' ')}"].join("\n") + "\n"
   file dropin_path, content: dropin, owner: "root", group: "root", mode: 0o644
-  systemd.enable "wsdd.service"
-  action "restart-wsdd", watch: dropin_path, on_install: :skip, command: ["/usr/bin/systemctl", "try-restart", "wsdd.service"]
+  systemd.enable "wsdd.service", try_restart_on: [dropin_path]
 else
   systemd.disable "wsdd.service"
 end

@@ -203,7 +203,7 @@ for label in ("first-bad-apply", "running-bad-apply", "empty-key-apply"):
 for label in ("idempotent-lab", "idempotent-client"):
     assert all(change["change"] == "unchanged" for change in host(label)["changes"]), label
     assert not host(label)["actions"], label
-assert any(action["name"] == "restart-easytier" and action["status"] == "succeeded"
+assert any(action["name"] == "try-restart easytier.service" and action["status"] == "succeeded"
            for action in host("updated-lab")["actions"])
 PYTHON
 

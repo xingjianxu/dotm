@@ -128,8 +128,7 @@ use_module "network/dnsmasq", role: :router,
 - **端口声明**：始终声明 `port(:dnsmasq, fixed: 53)`。
 - **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:root`、`0644` 写入 `/etc/dnsmasq.conf`（首行 `# Managed by dotm (builtin/network/dnsmasq)`，固定含 `bind-dynamic`，按角色输出监听接口、上游 DNS/转发域、静态主机记录、DHCP/RA 地址池及受控 `extra_config`）。
 - **服务与系统命令 / 动作**：
-  - `systemd.enable "dnsmasq.service"`；
-  - `action "restart-dnsmasq"`（`watch: ["/etc/dnsmasq.conf"]`，`on_install: :skip`），执行 `/usr/bin/systemctl restart dnsmasq.service`（使用 `restart` 而非 `try-restart`）。
+  - `systemd.enable "dnsmasq.service", restart_on: ["/etc/dnsmasq.conf"]`：配置文件内容变更后自动执行 `systemctl restart dnsmasq.service`（使用 `restart` 而非 `try-restart`）。
 - **校验动作**：落盘前执行 `/usr/bin/dnsmasq --test -C %s` 检查语法与语义。
 
 ### 产出文件与目录

@@ -195,11 +195,9 @@ fn module_uses_official_package_sensitive_config_and_restricted_service() {
         d.kind == "systemd_unit"
             && d.arguments == ["easytier.service"]
             && d.attributes["enabled"] == true
+            && d.attributes["try_restart_on"] == serde_json::json!([CONFIG, DROPIN])
     }));
-    assert_eq!(
-        declaration(&declarations, "restart-easytier").attributes["watch"],
-        serde_json::json!([CONFIG, DROPIN]),
-    );
+    assert!(!declarations.iter().any(|d| d.kind == "action"));
 }
 
 #[test]

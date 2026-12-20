@@ -115,8 +115,7 @@ dotm apply --host home --sudo
 - **软件包管理**：`package: "ddns-go"`（默认）时声明 `aur_packages "ddns-go"` 和 `packages "jq"`；传入 `package: nil` 时同时省略这两个包声明，并且 drop-in 中不再写入 `User=ddns-go`/`Group=ddns-go`（但 `validate:` 与 `ExecStartPre` 仍需要 `/usr/bin/jq`，运行账号必须非 root 且须属于 `ddns-go` 组以读取配置）。
 - **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:ddns-go`、`0640` 写入 `/etc/dotm/ddns-go.json`（含解密后的 Cloudflare `secret` 与 `notallowwanaccess: true`），并通过 `systemd.dropin` 写入 `/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf`（清空 `EnvironmentFile=`，配置 `LimitCORE=0`、`StandardOutput=null`、`StandardError=null`，通过 `ExecStartPre` 检查非 root 与 `jq` 结构，并重写 `ExecStart=/usr/bin/ddns-go -noweb -f <interval> -c /etc/dotm/ddns-go.json`）。
 - **服务与系统命令 / 动作**：
-  - `systemd.enable "ddns-go.service"`；
-  - `action "restart-ddns-go"`（`watch: ["/etc/dotm/ddns-go.json", "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf"]`，`on_install: :skip`），执行 `/usr/bin/systemctl try-restart ddns-go.service`。
+  - `systemd.enable "ddns-go.service", try_restart_on: ["/etc/dotm/ddns-go.json", "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf"]`：配置或 drop-in 内容变更后自动执行 `systemctl try-restart ddns-go.service`。
 - **校验动作**：落盘前与服务启动前（`ExecStartPre`）均运行 `/usr/bin/jq --exit-status --raw-input --slurp <validate.jq>` 检查 JSON 体积（≤ 1 MiB）、字段白名单、`notallowwanaccess == true`、Cloudflare 密钥格式及 IPv4/IPv6 参数合法性。
 
 ### 产出文件与目录

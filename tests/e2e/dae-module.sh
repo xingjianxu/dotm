@@ -287,7 +287,7 @@ from pathlib import Path
 out = Path(sys.argv[1])
 updated, = json.loads((out / "updated-apply.stdout").read_text())["hosts"]
 assert not updated.get("packages"), updated
-assert any(a["name"] == "restart-dae" and a["status"] == "succeeded" for a in updated["actions"]), updated
+assert any(a["name"] == "try-restart dae.service" and a["status"] == "succeeded" for a in updated["actions"]), updated
 repeated, = json.loads((out / "idempotent.stdout").read_text())["hosts"]
 assert repeated["changes"] and all(c["change"] == "unchanged" for c in repeated["changes"]), repeated
 assert not repeated["actions"], repeated
@@ -374,7 +374,7 @@ with open(sys.argv[1]) as report:
     installed = json.load(report)
 assert installed["command"] == "install-apply", installed
 host, = installed["hosts"]
-assert any(a["name"] == "restart-dae" and a["status"] == "skipped_install" for a in host["actions"]), host
+assert any(a["name"] == "try-restart dae.service" and a["status"] == "skipped_install" for a in host["actions"]), host
 unit, = [u for u in host["systemd_units"] if u["name"] == "dae.service"]
 assert unit["enablement_status"] == "on_boot" and unit["running_status"] == "skipped_install", unit
 PY

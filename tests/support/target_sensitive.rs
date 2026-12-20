@@ -2,7 +2,6 @@ use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -548,7 +547,6 @@ fn sensitive_validation_failure_keeps_original_and_never_publishes_a_backup() {
 #[test]
 fn failed_xray_test_does_not_leak_decrypted_key_in_apply_or_sqlite() {
     const CONFIG: &str = "/etc/xray/config.json";
-    const CONFIG_TEST_ERROR: &str = "xray configuration test failed (details redacted)";
     const MARKER: &str = "private-key-fixture-xray-78fbcc6d";
     let root = TempDir::new().unwrap();
     let root = root.path();
@@ -558,107 +556,72 @@ fn failed_xray_test_does_not_leak_decrypted_key_in_apply_or_sqlite() {
         "use_module 'network/xray', role: :server, uuid_secret: '@/secrets/xray.uuid.age', private_key_secret: '@/secrets/xray.private_key.age'",
     );
     let declarations = crate::build::evaluate(root, "lab").unwrap().declarations;
-    let restart = declarations
+    let unit = declarations
         .iter()
-        .find(|item| item.arguments == [json!("restart-xray")])
+        .find(|item| item.kind == "systemd_unit" && item.arguments == [json!("xray.service")])
         .unwrap();
-    let command = restart.attributes["command"].as_array().unwrap();
-    let [shell, flags, script] = command.as_slice() else {
-        panic!("expected a shell command with one script");
+    assert_eq!(unit.attributes["restart_on"], json!([CONFIG]));
+    assert!(!declarations.iter().any(|item| item.kind == "action"));
+    let config = declarations
+        .iter()
+        .find(|item| item.kind == "file" && item.arguments == [json!(CONFIG)])
+        .unwrap();
+    let validate = config.attributes["validate"].as_array().unwrap();
+    let [shell, flags, script, arg0, placeholder] = validate.as_slice() else {
+        panic!("expected a shell validation command");
     };
     let validator = root.join("xray");
     put(
         root,
         "xray",
-        "#!/bin/sh\n[ \"$1 $2 $3\" = 'run -test -config' ] || exit 90\nIFS= read -r config < \"$4\"\nprintf '%s\\n' \"$config\"\nprintf '%s\\n' \"$config\" >&2\nexit 7\n",
+        "#!/bin/sh\n[ \"$1 $2 $3 $4 $5\" = 'run -test -format json -c stdin:' ] || exit 90\nIFS= read -r config\nprintf '%s\\n' \"$config\"\nprintf '%s\\n' \"$config\" >&2\nexit 7\n",
     );
     fs::set_permissions(&validator, fs::Permissions::from_mode(0o700)).unwrap();
-    let target = root.join("config.json");
-    let script = script
-        .as_str()
-        .unwrap()
-        .replace(
-            "/usr/bin/xray",
-            &shlex::try_quote(validator.to_str().unwrap()).unwrap(),
-        )
-        .replace(CONFIG, &shlex::try_quote(target.to_str().unwrap()).unwrap())
-        .replace("/usr/bin/systemctl", "/bin/echo");
-    let command = [shell.as_str().unwrap(), flags.as_str().unwrap(), &script];
+    let script = script.as_str().unwrap().replace(
+        "/usr/bin/xray",
+        &shlex::try_quote(validator.to_str().unwrap()).unwrap(),
+    );
+    let command = [
+        shell.as_str().unwrap(),
+        flags.as_str().unwrap(),
+        &script,
+        arg0.as_str().unwrap(),
+        placeholder.as_str().unwrap(),
+    ];
 
     let identity = age_workspace(root);
-    let file_and_action = format!(
-        r#"file {target:?}, content: concat('{{"privateKey":', secret("@/secrets/xray.private_key.age", format: :json_string), "}}"), mode: 0o600
-action "restart-xray", watch: [{target:?}], command: {command:?}
+    let target = root.join("config.json");
+    put(
+        root,
+        HOST,
+        format!(
+            r#"file {target:?}, content: concat('{{"privateKey":', secret("@/secrets/xray.private_key.age", format: :json_string), "}}"), mode: 0o600, validate: {command:?}
 "#
+        ),
     );
-    let uid = nix::unistd::geteuid();
-    let body = if uid.is_root() {
-        file_and_action
-    } else {
-        let account = nix::unistd::User::from_uid(uid).unwrap().unwrap().name;
-        format!("for_user {account:?} do\n{file_and_action}end\n")
-    };
-    put(root, HOST, &body);
     seal(root, "xray.private_key", MARKER.as_bytes());
     let bundle = build(root);
     let state = state_at(root);
     let prepared =
         apply::prepare_with_identity(&bundle, &state, &root.join("machine.toml"), &identity)
             .unwrap();
-    if prepared.needs_privilege() {
-        assert!(!uid.is_root());
-        assert_eq!(prepared.exit_code(), 3);
-        let [issue] = prepared.plan().incomplete_reasons.as_slice() else {
-            panic!("expected an action group mismatch: {:?}", prepared.plan());
-        };
-        assert!(issue.message.contains("and its groups"), "{issue}");
-        put(
-            root,
-            "config.json",
-            serde_json::to_vec(&json!({"privateKey": MARKER})).unwrap(),
-        );
-        let output = Command::new(command[0])
-            .args(&command[1..])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert_eq!(output.stderr, format!("{CONFIG_TEST_ERROR}\n").as_bytes());
-        return;
-    }
     assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
     let applied = prepared.execute();
     assert_eq!(applied.exit_code, 1, "{:?}", applied.plan);
-    let json: Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
-    assert_eq!(json["privateKey"], MARKER);
+    assert!(!target.exists());
     let [issue] = applied.plan.errors.as_slice() else {
-        panic!("expected an action failure: {:?}", applied.plan);
+        panic!("expected a validation failure: {:?}", applied.plan);
     };
-    assert!(issue.message.contains("restart-xray"));
     let db = rusqlite::Connection::open(&state.database).unwrap();
-    let mut diagnostics = vec![issue.message.clone()];
-    for query in [
-        "SELECT status, error FROM apply_runs",
-        "SELECT status, error FROM apply_run_actions WHERE name = 'restart-xray'",
-    ] {
-        let (status, error): (String, String) = db
-            .query_row(query, [], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap();
-        assert_eq!(status, "failed");
-        diagnostics.push(error);
-    }
-    assert_eq!(
-        diagnostics
-            .iter()
-            .filter(|error| error.contains(MARKER))
-            .count(),
-        0,
-        "decrypted key leaked into apply or SQLite"
-    );
-    for error in diagnostics {
-        let (_, stderr) = error.split_once("; stderr: ").expect(&error);
-        assert_eq!(stderr.trim_end(), CONFIG_TEST_ERROR);
-        assert!(!error.contains("stdout:"), "{error}");
+    let (status, error): (String, String) = db
+        .query_row("SELECT status, error FROM apply_runs", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(status, "failed");
+    for diagnostic in [&issue.message, &error] {
+        assert!(!diagnostic.contains(MARKER), "{diagnostic}");
+        assert!(diagnostic.contains("redacted"), "{diagnostic}");
     }
 }
 

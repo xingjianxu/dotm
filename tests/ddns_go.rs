@@ -126,11 +126,9 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
         entry.kind == "systemd_unit"
             && entry.arguments == ["ddns-go.service"]
             && entry.attributes["enabled"] == true
+            && entry.attributes["try_restart_on"] == json!([CONFIG, DROPIN])
     }));
-    assert_eq!(
-        declaration(&declarations, "restart-ddns-go").attributes["watch"],
-        json!([CONFIG, DROPIN]),
-    );
+    assert!(!declarations.iter().any(|entry| entry.kind == "action"));
 }
 
 #[test]

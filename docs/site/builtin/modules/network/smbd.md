@@ -123,9 +123,8 @@ use_module "network/smbd", shares: { public: nil }
 - **端口声明**：始终声明 `port(:smb, fixed: 445)`；包含 `:netbios` 时声明 `port(:smb_netbios, fixed: [137, 138, 139])`；包含 `:wsd` 时声明 `port(:smb_wsd, fixed: [3702, 5357])`。
 - **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:root`、`0644` 写入 `/etc/samba/smb.conf` 与 `/etc/systemd/system/smb.service.d/50-dotm-config.conf`（`interfaces` 为空时也写入空 `[Service]` 以清理旧覆盖）；`interfaces` 非空时写入接口地址解析启动脚本 `/etc/samba/dotm-smbd-interfaces.sh`；按 `discovery` 选项分别写入 `nmb.service.d` 和 `wsdd.service.d` 的 drop-in。
 - **服务与系统命令 / 动作**：
-  - 始终启用 `smb.service`；包含 `:netbios` 时启用 `nmb.service`，否则禁用；包含 `:wsd` 时启用 `wsdd.service`，否则禁用；
-  - 声明 `action "restart-smbd"`（`watch:` 覆盖 `smb.conf`、启动脚本及 `smb`/`nmb` drop-in，`on_install: :skip`），执行 `/usr/bin/testparm -s /etc/samba/smb.conf >/dev/null` 后 `systemctl try-restart smb.service [nmb.service]`；
-  - 包含 `:wsd` 时声明 `action "restart-wsdd"`（`watch: wsdd drop-in`，`on_install: :skip`），执行 `/usr/bin/systemctl try-restart wsdd.service`。
+  - 始终启用 `smb.service`；包含 `:netbios` 时启用 `nmb.service`，否则禁用；包含 `:wsd` 时启用 `wsdd.service` 并声明 `try_restart_on: [wsdd drop-in]`（drop-in 内容变更后自动执行 `systemctl try-restart wsdd.service`），否则禁用；
+  - 声明 `action "restart-smbd"`（`watch:` 覆盖 `smb.conf`、启动脚本及 `smb`/`nmb` drop-in，`on_install: :skip`），执行 `/usr/bin/testparm -s /etc/samba/smb.conf >/dev/null` 后 `systemctl try-restart smb.service [nmb.service]`。
 - **校验动作**：`/etc/samba/smb.conf` 落盘前及 `restart-smbd` 执行前均调用 `/usr/bin/testparm -s`。
 
 ### 产出文件与目录

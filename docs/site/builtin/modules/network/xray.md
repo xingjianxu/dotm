@@ -174,9 +174,8 @@ use_module "network/xray",
 - **端口声明**：`:server` 角色声明 `port(:xray_server, ...)`（默认 `443`）；`:client` 角色按需声明 `port(:xray_socks, default: 6464)`、`port(:xray_http, default: 6465)` 与 `port(:xray_tproxy, claim: ...)`。
 - **目录与文件写入**：不显式创建目录、符号链接或 systemd drop-in，始终以 `root:xray`、`0640` 写入 `/etc/xray/config.json`（无注释头，由 `json_content` 生成，含 `secret(..., format: :json_string)` 嵌入的私钥/UUID/shortId 及深合并后的 `extra_config`）。若选用 `package: "xray"`（其单元默认使用 `-confdir /etc/xray/`），须避免在 `/etc/xray/` 保留其他多余的配置文件。
 - **服务与系统命令 / 动作**：
-  - 始终声明 `systemd.enable "xray.service"`；
-  - 声明 `action "restart-xray"`（`watch: ["/etc/xray/config.json"]`，`on_install: :skip`），先静默执行 `/usr/bin/xray run -test -config /etc/xray/config.json`（失败时仅输出脱敏错误信息），通过后执行 `/usr/bin/systemctl restart xray.service`（使用 `restart`）。
-- **校验动作**：落盘前运行 `/bin/sh -ec 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"' sh %s`；`restart-xray` 同样执行脱敏后的配置测试，避免凭据进入日志。
+  - 始终声明 `systemd.enable "xray.service", restart_on: ["/etc/xray/config.json"]`：配置文件内容变更后在运行状态同步完成时自动执行 `systemctl restart xray.service`。
+- **校验动作**：落盘前运行 `/bin/sh -ec 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"' sh %s`；含敏感片段时目标端自动屏蔽校验器 stdout/stderr，避免凭据进入日志。
 
 ### 产出文件与目录
 

@@ -123,6 +123,4 @@ systemd.dropin "easytier.service", "50-dotm-config.conf" do
             "--console-log-level=off --file-log-level=off --config-file #{config_path}"
           ]
 end
-systemd.enable "easytier.service"
-action "restart-easytier", watch: [config_path, dropin_path],
-       on_install: :skip, command: ["/usr/bin/systemctl", "try-restart", "easytier.service"]
+systemd.enable "easytier.service", try_restart_on: [config_path, dropin_path]
