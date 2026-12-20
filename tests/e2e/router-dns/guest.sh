@@ -8,7 +8,6 @@ wan=dns273-wan
 client=dns273-client
 isp=dns273-isp
 ppp=dns273-ppp
-guard=/etc/dotm-nftables/local-redirect-health
 
 wait_for() {
     local deadline=$((SECONDS + $1))
@@ -164,28 +163,6 @@ nat_probe() {
         http://192.0.2.55:18088/source | grep -Fx '192.0.2.2'
 }
 
-gate() {
-    local actual=0
-    "$guard" status dns_entry || actual=$?
-    if [[ $actual != "$1" ]]; then
-        printf 'Expected health guard status %s, got %s\n' "$1" "$actual" >&2
-        return 1
-    fi
-}
-
-existing_flows() (
-    local marker="$fixture/conntrack-${BASHPID}" child
-    ip netns exec "$client" /usr/bin/python "$fixture/fixture.py" connections "$marker" &
-    child=$!
-    trap 'kill "$child" 2>/dev/null || true' EXIT
-    wait_for 4 test -f "$marker.ready"
-    "$guard" disable dns_entry
-    touch "$marker.resume"
-    wait "$child"
-    query client udp 10.73.0.1 "new-${BASHPID}.exercise.proxy.test" 192.0.2.101
-    query client tcp 10.73.0.1 "new-tcp-${BASHPID}.exercise.proxy.test" 192.0.2.101
-)
-
 case ${1:-} in
     prepare) prepare ;;
     freeze-networkd) freeze_networkd ;;
@@ -197,17 +174,13 @@ case ${1:-} in
     query) query "${@:2}" ;;
     lease) lease "$2" ;;
     nat-probe) nat_probe ;;
-    gate) gate "$2" ;;
-    wait-gate) wait_for "$2" gate "$3" ;;
-    existing-flows) existing_flows ;;
     diagnostics)
         systemctl show -p ActiveState -p SubState -p Result dae.service \
-            ppp@dotm_pppoe.service dotm-nftables-local-redirect.service || true
-        nft -j list table ip dotm_local_redirect || true
+            ppp@dotm_pppoe.service nftables.service || true
         nft list table ip dotm_nat || true
         nft list table ip dotm_pppoe_mss || true
         journalctl -b --no-pager -u dnsmasq.service \
-            -u dotm-nftables-local-redirect.service -u dns273-isp.service || true
+            -u nftables.service -u dns273-isp.service || true
         ;;
     *) exit 2 ;;
 esac

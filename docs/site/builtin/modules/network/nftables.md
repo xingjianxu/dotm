@@ -10,7 +10,7 @@
   pkg="nftables"
   pkg-source="official"
   validate="nft -c -f %s"
-  targets="/etc/nftables.conf · /etc/systemd/system/nftables.service.d/50-dotm-config.conf · /etc/nftables.d/50-dotm.nft · /etc/dotm-nftables/local-redirect.nft · /etc/dotm-nftables/local-redirect-health · /etc/systemd/system/dotm-nftables-local-redirect.service"
+  targets="/etc/nftables.conf · /etc/systemd/system/nftables.service.d/50-dotm-config.conf · /etc/nftables.d/50-dotm.nft"
 />
 
 > [!NOTE]
@@ -60,7 +60,7 @@ use_module "network/nftables", role: :gateway,
 
 <!--@include: ../../../../spec/network/nftables.md#validation-->
 
-[安装动作与重试](../../../ruby-api.md#action)
+[systemd 服务与变更触发](../../../ruby-api.md#systemd-与变更动作)
 
 用 `dotm plan --host gateway --sudo` 预览，再用 `dotm apply --host gateway --sudo` 应用。[落盘前校验](../../../ruby-api.md#file-validation)
 
@@ -74,17 +74,17 @@ WAN 地址由 DHCP 等机制分配时，省略 `snat_to:`。出口有固定转�
 
 已有转发白名单时，设置 `forward_policy: :unmanaged`，并在既有规则中放行所需的出网和 DNAT 流量。若主配置也由现有管理器持有，设置 `loader: :external`。按参数参考配置该管理器加载片段，并在应用后核对入站 DNAT 后的目的地址及端口。
 
-### 在 DNS 服务健康时重定向查询
+### 在网关上做本地端口重定向
 
 ~~~ruby
 use_module "network/nftables", role: :gateway,
   local_redirect: {
     dns: { in_interface: "lan0", destination: "10.10.0.1", protocol: :tcp_udp,
-           port: 53, to_port: 1053, local_output: true, health_timeout: 20 }
+           port: 53, to_port: 1053, local_output: true }
   }
 ~~~
 
-应用后，客户端查询先由 `10.10.0.1:53` 上的服务处理。健康检查确认 `10.10.0.1:1053` 可用后，以 root 执行 `local-redirect-health enable dns`，再用 `renew dns` 持续续期。停止续期或撤销后，用新的连接验证查询能回到 `:53`。脚本完整路径见参数参考。
+应用后，发往 `10.10.0.1:53` 的 LAN 入站流量与网关本机发出流量都会由 `ip dotm_nat` 中的 `local_redirect_prerouting` / `local_redirect_output` 链静态改写到 `10.10.0.1:1053`。修改或撤回规则后，用新的 TCP 或 UDP 连接验证结果。
 
 ### 在主机层撤回继承规则
 
@@ -108,17 +108,14 @@ feature 声明了名为 `web` 的端口转发时，主机可以用 `port_forward
 
 ## 实际系统操作与产出文件
 
-该模块（`scope :system`）安装 `nftables`，按 `loader:` 模式接管主规则文件（`/etc/nftables.conf`）或外部片段（`/etc/nftables.d/50-dotm.nft`），在 `:systemd` 模式下启用并重载 `nftables.service`，并在网关场景配置带健康超时的 `local_redirect` 时额外维护独立规则表、控制脚本与服务单元。
+该模块（`scope :system`）安装 `nftables`，按 `loader:` 模式接管主规则文件（`/etc/nftables.conf`）或外部片段（`/etc/nftables.d/50-dotm.nft`），并在 `:systemd` 模式下启用原生 `nftables.service`、补充最小重载 drop-in 及内建 `reload_on:` 触发。
 
 ### 实际配置操作
 
 - **软件包管理**：`package:` 非 `nil`（默认 `"nftables"`）时声明 `packages params[:package]`；传入 `package: nil` 时省略。无 AUR 包声明。
-- **目录与文件写入**：主规则开头固定包含 `destroy table inet dotm_filter` 与 `destroy table ip dotm_nat`，按角色输出 `dotm_filter` 与可选 `dotm_nat`（含无 `health_timeout` 的固定 `local_redirect` 链）及受控 `extra_config`。`loader: :external` 时额外创建 `/etc/nftables.d`（`0755`）。当显式传入 `local_redirect:` 且存在带 `health_timeout` 的动态条目时，创建 `/etc/dotm-nftables`（`0755`）、动态规则文件与健康控制脚本，并声明 `dotm-nftables-local-redirect.service`。
-- **服务与系统命令 / 动作**：
-  - `loader: :systemd`（默认）：通过 `systemd.dropin` 写入 `nftables.service.d/50-dotm-config.conf`（`RemainAfterExit=true`、`ExecReload=/usr/bin/nft -f /etc/nftables.conf`），启用 `nftables.service`，并声明 `action "reload-nftables"`（`watch: ["/etc/nftables.conf", dropin]`，`on_install: :skip`）执行 `/usr/bin/systemctl reload nftables.service`；
-  - 显式传入 `local_redirect:` 且无动态条目时：声明 `systemd.disable "dotm-nftables-local-redirect.service"`；未传入 `local_redirect:` 时不会改动该服务状态；
-  - 存在动态 `local_redirect` 条目时：声明并启用 `dotm-nftables-local-redirect.service`（`ExecStart`/`ExecReload=/usr/bin/nft -f /etc/dotm-nftables/local-redirect.nft`，`ExecStop=/usr/bin/nft destroy table ip dotm_local_redirect`），并声明 `action "reload-dotm-nftables-local-redirect"`（`on_install: :skip`）执行 `/usr/bin/systemctl reload dotm-nftables-local-redirect.service`。
-- **校验动作**：规则文件落盘前执行 `/usr/bin/nft -c -f %s`；`local-redirect-health` 脚本落盘前执行 `/usr/bin/sh -n %s`。
+- **目录与文件写入**：主规则开头固定包含 `destroy table inet dotm_filter` 与 `destroy table ip dotm_nat`，按角色输出 `dotm_filter` 与可选 `dotm_nat`（含静态 `local_redirect` 链）及受控 `extra_config`。`loader: :external` 时额外创建 `/etc/nftables.d`（`0755`）。
+- **服务与变更触发**：`loader: :systemd`（默认）通过 `systemd.dropin` 写入 `nftables.service.d/50-dotm-config.conf`（`RemainAfterExit=true`、`ExecReload=/usr/bin/nft -f /etc/nftables.conf`），并通过 `systemd.enable "nftables.service", reload_on: ["/etc/nftables.conf", "/etc/systemd/system/nftables.service.d/50-dotm-config.conf"]` 在任一文件变更后由 dotm 内建触发运行态重载（安装阶段跳过）。
+- **校验动作**：规则文件落盘前执行 `/usr/bin/nft -c -f %s`。
 
 ### 产出文件与目录
 
@@ -128,9 +125,5 @@ feature 声明了名为 `web` 的端口转发时，主机可以用 `port_forward
 | `/etc/systemd/system/nftables.service.d/50-dotm-config.conf` | 文件（systemd drop-in） | `loader: :systemd`（默认） | 配置 `RemainAfterExit=true` 与 `ExecReload=/usr/bin/nft -f /etc/nftables.conf` |
 | `/etc/nftables.d` | 目录，`root:root`，`0755` | `loader: :external` | 外部加载片段目录 |
 | `/etc/nftables.d/50-dotm.nft` | 文件，`root:root`，`0644` | `loader: :external` | 供外部配置引入的 nftables 规则片段 |
-| `/etc/dotm-nftables` | 目录，`root:root`，`0755` | 显式 `local_redirect:` 含动态健康条目 | 动态本地重定向配置目录 |
-| `/etc/dotm-nftables/local-redirect.nft` | 文件，`root:root`，`0644` | 同上 | 独立 `table ip dotm_local_redirect` 及带超时的健康集合 |
-| `/etc/dotm-nftables/local-redirect-health` | 文件，`root:root`，`0700` | 同上 | 由 ERB 渲染的健康门控脚本（支持 `enable`/`renew`/`status`/`disable`，操作 `nft` 集合元素） |
-| `/etc/systemd/system/dotm-nftables-local-redirect.service` | systemd 单元 | 同上 | 加载与清理 `dotm_local_redirect` 表的 oneshot 服务 |
 
-运行时副作用：`systemd.enable` 维护对应服务的启用符号链接；服务加载后会修改内核 nftables 表与集合（无额外持久化状态文件）；首次覆盖已有文件时 dotm 会留存 `.bak` 备份。
+运行时副作用：`systemd.enable` 维护对应服务的启用符号链接；服务加载后会修改内核 nftables 表（无额外持久化状态文件）；首次覆盖已有文件时 dotm 会留存 `.bak` 备份。

@@ -1,4 +1,4 @@
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 
 use dotm::build::evaluate;
 use dotm::bundle::{BlobData, Cache, VerifiedBundle, read_verified};
@@ -98,40 +98,79 @@ fn host_declares_a_dual_stack_firewall_using_the_packaged_loader() {
     );
     assert!(declarations.iter().any(|item| {
         item.kind == "systemd_unit"
-            && item.arguments.contains(&json!(UNIT))
+            && item.arguments == [json!(UNIT)]
             && item.attributes["enabled"] == true
             && item.attributes["running"] == true
+            && item.attributes["reload_on"]
+                == json!([CONFIG, format!("/etc/systemd/system/{UNIT}.d/{DROPIN}")])
     }));
-    assert!(declarations.iter().any(|item| {
-        item.kind == "action"
-            && item.attributes["command"] == json!(["/usr/bin/systemctl", "reload", UNIT])
-    }));
+    assert!(
+        !declarations.iter().any(|item| item.kind == "action"),
+        "{declarations:?}"
+    );
+    assert!(
+        bundle
+            .manifest
+            .required_capabilities
+            .iter()
+            .any(|cap| cap == "systemd_unit_triggers")
+    );
 }
 
 #[test]
-fn fixed_redirects_are_loaded_with_the_base_rules() {
+fn static_local_redirects_are_loaded_with_the_base_rules() {
     let root = TempDir::new().unwrap();
-    let bundle = build(
+    let with_output = build(
         root.path(),
         r#"
 use_module "network/nftables", role: :gateway,
+  source_nat: {internet: {in_interface: "enp2s0", out_interface: "ppp0", source: "10.0.0.0/24"}},
   local_redirect: {fixed_dns: {
-    in_interface: "lan0", destination: "10.0.0.1", protocol: :tcp_udp,
+    in_interface: "enp2s0", destination: "10.0.0.1", protocol: :tcp_udp,
     port: 53, to_port: 1053, local_output: true
   }}
 "#,
     );
-    let rules = render_blob(&bundle, "file", CONFIG);
-    assert!(rules.contains("local_redirect_prerouting"));
-    assert!(rules.contains("local_redirect_output"));
-    assert!(rules.contains("dnat to 10.0.0.1:1053"));
-    assert!(!bundle.manifest.declarations.iter().any(|item| {
-        item.kind == "systemd_unit"
-            && item
-                .arguments
-                .contains(&json!("dotm-nftables-local-redirect.service"))
-            && item.attributes["running"] == true
+    let rules = render_blob(&with_output, "file", CONFIG);
+    assert!(rules.contains("masquerade"), "{rules}");
+    assert!(rules.contains("local_redirect_prerouting"), "{rules}");
+    assert!(rules.contains("local_redirect_output"), "{rules}");
+    assert!(
+        rules.contains(r#"iifname "enp2s0" ip daddr 10.0.0.1 fib daddr type local tcp dport 53 counter dnat to 10.0.0.1:1053"#),
+        "{rules}"
+    );
+    assert!(
+        rules.contains(
+            "ip daddr 10.0.0.1 fib daddr type local udp dport 53 counter dnat to 10.0.0.1:1053"
+        ),
+        "{rules}"
+    );
+    assert!(!rules.contains("dotm_local_redirect"), "{rules}");
+    assert!(!with_output.manifest.declarations.iter().any(|item| {
+        item.kind == "action"
+            || item.arguments.iter().any(|arg| {
+                arg.as_str().is_some_and(|value| {
+                    value.contains("dotm-nftables") || value.contains("local-redirect")
+                })
+            })
     }));
+
+    let lan_only = build(
+        root.path(),
+        r#"
+use_module "network/nftables", role: :gateway,
+  local_redirect: {lan_dns: {
+    in_interface: "lan0", destination: "10.0.0.1", protocol: :udp,
+    port: 53, to_port: 1053, local_output: false
+  }}
+"#,
+    );
+    let lan_rules = render_blob(&lan_only, "file", CONFIG);
+    assert!(
+        lan_rules.contains("local_redirect_prerouting"),
+        "{lan_rules}"
+    );
+    assert!(!lan_rules.contains("local_redirect_output"), "{lan_rules}");
 }
 
 #[test]
@@ -139,85 +178,60 @@ fn external_loader_only_receives_a_native_rules_fragment() {
     let root = TempDir::new().unwrap();
     let bundle = build(
         root.path(),
-        "use_module 'network/nftables', role: :host, loader: :external",
+        r#"
+use_module "network/nftables", role: :gateway, loader: :external,
+  local_redirect: {dns: {
+    in_interface: "lan0", destination: "10.0.0.1", protocol: :tcp,
+    port: 53, to_port: 1053, local_output: true
+  }}
+"#,
     );
     let rules = render_blob(&bundle, "file", "/etc/nftables.d/50-dotm.nft");
-    assert!(rules.contains("table inet dotm_filter"));
+    assert!(rules.contains("table inet dotm_filter"), "{rules}");
+    assert!(rules.contains("table ip dotm_nat"), "{rules}");
+    assert!(rules.contains("local_redirect_prerouting"), "{rules}");
+    assert!(rules.contains("local_redirect_output"), "{rules}");
     assert!(!bundle.manifest.declarations.iter().any(|item| {
-        item.arguments.contains(&json!(CONFIG))
+        item.kind == "action"
+            || item.arguments.contains(&json!(CONFIG))
             || item.arguments.contains(&json!(DROPIN))
             || item.arguments.contains(&json!(UNIT))
-            || item.arguments.contains(&json!("reload-nftables"))
+            || item.arguments.iter().any(|arg| {
+                arg.as_str().is_some_and(|value| {
+                    value.contains("dotm-nftables") || value.contains("local-redirect")
+                })
+            })
     }));
 }
 
 #[test]
-fn local_dns_redirect_has_its_own_validated_rules_and_expiring_guard() {
-    const REDIRECT: &str = "/etc/dotm-nftables/local-redirect.nft";
-    const HELPER: &str = "/etc/dotm-nftables/local-redirect-health";
-    const REDIRECT_UNIT: &str = "dotm-nftables-local-redirect.service";
-    let root = TempDir::new().unwrap();
-    let bundle = build(
-        root.path(),
-        r#"
-use_module "network/nftables", role: :gateway,
-  source_nat: {internet: {in_interface: "enp2s0", out_interface: "ppp0", source: "10.0.0.0/24"}},
-  local_redirect: {dns: {
-    in_interface: "enp2s0", destination: "10.0.0.1", protocol: :tcp_udp,
-    port: 53, to_port: 1053, local_output: true, health_timeout: 20
-  }}
-"#,
-    );
-    let base = render_blob(&bundle, "file", CONFIG);
-    let rules = render_blob(&bundle, "file", REDIRECT);
-    assert!(base.contains("masquerade"));
-    assert!(!base.contains("dotm_local_redirect"), "{base}");
-    assert!(!rules.contains("flush ruleset"), "{rules}");
-    for fragment in [
-        "destroy table ip dotm_local_redirect",
-        "hook prerouting",
-        "hook output",
-        "iifname \"enp2s0\"",
-        "10.0.0.1",
-        "flags timeout",
-        "dnat to 10.0.0.1:1053",
-    ] {
-        assert!(rules.contains(fragment), "missing {fragment}: {rules}");
-    }
-    let helper = bundle
-        .manifest
-        .declarations
-        .iter()
-        .find(|entry| entry.kind == "file" && entry.arguments == [json!(HELPER)])
-        .unwrap();
-    assert_eq!(helper.attributes["owner"], "root");
-    assert_eq!(helper.attributes["mode"], 0o700);
-    let BlobData::Plain { blob } = &helper.content.as_ref().unwrap().data else {
-        panic!("expected a literal helper script");
-    };
-    let script = std::str::from_utf8(&bundle.blobs[blob]).unwrap();
-    assert!(script.contains("timeout=20s"), "{script}");
-    let dedicated = render_blob(&bundle, "systemd_service", REDIRECT_UNIT);
-    assert!(dedicated.contains("ExecReload="));
-    assert!(dedicated.contains("ExecStop="));
-}
-
-#[test]
-fn local_redirect_rejects_nonlocal_type_and_conflicting_output_matches() {
+fn local_redirect_rejects_removed_health_timeout_and_invalid_rules() {
     let root = TempDir::new().unwrap();
     let rule = r#"{in_interface: "lan0", destination: "10.0.0.1", protocol: :udp, port: 53, to_port: 1053, local_output: true}"#;
-    for (role, rules) in [
-        ("host", format!("dns: {rule}")),
+    for (role, rules, expected) in [
+        ("host", format!("dns: {rule}"), "local_redirect"),
         (
             "gateway",
             format!(
                 "dns: {rule}, duplicate: {}",
                 rule.replace("lan0", "lan1").replace("1053", "2053")
             ),
+            "local_redirect",
         ),
         (
             "gateway",
             format!("dns: {}", rule.replace("10.0.0.1", "2001:db8::1")),
+            "local_redirect",
+        ),
+        (
+            "gateway",
+            r#"dns: {in_interface: "lan0", destination: "10.0.0.1", protocol: :udp, port: 53, to_port: 1053, health_timeout: 20}"#.into(),
+            "health_timeout",
+        ),
+        (
+            "gateway",
+            r#"dns: {in_interface: "lan0", destination: "10.0.0.1", protocol: :udp, port: 53, to_port: 1053, health_timeout: nil}"#.into(),
+            "health_timeout",
         ),
     ] {
         put(
@@ -226,38 +240,11 @@ fn local_redirect_rejects_nonlocal_type_and_conflicting_output_matches() {
             &format!("use_module 'network/nftables', role: :{role}, local_redirect: {{{rules}}}"),
         );
         let error = evaluate(root.path(), "lab").unwrap_err().to_string();
-        assert!(error.contains("local_redirect"), "{role} {rules}: {error}");
+        assert!(
+            error.contains(expected),
+            "{role} {rules}: expected {expected}, got {error}"
+        );
     }
-}
-
-#[test]
-fn local_redirect_health_helper_quotes_shell_keyword_rule_names() {
-    let root = TempDir::new().unwrap();
-    let bundle = build(
-        root.path(),
-        r#"
-use_module "network/nftables", role: :gateway, local_redirect: {
-  esac: {in_interface: "lan0", destination: "10.0.0.1", protocol: :udp, port: 53, to_port: 1053, health_timeout: 20}
-}
-"#,
-    );
-    let declaration = bundle
-        .manifest
-        .declarations
-        .iter()
-        .find(|entry| entry.arguments == [json!("/etc/dotm-nftables/local-redirect-health")])
-        .unwrap();
-    let BlobData::Plain { blob } = &declaration.content.as_ref().unwrap().data else {
-        panic!("expected a literal helper script");
-    };
-    let script = root.path().join("health");
-    fs::write(&script, &bundle.blobs[blob]).unwrap();
-    let output = Command::new("sh").arg("-n").arg(script).output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 #[test]
