@@ -79,8 +79,19 @@ impl Action {
         match &self.systemd_builtin {
             Some(super::systemd::BuiltinAction::DaemonReload(_)) => super::systemd::RELOAD_KEY,
             Some(super::systemd::BuiltinAction::TmpfilesCreate(_)) => super::systemd::TMPFILES_KEY,
+            Some(super::systemd::BuiltinAction::UnitChange { key, .. }) => key.as_str(),
             None => &self.name,
         }
+    }
+
+    pub(crate) fn is_pre_start(&self) -> bool {
+        matches!(
+            self.systemd_builtin,
+            Some(
+                super::systemd::BuiltinAction::DaemonReload(_)
+                    | super::systemd::BuiltinAction::TmpfilesCreate(_)
+            )
+        )
     }
 
     pub(crate) fn account_key(&self) -> &str {
@@ -156,20 +167,7 @@ pub(super) fn plan(bundle: &VerifiedBundle, pending: &[PendingAction], report: &
         })
         .collect();
 
-    let mut changed = BTreeSet::new();
-    for resource in &report.resources {
-        if resource.diff.iter().any(|difference| {
-            matches!(difference.attribute, "content" | "to")
-                || difference.attribute == "type"
-                    && (resource.desired.kind.kind() != ResourceKind::Directory
-                        || matches!(
-                            resource.existing,
-                            Some(ResourceKind::File | ResourceKind::Symlink)
-                        ))
-        }) {
-            changed.insert(resource.desired.path.clone());
-        }
-    }
+    let changed = changed_paths(report);
     for entry in pending {
         let Some(action) = actions.iter_mut().find(|action| action.matches(entry)) else {
             continue;
@@ -371,15 +369,7 @@ fn parse(
                 _ => return None,
             },
         };
-        let valid_watch = |path: &String| {
-            (path.starts_with('/') || user_scope && path.starts_with("~/"))
-                && Path::new(path)
-                    .components()
-                    .any(|part| matches!(part, Component::Normal(name) if name != "~"))
-                && !Path::new(path)
-                    .components()
-                    .any(|part| part == Component::ParentDir)
-        };
+        let valid_watch = |path: &String| valid_watch(path, user_scope);
         (!watch.is_empty() && watch.iter().all(valid_watch) && !command.first()?.is_empty())
             .then_some((watch, command, timeout, run_on_install))
     };
@@ -393,6 +383,34 @@ fn parse(
         }),
         None => Err(source),
     }
+}
+
+pub(super) fn changed_paths(report: &Plan) -> BTreeSet<PathBuf> {
+    let mut changed = BTreeSet::new();
+    for resource in &report.resources {
+        if resource.diff.iter().any(|difference| {
+            matches!(difference.attribute, "content" | "to")
+                || difference.attribute == "type"
+                    && (resource.desired.kind.kind() != ResourceKind::Directory
+                        || matches!(
+                            resource.existing,
+                            Some(ResourceKind::File | ResourceKind::Symlink)
+                        ))
+        }) {
+            changed.insert(resource.desired.path.clone());
+        }
+    }
+    changed
+}
+
+pub(super) fn valid_watch(path: &str, user_scope: bool) -> bool {
+    (path.starts_with('/') || user_scope && path.starts_with("~/"))
+        && Path::new(path)
+            .components()
+            .any(|part| matches!(part, Component::Normal(name) if name != "~"))
+        && !Path::new(path)
+            .components()
+            .any(|part| part == Component::ParentDir)
 }
 
 fn strings(value: &Value) -> Option<Vec<String>> {

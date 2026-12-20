@@ -642,10 +642,19 @@ module Dotm
       @context.__send__(:declare_systemd_dropin, name, fragment, scope: scope, &block)
     end
 
-    def enable(*names, scope: @scope, priority: nil, refuse_if_active: nil)
+    def enable(
+      *names,
+      scope: @scope,
+      priority: nil,
+      refuse_if_active: nil,
+      restart_on: nil,
+      reload_on: nil,
+      try_restart_on: nil
+    )
       @context.__send__(
         :declare_systemd_enablement_list, names, true,
-        scope: scope, priority: priority, refuse_if_active: refuse_if_active
+        scope: scope, priority: priority, refuse_if_active: refuse_if_active,
+        restart_on: restart_on, reload_on: reload_on, try_restart_on: try_restart_on
       )
     end
 

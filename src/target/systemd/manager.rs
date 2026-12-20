@@ -216,6 +216,23 @@ impl Manager {
         .map(|()| true)
     }
 
+    pub(crate) fn change_unit(
+        &self,
+        unit: &str,
+        mode: super::UnitReloadMode,
+        lenient: bool,
+    ) -> io::Result<bool> {
+        if !self.online()? {
+            return Ok(false);
+        }
+        let operation = mode.systemctl_arg();
+        let mut command = self.command(false)?;
+        if lenient {
+            command.arg("--job-mode=lenient");
+        }
+        checked(operation, command.args([operation, "--", unit]).output()?).map(|()| true)
+    }
+
     pub fn apply_tmpfiles(&self, paths: &BTreeSet<PathBuf>) -> io::Result<()> {
         if self.installing {
             return Err(io::Error::other(

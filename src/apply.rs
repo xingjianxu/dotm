@@ -685,8 +685,14 @@ impl PreparedApply<'_> {
             .map_err(|error| record_failure(&mut store, run, None, unit.issue("enabled", error)))?;
         }
         if !installing {
-            actions::run(&mut self.plan.actions, &mut store, run, true, None)
-                .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+            actions::run(
+                &mut self.plan.actions,
+                &mut store,
+                run,
+                actions::Phase::PreStart,
+                None,
+            )
+            .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         }
         self.apply_resources(
             &mut store,
@@ -705,7 +711,7 @@ impl PreparedApply<'_> {
                 &mut self.plan.actions,
                 &mut store,
                 run,
-                false,
+                actions::Phase::PostStart,
                 self.action_executable.as_deref(),
             )
             .map_err(|issue| record_failure(&mut store, run, None, issue))?;
