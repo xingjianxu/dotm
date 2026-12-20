@@ -144,8 +144,8 @@ const builtinModules = [
     scope: 'system',
     pkg: 'fail2ban，启用 SSH jail 时另装 nftables',
     pkgSource: 'official',
-    summary: '管理 Fail2Ban 的 SSH jail，支持 journald、自动端口探测与 nftables 封禁。',
-    targets: '/etc/fail2ban/jail.d/50-dotm-sshd.local · /etc/fail2ban/jail.d/dotm-sshd.sh · /etc/systemd/system/fail2ban.service.d/50-dotm-sshd.conf',
+    summary: '管理 Fail2Ban 的 SSH jail，支持 journald、整机 :sshd 端口表联动与 nftables 封禁。',
+    targets: '/etc/fail2ban/jail.d/50-dotm-sshd.local',
   },
   {
     name: 'network/imnulogin',
