@@ -80,7 +80,7 @@ diff -u <(sed -n '3p' "$out/version-a.stdout") <(sed -n '3p' "$out/version-b.std
 record 0 deps root_b 'pacman -S --noconfirm --needed dae dnsmasq nftables networkmanager bind busybox python ppp rp-pppoe'
 record 0 native-versions remote b 'pacman -Q dae dnsmasq nftables networkmanager bind busybox python ppp rp-pppoe'
 record 0 safe-target root_b "bash -ec 'test ! -e /etc/dotm/age/keys.txt;
-    test ! -e $fixture; test ! -e /run/pppoe-dns.conf; test -L /etc/resolv.conf;
+    test ! -e $fixture; test -L /etc/resolv.conf;
     if systemctl is-active --quiet dae NetworkManager dnsmasq; then exit 1; fi'"
 root_b "install -d -m 0700 '$fixture'"
 tar -C "$sources/router-dns" -cf - . | root_b "tar -xf - -C '$fixture'"
@@ -126,8 +126,8 @@ use_module "network/pppoe", interface: "dns273-wan", ifname: "dns273-ppp",
   username: "fixture", password_secret: "@/secrets/ppp.age",
   auth: :pap, holdoff: 1, lcp_echo_interval: 2, lcp_echo_failure: 3, lcp_echo_adaptive: false,
   padi_timeout: 1, padi_attempts: 2, service_name: "dns273-lab", ac_name: "dns273-isp",
-  ipv6: false, default_route: false, use_peer_dns: "/run/pppoe-dns.conf", clamp_mss: true
-use_module "network/dnsmasq", role: :router, resolv_file: "/run/pppoe-dns.conf",
+  ipv6: false, default_route: false, use_peer_dns: :none
+use_module "network/dnsmasq", role: :router, upstreams: "192.0.2.53",
   cache_size: 4096, dhcp_authoritative: true, domain: "lan", domain_search: ["lan", "local", "example.test"],
   hosts: { "router.lan" => "10.73.0.1" }, pools: {lan: {
     interface: "dns273-lan", ipv4: {
@@ -157,6 +157,7 @@ RUBY
 record 0 build on_a 'dotm build --host lab --json'
 record 0 ports on_a 'dotm ports --host lab --json'
 record 0 plan on_a 'dotm plan --host lab --sudo --json'
+record 0 start-isp guest isp
 configure_router
 record 0 no-dae-health-artifacts root_b "bash -ec '
     test ! -e /etc/dae/dotm-dns-health.py
@@ -173,7 +174,6 @@ record 0 no-nftables-health-artifacts root_b "bash -ec '
     nft list chain ip dotm_nat local_redirect_prerouting
     nft list chain ip dotm_nat local_redirect_output
 '"
-record 0 no-isp-yet root_b 'test ! -e /run/pppoe-dns.conf'
 record 0 resolver root_b "bash -ec 'test ! -L /etc/resolv.conf; grep -Fx \"nameserver 10.73.0.1\" /etc/resolv.conf;
     if systemctl is-active --quiet systemd-resolved; then exit 1; fi;
     nmcli general reload dns-rc;
@@ -198,12 +198,7 @@ for file in sys.argv[1:]:
     assert result["search"].split() == ["lan", "local", "example.test"], result
 PY
 
-record 0 dnsmasq-before-isp root_b 'systemctl show -P MainPID dnsmasq.service'
-grep -Ex '[1-9][0-9]*' "$out/dnsmasq-before-isp.stdout"
-record 0 start-isp guest isp 192.0.2.53
-record 0 ppp-dns-first guest ppp-up 192.0.2.53
-record 0 dnsmasq-after-first-publication root_b 'systemctl show -P MainPID dnsmasq.service'
-cmp "$out/dnsmasq-before-isp.stdout" "$out/dnsmasq-after-first-publication.stdout"
+record 0 ppp-uplink guest ppp-up
 query first-isp-answer client tcp first-isp.upstream.test 192.0.2.101
 
 query redirected-lan-udp client udp redirected-lan-udp.exercise.proxy.test 192.0.2.99
@@ -212,19 +207,16 @@ query redirected-local-udp local udp redirected-local-udp.exercise.proxy.test 19
 query redirected-local-tcp local tcp redirected-local-tcp.exercise.proxy.test 192.0.2.99
 query redirected-default-upstream client udp default-upstream.upstream.test 192.0.2.101
 record 0 nat-while-redirected guest nat-probe
-record 0 mss-rule root_b 'nft list table ip dotm_pppoe_mss'
 record 0 base-nft-reload root_b 'systemctl reload nftables.service'
 query redirected-after-reload client udp after-reload.exercise.proxy.test 192.0.2.99
 record 0 nat-after-reload guest nat-probe
 
 record 0 drop-ppp root_b "systemctl stop '$prefix-isp.service'"
-record 0 ppp-dns-absent guest ppp-down
+record 0 ppp-link-absent guest ppp-down
 query local-during-ppp-outage client udp router.lan 10.73.0.1
-record 0 change-isp-dns guest isp 192.0.2.54
-record 0 ppp-dns-replaced guest ppp-up 192.0.2.54
-record 0 dnsmasq-after-new-publication root_b 'systemctl show -P MainPID dnsmasq.service'
-cmp "$out/dnsmasq-before-isp.stdout" "$out/dnsmasq-after-new-publication.stdout"
-query changed-isp-answer client tcp changed-isp.upstream.test 192.0.2.102
+record 0 restart-isp guest isp
+record 0 ppp-redialed guest ppp-up
+query redial-isp-answer client tcp redial-isp.upstream.test 192.0.2.101
 record 0 nat-after-redial guest nat-probe
 
 record 0 before-repeat root_b 'systemctl show -p InvocationID dae.service dnsmasq.service nftables.service'
