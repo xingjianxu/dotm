@@ -92,13 +92,13 @@ dotm secret edit secrets/easytier.office.age
 
 ## 实际系统操作与产出文件
 
-该模块（`scope :system`）安装 `easytier-core`，写入含网络密钥的 `/etc/easytier/dotm.toml` 与 systemd drop-in（通过 `LoadCredential` 注入凭据并隔离日志/环境），启用并在变更时 `try-restart` `easytier.service`。
+该模块（`scope :system`）安装 `easytier-core`，以 `root:easytier`、`0640` 写入含网络密钥的 `/etc/easytier/dotm.toml`，并写入 systemd drop-in（直接读取配置并隔离日志/环境/RPC），启用并在变更时 `try-restart` `easytier.service`。
 
 ### 实际配置操作
 
-- **软件包管理**：`package:` 非 `nil`（默认 `"easytier-core"`）时声明 `packages params[:package]`；传入 `package: nil` 时省略。无 AUR 包声明。
+- **软件包管理**：`package:` 非 `nil`（默认 `"easytier-core"`）时声明 `packages params[:package]`；传入 `package: nil` 时省略（目标机须预置 `easytier` 组）。无 AUR 包声明。
 - **端口声明**：始终预留 `port(:easytier_rpc, reserve: 15888..15899)`；配置了 `listeners` 时额外声明 `port(:easytier, claim: ...)`。
-- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:root`、`0600` 写入 `/etc/easytier/dotm.toml`（首行 `# Managed by dotm (builtin/network/easytier)`，含解密后的 `network_secret`、节点/监听、`[flags]` 与受控 `extra_config`），并通过 `systemd.dropin` 写入 `/etc/systemd/system/easytier.service.d/50-dotm-config.conf`（配置 `LoadCredential=easytier.toml:/etc/easytier/dotm.toml`、`LimitCORE=0`、`StandardOutput=null`、`StandardError=null`、`ExecStartPre` 静默校验，以及用 `env -i` 清空环境变量后启动 `easytier-core` 的 `ExecStart`）。
+- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:easytier`、`0640` 写入 `/etc/easytier/dotm.toml`（首行 `# Managed by dotm (builtin/network/easytier)`，含解密后的 `network_secret`、节点/监听、`[flags]` 与受控 `extra_config`），并通过 `systemd.dropin` 写入 `/etc/systemd/system/easytier.service.d/50-dotm-config.conf`（配置 `LimitCORE=0`、`StandardOutput=null`、`StandardError=null`、`ExecStartPre` 静默校验，以及用 `env -i` 清空环境变量后直接以 `--config-file /etc/easytier/dotm.toml` 启动 `easytier-core` 的 `ExecStart`）。
 - **服务与系统命令 / 动作**：
   - `systemd.enable "easytier.service"`；
   - `action "restart-easytier"`（`watch: ["/etc/easytier/dotm.toml", "/etc/systemd/system/easytier.service.d/50-dotm-config.conf"]`，`on_install: :skip`），执行 `/usr/bin/systemctl try-restart easytier.service`。
@@ -108,7 +108,7 @@ dotm secret edit secrets/easytier.office.age
 
 | 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
 | --- | --- | --- | --- |
-| `/etc/easytier/dotm.toml` | 文件，`root:root`，`0600` | 始终 | EasyTier TOML 配置（含解密后的 `network_secret`，经 `LoadCredential` 传入服务） |
-| `/etc/systemd/system/easytier.service.d/50-dotm-config.conf` | 文件（systemd drop-in） | 始终 | 凭据注入、禁用日志/core dump、前置校验与 `env -i` 启动命令 |
+| `/etc/easytier/dotm.toml` | 文件，`root:easytier`，`0640` | 始终 | EasyTier TOML 配置（含解密后的 `network_secret`，由 `easytier.service` 直接读取） |
+| `/etc/systemd/system/easytier.service.d/50-dotm-config.conf` | 文件（systemd drop-in） | 始终 | 禁用日志/core dump/RPC、前置校验与 `env -i` 直接读配置的启动命令 |
 
 运行时副作用：`systemd.enable` 维护 `easytier.service` 启用符号链接；首次覆盖已有 `/etc/easytier/dotm.toml` 时 dotm 会留存加密备份。

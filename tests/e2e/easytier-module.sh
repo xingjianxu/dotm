@@ -113,9 +113,8 @@ for guest in a b; do
     record 0 "$guest-service" root_guest "$guest" "bash -s -- '$guest' '$lan_b'" <<'GUEST'
 set -euo pipefail
 config=/etc/easytier/dotm.toml
-credential=/run/credentials/easytier.service/easytier.toml
-[[ $(stat -c '%U:%G:%a' "$config") == root:root:600 ]]
-cmp "$config" "$credential"
+[[ $(stat -c '%U:%G:%a' "$config") == root:easytier:640 ]]
+[[ ! -e /run/credentials/easytier.service/easytier.toml ]]
 grep -Fxq 'relay_network_whitelist = "dotm-lab"' "$config"
 systemctl is-enabled easytier.service
 systemctl is-active easytier.service

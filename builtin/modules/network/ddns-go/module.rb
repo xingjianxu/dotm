@@ -116,7 +116,7 @@ unless params[:package].nil?
   aur_packages params[:package]
   packages "jq"
 end
-file config_path, content: config, owner: "root", group: "root", mode: 0o600, validate: check
+file config_path, content: config, owner: "root", group: "ddns-go", mode: 0o640, validate: check
 
 systemd.dropin "ddns-go.service", "50-dotm-config.conf" do
   unless params[:package].nil?
@@ -124,15 +124,14 @@ systemd.dropin "ddns-go.service", "50-dotm-config.conf" do
     group "ddns-go"
   end
   service "EnvironmentFile" => "",
-          "LoadCredential" => "ddns-go.json:#{config_path}",
           "LimitCORE" => "0",
           "StandardOutput" => "null",
           "StandardError" => "null",
           "ExecStartPre" => [
             %q(:/bin/sh -ec 'test "$(/usr/bin/id -u)" -ne 0'),
-            %Q(:/usr/bin/jq --exit-status --raw-input --slurp "#{filter_arg}" %d/ddns-go.json)
+            %Q(:/usr/bin/jq --exit-status --raw-input --slurp "#{filter_arg}" #{config_path})
           ],
-          "ExecStart" => ["", "/usr/bin/ddns-go -noweb -f #{interval} -c %d/ddns-go.json"]
+          "ExecStart" => ["", "/usr/bin/ddns-go -noweb -f #{interval} -c #{config_path}"]
 end
 systemd.enable "ddns-go.service"
 action "restart-ddns-go", watch: [config_path, dropin_path],
