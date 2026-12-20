@@ -104,7 +104,7 @@ dns_config = updates.sort.map do |name, update|
   entry
 end
 
-config_path = "/etc/dotm/ddns-go.json"
+config_path = "/etc/ddns-go/config.yml"
 dropin_path = "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf"
 config = json_content({ "dnsconf" => dns_config, "notallowwanaccess" => true }, merge: extra)
 # ddns-go has no offline validator, and its YAML parser otherwise accepts unknown keys.
