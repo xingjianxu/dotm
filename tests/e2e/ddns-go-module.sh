@@ -186,11 +186,11 @@ record 0 b-host root_guest b 'dotm config set host lab'
 record 0 age-fixture seed_age_fixture "$workspace" a b
 
 on_a 'cat > client-good.rb' <<'RUBY'
-use_module "network/ddns-go", interval_seconds: 5, extra_config: {lang: "en"},
+use_module "network/ddns-go", extra_config: {lang: "en"},
   updates: {fixture: {token_secret: "@/secrets/cloudflare.token.age", ttl: 120,
     ipv4: {domains: "fixture.example.net"}, ipv6: {domains: "fixture.example.net"}}}
 RUBY
-on_a 'cp client-good.rb hosts/client.rb; sed -e "s/interval_seconds: 5/package: nil, interval_seconds: 5/" -e "s/cloudflare.token/cloudflare.lab-token/g" client-good.rb > hosts/lab.rb'
+on_a 'cp client-good.rb hosts/client.rb; sed -e "s/extra_config:/package: nil, extra_config:/" -e "s/cloudflare.token/cloudflare.lab-token/g" client-good.rb > hosts/lab.rb'
 printf '%s\r\n' "$token" | record 0 a-token on_a 'dotm secret set secrets/cloudflare.token.age'
 printf '\n' | record 0 b-empty-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
 record 0 a-build on_a 'dotm build'
@@ -248,13 +248,14 @@ running() {
     root_guest "$1" 'bash -s' <<'GUEST'
 set -euo pipefail
 test "$(stat -c "%U:%G %a" /etc/ddns-go/config.yml)" = 'root:ddns-go 640'
+test ! -e /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf
 test ! -e /run/credentials/ddns-go.service/ddns-go.json
 systemctl is-enabled --quiet ddns-go.service
 systemctl is-active --quiet ddns-go.service
 pid=$(systemctl show -P MainPID ddns-go.service)
 test "$(ps -o user= -p "$pid")" = ddns-go
-test -z "$(ss -H -ltn 'sport = :9876')"
 test "$(jq -r .lang /etc/ddns-go/config.yml)" = en
+test "$(jq -r .notallowwanaccess /etc/ddns-go/config.yml)" = true
 printf '%s\n' "$pid"
 GUEST
 }
@@ -273,7 +274,7 @@ done
 
 record 0 b-interface root_guest b 'bash -ec "ip link add ddns-fixture type dummy && ip link set ddns-fixture up && ip -6 addr add 2001:db8::42/128 dev ddns-fixture nodad"'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "network/ddns-go", package: nil, interval_seconds: 5, extra_config: {lang: "en"},
+use_module "network/ddns-go", package: nil, extra_config: {lang: "en"},
   updates: {fixture: {token_secret: "@/secrets/cloudflare.lab-token.age", ttl: 120,
     ipv4: {domains: "fixture.example.net", urls: ["https://api.ipify.org/unavailable", "https://api.ipify.org/changed"]},
     ipv6: {domains: "fixture.example.net", interface: "ddns-fixture"}}}
@@ -317,7 +318,7 @@ digest = hashlib.sha256(bundle).hexdigest()
 assert digest == host["bundle_sha256"]
 candidates = host["delete_candidates"]
 assert {c["path"] for c in candidates} == {
-    "/etc/ddns-go/config.yml", "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf",
+    "/etc/ddns-go/config.yml",
 }
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=[
     dict(path=c["path"], action="delete", fingerprint=c["fingerprint"]) for c in candidates

@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const CONFIG: &str = "/etc/ddns-go/config.yml";
-const DROPIN: &str = "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf";
 const HOME: &str =
     "{token_secret: '@/secrets/cloudflare.home.age', ipv4: {domains: 'Home.Example.Net'}}";
 
@@ -88,35 +87,11 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
     assert!(update.get("ipv6").is_none());
     assert_eq!(update["ttl"], "1");
 
-    let dropin = declarations
-        .iter()
-        .find(|entry| entry.arguments == ["ddns-go.service", "50-dotm-config.conf"])
-        .unwrap();
-    let FileData::Plain { bytes } = &dropin.content.as_ref().unwrap().data else {
-        panic!("expected a plain drop-in");
-    };
-    let text = std::str::from_utf8(bytes).unwrap();
     assert!(
-        !text.contains("LoadCredential="),
-        "unexpected LoadCredential in {text}"
+        !declarations
+            .iter()
+            .any(|entry| entry.kind == "systemd_service")
     );
-    assert!(
-        !text.contains("%d/"),
-        "unexpected credential path in {text}"
-    );
-    for setting in [
-        "EnvironmentFile=\n",
-        "User=ddns-go\n",
-        "Group=ddns-go\n",
-        "ExecStartPre=",
-        "/etc/ddns-go/config.yml",
-        "ExecStart=/usr/bin/ddns-go -noweb -f 300 -c /etc/ddns-go/config.yml",
-        "StandardOutput=null",
-        "StandardError=null",
-    ] {
-        assert!(text.contains(setting), "missing {setting} in {text}");
-    }
-    assert!(!text.lines().any(|line| line.starts_with("DynamicUser=")));
     assert!(
         !declarations
             .iter()
@@ -126,7 +101,7 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
         entry.kind == "systemd_unit"
             && entry.arguments == ["ddns-go.service"]
             && entry.attributes["enabled"] == true
-            && entry.attributes["try_restart_on"] == json!([CONFIG, DROPIN])
+            && entry.attributes["try_restart_on"] == json!([CONFIG])
     }));
     assert!(!declarations.iter().any(|entry| entry.kind == "action"));
 }
@@ -134,7 +109,7 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
 #[test]
 fn combines_features_and_applies_host_replacements_and_tombstones() {
     let root = workspace(
-        "updates: {six: {token_secret: '@/secrets/second.age', ipv6: {domains: 'EXAMPLE.NET'}, ttl: 120},          first: nil}, extra_config: {lang: nil}, package: nil, interval_seconds: 60",
+        "updates: {six: {token_secret: '@/secrets/second.age', ipv6: {domains: 'EXAMPLE.NET'}, ttl: 120},          first: nil}, extra_config: {lang: nil}, package: nil",
     );
     put(
         root.path(),
@@ -162,15 +137,12 @@ fn combines_features_and_applies_host_replacements_and_tombstones() {
             .iter()
             .all(|entry| !matches!(entry.kind.as_str(), "packages" | "aur_packages"))
     );
-    let dropin = declaration(&result.declarations, "ddns-go.service");
-    let FileData::Plain { bytes } = &dropin.content.as_ref().unwrap().data else {
-        panic!("expected a plain drop-in");
-    };
-    let dropin = std::str::from_utf8(bytes).unwrap();
-    assert!(dropin.contains("/usr/bin/id -u"));
-    assert!(!dropin.lines().any(|line| {
-        line.starts_with("User=") || line.starts_with("Group=") || line.starts_with("DynamicUser=")
-    }));
+    assert!(
+        !result
+            .declarations
+            .iter()
+            .any(|entry| entry.kind == "systemd_service")
+    );
     assert!(
         !result
             .declarations
@@ -279,7 +251,7 @@ fn rejects_invalid_and_conflicting_inputs() {
         ("extra_config: {dnsconf: []}", "extra_config"),
         ("extra_config: {lang: 'x y'}", "lang"),
         ("package: 'ddns-go-bin'", "package"),
-        ("interval_seconds: 0", "interval_seconds"),
+        ("interval_seconds: 60", "unknown module parameter"),
     ] {
         let root = workspace(&format!("updates: {{home: {HOME}}}, {options}"));
         let error = evaluate(root.path(), "lab").unwrap_err().to_string();

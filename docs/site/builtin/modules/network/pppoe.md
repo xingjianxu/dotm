@@ -137,7 +137,7 @@ use_module "network/pppoe",
 ### 实际配置操作
 
 - **软件包管理**：`package:` 非 `nil`（默认 `"ppp"`）时声明 `packages params[:package], "iproute2", "util-linux"`，启用 `ipv6: true`（默认）时追加 `"dhcpcd"`，启用 `clamp_mss: true` 时追加 `"nftables"`；传入 `package: nil` 时省略以上全部包声明。
-- **目录与文件写入**：不显式创建目录或符号链接。始终写入 `/etc/ppp/peers/dotm_pppoe`（`0600`，`backup: :hidden`，含 `secret(..., format: :ppp_word)`）与 `ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf`（配置 `BindsTo`/`After`、`ExecStartPre` 拉起接口、日志隔离与可选 DNS `BindPaths`）。按需生成 DNS 脚本与 unit、IPv6 `dhcpcd` 配置与 `ipv6-up.d`/`ipv6-down.d` 钩子、MSS `nft` 规则与 unit。
+- **目录与文件写入**：不显式创建目录或符号链接。始终写入 `/etc/ppp/peers/dotm_pppoe`（`0600`，`backup: :hidden`，含 `secret(..., format: :ppp_word)`）与 `ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf`（配置 `Type=exec`、`BindsTo`/`After`、`ExecStartPre` 拉起接口及可选 DNS `BindPaths`/钩子遮蔽）。按需生成 DNS 脚本与 unit、IPv6 `dhcpcd` 配置与 `ipv6-up.d`/`ipv6-down.d` 钩子、MSS `nft` 规则与 unit。
 - **服务与系统命令 / 动作**：
   - `enabled: true`（默认）时启用 `ppp@dotm_pppoe.service`（`false` 时禁用）；若 `restart_on_change: true`，声明 `action "pppoe-restart"`（`on_install: :skip`），运行 `restart-peer.sh` 比较受管文件 mtime 与服务启动时间后按需 `systemctl try-restart`（不监听 MSS 文件）；
   - 始终声明 `action "pppoe-dns-reconcile"`（`watch: [peer]`，`on_install: :skip`），运行 `dns.sh reconcile` 清理过期发布的 DNS 文件；
@@ -154,7 +154,7 @@ use_module "network/pppoe",
 | 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
 | --- | --- | --- | --- |
 | `/etc/ppp/peers/dotm_pppoe` | 文件，`root:root`，`0600` | 始终 | PPPoE peer 配置（含解密后的用户名/密码） |
-| `/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf` | 文件（systemd drop-in） | 始终 | 绑定物理设备、前置启动、日志/core 隔离及可选 DNS 挂载 |
+| `/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf` | 文件（systemd drop-in） | 始终 | 绑定物理设备、`Type=exec`、前置启动及可选 DNS 隔离 |
 | `/etc/ppp/dotm-dns.sh` | 文件，`root:root`，`0755` | `use_peer_dns != :none` | DNS 准备、发布、清理与对账脚本（`dns.sh`） |
 | `/etc/systemd/system/dotm-pppoe-dns-input.service` | systemd 单元 | `use_peer_dns != :none` | 准备私有 `/run/dotm-pppoe-dns-private` 的 oneshot 服务 |
 | `/etc/ppp/dotm-ipv6.conf` | 文件，`root:root`，`0644` | `ipv6: true`（默认） | 专用 `dhcpcd -6` 配置（含可选 `ia_pd` 前缀委派） |

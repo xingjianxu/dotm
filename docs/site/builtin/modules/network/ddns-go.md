@@ -10,7 +10,7 @@
   pkg="ddns-go"
   pkg-source="aur"
   validate="jq"
-  targets="/etc/ddns-go/config.yml · /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf"
+  targets="/etc/ddns-go/config.yml"
 />
 
 > [!NOTE]
@@ -108,21 +108,20 @@ dotm apply --host home --sudo
 
 ## 实际系统操作与产出文件
 
-该模块（`scope :system`）安装 `ddns-go`（AUR）与 `jq`，以 `root:ddns-go`、`0640` 写入受管的 Cloudflare DDNS 配置 `/etc/ddns-go/config.yml`（JSON 格式，作为 YAML 1.2 子集由 ddns-go 解析），并写入 systemd drop-in（清除 `EnvironmentFile=`、强制非 root 运行并直接读取配置），启用并在变更时 `try-restart` `ddns-go.service`。
+该模块（`scope :system`）安装 `ddns-go`（AUR）与 `jq`，以 `root:ddns-go`、`0640` 写入受管的 Cloudflare DDNS 配置 `/etc/ddns-go/config.yml`（JSON 格式，作为 YAML 1.2 子集由 ddns-go 解析），完全沿用 AUR 包自带的 `ddns-go.service` 并在配置变更时 `try-restart` 服务。
 
 ### 实际配置操作
 
-- **软件包管理**：`package: "ddns-go"`（默认）时声明 `aur_packages "ddns-go"` 和 `packages "jq"`；传入 `package: nil` 时同时省略这两个包声明，并且 drop-in 中不再写入 `User=ddns-go`/`Group=ddns-go`（但 `validate:` 与 `ExecStartPre` 仍需要 `/usr/bin/jq`，运行账号必须非 root 且须属于 `ddns-go` 组以读取配置）。
-- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:ddns-go`、`0640` 写入 `/etc/ddns-go/config.yml`（含解密后的 Cloudflare `secret` 与 `notallowwanaccess: true`；上游 `tmpfiles.d` 可能将其权限重置为 `0664`），并通过 `systemd.dropin` 写入 `/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf`（清空 `EnvironmentFile=`，配置 `LimitCORE=0`、`StandardOutput=null`、`StandardError=null`，通过 `ExecStartPre` 检查非 root 与 `jq` 结构，并重写 `ExecStart=/usr/bin/ddns-go -noweb -f <interval> -c /etc/ddns-go/config.yml`）。
+- **软件包管理**：`package: "ddns-go"`（默认）时声明 `aur_packages "ddns-go"` 和 `packages "jq"`；传入 `package: nil` 时同时省略这两个包声明（`validate:` 仍需要 `/usr/bin/jq`，目标机提供的 `ddns-go.service` 须具备 `ddns-go` 组读权限）。
+- **目录与文件写入**：不显式创建目录或符号链接，不生成 systemd drop-in，始终以 `root:ddns-go`、`0640` 写入 `/etc/ddns-go/config.yml`（含解密后的 Cloudflare `secret` 与 `notallowwanaccess: true`；上游 `tmpfiles.d` 可能将其权限重置为 `0664`）。
 - **服务与系统命令 / 动作**：
-  - `systemd.enable "ddns-go.service", try_restart_on: ["/etc/ddns-go/config.yml", "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf"]`：配置或 drop-in 内容变更后自动执行 `systemctl try-restart ddns-go.service`。
-- **校验动作**：落盘前与服务启动前（`ExecStartPre`）均运行 `/usr/bin/jq --exit-status --raw-input --slurp <validate.jq>` 检查 JSON 体积（≤ 1 MiB）、字段白名单、`notallowwanaccess == true`、Cloudflare 密钥格式及 IPv4/IPv6 参数合法性。
+  - `systemd.enable "ddns-go.service", try_restart_on: ["/etc/ddns-go/config.yml"]`：沿用包单元自启，配置内容变更后自动执行 `systemctl try-restart ddns-go.service`。
+- **校验动作**：落盘前运行 `/usr/bin/jq --exit-status --raw-input --slurp <validate.jq>` 检查 JSON 体积（≤ 1 MiB）、字段白名单、`notallowwanaccess == true`、Cloudflare 密钥格式及 IPv4/IPv6 参数合法性。
 
 ### 产出文件与目录
 
 | 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
 | --- | --- | --- | --- |
-| `/etc/ddns-go/config.yml` | 文件，`root:ddns-go`，`0640`（上游 `tmpfiles.d` 可能重置为 `0664`） | 始终 | Cloudflare DDNS 配置 JSON（YAML 1.2 子集，无注释头，由 `json_content` 生成，由服务直接读取） |
-| `/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf` | 文件（systemd drop-in） | 始终 | 绑定运行账号（默认包模式）、清除 `EnvironmentFile=`、脱敏限制、前置校验与 `-noweb` 启动命令 |
+| `/etc/ddns-go/config.yml` | 文件，`root:ddns-go`，`0640`（上游 `tmpfiles.d` 可能重置为 `0664`） | 始终 | Cloudflare DDNS 配置 JSON（YAML 1.2 子集，无注释头，由 `json_content` 生成，由包单元直接读取） |
 
 运行时副作用：`systemd.enable` 维护 `ddns-go.service` 启用符号链接；首次覆盖已有 `/etc/ddns-go/config.yml` 时 dotm 会留存加密备份。

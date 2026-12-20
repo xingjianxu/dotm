@@ -1,14 +1,8 @@
 scope :system
 
 param :updates, merge: :by_key, default: {}
-param :interval_seconds, default: 300
 param :extra_config, merge: :by_key, default: {}
 param :package, default: "ddns-go", values: ["ddns-go", nil]
-
-interval = params[:interval_seconds]
-unless Integer === interval && (1..86400).cover?(interval)
-  raise "interval_seconds must be an integer in 1..86400"
-end
 
 extra = validate.extra_json(params[:extra_config])
 raise "extra_config accepts only lang" unless (extra.keys - ["lang"]).empty?
@@ -105,11 +99,9 @@ dns_config = updates.sort.map do |name, update|
 end
 
 config_path = "/etc/ddns-go/config.yml"
-dropin_path = "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf"
 config = json_content({ "dnsconf" => dns_config, "notallowwanaccess" => true }, merge: extra)
 # ddns-go has no offline validator, and its YAML parser otherwise accepts unknown keys.
 filter = resource_text("validate.jq").lines.map(&:strip).join(" ")
-filter_arg = filter.gsub(/[\\"]/) { |character| "\\#{character}" }
 check = ["/usr/bin/jq", "--exit-status", "--raw-input", "--slurp", filter, "%s"]
 
 unless params[:package].nil?
@@ -117,20 +109,4 @@ unless params[:package].nil?
   packages "jq"
 end
 file config_path, content: config, owner: "root", group: "ddns-go", mode: 0o640, validate: check
-
-systemd.dropin "ddns-go.service", "50-dotm-config.conf" do
-  unless params[:package].nil?
-    user "ddns-go"
-    group "ddns-go"
-  end
-  service "EnvironmentFile" => "",
-          "LimitCORE" => "0",
-          "StandardOutput" => "null",
-          "StandardError" => "null",
-          "ExecStartPre" => [
-            %q(:/bin/sh -ec 'test "$(/usr/bin/id -u)" -ne 0'),
-            %Q(:/usr/bin/jq --exit-status --raw-input --slurp "#{filter_arg}" #{config_path})
-          ],
-          "ExecStart" => ["", "/usr/bin/ddns-go -noweb -f #{interval} -c #{config_path}"]
-end
-systemd.enable "ddns-go.service", try_restart_on: [config_path, dropin_path]
+systemd.enable "ddns-go.service", try_restart_on: [config_path]

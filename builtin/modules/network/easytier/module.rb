@@ -88,7 +88,9 @@ end
 
 lines = [
   "# Managed by dotm (builtin/network/easytier)",
-  "dhcp = #{dhcp}"
+  "dhcp = #{dhcp}",
+  'rpc_portal = "127.0.0.1:0"',
+  'rpc_portal_whitelist = ["::1/128"]'
 ]
 lines << "ipv4 = \"#{ipv4}\"" if ipv4
 lines << "listeners = [#{listeners.map { |uri| "\"#{uri}\"" }.join(', ')}]"
@@ -101,26 +103,10 @@ tail.concat [
 tail.concat(extras)
 content = concat(lines.join("\n") + "\nnetwork_secret = ", key, "\n" + tail.join("\n") + "\n")
 
-config_path = "/etc/easytier/dotm.toml"
-dropin_path = "/etc/systemd/system/easytier.service.d/50-dotm-config.conf"
+config_path = "/etc/easytier/config.toml"
 # The TOML encoder always emits a double-quoted basic string, so an empty key has one spelling.
 check = %q(if /usr/bin/grep -qFx 'network_secret = ""' "$1"; then exit 1; fi; exec /usr/bin/easytier-core --check-config --config-file "$1")
 packages params[:package] unless params[:package].nil?
 file config_path, content: content, owner: "root", group: "easytier", mode: 0o640,
      validate: ["/bin/sh", "-ec", check, "sh", "%s"]
-
-quiet_check = (check + " >/dev/null 2>&1").gsub(/[\\"]/) { |character| "\\#{character}" }
-# EasyTier 2.6.4 requires a TCP RPC listener. An IPv6-only allowlist blocks its IPv4 clients.
-systemd.dropin "easytier.service", "50-dotm-config.conf" do
-  service "LimitCORE" => "0",
-          "StandardOutput" => "null",
-          "StandardError" => "null",
-          "ExecStartPre" => ":/bin/sh -ec \"#{quiet_check}\" sh #{config_path}",
-          "ExecStart" => [
-            "",
-            "/usr/bin/env -i /usr/bin/easytier-core --disable-env-parsing " \
-            "--rpc-portal=127.0.0.1:0 --rpc-portal-whitelist=::1/128 " \
-            "--console-log-level=off --file-log-level=off --config-file #{config_path}"
-          ]
-end
-systemd.enable "easytier.service", try_restart_on: [config_path, dropin_path]
+systemd.enable "easytier.service", try_restart_on: [config_path]

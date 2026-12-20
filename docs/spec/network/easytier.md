@@ -48,9 +48,8 @@ use_module "network/easytier",
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | 官方包 `easytier-core` | — | `package:` 非 `nil` | 提供核心程序、服务账号及 systemd 单元。 |
-| `/etc/easytier/dotm.toml` | `root:easytier`，`0640` | 始终声明 | 完整组网配置及目标端解密的密钥。 |
-| `/etc/systemd/system/easytier.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 直接指定配置文件，限制环境变量、RPC 监听、日志与 core 转储，并执行静默启动前校验。 |
-| `easytier.service` | Arch 包提供的 `easytier` 账号 | 始终声明 | 开机自启并启动；通过 `try_restart_on:` 监听 TOML 与 drop-in 内容变更后自动执行 `systemctl try-restart`。 |
+| `/etc/easytier/config.toml` | `root:easytier`，`0640` | 始终声明 | Arch 包自带路径的完整组网配置（含 `rpc_portal` 限制及目标端解密的密钥）。 |
+| `easytier.service` | Arch 包提供的 `easytier` 账号 | 始终声明 | 直接沿用包单元开机自启并运行；通过 `try_restart_on:` 监听 `/etc/easytier/config.toml` 内容变更后自动执行 `systemctl try-restart`。 |
 
 <!-- #endregion resources -->
 
@@ -60,9 +59,9 @@ use_module "network/easytier",
 
 - 模块始终以 `:easytier_rpc` 保留 `15888..15899`，即使仅配置 `peers:` 也会检查整段。`listeners:` 中实际监听的 TCP、UDP 端口去重升序后以 `:easytier` 登记占用，`peers:` 的远端端口不计入。保留段及监听端口均按端口号参与整机冲突检查。
 - **构建与解密**。Ruby 求值检查参数并生成确定性配置，保持 `reusable: true`。目标机用 age 解密密钥，检查 UTF-8、移除尾随 CR/LF，再以 TOML 基本字符串转义。空密钥会被拒绝。
-- **落盘与启动**。`easytier-core --check-config --config-file <路径>` 离线检查配置。落盘前校验失败时，当前配置和服务继续生效，本次跳过备份。每次启动也直接校验并读取 `root:easytier`、`0640` 的 `/etc/easytier/dotm.toml`（不依赖 `LoadCredential`）。端口占用、TUN 可用性及节点连通性在实际启动和组网时确认。
-- **管理边界**。EasyTier 2.6.4 始终创建 TCP 管理监听。模块将其绑定到 IPv4 回环，使用仅含 IPv6 回环的白名单，使所有 RPC 客户端请求被拒绝。用 systemd 服务状态、TUN 地址及节点连通性核验部署。
-- **诊断**。敏感文件的预览和落盘前校验结果隐藏明文。预启动校验屏蔽原始输出。守护进程忽略环境变量配置，关闭应用日志并丢弃原始进程输出。可从 systemd 查看启动和退出状态。
+- **落盘与启动**。`easytier-core --check-config --config-file <路径>` 离线检查配置。落盘前校验失败时，当前配置和服务继续生效，本次跳过备份。模块不再生成 `easytier.service.d` drop-in，直接由软件包自带的 `easytier.service` 读取 `root:easytier`、`0640` 的 `/etc/easytier/config.toml`。端口占用、TUN 可用性及节点连通性在实际启动和组网时确认。
+- **管理边界**。EasyTier 2.6.4 始终创建 TCP 管理监听。模块在 `/etc/easytier/config.toml` 顶层写入 `rpc_portal = "127.0.0.1:0"` 与 `rpc_portal_whitelist = ["::1/128"]`，将其绑定到 IPv4 回环并使用仅含 IPv6 回环的白名单，拒绝 RPC 客户端请求。用 systemd 服务状态、TUN 地址及节点连通性核验部署。
+- **诊断**。敏感文件的预览和落盘前校验结果隐藏明文。运行时日志与诊断沿用软件包自带的 `easytier.service` 默认行为，可通过 systemd 查看服务状态与日志。
 - Arch LiveCD 安装时调用原生配置检查并持久化服务设置。重启动作记为跳过，服务开机读取配置。
 
 <!-- #endregion validation -->
@@ -73,11 +72,11 @@ use_module "network/easytier",
 
 <!-- #region withdrawal -->
 
-应用前检查已有 EasyTier 单元、启动参数、监听和路由。模块使用独立的 `/etc/easytier/dotm.toml`，原先由 Arch 包使用的 `/etc/easytier/config.toml` 可用于迁移和恢复。首次覆盖已有的 `dotm.toml` 时，dotm 按组网密钥条目的授权公钥加密备份，并在应用结果中报告实际路径。
+应用前检查已有 EasyTier 单元、启动参数、监听和路由。模块直接管理 Arch 包自带路径 `/etc/easytier/config.toml`。首次覆盖已有的 `config.toml` 时，dotm 按组网密钥条目的授权公钥加密备份，并在应用结果中报告实际路径。
 
 1. **撤回单项**。从 `peers:` 或 `listeners:` 列表移除对应地址，或传 `nil` 清空其中一项。剩余配置仍须提供对等节点或监听。预览后应用，服务重启时会短暂中断组网。
-2. **撤回模块**。保留独立管理连接，移除模块调用，显式声明 `systemd.disable "easytier.service", scope: :system` 并应用。服务停止后，从预览处理 TOML 和 drop-in 删除候选。
-3. **恢复备份或原先配置**。恢复此前的启动方式时，检查 drop-in 已撤回和原配置可用。需要恢复加密备份时，用 `dotm decrypt` 写入仅管理员可访问的临时路径，校验通过后按旧服务要求恢复文件权限和启动配置，再重新加载 systemd。
+2. **撤回模块**。保留独立管理连接，移除模块调用，显式声明 `systemd.disable "easytier.service", scope: :system` 并应用。服务停止后，从预览处理 `/etc/easytier/config.toml` 删除候选。
+3. **恢复备份或原先配置**。需要恢复加密备份时，用 `dotm decrypt` 写入仅管理员可访问的临时路径，校验通过后按旧服务要求恢复 `/etc/easytier/config.toml` 与权限，再重新加载 systemd。
 4. **实机核验**。应用或恢复后核对管理通道、`systemctl status easytier.service`、实际 TUN 地址和节点互通，再结束旧管理连接。
 
 <!-- #endregion withdrawal -->
