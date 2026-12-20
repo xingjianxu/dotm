@@ -50,8 +50,7 @@ use_module "network/easytier",
 | 官方包 `easytier-core` | — | `package:` 非 `nil` | 提供核心程序、服务账号及 systemd 单元。 |
 | `/etc/easytier/dotm.toml` | `root:easytier`，`0640` | 始终声明 | 完整组网配置及目标端解密的密钥。 |
 | `/etc/systemd/system/easytier.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 直接指定配置文件，限制环境变量、RPC 监听、日志与 core 转储，并执行静默启动前校验。 |
-| `easytier.service` | Arch 包提供的 `easytier` 账号 | 始终声明 | 开机自启并启动。 |
-| `restart-easytier` | `root` | TOML 或 drop-in 变化 | 重启运行中的服务，重新加载配置。 |
+| `easytier.service` | Arch 包提供的 `easytier` 账号 | 始终声明 | 开机自启并启动；通过 `try_restart_on:` 监听 TOML 与 drop-in 内容变更后自动执行 `systemctl try-restart`。 |
 
 <!-- #endregion resources -->
 

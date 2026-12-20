@@ -49,6 +49,7 @@ fn default_local_dns_uses_the_packaged_service_and_validates_before_installation
     assert_eq!(unit.arguments, [json!("dnsmasq.service")]);
     assert_eq!(unit.attributes["enabled"], true);
     assert_eq!(unit.attributes["running"], true);
+    assert_eq!(unit.attributes["restart_on"], json!([CONFIG]));
     let f = file(&items);
     assert_eq!(
         f.attributes["validate"],
@@ -57,12 +58,7 @@ fn default_local_dns_uses_the_packaged_service_and_validates_before_installation
     assert_eq!(f.attributes["mode"], 0o644);
     assert_eq!(f.attributes["owner"], "root");
     assert_eq!(f.attributes["group"], "root");
-    let action = items.iter().find(|d| d.kind == "action").unwrap();
-    assert_eq!(action.attributes["watch"], json!([CONFIG]));
-    assert_eq!(
-        action.attributes["command"],
-        json!(["/usr/bin/systemctl", "restart", "dnsmasq.service"])
-    );
+    assert!(!items.iter().any(|d| d.kind == "action"));
     assert_eq!(
         config(&items),
         "# Managed by dotm (builtin/network/dnsmasq)\nbind-dynamic\ninterface=lo\n"

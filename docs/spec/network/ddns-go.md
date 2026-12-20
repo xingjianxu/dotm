@@ -63,8 +63,7 @@ use_module "network/ddns-go", updates: {
 | AUR 包 `ddns-go` 与官方包 `jq` | — | `package:` 非 `nil` | 提供程序、非 root 单元和离线校验器。参考包为 `ddns-go 6.18.2-1`。 |
 | `/etc/dotm/ddns-go.json` | `root:ddns-go`，`0640` | 始终声明 | JSON 格式的原生配置，含目标端解密的 Token。 |
 | `/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 清除 `EnvironmentFile=`，直接指定配置文件，设置同步间隔，关闭 Web 并屏蔽原始进程输出。 |
-| `ddns-go.service` | AUR 包提供的 `ddns-go` 账号 | 始终启用 | 开机自启并启动。 |
-| `restart-ddns-go` | `root` | 配置或 drop-in 变化 | 重启运行中的服务，使新配置生效。 |
+| `ddns-go.service` | AUR 包提供的 `ddns-go` 账号 | 始终启用 | 开机自启并启动；通过 `try_restart_on:` 监听配置与 drop-in 内容变更后自动执行 `systemctl try-restart`。 |
 
 <!-- #endregion resources -->
 

@@ -151,8 +151,7 @@ use_module "network/dae",
 - **端口声明**：始终声明 `port(:dae, default: 12345)`（`tproxy_port`）；配置 `dns[:bind]` 时额外声明 `port(:dae_dns, claim: ...)`。
 - **目录与文件写入**：始终以 `root:root`、`0600` 写入 `/etc/dae/config.dae`（含节点/订阅敏感项、路由规则、DNS、全局参数与受控 `extra_config`）；通过 `systemd.dropin` 写入 `/etc/systemd/system/dae.service.d/50-dotm-config.conf`（设置 `LimitCORE=0`、`StandardOutput=null`、`StandardError=null`，非回环 `dns[:bind]` 时附加 `Wants=`/`After=network-online.target`）。启用 `geo_data:` 时额外创建 `/etc/dae/assets`（`0755`）并写入带 SHA-256 指纹的 `geoip` / `geosite` 数据文件（`0644`）。
 - **服务与系统命令 / 动作**：
-  - `systemd.enable "dae.service"`；
-  - `action "restart-dae"`（`watch: ["/etc/dae/config.dae", "/etc/systemd/system/dae.service.d/50-dotm-config.conf", *asset_paths]`，`on_install: :skip`），执行 `/usr/bin/systemctl try-restart dae.service`。
+  - `systemd.enable "dae.service", try_restart_on: ["/etc/dae/config.dae", "/etc/systemd/system/dae.service.d/50-dotm-config.conf", *asset_paths]`：主配置、drop-in 或受管规则数据内容变更后自动执行 `systemctl try-restart dae.service`。
 - **校验动作**：`/etc/dae/config.dae` 落盘前运行 `/usr/bin/python -I -B -c <validate.py> %s`（禁用 core dump、校验节点/订阅 URI，并在输入路径不以 `.dae` 结尾时创建同目录临时符号链接 `<path>.dae` 后静默运行 `/usr/bin/dae validate -c <candidate>`，结束时删除临时符号链接）。
 
 ### 产出文件与目录

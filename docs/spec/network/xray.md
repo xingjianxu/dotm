@@ -90,8 +90,7 @@ use_module "network/xray",
 | --- | --- | --- | --- |
 | `aur_packages` | — | `package:` 非 `nil`（默认 `"xray-bin"`） | 通过 AUR 安装 `xray-bin` 或 `xray`。 |
 | `/etc/xray/config.json` | `root:xray`，`0640` | 始终声明 | 整份确定性 JSON 配置（无注释头）；供包自带 `User=xray` 的 `xray.service` 直接读取，包含敏感片段时预览隐藏内容。 |
-| `systemd.enable "xray.service"` | — | 始终声明 | 确保软件包自带的 `xray.service` 开机自启并处于运行状态。 |
-| `action "restart-xray"` | `root` | 监听 `/etc/xray/config.json` | 内容变更后先脱敏校验 `/etc/xray/config.json`，通过后重启 `xray.service`。 |
+| `systemd.enable "xray.service", restart_on: ["/etc/xray/config.json"]` | — | 始终声明 | 确保软件包自带的 `xray.service` 开机自启并运行；`/etc/xray/config.json` 内容变更后自动触发 `systemctl restart xray.service`。 |
 
 <!-- #endregion resources -->
 
@@ -103,8 +102,8 @@ use_module "network/xray",
 - 客户端的多个入站使用同号端口时，须先通过监听地址重叠检查。地址互不重叠时，这些入站均以 `shared: true` 登记。其他未声明共享的服务仍会与之冲突。
 - **目标端落盘前校验（`validate:`）**：替换 `/etc/xray/config.json` 前，dotm 对同目录暂存文件执行 `["/bin/sh", "-ec", 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"', "sh", "%s"]`（通过标准输入读取，绕过无 `.json` 后缀限制且不复制明文）。校验失败时原文件保持不变且不创建备份；含敏感片段时目标端自动屏蔽校验器的 stdout/stderr。
 - **直接沿用包单元**：模块不再生成 `xray.service.d` drop-in，直接由软件包自带的 `xray.service`（`User=xray`）读取 `root:xray`、`0640` 的 `/etc/xray/config.json`。若选用 `package: "xray"`（其单元默认使用 `-confdir /etc/xray/`），须避免在 `/etc/xray/` 保留其他多余的配置文件。
-- **敏感信息防泄漏红线**：`restart-xray` 丢弃 Xray 校验进程的原始 stdout/stderr，失败时仅输出 `xray configuration test failed (details redacted)` 并退出 1，确保解密凭据与原始诊断绝不进入应用错误输出或 SQLite 状态库。动作失败后，修正配置重新 `apply` 即可重试。
-- Arch LiveCD 安装时仍用 `xray run -test` 检查暂存配置并屏蔽含凭据诊断。重启动作记为跳过，`xray.service` 开机加载。
+- **敏感信息防泄漏红线**：含敏感片段时目标端自动屏蔽落盘前 `validate:` 校验器的原始 stdout/stderr，确保解密凭据与原始诊断绝不进入应用错误输出或 SQLite 状态库；重启动作通过 `systemd.enable` 内建 `restart_on:` 触发，不再执行重启前二次 `xray run -test`。失败后修正配置重新 `apply` 即可重试。
+- Arch LiveCD 安装时仍用 `xray run -test` 检查暂存配置并屏蔽含凭据诊断。`restart_on:` 重启记为跳过，`xray.service` 开机加载。
 
 <!-- #endregion validation -->
 
@@ -117,7 +116,7 @@ use_module "network/xray",
 - **首次覆盖与敏感备份**：首次替换未受管文件时，dotm 在原目录留存 `.bak`（或顺延编号）备份。当生成的 `/etc/xray/config.json` 引用敏感项时，原 JSON 备份使用工作区 age 公钥加密。新建文件、内容未变、仅改属性或更新已受管文件均不产生首次覆盖备份。
 - **撤回与恢复步骤**：
   1. **单项调整与取消**：修改节点或入站参数、或通过 `extra_config: { <key>: nil }` 取消继承的扩展段后重新 `apply`，将经落盘前校验后原子更新并重启服务。
-  2. **撤回整个模块**：移除最后一条 `xray` 声明后，`/etc/xray/config.json` 进入受管文件删除候选（可保留、确认删除或延期），同时撤回 `restart-xray` 动作；已有软件包与 `xray.service` 启用/运行状态需按需处理。
+  2. **撤回整个模块**：移除最后一条 `xray` 声明后，`/etc/xray/config.json` 进入受管文件删除候选（可保留、确认删除或延期），同时移除 `restart_on:` 变更触发；已有软件包与 `xray.service` 启用/运行状态需按需处理。
   3. **恢复接管前配置**：结束对应文件管理后，从原目录 `.bak` 或编号备份恢复配置（若为加密 JSON 备份，先用对应私钥通过 `dotm decrypt` 解密并保持 `root:xray`、`0640`）。
   4. **校验并重启服务**：使用 `/usr/bin/xray run -test -config /etc/xray/config.json` 校验无误后，执行 `systemctl restart xray.service` 验证运行状态。
 

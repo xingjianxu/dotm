@@ -132,5 +132,4 @@ packages params[:package] if params[:package]
 path = "/etc/dnsmasq.conf"
 file path, owner: "root", group: "root", mode: 0o644, content: lines.join("\n") + "\n",
   validate: ["/usr/bin/dnsmasq", "--test", "-C", "%s"]
-systemd.enable "dnsmasq.service"
-action "restart-dnsmasq", watch: [path], on_install: :skip, command: ["/usr/bin/systemctl", "restart", "dnsmasq.service"]
+systemd.enable "dnsmasq.service", restart_on: [path]

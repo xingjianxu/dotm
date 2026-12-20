@@ -183,7 +183,5 @@ systemd.dropin unit, drop_in do
   end
   service "LimitCORE" => "0", "StandardOutput" => "null", "StandardError" => "null"
 end
-systemd.enable unit
 asset_paths = geo_files.values.map { |filename| "#{assets}/#{filename}" }
-action "restart-dae", watch: [config, "/etc/systemd/system/#{unit}.d/#{drop_in}", *asset_paths],
-       on_install: :skip, command: ["/usr/bin/systemctl", "try-restart", unit]
+systemd.enable unit, try_restart_on: [config, "/etc/systemd/system/#{unit}.d/#{drop_in}", *asset_paths]

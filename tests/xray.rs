@@ -133,20 +133,9 @@ fn server_defaults_manage_direct_config_enablement_and_restart() {
         assert_eq!(service.attributes["scope"], "system");
         assert_eq!(service.attributes["enabled"], true);
         assert_eq!(service.attributes["running"], true);
+        assert_eq!(service.attributes["restart_on"], json!([CONFIG]));
         assert_eq!(service.target_user, None);
-
-        let action = declaration(&declarations, "restart-xray");
-        assert_eq!(action.kind, "action");
-        assert_eq!(action.target_user, None);
-        assert_eq!(action.attributes["watch"], json!([CONFIG]));
-        assert_eq!(
-            action.attributes["command"],
-            json!([
-                "/bin/sh",
-                "-ec",
-                r#"/usr/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1 || { echo "xray configuration test failed (details redacted)" >&2; exit 1; }; /usr/bin/systemctl restart xray.service"#
-            ])
-        );
+        assert!(!declarations.iter().any(|item| item.kind == "action"));
 
         let config = config(&declarations, &secrets);
         assert_eq!(config["log"]["loglevel"], "warning");

@@ -250,21 +250,8 @@ fn defaults_register_the_port_and_declare_the_sensitive_system_service() {
     assert_eq!(unit.attributes["scope"], "system");
     assert_eq!(unit.attributes["enabled"], true);
     assert_eq!(unit.attributes["running"], true);
-
-    let action = declaration(declarations, "action", "restart-dae");
-    assert_eq!(action.attributes["watch"], json!([CONFIG, DROPIN]));
-    assert_eq!(
-        action.attributes["command"],
-        json!(["/usr/bin/systemctl", "try-restart", "dae.service"])
-    );
-    assert_eq!(
-        action
-            .attributes
-            .get("on_install")
-            .and_then(|value| value.as_str())
-            .unwrap_or("skip"),
-        "skip"
-    );
+    assert_eq!(unit.attributes["try_restart_on"], json!([CONFIG, DROPIN]));
+    assert!(!declarations.iter().any(|d| d.kind == "action"));
 }
 
 #[test]
@@ -571,7 +558,7 @@ fn renders_ordered_native_routing_and_dns_with_workspace_geo_assets() {
         json!(directory.attributes),
         json!({"group": "root", "mode": 0o755, "owner": "root"})
     );
-    let action = declaration(&output.declarations, "action", "restart-dae");
+    let unit = declaration(&output.declarations, "systemd_unit", "dae.service");
     for (name, path, expected) in [("geoip", &geoip, GEOIP), ("geosite", &geosite, GEOSITE)] {
         let file = declaration(&output.declarations, "file", path);
         assert_eq!(
@@ -587,7 +574,7 @@ fn renders_ordered_native_routing_and_dns_with_workspace_geo_assets() {
             format!("{:x}", Sha256::digest(expected))
         );
         assert!(
-            action.attributes["watch"]
+            unit.attributes["try_restart_on"]
                 .as_array()
                 .unwrap()
                 .contains(&json!(path))

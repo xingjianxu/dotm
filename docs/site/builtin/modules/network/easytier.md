@@ -100,8 +100,7 @@ dotm secret edit secrets/easytier.office.age
 - **端口声明**：始终预留 `port(:easytier_rpc, reserve: 15888..15899)`；配置了 `listeners` 时额外声明 `port(:easytier, claim: ...)`。
 - **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:easytier`、`0640` 写入 `/etc/easytier/dotm.toml`（首行 `# Managed by dotm (builtin/network/easytier)`，含解密后的 `network_secret`、节点/监听、`[flags]` 与受控 `extra_config`），并通过 `systemd.dropin` 写入 `/etc/systemd/system/easytier.service.d/50-dotm-config.conf`（配置 `LimitCORE=0`、`StandardOutput=null`、`StandardError=null`、`ExecStartPre` 静默校验，以及用 `env -i` 清空环境变量后直接以 `--config-file /etc/easytier/dotm.toml` 启动 `easytier-core` 的 `ExecStart`）。
 - **服务与系统命令 / 动作**：
-  - `systemd.enable "easytier.service"`；
-  - `action "restart-easytier"`（`watch: ["/etc/easytier/dotm.toml", "/etc/systemd/system/easytier.service.d/50-dotm-config.conf"]`，`on_install: :skip`），执行 `/usr/bin/systemctl try-restart easytier.service`。
+  - `systemd.enable "easytier.service", try_restart_on: ["/etc/easytier/dotm.toml", "/etc/systemd/system/easytier.service.d/50-dotm-config.conf"]`：配置或 drop-in 内容变更后自动执行 `systemctl try-restart easytier.service`。
 - **校验动作**：落盘前与 `ExecStartPre` 均运行 `/bin/sh -ec` 拒绝空 `network_secret = ""` 并执行 `/usr/bin/easytier-core --check-config --config-file "$1"`（服务启动前重定向输出以防泄漏）。
 
 ### 产出文件与目录

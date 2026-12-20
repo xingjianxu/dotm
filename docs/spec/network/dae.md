@@ -89,8 +89,7 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 | `/etc/dae/assets/geoip-<sha256>.dat`、`geosite-<sha256>.dat` | `root:root`，`0644` | 设置 `geo_data:` | 文件名使用各自内容的 SHA-256。 |
 | `/etc/dae/config.dae` | `root:root`，`0600` | 始终声明 | 原生主配置，含目标端解密的节点或订阅。 |
 | `/etc/systemd/system/dae.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 限制含凭据的诊断和 core 转储。绑定非回环 DNS 地址时排在 `network-online.target` 之后。 |
-| `systemd.enable "dae.service"` | — | 始终声明 | 使用包提供的服务入口，设置开机自启并确保运行。 |
-| `action "restart-dae"` | `root` | 主配置、drop-in 或受管规则数据内容变化 | 用 `systemctl try-restart dae.service` 重启运行中的服务。 |
+| `systemd.enable "dae.service", try_restart_on: [...]` | — | 始终声明 | 使用包提供的服务入口，设置开机自启并确保运行；主配置、drop-in 或受管规则数据内容变化后自动执行 `systemctl try-restart dae.service`。 |
 
 <!-- #endregion resources -->
 
@@ -103,10 +102,10 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 - **落盘前校验**。应用时目标机用 age 解密，检查 UTF-8 并移除尾随 CR/LF，按 `format: :json_string` 转义节点或订阅。`validate:` 用 Python 标准库离线检查 URI，再用 `/usr/bin/dae validate -c <路径>` 检查最终配置和规则引用的数据。为满足 dae 的 `.dae` 后缀要求，校验器在同目录创建并清理指向暂存文件的临时链接。失败时清理暂存文件、保留原配置及已有备份，本次不生成该文件的备份，也不执行重启动作。dotm 隐藏敏感文件校验输出。
 - **首次安装软件包**。若 pacman 在预检之后创建默认配置，而本轮预览未列出覆盖所需的加密备份，dotm 保留已安装的软件包及其原配置并停止。重新预览核对备份，再应用一次。
 - **首次在线启用 LAN 绑定**。使用默认的 `auto_config_kernel_parameter: false` 时，先将 LAN 接口、地址和 `system/base` 的转发设置作为基础配置应用，再启用 dae。dotm 在普通应用中先启动需启用的服务，后执行 `apply-system-sysctl`。在目标机确认 `net.ipv4.ip_forward` 已为 `1`，且每个代理 LAN 的 IPv4、IPv6 接口转发均为 `1`。dae 2.1.3 即使搭配仅启用 IPv4 的 PPPoE，也会检查 LAN 的 `net/ipv6/conf/<LAN>/forwarding`。启用 IPv4 全局转发后，将 `net.ipv4.conf.all.send_redirects` 和每个代理 LAN 的 `net/ipv4/conf/<LAN>/send_redirects` 均设为 `0`，并在启动 dae 前确认实际值。
-- **运行**。`systemd.enable` 启用包提供的服务。配置、drop-in 或受管规则数据内容变化后，`restart-dae` 让已运行的服务读取新配置。systemd 屏蔽进程原始输出并限制 core 转储，继续报告单元状态和退出码。离线校验通过后，仍须在服务运行时核验接口、端口占用、eBPF 加载、实际命中规则以及节点认证与连通性。
+- **运行**。`systemd.enable` 启用包提供的服务。配置、drop-in 或受管规则数据内容变化后，内建 `try_restart_on:` 让已运行的服务读取新配置。systemd 屏蔽进程原始输出并限制 core 转储，继续报告单元状态和退出码。离线校验通过后，仍须在服务运行时核验接口、端口占用、eBPF 加载、实际命中规则以及节点认证与连通性。
 - **DNS 监听就绪**。首次启用非回环 DNS 监听前，用 `ip address show dev <接口>` 确认该接口已有配置的监听地址。`network-online.target` 的就绪范围取决于网络管理器。若地址晚于 dae 启动或曾暂时消失，待地址恢复后用 `ss -lntu` 检查监听，并向 `dns.bind:` 地址和端口发起本地探测。即使 `dae.service` 显示 `active`，监听缺失时也需要重启服务，再验证声明的 TCP、UDP 协议。
 - **订阅下载**。配置 `disable_waiting_network: true` 跳过 dae 启动时的通用外网探测。dae 在运行时下载订阅，按照自身 HTTP 客户端规则处理重定向。请使用可信的订阅源并确认其重定向保持 HTTPS。dae 2.1.3 将有效的远程订阅缓存到 `/etc/dae/persist.d/`，新建目录和缓存文件的权限分别为 `0700` 和 `0600`，获取失败时可使用已有缓存。[dae 订阅与缓存实现](https://github.com/daeuniverse/dae/blob/v2.1.3/common/subscription/subscription.go)
-- **Arch LiveCD 安装**。使用目标根的校验工具检查暂存配置，持久化服务开机启用状态。即时启停和 `restart-dae` 在安装阶段跳过，服务从目标系统开机时加载配置。
+- **Arch LiveCD 安装**。使用目标根的校验工具检查暂存配置，持久化服务开机启用状态。即时启停和 `try_restart_on:` 重启在安装阶段跳过，服务从目标系统开机时加载配置。
 
 <!-- #endregion validation -->
 

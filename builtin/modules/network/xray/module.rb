@@ -438,15 +438,8 @@ rendered_config = json_content(config_object, merge: extra_config.empty? ? nil :
 
 config_path = "/etc/xray/config.json"
 xray_bin = "/usr/bin/xray"
-redact_test_output = '>/dev/null 2>&1 || { echo "xray configuration test failed (details redacted)" >&2; exit 1; }'
 
 aur_packages params[:package] unless params[:package].nil?
 file config_path, content: rendered_config, owner: "root", group: "xray", mode: 0o640,
      validate: ["/bin/sh", "-ec", %(exec #{xray_bin} run -test -format json -c stdin: < "$1"), "sh", "%s"]
-systemd.enable "xray.service"
-action "restart-xray",
-       watch: [config_path],
-       on_install: :skip, command: [
-         "/bin/sh", "-ec",
-         "#{xray_bin} run -test -config #{config_path} #{redact_test_output}; /usr/bin/systemctl restart xray.service"
-       ]
+systemd.enable "xray.service", restart_on: [config_path]

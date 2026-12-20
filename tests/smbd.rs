@@ -152,6 +152,15 @@ fn discovery_respects_explicit_interfaces_and_leaves_default_name_to_daemons() {
             .all(|item| item.kind != "packages")
     );
     assert_unit(&bundle, "wsdd.service", true);
+    let wsdd_unit = declaration(&bundle, "systemd_unit", "wsdd.service");
+    assert_eq!(wsdd_unit.attributes["try_restart_on"], json!([WSD]));
+    assert!(
+        !bundle
+            .manifest
+            .declarations
+            .iter()
+            .any(|item| item.kind == "action" && item.arguments == [json!("restart-wsdd")])
+    );
 
     put(
         root.path(),
