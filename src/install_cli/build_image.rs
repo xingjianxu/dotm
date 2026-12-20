@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use dotm::bundle::{self, BlobData, BlobFragment, VerifiedBundle};
+use nix::sys::statfs::{TMPFS_MAGIC, statfs};
 use serde_json::{Value, json};
 use tempfile::{Builder, TempDir};
 
@@ -12,7 +13,7 @@ use super::BuildImageArgs;
 use super::generate::{
     DEFAULT_ARCH_MIRROR, DSL, MODULES, bash, boot_query, check_inputs, check_resource_conflicts,
     checked, create_staged_file, default_esp_masks, file_sha256, lock_publication, native_arch,
-    normalize_arch_mirror, prepare_offline, recheck_evaluators, replaceable_output,
+    normalize_arch_mirror, prepare_resources, recheck_evaluators, replaceable_output,
     report_bundle_error, requirements, secret_blobs, set_boot_options, write_json,
 };
 use crate::disk_cli::{self, DiskError, ScriptSources};
@@ -138,7 +139,8 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         .prefix(".dotm-image-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&parent)?;
-    let description = staged.path().join("description");
+    let secret_stage = create_sensitive_tempdir()?;
+    let description = secret_stage.path().join("description");
     DirBuilder::new().mode(0o700).create(&description)?;
     for (name, path) in MODULES {
         let source = scripts.read(path)?;
@@ -229,17 +231,14 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
     )?;
     write_json(&description.join("requirements.json"), &requirements)?;
 
-    let archive = staged.path().join("resources.tar.zst");
-    let (_manifest_sha, _sources) = prepare_offline(
+    let (resources_dir, _manifest_sha, _manifest, _selected) = prepare_resources(
         &description,
         staged.path(),
         channel,
         cli_mirror.as_deref(),
         host_mirror.as_deref(),
         &requirements,
-        &archive,
     )?;
-    let resources_dir = staged.path().join("resources");
 
     let image_staged = staged.path().join("image.raw");
     let build_output = bash()
@@ -263,6 +262,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         check_inputs(&workspace, &built, &evaluated)?;
         recheck_evaluators(&workspace, host, &built, &evaluated, &mut scripts)?;
         scripts.check_current()?;
+        fs::File::open(&image_staged)?.sync_all()?;
         publish_image(&staged, &image_staged, output)?;
         directory.sync_all()?;
     }
@@ -290,6 +290,38 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         "{ok} 已生成 {display_output}\n  {sha_label}  {image_sha}\n  {size_label}  {total_mib} MiB\n  {repart_label}  {repart_files}\n  写入磁盘  dd if={display_output} of=/dev/<目标盘> bs=4M status=progress conv=fsync",
     )?;
     Ok(0)
+}
+
+fn create_sensitive_tempdir() -> io::Result<TempDir> {
+    let mut last_error = None;
+    for candidate in ["/run", "/dev/shm"] {
+        let path = Path::new(candidate);
+        let stat = match statfs(path) {
+            Ok(stat) => stat,
+            Err(error) => {
+                last_error = Some(io::Error::from(error));
+                continue;
+            }
+        };
+        if stat.filesystem_type() != TMPFS_MAGIC {
+            last_error = Some(io::Error::other(format!("{candidate} 不是 tmpfs")));
+            continue;
+        }
+        match Builder::new()
+            .prefix(".dotm-image-secret-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(path)
+        {
+            Ok(dir) => return Ok(dir),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(io::Error::other(format!(
+        "无法在 /run 或 /dev/shm 的 tmpfs 上创建敏感暂存目录: {}",
+        last_error
+            .map(|error| error.to_string())
+            .unwrap_or_else(|| "无可用路径".to_owned())
+    )))
 }
 
 fn decrypt_secret_blobs(
@@ -652,5 +684,103 @@ mod tests {
         assert!(!lines[0].contains("x-systemd.growfs"));
         assert!(lines[1].contains("subvol=@root,x-systemd.growfs"));
         assert!(!lines[2].contains("x-systemd.growfs"));
+    }
+
+    #[test]
+    fn build_image_plan_validates_extra_partition_fs_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_plan = |name: &str, extra: Value| {
+            let path = dir.path().join(name);
+            fs::create_dir_all(&path).unwrap();
+            write_json(
+                &path.join("layout.json"),
+                &json!({
+                    "schema": 1,
+                    "devices": [{"name": "sys", "device": "runtime", "table": "gpt"}],
+                    "partitions": [
+                        {"disk": 0, "num": 1, "name": "esp", "size": "1024", "type": "esp", "label": "ESP", "fs": "vfat", "fslabel": "ESP"},
+                        {"disk": 0, "num": 2, "name": "root", "size": "remaining", "type": "linux", "label": "ROOT", "fs": "xfs", "fslabel": "ROOT"},
+                        extra,
+                    ],
+                    "mounts": [
+                        {"part": 0, "path": "/boot", "subvol": "", "options": "umask=0077", "store": 0},
+                        {"part": 1, "path": "/", "subvol": "", "options": "defaults", "store": 0},
+                        {"part": 2, "path": "/data", "subvol": "", "options": "defaults", "store": 0},
+                    ],
+                    "snapshots": [],
+                }),
+            )
+            .unwrap();
+            write_json(
+                &path.join("install.json"),
+                &json!({
+                    "schema": 1,
+                    "host": "lab",
+                    "kernels": ["linux"],
+                    "kernel_params": [],
+                }),
+            )
+            .unwrap();
+            std::process::Command::new("python3")
+                .args(["-I", BUILD_IMAGE_PY, "plan"])
+                .arg(&path)
+                .output()
+                .unwrap()
+        };
+
+        let xfs_too_long = run_plan(
+            "xfs-long",
+            json!({"disk": 0, "num": 3, "name": "data", "size": "4096", "type": "linux", "label": "THIS_LABEL_IS_OVER_12", "fs": "xfs", "fslabel": ""}),
+        );
+        assert!(!xfs_too_long.status.success());
+        assert!(
+            String::from_utf8_lossy(&xfs_too_long.stderr).contains("超过 xfs 文件系统上限 12 字节")
+        );
+
+        let vfat_too_long = run_plan(
+            "vfat-long",
+            json!({"disk": 0, "num": 3, "name": "data", "size": "4096", "type": "linux", "label": "DATA", "fs": "vfat", "fslabel": "ABCDEFGHIJKL"}),
+        );
+        assert!(!vfat_too_long.status.success());
+        assert!(
+            String::from_utf8_lossy(&vfat_too_long.stderr)
+                .contains("超过 vfat 文件系统上限 11 字节")
+        );
+
+        let vfat_lowercase = run_plan(
+            "vfat-lower",
+            json!({"disk": 0, "num": 3, "name": "data", "size": "4096", "type": "linux", "label": "DATA", "fs": "vfat", "fslabel": "data"}),
+        );
+        assert!(!vfat_lowercase.status.success());
+        assert!(String::from_utf8_lossy(&vfat_lowercase.stderr).contains("vfat 标签不合法"));
+
+        let vfat_no_name = run_plan(
+            "vfat-no-name",
+            json!({"disk": 0, "num": 3, "name": "data", "size": "4096", "type": "linux", "label": "DATA", "fs": "vfat", "fslabel": "NO NAME"}),
+        );
+        assert!(!vfat_no_name.status.success());
+        assert!(String::from_utf8_lossy(&vfat_no_name.stderr).contains("vfat 标签不合法"));
+
+        let prefers_fslabel = run_plan(
+            "prefer-fslabel",
+            json!({"disk": 0, "num": 3, "name": "data", "size": "4096", "type": "linux", "label": "VERY_LONG_GPT_LABEL_OVER_12", "fs": "xfs", "fslabel": "DATA_XFS"}),
+        );
+        assert!(
+            prefers_fslabel.status.success(),
+            "{}",
+            String::from_utf8_lossy(&prefers_fslabel.stderr)
+        );
+        let parsed: Value = serde_json::from_slice(&prefers_fslabel.stdout).unwrap();
+        let conf = parsed["repart_files"]["30-data.conf"].as_str().unwrap();
+        assert!(conf.contains("Label=DATA_XFS\n"));
+    }
+
+    #[test]
+    fn create_sensitive_tempdir_uses_private_tmpfs() {
+        let dir = create_sensitive_tempdir().unwrap();
+        let stat = statfs(dir.path()).unwrap();
+        assert_eq!(stat.filesystem_type(), TMPFS_MAGIC);
+        let mode = fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
     }
 }
