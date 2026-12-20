@@ -8,7 +8,6 @@ use tempfile::TempDir;
 
 const HOST: &str = "hosts/lab.rb";
 const CONFIG: &str = "/etc/samba/smb.conf";
-const LAUNCHER: &str = "/etc/samba/dotm-smbd-interfaces.sh";
 const WSD: &str = "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf";
 
 fn put(root: &Path, name: &str, content: &str) {
@@ -133,7 +132,7 @@ fn defaults_bind_smb_on_all_interfaces_and_leave_name_to_the_target() {
 }
 
 #[test]
-fn discovery_respects_explicit_interfaces_and_leaves_default_name_to_daemons() {
+fn discovery_uses_native_samba_and_passes_names_to_wsdd() {
     let root = TempDir::new().unwrap();
     put(
         root.path(),
@@ -165,38 +164,35 @@ fn discovery_respects_explicit_interfaces_and_leaves_default_name_to_daemons() {
     put(
         root.path(),
         HOST,
-        "use_module 'network/smbd', interfaces: ['enp2s0', 'br-lan', 'lo', 'br-lan'], \
-         server_name: 'files', workgroup: 'LAB', discovery: [:wsd, :netbios]\n",
+        "use_module 'network/smbd', server_name: 'files', workgroup: 'LAB', \
+         discovery: [:wsd, :netbios]\n",
     );
     let bundle = build(root.path());
     let config = rendered(&bundle, CONFIG);
-    assert!(config.contains("bind interfaces only = yes\n"));
-    assert!(config.contains("interfaces = 127.0.0.1/32 ::1\n"));
-    let launcher = rendered(&bundle, LAUNCHER);
-    assert!(launcher.contains("for interface in br-lan enp2s0; do"));
-    assert!(launcher.contains(r#"addresses="127.0.0.1/32 ::1""#));
-    assert!(launcher.contains(r#"--option="interfaces=$addresses""#));
-    for (unit, daemon, opts) in [
-        ("smb", "smbd", "$SMBDOPTIONS"),
-        ("nmb", "nmbd", "$NMBDOPTIONS"),
-    ] {
-        assert!(
-            rendered(
-                &bundle,
-                &format!("/etc/systemd/system/{unit}.service.d/50-dotm-config.conf")
-            )
-            .contains(&format!(
-                "ExecStart=/bin/sh {LAUNCHER} /usr/bin/{daemon} {opts}"
-            ))
-        );
-    }
+    assert!(config.contains("bind interfaces only = no\n"));
+    assert!(!config.contains("\ninterfaces = "));
     assert!(config.contains("netbios name = files\n"));
     assert!(config.contains("smb ports = 445 139\n"));
     assert!(config.contains("disable netbios = no\n"));
-    assert!(
-        rendered(&bundle, WSD)
-            .contains("--workgroup LAB --hostname files --interface br-lan --interface enp2s0")
-    );
+    let wsd = rendered(&bundle, WSD);
+    assert!(wsd.contains("--workgroup LAB --hostname files"), "{wsd}");
+    assert!(!wsd.contains("--interface"), "{wsd}");
+    for removed in [
+        "/etc/samba/dotm-smbd-interfaces.sh",
+        "/etc/systemd/system/smb.service.d/50-dotm-config.conf",
+        "/etc/systemd/system/nmb.service.d/50-dotm-config.conf",
+    ] {
+        assert!(
+            bundle
+                .manifest
+                .declarations
+                .iter()
+                .all(|item| !item.arguments.contains(&json!(removed))),
+            "unexpected declaration for {removed}"
+        );
+    }
+    let restart = declaration(&bundle, "action", "restart-smbd");
+    assert_eq!(restart.attributes["watch"], json!([CONFIG]));
     declaration(&bundle, "packages", "wsdd");
     assert_unit(&bundle, "nmb.service", true);
 }
@@ -221,20 +217,20 @@ fn fixed_addresses_are_rendered_for_the_native_samba_service() {
     let config = rendered(&bundle, CONFIG);
     assert!(config.contains("bind interfaces only = yes\n"));
     assert!(config.contains("interfaces = 127.0.0.1/32 ::1 192.0.2.53/32 2001:db8::53\n"));
-    assert!(
-        !rendered(
-            &bundle,
-            "/etc/systemd/system/smb.service.d/50-dotm-config.conf"
-        )
-        .contains("ExecStart=")
-    );
-    assert!(
-        bundle
-            .manifest
-            .declarations
-            .iter()
-            .all(|item| item.arguments != [json!(LAUNCHER)])
-    );
+    for removed in [
+        "/etc/samba/dotm-smbd-interfaces.sh",
+        "/etc/systemd/system/smb.service.d/50-dotm-config.conf",
+        "/etc/systemd/system/nmb.service.d/50-dotm-config.conf",
+    ] {
+        assert!(
+            bundle
+                .manifest
+                .declarations
+                .iter()
+                .all(|item| !item.arguments.contains(&json!(removed))),
+            "unexpected declaration for {removed}"
+        );
+    }
     assert_unit(&bundle, "smb.service", true);
     assert_unit(&bundle, "nmb.service", false);
     assert_unit(&bundle, "wsdd.service", false);
@@ -288,9 +284,7 @@ fn rejects_invalid_or_out_of_scope_declarations() {
     let root = TempDir::new().unwrap();
     for (params, reason) in [
         ("package: 'smbclient'", "package"),
-        ("interfaces: []", "interfaces"),
-        ("interfaces: 'eth*'", "interfaces"),
-        ("interfaces: '192.168.0.1'", "interfaces"),
+        ("interfaces: 'eth0'", "interfaces"),
         ("listen_addresses: []", "listen_addresses"),
         ("listen_addresses: '0.0.0.0'", "listen_addresses"),
         ("listen_addresses: '::'", "listen_addresses"),
@@ -299,10 +293,6 @@ fn rejects_invalid_or_out_of_scope_declarations() {
         ("listen_addresses: 'fe80::1'", "listen_addresses"),
         ("listen_addresses: '::ffff:192.0.2.53'", "listen_addresses"),
         ("listen_addresses: '192.0.2.0/24'", "listen_addresses"),
-        (
-            "listen_addresses: '192.0.2.53', interfaces: 'eth0'",
-            "interfaces",
-        ),
         (
             "listen_addresses: '192.0.2.53', discovery: :netbios",
             "discovery",

@@ -190,7 +190,7 @@ const builtinModules = [
     pkg: 'samba，启用 WSD 时另装 wsdd',
     pkgSource: 'official',
     summary: '管理 Samba 认证共享与访客共享，可启用 WSD 或 NetBIOS 发现，落盘前通过 testparm 校验。',
-    targets: '/etc/samba/smb.conf · /etc/samba/dotm-smbd-interfaces.sh · /etc/systemd/system/smb.service.d/50-dotm-config.conf · /etc/systemd/system/nmb.service.d/50-dotm-config.conf · /etc/systemd/system/wsdd.service.d/50-dotm-config.conf',
+    targets: '/etc/samba/smb.conf · /etc/systemd/system/wsdd.service.d/50-dotm-config.conf',
   },
   {
     name: 'network/ssh',

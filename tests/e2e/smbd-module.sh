@@ -14,14 +14,9 @@ remote() { timeout 5m ssh -T -F "$config" "$@"; }
 root_b() { remote admin-b "sudo -n $*"; }
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-smbd.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
-cleanup_host_alias=false
 cleanup_fixed_addresses=false
 cleanup() {
     on_a 'for credential in auth-*; do if [[ -f $credential ]]; then unlink "$credential"; fi; done' || true
-    if $cleanup_host_alias; then
-        root_b 'bash -c "if [[ -f /srv/dotm-smbd/original.hosts ]]; then cp -p /srv/dotm-smbd/original.hosts /etc/hosts; fi"' || true
-        root_b 'ip link delete 127.0.0.1' 2>/dev/null || true
-    fi
     if $cleanup_fixed_addresses; then
         root_b "ip link delete '$target'" || true
         root_b "ip -6 addr del '$fixed_ipv6/64' dev '$lan'" || true
@@ -134,6 +129,10 @@ set -euo pipefail
 pacman -Q samba wsdd
 stat -c '%a %U:%G' /etc/samba/smb.conf /etc/systemd/system/wsdd.service.d/50-dotm-config.conf |
     diff - <(printf '644 root:root\n644 root:root\n')
+[[ ! -e /etc/samba/dotm-smbd-interfaces.sh ]]
+for service in smb nmb; do
+    [[ ! -e /etc/systemd/system/$service.service.d/50-dotm-config.conf ]]
+done
 cmp /etc/samba/smb.conf.bak /srv/dotm-smbd/original.conf
 testparm -s --parameter-name='netbios name' /etc/samba/smb.conf | tr '[:lower:]' '[:upper:]' | grep -Fx "$1"
 testparm -s --parameter-name='server string' /etc/samba/smb.conf | grep -Fx 'dotm acceptance fixture'
@@ -249,7 +248,7 @@ netbios() {
 record 0 wsd-hostname wsd "$expected_name" WORKGROUP
 record 0 netbios-hostname netbios "$expected_name"
 
-snapshot='stat -c "%i %Y" /etc/samba/smb.conf /etc/systemd/system/{smb,nmb,wsdd}.service.d/50-dotm-config.conf && systemctl show -p MainPID smb.service nmb.service wsdd.service'
+snapshot='stat -c "%i %Y" /etc/samba/smb.conf /etc/systemd/system/wsdd.service.d/50-dotm-config.conf && systemctl show -p MainPID smb.service nmb.service wsdd.service'
 record 0 b-before-idempotent root_b "$snapshot"
 record 0 idempotent-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 b-after-idempotent root_b "$snapshot"
@@ -263,17 +262,15 @@ assert all(entry["change"] == "unchanged" for entry in host["changes"]), host
 assert not host["actions"], host
 PYTHON
 
-write_host "$default_options, interfaces: \"$lan\", server_name: \"DOTM-FILES\", workgroup: \"DOTM-LAB\", shares: {public: nil}"
+write_host "$default_options, server_name: \"DOTM-FILES\", workgroup: \"DOTM-LAB\", shares: {public: nil}"
 record 0 explicit-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 wsd-explicit-name wsd DOTM-FILES DOTM-LAB
 record 0 netbios-explicit-name netbios DOTM-FILES
-record 0 b-listen-restricted root_b "bash -s -- '$target' '$wan_address'" <<'GUEST'
+record 0 b-no-extra-wrappers root_b 'bash -s' <<'GUEST'
 set -euo pipefail
-for port in 445 5357; do
-    bindings=$(ss -Hltn "sport = :$port" | awk '{ print $4 }')
-    printf '%s\n' "$bindings"
-    grep -Fx "$1:$port" <<< "$bindings"
-    if grep -Fx -e "0.0.0.0:$port" -e "*:$port" -e "$2:$port" <<< "$bindings"; then exit 1; fi
+[[ ! -e /etc/samba/dotm-smbd-interfaces.sh ]]
+for service in smb nmb; do
+    [[ ! -e /etc/systemd/system/$service.service.d/50-dotm-config.conf ]]
 done
 GUEST
 record 1 guest-share-revoked smb public guest 'ls'
@@ -317,31 +314,6 @@ record 0 b-fixed-fixtures-remove root_b "bash -ec 'ip link delete $target && ip 
 record 0 a-fixed-fixture-remove remote admin-a "sudo -n ip -6 addr del '$source_ipv6/64' dev '$client_lan'"
 cleanup_fixed_addresses=false
 
-# Samba can resolve an absent interface name through the host database or
-# interpret an unmasked address as a device name.
-cleanup_host_alias=true
-record 0 b-host-alias root_b "bash -s -- '$target' '$decoy_address'" <<'GUEST'
-set -euo pipefail
-if getent hosts testmissing108; then exit 1; fi
-cp -p /etc/hosts /srv/dotm-smbd/original.hosts
-printf '%s %s\n' "$1" testmissing108 >> /etc/hosts
-getent ahostsv4 testmissing108 | awk '{ print $1 }' | sort -u | grep -Fx "$1"
-ip link add name 127.0.0.1 type dummy
-ip addr add "$2/32" dev 127.0.0.1
-ip link set dev 127.0.0.1 up
-GUEST
-write_host 'discovery: nil, interfaces: "testmissing108"'
-record 0 missing-interface-apply on_a 'dotm apply --host lab --sudo --json'
-record 0 b-missing-interface-loopback root_b 'bash -s' <<'GUEST'
-set -euo pipefail
-bindings=$(ss -Hltn 'sport = :445' | awk '{print $4}')
-grep -Fx '127.0.0.1:445' <<< "$bindings"
-if grep -vFx -e '127.0.0.1:445' -e '[::1]:445' <<< "$bindings"; then exit 1; fi
-cp -p /srv/dotm-smbd/original.hosts /etc/hosts
-ip link delete 127.0.0.1
-GUEST
-cleanup_host_alias=false
-
 write_host 'discovery: nil'
 record 0 discovery-off on_a 'dotm apply --host lab --sudo --json'
 record 0 b-discovery-off root_b 'bash -s' <<'GUEST'
@@ -376,8 +348,7 @@ blob = Path(sys.argv[2]).read_bytes()
 digest = hashlib.sha256(blob).hexdigest()
 assert digest == host["bundle_sha256"]
 candidates = host["delete_candidates"]
-managed = {"/etc/samba/smb.conf", "/etc/samba/dotm-smbd-interfaces.sh"}
-managed.update(f"/etc/systemd/system/{name}.service.d/50-dotm-config.conf" for name in ("smb", "nmb", "wsdd"))
+managed = {"/etc/samba/smb.conf", "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf"}
 assert {candidate["path"] for candidate in candidates} == managed, candidates
 decisions = [dict(path=candidate["path"], action="delete", fingerprint=candidate["fingerprint"])
              for candidate in candidates]
