@@ -57,8 +57,8 @@ sudo dotm installer build-image --host lab --no-identities --output lab.raw
 sudo dd if=install-lab.raw of=/dev/<目标盘> bs=4M status=progress conv=fsync
 ```
 
-- 仅支持单块 GPT 磁盘布局（固定大小 ESP + 根分区，支持 Btrfs 子卷、Snapper 及附加分区），镜像按最小适配容量生成。
-- 首次启动复用 Arch 原生的 `systemd-repart.service`（不改动默认 `mkinitcpio` 钩子），按 `/etc/repart.d/*.conf` 自动将 GPT 备用头移至盘尾、扩容根分区及文件系统，并在存在声明的附加分区时按顺序创建与格式化。
+- 仅支持单块 GPT 磁盘布局（1 号分区为固定大小 ESP、2 号分区为根分区，支持 Btrfs 子卷、Snapper 及位于根分区之后的附加分区；不支持将 `/etc`、`/usr`、`/var`、`/boot` 等系统关键路径声明为延迟附加分区），镜像按最小适配容量生成。
+- 首次启动复用 Arch 原生的 `systemd-repart.service`（不改动默认 `mkinitcpio` 钩子），按 `/etc/repart.d/*.conf` 自动将 GPT 备用头移至盘尾、扩容根分区及文件系统，并在存在声明的附加分区时按顺序创建与格式化；已挂载的非 swap 附加分区（如 `/home`）会通过 `CopyFiles=<挂载路径>:/` 自动迁移构建期落盘数据。
 - 工作区已初始化密钥且未指定 `--no-identities` 时，镜像内默认包含 `root:root 0600` 的 `/etc/dotm/age/keys.txt`；若无敏感密文，可加 `--no-identities` 跳过。若配置中没有已设密码的可登录账户，构建时会在控制终端提示设置初始密码。
 - 构建过程使用 `EFI/BOOT/BOOTX64.EFI` 回退文件且不修改构建机自身的 UEFI NVRAM。
 

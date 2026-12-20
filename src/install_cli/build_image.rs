@@ -529,8 +529,106 @@ mod tests {
         let home_conf = parsed["repart_files"]["30-home.conf"].as_str().unwrap();
         assert!(home_conf.contains("Type=home"));
         assert!(home_conf.contains("Format=xfs"));
+        assert!(home_conf.contains("CopyFiles=/home:/"));
         assert!(home_conf.contains("SizeMinBytes=8192M"));
         assert!(home_conf.contains("SizeMaxBytes=8192M"));
+    }
+
+    #[test]
+    fn build_image_plan_rejects_non_canonical_partition_numbers_and_system_deferred_extras() {
+        let dir = tempfile::tempdir().unwrap();
+        let write_pair = |name: &str, layout: Value| {
+            let path = dir.path().join(name);
+            fs::create_dir_all(&path).unwrap();
+            write_json(&path.join("layout.json"), &layout).unwrap();
+            write_json(
+                &path.join("install.json"),
+                &json!({
+                    "schema": 1,
+                    "host": "lab",
+                    "kernels": ["linux"],
+                    "kernel_params": [],
+                }),
+            )
+            .unwrap();
+            path
+        };
+
+        let swapped_nums = write_pair(
+            "swapped",
+            json!({
+                "schema": 1,
+                "devices": [{"name": "sys", "device": "runtime", "table": "gpt"}],
+                "partitions": [
+                    {"disk": 0, "num": 1, "name": "root", "size": "remaining", "type": "linux", "label": "ROOT", "fs": "ext4", "fslabel": "ROOT"},
+                    {"disk": 0, "num": 2, "name": "esp", "size": "1024", "type": "esp", "label": "ESP", "fs": "vfat", "fslabel": "ESP"},
+                ],
+                "mounts": [
+                    {"part": 1, "path": "/boot", "subvol": "", "options": "umask=0077", "store": 0},
+                    {"part": 0, "path": "/", "subvol": "", "options": "defaults", "store": 0},
+                ],
+                "snapshots": [],
+            }),
+        );
+        let output = std::process::Command::new("python3")
+            .args(["-I", BUILD_IMAGE_PY, "plan"])
+            .arg(&swapped_nums)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("1 号分区"));
+
+        let deferred_var = write_pair(
+            "var",
+            json!({
+                "schema": 1,
+                "devices": [{"name": "sys", "device": "runtime", "table": "gpt"}],
+                "partitions": [
+                    {"disk": 0, "num": 1, "name": "esp", "size": "1024", "type": "esp", "label": "ESP", "fs": "vfat", "fslabel": "ESP"},
+                    {"disk": 0, "num": 2, "name": "root", "size": "remaining", "type": "linux", "label": "ROOT", "fs": "xfs", "fslabel": "ROOT"},
+                    {"disk": 0, "num": 3, "name": "var", "size": "4096", "type": "linux", "label": "VAR", "fs": "xfs", "fslabel": "VAR"},
+                ],
+                "mounts": [
+                    {"part": 0, "path": "/boot", "subvol": "", "options": "umask=0077", "store": 0},
+                    {"part": 1, "path": "/", "subvol": "", "options": "defaults", "store": 0},
+                    {"part": 2, "path": "/var", "subvol": "", "options": "defaults", "store": 0},
+                ],
+                "snapshots": [],
+            }),
+        );
+        let output = std::process::Command::new("python3")
+            .args(["-I", BUILD_IMAGE_PY, "plan"])
+            .arg(&deferred_var)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("系统关键路径"));
+
+        let deferred_usr_local = write_pair(
+            "usr-local",
+            json!({
+                "schema": 1,
+                "devices": [{"name": "sys", "device": "runtime", "table": "gpt"}],
+                "partitions": [
+                    {"disk": 0, "num": 1, "name": "esp", "size": "1024", "type": "esp", "label": "ESP", "fs": "vfat", "fslabel": "ESP"},
+                    {"disk": 0, "num": 2, "name": "root", "size": "remaining", "type": "linux", "label": "ROOT", "fs": "xfs", "fslabel": "ROOT"},
+                    {"disk": 0, "num": 3, "name": "usrlocal", "size": "4096", "type": "linux", "label": "USRLOCAL", "fs": "xfs", "fslabel": "USRLOCAL"},
+                ],
+                "mounts": [
+                    {"part": 0, "path": "/boot", "subvol": "", "options": "umask=0077", "store": 0},
+                    {"part": 1, "path": "/", "subvol": "", "options": "defaults", "store": 0},
+                    {"part": 2, "path": "/usr/local", "subvol": "", "options": "defaults", "store": 0},
+                ],
+                "snapshots": [],
+            }),
+        );
+        let output = std::process::Command::new("python3")
+            .args(["-I", BUILD_IMAGE_PY, "plan"])
+            .arg(&deferred_usr_local)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("系统关键路径"));
     }
 
     #[test]
