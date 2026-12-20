@@ -10,8 +10,6 @@ config=$1/current/ssh_config
 sources=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d "$1/router-dns.XXXXXXXX")
 fixture=/run/dotm-router-dns-e2e
-guard=/etc/dotm-nftables/local-redirect-health
-redirect=dotm-nftables-local-redirect.service
 prefix=dns273
 
 remote() { timeout 180 ssh -T -o BatchMode=yes -o ConnectTimeout=5 -F "$config" "$@"; }
@@ -49,8 +47,6 @@ configure_router() {
     # would retire its pending reload and restart actions.
     apply 0 configure-retry
 }
-gate() { record 0 "$1" guest gate "$2"; }
-authorize() { record 0 "$1" root_b "$guard enable dns_entry 10.73.0.1 1053"; }
 query() {
     local label=$1 address=$2 protocol=$3 name=$4 expected=$5
     record 0 "$label" guest query "$address" "$protocol" 10.73.0.1 "$name" "$expected"
@@ -143,7 +139,7 @@ use_module "network/dnsmasq", role: :router, resolv_file: "/run/pppoe-dns.conf",
 use_module "network/nftables", role: :gateway,
   source_nat: {lan_to_ppp: {in_interface: "dns273-lan", out_interface: "dns273-ppp", source: "10.73.0.0/24"}},
   local_redirect: {dns_entry: {in_interface: "dns273-lan", destination: "10.73.0.1",
-    protocol: :tcp_udp, port: 53, to_port: 1053, local_output: true, health_timeout: 20}}
+    protocol: :tcp_udp, port: 53, to_port: 1053, local_output: true}}
 use_module "network/dae", node_secrets: "@/secrets/proxy.age", policy: :fixed,
   lan_interface: "dns273-lan", wan_interface: "dns273-ppp", fallback: :direct,
   routing_rules: [
@@ -170,16 +166,20 @@ record 0 no-dae-health-artifacts root_b "bash -ec '
         test \"\$(systemctl show -P LoadState \"\$unit\")\" = not-found
     done
 '"
+record 0 no-nftables-health-artifacts root_b "bash -ec '
+    test ! -e /etc/dotm-nftables
+    test \"\$(systemctl show -P LoadState dotm-nftables-local-redirect.service)\" = not-found
+    ! nft list table ip dotm_local_redirect >/dev/null 2>&1
+    nft list chain ip dotm_nat local_redirect_prerouting
+    nft list chain ip dotm_nat local_redirect_output
+'"
 record 0 no-isp-yet root_b 'test ! -e /run/pppoe-dns.conf'
-gate without-isp 1
-record 2 wrong-health-destination root_b "$guard enable dns_entry 10.73.0.1 2053"
-gate unmatched-health-did-not-arm 1
 record 0 resolver root_b "bash -ec 'test ! -L /etc/resolv.conf; grep -Fx \"nameserver 10.73.0.1\" /etc/resolv.conf;
     if systemctl is-active --quiet systemd-resolved; then exit 1; fi;
     nmcli general reload dns-rc;
     grep -Fx \"nameserver 10.73.0.1\" /etc/resolv.conf'"
-query fallback-local-udp local udp router.lan 10.73.0.1
-query fallback-lan-tcp client tcp router.lan 10.73.0.1
+query initial-local-udp local udp router.lan 10.73.0.1
+query initial-lan-tcp client tcp router.lan 10.73.0.1
 record 0 static-lease guest lease 04:7c:16:b5:3f:1f
 grep -Fx 'address=10.73.0.30' "$out/static-lease.stdout"
 query lease-hostname client udp wks-hl.lan 10.73.0.30
@@ -206,9 +206,6 @@ record 0 dnsmasq-after-first-publication root_b 'systemctl show -P MainPID dnsma
 cmp "$out/dnsmasq-before-isp.stdout" "$out/dnsmasq-after-first-publication.stdout"
 query first-isp-answer client tcp first-isp.upstream.test 192.0.2.101
 
-# Exercise nftables' independent health authorization interface explicitly.
-authorize enable-redirect
-record 0 explicit-health-destination root_b "$guard status dns_entry 10.73.0.1 1053"
 query redirected-lan-udp client udp redirected-lan-udp.exercise.proxy.test 192.0.2.99
 query redirected-lan-tcp client tcp redirected-lan-tcp.exercise.proxy.test 192.0.2.99
 query redirected-local-udp local udp redirected-local-udp.exercise.proxy.test 192.0.2.99
@@ -216,23 +213,9 @@ query redirected-local-tcp local tcp redirected-local-tcp.exercise.proxy.test 19
 query redirected-default-upstream client udp default-upstream.upstream.test 192.0.2.101
 record 0 nat-while-redirected guest nat-probe
 record 0 mss-rule root_b 'nft list table ip dotm_pppoe_mss'
-authorize enable-before-flow-test
-record 0 existing-flows guest existing-flows
-for protocol in UDP TCP; do
-    grep -Fx "$protocol after: proxied" "$out/existing-flows.stdout"
-done
-gate withdrawn-for-new-flows 1
-record 0 nat-without-redirect guest nat-probe
-
-authorize enable-before-reload
 record 0 base-nft-reload root_b 'systemctl reload nftables.service'
-gate base-nft-keeps-gate 0
-record 0 redirect-reload root_b "systemctl reload '$redirect'"
-gate redirect-reload-gate-empty 1
-record 0 nat-after-redirect-reload guest nat-probe
-authorize enable-before-expiry
-record 0 gate-expired guest wait-gate 24 1
-query expired-fallback client udp expired.exercise.proxy.test 192.0.2.101
+query redirected-after-reload client udp after-reload.exercise.proxy.test 192.0.2.99
+record 0 nat-after-reload guest nat-probe
 
 record 0 drop-ppp root_b "systemctl stop '$prefix-isp.service'"
 record 0 ppp-dns-absent guest ppp-down
@@ -244,18 +227,17 @@ cmp "$out/dnsmasq-before-isp.stdout" "$out/dnsmasq-after-new-publication.stdout"
 query changed-isp-answer client tcp changed-isp.upstream.test 192.0.2.102
 record 0 nat-after-redial guest nat-probe
 
-record 0 before-repeat root_b 'systemctl show -p InvocationID dae.service dnsmasq.service dotm-nftables-local-redirect.service'
+record 0 before-repeat root_b 'systemctl show -p InvocationID dae.service dnsmasq.service nftables.service'
 apply 0 unchanged
-record 0 after-repeat root_b 'systemctl show -p InvocationID dae.service dnsmasq.service dotm-nftables-local-redirect.service'
+record 0 after-repeat root_b 'systemctl show -p InvocationID dae.service dnsmasq.service nftables.service'
 cmp "$out/before-repeat.stdout" "$out/after-repeat.stdout"
 record 0 force-invalid on_a 'cat >> hosts/lab.rb' <<'RUBY'
 file "/etc/dnsmasq.conf", content: force("unrecognized-dnsmasq-setting\n")
 RUBY
 apply 1 native-rejection
 grep -Fq 'validation failed' "$out/native-rejection.stdout" "$out/native-rejection.stderr"
-record 0 after-rejection root_b 'systemctl show -p InvocationID dae.service dnsmasq.service dotm-nftables-local-redirect.service'
+record 0 after-rejection root_b 'systemctl show -p InvocationID dae.service dnsmasq.service nftables.service'
 cmp "$out/before-repeat.stdout" "$out/after-rejection.stdout"
-authorize enable-after-rejection
 query previous-still-serving client udp invalid-keeps-previous.exercise.proxy.test 192.0.2.99
 
 record 0 withdrawal-input on_a 'cat > hosts/lab.rb' <<'RUBY'
@@ -281,8 +263,6 @@ digest = hashlib.sha256(bundle).hexdigest()
 assert report["bundle_sha256"] == digest
 remove = {
     "/etc/NetworkManager/conf.d/50-dotm-static-dns.conf",
-    "/etc/dotm-nftables/local-redirect-health",
-    "/etc/dotm-nftables/local-redirect.nft",
     "/etc/resolv.conf",
 }
 assert remove <= {row["path"] for row in report["delete_candidates"]}, report
@@ -294,11 +274,12 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
 record 0 withdrawal-apply root_b 'dotm apply --bundle - --json' < "$out/withdrawal.frame"
-record 0 withdrawal-state root_b "bash -ec 'test ! -e $guard;
-    if systemctl is-active --quiet $redirect; then exit 1; fi;
+record 0 withdrawal-state root_b "bash -ec 'test ! -e /etc/dotm-nftables;
     tables=\$(nft list tables);
     if grep -Fxq \"table ip dotm_local_redirect\" <<< \"\$tables\"; then exit 1; fi;
-    nft list table ip dotm_nat; test ! -e /etc/resolv.conf;
+    nat=\$(nft list table ip dotm_nat);
+    if grep -Fq \"local_redirect_\" <<< \"\$nat\"; then exit 1; fi;
+    test ! -e /etc/resolv.conf;
     test ! -e /etc/NetworkManager/conf.d/50-dotm-static-dns.conf'"
 record 0 nat-after-withdrawal guest nat-probe
 record 0 resolver-recovery guest restore-resolver

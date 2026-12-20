@@ -171,8 +171,8 @@ const builtinModules = [
     scope: 'system',
     pkg: 'nftables',
     pkgSource: 'official',
-    summary: '管理主机入站端口白名单、IPv4 出网转换和入站端口转发。',
-    targets: '/etc/nftables.conf · /etc/systemd/system/nftables.service.d/50-dotm-config.conf · /etc/nftables.d/50-dotm.nft · /etc/dotm-nftables/local-redirect.nft · /etc/dotm-nftables/local-redirect-health · /etc/systemd/system/dotm-nftables-local-redirect.service',
+    summary: '管理主机入站端口白名单、IPv4 出网转换、入站端口转发和本地端口重定向。',
+    targets: '/etc/nftables.conf · /etc/systemd/system/nftables.service.d/50-dotm-config.conf · /etc/nftables.d/50-dotm.nft',
   },
   {
     name: 'network/pppoe',

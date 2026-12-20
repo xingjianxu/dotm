@@ -364,7 +364,7 @@ for stage, initializer, rust in [
         assert actions[name]["status"] == initializer, actions
     assert actions["install-rust-toolchains"]["status"] == rust, actions
     for name in ("apply-system-hostname", "apply-system-sysctl", "networkmanager-00-reload",
-                 "reload-nftables", "apply-caddy-config"):
+                 "reload nftables.service", "apply-caddy-config"):
         assert actions[name]["status"] == "skipped_install" and actions[name]["sources"], actions
     units = {item["name"]: item for item in host["systemd_units"]}
     for unit in ("nftables.service", "NetworkManager.service", "caddy.service"):

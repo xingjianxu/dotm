@@ -126,7 +126,7 @@ check_report() {
     ' "$report" >/dev/null
     jq -e '
         (.actions | any(.name == "networkmanager-00-reload" and .status == "skipped_install")) and
-        (.actions | any(.name == "reload-nftables" and .status == "skipped_install"))
+        (.actions | any(.name == "reload nftables.service" and .status == "skipped_install"))
     ' "$report" >/dev/null
     jq -c '{host,install_id,stage,status,mode,boot_strategy,resource_manifest_sha256,dotm,
         disks,network_autoconnect_disabled,actions,services}' "$report"

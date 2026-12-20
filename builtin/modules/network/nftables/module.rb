@@ -128,7 +128,7 @@ redirects = validate.keyed_entries(params[:local_redirect], "local_redirect").so
     raise "#{label}: name must start with an ASCII lowercase letter and contain at most 32 lowercase letters, digits or underscores"
   end
   required = [:in_interface, :destination, :protocol, :port, :to_port]
-  rule = validate.mapping(raw, [*required, :local_output, :health_timeout], label, required: required)
+  rule = validate.mapping(raw, [*required, :local_output], label, required: required)
   ingress = interface.call(rule[:in_interface], "#{label} in_interface")
   destination = address.call(rule[:destination], "#{label} destination", ipv4: true)
   port = validate.port(rule[:port], "#{label} port")
@@ -136,21 +136,9 @@ redirects = validate.keyed_entries(params[:local_redirect], "local_redirect").so
   raise "#{label} requires different port and to_port values" if port == target_port
 
   local_output = validate.bool(rule.fetch(:local_output, false), "#{label} local_output")
-  timeout = rule[:health_timeout]
-  unless timeout.nil? || (Integer === timeout && (1..86_400).cover?(timeout))
-    raise "#{label} health_timeout must be an integer from 1 to 86400 seconds"
-  end
-
-  selected_protocols = protocols.call(rule[:protocol], "#{label} protocol")
-  if timeout
-    # A helper from the previous configuration cannot authorize a changed rule.
-    signature = [ingress, destination, rule[:protocol], port, target_port, local_output, timeout].join("|")
-    gate = "healthy_#{name}_#{Digest::SHA256.hexdigest(signature)[0, 16]}"
-  end
-  selected_protocols.map do |protocol|
-    { name: name, label: label, ingress: ingress, protocol: protocol, port: port,
-      destination: destination, target_port: target_port, local_output: local_output,
-      timeout: timeout, gate: gate, declared_protocol: rule[:protocol] }
+  protocols.call(rule[:protocol], "#{label} protocol").map do |protocol|
+    { label: label, ingress: ingress, protocol: protocol, port: port,
+      destination: destination, target_port: target_port, local_output: local_output }
   end
 end
 
@@ -169,8 +157,7 @@ redirects.each do |rule|
   raise "#{rule[:label]} and #{conflict[:label]} have overlapping DNAT matches" if conflict
 end
 
-include_file "local_redirect.rb" if param_provided?(:local_redirect)
-fixed_redirects, dynamic_redirects = redirects.partition { |rule| rule[:gate].nil? }
+include_file "local_redirect.rb" unless redirects.empty?
 
 postrouting = []
 prerouting = []
@@ -252,7 +239,7 @@ if gateway
     [*prerouting, "jump prerouting_extra"])
   chain.call("postrouting", "type nat hook postrouting priority srcnat; policy accept;", "postrouting_extra",
     [*postrouting, "jump postrouting_extra"])
-  lines.concat(local_redirect_chains(fixed_redirects, prefix: "local_redirect_")) unless fixed_redirects.empty?
+  lines.concat(local_redirect_chains(redirects, prefix: "local_redirect_")) unless redirects.empty?
   lines << "}"
 end
 
@@ -269,9 +256,5 @@ if native_loader
   systemd.dropin unit, dropin do
     service "RemainAfterExit" => true, "ExecReload" => "/usr/bin/nft -f #{config}"
   end
-  systemd.enable unit
-  action "reload-nftables", watch: [config, "/etc/systemd/system/#{unit}.d/#{dropin}"],
-    on_install: :skip, command: ["/usr/bin/systemctl", "reload", unit]
+  systemd.enable unit, reload_on: [config, "/etc/systemd/system/#{unit}.d/#{dropin}"]
 end
-
-declare_local_redirects(dynamic_redirects) if param_provided?(:local_redirect)
