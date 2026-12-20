@@ -140,3 +140,23 @@ dotm apply --host lab --sudo
 - [Ruby DSL：落盘前校验参数](../../../ruby-api.md#file-validation)
 - [常见场景与示例：为运维组声明 sudo 权限](../../../examples.md#sudo-module)
 - [`sudo` 内置模块规范（GitHub）](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system/sudo.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）安装 `sudo` 软件包，维护 `/etc/sudoers.d` 目录权限并接管 `/etc/sudoers.d/50-<dropin>` 规则文件；即使不传任何可选参数，也会写入仅含注释头的默认规则文件 `/etc/sudoers.d/50-dotm`。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"sudo"`）时声明 `packages "sudo"`；传入 `package: nil` 时省略。无 AUR 包声明。
+- **目录与文件写入**：始终维护 `/etc/sudoers.d` 目录（`root:root`，`0750`）并以 `root:root`、`0440` 写入 `/etc/sudoers.d/50-<dropin>`（默认 `dropin: "dotm"`，首行为 `# Managed by dotm (builtin/system/sudo)`，依次写入 `defaults`、`rules` 与 `extra_config`）。不创建符号链接，不修改主文件 `/etc/sudoers`。
+- **服务与系统命令 / 动作**：无服务管理、无环境变量声明、无 `action`（sudo 规则在下一次 `sudo` 调用时即时生效）。
+- **校验动作**：落盘前对同目录暂存文件执行 `/usr/bin/visudo -cf %s`。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `/etc/sudoers.d` | 目录，`root:root`，`0750` | 始终 | sudoers drop-in 目录 |
+| `/etc/sudoers.d/50-<dropin>` | 文件，`root:root`，`0440` | 始终 | 默认项、按优先级排序的授权规则与 `extra_config`（全空时仅保留注释头） |
+
+模块自身无其他运行时副作用文件；首次覆盖已有文件时 dotm 留存的 `.bak` 备份因文件名含 `.` 不会被 `sudo` 加载。

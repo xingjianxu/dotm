@@ -139,3 +139,33 @@ ChatGPT profile 使用当前原生登录。自动化环境如果已导出 `CODEX
 - [敏感配置与密钥管理](../../../secrets.md)
 - [配置组合示例](../../../examples.md)
 - [Codex CLI 模块权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/ai/codex.md)
+
+## 实际系统操作与产出文件
+
+该模块为单个目标账号（`scope :user`）安装 Codex CLI 与 Python，管理 `~/.codex/` 下的主配置、多代理角色配置、协作说明及可选的 API Key / ChatGPT 登录种子文件，并在启用 ChatGPT 认证时执行一次性导入动作。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"openai-codex"`）时，声明 `packages "openai-codex"` 和 `packages "python"`；传入 `package: nil` 时跳过这两个包声明（但校验与动作仍会调用 `/usr/bin/python` 与 `/usr/bin/codex`）。
+- **目录与文件写入**：所有目录以目标用户属主、权限 `0700` 创建，所有受管文件以目标用户属主、权限 `0600` 写入（无符号链接）。即使不传任何可选参数，由于 `multi_agent` 默认为 `true`，仍会写入 `~/.codex/config.toml`、`~/.codex/AGENTS.md` 与 `agents/` 下 4 个角色文件。
+- **服务与系统命令 / 动作**：仅当配置 `chatgpt_auth_secret` 时声明 `action "initialize-codex-chatgpt"`（`watch: ["~/.codex/dotm/chatgpt-auth.seed", "~/.codex/config.toml"]`，`on_install: :run`），运行内嵌 `credentials.py initialize`：若 `~/.codex/dotm/chatgpt-auth.initialized` 尚不存在，先校验存储策略兼容性，并在 `~/.codex/auth.json` 不存在时从种子文件校验后通过硬链接原子写入，最后创建空标记文件 `~/.codex/dotm/chatgpt-auth.initialized`（权限 `0600`）。已有 `~/.codex/auth.json` 时不会覆盖，仅校核其格式。
+- **校验动作**：使用 `/usr/bin/python -I -c <credentials.py>`（配合 `umask 0077`）执行落盘前校验——主配置检查 `/etc/codex/requirements.toml`、`/etc/codex/config.toml` 及现有 `~/.codex/config.toml` 的 `cli_auth_credentials_store` 兼容性并在临时 `HOME`/`CODEX_HOME` 下调用 `/usr/bin/codex features list`；profile 配置同样在临时目录运行 `codex features list`；角色 TOML 启动临时 `/usr/bin/codex app-server --strict-config` 通过 JSON-RPC `config/read` 核验；`api-key` 以内联 Python 正则检查；`chatgpt-auth.seed` 校验 JSON 结构并在临时目录调用 `/usr/bin/codex login status`。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `~/.codex` | 目录，`0700`（目标用户） | 始终 | Codex 用户配置根目录 |
+| `~/.codex/dotm` | 目录，`0700`（目标用户） | 配置 `api_key_secret` 或 `chatgpt_auth_secret` | 存放受管凭据材料与初始化标记 |
+| `~/.codex/agents` | 目录，`0700`（目标用户） | `multi_agent: true`（默认） | 多代理角色定义目录 |
+| `~/.codex/config.toml` | 文件，`0600`（目标用户） | 始终 | 主配置（含 `# Managed by dotm (builtin/ai/codex)` 头、沙箱/审批策略、认证提供方、可选 `[agents]` 与 `extra_config`） |
+| `~/.codex/agents/explorer.toml`、`worker.toml`、`tester.toml`、`reviewer.toml` | 文件，`0600`（目标用户） | `multi_agent: true`（默认） | 由 `agents/*.toml.erb` 渲染的 4 个角色 TOML 配置 |
+| `~/.codex/AGENTS.md` | 文件，`0600`（目标用户） | `multi_agent: true`（默认） | 多代理协作说明（头注释 + `instructions.md`；无 `validate:`） |
+| `~/.codex/dotm/api-key` | 文件，`0600`（目标用户） | 配置 `api_key_secret` | 解密后的原始 API Key（来自 `secret(api_key)`） |
+| `~/.codex/dotm-api.config.toml` | 文件，`0600`（目标用户） | 配置 `api_key_secret` | API Key 模式辅助配置文件（位于 `~/.codex/` 根目录而非 `dotm/` 下） |
+| `~/.codex/dotm/chatgpt-auth.seed` | 文件，`0600`（目标用户） | 配置 `chatgpt_auth_secret` | 解密后的 ChatGPT 认证种子 JSON（来自 `secret(chatgpt)`） |
+| `~/.codex/dotm-chatgpt.config.toml` | 文件，`0600`（目标用户） | 配置 `chatgpt_auth_secret` | ChatGPT 模式辅助配置文件（位于 `~/.codex/` 根目录而非 `dotm/` 下） |
+| `~/.codex/auth.json` | 动作运行时文件（硬链接） | 配置 `chatgpt_auth_secret` 且尚无 `auth.json` 与标记文件 | 由 `initialize-codex-chatgpt` 从种子文件一次性导入，不覆盖现有登录 |
+| `~/.codex/dotm/chatgpt-auth.initialized` | 动作运行时空文件，`0600` | 配置 `chatgpt_auth_secret` 且首次初始化完成 | 一次性导入完成标记，避免重复覆盖后续登录状态 |
+
+除上述受管路径与首次覆盖时 dotm 自动生成的 `.bak` 备份外，校验期间创建的临时 `HOME`/`CODEX_HOME` 目录与原子写入临时文件均在退出时自动清理。

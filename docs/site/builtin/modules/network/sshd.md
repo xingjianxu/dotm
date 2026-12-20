@@ -182,3 +182,26 @@ use_module "network/sshd", ports: [22]
 - [安装与部署（SSH 连接配置）](../../../usage.md)
 - [常见场景与示例：OpenSSH 客户端与服务端](../../../examples.md#openssh-modules)
 - [`sshd` 内置模块规范（GitHub）](https://github.com/xingjianxu/dotm/blob/master/docs/spec/network/sshd.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）安装 `openssh`，接管主配置 `/etc/ssh/sshd_config`（并在证书认证模式下写入 CA 公钥文件），启用 `sshd.service` 并在配置变更时校验并重载服务。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"openssh"`）时声明 `packages params[:package]`；传入 `package: nil` 时省略。无 AUR 包声明。
+- **端口声明**：指定 `ports` 时声明 `port(:sshd, claim: ...)`，否则声明 `port(:sshd, default: 22)`。
+- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:root`、`0644` 写入 `/etc/ssh/sshd_config`（强制 `UsePAM yes`、`PrintMotd no`、`Subsystem sftp /usr/lib/ssh/sftp-server`、`AuthenticationMethods publickey`、禁用密码/键盘交互登录与 `AuthorizedKeysCommand none`，末尾追加 `extra_config`）；仅当 `authentication: :certificate` 时写入 `/etc/ssh/dotm-user-ca-keys.pub`（`root:root`，`0644`）。
+- **服务与系统命令 / 动作**：
+  - 始终声明 `systemd.enable "sshd.service"`；
+  - 声明 `action "reload-sshd"`（`watch:` 为 `sshd_config`，证书模式下同时监听 `dotm-user-ca-keys.pub`；`on_install: :skip`），执行 `/usr/bin/sshd -t && /usr/bin/systemctl reload sshd.service`。
+- **校验动作**：`/etc/ssh/sshd_config` 落盘前执行校验脚本——若目标机尚无 `/etc/ssh/ssh_host_{ed25519,rsa,ecdsa}_key`，则在 `mktemp -d` 临时目录生成一次性 ed25519 主机密钥并运行 `/usr/bin/sshd -t -f "$1" -o "HostKey=$dir/host_key"`（退出时清理临时目录）；否则直接执行 `/usr/bin/sshd -t -f "$1"`。`/etc/ssh/dotm-user-ca-keys.pub` 无落盘前 `validate:`。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `/etc/ssh/sshd_config` | 文件，`root:root`，`0644` | 始终 | 整机 OpenSSH 服务端主配置 |
+| `/etc/ssh/dotm-user-ca-keys.pub` | 文件，`root:root`，`0644` | `authentication: :certificate` | 经校验的受信任用户 CA 公钥列表 |
+
+运行时副作用：`systemd.enable` 维护 `sshd.service` 启用符号链接；校验时生成的临时主机密钥目录会自动删除。首次覆盖已有文件时 dotm 会留存 `.bak` 备份。

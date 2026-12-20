@@ -111,3 +111,34 @@ dotm apply --host campus --sudo
 - [NetworkManager 内置模块](./networkmanager.md)
 - [软件包、服务和动作的组合示例](../../../examples.md)
 - [imnulogin 内置模块规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/network/imnulogin.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）安装 `python` 与 `polkit`，部署加密的校园网认证凭据与站点参数、登录脚本、命令入口及 Polkit 规则，并注册由 systemd timer 调度的 `imnulogin.service`。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"python"`）时声明 `packages params[:package], "polkit"`；传入 `package: nil` 时同时省略 `"python"` 与 `"polkit"`。无 AUR 包声明。
+- **目录与文件写入**：所有路径属主为 `root:root`（无符号链接）。即使 `enabled: false`，仍会部署全部目录、凭据、脚本、Polkit 规则及两个 systemd 单元，仅把 service 改为 `Restart=no` 并禁用 timer。
+- **Polkit 授权**：写入 `/etc/polkit-1/rules.d/50-imnulogin.rules`，允许任意本地/调用者通过 `pkexec` 免密以 root 执行 `/usr/local/bin/imnulogin`（无参数），该入口再清空环境变量后触发 `systemctl start imnulogin.service`。
+- **服务与系统命令 / 动作**：
+  - `systemd.service "imnulogin.service"`：`Type=oneshot`、`DynamicUser=true`、`NoNewPrivileges=true`、`PrivateTmp=true`、`ProtectHome=true`、`LimitCORE=0`，通过 `LoadCredential` 注入 `credentials` 与 `site.json`，执行 `/usr/bin/python -I /usr/local/lib/imnulogin/login.py --timeout <timeout>`；
+  - `systemd.timer "imnulogin.timer"`（按 `enabled:` 启用或禁用）：按 `boot_delay` 与 `interval` 定时触发 `imnulogin.service`（`Persistent=true`）。
+  - 模块本身不声明 `action`。
+- **校验动作**：`credentials` 与 `site.json` 落盘前分别执行 `/usr/bin/python -I -c <validate.py> <credentials|site> %s`，检查文件体积上限、行数、唯一 JSON 键及必填字段格式。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `/etc/imnulogin` | 目录，`root:root`，`0700` | 始终 | 校园网登录敏感配置目录 |
+| `/etc/imnulogin/credentials` | 文件，`root:root`，`0600` | 始终 | 解密后的两行账号凭据（来自 `credentials_secret`） |
+| `/etc/imnulogin/site.json` | 文件，`root:root`，`0600` | 始终 | 解密后的站点参数 JSON（来自 `site_secret`） |
+| `/usr/local/lib/imnulogin` | 目录，`root:root`，`0755` | 始终 | 登录脚本目录 |
+| `/usr/local/lib/imnulogin/login.py` | 文件，`root:root`，`0755` | 始终 | 由 `validate.py` 与 `login.py` 拼接生成的执行脚本（仅发起 HTTP 请求，不写磁盘） |
+| `/usr/local/bin/imnulogin` | 文件，`root:root`，`0755` | 始终 | 来自 `imnulogin.sh` 的手动触发入口（通过 `pkexec` 调起 `imnulogin.service`） |
+| `/etc/polkit-1/rules.d/50-imnulogin.rules` | 文件，`root:root`，`0644` | 始终 | 允许免密 `pkexec /usr/local/bin/imnulogin` 的 Polkit 规则 |
+| `/etc/systemd/system/imnulogin.service` | systemd 单元 | 始终 | 校园网一次性登录服务单元 |
+| `/etc/systemd/system/imnulogin.timer` | systemd 单元 | 始终 | 定时调度登录的 timer 单元（随 `enabled:` 启停） |
+
+运行时副作用：`imnulogin.timer` 启用时会在 `/etc/systemd/system/timers.target.wants/` 下维护符号链接，且因 `Persistent=true` 由 systemd 记录定时器时间戳；`login.py` 自身不写入任何文件。首次覆盖敏感文件时 dotm 会留存加密备份。

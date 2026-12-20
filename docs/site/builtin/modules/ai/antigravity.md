@@ -72,3 +72,18 @@ use_module "ai/antigravity", package: nil
 - [软件包补装](../../../ruby-api.md#packages-与-aur-packages)
 - [配置示例](../../../examples.md)
 - [权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/ai/antigravity.md)
+
+## 实际系统操作与产出文件
+
+该模块仅负责通过 AUR 安装 `antigravity-cli` 软件包，不声明任何目录、文件、符号链接、环境变量、服务或后台动作。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 为默认 `"antigravity-cli"` 时，声明 `aur_packages "antigravity-cli"`，由目标端 `paru` 构建并安装；传入 `package: nil` 时不产生任何操作。
+- **文件与目录写入**：无。
+- **服务与系统命令 / 动作**：无。
+- **校验动作**：无额外落盘前校验或运行期检查。
+
+### 产出文件与目录
+
+该模块本身不会向系统写入任何配置文件或目录。除 `paru` 安装 `antigravity-cli` 软件包产生的包内文件（及 AUR 构建/缓存目录）外，没有额外副作用文件。

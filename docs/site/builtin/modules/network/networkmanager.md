@@ -117,3 +117,28 @@ use_module "network/networkmanager", connections: {
 - [主机防火墙与 IPv4 NAT](./nftables.md) · [敏感配置与密钥管理](../../../secrets.md)
 - [软件包、服务和动作的组合示例](../../../examples.md)
 - [NetworkManager 内置模块规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/network/networkmanager.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）安装 `networkmanager`，启用 `NetworkManager.service`（并检查互斥网络服务），按需接管静态 DNS 配置与 `/etc/NetworkManager/system-connections/` 下的 keyfile 连接配置，并按依赖拓扑重载及激活连接。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"networkmanager"`）时声明 `packages params[:package]`；传入 `package: nil` 时省略。无 AUR 包声明。
+- **目录与文件写入**：不显式创建目录或符号链接。配置 `static_nameservers` 时写入 `/etc/NetworkManager/conf.d/50-dotm-static-dns.conf` 与 `/etc/resolv.conf`（`root:root`，`0644`）；对 `connections` 中每个非 `nil` 连接以 `root:root`、`0600`（`backup: :hidden`）写入 `50-dotm-<name>.nmconnection`（使用基于名称确定性生成的 RFC 9562 v8 UUID，Wi-Fi PSK 通过 `secret(..., format: :nm_psk)` 写入）。
+- **服务与系统命令 / 动作**：
+  - 始终声明 `systemd.enable "NetworkManager.service"`，并通过 `refuse_if_active` 互斥 `systemd-networkd.service`、`dhcpcd.service`、`connman.service`、`netctl.service` 及所涉及接口的 `dhcpcd@*`/`netctl-auto@*`/`netctl-ifplugd@*`；
+  - 配置 `static_nameservers` 时：声明 `action "networkmanager-00-apply-static-dns"`（`watch: [dns_settings, resolver]`，`on_install: :skip`），运行 `static-dns.sh reload`（校验合并后的 `NetworkManager --print-config`、执行 `nmcli --wait 30 general reload conf`、核对 `busctl` 中 DnsManager `Mode` 为 `"none"` 并确认 `/etc/resolv.conf` 非符号链接且内容一致）；
+  - 声明了任何连接键（含用于移除的 `nil` 条目）时：声明 `action "networkmanager-00-reload"`（`watch: paths.values`，`on_install: :skip`），执行 `/usr/bin/nmcli --wait 30 connection reload`；
+  - 对每个 `activate: true` 的连接及其传递依赖的 VLAN 父连接：按 `[depth, name]` 顺序声明 `action "networkmanager-10-activate-%05d-<name>"`（`on_install: :skip`），执行 `/usr/bin/nmcli --wait 90 connection up uuid "$1"`。
+- **校验动作**：静态 DNS drop-in 落盘前运行 `static-dns.sh validate %s`（调用 `/usr/bin/NetworkManager --print-config` 隔离校验 `[main]` 下 `dns=none` 与 `systemd-resolved=false`）；每个 `.nmconnection` 落盘前执行 `/usr/bin/nmcli --offline connection modify <"$1" >/dev/null 2>&1`；`/etc/resolv.conf` 无 `validate:`。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `/etc/NetworkManager/conf.d/50-dotm-static-dns.conf` | 文件，`root:root`，`0644` | `static_nameservers` 非 `nil` | `[main]` 段写入 `dns=none` 与 `systemd-resolved=false` |
+| `/etc/resolv.conf` | 文件，`root:root`，`0644` | `static_nameservers` 非 `nil` | 静态 DNS `nameserver <ip>` 列表（最多 3 条） |
+| `/etc/NetworkManager/system-connections/50-dotm-<name>.nmconnection` | 文件，`root:root`，`0600` | `connections` 中对应项非 `nil` | NetworkManager keyfile 连接配置（含确定性 UUID 与可选 Wi-Fi PSK） |
+
+运行时副作用：`systemd.enable` 维护 `NetworkManager.service` 启用符号链接；`nmcli connection reload` 与 `connection up` 会更新 NetworkManager 内存与运行期网络状态。首次覆盖已有文件时 dotm 会留存备份（`.nmconnection` 为隐藏备份）。

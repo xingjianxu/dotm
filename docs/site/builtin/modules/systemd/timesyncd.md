@@ -80,3 +80,25 @@ FallbackNTP=backup-clock.example.org
 - [Ruby DSL 中的 systemd](../../../ruby-api.md#systemd-与变更动作)
 - [使用示例](../../../examples.md)
 - [权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/systemd/timesyncd.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）按需启用或禁用 `systemd-timesyncd.service`，写入 NTP drop-in 配置，并在变更时安全地尝试重启服务；所有参数均为默认值 `nil` 时不产生任何操作。
+
+### 实际配置操作
+
+- **软件包管理**：无。
+- **目录与文件写入**：不显式声明目录或符号链接。当配置了 `ntp_servers`、`fallback_ntp_servers` 或任何 `extra_config` 行（包括仅含注释/空行的 `extra_config`）时，以 `root:root`、`0644` 写入 `/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf`（首行为 `# Managed by dotm (builtin/systemd/timesyncd)`，含 `[Time]` 段，NTP 列表前自动先输出 `NTP=` / `FallbackNTP=` 清空行）。
+- **服务与系统命令 / 动作**：
+  - `enabled: true`：`systemd.enable "systemd-timesyncd.service"`，并设置冲突保护 `refuse_if_active: ["chronyd.service", "ntpd.service", "openntpd.service"]`；
+  - `enabled: false`：`systemd.disable "systemd-timesyncd.service"`；
+  - 当生成了 drop-in 且 `enabled != false` 时，声明 `action "restart-timesyncd"`（`watch: "/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf"`，`on_install: :skip`），通过 `/bin/sh -ec` 检查服务当前 `ActiveState`（未运行时直接退出 0），确认 `chronyd`/`ntpd`/`openntpd` 均非活动/启动/重载态后执行 `/usr/bin/systemctl --job-mode=lenient try-restart -- systemd-timesyncd.service`。
+- **校验动作**：无落盘前 `validate:` 命令（仅在发起端严格校验字段与值格式）。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf` | 文件，`root:root`，`0644` | `ntp_servers`、`fallback_ntp_servers` 或 `extra_config` 非空 | timesyncd drop-in 配置（`[Time]` 段及清空/设置后的 NTP 服务器列表） |
+
+运行时副作用：`systemd.enable` / `disable` 会在 `/etc/systemd/system/` 下创建或移除 `systemd-timesyncd.service` 的启用符号链接（如 `sysinit.target.wants/`）；首次覆盖已有 drop-in 时 dotm 会留存 `.bak` 备份。

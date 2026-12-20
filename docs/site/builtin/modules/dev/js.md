@@ -93,3 +93,25 @@ use_module "dev/js", pnpm: false
 ## 相关页面
 
 [内置配置单元](../../index.md) · [Git 用户配置](./git.md) · [Ruby API](../../../ruby-api.md) · [组合示例](../../../examples.md) · [权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/dev/js.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）仅通过 pacman 安装 Node.js 运行时与配套工具包，不创建或修改任何配置文件、目录、符号链接、环境变量、服务或后台动作。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"nodejs"`，可选 `"nodejs-lts-jod"`、`"nodejs-lts-krypton"`）时，声明安装：
+  - 基础包：`package:` 指定包、`"npm"`、`"typescript"`；
+  - `language_server: true`（默认）：`"typescript-language-server"`；
+  - `native_build: true`（默认）：`"node-gyp"`、`"gcc"`、`"make"`、`"python"`；
+  - `biome: true`（默认）：`"biome"`；
+  - `pnpm: true`（默认）：`"pnpm"`；
+  - `bun: true`（默认 `false`）：`"bun"`。
+  传入 `package: nil` 时跳过上述全部包声明（不产生任何操作）。`extra_config` 非空时在构建期直接报错拒绝。
+- **文件与目录写入**：无。
+- **服务与系统命令 / 动作**：无。
+- **校验动作**：无额外落盘前校验或运行期检查。
+
+### 产出文件与目录
+
+该模块本身不会向系统写入任何配置文件或目录，系统变化仅限于 pacman 安装所选官方软件包产生的包内文件。
