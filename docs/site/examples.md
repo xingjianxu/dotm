@@ -423,19 +423,19 @@ use_module "system/sudo",
 
 ## 场景 11：为 PPPoE 网关配置 DHCP 和 DNS {#gateway-dns}
 
-网关和 DHCP 客户端都查询 `10.0.0.1:53`。dnsmasq 在 LAN 和回环接口上提供本地解析，并从 PPPoE 发布的专用文件读取运营商 DNS。
+网关和 DHCP 客户端都查询 `10.0.0.1:53`。dnsmasq 在 LAN 和回环接口上提供本地解析，并将公网域名转发给显式声明的上游 DNS。
 
-各模块使用一致的网关地址和上游文件路径。
+各模块使用一致的网关地址和上游策略。
 
 | 内置模块 | 配置 |
 | --- | --- |
-| [`network/pppoe`](./builtin/modules/network/pppoe.md) | 设置 `use_peer_dns: "/run/pppoe-dns.conf"`，以专用文件发布拨号下发的 DNS。 |
-| [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 使用 `role: :router`、`resolv_file: "/run/pppoe-dns.conf"`，在 LAN 池发布网关和 DNS 地址。 |
+| [`network/pppoe`](./builtin/modules/network/pppoe.md) | 保持默认 `use_peer_dns: :none`（写入 `noresolvconf`），复用 Arch `ppp` 原生拨号服务，避免改写网关的 `/etc/resolv.conf`。 |
+| [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 使用 `role: :router` 与 `upstreams:` 指定上游 DNS，在 LAN 池发布网关和 DNS 地址。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | 用 `static_nameservers: "10.0.0.1"` 让网关本机也使用这条 DNS 路径。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | 网关启用 `input_policy: :drop` 时，在 LAN 接口放行 TCP 和 UDP 53，以及 DHCPv4 使用的 UDP 67。 |
 
-网关同时使用 [dae](./builtin/modules/network/dae.md) 做透明代理时，在 dae 流量规则中为发往网关 DNS 地址的查询和 dnsmasq 发出的上游查询设置 `must_direct`。这些查询由 dnsmasq 和运营商 DNS 处理。
+网关同时使用 [dae](./builtin/modules/network/dae.md) 做透明代理时，在 dae 流量规则中为发往网关 DNS 地址的查询和 dnsmasq 发出的上游查询设置 `must_direct`。这些查询由 dnsmasq 和直连上游 DNS 处理。
 
 首次向已运行的目标机应用时，先应用 LAN 连接及 sysctl，再启用 dae。核对 LAN 地址、`net.ipv4.ip_forward` 及 LAN 接口的 IPv6 转发状态，并关闭全局和 LAN 接口的 IPv4 ICMP 重定向（`send_redirects`）。dae 2.1.3 在绑定 LAN 时检查这些设置。
 
-从 LAN 客户端确认 DHCP 下发了网关和 DNS 地址。分别在客户端和网关本机用 TCP、UDP 查询本地及公网域名。PPPoE 重拨更新上游文件后，用新的公网域名查询验证 dnsmasq 已使用最新地址。
+从 LAN 客户端确认 DHCP 下发了网关和 DNS 地址。分别在客户端和网关本机用 TCP、UDP 查询本地及公网域名，并在 PPPoE 重拨后验证公网查询与出网转发恢复正常。
