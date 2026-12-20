@@ -8,7 +8,8 @@ use tempfile::TempDir;
 
 const HOST: &str = "hosts/lab.rb";
 const CONFIG: &str = "/etc/samba/smb.conf";
-const WSD: &str = "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf";
+const WSD: &str = "/etc/conf.d/wsdd";
+const WSD_DROPIN: &str = "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf";
 
 fn put(root: &Path, name: &str, content: &str) {
     let path = root.join(name);
@@ -127,8 +128,29 @@ fn defaults_bind_smb_on_all_interfaces_and_leave_name_to_the_target() {
     );
     declaration(&bundle, "packages", "samba");
     assert_unit(&bundle, "smb.service", true);
+    assert_eq!(
+        declaration(&bundle, "systemd_unit", "smb.service").attributes["try_restart_on"],
+        json!([CONFIG])
+    );
     assert_unit(&bundle, "wsdd.service", false);
     assert_unit(&bundle, "nmb.service", false);
+    assert!(
+        bundle
+            .manifest
+            .declarations
+            .iter()
+            .all(|item| item.kind != "action")
+    );
+    for absent in [WSD, WSD_DROPIN] {
+        assert!(
+            bundle
+                .manifest
+                .declarations
+                .iter()
+                .all(|item| !item.arguments.contains(&json!(absent))),
+            "unexpected declaration for {absent}"
+        );
+    }
 }
 
 #[test]
@@ -141,8 +163,10 @@ fn discovery_uses_native_samba_and_passes_names_to_wsdd() {
     );
     let bundle = build(root.path());
     let wsd = rendered(&bundle, WSD);
-    assert!(!wsd.contains("--hostname"), "{wsd}");
-    assert!(!wsd.contains("--interface"), "{wsd}");
+    assert_eq!(
+        wsd,
+        "# Managed by dotm (builtin/network/smbd)\nWSDD_PARAMS=\"--workgroup WORKGROUP\"\n"
+    );
     assert!(
         bundle
             .manifest
@@ -150,15 +174,27 @@ fn discovery_uses_native_samba_and_passes_names_to_wsdd() {
             .iter()
             .all(|item| item.kind != "packages")
     );
+    assert_unit(&bundle, "smb.service", true);
+    assert_eq!(
+        declaration(&bundle, "systemd_unit", "smb.service").attributes["try_restart_on"],
+        json!([CONFIG])
+    );
     assert_unit(&bundle, "wsdd.service", true);
     let wsdd_unit = declaration(&bundle, "systemd_unit", "wsdd.service");
     assert_eq!(wsdd_unit.attributes["try_restart_on"], json!([WSD]));
     assert!(
-        !bundle
+        bundle
             .manifest
             .declarations
             .iter()
-            .any(|item| item.kind == "action" && item.arguments == [json!("restart-wsdd")])
+            .all(|item| item.kind != "action")
+    );
+    assert!(
+        bundle
+            .manifest
+            .declarations
+            .iter()
+            .all(|item| !item.arguments.contains(&json!(WSD_DROPIN)))
     );
 
     put(
@@ -175,12 +211,15 @@ fn discovery_uses_native_samba_and_passes_names_to_wsdd() {
     assert!(config.contains("smb ports = 445 139\n"));
     assert!(config.contains("disable netbios = no\n"));
     let wsd = rendered(&bundle, WSD);
-    assert!(wsd.contains("--workgroup LAB --hostname files"), "{wsd}");
-    assert!(!wsd.contains("--interface"), "{wsd}");
+    assert_eq!(
+        wsd,
+        "# Managed by dotm (builtin/network/smbd)\nWSDD_PARAMS=\"--workgroup LAB --hostname files\"\n"
+    );
     for removed in [
         "/etc/samba/dotm-smbd-interfaces.sh",
         "/etc/systemd/system/smb.service.d/50-dotm-config.conf",
         "/etc/systemd/system/nmb.service.d/50-dotm-config.conf",
+        WSD_DROPIN,
     ] {
         assert!(
             bundle
@@ -191,10 +230,29 @@ fn discovery_uses_native_samba_and_passes_names_to_wsdd() {
             "unexpected declaration for {removed}"
         );
     }
-    let restart = declaration(&bundle, "action", "restart-smbd");
-    assert_eq!(restart.attributes["watch"], json!([CONFIG]));
+    assert!(
+        bundle
+            .manifest
+            .declarations
+            .iter()
+            .all(|item| item.kind != "action")
+    );
     declaration(&bundle, "packages", "wsdd");
+    assert_unit(&bundle, "smb.service", true);
+    assert_eq!(
+        declaration(&bundle, "systemd_unit", "smb.service").attributes["try_restart_on"],
+        json!([CONFIG])
+    );
     assert_unit(&bundle, "nmb.service", true);
+    assert_eq!(
+        declaration(&bundle, "systemd_unit", "nmb.service").attributes["try_restart_on"],
+        json!([CONFIG])
+    );
+    assert_unit(&bundle, "wsdd.service", true);
+    assert_eq!(
+        declaration(&bundle, "systemd_unit", "wsdd.service").attributes["try_restart_on"],
+        json!([WSD])
+    );
 }
 
 #[test]
@@ -221,6 +279,8 @@ fn fixed_addresses_are_rendered_for_the_native_samba_service() {
         "/etc/samba/dotm-smbd-interfaces.sh",
         "/etc/systemd/system/smb.service.d/50-dotm-config.conf",
         "/etc/systemd/system/nmb.service.d/50-dotm-config.conf",
+        WSD_DROPIN,
+        WSD,
     ] {
         assert!(
             bundle
@@ -231,7 +291,18 @@ fn fixed_addresses_are_rendered_for_the_native_samba_service() {
             "unexpected declaration for {removed}"
         );
     }
+    assert!(
+        bundle
+            .manifest
+            .declarations
+            .iter()
+            .all(|item| item.kind != "action")
+    );
     assert_unit(&bundle, "smb.service", true);
+    assert_eq!(
+        declaration(&bundle, "systemd_unit", "smb.service").attributes["try_restart_on"],
+        json!([CONFIG])
+    );
     assert_unit(&bundle, "nmb.service", false);
     assert_unit(&bundle, "wsdd.service", false);
 }

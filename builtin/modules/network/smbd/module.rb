@@ -167,20 +167,16 @@ file config_path, content: config, owner: "root", group: "root", mode: 0o644,
 samba_units = ["smb.service"]
 samba_units << "nmb.service" if netbios
 
-systemd.enable(*samba_units)
+systemd.enable(*samba_units, try_restart_on: [config_path])
 systemd.disable "nmb.service" unless netbios
-action "restart-smbd",
-       watch: config_path,
-       on_install: :skip, command: ["/bin/sh", "-ec", "/usr/bin/testparm -s #{config_path} >/dev/null && exec /usr/bin/systemctl try-restart #{samba_units.join(' ')}"]
 
 if wsd
-  dropin_path = "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf"
-  # Retain the packaged service's chroot and other unit settings.
-  args = ["/usr/bin/wsdd", "--shortlog", "--chroot=/run/wsdd", "--workgroup", workgroup]
-  args.concat ["--hostname", server_name] unless server_name.nil?
-  dropin = [header, "[Service]", "ExecStart=", "ExecStart=#{args.join(' ')}"].join("\n") + "\n"
-  file dropin_path, content: dropin, owner: "root", group: "root", mode: 0o644
-  systemd.enable "wsdd.service", try_restart_on: [dropin_path]
+  wsdd_config_path = "/etc/conf.d/wsdd"
+  wsdd_params = ["--workgroup", workgroup]
+  wsdd_params.concat ["--hostname", server_name] unless server_name.nil?
+  wsdd_config = "#{header}\nWSDD_PARAMS=\"#{wsdd_params.join(' ')}\"\n"
+  file wsdd_config_path, content: wsdd_config, owner: "root", group: "root", mode: 0o644
+  systemd.enable "wsdd.service", try_restart_on: [wsdd_config_path]
 else
   systemd.disable "wsdd.service"
 end

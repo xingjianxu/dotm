@@ -43,7 +43,7 @@ record 0 a-client-tools remote admin-a 'sudo -n pacman -S --needed --noconfirm s
 record 0 b-clean-baseline root_b 'bash -s' <<'GUEST'
 set -euo pipefail
 if pacman -Q samba 2>/dev/null || pacman -Q wsdd 2>/dev/null; then exit 1; fi
-[[ ! -e /etc/samba/smb.conf && ! -e /srv/dotm-smbd ]]
+[[ ! -e /etc/samba/smb.conf && ! -e /etc/conf.d/wsdd && ! -e /srv/dotm-smbd ]]
 GUEST
 
 target=$(remote a 'ssh -T -G lab 2>/dev/null | awk '"'"'$1=="hostname" {print $2}'"'"'')
@@ -127,13 +127,18 @@ PYTHON
 record 0 b-default-state root_b "bash -s -- '$expected_name' '$target' '$wan_address'" <<'GUEST'
 set -euo pipefail
 pacman -Q samba wsdd
-stat -c '%a %U:%G' /etc/samba/smb.conf /etc/systemd/system/wsdd.service.d/50-dotm-config.conf |
+stat -c '%a %U:%G' /etc/samba/smb.conf /etc/conf.d/wsdd |
     diff - <(printf '644 root:root\n644 root:root\n')
+diff -u /etc/conf.d/wsdd - <<'WSDD'
+# Managed by dotm (builtin/network/smbd)
+WSDD_PARAMS="--workgroup WORKGROUP"
+WSDD
 [[ ! -e /etc/samba/dotm-smbd-interfaces.sh ]]
-for service in smb nmb; do
+for service in smb nmb wsdd; do
     [[ ! -e /etc/systemd/system/$service.service.d/50-dotm-config.conf ]]
 done
 cmp /etc/samba/smb.conf.bak /srv/dotm-smbd/original.conf
+[[ -f /etc/conf.d/wsdd.bak ]]
 testparm -s --parameter-name='netbios name' /etc/samba/smb.conf | tr '[:lower:]' '[:upper:]' | grep -Fx "$1"
 testparm -s --parameter-name='server string' /etc/samba/smb.conf | grep -Fx 'dotm acceptance fixture'
 for service in smb nmb wsdd; do
@@ -248,7 +253,7 @@ netbios() {
 record 0 wsd-hostname wsd "$expected_name" WORKGROUP
 record 0 netbios-hostname netbios "$expected_name"
 
-snapshot='stat -c "%i %Y" /etc/samba/smb.conf /etc/systemd/system/wsdd.service.d/50-dotm-config.conf && systemctl show -p MainPID smb.service nmb.service wsdd.service'
+snapshot='stat -c "%i %Y" /etc/samba/smb.conf /etc/conf.d/wsdd && systemctl show -p MainPID smb.service nmb.service wsdd.service'
 record 0 b-before-idempotent root_b "$snapshot"
 record 0 idempotent-apply on_a 'dotm apply --host lab --sudo --json'
 record 0 b-after-idempotent root_b "$snapshot"
@@ -269,9 +274,13 @@ record 0 netbios-explicit-name netbios DOTM-FILES
 record 0 b-no-extra-wrappers root_b 'bash -s' <<'GUEST'
 set -euo pipefail
 [[ ! -e /etc/samba/dotm-smbd-interfaces.sh ]]
-for service in smb nmb; do
+for service in smb nmb wsdd; do
     [[ ! -e /etc/systemd/system/$service.service.d/50-dotm-config.conf ]]
 done
+diff -u /etc/conf.d/wsdd - <<'WSDD'
+# Managed by dotm (builtin/network/smbd)
+WSDD_PARAMS="--workgroup DOTM-LAB --hostname DOTM-FILES"
+WSDD
 GUEST
 record 1 guest-share-revoked smb public guest 'ls'
 grep -F 'NT_STATUS_BAD_NETWORK_NAME' "$out/guest-share-revoked.stdout"
@@ -348,7 +357,7 @@ blob = Path(sys.argv[2]).read_bytes()
 digest = hashlib.sha256(blob).hexdigest()
 assert digest == host["bundle_sha256"]
 candidates = host["delete_candidates"]
-managed = {"/etc/samba/smb.conf", "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf"}
+managed = {"/etc/samba/smb.conf", "/etc/conf.d/wsdd"}
 assert {candidate["path"] for candidate in candidates} == managed, candidates
 decisions = [dict(path=candidate["path"], action="delete", fingerprint=candidate["fingerprint"])
              for candidate in candidates]
@@ -358,13 +367,15 @@ PYTHON
 record 0 withdrawal-apply root_b '/usr/bin/dotm apply --bundle - --json' < "$out/withdrawal.frame"
 record 0 b-restore-backup root_b 'bash -s' <<'GUEST'
 set -euo pipefail
-[[ ! -e /etc/samba/smb.conf && ! -e /etc/samba/dotm-smbd-interfaces.sh ]]
+[[ ! -e /etc/samba/smb.conf && ! -e /etc/conf.d/wsdd && ! -e /etc/samba/dotm-smbd-interfaces.sh ]]
 for service in smb nmb wsdd; do
     [[ ! -e /etc/systemd/system/$service.service.d/50-dotm-config.conf ]]
     if systemctl is-enabled "$service.service" || systemctl is-active "$service.service"; then exit 1; fi
 done
 cmp /etc/samba/smb.conf.bak /srv/dotm-smbd/original.conf
+[[ -f /etc/conf.d/wsdd.bak ]]
 install -m 0644 /etc/samba/smb.conf.bak /etc/samba/smb.conf
+install -m 0644 /etc/conf.d/wsdd.bak /etc/conf.d/wsdd
 testparm -s --section-name=legacy --parameter-name=path /etc/samba/smb.conf |
     grep -Fx /srv/dotm-smbd/legacy
 systemctl start smb.service
