@@ -79,15 +79,16 @@ end
 
 * `systemd.enable` 表示将单元设为开机自启，并在 `apply` 后确保单元处于运行状态；`systemd.disable` 表示关闭开机自启并在 `apply` 后确保停止。两者通过 `priority: :default` / `priority: :force` 参与优先级裁决（不再用修饰符包裹单元名），同级冲突报错。从配置移除启停声明不会自动禁用或停止对应单元。
 * 系统级 `.service` 的 `systemd.enable` 可用 `refuse_if_active:` 声明其他具体 `.service` 单元组成的非空数组。预览和应用预检按声明的单元名查询 systemd，别名由目标机的 systemd 配置解析。单元处于 `active`、`activating`、`reloading` 或 `refreshing` 时报告冲突并拒绝应用。dotm 在改变启用状态前和启动前重新核对，查询无法确认状态时也会阻断。受保护的启动使用 `--job-mode=lenient`，systemd 会移除事务中非必需的活跃冲突停止任务，并拒绝必须停止活跃冲突单元的事务。启用或运行的最终值为 `true` 时，同一服务的保护列表取并集，包含不同优先级启用声明中的保护。最终值均为 `false` 时可以继续禁用和停止服务。此参数不会管理其他单元，也不附加 systemd 单元依赖。
+* `systemd.enable` 可用 `restart_on:`、`reload_on:` 和 `try_restart_on:` 为具体单元（不支持未实例化的模板单元，如 `foo@.service`）声明变更触发路径，接受单个路径字符串或非空路径数组；系统级要求绝对路径，用户级额外支持 `~/`，路径不得含 `..` 或 NUL。三种模式仅在 `apply` 期间监听本轮资源的内容、类型（目录新建除外）或符号链接目标变更，仅修改权限/属主不触发；`systemd.disable` 不接受这些参数。同一单元的多种模式各自独立监听，同轮多项命中时合并执行一次最强操作（强度序：`reload` < `try-restart` < `restart`）；同一路径同时出现在多种模式时按最强操作记录。若同一单元的最终 `enabled` 与 `running` 均为 `false`（例如被 `systemd.disable` 覆盖），则不触发重启或重载。执行时序位于 `daemon-reload`、`systemd-tmpfiles --create` 和单元运行状态同步之后；`restart` 与 `refuse_if_active:` 并存时，重启前重新校验冲突并使用 `--job-mode=lenient`。失败或结果未知记录在 SQLite 待重试队列中，下次 `apply` 即使文件未再变更也会按命中路径对应的最强操作重试；安装期记为 `skipped_install`，离线用户管理器记为 `skipped_offline`。
 * `systemd.env`（及完整 `systemd.service` 块内的 `env` 快捷方法）仅适用于 `.service`，按变量名逐键合并（支持 `default` / `force`），并生成 `<unit>.d/60-dotm-environment.conf` 及独立 `EnvironmentFile=`（详见[环境变量规范](environment.md#environment)）。
-* 配置包通过版本 2 清单中的 `systemd_unit` 能力声明启停控制，涉及 `.service`/`.timer` 以外的新后缀时额外声明 `systemd_unit_types`，使用服务专用环境时额外声明 `systemd_environment`，使用 `refuse_if_active:` 时额外声明 `systemd_unit_refuse_if_active`。
+* 配置包通过版本 2 清单中的 `systemd_unit` 能力声明启停控制，涉及 `.service`/`.timer` 以外的新后缀时额外声明 `systemd_unit_types`，使用服务专用环境时额外声明 `systemd_environment`，使用 `refuse_if_active:` 时额外声明 `systemd_unit_refuse_if_active`，使用 `restart_on:`、`reload_on:` 或 `try_restart_on:` 时额外声明 `systemd_unit_triggers`。
 
 当本轮变更了以下任一路径时，自动标记对应管理器需要执行 `daemon-reload`：
 
 * 系统管理器：`/etc/systemd/system/` 下由普通 `file`/`symlink` 或 unit DSL 写入的 unit 文件、drop-in 文件，或被撤回删除的受管 unit 文件。
 * 用户管理器：该目标用户实际配置目录（缺省 `~/.config/systemd/user/`）下的 unit 文件、drop-in 文件，或用户级 `environment.d` 配置文件变更。
 
-处理声明的启用状态变更后，dotm 按受影响的 systemd 管理器分别合并 `daemon-reload`。同一轮中系统管理器只需处理一次，各用户管理器分别处理。重载成功后再同步运行状态。已运行的服务只有显式声明重启动作才会重启。管理器重载失败时，下次先重试，已经写好的 unit 无需重写。
+处理声明的启用状态变更后，dotm 按受影响的 systemd 管理器分别合并 `daemon-reload`。同一轮中系统管理器只需处理一次，各用户管理器分别处理。重载成功后再同步运行状态。已运行的服务只有在声明了 `restart_on:`/`reload_on:`/`try_restart_on:` 或显式 `action` 且命中变更路径时才会重启或重载。管理器重载失败时，下次先重试，已经写好的 unit 无需重写。
 
 新建或未登录用户的管理器可能处于离线状态。调用 `systemd.enable` 时，离线用户通过目标账号及其实际配置目录完成离线 `enable` 并核实启用链接，`daemon-reload` 与本次 `start` 记为 `skipped_offline`（不阻断 `apply`）；用户管理器下次启动或开启 `linger` 后自动加载并启动已启用的单元。账号是否启用 linger 只服从 `account` 中的显式声明。
 

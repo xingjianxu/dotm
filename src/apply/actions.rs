@@ -130,11 +130,17 @@ fn issue(action: &Action, error: impl std::fmt::Display) -> Issue {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Phase {
+    PreStart,
+    PostStart,
+}
+
 pub(super) fn run(
     actions: &mut [Action],
     store: &mut ApplyStore<'_>,
     run: i64,
-    reloads: bool,
+    phase: Phase,
     executable: Option<&Path>,
 ) -> Result<(), Issue> {
     let pending = store
@@ -142,7 +148,7 @@ pub(super) fn run(
         .map_err(|error| Issue::message(error.to_string()))?;
     for action in actions
         .iter_mut()
-        .filter(|action| action.systemd_builtin.is_some() == reloads)
+        .filter(|action| action.is_pre_start() == (phase == Phase::PreStart))
     {
         action.paths.clear();
         action.status = None;
@@ -153,10 +159,21 @@ pub(super) fn run(
         }
     }
     // If a command fails, unrelated pending actions remain queued for the next apply.
-    for action in actions
-        .iter_mut()
-        .filter(|action| action.status.is_some() && action.systemd_builtin.is_some() == reloads)
-    {
+    for action in actions.iter_mut().filter(|action| {
+        action.status.is_some() && action.is_pre_start() == (phase == Phase::PreStart)
+    }) {
+        if let Some(crate::target::systemd::BuiltinAction::UnitChange { unit, triggers, .. }) =
+            &action.systemd_builtin
+        {
+            let mode = action
+                .paths
+                .iter()
+                .filter_map(|path| triggers.get(path))
+                .copied()
+                .max()
+                .unwrap_or(crate::target::systemd::UnitReloadMode::Reload);
+            action.name = format!("{} {}", mode.systemctl_arg(), unit);
+        }
         store
             .start_action(run, action)
             .map_err(|error| issue(action, error))?;
@@ -175,6 +192,38 @@ pub(super) fn run(
                 .apply_tmpfiles(&action.paths)
                 .map(|()| ActionStatus::Succeeded)
                 .map_err(|error| error.to_string()),
+            Some(crate::target::systemd::BuiltinAction::UnitChange {
+                manager,
+                unit,
+                triggers,
+                start_guard,
+                ..
+            }) => {
+                let mode = action
+                    .paths
+                    .iter()
+                    .filter_map(|path| triggers.get(path))
+                    .copied()
+                    .max()
+                    .unwrap_or(crate::target::systemd::UnitReloadMode::Reload);
+                let guard = mode == crate::target::systemd::UnitReloadMode::Restart
+                    && !start_guard.is_empty();
+                let checked = if guard {
+                    crate::target::systemd::check_active_conflicts(manager, start_guard)
+                } else {
+                    Ok(())
+                };
+                checked
+                    .and_then(|()| manager.change_unit(unit, mode, guard))
+                    .map(|called| {
+                        if called {
+                            ActionStatus::Succeeded
+                        } else {
+                            ActionStatus::SkippedOffline
+                        }
+                    })
+                    .map_err(|error| error.to_string())
+            }
             None => execute(action, executable, false).map(|()| ActionStatus::Succeeded),
         };
         action.status = Some(result.as_ref().copied().unwrap_or(ActionStatus::Failed));

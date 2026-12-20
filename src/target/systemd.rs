@@ -22,11 +22,45 @@ pub use manager::Manager;
 // Private journal keys. User action names cannot contain NUL.
 pub(crate) const RELOAD_KEY: &str = "\0systemd-daemon-reload";
 pub(crate) const TMPFILES_KEY: &str = "\0systemd-tmpfiles-create";
+pub(crate) const UNIT_CHANGE_KEY_PREFIX: &str = "\0systemd-unit-change:";
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum UnitReloadMode {
+    Reload,
+    TryRestart,
+    Restart,
+}
+
+impl UnitReloadMode {
+    pub(crate) fn systemctl_arg(self) -> &'static str {
+        match self {
+            Self::Reload => "reload",
+            Self::TryRestart => "try-restart",
+            Self::Restart => "restart",
+        }
+    }
+
+    fn from_attribute(attribute: &str) -> Option<Self> {
+        match attribute {
+            "reload_on" => Some(Self::Reload),
+            "try_restart_on" => Some(Self::TryRestart),
+            "restart_on" => Some(Self::Restart),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum BuiltinAction {
     DaemonReload(Manager),
     TmpfilesCreate(Manager),
+    UnitChange {
+        manager: Manager,
+        unit: String,
+        triggers: BTreeMap<PathBuf, UnitReloadMode>,
+        key: String,
+        start_guard: BTreeSet<String>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -57,6 +91,10 @@ pub struct Unit {
     pub(crate) manager: Manager,
     #[serde(skip)]
     start_guard: StartGuard,
+    #[serde(skip)]
+    triggers: BTreeMap<PathBuf, UnitReloadMode>,
+    #[serde(skip)]
+    trigger_sources: Vec<Source>,
 }
 
 impl Unit {
@@ -81,32 +119,7 @@ impl Unit {
     }
 
     pub(crate) fn check_start_conflicts(&self) -> io::Result<()> {
-        let mut conflicts = Vec::new();
-        for other in &self.start_guard.services {
-            let state = self.manager.active_state(other)?;
-            match state.as_str() {
-                "active" | "activating" | "reloading" | "refreshing" => {
-                    conflicts.push(format!("{other} ({state})"))
-                }
-                "inactive" | "failed" | "deactivating" | "maintenance" => {}
-                _ => {
-                    return Err(io::Error::other(format!(
-                        "unknown active state for {other}: {state:?}"
-                    )));
-                }
-            }
-        }
-        if conflicts.is_empty() {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!(
-                    "refusing to enable or start due to active units: {}",
-                    conflicts.join(", ")
-                ),
-            ))
-        }
+        check_active_conflicts(&self.manager, &self.start_guard.services)
     }
 
     fn check_install_conflicts(&self, units: &[Self]) -> io::Result<()> {
@@ -209,6 +222,38 @@ impl Unit {
     }
 }
 
+pub(crate) fn check_active_conflicts(
+    manager: &Manager,
+    services: &BTreeSet<String>,
+) -> io::Result<()> {
+    let mut conflicts = Vec::new();
+    for other in services {
+        let state = manager.active_state(other)?;
+        match state.as_str() {
+            "active" | "activating" | "reloading" | "refreshing" => {
+                conflicts.push(format!("{other} ({state})"))
+            }
+            "inactive" | "failed" | "deactivating" | "maintenance" => {}
+            _ => {
+                return Err(io::Error::other(format!(
+                    "unknown active state for {other}: {state:?}"
+                )));
+            }
+        }
+    }
+    if conflicts.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "refusing to enable or start due to active units: {}",
+                conflicts.join(", ")
+            ),
+        ))
+    }
+}
+
 pub(super) type UnitDeclarations<'a> =
     BTreeMap<(Option<u32>, String), (Manager, Vec<&'a Declaration<BlobContent>>)>;
 
@@ -246,7 +291,8 @@ pub(super) fn plan(
             pending
                 .iter()
                 .filter(|entry| {
-                    matches!(entry.name.as_str(), RELOAD_KEY | TMPFILES_KEY)
+                    (matches!(entry.name.as_str(), RELOAD_KEY | TMPFILES_KEY)
+                        || entry.name.starts_with(UNIT_CHANGE_KEY_PREFIX))
                         && !entry.account.is_empty()
                 })
                 .map(|entry| entry.account.as_str()),
@@ -448,6 +494,97 @@ pub(super) fn plan(
         }
         report.actions.push(action);
     }
+    let changed = super::actions::changed_paths(report);
+    let mut unit_actions = Vec::new();
+    let mut recovery_issues = Vec::new();
+    for unit in &report.systemd_units {
+        if unit.triggers.is_empty() {
+            continue;
+        }
+        let key = format!("{UNIT_CHANGE_KEY_PREFIX}{}", unit.name);
+        let account_key = unit.account.as_deref().unwrap_or_default();
+        let watch: BTreeSet<PathBuf> = unit.triggers.keys().cloned().collect();
+        let mut action = Action {
+            name: String::new(),
+            account: unit.account.clone(),
+            paths: BTreeSet::new(),
+            status: None,
+            timeout: 120,
+            sources: vec![Source {
+                path: String::new(),
+                line: 0,
+                feature_calls: Vec::new(),
+                module_origin: None,
+                content_origin: None,
+            }],
+            watch,
+            command: vec![],
+            user: unit.manager.user.clone(),
+            systemd_builtin: Some(BuiltinAction::UnitChange {
+                manager: unit.manager.clone(),
+                unit: unit.name.clone(),
+                triggers: unit.triggers.clone(),
+                key: key.clone(),
+                start_guard: unit.start_guard.services.clone(),
+            }),
+            run_on_install: false,
+        };
+        if report.installing {
+            action.paths.clone_from(&action.watch);
+            action.status = Some(ActionStatus::SkippedInstall);
+            action.sources = unit.trigger_sources.clone();
+        } else {
+            for entry in pending
+                .iter()
+                .filter(|entry| entry.name == key && entry.account == account_key)
+            {
+                if !action.watch.contains(&entry.path) {
+                    continue;
+                }
+                if let Some(recorded) = &entry.identity {
+                    match identity::published(&entry.path, recorded) {
+                        Ok(true) => (),
+                        Ok(false) => continue,
+                        Err(error) => {
+                            recovery_issues.push((
+                                Issue::message(format!(
+                                    "cannot recover systemd trigger for {} ({}) after writing {}: {error}",
+                                    unit.name,
+                                    unit.manager.name(),
+                                    entry.path.display()
+                                )),
+                                error.kind() == io::ErrorKind::PermissionDenied,
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                action.add_trigger(&entry.path, entry.status);
+            }
+            for path in &changed {
+                if action.watch.contains(path) {
+                    action.add_trigger(path, ActionStatus::Pending);
+                }
+            }
+        }
+        let mode = if action.paths.is_empty() {
+            unit.triggers.values().copied().max()
+        } else {
+            action
+                .paths
+                .iter()
+                .filter_map(|path| unit.triggers.get(path))
+                .copied()
+                .max()
+        }
+        .unwrap_or(UnitReloadMode::Reload);
+        action.name = format!("{} {}", mode.systemctl_arg(), unit.name);
+        unit_actions.push(action);
+    }
+    for (issue, permission_denied) in recovery_issues {
+        report.incomplete(issue, permission_denied);
+    }
+    report.actions.extend(unit_actions);
 }
 
 pub(super) fn tmpfiles_path(
@@ -665,7 +802,14 @@ pub(super) fn collect_units<'a>(
             || declaration.attributes.keys().any(|key| {
                 !matches!(
                     key.as_str(),
-                    "scope" | "enabled" | "running" | "environment" | "refuse_if_active"
+                    "scope"
+                        | "enabled"
+                        | "running"
+                        | "environment"
+                        | "refuse_if_active"
+                        | "restart_on"
+                        | "reload_on"
+                        | "try_restart_on"
                 )
             })
         {
@@ -725,6 +869,42 @@ pub(super) fn collect_units<'a>(
                 "refuse_if_active requires system .service enablement and a nonempty list of other concrete .service units",
             );
             continue;
+        }
+        let has_triggers = ["restart_on", "reload_on", "try_restart_on"]
+            .iter()
+            .any(|key| declaration.attributes.contains_key(*key));
+        if has_triggers {
+            let concrete_unit = name
+                .rsplit_once('.')
+                .is_some_and(|(stem, _)| !stem.ends_with('@'));
+            let enables = ["enabled", "running"].iter().all(|attribute| {
+                declaration
+                    .attributes
+                    .get(*attribute)
+                    .and_then(resolve::prioritized)
+                    .is_some_and(|(value, _)| value == &Value::Bool(true))
+            });
+            let valid_lists = ["restart_on", "reload_on", "try_restart_on"]
+                .iter()
+                .filter_map(|key| declaration.attributes.get(*key))
+                .all(|value| {
+                    value.as_array().is_some_and(|paths| {
+                        !paths.is_empty()
+                            && paths.iter().all(|entry| {
+                                entry.as_str().is_some_and(|path| {
+                                    !path.contains('\0')
+                                        && super::actions::valid_watch(path, scope == Some("user"))
+                                })
+                            })
+                    })
+                });
+            if !concrete_unit || !enables || !valid_lists {
+                invalid(
+                    report,
+                    "restart_on/reload_on/try_restart_on require concrete unit enablement and nonempty lists of valid watch paths",
+                );
+                continue;
+            }
         }
         if system_only_unit(name) && scope != Some("system") {
             invalid(report, "this systemd unit type requires system scope");
@@ -854,6 +1034,45 @@ fn observe(
             }
         }
     }
+    let mut triggers = BTreeMap::<PathBuf, UnitReloadMode>::new();
+    let mut trigger_sources = Vec::new();
+    if enabled.as_ref().is_some_and(|setting| setting.after)
+        || running.as_ref().is_some_and(|setting| setting.after)
+    {
+        for declaration in declarations {
+            let mut matched = false;
+            for (attribute, value) in &declaration.attributes {
+                let Some(mode) = UnitReloadMode::from_attribute(attribute) else {
+                    continue;
+                };
+                let Some(paths) = value.as_array() else {
+                    continue;
+                };
+                matched = true;
+                for raw in paths.iter().filter_map(Value::as_str) {
+                    if let Some(resolved) = resolve::absolute_path(raw, manager.user.as_ref())
+                        .filter(|path| path.parent().is_some())
+                    {
+                        triggers
+                            .entry(resolved)
+                            .and_modify(|existing| *existing = (*existing).max(mode))
+                            .or_insert(mode);
+                    } else {
+                        report.errors.push(Issue {
+                            attribute: Some("systemd_unit"),
+                            sources: vec![resolve::source(declaration, None)],
+                            ..Issue::message(format!(
+                                "invalid {attribute} path {raw:?} for unit {name}"
+                            ))
+                        });
+                    }
+                }
+            }
+            if matched {
+                trigger_sources.push(resolve::source(declaration, None));
+            }
+        }
+    }
     let mut unit = Unit {
         name,
         account: manager.user.as_ref().map(|user| user.name.clone()),
@@ -864,6 +1083,8 @@ fn observe(
         enablement_status: None,
         manager,
         start_guard,
+        triggers,
+        trigger_sources,
     };
     if !report.installing
         && let Err(error) = unit.check_start_conflicts()
@@ -1162,4 +1383,172 @@ fn valid_name(name: &str) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::target::{Change, DesiredKind, DesiredResource, Difference, ResourcePlan};
+
+    fn file_resource(path: &Path, attr: &'static str) -> ResourcePlan {
+        ResourcePlan {
+            desired: DesiredResource {
+                path: path.to_owned(),
+                kind: DesiredKind::File {
+                    content: Some(b"data".to_vec()),
+                },
+                user: None,
+                mode: None,
+                uid: None,
+                gid: None,
+                validate: None,
+                hidden_backup: false,
+                sources: BTreeMap::new(),
+            },
+            existing: Some(ResourceKind::File),
+            managed: Some(ResourceKind::File),
+            change: Change::Update,
+            diff: vec![Difference {
+                attribute: attr,
+                before: Value::Null,
+                after: Value::Null,
+            }],
+            overwrites_local_changes: false,
+            preflight_object: None,
+            boot_mount: None,
+            backup_path: None,
+            backup_recipient: None,
+        }
+    }
+
+    fn unit_with_triggers(name: &str, triggers: BTreeMap<PathBuf, UnitReloadMode>) -> Unit {
+        Unit {
+            name: name.to_owned(),
+            account: None,
+            enabled: Some(Setting {
+                before: Some(true),
+                after: true,
+                sources: Vec::new(),
+            }),
+            running: Some(Setting {
+                before: Some(true),
+                after: true,
+                sources: Vec::new(),
+            }),
+            manager_online: Some(true),
+            running_status: None,
+            enablement_status: None,
+            manager: Manager::system_for_mode(false),
+            start_guard: StartGuard::default(),
+            triggers,
+            trigger_sources: vec![Source {
+                path: "hosts/lab.rb".to_owned(),
+                line: 1,
+                feature_calls: Vec::new(),
+                module_origin: None,
+                content_origin: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn unit_change_merges_modes_and_ignores_metadata_only_diffs() {
+        let reload_path = PathBuf::from("/etc/app/reload.conf");
+        let try_path = PathBuf::from("/etc/app/try.conf");
+        let restart_path = PathBuf::from("/etc/app/restart.conf");
+        let triggers = BTreeMap::from([
+            (reload_path.clone(), UnitReloadMode::Reload),
+            (try_path.clone(), UnitReloadMode::TryRestart),
+            (restart_path.clone(), UnitReloadMode::Restart),
+        ]);
+
+        // Only reload path changed -> reload.
+        let mut report = Plan::default();
+        report
+            .systemd_units
+            .push(unit_with_triggers("app.service", triggers.clone()));
+        report
+            .resources
+            .push(file_resource(&reload_path, "content"));
+        report.resources.push(file_resource(&restart_path, "mode"));
+        plan(BTreeMap::new(), None, &[], &mut report);
+        let action = report
+            .actions
+            .iter()
+            .find(|a| matches!(a.systemd_builtin, Some(BuiltinAction::UnitChange { .. })))
+            .unwrap();
+        assert!(!action.is_pre_start());
+        assert_eq!(action.name, "reload app.service");
+        assert_eq!(action.paths, BTreeSet::from([reload_path.clone()]));
+        assert_eq!(action.status, Some(ActionStatus::Pending));
+
+        // reload + try-restart changed -> single try-restart.
+        let mut report = Plan::default();
+        report
+            .systemd_units
+            .push(unit_with_triggers("app.service", triggers.clone()));
+        report
+            .resources
+            .push(file_resource(&reload_path, "content"));
+        report.resources.push(file_resource(&try_path, "content"));
+        plan(BTreeMap::new(), None, &[], &mut report);
+        let action = report
+            .actions
+            .iter()
+            .find(|a| matches!(a.systemd_builtin, Some(BuiltinAction::UnitChange { .. })))
+            .unwrap();
+        assert_eq!(action.name, "try-restart app.service");
+        assert_eq!(
+            action.paths,
+            BTreeSet::from([reload_path.clone(), try_path])
+        );
+
+        // Pending failed restart without file diff retries restart.
+        let mut report = Plan::default();
+        report
+            .systemd_units
+            .push(unit_with_triggers("app.service", triggers.clone()));
+        let pending = [PendingAction {
+            source: String::new(),
+            account: String::new(),
+            name: format!("{UNIT_CHANGE_KEY_PREFIX}app.service"),
+            path: restart_path.clone(),
+            status: ActionStatus::Failed,
+            identity: None,
+        }];
+        plan(BTreeMap::new(), None, &pending, &mut report);
+        let action = report
+            .actions
+            .iter()
+            .find(|a| matches!(a.systemd_builtin, Some(BuiltinAction::UnitChange { .. })))
+            .unwrap();
+        assert_eq!(action.name, "restart app.service");
+        assert_eq!(action.status, Some(ActionStatus::Failed));
+        assert_eq!(action.paths, BTreeSet::from([restart_path]));
+
+        // Install mode skips execution and preserves trigger sources.
+        let mut report = Plan {
+            installing: true,
+            ..Plan::default()
+        };
+        report
+            .systemd_units
+            .push(unit_with_triggers("app.service", triggers));
+        plan(BTreeMap::new(), None, &[], &mut report);
+        let action = report
+            .actions
+            .iter()
+            .find(|a| matches!(a.systemd_builtin, Some(BuiltinAction::UnitChange { .. })))
+            .unwrap();
+        assert_eq!(action.status, Some(ActionStatus::SkippedInstall));
+        assert_eq!(action.sources[0].path, "hosts/lab.rb");
+
+        // DaemonReload / TmpfilesCreate remain pre-start.
+        let reload = report
+            .actions
+            .iter()
+            .find(|a| matches!(a.systemd_builtin, Some(BuiltinAction::DaemonReload(_))))
+            .unwrap();
+        assert!(reload.is_pre_start());
+    }
 }

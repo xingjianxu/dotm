@@ -43,6 +43,7 @@ const SYSTEMD_TMPFILES_CAPABILITY: &str = "systemd_tmpfiles";
 const SYSTEMD_CAPABILITY: &str = "systemd_unit";
 const SYSTEMD_UNIT_FILE_CAPABILITY: &str = "systemd_unit_file";
 const SYSTEMD_UNIT_REFUSE_IF_ACTIVE_CAPABILITY: &str = "systemd_unit_refuse_if_active";
+const SYSTEMD_UNIT_TRIGGERS_CAPABILITY: &str = "systemd_unit_triggers";
 const SYSTEMD_UNIT_TYPES_CAPABILITY: &str = "systemd_unit_types";
 const ENV_CAPABILITY: &str = "env";
 const ENV_USER_HOME_CAPABILITY: &str = "env_user_home";
@@ -379,6 +380,15 @@ fn required_capabilities<C: HasSecretFormat>(
                     && declaration.attributes.contains_key("refuse_if_active")
             })
             .then_some(SYSTEMD_UNIT_REFUSE_IF_ACTIVE_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| {
+                declaration.kind == SYSTEMD_CAPABILITY
+                    && ["restart_on", "reload_on", "try_restart_on"]
+                        .iter()
+                        .any(|key| declaration.attributes.contains_key(*key))
+            })
+            .then_some(SYSTEMD_UNIT_TRIGGERS_CAPABILITY),
         declarations
             .iter()
             .any(|declaration| {

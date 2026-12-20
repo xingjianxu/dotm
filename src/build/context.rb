@@ -816,7 +816,16 @@ module Dotm
       name.dup
     end
 
-    def declare_systemd_enablement_list(names, enabled, scope: nil, priority: nil, refuse_if_active: nil)
+    def declare_systemd_enablement_list(
+      names,
+      enabled,
+      scope: nil,
+      priority: nil,
+      refuse_if_active: nil,
+      restart_on: nil,
+      reload_on: nil,
+      try_restart_on: nil
+    )
       label = enabled ? "systemd.enable" : "systemd.disable"
       units = names.flatten
       raise EvaluationError, "#{label} requires one or more systemd unit names" if units.empty?
@@ -837,12 +846,17 @@ module Dotm
           name
         end
       end
+      triggers = {
+        restart_on: restart_on,
+        reload_on: reload_on,
+        try_restart_on: try_restart_on
+      }.compact
       wrapped = wrap_priority(enabled, priority_name)
       units.each do |unit_name|
         if Modifier === unit_name
           raise EvaluationError, "#{label}: use priority: :default or priority: :force instead of wrapping the unit name"
         end
-        declare_unit_enablement(unit_name, wrapped, scope, refuse_if_active: guards)
+        declare_unit_enablement(unit_name, wrapped, scope, refuse_if_active: guards, triggers: triggers)
       end
       nil
     end
@@ -989,7 +1003,7 @@ module Dotm
       priority == "normal" ? value : Modifier.new(priority, value)
     end
 
-    def declare_unit_enablement(name, enabled_value, scope, refuse_if_active: nil)
+    def declare_unit_enablement(name, enabled_value, scope, refuse_if_active: nil, triggers: {})
       suffix = systemd_unit_suffix(name)
       unless suffix
         raise EvaluationError, "expected a valid systemd unit name"
@@ -1010,6 +1024,32 @@ module Dotm
           raise EvaluationError, "refuse_if_active cannot include the service being enabled (#{name})"
         end
         attributes[:refuse_if_active] = refuse_if_active
+      end
+      unless triggers.empty?
+        unless boolean && !name.end_with?("@.#{suffix}")
+          raise EvaluationError, "restart_on/reload_on/try_restart_on require a concrete unit in systemd.enable"
+        end
+        triggers.each do |option, raw|
+          paths = String === raw ? [raw] : raw
+          unless paths.is_a?(Array) && !paths.empty?
+            raise EvaluationError, "#{option} must be a path string or nonempty array of paths"
+          end
+          normalized = paths.map do |path|
+            unless path.is_a?(String)
+              raise EvaluationError, "#{option} entries must be path strings"
+            end
+            validate_target_path(path, user: target_account)
+            parts = path.split("/")
+            has_entry = parts.any? { |part| !part.empty? && part != "." && part != "~" }
+            unless !path.include?("\0") &&
+                (path.start_with?("/") || (resolved_scope == :user && path.start_with?("~/"))) &&
+                has_entry && !parts.include?("..")
+              raise EvaluationError, "#{option} requires absolute or home-relative paths without '..'"
+            end
+            path
+          end.uniq
+          attributes[option] = normalized
+        end
       end
       declare("systemd_unit", [name], attributes, nil, target_account)
     end
