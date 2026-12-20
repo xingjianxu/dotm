@@ -118,8 +118,8 @@ fn module_uses_official_package_sensitive_config_and_restricted_service() {
     let file = declaration(&declarations, CONFIG);
     assert!(file.target_user.is_none());
     assert_eq!(file.attributes["owner"], "root");
-    assert_eq!(file.attributes["group"], "root");
-    assert_eq!(file.attributes["mode"], 0o600);
+    assert_eq!(file.attributes["group"], "easytier");
+    assert_eq!(file.attributes["mode"], 0o640);
     assert!(
         file.attributes["validate"]
             .as_array()
@@ -170,9 +170,18 @@ fn module_uses_official_package_sensitive_config_and_restricted_service() {
         panic!("expected plain unit settings");
     };
     let text = std::str::from_utf8(bytes).unwrap();
+    assert!(
+        !text.contains("LoadCredential="),
+        "unexpected LoadCredential in {text}"
+    );
+    assert!(
+        !text.contains("%d/"),
+        "unexpected credential path in {text}"
+    );
     for setting in [
-        "LoadCredential=easytier.toml:/etc/easytier/dotm.toml",
         "ExecStartPre=",
+        "sh /etc/easytier/dotm.toml",
+        "--config-file /etc/easytier/dotm.toml",
         "--rpc-portal=127.0.0.1:0",
         "--rpc-portal-whitelist=::1/128",
         "--disable-env-parsing",

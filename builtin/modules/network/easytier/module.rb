@@ -106,22 +106,21 @@ dropin_path = "/etc/systemd/system/easytier.service.d/50-dotm-config.conf"
 # The TOML encoder always emits a double-quoted basic string, so an empty key has one spelling.
 check = %q(if /usr/bin/grep -qFx 'network_secret = ""' "$1"; then exit 1; fi; exec /usr/bin/easytier-core --check-config --config-file "$1")
 packages params[:package] unless params[:package].nil?
-file config_path, content: content, owner: "root", group: "root", mode: 0o600,
+file config_path, content: content, owner: "root", group: "easytier", mode: 0o640,
      validate: ["/bin/sh", "-ec", check, "sh", "%s"]
 
 quiet_check = (check + " >/dev/null 2>&1").gsub(/[\\"]/) { |character| "\\#{character}" }
 # EasyTier 2.6.4 requires a TCP RPC listener. An IPv6-only allowlist blocks its IPv4 clients.
 systemd.dropin "easytier.service", "50-dotm-config.conf" do
-  service "LoadCredential" => "easytier.toml:#{config_path}",
-          "LimitCORE" => "0",
+  service "LimitCORE" => "0",
           "StandardOutput" => "null",
           "StandardError" => "null",
-          "ExecStartPre" => ":/bin/sh -ec \"#{quiet_check}\" sh %d/easytier.toml",
+          "ExecStartPre" => ":/bin/sh -ec \"#{quiet_check}\" sh #{config_path}",
           "ExecStart" => [
             "",
             "/usr/bin/env -i /usr/bin/easytier-core --disable-env-parsing " \
             "--rpc-portal=127.0.0.1:0 --rpc-portal-whitelist=::1/128 " \
-            "--console-log-level=off --file-log-level=off --config-file %d/easytier.toml"
+            "--console-log-level=off --file-log-level=off --config-file #{config_path}"
           ]
 end
 systemd.enable "easytier.service"

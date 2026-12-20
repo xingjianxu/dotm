@@ -24,7 +24,7 @@ use_module "network/easytier",
 | `dhcp:` | `Boolean` | 由 `ipv4:` 决定 | 省略静态地址时默认由 EasyTier 分配地址。显式传 `false` 时须提供静态地址。静态地址与 `true` 互斥。 |
 | `peers:` | `String \| Array<String> \| nil` | `nil` | 初始对等节点，按首见顺序去重。可用 `nil` 清空继承值。 |
 | `listeners:` | `String \| Array<String> \| nil` | `nil` | 模块配置的数据监听，去重后按地址字符串排序。可用 `nil` 清空继承值。 |
-| `package:` | `String \| nil` | `"easytier-core"` | 接受官方包名 `"easytier-core"`。传 `nil` 跳过安装，由目标机提供兼容的 `/usr/bin/easytier-core`、`easytier.service` 和服务账号。验收基线为 Arch `easytier-core 2.6.4-9`。 |
+| `package:` | `String \| nil` | `"easytier-core"` | 接受官方包名 `"easytier-core"`。传 `nil` 跳过安装，由目标机提供兼容的 `/usr/bin/easytier-core`、`easytier.service` 和 `easytier` 服务账号/组。验收基线为 Arch `easytier-core 2.6.4-9`。 |
 | `extra_config:` | `String \| Array<String> \| nil` | `nil` | TOML `[flags]` 末尾的白名单项。支持空行、整行注释、布尔与十进制整数赋值。 |
 
 ### 对等节点和监听地址
@@ -48,8 +48,8 @@ use_module "network/easytier",
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | 官方包 `easytier-core` | — | `package:` 非 `nil` | 提供核心程序、服务账号及 systemd 单元。 |
-| `/etc/easytier/dotm.toml` | `root:root`，`0600` | 始终声明 | 完整组网配置及目标端解密的密钥。 |
-| `/etc/systemd/system/easytier.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 用 systemd 凭据将配置交给包自带的服务。 |
+| `/etc/easytier/dotm.toml` | `root:easytier`，`0640` | 始终声明 | 完整组网配置及目标端解密的密钥。 |
+| `/etc/systemd/system/easytier.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 直接指定配置文件，限制环境变量、RPC 监听、日志与 core 转储，并执行静默启动前校验。 |
 | `easytier.service` | Arch 包提供的 `easytier` 账号 | 始终声明 | 开机自启并启动。 |
 | `restart-easytier` | `root` | TOML 或 drop-in 变化 | 重启运行中的服务，重新加载配置。 |
 
@@ -61,7 +61,7 @@ use_module "network/easytier",
 
 - 模块始终以 `:easytier_rpc` 保留 `15888..15899`，即使仅配置 `peers:` 也会检查整段。`listeners:` 中实际监听的 TCP、UDP 端口去重升序后以 `:easytier` 登记占用，`peers:` 的远端端口不计入。保留段及监听端口均按端口号参与整机冲突检查。
 - **构建与解密**。Ruby 求值检查参数并生成确定性配置，保持 `reusable: true`。目标机用 age 解密密钥，检查 UTF-8、移除尾随 CR/LF，再以 TOML 基本字符串转义。空密钥会被拒绝。
-- **落盘与启动**。`easytier-core --check-config --config-file <路径>` 离线检查配置。落盘前校验失败时，当前配置和服务继续生效，本次跳过备份。每次启动也检查 systemd 提供的只读配置，再运行 EasyTier。端口占用、TUN 可用性及节点连通性在实际启动和组网时确认。
+- **落盘与启动**。`easytier-core --check-config --config-file <路径>` 离线检查配置。落盘前校验失败时，当前配置和服务继续生效，本次跳过备份。每次启动也直接校验并读取 `root:easytier`、`0640` 的 `/etc/easytier/dotm.toml`（不依赖 `LoadCredential`）。端口占用、TUN 可用性及节点连通性在实际启动和组网时确认。
 - **管理边界**。EasyTier 2.6.4 始终创建 TCP 管理监听。模块将其绑定到 IPv4 回环，使用仅含 IPv6 回环的白名单，使所有 RPC 客户端请求被拒绝。用 systemd 服务状态、TUN 地址及节点连通性核验部署。
 - **诊断**。敏感文件的预览和落盘前校验结果隐藏明文。预启动校验屏蔽原始输出。守护进程忽略环境变量配置，关闭应用日志并丢弃原始进程输出。可从 systemd 查看启动和退出状态。
 - Arch LiveCD 安装时调用原生配置检查并持久化服务设置。重启动作记为跳过，服务开机读取配置。

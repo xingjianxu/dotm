@@ -61,8 +61,8 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
     assert_eq!(declaration(&declarations, "jq").kind, "packages");
     let file = declaration(&declarations, CONFIG);
     assert_eq!(file.attributes["owner"], "root");
-    assert_eq!(file.attributes["group"], "root");
-    assert_eq!(file.attributes["mode"], 0o600);
+    assert_eq!(file.attributes["group"], "ddns-go");
+    assert_eq!(file.attributes["mode"], 0o640);
     assert_eq!(file.attributes["validate"][0], "/usr/bin/jq");
     assert_eq!(
         file.attributes["validate"]
@@ -96,13 +96,21 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
         panic!("expected a plain drop-in");
     };
     let text = std::str::from_utf8(bytes).unwrap();
+    assert!(
+        !text.contains("LoadCredential="),
+        "unexpected LoadCredential in {text}"
+    );
+    assert!(
+        !text.contains("%d/"),
+        "unexpected credential path in {text}"
+    );
     for setting in [
         "EnvironmentFile=\n",
         "User=ddns-go\n",
         "Group=ddns-go\n",
         "ExecStartPre=",
-        "LoadCredential=ddns-go.json:/etc/dotm/ddns-go.json",
-        "ExecStart=/usr/bin/ddns-go -noweb -f 300 -c %d/ddns-go.json",
+        "/etc/dotm/ddns-go.json",
+        "ExecStart=/usr/bin/ddns-go -noweb -f 300 -c /etc/dotm/ddns-go.json",
         "StandardOutput=null",
         "StandardError=null",
     ] {

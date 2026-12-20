@@ -108,12 +108,12 @@ dotm apply --host home --sudo
 
 ## 实际系统操作与产出文件
 
-该模块（`scope :system`）安装 `ddns-go`（AUR）与 `jq`，写入受保护的 Cloudflare DDNS JSON 配置文件与 systemd drop-in（通过 `LoadCredential` 注入凭据并强制非 root 运行），启用并在变更时 `try-restart` `ddns-go.service`。
+该模块（`scope :system`）安装 `ddns-go`（AUR）与 `jq`，以 `root:ddns-go`、`0640` 写入受保护的 Cloudflare DDNS JSON 配置文件，并写入 systemd drop-in（清除 `EnvironmentFile=`、强制非 root 运行并直接读取配置），启用并在变更时 `try-restart` `ddns-go.service`。
 
 ### 实际配置操作
 
-- **软件包管理**：`package: "ddns-go"`（默认）时声明 `aur_packages "ddns-go"` 和 `packages "jq"`；传入 `package: nil` 时同时省略这两个包声明，并且 drop-in 中不再写入 `User=ddns-go`/`Group=ddns-go`（但 `validate:` 与 `ExecStartPre` 仍需要 `/usr/bin/jq` 且运行账号必须非 root）。
-- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:root`、`0600` 写入 `/etc/dotm/ddns-go.json`（含解密后的 Cloudflare `secret` 与 `notallowwanaccess: true`），并通过 `systemd.dropin` 写入 `/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf`（清空 `EnvironmentFile=`，配置 `LoadCredential=ddns-go.json:/etc/dotm/ddns-go.json`、`LimitCORE=0`、`StandardOutput=null`、`StandardError=null`，通过 `ExecStartPre` 检查非 root 与 `jq` 结构，并重写 `ExecStart=/usr/bin/ddns-go -noweb -f <interval> -c %d/ddns-go.json`）。
+- **软件包管理**：`package: "ddns-go"`（默认）时声明 `aur_packages "ddns-go"` 和 `packages "jq"`；传入 `package: nil` 时同时省略这两个包声明，并且 drop-in 中不再写入 `User=ddns-go`/`Group=ddns-go`（但 `validate:` 与 `ExecStartPre` 仍需要 `/usr/bin/jq`，运行账号必须非 root 且须属于 `ddns-go` 组以读取配置）。
+- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:ddns-go`、`0640` 写入 `/etc/dotm/ddns-go.json`（含解密后的 Cloudflare `secret` 与 `notallowwanaccess: true`），并通过 `systemd.dropin` 写入 `/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf`（清空 `EnvironmentFile=`，配置 `LimitCORE=0`、`StandardOutput=null`、`StandardError=null`，通过 `ExecStartPre` 检查非 root 与 `jq` 结构，并重写 `ExecStart=/usr/bin/ddns-go -noweb -f <interval> -c /etc/dotm/ddns-go.json`）。
 - **服务与系统命令 / 动作**：
   - `systemd.enable "ddns-go.service"`；
   - `action "restart-ddns-go"`（`watch: ["/etc/dotm/ddns-go.json", "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf"]`，`on_install: :skip`），执行 `/usr/bin/systemctl try-restart ddns-go.service`。
@@ -123,7 +123,7 @@ dotm apply --host home --sudo
 
 | 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
 | --- | --- | --- | --- |
-| `/etc/dotm/ddns-go.json` | 文件，`root:root`，`0600` | 始终 | Cloudflare DDNS 配置 JSON（无注释头，由 `json_content` 生成，经 `LoadCredential` 提供给服务） |
-| `/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf` | 文件（systemd drop-in） | 始终 | 绑定运行账号（默认包模式）、凭据注入、脱敏限制、前置校验与 `-noweb` 启动命令 |
+| `/etc/dotm/ddns-go.json` | 文件，`root:ddns-go`，`0640` | 始终 | Cloudflare DDNS 配置 JSON（无注释头，由 `json_content` 生成，由服务直接读取） |
+| `/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf` | 文件（systemd drop-in） | 始终 | 绑定运行账号（默认包模式）、清除 `EnvironmentFile=`、脱敏限制、前置校验与 `-noweb` 启动命令 |
 
 运行时副作用：`systemd.enable` 维护 `ddns-go.service` 启用符号链接；首次覆盖已有 `/etc/dotm/ddns-go.json` 时 dotm 会留存加密备份。

@@ -247,7 +247,8 @@ GUEST
 running() {
     root_guest "$1" 'bash -s' <<'GUEST'
 set -euo pipefail
-test "$(stat -c "%U:%G %a" /etc/dotm/ddns-go.json)" = 'root:root 600'
+test "$(stat -c "%U:%G %a" /etc/dotm/ddns-go.json)" = 'root:ddns-go 640'
+test ! -e /run/credentials/ddns-go.service/ddns-go.json
 systemctl is-enabled --quiet ddns-go.service
 systemctl is-active --quiet ddns-go.service
 pid=$(systemctl show -P MainPID ddns-go.service)

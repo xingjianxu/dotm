@@ -22,7 +22,7 @@ use_module "network/ddns-go", updates: {
 | --- | --- | --- | --- |
 | `updates:` | `Hash` | **必填** | **`by_key`** 按名称合并。多个 feature 可以添加不同条目。主机按同名整条覆盖，或沿用原键的拼写和类型以 `nil` 撤回。至少需要一条活动配置。 |
 | `interval_seconds:` | `Integer` | `300` | 每次同步之间等待的秒数，范围 1–86400。 |
-| `package:` | `String \| nil` | `"ddns-go"` | 接受安装自 AUR 的 `"ddns-go"`。传 `nil` 跳过包声明，目标机须另行提供兼容的 `/usr/bin/ddns-go`、非 root 的 `ddns-go.service` 和 `/usr/bin/jq`。 |
+| `package:` | `String \| nil` | `"ddns-go"` | 接受安装自 AUR 的 `"ddns-go"`。传 `nil` 跳过包声明，目标机须另行提供兼容的 `/usr/bin/ddns-go`、非 root 的 `ddns-go.service`、`ddns-go` 组和 `/usr/bin/jq`。 |
 | `extra_config:` | `Hash` | `{}` | **`by_key`** 仅开放 ddns-go 原生 `lang` 字段，值为语言标签字符串，例如 `"zh"`。同键 `nil` 撤回继承项。通过 `json_content` 合并到原生配置。 |
 
 ### 更新条目
@@ -61,8 +61,8 @@ use_module "network/ddns-go", updates: {
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | AUR 包 `ddns-go` 与官方包 `jq` | — | `package:` 非 `nil` | 提供程序、非 root 单元和离线校验器。参考包为 `ddns-go 6.18.2-1`。 |
-| `/etc/dotm/ddns-go.json` | `root:root`，`0600` | 始终声明 | JSON 格式的原生配置，含目标端解密的 Token。 |
-| `/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 传递只读 systemd 凭据，设置同步间隔，关闭 Web 并屏蔽原始进程输出。 |
+| `/etc/dotm/ddns-go.json` | `root:ddns-go`，`0640` | 始终声明 | JSON 格式的原生配置，含目标端解密的 Token。 |
+| `/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf` | `root:root`，`0644` | 始终声明 | 清除 `EnvironmentFile=`，直接指定配置文件，设置同步间隔，关闭 Web 并屏蔽原始进程输出。 |
 | `ddns-go.service` | AUR 包提供的 `ddns-go` 账号 | 始终启用 | 开机自启并启动。 |
 | `restart-ddns-go` | `root` | 配置或 drop-in 变化 | 重启运行中的服务，使新配置生效。 |
 
@@ -73,9 +73,9 @@ use_module "network/ddns-go", updates: {
 <!-- #region validation -->
 
 - **发起端**。Ruby 校验域名、来源、时间值、合并冲突及敏感项路径，使用 Core DSL 生成确定性配置。构建保持 `reusable: true`。
-- **落盘前**。ddns-go 无离线校验参数。目标端使用 `jq` 检查最终结构、启用的地址族及 Bearer Token 字符串。配置不得超过 systemd 单元的 1 MiB 凭据上限。解密时按 JSON 字符串转义并移除尾随 CR/LF。失败时旧文件继续保留，本次不生成备份。Token 的权限和实际 DNS 更新须在运行时核验。
-- **服务启动**。本地 drop-in 清除 AUR 单元的 `EnvironmentFile`，使用 `LoadCredential` 将独立的配置交给包自带的非 root 服务。AUR 默认配置目录可由服务组写入，默认配置权限为 `0664`。模块使用独立路径和 `-noweb`，默认显式使用包提供的 `ddns-go` 用户和组，避免上游安装留下的同名本地单元以 root 运行。传 `package: nil` 时沿用目标机配置的账号。启动前检查服务用户为非 root。
-- **应用与诊断**。服务每次启动前复查只读凭据。敏感预览和落盘校验输出隐藏明文。单元屏蔽进程的标准输出和错误输出，禁用 core dump。通过 systemd 查看启停和退出状态，在 Cloudflare 核对记录实际地址。
+- **落盘前**。ddns-go 无离线校验参数。目标端使用 `jq` 检查最终结构、启用的地址族及 Bearer Token 字符串，并限制配置文件不超过 1 MiB。解密时按 JSON 字符串转义并移除尾随 CR/LF。失败时旧文件继续保留，本次不生成备份。Token 的权限和实际 DNS 更新须在运行时核验。
+- **服务启动**。本地 drop-in 清除 AUR 单元的 `EnvironmentFile`，由包自带的非 root 服务直接读取 `root:ddns-go`、`0640` 的 `/etc/dotm/ddns-go.json`（不依赖 `LoadCredential`）。AUR 默认配置目录可由服务组写入，且其 `tmpfiles.d` 会将默认配置权限重置为 `0664`。模块使用独立路径和 `-noweb`，默认显式使用包提供的 `ddns-go` 用户和组，避免上游安装留下的同名本地单元以 root 运行。传 `package: nil` 时沿用目标机配置的账号（须具备 `ddns-go` 组读权限）。启动前检查服务用户为非 root。
+- **应用与诊断**。服务每次启动前直接复查 `/etc/dotm/ddns-go.json`。敏感预览和落盘校验输出隐藏明文。单元屏蔽进程的标准输出和错误输出，禁用 core dump。通过 systemd 查看启停和退出状态，在 Cloudflare 核对记录实际地址。
 - Arch LiveCD 安装时仍用 jq 校验暂存配置并持久化服务设置。重启动作记为跳过，服务开机读取配置。
 
 <!-- #endregion validation -->
