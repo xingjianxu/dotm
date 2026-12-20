@@ -10,7 +10,7 @@
   pkg="samba，启用 WSD 时另装 wsdd"
   pkg-source="official"
   validate="testparm -s"
-  targets="/etc/samba/smb.conf · /etc/systemd/system/wsdd.service.d/50-dotm-config.conf"
+  targets="/etc/samba/smb.conf · /etc/conf.d/wsdd"
 />
 
 > [!NOTE]
@@ -115,23 +115,24 @@ use_module "network/smbd", shares: { public: nil }
 
 ## 实际系统操作与产出文件
 
-该模块（`scope :system`）安装 `samba`（启用 WSD 发现时追加 `wsdd`），接管 `/etc/samba/smb.conf` 及可选的 `wsdd.service` drop-in，按参数启停 `smb.service`、`nmb.service`、`wsdd.service` 并在配置变更时校验并 `try-restart` 对应服务。
+该模块（`scope :system`）安装 `samba`（启用 WSD 发现时追加 `wsdd`），接管 `/etc/samba/smb.conf` 及可选的 Arch 原生 `/etc/conf.d/wsdd`，完全沿用软件包自带的 `smb.service`、`nmb.service`、`wsdd.service`（不生成 systemd drop-in），按参数启停并在配置变更时 `try-restart` 对应服务。
 
 ### 实际配置操作
 
 - **软件包管理**：`package:` 非 `nil`（默认 `"samba"`）时声明 `packages "samba"`，且 `discovery` 包含 `:wsd` 时追加 `packages "wsdd"`；传入 `package: nil` 时同时省略两者。
 - **端口声明**：始终声明 `port(:smb, fixed: 445)`；包含 `:netbios` 时声明 `port(:smb_netbios, fixed: [137, 138, 139])`；包含 `:wsd` 时声明 `port(:smb_wsd, fixed: [3702, 5357])`。
-- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:root`、`0644` 写入 `/etc/samba/smb.conf`；`discovery` 包含 `:wsd` 时以相同属主和权限写入 `wsdd.service.d/50-dotm-config.conf`。不再管理 `smb.service` / `nmb.service` 的 drop-in 或接口解析脚本。
+- **目录与文件写入**：不显式创建目录或符号链接，不生成任何 systemd drop-in，始终以 `root:root`、`0644` 写入 `/etc/samba/smb.conf`；`discovery` 包含 `:wsd` 时以相同属主和权限写入 Arch `wsdd` 原生配置 `/etc/conf.d/wsdd`。
 - **服务与系统命令 / 动作**：
-  - 始终启用 `smb.service`；包含 `:netbios` 时启用 `nmb.service`，否则禁用；包含 `:wsd` 时启用 `wsdd.service` 并声明 `try_restart_on: [wsdd drop-in]`（drop-in 内容变更后自动执行 `systemctl try-restart wsdd.service`），否则禁用；
-  - 声明 `action "restart-smbd"`（`watch: "/etc/samba/smb.conf"`，`on_install: :skip`），执行 `/usr/bin/testparm -s /etc/samba/smb.conf >/dev/null` 后 `systemctl try-restart smb.service [nmb.service]`。
-- **校验动作**：`/etc/samba/smb.conf` 落盘前及 `restart-smbd` 执行前均调用 `/usr/bin/testparm -s`。
+  - `systemd.enable(*samba_units, try_restart_on: ["/etc/samba/smb.conf"])`：始终启用 `smb.service`，包含 `:netbios` 时一并启用 `nmb.service`（否则禁用）；`/etc/samba/smb.conf` 内容变更后自动执行 `systemctl try-restart`；
+  - 包含 `:wsd` 时声明 `systemd.enable "wsdd.service", try_restart_on: ["/etc/conf.d/wsdd"]`（`/etc/conf.d/wsdd` 内容变更后自动执行 `systemctl try-restart wsdd.service`），否则禁用 `wsdd.service`；
+  - 不再声明额外的 `action`。
+- **校验动作**：`/etc/samba/smb.conf` 落盘前调用 `/usr/bin/testparm -s %s`。
 
 ### 产出文件与目录
 
 | 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
 | --- | --- | --- | --- |
 | `/etc/samba/smb.conf` | 文件，`root:root`，`0644` | 始终 | Samba 全局配置、共享定义及受控 `extra_config` |
-| `/etc/systemd/system/wsdd.service.d/50-dotm-config.conf` | 文件，`root:root`，`0644` | `discovery` 包含 `:wsd` | 改写 `ExecStart` 传入 `--workgroup` 与可选 `--hostname` |
+| `/etc/conf.d/wsdd` | 文件，`root:root`，`0644` | `discovery` 包含 `:wsd` | 设置 `WSDD_PARAMS` 传入 `--workgroup` 与可选 `--hostname`（由 Arch 原生 `wsdd.service` 读取） |
 
-运行时副作用：`systemd.enable` / `disable` 在 `/etc/systemd/system/` 下维护服务启用符号链接；Samba 服务运行期会自行在 `/var/lib/samba/`、`/var/log/samba/` 与 `/run/samba/` 维护状态与日志。首次覆盖已有受管文件时 dotm 会留存 `.bak` 备份。
+运行时副作用：`systemd.enable` / `disable` 在 `/etc/systemd/system/` 下维护服务启用符号链接；Samba 服务运行期会自行在 `/var/lib/samba/`、`/var/log/samba/` 与 `/run/samba/` 维护状态与日志。首次覆盖已有受管文件（如原有 `/etc/samba/smb.conf` 或 `wsdd` 包自带的 `/etc/conf.d/wsdd`）时 dotm 会留存 `.bak` 备份。

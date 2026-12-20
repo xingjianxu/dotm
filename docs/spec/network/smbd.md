@@ -64,11 +64,10 @@ use_module "network/smbd",
 
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
-| Arch 官方包 `samba`、`wsdd` | — | `package:` 非 `nil`，`wsdd` 还须启用 WSD | 提供 `smbd`、`nmbd`、`testparm` 及所需的 systemd 单元。 |
+| Arch 官方包 `samba`、`wsdd` | — | `package:` 非 `nil`，`wsdd` 还须启用 WSD | 提供 `smbd`、`nmbd`、`testparm`、`wsdd` 及所需的 systemd 单元。 |
 | `/etc/samba/smb.conf` | `root:root`，`0644` | 始终声明 | 整文件管理，首行为 `# Managed by dotm (builtin/network/smbd)`。 |
-| `/etc/systemd/system/wsdd.service.d/50-dotm-config.conf` | `root:root`，`0644` | 启用 WSD | 以相同的受管文件头记录来源，覆盖 `wsdd` 的启动参数并保留 Arch 单元的运行隔离。 |
-| `smb.service`、`nmb.service`、`wsdd.service` | — | 按模块和发现方式声明 | 持续启用并启动文件服务，按发现配置启停相应单元。 |
-| 文件变更动作 | `root` | 相应受管文件内容变化 | `smb.conf` 变更后校验并重启运行中的 Samba 单元，WSD drop-in 变更后重启运行中的 `wsdd.service`。 |
+| `/etc/conf.d/wsdd` | `root:root`，`0644` | 启用 WSD | Arch 官方 `wsdd` 软件包自带的原生配置文件，首行为 `# Managed by dotm (builtin/network/smbd)`，设置 `WSDD_PARAMS="--workgroup <workgroup>[ --hostname <server_name>]"`。 |
+| `smb.service`、`nmb.service`、`wsdd.service` | — | 按模块和发现方式声明 | 直接沿用软件包原生单元（不生成 systemd drop-in），持续启用并运行文件服务，按发现配置启停相应单元；通过 `try_restart_on:` 分别监听 `/etc/samba/smb.conf`（`smb.service` 与启用时的 `nmb.service`）及 `/etc/conf.d/wsdd`（`wsdd.service`）的内容变更，自动执行 `systemctl try-restart`。 |
 
 <!-- #endregion resources -->
 
@@ -77,12 +76,12 @@ use_module "network/smbd",
 <!-- #region validation -->
 
 - 模块始终登记固定端口 `:smb`（`445`）。启用 `:netbios` 发现时额外登记 `:smb_netbios`（`137, 138, 139`），启用 `:wsd` 时登记 `:smb_wsd`（`3702, 5357`）。生效的固定端口自动参与整机冲突检查，同名覆写只接受相同端口集合。
-- **发起端**在 Ruby 求值中检查参数和转义边界，稳定渲染配置，构建保持 `reusable: true`。运行时的默认主机名由目标机决定。
-- **目标端落盘前校验**执行 `/usr/bin/testparm -s %s`。失败时保留原文件且跳过此次备份。通过校验后再按需备份和原子发布配置。固定地址是否已配置需在目标机用 `ip address` 和 `ss -ltn` 核对。
-- **服务行为**固定独立服务器角色、最低 SMB2，关闭打印和动态共享，拒绝 `root` 连接。纯认证配置要求 SMB 签名。存在访客共享时允许访客协商，将未知账号映射为访客，已知账号的错误密码仍拒绝。
-- **重新加载服务**使用 systemd 的开机自启和运行状态声明。dotm 处理 drop-in 变更时重新加载 systemd 单元。变更动作执行 `systemctl try-restart`，因此会中断对应的已有客户连接。关闭 WSD 或 NetBIOS 时会停用相应单元。
+- **发起端**在 Ruby 求值中检查参数和转义边界，稳定渲染 `/etc/samba/smb.conf` 与可选的 `/etc/conf.d/wsdd`，构建保持 `reusable: true`。运行时的默认主机名由目标机决定。
+- **目标端落盘前校验**对 `/etc/samba/smb.conf` 执行 `/usr/bin/testparm -s %s`。失败时保留原文件且跳过此次备份。通过校验后再按需备份和原子发布配置。固定地址是否已配置需在目标机用 `ip address` 和 `ss -ltn` 核对。
+- **服务行为**固定独立服务器角色、最低 SMB2，关闭打印和动态共享，拒绝 `root` 连接。纯认证配置要求 SMB 签名。存在访客共享时允许访客协商，将未知账号映射为访客，已知账号的错误密码仍拒绝。启用 WSD 时直接沿用 Arch 官方 `wsdd.service`（`EnvironmentFile=-/etc/conf.d/wsdd` 与 `ExecStart=/usr/bin/wsdd --shortlog --chroot=/run/wsdd $WSDD_PARAMS`），不生成 systemd drop-in。
+- **重新加载服务**通过 `systemd.enable(..., try_restart_on:)` 实现：`/etc/samba/smb.conf` 内容变化后对 `smb.service`（及启用时的 `nmb.service`）执行 `systemctl try-restart`，`/etc/conf.d/wsdd` 内容变化后对 `wsdd.service` 执行 `systemctl try-restart`（重启会中断对应的已有客户连接）。不再声明额外的 `action`。关闭 WSD 或 NetBIOS 时会停用相应单元。
 - **凭据和诊断**由目标机的 Samba 账号库持有密码。模块生成普通文本配置，校验失败时可返回诊断和配置片段。共享路径、说明与逃生舱参数仅填写可公开给 dotm 操作者的信息。
-- Arch LiveCD 安装时用 `testparm` 校验暂存配置并持久化所选服务。Samba 与 wsdd 的重启动作记为跳过，启用的服务开机读取配置。
+- Arch LiveCD 安装时用 `testparm` 校验暂存配置并持久化所选服务。Samba 与 `wsdd` 的 `try_restart_on:` 触发记为跳过，启用的服务开机读取配置。
 
 <!-- #endregion validation -->
 
@@ -92,11 +91,11 @@ use_module "network/smbd",
 
 <!-- #region withdrawal -->
 
-首次替换未受管普通文件的内容时，校验通过后在同目录保留原位备份，例如 `/etc/samba/smb.conf.bak`。同名备份被占用时追加编号。接管前检查原配置的 `include`、配置路径覆盖以及已有 systemd drop-in。带凭据的旧文件应由管理员先安全迁移凭据，将留给 dotm 比较和备份的配置清理为普通文本。
+首次替换未受管普通文件的内容时，校验通过后在同目录保留原位备份，例如 `/etc/samba/smb.conf.bak` 以及首次接管 Arch `wsdd` 包自带配置时生成的 `/etc/conf.d/wsdd.bak`。同名备份被占用时追加编号。接管前检查原配置的 `include`、配置路径覆盖、已有 `/etc/conf.d/wsdd` 以及历史手动或旧版留下的 systemd drop-in（若旧版曾写入 `/etc/systemd/system/wsdd.service.d/50-dotm-config.conf`，升级到本版本后可在预览中按删除候选清理）。带凭据的旧文件应由管理员先安全迁移凭据，将留给 dotm 比较和备份的配置清理为普通文本。
 
-1. **撤回单项**。将继承的共享设为同键 `nil`，或删除它的最后一条定义，再应用。共享从 `smb.conf` 移除，目录和数据仍由管理员保管。通过 `listen_addresses: nil` 撤回固定地址后会恢复全网卡监听，可按需通过防火墙限制访问范围。
-2. **撤回整套配置**。先显式禁用并停止 `smb.service` 与已安装的发现服务，再移除模块调用，预览并处理主配置和 WSD drop-in 的删除候选。软件包与账号可继续保留。
-3. **恢复接管前设置**。按应用报告找到实际备份路径，将旧配置和原有 drop-in 恢复到原路径。用 `sudo testparm -s /etc/samba/smb.conf` 核对配置，再重载 systemd 并启动原先使用的服务。
+1. **撤回单项**。将继承的共享设为同键 `nil`，或删除它的最后一条定义，再应用。共享从 `smb.conf` 移除，目录和数据仍由管理员保管。通过 `listen_addresses: nil` 撤回固定地址后会恢复全网卡监听，可按需通过防火墙限制访问范围。关闭 `:wsd` 后可按预览处理 `/etc/conf.d/wsdd` 的删除候选或恢复备份。
+2. **撤回整套配置**。先显式禁用并停止 `smb.service` 与已安装的发现服务，再移除模块调用，预览并处理 `/etc/samba/smb.conf` 与 `/etc/conf.d/wsdd` 的删除候选。软件包与账号可继续保留。
+3. **恢复接管前设置**。按应用报告找到实际备份路径，将 `/etc/samba/smb.conf` 及需要保留的 `/etc/conf.d/wsdd` 恢复到原路径（若曾依赖旧 drop-in 则一并恢复）。用 `sudo testparm -s /etc/samba/smb.conf` 核对配置，再启动原先使用的服务。
 4. **核验服务**。接管和恢复期间保留可用的 SSH 或控制台管理路径。应用后从客户端验证已授权账号、读写和发现范围，再结束旧会话。
 
 <!-- #endregion withdrawal -->
