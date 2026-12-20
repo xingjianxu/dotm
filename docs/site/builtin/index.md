@@ -109,7 +109,7 @@ const builtinModules = [
     pkg: 'dae、python',
     pkgSource: 'official',
     summary: '为本机或下游 LAN 部署 dae 透明代理，配置 DNS、原生分流规则与 Geo 数据。',
-    targets: '/etc/dae/config.dae · /etc/systemd/system/dae.service.d/50-dotm-config.conf · /etc/dae/assets/geoip-<sha256>.dat · /etc/dae/assets/geosite-<sha256>.dat',
+    targets: '/etc/dae/config.dae · /etc/dae/assets/geoip-<sha256>.dat · /etc/dae/assets/geosite-<sha256>.dat',
   },
   {
     name: 'network/ddns-go',

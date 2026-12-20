@@ -170,19 +170,8 @@ extras.each { |line| content << (line.empty? ? "\n" : "    #{line}\n") }
 content << "}\n"
 
 config = "/etc/dae/config.dae"
-drop_in = "50-dotm-config.conf"
-unit = "dae.service"
 packages params[:package], "python" if params[:package]
 file config, owner: "root", group: "root", mode: 0o600, content: concat(*content),
      validate: ["/usr/bin/python", "-I", "-B", "-c", resource_text("validate.py"), "%s"]
-network_bound = dns_bind && !IPAddr.new(dns_bind[:address]).loopback?
-watched = [config]
-if network_bound
-  systemd.dropin unit, drop_in do
-    wants "network-online.target"
-    after "network-online.target"
-  end
-  watched << "/etc/systemd/system/#{unit}.d/#{drop_in}"
-end
 asset_paths = geo_files.values.map { |filename| "#{assets}/#{filename}" }
-systemd.enable unit, try_restart_on: [*watched, *asset_paths]
+systemd.enable "dae.service", try_restart_on: [config, *asset_paths]
