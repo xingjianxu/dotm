@@ -233,6 +233,8 @@ stat -c '%U:%G %a' "$config" | grep -Fx 'root:root 600'
 head -n1 "$config" | grep -Fx '# Managed by dotm (builtin/network/dae)'
 systemctl is-enabled dae.service
 test "$(systemctl show -P FragmentPath dae.service)" = "$vendor"
+systemctl show -P Wants dae.service | tr ' ' '\n' | grep -Fx 'network-online.target'
+systemctl show -P After dae.service | tr ' ' '\n' | grep -Fx 'network-online.target'
 ! systemctl show -P DropInPaths dae.service | grep -Fx "$dropin"
 test ! -e "$dropin"
 grep -Eq '^[[:space:]]*tproxy_port_protect:[[:space:]]*true$' "$config"

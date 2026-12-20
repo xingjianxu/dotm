@@ -18,7 +18,6 @@ use tempfile::TempDir;
 const HOST: &str = "hosts/lab.rb";
 const MODULE: &str = "use_module 'network/dae'";
 const CONFIG: &str = "/etc/dae/config.dae";
-const DROPIN: &str = "/etc/systemd/system/dae.service.d/50-dotm-config.conf";
 const NODE: &str = "node_secrets: '@/secrets/dae.node.age'";
 const SUBSCRIPTION: &str = "subscription_secrets: '@/secrets/dae.subscription.age'";
 const ASSETS: &str = "/etc/dae/assets";
@@ -118,45 +117,41 @@ fn dns_listener_is_rendered_for_each_protocol_and_registers_its_port() {
 }
 
 #[test]
-fn native_dns_does_not_declare_the_removed_health_check() {
+fn native_dns_does_not_declare_dropin_or_the_removed_health_check() {
     let workspace = TempDir::new().unwrap();
-    let result = module(
-        workspace.path(),
-        &format!(
-            r#"{NODE},
+    for address in ["10.0.0.1", "127.0.0.1", "::1"] {
+        let result = module(
+            workspace.path(),
+            &format!(
+                r#"{NODE},
   dns: {{
-    bind: {{address: '10.0.0.1', port: 1053, protocol: :tcp_udp}},
+    bind: {{address: '{address}', port: 1053, protocol: :tcp_udp}},
     upstreams: {{primary: 'udp://127.0.0.1:53'}},
     request: {{fallback: :primary}}
   }}
 "#,
-        ),
-    );
-    let (text, _) = config(&result.declarations);
-    has_line(&text, "primary: 'udp://127.0.0.1:53'");
-    has_line(&text, "fallback: primary");
-    let dropin = declaration(&result.declarations, "systemd_service", "dae.service");
-    assert_eq!(dropin.arguments, ["dae.service", "50-dotm-config.conf"]);
-    assert_eq!(dropin.attributes["scope"], "system");
-    let FileData::Plain { bytes } = &dropin.content.as_ref().unwrap().data else {
-        panic!("expected a plain systemd drop-in");
-    };
-    let dropin_text = std::str::from_utf8(bytes).unwrap();
-    has_line(dropin_text, "Wants=network-online.target");
-    has_line(dropin_text, "After=network-online.target");
-    for forbidden in ["StandardOutput", "StandardError", "LimitCORE", "ExecStart"] {
-        assert!(!dropin_text.contains(forbidden), "{dropin_text}");
+            ),
+        );
+        let (text, _) = config(&result.declarations);
+        has_line(&text, "primary: 'udp://127.0.0.1:53'");
+        has_line(&text, "fallback: primary");
+        assert!(
+            !result
+                .declarations
+                .iter()
+                .any(|entry| entry.kind == "systemd_service")
+        );
+        let unit = declaration(&result.declarations, "systemd_unit", "dae.service");
+        assert_eq!(unit.attributes["try_restart_on"], json!([CONFIG]));
+        assert!(!text.contains("dotm-dae-"));
+        assert!(!result.declarations.iter().any(|entry| {
+            entry.arguments.iter().any(|argument| {
+                argument
+                    .as_str()
+                    .is_some_and(|name| name.contains("dns-health"))
+            })
+        }));
     }
-    let unit = declaration(&result.declarations, "systemd_unit", "dae.service");
-    assert_eq!(unit.attributes["try_restart_on"], json!([CONFIG, DROPIN]));
-    assert!(!text.contains("dotm-dae-"));
-    assert!(!result.declarations.iter().any(|entry| {
-        entry.arguments.iter().any(|argument| {
-            argument
-                .as_str()
-                .is_some_and(|name| name.contains("dns-health"))
-        })
-    }));
 
     put(
         workspace.path(),
@@ -561,7 +556,17 @@ fn renders_ordered_native_routing_and_dns_with_workspace_geo_assets() {
         json!(directory.attributes),
         json!({"group": "root", "mode": 0o755, "owner": "root"})
     );
+    assert!(
+        !output
+            .declarations
+            .iter()
+            .any(|entry| entry.kind == "systemd_service")
+    );
     let unit = declaration(&output.declarations, "systemd_unit", "dae.service");
+    assert_eq!(
+        unit.attributes["try_restart_on"],
+        json!([CONFIG, &geoip, &geosite])
+    );
     for (name, path, expected) in [("geoip", &geoip, GEOIP), ("geosite", &geosite, GEOSITE)] {
         let file = declaration(&output.declarations, "file", path);
         assert_eq!(
@@ -575,12 +580,6 @@ fn renders_ordered_native_routing_and_dns_with_workspace_geo_assets() {
         assert_eq!(
             output.inputs.read_files[&format!("geo/{name}.dat")],
             format!("{:x}", Sha256::digest(expected))
-        );
-        assert!(
-            unit.attributes["try_restart_on"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(path))
         );
     }
 }

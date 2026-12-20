@@ -10,7 +10,7 @@
   pkg="dae、python"
   pkg-source="official"
   validate="Python URI 检查、dae validate -c"
-  targets="/etc/dae/config.dae · /etc/systemd/system/dae.service.d/50-dotm-config.conf · /etc/dae/assets/geoip-<sha256>.dat · /etc/dae/assets/geosite-<sha256>.dat"
+  targets="/etc/dae/config.dae · /etc/dae/assets/geoip-<sha256>.dat · /etc/dae/assets/geosite-<sha256>.dat"
 />
 
 > [!NOTE]
@@ -143,15 +143,15 @@ use_module "network/dae",
 
 ## 实际系统操作与产出文件
 
-该模块（`scope :system`）安装 `dae` 与 `python`，写入敏感配置文件 `/etc/dae/config.dae`（及可选 Geo 数据库资源与非回环 DNS 绑定时的条件 drop-in），启用 `dae.service` 并在配置或资源变更时 `try-restart` 服务。
+该模块（`scope :system`）安装 `dae` 与 `python`，写入敏感配置文件 `/etc/dae/config.dae`（及可选 Geo 数据库资源），直接沿用包提供的 `dae.service`（不生成 systemd drop-in），启用服务并在配置或资源变更时 `try-restart`。
 
 ### 实际配置操作
 
 - **软件包管理**：`package:` 非 `nil`（默认 `"dae"`）时声明 `packages params[:package], "python"`；传入 `package: nil` 时同时省略 `"dae"` 和 `"python"`（但校验仍需 `/usr/bin/python` 与 `/usr/bin/dae`）。
 - **端口声明**：始终声明 `port(:dae, default: 12345)`（`tproxy_port`）；配置 `dns[:bind]` 时额外声明 `port(:dae_dns, claim: ...)`。
-- **目录与文件写入**：始终以 `root:root`、`0600` 写入 `/etc/dae/config.dae`（含节点/订阅敏感项、路由规则、DNS、全局参数与受控 `extra_config`）；仅在绑定非回环 `dns[:bind]` 时通过 `systemd.dropin` 写入 `/etc/systemd/system/dae.service.d/50-dotm-config.conf`（仅含 `Wants=`/`After=network-online.target`）。启用 `geo_data:` 时额外创建 `/etc/dae/assets`（`0755`）并写入带 SHA-256 指纹的 `geoip` / `geosite` 数据文件（`0644`）。
+- **目录与文件写入**：始终以 `root:root`、`0600` 写入 `/etc/dae/config.dae`（含节点/订阅敏感项、路由规则、DNS、全局参数与受控 `extra_config`）；不生成任何 systemd drop-in。启用 `geo_data:` 时额外创建 `/etc/dae/assets`（`0755`）并写入带 SHA-256 指纹的 `geoip` / `geosite` 数据文件（`0644`）。
 - **服务与系统命令 / 动作**：
-  - `systemd.enable "dae.service", try_restart_on: [...]`：主配置、条件 drop-in（若生成）或受管规则数据内容变更后自动执行 `systemctl try-restart dae.service`。
+  - `systemd.enable "dae.service", try_restart_on: [...]`：主配置或受管规则数据内容变更后自动执行 `systemctl try-restart dae.service`。
 - **校验动作**：`/etc/dae/config.dae` 落盘前运行 `/usr/bin/python -I -B -c <validate.py> %s`（禁用 core dump、校验节点/订阅 URI，并在输入路径不以 `.dae` 结尾时创建同目录临时符号链接 `<path>.dae` 后静默运行 `/usr/bin/dae validate -c <candidate>`，结束时删除临时符号链接）。
 
 ### 产出文件与目录
@@ -159,7 +159,6 @@ use_module "network/dae",
 | 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
 | --- | --- | --- | --- |
 | `/etc/dae/config.dae` | 文件，`root:root`，`0600` | 始终 | 完整 dae 配置（含解密后的节点/订阅凭据，首行 `# Managed by dotm (builtin/network/dae)`） |
-| `/etc/systemd/system/dae.service.d/50-dotm-config.conf` | 文件（systemd drop-in） | 非回环 `dns.bind:` | 仅添加 `Wants=`/`After=network-online.target` 依赖 |
 | `/etc/dae/assets` | 目录，`root:root`，`0755` | 启用 `geo_data` | 本地 Geo 数据库存放目录 |
 | `/etc/dae/assets/geoip-<sha256>.dat` | 文件，`root:root`，`0644` | 启用 `geo_data` | 来自工作区 `geoip.dat` 的二进制数据库 |
 | `/etc/dae/assets/geosite-<sha256>.dat` | 文件，`root:root`，`0644` | 启用 `geo_data` | 来自工作区 `geosite.dat` 的二进制数据库 |
