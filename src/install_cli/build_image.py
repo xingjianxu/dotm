@@ -28,6 +28,21 @@ ROOT_X86_64_GUID = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709"
 REPART_DIR = "/etc/repart.d"
 REPART_DROPIN_DIR = "/etc/systemd/system/systemd-repart.service.d"
 REPART_DROPIN = f"{REPART_DROPIN_DIR}/10-dotm-order.conf"
+SYSTEM_MOUNT_PREFIXES = (
+    "/etc",
+    "/usr",
+    "/var",
+    "/boot",
+    "/dev",
+    "/proc",
+    "/run",
+    "/sys",
+    "/tmp",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+)
 
 
 class ImageError(Exception):
@@ -121,6 +136,20 @@ def safe_conf_name(name):
     return re.sub(r"[^A-Za-z0-9._-]", "-", name)
 
 
+def is_system_mount_path(path):
+    normalized = "/" + "/".join(part for part in path.split("/") if part)
+    if normalized == "/":
+        return True
+    for prefix in SYSTEM_MOUNT_PREFIXES:
+        if (
+            normalized == prefix
+            or normalized.startswith(prefix + "/")
+            or prefix.startswith(normalized + "/")
+        ):
+            return True
+    return False
+
+
 def validate_plan(layout, install):
     devices = layout["devices"]
     require(len(devices) == 1, f"裸盘镜像仅支持单块磁盘，当前主机声明了 {len(devices)} 块磁盘")
@@ -143,6 +172,10 @@ def validate_plan(layout, install):
     require(esp_part["type"] == "esp" and esp_part["fs"] == "vfat", "ESP 必须为 GPT vfat/FAT32 分区")
     require(root_part["type"] == "linux" and root_part["fs"] in ("btrfs", "xfs", "ext4"),
             "根分区必须为 Linux btrfs、xfs 或 ext4")
+    require(
+        esp_part["num"] == 1 and root_part["num"] == 2,
+        f"裸盘镜像要求 ESP 为 1 号分区且根分区为 2 号分区，当前声明为 ESP={esp_part['num']}、根分区={root_part['num']}",
+    )
 
     kernels = install["kernels"]
     min_esp_mib = minimum_raw_esp_mib(len(kernels))
@@ -157,10 +190,24 @@ def validate_plan(layout, install):
         if idx in (esp_idx, root_idx):
             continue
         require(part["type"] != "esp", "裸盘镜像仅支持一个 ESP 分区")
+        require(
+            part["num"] > 2,
+            f"裸盘镜像要求附加分区 {part['name']} 位于根分区之后（分区号 > 2），当前声明为 {part['num']}",
+        )
         part_mounts = [m for m in mounts if m["part"] == idx]
         if part["fs"] == "btrfs":
             require(all(not m["subvol"] for m in part_mounts),
                     f"暂不支持在裸盘镜像的附加 Btrfs 分区 {part['name']} 中由 systemd-repart 创建自定义子卷")
+        if part["fs"] != "swap":
+            require(
+                len(part_mounts) <= 1,
+                f"裸盘镜像的延迟附加分区 {part['name']} 至多只能声明一个挂载点，当前声明了 {len(part_mounts)} 个",
+            )
+            for mount in part_mounts:
+                require(
+                    not is_system_mount_path(mount["path"]),
+                    f"裸盘镜像不支持将系统关键路径 {mount['path']} 声明为延迟附加分区 {part['name']}",
+                )
         is_remaining = part["size"] == "remaining"
         if is_remaining:
             remaining_extras += 1
@@ -225,6 +272,8 @@ def render_repart_configs(root_part, root_fixed_mib, extras):
         if partuuid:
             lines.append(f"UUID={partuuid}")
         lines.append(f"Format={extra['fs']}")
+        if extra["fs"] != "swap" and extra.get("mounts"):
+            lines.append(f"CopyFiles={extra['mounts'][0]['path']}:/")
         if extra["size"] == "remaining":
             lines.append("Weight=1000")
         else:
@@ -516,6 +565,7 @@ def run_install_apply(description, root, install_id, bundle_path, bundle_sha, st
         res = subprocess.run(
             ["python3", "-I", description / "installer.py", "summarize",
              str(raw_out), str(summary_out), install_id],
+            stdout=sys.stderr,
             check=False,
         )
         summary_ok = res.returncode == 0
@@ -557,6 +607,12 @@ def build_image(args):
         boot_plan_path = boot_plan_dir / "boot.json"
         write_text(boot_plan_path, boot_json, 0o600)
 
+        run(["python3", "-I", description / "installer.py", "accounts", description])
+        login_out = run(["python3", "-I", description / "installer.py", "login", description], capture=True)
+        login_account, login_mode = login_out.strip().split()
+        if login_mode == "initial":
+            run(["python3", "-I", description / "installer.py", "password", description, login_account])
+
         run(["bash", "-c", 'source "$1/resources.sh"; resources_preflight "$2" "$1" >/dev/null',
              "dotm-image-res", description, resources])
         space_out = run(["python3", "-I", description / "mounts.py", "space",
@@ -566,12 +622,6 @@ def build_image(args):
         esp_part = layout["partitions"][plan["esp_index"]]
         root_part = layout["partitions"][plan["root_index"]]
         root_mib = compute_root_mib(plan, space_tsv)
-
-        run(["python3", "-I", description / "installer.py", "accounts", description])
-        login_out = run(["python3", "-I", description / "installer.py", "login", description], capture=True)
-        login_account, login_mode = login_out.strip().split()
-        if login_mode == "initial":
-            run(["python3", "-I", description / "installer.py", "password", description, login_account])
 
         print(f"创建裸盘镜像（ESP {plan['esp_mib']} MiB + 根分区 {root_mib} MiB，总计 {ALIGN_MIB + plan['esp_mib'] + root_mib + ALIGN_MIB} MiB）...", file=sys.stderr)
         total_mib = make_gpt_image(image_path, plan["esp_mib"], root_mib, plan["root_label"], esp_part.get("label") or "ESP")
@@ -699,9 +749,19 @@ def build_image(args):
         sys.stdout.write(json.dumps(summary, ensure_ascii=False) + "\n")
     finally:
         for target in reversed(mounted):
-            subprocess.run(["umount", str(target)], stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(
+                ["umount", str(target)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
         if loop_dev:
-            subprocess.run(["losetup", "-d", loop_dev], stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(
+                ["losetup", "-d", loop_dev],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
         shutil.rmtree(work, ignore_errors=True)
 
 
