@@ -27,11 +27,23 @@ fn file<'a>(items: &'a [Declaration<FileContent>], path: &str) -> &'a Declaratio
         .unwrap()
 }
 
+fn action<'a>(items: &'a [Declaration<FileContent>], name: &str) -> &'a Declaration<FileContent> {
+    items
+        .iter()
+        .find(|item| item.kind == "action" && item.arguments == [json!(name)])
+        .unwrap()
+}
+
 fn rendered(file: &Declaration<FileContent>) -> &str {
     let FileData::Plain { bytes } = &file.content.as_ref().unwrap().data else {
         panic!("expected literal configuration");
     };
     std::str::from_utf8(bytes).unwrap()
+}
+
+fn assert_native_unit(items: &[Declaration<FileContent>]) {
+    assert!(!items.iter().any(|item| item.arguments == [json!(UNIT)]));
+    assert!(!items.iter().any(|item| item.arguments == [json!(HELPER)]));
 }
 
 #[test]
@@ -44,6 +56,7 @@ fn omitted_jail_manages_only_the_service_and_package() {
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
     assert_eq!(evaluation.declarations.len(), 2);
+    assert!(evaluation.ports.is_empty());
     assert!(
         evaluation
             .declarations
@@ -64,7 +77,7 @@ fn omitted_jail_manages_only_the_service_and_package() {
 }
 
 #[test]
-fn automatic_ports_are_resolved_by_the_target_and_can_be_disabled() {
+fn omitted_ports_use_the_host_sshd_port_table_without_dropin_or_helper() {
     let root = workspace();
     host(
         root.path(),
@@ -74,13 +87,16 @@ fn automatic_ports_are_resolved_by_the_target_and_can_be_disabled() {
     let items = &evaluation.declarations;
     assert!(evaluation.inputs.reusable);
     let jail = file(items, JAIL);
-    assert!(rendered(jail).contains(PORTS));
-    assert!(rendered(jail).contains("port = %(dotm_sshd_ports)s\n"));
+    assert!(!rendered(jail).contains(PORTS));
+    assert!(!rendered(jail).contains("dotm_sshd_ports"));
+    assert!(rendered(jail).contains("port = 22\n"));
     assert!(rendered(jail).contains("backend = systemd\n"));
     assert!(rendered(jail).contains("action = nftables["));
-    assert!(rendered(file(items, UNIT)).contains("ExecStartPre="));
-    assert!(rendered(file(items, UNIT)).contains("ExecReload="));
-    file(items, HELPER);
+    assert_native_unit(items);
+    assert_eq!(
+        action(items, "reload-fail2ban").attributes["watch"],
+        json!([JAIL])
+    );
     assert_eq!(jail.attributes["mode"], 0o644);
     assert_eq!(jail.attributes["owner"], "root");
     assert_eq!(jail.attributes["group"], "root");
@@ -93,6 +109,22 @@ fn automatic_ports_are_resolved_by_the_target_and_can_be_disabled() {
 
     host(
         root.path(),
+        "use_module 'network/sshd', ports: [22, 2222]\nuse_module 'network/fail2ban', sshd: {enabled: true}",
+    );
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    assert!(rendered(file(&evaluation.declarations, JAIL)).contains("port = 22,2222\n"));
+    assert_native_unit(&evaluation.declarations);
+
+    host(
+        root.path(),
+        "port :sshd, [22, 2222]\nuse_module 'network/fail2ban', sshd: {enabled: true}",
+    );
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    assert!(rendered(file(&evaluation.declarations, JAIL)).contains("port = 22,2222\n"));
+    assert_native_unit(&evaluation.declarations);
+
+    host(
+        root.path(),
         "use_module 'network/fail2ban', package: nil, sshd: {enabled: false}",
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();
@@ -101,6 +133,7 @@ fn automatic_ports_are_resolved_by_the_target_and_can_be_disabled() {
         "# Managed by dotm (builtin/network/fail2ban)\n[sshd]\nenabled = false\n"
     );
     assert_native_unit(&evaluation.declarations);
+    assert!(evaluation.ports.is_empty());
     assert!(
         evaluation
             .declarations
@@ -125,6 +158,7 @@ use_module 'network/fail2ban', package: nil, sshd: {ports: [2222, 2200, 2222]},
     );
     let output = evaluate(root.path(), "lab").unwrap();
     assert!(output.inputs.reusable);
+    assert!(output.ports.is_empty());
     assert!(
         output
             .declarations
@@ -146,14 +180,7 @@ use_module 'network/fail2ban', package: nil, sshd: {ports: [2222, 2200, 2222]},
     );
     let output = evaluate(root.path(), "lab").unwrap();
     assert!(output.declarations.iter().all(|item| item.kind != "file"));
-}
-
-fn assert_native_unit(items: &[Declaration<FileContent>]) {
-    assert_eq!(
-        rendered(file(items, UNIT)),
-        "# Managed by dotm (builtin/network/fail2ban)\n[Service]\n"
-    );
-    assert!(!items.iter().any(|item| item.arguments == [json!(HELPER)]));
+    assert!(output.ports.is_empty());
 }
 
 #[test]

@@ -242,7 +242,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | `scope :system`。按名称合并 Cloudflare 更新条目，支持 A、AAAA 和age Token。 |
 | [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | `scope :system`。用 `role: :dns` 配置 DNS 上游和本地记录，用 `role: :router` 增加按名称合并的 IPv4、IPv6 地址池。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | `scope :system`。每台主机一个私有组网，支持静态地址或 DHCP、TCP/UDP 对等节点和监听。组网密钥使用工作区 age 条目。 |
-| [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | `scope :system`。使用 `sshd: { enabled: true }` 启用 SSH jail，省略 `ports:` 时按目标机有效 SSH 配置探测。 |
+| [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | `scope :system`。使用 `sshd: { enabled: true }` 启用 SSH jail，省略 `ports:` 时从 `port(:sshd, default: 22)` 读取。 |
 | [`network/imnulogin`](./builtin/modules/network/imnulogin.md) | `scope :system`。声明登录凭据和站点密文，管理手动登录、定时器和动态用户服务。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | `scope :system`。按名称管理以太网、Wi-Fi、Bond、VLAN 和网桥配置，支持静态双栈和按需激活。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单与 IPv4 网关，使用专用表并在落盘前校验。 |

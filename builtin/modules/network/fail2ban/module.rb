@@ -80,14 +80,10 @@ systemd.enable "fail2ban.service"
 unless enabled.nil?
   header = "# Managed by dotm (builtin/network/fail2ban)"
   jail_path = "/etc/fail2ban/jail.d/50-dotm-sshd.local"
-  helper_path = "/etc/fail2ban/jail.d/dotm-sshd.sh"
-  service_path = "/etc/systemd/system/fail2ban.service.d/50-dotm-sshd.conf"
-  helper = template("sshd.sh")
-  automatic = enabled && ports.nil?
-  lines = [header]
-  lines.concat ["[INCLUDES]", "before = /run/fail2ban/dotm-sshd-ports.local", ""] if automatic
-  lines.concat ["[sshd]", "enabled = #{enabled}"]
+  helper = resource_text("jail.sh")
+  lines = [header, "[sshd]", "enabled = #{enabled}"]
   if enabled
+    effective_ports = ports.nil? ? Array(port(:sshd, default: 22)) : ports.sort
     lines.concat [
       "backend = systemd",
       'filter = sshd[mode=normal, _daemon="sshd(?:-session|-auth)?"]',
@@ -95,7 +91,7 @@ unless enabled.nil?
       "usedns = no",
       "ignoreself = true",
       "ignoreip = #{ignored.join(' ')}",
-      "port = #{automatic ? '%(dotm_sshd_ports)s' : ports.sort.join(',')}",
+      "port = #{effective_ports.join(',')}",
       *limits,
       'action = nftables[type=multiport, name=sshd, port="%(port)s", protocol=tcp]',
       *extra
@@ -104,21 +100,6 @@ unless enabled.nil?
 
   file jail_path, content: lines.join("\n") + "\n", owner: "root", group: "root", mode: 0o644,
        validate: ["/bin/sh", "-ec", helper, "sh", "validate", "%s"]
-  dropin = [header, "[Service]"]
-  watched = [jail_path, service_path]
-  if automatic
-    file helper_path, content: helper, owner: "root", group: "root", mode: 0o644
-    dropin.concat [
-      "ExecStartPre=/bin/sh #{helper_path} start",
-      "ExecReload=",
-      "ExecReload=/bin/sh #{helper_path} reload"
-    ]
-    watched.concat [helper_path, "/etc/ssh/sshd_config"]
-    command = ["/bin/sh", helper_path, "apply"]
-  else
-    # Remove the automatic overrides even if the operator defers file withdrawal.
-    command = ["/bin/sh", "-ec", helper, "sh", "apply-native"]
-  end
-  file service_path, content: dropin.join("\n") + "\n", owner: "root", group: "root", mode: 0o644
-  action "reload-fail2ban", watch: watched, on_install: :skip, command: command
+  action "reload-fail2ban", watch: [jail_path], on_install: :skip,
+         command: ["/bin/sh", "-ec", helper, "sh", "reload"]
 end
