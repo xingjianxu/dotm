@@ -118,7 +118,7 @@ const builtinModules = [
     pkg: 'ddns-go',
     pkgSource: 'aur',
     summary: '将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用age Token。',
-    targets: '/etc/dotm/ddns-go.json · /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf',
+    targets: '/etc/ddns-go/config.yml · /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf',
   },
   {
     name: 'network/dnsmasq',

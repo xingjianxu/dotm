@@ -5,7 +5,7 @@ use dotm::build::{Declaration, FileData, FileFragment, evaluate};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const CONFIG: &str = "/etc/dotm/ddns-go.json";
+const CONFIG: &str = "/etc/ddns-go/config.yml";
 const DROPIN: &str = "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf";
 const HOME: &str =
     "{token_secret: '@/secrets/cloudflare.home.age', ipv4: {domains: 'Home.Example.Net'}}";
@@ -109,8 +109,8 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
         "User=ddns-go\n",
         "Group=ddns-go\n",
         "ExecStartPre=",
-        "/etc/dotm/ddns-go.json",
-        "ExecStart=/usr/bin/ddns-go -noweb -f 300 -c /etc/dotm/ddns-go.json",
+        "/etc/ddns-go/config.yml",
+        "ExecStart=/usr/bin/ddns-go -noweb -f 300 -c /etc/ddns-go/config.yml",
         "StandardOutput=null",
         "StandardError=null",
     ] {

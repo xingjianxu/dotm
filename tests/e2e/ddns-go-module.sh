@@ -36,7 +36,7 @@ diff <(head -n1 "$out/a-version.stdout") <(head -n1 "$out/b-version.stdout")
 token=dotm-ddns-fixture-bearer
 
 for guest in a b; do
-    record 0 "$guest-clean" remote "$guest" '! pacman -Q ddns-go && test ! -e /etc/dotm/ddns-go.json'
+    record 0 "$guest-clean" remote "$guest" '! pacman -Q ddns-go && test ! -e /etc/ddns-go/config.yml'
     record 0 "$guest-mock" root_guest "$guest" "bash -s -- '$guest'" <<'GUEST'
 set -euo pipefail
 umask 077
@@ -204,21 +204,21 @@ remote a "cat '$package'" | record 0 b-upload remote admin-b 'umask 077; cat > /
 record 0 b-package root_guest b 'pacman -U --needed --noconfirm /var/tmp/dotm-ddns-go.pkg.tar.zst'
 for guest in a b; do
     record 0 "$guest-ddns-version" remote "$guest" 'pacman -Q ddns-go jq && ddns-go -v'
-    record 0 "$guest-package-config" remote "$guest" 'sha256sum /etc/ddns-go/config.yml /etc/ddns-go/ddns-go.env /usr/lib/systemd/system/ddns-go.service'
+    record 0 "$guest-package-config" remote "$guest" 'sha256sum /etc/ddns-go/ddns-go.env /usr/lib/systemd/system/ddns-go.service'
 done
 cmp "$out/a-ddns-version.stdout" "$out/b-ddns-version.stdout"
 
 record 0 b-existing root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
 umask 077
-printf '{"previous":true}\n' > /etc/dotm/ddns-go.json
-sha256sum /etc/dotm/ddns-go.json
+printf '{"previous":true}\n' > /etc/ddns-go/config.yml
+sha256sum /etc/ddns-go/config.yml
 GUEST
 record 0 b-build on_a 'dotm build --host lab'
 record 0 b-plan on_a 'dotm plan --host lab --sudo --json'
 jq -e '.hosts[0].packages == null' "$out/b-plan.stdout" >/dev/null
 record 1 b-blocked-first on_a 'dotm apply --host lab --sudo --json'
-record 0 b-existing-retained root_guest b 'bash -ec "test ! -e /etc/dotm/ddns-go.json.bak && sha256sum /etc/dotm/ddns-go.json"'
+record 0 b-existing-retained root_guest b 'bash -ec "test ! -e /etc/ddns-go/config.yml.bak && sha256sum /etc/ddns-go/config.yml"'
 cmp "$out/b-existing.stdout" "$out/b-existing-retained.stdout"
 printf '%s\r\n' "$token" | record 0 b-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
 record 0 b-install on_a 'dotm apply --host lab --sudo --json'
@@ -247,14 +247,14 @@ GUEST
 running() {
     root_guest "$1" 'bash -s' <<'GUEST'
 set -euo pipefail
-test "$(stat -c "%U:%G %a" /etc/dotm/ddns-go.json)" = 'root:ddns-go 640'
+test "$(stat -c "%U:%G %a" /etc/ddns-go/config.yml)" = 'root:ddns-go 640'
 test ! -e /run/credentials/ddns-go.service/ddns-go.json
 systemctl is-enabled --quiet ddns-go.service
 systemctl is-active --quiet ddns-go.service
 pid=$(systemctl show -P MainPID ddns-go.service)
 test "$(ps -o user= -p "$pid")" = ddns-go
 test -z "$(ss -H -ltn 'sport = :9876')"
-test "$(jq -r .lang /etc/dotm/ddns-go.json)" = en
+test "$(jq -r .lang /etc/ddns-go/config.yml)" = en
 printf '%s\n' "$pid"
 GUEST
 }
@@ -285,7 +285,7 @@ if cmp -s "$out/b-running.stdout" "$out/b-restarted.stdout"; then
     exit 1
 fi
 record 0 b-update-records await_writes b PUT 192.0.2.42 2001:db8::42
-record 0 b-config root_guest b 'sha256sum /etc/dotm/ddns-go.json /etc/dotm/ddns-go.json.bak'
+record 0 b-config root_guest b 'sha256sum /etc/ddns-go/config.yml /etc/ddns-go/config.yml.bak'
 printf 'invalid-%s\nsecond-line\n' "$token" |
     record 0 b-invalid-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
 record 1 b-blocked-update on_a 'dotm apply --host lab --sudo --json'
@@ -293,7 +293,7 @@ head -c 1048576 /dev/zero | tr '\000' 'x' |
     record 0 b-oversized-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
 record 1 b-blocked-oversize on_a 'dotm apply --host lab --sudo --json'
 record 0 b-retained-running running b
-record 0 b-retained-config root_guest b 'sha256sum /etc/dotm/ddns-go.json /etc/dotm/ddns-go.json.bak'
+record 0 b-retained-config root_guest b 'sha256sum /etc/ddns-go/config.yml /etc/ddns-go/config.yml.bak'
 cmp "$out/b-restarted.stdout" "$out/b-retained-running.stdout"
 cmp "$out/b-config.stdout" "$out/b-retained-config.stdout"
 
@@ -317,7 +317,7 @@ digest = hashlib.sha256(bundle).hexdigest()
 assert digest == host["bundle_sha256"]
 candidates = host["delete_candidates"]
 assert {c["path"] for c in candidates} == {
-    "/etc/dotm/ddns-go.json", "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf",
+    "/etc/ddns-go/config.yml", "/etc/systemd/system/ddns-go.service.d/50-dotm-config.conf",
 }
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=[
     dict(path=c["path"], action="delete", fingerprint=c["fingerprint"]) for c in candidates
@@ -327,7 +327,7 @@ PYTHON
 record 0 b-withdraw root_guest b 'dotm apply --bundle - --json' < "$out/withdrawal.frame"
 record 0 b-restore root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
-path=/etc/dotm/ddns-go.json
+path=/etc/ddns-go/config.yml
 test ! -e "$path"
 test ! -e /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf
 test "$(systemctl show -P UnitFileState ddns-go.service)" = disabled
@@ -342,7 +342,7 @@ for guest in a b; do
     record 0 "$guest-journal" root_guest "$guest" 'journalctl -b --no-pager -u ddns-go.service'
     record 0 "$guest-state-redacted" root_guest "$guest" \
         "bash -c 'grep -aqF \"$token\" /var/lib/dotm/state.db; [[ \$? == 1 ]]'"
-    record 0 "$guest-package-unchanged" remote "$guest" 'sha256sum /etc/ddns-go/config.yml /etc/ddns-go/ddns-go.env /usr/lib/systemd/system/ddns-go.service'
+    record 0 "$guest-package-unchanged" remote "$guest" 'sha256sum /etc/ddns-go/ddns-go.env /usr/lib/systemd/system/ddns-go.service'
     cmp "$out/$guest-package-config.stdout" "$out/$guest-package-unchanged.stdout"
 done
 if grep -aFq "$token" "$out"/*.stdout "$out"/*.stderr; then
