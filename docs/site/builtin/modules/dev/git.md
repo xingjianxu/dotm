@@ -121,3 +121,23 @@ use_module "dev/git",
 - [Ruby DSL 中配置单元的作用域和组合](../../../ruby-api.md)
 - [配置组合示例](../../../examples.md)
 - [Git 模块权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/dev/git.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :user`）用于安装 `git` 软件包，并按需为目标账号写入 `~/.gitconfig` 与 HTTPS 凭据文件 `~/.git-credentials`；不传任何可选参数时仅安装包，不创建配置文件。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"git"`）时声明 `packages "git"`；传入 `package: nil` 时省略。
+- **目录与文件写入**：不显式创建目录或符号链接，仅按需以 `0600` 写入以下两个文件。当 `credential_helpers` 使用 `:store` 且同时声明了 `credentials` 时，会自动生成 `helper = store --file ~/.git-credentials`；仅声明 `credentials` 不会自动添加 `credential_helpers`。若 `extra_config` 仅含空行或注释且没有其他配置段，则不会写入 `~/.gitconfig`。
+- **服务与系统命令 / 动作**：无服务管理、无环境变量声明、无 `action`。
+- **校验动作**：写入 `~/.gitconfig` 前执行 `/usr/bin/git config --file %s --no-includes --name-only --list` 校验语法；`~/.git-credentials` 无 `validate:` 命令。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `~/.gitconfig` | 文件，`0600`（目标用户） | 声明了 `name`/`email`/`editor`/`default_branch`、有效 `aliases`、有效 `credential_helpers`，或 `extra_config` 含非注释指令 | 首行为 `# Managed by dotm (builtin/dev/git)`，依次输出 `[user]`、`[core]`、`[init]`、`[alias]`、`[credential]` 及 `extra_config` 原文 |
+| `~/.git-credentials` | 文件，`0600`（目标用户） | 合并后 `credentials` 非空 | 按主机名排序逐行写入 `https://<url-encoded-user>:<secret>@<host>`（无注释头） |
+
+模块自身无其他运行时副作用文件；首次覆盖已有文件时，dotm 会生成 `.bak` 备份（`~/.git-credentials` 使用加密备份）。

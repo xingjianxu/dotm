@@ -179,3 +179,25 @@ end
 - [敏感配置与密钥管理](../../../secrets.md)
 - [常见场景与示例：OpenSSH 客户端与服务端](../../../examples.md#openssh-modules)
 - [`ssh` 内置模块规范（GitHub）](https://github.com/xingjianxu/dotm/blob/master/docs/spec/network/ssh.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :user`）安装 `openssh` 软件包，并按需为目标账号创建 `~/.ssh` 目录及写入出站配置、加密分发的私钥和入站授权公钥；不传任何文件相关参数时仅安装包，不创建 `~/.ssh` 或任何文件。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"openssh"`）时声明 `packages params[:package]`；传入 `package: nil` 时省略。无 AUR 包声明。
+- **目录与文件写入**：仅当至少需要写入 `config`、私钥或 `authorized_keys` 之一时创建 `~/.ssh`（`0700`），所有受管文件均为目标用户所有、权限 `0600`（无符号链接）。私钥使用原始 `secret(identity_secret)` 写入 `identity_file:` 指定路径（须位于 `~/.ssh/` 下且避开保留文件名）；`authorized_keys` 不加注释头，`authorized_keys_files` 从工作区读取公钥文件。
+- **服务与系统命令 / 动作**：无服务管理、无环境变量声明、无 `action`。
+- **校验动作**：公钥合法性在发起端构建期校验（优先调用 `ssh-keygen`，缺失时降级为纯 Ruby 校验并标记 `reusable: false`）；目标端无文件级 `validate:`。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `~/.ssh` | 目录，`0700`（目标用户） | 需要写入下方任一文件 | 用户 SSH 配置目录 |
+| `~/.ssh/config` | 文件，`0600`（目标用户） | 声明了 `identity_file`、有效 `hosts` 或非空 `extra_config` | 首行为 `# Managed by dotm (builtin/network/ssh)`，含按别名排序的 `Match originalhost` 块、默认身份块与 `extra_config` |
+| `<identity_file>`（位于 `~/.ssh/` 下） | 文件，`0600`（目标用户） | 配置 `identity_secret` | 解密后的原始 SSH 私钥 |
+| `~/.ssh/authorized_keys` | 文件，`0600`（目标用户） | `authorized_keys` 或 `authorized_keys_files` 非 `nil` | 去重后的纯公钥行（`[]` 时为空文件） |
+
+模块自身无额外运行时副作用文件；首次覆盖已有文件时 dotm 会留存 `.bak` 备份（受管私钥为加密备份）。

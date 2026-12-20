@@ -92,3 +92,28 @@ SSH 用自定义配置文件或服务启动参数时，用 `sshd: { enabled: tru
 - [OpenSSH 服务端](./sshd.md)
 - [从声明到应用](../../../examples.md#openssh-modules)
 - [Fail2Ban 权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/network/fail2ban.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）安装 `fail2ban`（启用 `sshd` 防护时同时安装 `nftables`），启用 `fail2ban.service`，并在显式声明 `sshd[:enabled]`（`true` 或 `false`）时写入 SSH jail 配置、systemd drop-in 及可选端口自动探测脚本。仅调用默认参数（`sshd: {}`）时只安装 `fail2ban` 并启用服务，不写任何配置文件。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"fail2ban"`）时声明 `packages "fail2ban"`，且仅当 `sshd[:enabled] == true` 时追加 `packages "nftables"`；传入 `package: nil` 时同时省略两者。
+- **目录与文件写入**：不显式创建目录或符号链接，仅当 `sshd[:enabled]` 非 `nil` 时以 `root:root`、`0644` 写入 jail 配置与 `fail2ban.service.d/50-dotm-sshd.conf`（通过 `file` 直接声明而非 `systemd.dropin`）；仅在自动端口模式（`enabled: true` 且未指定 `ports`）下额外写入 `dotm-sshd.sh` 辅助脚本。
+- **服务与系统命令 / 动作**：
+  - 始终声明 `systemd.enable "fail2ban.service"`（即使 `sshd: {}`）；
+  - 仅当 `sshd[:enabled]` 非 `nil` 时声明 `action "reload-fail2ban"`（`on_install: :skip`）：自动端口模式监听 jail、drop-in、脚本与 `/etc/ssh/sshd_config`，运行 `/bin/sh /etc/fail2ban/jail.d/dotm-sshd.sh apply`；非自动模式（显式 `ports` 或 `enabled: false`）监听 jail 与 drop-in，运行 `sshd.sh apply-native`（校验、等待 `ping`、执行 `fail2ban-client reload --restart --if-exists sshd` 并清理旧端口文件）。
+- **校验动作**：jail 文件落盘前运行 `/bin/sh -ec <sshd.sh> sh validate %s`——在临时目录 `/tmp/.dotm-fail2ban.XXXXXXXX` 复制 `/etc/fail2ban/.`，启用时要求 `/usr/bin/nft` 可执行，自动模式下运行 `/usr/bin/sshd -G` 解析监听端口写入临时文件，最后执行 `/usr/bin/fail2ban-client -c "$tree" -t`（退出时清理临时目录）。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `/etc/fail2ban/jail.d/50-dotm-sshd.local` | 文件，`root:root`，`0644` | `sshd[:enabled]` 为 `true` 或 `false` | `sshd` jail 规则（使用 systemd backend 与 `nftables` action，或写入 `enabled = false`） |
+| `/etc/fail2ban/jail.d/dotm-sshd.sh` | 文件，`root:root`，`0644` | `sshd[:enabled] == true` 且未指定 `ports` | 运行期自动探测 `sshd -G` 端口并重载 jail 的辅助脚本 |
+| `/etc/systemd/system/fail2ban.service.d/50-dotm-sshd.conf` | 文件，`root:root`，`0644` | `sshd[:enabled]` 为 `true` 或 `false` | 自动模式下挂载 `ExecStartPre`/`ExecReload` 调用 `dotm-sshd.sh`；否则写入空 `[Service]` 覆盖旧配置 |
+| `/run/fail2ban/dotm-sshd-ports.local` | 运行时文件（`0600`） | 自动端口模式执行 `start`/`reload`/`apply` 时 | 动态探测出的 `dotm_sshd_ports` 片段（切换出自动模式时会被自动删除） |
+| `/run/fail2ban/dotm-sshd.lock` | 运行时锁文件 | 执行 `sshd.sh` 非校验子命令时 | `flock` 互斥锁文件 |
+
+运行时副作用：`systemd.enable` 维护 `fail2ban.service` 启用符号链接；Fail2Ban 自身运行期会按 nftables action 动态维护防火墙表与封禁集合。首次覆盖已有受管文件时 dotm 会留存 `.bak` 备份。

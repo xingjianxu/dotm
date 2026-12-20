@@ -108,3 +108,25 @@ use_module "system/sudo", rules: {
 - [敏感配置与密钥管理](../../../secrets.md)
 - [Ruby DSL 参考](../../../ruby-api.md#account)
 - [权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system/users.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）通过 dotm 内置的 `account` 与 `login_shell` 资源原语管理系统用户账号、属组、家目录、linger 状态、密码哈希与登录 shell；默认 `users: {}` 时不产生任何操作。
+
+### 实际配置操作
+
+- **软件包管理**：无（不安装任何 pacman 或 AUR 包）。
+- **文件与目录写入**：不直接声明任何配置文件、目录或符号链接。
+- **账号与登录 shell 操作**：对 `users` 中每个非 `nil` 条目（按用户名排序）：
+  - 声明 `account(name, ...)`，按参数配置 `:comment`、`:system`、`:uid`、`:primary_group`、`:home`、`:create_home`、`:move_home`、`:linger`、`:locked`、`:groups_mode`、`:groups`、`:remove_groups`、`:nologin`（当 `shell: :nologin` 时自动置 `true`）及通过 `secret(...)` 解析的 `:password_hash`（当指定 `password_hash_secret` 时）。
+  - 当条目显式包含 `shell:` 键且值不是 `:nologin` 时，额外声明 `for_user(name) { login_shell(shell, on_withdrawal: withdrawal) }`（显式传 `shell: nil` 也会调用 `login_shell(nil)`）。
+- **服务与系统命令 / 动作**：模块自身不直接声明 `systemd` 或 `action`；底层账号管理与登录 shell 变更由目标端执行器通过系统账号工具完成。
+- **校验动作**：无文件级 `validate:`。
+
+### 产出文件与目录
+
+该模块不直接写入任何受管配置文件或目录。目标端执行 `account` 与 `login_shell` 原语时，会按系统机制产生以下副作用变更：
+
+- 系统账号与组数据库更新（如 `/etc/passwd`、`/etc/shadow`、`/etc/group`、`/etc/gshadow` 中对应条目）；
+- 启用 `create_home` 或 `move_home` 时由系统创建或迁移对应家目录（默认 `/home/<name>`）；
+- 启用 `linger` 时由 systemd-logind 在 `/var/lib/systemd/linger/<name>` 维护对应状态标记。

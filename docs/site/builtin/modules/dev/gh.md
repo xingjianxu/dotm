@@ -87,3 +87,24 @@ use_module "dev/gh", credentials: {
 ## 相关页面
 
 [内置配置单元](../../index.md) · [Git HTTPS 凭据](./git.md) · [age 敏感配置](../../../secrets.md) · [组合示例](../../../examples.md) · [权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/dev/gh.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :user`）用于安装 `github-cli` 软件包，并在配置了 `credentials` 或 `extra_config` 时写入 `~/.config/gh/` 下的 YAML（JSON 语法子集）配置文件；不传可选参数时仅安装包，不创建目录或文件。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"github-cli"`）时，声明 `packages "github-cli"`；当存在有效 `credentials` 或 `extra_config` 时，追加声明 `packages "python"` 用于落盘前校验。传入 `package: nil` 时省略以上全部包声明。
+- **目录与文件写入**：仅当合并后 `credentials` 或 `extra_config` 至少有一项非空时，以 `0700` 创建 `~/.config/gh`，并按需以 `0600` 写入带 `# Managed by dotm (builtin/dev/gh)` 注释头的 YAML 文件（正文由 `json_content` 生成，无符号链接）。`oauth_token` 通过 `secret(..., format: :json_string)` 填入顶层及 `users.<user>.oauth_token`。
+- **服务与系统命令 / 动作**：无服务管理、无环境变量声明、无 `action`。
+- **校验动作**：写入前执行只读校验 `/usr/bin/python -I -c <validate.py> <hosts|config> %s`——核对注释头、`hosts.yml` 中 `user`/`oauth_token`/`users` 一致性与字符合法性，以及 `config.yml` 中 `version == "1"` 且仅含 `editor`、`pager`、`browser` 字符串键。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `~/.config/gh` | 目录，`0700`（目标用户） | 存在有效 `credentials` 或 `extra_config` | GitHub CLI 配置目录 |
+| `~/.config/gh/hosts.yml` | 文件，`0600`（目标用户） | 合并后 `credentials` 非空 | 各站点登录账号与解密后的 `oauth_token` |
+| `~/.config/gh/config.yml` | 文件，`0600`（目标用户） | 合并后 `extra_config` 非空 | 含 `version: "1"` 与 `editor`/`pager`/`browser` 设置 |
+
+`validate.py` 为纯只读校验，无额外运行时副作用文件；首次覆盖已有文件时，dotm 会生成 `.bak` 备份（含令牌的 `hosts.yml` 使用加密备份）。

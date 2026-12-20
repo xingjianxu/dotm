@@ -150,3 +150,25 @@ end
 - [敏感配置与密钥管理](../../../secrets.md)
 - [配置组合示例](../../../examples.md)
 - [Pi 模块权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/ai/pi.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :user`）用于安装 `pi-coding-agent-bin` AUR 包，并在传入非空 `providers` 或 `extra_config` 时为目标账号写入 `~/.pi/agent/` 下的 JSON 配置文件；仅调用默认参数时只安装包，不创建任何目录或文件。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"pi-coding-agent-bin"`）时，声明 `aur_packages "pi-coding-agent-bin"`；若存在有效 `providers` 或 `extra_config`，同时声明 `packages "python"` 用于校验。传入 `package: nil` 时省略以上全部包声明。
+- **目录与文件写入**：仅当合并后存在有效 `providers`（未全部被置为 `nil`）或有效 `extra_config` 时，以 `0700` 创建 `~/.pi` 和 `~/.pi/agent`，并以 `0600` 写入对应的 JSON 文件（无注释头，无符号链接）。`api_key_secret` 以 `secret(..., format: :json_string)` 嵌入 JSON。
+- **服务与系统命令 / 动作**：无服务管理、无环境变量声明、无 `action`。
+- **校验动作**：写入每个 JSON 文件前运行只读校验 `/usr/bin/python -I -c <validate.py> <models|settings> %s`——`models` 检查非空 JSON 对象及每个 `provider.apiKey` 合法性（可见 ASCII、不以 `!` 开头、不含 `$`）；`settings` 检查非空 JSON 对象。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `~/.pi` | 目录，`0700`（目标用户） | 存在有效 `providers` 或 `extra_config` | Pi 用户配置根目录 |
+| `~/.pi/agent` | 目录，`0700`（目标用户） | 存在有效 `providers` 或 `extra_config` | Pi Agent 配置目录 |
+| `~/.pi/agent/models.json` | 文件，`0600`（目标用户） | 合并后 `providers` 非空 | 由 `json_content({"providers" => ...})` 生成，含解密后的 `apiKey` |
+| `~/.pi/agent/settings.json` | 文件，`0600`（目标用户） | 合并后 `extra_config` 非空 | 由 `json_content({}, merge: settings)` 生成（仅允许受控设置键） |
+
+模块自身无其他运行时副作用文件（`validate.py` 为纯只读校验）；若首次覆盖已有文件，dotm 会自动留存 `.bak`（含敏感项时为加密备份）。

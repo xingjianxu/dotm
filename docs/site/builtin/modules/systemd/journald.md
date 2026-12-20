@@ -79,3 +79,24 @@ Compress=yes
 - [Ruby DSL 参考](../../../ruby-api.md)
 - [使用示例](../../../examples.md)
 - [权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/systemd/journald.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）按需写入 systemd-journald 的 drop-in 配置，并在变更时重启 `systemd-journald.service`（持久化模式下同时刷盘日志）；所有参数均为默认值 `nil` 时不产生任何操作。
+
+### 实际配置操作
+
+- **软件包管理**：无。
+- **目录与文件写入**：不显式声明目录或符号链接。仅当存在有效配置项（`storage`、`system_max_use_mb`、`runtime_max_use_mb`、`max_retention_sec` 或 `extra_config` 中的有效赋值）时，以 `root:root`、`0644` 写入 `/etc/systemd/journald.conf.d/60-dotm-journald.conf`（首行为 `# Managed by dotm (builtin/systemd/journald)`，含 `[Journal]` 段）。仅含注释或空行的 `extra_config` 不会触发创建。
+- **服务与系统命令 / 动作**：与 drop-in 文件成对声明 `action "restart-journald"`（`watch: "/etc/systemd/journald.conf.d/60-dotm-journald.conf"`，`on_install: :skip`）：
+  - `storage: :persistent` 时运行 `/usr/bin/systemctl restart systemd-journald.service` 后接 `/usr/bin/journalctl --flush`；
+  - 其他情况仅运行 `/usr/bin/systemctl restart systemd-journald.service`。
+- **校验动作**：无落盘前 `validate:` 命令（仅在发起端严格校验字段名与取值范围）。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `/etc/systemd/journald.conf.d/60-dotm-journald.conf` | 文件，`root:root`，`0644` | 存在至少一个有效配置项 | journald drop-in 配置（`Storage=`、`SystemMaxUse=`、`RuntimeMaxUse=`、`MaxRetentionSec=` 及受控 `extra_config`） |
+
+运行时副作用：当 `storage: :persistent` 且动作执行 `journalctl --flush` 时，systemd 会将内存中的运行期日志刷写至持久化目录 `/var/log/journal/`。首次覆盖已有 drop-in 时 dotm 会留存 `.bak` 备份。

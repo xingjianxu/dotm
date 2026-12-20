@@ -129,3 +129,39 @@ use_module "network/pppoe",
 - [局域网 IPv6 路由通告](./dnsmasq.md) · [网关防火墙](./nftables.md) · [主机内核设置](../system/base.md)
 - [软件包、服务和动作的组合示例](../../../examples.md#场景-4-安装软件-配置服务-改配置后自动重载)
 - [PPPoE 内置模块规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/network/pppoe.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）安装 PPPoE 拨号及可选 IPv6/MSS 工具，写入含加密凭据的 peer 配置与 systemd drop-in，并按参数部署 DNS 隔离发布组件、IPv6 `dhcpcd` 联动单元及 IPv4 MSS 钳制规则。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"ppp"`）时声明 `packages params[:package], "iproute2", "util-linux"`，启用 `ipv6: true`（默认）时追加 `"dhcpcd"`，启用 `clamp_mss: true` 时追加 `"nftables"`；传入 `package: nil` 时省略以上全部包声明。
+- **目录与文件写入**：不显式创建目录或符号链接。始终写入 `/etc/ppp/peers/dotm_pppoe`（`0600`，`backup: :hidden`，含 `secret(..., format: :ppp_word)`）与 `ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf`（配置 `BindsTo`/`After`、`ExecStartPre` 拉起接口、日志隔离与可选 DNS `BindPaths`）。按需生成 DNS 脚本与 unit、IPv6 `dhcpcd` 配置与 `ipv6-up.d`/`ipv6-down.d` 钩子、MSS `nft` 规则与 unit。
+- **服务与系统命令 / 动作**：
+  - `enabled: true`（默认）时启用 `ppp@dotm_pppoe.service`（`false` 时禁用）；若 `restart_on_change: true`，声明 `action "pppoe-restart"`（`on_install: :skip`），运行 `restart-peer.sh` 比较受管文件 mtime 与服务启动时间后按需 `systemctl try-restart`（不监听 MSS 文件）；
+  - 始终声明 `action "pppoe-dns-reconcile"`（`watch: [peer]`，`on_install: :skip`），运行 `dns.sh reconcile` 清理过期发布的 DNS 文件；
+  - `ipv6: false` 时禁用 `dotm-pppoe-ipv6.service`；
+  - `clamp_mss: true` 时启用 `dotm-pppoe-mss.service` 并声明 `action "reload-dotm-pppoe-mss"`（`systemctl reload`）；`clamp_mss: false` 时禁用该服务并声明 `action "clear-dotm-pppoe-mss"`（运行 `clear-mss.sh` 销毁 `dotm_pppoe_mss` 表并清理残留 wants 符号链接）。
+- **校验动作**：
+  - peer 文件：在 `unshare --mount --propagation private --net` 隔离命名空间（临时 `/dev`、`/run` 与虚拟接口）下运行 `/usr/bin/pppd file "$1" dryrun nodetach nolog`；
+  - `dotm-dns.sh`：`/usr/bin/sh -n %s`；
+  - `dotm-ipv6.conf`：`ipv6-validate.sh` 对每个接口运行 `/usr/bin/dhcpcd -6 --variables -f "$config" -- "$interface"` 并要求无输出且退出 0；
+  - `dotm-mss.nft`：`/usr/bin/nft -c -f %s`。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `/etc/ppp/peers/dotm_pppoe` | 文件，`root:root`，`0600` | 始终 | PPPoE peer 配置（含解密后的用户名/密码） |
+| `/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf` | 文件（systemd drop-in） | 始终 | 绑定物理设备、前置启动、日志/core 隔离及可选 DNS 挂载 |
+| `/etc/ppp/dotm-dns.sh` | 文件，`root:root`，`0755` | `use_peer_dns != :none` | DNS 准备、发布、清理与对账脚本（`dns.sh`） |
+| `/etc/systemd/system/dotm-pppoe-dns-input.service` | systemd 单元 | `use_peer_dns != :none` | 准备私有 `/run/dotm-pppoe-dns-private` 的 oneshot 服务 |
+| `/etc/ppp/dotm-ipv6.conf` | 文件，`root:root`，`0644` | `ipv6: true`（默认） | 专用 `dhcpcd -6` 配置（含可选 `ia_pd` 前缀委派） |
+| `/etc/ppp/dotm-ipv6-check.sh` | 文件，`root:root`，`0644` | `ipv6: true`（默认） | 启动前检查系统 `dhcpcd` 冲突的脚本 |
+| `/etc/ppp/ipv6-up.d/50-dotm-pppoe.sh`、`ipv6-down.d/50-dotm-pppoe.sh` | 文件，`root:root`，`0755` | `ipv6: true`（默认） | 随 PPPv6 链路启停 `dotm-pppoe-ipv6.service` 的钩子 |
+| `/etc/systemd/system/dotm-pppoe-ipv6.service` | systemd 单元 | `ipv6: true`（默认） | 运行隔离 `dhcpcd -6` 的服务（使用独立 `/run` 与 `/var/lib` 目录绑定） |
+| `/etc/ppp/dotm-mss.nft` | 文件，`root:root`，`0644` | `clamp_mss: true` | `table ip dotm_pppoe_mss` 规则（IPv4 TCP SYN MSS 钳制） |
+| `/etc/systemd/system/dotm-pppoe-mss.service` | systemd 单元 | `clamp_mss: true` | 加载与销毁 `dotm_pppoe_mss` 表的 oneshot 服务 |
+
+运行期副作用文件：`dns.sh` 在运行期会创建/维护 `/etc/ppp/resolv.conf`、`/run/dotm-pppoe-dns-private/{input,resolv.conf}`、`/var/lib/dotm-pppoe-dns/{lock,result}` 及路径模式下指定的 `DOTM_PPPOE_DNS_PATH`（`root:root`，`0644`）；`dotm-pppoe-ipv6.service` 会在 `/run/dotm-pppoe-ipv6` 与 `/var/lib/dotm-pppoe-ipv6` 下存放 `dhcpcd` 运行状态与 DUID/租约数据；启用服务会在 `/etc/systemd/system/` 下维护符号链接。首次覆盖已有受管文件时 dotm 会留存备份（peer 文件为隐藏备份）。

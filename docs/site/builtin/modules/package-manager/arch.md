@@ -102,3 +102,25 @@ use_module "package-manager/arch",
 - [Ruby DSL 参考](../../../ruby-api.md)
 - [使用示例](../../../examples.md)
 - [权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/package-manager/arch.md)
+
+## 实际系统操作与产出文件
+
+该模块（`scope :system`）安装 `paru` 并接管系统级 `/etc/pacman.conf` 与 `/etc/paru.conf`；即使只传默认参数，也会写入这两个配置文件并声明安装 `paru`。
+
+### 实际配置操作
+
+- **软件包管理**：`package:` 非 `nil`（默认 `"paru"`）时声明 `packages "paru"`；传入 `package: nil` 时省略。无 AUR 包声明。
+- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:root`、`0644` 写入 `/etc/pacman.conf` 与 `/etc/paru.conf`（首行均为 `# Managed by dotm (builtin/package-manager/arch)`）。其中 `/etc/pacman.conf` 默认写入 Tuna Arch 官方镜像源及 `archlinuxcn` 仓库（`official_mirrors: nil` 时改用 `Include = /etc/pacman.d/mirrorlist`），`/etc/paru.conf` 默认写入 `evine` 仓库。
+- **服务与系统命令 / 动作**：无服务管理、无环境变量声明、无 `action`（不会自动运行 `pacman -Sy`）。
+- **校验动作**：
+  - `/etc/pacman.conf` 落盘前执行 `/usr/bin/sh -c <脚本> dotm-pacman %s <仓库列表>`：调用 `/usr/bin/pacman-conf --config "$config"` 核对退出码为 0 且无 stderr、全局及各仓库有效 `SigLevel` 均含 `PackageRequired` 与 `PackageTrustedOnly`、仓库列表与声明完全一致且各仓库有非空 `Server`。
+  - `/etc/paru.conf` 落盘前执行 `/usr/bin/sh -c <脚本> dotm-paru %s`：在隔离环境（`HOME=/dev/null`、`XDG_*=/dev/null`、`PARU_CONF="$1"`）下调用 `/usr/bin/paru --version` 并要求退出码为 0 且无 stderr。
+
+### 产出文件与目录
+
+| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
+| --- | --- | --- | --- |
+| `/etc/pacman.conf` | 文件，`root:root`，`0644` | 始终 | pacman `[options]`、`[core]`/`[extra]`/可选 `[multilib]`、自定义仓库及受控 `extra_config`（仅允许 `VerbosePkgLists`、空行与注释） |
+| `/etc/paru.conf` | 文件，`root:root`，`0644` | 始终 | paru `[options]`、自定义仓库及受控 `paru_extra_config`（仅允许 `CleanAfter`、`NewsOnUpgrade`、空行与注释） |
+
+模块自身不产生额外运行时副作用文件；首次覆盖原有配置时 dotm 会自动保留 `.bak` 备份。
