@@ -948,15 +948,14 @@ fn rust_manifest_sources(description: &Path) -> io::Result<Vec<String>> {
     serde_json::from_slice(&result.stdout).map_err(io::Error::other)
 }
 
-pub(super) fn prepare_offline(
+pub(super) fn prepare_resources(
     description: &Path,
     stage: &Path,
     channel: &str,
     cli_mirror: Option<&str>,
     host_mirror: Option<&str>,
     requirements: &Value,
-    archive: &Path,
-) -> io::Result<(String, Value)> {
+) -> io::Result<(PathBuf, String, Value, Value)> {
     // R1 consumes only requirements and the selected, verified Arch package.
     // Keep the configuration package, network settings and encrypted key out
     // of the material made available to the Arch/AUR build.
@@ -1015,17 +1014,18 @@ pub(super) fn prepare_offline(
     prepare_arch
         .status()
         .and_then(|status| checked(status, "prepare offline Arch resources"))?;
-    let result = bash().args([
-        "-c",
-        "umask 077; source \"$1/resources.sh\"; checked=$(resources_check \"$2\" \"$3\") && \
-        packed=$(resources_pack \"$2\" \"$4\") && [[ $checked == \"$packed\" ]] && printf '%s\\n' \"$packed\"",
-        "dotm-install-resources",
-    ]).arg(description).arg(&resources).arg(&input).arg(archive)
-        .stderr(Stdio::inherit()).output()?;
-    checked(result.status, "check and pack offline Arch resources")?;
-    let archive_file = File::open(archive)?;
-    archive_file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    archive_file.sync_all()?;
+    let result = bash()
+        .args([
+            "-c",
+            "umask 077; source \"$1/resources.sh\"; resources_check \"$2\" \"$3\"",
+            "dotm-install-resources",
+        ])
+        .arg(description)
+        .arg(&resources)
+        .arg(&input)
+        .stderr(Stdio::inherit())
+        .output()?;
+    checked(result.status, "check offline Arch resources")?;
     let digest = String::from_utf8(result.stdout)
         .map_err(io::Error::other)?
         .trim()
@@ -1039,11 +1039,55 @@ pub(super) fn prepare_offline(
     }
     let raw = fs::read(resources.join("manifest.json"))?;
     if format!("{:x}", Sha256::digest(&raw)) != digest {
-        return Err(io::Error::other("已打包资源清单的 SHA-256 校验失败"));
+        return Err(io::Error::other("离线资源清单的 SHA-256 校验失败"));
     }
     let manifest: Value = serde_json::from_slice(&raw)?;
     if manifest["dotm"] != selected {
-        return Err(io::Error::other("已打包的 dotm 发布包与已校验选择不一致"));
+        return Err(io::Error::other(
+            "离线资源中的 dotm 发布包与已校验选择不一致",
+        ));
+    }
+    Ok((resources, digest, manifest, selected))
+}
+
+pub(super) fn prepare_offline(
+    description: &Path,
+    stage: &Path,
+    channel: &str,
+    cli_mirror: Option<&str>,
+    host_mirror: Option<&str>,
+    requirements: &Value,
+    archive: &Path,
+) -> io::Result<(String, Value)> {
+    let (resources, digest, manifest, selected) = prepare_resources(
+        description,
+        stage,
+        channel,
+        cli_mirror,
+        host_mirror,
+        requirements,
+    )?;
+    let result = bash()
+        .args([
+            "-c",
+            "umask 077; source \"$1/resources.sh\"; packed=$(resources_pack \"$2\" \"$3\") && printf '%s\\n' \"$packed\"",
+            "dotm-install-resources",
+        ])
+        .arg(description)
+        .arg(&resources)
+        .arg(archive)
+        .stderr(Stdio::inherit())
+        .output()?;
+    checked(result.status, "pack offline Arch resources")?;
+    let archive_file = File::open(archive)?;
+    archive_file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    archive_file.sync_all()?;
+    let packed = String::from_utf8(result.stdout)
+        .map_err(io::Error::other)?
+        .trim()
+        .to_owned();
+    if packed != digest {
+        return Err(io::Error::other("已打包资源清单的 SHA-256 校验失败"));
     }
     Ok((digest, summarize_resource_sources(&manifest, &selected)?))
 }

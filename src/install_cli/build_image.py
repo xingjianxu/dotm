@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -28,6 +29,7 @@ ROOT_X86_64_GUID = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709"
 REPART_DIR = "/etc/repart.d"
 REPART_DROPIN_DIR = "/etc/systemd/system/systemd-repart.service.d"
 REPART_DROPIN = f"{REPART_DROPIN_DIR}/10-dotm-order.conf"
+FS_LABEL_BYTES = {"xfs": 12, "ext4": 16, "btrfs": 255, "vfat": 11, "swap": 15}
 SYSTEM_MOUNT_PREFIXES = (
     "/etc",
     "/usr",
@@ -126,9 +128,34 @@ def repart_type(part, mounts):
     return "linux-generic"
 
 
-def repart_label(part):
+def repart_label(part, *, formatted=False):
+    if formatted:
+        fs = part.get("fs", "")
+        raw = part.get("fslabel") or part.get("label") or part["name"]
+        if fs == "vfat":
+            require(
+                bool(re.fullmatch(r"[A-Z0-9._-]+", raw)) and raw != "NO NAME",
+                f"附加分区 {part['name']} 的 vfat 标签不合法（须为全大写 ASCII [A-Z0-9._-]+ 且不能为 NO NAME）: {raw!r}",
+            )
+        else:
+            require(
+                bool(re.fullmatch(r"[A-Za-z0-9._-]+", raw)),
+                f"分区标签不适用于 systemd-repart: {raw!r}",
+            )
+        max_bytes = FS_LABEL_BYTES.get(fs, 36)
+        byte_len = len(raw.encode("utf-8"))
+        require(
+            byte_len <= max_bytes,
+            f"附加分区 {part['name']} 的 {fs} 标签 {raw!r} 长度为 {byte_len} 字节，超过 {fs} 文件系统上限 {max_bytes} 字节",
+        )
+        return raw
+
     raw = part.get("label") or part.get("fslabel") or part["name"]
     require(bool(re.fullmatch(r"[A-Za-z0-9._-]+", raw)), f"分区标签不适用于 systemd-repart: {raw!r}")
+    require(
+        len(raw) <= 36,
+        f"根分区标签 {raw!r} 长度为 {len(raw)} 字符，超过 GPT 分区标签上限 36 字符",
+    )
     return raw
 
 
@@ -214,7 +241,7 @@ def validate_plan(layout, install):
         extras.append({
             "index": idx,
             "name": part["name"],
-            "label": repart_label(part),
+            "label": repart_label(part, formatted=True),
             "fs": part["fs"],
             "fslabel": part.get("fslabel", ""),
             "size": part["size"],
@@ -309,7 +336,7 @@ def compute_root_mib(plan, space_tsv):
     return aligned_mib
 
 
-def check_required_tools(plan, layout):
+def check_required_tools(plan):
     required = [
         "sfdisk",
         "losetup",
@@ -324,7 +351,6 @@ def check_required_tools(plan, layout):
         "pacman",
         "pacman-key",
         "bootctl",
-        "systemd-repart",
         "jq",
         "bsdtar",
         "openssl",
@@ -337,7 +363,6 @@ def check_required_tools(plan, layout):
         "mkfs.btrfs" if plan["root_fs"] == "btrfs" else "",
         "mkfs.xfs" if plan["root_fs"] == "xfs" else "",
         "mkfs.ext4" if plan["root_fs"] == "ext4" else "",
-        "snapper" if layout.get("snapshots") else "",
     ]
     missing = sorted({tool for tool in required if tool and shutil.which(tool) is None})
     require(not missing, f"构建裸盘镜像缺少以下工具: {', '.join(missing)}")
@@ -539,12 +564,44 @@ def write_target_identity(root, identity_path):
             pending.unlink(missing_ok=True)
 
 
+def _extract_apply_errors(raw_path):
+    if not raw_path.is_file() or raw_path.stat().st_size == 0:
+        return []
+    try:
+        data = json.loads(raw_path.read_text(encoding="utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    messages = []
+
+    def collect(entries):
+        if not isinstance(entries, list):
+            return
+        for item in entries:
+            if isinstance(item, str) and item.strip():
+                messages.append(item.strip())
+            elif isinstance(item, dict):
+                msg = item.get("message") or item.get("error") or item.get("detail")
+                if isinstance(msg, str) and msg.strip():
+                    messages.append(msg.strip())
+                else:
+                    messages.append(json.dumps(item, ensure_ascii=False))
+
+    collect(data.get("errors"))
+    hosts = data.get("hosts")
+    if isinstance(hosts, list) and hosts and isinstance(hosts[0], dict):
+        collect(hosts[0].get("errors"))
+    return messages
+
+
 def run_install_apply(description, root, install_id, bundle_path, bundle_sha, state_dir):
     raw_out = Path(state_dir) / "configuration.raw"
     err_out = Path(state_dir) / "configuration.err"
     summary_out = Path(state_dir) / "configuration.json"
+    host = load_json(description / "install.json")["host"]
     run(["python3", "-I", description / "install_state.py", "begin",
-         root, state_dir, load_json(description / "install.json")["host"], install_id, bundle_sha])
+         root, state_dir, host, install_id, bundle_sha])
     script = (
         f'source "$1/apply.sh"; '
         f'install_apply "$2" "$3" "$4" "$5"'
@@ -558,10 +615,15 @@ def run_install_apply(description, root, install_id, bundle_path, bundle_sha, st
             env={**os.environ, "LC_ALL": "C"},
             check=False,
         )
-    run(["python3", "-I", description / "install_state.py", "capture",
-         root, state_dir, load_json(description / "install.json")["host"], install_id, bundle_sha, raw_out])
+    has_raw = raw_out.is_file() and raw_out.stat().st_size > 0
+    if proc.returncode == 0 or has_raw:
+        run(
+            ["python3", "-I", description / "install_state.py", "capture",
+             root, state_dir, host, install_id, bundle_sha, raw_out],
+            check=(proc.returncode == 0),
+        )
     summary_ok = False
-    if raw_out.stat().st_size > 0:
+    if has_raw:
         res = subprocess.run(
             ["python3", "-I", description / "installer.py", "summarize",
              str(raw_out), str(summary_out), install_id],
@@ -570,16 +632,26 @@ def run_install_apply(description, root, install_id, bundle_path, bundle_sha, st
         )
         summary_ok = res.returncode == 0
     if proc.returncode != 0 or not summary_ok:
-        err_text = err_out.read_text(encoding="utf-8", errors="replace").strip()
+        details = []
+        err_text = err_out.read_text(encoding="utf-8", errors="replace").strip() if err_out.is_file() else ""
+        if err_text:
+            details.append(err_text)
+        details.extend(_extract_apply_errors(raw_out))
         raw_out.unlink(missing_ok=True)
         err_out.unlink(missing_ok=True)
-        detail = f": {err_text}" if err_text else ""
+        detail = f": {'; '.join(details)}" if details else ""
         raise ImageError(f"镜像内配置应用失败{detail}")
     raw_out.unlink(missing_ok=True)
     err_out.unlink(missing_ok=True)
 
 
 def build_image(args):
+    def _handle_signal(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGHUP, _handle_signal)
+
     require(os.geteuid() == 0, "构建裸盘镜像需要 root 权限")
     description = Path(args.description).resolve(strict=True)
     resources = Path(args.resources).resolve(strict=True)
@@ -588,7 +660,7 @@ def build_image(args):
     install = load_json(description / "install.json")
     plan = validate_plan(layout, install)
     assign_extra_uuids(plan)
-    check_required_tools(plan, layout)
+    check_required_tools(plan)
 
     work = Path(tempfile.mkdtemp(prefix="dotm-image-"))
     state_dir = work / "state"
@@ -613,8 +685,6 @@ def build_image(args):
         if login_mode == "initial":
             run(["python3", "-I", description / "installer.py", "password", description, login_account])
 
-        run(["bash", "-c", 'source "$1/resources.sh"; resources_preflight "$2" "$1" >/dev/null',
-             "dotm-image-res", description, resources])
         space_out = run(["python3", "-I", description / "mounts.py", "space",
                          resources, description, boot_plan_dir], capture=True)
         write_text(space_tsv, space_out, 0o600)
@@ -762,6 +832,7 @@ def build_image(args):
                 stderr=subprocess.DEVNULL,
                 check=False,
             )
+        (description / "initial-password").unlink(missing_ok=True)
         shutil.rmtree(work, ignore_errors=True)
 
 
