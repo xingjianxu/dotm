@@ -9,11 +9,12 @@ param :allow_input, merge: :by_key, default: {}
 param :source_nat, merge: :by_key, default: {}
 param :port_forward, merge: :by_key, default: {}
 param :local_redirect, merge: :by_key, default: {}
+param :mss_clamp, merge: :set
 param :extra_config
 
 gateway = params[:role] == :gateway
 unless gateway
-  [:input_policy, :forward_policy, :source_nat, :port_forward, :local_redirect].each do |name|
+  [:input_policy, :forward_policy, :source_nat, :port_forward, :local_redirect, :mss_clamp].each do |name|
     raise "#{name}: requires role: :gateway" if param_provided?(name)
   end
 end
@@ -157,6 +158,14 @@ redirects.each do |rule|
   raise "#{rule[:label]} and #{conflict[:label]} have overlapping DNAT matches" if conflict
 end
 
+mss_clamp = if params[:mss_clamp].nil?
+  []
+else
+  validate.list(params[:mss_clamp], "mss_clamp", allow_single: true) do |value, label|
+    interface.call(value, label)
+  end.sort
+end
+
 include_file "local_redirect.rb" unless redirects.empty?
 
 postrouting = []
@@ -209,8 +218,17 @@ chain = lambda do |name, hook, extension, rules|
   lines << "  }"
 end
 
-if filter_input || filter_forward
+if filter_input || filter_forward || !mss_clamp.empty?
   lines << "table inet dotm_filter {"
+  unless mss_clamp.empty?
+    lines << "  chain forward_mangle {"
+    lines << "    type filter hook forward priority mangle; policy accept;"
+    mss_clamp.each do |iface|
+      lines << "    iifname \"#{iface}\" tcp flags syn / syn,rst tcp option maxseg size set rt mtu"
+      lines << "    oifname \"#{iface}\" tcp flags syn / syn,rst tcp option maxseg size set rt mtu"
+    end
+    lines << "  }"
+  end
   if filter_input
     chain.call("input", "type filter hook input priority filter; policy drop;", "input_extra", [
       'iifname "lo" accept',

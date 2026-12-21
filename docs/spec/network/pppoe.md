@@ -60,7 +60,7 @@ use_module "network/pppoe",
 ### IPv6 与 MSS 协作边界
 
 - `ipv6: true` 仅在拨号文件写入 `+ipv6` 以启用 IPv6CP（`ipv6: false` 写入 `noipv6`）。本模块不再安装 `dhcpcd` 或管理自建 IPv6 服务单元；需要为 PPP 接口获取全局 IPv6 地址或向 LAN 执行 DHCPv6-PD 前缀委派时，请单独配置网络管理器或原生 `dhcpcd`。
-- 网关需要对 PPP 出口转发流量执行 IPv4 TCP MSS clamping 时，请配合 `network/nftables` 等防火墙配置统一管理。
+- 网关需要对 PPP 出口转发流量执行 TCP MSS clamping 时，请在 `network/nftables` 的 `role: :gateway` 声明中设置 `mss_clamp: "ppp0"`（替换为实际 `ifname:`）统一管理。
 
 ### 扩展指令
 
