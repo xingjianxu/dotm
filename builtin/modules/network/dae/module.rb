@@ -13,7 +13,8 @@ param :proxy_domains
 param :routing_rules
 param :fallback, default: :proxy, values: [:proxy, :direct]
 param :dns
-param :geo_data
+param :geo_data, default: :loyalsoldier
+param :geo_update, default: true
 param :extra_config
 
 include_file "policy.rb"
@@ -94,14 +95,18 @@ end
 
 assets = "/etc/dae/assets"
 geo_files = {}
-input_dir = params[:geo_data]
-unless input_dir.nil?
-  unless String === input_dir && input_dir.valid_encoding? && input_dir.encoding.ascii_compatible? && !input_dir.empty?
-    raise "geo_data must be a workspace-relative directory"
+geo_source = params[:geo_data]
+geo_update = validate.bool(params[:geo_update], "geo_update")
+if geo_source != :loyalsoldier && geo_update && param_provided?(:geo_update)
+  raise "geo_update: true requires geo_data: :loyalsoldier"
+end
+unless geo_source.nil? || geo_source == :loyalsoldier
+  unless String === geo_source && geo_source.valid_encoding? && geo_source.encoding.ascii_compatible? && !geo_source.empty?
+    raise "geo_data must be :loyalsoldier, nil, or a workspace-relative directory"
   end
   directory assets, owner: "root", group: "root", mode: 0o755
   %w[geoip geosite].each do |kind|
-    bytes = workspace_resource_bytes("#{input_dir}/#{kind}.dat")
+    bytes = workspace_resource_bytes("#{geo_source}/#{kind}.dat")
     raise "geo_data #{kind}.dat must not be empty" if bytes.empty?
 
     filename = "#{kind}-#{Digest::SHA256.hexdigest(bytes)}.dat"
@@ -110,6 +115,9 @@ unless input_dir.nil?
   end
 end
 
+check_geo_matchers = geo_source == :loyalsoldier
+geo_referenced = false
+record_geo_reference = -> { geo_referenced = true }
 content = ["# Managed by dotm (builtin/network/dae)\n"]
 [["node", nodes], ["subscription", subscriptions]].each do |section, names|
   next if names.empty?
@@ -120,7 +128,7 @@ content = ["# Managed by dotm (builtin/network/dae)\n"]
   end
   content << "}\n"
 end
-content.concat(dae_dns(dns, geo_files)) unless params[:dns].nil?
+content.concat(dae_dns(dns, geo_files, check_geo_matchers: check_geo_matchers, &record_geo_reference)) unless params[:dns].nil?
 
 content << <<~DAE
 
@@ -141,7 +149,8 @@ if params[:routing_rules].nil?
         dip('::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8') -> direct
   DAE
 else
-  rules = dae_rules(params[:routing_rules], "routing_rules", %w[direct must_direct proxy block], geo_files)
+  rules = dae_rules(params[:routing_rules], "routing_rules", %w[direct must_direct proxy block], geo_files,
+                    check_geo_matchers: check_geo_matchers, &record_geo_reference)
   raise "routing_rules must contain at least one rule" if rules.empty?
 
   content << "routing {\n"
@@ -170,8 +179,52 @@ extras.each { |line| content << (line.empty? ? "\n" : "    #{line}\n") }
 content << "}\n"
 
 config = "/etc/dae/config.dae"
+drop_in = "50-dotm-config.conf"
+unit = "dae.service"
+geo_name = "loyalsoldier-v2ray-rules-dat"
+geo_service = "#{geo_name}-update.service"
+geo_timer = "#{geo_name}-update.timer"
+geo_script = "/usr/local/lib/dotm/dae-geo-update.py"
+geo_command = ["/usr/bin/python", "-I", "-B", geo_script]
+loyalsoldier = geo_source == :loyalsoldier && geo_referenced
+validator = ["/usr/bin/python", "-I", "-B", "-c", resource_text("validate.py"), "%s"]
+watched = [config, *geo_files.values.map { |filename| "#{assets}/#{filename}" }]
+
+if loyalsoldier
+  # Changing the source must revalidate the config even if its rules are identical.
+  content.insert(1, "# Geo data source: Loyalsoldier\n")
+  validator << "--loyalsoldier"
+  file geo_script, source: "geo_update.py", owner: "root", group: "root", mode: 0o644
+  systemd.dropin unit, drop_in do
+    service "Environment" => "DAE_LOCATION_ASSET=/var/lib/#{geo_name}",
+            # The package's ExecStartPre validates the config, so seed the data before it.
+            "ExecCondition" => [*geo_command, "--seed"].join(" ")
+  end
+  watched << "/etc/systemd/system/#{unit}.d/#{drop_in}"
+
+  systemd.service geo_service do
+    description "Update Loyalsoldier V2Ray Geo data"
+    wants "network-online.target"
+    after ["network-online.target", unit]
+    type "oneshot"
+    exec_start geo_command
+    service "StateDirectory" => geo_name, "StateDirectoryMode" => "0755",
+            "ProtectSystem" => "strict", "ProtectHome" => true, "NoNewPrivileges" => true,
+            "TimeoutStartSec" => "5m"
+  end
+  systemd.timer geo_timer, enabled: geo_update do
+    description "Schedule Loyalsoldier V2Ray Geo data updates"
+    on_calendar "*-*-* 07:00:00 Asia/Shanghai"
+    accuracy_sec "1us"
+    randomized_delay_sec "15m"
+    persistent true
+    target_unit geo_service
+    wanted_by "timers.target"
+  end
+else
+  systemd.disable geo_timer
+end
+
 packages params[:package], "python" if params[:package]
-file config, owner: "root", group: "root", mode: 0o600, content: concat(*content),
-     validate: ["/usr/bin/python", "-I", "-B", "-c", resource_text("validate.py"), "%s"]
-asset_paths = geo_files.values.map { |filename| "#{assets}/#{filename}" }
-systemd.enable "dae.service", try_restart_on: [config, *asset_paths]
+file config, owner: "root", group: "root", mode: 0o600, content: concat(*content), validate: validator
+systemd.enable unit, try_restart_on: watched
