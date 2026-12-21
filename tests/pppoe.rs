@@ -16,11 +16,11 @@ use tempfile::TempDir;
 const MODULE: &str = "use_module 'network/pppoe'";
 const REQUIRED: &str =
     "interface: 'enp1s0', username: 'example@isp', password_secret: '@/secrets/ppp.pass.age'";
-const PEER: &str = "/etc/ppp/peers/dotm_pppoe";
+const PEER: &str = "/etc/ppp/peers/pppoe";
 const DNS_UP_HOOK: &str = "/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh";
 const DNS_DOWN_HOOK: &str = "/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh";
-const PPP_UNIT: &str = "ppp@dotm_pppoe.service";
-const DROPIN_PATH: &str = "/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf";
+const PPP_UNIT: &str = "ppp@pppoe.service";
+const DROPIN_PATH: &str = "/etc/systemd/system/ppp@pppoe.service.d/50-dotm-pppoe.conf";
 
 fn put(root: &Path, path: &str, contents: &str) {
     let path = root.join(path);
@@ -63,8 +63,8 @@ fn plain(entry: &Declaration) -> &str {
     std::str::from_utf8(bytes).unwrap()
 }
 
-fn peer(declarations: &[Declaration]) -> (String, Vec<&str>) {
-    let file = declaration(declarations, "file", PEER);
+fn peer_at<'a>(declarations: &'a [Declaration], path: &str) -> (String, Vec<&'a str>) {
+    let file = declaration(declarations, "file", path);
     let FileData::Sensitive { fragments } = &file.content.as_ref().unwrap().data else {
         panic!("expected sensitive peer");
     };
@@ -81,6 +81,10 @@ fn peer(declarations: &[Declaration]) -> (String, Vec<&str>) {
         }
     }
     (String::from_utf8(contents).unwrap(), names)
+}
+
+fn peer(declarations: &[Declaration]) -> (String, Vec<&str>) {
+    peer_at(declarations, PEER)
 }
 
 fn packages(entries: &[Declaration]) -> BTreeSet<&str> {
@@ -171,7 +175,7 @@ fn defaults_enable_one_line_and_stage_a_sensitive_peer() {
             "plugin pppoe.so",
             "nic-enp1s0",
             "ifname ppp0",
-            "ipparam dotm_pppoe",
+            "ipparam pppoe",
             "noauth",
             "noproxyarp",
             "hide-password",
@@ -241,12 +245,62 @@ fn dns_modes_are_reusable_and_keep_boolean_compatibility() {
         );
         let script = plain(entry);
         assert!(script.contains("# Managed by dotm (builtin/network/pppoe)"));
-        assert!(script.contains(r#"[ "$6" = dotm_pppoe ] || exit 0"#));
+        assert!(script.contains(r#"[ "$6" = pppoe ] || exit 0"#));
         assert!(script.contains("/run/dotm-pppoe-dns.conf"));
     }
     let up_script = plain(declaration(&file_eval.declarations, "file", DNS_UP_HOOK));
     assert!(up_script.contains("chmod 0644"));
     assert!(up_script.contains("mktemp /run/.dotm-pppoe-dns.XXXXXX"));
+}
+
+#[test]
+fn custom_name_updates_peer_unit_ipparam_and_dns_hook_filter() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let max_name = format!("u{}", "a".repeat(63));
+    for name in ["unicom_pppoe", "wan1.pppoe", max_name.as_str()] {
+        host(
+            root,
+            &format!("{REQUIRED}, name: '{name}', use_peer_dns: :file, restart_on_change: true"),
+        );
+        let eval = lab(root);
+        let entries = &eval.declarations;
+        let expected_peer = format!("/etc/ppp/peers/{name}");
+        let expected_unit = format!("ppp@{name}.service");
+        let expected_dropin = format!("/etc/systemd/system/{expected_unit}.d/50-dotm-pppoe.conf");
+
+        let files: Vec<_> = entries
+            .iter()
+            .filter(|d| d.kind == "file")
+            .map(|d| d.arguments[0].as_str().unwrap())
+            .collect();
+        assert_eq!(files, [expected_peer.as_str(), DNS_UP_HOOK, DNS_DOWN_HOOK]);
+
+        let services: Vec<_> = entries
+            .iter()
+            .filter(|d| d.kind == "systemd_service")
+            .map(|d| d.arguments[0].as_str().unwrap())
+            .collect();
+        assert_eq!(services, [expected_unit.as_str()]);
+
+        let unit = assert_unit(entries, &expected_unit, true);
+        assert_eq!(
+            unit.attributes["try_restart_on"],
+            json!([expected_peer, expected_dropin])
+        );
+
+        let (configured, _) = peer_at(entries, &expected_peer);
+        assert_lines(&configured, &[&format!("ipparam {name}")]);
+
+        for hook in [DNS_UP_HOOK, DNS_DOWN_HOOK] {
+            let script = plain(declaration(entries, "file", hook));
+            assert!(
+                script.contains(&format!(r#"[ "$6" = {name} ] || exit 0"#)),
+                "{script}"
+            );
+            assert!(script.contains("/run/dotm-pppoe-dns.conf"));
+        }
+    }
 }
 
 #[test]
@@ -410,17 +464,22 @@ fn merges_one_system_instance_and_host_resolves_feature_conflicts() {
     put(
         root,
         "features/base.rb",
-        &format!("{MODULE}, {REQUIRED}, mtu: 1470, extra_config: ['noccp']\n"),
+        &format!("{MODULE}, {REQUIRED}, name: 'isp_a', mtu: 1470, extra_config: ['noccp']\n"),
     );
-    put(root, "features/site.rb", &format!("{MODULE}, mtu: 1480\n"));
+    put(
+        root,
+        "features/site.rb",
+        &format!("{MODULE}, name: 'isp_b', mtu: 1480\n"),
+    );
     let references = "use_feature 'base'\nuse_feature 'site'\n";
     put(root, "hosts/lab.rb", references);
     let error = evaluate(root, "lab").unwrap_err().to_string();
-    for piece in ["mtu", "features/base.rb", "features/site.rb"] {
+    for piece in ["features/base.rb", "features/site.rb"] {
         assert!(error.contains(piece), "{error}");
     }
 
-    let overrides = format!("{MODULE}, mtu: 1492, extra_config: nil, restart_on_change: true\n");
+    let overrides =
+        format!("{MODULE}, name: 'pppoe', mtu: 1492, extra_config: nil, restart_on_change: true\n");
     put(root, "hosts/lab.rb", &format!("{references}{overrides}"));
     let entries = &lab(root).declarations;
     let (configured, _) = peer(entries);
@@ -479,6 +538,17 @@ fn rejects_invalid_parameters_and_extra_options_at_evaluation() {
         reject(root, options, expected);
     }
     for (options, expected) in [
+        ("name: ''", "name"),
+        ("name: nil", "name"),
+        ("name: :pppoe", "name"),
+        ("name: 1", "name"),
+        ("name: 'unicom-pppoe'", "name"),
+        ("name: 'unicom/pppoe'", "name"),
+        ("name: '.pppoe'", "name"),
+        ("name: '_pppoe'", "name"),
+        ("name: 'unicom pppoe'", "name"),
+        ("name: '宽带'", "name"),
+        (&format!("name: '{}'", "a".repeat(65)), "name"),
         ("username_secret: '@/secrets/ppp.login.age'", "username"),
         ("ifname: 'enp1s0'", "ifname"),
         ("ifname: 'an interface'", "ifname"),
