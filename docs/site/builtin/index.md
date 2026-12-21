@@ -181,7 +181,7 @@ const builtinModules = [
     pkg: 'ppp、iproute2、util-linux',
     pkgSource: 'official',
     summary: '复用 Arch ppp 原生拨号配置、模板服务与钩子，管理单条 PPPoE 宽带线路。',
-    targets: '/etc/ppp/peers/<name> · /etc/systemd/system/ppp@<name>.service.d/50-dotm-pppoe.conf · /etc/ppp/ip-{up,down}.d/50-dotm-pppoe-dns.sh',
+    targets: '/etc/ppp/peers/<name> · /etc/systemd/system/ppp@<name>.service.d/50-dotm-pppoe.conf · /etc/ppp/ip-{up,down}.d/50-dotm-<name>-dns.sh',
   },
   {
     name: 'network/smbd',

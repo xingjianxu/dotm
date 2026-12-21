@@ -248,12 +248,24 @@ case "$1" in
     dns-system) shift; expect_dns /etc/resolv.conf "$@" ;;
     dns-file)
         shift
-        expect_dns /run/dotm-pppoe-dns.conf "$@"
-        stat -c '%U:%G:%a' /run/dotm-pppoe-dns.conf | grep -Fx 'root:root:644'
+        dns_file=/run/dotm-pppoe-dns.conf
+        servers=()
+        while [[ $# -gt 0 ]]; do
+            if [[ $1 == -- ]]; then
+                dns_file=$2
+                shift 2
+                break
+            fi
+            servers+=("$1")
+            shift
+        done
+        expect_dns "$dns_file" "${servers[@]}"
+        stat -c '%U:%G:%a' "$dns_file" | grep -Fx 'root:root:644'
         test ! -e /etc/ppp/resolv.conf
         ;;
     dns-file-absent)
-        dns_file_gone() { [[ ! -e /run/dotm-pppoe-dns.conf ]]; }
+        dns_file=${2:-/run/dotm-pppoe-dns.conf}
+        dns_file_gone() { [[ ! -e $dns_file ]]; }
         wait_until 10 dns_file_gone
         ;;
     native-pppd) shift; native_pppd "$@" ;;

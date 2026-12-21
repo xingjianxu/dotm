@@ -166,11 +166,11 @@ file peer, owner: "root", group: "root", mode: 0o600, backup: :hidden, content: 
                 "/usr/bin/sh", "-ec", resource_text("validate-peer.sh"), "sh", "%s", interface]
 
 if dns_mode == :file
-  file "/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh",
+  file "/etc/ppp/ip-up.d/50-dotm-#{peer_name}-dns.sh",
        owner: "root", group: "root", mode: 0o755,
        content: template("dns-up.sh.erb", name: peer_name),
        validate: ["/usr/bin/sh", "-n", "%s"]
-  file "/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh",
+  file "/etc/ppp/ip-down.d/50-dotm-#{peer_name}-dns.sh",
        owner: "root", group: "root", mode: 0o755,
        content: template("dns-down.sh.erb", name: peer_name),
        validate: ["/usr/bin/sh", "-n", "%s"]
