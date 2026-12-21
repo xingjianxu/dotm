@@ -298,23 +298,26 @@ record 0 withdrawn-down guest down
 record 0 clear-openresolv-ppp-resolv root_a 'rm -f /etc/ppp/resolv.conf'
 custom_peer=/etc/ppp/peers/unicom_pppoe
 custom_dropin=/etc/systemd/system/ppp@unicom_pppoe.service.d/50-dotm-pppoe.conf
+custom_dns_up_hook=/etc/ppp/ip-up.d/50-dotm-unicom_pppoe-dns.sh
+custom_dns_down_hook=/etc/ppp/ip-down.d/50-dotm-unicom_pppoe-dns.sh
+custom_dns_file=/run/dotm-unicom_pppoe-dns.conf
 custom_service=ppp@unicom_pppoe.service
 write_host chap true true 1492 false :file 0 doe-ppp unicom_pppoe
 apply 0 custom-name-apply
 record 0 custom-name-enabled root_a "systemctl is-enabled '$custom_service'"
 record 0 custom-name-uplink guest uplink
 record 0 custom-name-native-pppd guest native-pppd unicom_pppoe
-record 0 custom-name-dns guest dns-file 192.0.2.53 192.0.2.54
+record 0 custom-name-dns guest dns-file 192.0.2.53 192.0.2.54 -- "$custom_dns_file"
 record 0 custom-name-preserves-default-peer root_a "cmp '$peer' '$fixture/prior-peer'"
 write_host chap false false 1492 false :file 0 doe-ppp unicom_pppoe
 apply 0 custom-name-stop
 record 0 custom-name-down guest down
-record 0 custom-name-dns-cleared guest dns-file-absent
+record 0 custom-name-dns-cleared guest dns-file-absent "$custom_dns_file"
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.disable "ppp@unicom_pppoe.service", scope: :system
 RUBY
-apply_withdrawals custom-name-withdrawal "$custom_peer" "$custom_dropin" "$dns_up_hook" "$dns_down_hook"
+apply_withdrawals custom-name-withdrawal "$custom_peer" "$custom_dropin" "$custom_dns_up_hook" "$custom_dns_down_hook"
 record 0 custom-name-withdrawn root_a "bash -ec 'test ! -e $custom_peer && test ! -e $custom_dropin &&
-    test ! -e $dns_up_hook && test ! -e $dns_down_hook && ! systemctl is-enabled --quiet $custom_service'"
+    test ! -e $custom_dns_up_hook && test ! -e $custom_dns_down_hook && ! systemctl is-enabled --quiet $custom_service'"
 
 printf 'PPPoE module acceptance passed. Reports in %s\n' "$out"

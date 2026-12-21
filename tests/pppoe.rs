@@ -266,6 +266,10 @@ fn custom_name_updates_peer_unit_ipparam_and_dns_hook_filter() {
         let eval = lab(root);
         let entries = &eval.declarations;
         let expected_peer = format!("/etc/ppp/peers/{name}");
+        let expected_up_hook = format!("/etc/ppp/ip-up.d/50-dotm-{name}-dns.sh");
+        let expected_down_hook = format!("/etc/ppp/ip-down.d/50-dotm-{name}-dns.sh");
+        let expected_dns_file = format!("/run/dotm-{name}-dns.conf");
+        let expected_mktemp = format!("mktemp /run/.dotm-{name}-dns.XXXXXX");
         let expected_unit = format!("ppp@{name}.service");
         let expected_dropin = format!("/etc/systemd/system/{expected_unit}.d/50-dotm-pppoe.conf");
 
@@ -274,7 +278,14 @@ fn custom_name_updates_peer_unit_ipparam_and_dns_hook_filter() {
             .filter(|d| d.kind == "file")
             .map(|d| d.arguments[0].as_str().unwrap())
             .collect();
-        assert_eq!(files, [expected_peer.as_str(), DNS_UP_HOOK, DNS_DOWN_HOOK]);
+        assert_eq!(
+            files,
+            [
+                expected_peer.as_str(),
+                expected_up_hook.as_str(),
+                expected_down_hook.as_str(),
+            ]
+        );
 
         let services: Vec<_> = entries
             .iter()
@@ -292,14 +303,16 @@ fn custom_name_updates_peer_unit_ipparam_and_dns_hook_filter() {
         let (configured, _) = peer_at(entries, &expected_peer);
         assert_lines(&configured, &[&format!("ipparam {name}")]);
 
-        for hook in [DNS_UP_HOOK, DNS_DOWN_HOOK] {
+        for hook in [expected_up_hook.as_str(), expected_down_hook.as_str()] {
             let script = plain(declaration(entries, "file", hook));
             assert!(
                 script.contains(&format!(r#"[ "$6" = {name} ] || exit 0"#)),
                 "{script}"
             );
-            assert!(script.contains("/run/dotm-pppoe-dns.conf"));
+            assert!(script.contains(&expected_dns_file), "{script}");
         }
+        let up_script = plain(declaration(entries, "file", &expected_up_hook));
+        assert!(up_script.contains(&expected_mktemp), "{up_script}");
     }
 }
 
