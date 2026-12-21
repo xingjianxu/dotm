@@ -176,7 +176,7 @@ case ${1:-} in
     nat-probe) nat_probe ;;
     diagnostics)
         systemctl show -p ActiveState -p SubState -p Result dae.service \
-            ppp@dotm_pppoe.service nftables.service || true
+            ppp@pppoe.service nftables.service || true
         nft list table ip dotm_nat || true
         journalctl -b --no-pager -u dnsmasq.service \
             -u nftables.service -u dns273-isp.service || true

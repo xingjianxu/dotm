@@ -10,12 +10,12 @@ config=$1/current/ssh_config
 out=$(mktemp -d "$1/pppoe-module.XXXXXXXX")
 sources=$(cd "$(dirname "$0")" && pwd)
 fixture=/run/dotm-pppoe-e2e
-peer=/etc/ppp/peers/dotm_pppoe
+peer=/etc/ppp/peers/pppoe
 dns_up_hook=/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh
 dns_down_hook=/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh
-dropin=/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf
-backup=/etc/ppp/peers/.dotm_pppoe.bak
-service=ppp@dotm_pppoe.service
+dropin=/etc/systemd/system/ppp@pppoe.service.d/50-dotm-pppoe.conf
+backup=/etc/ppp/peers/.pppoe.bak
+service=ppp@pppoe.service
 isp=dotm-pppoe-e2e-isp4.service
 printf 'Evidence directory %s\n' "$out"
 
@@ -50,9 +50,10 @@ record() {
 
 write_host() {
     local auth=$1 enabled=$2 restart=$3 mtu=$4 ipv6=$5
-    local dns=${6:-} maxfail=${7:-0} ifname=${8:-doe-ppp}
+    local dns=${6:-} maxfail=${7:-0} ifname=${8:-doe-ppp} name=${9:-}
     on_a 'cat > hosts/lab.rb' <<RUBY
 use_module "network/pppoe",
+  ${name:+name: \"$name\",}
   interface: "doe-wan", ifname: "$ifname", username_secret: "@/secrets/pppoe-user.age",
   password_secret: "@/secrets/pppoe-password.age", auth: :$auth,
   enabled: $enabled, restart_on_change: $restart,
@@ -134,7 +135,7 @@ with_password "$old_password" record 0 isp-pap guest isp pap 192.0.2.53 192.0.2.
 
 write_host pap true false 1492 false
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
-file "/etc/ppp/peers/dotm_pppoe", content: force("plugin pppoe.so\nnot-a-valid-pppd-option\n")
+file "/etc/ppp/peers/pppoe", content: force("plugin pppoe.so\nnot-a-valid-pppd-option\n")
 RUBY
 apply 1 invalid-peer
 grep -Fq 'validation failed' "$out/invalid-peer.stdout" "$out/invalid-peer.stderr"
@@ -286,11 +287,34 @@ fi
 # Remove the module and accept its deletion candidates through the actual framed
 # target interface. Explicitly disable the unit before removing its configuration.
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-systemd.disable "ppp@dotm_pppoe.service", scope: :system
+systemd.disable "ppp@pppoe.service", scope: :system
 RUBY
 apply_withdrawals withdrawal "$peer" "$dropin"
 record 0 restore root_a "bash -ec 'test ! -e $peer && test ! -e $dropin && ! systemctl is-enabled --quiet $service &&
     dotm decrypt $backup -o $peer && cmp $peer $fixture/prior-peer'"
 record 0 withdrawn-down guest down
+
+# Exercise custom name: "unicom_pppoe" with use_peer_dns: :file and verify clean withdrawal.
+record 0 clear-openresolv-ppp-resolv root_a 'rm -f /etc/ppp/resolv.conf'
+custom_peer=/etc/ppp/peers/unicom_pppoe
+custom_dropin=/etc/systemd/system/ppp@unicom_pppoe.service.d/50-dotm-pppoe.conf
+custom_service=ppp@unicom_pppoe.service
+write_host chap true true 1492 false :file 0 doe-ppp unicom_pppoe
+apply 0 custom-name-apply
+record 0 custom-name-enabled root_a "systemctl is-enabled '$custom_service'"
+record 0 custom-name-uplink guest uplink
+record 0 custom-name-native-pppd guest native-pppd unicom_pppoe
+record 0 custom-name-dns guest dns-file 192.0.2.53 192.0.2.54
+record 0 custom-name-preserves-default-peer root_a "cmp '$peer' '$fixture/prior-peer'"
+write_host chap false false 1492 false :file 0 doe-ppp unicom_pppoe
+apply 0 custom-name-stop
+record 0 custom-name-down guest down
+record 0 custom-name-dns-cleared guest dns-file-absent
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+systemd.disable "ppp@unicom_pppoe.service", scope: :system
+RUBY
+apply_withdrawals custom-name-withdrawal "$custom_peer" "$custom_dropin" "$dns_up_hook" "$dns_down_hook"
+record 0 custom-name-withdrawn root_a "bash -ec 'test ! -e $custom_peer && test ! -e $custom_dropin &&
+    test ! -e $dns_up_hook && test ! -e $dns_down_hook && ! systemctl is-enabled --quiet $custom_service'"
 
 printf 'PPPoE module acceptance passed. Reports in %s\n' "$out"

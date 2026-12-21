@@ -5,10 +5,10 @@ umask 077
 export LC_ALL=C
 
 fixture=/run/dotm-pppoe-e2e
-ppp=ppp@dotm_pppoe.service
+ppp=ppp@pppoe.service
 isp4=dotm-pppoe-e2e-isp4.service
 internet=dotm-pppoe-isp
-peer=/etc/ppp/peers/dotm_pppoe
+peer=/etc/ppp/peers/pppoe
 ppp_link=doe-ppp
 veth=doe-wan
 
@@ -144,12 +144,14 @@ expect_dns() {
 }
 
 native_pppd() {
+    local instance=${1:-pppoe}
+    local unit="ppp@${instance}.service"
     local packaged pid
     packaged=$(sed -n 's/^ExecStart=//p' /usr/lib/systemd/system/ppp@.service)
     [[ -n $packaged ]]
-    systemctl show "$ppp" -p ExecStart --value | grep -F "argv[]=${packaged//%I/dotm_pppoe} ;"
-    systemctl show "$ppp" -p Type --value | grep -Fx notify
-    pid=$(systemctl show "$ppp" -p MainPID --value)
+    systemctl show "$unit" -p ExecStart --value | grep -F "argv[]=${packaged//%I/$instance} ;"
+    systemctl show "$unit" -p Type --value | grep -Fx notify
+    pid=$(systemctl show "$unit" -p MainPID --value)
     [[ $pid =~ ^[1-9][0-9]*$ ]]
     [[ ! -e /etc/ppp/dotm-dns.sh && ! -e /etc/ppp/dotm-ipv6.conf && ! -e /etc/ppp/dotm-mss.nft ]]
     [[ ! -e /etc/systemd/system/dotm-pppoe-dns-input.service ]]
@@ -182,10 +184,10 @@ diagnostics() {
     ip route show
     ip -6 route show
     # Only simulated passwords appear in this disposable fixture.
-    journalctl --no-pager -n 250 -u "$ppp" -u "$isp4"
+    journalctl --no-pager -n 250 -u "$ppp" -u ppp@unicom_pppoe.service -u "$isp4"
 }
 cleanup() {
-    for unit in "$ppp" "$isp4"; do
+    for unit in "$ppp" ppp@unicom_pppoe.service "$isp4"; do
         systemctl stop "$unit" 2>/dev/null || true
     done
     if [[ -f /run/NetworkManager/conf.d/95-dotm-pppoe-e2e.conf ]]; then
@@ -254,7 +256,7 @@ case "$1" in
         dns_file_gone() { [[ ! -e /run/dotm-pppoe-dns.conf ]]; }
         wait_until 10 dns_file_gone
         ;;
-    native-pppd) native_pppd ;;
+    native-pppd) shift; native_pppd "$@" ;;
     openresolv-setup) configure_openresolv ;;
     openresolv-dns) shift; expect_openresolv "$@" ;;
     openresolv-absent)

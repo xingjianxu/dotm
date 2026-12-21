@@ -10,7 +10,7 @@
   pkg="ppp、iproute2、util-linux"
   pkg-source="official"
   validate="pppd dryrun"
-  targets="/etc/ppp/peers/dotm_pppoe · /etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf · /etc/ppp/ip-{up,down}.d/50-dotm-pppoe-dns.sh（可选）"
+  targets="/etc/ppp/peers/<name> · /etc/systemd/system/ppp@<name>.service.d/50-dotm-pppoe.conf · /etc/ppp/ip-{up,down}.d/50-dotm-pppoe-dns.sh（可选）"
 />
 
 > [!NOTE]
@@ -34,10 +34,11 @@ use_module "network/pppoe",
 ~~~
 
 ~~~text [生成的拨号配置节选]
-# /etc/ppp/peers/dotm_pppoe
+# /etc/ppp/peers/pppoe
 plugin pppoe.so
 nic-enp1s0
 ifname ppp0
+ipparam pppoe
 mtu 1492
 mru 1492
 lcp-echo-interval 30
@@ -48,8 +49,9 @@ lcp-restart 3
 ipcp-max-configure 20
 ~~~
 
-~~~ruby [将运营商 DNS 交给 dnsmasq]
+~~~ruby [自定义连接名并将运营商 DNS 交给 dnsmasq]
 use_module "network/pppoe",
+  name: "unicom_pppoe",
   interface: "enp1s0",
   ifname: "ppp0",
   username: "example@isp",
@@ -95,7 +97,7 @@ use_module "network/pppoe",
 
 ### 录入口令和账号
 
-在已初始化密钥的工作区运行 `dotm secret edit secrets/broadband.password.age`，写入运营商提供的密码。账号也需要加密时，运行 `dotm secret edit secrets/broadband.username.age`，将示例中的 `username:` 改为 `username_secret: "@/secrets/broadband.username.age"`。密码轮换后重新应用；启用 `restart_on_change: true` 时会自动 `try-restart`，否则从控制台按需运行 `sudo systemctl restart ppp@dotm_pppoe.service` 以使用新凭据。
+在已初始化密钥的工作区运行 `dotm secret edit secrets/broadband.password.age`，写入运营商提供的密码。账号也需要加密时，运行 `dotm secret edit secrets/broadband.username.age`，将示例中的 `username:` 改为 `username_secret: "@/secrets/broadband.username.age"`。密码轮换后重新应用；启用 `restart_on_change: true` 时会自动 `try-restart`，否则从控制台按需运行 `sudo systemctl restart ppp@pppoe.service`（或实际 `ppp@<name>.service`）以使用新凭据。
 
 ### 选择运营商 DNS 的使用方式
 
@@ -132,11 +134,11 @@ use_module "network/pppoe",
 ### 实际配置操作
 
 - **软件包管理**：`package:` 非 `nil`（默认 `"ppp"`）时声明 `packages params[:package], "iproute2", "util-linux"`；传入 `package: nil` 时省略以上全部包声明。
-- **目录与文件写入**：不显式创建目录或符号链接。始终写入 `/etc/ppp/peers/dotm_pppoe`（`root:root`，`0600`，`backup: :hidden`，含 `secret(..., format: :ppp_word)`）与 `/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf`（仅配置承载网卡 `.device` 的 `BindsTo=` / `After=` 与 `ExecStartPre=/usr/bin/ip link set dev <interface> up`）；设置 `use_peer_dns: :file` 时额外写入 `/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh` 与 `/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh`（均为 `root:root`，`0755`）。
+- **目录与文件写入**：不显式创建目录或符号链接。始终写入 `/etc/ppp/peers/<name>`（默认 `/etc/ppp/peers/pppoe`，`root:root`，`0600`，`backup: :hidden`，含 `secret(..., format: :ppp_word)`）与 `/etc/systemd/system/ppp@<name>.service.d/50-dotm-pppoe.conf`（仅配置承载网卡 `.device` 的 `BindsTo=` / `After=` 与 `ExecStartPre=/usr/bin/ip link set dev <interface> up`）；设置 `use_peer_dns: :file` 时额外写入 `/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh` 与 `/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh`（均为 `root:root`，`0755`，按 `[ "$6" = <name> ]` 过滤）。
 - **服务与触发动作**：
-  - `enabled: true`（默认）且 `restart_on_change: true` 时调用 `systemd.enable "ppp@dotm_pppoe.service", try_restart_on: ["/etc/ppp/peers/dotm_pppoe", "/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf"]`；
-  - `enabled: true` 且 `restart_on_change: false` 时调用 `systemd.enable "ppp@dotm_pppoe.service"`；
-  - `enabled: false` 时调用 `systemd.disable "ppp@dotm_pppoe.service"`；
+  - `enabled: true`（默认）且 `restart_on_change: true` 时调用 `systemd.enable "ppp@<name>.service", try_restart_on: ["/etc/ppp/peers/<name>", "/etc/systemd/system/ppp@<name>.service.d/50-dotm-pppoe.conf"]`；
+  - `enabled: true` 且 `restart_on_change: false` 时调用 `systemd.enable "ppp@<name>.service"`；
+  - `enabled: false` 时调用 `systemd.disable "ppp@<name>.service"`；
   - 不声明任何自定义 `action` 或额外 systemd 单元。
 - **校验动作**：
   - peer 文件：在 `unshare --mount --propagation private --net` 隔离命名空间（临时 `/dev`、`/run` 与虚拟接口）下运行 `/usr/bin/pppd file "$1" dryrun nodetach nolog`。
@@ -146,9 +148,9 @@ use_module "network/pppoe",
 
 | 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
 | --- | --- | --- | --- |
-| `/etc/ppp/peers/dotm_pppoe` | 文件，`root:root`，`0600` | 始终 | PPPoE 原生 peer 配置（含解密后的用户名/密码） |
-| `/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf` | 文件（systemd drop-in），`root:root`，`0644` | 始终 | 绑定承载网卡 `.device` 并在启动前拉起承载接口 |
-| `/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh` | 文件（可执行脚本），`root:root`，`0755` | `use_peer_dns: :file` | 拨号成功时将本线路 `DNS1` / `DNS2` 原子写入 `/run/dotm-pppoe-dns.conf` |
-| `/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh` | 文件（可执行脚本），`root:root`，`0755` | `use_peer_dns: :file` | 本线路断开时删除 `/run/dotm-pppoe-dns.conf` |
+| `/etc/ppp/peers/<name>` | 文件，`root:root`，`0600` | 始终 | PPPoE 原生 peer 配置（默认 `/etc/ppp/peers/pppoe`，含解密后的用户名/密码） |
+| `/etc/systemd/system/ppp@<name>.service.d/50-dotm-pppoe.conf` | 文件（systemd drop-in），`root:root`，`0644` | 始终 | 绑定承载网卡 `.device` 并在启动前拉起承载接口 |
+| `/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh` | 文件（可执行脚本），`root:root`，`0755` | `use_peer_dns: :file` | 拨号成功时匹配 `$6 = <name>`，将本线路 `DNS1` / `DNS2` 原子写入 `/run/dotm-pppoe-dns.conf` |
+| `/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh` | 文件（可执行脚本），`root:root`，`0755` | `use_peer_dns: :file` | 本线路断开时匹配 `$6 = <name>`，删除 `/run/dotm-pppoe-dns.conf` |
 
-启用服务会在 `/etc/systemd/system/` 下维护符号链接；`use_peer_dns: :system` 下由 Arch `ppp` 原生钩子按系统环境更新 `resolvconf` 或 `/etc/resolv.conf`；`use_peer_dns: :file` 下由受管钩子在运行期维护 `/run/dotm-pppoe-dns.conf`。首次覆盖已有未受管拨号文件时，dotm 会在同目录留存隐藏加密备份（`.dotm_pppoe.bak`）。
+启用服务会在 `/etc/systemd/system/` 下维护符号链接；`use_peer_dns: :system` 下由 Arch `ppp` 原生钩子按系统环境更新 `resolvconf` 或 `/etc/resolv.conf`；`use_peer_dns: :file` 下由受管钩子在运行期维护 `/run/dotm-pppoe-dns.conf`。首次覆盖已有未受管拨号文件时，dotm 会在同目录留存隐藏加密备份（`.<name>.bak`，如 `.pppoe.bak`）。

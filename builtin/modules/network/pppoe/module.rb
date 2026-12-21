@@ -1,6 +1,7 @@
 scope :system
 
 param :package, default: "ppp", values: ["ppp", nil]
+param :name, default: "pppoe"
 param :interface, required: true
 param :ifname, default: "ppp0"
 param :username
@@ -26,6 +27,13 @@ param :route_metric, default: 600
 param :use_peer_dns, default: :none, values: [:none, :system, :file, false, true]
 param :ipv6, default: true
 param :extra_config
+
+def pppoe_peer_name(value)
+  unless String === value && value.ascii_only? && value.match?(/\A[A-Za-z0-9][A-Za-z0-9_.]{0,63}\z/)
+    raise "name must be 1..64 ASCII letters, digits, underscores or dots starting with a letter or digit (hyphens are disallowed because ppp@.service unescapes %I)"
+  end
+  value
+end
 
 def pppoe_interface_name(value, label)
   unless String === value && value.ascii_only? && value.match?(/\A[A-Za-z0-9_.-]{1,15}\z/) && !%w[. .. lo].include?(value)
@@ -69,6 +77,7 @@ def pppoe_extra_lines(value, ipv6)
   end
 end
 
+peer_name = pppoe_peer_name(params[:name])
 interface = pppoe_interface_name(params[:interface], "interface")
 ifname = pppoe_interface_name(params[:ifname], "ifname")
 raise "interface and ifname must differ" if interface == ifname
@@ -105,7 +114,7 @@ password = secret(validate.secret_name(params[:password_secret], "password_secre
 
 lines = [
   "# Managed by dotm (builtin/network/pppoe)",
-  "plugin pppoe.so", "nic-#{interface}", "ifname #{ifname}", "ipparam dotm_pppoe",
+  "plugin pppoe.so", "nic-#{interface}", "ifname #{ifname}", "ipparam #{peer_name}",
   "noauth", "noproxyarp", "hide-password"
 ]
 auth = params[:auth]
@@ -148,8 +157,8 @@ content = concat("#{lines.join("\n")}\nuser ", username, "\npassword ", password
 
 packages params[:package], "iproute2", "util-linux" if params[:package]
 
-peer = "/etc/ppp/peers/dotm_pppoe"
-unit_name = "ppp@dotm_pppoe.service"
+peer = "/etc/ppp/peers/#{peer_name}"
+unit_name = "ppp@#{peer_name}.service"
 dropin = "50-dotm-pppoe.conf"
 dropin_path = "/etc/systemd/system/#{unit_name}.d/#{dropin}"
 file peer, owner: "root", group: "root", mode: 0o600, backup: :hidden, content: content,
@@ -158,10 +167,12 @@ file peer, owner: "root", group: "root", mode: 0o600, backup: :hidden, content: 
 
 if dns_mode == :file
   file "/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh",
-       owner: "root", group: "root", mode: 0o755, source: "dns-up.sh",
+       owner: "root", group: "root", mode: 0o755,
+       content: template("dns-up.sh.erb", name: peer_name),
        validate: ["/usr/bin/sh", "-n", "%s"]
   file "/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh",
-       owner: "root", group: "root", mode: 0o755, source: "dns-down.sh",
+       owner: "root", group: "root", mode: 0o755,
+       content: template("dns-down.sh.erb", name: peer_name),
        validate: ["/usr/bin/sh", "-n", "%s"]
 end
 
