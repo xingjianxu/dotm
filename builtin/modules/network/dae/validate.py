@@ -2,9 +2,11 @@
 import base64
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import resource
+import stat
 import subprocess
 import sys
 from urllib.parse import parse_qs, unquote_to_bytes, urlsplit
@@ -14,6 +16,7 @@ from uuid import UUID
 URI_CHARS = re.compile(r"[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]+")
 BAD_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
 LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+GEO_ASSET_NAMES = ("geoip.dat", "geosite.dat")
 NODE_SCHEMES = {
     "socks5", "http", "https", "ss", "ssr", "vmess", "vless", "trojan", "tuic",
     "juicity", "hysteria2", "hy2", "anytls", "shadowtls",
@@ -159,8 +162,55 @@ def check_links(path):
         raise ValueError
 
 
-def validate(path):
+def geo_directory_exists(directory):
+    # Match the ownership and permission checks at dae startup.
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise ValueError
+    return True
+
+
+def geo_pair_count(directory, *, managed=False):
+    uid = os.geteuid()
+    count = 0
+    for name in GEO_ASSET_NAMES:
+        try:
+            entry = (directory / name).lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(entry.st_mode) or not entry.st_size:
+            raise ValueError
+        if managed and (entry.st_uid != uid or stat.S_IMODE(entry.st_mode) != 0o644):
+            raise ValueError
+        count += 1
+    return count
+
+
+def loyalsoldier_assets():
+    active = Path("/var/lib/loyalsoldier-v2ray-rules-dat")
+    packaged = Path("/usr/share/dotm/geo/loyalsoldier-v2ray-rules-dat")
+    stage = active / ".dotm-update"
+    backup = stage / "backup"
+    if all(geo_directory_exists(directory) for directory in (active, stage, backup)):
+        if any(entry.name not in GEO_ASSET_NAMES for entry in backup.iterdir()):
+            raise ValueError
+        # A restart restores this pair before using Geo data. An empty backup
+        # means the install was interrupted before the first pair was ready.
+        active = backup
+    count = geo_pair_count(active, managed=True)
+    if count == 2:
+        return active
+    if count == 0 and geo_pair_count(packaged) == 2:
+        return packaged
+    raise ValueError
+
+
+def validate(path, *, loyalsoldier=False):
     check_links(path)
+    env = dict(os.environ, DAE_LOCATION_ASSET=str(loyalsoldier_assets())) if loyalsoldier else None
     candidate = path
     if path.suffix != ".dae":
         # dae requires a .dae extension. Use a same-directory alias so the
@@ -169,7 +219,7 @@ def validate(path):
         candidate.symlink_to(path.name)
     try:
         subprocess.run(["/usr/bin/dae", "validate", "-c", candidate],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                       env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     finally:
         if candidate != path:
             candidate.unlink()
@@ -177,6 +227,6 @@ def validate(path):
 
 try:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    validate(Path(sys.argv[1]))
+    validate(Path(sys.argv[1]), loyalsoldier=sys.argv[2:] == ["--loyalsoldier"])
 except (ValueError, LookupError, TypeError, OSError, RecursionError, subprocess.SubprocessError):
     sys.exit(1)

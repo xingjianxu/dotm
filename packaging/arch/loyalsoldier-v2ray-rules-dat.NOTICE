@@ -1,0 +1,14 @@
+The seed geoip.dat and geosite.dat in this package are unmodified
+Loyalsoldier/v2ray-rules-dat release assets. The dotm PKGBUILD records
+their release tag, download URLs, and SHA-256 digests.
+
+Project and releases: https://github.com/Loyalsoldier/v2ray-rules-dat
+Build instructions and input sources: https://github.com/Loyalsoldier/v2ray-rules-dat#规则文件生成方式
+License: GNU General Public License version 3. See the accompanying LICENSE.
+
+The GeoIP data comes from https://github.com/Loyalsoldier/geoip, which
+lists CC-BY-SA-4.0 and GPL-3.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+
+This product includes GeoLite2 data created by MaxMind, available from
+https://www.maxmind.com/.

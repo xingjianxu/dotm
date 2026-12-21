@@ -1,4 +1,4 @@
-def dae_rules(value, label, outbounds, geo_files, phase: :traffic, upstreams: [])
+def dae_rules(value, label, outbounds, geo_files, phase: :traffic, upstreams: [], check_geo_matchers: false, &record_geo_reference)
   identifier = /[A-Za-z_][A-Za-z0-9_]*/
   quoted = /"[^"\\{};#]*"|'[^'\\{};#]*'/
   literal = %r{(?:#{quoted}|[A-Za-z0-9_.!/@+*?=-]+)}
@@ -47,11 +47,13 @@ def dae_rules(value, label, outbounds, geo_files, phase: :traffic, upstreams: []
           raise "#{site} requires a valid #{key} category"
         end
         filename = geo_files[key]
+        if (filename || check_geo_matchers) && geo_matchers[function] != key
+          source_label = filename ? "custom geo_data" : "loyalsoldier geo_data"
+          raise "#{site} does not support #{key}: with #{function}(...) and #{source_label}"
+        end
+        record_geo_reference&.call
         next token unless filename
 
-        unless geo_matchers[function] == key
-          raise "#{site} does not support #{key}: with #{function}(...) and custom geo_data"
-        end
         "ext:'assets/#{filename}:#{category}'"
       end
       "#{prefix}(#{arguments})"
@@ -82,7 +84,7 @@ def dae_dns_options(value)
   dns
 end
 
-def dae_dns(dns, geo_files)
+def dae_dns(dns, geo_files, check_geo_matchers: false, &record_geo_reference)
   upstreams = validate.keyed_entries(dns.fetch(:upstreams, {}), "dns upstreams", case_insensitive: false)
   upstream_lines = upstreams.sort.map do |name, url|
     unless name.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/) && !%w[asis accept reject].include?(name)
@@ -112,7 +114,9 @@ def dae_dns(dns, geo_files)
     end
 
     lines << "        #{phase} {\n"
-    rules = dae_rules(options[:rules], "#{label} rules", outbounds, geo_files, phase: phase, upstreams: upstreams.keys)
+    rules = dae_rules(options[:rules], "#{label} rules", outbounds, geo_files,
+                      phase: phase, upstreams: upstreams.keys, check_geo_matchers: check_geo_matchers,
+                      &record_geo_reference)
     rules.each do |rule|
       lines << "            #{rule}\n"
     end
