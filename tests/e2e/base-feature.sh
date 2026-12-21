@@ -180,7 +180,8 @@ for role in a b; do
             .before == "/usr/bin/fish" and .after == "/usr/bin/bash")) |
         .delete_candidates | select((map(.path) | sort) ==
             ["/etc/hostname", "/etc/locale.conf", "/etc/locale.gen", "/etc/localtime",
-             "/etc/ssh/sshd_config", "/home/dotm_base_home/.config/fish/conf.d/50-dotm.fish",
+             "/etc/ssh/sshd_config", "/etc/sysctl.d/60-dotm-system.conf",
+             "/home/dotm_base_home/.config/fish/conf.d/50-dotm.fish",
              "/home/dotm_base_home/.config/fish/functions/take.fish",
              "/home/dotm_base_home/.ssh/authorized_keys"]) |
         {frame_version: 1, expect_sha256: $digest, bundle_size: $size,

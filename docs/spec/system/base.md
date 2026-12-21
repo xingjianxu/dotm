@@ -24,7 +24,7 @@ use_module "system/base", hostname: "arch-lab",
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `hostname:` | `String \| nil` | `nil` | 小写 ASCII DNS 名称，总长最多 64 字节，每段最多 63 字节。 |
-| `sysctl:` | `Hash` | `{}` | **by_key**。键用 String 或 Symbol，值用 Integer、布尔值、单行 String 或 `nil`。主机可用原键类型和拼写传 `nil` 撤回继承项。 |
+| `sysctl:` | `Hash` | 默认含 IPv4 转发与禁用全局重定向 | **by_key**。键用 String 或 Symbol，值用 Integer、布尔值、单行 String 或 `nil`。默认自动补齐 `"net.ipv4.ip_forward" => true` 与 `"net.ipv4.conf.all.send_redirects" => false`。调用方可用等价键显式覆盖或传 `nil` 撤回。 |
 | `timezone:` | `String \| nil` | `nil` | 目标机 zoneinfo 标识，如 `Asia/Shanghai`、`Etc/UTC`。 |
 | `locale:` | `Hash` | `{}` | **by_key**。支持 `lang:`、`lc_time:`、`lc_messages:`，值为 UTF-8 locale 名称、`C` 或 `POSIX`。单键传 `nil` 撤回。 |
 | `locale_gen:` | `String \| Array<String> \| nil` | `nil` | 显式接管完整 UTF-8 生成清单，如 `"en_US.UTF-8"` 或 `["en_US.UTF-8", "zh_CN.UTF-8"]`。非空列表去重并排序，`nil` 撤回文件声明。 |
@@ -37,7 +37,7 @@ use_module "system/base", hostname: "arch-lab",
 
 点号和斜杠分隔遵从 systemd 规则。例如 `net.ipv4.conf.eth0/200.forwarding` 与 `net/ipv4/conf/eth0.200/forwarding` 指向同一内核参数。模块拒绝等价写法、大小写变体和 String/Symbol 重名。逃生舱的赋值键也参与冲突检查，范围限于字面名称和赋值。使用 `hostname:` 管理 `kernel.hostname`。布尔值输出为 `1` 或 `0`，字符串保留内部空白。含控制字符的内容会在构建时被拒绝，允许行内制表符。
 
-结构化赋值按路径排序。IPv4 转发键 `net.ipv4.ip_forward` 和 `net.ipv4.conf.all.forwarding` 指向同一内核设置，二选一并通过 `sysctl:` 声明。该键先于其他结构化项，因为内核修改转发状态时可能重置相关参数。逃生舱保留行顺序，分号注释转为 `#` 注释。
+结构化赋值按路径排序。模块默认补齐 `"net.ipv4.ip_forward" => true`（写入 `1`）与 `"net.ipv4.conf.all.send_redirects" => false`（写入 `0`），除非调用方在 `sysctl:` 中显式给出对应键（含点/斜杠等价写法、大小写变体、Symbol 键或 `net.ipv4.conf.all.forwarding` 别名）以覆盖或传 `nil` 撤回。在 Linux 上 `send_redirects` 遵循 `all || dev`，因此全局 `all.send_redirects = 0` 不会自动关闭各接口自身已开启的 `send_redirects`；路由器场景仍需按接口显式关闭。IPv4 转发键 `net.ipv4.ip_forward` 和 `net.ipv4.conf.all.forwarding` 指向同一内核设置，二选一并通过 `sysctl:` 声明。该键先于其他结构化项，因为内核修改转发状态时可能重置相关参数。逃生舱保留行顺序，分号注释转为 `#` 注释；与默认键等价的逃生舱赋值同样视为重复键并被拒绝。
 
 ### Locale 与名称表
 
@@ -56,7 +56,7 @@ UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统�
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | `/etc/hostname` | `root:root`，`0644` | `hostname:` | systemd 启动时读取的静态主机名。 |
-| `/etc/sysctl.d/60-dotm-system.conf` | `root:root`，`0644` | 至少有一条 sysctl 赋值 | 采用已确认的 `60-` 命名例外，符合 [systemd 的本地配置排序建议](https://www.freedesktop.org/software/systemd/man/latest/sysctl.d.html)。排序更晚的文件可覆盖同键。 |
+| `/etc/sysctl.d/60-dotm-system.conf` | `root:root`，`0644` | 至少有一条有效 sysctl 赋值（含默认项） | 采用已确认的 `60-` 命名例外，符合 [systemd 的本地配置排序建议](https://www.freedesktop.org/software/systemd/man/latest/sysctl.d.html)。默认写入 `net.ipv4.ip_forward = 1` 与 `net.ipv4.conf.all.send_redirects = 0`；排序更晚的文件可覆盖同键。 |
 | `/etc/localtime` | 链接属主 `root:root` | `timezone:` | 链接指向 `/usr/share/zoneinfo/<timezone>`。 |
 | `/etc/locale.conf` | `root:root`，`0644` | 有 locale 设置 | Arch 系统默认语言与区域格式。 |
 | `/etc/locale.gen` | `root:root`，`0644` | `locale_gen:` | glibc 的完整生成清单。变更后构建 locale archive。 |
@@ -85,7 +85,7 @@ UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统�
 <!-- #region withdrawal -->
 首次替换未受管的普通文件时，dotm 按需要保存同目录的 `.bak` 备份，必要时追加编号。接管前用 `readlink /etc/localtime` 记录已有链接的目标，并用 `sysctl` 记录计划调整的内核值。
 
-1. 撤回一项时，省略该设置或传入 `nil` 撤回继承的单键。删除项后，如需同步运行时，显式加载其他配置来源的值或恢复之前记录的值。
+1. 撤回一项时，省略该设置；对于默认的 `net.ipv4.ip_forward` 和 `net.ipv4.conf.all.send_redirects` 或从 feature 继承的单键，须显式传入 `nil` 撤回（或传 `false`/`true` 显式覆盖）。删除项后，如需同步运行时，显式加载其他配置来源的值或恢复之前记录的值。
 2. 撤回整个模块时，移除调用并预览。最后一条声明消失时，按 dotm 的删除候选流程决定保留或删除对应路径。
 3. 确认解绑路径后可从实际报告的 `.bak` 恢复普通文件，用接管前记录的链接目标恢复时区。重新加载主机名和所需的内核参数。
 4. 用 `hostnamectl status`、`sysctl` 和 `readlink /etc/localtime` 核对结果。远程调整影响网络的内核参数时，保留一条可用的控制台连接。

@@ -25,9 +25,13 @@ unless hostname.nil?
     on_install: :skip, command: ["/usr/bin/hostnamectl", "--no-ask-password", "--transient", "hostname", ""]
 end
 
+default_sysctl = {
+  "net.ipv4.ip_forward" => true,
+  "net.ipv4.conf.all.send_redirects" => false,
+}
 ipv4_forwarding = %w[net/ipv4/ip_forward net/ipv4/conf/all/forwarding]
 seen = {}
-register_key = lambda do |key, label|
+normalize_key = lambda do |key, label|
   unless key.ascii_only? && key.match?(%r{\A[A-Za-z0-9_][A-Za-z0-9_./-]*\z})
     raise "#{label} requires a literal sysctl key"
   end
@@ -40,6 +44,10 @@ register_key = lambda do |key, label|
   normalized = path.downcase
   raise "#{label}: use hostname: to set kernel.hostname" if normalized == "kernel/hostname"
   normalized = ipv4_forwarding.first if ipv4_forwarding.include?(normalized)
+  [path, normalized]
+end
+register_key = lambda do |key, label|
+  path, normalized = normalize_key.call(key, label)
   raise "#{label} has duplicate sysctl key #{key.inspect}" if seen.key?(normalized)
 
   seen[normalized] = true
@@ -60,6 +68,14 @@ entries = validate.keyed_entries(params[:sysctl], "sysctl", case_insensitive: fa
   end
   [path, "#{path.tr('./', '/.')} = #{text}"]
 end
+default_sysctl.each do |key, value|
+  label = "sysctl #{key.inspect}"
+  path, normalized = normalize_key.call(key, label)
+  next if seen.key?(normalized)
+
+  seen[normalized] = true
+  entries << [path, "#{path.tr('./', '/.')} = #{value ? '1' : '0'}"]
+end
 # Changing IPv4 forwarding can reset related settings.
 entries.sort_by! { |path, _| [ipv4_forwarding.include?(path) ? 0 : 1, path] }
 paths = entries.map(&:first)
@@ -71,11 +87,14 @@ extra = validate.extra_lines(params[:extra_config]).map do |line|
   key, value = directive.split("=", 2)
   raise "extra_config requires a literal sysctl assignment" if value.nil?
 
-  path = register_key.call(key.strip.delete_prefix("-"), "extra_config")
+  raw_key = key.strip.delete_prefix("-")
+  path, normalized = normalize_key.call(raw_key, "extra_config")
   if ipv4_forwarding.include?(path.downcase)
     raise "extra_config: configure IPv4 forwarding in sysctl: so it is applied first"
   end
+  raise "extra_config has duplicate sysctl key #{raw_key.inspect}" if seen.key?(normalized)
 
+  seen[normalized] = true
   paths << path
   line
 end

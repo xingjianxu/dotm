@@ -30,6 +30,7 @@ use_module "system/base",
 ```ini [/etc/sysctl.d/60-dotm-system.conf]
 # Managed by dotm (builtin/system/base)
 net.ipv4.ip_forward = 1
+net.ipv4.conf.all.send_redirects = 0
 vm.swappiness = 10
 ```
 
@@ -64,9 +65,18 @@ use_module "system/base",
 
 ## 常见场景与协作
 
-### 为单台机器覆盖共享参数
+### 为单台机器覆盖共享参数或关闭默认 sysctl
 
-在 feature 中提供内核调优默认值，在主机里调用 `use_module "system/base", sysctl: { "vm.swappiness" => 10 }`。若主机要撤回继承项，对同一个键传 `nil`。
+模块默认启用 `net.ipv4.ip_forward` 并关闭 `net.ipv4.conf.all.send_redirects`。若某台工作站需要关闭默认转发或完全撤回这两项默认值，在主机里显式覆盖或传 `nil`：
+
+```ruby
+use_module "system/base", sysctl: {
+  "net.ipv4.ip_forward" => false,
+  "net.ipv4.conf.all.send_redirects" => nil
+}
+```
+
+在 feature 中提供内核调优默认值时，主机同样可用 `use_module "system/base", sysctl: { "vm.swappiness" => 10 }` 覆盖，或对同一个键传 `nil` 撤回继承项。
 
 ### 保留逻辑主机名
 
@@ -94,7 +104,7 @@ use_module "system/base",
 
 ## 实际系统操作与产出文件
 
-该模块（`scope :system`）按需管理主机名、`sysctl`、时区、`locale`、虚拟控制台、`/etc/hosts` 和开机内核模块加载。不传任何参数时不会声明任何资源，也不写入任何文件。
+该模块（`scope :system`）按需管理主机名、时区、`locale`、虚拟控制台、`/etc/hosts` 和开机内核模块加载，并默认写入 `net.ipv4.ip_forward = 1` 与 `net.ipv4.conf.all.send_redirects = 0` 的 `sysctl` 配置。仅在显式将这两项均设为 `nil` 且无其他有效设置时，才不会声明任何资源或写入任何文件。
 
 ### 实际配置操作
 
@@ -117,7 +127,7 @@ use_module "system/base",
 | 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
 | --- | --- | --- | --- |
 | `/etc/hostname` | 文件，`root:root`，`0644` | `hostname` 非 `nil` | 系统主机名 |
-| `/etc/sysctl.d/60-dotm-system.conf` | 文件，`root:root`，`0644` | `sysctl` 或 `extra_config` 产生有效赋值 | 内核参数（IPv4 forwarding 键排在最前，`;` 注释转为 `#`） |
+| `/etc/sysctl.d/60-dotm-system.conf` | 文件，`root:root`，`0644` | 存在有效 sysctl 赋值（含默认项） | 内核参数（IPv4 forwarding 键排在最前，`;` 注释转为 `#`） |
 | `/etc/localtime` | 符号链接，`root:root` | `timezone` 非 `nil` | 指向 `/usr/share/zoneinfo/<timezone>` |
 | `/etc/locale.conf` | 文件，`root:root`，`0644` | `locale`（`lang`/`lc_time`/`lc_messages`）非空 | 系统区域设置变量 |
 | `/etc/locale.gen` | 文件，`root:root`，`0644` | `locale_gen` 非 `nil` | `<name> UTF-8` 列表，驱动 `locale-gen` |

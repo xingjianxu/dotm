@@ -74,7 +74,7 @@ use_module "system/base", hostname: "arch-lab.example", timezone: "Asia/Shanghai
         assert_eq!(
             rendered(ds, SYSCTL),
             format!(
-                "{HEADER}net.ipv4.ip_forward = 1\nnet.ipv4.conf.Eth0/200.forwarding = 0\nvm.swappiness = 10\n# tuning\n# optional setting\n-vm.dotm_optional_key = 1\n"
+                "{HEADER}net.ipv4.ip_forward = 1\nnet.ipv4.conf.Eth0/200.forwarding = 0\nnet.ipv4.conf.all.send_redirects = 0\nvm.swappiness = 10\n# tuning\n# optional setting\n-vm.dotm_optional_key = 1\n"
             )
         );
         let link = find(ds, "symlink", "/etc/localtime");
@@ -97,6 +97,7 @@ use_module "system/base", hostname: "arch-lab.example", timezone: "Asia/Shanghai
             "--prefix=/net/ipv4/ip_forward",
             "--prefix=/net/ipv4/conf/all/forwarding",
             "--prefix=/net/ipv4/conf/Eth0.200/forwarding",
+            "--prefix=/net/ipv4/conf/all/send_redirects",
             "--prefix=/vm/swappiness",
             "--prefix=/vm/dotm_optional_key",
         ] {
@@ -106,13 +107,17 @@ use_module "system/base", hostname: "arch-lab.example", timezone: "Asia/Shanghai
 }
 
 #[test]
-fn each_system_setting_is_opt_in() {
+fn each_system_setting_is_opt_in_except_default_sysctl() {
     let root = TempDir::new().unwrap();
     for (args, count) in [
-        ("", 0),
-        (", hostname: 'lab'", 2),
-        (", timezone: 'Etc/GMT+5'", 1),
-        (", locale: {lang: 'C.utf8'}", 1),
+        ("", 2),
+        (
+            ", sysctl: {'net.ipv4.ip_forward' => nil, 'net.ipv4.conf.all.send_redirects' => nil}",
+            0,
+        ),
+        (", hostname: 'lab'", 4),
+        (", timezone: 'Etc/GMT+5'", 3),
+        (", locale: {lang: 'C.utf8'}", 3),
         (", sysctl: {'vm.swappiness' => 10}", 2),
         (", extra_config: 'vm.swappiness = 10'", 2),
     ] {
@@ -121,11 +126,86 @@ fn each_system_setting_is_opt_in() {
             "hosts/lab.rb",
             &format!("use_module 'system/base'{args}"),
         );
-        assert_eq!(
-            evaluate(root.path(), "lab").unwrap().declarations.len(),
-            count
-        );
+        let evaluated = evaluate(root.path(), "lab").unwrap();
+        assert!(evaluated.inputs.reusable);
+        assert_eq!(evaluated.declarations.len(), count, "{args}");
     }
+}
+
+#[test]
+fn default_sysctl_can_be_overridden_or_withdrawn_by_equivalent_keys() {
+    let root = TempDir::new().unwrap();
+    put(root.path(), "hosts/lab.rb", r#"use_module "system/base""#);
+    let evaluated = evaluate(root.path(), "lab").unwrap();
+    assert!(evaluated.inputs.reusable);
+    assert_eq!(
+        rendered(&evaluated.declarations, SYSCTL),
+        format!("{HEADER}net.ipv4.ip_forward = 1\nnet.ipv4.conf.all.send_redirects = 0\n")
+    );
+
+    put(
+        root.path(),
+        "features/baseline.rb",
+        r#"use_module "system/base", sysctl: {
+          "net.ipv4.ip_forward" => true,
+          "net.ipv4.conf.all.send_redirects" => false
+        }"#,
+    );
+    put(
+        root.path(),
+        "hosts/lab.rb",
+        r#"use_feature "baseline"
+use_module "system/base", sysctl: {
+          "net.ipv4.ip_forward" => false,
+          "net.ipv4.conf.all.send_redirects" => true
+        }"#,
+    );
+    let overridden = evaluate(root.path(), "lab").unwrap();
+    assert!(overridden.inputs.reusable);
+    assert_eq!(
+        rendered(&overridden.declarations, SYSCTL),
+        format!("{HEADER}net.ipv4.ip_forward = 0\nnet.ipv4.conf.all.send_redirects = 1\n")
+    );
+
+    put(
+        root.path(),
+        "hosts/lab.rb",
+        r#"use_module "system/base", sysctl: {
+          "net/ipv4/conf/all/forwarding" => false,
+          "net/ipv4/conf/all/send_redirects" => nil
+        }"#,
+    );
+    let slash_override = evaluate(root.path(), "lab").unwrap();
+    assert_eq!(
+        rendered(&slash_override.declarations, SYSCTL),
+        format!("{HEADER}net.ipv4.conf.all.forwarding = 0\n")
+    );
+
+    put(
+        root.path(),
+        "hosts/lab.rb",
+        r#"use_module "system/base", sysctl: {
+          "net.ipv4.conf.all.forwarding" => nil,
+          "NET.IPV4.CONF.ALL.SEND_REDIRECTS" => nil
+        }"#,
+    );
+    assert!(
+        evaluate(root.path(), "lab")
+            .unwrap()
+            .declarations
+            .is_empty()
+    );
+
+    put(
+        root.path(),
+        "hosts/lab.rb",
+        r#"use_module "system/base", sysctl: { "net.ipv4.ip_forward" => nil }"#,
+    );
+    let single_withdraw = evaluate(root.path(), "lab").unwrap();
+    assert_eq!(
+        rendered(&single_withdraw.declarations, SYSCTL),
+        format!("{HEADER}net.ipv4.conf.all.send_redirects = 0\n")
+    );
 }
 
 #[test]
@@ -142,7 +222,7 @@ fn forwarding_alias_is_applied_before_other_ipv4_settings() {
     assert_eq!(
         rendered(&evaluation.declarations, SYSCTL),
         format!(
-            "{HEADER}net.ipv4.conf.all.forwarding = 1\nnet.ipv4.conf.all.accept_redirects = 1\n"
+            "{HEADER}net.ipv4.conf.all.forwarding = 1\nnet.ipv4.conf.all.accept_redirects = 1\nnet.ipv4.conf.all.send_redirects = 0\n"
         )
     );
 }
@@ -193,6 +273,10 @@ fn rejects_ambiguous_keys_and_invalid_system_values() {
         (
             "extra_config: 'net.ipv4.conf.all.forwarding = 1'",
             "sysctl:",
+        ),
+        (
+            "extra_config: 'net.ipv4.conf.all.send_redirects = 1'",
+            "duplicate",
         ),
         ("extra_config: ['not an assignment']", "extra_config"),
     ] {
