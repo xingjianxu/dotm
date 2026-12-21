@@ -119,6 +119,7 @@ noipv6
 nodefaultroute
 noproxyarp
 ifname dns273-server
+ms-dns $1
 EOF
     plugin=$(pacman -Qlq ppp | grep '/pppoe\.so$')
     systemd-run --quiet --collect --unit=dns273-isp \
@@ -127,15 +128,15 @@ EOF
         -N 1 -O /etc/ppp/pppoe-options -k -g "$plugin"
 }
 
-ppp_ready() { ip -4 -o addr show dev "$ppp" 2>/dev/null | grep -Eq 'inet 192\.0\.2\.2 peer 192\.0\.2\.1(/32)? '; }
+ppp_dns_is() { grep -Fx "nameserver $1" /run/dotm-pppoe-dns.conf 2>/dev/null; }
 ppp_up() {
-    wait_for 30 ppp_ready
+    wait_for 30 ppp_dns_is "$1"
     ip route replace 192.0.2.0/24 dev "$ppp"
     ip -4 -brief addr show dev "$ppp"
 }
 
 ppp_down() {
-    ! ip link show dev "$ppp" >/dev/null 2>&1
+    test ! -e /run/dotm-pppoe-dns.conf && ! ip link show dev "$ppp" >/dev/null 2>&1
 }
 
 query() {
@@ -167,8 +168,8 @@ case ${1:-} in
     freeze-networkd) freeze_networkd ;;
     recover-device-sandbox) recover_device_sandbox "$2" "$3" ;;
     restore-resolver) restore_resolver ;;
-    isp) start_isp ;;
-    ppp-up) ppp_up ;;
+    isp) start_isp "$2" ;;
+    ppp-up) ppp_up "$2" ;;
     ppp-down) wait_for 25 ppp_down ;;
     query) query "${@:2}" ;;
     lease) lease "$2" ;;

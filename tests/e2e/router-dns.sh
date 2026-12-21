@@ -126,8 +126,8 @@ use_module "network/pppoe", interface: "dns273-wan", ifname: "dns273-ppp",
   username: "fixture", password_secret: "@/secrets/ppp.age",
   auth: :pap, holdoff: 1, lcp_echo_interval: 2, lcp_echo_failure: 3, lcp_echo_adaptive: false,
   padi_timeout: 1, padi_attempts: 2, service_name: "dns273-lab", ac_name: "dns273-isp",
-  ipv6: false, default_route: false, use_peer_dns: :none
-use_module "network/dnsmasq", role: :router, upstreams: "192.0.2.53",
+  ipv6: false, default_route: false, use_peer_dns: :file
+use_module "network/dnsmasq", role: :router, resolv_file: "/run/dotm-pppoe-dns.conf",
   cache_size: 4096, dhcp_authoritative: true, domain: "lan", domain_search: ["lan", "local", "example.test"],
   hosts: { "router.lan" => "10.73.0.1" }, pools: {lan: {
     interface: "dns273-lan", ipv4: {
@@ -157,7 +157,7 @@ RUBY
 record 0 build on_a 'dotm build --host lab --json'
 record 0 ports on_a 'dotm ports --host lab --json'
 record 0 plan on_a 'dotm plan --host lab --sudo --json'
-record 0 start-isp guest isp
+record 0 start-isp guest isp 192.0.2.53
 configure_router
 record 0 no-dae-health-artifacts root_b "bash -ec '
     test ! -e /etc/dae/dotm-dns-health.py
@@ -198,7 +198,9 @@ for file in sys.argv[1:]:
     assert result["search"].split() == ["lan", "local", "example.test"], result
 PY
 
-record 0 ppp-uplink guest ppp-up
+record 0 ppp-dns-first guest ppp-up 192.0.2.53
+record 0 dnsmasq-before-change root_b 'systemctl show -P MainPID dnsmasq.service'
+grep -Ex '[1-9][0-9]*' "$out/dnsmasq-before-change.stdout"
 query first-isp-answer client tcp first-isp.upstream.test 192.0.2.101
 
 query redirected-lan-udp client udp redirected-lan-udp.exercise.proxy.test 192.0.2.99
@@ -212,11 +214,13 @@ query redirected-after-reload client udp after-reload.exercise.proxy.test 192.0.
 record 0 nat-after-reload guest nat-probe
 
 record 0 drop-ppp root_b "systemctl stop '$prefix-isp.service'"
-record 0 ppp-link-absent guest ppp-down
+record 0 ppp-dns-absent guest ppp-down
 query local-during-ppp-outage client udp router.lan 10.73.0.1
-record 0 restart-isp guest isp
-record 0 ppp-redialed guest ppp-up
-query redial-isp-answer client tcp redial-isp.upstream.test 192.0.2.101
+record 0 change-isp-dns guest isp 192.0.2.54
+record 0 ppp-dns-replaced guest ppp-up 192.0.2.54
+record 0 dnsmasq-after-new-publication root_b 'systemctl show -P MainPID dnsmasq.service'
+cmp "$out/dnsmasq-before-change.stdout" "$out/dnsmasq-after-new-publication.stdout"
+query changed-isp-answer client tcp changed-isp.upstream.test 192.0.2.102
 record 0 nat-after-redial guest nat-probe
 
 record 0 before-repeat root_b 'systemctl show -p InvocationID dae.service dnsmasq.service nftables.service'

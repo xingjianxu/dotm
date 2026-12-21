@@ -23,7 +23,7 @@ param :padi_timeout, default: 5
 param :padi_attempts, default: 3
 param :default_route, default: true
 param :route_metric, default: 600
-param :use_peer_dns, default: :none, values: [:none, :system, false, true]
+param :use_peer_dns, default: :none, values: [:none, :system, :file, false, true]
 param :ipv6, default: true
 param :extra_config
 
@@ -75,7 +75,11 @@ raise "interface and ifname must differ" if interface == ifname
 
 flags = [:enabled, :restart_on_change, :persist, :lcp_echo_adaptive, :default_route, :ipv6]
   .to_h { |name| [name, validate.bool(params[name], name.to_s)] }
-use_peer_dns = params[:use_peer_dns] == :system || params[:use_peer_dns] == true
+dns_mode = case params[:use_peer_dns]
+           when :system, true then :system
+           when :file then :file
+           else :none
+           end
 ipv6 = flags.fetch(:ipv6)
 packet_size = (ipv6 ? 1280 : 128)..1500
 ranges = {
@@ -129,7 +133,15 @@ if flags.fetch(:default_route)
 else
   lines << "nodefaultroute"
 end
-lines << (use_peer_dns ? "usepeerdns" : "noresolvconf")
+case dns_mode
+when :system
+  lines << "usepeerdns"
+when :file
+  lines << "usepeerdns"
+  lines << "noresolvconf"
+else
+  lines << "noresolvconf"
+end
 lines << (ipv6 ? "+ipv6" : "noipv6")
 content = concat("#{lines.join("\n")}\nuser ", username, "\npassword ", password, "\n",
                  *pppoe_extra_lines(params[:extra_config], ipv6).map { |line| "#{line}\n" })
@@ -143,6 +155,15 @@ dropin_path = "/etc/systemd/system/#{unit_name}.d/#{dropin}"
 file peer, owner: "root", group: "root", mode: 0o600, backup: :hidden, content: content,
      validate: ["/usr/bin/unshare", "--mount", "--propagation", "private", "--net", "--",
                 "/usr/bin/sh", "-ec", resource_text("validate-peer.sh"), "sh", "%s", interface]
+
+if dns_mode == :file
+  file "/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh",
+       owner: "root", group: "root", mode: 0o755, source: "dns-up.sh",
+       validate: ["/usr/bin/sh", "-n", "%s"]
+  file "/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh",
+       owner: "root", group: "root", mode: 0o755, source: "dns-down.sh",
+       validate: ["/usr/bin/sh", "-n", "%s"]
+end
 
 device = "sys-subsystem-net-devices-#{interface.gsub("-") { "\\x2d" }.sub(/\A\./) { "\\x2e" }}.device"
 systemd.dropin unit_name, dropin do

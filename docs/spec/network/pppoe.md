@@ -11,7 +11,7 @@ use_module "network/pppoe",
   password_secret: "@/secrets/broadband.password.age"
 ~~~
 
-[内置配置单元设计与实现原则](../builtin.md) · [Arch ppp 软件包](https://archlinux.org/packages/core/x86_64/ppp/) · [pppd 手册](https://man.archlinux.org/man/pppd.8.en) · [Issue #260](https://github.com/xingjianxu/dotm/issues/260) · [Issue #266](https://github.com/xingjianxu/dotm/issues/266) · [Issue #345](https://github.com/xingjianxu/dotm/issues/345)
+[内置配置单元设计与实现原则](../builtin.md) · [Arch ppp 软件包](https://archlinux.org/packages/core/x86_64/ppp/) · [pppd 手册](https://man.archlinux.org/man/pppd.8.en) · [Issue #260](https://github.com/xingjianxu/dotm/issues/260) · [Issue #266](https://github.com/xingjianxu/dotm/issues/266) · [Issue #345](https://github.com/xingjianxu/dotm/issues/345) · [Issue #351](https://github.com/xingjianxu/dotm/issues/351)
 
 ## 参数与逃生舱
 
@@ -41,7 +41,7 @@ use_module "network/pppoe",
 | `padi_attempts:` | Integer | `3` | PPPoE 发现的尝试次数，范围 `1..5`。 |
 | `default_route:` | Boolean | `true` | 拨号后申请 IPv4 默认路由。 |
 | `route_metric:` | Integer | `600` | PPP 默认路由的优先级，值越小越优先。已有路由保留，默认不抢占同优先级路由。仅在 `default_route: true` 时生效。 |
-| `use_peer_dns:` | Symbol / Boolean | `:none` | `:system`（兼容 `true`）写入 `usepeerdns`，直接沿用 Arch `ppp` 原生钩子将对端 DNS 交给系统解析器；`:none`（兼容 `false`）写入 `noresolvconf`，忽略对端 DNS。 |
+| `use_peer_dns:` | Symbol / Boolean | `:none` | `:system`（兼容 `true`）写入 `usepeerdns`，直接沿用 Arch `ppp` 原生钩子将对端 DNS 交给系统解析器；`:file` 同时写入 `usepeerdns` 与 `noresolvconf`，通过两个最小原生钩子将对端 IPv4 DNS 原子写入 `/run/dotm-pppoe-dns.conf` 供 `network/dnsmasq` 的 `resolv_file:` 读取；`:none`（兼容 `false`）写入 `noresolvconf`，忽略对端 DNS。 |
 | `ipv6:` | Boolean | `true` | 启用或关闭拨号文件中的 IPv6CP 开关（`+ipv6` 或 `noipv6`）。 |
 | `extra_config:` | String / `Array<String>` / nil | `nil` | 采用普通参数覆盖规则。单行或多行文本按声明顺序追加到拨号配置末尾，具体范围见下文。 |
 
@@ -54,6 +54,7 @@ use_module "network/pppoe",
 ### 运营商 DNS
 
 - `:system`（或 `true`）在拨号文件写入 `usepeerdns`，直接沿用 Arch `ppp` 软件包自带的 `/etc/ppp/ip-up.d/00-dns.sh` 与 `/etc/ppp/ip-down.d/00-dns.sh`。钩子优先调用 `resolvconf` 注册和撤销本线路的 DNS；没有 `resolvconf` 时由包钩子读写 `/etc/resolv.conf` 并在断线时恢复备份。启用前确认现有解析器策略与该行为兼容。
+- `:file` 在拨号文件同时写入 `usepeerdns` 与 `noresolvconf`，让 pppd 请求对端 DNS 并导出 `DNS1` / `DNS2` 环境变量，但不生成 `/etc/ppp/resolv.conf`，因此不触发 Arch 原生 `00-dns.sh` 修改 `/etc/resolv.conf` 或 `resolvconf`。模块复用 Arch `ppp` 原生 `ip-up.d/` 与 `ip-down.d/` 扩展入口，安装两个按 `ipparam`（`$6 = dotm_pppoe`）过滤的最小钩子：拨号成功时以 `0644` 原子写入固定路径 `/run/dotm-pppoe-dns.conf`（resolv.conf 格式，仅含 `nameserver` 行，供 `network/dnsmasq` 的 `resolv_file:` 监视），对端未提供 DNS 或断线时删除该文件。此模式仅覆盖 IPv4 DNS，IPv6 DNS 须另行通过 DHCPv6 或 RA 获取。
 - `:none`（或 `false`）在拨号文件写入 `noresolvconf` 且不启用 `usepeerdns`，忽略对端 DNS，保留系统现有解析器设置。NetworkManager 或 dnsmasq 等解析器策略由管理员单独配置。
 
 ### IPv6 与 MSS 协作边界
@@ -79,6 +80,8 @@ use_module "network/pppoe",
 | `/etc/ppp/peers/dotm_pppoe` | `root:root 0600` | 引用模块 | 独立拨号配置，包含目标端解密后的凭据。 |
 | `ppp@dotm_pppoe.service` | Arch 软件包模板 | 引用模块 | 沿用原生模板实例与原生 `Type=notify`，以 `call dotm_pppoe` 运行 pppd；`enabled: true` 且 `restart_on_change: true` 时通过 `try_restart_on:` 监听拨号文件与 drop-in 变更。 |
 | `/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf` | `root:root 0644` | 引用模块 | 最小承载接口就绪 drop-in：通过 `BindsTo=` / `After=` 绑定承载网卡 `.device` 单元，并在 `ExecStartPre=` 执行 `/usr/bin/ip link set dev <interface> up`。 |
+| `/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh` | `root:root 0755` | `use_peer_dns: :file` | 最小原生 `ip-up.d` 钩子：仅匹配 `$6 = dotm_pppoe`，将 `DNS1` / `DNS2` 以 `0644` 原子写入 `/run/dotm-pppoe-dns.conf`。 |
+| `/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh` | `root:root 0755` | `use_peer_dns: :file` | 最小原生 `ip-down.d` 钩子：仅匹配 `$6 = dotm_pppoe`，断线时删除 `/run/dotm-pppoe-dns.conf`。 |
 
 <!-- #endregion resources -->
 
@@ -90,8 +93,8 @@ use_module "network/pppoe",
 - 目标端落盘前用 `pppd dryrun` 检查待写入的拨号配置。校验在隔离网络和挂载命名空间内进行，以同名临时以太网设备代替承载接口，并隔离系统日志套接字。目标内核须支持 PPPoE。校验报错时保留原文件，本轮不生成备份；应用报告隐藏含凭据的诊断。
 - 实例 drop-in 仅保留承载接口就绪所需的 `BindsTo=`、`After=` 与 `ExecStartPre=/usr/bin/ip link set dev <interface> up`，完整沿用 Arch `ppp@.service` 原生的 `Type=notify` 与 `ExecStart`（不覆写 `Type=`、超时或挂载隔离字段）。密码明文保存在受权限保护的拨号文件，由 pppd 直接读取。
 - `enabled: true`（默认）在普通应用时启用并启动 `ppp@dotm_pppoe.service`。若同时设置 `restart_on_change: true`，模块通过 `systemd.enable(..., try_restart_on: ["/etc/ppp/peers/dotm_pppoe", "/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf"])` 在拨号文件或 drop-in 内容变更后执行 `systemctl try-restart`（仅修改权限或属主不触发）；否则已运行服务在下次启动时读取新配置。`enabled: false` 停止并禁用该服务。Arch LiveCD 安装校验暂存拨号文件并持久化服务启用状态，跳过在线启停与 `try_restart_on:` 重拨。
-- 运营商 DNS 由拨号文件中的 `usepeerdns` 或 `noresolvconf` 配合 Arch `ppp` 原生钩子处理；IPv6CP 由 `+ipv6` 或 `noipv6` 控制；IPv4 默认路由由 pppd 随链路增加或撤回。应用前核对当前路由，选择明确的 `route_metric:`。
-- 用 `systemctl status ppp@dotm_pppoe.service`、`ip link show dev ppp0`、`ip -4 route`、`ip -6 address` 和实际连通性验证拨号。
+- 运营商 DNS 由拨号文件中的 `usepeerdns` 或 `noresolvconf` 配合 Arch `ppp` 原生钩子处理；`use_peer_dns: :file` 额外安装的两个钩子在落盘前通过 `/usr/bin/sh -n %s` 校验语法，运行期原子更新 `/run/dotm-pppoe-dns.conf` 而不触发 `try_restart_on:`。IPv6CP 由 `+ipv6` 或 `noipv6` 控制；IPv4 默认路由由 pppd 随链路增加或撤回。应用前核对当前路由，选择明确的 `route_metric:`。
+- 用 `systemctl status ppp@dotm_pppoe.service`、`ip link show dev ppp0`、`ip -4 route`、`ip -6 address`、`/run/dotm-pppoe-dns.conf`（启用 `:file` 时）和实际连通性验证拨号。
 
 <!-- #endregion validation -->
 
@@ -99,10 +102,10 @@ use_module "network/pppoe",
 
 <!-- #region withdrawal -->
 
-首次覆盖已有未受管拨号文件时，dotm 在同目录创建隐藏的加密备份，如 `.dotm_pppoe.bak`，并在应用结果给出实际路径。接管前记录既有服务启用与运行状态、底层网卡、解析器配置及其符号链接，并检查 `/etc/ppp/options` 和第三方 PPP 钩子是否影响本线路。从 `use_peer_dns: :system` 切换为 `:none` 时，先让原线路正常断开，核对原 DNS 管理器的注册已撤销或 `/etc/resolv.conf` 备份已恢复。
+首次覆盖已有未受管拨号文件时，dotm 在同目录创建隐藏的加密备份，如 `.dotm_pppoe.bak`，并在应用结果给出实际路径。接管前记录既有服务启用与运行状态、底层网卡、解析器配置及其符号链接，并检查 `/etc/ppp/options` 和第三方 PPP 钩子是否影响本线路。从 `use_peer_dns: :system` 切换为 `:none` 或 `:file` 时，先让原线路正常断开，核对原 DNS 管理器的注册已撤销或 `/etc/resolv.conf` 备份已恢复，且不存在残留的 `/etc/ppp/resolv.conf`（防止包自带 `00-dns.sh` 误触发）。
 
-1. 撤回单项时，设置 `use_peer_dns: :none` 或 `ipv6: false` 并按需重拨（启用 `restart_on_change: true` 或手动重启 `ppp@dotm_pppoe.service`），验证对端 DNS 注册已撤销或 IPv6CP 已关闭。
-2. 撤回整模块时，先保留声明并用 `enabled: false` 应用，或从控制台停止并禁用 `ppp@dotm_pppoe.service`。确认拨号服务已停止、链路和默认路由已撤回，再移除最后一次模块引用。预览并确认删除 `/etc/ppp/peers/dotm_pppoe` 与 `/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf`，随后核对默认路由及解析器配置。软件包由管理员按迁移方案处理。
+1. 撤回单项时，设置 `use_peer_dns: :none` 或 `ipv6: false` 并按需重拨（启用 `restart_on_change: true` 或手动重启 `ppp@dotm_pppoe.service`），验证对端 DNS 注册已撤销或 IPv6CP 已关闭。从 `use_peer_dns: :file` 切换为其他模式时，两个钩子文件按普通受管文件撤回；若重拨前钩子已移除，遗留的 `/run/dotm-pppoe-dns.conf` 需手动删除或待重启后由 `/run` 自动清理，同时调整 `network/dnsmasq` 的 `resolv_file:`。
+2. 撤回整模块时，先保留声明并用 `enabled: false` 应用，或从控制台停止并禁用 `ppp@dotm_pppoe.service`。确认拨号服务已停止、链路和默认路由已撤回，再移除最后一次模块引用。预览并确认删除 `/etc/ppp/peers/dotm_pppoe`、`/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf` 及已启用的 `/etc/ppp/ip-{up,down}.d/50-dotm-pppoe-dns.sh`，随后核对默认路由及解析器配置。软件包由管理员按迁移方案处理。
 3. 恢复接管前配置时，用 `dotm decrypt <备份路径> -o <新文件>` 在受保护的位置恢复拨号文件。核对后以 `root:root 0600` 安装到原路径。恢复原有 drop-in、启动方式和解析器配置，执行 `systemctl daemon-reload`，再按接管前记录恢复服务状态。
 4. 经本机远程管理时，首次接管、路由优先级调整、采用对端 DNS、立即重拨和撤回均应保留控制台或独立链路。验证实际 IPv4/IPv6 地址、路由、DNS 及从管理端发起的新 SSH 连接。
 
