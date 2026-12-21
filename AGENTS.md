@@ -8,7 +8,7 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 
    **每张 Issue 建卡时都要设置 GitHub 原生 Type。** 按主要交付结果选择：新增或扩展产品能力用 `Feature`，修复已有行为与预期的偏差用 `Bug`，环境准备、独立验收、文档或维护工作用 `Task`。用 `gh issue create --type <类型>` 随卡设置，回读核对编号和 Type。复用缺少类型的旧卡时，用 `gh issue edit <编号> --type <类型>` 补齐。
 2. 领取前核对 `origin`、实际默认分支、直接前置的验收结果、已有领取评论、PR 和 Worktree。新任务使用独立的实施 Worktree，接续已有任务时按规程交接。领取、进度、交接和交付证据写回原 Issue。[仓库 Issues](https://github.com/xingjianxu/dotm/issues)
-3. 从卡内规定的实际入口验证。记录构建标识、环境、命令、观测结果和未覆盖项。PR 记录本次变更与审查证据。按当前委托的停止点交付；未指定提前停止点时，**每次任务完成后都要完成合并、推送、关单，并将本地工作区及默认分支同步至最新 `origin`**，确保无未推送提交或落后差异。[交付与恢复规程](.agents/skills/github-issue-delivery/references/delivery.md)
+3. 从卡内规定的实际入口验证。记录构建标识、环境、命令、观测结果和未覆盖项。PR 记录本次变更与审查证据。按当前委托的停止点交付；未指定提前停止点时，**每次任务完成后都要完成合并、推送、删除已合并的远端分支、关单，并将本地工作区及默认分支同步至最新 `origin`**，确保无未推送提交或落后差异。[交付与恢复规程](.agents/skills/github-issue-delivery/references/delivery.md)
 4. **起草或审查提交消息时启用项目技能 `git-commit`。** 中文摘要、真实 Issue 编号、Agent 署名和模型尾注按[提交消息规程](.agents/skills/git-commit/SKILL.md)填写。
 
 上下文较长时，主 Agent 可以把边界清楚的子任务派发给 subagent。例如，一位核对规范与用例，另一位检查实际运行记录。派发时给出原 Issue、相关章节、工作范围和预期结果；涉及修改时分清各自负责的文件。主 Agent 汇总结果、核对证据，并按原 Issue 的验收场景完成交付。
@@ -61,4 +61,4 @@ NixOS 开发机上可用 `nix profile add` 给当前账号补齐缺少的工具�
 
 ## 本地交付
 
-dotm 开发任务合入后，从实际合并提交在本地 Arch 环境用 `makepkg` 构建原生包，经已有部署入口安装到 `dotm-manual`。在客体内核对包版本、安装文件和任务涉及的实际入口，记录提交、包摘要和验证结果后再结项。每次任务结项收尾时，除用户明确要求提前停止外，必须完成合并、推送、关单，并执行 `git fetch origin` 将本地默认分支与工作区同步到最新 `origin`。虚拟机连接与部署入口见 `/data/dotm/manual/README.md`。GitHub 发布与定时部署继续按各自流程运行。
+dotm 开发任务合入后，从实际合并提交在本地 Arch 环境用 `makepkg` 构建原生包，经已有部署入口安装到 `dotm-manual`。在客体内核对包版本、安装文件和任务涉及的实际入口，记录提交、包摘要和验证结果后再结项。每次任务结项收尾时，除用户明确要求提前停止外，必须完成合并、推送、删除已合并的远端分支、关单，并执行 `git fetch origin` 将本地默认分支与工作区同步到最新 `origin`。虚拟机连接与部署入口见 `/data/dotm/manual/README.md`。GitHub 发布与定时部署继续按各自流程运行。
