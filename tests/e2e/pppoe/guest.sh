@@ -244,6 +244,16 @@ case "$1" in
         sha256sum /etc/ppp/ip-{up,down} /etc/ppp/ip-{up,down}.d/00-dns.sh
         ;;
     dns-system) shift; expect_dns /etc/resolv.conf "$@" ;;
+    dns-file)
+        shift
+        expect_dns /run/dotm-pppoe-dns.conf "$@"
+        stat -c '%U:%G:%a' /run/dotm-pppoe-dns.conf | grep -Fx 'root:root:644'
+        test ! -e /etc/ppp/resolv.conf
+        ;;
+    dns-file-absent)
+        dns_file_gone() { [[ ! -e /run/dotm-pppoe-dns.conf ]]; }
+        wait_until 10 dns_file_gone
+        ;;
     native-pppd) native_pppd ;;
     openresolv-setup) configure_openresolv ;;
     openresolv-dns) shift; expect_openresolv "$@" ;;

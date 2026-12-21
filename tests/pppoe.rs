@@ -17,6 +17,8 @@ const MODULE: &str = "use_module 'network/pppoe'";
 const REQUIRED: &str =
     "interface: 'enp1s0', username: 'example@isp', password_secret: '@/secrets/ppp.pass.age'";
 const PEER: &str = "/etc/ppp/peers/dotm_pppoe";
+const DNS_UP_HOOK: &str = "/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh";
+const DNS_DOWN_HOOK: &str = "/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh";
 const PPP_UNIT: &str = "ppp@dotm_pppoe.service";
 const DROPIN_PATH: &str = "/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf";
 
@@ -199,20 +201,52 @@ fn dns_modes_are_reusable_and_keep_boolean_compatibility() {
     let root = workspace.path();
     let evaluate_mode = |setting: &str| {
         host(root, &format!("{REQUIRED}, ipv6: false{setting}"));
-        peer(&lab(root).declarations).0
+        let eval = lab(root);
+        let files: Vec<String> = eval
+            .declarations
+            .iter()
+            .filter(|d| d.kind == "file")
+            .map(|d| d.arguments[0].as_str().unwrap().to_owned())
+            .collect();
+        (peer(&eval.declarations).0, files, eval)
     };
 
-    let default = evaluate_mode("");
+    let (default, default_files, _) = evaluate_mode("");
+    assert_eq!(default_files, [PEER]);
     for setting in [", use_peer_dns: :none", ", use_peer_dns: false"] {
-        assert_eq!(evaluate_mode(setting), default);
+        let (configured, files, _) = evaluate_mode(setting);
+        assert_eq!(configured, default);
+        assert_eq!(files, [PEER]);
     }
     assert!(!default.lines().any(|line| line == "usepeerdns"));
     assert_lines(&default, &["noresolvconf"]);
 
-    let system = evaluate_mode(", use_peer_dns: :system");
-    assert_eq!(evaluate_mode(", use_peer_dns: true"), system);
+    let (system, system_files, _) = evaluate_mode(", use_peer_dns: :system");
+    assert_eq!(system_files, [PEER]);
+    assert_eq!(evaluate_mode(", use_peer_dns: true").0, system);
     assert_lines(&system, &["usepeerdns"]);
     assert!(!system.lines().any(|line| line == "noresolvconf"));
+
+    let (file_mode, file_paths, file_eval) = evaluate_mode(", use_peer_dns: :file");
+    assert_lines(&file_mode, &["usepeerdns", "noresolvconf"]);
+    assert_eq!(file_paths, [PEER, DNS_UP_HOOK, DNS_DOWN_HOOK]);
+    for hook in [DNS_UP_HOOK, DNS_DOWN_HOOK] {
+        let entry = declaration(&file_eval.declarations, "file", hook);
+        assert_eq!(entry.attributes["owner"], "root");
+        assert_eq!(entry.attributes["group"], "root");
+        assert_eq!(entry.attributes["mode"], 0o755);
+        assert_eq!(
+            entry.attributes["validate"],
+            json!(["/usr/bin/sh", "-n", "%s"])
+        );
+        let script = plain(entry);
+        assert!(script.contains("# Managed by dotm (builtin/network/pppoe)"));
+        assert!(script.contains(r#"[ "$6" = dotm_pppoe ] || exit 0"#));
+        assert!(script.contains("/run/dotm-pppoe-dns.conf"));
+    }
+    let up_script = plain(declaration(&file_eval.declarations, "file", DNS_UP_HOOK));
+    assert!(up_script.contains("chmod 0644"));
+    assert!(up_script.contains("mktemp /run/.dotm-pppoe-dns.XXXXXX"));
 }
 
 #[test]
@@ -231,6 +265,7 @@ fn dropin_keeps_native_notify_and_minimal_device_dependency() {
             r"sys-subsystem-net-devices-\x2evlan7.device",
             "true",
         ),
+        ("enp2s0", "sys-subsystem-net-devices-enp2s0.device", ":file"),
     ] {
         host(
             root,

@@ -429,8 +429,8 @@ use_module "system/sudo",
 
 | 内置模块 | 配置 |
 | --- | --- |
-| [`network/pppoe`](./builtin/modules/network/pppoe.md) | 保持默认 `use_peer_dns: :none`（写入 `noresolvconf`），复用 Arch `ppp` 原生拨号服务，避免改写网关的 `/etc/resolv.conf`。 |
-| [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 使用 `role: :router` 与 `upstreams:` 指定上游 DNS，在 LAN 池发布网关和 DNS 地址。 |
+| [`network/pppoe`](./builtin/modules/network/pppoe.md) | 设置 `use_peer_dns: :file`，将运营商下发的 IPv4 DNS 原子写入 `/run/dotm-pppoe-dns.conf`，不改写网关的 `/etc/resolv.conf`；若改用固定上游则保持默认 `:none`。 |
+| [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 使用 `role: :router` 与 `resolv_file: "/run/dotm-pppoe-dns.conf"` 自动跟随运营商上游 DNS（或用 `upstreams:` 指定固定上游），在 LAN 池发布网关和 DNS 地址。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | 用 `static_nameservers: "10.0.0.1"` 让网关本机也使用这条 DNS 路径。 |
 | [`network/nftables`](./builtin/modules/network/nftables.md) | 网关启用 `input_policy: :drop` 时，在 LAN 接口放行 TCP 和 UDP 53，以及 DHCPv4 使用的 UDP 67。 |
 

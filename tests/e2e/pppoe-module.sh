@@ -11,6 +11,8 @@ out=$(mktemp -d "$1/pppoe-module.XXXXXXXX")
 sources=$(cd "$(dirname "$0")" && pwd)
 fixture=/run/dotm-pppoe-e2e
 peer=/etc/ppp/peers/dotm_pppoe
+dns_up_hook=/etc/ppp/ip-up.d/50-dotm-pppoe-dns.sh
+dns_down_hook=/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh
 dropin=/etc/systemd/system/ppp@dotm_pppoe.service.d/50-dotm-pppoe.conf
 backup=/etc/ppp/peers/.dotm_pppoe.bak
 service=ppp@dotm_pppoe.service
@@ -231,8 +233,27 @@ write_host chap false false 1492 false :system
 apply 0 stop-legacy-dns
 record 0 legacy-dns-restored guest management
 
+# Exercise use_peer_dns: :file with minimal native ip-{up,down}.d hooks.
+write_host chap true true 1492 false :file
+apply 0 dns-file
+record 0 dns-file-uplink guest uplink
+record 0 dns-file-hooks root_a "stat -c '%U:%G:%a' '$dns_up_hook' '$dns_down_hook'"
+test "$(grep -Fxc 'root:root:755' "$out/dns-file-hooks.stdout")" -eq 2
+record 0 dns-file-initial guest dns-file 192.0.2.53 192.0.2.54
+record 0 dns-file-management guest management
+restart_isp dns-file-rotate-isp 192.0.2.55
+record 0 dns-file-rotated guest dns-file 192.0.2.55
+record 0 dns-file-rotated-management guest management
+write_host chap false false 1492 false :file
+apply 0 dns-file-stop
+record 0 dns-file-down guest down
+record 0 dns-file-cleared guest dns-file-absent
+record 0 dns-file-stop-management guest management
+
+with_password "$new_password" record 0 dns-file-restore-isp guest isp chap 192.0.2.53 192.0.2.54
 write_host chap true true 1492 false :none
-apply 0 dns-none
+apply_withdrawals dns-none "$dns_up_hook" "$dns_down_hook"
+record 0 dns-none-hooks-gone root_a "bash -ec 'test ! -e $dns_up_hook && test ! -e $dns_down_hook'"
 record 0 dns-none-uplink guest uplink
 record 0 dns-none-management guest management
 dns_pid=$(pid)
