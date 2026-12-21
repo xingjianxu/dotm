@@ -1,6 +1,6 @@
 # 敏感配置与密钥管理
 
-dotm 为每个配置仓库使用一对 age 密钥。仓库里保存公钥 `keys/dotm.pub` 和逐项加密的 `.age` 文件。发起端和目标端默认从 `/etc/dotm/age/keys.txt` 读取原生私钥，该文件归 `root:root` 所有，权限为 `0600`。当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，`dotm decrypt`、`dotm secret edit`、`dotm key export`、`dotm installer build` 以及本机/远程 `plan`/`apply`/`diff`/`pull` 会自动通过 `/run/dotm/dotm.sock` 在特权服务内存中完成解密或口令封装，无需 `sudo` 且不暴露私钥文件。发起端也可以用 `--identity` 显式指定其他私钥文件。 [age 加密工具](https://age-encryption.org/)
+dotm 为每个配置仓库使用一对 age 密钥。仓库里保存公钥 `keys/dotm.pub` 和逐项加密的 `.age` 文件。发起端和目标端默认从 `/etc/dotm/age/keys.txt` 读取原生私钥，该文件归 `root:root` 所有，权限为 `0600`。当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，`dotm decrypt`、`dotm secret edit`、`dotm key export`、`dotm installer build`、`dotm installer build-image` 以及本机/远程 `plan`/`apply`/`diff`/`pull` 会自动通过 `/run/dotm/dotm.sock` 在特权服务内存中完成解密或口令封装，无需 `sudo` 且不暴露私钥文件。发起端也可以用 `--identity` 显式指定其他私钥文件。 [age 加密工具](https://age-encryption.org/)
 
 > [!IMPORTANT]
 > 持有该仓库私钥的机器可以解密它能取得的该公钥下的所有密文。把私钥和加密导出保存在配置仓库之外，按需要分发给受信任的目标机。

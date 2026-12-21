@@ -1,10 +1,13 @@
 use std::env;
 use std::ffi::CString;
-use std::io::{self, Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,10 +17,12 @@ use std::time::{Duration, Instant};
 use age::secrecy::SecretString;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, killpg, sigaction};
 use nix::sys::socket::{getsockopt, sockopt};
 use nix::sys::stat::{SFlag, fstat};
-use nix::unistd::{Group, Uid, User, geteuid, getgrouplist};
+use nix::unistd::{Group, Pid, Uid, User, geteuid, getgrouplist};
+use sha2::{Digest, Sha256};
+use tempfile::Builder;
 use zeroize::Zeroizing;
 
 use crate::config::{self, ConfigPaths};
@@ -25,13 +30,27 @@ use crate::secrets::{self, Identity};
 use crate::state::StatePaths;
 
 use super::protocol::{
-    Envelope, ErrorKindWire, ErrorPayload, FrameTag, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Request,
-    STREAM_CHUNK_BYTES, TargetRequest, read_frame, read_frame_zeroizing, write_error, write_exit,
-    write_frame,
+    BuildImageRequest, Envelope, ErrorKindWire, ErrorPayload, FrameTag, ImageReadyPayload,
+    MAX_REQUEST_BYTES, PROTOCOL_VERSION, Request, STREAM_CHUNK_BYTES, TargetRequest, read_frame,
+    read_frame_zeroizing, send_fd, write_error, write_exit, write_frame, write_image_ready,
 };
 
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_SLICE: Duration = Duration::from_millis(200);
+const BUILD_IMAGE_TERMINATE_GRACE: Duration = Duration::from_secs(30);
+const BUILD_IMAGE_ENV_PASSTHROUGH: &[&str] = &[
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "DOTM_ARCH_WORK_DIR",
+    "DOTM_ARCH_AUR_CACHE",
+];
 const SD_LISTEN_FDS_START: i32 = 3;
 const DOTM_GROUP: &str = "dotm";
 
@@ -59,6 +78,7 @@ pub struct ServerConfig {
     pub identity_path: Option<PathBuf>,
     pub machine_config: Option<PathBuf>,
     pub state_paths: Option<StatePaths>,
+    pub build_image_stage_root: Option<PathBuf>,
     pub inherit_env: bool,
 }
 
@@ -71,6 +91,7 @@ impl ServerConfig {
             identity_path: None,
             machine_config: None,
             state_paths: None,
+            build_image_stage_root: None,
             inherit_env: false,
         }
     }
@@ -377,7 +398,344 @@ fn handle_connection(mut stream: UnixStream, config: &ServerConfig) -> io::Resul
         Request::ConfigUpdate { key, value } => {
             handle_config_update(stream, config, key, value.as_deref())
         }
+        Request::BuildImage(request) => handle_build_image(stream, config, request),
     }
+}
+
+fn handle_build_image(
+    mut stream: UnixStream,
+    config: &ServerConfig,
+    request: &BuildImageRequest,
+) -> io::Result<()> {
+    let request_bytes = match serde_json::to_vec(request) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return send_error(
+                &mut stream,
+                ErrorKindWire::InvalidInput,
+                format!("invalid build-image request: {error}"),
+            );
+        }
+    };
+    if request_bytes.len() > MAX_REQUEST_BYTES {
+        return send_error(
+            &mut stream,
+            ErrorKindWire::InvalidInput,
+            "build-image request exceeds size limit".to_owned(),
+        );
+    }
+    let request_len: u32 = request_bytes
+        .len()
+        .try_into()
+        .expect("checked request size");
+
+    let stage_root = resolve_build_image_stage_root(config);
+    let stage = match Builder::new()
+        .prefix(".dotm-image-stage-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&stage_root)
+    {
+        Ok(stage) => stage,
+        Err(error) => {
+            let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+            return Ok(());
+        }
+    };
+    let output_path = stage.path().join("image.raw");
+
+    let executable = match &config.executable {
+        Some(path) => path.clone(),
+        None => env::current_exe()?,
+    };
+    let mut command = Command::new(&executable);
+    if !config.inherit_env {
+        command
+            .env_clear()
+            .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin")
+            .env("HOME", "/root")
+            .env("USER", "root");
+        for key in BUILD_IMAGE_ENV_PASSTHROUGH {
+            if let Some(value) = env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+    }
+    command
+        .arg("__build-image")
+        .arg("--output")
+        .arg(&output_path)
+        .current_dir("/")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+            return Ok(());
+        }
+    };
+    let child_pid = child.id();
+
+    let mut child_stdin = child.stdin.take().expect("piped stdin");
+    let child_stdout = child.stdout.take().expect("piped stdout");
+    let mut child_stderr = child.stderr.take().expect("piped stderr");
+
+    let mut reader = stream.try_clone()?;
+    let writer = Arc::new(Mutex::new(stream.try_clone()?));
+    let aborted = Arc::new(AtomicBool::new(false));
+    let child_done = Arc::new(AtomicBool::new(false));
+
+    let (status, stdout_bytes, was_aborted) = thread::scope(|scope| {
+        let stdin_aborted = Arc::clone(&aborted);
+        let stdin_done = Arc::clone(&child_done);
+        let stdin_pump = scope.spawn(move || {
+            let write_prefix = child_stdin
+                .write_all(&request_len.to_be_bytes())
+                .and_then(|()| child_stdin.write_all(&request_bytes))
+                .and_then(|()| child_stdin.flush());
+            if write_prefix.is_err() {
+                drop(child_stdin);
+                return;
+            }
+            loop {
+                match read_frame_zeroizing(&mut reader, super::protocol::MAX_FRAME_BYTES) {
+                    Ok(Some((FrameTag::StdinData, bytes))) => {
+                        if child_stdin.write_all(&bytes).is_err() {
+                            drop(child_stdin);
+                            return;
+                        }
+                        let _ = child_stdin.flush();
+                    }
+                    Ok(Some((FrameTag::StdinEof, _))) => {
+                        drop(child_stdin);
+                        break;
+                    }
+                    Ok(None) | Err(_) | Ok(Some(_)) => {
+                        stdin_aborted.store(true, Ordering::Release);
+                        drop(child_stdin);
+                        return;
+                    }
+                }
+            }
+            let disconnect_flags = PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL;
+            while !stdin_done.load(Ordering::Acquire) {
+                let mut poll_fds = [PollFd::new(reader.as_fd(), disconnect_flags)];
+                match poll(&mut poll_fds, PollTimeout::from(100u16)) {
+                    Ok(0) => continue,
+                    Ok(_) => {
+                        if let Some(revents) = poll_fds[0].revents()
+                            && revents.intersects(disconnect_flags)
+                        {
+                            stdin_aborted.store(true, Ordering::Release);
+                            break;
+                        }
+                    }
+                    Err(nix::errno::Errno::EINTR) => continue,
+                    Err(_) => {
+                        stdin_aborted.store(true, Ordering::Release);
+                        break;
+                    }
+                }
+            }
+        });
+
+        let stdout_pump = scope.spawn(move || -> Result<Vec<u8>, io::Error> {
+            let mut buffer = Vec::new();
+            let mut limited = child_stdout.take((super::protocol::MAX_FRAME_BYTES as u64) + 1);
+            limited.read_to_end(&mut buffer)?;
+            if buffer.len() > super::protocol::MAX_FRAME_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "build-image summary output exceeds size limit",
+                ));
+            }
+            Ok(buffer)
+        });
+
+        let stderr_writer = Arc::clone(&writer);
+        let stderr_aborted = Arc::clone(&aborted);
+        let stderr_pump = scope.spawn(move || {
+            let mut buffer = [0u8; STREAM_CHUNK_BYTES];
+            loop {
+                match child_stderr.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        let mut locked = stderr_writer.lock().expect("socket writer");
+                        if write_frame(&mut *locked, FrameTag::StderrData, &buffer[..count])
+                            .is_err()
+                        {
+                            stderr_aborted.store(true, Ordering::Release);
+                            break;
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let mut terminated = false;
+        let mut terminate_deadline: Option<Instant> = None;
+        let mut killed = false;
+        let pgid = Pid::from_raw(child_pid as i32);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = killpg(pgid, Signal::SIGKILL);
+                    break Err(error);
+                }
+            }
+            if aborted.load(Ordering::Acquire) || SIGNAL_SHUTDOWN.load(Ordering::Acquire) {
+                if !terminated {
+                    let _ = killpg(pgid, Signal::SIGTERM);
+                    terminated = true;
+                    terminate_deadline = Some(Instant::now() + BUILD_IMAGE_TERMINATE_GRACE);
+                } else if !killed
+                    && terminate_deadline.is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    let _ = killpg(pgid, Signal::SIGKILL);
+                    killed = true;
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        let was_aborted =
+            aborted.load(Ordering::Acquire) || SIGNAL_SHUTDOWN.load(Ordering::Acquire);
+        if was_aborted || status.is_err() {
+            let _ = killpg(pgid, Signal::SIGKILL);
+        }
+        child_done.store(true, Ordering::Release);
+        let stdout_result = stdout_pump.join().expect("build-image stdout pump");
+        let _ = stderr_pump.join();
+        let _ = stdin_pump.join();
+        (status, stdout_result, was_aborted)
+    });
+
+    if was_aborted {
+        drop(stage);
+        let _ = stream.shutdown(Shutdown::Both);
+        return Ok(());
+    }
+
+    let status = match status {
+        Ok(status) => status,
+        Err(error) => {
+            drop(stage);
+            let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+            return Ok(());
+        }
+    };
+    if !status.success() {
+        drop(stage);
+        let code = status
+            .code()
+            .filter(|code| (1..=4).contains(code))
+            .unwrap_or(1) as u8;
+        let mut locked = writer.lock().expect("socket writer");
+        let _ = write_exit(&mut *locked, code);
+        let _ = stream.shutdown(Shutdown::Both);
+        return Ok(());
+    }
+
+    let stdout_bytes = match stdout_bytes {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            drop(stage);
+            let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+            return Ok(());
+        }
+    };
+    let summary: serde_json::Value = match serde_json::from_slice(&stdout_bytes) {
+        Ok(value) => value,
+        Err(error) => {
+            drop(stage);
+            return send_error(
+                &mut stream,
+                ErrorKindWire::InvalidData,
+                format!("build-image returned invalid summary JSON: {error}"),
+            );
+        }
+    };
+
+    let mut image_file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
+        .open(&output_path)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            drop(stage);
+            let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+            return Ok(());
+        }
+    };
+    let metadata = match image_file.metadata() {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => {
+            drop(stage);
+            return send_error(
+                &mut stream,
+                ErrorKindWire::InvalidData,
+                "build-image output is not a regular file".to_owned(),
+            );
+        }
+        Err(error) => {
+            drop(stage);
+            let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+            return Ok(());
+        }
+    };
+    let size_bytes = metadata.len();
+    let mut digest = Sha256::new();
+    if let Err(error) = io::copy(&mut image_file, &mut digest)
+        .and_then(|_| image_file.seek(SeekFrom::Start(0)).map(|_| ()))
+    {
+        drop(stage);
+        let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+        return Ok(());
+    }
+    let sha256 = format!("{:x}", digest.finalize());
+
+    // Remove the stage directory immediately; the open read-only FD keeps the unlinked
+    // inode alive until both daemon and client close it.
+    let _ = fs::remove_dir_all(stage.path());
+    drop(stage);
+
+    let ready = ImageReadyPayload {
+        summary,
+        sha256,
+        size_bytes,
+    };
+    {
+        let mut locked = writer.lock().expect("socket writer");
+        if write_image_ready(&mut *locked, &ready).is_ok()
+            && locked.flush().is_ok()
+            && send_fd(&locked, image_file.as_fd()).is_ok()
+        {
+            let _ = write_exit(&mut *locked, 0);
+        }
+    }
+    drop(image_file);
+    let _ = stream.shutdown(Shutdown::Both);
+    Ok(())
+}
+
+fn resolve_build_image_stage_root(config: &ServerConfig) -> PathBuf {
+    if let Some(root) = &config.build_image_stage_root {
+        return root.clone();
+    }
+    if let Some(value) = env::var_os("DOTM_ARCH_WORK_DIR") {
+        let candidate = PathBuf::from(value);
+        if candidate.is_absolute() && candidate.is_dir() {
+            return candidate;
+        }
+    }
+    Path::new("/var/tmp").to_owned()
 }
 
 fn handle_target(

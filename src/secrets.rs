@@ -44,7 +44,7 @@ pub fn load_target_identity() -> io::Result<Identity> {
     load_system_identity(Path::new(SYSTEM_IDENTITY))
 }
 
-pub(crate) fn load_system_identity_bytes() -> io::Result<Zeroizing<Vec<u8>>> {
+pub fn load_system_identity_bytes() -> io::Result<Zeroizing<Vec<u8>>> {
     let path = Path::new(SYSTEM_IDENTITY);
     let parent = crate::target::open_parent(path)?
         .ok_or_else(|| path_error(path, io::Error::from(io::ErrorKind::NotFound)))?;

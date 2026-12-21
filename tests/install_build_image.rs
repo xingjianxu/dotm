@@ -715,3 +715,184 @@ fn cli_build_image_preflight_validation() {
     );
     assert!(!ws.path("repo/subdir/nonexistent").exists());
 }
+
+#[test]
+fn installer_login_plan_without_secrets_and_validate_password() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub_bin = tmp.path().join("bin");
+    fs::create_dir_all(&stub_bin).unwrap();
+    write_executable(
+        &stub_bin.join("bsdtar"),
+        "#!/usr/bin/env bash\nexec tar --zstd \"$@\"\n",
+    );
+    let path_with_stub = format!(
+        "{}:{}",
+        stub_bin.display(),
+        env::var("PATH").unwrap_or_default()
+    );
+    let write_bundle = |dir: &Path, declarations: Value| {
+        fs::create_dir_all(dir).unwrap();
+        let manifest = serde_json::to_vec(&json!({ "declarations": declarations })).unwrap();
+        let manifest_path = dir.join("manifest.json");
+        fs::write(&manifest_path, &manifest).unwrap();
+        let status = Command::new("tar")
+            .args(["--zstd", "-cf"])
+            .arg(dir.join("bundle.tar.zst"))
+            .args(["-C"])
+            .arg(dir)
+            .arg("manifest.json")
+            .status()
+            .unwrap();
+        assert!(status.success(), "tar failed to build test bundle");
+        fs::remove_file(&manifest_path).unwrap();
+    };
+
+    // Case 1: no password_hash -> root initial (no secrets directory needed).
+    let initial_dir = tmp.path().join("initial");
+    write_bundle(&initial_dir, json!([]));
+    let out = Command::new("python3")
+        .env("PATH", &path_with_stub)
+        .arg("-I")
+        .arg(installer_py())
+        .arg("login-plan")
+        .arg(&initial_dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "root initial");
+
+    // Case 2: declared user with password_hash secret -> configured without reading secrets/.
+    let configured_dir = tmp.path().join("configured");
+    let digest = "a".repeat(64);
+    write_bundle(
+        &configured_dir,
+        json!([
+            {
+                "kind": "ensure_user",
+                "arguments": ["alice"],
+                "attributes": {"locked": false},
+                "content": {
+                    "priority": "normal",
+                    "secret_parts": [{"blob": digest, "item": {"name": "alice-pw"}}]
+                }
+            }
+        ]),
+    );
+    let out = Command::new("python3")
+        .env("PATH", &path_with_stub)
+        .arg("-I")
+        .arg(installer_py())
+        .arg("login-plan")
+        .arg(&configured_dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "alice configured"
+    );
+
+    // Case 3: validate-password checks mode, account name, and crypt format.
+    let pw_dir = tmp.path().join("pw");
+    fs::create_dir_all(&pw_dir).unwrap();
+    let pw_file = pw_dir.join("initial-password");
+    let hash_out = Command::new("openssl")
+        .args(["passwd", "-6", "-stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"test-password\n")?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    assert!(hash_out.status.success());
+    let valid_hash = String::from_utf8(hash_out.stdout).unwrap();
+    fs::write(&pw_file, format!("root:{valid_hash}")).unwrap();
+    fs::set_permissions(&pw_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+    // Non-root test runs validator with st_uid == 0 check; verify via python wrapper.
+    let check_py = r#"
+import importlib.util, os, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("installer", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+orig_lstat = Path.lstat
+class FakeStat:
+    def __init__(self, real):
+        self._r = real
+        self.st_mode = real.st_mode
+        self.st_uid = 0
+        self.st_nlink = real.st_nlink
+        self.st_size = real.st_size
+Path.lstat = lambda self: FakeStat(orig_lstat(self))
+mod.validate_initial_password(Path(sys.argv[2]), sys.argv[3])
+"#;
+    let ok = Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(check_py)
+        .arg(installer_py())
+        .arg(&pw_dir)
+        .arg("root")
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    // Wrong account must fail.
+    let wrong_user = Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(check_py)
+        .arg(installer_py())
+        .arg(&pw_dir)
+        .arg("alice")
+        .output()
+        .unwrap();
+    assert!(!wrong_user.status.success());
+
+    // Loose permissions must fail.
+    fs::set_permissions(&pw_file, fs::Permissions::from_mode(0o644)).unwrap();
+    let loose_mode = Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(check_py)
+        .arg(installer_py())
+        .arg(&pw_dir)
+        .arg("root")
+        .output()
+        .unwrap();
+    assert!(!loose_mode.status.success());
+
+    // Invalid crypt hash must fail.
+    fs::set_permissions(&pw_file, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&pw_file, "root:plaintext\n").unwrap();
+    let bad_hash = Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(check_py)
+        .arg(installer_py())
+        .arg(&pw_dir)
+        .arg("root")
+        .output()
+        .unwrap();
+    assert!(!bad_hash.status.success());
+}

@@ -32,7 +32,7 @@ dotm installer build --host <名称> [--output <脚本路径>] [--offline] [--mi
 dotm installer build-image --host <名称> [--output <镜像路径>] [--mirror <URL>] [--identity <私钥路径> | --no-identities]
 ```
 
-`build-image` 需在原生 Arch Linux x86_64 管理机以 root 身份运行，默认生成当前目录下的 `install-<名称>.raw`（权限 `0600`）。 [裸盘镜像与 systemd-repart](./install.md#build-image)
+`build-image` 需在原生 Arch Linux x86_64 管理机运行。本机启用 `dotm.socket` 且当前账号属于 `dotm` 组时自动经 `/run/dotm/dotm.sock` 构建（免 `sudo`），否则需使用 `sudo` 以 root 身份运行；默认生成当前目录下的 `install-<名称>.raw`（归调用者所有、权限 `0600`）。 [裸盘镜像与 systemd-repart](./install.md#build-image)
 
 默认脚本为当前目录下的 `install-<名称>.sh`，默认直接使用最新的 TUNA pacman 镜像源（`https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`）。可用 `--mirror` 在构建时修改默认镜像源（也可在主机 `install do` 块中通过 `mirror` 声明，或在 LiveCD 上通过脚本的 `--mirror` / `DOTM_ARCH_MIRROR` 覆盖）。`--offline` 还会生成配对软件归档，需在原生 Arch Linux x86_64 管理机执行。默认从 `/etc/dotm/age/keys.txt` 读取待嵌入的工作区私钥，也可用 `--identity` 指定其他文件。`--no-identities` 要求在 LiveCD 提供工作区私钥。在 LiveCD 上运行 `bash SCRIPT --help` 查看预览、镜像源、设备绑定、保留或重建、工作目录和恢复选项。 [Arch LiveCD 安装](./install.md)
 

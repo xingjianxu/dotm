@@ -16,7 +16,7 @@
 
 从工作区直接运行 `dotm plan` 或 `dotm apply` 时，发起端读取配置仓库、执行 Ruby/ERB 与打包始终由当前账号运行。在目标端执行阶段，dotm 按以下顺序处理权限：
 
-* **优先经 systemd 按需拉起特权服务（`/run/dotm/dotm.sock`）**：当当前账号非 `root`、未显式指定 `--sudo`、且本机已启用 `dotm.socket` 且当前账号属于 `dotm` 组（可连接 `/run/dotm/dotm.sock` 且服务端 `SO_PEERCRED` 核验为 `uid=0`）时，本机 `plan`、`apply`、`diff`、`pull` 与机器级 `config set/unset` 自动通过该 Unix socket 交由以 `root` 运行的按需服务 `dotm.service`（`dotm __daemon`）执行，免 `sudo`、免输密码，且 `/etc/dotm/age/keys.txt` 保持 `root:root 0600` 不暴露给非 root 账号。SSH 远程接收端（`--bundle -` 与 `__sync-read`）同样在非 `root` 且 `/run/dotm/dotm.sock` 可连接时自动转发给本机特权服务，因此 SSH 登录账号属于 `dotm` 组时，远程 `plan`、`apply`、`diff`、`pull` 也无需 `--sudo` 或免密 `sudoers`。
+* **优先经 systemd 按需拉起特权服务（`/run/dotm/dotm.sock`）**：当当前账号非 `root`、未显式指定 `--sudo`、且本机已启用 `dotm.socket` 且当前账号属于 `dotm` 组（可连接 `/run/dotm/dotm.sock` 且服务端 `SO_PEERCRED` 核验为 `uid=0`）时，本机 `plan`、`apply`、`diff`、`pull`、机器级 `config set/unset` 以及 `installer build-image` 自动通过该 Unix socket 交由以 `root` 运行的按需服务 `dotm.service`（`dotm __daemon`）执行，免 `sudo`、免输密码，且 `/etc/dotm/age/keys.txt` 保持 `root:root 0600` 不暴露给非 root 账号。SSH 远程接收端（`--bundle -` 与 `__sync-read`）同样在非 `root` 且 `/run/dotm/dotm.sock` 可连接时自动转发给本机特权服务，因此 SSH 登录账号属于 `dotm` 组时，远程 `plan`、`apply`、`diff`、`pull` 也无需 `--sudo` 或免密 `sudoers`。
 * **免 sudo 直接执行**：当发起账号是 `root`，或未启用 `dotm.socket` 但发起账号属于 `dotm` 系统组且本轮所有待变更资源（如仅涉及自己家目录的普通文件和用户服务）均具备读写权限时，直接在当前进程权限下完成锁获取、写入与落库，不调用 `sudo`。
 * **按需单次提权（回退路径）**：当 `/run/dotm/dotm.sock` 不可用或当前账号不属于 `dotm` 组，且本机 `apply` 预检识别出需要管理员权限的项目（如读取 `/etc/dotm/age/keys.txt`、安装官方软件包、切换 `aur_user` 执行 `paru`、修改 `/etc/`、管理系统服务、操作其他用户目录，或无法写入 `/var/lib/dotm/state.db` 与主机锁）时，在任何资源写入、绑定登记或动作执行之前明确说明原因，由发起端通过 `sudo` 启动本机目标端。交互时由 `sudo` 在终端认证；无交互终端时使用 `sudo -n`。授权失败或用户取消时返回非零，本次部署停止。
 

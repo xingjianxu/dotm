@@ -79,6 +79,11 @@ pub(super) enum Command {
     InitializeState,
     #[command(name = "__daemon", hide = true, disable_help_flag = true)]
     Daemon,
+    #[command(name = "__build-image", hide = true, disable_help_flag = true)]
+    BuildImage {
+        #[arg(long)]
+        output: PathBuf,
+    },
     #[command(name = "__reload-daemon", hide = true, disable_help_flag = true)]
     ReloadDaemon,
     #[command(name = "__install-apply", hide = true, disable_help_flag = true)]

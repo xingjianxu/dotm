@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -12,9 +13,9 @@ use zeroize::Zeroizing;
 use crate::config;
 
 use super::protocol::{
-    DEFAULT_SOCKET_PATH, ErrorPayload, ExitPayload, FrameTag, MAX_FRAME_BYTES, Request,
-    STREAM_CHUNK_BYTES, TargetRequest, read_frame, read_frame_zeroizing, write_frame,
-    write_request,
+    BuildImageRequest, DEFAULT_SOCKET_PATH, ErrorPayload, ExitPayload, FrameTag, ImageReadyPayload,
+    MAX_FRAME_BYTES, Request, STREAM_CHUNK_BYTES, TargetRequest, read_frame, read_frame_zeroizing,
+    recv_fd, write_frame, write_request,
 };
 
 pub struct Client {
@@ -364,6 +365,118 @@ impl Client {
                 "dotm daemon closed connection during config update",
             ))),
         }
+    }
+
+    pub fn build_image(
+        mut self,
+        request: BuildImageRequest,
+        mut input: impl Read + Send,
+        mut stderr: impl Write,
+    ) -> io::Result<(ImageReadyPayload, File)> {
+        write_request(&mut self.stream, Request::BuildImage(request))?;
+        let mut writer = self.stream.try_clone()?;
+        let mut reader = self.stream;
+
+        thread::scope(|scope| {
+            let sender = scope.spawn(move || -> io::Result<()> {
+                let mut buffer = Zeroizing::new(vec![0u8; STREAM_CHUNK_BYTES]);
+                loop {
+                    match input.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(count) => {
+                            if write_frame(&mut writer, FrameTag::StdinData, &buffer[..count])
+                                .is_err()
+                            {
+                                return Ok(());
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => return Err(error),
+                    }
+                }
+                let _ = write_frame(&mut writer, FrameTag::StdinEof, &[]);
+                Ok(())
+            });
+
+            let result = (|| -> io::Result<(ImageReadyPayload, File)> {
+                let mut ready: Option<(ImageReadyPayload, File)> = None;
+                loop {
+                    let Some((tag, payload)) = read_frame(&mut reader)? else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "dotm daemon closed connection during build-image",
+                        ));
+                    };
+                    match tag {
+                        FrameTag::StderrData => {
+                            stderr.write_all(&payload)?;
+                            stderr.flush()?;
+                        }
+                        FrameTag::ImageReady => {
+                            if ready.is_some() {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "dotm daemon sent duplicate image_ready frame",
+                                ));
+                            }
+                            let info: ImageReadyPayload = serde_json::from_slice(&payload)
+                                .map_err(|error| {
+                                    io::Error::new(io::ErrorKind::InvalidData, error)
+                                })?;
+                            let fd = recv_fd(&reader)?;
+                            ready = Some((info, File::from(fd)));
+                        }
+                        FrameTag::Exit => {
+                            let exit: ExitPayload =
+                                serde_json::from_slice(&payload).map_err(|error| {
+                                    io::Error::new(io::ErrorKind::InvalidData, error)
+                                })?;
+                            if exit.code == 0 {
+                                return ready.ok_or_else(|| {
+                                    io::Error::new(
+                                        io::ErrorKind::UnexpectedEof,
+                                        "dotm daemon exited without transferring disk image",
+                                    )
+                                });
+                            }
+                            return Err(io::Error::other(format!(
+                                "dotm daemon build-image failed with exit code {}",
+                                exit.code
+                            )));
+                        }
+                        FrameTag::Error => {
+                            let error: ErrorPayload =
+                                serde_json::from_slice(&payload).map_err(|error| {
+                                    io::Error::new(io::ErrorKind::InvalidData, error)
+                                })?;
+                            if error.message.contains("unknown variant `build_image`") {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::Unsupported,
+                                    "本机 dotm.service 版本过旧，不支持 build-image；请等待其空闲退出或重启 dotm.service 后重试",
+                                ));
+                            }
+                            return Err(error.into_io_error());
+                        }
+                        _ => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "unexpected frame from dotm daemon",
+                            ));
+                        }
+                    }
+                }
+            })();
+
+            let _ = reader.shutdown(Shutdown::Both);
+            let send_result = sender.join().expect("build-image input sender");
+            match result {
+                Ok(image) => {
+                    send_result?;
+                    Ok(image)
+                }
+                Err(error) => Err(error),
+            }
+        })
     }
 }
 

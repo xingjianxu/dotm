@@ -41,7 +41,7 @@ dotm ports get sshd --host lab
 | `dotm disk generate --host <名称> [--output <脚本>] [--arch-packages <目录>]` | 从主机声明生成独立的离线 Bash 脚本，默认写到当前目录的 `disk-<名称>.sh`。见[磁盘布局与离线安装](disks.md#disk-entry)。 |
 | `dotm disk prepare-packages --arch-root <目录> --output <目录>` | 为匹配的 Arch 基线准备签名的 Snapper 包集。见[离线软件安装](disks.md#disk-offline-setup)。 |
 | `dotm installer build --host <名称> [--output <脚本>] [--offline] [--mirror <URL>] [--identity <私钥路径> \| --no-identities]` | 在管理机为指定主机构建 Arch LiveCD 安装脚本和可选的配套离线归档。见[安装脚本](install.md)。 |
-| `dotm installer build-image --host <名称> [--output <镜像>] [--mirror <URL>] [--identity <私钥路径> \| --no-identities]` | 在原生 Arch Linux x86_64 管理机（root）构建可直接 `dd` 写入新硬盘的未压缩 GPT 裸盘镜像（默认 `install-<名称>.raw`），首次启动由 `systemd-repart.service` 扩容。见[安装脚本](install.md#build-image)。 |
+| `dotm installer build-image --host <名称> [--output <镜像>] [--mirror <URL>] [--identity <私钥路径> \| --no-identities]` | 在原生 Arch Linux x86_64 管理机（`dotm` 组账号启用 `dotm.socket` 时免 `sudo` 自动经 `/run/dotm/dotm.sock` 执行，否则需 `root`）构建可直接 `dd` 写入新硬盘的未压缩 GPT 裸盘镜像（默认 `install-<名称>.raw`，归调用者所有且权限 `0600`），首次启动由 `systemd-repart.service` 扩容。见[安装脚本](install.md#build-image)。 |
 | `plan` | 在目标端比较声明与实际状态，展示差异、待处理动作及删除候选。可用 `--verbose` 查看声明来源。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
 | `diff [路径]` | 对比上次成功部署、本次工作区内容与实机文件。支持 `--host <名称>`、`--sudo`、`--json`。 |

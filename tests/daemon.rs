@@ -11,12 +11,17 @@ use std::time::{Duration, Instant};
 use age::secrecy::{ExposeSecret, SecretString};
 use dotm::config::ConfigPaths;
 use dotm::daemon::protocol::{
-    Envelope, FrameTag, PROTOCOL_VERSION, Request, TargetRequest, read_frame, write_frame,
+    BuildImageIdentitySource, BuildImageRequest, Envelope, ErrorKindWire, ErrorPayload, FrameTag,
+    PROTOCOL_VERSION, Request, TargetRequest, read_frame, recv_fd, send_fd, write_error,
+    write_frame,
 };
 use dotm::daemon::{AuthPolicy, Client, Server, ServerConfig};
 use dotm::secrets;
 use dotm::state::StatePaths;
+use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::unistd::geteuid;
+use sha2::{Digest, Sha256};
+use std::os::fd::AsFd;
 use tempfile::TempDir;
 
 struct RunningServer {
@@ -84,6 +89,7 @@ fn test_config() -> ServerConfig {
         identity_path: None,
         machine_config: None,
         state_paths: None,
+        build_image_stage_root: None,
         inherit_env: false,
     }
 }
@@ -561,18 +567,263 @@ fn cli_daemon_commands_require_root() {
         return;
     }
     let bin = env!("CARGO_BIN_EXE_dotm");
-    for subcommand in ["__daemon", "__reload-daemon"] {
-        let output = Command::new(bin).arg(subcommand).output().unwrap();
+    for args in [
+        vec!["__daemon"],
+        vec!["__reload-daemon"],
+        vec!["__build-image", "--output", "/tmp/unused.raw"],
+    ] {
+        let output = Command::new(bin).args(&args).output().unwrap();
         assert!(
             !output.status.success(),
-            "expected {subcommand} to fail when non-root"
+            "expected {args:?} to fail when non-root"
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains("requires root") || stderr.contains("需要 root"),
-            "unexpected stderr for {subcommand}: {stderr}"
+            "unexpected stderr for {args:?}: {stderr}"
         );
     }
+}
+
+#[test]
+fn protocol_scm_rights_transfers_readonly_fd_with_cloexec() {
+    let temp = TempDir::new().unwrap();
+    let file_path = temp.path().join("payload.bin");
+    fs::write(&file_path, b"dotm-scm-rights-payload").unwrap();
+    let file = fs::File::open(&file_path).unwrap();
+
+    let (sender, receiver) = UnixStream::pair().unwrap();
+    send_fd(&sender, file.as_fd()).expect("send fd");
+    drop(file);
+    fs::remove_file(&file_path).unwrap();
+
+    let received = recv_fd(&receiver).expect("recv fd");
+    let flags = FdFlag::from_bits_truncate(fcntl(&received, FcntlArg::F_GETFD).unwrap());
+    assert!(flags.contains(FdFlag::FD_CLOEXEC));
+
+    let mut received_file = fs::File::from(received);
+    let mut content = Vec::new();
+    io::Read::read_to_end(&mut received_file, &mut content).unwrap();
+    assert_eq!(content, b"dotm-scm-rights-payload");
+}
+
+#[test]
+fn build_image_fd_transfer_and_stage_cleanup() {
+    let temp = TempDir::new().unwrap();
+    let stage_root = temp.path().join("stage-root").tap_mkdir();
+    let mock_bin = temp.path().join("mock-dotm.py");
+    let received_payload = temp.path().join("received.bin");
+    let mock_image_bytes = b"mock-raw-disk-image-bytes-0123456789";
+
+    fs::write(
+        &mock_bin,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, struct, sys
+
+assert sys.argv[1] == "__build-image"
+assert sys.argv[2] == "--output"
+output_path = sys.argv[3]
+
+req_len = struct.unpack(">I", sys.stdin.buffer.read(4))[0]
+req = json.loads(sys.stdin.buffer.read(req_len))
+assert req["host"] == "lab"
+assert req["identity_source"] == "system"
+payload = sys.stdin.buffer.read()
+open({received_payload:?}, "wb").write(payload)
+
+sys.stderr.write("mock build progress\n")
+sys.stderr.flush()
+
+with open(output_path, "wb") as f:
+    f.write(bytes({mock_image_bytes:?}))
+os.chmod(output_path, 0o600)
+
+summary = {{"schema": 1, "total_mib": 128, "repart_files": ["20-root.conf"]}}
+sys.stdout.write(json.dumps(summary) + "\n")
+sys.stdout.flush()
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&mock_bin, Permissions::from_mode(0o755)).unwrap();
+
+    let mut config = test_config();
+    config.executable = Some(mock_bin);
+    config.build_image_stage_root = Some(stage_root.clone());
+    config.inherit_env = true;
+    let server = RunningServer::start(temp.path(), config);
+
+    let request = BuildImageRequest {
+        host: "lab".to_owned(),
+        channel: "latest".to_owned(),
+        cli_mirror: None,
+        host_mirror: None,
+        bundle_sha256: "a".repeat(64),
+        age_recipient: Some("age1example".to_owned()),
+        identity_source: BuildImageIdentitySource::System,
+        has_initial_password: false,
+    };
+    let mut stderr = Vec::new();
+    let (ready, mut image_file) = server
+        .connect()
+        .build_image(request, io::Cursor::new(b"hello-build-stream"), &mut stderr)
+        .unwrap_or_else(|err| {
+            panic!(
+                "build_image via daemon failed: {err}; stderr={}",
+                String::from_utf8_lossy(&stderr)
+            )
+        });
+
+    assert_eq!(String::from_utf8_lossy(&stderr), "mock build progress\n");
+    assert_eq!(fs::read(&received_payload).unwrap(), b"hello-build-stream");
+    assert_eq!(ready.summary["total_mib"], 128);
+    assert_eq!(ready.size_bytes, mock_image_bytes.len() as u64);
+    let expected_sha = format!("{:x}", Sha256::digest(mock_image_bytes));
+    assert_eq!(ready.sha256, expected_sha);
+
+    // Stage directory must already be removed before the client even finishes reading the FD.
+    let remaining: Vec<_> = fs::read_dir(&stage_root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "expected stage directory to be deleted immediately, remaining: {remaining:?}"
+    );
+
+    let mut content = Vec::new();
+    io::Read::read_to_end(&mut image_file, &mut content).unwrap();
+    assert_eq!(content, mock_image_bytes);
+}
+
+#[test]
+fn build_image_disconnect_terminates_child_and_cleans_stage() {
+    let temp = TempDir::new().unwrap();
+    let stage_root = temp.path().join("stage-root").tap_mkdir();
+    let ready_marker = temp.path().join("child.ready");
+    let sigterm_marker = temp.path().join("child.sigterm");
+    let mock_bin = temp.path().join("mock-dotm-hang.py");
+
+    fs::write(
+        &mock_bin,
+        format!(
+            r#"#!/usr/bin/env python3
+import pathlib, signal, sys, time
+
+def on_term(_sig, _frame):
+    pathlib.Path({sigterm_marker:?}).write_text("terminated\n")
+    sys.exit(143)
+
+signal.signal(signal.SIGTERM, on_term)
+_ = sys.stdin.buffer.read()
+pathlib.Path({ready_marker:?}).write_text("ready\n")
+while True:
+    time.sleep(0.05)
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&mock_bin, Permissions::from_mode(0o755)).unwrap();
+
+    let mut config = test_config();
+    config.executable = Some(mock_bin);
+    config.build_image_stage_root = Some(stage_root.clone());
+    config.inherit_env = true;
+    let server = RunningServer::start(temp.path(), config);
+
+    let mut stream = UnixStream::connect(&server.socket_path).unwrap();
+    let request = BuildImageRequest {
+        host: "lab".to_owned(),
+        channel: "latest".to_owned(),
+        cli_mirror: None,
+        host_mirror: None,
+        bundle_sha256: "b".repeat(64),
+        age_recipient: None,
+        identity_source: BuildImageIdentitySource::None,
+        has_initial_password: false,
+    };
+    let envelope = Envelope {
+        version: PROTOCOL_VERSION,
+        request: Request::BuildImage(request),
+    };
+    write_frame(
+        &mut stream,
+        FrameTag::Request,
+        &serde_json::to_vec(&envelope).unwrap(),
+    )
+    .unwrap();
+    write_frame(&mut stream, FrameTag::StdinEof, &[]).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready_marker.exists() {
+        assert!(Instant::now() < deadline, "mock child never became ready");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // Disconnect client abruptly.
+    drop(stream);
+
+    let term_deadline = Instant::now() + Duration::from_secs(10);
+    while !sigterm_marker.exists() {
+        assert!(
+            Instant::now() < term_deadline,
+            "daemon did not send SIGTERM on client disconnect"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let cleanup_deadline = Instant::now() + Duration::from_secs(5);
+    while fs::read_dir(&stage_root).unwrap().next().is_some() {
+        assert!(
+            Instant::now() < cleanup_deadline,
+            "daemon did not clean stage directory after abort"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn build_image_legacy_daemon_error_hint() {
+    let temp = TempDir::new().unwrap();
+    let socket_path = temp.path().join("legacy.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_frame(&mut stream).unwrap();
+        write_error(
+            &mut stream,
+            &ErrorPayload {
+                kind: ErrorKindWire::InvalidData,
+                message: "invalid daemon request: unknown variant `build_image`, expected one of `target`, `sync_read`".to_owned(),
+                exit_code: None,
+            },
+        )
+        .unwrap();
+    });
+
+    let client = Client::connect_to(&socket_path, Some(geteuid().as_raw()))
+        .unwrap()
+        .unwrap();
+    let request = BuildImageRequest {
+        host: "lab".to_owned(),
+        channel: "latest".to_owned(),
+        cli_mirror: None,
+        host_mirror: None,
+        bundle_sha256: "c".repeat(64),
+        age_recipient: None,
+        identity_source: BuildImageIdentitySource::None,
+        has_initial_password: false,
+    };
+    let err = client
+        .build_image(request, io::empty(), &mut io::sink())
+        .unwrap_err();
+    handle.join().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    assert!(
+        err.to_string().contains("dotm.service 版本过旧"),
+        "unexpected error: {err}"
+    );
 }
 
 trait TapMkdir {

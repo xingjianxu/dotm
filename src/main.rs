@@ -47,6 +47,7 @@ fn run() -> io::Result<u8> {
         Command::ImportRead => import_cli::serve(),
         Command::InitializeState => initialize_state(),
         Command::Daemon => dotm::daemon::server::serve_production().map(|()| 0),
+        Command::BuildImage { output } => install_cli::serve_build_image(output),
         Command::ReloadDaemon => reload_daemon(),
         Command::InstallApply { .. } => plan_cli::install(),
         Command::ActionEnvExec(options) => options.run(true),
