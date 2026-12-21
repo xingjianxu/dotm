@@ -599,6 +599,44 @@ fn native_boot_uses_default_kernel_and_packages_on_the_default_system_esp() {
 }
 
 #[test]
+fn installer_requires_a_release_that_can_apply_account_sudo_rules() {
+    for (source, enabled) in [
+        ("default_user 'alice'", true),
+        ("default_user 'alice', nopasswd: false", false),
+    ] {
+        let site = Workspace::new();
+        site.host(source);
+        success(site.generate(&[]));
+        let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+        let requirements = json_payload(&script, "requirements.json");
+        assert_eq!(
+            requirements["required_capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|capability| capability == "account_sudoers"),
+            enabled,
+            "{requirements}"
+        );
+        let install = json_payload(&script, "install.json");
+        let bundle = read_verified(
+            &payload(&script, "bundle.tar.zst").unwrap(),
+            install["bundle_sha256"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            bundle.manifest.declarations.iter().any(|item| {
+                item.kind == "account_sudoers" && item.arguments == [serde_json::json!("alice")]
+            }),
+            enabled
+        );
+        assert!(bundle.manifest.declarations.iter().any(|item| {
+            item.kind == "ensure_user" && item.arguments == [serde_json::json!("alice")]
+        }));
+    }
+}
+
+#[test]
 fn native_boot_reuses_the_ordered_host_declaration_in_the_install_payload() {
     let site = Workspace::new();
     site.host(

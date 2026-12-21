@@ -48,7 +48,7 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
     put(
         root,
         "hosts/lab.rb",
-        "default_user 'alice'\nuse_feature 'demo'\n",
+        "default_user 'alice', nopasswd: false\nuse_feature 'demo'\n",
     );
     put(
         root,
@@ -391,7 +391,7 @@ fn package_bundle_requires_package_support_and_preserves_host_default_user() {
     put(
         root,
         "hosts/lab.rb",
-        "default_user 'alice'\naur_packages 'hello'\n",
+        "default_user 'alice', nopasswd: false\naur_packages 'hello'\n",
     );
     let result = info(build(root, home.path(), false));
     let verified = read_verified(&fs::read(result.path).unwrap(), &result.sha256).unwrap();
@@ -412,7 +412,7 @@ fn bundle_requires_actions_environment_and_packages_in_one_manifest() {
     put(
         root,
         "hosts/lab.rb",
-        "default_user 'alice'\naur_packages 'hello'\nenv 'EDITOR', 'vim'\naction 'refresh', watch: ['/tmp/dotm-capability'], command: ['/bin/true']\n",
+        "default_user 'alice', nopasswd: false\naur_packages 'hello'\nenv 'EDITOR', 'vim'\naction 'refresh', watch: ['/tmp/dotm-capability'], command: ['/bin/true']\n",
     );
     let result = info(build(root, home.path(), false));
     let verified = read_verified(&fs::read(result.path).unwrap(), &result.sha256).unwrap();
@@ -861,7 +861,7 @@ fn systemd_mount_automount_and_tmpfiles_dsl_render_and_capabilities() {
         workspace.path(),
         "hosts/lab.rb",
         r#"
-default_user "alice"
+default_user "alice", nopasswd: false
 
 m = systemd.mount "/mnt/my-data", enabled: true do
   description "Data volume"
@@ -1042,7 +1042,12 @@ end
 
     let built = info(output);
     let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
-    for decl in &bundle.manifest.declarations {
+    for decl in bundle
+        .manifest
+        .declarations
+        .iter()
+        .filter(|decl| decl.kind.starts_with("systemd_"))
+    {
         assert_eq!(decl.attributes["scope"], "system", "{decl:?}");
         assert_eq!(decl.target_user, None, "{decl:?}");
     }
@@ -1294,13 +1299,18 @@ fn login_shell_is_user_scoped_and_requires_a_target_capability() {
     put(
         root,
         "hosts/lab.rb",
-        "default_user 'alice'\nlogin_shell default('/usr/bin/fish'), on_withdrawal: '/usr/bin/bash'\nfor_user('bob') { login_shell nil }\n",
+        "default_user 'alice', nopasswd: false\nlogin_shell default('/usr/bin/fish'), on_withdrawal: '/usr/bin/bash'\nfor_user('bob') { login_shell nil }\n",
     );
     let result = info(build(root, home.path(), false));
     let verified = read_verified(&fs::read(result.path).unwrap(), &result.sha256).unwrap();
     assert_eq!(verified.manifest.format_version, 2);
     assert_eq!(verified.manifest.required_capabilities, ["login_shell"]);
-    let declarations = &verified.manifest.declarations;
+    let declarations: Vec<_> = verified
+        .manifest
+        .declarations
+        .iter()
+        .filter(|declaration| declaration.kind == "login_shell")
+        .collect();
     assert_eq!(declarations.len(), 2);
     assert_eq!(declarations[0].target_user.as_deref(), Some("alice"));
     assert_eq!(declarations[1].target_user.as_deref(), Some("bob"));

@@ -366,7 +366,19 @@ fn can_use_the_host_port_table_without_extra_accounts_or_account_defaults() {
             "default_user 'xingjian'\nport :sshd, 2201\n{BASE}, uid: nil, groups: nil, ssh_extra_users: []"
         ),
     );
-    let account = declaration(&built, "ensure_user", "xingjian");
+    let accounts: Vec<_> = built
+        .manifest
+        .declarations
+        .iter()
+        .filter(|decl| {
+            decl.kind == "ensure_user"
+                && decl.arguments == [json!("xingjian")]
+                && !decl.attributes.is_empty()
+        })
+        .collect();
+    let [account] = accounts.as_slice() else {
+        panic!("expected one account declaration with explicit attributes")
+    };
     assert_eq!(json!(account.attributes), json!({"home": "/home/xingjian"}));
     let config = file_text(&built, "/etc/ssh/sshd_config");
     assert!(config.contains("\nPort 2201\n"));
@@ -395,7 +407,19 @@ use_module "system/users", users: {{ "xingjian" => {{ uid: 1500, home: "/srv/hom
     );
     let shell = login_shell(&built, "xingjian");
     assert_eq!(shell.attributes["shell"]["value"]["path"], "/usr/bin/fish");
-    let account = declaration(&built, "ensure_user", "xingjian");
+    let accounts: Vec<_> = built
+        .manifest
+        .declarations
+        .iter()
+        .filter(|decl| {
+            decl.kind == "ensure_user"
+                && decl.arguments == [json!("xingjian")]
+                && !decl.attributes.is_empty()
+        })
+        .collect();
+    let [account] = accounts.as_slice() else {
+        panic!("expected one account declaration with explicit attributes")
+    };
     assert_eq!(
         json!(account.attributes),
         json!({"home": "/srv/home/xingjian", "uid": 1500})

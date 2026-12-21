@@ -21,7 +21,7 @@ dotfiles/
 `hosts/arch-laptop.rb`：
 
 ```ruby
-default_user "alice"
+default_user "alice", nopasswd: false
 use_feature "editor", theme: "dark"
 ```
 

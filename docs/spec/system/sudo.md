@@ -4,6 +4,8 @@
 
 `system/sudo` 声明 `scope :system`，每台主机合并为一个系统级实例，负责安装 Arch 官方 `sudo` 软件包并管理 `/etc/sudoers.d/50-<dropin>` 规则文件。多个 `feature` 可各自声明所需的默认项与授权规则，由主机入口汇总、覆盖或取消。已设置 `default_user` 的主机可直接调用而无需包裹 `for_system`；显式置于 `for_user` 块内时输出构建告警并仍在系统作用域求值。[内置模块解析与合并](../declarations.md#builtin)
 
+账号声明的 `nopasswd:` 由 `account` 汇总到 `/etc/sudoers.d/50-dotm-account-sudo`。账号规则生效或待撤回期间，此路径由账号功能专用。本模块可在其他 drop-in 声明细粒度规则。[账号免密 sudo](../system-resources.md#账号免密-sudo)
+
 ```ruby
 use_module "system/sudo",
   rules: {

@@ -13,7 +13,7 @@ fn workspace(code: &str) -> TempDir {
     fs::create_dir(root.path().join("hosts")).unwrap();
     fs::write(
         root.path().join("hosts/lab.rb"),
-        format!("default_user 'alice'\n{code}"),
+        format!("default_user 'alice', nopasswd: false\n{code}"),
     )
     .unwrap();
     root
@@ -74,7 +74,12 @@ fn settings(result: &Evaluation) -> Value {
 #[test]
 fn package_only_and_optional_files() {
     let installed = build("use_module 'ai/pi'");
-    let [package] = installed.declarations.as_slice() else {
+    let declarations: Vec<_> = installed
+        .declarations
+        .iter()
+        .filter(|item| item.module_origin.is_some())
+        .collect();
+    let [package] = declarations.as_slice() else {
         panic!("expected only the Pi package")
     };
     assert_eq!(package.kind, "aur_packages");
@@ -82,7 +87,8 @@ fn package_only_and_optional_files() {
     assert!(
         build("use_module 'ai/pi', package: nil")
             .declarations
-            .is_empty()
+            .iter()
+            .all(|item| item.module_origin.is_none())
     );
 
     let result = build(
@@ -183,7 +189,7 @@ fn host_resolves_per_provider_conflicts_and_cancels_inherited_entries() {
     let error = evaluate(root.path(), "lab").unwrap_err().to_string();
     assert!(error.contains("providers"), "{error}");
     fs::write(root.path().join("hosts/lab.rb"),format!(
-        "default_user 'alice'\n{features}\nuse_module 'ai/pi', providers: {{openai: {{api_key_secret: '@/secrets/chosen.age'}}, google: nil}}, extra_config: {{theme: nil}}"
+        "default_user 'alice', nopasswd: false\n{features}\nuse_module 'ai/pi', providers: {{openai: {{api_key_secret: '@/secrets/chosen.age'}}, google: nil}}, extra_config: {{theme: nil}}"
     )).unwrap();
     let result = evaluate(root.path(), "lab").unwrap();
     assert!(result.inputs.reusable);

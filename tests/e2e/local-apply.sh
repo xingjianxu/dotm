@@ -53,7 +53,7 @@ mkdir "$outside"
 printf 'outside-sentinel' > "$outside/file"
 ln -s "$outside" /home/alice/trap
 cat > "$manifest" <<'RUBY'
-default_user "alice"
+default_user "alice", nopasswd: false
 file "~/a-valid", content: "do not write"
 file "~/trap/file", content: "replacement", owner: "alice"
 directory "~/trap/subdir"
@@ -84,7 +84,7 @@ matching=/home/alice/.config/demo/matching
 new=/home/alice/.config/demo/new
 matching_before=$(stamp "$matching")
 cat > "$manifest" <<'RUBY'
-default_user "alice"
+default_user "alice", nopasswd: false
 directory "~/.config/demo", mode: 0o700
 file "~/.config/demo/matching", content: "same", mode: 0o600
 file "~/.config/demo/new", content: "new", mode: 0o600
@@ -118,7 +118,7 @@ printf 'previous backup' > "$app.bak"
 mkdir "$app.bak.1"
 printf 'race original' > "$race"
 cat > "$manifest" <<'RUBY'
-default_user "alice"
+default_user "alice", nopasswd: false
 file "~/.config/demo/app.conf", content: "new app", mode: 0o644
 file "~/.config/demo/race.conf", content: "new race"
 file "~/.config/demo/race.conf.bak.1", content: "declared"
@@ -236,7 +236,7 @@ mount --bind "$base/permissions-run" /run
 printf '%s\n' lab > /proc/sys/kernel/hostname
 install -d -o dotm_member -g dotm_member -m 0500 /home/dotm_member/reopen
 cat > "$manifest" <<'RUBY'
-default_user "dotm_member"
+default_user "dotm_member", nopasswd: false
 directory "~/reopen", mode: 0o700
 file "~/reopen/demo", content: "member", mode: 0o600
 RUBY

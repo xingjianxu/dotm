@@ -872,6 +872,12 @@ fn attention(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
             }
             rows.push(row);
         }
+        for path in items(&report["automatic_withdrawals"])
+            .iter()
+            .filter_map(Value::as_str)
+        {
+            rows.push(Row::new(Mark::Delete, clean(path)).status("将自动撤回"));
+        }
         for environment in items(&report["environment"]) {
             for notice in items(&environment["overrides"]) {
                 if let (Some(name), Some(path)) = (notice["name"].as_str(), notice["path"].as_str())

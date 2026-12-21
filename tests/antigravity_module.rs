@@ -17,10 +17,14 @@ fn declares_only_the_aur_package_once_per_host() {
 
     let evaluated = evaluate(root.path(), "lab").unwrap();
     assert!(evaluated.inputs.reusable);
-    let [declaration] = evaluated.declarations.as_slice() else {
+    let packages: Vec<_> = evaluated
+        .declarations
+        .iter()
+        .filter(|declaration| declaration.kind == "aur_packages")
+        .collect();
+    let [declaration] = packages.as_slice() else {
         panic!("expected exactly one host package declaration");
     };
-    assert_eq!(declaration.kind, "aur_packages");
     assert_eq!(declaration.arguments, [json!("antigravity-cli")]);
     assert_eq!(declaration.target_user, None);
     assert!(declaration.source.builtin);

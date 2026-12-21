@@ -51,11 +51,27 @@ fn defaults_to_the_fish_package_and_shortcuts_with_plugins_disabled() {
     let root = workspace();
     host(&root, "default_user 'alice'\nuse_module 'shell/fish'");
     let evaluation = evaluate(root.path(), "lab").unwrap();
-    assert_eq!(evaluation.declarations.len(), 3);
+    assert_eq!(
+        evaluation
+            .declarations
+            .iter()
+            .filter(|item| item
+                .module_origin
+                .as_ref()
+                .is_some_and(|origin| origin.name == "builtin/shell/fish"))
+            .count(),
+        3
+    );
     let package = evaluation
         .declarations
         .iter()
-        .find(|item| item.kind == "packages")
+        .find(|item| {
+            item.kind == "packages"
+                && item
+                    .module_origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.name == "builtin/shell/fish")
+        })
         .unwrap();
     assert_eq!(package.arguments, [json!("fish")]);
     let startup = config(&evaluation, "alice", DROPIN);
@@ -88,7 +104,8 @@ fn disabling_shortcuts_skips_empty_settings() {
         evaluate(root.path(), "lab")
             .unwrap()
             .declarations
-            .is_empty()
+            .iter()
+            .all(|item| item.module_origin.is_none())
     );
 }
 
@@ -254,7 +271,12 @@ fn fish_module_sets_or_releases_the_login_shell() {
             ),
         );
         let evaluation = evaluate(root.path(), "lab").unwrap();
-        let [shell] = evaluation.declarations.as_slice() else {
+        let rendered: Vec<_> = evaluation
+            .declarations
+            .iter()
+            .filter(|item| item.module_origin.is_some())
+            .collect();
+        let [shell] = rendered.as_slice() else {
             panic!("expected one login shell declaration for as_login_shell: {switch}");
         };
         assert_eq!(shell.kind, "login_shell");
@@ -301,7 +323,17 @@ end"#
         );
         let evaluation = evaluate(root.path(), "lab").unwrap();
         assert!(evaluation.inputs.reusable);
-        assert_eq!(evaluation.declarations.len(), 7);
+        assert_eq!(
+            evaluation
+                .declarations
+                .iter()
+                .filter(|item| item
+                    .module_origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.name == "builtin/shell/fish"))
+                .count(),
+            7
+        );
         let snippet = config(&evaluation, "alice", DROPIN);
         assert!(snippet.contains("set -gx proxy 'override'"));
         assert!(snippet.contains("set -gx PROXY '$HOME'"));
@@ -354,7 +386,17 @@ fn only_autoload_scripts_do_not_take_over_the_startup_snippet() {
         "default_user 'alice'\nuse_module 'shell/fish', package: nil, shortcuts: false, functions: {foo: 'true', Foo: 'false'}, completions: {'g++' => 'complete -c g++ -l help'}",
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();
-    assert_eq!(evaluation.declarations.len(), 3);
+    assert_eq!(
+        evaluation
+            .declarations
+            .iter()
+            .filter(|item| item
+                .module_origin
+                .as_ref()
+                .is_some_and(|origin| origin.name == "builtin/shell/fish"))
+            .count(),
+        3
+    );
     for (path, text) in [
         ("functions/foo.fish", "true"),
         ("functions/Foo.fish", "false"),
@@ -543,7 +585,7 @@ fn builtin_shell_uses_fish_module_for_the_login_shell_and_interactive_setup() {
     let packages: std::collections::BTreeSet<_> = evaluation
         .declarations
         .iter()
-        .filter(|item| item.kind == "packages")
+        .filter(|item| item.kind == "packages" && item.source.path != "hosts/lab.rb")
         .flat_map(|item| item.arguments.iter().map(|arg| arg.as_str().unwrap()))
         .collect();
     assert_eq!(
@@ -601,7 +643,7 @@ end
     let packages: Vec<_> = evaluation
         .declarations
         .iter()
-        .filter(|item| item.kind == "packages")
+        .filter(|item| item.kind == "packages" && item.source.path != "hosts/lab.rb")
         .collect();
     assert_eq!(packages.len(), 1);
     assert_eq!(packages[0].arguments, [json!("fzf"), json!("ripgrep")]);

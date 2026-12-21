@@ -287,7 +287,7 @@ fn openssh_modules_append_extra_config_and_skip_packages() {
             root,
             "hosts/lab.rb",
             format!(
-                "default_user 'alice'\nuse_module 'network/ssh', package: nil, extra_config: {ssh}\nuse_module 'network/sshd', package: nil, ports: 2222, extra_config: {sshd}\n"
+                "default_user 'alice', nopasswd: false\nuse_module 'network/ssh', package: nil, extra_config: {ssh}\nuse_module 'network/sshd', package: nil, ports: 2222, extra_config: {sshd}\n"
             ),
         );
         let result = evaluation(root, "lab");
@@ -549,7 +549,12 @@ fn renders_mixed_entrypoints_for_each_user_and_tracks_inputs() {
     let result = evaluation(root, "lab");
     assert_eq!(result["host"], "lab");
     assert_eq!(result["inputs"]["reusable"], true);
-    let declarations = result["declarations"].as_array().unwrap();
+    let declarations: Vec<_> = result["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|decl| !decl["feature_calls"].as_array().unwrap().is_empty())
+        .collect();
     assert_eq!(declarations.len(), 8);
     for (offset, user, greeting) in [(0, "alice", "hello"), (4, "bob", "bye")] {
         let file = &declarations[offset + 1];
@@ -1675,11 +1680,16 @@ fn modules_merge_diamond_calls_once_per_host_and_user() {
         "<%= params[:email] %> <%= params[:editor] %> <%= params[:aliases].keys.join(',') %> <%= params[:aliases][:st] %>",
     );
     let first = evaluation(root, "one");
-    let declarations = first["declarations"].as_array().unwrap();
+    let declarations: Vec<_> = first["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "file")
+        .collect();
     assert_eq!(declarations.len(), 2);
     let alice = declarations
         .iter()
-        .find(|row| row["target_user"] == "alice")
+        .find(|row| row["kind"] == "file" && row["target_user"] == "alice")
         .unwrap();
     assert_eq!(alice["content"]["bytes"], "YWxpY2UgaHggbGcsc3QgaG9zdA==");
     assert_eq!(alice["module_origin"]["calls"].as_array().unwrap().len(), 3);
@@ -1705,15 +1715,18 @@ fn modules_merge_diamond_calls_once_per_host_and_user() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["target_user"] == "alice")
+        .find(|row| row["kind"] == "file" && row["target_user"] == "alice")
         .unwrap();
     assert_eq!(alice["content"], reordered_alice["content"]);
     let second = evaluation(root, "two");
-    assert_eq!(second["declarations"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        second["declarations"][0]["content"]["bytes"],
-        "b3RoZXIgZWQgIA=="
-    );
+    let second_files: Vec<_> = second["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "file")
+        .collect();
+    assert_eq!(second_files.len(), 1);
+    assert_eq!(second_files[0]["content"]["bytes"], "b3RoZXIgZWQgIA==");
 }
 
 #[test]
@@ -1813,6 +1826,7 @@ file "~/after", content: "5"
         .as_array()
         .unwrap()
         .iter()
+        .filter(|decl| decl["kind"] == "file")
         .map(|decl| decl["target_user"].as_str())
         .collect();
     assert_eq!(

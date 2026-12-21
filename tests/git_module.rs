@@ -28,6 +28,19 @@ fn rendered(file: &Declaration<FileContent>) -> &str {
     std::str::from_utf8(bytes).unwrap()
 }
 
+fn module_declarations(evaluation: &dotm::build::Evaluation) -> Vec<&Declaration> {
+    evaluation
+        .declarations
+        .iter()
+        .filter(|declaration| {
+            declaration
+                .module_origin
+                .as_ref()
+                .is_some_and(|origin| origin.name == "builtin/dev/git")
+        })
+        .collect()
+}
+
 #[test]
 fn defaults_to_the_official_package_and_only_manages_requested_configuration() {
     let root = workspace();
@@ -37,7 +50,8 @@ fn defaults_to_the_official_package_and_only_manages_requested_configuration() {
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
-    let [package] = evaluation.declarations.as_slice() else {
+    let declarations = module_declarations(&evaluation);
+    let [package] = declarations.as_slice() else {
         panic!("expected only the package");
     };
     assert_eq!(package.kind, "packages");
@@ -49,7 +63,7 @@ fn defaults_to_the_official_package_and_only_manages_requested_configuration() {
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
-    assert!(evaluation.declarations.is_empty());
+    assert!(module_declarations(&evaluation).is_empty());
 }
 
 #[test]
@@ -94,7 +108,7 @@ end
         );
         let evaluation = evaluate(root.path(), "lab").unwrap();
         assert!(evaluation.inputs.reusable);
-        let mut files = evaluation.declarations.iter().collect::<Vec<_>>();
+        let mut files = module_declarations(&evaluation);
         files.sort_by_key(|file| file.target_user.as_deref());
         let [alice, bob] = files.as_slice() else {
             panic!("expected only the two users' configuration files");
@@ -183,7 +197,10 @@ fn renamed_builtin_rejects_the_old_name() {
     assert!(error.contains("development/git"), "{error}");
 
     host(&root, "default_user 'alice'\nuse_module 'dev/git'");
-    assert_eq!(evaluate(root.path(), "lab").unwrap().declarations.len(), 1);
+    assert_eq!(
+        module_declarations(&evaluate(root.path(), "lab").unwrap()).len(),
+        1
+    );
 }
 
 #[test]
@@ -210,7 +227,8 @@ for_user("bob") { use_module "dev/git", package: nil }
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
-    let [file] = evaluation.declarations.as_slice() else {
+    let declarations = module_declarations(&evaluation);
+    let [file] = declarations.as_slice() else {
         panic!("expected only Alice's configuration file");
     };
     assert_eq!(file.target_user.as_deref(), Some("alice"));
@@ -377,7 +395,8 @@ use_module "dev/git", package: nil, credentials: {
 "#,
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();
-    let [file] = evaluation.declarations.as_slice() else {
+    let declarations = module_declarations(&evaluation);
+    let [file] = declarations.as_slice() else {
         panic!("expected only the credentials file");
     };
     assert_eq!(file.arguments, [json!("~/.git-credentials")]);

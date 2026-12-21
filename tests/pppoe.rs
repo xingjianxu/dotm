@@ -119,7 +119,7 @@ fn defaults_enable_one_line_and_stage_a_sensitive_peer() {
     put(
         root,
         "hosts/lab.rb",
-        &format!("default_user 'operator'\n{MODULE}, {REQUIRED}\n"),
+        &format!("default_user 'operator', nopasswd: false\n{MODULE}, {REQUIRED}\n"),
     );
     let result = lab(root);
     let entries = &result.declarations;

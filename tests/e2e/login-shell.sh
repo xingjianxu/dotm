@@ -74,8 +74,7 @@ done
 diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 
 manifest <<'RUBY'
-default_user "dotmshmissing"
-login_shell "/usr/bin/bash"
+for_user("dotmshmissing") { login_shell "/usr/bin/bash" }
 RUBY
 for role in a b; do
     record 4 "$role-missing" dotm_target "$role" plan
@@ -84,7 +83,7 @@ for role in a b; do
 done
 
 manifest <<'RUBY'
-default_user "dotmsha"
+default_user "dotmsha", nopasswd: false
 login_shell "/usr/bin/printf"
 RUBY
 for role in a b; do
@@ -94,7 +93,7 @@ for role in a b; do
 done
 
 manifest <<'RUBY'
-default_user "dotmsha"
+default_user "dotmsha", nopasswd: false
 packages "fish"
 login_shell "/usr/bin/fish", on_withdrawal: "/usr/bin/bash"
 file "~/.config/fish/conf.d/50-dotm-proof.fish", content: "if true\n",
@@ -111,7 +110,7 @@ for role in a b; do
 done
 
 manifest <<'RUBY'
-default_user "dotmsha"
+default_user "dotmsha", nopasswd: false
 packages "fish"
 account "dotmshnew"
 login_shell default("/usr/bin/bash")
@@ -177,7 +176,7 @@ GUEST
 done
 
 manifest <<'RUBY'
-default_user "dotmsha"
+default_user "dotmsha", nopasswd: false
 packages "fish"
 file "~/.config/fish/conf.d/50-dotm-proof.fish", content: "set -gx DOTM_LOGIN_SHELL_TEST active\n",
   validate: ["/usr/bin/fish", "--no-config", "--no-execute", "%s"]
@@ -201,7 +200,7 @@ for role in a b; do
 done
 
 manifest <<'RUBY'
-default_user "dotmsha"
+default_user "dotmsha", nopasswd: false
 packages "fish"
 file "~/.config/fish/conf.d/50-dotm-proof.fish", content: "set -gx DOTM_LOGIN_SHELL_TEST active\n",
   validate: ["/usr/bin/fish", "--no-config", "--no-execute", "%s"]

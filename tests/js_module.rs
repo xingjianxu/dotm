@@ -17,6 +17,7 @@ fn build(root: &TempDir, body: &str) -> Evaluation {
         build
             .declarations
             .iter()
+            .filter(|item| item.module_origin.is_some())
             .all(|item| { item.kind == "packages" && item.target_user.is_none() })
     );
     build
@@ -26,6 +27,7 @@ fn packages(build: &Evaluation) -> Vec<&str> {
     let mut names: Vec<_> = build
         .declarations
         .iter()
+        .filter(|item| item.kind == "packages")
         .flat_map(|item| &item.arguments)
         .map(|name| name.as_str().unwrap())
         .collect();
@@ -50,7 +52,7 @@ fn defaults_to_one_system_toolchain_without_npm_actions_or_user_environment() {
     ];
     for body in [
         "use_module 'dev/js'",
-        "default_user 'alice'\nuse_module 'dev/js'\nfor_user('bob') { use_module 'dev/js' }",
+        "default_user 'alice', nopasswd: false\nuse_module 'dev/js'\nfor_user('bob') { use_module 'dev/js' }",
     ] {
         assert_eq!(packages(&build(&root, body)), expected);
     }

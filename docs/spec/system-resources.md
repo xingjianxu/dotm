@@ -4,7 +4,7 @@
 
 ## 账号、linger 与登录 shell
 
-`default_user` 指定用户级声明的默认账号，`for_user` 可以为其他用户分别启用 feature，`for_system` 可随时切回系统上下文。`account(name, ...)` 是主机全局声明，显式创建缺少的账号或校正已有账号的受管属性。仅引用不存在的账号会给出提示。可用 [`system/users` 内置模块](system/users.md) 集中声明多个账号。
+`default_user` 指定用户级声明的默认账号，`for_user` 可以为其他用户分别启用 feature，`for_system` 可随时切回系统上下文。`account(name, ...)` 是主机全局声明，创建缺少的账号或校正已有账号的受管属性。主机最终设置的 `default_user` 和 [`system/users` 内置模块](system/users.md) 都调用同一个 `account` 原语。`for_user` 引用缺少的账号时给出提示。
 
 ### `account` 属性
 
@@ -18,12 +18,25 @@
 | `groups:`、`groups_mode:`、`remove_groups:` | 附加组加入与移除清单见下述合并规则。 |
 | `nologin:` | 布尔值，为 `true` 时设置 `/usr/bin/nologin`。此路径须可执行，无需列在 `/etc/shells` 中。 |
 | `password_hash:`、`locked:` | 密码哈希仅接受单个 `:raw` age 敏感引用，如 `secret("alice.password_hash.age")`。`locked:` 用布尔值控制密码锁定。 |
+| `nopasswd:` | 布尔值。为 `true` 时允许该账号免密 sudo 执行任意命令，为 `false` 时取消账号声明授予的免密。省略时继承其他声明。 |
 
 所有可选属性均支持 `default(...)` 与 `force(...)`。标量按属性独立裁决，密码密文引用按内容优先级裁决，同一最高优先级的不同引用报冲突。组名接受单个字符串或字符串数组，去重后按名称排序。
 
 - `groups_mode: :append` 为默认模式。跨声明分别对 `groups:` 和 `remove_groups:` 取并集。应用以当前附加组为基础加入前者、移除后者，两集合重叠时报错。
 - `groups_mode: :exact` 把每条 `groups:` 清单作为整体按优先级择一，显式 `groups: []` 清空附加组，省略 `groups:` 则保留。存在 `remove_groups:` 声明时拒绝该模式。两种模式均排除主组，`remove_groups:` 不接受空清单。
 - 构建和目标预检均拒绝为 `root` 设置 `system:`、`uid:`、`primary_group:`、`home:`、`create_home:`、`move_home:` 及 `groups_mode: :exact`。
+
+### 账号免密 sudo
+
+`default_user "alice"` 为最终默认账号声明存在并默认授予免密 sudo。每次设置仍影响随后的用户级声明。只有最后一次设置的账号参与这项账号声明，使用同名 `account` 或 `system/users` 声明补充家目录、UID、附加组等属性。
+
+`default_user "alice", nopasswd: false` 显式关闭默认账号的免密权限，`true` 显式开启。该关键字显式提供时优先于同名账号的其他声明。省略时，先按 `account` 标量优先级合并其他显式值，随后才采用默认用户隐式的 `true`。其余账号仅当合并值为 `true` 时获得授权。`root` 无需生成免密规则。
+
+存在免密授权时，dotm 声明依赖 Arch 官方 `sudo` 软件包，并管理 `/etc/sudoers.d/50-dotm-account-sudo`。目标端核对受权账号是唯一且与 NSS 一致的本地账号。文件按账号名排序，每个账号一条 `ALL=(ALL:ALL) NOPASSWD: ALL`。目标机主配置须加载 `/etc/sudoers.d`。该文件以 `root:root`、`0440` 在 `visudo -cf` 校验后原子发布。sudo 按系统配置解析账号规则和其他 sudoers 授权。
+
+取消或撤回账号声明授予的免密，在下一次成功应用时更新规则。最后一条规则撤回后自动移除该文件。`system/sudo` 及其他文件中的授权按各自声明生效。专用路径已由其他配置占用、或生成的文件被本地修改时，预览报告冲突并保留现有文件。
+
+升级后重新从工作区构建并应用时，已有的 `default_user "alice"` 声明开始创建缺少的账号并授予免密 sudo。要保留该用户原有的 sudo 策略，可先显式设置 `nopasswd: false`。账号凭据仍由相应声明管理。
 
 ### 比对与应用
 
@@ -35,7 +48,7 @@
 
 ### 登录 shell
 
-`login_shell(path, on_withdrawal: nil)` 声明 `default_user` 或 `for_user` 指定账号的登录 shell。路径须为绝对路径，切换只适用于系统账号库与本地 `/etc/passwd` 对应的账号。需要创建账号时显式声明 `account`。在 `path` 上使用 `default(...)` 或 `force(...)` 可为路径和撤回设置一起指定优先级。同一账号的声明按现有属性优先级合并。`nologin: true` 与同一账号的有效登录 shell 路径互斥，允许同时使用解除管理的 `login_shell(nil)`。
+`login_shell(path, on_withdrawal: nil)` 声明 `default_user` 或 `for_user` 指定账号的登录 shell。路径须为绝对路径，切换只适用于系统账号库与本地 `/etc/passwd` 对应的账号。可用 `account` 创建在 `for_user` 中引用的账号。在 `path` 上使用 `default(...)` 或 `force(...)` 可为路径和撤回设置一起指定优先级。同一账号的声明按现有属性优先级合并。`nologin: true` 与同一账号的有效登录 shell 路径互斥，允许同时使用解除管理的 `login_shell(nil)`。
 
 预览显示现有路径、目标路径及计划操作。应用在主机锁内安装本轮声明的软件包，核对所需 shell 可执行且已登记于 `/etc/shells`。账号属性、配置文件、systemd 与动作处理完毕后，使用 `/usr/bin/usermod --shell` 切换并回读确认。已使用目标路径的账号无需再次切换。需要切换时使用管理员权限。
 
@@ -52,7 +65,7 @@
   软件包组从目标机同步库展开，按本地库中的实际成员名核对。单包或虚拟提供项使用 pacman 的依赖核对。
 * **官方仓库包（`packages`）**：仅执行 `pacman -S --needed --noconfirm <缺失官方包列表>`。**严禁执行 `pacman -Sy <包>`（避免部分升级）**，也不自动触发全系统升级。若因本地同步库索引陈旧导致镜像返回 404，或遇到包冲突，本次应用直接报错停止并提示先在目标机执行 `pacman -Syu`。
 * **AUR 软件包（`aur_packages`）**：在官方仓库包补装完成后，针对仍缺失的 AUR 包通过 `paru` 安装：
-  * **非 `root` 构建账号**：由于 `makepkg` / `paru` 严禁以 `root` 身份运行，目标端按以下优先级确定构建账号：`/etc/dotm/config.toml` 中的 `aur_user` → 主机声明的 `default_user` → 若目标端本身以非 `root` 启动则使用当前账号。若最终仍无法确定存在的非 `root` 账号，预检报错停止。
+  * **非 `root` 构建账号**：由于 `makepkg` / `paru` 严禁以 `root` 身份运行，目标端按以下优先级确定构建账号：`/etc/dotm/config.toml` 中的 `aur_user` → 主机声明的 `default_user` → 若目标端本身以非 `root` 启动则使用当前账号。安装软件包先于创建账号和应用 sudo 规则，同轮安装 AUR 时使用已存在且已授权的构建账号。若最终仍无法确定存在的非 `root` 账号，预检报错停止。
   * **构建与安装方式**：目标端在降权至上述构建账号（加载其家目录与基本环境）后调用 `paru -S --aur --needed --noconfirm --skipreview <缺失 AUR 包列表>`。paru 使用系统 pacman 和非交互 sudo，目标机的 sudo 策略判定实际命令及有效的缓存认证。应用不执行 `-Sy` 或全系统升级。预检报告缺少必要的 `paru` 命令、构建环境或已能确认缺失的非交互安装权限。归档路径或随命令参数而变的授权在安装时由 sudo 核对，预览报告这一状态。
   * **安全与预览**：`plan` 明确区分“官方仓库待安装”与“AUR（paru）待安装”及预计使用的 `aur_user`。同一包名同时出现在 `packages` 和 `aur_packages` 时在构建阶段报冲突。
 

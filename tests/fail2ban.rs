@@ -55,14 +55,18 @@ fn omitted_jail_manages_only_the_service_and_package() {
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
-    assert_eq!(evaluation.declarations.len(), 2);
+    let declarations: Vec<_> = evaluation
+        .declarations
+        .iter()
+        .filter(|item| {
+            item.module_origin
+                .as_ref()
+                .is_some_and(|origin| origin.name == "builtin/network/fail2ban")
+        })
+        .collect();
+    assert_eq!(declarations.len(), 2);
     assert!(evaluation.ports.is_empty());
-    assert!(
-        evaluation
-            .declarations
-            .iter()
-            .all(|item| item.target_user.is_none())
-    );
+    assert!(declarations.iter().all(|item| item.target_user.is_none()));
     assert!(
         evaluation
             .declarations

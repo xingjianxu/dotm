@@ -187,7 +187,7 @@ fn defaults_to_multi_agent_with_role_specific_models_and_xhigh_reasoning() {
 fn module(root: &TempDir, args: &str) -> Evaluation {
     host(
         root,
-        &format!("default_user 'alice'\nuse_module 'ai/codex', {args}"),
+        &format!("default_user 'alice', nopasswd: false\nuse_module 'ai/codex', {args}"),
     );
     evaluate(root.path(), "lab").unwrap()
 }
@@ -481,7 +481,7 @@ fn rejects_invalid_parameters_and_only_accepts_controlled_extra_toml() {
     ] {
         host(
             &root,
-            &format!("default_user 'alice'\nuse_module 'ai/codex', {args}"),
+            &format!("default_user 'alice', nopasswd: false\nuse_module 'ai/codex', {args}"),
         );
         let err = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(err.contains(field), "{args}: {err}");

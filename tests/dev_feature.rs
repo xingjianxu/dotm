@@ -12,7 +12,7 @@ fn workspace() -> TempDir {
 fn build(root: &TempDir, body: &str) -> Evaluation {
     fs::write(
         root.path().join("hosts/lab.rb"),
-        format!("default_user 'alice'\n{body}"),
+        format!("default_user 'alice', nopasswd: false\n{body}"),
     )
     .unwrap();
     let result = evaluate(root.path(), "lab").unwrap();

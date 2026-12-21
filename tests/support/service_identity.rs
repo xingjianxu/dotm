@@ -33,7 +33,7 @@ fn service_identity_fields_render_native_systemd_directives() {
         workspace.path(),
         "hosts/lab.rb",
         r#"
-default_user "alice"
+default_user "alice", nopasswd: false
 systemd.service "dynamic.service", scope: :system do
   dynamic_user true
   user "preferred"

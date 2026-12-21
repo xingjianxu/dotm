@@ -29,6 +29,7 @@ pub const MAX_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 const FORMAT_VERSION: u32 = 1;
 const CAPABILITY_FORMAT_VERSION: u32 = 2;
 const ACCOUNT_ATTRIBUTES_CAPABILITY: &str = "account_attributes";
+pub const ACCOUNT_SUDOERS: &str = "account_sudoers";
 const MODULE_CAPABILITY: &str = "module_resource_resolution";
 const ACTION_CAPABILITY: &str = "action";
 const ACTION_ON_INSTALL_CAPABILITY: &str = "action_on_install";
@@ -307,6 +308,7 @@ fn required_capabilities<C: HasSecretFormat>(
                         || declaration.attributes.keys().any(|key| key != "linger"))
             })
             .then_some(ACCOUNT_ATTRIBUTES_CAPABILITY),
+        declared(ACCOUNT_SUDOERS).then_some(ACCOUNT_SUDOERS),
         declared(ACTION_CAPABILITY).then_some(ACTION_CAPABILITY),
         declarations
             .iter()
@@ -461,6 +463,73 @@ fn validate_sysusers<C>(declarations: &[Declaration<C>]) -> Result<(), BundleErr
         }
     }
     Ok(())
+}
+
+fn validate_account_sudoers<C>(
+    declarations: &[Declaration<C>],
+    packages: &Declarations<'_>,
+) -> Result<(), BundleError> {
+    let mut policies = declarations
+        .iter()
+        .filter(|declaration| declaration.kind == ACCOUNT_SUDOERS);
+    let Some(policy) = policies.next() else {
+        return Ok(());
+    };
+    let source = &policy.source;
+    let error = |detail: &str| {
+        invalid(format!(
+            "invalid {ACCOUNT_SUDOERS} declaration at {}:{}: {detail}",
+            source.path, source.line,
+        ))
+    };
+    if policies.next().is_some() {
+        return Err(error("expected at most one declaration"));
+    }
+    if policy.arguments.is_empty()
+        || !policy.attributes.is_empty()
+        || policy.content.is_some()
+        || policy.target_user.is_some()
+    {
+        return Err(error("expected only a nonempty list of account names"));
+    }
+    if !packages.official.contains_key("sudo") {
+        return Err(error("requires the official sudo package"));
+    }
+    let accounts: BTreeSet<_> = declarations
+        .iter()
+        .filter(|declaration| declaration.kind == "ensure_user")
+        .filter_map(|declaration| declaration.arguments.first()?.as_str())
+        .collect();
+    let mut previous = "";
+    for argument in &policy.arguments {
+        let Some(name) = argument.as_str().filter(|name| account_sudo_name(name)) else {
+            return Err(error("expected a literal non-root Unix account name"));
+        };
+        if name <= previous || !accounts.contains(name) {
+            return Err(error(
+                "expected distinct sorted names declared with account",
+            ));
+        }
+        previous = name;
+    }
+    Ok(())
+}
+
+fn account_sudo_name(name: &str) -> bool {
+    name != "root"
+        && name
+            .strip_suffix('$')
+            .unwrap_or(name)
+            .as_bytes()
+            .split_first()
+            .is_some_and(|(&first, rest)| {
+                (first.is_ascii_lowercase() || first == b'_')
+                    && rest.iter().all(|byte| {
+                        byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || matches!(byte, b'_' | b'-')
+                    })
+            })
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -674,6 +743,7 @@ fn encode(
         &packages,
     )?;
     validate_sysusers(&evaluation.declarations)?;
+    validate_account_sudoers(&evaluation.declarations, &packages)?;
     let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
     let required_capabilities = required_capabilities(
         &evaluation.declarations,
@@ -1104,6 +1174,7 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     let packages = Declarations::read(&manifest.declarations).map_err(invalid)?;
     validate_boot_packages(manifest.boot_config().map_err(invalid)?, &packages)?;
     validate_sysusers(&manifest.declarations)?;
+    validate_account_sudoers(&manifest.declarations, &packages)?;
     let required = required_capabilities(
         &manifest.declarations,
         manifest.age_recipient.is_some(),

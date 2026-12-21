@@ -36,6 +36,7 @@ module Dotm
 
     def evaluate(default_boot: false)
       evaluate_file(@entry.path)
+      declare_default_account if @default_user_site
       declare_boot(["linux"], [], path: @entry.path, line: 1) if default_boot && !@boot_site
 
       if @unit_scope && !@unit_scope_executed
@@ -178,11 +179,14 @@ module Dotm
       nil
     end
 
-    def default_user(user)
+    def default_user(user, nopasswd: UNSET)
       unless @feature_calls.empty? && !@module_origin && @user_override.nil? && !@system_override
         raise EvaluationError, "default_user is only available at the top level of host declarations"
       end
 
+      validate.bool(nopasswd, "default_user nopasswd") unless UNSET.equal?(nopasswd)
+      @default_user_site = source_location
+      @default_user_nopasswd = nopasswd
       @evaluation.default_user = @default_user = validate_user(user)
     end
 
@@ -425,7 +429,7 @@ module Dotm
     def account(user, linger: UNSET, system: UNSET, uid: UNSET, primary_group: UNSET,
                 home: UNSET, create_home: UNSET, move_home: UNSET, comment: UNSET,
                 groups: UNSET, groups_mode: UNSET, remove_groups: UNSET,
-                nologin: UNSET, password_hash: UNSET, locked: UNSET)
+                nologin: UNSET, password_hash: UNSET, locked: UNSET, nopasswd: UNSET)
       user = validate_user(user)
       attributes = {}
       {
@@ -498,7 +502,17 @@ module Dotm
         body = {fragments: fragments, origin: {kind: "literal"}, priority: priority}
       end
 
-      declare("ensure_user", [user], attributes, body)
+      site = @declaring_default_account ? @default_user_site : source_location
+      unless UNSET.equal?(nopasswd)
+        value, priority = priority_value(nopasswd)
+        validate.bool(value, "account nopasswd")
+        if @declaring_default_account
+          priority = UNSET.equal?(@default_user_nopasswd) ? "inferred" : "explicit_default_user"
+        end
+        @evaluation.record_account_sudo(user, value, priority, site, @feature_calls, @module_origin)
+      end
+
+      declare("ensure_user", [user], attributes, body, target_user, site)
     end
 
     def login_shell(path, on_withdrawal: nil)
@@ -1151,6 +1165,14 @@ module Dotm
       declare("boot", [], {bootloader: "systemd_boot", kernels: kernels, kernel_params: kernel_params},
         nil, nil, site)
       declare("packages", ["systemd", "mkinitcpio", *kernels], {}, nil, nil, site)
+    end
+
+    def declare_default_account
+      @declaring_default_account = true
+      nopasswd = UNSET.equal?(@default_user_nopasswd) ? true : @default_user_nopasswd
+      account(@default_user, nopasswd: nopasswd)
+    ensure
+      @declaring_default_account = false
     end
 
     def declare(kind, arguments, attributes = {}, content = nil, target_account = target_user, site = source_location)

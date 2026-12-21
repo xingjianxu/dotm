@@ -10,8 +10,8 @@ use std::process::{Command, Stdio};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::bundle::{
-    self, BOOT_SYSTEMD_CAPABILITY, BlobData, BlobFragment, BundleError, InstallationBundle,
-    VerifiedBundle,
+    self, ACCOUNT_SUDOERS, BOOT_SYSTEMD_CAPABILITY, BlobData, BlobFragment, BundleError,
+    InstallationBundle, VerifiedBundle,
 };
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 use serde_json::{Value, json};
@@ -542,6 +542,17 @@ pub(super) fn check_resource_conflicts(
     for (path, owner) in extra_owned {
         owned.insert((*path).to_owned(), owner);
     }
+    if bundle
+        .manifest
+        .declarations
+        .iter()
+        .any(|declaration| declaration.kind == ACCOUNT_SUDOERS)
+    {
+        owned.insert(
+            dotm::target::ACCOUNT_SUDOERS_DROPIN.to_owned(),
+            "account sudo rules",
+        );
+    }
     let unit_roots = [
         "/etc/systemd/system",
         "/usr/local/lib/systemd/system",
@@ -938,13 +949,15 @@ pub(super) fn requirements(
     {
         capabilities.push("secret-paths".to_owned());
     }
-    if bundle
-        .manifest
-        .required_capabilities
-        .iter()
-        .any(|capability| capability == BOOT_SYSTEMD_CAPABILITY)
-    {
-        capabilities.push(BOOT_SYSTEMD_CAPABILITY.to_owned());
+    for capability in [BOOT_SYSTEMD_CAPABILITY, ACCOUNT_SUDOERS] {
+        if bundle
+            .manifest
+            .required_capabilities
+            .iter()
+            .any(|required| required == capability)
+        {
+            capabilities.push(capability.to_owned());
+        }
     }
     Ok((
         json!({

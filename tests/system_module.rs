@@ -65,8 +65,12 @@ use_module "system/base", hostname: "arch-lab.example", timezone: "Asia/Shanghai
         let evaluated = evaluate(path, "lab").unwrap();
         assert!(evaluated.inputs.reusable);
         let ds = &evaluated.declarations;
-        assert_eq!(ds.len(), 5);
-        assert!(ds.iter().all(|d| d.target_user.is_none()));
+        let module_resources: Vec<_> = ds
+            .iter()
+            .filter(|item| item.module_origin.is_some())
+            .collect();
+        assert_eq!(module_resources.len(), 5);
+        assert!(module_resources.iter().all(|d| d.target_user.is_none()));
         assert_eq!(
             rendered(ds, "/etc/hostname"),
             format!("{HEADER}arch-lab.example\n")
