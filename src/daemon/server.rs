@@ -417,16 +417,17 @@ fn handle_build_image(
             );
         }
     };
-    let request_len: u32 = match request_bytes.len().try_into() {
-        Ok(len) => len,
-        Err(_) => {
-            return send_error(
-                &mut stream,
-                ErrorKindWire::InvalidInput,
-                "build-image request exceeds size limit".to_owned(),
-            );
-        }
-    };
+    if request_bytes.len() > MAX_REQUEST_BYTES {
+        return send_error(
+            &mut stream,
+            ErrorKindWire::InvalidInput,
+            "build-image request exceeds size limit".to_owned(),
+        );
+    }
+    let request_len: u32 = request_bytes
+        .len()
+        .try_into()
+        .expect("checked request size");
 
     let stage_root = resolve_build_image_stage_root(config);
     let stage = match Builder::new()
@@ -479,7 +480,7 @@ fn handle_build_image(
     let child_pid = child.id();
 
     let mut child_stdin = child.stdin.take().expect("piped stdin");
-    let mut child_stdout = child.stdout.take().expect("piped stdout");
+    let child_stdout = child.stdout.take().expect("piped stdout");
     let mut child_stderr = child.stderr.take().expect("piped stderr");
 
     let mut reader = stream.try_clone()?;
@@ -541,10 +542,17 @@ fn handle_build_image(
             }
         });
 
-        let stdout_pump = scope.spawn(move || -> Vec<u8> {
+        let stdout_pump = scope.spawn(move || -> Result<Vec<u8>, io::Error> {
             let mut buffer = Vec::new();
-            let _ = child_stdout.read_to_end(&mut buffer);
-            buffer
+            let mut limited = child_stdout.take((super::protocol::MAX_FRAME_BYTES as u64) + 1);
+            limited.read_to_end(&mut buffer)?;
+            if buffer.len() > super::protocol::MAX_FRAME_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "build-image summary output exceeds size limit",
+                ));
+            }
+            Ok(buffer)
         });
 
         let stderr_writer = Arc::clone(&writer);
@@ -572,14 +580,17 @@ fn handle_build_image(
         let mut terminated = false;
         let mut terminate_deadline: Option<Instant> = None;
         let mut killed = false;
+        let pgid = Pid::from_raw(child_pid as i32);
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
                 Ok(None) => {}
-                Err(error) => break Err(error),
+                Err(error) => {
+                    let _ = killpg(pgid, Signal::SIGKILL);
+                    break Err(error);
+                }
             }
-            if aborted.load(Ordering::Acquire) {
-                let pgid = Pid::from_raw(child_pid as i32);
+            if aborted.load(Ordering::Acquire) || SIGNAL_SHUTDOWN.load(Ordering::Acquire) {
                 if !terminated {
                     let _ = killpg(pgid, Signal::SIGTERM);
                     terminated = true;
@@ -593,11 +604,16 @@ fn handle_build_image(
             }
             thread::sleep(Duration::from_millis(50));
         };
+        let was_aborted =
+            aborted.load(Ordering::Acquire) || SIGNAL_SHUTDOWN.load(Ordering::Acquire);
+        if was_aborted || status.is_err() {
+            let _ = killpg(pgid, Signal::SIGKILL);
+        }
         child_done.store(true, Ordering::Release);
-        let stdout_bytes = stdout_pump.join().expect("build-image stdout pump");
+        let stdout_result = stdout_pump.join().expect("build-image stdout pump");
         let _ = stderr_pump.join();
         let _ = stdin_pump.join();
-        (status, stdout_bytes, aborted.load(Ordering::Acquire))
+        (status, stdout_result, was_aborted)
     });
 
     if was_aborted {
@@ -626,6 +642,14 @@ fn handle_build_image(
         return Ok(());
     }
 
+    let stdout_bytes = match stdout_bytes {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            drop(stage);
+            let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+            return Ok(());
+        }
+    };
     let summary: serde_json::Value = match serde_json::from_slice(&stdout_bytes) {
         Ok(value) => value,
         Err(error) => {

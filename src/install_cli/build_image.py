@@ -821,6 +821,8 @@ def build_image(args):
         }
         sys.stdout.write(json.dumps(summary, ensure_ascii=False) + "\n")
     finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
         for target in reversed(mounted):
             subprocess.run(
                 ["umount", str(target)],

@@ -344,18 +344,22 @@ pub fn recv_fd(stream: &UnixStream) -> io::Result<OwnedFd> {
     };
     let mut received: Option<OwnedFd> = None;
     let mut extra = false;
-    if let Ok(cmsgs) = message.cmsgs() {
-        for cmsg in cmsgs {
-            if let ControlMessageOwned::ScmRights(fds) = cmsg {
-                for raw_fd in fds {
-                    // SAFETY: kernel transferred ownership of each descriptor via SCM_RIGHTS.
-                    let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-                    if received.is_none() {
-                        received = Some(owned);
-                    } else {
-                        extra = true;
-                        drop(owned);
-                    }
+    let cmsgs = message.cmsgs().map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid control message while transferring image file descriptor: {error}"),
+        )
+    })?;
+    for cmsg in cmsgs {
+        if let ControlMessageOwned::ScmRights(fds) = cmsg {
+            for raw_fd in fds {
+                // SAFETY: kernel transferred ownership of each descriptor via SCM_RIGHTS.
+                let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+                if received.is_none() {
+                    received = Some(owned);
+                } else {
+                    extra = true;
+                    drop(owned);
                 }
             }
         }

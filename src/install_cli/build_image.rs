@@ -1,5 +1,5 @@
 use std::fs::{self, DirBuilder, File};
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::process::Stdio;
@@ -16,6 +16,7 @@ use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction
 use nix::sys::statfs::{TMPFS_MAGIC, statfs};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tempfile::{Builder, TempDir};
 use zeroize::Zeroizing;
 
@@ -343,6 +344,24 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
                     .as_ref()
                     .map_or(0, |raw| raw.len() as u64),
             };
+            if header.bundle_len > MAX_BUILD_IMAGE_BUNDLE_BYTES as u64 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "build-image bundle exceeds size limit",
+                ));
+            }
+            if header.identity_len > MAX_BUILD_IMAGE_IDENTITY_BYTES as u64 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "build-image identity exceeds size limit",
+                ));
+            }
+            if header.initial_password_len > MAX_BUILD_IMAGE_INITIAL_PASSWORD_BYTES as u64 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "build-image initial password exceeds size limit",
+                ));
+            }
             let header_bytes = serde_json::to_vec(&header).map_err(io::Error::other)?;
             let header_len: u32 = header_bytes.len().try_into().map_err(|_| {
                 io::Error::new(
@@ -501,6 +520,13 @@ pub(super) fn serve(output: &Path) -> io::Result<u8> {
         Zeroizing::new(vec![0u8; header.initial_password_len as usize]);
     if !initial_password_bytes.is_empty() {
         stdin.read_exact(&mut initial_password_bytes)?;
+    }
+    let mut trailing = [0u8; 1];
+    if stdin.read(&mut trailing)? != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected trailing bytes in build-image payload",
+        ));
     }
 
     let verified = match bundle::read_verified(&bundle_bytes, &request.bundle_sha256) {
@@ -799,12 +825,31 @@ fn read_length_prefixed(reader: &mut impl Read, limit: usize, label: &str) -> io
 }
 
 fn copy_with_sha256(reader: &mut File, destination: &Path) -> io::Result<(u64, String)> {
+    if !reader.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "服务端返回的裸盘镜像不是普通文件",
+        ));
+    }
+    reader.seek(SeekFrom::Start(0))?;
     let mut output = create_staged_file(destination)?;
-    let copied = io::copy(reader, &mut output)?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut total = 0u64;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                output.write_all(&buffer[..count])?;
+                digest.update(&buffer[..count]);
+                total += count as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
     output.flush()?;
-    drop(output);
-    let sha256 = file_sha256(destination)?;
-    Ok((copied, sha256))
+    Ok((total, format!("{:x}", digest.finalize())))
 }
 
 fn clone_layout(layout: &Layout) -> io::Result<Layout> {
