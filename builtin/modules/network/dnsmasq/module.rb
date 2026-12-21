@@ -5,7 +5,7 @@ param :package, default: "dnsmasq", values: ["dnsmasq", nil]
 param :interfaces
 param :upstreams
 param :resolv_file
-param :cache_size
+param :cache_size, default: 40960
 param :forward_zones, merge: :by_key, default: {}
 param :hosts, merge: :by_key, default: {}
 param :pools, merge: :by_key, default: {}

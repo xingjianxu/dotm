@@ -61,8 +61,10 @@ fn default_local_dns_uses_the_packaged_service_and_validates_before_installation
     assert!(!items.iter().any(|d| d.kind == "action"));
     assert_eq!(
         config(&items),
-        "# Managed by dotm (builtin/network/dnsmasq)\nbind-dynamic\ninterface=lo\n"
+        "# Managed by dotm (builtin/network/dnsmasq)\nbind-dynamic\ncache-size=40960\ninterface=lo\n"
     );
+    let upstream_default = build(temp.path(), &format!("{USE}, cache_size: nil"));
+    assert!(!config(&upstream_default).contains("cache-size="));
 }
 
 #[test]
