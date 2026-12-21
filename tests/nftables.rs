@@ -329,12 +329,103 @@ use_module "network/nftables", forward_policy: :unmanaged,
 }
 
 #[test]
+fn gateway_mss_clamp_emits_bidirectional_mangle_rules_and_merges_as_a_set() {
+    let root = TempDir::new().unwrap();
+    put(
+        root.path(),
+        "features/wan.rb",
+        r#"use_module "network/nftables", role: :gateway, mss_clamp: ["ppp1", "ppp0"]"#,
+    );
+    let single = build(
+        root.path(),
+        r#"use_module "network/nftables", role: :gateway, mss_clamp: "ppp0""#,
+    );
+    let single_rules = render_blob(&single, "file", CONFIG);
+    for line in [
+        "table inet dotm_filter {",
+        "  chain forward_mangle {",
+        "    type filter hook forward priority mangle; policy accept;",
+        r#"    iifname "ppp0" tcp flags syn / syn,rst tcp option maxseg size set rt mtu"#,
+        r#"    oifname "ppp0" tcp flags syn / syn,rst tcp option maxseg size set rt mtu"#,
+    ] {
+        assert!(single_rules.contains(line), "{single_rules}");
+    }
+    assert!(
+        !single
+            .manifest
+            .declarations
+            .iter()
+            .any(|item| item.kind == "action"),
+        "{:?}",
+        single.manifest.declarations
+    );
+
+    let merged = build(
+        root.path(),
+        r#"
+use_feature "wan"
+use_module "network/nftables", forward_policy: :unmanaged, mss_clamp: ["ppp0", "ppp1", "ppp0"]
+"#,
+    );
+    let merged_rules = render_blob(&merged, "file", CONFIG);
+    assert!(
+        merged_rules.contains("table inet dotm_filter {"),
+        "{merged_rules}"
+    );
+    assert!(
+        merged_rules.contains("chain forward_mangle {"),
+        "{merged_rules}"
+    );
+    assert!(!merged_rules.contains("chain forward {"), "{merged_rules}");
+    let p0 = merged_rules.find(r#"iifname "ppp0""#).unwrap();
+    let p1 = merged_rules.find(r#"iifname "ppp1""#).unwrap();
+    assert!(p0 < p1, "{merged_rules}");
+    assert_eq!(merged_rules.matches(r#"iifname "ppp0""#).count(), 1);
+    assert_eq!(merged_rules.matches(r#"oifname "ppp0""#).count(), 1);
+
+    let external = build(
+        root.path(),
+        r#"use_module "network/nftables", role: :gateway, loader: :external, forward_policy: :unmanaged, mss_clamp: "ppp0""#,
+    );
+    let fragment = render_blob(&external, "file", "/etc/nftables.d/50-dotm.nft");
+    assert!(fragment.contains("chain forward_mangle {"), "{fragment}");
+    assert!(
+        fragment.contains(
+            r#"oifname "ppp0" tcp flags syn / syn,rst tcp option maxseg size set rt mtu"#
+        )
+    );
+    assert!(!fragment.contains("chain forward {"), "{fragment}");
+
+    let withdrawn = build(
+        root.path(),
+        r#"
+use_feature "wan"
+use_module "network/nftables", forward_policy: :unmanaged, mss_clamp: nil
+"#,
+    );
+    let withdrawn_rules = render_blob(&withdrawn, "file", CONFIG);
+    assert!(
+        !withdrawn_rules.contains("forward_mangle"),
+        "{withdrawn_rules}"
+    );
+    assert!(
+        !withdrawn_rules.contains("table inet dotm_filter {"),
+        "{withdrawn_rules}"
+    );
+}
+
+#[test]
 fn invalid_rules_are_rejected_during_evaluation() {
     let root = TempDir::new().unwrap();
     for (args, expected) in [
         ("", "role"),
         (", role: :host, port_forward: nil", "port_forward"),
         (", role: :host, input_policy: nil", "input_policy"),
+        (", role: :host, mss_clamp: nil", "mss_clamp"),
+        (", role: :host, mss_clamp: 'ppp0'", "mss_clamp"),
+        (", role: :gateway, mss_clamp: []", "mss_clamp"),
+        (", role: :gateway, mss_clamp: :ppp0", "mss_clamp"),
+        (", role: :gateway, mss_clamp: 'en*'", "mss_clamp"),
         (
             ", role: :host, allow_input: {dup: nil, 'DUP' => nil}",
             "duplicate",

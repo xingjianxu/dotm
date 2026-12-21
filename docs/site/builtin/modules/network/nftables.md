@@ -1,6 +1,6 @@
 # `network/nftables` {#builtin-network-nftables}
 
-管理 Arch 主机的入站端口白名单，或为 IPv4 网关配置出网转换、入站端口转发和本地端口重定向。
+管理 Arch 主机的入站端口白名单，或为网关配置 IPv4 出网转换、入站端口转发、本地端口重定向及转发 TCP MSS 钳制。
 
 <BuiltinMeta
   kind="Module"
@@ -86,6 +86,18 @@ use_module "network/nftables", role: :gateway,
 
 应用后，发往 `10.10.0.1:53` 的 LAN 入站流量与网关本机发出流量都会由 `ip dotm_nat` 中的 `local_redirect_prerouting` / `local_redirect_output` 链静态改写到 `10.10.0.1:1053`。修改或撤回规则后，用新的 TCP 或 UDP 连接验证结果。
 
+### 为 PPPoE 网关开启 TCP MSS 钳制
+
+~~~ruby
+use_module "network/nftables", role: :gateway,
+  source_nat: {
+    lan_to_pppoe: { in_interface: "lan0", out_interface: "ppp0", source: "10.10.0.0/24" }
+  },
+  mss_clamp: "ppp0"
+~~~
+
+启用后，模块在 `inet dotm_filter` 表的 `forward_mangle` 链（`priority mangle`）按路由 MTU 双向钳制 `ppp0` 上转发的 TCP SYN/SYN-ACK 报文（同时覆盖 IPv4 与 IPv6）。主机级撤回时可传 `mss_clamp: nil`。
+
 ### 在主机层撤回继承规则
 
 feature 声明了名为 `web` 的端口转发时，主机可以用 `port_forward: { web: nil }` 撤回该条规则。应用后从 WAN 用新连接验证。
@@ -113,7 +125,7 @@ feature 声明了名为 `web` 的端口转发时，主机可以用 `port_forward
 ### 实际配置操作
 
 - **软件包管理**：`package:` 非 `nil`（默认 `"nftables"`）时声明 `packages params[:package]`；传入 `package: nil` 时省略。无 AUR 包声明。
-- **目录与文件写入**：主规则开头固定包含 `destroy table inet dotm_filter` 与 `destroy table ip dotm_nat`，按角色输出 `dotm_filter` 与可选 `dotm_nat`（含静态 `local_redirect` 链）及受控 `extra_config`。`loader: :external` 时额外创建 `/etc/nftables.d`（`0755`）。
+- **目录与文件写入**：主规则开头固定包含 `destroy table inet dotm_filter` 与 `destroy table ip dotm_nat`，按角色输出 `dotm_filter`（含可选 `forward_mangle` 链）与可选 `dotm_nat`（含静态 `local_redirect` 链）及受控 `extra_config`。`loader: :external` 时额外创建 `/etc/nftables.d`（`0755`）。
 - **服务与变更触发**：`loader: :systemd`（默认）通过 `systemd.dropin` 写入 `nftables.service.d/50-dotm-config.conf`（`RemainAfterExit=true`、`ExecReload=/usr/bin/nft -f /etc/nftables.conf`），并通过 `systemd.enable "nftables.service", reload_on: ["/etc/nftables.conf", "/etc/systemd/system/nftables.service.d/50-dotm-config.conf"]` 在任一文件变更后由 dotm 内建触发运行态重载（安装阶段跳过）。
 - **校验动作**：规则文件落盘前执行 `/usr/bin/nft -c -f %s`。
 

@@ -171,7 +171,7 @@ const builtinModules = [
     scope: 'system',
     pkg: 'nftables',
     pkgSource: 'official',
-    summary: '管理主机入站端口白名单、IPv4 出网转换、入站端口转发和本地端口重定向。',
+    summary: '管理主机入站端口白名单、IPv4 出网转换、入站端口转发、本地端口重定向与 TCP MSS 钳制。',
     targets: '/etc/nftables.conf · /etc/systemd/system/nftables.service.d/50-dotm-config.conf · /etc/nftables.d/50-dotm.nft',
   },
   {
