@@ -727,6 +727,7 @@ fn validate_description(
             .arg(description.join("mounts.py"))
             .arg("layout")
             .arg(description.join("layout.json"))
+            .stdout(Stdio::from(nix::unistd::dup(io::stderr())?))
             .status()?,
         "validate installation mount layout",
     )?;

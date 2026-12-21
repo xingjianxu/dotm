@@ -1026,7 +1026,7 @@ pub(super) fn prepare_resources(
         .arg(description.join("prepare-arch.sh"))
         .arg(&input)
         .arg(&resources)
-        .stdout(Stdio::inherit())
+        .stdout(Stdio::from(nix::unistd::dup(io::stderr())?))
         .stderr(Stdio::inherit());
     if let Some(mirror) = cli_mirror {
         prepare_arch.env("DOTM_ARCH_MIRROR", mirror);
