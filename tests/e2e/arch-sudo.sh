@@ -78,12 +78,12 @@ trap 'passwd -l "$member" >/dev/null; rm -f "$base/password"' EXIT
 
 manifest "$member" <<'RUBY'
 puts "initiating uid=#{Process.uid}"
-default_user "dotm_member"
+default_user "dotm_member", nopasswd: false
 file "~/.dotm-issue7-member", content: "owned by member", mode: 0o600
 RUBY
 manifest "$outside" <<'RUBY'
 puts "initiating uid=#{Process.uid}"
-default_user "dotm_outside"
+default_user "dotm_outside", nopasswd: false
 file "~/.dotm-issue7-outside", content: "outside account", mode: 0o600
 RUBY
 chmod 0644 "$base/"*/hosts/"$host.rb"
@@ -234,7 +234,7 @@ grep -q "initiating uid=$(id -u "$outside")" "$base/privileged-plan.err"
 # the stored host, then receive the package built by the original user.
 manifest "$outside" <<'RUBY'
 puts "initiating uid=#{Process.uid}"
-default_user "dotm_outside"
+default_user "dotm_outside", nopasswd: false
 file "~/.dotm-issue7-restricted-state", content: "used stored binding"
 RUBY
 /usr/bin/dotm config unset host
@@ -310,7 +310,7 @@ mkdir "$base/full"
 mount -t tmpfs -o "size=64k,uid=$(id -u "$member"),gid=$(id -g "$member"),mode=0700" tmpfs "$base/full"
 trap 'umount "$base/full"; passwd -l "$member" >/dev/null; rm -f "$base/password"' EXIT
 manifest "$member" <<RUBY
-default_user "dotm_member"
+default_user "dotm_member", nopasswd: false
 file "~/.dotm-issue7-a-first", content: "completed"
 file "$base/full/b-second", content: ("z" * 131072)
 RUBY
@@ -324,7 +324,7 @@ grep -q 'No space left on device' "$base/in-flight.err"
 printf '%s\n' 'Binding/declaration conflicts, corrupt or read-only state and ENOSPC did not invoke sudo.'
 
 manifest "$member" <<'RUBY'
-default_user "alice"
+default_user "alice", nopasswd: false
 file "~/.dotm-issue7-target", content: "from the verified frame", mode: 0o600
 RUBY
 at_workspace "$member" /usr/bin/dotm build --host "$host" > "$base/target-build.json"

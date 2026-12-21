@@ -299,6 +299,7 @@ pub(super) fn remove_withdrawn(
     run: i64,
     path: &Path,
     observed: &Observed,
+    account_sudoers: bool,
 ) -> io::Result<bool> {
     if !matches!(observed.kind(), ResourceKind::File | ResourceKind::Symlink) {
         return Ok(false);
@@ -319,7 +320,12 @@ pub(super) fn remove_withdrawn(
     {
         return Ok(false);
     }
-    let mut stage = RemovalStage::new(&directory)?;
+    let prefix = if account_sudoers {
+        crate::target::account_sudoers::DELETION_PREFIX
+    } else {
+        STAGING_PREFIX
+    };
+    let mut stage = RemovalStage::new(&directory, prefix)?;
     let intent = DeletionIntent {
         run,
         path: path.to_owned(),
@@ -520,9 +526,9 @@ struct RemovalStage<'a> {
 }
 
 impl<'a> RemovalStage<'a> {
-    fn new(parent: &'a File) -> io::Result<Self> {
+    fn new(parent: &'a File, prefix: &str) -> io::Result<Self> {
         let staged = tempfile::Builder::new()
-            .prefix(STAGING_PREFIX)
+            .prefix(prefix)
             .disable_cleanup(true)
             .make_in(fd_path(parent), |path| {
                 let name = path.file_name().expect("temporary path has a file name");

@@ -1,6 +1,6 @@
 # `system/users` {#builtin-system-users}
 
-在同一处声明 Arch 主机的本地账号、附加组、登录 shell 和 linger。可用 age 敏感项设置密码哈希。
+在同一处声明 Arch 主机的本地账号、附加组、登录 shell、linger 和免密 sudo。可用 age 敏感项设置密码哈希。
 
 <BuiltinMeta
   kind="Module"
@@ -23,6 +23,12 @@
 ```ruby [管理员账号]
 use_module "system/users", users: {
   "alice" => { comment: "Alice", groups: "wheel", shell: "/usr/bin/bash" }
+}
+```
+
+```ruby [免密 sudo]
+use_module "system/users", users: {
+  "ops" => { nopasswd: true }
 }
 ```
 
@@ -111,14 +117,14 @@ use_module "system/sudo", rules: {
 
 ## 实际系统操作与产出文件
 
-该模块（`scope :system`）通过 dotm 内置的 `account` 与 `login_shell` 资源原语管理系统用户账号、属组、家目录、linger 状态、密码哈希与登录 shell；默认 `users: {}` 时不产生任何操作。
+该模块（`scope :system`）通过 dotm 内置的 `account` 与 `login_shell` 资源原语管理账号与登录属性。账号免密规则由 `account` 统一管理。默认 `users: {}` 时不产生任何操作。
 
 ### 实际配置操作
 
-- **软件包管理**：无（不安装任何 pacman 或 AUR 包）。
+- **软件包管理**：账号免密授权由 `account` 声明官方 `sudo` 软件包。
 - **文件与目录写入**：不直接声明任何配置文件、目录或符号链接。
 - **账号与登录 shell 操作**：对 `users` 中每个非 `nil` 条目（按用户名排序）：
-  - 声明 `account(name, ...)`，按参数配置 `:comment`、`:system`、`:uid`、`:primary_group`、`:home`、`:create_home`、`:move_home`、`:linger`、`:locked`、`:groups_mode`、`:groups`、`:remove_groups`、`:nologin`（当 `shell: :nologin` 时自动置 `true`）及通过 `secret(...)` 解析的 `:password_hash`（当指定 `password_hash_secret` 时）。
+  - 声明 `account(name, ...)`，转交账号属性与 `nopasswd:`。当 `shell: :nologin` 时设置 `nologin: true`。当指定 `password_hash_secret:` 时，通过 `secret(...)` 转交密码哈希。
   - 当条目显式包含 `shell:` 键且值不是 `:nologin` 时，额外声明 `for_user(name) { login_shell(shell, on_withdrawal: withdrawal) }`（显式传 `shell: nil` 也会调用 `login_shell(nil)`）。
 - **服务与系统命令 / 动作**：模块自身不直接声明 `systemd` 或 `action`；底层账号管理与登录 shell 变更由目标端执行器通过系统账号工具完成。
 - **校验动作**：无文件级 `validate:`。

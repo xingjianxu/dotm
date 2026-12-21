@@ -9,6 +9,12 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::bundle::VerifiedBundle;
 use crate::target::{DesiredKind, Issue, ResourceKind, ResourcePlan};
+use crate::target::{account_sudoers, environment::withdrawal as environment};
+
+pub(crate) enum GeneratedPublication<'a> {
+    Environment(&'a environment::Published),
+    AccountSudoers(&'a str),
+}
 
 const APPLY_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS managed_resource_declarations (
@@ -326,6 +332,23 @@ impl<'a> ApplyStore<'a> {
         })
     }
 
+    pub(crate) fn stage_account_sudoers(
+        &mut self,
+        pending: &account_sudoers::Pending,
+        previous_digest: Option<&str>,
+    ) -> Result<(), ReadBindingError> {
+        self.transaction(|tx| {
+            let pending = serde_json::to_string(pending)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            tx.execute(
+                "INSERT INTO account_sudoers_files (path, published, pending) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(path) DO UPDATE SET published = excluded.published, pending = excluded.pending",
+                params![account_sudoers::DROPIN, previous_digest, pending],
+            )?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn finish_pam_retirement(&mut self, path: &Path) -> Result<(), ReadBindingError> {
         self.transaction(|tx| {
             tx.execute("DELETE FROM pam_blocks WHERE path = ?1", [path.to_str()])?;
@@ -366,7 +389,7 @@ impl<'a> ApplyStore<'a> {
         fingerprint: Option<&str>,
         action_write: bool,
         pam_edit: Option<&crate::target::pam::Edit>,
-        environment: Option<&crate::target::environment::withdrawal::Published>,
+        generated: Option<GeneratedPublication<'_>>,
     ) -> Result<(), ReadBindingError> {
         let path = resource.desired.path.to_str().expect("resolved UTF-8 path");
         let kind = resource.desired.kind.kind().as_str();
@@ -430,13 +453,17 @@ impl<'a> ApplyStore<'a> {
                     tx.execute("UPDATE pam_blocks SET digest = ?1, installed = 1 WHERE path = ?2", params![edit.block, path])?;
                 }
             }
-            if let Some(environment) = environment {
+            if let Some(GeneratedPublication::Environment(environment)) = generated {
                 let published = serde_json::to_string(environment)
                     .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
                 tx.execute("INSERT INTO environment_files (path, published) VALUES (?1, ?2)
                     ON CONFLICT(path) DO UPDATE SET published = excluded.published, pending = NULL", params![path, published])?;
             } else {
                 tx.execute("DELETE FROM environment_files WHERE path = ?1", [path])?;
+            }
+            if let Some(GeneratedPublication::AccountSudoers(digest)) = generated {
+                tx.execute("INSERT INTO account_sudoers_files (path, published) VALUES (?1, ?2)
+                    ON CONFLICT(path) DO UPDATE SET published = excluded.published, pending = NULL", params![path, digest])?;
             }
             Ok(())
         })
@@ -500,6 +527,9 @@ impl<'a> ApplyStore<'a> {
         let path = path.to_str().expect("managed UTF-8 path");
         self.transaction(|tx| {
             tx.execute("DELETE FROM environment_files WHERE path = ?1", [path])?;
+            if path == account_sudoers::DROPIN {
+                tx.execute("DELETE FROM account_sudoers_files WHERE path = ?1", [path])?;
+            }
             tx.execute("DELETE FROM managed_resources WHERE path = ?1", [path])?;
             tx.execute(
                 "INSERT INTO apply_run_resources (run_id, path, kind, status) VALUES (?1, ?2, ?3, 'completed') ON CONFLICT DO NOTHING",

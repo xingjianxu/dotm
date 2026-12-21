@@ -223,7 +223,7 @@ fn users_defaults_and_full_entries_expand_in_account_order() {
     put(
         root,
         HOST,
-        r#"default_user "operator"
+        r#"default_user "operator", nopasswd: false
 use_module "system/users", users: {
   "service" => {system: true, create_home: false, shell: :nologin},
   "bob" => {shell: nil, groups_mode: :exact, groups: []},
@@ -251,7 +251,7 @@ use_module "system/users", users: {
     let items = &bundle.manifest.declarations;
     let accounts: Vec<_> = items
         .iter()
-        .filter(|item| item.kind == "ensure_user")
+        .filter(|item| item.kind == "ensure_user" && item.module_origin.is_some())
         .collect();
     assert_eq!(
         accounts
@@ -351,6 +351,7 @@ fn users_reject_bad_entries_and_protect_root() {
         ("{alice: {groups: []}}", "groups must not be empty"),
         ("{alice: {groups: ['bad:group']}}", "Unix account name"),
         ("{alice: {groups_mode: 'append'}}", "groups_mode"),
+        ("{alice: {nopasswd: 'yes'}}", "nopasswd"),
         (
             "{alice: {remove_groups: []}}",
             "remove_groups must not be empty",
@@ -438,6 +439,167 @@ fn reject_manifest(bundle: &VerifiedBundle, manifest: &Value, expected: &str) {
     let error = read_verified(&bytes, &digest).unwrap_err();
     assert_eq!(error.exit_code(), 4, "{error}");
     assert!(error.to_string().contains(expected), "{error}");
+}
+
+#[test]
+fn default_and_explicit_accounts_share_one_sudoers_declaration() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        HOST,
+        r#"default_user "earlier"
+default_user "chris"
+account target_user, uid: 2018
+account "ada", nopasswd: true
+account "ada", nopasswd: true
+account "disabled", nopasswd: false
+account "root", nopasswd: true
+use_module "system/users", users: {
+  "bo" => {nopasswd: true},
+  "chris" => {groups: "wheel"},
+  "dave" => {nopasswd: false},
+  "eve" => {}
+}
+"#,
+    );
+    let bundle = build(root);
+    assert_eq!(bundle.manifest.default_user.as_deref(), Some("chris"));
+    assert_eq!(bundle.manifest.format_version, 2);
+    assert!(
+        bundle
+            .manifest
+            .required_capabilities
+            .iter()
+            .any(|capability| capability == "account_sudoers")
+    );
+    let declarations = &bundle.manifest.declarations;
+    let account = |name| {
+        declarations
+            .iter()
+            .filter(move |item| item.kind == "ensure_user" && item.arguments == [json!(name)])
+    };
+    assert_eq!(account("earlier").count(), 0);
+    assert!(account("chris").any(|item| item.attributes.get("uid") == Some(&json!(2018))));
+    assert!(account("chris").any(|item| item.attributes.get("groups") == Some(&json!(["wheel"]))));
+    assert!(account("bo").next().is_some());
+    assert!(account("dave").next().is_some());
+    let sudoers: Vec<_> = declarations
+        .iter()
+        .filter(|item| item.kind == "account_sudoers")
+        .collect();
+    assert_eq!(sudoers.len(), 1);
+    assert_eq!(
+        sudoers[0].arguments,
+        [json!("ada"), json!("bo"), json!("chris")]
+    );
+    assert!(sudoers[0].attributes.is_empty());
+    assert!(sudoers[0].content.is_none());
+    assert!(sudoers[0].target_user.is_none());
+    assert_eq!(
+        declarations
+            .iter()
+            .filter(|item| item.kind == "packages" && item.arguments == [json!("sudo")])
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn default_user_creates_with_account_even_when_sudo_is_disabled() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    for (code, name) in [
+        ("default_user 'alice', nopasswd: false", "alice"),
+        (
+            "default_user 'alice'\naccount target_user, nopasswd: false",
+            "alice",
+        ),
+        ("default_user 'root'", "root"),
+    ] {
+        put(root, HOST, code);
+        let bundle = build(root);
+        let declarations = &bundle.manifest.declarations;
+        let evaluated = json!(evaluate(root, "lab").unwrap());
+        assert_eq!(evaluated["default_user"], name, "{code}");
+        assert_eq!(bundle.manifest.format_version, 1, "{code}");
+        assert!(
+            declarations
+                .iter()
+                .any(|item| { item.kind == "ensure_user" && item.arguments == [json!(name)] }),
+            "{code}"
+        );
+        assert!(
+            declarations.iter().all(|item| item.kind == "ensure_user"),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn account_sudo_defaults_can_be_overridden_by_explicit_host_settings() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "features/users.rb",
+        r#"use_module "system/users", users: {alice: {nopasswd: true}, bob: {nopasswd: true}}"#,
+    );
+    put(
+        root,
+        HOST,
+        r#"default_user "alice", nopasswd: false
+use_feature "users"
+account "bob", nopasswd: false
+"#,
+    );
+    let bundle = build(root);
+    assert!(
+        bundle
+            .manifest
+            .declarations
+            .iter()
+            .all(|item| item.kind == "ensure_user")
+    );
+    assert!(
+        !bundle
+            .manifest
+            .required_capabilities
+            .iter()
+            .any(|capability| capability == "account_sudoers")
+    );
+
+    for code in [
+        "account 'alice', nopasswd: 'yes'",
+        "account 'alice', nopasswd: force(1)",
+        "default_user 'alice', nopasswd: nil",
+    ] {
+        rejects(root, code, "nopasswd");
+    }
+}
+
+#[test]
+fn account_sudoers_rejects_untrusted_bundle_names_and_missing_capability() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, HOST, "default_user 'alice'");
+    let bundle = build(root);
+    let mut manifest = json!(bundle.manifest);
+    manifest["required_capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|capability| capability != "account_sudoers");
+    reject_manifest(&bundle, &manifest, "manifest capabilities");
+
+    let mut manifest = json!(bundle.manifest);
+    let declaration = manifest["declarations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["kind"] == "account_sudoers")
+        .unwrap();
+    declaration["arguments"] = json!(["%wheel"]);
+    reject_manifest(&bundle, &manifest, "account_sudoers");
 }
 
 #[test]

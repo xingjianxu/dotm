@@ -43,7 +43,7 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一套无歧义规则**：
 
 - **上下文切换与单元固有作用域**：
-  - `default_user "alice"`：在主机入口顶层设置默认目标用户（同时作为 `aur_user` 回退值）。
+  - `default_user "alice"`：在主机入口顶层设置默认目标用户（同时作为 `aur_user` 回退值）。最终默认用户通过 `account` 声明确保存在，默认获得免密 sudo 权限。
   - `for_user("bob") { ... }`：在块内临时切换到用户 `"bob"`，退出后自动恢复。
   - `for_system { ... }`：在块内临时切换到系统上下文（`target_user == nil`），退出后自动恢复。`default_user` 影响后续声明。使用 `for_user` 或 `for_system` 可在块内明确指定作用域，退出时恢复外层设置。
   - `scope :system` / `scope :user`：在 `module` 或 `feature` 入口顶层静态声明该配置单元的固有作用域（最多一次）。`scope :system` 的单元在 `default_user` 下可直接调用而无需包裹 `for_system`（若直接写在显式 `for_user` 块内，仍按系统作用域执行并在标准错误输出 `warning:`）；`scope :user` 的单元要求调用处存在目标用户，否则在构建阶段报错。
@@ -56,7 +56,7 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 
 | 分类 | API | 作用域 | 说明 |
 | --- | --- | --- | --- |
-| 上下文 | `default_user(user)` | 仅主机顶层 | 设置默认目标用户 |
+| 上下文 | `default_user(user, nopasswd: ...)` | 仅主机顶层 | 设置默认目标用户，创建缺少的账号并控制免密 sudo |
 | 上下文 | `for_user(user) { ... }` / `for_system { ... }` | 任意 | 临时切换用户 / 系统上下文 |
 | 上下文 | `scope :system` / `scope :user` | Feature / Module 顶层 | 静态声明配置单元的固有作用域（`:system` 免包裹 `for_system`） |
 | 上下文 | `host_id` / `target_user` / `params` | 只读 | 当前逻辑主机名、目标用户、参数哈希 |
@@ -111,7 +111,7 @@ end
 file "~/.bashrc.local", source: "bashrc.local"      # 自动恢复为 alice
 ```
 
-- `default_user(user)`：**只能在主机入口顶层调用**（不可写在 `for_user`、`for_system`、feature 或 module 内）。
+- `default_user(user, nopasswd: ...)`：**只能在主机入口顶层调用**。每次设置影响随后的声明，最终默认用户名用于 `account`。省略 `nopasswd:` 时，最终默认用户默认可免密执行任意 sudo 命令。传入 `nopasswd: false` 可关闭账号声明授予的免密。升级后，重新构建并应用已有的默认用户声明时也会采用新行为。
 - `for_user(user) { ... }`：在代码块内临时切换目标用户，退出块后自动恢复。
 - `for_system { ... }`：在代码块内临时切回系统上下文（`target_user == nil`），退出块后自动恢复，支持与 `for_user` 任意嵌套。
 - `scope :system` / `scope :user`：**只能在 feature 或 module 入口文件顶层静态声明一次**。`scope :system` 单元（如 `sshd`）会自动在系统上下文求值并合并到唯一系统实例，在 `default_user` 下可直接调用而无需包裹 `for_system`；直接写在显式 `for_user` 块内时仍归一化到系统作用域并输出 `warning:`。`scope :user` 单元（如 `ssh`）在无目标用户上下文调用时构建报错。用户级 module 可依赖 `scope :system` module；`scope :system` module 依赖 `scope :user` module 在构建阶段报错。
@@ -255,7 +255,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`shell/fish`](./builtin/modules/shell/fish.md) | `scope :user`。配置 Fish 的交互工具、环境、PATH、函数、补全及登录 shell。 |
 | [`system/base`](./builtin/modules/system/base.md) | `scope :system`。管理主机名、sysctl、时区、locale、虚拟控制台、静态名称表和开机内核模块。`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
-| [`system/users`](./builtin/modules/system/users.md) | `scope :system`。`users:` 按用户名合并，主机可覆盖或撤回继承条目。管理本地账号、附加组、登录 shell、密码状态与 linger。 |
+| [`system/users`](./builtin/modules/system/users.md) | `scope :system`。`users:` 按用户名合并，主机可覆盖或撤回继承条目。管理本地账号、附加组、登录 shell、密码状态、免密 sudo 与 linger。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | `scope :system`。管理 `storage:`、持久与运行时容量上限及保留期。受控 `extra_config:` 追加到 journald 片段。 |
 | [`systemd/timesyncd`](./builtin/modules/systemd/timesyncd.md) | `scope :system`。独立管理系统和备用 NTP 来源。可通过 `enabled:` 协调服务状态，并在启用前检查其他授时服务。 |
 
@@ -498,8 +498,17 @@ account "reportd", system: true, primary_group: "users",
 - `groups:` 和 `remove_groups:` 接受单个组名或数组。`groups_mode: :append` 对跨声明的加入和移除清单分别取并集。用 `:exact` 按优先级选择整份 `groups:` 清单，`groups: []` 清空附加组。`:exact` 禁止使用 `remove_groups:`。
 - `nologin: true` 使用 `/usr/bin/nologin`，与同一账号的有效 `login_shell` 路径互斥。
 - `password_hash:` 仅接受单个 `:raw` 敏感项，例如 `secret("alice.password_hash.age")`。`locked: true` 锁定密码认证，`locked: false` 只有在已有或同轮设置可用哈希时才允许。只设置哈希默认启用该密码。
+- `nopasswd: true` 允许该账号免密 sudo 执行任意命令。`nopasswd: false` 取消账号声明授予的免密。它也可覆盖普通 `default_user "alice"` 的隐式免密。`default_user` 上的显式布尔值优先于同一账号的其他声明。
 
 `root` 禁止设置 `uid:`、`primary_group:`、`home:`、`system:`、`create_home:`、`move_home:` 或 `groups_mode: :exact`。按用户名维护多条账号声明及录入加密哈希的示例见 [`system/users`](./builtin/modules/system/users.md)。
+
+```ruby
+default_user "alice"
+account target_user, comment: "Alice", nopasswd: false
+account "ops", nopasswd: true
+```
+
+这里两名账号都在缺失时创建，只有 `ops` 获得账号声明授予的免密。规则写入 `/etc/sudoers.d/50-dotm-account-sudo`，撤回最后一条规则后，下一次应用会移除该文件。要按命令或组管理授权，可使用 [`system/sudo`](./builtin/modules/system/sudo.md)。
 
 ### `login_shell`
 

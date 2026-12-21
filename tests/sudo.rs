@@ -363,10 +363,18 @@ fn sudo_runs_in_system_scope_even_under_for_user() {
         put(root.path(), HOST, source);
         let evaluated = evaluate(root.path(), "lab").unwrap();
         assert!(evaluated.inputs.reusable);
-        assert_eq!(evaluated.declarations.len(), 3);
+        let module_declarations: Vec<_> = evaluated
+            .declarations
+            .iter()
+            .filter(|item| {
+                item.module_origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.name == "builtin/system/sudo")
+            })
+            .collect();
+        assert_eq!(module_declarations.len(), 3);
         assert!(
-            evaluated
-                .declarations
+            module_declarations
                 .iter()
                 .all(|item| item.target_user.is_none())
         );

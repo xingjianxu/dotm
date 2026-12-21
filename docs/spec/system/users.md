@@ -2,7 +2,7 @@
 
 ## 定位与作用域
 
-`system/users` 集中管理 Arch 主机的本地账号。它可创建缺少的账号，并管理系统账号的创建方式、UID、主组、家目录、GECOS 注释、附加组、登录 shell、systemd linger、经 age 加密的密码哈希和密码锁定状态。固有作用域为 `scope :system`，同一主机的调用合并为一个实例。
+`system/users` 集中管理 Arch 主机的本地账号。它通过 `account` 创建缺少的账号，并管理系统账号的创建方式、UID、主组、家目录、GECOS 注释、附加组、登录 shell、systemd linger、经 age 加密的密码哈希、密码锁定状态和免密 sudo。固有作用域为 `scope :system`，同一主机的调用合并为一个实例。
 
 ```ruby
 use_module "system/users", users: { "alice" => { comment: "Alice" } }
@@ -17,7 +17,7 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 | --- | --- | --- | --- |
 | `users:` | `Hash` | `{}` | **by_key**。按区分大小写的用户名合并，键可用 String 或 Symbol，同名两种写法不能并用。主机以原键整体替换继承条目，传 `nil` 撤回。按用户名升序展开。 |
 
-`package:` 不适用，模块依赖 Arch 基线的 `shadow` 和 `systemd`。`extra_config:` 不适用，模块通过系统工具更新本地账号数据库。
+`package:` 不适用，模块依赖 Arch 基线的 `shadow` 和 `systemd`。启用免密时，`account` 会统一声明 `sudo` 软件包。`extra_config:` 不适用，模块通过系统工具更新本地账号数据库。
 
 ### users 条目字段
 
@@ -40,6 +40,7 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 | `linger:` | `Boolean` | 保留现值 | 开启或关闭该账号的 systemd linger。 |
 | `password_hash_secret:` | `String` | 保留现值 | 以 `@/` 为前缀的工作区 `.age` 路径，解密结果为 crypt 密码哈希。 |
 | `locked:` | `Boolean` | 省略 | `true` 锁定密码认证，`false` 解锁。只设置密码哈希时启用该密码。 |
+| `nopasswd:` | `Boolean` | 省略 | 传给 `account`。`true` 允许该账号免密 sudo 执行任意命令，`false` 取消账号声明授予的免密。 |
 
 ### 附加组、登录 Shell 与密码规则
 
@@ -67,13 +68,14 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 | `/etc/shadow` 的密码字段 | 由 `shadow` 维护，读取和写入受系统权限限制 | `password_hash_secret:` 或 `locked:` | 通过 `chpasswd -e` 和 `usermod` 同步密码哈希及锁定状态。 |
 | systemd linger | 由 logind 维护，按目标机授权 | `linger:` | 通过 `loginctl` 启用或停用。 |
 | 登录 shell 与撤回登记 | 由 `shadow` 更新 shell，撤回登记仅允许管理员写入 | `shell:` 为绝对路径或显式 `nil` | 按 `login_shell` 规则切换、解除管理或恢复。登记保存在 `/var/lib/dotm-login-shells/state.db`。 |
+| `/etc/sudoers.d/50-dotm-account-sudo` | `root:root`，`0440` | 主机存在账号免密授权 | 由 `account` 统一生成，发布前通过 `visudo -cf`。 |
 <!-- #endregion resources -->
 
 ### 校验与生效
 
 <!-- #region validation -->
 - 构建时检查用户名、字段类型、取值范围及声明冲突。模块求值不读取外部文件、环境变量或运行子进程，构建输入记录 `reusable: true`。
-- 除 `linger` 之外的账号属性或密码载荷要求清单 v2 的 `account_attributes` 能力。绝对路径或显式 `nil` 的 shell 声明要求 `login_shell` 能力。
+- 除 `linger` 之外的账号实机属性或密码载荷要求清单 v2 的 `account_attributes` 能力。绝对路径或显式 `nil` 的 shell 声明要求 `login_shell` 能力。账号免密授权使用 `account_sudoers` 能力。
 - 目标端只读比对本地 `/etc/passwd`、`/etc/group` 和所需的 `/etc/shadow` 条目，核对账号的 UID、主 GID、家目录和 shell 与 NSS 一致，并检查 UID 占用及本地组。已有账号的密码或锁定变更需要读取 `/etc/shadow`。非 root 缺少读取它或目标端 age 私钥的权限时，报告提权需求。有待装软件包时，缺失组延至装包后复核。
 - 应用在主机锁内先安装软件包并复核组，再用 `useradd` 创建账号、用 `usermod` 同步属性及附加组。在目标端解密并检查 crypt 哈希格式后，通过标准输入将哈希交给 `chpasswd -e`，随后按需用 `usermod` 锁定或解锁。密码哈希不进入命令行参数、输出、日志或 SQLite。
 - 执行后回读账号库核验。创建账号或改变 UID、主组、家目录时，同轮重新解析依赖资源。随后校正 linger，再应用文件、systemd 与变更动作。受管登录 shell 在这些步骤完成后切换，目标路径须可执行且列在 `/etc/shells` 中。
@@ -85,7 +87,7 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 账号和密码变更通过系统工具原地更新账号数据库，dotm 不生成文件 `.bak`。应用前记录计划变更的 UID、组、家目录和登录 shell，并确认可用的控制台或备用 sudo 通道。
 
 1. 撤回单项时移除字段。撤回继承的用户条目时，用原用户键传 `nil`。需要保留当前 shell 并清除撤回登记时，显式传 `shell: nil`。
-2. 撤回整个模块时，移除相关调用并预览。本地账号、数据与现有属性保留。受管 `login_shell` 的最后一条声明撤回且账号身份和路径仍相符时，按登记的 `shell_on_withdrawal:` 恢复。
+2. 撤回整个模块时，移除相关调用并预览。本地账号、数据与现有属性保留。撤回的免密规则由 `account` 汇总并在应用时更新。受管 `login_shell` 的最后一条声明撤回且账号身份和路径仍相符时，按登记的 `shell_on_withdrawal:` 恢复。
 3. 需要手工恢复时，用 `usermod` 恢复记录的账号属性和组，迁移过的家目录按实际数据位置恢复。用 `passwd` 重新设置密码或调整锁定，用 `loginctl enable-linger` 或 `loginctl disable-linger` 恢复 linger。
 4. 用 `getent passwd <账号>`、`id <账号>`、`sudo passwd -S <账号>` 和 `loginctl show-user <账号> -p Linger` 核对。关闭现有管理会话之前，从新会话验证登录和 sudo 权限。
 <!-- #endregion withdrawal -->

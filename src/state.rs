@@ -22,7 +22,7 @@ mod installation;
 pub(crate) mod login_shells;
 pub(crate) mod sync;
 mod withdrawal;
-pub(crate) use apply::ApplyStore;
+pub(crate) use apply::{ApplyStore, GeneratedPublication};
 pub(crate) use installation::{InstalledPackages, PackageGroups};
 pub use withdrawal::ManagedSnapshot;
 pub(crate) use withdrawal::{DeletionIntent, PamBlock, WithdrawalRecords};

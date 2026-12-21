@@ -177,6 +177,8 @@ struct HostReport<'a> {
     #[serde(skip_serializing_if = "<[DeferredResource]>::is_empty")]
     deferred_resources: &'a [DeferredResource],
     delete_candidates: &'a [Candidate],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    automatic_withdrawals: Vec<&'a Path>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     withdrawal_results: &'a BTreeMap<PathBuf, Resolution>,
     actions: Vec<&'a target::actions::Action>,
@@ -952,6 +954,7 @@ fn preview(
     outcome.plan.pam_login = plan.pam_login;
     outcome.plan.deferred_resources = plan.deferred_resources;
     outcome.plan.delete_candidates = plan.delete_candidates;
+    outcome.plan.automatic_withdrawals = plan.automatic_withdrawals;
     outcome.plan.errors.extend(plan.errors);
     outcome
         .plan
@@ -1151,6 +1154,11 @@ fn host_report<'a>(outcome: &'a Outcome, plan: &'a Plan, apply: bool) -> Option<
         packages: &plan.packages,
         deferred_resources: &plan.deferred_resources,
         delete_candidates: &plan.delete_candidates,
+        automatic_withdrawals: plan
+            .automatic_withdrawals
+            .iter()
+            .map(|candidate| candidate.path.as_path())
+            .collect(),
         withdrawal_results: &outcome.withdrawals,
         environment: &plan.environment,
         pam_login: plan.pam_login,

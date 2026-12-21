@@ -48,7 +48,12 @@ fn renders_one_system_dropin_and_watches_it_for_persistent_activation() {
         );
         let evaluation = evaluate(root.path(), "lab").unwrap();
         assert!(evaluation.inputs.reusable);
-        let [file, action] = evaluation.declarations.as_slice() else {
+        let declarations: Vec<_> = evaluation
+            .declarations
+            .iter()
+            .filter(|item| item.module_origin.is_some())
+            .collect();
+        let [file, action] = declarations.as_slice() else {
             panic!("expected a file and an action");
         };
         assert_eq!(file.kind, "file");

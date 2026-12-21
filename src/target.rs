@@ -20,6 +20,7 @@ use crate::bundle::VerifiedBundle;
 use crate::config::MachineSettings;
 use crate::state::{ManagedResources, ManagedSnapshot};
 
+pub(crate) mod account_sudoers;
 pub(crate) mod accounts;
 pub mod actions;
 pub(crate) mod boot;
@@ -34,6 +35,7 @@ pub mod systemd;
 pub(crate) mod sysusers;
 pub mod withdrawal;
 
+pub use account_sudoers::DROPIN as ACCOUNT_SUDOERS_DROPIN;
 pub use accounts::{
     AccountAttributePlan, AccountCreationPlan, AccountPlan, AccountResult, DeferredResource,
     LingerPlan,
@@ -272,6 +274,9 @@ pub struct Plan {
     pub deferred_resources: Vec<DeferredResource>,
     pub resources: Vec<ResourcePlan>,
     pub delete_candidates: Vec<withdrawal::Candidate>,
+    pub automatic_withdrawals: Vec<withdrawal::Candidate>,
+    pub(crate) account_sudoers: Option<account_sudoers::Publication>,
+    pub(crate) account_sudoers_missing: bool,
     pub(crate) retired: ManagedResources,
     pub(crate) changed_withdrawals: ManagedResources,
     pub incomplete_reasons: Vec<Issue>,
@@ -413,6 +418,17 @@ fn plan_resources(
     });
     pam::check_retirement_references(&desired, withdrawals, &mut report);
     boot::resources(bundle, &mut desired, managed, &mut report);
+    let account_sudo_path = Path::new(account_sudoers::DROPIN);
+    let account_sudoers =
+        account_sudoers::resources(bundle, &mut desired, withdrawals, &mut report);
+    let reserved_sudoers = !matches!(account_sudoers, account_sudoers::PolicyPath::Unmanaged);
+    let mut sudoers_preflight = match account_sudoers {
+        account_sudoers::PolicyPath::Active(preflight, publication) => {
+            report.account_sudoers = Some(publication);
+            Some(preflight)
+        }
+        _ => None,
+    };
     // Also reserve paths whose declarations could not be resolved.
     let declared = desired
         .keys()
@@ -423,6 +439,7 @@ fn plan_resources(
                 .filter(|path| !report.inert_environment_files.contains(path)),
         )
         .chain(excluded)
+        .chain(reserved_sudoers.then(|| account_sudo_path.to_owned()))
         .chain(
             withdrawals
                 .into_iter()
@@ -510,6 +527,21 @@ fn plan_resources(
         ) {
             Ok(Ok(result)) => {
                 if let Some(mut resource) = result.resource {
+                    if path == account_sudo_path
+                        && let Some(preflight) = sudoers_preflight.take()
+                    {
+                        if matches!(preflight, PreflightObject::Other { .. }) {
+                            // A verified interrupted publication is already ours,
+                            // even before the general managed-file row exists.
+                            resource.managed = Some(ResourceKind::File);
+                            if resource.change == Change::TakeOver {
+                                resource.change = Change::Unchanged;
+                            }
+                            resource.backup_path = None;
+                            resource.backup_recipient = None;
+                        }
+                        resource.preflight_object = Some(preflight);
+                    }
                     if let Some(boot) = &report.boot
                         && boot.contains(&path)
                     {

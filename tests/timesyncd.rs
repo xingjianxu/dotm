@@ -51,7 +51,7 @@ fn timesyncd_renders_layered_lists_and_guards_enablement() {
     let built = bundle(
         root.path(),
         r##"
-default_user 'alice'
+default_user 'alice', nopasswd: false
 use_module 'systemd/timesyncd',
            ntp_servers: ['192.0.2.2', '2001:db8::5', '192.0.2.2', 'ntp.example.org'],
            fallback_ntp_servers: 'fallback.example.org',
@@ -68,7 +68,12 @@ use_module 'systemd/timesyncd',
             "systemd_unit_refuse_if_active"
         ]
     );
-    let declarations = &built.manifest.declarations;
+    let declarations: Vec<_> = built
+        .manifest
+        .declarations
+        .iter()
+        .filter(|item| item.module_origin.is_some())
+        .collect();
     assert_eq!(declarations.len(), 3);
     let file = declarations
         .iter()
@@ -184,7 +189,7 @@ fn systemd_enable_packages_guard_names_for_each_system_service() {
     let built = bundle(
         root.path(),
         r#"
-default_user 'alice'
+default_user 'alice', nopasswd: false
 systemd(scope: :system) do
   enable 'clock.service', 'second.service', priority: :force,
          refuse_if_active: ['other.service', 'other.service']
@@ -195,7 +200,12 @@ end
         built.manifest.required_capabilities,
         ["systemd_unit", "systemd_unit_refuse_if_active"]
     );
-    for declaration in &built.manifest.declarations {
+    for declaration in built
+        .manifest
+        .declarations
+        .iter()
+        .filter(|item| item.kind == "systemd_unit")
+    {
         assert_eq!(declaration.attributes["scope"], "system");
         assert_eq!(declaration.attributes["enabled"]["value"], true);
         assert_eq!(

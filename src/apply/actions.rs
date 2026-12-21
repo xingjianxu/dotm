@@ -35,7 +35,11 @@ pub(super) fn preflight(plan: &mut Plan, decisions: Option<&Decisions>) {
                     })
             })
         });
-        if (action.status.is_some() || confirmed_deletion)
+        let automatic_deletion = plan
+            .automatic_withdrawals
+            .iter()
+            .any(|candidate| action.watch.contains(&candidate.path));
+        if (action.status.is_some() || confirmed_deletion || automatic_deletion)
             && let Err(error) = credentials(action)
         {
             let permission_denied = error.kind() == io::ErrorKind::PermissionDenied;

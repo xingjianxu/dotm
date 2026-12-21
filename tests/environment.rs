@@ -75,7 +75,7 @@ fn expands_user_path_fragments_before_deduplication_using_the_target_account() {
     fs::write(
         root.join("hosts/lab.rb"),
         format!(
-            "default_user {:?}\n\
+            "default_user {:?}, nopasswd: false\n\
              env 'PATH', prepend: ['/opt/bin', first('~/.local/bin')], append: [{:?}, last('~/tools')]\n",
             account.name, bin,
         ),

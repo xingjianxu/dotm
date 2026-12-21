@@ -2,7 +2,7 @@ scope :system
 
 param :users, merge: :by_key, default: {}
 
-account_fields = [:comment, :system, :uid, :primary_group, :home, :create_home, :move_home, :linger, :locked]
+account_fields = [:comment, :system, :uid, :primary_group, :home, :create_home, :move_home, :linger, :locked, :nopasswd]
 allowed_keys = account_fields + [:groups, :groups_mode, :remove_groups, :shell, :shell_on_withdrawal, :password_hash_secret]
 
 validate.keyed_entries(params[:users], "users", case_insensitive: false).sort.each do |name, entry|

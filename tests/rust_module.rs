@@ -22,7 +22,10 @@ fn host(root: &TempDir, body: &str) {
 }
 
 fn build(root: &TempDir, body: &str) -> Evaluation {
-    host(root, &format!("default_user 'alice'\n{body}"));
+    host(
+        root,
+        &format!("default_user 'alice', nopasswd: false\n{body}"),
+    );
     let build = evaluate(root.path(), "lab").unwrap();
     assert!(build.inputs.reusable);
     build

@@ -69,12 +69,26 @@ fn yaml_object(text: &str) -> Value {
     serde_json::from_str(text.strip_prefix(HEADER).unwrap()).unwrap()
 }
 
+fn module_declarations(evaluation: &dotm::build::Evaluation) -> Vec<&Declaration> {
+    evaluation
+        .declarations
+        .iter()
+        .filter(|declaration| {
+            declaration
+                .module_origin
+                .as_ref()
+                .is_some_and(|origin| origin.name == "builtin/dev/gh")
+        })
+        .collect()
+}
+
 #[test]
 fn package_only_and_explicit_skip_leave_login_files_unmanaged() {
     let root = workspace();
     write_host(&root, "default_user 'alice'\nuse_module 'dev/gh'");
     let evaluation = evaluate(root.path(), "lab").unwrap();
-    let [package] = evaluation.declarations.as_slice() else {
+    let declarations = module_declarations(&evaluation);
+    let [package] = declarations.as_slice() else {
         panic!("expected only the GitHub CLI package");
     };
     assert_eq!(package.kind, "packages");
@@ -85,12 +99,7 @@ fn package_only_and_explicit_skip_leave_login_files_unmanaged() {
         &root,
         "default_user 'alice'\nuse_module 'dev/gh', package: nil, credentials: {}, extra_config: {}",
     );
-    assert!(
-        evaluate(root.path(), "lab")
-            .unwrap()
-            .declarations
-            .is_empty()
-    );
+    assert!(module_declarations(&evaluate(root.path(), "lab").unwrap()).is_empty());
 }
 
 #[test]
@@ -146,8 +155,7 @@ end
             assert_eq!(dir.attributes["mode"], 0o700);
         }
         assert!(
-            !evaluation
-                .declarations
+            !module_declarations(&evaluation)
                 .iter()
                 .any(|decl| decl.kind == "packages")
         );

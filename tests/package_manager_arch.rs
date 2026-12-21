@@ -40,12 +40,19 @@ fn default_system_instance_declares_paru_and_manages_both_files_with_native_vali
     let root = workspace();
     host(
         &root,
-        &format!("default_user 'alice'\nuse_module '{MODULE}'"),
+        &format!("default_user 'alice', nopasswd: false\nuse_module '{MODULE}'"),
     );
 
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
-    assert_eq!(evaluation.declarations.len(), 3);
+    assert_eq!(
+        evaluation
+            .declarations
+            .iter()
+            .filter(|item| item.module_origin.is_some())
+            .count(),
+        3
+    );
     let package = evaluation
         .declarations
         .iter()

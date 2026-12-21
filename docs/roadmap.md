@@ -75,6 +75,7 @@
 | [#70 支持用 Ruby DSL 定义 systemd_mount、systemd_automount 与 systemd_tmpfiles](https://github.com/xingjianxu/dotm/issues/70) | [#69](https://github.com/xingjianxu/dotm/issues/69) |
 | [#17 按最终路径执行变更动作并在中断后重试](https://github.com/xingjianxu/dotm/issues/17) | [#11](https://github.com/xingjianxu/dotm/issues/11)、[#15](https://github.com/xingjianxu/dotm/issues/15) |
 | [#152 声明并预览本地账户的登录 shell](https://github.com/xingjianxu/dotm/issues/152) | [#1](https://github.com/xingjianxu/dotm/issues/1)、[#15](https://github.com/xingjianxu/dotm/issues/15) |
+| [#367 通过 account 统一创建默认账号并配置免密 sudo](https://github.com/xingjianxu/dotm/issues/367) | [#100](https://github.com/xingjianxu/dotm/issues/100)、[#156](https://github.com/xingjianxu/dotm/issues/156) |
 
 ## 敏感配置
 

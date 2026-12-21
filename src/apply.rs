@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 use crate::bundle::VerifiedBundle;
 use crate::config;
-use crate::state::{ApplyLock, ApplyStore, StatePaths};
+use crate::state::{ApplyLock, ApplyStore, GeneratedPublication, StatePaths};
 use crate::target::accounts::AccountResult;
 use crate::target::withdrawal::{self, Candidate, Decision, Decisions, Resolution};
-use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan, sysusers};
+use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan, account_sudoers, sysusers};
 
 mod accounts;
 mod actions;
@@ -198,7 +198,11 @@ fn prepare_with_key<'a>(
             .as_ref()
             .is_ok_and(|snapshot| !snapshot.deletion_intents.is_empty())
     {
-        if installing {
+        if installing
+            && managed
+                .as_ref()
+                .is_ok_and(|snapshot| snapshot.has_ordinary_deletions)
+        {
             return Err(PreflightError {
                 code: 4,
                 issue: Issue::message(
@@ -243,6 +247,7 @@ fn prepare_with_key<'a>(
         accounts::preflight(&mut plan);
         login_shells::preflight(&mut plan);
         actions::preflight(&mut plan, decisions);
+        check_automatic_withdrawals(&mut plan);
         check_unit_permissions(&mut plan);
         if let Err((code, issue, permission_denied)) = files::preflight(&plan.resources) {
             if code == 4 {
@@ -525,6 +530,7 @@ impl PreparedApply<'_> {
                 return Err(record_failure(&mut store, run, None, issue));
             }
             actions::preflight(&mut refreshed, decisions);
+            check_automatic_withdrawals(&mut refreshed);
             check_unit_permissions(&mut refreshed);
             if let Some(issue) = refreshed
                 .errors
@@ -652,6 +658,47 @@ impl PreparedApply<'_> {
                 ));
             }
             withdrawals.insert(path.clone(), Resolution::SkippedChanged);
+        }
+        if self.plan.account_sudoers_missing {
+            let path = Path::new(account_sudoers::DROPIN);
+            let result = (|| {
+                if withdrawal::observe(path)?.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "generated sudoers drop-in reappeared after preflight; current entry preserved",
+                    ));
+                }
+                store
+                    .finish_withdrawal(run, path, ResourceKind::File, false)
+                    .map_err(io::Error::other)
+            })();
+            if let Err(error) = result {
+                withdrawals.insert(path.to_owned(), Resolution::Failed);
+                return Err(record_failure(
+                    &mut store,
+                    run,
+                    Some((path, ResourceKind::File)),
+                    withdrawal_issue(path, error),
+                ));
+            }
+        }
+        for candidate in &self.plan.automatic_withdrawals {
+            let path = &candidate.path;
+            match resolve_automatic_withdrawal(&mut store, run, candidate, self.bundle.sha256()) {
+                Ok(Some(result)) => {
+                    withdrawals.insert(path.clone(), result);
+                }
+                Ok(None) => {}
+                Err(issue) => {
+                    withdrawals.insert(path.clone(), Resolution::Failed);
+                    return Err(record_failure(
+                        &mut store,
+                        run,
+                        Some((path, candidate.kind)),
+                        issue,
+                    ));
+                }
+            }
         }
         for candidate in &self.plan.delete_candidates {
             let path = &candidate.path;
@@ -810,6 +857,24 @@ impl PreparedApply<'_> {
                             &resource.desired,
                         )
                     });
+            let sudoers = self
+                .plan
+                .account_sudoers
+                .as_ref()
+                .filter(|_| resource.desired.path == Path::new(account_sudoers::DROPIN));
+            let sudoers_digest = if sudoers.is_some() {
+                account_sudoers::check_live_accounts(self.bundle).map_err(|error| {
+                    record_failure(
+                        store,
+                        run,
+                        Some((&resource.desired.path, ResourceKind::File)),
+                        resource_error(resource, error),
+                    )
+                })?;
+                Some(account_sudoers::desired_digest(&resource.desired))
+            } else {
+                None
+            };
             let expected_environment = self
                 .plan
                 .neutral_environment_files
@@ -834,6 +899,12 @@ impl PreparedApply<'_> {
                         )?;
                         store
                             .stage_environment_file(path, &pending)
+                            .map_err(io::Error::other)?;
+                    }
+                    if let (Some(sudoers), Some(digest)) = (sudoers, &sudoers_digest) {
+                        let pending = account_sudoers::Pending::new(staged, digest.clone())?;
+                        store
+                            .stage_account_sudoers(&pending, sudoers.previous_digest.as_deref())
                             .map_err(io::Error::other)?;
                     }
                     for action in self
@@ -878,7 +949,14 @@ impl PreparedApply<'_> {
                         fingerprint.as_deref(),
                         action_write,
                         pam_edit,
-                        environment.as_ref(),
+                        environment
+                            .as_ref()
+                            .map(GeneratedPublication::Environment)
+                            .or_else(|| {
+                                sudoers_digest
+                                    .as_deref()
+                                    .map(GeneratedPublication::AccountSudoers)
+                            }),
                     )
                     .map_err(|error| resource_error(resource, error))
             });
@@ -1014,7 +1092,7 @@ fn resolve_withdrawal(
         return Ok(Some(Resolution::SkippedChanged));
     }
     if matches!(confirmation.action, Decision::Delete) {
-        let removed = files::remove_withdrawn(store, run, path, &current)
+        let removed = files::remove_withdrawn(store, run, path, &current, false)
             .map_err(|error| withdrawal_issue(path, error))?;
         return Ok(Some(if removed {
             Resolution::Deleted
@@ -1026,4 +1104,45 @@ fn resolve_withdrawal(
         .finish_withdrawal(run, path, candidate.kind, false)
         .map_err(state_error)?;
     Ok(Some(Resolution::Kept))
+}
+
+fn check_automatic_withdrawals(plan: &mut Plan) {
+    let failures: Vec<_> = plan
+        .automatic_withdrawals
+        .iter()
+        .filter_map(|candidate| {
+            let error = files::check_withdrawal_access(candidate).err()?;
+            let denied = error.kind() == io::ErrorKind::PermissionDenied;
+            Some((withdrawal_issue(&candidate.path, error), denied))
+        })
+        .collect();
+    for (issue, denied) in failures {
+        plan.incomplete(issue, denied);
+    }
+}
+
+fn resolve_automatic_withdrawal(
+    store: &mut ApplyStore<'_>,
+    run: i64,
+    candidate: &Candidate,
+    bundle_sha256: &str,
+) -> Result<Option<Resolution>, Issue> {
+    let path = &candidate.path;
+    let issue = |error| withdrawal_issue(path, error);
+    let Some(current) = withdrawal::observe(path).map_err(issue)? else {
+        store
+            .finish_withdrawal(run, path, candidate.kind, false)
+            .map_err(|error| withdrawal_issue(path, error))?;
+        return Ok(None);
+    };
+    if candidate.fingerprint == current.confirmation_fingerprint(path, bundle_sha256)
+        && files::remove_withdrawn(store, run, path, &current, true).map_err(issue)?
+    {
+        Ok(Some(Resolution::Deleted))
+    } else {
+        Err(withdrawal_issue(
+            path,
+            "generated sudoers drop-in changed after preflight; current entry preserved",
+        ))
+    }
 }

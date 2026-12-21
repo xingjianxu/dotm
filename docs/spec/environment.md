@@ -43,8 +43,9 @@ systemd.env "backup.service", { "RUST_LOG" => "info" }, scope: :system
 Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋值，`login_env` 发出一组主机允许接入的 PAM 服务名，`systemd.env`（及 `systemd.service` 块内 `env`）按键拆为 unit 环境属性。发起端把候选项及现有优先级、排序元数据放入 `manifest.json`。普通变量用 UTF-8 字符串，`PATH` 使用独立的值类型（区分 `replace`、`prepend`、`append`）。示例主机入口 `hosts/fields.rb` 如下。
 
 ```ruby
-default_user "alice"
-env "EDITOR", "nvim"
+for_user("alice") do
+  env "EDITOR", "nvim"
+end
 ```
 
 在生成的 `manifest.json` 中，`declarations` 包含以下条目。

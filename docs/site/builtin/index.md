@@ -261,7 +261,7 @@ const builtinModules = [
     scope: 'system',
     pkg: 'Arch 系统基线',
     pkgSource: 'none',
-    summary: '创建和管理本地账号，设置附加组、登录 shell、linger 与 age 加密的密码哈希。',
+    summary: '创建和管理本地账号，设置附加组、登录 shell、linger、免密 sudo 与 age 加密的密码哈希。',
     targets: '无',
   },
   {

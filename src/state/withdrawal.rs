@@ -1,18 +1,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use rusqlite::{Connection, Result};
+use rusqlite::{Connection, OptionalExtension, Result};
 
 use super::login_shells::{self, LoginShellState};
 use super::{
     ApplyLock, InstalledPackages, ManagedResources, ReadBindingError, StatePaths, table_exists,
 };
 use crate::target::ResourceKind;
+use crate::target::account_sudoers;
 use crate::target::environment::withdrawal as environment;
 use crate::target::withdrawal::PreviousAttributes;
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS environment_files (
+        path TEXT PRIMARY KEY NOT NULL,
+        published TEXT,
+        pending TEXT
+    );
+    CREATE TABLE IF NOT EXISTS account_sudoers_files (
         path TEXT PRIMARY KEY NOT NULL,
         published TEXT,
         pending TEXT
@@ -65,6 +71,7 @@ pub struct ManagedSnapshot {
     pub(crate) pending_actions: Vec<crate::target::actions::PendingAction>,
     pub(crate) withdrawals: WithdrawalRecords,
     pub(crate) deletion_intents: BTreeSet<PathBuf>,
+    pub(crate) has_ordinary_deletions: bool,
     pub(crate) has_unfinished_apply: bool,
     pub(crate) login_shells: LoginShellState,
     pub(crate) installed_packages: Option<InstalledPackages>,
@@ -82,6 +89,7 @@ pub(crate) struct WithdrawalRecords {
     pub previous: BTreeMap<PathBuf, PreviousAttributes>,
     pub sensitive: BTreeMap<PathBuf, String>,
     pub environment_files: BTreeMap<PathBuf, environment::History>,
+    pub account_sudoers: Option<account_sudoers::History>,
     pub pam_blocks: BTreeMap<PathBuf, PamBlock>,
 }
 
@@ -114,14 +122,20 @@ impl StatePaths {
             let resources = Self::managed_resources(&transaction)?;
             let sync_baselines = super::sync::Baselines::read(&transaction)?;
             let withdrawals = WithdrawalRecords::read(&transaction)?;
-            let deletion_intents = if table_exists(&transaction, "deletion_intents")? {
-                let mut statement = transaction.prepare("SELECT path FROM deletion_intents")?;
-                statement
-                    .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?
-                    .collect::<Result<_>>()?
-            } else {
-                BTreeSet::new()
-            };
+            let mut deletion_intents = BTreeSet::new();
+            let mut has_ordinary_deletions = false;
+            if table_exists(&transaction, "deletion_intents")? {
+                let mut statement =
+                    transaction.prepare("SELECT path, stage FROM deletion_intents")?;
+                let mut rows = statement.query([])?;
+                while let Some(row) = rows.next()? {
+                    let path: String = row.get(0)?;
+                    let stage: String = row.get(1)?;
+                    has_ordinary_deletions |= path != account_sudoers::DROPIN
+                        || !stage.starts_with(account_sudoers::DELETION_PREFIX);
+                    deletion_intents.insert(PathBuf::from(path));
+                }
+            }
             let pending_actions = super::actions::read(&transaction)?;
             let installed_packages = InstalledPackages::read(&transaction)?;
             let has_unfinished_apply = table_exists(&transaction, "apply_runs")?
@@ -139,6 +153,7 @@ impl StatePaths {
                 pending_actions,
                 withdrawals,
                 deletion_intents,
+                has_ordinary_deletions,
                 has_unfinished_apply,
                 login_shells,
                 installed_packages,
@@ -165,6 +180,20 @@ impl WithdrawalRecords {
                     ))
                 })?
                 .collect::<Result<_>>()?;
+        }
+        if table_exists(connection, "account_sudoers_files")? {
+            records.account_sudoers = connection
+                .query_row(
+                    "SELECT published, pending FROM account_sudoers_files WHERE path = ?1",
+                    [account_sudoers::DROPIN],
+                    |row| {
+                        Ok(account_sudoers::History {
+                            published: row.get(0)?,
+                            pending: decode_json(row.get(1)?, 1)?,
+                        })
+                    },
+                )
+                .optional()?;
         }
         if table_exists(connection, "pam_blocks")? {
             let mut statement =

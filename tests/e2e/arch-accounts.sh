@@ -171,7 +171,7 @@ account_missing "$new"
 printf 'Possible aliases did not hide known target or declaration conflicts.\n'
 
 manifest <<'RUBY'
-default_user 'alice'
+default_user 'alice', nopasswd: false
 file '~/.dotm-file15', content: target_user
 file '~/.dotm-preserve15', content: 'same group'
 for_user 'dotm_new15' do
@@ -266,7 +266,7 @@ before=$(attempts)
 invoke 0 omit-after-enabled apply
 [[ $(login_linger) == yes && $(attempts) == "$before" ]]
 manifest <<'RUBY'
-default_user 'alice'
+default_user 'alice', nopasswd: false
 file '~/.dotm-file15', content: target_user
 RUBY
 invoke 0 withdrawn apply

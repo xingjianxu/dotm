@@ -1,6 +1,7 @@
 module Dotm
   class Evaluation
     attr_accessor :default_user
+    ACCOUNT_SUDO_PRIORITIES = %w[inferred default normal force explicit_default_user].freeze
     KERNEL_INPUT = %i[` exec fork load open rand require require_relative spawn syscall system test].freeze
     IO_INPUT = %i[each each_byte each_char each_codepoint each_line eof eof? getbyte getc gets pread
       read read_nonblock readbyte readchar readline readlines readpartial sysread].freeze
@@ -36,6 +37,7 @@ module Dotm
       @install_connections = {} if mode == "install"
       @workspace = Dir.pwd
       @declarations = []
+      @account_sudo = Hash.new { |hash, user| hash[user] = [] }
       @file_bytes = {}
       @read_files = {}
       @ruby_files = {}
@@ -64,6 +66,7 @@ module Dotm
           Context.new(self, @entry, @initial_calls, resolved_user, {}, unit_scope: analysis[:scope]).evaluate
         end
         modules.evaluate
+        declare_account_sudo
         port_entries = ports.finalize!(check_conflicts: !@inspect_imports)
       end
       {
@@ -311,6 +314,13 @@ module Dotm
       @declarations << declaration
     end
 
+    def record_account_sudo(user, value, priority, site, feature_calls, module_origin)
+      return if user == "root"
+
+      @account_sudo[user] << {value: value, priority: priority, source: site,
+        feature_calls: feature_calls, module_origin: module_origin}
+    end
+
     def format_location(site)
       "#{site[:path]}:#{site[:line]}"
     end
@@ -355,6 +365,55 @@ module Dotm
     end
 
     private
+
+    def declare_account_sudo
+      enabled = @account_sudo.sort.filter_map do |user, entries|
+        winner = select_account_sudo(user, entries)
+        next unless winner[:value]
+
+        Validator.new(self).unix_name(user, "#{format_location(winner[:source])}: account nopasswd username")
+        [user, winner]
+      end
+      return if enabled.empty?
+
+      declaration = enabled.first.last.slice(:source, :feature_calls, :module_origin)
+        .merge(attributes: {}, target_user: nil)
+      declare(declaration.merge(kind: "account_sudoers", arguments: enabled.map(&:first)))
+      declare(declaration.merge(kind: "packages", arguments: ["sudo"]))
+    end
+
+    # Match the target's account scalar precedence. The final default_user's
+    # implicit setting is a fallback and its explicit setting is host policy.
+    def select_account_sudo(user, entries)
+      winner, = entries.each_with_index.max_by do |entry, index|
+        calls = entry[:feature_calls].map { |call| call[:order] }
+        # A direct declaration outranks descendants of the same feature call.
+        calls << @next_order
+        [ACCOUNT_SUDO_PRIORITIES.index(entry[:priority]), entry[:module_origin] ? 0 : 1, calls, index]
+      end
+      rank = winner[:priority]
+      if rank == "force"
+        candidates = entries.select { |entry| entry[:priority] == rank }
+        if candidates.any? { |entry| entry[:value] != winner[:value] }
+          sites = candidates.map { |entry| format_location(entry[:source]) }.uniq
+          raise EvaluationError, "account #{user.inspect} nopasswd: conflicting forced values at #{sites.join(', ')}"
+        end
+      elsif (rank == "normal" && !winner[:feature_calls].empty?) ||
+          (%w[normal default].include?(rank) && winner[:module_origin])
+        modules = {}
+        entries.each do |entry|
+          origin = entry[:module_origin]
+          if origin && entry[:priority] == rank
+            modules[[origin[:name], origin[:user]]] = entry
+          end
+        end
+        if modules.values.map { |entry| entry[:value] }.uniq.length > 1
+          sites = modules.values.map { |entry| format_location(entry[:source]) }.uniq.sort
+          raise EvaluationError, "account #{user.inspect} nopasswd: conflicting module values at #{sites.join(', ')}; declare the final value in the host"
+        end
+      end
+      winner
+    end
 
     def precollect_ports
       @port_scan_entries = {}

@@ -50,7 +50,7 @@ fn plan_merges_sources_and_leaves_live_files_untouched() {
     fs::write(
         root.path().join("hosts/preview.rb"),
         format!(
-            "default_user {:?}\nuse_feature 'mode'\nfile {:?}, content: \"host\\n\"\nfile {:?}, content: 'new'\n",
+            "default_user {:?}, nopasswd: false\nuse_feature 'mode'\nfile {:?}, content: \"host\\n\"\nfile {:?}, content: 'new'\n",
             user.name, path, missing,
         ),
     ).unwrap();

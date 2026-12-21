@@ -58,7 +58,7 @@ build() {
         jq -n --arg version "$version" --arg sha "$sha" --arg digest "${digest%% *}" \
             --arg tag "$tag" --argjson pkgrel "$pkgrel" --arg filename "${package##*/}" '
             {schema: 1, $version, $pkgrel, git_sha: $sha, sha256: $digest, $tag,
-              arch: "x86_64", capabilities: ["bundle-v1", "bundle-v2", "install-apply-v1", "workspace-age-key", "secret-paths", "boot_systemd"],
+              arch: "x86_64", capabilities: ["bundle-v1", "bundle-v2", "install-apply-v1", "workspace-age-key", "secret-paths", "boot_systemd", "account_sudoers"],
               url: "https://github.com/xingjianxu/dotm/releases/download/\($tag)/\($filename)"}
         ' >"$staging/manifest.json"
         mv -nT -- "$staging" "$output"

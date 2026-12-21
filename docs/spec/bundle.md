@@ -56,6 +56,8 @@
 
 `ensure_user.content` 表示密码哈希引用，只允许一个 `Secret` 敏感片段。片段须引用工作区 age 密文 blob，格式为 `:raw`。接收端拒绝明文 blob、非 `:raw` 格式、字面片段和多片段载荷，返回 4。密码哈希在目标机解密，包内只存密文及相应引用。[账号属性与密码规则](system-resources.md#accounts)
 
+账号声明生成的免密 sudo 使用版本 2 和 `account_sudoers` 能力。清单最多包含一条同名系统声明，参数为非空、按字节序排序且无重复的账号名列表。此声明无属性或内容，同时携带官方 `sudo` 软件包声明。目标端依据列表生成专用 sudoers 文件。历史包按其已有声明应用。
+
 含 `login_shell` 声明的包使用格式版本 2 并要求同名能力。显式解除管理的 `login_shell(nil)` 同样需要此能力。配置包声明账号、目标路径和可选撤回路径；当前路径与既有切换记录在目标端解析。[登录 shell](system-resources.md#accounts)
 
 服务块内的 `sysuser` 生成 `systemd_sysuser` 声明，唯一位置参数为账号名，属性为空，且省略内容与目标用户。目标端按账号名合并重复声明并生成 sysusers.d 片段。此声明要求清单版本 2 及 `systemd_sysusers` 能力，旧目标端在写入前拒绝。`dynamic_user` 已渲染为服务文件指令，沿用 `systemd_service` 能力。[服务运行身份](system-resources.md#service-users)

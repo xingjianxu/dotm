@@ -410,7 +410,12 @@ file "/tmp/site-whole", content: secret("@/secrets/token.age")
     );
     let bundle = site.verified_bundle();
     let manifest = serde_json::to_value(&bundle.manifest).unwrap();
-    let files = manifest["declarations"].as_array().unwrap();
+    let files: Vec<_> = manifest["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "file")
+        .collect();
     assert_eq!(files.len(), 3);
     let erb = files[0]["content"]["secret_parts"].as_array().unwrap();
     assert_eq!(erb.len(), 5);

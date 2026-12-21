@@ -56,7 +56,7 @@ workspace=$(mktemp -d "$HOME/dotm-quickstart.XXXXXX")
 cd "$workspace"
 mkdir hosts
 cat > "hosts/$(uname -n).rb" <<EOF_RUBY
-default_user "$(id -un)"
+default_user "$(id -un)", nopasswd: false
 file "~/dotm-demo.conf", content: "managed by dotm\n", mode: 0o600
 EOF_RUBY
 ```

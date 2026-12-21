@@ -67,7 +67,7 @@ fn systemd_enable_allows_home_relative_triggers_in_user_scope() {
     let built = bundle(
         root.path(),
         r#"
-default_user 'alice'
+default_user 'alice', nopasswd: false
 systemd.enable 'agent.service', reload_on: '~/.config/agent/config.toml'
 "#,
     );
