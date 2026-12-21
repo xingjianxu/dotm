@@ -683,7 +683,10 @@ def build_image(args):
         login_out = run(["python3", "-I", description / "installer.py", "login", description], capture=True)
         login_account, login_mode = login_out.strip().split()
         if login_mode == "initial":
-            run(["python3", "-I", description / "installer.py", "password", description, login_account])
+            if (description / "initial-password").exists() or (description / "initial-password").is_symlink():
+                run(["python3", "-I", description / "installer.py", "validate-password", description, login_account])
+            else:
+                run(["python3", "-I", description / "installer.py", "password", description, login_account])
 
         space_out = run(["python3", "-I", description / "mounts.py", "space",
                          resources, description, boot_plan_dir], capture=True)

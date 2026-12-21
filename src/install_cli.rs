@@ -65,6 +65,10 @@ pub(super) fn run(command: InstallerCommand) -> io::Result<u8> {
     }
 }
 
+pub(super) fn serve_build_image(output: PathBuf) -> io::Result<u8> {
+    build_image::serve(&output)
+}
+
 pub(super) fn valid_host_name(host: &str) -> bool {
     let mut bytes = host.bytes();
     host.len() <= 63

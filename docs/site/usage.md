@@ -184,7 +184,7 @@ dotm apply    # 自动打包、重新检查并应用变更
 dotm 在 Arch Linux 上通过 `dotm.socket`（`/run/dotm/dotm.sock`）提供按需拉起的本地特权服务，同时保留 `sudo` 回退路径：
 
 - **加入 `dotm` 组（推荐日常用法，免 `sudo`）**：
-  - 当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，本机 `dotm plan`、`dotm apply`、`dotm diff`、`dotm pull`、默认使用系统私钥的 `dotm decrypt` / `dotm secret edit` / `dotm key export` / `dotm installer build` 以及 `dotm config set host` 均自动通过 `/run/dotm/dotm.sock` 执行，无需 `sudo` 或 `--sudo`，`/etc/dotm/age/keys.txt` 保持 `root:root` `0600` 不暴露给非 root 用户。
+  - 当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，本机 `dotm plan`、`dotm apply`、`dotm diff`、`dotm pull`、默认使用系统私钥的 `dotm decrypt` / `dotm secret edit` / `dotm key export` / `dotm installer build`、`dotm installer build-image` 以及 `dotm config set host` 均自动通过 `/run/dotm/dotm.sock` 执行，无需 `sudo` 或 `--sudo`，`/etc/dotm/age/keys.txt` 保持 `root:root` `0600` 不暴露给非 root 用户。
   - **读取配置仓库、执行 Ruby 代码和打包始终以你的普通账号运行**；只有目标端写入或受控密钥解密在按需拉起的 `dotm.service`（空闲 30 秒自动退出）中执行。
   - 注意：加入 `dotm` 组在安全边界上等价于授予本机管理员权限，请仅把受信任的管理员或部署账号加入该组。
 - **未加入 `dotm` 组或未启用 `dotm.socket`（按需回退 `sudo`）**：

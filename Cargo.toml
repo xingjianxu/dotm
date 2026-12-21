@@ -10,7 +10,7 @@ base64 = "0.22"
 # Clap's fuzzy suggestions can include hidden commands and options.
 clap = { version = "4", default-features = false, features = ["color", "derive", "error-context", "help", "std", "usage"] }
 console = "0.16"
-nix = { version = "0.30", features = ["fs", "hostname", "poll", "signal", "socket", "term", "user"] }
+nix = { version = "0.30", features = ["fs", "hostname", "poll", "process", "signal", "socket", "term", "uio", "user"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

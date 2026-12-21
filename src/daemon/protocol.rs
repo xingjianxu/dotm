@@ -1,5 +1,10 @@
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, IoSliceMut, Read, Write};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
 
+use nix::cmsg_space;
+use nix::errno::Errno;
+use nix::sys::socket::{ControlMessage, ControlMessageOwned, MsgFlags, recvmsg, sendmsg};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -8,6 +13,11 @@ pub const PROTOCOL_VERSION: u8 = 1;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+pub const MAX_BUILD_IMAGE_HEADER_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_BUILD_IMAGE_BUNDLE_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_BUILD_IMAGE_IDENTITY_BYTES: usize = 1024 * 1024;
+pub const MAX_BUILD_IMAGE_INITIAL_PASSWORD_BYTES: usize = 4096;
+const FD_SENTINEL: u8 = b'F';
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +29,7 @@ pub enum FrameTag {
     StderrData = 17,
     Exit = 18,
     Error = 19,
+    ImageReady = 20,
 }
 
 impl FrameTag {
@@ -31,6 +42,7 @@ impl FrameTag {
             17 => Ok(Self::StderrData),
             18 => Ok(Self::Exit),
             19 => Ok(Self::Error),
+            20 => Ok(Self::ImageReady),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unknown daemon frame tag {byte}"),
@@ -123,6 +135,39 @@ pub struct TargetRequest {
     pub withdrawal_preflight: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildImageIdentitySource {
+    None,
+    System,
+    ProvidedInStream,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildImageRequest {
+    pub host: String,
+    pub channel: String,
+    #[serde(default)]
+    pub cli_mirror: Option<String>,
+    #[serde(default)]
+    pub host_mirror: Option<String>,
+    pub bundle_sha256: String,
+    #[serde(default)]
+    pub age_recipient: Option<String>,
+    pub identity_source: BuildImageIdentitySource,
+    #[serde(default)]
+    pub has_initial_password: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageReadyPayload {
+    pub summary: serde_json::Value,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -146,6 +191,7 @@ pub enum Request {
         key: String,
         value: Option<String>,
     },
+    BuildImage(BuildImageRequest),
 }
 
 impl Drop for Request {
@@ -247,4 +293,89 @@ pub fn write_exit(writer: &mut impl Write, code: u8) -> io::Result<()> {
 pub fn write_error(writer: &mut impl Write, payload: &ErrorPayload) -> io::Result<()> {
     let bytes = serde_json::to_vec(payload).map_err(io::Error::other)?;
     write_frame(writer, FrameTag::Error, &bytes)
+}
+
+pub fn write_image_ready(writer: &mut impl Write, payload: &ImageReadyPayload) -> io::Result<()> {
+    let bytes = serde_json::to_vec(payload).map_err(io::Error::other)?;
+    write_frame(writer, FrameTag::ImageReady, &bytes)
+}
+
+pub fn send_fd(stream: &UnixStream, fd: BorrowedFd<'_>) -> io::Result<()> {
+    let byte = [FD_SENTINEL];
+    let iov = [IoSlice::new(&byte)];
+    let raw = [fd.as_raw_fd()];
+    let cmsg = [ControlMessage::ScmRights(&raw)];
+    loop {
+        match sendmsg::<()>(stream.as_raw_fd(), &iov, &cmsg, MsgFlags::empty(), None) {
+            Ok(1) => return Ok(()),
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to send image file descriptor over daemon socket",
+                ));
+            }
+            Ok(n) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unexpected byte count {n} while sending image file descriptor"),
+                ));
+            }
+            Err(Errno::EINTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+pub fn recv_fd(stream: &UnixStream) -> io::Result<OwnedFd> {
+    let mut byte = [0u8; 1];
+    let mut iov = [IoSliceMut::new(&mut byte)];
+    let mut cmsg_buffer = cmsg_space!([RawFd; 1]);
+    let message = loop {
+        match recvmsg::<()>(
+            stream.as_raw_fd(),
+            &mut iov,
+            Some(&mut cmsg_buffer),
+            MsgFlags::MSG_CMSG_CLOEXEC,
+        ) {
+            Ok(message) => break message,
+            Err(Errno::EINTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let mut received: Option<OwnedFd> = None;
+    let mut extra = false;
+    if let Ok(cmsgs) = message.cmsgs() {
+        for cmsg in cmsgs {
+            if let ControlMessageOwned::ScmRights(fds) = cmsg {
+                for raw_fd in fds {
+                    // SAFETY: kernel transferred ownership of each descriptor via SCM_RIGHTS.
+                    let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+                    if received.is_none() {
+                        received = Some(owned);
+                    } else {
+                        extra = true;
+                        drop(owned);
+                    }
+                }
+            }
+        }
+    }
+    if message.flags.contains(MsgFlags::MSG_CTRUNC) || extra {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "daemon sent unexpected control message while transferring image file descriptor",
+        ));
+    }
+    if message.bytes != 1 || byte[0] != FD_SENTINEL {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "daemon did not send image file descriptor sentinel",
+        ));
+    }
+    received.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "daemon did not attach image file descriptor",
+        )
+    })
 }

@@ -1,13 +1,23 @@
-use std::fs::{self, DirBuilder};
-use std::io::{self, Write};
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Cursor, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dotm::bundle::{self, BlobData, BlobFragment, VerifiedBundle};
+use dotm::daemon::Client;
+use dotm::daemon::protocol::{
+    BuildImageIdentitySource, BuildImageRequest, MAX_BUILD_IMAGE_BUNDLE_BYTES,
+    MAX_BUILD_IMAGE_HEADER_BYTES, MAX_BUILD_IMAGE_IDENTITY_BYTES,
+    MAX_BUILD_IMAGE_INITIAL_PASSWORD_BYTES, MAX_REQUEST_BYTES,
+};
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use nix::sys::statfs::{TMPFS_MAGIC, statfs};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::{Builder, TempDir};
+use zeroize::Zeroizing;
 
 use super::BuildImageArgs;
 use super::generate::{
@@ -16,7 +26,7 @@ use super::generate::{
     normalize_arch_mirror, prepare_resources, recheck_evaluators, replaceable_output,
     report_bundle_error, requirements, secret_blobs, set_boot_options, write_json,
 };
-use crate::disk_cli::{self, DiskError, ScriptSources};
+use crate::disk_cli::{self, DiskError, Layout, ScriptSources};
 
 const BUILD_IMAGE_PY: &str = "src/install_cli/build_image.py";
 const EXTRA_OWNED: &[(&str, &str)] = &[
@@ -26,6 +36,28 @@ const EXTRA_OWNED: &[(&str, &str)] = &[
         "systemd-repart image ordering drop-in",
     ),
 ];
+const IDENTITY_WARNING: &str = "提示：生成的裸盘镜像将包含明文工作区 age 私钥（/etc/dotm/age/keys.txt，root:root 0600），镜像文件权限将设为 0600，请妥善保管";
+
+static SERVE_TERMINATED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_serve_signal(_signal: std::ffi::c_int) {
+    SERVE_TERMINATED.store(true, Ordering::SeqCst);
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuildImagePayloadHeader {
+    layout: Layout,
+    install: Value,
+    bundle_len: u64,
+    identity_len: u64,
+    initial_password_len: u64,
+}
+
+enum ExecutionMode {
+    LocalRoot,
+    Daemon(Client),
+}
 
 pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
     let (workspace, _) = match crate::prepare_build(false) {
@@ -57,7 +89,23 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
                 return Ok(2);
             }
         },
-        None => None,
+        None => match std::env::var("DOTM_ARCH_MIRROR") {
+            Ok(value) => match normalize_arch_mirror(&value) {
+                Ok(normalized) => Some(normalized),
+                Err(message) => {
+                    crate::output::eprint_error(crate::output::Color::Auto, message);
+                    return Ok(2);
+                }
+            },
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                crate::output::eprint_error(
+                    crate::output::Color::Auto,
+                    "镜像源须为无凭据、无查询参数和片段的 HTTPS 或本地 file:/// pacman 镜像地址",
+                );
+                return Ok(2);
+            }
+        },
     };
     let default_output = format!("install-{host}.raw");
     let output = output
@@ -72,13 +120,17 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         crate::output::eprint_error(crate::output::Color::Auto, message);
         return Ok(1);
     }
-    if !nix::unistd::geteuid().is_root() {
+    let mode = if nix::unistd::geteuid().is_root() {
+        ExecutionMode::LocalRoot
+    } else if let Some(client) = Client::connect()? {
+        ExecutionMode::Daemon(client)
+    } else {
         crate::output::eprint_error(
             crate::output::Color::Auto,
-            "build-image 需要 root 权限（请使用 sudo 运行）",
+            "build-image 需要 root 权限，或启用 dotm.socket 并将当前账号加入 dotm 组（也可使用 sudo 运行）",
         );
         return Ok(1);
-    }
+    };
     let parent = fs::canonicalize(
         output
             .parent()
@@ -139,123 +191,195 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         .prefix(".dotm-image-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&parent)?;
-    let secret_stage = create_sensitive_tempdir()?;
-    let description = secret_stage.path().join("description");
-    DirBuilder::new().mode(0o700).create(&description)?;
-    for (name, path) in MODULES {
-        let source = scripts.read(path)?;
-        create_staged_file(&description.join(name))?.write_all(source.as_bytes())?;
-    }
-    create_staged_file(&description.join("build_image.py"))?
-        .write_all(scripts.read(BUILD_IMAGE_PY)?.as_bytes())?;
+    let image_staged = staged.path().join("image.raw");
 
-    let mut layout_json = serde_json::to_value(layout)?;
-    layout_json["schema"] = json!(1);
-    let layout_path = description.join("layout.json");
-    write_json(&layout_path, &layout_json)?;
-    checked(
-        std::process::Command::new("python3")
-            .arg("-I")
-            .arg(description.join("mounts.py"))
-            .arg("layout")
-            .arg(&layout_path)
-            .status()?,
-        "validate installation mount layout",
-    )?;
-    write_json(&description.join("install.json"), &install)?;
-    create_staged_file(&description.join("bundle.tar.zst"))?.write_all(&built.bytes)?;
+    let (summary, image_sha) = match mode {
+        ExecutionMode::LocalRoot => {
+            let secret_stage = create_sensitive_tempdir()?;
+            let description = secret_stage.path().join("description");
+            DirBuilder::new().mode(0o700).create(&description)?;
+            stage_description(&description, &mut scripts, layout, &install, &built.bytes)?;
+            let boot_packages = validate_description(
+                &description,
+                &built.verified,
+                layout,
+                evaluated.layout_source.as_deref().unwrap(),
+            )?;
 
-    let plan_output = std::process::Command::new("python3")
-        .arg("-I")
-        .arg(description.join("build_image.py"))
-        .arg("plan")
-        .arg(&description)
-        .stderr(Stdio::inherit())
-        .output()?;
-    checked(plan_output.status, "validate raw disk image layout")?;
+            let embedded_key = if let Some(recipient) = &built.verified.manifest.age_recipient {
+                if no_identities {
+                    if !secrets.is_empty() {
+                        crate::output::eprint_error(
+                            crate::output::Color::Auto,
+                            "当前主机配置引用了敏感密文，构建镜像需要工作区私钥以完成配置应用；请移除 --no-identities",
+                        );
+                        return Ok(1);
+                    }
+                    false
+                } else {
+                    let raw = dotm::secrets::management::read_for_image(
+                        &workspace,
+                        recipient,
+                        identity.as_deref(),
+                    )
+                    .map_err(|error| {
+                        io::Error::new(
+                            error.kind(),
+                            format!(
+                                "无法读取工作区私钥: {error}；如无敏感项可加上 --no-identities"
+                            ),
+                        )
+                    })?;
+                    create_staged_file(&description.join("identity.txt"))?.write_all(&raw)?;
+                    decrypt_secret_blobs(&description, &built.verified, &raw)?;
+                    true
+                }
+            } else {
+                false
+            };
 
-    let boot_packages = boot_query(&description, "boot_packages")?;
-    let protected_paths = boot_query(&description, "boot_paths")?;
-    check_resource_conflicts(
-        &built.verified,
-        layout,
-        &protected_paths,
-        evaluated.layout_source.as_deref().unwrap(),
-        EXTRA_OWNED,
-    )?;
-
-    let embedded_key = if let Some(recipient) = &built.verified.manifest.age_recipient {
-        if no_identities {
-            if !secrets.is_empty() {
-                crate::output::eprint_error(
-                    crate::output::Color::Auto,
-                    "当前主机配置引用了敏感密文，构建镜像需要工作区私钥以完成配置应用；请移除 --no-identities",
-                );
-                return Ok(1);
+            if embedded_key {
+                crate::output::eprint_warning(crate::output::Color::Auto, IDENTITY_WARNING);
             }
-            false
-        } else {
-            let raw = dotm::secrets::management::read_for_image(
-                &workspace,
-                recipient,
-                identity.as_deref(),
-            )
-            .map_err(|error| {
+
+            let channel = install["dotm_channel"].as_str().expect("install channel");
+            let (requirements, _sources) = requirements(
+                &built.verified,
+                layout,
+                boot_packages,
+                channel,
+                &arch_mirror,
+            )?;
+            write_json(&description.join("requirements.json"), &requirements)?;
+
+            let (resources_dir, _manifest_sha, _manifest, _selected) = prepare_resources(
+                &description,
+                staged.path(),
+                channel,
+                cli_mirror.as_deref(),
+                host_mirror.as_deref(),
+                &requirements,
+            )?;
+
+            let summary = run_build_image_script(&description, &resources_dir, &image_staged)?;
+            fs::set_permissions(&image_staged, fs::Permissions::from_mode(0o600))?;
+            let image_sha = file_sha256(&image_staged)?;
+            (summary, image_sha)
+        }
+        ExecutionMode::Daemon(client) => {
+            let client_stage = Builder::new()
+                .prefix(".dotm-image-client-")
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir()?;
+            let description = client_stage.path().join("description");
+            DirBuilder::new().mode(0o700).create(&description)?;
+            stage_description(&description, &mut scripts, layout, &install, &built.bytes)?;
+            let _boot_packages = validate_description(
+                &description,
+                &built.verified,
+                layout,
+                evaluated.layout_source.as_deref().unwrap(),
+            )?;
+
+            let (identity_source, identity_bytes) = if let Some(recipient) =
+                &built.verified.manifest.age_recipient
+            {
+                if no_identities {
+                    if !secrets.is_empty() {
+                        crate::output::eprint_error(
+                            crate::output::Color::Auto,
+                            "当前主机配置引用了敏感密文，构建镜像需要工作区私钥以完成配置应用；请移除 --no-identities",
+                        );
+                        return Ok(1);
+                    }
+                    (BuildImageIdentitySource::None, None)
+                } else if let Some(identity_path) = identity.as_deref() {
+                    let raw = dotm::secrets::management::read_for_image(
+                        &workspace,
+                        recipient,
+                        Some(identity_path),
+                    )
+                    .map_err(|error| {
+                        io::Error::new(
+                            error.kind(),
+                            format!(
+                                "无法读取工作区私钥: {error}；如无敏感项可加上 --no-identities"
+                            ),
+                        )
+                    })?;
+                    (BuildImageIdentitySource::ProvidedInStream, Some(raw))
+                } else {
+                    (BuildImageIdentitySource::System, None)
+                }
+            } else {
+                (BuildImageIdentitySource::None, None)
+            };
+
+            if identity_source != BuildImageIdentitySource::None {
+                crate::output::eprint_warning(crate::output::Color::Auto, IDENTITY_WARNING);
+            }
+
+            let initial_password_bytes = collect_initial_password_if_needed(&description)?;
+            let channel = install["dotm_channel"]
+                .as_str()
+                .expect("install channel")
+                .to_owned();
+            let request = BuildImageRequest {
+                host: host.to_owned(),
+                channel,
+                cli_mirror: cli_mirror.clone(),
+                host_mirror: host_mirror.clone(),
+                bundle_sha256: bundle_sha.to_owned(),
+                age_recipient: built.verified.manifest.age_recipient.clone(),
+                identity_source,
+                has_initial_password: initial_password_bytes.is_some(),
+            };
+            let header = BuildImagePayloadHeader {
+                layout: clone_layout(layout)?,
+                install: install.clone(),
+                bundle_len: built.bytes.len() as u64,
+                identity_len: identity_bytes.as_ref().map_or(0, |raw| raw.len() as u64),
+                initial_password_len: initial_password_bytes
+                    .as_ref()
+                    .map_or(0, |raw| raw.len() as u64),
+            };
+            let header_bytes = serde_json::to_vec(&header).map_err(io::Error::other)?;
+            let header_len: u32 = header_bytes.len().try_into().map_err(|_| {
                 io::Error::new(
-                    error.kind(),
-                    format!("无法读取工作区私钥: {error}；如无敏感项可加上 --no-identities"),
+                    io::ErrorKind::InvalidInput,
+                    "build-image payload header exceeds size limit",
                 )
             })?;
-            create_staged_file(&description.join("identity.txt"))?.write_all(&raw)?;
-            decrypt_secret_blobs(&description, &built.verified, &raw)?;
-            true
+            if header_len as usize > MAX_BUILD_IMAGE_HEADER_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "build-image payload header exceeds size limit",
+                ));
+            }
+            drop(client_stage);
+
+            let identity_slice: Zeroizing<Vec<u8>> =
+                identity_bytes.unwrap_or_else(|| Zeroizing::new(Vec::new()));
+            let password_slice: Zeroizing<Vec<u8>> =
+                initial_password_bytes.unwrap_or_else(|| Zeroizing::new(Vec::new()));
+            let payload = Cursor::new(header_len.to_be_bytes())
+                .chain(Cursor::new(header_bytes))
+                .chain(Cursor::new(built.bytes.as_slice()))
+                .chain(Cursor::new(identity_slice.as_slice()))
+                .chain(Cursor::new(password_slice.as_slice()));
+
+            let (ready, mut remote_image) =
+                client.build_image(request, payload, io::stderr().lock())?;
+            let (copied, image_sha) = copy_with_sha256(&mut remote_image, &image_staged)?;
+            if copied != ready.size_bytes || image_sha != ready.sha256 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "接收到的裸盘镜像大小或 SHA-256 与服务端摘要不一致",
+                ));
+            }
+            (ready.summary, image_sha)
         }
-    } else {
-        false
     };
-
-    if embedded_key {
-        crate::output::eprint_warning(
-            crate::output::Color::Auto,
-            "提示：生成的裸盘镜像将包含明文工作区 age 私钥（/etc/dotm/age/keys.txt，root:root 0600），镜像文件权限将设为 0600，请妥善保管",
-        );
-    }
-
-    let channel = install["dotm_channel"].as_str().expect("install channel");
-    let (requirements, _sources) = requirements(
-        &built.verified,
-        layout,
-        boot_packages,
-        channel,
-        &arch_mirror,
-    )?;
-    write_json(&description.join("requirements.json"), &requirements)?;
-
-    let (resources_dir, _manifest_sha, _manifest, _selected) = prepare_resources(
-        &description,
-        staged.path(),
-        channel,
-        cli_mirror.as_deref(),
-        host_mirror.as_deref(),
-        &requirements,
-    )?;
-
-    let image_staged = staged.path().join("image.raw");
-    let build_output = bash()
-        .args([
-            "-c",
-            "unshare --mount --propagation private -- python3 -I \"$1/build_image.py\" build \"$1\" \"$2\" \"$3\"",
-            "dotm-image-build",
-        ])
-        .arg(&description)
-        .arg(&resources_dir)
-        .arg(&image_staged)
-        .stderr(Stdio::inherit())
-        .output()?;
-    checked(build_output.status, "build raw disk image")?;
-    let summary: Value = serde_json::from_slice(&build_output.stdout).map_err(io::Error::other)?;
-    fs::set_permissions(&image_staged, fs::Permissions::from_mode(0o600))?;
-    let image_sha = file_sha256(&image_staged)?;
 
     {
         let (directory, _reader) = lock_publication(&workspace, reader, &parent)?;
@@ -290,6 +414,401 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         "{ok} 已生成 {display_output}\n  {sha_label}  {image_sha}\n  {size_label}  {total_mib} MiB\n  {repart_label}  {repart_files}\n  写入磁盘  dd if={display_output} of=/dev/<目标盘> bs=4M status=progress conv=fsync",
     )?;
     Ok(0)
+}
+
+pub(super) fn serve(output: &Path) -> io::Result<u8> {
+    if !nix::unistd::geteuid().is_root() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "dotm __build-image requires root privileges",
+        ));
+    }
+    native_arch()?;
+    install_serve_signal_handlers()?;
+
+    let mut stdin = io::stdin().lock();
+    let request_bytes = read_length_prefixed(&mut stdin, MAX_REQUEST_BYTES, "build-image request")?;
+    let request: BuildImageRequest = serde_json::from_slice(&request_bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if !super::valid_host_name(&request.host) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("安装主机名 {:?} 无效", request.host),
+        ));
+    }
+    let cli_mirror = match request.cli_mirror.as_deref() {
+        Some(value) => Some(
+            normalize_arch_mirror(value)
+                .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?,
+        ),
+        None => None,
+    };
+    let host_mirror = match request.host_mirror.as_deref() {
+        Some(value) => Some(
+            normalize_arch_mirror(value)
+                .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?,
+        ),
+        None => None,
+    };
+
+    let header_bytes = read_length_prefixed(
+        &mut stdin,
+        MAX_BUILD_IMAGE_HEADER_BYTES,
+        "build-image payload header",
+    )?;
+    let header: BuildImagePayloadHeader = serde_json::from_slice(&header_bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if header.bundle_len > MAX_BUILD_IMAGE_BUNDLE_BYTES as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "build-image bundle exceeds size limit",
+        ));
+    }
+    if header.identity_len > MAX_BUILD_IMAGE_IDENTITY_BYTES as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "build-image identity exceeds size limit",
+        ));
+    }
+    if header.initial_password_len > MAX_BUILD_IMAGE_INITIAL_PASSWORD_BYTES as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "build-image initial password exceeds size limit",
+        ));
+    }
+    if (request.identity_source == BuildImageIdentitySource::ProvidedInStream)
+        != (header.identity_len > 0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "build-image identity length does not match identity_source",
+        ));
+    }
+    if request.has_initial_password != (header.initial_password_len > 0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "build-image initial password length does not match request",
+        ));
+    }
+
+    let mut bundle_bytes = vec![0u8; header.bundle_len as usize];
+    stdin.read_exact(&mut bundle_bytes)?;
+    let mut identity_bytes = Zeroizing::new(vec![0u8; header.identity_len as usize]);
+    if !identity_bytes.is_empty() {
+        stdin.read_exact(&mut identity_bytes)?;
+    }
+    let mut initial_password_bytes =
+        Zeroizing::new(vec![0u8; header.initial_password_len as usize]);
+    if !initial_password_bytes.is_empty() {
+        stdin.read_exact(&mut initial_password_bytes)?;
+    }
+
+    let verified = match bundle::read_verified(&bundle_bytes, &request.bundle_sha256) {
+        Ok(verified) => verified,
+        Err(error) => return report_bundle_error(error),
+    };
+    if verified.manifest.host != request.host {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "build-image request host does not match bundle manifest",
+        ));
+    }
+    if verified.manifest.age_recipient != request.age_recipient {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "build-image request age_recipient does not match bundle manifest",
+        ));
+    }
+
+    let stage_dir = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "build-image stage output must reside inside a directory",
+            )
+        })?;
+    let mut layout = header.layout;
+    default_esp_masks(&mut layout);
+    let mut install = header.install;
+    if !install.is_object() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "build-image install metadata must be a JSON object",
+        ));
+    }
+    if let Err(message) = set_boot_options(&mut install, &verified) {
+        crate::output::eprint_error(crate::output::Color::Auto, message);
+        return Ok(2);
+    }
+    let arch_mirror = cli_mirror
+        .as_deref()
+        .or(host_mirror.as_deref())
+        .unwrap_or(DEFAULT_ARCH_MIRROR)
+        .to_owned();
+    let secrets = secret_blobs(&verified);
+    install["schema"] = json!(1);
+    install["host"] = json!(&request.host);
+    install["arch_mirror"] = json!(&arch_mirror);
+    install["bundle_sha256"] = json!(verified.sha256());
+    install["age_recipient"] = json!(&verified.manifest.age_recipient);
+    install["secret_blobs"] = json!(secrets);
+    install["dotm_channel"] = json!(&request.channel);
+
+    let mut scripts = ScriptSources::default();
+    let secret_stage = create_sensitive_tempdir()?;
+    let description = secret_stage.path().join("description");
+    DirBuilder::new().mode(0o700).create(&description)?;
+    stage_description(&description, &mut scripts, &layout, &install, &bundle_bytes)?;
+    let boot_packages =
+        validate_description(&description, &verified, &layout, "disk layout declaration")?;
+
+    match request.identity_source {
+        BuildImageIdentitySource::None => {
+            if !secrets.is_empty() {
+                crate::output::eprint_error(
+                    crate::output::Color::Auto,
+                    "当前主机配置引用了敏感密文，构建镜像需要工作区私钥以完成配置应用；请移除 --no-identities",
+                );
+                return Ok(1);
+            }
+        }
+        BuildImageIdentitySource::System => {
+            let recipient = verified.manifest.age_recipient.as_deref().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "build-image requested system identity without workspace public key",
+                )
+            })?;
+            let raw = dotm::secrets::load_system_identity_bytes().map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("无法读取系统私钥: {error}；如无敏感项可加上 --no-identities"),
+                )
+            })?;
+            let parsed = dotm::secrets::read_identity(&raw)?;
+            if parsed.recipient != recipient {
+                return Err(io::Error::other("系统私钥与 keys/dotm.pub 不匹配"));
+            }
+            create_staged_file(&description.join("identity.txt"))?.write_all(&raw)?;
+            decrypt_secret_blobs(&description, &verified, &raw)?;
+        }
+        BuildImageIdentitySource::ProvidedInStream => {
+            let recipient = verified.manifest.age_recipient.as_deref().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "build-image provided identity without workspace public key",
+                )
+            })?;
+            let parsed = dotm::secrets::read_identity(&identity_bytes)?;
+            if parsed.recipient != recipient {
+                return Err(io::Error::other("提供的私钥与 keys/dotm.pub 不匹配"));
+            }
+            create_staged_file(&description.join("identity.txt"))?.write_all(&identity_bytes)?;
+            decrypt_secret_blobs(&description, &verified, &identity_bytes)?;
+        }
+    }
+
+    if request.has_initial_password {
+        create_staged_file(&description.join("initial-password"))?
+            .write_all(&initial_password_bytes)?;
+    }
+
+    if SERVE_TERMINATED.load(Ordering::Acquire) {
+        return Ok(143);
+    }
+
+    let (requirements, _sources) = requirements(
+        &verified,
+        &layout,
+        boot_packages,
+        &request.channel,
+        &arch_mirror,
+    )?;
+    write_json(&description.join("requirements.json"), &requirements)?;
+
+    let (resources_dir, _manifest_sha, _manifest, _selected) = prepare_resources(
+        &description,
+        stage_dir,
+        &request.channel,
+        cli_mirror.as_deref(),
+        host_mirror.as_deref(),
+        &requirements,
+    )?;
+
+    if SERVE_TERMINATED.load(Ordering::Acquire) {
+        return Ok(143);
+    }
+
+    let summary = run_build_image_script(&description, &resources_dir, output)?;
+    if SERVE_TERMINATED.load(Ordering::Acquire) {
+        return Ok(143);
+    }
+    fs::set_permissions(output, fs::Permissions::from_mode(0o600))?;
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &summary).map_err(io::Error::other)?;
+    stdout.write_all(b"\n")?;
+    stdout.flush()?;
+    Ok(0)
+}
+
+fn install_serve_signal_handlers() -> io::Result<()> {
+    SERVE_TERMINATED.store(false, Ordering::SeqCst);
+    let action = SigAction::new(
+        SigHandler::Handler(handle_serve_signal),
+        SaFlags::empty(),
+        SigSet::empty(),
+    );
+    for signal in [Signal::SIGTERM, Signal::SIGHUP] {
+        // SAFETY: `handle_serve_signal` only performs an async-signal-safe atomic store.
+        unsafe { sigaction(signal, &action) }.map_err(io::Error::from)?;
+    }
+    Ok(())
+}
+
+fn stage_description(
+    description: &Path,
+    scripts: &mut ScriptSources,
+    layout: &Layout,
+    install: &Value,
+    bundle_bytes: &[u8],
+) -> io::Result<()> {
+    for (name, path) in MODULES {
+        let source = scripts.read(path)?;
+        create_staged_file(&description.join(name))?.write_all(source.as_bytes())?;
+    }
+    create_staged_file(&description.join("build_image.py"))?
+        .write_all(scripts.read(BUILD_IMAGE_PY)?.as_bytes())?;
+
+    let mut layout_json = serde_json::to_value(layout)?;
+    layout_json["schema"] = json!(1);
+    write_json(&description.join("layout.json"), &layout_json)?;
+    write_json(&description.join("install.json"), install)?;
+    create_staged_file(&description.join("bundle.tar.zst"))?.write_all(bundle_bytes)?;
+    Ok(())
+}
+
+fn validate_description(
+    description: &Path,
+    verified: &VerifiedBundle,
+    layout: &Layout,
+    layout_source: &str,
+) -> io::Result<Vec<String>> {
+    checked(
+        std::process::Command::new("python3")
+            .arg("-I")
+            .arg(description.join("mounts.py"))
+            .arg("layout")
+            .arg(description.join("layout.json"))
+            .status()?,
+        "validate installation mount layout",
+    )?;
+    let plan_output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(description.join("build_image.py"))
+        .arg("plan")
+        .arg(description)
+        .stderr(Stdio::inherit())
+        .output()?;
+    checked(plan_output.status, "validate raw disk image layout")?;
+
+    let boot_packages = boot_query(description, "boot_packages")?;
+    let protected_paths = boot_query(description, "boot_paths")?;
+    check_resource_conflicts(
+        verified,
+        layout,
+        &protected_paths,
+        layout_source,
+        EXTRA_OWNED,
+    )?;
+    Ok(boot_packages)
+}
+
+fn collect_initial_password_if_needed(
+    description: &Path,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(description.join("installer.py"))
+        .arg("login-plan")
+        .arg(description)
+        .stderr(Stdio::inherit())
+        .output()?;
+    checked(output.status, "determine console login account")?;
+    let text = String::from_utf8(output.stdout).map_err(io::Error::other)?;
+    let mut parts = text.split_whitespace();
+    let (Some(account), Some(mode), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid login-plan output",
+        ));
+    };
+    if mode != "initial" {
+        return Ok(None);
+    }
+    let status = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(description.join("installer.py"))
+        .arg("password")
+        .arg(description)
+        .arg(account)
+        .status()?;
+    checked(status, "set initial console password")?;
+    let pw_path = description.join("initial-password");
+    let data = Zeroizing::new(fs::read(&pw_path)?);
+    let _ = fs::remove_file(&pw_path);
+    Ok(Some(data))
+}
+
+fn run_build_image_script(
+    description: &Path,
+    resources_dir: &Path,
+    image_path: &Path,
+) -> io::Result<Value> {
+    let build_output = bash()
+        .args([
+            "-c",
+            "unshare --mount --propagation private -- python3 -I \"$1/build_image.py\" build \"$1\" \"$2\" \"$3\"",
+            "dotm-image-build",
+        ])
+        .arg(description)
+        .arg(resources_dir)
+        .arg(image_path)
+        .stderr(Stdio::inherit())
+        .output()?;
+    checked(build_output.status, "build raw disk image")?;
+    serde_json::from_slice(&build_output.stdout).map_err(io::Error::other)
+}
+
+fn read_length_prefixed(reader: &mut impl Read, limit: usize, label: &str) -> io::Result<Vec<u8>> {
+    let mut len_bytes = [0u8; 4];
+    reader.read_exact(&mut len_bytes)?;
+    let len = u32::from_be_bytes(len_bytes) as usize;
+    if len > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{label} exceeds size limit"),
+        ));
+    }
+    let mut bytes = vec![0u8; len];
+    if len > 0 {
+        reader.read_exact(&mut bytes)?;
+    }
+    Ok(bytes)
+}
+
+fn copy_with_sha256(reader: &mut File, destination: &Path) -> io::Result<(u64, String)> {
+    let mut output = create_staged_file(destination)?;
+    let copied = io::copy(reader, &mut output)?;
+    output.flush()?;
+    drop(output);
+    let sha256 = file_sha256(destination)?;
+    Ok((copied, sha256))
+}
+
+fn clone_layout(layout: &Layout) -> io::Result<Layout> {
+    serde_json::from_value(serde_json::to_value(layout)?).map_err(io::Error::other)
 }
 
 fn create_sensitive_tempdir() -> io::Result<TempDir> {

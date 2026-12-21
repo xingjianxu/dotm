@@ -109,7 +109,7 @@ def attribute(value):
     return RANK["normal"], value
 
 
-def accounts(directory):
+def collect_accounts(directory, verify_secrets=True):
     manifest = json.loads(contents_at(directory / "bundle.tar.zst", "manifest.json"))
     fields = defaultdict(lambda: defaultdict(list))
     declared = {"root"}
@@ -150,16 +150,20 @@ def accounts(directory):
         if account.get("locked") is False:
             require(password is not None, f"显式解锁的账号 {name} 在安装时必须声明 password_hash")
         if password:
-            _, digest = password
-            data = (directory / "secrets" / digest).read_bytes().rstrip(b"\r\n")
-            require(LOGIN_HASH.fullmatch(data), f"账号 {name} 的本地登录密码哈希无效")
+            if verify_secrets:
+                _, digest = password
+                data = (directory / "secrets" / digest).read_bytes().rstrip(b"\r\n")
+                require(LOGIN_HASH.fullmatch(data), f"账号 {name} 的本地登录密码哈希无效")
             account["credential"] = True
         result[name] = account
-    write_json(directory / "accounts.json", result)
+    return result
 
 
-def login_choice(directory):
-    candidates = json.loads((directory / "accounts.json").read_bytes())
+def accounts(directory):
+    write_json(directory / "accounts.json", collect_accounts(directory, verify_secrets=True))
+
+
+def select_login(candidates):
     eligible = {name: account for name, account in candidates.items()
                 if not (account.get("locked") or account.get("nologin") or account.get("system"))
                 and Path(account.get("shell") or "/bin/bash").name not in ("false", "nologin")}
@@ -174,6 +178,29 @@ def login_choice(directory):
             print(name, "initial")
             return
     raise ValueError("没有可设置初始密码的本地账号，请声明 password_hash")
+
+
+def login_choice(directory):
+    select_login(json.loads((directory / "accounts.json").read_bytes()))
+
+
+def login_plan(directory):
+    select_login(collect_accounts(directory, verify_secrets=False))
+
+
+def validate_initial_password(directory, name):
+    require(USER.fullmatch(name), "本地登录账号无效")
+    path = directory / "initial-password"
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= 4096,
+            "预置初始密码文件无效")
+    raw = path.read_bytes()
+    require(raw.endswith(b"\n") and raw.count(b"\n") == 1, "预置初始密码格式无效")
+    line = raw[:-1]
+    account, sep, digest = line.partition(b":")
+    require(sep == b":" and account == name.encode() and LOGIN_HASH.fullmatch(digest),
+            "预置初始密码与登录账号不匹配或哈希无效")
 
 
 def initial_password(directory, name):
@@ -496,6 +523,10 @@ def main(command, *args):
         accounts(Path(args[0]))
     elif command == "login":
         login_choice(Path(args[0]))
+    elif command == "login-plan":
+        login_plan(Path(args[0]))
+    elif command == "validate-password":
+        validate_initial_password(Path(args[0]), args[1])
     elif command == "password":
         initial_password(Path(args[0]), args[1])
     elif command == "login-verify":

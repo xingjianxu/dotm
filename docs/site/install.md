@@ -43,13 +43,15 @@ dotm installer build --host lab --offline
 
 ## 构建可直接 dd 的裸盘镜像
 
-在原生 Arch Linux x86_64 管理机以 root 身份运行，可直接生成写入新系统硬盘的未压缩 GPT raw 镜像（默认 `install-<名称>.raw`，权限 `0600`）：
+在原生 Arch Linux x86_64 管理机运行，可直接生成写入新系统硬盘的未压缩 GPT raw 镜像（默认 `install-<名称>.raw`，归调用者所有、权限 `0600`）。本机启用 `dotm.socket` 且当前账号属于 `dotm` 组时自动经 `/run/dotm/dotm.sock` 完成特权构建，无需 `sudo`：
 
 ```bash
-sudo dotm installer build-image --host lab
-sudo dotm installer build-image --host lab --mirror https://mirrors.ustc.edu.cn/archlinux --output lab.raw
-sudo dotm installer build-image --host lab --no-identities --output lab.raw
+dotm installer build-image --host lab
+dotm installer build-image --host lab --mirror https://mirrors.ustc.edu.cn/archlinux --output lab.raw
+dotm installer build-image --host lab --no-identities --output lab.raw
 ```
+
+未启用 `dotm.socket` 或当前账号不在 `dotm` 组时，可直接使用 `sudo dotm installer build-image ...` 运行。若通过 `dotm.sock` 构建且需要配置 HTTP 代理或自定义工作目录，请在 `dotm.service` 的 systemd drop-in 中设置 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`、`DOTM_ARCH_WORK_DIR` 或 `DOTM_ARCH_AUR_CACHE`。
 
 写入目标硬盘示例：
 
