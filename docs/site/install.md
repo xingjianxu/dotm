@@ -62,6 +62,66 @@ sudo dd if=install-lab.raw of=/dev/<目标盘> bs=4M status=progress conv=fsync
 - 工作区已初始化密钥且未指定 `--no-identities` 时，镜像内默认包含 `root:root 0600` 的 `/etc/dotm/age/keys.txt`；若无敏感密文，可加 `--no-identities` 跳过。若配置中没有已设密码的可登录账户，构建时会在控制终端提示设置初始密码。
 - 构建过程使用 `EFI/BOOT/BOOTX64.EFI` 回退文件且不修改构建机自身的 UEFI NVRAM。
 
+<a id="build-image-ssh"></a>
+
+### 通过 SSH 远程写入镜像
+
+目标机已从 Arch Linux LiveCD 启动、管理机已生成 `install-lab.raw` 时，可通过 SSH 流式压缩写入目标整盘，无需先在目标机落盘：
+
+1. **在 LiveCD 主机开启 SSH**：确认联网，查看 IP 并启用 `sshd`（Arch LiveCD 默认允许 root 密码登录）：
+
+   ```bash
+   ip a
+   passwd
+   systemctl start sshd
+   ```
+
+   其他发行版的 LiveCD 如禁止 root 密码登录，需先在 `/etc/ssh/sshd_config` 开启 `PermitRootLogin yes` 并重启 `sshd`。
+
+2. **从管理机确认目标整盘并解除占用**：
+
+   ```bash
+   ssh root@<目标IP> 'lsblk -o NAME,SIZE,TYPE,FSTYPE,MODEL,TRAN,MOUNTPOINTS'
+   ssh root@<目标IP> 'umount -R /mnt 2>/dev/null || true; swapoff -a'
+   ```
+
+   务必核对整盘设备名（如 `/dev/nvme0n1`、`/dev/sda` 或 `/dev/vda`）及磁盘字节容量（`lsblk -b` 须 ≥ `stat -c%s install-lab.raw`）。
+
+3. **压缩流式传输并写入目标整盘**：
+
+   ```bash
+   # 检查目标机可用的压缩工具
+   ssh root@<目标IP> 'command -v zstd || command -v gzip'
+
+   # 双方都有 zstd（推荐）
+   zstd -T0 -c install-lab.raw | ssh root@<目标IP> 'zstd -d -c | dd of=/dev/<目标盘> bs=4M conv=fsync status=progress'
+
+   # 无 zstd 时改用 gzip
+   gzip -c install-lab.raw | ssh root@<目标IP> 'gzip -d -c | dd of=/dev/<目标盘> bs=4M conv=fsync status=progress'
+   ```
+
+   ::: warning 注意
+   - `of=` 须填写整盘设备，不要填写分区（如 `/dev/nvme0n1p1`）。
+   - 管道已占用 `stdin`，不要在远端命令中使用需要交互输入密码的 `sudo`；请直接使用 `root` 登录或预先配置免密 `sudo`。
+   - 网络不稳定时，改为先用 `scp`/`rsync` 传到目标机容量足够的临时目录或空闲盘，校验后再本地解压写入；若镜像内含明文 `/etc/dotm/age/keys.txt`，写入完成后及时删除临时副本。
+   :::
+
+4. **校验写入结果**：读回目标盘开头与镜像等长的字节比对 SHA-256：
+
+   ```bash
+   SIZE=$(stat -c%s install-lab.raw)
+   sha256sum install-lab.raw
+   ssh root@<目标IP> "head -c $SIZE /dev/<目标盘> | sha256sum"
+   ```
+
+5. **刷新分区表并重启**：
+
+   ```bash
+   ssh root@<目标IP> 'sync && partprobe /dev/<目标盘> && reboot'
+   ```
+
+   重启前移除 LiveCD U 盘或卸载虚拟机 ISO，确认目标机以 **64 位 UEFI 模式**启动且**关闭 Secure Boot**。首次启动时 `systemd-repart.service` 会自动扩容并迁移已挂载的附加分区数据。
+
 ## 在 LiveCD 上预览
 
 ```bash
