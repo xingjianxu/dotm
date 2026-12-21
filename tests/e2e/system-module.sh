@@ -85,7 +85,7 @@ if sys.argv[3]:
         "withdrawal": {"/etc/hostname", "/etc/localtime", "/etc/sysctl.d/60-dotm-system.conf"},
         "baseline-withdrawal": {
             "/etc/locale.conf", "/etc/locale.gen", "/etc/vconsole.conf", "/etc/hosts",
-            "/etc/modules-load.d/60-dotm-system.conf",
+            "/etc/modules-load.d/60-dotm-system.conf", "/etc/sysctl.d/60-dotm-system.conf",
         },
     }
     assert {entry["path"] for entry in candidates} == paths[Path(sys.argv[1]).name.removesuffix("-build.stdout")], candidates
@@ -399,7 +399,7 @@ read = lambda name: json.loads(Path(name).read_text())
 for path in sys.argv[2:]:
     host, = read(path)["hosts"]
     assert host["bundle_sha256"] == read(sys.argv[1])["sha256"], host
-    assert len(host["changes"]) == 5, host
+    assert len(host["changes"]) == 6, host
     assert all(item["change"] == "unchanged" and not item["diff"] for item in host["changes"]), host
     assert not host["actions"], host
 PY
@@ -458,6 +458,7 @@ for file in locale.conf locale.gen vconsole.conf hosts; do
     install -m 0644 "/etc/$file.bak" "/etc/$file"
 done
 test ! -e /etc/modules-load.d/60-dotm-system.conf
+test ! -e /etc/sysctl.d/60-dotm-system.conf
 test -d /sys/module/dummy
 locale-gen
 locale -a | grep -Fx en_US.utf8
