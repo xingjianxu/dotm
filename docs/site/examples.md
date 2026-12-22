@@ -433,7 +433,7 @@ use_module "system/sudo",
 | [`network/pppoe`](./builtin/modules/network/pppoe.md) | 设置 `use_peer_dns: :file`，将运营商下发的 IPv4 DNS 原子写入 `/run/dotm-<name>-dns.conf`（默认 `/run/dotm-pppoe-dns.conf`），不改写网关的 `/etc/resolv.conf`；若改用固定上游则保持默认 `:none`。 |
 | [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 使用 `role: :router` 与 `resolv_file: "/run/dotm-pppoe-dns.conf"`（自定义 `name:` 时改为 `/run/dotm-<name>-dns.conf`）自动跟随运营商上游 DNS（或用 `upstreams:` 指定固定上游），在 LAN 池发布网关和 DNS 地址。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | 用 `static_nameservers: "10.0.0.1"` 让网关本机也使用这条 DNS 路径。 |
-| [`network/nftables`](./builtin/modules/network/nftables.md) | 设置 `mss_clamp: "ppp0"` 按路由 MTU 钳制转发 TCP MSS；网关启用 `input_policy: :drop` 时，在 LAN 接口放行 TCP 和 UDP 53，以及 DHCPv4 使用的 UDP 67。 |
+| [`network/nftables`](./builtin/modules/network/nftables.md) | 按 PPPoE 的虚拟接口名 `ifname:` 设置 `mss_clamp:`，例如默认接口可用 `mss_clamp: "ppp0"`，按路由 MTU 钳制转发 TCP MSS。启用 `input_policy: :drop` 时，在 LAN 接口放行 TCP 和 UDP 53，以及 DHCPv4 使用的 UDP 67。 |
 
 网关同时使用 [dae](./builtin/modules/network/dae.md) 做透明代理时，在 dae 流量规则中为发往网关 DNS 地址的查询和 dnsmasq 发出的上游查询设置 `must_direct`。这些查询由 dnsmasq 和直连上游 DNS 处理。
 

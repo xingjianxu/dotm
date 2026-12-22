@@ -364,7 +364,8 @@ fn gateway_mss_clamp_emits_bidirectional_mangle_rules_and_merges_as_a_set() {
         root.path(),
         r#"
 use_feature "wan"
-use_module "network/nftables", forward_policy: :unmanaged, mss_clamp: ["ppp0", "ppp1", "ppp0"]
+use_module "network/nftables", input_policy: :unmanaged, forward_policy: :unmanaged,
+  mss_clamp: ["ppp0", "ppp1", "ppp0"]
 "#,
     );
     let merged_rules = render_blob(&merged, "file", CONFIG);
@@ -376,6 +377,7 @@ use_module "network/nftables", forward_policy: :unmanaged, mss_clamp: ["ppp0", "
         merged_rules.contains("chain forward_mangle {"),
         "{merged_rules}"
     );
+    assert!(!merged_rules.contains("chain input {"), "{merged_rules}");
     assert!(!merged_rules.contains("chain forward {"), "{merged_rules}");
     let p0 = merged_rules.find(r#"iifname "ppp0""#).unwrap();
     let p1 = merged_rules.find(r#"iifname "ppp1""#).unwrap();
@@ -412,6 +414,26 @@ use_module "network/nftables", forward_policy: :unmanaged, mss_clamp: nil
         !withdrawn_rules.contains("table inet dotm_filter {"),
         "{withdrawn_rules}"
     );
+}
+
+#[test]
+fn gateway_mss_clamp_keeps_input_filter_with_unmanaged_forwarding() {
+    let root = TempDir::new().unwrap();
+    let bundle = build(
+        root.path(),
+        r#"
+use_module "network/nftables", role: :gateway, input_policy: :drop,
+  forward_policy: :unmanaged, mss_clamp: "ppp0"
+"#,
+    );
+    let rules = render_blob(&bundle, "file", CONFIG);
+    assert!(rules.contains("chain forward_mangle {"), "{rules}");
+    assert!(rules.contains("chain input {"), "{rules}");
+    assert!(
+        rules.contains("type filter hook input priority filter; policy drop;"),
+        "{rules}"
+    );
+    assert!(!rules.contains("chain forward {"), "{rules}");
 }
 
 #[test]

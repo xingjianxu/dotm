@@ -107,7 +107,7 @@ use_module "network/nftables", role: :host,
 - 默认由 `nftables.service` 在开机和即时启动时读取原生主配置。该单元使用发行版提供的 `ExecStart`。本地最小 drop-in 增加 `RemainAfterExit=yes` 和 `ExecReload=/usr/bin/nft -f /etc/nftables.conf`，使包的 oneshot 单元能够运行态重载。模块通过 `systemd.enable "nftables.service", reload_on: [...]` 监听主配置与 drop-in；任一文件内容变化后，由 dotm 内建触发执行 `systemctl reload nftables.service`，在一次事务中替换保留表。重载失败按 dotm 的待重试队列恢复，重复应用相同资源不触发重载。Arch 的 `fail2ban.service` 声明了对 `nftables.service` 的 `PartOf=`，使用重载而非重启可避免连带影响，停止或重启 nftables 前须核对这种依赖。
 - 外部加载方式由管理员在既有规则入口使用 `include "/etc/nftables.d/50-dotm.nft"`，运行该管理器的完整配置检查、首次加载和后续重载。应用只验证和更新片段，规则继续由当前管理器负责加载。该管理器须将片段作为保留表的唯一来源，且不得全局清表。
 - 本地重定向规则直接写入 `ip dotm_nat` 表，在加载或重载规则时生效。规则变更或撤回只影响新连接跟踪流，已记录的 TCP 或 UDP 转换按内核的正常生命周期保留。验证切换时使用新的连接或 UDP 源端口。
-- `mss_clamp:` 规则写入 `inet dotm_filter` 的 `forward_mangle` 链，即使 `forward_policy: :unmanaged` 也会创建该表（仅含 `forward_mangle` 链）；撤回 `mss_clamp:` 或切换回主机角色后，事务开头的 `destroy table inet dotm_filter` 会一并移除该链。
+- 启用 `mss_clamp:` 后，`inet dotm_filter` 包含 `forward_mangle` 链。入站与转发策略均为 `:unmanaged` 时，该表仅含这条链。若仅将转发策略设为 `:unmanaged`，同时保留 `input_policy: :drop`，该表还包含 `input` 和 `input_extra` 链。撤回 `mss_clamp:` 或切换回主机角色后，事务开头的 `destroy table inet dotm_filter` 会一并移除 `forward_mangle`。
 - 本地重定向匹配网关的本地目的地址，对 TCP 或 UDP 按声明改写端口。LAN 入站启用 `input_policy: :drop` 时，须放行改写后的目标端口；若计划撤回重定向，也应核对原目的端口的放行规则。
 - 入站白名单允许回环、已建立及关联连接、ICMP 和 ICMPv6，并丢弃其他未放行的入站流量。需要 DHCP 客户端、管理连接或其他监听端口时，为相应接口和端口声明放行规则。
 - 网关转发白名单只过滤 IPv4。放行已建立及关联流量、匹配出网规则的新连接，以及匹配原始连接和改写后的目标的 DNAT 流量。模块在受管转发模式下用 conntrack 标签位 127 标记自己执行的 DNAT，主机上的其他规则管理器须为 dotm 保留该位。其他 IPv4 新连接默认丢弃。调用方负责 IP 地址、路由和 `net.ipv4.ip_forward`。
