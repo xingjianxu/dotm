@@ -284,6 +284,7 @@ require_candidate 'dotm decrypt --identity escaped-pa' ./-escaped-path
 reject_candidate 'dotm decrypt --identity escaped-pa' -escaped-path
 require_candidate 'dotm decrypt --identity "with s' 'with space.age'
 require_candidate 'dotm decrypt --identity literal\*' 'literal*star.age'
+expect_candidates 'dotm decrypt --identity=literal\*' '--identity=literal*star.age'
 reject_candidate 'dotm decrypt --identity ' segments.age
 reject_candidate 'dotm decrypt --identity ' with
 require_candidate 'dotm decrypt --output iden' identity.age

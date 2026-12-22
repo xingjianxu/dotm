@@ -190,6 +190,9 @@ function __dotm_native_file_paths
     # Keep native completion unless it would offer a bare path that dotm
     # interprets as an option or as the stdin bundle selector.
     set -l token (commandline -ct)
+    if string match -qr -- '^-[^=]+=' "$token"
+        set token (string split -m 1 -f 2 -- '=' "$token")
+    end
     not complete --escape -C "'' $token" | string match -qr -- "^['\"]?-"
 end
 
