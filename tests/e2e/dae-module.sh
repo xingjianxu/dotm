@@ -67,7 +67,7 @@ diff -u <(sed -n '3p' "$out/a-version.stdout") <(sed -n '3p' "$out/b-version.std
 record 0 b-clean root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
 test -r /sys/kernel/btf/vmlinux
-test ! -e /etc/dotm/age/keys.txt
+test ! -e /etc/dotm/.current/age.txt
 test ! -e /etc/dae/config.dae
 if pacman -Q dae; then exit 1; fi
 curl --version
@@ -370,7 +370,7 @@ install_check=$(cat <<'GUEST'
     ln -s usr/lib "$root/lib"
     ln -s usr/lib "$root/lib64"
     cp /etc/{os-release,passwd,group,nsswitch.conf} "$root/etc/"
-    install -D -m 0600 /etc/dotm/age/keys.txt "$root/etc/dotm/age/keys.txt"
+    install -D -m 0600 /etc/dotm/.current/age.txt "$root/etc/dotm/.current/age.txt"
     mount --bind "$root" "$root"
     mount --bind /usr "$root/usr"
     mount -o remount,bind,ro "$root/usr"

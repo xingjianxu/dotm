@@ -274,6 +274,9 @@ module Dotm
           unless File.realpath(absolute).start_with?("#{definition}/")
             raise EvaluationError, "input link leaves #{logical_path(definition)}: #{path}"
           end
+        else
+          reject_runtime_path(path)
+          reject_runtime_path(File.realpath(absolute).delete_prefix("#{@workspace}/"))
         end
         raise EvaluationError, "not a regular input file: #{path}" unless File.stat(absolute).file?
 
@@ -300,7 +303,9 @@ module Dotm
         raise EvaluationError, "resource path leaves #{resources}: #{name.inspect}"
       end
 
-      absolute.delete_prefix("#{@workspace}/")
+      relative = absolute.delete_prefix("#{@workspace}/")
+      reject_runtime_path(relative)
+      relative
     end
 
     def workspace_include(name)
@@ -320,7 +325,15 @@ module Dotm
         raise EvaluationError, "#{operation} path leaves workspace: #{name.inspect}"
       end
 
-      absolute.delete_prefix(prefix)
+      relative = absolute.delete_prefix(prefix)
+      reject_runtime_path(relative)
+      relative
+    end
+
+    def reject_runtime_path(path)
+      if path == ".current" || path.start_with?(".current/")
+        raise EvaluationError, "workspace path is reserved for local runtime files: #{path.inspect}"
+      end
     end
 
     def feature_call(name, site)

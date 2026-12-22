@@ -20,7 +20,7 @@ EDITED = SHARED + b"edited\n"
 LARGE = b"dotm-k1-fixture-large\x00\xfd\n" * 4096
 ORIGINAL = b"dotm-k1-fixture-original\x00\xfc\n"
 MARKER = b"dotm-k1-fixture-"
-TARGET_KEY = Path("/etc/dotm/age/keys.txt")
+TARGET_KEY = Path("/etc/dotm/.current/age.txt")
 
 
 def require(condition, message):

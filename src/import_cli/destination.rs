@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{Error, managed, source};
 use dotm::build::{self, BuildErrorKind, Evaluation};
+use dotm::config::WORKSPACE_CURRENT;
 
 #[derive(Clone, Copy)]
 pub(super) enum Owner<'a> {
@@ -51,6 +52,11 @@ pub(super) fn relative(workspace: &Path, value: &str) -> Result<PathBuf, Error> 
     if relative.starts_with("keys") || relative.starts_with("secrets") {
         return Err(Error::conflict(
             "the workspace keys and secrets directories are reserved",
+        ));
+    }
+    if relative.starts_with(WORKSPACE_CURRENT) {
+        return Err(Error::conflict(
+            "the workspace .current directory is reserved",
         ));
     }
     Ok(relative.to_owned())
@@ -219,7 +225,7 @@ pub(super) fn reserved_companion(workspace: &Path, path: &Path, owner: Option<Ow
     let parts: Vec<_> = path.iter().filter_map(|p| p.to_str()).collect();
     parts.contains(&".git")
         || match parts.as_slice() {
-            ["hosts.rb" | "keys" | "secrets", ..] => true,
+            ["hosts.rb" | "keys" | "secrets" | WORKSPACE_CURRENT, ..] => true,
             ["modules", ..] => reserved_module_companion(workspace, path, owner),
             ["hosts" | "features", name, ..] if name.ends_with(".rb") => true,
             ["hosts", _, "host.rb", ..] | ["features", _, "feature.rb", ..] => true,

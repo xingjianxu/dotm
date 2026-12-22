@@ -8,14 +8,14 @@
 
 ### 找不到配置工作区或主机入口
 
-- **确认执行目录**：在包含 `hosts/` 或 `hosts.rb` 的配置仓库（或其子目录）下运行 `dotm`；如果希望在任意目录都能直接运行，先执行 `dotm config set repo /你的仓库绝对路径`。
+- **确认执行目录**。在包含 `hosts/` 或 `hosts.rb` 的配置仓库或其子目录下运行 `dotm`。在工作区之外，dotm 依次检查用户 `repo` 和 `/etc/dotm`。 [工作区查找顺序](./usage.md#workspace-discovery)
 - **核对当前生效配置**：运行 `dotm config`，查看 `repo` 和 `host` 的实际取值及来源。
 - **检查重复入口**：同一个名称不能同时存在单文件写法和目录写法（例如 `hosts/lab.rb` 与 `hosts/lab/host.rb`），只保留其中一份即可。
 
 ### 本机系统主机名和想要的配置名不一致
 
 - **尚未执行过 `apply`（未绑定）**：运行 `sudo dotm config set host <配置名>` 指定名称后再部署。
-- **已经绑定过其他主机名**：如果报错提示预设名称或本次目标与已有绑定冲突，先用 `dotm config` 确认这台机器在 `/var/lib/dotm/state/state.db` 中绑定的逻辑名称，再检查 `/etc/dotm/config.toml` 的 `host` 设置或 `--host` 参数是否写错。
+- **已经绑定过其他主机名**：如果报错提示预设名称或本次目标与已有绑定冲突，先用 `dotm config` 确认这台机器在 `/var/lib/dotm/state/state.db` 中绑定的逻辑名称，再检查 `/etc/dotm/.current/config.toml` 的 `host` 设置或 `--host` 参数是否写错。
 
 ---
 
@@ -91,7 +91,7 @@ sudo pacman -Syu
 
 ### 目标机提示无法解密
 
-检查目标机 `/etc/dotm/age/keys.txt` 是否含一个与工作区公钥配对的私钥，属主属组为 `root:root`，权限为 `0600`。路径各级目录应为实际目录。如果诊断显示目标端私钥读取权限不足，请检查当前账号是否已加入 `dotm` 组且 `dotm.socket` 处于活动状态（`systemctl status dotm.socket`）。发生过换钥时，核对目标机私钥和待部署配置包属于同一次换钥后的版本。[管理与换钥](./secrets.md#管理换钥与恢复备份)
+检查目标机 `/etc/dotm/.current/age.txt` 是否含一个与工作区公钥配对的私钥，属主属组为 `root:root`，权限为 `0600`。路径各级目录应为实际目录。如果诊断显示目标端私钥读取权限不足，请检查当前账号是否已加入 `dotm` 组且 `dotm.socket` 处于活动状态（`systemctl status dotm.socket`）。发生过换钥时，核对目标机私钥和待部署配置包属于同一次换钥后的版本。[管理与换钥](./secrets.md#管理换钥与恢复备份)
 
 ---
 

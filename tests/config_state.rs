@@ -18,7 +18,7 @@ fn fixtures(root: &Path) -> (ConfigPaths, StatePaths) {
         .unwrap();
     (
         ConfigPaths {
-            machine: root.join("etc/dotm/config.toml"),
+            machine: root.join("etc/dotm/.current/config.toml"),
             user: root.join("home/.config/dotm/config.toml"),
         },
         StatePaths {

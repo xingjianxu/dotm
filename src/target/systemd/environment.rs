@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Manager, UnitDeclarations};
 use crate::bundle::sha256;
+use crate::target::environment::withdrawal::Artifact;
 use crate::target::environment::{self, Layer, PathRule, ResolvedLayer};
 use crate::target::resolve::{Candidate, ResolvedResource};
 use crate::target::{
@@ -16,7 +17,6 @@ use crate::target::{
 pub(super) const SYSTEM_ENVIRONMENT: &str = "/etc/environment.d/60-dotm-system.conf";
 const USER_ENVIRONMENT: &str = "environment.d/70-dotm-user.conf";
 pub(super) const DROP_IN: &str = "60-dotm-environment.conf";
-pub(super) const UNIT_VALUES_SUBDIR: &str = "dotm/environment/units";
 
 pub(in crate::target) fn resources(
     layers: &[ResolvedLayer],
@@ -56,7 +56,15 @@ pub(in crate::target) fn resources(
             known_overrides(Some((&path, sources)), None, None)
         };
         environment::record_systemd(report, &path, user.as_ref(), layer, sources, overrides);
-        publish(desired, report, path, content, user.as_ref(), sources);
+        publish(
+            desired,
+            report,
+            path,
+            content,
+            user.as_ref(),
+            sources,
+            Artifact::Assignments,
+        );
     }
 
     for ((_, name), (manager, declarations)) in units {
@@ -125,7 +133,15 @@ pub(in crate::target) fn resources(
         };
         let user = manager.user.as_ref();
         environment::record_systemd(report, &drop_in, user, &layer, &sources, Vec::new());
-        publish(desired, report, values, content, user, &sources);
+        publish(
+            desired,
+            report,
+            values,
+            content,
+            user,
+            &sources,
+            Artifact::UnitValues,
+        );
         publish(
             desired,
             report,
@@ -133,6 +149,7 @@ pub(in crate::target) fn resources(
             format!("[Service]\nEnvironmentFile={reference}\n"),
             user,
             &sources,
+            Artifact::UnitDropIn,
         );
     }
 }
@@ -167,6 +184,7 @@ fn publish(
     content: String,
     user: Option<&TargetUser>,
     sources: &BTreeMap<String, Vec<Source>>,
+    artifact: Artifact,
 ) {
     let mut sources = all_sources(sources);
     if let Some(existing) = desired.get(&path) {
@@ -188,17 +206,6 @@ fn publish(
         return;
     }
     let (uid, gid, mode) = user.map_or((0, 0, 0o644), |user| (user.uid, user.gid, 0o600));
-    use crate::target::environment::withdrawal::Artifact;
-    let artifact = if path.file_name().is_some_and(|name| name == DROP_IN) {
-        Artifact::UnitDropIn
-    } else if path
-        .parent()
-        .is_some_and(|parent| parent.ends_with(UNIT_VALUES_SUBDIR))
-    {
-        Artifact::UnitValues
-    } else {
-        Artifact::Assignments
-    };
     report.environment_files.insert(path.clone(), artifact);
     desired.insert(
         path.clone(),

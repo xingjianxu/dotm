@@ -634,16 +634,30 @@ fn open_directory(parent: &File, name: &OsStr, path: &Path) -> io::Result<File> 
     })
 }
 
-fn implicit_directory(desired: &DesiredResource, path: &Path) -> Attributes {
+fn implicit_directory(desired: &DesiredResource, path: &Path) -> io::Result<Attributes> {
+    if path == Path::new(crate::config::SYSTEM_WORKSPACE) {
+        return Ok(Attributes {
+            mode: Some(0o751),
+            uid: Some(0),
+            gid: Some(crate::config::system_workspace_group()?.as_raw()),
+        });
+    }
+    if path.starts_with(crate::config::SYSTEM_CURRENT) {
+        return Ok(Attributes {
+            mode: Some(0o755),
+            uid: Some(0),
+            gid: Some(0),
+        });
+    }
     let user = desired
         .user
         .as_ref()
         .filter(|user| path.starts_with(&user.home));
-    Attributes {
+    Ok(Attributes {
         mode: Some(0o755),
         uid: user.map(|user| user.uid),
         gid: user.map(|user| user.gid),
-    }
+    })
 }
 
 fn open_parent(parent: &Path, desired: &DesiredResource) -> io::Result<File> {
@@ -661,7 +675,7 @@ fn open_parent(parent: &Path, desired: &DesiredResource) -> io::Result<File> {
                     &directory,
                     (&path, None, None, false),
                     &DesiredKind::Directory,
-                    implicit_directory(desired, &path),
+                    implicit_directory(desired, &path)?,
                     None,
                     |_, _| Ok(None),
                     |_| {},
@@ -670,6 +684,7 @@ fn open_parent(parent: &Path, desired: &DesiredResource) -> io::Result<File> {
             }
             Err(error) => return Err(error),
         };
+        crate::config::protect_system_parent(&directory, &path)?;
     }
     Ok(directory)
 }
@@ -694,13 +709,16 @@ fn check_parent(
         let planned = declared.get(path.as_path()).copied();
         let planned_directory =
             planned.filter(|plan| plan.desired.kind.kind() == ResourceKind::Directory);
-        let attributes = planned_directory.map_or_else(
-            || implicit_directory(desired, &path),
-            |plan| replacement_attributes(plan, None),
-        );
+        let attributes = || {
+            planned_directory.map_or_else(
+                || implicit_directory(desired, &path),
+                |plan| Ok(replacement_attributes(plan, None)),
+            )
+        };
         directory = match directory {
             CheckedParent::Pending(parent) => {
                 virtual_access(parent, 0o7)?;
+                let attributes = attributes()?;
                 check_ownership(attributes, None)?;
                 CheckedParent::Pending(attributes)
             }
@@ -710,10 +728,11 @@ fn check_parent(
                     && plan.existing.is_some()
                 {
                     // The earlier resource replaces this entry without following it.
-                    CheckedParent::Pending(attributes)
+                    CheckedParent::Pending(attributes()?)
                 } else {
                     match open_directory(&dir, name, &path) {
                         Ok(child) => {
+                            crate::config::protect_system_parent(&child, &path)?;
                             let future = if let Some(plan) = planned_directory {
                                 let stat = fstat(&child)?;
                                 let attrs = Attributes::requested(&plan.desired);
@@ -731,6 +750,7 @@ fn check_parent(
                         }
                         Err(error) if error.kind() == io::ErrorKind::NotFound => {
                             check_entry_write(&dir, future, None)?;
+                            let attributes = attributes()?;
                             check_ownership(attributes, None)?;
                             CheckedParent::Pending(attributes)
                         }

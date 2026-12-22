@@ -12,7 +12,7 @@ end
 default_user 't2rust'
 account 'root', password_hash: secret('@/secrets/t2-root-password.age')
 account 't2rust', uid: 12345, primary_group: 982, create_home: true
-packages 'jq'
+packages 'jq', 'sudo'
 aur_packages 'hello'
 use_module 'dev/rust', mirror: :official, base_devel: false,
   default_toolchain: '1.100.1', profile: :minimal, components: 'rustfmt',

@@ -1200,6 +1200,7 @@ pub(crate) fn open_parent(path: &Path) -> io::Result<Option<fs::File>> {
             }
             Err(error) => return Err(error.into()),
         };
+        crate::config::protect_system_parent(&directory, &logical)?;
     }
     Ok(Some(directory))
 }
@@ -1219,7 +1220,7 @@ fn directory_has_entries(path: &Path) -> io::Result<bool> {
         .is_some())
 }
 
-fn open_regular(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<fs::File> {
     let flags = OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     let handle: fs::File = open(path, flags, Mode::empty())?.into();
     if !handle.metadata()?.is_file() {

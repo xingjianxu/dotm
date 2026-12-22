@@ -25,7 +25,7 @@ trap 'echo "Milestone stopped at line $LINENO. Records in $out" >&2' ERR
 printf 'Milestone records at %s\n' "$out"
 
 db=/var/lib/dotm/state/state.db
-preset=/etc/dotm/config.toml
+preset=/etc/dotm/.current/config.toml
 relative=.config/dotm-demo/config
 guest_package=/var/tmp/dotm-milestone.pkg.tar.zst
 fixture=$root/tests/e2e/milestone
@@ -265,7 +265,7 @@ for _ in {1..100}; do
     sleep 0.1
 done
 waiting
-[[ $(sha256sum "$db") == "$initial" && ! -e /home/alice/.config/dotm-demo && ! -e /etc/dotm/config.toml ]]
+[[ $(sha256sum "$db") == "$initial" && ! -e /home/alice/.config/dotm-demo && ! -e /etc/dotm/.current/config.toml ]]
 printf '%s\n' 'Apply waited on the lock without binding or creating the demo directory.' >&2
 flock -u "$held"
 wait "$child"

@@ -31,7 +31,7 @@
 | `/data/dotm/build/` | Cargo 编译输出、测试构建的二进制和 Arch 安装包。开发脚本设置 `CARGO_TARGET_DIR=/data/dotm/build/target`。 |
 | `/data/dotm/runs/<run-id>/` | 本轮覆盖盘、种子盘、QEMU/NoCloud 配置和日志、测试仓库副本、SSH 配置与测试凭据、dotm 配置包、临时文件、标准输出、日志、报告和失败现场。临时路径如 `TMPDIR` 指向本轮子目录。 |
 
-开发者工作树托管源代码、模板和文档；生成器直接把输出写入上述数据根目录。目录不可写时给出诊断，避免工具回落到仓库中的 `target/`、`tmp/` 或默认镜像池。客体中的应用仍使用产品真实路径，例如 `/var/lib/dotm/state/state.db`、`/run/dotm/apply.lock`、`/etc/dotm/age/keys.txt` 和目标账号的家目录；这些写入物理上保存在 `/data/dotm` 下的覆盖盘，取回宿主机的副本也归入对应运行目录。任务期间可用同一覆盖盘复验故障。相关任务结束后，按运行 ID [清理虚拟机](#task-vm-cleanup)。
+开发者工作树托管源代码、模板和文档；生成器直接把输出写入上述数据根目录。目录不可写时给出诊断，避免工具回落到仓库中的 `target/`、`tmp/` 或默认镜像池。客体中的应用仍使用产品真实路径，例如 `/var/lib/dotm/state/state.db`、`/run/dotm/apply.lock`、`/etc/dotm/.current/age.txt` 和目标账号的家目录；这些写入物理上保存在 `/data/dotm` 下的覆盖盘，取回宿主机的副本也归入对应运行目录。任务期间可用同一覆盖盘复验故障。相关任务结束后，按运行 ID [清理虚拟机](#task-vm-cleanup)。
 
 ## 实验室入口
 
@@ -106,7 +106,7 @@ scripts/kvm/install-lab.sh down install-uefi
 | `DOTM_ARCH_AUR_CACHE` | `offline` 场景必需。VM-A 内事先准备的 root 专用 `0700` 缓存目录的绝对路径，供构建离线资源。该目录不挂入测试目标。 |
 | `DOTM_LAB_ROOT` | 可选。已存在的绝对数据根，默认为 `/data/dotm`，包含同一套 `images/` 和 `runs/` 结构。数据根使用实际路径，数据根和 `runs/` 均由当前用户拥有。 |
 
-在选定的发行输入目录中，使用 [发布渠道校验入口](../spec/install-release.md#手工调用与离线验证)生成 `trusted-root.jsonl`，用 `resolve latest --index-out` 保存 `verified-index.json`。按解析出的固定 URL 取得软件包，再用 `verify latest` 对照索引、信任根和软件包，传入 `--require install-apply-v1`，将验证输出保存为 `verified.json`。核对 `git_sha` 与 `DOTM_LIVECD_PRODUCT_SHA` 一致，记录包的 SHA-256。同轮准备和目标安装须使用这个提交的构建。如果 `latest` 在运行中切换，记录不匹配并用当前版本的匹配源码和发行材料重新准备。完成环境后运行 [LiveCD 联合验收](acceptance.md#livecd-acceptance)。
+在选定的发行输入目录中，使用 [发布渠道校验入口](../spec/install-release.md#手工调用与离线验证)生成 `trusted-root.jsonl`，用 `resolve latest --index-out` 保存 `verified-index.json`。按解析出的固定 URL 取得软件包，再用 `verify latest` 对照索引、信任根和软件包，传入 `--require install-apply-v1 --require installed-workspace`，将验证输出保存为 `verified.json`。核对 `git_sha` 与 `DOTM_LIVECD_PRODUCT_SHA` 一致，记录包的 SHA-256。同轮准备和目标安装须使用这个提交的构建。如果 `latest` 在运行中切换，记录不匹配并用当前版本的匹配源码和发行材料重新准备。完成环境后运行 [LiveCD 联合验收](acceptance.md#livecd-acceptance)。
 
 测试入口为每例派生独立的 VM-B 角色覆盖盘，先确认空白 `DOTM-SYSTEM`、带标记的 `DOTM-DATA` 及要保护的光盘。原生 Arch LiveCD 与 `DOTMINPUT` 分别只读挂接。`DOTMINPUT` 含生成的安装脚本与适用的配对归档、验证脚本、`expected-sha`、`expected-version` 和 `fixtures.sha256`，在线例另附 `kernel/`。断网场景完全省略客体网卡。首次开机前拔除两张光盘，冷启动前后通过 QMP 和客体报告回读设备。`report.json` 的 `real_iso` 应有输入摘要，`simulation` 应为空。`--simulated-system` 只覆盖实验室生命周期和预装系统引导，真实安装仍须用 ISO、生成脚本和配套材料走完写盘与开机。
 

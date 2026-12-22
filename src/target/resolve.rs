@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::sensitive::TargetKey;
 use crate::build::{ContentOrigin, Declaration, Priority};
 use crate::bundle::{BlobContent, BlobData, VerifiedBundle};
+use crate::config::{SYSTEM_CURRENT, SYSTEM_WORKSPACE};
 
 use super::{
     DeferredResource, DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, TargetUser,
@@ -313,6 +314,16 @@ pub(super) fn resources_filtered(
             );
             continue;
         };
+        if path == Path::new(SYSTEM_WORKSPACE) || path.starts_with(SYSTEM_CURRENT) {
+            invalid(
+                report,
+                declaration,
+                Some(&path),
+                "path",
+                "the installed workspace root and its .current directory are reserved",
+            );
+            continue;
+        }
         by_path.entry(path).or_default().push(Located {
             order,
             declaration,

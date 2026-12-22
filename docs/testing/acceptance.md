@@ -210,6 +210,18 @@ env -u DOTM_LIVECD_CASES bash tests/e2e/livecd-acceptance.sh "$run_id"
 - 错误口令、版本不兼容、缺依赖、损坏资源包、误选介质盘、用不同磁盘续装和尝试保留 ESP 逐例走实际安装入口。保存预期拒绝原因和非零退出码，比较客体测试盘前后的写入与丢弃计数、分区或盘面摘要及数据标记。`plan` 的只读结果也用盘面证据核对。BIOS 和 ESP 未挂到 `/boot` 的拒绝由 `tests/e2e/install-boot.sh` 检查。
 - 在同一客体注入磁盘阶段完成后的配置动作失败，保存阶段报告、安装 ID 和磁盘证据。用原脚本、配对资源、设备绑定和状态执行 `--resume`，核对沿用安装 ID、已完成的磁盘操作与动作没有重做，失败的动作成功补做。选择性重装明确授权重建 ESP，核对 `@root` 和 ESP 已重建，分区表、HOME、已有快照及数据盘标记保留。[安装恢复规范](../spec/install.md#暂存阶段报告和恢复)
 - 每例拔除安装 ISO 和资源 ISO 后从实际系统盘冷启动，通过串口登录 root，核对已装 dotm 包版本和二进制摘要。按矩阵检查内核、挂载、登录账号、目标网络、身份文件权限、服务和已加载规则。离线客体使用 QMP 和客体接口清单证明无网卡，检查 LiveCD 无预装包缓存或配置工作区，目标系统也无管理端工作区或宿主目录挂载。从目标接收入口运行常规 `plan` 和 `apply`，核对无虚假接管、资源变更或待重跑动作。
+- 在线场景嵌入普通 Git 工作区，离线场景嵌入链接工作树。冷启动后核对 `/etc/dotm` 的权限、HEAD、历史、分支、标签、远端、暂存区和修改，并运行 `git fsck`、`sudo git -C /etc/dotm status` 及工作区外的 `dotm config`。核对发起端的 `.current` 不进入目标。离线续装遇到已修改目录和符号链接时均拒绝写入并保留原内容，恢复原仓库后沿用仓库、`.current` 和私钥。
+
+### 裸盘镜像的工作区验收
+
+在独立 Arch VM-A 安装本轮 dotm 包及镜像构建依赖，准备 Git、Fish、jq、Ruby 3.4.x 和 ERB。root 与 socket 场景各用一台测试客体或分别复位覆盖盘。将 `tests/e2e/install-repository-image.sh` 和 `tests/e2e/livecd-acceptance/repository.sh` 保持目录结构复制进测试客体，按场景执行其一。下例的 `runner` 是 VM-A 中具备 socket 访问权限的普通账号。
+
+```bash
+sudo bash tests/e2e/install-repository-image.sh root runner
+sudo bash tests/e2e/install-repository-image.sh socket runner
+```
+
+脚本经 `dotm installer build-image` 构建后只读挂载磁盘，核对仓库和 Ruby 求值账号。再用 VM-A 的 Ruby、Fish 和镜像中的仓库核对 `dotm config`、`dotm plan` 和主机名补全的发现顺序。
 
 ### 记录结果与复测
 

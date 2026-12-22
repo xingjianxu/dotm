@@ -92,7 +92,7 @@ for argument; do
     if [[ $argument == daemon-reload ]]; then
         printf '%s\n' "$EUID" >> "$base/reloads"
         if [[ $EUID == 0 && -e $base/fail-reload ]]; then
-            old_values=$(find /etc/dotm/environment/units -type f -print -quit)
+            old_values=$(find /etc/dotm/.current/environment/units -type f -print -quit)
             drop_in=/etc/systemd/system/dotm24-system.service.d/60-dotm-environment.conf
             [[ -n $old_values && -s $old_values ]]
             grep -Fq DOTM24_UNIT "$old_values"
@@ -202,7 +202,7 @@ print("system", json.dumps(actual))
 PY
 }
 identity() { root "$1" "stat -c '%i %s %Y' '$2'; sha256sum '$2'"; }
-pam_data=/etc/dotm/environment/pam/system.env
+pam_data=/etc/dotm/.current/environment/pam/system.env
 manifest full
 record 0 initial-a apply_a
 sql b "CREATE TRIGGER env24_data_checkpoint BEFORE INSERT ON apply_run_resources
@@ -252,7 +252,7 @@ cmp "$out/duplicate-before" "$out/duplicate-after"
 root b "cp -p /run/dotm-env24/whole-login /etc/pam.d/login; printf 'session substack dotm-env-session\n' >> /etc/pam.d/login"
 manifest empty
 pam_snapshot() {
-    root b 'sha256sum /etc/pam.d/login /etc/pam.d/sshd /etc/pam.d/dotm-env-session /etc/dotm/environment/pam/system.env /var/lib/dotm/state/state.db'
+    root b 'sha256sum /etc/pam.d/login /etc/pam.d/sshd /etc/pam.d/dotm-env-session /etc/dotm/.current/environment/pam/system.env /var/lib/dotm/state/state.db'
 }
 pam_snapshot > "$out/manual-reference-before"
 record 4 manual-reference-conflict-b apply_b
@@ -319,7 +319,7 @@ import sys
 report = json.loads(Path("neutral-plan.json").read_text())["hosts"][0]
 items = {item["path"]: item for item in report["delete_candidates"]}
 assert "/etc/pam.d/login" not in items and "/etc/pam.d/sshd" not in items, items
-snapshot = "/etc/dotm/environment/exec.json"
+snapshot = "/etc/dotm/.current/environment/exec.json"
 assert snapshot in items, items
 data = Path(sys.argv[1]).read_bytes()
 digest = hashlib.sha256(data).hexdigest()
@@ -339,18 +339,18 @@ import sys
 from pathlib import Path
 
 host = json.loads(Path(sys.argv[1]).read_text())["hosts"][0]
-assert host["withdrawal_results"]["/etc/dotm/environment/exec.json"] == sys.argv[2], host
+assert host["withdrawal_results"]["/etc/dotm/.current/environment/exec.json"] == sys.argv[2], host
 PYTHON
 }
-root b 'touch /etc/dotm/environment/exec.json'
+root b 'touch /etc/dotm/.current/environment/exec.json'
 record 0 stale-neutral-b confirm_b delete
 expect_decision stale-neutral-b skipped_changed
-root b 'test -f /etc/dotm/environment/exec.json'
+root b 'test -f /etc/dotm/.current/environment/exec.json'
 record 0 refreshed-candidates plan_b
 on_a 'cat > neutral-plan.json' < "$out/refreshed-candidates.out"
 record 0 keep-neutral-b confirm_b keep
 expect_decision keep-neutral-b kept
-record 0 kept-snapshot-b root b "test -f /etc/dotm/environment/exec.json && /usr/bin/dotm env exec -- /usr/bin/python3 -c 'import os; assert not any(k.startswith(\"DOTM24_\") for k in os.environ if k != \"DOTM24_MANUAL\")'"
+record 0 kept-snapshot-b root b "test -f /etc/dotm/.current/environment/exec.json && /usr/bin/dotm env exec -- /usr/bin/python3 -c 'import os; assert not any(k.startswith(\"DOTM24_\") for k in os.environ if k != \"DOTM24_MANUAL\")'"
 record 0 repeat-a apply_a
 record 0 repeat-b apply_b
 for node in a b; do

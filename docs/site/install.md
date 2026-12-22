@@ -16,7 +16,7 @@ end
 
 ## 在管理机上生成
 
-在管理机上生成，需准备 Ruby、Bash 和 Python 3。使用 Arch 包时，生成器从 `/usr/share/dotm/` 读取脚本素材，将其写入可在 LiveCD 上独立运行的安装脚本。下载 age 组件或安装资源时使用 curl。
+在管理机上生成，需准备 Ruby、Bash、Python 3.11+ 和 `zstd` 命令。工作区使用 Git 时还需在构建机安装 `git`。使用 Arch 包时，生成器从 `/usr/share/dotm/` 读取脚本素材，将其写入可在 LiveCD 上独立运行的安装脚本。下载 age 组件或安装资源时使用 curl。
 
 ```bash
 dotm installer build --host lab
@@ -25,7 +25,7 @@ dotm installer build --host lab --identity /安全位置/lab-identity.age --outp
 dotm installer build --host lab --output /media/usb/node.sh --no-identities
 ```
 
-默认文件 `install-lab.sh` 输出到当前目录。新脚本验证通过后会直接覆盖同名文件。导出脚本默认直接使用最新的 TUNA pacman 镜像源（不使用 Arch 仓库快照），构建时可用 `--mirror <URL>` 覆盖默认镜像源（同时对 `--offline` 离线拉包生效）。工作区已初始化密钥时，生成器默认读取发起端的 `/etc/dotm/age/keys.txt`，再提示设置加密脚本内私钥的安装口令。
+默认文件 `install-lab.sh` 输出到当前目录。新脚本验证通过后会直接覆盖同名文件。导出脚本默认直接使用最新的 TUNA pacman 镜像源（不使用 Arch 仓库快照），构建时可用 `--mirror <URL>` 覆盖默认镜像源（同时对 `--offline` 离线拉包生效）。工作区已初始化密钥时，生成器默认读取发起端的 `/etc/dotm/.current/age.txt`，再提示设置加密脚本内私钥的安装口令。
 
 普通用户可以通过 `--identity` 指定自己有权读取的原生私钥文件或加密导出。例如，使用上例的加密导出时，先输入导出口令，再设置不同的安装口令。私钥必须与工作区公钥配对。
 
@@ -38,6 +38,46 @@ dotm installer build --host lab --offline
 ```
 
 生成后，将脚本和 `install-lab.tar.zst` 一起复制到 LiveCD 能访问的介质。生成器输出两个文件的 SHA-256，可经可信渠道复核。配套文件包含软件和安装材料，密钥保存在脚本的口令加密载荷里，或由操作者单独带到现场。如果之后改为联网生成，现场可用 `--online` 跳过以前生成的同名归档。
+
+## 装机后的工作区 {#installed-workspace}
+
+`dotm installer build` 将构建时的工作区嵌入 LiveCD 脚本，`dotm installer build-image` 在构建裸盘镜像时安装同样的工作区。两种方式都将其交付到 `/etc/dotm`，由管理员写入，`dotm` 组可读。目录归 `root:dotm`。
+
+普通目录按构建时的文件树交付。Git 仓库和链接工作树交付为可独立查看的 Git 仓库，包含历史、分支、标签、当前 `HEAD`、暂存和未暂存的修改、未忽略的新文件，以及远端和分支跟踪设置。构建机的钩子和凭据设置会排除。若工作区依赖外部文件或缺少必需的 Git 对象，安装器会报告无法打包的内容。工作区载荷最多压缩后 128 MiB、展开后的归档流 4 GiB。
+
+在目标机上可从家目录运行以下命令。`dotm config` 显示实际使用的路径和来源。选中 `/etc/dotm` 时，`dotm plan` 和 Fish 主机名补全也读取其中的入口。若要直接在目标机求值并运行 `dotm plan`，请在主机软件声明准备 Ruby 和 ERB，或装机后安装它们。 [工作区查找顺序](./usage.md#workspace-discovery)
+
+```bash
+cd "$HOME"
+dotm config
+dotm plan
+```
+
+Git 工作区所需的 `git` 随目标软件安装。用管理员权限检查目标仓库的状态、历史和完整性。
+
+```bash
+sudo git -C /etc/dotm status
+sudo git -C /etc/dotm log -1
+sudo git -C /etc/dotm fsck
+```
+
+安装器在目标文件系统暂存并校验工作区后原子安装。续装能够复用相同的工作区。若已有不同的目录、符号链接，或主机声明占用仓库路径，安装器会报告冲突并保留原内容。
+
+### 本机运行文件
+
+装机时先发布工作区，再写入 `/etc/dotm/.current/` 下的运行文件。此目录由 root 管理，其他账号可以穿越目录来读取机器设置和公共环境。系统私钥保持 `root:root`、`0600`。
+
+| 文件或目录 | 用途 |
+| --- | --- |
+| `/etc/dotm/.current/config.toml` | 机器级设置。 |
+| `/etc/dotm/.current/age.txt` | 系统 age 私钥。 |
+| `/etc/dotm/.current/environment/` | 生成的 PAM、系统服务及 `env exec` 系统环境数据。 |
+
+在配置仓库根 `.gitignore` 添加 `/.current/`。安装器从所有工作区载荷排除根级 `.current`，并按需给目标 Git 仓库添加本地忽略规则。根级 `.current` 若已进入索引或随载荷保留的历史，需在构建前处理，否则构建会报错。
+
+### 已有机器的旧路径 {#previous-system-paths}
+
+升级已有机器时，由管理员先备份仓库、本机设置和系统私钥。将旧 `/etc/dotm/config.toml` 中的机器设置保存到 `/etc/dotm/.current/config.toml`，将匹配的 `/etc/dotm/age/keys.txt` 安装到 `/etc/dotm/.current/age.txt` 并保留 `root:root`、`0600`。系统环境由当前声明重新应用生成；检查 PAM、systemd 或自定义脚本是否仍引用 `/etc/dotm/environment/`。随后用 `dotm config`、`dotm plan` 和 `dotm env exec` 核对生效的配置及环境。
 
 <a id="build-image"></a>
 
@@ -61,7 +101,7 @@ sudo dd if=install-lab.raw of=/dev/<目标盘> bs=4M status=progress conv=fsync
 
 - 仅支持单块 GPT 磁盘布局（1 号分区为固定大小 ESP、2 号分区为根分区，支持 Btrfs 子卷、Snapper 及位于根分区之后的附加分区；不支持将 `/etc`、`/usr`、`/var`、`/boot` 等系统关键路径声明为延迟附加分区），镜像按最小适配容量生成。
 - 首次启动复用 Arch 原生的 `systemd-repart.service`（不改动默认 `mkinitcpio` 钩子），按 `/etc/repart.d/*.conf` 自动将 GPT 备用头移至盘尾、扩容根分区及文件系统，并在存在声明的附加分区时按顺序创建与格式化；已挂载的非 swap 附加分区（如 `/home`）会通过 `CopyFiles=<挂载路径>:/` 自动迁移构建期落盘数据。
-- 工作区已初始化密钥且未指定 `--no-identities` 时，镜像内默认包含 `root:root 0600` 的 `/etc/dotm/age/keys.txt`；若无敏感密文，可加 `--no-identities` 跳过。若配置中没有已设密码的可登录账户，构建时会在控制终端提示设置初始密码。
+- 工作区已初始化密钥且未指定 `--no-identities` 时，镜像内默认包含 `root:root 0600` 的 `/etc/dotm/.current/age.txt`；若无敏感密文，可加 `--no-identities` 跳过。若配置中没有已设密码的可登录账户，构建时会在控制终端提示设置初始密码。
 - 构建过程使用 `EFI/BOOT/BOOTX64.EFI` 回退文件且不修改构建机自身的 UEFI NVRAM。
 
 <a id="build-image-ssh"></a>
@@ -105,7 +145,7 @@ sudo dd if=install-lab.raw of=/dev/<目标盘> bs=4M status=progress conv=fsync
    ::: warning 注意
    - `of=` 须填写整盘设备，不要填写分区（如 `/dev/nvme0n1p1`）。
    - 管道已占用 `stdin`，不要在远端命令中使用需要交互输入密码的 `sudo`；请直接使用 `root` 登录或预先配置免密 `sudo`。
-   - 网络不稳定时，改为先用 `scp`/`rsync` 传到目标机容量足够的临时目录或空闲盘，校验后再本地解压写入；若镜像内含明文 `/etc/dotm/age/keys.txt`，写入完成后及时删除临时副本。
+   - 网络不稳定时，改为先用 `scp`/`rsync` 传到目标机容量足够的临时目录或空闲盘，校验后再本地解压写入；若镜像内含明文 `/etc/dotm/.current/age.txt`，写入完成后及时删除临时副本。
    :::
 
 4. **校验写入结果**：读回目标盘开头与镜像等长的字节比对 SHA-256：
@@ -145,7 +185,7 @@ bash /run/media/installer/install-lab.sh --mirror https://mirrors.ustc.edu.cn/ar
 bash /run/media/installer/install-lab.sh --offline --device system=/dev/vda --preserve-data
 ```
 
-现场会重新核对固件、磁盘、资源、密钥和登录方式。根、`/usr` 及安装要执行程序的路径必须允许执行。安装所需的 `/etc`、`/var` 等路径必须可写。独立文件系统按实际包写入位置核对可用空间，共用同一 Btrfs 分区的子卷合用该分区的容量。数据盘默认保留，询问时只有明确同意才进入重建候选。可用 `--preserve-data` 保留全部数据盘，或用 `--format-data data` 明确申请重建某块数据盘。用 `--keep system/root/@home` 或 `--rebuild system/root/@root` 明确选择对象，实际名称以预览和磁盘声明为准。系统盘兼容现有布局时默认重建系统根。独立 HOME 中已有的账户目录需要匹配声明的 UID 和数字 `primary_group`，并确保该组在新系统存在。
+现场会重新核对固件、磁盘、资源、密钥和登录方式。根、`/usr` 及安装要执行程序的路径必须允许执行。安装所需的 `/etc`、`/var` 等路径必须可写。独立文件系统按软件和工作区的实际写入位置核对可用空间，共用同一 Btrfs 分区的子卷合用该分区的容量。数据盘默认保留，询问时只有明确同意才进入重建候选。可用 `--preserve-data` 保留全部数据盘，或用 `--format-data data` 明确申请重建某块数据盘。用 `--keep system/root/@home` 或 `--rebuild system/root/@root` 明确选择对象，实际名称以预览和磁盘声明为准。系统盘兼容现有布局时默认重建系统根。独立 HOME 中已有的账户目录需要匹配声明的 UID 和数字 `primary_group`，并确保该组在新系统存在。
 
 LiveCD 须以 64 位 UEFI 模式启动，关闭 Secure Boot，并使用挂载到 `/boot` 的 GPT ESP。生成脚本时会核对磁盘布局。可在管理机运行只读的 `plan`，预览会提示当前固件是否支持安装。该 ESP 必须在本轮获准新建或重建。例如在保留 HOME 的重装中，向脚本传入 `--rebuild system/esp`，具体盘和分区名称以预览为准。若选择保留现有 ESP，安装器在写盘前停止，因为 `bootctl install` 会写入 EFI 回退文件。引导器日后由 Arch 的 systemd 更新服务维护，内核和 initramfs 由原生 pacman 钩子维护。
 

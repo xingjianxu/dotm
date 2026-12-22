@@ -10,8 +10,9 @@ use std::process::{Command, Output, Stdio};
 
 use nix::unistd::{Gid, Uid, User, geteuid, getgrouplist, setgid, setgroups, setuid};
 
-use super::environment::UNIT_VALUES_SUBDIR;
 use crate::target::TargetUser;
+
+pub(in crate::target) const USER_UNIT_VALUES_SUBDIR: &str = "dotm/environment/units";
 
 #[derive(Clone, Debug)]
 pub struct Manager {
@@ -79,8 +80,12 @@ impl Manager {
         })
     }
 
-    pub(super) fn unit_values_dir(&self) -> PathBuf {
-        self.config_home.join(UNIT_VALUES_SUBDIR)
+    pub(in crate::target) fn unit_values_dir(&self) -> PathBuf {
+        if self.user.is_some() {
+            self.config_home.join(USER_UNIT_VALUES_SUBDIR)
+        } else {
+            PathBuf::from("/etc/dotm/.current/environment/units")
+        }
     }
 
     pub fn tmpfiles_dir(&self) -> PathBuf {

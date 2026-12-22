@@ -394,6 +394,15 @@ fn rejects_incomplete_layout_and_conflicting_configuration_before_publish() {
             "/var/lib/dotm/disk-binding.json",
         ),
         (
+            "file '/etc/dotm/hosts/other.rb', content: '# already managed'",
+            "/etc/dotm/hosts/other.rb",
+        ),
+        ("symlink '/etc/dotm', to: '/var/lib/other'", "/etc/dotm"),
+        (
+            "file '/etc/dotm/.current/config.toml', content: 'host = \"other\"'",
+            "/etc/dotm/.current/config.toml",
+        ),
+        (
             "file '/boot/loader/loader.conf', content: 'default other'",
             "/boot/loader/loader.conf",
         ),
@@ -528,6 +537,403 @@ fn payload(script: &str, entry: &str) -> Option<Vec<u8>> {
 
 fn json_payload(script: &str, entry: &str) -> Value {
     serde_json::from_slice(&payload(script, entry).unwrap()).unwrap()
+}
+
+fn git(directory: &Path, args: &[&str]) -> String {
+    success(
+        Command::new("git")
+            .current_dir(directory)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("LC_ALL", "C")
+            .args([
+                "-c",
+                "user.name=Installer Test",
+                "-c",
+                "user.email=installer@example.test",
+            ])
+            .args(args)
+            .output()
+            .unwrap(),
+    )
+}
+
+fn unpack_repository(script: &str, destination: &Path) {
+    let compressed = payload(script, "repo.tar.zst").expect("embedded repository");
+    let archive = zstd::stream::read::Decoder::new(compressed.as_slice()).unwrap();
+    tar::Archive::new(archive).unpack(destination).unwrap();
+}
+
+#[test]
+fn generated_installer_embeds_independent_git_repository_and_linked_worktree() {
+    let site = Workspace::new();
+    let repo = site.path("repo");
+    git(&repo, &["init", "-b", "main"]);
+    site.put("repo/.gitignore", "ignored\n");
+    site.put("repo/tracked", "first revision\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "first"]);
+    git(&repo, &["tag", "-am", "release", "release"]);
+    site.put("repo/tracked", "second revision\n");
+    git(&repo, &["commit", "-am", "second"]);
+    git(&repo, &["branch", "maintenance", "release"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", "https://example.test/fetch.git"],
+    );
+    git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            "ssh://example.test/push.git",
+        ],
+    );
+    git(
+        &repo,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/tags/*:refs/tags/*",
+        ],
+    );
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.push",
+            "refs/heads/main:refs/heads/publish",
+        ],
+    );
+    git(&repo, &["config", "branch.main.remote", "origin"]);
+    git(&repo, &["config", "branch.main.merge", "refs/heads/main"]);
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "https://example.test/upstream.git",
+        ],
+    );
+    git(
+        &repo,
+        &["config", "credential.helper", "source-only-helper"],
+    );
+    git(
+        &repo,
+        &["config", "http.extraHeader", "X-Test: source-only-header"],
+    );
+    git(&repo, &["config", "core.hooksPath", "/build-host/hooks"]);
+    // Use a harmless hook. Its presence is enough to verify exclusion.
+    site.put("repo/.git/hooks/post-checkout", "#!/bin/sh\nexit 0\n");
+
+    let linked = site.path("linked");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            linked.to_str().unwrap(),
+            "release",
+        ],
+    );
+    // Both worktrees need history objects physically stored outside the workspace.
+    let borrowed = site.path("borrowed-objects");
+    fs::rename(repo.join(".git/objects"), &borrowed).unwrap();
+    site.put(
+        "repo/.git/objects/info/alternates",
+        format!("{}\n", borrowed.display()),
+    );
+    for source in [&repo, &linked] {
+        fs::write(source.join("tracked"), "staged\n").unwrap();
+        git(source, &["add", "tracked"]);
+        fs::write(source.join("tracked"), "unstaged\n").unwrap();
+        fs::write(source.join("untracked"), "untracked\n").unwrap();
+        fs::write(source.join("ignored"), "ignored\n").unwrap();
+        fs::create_dir(source.join(".current")).unwrap();
+        fs::write(source.join(".current/config.toml"), "host = 'unrelated'\n").unwrap();
+        // Both outputs are inside the source. The staged script must exclude
+        // itself and the previous output script.
+        let script_path = source.join(SCRIPT);
+        fs::write(&script_path, "old script").unwrap();
+        let before = git(
+            source,
+            &["status", "--porcelain=v1", "--untracked-files=all"],
+        );
+        success(site.dotm(INSTALL).current_dir(source).output().unwrap());
+        let script = fs::read_to_string(script_path).unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let target = destination.path();
+        unpack_repository(&script, target);
+        assert!(target.join(".git").is_dir());
+        for path in [
+            SCRIPT,
+            "ignored",
+            ".current",
+            ".git/hooks/post-checkout",
+            ".git/objects/info/alternates",
+            ".git/worktrees",
+        ] {
+            assert!(!target.join(path).exists(), "{path}");
+        }
+        let configuration = fs::read_to_string(target.join(".git/config")).unwrap();
+        for forbidden in [
+            "source-only-helper",
+            "source-only-header",
+            "/build-host/hooks",
+        ] {
+            assert!(!configuration.contains(forbidden), "{configuration}");
+        }
+        git(target, &["fsck", "--full"]);
+        for args in [
+            &["log", "--all", "--format=%H %s"][..],
+            &["for-each-ref", "--format=%(objectname) %(refname)"],
+            &["rev-parse", "HEAD"],
+            &["rev-parse", "--abbrev-ref", "HEAD"],
+            &["show", ":tracked"],
+            &["diff"],
+            &["diff", "--cached"],
+            &["remote", "-v"],
+            &["config", "--get-all", "remote.origin.fetch"],
+            &["config", "--get", "remote.origin.push"],
+            &["config", "--get", "branch.main.remote"],
+            &["config", "--get", "branch.main.merge"],
+        ] {
+            assert_eq!(git(target, args), git(source, args), "{args:?}");
+        }
+        assert_eq!(
+            git(
+                target,
+                &["status", "--porcelain=v1", "--untracked-files=all"]
+            ),
+            before
+                .split_inclusive('\n')
+                .filter(|line| line.trim() != format!("?? {SCRIPT}")
+                    && !line.starts_with("?? .current/"))
+                .collect::<String>(),
+        );
+        assert_eq!(fs::read(target.join("untracked")).unwrap(), b"untracked\n");
+        assert!(
+            json_payload(&script, "requirements.json")["packages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry == "git")
+        );
+    }
+}
+
+#[test]
+fn generated_installer_embeds_plain_file_tree_and_rejects_corrupt_repository_payload() {
+    let site = Workspace::new();
+    site.put("repo/.settings", b"plain\0bytes");
+    site.put("repo/.current/config.toml", "host = 'never copy'\n");
+    site.put("repo/.current/environment/exec.json", "{}");
+    site.put("repo/subdir/run", b"#!/bin/sh\n");
+    fs::set_permissions(
+        site.path("repo/subdir/run"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    symlink("../.settings", site.path("repo/subdir/settings")).unwrap();
+    success(site.generate(&[]));
+    let script_path = site.path(&format!("repo/subdir/{SCRIPT}"));
+    let script = fs::read_to_string(&script_path).unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let target = destination.path();
+    unpack_repository(&script, target);
+    assert_eq!(fs::read(target.join(".settings")).unwrap(), b"plain\0bytes");
+    assert_eq!(
+        fs::read_link(target.join("subdir/settings")).unwrap(),
+        Path::new("../.settings")
+    );
+    assert_eq!(
+        fs::metadata(target.join("subdir/run"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o700,
+        0o700
+    );
+    assert!(!target.join(format!("subdir/{SCRIPT}")).exists());
+    assert!(!target.join(".git").exists());
+    assert!(!target.join(".current").exists());
+    let requirements = json_payload(&script, "requirements.json");
+    assert!(
+        !requirements["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry == "git")
+    );
+    assert!(
+        requirements["required_capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry == "installed-workspace")
+    );
+
+    let heading = "install_payload_file 'repo.tar.zst' ";
+    let start = script.find(heading).unwrap();
+    let first_byte = start + script[start..].find('\n').unwrap() + 1;
+    let replacement = if &script[first_byte..first_byte + 1] == "A" {
+        "B"
+    } else {
+        "A"
+    };
+    let mut damaged = script;
+    damaged.replace_range(first_byte..first_byte + 1, replacement);
+    fs::write(script_path, damaged).unwrap();
+    site.restrict_runtime();
+    failure(site.plan(&[]), "repo.tar.zst");
+}
+
+#[test]
+fn installer_never_publishes_a_workspace_with_a_missing_dependency() {
+    let site = Workspace::new();
+    site.put("outside", "outside the workspace");
+    symlink("../outside", site.path("repo/external-input")).unwrap();
+    let failure_output = site.generate(&[]);
+    assert!(!failure_output.status.success(), "{failure_output:?}");
+    assert!(String::from_utf8_lossy(&failure_output.stderr).contains("external-input"));
+    assert!(site.outputs().is_empty());
+    fs::remove_file(site.path("repo/external-input")).unwrap();
+
+    let repo = site.path("repo");
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "test"]);
+    let object = git(&repo, &["rev-parse", "HEAD:hosts/lab.rb"]);
+    let (prefix, tail) = object.trim().split_at(2);
+    fs::remove_file(repo.join(".git/objects").join(prefix).join(tail)).unwrap();
+    assert!(!site.generate(&[]).status.success());
+    assert!(site.outputs().is_empty());
+}
+
+#[test]
+fn installer_rejects_an_ignored_required_host_entry() {
+    let site = Workspace::new();
+    let repo = site.path("repo");
+    git(&repo, &["init", "-b", "main"]);
+    site.put("repo/.gitignore", "hosts/lab.rb\n");
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["commit", "-m", "test"]);
+    let output = site.generate(&[]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("hosts/lab.rb"));
+    assert!(site.outputs().is_empty());
+}
+
+#[test]
+fn installer_refuses_runtime_files_in_git_index_or_history() {
+    let site = Workspace::new();
+    let repo = site.path("repo");
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["add", "hosts"]);
+    git(&repo, &["commit", "-m", "host"]);
+    site.put("repo/.current/marker", "synthetic runtime state");
+    git(&repo, &["add", ".current"]);
+    let error = failure(site.generate(&[]), ".current");
+    assert!(error.contains("index"), "{error}");
+    assert!(site.outputs().is_empty());
+
+    git(&repo, &["commit", "-m", "runtime marker"]);
+    git(&repo, &["rm", "-r", ".current"]);
+    git(&repo, &["commit", "-m", "remove runtime marker"]);
+    let error = failure(site.generate(&[]), ".current");
+    assert!(error.contains("history"), "{error}");
+    assert!(site.outputs().is_empty());
+}
+
+#[test]
+fn selected_identity_inside_workspace_is_not_embedded_as_a_repository_file() {
+    let site = Workspace::new();
+    let identity = site.path("repo/build-identity.txt");
+    age_fixture::workspace_identity(&site.path("repo"), &identity);
+    site.host("file '/tmp/install-private-fixture', content: secret('@/secrets/fixture.age')");
+    age_fixture::seal(&site.path("repo"), "fixture", b"synthetic-378-fixture");
+    let mut command = site.dotm(INSTALL);
+    command.arg("--identity").arg(&identity);
+    success(terminal::run(command, &[terminal::PASSPHRASE; 2]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    unpack_repository(&script, destination.path());
+    assert!(payload(&script, "identity.age").is_some());
+    assert!(!destination.path().join("build-identity.txt").exists());
+    assert!(destination.path().join("secrets/fixture.age").is_file());
+    assert!(identity.is_file());
+}
+
+#[test]
+fn installer_refuses_a_selected_identity_in_the_git_index_or_history() {
+    let site = Workspace::new();
+    let repo = site.path("repo");
+    let identity = site.path("repo/build-identity.txt");
+    age_fixture::workspace_identity(&repo, &identity);
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["add", "hosts", "keys"]);
+    git(&repo, &["commit", "-m", "workspace"]);
+    git(&repo, &["add", "build-identity.txt"]);
+    let error = failure(
+        site.generate(&["--identity", identity.to_str().unwrap()]),
+        "build-identity.txt",
+    );
+    assert!(error.contains("index"), "{error}");
+    assert!(site.outputs().is_empty());
+
+    git(&repo, &["commit", "-m", "synthetic identity"]);
+    git(&repo, &["rm", "--cached", "build-identity.txt"]);
+    git(&repo, &["commit", "-m", "remove identity"]);
+    let error = failure(
+        site.generate(&["--identity", identity.to_str().unwrap()]),
+        "build-identity.txt",
+    );
+    assert!(error.contains("history"), "{error}");
+    assert!(site.outputs().is_empty());
+}
+
+#[test]
+fn installer_refuses_a_repository_alias_of_the_selected_identity() {
+    let site = Workspace::new();
+    let identity = site.path("identity.txt");
+    age_fixture::workspace_identity(&site.path("repo"), &identity);
+    fs::hard_link(&identity, site.path("repo/identity-alias.txt")).unwrap();
+    let error = failure(
+        site.generate(&["--identity", identity.to_str().unwrap()]),
+        "identity-alias.txt",
+    );
+    assert!(error.contains("selected installer identity"), "{error}");
+    assert!(site.outputs().is_empty());
+}
+
+#[test]
+fn repository_change_while_authorizing_the_build_preserves_previous_output() {
+    let site = Workspace::new();
+    let identity = site.path("identity.txt");
+    age_fixture::workspace_identity(&site.path("repo"), &identity);
+    site.host("file '/tmp/install-private-fixture', content: secret('@/secrets/fixture.age')");
+    age_fixture::seal(&site.path("repo"), "fixture", b"synthetic-378-fixture");
+    site.put("repo/unrelated", "original");
+    let output = format!("repo/subdir/{SCRIPT}");
+    site.put(&output, "previous script");
+    let mut command = site.dotm(INSTALL);
+    command.arg("--identity").arg(identity);
+    let mut terminal = terminal::Terminal::spawn(command);
+    terminal.prompt();
+    site.put("repo/unrelated", "changed during build");
+    terminal.send(terminal::PASSPHRASE);
+    terminal.prompt();
+    terminal.send(terminal::PASSPHRASE);
+    let result = terminal.finish();
+    assert!(!result.status.success(), "{result:?}");
+    assert_eq!(fs::read(site.path(&output)).unwrap(), b"previous script");
+    assert_eq!(site.outputs(), [SCRIPT]);
 }
 
 fn plan_embedded_boot(site: &Workspace, script: &str, firmware: &str) -> Output {

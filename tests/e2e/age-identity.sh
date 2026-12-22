@@ -51,20 +51,20 @@ step 0 key-decrypt remote a "umask 077; python3 '$management/age-pty.py' 1 age -
     cmp '$management/keys.txt' '$management/export.txt'"
 step 0 key-compare remote a "age-keygen -y '$management/keys.txt'"
 cmp "$out/get-public.stdout" "$out/key-compare.stdout"
-step 0 system-key-a remote admin-a "sudo -n test ! -e /etc/dotm/age/keys.txt &&
-    sudo -n install -D -o root -g root -m 0600 '$management/keys.txt' /etc/dotm/age/keys.txt"
+step 0 system-key-a remote admin-a "sudo -n test ! -e /etc/dotm/.current/age.txt &&
+    sudo -n install -D -o root -g root -m 0600 '$management/keys.txt' /etc/dotm/.current/age.txt"
 remote a "cat '$management/keys.txt'" |
-    step 0 key-b on_b 'sudo -n install -D -o root -g root -m 0600 /dev/stdin /etc/dotm/age/keys.txt'
+    step 0 key-b on_b 'sudo -n install -D -o root -g root -m 0600 /dev/stdin /etc/dotm/.current/age.txt'
 step 0 key-alternative remote a "umask 077; age-keygen -o '$management/wrong.txt'"
 remote a "cat '$management/wrong.txt'" |
-    step 0 wrong-key-b on_b 'sudo -n install -o root -g root -m 0600 /dev/stdin /etc/dotm/age/wrong.txt'
+    step 0 wrong-key-b on_b 'sudo -n install -o root -g root -m 0600 /dev/stdin /etc/dotm/.current/wrong.txt'
 step 0 fixture-b on_b "sudo -n bash -s -- '$base'" <<'BASH'
 set -euo pipefail
 base=$1
 useradd -Um bob
 install -d -m 0755 "$base"
 printf 'prior content\n' > "$base/host.conf"
-test "$(stat -c '%U:%G:%a' /etc/dotm/age/keys.txt)" = root:root:600
+test "$(stat -c '%U:%G:%a' /etc/dotm/.current/age.txt)" = root:root:600
 BASH
 step 0 fixture-a on_a "bash -s -- '$base' '$tag'" <<'BASH'
 set -euo pipefail
@@ -135,14 +135,14 @@ PY
 
 state() { on_b "sudo -n sha256sum /var/lib/dotm/state/state.db '$base/host.conf'"; }
 step 0 initial-state state
-key=/etc/dotm/age/keys.txt
+key=/etc/dotm/.current/age.txt
 step 0 missing-key on_b "sudo -n mv '$key' '$key.saved'"
 step 3 plan-missing on_a "dotm plan --host lab --bundle '$digest' --json"
-step 0 linked-key on_b "sudo -n ln -s keys.txt.saved '$key'"
+step 0 linked-key on_b "sudo -n ln -s '${key##*/}.saved' '$key'"
 step 3 apply-linked on_a "dotm apply --host lab --bundle '$digest' --json"
-step 0 wrong-key on_b "sudo -n rm '$key' && sudo -n cp -p /etc/dotm/age/wrong.txt '$key'"
+step 0 wrong-key on_b "sudo -n rm '$key' && sudo -n cp -p /etc/dotm/.current/wrong.txt '$key'"
 step 3 apply-wrong on_a "dotm apply --host lab --bundle '$digest' --json"
-step 0 two-keys on_b "sudo -n bash -c 'cat /etc/dotm/age/wrong.txt >> $key; cat $key.saved >> $key'"
+step 0 two-keys on_b "sudo -n bash -c 'cat /etc/dotm/.current/wrong.txt >> $key; cat $key.saved >> $key'"
 step 3 apply-multiple on_a "dotm apply --host lab --bundle '$digest' --json"
 step 0 blocked-state state
 cmp "$out/initial-state.stdout" "$out/blocked-state.stdout"
@@ -184,7 +184,7 @@ if runuser -u alice -- dotm decrypt "$base/alice.age" > /dev/null; then
 fi
 dotm decrypt "$base/alice.age" | cmp - <(printf 'fixture-alice-63')
 BASH
-step 0 remove-system-key-a remote admin-a 'sudo -n rm /etc/dotm/age/keys.txt'
+step 0 remove-system-key-a remote admin-a 'sudo -n rm /etc/dotm/.current/age.txt'
 step 0 remove-key-fixtures remote admin-a "sudo -n rm -rf '$management'"
 step 0 ssh-replay on_a "dotm apply --host lab --bundle '$digest' --json"
 step 0 role-after on_b "$role"

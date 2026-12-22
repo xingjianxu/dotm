@@ -106,7 +106,7 @@ end
 for_user 'dotm_missing15' do
   file '~/.dotm-missing15', content: 'never'
 end
-file '/etc/dotm/issue15-unwritten', content: 'never'
+file '/etc/dotm-issue15-unwritten', content: 'never'
 RUBY
 before=$(attempts)
 invoke 3 unensured apply
@@ -114,7 +114,7 @@ grep -q 'dotm_missing15.*does not exist' "$base/unensured.err"
 [[ $(attempts) == "$before" ]]
 [[ $(sql 'SELECT count(*) FROM host_binding') == 0 ]]
 [[ $(sql 'SELECT count(*) FROM apply_runs') == 0 ]]
-[[ ! -e /etc/dotm/issue15-unwritten ]]
+[[ ! -e /etc/dotm-issue15-unwritten ]]
 account_missing "$new"
 account_missing "$missing"
 printf 'An unensured account stopped writes, binding and sudo.\n'

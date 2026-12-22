@@ -32,6 +32,7 @@ src/install_cli/preflight.py
 src/install_cli/preflight.sh
 src/install_cli/prepare-arch.sh
 src/install_cli/recovery.sh
+src/install_cli/repository.py
 src/install_cli/resources.py
 src/install_cli/resources.sh
 src/install_cli/runtime.sh

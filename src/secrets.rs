@@ -13,7 +13,9 @@ pub mod workspace;
 
 pub use private_file::edit_private;
 
-pub const SYSTEM_IDENTITY: &str = "/etc/dotm/age/keys.txt";
+pub const SYSTEM_IDENTITY: &str = "/etc/dotm/.current/age.txt";
+// Old key storage can still contain private material, so ordinary data readers skip it.
+pub(crate) const RETIRED_IDENTITY_DIR: &str = "/etc/dotm/age";
 const MAX_IDENTITY_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct Identity {
@@ -41,12 +43,14 @@ pub fn read_identity(input: &[u8]) -> io::Result<Identity> {
 }
 
 pub fn load_target_identity() -> io::Result<Identity> {
-    load_system_identity(Path::new(SYSTEM_IDENTITY))
+    let bytes = load_system_identity_bytes()?;
+    read_identity(&bytes).map_err(|error| path_error(Path::new(SYSTEM_IDENTITY), error))
 }
 
 pub fn load_system_identity_bytes() -> io::Result<Zeroizing<Vec<u8>>> {
     let path = Path::new(SYSTEM_IDENTITY);
-    let parent = crate::target::open_parent(path)?
+    let parent = crate::config::open_current_dir()
+        .map_err(|error| path_error(path, error))?
         .ok_or_else(|| path_error(path, io::Error::from(io::ErrorKind::NotFound)))?;
     let file = private_file::open_identity(
         &crate::target::descriptor_path(&parent)
@@ -66,28 +70,6 @@ pub fn load_system_identity_bytes() -> io::Result<Zeroizing<Vec<u8>>> {
 pub(crate) fn read_identity_file_bytes(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
     let file = private_file::open_identity(path).map_err(|error| path_error(path, error))?;
     read_identity_bytes(file).map_err(|error| path_error(path, error))
-}
-
-fn load_system_identity(path: &Path) -> io::Result<Identity> {
-    let bytes = if path == Path::new(SYSTEM_IDENTITY) {
-        load_system_identity_bytes()?
-    } else {
-        let parent = crate::target::open_parent(path)?
-            .ok_or_else(|| path_error(path, io::Error::from(io::ErrorKind::NotFound)))?;
-        let file = private_file::open_identity(
-            &crate::target::descriptor_path(&parent)
-                .join(path.file_name().expect("fixed identity name")),
-        )
-        .map_err(|error| {
-            path_error(
-                path,
-                io::Error::new(error.kind(), "cannot read target identity"),
-            )
-        })?;
-        check_system_identity(&file).map_err(|error| path_error(path, error))?;
-        read_identity_bytes(file).map_err(|error| path_error(path, error))?
-    };
-    read_identity(&bytes).map_err(|error| path_error(path, error))
 }
 
 fn check_system_identity(file: &File) -> io::Result<()> {

@@ -22,7 +22,7 @@ pub(super) enum SecretCommand {
         /// 工作区相对的 .age 密文路径
         #[arg(value_name = "PATH", value_parser = secret_item)]
         path: SecretItem,
-        /// 指定 age 私钥文件（默认 /etc/dotm/age/keys.txt）
+        /// 指定 age 私钥文件（默认 /etc/dotm/.current/age.txt）
         #[arg(long, value_name = "PATH", value_parser = path_without_dash())]
         identity: Option<PathBuf>,
     },

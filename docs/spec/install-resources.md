@@ -14,6 +14,10 @@
 
 需求文档可指定 `dotm_channel`（`latest`、`stable` 或正式标签）和 `required_capabilities` 数组。准备时核对所选包的实际身份、能力、架构和摘要。选择渠道与验证发布者在调用该入口前完成。
 
+随安装器交付工作区时，需求清单包含 `installed-workspace`。所选发行包须支持 `/etc/dotm` 和 `.current` 布局，渠道校验在目标写盘前验证该能力。
+
+嵌入 Git 工作区时，安装器将官方 `git` 纳入 `packages`，由联网预取、配对离线资源及裸盘镜像共用的目标软件事务解析并验签。工作区载荷随安装器交付，软件准备环境只接收软件需求和发行物。 [工作区交付规则](install.md#installed-workspace)
+
 `rust` 的每项沿用内置 `dev/rust` 管理的工具链 JSON，含 `mirror`、`default_toolchain` 与 `toolchains`。工具链条目含 `profile`、`components` 和 `targets`。声明 Rust 资源时，目标事务须包含官方 `rustup` 与 `python` 包。Rustup 使用同一镜像下锁定的渠道清单、组件和目标包。准备时核对上游清单和组件的 SHA-256。缺少请求的工具链、组件或目标时停止准备。
 
 ## 联网预取

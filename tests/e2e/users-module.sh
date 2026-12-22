@@ -226,7 +226,7 @@ done
 
 record 0 age-fixture seed_age_fixture "$workspace" a b
 for role in a b; do
-    record 0 "$role-age-metadata" root_guest "$role" 'stat -c "%U:%G:%a" /etc/dotm/age/keys.txt'
+    record 0 "$role-age-metadata" root_guest "$role" 'stat -c "%U:%G:%a" /etc/dotm/.current/age.txt'
     grep -Fx 'root:root:600' "$out/$role-age-metadata.stdout"
 done
 

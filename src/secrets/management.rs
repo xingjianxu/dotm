@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 
 use age::armor::ArmoredReader;
 use age::secrecy::{ExposeSecret, SecretString};
-use nix::errno::Errno;
 use nix::fcntl::{RenameFlags, renameat2};
-use nix::sys::stat::{Mode, mkdirat};
 use nix::sys::termios::{LocalFlags, SetArg, Termios, tcgetattr, tcsetattr};
 use nix::unistd::{Gid, fchown, geteuid};
 use zeroize::Zeroizing;
@@ -22,7 +20,8 @@ use super::{
     read_identity_bytes,
 };
 use crate::bundle::sha256;
-use crate::target::{descriptor_path, open_parent};
+use crate::config::{SYSTEM_CURRENT, SYSTEM_WORKSPACE, ensure_current_dir, open_current_dir};
+use crate::target::descriptor_path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
@@ -96,14 +95,16 @@ impl Store {
         let system = path == Path::new(SYSTEM_IDENTITY);
         let parent = parent_directory(path);
         let (directory, physical_parent) = if system {
-            if access == Access::Create {
-                create_system_directory()?;
+            let directory = if access == Access::Create {
+                ensure_current_dir()
+            } else {
+                open_current_dir()
+                    .and_then(|directory| directory.ok_or_else(|| io::ErrorKind::NotFound.into()))
             }
-            let directory = open_parent(path)?
-                .ok_or_else(|| path_error(path, io::Error::from(io::ErrorKind::NotFound)))?;
+            .map_err(|error| path_error(path, error))?;
             (
                 File::open(descriptor_path(&directory)).map_err(|error| path_error(path, error))?,
-                parent.to_owned(),
+                PathBuf::from(SYSTEM_CURRENT),
             )
         } else {
             let physical_parent =
@@ -115,9 +116,12 @@ impl Store {
         };
         let canonical_workspace = fs::canonicalize(workspace)?;
         let outside_workspace = !physical_parent.starts_with(&canonical_workspace);
+        // Only the fixed system store lives inside the installed workspace.
+        let installed_store =
+            identity.is_none() && canonical_workspace == Path::new(SYSTEM_WORKSPACE);
         let metadata = directory.metadata()?;
         let protected = metadata.uid() == geteuid().as_raw() && metadata.mode() & 0o022 == 0;
-        let recover = outside_workspace && protected;
+        let recover = (outside_workspace || installed_store) && protected;
         if access != Access::Read && !recover {
             return Err(path_error(
                 path,
@@ -333,40 +337,6 @@ fn parent_directory(path: &Path) -> &Path {
     path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
-}
-
-fn create_system_directory() -> io::Result<()> {
-    if !geteuid().is_root() {
-        return Err(path_error(
-            Path::new(SYSTEM_IDENTITY),
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "writing the system private key requires root",
-            ),
-        ));
-    }
-    for (directory, mode) in [("/etc/dotm", 0o755), ("/etc/dotm/age", 0o700)] {
-        let directory = Path::new(directory);
-        let parent = open_parent(directory)?
-            .ok_or_else(|| path_error(directory, io::Error::from(io::ErrorKind::NotFound)))?;
-        let metadata = parent.metadata()?;
-        if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
-            return Err(path_error(
-                parent_directory(directory),
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "system private key directories require root ownership and protection from other writers",
-                ),
-            ));
-        }
-        let name = directory.file_name().expect("fixed private key directory");
-        match mkdirat(&parent, name, Mode::from_bits_truncate(mode)) {
-            Ok(()) => File::open(descriptor_path(&parent))?.sync_all()?,
-            Err(Errno::EEXIST) => (),
-            Err(error) => return Err(path_error(directory, error.into())),
-        }
-    }
-    Ok(())
 }
 
 struct Unlocked {

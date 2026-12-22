@@ -5,6 +5,7 @@ export LC_ALL=C
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fixture=$here/offline
+source "$here/repository.sh"
 
 prepare() (
     set +x
@@ -29,6 +30,10 @@ prepare() (
     sha256sum < "$dotm" | cut -d ' ' -f1 > "$output/generator.sha256"
     "$dotm" key init --identity "$workspace/keys.txt" > "$workspace/key-init.log"
     printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set secrets/t2-root-password.age
+    prepare_repository "$PWD"
+    git worktree add --quiet --detach "$workspace/linked" main
+    cd -- "$workspace/linked"
+    dirty_repository "$PWD"
     python3 "$fixture/terminal.py" "$workspace/generate.log" generate \
         "$dotm" installer build --host t2offline --offline --identity "$workspace/keys.txt" \
         --output "$output/install-t2offline.sh" <<< "$password"

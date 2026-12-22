@@ -11,7 +11,9 @@ use nix::unistd::{Uid, User};
 use serde::{Deserialize, Serialize};
 
 use crate::build::Excludes;
+use crate::config::SYSTEM_CURRENT;
 use crate::secrets::workspace::{encrypt_into, encryptor};
+use crate::secrets::{RETIRED_IDENTITY_DIR, SYSTEM_IDENTITY};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -167,6 +169,7 @@ fn locate(
             "source must be a file, directory or link below /, with no '..' components",
         )
     })?;
+    reject_runtime_source(&path)?;
     let mut homes = BTreeMap::new();
     for name in accounts {
         if let Some(user) = User::from_name(name)? {
@@ -196,6 +199,7 @@ fn inventory(
     check_directory: bool,
 ) -> io::Result<Scan> {
     let path = absolute(path).ok_or_else(|| io::Error::other("invalid source path"))?;
+    reject_runtime_source(&path)?;
     let matcher = Excludes::new(exclude).map_err(io::Error::other)?;
     let mut scan = Scan::default();
     let excluded = matcher.matches_or_ancestor(prefix);
@@ -209,7 +213,7 @@ fn inventory(
     let file = File::from(fd);
     scan.directory = file.metadata()?.is_dir();
     if !excluded && (!check_directory || scan.directory) {
-        inspect(file, Path::new(""), prefix, &matcher, &mut scan)
+        inspect(file, &path, Path::new(""), prefix, &matcher, &mut scan)
             .map_err(|error| at(&path, error))?;
     }
     Ok(scan)
@@ -217,6 +221,7 @@ fn inventory(
 
 fn inspect(
     file: File,
+    root: &Path,
     relative: &Path,
     prefix: &Path,
     matcher: &Excludes,
@@ -253,14 +258,15 @@ fn inspect(
         children.sort_unstable();
         for name in children {
             let child = relative.join(&name);
-            if matcher.matches(&prefix.join(&child)) {
+            if reserved_runtime_source(&root.join(&child)) || matcher.matches(&prefix.join(&child))
+            {
                 scan.excluded.push(child.to_string_lossy().into_owned());
                 continue;
             }
             let fd = openat(&file, name.as_os_str(), PATH_FLAGS, Mode::empty())
                 .map_err(io::Error::from)
                 .map_err(|error| at(&child, error))?;
-            inspect(File::from(fd), &child, prefix, matcher, scan)?;
+            inspect(File::from(fd), root, &child, prefix, matcher, scan)?;
         }
     }
     Ok(())
@@ -273,11 +279,15 @@ fn with_source_file(
     read: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
     let path = absolute(Path::new(path)).ok_or_else(|| io::Error::other("invalid source path"))?;
+    reject_runtime_source(&path)?;
     let read = || {
         let source = File::from(open_path(&path, None)?);
         let metadata = source.metadata()?;
         if let Some(identity) = protected_identity {
             reject_identity(&path, &metadata, identity)?;
+            if identity != Path::new(SYSTEM_IDENTITY) {
+                reject_identity(&path, &metadata, Path::new(SYSTEM_IDENTITY))?;
+            }
         }
         check_stamp(&metadata, expected)?;
         let mut file = File::open(descriptor_path(&source))?;
@@ -285,6 +295,20 @@ fn with_source_file(
         check_stamp(&file.metadata()?, expected)
     };
     read().map_err(|error| at(&path, error))
+}
+
+fn reserved_runtime_source(path: &Path) -> bool {
+    path.starts_with(SYSTEM_CURRENT) || path.starts_with(RETIRED_IDENTITY_DIR)
+}
+
+fn reject_runtime_source(path: &Path) -> io::Result<()> {
+    if reserved_runtime_source(path) {
+        return Err(at(
+            path,
+            io::Error::new(io::ErrorKind::InvalidInput, "dotm 本机运行目录不可导入"),
+        ));
+    }
+    Ok(())
 }
 
 fn check_stamp(metadata: &fs::Metadata, expected: &FileStamp) -> io::Result<()> {

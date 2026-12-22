@@ -35,7 +35,8 @@ module Dotm
           parts << part
         end
       end
-      return if parts.any? { |part| [".git", ".dotm-secrets-transaction"].include?(part) ||
+      return if parts.first == ".current" ||
+        parts.any? { |part| [".git", ".dotm-secrets-transaction"].include?(part) ||
         part.start_with?(".dotm-secrets-stage-", ".dotm-pull-") }
 
       parts.join("/")

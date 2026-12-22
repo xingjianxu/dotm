@@ -10,7 +10,7 @@ seed_age_fixture() {
         age-keygen -y '$identity/keys.txt' > '$workspace/keys/dotm.pub'"
     for role in "$@"; do
         remote a "cat '$identity/keys.txt'" | remote "admin-$role" \
-            'sudo -n install -o root -g root -m 0600 -D /dev/stdin /etc/dotm/age/keys.txt'
+            'sudo -n install -o root -g root -m 0600 -D /dev/stdin /etc/dotm/.current/age.txt'
     done
     remote a "rm -f '$identity/keys.txt'; rmdir '$identity'"
 }

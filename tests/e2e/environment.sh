@@ -110,7 +110,7 @@ expect 0 apply-a from_a 'dotm apply --json'
 for node in a b; do
     remote "admin-$node" "sudo -n bash -s -- '$fixture'" <<'CHECK' > "$out/$node-files.log"
 set -euo pipefail
-system=/etc/dotm/environment/exec.json
+system=/etc/dotm/.current/environment/exec.json
 stat -c '%a %u %g %n' "$system"
 [[ $(stat -c '%a:%u:%g' "$system") == 644:0:0 ]]
 for name in alice bob newenv21; do

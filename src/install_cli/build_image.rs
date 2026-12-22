@@ -10,7 +10,7 @@ use dotm::daemon::Client;
 use dotm::daemon::protocol::{
     BuildImageIdentitySource, BuildImageRequest, MAX_BUILD_IMAGE_BUNDLE_BYTES,
     MAX_BUILD_IMAGE_HEADER_BYTES, MAX_BUILD_IMAGE_IDENTITY_BYTES,
-    MAX_BUILD_IMAGE_INITIAL_PASSWORD_BYTES, MAX_REQUEST_BYTES,
+    MAX_BUILD_IMAGE_INITIAL_PASSWORD_BYTES, MAX_BUILD_IMAGE_REPOSITORY_BYTES, MAX_REQUEST_BYTES,
 };
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use nix::sys::statfs::{TMPFS_MAGIC, statfs};
@@ -22,11 +22,14 @@ use zeroize::Zeroizing;
 
 use super::BuildImageArgs;
 use super::generate::{
-    DEFAULT_ARCH_MIRROR, DSL, MODULES, bash, boot_query, check_inputs, check_resource_conflicts,
-    checked, create_staged_file, default_esp_masks, file_sha256, lock_publication, native_arch,
-    normalize_arch_mirror, prepare_resources, recheck_evaluators, replaceable_output,
-    report_bundle_error, requirements, secret_blobs, set_boot_options, write_json,
+    DEFAULT_ARCH_MIRROR, DSL, MODULES, REPOSITORY_ARCHIVE, bash, boot_query, check_inputs,
+    check_repository_inputs, check_resource_conflicts, checked, create_staged_file,
+    default_esp_masks, file_sha256, lock_publication, native_arch, normalize_arch_mirror,
+    prepare_resources, recheck_evaluators, recheck_repository, record_repository,
+    replaceable_output, report_bundle_error, repository_identity, requirements, secret_blobs,
+    set_boot_options, validate_repository, write_json,
 };
+use super::repository::RepositoryPayload;
 use crate::disk_cli::{self, DiskError, Layout, ScriptSources};
 
 const BUILD_IMAGE_PY: &str = "src/install_cli/build_image.py";
@@ -37,7 +40,7 @@ const EXTRA_OWNED: &[(&str, &str)] = &[
         "systemd-repart image ordering drop-in",
     ),
 ];
-const IDENTITY_WARNING: &str = "提示：生成的裸盘镜像将包含明文工作区 age 私钥（/etc/dotm/age/keys.txt，root:root 0600），镜像文件权限将设为 0600，请妥善保管";
+const IDENTITY_WARNING: &str = "提示：生成的裸盘镜像将包含明文工作区 age 私钥（/etc/dotm/.current/age.txt，root:root 0600），镜像文件权限将设为 0600，请妥善保管";
 
 static SERVE_TERMINATED: AtomicBool = AtomicBool::new(false);
 
@@ -51,6 +54,7 @@ struct BuildImagePayloadHeader {
     layout: Layout,
     install: Value,
     bundle_len: u64,
+    repository_len: u64,
     identity_len: u64,
     initial_password_len: u64,
 }
@@ -138,6 +142,23 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new(".")),
     )?;
+    let staged = Builder::new()
+        .prefix(".dotm-image-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&parent)?;
+    let image_staged = staged.path().join("image.raw");
+    let repository_archive = staged.path().join(REPOSITORY_ARCHIVE);
+    let excluded = [
+        parent.join(output.file_name().unwrap()),
+        staged.path().to_owned(),
+    ];
+    let private_identity = repository_identity(identity.as_deref());
+    let repository = RepositoryPayload::capture(
+        &workspace,
+        &repository_archive,
+        &excluded,
+        private_identity.as_deref(),
+    )?;
 
     let mut scripts = ScriptSources::default();
     let mut evaluated = match disk_cli::evaluate_layout(&workspace, host, Some(DSL), &mut scripts) {
@@ -154,6 +175,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
     };
     io::stderr().lock().write_all(&built.logs)?;
     check_inputs(&workspace, &built, &evaluated)?;
+    check_repository_inputs(&repository, &workspace, &built, &evaluated)?;
     default_esp_masks(&mut evaluated.layout);
     let layout = &evaluated.layout;
     let mut install = evaluated
@@ -178,6 +200,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
     install["host"] = json!(host);
     install["arch_mirror"] = json!(&arch_mirror);
     install["bundle_sha256"] = json!(bundle_sha);
+    record_repository(&mut install, &repository);
     install["age_recipient"] = json!(built.verified.manifest.age_recipient);
     if identity.is_some() && built.verified.manifest.age_recipient.is_none() {
         return Err(io::Error::new(
@@ -188,18 +211,13 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
     let secrets = secret_blobs(&built.verified);
     install["secret_blobs"] = json!(secrets);
 
-    let staged = Builder::new()
-        .prefix(".dotm-image-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(&parent)?;
-    let image_staged = staged.path().join("image.raw");
-
     let (summary, image_sha) = match mode {
         ExecutionMode::LocalRoot => {
             let secret_stage = create_sensitive_tempdir()?;
             let description = secret_stage.path().join("description");
             DirBuilder::new().mode(0o700).create(&description)?;
             stage_description(&description, &mut scripts, layout, &install, &built.bytes)?;
+            copy_repository(&repository_archive, &description)?;
             let boot_packages = validate_description(
                 &description,
                 &built.verified,
@@ -250,6 +268,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
                 boot_packages,
                 channel,
                 &arch_mirror,
+                repository.git,
             )?;
             write_json(&description.join("requirements.json"), &requirements)?;
 
@@ -275,6 +294,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
             let description = client_stage.path().join("description");
             DirBuilder::new().mode(0o700).create(&description)?;
             stage_description(&description, &mut scripts, layout, &install, &built.bytes)?;
+            copy_repository(&repository_archive, &description)?;
             let _boot_packages = validate_description(
                 &description,
                 &built.verified,
@@ -339,6 +359,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
                 layout: clone_layout(layout)?,
                 install: install.clone(),
                 bundle_len: built.bytes.len() as u64,
+                repository_len: fs::metadata(&repository_archive)?.len(),
                 identity_len: identity_bytes.as_ref().map_or(0, |raw| raw.len() as u64),
                 initial_password_len: initial_password_bytes
                     .as_ref()
@@ -384,6 +405,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
             let payload = Cursor::new(header_len.to_be_bytes())
                 .chain(Cursor::new(header_bytes))
                 .chain(Cursor::new(built.bytes.as_slice()))
+                .chain(File::open(&repository_archive)?)
                 .chain(Cursor::new(identity_slice.as_slice()))
                 .chain(Cursor::new(password_slice.as_slice()));
 
@@ -405,6 +427,13 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         check_inputs(&workspace, &built, &evaluated)?;
         recheck_evaluators(&workspace, host, &built, &evaluated, &mut scripts)?;
         scripts.check_current()?;
+        recheck_repository(
+            &repository,
+            &workspace,
+            &repository_archive,
+            &excluded,
+            private_identity.as_deref(),
+        )?;
         fs::File::open(&image_staged)?.sync_all()?;
         publish_image(&staged, &image_staged, output)?;
         directory.sync_all()?;
@@ -483,6 +512,12 @@ pub(super) fn serve(output: &Path) -> io::Result<u8> {
             "build-image bundle exceeds size limit",
         ));
     }
+    if !(1..=MAX_BUILD_IMAGE_REPOSITORY_BYTES).contains(&header.repository_len) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "build-image repository payload is missing or exceeds the size limit",
+        ));
+    }
     if header.identity_len > MAX_BUILD_IMAGE_IDENTITY_BYTES as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -512,6 +547,21 @@ pub(super) fn serve(output: &Path) -> io::Result<u8> {
 
     let mut bundle_bytes = vec![0u8; header.bundle_len as usize];
     stdin.read_exact(&mut bundle_bytes)?;
+    let secret_stage = create_sensitive_tempdir()?;
+    let description = secret_stage.path().join("description");
+    DirBuilder::new().mode(0o700).create(&description)?;
+    let mut repository_file = create_staged_file(&description.join(REPOSITORY_ARCHIVE))?;
+    if io::copy(
+        &mut stdin.by_ref().take(header.repository_len),
+        &mut repository_file,
+    )? != header.repository_len
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "incomplete build-image repository payload",
+        ));
+    }
+    drop(repository_file);
     let mut identity_bytes = Zeroizing::new(vec![0u8; header.identity_len as usize]);
     if !identity_bytes.is_empty() {
         stdin.read_exact(&mut identity_bytes)?;
@@ -583,9 +633,6 @@ pub(super) fn serve(output: &Path) -> io::Result<u8> {
     install["dotm_channel"] = json!(&request.channel);
 
     let mut scripts = ScriptSources::default();
-    let secret_stage = create_sensitive_tempdir()?;
-    let description = secret_stage.path().join("description");
-    DirBuilder::new().mode(0o700).create(&description)?;
     stage_description(&description, &mut scripts, &layout, &install, &bundle_bytes)?;
     let boot_packages =
         validate_description(&description, &verified, &layout, "disk layout declaration")?;
@@ -651,6 +698,12 @@ pub(super) fn serve(output: &Path) -> io::Result<u8> {
         boot_packages,
         &request.channel,
         &arch_mirror,
+        install["repository_git"].as_bool().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid build-image repository type",
+            )
+        })?,
     )?;
     write_json(&description.join("requirements.json"), &requirements)?;
 
@@ -715,12 +768,20 @@ fn stage_description(
     Ok(())
 }
 
+fn copy_repository(archive: &Path, description: &Path) -> io::Result<()> {
+    let mut source = File::open(archive)?;
+    let mut destination = create_staged_file(&description.join(REPOSITORY_ARCHIVE))?;
+    io::copy(&mut source, &mut destination)?;
+    Ok(())
+}
+
 fn validate_description(
     description: &Path,
     verified: &VerifiedBundle,
     layout: &Layout,
     layout_source: &str,
 ) -> io::Result<Vec<String>> {
+    validate_repository(description)?;
     checked(
         std::process::Command::new("python3")
             .arg("-I")

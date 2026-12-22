@@ -18,6 +18,7 @@ mod environment;
 mod manager;
 pub(super) use environment::resources as environment_resources;
 pub use manager::Manager;
+pub(super) use manager::USER_UNIT_VALUES_SUBDIR;
 
 // Private journal keys. User action names cannot contain NUL.
 pub(crate) const RELOAD_KEY: &str = "\0systemd-daemon-reload";
@@ -1272,7 +1273,7 @@ fn could_be_user_path(path: &Path) -> bool {
         parent.ends_with("systemd/user")
             || parent.ends_with("environment.d")
             || parent.ends_with("user-tmpfiles.d")
-            || parent.ends_with(environment::UNIT_VALUES_SUBDIR)
+            || parent.ends_with(USER_UNIT_VALUES_SUBDIR)
             || parent
                 .parent()
                 .is_some_and(|path| path.ends_with("systemd/user"))

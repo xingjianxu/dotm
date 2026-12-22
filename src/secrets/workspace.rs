@@ -3,16 +3,19 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use age::armor::ArmoredReader;
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, open, openat};
+use nix::fcntl::{OFlag, RenameFlags, open, openat, renameat2};
 use nix::sys::stat::{Mode, mkdirat};
+use nix::unistd::{Gid, fchown, geteuid};
 use serde::{Deserialize, Serialize};
 
 use crate::build::{BuildError, BuildErrorKind, Evaluation, FileData, FileFragment, Inputs};
 use crate::bundle::sha256;
+use crate::config::{SYSTEM_WORKSPACE, WORKSPACE_CURRENT, system_workspace_group};
 use crate::secrets::path_error;
 
 pub(super) mod transaction;
@@ -55,6 +58,7 @@ fn reserved_component(component: &OsStr) -> bool {
 
 fn valid_workspace_path(path: &str) -> bool {
     !path.contains(['\0', '\r', '\n'])
+        && !Path::new(path).starts_with(WORKSPACE_CURRENT)
         && path
             .split('/')
             .all(|part| !matches!(part, "" | "." | "..") && !reserved_component(OsStr::new(part)))
@@ -79,7 +83,71 @@ fn fd_path(file: &File) -> PathBuf {
     PathBuf::from("/proc/self/fd").join(file.as_raw_fd().to_string())
 }
 
-fn open_directory(root: &File, path: &Path, create: bool) -> io::Result<Option<File>> {
+#[derive(Clone, Copy)]
+enum PublicationPermissions {
+    Default,
+    Installed(Gid),
+}
+
+impl PublicationPermissions {
+    fn for_workspace(root: &File) -> io::Result<Self> {
+        if geteuid().is_root() && fs::read_link(fd_path(root))? == Path::new(SYSTEM_WORKSPACE) {
+            let metadata = root.metadata()?;
+            if metadata.uid() == 0 && metadata.mode() & 0o022 == 0 {
+                match system_workspace_group() {
+                    Ok(gid) if gid.as_raw() == metadata.gid() => return Ok(Self::Installed(gid)),
+                    Ok(_) => (),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(Self::Default)
+    }
+
+    fn set_group_access(self, file: &File, mode: u32) -> io::Result<()> {
+        if let Self::Installed(gid) = self {
+            fchown(file, None, Some(gid))?;
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        Ok(())
+    }
+
+    fn create_directory(self, parent: &File, name: &OsStr) -> io::Result<()> {
+        let result = match self {
+            Self::Default => mkdirat(parent, name, Mode::from_bits_truncate(0o777)),
+            Self::Installed(_) => {
+                let staging = tempfile::Builder::new()
+                    .prefix(".dotm-secrets-stage-")
+                    .tempdir_in(fd_path(parent))?;
+                let directory = directory(staging.path())?;
+                self.set_group_access(&directory, 0o750)?;
+                directory.sync_all()?;
+                renameat2(
+                    parent,
+                    staging
+                        .path()
+                        .file_name()
+                        .expect("temporary directory name"),
+                    parent,
+                    name,
+                    RenameFlags::RENAME_NOREPLACE,
+                )
+            }
+        };
+        match result {
+            Ok(()) => parent.sync_all(),
+            Err(Errno::EEXIST) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+fn open_directory(
+    root: &File,
+    path: &Path,
+    create: Option<PublicationPermissions>,
+) -> io::Result<Option<File>> {
     let mut directory = root.try_clone()?;
     for component in path.components() {
         let Component::Normal(name) = component else {
@@ -87,12 +155,8 @@ fn open_directory(root: &File, path: &Path, create: bool) -> io::Result<Option<F
         };
         let child = match openat(&directory, name, DIRECTORY, Mode::empty()) {
             Ok(child) => child,
-            Err(Errno::ENOENT) if create => {
-                match mkdirat(&directory, name, Mode::from_bits_truncate(0o777)) {
-                    Ok(()) => directory.sync_all()?,
-                    Err(Errno::EEXIST) => {}
-                    Err(error) => return Err(error.into()),
-                }
+            Err(Errno::ENOENT) if let Some(permissions) = create => {
+                permissions.create_directory(&directory, name)?;
                 openat(&directory, name, DIRECTORY, Mode::empty())?
             }
             Err(Errno::ENOENT) => return Ok(None),
@@ -122,7 +186,7 @@ fn read_optional_file(workspace: &File, path: &str) -> io::Result<Option<File>> 
         return Err(io::Error::other("工作区路径无效"));
     }
     let path = Path::new(path);
-    let Some(parent) = open_directory(workspace, path.parent().expect("relative file"), false)?
+    let Some(parent) = open_directory(workspace, path.parent().expect("relative file"), None)?
     else {
         return Ok(None);
     };
@@ -155,7 +219,7 @@ pub(super) fn ciphertext_paths(
     while let Some(path) = dirs.pop() {
         check()?;
         let Some(dir) =
-            open_directory(&root, &path, false).map_err(|error| path_error(&path, error))?
+            open_directory(&root, &path, None).map_err(|error| path_error(&path, error))?
         else {
             continue;
         };
@@ -163,7 +227,8 @@ pub(super) fn ciphertext_paths(
             check()?;
             let entry = entry?;
             let name = entry.file_name();
-            if reserved_component(&name) {
+            if reserved_component(&name) || path.as_os_str().is_empty() && name == WORKSPACE_CURRENT
+            {
                 continue;
             }
             let file_type = entry.file_type()?;
