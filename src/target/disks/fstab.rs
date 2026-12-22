@@ -13,6 +13,7 @@ pub(super) struct Merge {
     pub(super) released: Vec<String>,
     pub(super) option_changes: Vec<String>,
     pub(super) sources: Vec<String>,
+    pub(super) external_mountpoints: Vec<String>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -324,6 +325,12 @@ pub(super) fn merge(
             "the resulting /etc/fstab lacks its required root mount",
         ));
     }
+    let external_mountpoints = staged
+        .into_iter()
+        .filter(|line| line.region == Region::External)
+        .filter_map(|line| line.row)
+        .filter_map(|row| (row.fs != "swap").then_some(row.target))
+        .collect();
     Ok(Merge {
         contents: external,
         entries,
@@ -331,6 +338,7 @@ pub(super) fn merge(
         released,
         option_changes,
         sources,
+        external_mountpoints,
     })
 }
 

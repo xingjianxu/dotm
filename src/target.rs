@@ -428,7 +428,7 @@ fn plan_resources(
     boot::resources(bundle, &mut desired, managed, &mut report);
     let fstab = Path::new(disks::FSTAB);
     let disk_history = snapshot.map(|snapshot| &snapshot.disks);
-    prepare_disk_resources(bundle, disk_history, &mut desired, &mut report);
+    prepare_disk_resources(bundle, disk_history, &units, &mut desired, &mut report);
     let disks_owned = disk_history.is_some_and(|history| history.owns_fstab());
     let managed_fstab = (disks_owned && report.disks.is_some())
         .then(|| ManagedResources::from([(fstab.to_owned(), ResourceKind::File)]));
@@ -699,6 +699,7 @@ fn plan_resources(
 fn prepare_disk_resources(
     bundle: &VerifiedBundle,
     history: Option<&crate::state::disks::History>,
+    units: &systemd::UnitDeclarations<'_>,
     desired: &mut BTreeMap<PathBuf, Option<resolve::ResolvedResource>>,
     report: &mut Plan,
 ) {
@@ -752,7 +753,31 @@ fn prepare_disk_resources(
         if config.is_none() && previous.is_empty() {
             return Ok(());
         }
-        let plan = disks::plan(config.as_ref(), &bundle.manifest.host, previous)?;
+        let system_unit_dir = systemd::Manager::system().unit_dir();
+        let declared_mounts = units
+            .keys()
+            .filter(|(uid, name)| uid.is_none() && name.ends_with(".mount"))
+            .map(|(_, name)| name.clone());
+        let declared_mount_files = desired.keys().filter_map(|path| {
+            let parent = path.parent()?;
+            let known_dir = parent == system_unit_dir
+                || matches!(
+                    parent.to_str(),
+                    Some(
+                        "/run/systemd/system"
+                            | "/usr/local/lib/systemd/system"
+                            | "/usr/lib/systemd/system"
+                    )
+                );
+            let name = path.file_name()?.to_str()?;
+            (known_dir && name.ends_with(".mount")).then(|| name.to_owned())
+        });
+        let plan = disks::plan(
+            config.as_ref(),
+            &bundle.manifest.host,
+            previous,
+            declared_mounts.chain(declared_mount_files).collect(),
+        )?;
         if recovered.is_some_and(|bytes| bytes != plan.original) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

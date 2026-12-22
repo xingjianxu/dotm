@@ -471,6 +471,64 @@ mod.publish_image_disks(
 }
 
 #[test]
+fn image_prepares_copy_sources_after_configuration_without_following_symlinks() {
+    let fixture = tempfile::tempdir().unwrap();
+    let script = r#"
+import importlib.util
+from pathlib import Path
+import sys
+
+spec = importlib.util.spec_from_file_location("build_image", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+root = Path(sys.argv[2]) / "root"
+root.mkdir()
+external = root.parent / "external"
+external.mkdir()
+existing = root / "existing" / "library"
+existing.mkdir(parents=True)
+existing.chmod(0o750)
+payload = existing / "entry.txt"
+payload.write_text("declared contents", encoding="utf-8")
+def plan(path, fs="ext4"):
+    return {"extras": [{"fs": fs, "mounts": [{"path": path}]}]}
+
+mod.prepare_repart_copy_sources(root, plan("/archive/data"))
+assert (root / "archive/data").is_dir()
+assert (root / "archive/data").stat().st_mode & 0o777 == 0o755
+mod.prepare_repart_copy_sources(root, plan("/existing/library"))
+assert existing.stat().st_mode & 0o777 == 0o750
+assert payload.read_text(encoding="utf-8") == "declared contents"
+mod.prepare_repart_copy_sources(root, plan("none", "swap"))
+assert not (root / "none").exists()
+
+(root / "link").symlink_to(external, target_is_directory=True)
+(root / "file").write_text("preserve", encoding="utf-8")
+for path in ("/link", "/link/nested", "/file"):
+    try:
+        mod.prepare_repart_copy_sources(root, plan(path))
+    except mod.ImageError as err:
+        assert path in str(err), str(err)
+    else:
+        raise AssertionError(f"accepted unsafe CopyFiles source {path}")
+assert list(external.iterdir()) == []
+assert (root / "file").read_text(encoding="utf-8") == "preserve"
+"#;
+    let output = Command::new("python3")
+        .args(["-I", "-B", "-c", script])
+        .arg(build_image_py())
+        .arg(fixture.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn validate_plan_and_render_repart_configs_edge_cases() {
     let tmp = tempfile::tempdir().unwrap();
 

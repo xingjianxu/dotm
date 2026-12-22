@@ -2,7 +2,7 @@ mod binding;
 mod fstab;
 mod mount;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -78,6 +78,8 @@ pub(crate) struct DisksPlan {
     binding: Option<Binding>,
     expected: Vec<Entry>,
     sources: Vec<String>,
+    external_mountpoints: Vec<String>,
+    planned_native_units: BTreeSet<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -135,7 +137,13 @@ impl DisksPlan {
     }
 
     fn recheck_starts(&self) -> io::Result<Vec<Activation>> {
-        let needed = forecast(&self.expected, &self.sources)?.0;
+        let needed = forecast(
+            &self.expected,
+            &self.sources,
+            &self.external_mountpoints,
+            &self.planned_native_units,
+        )?
+        .0;
         mount::ensure_no_new_starts(&self.starts, &needed)?;
         Ok(needed)
     }
@@ -158,6 +166,7 @@ pub(crate) fn plan(
     config: Option<&DisksConfig>,
     host: &str,
     previous: &[ManagedEntry],
+    planned_native_units: BTreeSet<String>,
 ) -> io::Result<DisksPlan> {
     let original = read_fstab()?;
     let existing = as_fstab_text(original.as_deref())?;
@@ -177,7 +186,12 @@ pub(crate) fn plan(
         canonical_device_path,
     )?;
     verify_selectors(&expected, &merged.sources)?;
-    let (starts, mounted) = forecast(&expected, &merged.sources)?;
+    let (starts, mounted) = forecast(
+        &expected,
+        &merged.sources,
+        &merged.external_mountpoints,
+        &planned_native_units,
+    )?;
     let mut notices = merged
         .option_changes
         .into_iter()
@@ -203,6 +217,8 @@ pub(crate) fn plan(
         binding,
         expected,
         sources: merged.sources,
+        external_mountpoints: merged.external_mountpoints,
+        planned_native_units,
     })
 }
 
@@ -329,7 +345,7 @@ fn layout<'a>(
                     }
                 };
                 let mut options = mount.options.clone();
-                if bound.is_some() && target == "/boot" && device.fs == "vfat" {
+                if target == "/boot" && device.fs == "vfat" {
                     install_boot_masks(&mut options)?;
                 }
                 result.push(Entry {
@@ -352,7 +368,7 @@ fn layout<'a>(
 
 fn install_boot_masks(options: &mut Vec<String>) -> io::Result<()> {
     if options.iter().any(|option| option == "ro") {
-        return Err(invalid("the bound /boot ESP must be writable"));
+        return Err(invalid("the /boot ESP must be writable"));
     }
     let mut masks = BTreeMap::new();
     for option in options.iter() {
@@ -377,12 +393,12 @@ fn install_boot_masks(options: &mut Vec<String>) -> io::Result<()> {
     }
     if masks.contains_key("umask") && masks.len() > 1 {
         return Err(invalid(
-            "the bound /boot ESP cannot combine umask with fmask or dmask",
+            "the /boot ESP cannot combine umask with fmask or dmask",
         ));
     }
     if masks.values().any(|mask| mask & 0o022 != 0o022) {
         return Err(invalid(
-            "the bound /boot ESP masks must prevent group and other writes (0022)",
+            "the /boot ESP masks must prevent group and other writes (0022)",
         ));
     }
     let default = match (masks.contains_key("fmask"), masks.contains_key("dmask")) {
@@ -409,12 +425,18 @@ fn verify_selectors(expected: &[Entry], sources: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-fn forecast(entries: &[Entry], sources: &[String]) -> io::Result<(Vec<Activation>, Vec<String>)> {
+fn forecast(
+    entries: &[Entry],
+    sources: &[String],
+    external_mountpoints: &[String],
+    planned_native_units: &BTreeSet<String>,
+) -> io::Result<(Vec<Activation>, Vec<String>)> {
     if entries.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
     let mounts = LiveMounts::read()?;
-    mounts.validate_ancestors(entries)?;
+    mounts.validate_ancestors(entries, external_mountpoints)?;
+    mounts.validate_native_ancestors(entries, planned_native_units, mount::system_mount_units)?;
     let mut starts = Vec::new();
     let mut mounted = Vec::new();
     for (entry, source) in entries.iter().zip(sources) {
@@ -438,7 +460,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bound_esp_does_not_accept_readonly_writable_or_conflicting_masks() {
+    fn unbound_fat_boot_requires_safe_masks_but_other_fat_mountpoints_do_not() {
+        use crate::build::SourceLocation;
+        use crate::bundle::DisksMount;
+
+        let mut config = DisksConfig {
+            source: SourceLocation {
+                path: "hosts/old/disks.rb".into(),
+                line: 1,
+                builtin: false,
+            },
+            disks: vec![DisksDisk {
+                name: "old".into(),
+                is_system_disk: true,
+                partitions: vec![DisksPartition {
+                    name: "esp".into(),
+                    fs: "vfat".into(),
+                    label: Some("OLD ESP".into()),
+                    fslabel: None,
+                    mounts: vec![DisksMount {
+                        path: Some("/boot".into()),
+                        subvol: None,
+                        options: vec!["umask=0000".into()],
+                    }],
+                }],
+            }],
+        };
+        let identify = |_: &DisksDisk, _: &DisksPartition, bound: Option<&Partition>| {
+            assert!(bound.is_none());
+            Ok(Device {
+                path: "/dev/vda1".into(),
+                uuid: "1234-ABCD".into(),
+                partuuid: None,
+                fs: "vfat".into(),
+                label: None,
+                partlabel: Some("OLD ESP".into()),
+            })
+        };
+        let error = layout(&config, None, identify).unwrap_err();
+        assert!(error.to_string().contains("/boot"));
+
+        config.disks[0].partitions[0].mounts[0].options.clear();
+        assert_eq!(
+            layout(&config, None, identify).unwrap()[0].options,
+            ["umask=0077"]
+        );
+
+        let mount = &mut config.disks[0].partitions[0].mounts[0];
+        mount.path = Some("/media/storage".into());
+        mount.options.push("umask=0000".into());
+        assert_eq!(
+            layout(&config, None, identify).unwrap()[0].options,
+            ["umask=0000"]
+        );
+    }
+
+    #[test]
+    fn esp_does_not_accept_readonly_writable_or_conflicting_masks() {
         for rejected in [
             ["ro", "umask=0077"],
             ["rw", "umask=0000"],

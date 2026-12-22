@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, Permissions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -105,7 +105,11 @@ impl LiveMounts {
         }
     }
 
-    pub(super) fn validate_ancestors(&self, entries: &[Entry]) -> io::Result<()> {
+    pub(super) fn validate_ancestors(
+        &self,
+        entries: &[Entry],
+        external_mountpoints: &[String],
+    ) -> io::Result<()> {
         let filesystems = entries
             .iter()
             .filter(|entry| entry.managed.kind == EntryKind::Mount);
@@ -115,6 +119,12 @@ impl LiveMounts {
                 unmounted.insert(Path::new(&entry.target));
             }
         }
+        unmounted.extend(
+            external_mountpoints
+                .iter()
+                .filter(|target| !self.mounts.iter().any(|mount| mount.target == **target))
+                .map(Path::new),
+        );
         for entry in filesystems {
             let path = Path::new(&entry.target);
             if let Some(parent) = path
@@ -130,6 +140,53 @@ impl LiveMounts {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn validate_native_ancestors(
+        &self,
+        entries: &[Entry],
+        planned_units: &BTreeSet<String>,
+        inventory: impl FnOnce() -> io::Result<BTreeSet<String>>,
+    ) -> io::Result<()> {
+        let active: BTreeSet<_> = self
+            .mounts
+            .iter()
+            .map(|mount| mount.target.as_str())
+            .collect();
+        let mut candidates = BTreeMap::new();
+        for entry in entries
+            .iter()
+            .filter(|entry| entry.managed.kind == EntryKind::Mount)
+        {
+            if self.mounted(entry)? {
+                continue;
+            }
+            for parent in Path::new(&entry.target).ancestors().skip(1) {
+                let parent = parent.to_str().expect("ancestor of a UTF-8 mount path");
+                if active.contains(parent) {
+                    continue;
+                }
+                let unit = format!("{}.mount", systemd_path_escape(parent));
+                candidates
+                    .entry(unit)
+                    .or_insert((entry.target.as_str(), parent));
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let check = |names: &BTreeSet<String>| {
+            if let Some((unit, (child, parent))) =
+                candidates.iter().find(|(unit, _)| names.contains(*unit))
+            {
+                return Err(invalid(format!(
+                    "cannot verify mount point {child} until its parent filesystem at {parent} ({unit}) is mounted; apply or mount the parent first, then retry with the child"
+                )));
+            }
+            Ok(())
+        };
+        check(planned_units)?;
+        check(&inventory()?)
     }
 
     pub(super) fn forecast(&self, entry: &Entry, source: &str) -> io::Result<Option<Activation>> {
@@ -188,6 +245,39 @@ pub(super) fn ensure_no_new_starts(
         )));
     }
     Ok(())
+}
+
+pub(super) fn system_mount_units() -> io::Result<BTreeSet<String>> {
+    let manager = Manager::system();
+    let mut units = BTreeSet::new();
+    for (command, options) in [
+        ("list-unit-files", &[][..]),
+        ("list-units", &["--all", "--state=loaded"][..]),
+    ] {
+        let output = manager
+            .command(false)?
+            .args(["--no-legend", "--plain", "--full", "--type=mount"])
+            .args(options)
+            .arg(command)
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "cannot read systemd mount inventory with {command}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        let rows = std::str::from_utf8(&output.stdout)
+            .map_err(|_| invalid("invalid systemd mount inventory"))?;
+        units.extend(mount_unit_names(rows));
+    }
+    Ok(units)
+}
+
+fn mount_unit_names(rows: &str) -> impl Iterator<Item = String> + '_ {
+    rows.lines().filter_map(|line| {
+        let name = line.split_ascii_whitespace().next()?.rsplit('/').next()?;
+        name.ends_with(".mount").then(|| name.to_owned())
+    })
 }
 
 impl Activation {
@@ -529,11 +619,14 @@ mod tests {
             };
             assert!(
                 mounts
-                    .validate_ancestors(std::slice::from_ref(&parent))
+                    .validate_ancestors(std::slice::from_ref(&parent), &[])
                     .is_ok()
             );
             let entries = [child.clone(), parent];
-            let error = mounts.validate_ancestors(&entries).unwrap_err().to_string();
+            let error = mounts
+                .validate_ancestors(&entries, &[])
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("/media/parent/child"));
             assert!(error.contains("first"));
             mounts.mounts.push(Mounted {
@@ -542,7 +635,7 @@ mod tests {
                 fstype: "btrfs".into(),
                 fsroot: "/@data".into(),
             });
-            assert!(mounts.validate_ancestors(&entries).is_ok());
+            assert!(mounts.validate_ancestors(&entries, &[]).is_ok());
         }
     }
 
@@ -572,6 +665,113 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("rerun")
+        );
+    }
+
+    #[test]
+    fn refuses_child_of_an_unmounted_external_fstab_mountpoint_even_with_noauto() {
+        let child = mount_entry("/media/parent/child", false);
+        let entries = [child];
+        let external = "tmpfs  /media//parent/  tmpfs  noauto,mode=0755  0  0  # existing\n";
+        let merged = fstab::merge(external, Some(&entries), &[], |_| None).unwrap();
+        assert!(merged.contents.contains(external));
+        assert_eq!(merged.external_mountpoints, ["/media/parent"]);
+
+        let mut mounts = LiveMounts {
+            mounts: Vec::new(),
+            swaps: BTreeSet::new(),
+        };
+        let error = mounts
+            .validate_ancestors(&entries, &merged.external_mountpoints)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("/media/parent/child"));
+        assert!(error.contains("first"));
+        mounts.mounts.push(Mounted {
+            target: "/media/parent".into(),
+            uuid: None,
+            fstype: "tmpfs".into(),
+            fsroot: "/".into(),
+        });
+        assert!(
+            mounts
+                .validate_ancestors(&entries, &merged.external_mountpoints)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_dormant_native_ancestors_but_never_queries_without_a_pending_mount() {
+        let child = mount_entry("/media/data space/child", false);
+        let parent = String::from(r"media-data\x20space.mount");
+        let no_units = BTreeSet::new();
+        let mut mounts = LiveMounts {
+            mounts: Vec::new(),
+            swaps: BTreeSet::new(),
+        };
+        let installed = BTreeSet::from([parent.clone()]);
+        let error = mounts
+            .validate_native_ancestors(std::slice::from_ref(&child), &no_units, || {
+                Ok(installed.clone())
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("/media/data space/child"));
+        assert!(error.contains("first"));
+
+        let error = mounts
+            .validate_native_ancestors(std::slice::from_ref(&child), &installed, || {
+                panic!("planned parent conflict needs no systemctl inventory")
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(r"media-data\x20space.mount"));
+
+        mounts.mounts.push(Mounted {
+            target: "/media/data space".into(),
+            uuid: None,
+            fstype: "tmpfs".into(),
+            fsroot: "/".into(),
+        });
+        assert!(
+            mounts
+                .validate_native_ancestors(std::slice::from_ref(&child), &installed, || Ok(
+                    installed.clone()
+                ),)
+                .is_ok()
+        );
+
+        mounts.mounts.push(Mounted {
+            target: child.target.clone(),
+            uuid: Some(child.device.uuid.clone()),
+            fstype: "btrfs".into(),
+            fsroot: "/@data".into(),
+        });
+        assert!(
+            mounts
+                .validate_native_ancestors(&[child], &no_units, || panic!(
+                    "no pending mount needs no systemctl inventory"
+                ))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn mount_inventory_keeps_systemd_escaped_unit_names() {
+        let inventory = concat!(
+            "run-media.mount loaded inactive dead /run/media\n",
+            r"media-data\x20space.mount disabled disabled",
+            "\n",
+            "/etc/systemd/system/var-lib.mount enabled enabled\n",
+            "ignored.service loaded active running Ignored\n",
+        );
+        assert_eq!(
+            mount_unit_names(inventory).collect::<Vec<_>>(),
+            [
+                "run-media.mount",
+                r"media-data\x20space.mount",
+                "var-lib.mount"
+            ]
         );
     }
 

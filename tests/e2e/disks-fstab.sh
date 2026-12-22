@@ -40,6 +40,12 @@ record() {
     fi
 }
 
+reject_match() {
+    local status=0
+    grep -q "$@" || status=$?
+    [[ $status == 1 ]]
+}
+
 check_json() {
     local name=$1 assertion=$2
     shift 2
@@ -233,7 +239,7 @@ RUBY
     umount -- "$data_mount"
     rmdir -- "$data_mount"
 
-    cat >> "$disk_file" <<RUBY
+    cat > "$evidence/child.rb" <<RUBY
 disk :nested, device: :runtime do
   gpt do
     partition :child, size: "256MiB" do
@@ -242,11 +248,36 @@ disk :nested, device: :runtime do
   end
 end
 RUBY
+    cat "$evidence/data.rb" "$evidence/child.rb" > "$disk_file"
     record nested-plan fail dotm plan --json
     record nested-apply fail dotm apply --json
-    grep -F "$data_mount/child" "$evidence/nested-plan."{out,err}
+    grep -Fq "$data_mount/child" "$evidence/nested-plan."{out,err}
     [[ ! -e $data_mount ]]
     cmp -- "$fstab" "$evidence/original.fstab"
+
+    cp -- "$evidence/child.rb" "$disk_file"
+    printf 'tmpfs %s tmpfs noauto 0 0\n' "$escaped_mount" >> "$fstab"
+    cp -- "$fstab" "$evidence/nested-external.fstab"
+    record nested-external-plan fail dotm plan --json
+    record nested-external-apply fail dotm apply --json
+    grep -Fq "$data_mount/child" "$evidence/nested-external-plan."{out,err}
+    [[ ! -e $data_mount ]]
+    cmp -- "$fstab" "$evidence/nested-external.fstab"
+    cp -- "$evidence/original.fstab" "$fstab"
+
+    local native_unit=/etc/systemd/system/$unit
+    [[ ! -e $native_unit && ! -L $native_unit ]]
+    printf '[Mount]\nWhat=tmpfs\nWhere=%s\nType=tmpfs\n' "$data_mount" > "$native_unit"
+    systemctl daemon-reload
+    [[ $(systemctl show --property=FragmentPath --value "$unit") == "$native_unit" ]]
+    [[ $(systemctl show --property=ActiveState --value "$unit") == inactive ]]
+    record nested-native-plan fail dotm plan --json
+    record nested-native-apply fail dotm apply --json
+    grep -Fq "$data_mount/child" "$evidence/nested-native-plan."{out,err}
+    [[ $(systemctl show --property=ActiveState --value "$unit") == inactive && ! -e $data_mount ]]
+    cmp -- "$fstab" "$evidence/original.fstab"
+    rm -- "$native_unit"
+    systemctl daemon-reload
     cp -- "$evidence/data.rb" "$disk_file"
     chmod 0644 "$disk_file"
 
@@ -313,7 +344,7 @@ RUBY
     printf '[Unit]\nConditionPathExists=/run/dotm-fstab-enable-fixture\n' > "$dropin/50-fixture.conf"
     record failed-start fail dotm apply --json
     grep -F 'started without activating the expected filesystem' "$evidence/failed-start."{out,err}
-    [[ -z $(findmnt -n -M "$data_mount" -o UUID) ]]
+    record unmounted-after-failed-start 1 findmnt -n -M "$data_mount" -o UUID
     grep -Fx "$begin" "$fstab"
     cp -- "$fstab" "$evidence/pending.fstab"
     rm -- "$dropin/50-fixture.conf"
@@ -401,7 +432,7 @@ RUBY
     cmp -- "$fstab" "$evidence/root-and-data.fstab"
     cp -- "$evidence/system.rb" "$disk_file"
     record single-disk-removal 0 dotm apply --json
-    [[ $(grep -Fc "UUID=$data_uuid" "$fstab") == 0 ]]
+    reject_match -F "UUID=$data_uuid" "$fstab"
     grep -Fxf "$evidence/root.fstab" "$fstab"
     [[ $(findmnt -n -M "$data_mount" -o ID) == "$(< "$evidence/mount-id")" ]]
     swapon --show=NAME --noheadings --raw | grep -Fx -- "$part_swap"
@@ -413,8 +444,8 @@ RUBY
     check_json withdrawal-plan withdrawal "$data_mount" "$swap_uuid"
     record withdrawal-apply 0 dotm apply --json
     [[ -f $fstab ]]
-    [[ $(grep -Fxc -e "$begin" -e "$end" "$fstab") == 0 ]]
-    [[ $(grep -Fc -e "UUID=$data_uuid" -e "UUID=$swap_uuid" "$fstab") == 0 ]]
+    reject_match -Fx -e "$begin" -e "$end" "$fstab"
+    reject_match -F -e "UUID=$data_uuid" -e "UUID=$swap_uuid" "$fstab"
     grep -Fxf "$evidence/root.fstab" "$fstab"
     grep -Fx '# manual entry — keep spacing and comment' "$fstab"
     grep -Fx 'tmpfs  /run/dotm-fstab-manual  tmpfs  noauto,mode=0755  0  0  # fixture' "$fstab"
