@@ -506,6 +506,10 @@ pub(super) fn check_resource_conflicts(
         .find(|declaration| declaration.kind == "boot");
     let mut owned = BTreeMap::from([
         ("/etc/fstab".to_owned(), layout_source),
+        (
+            "/var/lib/dotm/disk-binding.json".to_owned(),
+            "installation disk binding",
+        ),
         ("/etc/dotm/age/keys.txt".to_owned(), "installation identity"),
         ("/etc/passwd".to_owned(), "installation accounts"),
         ("/etc/shadow".to_owned(), "installation accounts"),

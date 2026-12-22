@@ -16,6 +16,14 @@ import warnings
 
 
 MIB = 1024 * 1024
+FSTAB_BEGIN = b"# BEGIN dotm managed disks"
+FSTAB_END = b"# END dotm managed disks"
+DISK_BINDING_LIMIT = MIB
+DISK_ID = re.compile(r"[a-z][a-z0-9_-]{0,254}")
+FILESYSTEMS = {"btrfs", "ext4", "swap", "vfat", "xfs"}
+UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+FAT_UUID = r"[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
+PARTUUID = re.compile(rf"(?:{UUID}|[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{2}})")
 RANK = {"default": 0, "normal": 1, "force": 2}
 ACTION_STATUSES = {"pending", "unknown", "failed", "succeeded", "skipped_install",
                    "already_succeeded"}
@@ -43,10 +51,12 @@ def require(condition, diagnostic):
         raise ValueError(diagnostic)
 
 
-def atomic(path, data, mode=0o600):
+def atomic(path, data, mode=0o600, *, owner=None):
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".dotm-", delete=False) as output:
         pending = Path(output.name)
         try:
+            if owner is not None:
+                os.fchown(output.fileno(), *owner)
             os.fchmod(output.fileno(), mode)
             output.write(data)
             output.flush()
@@ -401,33 +411,147 @@ def archive_space(path, workspace):
             f"工作目录空间不足，解压离线资源需要 {needed // MIB} MiB，请通过 --work-dir 指定其他目录")
 
 
+def fstab_key(row):
+    if row[2] != b"swap":
+        return (b"mount", row[1])
+    source = row[0]
+    if source.startswith((b"UUID=", b"PARTUUID=")):
+        source = source.upper()
+    return (b"swap", source)
+
+
 def fstab(root, expected_file, mode):
-    expected = expected_file.read_text().splitlines()
+    require(mode in ("write", "verify"), "未知的 fstab 安装操作")
+    expected = {}
+    for line in expected_file.read_bytes().splitlines():
+        row = tuple(line.split())
+        require(len(row) == 6, "安装器生成的 fstab 条目无效")
+        key = fstab_key(row)
+        require(key not in expected, "安装器生成了重复的 fstab 条目")
+        expected[key] = (row, line + b"\n")
+    require((b"mount", b"/") in expected, "安装器生成的 fstab 缺少根挂载")
+
     path = root / "etc/fstab"
     require(path.parent.is_dir() and path.parent.resolve() == path.parent,
             "目标 /etc 不可用或包含符号链接")
-    existing = []
-    if os.path.lexists(path):
-        require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1,
+    info = path.lstat() if os.path.lexists(path) else None
+    if info is not None:
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
                 "目标 /etc/fstab 必须是普通文件")
-        existing = path.read_text().splitlines()
-    pending = {tuple(line.split()) for line in expected}
-    targets = {row[1] for row in pending if row[2] != "swap"}
-    sources = {row[0] for row in pending if row[2] == "swap"}
-    for line in existing:
-        row = tuple(line.split("#", 1)[0].split())
-        if not row:
+    existing = path.read_bytes() if info is not None else b""
+    outside = []
+    found = {}
+    inside = False
+    fenced = False
+    for line in existing.splitlines(keepends=True):
+        body = line.rstrip(b"\r\n")
+        if body == FSTAB_BEGIN:
+            require(not fenced, "目标 /etc/fstab 存在重复的 dotm 磁盘围栏")
+            inside = fenced = True
             continue
-        require(len(row) >= 3, "目标 /etc/fstab 中存在无效条目")
-        if row[1] not in targets and row[0] not in sources:
+        if body == FSTAB_END:
+            require(inside, "目标 /etc/fstab 存在未配对的 dotm 磁盘围栏")
+            inside = False
             continue
-        require(row in pending, f"目标 /etc/fstab 在 {row[1]} 处存在冲突")
-        pending.remove(row)
-    if mode == "write":
-        data = "\n".join(existing + [line for line in expected if tuple(line.split()) in pending])
-        atomic(path, (data + "\n").encode(), 0o644)
+        row = tuple(body.split(b"#", 1)[0].split())
+        if row:
+            require(len(row) >= 3, "目标 /etc/fstab 中存在无效条目")
+            key = fstab_key(row)
+            if key in expected:
+                require(key not in found and row == expected[key][0],
+                        f"目标 /etc/fstab 在 {os.fsdecode(row[1])} 处存在冲突")
+                found[key] = (line, inside)
+                continue
+            require(not inside, "目标 /etc/fstab 的 dotm 磁盘围栏中存在未声明的条目")
+        outside.append(line)
+
+    require(not inside, "目标 /etc/fstab 缺少 dotm 磁盘围栏结束标记")
+    if fenced:
+        require(found.keys() == expected.keys() and all(owned for _, owned in found.values()),
+                "目标 /etc/fstab 的 dotm 磁盘围栏缺少已验证的挂载条目")
+    if mode == "verify":
+        require(fenced, "目标 /etc/fstab 缺少 dotm 磁盘围栏")
+        return
+    if fenced:
+        return
+
+    prefix = b"".join(outside)
+    if prefix and not prefix.endswith(b"\n"):
+        prefix += b"\n"
+    records = [found[key][0] if key in found else generated for key, (_, generated) in expected.items()]
+    block = b"".join(line if line.endswith(b"\n") else line + b"\n" for line in records)
+    owner = (0, 0) if os.geteuid() == 0 else None
+    atomic(path, prefix + FSTAB_BEGIN + b"\n" + block + FSTAB_END + b"\n", 0o644, owner=owner)
+
+
+def disk_binding_data(host, records):
+    require(host and host not in (".", "..") and "/" not in host and "\0" not in host,
+            "磁盘绑定的主机名无效")
+    partitions = []
+    names = set()
+    uuids = set()
+    partuuids = set()
+    for line in records.splitlines():
+        fields = line.split("\t")
+        require(len(fields) == 5, "安装器生成的磁盘绑定条目无效")
+        disk, partition, fs, uuid, partuuid = fields
+        require(DISK_ID.fullmatch(disk) and DISK_ID.fullmatch(partition) and fs in FILESYSTEMS,
+                f"磁盘绑定的逻辑分区无效: {disk}/{partition}")
+        require(not uuid or re.fullmatch(FAT_UUID if fs == "vfat" else UUID, uuid),
+                f"磁盘绑定的文件系统 UUID 无效: {disk}/{partition}")
+        require(PARTUUID.fullmatch(partuuid), f"磁盘绑定的 PARTUUID 无效: {disk}/{partition}")
+        require((disk, partition) not in names and partuuid.lower() not in partuuids
+                and (not uuid or uuid.lower() not in uuids),
+                f"重复的磁盘绑定条目: {disk}/{partition}")
+        names.add((disk, partition))
+        partuuids.add(partuuid.lower())
+        if uuid:
+            uuids.add(uuid.lower())
+        partitions.append({"disk": disk, "partition": partition, "fs": fs,
+                           "uuid": uuid, "partuuid": partuuid})
+    require(partitions, "缺少磁盘绑定条目")
+    data = (json.dumps({"schema": 1, "host": host, "partitions": partitions},
+                       ensure_ascii=True, sort_keys=True) + "\n").encode()
+    require(len(data) <= DISK_BINDING_LIMIT, "磁盘绑定文件过大")
+    return data
+
+
+def disk_binding(root, host, mode, records):
+    require(mode in ("write", "verify"), "未知的磁盘绑定安装操作")
+    data = disk_binding_data(host, records)
+    require(root != Path("/") and root.resolve(strict=True) == root,
+            "磁盘绑定需要规范的目标根目录")
+    directory = root
+    for component in ("", "var", "lib", "dotm"):
+        if component:
+            directory /= component
+        if component == "dotm" and mode == "write" and not os.path.lexists(directory):
+            directory.mkdir(mode=0o755)
+            os.chown(directory, 0, 0)
+            directory.chmod(0o755)
+            sync_dir(directory.parent)
+        info = directory.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and info.st_gid == 0
+                and (info.st_mode & 0o022 == 0)
+                and (component != "dotm" or stat.S_IMODE(info.st_mode) == 0o755),
+                f"磁盘绑定目录不安全: {directory}")
+
+    path = directory / "disk-binding.json"
+    if os.path.lexists(path):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == 0
+                    and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600
+                    and info.st_size <= DISK_BINDING_LIMIT,
+                    f"磁盘绑定文件不安全: {path}")
+            current = handle.read(DISK_BINDING_LIMIT + 1)
+        if current == data:
+            return
+        require(mode == "write", "实盘分区标识与安装磁盘绑定不一致")
     else:
-        require(not pending, "目标 /etc/fstab 缺少已验证的挂载条目")
+        require(mode == "write", "缺少安装磁盘绑定文件")
+    atomic(path, data, owner=(0, 0))
 
 
 def safe_location(value):
@@ -546,6 +670,8 @@ def main(command, *args):
         archive_space(*(Path(arg) for arg in args))
     elif command == "fstab":
         fstab(Path(args[0]), Path(args[1]), args[2])
+    elif command == "disk-binding":
+        disk_binding(Path(args[0]), args[1], args[2], sys.stdin.read(DISK_BINDING_LIMIT + 1))
     elif command == "no-autoconnect":
         print(json.dumps(no_autoconnect(Path(args[0]))))
     elif command == "summarize":

@@ -714,7 +714,7 @@ setup_snapper() {
 }
 
 setup_installed_snapper() {
-    _setup_snapper 1 "$1" 0 1 "$2"
+    _setup_snapper 1 "$1" 0 0 "$2"
 }
 
 _setup_snapper() (
@@ -766,8 +766,8 @@ _setup_snapper() (
     done
     snap_read_index "$global" "$work/index"
     snap_check_config_conflicts "$root" "$state"
-    snap_plan_fstab "$root" "$work" "$state" "$write"
     if (( ! packages_ready )); then
+        snap_plan_fstab "$root" "$work" "$state" "$write"
         snap_package_run "$root" "$work/packages" plan ||
             die '离线软件包预检失败，尚未改动系统。请修正目标基线后重试。'
     fi
@@ -800,7 +800,9 @@ _setup_snapper() (
     snap_require_file "$global"
     snap_read_index "$global" "$work/index"
     snap_check_config_conflicts "$root" "$state"
-    snap_plan_fstab "$root" "$work" "$state" "$write"
+    if (( ! packages_ready )); then
+        snap_plan_fstab "$root" "$work" "$state" "$write"
+    fi
     if [[ ! -d ${state%/*} ]]; then
         mkdir -m 0755 -- "${state%/*}" || die '无法创建 dotm 状态目录'
     fi

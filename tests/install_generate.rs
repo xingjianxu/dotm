@@ -390,6 +390,10 @@ fn rejects_incomplete_layout_and_conflicting_configuration_before_publish() {
             "/etc/fstab",
         ),
         (
+            "file '/var/lib/dotm/disk-binding.json', content: '{}'",
+            "/var/lib/dotm/disk-binding.json",
+        ),
+        (
             "file '/boot/loader/loader.conf', content: 'default other'",
             "/boot/loader/loader.conf",
         ),
@@ -407,6 +411,29 @@ end"#,
         assert!(error.contains("lab"), "{error}");
         assert!(site.outputs().is_empty());
     }
+}
+
+#[test]
+fn installer_rejects_a_mount_over_the_disk_binding() {
+    let site = Workspace::new();
+    site.put(
+        "repo/hosts/lab.rb",
+        format!(
+            r#"disks do
+  {DISK}
+  disk :data, device: :runtime do
+    gpt do
+      partition :binding, size: '1GiB' do
+        filesystem :ext4, mountpoint: '/var/lib/dotm/disk-binding.json'
+      end
+    end
+  end
+end
+"#
+        ),
+    );
+    failure(site.generate(&[]), "/var/lib/dotm/disk-binding.json");
+    assert!(site.outputs().is_empty());
 }
 
 #[test]
@@ -524,6 +551,139 @@ fn plan_embedded_boot(site: &Workspace, script: &str, firmware: &str) -> Output 
         ])
         .output()
         .unwrap()
+}
+
+#[test]
+fn installer_fstab_adopts_verified_rows_without_rewriting_external_bytes() {
+    let site = Workspace::new();
+    success(site.generate(&[]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    site.put("installer.py", payload(&script, "installer.py").unwrap());
+    let target = site.path("target");
+    let fstab = "target/etc/fstab";
+    site.put(
+        fstab,
+        "# manual comment\r\nUUID=abcd  / ext4 defaults 0 1  # original root\n\n/dev/keep\t/archive\text4\tdefaults\t0\t2\n",
+    );
+    site.put(
+        "expected",
+        "UUID=abcd\t/\text4\tdefaults\t0\t1\nUUID=1111-2222\t/boot\tvfat\tumask=0077\t0\t2\n",
+    );
+    let run = |mode: &str| {
+        Command::new(program("python3").unwrap())
+            .arg("-I")
+            .arg(site.path("installer.py"))
+            .arg("fstab")
+            .arg(&target)
+            .arg(site.path("expected"))
+            .arg(mode)
+            .output()
+            .unwrap()
+    };
+    success(run("write"));
+    let contents = fs::read_to_string(site.path(fstab)).unwrap();
+    assert_eq!(
+        contents,
+        concat!(
+            "# manual comment\r\n\n/dev/keep\t/archive\text4\tdefaults\t0\t2\n",
+            "# BEGIN dotm managed disks\n",
+            "UUID=abcd  / ext4 defaults 0 1  # original root\n",
+            "UUID=1111-2222\t/boot\tvfat\tumask=0077\t0\t2\n",
+            "# END dotm managed disks\n"
+        )
+    );
+    success(run("verify"));
+    success(run("write"));
+    assert_eq!(fs::read_to_string(site.path(fstab)).unwrap(), contents);
+
+    let corrupted = contents.replace("UUID=abcd", "UUID=ffff");
+    site.put(fstab, &corrupted);
+    assert!(!run("verify").status.success());
+    assert!(!run("write").status.success());
+    assert_eq!(fs::read_to_string(site.path(fstab)).unwrap(), corrupted);
+}
+
+#[test]
+fn installer_binding_is_root_private_and_rejects_changed_or_symlinked_state() {
+    if !nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let site = Workspace::new();
+    success(site.generate(&[]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    for entry in ["installer.py", "recovery.sh", "runtime.sh"] {
+        site.put(entry, payload(&script, entry).unwrap());
+    }
+    fs::create_dir_all(site.path("target/var/lib")).unwrap();
+    let esp_partuuid = "0f3b61d9-cc31-4f26-92d0-55bb59e0e366";
+    let run = |mode: &str, partuuid: &str| {
+        Command::new(program("bash").unwrap())
+            .current_dir(site.0.path())
+            .args([
+                "-euo",
+                "pipefail",
+                "-c",
+                r#"
+source ./recovery.sh
+source ./runtime.sh
+INSTALL_ROOT="$PWD/target"
+INSTALL_DIR="$PWD"
+HOST=lab
+D_NAME=(sys data)
+P_NAME=(esp root archive)
+P_DISK=(0 0 1)
+P_FS=(vfat btrfs xfs)
+VERIFIED_PATH=(/dev/dotm-test-esp /dev/dotm-test-root /dev/dotm-test-data)
+VERIFIED_UUID=(1111-2222 aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee 87654321-abcd-1234-1234-123456789abc)
+blkid() {
+    local node="${!#}" index partuuid
+    [[ "$*" == "-p -s TYPE -s UUID -s PART_ENTRY_UUID -o export -- $node" ]] || return 98
+    case "$node" in
+        /dev/dotm-test-esp) index=0; partuuid=$esp_expected ;;
+        /dev/dotm-test-root) index=1; partuuid=6796765a-df3a-418e-9723-54b8efbb422f ;;
+        /dev/dotm-test-data) index=2; partuuid=4a73b845-01 ;;
+        *) return 99 ;;
+    esac
+    printf 'TYPE=%s\nUUID=%s\nPART_ENTRY_UUID=%s\n' "${P_FS[index]}" "${VERIFIED_UUID[index]}" "$partuuid"
+}
+esp_expected=$2
+install_disk_binding "$1"
+"#,
+                "write-disk-binding",
+                mode,
+                partuuid,
+            ])
+            .output()
+            .unwrap()
+    };
+    success(run("write", esp_partuuid));
+    let dir = site.path("target/var/lib/dotm");
+    let path = dir.join("disk-binding.json");
+    let bytes = fs::read(&path).unwrap();
+    let record: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(record["schema"], 1);
+    assert_eq!(record["host"], "lab");
+    assert_eq!(record["partitions"][1]["partition"], "root");
+    assert_eq!(record["partitions"][2]["partuuid"], "4a73b845-01");
+    use std::os::unix::fs::MetadataExt;
+    for (path, mode) in [(&dir, 0o755), (&path, 0o600)] {
+        let info = fs::metadata(path).unwrap();
+        assert_eq!((info.uid(), info.gid(), info.mode() & 0o7777), (0, 0, mode));
+    }
+    success(run("verify", esp_partuuid));
+    assert!(
+        !run("verify", "11111111-2222-3333-4444-555555555555")
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    fs::remove_file(&path).unwrap();
+    site.put("referent", &bytes);
+    symlink(site.path("referent"), path).unwrap();
+    assert!(!run("verify", esp_partuuid).status.success());
+    assert!(!run("write", esp_partuuid).status.success());
+    assert_eq!(fs::read(site.path("referent")).unwrap(), bytes);
 }
 
 #[test]

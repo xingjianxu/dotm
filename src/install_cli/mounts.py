@@ -84,6 +84,7 @@ class Layout:
                 require(not underneath(path, reserved),
                         f"不能单独挂载 {path!r}，{reserved!r} 为 Arch 或 chroot 保留路径")
             for reserved in (STATE_DB_DIR, "/etc/fstab", "/etc/passwd", "/etc/shadow",
+                             DOTM_STATE_ROOT + "/disk-binding.json",
                              "/etc/group", "/etc/gshadow", "/etc/dotm/age/keys.txt",
                              BOOT_BINDING, LOGIN_SHELLS, BOOT_UPDATE_WANTS + "/systemd-boot-update.service",
                              INSTALL_LOCK, "/var/lib/pacman/db.lck",

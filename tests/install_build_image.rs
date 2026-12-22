@@ -384,6 +384,93 @@ mod.check_required_tools({"root_fs": "btrfs", "has_snapshots": True})
 }
 
 #[test]
+fn image_disk_metadata_keeps_deferred_partuuid_and_root_growfs() {
+    if !nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("etc")).unwrap();
+    fs::create_dir_all(tmp.path().join("var/lib")).unwrap();
+    let script = r#"
+import importlib.util
+from pathlib import Path
+import sys
+
+spec = importlib.util.spec_from_file_location("build_image", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+layout = {
+    "partitions": [
+        {"name": "esp", "fs": "vfat"},
+        {"name": "root", "fs": "ext4"},
+        {"name": "swap", "fs": "swap"},
+    ],
+    "mounts": [
+        {"part": 1, "path": "/", "options": "defaults", "subvol": ""},
+        {"part": 0, "path": "/boot", "options": "umask=0077", "subvol": ""},
+        {"part": 2, "path": "none", "options": "defaults", "subvol": ""},
+    ],
+}
+plan = {
+    "disk": "system",
+    "esp_index": 0,
+    "root_index": 1,
+    "extras": [{"index": 2, "partuuid": "33333333-3333-3333-3333-333333333333"}],
+}
+mod.publish_image_disks(
+    Path(sys.argv[2]), Path(sys.argv[3]), "lab", layout, plan,
+    ("1111-2222", "11111111-1111-1111-1111-111111111111"),
+    ("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "22222222-2222-2222-2222-222222222222"),
+)
+"#;
+    let output = Command::new("python3")
+        .args(["-I", "-B", "-c", script])
+        .arg(build_image_py())
+        .arg(installer_py())
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let contents = fs::read_to_string(tmp.path().join("etc/fstab")).unwrap();
+    assert_eq!(
+        contents,
+        concat!(
+            "# BEGIN dotm managed disks\n",
+            "UUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\t/\text4\tdefaults,x-systemd.growfs\t0\t1\n",
+            "UUID=1111-2222\t/boot\tvfat\tumask=0077\t0\t2\n",
+            "PARTUUID=33333333-3333-3333-3333-333333333333\tnone\tswap\tsw\t0\t0\n",
+            "# END dotm managed disks\n"
+        )
+    );
+    let path = tmp.path().join("var/lib/dotm/disk-binding.json");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    let binding: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        binding,
+        json!({
+            "schema": 1,
+            "host": "lab",
+            "partitions": [
+                {"disk": "system", "partition": "esp", "fs": "vfat", "uuid": "1111-2222",
+                 "partuuid": "11111111-1111-1111-1111-111111111111"},
+                {"disk": "system", "partition": "root", "fs": "ext4",
+                 "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                 "partuuid": "22222222-2222-2222-2222-222222222222"},
+                {"disk": "system", "partition": "swap", "fs": "swap", "uuid": "",
+                 "partuuid": "33333333-3333-3333-3333-333333333333"},
+            ],
+        })
+    );
+}
+
+#[test]
 fn validate_plan_and_render_repart_configs_edge_cases() {
     let tmp = tempfile::tempdir().unwrap();
 
