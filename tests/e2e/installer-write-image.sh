@@ -18,8 +18,11 @@ work=$(mktemp -d "$run/write-image.XXXXXXXX")
 printf 'Test evidence directory %s\n' "$work"
 
 remote() { "$real_ssh" -F "$ssh_config" rescue "$@"; }
-remote 'test "$(systemd-detect-virt)" = kvm && test "$(id -u)" -ne 0 && sudo -n true && ! command -v dotm'
-"$real_ssh" -F "$ssh_config" rescue-root 'test "$(id -u)" = 0'
+remote_root() { "$real_ssh" -F "$ssh_config" rescue-root "$@"; }
+rescue_boot_id=$(remote 'test "$(systemd-detect-virt)" = kvm && test "$(id -u)" -ne 0 && sudo -n true &&
+    ! command -v dotm && cat /proc/sys/kernel/random/boot_id')
+root_boot_id=$(remote_root 'test "$(id -u)" = 0 && cat /proc/sys/kernel/random/boot_id')
+[[ $rescue_boot_id =~ ^[a-f0-9-]{36}$ && $root_boot_id == "$rescue_boot_id" ]]
 
 declare -A devices
 for entry in DISK:10737418240:512 SMALL:8388608:512 4KN:33554432:4096; do
@@ -30,7 +33,8 @@ for entry in DISK:10737418240:512 SMALL:8388608:512 4KN:33554432:4096; do
     )
     [[ $device =~ ^/dev/vd[a-z]+$ && $type == disk && $serial == "DOTM-380-$role" &&
         $reported_bytes == "$bytes" && $reported_sector == "$sector" ]]
-    if remote "lsblk -nr -o MOUNTPOINTS -- $device" | grep -q '[^[:space:]]'; then
+    mountpoints=$(remote "lsblk -nr -o MOUNTPOINTS -- $device")
+    if [[ $mountpoints =~ [^[:space:]] ]]; then
         printf 'Mounted device in write-image test fixture %s\n' "$device" >&2
         exit 2
     fi
@@ -38,6 +42,8 @@ for entry in DISK:10737418240:512 SMALL:8388608:512 4KN:33554432:4096; do
 done
 disk=${devices[DISK]}
 disk_alias=/dev/disk/by-id/virtio-DOTM-380-DISK
+root_disk=$(remote_root "lsblk -bdnro PATH,TYPE,SERIAL,SIZE,LOG-SEC -- $disk_alias")
+[[ $root_disk == "$disk disk DOTM-380-DISK 10737418240 512" ]]
 printf 'Binary and rescue environment\n'
 "$dotm" --version
 sha256sum -- "$dotm"
@@ -146,7 +152,10 @@ expect_failure changed_before_write '写入授权前发生变化' python3 "$help
     "$work/change-at-confirmation.raw" "$disk" "$dotm" installer write-image \
     --image "$work/change-at-confirmation.raw" --ssh rescue --device "$disk_alias"
 [[ $(stat -c '%s' -- "$work/change-at-confirmation.raw") == 1048576 ]]
-! grep -Fq '可能已部分写入' "$work/changed_before_write.log"
+if grep -Fq '可能已部分写入' "$work/changed_before_write.log"; then
+    printf 'Write started after the local image changed at confirmation\n' >&2
+    exit 1
+fi
 unchanged
 
 small_before=$(read_prefix "${devices[SMALL]}" 8388608 | sha256sum)
@@ -203,7 +212,7 @@ for mode in zstd none; do
         write_image "$disk" --yes 2> "$work/$mode.progress.log" | tee "$work/$mode.log"
     else
         timeout 120 "$dotm" installer write-image --image "$image" --ssh rescue-root \
-            --device "$disk" --compression none --yes 2> "$work/$mode.progress.log" | tee "$work/$mode.log"
+            --device "$disk_alias" --compression none --yes 2> "$work/$mode.progress.log" | tee "$work/$mode.log"
     fi
     [[ $(tail -n 1 "$DOTM_WRITE_TEST_SSH_TRACE") == Compression=no ]]
     check_progress "$work/$mode.progress.log" "$image_bytes"
