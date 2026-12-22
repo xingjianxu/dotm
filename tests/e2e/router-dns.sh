@@ -11,6 +11,8 @@ sources=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d "$1/router-dns.XXXXXXXX")
 fixture=/run/dotm-router-dns-e2e
 prefix=dns273
+ppp_name=dns273_pppoe
+ppp_dns_file=/run/dotm-$ppp_name-dns.conf
 
 remote() { timeout 180 ssh -T -o BatchMode=yes -o ConnectTimeout=5 -F "$config" "$@"; }
 root_a() { remote admin-a "sudo -n $1"; }
@@ -59,7 +61,7 @@ finish() {
     local result=$?
     trap - EXIT
     if "$prepared"; then
-        guest diagnostics > "$out/diagnostics.stdout" 2> "$out/diagnostics.stderr" || true
+        guest diagnostics "$ppp_name" > "$out/diagnostics.stdout" 2> "$out/diagnostics.stderr" || true
     fi
     root_a "systemctl stop $prefix-proxy.service" >> "$out/cleanup.log" 2>&1 || true
     if [[ -n $workspace ]]; then
@@ -122,12 +124,12 @@ record 0 workspace on_a 'cat > hosts/lab.rb' <<RUBY
 include_file "base.rb"
 use_module "network/networkmanager", static_nameservers: "10.73.0.1"
 systemd.disable "systemd-resolved.service", scope: :system
-use_module "network/pppoe", interface: "dns273-wan", ifname: "dns273-ppp",
+use_module "network/pppoe", name: "$ppp_name", interface: "dns273-wan", ifname: "dns273-ppp",
   username: "fixture", password_secret: "@/secrets/ppp.age",
   auth: :pap, holdoff: 1, lcp_echo_interval: 2, lcp_echo_failure: 3, lcp_echo_adaptive: false,
   padi_timeout: 1, padi_attempts: 2, service_name: "dns273-lab", ac_name: "dns273-isp",
   ipv6: false, default_route: false, use_peer_dns: :file
-use_module "network/dnsmasq", role: :router, resolv_file: "/run/dotm-pppoe-dns.conf",
+use_module "network/dnsmasq", role: :router, resolv_file: "$ppp_dns_file",
   cache_size: 4096, dhcp_authoritative: true, domain: "lan", domain_search: ["lan", "local", "example.test"],
   hosts: { "router.lan" => "10.73.0.1" }, pools: {lan: {
     interface: "dns273-lan", ipv4: {
@@ -159,6 +161,7 @@ record 0 ports on_a 'dotm ports --host lab --json'
 record 0 plan on_a 'dotm plan --host lab --json'
 record 0 start-isp guest isp 192.0.2.53
 configure_router
+record 0 matching-resolver-file root_b "grep -Fx 'resolv-file=$ppp_dns_file' /etc/dnsmasq.conf"
 record 0 no-dae-health-artifacts root_b "bash -ec '
     test ! -e /etc/dae/dotm-dns-health.py
     test ! -e /etc/tmpfiles.d/50-dotm-dae-dns-health.conf
@@ -198,7 +201,9 @@ for file in sys.argv[1:]:
     assert result["search"].split() == ["lan", "local", "example.test"], result
 PY
 
-record 0 ppp-dns-first guest ppp-up 192.0.2.53
+record 0 ppp-dns-first guest ppp-up "$ppp_dns_file" 192.0.2.53
+record 0 ppp-named-peer root_b "bash -ec 'systemctl is-active ppp@$ppp_name.service;
+    test ! -e /run/dotm-pppoe-dns.conf'"
 record 0 dnsmasq-before-change root_b 'systemctl show -P MainPID dnsmasq.service'
 grep -Ex '[1-9][0-9]*' "$out/dnsmasq-before-change.stdout"
 query first-isp-answer client tcp first-isp.upstream.test 192.0.2.101
@@ -214,13 +219,14 @@ query redirected-after-reload client udp after-reload.exercise.proxy.test 192.0.
 record 0 nat-after-reload guest nat-probe
 
 record 0 drop-ppp root_b "systemctl stop '$prefix-isp.service'"
-record 0 ppp-dns-absent guest ppp-down
+record 0 ppp-dns-absent guest ppp-down "$ppp_dns_file"
 query local-during-ppp-outage client udp router.lan 10.73.0.1
 record 0 change-isp-dns guest isp 192.0.2.54
-record 0 ppp-dns-replaced guest ppp-up 192.0.2.54
+record 0 ppp-dns-replaced guest ppp-up "$ppp_dns_file" 192.0.2.54
 record 0 dnsmasq-after-new-publication root_b 'systemctl show -P MainPID dnsmasq.service'
 cmp "$out/dnsmasq-before-change.stdout" "$out/dnsmasq-after-new-publication.stdout"
 query changed-isp-answer client tcp changed-isp.upstream.test 192.0.2.102
+query changed-isp-answer-udp client udp changed-isp-udp.upstream.test 192.0.2.102
 record 0 nat-after-redial guest nat-probe
 
 record 0 before-repeat root_b 'systemctl show -p InvocationID dae.service dnsmasq.service nftables.service'

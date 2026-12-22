@@ -20,7 +20,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 | `package:` | String / nil | `"dnsmasq"` | Arch 官方包。传 `nil` 跳过包安装，目标机须已有兼容的 `/usr/bin/dnsmasq` 和 `dnsmasq.service`。 |
 | `interfaces:` | String / `Array<String>` / nil | `nil`（回环） | `[:dns]` 单个接口名或非空列表。默认只接受回环查询。显式指定接口时也保留回环。 |
 | `upstreams:` | String / `Array<String>` / nil | `nil` | 传 IPv4、IPv6 字面地址或非空地址列表时，生成 `no-resolv` 并使用指定上游。与 `resolv_file:` 二选一，两项均省略时读取目标机的 `/etc/resolv.conf`。 |
-| `resolv_file:` | String / nil | `nil` | 指定存放动态上游的 resolv.conf 格式文件，例如 `"/run/pppoe-dns.conf"`。至少含一层目录。路径分量使用 ASCII 字母、数字、下划线、点或连字符，排除 `.` 和 `..`。 |
+| `resolv_file:` | String / nil | `nil` | 指定存放动态上游的 resolv.conf 格式文件。使用至少含一层目录的绝对路径，例如 PPPoE 默认连接名对应的 `"/run/dotm-pppoe-dns.conf"`。路径分量使用 ASCII 字母、数字、下划线、点或连字符，排除 `.` 和 `..`。 |
 | `cache_size:` | Integer / nil | `40960` | DNS 缓存中的记录数，范围 `0..5000000`。使用 `0` 禁用缓存，显式传 `nil` 时不写入 `cache-size` 并沿用 dnsmasq 默认值。 |
 | `forward_zones:` | Hash | `{}` | **`by_key`** 按域名后缀字符串合并。每个后缀指向一个上游 IP 或非空列表。该域与子域的查询转给匹配的上游，更具体的后缀优先。 |
 | `hosts:` | Hash | `{}` | **`by_key`** 按主机名字符串合并。每个名称指向一个 IP 或非空列表，可同时返回 A 和 AAAA 记录。 |
@@ -88,8 +88,8 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | `dnsmasq` 软件包 | pacman 管理 | `package: "dnsmasq"` | 提供 DNS、DHCP、RA 程序和原生 systemd 服务。 |
-| `/etc/dnsmasq.conf` | `root:root 0644` | 启用模块 | 完整接管原生主配置，统一限定 DNS 监听和地址池范围。 |
-| `dnsmasq.service` | 发行版软件包管理 | 启用模块 | 启用系统服务。主配置内容变化时，dotm 动作重启服务以读取新配置。 |
+| `/etc/dnsmasq.conf` | `root:root 0644` | 启用模块 | 完整接管原生主配置，固定写入 `bind-dynamic`，统一限定 DNS 监听和地址池范围。 |
+| `dnsmasq.service` | 发行版软件包管理 | 启用模块 | 由 dotm 启用原生服务。通过 `restart_on: ["/etc/dnsmasq.conf"]` 在主配置内容变化时重启服务。 |
 
 <!-- #endregion resources -->
 
@@ -112,7 +112,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 
 <!-- #region withdrawal -->
 
-首次覆盖已有文件前，dotm 按预览提示原位备份，如 `/etc/dnsmasq.conf.bak`。接管前核对旧配置的 `conf-file`、`conf-dir`、现有地址池和静态租约，并分别用 `systemctl is-active dnsmasq.service` 和 `systemctl is-enabled dnsmasq.service` 记录原运行状态及开机启用状态。模块接管整份配置，旧配置包含的文件须先评估并迁移其必要设置。租约数据库由 dnsmasq 管理。
+首次覆盖已有文件前，dotm 按预览提示原位备份，如 `/etc/dnsmasq.conf.bak`。接管前核对旧配置的 `conf-file`、`conf-dir`、现有地址池和静态租约，并分别用 `systemctl is-active dnsmasq.service` 和 `systemctl is-enabled dnsmasq.service` 记录原运行状态及开机启用状态。模块接管整份配置，旧配置包含的文件须先评估并迁移其必要设置。DHCP 租约数据库由 dnsmasq 管理，例如 `/var/lib/misc/dnsmasq.leases`。
 
 1. 撤回单项时，移除对应声明，或在主机用同键 `nil` 撤回继承的记录、分域或整池。撤回 `resolv_file:` 前，确认恢复的上游适用当前系统解析配置。预览并应用后，用新查询或新租约核验。已发出的租约可能继续有效至释放或到期。
 2. 撤回整模块时，移除最后一次引用，预览并应用，在文件撤回提示中选择保留主配置。软件包仍保留。按接管前记录安排服务的启停。
