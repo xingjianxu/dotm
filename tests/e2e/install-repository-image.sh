@@ -50,11 +50,16 @@ disks do
 end
 packages 'sudo'
 file '/etc/dotm-repo-evaluated-uid', content: Process.uid.to_s
+account 'root', password_hash: secret('@/secrets/image-password.age')
 RUBY
 printf '%s\n' "file '/etc/dotm-repo-installed', content: 'embedded'" > "$work/source/hosts/$plan_host.rb"
-password_hash=$(openssl rand -hex 12 | openssl passwd -6 -stdin)
-printf "account 'root', password_hash: '%s'\n" "$password_hash" >> "$work/source/hosts/$host.rb"
-unset password_hash
+export HOME=$work/home XDG_CONFIG_HOME=$work/config XDG_CACHE_HOME=$work/cache
+export XDG_DATA_HOME=$work/data XDG_STATE_HOME=$work/state
+(
+    cd -- "$work/source"
+    dotm key init --identity "$work/identity.txt" >/dev/null
+    openssl rand -hex 12 | openssl passwd -6 -stdin | dotm secret set secrets/image-password.age
+)
 prepare_repository "$work/source"
 
 source=$work/source
@@ -73,9 +78,7 @@ printf '%s\n' 'previous image' > "$image"
 
 (
     cd -- "$source"
-    export HOME=$work/home XDG_CONFIG_HOME=$work/config XDG_CACHE_HOME=$work/cache
-    export XDG_DATA_HOME=$work/data XDG_STATE_HOME=$work/state
-    command=(dotm installer build-image --host "$host" --no-identities --output "$image")
+    command=(dotm installer build-image --host "$host" --identity "$work/identity.txt" --output "$image")
     if [[ -n ${DOTM_ARCH_MIRROR:-} ]]; then command+=(--mirror "$DOTM_ARCH_MIRROR"); fi
     if [[ $mode == socket ]]; then
         chown -R -- "$runner:$(id -gn "$runner")" "$work"
@@ -92,6 +95,7 @@ root_partition=$(lsblk -nrpo NAME,FSTYPE "$loop" | awk '$2 == "xfs" { print $1 }
 [[ $root_partition == "$loop"p[0-9]* ]]
 mount -o ro -- "$root_partition" "$target"
 [[ $(< "$target/etc/dotm-repo-evaluated-uid") == "$owner" ]]
+[[ $(stat -c '%u:%g:%a' "$target/etc/dotm/.current/age.txt") == 0:0:600 ]]
 {
     cat -- "$fixture"
     printf 'check_repository /etc/dotm %q\n' "$head"
@@ -105,8 +109,6 @@ fi
 mount --bind "$target/etc/dotm" /etc/dotm
 mounted_repo=yes
 printf '%s\n' "$plan_host" > /proc/sys/kernel/hostname
-export HOME=$work/home XDG_CONFIG_HOME=$work/config XDG_CACHE_HOME=$work/cache
-export XDG_DATA_HOME=$work/data XDG_STATE_HOME=$work/state
 mkdir -p -- "$work"/{configured/hosts,current/hosts,current/deep}
 for kind in configured current; do
     printf "file '/etc/dotm-repo-%s', content: '%s'\n" "$kind" "$kind" > "$work/$kind/hosts/$plan_host.rb"
@@ -123,7 +125,10 @@ check_discovery() (
     dotm plan --json | jq -ec --arg host "$plan_host" --arg marker "$marker" \
         '.hosts[] | select(.host == $host and .exit_code == 0 and any(.changes[]; .path == $marker))'
     local names
-    names=$(fish --no-config -c 'complete -C "dotm build --host "' | cut -f1 | sort)
+    names=$(fish --no-config -c '
+        set -g fish_complete_path /usr/share/fish/vendor_completions.d
+        complete -C "dotm build --host "
+    ' | cut -f1 | sort)
     [[ $names == "$host_names" ]]
     printf 'Fish hosts: %s\n' "$names"
 )

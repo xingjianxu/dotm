@@ -9,7 +9,10 @@ use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
 
-use super::{PrivateIdentity, fd_path, metadata_at, open_directory, open_regular, optional};
+use super::{
+    PrivateIdentity, fd_path, metadata_at, open_directory, open_regular, optional,
+    private_workspace_paths,
+};
 
 mod config;
 
@@ -227,10 +230,11 @@ impl GitSnapshot {
                 .position(|byte| *byte == b'\t')
                 .ok_or_else(|| io::Error::other("invalid Git index listing"))?;
             let path = worktree_path(&record[tab + 1..])?;
-            if path.starts_with(".current") {
-                return Err(io::Error::other(
-                    "cannot embed a Git workspace with a root .current entry in its index",
-                ));
+            if private_workspace_paths(workspace).any(|private| path.starts_with(private)) {
+                return Err(io::Error::other(format!(
+                    "cannot embed a Git workspace with private runtime path {} in its index",
+                    path.display()
+                )));
             }
             if private_path == Some(path.as_path()) {
                 return Err(io::Error::other(format!(
@@ -274,10 +278,13 @@ impl GitSnapshot {
                 refs.split(|byte| *byte == b'\n')
                     .filter(|oid| !oid.is_empty()),
             );
-        if self.history_contains(workspace, roots.clone(), Path::new(".current"))? {
-            return Err(io::Error::other(
-                "cannot embed a Git workspace with a root .current entry in its history",
-            ));
+        for private in private_workspace_paths(workspace) {
+            if self.history_contains(workspace, roots.clone(), private)? {
+                return Err(io::Error::other(format!(
+                    "cannot embed a Git workspace with private runtime path {} in its history",
+                    private.display()
+                )));
+            }
         }
         if let Some(identity) = private_identity {
             if let Some(path) = identity.relative(workspace)

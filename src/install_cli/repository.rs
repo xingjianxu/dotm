@@ -15,6 +15,21 @@ use tar::{Builder, EntryType, Header};
 
 mod git;
 
+const RETIRED_SYSTEM_IDENTITY: &str = "/etc/dotm/age/keys.txt";
+
+fn private_workspace_paths(workspace: &Path) -> impl Iterator<Item = &Path> {
+    let runtime = Path::new(dotm::config::SYSTEM_CURRENT)
+        .strip_prefix(workspace)
+        .ok()
+        .filter(|path| *path != Path::new(".current"));
+    let retired = Path::new(RETIRED_SYSTEM_IDENTITY)
+        .strip_prefix(workspace)
+        .ok();
+    [Some(Path::new(".current")), runtime, retired]
+        .into_iter()
+        .flatten()
+}
+
 pub(super) struct RepositoryPayload {
     pub(super) git: bool,
     pub(super) sha256: String,
@@ -86,6 +101,29 @@ struct Snapshot {
 
 impl Snapshot {
     fn read(path: &Path, exclude: &[PathBuf], identity: Option<&Path>) -> io::Result<Self> {
+        if path.starts_with(dotm::config::SYSTEM_CURRENT) {
+            return Err(io::Error::other("不能将本机运行目录嵌入安装器"));
+        }
+        if Path::new(RETIRED_SYSTEM_IDENTITY).starts_with(path) {
+            match fs::symlink_metadata(RETIRED_SYSTEM_IDENTITY) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Ok(_) => {
+                    return Err(io::Error::other(format!(
+                        "工作区包含旧系统私钥路径 {RETIRED_SYSTEM_IDENTITY}，请先单独处理该文件"
+                    )));
+                }
+                Err(error) => {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!("不能核对旧系统私钥路径 {RETIRED_SYSTEM_IDENTITY}：{error}"),
+                    ));
+                }
+            }
+        }
         let workspace = File::open(path)?;
         let private_identity = identity.map(PrivateIdentity::read).transpose()?;
         let git = git::GitSnapshot::read(path, &workspace, private_identity.as_ref())?;
@@ -97,7 +135,7 @@ impl Snapshot {
             .as_ref()
             .and_then(|identity| identity.relative(path));
         let excluded = |relative: &Path| {
-            relative.starts_with(".current")
+            private_workspace_paths(path).any(|private| relative.starts_with(private))
                 || private_path == Some(relative)
                 || exclude.iter().chain(git_stage.iter()).any(|absolute| {
                     absolute
