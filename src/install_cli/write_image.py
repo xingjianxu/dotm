@@ -107,7 +107,9 @@ def inspect_disk(fd, device, path, sysfs, number, size):
 def receive(source, fd, size):
     print("ready", flush=True)
     remaining = size
-    last_report = time.monotonic()
+    started = last_report = time.monotonic()
+    last_report_bytes = 0
+    now = started
     while remaining:
         data = source.read(min(remaining, 1024 * 1024))
         require(data, f"镜像数据提前结束，尚缺 {remaining} 字节")
@@ -118,19 +120,27 @@ def receive(source, fd, size):
             contents = contents[written:]
         remaining -= len(data)
         now = time.monotonic()
-        if remaining and now - last_report >= 1:
-            print(f"镜像进度: 已写入 {size - remaining}/{size} 字节（未压缩）",
+        interval = now - last_report
+        if remaining and interval >= 1:
+            total_written = size - remaining
+            percent = total_written * 100 // size
+            speed = (total_written - last_report_bytes) / interval / (1024 * 1024)
+            print(f"镜像进度: 已写入 {total_written}/{size} 字节（未压缩），"
+                  f"{percent}%，写入速度 {speed:.2f} MiB/s",
                   file=sys.stderr, flush=True)
             last_report = now
+            last_report_bytes = total_written
     require(not source.read(1), "收到超过镜像预期长度的数据")
+    return now - started
 
 
 def receive_zstd(source, fd, size, executable):
     with subprocess.Popen([executable, "-q", "-d", "-c"], stdin=source,
                           stdout=subprocess.PIPE) as decoder:
         try:
-            receive(decoder.stdout, fd, size)
+            elapsed = receive(decoder.stdout, fd, size)
             require(decoder.wait() == 0, "zstd 解码失败或压缩流不完整")
+            return elapsed
         finally:
             if decoder.poll() is None:
                 decoder.kill()
@@ -166,10 +176,12 @@ def main():
             require(inspect_disk(fd, device, path, sysfs, number, size) == preview,
                     "确认后目标磁盘信息发生变化")
             if zstd is not None:
-                receive_zstd(stream, fd, size, zstd)
+                elapsed = receive_zstd(stream, fd, size, zstd)
             else:
-                receive(stream, fd, size)
-            print(f"镜像接收完成: 已写入 {size}/{size} 字节（未压缩），正在同步落盘",
+                elapsed = receive(stream, fd, size)
+            average = size / elapsed / (1024 * 1024) if elapsed > 0 else 0.0
+            print(f"镜像接收完成: 已写入 {size}/{size} 字节（未压缩），"
+                  f"100%，平均写入速度 {average:.2f} MiB/s，正在同步落盘",
                   file=sys.stderr, flush=True)
             os.fsync(fd)
         finally:

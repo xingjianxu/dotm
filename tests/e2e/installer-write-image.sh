@@ -14,6 +14,7 @@ boot_image=${4:-}
 [[ -z $boot_image || -f $boot_image ]]
 real_ssh=$(command -v ssh)
 helpers=$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/installer-write-image")
+python3 "$helpers/progress.py" "$helpers/../../../src/install_cli/write_image.py"
 work=$(mktemp -d "$run/write-image.XXXXXXXX")
 printf 'Test evidence directory %s\n' "$work"
 
@@ -109,7 +110,7 @@ check_image() {
 check_progress() {
     local log=$1 bytes=$2
     cat "$log"
-    grep -Fq "已写入 $bytes/$bytes 字节（未压缩）" "$log"
+    grep -Eq "^镜像接收完成: 已写入 $bytes/$bytes 字节（未压缩），100%，平均写入速度 [0-9]+\.[0-9]{2} MiB/s，正在同步落盘$" "$log"
 }
 
 set_marker() {
