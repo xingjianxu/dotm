@@ -138,7 +138,7 @@ step 0 initial-state state
 key=/etc/dotm/.current/age.txt
 step 0 missing-key on_b "sudo -n mv '$key' '$key.saved'"
 step 3 plan-missing on_a "dotm plan --host lab --bundle '$digest' --json"
-step 0 linked-key on_b "sudo -n ln -s keys.txt.saved '$key'"
+step 0 linked-key on_b "sudo -n ln -s '${key##*/}.saved' '$key'"
 step 3 apply-linked on_a "dotm apply --host lab --bundle '$digest' --json"
 step 0 wrong-key on_b "sudo -n rm '$key' && sudo -n cp -p /etc/dotm/.current/wrong.txt '$key'"
 step 3 apply-wrong on_a "dotm apply --host lab --bundle '$digest' --json"

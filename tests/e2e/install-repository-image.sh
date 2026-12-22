@@ -102,7 +102,7 @@ if [[ ! -e /etc/dotm ]]; then
 fi
 mount --bind "$target/etc/dotm" /etc/dotm
 mounted_repo=yes
-hostname "$host"
+printf '%s\n' "$host" > /proc/sys/kernel/hostname
 export HOME=$work/home XDG_CONFIG_HOME=$work/config XDG_CACHE_HOME=$work/cache
 export XDG_DATA_HOME=$work/data XDG_STATE_HOME=$work/state
 mkdir -p -- "$work"/{configured/hosts,current/hosts,current/deep}
