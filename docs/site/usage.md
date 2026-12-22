@@ -49,6 +49,8 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 
 从使用 `/var/lib/dotm/state.db` 的版本升级前，先结束进行中的 dotm 应用和安装。Arch 包升级会迁移原有状态，保留主机绑定和受管记录。如果使用手动替换的二进制，或包升级时遇到锁占用，在运行中的应用结束后执行 `sudo dotm __initialize-state` 完成迁移。
 
+对声明了 `disks` 的主机，普通预览和应用会管理已存在文件系统的挂载条目。已有主机补充唯一标签后即可接管匹配的 fstab 行。参见[日常管理已格式化的数据盘](./disks.md#日常管理已格式化的数据盘)。
+
 ### 使用已发布的 Arch 包
 
 从信任的 dotm 源码检出运行以下命令。`latest` 选取通过测试并已发布的 `master` 包，`stable` 选取最新正式 Release，`vX.Y.Z` 固定正式版本。

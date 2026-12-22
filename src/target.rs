@@ -24,6 +24,7 @@ pub(crate) mod account_sudoers;
 pub(crate) mod accounts;
 pub mod actions;
 pub(crate) mod boot;
+pub(crate) mod disks;
 pub mod environment;
 pub(crate) mod login_shells;
 pub(crate) mod packages;
@@ -41,6 +42,7 @@ pub use accounts::{
     LingerPlan,
 };
 pub use boot::native_boot_conflicts;
+pub use disks::{DiskReport, FSTAB as DISKS_FSTAB_PATH};
 pub use login_shells::{LoginShellOperation, LoginShellPlan};
 pub use packages::PackagePlan;
 
@@ -253,6 +255,8 @@ impl ResourcePlan {
 pub struct Plan {
     pub(crate) installing: bool,
     pub(crate) boot: Option<boot::BootPlan>,
+    pub(crate) disks: Option<disks::DisksPlan>,
+    pub(crate) installed_disks: Vec<disks::ManagedEntry>,
     pub(crate) installed_package_groups: Option<crate::state::PackageGroups>,
     pub packages: PackagePlan,
     pub accounts: Vec<AccountPlan>,
@@ -285,6 +289,10 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn disk_report(&self) -> Option<DiskReport<'_>> {
+        self.disks.as_ref().map(disks::DisksPlan::report)
+    }
+
     pub fn preview_packages(
         &mut self,
         bundle: &VerifiedBundle,
@@ -418,6 +426,12 @@ fn plan_resources(
     });
     pam::check_retirement_references(&desired, withdrawals, &mut report);
     boot::resources(bundle, &mut desired, managed, &mut report);
+    let fstab = Path::new(disks::FSTAB);
+    let disk_history = snapshot.map(|snapshot| &snapshot.disks);
+    prepare_disk_resources(bundle, disk_history, &mut desired, &mut report);
+    let disks_owned = disk_history.is_some_and(|history| history.owns_fstab());
+    let managed_fstab = (disks_owned && report.disks.is_some())
+        .then(|| ManagedResources::from([(fstab.to_owned(), ResourceKind::File)]));
     let account_sudo_path = Path::new(account_sudoers::DROPIN);
     let account_sudoers =
         account_sudoers::resources(bundle, &mut desired, withdrawals, &mut report);
@@ -448,6 +462,7 @@ fn plan_resources(
                 .map(|(path, _)| path.clone()),
         )
         .chain(report.pam_retired.iter().cloned())
+        .chain((disks_owned || !report.installed_disks.is_empty()).then(|| fstab.to_owned()))
         .chain(
             report
                 .deferred_resources
@@ -521,12 +536,26 @@ fn plan_resources(
             &path,
             resource,
             &declared,
-            managed,
+            if path == fstab {
+                managed_fstab.as_ref().or(managed)
+            } else {
+                managed
+            },
             beneath_new_directory,
             &backup,
         ) {
             Ok(Ok(result)) => {
                 if let Some(mut resource) = result.resource {
+                    if path == fstab
+                        && let Some(plan) = &report.disks
+                    {
+                        resource.preflight_object = Some(match &plan.original {
+                            Some(bytes) => {
+                                PreflightObject::File(sync::ContentDigest(sync::digest(bytes)))
+                            }
+                            None => PreflightObject::Missing,
+                        });
+                    }
                     if path == account_sudo_path
                         && let Some(preflight) = sudoers_preflight.take()
                     {
@@ -665,6 +694,132 @@ fn plan_resources(
     actions::plan(bundle, pending_actions, &mut report);
     systemd::plan(units, withdrawals, pending_actions, &mut report);
     report
+}
+
+fn prepare_disk_resources(
+    bundle: &VerifiedBundle,
+    history: Option<&crate::state::disks::History>,
+    desired: &mut BTreeMap<PathBuf, Option<resolve::ResolvedResource>>,
+    report: &mut Plan,
+) {
+    let fstab = Path::new(disks::FSTAB);
+    let config = match bundle.manifest.disks_config() {
+        Ok(config) => config,
+        Err(error) => {
+            report.errors.push(Issue::at(fstab, "disks", error));
+            return;
+        }
+    };
+    if config.is_none() && !history.is_some_and(|history| history.owns_fstab()) {
+        return;
+    }
+    let source = config.as_ref().map(|config| Source {
+        path: config.source.path.clone(),
+        line: config.source.line,
+        feature_calls: Vec::new(),
+        module_origin: None,
+        content_origin: None,
+    });
+    let issue = |message: String| {
+        let mut issue = Issue::at(fstab, "disks", message);
+        issue.sources.extend(source.clone());
+        issue
+    };
+    let result = (|| -> io::Result<()> {
+        if report.installing {
+            if let Some(config) = &config {
+                report.installed_disks = disks::installed_entries(config, &bundle.manifest.host)?;
+            }
+            return Ok(());
+        }
+        if desired.contains_key(fstab) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "withdraw disks ownership in a separate apply before declaring /etc/fstab as a file",
+            ));
+        }
+        let mut recovered = None;
+        let previous = if let Some(history) = history {
+            if history.has_unfinished_write() {
+                recovered = Some(disks::read_fstab()?);
+                history.effective_entries(recovered.as_ref().and_then(Option::as_deref))?
+            } else {
+                &history.entries
+            }
+        } else {
+            &[]
+        };
+        if config.is_none() && previous.is_empty() {
+            return Ok(());
+        }
+        let plan = disks::plan(config.as_ref(), &bundle.manifest.host, previous)?;
+        if recovered.is_some_and(|bytes| bytes != plan.original) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "/etc/fstab changed during disks preflight; rerun dotm plan",
+            ));
+        }
+        for target in plan
+            .starts
+            .iter()
+            .filter_map(|entry| entry.mountpoint.as_deref())
+        {
+            let target = Path::new(target);
+            if let Some((path, _)) = desired
+                .iter()
+                .filter(|(path, _)| path.starts_with(target))
+                .find(|(path, resource)| {
+                    *path != target
+                        || !matches!(
+                            resource,
+                            Some(resolve::ResolvedResource::Complete(resource))
+                                if resource.kind.kind() == ResourceKind::Directory
+                        )
+                })
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "automatic mount at {} could hide the resource {}",
+                        target.display(),
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        if plan.entries.is_empty()
+            && !plan.withdrawing
+            && plan.original.as_deref() == Some(&plan.contents)
+        {
+            return Ok(());
+        }
+        let sources: Vec<_> = source.iter().cloned().collect();
+        desired.insert(
+            fstab.to_owned(),
+            Some(resolve::ResolvedResource::Complete(DesiredResource {
+                path: fstab.to_owned(),
+                kind: DesiredKind::File {
+                    content: Some(plan.contents.clone()),
+                },
+                user: None,
+                mode: Some(0o644),
+                uid: Some(0),
+                gid: Some(0),
+                validate: None,
+                hidden_backup: false,
+                sources: BTreeMap::from([("type", sources.clone()), ("content", sources)]),
+            })),
+        );
+        report.disks = Some(plan);
+        Ok(())
+    })();
+    if let Err(error) = result {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            report.incomplete(issue(error.to_string()), true);
+        } else {
+            report.errors.push(issue(error.to_string()));
+        }
+    }
 }
 
 struct SensitiveBackup<'a> {

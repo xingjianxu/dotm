@@ -1008,3 +1008,25 @@ fn new_file_after_preflight_requires_review_before_backup() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "package default");
     assert!(f.prepare(&b).plan().resources[0].backup_path.is_some());
 }
+
+#[test]
+fn ordinary_apply_initializes_disk_ownership_tables_in_an_existing_database() {
+    let fixture = Fixture::new();
+    let connection = Connection::open(&fixture.state.database).unwrap();
+    connection
+        .execute_batch(dotm::state::HOST_BINDING_SCHEMA)
+        .unwrap();
+    drop(connection);
+
+    let bundle = fixture.package(String::new());
+    let outcome = fixture.prepare(&bundle).execute();
+    assert_eq!(outcome.exit_code, 0, "{:?}", outcome.plan.errors);
+
+    let connection = Connection::open(&fixture.state.database).unwrap();
+    let owned: u64 = connection
+        .query_row("SELECT count(*) FROM managed_disks_fstab", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(owned, 0);
+}

@@ -1530,7 +1530,14 @@ end"#,
         site.generate(&[]),
         "/etc/systemd/system/home.mount.d/60-dotm-environment.conf",
     );
-    assert!(error.contains("installation path conflict"), "{error}");
+    assert!(
+        error.contains("disks conflicts with systemd unit file"),
+        "{error}"
+    );
+    assert!(
+        error.contains("hosts/lab.rb:1") && error.contains("hosts/lab.rb:4"),
+        "{error}"
+    );
     assert!(site.outputs().is_empty());
 
     site.host("");

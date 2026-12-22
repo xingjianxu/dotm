@@ -18,6 +18,7 @@ use crate::target::ResourceKind;
 
 mod actions;
 mod apply;
+pub(crate) mod disks;
 mod installation;
 pub(crate) mod login_shells;
 mod migration;

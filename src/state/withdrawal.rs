@@ -67,6 +67,7 @@ pub(crate) struct DeletionIntent {
 #[derive(Default)]
 pub struct ManagedSnapshot {
     pub(crate) resources: ManagedResources,
+    pub(crate) disks: super::disks::History,
     pub(crate) sync_baselines: super::sync::Baselines,
     pub(crate) pending_actions: Vec<crate::target::actions::PendingAction>,
     pub(crate) withdrawals: WithdrawalRecords,
@@ -121,6 +122,7 @@ impl StatePaths {
             let transaction = connection.unchecked_transaction()?;
             let resources = Self::managed_resources(&transaction)?;
             let sync_baselines = super::sync::Baselines::read(&transaction)?;
+            let disks = super::disks::History::read(&transaction)?;
             let withdrawals = WithdrawalRecords::read(&transaction)?;
             let mut deletion_intents = BTreeSet::new();
             let mut has_ordinary_deletions = false;
@@ -149,6 +151,7 @@ impl StatePaths {
             transaction.commit()?;
             Ok(ManagedSnapshot {
                 resources,
+                disks,
                 sync_baselines,
                 pending_actions,
                 withdrawals,

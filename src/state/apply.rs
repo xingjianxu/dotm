@@ -14,6 +14,7 @@ use crate::target::{account_sudoers, environment::withdrawal as environment};
 pub(crate) enum GeneratedPublication<'a> {
     Environment(&'a environment::Published),
     AccountSudoers(&'a str),
+    Disks(&'a [crate::target::disks::ManagedEntry]),
 }
 
 const APPLY_SCHEMA: &str = "
@@ -508,6 +509,9 @@ impl<'a> ApplyStore<'a> {
             } else {
                 tx.execute("DELETE FROM environment_files WHERE path = ?1", [path])?;
             }
+            if let Some(GeneratedPublication::Disks(entries)) = generated {
+                super::disks::publish(tx, entries)?;
+            }
             if let Some(GeneratedPublication::AccountSudoers(digest)) = generated {
                 tx.execute("INSERT INTO account_sudoers_files (path, published) VALUES (?1, ?2)
                     ON CONFLICT(path) DO UPDATE SET published = excluded.published, pending = NULL", params![path, digest])?;
@@ -703,6 +707,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
     schema.execute_batch(APPLY_SCHEMA)?;
     migrate_account_events(&schema)?;
     schema.execute_batch(super::withdrawal::SCHEMA)?;
+    schema.execute_batch(super::disks::SCHEMA)?;
     schema.execute_batch(super::actions::SCHEMA)?;
     schema.execute_batch(super::installation::SCHEMA)?;
     schema.execute_batch(super::sync::SCHEMA)?;
