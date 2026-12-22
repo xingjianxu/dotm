@@ -64,10 +64,10 @@ impl Workspace {
             dir: tempfile::tempdir().unwrap(),
             bash: program("bash").unwrap(),
         };
-        fs::create_dir(site.path().join("hosts")).unwrap();
+        fs::create_dir_all(site.path().join("workspace/hosts")).unwrap();
         fs::create_dir(site.path().join("bin")).unwrap();
         fs::create_dir(site.path().join("home")).unwrap();
-        fs::write(site.path().join("hosts/lab.rb"), HOST_DECLARATION).unwrap();
+        fs::write(site.path().join("workspace/hosts/lab.rb"), HOST_DECLARATION).unwrap();
         fs::write(site.path().join("test-disk"), SENTINEL).unwrap();
 
         // The public script runs with only the tools needed by preflight.
@@ -156,7 +156,7 @@ impl Workspace {
 
     fn dotm(&self, arguments: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_dotm"))
-            .current_dir(self.path())
+            .current_dir(self.path().join("workspace"))
             .env("HOME", self.path().join("home"))
             .env("XDG_CACHE_HOME", self.path().join("cache"))
             .env("XDG_CONFIG_HOME", self.path().join("config"))
@@ -168,7 +168,15 @@ impl Workspace {
     }
 
     fn generate(&self) -> Output {
-        self.dotm(&["installer", "build", "--host", "lab", "--no-identities"])
+        self.dotm(&[
+            "installer",
+            "build",
+            "--host",
+            "lab",
+            "--no-identities",
+            "--output",
+            "../install-lab.sh",
+        ])
     }
 
     fn livecd(&self, options: &[&str]) -> Output {
@@ -194,7 +202,7 @@ impl Workspace {
     }
 
     fn unpack_host_preflight(&self, host: &str) -> PathBuf {
-        fs::write(self.path().join("hosts/lab.rb"), host).unwrap();
+        fs::write(self.path().join("workspace/hosts/lab.rb"), host).unwrap();
         checked(self.generate());
         let script = fs::read_to_string(self.path().join(SCRIPT)).unwrap();
         let inputs = self.path().join("preflight");
@@ -202,10 +210,13 @@ impl Workspace {
         let bundle = payload(&script, "bundle.tar.zst");
         fs::write(inputs.join("bundle.tar.zst"), &bundle).unwrap();
         for name in [
+            "install.json",
             "installer.py",
             "layout.json",
             "network.json",
             "network.py",
+            "repo.tar.zst",
+            "repository.py",
             "runtime.sh",
         ] {
             fs::write(inputs.join(name), payload(&script, name)).unwrap();
@@ -393,7 +404,7 @@ fn corrupt_embedded_configuration_is_rejected_before_execution() {
 fn conflicting_declaration_cannot_publish_an_installer() {
     let site = Workspace::new();
     fs::write(
-        site.path().join("hosts/lab.rb"),
+        site.path().join("workspace/hosts/lab.rb"),
         format!("{HOST_DECLARATION}\nfile '/etc/fstab', content: '# conflicting fixture'\n"),
     )
     .unwrap();
@@ -725,7 +736,7 @@ fn preview_decision(report: &str, object: &str, decision: &str) {
 fn preview_keeps_disk_tables_and_only_rebuilds_selected_partitions() {
     let site = Workspace::new();
     fs::write(
-        site.path().join("hosts/lab.rb"),
+        site.path().join("workspace/hosts/lab.rb"),
         r#"
 disks do
   disk :system, device: :runtime, preset: :gpt_xfs
@@ -894,8 +905,15 @@ end
         ),
     ] {
         let site = Workspace::new();
-        fs::write(site.path().join("hosts/lab.rb"), declaration).unwrap();
-        checked(site.dotm(&["disk", "generate", "--host", "lab"]));
+        fs::write(site.path().join("workspace/hosts/lab.rb"), declaration).unwrap();
+        checked(site.dotm(&[
+            "disk",
+            "generate",
+            "--host",
+            "lab",
+            "--output",
+            "../disk-lab.sh",
+        ]));
         assert!(site.path().join("disk-lab.sh").is_file());
         let output = site.generate();
         let diagnostic = String::from_utf8_lossy(&output.stderr);
@@ -921,7 +939,7 @@ fn install_rejects_mounts_at_and_below_the_native_boot_binding_file() {
     ] {
         let site = Workspace::new();
         fs::write(
-            site.path().join("hosts/lab.rb"),
+            site.path().join("workspace/hosts/lab.rb"),
             format!(
                 r#"
 disks do
@@ -938,7 +956,14 @@ end
             ),
         )
         .unwrap();
-        checked(site.dotm(&["disk", "generate", "--host", "lab"]));
+        checked(site.dotm(&[
+            "disk",
+            "generate",
+            "--host",
+            "lab",
+            "--output",
+            "../disk-lab.sh",
+        ]));
         rejected(site.generate(), mount);
         assert!(!site.path().join(SCRIPT).exists());
     }
@@ -948,7 +973,7 @@ end
 fn install_accepts_btrfs_home_and_restrictive_data_mount_options() {
     let site = Workspace::new();
     fs::write(
-        site.path().join("hosts/lab.rb"),
+        site.path().join("workspace/hosts/lab.rb"),
         r#"
 disks do
   disk :system, device: :runtime, preset: :gpt_btrfs, home: true,
@@ -982,7 +1007,7 @@ fn install_rejects_declarations_that_replace_snapper_history_or_transaction_stat
     ] {
         let site = Workspace::new();
         fs::write(
-            site.path().join("hosts/lab.rb"),
+            site.path().join("workspace/hosts/lab.rb"),
             format!(
                 r#"
 disks do

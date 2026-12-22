@@ -343,6 +343,9 @@ impl GitSnapshot {
         self.require_runtime_ignore(&worktree, ".current")?;
         fs::remove_file(&state)?;
         fs::create_dir(&state)?;
+        // With a trailing slash Git can match a rule for the directory's
+        // children. Ask about the existing directory itself.
+        self.require_runtime_ignore(&worktree, ".current")?;
         self.require_runtime_ignore(&worktree, ".current/probe")
     }
 

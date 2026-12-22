@@ -317,7 +317,20 @@ fn append<W: Write>(
             header.set_entry_type(EntryType::Symlink);
             header.set_mode(0o777);
             header.set_size(0);
-            tar.append_link(&mut header, dest, target)
+            let target = target.as_os_str().as_bytes();
+            if target.len() <= header.as_old().linkname.len() {
+                header.set_link_name_literal(target)?;
+            } else {
+                let mut extension = Header::new_gnu();
+                let name = b"././@LongLink";
+                extension.as_old_mut().name[..name.len()].copy_from_slice(name);
+                extension.set_entry_type(EntryType::GNULongLink);
+                extension.set_mode(0o644);
+                extension.set_size(target.len() as u64 + 1);
+                extension.set_cksum();
+                tar.append(&extension, target.chain(&[0][..]))?;
+            }
+            tar.append_data(&mut header, dest, io::empty())
         }
     }
 }

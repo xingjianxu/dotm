@@ -26,8 +26,8 @@ use super::generate::{
     check_repository_inputs, check_resource_conflicts, checked, create_staged_file,
     default_esp_masks, file_sha256, lock_publication, native_arch, normalize_arch_mirror,
     prepare_resources, recheck_evaluators, recheck_repository, record_repository,
-    replaceable_output, report_bundle_error, requirements, secret_blobs, set_boot_options,
-    validate_repository, write_json,
+    replaceable_output, report_bundle_error, repository_identity, requirements, secret_blobs,
+    set_boot_options, validate_repository, write_json,
 };
 use super::repository::RepositoryPayload;
 use crate::disk_cli::{self, DiskError, Layout, ScriptSources};
@@ -152,9 +152,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         parent.join(output.file_name().unwrap()),
         staged.path().to_owned(),
     ];
-    let private_identity = identity
-        .as_deref()
-        .and_then(|path| fs::canonicalize(path).ok());
+    let private_identity = repository_identity(identity.as_deref());
     let repository = RepositoryPayload::capture(
         &workspace,
         &repository_archive,

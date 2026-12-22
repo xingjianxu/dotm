@@ -295,7 +295,7 @@ def read_content(read, size, out=None, capture=False):
         if data is not None:
             data.extend(chunk)
         size -= length
-    return digest.digest(), data
+    return digest.digest(), bytes(data) if data is not None else None
 
 
 def finish_file(output, gid, mode):

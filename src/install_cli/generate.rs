@@ -132,9 +132,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     if let Some(resource_output) = &resource_output {
         excluded.push(parent.join(resource_output.file_name().unwrap()));
     }
-    let private_identity = identity
-        .as_deref()
-        .and_then(|path| fs::canonicalize(path).ok());
+    let private_identity = repository_identity(identity.as_deref());
     let repository = RepositoryPayload::capture(
         &workspace,
         &description.join(REPOSITORY_ARCHIVE),
@@ -413,6 +411,20 @@ pub(super) fn check_inputs(
 pub(super) fn record_repository(install: &mut Value, repository: &RepositoryPayload) {
     install["repository_sha256"] = json!(repository.sha256);
     install["repository_git"] = json!(repository.git);
+}
+
+pub(super) fn repository_identity(selected: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = selected {
+        return fs::canonicalize(path).ok();
+    }
+    let path = Path::new(dotm::secrets::SYSTEM_IDENTITY);
+    // Check copies of the default key when the invoking account can read it.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    file.metadata().ok()?.is_file().then(|| path.to_owned())
 }
 
 pub(super) fn validate_repository(description: &Path) -> io::Result<()> {

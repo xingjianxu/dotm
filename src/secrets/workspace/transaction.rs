@@ -7,8 +7,8 @@ use std::path::Path;
 use tempfile::{Builder, NamedTempFile};
 
 use super::{
-    PUBLIC_KEY, directory, fd_path, open_directory, open_regular, valid_ciphertext_path,
-    valid_legacy_name,
+    PUBLIC_KEY, PublicationPermissions, directory, fd_path, open_directory, open_regular,
+    valid_ciphertext_path, valid_legacy_name,
 };
 use crate::bundle::sha256;
 
@@ -58,6 +58,7 @@ fn stage(
     validate: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let root = File::open(workspace)?;
+    let permissions = PublicationPermissions::for_workspace(&root)?;
     let workspace = fd_path(&root);
     let staging = Builder::new()
         .prefix(".dotm-secrets-stage-")
@@ -68,7 +69,7 @@ fn stage(
         check()?;
         let target = destination(&relative, false)?;
         let parent = target.parent().expect("relative file");
-        if let Some(directory) = open_directory(&root, parent, false)? {
+        if let Some(directory) = open_directory(&root, parent, None)? {
             open_regular(&directory, target.file_name().expect("relative file"))?;
         }
         if data.is_some() {
@@ -97,7 +98,8 @@ fn stage(
     // journal becomes authoritative.
     for parent in parents {
         check()?;
-        let directory = open_directory(&root, &parent, true)?.expect("created directory");
+        let directory =
+            open_directory(&root, &parent, Some(permissions))?.expect("created directory");
         NamedTempFile::new_in(fd_path(&directory))?;
     }
     check()?;
@@ -110,6 +112,7 @@ pub(crate) fn recover(workspace: &Path) -> io::Result<()> {
         return Ok(());
     }
     let root = File::open(workspace)?;
+    let permissions = PublicationPermissions::for_workspace(&root)?;
     let workspace = fd_path(&root);
     let journal = workspace.join(JOURNAL);
     let journal_dir = directory(&journal)?;
@@ -128,7 +131,7 @@ pub(crate) fn recover(workspace: &Path) -> io::Result<()> {
         } else {
             let target = destination(&relative, legacy)?;
             if let Some(parent) =
-                open_directory(&root, target.parent().expect("relative file"), false)?
+                open_directory(&root, target.parent().expect("relative file"), None)?
             {
                 open_regular(&parent, target.file_name().expect("relative file"))?;
             }
@@ -155,17 +158,19 @@ pub(crate) fn recover(workspace: &Path) -> io::Result<()> {
         let parent = target.parent().expect("relative file");
         let name = target.file_name().expect("relative file");
         if let Some(digest) = digest {
-            let directory = open_directory(&root, parent, true)?.expect("created directory");
+            let directory =
+                open_directory(&root, parent, Some(permissions))?.expect("created directory");
             let path = fd_path(&directory);
             let mut staging = NamedTempFile::new_in(&path)?;
             let source = journal_file(&journal_dir, &digest)?;
             io::copy(&mut File::open(fd_path(&source))?, &mut staging)?;
+            permissions.set_group_access(staging.as_file(), 0o640)?;
             staging.as_file().sync_all()?;
             staging
                 .persist(path.join(name))
                 .map_err(|error| error.error)?;
             directory.sync_all()?;
-        } else if let Some(directory) = open_directory(&root, parent, false)? {
+        } else if let Some(directory) = open_directory(&root, parent, None)? {
             match fs::remove_file(fd_path(&directory).join(name)) {
                 Ok(()) => directory.sync_all()?,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
