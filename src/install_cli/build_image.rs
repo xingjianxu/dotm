@@ -148,7 +148,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         }
         Err(DiskError::Io(error)) => return Err(error),
     };
-    let built = match bundle::encode_installation(&workspace, host) {
+    let built = match bundle::encode_installation(&workspace, host, &evaluated.disks) {
         Ok(built) => built,
         Err(error) => return report_bundle_error(error),
     };

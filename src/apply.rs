@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use crate::bundle::VerifiedBundle;
@@ -393,6 +394,9 @@ impl PreparedApply<'_> {
                 .expect("write preflight held the host lock"),
         )
         .map_err(state_error)?;
+        if !installing {
+            store.recover_disks().map_err(disks_issue)?;
+        }
         let install = self.install_id.map(|id| {
             let groups = self
                 .plan
@@ -749,6 +753,11 @@ impl PreparedApply<'_> {
             ResourceStage::RetiredUnitValues,
         )?;
         if !installing {
+            if let Some(disks) = &self.plan.disks {
+                disks
+                    .activate()
+                    .map_err(|error| record_failure(&mut store, run, None, disks_issue(error)))?;
+            }
             for unit in &mut self.plan.systemd_units {
                 unit.change_running().map_err(|error| {
                     record_failure(&mut store, run, None, unit.issue("running", error))
@@ -774,6 +783,11 @@ impl PreparedApply<'_> {
                 self.action_executable.as_deref(),
             )
             .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+            if !self.plan.installed_disks.is_empty() {
+                store
+                    .initialize_disks(&self.plan.installed_disks)
+                    .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+            }
         }
         let sync_records =
             target::sync::successful_records(self.bundle, &self.plan).map_err(|error| {
@@ -834,6 +848,21 @@ impl PreparedApply<'_> {
                         )
                     })?;
             }
+            let disks = self
+                .plan
+                .disks
+                .as_ref()
+                .filter(|_| resource.desired.path == Path::new(target::disks::FSTAB));
+            if let Some(disks) = disks {
+                disks.verify().map_err(|error| {
+                    record_failure(
+                        store,
+                        run,
+                        Some((&resource.desired.path, ResourceKind::File)),
+                        disks_issue(error),
+                    )
+                })?;
+            }
             let pam_edit = self.plan.pam_edits.get(&resource.desired.path);
             if let Some(edit) = pam_edit {
                 store
@@ -890,47 +919,62 @@ impl PreparedApply<'_> {
                 |path| {
                     backups.insert(resource.desired.path.clone(), path);
                 },
-                |staged| {
-                    let path = &resource.desired.path;
-                    if let Some(publication) = &environment {
-                        let pending = target::environment::withdrawal::Pending::new(
-                            publication.clone(),
-                            staged,
-                        )?;
-                        store
-                            .stage_environment_file(path, &pending)
-                            .map_err(io::Error::other)?;
-                    }
-                    if let (Some(sudoers), Some(digest)) = (sudoers, &sudoers_digest) {
-                        let pending = account_sudoers::Pending::new(staged, digest.clone())?;
-                        store
-                            .stage_account_sudoers(&pending, sudoers.previous_digest.as_deref())
-                            .map_err(io::Error::other)?;
-                    }
-                    for action in self
-                        .plan
-                        .actions
-                        .iter()
-                        .filter(|action| !self.plan.installing && action.watch.contains(path))
-                    {
-                        actions::check_privilege(action)?;
-                        action_write = true;
-                    }
-                    action_write |= !self.plan.installing
-                        && stage == ResourceStage::Sysusers
-                        && self
-                            .plan
-                            .deferred_sysuser_watches
-                            .iter()
-                            .any(|watch| watch.path == *path);
-                    if action_write {
-                        let identity = target::actions::identity::Identity::from_file(staged)?;
-                        store
-                            .start_action_write(run, path, &identity)
-                            .map_err(io::Error::other)?;
-                    }
-                    Ok(())
-                },
+                (
+                    |staged| {
+                        if let Some(disks) = disks {
+                            let staged_path = PathBuf::from(format!(
+                                "/proc/{}/fd/{}",
+                                std::process::id(),
+                                staged.as_raw_fd(),
+                            ));
+                            disks.validate(&staged_path)?;
+                        }
+                        Ok(())
+                    },
+                    |staged| {
+                        let path = &resource.desired.path;
+                        if let Some(disks) = disks {
+                            store.stage_disks(disks).map_err(io::Error::other)?;
+                        }
+                        if let Some(publication) = &environment {
+                            let pending = target::environment::withdrawal::Pending::new(
+                                publication.clone(),
+                                staged,
+                            )?;
+                            store
+                                .stage_environment_file(path, &pending)
+                                .map_err(io::Error::other)?;
+                        }
+                        if let (Some(sudoers), Some(digest)) = (sudoers, &sudoers_digest) {
+                            let pending = account_sudoers::Pending::new(staged, digest.clone())?;
+                            store
+                                .stage_account_sudoers(&pending, sudoers.previous_digest.as_deref())
+                                .map_err(io::Error::other)?;
+                        }
+                        for action in
+                            self.plan.actions.iter().filter(|action| {
+                                !self.plan.installing && action.watch.contains(path)
+                            })
+                        {
+                            actions::check_privilege(action)?;
+                            action_write = true;
+                        }
+                        action_write |= !self.plan.installing
+                            && stage == ResourceStage::Sysusers
+                            && self
+                                .plan
+                                .deferred_sysuser_watches
+                                .iter()
+                                .any(|watch| watch.path == *path);
+                        if action_write {
+                            let identity = target::actions::identity::Identity::from_file(staged)?;
+                            store
+                                .start_action_write(run, path, &identity)
+                                .map_err(io::Error::other)?;
+                        }
+                        Ok(())
+                    },
+                ),
             )
             .map_err(|error| resource_error(resource, error))
             .and_then(|()| {
@@ -956,6 +1000,9 @@ impl PreparedApply<'_> {
                                 sudoers_digest
                                     .as_deref()
                                     .map(GeneratedPublication::AccountSudoers)
+                            })
+                            .or_else(|| {
+                                disks.map(|disks| GeneratedPublication::Disks(&disks.entries))
                             }),
                     )
                     .map_err(|error| resource_error(resource, error))
@@ -1023,6 +1070,15 @@ fn config_error(error: config::Error) -> PreflightError {
         code: error.exit_code(),
         issue: Issue::message(error.to_string()),
         permission_denied: matches!(&error, config::Error::State(error) if error.permission_denied()),
+    }
+}
+
+fn disks_issue(error: impl std::fmt::Display) -> Issue {
+    Issue {
+        path: Some(PathBuf::from(target::disks::FSTAB)),
+        attribute: Some("disks"),
+        message: error.to_string(),
+        sources: Vec::new(),
     }
 }
 

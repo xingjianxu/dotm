@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use clap::builder::NonEmptyStringValueParser;
 use dotm::build::{self, ruby_command};
-use dotm::bundle::lock_workspace_reader;
+use dotm::bundle::{DisksConfig, lock_workspace_reader};
 use dotm::resources;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,7 +18,11 @@ use tempfile::NamedTempFile;
 
 mod snapper;
 
-const RUBY_API: &[&str] = &["src/disk_cli/declarations.rb", "src/disk_cli/layout.rb"];
+const RUBY_API: &[&str] = &[
+    "src/disk_cli/declarations.rb",
+    "src/disk_cli/layout.rb",
+    "src/disk_cli/source.rb",
+];
 const EVALUATOR: &str = "src/disk_cli/evaluate.rb";
 pub(super) const RUNTIME: &str = "src/disk_cli/runtime.sh";
 pub(super) const REINSTALL: &str = "src/disk_cli/reinstall.sh";
@@ -61,6 +65,7 @@ enum RubyResponse {
 #[derive(Deserialize)]
 pub(super) struct EvaluatedLayout {
     pub layout: Layout,
+    pub disks: DisksConfig,
     pub install: Option<Value>,
     pub layout_source: Option<String>,
     pub read_files: BTreeMap<String, String>,

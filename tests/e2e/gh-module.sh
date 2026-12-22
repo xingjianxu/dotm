@@ -163,7 +163,7 @@ for role in a b; do
     record 1 "$role-backup" remote "$role" 'grep -aFq gh-fixture-retired ~/.config/gh/hosts.yml.bak'
     record 0 "$role-redacted-state" remote "admin-$role" 'sudo -n bash -s' <<'GUEST'
 status=0
-grep -aqF gh-fixture- /var/lib/dotm/state.db || status=$?
+grep -aqF gh-fixture- /var/lib/dotm/state/state.db || status=$?
 test "$status" -eq 1
 GUEST
     record 0 "$role-initial-snapshot" snapshot "$role"

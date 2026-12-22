@@ -10,7 +10,7 @@ out=$run/withdrawal-acceptance
 mkdir "$out"
 config=$run/current/ssh_config
 remote() { ssh -T -F "$config" "$@"; }
-db=/var/lib/dotm/state.db
+db=/var/lib/dotm/state/state.db
 on_a() { remote a "cd '$repo' && $1"; }
 sql() { remote "admin-$1" "sqlite3 -readonly -batch '$db' \"$2\""; }
 target() { remote "admin-$scope" "sudo -n $*"; }

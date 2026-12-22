@@ -120,7 +120,7 @@ snapshot_b() {
     remote admin-b "sudo -n bash -s -- '$tag'" <<'B'
 set -euo pipefail
 tag=$1
-database=/var/lib/dotm/state.db
+database=/var/lib/dotm/state/state.db
 sha256sum "$database"
 sqlite3 -readonly "$database" 'SELECT count(*) FROM host_binding; SELECT count(*) FROM apply_runs; SELECT count(*) FROM managed_resources;'
 for root in "/var/tmp/$tag" "/srv/home/alice/$tag"; do
@@ -358,7 +358,7 @@ for path in "$home/$tag/user-data" "$home/$tag-shared"; do
 done
 cmp "$home/$tag/user-data" <(printf 'portable user data\n')
 cmp "$home/$tag-shared" <(printf 'shared user data\n')
-sqlite3 -readonly /var/lib/dotm/state.db 'SELECT host, bundle_sha256 FROM last_success JOIN host_binding;'
+sqlite3 -readonly /var/lib/dotm/state/state.db 'SELECT host, bundle_sha256 FROM last_success JOIN host_binding;'
 GUEST
 done
 python3 - "$out" <<'PY'

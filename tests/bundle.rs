@@ -1387,3 +1387,156 @@ fn livecd_k1_contract_verified_reader_requires_one_global_recipient() {
         );
     }
 }
+
+#[test]
+fn detects_an_added_independent_disks_file_and_rebuilds_when_it_changes() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(root, "hosts/lab/host.rb", "# ordinary host\n");
+
+    let without = info(build(root, home.path(), false));
+    let bundle = read_verified(&fs::read(&without.path).unwrap(), &without.sha256).unwrap();
+    assert_eq!(bundle.manifest.format_version, 1);
+    assert!(bundle.manifest.required_capabilities.is_empty());
+
+    for mountpoint in ["/archive", "/new archive"] {
+        put(
+            root,
+            "hosts/lab/disks.rb",
+            format!(
+                "disk :storage, device: :runtime do\n  mbr do\n    partition :data, size: :remaining do\n      filesystem :ext4, label: 'DATA', mountpoint: '{mountpoint}'\n    end\n  end\nend\n"
+            ),
+        );
+        let current = info(build(root, home.path(), false));
+        assert_ne!(current.workspace_fingerprint, without.workspace_fingerprint);
+        assert_eq!(info(build(root, home.path(), true)).sha256, current.sha256);
+        let bundle = read_verified(&fs::read(current.path).unwrap(), &current.sha256).unwrap();
+        assert_eq!(bundle.manifest.format_version, 2);
+        assert_eq!(bundle.manifest.required_capabilities, ["disks_fstab"]);
+        let declaration = &bundle.manifest.declarations[0];
+        assert_eq!(declaration.source.path, "hosts/lab/disks.rb");
+        assert_eq!(
+            declaration.attributes["disks"][0]["partitions"][0]["mounts"][0]["path"],
+            mountpoint
+        );
+    }
+
+    fs::remove_file(root.join("hosts/lab/disks.rb")).unwrap();
+    let removed = info(build(root, home.path(), false));
+    assert_eq!(removed.workspace_fingerprint, without.workspace_fingerprint);
+}
+
+#[test]
+fn verified_bundle_rejects_invalid_disks_metadata() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let manifest = json!({
+        "format_version": 2,
+        "host": "lab",
+        "workspace_id": "0".repeat(64),
+        "workspace_fingerprint": "1".repeat(64),
+        "required_capabilities": ["disks_fstab"],
+        "declarations": [{
+            "kind": "disks",
+            "arguments": [],
+            "target_user": null,
+            "source": {"path": "hosts/lab.rb", "line": 1},
+            "feature_calls": [],
+            "attributes": {"disks": [{
+                "name": "storage",
+                "is_system_disk": false,
+                "partitions": [{
+                    "name": "data", "fs": "ext4", "label": null, "fslabel": "DATA",
+                    "mounts": [{"path": "/archive", "subvol": null, "options": ["defaults"]}]
+                }]
+            }]}
+        }]
+    });
+
+    for (pointer, replacement, valid) in [
+        ("/host", json!("lab"), true),
+        ("/required_capabilities", json!([]), false),
+        (
+            "/declarations/0/source/path",
+            json!("features/lab.rb"),
+            false,
+        ),
+        (
+            "/declarations/0/attributes/disks/0/is_system_disk",
+            json!(true),
+            false,
+        ),
+        (
+            "/declarations/0/attributes/disks/0/partitions/0/fs",
+            json!("nfs"),
+            false,
+        ),
+        (
+            "/declarations/0/attributes/disks/0/partitions/0/mounts/0/path",
+            json!("/data/../archive"),
+            false,
+        ),
+        (
+            "/declarations/0/attributes/disks/0/partitions/0/mounts/0/options",
+            json!(["defaults\n/dev/evil /data ext4 defaults 0 0"]),
+            false,
+        ),
+        (
+            "/declarations/0/attributes/disks/0/partitions/0/mounts",
+            json!([
+                {"path": "/archive", "subvol": null, "options": ["defaults"]},
+                {"path": "/archive", "subvol": null, "options": ["defaults"]}
+            ]),
+            false,
+        ),
+    ] {
+        let mut variant = manifest.clone();
+        *variant.pointer_mut(pointer).unwrap() = replacement;
+        let encoded = serde_json::to_vec(&variant).unwrap();
+        let encoder = zstd::stream::Encoder::new(Vec::new(), 0).unwrap();
+        let mut archive = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_ustar();
+        header.set_size(encoded.len() as u64);
+        header.set_cksum();
+        archive
+            .append_data(&mut header, "manifest.json", encoded.as_slice())
+            .unwrap();
+        let compressed = archive.into_inner().unwrap().finish().unwrap();
+        let digest = format!("{:x}", Sha256::digest(&compressed));
+
+        let result = read_verified(&compressed, &digest);
+        assert_eq!(result.is_ok(), valid, "{pointer}: {result:?}");
+    }
+}
+
+#[test]
+fn disks_cache_rejects_a_layout_link_retargeted_outside_the_workspace() {
+    use std::os::unix::fs::symlink;
+
+    let workspace = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    let layout = "disk :system, device: :runtime, preset: :gpt_xfs\n";
+    put(root, "hosts/lab/host.rb", "# ordinary host\n");
+    put(root, "layout.rb", layout);
+    put(outside.path(), "layout.rb", layout);
+    let entry = root.join("hosts/lab/disks.rb");
+    symlink(root.join("layout.rb"), &entry).unwrap();
+    info(build(root, home.path(), false));
+
+    fs::remove_file(&entry).unwrap();
+    symlink(outside.path().join("layout.rb"), &entry).unwrap();
+    let rejected = build(root, home.path(), false);
+    assert!(
+        !rejected.status.success(),
+        "reused a package for an out-of-workspace source"
+    );
+    let diagnostic = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        diagnostic.contains("input link leaves workspace"),
+        "{diagnostic}"
+    );
+}

@@ -44,7 +44,7 @@ blocked() {
 single_entry() {
     [[ $(jq '.entries | length' "$out/$1.stdout") == 1 ]]
 }
-state() { remote "admin-$1" 'sudo -n sha256sum /var/lib/dotm/state.db'; }
+state() { remote "admin-$1" 'sudo -n sha256sum /var/lib/dotm/state/state.db'; }
 target_only() {
     remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 }

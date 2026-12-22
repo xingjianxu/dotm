@@ -152,7 +152,7 @@ for role in a b; do
     # Model interruption on either side of usermod, with a durable pending intent.
     record 0 "$role-seed-interruption" remote "admin-$role" 'bash -s' <<'GUEST'
 set -euo pipefail
-db=/var/lib/dotm-login-shells/state.db
+db=/var/lib/dotm/login-shells.db
 for user in dotmshrecover dotmshretry; do
     uid=$(id -u "$user")
     sudo -n sqlite3 "$db" "INSERT INTO login_shell_intents
@@ -167,7 +167,7 @@ GUEST
     shell_plan "$role-repeat" dotmshretry set "$bash_path" "$fish_path"
     record 0 "$role-recovered" remote "admin-$role" 'bash -s' <<'GUEST'
 set -euo pipefail
-db=/var/lib/dotm-login-shells/state.db
+db=/var/lib/dotm/login-shells.db
 test "$(sudo -n sqlite3 "$db" 'SELECT count(*) FROM login_shell_intents')" = 0
 test "$(sudo -n sqlite3 "$db" "SELECT count(*) FROM managed_login_shells
   WHERE name IN ('dotmshrecover', 'dotmshretry') AND shell = '/usr/bin/fish'")" = 2

@@ -41,7 +41,8 @@ def safe_database(root, database):
             info = directory.lstat()
         except FileNotFoundError:
             return None
-        group_allowed = name == "dotm" and stat.S_IMODE(info.st_mode) == 0o2775
+        group_allowed = (directory == database.parent and name == "state"
+                         and stat.S_IMODE(info.st_mode) == 0o2775)
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and
                 (not info.st_mode & 0o022 or group_allowed), "目标安装状态目录不安全")
     if not os.path.lexists(database):
@@ -57,7 +58,7 @@ def safe_database(root, database):
 
 
 def read_target(root, host, install_id, bundle, physical):
-    database = safe_database(root, physical or root / "var/lib/dotm/state.db")
+    database = safe_database(root, physical or root / "var/lib/dotm/state/state.db")
     if database is None:
         return {"runs": {}, "actions": {}, "success": None}
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:

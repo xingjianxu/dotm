@@ -133,7 +133,7 @@ header = dict(frame_version=1, expect_sha256=sys.argv[2], bundle_size=len(bundle
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
 
-state() { on_b "sudo -n sha256sum /var/lib/dotm/state.db '$base/host.conf'"; }
+state() { on_b "sudo -n sha256sum /var/lib/dotm/state/state.db '$base/host.conf'"; }
 step 0 initial-state state
 key=/etc/dotm/age/keys.txt
 step 0 missing-key on_b "sudo -n mv '$key' '$key.saved'"
@@ -171,7 +171,7 @@ for user in alice bob runner; do
     cmp "$file" <(printf 'fixture-%s-63' "$suffix")
     test "$(stat -c '%U:%a' "$file")" = "$user:600"
 done
-! grep -aEq 'fixture-(host|alice|bob|fallback|unused)-63' /var/lib/dotm/state.db
+! grep -aEq 'fixture-(host|alice|bob|fallback|unused)-63' /var/lib/dotm/state/state.db
 BASH
 on_a 'cat secrets/alice.age' |
     step 0 alice-ciphertext on_b "sudo -n install -o alice -g alice -m 0600 /dev/stdin '$base/alice.age'"

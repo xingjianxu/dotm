@@ -15,7 +15,7 @@ use super::resolve::ResolvedResource;
 use super::{DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source};
 
 const MAX_KERNEL_CMDLINE_BYTES: usize = 2047;
-const BINDING: &str = "/etc/dotm-install/boot-binding.json";
+const BINDING: &str = "/var/lib/dotm/boot-binding.json";
 const ESP: &str = "/boot";
 const LOADER: &str = "/boot/EFI/systemd/systemd-bootx64.efi";
 const DEFAULT: &str = "/boot/loader/loader.conf";
@@ -281,9 +281,9 @@ fn read_binding() -> io::Result<Binding> {
     let parent = super::open_parent(path)?
         .ok_or_else(|| invalid("this system has no native systemd-boot installation binding"))?;
     let metadata = parent.metadata()?;
-    if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+    if metadata.uid() != 0 || metadata.gid() != 0 || metadata.mode() & 0o7777 != 0o755 {
         return Err(invalid(
-            "the boot binding directory must be protected and owned by root",
+            "the boot binding directory must be root:root with mode 0755",
         ));
     }
     let file = super::open_regular(&super::descriptor_path(&parent).join("boot-binding.json"))
@@ -295,7 +295,12 @@ fn read_binding() -> io::Result<Binding> {
             }
         })?;
     let metadata = file.metadata()?;
-    if metadata.uid() != 0 || metadata.mode() & 0o777 != 0o600 || metadata.len() > 4096 {
+    if metadata.uid() != 0
+        || metadata.gid() != 0
+        || metadata.nlink() != 1
+        || metadata.mode() & 0o7777 != 0o600
+        || metadata.len() > 4096
+    {
         return Err(invalid(
             "the boot binding must be a root-owned mode 0600 file",
         ));

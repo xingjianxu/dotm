@@ -384,6 +384,151 @@ mod.check_required_tools({"root_fs": "btrfs", "has_snapshots": True})
 }
 
 #[test]
+fn image_disk_metadata_keeps_deferred_partuuid_and_root_growfs() {
+    if !nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("etc")).unwrap();
+    fs::create_dir_all(tmp.path().join("var/lib")).unwrap();
+    let script = r#"
+import importlib.util
+from pathlib import Path
+import sys
+
+spec = importlib.util.spec_from_file_location("build_image", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+layout = {
+    "partitions": [
+        {"name": "esp", "fs": "vfat"},
+        {"name": "root", "fs": "ext4"},
+        {"name": "swap", "fs": "swap"},
+    ],
+    "mounts": [
+        {"part": 1, "path": "/", "options": "defaults", "subvol": ""},
+        {"part": 0, "path": "/boot", "options": "umask=0077", "subvol": ""},
+        {"part": 2, "path": "none", "options": "defaults", "subvol": ""},
+    ],
+}
+plan = {
+    "disk": "system",
+    "esp_index": 0,
+    "root_index": 1,
+    "extras": [{"index": 2, "partuuid": "33333333-3333-3333-3333-333333333333"}],
+}
+mod.publish_image_disks(
+    Path(sys.argv[2]), Path(sys.argv[3]), "lab", layout, plan,
+    ("1111-2222", "11111111-1111-1111-1111-111111111111"),
+    ("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "22222222-2222-2222-2222-222222222222"),
+)
+"#;
+    let output = Command::new("python3")
+        .args(["-I", "-B", "-c", script])
+        .arg(build_image_py())
+        .arg(installer_py())
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let contents = fs::read_to_string(tmp.path().join("etc/fstab")).unwrap();
+    assert_eq!(
+        contents,
+        concat!(
+            "# BEGIN dotm managed disks\n",
+            "UUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\t/\text4\tdefaults,x-systemd.growfs\t0\t1\n",
+            "UUID=1111-2222\t/boot\tvfat\tumask=0077\t0\t2\n",
+            "PARTUUID=33333333-3333-3333-3333-333333333333\tnone\tswap\tsw\t0\t0\n",
+            "# END dotm managed disks\n"
+        )
+    );
+    let path = tmp.path().join("var/lib/dotm/disk-binding.json");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    let binding: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        binding,
+        json!({
+            "schema": 1,
+            "host": "lab",
+            "partitions": [
+                {"disk": "system", "partition": "esp", "fs": "vfat", "uuid": "1111-2222",
+                 "partuuid": "11111111-1111-1111-1111-111111111111"},
+                {"disk": "system", "partition": "root", "fs": "ext4",
+                 "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                 "partuuid": "22222222-2222-2222-2222-222222222222"},
+                {"disk": "system", "partition": "swap", "fs": "swap", "uuid": "",
+                 "partuuid": "33333333-3333-3333-3333-333333333333"},
+            ],
+        })
+    );
+}
+
+#[test]
+fn image_prepares_copy_sources_after_configuration_without_following_symlinks() {
+    let fixture = tempfile::tempdir().unwrap();
+    let script = r#"
+import importlib.util
+from pathlib import Path
+import sys
+
+spec = importlib.util.spec_from_file_location("build_image", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+root = Path(sys.argv[2]) / "root"
+root.mkdir()
+external = root.parent / "external"
+external.mkdir()
+existing = root / "existing" / "library"
+existing.mkdir(parents=True)
+existing.chmod(0o750)
+payload = existing / "entry.txt"
+payload.write_text("declared contents", encoding="utf-8")
+def plan(path, fs="ext4"):
+    return {"extras": [{"fs": fs, "mounts": [{"path": path}]}]}
+
+mod.prepare_repart_copy_sources(root, plan("/archive/data"))
+assert (root / "archive/data").is_dir()
+assert (root / "archive/data").stat().st_mode & 0o777 == 0o755
+mod.prepare_repart_copy_sources(root, plan("/existing/library"))
+assert existing.stat().st_mode & 0o777 == 0o750
+assert payload.read_text(encoding="utf-8") == "declared contents"
+mod.prepare_repart_copy_sources(root, plan("none", "swap"))
+assert not (root / "none").exists()
+
+(root / "link").symlink_to(external, target_is_directory=True)
+(root / "file").write_text("preserve", encoding="utf-8")
+for path in ("/link", "/link/nested", "/file"):
+    try:
+        mod.prepare_repart_copy_sources(root, plan(path))
+    except mod.ImageError as err:
+        assert path in str(err), str(err)
+    else:
+        raise AssertionError(f"accepted unsafe CopyFiles source {path}")
+assert list(external.iterdir()) == []
+assert (root / "file").read_text(encoding="utf-8") == "preserve"
+"#;
+    let output = Command::new("python3")
+        .args(["-I", "-B", "-c", script])
+        .arg(build_image_py())
+        .arg(fixture.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn validate_plan_and_render_repart_configs_edge_cases() {
     let tmp = tempfile::tempdir().unwrap();
 

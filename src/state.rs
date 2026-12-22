@@ -18,8 +18,10 @@ use crate::target::ResourceKind;
 
 mod actions;
 mod apply;
+pub(crate) mod disks;
 mod installation;
 pub(crate) mod login_shells;
+mod migration;
 pub(crate) mod sync;
 mod withdrawal;
 pub(crate) use apply::{ApplyStore, GeneratedPublication};
@@ -41,9 +43,10 @@ pub const MANAGED_RESOURCES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS managed_r
 
 pub type ManagedResources = BTreeMap<PathBuf, ResourceKind>;
 
-const SYSTEM_DATABASE: &str = "/var/lib/dotm/state.db";
+const SYSTEM_STATE_ROOT: &str = "/var/lib/dotm";
+const SYSTEM_DATABASE: &str = "/var/lib/dotm/state/state.db";
 const SYSTEM_APPLY_LOCK: &str = "/run/dotm/apply.lock";
-const INSTALL_APPLY_LOCK: &str = "/var/lib/dotm-install/apply.lock";
+const INSTALL_APPLY_LOCK: &str = "/var/lib/dotm/install.lock";
 
 #[derive(Clone, Debug)]
 pub struct StatePaths {
@@ -313,6 +316,12 @@ impl StatePaths {
             path: self.database.clone(),
             source,
         };
+        if self.database == Path::new(SYSTEM_DATABASE) {
+            migration::require_migrated().map_err(io_error)?;
+            if system_state_root(false).map_err(io_error)?.is_none() {
+                return Ok(None);
+            }
+        }
         let metadata = match fs::symlink_metadata(&self.database) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -341,7 +350,7 @@ impl StatePaths {
 
     /// Acquire the same host lock used by apply and config changes to host.
     pub fn lock_apply(&self) -> io::Result<ApplyLock> {
-        let result = open_apply_lock(&self.apply_lock);
+        let result = open_apply_lock(&self.apply_lock, true);
         result.map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -359,23 +368,26 @@ fn table_exists(connection: &Connection, table: &str) -> rusqlite::Result<bool> 
     )
 }
 
-fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
+fn open_apply_lock(path: &Path, wait: bool) -> io::Result<ApplyLock> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("lock has no parent directory"))?;
     let privileged = geteuid().is_root();
     let install_lock = path == Path::new(INSTALL_APPLY_LOCK);
     let system_lock = install_lock || path == Path::new(SYSTEM_APPLY_LOCK);
-    let group = if !install_lock && (privileged || system_lock) {
+    let group = if install_lock {
+        Group::from_gid(nix::unistd::Gid::from_raw(0))?
+    } else if privileged || system_lock {
         Group::from_name("dotm")?
     } else {
         None
     };
-    if privileged {
-        match DirBuilder::new()
-            .mode(if install_lock { 0o700 } else { 0o2775 })
-            .create(parent)
-        {
+    if install_lock {
+        if system_state_root(privileged)?.is_none() {
+            return Err(uninitialized_lock());
+        }
+    } else if privileged {
+        match DirBuilder::new().mode(0o2775).create(parent) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
@@ -391,14 +403,9 @@ fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
         }
         result => result?,
     };
-    if system_lock {
-        check_system_permissions(
-            &directory,
-            if install_lock { 0o700 } else { 0o2775 },
-            group.as_ref(),
-            false,
-        )?;
-    } else {
+    if system_lock && !install_lock {
+        check_system_permissions(&directory, 0o2775, group.as_ref(), false)?;
+    } else if !install_lock {
         set_lock_permissions(&directory, 0o2775, group.as_ref())?;
     }
 
@@ -445,8 +452,36 @@ fn open_apply_lock(path: &Path) -> io::Result<ApplyLock> {
     } else {
         set_lock_permissions(&file, 0o660, group.as_ref())?;
     }
-    file.lock()?;
+    if wait {
+        file.lock()?;
+    } else {
+        file.try_lock().map_err(io::Error::from)?;
+    }
     Ok(ApplyLock { _file: file })
+}
+
+fn system_state_root(create: bool) -> io::Result<Option<File>> {
+    let path = Path::new(SYSTEM_STATE_ROOT);
+    let directory = if create {
+        migration::ensure_directory(path, 0o755)?
+    } else {
+        match OpenOptions::new()
+            .read(true)
+            .custom_flags(O_DIRECTORY | O_NOFOLLOW)
+            .open(path)
+        {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    };
+    let metadata = directory.metadata()?;
+    if metadata.uid() != 0 || metadata.gid() != 0 || metadata.mode() & 0o7777 != 0o755 {
+        return Err(io::Error::other(
+            "/var/lib/dotm must be a root:root directory with mode 0755; run sudo dotm __initialize-state to migrate the old state layout",
+        ));
+    }
+    Ok(Some(directory))
 }
 
 fn uninitialized_lock() -> io::Error {

@@ -1,6 +1,6 @@
-# 主机磁盘布局与离线安装
+# 主机磁盘布局、挂载管理与离线安装
 
-磁盘 DSL 描述分区、文件系统、挂载点和 Snapper 策略。执行顺序由用户决定。`dotm disk generate` 在发起端求值并输出独立的 Bash 文件。普通构建、部署预览和应用跳过磁盘块，也不从固定路径加载独立磁盘文件。配置包和普通应用的资源清单不包含这些声明。目标机可断网运行生成脚本，无需 dotm、Ruby 或原工作区。
+磁盘 DSL 描述分区、文件系统、挂载点和 Snapper 策略。日常部署从同一份声明管理已存在文件系统的 `/etc/fstab` 条目。`dotm disk generate` 在发起端求值并输出独立的 Bash 文件，可在目标机断网且没有 dotm、Ruby 或原工作区时运行分区、格式化和离线 Snapper 设置。
 
 <a id="disk-entry"></a>
 
@@ -75,6 +75,26 @@ end
 - 多个 Btrfs 子卷可在同一 `filesystem :btrfs do … end` 内用 `subvolume "@名称", mountpoint: "/绝对路径"` 声明。单挂载简写 `filesystem :btrfs, mountpoint: …` 始终使用 `@<分区逻辑名>`。两种写法互斥。挂载选项在文件系统内统一传递，子卷路径由脚本附加。用户不传 `subvol=` 或 `subvolid=`。
 
 常用挂载选项有 `ro`、`rw`、`noatime`、`relatime`、`strictatime`、`nodev`、`nosuid`、`noexec`。Btrfs 支持 `compress=` 或 `compress-force=`（zstd、zlib 或 lzo）、`discard`、`discard=async`、`discard=sync`、`space_cache=v2`、`ssd`、`nossd`。XFS、ext4 支持 `discard`。FAT 支持八进制 `umask=`、`fmask=`、`dmask=`。同类选项只选一个，例如 `ro` 和 `rw`。启用 Snapper 的源必须可写。
+
+<a id="daily-fstab"></a>
+
+## 日常挂载管理
+
+普通 `dotm plan` 和 `dotm apply` 读取工作区的磁盘声明。分区创建、格式化、Btrfs 子卷、Snapper 和引导器均由相应的安装流程处理。网络共享、bind、overlay 和按需挂载使用独立的 `systemd.mount` / `systemd.automount`。声明 `disks` 的主机禁止同时声明 `file "/etc/fstab"` 或为同一挂载点声明 mount/automount。
+
+### 设备身份
+
+1. 优先使用安装器留下的 `/var/lib/dotm/disk-binding.json`。该根用户专用文件记录主机名、逻辑盘、分区、文件系统类型、文件系统 UUID 与分区 UUID。目标按逻辑名称取值，使用不读缓存的 `blkid` 复核唯一设备及类型。镜像中延迟分区的文件系统 UUID 可以为空，首启后通过绑定中的 PARTUUID 解析。
+2. 未找到对应绑定时，要求在声明中填入明确且唯一的标签。GPT 的 `partition label:` 匹配 PARTLABEL，`filesystem label:`、`swap label:` 和 MBR 分区标签匹配 LABEL。同时明确声明内容和 GPT 标签时，两者都必须唯一且指向同一设备。
+3. 标签缺失、重复、无结果、两类标签匹配不同设备、文件系统类型不符或 UUID 无效时，停止预览和应用。安装绑定已记录身份却验证失败时同样停止。安装用的 `device:` 只用于装机。
+
+### 接管、更新和撤回
+
+dotm 以 `# BEGIN dotm managed disks` 和 `# END dotm managed disks` 为边界，保留区块外手工条目、注释和空行。首次接管可吸收同一设备、目标、文件系统及等价选项的外部条目。同目标或同交换区设备已有冲突条目时拒绝写入。支持 UUID 与 PARTUUID 的语义比较、fstab 八进制路径转义和选项等价匹配。保留镜像根条目用于首启扩容的 `x-systemd.growfs`。`/boot` 的 VFAT 条目须保持可写，并通过掩码禁止组和其他用户写入。没有显式掩码时使用 `umask=0077`。写入前验证暂存 fstab，有 `findmnt` 时用它复核。首次覆盖备份沿用[目标端文件规则](target.md#backups)。
+
+包含 `/` 的逻辑盘是系统盘，其所有分区和子卷归为系统盘条目。已管理系统盘时，保留 `disks` 却移除根挂载会被拒绝。非系统盘常规挂载未生效时，dotm 在系统级重载后按父路径优先激活，由配置表生成的 systemd 单元负责挂载。交换区以相同方式激活。自动挂载前复核路径无符号链接穿越、目录为空且没有其他设备挂载。路径必须由 root 控制。对于由 fstab 条目或系统 mount 单元定义的父挂载，先挂载父文件系统，再预览子挂载，保证检查所见目录就是将被覆盖的目录。缺失目录按 `root:root 0755` 建立。启动后复核设备、文件系统和 Btrfs 子卷。已挂载的条目更新选项时，预览给出手动 remount 或重启提示。后续重试会重新检查尚未成功的挂载。
+
+移除数据盘或其中的挂载点时，撤去其受管行。撤回整个 `disks` 声明时，保留系统盘的行并解除 dotm 归属，移除非系统盘的受管行及围栏。`/etc/fstab` 始终保留。操作员可按运行状态决定何时手动卸载或关闭交换区。
 
 <a id="disk-snapper"></a>
 

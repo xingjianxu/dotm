@@ -749,7 +749,13 @@ fn looks_up_host_entries_without_treating_resource_directories_as_entries() {
     assert_eq!(entry.path, "hosts/lab.rb");
     let result = evaluation(root, "lab");
     assert_eq!(result["declarations"][0]["source"]["path"], entry.path);
-    assert_eq!(result["inputs"]["missing_paths"][0], "hosts/lab/host.rb");
+    let missing_paths = result["inputs"]["missing_paths"].as_array().unwrap();
+    assert!(missing_paths.iter().any(|path| path == "hosts/lab/host.rb"));
+    assert!(
+        missing_paths
+            .iter()
+            .any(|path| path == "hosts/lab/disks.rb")
+    );
 
     put(root, "hosts/lab/host.rb", "");
     let duplicate = dotm::build::find_host_entry(root, "lab")
@@ -2525,4 +2531,219 @@ fn build_rejects_nil_content_and_invalid_static_attributes() {
             "{script}: {err}"
         );
     }
+}
+
+#[test]
+fn disks_evaluation_tracks_sources_and_projects_the_layout() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"disks do
+  disk :system, device: "/dev/vda", preset: :gpt_btrfs, snapper: true
+  include_file "storage/data.rb"
+end
+"#,
+    );
+    put(
+        root,
+        "storage/data.rb",
+        r#"disk :storage, device: :runtime do
+  gpt do
+    partition :data, size: :remaining, label: "DATA-PART" do
+      filesystem :ext4, label: "DATA", mountpoint: "/data space", mount_options: ["noatime"]
+    end
+  end
+end
+"#,
+    );
+
+    let result = evaluation(root, "lab");
+    assert_eq!(result["inputs"]["reusable"], true);
+    let declaration = &result["declarations"][0];
+    assert_eq!(declaration["kind"], "disks");
+    assert_eq!(
+        declaration["source"],
+        serde_json::json!({"path": "hosts/lab.rb", "line": 1})
+    );
+    let disks = &declaration["attributes"]["disks"];
+    assert_eq!(disks[0]["name"], "system");
+    assert_eq!(disks[0]["is_system_disk"], true);
+    assert!(disks[0].get("device").is_none());
+    assert!(
+        disks[0]["partitions"][1]["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|mount| mount["path"] == "/.snapshots" && mount["subvol"] == "@root_snapshots")
+    );
+    assert_eq!(disks[1]["is_system_disk"], false);
+    assert_eq!(
+        disks[1]["partitions"][0],
+        serde_json::json!({
+            "name": "data",
+            "fs": "ext4",
+            "label": "DATA-PART",
+            "fslabel": "DATA",
+            "mounts": [{"path": "/data space", "subvol": null, "options": ["noatime"]}]
+        })
+    );
+    for path in ["hosts/lab.rb", "storage/data.rb"] {
+        assert!(result["inputs"]["read_files"][path].is_string());
+        assert!(
+            result["inputs"]["ruby_files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == path)
+        );
+    }
+    assert!(
+        result["inputs"]["missing_paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "hosts/lab/disks.rb")
+    );
+}
+
+#[test]
+fn disks_build_rejects_competing_declarations_with_both_sources() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let inline = "disks do\n  disk :system, device: :runtime, preset: :gpt_btrfs\nend\n";
+    for (path, contents, expected) in [
+        (
+            "hosts/lab/disks.rb",
+            "disk :other, device: :runtime, preset: :mbr_xfs\n",
+            "hosts/lab/disks.rb",
+        ),
+        (
+            "hosts/lab.rb",
+            "file '/etc/fstab', content: '# manual'\n",
+            "/etc/fstab",
+        ),
+        (
+            "hosts/lab.rb",
+            "systemd do\n  mount '/home' do\n    what '/dev/test'\n  end\nend\n",
+            "home.mount",
+        ),
+        (
+            "hosts/lab.rb",
+            "systemd do\n  automount '/home' do\n  end\nend\n",
+            "home.automount",
+        ),
+    ] {
+        put(root, "hosts/lab.rb", inline);
+        if path == "hosts/lab.rb" {
+            put(root, path, format!("{inline}{contents}"));
+        } else {
+            put(root, path, contents);
+        }
+        let result = build(root, &["lab"]);
+        assert!(!result.status.success(), "accepted {expected}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("hosts/lab.rb:1") && error.contains(expected),
+            "{error}"
+        );
+        if path != "hosts/lab.rb" {
+            fs::remove_file(root.join(path)).unwrap();
+        } else {
+            assert!(
+                error.contains("hosts/lab.rb:4") || error.contains("hosts/lab.rb:5"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn disks_manifest_fallback_uses_declared_identity_without_volume_defaults() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        r#"disks do
+  disk :system, device: :runtime, preset: :gpt_btrfs
+  disk :archive, device: :runtime do
+    gpt do
+      partition :archive, size: :remaining, label: "ARCHIVE" do
+        filesystem :ext4, mountpoint: "/archive"
+      end
+    end
+  end
+  disk :paging, device: :runtime do
+    mbr do
+      partition :swap, size: :remaining, label: "PAGING" do
+        swap
+      end
+    end
+  end
+end
+"#,
+    );
+
+    let result = dotm::bundle::encode_sync(root, "lab").unwrap();
+    let config = result.verified.manifest.disks_config().unwrap().unwrap();
+    let root_partition = &config.disks[0].partitions[1];
+    assert_eq!(root_partition.label, None);
+    assert_eq!(root_partition.fslabel, None);
+    let archive = &config.disks[1].partitions[0];
+    assert_eq!(archive.label.as_deref(), Some("ARCHIVE"));
+    assert_eq!(archive.fslabel, None);
+    let paging = &config.disks[2].partitions[0];
+    assert_eq!(paging.label, None);
+    assert_eq!(paging.fslabel.as_deref(), Some("PAGING"));
+    assert_eq!(paging.mounts[0].path, None);
+}
+
+#[test]
+fn ordinary_build_preserves_unicode_disk_layout_in_the_c_locale() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let host = "实验室";
+    put(root, "hosts/实验室.rb", "# host configuration\n");
+    put(
+        root,
+        "hosts/实验室/disks.rb",
+        "include_file '布局/数据.rb'\n",
+    );
+    put(
+        root,
+        "布局/数据.rb",
+        r#"disk :storage, device: :runtime do
+  gpt do
+    partition :data, size: :remaining, label: "项目分区" do
+      filesystem :ext4, label: "项目数据", mountpoint: "/项目 数据"
+    end
+  end
+end
+"#,
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dotm"))
+        .current_dir(root)
+        .env("XDG_CACHE_HOME", root.join(".test-cache"))
+        .env("LC_ALL", "C")
+        .args(["build", "--host", host])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let info: dotm::bundle::BundleInfo = serde_json::from_slice(&output.stdout).unwrap();
+    let bytes = fs::read(info.path).unwrap();
+    let bundle = dotm::bundle::read_verified(&bytes, &info.sha256).unwrap();
+    let disks = bundle.manifest.disks_config().unwrap().unwrap();
+    assert_eq!(bundle.manifest.host, host);
+    assert_eq!(disks.source.path, "hosts/实验室/disks.rb");
+    let data = &disks.disks[0].partitions[0];
+    assert_eq!(data.label.as_deref(), Some("项目分区"));
+    assert_eq!(data.fslabel.as_deref(), Some("项目数据"));
+    assert_eq!(data.mounts[0].path.as_deref(), Some("/项目 数据"));
 }

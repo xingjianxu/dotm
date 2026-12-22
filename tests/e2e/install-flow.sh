@@ -105,7 +105,7 @@ RUBY
             echo 'Installer generation accepted a conflicting fstab declaration' >&2
             return 1
         fi
-        grep -Eq 'installation path conflict.*fstab' "$workspace/conflict.log"
+        grep -Eq 'disks conflicts with file "/etc/fstab".*declared at hosts/lab.rb:' "$workspace/conflict.log"
         [[ ! -e $output/conflict.sh ]]
     )
     cat > "$workspace/wrong/hosts/firmware.rb" <<'RUBY'
@@ -268,7 +268,7 @@ volume_identity() {
 reject_target_database_drift() {
     local root=$1 id=$2 state=$3
     shift 3
-    local db="$root/var/lib/dotm/state.db"
+    local db="$root/var/lib/dotm/state/state.db"
     local proof="$state/target-progress.json"
     local successful="install_id = '$id' AND name = 'a-initialize' AND status = 'succeeded'"
     mount -o subvol=@root /dev/vda2 "$root"

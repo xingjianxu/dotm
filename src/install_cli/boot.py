@@ -23,7 +23,7 @@ LOADER_CONF = "loader/loader.conf"
 ESP_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 UUID = r"[0-9a-fA-F]{4,36}(?:-[0-9a-fA-F]{1,12}){0,4}"
 NATIVE = "systemd-boot-native"
-NATIVE_BINDING = "/etc/dotm-install/boot-binding.json"
+NATIVE_BINDING = "/var/lib/dotm/boot-binding.json"
 NATIVE_LOADER = "EFI/systemd/systemd-bootx64.efi"
 NATIVE_UPDATE_UNIT = "systemd-boot-update.service"
 KERNEL_PARAM = r"[A-Za-z0-9][A-Za-z0-9_.-]*(?:=[A-Za-z0-9_.,:/@%+=-]+)?"
@@ -437,12 +437,18 @@ def native_binding(plan, binding):
             "esp_uuid": devices["esp"]["uuid"], "esp_partuuid": devices["esp"]["partuuid"]}
 
 
+def check_binding_directory(path):
+    info = path.stat()
+    require((info.st_uid, info.st_gid) == (0, 0) and stat.S_IMODE(info.st_mode) == 0o755,
+            "引导绑定父目录必须由 root:root 所有，权限为 0755")
+
+
 def check_native_binding(root, plan, binding):
     path = expected_file(protected_path(root, NATIVE_BINDING))
     info = path.stat()
-    require(info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o600
-            and all(parent.stat().st_uid == 0 and parent.stat().st_mode & 0o022 == 0
-                    for parent in (path.parent, path.parent.parent))
+    check_binding_directory(path.parent)
+    require((info.st_uid, info.st_gid, info.st_nlink) == (0, 0, 1)
+            and stat.S_IMODE(info.st_mode) == 0o600
             and load(path) == native_binding(plan, binding),
             "目标端引导绑定与已验证的根文件系统或 ESP 不一致")
 
@@ -450,6 +456,7 @@ def check_native_binding(root, plan, binding):
 def prepare(args):
     _, plan, root, binding = verified_binding(args)
     path = protected_path(root, NATIVE_BINDING, mkdir=True)
+    check_binding_directory(path.parent)
     if not path.exists():
         atomic(path, encode(native_binding(plan, binding)), 0o600)
     check_native_binding(root, plan, binding)

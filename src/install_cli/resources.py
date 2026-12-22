@@ -665,10 +665,15 @@ def verify_transaction(resources, index, workspace, keys):
 def stage_rust(root, resources, index, digest):
     if not index["rust"]:
         return
-    target = root / "var/lib/dotm-install-resources"
+    target = root / "var/lib/dotm/install-resources"
     require(root in target.resolve().parents and target.resolve() == target,
             "Rust 资源目标路径不安全")
     require(not target.is_symlink(), "Rust 资源目标路径不能是符号链接")
+    if target.parent.exists():
+        info = target.parent.stat()
+        require(target.parent.is_dir() and (info.st_uid, info.st_gid) == (0, 0)
+                and stat.S_IMODE(info.st_mode) == 0o755,
+                "Rust 资源父目录必须由 root:root 所有，权限为 0755")
     if target.exists():
         require(target.is_dir() and read_file(target / MANIFEST).decode("ascii").strip() == digest,
                 "既有 Rust 资源属于其他安装事务")
@@ -679,7 +684,9 @@ def stage_rust(root, resources, index, digest):
             require(file_digest(target / name) == file_digest(resources / name),
                     f"既有 Rust 资源内容不一致: {name}")
         return
-    target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    if not target.parent.exists():
+        target.parent.mkdir(mode=0o755)
+        target.parent.chmod(0o755)
     with tempfile.TemporaryDirectory(prefix=".dotm-rust-", dir=target.parent) as temp:
         staged = Path(temp) / "resources"
         shutil.copytree(resources / "rust", staged / "rust")
@@ -700,7 +707,7 @@ def check_target(root):
     for relative in ("etc", "etc/pacman.d", "etc/pacman.d/hooks", "etc/pacman.d/gnupg",
                      "var", "var/lib",
                      "var/lib/pacman", "var/lib/pacman/local",
-                     "var/lib/dotm-install-resources", "var/cache", "var/cache/pacman",
+                     "var/lib/dotm", "var/lib/dotm/install-resources", "var/cache", "var/cache/pacman",
                      "var/cache/pacman/pkg",
                      "var/log", "dev", "proc", "sys", "run", "tmp"):
         entry = root / relative

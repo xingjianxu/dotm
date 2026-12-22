@@ -75,13 +75,13 @@ def write_text(path, text, mode=0o644):
             pending.unlink(missing_ok=True)
 
 
-def run(argv, *, capture=False, check=True, env=None, stdin=None):
+def run(argv, *, capture=False, check=True, env=None, input=None):
     merged_env = {**os.environ, "LC_ALL": "C"}
     if env:
         merged_env.update(env)
     result = subprocess.run(
         [str(item) for item in argv],
-        stdin=stdin,
+        input=input,
         stdout=subprocess.PIPE if capture else sys.stderr,
         stderr=subprocess.PIPE if capture else sys.stderr,
         text=True,
@@ -272,6 +272,45 @@ def validate_plan(layout, install):
     }
 
 
+def repart_copy_source(extra):
+    if extra["fs"] != "swap" and extra.get("mounts"):
+        return extra["mounts"][0]["path"]
+    return None
+
+
+def prepare_repart_copy_sources(root, plan):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    for extra in plan["extras"]:
+        source = repart_copy_source(extra)
+        if source is None:
+            continue
+        components = source.removeprefix("/").split("/")
+        require(source.startswith("/") and all(part not in ("", ".", "..") for part in components),
+                f"无效的延迟分区 CopyFiles 来源目录: {source!r}")
+        try:
+            directory = os.open(root, flags)
+            try:
+                for part in components:
+                    created = False
+                    try:
+                        child = os.open(part, flags, dir_fd=directory)
+                    except FileNotFoundError:
+                        try:
+                            os.mkdir(part, mode=0o755, dir_fd=directory)
+                            created = True
+                        except FileExistsError:
+                            pass
+                        child = os.open(part, flags, dir_fd=directory)
+                    os.close(directory)
+                    directory = child
+                    if created:
+                        os.fchmod(directory, 0o755)
+            finally:
+                os.close(directory)
+        except OSError as error:
+            raise ImageError(f"无法准备延迟分区 CopyFiles 来源目录 {source!r}: {error}") from error
+
+
 def render_repart_configs(root_part, root_fixed_mib, extras):
     files = {}
     root_lines = [
@@ -299,8 +338,8 @@ def render_repart_configs(root_part, root_fixed_mib, extras):
         if partuuid:
             lines.append(f"UUID={partuuid}")
         lines.append(f"Format={extra['fs']}")
-        if extra["fs"] != "swap" and extra.get("mounts"):
-            lines.append(f"CopyFiles={extra['mounts'][0]['path']}:/")
+        if (source := repart_copy_source(extra)) is not None:
+            lines.append(f"CopyFiles={source}:/")
         if extra["size"] == "remaining":
             lines.append("Weight=1000")
         else:
@@ -470,6 +509,25 @@ def emit_image_fstab(layout, plan, esp_uuid, root_uuid):
             source = f"PARTUUID={deferred[idx]}"
         lines.append(f"{source}\t{fstab_escape(target)}\t{fs}\t{fstab_escape(options)}\t0\t{passno}")
     return "\n".join(lines) + "\n"
+
+
+def publish_image_disks(installer, root, host, layout, plan, esp, system_root):
+    fstab_text = emit_image_fstab(layout, plan, esp[0], system_root[0])
+    identities = {plan["esp_index"]: esp, plan["root_index"]: system_root}
+    identities.update({item["index"]: ("", item["partuuid"]) for item in plan["extras"]})
+    records = []
+    for index, part in enumerate(layout["partitions"]):
+        uuid, partuuid = identities[index]
+        records.append("\t".join((plan["disk"], part["name"], part["fs"], uuid, partuuid)))
+    binding = "\n".join(records) + "\n"
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as expected:
+        expected.write(fstab_text)
+        expected.flush()
+        metadata = ["python3", "-I", installer]
+        run([*metadata, "fstab", root, expected.name, "write"])
+        run([*metadata, "disk-binding", root, host, "write"], input=binding)
+        run([*metadata, "fstab", root, expected.name, "verify"])
+        run([*metadata, "disk-binding", root, host, "verify"], input=binding)
 
 
 def write_snapper_configs(root, layout):
@@ -763,9 +821,10 @@ def build_image(args):
         run(["python3", "-I", description / "installer.py", "packages", resources, root_dir])
 
         write_snapper_configs(root_dir, layout)
-        fstab_text = emit_image_fstab(layout, plan, esp_uuid, root_uuid)
-        write_text(root_dir / "etc/fstab", fstab_text, 0o644)
         write_repart_configs(root_dir, plan)
+        publish_image_disks(description / "installer.py", root_dir, install["host"], layout, plan,
+                            (esp_uuid, blkid_value(esp_dev, "PART_ENTRY_UUID")),
+                            (root_uuid, blkid_value(root_dev, "PART_ENTRY_UUID")))
 
         identity_path = description / "identity.txt"
         if identity_path.is_file():
@@ -797,6 +856,7 @@ def build_image(args):
         run(["python3", "-I", description / "boot.py", "verify",
              root_dir, boot_plan_dir, "--no-variables"])
 
+        prepare_repart_copy_sources(root_dir, plan)
         run(["sync", "-f", boot_dir])
         run(["sync", "-f", root_dir])
         for target in reversed(mounted):

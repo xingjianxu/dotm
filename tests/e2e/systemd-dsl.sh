@@ -94,10 +94,10 @@ PY
 
 record 0 legacy-install remote admin-b 'mkdir -p /var/tmp/dsl66-legacy && bsdtar -xf - -C /var/tmp/dsl66-legacy usr/bin/dotm' < "$2"
 record 0 legacy-frame on_a 'dotm build | python frame.py'
-before=$(root b 'find /etc/systemd/system -name "*dsl66*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state.db ]]; then sha256sum /var/lib/dotm/state.db; fi')
+before=$(root b 'find /etc/systemd/system -name "*dsl66*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state/state.db ]]; then sha256sum /var/lib/dotm/state/state.db; fi')
 record 4 legacy-reject remote admin-b 'sudo -n /var/tmp/dsl66-legacy/usr/bin/dotm apply --bundle - --json' < "$out/legacy-frame.stdout"
 rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject.*
-[[ $before == "$(root b 'find /etc/systemd/system -name "*dsl66*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state.db ]]; then sha256sum /var/lib/dotm/state.db; fi')" ]]
+[[ $before == "$(root b 'find /etc/systemd/system -name "*dsl66*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state/state.db ]]; then sha256sum /var/lib/dotm/state/state.db; fi')" ]]
 
 verify() {
     remote "admin-$1" "sudo -n python - $(printf '%q' "$2")" <<'PY'

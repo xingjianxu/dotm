@@ -91,7 +91,7 @@ for path in sys.argv[2:]:
     assert change == {'attribute': 'content', 'before': 'redacted', 'after': 'redacted'}, change
 assert changes[sys.argv[2]]['backup_path'] == sys.argv[2] + '.bak.1', changes[sys.argv[2]]
 PY
-state_hash() { on_b 'sudo -n sha256sum /var/lib/dotm/state.db'; }
+state_hash() { on_b 'sudo -n sha256sum /var/lib/dotm/state/state.db'; }
 key=/etc/dotm/age/keys.txt
 record 0 state-before state_hash
 record 0 missing-key on_b "sudo -n mv '$key' '$key.away'"
@@ -115,9 +115,9 @@ cmp <(dotm decrypt "$base/whole.bak.1") <(printf 'private-retired-whole-20\0\376
 cmp <(dotm decrypt "$user_path/rendered.bak") <(printf 'private-retired-rendered-20\n')
 [[ $(stat -c '%a' "$base/whole.bak.1") == 600 ]]
 [[ $(stat -c '%U:%a' "$user_path/rendered") == alice:600 ]]
-sqlite3 /var/lib/dotm/state.db \
+sqlite3 /var/lib/dotm/state/state.db \
   "SELECT count(*) FROM managed_resource_declarations WHERE json_extract(attributes,'$.sensitive')=1 AND json_extract(attributes,'$.content_sha256') IS NULL AND path IN ('$base/whole','$user_path/rendered');" | grep -qx 2
-if grep -qaF 'private-' /var/lib/dotm/state.db; then exit 1; fi
+if grep -qaF 'private-' /var/lib/dotm/state/state.db; then exit 1; fi
 BASH
 record 0 replay on_a 'dotm apply --host lab --sudo --json'
 record 0 no-duplicate on_b "sudo -n test ! -e '$base/whole.bak.2' && sudo -n test ! -e '$user_path/rendered.bak.1'"
@@ -206,7 +206,7 @@ record 0 failure-fixture on_b "sudo -n mkdir -p '$base/limited' && sudo -n mount
 on_a 'cat >> hosts/lab.rb' <<RUBY
 file '$base/limited/blocked', content: secret('@/secrets/whole.age'), mode: 0o600
 RUBY
-last_success() { on_b "sudo -n sqlite3 /var/lib/dotm/state.db \"SELECT bundle_sha256 FROM apply_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1\""; }
+last_success() { on_b "sudo -n sqlite3 /var/lib/dotm/state/state.db \"SELECT bundle_sha256 FROM apply_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1\""; }
 record 0 before-failure last_success
 record 1 backup-failure on_a 'dotm apply --host lab --sudo --json'
 record 0 after-failure last_success
@@ -217,7 +217,7 @@ record 0 retry on_a 'dotm apply --host lab --sudo --json'
 record 0 recovered-backup on_b "sudo -n bash -c 'dotm decrypt \"$base/limited/blocked.bak.1\" | cmp - <(head -c 983040 /dev/zero)'"
 # The file can be published before its completion transaction reports a failure.
 # A later ordinary declaration must still protect the old bytes and their backup.
-record 0 checkpoint-fixture on_b "sudo -n sqlite3 /var/lib/dotm/state.db \"CREATE TRIGGER i20_failure BEFORE INSERT ON apply_run_resources WHEN NEW.path='$base/unrecorded' BEGIN SELECT RAISE(ABORT,'sensitive completion checkpoint'); END;\""
+record 0 checkpoint-fixture on_b "sudo -n sqlite3 /var/lib/dotm/state/state.db \"CREATE TRIGGER i20_failure BEFORE INSERT ON apply_run_resources WHEN NEW.path='$base/unrecorded' BEGIN SELECT RAISE(ABORT,'sensitive completion checkpoint'); END;\""
 on_a "cp hosts/lab.rb private/before-checkpoint && cat >> hosts/lab.rb" <<RUBY
 file '$base/unrecorded', content: secret('@/secrets/whole.age'), mode: 0o600
 RUBY
@@ -225,7 +225,7 @@ record 1 checkpoint-failure on_a 'dotm apply --host lab --sudo --json'
 record 0 still-sensitive on_b "sudo -n bash -s -- '$base'" <<'BASH'
 cmp "$1/unrecorded" <(printf 'private-whole-20\0\377\n')
 BASH
-record 0 checkpoint-release on_b "sudo -n sqlite3 /var/lib/dotm/state.db 'DROP TRIGGER i20_failure;'"
+record 0 checkpoint-release on_b "sudo -n sqlite3 /var/lib/dotm/state/state.db 'DROP TRIGGER i20_failure;'"
 on_a "cp private/before-checkpoint hosts/lab.rb && cat >> hosts/lab.rb" <<RUBY
 file '$base/unrecorded', content: 'ordinary-probe', mode: 0o600
 RUBY

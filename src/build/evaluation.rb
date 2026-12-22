@@ -34,6 +34,7 @@ module Dotm
       @modules = Modules.new(self)
       @ports = PortRegistry.new(self)
       @inspect_imports = mode == "import"
+      @compile_disks = mode == "build"
       @install_connections = {} if mode == "install"
       @workspace = Dir.pwd
       @declarations = []
@@ -57,6 +58,7 @@ module Dotm
         ports.close_catalog!
         if @initial_calls.empty?
           precollect_ports
+          disks = disks_declaration if @compile_disks
           Context.new(self, @entry, @initial_calls, @initial_user).evaluate(default_boot: !@install_connections.nil?)
         else
           analysis = unit_analysis(@entry, "feature")
@@ -67,6 +69,7 @@ module Dotm
         end
         modules.evaluate
         declare_account_sudo
+        declare(disks) if disks
         port_entries = ports.finalize!(check_conflicts: !@inspect_imports)
       end
       {
@@ -85,6 +88,18 @@ module Dotm
           read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort,
           builtin_definitions: @builtin_definitions, reusable: reusable}
       }
+    end
+
+    def disks_declaration
+      path = "hosts/#{host}/disks.rb"
+      independent = path if present?(path)
+      source = read_code(@entry.path).dup.force_encoding(Encoding::UTF_8)
+      files = DotmDisk::Files.new(evaluation: self)
+      _, config = DotmDisk.declared_layout(host, files, @entry.path, source, independent)
+      return unless config
+
+      {kind: "disks", arguments: [], attributes: {disks: config.fetch(:disks)},
+        target_user: nil, source: config.fetch(:source), feature_calls: []}
     end
 
     def record_install_connections(connections)
@@ -233,10 +248,14 @@ module Dotm
         raise EvaluationError, "#{operation} path leaves workspace: #{path.inspect}"
       end
 
-      @workspace_resource_reads[path] = true
+      track_workspace_containment(path)
       read_resource(path)
     rescue SystemCallError => error
       raise EvaluationError, "cannot read #{path}: #{logical_message(error.message)}"
+    end
+
+    def track_workspace_containment(path)
+      @workspace_resource_reads[path] = true
     end
 
     def read_code(path, builtin_resources: nil)

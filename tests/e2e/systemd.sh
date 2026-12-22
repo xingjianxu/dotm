@@ -162,10 +162,10 @@ for node in a b; do
 done
 manifest second yes yes
 root a 'touch /run/dotm-systemd16/fail-reload'
-root a 'sqlite3 /var/lib/dotm/state.db "select max(id) from apply_runs where status = '\''succeeded'\''"' > "$out/success-before"
+root a 'sqlite3 /var/lib/dotm/state/state.db "select max(id) from apply_runs where status = '\''succeeded'\''"' > "$out/success-before"
 record 1 reload-failed apply_a
-record 0 failed-state root a 'sqlite3 /var/lib/dotm/state.db "select account, status, path from pending_actions order by account, path"'
-root a 'sqlite3 /var/lib/dotm/state.db "select max(id) from apply_runs where status = '\''succeeded'\''"' > "$out/success-after"
+record 0 failed-state root a 'sqlite3 /var/lib/dotm/state/state.db "select account, status, path from pending_actions order by account, path"'
+root a 'sqlite3 /var/lib/dotm/state/state.db "select max(id) from apply_runs where status = '\''succeeded'\''"' > "$out/success-after"
 cmp "$out/success-before" "$out/success-after"
 python3 - "$out/reload-failed.stdout" <<'PY'
 import json, sys
@@ -209,7 +209,7 @@ PY
 record 0 withdraw-a root a "/usr/bin/dotm apply --bundle - --json < '$repo/withdrawal.raw'"
 verify_log a 1 0 "$out/a-withdraw.trace"
 # shellcheck disable=SC2016
-record 0 removed-a root a 'test ! -L /etc/systemd/system/dotm-obsolete16.timer && test "$(sqlite3 /var/lib/dotm/state.db "select count(*) from deletion_events where path like '\''%dotm-obsolete16.timer'\''")" = 1'
+record 0 removed-a root a 'test ! -L /etc/systemd/system/dotm-obsolete16.timer && test "$(sqlite3 /var/lib/dotm/state/state.db "select count(*) from deletion_events where path like '\''%dotm-obsolete16.timer'\''")" = 1'
 record 0 keeps-running-a verify_unit a
 record 0 unchanged-b apply_b
 verify_log b 0 0 "$out/b-unchanged.trace"

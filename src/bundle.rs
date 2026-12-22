@@ -16,10 +16,13 @@ use crate::packages::{self, Declarations};
 use crate::secrets::workspace::{self as secrets, SecretItem};
 
 mod cache;
+mod disks;
 pub use cache::{
     BuildOutput, BuiltBundle, BundleInfo, BundleSelector, Cache, LocatedBundle,
     lock_workspace_preview, lock_workspace_reader,
 };
+
+pub use disks::{DisksConfig, DisksDisk, DisksMount, DisksPartition};
 
 pub const MAX_BUNDLE_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
@@ -33,6 +36,7 @@ pub const ACCOUNT_SUDOERS: &str = "account_sudoers";
 const MODULE_CAPABILITY: &str = "module_resource_resolution";
 const ACTION_CAPABILITY: &str = "action";
 const ACTION_ON_INSTALL_CAPABILITY: &str = "action_on_install";
+pub const DISKS_FSTAB_CAPABILITY: &str = "disks_fstab";
 pub const BOOT_SYSTEMD_CAPABILITY: &str = "boot_systemd";
 pub const BOOT_KERNEL_PARAMS_MAX_BYTES: usize = 1536;
 const SYMLINK_VALIDATE_CAPABILITY: &str = "symlink_validate";
@@ -81,6 +85,10 @@ pub struct Manifest {
 impl Manifest {
     pub fn boot_config(&self) -> Result<Option<BootConfig<'_>>, String> {
         read_boot_config(&self.host, &self.declarations)
+    }
+
+    pub fn disks_config(&self) -> Result<Option<DisksConfig>, String> {
+        disks::read_disks_config(&self.host, &self.declarations)
     }
 
     fn is_current_format(&self) -> bool {
@@ -318,6 +326,7 @@ fn required_capabilities<C: HasSecretFormat>(
             })
             .then_some(ACTION_ON_INSTALL_CAPABILITY),
         declared("boot").then_some(BOOT_SYSTEMD_CAPABILITY),
+        declared("disks").then_some(DISKS_FSTAB_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
         declarations
             .iter()
@@ -687,9 +696,23 @@ pub fn encode_sync(workspace: &Path, host: &str) -> Result<EvaluatedBundle, Bund
 pub fn encode_installation(
     workspace: &Path,
     host: &str,
+    disks: &DisksConfig,
 ) -> Result<InstallationBundle, BundleError> {
-    let evaluation =
+    let mut evaluation =
         crate::build::evaluate_installation(workspace, host).map_err(BundleError::Build)?;
+    evaluation.declarations.push(Declaration {
+        kind: "disks".to_owned(),
+        arguments: Vec::new(),
+        attributes: BTreeMap::from([(
+            "disks".to_owned(),
+            serde_json::to_value(&disks.disks).map_err(io::Error::other)?,
+        )]),
+        target_user: None,
+        source: disks.source.clone(),
+        feature_calls: Vec::new(),
+        module_origin: None,
+        content: None,
+    });
     encode_with_inputs(workspace, evaluation)
 }
 
@@ -742,6 +765,7 @@ fn encode(
         read_boot_config(&evaluation.host, &evaluation.declarations).map_err(invalid)?,
         &packages,
     )?;
+    disks::read_disks_config(&evaluation.host, &evaluation.declarations).map_err(invalid)?;
     validate_sysusers(&evaluation.declarations)?;
     validate_account_sudoers(&evaluation.declarations, &packages)?;
     let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
@@ -1173,6 +1197,7 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     }
     let packages = Declarations::read(&manifest.declarations).map_err(invalid)?;
     validate_boot_packages(manifest.boot_config().map_err(invalid)?, &packages)?;
+    manifest.disks_config().map_err(invalid)?;
     validate_sysusers(&manifest.declarations)?;
     validate_account_sudoers(&manifest.declarations, &packages)?;
     let required = required_capabilities(

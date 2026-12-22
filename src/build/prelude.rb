@@ -1,3 +1,5 @@
+# encoding: UTF-8
+
 # Keep the protocol on the original stdout descriptor. Ruby scripts and their
 # own subprocesses can use stdout normally without writing into the protocol.
 protocol = STDOUT.dup

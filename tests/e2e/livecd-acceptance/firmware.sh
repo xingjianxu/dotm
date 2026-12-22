@@ -7,7 +7,7 @@ phase=${1:-}
 scenario=${2:-}
 host=t2$scenario
 fixture=/root/t2
-boot_binding=/etc/dotm-install/boot-binding.json
+boot_binding=/var/lib/dotm/boot-binding.json
 trap 'printf "%s %s failed at %s:%s (exit %s)\n" "$phase" "$scenario" "${BASH_SOURCE[0]##*/}" "$LINENO" "$?" >&2' ERR
 
 case $scenario in

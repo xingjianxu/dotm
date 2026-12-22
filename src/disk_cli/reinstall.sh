@@ -574,7 +574,7 @@ reinstall_mount_relative() {
 # backing mount. Keep a proof outside the root before any source is deleted.
 reinstall_snapper_proof() {
   local s=$1 name=${S_NAME[$1]} source=${S_SOURCE[$1]} store=${S_STORE[$1]} mount part
-  local config=/etc/snapper/configs/$name owner=/var/lib/dotm-disk/config.$name file digest identity prior uuid
+  local config=/etc/snapper/configs/$name owner=/var/lib/dotm/snapper/config.$name file digest identity prior uuid
   local -a record=() parents=()
   local -A allowed=()
   part=${M_PART[source]}
@@ -651,7 +651,7 @@ reinstall_check_old_snapper() {
   done
   (( has_retained_btrfs )) || return 0
   [[ ${REINSTALL_DISK_ACTION[REINSTALL_SYSTEM_DISK]} == keep ]] || return 0
-  for logical in /etc/snapper/configs /var/lib/dotm-disk; do
+  for logical in /etc/snapper/configs /var/lib/dotm/snapper; do
     mount=$(reinstall_path_mount "$logical") || exit $?
     [[ ${REINSTALL_MOUNT_ACTION[mount]} == rebuild ]] || continue
     if reinstall_mount_rebuilt "$mount"; then continue; fi
@@ -680,7 +680,7 @@ reinstall_check_snapper_proofs() {
       die "${S_NAME[s]} 的快照历史自预览后发生变化"
     source=${S_SOURCE[s]}
     config=$(reinstall_path_mount "/etc/snapper/configs/${S_NAME[s]}") || exit $?
-    owner=$(reinstall_path_mount "/var/lib/dotm-disk/config.${S_NAME[s]}") || exit $?
+    owner=$(reinstall_path_mount "/var/lib/dotm/snapper/config.${S_NAME[s]}") || exit $?
     if reinstall_mount_rebuilt "$source" || reinstall_mount_rebuilt "$config" || reinstall_mount_rebuilt "$owner"; then
       # The authenticated plan already verified these original paths. After a
       # checkpoint their old content may no longer be reachable.

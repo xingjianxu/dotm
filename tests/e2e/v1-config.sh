@@ -11,7 +11,7 @@ run=$1
 out=$(mktemp -d "$run/v1-config.XXXXXXXX")
 tag=${out##*/}
 config=$run/current/ssh_config
-db=/var/lib/dotm/state.db
+db=/var/lib/dotm/state/state.db
 machine=/etc/dotm/config.toml
 target=/var/tmp/$tag
 trap 'printf "Stopped at line %s. Evidence in %s\n" "$LINENO" "$out" >&2' ERR

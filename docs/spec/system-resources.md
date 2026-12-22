@@ -52,7 +52,7 @@
 
 预览显示现有路径、目标路径及计划操作。应用在主机锁内安装本轮声明的软件包，核对所需 shell 可执行且已登记于 `/etc/shells`。账号属性、配置文件、systemd 与动作处理完毕后，使用 `/usr/bin/usermod --shell` 切换并回读确认。已使用目标路径的账号无需再次切换。需要切换时使用管理员权限。
 
-设置 `on_withdrawal:` 并实际完成切换后，dotm 在仅管理员可写的 `/var/lib/dotm-login-shells/state.db` 记录账号名、UID、受管路径和撤回路径。撤回声明时，账号身份及当前路径仍与记录匹配才切至撤回路径。用户手工改换 shell 或账号身份变化时保留实机状态。调用 `login_shell(nil)` 会解除管理并清除撤回登记，保留现有登录 shell。中断后，dotm 在锁内按实际账号及路径核对待完成操作，再决定是否重试。
+设置 `on_withdrawal:` 并实际完成切换后，dotm 在仅管理员可写的 `/var/lib/dotm/login-shells.db` 记录账号名、UID、受管路径和撤回路径。撤回声明时，账号身份及当前路径仍与记录匹配才切至撤回路径。用户手工改换 shell 或账号身份变化时保留实机状态。调用 `login_shell(nil)` 会解除管理并清除撤回登记，保留现有登录 shell。中断后，dotm 在锁内按实际账号及路径核对待完成操作，再决定是否重试。
 
 <a id="packages"></a>
 
@@ -252,6 +252,6 @@ action "reload-nginx",
 
 `action` 接受 `on_install: :run` 或 `:skip`，默认 `:skip`。安装器完成静态资源写入与验证后，以声明的身份运行选中的动作。每个新安装标识会运行一次 `:run` 动作，保留家目录且监听文件内容相同时也会执行。同一安装标识重试时，已记录成功的动作返回 `already_succeeded`。失败或结果未知的动作可以重试，动作编写者须保证重复执行安全。被跳过的动作返回 `skipped_install`，携带声明来源，且不进入普通应用的待执行记录。
 
-安装期动作和 `validate:` 命令收到 `DOTM_INSTALL_MODE=1`、`SYSTEMD_OFFLINE=1` 和 `DOTM_INSTALL_RUST_DIST_DIR=/var/lib/dotm-install-resources/rust`。安装期运行环境没有外部网络与 LiveCD 运行时套接字。正常 `apply` 继续按 `watch` 触发。安装报告用退出状态、动作名称、目标账户和声明来源定位失败，且省略子进程输出。
+安装期动作和 `validate:` 命令收到 `DOTM_INSTALL_MODE=1`、`SYSTEMD_OFFLINE=1` 和 `DOTM_INSTALL_RUST_DIST_DIR=/var/lib/dotm/install-resources/rust`。安装期运行环境没有外部网络与 LiveCD 运行时套接字。正常 `apply` 继续按 `watch` 触发。安装报告用退出状态、动作名称、目标账户和声明来源定位失败，且省略子进程输出。
 
 安装期用目标系统的 `systemctl --root=/` 写入和回读启用链接。用户级配置使用目标账号家目录下的 `.config`，linger 使用 logind 的磁盘标记。安装期求值 `refuse_if_active` 时，检查目标系统已启用或声明将启用的冲突服务。运行状态、即时启停、管理器重载和即时 `systemd-tmpfiles --create` 在安装期记为跳过。启用的单元在对应管理器启动后加载，tmpfiles 声明由启动流程处理。

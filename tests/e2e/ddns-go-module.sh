@@ -342,7 +342,7 @@ cmp "$out/b-existing.stdout" "$out/b-restore.stdout"
 for guest in a b; do
     record 0 "$guest-journal" root_guest "$guest" 'journalctl -b --no-pager -u ddns-go.service'
     record 0 "$guest-state-redacted" root_guest "$guest" \
-        "bash -c 'grep -aqF \"$token\" /var/lib/dotm/state.db; [[ \$? == 1 ]]'"
+        "bash -c 'grep -aqF \"$token\" /var/lib/dotm/state/state.db; [[ \$? == 1 ]]'"
     record 0 "$guest-package-unchanged" remote "$guest" 'sha256sum /etc/ddns-go/ddns-go.env /usr/lib/systemd/system/ddns-go.service'
     cmp "$out/$guest-package-config.stdout" "$out/$guest-package-unchanged.stdout"
 done

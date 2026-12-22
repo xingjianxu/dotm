@@ -298,7 +298,7 @@ if grep -Eq '^unexpected-|^invalid-post$' "$out/mock-results.stdout"; then
     echo 'Portal observed an unexpected request' >&2
     exit 1
 fi
-record 1 state-redacted root_b "grep -aqE 'imnu-fixture-(username|password|portal-authorization|response|malformed-secret)|previous-fixture-(user|password)' /var/lib/dotm/state.db*"
+record 1 state-redacted root_b "grep -aqE 'imnu-fixture-(username|password|portal-authorization|response|malformed-secret)|previous-fixture-(user|password)' /var/lib/dotm/state/state.db*"
 # Configuration archives are compressed. Inspect the uncompressed bytes as well.
 record 0 unpack-bundle zstd -dc "$out/fetch-bundle.stdout"
 if grep -aqE 'imnu-fixture-(username|password|portal-authorization|response|malformed-secret)|previous-fixture-(user|password)' "$out"/*.stdout "$out"/*.stderr; then

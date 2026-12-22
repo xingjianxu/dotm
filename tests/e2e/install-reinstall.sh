@@ -397,15 +397,15 @@ XML
 
     # Seed the ownership record format used by earlier dotm builds.
     mount -t btrfs -o subvolid=5 -- "${btrfs}2" "$top"
-    install -d -m 0700 -- "$top/@root/var/lib/dotm-disk"
+    install -d -m 0700 -- "$top/@root/var/lib/dotm/snapper"
     install -d -- "$top/@root/etc/snapper/configs"
     config=$top/@root/etc/snapper/configs/root
     printf 'SUBVOLUME="/"\nFSTYPE="btrfs"\n' > "$config"
     read -r config_sha _ < <(sha256sum -- "$config")
     printf 'lab\troot\t%s\t%s\t%s\n%s\n' "$filesystem_uuid" "$old_root_uuid" "$store_uuid" "$config_sha" \
-        > "$top/@root/var/lib/dotm-disk/config.root"
-    chmod 0600 -- "$top/@root/var/lib/dotm-disk/config.root"
-    owner=$top/@root/var/lib/dotm-disk/config.root
+        > "$top/@root/var/lib/dotm/snapper/config.root"
+    chmod 0600 -- "$top/@root/var/lib/dotm/snapper/config.root"
+    owner=$top/@root/var/lib/dotm/snapper/config.root
     cp -- "$owner" "$work/old-snapper-owner"
     umount -- "$top"
     sfdisk --dump "$btrfs" > btrfs.table
@@ -445,14 +445,14 @@ XML
     printf 'root:x:0:0:root:/root:/usr/bin/bash\n' > "$root/etc/passwd"
     printf 'root:x:0:\n' > "$root/etc/group"
     printf 'SNAPPER_CONFIGS=""\n' > "$root/etc/conf.d/snapper"
-    owner=$root/var/lib/dotm-disk/config.root
+    owner=$root/var/lib/dotm/snapper/config.root
     expected_failure '拒绝接管.*非空快照存储' \
         bash btrfs.sh setup --root "$root" --write-fstab "${bindings[@]}"
     [[ ! -e $owner ]]
     bash btrfs.sh setup --root "$root" --write-fstab --reinstall-state "$state" "${bindings[@]}"
     grep -Fxq 'SNAPPER_CONFIGS="root"' "$root/etc/conf.d/snapper"
     grep -Fxq -- "$(printf 'lab\troot\t%s\t%s\t%s' "$filesystem_uuid" "$new_root_uuid" "$store_uuid")" "$owner"
-    grep -Fxq -- "$old_root_uuid" "$root/var/lib/dotm-disk/history.root"
+    grep -Fxq -- "$old_root_uuid" "$root/var/lib/dotm/snapper/history.root"
     [[ $(subvol_uuid "$root/.snapshots/1/snapshot") == "$snapshot_uuid" ]]
     bash btrfs.sh unmount --root "$root" "${bindings[@]}"
 }

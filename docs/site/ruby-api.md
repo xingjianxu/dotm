@@ -138,7 +138,7 @@ host "workstation"                # 省略 ip 时完全交给 OpenSSH 配置解�
 
 ## 磁盘布局与快照 {#disks}
 
-用 `hosts/<host>/disks.rb` 或主机入口中的顶层 `disks do … end` 写磁盘声明。可选择安装盘预设、用 `gpt` 或 `mbr` 手写 `partition`、指定 `filesystem`、Btrfs 子卷、挂载点及 Snapper 策略。发起端在 `dotm disk generate` 和 `dotm installer build` 中求值磁盘声明。完整磁盘语法和离线操作步骤见[离线分区与 Snapper](./disks.md)。
+用 `hosts/<host>/disks.rb` 或主机入口中的顶层 `disks do … end` 写磁盘声明。可选择安装盘预设、用 `gpt` 或 `mbr` 手写 `partition`、指定 `filesystem`、Btrfs 子卷、挂载点及 Snapper 策略。发起端在普通配置包和安装产物中求值磁盘声明。日常部署使用磁盘身份和挂载元数据管理目标的 `/etc/fstab`。完整磁盘语法、日常挂载和离线操作步骤见[磁盘布局、挂载与 Snapper](./disks.md)。
 
 主机入口可用 `boot bootloader: :systemd_boot, kernels: [:linux], kernel_params: []` 管理原生 systemd-boot 菜单。`kernels:` 默认为 Arch 官方 `linux`，首项作为默认启动内核。`kernel_params:` 按声明顺序应用到各启动项，默认为空数组。自定义参数及其分隔空格合计至多 1536 字节。`dotm installer build` 与普通的 `dotm plan`、`dotm apply` 读取同一声明。省略时，安装使用默认的 `linux` 内核和空启动参数。
 

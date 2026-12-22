@@ -367,7 +367,7 @@ install_target_state() {
 
 install_preflight_state() {
     (( INSTALL_LEVEL >= 2 )) || return 0
-    local logical=/var/lib/dotm/state.db row path phase=precheck
+    local logical=/var/lib/dotm/state/state.db row path phase=precheck
     if (( INSTALL_LEVEL >= 3 )); then phase=preverify; fi
     row=$(reinstall_path_mount "$logical") || return
     reinstall_open_inspection "$row"
@@ -375,6 +375,28 @@ install_preflight_state() {
     python3 -I "$INSTALL_DIR/install_state.py" "$phase" "$CLEANUP_TEMP" "$INSTALL_STATE" \
         "$HOST" "$INSTALL_ID" "$INSTALL_BUNDLE_SHA" "$path" || return
     reinstall_close_inspection
+}
+
+install_disk_binding() {
+    local mode=$1 i details key value kind uuid partuuid records
+    local -a fields=()
+    for i in "${!P_DISK[@]}"; do
+        details=$(blkid -p -s TYPE -s UUID -s PART_ENTRY_UUID -o export -- "${VERIFIED_PATH[i]}") || return
+        kind='' uuid='' partuuid=''
+        while IFS='=' read -r key value; do
+            case $key in
+                TYPE) kind=$value ;;
+                UUID) uuid=$value ;;
+                PART_ENTRY_UUID) partuuid=$value ;;
+            esac
+        done <<< "$details"
+        if [[ $kind != "${P_FS[i]}" || $uuid != "${VERIFIED_UUID[i]}" || ! $partuuid ]]; then
+            die "磁盘绑定前分区身份发生变化: ${D_NAME[P_DISK[i]]}/${P_NAME[i]}"
+        fi
+        fields+=("${D_NAME[P_DISK[i]]}" "${P_NAME[i]}" "$kind" "$uuid" "$partuuid")
+    done
+    printf -v records '%s\t%s\t%s\t%s\t%s\n' "${fields[@]}"
+    install_metadata disk-binding "$INSTALL_ROOT" "$HOST" "$mode" <<< "${records%$'\n'}"
 }
 
 install_configure() {
@@ -681,8 +703,9 @@ install_run() {
     fi
     if ((INSTALL_LEVEL < 3)); then
         install_stage configure || return
-        if (( ${#S_NAME[@]} )); then setup_installed_snapper "$INSTALL_ROOT" "$INSTALL_STATE/disk" || return; fi
         install_metadata fstab "$INSTALL_ROOT" "$INSTALL_DIR/fstab.expected" write || return
+        install_disk_binding write || return
+        if (( ${#S_NAME[@]} )); then setup_installed_snapper "$INSTALL_ROOT" "$INSTALL_STATE/disk" || return; fi
         install_configure || return
         install_sync_target || return
         install_checkpoint 3 || return
@@ -699,6 +722,7 @@ install_run() {
     install_target_state verify || return
     ensure_existing_mounts "$INSTALL_ROOT" 1
     install_metadata fstab "$INSTALL_ROOT" "$INSTALL_DIR/fstab.expected" verify || return
+    install_disk_binding verify || return
     install_metadata login-verify "$INSTALL_ROOT" "$INSTALL_LOGIN_ACCOUNT" || return
     install_check_key_path "$INSTALL_ROOT/etc/dotm/age/keys.txt" 1 || return
     boot_verify "$INSTALL_ROOT" "$INSTALL_BOOT_PLAN" >/dev/null || return

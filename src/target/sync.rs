@@ -786,15 +786,9 @@ fn path_error(path: &Path, error: io::Error) -> io::Error {
 }
 
 fn reserved(path: &Path) -> bool {
-    [
-        "/etc/dotm/age",
-        "/var/lib/dotm",
-        "/var/lib/dotm-login-shells",
-        "/var/lib/dotm-install",
-        "/run/dotm",
-    ]
-    .iter()
-    .any(|root| path.starts_with(root))
+    ["/etc/dotm/age", "/var/lib/dotm", "/run/dotm"]
+        .iter()
+        .any(|root| path.starts_with(root))
 }
 
 fn reserved_name(name: &std::ffi::OsStr) -> bool {

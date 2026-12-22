@@ -18,7 +18,7 @@ rust_dist=$(realpath -e -- "$3")
 codex_probe=$(realpath -e -- "$4")
 pacman_sync=$(realpath -e -- "$5")
 [[ $root == /var/tmp/*/root && -f $root/etc/arch-release && $(stat -c %u "$root") == 0 ]]
-[[ ! -e $root/home/c2alice && ! -e $root/var/lib/dotm-install-resources && ! -S $root/run/systemd/private ]]
+[[ ! -e $root/home/c2alice && ! -e $root/var/lib/dotm/install-resources && ! -S $root/run/systemd/private ]]
 [[ -x $root/usr/bin/codex && -r $rust_dist/official/dist/channel-rust-stable.toml.sha256 ]]
 [[ ! -e $root/usr/bin/ruby && ! -e $root/var/lib/pacman/sync/core.db && ! -e $root/var/lib/pacman/sync/extra.db ]]
 [[ -s $pacman_sync/core.db && -s $pacman_sync/extra.db ]]
@@ -39,7 +39,7 @@ firewall=/etc/nftables.conf
 caddy=/etc/caddy/Caddyfile
 auth=$home/.codex/auth.json
 manifest=$home/.config/dotm/rust-toolchains.json
-rust_resources=$root/var/lib/dotm-install-resources
+rust_resources=$root/var/lib/dotm/install-resources
 first_id=0123456789abcdef0123456789abcdef
 reinstall_id=abcdef0123456789abcdef0123456789
 component_id=77777777777777777777777777777777
@@ -82,7 +82,7 @@ guest_state() {
     nft -s list ruleset
     local path
     for path in /etc/hostname /etc/locale.conf /etc/locale.gen /etc/caddy/Caddyfile \
-        /etc/nftables.conf /var/lib/dotm/state.db; do
+        /etc/nftables.conf /var/lib/dotm/state/state.db; do
         if [[ -f $path ]]; then sha256sum -- "$path"; else printf '%s absent\n' "$path"; fi
     done
     systemctl show -p ActiveState -p MainPID \

@@ -58,7 +58,7 @@ build() {
         jq -n --arg version "$version" --arg sha "$sha" --arg digest "${digest%% *}" \
             --arg tag "$tag" --argjson pkgrel "$pkgrel" --arg filename "${package##*/}" '
             {schema: 1, $version, $pkgrel, git_sha: $sha, sha256: $digest, $tag,
-              arch: "x86_64", capabilities: ["bundle-v1", "bundle-v2", "install-apply-v1", "workspace-age-key", "secret-paths", "boot_systemd", "account_sudoers"],
+              arch: "x86_64", capabilities: ["bundle-v1", "bundle-v2", "install-apply-v1", "workspace-age-key", "secret-paths", "boot_systemd", "account_sudoers", "disks_fstab"],
               url: "https://github.com/xingjianxu/dotm/releases/download/\($tag)/\($filename)"}
         ' >"$staging/manifest.json"
         mv -nT -- "$staging" "$output"
@@ -125,7 +125,7 @@ verify_resources() (
 )
 
 smoke() {
-    local package=$1 manifest=$2 installed state=/var/lib/dotm/state.db pkgver version git_sha digest
+    local package=$1 manifest=$2 installed state=/var/lib/dotm/state/state.db pkgver version git_sha digest
     [[ $EUID == 0 ]] || die 'run the package smoke check as root in an isolated Arch guest or container'
     if pacman -Q dotm >/dev/null 2>&1 || getent group dotm >/dev/null ||
         [[ -e /var/lib/dotm || -e /run/dotm || -e /usr/share/dotm || -L /usr/share/dotm ]]; then
@@ -144,7 +144,8 @@ smoke() {
     verify_resources
     getent group dotm
     [[ $(stat -c '%U:%G %a' /usr/bin/dotm) == 'root:root 755' &&
-        $(stat -c '%U:%G %a' /var/lib/dotm) == 'root:dotm 2775' &&
+        $(stat -c '%U:%G %a' /var/lib/dotm) == 'root:root 755' &&
+        $(stat -c '%U:%G %a' /var/lib/dotm/state) == 'root:dotm 2775' &&
         $(stat -c '%U:%G %a' /run/dotm) == 'root:dotm 2775' &&
         $(stat -c '%U:%G %a' /run/dotm/apply.lock) == 'root:dotm 660' &&
         $(stat -c '%U:%G %a' "$state") == 'root:dotm 664' ]] || die 'sysusers, tmpfiles or state hook did not initialize expected paths'
@@ -152,7 +153,7 @@ smoke() {
         die 'initialized state database does not match an empty rollback-journal database'
     printf '%s\n' "$installed"
     /usr/bin/dotm --version
-    stat -c '%n %U:%G %a' /var/lib/dotm /run/dotm /run/dotm/apply.lock "$state"
+    stat -c '%n %U:%G %a' /var/lib/dotm /var/lib/dotm/state /run/dotm /run/dotm/apply.lock "$state"
 }
 
 [[ $# == 3 ]] || die 'usage: build-arch.sh build SOURCE_REF OUTPUT_DIR | smoke PACKAGE MANIFEST'

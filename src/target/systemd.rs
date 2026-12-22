@@ -358,6 +358,9 @@ pub(super) fn plan(
     let mut tmpfiles = BTreeMap::new();
     for resource in &report.resources {
         let path = &resource.desired.path;
+        if path == Path::new(super::disks::FSTAB) && report.disks.is_none() {
+            continue;
+        }
         // A retired EnvironmentFile stays present until the manager has
         // reloaded the drop-in removal. Clearing it then needs no reload.
         if resource.desired.kind.kind() != ResourceKind::Directory
@@ -1213,6 +1216,9 @@ fn watch(
     changed: bool,
     installing: bool,
 ) {
+    if installing && path == Path::new(super::disks::FSTAB) {
+        return;
+    }
     if path != Path::new(environment::SYSTEM_ENVIRONMENT)
         && could_be_user_path(path)
         && !managers.values().any(|manager| affects(manager, path))
@@ -1274,6 +1280,9 @@ fn could_be_user_path(path: &Path) -> bool {
 }
 
 fn affects(manager: &Manager, path: &Path) -> bool {
+    if path == Path::new(super::disks::FSTAB) {
+        return manager.user.is_none();
+    }
     if path == Path::new(environment::SYSTEM_ENVIRONMENT) {
         return manager.user.is_some();
     }

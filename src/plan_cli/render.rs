@@ -225,7 +225,21 @@ pub(super) fn host(
         )?;
     }
     work |= section(out, ui, "账号", &accounts(report, planning, ui.verbose))?;
-    work |= section(out, ui, "资源", &resources(changes, planning, ui.verbose))?;
+    let disks_managed = report["disks"].is_object();
+    work |= section(
+        out,
+        ui,
+        "资源",
+        &resources(changes, planning, ui.verbose, disks_managed),
+    )?;
+    if disks_managed {
+        work |= section(
+            out,
+            ui,
+            "磁盘",
+            &disks(&report["disks"], phase, status.success()),
+        )?;
+    }
     work |= section(out, ui, "服务", &services(report, planning, ui.verbose))?;
     if planning {
         work |= section(out, ui, "环境", &environment(report, ui.verbose))?;
@@ -419,7 +433,7 @@ fn packages(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
     rows
 }
 
-fn resources(changes: &[Value], planning: bool, verbose: bool) -> Vec<Row> {
+fn resources(changes: &[Value], planning: bool, verbose: bool, disks_managed: bool) -> Vec<Row> {
     changes
         .iter()
         .filter_map(|change| {
@@ -472,12 +486,20 @@ fn resources(changes: &[Value], planning: bool, verbose: bool) -> Vec<Row> {
             if planning {
                 for diff in items(&change["diff"]) {
                     if let Some(attribute) = diff["attribute"].as_str() {
-                        row.details.push(resource_difference(
-                            attribute,
-                            &diff["before"],
-                            &diff["after"],
-                            verbose,
-                        ));
+                        if attribute == "content"
+                            && disks_managed
+                            && change["path"] == dotm::target::DISKS_FSTAB_PATH
+                        {
+                            row.details
+                                .extend(fstab_differences(&diff["before"], &diff["after"]));
+                        } else {
+                            row.details.push(resource_difference(
+                                attribute,
+                                &diff["before"],
+                                &diff["after"],
+                                verbose,
+                            ));
+                        }
                     }
                 }
             }
@@ -489,6 +511,71 @@ fn resources(changes: &[Value], planning: bool, verbose: bool) -> Vec<Row> {
             Some(row)
         })
         .collect()
+}
+
+fn fstab_differences(before: &Value, after: &Value) -> Vec<String> {
+    // Show the lines that differ while retaining the order within each version.
+    let before = before.as_str().unwrap_or_default();
+    let after = after.as_str().unwrap_or_default();
+    let lines = |old: &str, new: &str, prefix: char| {
+        let mut remaining = std::collections::BTreeMap::new();
+        for line in old.lines() {
+            *remaining.entry(line).or_insert(0usize) += 1;
+        }
+        new.lines()
+            .filter_map(|line| {
+                if let Some(count) = remaining.get_mut(line)
+                    && *count > 0
+                {
+                    *count -= 1;
+                    None
+                } else {
+                    Some(format!("{prefix} {}", clean(line)))
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut diff = lines(after, before, '-');
+    diff.extend(lines(before, after, '+'));
+    if diff.is_empty() {
+        diff.push("挂载条目顺序或换行已变更".into());
+    }
+    diff
+}
+
+fn disks(disk: &Value, phase: Phase, succeeded: bool) -> Vec<Row> {
+    let applied = phase == Phase::Applied && succeeded;
+    let mut rows = Vec::new();
+    for activation in items(&disk["activations"]) {
+        let unit = clean(string(&activation["unit"], ""));
+        let title = match activation["mountpoint"].as_str() {
+            Some(path) if applied => format!("已核验挂载 {}", clean(path)),
+            Some(path) => format!("自动挂载 {}", clean(path)),
+            None if applied => format!("已核验交换区 {unit}"),
+            None => format!("启用交换区 {unit}"),
+        };
+        let mut row = Row::new(
+            if applied {
+                Mark::Success
+            } else {
+                Mark::Pending
+            },
+            title,
+        );
+        if !applied && activation["create_directory"] == true {
+            row.details.push("创建挂载目录".into());
+        }
+        rows.push(row);
+    }
+    for (key, label) in [("kept", "保留系统盘条目"), ("removed", "移除受管条目")] {
+        for entry in items(&disk[key]).iter().filter_map(Value::as_str) {
+            rows.push(Row::new(Mark::Update, format!("{label} {}", clean(entry))));
+        }
+    }
+    for notice in items(&disk["notices"]).iter().filter_map(Value::as_str) {
+        rows.push(Row::new(Mark::Warning, clean(notice)));
+    }
+    rows
 }
 
 fn resource_difference(attribute: &str, before: &Value, after: &Value, verbose: bool) -> String {
@@ -1081,4 +1168,22 @@ pub(super) fn summary(
         .map(|(status, count)| format!("{} {count}", status.name()))
         .collect::<Vec<_>>();
     write_counts(out, ui.width, &totals)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fstab_preview_shows_changed_rows_and_keeps_external_comments_out_of_the_diff() {
+        let before = serde_json::json!("# local comment\nUUID=123 /data ext4 defaults 0 2\n");
+        let after = serde_json::json!("# local comment\nUUID=123 /data ext4 noatime 0 2\n");
+        assert_eq!(
+            fstab_differences(&before, &after),
+            [
+                "- UUID=123 /data ext4 defaults 0 2",
+                "+ UUID=123 /data ext4 noatime 0 2",
+            ],
+        );
+    }
 }

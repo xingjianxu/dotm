@@ -9,7 +9,7 @@ run=$1
 config=$run/current/ssh_config
 out=$run/action-acceptance
 mkdir "$out"
-db=/var/lib/dotm/state.db
+db=/var/lib/dotm/state/state.db
 base=/var/tmp/dotm-action17
 user_rel=.dotm-action17
 files="$base/input $base/other"

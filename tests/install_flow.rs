@@ -397,7 +397,12 @@ fn conflicting_declaration_cannot_publish_an_installer() {
         format!("{HOST_DECLARATION}\nfile '/etc/fstab', content: '# conflicting fixture'\n"),
     )
     .unwrap();
-    rejected(site.generate(), "installation path conflict");
+    let output = site.generate();
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    rejected(
+        output,
+        r#"hosts/lab.rb:1: disks conflicts with file "/etc/fstab" declared at hosts/lab.rb:5"#,
+    );
     assert!(!site.path().join(SCRIPT).exists());
 }
 
@@ -881,7 +886,7 @@ end
             "/etc/pacman.d/gnupg",
             "ro",
         ),
-        (auxiliary("/etc/dotm-install"), "/etc/dotm-install", "ro"),
+        (auxiliary("/var/lib/dotm"), "/var/lib/dotm", "ro"),
         (
             auxiliary("/etc/systemd/system/sysinit.target.wants"),
             "/etc/systemd/system/sysinit.target.wants",
@@ -910,8 +915,8 @@ end
 #[test]
 fn install_rejects_mounts_at_and_below_the_native_boot_binding_file() {
     for mount in [
-        "/etc/dotm-install/boot-binding.json",
-        "/etc/dotm-install/boot-binding.json/child",
+        "/var/lib/dotm/boot-binding.json",
+        "/var/lib/dotm/boot-binding.json/child",
         "/etc/systemd/system/sysinit.target.wants/systemd-boot-update.service",
     ] {
         let site = Workspace::new();
@@ -968,11 +973,12 @@ end
 #[test]
 fn install_rejects_declarations_that_replace_snapper_history_or_transaction_state() {
     for path in [
-        "/var/lib/dotm-disk/config.root",
-        "/var/lib/dotm/state.db",
-        "/var/lib/dotm/state.db-wal",
-        "/var/lib/dotm/state.db-shm",
-        "/var/lib/dotm-install/apply.lock",
+        "/var/lib/dotm/snapper/config.root",
+        "/var/lib/dotm/state/state.db",
+        "/var/lib/dotm/state/state.db-wal",
+        "/var/lib/dotm/state/state.db-shm",
+        "/var/lib/dotm/install.lock",
+        "/var/lib/dotm/login-shells.db",
     ] {
         let site = Workspace::new();
         fs::write(
@@ -1190,7 +1196,7 @@ Path.lstat = trusted_fixture_metadata(Path.lstat)
 check = runpy.run_path(script)['check_progress']
 try:
     check('precheck', target, recovery, 'lab', install_id, bundle,
-          physical=target / 'var/lib/dotm/state.db')
+          physical=target / 'var/lib/dotm/state/state.db')
 except ValueError as error:
     raise SystemExit(str(error))
 "#,
@@ -1215,7 +1221,7 @@ except ValueError as error:
     rejected(verify(), "缺少已报告成功动作的恢复凭证");
     assert_eq!(fs::read(configuration).unwrap(), recorded);
     assert!(!recovery.join("target-progress.json").exists());
-    assert!(!target.join("var/lib/dotm/state.db").exists());
+    assert!(!target.join("var/lib/dotm/state/state.db").exists());
 }
 
 #[test]

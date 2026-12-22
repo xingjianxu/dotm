@@ -1,6 +1,6 @@
-# 离线分区、挂载与 Snapper
+# 磁盘布局、挂载与 Snapper
 
-先在有 dotm 和 Ruby 的管理机生成脚本，再用 U 盘等介质带到离线安装环境。现场可盘点硬盘、重建布局、挂载及导出 fstab。启用 Snapper 时，同一脚本能在新系统落盘后离线安装它。磁盘操作通过生成脚本执行，日常 `dotm apply` 跳过这些声明。
+先在有 dotm 和 Ruby 的管理机生成脚本，再用 U 盘等介质带到离线安装环境。现场可盘点硬盘、重建布局、挂载及导出 fstab。启用 Snapper 时，同一脚本能在新系统落盘后离线安装它。日常 `dotm plan` 和 `dotm apply` 使用同一份声明管理已存在的文件系统挂载。
 
 > [!DANGER]
 > `provision` 会重新分区并格式化指定整盘，旧文件与快照会丢失。先把需要保留的数据备份到其他盘。每次对照现场型号、容量和盘符核实选盘。
@@ -94,6 +94,26 @@ end
 分区表中看到的是 `PARTLABEL=PROJECTS`，文件系统卷标为 `LABEL=DATA`。`@project_history` 挂在 `/srv/projects/.snapshots`，也可从 `/history/projects` 访问同一组快照。标准的 `.snapshots` 路径由源的挂载点推得，Snapper 从该路径读写，不能替换为其他位置。手写布局同样可用全套设置和离线安装。其他分区类型和语法见[磁盘声明规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#disk-dsl)。
 
 <!--@include: ../spec/disks.md#disk-snapper-options-->
+
+## 日常管理已格式化的数据盘
+
+从 dotm 安装器装机的主机可沿用原来的 `disks`。已有 Arch 主机可只声明需要管理的数据盘，并为每个分区指定实际且唯一的文件系统卷标或 GPT 分区标签。下例按文件系统卷标 `ARCHIVE` 选择一个 ext4 分区。
+
+```ruby
+# hosts/lab/disks.rb
+disk :archive, device: :runtime do
+  gpt do
+    partition :data, size: :remaining do
+      filesystem :ext4, label: "ARCHIVE", mountpoint: "/srv/archive",
+        mount_options: ["noatime"]
+    end
+  end
+end
+```
+
+在配置工作区运行 `dotm plan --host lab` 查看 fstab 变化和待启动的挂载，确认后运行 `dotm apply --host lab`。目标端需要特权读取实盘信息。使用本机特权 socket 或按需使用 `--sudo`。挂载点首次自动挂载时须为空目录或尚未创建。嵌套挂载先应用父盘，再在已挂载的父文件系统中检查和应用子挂载。配置里为同一路径另写 mount/automount 或同时管理整个 `/etc/fstab` 会报错。
+
+修改已挂载条目的选项后，按预览提示选择手动 remount 或重启。移除数据盘声明会清除受管条目，当前挂载可由操作员手动卸载。撤回整个磁盘声明时，系统盘行和手工行会保留。详细规则见[磁盘规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#daily-fstab)。
 
 ## 准备脚本
 

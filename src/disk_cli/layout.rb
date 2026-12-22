@@ -37,6 +37,28 @@ module DotmDisk
       {devices: @devices, partitions: @partitions, mounts: @mounts, snapshots: @snapshots}
     end
 
+    def fstab_config(disks)
+      mounts_by_partition = @mounts.group_by { |mount| mount[:part] }
+      partitions_by_disk = @partitions.each_with_index.group_by { |partition, _| partition[:disk] }
+      disks.each_with_index.map do |disk, disk_index|
+        partitions = partitions_by_disk.fetch(disk_index).map do |partition, part_index|
+          mounts = mounts_by_partition.fetch(part_index, []).map do |mount|
+            {path: mount[:path] == "none" ? nil : mount[:path],
+              subvol: mount[:subvol].empty? ? nil : mount[:subvol], options: mount[:options].split(",")}
+          end
+          original = disk.partitions.fetch(partition[:num] - 1)
+          explicit = !disk.preset || original.explicit_preset_label
+          label = partition[:label] if explicit && !partition[:label].empty?
+          if explicit && !partition[:fslabel].empty? && (disk.table == :mbr || !original.content.label.equal?(UNSET))
+            fslabel = partition[:fslabel]
+          end
+          {name: partition[:name], fs: partition[:fs], label: label, fslabel: fslabel, mounts: mounts}
+        end
+        system_disk = partitions.any? { |partition| partition[:mounts].any? { |mount| mount[:path] == "/" } }
+        {name: @devices.fetch(disk_index)[:name], is_system_disk: system_disk, partitions: partitions}
+      end
+    end
+
     private
 
     def add_disk(disk)

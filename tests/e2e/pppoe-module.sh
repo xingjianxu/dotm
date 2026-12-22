@@ -278,7 +278,7 @@ record 0 openresolv-unregistered guest openresolv-absent
 record 0 openresolv-management guest management
 
 record 0 connection-log root_a "journalctl -b --no-pager -u '$service'"
-root_a "bash -ec '! grep -aFq \"$initial_marker\" /var/lib/dotm/state.db && ! grep -aFq \"$rotated_marker\" /var/lib/dotm/state.db'"
+root_a "bash -ec '! grep -aFq \"$initial_marker\" /var/lib/dotm/state/state.db && ! grep -aFq \"$rotated_marker\" /var/lib/dotm/state/state.db'"
 if grep -Fl -e "$initial_marker" -e "$rotated_marker" -- "$out"/*.stdout "$out"/*.stderr; then
     echo 'Credential appeared in a report or runtime log' >&2
     exit 1

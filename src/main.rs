@@ -55,15 +55,7 @@ fn run() -> io::Result<u8> {
 }
 
 fn initialize_state() -> io::Result<u8> {
-    if !nix::unistd::geteuid().is_root() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "state installation requires root",
-        ));
-    }
-    let state = StatePaths::default();
-    let lock = state.lock_apply()?;
-    state.initialize_database(&lock).map_err(io::Error::other)?;
+    StatePaths::initialize_system_database()?;
     Ok(0)
 }
 

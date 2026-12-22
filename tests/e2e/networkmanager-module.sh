@@ -279,7 +279,7 @@ record 0 b-journal root_b 'journalctl -b --no-pager -u NetworkManager.service -u
 check_state_redaction() {
     local marker=$1
     printf '%s\n' "$marker" | root_b "bash -ec 'read -r marker &&
-        if grep -aFq -- \"\$marker\" /var/lib/dotm/state.db*; then exit 1; else test \"\$?\" = 1; fi'"
+        if grep -aFq -- \"\$marker\" /var/lib/dotm/state/state.db*; then exit 1; else test \"\$?\" = 1; fi'"
 }
 record 0 b-redaction check_state_redaction "$wifi_marker"
 record 0 b-retired-redaction check_state_redaction dotm-retired-arch-wifi

@@ -188,6 +188,8 @@ struct HostReport<'a> {
     environment: &'a [target::environment::EnvironmentPlan],
     #[serde(skip_serializing_if = "Option::is_none")]
     pam_login: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disks: Option<target::DiskReport<'a>>,
     incomplete_reasons: &'a [Issue],
     errors: &'a [Issue],
 }
@@ -944,22 +946,12 @@ fn preview(
     let managed = state.read_managed_snapshot();
     let mut plan = target::plan_with_snapshot(bundle, machine, managed.as_ref().ok());
     plan.preview_packages(bundle, machine);
-    outcome.plan.packages = plan.packages;
-    outcome.plan.resources = plan.resources;
-    outcome.plan.accounts = plan.accounts;
-    outcome.plan.login_shells = plan.login_shells;
-    outcome.plan.actions = plan.actions;
-    outcome.plan.systemd_units = plan.systemd_units;
-    outcome.plan.environment = plan.environment;
-    outcome.plan.pam_login = plan.pam_login;
-    outcome.plan.deferred_resources = plan.deferred_resources;
-    outcome.plan.delete_candidates = plan.delete_candidates;
-    outcome.plan.automatic_withdrawals = plan.automatic_withdrawals;
-    outcome.plan.errors.extend(plan.errors);
+    let previous = std::mem::replace(&mut outcome.plan, plan);
+    outcome.plan.errors.splice(..0, previous.errors);
     outcome
         .plan
         .incomplete_reasons
-        .extend(plan.incomplete_reasons);
+        .splice(..0, previous.incomplete_reasons);
     if let Err(error) = managed
         && outcome.exit_code == 0
     {
@@ -1162,6 +1154,7 @@ fn host_report<'a>(outcome: &'a Outcome, plan: &'a Plan, apply: bool) -> Option<
         withdrawal_results: &outcome.withdrawals,
         environment: &plan.environment,
         pam_login: plan.pam_login,
+        disks: plan.disk_report(),
         actions: plan
             .actions
             .iter()

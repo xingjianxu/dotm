@@ -70,7 +70,7 @@ module Dotm
         raise EvaluationError, "disks requires a block in the host entry"
       end
 
-      # The dedicated disk generator evaluates this block independently.
+      # The disk compiler evaluates the top-level block in its own DSL scope.
       nil
     end
 

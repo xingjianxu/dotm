@@ -259,7 +259,7 @@ GUEST
     cursor=$(cat "$out/marker.stdout")
     [[ -n $cursor ]]
     record 0 validation-journal root_guest a "journalctl --no-pager --after-cursor '$cursor'"
-    record 1 token-absent-state root_guest a "grep -aFq '$bad_token' /var/lib/dotm/state.db"
+    record 1 token-absent-state root_guest a "grep -aFq '$bad_token' /var/lib/dotm/state/state.db"
     if grep -F -- "$bad_token" "$out"/bad-token-rejected.* "$out"/changed-credentials-rejected.* "$out/validation-journal.stdout"; then
         exit 1
     fi

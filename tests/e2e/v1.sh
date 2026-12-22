@@ -75,7 +75,7 @@ install_dotm() {
     local roles=(a)
     if [[ $mode != solo ]]; then roles+=(b); fi
     for role in "${roles[@]}"; do
-        remote "$dir" "admin-$role" "sudo -n bash -c 'set -e; if pacman -Q dotm; then exit 1; fi; test ! -e /var/lib/dotm/state.db; cat > /var/tmp/dotm-v1.pkg.tar.zst; read -r actual _ < <(sha256sum /var/tmp/dotm-v1.pkg.tar.zst); [[ \$actual == $sha ]]; pacman -U --noconfirm /var/tmp/dotm-v1.pkg.tar.zst'" < "$package"
+        remote "$dir" "admin-$role" "sudo -n bash -c 'set -e; if pacman -Q dotm; then exit 1; fi; test ! -e /var/lib/dotm/state/state.db; cat > /var/tmp/dotm-v1.pkg.tar.zst; read -r actual _ < <(sha256sum /var/tmp/dotm-v1.pkg.tar.zst); [[ \$actual == $sha ]]; pacman -U --noconfirm /var/tmp/dotm-v1.pkg.tar.zst'" < "$package"
     done
 }
 
@@ -89,19 +89,19 @@ run_sudo() {
     remote "$dir" admin-a 'sudo -n /var/tmp/dotm-v1-arch-sudo.sh' | tee "$evidence/arch-sudo.log"
     frames=$(sed -n 's/^TARGET_FRAMES=//p' "$evidence/arch-sudo.log")
     [[ $frames =~ ^/var/tmp/dotm-arch-sudo\.[A-Za-z0-9]+$ ]]
-    remote "$dir" admin-b "sudo -n sha256sum /var/lib/dotm/state.db" > "$evidence/frame-before.sha"
+    remote "$dir" admin-b "sudo -n sha256sum /var/lib/dotm/state/state.db" > "$evidence/frame-before.sha"
     for label in truncated wrong-digest; do
         status=0
         remote "$dir" admin-a "cat '$frames/$label.frame'" | remote "$dir" admin-b 'sudo -n dotm apply --bundle - --json' > "$evidence/$label.json" 2> "$evidence/$label.err" || status=$?
         [[ $status == 4 ]]
-        remote "$dir" admin-b 'sudo -n sha256sum /var/lib/dotm/state.db' > "$evidence/$label.sha"
+        remote "$dir" admin-b 'sudo -n sha256sum /var/lib/dotm/state/state.db' > "$evidence/$label.sha"
         cmp "$evidence/frame-before.sha" "$evidence/$label.sha"
     done
     remote "$dir" admin-a "cat '$frames/valid.frame'" | remote "$dir" admin-b 'sudo -n dotm apply --bundle - --json' > "$evidence/valid.json"
     remote "$dir" admin-b 'sudo -n bash -s' > "$evidence/valid.sqlite" <<'GUEST'
 set -euo pipefail
 [[ $(cat /srv/home/alice/.dotm-issue7-target) == 'from the verified frame' ]]
-sqlite3 /var/lib/dotm/state.db 'SELECT bundle_sha256 FROM last_success'
+sqlite3 /var/lib/dotm/state/state.db 'SELECT bundle_sha256 FROM last_success'
 GUEST
     python3 - "$evidence/valid.json" "$evidence/valid.sqlite" <<'PY'
 import json
@@ -176,7 +176,7 @@ set -euo pipefail
 uname -r
 pacman -Q dotm
 sha256sum /usr/bin/dotm
-db=/var/lib/dotm/state.db
+db=/var/lib/dotm/state/state.db
 if [[ ! -e $db ]]; then
     printf 'absent %s\n' "$db"
     exit 0

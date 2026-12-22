@@ -10,7 +10,7 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 use super::{ApplyLock, ApplyStore, ReadBindingError, SYSTEM_DATABASE, StatePaths};
 
 // Only the administrator may persist authority for later account changes.
-const SYSTEM_LOGIN_SHELL_DATABASE: &str = "/var/lib/dotm-login-shells/state.db";
+const SYSTEM_LOGIN_SHELL_DATABASE: &str = "/var/lib/dotm/login-shells.db";
 
 const SCHEMA: &str = "
     CREATE TABLE managed_login_shells (
@@ -75,7 +75,10 @@ impl LoginShellDatabase {
         match fs::symlink_metadata(self.directory()) {
             Ok(metadata)
                 if metadata.is_dir()
-                    && (!self.system || (metadata.uid() == 0 && metadata.mode() & 0o022 == 0)) =>
+                    && (!self.system
+                        || (metadata.uid() == 0
+                            && metadata.gid() == 0
+                            && metadata.mode() & 0o7777 == 0o755)) =>
             {
                 Ok(true)
             }
@@ -97,7 +100,8 @@ impl LoginShellDatabase {
                 if metadata.is_file()
                     && (!self.system
                         || (metadata.uid() == 0
-                            && metadata.mode() & 0o022 == 0
+                            && metadata.gid() == 0
+                            && metadata.mode() & 0o7777 == 0o644
                             && metadata.nlink() == 1)) =>
             {
                 Ok(true)

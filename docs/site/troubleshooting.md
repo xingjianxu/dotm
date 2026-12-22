@@ -15,7 +15,7 @@
 ### 本机系统主机名和想要的配置名不一致
 
 - **尚未执行过 `apply`（未绑定）**：运行 `sudo dotm config set host <配置名>` 指定名称后再部署。
-- **已经绑定过其他主机名**：如果报错提示预设名称或本次目标与已有绑定冲突，先用 `dotm config` 确认这台机器在 `/var/lib/dotm/state.db` 中绑定的逻辑名称，再检查 `/etc/dotm/config.toml` 的 `host` 设置或 `--host` 参数是否写错。
+- **已经绑定过其他主机名**：如果报错提示预设名称或本次目标与已有绑定冲突，先用 `dotm config` 确认这台机器在 `/var/lib/dotm/state/state.db` 中绑定的逻辑名称，再检查 `/etc/dotm/config.toml` 的 `host` 设置或 `--host` 参数是否写错。
 
 ---
 

@@ -69,7 +69,7 @@ boot_bind "$root" "$plan" "$gpt"
 boot_prepare "$root" "$plan" > "$plan/prepared.json"
 boot_prepare "$root" "$plan" > "$plan/prepared-again.json"
 cmp -- "$plan/prepared.json" "$plan/prepared-again.json"
-binding=$root/etc/dotm-install/boot-binding.json
+binding=$root/var/lib/dotm/boot-binding.json
 [[ $(stat -c '%u:%g:%a' "$binding") == 0:0:600 ]]
 [[ ! -e $root/etc/pacman.d/hooks/60-mkinitcpio-remove.hook && ! -L $root/etc/pacman.d/hooks/60-mkinitcpio-remove.hook ]]
 [[ ! -e $root/etc/pacman.d/hooks/90-mkinitcpio-install.hook && ! -L $root/etc/pacman.d/hooks/90-mkinitcpio-install.hook ]]

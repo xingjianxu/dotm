@@ -7,7 +7,7 @@ module DotmDisk
   MAX_MIB = 999_999_999_999
   Row = Struct.new(:name, :path, :snapper, :site, keyword_init: true)
   Content = Struct.new(:kind, :label, :mountpoint, :options, :snapper, :subvolumes, :site, keyword_init: true)
-  Partition = Struct.new(:name, :size, :type, :label, :content, :site, keyword_init: true)
+  Partition = Struct.new(:name, :size, :type, :label, :content, :site, :explicit_preset_label, keyword_init: true)
   Disk = Struct.new(:name, :device, :table, :partitions, :site, :preset, keyword_init: true)
 
   class Scope
@@ -235,7 +235,7 @@ module DotmDisk
           snapper: UNSET, subvolumes: [], site: site)
       end
       partitions << Partition.new(name: :root, size: :remaining, type: :linux,
-        label: "ROOT", content: root, site: site)
+        label: "ROOT", content: root, site: site, explicit_preset_label: !label.equal?(UNSET))
       unless home_size.equal?(UNSET)
         content = Content.new(kind: :xfs, label: "HOME", mountpoint: "/home", options: UNSET,
           snapper: UNSET, subvolumes: [], site: site)
@@ -255,7 +255,7 @@ module DotmDisk
       content = Content.new(kind: :vfat, label: label, mountpoint: parameters.fetch(:mountpoint, "/boot"),
         options: ["umask=0077"], snapper: UNSET, subvolumes: [], site: site)
       Partition.new(name: :esp, size: parameters.fetch(:size, "1GiB"), type: :esp,
-        label: label, content: content, site: site)
+        label: label, content: content, site: site, explicit_preset_label: parameters.key?(:label))
     end
 
     def self.btrfs_root(snapper, options, home, site)
