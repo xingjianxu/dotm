@@ -28,8 +28,8 @@ record() {
     fi
 }
 
-apply() { record 0 "$1" on_a 'dotm apply --host lab --sudo --json'; }
-preview() { record 0 "$1" on_a 'dotm plan --host lab --sudo --json'; }
+apply() { record 0 "$1" on_a 'dotm apply --host lab --json'; }
+preview() { record 0 "$1" on_a 'dotm plan --host lab --json'; }
 write_host() { on_a 'cat > hosts/lab.rb'; }
 probe() {
     local expected=$1 label=$2 namespace=$3 dest=$4 port=$5 peer=${6-} source=${7-}
@@ -167,7 +167,7 @@ use_module "network/nftables", role: :host,
 RUBY
 record 0 bad-build on_a 'dotm build --host lab'
 preview bad-plan
-record 1 bad-apply on_a 'dotm apply --host lab --sudo --json'
+record 1 bad-apply on_a 'dotm apply --host lab --json'
 python3 - "$out/bad-apply.stdout" <<'PYTHON'
 import json
 import sys

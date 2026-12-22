@@ -84,7 +84,7 @@ cat > hosts/desktop.rb <<RUBY
 for_user('alice') { file '~/$tag.conf', content: secret('@/secrets/wifi-password.age'), mode: 0o600 }
 RUBY
 BASH
-step 0 default-key-a on_a "sudo -n dotm decrypt secrets/wifi-password.age |
+step 0 default-key-a on_a "dotm decrypt secrets/wifi-password.age |
     cmp - <(printf 'fixture-host-63\0\377')"
 step 0 installer-default-key-a remote admin-a "sudo -n bash -s -- '$management' '$repo'" <<'BASH'
 set -euo pipefail
@@ -137,13 +137,13 @@ state() { on_b "sudo -n sha256sum /var/lib/dotm/state/state.db '$base/host.conf'
 step 0 initial-state state
 key=/etc/dotm/age/keys.txt
 step 0 missing-key on_b "sudo -n mv '$key' '$key.saved'"
-step 3 plan-missing on_a "dotm plan --host lab --sudo --bundle '$digest' --json"
+step 3 plan-missing on_a "dotm plan --host lab --bundle '$digest' --json"
 step 0 linked-key on_b "sudo -n ln -s keys.txt.saved '$key'"
-step 3 apply-linked on_a "dotm apply --host lab --sudo --bundle '$digest' --json"
+step 3 apply-linked on_a "dotm apply --host lab --bundle '$digest' --json"
 step 0 wrong-key on_b "sudo -n rm '$key' && sudo -n cp -p /etc/dotm/age/wrong.txt '$key'"
-step 3 apply-wrong on_a "dotm apply --host lab --sudo --bundle '$digest' --json"
+step 3 apply-wrong on_a "dotm apply --host lab --bundle '$digest' --json"
 step 0 two-keys on_b "sudo -n bash -c 'cat /etc/dotm/age/wrong.txt >> $key; cat $key.saved >> $key'"
-step 3 apply-multiple on_a "dotm apply --host lab --sudo --bundle '$digest' --json"
+step 3 apply-multiple on_a "dotm apply --host lab --bundle '$digest' --json"
 step 0 blocked-state state
 cmp "$out/initial-state.stdout" "$out/blocked-state.stdout"
 step 0 restore-key on_b "sudo -n mv -T '$key.saved' '$key'"
@@ -186,7 +186,7 @@ dotm decrypt "$base/alice.age" | cmp - <(printf 'fixture-alice-63')
 BASH
 step 0 remove-system-key-a remote admin-a 'sudo -n rm /etc/dotm/age/keys.txt'
 step 0 remove-key-fixtures remote admin-a "sudo -n rm -rf '$management'"
-step 0 ssh-replay on_a "dotm apply --host lab --sudo --bundle '$digest' --json"
+step 0 ssh-replay on_a "dotm apply --host lab --bundle '$digest' --json"
 step 0 role-after on_b "$role"
 if rg -a -l 'fixture-(host|alice|bob|fallback|unused)-63' "$out"/*.stdout "$out"/*.stderr; then
     echo 'Sensitive fixture content leaked to evidence' >&2

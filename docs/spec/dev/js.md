@@ -48,7 +48,7 @@ use_module "dev/js"
 <!-- #region validation -->
 
 - 构建时检查包名白名单、布尔开关和 `extra_config:`，求值结果可复用。旧版的 `fetch-retries`、`fetch-timeout` 仅用于 npm 下载，升级前请从声明中删除。
-- 预览列出缺少的包。使用 `dotm apply --sudo` 授权系统安装，重复应用不会重新安装已有包。若 pacman 报告文件冲突，先核对现有文件的来源，解决冲突后再应用。
+- 预览列出缺少的包。由 `dotm apply` 安装缺少的系统软件包，重复应用不会重新安装已有包。若 pacman 报告文件冲突，先核对现有文件的来源，解决冲突后再应用。
 - 模块不生成工具清单、不运行 npm 安装动作，也不写入 `.npmrc` 或调整 `PATH`。用户直接执行 `npm install` 和 `npm install -g` 时沿用 npm 自身的目录与权限规则。
 
 <!-- #endregion validation -->

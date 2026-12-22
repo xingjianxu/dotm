@@ -194,9 +194,9 @@ on_a 'cp client-good.rb hosts/client.rb; sed -e "s/extra_config:/package: nil, e
 printf '%s\r\n' "$token" | record 0 a-token on_a 'dotm secret set secrets/cloudflare.token.age'
 printf '\n' | record 0 b-empty-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
 record 0 a-build on_a 'dotm build'
-record 0 a-plan on_a 'dotm plan --sudo --json'
+record 0 a-plan on_a 'dotm plan --json'
 jq -e '.hosts[0].packages.aur == ["ddns-go"]' "$out/a-plan.stdout" >/dev/null
-record 0 a-install on_a 'dotm apply --sudo --json'
+record 0 a-install on_a 'dotm apply --json'
 
 package=$(remote a 'find "$HOME/.cache/paru/clone/ddns-go" -maxdepth 1 -type f -name "ddns-go-[0-9]*-x86_64.pkg.tar.zst"')
 [[ $package =~ ^/home/runner/.cache/paru/clone/ddns-go/ddns-go-[0-9][^[:space:]]*\.pkg\.tar\.zst$ ]]
@@ -215,13 +215,13 @@ printf '{"previous":true}\n' > /etc/ddns-go/config.yml
 sha256sum /etc/ddns-go/config.yml
 GUEST
 record 0 b-build on_a 'dotm build --host lab'
-record 0 b-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 b-plan on_a 'dotm plan --host lab --json'
 jq -e '.hosts[0].packages == null' "$out/b-plan.stdout" >/dev/null
-record 1 b-blocked-first on_a 'dotm apply --host lab --sudo --json'
+record 1 b-blocked-first on_a 'dotm apply --host lab --json'
 record 0 b-existing-retained root_guest b 'bash -ec "test ! -e /etc/ddns-go/config.yml.bak && sha256sum /etc/ddns-go/config.yml"'
 cmp "$out/b-existing.stdout" "$out/b-existing-retained.stdout"
 printf '%s\r\n' "$token" | record 0 b-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
-record 0 b-install on_a 'dotm apply --host lab --sudo --json'
+record 0 b-install on_a 'dotm apply --host lab --json'
 
 await_writes() {
     local guest=$1 method=$2 v4=$3 v6=$4
@@ -265,8 +265,8 @@ for guest in a b; do
 done
 record 0 a-create-records await_writes a POST 192.0.2.41 2001:db8::41
 record 0 b-create-records await_writes b POST 192.0.2.43 2001:db8::41
-record 0 a-idempotent on_a 'dotm apply --sudo --json'
-record 0 b-idempotent on_a 'dotm apply --host lab --sudo --json'
+record 0 a-idempotent on_a 'dotm apply --json'
+record 0 b-idempotent on_a 'dotm apply --host lab --json'
 for guest in a b; do
     record 0 "$guest-still-running" running "$guest"
     cmp "$out/$guest-running.stdout" "$out/$guest-still-running.stdout"
@@ -279,7 +279,7 @@ use_module "network/ddns-go", package: nil, extra_config: {lang: "en"},
     ipv4: {domains: "fixture.example.net", urls: ["https://api.ipify.org/unavailable", "https://api.ipify.org/changed"]},
     ipv6: {domains: "fixture.example.net", interface: "ddns-fixture"}}}
 RUBY
-record 0 b-changed on_a 'dotm apply --host lab --sudo --json'
+record 0 b-changed on_a 'dotm apply --host lab --json'
 record 0 b-restarted running b
 if cmp -s "$out/b-running.stdout" "$out/b-restarted.stdout"; then
     echo 'ddns-go did not restart after the configuration changed' >&2
@@ -289,10 +289,10 @@ record 0 b-update-records await_writes b PUT 192.0.2.42 2001:db8::42
 record 0 b-config root_guest b 'sha256sum /etc/ddns-go/config.yml /etc/ddns-go/config.yml.bak'
 printf 'invalid-%s\nsecond-line\n' "$token" |
     record 0 b-invalid-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
-record 1 b-blocked-update on_a 'dotm apply --host lab --sudo --json'
+record 1 b-blocked-update on_a 'dotm apply --host lab --json'
 head -c 1048576 /dev/zero | tr '\000' 'x' |
     record 0 b-oversized-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
-record 1 b-blocked-oversize on_a 'dotm apply --host lab --sudo --json'
+record 1 b-blocked-oversize on_a 'dotm apply --host lab --json'
 record 0 b-retained-running running b
 record 0 b-retained-config root_guest b 'sha256sum /etc/ddns-go/config.yml /etc/ddns-go/config.yml.bak'
 cmp "$out/b-restarted.stdout" "$out/b-retained-running.stdout"
@@ -301,8 +301,8 @@ cmp "$out/b-config.stdout" "$out/b-retained-config.stdout"
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.disable "ddns-go.service", scope: :system
 RUBY
-record 0 b-disable on_a 'dotm apply --host lab --sudo --json'
-record 0 b-withdrawal-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 b-disable on_a 'dotm apply --host lab --json'
+record 0 b-withdrawal-plan on_a 'dotm plan --host lab --json'
 record 0 b-withdrawal-build on_a 'dotm build --host lab'
 archive=$(jq -er .path "$out/b-withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"

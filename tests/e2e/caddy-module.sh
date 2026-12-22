@@ -64,7 +64,7 @@ printf '%s\n' 'packages "caddy"' > hosts/lab.rb
 WORKSPACE
 for role in "${roles[@]}"; do
     if [[ $role == b ]]; then
-        record 0 official-install on_a 'dotm apply --host lab --sudo --json'
+        record 0 official-install on_a 'dotm apply --host lab --json'
         record 0 official-installed remote admin-b 'pacman -Q caddy'
     else
         record 0 aur-preview on_a 'dotm plan --json'
@@ -124,7 +124,7 @@ check_response() {
         test \"\$(curl -fsS http://127.0.0.1:18083)\" = imported-site"
 }
 for role in "${roles[@]}"; do
-    args='--host lab --sudo'
+    args='--host lab'
     [[ $role == b ]] || args=''
     record 0 "$role-takeover" on_a "dotm apply $args --json"
     record 0 "$role-response" check_response "$role" upstream-v1
@@ -138,11 +138,11 @@ done
 
 if [[ " ${roles[*]} " == *' b '* ]]; then
     record 0 change on_a 'sed -i s/upstream-v1/upstream-v2/ features/content.rb'
-    record 0 reload on_a 'dotm apply --host lab --sudo --json'
+    record 0 reload on_a 'dotm apply --host lab --json'
     record 0 b-response-v2 check_response b upstream-v2
     record 0 pid-after remote admin-b 'systemctl show caddy.service --property=MainPID --value'
     diff -u "$out/b-active-before.stdout" "$out/pid-after.stdout"
-    record 0 idem on_a 'dotm apply --host lab --sudo --json'
+    record 0 idem on_a 'dotm apply --host lab --json'
     python3 - "$out/idem.stdout" <<'PY'
 import json
 import sys
@@ -154,7 +154,7 @@ PY
     record 0 b-before-invalid root_guest b "sha256sum '$config_file'"
     record 0 duplicate on_a 'cp hosts/lab.rb hosts/lab-good.rb &&
         printf "%s\n" "use_module \"network/caddy\", caddyfile: \"http://127.0.0.1:18081 {\\nrespond duplicate\\n}\"" >> hosts/lab.rb'
-    record 1 duplicate-rejected on_a 'dotm apply --host lab --sudo --json'
+    record 1 duplicate-rejected on_a 'dotm apply --host lab --json'
     grep -Fq 'Caddy could not validate' "$out/duplicate-rejected.stdout" "$out/duplicate-rejected.stderr"
     record 0 b-after-invalid root_guest b "sha256sum '$config_file'"
     diff -u "$out/b-before-invalid.stdout" "$out/b-after-invalid.stdout"
@@ -178,12 +178,12 @@ caddy.host "https://127.0.0.1:18444", body: <<~CADDY
 CADDY
 RUBY
 WORKSPACE
-    record 1 home-cert-rejected on_a 'dotm apply --host lab --sudo --json'
+    record 1 home-cert-rejected on_a 'dotm apply --host lab --json'
     grep -Fq 'Caddy could not validate' "$out/home-cert-rejected.stdout" "$out/home-cert-rejected.stderr"
     record 0 b-after-home-cert root_guest b "sha256sum '$config_file'"
     diff -u "$out/b-before-invalid.stdout" "$out/b-after-home-cert.stdout"
 
-    record 0 withdraw-preview on_a 'truncate -s 0 hosts/lab.rb && dotm plan --host lab --sudo --json'
+    record 0 withdraw-preview on_a 'truncate -s 0 hosts/lab.rb && dotm plan --host lab --json'
     record 0 withdraw-build on_a 'dotm build --host lab'
     archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/withdraw-build.stdout")
     on_a "cat -- $(printf '%q' "$archive")" > "$out/withdraw.bundle"

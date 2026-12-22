@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use age::secrecy::{ExposeSecret, SecretString};
 use dotm::config::ConfigPaths;
+use dotm::daemon::import::{EntryKind, FileStamp, Request as ImportRequest, Scan};
 use dotm::daemon::protocol::{
     BuildImageIdentitySource, BuildImageRequest, Envelope, ErrorKindWire, ErrorPayload, FrameTag,
     PROTOCOL_VERSION, Request, TargetRequest, read_frame, recv_fd, send_fd, write_error,
@@ -92,6 +93,127 @@ fn test_config() -> ServerConfig {
         build_image_stage_root: None,
         inherit_env: false,
     }
+}
+
+#[test]
+fn import_socket_streams_source_and_protects_the_system_identity() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("source");
+    let bytes: Vec<u8> = (0..220_000).map(|index| (index % 251) as u8).collect();
+    fs::write(&path, &bytes).unwrap();
+
+    let identity = temp.path().join("system-identity");
+    fs::write(&identity, b"synthetic identity file").unwrap();
+    let mut config = test_config();
+    config.identity_path = Some(identity.clone());
+    let server = RunningServer::start(temp.path(), config);
+
+    let stamp = |path: &Path| -> FileStamp {
+        let mut response = Vec::new();
+        server
+            .connect()
+            .import_read(
+                ImportRequest::Inventory {
+                    path: path.to_str().unwrap().to_owned(),
+                    prefix: Default::default(),
+                    exclude: Vec::new(),
+                    check_directory: false,
+                },
+                &mut response,
+            )
+            .unwrap();
+        let scan: Scan = serde_json::from_slice(&response).unwrap();
+        let [entry] = scan.entries.as_slice() else {
+            panic!("expected one import source");
+        };
+        let EntryKind::File { stamp } = &entry.kind else {
+            panic!("expected a regular import source");
+        };
+        stamp.clone()
+    };
+
+    let source_path = path.to_str().unwrap().to_owned();
+    let original = stamp(&path);
+    let mut output = Vec::new();
+    server
+        .connect()
+        .import_read(
+            ImportRequest::Read {
+                path: source_path.clone(),
+                stamp: original.clone(),
+            },
+            &mut output,
+        )
+        .unwrap();
+    assert_eq!(output, bytes);
+
+    fs::rename(&path, temp.path().join("previous-source")).unwrap();
+    fs::write(&path, b"replacement bytes").unwrap();
+    output.clear();
+    assert!(
+        server
+            .connect()
+            .import_read(
+                ImportRequest::Read {
+                    path: source_path,
+                    stamp: original,
+                },
+                &mut output,
+            )
+            .is_err()
+    );
+    assert!(output.is_empty());
+
+    let error = server
+        .connect()
+        .import_read(
+            ImportRequest::Read {
+                path: identity.to_str().unwrap().to_owned(),
+                stamp: stamp(&identity),
+            },
+            &mut output,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(output.is_empty());
+}
+
+#[test]
+fn import_socket_inventory_accepts_large_exclusion_lists() {
+    let temp = TempDir::new().unwrap();
+    let source = temp.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("keep"), b"kept").unwrap();
+    fs::write(source.join("omit"), b"omitted").unwrap();
+    let server = RunningServer::start(temp.path(), test_config());
+
+    let mut exclude: Vec<_> = (0..2500)
+        .map(|entry| format!("unused-exclusion-pattern-number-{entry:04}"))
+        .collect();
+    exclude.push("omit".to_owned());
+    let request = ImportRequest::Inventory {
+        path: source.to_str().unwrap().to_owned(),
+        prefix: Default::default(),
+        exclude,
+        check_directory: true,
+    };
+    assert!(serde_json::to_vec(&request).unwrap().len() > 64 * 1024);
+
+    let mut response = Vec::new();
+    server
+        .connect()
+        .import_read(request, &mut response)
+        .unwrap();
+    let scan: Scan = serde_json::from_slice(&response).unwrap();
+    assert!(scan.directory);
+    assert_eq!(scan.excluded, ["omit"]);
+    assert_eq!(
+        scan.entries
+            .iter()
+            .map(|entry| entry.relative.as_str())
+            .collect::<Vec<_>>(),
+        ["", "keep"]
+    );
 }
 
 #[test]

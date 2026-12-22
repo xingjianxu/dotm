@@ -19,8 +19,11 @@ repo=$(remote a 'mktemp -d /var/tmp/dotm-ssh.XXXXXXXX')
 name=.dotm-issue8-config
 state=/var/lib/dotm/state/state.db
 b_sudoers=/etc/sudoers.d/zz-dotm-ssh-acceptance
+b_sudo_log=/var/log/dotm-ssh-acceptance.log
+socket_b() { remote admin-b "sudo -n systemctl $1 dotm.socket"; }
 cleanup() {
-    remote admin-b "sudo -n rm -f '$b_sudoers'" || return
+    socket_b start || true
+    remote admin-b "sudo -n rm -f '$b_sudoers'" || true
     remote a 'ssh -T -O exit lab 2>/dev/null || true; mv -f ~/.ssh/config.issue8-original ~/.ssh/config 2>/dev/null || true'
 }
 trap cleanup EXIT
@@ -46,6 +49,7 @@ snapshot_b() {
 remote admin-a 'sudo -n /usr/bin/dotm config set host lab'
 remote admin-b "sudo -n tee '$b_sudoers' >/dev/null && sudo -n chmod 0440 '$b_sudoers' && sudo -n visudo -cf '$b_sudoers'" <<'SUDOERS'
 Defaults:runner logfile="/var/log/dotm-ssh-acceptance.log", loglinelen=0
+runner ALL=(root) !/usr/bin/dotm
 SUDOERS
 on_a 'mkdir hosts && cat > hosts/lab.rb' <<'RUBY'
 default_user 'alice'
@@ -53,8 +57,8 @@ file '~/.dotm-issue8-config', content: 'from the same package', mode: 0o600
 RUBY
 assert_code 0 a-build on_a 'dotm build --host lab'
 digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' < "$out/a-build.json")
-assert_code 0 a-preview on_a 'dotm plan --sudo --json'
-assert_code 0 a-apply on_a 'dotm apply --sudo --json'
+assert_code 0 a-preview on_a 'dotm plan --json'
+assert_code 0 a-apply on_a 'dotm apply --json'
 [[ $(value bundle_sha256 < "$out/a-apply.json") == "$digest" ]]
 [[ $(remote admin-a "sudo -n cat /home/alice/'$name'") == 'from the same package' ]]
 
@@ -70,16 +74,17 @@ on_a 'cat > hosts.rb' <<RUBY
 puts 'SSH address evaluated on the initiating machine'
 host 'lab', ip: '$target'
 RUBY
-assert_code 0 b-plan-ip on_a "dotm plan --host lab --sudo --bundle '$digest' --json"
+assert_code 0 b-plan-ip on_a "dotm plan --host lab --bundle '$digest' --json"
 [[ $(value bundle_sha256 < "$out/b-plan-ip.json") == "$digest" ]]
 [[ $(value will_bind < "$out/b-plan-ip.json") == True ]]
 rg -F 'SSH address evaluated on the initiating machine' "$out/b-plan-ip.err"
 rg -F "/srv/home/alice/$name" "$out/b-plan-ip.json"
-sudo_log_before=$(remote admin-b 'sudo -n sha256sum /var/log/dotm-ssh-acceptance.log')
+socket_b stop
 assert_code 3 b-unprivileged-plan on_a 'dotm plan --host lab --json'
 [[ $(value bundle_sha256 < "$out/b-unprivileged-plan.json") == "$digest" ]]
 assert_code 3 b-unprivileged-apply on_a 'dotm apply --host lab --json'
-[[ $(remote admin-b 'sudo -n sha256sum /var/log/dotm-ssh-acceptance.log') == "$sudo_log_before" ]]
+rg -F 'dotm.socket' "$out/b-unprivileged-apply.err" "$out/b-unprivileged-apply.json"
+socket_b start
 [[ $(value status < "$out/b-unprivileged-apply.json") == incomplete ]]
 [[ $(sql_b 'SELECT count(*) FROM host_binding') == 0 ]]
 [[ $(sql_b 'SELECT count(*) FROM apply_runs') == 0 ]]
@@ -90,8 +95,8 @@ on_a 'rm hosts.rb'
 assert_code 1 wrong-alias on_a 'dotm plan --host lab --json'
 rg -i 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED' "$out/wrong-alias.err"
 remote a 'cp ~/.ssh/config.issue8-original ~/.ssh/config'
-assert_code 0 b-plan-alias on_a 'dotm plan --host lab --sudo --json'
-on_a 'dotm apply --host lab --sudo' > "$out/b-apply.txt" 2> "$out/b-apply.err"
+assert_code 0 b-plan-alias on_a 'dotm plan --host lab --json'
+on_a 'dotm apply --host lab' > "$out/b-apply.txt" 2> "$out/b-apply.err"
 python3 - "$name" "$digest" "$out/b-apply.txt" <<'PYTHON'
 from pathlib import Path
 import re
@@ -105,16 +110,14 @@ completed = next(i for i, line in enumerate(lines) if "应用成功" in line)
 assert planned < completed, text
 assert re.search(rf"配置包 SHA-256:\s+{re.escape(digest)}\b", text), text
 PYTHON
-assert_code 0 b-apply-alias on_a 'dotm apply --host lab --sudo --json'
+assert_code 0 b-apply-alias on_a 'dotm apply --host lab --json'
 [[ $(value bundle_sha256 < "$out/b-plan-alias.json") == "$digest" ]]
 [[ $(value bundle_sha256 < "$out/b-apply-alias.json") == "$digest" ]]
 [[ $(remote admin-b "sudo -n cat /srv/home/alice/'$name'") == 'from the same package' ]]
 [[ $(remote admin-b "sudo -n stat -c '%U:%a' /srv/home/alice/'$name'") == 'alice:600' ]]
 [[ $(sql_b 'SELECT host FROM host_binding') == lab ]]
 [[ $(sql_b 'SELECT bundle_sha256 FROM last_success') == "$digest" ]]
-remote admin-b "sudo -n cat /var/log/dotm-ssh-acceptance.log" > "$out/b-sudo.log"
-rg 'COMMAND=/usr/bin/dotm apply --bundle - --json$' "$out/b-sudo.log"
-on_a 'dotm plan --host lab --sudo --verbose' > "$out/b-plan.txt" 2> "$out/b-plan.err"
+on_a 'dotm plan --host lab --verbose' > "$out/b-plan.txt" 2> "$out/b-plan.err"
 rg -F "$digest" "$out/b-plan.txt"
 rg -F "/srv/home/alice/$name" "$out/b-plan.txt"
 printf 'A local and B remote used one package digest %s with distinct home directories.\n' "$digest"
@@ -126,7 +129,7 @@ for scenario in truncated oversized undersized digest; do
     assert_code 4 "b-$scenario" on_a "bash -s -- '$scenario'" <<'A_SCRIPT'
 set -euo pipefail
 archive=$(dotm build --host lab | ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("path")')
-ruby -rjson -rdigest - "$archive" "$1" <<'RUBY' | ssh -T -- lab sudo -n -- /usr/bin/dotm apply --bundle - --json
+ruby -rjson -rdigest - "$archive" "$1" <<'RUBY' | ssh -T -- lab /usr/bin/dotm apply --bundle - --json
 bytes = File.binread(ARGV.fetch(0))
 size = bytes.bytesize
 sha = Digest::SHA256.hexdigest(bytes)
@@ -148,20 +151,20 @@ rg -F 'SHA-256 mismatch' "$out/b-digest.err"
 
 on_a 'cp hosts/lab.rb hosts/wrong.rb'
 remote a "sed -n '/^Host lab$/,\$p' ~/.ssh/config | sed '1s/^Host lab$/Host wrong/' > ~/.ssh/config.issue8-alias && cat ~/.ssh/config.issue8-alias >> ~/.ssh/config && rm ~/.ssh/config.issue8-alias"
-assert_code 4 b-wrong-host on_a 'dotm apply --host wrong --sudo --json'
+assert_code 4 b-wrong-host on_a 'dotm apply --host wrong --json'
 [[ $(value host < "$out/b-wrong-host.json") == wrong ]]
 [[ $(value exit_code < "$out/b-wrong-host.json") == 4 ]]
 rg -F 'host binding conflict' "$out/b-wrong-host.err"
 
-remote admin-b "sudo -n tee -a '$b_sudoers' >/dev/null && sudo -n visudo -cf '$b_sudoers'" <<'SUDOERS'
-runner ALL=(root) !/usr/bin/dotm
-SUDOERS
-assert_code 1 b-sudo-denied on_a 'dotm apply --host lab --sudo --json'
-[[ $(value exit_code < "$out/b-sudo-denied.json") == 1 ]]
-[[ $(value bundle_sha256 < "$out/b-sudo-denied.json") == None ]]
-rg -F 'sudo:' "$out/b-sudo-denied.err" "$out/b-sudo-denied.json"
+socket_b stop
+assert_code 3 b-socket-unavailable on_a 'dotm apply --host lab --json'
+[[ $(value exit_code < "$out/b-socket-unavailable.json") == 3 ]]
+[[ $(value status < "$out/b-socket-unavailable.json") == incomplete ]]
+rg -F 'dotm.socket' "$out/b-socket-unavailable.err" "$out/b-socket-unavailable.json"
+remote admin-b "sudo -n test ! -s '$b_sudo_log'"
+socket_b start
 snapshot_b > "$out/b-after-refusals"
 cmp "$out/b-before-refusals" "$out/b-after-refusals"
 [[ $(sql_b 'SELECT host FROM host_binding') == lab ]]
 [[ $(sql_b 'SELECT bundle_sha256 FROM last_success') == "$digest" ]]
-printf 'Malformed frames, bound-host mismatch and sudo refusal preserved B file and SQLite state.\n'
+printf 'Malformed frames, bound-host mismatch and unavailable socket preserved B file and SQLite state.\n'

@@ -80,7 +80,7 @@ use_module "network/networkmanager", connections: {
 
 [安装动作与重试](../../../ruby-api.md#action)
 
-先用 `dotm plan --host lab --sudo` 检查目标，再用 `dotm apply --host lab --sudo` 应用。[落盘前校验](../../../ruby-api.md#file-validation)
+先用 `dotm plan --host lab` 检查目标，再用 `dotm apply --host lab` 应用。[落盘前校验](../../../ruby-api.md#file-validation)
 
 ## 常见场景与协作
 

@@ -235,7 +235,7 @@ for stage in persistent volatile; do
         build_bundle volatile
         frame volatile
     fi
-    record 0 "a-$stage-apply" on_a 'dotm apply --sudo --json'
+    record 0 "a-$stage-apply" on_a 'dotm apply --json'
     record 0 "b-$stage-apply" root_guest b 'dotm apply --bundle - --json' < "$out/$stage.frame"
     for role in a b; do
         verify_apply "$stage" "$out/$role-$stage-apply.stdout" changed
@@ -253,7 +253,7 @@ done
 record 0 a-no-backup root_guest a "test ! -e '$dropin.bak'"
 record 0 b-original-backup root_guest b "cmp '$dropin.bak' '$fixture/original.conf'"
 
-record 0 a-reapply on_a 'dotm apply --sudo --json'
+record 0 a-reapply on_a 'dotm apply --json'
 record 0 b-reapply root_guest b 'dotm apply --bundle - --json' < "$out/volatile.frame"
 for role in a b; do
     verify_apply volatile "$out/$role-reapply.stdout" unchanged

@@ -175,7 +175,7 @@ for role in a b; do
     record 0 "$role-after-plan" snapshot "$role"
     cmp "$out/$role-before-plan.stdout" "$out/$role-after-plan.stdout"
 done
-record 0 a-apply on_a 'dotm apply --sudo --json'
+record 0 a-apply on_a 'dotm apply --json'
 record 0 b-apply root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/initial.frame"
 python3 - "$out/initial-build.stdout" "$out/a-apply.stdout" "$out/b-apply.stdout" <<'PY'
 import json
@@ -195,7 +195,7 @@ for role in a b; do
     record 0 "$role-unset-preset" root_guest "$role" 'dotm config unset host'
     record 0 "$role-before-repeat" snapshot "$role"
 done
-record 0 a-repeat on_a 'dotm apply --sudo --json'
+record 0 a-repeat on_a 'dotm apply --json'
 record 0 b-repeat root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/initial.frame"
 for role in a b; do
     record 0 "$role-after-repeat" snapshot "$role"

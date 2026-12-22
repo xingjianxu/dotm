@@ -70,8 +70,8 @@ fn target_key_error(error: &io::Error) -> io::Error {
     let message = if kind == io::ErrorKind::PermissionDenied {
         let path = secrets::SYSTEM_IDENTITY;
         format!(
-            "permission denied reading the target age private key at {path}. \
-             If the target is running without root privileges, re-run the command with --sudo"
+            "permission denied reading the target age private key at {path}. {}",
+            crate::daemon::SOCKET_ACCESS_HINT
         )
     } else {
         error.to_string()
@@ -268,7 +268,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn target_key_error_suggests_sudo_for_permission_denied() {
+    fn target_key_error_suggests_socket_for_permission_denied() {
         let error = target_key_error(&io::Error::new(
             io::ErrorKind::PermissionDenied,
             "cannot read target identity",
@@ -277,7 +277,7 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("permission denied"));
         assert!(message.contains(secrets::SYSTEM_IDENTITY));
-        assert!(message.contains("--sudo"));
+        assert!(message.contains("dotm.socket"));
     }
 
     #[test]

@@ -27,7 +27,7 @@ record() {
         return 1
     fi
 }
-apply() { record 0 "$1" on_a 'dotm apply --host lab --sudo --json'; }
+apply() { record 0 "$1" on_a 'dotm apply --host lab --json'; }
 query() {
     local label=$1 ns=$2 server=$3 name=$4 type=$5 expected=$6
     record 0 "$label" root_b "ip netns exec dm-$ns drill -Q @$server $name $type"
@@ -64,10 +64,10 @@ use_module "network/dnsmasq", upstreams: "10.143.3.2",
   extra_config: "local-ttl=90"
 RUBY
 record 0 dns-build on_a 'dotm build --host lab'
-record 0 initial-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 initial-plan on_a 'dotm plan --host lab --json'
 # pacman creates an ordinary config after the first plan. dotm stops before
 # overwriting it, so the next plan can explicitly show the required backup.
-record 1 first-install on_a 'dotm apply --host lab --sudo --json'
+record 1 first-install on_a 'dotm apply --host lab --json'
 grep -Fq 'an unplanned ordinary file would require a backup' "$out/first-install.stdout"
 record 0 package-config-intact root_b 'test ! -e /etc/dnsmasq.conf.bak && ! systemctl is-active dnsmasq && pacman -Qkk dnsmasq'
 lifecycle='systemctl show dnsmasq -p ActiveState -p UnitFileState'
@@ -77,7 +77,7 @@ grep -Fx 'UnitFileState=disabled' "$out/before-takeover.stdout"
 record 0 versions root_b 'pacman -Q dnsmasq busybox ndisc6 ldns && uname -r'
 tar -C "$(dirname "$0")/dnsmasq" -cf - . | root_b "tar -xf - -C '$fixture'"
 record 0 isolate-lan root_b "bash '$fixture/lan.sh'"
-record 0 dns-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 dns-plan on_a 'dotm plan --host lab --json'
 apply dns-apply
 record 0 service root_b "systemctl is-active dnsmasq && systemctl is-enabled dnsmasq && cmp '$fixture/prior.conf' /etc/dnsmasq.conf.bak"
 query host-a router 127.0.0.1 nas.home.arpa A 192.0.2.40
@@ -97,7 +97,7 @@ host, = json.load(open(sys.argv[1]))["hosts"]
 assert not host["actions"] and all(c["change"] == "unchanged" for c in host["changes"]), host
 PY
 record 0 bad-input on_a "sed -i 's/local-ttl=90/local-ttl=invalid/' hosts/lab.rb"
-record 1 native-rejection on_a 'dotm apply --host lab --sudo --json'
+record 1 native-rejection on_a 'dotm apply --host lab --json'
 grep -Fq 'file validation failed' "$out/native-rejection.stdout"
 record 0 after-rejection root_b "$state"
 cmp "$out/before-repeat.stdout" "$out/after-rejection.stdout"
@@ -113,7 +113,7 @@ use_module "network/dnsmasq", role: :router, package: nil,
     right: { ipv4: { subnet: "10.143.2.0/24", start: "10.143.2.20", end: "10.143.2.29" } }
   }
 RUBY
-record 0 router-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 router-plan on_a 'dotm plan --host lab --json'
 apply router
 query direct-wildcard left 10.143.1.1 router.home.arpa A 10.143.1.1
 query direct-wan upstream 10.143.3.1 router.home.arpa A 10.143.1.1
@@ -214,7 +214,7 @@ RUBY
         grep -Fq 'fixed IPv6 prefix' "$out/$label.stderr" "$out/$label.stdout"
     done
 done
-record 2 rejected-apply on_a 'dotm apply --host lab --sudo --json'
+record 2 rejected-apply on_a 'dotm apply --host lab --json'
 grep -Fq 'fixed IPv6 prefix' "$out/rejected-apply.stderr" "$out/rejected-apply.stdout"
 record 0 after-unsafe-pools root_b "$state"
 cmp "$out/before-unsafe-pools.stdout" "$out/after-unsafe-pools.stdout"
@@ -236,7 +236,7 @@ record 0 move-fixed-prefix root_b 'ip -n dm-router addr del fd00:143:1::1/64 dev
 ra named-fixed-on-right right fd00:143:1:: No No Yes
 
 write_host </dev/null
-record 0 withdrawal-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 withdrawal-plan on_a 'dotm plan --host lab --json'
 record 0 withdrawal-build on_a 'dotm build --host lab'
 archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"

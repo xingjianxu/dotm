@@ -25,9 +25,6 @@ pub(super) struct TargetArgs {
     /// 通过 SSH 检查指定主机，而不是本机
     #[arg(long, value_name = "NAME", value_parser = nonempty_without_dash)]
     host: Option<String>,
-    /// 使用 sudo 读取目标端
-    #[arg(long)]
-    sudo: bool,
     /// 输出单行 JSON 报告
     #[arg(long)]
     json: bool,
@@ -74,7 +71,7 @@ impl From<io::Error> for Failure {
             _ => 1,
         };
         let message = if code == 3 {
-            format!("{error}。请检查权限，或尝试加上 --sudo 读取目标端")
+            format!("{error}。{}", dotm::daemon::SOCKET_ACCESS_HINT)
         } else {
             error.to_string()
         };
@@ -128,14 +125,11 @@ pub(super) fn run(args: &TargetArgs, pull: Option<&PullArgs>) -> io::Result<u8> 
 fn inspect(args: &TargetArgs, pull: Option<&PullArgs>, report: &mut Report) -> Result<(), Failure> {
     let (root, local) = match crate::prepare_build(args.host.is_none()) {
         Err(config::Error::State(error)) if error.permission_denied() => {
-            if args.sudo {
-                let (root, _) = crate::prepare_build(false)?;
-                (root, Some(exchange::local_host()?))
-            } else if let Some(host) = exchange::local_host_via_daemon()? {
+            if let Some(host) = exchange::local_host_via_daemon()? {
                 let (root, _) = crate::prepare_build(false)?;
                 (root, Some(host))
             } else {
-                return Err(config::Error::State(error).into());
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, error).into());
             }
         }
         result => result?,
@@ -161,11 +155,9 @@ fn inspect(args: &TargetArgs, pull: Option<&PullArgs>, report: &mut Report) -> R
         secret: pull.is_some_and(|p| p.secret),
     };
     let bundle = &package.verified;
-    let mut entries = if args.host.is_some() || (args.sudo && !nix::unistd::geteuid().is_root()) {
-        exchange::read(&root, args, &request, &package)?
-    } else if !nix::unistd::geteuid().is_root()
-        && let Some(entries) = exchange::try_read_via_daemon(&request, &package)?
-    {
+    let mut entries = if let Some(host) = &args.host {
+        exchange::read_remote(&root, host, &request, &package)?
+    } else if let Some(entries) = exchange::try_read_via_daemon(&request, &package)? {
         entries
     } else {
         target::sync::scan(bundle, &StatePaths::default(), &request)?

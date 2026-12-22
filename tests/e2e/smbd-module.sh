@@ -94,8 +94,8 @@ RUBY
 
 write_host 'discovery: [:wsd, :netbios], extra_config: "max log size = invalid"'
 record 0 bad-build on_a 'dotm build --host lab'
-record 0 bad-plan on_a 'dotm plan --host lab --sudo --json'
-record 1 bad-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 bad-plan on_a 'dotm plan --host lab --json'
+record 1 bad-apply on_a 'dotm apply --host lab --json'
 python3 - "$out/bad-apply.stdout" <<'PYTHON'
 import json
 import sys
@@ -114,8 +114,8 @@ GUEST
 default_options='discovery: [:wsd, :netbios], extra_config: "server string = dotm acceptance fixture"'
 write_host "$default_options"
 record 0 default-build on_a 'dotm build --host lab'
-record 0 default-plan on_a 'dotm plan --host lab --sudo --json'
-record 0 default-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 default-plan on_a 'dotm plan --host lab --json'
+record 0 default-apply on_a 'dotm apply --host lab --json'
 python3 - "$out/default-build.stdout" "$out/default-plan.stdout" "$out/default-apply.stdout" <<'PYTHON'
 import json
 import sys
@@ -255,7 +255,7 @@ record 0 netbios-hostname netbios "$expected_name"
 
 snapshot='stat -c "%i %Y" /etc/samba/smb.conf /etc/conf.d/wsdd && systemctl show -p MainPID smb.service nmb.service wsdd.service'
 record 0 b-before-idempotent root_b "$snapshot"
-record 0 idempotent-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 idempotent-apply on_a 'dotm apply --host lab --json'
 record 0 b-after-idempotent root_b "$snapshot"
 cmp "$out/b-before-idempotent.stdout" "$out/b-after-idempotent.stdout"
 python3 - "$out/idempotent-apply.stdout" <<'PYTHON'
@@ -268,7 +268,7 @@ assert not host["actions"], host
 PYTHON
 
 write_host "$default_options, server_name: \"DOTM-FILES\", workgroup: \"DOTM-LAB\", shares: {public: nil}"
-record 0 explicit-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 explicit-apply on_a 'dotm apply --host lab --json'
 record 0 wsd-explicit-name wsd DOTM-FILES DOTM-LAB
 record 0 netbios-explicit-name netbios DOTM-FILES
 record 0 b-no-extra-wrappers root_b 'bash -s' <<'GUEST'
@@ -312,7 +312,7 @@ ss -Hltn 'sport = :445' | awk '{print $4}' | sort -u |
 GUEST
 }
 write_host "listen_addresses: [\"$target\", \"$fixed_ipv6\"]"
-record 0 fixed-address-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 fixed-address-apply on_a 'dotm apply --host lab --json'
 record 0 b-fixed-bindings assert_fixed_bindings
 record 0 b-fixed-restart root_b 'systemctl restart smb.service'
 record 0 b-fixed-bindings-after-restart assert_fixed_bindings
@@ -324,7 +324,7 @@ record 0 a-fixed-fixture-remove remote admin-a "sudo -n ip -6 addr del '$source_
 cleanup_fixed_addresses=false
 
 write_host 'discovery: nil'
-record 0 discovery-off on_a 'dotm apply --host lab --sudo --json'
+record 0 discovery-off on_a 'dotm apply --host lab --json'
 record 0 b-discovery-off root_b 'bash -s' <<'GUEST'
 set -euo pipefail
 for service in nmb wsdd; do
@@ -334,7 +334,7 @@ done
 ss -Hltn 'sport = :445' | awk '{print $4}' | grep -Fx '0.0.0.0:445'
 GUEST
 write_host "$default_options"
-record 0 discovery-restored on_a 'dotm apply --host lab --sudo --json'
+record 0 discovery-restored on_a 'dotm apply --host lab --json'
 record 0 wsd-default-restored wsd "$expected_name" WORKGROUP
 record 0 netbios-default-restored netbios "$expected_name"
 record 0 guest-restored smb public guest 'get readme guest.download'
@@ -342,7 +342,7 @@ record 0 guest-restored smb public guest 'get readme guest.download'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.disable "smb.service", "nmb.service", "wsdd.service", scope: :system
 RUBY
-record 0 withdrawal-preview on_a 'dotm plan --host lab --sudo --json'
+record 0 withdrawal-preview on_a 'dotm plan --host lab --json'
 record 0 withdrawal-build on_a 'dotm build --host lab'
 archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"

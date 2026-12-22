@@ -49,14 +49,14 @@ record 0 a-workspace on_a 'mkdir hosts && cat > hosts/lab.rb' <<'RUBY'
 use_module "package-manager/arch"
 RUBY
 
-record 0 b-first-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 b-first-plan on_a 'dotm plan --host lab --json'
 jq -e '.hosts | length == 1 and .[0].host == "lab" and
     .[0].packages.official == ["paru"] and .[0].packages.aur == [] and
     any(.[0].changes[]; .path == "/etc/paru.conf" and .change == "add" and .backup_path == null)' \
     "$out/b-first-plan.stdout" >/dev/null
 record 0 b-paru-absent-after-plan without_paru
 
-record 1 b-first-apply on_a 'dotm apply --host lab --sudo --json'
+record 1 b-first-apply on_a 'dotm apply --host lab --json'
 jq -e '.hosts[0] |
     .packages.official == ["paru"] and
     any(.changes[]; .path == "/etc/pacman.conf" and .result == "completed") and
@@ -72,13 +72,13 @@ grep -F '/etc/paru.conf' <<<"$package" | grep -F '[unmodified]' >&2
 cat /etc/paru.conf
 GUEST
 
-record 0 b-takeover-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 b-takeover-plan on_a 'dotm plan --host lab --json'
 jq -e '.hosts[0] |
     ((.packages.official // []) | length == 0) and
     ((.packages.aur // []) | length == 0) and
     any(.changes[]; .path == "/etc/paru.conf" and .backup_path == "/etc/paru.conf.bak")' \
     "$out/b-takeover-plan.stdout" >/dev/null
-record 0 b-takeover-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 b-takeover-apply on_a 'dotm apply --host lab --json'
 jq -e '.hosts[0] |
     any(.changes[]; .path == "/etc/paru.conf" and .result == "completed" and
         .actual_backup_path == "/etc/paru.conf.bak")' \
@@ -106,7 +106,7 @@ install_state() {
     remote admin-b 'pacman -Q paru && sudo -n sha256sum /var/log/pacman.log /etc/{pacman,paru}.conf'
 }
 record 0 b-before-repeat install_state
-record 0 b-repeat-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 b-repeat-apply on_a 'dotm apply --host lab --json'
 jq -e '.hosts[0] |
     ((.packages.official // []) | length == 0) and
     ((.packages.aur // []) | length == 0) and

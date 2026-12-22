@@ -98,7 +98,7 @@ RUBY
 run_dotm() {
     local role=$1 command=$2 host=
     [[ $role == a ]] || host='--host lab'
-    on_a "/usr/bin/dotm $command $host --sudo --bundle '$digest' --json"
+    on_a "/usr/bin/dotm $command $host --bundle '$digest' --json"
 }
 check_sudo() {
     local role=$1 user=$2 command=$3

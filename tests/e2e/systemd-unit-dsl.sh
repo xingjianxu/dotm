@@ -205,10 +205,10 @@ PY
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
-    record 0 "plan-$node" on_a "dotm plan $host_args --sudo --json"
-    record 0 "apply-$node" on_a "dotm apply $host_args --sudo --json"
+    record 0 "plan-$node" on_a "dotm plan $host_args --json"
+    record 0 "apply-$node" on_a "dotm apply $host_args --json"
     record 0 "verify-$node" verify "$node" initial
-    record 0 "repeat-$node" on_a "dotm apply $host_args --sudo --json"
+    record 0 "repeat-$node" on_a "dotm apply $host_args --json"
 done
 
 # 3. Override .timer with systemd.dropin (resetting OnCalendar) and verify both nodes.
@@ -220,7 +220,7 @@ RUBY
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
-    record 0 "override-$node" on_a "dotm apply $host_args --sudo --json"
+    record 0 "override-$node" on_a "dotm apply $host_args --json"
     record 0 "verify-override-$node" verify "$node" override
 done
 
@@ -229,7 +229,7 @@ on_a 'sed -i "/^systemd\.dropin \"dotm-dsl69-system.timer\"/,\$d" hosts/lab.rb'
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
-    record 0 "withdrawal-plan-$node" on_a "dotm plan $host_args --sudo --json"
+    record 0 "withdrawal-plan-$node" on_a "dotm plan $host_args --json"
     python3 - "$out/withdrawal-plan-$node.stdout" > "$out/decisions-$node.json" <<'PY'
 import json, sys
 candidates = json.load(open(sys.argv[1]))["hosts"][0]["delete_candidates"]
@@ -248,7 +248,7 @@ on_a 'sed -i "s/^systemd\.enable \"dotm-dsl69.socket\"/systemd.disable \"dotm-ds
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
-    record 0 "disable-$node" on_a "dotm apply $host_args --sudo --json"
+    record 0 "disable-$node" on_a "dotm apply $host_args --json"
     record 0 "verify-disabled-$node" verify "$node" disabled
 done
 

@@ -330,9 +330,10 @@ RUBY
     printf 'PARTUUID=%s %s ext4 rw 0 2\n' "$data_partuuid" "$escaped_mount" >> "$fstab"
     cp -- "$fstab" "$evidence/adoption.fstab"
 
-    record unprivileged-plan 3 runuser -u runner -- dotm plan --json
+    record unprivileged-plan 3 setpriv --reuid runner --regid runner --clear-groups \
+        env HOME=/home/runner dotm plan --json
     check_json unprivileged-plan incomplete
-    record privileged-preview 0 runuser -u runner -- dotm plan --sudo --json
+    record privileged-preview 0 runuser -u runner -- dotm plan --json
     check_json privileged-preview preview "$data_mount" "swap:$swap_uuid" "$unit"
     record preview 0 dotm plan --color never
     grep -F '/etc/fstab' "$evidence/preview.out"

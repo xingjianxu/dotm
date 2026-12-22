@@ -28,7 +28,7 @@ on_a() { remote a "cd '$repo' && $1"; }
 dotm_for() {
     local node=$1 command=$2 host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
-    on_a "dotm $command $host_args --sudo --json"
+    on_a "dotm $command $host_args --json"
 }
 
 record 0 role-a remote a 'pacman -Q dotm systemd && ruby --disable-gems -rerb -e "abort RUBY_VERSION unless RUBY_VERSION.start_with?(%q(3.4.)); puts RUBY_VERSION" && sha256sum /usr/bin/dotm'

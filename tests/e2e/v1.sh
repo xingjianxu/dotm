@@ -18,7 +18,7 @@ shift 5
 lab=$root/scripts/kvm/lab.sh
 suite=$root/tests/e2e
 network=${DOTM_V1_NETWORK_PREFIX:-10.215}
-all_cases=(milestone environment systemd-env pam environment-withdrawal config sudo ssh batch packages accounts systemd import keys sensitive withdrawal actions)
+all_cases=(milestone environment systemd-env pam environment-withdrawal config socket ssh batch packages accounts systemd import keys sensitive withdrawal actions)
 if (( $# == 0 )); then set -- "${all_cases[@]}"; fi
 
 [[ -f $package && -f $previous && -f $paru ]]
@@ -40,7 +40,7 @@ case_spec() {
         systemd)                echo 'systemd 13 dual' ;;
         actions)                echo 'actions 14 dual' ;;
         withdrawal)             echo 'withdrawal 15 dual' ;;
-        sudo)                   echo 'sudo 16 dual' ;;
+        socket)                 echo 'socket 16 dual' ;;
         accounts)               echo 'accounts 17 solo' ;;
         config)                 echo 'config 18 dual' ;;
         keys)                   echo 'keys 19 dual' ;;
@@ -79,25 +79,25 @@ install_dotm() {
     done
 }
 
-run_sudo() {
+run_socket() {
     local dir=$1 frames label status
     # local-apply launches itself again after entering its private mount and UTS namespaces.
-    for label in local-apply arch-sudo; do
+    for label in local-apply arch-socket; do
         remote "$dir" admin-a "cat > /var/tmp/dotm-v1-$label.sh; chmod 0755 /var/tmp/dotm-v1-$label.sh" < "$suite/$label.sh"
     done
     remote "$dir" admin-a 'sudo -n /var/tmp/dotm-v1-local-apply.sh /usr/bin/dotm'
-    remote "$dir" admin-a 'sudo -n /var/tmp/dotm-v1-arch-sudo.sh' | tee "$evidence/arch-sudo.log"
-    frames=$(sed -n 's/^TARGET_FRAMES=//p' "$evidence/arch-sudo.log")
-    [[ $frames =~ ^/var/tmp/dotm-arch-sudo\.[A-Za-z0-9]+$ ]]
+    remote "$dir" admin-a 'sudo -n /var/tmp/dotm-v1-arch-socket.sh' | tee "$evidence/arch-socket.log"
+    frames=$(sed -n 's/^TARGET_FRAMES=//p' "$evidence/arch-socket.log")
+    [[ $frames =~ ^/var/tmp/dotm-arch-socket\.[A-Za-z0-9]+$ ]]
     remote "$dir" admin-b "sudo -n sha256sum /var/lib/dotm/state/state.db" > "$evidence/frame-before.sha"
     for label in truncated wrong-digest; do
         status=0
-        remote "$dir" admin-a "cat '$frames/$label.frame'" | remote "$dir" admin-b 'sudo -n dotm apply --bundle - --json' > "$evidence/$label.json" 2> "$evidence/$label.err" || status=$?
+        remote "$dir" admin-a "cat '$frames/$label.frame'" | remote "$dir" b 'dotm apply --bundle - --json' > "$evidence/$label.json" 2> "$evidence/$label.err" || status=$?
         [[ $status == 4 ]]
         remote "$dir" admin-b 'sudo -n sha256sum /var/lib/dotm/state/state.db' > "$evidence/$label.sha"
         cmp "$evidence/frame-before.sha" "$evidence/$label.sha"
     done
-    remote "$dir" admin-a "cat '$frames/valid.frame'" | remote "$dir" admin-b 'sudo -n dotm apply --bundle - --json' > "$evidence/valid.json"
+    remote "$dir" admin-a "cat '$frames/valid.frame'" | remote "$dir" b 'dotm apply --bundle - --json' > "$evidence/valid.json"
     remote "$dir" admin-b 'sudo -n bash -s' > "$evidence/valid.sqlite" <<'GUEST'
 set -euo pipefail
 [[ $(cat /srv/home/alice/.dotm-issue7-target) == 'from the verified frame' ]]
@@ -160,7 +160,7 @@ run_case() {
             install_dotm "$dir" "$mode"
             case $name in
                 accounts) remote "$dir" admin-a 'sudo -n bash -s' < "$suite/arch-accounts.sh" ;;
-                sudo) run_sudo "$dir" ;;
+                socket) run_socket "$dir" ;;
                 ssh) "$suite/ssh-apply.sh" "$dir" ;;
                 config | keys) "$suite/v1-$name.sh" "$dir" ;;
                 *) "$suite/$name.sh" "$dir" ;;

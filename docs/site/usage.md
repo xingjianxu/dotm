@@ -183,23 +183,18 @@ dotm plan     # 预览变更（只读）
 dotm apply    # 自动打包、重新检查并应用变更
 ```
 
-### 什么时候需要 `sudo`？
+### 本机特权服务 {#privileged-socket}
 
-dotm 在 Arch Linux 上通过 `dotm.socket`（`/run/dotm/dotm.sock`）提供按需拉起的本地特权服务，同时保留 `sudo` 回退路径：
+Arch 包默认启用 `dotm.socket`，由 systemd 按需启动特权服务。运行 `plan`、`apply`、`diff` 和 `pull` 时，服务在目标端处理资源。导入的源文件若需要特权，由发起端本机的服务读取。工作区的读取、Ruby 求值、打包和写入使用发起账号。机器级 `config set host`、`installer build-image` 和默认使用系统私钥的命令也可使用此服务。
 
-- **加入 `dotm` 组（推荐日常用法，免 `sudo`）**：
-  - 当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，本机 `dotm plan`、`dotm apply`、`dotm diff`、`dotm pull`、默认使用系统私钥的 `dotm decrypt` / `dotm secret edit` / `dotm key export` / `dotm installer build`、`dotm installer build-image` 以及 `dotm config set host` 均自动通过 `/run/dotm/dotm.sock` 执行，无需 `sudo` 或 `--sudo`，`/etc/dotm/age/keys.txt` 保持 `root:root` `0600` 不暴露给非 root 用户。
-  - **读取配置仓库、执行 Ruby 代码和打包始终以你的普通账号运行**；只有目标端写入或受控密钥解密在按需拉起的 `dotm.service`（空闲 30 秒自动退出）中执行。
-  - 注意：加入 `dotm` 组在安全边界上等价于授予本机管理员权限，请仅把受信任的管理员或部署账号加入该组。
-- **未加入 `dotm` 组或未启用 `dotm.socket`（按需回退 `sudo`）**：
-  - `dotm apply` 遇到需要管理员权限的资源或私钥时，会在写入前说明原因并自动调用 `sudo` 完成一次提权。
-  - `dotm plan` 遇到需要 root 权限的系统文件或私钥时提示预览不完整（退出码 `3`），此时显式加上 `dotm plan --sudo` 即可。
-
-把受信任的管理员账号加入 `dotm` 组（重新登录后生效）：
+需要特权的部署账号应加入 `dotm` 组。加入该组等同于授予本机管理员权限，只应授权受信任的账号。管理员可以在运行特权操作的机器上启用服务并添加部署账号。以下示例把当前账号加入组，重新登录后生效。
 
 ```bash
+sudo systemctl enable --now dotm.socket
 sudo usermod -aG dotm "$(id -un)"
 ```
+
+没有可用的 socket 时，dotm 以当前进程权限执行。若权限不足，`plan` 会报告预览不完整（退出码 `3`），`apply` 会在预检时报告已知的权限问题。`import` 遇到源读取权限错误时同样会报告。 [权限问题排查](./troubleshooting.md#privilege-errors)
 
 ## 通过 SSH 部署到远程主机
 
@@ -226,13 +221,8 @@ host "lab", ip: "192.0.2.20"
 ### 2. 单机与批量部署
 
 ```bash
-# 目标机已启用 dotm.socket 且 SSH 登录账号在 dotm 组时，无需 --sudo
 dotm plan --host lab
 dotm apply --host lab
-
-# 目标机未启用 dotm.socket 或登录账号不在 dotm 组时，可显式加上 --sudo
-dotm plan --host lab --sudo
-dotm apply --host lab --sudo
 
 # 同时预览或部署多台主机
 dotm plan --host lab --host workstation
@@ -240,7 +230,7 @@ dotm apply --host lab --host workstation
 ```
 
 关于远程部署的几点说明：
-- **远程提权**：目标机默认启用 `dotm.socket`，当 SSH 登录账号属于 `dotm` 组时，远端 `dotm` 会自动经本机 `/run/dotm/dotm.sock` 执行，无需 `--sudo` 和免密 `sudoers`。若未启用 `dotm.socket` 而显式传入 `--sudo`，dotm 会通过 `sudo -n` 执行，此时目标机的 sudoers 策略需要允许该 SSH 登录账号非交互执行 `/usr/bin/dotm`。
+- **远程提权**：远端 dotm 连接目标机上的 `dotm.socket`。需要特权时，在目标机启用该 socket，并将 SSH 登录账号加入目标机的 `dotm` 组。 [本机特权服务](#privileged-socket)
 - **并发控制**：一次指定多个 `--host` 时，dotm 默认最多同时处理 4 台主机，并按你传入的顺序汇总结果。想改成逐台串行执行，可以运行 `dotm config set jobs 1`。
 - **远程首次绑定**：远程主机首次 `apply` 通过预检后，会自动绑定你在 `--host` 里指定的逻辑主机名。
 

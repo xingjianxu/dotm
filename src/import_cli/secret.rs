@@ -2,7 +2,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::build::{ContentOrigin, Evaluation, Excludes, FileData, FileFragment, SecretFormat};
 use dotm::secrets::workspace::{SecretItem, SecretWrite, public_key, write_secret_then};
 
@@ -48,8 +47,7 @@ impl Plan<'_> {
         let item_exists = validate_workspace_landing(workspace, &ciphertext)?;
         let already_declared =
             self.check_secret_declarations(evaluations, &target, &path, item, item_exists)?;
-        self.inv
-            .ensure_separate(workspace, std::iter::once(ciphertext.as_path()))?;
+        source::ensure_separate(self.inv, workspace, std::iter::once(ciphertext.as_path()))?;
         if item_exists && !already_declared {
             return Err(Error::conflict(format!(
                 "{}: ciphertext already exists. Select its existing declaration or choose another secret path",
@@ -68,12 +66,11 @@ impl Plan<'_> {
         }
         // Validate and stage the declaration before asking the source to encrypt the file.
         let declaration = self.managed.stage()?;
-        let encoded: String = reader.request(Request::Encrypt {
+        let bytes = reader.request(Request::Encrypt {
             path: self.inv.path.clone(),
             stamp: stamp.clone(),
             recipient: recipient.clone(),
         })?;
-        let bytes = STANDARD.decode(encoded).map_err(io::Error::other)?;
         validate_workspace_landing(workspace, &ciphertext)?;
         self.managed.check_current()?;
         write_secret_then(

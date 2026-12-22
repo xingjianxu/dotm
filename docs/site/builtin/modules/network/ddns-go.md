@@ -76,8 +76,8 @@ use_module "network/ddns-go", updates: {
 
 ~~~bash
 dotm secret edit secrets/cloudflare.home.age
-dotm plan --host home --sudo
-dotm apply --host home --sudo
+dotm plan --host home
+dotm apply --host home
 ~~~
 
 [敏感配置与密钥初始化](../../../secrets.md)

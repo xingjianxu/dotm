@@ -82,8 +82,8 @@ Persistent=true
 从旧客户端的初始化请求提取 `origin` 和 `query`，从登录请求的 JSON 取 `form`，从登录请求头取 `authorization`，并把 `Referer` 查询字符串的 `url` 填入 `referer_url`。查询参数先按 URL 规则解码一次，登录 JSON 中的站点字段原样录入。完成后在工作区预览并应用。
 
 ~~~bash
-dotm plan --host campus --sudo
-dotm apply --host campus --sudo
+dotm plan --host campus
+dotm apply --host campus
 ~~~
 
 [初始化密钥与录入敏感项](../../../secrets.md)

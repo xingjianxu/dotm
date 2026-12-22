@@ -27,11 +27,11 @@ record() {
         return 1
     fi
 }
-apply() { record "$1" "$2" on_a 'dotm apply --host lab --sudo --json'; }
+apply() { record "$1" "$2" on_a 'dotm apply --host lab --json'; }
 configure_router() {
     local status=0 since
     since=$(remote b 'date +%s')
-    on_a 'dotm apply --host lab --sudo --json' > "$out/configure.stdout" \
+    on_a 'dotm apply --host lab --json' > "$out/configure.stdout" \
         2> "$out/configure.stderr" || status=$?
     if (( status == 0 )); then
         printf 'configure\t0\t0\n' | tee -a "$out/status"
@@ -156,7 +156,7 @@ use_module "network/dae", node_secrets: "@/secrets/proxy.age", policy: :fixed,
 RUBY
 record 0 build on_a 'dotm build --host lab --json'
 record 0 ports on_a 'dotm ports --host lab --json'
-record 0 plan on_a 'dotm plan --host lab --sudo --json'
+record 0 plan on_a 'dotm plan --host lab --json'
 record 0 start-isp guest isp 192.0.2.53
 configure_router
 record 0 no-dae-health-artifacts root_b "bash -ec '
@@ -243,7 +243,7 @@ use_module "network/nftables", role: :gateway,
   local_redirect: { dns_entry: nil }
 systemd.disable "dae.service", scope: :system
 RUBY
-record 0 withdrawal-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 withdrawal-plan on_a 'dotm plan --host lab --json'
 record 0 withdrawal-build on_a 'dotm build --host lab --json'
 archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"

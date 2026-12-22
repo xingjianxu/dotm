@@ -125,9 +125,12 @@ reject_candidate 'dotm installer build-image --identity identity.age --' --no-id
 reject_candidate 'dotm installer build-image --no-identities --' --identity
 reject_candidate 'dotm installer build-image --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --' --mirror
 expect_candidates 'dotm installer build-image --host lab --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --no-identities --output lab:config --'
-expect_candidates 'dotm plan --' --bundle --color --help --host --json --sudo --verbose
-expect_candidates 'dotm diff --' --help --host --json --sudo
-expect_candidates 'dotm pull --' --allow-shared --delete --dry-run --help --host --json --secret --sudo
+for command in plan apply diff pull import; do
+    reject_candidate "dotm $command --" --sudo
+done
+expect_candidates 'dotm plan --' --bundle --color --help --host --json --verbose
+expect_candidates 'dotm diff --' --help --host --json
+expect_candidates 'dotm pull --' --allow-shared --delete --dry-run --help --host --json --secret
 for command in diff pull; do
     expect_candidates "dotm $command --host " lab lab-link lab-nested
     expect_candidates "dotm $command --host -d"
@@ -139,7 +142,7 @@ for command in diff pull; do
     require_candidate "dotm $command $workspace/import-s" "$workspace/import-source"
     reject_candidate "dotm $command --host lab $workspace/import-s" "$workspace/import-source"
 done
-expect_candidates 'dotm pull --dry-run --delete --allow-shared --secret --' --host --json --sudo
+expect_candidates 'dotm pull --dry-run --delete --allow-shared --secret --' --host --json
 expect_candidates 'dotm ports ' get
 reject_candidate 'dotm ports --host lab ' get
 expect_candidates 'dotm ports --' --color --help --host --json
@@ -151,7 +154,7 @@ expect_candidates 'dotm ports get --host lab --' --json
 expect_candidates 'dotm ports get --json --' --host
 expect_candidates 'dotm ports get --host --json --' --json
 expect_candidates 'dotm ports get --host lab --json --'
-expect_candidates 'dotm apply --host lab --' --bundle --color --host --json --sudo --verbose
+expect_candidates 'dotm apply --host lab --' --bundle --color --host --json --verbose
 expect_candidates 'dotm plan --bundle - --' --color --json --verbose
 for command in build plan apply ports; do
     expect_candidates "dotm $command --color " always auto never
@@ -220,11 +223,11 @@ expect_candidates 'dotm apply --host lab --host ' lab lab-link lab-nested
 expect_candidates 'dotm config set host lab\ s' 'lab spaced'
 expect_candidates 'dotm build --host -d' -dash
 expect_candidates 'dotm apply --host -d'
-expect_candidates 'dotm import --' --as --exclude --help --secret --sudo --user
-expect_candidates 'dotm import --as copy --' --exclude --sudo --user
-expect_candidates 'dotm import --as --user --' --exclude --sudo --user
-expect_candidates 'dotm import --secret secrets/token.age --' --sudo --user
-expect_candidates 'dotm import --exclude .git --' --as --exclude --sudo --user
+expect_candidates 'dotm import --' --as --exclude --help --secret --user
+expect_candidates 'dotm import --as copy --' --exclude --user
+expect_candidates 'dotm import --as --user --' --exclude --user
+expect_candidates 'dotm import --secret secrets/token.age --' --user
+expect_candidates 'dotm import --exclude .git --' --as --exclude --user
 expect_candidates 'dotm import --exclude .git import-source import-' import-target.rb
 expect_candidates 'dotm import la' lab:config lab:dir/
 expect_candidates 'dotm import lab:con' lab:config
@@ -272,7 +275,6 @@ expect_candidates 'dotm apply --bundle -' -
 expect_candidates 'dotm apply --host lab --bundle -'
 require_candidate 'dotm apply --host lab --bundle ' ./-
 reject_candidate 'dotm apply --host lab --bundle ' -
-reject_candidate 'dotm apply --sudo --bundle ' -
 
 printf 'repo = "%s"\n' "$fallback" > "$XDG_CONFIG_HOME/dotm/config.toml"
 cd "$workspace/subdir"

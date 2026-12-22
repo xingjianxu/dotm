@@ -59,7 +59,7 @@ use_module "network/dnsmasq", role: :router,
 
 :::
 
-把上游示例地址换成实际可达的解析器。网关示例使用 `br0` 的 `192.168.40.1/24`。双栈示例还需要可用于构造前缀的 IPv6 地址。PPPoE 网关通过 `network/pppoe` 的 `use_peer_dns: "/run/pppoe-dns.conf"` 发布动态上游。用 `dotm plan --host gateway --sudo` 预览，再用 `dotm apply --host gateway --sudo` 应用。首次接管的两种安装路径见[校验与生效](#校验与生效)。
+把上游示例地址换成实际可达的解析器。网关示例使用 `br0` 的 `192.168.40.1/24`。双栈示例还需要可用于构造前缀的 IPv6 地址。PPPoE 网关通过 `network/pppoe` 的 `use_peer_dns: "/run/pppoe-dns.conf"` 发布动态上游。用 `dotm plan --host gateway` 预览，再用 `dotm apply --host gateway` 应用。首次接管的两种安装路径见[校验与生效](#校验与生效)。
 
 ## 参数参考
 

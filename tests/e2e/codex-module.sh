@@ -82,8 +82,8 @@ end
 RUBY
 }
 both="api_key_secret: \"@/secrets/api-key.age\", chatgpt_auth_secret: \"@/secrets/chat-login-$first.age\""
-apply() { on_a 'dotm apply --host lab --sudo --json'; }
-plan() { on_a 'dotm plan --host lab --sudo --json'; }
+apply() { on_a 'dotm apply --host lab --json'; }
+plan() { on_a 'dotm plan --host lab --json'; }
 nothing_changed() {
     jq -e '.hosts[0] | .status == "succeeded" and
       (.changes | length > 0 and all(.change == "unchanged")) and

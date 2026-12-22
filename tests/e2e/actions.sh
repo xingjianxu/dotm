@@ -28,9 +28,9 @@ result() {
     fi
 }
 set_manifest() { on_a 'cat > hosts/lab.rb'; }
-apply_a() { on_a 'dotm apply --sudo --json'; }
-apply_b() { on_a 'dotm apply --host lab --sudo --json'; }
-plan_a() { on_a 'dotm plan --sudo --json'; }
+apply_a() { on_a 'dotm apply --json'; }
+apply_b() { on_a 'dotm apply --host lab --json'; }
+plan_a() { on_a 'dotm plan --json'; }
 system_log="$base/system.log"
 user_log_a="/home/alice/$user_rel/user.log"
 user_log_b="/srv/home/alice/$user_rel/user.log"
@@ -235,7 +235,7 @@ import sys
 import time
 
 config, repo = sys.argv[1:]
-with subprocess.Popen(["ssh", "-tt", "-F", config, "a", f"cd '{repo}' && dotm apply --sudo"],
+with subprocess.Popen(["ssh", "-tt", "-F", config, "a", f"cd '{repo}' && dotm apply"],
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
     deadline = time.monotonic() + 30
     output = b""

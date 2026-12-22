@@ -138,10 +138,10 @@ PY
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
-    record 0 "plan-$node" on_a "dotm plan $host_args --sudo --json"
-    record 0 "apply-$node" on_a "dotm apply $host_args --sudo --json"
+    record 0 "plan-$node" on_a "dotm plan $host_args --json"
+    record 0 "apply-$node" on_a "dotm apply $host_args --json"
     record 0 "verify-$node" verify "$node" initial
-    record 0 "repeat-$node" on_a "dotm apply $host_args --sudo --json"
+    record 0 "repeat-$node" on_a "dotm apply $host_args --json"
 done
 
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
@@ -152,7 +152,7 @@ RUBY
 for node in a b; do
     host_args=
     if [[ $node == b ]]; then host_args='--host lab'; fi
-    record 0 "override-$node" on_a "dotm apply $host_args --sudo --json"
+    record 0 "override-$node" on_a "dotm apply $host_args --json"
     record 0 "keeps-running-$node" verify "$node" initial
     cmp "$out/verify-$node.stdout" "$out/keeps-running-$node.stdout"
     record 0 "restart-$node" root "$node" 'systemctl restart dotm-dsl66-vendor.service'
@@ -161,7 +161,7 @@ done
 
 # shellcheck disable=SC2016
 on_a 'sed -i "/^systemd\.dropin /,\$d" hosts/lab.rb'
-record 0 withdrawal-plan on_a 'dotm plan --sudo --json'
+record 0 withdrawal-plan on_a 'dotm plan --json'
 python3 - "$out/withdrawal-plan.stdout" > "$out/decisions.json" <<'PY'
 import json
 import sys
@@ -184,8 +184,8 @@ systemd.dropin "dotm-dsl66-vendor.service", "60-dotm-environment.conf", scope: :
   restart "always"
 end
 RUBY
-record 4 collision-plan-a on_a 'dotm plan --sudo --json'
-record 4 collision-apply-a on_a 'dotm apply --sudo --json'
+record 4 collision-plan-a on_a 'dotm plan --json'
+record 4 collision-apply-a on_a 'dotm apply --json'
 record 0 collision-writes-nothing-a root a 'test ! -e /etc/systemd/system/dotm-dsl66-vendor.service.d/60-dotm-environment.conf'
 
 python3 - "$out" <<'PY'

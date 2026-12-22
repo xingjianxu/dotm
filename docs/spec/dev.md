@@ -51,7 +51,7 @@ use_feature "builtin/dev"
 <!-- #region validation -->
 
 - 发起端校验工具列表及参数映射，模块汇总后检查公开参数。相同输入可复用构建缓存。多个 feature 给出冲突值时，在主机入口直接用 `use_module` 裁决。
-- `dotm plan --sudo` 列出缺失软件包与配置变化。`dotm apply --sudo` 按主机补装缺包，同名包只补装一次。JS 工具由 pacman 安装。
+- `dotm plan` 列出缺失软件包与配置变化。`dotm apply` 按主机补装缺包，同名包只补装一次。JS 工具由 pacman 安装。
 - 目标端由 Git 解析暂存的全局配置，由 Python 检查 gh 和 Rust 的暂存文件。校验失败不会替换对应原件或为它新增备份。凭据采用工作区的 age 密文，敏感文件的校验输出会被屏蔽。
 - Rust 清单首次写入、变化或重试时，由目标用户运行 rustup 安装动作。设置 `rust: { manage_cargo: false }` 可保留自行管理的 Cargo 配置，rustup 镜像仍由 `mirror:` 决定。
 

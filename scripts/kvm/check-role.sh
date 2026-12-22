@@ -6,6 +6,7 @@ address=$3
 expected_mirror=$4
 
 [[ $(id -un) == runner ]]
+id -Gn | tr ' ' '\n' | grep -Fx dotm
 [[ $(getent passwd alice | cut -d: -f6) == "$alice_home" ]]
 [[ -d $alice_home ]]
 ip -o -4 addr show | grep -F " $address/24 "
@@ -18,7 +19,6 @@ printf 'hostname=%s runner=%s alice_home=%s\n' "$(cat /proc/sys/kernel/hostname)
 pacman -Q openssh sudo cloud-init
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 if [[ $role == a ]]; then
-    getent group dotm
     id dotm_member
     id dotm_outside
     id -Gn dotm_member | tr ' ' '\n' | grep -Fx dotm

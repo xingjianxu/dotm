@@ -27,7 +27,7 @@ record() {
 
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-fail2ban.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
-apply() { on_a 'dotm apply --host lab --sudo --json'; }
+apply() { on_a 'dotm apply --host lab --json'; }
 target_only() { remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
 record 0 target-before target_only
 record 0 a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
@@ -105,7 +105,7 @@ assert_rule() {
 
 write_host 'enabled: true'
 record 0 default-build on_a 'dotm build --host lab'
-record 0 default-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 default-plan on_a 'dotm plan --host lab --json'
 record 0 default-apply apply
 record 0 default-state root_b "pacman -Q fail2ban nftables && cmp '$jail.bak' /var/tmp/issue130-original.local && stat -c '%a %U:%G' '$jail' && grep -Fx 'port = 22' '$jail' && fail2ban-client status sshd"
 grep -Fx '644 root:root' "$out/default-state.stdout"
@@ -207,7 +207,7 @@ on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "network/sshd", ports: [22, 2224]
 systemd.disable "fail2ban.service", scope: :system
 RUBY
-record 0 withdrawal-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 withdrawal-plan on_a 'dotm plan --host lab --json'
 record 0 withdrawal-build on_a 'dotm build --host lab'
 archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"

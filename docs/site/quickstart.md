@@ -23,6 +23,8 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 > [!TIP]
 > 如果你平时使用 Fish Shell，安装 Arch 包后重新打开一个 Fish 终端，就可以直接使用 `dotm` 的 Tab 自动补全。
 
+确认运行 `apply` 的账号属于 `dotm` 组，并启用本机的 `dotm.socket`。 [本机特权服务](./usage.md#privileged-socket)
+
 ## 第二步：创建配置仓库
 
 dotm 通过一个普通的文件夹（通常用 Git 管理）存放你的所有配置。我们先建一个临时练习目录：
@@ -102,7 +104,7 @@ dotm plan
 `dotm plan` 不会应用配置或建立主机绑定。发起端可能在本地生成或更新配置包缓存。请确认预览只新增 `~/dotm-editor.conf` 并将权限设为 `0600`。
 
 > [!NOTE]
-> 只想了解变更时，可以在预览后结束练习。首次 `apply` 通过预检后会把主机绑定写入 `/var/lib/dotm/state/state.db`。即使后续操作失败，绑定也会保留。需要提权时，本机应用会通过 `sudo` 请求授权。
+> 只想了解变更时，可以在预览后结束练习。首次 `apply` 通过预检后会把主机绑定写入 `/var/lib/dotm/state/state.db`。即使后续操作失败，绑定也会保留。本机应用所需的特权由 `dotm.socket` 提供。
 
 确认无误后应用配置。
 

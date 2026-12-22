@@ -102,10 +102,10 @@ for node in a b; do
         "sudo -n /usr/bin/runuser -u alice -- /usr/bin/env PATH=:/before::/usr/bin:/before: UNCHECKED=untouched /usr/bin/dotm env exec -- /usr/bin/python3 '$fixture/probe.py'"
 done
 expect 0 build from_a 'dotm build --host lab'
-expect 0 plan-b from_a 'dotm plan --host lab --sudo --json'
-expect 0 apply-b from_a 'dotm apply --host lab --sudo --json'
+expect 0 plan-b from_a 'dotm plan --host lab --json'
+expect 0 apply-b from_a 'dotm apply --host lab --json'
 expect 0 set-a-host remote admin-a 'sudo -n /usr/bin/dotm config set host lab'
-expect 0 apply-a from_a 'dotm apply --sudo --json'
+expect 0 apply-a from_a 'dotm apply --json'
 
 for node in a b; do
     remote "admin-$node" "sudo -n bash -s -- '$fixture'" <<'CHECK' > "$out/$node-files.log"
@@ -143,7 +143,7 @@ remote admin-b 'home=$(getent passwd alice | cut -d: -f6); sudo -n mv -- "$home/
 expect 0 b-pure-after remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 
 from_a 'cp hosts/lab.rb hosts/lab.valid; printf "\nenv \x27EDITOR\x27, force(\x27a\x27)\nenv \x27EDITOR\x27, force(\x27b\x27)\n" >> hosts/lab.rb'
-expect 4 conflict-b from_a 'dotm plan --host lab --sudo --json'
+expect 4 conflict-b from_a 'dotm plan --host lab --json'
 from_a 'mv hosts/lab.valid hosts/lab.rb; cp hosts/lab.rb hosts/lab.valid; printf "\nenv \x27PATH\x27, prepend: [\x27invalid\x27]\n" >> hosts/lab.rb'
 expect 2 invalid-build from_a 'dotm build --host lab'
 from_a 'mv hosts/lab.valid hosts/lab.rb'
@@ -162,19 +162,19 @@ for_user "alice" do
 end
 RUBY
 EDGE
-expect 0 apply-empty-system-append from_a 'dotm apply --host lab --sudo --json'
+expect 0 apply-empty-system-append from_a 'dotm apply --host lab --json'
 expect 0 b-path-append-after-empty-system remote admin-b \
     'sudo -n /usr/bin/runuser -u alice -- /usr/bin/dotm env exec -- /usr/bin/printenv PATH'
 expect 0 b-action-append-after-empty-system remote admin-b \
     'home=$(getent passwd alice | cut -d: -f6); sudo -n /usr/bin/runuser -u alice -- cat "$home/env21-action.json"'
 from_a 'sed -i -e "s/append trigger/prepend trigger/" -e "s@append: \[\"/edge/only\"\]@prepend: [\"/edge/before\"]@" hosts/lab.rb'
-expect 0 apply-empty-system-prepend from_a 'dotm apply --host lab --sudo --json'
+expect 0 apply-empty-system-prepend from_a 'dotm apply --host lab --json'
 expect 0 b-path-prepend-before-empty-system remote admin-b \
     'sudo -n /usr/bin/runuser -u alice -- /usr/bin/dotm env exec -- /usr/bin/printenv PATH'
 expect 0 b-action-prepend-before-empty-system remote admin-b \
     'home=$(getent passwd alice | cut -d: -f6); sudo -n /usr/bin/runuser -u alice -- cat "$home/env21-action.json"'
 from_a 'mv hosts/lab.valid hosts/lab.rb'
-expect 0 restore-original-environment from_a 'dotm apply --host lab --sudo --json'
+expect 0 restore-original-environment from_a 'dotm apply --host lab --json'
 
 python3 - "$out" <<'PY'
 import json, pathlib, sys

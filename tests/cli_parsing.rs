@@ -115,7 +115,7 @@ fn reverse_sync_help_lists_target_selection_and_pull_permissions() {
         let help = run(workspace.path(), &[command, "--help"]);
         let help = successful_stdout(&help);
         assert!(help.contains("[PATH]"), "{help}");
-        for option in ["--host", "--sudo", "--json"] {
+        for option in ["--host", "--json"] {
             assert!(help.contains(option), "{help}");
         }
         for option in ["--dry-run", "--delete", "--allow-shared", "--secret"] {
@@ -131,6 +131,25 @@ fn reverse_sync_help_lists_target_selection_and_pull_permissions() {
             assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
             assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         }
+    }
+}
+
+#[test]
+fn commands_using_socket_privileges_reject_the_old_sudo_option() {
+    let workspace = tempfile::tempdir().unwrap();
+    for command in ["plan", "apply", "diff", "pull", "import"] {
+        let output = run(workspace.path(), &[command, "--help"]);
+        let help = successful_stdout(&output);
+        assert!(!help.contains("--sudo"), "{help}");
+
+        let mut arguments = vec![command, "--sudo"];
+        if command == "import" {
+            arguments.extend(["source", "hosts/lab.rb"]);
+        }
+        let output = run(workspace.path(), &arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.is_empty(), "{arguments:?}: {output:?}");
     }
 }
 
@@ -269,8 +288,10 @@ fn argument_errors_keep_the_deployment_json_protocol() {
         &["plan", "--json", "--strict-bundle"][..],
         &["plan", "--json", "--strict-bundle", "--help"],
         &["plan", "--bundle", "--json"],
-        &["apply", "--json", "--bundle", "-", "--sudo"],
-        &["apply", "--json", "--bundle", "-", "--sudo", "--help"],
+        &["apply", "--json", "--bundle", "-", "--host", "lab"],
+        &[
+            "apply", "--json", "--bundle", "-", "--host", "lab", "--help",
+        ],
         &["apply", "--json", "--"],
     ] {
         let output = run(root, args);

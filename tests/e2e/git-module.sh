@@ -203,7 +203,7 @@ GUEST
 
 write_host $'[fetch\n  prune = true'
 record 0 a-old snapshot a
-record 1 a-invalid-before-apply on_a 'dotm apply --sudo --json'
+record 1 a-invalid-before-apply on_a 'dotm apply --json'
 rg -q 'validat|bad config' "$out/a-invalid-before-apply.stdout" "$out/a-invalid-before-apply.stderr"
 record 0 a-old-after-invalid snapshot a
 cmp "$out/a-old.stdout" "$out/a-old-after-invalid.stdout"
@@ -214,21 +214,21 @@ on_a 'cat > hosts/lab.rb' <<'RUBY'
 default_user "runner"
 file "~/.gitconfig", mode: 0o600, content: "# Managed by dotm (builtin/development/git)\n[user]\n  name = Previous module\n"
 RUBY
-record 0 a-previous-module on_a 'dotm apply --sudo --json'
+record 0 a-previous-module on_a 'dotm apply --json'
 
 write_host $'[fetch]\n  prune = true' credentials
 printf 'fixture-token:@%%/é\r\n' | record 0 a-token on_a 'dotm secret set secrets/git.token.age'
 build_bundle valid
 frame valid
-record 0 a-first-apply on_a 'dotm apply --sudo --json'
+record 0 a-first-apply on_a 'dotm apply --json'
 record 0 b-first-apply root_guest b 'dotm apply --bundle - --json' < "$out/valid.frame"
 jq -e '.hosts[0].packages.official == ["git"]' "$out/b-first-apply.stdout" >/dev/null
 for role in a b; do
     record 0 "$role-first-snapshot" snapshot "$role"
 done
-record 0 a-repeat-apply on_a 'dotm apply --sudo --json'
+record 0 a-repeat-apply on_a 'dotm apply --json'
 record 0 b-repeat-apply root_guest b 'dotm apply --bundle - --json' < "$out/valid.frame"
-record 0 a-repeat-plan on_a 'dotm plan --sudo --json'
+record 0 a-repeat-plan on_a 'dotm plan --json'
 record 0 b-repeat-plan root_guest b 'dotm plan --bundle - --json' < "$out/valid.frame"
 digest=$(jq -er '.sha256' "$out/valid-build.stdout")
 for role in a b; do

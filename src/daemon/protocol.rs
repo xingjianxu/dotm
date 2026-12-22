@@ -192,6 +192,7 @@ pub enum Request {
         value: Option<String>,
     },
     BuildImage(BuildImageRequest),
+    ImportRead,
 }
 
 impl Drop for Request {

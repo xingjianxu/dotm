@@ -204,11 +204,11 @@ assert [reloads.count(str(uid)) for uid in (0, alice.pw_uid, bob.pw_uid)] == lis
 print(json.dumps(probe, ensure_ascii=False, sort_keys=True))
 PY
 }
-apply_a() { on_a 'dotm apply --sudo --json'; }
-apply_b() { on_a 'dotm apply --host lab --sudo --json'; }
+apply_a() { on_a 'dotm apply --json'; }
+apply_b() { on_a 'dotm apply --host lab --json'; }
 manifest first
-record 0 plan-a on_a 'dotm plan --sudo --json'
-record 0 plan-b on_a 'dotm plan --host lab --sudo --json'
+record 0 plan-a on_a 'dotm plan --json'
+record 0 plan-b on_a 'dotm plan --host lab --json'
 python3 - "$out/plan-a.stdout" "$out/plan-b.stdout" <<'PY'
 import json
 import sys
@@ -266,16 +266,16 @@ on_a 'cat > hosts/lab.rb' <<'RUBY'
 file '/run/dotm-env22/untouched', content: 'must never be written'
 systemd.env 'dotm22-system.service', { 'DOTM22_BAD' => "\uFEFF" }
 RUBY
-record 4 rejected-encoding on_a 'dotm apply --host lab --sudo --json'
+record 4 rejected-encoding on_a 'dotm apply --host lab --json'
 record 0 no-write root b 'test ! -e /run/dotm-env22/untouched'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.env 'dotm22-system.service', { 'PATH' => { append: ['/bad'] } }
 RUBY
-record 2 rejected-dynamic-path on_a 'dotm plan --host lab --sudo --json'
+record 2 rejected-dynamic-path on_a 'dotm plan --host lab --json'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.env 'dotm22-system.timer', { 'DOTM22_NOT_TIMER' => 'bad' }
 RUBY
-record 2 rejected-timer on_a 'dotm plan --host lab --sudo --json'
+record 2 rejected-timer on_a 'dotm plan --host lab --json'
 root b 'sha256sum /var/lib/dotm/state/state.db /etc/environment.d/60-dotm-system.conf' > "$out/preflight-after"
 cmp "$out/preflight-before" "$out/preflight-after"
 record 0 role-b-final remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'

@@ -234,7 +234,7 @@ fn run_hosts<'a>(
             jobs,
             |_| false,
             |mut host, _| {
-                host.check_connection(options.sudo, apply);
+                host.check_connection(apply);
                 host
             },
             |_, _| Ok(()),
@@ -382,16 +382,13 @@ fn run_queue<T: Send, R: Send>(
 }
 
 impl HostRun<'_> {
-    fn connect(&self, sudo: bool, command: &str) -> Result<Command, (u8, String)> {
+    fn connect(&self, command: &str) -> Result<Command, (u8, String)> {
         let mut ssh = if self.connection == Connection::Batch {
             ssh::batch_command(self.name, self.address)
         } else {
             ssh::command(self.name, self.address)
         }
         .map_err(|error| (2, error.to_string()))?;
-        if sudo {
-            ssh.args(["sudo", "-n", "--"]);
-        }
         ssh.args(["/usr/bin/dotm", command, "--bundle", "-", "--json"]);
         Ok(ssh)
     }
@@ -400,10 +397,10 @@ impl HostRun<'_> {
         self.connection == Connection::NeedsPrompt
     }
 
-    fn check_connection(&mut self, sudo: bool, apply: bool) {
+    fn check_connection(&mut self, apply: bool) {
         self.connection = Connection::Batch;
         let command = if apply { "apply" } else { "plan" };
-        if let Ok(mut ssh) = self.connect(sudo, command)
+        if let Ok(mut ssh) = self.connect(command)
             // EOF before the control frame can never apply a package. Only the
             // SSH-layer status matters here; discard the target's rejection.
             && ssh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
@@ -441,7 +438,7 @@ impl HostRun<'_> {
         workspace: (&Path, &Cache),
         options: &Options<'_>,
     ) -> Result<(String, Vec<Candidate>), HostResult> {
-        let ssh = self.connect(options.sudo, "apply").map_err(Err)?;
+        let ssh = self.connect("apply").map_err(Err)?;
         let package = self
             .package(workspace, options.selector, options.strict_bundle)
             .map_err(Err)?;
@@ -471,7 +468,7 @@ impl HostRun<'_> {
         show_plan: bool,
         display: impl FnOnce(Preview) -> io::Result<()>,
     ) -> HostResult {
-        let ssh = self.connect(options.sudo, if apply { "apply" } else { "plan" })?;
+        let ssh = self.connect(if apply { "apply" } else { "plan" })?;
         let selector = options
             .selector
             .or_else(|| approval.map(|approved| BundleSelector::Digest(approved.bundle_sha256())));
@@ -575,15 +572,7 @@ fn exchange(
     let code = status.code().and_then(|code| u8::try_from(code).ok());
     let response = serde_json::from_slice::<Response>(&output).ok();
     let (Some(code @ 0..=4), Some(mut response)) = (code, response) else {
-        let diagnostic = String::from_utf8_lossy(&diagnostics);
-        let cause = diagnostic.lines().find(|line| line.starts_with("sudo:"));
-        return Err((
-            1,
-            match cause {
-                Some(cause) => cause.to_owned(),
-                None => format!("SSH 目标返回 {status}，且未包含有效报告"),
-            },
-        ));
+        return Err((1, format!("SSH 目标返回 {status}，且未包含有效报告")));
     };
     if response.schema_version == 1 {
         // A receiver that rejects the new preview version reports the apply

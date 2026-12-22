@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,7 @@ use destination::Owner;
 use managed::{Copy, Managed, Resource, StaticDeclaration, Target};
 use source::{EntryKind, Inventory, Reader, Request};
 
-pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <workspace-path.age>] [--exclude <pattern> ...] [--sudo]";
+pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <workspace-path.age>] [--exclude <pattern> ...]";
 
 #[derive(Args)]
 pub(super) struct ImportArgs {
@@ -38,9 +38,6 @@ pub(super) struct ImportArgs {
     /// 将导入文件加密保存到指定的工作区相对 .age 路径
     #[arg(long, value_name = "WORKSPACE-PATH.AGE", conflicts_with_all = ["name", "exclude"], allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     secret: Option<String>,
-    /// 需要时使用 sudo 读取
-    #[arg(long)]
-    sudo: bool,
     /// 跳过匹配此模式的条目，可重复指定多个模式
     #[arg(long, value_name = "PATTERN", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     exclude: Vec<String>,
@@ -56,11 +53,6 @@ pub(super) fn run(arguments: &ImportArgs) -> io::Result<u8> {
             Ok(code)
         }
     }
-}
-
-pub(super) fn serve() -> io::Result<u8> {
-    source::serve(io::stdin().lock(), io::stdout().lock())?;
-    Ok(0)
 }
 
 #[derive(Debug)]
@@ -107,7 +99,6 @@ struct Options<'a> {
     user: Option<&'a str>,
     name: Option<PathBuf>,
     secret: Option<SecretItem>,
-    sudo: bool,
     exclude: Vec<String>,
 }
 
@@ -152,7 +143,6 @@ impl<'a> Options<'a> {
             user: args.user.as_deref(),
             name,
             secret,
-            sudo: args.sudo,
             exclude,
         })
     }
@@ -182,14 +172,14 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     let (owner, resources) =
         destination::resolve_module_destination(&workspace, entry, owner, resources, &evaluations)?;
     managed::ensure_parents(&workspace, &workspace.join(&resources), false)?;
-    let reader = Reader { sudo: options.sudo };
+    let reader = Reader;
     let path = if options.source == "~" || options.source.starts_with("~/") {
         options.source.to_owned()
     } else {
         source::utf8(&std::env::current_dir()?.join(options.source))?.to_owned()
     };
     let check_directory = !options.exclude.is_empty();
-    let inv: Inventory = reader.request(Request::Locate {
+    let inv: Inventory = reader.metadata(Request::Locate {
         check_directory,
         path,
         user: options.user.map(str::to_owned),
@@ -216,7 +206,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         let (prefix, exclude) = plan.tree_excludes(&input, selected.as_mut(), &evaluations)?;
         (selected, prefix, exclude)
     };
-    let scan = reader.request(Request::Inventory {
+    let scan = reader.metadata(Request::Inventory {
         check_directory,
         path: inv.path.clone(),
         prefix,
@@ -236,8 +226,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         }
         return Ok(());
     }
-    plan.inv
-        .ensure_separate(&workspace, std::iter::once(entry_path.as_path()))?;
+    source::ensure_separate(plan.inv, &workspace, std::iter::once(entry_path.as_path()))?;
     if options.secret.is_some() {
         return plan.import_secret(&workspace, &reader, &evaluations, output);
     }
@@ -250,19 +239,16 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
         ..
     } = plan;
     managed::validate_copies(&workspace, &entry_path, &mut copies)?;
-    inv.ensure_separate(&workspace, copies.iter().map(|copy| copy.path.as_path()))?;
+    source::ensure_separate(
+        &inv,
+        &workspace,
+        copies.iter().map(|copy| copy.path.as_path()),
+    )?;
     let files = copies
         .iter()
         .map(|copy| (copy.relative.clone(), copy.stamp.clone()))
         .collect();
-    let bytes = if copies.is_empty() {
-        BTreeMap::new()
-    } else {
-        reader.request(Request::Read {
-            path: inv.path,
-            files,
-        })?
-    };
+    let bytes = reader.files(&input, files)?;
     let copied = copies.len();
     managed::commit(&workspace, copies, bytes, &managed, tree.as_ref())?;
     let ui = crate::output::Output::new(crate::output::Color::Auto, false);

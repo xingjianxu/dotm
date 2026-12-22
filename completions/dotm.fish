@@ -141,7 +141,7 @@ function __dotm_import_targets
 end
 
 function __dotm_bundle_stdin
-    if not __dotm_seen --host --sudo --strict-bundle
+    if not __dotm_seen --host --strict-bundle
         printf '%s\t%s\n' - 'Read bundle from standard input'
     end
 end
@@ -234,7 +234,6 @@ complete -c dotm -n '__dotm_command plan apply; and __dotm_seen value-of:--bundl
 complete -c dotm -n '__dotm_options; and __dotm_command plan apply build ports diff pull; and not __dotm_seen --json' -l json -d 'Print JSON'
 complete -c dotm -n '__dotm_options; and __dotm_command plan apply build ports; and not __dotm_action ports get; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
 complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --verbose' -l verbose -d 'Show unchanged items and declaration sources'
-complete -c dotm -n '__dotm_options; and __dotm_command plan apply diff pull; and not __dotm_seen --sudo bundle-stdin' -l sudo -d 'Use elevated permissions on the target'
 
 complete -c dotm -n '__dotm_options; and __dotm_command diff pull; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'
 complete -c dotm -n '__dotm_command diff pull; and not __dotm_seen --host positional option-value; and string match -qr "^(/|~[/])" -- (commandline -ct)' -F
@@ -260,7 +259,6 @@ complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_s
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative name for the accompanying source'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as --exclude' -l secret -x -a '(__dotm_secret_paths)' -d 'Write to a workspace-relative .age path'
 complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret' -l exclude -x -d 'Skip entries matching a glob when importing a directory'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --sudo' -l sudo -d 'Use elevated permissions on the source'
 
 complete -c dotm -n '__dotm_at key; or __dotm_at decrypt; or __dotm_at secret' -s h -l help -d 'Show help'
 complete -c dotm -n '__dotm_at key' -a init -d 'Initialize the workspace key pair'

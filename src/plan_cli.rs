@@ -22,13 +22,13 @@ use crate::output::{self, Color, Output, clean};
 
 mod remote;
 mod render;
-mod sudo;
+mod socket;
 mod withdrawal;
 
 use render::Phase;
 use withdrawal::Terminal;
 
-const OPTIONS: &str = "[--host <名称> ...] [--json] [--verbose] [--color auto|always|never] [--sudo] [--bundle <SHA-256或路径|->] [--strict-bundle]";
+const OPTIONS: &str = "[--host <名称> ...] [--json] [--verbose] [--color auto|always|never] [--bundle <SHA-256或路径|->] [--strict-bundle]";
 
 #[derive(Args)]
 pub(super) struct PlanArgs {
@@ -44,20 +44,17 @@ pub(super) struct PlanArgs {
     /// 展开未变更资源、差异详情和声明来源
     #[arg(long)]
     verbose: bool,
-    /// 请求在目标端使用 sudo 提权
-    #[arg(long)]
-    sudo: bool,
     /// 按 SHA-256 或路径选择配置包；'-' 表示从标准输入接收
     #[arg(long, value_name = "SHA256-OR-PATH")]
     bundle: Option<PathBuf>,
     /// 要求所选配置包必须与当前主机和工作区匹配
     #[arg(long, requires = "bundle")]
     strict_bundle: bool,
-    #[arg(long = sudo::HOST_PROBE.trim_start_matches("--"), hide = true)]
+    #[arg(long = socket::HOST_PROBE.trim_start_matches("--"), hide = true)]
     host_probe: bool,
-    #[arg(long = sudo::WITHDRAWAL_PREFLIGHT.trim_start_matches("--"), hide = true)]
+    #[arg(long = socket::WITHDRAWAL_PREFLIGHT.trim_start_matches("--"), hide = true)]
     withdrawal_preflight: bool,
-    #[arg(long = sudo::OUTPUT_WIDTH.trim_start_matches("--"), hide = true, conflicts_with = "json", value_parser = clap::value_parser!(u16).range(1..))]
+    #[arg(long = socket::OUTPUT_WIDTH.trim_start_matches("--"), hide = true, conflicts_with = "json", value_parser = clap::value_parser!(u16).range(1..))]
     local_output_width: Option<u16>,
 }
 
@@ -66,7 +63,6 @@ struct Options<'a> {
     strict_bundle: bool,
     hosts: Vec<&'a str>,
     stdin: bool,
-    sudo: bool,
     host_probe: bool,
     withdrawal_preflight: bool,
     json: bool,
@@ -117,6 +113,20 @@ impl Outcome {
             self.plan.incomplete_reasons.push(issue);
         } else {
             self.plan.errors.push(issue);
+        }
+    }
+
+    fn socket_access_hint(&mut self) {
+        if self.exit_code == 3 && !nix::unistd::geteuid().is_root() {
+            let hint = dotm::daemon::SOCKET_ACCESS_HINT;
+            if !self
+                .plan
+                .incomplete_reasons
+                .iter()
+                .any(|issue| issue.message.contains(hint))
+            {
+                self.failure(3, hint);
+            }
         }
     }
 
@@ -384,7 +394,7 @@ fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::R
                     outcome.set_bundle(&request.bundle, &request.sha256);
                     preview_target(&mut outcome, &state, &request.bundle);
                     if outcome.exit_code == 0 {
-                        sudo::write_preflight(&mut stdout, &outcome)?;
+                        socket::write_preflight(&mut stdout, &outcome)?;
                         match transport::receive(&mut input, &[Frame::Standard]) {
                             Ok(next) if next.sha256 == request.sha256 => Some(Ok(next)),
                             Ok(_) => {
@@ -430,7 +440,6 @@ fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::R
                                     }
                                     Ok(())
                                 },
-                                false,
                             )?;
                         } else {
                             preview_target(&mut outcome, &state, &request.bundle);
@@ -515,7 +524,7 @@ impl PlanArgs {
             }
             None => (false, None),
         };
-        if stdin && (self.strict_bundle || self.sudo || !self.hosts.is_empty())
+        if stdin && (self.strict_bundle || !self.hosts.is_empty())
             || !stdin
                 && (self.host_probe
                     || self.withdrawal_preflight
@@ -528,7 +537,6 @@ impl PlanArgs {
             strict_bundle: self.strict_bundle,
             hosts: self.hosts.iter().map(String::as_str).collect(),
             stdin,
-            sudo: self.sudo,
             host_probe: self.host_probe,
             withdrawal_preflight: self.withdrawal_preflight,
             json: self.json,
@@ -570,67 +578,35 @@ fn run_workspace(
     };
     let machine = settings.machine;
     let mut terminal = apply.then(Terminal::open).flatten();
-    let unprivileged = !nix::unistd::geteuid().is_root();
-    let consider_sudo = unprivileged && (apply || options.sudo);
     let mut binding = if apply {
         state.read_binding_before_apply()
     } else {
         state.read_binding()
     };
     let mut target = None;
-    let binding_permission_error = if unprivileged {
-        binding
-            .as_ref()
-            .err()
-            .filter(|error| error.permission_denied())
-            .map(ToString::to_string)
-    } else {
-        None
-    };
-    if let Some(error) = binding_permission_error {
-        if !options.sudo {
-            match sudo::Target::connect_daemon(
-                apply,
-                options.json,
-                true,
-                apply && terminal.is_some(),
-                output,
-            ) {
-                Ok(Some(mut privileged)) => {
-                    let Some(probe) = privileged.binding(stderr)? else {
-                        return finish_sudo(privileged, None, None, outcome, stdout, stderr);
-                    };
-                    binding = Ok(probe.binding);
-                    target = Some(privileged);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    outcome.failure(1, error);
-                    return Ok(None);
-                }
+    if binding
+        .as_ref()
+        .is_err_and(ReadBindingError::permission_denied)
+    {
+        match socket::Target::connect(
+            apply,
+            options.json,
+            true,
+            apply && terminal.is_some(),
+            output,
+        ) {
+            Ok(Some(mut privileged)) => {
+                let Some(probe) = privileged.binding(stderr)? else {
+                    return finish_socket(privileged, None, None, outcome, stdout, stderr);
+                };
+                binding = Ok(probe.binding);
+                target = Some(privileged);
             }
-        }
-        if target.is_none() && consider_sudo {
-            output::write_warning(
-                stderr,
-                options.color,
-                format!("需要 sudo 读取本机主机绑定: {error}"),
-            )?;
-            let Some(mut privileged) = start_sudo(
-                outcome,
-                apply,
-                options.json,
-                true,
-                terminal.is_some(),
-                output,
-            ) else {
+            Ok(None) => {}
+            Err(error) => {
+                outcome.failure(1, error);
                 return Ok(None);
-            };
-            let Some(probe) = privileged.binding(stderr)? else {
-                return finish_sudo(privileged, None, None, outcome, stdout, stderr);
-            };
-            binding = Ok(probe.binding);
-            target = Some(privileged);
+            }
         }
     }
 
@@ -642,46 +618,26 @@ fn run_workspace(
         }
         return Ok(None);
     };
-    if let Some(target) = target {
-        return apply_via_sudo(
-            target,
-            &package,
-            None,
-            terminal.as_mut(),
-            outcome,
-            stdout,
-            stderr,
-        );
-    }
-    if unprivileged && !options.sudo {
-        match sudo::Target::connect_daemon(
+    if target.is_none() {
+        match socket::Target::connect(
             apply,
             options.json,
             false,
             apply && terminal.is_some(),
             output,
         ) {
-            Ok(Some(daemon_target)) => {
-                return apply_via_sudo(
-                    daemon_target,
-                    &package,
-                    None,
-                    terminal.as_mut(),
-                    outcome,
-                    stdout,
-                    stderr,
-                );
-            }
-            Ok(None) => {}
+            Ok(connected) => target = connected,
             Err(error) => {
                 outcome.failure(1, error);
                 return Ok(None);
             }
         }
     }
-    let mut decisions = None;
-    if options.sudo && unprivileged {
-    } else if apply {
+    if let Some(target) = target {
+        return run_via_socket(target, &package, terminal.as_mut(), outcome, stdout, stderr);
+    }
+    if apply {
+        let mut decisions = None;
         if let Some(terminal) = &mut terminal {
             let mut preflight = Outcome::default();
             preview(&mut preflight, state, &package.verified, &machine);
@@ -693,7 +649,7 @@ fn run_workspace(
                 )?);
             }
         }
-        let needs_sudo = apply_package(
+        apply_package(
             outcome,
             state,
             &package.verified,
@@ -705,110 +661,52 @@ fn run_workspace(
                 }
                 Ok(())
             },
-            consider_sudo,
         )?;
-        if !needs_sudo {
-            return Ok(None);
-        }
-        for reason in &outcome.plan.incomplete_reasons {
-            let reason = diagnostic(reason, options.json);
-            output::write_warning(
-                stderr,
-                options.color,
-                format!("本机应用需要 sudo: {reason}"),
-            )?;
-        }
-        outcome.plan = Plan::default();
-        outcome.exit_code = 0;
     } else {
         preview(outcome, state, &package.verified, &machine);
-        return Ok(None);
     }
-
-    let interactive_preflight = decisions.is_none() && terminal.is_some();
-    match start_sudo(
-        outcome,
-        apply,
-        options.json,
-        false,
-        interactive_preflight,
-        output,
-    ) {
-        Some(target) => apply_via_sudo(
-            target,
-            &package,
-            decisions.as_ref(),
-            terminal.as_mut(),
-            outcome,
-            stdout,
-            stderr,
-        ),
-        None => Ok(None),
-    }
+    Ok(None)
 }
 
-fn start_sudo(
-    outcome: &mut Outcome,
-    apply: bool,
-    json: bool,
-    probe: bool,
-    withdrawal_preflight: bool,
-    output: Output,
-) -> Option<sudo::Target> {
-    match sudo::Target::start(apply, json, probe, withdrawal_preflight, output) {
-        Ok(target) => Some(target),
-        Err(error) => {
-            outcome.failure(1, format!("无法为本地目标启动 sudo: {error}"));
-            None
-        }
-    }
-}
-
-fn apply_via_sudo(
-    mut target: sudo::Target,
+fn run_via_socket(
+    mut target: socket::Target,
     package: &LocatedBundle,
-    decisions: Option<&Decisions>,
     terminal: Option<&mut Terminal>,
     outcome: &mut Outcome,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> io::Result<Option<u8>> {
-    if let (None, Some(terminal)) = (decisions, terminal) {
-        let collected = match target.confirm(package, terminal, stderr) {
-            Ok(collected) => collected,
+    if let Some(terminal) = terminal {
+        let decisions = match target.confirm(package, terminal, stderr) {
+            Ok(decisions) => decisions,
             Err(error) => {
                 let _ = target.finish(None, None, &mut io::sink(), stderr);
                 return Err(error);
             }
         };
-        return finish_sudo(
+        return finish_socket(
             target,
-            collected.as_ref().map(|_| package),
-            collected.as_ref(),
+            decisions.as_ref().map(|_| package),
+            decisions.as_ref(),
             outcome,
             stdout,
             stderr,
         );
     }
-    finish_sudo(target, Some(package), decisions, outcome, stdout, stderr)
+    finish_socket(target, Some(package), None, outcome, stdout, stderr)
 }
 
-fn finish_sudo(
-    target: sudo::Target,
+fn finish_socket(
+    target: socket::Target,
     package: Option<&LocatedBundle>,
     decisions: Option<&Decisions>,
     outcome: &mut Outcome,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> io::Result<Option<u8>> {
-    let label = if target.is_daemon() {
-        "守护进程"
-    } else {
-        "sudo"
-    };
     let (code, reported) = target.finish(package, decisions, stdout, stderr)?;
     if !reported && code != 0 {
-        outcome.failure(code, format!("{label} 目标在返回结果前已停止"));
+        outcome.failure(code, "守护进程在返回目标端结果前已停止");
         Ok(None)
     } else {
         Ok(Some(code))
@@ -832,7 +730,7 @@ fn probe_binding(
         state.read_binding()
     }
     .map_err(config::Error::State)?;
-    serde_json::to_writer(&mut *stdout, &sudo::HostProbe { binding })
+    serde_json::to_writer(&mut *stdout, &socket::HostProbe { binding })
         .map_err(|error| config::Error::Io(error.into()))?;
     stdout
         .write_all(b"\n")
@@ -852,8 +750,12 @@ fn prepare_package(
     let (binding, binding_known) = match binding {
         Ok(binding) => (binding, true),
         Err(error) => {
+            let permission_denied = error.permission_denied();
             let error = config::Error::State(error);
             outcome.failure(error.exit_code(), error);
+            if permission_denied {
+                outcome.socket_access_hint();
+            }
             if apply || machine.host.is_none() {
                 return Ok(None);
             }
@@ -927,8 +829,13 @@ fn preview_target(outcome: &mut Outcome, state: &StatePaths, bundle: &VerifiedBu
     match checked {
         Ok(will_bind) => outcome.will_bind = will_bind,
         Err(error) => {
+            let permission_denied =
+                matches!(&error, config::Error::State(error) if error.permission_denied());
             let code = error.exit_code();
             outcome.failure(code, error);
+            if permission_denied {
+                outcome.socket_access_hint();
+            }
             if code != 3 {
                 return;
             }
@@ -946,6 +853,10 @@ fn preview(
     let managed = state.read_managed_snapshot();
     let mut plan = target::plan_with_snapshot(bundle, machine, managed.as_ref().ok());
     plan.preview_packages(bundle, machine);
+    let needs_privilege = plan.needs_privilege()
+        || managed
+            .as_ref()
+            .is_err_and(|error| error.permission_denied());
     let previous = std::mem::replace(&mut outcome.plan, plan);
     outcome.plan.errors.splice(..0, previous.errors);
     outcome
@@ -963,6 +874,9 @@ fn preview(
     if !outcome.plan.errors.is_empty() {
         outcome.exit_code = 4;
     }
+    if needs_privilege {
+        outcome.socket_access_hint();
+    }
 }
 
 fn apply_package(
@@ -971,8 +885,7 @@ fn apply_package(
     bundle: &VerifiedBundle,
     decisions: Option<&Decisions>,
     display: impl FnOnce(&Outcome, &Plan) -> io::Result<()>,
-    consider_sudo: bool,
-) -> io::Result<bool> {
+) -> io::Result<()> {
     let prepared = match apply::prepare_with_decisions(
         bundle,
         state,
@@ -983,17 +896,23 @@ fn apply_package(
         Err(error) => {
             outcome.failure(error.code, error.issue);
             outcome.will_bind = false;
-            return Ok(consider_sudo && error.permission_denied);
+            if error.permission_denied {
+                outcome.socket_access_hint();
+            }
+            return Ok(());
         }
     };
     outcome.will_bind = prepared.will_bind;
-    let needs_sudo = consider_sudo && prepared.needs_privilege();
+    let needs_privilege = prepared.needs_privilege();
     let ready = prepared.exit_code() == 0;
     if ready {
         display(outcome, prepared.plan())?;
     }
     finish_apply(outcome, prepared, decisions);
-    Ok(needs_sudo)
+    if needs_privilege {
+        outcome.socket_access_hint();
+    }
+    Ok(())
 }
 
 fn finish_apply(

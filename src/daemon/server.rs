@@ -1,7 +1,7 @@
 use std::env;
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -29,6 +29,7 @@ use crate::config::{self, ConfigPaths};
 use crate::secrets::{self, Identity};
 use crate::state::StatePaths;
 
+use super::import;
 use super::protocol::{
     BuildImageRequest, Envelope, ErrorKindWire, ErrorPayload, FrameTag, ImageReadyPayload,
     MAX_REQUEST_BYTES, PROTOCOL_VERSION, Request, STREAM_CHUNK_BYTES, TargetRequest, read_frame,
@@ -282,7 +283,7 @@ pub fn activated_listener() -> io::Result<Option<UnixListener>> {
     Ok(Some(UnixListener::from(owned)))
 }
 
-fn authorize(stream: &UnixStream, policy: &AuthPolicy) -> io::Result<()> {
+fn authorize(stream: &UnixStream, policy: &AuthPolicy) -> io::Result<Uid> {
     let credentials = getsockopt(stream, sockopt::PeerCredentials).map_err(io::Error::from)?;
     let uid = credentials.uid();
     let gid = credentials.gid();
@@ -293,7 +294,7 @@ fn authorize(stream: &UnixStream, policy: &AuthPolicy) -> io::Result<()> {
         )),
         AuthPolicy::SameUid(expected) => {
             if uid == *expected {
-                Ok(())
+                Ok(Uid::from_raw(uid))
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -303,7 +304,7 @@ fn authorize(stream: &UnixStream, policy: &AuthPolicy) -> io::Result<()> {
         }
         AuthPolicy::Production => {
             if uid == 0 || is_in_dotm_group(uid, gid) {
-                Ok(())
+                Ok(Uid::from_raw(uid))
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -334,10 +335,13 @@ fn is_in_dotm_group(uid: u32, gid: u32) -> bool {
 }
 
 fn handle_connection(mut stream: UnixStream, config: &ServerConfig) -> io::Result<()> {
-    if let Err(error) = authorize(&stream, &config.auth) {
-        let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
-        return Ok(());
-    }
+    let uid = match authorize(&stream, &config.auth) {
+        Ok(uid) => uid,
+        Err(error) => {
+            let _ = write_error(&mut stream, &ErrorPayload::from_io(&error));
+            return Ok(());
+        }
+    };
 
     let Some((tag, payload)) = read_frame_zeroizing(&mut stream, MAX_REQUEST_BYTES)? else {
         return Ok(());
@@ -399,6 +403,37 @@ fn handle_connection(mut stream: UnixStream, config: &ServerConfig) -> io::Resul
             handle_config_update(stream, config, key, value.as_deref())
         }
         Request::BuildImage(request) => handle_build_image(stream, config, request),
+        Request::ImportRead => handle_import_read(stream, config, uid),
+    }
+}
+
+fn handle_import_read(mut stream: UnixStream, config: &ServerConfig, uid: Uid) -> io::Result<()> {
+    let mut reader = FrameStdinReader::new(&mut stream);
+    let source = match serde_json::from_reader(BufReader::new(&mut reader)) {
+        Ok(source) if reader.received_eof => source,
+        Ok(_) => {
+            return send_error(
+                &mut stream,
+                ErrorKindWire::InvalidData,
+                "导入请求缺少结束帧".into(),
+            );
+        }
+        Err(error) => {
+            return send_error(
+                &mut stream,
+                ErrorKindWire::InvalidData,
+                format!("无效的导入请求: {error}"),
+            );
+        }
+    };
+    let identity = config
+        .identity_path
+        .as_deref()
+        .unwrap_or_else(|| Path::new(secrets::SYSTEM_IDENTITY));
+    let mut writer = FrameStdoutWriter::new(&mut stream);
+    match import::execute(&source, uid, Some(identity), &mut writer).and_then(|()| writer.flush()) {
+        Ok(()) => write_exit(&mut stream, 0),
+        Err(error) => write_error(&mut stream, &ErrorPayload::from_io(&error)),
     }
 }
 
@@ -1059,7 +1094,7 @@ struct FrameStdinReader<'a> {
     stream: &'a mut UnixStream,
     buffer: Vec<u8>,
     offset: usize,
-    eof: bool,
+    received_eof: bool,
 }
 
 impl<'a> FrameStdinReader<'a> {
@@ -1068,7 +1103,7 @@ impl<'a> FrameStdinReader<'a> {
             stream,
             buffer: Vec::new(),
             offset: 0,
-            eof: false,
+            received_eof: false,
         }
     }
 }
@@ -1089,7 +1124,7 @@ impl Read for FrameStdinReader<'_> {
                 }
                 return Ok(count);
             }
-            if self.eof {
+            if self.received_eof {
                 return Ok(0);
             }
             match read_frame(self.stream)? {
@@ -1097,10 +1132,11 @@ impl Read for FrameStdinReader<'_> {
                     self.buffer = data;
                     self.offset = 0;
                 }
-                Some((FrameTag::StdinEof, _)) | None => {
-                    self.eof = true;
+                Some((FrameTag::StdinEof, payload)) if payload.is_empty() => {
+                    self.received_eof = true;
                     return Ok(0);
                 }
+                None => return Ok(0),
                 Some(_) => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,

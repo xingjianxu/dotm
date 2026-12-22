@@ -56,7 +56,7 @@ use_module "network/easytier",
 
 [安装动作与重试](../../../ruby-api.md#action)
 
-可用 `dotm plan --host office --sudo` 预览文件和服务变更，再用 `dotm apply --host office --sudo` 应用。[落盘前校验](../../../ruby-api.md#file-validation)
+可用 `dotm plan --host office` 预览文件和服务变更，再用 `dotm apply --host office` 应用。[落盘前校验](../../../ruby-api.md#file-validation)
 
 ## 常见场景与协作
 

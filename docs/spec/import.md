@@ -8,14 +8,14 @@
 
 ```bash
 dotm import '~/.config/nvim/init.lua' features/editor/feature.rb --user alice
-dotm import /etc/nginx/nginx.conf hosts/lab.rb --sudo
+dotm import /etc/nginx/nginx.conf hosts/lab.rb
 dotm import /etc/app/config common/app.rb --as etc-app-config
 ```
 
 - 标准主机入口 `hosts/<名称>.rb` 和 `hosts/<名称>/host.rb` 将配套文件放在 `hosts/<名称>/`。标准 feature 入口 `features/<名称>.rb` 和 `features/<名称>/feature.rb` 将配套文件放在 `features/<名称>/`。标准 module 入口 `modules/<完整名称>.rb` 和 `modules/<完整名称>/module.rb` 将配套文件放在 `modules/<完整名称>/`。导入新建模块入口时，已有子模块的目录继续用作命名空间。
 - 自定义 Ruby 文件可以放在工作区内，配套源文件与模板以声明文件所在目录为基准。导入根据当前求值结果识别分层模块目录中的 `include_file` 拆分文件。一个文件同时作为分层模块入口和拆分文件使用且资源目录不同时，导入报告冲突。目标文件可新建，也可写入尚未引用的文件。用户可通过 `include_file` 从实际入口显式执行拆分文件；同一文件可由多个 feature 复用。编写方式见 [Ruby 声明、模板与资源合并](declarations.md#split-files)。
 - `--user <账号>` 在本机查找账号的实际家目录，并将其中的路径归约为 `~/...`。命令中用单引号包住 `~/...`，可让 dotm 按指定账号展开家目录。省略时，本机发起账号家目录内的文件按当前账号归约，其余路径按绝对路径导入。主机入口的用户路径记录相应用户，feature 与 module 的用户路径沿用启用它们的目标用户。
-- 读取受保护的来源时，显式指定 `--sudo` 为本机读取进程提权。工作区求值和写入使用发起账号。
+- 先以发起账号读取来源。源读取遇到权限不足时，经同一台机器的 `dotm.socket` 读取。socket 不可用时报告权限错误。工作区求值和写入使用发起账号。特权服务拒绝导入系统 age 私钥 `/etc/dotm/age/keys.txt` 及指向同一文件的其他路径。
 
 | 来源或已有声明 | 导入行为 |
 |---|---|
@@ -78,12 +78,12 @@ dotm import '~/.config/nvim' features/editor.rb --user alice \
 ## 整份敏感文件
 
 ```bash
-dotm import /srv/home/alice/.config/client.key hosts/lab/auth.rb --sudo --user alice --secret credentials/client.key.age
+dotm import /srv/home/alice/.config/client.key hosts/lab/auth.rb --user alice --secret credentials/client.key.age
 ```
 
 `--secret <密文路径>` 导入单个普通文件，与 `--as`、`--exclude` 互斥。目标 Ruby 文件沿用常规导入定位。显式 `--user` 决定资源的目标账号和家目录归约，默认沿用普通导入的作用域推断。
 
-本机读取进程使用工作区的 `keys/dotm.pub` 加密文件。工作区把密文写入指定的工作区相对 `.age` 路径，在指定 Ruby 文件追加 `content: secret(...)` 声明并保留源权限。生成的引用相对于该 Ruby 文件。
+读取进程使用工作区的 `keys/dotm.pub` 加密文件。经特权服务读取时，加密在服务内完成，发起进程收到密文。工作区把密文写入指定的工作区相对 `.age` 路径，在指定 Ruby 文件追加 `content: secret(...)` 声明并保留源权限。生成的引用相对于该 Ruby 文件。
 
 重复导入同一声明和密文路径时更新密文并保留声明。已有手写的整份 `secret(...)` 声明可按同一路径更新。若指定路径已有密文，导入须匹配指定 Ruby 文件中已有的声明。检视发现同一密文同时用于其他文件或模板，或者目标路径已有不同的声明时，导入报告冲突来源。
 

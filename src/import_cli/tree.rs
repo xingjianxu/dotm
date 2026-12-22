@@ -643,7 +643,8 @@ impl Plan<'_> {
                 writes.markers.push(marker);
             }
         }
-        self.inv.ensure_separate(
+        source::ensure_separate(
+            self.inv,
             workspace,
             writes
                 .directories

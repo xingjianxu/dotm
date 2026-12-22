@@ -116,8 +116,8 @@ use_module "system/sudo",
 从管理机预览并应用到远程主机：
 
 ```bash
-dotm plan --host lab --sudo
-dotm apply --host lab --sudo
+dotm plan --host lab
+dotm apply --host lab
 ```
 
 应用完成后，可在目标机用目标账号运行 `sudo -n -l` 检查当前生效授权。若同一主机同时声明了 `aur_packages`，请另行准备 `paru` 与非 root 构建账号，并确认其具备所需的包安装授权。
@@ -125,7 +125,7 @@ dotm apply --host lab --sudo
 ## 安全边界、迁移与撤回
 
 > [!WARNING]
-> 远程变更 sudo 规则或修改 `dropin:` 前，请务必保留主机控制台或独立的提权授权，确保更新后仍可执行 `dotm apply --sudo`。另请确认目标机 `/etc/sudoers` 已启用 `@includedir /etc/sudoers.d`。
+> 远程变更 sudo 规则或修改 `dropin:` 前，请保留主机控制台或独立的管理入口，并确认部署账号可以访问目标机的 `dotm.socket`。另请确认目标机 `/etc/sudoers` 已启用 `@includedir /etc/sudoers.d`。
 
 ### 备份、撤回与恢复
 
