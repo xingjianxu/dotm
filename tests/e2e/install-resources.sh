@@ -159,13 +159,13 @@ if requirements["rust"]:
     if not null.exists():
         subprocess.run(["mknod", "-m", "666", null, "c", "1", "3"], check=True)
 for item in manifest["rust"]:
-    target = Path(sys.argv[2]) / "var/lib/dotm-install-resources" / item["file"]
+    target = Path(sys.argv[2]) / "var/lib/dotm/install-resources" / item["file"]
     assert target.is_file(), target
 for request in requirements["rust"]:
     for name, toolchain in request["toolchains"].items():
         rustup = ["unshare", "--net", "--pid", "--fork", f"--mount-proc={sys.argv[2]}/proc",
                   "chroot", sys.argv[2], "/usr/bin/env",
-                  f"RUSTUP_DIST_SERVER=file:///var/lib/dotm-install-resources/rust/{request['mirror']}",
+                  f"RUSTUP_DIST_SERVER=file:///var/lib/dotm/install-resources/rust/{request['mirror']}",
                   f"RUSTUP_HOME=/tmp/dotm-rust-e2e-{request['mirror']}", "/usr/bin/rustup"]
         install = ["toolchain", "install", name, "--profile", toolchain["profile"], "--no-self-update"]
         for component in toolchain["components"]:

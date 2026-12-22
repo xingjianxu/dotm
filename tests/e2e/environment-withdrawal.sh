@@ -17,7 +17,7 @@ on_a() { remote a "cd '$repo' && $1"; }
 apply_a() { on_a 'dotm apply --sudo --json'; }
 apply_b() { on_a 'dotm apply --host lab --sudo --json'; }
 plan_b() { on_a 'dotm plan --host lab --sudo --json'; }
-sql() { root "$1" "sqlite3 -batch /var/lib/dotm/state.db $(printf '%q' "$2")"; }
+sql() { root "$1" "sqlite3 -batch /var/lib/dotm/state/state.db $(printf '%q' "$2")"; }
 last() { sql "$1" 'SELECT bundle_sha256 FROM last_success'; }
 record() {
     local expected=$1 name=$2 rc=0
@@ -237,22 +237,22 @@ done
 manifest lower
 root b 'cp -p /etc/pam.d/login /run/dotm-env24/whole-login; sed -i "/^# BEGIN dotm login environment$/a # user edit inside marker" /etc/pam.d/login'
 identity b /etc/pam.d/login > "$out/inside-before"
-db_before=$(root b 'sha256sum /var/lib/dotm/state.db')
+db_before=$(root b 'sha256sum /var/lib/dotm/state/state.db')
 record 4 inside-conflict-b apply_b
 identity b /etc/pam.d/login > "$out/inside-after"
 cmp "$out/inside-before" "$out/inside-after"
-[[ $(root b 'sha256sum /var/lib/dotm/state.db') == "$db_before" ]]
+[[ $(root b 'sha256sum /var/lib/dotm/state/state.db') == "$db_before" ]]
 root b "cp -p /run/dotm-env24/whole-login /etc/pam.d/login; printf '# BEGIN dotm login environment\n# END dotm login environment\n' >> /etc/pam.d/login"
 identity b /etc/pam.d/login > "$out/duplicate-before"
-db_before=$(root b 'sha256sum /var/lib/dotm/state.db')
+db_before=$(root b 'sha256sum /var/lib/dotm/state/state.db')
 record 4 duplicate-conflict-b apply_b
 identity b /etc/pam.d/login > "$out/duplicate-after"
 cmp "$out/duplicate-before" "$out/duplicate-after"
-[[ $(root b 'sha256sum /var/lib/dotm/state.db') == "$db_before" ]]
+[[ $(root b 'sha256sum /var/lib/dotm/state/state.db') == "$db_before" ]]
 root b "cp -p /run/dotm-env24/whole-login /etc/pam.d/login; printf 'session substack dotm-env-session\n' >> /etc/pam.d/login"
 manifest empty
 pam_snapshot() {
-    root b 'sha256sum /etc/pam.d/login /etc/pam.d/sshd /etc/pam.d/dotm-env-session /etc/dotm/environment/pam/system.env /var/lib/dotm/state.db'
+    root b 'sha256sum /etc/pam.d/login /etc/pam.d/sshd /etc/pam.d/dotm-env-session /etc/dotm/environment/pam/system.env /var/lib/dotm/state/state.db'
 }
 pam_snapshot > "$out/manual-reference-before"
 record 4 manual-reference-conflict-b apply_b

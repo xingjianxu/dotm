@@ -71,7 +71,7 @@ json_target() {
 }
 state_bundle() {
     local role=$1
-    root_guest "$role" 'cat /var/lib/dotm/state.db' |
+    root_guest "$role" 'cat /var/lib/dotm/state/state.db' |
         python3 -c '
 import os, sqlite3, sys
 data = sys.stdin.buffer.read()
@@ -180,7 +180,7 @@ exit 1
 GUEST
 }
 fingerprint_state() {
-    root_guest "$1" 'sha256sum /etc/passwd /etc/group /etc/shadow /var/lib/dotm/state.db'
+    root_guest "$1" 'sha256sum /etc/passwd /etc/group /etc/shadow /var/lib/dotm/state/state.db'
 }
 
 record 0 b-target-before target_only

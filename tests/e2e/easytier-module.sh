@@ -272,7 +272,7 @@ cmp "$out/b-vendor-config.stdout" "$out/b-vendor-config-restored.stdout"
 for guest in a b; do
     record 0 "$guest-journal" root_guest "$guest" 'journalctl -b --no-pager -u easytier.service'
     record 0 "$guest-state-redacted" root_guest "$guest" \
-        "bash -c 'grep -aqF \"$marker\" /var/lib/dotm/state.db; [[ \$? == 1 ]]'"
+        "bash -c 'grep -aqF \"$marker\" /var/lib/dotm/state/state.db; [[ \$? == 1 ]]'"
 done
 if grep -aFq "$marker" "$out"/*.stdout "$out"/*.stderr; then
     echo 'Credential found in command or journal evidence' >&2

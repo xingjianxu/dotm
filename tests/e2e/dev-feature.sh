@@ -107,7 +107,7 @@ tsc --target es2022 probe.ts
 [[ $(node probe.js) == 42 ]]
 GUEST
     record 1 "$role-backup" remote "$role" 'grep -aqF dev-fixture- ~/.config/gh/hosts.yml.bak'
-    record 1 "$role-state" remote "admin-$role" 'sudo -n grep -aqF dev-fixture- /var/lib/dotm/state.db'
+    record 1 "$role-state" remote "admin-$role" 'sudo -n grep -aqF dev-fixture- /var/lib/dotm/state/state.db'
     record 0 "$role-repeat" run_dotm "$role" apply
     jq -e '.hosts[0] | .actions == [] and all(.changes[]; .change == "unchanged")' \
         "$out/$role-repeat.stdout" >/dev/null

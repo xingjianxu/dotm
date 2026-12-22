@@ -53,7 +53,7 @@ pub(crate) fn command_environment(command: &mut Command) {
         .env("DOTM_INSTALL_MODE", "1")
         .env(
             "DOTM_INSTALL_RUST_DIST_DIR",
-            "/var/lib/dotm-install-resources/rust",
+            "/var/lib/dotm/install-resources/rust",
         )
         .env("SYSTEMD_OFFLINE", "1");
 }

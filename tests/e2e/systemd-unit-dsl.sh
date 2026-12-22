@@ -66,7 +66,7 @@ PY
 
 # 1. Verify legacy #66 package rejects both systemd_unit_file and systemd_unit_types before any writes.
 record 0 legacy-install remote admin-b 'mkdir -p /var/tmp/dsl69-legacy && bsdtar -xf - -C /var/tmp/dsl69-legacy usr/bin/dotm' < "$2"
-before=$(root b 'find /etc/systemd/system -name "*dsl69*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state.db ]]; then sha256sum /var/lib/dotm/state.db; fi')
+before=$(root b 'find /etc/systemd/system -name "*dsl69*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state/state.db ]]; then sha256sum /var/lib/dotm/state/state.db; fi')
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.timer "dotm-dsl69-legacy.timer", scope: :system do
@@ -83,7 +83,7 @@ RUBY
 record 0 legacy-unit-types-frame on_a 'dotm build | python frame.py'
 record 4 legacy-reject-unit-types remote admin-b 'sudo -n /var/tmp/dsl69-legacy/usr/bin/dotm apply --bundle - --json' < "$out/legacy-unit-types-frame.stdout"
 rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject-unit-types.*
-[[ $before == "$(root b 'find /etc/systemd/system -name "*dsl69*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state.db ]]; then sha256sum /var/lib/dotm/state.db; fi')" ]]
+[[ $before == "$(root b 'find /etc/systemd/system -name "*dsl69*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state/state.db ]]; then sha256sum /var/lib/dotm/state/state.db; fi')" ]]
 
 # 2. Full system/user timer, service escape hatch, socket drop-in, systemd.env, and offline user enable.
 on_a 'cat > features/base.rb' <<'RUBY'

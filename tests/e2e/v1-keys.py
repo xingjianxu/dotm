@@ -308,7 +308,7 @@ printf 'ruby, git, age, config repository and host filesystem mounts absent\n'
     ruby = ssh("role-a", "a", "ruby --disable-gems -rerb -e 'puts ERB.new(RUBY_VERSION).result'")
     require(ruby.startswith(b"3.4."), "Ruby 3.4 is required")
     ssh("role-b-before", "b", target_role)
-    state = "sudo -n sha256sum /var/lib/dotm/state.db && sudo -n ls -A /var/lib/dotm"
+    state = "sudo -n sha256sum /var/lib/dotm/state/state.db && sudo -n ls -A /var/lib/dotm"
     state_before = ssh("state-before-keys", "admin-b", state)
     sudo_alice = ["sudo", "-n", "runuser", "-u", "alice", "--"]
     target = ssh("target-fixture", "admin-b", shlex.join([

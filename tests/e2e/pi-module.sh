@@ -158,7 +158,7 @@ cmp "$out/prior.stdout" "$out/restore.stdout"
 record 0 target-after target_only
 record 0 state remote admin-b 'sudo -n python -' <<'PY'
 from pathlib import Path
-db = Path("/var/lib/dotm/state.db")
+db = Path("/var/lib/dotm/state/state.db")
 assert db.is_file()
 for path in db.parent.glob("state.db*"):
     assert b"fixture-pi-" not in path.read_bytes()

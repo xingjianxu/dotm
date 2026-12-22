@@ -24,7 +24,7 @@ out=$(mktemp -d "$run/milestone.XXXXXXXX")
 trap 'echo "Milestone stopped at line $LINENO. Records in $out" >&2' ERR
 printf 'Milestone records at %s\n' "$out"
 
-db=/var/lib/dotm/state.db
+db=/var/lib/dotm/state/state.db
 preset=/etc/dotm/config.toml
 relative=.config/dotm-demo/config
 guest_package=/var/tmp/dotm-milestone.pkg.tar.zst
@@ -249,7 +249,7 @@ step direct-hostname 0 guest_admin standalone 'hostnamectl set-hostname lab'
 step direct-cache-empty 0 guest_admin standalone "test ! -e \"\$HOME/.cache/dotm/bundles/index.json\""
 step direct-apply 0 root_standalone 'bash -s' <<'GUEST'
 set -euo pipefail
-db=/var/lib/dotm/state.db
+db=/var/lib/dotm/state/state.db
 initial=$(sha256sum "$db")
 exec {held}>>/run/dotm/apply.lock
 flock -x "$held"

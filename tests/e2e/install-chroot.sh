@@ -24,7 +24,7 @@ source "$installer"
 work=$(mktemp -d /var/tmp/dotm-c1-evidence.XXXXXXXX)
 machine=${work##*/}
 machine=${machine,,}
-db=$root/var/lib/dotm/state.db
+db=$root/var/lib/dotm/state/state.db
 user_home=$root/home/c1alice
 first_id=0123456789abcdef0123456789abcdef
 second_id=abcdef0123456789abcdef0123456789
@@ -123,7 +123,7 @@ systemd.enable 'dotm-c1-user.service'
 file '~/.dotm-c1/input', content: "managed content\n", mode: 0o644
 initialize = <<~'SH'
   test "$DOTM_INSTALL_MODE" = 1
-  test "$DOTM_INSTALL_RUST_DIST_DIR" = /var/lib/dotm-install-resources/rust
+  test "$DOTM_INSTALL_RUST_DIST_DIR" = /var/lib/dotm/install-resources/rust
   test ! -S /run/systemd/private
   test ! -e /sys/class/net
   awk -F: 'NR > 2 && $1 !~ /^[[:space:]]*lo[[:space:]]*$/ { exit 1 }' /proc/net/dev
@@ -165,14 +165,14 @@ PY
 }
 frame "$first_id" > "$work/install.frame"
 frame '' > "$work/normal.frame"
-guest_before=$(fingerprint /var/lib/dotm/state.db)
+guest_before=$(fingerprint /var/lib/dotm/state/state.db)
 guest_file_before=$(fingerprint /etc/dotm-c1.conf)
 record reject ordinary-root env DOTM_INSTALL_CONTEXT=1 DOTM_INSTALL_MODE=1 \
     "$target_dotm" __install-apply --bundle - --json < "$work/install.frame"
 grep -Fq 'installation requires an isolated target chroot' "$work/ordinary-root.json" "$work/ordinary-root.err"
 record reject ordinary-frame "$target_dotm" plan --bundle - --json < "$work/install.frame"
 grep -Fq 'install_id is only accepted by installation mode' "$work/ordinary-frame.json" "$work/ordinary-frame.err"
-[[ $(fingerprint /var/lib/dotm/state.db) == "$guest_before" ]]
+[[ $(fingerprint /var/lib/dotm/state/state.db) == "$guest_before" ]]
 [[ $(fingerprint /etc/dotm-c1.conf) == "$guest_file_before" ]]
 
 record reject unmounted-root install_apply "$root" "$first_id" "$bundle" "$sha"

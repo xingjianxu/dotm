@@ -19,16 +19,19 @@ BLOCK = 4096
 PACKAGE_METADATA = {".BUILDINFO", ".CHANGELOG", ".INSTALL", ".MTREE", ".PKGINFO"}
 API_MOUNTS = ("/dev", "/proc", "/run", "/sys", "/tmp")
 ARCH_ALIASES = ("/bin", "/sbin", "/lib", "/lib64", "/usr/sbin", "/usr/lib64", "/var/run", "/var/lock")
-RUST_STORE = "/var/lib/dotm-install-resources"
-STATE_DB = "/var/lib/dotm/state.db"
-STATE_DB_FILES = tuple(STATE_DB + suffix for suffix in ("", "-journal", "-wal", "-shm"))
+DOTM_STATE_ROOT = "/var/lib/dotm"
+RUST_STORE = DOTM_STATE_ROOT + "/install-resources"
+SNAPPER_STORE = DOTM_STATE_ROOT + "/snapper"
+STATE_DB_DIR = DOTM_STATE_ROOT + "/state"
+BOOT_BINDING = DOTM_STATE_ROOT + "/boot-binding.json"
+LOGIN_SHELLS = DOTM_STATE_ROOT + "/login-shells.db"
+INSTALL_LOCK = DOTM_STATE_ROOT + "/install.lock"
 PACMAN_LOCAL = "/var/lib/pacman/local"
 PACMAN_KEYRING = "/etc/pacman.d/gnupg"
-BOOT_BINDING_DIR = "/etc/dotm-install"
 BOOT_UPDATE_WANTS = "/etc/systemd/system/sysinit.target.wants"
-REQUIRED_WRITE = ("/", "/etc", "/etc/dotm/age", BOOT_BINDING_DIR, "/etc/pacman.d", "/etc/pacman.d/hooks",
+REQUIRED_WRITE = ("/", "/etc", "/etc/dotm/age", "/etc/pacman.d", "/etc/pacman.d/hooks",
                   PACMAN_KEYRING, "/etc/systemd/system", BOOT_UPDATE_WANTS, "/usr", "/usr/bin", "/usr/lib", "/var",
-                  "/var/lib", "/var/lib/pacman", PACMAN_LOCAL, "/var/lib/dotm", "/var/lib/dotm-install",
+                  "/var/lib", "/var/lib/pacman", PACMAN_LOCAL, DOTM_STATE_ROOT,
                   "/var/log", "/var/cache", "/var/cache/pacman", "/var/cache/pacman/pkg",
                   "/var/tmp", "/boot")
 REQUIRED_EXEC = ("/", "/usr", "/usr/bin", "/usr/lib", "/usr/libexec")
@@ -80,10 +83,10 @@ class Layout:
             for reserved in (*API_MOUNTS, *ARCH_ALIASES):
                 require(not underneath(path, reserved),
                         f"不能单独挂载 {path!r}，{reserved!r} 为 Arch 或 chroot 保留路径")
-            for reserved in (*STATE_DB_FILES, "/etc/fstab", "/etc/passwd", "/etc/shadow",
+            for reserved in (STATE_DB_DIR, "/etc/fstab", "/etc/passwd", "/etc/shadow",
                              "/etc/group", "/etc/gshadow", "/etc/dotm/age/keys.txt",
-                             BOOT_BINDING_DIR + "/boot-binding.json", BOOT_UPDATE_WANTS + "/systemd-boot-update.service",
-                             "/var/lib/dotm-install/apply.lock", "/var/lib/pacman/db.lck",
+                             BOOT_BINDING, LOGIN_SHELLS, BOOT_UPDATE_WANTS + "/systemd-boot-update.service",
+                             INSTALL_LOCK, "/var/lib/pacman/db.lck",
                              "/var/log/pacman.log", RUST_STORE):
                 require(not underneath(path, reserved),
                         f"不能单独挂载 {path!r}，路径 {reserved!r} 由安装器管理")
@@ -91,9 +94,9 @@ class Layout:
                 require(not path.startswith(transaction_store + "/"),
                         f"不能在 pacman 事务目录 {transaction_store!r} 内挂载 {path!r}")
             if self.snapshots:
-                require(not underneath(path, "/var/lib/dotm-disk"),
-                        f"不能单独挂载 {path!r}，'/var/lib/dotm-disk' 由 Snapper 管理")
-        writes = REQUIRED_WRITE + (("/var/lib/dotm-disk", "/etc/snapper") if self.snapshots else ())
+                require(not underneath(path, SNAPPER_STORE),
+                        f"不能单独挂载 {path!r}，{SNAPPER_STORE!r} 由 Snapper 管理")
+        writes = REQUIRED_WRITE + ((SNAPPER_STORE, "/etc/snapper") if self.snapshots else ())
         for path in writes:
             idx = self.index(path)
             self.writable(idx, path)
@@ -243,7 +246,7 @@ def target_space(resources, directory, boot_directory):
     add(PACMAN_LOCAL, (8 + (len(index["packages"]) + 15) // 16) * MIB)
     add(PACMAN_KEYRING, 8 * MIB)
     add("/var/log", 16 * MIB)
-    add("/var/lib/dotm", 16 * MIB)
+    add(DOTM_STATE_ROOT, 16 * MIB)
     esp = boot["esp"]
     # Native pacman hooks place generated kernels and initramfs on the ESP.
     add("/boot", esp["minimum_bytes"])

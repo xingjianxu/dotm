@@ -367,7 +367,7 @@ install_target_state() {
 
 install_preflight_state() {
     (( INSTALL_LEVEL >= 2 )) || return 0
-    local logical=/var/lib/dotm/state.db row path phase=precheck
+    local logical=/var/lib/dotm/state/state.db row path phase=precheck
     if (( INSTALL_LEVEL >= 3 )); then phase=preverify; fi
     row=$(reinstall_path_mount "$logical") || return
     reinstall_open_inspection "$row"

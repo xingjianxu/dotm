@@ -67,6 +67,10 @@ impl StatePaths {
         let privileged = geteuid().is_root();
         let system_database = self.database == Path::new(SYSTEM_DATABASE);
         let parent = self.database_directory()?;
+        if system_database {
+            migration::require_migrated()?;
+            system_state_root(false)?;
+        }
         let directory = match fs::symlink_metadata(parent) {
             Ok(metadata) if metadata.is_dir() => Some(metadata),
             Ok(_) => return Err(io::Error::other("state directory is not a directory")),
@@ -98,6 +102,12 @@ impl StatePaths {
                 .parent()
                 .ok_or_else(|| io::Error::other("state directory has no parent"))?
         };
+        let writable_directory =
+            if system_database && directory.is_none() && !writable_directory.exists() {
+                Path::new("/var/lib")
+            } else {
+                writable_directory
+            };
         check_writable_mount(writable_directory)?;
         if system_database && !privileged {
             let group = Group::from_name("dotm")?;
@@ -130,7 +140,41 @@ impl StatePaths {
         }
     }
 
-    /// Initialize the system database when the installer holds the same lock as apply.
+    /// Prepare the system state tree and initialize its database under the host lock.
+    pub fn initialize_system_database() -> io::Result<()> {
+        if !geteuid().is_root() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "state installation requires root",
+            ));
+        }
+        let paths = Self::default();
+        // The package manager may run inside apply, with the same lock held.
+        let lock = match open_apply_lock(&paths.apply_lock, false) {
+            Ok(lock) => lock,
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    && paths.database.is_file()
+                    && !migration::has_legacy_state()? =>
+            {
+                // A healthy initialized layout needs no change from this hook.
+                return Ok(());
+            }
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{}: {error}; finish any running apply, then run sudo dotm __initialize-state",
+                        paths.apply_lock.display(),
+                    ),
+                ));
+            }
+        };
+        migration::migrate()?;
+        paths.initialize_database(&lock).map_err(io::Error::other)
+    }
+
+    /// Initialize the database while holding the same lock as apply.
     pub fn initialize_database(&self, lock: &ApplyLock) -> Result<(), ReadBindingError> {
         self.read_apply_binding(lock)?;
         ApplyStore::open(self, lock).map(drop)
@@ -200,6 +244,9 @@ impl<'a> ApplyStore<'a> {
         } else {
             None
         };
+        if paths.database == Path::new(SYSTEM_DATABASE) {
+            system_state_root(uid.is_root()).map_err(io_error)?;
+        }
         if uid.is_root() {
             match DirBuilder::new().mode(0o2775).create(parent) {
                 Ok(()) => {}

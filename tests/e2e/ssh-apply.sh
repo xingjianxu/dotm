@@ -17,7 +17,7 @@ control=$(address a)
 target=$(address b)
 repo=$(remote a 'mktemp -d /var/tmp/dotm-ssh.XXXXXXXX')
 name=.dotm-issue8-config
-state=/var/lib/dotm/state.db
+state=/var/lib/dotm/state/state.db
 b_sudoers=/etc/sudoers.d/zz-dotm-ssh-acceptance
 cleanup() {
     remote admin-b "sudo -n rm -f '$b_sudoers'" || return

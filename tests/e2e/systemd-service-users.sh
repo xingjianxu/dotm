@@ -109,7 +109,7 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + payload)
 PY
 
 snapshot() {
-    root b 'sha256sum /etc/passwd /etc/group /var/lib/dotm/state.db
+    root b 'sha256sum /etc/passwd /etc/group /var/lib/dotm/state/state.db
       stat -c "%u:%g:%a" /etc/sysusers.d
       find /etc/sysusers.d /etc/systemd/system -type f -name "*dotm*238*" -exec sha256sum {} \; | sort'
 }

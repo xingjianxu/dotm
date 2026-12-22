@@ -19,7 +19,7 @@ verify() (
     bootctl status --no-pager
     check_version / "$here"
     [[ -z $(command -v ruby) && ! -e /etc/dotm/hosts && ! -e /root/hosts ]]
-    [[ ! -e /var/lib/dotm-install-resources && ! -e "$here/fixture-pass" ]]
+    [[ ! -e /var/lib/dotm/install-resources && ! -e "$here/fixture-pass" ]]
     [[ -z $(find /etc/systemd/system /usr/lib/systemd/system -iname '*dotm*install*' -print -quit) ]]
     [[ $(stat -c '%u:%g:%a' /etc/dotm/age/keys.txt) == 0:0:600 ]]
     for unit in serial-getty@ttyS0.service dotm-t2-offline.service nftables.service; do

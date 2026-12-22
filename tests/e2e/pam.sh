@@ -130,7 +130,7 @@ SETUP
 
 snapshot() {
     remote admin-b 'sudo -n bash -s' <<'SNAPSHOT'
-for path in /etc/pam.d/{login,sshd,system-login,lightdm,dotm-env-session} /usr/lib/pam.d/login /var/lib/dotm/state.db; do
+for path in /etc/pam.d/{login,sshd,system-login,lightdm,dotm-env-session} /usr/lib/pam.d/login /var/lib/dotm/state/state.db; do
     if test -e "$path"; then sha256sum "$path"; else echo "$path absent"; fi
 done
 SNAPSHOT
@@ -217,7 +217,7 @@ for file in /etc/pam.d/dotm-env-session /etc/dotm/environment/pam/{system.env,sy
 done
 grep -qx 'session substack dotm-env-session' /etc/pam.d/login
 awk '/pam_env.so/ && $0 !~ /user_readenv=0/ { exit 1 }' /etc/pam.d/dotm-env-session
-sqlite3 /var/lib/dotm/state.db 'SELECT service,path,length(digest),installed FROM pam_blocks ORDER BY service;'
+sqlite3 /var/lib/dotm/state/state.db 'SELECT service,path,length(digest),installed FROM pam_blocks ORDER BY service;'
 VERIFY
 printf 'lightdm|/etc/pam.d/lightdm|64|1\nlogin|/etc/pam.d/login|64|1\nsshd|/etc/pam.d/sshd|64|1\n' | cmp - "$out/durable-layout.stdout"
 

@@ -9,7 +9,7 @@ set -euo pipefail
 base=$(mktemp -d /var/tmp/dotm-arch-sudo.XXXXXXXX)
 chmod 0755 "$base"
 printf 'Evidence: %s\n' "$base"
-db=/var/lib/dotm/state.db
+db=/var/lib/dotm/state/state.db
 lock=/run/dotm/apply.lock
 sudo_log=/var/log/dotm-arch-sudo.log
 member=dotm_member
@@ -49,7 +49,8 @@ invoke() {
 }
 
 [[ $(stat -c '%U:%G %a' /usr/bin/dotm) == 'root:root 755' ]]
-[[ $(stat -c '%U:%G %a' /var/lib/dotm) == 'root:dotm 2775' ]]
+[[ $(stat -c '%U:%G %a' /var/lib/dotm) == 'root:root 755' ]]
+[[ $(stat -c '%U:%G %a' /var/lib/dotm/state) == 'root:dotm 2775' ]]
 [[ $(stat -c '%U:%G %a' /run/dotm) == 'root:dotm 2775' ]]
 [[ $(stat -c '%U:%G %a' "$db") == 'root:dotm 664' ]]
 [[ $(stat -c '%U:%G %a' "$lock") == 'root:dotm 660' ]]
@@ -57,7 +58,7 @@ invoke() {
 [[ $(sql 'SELECT count(*) FROM host_binding') == 0 ]]
 [[ $(sql 'SELECT count(*) FROM apply_runs') == 0 ]]
 pacman -Q dotm
-stat -c '%n %U:%G %a' /usr/bin/dotm /var/lib/dotm "$db" /run/dotm "$lock"
+stat -c '%n %U:%G %a' /usr/bin/dotm /var/lib/dotm /var/lib/dotm/state "$db" /run/dotm "$lock"
 
 /usr/bin/dotm config set host "$host"
 for user in "$member" "$outside"; do
@@ -269,7 +270,7 @@ printf 'damaged database\n' > "$base/corrupt.db"
 chmod 0664 "$base/corrupt.db"
 # shellcheck disable=SC2016
 unshare --mount --propagation private -- bash -c '
-    mount --bind "$1" /var/lib/dotm/state.db
+    mount --bind "$1" /var/lib/dotm/state/state.db
     cd "$2"
     exec runuser -u dotm_outside -- /usr/bin/dotm apply --json
 ' dotm-test "$base/corrupt.db" "$base/$outside" > "$base/corrupt.json" 2> "$base/corrupt.err" && exit 1

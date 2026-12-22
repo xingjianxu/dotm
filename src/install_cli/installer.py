@@ -353,7 +353,7 @@ def cleanup_target_resources(resources, root, digest):
     index = json.loads((resources / "manifest.json").read_bytes())
     if not index["rust"]:
         return
-    target = root / "var/lib/dotm-install-resources"
+    target = root / "var/lib/dotm/install-resources"
     if not os.path.lexists(target):
         return
     require(target.resolve() == target and target.is_dir(), "暂存的 Rust 资源目录不安全")

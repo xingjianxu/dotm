@@ -261,7 +261,7 @@ for node in a b; do
     record 0 "unchanged-$node" root "$node" 'test ! -s /run/dotm-env22/reloads; stat -c "%i %s %Y" /etc/environment.d/60-dotm-system.conf; sha256sum /etc/environment.d/60-dotm-system.conf'
     cmp "$out/before-$node" "$out/unchanged-$node.stdout"
 done
-root b 'sha256sum /var/lib/dotm/state.db /etc/environment.d/60-dotm-system.conf' > "$out/preflight-before"
+root b 'sha256sum /var/lib/dotm/state/state.db /etc/environment.d/60-dotm-system.conf' > "$out/preflight-before"
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 file '/run/dotm-env22/untouched', content: 'must never be written'
 systemd.env 'dotm22-system.service', { 'DOTM22_BAD' => "\uFEFF" }
@@ -276,7 +276,7 @@ on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.env 'dotm22-system.timer', { 'DOTM22_NOT_TIMER' => 'bad' }
 RUBY
 record 2 rejected-timer on_a 'dotm plan --host lab --sudo --json'
-root b 'sha256sum /var/lib/dotm/state.db /etc/environment.d/60-dotm-system.conf' > "$out/preflight-after"
+root b 'sha256sum /var/lib/dotm/state/state.db /etc/environment.d/60-dotm-system.conf' > "$out/preflight-after"
 cmp "$out/preflight-before" "$out/preflight-after"
 record 0 role-b-final remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 printf 'Verified real system and user service environments, reloads, and preflight rejection on Arch A/B.\n'

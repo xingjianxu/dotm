@@ -68,7 +68,7 @@ PY
 
 # 1. Verify legacy #69 package rejects systemd.tmpfiles capability before any writes.
 record 0 legacy-install remote admin-b 'mkdir -p /var/tmp/dsl70-legacy && bsdtar -xf - -C /var/tmp/dsl70-legacy usr/bin/dotm' < "$2"
-before=$(root b 'find /etc/tmpfiles.d -name "*dotm70*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state.db ]]; then sha256sum /var/lib/dotm/state.db; fi')
+before=$(root b 'find /etc/tmpfiles.d -name "*dotm70*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state/state.db ]]; then sha256sum /var/lib/dotm/state/state.db; fi')
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.tmpfiles "dotm70-legacy.conf", scope: :system do
   entry "d", "/run/dotm70-legacy", mode: 0o755
@@ -77,7 +77,7 @@ RUBY
 record 0 legacy-frame on_a 'dotm build | python frame.py'
 record 4 legacy-reject remote admin-b 'sudo -n /var/tmp/dsl70-legacy/usr/bin/dotm apply --bundle - --json' < "$out/legacy-frame.stdout"
 rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject.*
-[[ $before == "$(root b 'find /etc/tmpfiles.d -name "*dotm70*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state.db ]]; then sha256sum /var/lib/dotm/state.db; fi')" ]]
+[[ $before == "$(root b 'find /etc/tmpfiles.d -name "*dotm70*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state/state.db ]]; then sha256sum /var/lib/dotm/state/state.db; fi')" ]]
 
 # 2. Full mount, automount, system & user tmpfiles (with service depending on tmpfiles).
 on_a 'cat > hosts/lab.rb' <<'RUBY'

@@ -511,30 +511,7 @@ pub(super) fn check_resource_conflicts(
         ("/etc/shadow".to_owned(), "installation accounts"),
         ("/etc/group".to_owned(), "installation accounts"),
         ("/etc/gshadow".to_owned(), "installation accounts"),
-        (
-            "/var/lib/dotm/state.db".to_owned(),
-            "target configuration state",
-        ),
-        (
-            "/var/lib/dotm/state.db-journal".to_owned(),
-            "target configuration state",
-        ),
-        (
-            "/var/lib/dotm/state.db-wal".to_owned(),
-            "target configuration state",
-        ),
-        (
-            "/var/lib/dotm/state.db-shm".to_owned(),
-            "target configuration state",
-        ),
-        (
-            "/var/lib/dotm-install/apply.lock".to_owned(),
-            "target configuration lock",
-        ),
-        (
-            "/var/lib/dotm-install-resources/".to_owned(),
-            "installation resources",
-        ),
+        ("/var/lib/dotm/".to_owned(), "target and installation state"),
     ]);
     for path in boot_paths {
         owned.insert(path.clone(), "installation boot plan");
@@ -570,10 +547,6 @@ pub(super) fn check_resource_conflicts(
         }
     }
     if !layout.snapshots.is_empty() {
-        owned.insert(
-            "/var/lib/dotm-disk/".to_owned(),
-            "Snapper installation state",
-        );
         owned.insert("/etc/conf.d/snapper".to_owned(), layout_source);
         for snapshot in &layout.snapshots {
             owned.insert(

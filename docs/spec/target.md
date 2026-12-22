@@ -18,7 +18,7 @@
 
 * **优先经 systemd 按需拉起特权服务（`/run/dotm/dotm.sock`）**：当当前账号非 `root`、未显式指定 `--sudo`、且本机已启用 `dotm.socket` 且当前账号属于 `dotm` 组（可连接 `/run/dotm/dotm.sock` 且服务端 `SO_PEERCRED` 核验为 `uid=0`）时，本机 `plan`、`apply`、`diff`、`pull`、机器级 `config set/unset` 以及 `installer build-image` 自动通过该 Unix socket 交由以 `root` 运行的按需服务 `dotm.service`（`dotm __daemon`）执行，免 `sudo`、免输密码，且 `/etc/dotm/age/keys.txt` 保持 `root:root 0600` 不暴露给非 root 账号。SSH 远程接收端（`--bundle -` 与 `__sync-read`）同样在非 `root` 且 `/run/dotm/dotm.sock` 可连接时自动转发给本机特权服务，因此 SSH 登录账号属于 `dotm` 组时，远程 `plan`、`apply`、`diff`、`pull` 也无需 `--sudo` 或免密 `sudoers`。
 * **免 sudo 直接执行**：当发起账号是 `root`，或未启用 `dotm.socket` 但发起账号属于 `dotm` 系统组且本轮所有待变更资源（如仅涉及自己家目录的普通文件和用户服务）均具备读写权限时，直接在当前进程权限下完成锁获取、写入与落库，不调用 `sudo`。
-* **按需单次提权（回退路径）**：当 `/run/dotm/dotm.sock` 不可用或当前账号不属于 `dotm` 组，且本机 `apply` 预检识别出需要管理员权限的项目（如读取 `/etc/dotm/age/keys.txt`、安装官方软件包、切换 `aur_user` 执行 `paru`、修改 `/etc/`、管理系统服务、操作其他用户目录，或无法写入 `/var/lib/dotm/state.db` 与主机锁）时，在任何资源写入、绑定登记或动作执行之前明确说明原因，由发起端通过 `sudo` 启动本机目标端。交互时由 `sudo` 在终端认证；无交互终端时使用 `sudo -n`。授权失败或用户取消时返回非零，本次部署停止。
+* **按需单次提权（回退路径）**：当 `/run/dotm/dotm.sock` 不可用或当前账号不属于 `dotm` 组，且本机 `apply` 预检识别出需要管理员权限的项目（如读取 `/etc/dotm/age/keys.txt`、安装官方软件包、切换 `aur_user` 执行 `paru`、修改 `/etc/`、管理系统服务、操作其他用户目录，或无法写入 `/var/lib/dotm/state/state.db` 与主机锁）时，在任何资源写入、绑定登记或动作执行之前明确说明原因，由发起端通过 `sudo` 启动本机目标端。交互时由 `sudo` 在终端认证；无交互终端时使用 `sudo -n`。授权失败或用户取消时返回非零，本次部署停止。
 
 构建完成后的权限切换复用同一份包，并同样通过[标准输入协议](bundle.md#framing)的两段式标准输入协议传入控制头（含 `expect_sha256`）与包字节流，避免在等待认证期间本地包文件被替换。原进程在等待认证前释放已经取得的应用锁；实际执行写入的目标进程校验包并在同一把主机锁内重读状态、重新预检，随后才修改系统。Ruby、ERB 与打包始终由发起账号执行。包校验失败、host 绑定冲突、声明冲突和私钥不匹配直接报错。若写入或自定义动作已经开始，之后才暴露的权限错误按中途失败处理，防止以 root 身份重复执行已产生副作用的操作。
 
@@ -87,7 +87,7 @@
 
 安装器核对实盘挂载及软件包后，将目标 `dotm` 放在专用 chroot 中运行。安装进程使用独立的挂载、进程、网络和主机名命名空间，私有 `/run` 与最小设备目录、只读 `/proc` 和空的只读 `/sys`。接收端复核根目录和网络隔离后才接收带安装标识的[标准输入帧](bundle.md#轻量两段式标准输入协议)。包摘要不符时，目标端在写入配置、登记主机绑定或取得应用锁之前退出。
 
-离线应用使用普通目标数据库和同一套文件比较、接管、原位备份、所有权检查、落盘前验证、主机绑定和成功记录。安装进程的 `/run` 每次独立，多个安装尝试通过目标上的 `/var/lib/dotm-install/apply.lock` 串行。安装器预先装好软件包，目标端以 pacman 本地数据库核对包名、依赖提供者及已装组。完整组成员由安装资源清单约束。目标端发现缺包时报告预检未完成。
+离线应用使用普通目标数据库和同一套文件比较、接管、原位备份、所有权检查、落盘前验证、主机绑定和成功记录。安装进程的 `/run` 每次独立，多个安装尝试通过目标上的 `/var/lib/dotm/install.lock` 串行。安装器预先装好软件包，目标端以 pacman 本地数据库核对包名、依赖提供者及已装组。完整组成员由安装资源清单约束。目标端发现缺包时报告预检未完成。
 
 安装报告沿用 `apply` JSON 的资源、账号和单元明细，`command` 为 `install-apply`，`install_id` 标识本次安装。静态启用或禁用核验成功后单元条目的 `enablement_status` 为 `on_boot`，即时启停请求的 `running_status` 为 `skipped_install`。动作结果与来源见[安装动作](system-resources.md#安装动作)。同一安装标识与首次开始应用的包摘要及当时已核对的组成员绑定。重试须使用同一份配置包，缺少原组成员时预检失败。成功后普通 `plan` 读取已接管资源和主机绑定。
 
@@ -116,7 +116,7 @@
 
 ## SQLite 状态、锁与权限模型
 
-系统级安装的目标端状态库默认位于 `/var/lib/dotm/state.db`，主机应用锁使用独立的 `flock` 锁文件 `/run/dotm/apply.lock`（通过 `systemd-tmpfiles` 在启动时创建 `/run/dotm` 目录，或由具备权限的 dotm 按需创建）。应用锁覆盖重新检查、首次绑定、资源修改、动作处理和结果落库；SQLite 仅在状态读取与落盘瞬间持有短事务锁，绝不跨越 `pacman`、`paru`、`systemctl` 或 `action` 等耗时操作持有数据库写锁。来自本机或多个 SSH 连接的应用都遵守该锁，不同主机可以并行。
+系统级安装的目标端状态库默认位于 `/var/lib/dotm/state/state.db`，主机应用锁使用独立的 `flock` 锁文件 `/run/dotm/apply.lock`（通过 `systemd-tmpfiles` 在启动时创建 `/run/dotm` 目录，或由具备权限的 dotm 按需创建）。应用锁覆盖重新检查、首次绑定、资源修改、动作处理和结果落库；SQLite 仅在状态读取与落盘瞬间持有短事务锁，绝不跨越 `pacman`、`paru`、`systemctl` 或 `action` 等耗时操作持有数据库写锁。来自本机或多个 SSH 连接的应用都遵守该锁，不同主机可以并行。
 
 ### `dotm` 系统组权限约定
 
@@ -124,16 +124,23 @@
 
 | 路径 | 属主与属组 | 权限模式 | 说明 |
 |---|---|---|---|
-| `/var/lib/dotm` | `root:dotm` | `2775`（setgid） | 新建文件自动继承 `dotm` 组；`dotm` 组成员可写，其他本地用户可读取。 |
-| `/var/lib/dotm/state.db` | `root:dotm` | `0664` | 使用标准 rollback journal 模式（而非 WAL 模式），避免只读 `plan` 进程因无法创建 `-shm` 文件而失败。 |
+| `/var/lib/dotm` | `root:root` | `0755` | 仅管理员写入，隔离磁盘、引导和账号相关状态。 |
+| `/var/lib/dotm/state` | `root:dotm` | `2775`（setgid） | 应用数据库及 journal 所在目录，`dotm` 组可写，新建的 journal 继承组归属。 |
+| `/var/lib/dotm/state/state.db` | `root:dotm` | `0664` | 使用标准 rollback journal 模式（而非 WAL 模式），避免只读 `plan` 进程因无法创建 `-shm` 文件而失败。 |
 | `/run/dotm` | `root:dotm` | `2775`（setgid） | 存放主机级锁文件。 |
-| `/var/lib/dotm-login-shells/state.db` | `root:root` | `0644` | 首次管理登录 shell 时按需创建，保存由管理员授权的切换和待完成操作。 |
+| `/var/lib/dotm/login-shells.db` | `root:root` | `0644` | 首次管理登录 shell 时按需创建，保存由管理员授权的切换和待完成操作。 |
+| `/var/lib/dotm/boot-binding.json` | `root:root` | `0600` | 原生 systemd-boot 安装生成的实盘绑定。 |
+| `/var/lib/dotm/install.lock` | `root:root` | `0600` | 安装期配置应用串行锁。 |
+| `/var/lib/dotm/snapper` | `root:root` | `0700` | 启用 Snapper 时创建，记录配置归属与备份。 |
+| `/var/lib/dotm/install-resources` | `root:root` | `0755` | 安装期供目标用户动作读取的 Rust 镜像，安装结束清理。 |
 | `/run/dotm/apply.lock` | `root:dotm` | `0660` | `root` 与 `dotm` 组成员在执行 `apply` 或 `config set/unset host` 时持有排他 `flock` 锁。 |
 | `/run/dotm/dotm.sock` | `root:dotm` | `0660` | 由 `dotm.socket` 监听的本地 Unix socket；按需拉起以 `root` 运行的 `dotm.service`（空闲 30 秒自动退出），经 `SO_PEERCRED` 双向核验调用方与服务端身份。 |
 
-Arch 包安装时由 sysusers 建组、tmpfiles 创建目录和应用锁，随后在同一把锁内初始化 SQLite 表，并通过 systemd preset 默认启用 `dotm.socket`（离线 chroot 仅启用不启动；在线主机升级时刷新单元并停止旧 `dotm.service` 实例）。初始化完成时尚无 host 绑定及应用记录。系统启动时 tmpfiles 重建 `/run/dotm/apply.lock`，systemd 按需监听 `/run/dotm/dotm.sock`。
+Arch 包安装时由 sysusers 建组、tmpfiles 创建目录和应用锁，随后在同一把锁内初始化 SQLite 表，并通过 systemd preset 默认启用 `dotm.socket`（离线 chroot 仅启用不启动；在线主机升级时刷新单元并停止旧 `dotm.service` 实例）。新装初始化完成时尚无 host 绑定及应用记录。系统启动时 tmpfiles 重建 `/run/dotm/apply.lock`，systemd 按需监听 `/run/dotm/dotm.sock`。
 
-dotm 在创建或打开上述目录、数据库、journal 文件及锁文件时，显式保证组读写位（按需校正 `fchmod`），避免不同 `dotm` 组成员或 `root` 交叉执行后因默认 `umask` 导致同组写失败。管理员须知：启用 `dotm.socket` 后，加入 `dotm` 组的账号可通过 `/run/dotm/dotm.sock` 提交配置应用并调用受控密钥解密，在安全边界上等价于本机管理员权限，应仅授予受信任用户；未加入该组的普通用户无法连接 socket，仍可只读运行 `plan`，执行 `apply` 时按[本机按需提权](#sudo)提示触发 `sudo`。
+从仍使用 `/var/lib/dotm/state.db` 的版本升级前，结束目标上的 dotm 应用和安装。Arch 包的状态钩子会在主机应用锁内执行一次迁移，保留数据库的主机绑定、受管资源与历史，并搬移旧版路径上的引导绑定、登录 shell 数据库、安装锁和暂存状态。若包升级由正在运行的 `dotm apply` 触发，安装钩子会提示锁占用；待应用结束后执行 `sudo dotm __initialize-state`。手动替换二进制的部署也执行同一命令。若新旧位置同时存在状态，迁移报出冲突位置，保留两份状态供管理员核对。
+
+dotm 在创建或打开应用状态子目录、应用数据库、journal 文件及主机应用锁时，按表保证组读写位，避免不同 `dotm` 组成员或 `root` 交叉执行后因默认 `umask` 导致同组写失败。管理员须知：启用 `dotm.socket` 后，加入 `dotm` 组的账号可通过 `/run/dotm/dotm.sock` 提交配置应用并调用受控密钥解密，在安全边界上等价于本机管理员权限，应仅授予受信任用户；未加入该组的普通用户无法连接 socket，仍可只读运行 `plan`，执行 `apply` 时按[本机按需提权](#sudo)提示触发 `sudo`。
 
 ### 持久化内容
 

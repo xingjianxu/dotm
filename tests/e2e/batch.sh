@@ -10,7 +10,7 @@ run=$1
 out=$(mktemp -d "$run/batch.XXXXXXXX")
 config=$run/current/ssh_config
 base=/var/tmp/dotm-batch12
-db=/var/lib/dotm/state.db
+db=/var/lib/dotm/state/state.db
 lock=/run/dotm/apply.lock
 policy=/etc/sudoers.d/zz-dotm-batch12
 remote() { ssh -T -F "$config" "$@"; }

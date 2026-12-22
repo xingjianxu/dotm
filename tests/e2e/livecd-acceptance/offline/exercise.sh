@@ -138,7 +138,7 @@ exercise() (
     [[ -d /run/archiso && $(lsblk -nr -o TYPE /dev/vda) == disk && $(lsblk -nr -o TYPE /dev/vdb) == disk ]]
     [[ -z $(command -v dotm) && -z $(command -v age) && -z $(command -v hello) ]]
     [[ -z $(find /var/cache/pacman/pkg -maxdepth 1 -type f -name '*.pkg.tar.*' -print -quit) ]]
-    [[ ! -e /etc/dotm && ! -e /var/lib/dotm-install-resources && ! -e /root/hosts ]]
+    [[ ! -e /etc/dotm && ! -e /var/lib/dotm/install-resources && ! -e /root/hosts ]]
     [[ $(findmnt -n -M /run -o FSTYPE) == tmpfs ]]
     media=$(findmnt -rn -M "$input" -o SOURCE)
     [[ $media == /dev/sr[0-9]* && -b $media && $(lsblk -dn -o TYPE "$media") == rom ]]
@@ -313,7 +313,7 @@ exercise() (
     printf '%s\n' "$root_snapshot" > "$handoff/root-snapshot"
     printf '%s\n' "$home_snapshot" > "$handoff/home-snapshot"
     grep -Fx '0:0:600' <(stat -c '%u:%g:%a' "$work/target/etc/dotm/age/keys.txt")
-    [[ ! -e $work/target/var/lib/dotm-install-resources ]]
+    [[ ! -e $work/target/var/lib/dotm/install-resources ]]
     umount -- "$work/target"
     assert_unmounted
     disk_evidence vdb > "$work/data.after"

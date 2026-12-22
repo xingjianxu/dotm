@@ -67,7 +67,7 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 | `/etc/group` 的附加组成员关系 | 由 `shadow` 维护，变更需管理员权限 | 声明附加组或移除项 | `usermod` 按当前成员关系计算并写入目标集合。 |
 | `/etc/shadow` 的密码字段 | 由 `shadow` 维护，读取和写入受系统权限限制 | `password_hash_secret:` 或 `locked:` | 通过 `chpasswd -e` 和 `usermod` 同步密码哈希及锁定状态。 |
 | systemd linger | 由 logind 维护，按目标机授权 | `linger:` | 通过 `loginctl` 启用或停用。 |
-| 登录 shell 与撤回登记 | 由 `shadow` 更新 shell，撤回登记仅允许管理员写入 | `shell:` 为绝对路径或显式 `nil` | 按 `login_shell` 规则切换、解除管理或恢复。登记保存在 `/var/lib/dotm-login-shells/state.db`。 |
+| 登录 shell 与撤回登记 | 由 `shadow` 更新 shell，撤回登记仅允许管理员写入 | `shell:` 为绝对路径或显式 `nil` | 按 `login_shell` 规则切换、解除管理或恢复。登记保存在 `/var/lib/dotm/login-shells.db`。 |
 | `/etc/sudoers.d/50-dotm-account-sudo` | `root:root`，`0440` | 主机存在账号免密授权 | 由 `account` 统一生成，发布前通过 `visudo -cf`。 |
 <!-- #endregion resources -->
 

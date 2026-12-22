@@ -44,8 +44,10 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 安装还会初始化本机运行状态。
 
 - 创建系统组 `dotm`。
-- 创建状态目录 `/var/lib/dotm`、锁文件 `/run/dotm/apply.lock`，并初始化状态数据库 `/var/lib/dotm/state.db`。
+- 创建状态目录 `/var/lib/dotm`、锁文件 `/run/dotm/apply.lock`，并初始化状态数据库 `/var/lib/dotm/state/state.db`。
 - 安装并默认启用按需拉起的特权 socket 单元 `dotm.socket`（`/run/dotm/dotm.sock`，`root:dotm`、`0660`）与 `dotm.service`（空闲自动退出）。
+
+从使用 `/var/lib/dotm/state.db` 的版本升级前，先结束进行中的 dotm 应用和安装。Arch 包升级会迁移原有状态，保留主机绑定和受管记录。如果使用手动替换的二进制，或包升级时遇到锁占用，在运行中的应用结束后执行 `sudo dotm __initialize-state` 完成迁移。
 
 ### 使用已发布的 Arch 包
 
@@ -160,7 +162,7 @@ use_module "network/sshd"
      sudo dotm config set host lab
      ```
 2. **首次 `apply` 时建立绑定**：
-   - 首次 `apply` 通过预检后、正式修改系统前，dotm 会把本次使用的逻辑主机名永久记录到 `/var/lib/dotm/state.db` 中。
+   - 首次 `apply` 通过预检后、正式修改系统前，dotm 会把本次使用的逻辑主机名永久记录到 `/var/lib/dotm/state/state.db` 中。
    - **绑定之后，即使你以后修改了操作系统的 hostname，这台机器依然沿用原配置，不会意外切换。**
 3. **防止误部署**：
    - 一台机器同一时间只接受一个逻辑主机名管理。

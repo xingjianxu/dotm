@@ -677,9 +677,17 @@ snap_check_root() {
         etc/pacman.d/gnupg etc/systemd etc/systemd/system \
         etc/systemd/system/timers.target.wants usr usr/bin usr/lib \
         usr/lib/systemd usr/lib/systemd/system var var/lib var/lib/pacman \
-        var/lib/pacman/local var/lib/dotm-disk var/lib/dotm-disk/backups; do
+        var/lib/pacman/local var/lib/dotm var/lib/dotm/snapper var/lib/dotm/snapper/backups; do
         snap_require_dir "$root/$item"
     done
+    if [[ -d $root/var/lib/dotm ]]; then
+        [[ $(stat -c '%u:%g %a' -- "$root/var/lib/dotm") == '0:0 755' ]] ||
+            die 'dotm 状态目录必须由 root:root 所有，权限为 0755'
+    fi
+    if [[ -d $root/var/lib/dotm/snapper ]]; then
+        [[ $(stat -c '%u:%g %a' -- "$root/var/lib/dotm/snapper") == '0:0 700' ]] ||
+            die 'Snapper 状态目录必须由 root:root 所有，权限为 0700'
+    fi
     for item in dev proc sys run tmp; do
         [[ ! -L $root/$item && -d $root/$item ]] || die "缺少安全的 chroot 目录 $root/$item"
     done
@@ -712,7 +720,7 @@ setup_installed_snapper() {
 _setup_snapper() (
     local packages_ready=$1
     shift
-    local root=$1 plan=$2 write=$3 state="$1/var/lib/dotm-disk" reinstall_state=${4:-}
+    local root=$1 plan=$2 write=$3 state="$1/var/lib/dotm/snapper" reinstall_state=${4:-}
     local work i name value lock confirmed explicit_root=0
     local needs_timeline=0 new_create=0 new_cleanup=0
     local -a index_names=()
@@ -793,6 +801,9 @@ _setup_snapper() (
     snap_read_index "$global" "$work/index"
     snap_check_config_conflicts "$root" "$state"
     snap_plan_fstab "$root" "$work" "$state" "$write"
+    if [[ ! -d ${state%/*} ]]; then
+        mkdir -m 0755 -- "${state%/*}" || die '无法创建 dotm 状态目录'
+    fi
     mkdir -p -- "$state" "$state/backups" || die '无法创建私有 Snapper 状态目录'
     if (( write )); then
         snap_replace "$work/fstab.pending" "$state/fstab" ""

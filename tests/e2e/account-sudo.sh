@@ -35,7 +35,7 @@ cleanup() {
         root_guest "$role" "bash -s -- '$policy' '$unrelated' ${accounts[*]}" <<'GUEST' || true
 set -euo pipefail
 if mountpoint -q /usr/bin/visudo; then umount /usr/bin/visudo; fi
-sqlite3 /var/lib/dotm/state.db 'DROP TRIGGER IF EXISTS fail_sudo_completion; DROP TRIGGER IF EXISTS fail_sudo_rename;'
+sqlite3 /var/lib/dotm/state/state.db 'DROP TRIGGER IF EXISTS fail_sudo_completion; DROP TRIGGER IF EXISTS fail_sudo_rename;'
 rm -f -- "$1" "$2"
 shift 2
 for name in "$@"; do
@@ -190,7 +190,7 @@ for role in a b; do
     grep -Fx 'still-authorized' "$out/$role-independent-policy.stdout"
 done
 
-db=/var/lib/dotm/state.db
+db=/var/lib/dotm/state/state.db
 write_config checkpoint-first
 root_guest b "sqlite3 '$db'" <<SQL
 CREATE TRIGGER fail_sudo_completion BEFORE INSERT ON apply_run_resources

@@ -29,7 +29,7 @@ mkdir -p "$workspace/hosts"
 cd "$workspace"
 export XDG_CONFIG_HOME=$base/config XDG_CACHE_HOME=$base/cache
 printf '%s\n' lab > /proc/sys/kernel/hostname
-db=/var/lib/dotm/state.db
+db=/var/lib/dotm/state/state.db
 manifest=hosts/lab.rb
 
 reject() {
@@ -232,7 +232,24 @@ printf '%s\n' 'Both CLI processes waited on the same flock and only one saw an a
 mkdir "$base/permissions-state" "$base/permissions-run"
 mount --bind "$base/permissions-state" /var/lib
 mount --bind "$base/permissions-run" /run
+install -d -o root -g dotm -m 2775 /var/lib/dotm
+sqlite3 -batch /var/lib/dotm/state.db <<'SQL'
+CREATE TABLE host_binding(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), host TEXT NOT NULL);
+INSERT INTO host_binding VALUES (1, 'lab');
+SQL
+chown root:dotm /var/lib/dotm/state.db
+chmod 0664 /var/lib/dotm/state.db
+install -d -o root -g root -m 0700 /var/lib/dotm-disk
+printf '%s\n' 'legacy Snapper ownership' >/var/lib/dotm-disk/config.root
 "$dotm" __initialize-state
+"$dotm" __initialize-state
+[[ ! -e /var/lib/dotm/state.db && ! -e /var/lib/dotm-disk ]]
+[[ $(sql 'SELECT host FROM host_binding') == lab ]]
+[[ $(stat -c '%U:%G %a' /var/lib/dotm) == 'root:root 755' ]]
+[[ $(stat -c '%U:%G %a' /var/lib/dotm/state) == 'root:dotm 2775' ]]
+[[ $(stat -c '%U:%G %a' "$db") == 'root:dotm 664' ]]
+[[ $(stat -c '%U:%G %a' /var/lib/dotm/snapper) == 'root:root 700' ]]
+grep -Fxq 'legacy Snapper ownership' /var/lib/dotm/snapper/config.root
 printf '%s\n' lab > /proc/sys/kernel/hostname
 install -d -o dotm_member -g dotm_member -m 0500 /home/dotm_member/reopen
 cat > "$manifest" <<'RUBY'
@@ -246,6 +263,8 @@ as_user() {
     setpriv --reuid="$(id -u "$user")" --regid="$(id -g "$user")" --init-groups \
         env HOME="/home/$user" XDG_CONFIG_HOME="/home/$user/.config" XDG_CACHE_HOME="/home/$user/.cache" "$@"
 }
+as_user dotm_member test ! -w /var/lib/dotm
+as_user dotm_member test -w /var/lib/dotm/state
 as_user dotm_member "$dotm" apply --json > "$base/member.json"
 [[ $(cat /home/dotm_member/reopen/demo) == member ]]
 [[ $(stat -c '%U %a' /home/dotm_member/reopen/demo) == 'dotm_member 600' ]]

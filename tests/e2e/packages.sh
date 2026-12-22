@@ -43,7 +43,7 @@ PY
 write_machine() { remote admin-a 'sudo -n install -d -m755 /etc/dotm && sudo -n tee /etc/dotm/config.toml >/dev/null'; }
 aur_rules() { remote admin-a 'sudo -n tee /etc/sudoers.d/dotm-issue14-aur >/dev/null && sudo -n chmod 0440 /etc/sudoers.d/dotm-issue14-aur && sudo -n visudo -cf /etc/sudoers.d/dotm-issue14-aur'; }
 admin_a() { remote admin-a "sudo -n $1"; }
-db_sha() { remote "admin-$1" 'sudo -n sha256sum /var/lib/dotm/state.db'; }
+db_sha() { remote "admin-$1" 'sudo -n sha256sum /var/lib/dotm/state/state.db'; }
 cleanup() {
     # shellcheck disable=SC2016
     remote admin-a 'if test -f ~/dotm-issue14-mirrorlist; then sudo -n install -m644 ~/dotm-issue14-mirrorlist /etc/pacman.d/mirrorlist; fi
@@ -246,7 +246,7 @@ remote admin-a 'cp /etc/pacman.d/mirrorlist ~/dotm-issue14-mirrorlist; mkdir ~/d
     echo "$!" > ~/dotm-issue14-http.pid'
 remote admin-a 'for _ in {1..20}; do if curl --silent --head http://127.0.0.1:18414/ >/dev/null; then exit 0; fi; sleep 0.2; done; exit 1'
 remote admin-a 'printf "Server = http://127.0.0.1:18414\n" | sudo -n tee /etc/pacman.d/mirrorlist >/dev/null'
-last_success() { admin_a "sqlite3 -readonly /var/lib/dotm/state.db 'SELECT run_id FROM last_success'"; }
+last_success() { admin_a "sqlite3 -readonly /var/lib/dotm/state/state.db 'SELECT run_id FROM last_success'"; }
 last=$(last_success)
 result 1 stale-index root_a '/usr/bin/dotm apply --json'
 grep -F '404' "$out/stale-index.stderr"
