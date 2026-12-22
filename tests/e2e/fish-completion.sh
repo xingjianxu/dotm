@@ -99,8 +99,8 @@ expect_candidates 'dotm po g --ho=la' --ho=lab --ho=lab-link --ho=lab-nested '--
 expect_candidates 'dotm po g sshd --ho=lab --' --json
 expect_candidates 'dotm pl --co au' auto
 expect_candidates 'dotm pl --co=au' --co=auto
-expect_candidates 'dotm i bu --'
-expect_candidates 'dotm i build --' --help --host --identity --mirror --no-identities --offline --output
+expect_candidates 'dotm in bu --'
+expect_candidates 'dotm in build --' --help --host --identity --mirror --no-identities --offline --output
 expect_candidates 'dotm build --' --color --help --host --json
 expect_candidates 'dotm disk ' generate prepare-packages provision
 expect_candidates 'dotm disk --' --help
@@ -201,7 +201,7 @@ expect_candidates 'dotm ports get --host=la' --host=lab --host=lab-link --host=l
 expect_candidates 'dotm import --user=root' --user=root
 expect_candidates 'dotm decrypt --identity=iden' --identity=identity.age
 expect_candidates 'dotm decrypt -iiden' -iidentity.age
-expect_candidates 'dotm decrypt -i=iden'
+expect_candidates 'dotm decrypt -i=iden' -i=identity.age
 expect_candidates 'dotm config ' set unset
 expect_candidates 'dotm config --' --help
 for action in set unset; do

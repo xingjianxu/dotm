@@ -19,8 +19,11 @@ function __dotm_candidates
     set -lx __dotm_executable "$words[1]"
     set -l rest $words[2..-1]
     set -l current (commandline -ct)
-    set -l syntax (command "$__dotm_executable" __complete syntax 2>/dev/null)
     set -l normalized __dotm_completion_context
+    set -l syntax
+    if set -q rest[1]; and command -sq "$__dotm_executable"
+        set syntax (command "$__dotm_executable" __complete syntax 2>/dev/null)
+    end
     if not set -q syntax[1]
         complete -C (string join ' ' -- $normalized (string escape -- $rest) "$current")
         return
@@ -48,7 +51,7 @@ function __dotm_candidates
         else if not set -q operands[1]
             if test "$word" = --
                 set operands yes
-            else if string match -q -- '--?*' "$word"
+            else if string match -q -- '--*' "$word"
                 set -l parts (string split -m 1 -- '=' "$word")
                 set -l option (__dotm_unique_prefix "$parts[1]" $longs); or return
                 if contains -- "$option" $values
@@ -60,25 +63,43 @@ function __dotm_candidates
                     end
                     continue
                 end
+                set -q parts[2]; and return
                 set word "$option"
             else if contains -- "$word" $values
                 set pending yes
+            else if string match -qr -- '^-[^-].' "$word"
+                set -l option (string sub -l 2 -- "$word")
+                if contains -- "$option" $values
+                    set -l value (string sub -s 3 -- "$word" | string replace -r -- '^=' '')
+                    set -a normalized "$option" "$value"
+                    continue
+                end
             end
         end
         set -a normalized "$word"
     end
 
     set -l attached
-    if not set -q operands[1]; and not set -q pending[1]; and string match -q -- '-?*=*' "$current"
-        set -l parts (string split -m 1 -- '=' "$current")
-        set -l option "$parts[1]"
-        if string match -q -- '--*' "$option"
-            set option (__dotm_unique_prefix "$option" $longs); or return
+    if not set -q operands[1]; and not set -q pending[1]
+        if string match -qr -- '^--[^=]+=' "$current"
+            set -l parts (string split -m 1 -- '=' "$current")
+            set -l option (__dotm_unique_prefix "$parts[1]" $longs); or return
+            contains -- "$option" $values; or return
+            set attached "$parts[1]="
+            set -a normalized "$option"
+            set current "$parts[2]"
+        else if string match -qr -- '^-[^-].' "$current"
+            set -l option (string sub -l 2 -- "$current")
+            if contains -- "$option" $values
+                set current (string sub -s 3 -- "$current")
+                set attached "$option"
+                if string match -q '=*' "$current"
+                    set attached "$option="
+                    set current (string sub -s 2 -- "$current")
+                end
+                set -a normalized "$option"
+            end
         end
-        contains -- "$option" $values; or return
-        set attached "$parts[1]="
-        set -a normalized "$option"
-        set current "$parts[2]"
     end
 
     set -l candidates (complete -C (string join ' ' -- (string escape -- $normalized) "$current"))
@@ -187,15 +208,23 @@ function __dotm_adjusted_file_paths
     end
 end
 
+function __dotm_file_glob
+    string match -qr -- '[*?]' (commandline -ct)
+end
+
 function __dotm_path_operand --argument-names condition
     complete -c __dotm_completion_context -n "$condition; and __dotm_native_file_paths" -F
     complete -c __dotm_completion_context -n "$condition; and not __dotm_native_file_paths" -a '(__dotm_adjusted_file_paths)'
+    # Fish rechecks forwarded candidates against the input glob. Keep native
+    # completion available when a filename may contain a literal wildcard.
+    complete -c dotm -n __dotm_file_glob -n "$condition; and __dotm_native_file_paths" -F
 end
 
 function __dotm_path_option --argument-names condition extra
     set -l flags $argv[3..-1]
     complete -c __dotm_completion_context -n "$condition; and __dotm_native_file_paths" $flags -rF -a "$extra"
     complete -c __dotm_completion_context -n "$condition; and not __dotm_native_file_paths" $flags -x -a "(__dotm_adjusted_file_paths) $extra"
+    complete -c dotm -n __dotm_file_glob -n "$condition; and __dotm_native_file_paths" $flags -rF -a "$extra"
 end
 
 function __dotm_workspace_names

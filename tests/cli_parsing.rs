@@ -288,10 +288,10 @@ fn unique_prefixes_resolve_commands_and_long_options_at_each_level() {
     let abbreviated = run(root, &["__comp", "hosts"]);
     assert_eq!(successful_stdout(&abbreviated), "lab\n");
 
-    let build = run(root, &["i", "build", "--he"]);
+    let build = run(root, &["in", "build", "--he"]);
     assert!(successful_stdout(&build).contains("--offline"), "{build:?}");
 
-    for args in [&["p"][..], &["pl", "--h"], &["i", "bu", "--help"]] {
+    for args in [&["p"][..], &["pl", "--h"], &["in", "bu", "--help"]] {
         let output = run(root, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
