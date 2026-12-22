@@ -73,7 +73,7 @@ check_repository() (
     [[ $(git -C "$repo" show :tracked) == staged ]]
     [[ $(git -C "$repo" status --porcelain=v1 --untracked-files=all) == $'MM tracked\n?? untracked' ]]
     git -C "$repo" fsck --full
-    git -C "$repo" log --all --oneline --decorate
+    git --no-pager -C "$repo" log --all --oneline --decorate
     git -C "$repo" remote -v
     status=$(sudo -n git -C "$repo" status --porcelain=v1 --untracked-files=all)
     [[ $status == $'MM tracked\n?? untracked' ]]

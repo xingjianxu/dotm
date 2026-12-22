@@ -81,7 +81,7 @@ check_disks() {
     [[ $(lsblk -dn -o SERIAL /dev/vda) == DOTM-SYSTEM &&
        $(lsblk -dn -o SERIAL /dev/vdb) == DOTM-DATA &&
        $(lsblk -nr -o TYPE /dev/vdb) == disk ]]
-    data_marker | cmp -s - <(python3 -c 'import sys; sys.stdout.buffer.write(b"\x5a" * 4096)')
+    data_marker | cmp -s - <(head -c 4096 /dev/zero | tr '\000' '\132')
 }
 
 data_marker() {
