@@ -25,9 +25,9 @@ pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--use
 
 #[derive(Args)]
 pub(super) struct ImportArgs {
-    #[arg(value_name = "LOCAL-PATH")]
+    #[arg(value_name = "LOCAL-PATH", value_parser = NonEmptyStringValueParser::new())]
     source: String,
-    #[arg(value_name = "DESTINATION.RB")]
+    #[arg(value_name = "DESTINATION.RB", value_parser = NonEmptyStringValueParser::new())]
     destination: String,
     /// 以指定账号身份读取本地路径
     #[arg(long, value_name = "ACCOUNT", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]

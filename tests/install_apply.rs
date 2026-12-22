@@ -75,22 +75,27 @@ fn regular_target_rejects_an_install_frame_even_with_mode_environment() {
     let request_path = workspace.path().join("frame");
     fs::write(&request_path, request).unwrap();
 
-    let result = Command::new(env!("CARGO_BIN_EXE_dotm"))
-        .args(["__install-apply", "--bundle", "-", "--json"])
-        .env("DOTM_INSTALL_CONTEXT", "1")
-        .env("DOTM_INSTALL_MODE", "1")
-        .stdin(Stdio::from(fs::File::open(request_path).unwrap()))
-        .output()
-        .unwrap();
-    let diagnostic = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(!result.status.success(), "{diagnostic}");
-    assert!(
-        diagnostic.contains("installation requires an isolated target chroot"),
-        "{diagnostic}"
-    );
-    assert!(!target.exists());
+    for args in [
+        &["__install-apply", "--bundle", "-", "--json"][..],
+        &["__install-a", "--j", "--bu=-"],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_dotm"))
+            .args(args)
+            .env("DOTM_INSTALL_CONTEXT", "1")
+            .env("DOTM_INSTALL_MODE", "1")
+            .stdin(Stdio::from(fs::File::open(&request_path).unwrap()))
+            .output()
+            .unwrap();
+        let diagnostic = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.status.code(), Some(4), "{args:?}: {diagnostic}");
+        assert!(
+            diagnostic.contains("installation requires an isolated target chroot"),
+            "{args:?}: {diagnostic}"
+        );
+        assert!(!target.exists());
+    }
 }

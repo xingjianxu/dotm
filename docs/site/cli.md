@@ -1,8 +1,10 @@
 # 命令行参考
 
-运行 `dotm --help`（或 `-h`）查看命令摘要。在子命令名后单独传入 `--help` 可查看该命令的参数，例如 `dotm ports get --help`。
+运行 `dotm --help`（或 `-h`）查看命令摘要。在子命令名后传入 `--help` 可查看该命令的参数，例如 `dotm ports get --help`。
 
 运行 `dotm --version`（或 `-V`）查看版本和构建时的完整 Git 提交 ID。输出格式为 `dotm <版本号> (<Git 提交 ID>)`。无法取得提交 ID 时显示 `unknown`。
+
+子命令和长选项支持唯一前缀。`dotm pl --he` 等同于 `dotm plan --help`，而 `dotm p` 可匹配 `plan`、`ports` 和 `pull`，会报错。完整名称优先匹配。带值长选项可写成 `--host lab` 或 `--host=lab`。脚本里使用完整名称，可以避免新增命令或选项造成歧义。
 
 ## 命令速查
 
@@ -224,7 +226,10 @@ dotm env exec -- <程序> [参数...]
 source ./completions/dotm.fish
 ```
 
-支持的智能补全包括：
+Fish 建议完整的命令和选项名。已输入唯一前缀时，也可继续补全后续命令、选项和值。
+
+Fish 提供以下补全。
+
 - 所有子命令、选项和本地文件路径。
 - `--host` 和 `dotm config set host` 从 dotm 选中的工作区读取主机名候选，包括安装器部署的 `/etc/dotm`。
 - `plan`、`apply`、`build` 和 `ports` 列表会补全 `--color` 和颜色模式。`plan` 和 `apply` 也补全 `--verbose`。

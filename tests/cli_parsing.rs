@@ -238,14 +238,61 @@ fn config_values_that_look_like_flags_reach_config_validation() {
 }
 
 #[test]
-fn help_and_version_flags_do_not_bypass_argument_validation() {
+fn help_and_version_follow_claps_early_return_behavior() {
     let workspace = tempfile::tempdir().unwrap();
-    for args in [
-        &["--version", "bogus"][..],
-        &["--version", "--version"],
-        &["ports", "get", "--help", "--unknown"],
+    let root = workspace.path();
+    for (args, canonical) in [
+        (&["--vers", "bogus"][..], &["--version"][..]),
+        (&["--version", "--version"], &["--version"]),
+        (
+            &["po", "g", "--he", "--unknown"],
+            &["ports", "get", "--help"],
+        ),
+        (&["pl", "--str", "--he"], &["plan", "--help"]),
+        (&["pl", "--local-out", "80", "--he"], &["plan", "--help"]),
     ] {
-        let output = run(workspace.path(), args);
+        assert_eq!(
+            successful_stdout(&run(root, args)),
+            successful_stdout(&run(root, canonical)),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn unique_prefixes_resolve_commands_and_long_options_at_each_level() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    fs::write(root.join("hosts/lab.rb"), "port :sshd, fixed: 2222").unwrap();
+
+    let abbreviated = run(root, &["po", "g", "sshd", "--ho=lab", "--j"]);
+    let canonical = run(root, &["ports", "get", "sshd", "--host", "lab", "--json"]);
+    assert_eq!(
+        successful_stdout(&abbreviated),
+        successful_stdout(&canonical)
+    );
+    let report: Value = serde_json::from_str(successful_stdout(&abbreviated)).unwrap();
+    assert_eq!(report["command"], "ports get");
+    assert_eq!(report["host"], "lab");
+    assert_eq!(report["name"], "sshd");
+    assert_eq!(report["status"], "ok");
+
+    let abbreviated = run(root, &["pl", "--he"]);
+    let canonical = run(root, &["plan", "--help"]);
+    assert_eq!(
+        successful_stdout(&abbreviated),
+        successful_stdout(&canonical)
+    );
+
+    let abbreviated = run(root, &["__comp", "hosts"]);
+    assert_eq!(successful_stdout(&abbreviated), "lab\n");
+
+    let build = run(root, &["i", "build", "--he"]);
+    assert!(successful_stdout(&build).contains("--offline"), "{build:?}");
+
+    for args in [&["p"][..], &["pl", "--h"], &["i", "bu", "--help"]] {
+        let output = run(root, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert!(!output.stderr.is_empty(), "{args:?}: {output:?}");
@@ -255,7 +302,7 @@ fn help_and_version_flags_do_not_bypass_argument_validation() {
 #[test]
 fn unknown_commands_do_not_suggest_internal_entry_points() {
     let workspace = tempfile::tempdir().unwrap();
-    let output = run(workspace.path(), &["__initialize-stat"]);
+    let output = run(workspace.path(), &["__initialize-statz"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
@@ -267,15 +314,17 @@ fn unknown_commands_do_not_suggest_internal_entry_points() {
 fn unexpected_secret_set_argument_is_not_echoed() {
     let workspace = tempfile::tempdir().unwrap();
     let private_value = "EXAMPLE_PRIVATE_VALUE";
-    let output = run(
-        workspace.path(),
-        &["secret", "set", "nested/name.age", private_value],
-    );
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
-    assert!(diagnostic.contains("用法"), "{diagnostic}");
-    assert!(!diagnostic.contains(private_value), "{diagnostic}");
+    for (command, action) in [("secret", "set"), ("se", "s")] {
+        let output = run(
+            workspace.path(),
+            &[command, action, "nested/name.age", private_value],
+        );
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(diagnostic.contains("用法"), "{diagnostic}");
+        assert!(!diagnostic.contains(private_value), "{diagnostic}");
+    }
 }
 
 #[test]
@@ -283,7 +332,7 @@ fn local_host_values_take_precedence_over_option_syntax() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
     fs::create_dir(root.join("hosts")).unwrap();
-    for host in ["--help", "--host=lab", "--", "get"] {
+    for host in ["--help", "--host=lab", "--", "get", "g"] {
         fs::write(root.join("hosts").join(format!("{host}.rb")), "").unwrap();
     }
 
@@ -294,14 +343,16 @@ fn local_host_values_take_precedence_over_option_syntax() {
     let output = run(
         root,
         &[
-            "ports",
-            "--host",
+            "po",
+            "--ho",
             "--host=lab",
-            "--host",
+            "--ho",
             "--",
-            "--host",
+            "--ho",
             "get",
-            "--json",
+            "--ho",
+            "g",
+            "--j",
         ],
     );
     let report: Value = serde_json::from_str(successful_stdout(&output)).unwrap();
@@ -311,32 +362,39 @@ fn local_host_values_take_precedence_over_option_syntax() {
         .iter()
         .map(|host| host["host"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["--host=lab", "--", "get"]);
+    assert_eq!(names, ["--host=lab", "--", "get", "g"]);
 }
 
 #[test]
 fn argument_errors_keep_the_deployment_json_protocol() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
-    for args in [
-        &["plan", "--json", "--strict-bundle"][..],
-        &["plan", "--json", "--strict-bundle", "--help"],
-        &["plan", "--bundle", "--json"],
-        &["apply", "--json", "--bundle", "-", "--host", "lab"],
-        &[
-            "apply", "--json", "--bundle", "-", "--host", "lab", "--help",
-        ],
-        &["apply", "--json", "--"],
+    for (args, canonical) in [
+        (&["plan", "--json", "--strict-bundle"][..], "plan"),
+        (&["plan", "--bundle", "--json"], "plan"),
+        (&["pl", "--unknown", "--j"], "plan"),
+        (&["pl", "--j", "--str"], "plan"),
+        (
+            &["apply", "--json", "--bundle", "-", "--host", "lab"],
+            "apply",
+        ),
+        (&["a", "--j", "--bu=-", "--ho=lab"], "apply"),
     ] {
         let output = run(root, args);
-        let report = argument_error_report(&output, args[0]);
+        let report = argument_error_report(&output, canonical);
         assert!(!report["errors"][0]["message"].as_str().unwrap().is_empty());
         assert!(!output.stderr.is_empty(), "{output:?}");
     }
 
+    let output = run(root, &["pl", "--", "--j"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(!output.stderr.is_empty(), "{output:?}");
+
     for args in [
         &["__install-apply", "--bundle", "-"][..],
-        &["__install-apply", "--json", "--bundle", "-"],
+        &["__install-apply", "--json"],
+        &["__install-a", "--j", "--bu=invalid"],
     ] {
         let output = run(root, args);
         let report = argument_error_report(&output, "install-apply");
@@ -363,7 +421,7 @@ fn argument_error_report(output: &Output, command: &str) -> Value {
 }
 
 #[test]
-fn attached_short_values_and_unexpected_separators_are_rejected() {
+fn attached_short_options_and_separators_use_clap_syntax() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
     fs::create_dir(root.join("hosts")).unwrap();
@@ -373,13 +431,16 @@ fn attached_short_values_and_unexpected_separators_are_rejected() {
     )
     .unwrap();
 
+    let attached = run(root, &["decrypt", "-ooutput", "missing-input"]);
+    let separate = run(root, &["decrypt", "-o", "output", "missing-input"]);
+    assert_eq!(attached.status, separate.status);
+    assert_ne!(attached.status.code(), Some(2), "{attached:?}");
+    assert_eq!(attached.stderr, separate.stderr);
+    assert!(!root.join("output").exists());
+
     for args in [
-        &["decrypt", "-ooutput", "missing-input"][..],
-        &["decrypt", "-", "-i", "identity"],
-        &["decrypt", "missing-input", "-o", "-"],
-        &["ports", "get", "--host", "lab", "--", "sshd"],
+        &["decrypt", "missing-input", "-o", "-"][..],
         &["ports", "--host", "lab", "get", "sshd"],
-        &["build", "--host", "lab", "--"],
     ] {
         let output = run(root, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -387,6 +448,34 @@ fn attached_short_values_and_unexpected_separators_are_rejected() {
         assert!(!output.stderr.is_empty(), "{args:?}: {output:?}");
     }
     assert!(!root.join("evaluated").exists());
+
+    let output = run(root, &["ports", "get", "--host", "lab", "--", "sshd"]);
+    assert_eq!(successful_stdout(&output), "2222\n");
+    let output = run(root, &["ports", "--host", "lab", "--json", "--"]);
+    let report: Value = serde_json::from_str(successful_stdout(&output)).unwrap();
+    assert_eq!(report["hosts"][0]["host"], "lab");
+    assert!(root.join("evaluated").exists());
+}
+
+#[test]
+fn empty_import_operands_are_rejected_before_reading_the_workspace() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    fs::write(root.join("hosts/lab.rb"), "File.write('evaluated', 'yes')").unwrap();
+    fs::write(root.join("source.txt"), "source contents").unwrap();
+
+    for args in [["im", "", "hosts/lab.rb"], ["im", "source.txt", ""]] {
+        let output = run(root, &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}: {output:?}");
+    }
+    assert!(!root.join("evaluated").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("hosts/lab.rb")).unwrap(),
+        "File.write('evaluated', 'yes')"
+    );
 }
 
 #[test]
@@ -413,7 +502,12 @@ fn exec_requires_separator_and_a_nonempty_program() {
 #[test]
 fn exec_passes_program_arguments_as_raw_bytes() {
     let workspace = tempfile::tempdir().unwrap();
-    for prefix in [&["env", "exec"][..], &["__action-env-exec"]] {
+    for prefix in [
+        &["env", "exec"][..],
+        &["en", "ex"],
+        &["__action-env-exec"],
+        &["__action-env"],
+    ] {
         let output = dotm(workspace.path())
             .args(prefix)
             .args(["--", "/bin/sh", "-c", "printf '%s\\0' \"$@\"", "probe"])
