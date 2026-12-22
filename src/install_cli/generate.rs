@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::bundle::{
     self, ACCOUNT_SUDOERS, BOOT_SYSTEMD_CAPABILITY, BlobData, BlobFragment, BundleError,
-    InstallationBundle, VerifiedBundle,
+    DISKS_FSTAB_CAPABILITY, InstallationBundle, VerifiedBundle,
 };
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 use serde_json::{Value, json};
@@ -125,7 +125,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         }
         Err(DiskError::Io(error)) => return Err(error),
     };
-    let built = match bundle::encode_installation(&workspace, host) {
+    let built = match bundle::encode_installation(&workspace, host, &evaluated.disks) {
         Ok(built) => built,
         Err(error) => return report_bundle_error(error),
     };
@@ -391,6 +391,7 @@ pub(super) fn recheck_evaluators(
     if current.read_files != evaluated.read_files
         || current.missing_paths != evaluated.missing_paths
         || current.install != evaluated.install
+        || current.disks != evaluated.disks
         || serde_json::to_value(current.layout)? != serde_json::to_value(&evaluated.layout)?
     {
         return Err(io::Error::other(
@@ -398,7 +399,8 @@ pub(super) fn recheck_evaluators(
         ));
     }
     if !built.inputs.reusable {
-        let current = bundle::encode_installation(workspace, host).map_err(io::Error::other)?;
+        let current = bundle::encode_installation(workspace, host, &current.disks)
+            .map_err(io::Error::other)?;
         if current.verified.sha256() != built.verified.sha256()
             || current.connections != built.connections
         {
@@ -471,27 +473,6 @@ pub(super) fn boot_query(description: &Path, operation: &str) -> io::Result<Vec<
     serde_json::from_slice(&result.stdout).map_err(io::Error::other)
 }
 
-fn mount_unit_name(path: &str) -> String {
-    if path == "/" {
-        return "-".to_owned();
-    }
-    let mut name = String::new();
-    for (index, byte) in path.trim_matches('/').bytes().enumerate() {
-        match byte {
-            b'/' => name.push('-'),
-            b'.' if index == 0 => name.push_str("\\x2e"),
-            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'.' | b':' => {
-                name.push(char::from(byte))
-            }
-            _ => {
-                use std::fmt::Write as _;
-                write!(name, "\\x{byte:02x}").expect("writing a string");
-            }
-        }
-    }
-    name
-}
-
 pub(super) fn check_resource_conflicts(
     bundle: &VerifiedBundle,
     layout: &Layout,
@@ -542,7 +523,7 @@ pub(super) fn check_resource_conflicts(
         "/run/systemd/system",
     ];
     for mount in layout.mounts.iter().filter(|mount| mount.path != "none") {
-        let name = mount_unit_name(&mount.path);
+        let name = dotm::build::systemd_path_escape(&mount.path);
         for unit_root in unit_roots {
             for suffix in ["mount", "automount"] {
                 owned.insert(format!("{unit_root}/{name}.{suffix}"), layout_source);
@@ -926,7 +907,11 @@ pub(super) fn requirements(
     {
         capabilities.push("secret-paths".to_owned());
     }
-    for capability in [BOOT_SYSTEMD_CAPABILITY, ACCOUNT_SUDOERS] {
+    for capability in [
+        BOOT_SYSTEMD_CAPABILITY,
+        ACCOUNT_SUDOERS,
+        DISKS_FSTAB_CAPABILITY,
+    ] {
         if bundle
             .manifest
             .required_capabilities
@@ -1484,7 +1469,8 @@ mod tests {
                 }
                 Err(DiskError::Io(error)) => panic!("layout io error: {error}"),
             };
-        let mut built = bundle::encode_installation(workspace.path(), "lab").unwrap();
+        let mut built =
+            bundle::encode_installation(workspace.path(), "lab", &evaluated.disks).unwrap();
         let extra_owned = &[(
             "/etc/systemd/system/systemd-repart.service.d/",
             "systemd-repart image ordering drop-in",

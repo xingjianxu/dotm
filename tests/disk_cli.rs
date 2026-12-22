@@ -212,35 +212,36 @@ end
 }
 
 #[test]
-fn ordinary_build_ignores_disk_blocks_and_independent_declarations() {
+fn ordinary_build_validates_inline_and_independent_disks_with_source_locations() {
     let workspace = Workspace::new();
-    workspace.put(
-        "hosts/lab.rb",
-        r#"default_user "alice"
-packages "git"
-
-disks do
-  File.write("inline-disk-executed", "")
-  raise "ordinary build evaluated an inline disk"
-end
-"#,
-    );
-    stdout(
-        workspace
+    let invalid = "disk :data, device: :runtime, preset: :unknown_disk_preset";
+    for (host, independent, source) in [
+        (
+            format!("disks do\n  {invalid}\nend\n"),
+            None,
+            "hosts/lab.rb:2",
+        ),
+        (
+            "packages 'git'\n".to_owned(),
+            Some(invalid),
+            "hosts/lab/disks.rb:1",
+        ),
+    ] {
+        workspace.put("hosts/lab.rb", host);
+        if let Some(contents) = independent {
+            workspace.put("hosts/lab/disks.rb", contents);
+        }
+        let output = workspace
             .dotm(&["build", "--host", "lab"])
             .output()
-            .unwrap(),
-    );
-    assert!(!workspace.path().join("inline-disk-executed").exists());
-
-    workspace.put("hosts/lab.rb", "default_user 'alice'\npackages 'git'\n");
-    workspace.put("hosts/lab/disks.rb", "this is invalid Ruby syntax {{{\n");
-    stdout(
-        workspace
-            .dotm(&["build", "--host", "lab"])
-            .output()
-            .unwrap(),
-    );
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains(source) && error.contains("unknown disk preset"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

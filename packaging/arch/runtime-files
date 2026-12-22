@@ -15,6 +15,7 @@ src/disk_cli/layout.rb
 src/disk_cli/reinstall.sh
 src/disk_cli/runtime.sh
 src/disk_cli/snapper.sh
+src/disk_cli/source.rb
 src/import_cli/inspect.rb
 src/install_cli/apply.sh
 src/install_cli/boot.py

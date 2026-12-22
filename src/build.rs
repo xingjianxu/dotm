@@ -33,6 +33,9 @@ const RUBY_API: &[&str] = &[
     "src/build/evaluation.rb",
     "src/build/systemd.rb",
     "src/build/context.rb",
+    "src/disk_cli/declarations.rb",
+    "src/disk_cli/layout.rb",
+    "src/disk_cli/source.rb",
     "src/build/evaluate.rb",
 ];
 
@@ -491,6 +494,28 @@ pub fn ruby_command(workspace: &Path) -> Command {
         }
     }
     ruby
+}
+
+/// Escape a canonical absolute path for use as a systemd unit name stem.
+pub fn systemd_path_escape(path: &str) -> String {
+    use std::fmt::Write as _;
+
+    if path == "/" {
+        return "-".to_owned();
+    }
+
+    let mut name = String::new();
+    for (index, byte) in path.trim_start_matches('/').bytes().enumerate() {
+        match byte {
+            b'/' => name.push('-'),
+            b'.' if index == 0 => name.push_str("\\x2e"),
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'.' | b':' => {
+                name.push(char::from(byte));
+            }
+            _ => write!(name, "\\x{byte:02x}").expect("writing a string"),
+        }
+    }
+    name
 }
 
 /// Run the shipped declaration API in a fresh system Ruby process for one host.

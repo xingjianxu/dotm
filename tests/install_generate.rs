@@ -713,6 +713,22 @@ fn native_boot_uses_default_kernel_and_packages_on_the_default_system_esp() {
             .count(),
         1
     );
+    let disks = configuration.manifest.disks_config().unwrap().unwrap();
+    assert_eq!(disks.source.path, "hosts/lab.rb");
+    let system = disks.disks.iter().find(|disk| disk.is_system_disk).unwrap();
+    assert!(system.partitions.iter().any(|partition| {
+        partition.fs == "btrfs"
+            && partition.mounts.iter().any(|mount| {
+                mount.path.as_deref() == Some("/") && mount.subvol.as_deref() == Some("@root")
+            })
+    }));
+    assert!(
+        requirements["required_capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|capability| capability == "disks_fstab")
+    );
     let mounts = layout["mounts"].as_array().unwrap();
     let esp = mounts
         .iter()
