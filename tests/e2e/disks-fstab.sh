@@ -92,7 +92,7 @@ PY
 }
 
 verify_installed() {
-    local bundle=$1
+    local bundle=$1 bundle_sha bundle_bytes
     [[ -r $bundle && ! -e /run/archiso && -d /sys/firmware/efi ]]
     [[ $(stat -c '%u:%g %a' "$binding") == '0:0 600' ]]
     [[ $(stat -c '%u:%g %a' /var/lib/dotm) == '0:0 755' ]]
@@ -125,7 +125,12 @@ assert keys, binding
 PY
     record installed-fstab 0 findmnt --verify --tab-file "$fstab"
     cp -- "$fstab" "$evidence/installed.fstab"
-    record installed-plan 0 dotm plan --bundle "$bundle" --json
+    read -r bundle_sha _ < <(sha256sum -- "$bundle")
+    bundle_bytes=$(stat -c %s -- "$bundle")
+    {
+        printf '{"frame_version":1,"bundle_size":%s,"expect_sha256":"%s","delete_decisions":[]}\n' "$bundle_bytes" "$bundle_sha"
+        cat -- "$bundle"
+    } | record installed-plan 0 dotm plan --bundle - --json
     check_json installed-plan idle
     cmp -- "$fstab" "$evidence/installed.fstab"
     echo 'First boot disk binding and ordinary plan verified'
