@@ -320,26 +320,27 @@ fn failed_generation_preserves_existing_outputs() {
 }
 
 #[test]
-fn removed_installer_commands_are_rejected_without_writing() {
+fn abbreviated_installer_does_not_restore_the_removed_generate_command() {
     let site = Workspace::new();
-    for (command, action, rejected) in [
-        ("install", "generate", "install"),
-        ("install", "build", "install"),
-        ("installer", "generate", "generate"),
-    ] {
+    for command in ["install", "installer"] {
         let output = site
-            .dotm(&[command, action, "--host", "lab", "--no-identities"])
+            .dotm(&[command, "generate", "--host", "lab", "--no-identities"])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            error.contains(&format!("未知命令 \"{rejected}\"")),
-            "{error}"
-        );
+        assert!(error.contains("未知命令 \"generate\""), "{error}");
         assert!(site.outputs().is_empty());
     }
+    assert_eq!(
+        success(site.dotm(&["install", "build", "--help"]).output().unwrap()),
+        success(
+            site.dotm(&["installer", "build", "--help"])
+                .output()
+                .unwrap()
+        )
+    );
 }
 
 #[test]

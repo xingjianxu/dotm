@@ -12,9 +12,18 @@ pub(super) enum Kind {
     SshHosts,
     InstallHosts,
     Secrets,
+    Syntax,
 }
 
 pub(super) fn run(kind: Kind) -> io::Result<u8> {
+    if kind == Kind::Syntax {
+        write_syntax(
+            &crate::cli::localized_command(),
+            "dotm",
+            &mut io::stdout().lock(),
+        )?;
+        return Ok(0);
+    }
     if kind == Kind::Secrets {
         let Ok((workspace, _)) = crate::prepare_build(false) else {
             return Ok(0);
@@ -64,4 +73,26 @@ pub(super) fn run(kind: Kind) -> io::Result<u8> {
         writeln!(output, "{name}")?;
     }
     Ok(0)
+}
+
+fn write_syntax(command: &clap::Command, path: &str, output: &mut impl Write) -> io::Result<()> {
+    for arg in command.get_arguments() {
+        let kind = if arg.get_action().takes_values() {
+            "value"
+        } else {
+            "flag"
+        };
+        if let Some(long) = arg.get_long() {
+            writeln!(output, "{path}\t--{long}\t{kind}")?;
+        }
+        if let Some(short) = arg.get_short() {
+            writeln!(output, "{path}\t-{short}\t{kind}")?;
+        }
+    }
+    for subcommand in command.get_subcommands() {
+        let name = subcommand.get_name();
+        writeln!(output, "{path}\t{name}\tcommand")?;
+        write_syntax(subcommand, &format!("{path} {name}"), output)?;
+    }
+    Ok(())
 }

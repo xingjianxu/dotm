@@ -1,3 +1,113 @@
+function __dotm_unique_prefix --argument-names token
+    if contains -- "$token" $argv[2..-1]
+        printf '%s\n' "$token"
+        return
+    end
+    test -n "$token"; or return 1
+    set -l matches (string match -r -- '^'(string escape --style=regex -- "$token")'.*$' $argv[2..-1])
+    test (count $matches) -eq 1; and printf '%s\n' "$matches[1]"
+end
+
+function __dotm_scope --argument-names path
+    string replace -rf -- '^'(string escape --style=regex -- "$path")'\t' '' $argv[2..-1]
+end
+
+# Complete a synthetic command line with canonical spellings so Fish can reuse
+# the same conditions and value providers after an abbreviation or an equals sign.
+function __dotm_candidates
+    set -l words (commandline -opc)
+    set -lx __dotm_executable "$words[1]"
+    set -l rest $words[2..-1]
+    set -l current (commandline -ct)
+    set -l normalized __dotm_completion_context
+    set -l syntax
+    if set -q rest[1]; and command -sq "$__dotm_executable"
+        set syntax (command "$__dotm_executable" __complete syntax 2>/dev/null)
+    end
+    if not set -q syntax[1]
+        complete -C (string join ' ' -- $normalized (string escape -- $rest) "$current")
+        return
+    end
+
+    set -l path dotm
+    set -l entries (__dotm_scope "$path" $syntax)
+    while set -q rest[1]; and not string match -q -- '-*' "$rest[1]"
+        set -l subcommands (string replace -rf -- '\tcommand$' '' $entries)
+        set -q subcommands[1]; or break
+        set -l subcommand (__dotm_unique_prefix "$rest[1]" $subcommands); or return
+        set -a normalized "$subcommand"
+        set path "$path $subcommand"
+        set entries (__dotm_scope "$path" $syntax)
+        set -e rest[1]
+    end
+
+    set -l longs (string replace -rf -- '^(--[^\t]+)\t(?:flag|value)$' '$1' $entries)
+    set -l values (string replace -rf -- '^(-[^\t]+)\tvalue$' '$1' $entries)
+    set -l pending
+    set -l operands
+    for word in $rest
+        if set -q pending[1]
+            set -e pending
+        else if not set -q operands[1]
+            if test "$word" = --
+                set operands yes
+            else if string match -q -- '--*' "$word"
+                set -l parts (string split -m 1 -- '=' "$word")
+                set -l option (__dotm_unique_prefix "$parts[1]" $longs); or return
+                if contains -- "$option" $values
+                    set -a normalized "$option"
+                    if set -q parts[2]
+                        set -a normalized "$parts[2]"
+                    else
+                        set pending yes
+                    end
+                    continue
+                end
+                set -q parts[2]; and return
+                set word "$option"
+            else if contains -- "$word" $values
+                set pending yes
+            else if string match -qr -- '^-[^-].' "$word"
+                set -l option (string sub -l 2 -- "$word")
+                if contains -- "$option" $values
+                    set -l value (string sub -s 3 -- "$word" | string replace -r -- '^=' '')
+                    set -a normalized "$option" "$value"
+                    continue
+                end
+            end
+        end
+        set -a normalized "$word"
+    end
+
+    set -l attached
+    if not set -q operands[1]; and not set -q pending[1]
+        if string match -qr -- '^--[^=]+=' "$current"
+            set -l parts (string split -m 1 -- '=' "$current")
+            set -l option (__dotm_unique_prefix "$parts[1]" $longs); or return
+            contains -- "$option" $values; or return
+            set attached "$parts[1]="
+            set -a normalized "$option"
+            set current "$parts[2]"
+        else if string match -qr -- '^-[^-].' "$current"
+            set -l option (string sub -l 2 -- "$current")
+            if contains -- "$option" $values
+                set current (string sub -s 3 -- "$current")
+                set attached "$option"
+                if string match -q '=*' "$current"
+                    set attached "$option="
+                    set current (string sub -s 2 -- "$current")
+                end
+                set -a normalized "$option"
+            end
+        end
+    end
+
+    set -l candidates (complete -C (string join ' ' -- (string escape -- $normalized) "$current"))
+    for candidate in $candidates
+        printf '%s%s\n' "$attached" "$candidate"
+    end
+end
+
 function __dotm_at
     set -l words (commandline -opc)
     set -e words[1]
@@ -63,13 +173,11 @@ function __dotm_seen
 end
 
 function __dotm_options
-    # Fish also recognizes attached values and offers new options while a value
-    # is pending. dotm requires a separate token for every option value.
     set -l current (commandline -cot)
     if not string match -q -- '-*' "$current"
         return 0
     end
-    not string match -q -- '-*=*' "$current"; and not __dotm_seen option-value
+    not __dotm_seen option-value
 end
 
 function __dotm_file_operand
@@ -82,6 +190,9 @@ function __dotm_native_file_paths
     # Keep native completion unless it would offer a bare path that dotm
     # interprets as an option or as the stdin bundle selector.
     set -l token (commandline -ct)
+    if string match -qr -- '^-[^=]+=' "$token"
+        set token (string split -m 1 -f 2 -- '=' "$token")
+    end
     not complete --escape -C "'' $token" | string match -qr -- "^['\"]?-"
 end
 
@@ -100,21 +211,27 @@ function __dotm_adjusted_file_paths
     end
 end
 
+function __dotm_file_glob
+    string match -qr -- '[*?]' (commandline -ct)
+end
+
 function __dotm_path_operand --argument-names condition
-    complete -c dotm -n "$condition; and __dotm_native_file_paths" -F
-    complete -c dotm -n "$condition; and not __dotm_native_file_paths" -a '(__dotm_adjusted_file_paths)'
+    complete -c __dotm_completion_context -n "$condition; and __dotm_native_file_paths" -F
+    complete -c __dotm_completion_context -n "$condition; and not __dotm_native_file_paths" -a '(__dotm_adjusted_file_paths)'
+    # Fish rechecks forwarded candidates against the input glob. Keep native
+    # completion available when a filename may contain a literal wildcard.
+    complete -c dotm -n __dotm_file_glob -n "$condition; and __dotm_native_file_paths" -F
 end
 
 function __dotm_path_option --argument-names condition extra
     set -l flags $argv[3..-1]
-    complete -c dotm -n "$condition; and __dotm_native_file_paths" $flags -rF -a "$extra"
-    complete -c dotm -n "$condition; and not __dotm_native_file_paths" $flags -x -a "(__dotm_adjusted_file_paths) $extra"
+    complete -c __dotm_completion_context -n "$condition; and __dotm_native_file_paths" $flags -rF -a "$extra"
+    complete -c __dotm_completion_context -n "$condition; and not __dotm_native_file_paths" $flags -x -a "(__dotm_adjusted_file_paths) $extra"
+    complete -c dotm -n __dotm_file_glob -n "$condition; and __dotm_native_file_paths" $flags -rF -a "$extra"
 end
 
 function __dotm_workspace_names
-    set -l words (commandline -opc)
-    command -sq "$words[1]"; or return
-    command "$words[1]" __complete $argv 2>/dev/null
+    command "$__dotm_executable" __complete $argv 2>/dev/null
 end
 
 function __dotm_secret_paths
@@ -172,110 +289,110 @@ function __dotm_exec
     complete -C "$child"
 end
 
-complete -c dotm -f
-complete -c dotm -n __dotm_at -s h -l help -d 'Show help'
-complete -c dotm -n __dotm_at -s V -l version -d 'Show version and Git commit ID'
-complete -c dotm -n __dotm_at -a apply -d 'Apply configuration'
-complete -c dotm -n __dotm_at -a build -d 'Build configuration bundles'
-complete -c dotm -n __dotm_at -a config -d 'Show or edit local settings'
-complete -c dotm -n __dotm_at -a decrypt -d 'Decrypt an age file'
-complete -c dotm -n __dotm_at -a diff -d 'Compare workspace and target files'
-complete -c dotm -n __dotm_at -a disk -d 'Provision local disks or generate offline disk scripts'
-complete -c dotm -n __dotm_at -a env -d 'Run with deployed environment variables'
-complete -c dotm -n __dotm_at -a import -d 'Import a file, directory or symlink'
-complete -c dotm -n __dotm_at -a installer -d 'Build Arch installers and write disk images'
-complete -c dotm -n __dotm_at -a key -d 'Manage age identities'
-complete -c dotm -n __dotm_at -a plan -d 'Preview configuration changes'
-complete -c dotm -n __dotm_at -a ports -d 'Show resolved host ports'
-complete -c dotm -n __dotm_at -a pull -d 'Bring target edits back into the workspace'
-complete -c dotm -n __dotm_at -a secret -d 'Manage encrypted configuration items'
+complete -c __dotm_completion_context -f
+complete -c __dotm_completion_context -n __dotm_at -s h -l help -d 'Show help'
+complete -c __dotm_completion_context -n __dotm_at -s V -l version -d 'Show version and Git commit ID'
+complete -c __dotm_completion_context -n __dotm_at -a apply -d 'Apply configuration'
+complete -c __dotm_completion_context -n __dotm_at -a build -d 'Build configuration bundles'
+complete -c __dotm_completion_context -n __dotm_at -a config -d 'Show or edit local settings'
+complete -c __dotm_completion_context -n __dotm_at -a decrypt -d 'Decrypt an age file'
+complete -c __dotm_completion_context -n __dotm_at -a diff -d 'Compare workspace and target files'
+complete -c __dotm_completion_context -n __dotm_at -a disk -d 'Provision local disks or generate offline disk scripts'
+complete -c __dotm_completion_context -n __dotm_at -a env -d 'Run with deployed environment variables'
+complete -c __dotm_completion_context -n __dotm_at -a import -d 'Import a file, directory or symlink'
+complete -c __dotm_completion_context -n __dotm_at -a installer -d 'Build Arch installers and write disk images'
+complete -c __dotm_completion_context -n __dotm_at -a key -d 'Manage age identities'
+complete -c __dotm_completion_context -n __dotm_at -a plan -d 'Preview configuration changes'
+complete -c __dotm_completion_context -n __dotm_at -a ports -d 'Show resolved host ports'
+complete -c __dotm_completion_context -n __dotm_at -a pull -d 'Bring target edits back into the workspace'
+complete -c __dotm_completion_context -n __dotm_at -a secret -d 'Manage encrypted configuration items'
 
 for command in apply build config 'config set' 'config unset' diff env 'env exec' import plan pull ports 'ports get'
-    complete -c dotm -n "__dotm_at $command" -s h -l help -d 'Show help'
+    complete -c __dotm_completion_context -n "__dotm_at $command" -s h -l help -d 'Show help'
 end
 for action in export import init public rotate
-    complete -c dotm -n "__dotm_at key $action" -s h -l help -d 'Show help'
+    complete -c __dotm_completion_context -n "__dotm_at key $action" -s h -l help -d 'Show help'
 end
 for action in edit list remove set
-    complete -c dotm -n "__dotm_at secret $action" -s h -l help -d 'Show help'
+    complete -c __dotm_completion_context -n "__dotm_at secret $action" -s h -l help -d 'Show help'
 end
 
-complete -c dotm -n '__dotm_at disk; or __dotm_at disk generate; or __dotm_at disk prepare-packages; or __dotm_at disk provision' -s h -l help -d 'Show help'
-complete -c dotm -n '__dotm_at disk' -a generate -d 'Generate a Bash script for a host'
-complete -c dotm -n '__dotm_at disk' -a prepare-packages -d 'Prepare an offline Arch package set for Snapper'
-complete -c dotm -n '__dotm_at disk' -a provision -d 'Preview or rebuild one local disk'
-complete -c dotm -n '__dotm_options; and __dotm_action disk generate provision; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
-complete -c dotm -n '__dotm_options; and __dotm_action disk provision; and not __dotm_seen --device' -l device -x -d 'Bind the selected logical disk as DISK=/absolute/path'
-complete -c dotm -n '__dotm_options; and __dotm_action disk provision; and not __dotm_seen --plan' -l plan -d 'Preview without writing to disk'
-complete -c dotm -n '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --arch-packages' -l arch-packages -x -a '(__dotm_directories)' -d 'Read an offline Arch package set'
-complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --arch-root' -l arch-root -x -a '(__dotm_directories)' -d 'Select the Arch installation baseline'
+complete -c __dotm_completion_context -n '__dotm_at disk; or __dotm_at disk generate; or __dotm_at disk prepare-packages; or __dotm_at disk provision' -s h -l help -d 'Show help'
+complete -c __dotm_completion_context -n '__dotm_at disk' -a generate -d 'Generate a Bash script for a host'
+complete -c __dotm_completion_context -n '__dotm_at disk' -a prepare-packages -d 'Prepare an offline Arch package set for Snapper'
+complete -c __dotm_completion_context -n '__dotm_at disk' -a provision -d 'Preview or rebuild one local disk'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action disk generate provision; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action disk provision; and not __dotm_seen --device' -l device -x -d 'Bind the selected logical disk as DISK=/absolute/path'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action disk provision; and not __dotm_seen --plan' -l plan -d 'Preview without writing to disk'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --arch-packages' -l arch-packages -x -a '(__dotm_directories)' -d 'Read an offline Arch package set'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --arch-root' -l arch-root -x -a '(__dotm_directories)' -d 'Select the Arch installation baseline'
 __dotm_path_option '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: disk-<host>.sh)'
-complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --output' -l output -x -a '(__dotm_directories)' -d 'Write offline packages to a new directory'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --output' -l output -x -a '(__dotm_directories)' -d 'Write offline packages to a new directory'
 
-complete -c dotm -n '__dotm_at installer; or __dotm_at installer build; or __dotm_at installer build-image; or __dotm_at installer write-image' -s h -l help -d 'Show help'
-complete -c dotm -n '__dotm_at installer' -a build -d 'Build an Arch LiveCD installer for a host'
-complete -c dotm -n '__dotm_at installer' -a build-image -d 'Build a dd-ready raw GPT disk image with systemd-repart'
-complete -c dotm -n '__dotm_at installer' -a write-image -d 'Write a raw GPT disk image over SSH'
-complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names install-hosts)' -d 'Select a logical host'
+complete -c __dotm_completion_context -n '__dotm_at installer; or __dotm_at installer build; or __dotm_at installer build-image; or __dotm_at installer write-image' -s h -l help -d 'Show help'
+complete -c __dotm_completion_context -n '__dotm_at installer' -a build -d 'Build an Arch LiveCD installer for a host'
+complete -c __dotm_completion_context -n '__dotm_at installer' -a build-image -d 'Build a dd-ready raw GPT disk image with systemd-repart'
+complete -c __dotm_completion_context -n '__dotm_at installer' -a write-image -d 'Write a raw GPT disk image over SSH'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names install-hosts)' -d 'Select a logical host'
 __dotm_path_option '__dotm_options; and __dotm_action installer build; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: install-<host>.sh)'
-complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --offline' -l offline -d 'Prepare paired offline installation resources'
-complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --mirror' -l mirror -x -d 'Set the Arch pacman mirror URL (default: TUNA)'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --offline' -l offline -d 'Prepare paired offline installation resources'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --mirror' -l mirror -x -d 'Set the Arch pacman mirror URL (default: TUNA)'
 __dotm_path_option '__dotm_options; and __dotm_action installer build; and not __dotm_seen -- --identity --no-identities' '' -l identity -d 'Read the private key to embed'
-complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen -- --identity --no-identities' -l no-identities -d 'Supply the private key at installation time'
-complete -c dotm -n '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names install-hosts)' -d 'Select a logical host'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen -- --identity --no-identities' -l no-identities -d 'Supply the private key at installation time'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names install-hosts)' -d 'Select a logical host'
 __dotm_path_option '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen --output' '' -l output -d 'Set a new raw image path (default: install-<host>.raw)'
-complete -c dotm -n '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen --mirror' -l mirror -x -d 'Set the Arch pacman mirror URL (default: TUNA)'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen --mirror' -l mirror -x -d 'Set the Arch pacman mirror URL (default: TUNA)'
 __dotm_path_option '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen -- --identity --no-identities' '' -l identity -d 'Read the private key to embed'
-complete -c dotm -n '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen -- --identity --no-identities' -l no-identities -d 'Do not embed the workspace private key in the image'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen -- --identity --no-identities' -l no-identities -d 'Do not embed the workspace private key in the image'
 __dotm_path_option '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --image' '' -l image -d 'Read a local raw GPT image'
-complete -c dotm -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --ssh' -l ssh -x -d 'Set the OpenSSH destination'
-complete -c dotm -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --device' -l device -x -d 'Set the remote whole-disk path'
-complete -c dotm -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --compression' -l compression -x -a 'zstd openssh none' -d 'Set transfer compression (default: zstd)'
-complete -c dotm -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen -- --plan --yes' -l plan -d 'Check the remote disk without writing'
-complete -c dotm -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen -- --plan --yes' -l yes -d 'Confirm writing the image to the specified disk'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --ssh' -l ssh -x -d 'Set the OpenSSH destination'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --device' -l device -x -d 'Set the remote whole-disk path'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --compression' -l compression -x -a 'zstd openssh none' -d 'Set transfer compression (default: zstd)'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen -- --plan --yes' -l plan -d 'Check the remote disk without writing'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen -- --plan --yes' -l yes -d 'Confirm writing the image to the specified disk'
 
-complete -c dotm -n '__dotm_at ports' -a get -d 'Get a host port value'
-complete -c dotm -n '__dotm_options; and __dotm_command build ports; and not __dotm_action ports get' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
-complete -c dotm -n '__dotm_options; and __dotm_action ports get; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
-complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen bundle-stdin' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'
-complete -c dotm -n '__dotm_command build ports; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
+complete -c __dotm_completion_context -n '__dotm_at ports' -a get -d 'Get a host port value'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command build ports; and not __dotm_action ports get' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action ports get; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen bundle-stdin' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'
+complete -c __dotm_completion_context -n '__dotm_command build ports; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
 __dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' '(__dotm_bundle_stdin)' -l bundle -d 'Select a bundle by digest or path'
-complete -c dotm -n '__dotm_command plan apply; and __dotm_seen value-of:--bundle; and not __dotm_options' -a '(__dotm_bundle_stdin)'
-complete -c dotm -n '__dotm_options; and __dotm_command plan apply build ports diff pull; and not __dotm_seen --json' -l json -d 'Print JSON'
-complete -c dotm -n '__dotm_options; and __dotm_command plan apply build ports; and not __dotm_action ports get; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
-complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --verbose' -l verbose -d 'Show unchanged items and declaration sources'
+complete -c __dotm_completion_context -n '__dotm_command plan apply; and __dotm_seen value-of:--bundle; and not __dotm_options' -a '(__dotm_bundle_stdin)'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build ports diff pull; and not __dotm_seen --json' -l json -d 'Print JSON'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build ports; and not __dotm_action ports get; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --verbose' -l verbose -d 'Show unchanged items and declaration sources'
 
-complete -c dotm -n '__dotm_options; and __dotm_command diff pull; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'
-complete -c dotm -n '__dotm_command diff pull; and not __dotm_seen --host positional option-value; and string match -qr "^(/|~[/])" -- (commandline -ct)' -F
-complete -c dotm -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --dry-run' -l dry-run -d 'Preview without writing'
-complete -c dotm -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --delete' -l delete -d 'Allow removing missing files from a recursive source'
-complete -c dotm -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --allow-shared' -l allow-shared -d 'Allow updating shared sources'
-complete -c dotm -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --secret' -l secret -d 'Allow encrypted whole-file updates'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command diff pull; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'
+complete -c __dotm_completion_context -n '__dotm_command diff pull; and not __dotm_seen --host positional option-value; and string match -qr "^(/|~[/])" -- (commandline -ct)' -F
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --dry-run' -l dry-run -d 'Preview without writing'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --delete' -l delete -d 'Allow removing missing files from a recursive source'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --allow-shared' -l allow-shared -d 'Allow updating shared sources'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --secret' -l secret -d 'Allow encrypted whole-file updates'
 
-complete -c dotm -n '__dotm_at config' -a set -d 'Set a local setting'
-complete -c dotm -n '__dotm_at config' -a unset -d 'Remove a local setting'
-complete -c dotm -n '__dotm_at config set; or __dotm_at config unset' -a 'host aur_user repo jobs'
-complete -c dotm -n '__dotm_at config set host' -a '(__dotm_workspace_names hosts)'
-complete -c dotm -n '__dotm_at config set aur_user' -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")'
-complete -c dotm -n '__dotm_at config set repo' -a '(__dotm_repo_directories)'
+complete -c __dotm_completion_context -n '__dotm_at config' -a set -d 'Set a local setting'
+complete -c __dotm_completion_context -n '__dotm_at config' -a unset -d 'Remove a local setting'
+complete -c __dotm_completion_context -n '__dotm_at config set; or __dotm_at config unset' -a 'host aur_user repo jobs'
+complete -c __dotm_completion_context -n '__dotm_at config set host' -a '(__dotm_workspace_names hosts)'
+complete -c __dotm_completion_context -n '__dotm_at config set aur_user' -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")'
+complete -c __dotm_completion_context -n '__dotm_at config set repo' -a '(__dotm_repo_directories)'
 
-complete -c dotm -n '__dotm_at env' -a exec -d 'Run a program'
-complete -c dotm -n '__dotm_at env exec' -a -- -d 'Start the program and its arguments'
-complete -c dotm -n '__dotm_action env exec; and __dotm_seen --' -a '(__dotm_exec)'
+complete -c __dotm_completion_context -n '__dotm_at env' -a exec -d 'Run a program'
+complete -c __dotm_completion_context -n '__dotm_at env exec' -a -- -d 'Start the program and its arguments'
+complete -c __dotm_completion_context -n '__dotm_action env exec; and __dotm_seen --' -a '(__dotm_exec)'
 
 __dotm_path_operand '__dotm_command import; and not __dotm_seen positional option-value; and __dotm_file_operand'
-complete -c dotm -n '__dotm_command import; and __dotm_seen positional; and not __dotm_seen second-positional option-value; and __dotm_file_operand' -a '(__dotm_import_targets)'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(__fish_complete_users)' -d 'Local source account'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative name for the accompanying source'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as --exclude' -l secret -x -a '(__dotm_secret_paths)' -d 'Write to a workspace-relative .age path'
-complete -c dotm -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret' -l exclude -x -d 'Skip entries matching a glob when importing a directory'
+complete -c __dotm_completion_context -n '__dotm_command import; and __dotm_seen positional; and not __dotm_seen second-positional option-value; and __dotm_file_operand' -a '(__dotm_import_targets)'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --user' -l user -x -a '(__fish_complete_users)' -d 'Local source account'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --as --secret' -l as -x -d 'Use a relative name for the accompanying source'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as --exclude' -l secret -x -a '(__dotm_secret_paths)' -d 'Write to a workspace-relative .age path'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret' -l exclude -x -d 'Skip entries matching a glob when importing a directory'
 
-complete -c dotm -n '__dotm_at key; or __dotm_at decrypt; or __dotm_at secret' -s h -l help -d 'Show help'
-complete -c dotm -n '__dotm_at key' -a init -d 'Initialize the workspace key pair'
-complete -c dotm -n '__dotm_at key' -a public -d 'Print the workspace public key'
-complete -c dotm -n '__dotm_at key' -a import -d 'Import a workspace private key'
-complete -c dotm -n '__dotm_at key' -a export -d 'Export an encrypted private key'
-complete -c dotm -n '__dotm_at key' -a rotate -d 'Rotate the key and re-encrypt all items'
+complete -c __dotm_completion_context -n '__dotm_at key; or __dotm_at decrypt; or __dotm_at secret' -s h -l help -d 'Show help'
+complete -c __dotm_completion_context -n '__dotm_at key' -a init -d 'Initialize the workspace key pair'
+complete -c __dotm_completion_context -n '__dotm_at key' -a public -d 'Print the workspace public key'
+complete -c __dotm_completion_context -n '__dotm_at key' -a import -d 'Import a workspace private key'
+complete -c __dotm_completion_context -n '__dotm_at key' -a export -d 'Export an encrypted private key'
+complete -c __dotm_completion_context -n '__dotm_at key' -a rotate -d 'Rotate the key and re-encrypt all items'
 __dotm_path_operand '__dotm_action key import export; and not __dotm_seen positional option-value; and __dotm_file_operand'
 __dotm_path_option '__dotm_options; and __dotm_action key init import export rotate; and not __dotm_seen -- --identity' '' -l identity -d 'Select the workspace private key file'
 
@@ -283,12 +400,14 @@ __dotm_path_operand '__dotm_command decrypt; and not __dotm_seen positional opti
 __dotm_path_option '__dotm_options; and __dotm_command decrypt; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'
 __dotm_path_option '__dotm_options; and __dotm_command decrypt; and not __dotm_seen -- -o --output' '' -o o -l output -d 'Write plaintext to a file'
 
-complete -c dotm -n '__dotm_at secret' -a set -d 'Create or replace a secret'
-complete -c dotm -n '__dotm_at secret' -a edit -d 'Edit a secret'
-complete -c dotm -n '__dotm_at secret' -a list -d 'List encrypted items'
-complete -c dotm -n '__dotm_at secret' -a remove -d 'Remove an encrypted item'
-complete -c dotm -n '__dotm_action secret set edit remove; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_secret_paths)'
+complete -c __dotm_completion_context -n '__dotm_at secret' -a set -d 'Create or replace a secret'
+complete -c __dotm_completion_context -n '__dotm_at secret' -a edit -d 'Edit a secret'
+complete -c __dotm_completion_context -n '__dotm_at secret' -a list -d 'List encrypted items'
+complete -c __dotm_completion_context -n '__dotm_at secret' -a remove -d 'Remove an encrypted item'
+complete -c __dotm_completion_context -n '__dotm_action secret set edit remove; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_secret_paths)'
 __dotm_path_option '__dotm_options; and __dotm_action secret set; and not __dotm_seen -- --from-file' '' -l from-file -d 'Read plaintext from a file'
 __dotm_path_option '__dotm_options; and __dotm_action secret edit; and not __dotm_seen -- --identity' '' -l identity -d 'Read the private key for an existing item'
 
-complete -c dotm -n '__dotm_options; and __dotm_command plan apply; and __dotm_seen --bundle; and not __dotm_seen --strict-bundle bundle-stdin' -l strict-bundle -d 'Require the specified current bundle'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and __dotm_seen --bundle; and not __dotm_seen --strict-bundle bundle-stdin' -l strict-bundle -d 'Require the specified current bundle'
+
+complete -c dotm -f -a '(__dotm_candidates)'

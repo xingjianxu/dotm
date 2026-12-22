@@ -1042,7 +1042,6 @@ fn ports_cli_rejects_invalid_options_with_its_usage() {
     for options in [
         &["--host"][..],
         &["--host", ""],
-        &["--host=lab"],
         &["--json", "--json"],
         &["--host", "lab", "extra"],
         &["--unknown"],
@@ -1053,7 +1052,6 @@ fn ports_cli_rejects_invalid_options_with_its_usage() {
         &["get", "--json", "--host", "lab", "sshd", "--json"],
         &["get", "sshd", "--host"],
         &["get", "sshd", "--host", ""],
-        &["get", "sshd", "--host=lab"],
         &["get", "", "--host", "lab"],
         &["get", "sshd", "--unknown", "--host", "lab"],
     ] {

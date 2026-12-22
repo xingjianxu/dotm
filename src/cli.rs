@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser};
 use clap::error::{ContextKind, ErrorKind};
+use clap::parser::ValueSource;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::output::{self, Color, Output, Tone};
@@ -18,7 +19,9 @@ use crate::{
     bin_name = "dotm",
     version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("DOTM_GIT_COMMIT"), ")"),
     about = "构建并部署 dotm 配置包",
-    disable_help_subcommand = true
+    disable_help_subcommand = true,
+    infer_subcommands = true,
+    infer_long_args = true
 )]
 pub(super) struct Cli {
     #[command(subcommand)]
@@ -155,7 +158,7 @@ impl ExecArgs {
     }
 }
 
-fn localized_command() -> clap::Command {
+pub(super) fn localized_command() -> clap::Command {
     fn style(command: clap::Command) -> clap::Command {
         let mut command = command
             .help_template("{about-with-newline}\n用法: {usage}\n\n{all-args}{after-help}")
@@ -184,48 +187,9 @@ fn localized_command() -> clap::Command {
 
 impl Cli {
     pub fn parse_arguments(arguments: &[OsString]) -> Result<Self, clap::Error> {
-        let mut command = localized_command();
-        let tokens = arguments.get(1..).unwrap_or_default();
-        check_spelling(&command, tokens)?;
-        let mut matches = match command.try_get_matches_from_mut(arguments) {
-            Ok(matches) => matches,
-            // Clap can report help or version before checking later arguments.
-            Err(error)
-                if error.kind() == ErrorKind::DisplayHelp && !standalone_help(&command, tokens) =>
-            {
-                return Err(command.error(
-                    ErrorKind::UnknownArgument,
-                    "请仅在命令路径末尾单独传入 --help 或 -h 查看帮助",
-                ));
-            }
-            Err(error)
-                if error.kind() == ErrorKind::DisplayVersion
-                    && !matches!(tokens, [flag] if flag == "--version" || flag == "-V") =>
-            {
-                return Err(command.error(
-                    ErrorKind::UnknownArgument,
-                    "请仅单独传入 --version 或 -V 查看版本",
-                ));
-            }
-            Err(error) => return Err(error),
-        };
+        let mut matches = localized_command().try_get_matches_from_mut(arguments)?;
         Self::from_arg_matches_mut(&mut matches)
     }
-}
-
-fn standalone_help(root: &clap::Command, tokens: &[OsString]) -> bool {
-    let Some((flag, path)) = tokens.split_last() else {
-        return false;
-    };
-    (flag == "--help" || flag == "-h")
-        && path
-            .iter()
-            .try_fold(root, |command, name| {
-                command
-                    .find_subcommand(name.to_str()?)
-                    .filter(|command| !command.is_hide_set())
-            })
-            .is_some()
 }
 
 pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Result<u8> {
@@ -238,33 +202,48 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
     }
     let code = error.exit_code() as u8;
     if code == 2 {
-        let command = arguments.get(1).and_then(|arg| arg.to_str());
-        match command {
-            Some(name @ ("build" | "secret")) => {
-                let mut root = localized_command();
-                let command = root.find_subcommand_mut(name).expect("public subcommand");
-                // Secret arguments can contain plaintext accidentally supplied by a caller.
-                let usage = match arguments
-                    .get(2)
-                    .and_then(|arg| arg.to_str())
-                    .and_then(|arg| command.find_subcommand_mut(arg))
-                {
-                    Some(subcommand) => subcommand.render_usage(),
-                    None => command.render_usage(),
-                };
-                let usage = usage.to_string();
-                let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage);
-                writeln!(io::stderr().lock(), "用法: {usage}")?;
-                return Ok(2);
+        // Clap's first error need not identify the chosen command. Recover the
+        // command path for diagnostics without requiring its operands.
+        let mut root = Cli::command().ignore_errors(true);
+        if let Ok(matches) = root.try_get_matches_from_mut(arguments.iter().take(3))
+            && let Some((name, matches)) = matches.subcommand()
+        {
+            match name {
+                "build" | "secret" => {
+                    let command = root.find_subcommand_mut(name).expect("matched subcommand");
+                    // The original error can contain plaintext supplied by a secret caller.
+                    let usage = match matches.subcommand_name() {
+                        Some(name) => command
+                            .find_subcommand_mut(name)
+                            .expect("matched subcommand")
+                            .render_usage(),
+                        None => command.render_usage(),
+                    };
+                    let usage = usage.to_string();
+                    let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage);
+                    writeln!(io::stderr().lock(), "用法: {usage}")?;
+                    return Ok(2);
+                }
+                "ports" => return ports_cli::usage_error(),
+                "plan" | "apply" => {
+                    let command = root.find_subcommand_mut(name).expect("matched subcommand");
+                    // A JSON request can follow the token that caused strict parsing to stop.
+                    let json = arguments[2..]
+                        .iter()
+                        .take_while(|token| *token != "--")
+                        .any(|token| {
+                            command
+                                .try_get_matches_from_mut([&arguments[0], token])
+                                .is_ok_and(|matches| {
+                                    matches.value_source("json") == Some(ValueSource::CommandLine)
+                                })
+                        });
+                    return plan_cli::usage_error(name == "apply", json);
+                }
+                "__install-apply" => return plan_cli::install_usage_error(),
+                "__sync-read" | "__complete" => return Ok(2),
+                _ => {}
             }
-            Some("ports") => return ports_cli::usage_error(),
-            Some("plan" | "apply") => {
-                let json = arguments[2..].iter().any(|arg| arg == "--json");
-                return plan_cli::usage_error(command == Some("apply"), json);
-            }
-            Some("__install-apply") => return plan_cli::install_usage_error(),
-            Some("__sync-read" | "__complete") => return Ok(2),
-            _ => {}
         }
     }
     let mut stderr = io::stderr().lock();
@@ -361,89 +340,4 @@ pub(super) fn nonempty_without_dash(value: &str) -> Result<String, &'static str>
     } else {
         Ok(value.to_owned())
     }
-}
-
-// Clap accepts attached option values and ignores a trailing `--`. Retain dotm's
-// spelling rules using the same command metadata that parses the arguments.
-fn check_spelling(root: &clap::Command, arguments: &[OsString]) -> Result<(), clap::Error> {
-    if let [name, options @ ..] = arguments
-        && name == "__install-apply"
-        && !matches!(options, [bundle, stdin, json] if bundle == "--bundle" && stdin == "-" && json == "--json")
-    {
-        return Err(clap::Error::raw(ErrorKind::InvalidValue, "无效的安装参数"));
-    }
-
-    let mut command = root;
-    let mut rest = arguments.iter();
-    while let Some(token) = rest.next() {
-        let bin = command.get_bin_name();
-        let takes_path_operands = matches!(
-            bin,
-            Some(
-                "dotm import"
-                    | "dotm decrypt"
-                    | "dotm secret set"
-                    | "dotm secret edit"
-                    | "dotm secret remove"
-            )
-        );
-        if token == "--" {
-            if takes_path_operands || command.get_positionals().any(|arg| arg.is_last_set()) {
-                break;
-            }
-            return Err(command
-                .clone()
-                .error(ErrorKind::UnknownArgument, "此处不允许传入 '--'"));
-        }
-
-        if token == "-" && takes_path_operands || token.is_empty() && bin == Some("dotm import") {
-            return Err(command.clone().error(
-                ErrorKind::InvalidValue,
-                format!("无效的路径或名称 {token:?}"),
-            ));
-        }
-
-        let bytes = token.as_encoded_bytes();
-        let option = if let Some(long) = bytes.strip_prefix(b"--") {
-            let equals = long.iter().position(|&byte| byte == b'=');
-            let name = &long[..equals.unwrap_or(long.len())];
-            command
-                .get_arguments()
-                .find(|arg| arg.get_long().is_some_and(|long| long.as_bytes() == name))
-                .map(|arg| (arg, equals.is_some()))
-        } else if let [b'-', flag, attached @ ..] = bytes {
-            command
-                .get_arguments()
-                .find(|arg| arg.get_short() == Some(char::from(*flag)))
-                .map(|arg| (arg, !attached.is_empty()))
-        } else {
-            None
-        };
-        if let Some((arg, attached)) = option {
-            if attached {
-                return Err(command.clone().error(
-                    ErrorKind::UnknownArgument,
-                    format!("请将 {token:?} 的选项值作为独立参数传入"),
-                ));
-            }
-            if arg.get_action().takes_values()
-                && rest.as_slice().first().is_some_and(|value| {
-                    arg.is_allow_hyphen_values_set()
-                        || value == "-"
-                        || !value.as_encoded_bytes().starts_with(b"-")
-                })
-            {
-                rest.next();
-            }
-        } else if let Some(subcommand) = token
-            .to_str()
-            .and_then(|name| command.find_subcommand(name))
-        {
-            command = subcommand;
-        } else if bin == Some("dotm config set") {
-            // Once the key is present, the next token is its literal value.
-            break;
-        }
-    }
-    Ok(())
 }

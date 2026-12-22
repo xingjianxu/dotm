@@ -240,7 +240,7 @@ fn malformed_output_options_stop_before_building_or_connecting() {
             &["--color"][..],
             &["--color", "rainbow"],
             &["--color", "always", "--color", "never"],
-            &["--color=always"],
+            &["--color=rainbow"],
         ] {
             let args = [command, "--host", "lab"]
                 .into_iter()
