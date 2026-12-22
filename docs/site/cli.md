@@ -15,7 +15,7 @@
 | `dotm ports get` | 按名称读取一台主机的生效端口值，供脚本使用。 |
 | [`dotm installer build`](./install.md) | 生成一台主机的 Arch LiveCD 安装器及可选离线资源。 |
 | [`dotm installer build-image`](./install.md#build-image) | 构建可直接 `dd` 写入新硬盘、首次启动由 `systemd-repart` 扩容的裸盘镜像。 |
-| [`dotm disk`](#disk) | 生成独立离线磁盘脚本，或准备 Snapper 签名包集。 |
+| [`dotm disk`](#disk) | 重建本机硬盘、生成独立离线磁盘脚本或准备 Snapper 签名包集。 |
 | `dotm config` | 查看或修改本机与当前用户的本地配置。 |
 | [`dotm diff`](./import.md#pull) | 比较上次成功部署、工作区和实机的文件内容。 |
 | [`dotm pull`](./import.md#pull) | 把受管文件的实机改动同步回工作区。 |
@@ -98,11 +98,11 @@ port=$(dotm ports get sshd --host lab)
 
 成功时标准输出只有一行，列表写作 `8080,8081`，范围写作 `15888..15899`。端口未定义时返回 `1`，端口名非法或端口冲突时返回 `2`。端口名以 ASCII 小写字母开头，只能包含小写字母、数字和下划线，最长 64 字节。
 
-## 磁盘脚本 {#disk}
+## 磁盘命令 {#disk}
 
 <!--@include: ../spec/disks.md#disk-author-cli-->
 
-两个命令在发起端执行。生成目标通过本工作区的逻辑主机名选择。把脚本带到离线安装环境，用 Bash 执行所需操作。选盘、预览、确认和安装过程见[离线分区与 Snapper](./disks.md)。
+`provision` 在本机预览或重建所选硬盘。`generate` 输出可带到离线安装环境的脚本，`prepare-packages` 为离线设置准备软件包。具体步骤见[磁盘布局、挂载与 Snapper](./disks.md)。
 
 ## 本地设置：`dotm config`
 

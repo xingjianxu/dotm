@@ -31,7 +31,7 @@ pub(super) enum Command {
     Build(HostListArgs),
     /// 列出或查询当前工作区端口
     Ports(ports_cli::PortsArgs),
-    /// 生成磁盘脚本或准备 Arch 软件包
+    /// 初始化本机磁盘、生成磁盘脚本或准备 Arch 软件包
     #[command(subcommand)]
     Disk(disk_cli::DiskCommand),
     /// 生成 Arch LiveCD 安装器
@@ -82,6 +82,8 @@ pub(super) enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    #[command(name = "__disk-provision", hide = true, disable_help_flag = true)]
+    DiskProvision,
     #[command(name = "__reload-daemon", hide = true, disable_help_flag = true)]
     ReloadDaemon,
     #[command(name = "__install-apply", hide = true, disable_help_flag = true)]

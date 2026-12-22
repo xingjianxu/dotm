@@ -403,6 +403,7 @@ fn handle_connection(mut stream: UnixStream, config: &ServerConfig) -> io::Resul
             handle_config_update(stream, config, key, value.as_deref())
         }
         Request::BuildImage(request) => handle_build_image(stream, config, request),
+        Request::DiskProvision => handle_disk_provision(stream, config),
         Request::ImportRead => handle_import_read(stream, config, uid),
     }
 }
@@ -433,6 +434,42 @@ fn handle_import_read(mut stream: UnixStream, config: &ServerConfig, uid: Uid) -
     let mut writer = FrameStdoutWriter::new(&mut stream);
     match import::execute(&source, uid, Some(identity), &mut writer).and_then(|()| writer.flush()) {
         Ok(()) => write_exit(&mut stream, 0),
+        Err(error) => write_error(&mut stream, &ErrorPayload::from_io(&error)),
+    }
+}
+
+fn handle_disk_provision(mut stream: UnixStream, config: &ServerConfig) -> io::Result<()> {
+    let executable = match &config.executable {
+        Some(path) => path.clone(),
+        None => env::current_exe()?,
+    };
+    // A peer that stops reading after confirmation cannot block disk writes.
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let input = OwnedFd::from(stream.try_clone()?);
+    let output = OwnedFd::from(stream.try_clone()?);
+    let mut command = Command::new(executable);
+    command
+        .arg("__disk-provision")
+        .current_dir("/")
+        .process_group(0)
+        .stdin(Stdio::from(input))
+        .stdout(Stdio::from(output))
+        .stderr(Stdio::inherit());
+    if !config.inherit_env {
+        command
+            .env_clear()
+            .env("LANG", "C.UTF-8")
+            .env("PATH", "/usr/bin");
+    }
+    match command.spawn() {
+        Ok(mut child) => {
+            // The worker owns the authenticated session until completion, even
+            // if the client exits after giving its confirmation.
+            drop(stream);
+            drop(command);
+            child.wait()?;
+            Ok(())
+        }
         Err(error) => write_error(&mut stream, &ErrorPayload::from_io(&error)),
     }
 }

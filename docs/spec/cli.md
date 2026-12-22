@@ -38,6 +38,7 @@ dotm ports get sshd --host lab
 | `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录。省略 `--host` 时按本机配置选择规则构建当前主机。结果包含路径和 SHA-256。 |
 | `dotm ports [--host <name> ...] [--json] [--color <模式>]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
 | `dotm ports get <name> [--host <name>] [--json]` | 在发起端离线读取指定主机的单个生效端口值。工作区与默认主机的选择规则同 `build`。 |
+| `dotm disk provision <逻辑盘名> --host <名称> [--device <逻辑盘名>=<设备路径>] [--plan]` | 预览或经控制终端确认后重建一块本地整盘，成功后更新已有安装器绑定。`--host` 选择工作区声明。见[本机整盘初始化](disks.md#local-provision)。 |
 | `dotm disk generate --host <名称> [--output <脚本>] [--arch-packages <目录>]` | 从主机声明生成独立的离线 Bash 脚本，默认写到当前目录的 `disk-<名称>.sh`。见[磁盘布局与离线安装](disks.md#disk-entry)。 |
 | `dotm disk prepare-packages --arch-root <目录> --output <目录>` | 为匹配的 Arch 基线准备签名的 Snapper 包集。见[离线软件安装](disks.md#disk-offline-setup)。 |
 | `dotm installer build --host <名称> [--output <脚本>] [--offline] [--mirror <URL>] [--identity <私钥路径> \| --no-identities]` | 在管理机为指定主机构建 Arch LiveCD 安装脚本和可选的配套离线归档。见[安装脚本](install.md)。 |

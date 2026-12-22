@@ -88,7 +88,7 @@ cd "$workspace"
 expect_candidates 'dotm ' apply build config decrypt diff disk env import installer key plan ports pull secret
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm build --' --color --help --host --json
-expect_candidates 'dotm disk ' generate prepare-packages
+expect_candidates 'dotm disk ' generate prepare-packages provision
 expect_candidates 'dotm disk --' --help
 expect_candidates 'dotm disk generate --' --arch-packages --help --host --output
 expect_candidates 'dotm disk generate --host lab --' --arch-packages --output
@@ -104,6 +104,11 @@ expect_candidates 'dotm disk prepare-packages --' --arch-root --help --output
 expect_candidates 'dotm disk prepare-packages --arch-root lab:dir --' --output
 expect_candidates 'dotm disk prepare-packages --arch-root la' lab:dir/
 expect_candidates 'dotm disk prepare-packages --output la' lab:dir/
+expect_candidates 'dotm disk provision --' --device --help --host --plan
+expect_candidates 'dotm disk provision archive --host ' -dash lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm disk provision archive --host lab --device archive=/dev/vdb --' --plan
+expect_candidates 'dotm disk provision archive --device --'
+expect_candidates 'dotm disk provision archive --host lab --plan --' --device
 expect_candidates 'dotm installer ' build build-image
 expect_candidates 'dotm installer --' --help
 expect_candidates 'dotm installer build --' --help --host --identity --mirror --no-identities --offline --output

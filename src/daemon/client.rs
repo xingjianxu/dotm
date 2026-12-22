@@ -76,6 +76,11 @@ impl Client {
         })
     }
 
+    pub fn start_disk_provision(mut self) -> io::Result<UnixStream> {
+        write_request(&mut self.stream, Request::DiskProvision)?;
+        Ok(self.stream)
+    }
+
     pub fn proxy_stdio(
         mut self,
         request: Request,

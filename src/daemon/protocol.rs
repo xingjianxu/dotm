@@ -25,11 +25,14 @@ pub enum FrameTag {
     Request = 1,
     StdinData = 2,
     StdinEof = 3,
+    DiskLayout = 4,
+    DiskDecision = 5,
     StdoutData = 16,
     StderrData = 17,
     Exit = 18,
     Error = 19,
     ImageReady = 20,
+    DiskConfirmation = 21,
 }
 
 impl FrameTag {
@@ -38,11 +41,14 @@ impl FrameTag {
             1 => Ok(Self::Request),
             2 => Ok(Self::StdinData),
             3 => Ok(Self::StdinEof),
+            4 => Ok(Self::DiskLayout),
+            5 => Ok(Self::DiskDecision),
             16 => Ok(Self::StdoutData),
             17 => Ok(Self::StderrData),
             18 => Ok(Self::Exit),
             19 => Ok(Self::Error),
             20 => Ok(Self::ImageReady),
+            21 => Ok(Self::DiskConfirmation),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unknown daemon frame tag {byte}"),
@@ -193,6 +199,7 @@ pub enum Request {
     },
     BuildImage(BuildImageRequest),
     ImportRead,
+    DiskProvision,
 }
 
 impl Drop for Request {

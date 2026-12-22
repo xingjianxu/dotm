@@ -1,14 +1,15 @@
 use std::collections::{BTreeSet, HashMap};
-use std::fs::File;
-use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, openat};
-use nix::sys::stat::Mode;
-use serde::Deserialize;
+use nix::fcntl::{AtFlags, OFlag, openat};
+use nix::sys::stat::{Mode, major, minor};
+use nix::unistd::{AccessFlags, Gid, Uid, faccessat, fchown};
+use serde::{Deserialize, Serialize};
 
 use crate::bundle::DisksPartition;
 
@@ -16,6 +17,7 @@ use super::{Device, invalid};
 
 pub(super) const BLKID: &str = "/usr/bin/blkid";
 const BINDING: &str = "/var/lib/dotm/disk-binding.json";
+const BINDING_NAME: &str = "disk-binding.json";
 const MAX_BINDING_BYTES: u64 = 2 * 1024 * 1024;
 
 pub(super) trait BlockProbe {
@@ -23,7 +25,7 @@ pub(super) trait BlockProbe {
     fn metadata(&self, path: &str) -> io::Result<Device>;
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
     schema: u32,
@@ -31,7 +33,7 @@ pub(super) struct Binding {
     partitions: Vec<Partition>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Partition {
     pub(super) disk: String,
@@ -51,8 +53,14 @@ impl Binding {
 }
 
 pub(super) fn read_binding(host: &str) -> io::Result<Option<Binding>> {
-    let path = Path::new(BINDING);
-    let Some(parent) = super::super::open_parent(path)? else {
+    let Some(parent) = binding_parent()? else {
+        return Ok(None);
+    };
+    Ok(read_binding_file(&parent, host)?.map(|file| file.binding))
+}
+
+fn binding_parent() -> io::Result<Option<File>> {
+    let Some(parent) = super::super::open_parent(Path::new(BINDING))? else {
         return Ok(None);
     };
     let metadata = parent.metadata()?;
@@ -61,8 +69,41 @@ pub(super) fn read_binding(host: &str) -> io::Result<Option<Binding>> {
             "{BINDING} must reside in a protected root:root directory"
         )));
     }
+    Ok(Some(parent))
+}
+
+fn check_binding_writable(parent: &File) -> io::Result<()> {
+    faccessat(parent, ".", AccessFlags::W_OK, AtFlags::AT_EACCESS).map_err(|error| {
+        io::Error::new(io::Error::from(error).kind(), format!("{BINDING}: {error}"))
+    })
+}
+
+struct BindingFile {
+    binding: Binding,
+    bytes: Vec<u8>,
+    identity: (u64, u64),
+}
+
+fn verify_binding_snapshot(
+    expected: Option<&BindingFile>,
+    current: Option<&BindingFile>,
+) -> io::Result<()> {
+    match (expected, current) {
+        (None, None) => Ok(()),
+        (Some(expected), Some(current))
+            if expected.identity == current.identity && expected.bytes == current.bytes =>
+        {
+            Ok(())
+        }
+        _ => Err(invalid(format!(
+            "{BINDING} changed during disk provisioning"
+        ))),
+    }
+}
+
+fn read_binding_file(parent: &File, host: &str) -> io::Result<Option<BindingFile>> {
     let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
-    let file: File = match openat(&parent, "disk-binding.json", flags, Mode::empty()) {
+    let file: File = match openat(parent, BINDING_NAME, flags, Mode::empty()) {
         Ok(file) => file.into(),
         Err(Errno::ENOENT) => return Ok(None),
         Err(Errno::ELOOP) => return Err(invalid(format!("{BINDING} must not be a symbolic link"))),
@@ -86,7 +127,350 @@ pub(super) fn read_binding(host: &str) -> io::Result<Option<Binding>> {
             "{BINDING} exceeds {MAX_BINDING_BYTES} bytes"
         )));
     }
-    parse_binding(&data, host).map(Some)
+    Ok(Some(BindingFile {
+        binding: parse_binding(&data, host)?,
+        bytes: data,
+        identity: (metadata.dev(), metadata.ino()),
+    }))
+}
+
+/// A binding check for one selected whole disk. The caller holds the host apply lock.
+pub struct DiskProvisionBinding {
+    host: String,
+    disk: String,
+    device: PathBuf,
+    identity: ProvisionDisk,
+    previous: Option<BindingFile>,
+}
+
+/// One partition verified by the disk runtime before the binding update.
+pub struct DiskProvisionPartition {
+    pub name: String,
+    pub fs: String,
+    pub path: PathBuf,
+    pub uuid: String,
+    pub partuuid: String,
+}
+
+#[derive(Eq, PartialEq)]
+struct ProvisionDisk {
+    sysfs: PathBuf,
+    sequence: u64,
+}
+
+impl ProvisionDisk {
+    fn read(device: &Path) -> io::Result<Self> {
+        let sysfs = block_sysfs(device)?;
+        if sysfs.join("partition").try_exists()? {
+            return Err(invalid(format!("{} is not a whole disk", device.display())));
+        }
+        let sequence = fs::read_to_string(sysfs.join("diskseq"))?
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|seq| *seq > 0)
+            .ok_or_else(|| invalid(format!("invalid disk sequence for {}", device.display())))?;
+        Ok(Self { sysfs, sequence })
+    }
+
+    fn contains(&self, path: &Path) -> io::Result<PathBuf> {
+        let part = block_sysfs(path)?;
+        if part.parent() != Some(self.sysfs.as_path()) || !part.join("partition").try_exists()? {
+            return Err(invalid(format!(
+                "{} is not a partition of the selected disk",
+                path.display()
+            )));
+        }
+        Ok(part)
+    }
+}
+
+fn block_sysfs(path: &Path) -> io::Result<PathBuf> {
+    let canonical = fs::canonicalize(path)?;
+    let metadata = fs::metadata(&canonical)?;
+    if !canonical.starts_with("/dev/") || !metadata.file_type().is_block_device() {
+        return Err(invalid(format!("{} is not a block device", path.display())));
+    }
+    let device = metadata.rdev();
+    fs::canonicalize(format!(
+        "/sys/dev/block/{}:{}",
+        major(device),
+        minor(device)
+    ))
+}
+
+impl DiskProvisionBinding {
+    /// Check that the existing binding can be published and does not identify a different disk.
+    pub fn prepare(host: &str, disk: &str, device: &Path) -> io::Result<Self> {
+        if !nix::unistd::geteuid().is_root() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "disk provisioning requires root",
+            ));
+        }
+        if !valid_name(disk) {
+            return Err(invalid(format!("invalid logical disk name {disk:?}")));
+        }
+        let identity = ProvisionDisk::read(device)?;
+        let previous = if let Some(parent) = binding_parent()? {
+            let previous = read_binding_file(&parent, host)?;
+            if let Some(previous) = &previous {
+                check_binding_writable(&parent)?;
+                check_previous_bindings(&previous.binding, disk, &identity)?;
+            }
+            previous
+        } else {
+            None
+        };
+        Ok(Self {
+            host: host.into(),
+            disk: disk.into(),
+            device: device.into(),
+            identity,
+            previous,
+        })
+    }
+
+    pub fn will_update(&self) -> bool {
+        self.previous.is_some()
+    }
+
+    /// Recheck current bindings after confirmation and after acquiring the whole-disk lock.
+    /// Call immediately before the first destructive write.
+    pub fn verify_before_write(&self) -> io::Result<()> {
+        self.verify_device()?;
+        if let Some(previous) = &self.previous {
+            check_previous_bindings(&previous.binding, &self.disk, &self.identity)?;
+        }
+        let parent = binding_parent()?;
+        let current = parent
+            .as_ref()
+            .map(|parent| read_binding_file(parent, &self.host))
+            .transpose()?
+            .flatten();
+        verify_binding_snapshot(self.previous.as_ref(), current.as_ref())?;
+        if let Some(parent) = parent.filter(|_| current.is_some()) {
+            check_binding_writable(&parent)?;
+        }
+        self.verify_device()
+    }
+
+    /// Re-read the real partition identities and replace just this disk's records.
+    /// The caller still holds both the host apply lock and the whole-disk lock.
+    pub fn publish(self, partitions: &[DiskProvisionPartition]) -> io::Result<()> {
+        self.verify_device()?;
+        let mut seen = BTreeSet::new();
+        let mut records = Vec::new();
+        for partition in partitions {
+            let (sysfs, record) = self.verified_partition(partition)?;
+            if !seen.insert(sysfs) {
+                return Err(invalid(
+                    "a provisioned partition was supplied more than once",
+                ));
+            }
+            records.push(record);
+        }
+        let mut actual = BTreeSet::new();
+        for entry in fs::read_dir(&self.identity.sysfs)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && entry.path().join("partition").try_exists()? {
+                actual.insert(entry.path());
+            }
+        }
+        if seen.is_empty() || seen != actual {
+            return Err(invalid(
+                "verified results do not cover the selected disk's partitions",
+            ));
+        }
+
+        let parent = binding_parent()?;
+        let current = parent
+            .as_ref()
+            .map(|parent| read_binding_file(parent, &self.host))
+            .transpose()?
+            .flatten();
+        verify_binding_snapshot(self.previous.as_ref(), current.as_ref())?;
+        let (Some(current), Some(parent)) = (current, parent) else {
+            return self.verify_device();
+        };
+        let bytes = replacement_binding(current.binding, &self.disk, records)?;
+        let directory: File = openat(
+            &parent,
+            ".",
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )?
+        .into();
+        let parent_path = super::super::descriptor_path(&directory);
+        let mut temporary = tempfile::NamedTempFile::new_in(&parent_path)?;
+        fchown(
+            temporary.as_file(),
+            Some(Uid::from_raw(0)),
+            Some(Gid::from_raw(0)),
+        )?;
+        temporary
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+        temporary.write_all(&bytes)?;
+        temporary.as_file().sync_all()?;
+        self.verify_device()?;
+        let current_parent = binding_parent()?.ok_or_else(|| {
+            invalid(format!(
+                "{BINDING} parent disappeared during disk provisioning"
+            ))
+        })?;
+        let expected_parent = directory.metadata()?;
+        let actual_parent = current_parent.metadata()?;
+        if (expected_parent.dev(), expected_parent.ino())
+            != (actual_parent.dev(), actual_parent.ino())
+        {
+            return Err(invalid(format!(
+                "{BINDING} parent changed during disk provisioning"
+            )));
+        }
+        let rechecked = read_binding_file(&current_parent, &self.host)?;
+        verify_binding_snapshot(self.previous.as_ref(), rechecked.as_ref())?;
+        temporary
+            .persist(parent_path.join(BINDING_NAME))
+            .map_err(|error| error.error)?;
+        directory.sync_all().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("{BINDING} was replaced, but directory synchronization failed: {error}"),
+            )
+        })
+    }
+
+    fn verified_partition(
+        &self,
+        partition: &DiskProvisionPartition,
+    ) -> io::Result<(PathBuf, Partition)> {
+        let path = fs::canonicalize(&partition.path)?;
+        let sysfs = self.identity.contains(&path)?;
+        let path = path
+            .to_str()
+            .ok_or_else(|| invalid("non-UTF-8 partition path"))?;
+        let actual = LiveProbe.metadata(path)?;
+        let partuuid = actual
+            .partuuid
+            .as_deref()
+            .ok_or_else(|| invalid(format!("{path} is missing its partition identifier")))?;
+        if actual.fs != partition.fs
+            || !actual.uuid.eq_ignore_ascii_case(&partition.uuid)
+            || !partuuid.eq_ignore_ascii_case(&partition.partuuid)
+            || !valid_name(&partition.name)
+            || !valid_uuid(&actual.uuid, &actual.fs)
+            || !valid_partuuid(partuuid)
+            || unique(&LiveProbe, "UUID", &actual.uuid)? != path
+            || unique(&LiveProbe, "PARTUUID", partuuid)? != path
+            || self.identity.contains(Path::new(path))? != sysfs
+        {
+            return Err(invalid(format!("{path} changed after formatting")));
+        }
+        Ok((
+            sysfs,
+            Partition {
+                disk: self.disk.clone(),
+                partition: partition.name.clone(),
+                fs: actual.fs,
+                uuid: actual.uuid,
+                partuuid: actual.partuuid,
+            },
+        ))
+    }
+
+    fn verify_device(&self) -> io::Result<()> {
+        if ProvisionDisk::read(&self.device)? != self.identity {
+            return Err(invalid("selected disk changed during provisioning"));
+        }
+        Ok(())
+    }
+}
+
+fn check_previous_bindings(
+    binding: &Binding,
+    logical: &str,
+    disk: &ProvisionDisk,
+) -> io::Result<()> {
+    for entry in &binding.partitions {
+        check_previous_partition(entry, logical, disk)?;
+    }
+    Ok(())
+}
+
+fn check_previous_partition(
+    entry: &Partition,
+    logical: &str,
+    disk: &ProvisionDisk,
+) -> io::Result<()> {
+    let mut matched = None;
+    for (tag, id) in [
+        ("UUID", Some(entry.uuid.as_str())),
+        ("PARTUUID", entry.partuuid.as_deref()),
+    ] {
+        let Some(id) = id.filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        let paths = LiveProbe.scan(tag, id)?;
+        if entry.disk != logical {
+            for path in paths {
+                let sysfs = block_sysfs(Path::new(&path))?;
+                if sysfs == disk.sysfs || sysfs.parent() == Some(disk.sysfs.as_path()) {
+                    return Err(invalid(format!(
+                        "{path} on the selected disk is already bound to {}/{} via {tag}={id}",
+                        entry.disk, entry.partition
+                    )));
+                }
+            }
+            continue;
+        }
+        let path = match paths.as_slice() {
+            [] => continue,
+            [path] => path,
+            _ => {
+                return Err(invalid(format!(
+                    "existing {tag}={id} matches multiple devices"
+                )));
+            }
+        };
+        let partition = disk.contains(Path::new(path)).map_err(|error| {
+            invalid(format!(
+                "existing binding {}/{} via {tag}={id}: {error}",
+                entry.disk, entry.partition
+            ))
+        })?;
+        if matched
+            .as_ref()
+            .is_some_and(|previous| previous != &partition)
+        {
+            return Err(invalid(format!(
+                "existing identifiers for {}/{} select different partitions",
+                entry.disk, entry.partition
+            )));
+        }
+        matched = Some(partition);
+    }
+    Ok(())
+}
+
+fn replacement_binding(
+    mut binding: Binding,
+    disk: &str,
+    partitions: Vec<Partition>,
+) -> io::Result<Vec<u8>> {
+    binding
+        .partitions
+        .retain(|partition| partition.disk != disk);
+    binding.partitions.extend(partitions);
+    let mut bytes = serde_json::to_vec_pretty(&binding).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    if bytes.len() as u64 > MAX_BINDING_BYTES {
+        return Err(invalid(format!(
+            "{BINDING} exceeds {MAX_BINDING_BYTES} bytes"
+        )));
+    }
+    parse_binding(&bytes, &binding.host)?;
+    Ok(bytes)
 }
 
 fn parse_binding(data: &[u8], host: &str) -> io::Result<Binding> {
@@ -270,11 +654,7 @@ impl BlockProbe for LiveProbe {
         let mut paths = Vec::new();
         for line in output.lines() {
             let path = std::fs::canonicalize(line)?;
-            if !path.starts_with("/dev/")
-                || !std::os::unix::fs::FileTypeExt::is_block_device(
-                    &std::fs::metadata(&path)?.file_type(),
-                )
-            {
+            if !path.starts_with("/dev/") || !fs::metadata(&path)?.file_type().is_block_device() {
                 return Err(invalid(format!(
                     "blkid identified a non-block device {line:?}"
                 )));
@@ -502,5 +882,77 @@ mod tests {
             partuuid: None,
         };
         assert!(resolve("storage", &declaration, Some(&binding), &probe).is_err());
+    }
+
+    #[test]
+    fn replacing_one_disk_preserves_other_records_and_rechecks_identifier_uniqueness() {
+        let original = serde_json::json!({
+            "schema": 1,
+            "host": "lab",
+            "partitions": [
+                {"disk": "system", "partition": "esp", "fs": "vfat", "uuid": "FEED-ABCD", "partuuid": PARTUUID},
+                {"disk": "data", "partition": "old", "fs": "ext4", "uuid": UUID, "partuuid": "01234def-01"},
+                {"disk": "system", "partition": "deferred", "fs": "ext4", "partuuid": "dddddddd-dddd-dddd-dddd-dddddddddddd"}
+            ]
+        });
+        let original = parse_binding(&serde_json::to_vec(&original).unwrap(), "lab").unwrap();
+        let replacement = Partition {
+            disk: "data".into(),
+            partition: "swap".into(),
+            fs: "swap".into(),
+            uuid: "dddddddd-dddd-dddd-dddd-dddddddddddd".into(),
+            partuuid: Some("1234abcd-01".into()),
+        };
+        let bytes =
+            replacement_binding(original.clone(), "data", vec![replacement.clone()]).unwrap();
+        let result = parse_binding(&bytes, "lab").unwrap();
+        assert_eq!(
+            result.partitions,
+            [
+                original.partitions[0].clone(),
+                original.partitions[2].clone(),
+                replacement.clone()
+            ]
+        );
+        let duplicate = Partition {
+            partuuid: Some(PARTUUID.into()),
+            ..replacement
+        };
+        assert!(
+            replacement_binding(original, "data", vec![duplicate])
+                .unwrap_err()
+                .to_string()
+                .contains("invalid or duplicate partition data:swap")
+        );
+    }
+
+    #[test]
+    fn snapshot_recheck_detects_replacement_content_and_existence_changes() {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "host": "lab",
+            "partitions": [
+                {"disk": "data", "partition": "media", "fs": "ext4", "uuid": UUID, "partuuid": PARTUUID}
+            ]
+        })).unwrap();
+        let before = BindingFile {
+            binding: parse_binding(&bytes, "lab").unwrap(),
+            bytes,
+            identity: (1, 2),
+        };
+        let mut after = BindingFile {
+            binding: before.binding.clone(),
+            bytes: before.bytes.clone(),
+            identity: before.identity,
+        };
+        assert!(verify_binding_snapshot(None, None).is_ok());
+        assert!(verify_binding_snapshot(Some(&before), Some(&after)).is_ok());
+        assert!(verify_binding_snapshot(None, Some(&before)).is_err());
+        assert!(verify_binding_snapshot(Some(&before), None).is_err());
+        after.identity = (1, 3);
+        assert!(verify_binding_snapshot(Some(&before), Some(&after)).is_err());
+        after.identity = before.identity;
+        after.bytes.push(b'\n');
+        assert!(verify_binding_snapshot(Some(&before), Some(&after)).is_err());
     }
 }

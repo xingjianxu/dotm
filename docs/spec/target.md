@@ -22,6 +22,8 @@ Arch 包默认启用 `dotm.socket`。非 root 的 `dotm` 组成员可以连接 `
 
 目标端经 socket 接收的配置包复用[两段式传输协议](bundle.md#framing)，按请求中的 `expect_sha256` 校验。应用在持有主机锁时重读状态并预检，然后才修改系统。包校验失败、主机绑定冲突、声明冲突和私钥不匹配直接报错。
 
+`dotm disk provision` 通过同一认证 socket 执行本机特权磁盘操作，root 账号也可直接执行。Ruby 声明由调用账号求值。整盘写入须在控制终端确认，并与日常应用共用本机应用锁。[本机整盘初始化](disks.md#local-provision)
+
 <a id="writes"></a>
 
 ### 写入、接管与防符号链接攻击

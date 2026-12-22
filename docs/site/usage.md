@@ -109,7 +109,7 @@ dotfiles/
     └── keymaps.rb                  # 可选：拆分出来的普通 Ruby 片段（需手动加载）
 ```
 
-需要在离线安装环境分区时，见[离线分区与 Snapper](./disks.md)。磁盘声明随主机维护，并由独立脚本执行。
+磁盘声明随主机维护。可用 `dotm disk provision` [在本机分区和格式化](./disks.md#local-provision)，也可以[生成离线安装脚本](./disks.md#准备脚本)。
 
 ### 单文件写法与目录写法
 
@@ -186,6 +186,8 @@ dotm apply    # 自动打包、重新检查并应用变更
 ### 本机特权服务 {#privileged-socket}
 
 Arch 包默认启用 `dotm.socket`，由 systemd 按需启动特权服务。运行 `plan`、`apply`、`diff` 和 `pull` 时，服务在目标端处理资源。导入的源文件若需要特权，由发起端本机的服务读取。工作区的读取、Ruby 求值、打包和写入使用发起账号。机器级 `config set host`、`installer build-image` 和默认使用系统私钥的命令也可使用此服务。
+
+本机 `dotm disk provision` 同样使用该 socket，实装须在控制终端确认。root 账号可以直接执行。 [在本机分区和格式化](./disks.md#local-provision)
 
 需要特权的部署账号应加入 `dotm` 组。加入该组等同于授予本机管理员权限，只应授权受信任的账号。管理员可以在运行特权操作的机器上启用服务并添加部署账号。以下示例把当前账号加入组，重新登录后生效。
 
