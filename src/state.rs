@@ -56,7 +56,7 @@ pub struct StatePaths {
 
 impl StatePaths {
     /// Use the apply lock without creating it or adjusting ownership and permissions.
-    pub(crate) fn lock_sync_read_only(&self) -> io::Result<Option<File>> {
+    pub fn lock_sync_read_only(&self) -> io::Result<Option<File>> {
         let open = || -> io::Result<File> {
             let parent = crate::target::open_parent(&self.apply_lock)?
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
@@ -167,7 +167,7 @@ pub struct ApplyLock {
 }
 
 impl ApplyLock {
-    pub(crate) fn inherit_in(&self, command: &mut Command) {
+    pub fn inherit_in(&self, command: &mut Command) {
         let fd = self._file.as_raw_fd();
         // The account update may outlive apply. Keep other apply processes behind
         // the same open-file-description lock until the account command exits.

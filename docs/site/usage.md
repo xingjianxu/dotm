@@ -109,7 +109,7 @@ dotfiles/
     └── keymaps.rb                  # 可选：拆分出来的普通 Ruby 片段（需手动加载）
 ```
 
-需要在离线安装环境分区时，见[离线分区与 Snapper](./disks.md)。磁盘声明随主机维护，并由独立脚本执行。
+磁盘声明随主机维护。可用 `dotm disk provision` [在本机分区和格式化](./disks.md#local-provision)，也可以[生成离线安装脚本](./disks.md#准备脚本)。
 
 ### 单文件写法与目录写法
 
@@ -189,6 +189,7 @@ dotm 在 Arch Linux 上通过 `dotm.socket`（`/run/dotm/dotm.sock`）提供按�
 
 - **加入 `dotm` 组（推荐日常用法，免 `sudo`）**：
   - 当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，本机 `dotm plan`、`dotm apply`、`dotm diff`、`dotm pull`、默认使用系统私钥的 `dotm decrypt` / `dotm secret edit` / `dotm key export` / `dotm installer build`、`dotm installer build-image` 以及 `dotm config set host` 均自动通过 `/run/dotm/dotm.sock` 执行，无需 `sudo` 或 `--sudo`，`/etc/dotm/age/keys.txt` 保持 `root:root` `0600` 不暴露给非 root 用户。
+  - 本机 `dotm disk provision` 同样使用该 socket，实装须在控制终端确认。root 账号也可直接执行。[在本机分区和格式化](./disks.md#local-provision)
   - **读取配置仓库、执行 Ruby 代码和打包始终以你的普通账号运行**；只有目标端写入或受控密钥解密在按需拉起的 `dotm.service`（空闲 30 秒自动退出）中执行。
   - 注意：加入 `dotm` 组在安全边界上等价于授予本机管理员权限，请仅把受信任的管理员或部署账号加入该组。
 - **未加入 `dotm` 组或未启用 `dotm.socket`（按需回退 `sudo`）**：

@@ -42,7 +42,7 @@ function __dotm_seen
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
             if test "$words[2]" = pull; and test "$word" = --secret
                 contains -- "$word" $argv; and return 0
-            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror
+            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror --device
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -180,7 +180,7 @@ complete -c dotm -n __dotm_at -a build -d 'Build configuration bundles'
 complete -c dotm -n __dotm_at -a config -d 'Show or edit local settings'
 complete -c dotm -n __dotm_at -a decrypt -d 'Decrypt an age file'
 complete -c dotm -n __dotm_at -a diff -d 'Compare workspace and target files'
-complete -c dotm -n __dotm_at -a disk -d 'Generate offline disk scripts'
+complete -c dotm -n __dotm_at -a disk -d 'Provision local disks or generate offline disk scripts'
 complete -c dotm -n __dotm_at -a env -d 'Run with deployed environment variables'
 complete -c dotm -n __dotm_at -a import -d 'Import a file, directory or symlink'
 complete -c dotm -n __dotm_at -a installer -d 'Work with Arch LiveCD installers'
@@ -200,10 +200,13 @@ for action in edit list remove set
     complete -c dotm -n "__dotm_at secret $action" -s h -l help -d 'Show help'
 end
 
-complete -c dotm -n '__dotm_at disk; or __dotm_at disk generate; or __dotm_at disk prepare-packages' -s h -l help -d 'Show help'
+complete -c dotm -n '__dotm_at disk; or __dotm_at disk generate; or __dotm_at disk prepare-packages; or __dotm_at disk provision' -s h -l help -d 'Show help'
 complete -c dotm -n '__dotm_at disk' -a generate -d 'Generate a Bash script for a host'
 complete -c dotm -n '__dotm_at disk' -a prepare-packages -d 'Prepare an offline Arch package set for Snapper'
-complete -c dotm -n '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c dotm -n '__dotm_at disk' -a provision -d 'Preview or rebuild one local disk'
+complete -c dotm -n '__dotm_options; and __dotm_action disk generate provision; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c dotm -n '__dotm_options; and __dotm_action disk provision; and not __dotm_seen --device' -l device -x -d 'Bind the selected logical disk as DISK=/absolute/path'
+complete -c dotm -n '__dotm_options; and __dotm_action disk provision; and not __dotm_seen --plan' -l plan -d 'Preview without writing to disk'
 complete -c dotm -n '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --arch-packages' -l arch-packages -x -a '(__dotm_directories)' -d 'Read an offline Arch package set'
 complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --arch-root' -l arch-root -x -a '(__dotm_directories)' -d 'Select the Arch installation baseline'
 __dotm_path_option '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: disk-<host>.sh)'

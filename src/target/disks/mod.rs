@@ -14,6 +14,7 @@ use nix::sys::stat::Mode;
 use crate::bundle::{DisksConfig, DisksDisk, DisksPartition};
 
 use self::binding::{Binding, LiveProbe, Partition};
+pub use self::binding::{DiskProvisionBinding, DiskProvisionPartition};
 pub(crate) use self::mount::Activation;
 use self::mount::LiveMounts;
 

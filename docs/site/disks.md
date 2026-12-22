@@ -115,6 +115,22 @@ end
 
 修改已挂载条目的选项后，按预览提示选择手动 remount 或重启。移除数据盘声明会清除受管条目，当前挂载可由操作员手动卸载。撤回整个磁盘声明时，系统盘行和手工行会保留。详细规则见[磁盘规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#daily-fstab)。
 
+## 在本机分区和格式化 {#local-provision}
+
+在待操作的 Arch 主机上进入配置工作区。`--host lab` 选择该工作区的逻辑主机。下例假设 `archive` 声明了 `device: :runtime`。请用核对后的整盘设备路径替换示例中的 `/dev/vdb`。固定设备路径盘省略 `--device`。
+
+```bash
+dotm disk provision archive --host lab --device archive=/dev/vdb --plan
+```
+
+本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，可以直接运行。预览会显示实际设备、已有签名、拟写入的分区及缺少的文件系统工具。确认盘上原数据和快照可以清除，再在控制终端执行并输入 `y`。
+
+```bash
+dotm disk provision archive --host lab --device archive=/dev/vdb
+```
+
+命令直接创建分区、文件系统和声明中的 Btrfs 子卷。若本机已有安装器绑定，成功后会更新该逻辑盘的分区标识。接着可以用日常 `dotm plan`、`dotm apply` 预览和管理新文件系统的挂载。[本机整盘初始化规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#local-provision)
+
 ## 准备脚本
 
 ### 准备离线包
