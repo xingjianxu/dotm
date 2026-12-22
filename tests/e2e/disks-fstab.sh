@@ -60,9 +60,14 @@ assertion = sys.argv[2]
 disk = host.get("disks") or {}
 activations = {item["entry_key"]: item for item in disk.get("activations", [])}
 args = sys.argv[3:]
-if assertion == "idle":
+if assertion in ("idle", "installed-idle"):
     assert all(item["change"] == "unchanged" for item in host["changes"]), host
     assert host.get("actions", []) == [] and activations == {}, host
+    if assertion == "installed-idle":
+        assert host["status"] == "complete" and isinstance(host.get("disks"), dict), host
+        assert disk["withdrawing"] is False, host
+        fstab, = (item for item in host["changes"] if item["path"] == "/etc/fstab")
+        assert fstab["change"] == "unchanged", host
 elif assertion == "preview":
     mount, swap, unit = args
     assert host["status"] == "complete", host
@@ -92,7 +97,7 @@ PY
 }
 
 verify_installed() {
-    local bundle=$1
+    local bundle=$1 bundle_sha bundle_bytes
     [[ -r $bundle && ! -e /run/archiso && -d /sys/firmware/efi ]]
     [[ $(stat -c '%u:%g %a' "$binding") == '0:0 600' ]]
     [[ $(stat -c '%u:%g %a' /var/lib/dotm) == '0:0 755' ]]
@@ -125,8 +130,13 @@ assert keys, binding
 PY
     record installed-fstab 0 findmnt --verify --tab-file "$fstab"
     cp -- "$fstab" "$evidence/installed.fstab"
-    record installed-plan 0 dotm plan --bundle "$bundle" --json
-    check_json installed-plan idle
+    read -r bundle_sha _ < <(sha256sum -- "$bundle")
+    bundle_bytes=$(stat -c %s -- "$bundle")
+    {
+        printf '{"frame_version":1,"bundle_size":%s,"expect_sha256":"%s","delete_decisions":[]}\n' "$bundle_bytes" "$bundle_sha"
+        cat -- "$bundle"
+    } | record installed-plan 0 dotm plan --bundle - --json
+    check_json installed-plan installed-idle
     cmp -- "$fstab" "$evidence/installed.fstab"
     echo 'First boot disk binding and ordinary plan verified'
 }
