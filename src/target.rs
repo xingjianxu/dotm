@@ -42,7 +42,9 @@ pub use accounts::{
     LingerPlan,
 };
 pub use boot::native_boot_conflicts;
-pub use disks::{DiskReport, FSTAB as DISKS_FSTAB_PATH};
+pub use disks::{
+    DiskProvisionBinding, DiskProvisionPartition, DiskReport, FSTAB as DISKS_FSTAB_PATH,
+};
 pub use login_shells::{LoginShellOperation, LoginShellPlan};
 pub use packages::PackagePlan;
 

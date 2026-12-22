@@ -9,6 +9,7 @@ CLEANUP_TEMP_NUMBER=''
 CLEANUP_TEMP_FS=btrfs
 CLEANUP_TEMP_FSROOT=/
 DISK_ERROR_HINT=''
+LOCAL_PROVISION_FD=''
 
 usage() {
   printf '%s\n' \
@@ -702,22 +703,56 @@ provision_disk() {
   CONFIRMED_IDENTITY=$DISK_IDENTITY
   CONFIRMED_PARTITIONS=$DISK_PARTITIONS
   confirmed_signatures=$DISK_SIGNATURES
-  exec {tty}<> /dev/tty || die '格式化操作需要控制终端'
-  [[ -t $tty ]] || die '格式化操作需要控制终端'
-  printf '\n%s\n确认清空 %s/%s（%s）上的全部数据与快照？[y/N] ' \
-    "$(_disk_paint "$tty" '1;31' "! 警告：${DEVICE_PATH[disk]} 上的全部数据和快照都将丢失。")" \
-    "$HOST" "${D_NAME[disk]}" "${DEVICE_PATH[disk]}" >&"$tty"
-  IFS= read -r -u "$tty" response || die '已取消初始化'
-  exec {tty}>&-
-  [[ ${response,,} == y || ${response,,} == yes ]] || die '已取消初始化'
+  if [[ -n ${LOCAL_PROVISION_FD:-} ]]; then
+    local_provision_preflight "$disk"
+  else
+    exec {tty}<> /dev/tty || die '格式化操作需要控制终端'
+    [[ -t $tty ]] || die '格式化操作需要控制终端'
+    printf '\n%s\n确认清空 %s/%s（%s）上的全部数据与快照？[y/N] ' \
+      "$(_disk_paint "$tty" '1;31' "! 警告：${DEVICE_PATH[disk]} 上的全部数据和快照都将丢失。")" \
+      "$HOST" "${D_NAME[disk]}" "${DEVICE_PATH[disk]}" >&"$tty"
+    IFS= read -r -u "$tty" response || die '已取消初始化'
+    exec {tty}>&-
+    [[ ${response,,} == y || ${response,,} == yes ]] || die '已取消初始化'
+  fi
 
   PROVISION_STEP='锁定并复核所选磁盘'
   exec {DISK_LOCK}< "${DEVICE_PATH[disk]}" || die '无法打开所选磁盘以加锁'
   flock -w 5 -x "$DISK_LOCK" || die '5 秒内未能获取所选磁盘的排他锁'
   provision_guard "$disk"
   verify_confirmation_signatures "$disk" "$confirmed_signatures"
+  if [[ -n ${LOCAL_PROVISION_FD:-} ]]; then
+    printf 'write\t%s\n' "${DEVICE_PATH[disk]}" >&"$LOCAL_PROVISION_FD" || die '无法复核磁盘绑定'
+    IFS= read -r -u "$LOCAL_PROVISION_FD" response || die '绑定复核未完成'
+    [[ $response == continue ]] || die '绑定复核未完成'
+  fi
   record_provision_step
   provision_apply_confirmed "$disk"
+}
+
+local_provision_preflight() {
+  local disk=$1 response
+  printf 'disk\t%s\n' "${DEVICE_PATH[disk]}" >&"$LOCAL_PROVISION_FD" || die '无法传递待确认的磁盘'
+  IFS= read -r -u "$LOCAL_PROVISION_FD" response || die '已取消初始化'
+  [[ $response == continue ]] || die '已取消初始化'
+}
+
+local_provision_publish() {
+  local disk=$1 i partuuid response
+  PROVISION_STEP='更新选中磁盘的安装绑定'
+  provision_guard "$disk"
+  printf 'partitions\t%s\n' "$EXPECTED_COUNT" >&"$LOCAL_PROVISION_FD" || die '无法传递分区验证结果'
+  for i in "${!P_DISK[@]}"; do
+    [[ ${P_DISK[i]} == "$disk" ]] || continue
+    partuuid=$(blkid -p -s PART_ENTRY_UUID -o value -- "${VERIFIED_PATH[i]}") ||
+      die "无法读取 ${VERIFIED_PATH[i]} 的 PARTUUID"
+    [[ $partuuid =~ ^[[:xdigit:]-]+$ ]] || die "${VERIFIED_PATH[i]} 的 PARTUUID 无效"
+    printf '%s\t%s\t%s\t%s\t%s\n' "${P_NAME[i]}" "${P_FS[i]}" "${VERIFIED_PATH[i]}" \
+      "${VERIFIED_UUID[i]}" "$partuuid" >&"$LOCAL_PROVISION_FD" || die '无法传递分区验证结果'
+  done
+  IFS= read -r -u "$LOCAL_PROVISION_FD" response || die '绑定更新未完成'
+  [[ $response == continue ]] || die '绑定更新未完成'
+  record_provision_step
 }
 
 provision_apply_confirmed() {
@@ -764,6 +799,7 @@ provision_apply_confirmed() {
   done
   require_unique_uuids
   create_subvolumes "$disk"
+  if [[ -n ${LOCAL_PROVISION_FD:-} ]]; then local_provision_publish "$disk"; fi
   printf '\n%s\n' "$(_disk_paint 1 '1;32' "[完成] 已在 ${DEVICE_PATH[disk]} 上初始化 ${D_NAME[disk]}")"
   for i in "${!M_PATH[@]}"; do
     part=${M_PART[i]}
@@ -1234,12 +1270,13 @@ disk_main() {
   fi
   case $command in
     plan|provision)
-      if ((${#S_NAME[@]})); then snapper_preflight; fi
+      if ((${#S_NAME[@]})) && [[ -z ${LOCAL_PROVISION_FD:-} ]]; then snapper_preflight; fi
       if [[ $command == provision ]]; then
         need_tools flock sleep || die '缺少 flock 或 sleep，无法执行初始化'
         provision_disk "$chosen"
       elif [[ $chosen ]]; then
         preview_disk "$chosen"
+        if [[ -n ${LOCAL_PROVISION_FD:-} ]]; then local_provision_preflight "$chosen"; fi
       else
         for i in "${!D_NAME[@]}"; do
           preview_disk "$i"

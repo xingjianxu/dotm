@@ -16,7 +16,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
+mod provision;
 mod snapper;
+pub(super) use provision::serve as serve_provision;
 
 const RUBY_API: &[&str] = &[
     "src/disk_cli/declarations.rb",
@@ -74,6 +76,7 @@ pub(super) struct EvaluatedLayout {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Layout {
     pub devices: Vec<Device>,
     pub partitions: Vec<Partition>,
@@ -82,6 +85,7 @@ pub(super) struct Layout {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Device {
     pub name: String,
     pub device: String,
@@ -89,6 +93,7 @@ pub(super) struct Device {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Partition {
     pub disk: usize,
     pub num: usize,
@@ -102,6 +107,7 @@ pub(super) struct Partition {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Mount {
     pub part: usize,
     pub path: String,
@@ -111,6 +117,7 @@ pub(super) struct Mount {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
     pub name: String,
     pub source: usize,
@@ -148,6 +155,21 @@ pub(super) enum DiskCommand {
         #[arg(long, allow_hyphen_values = true, value_name = "DIR")]
         output: PathBuf,
     },
+    /// 按主机声明在本机预览或重建一块整盘
+    Provision {
+        /// 要初始化的逻辑盘名
+        #[arg(value_name = "DISK", value_parser = NonEmptyStringValueParser::new())]
+        disk: String,
+        /// 选择本机工作区中的逻辑主机，设备始终在本机解析
+        #[arg(long, value_name = "HOST", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+        host: String,
+        /// 绑定选中的动态盘到本机整盘路径
+        #[arg(long, value_name = "DISK=PATH", value_parser = NonEmptyStringValueParser::new())]
+        device: Option<String>,
+        /// 只读预览所选设备、分区和格式化布局
+        #[arg(long)]
+        plan: bool,
+    },
 }
 
 pub(super) fn run(command: DiskCommand) -> io::Result<u8> {
@@ -168,6 +190,12 @@ pub(super) fn run(command: DiskCommand) -> io::Result<u8> {
             )?;
             Ok(0)
         }
+        DiskCommand::Provision {
+            disk,
+            host,
+            device,
+            plan,
+        } => provision::run(host, disk, device, plan),
     }
 }
 

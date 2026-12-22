@@ -571,6 +571,7 @@ fn cli_daemon_commands_require_root() {
         vec!["__daemon"],
         vec!["__reload-daemon"],
         vec!["__build-image", "--output", "/tmp/unused.raw"],
+        vec!["__disk-provision"],
     ] {
         let output = Command::new(bin).args(&args).output().unwrap();
         assert!(
@@ -582,6 +583,102 @@ fn cli_daemon_commands_require_root() {
             stderr.contains("requires root") || stderr.contains("需要 root"),
             "unexpected stderr for {args:?}: {stderr}"
         );
+    }
+}
+
+#[test]
+fn disk_provision_session_preserves_the_worker_after_confirmed_disconnect() {
+    let temp = TempDir::new().unwrap();
+    let executable = temp.path().join("disk-worker.py");
+    let release = temp.path().join("release");
+    let completed = temp.path().join("completed");
+    fs::write(
+        &executable,
+        format!(
+            r#"#!/usr/bin/env python3
+import pathlib, struct, sys, time
+
+assert sys.argv[1:] == ['__disk-provision']
+
+def read_frame():
+    header = sys.stdin.buffer.read(5)
+    if not header:
+        return None
+    tag, size = struct.unpack('>BI', header)
+    return tag, sys.stdin.buffer.read(size)
+
+def send(tag, payload):
+    sys.stdout.buffer.write(struct.pack('>BI', tag, len(payload)) + payload)
+    sys.stdout.buffer.flush()
+
+assert read_frame() == ({layout}, b'disk layout')
+send({output}, b'preview')
+send({confirmation}, b'/dev/mock')
+decision = read_frame()
+if decision is None:
+    sys.exit(0)
+assert decision == ({decision}, b'\x01')
+send({output}, b'confirmed')
+
+release = pathlib.Path({release:?})
+for _ in range(100):
+    if release.exists():
+        pathlib.Path({completed:?}).touch()
+        break
+    time.sleep(0.05)
+else:
+    raise RuntimeError('test did not release the worker')
+"#,
+            layout = FrameTag::DiskLayout as u8,
+            output = FrameTag::StdoutData as u8,
+            confirmation = FrameTag::DiskConfirmation as u8,
+            decision = FrameTag::DiskDecision as u8,
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&executable, Permissions::from_mode(0o755)).unwrap();
+
+    let mut config = test_config();
+    config.executable = Some(executable);
+    config.inherit_env = true;
+    let server = RunningServer::start(temp.path(), config);
+    let connect = || {
+        let mut stream = server.connect().start_disk_provision().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write_frame(&mut stream, FrameTag::DiskLayout, b"disk layout").unwrap();
+        assert_eq!(
+            read_frame(&mut stream).unwrap(),
+            Some((FrameTag::StdoutData, b"preview".to_vec()))
+        );
+        assert_eq!(
+            read_frame(&mut stream).unwrap(),
+            Some((FrameTag::DiskConfirmation, b"/dev/mock".to_vec()))
+        );
+        stream
+    };
+
+    let mut canceled = connect();
+    canceled.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(read_frame(&mut canceled).unwrap(), None);
+    assert!(!completed.exists());
+
+    let mut confirmed = connect();
+    write_frame(&mut confirmed, FrameTag::DiskDecision, &[1]).unwrap();
+    assert_eq!(
+        read_frame(&mut confirmed).unwrap(),
+        Some((FrameTag::StdoutData, b"confirmed".to_vec()))
+    );
+    drop(confirmed);
+    fs::write(&release, []).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !completed.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "confirmed worker did not complete"
+        );
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
