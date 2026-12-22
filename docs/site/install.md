@@ -121,6 +121,8 @@ dotm installer write-image --image install-lab.raw --ssh root@lab-rescue --devic
 
 默认使用 `zstd` 压缩，要求远端提供 `zstd` 解压命令。可传 `--compression openssh` 使用 SSH 内置压缩，或传 `--compression none` 关闭压缩。镜像直接写入目标盘。成功返回后可以从该盘启动，由 `systemd-repart` 扩容。如果写入过程中断，目标盘可能只写入了部分数据，重新执行会从盘首开始。
 
+写入期间约每秒显示目标盘已写入的未压缩字节数、百分比和写入速度（MiB/s）。接收完成时显示 100% 和平均写入速度，随后同步落盘。
+
 <a id="build-image-ssh"></a>
 
 ### 通过 SSH 远程写入镜像
