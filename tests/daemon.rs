@@ -360,7 +360,7 @@ fn check_and_seal_identity_with_passphrase() {
 #[test]
 fn config_update_writes_machine_keys_and_preserves_exit_codes() {
     let temp = TempDir::new().unwrap();
-    let machine_config = temp.path().join("etc/dotm/config.toml");
+    let machine_config = temp.path().join("etc/dotm/.current/config.toml");
     fs::create_dir_all(temp.path().join("var/lib/dotm")).unwrap();
     fs::create_dir_all(temp.path().join("run/dotm")).unwrap();
     let state_paths = StatePaths {

@@ -479,7 +479,7 @@ aur_packages "visual-studio-code-bin"
 - `packages(*names)` 安装 Arch 官方仓库包（`pacman -S --needed --noconfirm`）；`aur_packages(*names)` 安装 AUR 包（`paru -S --aur --needed --noconfirm --skipreview`）。两者均支持变参或数组，自动合并去重。
 - 同一包名同时出现在 `packages` 和 `aur_packages` 时构建报错。
 - dotm **绝不执行 `pacman -Sy`** 或自动全系统升级；遇到索引过期 404 时请先在目标机手动执行 `sudo pacman -Syu`。
-- **AUR 构建账号选择顺序**：`/etc/dotm/config.toml` 的 `aur_user` → 主机 `default_user` → 目标端非 `root` 启动账号。
+- **AUR 构建账号选择顺序**：`/etc/dotm/.current/config.toml` 的 `aur_user` → 主机 `default_user` → 目标端非 `root` 启动账号。
 
 ### `account`
 
@@ -630,7 +630,7 @@ systemd.enable "backup.timer"
 - `systemd.enable` 设置开机自启并在 `apply` 后确保运行；`systemd.disable` 关闭开机自启并在 `apply` 后确保停止。当目标用户的 systemd 用户管理器离线时，`systemd.enable` 会离线完成 `enable` 并跳过本次 `start`（报告 `skipped_offline`）。
 - `refuse_if_active:` 仅用于系统级 `.service` 的 `systemd.enable`，接收其他具体服务名称组成的非空数组，例如 `systemd.enable "systemd-timesyncd.service", scope: :system, refuse_if_active: ["chronyd.service"]`。预览和应用检查这些单元，发现 `active`、`activating`、`reloading` 或 `refreshing` 时拒绝启用或启动。受保护的启动也由 systemd 检查排入任务时的活跃冲突。使用该参数的包要求目标端支持 `systemd_unit_refuse_if_active`。
 - `restart_on:`、`reload_on:` 和 `try_restart_on:` 用于具体单元的 `systemd.enable`，接受单个路径字符串或非空路径数组（系统级要求绝对路径，用户级额外支持 `~/`）。当本轮 `apply` 中对应路径发生内容、类型（目录新建除外）或符号链接目标变更时，在运行状态同步完成后触发 `systemctl restart` / `reload` / `try-restart`；仅修改权限或属主不触发。同一单元可同时声明多种模式，各自独立监听；同轮多项命中时合并执行一次最强操作（`reload` < `try-restart` < `restart`）。失败或结果未知会写入待重试队列，安装期记为 `skipped_install`，离线用户管理器记为 `skipped_offline`。使用这些参数的包要求目标端支持 `systemd_unit_triggers`。
-- `systemd.env` 仅适用于 `.service`，支持按变量名跨层合并与 `default`/`force`，自动生成 `<unit>.d/60-dotm-environment.conf` 与专用 `EnvironmentFile=`。`PATH` 需传入绝对路径数组（完整替换）。
+- `systemd.env` 仅适用于 `.service`，支持按变量名跨层合并与 `default`/`force`，自动生成 `<unit>.d/60-dotm-environment.conf` 与专用 `EnvironmentFile=`。系统服务的值文件保存在 `/etc/dotm/.current/environment/units/`。`PATH` 需传入绝对路径数组（完整替换）。
 
 > [!NOTE]
 > - 修改 unit、drop-in 或用户级 `environment.d` 文件时，dotm 自动执行合并后的 `daemon-reload`。

@@ -104,6 +104,26 @@ impl Inputs {
         })
     }
 
+    /// Check that every entry used by a workspace tree declaration can be embedded.
+    pub fn check_workspace_tree_entries(
+        &self,
+        workspace: &Path,
+        mut require: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for tree in self.trees.iter().filter(|tree| !tree.builtin) {
+            let root = Path::new(&tree.source);
+            let excludes = Excludes::new(&tree.exclude).map_err(io::Error::other)?;
+            let mut checked = Ok(());
+            scan(workspace, &tree.source, true, &excludes, |relative, _| {
+                if checked.is_ok() {
+                    checked = require(&root.join(relative));
+                }
+            })?;
+            checked?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn sync_trees(&self) -> impl Iterator<Item = crate::sync::Tree> {
         self.trees
             .iter()
@@ -191,6 +211,12 @@ pub(super) fn expand(
         let builtin = builtin
             .as_bool()
             .ok_or_else(|| io::Error::other("invalid directory source origin"))?;
+        if !builtin && Path::new(source).starts_with(crate::config::WORKSPACE_CURRENT) {
+            return Err(io::Error::other(format!(
+                "{}:{}: directory source {source:?} is reserved for local runtime files",
+                decl.source.path, decl.source.line
+            )));
+        }
         let resources = if builtin {
             builtin_root.ok_or_else(|| io::Error::other("missing built-in directory resources"))?
         } else {

@@ -16,7 +16,7 @@ use super::{DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, res
 const SERVICES: [&str; 5] = ["login", "sshd", "lightdm", "sddm", "gdm-password"];
 const LOCAL: &str = "/etc/pam.d";
 const VENDOR: &str = "/usr/lib/pam.d";
-const DATA: &str = "/etc/dotm/environment/pam";
+pub(super) const DATA: &str = "/etc/dotm/.current/environment/pam";
 const SESSION: &str = "/etc/pam.d/dotm-env-session";
 pub(crate) const STAGE_DESCRIPTION: &str = "PAM login environment is available to new sessions; login.defs and shell startup may override PATH";
 const BEGIN: &str = "# BEGIN dotm login environment";

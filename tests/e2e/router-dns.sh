@@ -79,7 +79,7 @@ grep -Eq '^3\.4\.[0-9]+$' "$out/version-a.stdout"
 diff -u <(sed -n '3p' "$out/version-a.stdout") <(sed -n '3p' "$out/version-b.stdout")
 record 0 deps root_b 'pacman -S --noconfirm --needed dae dnsmasq nftables networkmanager bind busybox python ppp rp-pppoe'
 record 0 native-versions remote b 'pacman -Q dae dnsmasq nftables networkmanager bind busybox python ppp rp-pppoe'
-record 0 safe-target root_b "bash -ec 'test ! -e /etc/dotm/age/keys.txt;
+record 0 safe-target root_b "bash -ec 'test ! -e /etc/dotm/.current/age.txt;
     test ! -e $fixture; test -L /etc/resolv.conf;
     if systemctl is-active --quiet dae NetworkManager dnsmasq; then exit 1; fi'"
 root_b "install -d -m 0700 '$fixture'"

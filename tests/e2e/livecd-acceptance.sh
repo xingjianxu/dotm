@@ -78,6 +78,7 @@ prepare_release() {
     cp -- "${packages[0]}" "$package"
     timeout 180 bash "$channel" verify latest "$release_dir/verified-index.json" \
         --trusted-root "$release_dir/trusted-root.jsonl" --require install-apply-v1 \
+        --require installed-workspace \
         --package "$package" > "$report/release.json"
     cmp -s <(jq -S . "$release_dir/verified.json") <(jq -S . "$report/release.json") ||
         die 'verified.json differs from the verified attestation'
@@ -116,7 +117,7 @@ prepare_medium() {
     remote="/var/tmp/dotm-livecd-$guest_id"
     timeout 30 "${ssh_a[@]}" "mkdir -m 700 -- '$remote'" >> "$private/prepare.log" 2>&1
     remote_owned=yes
-    tar -C "$tools" -cf - "$component.sh" "$component" |
+    tar -C "$tools" -cf - "$component.sh" "$component" repository.sh |
         timeout 90 "${ssh_a[@]}" "umask 077 && tar -xf - -C '$remote'" >> "$private/prepare.log" 2>&1
     timeout 120 "${ssh_a[@]}" "umask 077 && cat > '$remote/dotm.pkg.tar.zst'" \
         < "$package" >> "$private/prepare.log" 2>&1
@@ -142,9 +143,10 @@ prepare_medium() {
         [[ -s $medium/install-t2$case.tar.zst ]] || die 'VM-A did not generate the offline resources archive'
     fi
     for reserved in fixture-pass fixtures.sha256 expected-sha expected-version firmware.sh \
-                    offline.sh firmware offline kernel; do
+                    offline.sh firmware offline kernel repository.sh; do
         [[ ! -e $medium/$reserved ]] || die "VM-A output reused a reserved medium path: $reserved"
     done
+    cp -- "$tools/repository.sh" "$medium/"
     # Include both scenarios when running the full matrix. A debug run can use
     # a worktree with only the selected component present.
     local name
@@ -356,7 +358,7 @@ run_case() {
         # The installed system is compared against the pinned package too,
         # so a subsequent channel advance cannot pass this run.
         timeout 180 bash "$channel" resolve latest --trusted-root "$release_dir/trusted-root.jsonl" \
-            --require install-apply-v1 > "$case_path/current-latest.json"
+            --require install-apply-v1 --require installed-workspace > "$case_path/current-latest.json"
         cmp -s <(jq -S . "$report/release.json") <(jq -S . "$case_path/current-latest.json") ||
             die 'online channel advanced away from the pinned build'
     fi

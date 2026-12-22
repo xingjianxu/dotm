@@ -293,18 +293,16 @@ fn show_config(paths: &ConfigPaths, state: &StatePaths) -> Result<(), config::Er
             None => write_row("aur_user", "(未设置)".to_owned(), None)?,
         }
         match workspace {
-            Some(workspace) if workspace.source == WorkspaceSource::CurrentDirectory => {
-                write_row(
-                    "repo",
-                    clean(&workspace.root.to_string_lossy()),
-                    Some("当前工作区"),
-                )?;
-            }
             Some(workspace) => {
+                let source = match workspace.source {
+                    WorkspaceSource::CurrentDirectory => "当前工作区".into(),
+                    WorkspaceSource::Config => paths.user.display().to_string(),
+                    WorkspaceSource::Installed => "系统工作区".into(),
+                };
                 write_row(
                     "repo",
                     clean(&workspace.root.to_string_lossy()),
-                    Some(&paths.user.display().to_string()),
+                    Some(&source),
                 )?;
             }
             None if let Some(repo) = settings.user.repo.as_ref() => {

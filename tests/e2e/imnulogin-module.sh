@@ -41,7 +41,7 @@ record 0 a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm && ruby -
 record 0 b-version remote b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm python systemd"
 cmp <(head -n1 "$out/a-version.stdout") <(head -n1 "$out/b-version.stdout")
 grep -Eq '^3\.4\.' "$out/a-version.stdout"
-record 0 clean root_b 'sh -ec "test ! -e /etc/imnulogin && test ! -e /etc/dotm/age/keys.txt && test ! -e /usr/local/bin/imnulogin"'
+record 0 clean root_b 'sh -ec "test ! -e /etc/imnulogin && test ! -e /etc/dotm/.current/age.txt && test ! -e /usr/local/bin/imnulogin"'
 record 0 age seed_age_fixture "$workspace" b
 record 0 bind root_b 'dotm config set host lab'
 

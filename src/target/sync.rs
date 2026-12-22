@@ -786,9 +786,14 @@ fn path_error(path: &Path, error: io::Error) -> io::Error {
 }
 
 fn reserved(path: &Path) -> bool {
-    ["/etc/dotm/age", "/var/lib/dotm", "/run/dotm"]
-        .iter()
-        .any(|root| path.starts_with(root))
+    [
+        config::SYSTEM_CURRENT,
+        crate::secrets::RETIRED_IDENTITY_DIR,
+        "/var/lib/dotm",
+        "/run/dotm",
+    ]
+    .iter()
+    .any(|root| path.starts_with(root))
 }
 
 fn reserved_name(name: &std::ffi::OsStr) -> bool {

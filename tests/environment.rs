@@ -252,7 +252,7 @@ fn publishes_systemd_environment_and_resolves_service_keys_independently() {
     );
     let service = files
         .iter()
-        .find(|(path, _)| path.starts_with("/etc/dotm/environment/units/"))
+        .find(|(path, _)| path.starts_with("/etc/dotm/.current/environment/units/"))
         .unwrap();
     assert_eq!(
         *service.1,

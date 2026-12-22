@@ -40,7 +40,7 @@ else:
     assert 'packages' not in host, host
 PY
 }
-write_machine() { remote admin-a 'sudo -n install -d -m755 /etc/dotm && sudo -n tee /etc/dotm/config.toml >/dev/null'; }
+write_machine() { remote admin-a 'sudo -n install -d -m755 /etc/dotm/.current && sudo -n tee /etc/dotm/.current/config.toml >/dev/null'; }
 aur_rules() { remote admin-a 'sudo -n tee /etc/sudoers.d/dotm-issue14-aur >/dev/null && sudo -n chmod 0440 /etc/sudoers.d/dotm-issue14-aur && sudo -n visudo -cf /etc/sudoers.d/dotm-issue14-aur'; }
 admin_a() { remote admin-a "sudo -n $1"; }
 db_sha() { remote "admin-$1" 'sudo -n sha256sum /var/lib/dotm/state/state.db'; }

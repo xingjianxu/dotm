@@ -55,7 +55,7 @@ dotm ports get sshd --host lab
 | `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
 | `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
 | `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
-| `key init`、`key public`、`key import <路径>`、`key export <路径>`、`key rotate` | 管理配置仓库的唯一 age 密钥。除 `key public` 外可用 `--identity <路径>` 选择私钥文件，默认使用 `/etc/dotm/age/keys.txt`。见[密钥管理](secrets.md#keys)。 |
+| `key init`、`key public`、`key import <路径>`、`key export <路径>`、`key rotate` | 管理配置仓库的唯一 age 密钥。除 `key public` 外可用 `--identity <路径>` 选择私钥文件，默认使用 `/etc/dotm/.current/age.txt`。见[密钥管理](secrets.md#keys)。 |
 | `secret set`、`secret edit`、`secret list`、`secret remove` | 管理仓库内的 `.age` 密文。`secret edit --identity <路径>` 指定解密已有条目所用的私钥。[命令参数](secrets.md#keys) |
 
 `plan`、`apply`、`diff` 和 `pull` 在目标机上使用 [本机特权服务](target.md#sudo)。`import` 遇到源文件读取权限不足时使用发起端本机的特权服务。
@@ -82,13 +82,13 @@ dotm ports get sshd --host lab
 
 安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。
 
-`--host` 和 `config set host` 的候选名称来自工作区入口。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。dotm 先从当前目录向上寻找工作区，再查询用户设置的 `repo`。名称查询只读取本地设置和文件元数据。`import --secret` 和 `secret set/edit/remove` 补全工作区相对密文路径。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收密文路径。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
+`--host` 和 `config set host` 的候选名称来自按本地设置一节的顺序选中的工作区。主机名查询仅读取本地设置和文件元数据。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。`import --secret` 和 `secret set/edit/remove` 补全工作区相对密文路径。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收密文路径。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
 
 `dotm ports` 补全子命令 `get`。端口查询的 `--host` 与 `dotm build --host` 均补全本地工作区的逻辑主机名，名称作为独立参数传入。列表查询可重复补全 `--host`。`build`、`plan`、`apply` 和 `ports` 列表补全 `--json`、`--color` 及三个颜色模式，`plan` 和 `apply` 另补全 `--verbose`。这些选项各补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会触发 Ruby 求值。
 
 `dotm disk` 补全 `generate` 和 `prepare-packages`。生成命令的 `--host` 查询本地工作区主机名，不运行 Ruby。包集路径与 Arch 基线目录按本机目录补全。
 
-`dotm installer` 补全 `build`。构建命令的 `--host` 按安装器的命名规则筛选本地工作区的逻辑主机名，`--output` 和 `--identity` 补全本机路径。`--identity` 和 `--no-identities` 互斥。
+`dotm installer` 补全 `build` 和 `build-image`。两条构建命令的 `--host` 按安装器的命名规则筛选本地工作区的逻辑主机名，`--output` 和 `--identity` 补全本机路径。`--identity` 和 `--no-identities` 互斥。
 
 `dotm key` 和 `dotm secret` 补全子命令。导入及导出私钥时补全本机路径，密钥操作与 `secret edit` 的 `--identity` 也补全本机路径。敏感项命令列出已存在的工作区相对密文路径及其所在目录。
 
@@ -98,15 +98,17 @@ dotm ports get sshd --host lab
 
 | 键 | 写入位置 | 取值与用途 |
 |---|---|---|
-| `host` | 机器级 `/etc/dotm/config.toml` | 本机预设的逻辑 host 名，对所有账号和 SSH 部署生效。缺省时沿用已建立的绑定，尚未绑定时按系统 hostname 选择本机配置。 |
-| `aur_user` | 机器级 `/etc/dotm/config.toml` | 本机调用 `paru` 构建 AUR 软件包时使用的非 `root` 账号（可选；未设置时按[软件包管理](system-resources.md#packages)规则回退）。 |
-| `repo` | 当前账号的用户配置 | 发起端默认使用的配置仓库绝对路径。在 dotm 仓库或其子目录中执行时优先使用所在工作区，离开仓库时才使用此项。两处都没有可用工作区时，提示进入仓库或设置 `repo`。 |
+| `host` | 机器级 `/etc/dotm/.current/config.toml` | 本机预设的逻辑 host 名，对所有账号和 SSH 部署生效。缺省时沿用已建立的绑定，尚未绑定时按系统 hostname 选择本机配置。 |
+| `aur_user` | 机器级 `/etc/dotm/.current/config.toml` | 本机调用 `paru` 构建 AUR 软件包时使用的非 `root` 账号（可选；未设置时按[软件包管理](system-resources.md#packages)规则回退）。 |
+| `repo` | 当前账号的用户配置 | 配置仓库的绝对路径。在工作区之外运行时，可用此项优先于系统工作区。 |
 | `jobs` | 当前账号的用户配置 | 一次批量操作中同时处理的主机数上限，取正整数，默认 4，设为 1 时依次处理。 |
+
+`plan` 等发起端命令、`config` 和 Fish 主机名补全共用工作区查找顺序。先从当前目录向上选取最近的工作区，再检查用户设置的 `repo`，最后检查 `/etc/dotm`。有效工作区有 `hosts/` 目录或 `hosts.rb` 文件。三处都没有可用工作区时，需要工作区的命令提示进入仓库或设置 `repo`。
 
 用户配置位于 `$XDG_CONFIG_HOME/dotm/config.toml`，未设置或为空时使用 `~/.config/dotm/config.toml`。每个键有固定归属。读取配置时若发现键写错文件、名称未知或值无效，指出文件和键。部署时特权服务执行目标侧操作，读取配置仓库和用户设置的进程始终使用发起账号。SSH 收包的目标端只需机器级设置。
 
 ```toml
-# /etc/dotm/config.toml
+# /etc/dotm/.current/config.toml
 host = "lab"
 aur_user = "alice"
 ```
@@ -117,7 +119,7 @@ repo = "/home/alice/dotfiles"
 jobs = 4
 ```
 
-直接运行 `dotm config` 显示有效值及其来源，包括 host 是手工预设、已绑定还是取自系统 hostname。`dotm config set <键> <值>` 和 `dotm config unset <键>` 按键选择文件，在成功校验后原子保存该项，保留同文件内的其他设置。修改 `/etc/dotm/config.toml` 时，`dotm` 组账号在启用 `dotm.socket` 后可自动通过 `/run/dotm/dotm.sock` 完成写入，否则需要 `root` 权限；用户级设置由当前账号自行维护。
+直接运行 `dotm config` 显示有效值及其来源。`host` 标注手工预设、绑定或系统 hostname。`repo` 显示选中的实际路径，并标注「当前工作区」、用户配置文件路径或「系统工作区」。`dotm config set <键> <值>` 和 `dotm config unset <键>` 按键选择文件，在成功校验后原子保存该项，保留同文件内的其他设置。修改 `/etc/dotm/.current/config.toml` 时，`dotm` 组账号在启用 `dotm.socket` 后可自动通过 `/run/dotm/dotm.sock` 完成写入，否则需要 `root` 权限。用户级设置由当前账号自行维护。
 
 系统文件保存 host 预设，SQLite 保存首次实际应用建立的绑定。`config unset host` 只在应用锁保护下清除 TOML 中的键，不因机器已绑定而拒绝。手工编辑 TOML 后若预设与绑定冲突，`plan` 和 `apply` 报告两个名称并停止。SSH 地址继续由仓库根目录的 `hosts.rb` 管理，默认编辑器沿用 `VISUAL` 和 `EDITOR`。
 
@@ -260,6 +262,7 @@ jobs = 4
 | `modules/<名称>.rb` 或 `modules/<名称>/module.rb` | module 入口。通过 `use_module "@/名称"` 启用。名称支持目录分层，配套文件放在 `modules/<名称>/`。 |
 | 工作区内的其他 `.rb` 文件 | 可作为导入声明的目标，通过 `include_file` 从入口显式执行。拆分声明的 `source:` 与 `template(...)` 均相对于声明文件所在目录。 |
 | `keys/dotm.pub` 与工作区内的 `.age` 文件 | 唯一的工作区公钥与各路径下的敏感项密文。[age 敏感配置与密钥](secrets.md#secrets) |
+| `.current/` | 系统工作区保留的本机运行目录。Git 工作区在根 `.gitignore` 添加 `/.current/`。[工作区载荷和运行文件](install.md#installed-workspace) |
 
 ```ruby
 # hosts.rb
@@ -288,7 +291,7 @@ packages "git", "ripgrep"
 
 从配置工作区直接运行 `dotm plan`、`dotm apply` 或 `dotm build` 即按本机规则选择配置。首次部署有两种用法：
 
-* **手动指定。** 在本机运行一次 `dotm config set host lab`，将 `lab` 写入 `/etc/dotm/config.toml` 的 `host` 项。命令只保存名称。首次应用建立绑定前，可以再次运行命令更正名称。
+* **手动指定。** 在本机运行一次 `dotm config set host lab`，将 `lab` 写入 `/etc/dotm/.current/config.toml` 的 `host` 项。命令只保存名称。首次应用建立绑定前，可以再次运行命令更正名称。
 * **按系统主机名选择。** 没有预设或既有绑定时，直接使用操作系统返回的完整 hostname 作为逻辑 host 名。例如 hostname 为 `arch-lab` 时，从当前工作区查找 `hosts/arch-lab.rb` 或 `hosts/arch-lab/host.rb`。按原名精确匹配，保留域名部分。
 
 两种用法均要求恰好存在一个配置入口。找不到时，报错列出选用的名称和查找过的两条路径。尚未绑定时提示可用 `dotm config set host <名称>` 指定配置；已绑定时提示检查当前工作区中该名称的入口。若两份入口同时存在，则列出冲突路径，提示只保留一份。已显式指定名称时，即使用系统 hostname 可以找到其他配置，也要报告指定入口的问题。

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::build::{BuildError, BuildErrorKind, Evaluation, FileData, FileFragment, Inputs};
 use crate::bundle::sha256;
+use crate::config::WORKSPACE_CURRENT;
 use crate::secrets::path_error;
 
 pub(super) mod transaction;
@@ -55,6 +56,7 @@ fn reserved_component(component: &OsStr) -> bool {
 
 fn valid_workspace_path(path: &str) -> bool {
     !path.contains(['\0', '\r', '\n'])
+        && !Path::new(path).starts_with(WORKSPACE_CURRENT)
         && path
             .split('/')
             .all(|part| !matches!(part, "" | "." | "..") && !reserved_component(OsStr::new(part)))
@@ -163,7 +165,8 @@ pub(super) fn ciphertext_paths(
             check()?;
             let entry = entry?;
             let name = entry.file_name();
-            if reserved_component(&name) {
+            if reserved_component(&name) || path.as_os_str().is_empty() && name == WORKSPACE_CURRENT
+            {
                 continue;
             }
             let file_type = entry.file_type()?;

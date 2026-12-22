@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -13,18 +13,21 @@ use dotm::bundle::{
     self, ACCOUNT_SUDOERS, BOOT_SYSTEMD_CAPABILITY, BlobData, BlobFragment, BundleError,
     DISKS_FSTAB_CAPABILITY, InstallationBundle, VerifiedBundle,
 };
+use dotm::config::SYSTEM_WORKSPACE;
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::{Builder, NamedTempFile, TempDir};
 
 use super::InstallArgs;
+use super::repository::RepositoryPayload;
 use crate::disk_cli::{self, DiskError, EvaluatedLayout, Layout, ScriptSources};
 
 mod age_tools;
 
 pub(super) const DSL: &str = "src/install_cli/declarations.rb";
 const PREFLIGHT: &str = "src/install_cli/preflight.sh";
+pub(super) const REPOSITORY_ARCHIVE: &str = "repo.tar.zst";
 pub(super) const DEFAULT_ARCH_MIRROR: &str =
     "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch";
 pub(super) const MODULES: &[(&str, &str)] = &[
@@ -44,6 +47,7 @@ pub(super) const MODULES: &[(&str, &str)] = &[
     ("online.sh", "src/install_cli/online.sh"),
     ("recovery.sh", "src/install_cli/recovery.sh"),
     ("installer.py", "src/install_cli/installer.py"),
+    ("repository.py", "src/install_cli/repository.py"),
     ("mounts.py", "src/install_cli/mounts.py"),
     ("install_state.py", "src/install_cli/install_state.py"),
     ("runtime.sh", "src/install_cli/runtime.sh"),
@@ -115,6 +119,28 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new(".")),
     )?;
+    let mut staged = Builder::new()
+        .prefix(".dotm-install-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&parent)?;
+    let description = staged.path().join("description");
+    DirBuilder::new().mode(0o700).create(&description)?;
+    let mut excluded = vec![
+        parent.join(output.file_name().unwrap()),
+        staged.path().to_owned(),
+    ];
+    if let Some(resource_output) = &resource_output {
+        excluded.push(parent.join(resource_output.file_name().unwrap()));
+    }
+    let private_identity = identity
+        .as_deref()
+        .and_then(|path| fs::canonicalize(path).ok());
+    let repository = RepositoryPayload::capture(
+        &workspace,
+        &description.join(REPOSITORY_ARCHIVE),
+        &excluded,
+        private_identity.as_deref(),
+    )?;
 
     let mut scripts = ScriptSources::default();
     let mut evaluated = match disk_cli::evaluate_layout(&workspace, host, Some(DSL), &mut scripts) {
@@ -131,6 +157,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     };
     io::stderr().lock().write_all(&built.logs)?;
     check_inputs(&workspace, &built, &evaluated)?;
+    check_repository_inputs(&repository, &workspace, &built, &evaluated)?;
     default_esp_masks(&mut evaluated.layout);
     let layout = &evaluated.layout;
     let mut install = evaluated
@@ -155,6 +182,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     install["host"] = json!(host);
     install["arch_mirror"] = json!(&arch_mirror);
     install["bundle_sha256"] = json!(bundle_sha);
+    record_repository(&mut install, &repository);
     install["age_recipient"] = json!(built.verified.manifest.age_recipient);
     install["resource_manifest_sha256"] = Value::Null;
     install["resource_archive_sha256"] = Value::Null;
@@ -168,12 +196,6 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
     let secrets = secret_blobs(&built.verified);
     install["secret_blobs"] = json!(secrets);
 
-    let mut staged = Builder::new()
-        .prefix(".dotm-install-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(&parent)?;
-    let description = staged.path().join("description");
-    DirBuilder::new().mode(0o700).create(&description)?;
     for (name, path) in MODULES {
         let source = scripts.read(path)?;
         create_staged_file(&description.join(name))?.write_all(source.as_bytes())?;
@@ -193,6 +215,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         "validate installation mount layout",
     )?;
     write_json(&description.join("install.json"), &install)?;
+    validate_repository(&description)?;
     create_staged_file(&description.join("disk-data.sh"))?
         .write_all(disk_cli::script_data(host, layout).as_bytes())?;
 
@@ -213,6 +236,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         boot_packages,
         channel,
         &arch_mirror,
+        repository.git,
     )?;
     write_json(&description.join("requirements.json"), &requirements)?;
     if requirements["rust"]
@@ -251,6 +275,7 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         "network.json",
         "disk-data.sh",
         "bundle.tar.zst",
+        REPOSITORY_ARCHIVE,
     ];
     payload.extend(MODULES.iter().map(|(name, _)| *name));
     if let Some(recipient) = &built.verified.manifest.age_recipient {
@@ -288,7 +313,11 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         None
     };
     let mut output_file = NamedTempFile::new_in(staged.path())?;
-    render(&mut output_file, &description, &payload, preflight)?;
+    {
+        let mut buffered = BufWriter::new(&mut output_file);
+        render(&mut buffered, &description, &payload, preflight)?;
+        buffered.flush()?;
+    }
     output_file
         .as_file()
         .set_permissions(fs::Permissions::from_mode(0o700))?;
@@ -306,6 +335,13 @@ pub(super) fn run(options: InstallArgs) -> io::Result<u8> {
         check_inputs(&workspace, &built, &evaluated)?;
         recheck_evaluators(&workspace, host, &built, &evaluated, &mut scripts)?;
         scripts.check_current()?;
+        recheck_repository(
+            &repository,
+            &workspace,
+            &description.join(REPOSITORY_ARCHIVE),
+            &excluded,
+            private_identity.as_deref(),
+        )?;
         publish_outputs(
             &directory,
             &mut staged,
@@ -372,6 +408,67 @@ pub(super) fn check_inputs(
             "workspace inputs changed during installation script generation",
         ))
     }
+}
+
+pub(super) fn record_repository(install: &mut Value, repository: &RepositoryPayload) {
+    install["repository_sha256"] = json!(repository.sha256);
+    install["repository_git"] = json!(repository.git);
+}
+
+pub(super) fn validate_repository(description: &Path) -> io::Result<()> {
+    checked(
+        Command::new("python3")
+            .arg("-I")
+            .arg(description.join("repository.py"))
+            .arg("validate")
+            .arg(description)
+            .stdout(Stdio::from(nix::unistd::dup(io::stderr())?))
+            .status()?,
+        "validate embedded configuration repository",
+    )
+}
+
+pub(super) fn recheck_repository(
+    repository: &RepositoryPayload,
+    workspace: &Path,
+    archive: &Path,
+    excluded: &[PathBuf],
+    private_identity: Option<&Path>,
+) -> io::Result<()> {
+    if file_sha256(archive)? != repository.sha256 {
+        return Err(io::Error::other(
+            "安装器配置仓库载荷 SHA-256 在发布前发生变化",
+        ));
+    }
+    repository.recheck(workspace, excluded, private_identity)
+}
+
+pub(super) fn check_repository_inputs(
+    repository: &RepositoryPayload,
+    workspace: &Path,
+    built: &InstallationBundle,
+    evaluated: &EvaluatedLayout,
+) -> io::Result<()> {
+    let require = |path: &Path| {
+        if repository.contains(path) {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "无法嵌入构建所需的工作区路径 {path:?}；请检查 Git 忽略规则和安装器产物路径"
+            )))
+        }
+    };
+    for path in built
+        .inputs
+        .read_files
+        .keys()
+        .chain(evaluated.read_files.keys())
+    {
+        require(Path::new(path))?;
+    }
+    built
+        .inputs
+        .check_workspace_tree_entries(workspace, require)
 }
 
 pub(super) fn recheck_evaluators(
@@ -491,7 +588,10 @@ pub(super) fn check_resource_conflicts(
             "/var/lib/dotm/disk-binding.json".to_owned(),
             "installation disk binding",
         ),
-        ("/etc/dotm/age/keys.txt".to_owned(), "installation identity"),
+        (
+            SYSTEM_WORKSPACE.to_owned(),
+            "embedded configuration repository",
+        ),
         ("/etc/passwd".to_owned(), "installation accounts"),
         ("/etc/shadow".to_owned(), "installation accounts"),
         ("/etc/group".to_owned(), "installation accounts"),
@@ -523,6 +623,12 @@ pub(super) fn check_resource_conflicts(
         "/run/systemd/system",
     ];
     for mount in layout.mounts.iter().filter(|mount| mount.path != "none") {
+        if Path::new(&mount.path).starts_with(SYSTEM_WORKSPACE) {
+            return Err(io::Error::other(format!(
+                "installation path conflict: mount {} declared at {layout_source} overlaps {SYSTEM_WORKSPACE}",
+                mount.path,
+            )));
+        }
         let name = dotm::build::systemd_path_escape(&mount.path);
         for unit_root in unit_roots {
             for suffix in ["mount", "automount"] {
@@ -829,9 +935,13 @@ pub(super) fn requirements(
     boot_packages: Vec<String>,
     channel: &str,
     arch_mirror: &str,
+    repository_git: bool,
 ) -> io::Result<(Value, BTreeSet<String>)> {
     let mut packages = boot_packages.into_iter().collect::<BTreeSet<_>>();
     packages.extend(["base".to_owned(), "archlinux-keyring".to_owned()]);
+    if repository_git {
+        packages.insert("git".to_owned());
+    }
     let mut aur = BTreeSet::new();
     let mut rust = Vec::new();
     for partition in &layout.partitions {
@@ -895,6 +1005,7 @@ pub(super) fn requirements(
     let mut capabilities = vec![
         format!("bundle-v{}", bundle.manifest.format_version),
         "install-apply-v1".to_owned(),
+        "installed-workspace".to_owned(),
     ];
     if bundle.manifest.age_recipient.is_some() {
         capabilities.push("workspace-age-key".to_owned());
@@ -1169,17 +1280,30 @@ fn render(
     // A separate literal and digest for each fixed basename limit the bootstrap
     // to writing exactly those files, without a general archive extractor.
     writeln!(output, "install_payload() {{")?;
+    // Keep base64 lines aligned to 57 input bytes and stream large archives.
+    let mut chunk = [0; 57 * 1024];
+    let mut encoded = [0; 76 * 1024];
     for name in payload {
-        let bytes = fs::read(description.join(name))?;
-        let digest = Sha256::digest(&bytes);
+        let mut file = File::open(description.join(name))?;
+        let mut digest = Sha256::new();
+        let mut remaining = io::copy(&mut file, &mut digest)?;
+        let digest = digest.finalize();
+        file.rewind()?;
         writeln!(
             output,
             "    install_payload_file '{name}' '{digest:x}' <<'DOTM_INSTALL_FILE' || return"
         )?;
-        let encoded = STANDARD.encode(bytes);
-        for line in encoded.as_bytes().chunks(76) {
-            output.write_all(line)?;
-            writeln!(output)?;
+        while remaining > 0 {
+            let size = remaining.min(chunk.len() as u64) as usize;
+            file.read_exact(&mut chunk[..size])?;
+            let written = STANDARD
+                .encode_slice(&chunk[..size], &mut encoded)
+                .expect("input buffer fits base64 output");
+            for line in encoded[..written].chunks(76) {
+                output.write_all(line)?;
+                writeln!(output)?;
+            }
+            remaining -= size as u64;
         }
         writeln!(output, "DOTM_INSTALL_FILE")?;
     }

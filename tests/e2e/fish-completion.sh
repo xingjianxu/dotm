@@ -287,6 +287,8 @@ expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced
 expect_candidates 'dotm installer build --host ' lab lab-link lab-nested
 cd "$scratch/outside"
 expect_candidates 'dotm build --host ' other
+expect_candidates 'dotm plan --host ' other
+expect_candidates 'dotm installer build-image --host ' other
 printf 'repo = [\n' > "$XDG_CONFIG_HOME/dotm/config.toml"
 expect_candidates 'dotm build --host '
 rm -- "$XDG_CONFIG_HOME/dotm/config.toml"

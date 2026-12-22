@@ -20,7 +20,7 @@ use crate::bundle::{BlobContent, VerifiedBundle};
 use super::resolve::{self, Candidate, Rank, ResolvedResource};
 use super::{DesiredKind, DesiredResource, Issue, Plan, Source, TargetUser};
 
-const SYSTEM_FILE: &str = "/etc/dotm/environment/exec.json";
+const SYSTEM_FILE: &str = "/etc/dotm/.current/environment/exec.json";
 const USER_FILE: &str = ".local/state/dotm/environment.json";
 
 type EnvDeclaration = Declaration<BlobContent>;

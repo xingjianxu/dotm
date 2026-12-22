@@ -238,7 +238,7 @@ fn looks_like_old_artifact(path: &Path) -> bool {
         || path == Path::new("/etc/environment.d/60-dotm-system.conf")
         || path.ends_with("environment.d/70-dotm-user.conf")
         || path == Path::new("/etc/pam.d/dotm-env-session")
-        || path.starts_with("/etc/dotm/environment/pam")
+        || path.starts_with(super::super::pam::DATA)
         || path
             .file_name()
             .is_some_and(|name| name == "60-dotm-environment.conf")
@@ -246,8 +246,8 @@ fn looks_like_old_artifact(path: &Path) -> bool {
                 .parent()
                 .and_then(Path::extension)
                 .is_some_and(|extension| extension == "d")
-        || path
-            .parent()
-            .is_some_and(|parent| parent.ends_with("dotm/environment/units"))
-            && encoded_name()
+        || path.parent().is_some_and(|parent| {
+            parent == systemd::Manager::system().unit_values_dir()
+                || parent.ends_with(systemd::USER_UNIT_VALUES_SUBDIR)
+        }) && encoded_name()
 }

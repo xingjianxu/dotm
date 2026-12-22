@@ -37,10 +37,11 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 }
 
 pub(super) fn safe_relative(path: &Path) -> bool {
-    path.to_str().is_some_and(|path| {
-        path.split('/')
-            .all(|part| !matches!(part, "" | "." | ".." | ".git") && !part.contains('\0'))
-    })
+    !path.starts_with(dotm::config::WORKSPACE_CURRENT)
+        && path.to_str().is_some_and(|path| {
+            path.split('/')
+                .all(|part| !matches!(part, "" | "." | ".." | ".git") && !part.contains('\0'))
+        })
 }
 
 pub(super) fn inspect(root: &File, path: &Path) -> io::Result<Expected> {

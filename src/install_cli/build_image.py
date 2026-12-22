@@ -602,12 +602,7 @@ def write_repart_configs(root, plan):
 
 
 def write_target_identity(root, identity_path):
-    target = root / "etc/dotm/age/keys.txt"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(target.parent.parent, 0o755)
-    os.chmod(target.parent, 0o700)
-    os.chown(target.parent.parent, 0, 0)
-    os.chown(target.parent, 0, 0)
+    target = root / "etc/dotm/.current/age.txt"
     data = Path(identity_path).read_bytes()
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".dotm-", delete=False) as handle:
         pending = Path(handle.name)
@@ -819,6 +814,7 @@ def build_image(args):
         require(bool(re.fullmatch(r"[0-9a-f]{64}", resource_sha)),
                 f"无法从 resources_install 读取有效的清单 SHA-256")
         run(["python3", "-I", description / "installer.py", "packages", resources, root_dir])
+        run(["python3", "-I", description / "repository.py", "install", description, root_dir])
 
         write_snapper_configs(root_dir, layout)
         write_repart_configs(root_dir, plan)
@@ -857,6 +853,14 @@ def build_image(args):
              root_dir, boot_plan_dir, "--no-variables"])
 
         prepare_repart_copy_sources(root_dir, plan)
+        run(["python3", "-I", description / "repository.py", "verify", description, root_dir])
+        if identity_path.is_file():
+            target_identity = root_dir / "etc/dotm/.current/age.txt"
+            info = target_identity.lstat()
+            require(stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid,
+                    stat.S_IMODE(info.st_mode), info.st_nlink) == (0, 0, 0o600, 1)
+                    and target_identity.read_bytes() == identity_path.read_bytes(),
+                    "目标系统工作区私钥不一致或权限不安全")
         run(["sync", "-f", boot_dir])
         run(["sync", "-f", root_dir])
         for target in reversed(mounted):

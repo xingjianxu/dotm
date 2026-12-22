@@ -2,13 +2,22 @@ use std::env;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use nix::errno::Errno;
+use nix::fcntl::{OFlag, openat};
+use nix::sys::stat::{Mode, mkdirat};
+use nix::unistd::{Gid, Group, fchown, geteuid};
 use toml_edit::{DocumentMut, Item};
 
 use crate::build::{self, BuildErrorKind};
 use crate::state::{ReadBindingError, StatePaths};
+use crate::target::{descriptor_path, open_parent};
+
+pub const SYSTEM_WORKSPACE: &str = "/etc/dotm";
+pub const WORKSPACE_CURRENT: &str = ".current";
+pub const SYSTEM_CURRENT: &str = "/etc/dotm/.current";
 
 #[derive(Debug)]
 pub enum Error {
@@ -76,7 +85,7 @@ pub struct ConfigPaths {
 }
 
 impl ConfigPaths {
-    pub const MACHINE: &str = "/etc/dotm/config.toml";
+    pub const MACHINE: &str = "/etc/dotm/.current/config.toml";
 
     pub fn from_environment() -> Result<Self, Error> {
         let base = match env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
@@ -153,10 +162,23 @@ impl ConfigPaths {
         let parent = path
             .parent()
             .ok_or_else(|| Error::Io(io::Error::other("configuration path has no parent")))?;
-        if item.is_some() {
-            create_config_dir(parent, scope).map_err(|error| path_error(parent, error))?;
-        }
-        let directory = match File::open(parent) {
+        let is_system = *path == Path::new(Self::MACHINE);
+        let open_directory = || {
+            if is_system {
+                let directory = if item.is_some() {
+                    ensure_current_dir()?
+                } else {
+                    open_current_dir()?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?
+                };
+                File::open(descriptor_path(&directory))
+            } else {
+                if item.is_some() {
+                    create_config_dir(parent, scope)?;
+                }
+                File::open(parent)
+            }
+        };
+        let directory = match open_directory() {
             Ok(directory) => directory,
             Err(error) if error.kind() == io::ErrorKind::NotFound && item.is_none() => {
                 return Ok(());
@@ -167,7 +189,15 @@ impl ConfigPaths {
         directory
             .lock()
             .map_err(|error| path_error(parent, error))?;
-        let (mut document, mode) = read_document(path)?;
+        let anchored_parent = is_system.then(|| descriptor_path(&directory));
+        let anchored_path = anchored_parent
+            .as_ref()
+            .map(|parent| parent.join(path.file_name().expect("config file name")));
+        let (mut document, mode) = if let Some(file) = &anchored_path {
+            read_system_document(path, file)?
+        } else {
+            read_document(path)?
+        };
         let changed = match item {
             Some(item) => {
                 document[key.name()] = item;
@@ -182,11 +212,12 @@ impl ConfigPaths {
                 Scope::User => 0o600,
             });
             replace_config(
-                parent,
-                path,
+                anchored_parent.as_deref().unwrap_or(parent),
+                anchored_path.as_deref().unwrap_or(path),
                 &directory,
                 document.to_string().as_bytes(),
                 mode,
+                is_system,
             )
             .map_err(|error| path_error(path, error))?;
         }
@@ -228,7 +259,28 @@ impl UserSettings {
                 source: WorkspaceSource::Config,
             }));
         }
-        Ok(None)
+        let installed = Path::new(SYSTEM_WORKSPACE);
+        let workspace = fs::read_dir(installed)
+            .map_err(|error| path_error(installed, error))
+            .and_then(|_| is_workspace(installed));
+        match workspace {
+            Ok(true) => Ok(Some(Workspace {
+                root: installed.to_owned(),
+                source: WorkspaceSource::Installed,
+            })),
+            Ok(false) => Ok(None),
+            Err(Error::Io(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::NotADirectory
+                        | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -240,7 +292,17 @@ pub struct Settings {
 
 /// Target-only operations need machine settings even without a user's TOML.
 pub fn load_machine(path: &Path) -> Result<MachineSettings, Error> {
-    let (document, _) = read_document(path)?;
+    let (document, _) = if path == Path::new(ConfigPaths::MACHINE) {
+        let Some(parent) = open_current_dir().map_err(|error| path_error(path, error))? else {
+            return Ok(MachineSettings::default());
+        };
+        read_system_document(
+            path,
+            &descriptor_path(&parent).join(path.file_name().expect("config file name")),
+        )?
+    } else {
+        read_document(path)?
+    };
     Ok(parse_settings(&document, path, Scope::Machine)?.machine)
 }
 
@@ -248,6 +310,7 @@ pub fn load_machine(path: &Path) -> Result<MachineSettings, Error> {
 pub enum WorkspaceSource {
     CurrentDirectory,
     Config,
+    Installed,
 }
 
 #[derive(Debug)]
@@ -480,9 +543,27 @@ fn parse_value(settings: &mut Settings, path: &Path, key: Key, value: &Item) -> 
 }
 
 fn read_document(path: &Path) -> Result<(DocumentMut, Option<u32>), Error> {
+    parse_document(path, File::open(path))
+}
+
+fn read_system_document(path: &Path, anchored: &Path) -> Result<(DocumentMut, Option<u32>), Error> {
+    let file = crate::target::open_regular(anchored).and_then(|file| {
+        let metadata = file.metadata()?;
+        if metadata.uid() != 0 || metadata.gid() != 0 || metadata.mode() & 0o7777 != 0o644 {
+            return Err(io::Error::other("expected root:root and mode 0644"));
+        }
+        Ok(file)
+    });
+    parse_document(path, file)
+}
+
+fn parse_document(
+    path: &Path,
+    file: io::Result<File>,
+) -> Result<(DocumentMut, Option<u32>), Error> {
     use std::io::Read;
 
-    let mut file = match File::open(path) {
+    let mut file = match file {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok((DocumentMut::new(), None));
@@ -506,6 +587,108 @@ fn read_document(path: &Path) -> Result<(DocumentMut, Option<u32>), Error> {
     Ok((document, Some(mode)))
 }
 
+const DIRECTORY_FLAGS: OFlag = OFlag::O_PATH
+    .union(OFlag::O_DIRECTORY)
+    .union(OFlag::O_NOFOLLOW)
+    .union(OFlag::O_CLOEXEC);
+
+pub(crate) fn system_workspace_group() -> io::Result<Gid> {
+    Group::from_name("dotm")?
+        .map(|group| group.gid)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "system group dotm does not exist"))
+}
+
+fn protected_directory(directory: &File, path: &Path, root_group: bool) -> io::Result<()> {
+    let metadata = directory.metadata()?;
+    if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 || root_group && metadata.gid() != 0 {
+        let requirement = if root_group {
+            "root:root"
+        } else {
+            "root ownership"
+        };
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} requires {requirement} and no group or other write access",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn protect_system_parent(directory: &File, path: &Path) -> io::Result<()> {
+    if path.starts_with(SYSTEM_CURRENT) {
+        protected_directory(directory, path, true)?;
+    } else if path == Path::new(SYSTEM_WORKSPACE) {
+        protected_directory(directory, path, false)?;
+    }
+    Ok(())
+}
+
+fn open_system_directory(parent: &File, path: &Path, root_group: bool) -> io::Result<Option<File>> {
+    let name = path.file_name().expect("system directory name");
+    match openat(parent, name, DIRECTORY_FLAGS, Mode::empty()) {
+        Ok(fd) => {
+            let directory = File::from(fd);
+            protected_directory(&directory, path, root_group)?;
+            Ok(Some(directory))
+        }
+        Err(Errno::ENOENT) => Ok(None),
+        Err(Errno::ELOOP | Errno::ENOTDIR) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: expected a real directory", path.display()),
+        )),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn open_current_dir() -> io::Result<Option<File>> {
+    open_parent(Path::new(ConfigPaths::MACHINE))
+}
+
+pub(crate) fn ensure_current_dir() -> io::Result<File> {
+    if let Some(directory) = open_current_dir()? {
+        return Ok(directory);
+    }
+    if !geteuid().is_root() {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    let workspace = Path::new(SYSTEM_WORKSPACE);
+    let etc = open_parent(workspace)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    protected_directory(&etc, Path::new("/etc"), false)?;
+    let directory = if let Some(directory) = open_system_directory(&etc, workspace, false)? {
+        directory
+    } else {
+        create_system_directory(&etc, workspace, system_workspace_group()?, 0o751)?
+    };
+    create_system_directory(
+        &directory,
+        Path::new(SYSTEM_CURRENT),
+        Gid::from_raw(0),
+        0o755,
+    )
+}
+
+fn create_system_directory(parent: &File, path: &Path, gid: Gid, mode: u32) -> io::Result<File> {
+    let name = path.file_name().expect("system directory name");
+    let created = match mkdirat(parent, name, Mode::S_IRWXU) {
+        Ok(()) => true,
+        Err(Errno::EEXIST) => false,
+        Err(error) => return Err(error.into()),
+    };
+    let directory = open_system_directory(parent, path, !created && gid.as_raw() == 0)?
+        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    if created {
+        let opened = File::open(descriptor_path(&directory))?;
+        fchown(&opened, None, Some(gid))?;
+        opened.set_permissions(fs::Permissions::from_mode(mode))?;
+        opened.sync_all()?;
+        File::open(descriptor_path(parent))?.sync_all()?;
+    }
+    Ok(directory)
+}
+
 fn create_config_dir(parent: &Path, scope: Scope) -> io::Result<()> {
     if scope == Scope::User {
         return fs::create_dir_all(parent);
@@ -526,9 +709,13 @@ fn replace_config(
     directory: &File,
     bytes: &[u8],
     mode: u32,
+    is_system: bool,
 ) -> io::Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(bytes)?;
+    if is_system {
+        fchown(temporary.as_file(), None, Some(Gid::from_raw(0)))?;
+    }
     temporary
         .as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;

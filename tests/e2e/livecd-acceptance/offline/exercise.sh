@@ -226,12 +226,50 @@ exercise() (
     [[ $(< "$work/top/@home/dotm-t2-retry") == 'first attempt' ]]
     [[ $(< "$work/top/@root/var/tmp/dotm-t2-initialize") == initialize ]]
     stat -c '%u:%g:%i' "$work/top/@home/t2rust" > "$work/after-failure.home"
+    local etc=$work/top/@root/etc
+    local repository=$etc/dotm
+    stat -c '%i' "$repository" > "$work/after-failure.repo"
+    stat -c '%i:%u:%g:%a' "$repository/.current" > "$work/after-failure.current"
+    sha256sum < "$repository/.current/age.txt" > "$work/after-failure.age"
     umount -- "$work/top"
 
     cp -- "$state/report.json" "$work/failed-report.json"
     reject_unchanged wrong-resume-device unlock '重装状态属于其他布局、设备绑定或受保护介质' \
         "${installer[@]}" --offline --device system=/dev/vdb --work-dir "$work" --state "$state" --resume
     cmp -- "$state/report.json" "$work/failed-report.json"
+
+    mount -t btrfs -o subvolid=5 /dev/vda2 "$work/top"
+    printf '%s\n' 'runtime state kept during resume' > "$repository/.current/resume-marker"
+    umount -- "$work/top"
+    for name in directory symlink; do
+        mount -t btrfs -o subvolid=5 /dev/vda2 "$work/top"
+        if [[ $name == directory ]]; then
+            printf '%s\n' 'administrator data' > "$repository/marker"
+        else
+            mv -- "$repository" "$etc/acceptance-repo-original"
+            ln -s acceptance-repo-original "$repository"
+        fi
+        stat -c '%i:%F' -- "$repository" > "$work/repo-conflict.before"
+        umount -- "$work/top"
+        reject_unchanged "resume-repo-$name" resume '/etc/dotm' \
+            "${installer[@]}" "${options[@]}" --state "$state" --resume
+        grep -F '冲突' "$work/resume-repo-$name.log"
+        cmp -- "$state/report.json" "$work/failed-report.json"
+        mount -t btrfs -o subvolid=5 /dev/vda2 "$work/top"
+        cmp -- "$work/repo-conflict.before" <(stat -c '%i:%F' -- "$repository")
+        if [[ $name == directory ]]; then
+            [[ $(< "$repository/marker") == 'administrator data' ]]
+            rm -- "$repository/marker"
+        else
+            [[ $(readlink -- "$repository") == acceptance-repo-original ]]
+            rm -- "$repository"
+            mv -- "$etc/acceptance-repo-original" "$repository"
+        fi
+        [[ $(< "$repository/.current/resume-marker") == 'runtime state kept during resume' ]]
+        cmp -- "$work/after-failure.age" <(sha256sum < "$repository/.current/age.txt")
+        umount -- "$work/top"
+    done
+
     launch resume resume "${installer[@]}" "${options[@]}" --state "$state" --resume
     check_report "$state/report.json"
     jq -e --arg id "$id" '.install_id == $id and .stage == "complete" and .status == "succeeded" and
@@ -244,6 +282,11 @@ exercise() (
     mount -t btrfs -o ro,rescue=nologreplay,subvolid=5 /dev/vda2 "$work/top"
     cmp -- "$work/after-failure.volumes" <(volume_identity "$work/top")
     cmp -- "$work/after-failure.home" <(stat -c '%u:%g:%i' "$work/top/@home/t2rust")
+    cmp -- "$work/after-failure.repo" <(stat -c '%i' "$repository")
+    cmp -- "$work/after-failure.current" <(stat -c '%i:%u:%g:%a' "$repository/.current")
+    cmp -- "$work/after-failure.age" <(sha256sum < "$repository/.current/age.txt")
+    [[ $(< "$repository/.current/resume-marker") == 'runtime state kept during resume' ]]
+    [[ ! -e $repository/.current/builder-marker ]]
     [[ $(< "$work/top/@root/var/tmp/dotm-t2-retry") == retry ]]
     [[ $(< "$work/top/@root/var/tmp/dotm-t2-initialize") == initialize ]]
     [[ ! -e "$work/top/@root/var/tmp/dotm-t2-skipped" ]]
@@ -309,10 +352,10 @@ exercise() (
     install -d -m 0700 -- "$handoff"
     install -m 0600 -- "$input/offline.sh" "$input/ordinary-bundle.tar.zst" \
         "$input/expected-sha" "$input/expected-version" "$input/generator.sha256" \
-        "$fixture/checks.sh" "$fixture/verify.sh" "$handoff/"
+        "$input/repository.sh" "$fixture/checks.sh" "$fixture/verify.sh" "$handoff/"
     printf '%s\n' "$root_snapshot" > "$handoff/root-snapshot"
     printf '%s\n' "$home_snapshot" > "$handoff/home-snapshot"
-    grep -Fx '0:0:600' <(stat -c '%u:%g:%a' "$work/target/etc/dotm/age/keys.txt")
+    grep -Fx '0:0:600' <(stat -c '%u:%g:%a' "$work/target/etc/dotm/.current/age.txt")
     [[ ! -e $work/target/var/lib/dotm/install-resources ]]
     umount -- "$work/target"
     assert_unmounted

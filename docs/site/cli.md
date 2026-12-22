@@ -34,7 +34,7 @@ dotm installer build-image --host <名称> [--output <镜像路径>] [--mirror <
 
 `build-image` 需在原生 Arch Linux x86_64 管理机运行。本机启用 `dotm.socket` 且当前账号属于 `dotm` 组时自动经 `/run/dotm/dotm.sock` 构建（免 `sudo`），否则需使用 `sudo` 以 root 身份运行；默认生成当前目录下的 `install-<名称>.raw`（归调用者所有、权限 `0600`）。 [裸盘镜像与 systemd-repart](./install.md#build-image)
 
-默认脚本为当前目录下的 `install-<名称>.sh`，默认直接使用最新的 TUNA pacman 镜像源（`https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`）。可用 `--mirror` 在构建时修改默认镜像源（也可在主机 `install do` 块中通过 `mirror` 声明，或在 LiveCD 上通过脚本的 `--mirror` / `DOTM_ARCH_MIRROR` 覆盖）。`--offline` 还会生成配对软件归档，需在原生 Arch Linux x86_64 管理机执行。默认从 `/etc/dotm/age/keys.txt` 读取待嵌入的工作区私钥，也可用 `--identity` 指定其他文件。`--no-identities` 要求在 LiveCD 提供工作区私钥。在 LiveCD 上运行 `bash SCRIPT --help` 查看预览、镜像源、设备绑定、保留或重建、工作目录和恢复选项。 [Arch LiveCD 安装](./install.md)
+默认脚本为当前目录下的 `install-<名称>.sh`，默认直接使用最新的 TUNA pacman 镜像源（`https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`）。可用 `--mirror` 在构建时修改默认镜像源（也可在主机 `install do` 块中通过 `mirror` 声明，或在 LiveCD 上通过脚本的 `--mirror` / `DOTM_ARCH_MIRROR` 覆盖）。`--offline` 还会生成配对软件归档，需在原生 Arch Linux x86_64 管理机执行。默认从 `/etc/dotm/.current/age.txt` 读取待嵌入的工作区私钥，也可用 `--identity` 指定其他文件。`--no-identities` 要求在 LiveCD 提供工作区私钥。在 LiveCD 上运行 `bash SCRIPT --help` 查看预览、镜像源、设备绑定、保留或重建、工作目录和恢复选项。 [Arch LiveCD 安装](./install.md)
 
 ## 核心部署命令：`plan`、`apply`、`build`
 
@@ -113,22 +113,24 @@ dotm config unset <键>          # 清除指定项，恢复默认行为
 ```
 
 dotm 有两份可选的 TOML 配置文件（默认值够用时两份文件均可省略）：
-- **机器级配置**：`/etc/dotm/config.toml`（`dotm` 组账号启用 `dotm.socket` 后可直接运行 `dotm config set host lab`，否则需要 root 权限）
+- **机器级配置**：`/etc/dotm/.current/config.toml`（`dotm` 组账号启用 `dotm.socket` 后可直接运行 `dotm config set host lab`，否则需要 root 权限）
 - **用户级配置**：`$XDG_CONFIG_HOME/dotm/config.toml`，未设置时为 `~/.config/dotm/config.toml`
 
 ### 全部配置键
 
 | 键名 | 所属文件 | 作用与取值 |
 | --- | --- | --- |
-| `host` | `/etc/dotm/config.toml` | 为本机预设逻辑主机名，对所有账号和 SSH 部署生效。 |
-| `aur_user` | `/etc/dotm/config.toml` | 本机调用 `paru` 构建 AUR 包时使用的非 `root` 账号。 |
-| `repo` | 用户级配置 | 在配置仓库目录之外运行 `dotm` 时默认使用的工作区绝对路径。 |
+| `host` | `/etc/dotm/.current/config.toml` | 为本机预设逻辑主机名，对所有账号和 SSH 部署生效。 |
+| `aur_user` | `/etc/dotm/.current/config.toml` | 本机调用 `paru` 构建 AUR 包时使用的非 `root` 账号。 |
+| `repo` | 用户级配置 | 工作区绝对路径。在工作区目录之外运行时，优先于 `/etc/dotm`。 |
 | `jobs` | 用户级配置 | 批量部署多台主机时的最大并发数（正整数，默认 `4`，设为 `1` 则逐台串行）。 |
+
+`dotm config` 显示实际使用的工作区路径及来源，可用于核对 `dotm plan` 和 Fish 补全将读取哪个工作区。 [工作区查找顺序](./usage.md#workspace-discovery) · [已有机器的旧路径](./install.md#previous-system-paths)
 
 ### TOML 文件示例
 
 ```toml
-# /etc/dotm/config.toml
+# /etc/dotm/.current/config.toml
 host = "lab"
 aur_user = "alice"
 ```
@@ -167,9 +169,9 @@ dotm key <import|export> <路径> [--identity <私钥路径>]
 dotm decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
 ```
 
-`key init` 初始化仓库的一对密钥，`key public` 输出公钥，`key import` 导入单个私钥，`key export` 输出口令加密副本，`key rotate` 换钥并重新加密本仓库所有敏感项。私钥文件默认是 `/etc/dotm/age/keys.txt`。用 `--identity` 指定的文件是 `init`、`import` 的写入目标，或 `export`、`rotate` 的私钥来源。需要的口令从终端输入。
+`key init` 初始化仓库的一对密钥，`key public` 输出公钥，`key import` 导入单个私钥，`key export` 输出口令加密副本，`key rotate` 换钥并重新加密本仓库所有敏感项。私钥文件默认是 `/etc/dotm/.current/age.txt`。用 `--identity` 指定的文件是 `init`、`import` 的写入目标，或 `export`、`rotate` 的私钥来源。需要的口令从终端输入。
 
-`decrypt` 解密 `.age` 密文或加密 `.bak` 备份。默认使用 `/etc/dotm/age/keys.txt`（`dotm` 组账号启用 `dotm.socket` 时免 `sudo` 通过本地特权服务解密）并把原始字节写到标准输出。可用 `-i`（`--identity`）指定单个私钥或加密导出，用 `-o`（`--output`）以调用方权限写入新文件。
+`decrypt` 解密 `.age` 密文或加密 `.bak` 备份。默认使用 `/etc/dotm/.current/age.txt`（`dotm` 组账号启用 `dotm.socket` 时免 `sudo` 通过本地特权服务解密）并把原始字节写到标准输出。可用 `-i`（`--identity`）指定单个私钥或加密导出，用 `-o`（`--output`）以调用方权限写入新文件。
 
 ### 管理仓库中的敏感项
 
@@ -190,7 +192,7 @@ dotm secret remove <密文路径>
 dotm env exec -- <程序> [参数...]
 ```
 
-读取目标机已部署的系统和当前用户环境变量快照（含 `PATH` 规则），叠加到当前继承环境后直接 `exec` 启动指定程序。不依赖 Ruby 和配置仓库，可在纯目标机直接运行。
+读取 `/etc/dotm/.current/environment/exec.json` 和当前用户已部署的环境变量快照（含 `PATH` 规则），叠加到当前继承环境后直接 `exec` 启动指定程序。纯目标机也可直接运行。
 
 ## 退出码与 `--json` 输出
 
@@ -222,7 +224,7 @@ source ./completions/dotm.fish
 
 支持的智能补全包括：
 - 所有子命令、选项和本地文件路径。
-- `--host` 和 `dotm config set host` 会自动从当前工作区（或 `repo` 设置）读取主机名候选。
+- `--host` 和 `dotm config set host` 从 dotm 选中的工作区读取主机名候选，包括安装器部署的 `/etc/dotm`。
 - `plan`、`apply`、`build` 和 `ports` 列表会补全 `--color` 和颜色模式。`plan` 和 `apply` 也补全 `--verbose`。
 - `dotm ports` 会补全 `get`。列表查询可重复补全 `--host`，`--json` 只补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会运行 Ruby。
 - `dotm disk` 补全 `generate` 和 `prepare-packages`，提供逻辑主机名、离线包目录、Arch 基线目录和输出路径的候选。

@@ -335,7 +335,7 @@ install_check_key_path() {
 }
 
 install_preflight_key() {
-    local logical=/etc/dotm/age/keys.txt row path expect=0
+    local logical=/etc/dotm/.current/age.txt row path expect=0
     row=$(reinstall_path_mount "$logical") || return
     if (( INSTALL_LEVEL >= 3 )); then
         expect=1
@@ -349,13 +349,74 @@ install_preflight_key() {
 }
 
 install_key() {
-    local path="$INSTALL_ROOT/etc/dotm/age/keys.txt"
+    local path="$INSTALL_ROOT/etc/dotm/.current/age.txt"
     install_check_key_path "$path" || return
     if [[ $INSTALL_IDENTITY && ! -e $path ]]; then
-        install -d -m 0700 -- "${path%/*}" || return
         install_metadata write "$path" <"$INSTALL_IDENTITY" || return
     fi
     install_check_key_path "$path" 1
+}
+
+install_open_repository_inspection() {
+    local row=$1 part=${M_PART[$1]} disk=${P_DISK[${M_PART[$1]}]}
+    INSTALL_REPO_INSPECTION_SUBVOL=''
+    if reinstall_mount_ready "$row"; then
+        reinstall_open_inspection "$row" || return 2
+        return 0
+    fi
+    if [[ ! ${VERIFIED_PATH[part]:-} ]]; then
+        # A whole-disk rebuild omits the old partitions from the regular
+        # inventory. Inspect the old contents when the layout still identifies
+        # the repository's partition. Keep the replacement inventory intact.
+        local binding
+        binding=$(
+            {
+                compute_layout "$disk"
+                verify_table "$disk"
+                verify_filesystem "$part"
+                printf '%s %s %s\n' "${VERIFIED_PATH[part]}" "${VERIFIED_NUMBER[part]}" "${VERIFIED_UUID[part]}"
+            } 2>/dev/null
+        ) || return 1
+        local -a VERIFIED_PATH=() VERIFIED_NUMBER=() VERIFIED_UUID=()
+        read -r "VERIFIED_PATH[$part]" "VERIFIED_NUMBER[$part]" "VERIFIED_UUID[$part]" <<< "$binding"
+    fi
+    # An older matching Btrfs partition may not contain the declared subvolume.
+    # Inspect the path under the top level so an absent source is distinguishable.
+    reinstall_open_partition "$part" / ro || return 2
+    INSTALL_REPO_INSPECTION_SUBVOL=${M_SUBVOL[row]:+${M_SUBVOL[row]}/}
+}
+
+install_preflight_repository() {
+    local logical=/etc/dotm row group_row physical gid status
+    local -a options=()
+    row=$(reinstall_path_mount "$logical") || return
+    group_row=$(reinstall_path_mount /etc/group) || return
+    if install_open_repository_inspection "$group_row"; then
+        physical=$(reinstall_mount_relative "$group_row" /etc/group) || return
+        gid=$(python3 -I "$INSTALL_DIR/repository.py" group "$CLEANUP_TEMP" \
+            "$INSTALL_REPO_INSPECTION_SUBVOL${physical#"$CLEANUP_TEMP/"}") ||
+            return
+        reinstall_close_inspection
+        if [[ $gid ]]; then options+=("$gid"); fi
+    else
+        status=$?
+        (( status == 1 )) || return "$status"
+    fi
+    if (( INSTALL_LEVEL >= 3 )); then options+=(--required); fi
+    if install_open_repository_inspection "$row"; then
+        physical=$(reinstall_mount_relative "$row" "$logical") || return
+        python3 -I "$INSTALL_DIR/repository.py" preflight "$INSTALL_DIR" "$CLEANUP_TEMP" \
+            "$INSTALL_REPO_INSPECTION_SUBVOL${physical#"$CLEANUP_TEMP/"}" "${options[@]}" || return
+        reinstall_close_inspection
+    else
+        status=$?
+        (( status == 1 )) || return "$status"
+        if (( INSTALL_LEVEL >= 3 )); then
+            install_error "无法检查目标仓库 $logical"
+            return 1
+        fi
+        return 0
+    fi
 }
 
 install_target_state() {
@@ -608,6 +669,7 @@ install_run() {
         install_check_homes '' || return
     fi
 
+    install_preflight_repository || return
     install_preflight_key || return
     install_preflight_state || return
     INSTALL_BATCH=$(mktemp -d -- "$INSTALL_WORK_BASE/dotm-stage.XXXXXXXX") || return
@@ -660,6 +722,7 @@ install_run() {
     install_login_preflight || return
     if ((!resume)); then install_record_state || return; fi
     reinstall_confirm
+    install_preflight_repository || return
     install_preflight_state || return
     INSTALL_STATE_ACTIVE=1
 
@@ -685,7 +748,7 @@ install_run() {
     done
 
     if (( INSTALL_LEVEL >= 3 )); then
-        install_check_key_path "$INSTALL_ROOT/etc/dotm/age/keys.txt" 1 || return
+        install_check_key_path "$INSTALL_ROOT/etc/dotm/.current/age.txt" 1 || return
     fi
     if [[ ! -f $INSTALL_BOOT_PLAN/bound.json ]]; then
         boot_bind "$INSTALL_ROOT" "$INSTALL_BOOT_PLAN" "${DEVICE_PATH[REINSTALL_SYSTEM_DISK]}" >/dev/null || return
@@ -703,6 +766,7 @@ install_run() {
     fi
     if ((INSTALL_LEVEL < 3)); then
         install_stage configure || return
+        python3 -I "$INSTALL_DIR/repository.py" install "$INSTALL_DIR" "$INSTALL_ROOT" || return
         install_metadata fstab "$INSTALL_ROOT" "$INSTALL_DIR/fstab.expected" write || return
         install_disk_binding write || return
         if (( ${#S_NAME[@]} )); then setup_installed_snapper "$INSTALL_ROOT" "$INSTALL_STATE/disk" || return; fi
@@ -724,7 +788,8 @@ install_run() {
     install_metadata fstab "$INSTALL_ROOT" "$INSTALL_DIR/fstab.expected" verify || return
     install_disk_binding verify || return
     install_metadata login-verify "$INSTALL_ROOT" "$INSTALL_LOGIN_ACCOUNT" || return
-    install_check_key_path "$INSTALL_ROOT/etc/dotm/age/keys.txt" 1 || return
+    python3 -I "$INSTALL_DIR/repository.py" verify "$INSTALL_DIR" "$INSTALL_ROOT" || return
+    install_check_key_path "$INSTALL_ROOT/etc/dotm/.current/age.txt" 1 || return
     boot_verify "$INSTALL_ROOT" "$INSTALL_BOOT_PLAN" >/dev/null || return
     install_sync_target || return
     INSTALL_STAGE=cleanup

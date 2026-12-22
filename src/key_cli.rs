@@ -33,7 +33,7 @@ pub(super) enum KeyCommand {
 
 #[derive(Args)]
 pub(super) struct KeyIdentity {
-    /// 指定 age 私钥文件（默认 /etc/dotm/age/keys.txt）
+    /// 指定 age 私钥文件（默认 /etc/dotm/.current/age.txt）
     #[arg(long, value_name = "PATH", value_parser = path_without_dash())]
     identity: Option<PathBuf>,
 }

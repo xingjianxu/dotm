@@ -7,6 +7,8 @@ phase=${1:-}
 scenario=${2:-}
 host=t2$scenario
 fixture=/root/t2
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$here/repository.sh"
 boot_binding=/var/lib/dotm/boot-binding.json
 trap 'printf "%s %s failed at %s:%s (exit %s)\n" "$phase" "$scenario" "${BASH_SOURCE[0]##*/}" "$LINENO" "$?" >&2' ERR
 
@@ -32,15 +34,16 @@ prepare() (
     export HOME="$workspace/home" TMPDIR="$workspace/tmp"
     export XDG_CONFIG_HOME="$workspace/config" XDG_CACHE_HOME="$workspace/cache"
     export XDG_DATA_HOME="$workspace/data" XDG_STATE_HOME="$workspace/state"
-    mkdir -m 0700 -- "$HOME" "$TMPDIR" "$workspace/hosts"
-    cd -- "$workspace"
+    mkdir -m 0700 -- "$HOME" "$TMPDIR"
+    mkdir -p -- "$workspace/project/hosts"
+    cd -- "$workspace/project"
     cat > "hosts/$host.rb" <<RUBY
 install do
   dotm_channel :latest
 end
 boot bootloader: :systemd_boot, kernel_params: %w[console=ttyS0,115200n8]
 use_module "system/base", hostname: "$host", kernel_modules: ["bridge"]
-packages "jq"
+packages "jq", "sudo"
 systemd.enable "serial-getty@ttyS0.service", scope: :system
 for_system do
   file "/etc/dotm-t2-firmware", content: "$host system\n", mode: 0o644
@@ -64,6 +67,8 @@ use_module "network/networkmanager", connections: {
 }
 use_module "network/nftables", role: :host
 RUBY
+    prepare_repository "$PWD"
+    dirty_repository "$PWD"
     mkdir -- "$output"
     "$dotm" installer build --host "$host" --output "$output/install-$host.sh" --no-identities
     "$dotm" build --host "$host" > "$workspace/build.json"
@@ -145,7 +150,7 @@ stage_target_checks() (
     arch-chroot "$target" dotm --version
     install -d -m 0700 -- "$target$fixture"
     install -m 0600 -- "$input/firmware.sh" "$input/ordinary-bundle.tar.zst" \
-        "$input/expected-sha" "$input/expected-version" "$target$fixture/"
+        "$input/expected-sha" "$input/expected-version" "$input/repository.sh" "$target$fixture/"
     local -a packages=("$input"/kernel/linux-*.pkg.tar.zst)
     local kernel=${packages[0]}
     [[ ${#packages[@]} == 1 && -f $kernel && -f $kernel.sig ]]
@@ -208,7 +213,7 @@ exercise() (
 check_system() {
     [[ $EUID == 0 && -f /etc/arch-release && ! -e /run/archiso &&
        ! -e /dev/sr0 && ! -e /dev/sr1 && $(uname -n) == "$host" ]]
-    [[ -z $(command -v ruby || :) && -z $(command -v gh || :) && ! -e /etc/dotm/hosts ]]
+    [[ -z $(command -v ruby || :) && -z $(command -v gh || :) && ! -e /root/hosts ]]
     [[ $(blkid -p -s PTTYPE -o value /dev/vda) == "$layout" ]]
     check_disks
     check_network_devices
@@ -308,6 +313,8 @@ upgrade_kernel() {
 verify() {
     check_system
     check_online
+    check_repository /etc/dotm main
+    (cd / && dotm config | grep -F /etc/dotm | grep -F '系统工作区')
     verify_ordinary
     upgrade_kernel
     printf 'T2-VERIFY-OK %s\n' "$scenario"

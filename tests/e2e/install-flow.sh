@@ -416,7 +416,7 @@ exercise() {
     [[ $(< "$check/@root/var/tmp/dotm-i1-retries") == retry ]]
     stat -c '%u:%g:%i' "$check/@home/autorecover" | cmp - "$work/after-failure.home"
     [[ ! -e $check/@root/var/tmp/dotm-i1-skipped ]]
-    [[ $(stat -c '%a %u:%g' "$check/@root/etc/dotm/age/keys.txt") == '600 0:0' ]]
+    [[ $(stat -c '%a %u:%g' "$check/@root/etc/dotm/.current/age.txt") == '600 0:0' ]]
     [[ ! -e /run/dotm-i1-service ]]
     [[ -z $(grep -l -E 'AGE-SECRET-KEY-|\$6\$[A-Za-z0-9./]+\$' \
         "$work"/*.log "$work/failed-report.json" "$state/report.json") ]]
@@ -479,7 +479,7 @@ verify() {
     [[ $(< /home/i1-retained) == retained-from-first-attempt ]]
     [[ $(< /var/tmp/dotm-i1-initialized) == init && $(< /var/tmp/dotm-i1-retries) == retry ]]
     [[ ! -e /var/tmp/dotm-i1-skipped ]]
-    [[ -z $(command -v ruby) && ! -e /etc/dotm/hosts ]]
+    [[ -z $(command -v ruby) && -d /etc/dotm/hosts && ! -e /root/hosts ]]
     [[ -z $(find /etc/systemd/system /usr/lib/systemd/system -iname '*dotm*install*' -print -quit) ]]
     snapper --no-dbus list-configs | tee /run/dotm-i1-snapper.txt
     grep -Eq '^root[[:space:]|]+/[[:space:]]*$' /run/dotm-i1-snapper.txt

@@ -96,7 +96,7 @@ for path in sys.argv[2:]:
 assert changes[sys.argv[2]]['backup_path'] == sys.argv[2] + '.bak.1', changes[sys.argv[2]]
 PY
 state_hash() { on_b 'sudo -n sha256sum /var/lib/dotm/state/state.db'; }
-key=/etc/dotm/age/keys.txt
+key=/etc/dotm/.current/age.txt
 record 0 state-before state_hash
 record 0 missing-key on_b "sudo -n mv '$key' '$key.away'"
 record 3 plan-no-key on_a 'dotm plan --host lab --json'

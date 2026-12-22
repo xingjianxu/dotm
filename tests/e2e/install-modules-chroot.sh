@@ -109,7 +109,7 @@ export XDG_CACHE_HOME=$work/cache XDG_CONFIG_HOME=$work/config
 cd "$workspace"
 "$root/usr/bin/age-keygen" -o "$work/keys.txt" 2> "$work/age-keygen.err"
 "$root/usr/bin/age-keygen" -y "$work/keys.txt" > keys/dotm.pub
-install -D -o root -g root -m 0600 "$work/keys.txt" "$root/etc/dotm/age/keys.txt"
+install -D -o root -g root -m 0600 "$work/keys.txt" "$root/etc/dotm/.current/age.txt"
 rm "$work/keys.txt"
 wifi_marker=fixture-private-install-wifi
 record 0 seed-wifi "$initiator_dotm" secret set secrets/install-wifi.age <<< "$wifi_marker"

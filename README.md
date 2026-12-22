@@ -47,6 +47,8 @@ makepkg -si
 
 在工作区用 `dotm installer build --host lab` 生成主机安装脚本。在原生 Arch 管理机可加 `--offline` 一并准备配套软件。安装目标以 64 位 UEFI 启动，并将本轮新建或重建的 GPT ESP 挂载到 `/boot`。进入 Arch LiveCD 后先运行 `bash install-lab.sh plan` 检查方案，再运行脚本、绑定目标设备并确认擦除范围。安装器会在首次启动前应用主机配置，完成后提示移除介质并重启。 [LiveCD 安装与恢复](https://xingjianxu.github.io/dotm/install.html)
 
+LiveCD 脚本和 `dotm installer build-image` 生成的裸盘镜像都会将构建所用的配置工作区安装到 `/etc/dotm`。装机后用 `dotm config` 核对路径和来源。当前目录及其上级没有工作区时，dotm 优先使用有效的用户 `repo` 设置，其次使用系统工作区。系统设置、私钥和生成的系统环境文件保存在 `/etc/dotm/.current/`。Git 工作区在根 `.gitignore` 添加 `/.current/`。 [装机后的工作区](https://xingjianxu.github.io/dotm/install.html#installed-workspace)
+
 ## 快速开始
 
 在尚未预设或绑定 dotm 主机名的机器上，用已加入 `dotm` 组的账号运行下列命令。 [准备本机特权服务](https://xingjianxu.github.io/dotm/usage.html#privileged-socket)示例以当前 hostname 为配置名，在当前用户的家目录写入一个测试文件。
@@ -88,7 +90,7 @@ dotm import /etc/example/app.conf hosts/lab.rb
 
 ## 管理敏感配置
 
-在配置仓库运行 `dotm key init` 生成仓库密钥，或用 `dotm key import <路径>` 导入已有私钥。私钥默认写入 `/etc/dotm/age/keys.txt`。普通用户可以用 `--identity <私钥路径>` 指定仓库外的可写位置。用 `dotm secret set <密文路径.age>` 加密内容，通过 `secret("密文路径.age")` 从声明文件所在目录引用。用 `@/` 可从工作区根目录引用。部署时将同一私钥安装到目标机的 `/etc/dotm/age/keys.txt`。[敏感配置](https://xingjianxu.github.io/dotm/secrets.html)
+在配置仓库运行 `dotm key init` 生成仓库密钥，或用 `dotm key import <路径>` 导入已有私钥。私钥默认写入 `/etc/dotm/.current/age.txt`。普通用户可以用 `--identity <私钥路径>` 指定仓库外的可写位置。用 `dotm secret set <密文路径.age>` 加密内容，通过 `secret("密文路径.age")` 从声明文件所在目录引用。用 `@/` 可从工作区根目录引用。部署时将同一私钥安装到目标机的 `/etc/dotm/.current/age.txt`。[敏感配置](https://xingjianxu.github.io/dotm/secrets.html)
 
 ## 文档与反馈
 

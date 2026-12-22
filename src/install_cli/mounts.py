@@ -26,10 +26,11 @@ STATE_DB_DIR = DOTM_STATE_ROOT + "/state"
 BOOT_BINDING = DOTM_STATE_ROOT + "/boot-binding.json"
 LOGIN_SHELLS = DOTM_STATE_ROOT + "/login-shells.db"
 INSTALL_LOCK = DOTM_STATE_ROOT + "/install.lock"
+REPOSITORY = "/etc/dotm"
 PACMAN_LOCAL = "/var/lib/pacman/local"
 PACMAN_KEYRING = "/etc/pacman.d/gnupg"
 BOOT_UPDATE_WANTS = "/etc/systemd/system/sysinit.target.wants"
-REQUIRED_WRITE = ("/", "/etc", "/etc/dotm/age", "/etc/pacman.d", "/etc/pacman.d/hooks",
+REQUIRED_WRITE = ("/", "/etc", REPOSITORY, "/etc/pacman.d", "/etc/pacman.d/hooks",
                   PACMAN_KEYRING, "/etc/systemd/system", BOOT_UPDATE_WANTS, "/usr", "/usr/bin", "/usr/lib", "/var",
                   "/var/lib", "/var/lib/pacman", PACMAN_LOCAL, DOTM_STATE_ROOT,
                   "/var/log", "/var/cache", "/var/cache/pacman", "/var/cache/pacman/pkg",
@@ -85,9 +86,9 @@ class Layout:
                         f"不能单独挂载 {path!r}，{reserved!r} 为 Arch 或 chroot 保留路径")
             for reserved in (STATE_DB_DIR, "/etc/fstab", "/etc/passwd", "/etc/shadow",
                              DOTM_STATE_ROOT + "/disk-binding.json",
-                             "/etc/group", "/etc/gshadow", "/etc/dotm/age/keys.txt",
+                             "/etc/group", "/etc/gshadow",
                              BOOT_BINDING, LOGIN_SHELLS, BOOT_UPDATE_WANTS + "/systemd-boot-update.service",
-                             INSTALL_LOCK, "/var/lib/pacman/db.lck",
+                             INSTALL_LOCK, REPOSITORY, "/var/lib/pacman/db.lck",
                              "/var/log/pacman.log", RUST_STORE):
                 require(not underneath(path, reserved),
                         f"不能单独挂载 {path!r}，路径 {reserved!r} 由安装器管理")
@@ -248,6 +249,13 @@ def target_space(resources, directory, boot_directory):
     add(PACMAN_KEYRING, 8 * MIB)
     add("/var/log", 16 * MIB)
     add(DOTM_STATE_ROOT, 16 * MIB)
+    # Isolated space-budget fixtures can omit the installation description.
+    if (directory / "repository.py").is_file():
+        repository = runpy.run_path(str(directory / "repository.py"))
+        entries = repository["read_repository"](directory, optional=True)
+        if entries is not None:
+            # Account for the repository root and its reserved runtime directory.
+            add(REPOSITORY, 2 * BLOCK + sum(aligned(entry.size) for entry in entries.values()))
     esp = boot["esp"]
     # Native pacman hooks place generated kernels and initramfs on the ESP.
     add("/boot", esp["minimum_bytes"])

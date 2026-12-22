@@ -8,6 +8,7 @@ use crate::cli::{nonempty_without_dash, path_without_dash};
 
 mod build_image;
 mod generate;
+mod repository;
 
 #[derive(Subcommand)]
 pub(super) enum InstallerCommand {
@@ -34,7 +35,7 @@ pub(super) struct InstallArgs {
     /// 不将工作区私钥嵌入安装器
     #[arg(long)]
     no_identities: bool,
-    /// 指定用于嵌入安装器的 age 私钥文件（默认 /etc/dotm/age/keys.txt）
+    /// 指定用于嵌入安装器的 age 私钥文件（默认 /etc/dotm/.current/age.txt）
     #[arg(long, value_name = "PATH", value_parser = path_without_dash(), conflicts_with = "no_identities")]
     identity: Option<PathBuf>,
 }
@@ -53,7 +54,7 @@ pub(super) struct BuildImageArgs {
     /// 不将工作区私钥写入镜像
     #[arg(long)]
     no_identities: bool,
-    /// 指定用于写入镜像的 age 私钥文件（默认 /etc/dotm/age/keys.txt）
+    /// 指定用于写入镜像的 age 私钥文件（默认 /etc/dotm/.current/age.txt）
     #[arg(long, value_name = "PATH", value_parser = path_without_dash(), conflicts_with = "no_identities")]
     identity: Option<PathBuf>,
 }

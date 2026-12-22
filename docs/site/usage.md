@@ -111,6 +111,8 @@ dotfiles/
 
 磁盘声明随主机维护。可用 `dotm disk provision` [在本机分区和格式化](./disks.md#local-provision)，也可以[生成离线安装脚本](./disks.md#准备脚本)。
 
+Git 工作区在根 `.gitignore` 添加 `/.current/`，为 `/etc/dotm` 下的本机运行文件保留该目录。 [装机后的工作区](./install.md#installed-workspace)
+
 ### 单文件写法与目录写法
 
 主机、feature 和 module 的入口都支持两种等价写法，可以根据复杂度自由混用：
@@ -123,10 +125,15 @@ dotfiles/
 1. **同一个名称只能选一种写法**。如果 `hosts/lab.rb` 和 `hosts/lab/host.rb` 同时存在，构建时会报错提醒你只保留一份。
 2. **配套文件目录位置相同**。无论你写的是 `features/editor.rb` 还是 `features/editor/feature.rb`，里面的 `source:` 和 `template(...)` 都默认从 `features/editor/` 目录查找文件。所以前期可以先用单文件，以后文件变多时再改成目录写法，内部路径完全不用改。
 
-### dotm 如何定位配置仓库
+### dotm 如何定位配置仓库 {#workspace-discovery}
 
-- 在配置仓库根目录或任意子目录下运行 `dotm` 时，它会自动向上查找包含 `hosts/` 或 `hosts.rb` 的目录作为当前工作区。
-- 如果想在系统的任意目录都能直接执行 `dotm`，可以设置一个默认仓库路径：
+dotm 按以下顺序查找工作区，选用第一个包含 `hosts/` 目录或 `hosts.rb` 文件的位置。
+
+1. 从当前目录向上查找，优先选择最近的工作区。
+2. 检查当前账号配置的 `repo` 绝对路径。
+3. 检查安装器部署的 `/etc/dotm`。
+
+用 `dotm config` 查看实际路径和来源。要在工作区外优先使用自己的仓库，可以配置 `repo`。
 
 ```bash
 dotm config set repo /home/alice/dotfiles
@@ -168,7 +175,7 @@ use_module "network/sshd"
    - **绑定之后，即使你以后修改了操作系统的 hostname，这台机器依然沿用原配置，不会意外切换。**
 3. **防止误部署**：
    - 一台机器同一时间只接受一个逻辑主机名管理。
-   - 如果本机已经绑定了 `lab`，无论是手动改错 `/etc/dotm/config.toml` 里的 `host`，还是从管理机误执行 `dotm apply --host workstation` 连到这台机器，dotm 都会在修改任何文件前报错停止，并列出冲突的两个名称。
+   - 如果本机已经绑定了 `lab`，无论是手动改错 `/etc/dotm/.current/config.toml` 里的 `host`，还是从管理机误执行 `dotm apply --host workstation` 连到这台机器，dotm 都会在修改任何文件前报错停止，并列出冲突的两个名称。
 
 随时可以运行 `dotm config` 查看当前机器生效的配置名及其来源（是手动预设、已绑定，还是取自系统 hostname）。
 
