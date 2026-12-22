@@ -9,6 +9,7 @@ use crate::cli::{nonempty_without_dash, path_without_dash};
 mod build_image;
 mod generate;
 mod repository;
+mod write_image;
 
 #[derive(Subcommand)]
 pub(super) enum InstallerCommand {
@@ -16,6 +17,8 @@ pub(super) enum InstallerCommand {
     Build(InstallArgs),
     /// 构建可直接 dd 写入新系统硬盘的裸盘镜像（首次启动通过 systemd-repart 扩容）
     BuildImage(BuildImageArgs),
+    /// 通过 SSH 将裸盘镜像写入救援环境中的整块磁盘
+    WriteImage(write_image::WriteImageArgs),
 }
 
 #[derive(Args)]
@@ -63,6 +66,7 @@ pub(super) fn run(command: InstallerCommand) -> io::Result<u8> {
     match command {
         InstallerCommand::Build(options) => generate::run(options),
         InstallerCommand::BuildImage(options) => build_image::run(options),
+        InstallerCommand::WriteImage(options) => write_image::run(options),
     }
 }
 

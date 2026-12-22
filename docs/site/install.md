@@ -104,6 +104,23 @@ sudo dd if=install-lab.raw of=/dev/<目标盘> bs=4M status=progress conv=fsync
 - 工作区已初始化密钥且未指定 `--no-identities` 时，镜像内默认包含 `root:root 0600` 的 `/etc/dotm/.current/age.txt`；若无敏感密文，可加 `--no-identities` 跳过。若配置中没有已设密码的可登录账户，构建时会在控制终端提示设置初始密码。
 - 构建过程使用 `EFI/BOOT/BOOTX64.EFI` 回退文件且不修改构建机自身的 UEFI NVRAM。
 
+<a id="write-image"></a>
+
+## 通过 SSH 写入裸盘镜像
+
+让远端主机从 Arch LiveCD 或 Linux 救援系统启动，使待覆盖的系统盘及其分区处于空闲状态。远端需要 Python 3、util-linux，以及 root SSH 登录或已有的 `sudo -n` 权限。发起端运行 `dotm` 和 OpenSSH 即可。
+
+先预检目标盘，再开始写入。以下示例通过 `root` 登录 OpenSSH 别名 `lab-rescue`，目标是远端整盘 `/dev/vda`。也可用远端的 `/dev/disk/by-id/` 整盘路径。
+
+```bash
+dotm installer write-image --image install-lab.raw --ssh root@lab-rescue --device /dev/vda --plan
+dotm installer write-image --image install-lab.raw --ssh root@lab-rescue --device /dev/vda
+```
+
+预检会显示磁盘路径、容量、可用的硬件标识和压缩模式。正式执行时，核对显示的目标，输入解析后的磁盘路径确认覆盖。自动化可显式传入 `--yes`。
+
+默认使用 `zstd` 压缩，要求远端提供 `zstd` 解压命令。可传 `--compression openssh` 使用 SSH 内置压缩，或传 `--compression none` 关闭压缩。镜像直接写入目标盘。成功返回后可以从该盘启动，由 `systemd-repart` 扩容。如果写入过程中断，目标盘可能只写入了部分数据，重新执行会从盘首开始。
+
 <a id="build-image-ssh"></a>
 
 ### 通过 SSH 远程写入镜像

@@ -154,7 +154,7 @@ fn commands_using_socket_privileges_reject_the_old_sudo_option() {
 }
 
 #[test]
-fn installer_help_lists_build_and_its_options() {
+fn installer_help_lists_commands_and_their_options() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
     let installer = run(root, &["installer", "--help"]);
@@ -166,6 +166,7 @@ fn installer_help_lists_build_and_its_options() {
         .collect();
     assert!(entries.contains(&"build"), "{help}");
     assert!(entries.contains(&"build-image"), "{help}");
+    assert!(entries.contains(&"write-image"), "{help}");
     assert!(!entries.contains(&"generate"), "{help}");
 
     let build = run(root, &["installer", "build", "--help"]);
@@ -188,6 +189,39 @@ fn installer_help_lists_build_and_its_options() {
         assert!(help.contains(option), "{help}");
     }
     assert!(!help.contains("--offline"), "{help}");
+
+    let write_image = run(root, &["installer", "write-image", "--help"]);
+    let help = successful_stdout(&write_image);
+    assert!(help.contains("用法: dotm installer write-image"), "{help}");
+    for option in [
+        "--image",
+        "--ssh",
+        "--device",
+        "--compression",
+        "--plan",
+        "--yes",
+    ] {
+        assert!(help.contains(option), "{help}");
+    }
+    for mode in ["zstd", "openssh", "none"] {
+        assert!(help.contains(mode), "{help}");
+    }
+    let base = [
+        "installer",
+        "write-image",
+        "--image",
+        "system.raw",
+        "--ssh",
+        "root@rescue",
+        "--device",
+        "/dev/vda",
+    ];
+    for invalid in [["--plan", "--yes"], ["--compression", "gzip"]] {
+        let mut arguments = base.to_vec();
+        arguments.extend(invalid);
+        let output = run(root, &arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+    }
 }
 
 #[test]

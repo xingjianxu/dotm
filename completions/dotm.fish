@@ -42,7 +42,7 @@ function __dotm_seen
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
             if test "$words[2]" = pull; and test "$word" = --secret
                 contains -- "$word" $argv; and return 0
-            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror --device
+            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror --device --image --ssh --compression
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -183,7 +183,7 @@ complete -c dotm -n __dotm_at -a diff -d 'Compare workspace and target files'
 complete -c dotm -n __dotm_at -a disk -d 'Provision local disks or generate offline disk scripts'
 complete -c dotm -n __dotm_at -a env -d 'Run with deployed environment variables'
 complete -c dotm -n __dotm_at -a import -d 'Import a file, directory or symlink'
-complete -c dotm -n __dotm_at -a installer -d 'Work with Arch LiveCD installers'
+complete -c dotm -n __dotm_at -a installer -d 'Build Arch installers and write disk images'
 complete -c dotm -n __dotm_at -a key -d 'Manage age identities'
 complete -c dotm -n __dotm_at -a plan -d 'Preview configuration changes'
 complete -c dotm -n __dotm_at -a ports -d 'Show resolved host ports'
@@ -212,9 +212,10 @@ complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; an
 __dotm_path_option '__dotm_options; and __dotm_action disk generate; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: disk-<host>.sh)'
 complete -c dotm -n '__dotm_options; and __dotm_action disk prepare-packages; and not __dotm_seen --output' -l output -x -a '(__dotm_directories)' -d 'Write offline packages to a new directory'
 
-complete -c dotm -n '__dotm_at installer; or __dotm_at installer build; or __dotm_at installer build-image' -s h -l help -d 'Show help'
+complete -c dotm -n '__dotm_at installer; or __dotm_at installer build; or __dotm_at installer build-image; or __dotm_at installer write-image' -s h -l help -d 'Show help'
 complete -c dotm -n '__dotm_at installer' -a build -d 'Build an Arch LiveCD installer for a host'
 complete -c dotm -n '__dotm_at installer' -a build-image -d 'Build a dd-ready raw GPT disk image with systemd-repart'
+complete -c dotm -n '__dotm_at installer' -a write-image -d 'Write a raw GPT disk image over SSH'
 complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names install-hosts)' -d 'Select a logical host'
 __dotm_path_option '__dotm_options; and __dotm_action installer build; and not __dotm_seen --output' '' -l output -d 'Set a new script path (default: install-<host>.sh)'
 complete -c dotm -n '__dotm_options; and __dotm_action installer build; and not __dotm_seen --offline' -l offline -d 'Prepare paired offline installation resources'
@@ -226,6 +227,12 @@ __dotm_path_option '__dotm_options; and __dotm_action installer build-image; and
 complete -c dotm -n '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen --mirror' -l mirror -x -d 'Set the Arch pacman mirror URL (default: TUNA)'
 __dotm_path_option '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen -- --identity --no-identities' '' -l identity -d 'Read the private key to embed'
 complete -c dotm -n '__dotm_options; and __dotm_action installer build-image; and not __dotm_seen -- --identity --no-identities' -l no-identities -d 'Do not embed the workspace private key in the image'
+__dotm_path_option '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --image' '' -l image -d 'Read a local raw GPT image'
+complete -c dotm -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --ssh' -l ssh -x -d 'Set the OpenSSH destination'
+complete -c dotm -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --device' -l device -x -d 'Set the remote whole-disk path'
+complete -c dotm -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --compression' -l compression -x -a 'zstd openssh none' -d 'Set transfer compression (default: zstd)'
+complete -c dotm -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen -- --plan --yes' -l plan -d 'Check the remote disk without writing'
+complete -c dotm -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen -- --plan --yes' -l yes -d 'Confirm writing the image to the specified disk'
 
 complete -c dotm -n '__dotm_at ports' -a get -d 'Get a host port value'
 complete -c dotm -n '__dotm_options; and __dotm_command build ports; and not __dotm_action ports get' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
