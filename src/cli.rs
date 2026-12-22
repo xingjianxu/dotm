@@ -34,7 +34,7 @@ pub(super) enum Command {
     /// 初始化本机磁盘、生成磁盘脚本或准备 Arch 软件包
     #[command(subcommand)]
     Disk(disk_cli::DiskCommand),
-    /// 生成 Arch LiveCD 安装器
+    /// 生成 Arch 安装器或构建、写入裸盘镜像
     #[command(subcommand)]
     Installer(install_cli::InstallerCommand),
     /// 查看或修改本地 dotm 设置

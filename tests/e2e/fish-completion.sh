@@ -109,7 +109,7 @@ expect_candidates 'dotm disk provision archive --host ' -dash lab lab-link lab-n
 expect_candidates 'dotm disk provision archive --host lab --device archive=/dev/vdb --' --plan
 expect_candidates 'dotm disk provision archive --device --'
 expect_candidates 'dotm disk provision archive --host lab --plan --' --device
-expect_candidates 'dotm installer ' build build-image
+expect_candidates 'dotm installer ' build build-image write-image
 expect_candidates 'dotm installer --' --help
 expect_candidates 'dotm installer build --' --help --host --identity --mirror --no-identities --offline --output
 expect_candidates 'dotm installer build-image --' --help --host --identity --mirror --no-identities --output
@@ -130,6 +130,13 @@ reject_candidate 'dotm installer build-image --identity identity.age --' --no-id
 reject_candidate 'dotm installer build-image --no-identities --' --identity
 reject_candidate 'dotm installer build-image --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --' --mirror
 expect_candidates 'dotm installer build-image --host lab --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --no-identities --output lab:config --'
+expect_candidates 'dotm installer write-image --' --compression --device --help --image --plan --ssh --yes
+require_candidate 'dotm installer write-image --image lab:con' lab:config
+expect_candidates 'dotm installer write-image --compression ' none openssh zstd
+expect_candidates 'dotm installer write-image --ssh '
+expect_candidates 'dotm installer write-image --device '
+expect_candidates 'dotm installer write-image --image lab:config --ssh rescue --device /dev/vda --compression openssh --plan --'
+reject_candidate 'dotm installer write-image --yes --' --plan
 for command in plan apply diff pull import; do
     reject_candidate "dotm $command --" --sudo
 done

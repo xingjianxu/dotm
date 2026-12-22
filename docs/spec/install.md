@@ -110,3 +110,21 @@ LiveCD 安装器在已核验目标挂载上生成并复核带 dotm 围栏的 fst
 - **引导与 NVRAM**：调用 `boot.py install/verify --no-variables` 安装 `systemd-boot`、`EFI/BOOT/BOOTX64.EFI` 回退文件及启动项，避免改动构建机自身的 UEFI NVRAM。
 - **私钥与登录**：工作区存在公钥且未传 `--no-identities` 时，默认与 `dotm installer build` 一致将私钥以 `root:root 0600` 写入镜像内 `/etc/dotm/.current/age.txt` 并给出安全提示；传 `--no-identities` 时跳过私钥写入，但配置若引用敏感密文则报错拒绝。若配置中不存在已设密码的可登录账户，经 `dotm.sock` 构建时先由客户端通过 `installer.py login-plan` 预判并在控制终端两次采集密码生成 sha512-crypt 哈希行随流传入，服务端校验文件属主、权限、账号与哈希格式后写入并复核；`root` 直跑且无预置哈希时直接在控制终端交互设置。
 - **冲突保留路径**：额外保留 `/etc/repart.d/` 和 `/etc/systemd/system/systemd-repart.service.d/`，避免主机声明与其冲突。
+
+<a id="write-image"></a>
+
+## 通过 SSH 写入裸盘镜像
+
+`dotm installer write-image --image <镜像> --ssh <目标> --device <整盘> [--compression zstd|openssh|none] [--plan | --yes]` 在发起端打开 `build-image` 生成的 512 字节逻辑扇区 GPT raw 普通文件，通过 SSH 将镜像流式写入远端整盘。命令可在任意目录运行。`--ssh` 接收 OpenSSH 别名、主机名或 IP，可带 `user@`。`--device` 是远端整盘的绝对路径，可使用 `/dev/disk/by-id/` 下的整盘别名。
+
+远端从 Arch LiveCD 或 Linux 救援系统启动，需要 Python 3、util-linux 及 root SSH 登录或现有的 `sudo -n` 授权。发起端随 SSH 命令携带写入程序。三种传输模式如下。
+
+| 模式 | 传输行为 |
+| --- | --- |
+| `zstd`（默认） | 由 dotm 在本地压缩，远端通过 `zstd` 解压并直接写盘。预检检查远端解压器。 |
+| `openssh` | 请求 OpenSSH 压缩，由 SSH 服务端协商。 |
+| `none` | 关闭 SSH 压缩，直接发送镜像字节。 |
+
+写盘前在同一 SSH 会话中以排他方式打开目标，核对整盘类型、占用情况、可写性、字节容量和逻辑扇区。展示目标、解析后的路径、容量、可用的型号和设备标识以及压缩模式后，默认通过本地控制终端输入解析后的路径确认。`--plan` 只读预检。`--yes` 跳过终端确认，仍执行预检。这两个选项互斥。
+
+确认后从偏移零开始写入，进度以未压缩字节数显示。发送和接收的镜像字节数一致、压缩流完整、远端同步落盘且 SSH 成功退出时才报告成功。开始写入后发生传输、解压或设备错误时返回非零，磁盘可能只写入了部分数据。重新执行会从盘首开始。写入范围为镜像本身，首次引导后由镜像内的 `systemd-repart.service` 扩容。

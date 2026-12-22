@@ -15,6 +15,7 @@
 | `dotm ports get` | 按名称读取一台主机的生效端口值，供脚本使用。 |
 | [`dotm installer build`](./install.md) | 生成一台主机的 Arch LiveCD 安装器及可选离线资源。 |
 | [`dotm installer build-image`](./install.md#build-image) | 构建可直接 `dd` 写入新硬盘、首次启动由 `systemd-repart` 扩容的裸盘镜像。 |
+| [`dotm installer write-image`](./install.md#write-image) | 通过 SSH 预检或写入远端救援环境中的整盘。 |
 | [`dotm disk`](#disk) | 重建本机硬盘、生成独立离线磁盘脚本或准备 Snapper 签名包集。 |
 | `dotm config` | 查看或修改本机与当前用户的本地配置。 |
 | [`dotm diff`](./import.md#pull) | 比较上次成功部署、工作区和实机的文件内容。 |
@@ -30,6 +31,7 @@
 ```bash
 dotm installer build --host <名称> [--output <脚本路径>] [--offline] [--mirror <URL>] [--identity <私钥路径> | --no-identities]
 dotm installer build-image --host <名称> [--output <镜像路径>] [--mirror <URL>] [--identity <私钥路径> | --no-identities]
+dotm installer write-image --image <镜像路径> --ssh <目标> --device <整盘路径> [--compression zstd|openssh|none] [--plan | --yes]
 ```
 
 `build-image` 需在原生 Arch Linux x86_64 管理机运行。本机启用 `dotm.socket` 且当前账号属于 `dotm` 组时自动经 `/run/dotm/dotm.sock` 构建（免 `sudo`），否则需使用 `sudo` 以 root 身份运行；默认生成当前目录下的 `install-<名称>.raw`（归调用者所有、权限 `0600`）。 [裸盘镜像与 systemd-repart](./install.md#build-image)
