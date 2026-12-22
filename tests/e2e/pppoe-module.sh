@@ -67,8 +67,8 @@ use_module "network/pppoe",
 RUBY
 }
 
-plan() { record "$1" "$2" on_a 'dotm plan --host lab --sudo --json'; }
-apply() { record "$1" "$2" on_a 'dotm apply --host lab --sudo --json'; }
+plan() { record "$1" "$2" on_a 'dotm plan --host lab --json'; }
+apply() { record "$1" "$2" on_a 'dotm apply --host lab --json'; }
 apply_withdrawals() {
     local label=$1 archive
     shift

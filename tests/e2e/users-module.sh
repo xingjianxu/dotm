@@ -90,7 +90,7 @@ print(*result)
 }
 apply_stage() {
     local role=$1 stage=$2
-    json_target 0 "$role-$stage-apply" "$role" apply --sudo
+    json_target 0 "$role-$stage-apply" "$role" apply
     record 0 "$role-$stage-state" state_bundle "$role"
 }
 
@@ -244,7 +244,7 @@ on_a "cat -- $(printf '%q' "$archive")" > "$out/initial.bundle"
 [[ $(sha256sum < "$out/initial.bundle" | cut -d' ' -f1) == "$initial_digest" ]]
 
 for role in a b; do
-    json_target 0 "$role-initial-plan" "$role" plan --sudo
+    json_target 0 "$role-initial-plan" "$role" plan
     jq -e '.hosts[0] |
       any(.accounts[]; .name == "dotmunew" and .create and
         (.creation.create_home == true) and
@@ -256,7 +256,7 @@ for role in a b; do
       any(.deferred_resources[]; .account == "dotmunew") and
       any(.login_shells[]; .name == "dotmunew" and .operation == "set" and .after == "/usr/bin/fish")
     ' "$out/$role-initial-plan.stdout" >/dev/null
-    record 0 "$role-initial-text-plan" dotm_target "$role" plan --sudo --bundle "$digest"
+    record 0 "$role-initial-text-plan" dotm_target "$role" plan --bundle "$digest"
     grep -Fq 'password after creation: update (redacted)' "$out/$role-initial-text-plan.stdout"
     apply_stage "$role" initial
     jq -e '.hosts[0] |
@@ -284,7 +284,7 @@ GUEST
 done
 
 for role in a b; do
-    json_target 0 "$role-idempotent-plan" "$role" plan --sudo
+    json_target 0 "$role-idempotent-plan" "$role" plan
     jq -e '.hosts[0] |
       (.accounts | length == 3) and
       all(.accounts[]; .create == false and
@@ -301,7 +301,7 @@ set -euo pipefail
 usermod -c 'Drifted' dotmuexist
 gpasswd -a dotmuexist dotmugrp2
 GUEST
-    json_target 0 "$role-drift-plan" "$role" plan --sudo
+    json_target 0 "$role-drift-plan" "$role" plan
     jq -e '.hosts[0].accounts[] | select(.name == "dotmuexist") |
       any(.attributes[]; .attribute == "comment" and .needs_change and
         .before == "Drifted" and .after == "Updated Exist") and
@@ -330,11 +330,11 @@ done
 write_manifest lock "$groups_empty" 'locked: true,'
 build_stage lock
 for role in a b; do
-    json_target 0 "$role-lock-plan" "$role" plan --sudo
+    json_target 0 "$role-lock-plan" "$role" plan
     jq -e '.hosts[0].accounts[] | select(.name == "dotmunew") |
       any(.attributes[]; .attribute == "locked" and .needs_change and .before == false and .after == true)
     ' "$out/$role-lock-plan.stdout" >/dev/null
-    record 0 "$role-lock-text-apply" dotm_target "$role" apply --sudo --bundle "$digest"
+    record 0 "$role-lock-text-apply" dotm_target "$role" apply --bundle "$digest"
     grep -Fq '账号 dotmunew: 已更新' "$out/$role-lock-text-apply.stdout"
     grep -Fq 'locked: false → true' "$out/$role-lock-text-apply.stdout"
     record 0 "$role-lock-state" state_bundle "$role"
@@ -350,19 +350,28 @@ done
 
 write_manifest shadow-privilege "$groups_empty" 'locked: false,' "$fish_shell" ''
 build_stage shadow-privilege
+restart_sockets() {
+    for role in a b; do
+        root_guest "$role" 'systemctl start dotm.socket' || true
+    done
+}
+trap restart_sockets EXIT
 for role in a b; do
+    root_guest "$role" 'systemctl stop dotm.socket'
     json_target 3 "$role-unprivileged-plan" "$role" plan
     jq -e '.hosts[0] | .status == "incomplete" and
       any(.incomplete_reasons[]; .message | contains("cannot read /etc/shadow"))
     ' "$out/$role-unprivileged-plan.stdout" >/dev/null
+    root_guest "$role" 'systemctl start dotm.socket'
 done
+trap - EXIT
 
 reject_stage() {
     local stage=$1 diagnostic=$2 role command
     build_stage "$stage"
     for role in a b; do
         for command in plan apply; do
-            json_target 4 "$role-$stage-$command" "$role" "$command" --sudo
+            json_target 4 "$role-$stage-$command" "$role" "$command"
             grep -Fq -- "$diagnostic" "$out/$role-$stage-$command.stdout" "$out/$role-$stage-$command.stderr"
         done
     done
@@ -420,7 +429,7 @@ done
 write_manifest withdraw "$groups_empty" 'locked: false,' ''
 build_stage withdraw
 for role in a b; do
-    json_target 0 "$role-withdraw-plan" "$role" plan --sudo
+    json_target 0 "$role-withdraw-plan" "$role" plan
     jq -e 'any(.hosts[0].login_shells[]; .name == "dotmunew" and
       .operation == "restore" and .before == "/usr/bin/fish" and .after == "/usr/bin/bash")
     ' "$out/$role-withdraw-plan.stdout" >/dev/null

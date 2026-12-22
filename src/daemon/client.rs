@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::config;
 
+use super::import;
 use super::protocol::{
     BuildImageRequest, DEFAULT_SOCKET_PATH, ErrorPayload, ExitPayload, FrameTag, ImageReadyPayload,
     MAX_FRAME_BYTES, Request, STREAM_CHUNK_BYTES, TargetRequest, read_frame, read_frame_zeroizing,
@@ -255,6 +256,53 @@ impl Client {
         let mut plaintext = Zeroizing::new(Vec::new());
         self.decrypt(ciphertext, expected_recipient, &mut *plaintext)?;
         Ok(plaintext)
+    }
+
+    pub fn import_read(
+        mut self,
+        source: import::Request,
+        mut output: impl Write,
+    ) -> io::Result<()> {
+        let request = serde_json::to_vec(&source).map_err(io::Error::other)?;
+        write_request(&mut self.stream, Request::ImportRead)?;
+        for chunk in request.chunks(STREAM_CHUNK_BYTES) {
+            write_frame(&mut self.stream, FrameTag::StdinData, chunk)?;
+        }
+        write_frame(&mut self.stream, FrameTag::StdinEof, &[])?;
+        loop {
+            let Some((tag, payload)) = read_frame_zeroizing(&mut self.stream, MAX_FRAME_BYTES)?
+            else {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "dotm.socket 在读取导入源时断开",
+                ));
+            };
+            match tag {
+                FrameTag::StdoutData => output.write_all(&payload)?,
+                FrameTag::Exit => {
+                    let exit: ExitPayload = serde_json::from_slice(&payload)
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                    if exit.code == 0 {
+                        return output.flush();
+                    }
+                    return Err(io::Error::other(format!(
+                        "dotm.socket 读取导入源失败，退出码 {}",
+                        exit.code
+                    )));
+                }
+                FrameTag::Error => {
+                    let error: ErrorPayload = serde_json::from_slice(&payload)
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                    return Err(error.into_io_error());
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "dotm.socket 返回了无效的导入响应",
+                    ));
+                }
+            }
+        }
     }
 
     pub fn check_identity(mut self, expected_recipient: &str) -> io::Result<()> {

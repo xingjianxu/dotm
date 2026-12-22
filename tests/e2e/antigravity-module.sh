@@ -84,27 +84,27 @@ use_module "ai/antigravity"
 RUBY
 record 0 build on_a 'dotm build --host control'
 digest=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["sha256"])' < "$out/build.stdout")
-record 0 local-plan on_a 'dotm plan --sudo --json'
+record 0 local-plan on_a 'dotm plan --json'
 packages local-plan complete antigravity-cli "$digest"
-record 0 local-apply on_a 'dotm apply --sudo --json'
+record 0 local-apply on_a 'dotm apply --json'
 packages local-apply succeeded antigravity-cli "$digest"
 record 0 installed remote admin-a 'pacman -Q antigravity-cli && pacman -Qo /usr/bin/agy && sudo -n runuser -u agyfixture -- /usr/bin/agy --version'
 
-record 0 local-repeat on_a 'dotm apply --sudo --json'
+record 0 local-repeat on_a 'dotm apply --json'
 packages local-repeat succeeded '' "$digest"
 record 0 remove-declaration on_a 'printf "# withdrawn\n" > hosts/control.rb'
-record 0 local-withdrawn on_a 'dotm apply --sudo --json'
+record 0 local-withdrawn on_a 'dotm apply --json'
 packages local-withdrawn succeeded ''
 record 0 package-retained remote admin-a 'pacman -Q antigravity-cli'
 
-record 3 remote-no-paru on_a 'dotm apply --host lab --sudo --json'
+record 3 remote-no-paru on_a 'dotm apply --host lab --json'
 grep -Fq '/usr/bin/paru' "$out/remote-no-paru.stderr"
 record 0 skip-package on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "ai/antigravity", package: nil
 RUBY
 record 0 remote-skip-plan on_a 'dotm plan --host lab --json'
 packages remote-skip-plan complete ''
-record 0 remote-skip-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 remote-skip-apply on_a 'dotm apply --host lab --json'
 packages remote-skip-apply succeeded ''
 record 0 target-only remote b "test ! -e '$workspace' && ! command -v agy && ! command -v paru && ! command -v ruby && ! findmnt -rn -t 9p,virtiofs"
 

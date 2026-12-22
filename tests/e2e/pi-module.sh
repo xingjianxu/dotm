@@ -25,8 +25,8 @@ suffix=${workspace##*.}
 account=pi${suffix,,}
 on_a() { remote a "cd '$workspace' && $1"; }
 as_user() { remote admin-b "cd /tmp && sudo -n runuser -u $account -- $1"; }
-plan() { on_a 'dotm plan --host lab --sudo --json'; }
-apply() { on_a 'dotm apply --host lab --sudo --json'; }
+plan() { on_a 'dotm plan --host lab --json'; }
+apply() { on_a 'dotm apply --host lab --json'; }
 secret() { printf '%s\n' "$2" | on_a "dotm secret set secrets/$1.age"; }
 probe() {
     remote admin-b "sudo -n unshare --net bash -c 'set -e; ip link set lo up

@@ -63,7 +63,6 @@ result 0 install-new-a admin_a 'pacman -U --noconfirm /home/labadmin/issue14-dot
 result 0 install-old-b remote admin-b 'sudo -n pacman -U --noconfirm ~/issue14-old-dotm.pkg.tar.zst'
 remote a 'paru --version; makepkg --version | head -2; pacman -Q base-devel' >> "$out/environment-a"
 remote b '! command -v ruby && ! command -v paru' > "$out/pure-b-before"
-admin_a 'usermod -aG dotm runner'
 remote admin-a 'id dotm-aur-build >/dev/null 2>&1 || sudo -n useradd --create-home --home-dir /srv/dotm-aur-build --shell /bin/bash dotm-aur-build'
 write_machine <<'TOML'
 host = "lab"
@@ -94,7 +93,7 @@ with open(sys.argv[1]) as old, open(sys.argv[2]) as new:
     assert json.load(old)['sha256'] != json.load(new)['sha256']
 PY
 before_b=$(db_sha b)
-result 4 old-receiver on_a '/usr/bin/dotm apply --host lab --sudo --json'
+result 4 old-receiver on_a '/usr/bin/dotm apply --host lab --json'
 grep -F 'unsupported manifest format version 2' "$out/old-receiver.stderr"
 [[ $(db_sha b) == "$before_b" ]]
 remote b '! pacman -Q xorg-font-util'
@@ -104,7 +103,7 @@ for guest in a b; do
 done
 cmp "$out/elf-a.sha256" "$out/elf-b.sha256"
 before_b=$(db_sha b)
-result 3 remote-no-paru on_a '/usr/bin/dotm apply --host lab --sudo --json'
+result 3 remote-no-paru on_a '/usr/bin/dotm apply --host lab --json'
 grep -F '/usr/bin/paru' "$out/remote-no-paru.stderr"
 [[ $(db_sha b) == "$before_b" ]]
 remote b '! pacman -Q xorg-font-util'
@@ -219,9 +218,9 @@ admin_a 'cp /var/log/pacman.log /var/tmp/dotm-issue14-pacman-before'
 remote admin-a 'sudo -n tee /etc/sudoers.d/zz-dotm-issue14-no-dotm >/dev/null && sudo -n chmod 0440 /etc/sudoers.d/zz-dotm-issue14-no-dotm' <<'SUDOERS'
 runner ALL=(root) !/usr/bin/dotm
 SUDOERS
-result 0 populated-without-privilege on_a '/usr/bin/dotm apply --json'
-package_plan populated-without-privilege '' ''
-if grep -F '需要 sudo' "$out/populated-without-privilege.stderr"; then exit 1; fi
+result 0 populated-noop on_a '/usr/bin/dotm apply --json'
+package_plan populated-noop '' ''
+if grep -F 'dotm.socket' "$out/populated-noop.stderr"; then exit 1; fi
 admin_a 'cmp /var/log/pacman.log /var/tmp/dotm-issue14-pacman-before'
 on_a 'cat > features/common.rb' <<'RUBY'
 packages 'sh', 'awk', 'xorg-fonts', 'xorg-font-util'
@@ -231,9 +230,9 @@ packages 'xorg-fonts', 'awk'
 RUBY
 result 0 remote-preview on_a '/usr/bin/dotm plan --host lab --json'
 package_plan remote-preview 'xorg-font-util xorg-fonts-encodings' ''
-result 0 remote-install on_a '/usr/bin/dotm apply --host lab --sudo --json'
+result 0 remote-install on_a '/usr/bin/dotm apply --host lab --json'
 package_plan remote-install 'xorg-font-util xorg-fonts-encodings' ''
-result 0 remote-repeat on_a '/usr/bin/dotm apply --host lab --sudo --json'
+result 0 remote-repeat on_a '/usr/bin/dotm apply --host lab --json'
 package_plan remote-repeat '' ''
 remote b '! command -v ruby && ! command -v paru && pacman -Q xorg-fonts-encodings xorg-font-util' > "$out/pure-b-after"
 on_a 'printf "# withdrawn\n" > hosts/lab.rb'

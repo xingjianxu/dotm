@@ -123,8 +123,8 @@ dotm secret set secrets/xray.public_key.age --from-file /path/to/reality-public.
 随后可从管理机批量预览与部署：
 
 ```bash
-dotm plan --host edge --host desktop --host ros --sudo
-dotm apply --host edge --host desktop --host ros --sudo
+dotm plan --host edge --host desktop --host ros
+dotm apply --host edge --host desktop --host ros
 ```
 
 完整密钥轮换与解密流程见 [敏感配置与密钥管理](../../../secrets.md)。

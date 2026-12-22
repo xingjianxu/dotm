@@ -12,7 +12,6 @@ config=$run/current/ssh_config
 base=/var/tmp/dotm-batch12
 db=/var/lib/dotm/state/state.db
 lock=/run/dotm/apply.lock
-policy=/etc/sudoers.d/zz-dotm-batch12
 remote() { ssh -T -F "$config" "$@"; }
 on_a() { remote a "cd '$repo' && $1"; }
 admin() {
@@ -48,7 +47,7 @@ new_b_success() { [[ $(last b) != "$1" ]]; }
 role_b() { remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'; }
 release_gates() {
     admin a "touch '$base/serial.release' '$base/parallel.release'" || true
-    admin b "rm -f '$policy'" || true
+    admin b "systemctl start dotm.socket" || true
 }
 trap release_gates EXIT
 
@@ -88,7 +87,7 @@ manifest() {
         fi
     } | on_a "cat > hosts/node-$guest.rb"
 }
-batch() { on_a 'dotm apply --host node-a --host node-b --sudo --json'; }
+batch() { on_a 'dotm apply --host node-a --host node-b --json'; }
 manifest a initial normal
 manifest b initial normal
 cat > "$out/ssh-auth.py" <<'PY'
@@ -103,7 +102,7 @@ import sys
 import time
 
 config, repo, command, mode, report_path = sys.argv[1:]
-remote = f"cd {shlex.quote(repo)} && LC_ALL=C dotm {command} --host node-a --host node-b --sudo --json"
+remote = f"cd {shlex.quote(repo)} && LC_ALL=C dotm {command} --host node-a --host node-b --json"
 if mode == "redirected":
     remote += " </dev/null"
 remote += f" >{mode}.json 2>{mode}.err"
@@ -175,7 +174,7 @@ sed -e 's/^Host dotm-control$/Host node-a dotm-control/' \
     -e 's/^Host dotm-target$/Host node-b wrong-b dotm-target/' \
     "$run/current/guest-ssh/config" | on_a 'cat > ~/.ssh/config'
 
-expect 0 initial-plan on_a 'dotm plan --host node-a --host node-b --sudo --json'
+expect 0 initial-plan on_a 'dotm plan --host node-a --host node-b --json'
 expect 0 initial-apply batch
 
 on_a 'dotm config set jobs 1'
@@ -202,7 +201,7 @@ wait_for new_b_success "$b_success"
 held=0
 admin a "flock -n '$lock' true" || held=$?
 [[ $held == 1 ]]
-expect 0 lock-local on_a "touch '$repo/local-started'; dotm apply --sudo --json" &
+expect 0 lock-local on_a "touch '$repo/local-started'; dotm apply --json" &
 local_pid=$!
 wait_for on_a "test -f '$repo/local-started'"
 # Wait until the second, local apply has reached the target-side lock.
@@ -214,7 +213,7 @@ admin a "touch '$base/parallel.release'"
 wait "$parallel_pid"
 wait "$local_pid"
 [[ $(admin a "cat '$base/gates.log'") == $'serial\nparallel' ]]
-expect 0 text-batch on_a 'dotm apply --host node-a --host node-b --sudo'
+expect 0 text-batch on_a 'dotm apply --host node-a --host node-b'
 python3 - "$out/text-batch.json" <<'PYTHON'
 from pathlib import Path
 import sys
@@ -228,20 +227,19 @@ assert main.count("应用成功") == 2, text
 assert summary.index("node-a") < summary.index("node-b"), text
 PYTHON
 
-admin b "tee '$policy' >/dev/null && chmod 0440 '$policy' && visudo -cf '$policy'" <<'SUDOERS'
-runner ALL=(root) !/usr/bin/dotm
-SUDOERS
+admin b 'systemctl stop dotm.socket'
 manifest a permission normal
 manifest b permission normal
 b_success=$(last b)
 b_db=$(sha b)
-expect 1 denied batch
+expect 3 denied batch
+grep -F 'dotm.socket' "$out/denied.err" "$out/denied.json"
 [[ $(admin a "cat '$base/step'") == permission && $(last b) == "$b_success" && $(sha b) == "$b_db" ]]
-admin b "rm -f '$policy'"
+admin b 'systemctl start dotm.socket'
 
 manifest a combined normal
 on_a "printf '%s\\n' \"raise 'batch fallback build failure'\" > hosts/node-b.rb; cp hosts/node-a.rb hosts/wrong-b.rb"
-expect 4 mixed on_a 'dotm apply --host node-a --host node-b --host wrong-b --sudo --json'
+expect 4 mixed on_a 'dotm apply --host node-a --host node-b --host wrong-b --json'
 [[ $(admin a "cat '$base/step'") == combined && $(last b) == "$b_success" && $(sha b) == "$b_db" ]]
 
 cat > "$out/terminal.py" <<'PY'
@@ -255,7 +253,7 @@ import sys
 import time
 
 config, repo, base, mode = sys.argv[1:]
-cmd = f"cd {shlex.quote(repo)} && dotm apply --host node-a --host node-b --sudo --json > {mode}.json 2> {mode}.err"
+cmd = f"cd {shlex.quote(repo)} && dotm apply --host node-a --host node-b --json > {mode}.json 2> {mode}.err"
 expected = [(b"node-a", b"victim"), (b"node-b", b"clean"), (b"node-b", b"victim")]
 with subprocess.Popen(["ssh", "-tt", "-F", config, "a", cmd], stdin=subprocess.PIPE,
                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
@@ -351,7 +349,7 @@ cmp "$out/partial-b-before.sha" "$out/partial-b-failed.sha"
 sql b "SELECT path, status FROM apply_run_resources WHERE run_id = (SELECT max(id) FROM apply_runs) AND path IN ('$first', '$second') ORDER BY path" > "$out/partial-b-failed-resources"
 printf '%s|completed\n%s|failed\n' "$first" "$second" | diff - "$out/partial-b-failed-resources"
 completed_stamp=$(admin b "stat -c '%i %y' '$first'")
-expect 0 partial-retry-plan on_a 'dotm plan --host node-a --host node-b --sudo --json'
+expect 0 partial-retry-plan on_a 'dotm plan --host node-a --host node-b --json'
 admin b "mount -o remount,size=1m '$base/partial-z'"
 expect 0 partial-retry batch
 last a > "$out/partial-a-retry.sha"
@@ -391,7 +389,7 @@ for label in ["initial-apply", "serial-apply", "parallel-apply", "reseed"]:
 local, = result("lock-local", ["node-a"], [0])
 parallel, _ = result("parallel-apply", hosts, [0, 0])
 assert local["bundle_sha256"] == parallel["bundle_sha256"]
-result("denied", hosts, [0, 1])
+result("denied", hosts, [0, 3])
 result("mixed", hosts + ["wrong-b"], [0, 2, 4])
 a, b = result("interactive", hosts, [0, 0])
 assert a["withdrawal_results"][base + "/victim"].startswith("delete"), a

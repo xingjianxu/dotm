@@ -137,10 +137,10 @@ SNAPSHOT
 }
 expect 0 before snapshot
 printf "login_env 'test-not-allowed'\n" | write_config
-expect 4 rejected-service from_a apply --host lab --sudo --json
+expect 4 rejected-service from_a apply --host lab --json
 rg -q 'manual integration' "$out/rejected-service.stdout"
 printf "login_env 'login'\nenv 'DOTM_UNREPRESENTABLE', 'a#b'\n" | write_config
-expect 4 rejected-literal from_a apply --host lab --sudo --json
+expect 4 rejected-literal from_a apply --host lab --json
 rg -q 'DOTM_UNREPRESENTABLE' "$out/rejected-literal.stdout"
 expect 0 after-rejections snapshot
 cmp "$out/before.stdout" "$out/after-rejections.stdout"
@@ -148,19 +148,19 @@ cmp "$out/before.stdout" "$out/after-rejections.stdout"
 printf "login_env 'login'\n" | write_config
 remote admin-b 'printf "session [success=1 default=ignore] pam_permit.so\nsession required pam_env.so\n" | sudo -n tee /etc/pam.d/login >/dev/null'
 expect 0 jump-before snapshot
-expect 4 rejected-jump from_a apply --host lab --sudo --json
+expect 4 rejected-jump from_a apply --host lab --json
 rg -q 'complex or malformed PAM controls' "$out/rejected-jump.stdout"
 expect 0 jump-after snapshot
 cmp "$out/jump-before.stdout" "$out/jump-after.stdout"
 remote admin-b 'printf "session optional pam_permit.so\n" | sudo -n tee /etc/pam.d/login >/dev/null'
-expect 4 rejected-anchor from_a apply --host lab --sudo --json
+expect 4 rejected-anchor from_a apply --host lab --json
 rg -q 'session anchor' "$out/rejected-anchor.stdout"
 remote admin-b 'sudo -n rm /etc/pam.d/login'
 
 printf "login_env 'sshd'\n" | write_config
 remote admin-b 'sudo -n cp /etc/ssh/sshd_config /var/lib/dotm-pam-fixture/sshd_config; printf "UsePAM no\n" | sudo -n tee /etc/ssh/sshd_config >/dev/null; sudo -n /usr/bin/sshd -T | grep -iqx "usepam no"'
 expect 0 usepam-before snapshot
-expect 4 rejected-usepam from_a apply --host lab --sudo --json
+expect 4 rejected-usepam from_a apply --host lab --json
 rg -q 'effective sshd UsePAM' "$out/rejected-usepam.stdout"
 expect 0 usepam-after snapshot
 cmp "$out/usepam-before.stdout" "$out/usepam-after.stdout"
@@ -169,7 +169,7 @@ login_env 'sshd'
 use_module 'network/sshd'
 env 'DOTM_PLANNED_USEPAM', 'enabled'
 RUBY
-expect 0 planned-usepam from_a plan --host lab --sudo --json
+expect 0 planned-usepam from_a plan --host lab --json
 expect 1 planned-usepam-no-error rg -q 'effective sshd UsePAM' "$out/planned-usepam.stdout" "$out/planned-usepam.stderr"
 remote admin-b 'sudo -n cp /var/lib/dotm-pam-fixture/sshd_config /etc/ssh/sshd_config'
 
@@ -194,11 +194,11 @@ ssh -F "$config" -l pam-fish b 'echo ready; sleep 3; echo retained' > "$out/prio
 prior=$!
 for _ in {1..20}; do grep -q '^ready$' "$out/prior-session.log" && break; sleep .1; done
 grep -q '^ready$' "$out/prior-session.log"
-expect 0 plan-text from_a plan --host lab --sudo
+expect 0 plan-text from_a plan --host lab
 rg -q 'PAM login environment is available to new sessions' "$out/plan-text.stdout"
-expect 0 plan from_a plan --host lab --sudo --json
+expect 0 plan from_a plan --host lab --json
 rg -q 'PAM login environment is available to new sessions' "$out/plan.stdout"
-expect 0 apply from_a apply --host lab --sudo --json
+expect 0 apply from_a apply --host lab --json
 wait "$prior"
 grep -q '^retained$' "$out/prior-session.log"
 expect 0 durable-layout remote admin-b 'sudo -n bash -s' <<'VERIFY'
@@ -223,7 +223,7 @@ printf 'lightdm|/etc/pam.d/lightdm|64|1\nlogin|/etc/pam.d/login|64|1\nsshd|/etc/
 
 remote admin-b 'printf "\nsession optional pam_exec.so type=open_session /usr/local/bin/dotm-pam-stage\n" | sudo -n tee -a /etc/pam.d/login >/dev/null'
 expect 0 hand-edit-before remote admin-b 'stat -c %i /etc/pam.d/login; sha256sum /etc/pam.d/login'
-expect 0 apply-repeat from_a apply --host lab --sudo --json
+expect 0 apply-repeat from_a apply --host lab --json
 expect 0 hand-edit-after remote admin-b 'stat -c %i /etc/pam.d/login; sha256sum /etc/pam.d/login'
 cmp "$out/hand-edit-before.stdout" "$out/hand-edit-after.stdout"
 
@@ -297,7 +297,7 @@ PY
 
 remote admin-b 'sudo -n cp /etc/pam.d/login /var/lib/dotm-pam-fixture/good-login; sudo -n sed -i "s/^session substack dotm-env-session$/session optional pam_permit.so/" /etc/pam.d/login'
 expect 0 tampered-before snapshot
-expect 4 rejected-tamper from_a apply --host lab --sudo --json
+expect 4 rejected-tamper from_a apply --host lab --json
 rg -q 'PAM managed marker is modified' "$out/rejected-tamper.stdout"
 expect 0 tampered-after snapshot
 cmp "$out/tampered-before.stdout" "$out/tampered-after.stdout"

@@ -197,8 +197,8 @@ printf 'proxy = "socks5://dotm:%s@%s:%s"\n' "$password" "$a_ip" "$socks_port" |
 printf proxy | cmp - "$out/baseline-socks.stdout"
 
 record 0 first-build on_a 'dotm build --host lab'
-record 0 clean-plan on_a 'dotm plan --host lab --sudo --json'
-record 1 package-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 clean-plan on_a 'dotm plan --host lab --json'
+record 1 package-apply on_a 'dotm apply --host lab --json'
 grep -Fq 'an unplanned ordinary file would require a backup' "$out/package-apply.stdout"
 record 0 b-package root_guest b "bash -ec 'pacman -Q dae; pacman -Qo \"$vendor\" \"$config\";
     dae --version; stat -c \"%U:%G %a\" \"$config\";
@@ -206,8 +206,8 @@ record 0 b-package root_guest b "bash -ec 'pacman -Q dae; pacman -Qo \"$vendor\"
     sha256sum \"$config\" \"$vendor\"'"
 original_mode=$(awk '$1 == "root:root" {print $2}' "$out/b-package.stdout")
 [[ $original_mode =~ ^[0-7]{3}$ ]]
-record 0 takeover-plan on_a 'dotm plan --host lab --sudo --json'
-record 0 first-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 takeover-plan on_a 'dotm plan --host lab --json'
+record 0 first-apply on_a 'dotm apply --host lab --json'
 
 python3 - "$out" "$config" <<'PY'
 import json
@@ -281,7 +281,7 @@ record 0 b-backup root_guest b "bash -ec 'head -n1 \"$config.bak\" | grep -Fx ag
     "$(awk '$2 == "-" {print $1}' "$out/b-backup.stdout")" ]]
 
 record 0 update-declaration on_a 'sed -e "/use_module/s/node_secrets/package: nil, node_secrets/" -e "s/fallback: :direct/fallback: :proxy/" -e "s/45s/50s/" initial.rb > hosts/lab.rb'
-record 0 updated-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 updated-apply on_a 'dotm apply --host lab --json'
 record 0 running-updated service 50s
 if cmp -s "$out/running-initial.stdout" "$out/running-updated.stdout"; then
     printf '%s\n' 'Configuration update did not restart dae' >&2
@@ -292,7 +292,7 @@ printf proxy | cmp - "$out/updated-proxy.stdout"
 record 0 updated-private-direct probe "$a_ip"
 printf direct | cmp - "$out/updated-private-direct.stdout"
 record 0 ssh-direct on_a 'ssh -T lab true'
-record 0 idempotent on_a 'dotm apply --host lab --sudo --json'
+record 0 idempotent on_a 'dotm apply --host lab --json'
 record 0 running-idempotent service 50s
 cmp "$out/running-updated.stdout" "$out/running-idempotent.stdout"
 python3 - "$out" <<'PY'
@@ -317,7 +317,7 @@ target_snapshot() {
 record 0 before-invalid target_snapshot
 verify_rejected() {
     local label=$1 baseline=${2:-before-invalid}
-    record 1 "$label" on_a 'dotm apply --host lab --sudo --json'
+    record 1 "$label" on_a 'dotm apply --host lab --json'
     grep -Fq 'output redacted for sensitive file' "$out/$label.stdout"
     record 0 "after-$label" target_snapshot
     cmp "$out/$baseline.stdout" "$out/after-$label.stdout"
@@ -413,7 +413,7 @@ use_module "network/dae",
   RULES
 RUBY
 WORKSPACE
-record 0 builtin-geo-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 builtin-geo-apply on_a 'dotm apply --host lab --json'
 record 0 builtin-geo-dae service 50s "$geo_state"
 record 0 builtin-geo-first-state root_guest b "bash -s -- '$geo_seed' '$geo_state' '$geo_timer'" <<'GUEST'
 set -euo pipefail
@@ -437,7 +437,7 @@ geosite_fixture() {
     printf '\012\030\012\004TEST\022\020\010\002\022\014test.invalid'
 }
 record 0 builtin-geo-enable-timer on_a "sed -i '/^  geo_update: false,$/d' hosts/lab.rb"
-record 0 builtin-geo-apply-timer on_a 'dotm apply --host lab --sudo --json'
+record 0 builtin-geo-apply-timer on_a 'dotm apply --host lab --json'
 record 0 builtin-geo-timer root_guest b "bash -s -- '$geo_timer' '$geo_service'" <<'GUEST'
 set -euo pipefail
 systemctl is-enabled "$1"
@@ -477,7 +477,7 @@ geoip_first=/etc/dae/assets/geoip-$geoip_first_sha.dat
 geoip_update=/etc/dae/assets/geoip-$geoip_update_sha.dat
 geosite=/etc/dae/assets/geosite-$geosite_sha.dat
 
-record 0 geo-first-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 geo-first-apply on_a 'dotm apply --host lab --json'
 record 0 running-geo-first service 50s
 record 0 geo-source-switch root_guest b "bash -s -- '$geo_timer'" <<'GUEST'
 set -euo pipefail
@@ -488,7 +488,7 @@ GUEST
 record 0 geo-direct probe "$probe_ip"
 printf direct | cmp - "$out/geo-direct.stdout"
 geoip_fixture 044 | record 0 geoip-update on_a 'cat > geo/geoip.dat'
-record 0 geo-update-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 geo-update-apply on_a 'dotm apply --host lab --json'
 record 0 running-geo-update service 50s
 if cmp -s "$out/running-geo-first.stdout" "$out/running-geo-update.stdout"; then
     printf '%s\n' 'GeoIP-only update did not restart dae' >&2
@@ -520,8 +520,8 @@ record 0 geo-rejected-still-proxy probe "$probe_ip"
 printf proxy | cmp - "$out/geo-rejected-still-proxy.stdout"
 
 record 0 disable-declaration on_a "printf '%s\n' 'systemd.disable \"dae.service\", \"$geo_timer\", scope: :system' > hosts/lab.rb"
-record 0 disable-service on_a 'dotm apply --host lab --sudo --json'
-record 0 withdraw-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 disable-service on_a 'dotm apply --host lab --json'
+record 0 withdraw-plan on_a 'dotm plan --host lab --json'
 record 0 withdraw-build on_a 'dotm build --host lab'
 copy_bundle withdraw > "$out/withdraw.bundle"
 python3 - "$out" "$config" "$dropin" "$geoip_first" "$geoip_update" "$geosite" \

@@ -75,8 +75,8 @@ use_module "network/imnulogin",
 RUBY
 }
 
-apply_module() { on_a 'dotm apply --host lab --sudo --json'; }
-plan_module() { on_a 'dotm plan --host lab --sudo --json'; }
+apply_module() { on_a 'dotm apply --host lab --json'; }
+plan_module() { on_a 'dotm plan --host lab --json'; }
 build_module() { on_a 'dotm build --host lab'; }
 
 fetch_bundle() {

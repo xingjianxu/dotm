@@ -27,13 +27,13 @@ dotm plan
 
 普通文本里 `-` 是工作区原文，`+` 是实机内容。看到 `target` 表示只有实机改过，`workspace` 表示只有仓库改过，`conflict` 表示双方改动不同。遇到冲突先人工合并。看到 `converged` 表示双方已经一致，下一次成功的 `apply` 会更新比较基线。`pull` 不提交 Git，也不会部署或重载服务。
 
-远程主机同样从管理机的配置仓库操作。以下例子假设 `lab` 已部署过这个文件。
+远程主机同样从管理机的配置仓库操作。以下例子假设 `lab` 已部署过这个文件，且 SSH 登录账号可以访问 `lab` 上的 `dotm.socket`。
 
 ```bash
-dotm diff --host lab --sudo /etc/example/app.conf
-dotm pull --host lab --sudo --dry-run /etc/example/app.conf
-dotm pull --host lab --sudo /etc/example/app.conf
-dotm plan --host lab --sudo
+dotm diff --host lab /etc/example/app.conf
+dotm pull --host lab --dry-run /etc/example/app.conf
+dotm pull --host lab /etc/example/app.conf
+dotm plan --host lab
 ```
 
 | 遇到的情况 | 处理方法 |
@@ -60,22 +60,22 @@ dotm import "$HOME/.config/git/config" modules/git/module.rb --user "$(id -un)"
 2. 在 `modules/git/module.rb` 中追加一条 `file` 声明。
 3. 因为传入了 `--user`（或省略时该路径本身就在当前账号的家目录下），路径会自动简化成 `~/.config/git/config`，方便跨用户复用。
 
-如果导入的是系统文件（如 `/etc/...`），需要读权限时加上 `--sudo`：
+系统配置同样使用本机路径。
 
 ```bash
-dotm import /etc/nginx/nginx.conf features/nginx.rb --sudo
+dotm import /etc/nginx/nginx.conf features/nginx.rb
 ```
 
-`--sudo` 仅为本机读取进程提权，Ruby 声明和配套文件由运行命令的账号写入工作区。
+当前账号无法读取来源时，`import` 会通过本机的 `dotm.socket` 读取。Ruby 声明和配套文件仍由当前账号写入工作区。 [启用本机特权服务](./usage.md#privileged-socket)
 
 ## 部署到远程主机
 
 例如，要让 `lab` 使用管理机上的 `/etc/example/app.conf`，将本机文件导入该主机的入口，检查声明和配套文件，然后通过 SSH 预览并应用。
 
 ```bash
-dotm import /etc/example/app.conf hosts/lab.rb --sudo
-dotm plan --host lab --sudo
-dotm apply --host lab --sudo
+dotm import /etc/example/app.conf hosts/lab.rb
+dotm plan --host lab
+dotm apply --host lab
 ```
 
 以前使用 SSH 来源生成的 Ruby 声明和配套文件可以继续部署。若要重新采集另一台机器的配置，可以在那台机器上准备配置工作区，用本机路径运行 `dotm import`，再提交更新。
@@ -136,7 +136,7 @@ include_file "common/keymaps.rb"
 如果待导入的文件包含密码、私钥或令牌，**不要用普通导入**（否则明文会进入仓库），而是加上 `--secret <密文路径>`：
 
 ```bash
-dotm import /etc/example/private.conf hosts/lab.rb --sudo --secret hosts/lab.credentials.age
+dotm import /etc/example/private.conf hosts/lab.rb --secret hosts/lab.credentials.age
 ```
 
 - `--secret` 导入单个普通文件，与 `--as`、`--exclude` 互斥。

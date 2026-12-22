@@ -119,7 +119,7 @@ require 'digest'
 host = ARGV[ARGV.index('--') + 1]
 File.write("ssh-argv-#{host}.json", JSON.generate(ARGV))
 if host == 'denied'
-  warn 'sudo: a password is required'
+  warn 'could not connect to the target'
   exit 1
 end
 header = JSON.parse(STDIN.gets)
@@ -180,12 +180,10 @@ puts File.read('target-report.json')
     fs::remove_file(&addresses).unwrap();
     let output = run(
         workspace,
-        &[
-            "plan", "--host", "lab", "--host", "denied", "--sudo", "--json",
-        ],
+        &["plan", "--host", "lab", "--host", "denied", "--json"],
     );
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("a password is required"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not connect to the target"));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["hosts"][0], target["hosts"][0]);
     assert_eq!(report["hosts"][1]["host"], "denied");
@@ -198,7 +196,7 @@ puts File.read('target-report.json')
     assert_eq!(argv[alias], "denied");
     assert_eq!(
         argv[alias + 1..].join(" "),
-        "sudo -n -- /usr/bin/dotm plan --bundle - --json"
+        "/usr/bin/dotm plan --bundle - --json"
     );
 
     for (selector, strict, decision, code) in [
@@ -253,7 +251,7 @@ rest = ARGV[(sep + 1)..]
 host = rest.first
 abort 'expected a single apply request' unless ['lab', 'idle'].include?(host) &&
   (prefix == ['-T'] || prefix == ['-T', '-o', 'BatchMode=yes']) &&
-  rest == [host, 'sudo', '-n', '--', '/usr/bin/dotm', 'apply', '--bundle', '-', '--json']
+  rest == [host, '/usr/bin/dotm', 'apply', '--bundle', '-', '--json']
 header = JSON.parse(STDIN.gets)
 STDIN.read
 report = JSON.parse(File.read(host == 'lab' ? 'target-report.json' : 'target-idle-report.json'))
@@ -326,13 +324,13 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
     let workspace = temp.path();
     let legacy = workspace.join("legacy-receiver");
     fs::write(&legacy, "").unwrap();
-    let output = run(workspace, &["apply", "--host", "lab", "--sudo"]);
+    let output = run(workspace, &["apply", "--host", "lab"]);
     assert!(!workspace.join("legacy-applied").exists(), "{output:?}");
     assert_eq!(output.status.code(), Some(4), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported frame_version"));
     fs::remove_file(legacy).unwrap();
     for structured in [false, true] {
-        let mut args = vec!["apply", "--host", "lab", "--sudo"];
+        let mut args = vec!["apply", "--host", "lab"];
         if structured {
             fs::write(workspace.join("structured-preview"), "").unwrap();
             args.push("--verbose");
@@ -394,7 +392,7 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
         }
         fs::remove_file(workspace.join("plan-seen")).unwrap();
     }
-    let output = run(workspace, &["apply", "--host", "lab", "--sudo", "--json"]);
+    let output = run(workspace, &["apply", "--host", "lab", "--json"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
@@ -410,7 +408,7 @@ fn invalid_structured_preview_is_rejected_without_showing_legacy_text() {
     fs::write(workspace.join("plan-seen"), "").unwrap();
     for invalid_field in ["host", "bundle_sha256", "workspace_fingerprint", "null"] {
         fs::write(workspace.join("invalid-preview"), invalid_field).unwrap();
-        let output = run(workspace, &["apply", "--host", "lab", "--sudo"]);
+        let output = run(workspace, &["apply", "--host", "lab"]);
         assert_eq!(output.status.code(), Some(1), "{invalid_field}: {output:?}");
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(!text.contains("legacy fallback marker"), "{text}");
@@ -441,7 +439,7 @@ fn partial_apply_reports_pending_resources_even_if_their_content_is_unchanged() 
     host["errors"] = serde_json::json!([{"message": "fixture: write failed"}]);
     fs::write(workspace.join("target-report.json"), partial.to_string()).unwrap();
     fs::write(workspace.join("plan-seen"), "").unwrap();
-    let output = run(workspace, &["apply", "--host", "lab", "--sudo"]);
+    let output = run(workspace, &["apply", "--host", "lab"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     let (_, result) = text.split_once("准备应用").unwrap();
@@ -482,10 +480,7 @@ fn partial_apply_reports_pending_resources_even_if_their_content_is_unchanged() 
         }]
     });
     fs::write(workspace.join("target-idle-report.json"), idle.to_string()).unwrap();
-    let output = run(
-        workspace,
-        &["apply", "--host", "idle", "--host", "lab", "--sudo"],
-    );
+    let output = run(workspace, &["apply", "--host", "idle", "--host", "lab"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     let (_, summary) = text.split_once("部署汇总").unwrap();

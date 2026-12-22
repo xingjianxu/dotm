@@ -265,7 +265,7 @@ install -m 0644 "$1/before.conf" "$2"
 GUEST
 
 record 0 a-plan on_a 'dotm plan --json'
-record 0 a-apply on_a 'dotm apply --sudo --json'
+record 0 a-apply on_a 'dotm apply --json'
 record 0 b-apply root_guest b 'dotm apply --bundle - --json' < "$out/enabled.frame"
 python3 - "$out/enabled-build.stdout" "$out/a-plan.stdout" "$out/a-apply.stdout" "$out/b-apply.stdout" <<'PY'
 import json

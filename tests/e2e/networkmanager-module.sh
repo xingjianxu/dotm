@@ -66,8 +66,8 @@ use_module "network/networkmanager", extra_config: "autoconnect-retries=2", conn
 RUBY
 }
 
-apply() { record "$1" "$2" on_a 'dotm apply --host lab --sudo --json'; }
-plan() { record "$1" "$2" on_a 'dotm plan --host lab --sudo --json'; }
+apply() { record "$1" "$2" on_a 'dotm apply --host lab --json'; }
+plan() { record "$1" "$2" on_a 'dotm plan --host lab --json'; }
 
 delete_profiles() {
     local label=$1

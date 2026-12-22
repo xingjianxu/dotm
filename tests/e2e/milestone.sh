@@ -234,7 +234,7 @@ step open-ancestors 0 guest_admin a "chmod 0711 '$home_a' '$home_a/.config' '${f
 snapshot a "$file_a" > "$out/a-before-partial-plan"
 step non-root-identity 0 dual_a 'id'
 grep -E '^uid=[1-9][0-9]*\(runner\)' "$out/non-root-identity.stdout"
-step partial-plan 3 on_a 'dotm plan --json'
+step partial-plan 3 root_a 'setpriv --reuid runner --regid runner --clear-groups env HOME=/home/runner dotm plan --json'
 [[ $(host_value partial-plan status) == incomplete ]]
 [[ $(host_value partial-plan exit_code) == 3 ]]
 [[ $(change_value partial-plan "${file_a%/*}") == update ]]
@@ -388,10 +388,10 @@ end
 puts JSON.generate(frame_version: 1, expect_sha256: sha, bundle_size: size, delete_decisions: [])
 print bytes
 RUBY
-ssh -T -- lab sudo -n -- /usr/bin/dotm apply --bundle - --json
+ssh -T -- lab /usr/bin/dotm apply --bundle - --json
 A_SCRIPT
 }
-step b-remote-plan 0 on_a 'dotm plan --host lab --sudo --json'
+step b-remote-plan 0 on_a 'dotm plan --host lab --json'
 [[ $(host_value b-remote-plan bundle_sha256) == "$sha" ]]
 [[ $(host_value b-remote-plan will_bind) == True ]]
 [[ $(change_value b-remote-plan "$file_b") == add ]]
@@ -403,7 +403,7 @@ snapshot b "$file_b" > "$out/b-after-invalid-frames"
 cmp "$out/b-initial" "$out/b-after-invalid-frames"
 
 snapshot a "$file_a" > "$out/a-before-remote"
-step b-remote-apply 0 on_a 'dotm apply --host lab --sudo'
+step b-remote-apply 0 on_a 'dotm apply --host lab'
 python3 - "$out/b-remote-apply.stdout" "$file_b" "$sha" <<'PYTHON'
 import pathlib
 import re
@@ -433,10 +433,10 @@ cmp "$out/b-before-wrong-host" "$out/b-after-wrong-host"
 printf '5. Same SHA applied to both real homes; B refused bad frames and a conflicting host\n'
 
 # 6. A changed ERB invalidates even an explicitly selected previous preview bundle.
-step old-remote-preview 0 on_a 'dotm plan --host lab --sudo --json'
+step old-remote-preview 0 on_a 'dotm plan --host lab --json'
 [[ $(host_value old-remote-preview bundle_sha256) == "$sha" ]]
 step update-template 0 on_a "sed -i 's/^greeting=/greeting=latest-/' '$erb'"
-step b-apply-stale-preview 0 on_a "dotm apply --host lab --sudo --bundle '$sha' --json"
+step b-apply-stale-preview 0 on_a "dotm apply --host lab --bundle '$sha' --json"
 new_sha=$(host_value b-apply-stale-preview bundle_sha256)
 new_fingerprint=$(host_value b-apply-stale-preview workspace_fingerprint)
 [[ $new_sha != "$sha" && $new_fingerprint != "$fingerprint" ]]
@@ -448,7 +448,7 @@ expect_file a-still-original a "$file_a" hello
 new_bundle=$runner_home/.cache/dotm/bundles/$new_sha.tar.zst
 new_cache_stamp=$(cache_stamp "$new_bundle")
 unchanged_b=$(stamp b "$file_b")
-step b-apply-unchanged 0 on_a 'dotm apply --host lab --sudo --json'
+step b-apply-unchanged 0 on_a 'dotm apply --host lab --json'
 [[ $(host_value b-apply-unchanged bundle_sha256) == "$new_sha" && $(host_value b-apply-unchanged workspace_fingerprint) == "$new_fingerprint" ]]
 [[ $(change_value b-apply-unchanged "$file_b") == unchanged && $(stamp b "$file_b") == "$unchanged_b" ]]
 [[ $(cache_stamp "$new_bundle") == "$new_cache_stamp" ]]
@@ -457,11 +457,11 @@ if grep -Fxq "$log_marker" "$out/b-apply-unchanged.stderr"; then
     exit 1
 fi
 
-step before-candidate-preview 0 on_a 'dotm plan --host lab --sudo --json'
+step before-candidate-preview 0 on_a 'dotm plan --host lab --json'
 [[ $(host_value before-candidate-preview bundle_sha256) == "$new_sha" ]]
 snapshot b "$file_b" > "$out/b-before-new-candidate"
 step new-candidate 0 on_a 'cp hosts/lab/host.rb hosts/lab.rb'
-step b-apply-new-candidate 2 on_a "dotm apply --host lab --sudo --bundle '$new_sha' --json"
+step b-apply-new-candidate 2 on_a "dotm apply --host lab --bundle '$new_sha' --json"
 grep -F 'two host entries: hosts/lab.rb and hosts/lab/host.rb' "$out/b-apply-new-candidate.stderr"
 snapshot b "$file_b" > "$out/b-after-new-candidate"
 cmp "$out/b-before-new-candidate" "$out/b-after-new-candidate"

@@ -45,19 +45,20 @@ dotm ports get sshd --host lab
 | `dotm installer build-image --host <名称> [--output <镜像>] [--mirror <URL>] [--identity <私钥路径> \| --no-identities]` | 在原生 Arch Linux x86_64 管理机（`dotm` 组账号启用 `dotm.socket` 时免 `sudo` 自动经 `/run/dotm/dotm.sock` 执行，否则需 `root`）构建可直接 `dd` 写入新硬盘的未压缩 GPT 裸盘镜像（默认 `install-<名称>.raw`，归调用者所有且权限 `0600`），首次启动由 `systemd-repart.service` 扩容。见[安装脚本](install.md#build-image)。 |
 | `plan` | 在目标端比较声明与实际状态，展示差异、待处理动作及删除候选。可用 `--verbose` 查看声明来源。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
-| `diff [路径]` | 对比上次成功部署、本次工作区内容与实机文件。支持 `--host <名称>`、`--sudo`、`--json`。 |
+| `diff [路径]` | 对比上次成功部署、本次工作区内容与实机文件。支持 `--host <名称>` 和 `--json`。 |
 | `pull [路径]` | 将选定的实机修改写回工作区。除 `diff` 的选项外支持 `--dry-run`、`--delete`、`--allow-shared` 和 `--secret`。见[反向同步](import.md#pull)。 |
 | `config` | 显示 dotm 的有效设置、来源与配置文件路径。用 `set` 或 `unset` 修改指定项。 |
 | `--host <名称>` | `plan` 和 `apply` 省略此选项时操作本机，显式指定时通过 SSH 访问指定主机，即使名称与本机配置名相同。`plan` 和 `apply` 可重复指定多个 host。`build --host <名称>` 仅在发起端构建该主机的配置包。 |
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
 | `--bundle -` | 目标端从标准输入按两段式帧协议接收控制请求头与完整包，核对整包摘要后，从清单读取逻辑 host，在接收端执行。 |
-| `--sudo` | 对 `plan`、`apply`、`diff`、`pull` 显式请求目标端经 `sudo` 提权，对 `import` 请求本机读取进程提权。省略时，若目标机启用了 `dotm.socket` 且登录账号属于 `dotm` 组，本机和远程均自动经 `/run/dotm/dotm.sock` 完成特权执行；否则仅从工作区发起的本机 `apply` 按需调用 `sudo`。 |
 | `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
 | `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
 | `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
 | `key init`、`key public`、`key import <路径>`、`key export <路径>`、`key rotate` | 管理配置仓库的唯一 age 密钥。除 `key public` 外可用 `--identity <路径>` 选择私钥文件，默认使用 `/etc/dotm/age/keys.txt`。见[密钥管理](secrets.md#keys)。 |
 | `secret set`、`secret edit`、`secret list`、`secret remove` | 管理仓库内的 `.age` 密文。`secret edit --identity <路径>` 指定解密已有条目所用的私钥。[命令参数](secrets.md#keys) |
+
+`plan`、`apply`、`diff` 和 `pull` 在目标机上使用 [本机特权服务](target.md#sudo)。`import` 遇到源文件读取权限不足时使用发起端本机的特权服务。
 
 <a id="report-output"></a>
 
@@ -102,7 +103,7 @@ dotm ports get sshd --host lab
 | `repo` | 当前账号的用户配置 | 发起端默认使用的配置仓库绝对路径。在 dotm 仓库或其子目录中执行时优先使用所在工作区，离开仓库时才使用此项。两处都没有可用工作区时，提示进入仓库或设置 `repo`。 |
 | `jobs` | 当前账号的用户配置 | 一次批量操作中同时处理的主机数上限，取正整数，默认 4，设为 1 时依次处理。 |
 
-用户配置位于 `$XDG_CONFIG_HOME/dotm/config.toml`，未设置或为空时使用 `~/.config/dotm/config.toml`。每个键有固定归属。读取配置时若发现键写错文件、名称未知或值无效，指出文件和键。部署时只有目标端可由 sudo 启动，读取配置仓库和用户设置的进程始终使用发起账号。SSH 收包的目标端只需机器级设置。
+用户配置位于 `$XDG_CONFIG_HOME/dotm/config.toml`，未设置或为空时使用 `~/.config/dotm/config.toml`。每个键有固定归属。读取配置时若发现键写错文件、名称未知或值无效，指出文件和键。部署时特权服务执行目标侧操作，读取配置仓库和用户设置的进程始终使用发起账号。SSH 收包的目标端只需机器级设置。
 
 ```toml
 # /etc/dotm/config.toml
@@ -122,7 +123,7 @@ jobs = 4
 
 ### 比较和回收实机改动
 
-`diff` 和 `pull` 每次选择一台主机。省略 `--host` 按本机设置、绑定和 hostname 选择，显式指定时通过 SSH 读取。路径为目标端绝对路径或带引号的 `~/路径`，不允许 `..`。选择目录时包含其子树。家目录写法按声明的目标账号匹配，可能匹配多个账号，指定绝对路径可限定账号。省略路径检查所有生效的受管文件内容声明和可发现的递归新增项。`--sudo` 仅授权目标端读取，远程要求免交互 sudo。
+`diff` 和 `pull` 每次选择一台主机。省略 `--host` 按本机设置、绑定和 hostname 选择，显式指定时通过 SSH 读取。路径为目标端绝对路径或带引号的 `~/路径`，不允许 `..`。选择目录时包含其子树。家目录写法按声明的目标账号匹配，可能匹配多个账号，指定绝对路径可限定账号。省略路径检查所有生效的受管文件内容声明和可发现的递归新增项。特权服务仅承担目标端读取，回写工作区使用发起账号。
 
 两条命令的 `--json` 结果为单个对象，包含 `schema_version: 1`、`command`、`host`、`dry_run`、`exit_code`、`entries` 和失败时的 `error`。每项列出目标 `path`、`status`、`source`、`message`、`blocked`，可附有从工作区到实机方向的 `diff` 摘要。普通文本按共同前后缀截取，每侧至多显示 24 行。二进制、大文件和受保护内容不输出正文。终端略去 `unchanged` 项。
 
@@ -133,7 +134,7 @@ jobs = 4
 | `conflict` / `unknown` | 两边改动不同，或无法安全判定 |
 | `added` / `deleted` | 递归目录新增文件，或实机缺失受管文件 |
 
-完整比较即使发现冲突也返回 0。显式路径没有匹配项返回 4。`pull` 和预演遇到阻塞项时整批停止并返回 4，只有实际写回成功时才能把报告中的更新视为已完成。参数错误返回 2。权限不足时可加 `--sudo` 重试。
+完整比较即使发现冲突也返回 0。显式路径没有匹配项返回 4。`pull` 和预演遇到阻塞项时整批停止并返回 4，只有实际写回成功时才能把报告中的更新视为已完成。参数错误返回 2。读取权限不足时，核对目标机的 `dotm.socket` 和执行账号的组成员身份。
 
 ### 直接执行 apply
 
@@ -292,7 +293,7 @@ packages "git", "ripgrep"
 
 两种用法均要求恰好存在一个配置入口。找不到时，报错列出选用的名称和查找过的两条路径。尚未绑定时提示可用 `dotm config set host <名称>` 指定配置；已绑定时提示检查当前工作区中该名称的入口。若两份入口同时存在，则列出冲突路径，提示只保留一份。已显式指定名称时，即使用系统 hostname 可以找到其他配置，也要报告指定入口的问题。
 
-`plan` 显示选中的名称和入口路径，只做预览。首次 `apply` 通过预检后固定本机绑定，以后沿用该逻辑 host；系统改名也不会使已部署的机器切换配置。由于 `/var/lib/dotm/state/state.db` 按[SQLite 状态、锁与权限模型](target.md#state)约定对本地用户可读，常规情况下选择本机 host 读取绑定记录无需提权；仅当站点主动收紧了状态库读权限时，本机 `apply` 才按[本机按需提权](target.md#sudo)提示需要通过 sudo 读取绑定，再由发起账号构建。状态库损坏、入口冲突等错误直接报告。
+`plan` 显示选中的名称和入口路径，只做预览。首次 `apply` 通过预检后固定本机绑定，以后沿用该逻辑 host；系统改名也不会使已部署的机器切换配置。由于 `/var/lib/dotm/state/state.db` 按[SQLite 状态、锁与权限模型](target.md#state)约定对本地用户可读，常规情况下选择本机 host 读取绑定记录无需提权；状态库读权限收紧时，本机 `plan` 和 `apply` 可经[本机特权服务](target.md#sudo)读取绑定，再由发起账号构建。状态库损坏、入口冲突等错误直接报告。
 
 <a id="ssh-host"></a>
 

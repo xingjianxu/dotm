@@ -79,12 +79,12 @@ GUEST
 jq -e '.declarations | any(.[]; .arguments[0] == "~/.ssh/dotm-client"
   and (.content.secret_parts | length == 1) and .content.bytes == null)
   and (any(.[]; .arguments[0] == "~/.ssh/authorized_keys") | not)' "$out/client-manifest.stdout" >/dev/null
-record 0 client-plan on_a 'dotm plan --sudo --json'
+record 0 client-plan on_a 'dotm plan --json'
 jq -e --arg identity "$alice_a/.ssh/dotm-client" '
   .hosts[0].changes | any(.[]; .path == $identity
     and any(.diff[]; .attribute == "content" and .after == "redacted"))
 ' "$out/client-plan.stdout" >/dev/null
-record 0 client-apply on_a 'dotm apply --sudo --json'
+record 0 client-apply on_a 'dotm apply --json'
 record 0 client-modes remote admin-a "sudo -n stat -c '%a %U %n' '$alice_a/.ssh' '$alice_a/.ssh/config' '$alice_a/.ssh/dotm-client'"
 grep -Fx "700 alice $alice_a/.ssh" "$out/client-modes.stdout"
 grep -Fx "600 alice $alice_a/.ssh/config" "$out/client-modes.stdout"
@@ -123,7 +123,7 @@ login() {
 }
 
 record 0 public-declaration write_server 2222 'ClientAliveInterval 60'
-record 0 public-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 public-apply on_a 'dotm apply --host lab --json'
 record 0 public-login login box
 grep -Fx alice "$out/public-login.stdout"
 record 0 backup root_b 'sha256sum /etc/ssh/sshd_config.bak | cut -d" " -f1'
@@ -141,7 +141,7 @@ cmp "$run/current/runner.pub" "$out/runner-key.stdout"
 record 0 old-ca-owner root_b 'install -o alice -g alice -m 0644 /dev/null /etc/ssh/dotm-user-ca-keys.pub'
 certificate=", authentication: :certificate, trusted_user_ca_keys: \"$(cat "$keys/ca.pub")\""
 record 0 certificate-declaration write_server 2223 'ClientAliveInterval 60' "$certificate"
-record 0 certificate-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 certificate-apply on_a 'dotm apply --host lab --json'
 record 0 trust-file-modes root_b "stat -c '%a %U:%G' /etc/ssh/sshd_config /etc/ssh/dotm-user-ca-keys.pub"
 diff "$out/trust-file-modes.stdout" <(printf '644 root:root\n644 root:root\n')
 record 0 signed-login login signed
@@ -165,7 +165,7 @@ grep -Fxi 'kbdinteractiveauthentication no' "$out/effective-sshd.stdout"
 config_state='set -e; stat -c %i /etc/ssh/sshd_config; sha256sum /etc/ssh/sshd_config'
 record 0 server-before-invalid root_b "$config_state"
 record 0 invalid-config write_server 2223 'InvalidSshdDirective yes' "$certificate"
-record 1 invalid-apply on_a 'dotm apply --host lab --sudo --json'
+record 1 invalid-apply on_a 'dotm apply --host lab --json'
 jq -e '.hosts[0].errors | any(.[].message; contains("file validation failed") and contains("InvalidSshdDirective"))' \
     "$out/invalid-apply.stdout" >/dev/null
 record 0 server-after-invalid root_b "$config_state"
@@ -174,10 +174,10 @@ record 0 still-listening login signed
 grep -Fx alice "$out/still-listening.stdout"
 
 record 0 corrected-declaration write_server 2223 'ClientAliveInterval 60' "$certificate"
-record 0 restored-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 restored-apply on_a 'dotm apply --host lab --json'
 jq -e '.hosts[0].changes | length > 0 and all(.[]; .change == "unchanged")' "$out/restored-apply.stdout" >/dev/null
 record 0 restored-login login signed
 grep -Fx alice "$out/restored-login.stdout"
-record 0 repeat-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 repeat-plan on_a 'dotm plan --host lab --json'
 jq -e '.hosts[0].changes | length > 0 and all(.[]; .change == "unchanged")' "$out/repeat-plan.stdout" >/dev/null
 record 0 target-after remote b "$target_only && test ! -e '$workspace'"

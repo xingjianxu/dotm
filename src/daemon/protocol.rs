@@ -198,6 +198,7 @@ pub enum Request {
         value: Option<String>,
     },
     BuildImage(BuildImageRequest),
+    ImportRead,
     DiskProvision,
 }
 

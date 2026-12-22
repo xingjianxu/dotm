@@ -95,14 +95,14 @@ done
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "package-manager/arch", package: nil
 RUBY
-record 0 a-default-plan on_a 'dotm plan --sudo --json'
-record 0 b-default-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 a-default-plan on_a 'dotm plan --json'
+record 0 b-default-plan on_a 'dotm plan --host lab --json'
 for role in a b; do
     record 0 "$role-after-plan" snapshot "$role"
     cmp "$out/$role-before-plan.stdout" "$out/$role-after-plan.stdout"
 done
-record 0 a-default-apply on_a 'dotm apply --sudo --json'
-record 0 b-default-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 a-default-apply on_a 'dotm apply --json'
+record 0 b-default-apply on_a 'dotm apply --host lab --json'
 
 for role in a b; do
     record 0 "$role-default-effective" root_guest "$role" 'bash -s' <<'GUEST'
@@ -128,8 +128,8 @@ done
 jq -e --slurp '.[0].hosts[0].bundle_sha256 == .[1].hosts[0].bundle_sha256' \
     "$out/a-default-apply.stdout" "$out/b-default-apply.stdout" >/dev/null
 
-record 0 a-idempotent on_a 'dotm apply --sudo --json'
-record 0 b-idempotent on_a 'dotm apply --host lab --sudo --json'
+record 0 a-idempotent on_a 'dotm apply --json'
+record 0 b-idempotent on_a 'dotm apply --host lab --json'
 for role in a b; do
     jq -e '.hosts[0].changes | length == 2 and all(.change == "unchanged")' "$out/$role-idempotent.stdout" >/dev/null
     record 0 "$role-idempotent-state" snapshot "$role"
@@ -140,8 +140,8 @@ on_a 'cat > hosts/lab.rb' <<'RUBY'
 use_module "package-manager/arch", package: nil,
   official_mirrors: "https://single.example/$repo/os/$arch"
 RUBY
-record 0 a-single-mirror-apply on_a 'dotm apply --sudo --json'
-record 0 b-single-mirror-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 a-single-mirror-apply on_a 'dotm apply --json'
+record 0 b-single-mirror-apply on_a 'dotm apply --host lab --json'
 for role in a b; do
     record 0 "$role-single-mirror-effective" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -164,8 +164,8 @@ use_module "package-manager/arch", package: nil, multilib: true, extra_config: "
   pacman_repositories: { archlinuxcn: nil, fixture: "https://third-party.example/$repo/$arch" },
   paru_repositories: { evine: nil, fixture: "https://pkgbuild.example/tools.git" }
 RUBY
-record 0 a-custom-apply on_a 'dotm apply --sudo --json'
-record 0 b-custom-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 a-custom-apply on_a 'dotm apply --json'
+record 0 b-custom-apply on_a 'dotm apply --host lab --json'
 for role in a b; do
     record 0 "$role-custom-effective" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -202,8 +202,8 @@ GUEST
 done
 
 on_a 'sed -i "/^[[:space:]]*official_mirrors:/d" hosts/lab.rb'
-record 0 a-default-mirrors-restored on_a 'dotm apply --sudo --json'
-record 0 b-default-mirrors-restored on_a 'dotm apply --host lab --sudo --json'
+record 0 a-default-mirrors-restored on_a 'dotm apply --json'
+record 0 b-default-mirrors-restored on_a 'dotm apply --host lab --json'
 for role in a b; do
     record 0 "$role-default-mirrors-restored-effective" tuna_mirrors "$role" core extra multilib
 done
@@ -211,8 +211,8 @@ done
 on_a 'cat >> hosts/lab.rb' <<'RUBY'
 use_module "package-manager/arch", official_mirrors: nil
 RUBY
-record 0 a-mirrorlist-fallback-apply on_a 'dotm apply --sudo --json'
-record 0 b-mirrorlist-fallback-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 a-mirrorlist-fallback-apply on_a 'dotm apply --json'
+record 0 b-mirrorlist-fallback-apply on_a 'dotm apply --host lab --json'
 for role in a b; do
     record 0 "$role-mirrorlist-fallback-effective" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -245,7 +245,7 @@ cp -p /etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist.issue129
 printf '\nSigLevel = PackageOptional\n' >> /etc/pacman.d/mirrorlist
 GUEST
 mirror_rejection=0
-record 1 b-mirror-signature-rejection on_a 'dotm apply --host lab --sudo --json' || mirror_rejection=$?
+record 1 b-mirror-signature-rejection on_a 'dotm apply --host lab --json' || mirror_rejection=$?
 root_guest b 'mv -- /etc/pacman.d/mirrorlist.issue129 /etc/pacman.d/mirrorlist'
 (( mirror_rejection == 0 ))
 validation_error b-mirror-signature-rejection /etc/pacman.conf 'must require trusted package signatures'
@@ -279,8 +279,8 @@ Path("hosts/lab.rb").write_text(
     f'file "{path}", content: {json.dumps(candidate)}, validate: {json.dumps(validator)}\n'
 )
 PY
-    record 1 "a-$manager-native-rejection" on_a 'dotm apply --sudo --json'
-    record 1 "b-$manager-native-rejection" on_a 'dotm apply --host lab --sudo --json'
+    record 1 "a-$manager-native-rejection" on_a 'dotm apply --json'
+    record 1 "b-$manager-native-rejection" on_a 'dotm apply --host lab --json'
     for role in a b; do
         validation_error "$role-$manager-native-rejection" "/etc/$manager.conf" DotmUnknownDirective
         record 0 "$role-$manager-after-rejection" snapshot "$role"
@@ -295,9 +295,9 @@ on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"
 
 for role in a b; do
     if [[ $role == a ]]; then
-        record 0 "$role-withdrawal-plan" on_a 'dotm plan --sudo --json'
+        record 0 "$role-withdrawal-plan" on_a 'dotm plan --json'
     else
-        record 0 "$role-withdrawal-plan" on_a 'dotm plan --host lab --sudo --json'
+        record 0 "$role-withdrawal-plan" on_a 'dotm plan --host lab --json'
     fi
     python3 - "$out" "$role" > "$out/$role-withdrawal.frame" <<'PY'
 import hashlib
@@ -318,9 +318,9 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
     record 0 "$role-withdrawal-keep" root_guest "$role" 'dotm apply --bundle - --json' < "$out/$role-withdrawal.frame"
     if [[ $role == a ]]; then
-        record 0 "$role-withdrawal-follow-up" on_a 'dotm plan --sudo --json'
+        record 0 "$role-withdrawal-follow-up" on_a 'dotm plan --json'
     else
-        record 0 "$role-withdrawal-follow-up" on_a 'dotm plan --host lab --sudo --json'
+        record 0 "$role-withdrawal-follow-up" on_a 'dotm plan --host lab --json'
     fi
     jq -e '.hosts[0].delete_candidates == []' "$out/$role-withdrawal-follow-up.stdout" >/dev/null
     record 0 "$role-state-kept" snapshot "$role"

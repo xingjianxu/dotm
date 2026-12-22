@@ -12,19 +12,17 @@
 
 <a id="sudo"></a>
 
-### 本机 apply 按需调用 sudo 与特权 socket 代理
+### 本机特权服务
 
-从工作区直接运行 `dotm plan` 或 `dotm apply` 时，发起端读取配置仓库、执行 Ruby/ERB 与打包始终由当前账号运行。在目标端执行阶段，dotm 按以下顺序处理权限：
+Arch 包默认启用 `dotm.socket`。非 root 的 `dotm` 组成员可以连接 `/run/dotm/dotm.sock`，由 systemd 按需启动以 root 身份运行的 `dotm.service`（`dotm __daemon`）。连接双方通过 `SO_PEERCRED` 核验身份。
 
-* **优先经 systemd 按需拉起特权服务（`/run/dotm/dotm.sock`）**：当当前账号非 `root`、未显式指定 `--sudo`、且本机已启用 `dotm.socket` 且当前账号属于 `dotm` 组（可连接 `/run/dotm/dotm.sock` 且服务端 `SO_PEERCRED` 核验为 `uid=0`）时，本机 `plan`、`apply`、`diff`、`pull`、机器级 `config set/unset` 以及 `installer build-image` 自动通过该 Unix socket 交由以 `root` 运行的按需服务 `dotm.service`（`dotm __daemon`）执行，免 `sudo`、免输密码，且 `/etc/dotm/age/keys.txt` 保持 `root:root 0600` 不暴露给非 root 账号。SSH 远程接收端（`--bundle -` 与 `__sync-read`）同样在非 `root` 且 `/run/dotm/dotm.sock` 可连接时自动转发给本机特权服务，因此 SSH 登录账号属于 `dotm` 组时，远程 `plan`、`apply`、`diff`、`pull` 也无需 `--sudo` 或免密 `sudoers`。
-* **免 sudo 直接执行**：当发起账号是 `root`，或未启用 `dotm.socket` 但发起账号属于 `dotm` 系统组且本轮所有待变更资源（如仅涉及自己家目录的普通文件和用户服务）均具备读写权限时，直接在当前进程权限下完成锁获取、写入与落库，不调用 `sudo`。
-* **按需单次提权（回退路径）**：当 `/run/dotm/dotm.sock` 不可用或当前账号不属于 `dotm` 组，且本机 `apply` 预检识别出需要管理员权限的项目（如读取 `/etc/dotm/age/keys.txt`、安装官方软件包、切换 `aur_user` 执行 `paru`、修改 `/etc/`、管理系统服务、操作其他用户目录，或无法写入 `/var/lib/dotm/state/state.db` 与主机锁）时，在任何资源写入、绑定登记或动作执行之前明确说明原因，由发起端通过 `sudo` 启动本机目标端。交互时由 `sudo` 在终端认证；无交互终端时使用 `sudo -n`。授权失败或用户取消时返回非零，本次部署停止。
+- 本机 `plan`、`apply`、`diff`、`pull` 的目标端处理可使用此服务。远程操作经 SSH 启动目标进程，目标进程连接**目标机**的 socket。Ruby、ERB 和打包始终使用发起账号。
+- `import` 的源路径在发起端本机解析。读取遇到权限不足时，发起进程经**本机** socket 请求特权读取，工作区求值和写入使用发起账号。机器级 `config set/unset` 和 `installer build-image` 也可使用本机服务。
+- root 直接执行。socket 不可用时，以当前账号权限执行可完成的操作，包括只读预览和有权修改的资源。预检发现已知的权限不足时，`plan` 报告不完整，`apply` 在写入与执行动作前报告失败。若操作已经开始，后续权限错误按中途失败处理。
 
-构建完成后的权限切换复用同一份包，并同样通过[标准输入协议](bundle.md#framing)的两段式标准输入协议传入控制头（含 `expect_sha256`）与包字节流，避免在等待认证期间本地包文件被替换。原进程在等待认证前释放已经取得的应用锁；实际执行写入的目标进程校验包并在同一把主机锁内重读状态、重新预检，随后才修改系统。Ruby、ERB 与打包始终由发起账号执行。包校验失败、host 绑定冲突、声明冲突和私钥不匹配直接报错。若写入或自定义动作已经开始，之后才暴露的权限错误按中途失败处理，防止以 root 身份重复执行已产生副作用的操作。
+目标端经 socket 接收的配置包复用[两段式传输协议](bundle.md#framing)，按请求中的 `expect_sha256` 校验。应用在持有主机锁时重读状态并预检，然后才修改系统。包校验失败、主机绑定冲突、声明冲突和私钥不匹配直接报错。
 
 `dotm disk provision` 通过同一认证 socket 执行本机特权磁盘操作，root 账号也可直接执行。Ruby 声明由调用账号求值。整盘写入须在控制终端确认，并与日常应用共用本机应用锁。[本机整盘初始化](disks.md#local-provision)
-
-显式指定 `--sudo` 时仍按显式 `sudo` 路径执行。未启用 `dotm.socket` 或账号不在 `dotm` 组时，单独执行 `plan` 或 `import` 权限不足按预览不完整或权限错误处理；SSH 收包端需要提权时可显式指定 `--sudo`。
 
 <a id="writes"></a>
 
@@ -144,7 +142,7 @@ Arch 包安装时由 sysusers 建组、tmpfiles 创建目录和应用锁，随�
 
 从仍使用 `/var/lib/dotm/state.db` 的版本升级前，结束目标上的 dotm 应用和安装。Arch 包的状态钩子会在主机应用锁内执行一次迁移，保留数据库的主机绑定、受管资源与历史，并搬移旧版路径上的引导绑定、登录 shell 数据库、安装锁和暂存状态。若包升级由正在运行的 `dotm apply` 触发，安装钩子会提示锁占用；待应用结束后执行 `sudo dotm __initialize-state`。手动替换二进制的部署也执行同一命令。若新旧位置同时存在状态，迁移报出冲突位置，保留两份状态供管理员核对。
 
-dotm 在创建或打开应用状态子目录、应用数据库、journal 文件及主机应用锁时，按表保证组读写位，避免不同 `dotm` 组成员或 `root` 交叉执行后因默认 `umask` 导致同组写失败。管理员须知：启用 `dotm.socket` 后，加入 `dotm` 组的账号可通过 `/run/dotm/dotm.sock` 提交配置应用并调用受控密钥解密，在安全边界上等价于本机管理员权限，应仅授予受信任用户；未加入该组的普通用户无法连接 socket，仍可只读运行 `plan`，执行 `apply` 时按[本机按需提权](#sudo)提示触发 `sudo`。
+dotm 在创建或打开应用状态子目录、应用数据库、journal 文件及主机应用锁时，按表保证组读写位，避免不同 `dotm` 组成员或 `root` 交叉执行后因默认 `umask` 导致同组写失败。启用 `dotm.socket` 后，加入 `dotm` 组的账号可通过 socket 提交配置应用、读取受保护的导入源以及调用受控密钥解密。这等同于授予本机管理员权限，只应授予受信任的用户。普通账号可在自身权限内执行只读 `plan`。
 
 ### 持久化内容
 

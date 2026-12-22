@@ -27,8 +27,8 @@ record() {
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-gh.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
 target_only() { remote b "! command -v ruby && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
-apply_a() { on_a 'dotm apply --sudo --json'; }
-apply_b() { on_a 'dotm apply --host lab --sudo --json'; }
+apply_a() { on_a 'dotm apply --json'; }
+apply_b() { on_a 'dotm apply --host lab --json'; }
 
 record 0 b-target-before target_only
 for role in a b; do
@@ -148,8 +148,8 @@ build_bundle() {
 build_bundle initial
 digest=$(jq -er '.sha256' "$out/initial-build.stdout")
 printf '%s  %s\n' "$digest" "$out/initial.bundle" | sha256sum --check --status
-record 0 a-plan on_a 'dotm plan --sudo --json'
-record 0 b-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 a-plan on_a 'dotm plan --json'
+record 0 b-plan on_a 'dotm plan --host lab --json'
 record 0 a-apply apply_a
 record 0 b-apply apply_b
 for role in a b; do
@@ -192,8 +192,8 @@ for role in a b; do
 done
 
 write_host withdrawn
-record 0 a-withdraw-plan on_a 'dotm plan --sudo --json'
-record 0 b-withdraw-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 a-withdraw-plan on_a 'dotm plan --json'
+record 0 b-withdraw-plan on_a 'dotm plan --host lab --json'
 build_bundle withdrawn
 
 for role in a b; do

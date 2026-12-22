@@ -14,6 +14,10 @@ remote() { ssh -T -F "$config" "$@"; }
 source "$(dirname "$0")/age-fixture.sh"
 repo=$(remote a 'mktemp -d /var/tmp/dotm-sensitive.XXXXXXXX')
 on_a() { remote a "cd '$repo' && $1"; }
+without_socket() {
+    remote admin-a "sudo -n setpriv --reuid runner --regid runner --clear-groups \
+        env HOME=/home/runner bash -c $(printf '%q' "cd '$repo' && $1")"
+}
 on_b() { remote admin-b "$@"; }
 record() {
     local expected=$1 label=$2 code=0
@@ -79,7 +83,7 @@ printf 'private-fallback-20' | dotm secret set secrets/fallback.age
 printf 'private-disjoint-host-20' | dotm secret set secrets/lone-host.age
 printf 'private-disjoint-user-20' | dotm secret set secrets/lone-user.age
 BASH
-record 0 plan on_a 'dotm plan --host lab --sudo --json'
+record 0 plan on_a 'dotm plan --host lab --json'
 python3 - "$out/plan.stdout" "$base/whole" "$user_path/rendered" <<'PY'
 import json, sys
 result = json.load(open(sys.argv[1]))['hosts'][0]
@@ -95,14 +99,14 @@ state_hash() { on_b 'sudo -n sha256sum /var/lib/dotm/state/state.db'; }
 key=/etc/dotm/age/keys.txt
 record 0 state-before state_hash
 record 0 missing-key on_b "sudo -n mv '$key' '$key.away'"
-record 3 plan-no-key on_a 'dotm plan --host lab --sudo --json'
-record 3 apply-no-key on_a 'dotm apply --host lab --sudo --json'
+record 3 plan-no-key on_a 'dotm plan --host lab --json'
+record 3 apply-no-key on_a 'dotm apply --host lab --json'
 record 0 state-no-key state_hash
 cmp "$out/state-before.stdout" "$out/state-no-key.stdout"
 record 0 linked-key on_b "sudo -n ln -s '$key.away' '$key'"
-record 3 plan-linked-key on_a 'dotm plan --host lab --sudo --json'
+record 3 plan-linked-key on_a 'dotm plan --host lab --json'
 record 0 restore-key on_b "sudo -n rm '$key' && sudo -n mv '$key.away' '$key'"
-record 0 apply on_a 'dotm apply --host lab --sudo --json'
+record 0 apply on_a 'dotm apply --host lab --json'
 record 0 bytes-and-backup on_b "sudo -n bash -s -- '$base' '$user_path'" <<'BASH'
 set -euo pipefail
 base=$1 user_path=$2
@@ -119,28 +123,28 @@ sqlite3 /var/lib/dotm/state/state.db \
   "SELECT count(*) FROM managed_resource_declarations WHERE json_extract(attributes,'$.sensitive')=1 AND json_extract(attributes,'$.content_sha256') IS NULL AND path IN ('$base/whole','$user_path/rendered');" | grep -qx 2
 if grep -qaF 'private-' /var/lib/dotm/state/state.db; then exit 1; fi
 BASH
-record 0 replay on_a 'dotm apply --host lab --sudo --json'
+record 0 replay on_a 'dotm apply --host lab --json'
 record 0 no-duplicate on_b "sudo -n test ! -e '$base/whole.bak.2' && sudo -n test ! -e '$user_path/rendered.bak.1'"
 
 # Next, prove that clearing a sensitive declaration does not disclose its old bytes.
 record 0 plain-successor on_a "cp hosts/lab.rb private/host-original; sed -i '/content: template/c\  file \"~/$tag/rendered\", content: \"ordinary\"' hosts/lab.rb"
-record 0 redact-previous on_a 'dotm plan --host lab --sudo --json'
+record 0 redact-previous on_a 'dotm plan --host lab --json'
 record 0 reset-configuration on_a 'cp private/host-original hosts/lab.rb'
 record 0 disjoint-source on_b "sudo -n install -m 0600 /dev/null '$user_path/disjoint'; sudo -n bash -c \"printf original > '$user_path/disjoint'\""
 on_a "cat >> hosts/lab.rb" <<RUBY
 for_user('alice') { file '~/$tag/disjoint', content: concat(secret('@/secrets/lone-user.age'), secret('@/secrets/lone-host.age')) }
 RUBY
-record 0 shared-key-backup on_a 'dotm plan --host lab --sudo --json'
+record 0 shared-key-backup on_a 'dotm plan --host lab --json'
 jq -e --arg path "$user_path/disjoint" '.hosts[0].changes[] | select(.path == $path) | .encrypted_backup == true' "$out/shared-key-backup.stdout"
 record 0 remove-unmanaged-source on_b "sudo -n rm '$user_path/disjoint'"
-record 0 disjoint-without-backup on_a 'dotm plan --host lab --sudo --json'
+record 0 disjoint-without-backup on_a 'dotm plan --host lab --json'
 record 0 reset-after-disjoint on_a 'cp private/host-original hosts/lab.rb'
 
-record 2 import-invalid-target on_a "dotm import '$source_dir/import' features/auth.txt --user alice --secret secrets/imported.age --sudo"
-record 1 import-insufficient on_a "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age"
-grep -Fiq 'permission denied' "$out/import-insufficient.stderr"
+record 2 import-invalid-target on_a "dotm import '$source_dir/import' features/auth.txt --user alice --secret secrets/imported.age"
+record 1 import-insufficient without_socket "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age"
+grep -Fq 'dotm.socket' "$out/import-insufficient.stderr"
 record 0 import-no-write on_a 'test ! -e features/auth.rb && test ! -e hosts/lab/auth.rb && test ! -e secrets/imported.age'
-record 0 import on_a "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age --sudo"
+record 0 import on_a "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age"
 record 0 check-import on_a 'bash -s' <<'BASH'
 set -euo pipefail
 grep -q 'content: secret' hosts/lab/auth.rb
@@ -163,7 +167,7 @@ record 0 refresh-fixture remote admin-a "sudo -n bash -s -- '$source_dir'" <<'BA
 set -euo pipefail
 printf 'private-origin-refresh-20\0\374\n' > "$1/import"
 BASH
-record 0 import-refresh on_a "dotm import '~/$tag/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age --sudo"
+record 0 import-refresh on_a "dotm import '~/$tag/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age"
 record 0 check-refresh on_a 'bash -s' <<'BASH'
 set -euo pipefail
 cmp hosts/lab/auth.rb private/import-before.rb
@@ -178,8 +182,8 @@ cmp "$1/import" <(printf 'private-origin-refresh-20\0\374\n')
 BASH
 record 0 target-before-deployment on_b "sudo -n test ! -e '$user_path/import'"
 record 0 remove-import-source remote admin-a "sudo -n rm '$source_dir/import'"
-record 0 import-plan on_a 'dotm plan --host lab --sudo --json'
-record 0 import-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 import-plan on_a 'dotm plan --host lab --json'
+record 0 import-apply on_a 'dotm apply --host lab --json'
 python3 - "$out" "$user_path/import" <<'PYTHON'
 import json
 from pathlib import Path
@@ -208,12 +212,12 @@ file '$base/limited/blocked', content: secret('@/secrets/whole.age'), mode: 0o60
 RUBY
 last_success() { on_b "sudo -n sqlite3 /var/lib/dotm/state/state.db \"SELECT bundle_sha256 FROM apply_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1\""; }
 record 0 before-failure last_success
-record 1 backup-failure on_a 'dotm apply --host lab --sudo --json'
+record 1 backup-failure on_a 'dotm apply --host lab --json'
 record 0 after-failure last_success
 cmp "$out/before-failure.stdout" "$out/after-failure.stdout"
 record 0 incomplete-backup on_b "sudo -n bash -c 'test \"\$(stat -c %s \"$base/limited/blocked\")\" = 983040 && test \"\$(stat -c %a \"$base/limited/blocked.bak\")\" = 0'"
 record 0 increase-space on_b "sudo -n mount -o remount,size=4M '$base/limited'"
-record 0 retry on_a 'dotm apply --host lab --sudo --json'
+record 0 retry on_a 'dotm apply --host lab --json'
 record 0 recovered-backup on_b "sudo -n bash -c 'dotm decrypt \"$base/limited/blocked.bak.1\" | cmp - <(head -c 983040 /dev/zero)'"
 # The file can be published before its completion transaction reports a failure.
 # A later ordinary declaration must still protect the old bytes and their backup.
@@ -221,7 +225,7 @@ record 0 checkpoint-fixture on_b "sudo -n sqlite3 /var/lib/dotm/state/state.db \
 on_a "cp hosts/lab.rb private/before-checkpoint && cat >> hosts/lab.rb" <<RUBY
 file '$base/unrecorded', content: secret('@/secrets/whole.age'), mode: 0o600
 RUBY
-record 1 checkpoint-failure on_a 'dotm apply --host lab --sudo --json'
+record 1 checkpoint-failure on_a 'dotm apply --host lab --json'
 record 0 still-sensitive on_b "sudo -n bash -s -- '$base'" <<'BASH'
 cmp "$1/unrecorded" <(printf 'private-whole-20\0\377\n')
 BASH
@@ -229,7 +233,7 @@ record 0 checkpoint-release on_b "sudo -n sqlite3 /var/lib/dotm/state/state.db '
 on_a "cp private/before-checkpoint hosts/lab.rb && cat >> hosts/lab.rb" <<RUBY
 file '$base/unrecorded', content: 'ordinary-probe', mode: 0o600
 RUBY
-record 0 pending-redact on_a 'dotm plan --host lab --sudo --json'
+record 0 pending-redact on_a 'dotm plan --host lab --json'
 python3 - "$out/pending-redact.stdout" "$base/unrecorded" <<'PY_CHECKPOINT'
 import json, sys
 result = json.load(open(sys.argv[1]))['hosts'][0]
@@ -237,7 +241,7 @@ change = next(item for item in result['changes'] if item['path'] == sys.argv[2])
 assert change['encrypted_backup'] is True, change
 assert next(diff for diff in change['diff'] if diff['attribute'] == 'content')['before'] == 'redacted', change
 PY_CHECKPOINT
-record 0 pending-redact-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 pending-redact-apply on_a 'dotm apply --host lab --json'
 record 0 pending-encrypted-backup on_b "sudo -n bash -s -- '$base'" <<'BASH'
 set -o pipefail
 dotm decrypt "$1/unrecorded.bak" | cmp - <(printf 'private-whole-20\0\377\n')

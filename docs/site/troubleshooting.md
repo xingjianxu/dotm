@@ -26,11 +26,12 @@
 - **记住一条规则**：只要命令里带了 `--host <名称>`，dotm 一定会走 SSH，即使名称与本机相同。想操作本机请省略 `--host`。
 - **排查 SSH 解析**：先单独执行 `ssh <名称> dotm --version` 验证连通性；如果连到了意料之外的 IP，检查仓库根目录的 `hosts.rb` 是否为该别名配置了覆盖 IP。
 
+<a id="privilege-errors"></a>
+
 ### 提示“预览不完整”（退出码 `3`）或权限不足
 
-- **本机 `plan`**：`dotm plan` 默认不会自动提权。检查报错列出的受阻资源，涉及 `/etc/`、其他用户目录或主机私钥时加上 `--sudo` 重新预览（`dotm plan --sudo`）。
-- **本机 `apply`**：如果不想在仅修改自己家目录文件时每次都输密码，可以把当前用户加入 `dotm` 组（`sudo usermod -aG dotm "$(id -un)"`，重新登录后生效）。
-- **远程 SSH 操作**：远程提权必须显式加 `--sudo`，并且目标机通过 `sudo -n`（非交互模式）执行。如果提示需要密码，请检查目标机 `/etc/sudoers` 中该部署账号针对 `/usr/bin/dotm` 的免密授权。
+- 遇到本机操作或导入的权限问题，检查当前会话的 `id -nG` 是否含 `dotm`，以及 `systemctl is-active dotm.socket` 是否返回 `active`。刚加组时重新登录再试。
+- 遇到远程操作的权限问题，用实际部署账号在目标机执行同样的检查。例如运行 `ssh lab id -nG` 和 `ssh lab systemctl is-active dotm.socket`。 [配置特权服务](./usage.md#privileged-socket)
 
 ---
 
@@ -90,7 +91,7 @@ sudo pacman -Syu
 
 ### 目标机提示无法解密
 
-检查目标机 `/etc/dotm/age/keys.txt` 是否含一个与工作区公钥配对的私钥，属主属组为 `root:root`，权限为 `0600`。路径各级目录应为实际目录。如果诊断显示目标端私钥读取权限不足，请检查当前账号是否已加入 `dotm` 组且 `dotm.socket` 处于活动状态（`systemctl status dotm.socket`）；若未启用 `dotm.socket`，也可在原命令后显式加上 `--sudo` 重试（例如 `dotm plan --sudo`）。发生过换钥时，核对目标机私钥和待部署配置包属于同一次换钥后的版本。[管理与换钥](./secrets.md#管理换钥与恢复备份)
+检查目标机 `/etc/dotm/age/keys.txt` 是否含一个与工作区公钥配对的私钥，属主属组为 `root:root`，权限为 `0600`。路径各级目录应为实际目录。如果诊断显示目标端私钥读取权限不足，请检查当前账号是否已加入 `dotm` 组且 `dotm.socket` 处于活动状态（`systemctl status dotm.socket`）。发生过换钥时，核对目标机私钥和待部署配置包属于同一次换钥后的版本。[管理与换钥](./secrets.md#管理换钥与恢复备份)
 
 ---
 

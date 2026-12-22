@@ -6,12 +6,12 @@ set -euo pipefail
     exit 2
 }
 
-base=$(mktemp -d /var/tmp/dotm-arch-sudo.XXXXXXXX)
+base=$(mktemp -d /var/tmp/dotm-arch-socket.XXXXXXXX)
 chmod 0755 "$base"
 printf 'Evidence: %s\n' "$base"
 db=/var/lib/dotm/state/state.db
 lock=/run/dotm/apply.lock
-sudo_log=/var/log/dotm-arch-sudo.log
+sudo_log=/var/log/dotm-arch-socket.log
 member=dotm_member
 outside=dotm_outside
 host=issue7
@@ -66,16 +66,20 @@ for user in "$member" "$outside"; do
 done
 
 cat > "$base/sudoers" <<'SUDOERS'
-Defaults:dotm_member,dotm_outside logfile="/var/log/dotm-arch-sudo.log", timestamp_timeout=0
-dotm_member ALL=(root) PASSWD: /usr/bin/dotm
-dotm_outside ALL=(root) NOPASSWD: /usr/bin/dotm
+Defaults:dotm_member,dotm_outside logfile="/var/log/dotm-arch-socket.log", timestamp_timeout=0
+dotm_member,dotm_outside ALL=(root) NOPASSWD: /usr/bin/dotm
 SUDOERS
 visudo -cf "$base/sudoers"
-install -m 0440 "$base/sudoers" /etc/sudoers.d/dotm-arch-sudo
+install -m 0440 "$base/sudoers" /etc/sudoers.d/dotm-arch-socket
 umask 077
-openssl rand -hex 16 > "$base/password"
-printf '%s:%s\n' "$member" "$(cat "$base/password")" | chpasswd
-trap 'passwd -l "$member" >/dev/null; rm -f "$base/password"' EXIT
+cleanup() {
+    if mountpoint -q "$base/full"; then umount "$base/full"; fi
+    systemctl start dotm.socket
+    rm -f /etc/sudoers.d/dotm-arch-socket
+}
+trap cleanup EXIT
+systemctl is-active dotm.socket
+[[ $(stat -c '%U:%G %a' /run/dotm/dotm.sock) == 'root:dotm 660' ]]
 
 manifest "$member" <<'RUBY'
 puts "initiating uid=#{Process.uid}"
@@ -89,172 +93,67 @@ file "~/.dotm-issue7-outside", content: "outside account", mode: 0o600
 RUBY
 chmod 0644 "$base/"*/hosts/"$host.rb"
 before=$(attempts)
-at_workspace "$outside" /usr/bin/dotm plan --json > "$base/outside-plan.json" 2> "$base/outside-plan.err"
+systemctl stop dotm.socket
+invoke 0 outside-plan at_workspace "$outside" /usr/bin/dotm plan --json
 [[ $(json_value status < "$base/outside-plan.json") == complete ]]
 [[ $(sql 'SELECT count(*) FROM host_binding') == 0 && $(attempts) == "$before" ]]
 grep -q "initiating uid=$(id -u "$outside")" "$base/outside-plan.err"
-at_workspace "$member" /usr/bin/dotm apply --json > "$base/member-apply.json" 2> "$base/member-apply.err"
+invoke 0 member-apply at_workspace "$member" /usr/bin/dotm apply --json
 [[ $(json_value status < "$base/member-apply.json") == succeeded ]]
 [[ $(stat -c '%U %a' /home/dotm_member/.dotm-issue7-member) == 'dotm_member 600' ]]
 [[ $(sql 'SELECT host FROM host_binding') == "$host" && $(attempts) == "$before" ]]
 grep -q "initiating uid=$(id -u "$member")" "$base/member-apply.err"
-printf 'Ordinary plan and first group application used no sudo. Member digest %s\n' \
-    "$(json_value bundle_sha256 < "$base/member-apply.json")"
 
-at_workspace "$outside" /usr/bin/dotm apply --json > "$base/outside-apply.json" 2> "$base/outside-apply.err"
-[[ $(json_value status < "$base/outside-apply.json") == succeeded ]]
-[[ $(stat -c '%U %a' /home/dotm_outside/.dotm-issue7-outside) == 'dotm_outside 600' ]]
-[[ $(attempts) == $((before + 1)) ]]
-grep -q '本机应用需要 sudo.*apply.lock' "$base/outside-apply.err"
-printf 'Noninteractive outside application used one sudo. Digest %s\n' \
-    "$(json_value bundle_sha256 < "$base/outside-apply.json")"
+invoke 3 outside-apply at_workspace "$outside" /usr/bin/dotm apply --json
+[[ $(json_value status < "$base/outside-apply.json") == incomplete ]]
+grep -F 'dotm.socket' "$base/outside-apply.err" "$base/outside-apply.json"
+[[ ! -e /home/dotm_outside/.dotm-issue7-outside && $(attempts) == "$before" ]]
+printf 'Unprivileged preview and an authorized group member apply ran without the socket.
+'
 
 manifest "$member" <<'RUBY'
 puts "initiating uid=#{Process.uid}"
-file "/etc/dotm/issue7-admin", content: "administrator uid=#{Process.uid}", mode: 0o600
+file "/etc/dotm/issue7-admin", content: "evaluated as uid=#{Process.uid}", mode: 0o600
 RUBY
-before=$(attempts)
-invoke 1 no-terminal at_workspace "$member" /usr/bin/dotm apply --json
-grep -q 'a password is required' "$base/no-terminal.err"
-[[ ! -e /etc/dotm/issue7-admin && $(attempts) == $((before + 1)) ]]
+install -o root -g root -m 0600 /dev/null /etc/dotm/issue7-admin
+printf 'administrator data
+' > /etc/dotm/issue7-admin
+invoke 3 no-socket-plan at_workspace "$member" /usr/bin/dotm plan --json
+invoke 3 no-socket-apply at_workspace "$member" /usr/bin/dotm apply --json
+[[ $(json_value status < "$base/no-socket-plan.json") == incomplete ]]
+[[ $(json_value status < "$base/no-socket-apply.json") == incomplete ]]
+grep -F 'dotm.socket' "$base/no-socket-plan.err" "$base/no-socket-plan.json"
+grep -F 'dotm.socket' "$base/no-socket-apply.err" "$base/no-socket-apply.json"
+[[ $(cat /etc/dotm/issue7-admin) == 'administrator data' && $(attempts) == "$before" ]]
 
-# Use a controlling terminal for authentication and withdrawal decisions while
-# the privileged child's stdin is reserved for the bundle.
-interactive_apply() {
-    python3 - "$base" "$member" "$1" <<'PY'
-import errno
-import fcntl
-import hashlib
-import json
-import os
-from pathlib import Path
-import pty
-import select
-import signal
-import sys
-import time
-
-base, user, mode = sys.argv[1:]
-pid, tty = pty.fork()
-if pid == 0:
-    os.chdir(f"{base}/{user}")
-    os.environ["LC_ALL"] = "C"
-    command = ["/usr/bin/dotm", "apply", "--json"]
-    if mode == "retire":
-        os.execv(command[0], command)
-    os.execvp("runuser", ["runuser", "-u", user, "--", *command])
-
-output = b""
-answered = False
-withdrawal_prompt = b"[K]eep (default), [d]elete, [s]kip for now? "
-kept = 0
-deadline = time.monotonic() + 30
-try:
-    while True:
-        if time.monotonic() > deadline:
-            raise TimeoutError(f"sudo terminal did not complete: {output!r}")
-        if not select.select([tty], [], [], 0.25)[0]:
-            continue
-        try:
-            data = os.read(tty, 4096)
-        except OSError as error:
-            if error.errno != errno.EIO:
-                raise
-            break
-        if not data:
-            break
-        output += data
-        if mode != "retire" and not answered and b"password for" in output:
-            answered = True
-            with open("/run/dotm/apply.lock", "rb") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if mode == "cancel":
-                os.write(tty, b"\x03")
-            else:
-                cache = Path(f"/home/{user}/.cache/dotm/bundles")
-                package = max(cache.glob("*.tar.zst"), key=lambda path: path.stat().st_mtime_ns)
-                original = hashlib.sha256(package.read_bytes()).hexdigest()
-                assert package.name == f"{original}.tar.zst"
-                Path(base, "digest-at-prompt").write_text(original)
-                package.write_bytes(b"replacement while sudo was waiting")
-                os.write(tty, Path(base, "password").read_bytes())
-        while kept < output.count(withdrawal_prompt):
-            assert mode != "cancel" and (answered or mode == "retire"), output
-            os.write(tty, b"k\n")
-            kept += 1
-except BaseException:
-    os.killpg(pid, signal.SIGKILL)
-    os.waitpid(pid, 0)
-    raise
-finally:
-    os.close(tty)
-
-_, status = os.waitpid(pid, 0)
-Path(base, f"{mode}.terminal.log").write_bytes(output)
-assert answered == (mode != "retire"), output
-if mode == "cancel":
-    assert status != 0 and kept == 0, output
-else:
-    assert status == 0, output
-    result = next(json.loads(line) for line in output.splitlines() if line.startswith(b'{"schema_version"'))
-    host = result["hosts"][0]
-    assert host["status"] == "succeeded" and kept == 2, result
-    if mode == "approve":
-        assert host["bundle_sha256"] == original, result
-        paths = [f"/home/{user}/.dotm-issue7-member", "/home/dotm_outside/.dotm-issue7-outside"]
-    else:
-        paths = ["/etc/dotm/issue7-admin", "/home/dotm_outside/.dotm-issue7-restricted-state"]
-    assert host.get("withdrawal_results") == dict.fromkeys(paths, "kept"), result
-    assert all(Path(path).is_file() for path in paths), result
-PY
-}
-
-before_runs=$(sql 'SELECT count(*) FROM apply_runs')
-interactive_apply cancel
-[[ ! -e /etc/dotm/issue7-admin && $(sql 'SELECT count(*) FROM apply_runs') == "$before_runs" ]]
-before=$(attempts)
-interactive_apply approve
-[[ $(attempts) == $((before + 1)) && $(cat /etc/dotm/issue7-admin) == "administrator uid=$(id -u "$member")" ]]
-[[ $(sql 'SELECT bundle_sha256 FROM last_success') == "$(cat "$base/digest-at-prompt")" ]]
-printf 'The host lock was available during authentication. Approval used the frozen digest and cancellation made no writes. Digest %s\n' \
-    "$(cat "$base/digest-at-prompt")"
-
-manifest "$outside" <<'RUBY'
-puts "initiating uid=#{Process.uid}"
-file "/etc/dotm/issue7-admin", content: "administrator data", mode: 0o600
-RUBY
-before=$(attempts)
-invoke 3 unprivileged-plan at_workspace "$outside" /usr/bin/dotm plan --json
+systemctl start dotm.socket
+invoke 0 privileged-plan at_workspace "$member" /usr/bin/dotm plan --json
+[[ $(json_value status < "$base/privileged-plan.json") == complete ]]
+[[ $(cat /etc/dotm/issue7-admin) == 'administrator data' ]]
+invoke 0 privileged-apply at_workspace "$member" /usr/bin/dotm apply --json
+[[ $(cat /etc/dotm/issue7-admin) == "evaluated as uid=$(id -u "$member")" ]]
+[[ $(stat -c '%U %a' /etc/dotm/issue7-admin) == 'root 600' ]]
 [[ $(attempts) == "$before" ]]
-printf '\n# Build again for the privileged preview.\n' >> "$base/$outside/hosts/$host.rb"
-invoke 0 privileged-plan at_workspace "$outside" /usr/bin/dotm plan --sudo --json
-[[ $(attempts) == $((before + 1)) ]]
-grep -q "initiating uid=$(id -u "$outside")" "$base/privileged-plan.err"
+printf 'The socket handled privileged preview and apply while Ruby ran as the caller.
+'
 
-# With an unreadable state DB and no preset, the same sudo process must return
-# the stored host, then receive the package built by the original user.
-manifest "$outside" <<'RUBY'
+# With an unreadable DB and no configured host, the service supplies the
+# stored binding before receiving the package evaluated by the caller.
+manifest "$member" <<'RUBY'
 puts "initiating uid=#{Process.uid}"
-default_user "dotm_outside", nopasswd: false
+default_user "dotm_member", nopasswd: false
 file "~/.dotm-issue7-restricted-state", content: "used stored binding"
 RUBY
 /usr/bin/dotm config unset host
 chmod 0600 "$db"
-before=$(attempts)
-invoke 0 unreadable-state at_workspace "$outside" /usr/bin/dotm apply --json
-[[ $(attempts) == $((before + 1)) ]]
-grep -q '需要 sudo 读取本机主机绑定' "$base/unreadable-state.err"
-grep -q "initiating uid=$(id -u "$outside")" "$base/unreadable-state.err"
-[[ $(cat /home/dotm_outside/.dotm-issue7-restricted-state) == 'used stored binding' ]]
+invoke 0 unreadable-state at_workspace "$member" /usr/bin/dotm apply --json
+grep -q "initiating uid=$(id -u "$member")" "$base/unreadable-state.err"
+[[ $(cat /home/dotm_member/.dotm-issue7-restricted-state) == 'used stored binding' ]]
 [[ $(stat -c '%U:%G %a' "$db") == 'root:dotm 664' ]]
-printf '%s\n' 'An explicit sudo enabled read-only plan. A restricted DB used one sudo and the stored host.'
+[[ $(attempts) == "$before" ]]
 
-# Close the previous scenarios' declarations through dotm so the remaining
-# non-root failures exercise their own preflight and write paths.
-manifest "$member" < /dev/null
-interactive_apply retire
-[[ $(sql 'SELECT count(*) FROM managed_resources') == 0 ]]
-
+# Run the remaining mount-namespace and direct write failures without the daemon.
+systemctl stop dotm.socket
 before=$(attempts)
 printf 'host = "wrong-host"\n' > /etc/dotm/config.toml
 invoke 4 binding-conflict at_workspace "$outside" /usr/bin/dotm apply --json
@@ -309,7 +208,6 @@ grep -q 'target filesystem is read-only' "$base/read-only-resource.err"
 # group caller can write both locations and its failed application must not retry.
 mkdir "$base/full"
 mount -t tmpfs -o "size=64k,uid=$(id -u "$member"),gid=$(id -g "$member"),mode=0700" tmpfs "$base/full"
-trap 'umount "$base/full"; passwd -l "$member" >/dev/null; rm -f "$base/password"' EXIT
 manifest "$member" <<RUBY
 default_user "dotm_member", nopasswd: false
 file "~/.dotm-issue7-a-first", content: "completed"
@@ -322,7 +220,9 @@ grep -q 'No space left on device' "$base/in-flight.err"
 [[ $(attempts) == "$before" && $(sql 'SELECT bundle_sha256 FROM last_success') == "$old" ]]
 [[ $(cat /home/dotm_member/.dotm-issue7-a-first) == completed && ! -e $base/full/b-second ]]
 [[ $(sql 'SELECT status FROM apply_runs ORDER BY id DESC LIMIT 1') == failed ]]
-printf '%s\n' 'Binding/declaration conflicts, corrupt or read-only state and ENOSPC did not invoke sudo.'
+printf '%s\n' 'Binding and declaration conflicts, corrupt or read-only state and ENOSPC preserved direct execution semantics.'
+umount "$base/full"
+systemctl start dotm.socket
 
 manifest "$member" <<'RUBY'
 default_user "alice", nopasswd: false

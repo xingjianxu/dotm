@@ -12,9 +12,9 @@ remote() { ssh -T -F "$config" "$@"; }
 repo=$(remote a 'mktemp -d /var/tmp/dotm-systemd.XXXXXXXX')
 on_a() { remote a "cd '$repo' && $1"; }
 root() { remote "admin-$1" "sudo -n bash -c $(printf '%q' "$2")"; }
-apply_a() { on_a 'dotm apply --sudo --json'; }
-apply_b() { on_a 'dotm apply --host lab --sudo --json'; }
-plan_a() { on_a 'dotm plan --sudo --json'; }
+apply_a() { on_a 'dotm apply --json'; }
+apply_b() { on_a 'dotm apply --host lab --json'; }
+plan_a() { on_a 'dotm plan --json'; }
 log=/run/dotm-systemd16/commands
 record() {
     local expected=$1 name=$2 code=0

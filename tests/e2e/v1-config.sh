@@ -163,7 +163,7 @@ status=0
 printf 'finish\t%s\n' "$name" >> "$DOTM_SSH_TRACE"
 exit "$status"
 WRAPPER
-step a-serial-plan 0 workspace "DOTM_SSH_TRACE='$base/ssh.trace' PATH='$base/bin':\$PATH dotm plan --host dotm-control --host lab --sudo --json"
+step a-serial-plan 0 workspace "DOTM_SSH_TRACE='$base/ssh.trace' PATH='$base/bin':\$PATH dotm plan --host dotm-control --host lab --json"
 step a-serial-trace 0 workspace "cat '$base/ssh.trace'"
 printf 'start\tdotm-control\nfinish\tdotm-control\nstart\tlab\nfinish\tlab\n' | diff - "$out/a-serial-trace.stdout"
 
@@ -220,9 +220,9 @@ for combination in short-short directory-short directory-directory short-directo
     step "$combination-manifest" 0 workspace "tar --zstd -xOf '$bundle' manifest.json"
     # Direct plan reports the selected entry. Bundle receivers report entry:null
     # and preserve declaration sources from the manifest on both targets.
-    step "$combination-local-plan" 0 workspace 'dotm plan --json'
-    step "$combination-a" 0 workspace 'dotm apply --sudo --json'
-    step "$combination-b" 0 workspace 'dotm apply --host lab --sudo --json'
+    step "$combination-local-plan" 0 admin a "cd '$repo' && XDG_CACHE_HOME=/root/.cache dotm plan --json"
+    step "$combination-a" 0 workspace 'dotm apply --json'
+    step "$combination-b" 0 workspace 'dotm apply --host lab --json'
     for role in a b; do
         step "$combination-$role-files" 0 admin "$role" "cd '$target' && cat host-template feature-template host-import feature-import && stat -c '%n %u:%g:%a:%i:%y' from-current host-template feature-template host-import feature-import"
         diff <(printf 'host template lab\nfeature template lab\nhost import\nfeature import\n') <(head -n 4 "$out/$combination-$role-files.stdout")
@@ -287,8 +287,8 @@ for role in a b; do
 done
 step user-settings-after 0 admin a "sha256sum '$runner_conf/dotm/config.toml' '$member_conf/dotm/config.toml'"
 cmp "$out/user-settings-before.stdout" "$out/user-settings-after.stdout"
-step local-after-unset 0 workspace 'dotm plan --sudo --json'
-step ssh-after-unset 0 workspace 'dotm plan --host lab --sudo --json'
+step local-after-unset 0 workspace 'dotm plan --json'
+step ssh-after-unset 0 workspace 'dotm plan --host lab --json'
 assert_change local-after-unset lab "$target/from-current"
 assert_change ssh-after-unset lab "$target/from-current"
 
@@ -300,8 +300,8 @@ for role in a b; do
     step "$role-mismatch-before" 0 snapshot "$role"
 done
 for operation in plan apply; do
-    step "local-mismatch-$operation" 4 workspace "dotm $operation --sudo --json"
-    step "ssh-mismatch-$operation" 4 workspace "dotm $operation --host lab --sudo --json"
+    step "local-mismatch-$operation" 4 workspace "dotm $operation --json"
+    step "ssh-mismatch-$operation" 4 workspace "dotm $operation --host lab --json"
     for mode in local ssh; do
         grep -E 'host binding conflict.*lab.*v1-other' "$out/$mode-mismatch-$operation."{stdout,stderr}
     done
@@ -368,10 +368,10 @@ printf '#!/bin/sh\nprintf "host executable\\n"\n' > hosts/lab/override.sh
 cp hosts/lab.rb merged-host.rb
 cp features/shared/feature.rb shared-feature.rb
 A
-step merge-a-plan 0 workspace 'dotm plan --sudo --json'
-step merge-b-plan 0 workspace 'dotm plan --host lab --sudo --json'
-step merge-a-apply 0 workspace 'dotm apply --sudo --json'
-step merge-b-apply 0 workspace 'dotm apply --host lab --sudo --json'
+step merge-a-plan 0 workspace 'dotm plan --json'
+step merge-b-plan 0 workspace 'dotm plan --host lab --json'
+step merge-a-apply 0 workspace 'dotm apply --json'
+step merge-b-apply 0 workspace 'dotm apply --host lab --json'
 for role in a b; do
     step "$role-merge-live" 0 admin "$role" "bash -s -- '$target' '$tag'" <<'GUEST'
 set -euo pipefail
@@ -465,8 +465,8 @@ symlink force("$target/type-winner"), to: "./guard"
 RUBY
 A
 for operation in plan apply; do
-    step "force-local-$operation" 4 workspace "dotm $operation --sudo --json"
-    step "force-ssh-$operation" 4 workspace "dotm $operation --host lab --sudo --json"
+    step "force-local-$operation" 4 workspace "dotm $operation --json"
+    step "force-ssh-$operation" 4 workspace "dotm $operation --host lab --json"
 done
 python3 - "$out" "$target" <<'PYTHON'
 import json

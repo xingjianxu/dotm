@@ -100,7 +100,7 @@ GUEST
 step 0 import on_a 'dotm import "$HOME/module-imported" modules/shared.rb --user runner && rm "$HOME/module-imported"'
 step 4 resource-conflict on_a 'dotm plan --host dotm-target --json'
 grep -Fq 'conflicting module values' "$out/resource-conflict.stdout"
-step 4 reject-apply on_a 'dotm apply --host dotm-target --sudo --json'
+step 4 reject-apply on_a 'dotm apply --host dotm-target --json'
 step 0 unchanged-after-rejection remote b 'test ! -e "$HOME/module-settings" && test ! -e "$HOME/module-imported"'
 step 0 host-resources on_a 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -128,8 +128,8 @@ frame "$out/legacy.dotm" > "$out/legacy.frame"
 step 0 reads-legacy-bundle remote b 'dotm plan --bundle - --json' < "$out/legacy.frame"
 grep -Fq 'module-legacy' "$out/reads-legacy-bundle.stdout"
 step 0 previews on_a 'dotm plan --json && dotm plan --host dotm-target --json'
-step 0 apply-a on_a 'dotm apply --sudo --json'
-step 0 apply-b on_a 'dotm apply --host dotm-target --sudo --json'
+step 0 apply-a on_a 'dotm apply --json'
+step 0 apply-b on_a 'dotm apply --host dotm-target --json'
 for pair in 'a dotm-control' 'b dotm-target'; do
     read -r role host <<< "$pair"
     step 0 "verify-$role" remote "$role" "set -e
@@ -139,7 +139,7 @@ for pair in 'a dotm-control' 'b dotm-target'; do
         test \"\$(stat -c %a \"\$HOME/module-conflict\")\" = 600
         stat -c '%i %y' \"\$HOME/module-settings\""
 done
-step 0 repeat on_a 'dotm apply --host dotm-target --sudo --json'
+step 0 repeat on_a 'dotm apply --host dotm-target --json'
 step 0 repeat-file remote b 'stat -c "%i %y" "$HOME/module-settings"'
 diff <(tail -n 1 "$out/verify-b.stdout") "$out/repeat-file.stdout"
 

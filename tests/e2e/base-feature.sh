@@ -32,7 +32,7 @@ target_only() {
 dotm_target() {
     local role=$1 command=$2 host=
     [[ $role != b ]] || host='--host lab'
-    on_a "dotm $command $host --bundle '$digest' --sudo --json"
+    on_a "dotm $command $host --bundle '$digest' --json"
 }
 build_stage() {
     local stage=$1

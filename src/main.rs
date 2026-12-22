@@ -44,7 +44,6 @@ fn run() -> io::Result<u8> {
         Command::Env(EnvCommand::Exec(options)) => options.run(false),
         Command::Secret(command) => secret_cli::run(command),
         Command::Complete { kind } => completion_cli::run(kind),
-        Command::ImportRead => import_cli::serve(),
         Command::InitializeState => initialize_state(),
         Command::Daemon => dotm::daemon::server::serve_production().map(|()| 0),
         Command::BuildImage { output } => install_cli::serve_build_image(output),

@@ -1,9 +1,8 @@
 //! A bounded selector line precedes the existing verified bundle stream.
-//! Neither SSH nor sudo receives user-controlled shell fragments.
-use std::fs::File;
+//! SSH receives a fixed command without user-controlled shell fragments.
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use dotm::bundle::{self, EvaluatedBundle};
 use dotm::state::StatePaths;
@@ -11,37 +10,13 @@ use dotm::sync::{Entry, Request};
 use dotm::transport::{self, Frame, ssh};
 use serde::{Deserialize, Serialize};
 
-use super::{Failure, TargetArgs};
+use super::Failure;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Response {
     bundle_sha256: String,
     entries: Vec<Entry>,
-}
-
-fn local_sudo() -> Command {
-    let mut sudo = Command::new("/usr/bin/sudo");
-    if File::open("/dev/tty").is_err() {
-        sudo.arg("-n");
-    }
-    sudo.arg("--").current_dir("/");
-    sudo
-}
-
-pub(super) fn local_host() -> Result<String, Failure> {
-    let probe = local_sudo()
-        .args(["/usr/bin/dotm", "__sync-read", "--host-probe"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
-        .output()?;
-    if !probe.status.success() {
-        return Err(Failure(
-            3,
-            "cannot read the local host binding under sudo".into(),
-        ));
-    }
-    Ok(serde_json::from_slice(&probe.stdout).map_err(io::Error::other)?)
 }
 
 pub(super) fn local_host_via_daemon() -> Result<Option<String>, Failure> {
@@ -114,23 +89,14 @@ pub(crate) fn serve(host_probe: bool) -> io::Result<u8> {
     }
 }
 
-pub(super) fn read(
+pub(super) fn read_remote(
     root: &Path,
-    args: &TargetArgs,
+    host: &str,
     request: &Request,
     package: &EvaluatedBundle,
 ) -> Result<Vec<Entry>, Failure> {
-    let mut command = if let Some(host) = &args.host {
-        let addresses = ssh::addresses(root, &mut io::stderr().lock())?;
-        let mut ssh = ssh::command(host, addresses.get(host).copied())?;
-        if args.sudo {
-            ssh.args(["sudo", "-n", "--"]);
-        }
-        ssh
-    } else {
-        local_sudo()
-    };
-    let mut child = command
+    let addresses = ssh::addresses(root, &mut io::stderr().lock())?;
+    let mut child = ssh::command(host, addresses.get(host).copied())?
         .args(["/usr/bin/dotm", "__sync-read"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

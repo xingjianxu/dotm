@@ -46,8 +46,8 @@ global {
 录入 `dae.office-node` 并部署目标机私钥后，从工作区运行以下命令，经 SSH 在 `office` 预览和应用。初装时留意加密备份提示。[SSH 部署](../../../usage.md) · [首次安装软件包](#校验与生效)
 
 ~~~bash
-dotm plan --host office --sudo
-dotm apply --host office --sudo
+dotm plan --host office
+dotm apply --host office
 ~~~
 
 ## 参数参考

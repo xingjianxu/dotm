@@ -97,8 +97,8 @@ printf '%s\n' "$public_key" | dotm secret set secrets/xray.public_key.age
 
 dotm build --host lab > lab.build
 dotm build --host client > client.build
-dotm plan --host lab --sudo --json > lab.plan 2> lab.plan.err
-dotm plan --sudo --json > client.plan 2> client.plan.err
+dotm plan --host lab --json > lab.plan 2> lab.plan.err
+dotm plan --json > client.plan 2> client.plan.err
 if printf '%s\n' "$uuid" "$private_key" "$public_key" |
     grep -Fq -f - -- lab.plan lab.plan.err client.plan client.plan.err; then
     echo 'Xray credential found in plan output' >&2
@@ -128,8 +128,8 @@ for name in ("lab", "client"):
     assert content["after"] == "redacted" and content["before"] in (None, "redacted"), content
 PY
 
-record lab-apply on_a 'dotm apply --host lab --sudo --json'
-record client-apply on_a 'dotm apply --sudo --json'
+record lab-apply on_a 'dotm apply --host lab --json'
+record client-apply on_a 'dotm apply --json'
 
 for guest in a b; do
     record "$guest-service" root_guest "$guest" "bash -s -- '$guest'" <<'GUEST'
@@ -197,7 +197,7 @@ cp hosts/client.rb client.rb.valid
 cat >> hosts/client.rb <<'RUBY'
 use_module "network/xray", extra_config: {routing: {rules: "dotm-invalid"}}
 RUBY
-dotm apply --sudo --json > client.invalid 2> client.invalid.err
+dotm apply --json > client.invalid 2> client.invalid.err
 RUNNER
 if grep -Fq -f <(printf '%s\n' "$credentials") -- client.invalid client.invalid.err; then
     echo 'Xray credential found in apply output' >&2
@@ -223,7 +223,7 @@ assert any(
 PY
 record a-after-invalid root_guest a "$client_state"
 cmp "$out/a-before-invalid.stdout" "$out/a-after-invalid.stdout"
-record a-restored-apply on_a 'mv client.rb.valid hosts/client.rb && dotm apply --sudo --json'
+record a-restored-apply on_a 'mv client.rb.valid hosts/client.rb && dotm apply --json'
 python3 - "$out/a-restored-apply.stdout" <<'PY'
 import json
 import sys
@@ -260,7 +260,7 @@ record b-http-stop root_guest b "bash -c 'systemctl stop \"$probe_unit\" && ip a
 probe_unit=
 probe_addr_added=
 
-record a-tproxy-apply on_a 'echo '\''use_module "network/xray", tproxy_port: 5200, tproxy_network: :tcp_udp'\'' >> hosts/client.rb && dotm apply --sudo --json'
+record a-tproxy-apply on_a 'echo '\''use_module "network/xray", tproxy_port: 5200, tproxy_network: :tcp_udp'\'' >> hosts/client.rb && dotm apply --json'
 record a-tproxy-listeners root_guest a 'bash -s' <<'GUEST'
 set -euo pipefail
 ruby --disable-gems -rjson -e '

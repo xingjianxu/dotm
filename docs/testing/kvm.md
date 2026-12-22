@@ -17,7 +17,7 @@
 1. **固定镜像和软件来源。** 首次准备或升级本地模板时，从 Arch 官方镜像站取带版本的 x86_64 cloudimg，记录精确文件名、下载地址、SHA-256 和验证信息。用与基线匹配的固定日期 Arch 仓库快照安装依赖，记录快照日期。将这些小型锁定信息放入 Git，下载的镜像、签名、软件包及缓存放入 `/data/dotm`。基线升级单独更新锁定信息并重跑双机验收。
 2. **用 QEMU 直接启用 KVM。** 只读基础 qcow2 派生 A、B 两份无 host 绑定、无应用记录的角色基线。准备角色基线时从固定快照安装系统依赖，封存前清除 cloud-init 实例缓存、机器标识与 SSH 主机密钥。每组端到端用例从角色基线建立独立的可写覆盖盘，通过 cloud-init NoCloud 注入独立的实例标识、SSH 公钥和测试账号。故障恢复用例在同一个覆盖盘上连续运行两次 `apply`，复位仅在关机后替换覆盖盘。
 3. **区分系统主机名、SSH 地址和逻辑 host。** 每组 A/B 通过本轮目录内的 QEMU stream Unix socket 直接互访，独立分配测试网段，首组默认使用 `192.168.193.0/24`，A 为 `.10`，B 为 `.11`。每台客体另有一张使用 QEMU NAT/DHCP 的网卡，用于访问 Arch 快照。宿主 SSH 通过各客体私有的 Unix 转发 socket 接入。脚本无需配置宿主网桥、防火墙或监听 TCP 端口。脚本为客体生成 SSH 配置和 `known_hosts`，供 `hosts.rb` 验证显式 IP 与别名回退。
-4. **准备可验证的账号和权限。** A、B 都建立 SSH 测试登录账号 `runner`，配置目标用户 `alice` 分别使用 `/home/alice` 与 `/srv/home/alice`。在 VM-A 上同时准备属于 `dotm` 组的测试账号与非 `dotm` 组的普通账号，以分别覆盖免 `sudo` 本地应用、免 `sudo` 只读 `plan` 和按需触发 `sudo` 的路径。正向远程用例允许 `runner` 非交互提权运行目标端 dotm，并为 `aur_user` 准备 `paru` 构建与非交互安装测试权限；负向用例使用无此权限的账号。另设一个起初不存在的用户验证 `account`、`linger` 及用户级定时器。age 测试密钥在运行期生成；目标私钥只部署到对应测试客体。
+4. **准备可验证的账号和权限。** A、B 都建立 SSH 测试登录账号 `runner`，配置目标用户 `alice` 分别使用 `/home/alice` 与 `/srv/home/alice`。在两台机器启用 `dotm.socket` 并将 `runner` 加入 `dotm` 组，覆盖本机和 SSH 的特权执行。另准备不在该组的普通账号，以检查只读预览和权限错误。为 `aur_user` 准备 `paru` 构建及非交互安装测试权限。另设一个起初不存在的用户验证 `account`、`linger` 及用户级定时器。age 测试密钥在运行期生成；目标私钥只部署到对应测试客体。
 
 ## Git 与 `/data/dotm` 的边界
 
@@ -116,7 +116,7 @@ scripts/kvm/install-lab.sh down install-uefi
 
 ### 构建和安装 dotm Arch 包
 
-将待验收的 Git 树复制到 VM-A，由非 root 构建账号使用快照里的 Rust 和 `base-devel` 打包。从检出的 `packaging/arch` 目录运行 `makepkg`。用 `BUILDDIR` 和 `PKGDEST` 指定客体内的构建及产物目录，并记录 Git 提交与包的 SHA-256。在 A、B 上分别用 `sudo pacman -U <dotm 包路径>` 安装同一份包。包安装后，可在全新 A 上用 root 运行 `tests/e2e/arch-sudo.sh`，验证本机权限与两段式收包并生成供 B 使用的帧。运行脚本需要 `sqlite` 和 `python`。
+将待验收的 Git 树复制到 VM-A，由非 root 构建账号使用快照里的 Rust 和 `base-devel` 打包。从检出的 `packaging/arch` 目录运行 `makepkg`。用 `BUILDDIR` 和 `PKGDEST` 指定客体内的构建及产物目录，并记录 Git 提交与包的 SHA-256。在 A、B 上分别用 `sudo pacman -U <dotm 包路径>` 安装同一份包。包安装后，可在全新 A 上用 root 运行 `tests/e2e/arch-socket.sh`，验证本机权限与两段式收包并生成供 B 使用的帧。运行脚本需要 `sqlite` 和 `python`。
 
 `up` 等待 SSH 和 cloud-init 完成。生成的宿主 SSH 配置中，`a`、`b` 使用 `runner`，`admin-a`、`admin-b` 用于测试环境管理。从 A 可运行 `ssh lab` 访问 B，`dotm-control` 与 `dotm-target` 别名对应各自的测试 IP。使用 `up <run-id> --a-only` 运行单机冒烟。使用 `up <run-id> --subnet <私有 IPv4 /24>` 指定测试网段。需要真实桌面会话时，新建运行时指定 `up <run-id> --desktop b`。角色的 VNC 仅监听 `current/b/vnc.sock`，QMP 可在同目录接入键盘和截图。
 

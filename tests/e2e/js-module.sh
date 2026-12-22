@@ -29,7 +29,7 @@ target_only() { remote b "! command -v ruby && test ! -e '$workspace' && ! findm
 run_dotm() {
     local target=''
     if [[ $1 == b ]]; then target='--host lab'; fi
-    on_a "dotm $2 $target --sudo --json"
+    on_a "dotm $2 $target --json"
 }
 write_host() { on_a 'cat > hosts/lab.rb'; }
 

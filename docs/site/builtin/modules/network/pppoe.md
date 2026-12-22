@@ -75,7 +75,7 @@ use_module "network/pppoe",
 
 :::
 
-将接口名和账号替换为实机值。先录入密码并部署工作区私钥，再运行 `dotm plan --host gateway --sudo` 核对改动，用 `dotm apply --host gateway --sudo` 应用。[敏感配置与密钥管理](../../../secrets.md) · [网关防火墙](./nftables.md)
+将接口名和账号替换为实机值。先录入密码并部署工作区私钥，再运行 `dotm plan --host gateway` 核对改动，用 `dotm apply --host gateway` 应用。[敏感配置与密钥管理](../../../secrets.md) · [网关防火墙](./nftables.md)
 
 ## 参数参考
 

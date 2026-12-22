@@ -39,8 +39,8 @@ dotm key export /安全位置/lab-identity.age --identity "$HOME/.config/dotm-ke
 按组织的私钥部署流程解锁这份副本，在目标机用 `root:root`、`0600` 安装到 `/etc/dotm/age/keys.txt`。例如可用 age 的 `age --decrypt <加密副本>` 解锁，明文只写入权限受限的临时文件和目标私钥文件。部署完成后运行：
 
 ```bash
-dotm plan --host lab --sudo
-dotm apply --host lab --sudo
+dotm plan --host lab
+dotm apply --host lab
 ```
 
 `plan` 报告路径、属性和内容是否变化。目标端解密成功后，`apply` 将原始字节写入 `alice` 的文件。预览、日志和应用状态隐藏敏感内容。只有普通资源的部署无需读私钥。

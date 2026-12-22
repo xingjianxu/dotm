@@ -87,7 +87,7 @@ dotm secret edit secrets/anthropic.api_key.age
 dotm secret edit secrets/google.api_key.age
 ```
 
-轮换时只需更新相应条目，运行 `dotm plan --host workstation --sudo` 核对变更，再运行 `dotm apply --host workstation --sudo`。以 Alice 身份启动 Pi，输入 `/model` 核对模型列表。
+轮换时只需更新相应条目，运行 `dotm plan --host workstation` 核对变更，再运行 `dotm apply --host workstation`。以 Alice 身份启动 Pi，输入 `/model` 核对模型列表。
 
 ### 接入自定义网关
 

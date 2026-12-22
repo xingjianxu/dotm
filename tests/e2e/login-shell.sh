@@ -29,9 +29,9 @@ manifest() { on_a 'mkdir -p hosts && cat > hosts/lab.rb'; }
 dotm_target() {
     local role=$1 command=$2
     if [[ $role == a ]]; then
-        on_a "dotm $command --sudo --json"
+        on_a "dotm $command --json"
     else
-        on_a "dotm $command --host lab --sudo --json"
+        on_a "dotm $command --host lab --json"
     fi
 }
 target_only() {

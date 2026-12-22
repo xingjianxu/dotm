@@ -39,8 +39,8 @@ use_module "dev/js", native_build: false, language_server: false, biome: false, 
 在已绑定的本机工作区预览并应用，随后核对默认安装的命令。
 
 ```bash
-dotm plan --sudo
-dotm apply --sudo
+dotm plan
+dotm apply
 pacman -Qo /usr/bin/tsc /usr/bin/pnpm /usr/bin/node-gyp
 tsc --version
 pnpm --version

@@ -81,8 +81,8 @@ sha256sum /etc/easytier/config.toml
 GUEST
 
 record 0 lab-build on_a 'dotm build --host lab'
-record 0 lab-plan on_a 'dotm plan --host lab --sudo --json'
-record 1 first-bad-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 lab-plan on_a 'dotm plan --host lab --json'
+record 1 first-bad-apply on_a 'dotm apply --host lab --json'
 record 0 b-prior-still-present root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
 [[ ! -e /etc/easytier/config.toml.bak ]]
@@ -92,8 +92,8 @@ GUEST
 cmp "$out/b-previous-config.stdout" "$out/b-prior-still-present.stdout"
 
 write_lab false
-record 0 lab-apply on_a 'dotm apply --host lab --sudo --json'
-record 0 client-apply on_a 'dotm apply --sudo --json'
+record 0 lab-apply on_a 'dotm apply --host lab --json'
+record 0 client-apply on_a 'dotm apply --json'
 record 0 a-package remote a 'pacman -Q easytier-core && easytier-core --version'
 record 0 b-package remote b 'pacman -Q easytier-core && easytier-core --version'
 cmp "$out/a-package.stdout" "$out/b-package.stdout"
@@ -143,33 +143,33 @@ record 0 b-encrypted-backup root_guest b 'grep -aFxq "age-encryption.org/v1" /et
 
 snapshot='stat -c "%i %Y" /etc/easytier/config.toml && systemctl show -p MainPID easytier.service'
 record 0 b-before-idempotent root_guest b "$snapshot"
-record 0 idempotent-lab on_a 'dotm apply --host lab --sudo --json'
-record 0 idempotent-client on_a 'dotm apply --sudo --json'
+record 0 idempotent-lab on_a 'dotm apply --host lab --json'
+record 0 idempotent-client on_a 'dotm apply --json'
 record 0 b-after-idempotent root_guest b "$snapshot"
 cmp "$out/b-before-idempotent.stdout" "$out/b-after-idempotent.stdout"
 
 write_lab true
-record 0 updated-lab on_a 'dotm apply --host lab --sudo --json'
+record 0 updated-lab on_a 'dotm apply --host lab --json'
 record 0 updated-flag root_guest b 'grep -Fx "latency_first = true" /etc/easytier/config.toml'
 record 0 b-after-update root_guest b "$snapshot"
 [[ $(tail -n1 "$out/b-after-update.stdout") != "$(tail -n1 "$out/b-after-idempotent.stdout")" ]]
 record 0 a-to-b-after-restart ping_mesh a 10.0.0.22
 
 write_lab 1
-record 1 running-bad-apply on_a 'dotm apply --host lab --sudo --json'
+record 1 running-bad-apply on_a 'dotm apply --host lab --json'
 record 0 b-failed-update-preserved root_guest b "$snapshot && test ! -e /etc/easytier/config.toml.bak.1"
 cmp "$out/b-after-update.stdout" "$out/b-failed-update-preserved.stdout"
 record 0 a-to-b-after-rejection ping_mesh a 10.0.0.22
 
 write_lab true
 printf '\r\n' | record 0 lab-empty-secret on_a 'dotm secret set secrets/easytier.lab.age'
-record 1 empty-key-apply on_a 'dotm apply --host lab --sudo --json'
+record 1 empty-key-apply on_a 'dotm apply --host lab --json'
 record 0 b-empty-key-preserved root_guest b "$snapshot"
 cmp "$out/b-after-update.stdout" "$out/b-empty-key-preserved.stdout"
 printf '%s\r\n' "$key" | record 0 lab-reset-secret on_a 'dotm secret set secrets/easytier.lab.age'
 
 on_a "sed -i 's/ipv4: \"10.0.0.21\/24\",/dhcp: true,/' hosts/client.rb"
-record 0 client-dhcp-apply on_a 'dotm apply --sudo --json'
+record 0 client-dhcp-apply on_a 'dotm apply --json'
 record 0 a-dhcp-address remote a 'bash -s' <<'GUEST'
 set -euo pipefail
 for i in {1..45}; do
@@ -210,7 +210,7 @@ assert any(action["name"] == "try-restart easytier.service" and action["status"]
 PYTHON
 
 on_a "sed -i 's|tcp://$lan_b:11040|tcp://0.0.0.0:11040|' hosts/lab.rb"
-record 0 wildcard-apply on_a 'dotm apply --host lab --sudo --json'
+record 0 wildcard-apply on_a 'dotm apply --host lab --json'
 record 0 b-wildcard-listeners root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
 pid=$(systemctl show -P MainPID easytier.service)
@@ -229,8 +229,8 @@ GUEST
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.disable "easytier.service", scope: :system
 RUBY
-record 0 withdrawal-stop on_a 'dotm apply --host lab --sudo --json'
-record 0 withdrawal-plan on_a 'dotm plan --host lab --sudo --json'
+record 0 withdrawal-stop on_a 'dotm apply --host lab --json'
+record 0 withdrawal-plan on_a 'dotm plan --host lab --json'
 record 0 withdrawal-build on_a 'dotm build --host lab'
 archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"

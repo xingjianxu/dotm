@@ -46,7 +46,7 @@ vim
 
 :::
 
-默认安装保留已有的 Git 和 gh 配置。Rust 默认使用清华 TUNA 镜像并管理 `~/.cargo/config.toml`。首次应用前，用 `dotm plan --sudo` 核对文件变更和待安装的包。
+默认安装保留已有的 Git 和 gh 配置。Rust 默认使用清华 TUNA 镜像并管理 `~/.cargo/config.toml`。首次应用前，用 `dotm plan` 核对文件变更和待安装的包。
 
 ## 参数参考
 

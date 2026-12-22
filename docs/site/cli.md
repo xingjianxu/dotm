@@ -40,9 +40,9 @@ dotm installer build-image --host <名称> [--output <镜像路径>] [--mirror <
 
 ```bash
 dotm build [--host <名称> ...] [--json] [--color auto|always|never]
-dotm plan  [--host <名称> ...] [--sudo] [--json] [--verbose] [--color auto|always|never]
+dotm plan  [--host <名称> ...] [--json] [--verbose] [--color auto|always|never]
            [--bundle <SHA-256或路径> [--strict-bundle]]
-dotm apply [--host <名称> ...] [--sudo] [--json] [--verbose] [--color auto|always|never]
+dotm apply [--host <名称> ...] [--json] [--verbose] [--color auto|always|never]
            [--bundle <SHA-256或路径> [--strict-bundle]]
 ```
 
@@ -50,12 +50,13 @@ dotm apply [--host <名称> ...] [--sudo] [--json] [--verbose] [--color auto|alw
 - **`dotm plan`**：对比声明与实机状态，按主机展示变更项、待执行动作和删除候选。加 `--verbose` 可查看未变资源和声明来源。预览完整时返回 `0`，包括发现待变更项的情况。
 - **`dotm apply`**：日常入口。自动准备配置包（有有效缓存则复用），在目标机加锁重算计划，预检通过后展示本轮计划，执行结束后报告结果。常规变更自动应用。交互模式会逐项询问如何处理删除候选。
 
+特权操作通过目标机上的 `dotm.socket` 执行。 [本机特权服务](./usage.md#privileged-socket)
+
 ### 常用选项
 
 | 选项 | 作用说明 |
 | --- | --- |
 | `--host <名称>` | 指定目标主机，可重复传入以批量执行。**只要指定了 `--host`，`plan` 和 `apply` 就一定通过 SSH 连接**（即使名称和本机一样）；操作本机请省略此选项。 |
-| `--sudo` | 显式请求目标端提权。本机 `apply` 省略时会自动按需提权；但单独运行 `plan`、以及所有通过 SSH 发起的远程操作，必须显式加上 `--sudo` 才会提权。 |
 | `--json` | 将无色机器结果写入标准输出，适合脚本和 CI。诊断仍写入标准错误。 |
 | `--verbose` | 为 `plan` 和 `apply` 的文本报告展开未变资源、差异详情和声明来源。 |
 | `--color <模式>` | 控制文本报告的颜色，可选 `auto`（默认）、`always`、`never`。 |
@@ -143,19 +144,19 @@ jobs = 4
 ### 查看和回收实机修改
 
 ```bash
-dotm diff [--host <名称>] [--sudo] [--json] [路径]
-dotm pull [--host <名称>] [--sudo] [--json] [--dry-run] [--delete] [--allow-shared] [--secret] [路径]
+dotm diff [--host <名称>] [--json] [路径]
+dotm pull [--host <名称>] [--json] [--dry-run] [--delete] [--allow-shared] [--secret] [路径]
 ```
 
-每次检查一台主机，用绝对路径或带引号的 `~/路径` 选择受管文件或目录。省略路径会扫描全部受管文件内容。显式指定 `--host` 走 SSH。使用 `--sudo` 只为目标端读取提权。预演和正式回收如果被阻塞，均返回 4。详见[按路径回收、确认共享和删除](./import.md#pull)。
+每次检查一台主机，用绝对路径或带引号的 `~/路径` 选择受管文件或目录。省略路径会扫描全部受管文件内容。显式指定 `--host` 走 SSH。特权读取通过目标机的 `dotm.socket` 执行。预演和正式回收如果被阻塞，均返回 4。详见[按路径回收、确认共享和删除](./import.md#pull)。
 
 ### 导入配置
 
 ```bash
-dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | --secret <密文路径>] [--exclude <模式> ...] [--sudo]
+dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | --secret <密文路径>] [--exclude <模式> ...]
 ```
 
-从运行命令的机器采集文件、目录或符号链接到配置仓库。冒号按文件名字符处理。读取受保护的文件时，显式传入 `--sudo` 为本机读取进程提权。整目录导入时可重复传入 `--exclude`，跳过匹配项并把规则写入 Ruby 声明。详见 [导入现有配置](./import.md)。
+从运行命令的机器采集文件、目录或符号链接到配置仓库。冒号按文件名字符处理。读取来源遇到权限不足时，自动使用发起端本机的 `dotm.socket`。整目录导入时可重复传入 `--exclude`，跳过匹配项并把规则写入 Ruby 声明。详见 [导入现有配置](./import.md)。
 
 ### 工作区密钥与解密
 

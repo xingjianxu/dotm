@@ -62,7 +62,7 @@ use_module "network/nftables", role: :gateway,
 
 [systemd 服务与变更触发](../../../ruby-api.md#systemd-与变更动作)
 
-用 `dotm plan --host gateway --sudo` 预览，再用 `dotm apply --host gateway --sudo` 应用。[落盘前校验](../../../ruby-api.md#file-validation)
+用 `dotm plan --host gateway` 预览，再用 `dotm apply --host gateway` 应用。[落盘前校验](../../../ruby-api.md#file-validation)
 
 ## 常见场景与协作
 

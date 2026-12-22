@@ -122,7 +122,7 @@ use_module "network/ssh",
 use_module "network/sshd", ports: [22, 2222]
 ```
 
-执行 `dotm apply --host build --sudo` 后，**保持现有 SSH 会话不退出**，另开终端验证新端口连通性：
+执行 `dotm apply --host build` 后，**保持现有 SSH 会话不退出**，另开终端验证新端口连通性：
 
 ```bash
 ssh -p 2222 build
@@ -130,7 +130,7 @@ ssh -p 2222 build
 
 **第二步：更新管理机 SSH 连接配置并移除旧端口**
 
-在管理机 `~/.ssh/config` 中将 `build` 的 `Port` 改为 `2222`，再将声明改为 `ports: 2222` 并再次执行 `dotm apply --host build --sudo`。
+在管理机 `~/.ssh/config` 中将 `build` 的 `Port` 改为 `2222`，再将声明改为 `ports: 2222` 并再次执行 `dotm apply --host build`。
 
 ### 2. 启用 OpenSSH 用户证书认证
 

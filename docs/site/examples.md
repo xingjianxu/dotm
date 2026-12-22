@@ -99,12 +99,12 @@ default_user "alice"
 use_feature "editor", theme: "light"
 ```
 
-检查连通性并部署（需要 root 权限或操作其他用户时加上 `--sudo`，此时目标机的 sudoers 需允许 SSH 账号非交互执行 `/usr/bin/dotm`）：
+检查连通性并部署。需要特权时，SSH 登录账号须能访问目标机的 `dotm.socket`。 [远程部署权限](./usage.md#通过-ssh-部署到远程主机)
 
 ```bash
 ssh -n lab dotm --version
-dotm plan --host lab --sudo
-dotm apply --host lab --sudo
+dotm plan --host lab
+dotm apply --host lab
 ```
 
 部署完成后，在 `lab` 上以 `alice` 查看 `~/dotm-editor.conf`，内容会自动渲染成 `host=lab`、`user=alice`、`theme=light`——即使管理机和远程机的家目录路径不同（比如 `/home/alice` 与 `/srv/home/alice`），`~/` 也会按目标机上的真实家目录展开。
@@ -112,8 +112,8 @@ dotm apply --host lab --sudo
 同时部署多台主机只需重复 `--host`：
 
 ```bash
-dotm plan --host lab --host workstation --sudo
-dotm apply --host lab --host workstation --sudo
+dotm plan --host lab --host workstation
+dotm apply --host lab --host workstation
 ```
 
 ## 场景 4：安装软件 + 配置服务 + 改配置后自动重载
@@ -210,7 +210,7 @@ end
 在主机入口加入 `use_feature "systemd-demo"` 后执行：
 
 ```bash
-dotm plan --sudo
+dotm plan
 dotm apply
 ```
 
@@ -267,7 +267,7 @@ systemd.service "report-worker.service", scope: :system, enabled: true do
 end
 ```
 
-先运行 `dotm plan --sudo` 确认创建计划，再运行 `dotm apply`。systemd 为 `cache-worker.service` 分配临时账号。dotm 为 `report-worker.service` 创建静态账号及同名组，再用该身份设置配置文件的属主与属组。可以用 `systemctl show cache-worker.service -p DynamicUser` 和 `stat -c '%U:%G' /etc/report-worker.conf` 核对。[Ruby DSL 参考](./ruby-api.md#service-users)
+先运行 `dotm plan` 确认创建计划，再运行 `dotm apply`。systemd 为 `cache-worker.service` 分配临时账号。dotm 为 `report-worker.service` 创建静态账号及同名组，再用该身份设置配置文件的属主与属组。可以用 `systemctl show cache-worker.service -p DynamicUser` 和 `stat -c '%U:%G' /etc/report-worker.conf` 核对。[Ruby DSL 参考](./ruby-api.md#service-users)
 
 ## 场景 7：两个 feature 共用 Git module {#shared-git-module}
 
@@ -398,9 +398,9 @@ use_module "network/xray", listen: "10.0.0.1", tproxy_port: 5200, tproxy_network
 配置仓库共用一对 age 密钥，三台主机引用同一个 UUID 条目。另录入供服务端使用的 Reality 私钥和供桌面及网关使用的配对公钥。默认服务端端口为 `443`，网关透明代理监听 `0.0.0.0:5200`。从发起端部署时，用 OpenSSH 配置解析远程主机的逻辑名称。[密钥与敏感项录入步骤](./builtin/modules/network/xray.md#xray-age) · [通过 SSH 部署到远程主机](./usage.md#通过-ssh-部署到远程主机)
 
 ```bash
-dotm plan --host edge --host desktop --host ros --sudo
-dotm apply --host edge --sudo
-dotm apply --host desktop --host ros --sudo
+dotm plan --host edge --host desktop --host ros
+dotm apply --host edge
+dotm apply --host desktop --host ros
 ```
 
 预览显示敏感配置是否变化。服务端的扩展配置新增 `stats` 和 `log.dnsLog`，并保留 `log.loglevel`。扩展配置不能覆盖模块的 `inbounds` 或 `outbounds`，包括其大小写变体。两端默认使用 `flow: :xtls_rprx_vision`，可用 `:none` 省略生成的 `flow` 字段。应用时先校验暂存 JSON，发布到 `/etc/xray/config.json`（`root:xray`、`0640`）后由软件包自带的 `xray.service` 直接读取。[参数、受管资源与撤回](./builtin/modules/network/xray.md)

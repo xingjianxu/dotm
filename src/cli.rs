@@ -73,8 +73,6 @@ pub(super) enum Command {
         #[arg(value_enum)]
         kind: completion_cli::Kind,
     },
-    #[command(name = "__import-read", hide = true, disable_help_flag = true)]
-    ImportRead,
     #[command(name = "__initialize-state", hide = true, disable_help_flag = true)]
     InitializeState,
     #[command(name = "__daemon", hide = true, disable_help_flag = true)]
@@ -265,7 +263,7 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
                 return plan_cli::usage_error(command == Some("apply"), json);
             }
             Some("__install-apply") => return plan_cli::install_usage_error(),
-            Some("__import-read" | "__sync-read" | "__complete") => return Ok(2),
+            Some("__sync-read" | "__complete") => return Ok(2),
             _ => {}
         }
     }

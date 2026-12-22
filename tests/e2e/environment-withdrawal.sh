@@ -14,9 +14,9 @@ remote() { ssh -T -F "$config" "$@"; }
 root() { remote "admin-$1" "sudo -n bash -c $(printf '%q' "$2")"; }
 repo=$(remote a 'mktemp -d /var/tmp/dotm-env24.XXXXXXXX')
 on_a() { remote a "cd '$repo' && $1"; }
-apply_a() { on_a 'dotm apply --sudo --json'; }
-apply_b() { on_a 'dotm apply --host lab --sudo --json'; }
-plan_b() { on_a 'dotm plan --host lab --sudo --json'; }
+apply_a() { on_a 'dotm apply --json'; }
+apply_b() { on_a 'dotm apply --host lab --json'; }
+plan_b() { on_a 'dotm plan --host lab --json'; }
 sql() { root "$1" "sqlite3 -batch /var/lib/dotm/state/state.db $(printf '%q' "$2")"; }
 last() { sql "$1" 'SELECT bundle_sha256 FROM last_success'; }
 record() {
@@ -331,7 +331,7 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + data)
 PY
 record 0 build-empty on_a 'dotm build --host lab'
 archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/build-empty.out")
-confirm_b() { on_a "python3 confirm.py '$archive' '$1' | ssh -T lab sudo -n -- /usr/bin/dotm apply --bundle - --json"; }
+confirm_b() { on_a "python3 confirm.py '$archive' '$1' | ssh -T lab /usr/bin/dotm apply --bundle - --json"; }
 expect_decision() {
     python3 - "$out/$1.out" "$2" <<'PYTHON'
 import json

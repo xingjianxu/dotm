@@ -65,7 +65,7 @@ valid users = +staff
 
 [安装动作与重试](../../../ruby-api.md#action)
 
-可用 `dotm plan --host files --sudo` 核对文件、服务和备份变化，再运行 `dotm apply --host files --sudo`。[Ruby DSL 的落盘前校验](../../../ruby-api.md#file-validation)
+可用 `dotm plan --host files` 核对文件、服务和备份变化，再运行 `dotm apply --host files`。[Ruby DSL 的落盘前校验](../../../ruby-api.md#file-validation)
 
 ## 常见场景与协作
 

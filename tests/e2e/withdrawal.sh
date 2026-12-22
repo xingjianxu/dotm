@@ -30,12 +30,9 @@ select_json() {
 set_manifest() { on_a 'cat > hosts/lab.rb'; }
 base=.dotm-issue11
 sudo_policy=/etc/sudoers.d/zz-dotm-issue11
-sudo_log=/var/log/dotm-issue11-sudo.log
 restrict_b() {
     remote admin-b "sudo -n tee '$sudo_policy' >/dev/null && sudo -n chmod 0440 '$sudo_policy' && sudo -n visudo -cf '$sudo_policy'" <<'SUDOERS'
-Defaults:runner logfile="/var/log/dotm-issue11-sudo.log", loglinelen=0
 runner ALL=(root) !/usr/bin/dotm
-runner ALL=(root) NOPASSWD: /usr/bin/dotm apply --bundle - --json
 SUDOERS
 }
 allow_baseline_b() {
@@ -82,7 +79,7 @@ import sys
 import time
 
 config, guest, workspace, home, mode = sys.argv[1:]
-cmd = f"cd '{workspace}' && dotm apply --sudo"
+cmd = f"cd '{workspace}' && dotm apply"
 if guest == "b":
     cmd += " --host lab"
 with subprocess.Popen(["ssh", "-tt", "-F", config, "a", cmd],
@@ -148,7 +145,7 @@ for version in sys.argv[2:]:
 PYTHON
 initial_archive=$(on_a "dotm build --host lab | python -c 'import json, sys; print(json.load(sys.stdin)[\"path\"])'")
 before=$(remote admin-a "sha256sum '$db'; sudo -n stat -c '%y' /run/dotm/apply.lock")
-result 4 a-post-preflight-v2 on_a "python versions.py '$initial_archive' 3 2 | sudo -n -- /usr/bin/dotm apply --bundle - --json --local-withdrawal-preflight"
+result 4 a-post-preflight-v2 on_a "python versions.py '$initial_archive' 3 2 | /usr/bin/dotm apply --bundle - --json --local-withdrawal-preflight"
 rg -F 'unsupported frame_version' "$out/a-post-preflight-v2.err"
 python3 - "$out/a-post-preflight-v2.json" <<'PYTHON'
 import json
@@ -169,19 +166,18 @@ for scope in a b; do
     if [[ $scope == b ]]; then
         restrict_b
         before=$(remote admin-b "sha256sum '$db'")
-        result 1 b-unauthorized-plan on_a 'dotm plan --host lab --sudo --json'
-        rg -i 'not allowed|password is required' "$out/b-unauthorized-plan.err"
-        result 4 b-trailing-v4 on_a "{ python versions.py '$initial_archive' 4; printf x; } | ssh -T lab sudo -n -- /usr/bin/dotm apply --bundle - --json"
+        result 0 b-socket-plan on_a 'dotm plan --host lab --json'
+        result 4 b-trailing-v4 on_a "{ python versions.py '$initial_archive' 4; printf x; } | ssh -T lab /usr/bin/dotm apply --bundle - --json"
         rg -F 'trailing bytes' "$out/b-trailing-v4.err"
         [[ $(remote admin-b "sha256sum '$db'") == "$before" ]]
         target "test ! -e '$(home b)/$base'"
-        python3 "$out/tty.py" "$config" b "$repo" "$(home b)" empty > "$out/b-strict-empty.txt"
-        rg -F '主机 lab' "$out/b-strict-empty.txt"
-        rg -F '应用成功' "$out/b-strict-empty.txt"
+        python3 "$out/tty.py" "$config" b "$repo" "$(home b)" empty > "$out/b-socket-empty.txt"
+        rg -F '主机 lab' "$out/b-socket-empty.txt"
+        rg -F '应用成功' "$out/b-socket-empty.txt"
         [[ $(sql b 'SELECT count(*) FROM apply_runs') == 1 ]]
         allow_baseline_b
     fi
-    result 0 "$scope-initial" on_a "dotm apply --sudo --json ${args[*]}"
+    result 0 "$scope-initial" on_a "dotm apply --json ${args[*]}"
     [[ $(target cat "'$(home "$scope")/$base/revert'") == upper ]]
 done
 [[ $(select_json bundle_sha256 < "$out/a-initial.json") == "$(select_json bundle_sha256 < "$out/b-initial.json")" ]]
@@ -189,9 +185,9 @@ on_a "sed '/feature .upper./d' both.rb > hosts/lab.rb"
 for scope in a b; do
     args=()
     if [[ $scope == b ]]; then args=(--host lab); fi
-    result 0 "$scope-fallback-plan" on_a "dotm plan --sudo --json ${args[*]}"
+    result 0 "$scope-fallback-plan" on_a "dotm plan --json ${args[*]}"
     [[ $(select_json delete_candidates < "$out/$scope-fallback-plan.json") == '[]' ]]
-    result 0 "$scope-fallback-apply" on_a "dotm apply --sudo --json ${args[*]}"
+    result 0 "$scope-fallback-apply" on_a "dotm apply --json ${args[*]}"
     [[ $(target cat "'$(home "$scope")/$base/revert'") == lower ]]
 done
 set_manifest <<'RUBY'
@@ -201,10 +197,10 @@ RUBY
 for scope in a b; do
     args=()
     if [[ $scope == b ]]; then args=(--host lab); fi
-    result 0 "$scope-withdrawn-plan" on_a "dotm plan --sudo --json ${args[*]}"
-    result 0 "$scope-deferred" on_a "dotm apply --sudo --json ${args[*]}"
+    result 0 "$scope-withdrawn-plan" on_a "dotm plan --json ${args[*]}"
+    result 0 "$scope-deferred" on_a "dotm apply --json ${args[*]}"
     [[ $(target cat "'$(home "$scope")/$base/survivor'") == 'during defer' ]]
-    result 0 "$scope-pending" on_a "dotm plan --sudo --json ${args[*]}"
+    result 0 "$scope-pending" on_a "dotm plan --json ${args[*]}"
     python3 - "$out/$scope-deferred.json" "$out/$scope-pending.json" <<'PYTHON'
 import json
 from pathlib import Path
@@ -227,8 +223,6 @@ for scope in a b; do
     if [[ $scope == b ]]; then restrict_b; fi
     python3 "$out/tty.py" "$config" "$scope" "$repo" "$(home "$scope")" interact > "$out/$scope-interact.txt"
     if [[ $scope == b ]]; then
-        remote admin-b "sudo -n cat '$sudo_log'" > "$out/b-strict-sudo.log"
-        [[ $(rg -c 'COMMAND=/usr/bin/dotm apply --bundle - --json$' "$out/b-strict-sudo.log") == 5 ]]
         allow_baseline_b
     fi
     rg -F 'deletion skipped because the path changed after preflight' "$out/$scope-interact.txt"
@@ -270,7 +264,7 @@ PYTHON
 on_a "dotm build --host lab > build.json"
 arc=$(on_a "python -c 'import json; print(json.load(open(\"build.json\"))[\"path\"])'")
 for scope in a b; do
-    consumer='sudo -n -- /usr/bin/dotm apply --bundle - --json'
+    consumer='/usr/bin/dotm apply --bundle - --json'
     if [[ $scope == b ]]; then consumer="ssh -T lab $consumer"; fi
     before=$(sql "$scope" 'SELECT bundle_sha256 FROM last_success')
     result 4 "$scope-wrong-package" on_a "python frame.py wrong-package '$scope-old.json' '$arc' '$old_digest' | $consumer"
@@ -284,7 +278,7 @@ for scope in a b; do
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 2 ]]
     args=()
     if [[ $scope == b ]]; then args=(--host lab); fi
-    result 0 "$scope-edited-plan" on_a "dotm plan --sudo --json ${args[*]}"
+    result 0 "$scope-edited-plan" on_a "dotm plan --json ${args[*]}"
     python3 - "$out/$scope-edited-plan.json" <<'PYTHON'
 import json
 import sys
@@ -317,7 +311,7 @@ for scope in a b; do
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 3 ]]
     args=()
     if [[ $scope == b ]]; then args=(--host lab); fi
-    result 0 "$scope-followup" on_a "dotm apply --sudo --json ${args[*]}"
+    result 0 "$scope-followup" on_a "dotm apply --json ${args[*]}"
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 3 ]]
     before=$(sql "$scope" 'SELECT run_id FROM last_success')
     remote "admin-$scope" "sudo -n sqlite3 '$db'" <<'SQL'
@@ -337,14 +331,14 @@ SQL
     remote "admin-$scope" "sudo -n sqlite3 '$db' 'DROP TRIGGER fail_deletion_event'"
     path=$(home "$scope")/$base
     target "mv '$path' '$path-moved'"
-    result 1 "$scope-parent-missing" on_a "dotm apply --sudo --json ${args[*]}"
+    result 1 "$scope-parent-missing" on_a "dotm apply --json ${args[*]}"
     rg -F 'withdrawal parent is missing' "$out/$scope-parent-missing.err"
     [[ $(sql "$scope" 'SELECT run_id FROM last_success') == "$before" ]]
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 3 ]]
     [[ $(sql "$scope" 'SELECT stage FROM deletion_intents') == "$stage" ]]
     [[ $(target cat "'$path-moved/$stage/entry'") == lower ]]
     target "mkdir '$path'"
-    result 1 "$scope-stage-missing" on_a "dotm apply --sudo --json ${args[*]}"
+    result 1 "$scope-stage-missing" on_a "dotm apply --json ${args[*]}"
     rg -F 'cannot locate withdrawal staging directory' "$out/$scope-stage-missing.err"
     [[ $(sql "$scope" 'SELECT stage FROM deletion_intents') == "$stage" ]]
     [[ $(sql "$scope" 'SELECT run_id FROM last_success') == "$before" ]]
@@ -354,18 +348,18 @@ SQL
 CREATE TRIGGER fail_intent_cleanup BEFORE DELETE ON deletion_intents
 BEGIN SELECT RAISE(ABORT, 'acceptance intent cleanup'); END;
 SQL
-    result 1 "$scope-intent-cleanup" on_a "dotm apply --sudo --json ${args[*]}"
+    result 1 "$scope-intent-cleanup" on_a "dotm apply --json ${args[*]}"
     rg -F 'acceptance intent cleanup' "$out/$scope-intent-cleanup.err"
     [[ $(sql "$scope" 'SELECT run_id FROM last_success') == "$before" ]]
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 4 ]]
     [[ $(sql "$scope" 'SELECT stage FROM deletion_intents') == "$stage" ]]
     target "test -d '$path/$stage' && sudo -n test ! -e '$path/$stage/entry'"
     remote "admin-$scope" "sudo -n sqlite3 '$db' 'DROP TRIGGER fail_intent_cleanup'"
-    result 0 "$scope-recovered-event" on_a "dotm apply --sudo --json ${args[*]}"
+    result 0 "$scope-recovered-event" on_a "dotm apply --json ${args[*]}"
     target "test ! -e '$(home "$scope")/$base/$stage'"
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_intents') == 0 ]]
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 4 ]]
-    result 0 "$scope-recovered-followup" on_a "dotm apply --sudo --json ${args[*]}"
+    result 0 "$scope-recovered-followup" on_a "dotm apply --json ${args[*]}"
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 4 ]]
     sql "$scope" 'SELECT run_id, path FROM deletion_events ORDER BY run_id, path' | tee "$out/$scope-events"
 done

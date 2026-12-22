@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use dotm::resources;
 use dotm::secrets::workspace::SecretItem;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use tempfile::{NamedTempFile, TempPath};
 
@@ -364,7 +363,7 @@ pub(super) struct TreeWrites {
 pub(super) fn commit(
     root: &Path,
     copies: Vec<Copy>,
-    bytes: BTreeMap<String, String>,
+    bytes: BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>,
     managed: &Managed,
     tree: Option<&TreeWrites>,
 ) -> Result<(), Error> {
@@ -389,10 +388,9 @@ pub(super) fn commit(
         }
     }
     for copy in copies {
-        let encoded = bytes
+        let bytes = bytes
             .get(&copy.relative)
             .ok_or_else(|| io::Error::other("missing source contents in import response"))?;
-        let bytes = STANDARD.decode(encoded).map_err(io::Error::other)?;
         let path = root.join(copy.path);
         directories.ensure(root, path.parent().expect("absolute resource path"))?;
         // A 0000 deployment still needs readable input in the workspace.
@@ -401,14 +399,14 @@ pub(super) fn commit(
             && copy.replace
             && existing.is_file()
             && existing.mode() & 0o7777 == repository_mode
-            && fs::read(&path).map_err(|error| at(&path, error))? == bytes
+            && fs::read(&path).map_err(|error| at(&path, error))? == bytes.as_slice()
         {
             continue;
         }
         staged.push(Staged::new(
             root,
             &path,
-            &bytes,
+            bytes,
             repository_mode,
             copy.replace,
         )?);
