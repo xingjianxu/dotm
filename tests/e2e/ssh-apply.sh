@@ -154,7 +154,7 @@ remote a "sed -n '/^Host lab$/,\$p' ~/.ssh/config | sed '1s/^Host lab$/Host wron
 assert_code 4 b-wrong-host on_a 'dotm apply --host wrong --json'
 [[ $(value host < "$out/b-wrong-host.json") == wrong ]]
 [[ $(value exit_code < "$out/b-wrong-host.json") == 4 ]]
-rg -F 'host binding conflict' "$out/b-wrong-host.err"
+rg -F '主机绑定冲突' "$out/b-wrong-host.err"
 
 socket_b stop
 assert_code 3 b-socket-unavailable on_a 'dotm apply --host lab --json'
