@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use crate::bundle::VerifiedBundle;
@@ -918,57 +919,62 @@ impl PreparedApply<'_> {
                 |path| {
                     backups.insert(resource.desired.path.clone(), path);
                 },
-                |staged| {
-                    let path = &resource.desired.path;
-                    if let Some(disks) = disks {
-                        use std::os::fd::AsRawFd;
-                        let staged_path = PathBuf::from(format!(
-                            "/proc/{}/fd/{}",
-                            std::process::id(),
-                            staged.as_raw_fd(),
-                        ));
-                        disks.validate(&staged_path)?;
-                        store.stage_disks(disks).map_err(io::Error::other)?;
-                    }
-                    if let Some(publication) = &environment {
-                        let pending = target::environment::withdrawal::Pending::new(
-                            publication.clone(),
-                            staged,
-                        )?;
-                        store
-                            .stage_environment_file(path, &pending)
-                            .map_err(io::Error::other)?;
-                    }
-                    if let (Some(sudoers), Some(digest)) = (sudoers, &sudoers_digest) {
-                        let pending = account_sudoers::Pending::new(staged, digest.clone())?;
-                        store
-                            .stage_account_sudoers(&pending, sudoers.previous_digest.as_deref())
-                            .map_err(io::Error::other)?;
-                    }
-                    for action in self
-                        .plan
-                        .actions
-                        .iter()
-                        .filter(|action| !self.plan.installing && action.watch.contains(path))
-                    {
-                        actions::check_privilege(action)?;
-                        action_write = true;
-                    }
-                    action_write |= !self.plan.installing
-                        && stage == ResourceStage::Sysusers
-                        && self
-                            .plan
-                            .deferred_sysuser_watches
-                            .iter()
-                            .any(|watch| watch.path == *path);
-                    if action_write {
-                        let identity = target::actions::identity::Identity::from_file(staged)?;
-                        store
-                            .start_action_write(run, path, &identity)
-                            .map_err(io::Error::other)?;
-                    }
-                    Ok(())
-                },
+                (
+                    |staged| {
+                        if let Some(disks) = disks {
+                            let staged_path = PathBuf::from(format!(
+                                "/proc/{}/fd/{}",
+                                std::process::id(),
+                                staged.as_raw_fd(),
+                            ));
+                            disks.validate(&staged_path)?;
+                        }
+                        Ok(())
+                    },
+                    |staged| {
+                        let path = &resource.desired.path;
+                        if let Some(disks) = disks {
+                            store.stage_disks(disks).map_err(io::Error::other)?;
+                        }
+                        if let Some(publication) = &environment {
+                            let pending = target::environment::withdrawal::Pending::new(
+                                publication.clone(),
+                                staged,
+                            )?;
+                            store
+                                .stage_environment_file(path, &pending)
+                                .map_err(io::Error::other)?;
+                        }
+                        if let (Some(sudoers), Some(digest)) = (sudoers, &sudoers_digest) {
+                            let pending = account_sudoers::Pending::new(staged, digest.clone())?;
+                            store
+                                .stage_account_sudoers(&pending, sudoers.previous_digest.as_deref())
+                                .map_err(io::Error::other)?;
+                        }
+                        for action in
+                            self.plan.actions.iter().filter(|action| {
+                                !self.plan.installing && action.watch.contains(path)
+                            })
+                        {
+                            actions::check_privilege(action)?;
+                            action_write = true;
+                        }
+                        action_write |= !self.plan.installing
+                            && stage == ResourceStage::Sysusers
+                            && self
+                                .plan
+                                .deferred_sysuser_watches
+                                .iter()
+                                .any(|watch| watch.path == *path);
+                        if action_write {
+                            let identity = target::actions::identity::Identity::from_file(staged)?;
+                            store
+                                .start_action_write(run, path, &identity)
+                                .map_err(io::Error::other)?;
+                        }
+                        Ok(())
+                    },
+                ),
             )
             .map_err(|error| resource_error(resource, error))
             .and_then(|()| {

@@ -397,7 +397,12 @@ fn conflicting_declaration_cannot_publish_an_installer() {
         format!("{HOST_DECLARATION}\nfile '/etc/fstab', content: '# conflicting fixture'\n"),
     )
     .unwrap();
-    rejected(site.generate(), "installation path conflict");
+    let output = site.generate();
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    rejected(
+        output,
+        r#"hosts/lab.rb:1: disks conflicts with file "/etc/fstab" declared at hosts/lab.rb:5"#,
+    );
     assert!(!site.path().join(SCRIPT).exists());
 }
 

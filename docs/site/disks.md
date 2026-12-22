@@ -111,7 +111,7 @@ disk :archive, device: :runtime do
 end
 ```
 
-在配置工作区运行 `dotm plan --host lab` 查看 fstab 变化和待启动的挂载，确认后运行 `dotm apply --host lab`。目标端需要特权读取实盘信息。使用本机特权 socket 或按需使用 `--sudo`。挂载点首次自动挂载时须为空目录或尚未创建。配置里为同一路径另写 mount/automount 或同时管理整个 `/etc/fstab` 会报错。
+在配置工作区运行 `dotm plan --host lab` 查看 fstab 变化和待启动的挂载，确认后运行 `dotm apply --host lab`。目标端需要特权读取实盘信息。使用本机特权 socket 或按需使用 `--sudo`。挂载点首次自动挂载时须为空目录或尚未创建。嵌套挂载先应用父盘，再在已挂载的父文件系统中检查和应用子挂载。配置里为同一路径另写 mount/automount 或同时管理整个 `/etc/fstab` 会报错。
 
 修改已挂载条目的选项后，按预览提示选择手动 remount 或重启。移除数据盘声明会清除受管条目，当前挂载可由操作员手动卸载。撤回整个磁盘声明时，系统盘行和手工行会保留。详细规则见[磁盘规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#daily-fstab)。
 

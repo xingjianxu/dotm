@@ -2699,3 +2699,51 @@ end
     assert_eq!(paging.fslabel.as_deref(), Some("PAGING"));
     assert_eq!(paging.mounts[0].path, None);
 }
+
+#[test]
+fn ordinary_build_preserves_unicode_disk_layout_in_the_c_locale() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let host = "实验室";
+    put(root, "hosts/实验室.rb", "# host configuration\n");
+    put(
+        root,
+        "hosts/实验室/disks.rb",
+        "include_file '布局/数据.rb'\n",
+    );
+    put(
+        root,
+        "布局/数据.rb",
+        r#"disk :storage, device: :runtime do
+  gpt do
+    partition :data, size: :remaining, label: "项目分区" do
+      filesystem :ext4, label: "项目数据", mountpoint: "/项目 数据"
+    end
+  end
+end
+"#,
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dotm"))
+        .current_dir(root)
+        .env("XDG_CACHE_HOME", root.join(".test-cache"))
+        .env("LC_ALL", "C")
+        .args(["build", "--host", host])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let info: dotm::bundle::BundleInfo = serde_json::from_slice(&output.stdout).unwrap();
+    let bytes = fs::read(info.path).unwrap();
+    let bundle = dotm::bundle::read_verified(&bytes, &info.sha256).unwrap();
+    let disks = bundle.manifest.disks_config().unwrap().unwrap();
+    assert_eq!(bundle.manifest.host, host);
+    assert_eq!(disks.source.path, "hosts/实验室/disks.rb");
+    let data = &disks.disks[0].partitions[0];
+    assert_eq!(data.label.as_deref(), Some("项目分区"));
+    assert_eq!(data.fslabel.as_deref(), Some("项目数据"));
+    assert_eq!(data.mounts[0].path.as_deref(), Some("/项目 数据"));
+}

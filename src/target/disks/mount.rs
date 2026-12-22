@@ -87,14 +87,9 @@ impl LiveMounts {
                     .subvol
                     .as_ref()
                     .map_or_else(|| "/".to_owned(), |subvol| format!("/{subvol}"));
-                // System disks only update persistent configuration. They can
-                // switch Btrfs subvolumes on the next reboot while keeping the
-                // current mount on this same verified filesystem running.
-                let may_switch_subvolume =
-                    entry.managed.is_system_disk && entry.device.fs == "btrfs";
                 if exact.next().is_some()
                     || current.fstype != entry.device.fs
-                    || (!may_switch_subvolume && current.fsroot != root)
+                    || current.fsroot != root
                     || !current
                         .uuid
                         .as_deref()
@@ -108,6 +103,33 @@ impl LiveMounts {
                 Ok(true)
             }
         }
+    }
+
+    pub(super) fn validate_ancestors(&self, entries: &[Entry]) -> io::Result<()> {
+        let filesystems = entries
+            .iter()
+            .filter(|entry| entry.managed.kind == EntryKind::Mount);
+        let mut unmounted = BTreeSet::new();
+        for entry in filesystems.clone() {
+            if !self.mounted(entry)? {
+                unmounted.insert(Path::new(&entry.target));
+            }
+        }
+        for entry in filesystems {
+            let path = Path::new(&entry.target);
+            if let Some(parent) = path
+                .ancestors()
+                .skip(1)
+                .find(|parent| unmounted.contains(parent))
+            {
+                return Err(invalid(format!(
+                    "cannot verify mount point {} until its parent filesystem at {} is mounted; apply or mount the parent first, then retry with the child",
+                    path.display(),
+                    parent.display()
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn forecast(&self, entry: &Entry, source: &str) -> io::Result<Option<Activation>> {
@@ -149,6 +171,23 @@ impl LiveMounts {
             entry: entry.clone(),
         }))
     }
+}
+
+pub(super) fn ensure_no_new_starts(
+    planned: &[Activation],
+    needed: &[Activation],
+) -> io::Result<()> {
+    if let Some(action) = needed.iter().find(|action| {
+        !planned
+            .iter()
+            .any(|prior| prior.entry_key == action.entry_key && prior.unit == action.unit)
+    }) {
+        return Err(invalid(format!(
+            "{} now requires activation; rerun dotm plan or apply",
+            action.entry_key
+        )));
+    }
+    Ok(())
 }
 
 impl Activation {
@@ -410,7 +449,8 @@ fn only_pending_targets(stdout: &str, stderr: &str, pending: &BTreeSet<&str>) ->
     };
     let mut target = None;
     let mut accepted = BTreeSet::new();
-    for line in stdout.lines() {
+    let mut lines = stdout.lines();
+    while let Some(line) = lines.next() {
         match line {
             "" => {}
             "none" => target = None, // The fstab mount field for swap.
@@ -423,6 +463,11 @@ fn only_pending_targets(stdout: &str, stderr: &str, pending: &BTreeSet<&str>) ->
                 }
             }
             heading if heading.starts_with('/') => target = Some(heading),
+            "   [W] your fstab has been modified, but systemd still uses the old version;" => {
+                if lines.next() != Some("       use 'systemctl daemon-reload' to reload") {
+                    return false;
+                }
+            }
             warning if warning.starts_with("   [W] ") => {}
             _ => return false,
         }
@@ -433,28 +478,17 @@ fn only_pending_targets(stdout: &str, stderr: &str, pending: &BTreeSet<&str>) ->
 mod tests {
     use super::*;
 
-    #[test]
-    fn different_mounted_btrfs_subvolume_is_only_allowed_when_keeping_system_disk_live() {
+    fn mount_entry(target: &str, system: bool) -> Entry {
         use crate::target::disks::{Device, ManagedEntry};
-
-        let mounts = LiveMounts {
-            mounts: vec![Mounted {
-                target: "/".into(),
-                uuid: Some("cccccccc-cccc-cccc-cccc-cccccccccccc".into()),
-                fstype: "btrfs".into(),
-                fsroot: "/".into(),
-            }],
-            swaps: BTreeSet::new(),
-        };
-        let mut entry = Entry {
+        Entry {
             managed: ManagedEntry {
-                entry_key: "/".into(),
-                disk_name: "system".into(),
-                is_system_disk: true,
+                entry_key: target.into(),
+                disk_name: if system { "system" } else { "storage" }.into(),
+                is_system_disk: system,
                 kind: EntryKind::Mount,
             },
-            target: "/".into(),
-            subvol: Some("@next-root".into()),
+            target: target.into(),
+            subvol: Some("@data".into()),
             options: Vec::new(),
             device: Device {
                 path: "/dev/vda2".into(),
@@ -464,13 +498,81 @@ mod tests {
                 label: None,
                 partlabel: None,
             },
+        }
+    }
+
+    #[test]
+    fn rejects_a_different_mounted_system_btrfs_subvolume() {
+        let mut mounts = LiveMounts {
+            mounts: vec![Mounted {
+                target: "/".into(),
+                uuid: Some("cccccccc-cccc-cccc-cccc-cccccccccccc".into()),
+                fstype: "btrfs".into(),
+                fsroot: "/".into(),
+            }],
+            swaps: BTreeSet::new(),
         };
+        let entry = mount_entry("/", true);
+        assert!(mounts.mounted(&entry).is_err());
+        mounts.mounts[0].fsroot = "/@data".into();
         assert!(mounts.mounted(&entry).unwrap());
-        entry.managed.is_system_disk = false;
-        assert!(mounts.mounted(&entry).is_err());
-        entry.managed.is_system_disk = true;
-        entry.device.uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into();
-        assert!(mounts.mounted(&entry).is_err());
+    }
+
+    #[test]
+    fn refuses_child_mount_until_future_parent_filesystem_is_available_for_checks() {
+        let child = mount_entry("/media/parent/child", false);
+        for parent_system_disk in [false, true] {
+            let parent = mount_entry("/media/parent", parent_system_disk);
+            let mut mounts = LiveMounts {
+                mounts: Vec::new(),
+                swaps: BTreeSet::new(),
+            };
+            assert!(
+                mounts
+                    .validate_ancestors(std::slice::from_ref(&parent))
+                    .is_ok()
+            );
+            let entries = [child.clone(), parent];
+            let error = mounts.validate_ancestors(&entries).unwrap_err().to_string();
+            assert!(error.contains("/media/parent/child"));
+            assert!(error.contains("first"));
+            mounts.mounts.push(Mounted {
+                target: "/media/parent".into(),
+                uuid: Some("cccccccc-cccc-cccc-cccc-cccccccccccc".into()),
+                fstype: "btrfs".into(),
+                fsroot: "/@data".into(),
+            });
+            assert!(mounts.validate_ancestors(&entries).is_ok());
+        }
+    }
+
+    #[test]
+    fn forecast_only_permits_starts_planned_before_publication() {
+        let first = Activation {
+            entry_key: "/media/first".into(),
+            unit: "media-first.mount".into(),
+            mountpoint: Some("/media/first".into()),
+            create_directory: false,
+            entry: mount_entry("/media/first", false),
+        };
+        let second = Activation {
+            entry_key: "swap:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into(),
+            unit: "dev-disk-by-uuid-swap.swap".into(),
+            mountpoint: None,
+            create_directory: false,
+            entry: mount_entry("/unused", false),
+        };
+        assert!(ensure_no_new_starts(std::slice::from_ref(&first), &[]).is_ok());
+        assert!(
+            ensure_no_new_starts(std::slice::from_ref(&first), std::slice::from_ref(&first))
+                .is_ok()
+        );
+        assert!(
+            ensure_no_new_starts(&[first], &[second])
+                .unwrap_err()
+                .to_string()
+                .contains("rerun")
+        );
     }
 
     #[test]
@@ -513,6 +615,23 @@ mod tests {
         assert!(only_pending_targets(diagnostic, summary, &approved));
         let wrong_target = "/run/dotm fstab probe absent\nnone\n   [W] non-bind mount source /swap/swapfile is a directory or regular file\n   [E] unreachable on boot required target: No such file or directory\n";
         assert!(!only_pending_targets(wrong_target, summary, &approved));
+    }
+
+    #[test]
+    fn allows_findmnt_reload_hint_only_as_its_known_warning_continuation() {
+        let approved = BTreeSet::from(["/mnt/dotm fstab data"]);
+        let summary = "0 parse errors, 1 error, 3 warnings";
+        let diagnostic = "none\n   [W] target specified more than once\n   [W] non-bind mount source /swap/swapfile is a directory or regular file\n/mnt/dotm fstab data\n   [E] unreachable on boot required target: No such file or directory\n   [W] your fstab has been modified, but systemd still uses the old version;\n       use 'systemctl daemon-reload' to reload\n";
+        assert!(only_pending_targets(diagnostic, summary, &approved));
+        assert!(!only_pending_targets(
+            &diagnostic.replace(
+                "your fstab has been modified, but systemd still uses the old version;",
+                "another warning"
+            ),
+            summary,
+            &approved
+        ));
+        assert!(!only_pending_targets(&diagnostic.replace("       use 'systemctl daemon-reload' to reload", "   [E] unreachable on boot required source: UUID=00000000-0000-0000-0000-000000000001"), "0 parse errors, 2 errors, 3 warnings", &approved));
     }
 
     #[test]

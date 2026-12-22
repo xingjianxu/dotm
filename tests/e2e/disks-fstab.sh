@@ -4,6 +4,7 @@ umask 077
 export LC_ALL=C
 
 # daily: run on a fresh, disposable Arch VM-A with the test package installed.
+# Boot VM-A from a named Btrfs root subvolume with no external fstab row for /.
 # Attach an empty 1 GiB virtio disk with serial DOTM-FSTAB-TEST in this VM only.
 # installed: run on the first boot of either installer result, using the ordinary
 # bundle built from the same declaration on the initiating machine.
@@ -125,14 +126,14 @@ PY
 }
 
 daily() {
-    local disk part_data part_swap part_other data_uuid data_partuuid swap_uuid unit dropin root_uuid root_partuuid root_dev fs_root bound_host
+    local disk part_data part_swap part_other data_uuid data_partuuid swap_uuid unit dropin root_uuid root_partuuid root_dev fs_root root_subvol bound_host
     local host=diskfstab label=DOTMFSTABDATA swap_label=DOTMFSTABSWAP other_label=DOTMFSTABOTHER
     local data_mount='/mnt/dotm fstab data' escaped_mount='/mnt/dotm\040fstab\040data'
     local begin='# BEGIN dotm managed disks' end='# END dotm managed disks'
     local disk_file=hosts/diskfstab/disks.rb host_file=hosts/diskfstab.rb
 
     disk=$(readlink -e -- "$1")
-    [[ $(hostname) == dotm-control && $disk =~ ^/dev/vd[a-z]+$ && -b $disk ]]
+    [[ $(< /proc/sys/kernel/hostname) == dotm-control && $disk =~ ^/dev/vd[a-z]+$ && -b $disk ]]
     [[ $(lsblk -dn -o SERIAL -- "$disk") == DOTM-FSTAB-TEST ]]
     [[ $(lsblk -b -dn -o SIZE -- "$disk") == 1073741824 ]]
     [[ $(lsblk -nr -o TYPE -- "$disk") == disk && -z $(wipefs -n --noheadings -- "$disk") ]]
@@ -150,10 +151,10 @@ daily() {
     touch -- "$host_file"
     chmod 0644 "$host_file"
     dotm config set host "$host"
-    runuser -u runner -- dotm config set host "$host"
+    record initial-workspace 0 dotm apply --json
     cp -- "$fstab" "$evidence/original.fstab"
 
-    sfdisk --lock yes -- "$disk" > "$evidence/sfdisk.out" <<'PARTITIONS'
+    sfdisk --lock=yes -- "$disk" > "$evidence/sfdisk.out" <<'PARTITIONS'
 label: gpt
 size=256MiB, type=linux, name="DOTM-PART-DATA"
 size=128MiB, type=swap, name="DOTM-PART-SWAP"
@@ -231,6 +232,23 @@ RUBY
     [[ $(findmnt -n -M "$data_mount" -o FSTYPE) == tmpfs ]]
     umount -- "$data_mount"
     rmdir -- "$data_mount"
+
+    cat >> "$disk_file" <<RUBY
+disk :nested, device: :runtime do
+  gpt do
+    partition :child, size: "256MiB" do
+      filesystem :ext4, label: "$other_label", mountpoint: "$data_mount/child"
+    end
+  end
+end
+RUBY
+    record nested-plan fail dotm plan --json
+    record nested-apply fail dotm apply --json
+    grep -F "$data_mount/child" "$evidence/nested-plan."{out,err}
+    [[ ! -e $data_mount ]]
+    cmp -- "$fstab" "$evidence/original.fstab"
+    cp -- "$evidence/data.rb" "$disk_file"
+    chmod 0644 "$disk_file"
 
     mkdir -- /run/dotm-fstab-manual
     cat >> "$fstab" <<'FSTAB'
@@ -342,14 +360,12 @@ RUBY
     [[ $(findmnt -n -M "$data_mount" -o ID) == "$(< "$evidence/mount-id")" ]]
     swapon --show=NAME --noheadings --raw | grep -Fx -- "$part_swap"
 
-    # A valid Btrfs root subvolume provides the core declaration in the lab's
-    # top-level-root cloud template. The running root stays on its original ID.
-    root_dev=$(findmnt -n -M / -o SOURCE)
+    root_dev=$(findmnt --nofsroot -n -M / -o SOURCE)
     root_uuid=$(findmnt -n -M / -o UUID)
     root_partuuid=$(blkid -c /dev/null -s PARTUUID -o value "$root_dev")
     fs_root=$(findmnt -n -M / -o FSROOT)
-    [[ $(findmnt -n -M / -o FSTYPE) == btrfs && $fs_root == / ]]
-    btrfs subvolume snapshot / /@dotm-fstab-root
+    [[ $(findmnt -n -M / -o FSTYPE) == btrfs && $fs_root =~ ^/@[a-zA-Z0-9_-]+$ ]]
+    root_subvol=${fs_root#/}
     python - "$binding" "$host" "$root_uuid" "$root_partuuid" <<'PY'
 import json
 import sys
@@ -361,12 +377,12 @@ with open(filename, "x") as output:
     ]), output)
 PY
     chmod 0600 "$binding"
-    cat > "$evidence/system.rb" <<'RUBY'
+    cat > "$evidence/system.rb" <<RUBY
 disk :system, device: :runtime do
   gpt do
     partition :root, size: :remaining do
       filesystem :btrfs do
-        subvolume "@dotm-fstab-root", mountpoint: "/"
+        subvolume "$root_subvol", mountpoint: "/"
       end
     end
   end

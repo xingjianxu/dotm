@@ -155,7 +155,10 @@ pub(super) fn execute(
     expected_environment: Option<&str>,
     installing: bool,
     report_backup: impl FnOnce(PathBuf),
-    record_replacement: impl FnOnce(&File) -> io::Result<()>,
+    (validate_staged, record_replacement): (
+        impl FnOnce(&File) -> io::Result<()>,
+        impl FnOnce(&File) -> io::Result<()>,
+    ),
 ) -> io::Result<()> {
     let desired = &resource.desired;
     let (parent, name) = split_path(&desired.path)?;
@@ -243,6 +246,7 @@ pub(super) fn execute(
         replacement_attributes(resource, current.as_ref()),
         current.as_ref(),
         |synced_directory, staged| {
+            validate_staged(staged)?;
             let backup = current
                 .as_ref()
                 .filter(|stat| needs_backup(resource, stat))
@@ -1412,7 +1416,7 @@ mod tests {
             None,
             false,
             |_| {},
-            |_| Ok(()),
+            (|_| Ok(()), |_| Ok(())),
         )
     }
 
@@ -1441,6 +1445,31 @@ mod tests {
             preflight_object: None,
             boot_mount: None,
         }
+    }
+
+    #[test]
+    fn a_rejected_stage_never_creates_a_backup_or_changes_the_target() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config");
+        fs::write(&path, b"original").unwrap();
+        let mut resource = file(path.clone(), Some(ResourceKind::File));
+        resource.backup_path = Some(path.with_extension("bak"));
+        let result = super::execute(
+            &resource,
+            &BTreeSet::new(),
+            None,
+            None,
+            false,
+            |_| panic!("rejected staging must not report a backup"),
+            (
+                |_| Err(conflict("staged validator rejected the file")),
+                |_| panic!("rejected staging must not journal a publication"),
+            ),
+        );
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("staged validator"), "{error}");
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]

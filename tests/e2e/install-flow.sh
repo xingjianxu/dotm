@@ -105,7 +105,7 @@ RUBY
             echo 'Installer generation accepted a conflicting fstab declaration' >&2
             return 1
         fi
-        grep -Eq 'installation path conflict.*fstab' "$workspace/conflict.log"
+        grep -Eq 'disks conflicts with file "/etc/fstab".*declared at hosts/lab.rb:' "$workspace/conflict.log"
         [[ ! -e $output/conflict.sh ]]
     )
     cat > "$workspace/wrong/hosts/firmware.rb" <<'RUBY'

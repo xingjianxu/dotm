@@ -575,6 +575,9 @@ fn evaluate_entry(
     let (ruby_api, ruby_api_sha256) = read_ruby_api()
         .map_err(|cause| error(BuildErrorKind::Io, cause.to_string(), Vec::new()))?;
     let mut ruby = ruby_command(workspace);
+    // The prelude sets the source encoding. Also set Ruby's IO encoding so
+    // non-ASCII workspace paths and host names work under the C locale.
+    ruby.arg("--encoding=UTF-8:UTF-8");
     for source in ruby_api {
         ruby.arg("-e").arg(source);
     }

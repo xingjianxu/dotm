@@ -40,6 +40,10 @@ struct Row {
 }
 
 impl Row {
+    fn root_mount(&self) -> bool {
+        self.target == "/" && self.fs != "swap"
+    }
+
     fn key(&self) -> Option<String> {
         if self.fs != "swap" {
             return Some(self.target.clone());
@@ -170,13 +174,13 @@ pub(super) fn merge(
     let lines = parse(existing)?;
     let has_fence = lines.iter().any(|line| line.region == Region::Begin);
     let expected = desired.unwrap_or_default();
+    let root_recorded = previous.iter().any(|entry| {
+        entry.kind == EntryKind::Mount && entry.is_system_disk && entry.entry_key == "/"
+    });
     if desired.is_some()
-        && (previous
-            .iter()
-            .any(|entry| entry.is_system_disk && entry.entry_key == "/")
+        && (root_recorded
             || lines.iter().any(|line| {
-                line.region == Region::Owned
-                    && line.row.as_ref().is_some_and(|row| row.target == "/")
+                line.region == Region::Owned && line.row.as_ref().is_some_and(Row::root_mount)
             }))
         && !expected.iter().any(|entry| entry.target == "/")
     {
@@ -311,10 +315,10 @@ pub(super) fn merge(
     }
 
     let staged = parse(&external)?;
-    if (expected.iter().any(|entry| entry.target == "/") || released.iter().any(|key| key == "/"))
+    if (root_recorded || expected.iter().any(|entry| entry.target == "/"))
         && !staged
             .iter()
-            .any(|line| line.row.as_ref().is_some_and(|row| row.target == "/"))
+            .any(|line| line.row.as_ref().is_some_and(Row::root_mount))
     {
         return Err(invalid(
             "the resulting /etc/fstab lacks its required root mount",
@@ -688,6 +692,26 @@ mod tests {
         second.device.uuid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".into();
         second.device.partuuid = None;
         assert!(installed_ownership(raw, &[first, second]).is_err());
+    }
+
+    #[test]
+    fn withdrawal_refuses_missing_recorded_root_but_accepts_root_already_outside_fence() {
+        let before = "# BEGIN dotm managed disks\nUUID=cccccccc-cccc-cccc-cccc-cccccccccccc /srv/data xfs defaults 0 0\n# END dotm managed disks\n";
+        let previous = [
+            entry("/", "ext4", true).managed,
+            entry("/srv/data", "xfs", false).managed,
+        ];
+        assert!(
+            merge(before, None, &previous)
+                .err()
+                .is_some_and(|error| error.to_string().contains("required root mount"))
+        );
+        let manual_root = "UUID=cccccccc-cccc-cccc-cccc-cccccccccccc / ext4 defaults 0 1\n";
+        let existing = format!("{manual_root}{before}");
+        assert_eq!(
+            merge(&existing, None, &previous).unwrap().contents,
+            manual_root
+        );
     }
 
     #[test]

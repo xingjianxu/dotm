@@ -105,31 +105,39 @@ impl DisksPlan {
             return Err(invalid("/etc/fstab changed after disk planning"));
         }
         self.verify_devices()?;
-        let _ = forecast(&self.expected, &self.sources)?;
-        Ok(())
+        self.recheck_starts().map(|_| ())
     }
 
     pub(crate) fn validate(&self, path: &Path) -> io::Result<()> {
         // Check both existing directories and missing ancestors again just before the
         // staged file becomes visible. Earlier resource writes may have populated them.
-        let starts = forecast(&self.expected, &self.sources)?.0;
+        let starts = self.recheck_starts()?;
         mount::validate(path, &starts)
     }
 
     pub(crate) fn activate(&self) -> io::Result<()> {
-        if self.starts.is_empty() {
-            return Ok(());
-        }
         if read_fstab()?.as_deref() != Some(&self.contents) {
             return Err(invalid("/etc/fstab changed before disk activation"));
         }
         self.verify_devices()?;
-        for action in &self.starts {
+        for action in self.recheck_starts()? {
             action.run().map_err(|error| {
                 io::Error::new(error.kind(), format!("{}: {error}", action.entry_key))
             })?;
         }
+        if let Some(action) = self.recheck_starts()?.first() {
+            return Err(invalid(format!(
+                "{} became inactive during apply; rerun dotm apply",
+                action.entry_key
+            )));
+        }
         Ok(())
+    }
+
+    fn recheck_starts(&self) -> io::Result<Vec<Activation>> {
+        let needed = forecast(&self.expected, &self.sources)?.0;
+        mount::ensure_no_new_starts(&self.starts, &needed)?;
+        Ok(needed)
     }
 
     fn verify_devices(&self) -> io::Result<()> {
@@ -322,7 +330,7 @@ fn layout<'a>(
                 };
                 let mut options = mount.options.clone();
                 if bound.is_some() && target == "/boot" && device.fs == "vfat" {
-                    install_boot_masks(&mut options);
+                    install_boot_masks(&mut options)?;
                 }
                 result.push(Entry {
                     managed: ManagedEntry {
@@ -342,19 +350,50 @@ fn layout<'a>(
     Ok(result)
 }
 
-fn install_boot_masks(options: &mut Vec<String>) {
-    if options.iter().any(|option| option.starts_with("umask=")) {
-        return;
+fn install_boot_masks(options: &mut Vec<String>) -> io::Result<()> {
+    if options.iter().any(|option| option == "ro") {
+        return Err(invalid("the bound /boot ESP must be writable"));
     }
-    let files = options.iter().any(|option| option.starts_with("fmask="));
-    let directories = options.iter().any(|option| option.starts_with("dmask="));
-    let default = match (files, directories) {
+    let mut masks = BTreeMap::new();
+    for option in options.iter() {
+        let Some((name, value)) = option.split_once('=') else {
+            continue;
+        };
+        if !matches!(name, "umask" | "fmask" | "dmask") {
+            continue;
+        }
+        let mask = u16::from_str_radix(value, 8)
+            .ok()
+            .filter(|_| {
+                (3..=4).contains(&value.len())
+                    && value.bytes().all(|byte| (b'0'..=b'7').contains(&byte))
+            })
+            .ok_or_else(|| invalid(format!("invalid /boot ESP permission mask {option:?}")))?;
+        if masks.insert(name, mask).is_some() {
+            return Err(invalid(format!(
+                "duplicate /boot ESP permission mask {name}"
+            )));
+        }
+    }
+    if masks.contains_key("umask") && masks.len() > 1 {
+        return Err(invalid(
+            "the bound /boot ESP cannot combine umask with fmask or dmask",
+        ));
+    }
+    if masks.values().any(|mask| mask & 0o022 != 0o022) {
+        return Err(invalid(
+            "the bound /boot ESP masks must prevent group and other writes (0022)",
+        ));
+    }
+    let default = match (masks.contains_key("fmask"), masks.contains_key("dmask")) {
+        _ if masks.contains_key("umask") => return Ok(()),
         (false, false) => "umask=0077",
         (false, true) => "fmask=0077",
         (true, false) => "dmask=0077",
-        (true, true) => return,
+        (true, true) => return Ok(()),
     };
     options.push(default.into());
+    Ok(())
 }
 
 fn verify_selectors(expected: &[Entry], sources: &[String]) -> io::Result<()> {
@@ -375,6 +414,7 @@ fn forecast(entries: &[Entry], sources: &[String]) -> io::Result<(Vec<Activation
         return Ok((Vec::new(), Vec::new()));
     }
     let mounts = LiveMounts::read()?;
+    mounts.validate_ancestors(entries)?;
     let mut starts = Vec::new();
     let mut mounted = Vec::new();
     for (entry, source) in entries.iter().zip(sources) {
@@ -391,4 +431,33 @@ fn forecast(entries: &[Entry], sources: &[String]) -> io::Result<(Vec<Activation
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bound_esp_does_not_accept_readonly_writable_or_conflicting_masks() {
+        for rejected in [
+            ["ro", "umask=0077"],
+            ["rw", "umask=0000"],
+            ["umask=0077", "fmask=0022"],
+            ["fmask=0022", "dmask=0002"],
+        ] {
+            let mut options = rejected.map(str::to_owned).to_vec();
+            assert!(
+                install_boot_masks(&mut options)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("/boot")
+            );
+        }
+        let mut partial = vec!["fmask=0022".to_owned()];
+        install_boot_masks(&mut partial).unwrap();
+        assert_eq!(partial, ["fmask=0022", "dmask=0077"]);
+        let mut plain = Vec::new();
+        install_boot_masks(&mut plain).unwrap();
+        assert_eq!(plain, ["umask=0077"]);
+    }
 }
