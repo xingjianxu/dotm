@@ -1,1 +1,0 @@
-import{_ as i,o as e,c as t,a2 as a}from"./chunks/framework.DYQmegef.js";const r=JSON.parse('{"title":"命令行参考","description":"","frontmatter":{},"headers":[],"relativePath":"cli.md","filePath":"cli.md"}'),d={name:"cli.md"};function o(l,s,h,c,n,p){return e(),t("div",null,[...s[0]||(s[0]=[a("",116)])])}const g=i(d,[["render",o]]);export{r as __pageData,g as default};
