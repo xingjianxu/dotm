@@ -10,6 +10,7 @@
       "package_source": "aur",
       "targets": [],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -45,6 +46,7 @@
         "~/.codex/dotm-chatgpt.config.toml"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -155,6 +157,7 @@
         "~/.pi/agent/settings.json"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -209,6 +212,7 @@
         "/etc/ssh/sshd_config"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [
         {
           "kind": "module",
@@ -359,6 +363,7 @@
         "~/.config/gh/config.yml"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [
         {
           "kind": "module",
@@ -439,6 +444,7 @@
         "~/.config/gh/config.yml"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -487,6 +493,7 @@
         "~/.git-credentials"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -586,6 +593,7 @@
       "package_source": "official",
       "targets": [],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -687,6 +695,7 @@
         "~/.cargo/config.toml"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -823,6 +832,7 @@
       "ports": [
         "caddy"
       ],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -901,6 +911,7 @@
         "dae",
         "dae_dns"
       ],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -1076,6 +1087,7 @@
         "/etc/ddns-go/config.yml"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -1125,6 +1137,7 @@
       "ports": [
         "dnsmasq"
       ],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -1268,6 +1281,7 @@
         "easytier",
         "easytier_rpc"
       ],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -1362,6 +1376,7 @@
       "ports": [
         "sshd"
       ],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -1415,6 +1430,7 @@
         "/etc/systemd/system/imnulogin.timer"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -1518,6 +1534,7 @@
         "/etc/resolv.conf"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -1576,6 +1593,7 @@
         "/etc/nftables.d/50-dotm.nft"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -1709,6 +1727,9 @@
         "/etc/ppp/ip-{up,down}.d/50-dotm-<name>-dns.sh"
       ],
       "ports": [],
+      "outputs": [
+        "dns_resolv_file"
+      ],
       "dependencies": [],
       "params": [
         {
@@ -1989,6 +2010,7 @@
         "smb_netbios",
         "smb_wsd"
       ],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -2074,6 +2096,7 @@
         "~/.ssh/authorized_keys"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -2160,6 +2183,7 @@
       "ports": [
         "sshd"
       ],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -2233,6 +2257,7 @@
         "xray_socks",
         "xray_tproxy"
       ],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -2521,6 +2546,7 @@
         "/etc/paru.conf"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -2681,6 +2707,7 @@
         "~/.config/fish/completions/*.fish"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [
         {
           "kind": "module",
@@ -2735,6 +2762,7 @@
         "<config_dir>/completions/*.fish"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -2894,6 +2922,7 @@
         "/etc/modules-load.d/60-dotm-system.conf"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -2992,6 +3021,7 @@
         "/etc/sudoers.d/50-<dropin>"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -3055,6 +3085,7 @@
       "package_source": "none",
       "targets": [],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -3081,6 +3112,7 @@
         "/etc/systemd/journald.conf.d/60-dotm-journald.conf"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {
@@ -3148,6 +3180,7 @@
         "/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf"
       ],
       "ports": [],
+      "outputs": [],
       "dependencies": [],
       "params": [
         {

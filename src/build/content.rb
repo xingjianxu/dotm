@@ -4,6 +4,50 @@ module Dotm
   Entry = Data.define(:path, :resources, :name, :builtin)
   Modifier = Data.define(:kind, :value)
 
+  class ModuleOutputRef
+    attr_reader :entry, :user, :key, :site
+
+    def initialize(entry, user, key, site)
+      @entry = entry
+      @user = user
+      @key = key
+      @site = site
+      freeze
+    end
+
+    def producer_key
+      [user, entry]
+    end
+
+    def label
+      scope = user.nil? ? "" : " (target user #{user.inspect})"
+      "module_output(#{entry.name.inspect}, #{key.inspect})#{scope}"
+    end
+
+    def to_s
+      raise EvaluationError, "#{label} can only be passed as a module parameter; cannot convert to String"
+    end
+
+    def to_str
+      to_s
+    end
+
+    def ==(other)
+      other.is_a?(ModuleOutputRef) &&
+        entry == other.entry &&
+        user == other.user &&
+        key == other.key
+    end
+
+    def eql?(other)
+      self == other
+    end
+
+    def hash
+      [ModuleOutputRef, entry, user, key].hash
+    end
+  end
+
   class Template < String
     attr_reader :path
 
@@ -58,7 +102,9 @@ module Dotm
     end
 
     def append_expression(value)
-      if OpaqueContent === value
+      if ModuleOutputRef === value
+        raise EvaluationError, "#{value.label} can only be passed as a module parameter; cannot place in ERB templates"
+      elsif OpaqueContent === value
         value.dotm_parts.each do |part|
           if String === part
             self << part
@@ -118,6 +164,8 @@ module Dotm
         raise EvaluationError, "#{label} requires finite numbers" unless value.finite?
 
         value
+      when ModuleOutputRef
+        raise EvaluationError, "#{value.label} can only be passed as a module parameter; cannot place in #{label}"
       when OpaqueContent
         unless allow_secret && Secret === value
           raise EvaluationError, "#{label} cannot contain opaque content"

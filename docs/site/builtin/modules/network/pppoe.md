@@ -60,7 +60,7 @@ use_module "network/pppoe",
   restart_on_change: true
 
 use_module "network/dnsmasq",
-  resolv_file: "/run/dotm-unicom_pppoe-dns.conf"
+  resolv_file: module_output("network/pppoe", :dns_resolv_file)
 ~~~
 
 ~~~ruby [使用系统 DNS 与变更自动重拨]
@@ -101,7 +101,7 @@ use_module "network/pppoe",
 
 ### 选择运营商 DNS 的使用方式
 
-- **交给 `network/dnsmasq` 作为动态上游**：设置 `use_peer_dns: :file`，模块写入 `usepeerdns` 与 `noresolvconf`，并在 `/etc/ppp/ip-{up,down}.d/` 安装两个最小钩子（`50-dotm-<name>-dns.sh`），按本线路 `ipparam` 将运营商 IPv4 DNS 原子写入 `/run/dotm-<name>-dns.conf`（默认 `/run/dotm-pppoe-dns.conf`，`0644`），断线时删除；不会改写 `/etc/resolv.conf` 或触发 `resolvconf`。在 [`network/dnsmasq`](./dnsmasq.md) 中配合 `resolv_file: "/run/dotm-<name>-dns.conf"` 即可自动跟随运营商 DNS 变化而无需重启 `dnsmasq`。
+- **交给 `network/dnsmasq` 作为动态上游**：设置 `use_peer_dns: :file`，模块写入 `usepeerdns` 与 `noresolvconf`，并在 `/etc/ppp/ip-{up,down}.d/` 安装两个最小钩子（`50-dotm-<name>-dns.sh`），按本线路 `ipparam` 将运营商 IPv4 DNS 原子写入 `/run/dotm-<name>-dns.conf`（默认 `/run/dotm-pppoe-dns.conf`，`0644`），断线时删除；同时导出模块输出 `:dns_resolv_file`，不会改写 `/etc/resolv.conf` 或触发 `resolvconf`。在 [`network/dnsmasq`](./dnsmasq.md) 中配合 `resolv_file: module_output("network/pppoe", :dns_resolv_file)` 即可自动跟随连接名与运营商 DNS 变化而无需重启 `dnsmasq`。
 - **交给系统解析器**：让主机直接采用运营商提供的 DNS 时，设置 `use_peer_dns: :system`（写入 `usepeerdns`），沿用 Arch `ppp` 软件包自带的 `/etc/ppp/ip-up.d/00-dns.sh` 与 `/etc/ppp/ip-down.d/00-dns.sh`。启用前核对 `resolvconf`、NetworkManager 等现有 DNS 管理器如何接收 PPP 的解析器更新，以及它们怎样处理 `/etc/resolv.conf`。
 - **忽略运营商 DNS**：若网关已为 `network/dnsmasq` 显式配置固定 `upstreams:`，保持默认 `use_peer_dns: :none`（写入 `noresolvconf`）即可。
 

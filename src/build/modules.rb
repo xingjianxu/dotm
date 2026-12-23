@@ -14,6 +14,20 @@ module Dotm
       @evaluation = evaluation
       @calls = Hash.new { |hash, key| hash[key] = [] }
       @dependencies = {}
+      @children = Hash.new { |hash, key| hash[key] = [] }
+      @pending_callers = Hash.new { |hash, key| hash[key] = {} }
+      @outputs = Hash.new { |hash, key| hash[key] = {} }
+      @output_sites = Hash.new { |hash, key| hash[key] = {} }
+    end
+
+    def register_output(user, entry, name, value, site)
+      key = [user, entry]
+      if @outputs[key].key?(name)
+        previous = @output_sites[key].fetch(name)
+        raise EvaluationError, "#{location(site)}: duplicate output #{name.inspect} for module #{entry.name.inspect} (already declared at #{location(previous)})"
+      end
+      @outputs[key][name] = value
+      @output_sites[key][name] = site
     end
 
     def add(name, user, call, explicit_for_user: nil)
@@ -27,22 +41,48 @@ module Dotm
     end
 
     def evaluate
-      order = []
       active = {}
       @calls.keys.sort_by { |user, entry| [user ? 1 : 0, user.to_s, entry.name] }.each do |key|
         call = @calls.fetch(key).first
-        visit(key, call.site, active, order)
+        visit(key, call.site, active)
       rescue EvaluationError => error
         raise if call.feature_calls.empty?
 
         sites = call.feature_calls.map { |feature| "  called at #{location(feature[:site])}" }
         raise EvaluationError, ([error.message] + sites).join("\n")
       end
+
+      universe = @dependencies.keys
+      evaluated = {}
       origins = {}
-      order.reverse_each do |key|
+
+      while evaluated.size < universe.size
+        remaining = universe.reject { |key| evaluated.key?(key) }
+        ready = remaining.select do |key|
+          next false unless @pending_callers[key].empty?
+
+          refs = call_output_refs(key)
+          refs.each do |ref|
+            producer = ref.producer_key
+            unless @dependencies.key?(producer)
+              scope = ref.user.nil? ? "" : " (target user #{ref.user.inspect})"
+              raise EvaluationError, "#{location(ref.site)}: module #{ref.entry.name.inspect}#{scope} is not enabled on this host (needed for output #{ref.key.inspect})"
+            end
+            if producer == key
+              raise EvaluationError, "#{location(ref.site)}: module output cycle: #{key.last.name.inspect} references its own output #{ref.key.inspect}"
+            end
+          end
+          refs.all? { |ref| evaluated.key?(ref.producer_key) }
+        end
+
+        if ready.empty?
+          raise_dependency_cycle(remaining, evaluated)
+        end
+
+        key = ready.min_by { |user, entry| [user ? 1 : 0, user.to_s, entry.name] }
         user, entry = key
         name = entry.name
-        calls = @calls.fetch(key)
+        calls = resolve_call_outputs(key)
         parents = calls.filter_map { |call| origins.fetch([call.parent_user, call.parent]) if call.parent }
         origin = {
           name: name,
@@ -65,6 +105,8 @@ module Dotm
           sites = origin[:ancestor_calls] + calls.flat_map { |call| [call.site, *call.feature_calls.map { |feature| feature[:site] }] }
           raise error.exception(([error.message] + sites.uniq.map { |site| "  called at #{location(site)}" }).join("\n"))
         end
+        evaluated[key] = true
+        @children[key].each { |child| @pending_callers[child].delete(key) }
       end
     end
 
@@ -119,7 +161,7 @@ module Dotm
       raise EvaluationError, "#{location(site)}: #{error.message}"
     end
 
-    def visit(key, site, active, order)
+    def visit(key, site, active)
       if active.key?(key)
         sites = active.values.drop(active.keys.index(key)) + [site]
         raise EvaluationError, "module cycle: #{sites.map { |item| location(item) }.join(' -> ')} (#{key.last.name.inspect})"
@@ -135,12 +177,90 @@ module Dotm
         child_entry = resolve(child, child_site)
         child_analysis = @evaluation.unit_analysis(child_entry, "module", child_site)
         child_user = @evaluation.resolve_unit_user("module", child_entry, child_analysis[:scope], user, child_site)
-        visit([child_user, child_entry], child_site, active, order)
+        child_key = [child_user, child_entry]
+        @children[key] << child_key unless @children[key].include?(child_key)
+        @pending_callers[child_key][key] = child_site
+        visit(child_key, child_site, active)
       end
       active.delete(key)
-      order << key
     rescue EvaluationError, SyntaxError => error
       raise EvaluationError, "#{location(site)}: #{error.message}"
+    end
+
+    def call_output_refs(key)
+      refs = []
+      @calls[key].each do |call|
+        call.arguments.each_value { |value| collect_output_refs(value, refs) }
+      end
+      refs
+    end
+
+    def collect_output_refs(value, refs)
+      case value
+      when ModuleOutputRef then refs << value
+      when Array then value.each { |item| collect_output_refs(item, refs) }
+      when Hash then value.each_value { |item| collect_output_refs(item, refs) }
+      end
+    end
+
+    def resolve_call_outputs(key)
+      resolved = @calls.fetch(key).map do |call|
+        args = call.arguments.transform_values { |value| resolve_output_value(value) }
+        ModuleCall.new(call.site, call.feature_calls, call.parent, call.parent_user, args)
+      end
+      @calls[key] = resolved
+    end
+
+    def resolve_output_value(value)
+      case value
+      when ModuleOutputRef
+        producer = value.producer_key
+        outputs = @outputs[producer]
+        unless outputs.key?(value.key)
+          scope = value.user.nil? ? "" : " (target user #{value.user.inspect})"
+          raise EvaluationError, "#{location(value.site)}: module #{value.entry.name.inspect}#{scope} did not output #{value.key.inspect}"
+        end
+        outputs.fetch(value.key)
+      when Array then value.map { |item| resolve_output_value(item) }
+      when Hash then value.transform_values { |item| resolve_output_value(item) }
+      else value
+      end
+    end
+
+    def raise_dependency_cycle(remaining, evaluated)
+      edges = {}
+      remaining.each do |node|
+        waits = []
+        @pending_callers[node].each do |caller_key, site|
+          waits << [caller_key, location(site)]
+        end
+        call_output_refs(node).each do |ref|
+          producer = ref.producer_key
+          waits << [producer, location(ref.site)] unless evaluated.key?(producer)
+        end
+        edges[node] = waits
+      end
+
+      find_cycle = lambda do |node, stack, seen|
+        if stack.key?(node)
+          nodes = stack.keys.drop(stack.keys.index(node)) + [node]
+          names = nodes.map { |item| item.last.name.inspect }
+          raise EvaluationError, "module dependency cycle: #{names.join(' -> ')}"
+        end
+        return if seen[node]
+
+        stack[node] = true
+        (edges[node] || []).each { |target, _| find_cycle.call(target, stack, seen) }
+        stack.delete(node)
+        seen[node] = true
+      end
+
+      seen = {}
+      remaining.sort_by { |user, entry| [user ? 1 : 0, user.to_s, entry.name] }.each do |node|
+        find_cycle.call(node, {}, seen)
+      end
+      names = remaining.map { |item| item.last.name.inspect }.sort
+      raise EvaluationError, "module dependency cycle involving: #{names.join(', ')}"
     end
 
     def location(site)

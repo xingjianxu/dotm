@@ -49,7 +49,7 @@ use_module "network/pppoe",
   use_peer_dns: :file
 
 use_module "network/dnsmasq", role: :router,
-  resolv_file: "/run/dotm-pppoe-dns.conf",
+  resolv_file: module_output("network/pppoe", :dns_resolv_file),
   dhcp_authoritative: true, domain: "lan", domain_search: ["lan", "home.arpa"],
   hosts: { "gateway.lan" => "192.168.40.1" },
   pools: {
@@ -67,7 +67,7 @@ use_module "network/dnsmasq", role: :router,
 
 把固定上游的示例地址换成实际可达的解析器。网关示例使用 `br0` 的 `192.168.40.1/24`。双栈示例还需要可用于构造前缀的 IPv6 地址。
 
-PPPoE 网关示例使用默认连接名 `pppoe`。自定义 `name:` 时，dnsmasq 的 `resolv_file:` 也要改为对应的 `/run/dotm-<name>-dns.conf`。例如 `name: "unicom_pppoe"` 对应 `/run/dotm-unicom_pppoe-dns.conf`。替换拨号接口和账号后录入密码，并将工作区私钥部署到网关。[PPPoE 凭据](./pppoe.md#录入口令和账号) · [敏感配置与密钥管理](../../../secrets.md)
+PPPoE 网关示例通过 `module_output("network/pppoe", :dns_resolv_file)` 自动读取 PPPoE 导出的 `/run/dotm-<name>-dns.conf`（默认 `pppoe`，自定义 `name: "unicom_pppoe"` 时自动跟随为 `/run/dotm-unicom_pppoe-dns.conf`）。替换拨号接口和账号后录入密码，并将工作区私钥部署到网关。[PPPoE 凭据](./pppoe.md#录入口令和账号) · [敏感配置与密钥管理](../../../secrets.md)
 
 用 `dotm plan --host gateway` 预览，再用 `dotm apply --host gateway` 应用。首次接管的两种安装路径见[校验与生效](#校验与生效)。
 

@@ -216,12 +216,16 @@ def unit(kind, path, index)
   end
 
   ports = []
+  outputs = []
   dependencies = []
-  calls(program, %i[port use_module use_feature]) do |call|
+  calls(program, %i[port output use_module use_feature]) do |call|
     argument = arguments(call).first
     if call.name == :port
       port = symbol(argument)
       ports << port if port
+    elsif call.name == :output
+      output = symbol(argument)
+      outputs << output if output
     else
       dependency = string(argument)
       if dependency && !dependency.start_with?("@/")
@@ -240,6 +244,7 @@ def unit(kind, path, index)
     package_source: metadata.fetch("pkgSource"),
     targets: targets == "无" ? [] : targets.split(" · "),
     ports: ports.uniq.sort,
+    outputs: outputs.uniq.sort,
     dependencies: dependencies.uniq.sort_by { |dependency| dependency.values_at(:name, :kind) },
     params: parameters,
     example: example_for(kind, name, scope, parameters),

@@ -66,6 +66,7 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 | 端口 | `port(name, default: ...)` / `fixed:` / `reserve:` / `claim:` | 主机 / Feature / Module | 登记本机实际占用或保留的端口 |
 | 复用 | `use_feature(name, **args)` | 主机 / Feature | 启用 feature |
 | 复用 | `use_module(name, **args)` | 主机 / Feature / Module 顶层 | 启用 module |
+| 复用 | `output(name, value)` / `module_output(name, key, user: nil)` | Module / `use_module` 参数 | 导出模块派生值并跨模块安全引用 |
 | 复用 | `param(name, required:, default:, merge:, values:)` | Feature / Module | 声明参数和可选白名单（module 支持 `merge: :by_key`） |
 | 复用 | `param_provided?(name)` | Feature / Module 及其中的 ERB、systemd 块 | 查询调用方是否显式传入已声明的参数 |
 | 复用 | `include_file(path)` | 任意 | 在当前上下文执行工作区拆分 `.rb` 文件 |

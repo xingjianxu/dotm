@@ -118,6 +118,8 @@ struct Unit {
     summary: UnitSummary,
     params: Vec<Parameter>,
     ports: Vec<String>,
+    #[serde(default)]
+    outputs: Vec<String>,
     dependencies: Vec<Dependency>,
     example: String,
 }
@@ -356,6 +358,9 @@ fn write_info(out: &mut impl Write, ui: Output, unit: &Unit) -> io::Result<()> {
     }
     if !unit.ports.is_empty() {
         writeln!(out, "\n统一端口  {}", clean(&unit.ports.join(", ")))?;
+    }
+    if !unit.outputs.is_empty() {
+        writeln!(out, "\n模块输出  {}", clean(&unit.outputs.join(", ")))?;
     }
     writeln!(out)
 }

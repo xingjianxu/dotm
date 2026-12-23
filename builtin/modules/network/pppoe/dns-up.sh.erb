@@ -6,7 +6,7 @@ tmp=$(/usr/bin/mktemp /run/.dotm-<%= name %>-dns.XXXXXX) || exit 0
 [ -n "${DNS2:-}" ] && [ "${DNS2:-}" != "${DNS1:-}" ] && printf 'nameserver %s\n' "$DNS2" >> "$tmp"
 if [ -s "$tmp" ]; then
     /usr/bin/chmod 0644 -- "$tmp"
-    /usr/bin/mv -f -- "$tmp" /run/dotm-<%= name %>-dns.conf
+    /usr/bin/mv -f -- "$tmp" <%= resolv_file %>
 else
-    /usr/bin/rm -f -- "$tmp" /run/dotm-<%= name %>-dns.conf
+    /usr/bin/rm -f -- "$tmp" <%= resolv_file %>
 fi
