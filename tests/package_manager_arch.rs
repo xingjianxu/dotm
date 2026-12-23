@@ -60,11 +60,26 @@ fn default_system_instance_declares_paru_and_manages_both_files_with_native_vali
         .expect("expected a pacman package declaration");
     assert_eq!(package.arguments, [json!("paru")]);
     assert!(package.target_user.is_none());
+    assert_eq!(
+        package.source.path,
+        "builtin/modules/package-manager/arch/module.rb"
+    );
+    assert!(package.source.builtin);
+    assert_eq!(
+        package.module_origin.as_ref().unwrap().name,
+        "builtin/package-manager/arch"
+    );
     let pacman = config_file(&evaluation.declarations, "/etc/pacman.conf");
     let paru = config_file(&evaluation.declarations, "/etc/paru.conf");
 
     for (file, validator) in [(pacman, "/usr/bin/pacman-conf"), (paru, "/usr/bin/paru")] {
         assert!(file.target_user.is_none());
+        assert!(file.source.builtin);
+        assert_eq!(file.source.path, package.source.path);
+        assert_eq!(
+            file.module_origin.as_ref().unwrap().name,
+            package.module_origin.as_ref().unwrap().name
+        );
         assert_eq!(file.attributes["owner"], "root");
         assert_eq!(file.attributes["group"], "root");
         assert_eq!(file.attributes["mode"], 0o644);
