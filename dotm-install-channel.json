@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "version": "0.1.0.r657.g43a1dcf770dc",
+  "version": "0.1.0.r659.g3d03889a4e6e",
   "pkgrel": 4,
-  "git_sha": "43a1dcf770dc4a192b3cf39d85a5e67eb0bec309",
-  "sha256": "d09eb7b102566180caec97f3fdfe4c2da0b930a6f9ace1991b811d32abcf6173",
-  "tag": "arch-master-43a1dcf770dc4a192b3cf39d85a5e67eb0bec309",
+  "git_sha": "3d03889a4e6eb3bf29991075c23407f38bf44408",
+  "sha256": "07dd63c5b8f98f89f6a8d957706e62dfb668a7706706e67f8883aa6021a6fe1a",
+  "tag": "arch-master-3d03889a4e6eb3bf29991075c23407f38bf44408",
   "arch": "x86_64",
   "capabilities": [
     "bundle-v1",
@@ -17,5 +17,5 @@
     "account_sudoers",
     "disks_fstab"
   ],
-  "url": "https://github.com/xingjianxu/dotm/releases/download/arch-master-43a1dcf770dc4a192b3cf39d85a5e67eb0bec309/dotm-0.1.0.r657.g43a1dcf770dc-4-x86_64.pkg.tar.zst"
+  "url": "https://github.com/xingjianxu/dotm/releases/download/arch-master-3d03889a4e6eb3bf29991075c23407f38bf44408/dotm-0.1.0.r659.g3d03889a4e6e-4-x86_64.pkg.tar.zst"
 }
