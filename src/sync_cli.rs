@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
-use clap::Args;
+use clap::{Args, Subcommand};
 use dotm::bundle::{self, VerifiedBundle};
 use dotm::state::StatePaths;
 use dotm::sync::{Entry, Request, Status};
@@ -20,6 +20,22 @@ mod report;
 mod workspace;
 
 pub(super) use exchange::serve;
+
+#[derive(Args)]
+pub(super) struct SyncArgs {
+    #[command(subcommand)]
+    command: Option<SyncCommand>,
+    #[command(flatten)]
+    target: TargetArgs,
+}
+
+#[derive(Subcommand)]
+enum SyncCommand {
+    /// 对比受管文件与工作区及上次成功部署的差异
+    Diff(TargetArgs),
+    /// 将目标机受管文件修改同步回工作区
+    Pull(PullArgs),
+}
 
 #[derive(Args)]
 pub(super) struct TargetArgs {
@@ -93,22 +109,32 @@ struct Report {
     dry_run: bool,
     exit_code: u8,
     entries: Vec<report::Row>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    workspace_paths: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
-pub(super) fn run(
-    args: &TargetArgs,
-    pull: Option<&PullArgs>,
-    ctx: &RuntimeContext,
-) -> io::Result<u8> {
+pub(super) fn run(args: SyncArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    match args.command.unwrap_or(SyncCommand::Diff(args.target)) {
+        SyncCommand::Diff(target) => run_target(&target, None, ctx),
+        SyncCommand::Pull(options) => run_target(&options.target, Some(&options), ctx),
+    }
+}
+
+fn run_target(args: &TargetArgs, pull: Option<&PullArgs>, ctx: &RuntimeContext) -> io::Result<u8> {
     let mut report = Report {
         schema_version: 1,
-        command: if pull.is_some() { "pull" } else { "diff" },
+        command: if pull.is_some() {
+            "sync_pull"
+        } else {
+            "sync_diff"
+        },
         host: args.selector.host.clone(),
         dry_run: pull.is_some_and(|p| p.dry_run),
         exit_code: 0,
         entries: vec![],
+        workspace_paths: vec![],
         error: None,
     };
     if let Err(Failure(code, message)) = inspect(args, pull, &mut report, ctx) {
@@ -190,7 +216,10 @@ fn inspect(
         ));
     }
     let decisions = if let Some(options) = pull {
-        workspace::pull(&root, bundle, &package.inputs, &entries, options)?
+        let (decisions, workspace_paths) =
+            workspace::pull(&root, bundle, &package.inputs, &entries, options)?;
+        report.workspace_paths = workspace_paths;
+        decisions
     } else {
         entries
             .iter()

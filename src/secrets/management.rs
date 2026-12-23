@@ -26,6 +26,7 @@ use crate::target::descriptor_path;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     Read,
+    RotatePreview,
     Write,
     Create,
 }
@@ -310,7 +311,7 @@ impl Store {
             let file = private_file::open_identity(&path)?;
             if self.system {
                 check_system_identity(&file)?;
-            } else if pending.is_some() || access == Access::Write {
+            } else if pending.is_some() || matches!(access, Access::Write | Access::RotatePreview) {
                 let metadata = file.metadata()?;
                 if metadata.uid() != geteuid().as_raw() || metadata.mode() & 0o7777 != 0o600 {
                     return Err(io::Error::other(
@@ -323,11 +324,17 @@ impl Store {
             Ok(unlocked)
         };
         let unlocked = read().map_err(|error| path_error(&self.path, error))?;
-        if let Some(pending) = pending {
-            self.promote(&pending)?;
-        }
-        if self.recover {
-            self.clean_unselected(Some(recipient))?;
+        if access == Access::RotatePreview {
+            if let Some(pending) = pending {
+                self.check_expected(&pending.expected)?;
+            }
+        } else {
+            if let Some(pending) = pending {
+                self.promote(&pending)?;
+            }
+            if self.recover {
+                self.clean_unselected(Some(recipient))?;
+            }
         }
         Ok(unlocked)
     }
@@ -456,6 +463,22 @@ pub fn export(workspace_path: &Path, output: &Path, selected: Option<&Path>) -> 
     };
     private_file::create(output, false, |file, _| file.write_all(&encoded))
         .map_err(|error| path_error(output, error))
+}
+
+/// Validate a rotation under the same workspace and identity constraints without
+/// publishing a pending transaction, promoting keys, or changing any ciphertext.
+pub fn preview_rotation(workspace_path: &Path, selected: Option<&Path>) -> io::Result<Vec<String>> {
+    let _workspace = crate::bundle::lock_workspace_preview(workspace_path)?;
+    let cancellation = Cancellation::watch()?;
+    let recipient = verified_recipient(workspace_path)?;
+    let store = Store::open(
+        workspace_path,
+        selected,
+        Access::RotatePreview,
+        &cancellation,
+    )?;
+    let unlocked = store.read(&recipient, Access::RotatePreview, &cancellation)?;
+    workspace::validate_rotation_items(workspace_path, &unlocked.identity, &cancellation)
 }
 
 pub fn rotate(workspace_path: &Path, selected: Option<&Path>) -> io::Result<String> {

@@ -52,7 +52,7 @@ record 0 start-portal root_b "systemd-run --quiet --collect --unit=imnulogin-fix
 record 0 await-portal remote b "curl -q --noproxy '*' --retry 6 --retry-connrefused --retry-delay 1 --max-time 3 --fail --silent --show-error http://127.0.0.1:18765/ready"
 
 seed_secret() {
-    python3 -I "$portal" "$1" | on_a "dotm age encrypt 'secrets/$2.age'"
+    python3 -I "$portal" "$1" | on_a "dotm secret encrypt 'secrets/$2.age'"
 }
 
 # Seed an existing credential so takeover has to create an encrypted backup.
@@ -217,13 +217,13 @@ config_hashes() {
     root_b 'bash -ec "find /etc/imnulogin -maxdepth 1 -type f -exec sha256sum {} + | sort"'
 }
 record 0 config-before-invalid config_hashes
-printf 'imnu-fixture-malformed-secret\n' | record 0 bad-credentials on_a 'dotm age encrypt secrets/imnu.credentials.age'
+printf 'imnu-fixture-malformed-secret\n' | record 0 bad-credentials on_a 'dotm secret encrypt secrets/imnu.credentials.age'
 record 1 block-credentials apply_module
 record 0 config-after-credentials config_hashes
 cmp "$out/config-before-invalid.stdout" "$out/config-after-credentials.stdout"
 record 0 good-credentials seed_secret rotated-credentials imnu.credentials
 printf '{"authorization":"imnu-fixture-malformed-secret"}\n' |
-    record 0 bad-site on_a 'dotm age encrypt secrets/imnu.site.age'
+    record 0 bad-site on_a 'dotm secret encrypt secrets/imnu.site.age'
 record 1 block-site apply_module
 record 0 config-after-site config_hashes
 cmp "$out/config-before-invalid.stdout" "$out/config-after-site.stdout"
@@ -279,7 +279,7 @@ for path in /etc/imnulogin/{credentials,site.json} /usr/local/bin/imnulogin /usr
 done
 test "$(systemctl show -P LoadState imnulogin.timer)" = not-found
 umask 077
-dotm age decrypt /etc/imnulogin/credentials.bak -o /etc/imnulogin/credentials
+dotm secret decrypt /etc/imnulogin/credentials.bak -o /etc/imnulogin/credentials
 sha256sum /etc/imnulogin/credentials | cut -d ' ' -f1
 GUEST
 cmp "$out/previous-config.stdout" "$out/restore.stdout"

@@ -143,7 +143,7 @@ disk :archive, device: :runtime do
   end
 end
 RUBY
-    "$dotm" disk generate --host lab --output xfs.sh
+    "$dotm" disk script --host lab --output xfs.sh
     bindings=(--device "system=$xfs" --device "archive=$archive")
     provision xfs.sh system "$xfs"
     provision xfs.sh archive "$archive"
@@ -177,7 +177,7 @@ RUBY
 
         # A different declared ESP size must not be accepted for a selective reinstall.
         sed -i '1s/home: true/esp: { size: "2GiB" }, home: true/' hosts/lab/disks.rb
-        "$dotm" disk generate --host lab --output mismatched.sh
+        "$dotm" disk script --host lab --output mismatched.sh
         expected_failure '分区|边界|布局|扇区' bash mismatched.sh reinstall --plan \
             "${bindings[@]}" "${expect_home[@]}"
 
@@ -260,7 +260,7 @@ disk :system, device: :runtime do
   end
 end
 RUBY
-    "$dotm" disk generate --host lab --output ext4.sh
+    "$dotm" disk script --host lab --output ext4.sh
     bindings=(--device "system=$ext4")
     provision ext4.sh system "$ext4"
     bash ext4.sh mount --root "$root" "${bindings[@]}"
@@ -325,7 +325,7 @@ disk :system, device: :runtime do
   end
 end
 RUBY
-    "$dotm" disk generate --host lab --output ext4-swap.sh
+    "$dotm" disk script --host lab --output ext4-swap.sh
     bindings=(--device "system=$ext4")
     provision ext4-swap.sh system "$ext4"
     test_swap=${ext4}1
@@ -349,7 +349,7 @@ RUBY
 
 check_btrfs_history() {
     printf '%s\n' "disk :system, device: :runtime, preset: :gpt_btrfs" > hosts/lab/disks.rb
-    "$dotm" disk generate --host lab --output btrfs-no-snapper.sh
+    "$dotm" disk script --host lab --output btrfs-no-snapper.sh
     bindings=(--device "system=$btrfs")
     provision btrfs-no-snapper.sh system "$btrfs"
 
@@ -370,7 +370,7 @@ Path("snapper-packages/manifest.json").write_text(json.dumps(
 ))
 PY
     printf '%s\n' "disk :system, device: :runtime, preset: :gpt_btrfs, snapper: true" > hosts/lab/disks.rb
-    "$dotm" disk generate --host lab --output btrfs.sh --arch-packages snapper-packages
+    "$dotm" disk script --host lab --output btrfs.sh --arch-packages snapper-packages
     mount -t btrfs -o subvolid=5 -- "${btrfs}2" "$top"
     btrfs subvolume create "$top/@root_snapshots"
     chmod 0700 -- "$top/@root_snapshots"

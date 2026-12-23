@@ -22,7 +22,7 @@ mod age_fixture;
 #[path = "support/terminal.rs"]
 mod terminal;
 
-const INSTALL: &[&str] = &["installer", "build", "--host", "lab"];
+const INSTALL: &[&str] = &["installer", "script", "-H", "lab"];
 const SCRIPT: &str = "install-lab.sh";
 const RESOURCES: &str = "install-lab.tar.zst";
 const DISK: &str = "disk :system, device: :runtime, preset: :gpt_btrfs";
@@ -334,9 +334,9 @@ fn abbreviated_installer_does_not_restore_the_removed_generate_command() {
         assert!(site.outputs().is_empty());
     }
     assert_eq!(
-        success(site.dotm(&["install", "build", "--help"]).output().unwrap()),
+        success(site.dotm(&["install", "sc", "--help"]).output().unwrap()),
         success(
-            site.dotm(&["installer", "build", "--help"])
+            site.dotm(&["installer", "script", "--help"])
                 .output()
                 .unwrap()
         )
@@ -1696,7 +1696,14 @@ use_module 'network/networkmanager', connections: {
     fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     let legacy = legacy.to_str().unwrap();
     success(terminal::run(
-        site.dotm(&["key", "export", legacy, "--identity", identity_path]),
+        site.dotm(&[
+            "secret",
+            "key",
+            "export",
+            legacy,
+            "--identity",
+            identity_path,
+        ]),
         &[terminal::PASSPHRASE, terminal::PASSPHRASE],
     ));
     let embedded = "with-legacy-identity.sh";
@@ -1907,18 +1914,12 @@ end
 fn rejects_trailing_slash_output_path_early() {
     let site = Workspace::new();
 
-    for subcommand in ["build", "build-image"] {
-        let output = site
-            .dotm(&[
-                "installer",
-                subcommand,
-                "--host",
-                "lab",
-                "--output",
-                "nonexistent/",
-            ])
-            .output()
-            .unwrap();
+    for subcommand in [
+        &["installer", "script"][..],
+        &["installer", "image", "build"],
+    ] {
+        let args = [subcommand, &["-H", "lab", "-o", "nonexistent/"]].concat();
+        let output = site.dotm(&args).output().unwrap();
         failure(output, "输出路径必须是常规文件或符号链接");
         assert!(site.outputs().is_empty());
         assert!(!site.path("repo/subdir/nonexistent").exists());

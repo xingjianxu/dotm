@@ -150,7 +150,7 @@ dotm config set repo /home/alice/dotfiles
 要同步工作区的上游提交，先用 `dotm repo --fetch` 查看领先和落后状态，再用 `dotm repo pull --dry-run` 预览。工作区干净且可快进时，运行 `dotm repo pull` 更新文件，再运行 `dotm plan` 预览这次配置变更。 [配置仓库状态与拉取](./cli.md#repo-sync)
 
 > [!TIP]
-> 每次执行 `build`、`plan`、`apply`、`diff` 或 `pull` 时，dotm 都会直接读取磁盘上的当前文件——**未提交到 Git 的修改也会立即生效**，方便本地边改边测。
+> 每次执行 `build`、`plan`、`apply`、`sync diff` 或 `sync pull` 时，dotm 都会直接读取磁盘上的当前文件——**未提交到 Git 的修改也会立即生效**，方便本地边改边测。
 
 ## 部署前检查配置工作区
 
@@ -195,7 +195,7 @@ use_module "network/sshd"
 
 ## 本机部署与按需提权
 
-若实机文件有要保留的手工修改，请先用 `dotm diff` 核对，再用 [`dotm pull`](./import.md#pull) 回收。即使出现手改警告，`apply` 仍会按声明覆盖文件。
+若实机文件有要保留的手工修改，请先用 `dotm sync diff` 核对，再用 [`dotm sync pull`](./import.md#pull) 回收。即使出现手改警告，`apply` 仍会按声明覆盖文件。
 
 日常在本机更新配置只需要两条命令：
 
@@ -206,7 +206,7 @@ dotm apply    # 自动打包、重新检查并应用变更
 
 ### 本机特权服务 {#privileged-socket}
 
-Arch 包默认启用 `dotm.socket`，由 systemd 按需启动特权服务。运行 `plan`、`apply`、`diff` 和 `pull` 时，服务在目标端处理资源。导入的源文件若需要特权，由发起端本机的服务读取。工作区的读取、Ruby 求值、打包和写入使用发起账号。机器级 `config set host`、`installer build-image` 和默认使用系统私钥的命令也可使用此服务。
+Arch 包默认启用 `dotm.socket`，由 systemd 按需启动特权服务。运行 `plan`、`apply`、`sync diff` 和 `sync pull` 时，服务在目标端处理资源。导入的源文件若需要特权，由发起端本机的服务读取。工作区的读取、Ruby 求值、打包和写入使用发起账号。机器级 `config set host`、`installer image build` 和默认使用系统私钥的命令也可使用此服务。
 
 本机 `dotm disk provision` 同样使用该 socket，实装须在控制终端确认。root 账号可以直接执行。 [在本机分区和格式化](./disks.md#local-provision)
 

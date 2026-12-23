@@ -41,10 +41,10 @@ step 0 installer-tools-a remote admin-a 'pacman -Q age jq || sudo -n pacman -Sy 
 step 0 workspace on_a 'mkdir -p hosts && touch hosts/lab.rb'
 management=$(remote a 'umask 077; mktemp -d /dev/shm/dotm-age-management.XXXXXXXX')
 step 0 terminal-driver remote a "cat > '$management/age-pty.py'" < "$(dirname "$0")/age-pty.py"
-step 0 key-init on_a "XDG_DATA_HOME='$management/data' dotm key init --identity '$management/keys.txt' &&
+step 0 key-init on_a "XDG_DATA_HOME='$management/data' dotm secret key init --identity '$management/keys.txt' &&
     test ! -e '$management/data/dotm/identity.age'"
-step 0 get-public on_a 'dotm key public'
-step 0 key-export on_a "python3 '$management/age-pty.py' 2 dotm key export '$management/export.age' \
+step 0 get-public on_a 'dotm secret key public'
+step 0 key-export on_a "python3 '$management/age-pty.py' 2 dotm secret key export '$management/export.age' \
     --identity '$management/keys.txt'"
 step 0 key-decrypt remote a "umask 077; python3 '$management/age-pty.py' 1 age --decrypt \
     -o '$management/export.txt' '$management/export.age' &&
@@ -75,16 +75,16 @@ for_user('alice') { file '~/$tag.conf', content: secret('@/secrets/alice.age'), 
 for_user('bob') { file '~/$tag.conf', content: secret('@/secrets/bob.age'), mode: 0o600 }
 for_user('runner') { file '~/$tag.conf', content: secret('@/secrets/fallback.age'), mode: 0o600 }
 RUBY
-printf 'fixture-host-63\0\377' | dotm age encrypt secrets/wifi-password.age
-printf 'fixture-alice-63' | dotm age encrypt secrets/alice.age
-printf 'fixture-bob-63' | dotm age encrypt secrets/bob.age
-printf 'fixture-fallback-63' | dotm age encrypt secrets/fallback.age
-printf 'fixture-unused-63' | dotm age encrypt secrets/unused.age
+printf 'fixture-host-63\0\377' | dotm secret encrypt secrets/wifi-password.age
+printf 'fixture-alice-63' | dotm secret encrypt secrets/alice.age
+printf 'fixture-bob-63' | dotm secret encrypt secrets/bob.age
+printf 'fixture-fallback-63' | dotm secret encrypt secrets/fallback.age
+printf 'fixture-unused-63' | dotm secret encrypt secrets/unused.age
 cat > hosts/desktop.rb <<RUBY
 for_user('alice') { file '~/$tag.conf', content: secret('@/secrets/wifi-password.age'), mode: 0o600 }
 RUBY
 BASH
-step 0 default-key-a on_a "dotm age decrypt secrets/wifi-password.age |
+step 0 default-key-a on_a "dotm secret decrypt secrets/wifi-password.age |
     cmp - <(printf 'fixture-host-63\0\377')"
 step 0 installer-default-key-a remote admin-a "sudo -n bash -s -- '$management' '$repo'" <<'BASH'
 set -euo pipefail
@@ -99,8 +99,8 @@ mkdir -p "$XDG_DATA_HOME/dotm" "$scratch/other-repo/hosts" "$scratch/install-rep
 
 cd "$scratch/other-repo"
 touch hosts/other.rb
-dotm key import "$management/wrong.txt" --identity "$scratch/other.txt"
-python3 "$terminal" 2 dotm key export "$legacy" --identity "$scratch/other.txt"
+dotm secret key import "$management/wrong.txt" --identity "$scratch/other.txt"
+python3 "$terminal" 2 dotm secret key export "$legacy" --identity "$scratch/other.txt"
 legacy_digest=$(sha256sum < "$legacy")
 
 cd "$scratch/install-repo"
@@ -112,7 +112,7 @@ disks do
 end
 file '/etc/dotm-install-fixture', content: secret('@/secrets/wifi-password.age'), mode: 0o600
 RUBY
-python3 "$terminal" 2 dotm installer build --host lab --output "$installer"
+python3 "$terminal" 2 dotm installer script --host lab --output "$installer"
 test "$(stat -c '%U:%G:%a' "$installer")" = root:root:700
 test "$(sha256sum < "$legacy")" = "$legacy_digest"
 python3 "$terminal" 1 bash "$installer" plan --online --unlock |
@@ -162,7 +162,7 @@ step 0 inspect on_b "sudo -n bash -s -- '$base' '$tag'" <<'BASH'
 set -euo pipefail
 base=$1 tag=$2
 cmp "$base/host.conf" <(printf 'fixture-host-63\0\377')
-cmp <(dotm age decrypt "$base/host.conf.bak") <(printf 'prior content\n')
+cmp <(dotm secret decrypt "$base/host.conf.bak") <(printf 'prior content\n')
 for user in alice bob runner; do
     account_home=$(getent passwd "$user" | cut -d: -f6)
     file=$account_home/$tag.conf
@@ -178,11 +178,11 @@ on_a 'cat secrets/alice.age' |
 step 0 user-cannot-read-target-key on_b "sudo -n bash -s -- '$base'" <<'BASH'
 set -euo pipefail
 base=$1
-if runuser -u alice -- dotm age decrypt "$base/alice.age" > /dev/null; then
+if runuser -u alice -- dotm secret decrypt "$base/alice.age" > /dev/null; then
     echo 'Unprivileged decrypt unexpectedly read the target key' >&2
     exit 1
 fi
-dotm age decrypt "$base/alice.age" | cmp - <(printf 'fixture-alice-63')
+dotm secret decrypt "$base/alice.age" | cmp - <(printf 'fixture-alice-63')
 BASH
 step 0 remove-system-key-a remote admin-a 'sudo -n rm /etc/dotm/.current/age.txt'
 step 0 remove-key-fixtures remote admin-a "sudo -n rm -rf '$management'"

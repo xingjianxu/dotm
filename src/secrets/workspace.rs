@@ -26,7 +26,7 @@ pub use write::{
     CiphertextUpdate, SecretWrite, commit_ciphertext_updates, encrypt_into, list, lock,
     prepare_ciphertext_updates, write_secret, write_secret_then,
 };
-pub(super) use write::{cancellable_lock, rotate_items};
+pub(super) use write::{cancellable_lock, rotate_items, validate_rotation_items};
 
 pub const PUBLIC_KEY: &str = "keys/dotm.pub";
 
@@ -355,8 +355,11 @@ fn parse_workspace_public_key(bytes: &[u8]) -> io::Result<String> {
 }
 
 pub fn public_key(workspace: &Path) -> io::Result<String> {
-    optional_public(workspace)?
-        .ok_or_else(|| io::Error::other("missing keys/dotm.pub; run dotm key init or import"))
+    optional_public(workspace)?.ok_or_else(|| {
+        io::Error::other(
+            "missing keys/dotm.pub; run dotm secret key init or dotm secret key import",
+        )
+    })
 }
 
 enum NativeRecipient {

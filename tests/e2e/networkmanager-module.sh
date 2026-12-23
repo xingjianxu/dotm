@@ -165,7 +165,7 @@ spare_entry='{type: :ethernet, interface: "dnmspare", autoconnect: false}'
 retry_entry='{type: :ethernet, interface: "dnmretry", autoconnect: false, activate: true,
   ipv4: {method: :manual, addresses: "10.201.70.2/24", never_default: true}, ipv6: {method: :disabled}}'
 write_config false 1 "$spare_entry" nil
-printf '%s\r\n' "$wifi_passphrase" | record 0 secret-set on_a 'dotm age encrypt secrets/arch-wifi.age'
+printf '%s\r\n' "$wifi_passphrase" | record 0 secret-set on_a 'dotm secret encrypt secrets/arch-wifi.age'
 plan 0 initial-plan
 apply 0 initial-apply
 record 0 b-service root_b "bash -ec 'systemctl is-enabled $service && systemctl is-active $service &&
@@ -185,7 +185,7 @@ cmp "$keyfiles/.50-dotm-spare.nmconnection.bak.1" "$fixture/spare"
 stat -c '%U:%G:%a' "$keyfiles/.50-dotm-spare.nmconnection.bak.1" | grep -Fx root:root:600
 grep -Fxq 'older backup kept intact' "$keyfiles/.50-dotm-spare.nmconnection.bak"
 grep -aFxq 'age-encryption.org/v1' "$keyfiles/.50-dotm-radio.nmconnection.bak"
-cmp <(dotm age decrypt "$keyfiles/.50-dotm-radio.nmconnection.bak") "$fixture/wifi"
+cmp <(dotm secret decrypt "$keyfiles/.50-dotm-radio.nmconnection.bak") "$fixture/wifi"
 for name in spare radio; do
     test ! -e "$keyfiles/50-dotm-$name.nmconnection.bak"
     stat -c '%U:%G:%a' "$keyfiles/50-dotm-$name.nmconnection" | grep -Fx root:root:600
@@ -220,14 +220,14 @@ activation_action dependency-update lan first
 record 0 b-routes-after-activation root_b "bash '$fixture/guest.sh' check-lan"
 
 printf '%s\n[connection]\n' "$wifi_marker" | record 0 invalid-secret \
-    on_a 'dotm age encrypt secrets/arch-wifi.age'
+    on_a 'dotm secret encrypt secrets/arch-wifi.age'
 record 0 b-before-invalid-secret root_b "$snapshot"
 apply 3 invalid-secret-apply
 grep -Fq 'nm_psk' "$out/invalid-secret-apply.stdout" "$out/invalid-secret-apply.stderr"
 record 0 b-after-invalid-secret root_b "$snapshot"
 cmp "$out/b-before-invalid-secret.stdout" "$out/b-after-invalid-secret.stdout"
 printf '%s\r\n' "$wifi_passphrase" | record 0 secret-restored \
-    on_a 'dotm age encrypt secrets/arch-wifi.age'
+    on_a 'dotm secret encrypt secrets/arch-wifi.age'
 
 write_config true 2 "$spare_entry" "$retry_entry"
 apply 1 activation-fails
@@ -263,7 +263,7 @@ record 0 b-restore root_b "bash -se -- '$keyfiles' '$fixture'" <<'GUEST'
 set -euo pipefail
 keyfiles=$1 fixture=$2
 install -m 0600 "$keyfiles/.50-dotm-spare.nmconnection.bak.1" "$keyfiles/50-dotm-spare.nmconnection"
-dotm age decrypt "$keyfiles/.50-dotm-radio.nmconnection.bak" -o "$keyfiles/50-dotm-radio.nmconnection"
+dotm secret decrypt "$keyfiles/.50-dotm-radio.nmconnection.bak" -o "$keyfiles/50-dotm-radio.nmconnection"
 cmp "$keyfiles/50-dotm-spare.nmconnection" "$fixture/spare"
 cmp "$keyfiles/50-dotm-radio.nmconnection" "$fixture/wifi"
 nmcli connection reload

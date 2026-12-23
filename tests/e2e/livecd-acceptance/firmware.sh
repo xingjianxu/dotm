@@ -70,7 +70,7 @@ RUBY
     prepare_repository "$PWD"
     dirty_repository "$PWD"
     mkdir -- "$output"
-    "$dotm" installer build --host "$host" --output "$output/install-$host.sh" --no-identities
+    "$dotm" installer script --host "$host" --output "$output/install-$host.sh" --no-identities
     "$dotm" build --json --host "$host" > "$workspace/build.json"
     bundle=$(jq -er '.hosts[0].path' "$workspace/build.json")
     install -m 0600 -- "$bundle" "$output/ordinary-bundle.tar.zst"

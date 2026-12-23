@@ -91,7 +91,7 @@ fn key_init_creates_only_the_selected_native_identity() {
     let identity = root.join(IDENTITY);
     let init = || {
         dotm(root)
-            .args(["key", "init", "--identity", IDENTITY])
+            .args(["secret", "key", "init", "--identity", IDENTITY])
             .output()
             .unwrap()
     };
@@ -112,8 +112,25 @@ fn key_init_creates_only_the_selected_native_identity() {
             .exists()
     );
     assert_eq!(
-        successful(dotm(root).args(["key", "public"]).output().unwrap()),
+        successful(
+            dotm(root)
+                .args(["secret", "key", "public"])
+                .output()
+                .unwrap()
+        ),
         public
+    );
+    let output = dotm(root)
+        .args(["secret", "key", "public", "--json"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&successful(output)).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["command"], "secret_key_public");
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(
+        report["recipient"],
+        std::str::from_utf8(public.trim_ascii_end()).unwrap()
     );
     rejected(init());
     assert_eq!(fs::read(&identity).unwrap(), before);
@@ -130,20 +147,34 @@ fn native_identity_exports_with_a_new_passphrase_and_round_trips() {
     workspace(root);
     successful(interactive(
         root,
-        &["key", "init", "--identity", IDENTITY],
+        &["secret", "key", "init", "--identity", IDENTITY],
         &[],
     ));
     let identity = root.join(IDENTITY);
     let saved = fs::read(&identity).unwrap();
     rejected(interactive(
         root,
-        &["key", "export", "../export.age", "--identity", IDENTITY],
+        &[
+            "secret",
+            "key",
+            "export",
+            "../export.age",
+            "--identity",
+            IDENTITY,
+        ],
         &[PASSPHRASE, "different-passphrase"],
     ));
     assert!(!directory.path().join("export.age").exists());
     successful(interactive(
         root,
-        &["key", "export", "../export.age", "--identity", IDENTITY],
+        &[
+            "secret",
+            "key",
+            "export",
+            "../export.age",
+            "--identity",
+            IDENTITY,
+        ],
         &[PASSPHRASE, PASSPHRASE],
     ));
     let export = directory.path().join("export.age");
@@ -156,7 +187,14 @@ fn native_identity_exports_with_a_new_passphrase_and_round_trips() {
     assert_eq!(fs::metadata(&export).unwrap().mode() & 0o777, 0o600);
     rejected(interactive(
         root,
-        &["key", "export", "../export.age", "--identity", IDENTITY],
+        &[
+            "secret",
+            "key",
+            "export",
+            "../export.age",
+            "--identity",
+            IDENTITY,
+        ],
         &[PASSPHRASE, PASSPHRASE],
     ));
     assert_eq!(fs::read(&export).unwrap(), before);
@@ -165,13 +203,27 @@ fn native_identity_exports_with_a_new_passphrase_and_round_trips() {
     fs::remove_file(&identity).unwrap();
     rejected(interactive(
         root,
-        &["key", "import", "../export.age", "--identity", IDENTITY],
+        &[
+            "secret",
+            "key",
+            "import",
+            "../export.age",
+            "--identity",
+            IDENTITY,
+        ],
         &["incorrect-passphrase"],
     ));
     assert!(!identity.exists());
     successful(interactive(
         root,
-        &["key", "import", "../export.age", "--identity", IDENTITY],
+        &[
+            "secret",
+            "key",
+            "import",
+            "../export.age",
+            "--identity",
+            IDENTITY,
+        ],
         &[PASSPHRASE],
     ));
     assert_eq!(fs::metadata(&identity).unwrap().mode() & 0o777, 0o600);
@@ -191,12 +243,19 @@ fn historical_backup_can_be_restored_using_pre_rotation_encrypted_export() {
     workspace(root);
     let previous_public = successful(interactive(
         root,
-        &["key", "init", "--identity", IDENTITY],
+        &["secret", "key", "init", "--identity", IDENTITY],
         &[],
     ));
     successful(interactive(
         root,
-        &["key", "export", "../old.age", "--identity", IDENTITY],
+        &[
+            "secret",
+            "key",
+            "export",
+            "../old.age",
+            "--identity",
+            IDENTITY,
+        ],
         &[PASSPHRASE, PASSPHRASE],
     ));
     let exported = fs::read(directory.path().join("old.age")).unwrap();
@@ -206,7 +265,7 @@ fn historical_backup_can_be_restored_using_pre_rotation_encrypted_export() {
     assert_ne!(
         successful(interactive(
             root,
-            &["key", "rotate", "--identity", IDENTITY],
+            &["secret", "key", "rotate", "--identity", IDENTITY],
             &[]
         )),
         previous_public
@@ -216,7 +275,7 @@ fn historical_backup_can_be_restored_using_pre_rotation_encrypted_export() {
         interactive(
             root,
             &[
-                "age",
+                "secret",
                 "decrypt",
                 "old-file.bak",
                 "-i",
@@ -260,7 +319,7 @@ fn livecd_k1_contract_rejects_multiple_identities_and_wrong_public_key() {
     for path in ["other.txt", "multiple.txt"] {
         rejected(
             dotm(root)
-                .args(["key", "import", path, "--identity", IDENTITY])
+                .args(["secret", "key", "import", path, "--identity", IDENTITY])
                 .output()
                 .unwrap(),
         );
@@ -275,7 +334,14 @@ fn livecd_k1_contract_rejects_multiple_identities_and_wrong_public_key() {
     assert_ne!(other, expected);
     successful(interactive(
         root,
-        &["key", "import", "expected.txt", "--identity", IDENTITY],
+        &[
+            "secret",
+            "key",
+            "import",
+            "expected.txt",
+            "--identity",
+            IDENTITY,
+        ],
         &[],
     ));
     assert!(identity.is_file());
@@ -292,21 +358,28 @@ fn legacy_user_identity_is_only_read_when_explicitly_selected() {
     fs::create_dir_all(root.join(legacy).parent().unwrap()).unwrap();
     successful(interactive(
         root,
-        &["key", "init", "--identity", IDENTITY],
+        &["secret", "key", "init", "--identity", IDENTITY],
         &[],
     ));
     successful(interactive(
         root,
-        &["key", "export", legacy, "--identity", IDENTITY],
+        &["secret", "key", "export", legacy, "--identity", IDENTITY],
         &[PASSPHRASE, PASSPHRASE],
     ));
     let legacy_bytes = fs::read(root.join(legacy)).unwrap();
-    let default = interactive(root, &["key", "export", "../default.age"], &[]);
+    let default = interactive(root, &["secret", "key", "export", "../default.age"], &[]);
     rejected(default);
     assert!(!root.join("../default.age").exists());
     successful(interactive(
         root,
-        &["key", "export", "../explicit.age", "--identity", legacy],
+        &[
+            "secret",
+            "key",
+            "export",
+            "../explicit.age",
+            "--identity",
+            legacy,
+        ],
         &[PASSPHRASE],
     ));
     assert_eq!(
@@ -388,14 +461,21 @@ fn recovers_the_selected_private_key_after_an_interrupted_rotation() {
     );
 
     assert_eq!(
-        successful(interactive(&root, &["key", "public"], &[])),
+        successful(interactive(&root, &["secret", "key", "public"], &[])),
         next_public
     );
     assert!(!journal.exists());
     assert!(fs::read(&identity).unwrap() == original);
     successful(interactive(
         &root,
-        &["key", "export", "../recovered.age", "--identity", IDENTITY],
+        &[
+            "secret",
+            "key",
+            "export",
+            "../recovered.age",
+            "--identity",
+            IDENTITY,
+        ],
         &[PASSPHRASE, PASSPHRASE],
     ));
     assert!(!pending.exists());
@@ -404,7 +484,7 @@ fn recovers_the_selected_private_key_after_an_interrupted_rotation() {
     assert_eq!(
         successful(interactive(
             &root,
-            &["age", "decrypt", "secrets/token.age", "-i", IDENTITY],
+            &["secret", "decrypt", "secrets/token.age", "-i", IDENTITY],
             &[],
         )),
         plaintext
@@ -442,13 +522,20 @@ fn interrupted_key_publication_preserves_a_different_workspaces_active_identity(
         }
         let second_public = successful(interactive(
             &second,
-            &["key", "init", "--identity", IDENTITY],
+            &["secret", "key", "init", "--identity", IDENTITY],
             &[],
         ));
         let active = fs::read(&identity).unwrap();
 
         let mut command = dotm(&first);
-        command.args(["key", "export", "../conflicted.age", "--identity", IDENTITY]);
+        command.args([
+            "secret",
+            "key",
+            "export",
+            "../conflicted.age",
+            "--identity",
+            IDENTITY,
+        ]);
         // A regression must fail quickly even if it reaches an export prompt.
         unsafe {
             command.pre_exec(|| {
@@ -465,7 +552,7 @@ fn interrupted_key_publication_preserves_a_different_workspaces_active_identity(
         assert!(fs::read(&pending).unwrap() == next_key.as_bytes());
         assert!(!first.join("../conflicted.age").exists());
         assert_eq!(
-            successful(interactive(&second, &["key", "public"], &[])),
+            successful(interactive(&second, &["secret", "key", "public"], &[])),
             second_public
         );
         assert_eq!(
@@ -483,7 +570,7 @@ fn decrypt_rejects_non_age_input_without_creating_output() {
     fs::write(root.join("plain.bak"), b"not an age file\n".repeat(4)).unwrap();
     let output = dotm(root)
         .args([
-            "age",
+            "secret",
             "decrypt",
             "plain.bak",
             "-i",
@@ -519,7 +606,7 @@ fn decrypt_preserves_binary_data_and_never_publishes_truncated_output() {
 
     let decrypt = |args: &[&str]| {
         dotm(root)
-            .args(["age", "decrypt", "backup.bak.1", "-i", "keys.txt"])
+            .args(["secret", "decrypt", "backup.bak.1", "-i", "keys.txt"])
             .args(args)
             .output()
             .unwrap()
@@ -535,7 +622,7 @@ fn decrypt_preserves_binary_data_and_never_publishes_truncated_output() {
     fs::write(root.join(native_input), &ciphertext).unwrap();
     successful(
         dotm(root)
-            .args(["age", "decrypt", "--identity", "keys.txt", "--output"])
+            .args(["secret", "decrypt", "--identity", "keys.txt", "--output"])
             .arg(native_output)
             .arg("--")
             .arg(native_input)
@@ -551,4 +638,72 @@ fn decrypt_preserves_binary_data_and_never_publishes_truncated_output() {
     }
     assert!(!root.join("partial").exists());
     assert!(fs::read(&restored).unwrap() == plaintext);
+}
+
+#[test]
+fn secret_rotation_dry_run_checks_all_ciphertexts_without_writing() {
+    let directory = tempfile::tempdir().unwrap();
+    let worktree = directory.path().join("repo");
+    fs::create_dir(&worktree).unwrap();
+    let root = worktree.as_path();
+    workspace(root);
+    successful(
+        dotm(root)
+            .args(["secret", "key", "init", "-i", IDENTITY])
+            .output()
+            .unwrap(),
+    );
+    age_fixture::seal_path(
+        root,
+        "secrets/first.age",
+        b"fixture may not appear in the report",
+    );
+    age_fixture::seal_path(
+        root,
+        "hosts/lab/other.age",
+        b"unreferenced synthetic secret",
+    );
+    let files = [
+        "keys/dotm.pub",
+        IDENTITY,
+        "secrets/first.age",
+        "hosts/lab/other.age",
+    ];
+    let snapshot = || {
+        files.map(|name| {
+            let path = root.join(name);
+            let metadata = fs::metadata(&path).unwrap();
+            (
+                fs::read(&path).unwrap(),
+                metadata.ino(),
+                metadata.modified().unwrap(),
+            )
+        })
+    };
+    let before = snapshot();
+    let rotate = || {
+        dotm(root)
+            .args(["secret", "key", "rotate", "-i", IDENTITY, "--dry-run"])
+            .output()
+            .unwrap()
+    };
+    let preview = String::from_utf8(successful(rotate())).unwrap();
+    for path in &files[2..] {
+        assert!(preview.contains(path), "{preview}");
+    }
+    assert!(!preview.contains("fixture may not appear"), "{preview}");
+    assert!(
+        !preview.contains("unreferenced synthetic secret"),
+        "{preview}"
+    );
+    assert_eq!(snapshot(), before);
+    assert!(!root.join(".dotm-secrets-transaction").exists());
+
+    let invalid = root.join("secrets/broken.age");
+    fs::write(&invalid, "not a ciphertext").unwrap();
+    let refused = rotate();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(fs::read_to_string(invalid).unwrap(), "not a ciphertext");
+    assert_eq!(snapshot(), before);
+    assert!(!root.join(".dotm-secrets-transaction").exists());
 }

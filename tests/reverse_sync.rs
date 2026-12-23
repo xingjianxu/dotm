@@ -137,7 +137,9 @@ impl Fixture {
 
     fn exchange(&self, command: &str, args: &[&str], path: Option<&Path>, code: i32) -> Value {
         let mut cli = self.command();
-        cli.args([command, "--host", &self.host, "--json"])
+        cli.arg("sync")
+            .args((!command.is_empty()).then_some(command))
+            .args(["-H", &self.host, "--json"])
             .args(args);
         if let Some(path) = path {
             cli.arg(path);
@@ -219,7 +221,10 @@ fn target_comparison_and_workspace_pull_use_the_last_successful_apply() {
     let run = |command, args: &[&str], path: Option<PathBuf>, code| {
         fixture.run(command, args, path.as_deref(), code)
     };
-    let report = run("diff", &[], None, 0);
+    let report = run("", &[], None, 0);
+    assert_eq!(report, run("diff", &[], None, 0));
+    assert_eq!(report["command"], "sync_diff");
+    assert_eq!(report["exit_code"], 0);
     let report_entries = report["entries"].as_array().unwrap();
     for (name, status) in [
         ("untouched", Status::Unchanged),
@@ -253,6 +258,8 @@ fn target_comparison_and_workspace_pull_use_the_last_successful_apply() {
     assert_eq!(fs::read(sources.join("target")).unwrap(), b"baseline\n");
     let path = target.join("target");
     let dry_run = run("pull", &["--dry-run"], Some(path.clone()), 0);
+    assert_eq!(dry_run["command"], "sync_pull");
+    assert_eq!(dry_run["exit_code"], 0);
     assert_eq!(dry_run["entries"].as_array().unwrap().len(), 1);
     assert_eq!(fs::read(sources.join("target")).unwrap(), b"baseline\n");
     run("pull", &[], Some(path), 0);
@@ -414,7 +421,7 @@ fn pull_recovers_a_partially_published_secret_transaction_before_reading_the_wor
     let token = fixture.repo.join(ciphertext);
     fs::write(&token, &original).unwrap();
 
-    for command in [&["diff"][..], &["pull", "--dry-run"][..]] {
+    for command in [&["sync", "diff"][..], &["sync", "pull", "--dry-run"][..]] {
         let result = fixture
             .command()
             .args(command)
@@ -435,7 +442,7 @@ fn pull_recovers_a_partially_published_secret_transaction_before_reading_the_wor
     assert!(!journal.exists());
     let decrypted = fixture
         .command()
-        .args(["age", "decrypt"])
+        .args(["secret", "decrypt"])
         .arg(&token)
         .arg("-i")
         .arg(identity)

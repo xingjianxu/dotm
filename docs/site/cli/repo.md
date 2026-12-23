@@ -76,5 +76,5 @@ dotm repo push -m "更新 lab 防火墙端口"
 ## 相关页面
 
 - [命令行参考](../cli.md)
-- [dotm pull（实机文件回收）](./pull.md)
+- [dotm sync pull（实机文件回收）](./sync.md#pull)
 - [dotm init](./init.md)

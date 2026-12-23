@@ -100,8 +100,8 @@ Codex 会在主配置之上加载所选 profile，并按 provider 配置获取�
 先初始化工作区 age 密钥。在持有凭据的发起端执行下列命令，按实际需要选用其中一条。第二条命令读取预先为该主机单独登录取得的 ChatGPT 文件缓存，各目标独立登录可以避免相互轮换同一个刷新令牌。
 
 ```bash
-dotm age edit secrets/openai.api-key.age
-dotm age encrypt secrets/codex.chatgpt-auth.age --from-file ~/.codex/auth.json
+dotm secret edit secrets/openai.api-key.age
+dotm secret encrypt secrets/codex.chatgpt-auth.age --from-file ~/.codex/auth.json
 ```
 
 录入后按快速示例引用密文路径。在已有 ChatGPT 登录、存储类型冲突或仅有系统密钥环登录的主机上，先以目标账号核对当前登录，再决定是否迁移到文件存储。[OpenAI 官方登录与凭据存储说明](https://learn.chatgpt.com/docs/auth)
@@ -112,7 +112,7 @@ dotm age encrypt secrets/codex.chatgpt-auth.age --from-file ~/.codex/auth.json
 
 ChatGPT profile 使用当前原生登录。自动化环境如果已导出 `CODEX_API_KEY`，`codex exec` 会优先使用该环境密钥。需要沿用 ChatGPT 登录时可运行 `env -u CODEX_API_KEY codex exec --profile dotm-chatgpt "…"`。[OpenAI 非交互认证说明](https://learn.chatgpt.com/docs/non-interactive-mode)
 
-重新运行 `dotm age edit secrets/openai.api-key.age` 录入新 key，随后预览并应用。新启动的 API 会话会读取更新后的密钥。ChatGPT 日常续期由 Codex 完成。用户执行 `codex logout` 后，后续部署会尊重退出状态。需要恢复使用时，以目标用户重新登录。
+重新运行 `dotm secret edit secrets/openai.api-key.age` 录入新 key，随后预览并应用。新启动的 API 会话会读取更新后的密钥。ChatGPT 日常续期由 Codex 完成。用户执行 `codex logout` 后，后续部署会尊重退出状态。需要恢复使用时，以目标用户重新登录。
 
 ### 用具名角色完成一次改动
 

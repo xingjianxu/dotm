@@ -94,9 +94,9 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' age apply build builtin check config diff disk doctor env import init installer key plan ports pull repo status
+expect_candidates 'dotm ' apply build builtin check config disk doctor env import init installer plan ports repo secret status sync
 expect_candidates 'dotm --' --color --help --icons --version --workspace
-expect_candidates 'dotm p' plan ports pull
+expect_candidates 'dotm p' plan ports
 expect_candidates 'dotm p --'
 expect_candidates 'dotm pl --' --all --bundle --color --help --host --icons --json --verbose
 expect_candidates 'dotm pl --h' --help --host
@@ -109,58 +109,65 @@ expect_candidates 'dotm po g sshd --ho=lab --' --json
 expect_candidates 'dotm pl --co au' auto
 expect_candidates 'dotm pl --co=au' --co=auto
 expect_candidates 'dotm ins bu --'
-expect_candidates 'dotm ins build --' --help --host --identity --mirror --no-identities --offline --output
+expect_candidates 'dotm ins sc --' --help --host --identity --mirror --no-identities --offline --output
 expect_candidates 'dotm build --' --all --color --help --host --icons --json
-expect_candidates 'dotm disk ' generate prepare-packages provision
+expect_candidates 'dotm disk ' prepare-packages provision script
 expect_candidates 'dotm disk --' --help
-expect_candidates 'dotm disk generate --' --arch-packages --help --host --output
-expect_candidates 'dotm disk generate --host lab --' --arch-packages --output
-expect_candidates 'dotm disk generate --arch-packages --host --' --host --output
-expect_candidates 'dotm disk generate --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
-expect_candidates 'dotm disk generate --host ' -dash lab lab-link lab-nested 'lab spaced'
-expect_candidates 'dotm disk generate --arch-packages la' lab:dir/
-expect_candidates 'dotm disk generate --output lab:con' lab:config
-expect_candidates 'dotm disk generate --host lab --ou' --output
-expect_candidates 'dotm disk generate --host lab --output lab:con' lab:config
-expect_candidates 'dotm disk generate --host lab --output lab:config --' --arch-packages
+expect_candidates 'dotm disk script --' --arch-packages --help --host --output
+expect_candidates 'dotm disk script --host lab --' --arch-packages --output
+expect_candidates 'dotm disk script --arch-packages --host --' --host --output
+expect_candidates 'dotm disk script --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
+expect_candidates 'dotm disk script --host ' -dash lab lab-link lab-nested 'lab spaced'
+expect_candidates 'dotm disk script --arch-packages la' lab:dir/
+expect_candidates 'dotm disk script --output lab:con' lab:config
+expect_candidates 'dotm disk script --host lab --ou' --output
+expect_candidates 'dotm disk script --host lab --output lab:con' lab:config
+expect_candidates 'dotm disk script --host lab --output lab:config --' --arch-packages
 expect_candidates 'dotm disk prepare-packages --' --arch-root --help --output
 expect_candidates 'dotm disk prepare-packages --arch-root lab:dir --' --output
 expect_candidates 'dotm disk prepare-packages --arch-root la' lab:dir/
 expect_candidates 'dotm disk prepare-packages --output la' lab:dir/
-expect_candidates 'dotm disk provision --' --device --help --host --plan
+expect_candidates 'dotm disk provision --' --device --help --host --dry-run
 expect_candidates 'dotm disk provision archive --host ' -dash lab lab-link lab-nested 'lab spaced'
-expect_candidates 'dotm disk provision archive --host lab --device archive=/dev/vdb --' --plan
+expect_candidates 'dotm disk provision archive --host lab --device archive=/dev/vdb --' --dry-run
 expect_candidates 'dotm disk provision archive --device --'
-expect_candidates 'dotm disk provision archive --host lab --plan --' --device
-expect_candidates 'dotm installer ' build build-image write-image
+expect_candidates 'dotm disk provision archive --host lab --dry-run --' --device
+expect_candidates 'dotm installer ' image script
+expect_candidates 'dotm installer image ' build write
 expect_candidates 'dotm installer --' --help
-expect_candidates 'dotm installer build --' --help --host --identity --mirror --no-identities --offline --output
-expect_candidates 'dotm installer build-image --' --help --host --identity --mirror --no-identities --output
+expect_candidates 'dotm installer script --' --help --host --identity --mirror --no-identities --offline --output
+expect_candidates 'dotm installer image build --' --help --host --identity --mirror --no-identities --output
 expect_candidates 'dotm install generate --'
+expect_candidates 'dotm installer build --'
+expect_candidates 'dotm installer build-image --'
+expect_candidates 'dotm installer write-image --'
 expect_candidates 'dotm installer generate --'
-expect_candidates 'dotm installer build --host ' lab lab-link lab-nested
-expect_candidates 'dotm installer build --host -d'
-expect_candidates 'dotm installer build --host lab --' --identity --mirror --no-identities --offline --output
-require_candidate 'dotm installer build --identity iden' identity.age
-reject_candidate 'dotm installer build --identity identity.age --' --no-identities
-reject_candidate 'dotm installer build --no-identities --' --identity
-reject_candidate 'dotm installer build --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --' --mirror
-expect_candidates 'dotm installer build --host lab --output lab:con' lab:config
-expect_candidates 'dotm installer build --host lab --offline --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --no-identities --output lab:config --'
-expect_candidates 'dotm installer build-image --host ' lab lab-link lab-nested
-expect_candidates 'dotm installer build-image --host lab --' --identity --mirror --no-identities --output
-reject_candidate 'dotm installer build-image --identity identity.age --' --no-identities
-reject_candidate 'dotm installer build-image --no-identities --' --identity
-reject_candidate 'dotm installer build-image --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --' --mirror
-expect_candidates 'dotm installer build-image --host lab --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --no-identities --output lab:config --'
-expect_candidates 'dotm installer write-image --' --compression --device --help --image --plan --ssh --yes
-require_candidate 'dotm installer write-image --image lab:con' lab:config
-expect_candidates 'dotm installer write-image --compression ' none openssh zstd
-expect_candidates 'dotm installer write-image --ssh '
-expect_candidates 'dotm installer write-image --device '
-expect_candidates 'dotm installer write-image --image lab:config --ssh rescue --device /dev/vda --compression openssh --plan --'
-reject_candidate 'dotm installer write-image --yes --' --plan
-for command in plan apply diff pull import; do
+expect_candidates 'dotm installer script --host ' lab lab-link lab-nested
+expect_candidates 'dotm installer script --host -d'
+expect_candidates 'dotm installer script --host lab --' --identity --mirror --no-identities --offline --output
+require_candidate 'dotm installer script -i iden' identity.age
+require_candidate 'dotm installer image build -i iden' identity.age
+require_candidate 'dotm disk script -o lab:con' lab:config
+require_candidate 'dotm installer script -o lab:con' lab:config
+reject_candidate 'dotm installer script --identity identity.age --' --no-identities
+reject_candidate 'dotm installer script --no-identities --' --identity
+reject_candidate 'dotm installer script --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --' --mirror
+expect_candidates 'dotm installer script --host lab --output lab:con' lab:config
+expect_candidates 'dotm installer script --host lab --offline --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --no-identities --output lab:config --'
+expect_candidates 'dotm installer image build -H ' lab lab-link lab-nested
+expect_candidates 'dotm installer image build --host lab --' --identity --mirror --no-identities --output
+reject_candidate 'dotm installer image build --identity identity.age --' --no-identities
+reject_candidate 'dotm installer image build --no-identities --' --identity
+reject_candidate 'dotm installer image build --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --' --mirror
+expect_candidates 'dotm installer image build --host lab --mirror https://mirrors.tuna.tsinghua.edu.cn/archlinux --no-identities --output lab:config --'
+expect_candidates 'dotm installer image write --' --compression --device --help --dry-run --ssh --yes
+require_candidate 'dotm installer image write lab:con' lab:config
+expect_candidates 'dotm installer image write --compression ' none openssh zstd
+expect_candidates 'dotm installer image write --ssh '
+expect_candidates 'dotm installer image write --device '
+expect_candidates 'dotm installer image write lab:config --ssh rescue --device /dev/vda --compression openssh --dry-run --'
+reject_candidate 'dotm installer image write --yes --' --dry-run
+for command in plan apply 'sync diff' 'sync pull' import; do
     reject_candidate "dotm $command --" --sudo
 done
 expect_candidates 'dotm plan --' --all --bundle --color --help --host --icons --json --verbose
@@ -171,20 +178,22 @@ expect_candidates 'dotm status --host lab --host ' lab lab-link lab-nested
 expect_candidates 'dotm do --' --all --color --help --host --icons --json --strict
 expect_candidates 'dotm doctor --host=la' --host=lab --host=lab-link --host=lab-nested
 reject_candidate 'dotm doctor --strict --' --strict
-expect_candidates 'dotm diff --' --help --host --json
-expect_candidates 'dotm pull --' --allow-shared --delete --dry-run --help --host --json --secret
+expect_candidates 'dotm sync ' diff pull
+require_candidate 'dotm sync --' --json
+expect_candidates 'dotm sync diff --' --help --host --json
+expect_candidates 'dotm sync pull --' --allow-shared --delete --dry-run --help --host --json --secret
 for command in diff pull; do
-    expect_candidates "dotm $command --host " lab lab-link lab-nested
-    expect_candidates "dotm $command --host -d"
-    expect_candidates "dotm $command --host=la" --host=lab --host=lab-link --host=lab-nested
-    reject_candidate "dotm $command --host lab --" --host
-    reject_candidate "dotm $command --json --" --json
-    reject_candidate "dotm $command import-s" import-source
-    reject_candidate "dotm $command -- import-s" import-source
-    require_candidate "dotm $command $workspace/import-s" "$workspace/import-source"
-    reject_candidate "dotm $command --host lab $workspace/import-s" "$workspace/import-source"
+    expect_candidates "dotm sync $command --host " lab lab-link lab-nested
+    expect_candidates "dotm sync $command --host -d"
+    expect_candidates "dotm sync $command --host=la" --host=lab --host=lab-link --host=lab-nested
+    reject_candidate "dotm sync $command --host lab --" --host
+    reject_candidate "dotm sync $command --json --" --json
+    reject_candidate "dotm sync $command import-s" import-source
+    reject_candidate "dotm sync $command -- import-s" import-source
+    require_candidate "dotm sync $command $workspace/import-s" "$workspace/import-source"
+    reject_candidate "dotm sync $command --host lab $workspace/import-s" "$workspace/import-source"
 done
-expect_candidates 'dotm pull --dry-run --delete --allow-shared --secret --' --host --json
+expect_candidates 'dotm sync pull --dry-run --delete --allow-shared --secret --' --host --json
 expect_candidates 'dotm ports ' get
 reject_candidate 'dotm ports --host lab ' get
 expect_candidates 'dotm ports --' --all --color --help --host --json
@@ -231,9 +240,9 @@ reject_candidate 'dotm check --host ' broken
 expect_candidates 'dotm check --strict --color=au' --color=auto
 reject_candidate 'dotm check --json --' --json
 expect_candidates 'dotm import --user=root' --user=root
-expect_candidates 'dotm age decrypt --identity=iden' --identity=identity.age
-expect_candidates 'dotm age decrypt -iiden' -iidentity.age
-expect_candidates 'dotm age decrypt -i=iden' -i=identity.age
+expect_candidates 'dotm secret decrypt --identity=iden' --identity=identity.age
+expect_candidates 'dotm secret decrypt -iiden' -iidentity.age
+expect_candidates 'dotm secret decrypt -i=iden' -i=identity.age
 expect_candidates 'dotm builtin ' info list
 expect_candidates 'dotm builtin list --' --color --filter --help --json --kind --scope
 expect_candidates 'dotm builtin list --kind ' all feature module
@@ -257,32 +266,38 @@ require_candidate 'dotm config set repo $DOTM_COMPLETION_WORKSPACE/s' '$DOTM_COM
 require_candidate 'dotm config set repo "$DOTM_COMPLETION_WORKSPACE"/s' '$DOTM_COMPLETION_WORKSPACE/subdir/'
 expect_candidates 'dotm config set repo $DOTM_COMPLETION_MULTIPLE_DIRS/s'
 reject_candidate 'dotm config set aur_user ' root
-expect_candidates 'dotm key ' export import init public rotate
-expect_candidates 'dotm key public --' --help
+expect_candidates 'dotm secret key ' export import init public rotate
+expect_candidates 'dotm secret key public --' --help --json
 for action in init import export rotate; do
-    expect_candidates "dotm key $action --" --help --identity
-    require_candidate "dotm key $action --identity iden" identity.age
+    require_candidate "dotm secret key $action --" --help
+    require_candidate "dotm secret key $action --" --identity
+    require_candidate "dotm secret key $action -i iden" identity.age
 done
-require_candidate 'dotm key import --h' --help
-require_candidate 'dotm key import iden' identity.age
-require_candidate 'dotm key export iden' identity.age
-require_candidate 'dotm key import --identity identity.age import-' import-source
-require_candidate 'dotm key export --identity identity.age import-' import-source
-expect_candidates 'dotm env ' exec
-expect_candidates 'dotm env --' --help
+require_candidate 'dotm secret key rotate --' --dry-run
+require_candidate 'dotm secret key import --h' --help
+require_candidate 'dotm secret key import iden' identity.age
+require_candidate 'dotm secret key export iden' identity.age
+require_candidate 'dotm secret key import --identity identity.age import-' import-source
+require_candidate 'dotm secret key export --identity identity.age import-' import-source
+require_candidate 'dotm env ' exec
+require_candidate 'dotm env ' export
+require_candidate 'dotm env --' --help
+require_candidate 'dotm env --' --json
+expect_candidates 'dotm env export --shell ' fish sh
 expect_candidates 'dotm env exec ' --
 expect_candidates 'dotm env exec --h' --help
 require_candidate 'dotm env exec -- prin' printf
+require_candidate 'dotm env -- prin' printf
+expect_candidates 'dotm env -- printf --fixture-' --fixture-option
 expect_candidates 'dotm env exec -- printf --fixture-' --fixture-option
-expect_candidates 'dotm en ex -- printf --fixture-' --fixture-option
-expect_candidates 'dotm age ' decrypt edit encrypt
-expect_candidates 'dotm age encrypt --' --from-file --help
-expect_candidates 'dotm age edit --' --help --identity
-require_candidate 'dotm age edit --identity iden' identity.age
-expect_candidates 'dotm a' age apply
-expect_candidates 'dotm a --'
-expect_candidates 'dotm ag ' decrypt edit encrypt
-require_candidate 'dotm ag ed -i iden' identity.age
+expect_candidates 'dotm en exe -- printf --fixture-' --fixture-option
+expect_candidates 'dotm secret ' decrypt edit encrypt key
+expect_candidates 'dotm secret encrypt --' --from-file --help
+expect_candidates 'dotm secret edit --' --help --identity
+require_candidate 'dotm secret edit --identity iden' identity.age
+expect_candidates 'dotm a' apply
+expect_candidates 'dotm se ' decrypt edit encrypt key
+require_candidate 'dotm se ed -i iden' identity.age
 
 expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm ports --host ' -dash lab lab-link lab-nested 'lab spaced'
@@ -316,30 +331,30 @@ require_candidate 'dotm import -- import-s' import-source
 require_candidate 'dotm import --as copy -- import-source import-' import-target.rb
 require_candidate 'dotm import ' ./-escaped-path
 reject_candidate 'dotm import ' -escaped-path
-require_candidate 'dotm age decrypt iden' identity.age
-require_candidate 'dotm age decrypt ' ./-escaped-path
-reject_candidate 'dotm age decrypt ' -escaped-path
-require_candidate 'dotm age decrypt -i iden' identity.age
-require_candidate 'dotm age decrypt --identity ' ./-escaped-path
-reject_candidate 'dotm age decrypt --identity ' -escaped-path
-require_candidate 'dotm age decrypt --identity escaped-pa' ./-escaped-path
-reject_candidate 'dotm age decrypt --identity escaped-pa' -escaped-path
-require_candidate 'dotm age decrypt --identity "with s' 'with space.age'
-require_candidate 'dotm age decrypt --identity literal\*' 'literal*star.age'
-expect_candidates 'dotm age decrypt --identity=literal\*' '--identity=literal*star.age'
-reject_candidate 'dotm age decrypt --identity ' segments.age
-reject_candidate 'dotm age decrypt --identity ' with
-require_candidate 'dotm age decrypt --output iden' identity.age
-reject_candidate 'dotm age decrypt --output ' -escaped-path
-require_candidate 'dotm age decrypt -- iden' identity.age
-require_candidate 'dotm age decrypt -- -escaped' -escaped-path
+require_candidate 'dotm secret decrypt iden' identity.age
+require_candidate 'dotm secret decrypt ' ./-escaped-path
+reject_candidate 'dotm secret decrypt ' -escaped-path
+require_candidate 'dotm secret decrypt -i iden' identity.age
+require_candidate 'dotm secret decrypt --identity ' ./-escaped-path
+reject_candidate 'dotm secret decrypt --identity ' -escaped-path
+require_candidate 'dotm secret decrypt --identity escaped-pa' ./-escaped-path
+reject_candidate 'dotm secret decrypt --identity escaped-pa' -escaped-path
+require_candidate 'dotm secret decrypt --identity "with s' 'with space.age'
+require_candidate 'dotm secret decrypt --identity literal\*' 'literal*star.age'
+expect_candidates 'dotm secret decrypt --identity=literal\*' '--identity=literal*star.age'
+reject_candidate 'dotm secret decrypt --identity ' segments.age
+reject_candidate 'dotm secret decrypt --identity ' with
+require_candidate 'dotm secret decrypt --output iden' identity.age
+reject_candidate 'dotm secret decrypt --output ' -escaped-path
+require_candidate 'dotm secret decrypt -- iden' identity.age
+require_candidate 'dotm secret decrypt -- -escaped' -escaped-path
 require_candidate 'dotm import -- -escaped' -escaped-path
-require_candidate 'dotm age encrypt cre' credentials/
-require_candidate 'dotm age edit credentials/nested/to' credentials/nested/token.age
-reject_candidate 'dotm age edit credentials/nested/' credentials/nested/plain.txt
+require_candidate 'dotm secret encrypt cre' credentials/
+require_candidate 'dotm secret edit credentials/nested/to' credentials/nested/token.age
+reject_candidate 'dotm secret edit credentials/nested/' credentials/nested/plain.txt
 require_candidate 'dotm import --secret credentials/n' credentials/nested/
-require_candidate 'dotm age encrypt --from-file iden' identity.age
-reject_candidate 'dotm age encrypt --from-file ' -escaped-path
+require_candidate 'dotm secret encrypt --from-file iden' identity.age
+reject_candidate 'dotm secret encrypt --from-file ' -escaped-path
 require_candidate 'dotm apply --bundle pack' package.dotm
 require_candidate 'dotm apply --bundle ' -
 expect_candidates 'dotm apply --bundle -' -
@@ -373,11 +388,11 @@ expect_candidates 'dotm repo pull --dry-run --rebase --' --color --json
 printf 'repo = "%s"\n' "$fallback" > "$XDG_CONFIG_HOME/dotm/config.toml"
 cd "$workspace/subdir"
 expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
-expect_candidates 'dotm installer build --host ' lab lab-link lab-nested
+expect_candidates 'dotm installer script --host ' lab lab-link lab-nested
 cd "$scratch/outside"
 expect_candidates 'dotm build --host ' other
 expect_candidates 'dotm plan --host ' other
-expect_candidates 'dotm installer build-image --host ' other
+expect_candidates 'dotm installer image build -H ' other
 printf 'repo = [\n' > "$XDG_CONFIG_HOME/dotm/config.toml"
 expect_candidates 'dotm build --host '
 rm -- "$XDG_CONFIG_HOME/dotm/config.toml"

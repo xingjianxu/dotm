@@ -534,7 +534,7 @@ fn dotm(root: &TempDir) -> Command {
 
 fn set_secret(root: &TempDir, name: &str, value: &str) {
     let mut child = dotm(root)
-        .args(["age", "encrypt", &format!("secrets/{name}.age")])
+        .args(["secret", "encrypt", &format!("secrets/{name}.age")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

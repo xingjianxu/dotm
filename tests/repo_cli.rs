@@ -396,7 +396,10 @@ fn rejects_plaintext_age_secret_keys_without_leaking_and_allows_ciphertext_and_d
     assert!(stderr.contains("leaked.txt"), "stderr: {stderr}");
     assert!(stderr.contains("hosts/embed.rb"), "stderr: {stderr}");
     assert!(stderr.contains("请将私钥移出工作区"), "stderr: {stderr}");
-    assert!(stderr.contains("dotm key export"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("dotm secret key export"),
+        "stderr: {stderr}"
+    );
     assert!(!stderr.contains(&x_key));
     assert!(!stderr.contains(&pq_key));
     assert_eq!(git(&fx.repo, &["rev-parse", "HEAD"]), head_before);

@@ -35,7 +35,7 @@ impl Workspace {
     }
 
     fn generate(&self, output: &str, extras: &[&str]) -> Output {
-        self.dotm(&["disk", "generate", "--host", "lab", "--output", output])
+        self.dotm(&["disk", "script", "-H", "lab", "-o", output])
             .args(extras)
             .output()
             .unwrap()
@@ -378,7 +378,7 @@ fn livecd_d1_contract_default_output_refuses_to_overwrite() {
     let output = caller.join("disk-lab.sh");
     let generate = || {
         workspace
-            .dotm(&["disk", "generate", "--host", "lab"])
+            .dotm(&["disk", "script", "--host", "lab"])
             .current_dir(&caller)
             .output()
             .unwrap()
@@ -1392,7 +1392,7 @@ end
     );
     stdout(
         workspace
-            .dotm(&["disk", "generate", "--host", "lab", "--output", "lab.sh"])
+            .dotm(&["disk", "script", "--host", "lab", "--output", "lab.sh"])
             .env("LC_ALL", "C")
             .output()
             .unwrap(),

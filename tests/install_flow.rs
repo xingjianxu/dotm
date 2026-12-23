@@ -170,7 +170,7 @@ impl Workspace {
     fn generate(&self) -> Output {
         self.dotm(&[
             "installer",
-            "build",
+            "script",
             "--host",
             "lab",
             "--no-identities",
@@ -908,7 +908,7 @@ end
         fs::write(site.path().join("workspace/hosts/lab.rb"), declaration).unwrap();
         checked(site.dotm(&[
             "disk",
-            "generate",
+            "script",
             "--host",
             "lab",
             "--output",
@@ -958,7 +958,7 @@ end
         .unwrap();
         checked(site.dotm(&[
             "disk",
-            "generate",
+            "script",
             "--host",
             "lab",
             "--output",

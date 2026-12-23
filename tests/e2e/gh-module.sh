@@ -78,7 +78,7 @@ RUBY
 RUBY
 }
 
-secret_set() { on_a "dotm age encrypt secrets/$1.age"; }
+secret_set() { on_a "dotm secret encrypt secrets/$1.age"; }
 
 snapshot() {
     remote "$1" 'cd ~/.config/gh && stat -c "%a %U:%G %i %n" hosts.yml'

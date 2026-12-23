@@ -82,11 +82,11 @@ action 'skipped', watch: '/etc/dotm-i1.conf', on_install: :skip,
 RUBY
     (
         cd -- "$workspace/main"
-        printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" age encrypt secrets/i1-root-password.age
+        printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret encrypt secrets/i1-root-password.age
         unset password
         printf 'previous installer\n' > "$output/install-lab.sh"
         printf 'previous resource archive\n' > "$output/install-lab.tar.zst"
-        "$dotm" installer build --host lab --offline --no-identities --output "$output/install-lab.sh"
+        "$dotm" installer script --host lab --offline --no-identities --output "$output/install-lab.sh"
         [[ $(stat -c %a -- "$output/install-lab.sh") == 700 ]]
         [[ $(stat -c %a -- "$output/install-lab.tar.zst") == 600 ]]
         bash -n -- "$output/install-lab.sh"
@@ -101,7 +101,7 @@ RUBY
             build_fixture_bundle "$dotm" "$output/add-kernel-bundle.tar.zst"
         fi
         printf '\nfile "/etc/fstab", content: "conflicting fixture"\n' >> hosts/lab.rb
-        if "$dotm" installer build --host lab --no-identities --output "$output/conflict.sh" >"$workspace/conflict.log" 2>&1; then
+        if "$dotm" installer script --host lab --no-identities --output "$output/conflict.sh" >"$workspace/conflict.log" 2>&1; then
             echo 'Installer generation accepted a conflicting fstab declaration' >&2
             return 1
         fi
@@ -115,7 +115,7 @@ end
 RUBY
     (
         cd -- "$workspace/wrong"
-        if "$dotm" installer build --host firmware --no-identities --output "$output/firmware.sh" >"$workspace/firmware.log" 2>&1; then
+        if "$dotm" installer script --host firmware --no-identities --output "$output/firmware.sh" >"$workspace/firmware.log" 2>&1; then
             echo 'Installer generation accepted an MBR system disk' >&2
             return 1
         fi
@@ -162,7 +162,7 @@ disks do
 end
 RUBY
     cd -- "$workspace"
-    "$dotm" installer build --host capacity --offline --no-identities --output "$output/installer.sh"
+    "$dotm" installer script --host capacity --offline --no-identities --output "$output/installer.sh"
 )
 
 launch() {

@@ -44,5 +44,5 @@ dotm init git@github.com:example/dotm-config.git ~/dotfiles
 
 - [命令行参考](../cli.md)
 - [dotm config](./config.md)
-- [dotm key](./key.md)
+- [dotm secret key](./secret.md#key)
 - [安装与部署](../usage.md)

@@ -1,6 +1,6 @@
 # 主机磁盘布局、挂载管理与离线安装
 
-磁盘 DSL 描述分区、文件系统、挂载点和 Snapper 策略。`dotm disk provision` 从当前工作区的声明重建本机的一块整盘。`dotm disk generate` 输出独立的 Bash 文件，可在目标机断网且没有 dotm、Ruby 或原工作区时运行分区、格式化和离线 Snapper 设置。日常部署从同一份声明管理已存在文件系统的 `/etc/fstab` 条目。
+磁盘 DSL 描述分区、文件系统、挂载点和 Snapper 策略。`dotm disk provision` 从当前工作区的声明重建本机的一块整盘。`dotm disk script` 输出独立的 Bash 文件，可在目标机断网且没有 dotm、Ruby 或原工作区时运行分区、格式化和离线 Snapper 设置。日常部署从同一份声明管理已存在文件系统的 `/etc/fstab` 条目。
 
 <a id="disk-entry"></a>
 
@@ -19,9 +19,9 @@
 
 | 命令 | 行为 |
 | --- | --- |
-| `dotm disk provision <逻辑盘名> --host <名称> [--device <逻辑盘名>=<设备路径>] [--plan]` | 预览或重建本机的一块整盘。实装需在控制终端确认。 |
-| `dotm disk generate --host <名称> [--output <脚本>] [--arch-packages <目录>]` | 读取指定主机的布局，默认在当前目录生成 `disk-<名称>.sh`。启用 Snapper 时必须传入离线包目录。 |
-| `dotm disk prepare-packages --arch-root <目录> --output <目录>` | 为匹配的 Arch Linux x86_64 基础系统准备带签名的 Snapper 软件包集。 |
+| `dotm disk provision <逻辑盘名> [-H <名称>] [--device <逻辑盘名>=<设备路径>] [--dry-run]` | 预览或重建本机的一块整盘。实装需在控制终端确认。 |
+| `dotm disk script -H <名称> [-o <脚本>] [--arch-packages <目录>]` | 读取指定主机的布局，默认在当前目录生成 `disk-<名称>.sh`。启用 Snapper 时必须传入离线包目录。 |
+| `dotm disk prepare-packages --arch-root <目录> -o <目录>` | 为匹配的 Arch Linux x86_64 基础系统准备带签名的 Snapper 软件包集。 |
 
 <!-- #endregion disk-author-cli -->
 
@@ -31,11 +31,11 @@
 
 ## 本机整盘初始化
 
-`dotm disk provision` 沿用磁盘生成命令的工作区与主机选择规则。`--host` 选择声明，设备在运行命令的机器上解析。`device: :runtime` 要求用 `--device <逻辑盘名>=<绝对设备路径>` 绑定所选盘。固定设备路径从声明读取。
+`dotm disk provision` 沿用工作区查找顺序。省略主机选项时，按本机预设、绑定或系统 hostname 选取主机声明。`-H` 或 `--host` 可选择其他声明。设备始终在运行命令的机器上解析。`device: :runtime` 要求用 `--device <逻辑盘名>=<绝对设备路径>` 绑定所选盘。固定设备路径从声明读取。
 
 Ruby 以调用账号求值。`dotm` 组账号在本机启用 `dotm.socket` 时通过 root 服务运行磁盘阶段，root 账号直接执行。客户端向服务传递结构化布局及选盘参数，运行时保留在内存中。
 
-`--plan` 只读检查设备身份、占用、原签名、拟写入的分区和文件系统，以及是否更新安装器绑定。实装使用同样的预检，呈现设备标识和整盘数据丢失提示，再从控制终端读取确认。确认前取消或断开时停止。服务端收到确认后完成已获授权的操作，并记录结果。安装软件与挂载使用各自的入口。
+`--dry-run` 只读检查设备身份、占用、原签名、拟写入的分区和文件系统，以及是否更新安装器绑定。实装使用同样的预检，呈现设备标识和整盘数据丢失提示，再从控制终端读取确认。确认前取消或断开时停止。服务端收到确认后完成已获授权的操作，并记录结果。安装软件与挂载使用各自的入口。
 
 实装持有本机应用锁，并沿用[安装环境的设备保护与写后校验](#disk-script)。如果已有安装器绑定，预检要求绑定中的主机名匹配。旧分区标识仍在线时须能唯一核验到所选整盘。成功重建后回读分区的文件系统、UUID 和 PARTUUID，原子替换绑定内属于所选逻辑盘的条目，保留其他盘记录。日常 `dotm plan` 和 `dotm apply` 使用新标识，`apply` 负责更新和激活挂载。无安装器绑定时沿用[标签识别规则](#daily-fstab)。
 

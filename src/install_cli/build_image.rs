@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -118,7 +119,7 @@ pub(super) fn run(options: BuildImageArgs, ctx: &RuntimeContext) -> io::Result<u
     if let Err(error) = native_arch() {
         let message = error.to_string().replace(
             "--offline requires a native Arch Linux x86_64 management machine",
-            "build-image 需要在原生 Arch Linux x86_64 管理机上运行",
+            "installer image build 需要在原生 Arch Linux x86_64 管理机上运行",
         );
         crate::output::eprint_error(ctx.color, message);
         return Ok(1);
@@ -130,7 +131,7 @@ pub(super) fn run(options: BuildImageArgs, ctx: &RuntimeContext) -> io::Result<u
     } else {
         crate::output::eprint_error(
             ctx.color,
-            "build-image 需要 root 权限，或启用 dotm.socket 并将当前账号加入 dotm 组（也可使用 sudo 运行）",
+            "installer image build 需要 root 权限，或启用 dotm.socket 并将当前账号加入 dotm 组（也可使用 sudo 运行）",
         );
         return Ok(1);
     };
@@ -469,8 +470,16 @@ fn format_summary(
         })
         .unwrap_or_default();
     let display_output = crate::output::clean(&output.to_string_lossy());
+    let shell_output = if display_output
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-/".contains(&byte))
+    {
+        display_output.clone()
+    } else {
+        disk_cli::shell_display(OsStr::new(&display_output))
+    };
     format!(
-        "{ok} 已生成 {display_output}\n  {sha_label}  {image_sha}\n  {size_label}  {total_mib} MiB\n  {repart_label}  {repart_files}\n  写入磁盘  dd if={display_output} of=/dev/<目标盘> bs=4M status=progress conv=fsync\n  远程写入  dotm installer write-image --image {display_output} --ssh <目标> --device /dev/<目标盘>",
+        "{ok} 已生成 {display_output}\n  {sha_label}  {image_sha}\n  {size_label}  {total_mib} MiB\n  {repart_label}  {repart_files}\n  写入磁盘  dd if={shell_output} of=/dev/<目标盘> bs=4M status=progress conv=fsync\n  远程写入  dotm installer image write {shell_output} --ssh <目标> --device /dev/<目标盘>",
     )
 }
 
@@ -1427,16 +1436,16 @@ mod tests {
             "total_mib": 2048,
             "repart_files": ["20-root.conf", "30-home.conf"],
         });
-        let text = format_summary(&ui, Path::new("ros.raw"), "deadbeef", &summary);
+        let text = format_summary(&ui, Path::new("ros lab.raw"), "deadbeef", &summary);
         let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines[0], "✓ 已生成 ros.raw");
+        assert_eq!(lines[0], "✓ 已生成 ros lab.raw");
         assert_eq!(
             lines[4],
-            "  写入磁盘  dd if=ros.raw of=/dev/<目标盘> bs=4M status=progress conv=fsync"
+            "  写入磁盘  dd if='ros lab.raw' of=/dev/<目标盘> bs=4M status=progress conv=fsync"
         );
         assert_eq!(
             lines[5],
-            "  远程写入  dotm installer write-image --image ros.raw --ssh <目标> --device /dev/<目标盘>"
+            "  远程写入  dotm installer image write 'ros lab.raw' --ssh <目标> --device /dev/<目标盘>"
         );
     }
 }

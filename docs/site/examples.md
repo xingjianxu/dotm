@@ -176,10 +176,11 @@ env "PATH", prepend: [first("~/.local/bin")], append: "/opt/alice/tools"
 
 应用后：
 - 已接入的 SSH 和 TTY 登录会话会在 PAM 阶段加载变量。登录程序或 shell 启动脚本仍可能改写 `PATH`。用户服务管理器加载新配置后，新启动的服务会继承这些值。
-- 在当前已有终端里，可以用 `dotm env exec` 立即验证或启动单个程序：
+- 在当前已有终端里，可以用 `dotm env` 查看已部署状态，再在该环境下启动程序。
 
 ```bash
-dotm env exec -- printenv EDITOR PATH
+dotm env
+dotm env -- printenv EDITOR PATH
 ```
 
 ## 场景 6：新建专用账号并运行 systemd 定时任务

@@ -103,17 +103,17 @@ end
     put("hosts/desktop.rb", b'file "/var/tmp/dotm-workspace-fixture", content: secret("@/secrets/token.age")\n')
     put(erb, b"user=<%= target_user %>;token=<%= secret('@/secrets/token.age') %>\n")
     identity = root / "active.txt"
-    cli("key", "init", "--identity", identity)
+    cli("secret", "key", "init", "--identity", identity)
     require(not (root / "data/dotm/identity.age").exists(), "init created the former XDG identity")
     public_path = Path("keys/dotm.pub")
-    public = cli("key", "public")
+    public = cli("secret", "key", "public")
     require(public_path.read_bytes() == public and mode(identity) == 0o600, "wrong workspace key")
     saved_identity = identity.read_bytes()
-    cli("key", "init", "--identity", identity, expected=1)
+    cli("secret", "key", "init", "--identity", identity, expected=1)
     require(identity.read_bytes() == saved_identity, "repeated init changed the identity")
 
     exported = root / "old.age"
-    interactive(DOTM, "key", "export", exported, "--identity", identity, prompts=2)
+    interactive(DOTM, "secret", "key", "export", exported, "--identity", identity, prompts=2)
     require(mode(exported) == 0o600 and exported.read_bytes() != saved_identity, "wrong encrypted export")
     old_key = root / "old.txt"
     interactive("age", "-d", "-o", old_key, exported)
@@ -125,12 +125,12 @@ end
     multiple = root / "multiple.txt"
     put(multiple, old_key.read_bytes() + b"\n" + wrong.read_bytes())
     imported = root / "imported.txt"
-    cli("key", "import", wrong, "--identity", imported, expected=1,
+    cli("secret", "key", "import", wrong, "--identity", imported, expected=1,
         diagnostics=("私钥与 keys/dotm.pub 不匹配".encode(),))
-    cli("key", "import", multiple, "--identity", imported, expected=1,
+    cli("secret", "key", "import", multiple, "--identity", imported, expected=1,
         diagnostics=(b"exactly one native age private key",))
     require(not imported.exists(), "failed import published an identity")
-    interactive(DOTM, "key", "import", exported, "--identity", imported)
+    interactive(DOTM, "secret", "key", "import", exported, "--identity", imported)
     require(mode(imported) == 0o600 and imported.read_bytes() == saved_identity,
             "imported identity differs or has the wrong mode")
 
@@ -141,9 +141,9 @@ end
         diagnostics=(b"referenced ciphertext is missing", b"secrets/token.age"))
     require(not token.exists(), "failed build created ciphertext")
     put(root / "input", SHARED)
-    cli("age", "encrypt", token, "--from-file", root / "input")
+    cli("secret", "encrypt", token, "--from-file", root / "input")
     (root / "input").unlink()
-    cli("age", "encrypt", unused, data=LARGE)
+    cli("secret", "encrypt", unused, data=LARGE)
     require(cli("__complete", "secrets").splitlines() == [os.fsencode(unused), os.fsencode(token)], "wrong ciphertext paths")
 
     def snapshot():
@@ -151,8 +151,8 @@ end
 
     require(not metadata.exists(), "setting ciphertext created a metadata file")
     put(metadata, b"obsolete")
-    cli("age", "decrypt", token, "-i", old_key, plaintext=SHARED)
-    cli("age", "decrypt", token, "-i", wrong, expected=1, plaintext=b"")
+    cli("secret", "decrypt", token, "-i", old_key, plaintext=SHARED)
+    cli("secret", "decrypt", token, "-i", wrong, expected=1, plaintext=b"")
     editor = root / "secret editor.py"
     put(editor, f"""import pathlib, stat, sys
 path = pathlib.Path(sys.argv[1])
@@ -162,12 +162,12 @@ assert path.read_bytes() == {SHARED!r}
 path.write_bytes({EDITED!r})
 """.encode())
     before = token.read_bytes()
-    cli("age", "edit", token, "--identity", identity,
+    cli("secret", "edit", token, "--identity", identity,
         env=dict(env, EDITOR=shlex.join(["python3", str(editor)]), VISUAL="/missing"))
     require(token.read_bytes() != before, "editing left ciphertext unchanged")
     require(not list(workspace.rglob(".dotm-*")), "editing left a staging file")
     require(metadata.read_bytes() == b"obsolete", "rewrote obsolete metadata")
-    cli("age", "decrypt", token, "-i", old_key, plaintext=EDITED)
+    cli("secret", "decrypt", token, "-i", old_key, plaintext=EDITED)
 
     before = snapshot()
     put(token, b"not an age file")
@@ -188,20 +188,20 @@ path.write_bytes({EDITED!r})
         require(token.read_bytes() in contents and unused.read_bytes() not in contents,
                 "bundle did not select only referenced ciphertext")
 
-    cli("key", "rotate", "--identity", wrong, expected=1,
+    cli("secret", "key", "rotate", "--identity", wrong, expected=1,
         diagnostics=("私钥与 keys/dotm.pub 不匹配".encode(),))
     require(snapshot() == before, "wrong key changed workspace files")
     put(root / "historical.age", token.read_bytes())
-    require(cli("key", "rotate", "--identity", identity) != before[0],
+    require(cli("secret", "key", "rotate", "--identity", identity) != before[0],
             "rotation reported the old recipient")
     require(all(left != right for left, right in zip(before, snapshot())),
             "rotation did not update all files")
     require(metadata.read_bytes() == b"obsolete", "rewrote obsolete metadata")
     active_key = identity
-    cli("age", "decrypt", root / "historical.age", "-i", old_key, plaintext=EDITED)
-    cli("age", "decrypt", token, "-i", old_key, expected=1, plaintext=b"")
-    cli("age", "decrypt", token, "-i", active_key, plaintext=EDITED)
-    cli("age", "decrypt", unused, "-i", active_key, plaintext=LARGE)
+    cli("secret", "decrypt", root / "historical.age", "-i", old_key, plaintext=EDITED)
+    cli("secret", "decrypt", token, "-i", old_key, expected=1, plaintext=b"")
+    cli("secret", "decrypt", token, "-i", active_key, plaintext=EDITED)
+    cli("secret", "decrypt", unused, "-i", active_key, plaintext=LARGE)
 
     original_template = erb.read_bytes()
     put(erb, b"line one\n<%= secret('@/secrets/token.age').strip %>\n")
@@ -239,7 +239,7 @@ def decrypt_target(root, target, phase):
             "wrong target key ownership or mode")
     if phase == "backup":
         backup = Path(f"{target}.bak.1")
-        check(DOTM, "age", "decrypt", backup, "-o", output, env=env)
+        check(DOTM, "secret", "decrypt", backup, "-o", output, env=env)
         require(output.read_bytes() == ORIGINAL, "encrypted .bak.1 yielded different bytes")
         require(mode(backup) == 0o600 and mode(output) == 0o600, "backup or output mode is not 0600")
         require(target.read_bytes() == EDITED and mode(target) == 0o600, "materialized bytes differ")
@@ -248,20 +248,20 @@ def decrypt_target(root, target, phase):
         output.unlink()
         return
 
-    check(DOTM, "age", "decrypt", token, env=env, plaintext=EDITED)
-    check(DOTM, "age", "decrypt", large, env=env, plaintext=LARGE)
-    check(DOTM, "age", "decrypt", large, "-i", root / "wrong.txt", "-o", output,
+    check(DOTM, "secret", "decrypt", token, env=env, plaintext=EDITED)
+    check(DOTM, "secret", "decrypt", large, env=env, plaintext=LARGE)
+    check(DOTM, "secret", "decrypt", large, "-i", root / "wrong.txt", "-o", output,
           env=env, expected=1, plaintext=b"")
     require(not output.exists(), "wrong explicit identity published plaintext")
-    check(DOTM, "age", "decrypt", large, "-o", output, env=env)
+    check(DOTM, "secret", "decrypt", large, "-o", output, env=env)
     require(output.read_bytes() == LARGE and mode(output) == 0o600, "decrypted bytes or mode differ")
-    check(DOTM, "age", "decrypt", large, "-o", output, env=env, expected=1, plaintext=b"")
+    check(DOTM, "secret", "decrypt", large, "-o", output, env=env, expected=1, plaintext=b"")
     require(output.read_bytes() == LARGE, "decrypt overwrote an existing output")
     output.unlink()
     damaged = root / "truncated.age"
     put(damaged, large.read_bytes()[:-1])
     for invalid in (damaged, plain_backup):
-        check(DOTM, "age", "decrypt", invalid, "-o", output, env=env, expected=1, plaintext=b"")
+        check(DOTM, "secret", "decrypt", invalid, "-o", output, env=env, expected=1, plaintext=b"")
         require(not output.exists(), f"failed decrypt published {output}")
     require(not list(root.rglob(".dotm-*")), "decrypt left staging files")
 

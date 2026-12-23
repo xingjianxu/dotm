@@ -29,7 +29,13 @@ file "~/dotm-demo.conf", content: "managed by dotm\n", mode: 0o600
 
 ## Recover edits made on a managed host
 
-Before applying over a hand-edited file, inspect it with `dotm diff --json '/absolute/path'` or a quoted `'~/path'`. Add `--host <name>` for SSH. Use `dotm pull --dry-run` with the same selection to check the source and affected hosts. For a new import, `dotm import` tries the source with the caller's permissions and uses the local `dotm.socket` if the source cannot be read for lack of permission. When asked to recover changes, run `dotm pull` after resolving conflicts and reviewing any requested deletion, shared-source or encrypted-file permissions. Check `git status`, `git diff` and the next plan. The next successful apply refreshes the baseline. [Recover target edits](https://xingjianxu.github.io/dotm/import.html#pull)
+Before applying over a hand-edited file, inspect it with `dotm sync diff --json '/absolute/path'` or a quoted `'~/path'`. Use `-H <name>` for SSH. Running `dotm sync` without a subcommand defaults to the read-only comparison. Use `dotm sync pull --dry-run` with the same selection to check the source and affected hosts. For a new import, `dotm import` tries the source with the caller's permissions and uses the local `dotm.socket` if the source cannot be read for lack of permission. When asked to recover changes, run `dotm sync pull` after resolving conflicts and reviewing any requested deletion, shared-source or encrypted-file permissions. Check `git status`, `git diff` and the next plan. The next successful apply refreshes the baseline. [Recover target edits](https://xingjianxu.github.io/dotm/import.html#pull)
+
+## Manage secrets and inspect deployed environment
+
+Use `dotm secret edit <workspace-path.age>` to edit a sensitive item interactively. Use `dotm secret key public --json` to identify the workspace recipient and `dotm secret key rotate --dry-run` to check the files a rotation would affect. To recover an encrypted backup, use `dotm secret decrypt <backup> -o <new-file>`. [Sensitive configuration](https://xingjianxu.github.io/dotm/secrets.html)
+
+Run `dotm env` to see the deployed environment or `dotm env -- <program> [args...]` to launch a program with it. [Environment command reference](https://xingjianxu.github.io/dotm/cli/env.html)
 
 ## Build, preview, and deploy
 

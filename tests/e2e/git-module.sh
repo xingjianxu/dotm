@@ -217,7 +217,7 @@ RUBY
 record 0 a-previous-module on_a 'dotm apply --json'
 
 write_host $'[fetch]\n  prune = true' credentials
-printf 'fixture-token:@%%/é\r\n' | record 0 a-token on_a 'dotm age encrypt secrets/git.token.age'
+printf 'fixture-token:@%%/é\r\n' | record 0 a-token on_a 'dotm secret encrypt secrets/git.token.age'
 build_bundle valid
 frame valid
 record 0 a-first-apply on_a 'dotm apply --json'
@@ -255,7 +255,7 @@ cmp "$out/b-managed.stdout" "$out/b-managed-after-invalid.stdout"
 record 0 b-effective-after-invalid check_config b
 
 write_host $'[fetch]\n  prune = true' credentials
-printf 'fixture-malformed\0' | record 0 a-invalid-token on_a 'dotm age encrypt secrets/git.token.age'
+printf 'fixture-malformed\0' | record 0 a-invalid-token on_a 'dotm secret encrypt secrets/git.token.age'
 build_bundle invalid-token
 frame invalid-token
 record 3 b-invalid-token root_guest b 'dotm apply --bundle - --json' < "$out/invalid-token.frame"
@@ -279,7 +279,7 @@ for role in a b; do
     frame withdrawn "$out/$role-withdrawal-plan.stdout"
     record 0 "$role-withdrawal" root_guest "$role" 'dotm apply --bundle - --json' < "$out/withdrawn.frame"
     record 0 "$role-check-backup-content" root_guest "$role" \
-        'bash -ec "dotm age decrypt /home/runner/.git-credentials.bak | sha256sum"'
+        'bash -ec "dotm secret decrypt /home/runner/.git-credentials.bak | sha256sum"'
     [[ $(cut -d' ' -f1 "$out/$role-check-backup-content.stdout") == $(printf '%s\n' 'https://retired:fixture-retired@git.example.org' | sha256sum | cut -d' ' -f1) ]]
     record 0 "$role-decrypt-backup" restore_age_fixture "$role" runner .git-credentials
     record 0 "$role-restored" remote "$role" 'bash -s' <<'GUEST'

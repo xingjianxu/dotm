@@ -285,8 +285,8 @@ disks do
   disk :system, device: :runtime, preset: :gpt_btrfs
 end
 RUBY
-step 0 disk-script on_a 'dotm disk generate --host generator --output disk.sh'
-step 0 install-script on_a 'dotm installer build --host generator --no-identities --output install.sh'
+step 0 disk-script on_a 'dotm disk script --host generator --output disk.sh'
+step 0 install-script on_a 'dotm installer script --host generator --no-identities --output install.sh'
 b_scripts=$(remote b 'mktemp -d /var/tmp/dotm-generator.XXXXXXXX')
 for command in disk install; do
     step 0 "copy-$command-script" on_a "cat $command.sh"
@@ -297,11 +297,11 @@ step 0 disk-requirements remote b "cd '$b_scripts' && bash disk.sh requirements"
 step 0 install-help remote b "cd '$b_scripts' && bash install.sh --help"
 grep -Fq 'Usage: bash SCRIPT' "$out/install-help.stdout"
 
-for case in "disk:$disk_runtime" "install:$install_preflight"; do
+for case in "disk:$disk_runtime" "installer:$install_preflight"; do
     command=${case%%:*}
     asset=${case#*:}
     step 0 "hide-$command-source" remote admin-a "sudo -n rm -- '$resources/$asset'"
-    step reject "missing-$command-source" on_a "dotm $command generate --host generator --output missing-$command.sh"
+    step reject "missing-$command-source" on_a "dotm $command script --host generator --output missing-$command.sh"
     grep -Fq "$resources/$asset" "$out/missing-$command-source.stderr"
     step 0 "no-$command-output" on_a "test ! -e missing-$command.sh && test ! -e missing-$command.tar.zst"
     step 0 "restore-$command-source" remote admin-a "sudo -n cp -a -- '$a_backup/$asset' '$resources/$asset'"

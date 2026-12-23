@@ -915,7 +915,7 @@ fn build_bundle(root: &Path) -> BundleInfo {
 }
 
 fn set_secret(root: &Path, name: &str, value: &[u8]) {
-    let mut child = dotm(root, &["age", "encrypt", &format!("secrets/{name}.age")])
+    let mut child = dotm(root, &["secret", "encrypt", &format!("secrets/{name}.age")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -1,6 +1,6 @@
 # Arch LiveCD 安装脚本
 
-`dotm installer build --host <名称> [--output <路径>] [--offline] [--mirror <URL>] [--identity <私钥路径> | --no-identities]` 在管理机为指定主机生成 Linux x86_64 Arch LiveCD 可执行的 Bash 脚本。
+`dotm installer script -H <名称> [-o <路径>] [--offline] [--mirror <URL>] [-i <私钥路径> | --no-identities]` 在管理机为指定主机生成 Linux x86_64 Arch LiveCD 可执行的 Bash 脚本。
 
 ## 工作区声明和生成
 
@@ -13,7 +13,7 @@
 | `dotm_channel` | `:latest`、`:stable` 或正式版本标签字符串，例如 `"v1.2.3"` | `:latest` |
 | `mirror` | HTTPS 或本地 `file:///` pacman 镜像地址（支持镜像根地址或含 `$repo`/`$arch` 模板） | `"https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"` |
 
-`dotm installer build --mirror <URL>` 可在构建时覆盖主机声明的 `mirror`（或默认 TUNA 镜像源），同时作用于离线资源准备和联网脚本的默认镜像源。现场执行或预览导出脚本时，可通过 `--mirror <URL>` 或 `DOTM_ARCH_MIRROR` 覆盖默认镜像源（优先级：脚本 `--mirror` > `DOTM_ARCH_MIRROR` > 构建 `--mirror` > `install { mirror }` > 默认 TUNA）。`--mirror` 与 `--offline`、`--resources`、`--resume` 互斥。
+`dotm installer script --mirror <URL>` 可在构建时覆盖主机声明的 `mirror`（或默认 TUNA 镜像源），同时作用于离线资源准备和联网脚本的默认镜像源。现场执行或预览导出脚本时，可通过 `--mirror <URL>` 或 `DOTM_ARCH_MIRROR` 覆盖默认镜像源（优先级：脚本 `--mirror` > `DOTM_ARCH_MIRROR` > 构建 `--mirror` > `install { mirror }` > 默认 TUNA）。`--mirror` 与 `--offline`、`--resources`、`--resume` 互斥。
 
 生成器复用普通配置包的求值、密文验证和编码，取有效声明中的 Arch 软件、AUR 软件、内置 Rust 工具链和 NetworkManager 连接。网络描述中的 Wi-Fi 口令用配置包内的密文 blob 摘要标识。磁盘和安装选项的求值记录其读取文件。发布前复核普通包与安装描述所用的文件和声明，拒绝发布发生变更的输入。安装器拥有 `/etc/fstab`、`/var/lib/dotm/disk-binding.json`、磁盘声明中挂载点的系统 mount/automount 单元、磁盘声明所需的 Snapper 文件和引导策略的受控路径。生成时按路径组件检查冲突，并按 FAT 规则比较 ESP 内文件名的大小写。错误会列出主机声明及安装器所管理路径的来源。
 
@@ -23,7 +23,7 @@
 
 ## 随安装器交付工作区
 
-`dotm installer build` 和 `dotm installer build-image` 默认打包本次求值所用的工作区，安装在 `/etc/dotm`。两个入口共用载荷和校验。LiveCD 脚本内嵌工作区，配对软件归档仍走独立的[安装资源流程](install-resources.md)。裸盘镜像由调用账号打包，root 直跑和 socket 代理使用同一格式的已校验输入。
+`dotm installer script` 和 `dotm installer image build` 默认打包本次求值所用的工作区，安装在 `/etc/dotm`。两个入口共用载荷和校验。LiveCD 脚本内嵌工作区，配对软件归档仍走独立的[安装资源流程](install-resources.md)。裸盘镜像由调用账号打包，root 直跑和 socket 代理使用同一格式的已校验输入。
 
 - 非 Git 工作区保留现有文件树。Git 工作区及链接工作树生成可独立使用的 Git 仓库，保留历史、分支、标签、当前 `HEAD`、暂存区、未暂存修改和未忽略的新文件，以及远端地址、fetch、push 和分支跟踪设置。打包排除构建机 Git 钩子、凭据设置、外部对象库引用及本轮构建输出和暂存内容。工作树定位和独立仓库的完整性检查分别参照 [Git 工作树路径](https://git-scm.com/docs/git-rev-parse) 和 [Git 对象检查](https://git-scm.com/docs/git-fsck)。
 - 无法完整嵌入工作区依赖或 Git 对象时报告错误。工作区载荷上限为压缩后 128 MiB，展开后的归档流上限为 4 GiB。发布前重新核对工作区载荷与构建输入的一致性，拒绝发布发生不一致的产物。
@@ -48,7 +48,7 @@ Git 工作区在根 `.gitignore` 中约定添加 `/.current/`。两类工作区�
 
 ## 工作区身份和现场解锁
 
-初始化工作区密钥后，生成器默认读取发起端的 `/etc/dotm/.current/age.txt`。可用 `--identity PATH` 指定调用者可读的原生私钥或口令加密副本。生成器核对私钥与工作区公钥匹配，再用控制终端输入并确认的安装口令加密私钥并嵌入脚本。选用加密副本时，先用原口令解锁，再设置不同的安装口令。
+初始化工作区密钥后，生成器默认读取发起端的 `/etc/dotm/.current/age.txt`。可用 `-i` 或 `--identity` 指定调用者可读的原生私钥或口令加密副本。生成器核对私钥与工作区公钥匹配，再用控制终端输入并确认的安装口令加密私钥并嵌入脚本。选用加密副本时，先用原口令解锁，再设置不同的安装口令。
 
 `--no-identities` 与生成时的 `--identity` 互斥。选用 `--no-identities` 时，由操作者在 LiveCD 上通过脚本的 `--identity PATH` 提供原生私钥或口令加密副本。新工作区无公钥且无敏感项时跳过身份处理。配置包仅包含所选主机引用的密文。
 
@@ -102,21 +102,21 @@ LiveCD 安装器在已核验目标挂载上生成并复核带 dotm 围栏的 fst
 
 ## 裸盘镜像与 systemd-repart
 
-`dotm installer build-image --host <名称> [--output <镜像路径>] [--mirror <URL>] [--identity <私钥路径> | --no-identities]` 在原生 Arch Linux x86_64 管理机运行，复用现有主机求值、配置包编码、资源准备（`prepare-arch.sh` / `resources.py`）、`install_apply`、`boot.py` 与登录校验逻辑，输出可直接 `dd` 写入新系统硬盘的未压缩 GPT raw 镜像（默认当前目录 `install-<名称>.raw`，权限 `0600`）。镜像按[工作区交付规则](#installed-workspace)安装并校验 `/etc/dotm`。
+`dotm installer image build -H <名称> [-o <镜像路径>] [--mirror <URL>] [-i <私钥路径> | --no-identities]` 在原生 Arch Linux x86_64 管理机运行，复用现有主机求值、配置包编码、资源准备（`prepare-arch.sh` / `resources.py`）、`install_apply`、`boot.py` 与登录校验逻辑，输出可直接 `dd` 写入新系统硬盘的未压缩 GPT raw 镜像（默认当前目录 `install-<名称>.raw`，权限 `0600`）。镜像按[工作区交付规则](#installed-workspace)安装并校验 `/etc/dotm`。
 
-- **特权代理与执行权限**：当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组（非 `root`）时，工作区读取、Ruby/ERB 求值、打包、基础布局校验与无密文登录预判（及初始密码采集）始终在调用账号下运行；特权阶段（读取 `/etc/dotm/.current/age.txt` 解密敏感密文、`channel.sh resolve` 与 `dotm` 包下载、资源准备及 `unshare`/`losetup`/`mkfs`/`mount`/`arch-chroot` 构建镜像）自动经 `/run/dotm/dotm.sock` 交由 `dotm.service`（`dotm __build-image`）执行，服务端透传自身环境中的 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`（大小写）及 `DOTM_ARCH_WORK_DIR`/`DOTM_ARCH_AUR_CACHE`。服务端完成构建后以 `O_RDONLY | O_NOFOLLOW` 打开镜像、立即删除临时暂存目录，再经 `SCM_RIGHTS` 将只读文件描述符传回客户端；客户端校验大小与 SHA-256 后以调用者归属、权限 `0600` 原子发布到目标路径。客户端中途断连时，服务端向子进程组发送 `SIGTERM`（超时升级 `SIGKILL`）以触发卸载与 loop 清理。以 `root` 运行（如 `sudo dotm installer build-image`）时沿用本地直跑路径；非 `root` 且无法连接 `/run/dotm/dotm.sock` 时报错返回退出码 `1`。
+- **特权代理与执行权限**：当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组（非 `root`）时，工作区读取、Ruby/ERB 求值、打包、基础布局校验与无密文登录预判（及初始密码采集）始终在调用账号下运行；特权阶段（读取 `/etc/dotm/.current/age.txt` 解密敏感密文、`channel.sh resolve` 与 `dotm` 包下载、资源准备及 `unshare`/`losetup`/`mkfs`/`mount`/`arch-chroot` 构建镜像）自动经 `/run/dotm/dotm.sock` 交由 `dotm.service`（`dotm __build-image`）执行，服务端透传自身环境中的 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`（大小写）及 `DOTM_ARCH_WORK_DIR`/`DOTM_ARCH_AUR_CACHE`。服务端完成构建后以 `O_RDONLY | O_NOFOLLOW` 打开镜像、立即删除临时暂存目录，再经 `SCM_RIGHTS` 将只读文件描述符传回客户端；客户端校验大小与 SHA-256 后以调用者归属、权限 `0600` 原子发布到目标路径。客户端中途断连时，服务端向子进程组发送 `SIGTERM`（超时升级 `SIGKILL`）以触发卸载与 loop 清理。以 `root` 运行（如 `sudo dotm installer image build`）时沿用本地直跑路径；非 `root` 且无法连接 `/run/dotm/dotm.sock` 时报错返回退出码 `1`。
 - **布局范围**：首版仅支持单块 GPT 磁盘布局，要求 1 号分区为固定容量的 FAT32 ESP（挂载 `/boot`）、2 号分区为 Linux 根分区（`btrfs`、`xfs` 或 `ext4`），支持 Btrfs 子卷、Snapper 及位于根分区之后（分区号 `> 2`）的声明附加分区；多盘、MBR、非 `(1, 2)` 的 ESP/根分区顺序、ESP `:remaining`、同时将根和附加分区设为 `:remaining`、同一非 swap 附加分区声明多个挂载点，以及将系统关键路径（`/etc`、`/usr`、`/var`、`/boot`、`/dev`、`/proc`、`/run`、`/sys`、`/tmp`、`/bin`、`/sbin`、`/lib`、`/lib64` 及其子路径）声明为延迟附加分区的布局在准备资源前拒绝。
 - **分区与扩容**：镜像内仅创建最小适配容量的 ESP 与根分区（根分区使用 GPT x86-64 root 类型 GUID `4f68bce3-e8cd-4db1-96e7-fbcaf984b709`）。首次启动复用 Arch 原生启用的 `systemd-repart.service`（不改动默认 `mkinitcpio` 钩子），按 `/etc/repart.d/20-root.conf`（`GrowFileSystem=yes`）自动将 GPT 备用头迁移到盘尾并扩容根分区，同时在 `/etc/fstab` 的 `/` 条目附加 `x-systemd.growfs` 触发 `systemd-growfs-root.service` 在线扩容根文件系统。声明的附加分区写入 `/etc/repart.d/30-*.conf`，使用 `PARTUUID` 与 `/etc/fstab` 对齐；已挂载的非 swap 附加分区（如 `/home`）额外写入 `CopyFiles=<挂载路径>:/`，在首启创建新分区时迁移构建期落盘数据，避免空白分区遮盖文件。镜像发布前会为这类挂载补齐尚不存在的来源目录，并保留已有目录内容与权限。同时附加 `/etc/systemd/system/systemd-repart.service.d/10-dotm-order.conf` 确保在 `local-fs-pre.target` 和 `swap.target` 前完成创建与格式化。
 - **磁盘绑定**：镜像中的 ESP 与根分区记录实际 UUID 和 PARTUUID。首启延迟创建的分区记录由 repart 采用的 PARTUUID，并暂时留空文件系统 UUID。日常应用在首启后按实际设备解析 UUID。
 - **引导与 NVRAM**：调用 `boot.py install/verify --no-variables` 安装 `systemd-boot`、`EFI/BOOT/BOOTX64.EFI` 回退文件及启动项，避免改动构建机自身的 UEFI NVRAM。
-- **私钥与登录**：工作区存在公钥且未传 `--no-identities` 时，默认与 `dotm installer build` 一致将私钥以 `root:root 0600` 写入镜像内 `/etc/dotm/.current/age.txt` 并给出安全提示；传 `--no-identities` 时跳过私钥写入，但配置若引用敏感密文则报错拒绝。若配置中不存在已设密码的可登录账户，经 `dotm.sock` 构建时先由客户端通过 `installer.py login-plan` 预判并在控制终端两次采集密码生成 sha512-crypt 哈希行随流传入，服务端校验文件属主、权限、账号与哈希格式后写入并复核；`root` 直跑且无预置哈希时直接在控制终端交互设置。
+- **私钥与登录**：工作区存在公钥且未传 `--no-identities` 时，默认与 `dotm installer script` 一致将私钥以 `root:root 0600` 写入镜像内 `/etc/dotm/.current/age.txt` 并给出安全提示；传 `--no-identities` 时跳过私钥写入，但配置若引用敏感密文则报错拒绝。若配置中不存在已设密码的可登录账户，经 `dotm.sock` 构建时先由客户端通过 `installer.py login-plan` 预判并在控制终端两次采集密码生成 sha512-crypt 哈希行随流传入，服务端校验文件属主、权限、账号与哈希格式后写入并复核；`root` 直跑且无预置哈希时直接在控制终端交互设置。
 - **冲突保留路径**：额外保留 `/etc/repart.d/` 和 `/etc/systemd/system/systemd-repart.service.d/`，避免主机声明与其冲突。
 
 <a id="write-image"></a>
 
 ## 通过 SSH 写入裸盘镜像
 
-`dotm installer write-image --image <镜像> --ssh <目标> --device <整盘> [--compression zstd|openssh|none] [--plan | --yes]` 在发起端打开 `build-image` 生成的 512 字节逻辑扇区 GPT raw 普通文件，通过 SSH 将镜像流式写入远端整盘。命令可在任意目录运行。`--ssh` 接收 OpenSSH 别名、主机名或 IP，可带 `user@`。`--device` 是远端整盘的绝对路径，可使用 `/dev/disk/by-id/` 下的整盘别名。
+`dotm installer image write <镜像> --ssh <目标> --device <整盘> [--compression zstd|openssh|none] [--dry-run | --yes]` 在发起端打开 `installer image build` 生成的 512 字节逻辑扇区 GPT raw 普通文件，通过 SSH 将镜像流式写入远端整盘。命令可在任意目录运行。`--ssh` 接收 OpenSSH 别名、主机名或 IP，可带 `user@`。`--device` 是远端整盘的绝对路径，可使用 `/dev/disk/by-id/` 下的整盘别名。
 
 远端从 Arch LiveCD 或 Linux 救援系统启动，需要 Python 3、util-linux 及 root SSH 登录或现有的 `sudo -n` 授权。发起端随 SSH 命令携带写入程序。三种传输模式如下。
 
@@ -126,6 +126,6 @@ LiveCD 安装器在已核验目标挂载上生成并复核带 dotm 围栏的 fst
 | `openssh` | 请求 OpenSSH 压缩，由 SSH 服务端协商。 |
 | `none` | 关闭 SSH 压缩，直接发送镜像字节。 |
 
-写盘前在同一 SSH 会话中以排他方式打开目标，核对整盘类型、占用情况、可写性、字节容量和逻辑扇区。展示目标、解析后的路径、容量、可用的型号和设备标识以及压缩模式后，默认通过本地控制终端输入解析后的路径确认。`--plan` 只读预检。`--yes` 跳过终端确认，仍执行预检。这两个选项互斥。
+写盘前在同一 SSH 会话中以排他方式打开目标，核对整盘类型、占用情况、可写性、字节容量和逻辑扇区。展示目标、解析后的路径、容量、可用的型号和设备标识以及压缩模式后，默认通过本地控制终端输入解析后的路径确认。`--dry-run` 只读预检。`--yes` 跳过终端确认，仍执行预检。这两个选项互斥。
 
 确认后从偏移零开始写入。写入期间约每秒向 stderr 报告已写入的未压缩字节数、向下取整的百分比和上次报告以来的写入速度（MiB/s）。接收完成时报告 100% 和接收写入阶段的平均速度，随后同步落盘。发送和接收的镜像字节数一致、压缩流完整、远端同步落盘且 SSH 成功退出时才报告成功。开始写入后发生传输、解压或设备错误时返回非零，磁盘可能只写入了部分数据。重新执行会从盘首开始。写入范围为镜像本身，首次引导后由镜像内的 `systemd-repart.service` 扩容。
