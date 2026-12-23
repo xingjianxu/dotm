@@ -1,17 +1,17 @@
-use std::env;
 use std::io::{self, Write};
 
 use clap::Args;
 use dotm::build::{self, BuildErrorKind};
 use dotm::bundle::Cache;
-use dotm::config::{self, ConfigPaths, Workspace};
+use dotm::config::{self, Workspace};
 use dotm::target::inspect::{
     InspectMode, InspectRequest, InspectResponse, MAX_HISTORY, PathDetail, StatusReport,
 };
 use serde::Serialize;
 
-use crate::inspect_cli::{self, Options, ProbeError, TargetResult};
+use crate::inspect_cli::{self, Options, ProbeError, TargetResult, config_exit_code};
 use crate::output::{Output, Tone, clean};
+use crate::runtime::RuntimeContext;
 
 #[derive(Args)]
 pub(super) struct StatusArgs {
@@ -34,7 +34,7 @@ struct Report {
     command: &'static str,
     exit_code: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
-    workspace_error: Option<&'static str>,
+    workspace_error: Option<String>,
     hosts: Vec<HostReport>,
 }
 
@@ -87,7 +87,7 @@ struct WorkspaceComparison {
     latest_cached_bundle_sha256: Option<String>,
 }
 
-pub(super) fn run(args: StatusArgs) -> io::Result<u8> {
+pub(super) fn run(args: StatusArgs, ctx: &RuntimeContext) -> io::Result<u8> {
     let request = InspectRequest {
         mode: InspectMode::Status,
         history_limit: usize::from(args.history.unwrap_or_default()),
@@ -95,36 +95,51 @@ pub(super) fn run(args: StatusArgs) -> io::Result<u8> {
         expected_recipient: None,
         identity_required: false,
     };
-    let settings = if args.no_workspace && args.options.hosts.is_empty() {
+    let skip_workspace = args.no_workspace
+        && !args.options.all()
+        && !(args.options.remote() && ctx.has_explicit_workspace());
+    let settings = if skip_workspace && !args.options.remote() {
         Ok(config::UserSettings::default())
     } else {
-        ConfigPaths::from_environment().and_then(|paths| paths.load_user())
+        ctx.user_settings()
     };
     let jobs = settings.as_ref().map_or(4, config::UserSettings::jobs);
     let workspace = settings.and_then(|settings| {
-        if args.no_workspace {
+        if skip_workspace {
             Ok(None)
         } else {
-            settings.workspace(&env::current_dir().map_err(config::Error::Io)?)
+            ctx.workspace(&settings)
         }
     });
-    let hosts = inspect_cli::inspect_targets(args.options.hosts, jobs, &request)
-        .into_iter()
-        .map(|result| host_report(result, workspace.as_ref().ok().and_then(Option::as_ref)))
-        .collect::<Vec<_>>();
+    let workspace_ref = workspace.as_ref().ok().and_then(Option::as_ref);
+    let comparison = if args.no_workspace {
+        None
+    } else {
+        workspace_ref
+    };
+    let mut workspace_error = workspace.as_ref().err().map(workspace_diagnostic);
+    let hosts = if args.options.remote() && workspace_error.is_some() {
+        Vec::new()
+    } else {
+        match args.options.targets(workspace_ref) {
+            Ok(targets) => inspect_cli::inspect_targets(targets, jobs, &request)
+                .into_iter()
+                .map(|result| host_report(result, comparison))
+                .collect(),
+            Err(error) => {
+                workspace_error = Some((config_exit_code(&error), clean(&error.to_string())));
+                Vec::new()
+            }
+        }
+    };
     let probe_code = hosts
         .iter()
         .map(|host| host.probe.exit_code())
         .max()
         .unwrap_or(0);
-    let (workspace_code, workspace_error) = match workspace {
-        Ok(_) => (0, None),
-        Err(config::Error::Invalid(_)) => (2, Some("用户 config.toml 无效")),
-        Err(config::Error::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
-            (3, Some("当前账号无权读取用户配置或工作区"))
-        }
-        Err(_) => (1, Some("无法读取用户配置或定位工作区")),
-    };
+    let (workspace_code, workspace_error) = workspace_error
+        .map(|(code, error)| (code, Some(error)))
+        .unwrap_or_default();
     let report = Report {
         schema_version: 1,
         command: "status",
@@ -136,8 +151,8 @@ pub(super) fn run(args: StatusArgs) -> io::Result<u8> {
     if args.options.json {
         inspect_cli::write_json(&mut out, &report)?;
     } else {
-        let ui = Output::new(args.options.color, args.verbose).with_icons(args.options.icons);
-        if let Some(error) = report.workspace_error {
+        let ui = Output::new(ctx.color, args.verbose).with_icons(ctx.icons);
+        if let Some(error) = &report.workspace_error {
             writeln!(out, "{}", ui.paint(Tone::Warn, error))?;
         }
         for (index, host) in report.hosts.iter().enumerate() {
@@ -148,6 +163,17 @@ pub(super) fn run(args: StatusArgs) -> io::Result<u8> {
         }
     }
     Ok(report.exit_code)
+}
+
+fn workspace_diagnostic(error: &config::Error) -> (u8, String) {
+    let message = match error {
+        config::Error::Invalid(_) => "用户 config.toml 无效",
+        config::Error::Io(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            "当前账号无权读取用户配置或工作区"
+        }
+        _ => "无法读取用户配置或定位工作区",
+    };
+    (config_exit_code(error), message.to_owned())
 }
 
 fn host_report(result: TargetResult, workspace: Option<&Workspace>) -> HostReport {

@@ -9,14 +9,15 @@ use dotm::config::WorkspaceSource;
 use serde::{Serialize, Serializer};
 
 use super::{
-    ChangeKind, EXCLUDE_CURRENT_PATHSPEC, GitRepo, MAX_DISPLAY_CHANGES, ProcessOutput, RepoError,
+    Change, EXCLUDE_CURRENT_PATHSPEC, GitRepo, MAX_DISPLAY_CHANGES, ProcessOutput, RepoError,
     check_current_not_tracked, check_toplevel, current_is_tracked, format_git_failure,
     in_progress_markers, io_error, is_current_path, is_permission_denied, parse_ahead_behind,
     parse_name_status_z, permissions, read_git_changes, read_plaintext_age_secret,
-    read_staged_paths, resolve_workspace, scan_plaintext_age_secrets, stderr_text, stdout_trimmed,
-    write_row,
+    read_staged_paths, report_changes, resolve_workspace, scan_plaintext_age_secrets, short_sha,
+    stderr_text, stdout_trimmed, write_row,
 };
-use crate::output::{self, Color, Output, Tone, clean};
+use crate::output::{self, HeadingIcon, Output, Tone, clean};
+use crate::runtime::RuntimeContext;
 
 #[derive(Args)]
 pub(crate) struct StatusArgs {
@@ -44,9 +45,6 @@ struct ReportArgs {
     /// 输出机器可读的 JSON
     #[arg(long)]
     json: bool,
-    /// 设置终端输出颜色
-    #[arg(long, value_enum, default_value = "auto")]
-    color: Color,
 }
 
 #[derive(Serialize)]
@@ -60,17 +58,11 @@ struct StatusReport {
     upstream: Option<String>,
     ahead: Option<usize>,
     behind: Option<usize>,
-    changes: Vec<StatusChange>,
+    changes: Vec<Change>,
     in_progress: Vec<&'static str>,
     current_tracked: bool,
     plaintext_age_secret_paths: Vec<String>,
     warnings: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct StatusChange {
-    path: String,
-    kind: ChangeKind,
 }
 
 #[derive(Serialize)]
@@ -102,24 +94,32 @@ fn serialize_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S:
     serializer.serialize_str(&path.to_string_lossy())
 }
 
-pub(super) fn run_status(args: &StatusArgs) -> io::Result<u8> {
+pub(super) fn run_status(args: &StatusArgs, ctx: &RuntimeContext) -> io::Result<u8> {
     report(
         &args.output,
+        ctx,
         "repo_status",
-        execute_status(args),
+        execute_status(args, ctx),
         write_status,
     )
 }
 
-pub(super) fn run_pull(args: &PullArgs) -> io::Result<u8> {
-    report(&args.output, "repo_pull", execute_pull(args), write_pull)
+pub(super) fn run_pull(args: &PullArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    report(
+        &args.output,
+        ctx,
+        "repo_pull",
+        execute_pull(args, ctx),
+        write_pull,
+    )
 }
 
 fn report<T: Serialize>(
     args: &ReportArgs,
+    ctx: &RuntimeContext,
     command: &str,
     result: Result<T, RepoError>,
-    write: impl FnOnce(&mut io::StdoutLock<'_>, Color, &T) -> io::Result<()>,
+    write: impl FnOnce(&mut io::StdoutLock<'_>, Output, &T) -> io::Result<()>,
 ) -> io::Result<u8> {
     match result {
         Ok(report) => {
@@ -144,7 +144,11 @@ fn report<T: Serialize>(
                 )?;
                 writeln!(stdout)?;
             } else {
-                write(&mut stdout, args.color, &report)?;
+                write(
+                    &mut stdout,
+                    Output::new(ctx.color, false).with_icons(ctx.icons),
+                    &report,
+                )?;
             }
             Ok(0)
         }
@@ -162,15 +166,15 @@ fn report<T: Serialize>(
                 )?;
                 writeln!(stdout)?;
             } else {
-                output::write_error(&mut io::stderr().lock(), args.color, &error.message)?;
+                output::write_error(&mut io::stderr().lock(), ctx.color, &error.message)?;
             }
             Ok(error.code)
         }
     }
 }
 
-fn execute_status(args: &StatusArgs) -> Result<StatusReport, RepoError> {
-    let workspace = resolve_workspace()?;
+fn execute_status(args: &StatusArgs, ctx: &RuntimeContext) -> Result<StatusReport, RepoError> {
+    let workspace = resolve_workspace(ctx)?;
     let git = GitRepo::new(workspace.root);
     let _lock = lock(&git.root, args.fetch, false)?;
     check_root(&git)?;
@@ -222,6 +226,8 @@ fn execute_status(args: &StatusArgs) -> Result<StatusReport, RepoError> {
     Ok(StatusReport {
         workspace: git.root,
         workspace_source: match workspace.source {
+            WorkspaceSource::CommandLine => "cli",
+            WorkspaceSource::Environment => "environment",
             WorkspaceSource::CurrentDirectory => "cwd",
             WorkspaceSource::Config => "user_config",
             WorkspaceSource::Installed => "system",
@@ -232,10 +238,7 @@ fn execute_status(args: &StatusArgs) -> Result<StatusReport, RepoError> {
         upstream: upstream.map(|upstream| upstream.label),
         ahead,
         behind,
-        changes: changes
-            .into_iter()
-            .map(|(path, kind)| StatusChange { path, kind })
-            .collect(),
+        changes: report_changes(changes),
         in_progress,
         current_tracked,
         plaintext_age_secret_paths,
@@ -243,8 +246,8 @@ fn execute_status(args: &StatusArgs) -> Result<StatusReport, RepoError> {
     })
 }
 
-fn execute_pull(args: &PullArgs) -> Result<PullReport, RepoError> {
-    let git = GitRepo::new(resolve_workspace()?.root);
+fn execute_pull(args: &PullArgs, ctx: &RuntimeContext) -> Result<PullReport, RepoError> {
+    let git = GitRepo::new(resolve_workspace(ctx)?.root);
     let _lock = lock(&git.root, true, !args.dry_run)?;
     check_root(&git)?;
     if !in_progress_markers(&git)?.is_empty() {
@@ -860,10 +863,9 @@ fn affected_hosts(paths: &[String]) -> Vec<String> {
 
 fn write_status(
     stdout: &mut io::StdoutLock<'_>,
-    color: Color,
+    ui: Output,
     report: &StatusReport,
 ) -> io::Result<()> {
-    let ui = Output::new(color, false);
     write_title(stdout, ui, "配置仓库状态", &report.workspace)?;
     let branch = match (&report.branch, &report.head) {
         (Some(branch), _) => branch.clone(),
@@ -872,6 +874,8 @@ fn write_status(
     };
     write_row(stdout, ui, "分支", &branch)?;
     let source = match report.workspace_source {
+        "cli" => "命令行 --workspace",
+        "environment" => "环境变量 DOTM_WORKSPACE",
         "cwd" => "当前工作区",
         "user_config" => "用户配置 repo",
         _ => "系统工作区",
@@ -917,12 +921,7 @@ fn write_status(
     Ok(())
 }
 
-fn write_pull(
-    stdout: &mut io::StdoutLock<'_>,
-    color: Color,
-    report: &PullReport,
-) -> io::Result<()> {
-    let ui = Output::new(color, false);
+fn write_pull(stdout: &mut io::StdoutLock<'_>, ui: Output, report: &PullReport) -> io::Result<()> {
     let title = if report.dry_run {
         "预演拉取"
     } else if report.updated {
@@ -971,15 +970,11 @@ fn write_pull(
     Ok(())
 }
 
-fn short_sha(sha: &str) -> &str {
-    sha.get(..7).unwrap_or(sha)
-}
-
 fn write_title(stdout: &mut impl Write, ui: Output, title: &str, path: &Path) -> io::Result<()> {
     writeln!(
         stdout,
         "{} {}",
-        ui.paint(Tone::Title, title),
+        ui.heading(HeadingIcon::Summary, title),
         ui.paint(Tone::Muted, format!("· {}", clean(&path.to_string_lossy()))),
     )
 }

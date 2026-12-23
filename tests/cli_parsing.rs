@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -13,6 +14,7 @@ fn dotm(root: &Path) -> Command {
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_CACHE_HOME", root.join("cache"))
+        .env_remove("DOTM_WORKSPACE")
         .stdin(Stdio::null());
     command
 }
@@ -101,7 +103,10 @@ fn subcommand_help_lists_only_its_public_arguments() {
     let help = successful_stdout(&get);
     assert!(help.contains("用法: dotm ports get"), "{help}");
     assert!(help.contains("--host") && help.contains("--json"), "{help}");
-    assert!(!help.contains("--color"), "{help}");
+    for global in ["--workspace", "--color", "--icons"] {
+        assert!(help.contains(global), "{help}");
+    }
+    assert!(!help.contains("--all"), "{help}");
 
     let set = run(workspace.path(), &["config", "set", "--help"]);
     let help = successful_stdout(&set);
@@ -273,10 +278,21 @@ fn unique_prefixes_resolve_commands_and_long_options_at_each_level() {
         successful_stdout(&canonical)
     );
     let report: Value = serde_json::from_str(successful_stdout(&abbreviated)).unwrap();
-    assert_eq!(report["command"], "ports get");
+    assert_eq!(report["command"], "ports_get");
     assert_eq!(report["host"], "lab");
     assert_eq!(report["name"], "sshd");
     assert_eq!(report["status"], "ok");
+
+    let with_global = run(
+        root,
+        &[
+            "ports", "--color", "never", "get", "sshd", "-H", "lab", "--json",
+        ],
+    );
+    assert_eq!(
+        successful_stdout(&with_global),
+        successful_stdout(&canonical)
+    );
 
     let abbreviated = run(root, &["pl", "--he"]);
     let canonical = run(root, &["plan", "--help"]);
@@ -395,9 +411,9 @@ fn local_host_values_take_precedence_over_option_syntax() {
         fs::write(root.join("hosts").join(format!("{host}.rb")), "").unwrap();
     }
 
-    let output = run(root, &["build", "--host", "--help"]);
+    let output = run(root, &["build", "--json", "--host", "--help"]);
     let report: Value = serde_json::from_str(successful_stdout(&output)).unwrap();
-    assert_eq!(report["host"], "--help");
+    assert_eq!(report["hosts"][0]["host"], "--help");
 
     let output = run(
         root,
@@ -578,4 +594,173 @@ fn exec_passes_program_arguments_as_raw_bytes() {
         assert!(output.stderr.is_empty(), "{output:?}");
         assert_eq!(output.stdout, b"\0two words\0-h\0--\0--host=lab\0\xff\0");
     }
+}
+
+#[test]
+fn explicit_workspace_overrides_environment_current_directory_and_configured_repo() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    for host in ["from-cli", "from-env", "from-cwd", "from-config"] {
+        let hosts = root.join(host).join("hosts");
+        fs::create_dir_all(&hosts).unwrap();
+        fs::write(hosts.join(format!("{host}.rb")), "").unwrap();
+    }
+    let cwd = root.join("from-cwd/subdir");
+    fs::create_dir(&cwd).unwrap();
+    let config = root.join("config/dotm");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!("repo = {:?}\n", root.join("from-config").to_str().unwrap()),
+    )
+    .unwrap();
+    let command = || {
+        let mut command = dotm(root);
+        command
+            .env("DOTM_WORKSPACE", root.join("from-env"))
+            .current_dir(&cwd);
+        command
+    };
+    let explicit = root.join("from-cli");
+    let explicit = explicit.to_str().unwrap();
+    for (command, args, expected) in [
+        (
+            command(),
+            &["-C", explicit, "check", "--json", "--all"][..],
+            "from-cli",
+        ),
+        (
+            command(),
+            &["check", "--workspace", explicit, "--json"],
+            "from-cli",
+        ),
+        (command(), &["check", "--json"], "from-env"),
+        (
+            {
+                let mut command = command();
+                command.env("DOTM_WORKSPACE", "");
+                command
+            },
+            &["check", "--json"],
+            "from-cwd",
+        ),
+        (
+            {
+                let mut command = command();
+                command.env_remove("DOTM_WORKSPACE").current_dir(root);
+                command
+            },
+            &["check", "--json"],
+            "from-config",
+        ),
+    ] {
+        let output = { command }.args(args).output().unwrap();
+        let report: Value = serde_json::from_str(successful_stdout(&output)).unwrap();
+        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["command"], "check");
+        assert_eq!(report["exit_code"], 0);
+        assert_eq!(report["hosts"].as_array().unwrap().len(), 1);
+        assert_eq!(report["hosts"][0]["host"], expected, "{report}");
+    }
+    for mut invalid in [
+        {
+            let mut command = command();
+            command.args(["--workspace", "missing", "check", "--json"]);
+            command
+        },
+        {
+            let mut command = command();
+            command
+                .args(["check", "--json"])
+                .env("DOTM_WORKSPACE", "missing");
+            command
+        },
+    ] {
+        let output = invalid.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["command"], "check");
+        assert_eq!(report["exit_code"], 2);
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("missing"),
+            "{output:?}"
+        );
+    }
+
+    // A valid explicit path wins even when the environment names an invalid one.
+    let output = command()
+        .args(["-C", explicit, "check", "--json"])
+        .env("DOTM_WORKSPACE", "missing")
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_str(successful_stdout(&output)).unwrap();
+    assert_eq!(report["hosts"][0]["host"], "from-cli");
+}
+
+#[test]
+fn all_and_host_conflicts_are_rejected_before_evaluation_or_ssh() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("hosts")).unwrap();
+    for host in ["lab", "-invalid-ssh-alias"] {
+        fs::write(
+            root.join(format!("hosts/{host}.rb")),
+            "File.write('evaluated', 'yes')\nraise 'invalid arguments must stop before evaluation'",
+        )
+        .unwrap();
+    }
+    let mock = root.join("ssh");
+    fs::write(&mock, "#!/bin/sh\n: > ssh-called\nexit 90\n").unwrap();
+    fs::set_permissions(mock, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(root.to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+
+    for command in [
+        "plan", "apply", "status", "doctor", "check", "build", "ports",
+    ] {
+        for args in [
+            &[command, "-H", "lab", "--all"][..],
+            &[command, "-H", "lab,,other"],
+            &[command, "-H", ",lab"],
+            &[command, "-H", "lab,"],
+        ] {
+            let output = dotm(root).env("PATH", &path).args(args).output().unwrap();
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let output = dotm(root)
+                .env("PATH", &path)
+                .args(args.iter().chain(std::iter::once(&"--json")))
+                .output()
+                .unwrap();
+            assert_host_selection_json_error(command, &output);
+        }
+    }
+    for args in [
+        &["apply", "-H", "lab", "-H", "--json"][..],
+        &["apply", "--all", "--json"],
+    ] {
+        let output = dotm(root).env("PATH", &path).args(args).output().unwrap();
+        assert_host_selection_json_error("apply", &output);
+    }
+    assert!(!root.join("evaluated").exists());
+    assert!(!root.join("ssh-called").exists());
+    assert!(!root.join("cache/dotm/bundles").exists());
+}
+
+fn assert_host_selection_json_error(command: &str, output: &Output) {
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.ends_with(b"\n"), "{output:?}");
+    assert_eq!(
+        std::str::from_utf8(&output.stdout).unwrap().lines().count(),
+        1,
+        "{output:?}"
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema_version"], 1, "{report}");
+    assert_eq!(report["command"], command, "{report}");
+    assert_eq!(report["exit_code"], 2, "{report}");
 }

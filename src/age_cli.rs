@@ -7,6 +7,7 @@ use dotm::secrets::workspace::{self, SecretItem, SecretWrite};
 use dotm::secrets::{self, management};
 
 use crate::cli::path_without_dash;
+use crate::runtime::RuntimeContext;
 
 #[derive(Subcommand)]
 pub(super) enum AgeCommand {
@@ -32,15 +33,15 @@ pub(super) enum AgeCommand {
     },
 }
 
-pub(super) fn run(command: AgeCommand) -> io::Result<u8> {
+pub(super) fn run(command: AgeCommand, ctx: &RuntimeContext) -> io::Result<u8> {
     let (path, method) = match &command {
         AgeCommand::Decrypt(options) => return decrypt(options),
         AgeCommand::Encrypt { path, from_file } => (path, SecretWrite::Set(from_file.as_deref())),
         AgeCommand::Edit { path, identity } => (path, SecretWrite::Edit(identity.as_deref())),
     };
-    let (workspace_path, _) = match crate::prepare_build(false) {
+    let (workspace_path, _) = match crate::prepare_build(false, ctx) {
         Ok(workspace) => workspace,
-        Err(error) => return crate::handle_config(Err(error)),
+        Err(error) => return crate::handle_config(Err(error), ctx.color),
     };
     workspace::write_secret(&workspace_path, path, method)?;
     Ok(0)

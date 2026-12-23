@@ -1,3 +1,6 @@
+#[path = "support/build_report.rs"]
+mod build_report;
+
 #[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
@@ -569,13 +572,16 @@ fn build_reuses_a_dual_credential_bundle_and_detects_rotation() {
         if without_ruby {
             cmd.env("PATH", "");
         }
-        let output = cmd.args(["build", "--host", "lab"]).output().unwrap();
+        let output = cmd
+            .args(["build", "--json", "--host", "lab"])
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        serde_json::from_slice(&output.stdout).unwrap()
+        build_report::single_bundle(&output)
     };
     let first = build(false);
     let cached = build(true);

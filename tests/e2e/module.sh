@@ -109,8 +109,8 @@ for host in dotm-control dotm-target; do
 done
 GUEST
 
-step 0 builds on_a 'dotm build --host dotm-control --host dotm-target'
-bundle=$(remote a "cd '$repo' && dotm build --host dotm-target | ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch(\"path\")'")
+step 0 builds on_a 'dotm build --json --host dotm-control --host dotm-target'
+bundle=$(remote a "cd '$repo' && dotm build --json --host dotm-target | ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch(\"hosts\").fetch(0).fetch(\"path\")'")
 remote a "cat '$bundle'" > "$out/module.dotm"
 frame "$out/module.dotm" > "$out/module.frame"
 step 4 legacy-rejects-module remote b '/var/tmp/issue65-old-dotm plan --bundle - --json' < "$out/module.frame"
@@ -143,11 +143,10 @@ step 0 repeat on_a 'dotm apply --host dotm-target --json'
 step 0 repeat-file remote b 'stat -c "%i %y" "$HOME/module-settings"'
 diff <(tail -n 1 "$out/verify-b.stdout") "$out/repeat-file.stdout"
 
-step 0 rebuild on_a 'printf "new template\n" >> modules/shared/settings.erb; dotm build --host dotm-target'
-before=$(sed -n '2p' "$out/builds.stdout")
-after=$(cat "$out/rebuild.stdout")
-if [[ $(printf '%s' "$before" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])') == \
-      $(printf '%s' "$after" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])') ]]; then
+step 0 rebuild on_a 'printf "new template\n" >> modules/shared/settings.erb; dotm build --json --host dotm-target'
+before=$(python3 -c 'import json, sys; print(next(host["sha256"] for host in json.load(sys.stdin)["hosts"] if host["host"] == "dotm-target"))' < "$out/builds.stdout")
+after=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["sha256"])' < "$out/rebuild.stdout")
+if [[ $before == "$after" ]]; then
     echo 'Module template change did not invalidate the build cache' >&2
     exit 1
 fi

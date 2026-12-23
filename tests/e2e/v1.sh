@@ -122,8 +122,8 @@ mkdir hosts
 printf '%s\n' 'file "/var/tmp/dotm-v1-read", content: File.read("./value")' > hosts/lab.rb
 for label in first second; do
     printf %s "$label" > value
-    dotm build --host lab > "$label.json"
-    archive=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])' < "$label.json")
+    dotm build --json --host lab > "$label.json"
+    archive=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$label.json")
     digest=$(sha256sum value | cut -d ' ' -f1)
     bsdtar -xOf "$archive" "blobs/$digest" | cmp - value
     cat "$label.json"
@@ -133,8 +133,8 @@ import json
 from pathlib import Path
 
 first, second = (json.loads(Path(label + ".json").read_text()) for label in ("first", "second"))
-assert first["sha256"] != second["sha256"]
-assert first["workspace_fingerprint"] != second["workspace_fingerprint"]
+assert first["hosts"][0]["sha256"] != second["hosts"][0]["sha256"]
+assert first["hosts"][0]["workspace_fingerprint"] != second["hosts"][0]["workspace_fingerprint"]
 PYTHON
 GUEST
 }

@@ -142,7 +142,7 @@ action 'user-initialize', watch: '~/.dotm-c1/input', on_install: :run,
 RUBY
 
 build_bundle() {
-    "$initiator_dotm" build --host "${2:-lab}" > "$work/$1.json"
+    "$initiator_dotm" build --json --host "${2:-lab}" > "$work/$1.json"
     readarray -t build_info < <(python -c 'import json, sys; d=json.load(sys.stdin); print(d["path"]); print(d["sha256"])' < "$work/$1.json")
 }
 build_bundle bundle

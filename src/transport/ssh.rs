@@ -61,10 +61,10 @@ pub fn batch_command(alias: &str, address: Option<IpAddr>) -> io::Result<Command
 }
 
 /// Connect to a known host without changing host keys or opening local sockets.
-pub fn inspect_command(alias: &str) -> io::Result<Command> {
+pub fn inspect_command(alias: &str, address: Option<IpAddr>) -> io::Result<Command> {
     command_with_prompts(
         alias,
-        None,
+        address,
         false,
         &[
             "-o",

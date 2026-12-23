@@ -17,8 +17,9 @@ use dotm::target::{
 };
 use dotm::transport::{self, Frame};
 
-use crate::cli::nonempty_without_dash;
+use crate::cli::HostSelectorArgs;
 use crate::output::{self, Color, IconMode, Output, clean};
+use crate::runtime::RuntimeContext;
 
 mod remote;
 mod render;
@@ -28,22 +29,15 @@ mod withdrawal;
 use render::Phase;
 use withdrawal::Terminal;
 
-const OPTIONS: &str = "[--host <名称> ...] [--json] [--verbose] [--color auto|always|never] [--icons auto|unicode|emoji|ascii|never] [--bundle <SHA-256或路径|->] [--strict-bundle]";
+const OPTIONS: &str = "[-H <名称> ... | --all] [--json] [--verbose] [--color auto|always|never] [--icons auto|unicode|emoji|ascii|never] [--bundle <SHA-256或路径|->] [--strict-bundle]";
 
 #[derive(Args)]
 pub(super) struct PlanArgs {
-    /// 选择目标主机，可重复指定多个主机
-    #[arg(long = "host", value_name = "NAME", value_parser = nonempty_without_dash)]
-    hosts: Vec<String>,
+    #[command(flatten)]
+    hosts: HostSelectorArgs,
     /// 输出机器可读的 JSON
     #[arg(long)]
     json: bool,
-    /// 设置终端输出颜色
-    #[arg(long, value_enum, default_value = "auto")]
-    color: Color,
-    /// 设置文本报告的标题图标
-    #[arg(long, value_enum, default_value = "auto")]
-    icons: IconMode,
     /// 展开未变更资源、差异详情和声明来源
     #[arg(long)]
     verbose: bool,
@@ -64,7 +58,7 @@ pub(super) struct PlanArgs {
 struct Options<'a> {
     selector: Option<BundleSelector<'a>>,
     strict_bundle: bool,
-    hosts: Vec<&'a str>,
+    hosts: &'a HostSelectorArgs,
     stdin: bool,
     host_probe: bool,
     withdrawal_preflight: bool,
@@ -91,6 +85,7 @@ struct WorkspaceRequest<'a> {
     apply: bool,
     state: &'a StatePaths,
     output: Output,
+    ctx: &'a RuntimeContext,
 }
 
 #[derive(Default)]
@@ -161,6 +156,7 @@ impl Outcome {
 struct Report<'a, Host> {
     schema_version: u32,
     command: &'static str,
+    exit_code: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     install_id: Option<&'a str>,
     hosts: Vec<Host>,
@@ -297,27 +293,42 @@ pub(super) fn install() -> io::Result<u8> {
     Ok(outcome.exit_code)
 }
 
-pub(super) fn run(options: &PlanArgs, apply: bool) -> io::Result<u8> {
-    run_target(options.resolve(), apply, options.json)
+pub(super) fn run(options: &PlanArgs, apply: bool, ctx: &RuntimeContext) -> io::Result<u8> {
+    run_target(
+        options.resolve(ctx).map(|options| (options, ctx)),
+        apply,
+        options.json,
+    )
 }
 
 pub(super) fn usage_error(apply: bool, json: bool) -> io::Result<u8> {
     run_target(Err(()), apply, json)
 }
 
-fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::Result<u8> {
+fn run_target(
+    parsed: Result<(Options<'_>, &RuntimeContext), ()>,
+    apply: bool,
+    json: bool,
+) -> io::Result<u8> {
     let command = if apply { "apply" } else { "plan" };
     let mut outcome = Outcome::default();
     let mut report_apply = apply;
     let mut stderr = io::stderr().lock();
     let mut stdout = io::stdout().lock();
     let state = StatePaths::default();
-    let ui = parsed
-        .as_ref()
-        .map_or_else(|_| Output::new(Color::default(), false), Options::output);
-    let err_color = parsed.as_ref().map_or(Color::Auto, |o| o.color);
+    let ui = parsed.as_ref().map_or_else(
+        |_| Output::new(Color::default(), false),
+        |(options, _)| options.output(),
+    );
+    let err_color = if json {
+        Color::Never
+    } else {
+        parsed
+            .as_ref()
+            .map_or(Color::Auto, |(options, _)| options.color)
+    };
     match parsed {
-        Ok(options) if !options.hosts.is_empty() => {
+        Ok((options, ctx)) if options.hosts.all || !options.hosts.hosts.is_empty() => {
             let mut terminal = apply.then(Terminal::open).flatten();
             return remote::run(
                 options,
@@ -326,9 +337,10 @@ fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::R
                 &mut stdout,
                 &mut stderr,
                 ui,
+                ctx,
             );
         }
-        Ok(options) if options.stdin => {
+        Ok((options, _)) if options.stdin => {
             if !nix::unistd::geteuid().is_root() {
                 match dotm::daemon::Client::connect() {
                     Ok(Some(client)) => {
@@ -454,12 +466,13 @@ fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::R
                 }
             }
         }
-        Ok(options) => {
+        Ok((options, ctx)) => {
             let request = WorkspaceRequest {
                 options,
                 apply,
                 state: &state,
                 output: ui,
+                ctx,
             };
             // A privileged child reports the received bytes. Only the initiator
             // knows how the explicit workspace selector resolved.
@@ -512,7 +525,11 @@ fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::R
 }
 
 impl PlanArgs {
-    fn resolve(&self) -> Result<Options<'_>, ()> {
+    pub fn receives_bundle(&self) -> bool {
+        self.bundle.as_deref() == Some(Path::new("-"))
+    }
+
+    fn resolve(&self, ctx: &RuntimeContext) -> Result<Options<'_>, ()> {
         let (stdin, selector) = match self.bundle.as_deref() {
             Some(path) if path == Path::new("-") => (true, None),
             Some(path) => {
@@ -529,7 +546,7 @@ impl PlanArgs {
             }
             None => (false, None),
         };
-        if stdin && (self.strict_bundle || !self.hosts.is_empty())
+        if stdin && (self.strict_bundle || self.hosts.all || !self.hosts.hosts.is_empty())
             || !stdin
                 && (self.host_probe
                     || self.withdrawal_preflight
@@ -540,25 +557,23 @@ impl PlanArgs {
         Ok(Options {
             selector,
             strict_bundle: self.strict_bundle,
-            hosts: self.hosts.iter().map(String::as_str).collect(),
+            hosts: &self.hosts,
             stdin,
             host_probe: self.host_probe,
             withdrawal_preflight: self.withdrawal_preflight,
             json: self.json,
-            color: self.color,
-            icons: self.icons,
+            color: ctx.color,
+            icons: ctx.icons,
             verbose: self.verbose,
             local_output_width: self.local_output_width,
         })
     }
 }
 
-fn workspace() -> Result<(config::Settings, std::path::PathBuf), config::Error> {
-    let settings = ConfigPaths::from_environment()?.load()?;
-    let cwd = env::current_dir().map_err(config::Error::Io)?;
-    let workspace = settings
-        .user
-        .workspace(&cwd)?
+fn workspace(ctx: &RuntimeContext) -> Result<(config::Settings, PathBuf), config::Error> {
+    let settings = ctx.settings()?;
+    let workspace = ctx
+        .workspace(&settings.user)?
         .ok_or(config::Error::NoWorkspace)?;
     Ok((settings, workspace.root))
 }
@@ -574,8 +589,9 @@ fn run_workspace(
         apply,
         state,
         output,
+        ctx,
     } = request;
-    let (settings, root) = match workspace() {
+    let (settings, root) = match workspace(ctx) {
         Ok(value) => value,
         Err(error) => {
             outcome.failure(error.exit_code(), error);
@@ -1024,6 +1040,7 @@ fn write_report(
     let mut report = Report {
         schema_version: 1,
         command,
+        exit_code: outcome.exit_code,
         install_id,
         hosts: Vec::new(),
         incomplete_reasons: &[],

@@ -57,7 +57,7 @@ stage_install() {
     write_host <<'RUBY'
 use_module "dev/js"
 RUBY
-    record 0 initial-build on_a 'dotm build --host lab'
+    record 0 initial-build on_a 'dotm build --json --host lab'
     for role in a b; do
         record 0 "$role-plan" run_dotm "$role" plan
         jq -e '.hosts[0] | (.packages.official | contains(["nodejs","npm","typescript",
@@ -82,7 +82,7 @@ GUEST
     record 0 b-install run_dotm b apply </dev/null || failed=1
     wait "$first" || failed=1
     (( failed == 0 ))
-    jq -es --arg sha "$(jq -er .sha256 "$out/initial-build.stdout")" \
+    jq -es --arg sha "$(jq -er '.hosts[0].sha256' "$out/initial-build.stdout")" \
         'all(.[]; .hosts[0].bundle_sha256 == $sha)' "$out"/{a,b}-{plan,install}.stdout >/dev/null
 }
 

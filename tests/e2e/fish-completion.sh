@@ -13,6 +13,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 export XDG_CONFIG_HOME=$scratch/config XDG_DATA_HOME=$scratch/data XDG_CACHE_HOME=$scratch/cache
 export DOTM_COMPLETION_SENTINEL=$scratch/evaluated
+unset DOTM_WORKSPACE
 mkdir -p "$XDG_CONFIG_HOME/dotm"
 workspace=$scratch/workspace
 fallback=$scratch/fallback
@@ -61,6 +62,13 @@ expect_candidates() {
     shift
     expected=$(printf '%s\n' "$@" | LC_ALL=C sort)
     actual=$(complete_at "$line" | LC_ALL=C sort)
+    if [[ $line == *' --' && $line != 'dotm --' ]]; then
+        for option in --color --icons --workspace; do
+            if ! grep -Fxq -- "$option" <<<"$expected"; then
+                actual=$(grep -Fxv -- "$option" <<<"$actual" || true)
+            fi
+        done
+    fi
     if [[ $actual != "$expected" ]]; then
         printf 'Fish candidates for %q\nExpected:\n%s\nReceived:\n%s\n' "$line" "$expected" "$actual" >&2
         return 1
@@ -87,10 +95,10 @@ reject_candidate() {
 
 cd "$workspace"
 expect_candidates 'dotm ' age apply build builtin check config diff disk doctor env import init installer key plan ports pull repo status
-expect_candidates 'dotm --' --help --version
+expect_candidates 'dotm --' --color --help --icons --version --workspace
 expect_candidates 'dotm p' plan ports pull
 expect_candidates 'dotm p --'
-expect_candidates 'dotm pl --' --bundle --color --help --host --icons --json --verbose
+expect_candidates 'dotm pl --' --all --bundle --color --help --host --icons --json --verbose
 expect_candidates 'dotm pl --h' --help --host
 reject_candidate 'dotm pl --h ' lab
 expect_candidates 'dotm po ' get
@@ -102,7 +110,7 @@ expect_candidates 'dotm pl --co au' auto
 expect_candidates 'dotm pl --co=au' --co=auto
 expect_candidates 'dotm ins bu --'
 expect_candidates 'dotm ins build --' --help --host --identity --mirror --no-identities --offline --output
-expect_candidates 'dotm build --' --color --help --host --icons --json
+expect_candidates 'dotm build --' --all --color --help --host --icons --json
 expect_candidates 'dotm disk ' generate prepare-packages provision
 expect_candidates 'dotm disk --' --help
 expect_candidates 'dotm disk generate --' --arch-packages --help --host --output
@@ -155,12 +163,12 @@ reject_candidate 'dotm installer write-image --yes --' --plan
 for command in plan apply diff pull import; do
     reject_candidate "dotm $command --" --sudo
 done
-expect_candidates 'dotm plan --' --bundle --color --help --host --icons --json --verbose
-expect_candidates 'dotm st --' --color --help --history --host --icons --json --no-workspace --verbose
-expect_candidates 'dotm status --history 2 --' --color --host --icons --json --no-workspace --verbose
+expect_candidates 'dotm plan --' --all --bundle --color --help --host --icons --json --verbose
+expect_candidates 'dotm st --' --all --color --help --history --host --icons --json --no-workspace --verbose
+expect_candidates 'dotm status --history 2 --' --all --color --host --icons --json --no-workspace --verbose
 require_candidate 'dotm status --history --' --verbose
 expect_candidates 'dotm status --host lab --host ' lab lab-link lab-nested
-expect_candidates 'dotm do --' --color --help --host --icons --json --strict
+expect_candidates 'dotm do --' --all --color --help --host --icons --json --strict
 expect_candidates 'dotm doctor --host=la' --host=lab --host=lab-link --host=lab-nested
 reject_candidate 'dotm doctor --strict --' --strict
 expect_candidates 'dotm diff --' --help --host --json
@@ -179,8 +187,8 @@ done
 expect_candidates 'dotm pull --dry-run --delete --allow-shared --secret --' --host --json
 expect_candidates 'dotm ports ' get
 reject_candidate 'dotm ports --host lab ' get
-expect_candidates 'dotm ports --' --color --help --host --json
-expect_candidates 'dotm ports --json --' --color --host
+expect_candidates 'dotm ports --' --all --color --help --host --json
+expect_candidates 'dotm ports --json --' --all --color --host
 expect_candidates 'dotm ports --host get --' --color --host --json
 expect_candidates 'dotm ports get --' --help --host --json
 expect_candidates 'dotm ports get sshd --' --host --json
@@ -216,7 +224,7 @@ expect_candidates 'dotm buil --host=la'
 expect_candidates 'dotm build --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
 expect_candidates 'dotm ports --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
 expect_candidates 'dotm ports get --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
-expect_candidates 'dotm check --' --build --color --help --host --icons --json --strict
+expect_candidates 'dotm check --' --all --build --color --help --host --icons --json --strict
 expect_candidates 'dotm ch --ho la' lab lab-link lab-nested 'lab spaced'
 require_candidate 'dotm check --host lab --host -d' -dash
 reject_candidate 'dotm check --host ' broken
@@ -234,11 +242,11 @@ expect_candidates 'dotm builtin info --' --color --help --json --kind
 expect_candidates 'dotm builtin info --kind ' feature module
 require_candidate 'dotm builtin info network/ss' network/sshd
 require_candidate 'dotm builtin i ba' base
-expect_candidates 'dotm config ' set unset
-expect_candidates 'dotm config --' --help
-for action in set unset; do
-    expect_candidates "dotm config $action --" --help
-    for key in aur_user host jobs repo; do
+expect_candidates 'dotm config ' get set unset
+expect_candidates 'dotm config --' --help --json
+for action in get set unset; do
+    require_candidate "dotm config $action --" --help
+    for key in aur_user color confirm host icons jobs repo; do
         require_candidate "dotm config $action " "$key"
     done
 done
@@ -348,14 +356,14 @@ require_candidate 'dotm ini' init
 expect_candidates 'dotm in' init installer
 
 expect_candidates 'dotm repo ' pull push status
-expect_candidates 'dotm repo --' --help
-expect_candidates 'dotm repo push --' --color --dry-run --help --message --no-push
-expect_candidates 'dotm repo push -m "msg" --' --color --dry-run --no-push
+expect_candidates 'dotm repo --' --fetch --help --json
+expect_candidates 'dotm repo push --' --color --dry-run --help --json --message --no-push
+expect_candidates 'dotm repo push -m "msg" --' --color --dry-run --json --no-push
 expect_candidates 'dotm repo push --color ' always auto never
-expect_candidates 'dotm repo push --no-push --dry-run --' --color --message
+expect_candidates 'dotm repo push --no-push --dry-run --' --color --json --message
 expect_candidates 'dotm r p' pull push
 expect_candidates 'dotm r pu --'
-expect_candidates 'dotm r pus --' --color --dry-run --help --message --no-push
+expect_candidates 'dotm r pus --' --color --dry-run --help --json --message --no-push
 expect_candidates 'dotm r s --' --color --fetch --help --json
 expect_candidates 'dotm repo status --color ' always auto never
 expect_candidates 'dotm repo status --fetch --' --color --json
@@ -375,5 +383,37 @@ expect_candidates 'dotm build --host '
 rm -- "$XDG_CONFIG_HOME/dotm/config.toml"
 cd "$scratch"
 expect_candidates 'dotm import oth'
+# Global options work on either side of each command and are consumed as options,
+# leaving completion in the right command and workspace.
+for line in 'dotm --' 'dotm plan --' 'dotm repo status --' 'dotm builtin info --'; do
+    for option in --workspace --color --icons; do
+        require_candidate "$line" "$option"
+    done
+done
+require_candidate 'dotm -' -C
+require_candidate "dotm -C '$workspace' pl" plan
+require_candidate "dotm --workspace='$fallback' build -H " other
+require_candidate "dotm build -C '$fallback' -H " other
+(
+    export DOTM_WORKSPACE="$scratch/missing-workspace"
+    expect_candidates "dotm -C '$fallback' build -H " other
+)
+reject_candidate "dotm -C '$fallback' plan -H " lab
+expect_candidates "dotm -C '$workspace' plan -H lab,lab-n" lab,lab-nested
+require_candidate "dotm build -C '$workspace' -H lab,l" lab,lab-nested
+require_candidate 'dotm config get --' --json
+expect_candidates 'dotm config set color ' always auto never
+expect_candidates 'dotm config set icons ' ascii auto emoji never unicode
+expect_candidates 'dotm config set confirm ' false true
+require_candidate 'dotm builtin --' --kind
+require_candidate 'dotm builtin --' --json
+require_candidate 'dotm repo --' --fetch
+require_candidate 'dotm repo --' --json
+for command in apply build check doctor plan ports status; do
+    require_candidate "dotm $command --" --all
+    reject_candidate "dotm $command -H lab --" --all
+    reject_candidate "dotm $command --all --" --host
+done
+reject_candidate 'dotm ports get --' --all
 test ! -e "$DOTM_COMPLETION_SENTINEL"
 printf '%s\n' 'Fish completion checks passed.'

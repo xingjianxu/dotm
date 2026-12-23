@@ -36,8 +36,8 @@ dotm_target() {
 }
 build_stage() {
     local stage=$1
-    record 0 "$stage-build" on_a 'dotm build --host lab'
-    digest=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' "$out/$stage-build.stdout")
+    record 0 "$stage-build" on_a 'dotm build --json --host lab'
+    digest=$(jq -er '.hosts[0].sha256 | select(test("^[a-f0-9]{64}$"))' "$out/$stage-build.stdout")
 }
 check_digest() {
     jq -e --arg sha "$digest" '.hosts[0].bundle_sha256 == $sha' "$out/$1.stdout" >/dev/null
@@ -168,7 +168,7 @@ done
 
 record 0 withdraw-declaration on_a 'printf "# Withdraw builtin/base.\n" > hosts/lab.rb'
 build_stage withdraw
-archive=$(jq -er .path "$out/withdraw-build.stdout")
+archive=$(jq -er '.hosts[0].path' "$out/withdraw-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdraw.bundle"
 [[ $(sha256sum < "$out/withdraw.bundle" | cut -d' ' -f1) == "$digest" ]]
 size=$(wc -c < "$out/withdraw.bundle")

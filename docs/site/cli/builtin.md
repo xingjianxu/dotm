@@ -5,7 +5,7 @@
 ## 用法
 
 ```text
-dotm builtin list [--kind all|module|feature] [--scope system|user] [--filter <关键词>]
+dotm builtin [list] [--kind all|module|feature] [--scope system|user] [--filter <关键词>]
                   [--json] [--color auto|always|never]
 dotm builtin info <名称> [--kind module|feature] [--json] [--color auto|always|never]
 ```
@@ -16,7 +16,7 @@ dotm builtin info <名称> [--kind module|feature] [--json] [--color auto|always
 
 ### `list` {#list}
 
-列出可用的内置 `module` 和 `feature`，按名称排序。
+列出可用的内置 `module` 和 `feature`，按名称排序。省略 `list` 时仍可传入筛选选项。
 
 #### 选项
 
@@ -50,7 +50,7 @@ dotm builtin info <名称> [--kind module|feature] [--json] [--color auto|always
 
 ```bash
 # 列出所有系统级且与 ssh 相关的内置单元
-dotm builtin list --scope system --filter ssh
+dotm builtin --scope system --filter ssh
 
 # 以 JSON 查看某个内置 module 详情
 dotm builtin info network/sshd --kind module --json

@@ -143,7 +143,7 @@ for version in sys.argv[2:]:
               "bundle_size": len(payload), "delete_decisions": []}
     sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + payload)
 PYTHON
-initial_archive=$(on_a "dotm build --host lab | python -c 'import json, sys; print(json.load(sys.stdin)[\"path\"])'")
+initial_archive=$(on_a "dotm build --json --host lab | python -c 'import json, sys; print(json.load(sys.stdin)[\"hosts\"][0][\"path\"])'")
 before=$(remote admin-a "sha256sum '$db'; sudo -n stat -c '%y' /run/dotm/apply.lock")
 result 4 a-post-preflight-v2 on_a "python versions.py '$initial_archive' 3 2 | /usr/bin/dotm apply --bundle - --json --local-withdrawal-preflight"
 rg -F 'unsupported frame_version' "$out/a-post-preflight-v2.err"
@@ -261,8 +261,8 @@ header = {"frame_version": 1, "expect_sha256": old_digest if mode == "wrong-pack
           "delete_decisions": [{"path": item["path"], "action": "delete", "fingerprint": item["fingerprint"]}]}
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + payload)
 PYTHON
-on_a "dotm build --host lab > build.json"
-arc=$(on_a "python -c 'import json; print(json.load(open(\"build.json\"))[\"path\"])'")
+on_a "dotm build --json --host lab > build.json"
+arc=$(on_a "python -c 'import json; print(json.load(open(\"build.json\"))[\"hosts\"][0][\"path\"])'")
 for scope in a b; do
     consumer='/usr/bin/dotm apply --bundle - --json'
     if [[ $scope == b ]]; then consumer="ssh -T lab $consumer"; fi

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
@@ -8,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output as ProcessOutput, Stdio};
 
 use clap::{Args, Subcommand};
-use dotm::config::{self, ConfigPaths, SYSTEM_WORKSPACE, Workspace};
+use dotm::config::{self, SYSTEM_WORKSPACE, Workspace};
 use serde::Serialize;
 
-use crate::output::{self, Color, Output, Tone, clean, pad_right};
+use crate::output::{self, HeadingIcon, Output, Tone, clean, pad_right};
+use crate::runtime::RuntimeContext;
 
 mod permissions;
 mod sync;
@@ -31,8 +31,16 @@ const IN_PROGRESS_MARKERS: &[&str] = &[
     "BISECT_LOG",
 ];
 
+#[derive(Args)]
+pub(super) struct RepoArgs {
+    #[command(subcommand)]
+    command: Option<RepoCommand>,
+    #[command(flatten)]
+    status: sync::StatusArgs,
+}
+
 #[derive(Subcommand)]
-pub(super) enum RepoCommand {
+enum RepoCommand {
     /// 查看工作区 Git 状态和上游提交关系
     Status(sync::StatusArgs),
     /// 从当前分支的 Git 上游更新工作区
@@ -52,9 +60,9 @@ pub(super) struct PushArgs {
     /// 仅预览待提交/待推送内容，不修改索引、提交或远端
     #[arg(long = "dry-run")]
     pub dry_run: bool,
-    /// 设置终端输出颜色
-    #[arg(long, value_enum, default_value = "auto")]
-    pub color: Color,
+    /// 输出机器可读的 JSON
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -173,68 +181,124 @@ struct Upstream {
     ahead: usize,
 }
 
-pub(super) fn run(command: RepoCommand) -> io::Result<u8> {
-    match command {
-        RepoCommand::Status(args) => sync::run_status(&args),
-        RepoCommand::Pull(args) => sync::run_pull(&args),
-        RepoCommand::Push(args) => run_push(&args),
+pub(super) fn run(args: RepoArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    match args.command.unwrap_or(RepoCommand::Status(args.status)) {
+        RepoCommand::Status(args) => sync::run_status(&args, ctx),
+        RepoCommand::Pull(args) => sync::run_pull(&args, ctx),
+        RepoCommand::Push(args) => run_push(&args, ctx),
     }
 }
 
-fn run_push(args: &PushArgs) -> io::Result<u8> {
-    let mut stderr = io::stderr().lock();
-    match execute_push(args) {
-        Ok(report) => {
-            write_report(&mut io::stdout().lock(), args.color, &report)?;
-            Ok(0)
-        }
-        Err(error) => {
-            output::write_error(&mut stderr, args.color, &error.message)?;
-            Ok(error.code)
-        }
-    }
+#[derive(Serialize)]
+struct Change {
+    path: String,
+    kind: ChangeKind,
+}
+
+fn report_changes(changes: BTreeMap<String, ChangeKind>) -> Vec<Change> {
+    changes
+        .into_iter()
+        .map(|(path, kind)| Change { path, kind })
+        .collect()
+}
+
+#[derive(Serialize)]
+struct PushReport {
+    schema_version: u8,
+    command: &'static str,
+    workspace: Option<String>,
+    branch: Option<String>,
+    upstream: Option<String>,
+    dry_run: bool,
+    no_push: bool,
+    commit_sha: Option<String>,
+    message: Option<String>,
+    changes: Vec<Change>,
+    pushed: bool,
+    up_to_date: bool,
+    exit_code: u8,
+    error: Option<String>,
 }
 
 enum PushOutcome {
-    NothingToCommit {
-        workspace: PathBuf,
-        branch: String,
-        upstream: Option<String>,
-        no_push: bool,
-    },
-    DryRunPushOnly {
-        workspace: PathBuf,
-        branch: String,
-        upstream: String,
-        ahead: usize,
-    },
-    PushedOnly {
-        workspace: PathBuf,
-        branch: String,
-        upstream: String,
-        ahead: usize,
-    },
-    DryRunCommit {
-        workspace: PathBuf,
-        branch: String,
-        upstream: Option<String>,
-        message: String,
-        changes: BTreeMap<String, ChangeKind>,
-        ahead_after: Option<usize>,
-    },
-    Committed {
-        workspace: PathBuf,
-        branch: String,
-        upstream: Option<String>,
-        short_sha: String,
-        message: String,
-        file_count: usize,
-        pushed_commits: Option<usize>,
-    },
+    UpToDate,
+    PushOnly { ahead: usize },
+    Commit { ahead_after: Option<usize> },
 }
 
-fn execute_push(args: &PushArgs) -> Result<PushOutcome, RepoError> {
-    let workspace = resolve_workspace()?.root;
+impl PushReport {
+    fn new(args: &PushArgs) -> Self {
+        Self {
+            schema_version: 1,
+            command: "repo_push",
+            workspace: None,
+            branch: None,
+            upstream: None,
+            dry_run: args.dry_run,
+            no_push: args.no_push,
+            commit_sha: None,
+            message: None,
+            changes: Vec::new(),
+            pushed: false,
+            up_to_date: false,
+            exit_code: 0,
+            error: None,
+        }
+    }
+
+    fn write_json(&self) -> io::Result<()> {
+        let mut stdout = io::stdout().lock();
+        serde_json::to_writer(&mut stdout, self)?;
+        writeln!(stdout)
+    }
+}
+
+pub(super) fn report_context_error(args: &RepoArgs, error: &config::Error) -> io::Result<bool> {
+    let Some(RepoCommand::Push(push)) = &args.command else {
+        return Ok(false);
+    };
+    if !push.json {
+        return Ok(false);
+    }
+    let mut report = PushReport::new(push);
+    report.exit_code = error.exit_code();
+    report.error = Some(error.to_string());
+    report.message = push.message.clone();
+    report.write_json()?;
+    Ok(true)
+}
+
+fn run_push(args: &PushArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    let mut report = PushReport::new(args);
+    let outcome = execute_push(args, ctx, &mut report);
+    if let Err(error) = &outcome {
+        report.exit_code = error.code;
+        if !args.json {
+            output::write_error(&mut io::stderr().lock(), ctx.color, &error.message)?;
+            return Ok(report.exit_code);
+        }
+        report.error = Some(error.message.clone());
+    }
+    if args.json {
+        report.write_json()?;
+    } else if let Ok(outcome) = outcome {
+        write_report(
+            &mut io::stdout().lock(),
+            Output::new(ctx.color, false).with_icons(ctx.icons),
+            &report,
+            outcome,
+        )?;
+    }
+    Ok(report.exit_code)
+}
+
+fn execute_push(
+    args: &PushArgs,
+    ctx: &RuntimeContext,
+    report: &mut PushReport,
+) -> Result<PushOutcome, RepoError> {
+    let workspace = resolve_workspace(ctx)?.root;
+    report.workspace = Some(workspace.to_string_lossy().into_owned());
     let git = GitRepo::new(workspace.clone());
 
     let toplevel = check_toplevel(&git)?;
@@ -254,15 +318,19 @@ fn execute_push(args: &PushArgs) -> Result<PushOutcome, RepoError> {
         && let Some(shared) = permissions::SharedWorkspace::new(&git)?
     {
         let _lock = sync::lock(&git.root, true, false)?;
-        return shared.write_git(|| execute_push_in(args, &git));
+        return shared.write_git(|| execute_push_in(args, &git, report));
     }
-    execute_push_in(args, &git)
+    execute_push_in(args, &git, report)
 }
 
-fn execute_push_in(args: &PushArgs, git: &GitRepo) -> Result<PushOutcome, RepoError> {
-    let workspace = git.root.clone();
+fn execute_push_in(
+    args: &PushArgs,
+    git: &GitRepo,
+    report: &mut PushReport,
+) -> Result<PushOutcome, RepoError> {
     check_no_in_progress_op(git)?;
     let branch = read_branch(git)?;
+    report.branch = Some(branch.clone());
     let has_head = check_has_head(git)?;
     check_current_not_tracked(git)?;
 
@@ -271,9 +339,11 @@ fn execute_push_in(args: &PushArgs, git: &GitRepo) -> Result<PushOutcome, RepoEr
     } else {
         Some(read_upstream(git, &branch, has_head)?)
     };
+    report.upstream = upstream.as_ref().map(|upstream| upstream.label.clone());
 
     let changes = read_changes(git)?;
-    let secret_paths = scan_plaintext_age_secrets(&workspace, &changes)?;
+    let secret_paths = scan_plaintext_age_secrets(&git.root, &changes)?;
+    report.changes = report_changes(changes);
     if !secret_paths.is_empty() {
         return Err(RepoError::new(
             4,
@@ -284,25 +354,14 @@ fn execute_push_in(args: &PushArgs, git: &GitRepo) -> Result<PushOutcome, RepoEr
         ));
     }
 
-    if changes.is_empty() {
-        return handle_clean_workspace(git, args, workspace, branch, upstream);
+    if report.changes.is_empty() {
+        return handle_clean_workspace(git, report, upstream.as_ref());
     }
 
-    let change_paths: Vec<String> = changes.keys().cloned().collect();
-    let preview_message = args
-        .message
-        .clone()
-        .unwrap_or_else(|| default_commit_message(&change_paths));
-
+    let ahead_after = upstream.as_ref().map(|upstream| upstream.ahead + 1);
     if args.dry_run {
-        return Ok(PushOutcome::DryRunCommit {
-            workspace,
-            branch,
-            upstream: upstream.as_ref().map(|u| u.label.clone()),
-            message: preview_message,
-            changes,
-            ahead_after: upstream.as_ref().map(|u| u.ahead + 1),
-        });
+        report.message = Some(push_message(args, &report.changes));
+        return Ok(PushOutcome::Commit { ahead_after });
     }
 
     let add_out = git.output(&["add", "-A", "--", ".", EXCLUDE_CURRENT_PATHSPEC], true)?;
@@ -316,17 +375,13 @@ fn execute_push_in(args: &PushArgs, git: &GitRepo) -> Result<PushOutcome, RepoEr
     }
 
     ensure_current_unstaged(git, has_head)?;
-
-    let staged_paths = read_staged_paths(git)?;
-    if staged_paths.is_empty() {
-        return handle_clean_workspace(git, args, workspace, branch, upstream);
+    report.changes = report_changes(read_staged_changes(git)?);
+    if report.changes.is_empty() {
+        return handle_clean_workspace(git, report, upstream.as_ref());
     }
 
-    let commit_message = args
-        .message
-        .clone()
-        .unwrap_or_else(|| default_commit_message(&staged_paths));
-
+    let commit_message = push_message(args, &report.changes);
+    report.message = Some(commit_message.clone());
     let commit_out = git.output(&["commit", "-m", &commit_message], true)?;
     if !commit_out.status.success() {
         let stderr = stderr_text(&commit_out);
@@ -337,101 +392,56 @@ fn execute_push_in(args: &PushArgs, git: &GitRepo) -> Result<PushOutcome, RepoEr
         ));
     }
 
-    let short_sha = read_short_head(git)?;
-    let pushed_commits = if let Some(ref upstream) = upstream {
-        let push_out = git.push(&upstream.remote, &upstream.merge_ref)?;
-        if !push_out.status.success() {
-            let stderr = stderr_text(&push_out);
-            let code = push_failure_code(&stderr);
-            return Err(RepoError::new(
-                code,
-                format_git_failure(
-                    &format!("git push 失败（本地提交 {short_sha} 已保留）"),
-                    &push_out,
-                ),
-            ));
-        }
-        Some(upstream.ahead + 1)
-    } else {
-        None
-    };
+    let sha = read_head(git)?;
+    report.commit_sha = Some(sha.clone());
+    report.changes = report_changes(read_commit_changes(git, &sha)?);
+    if let Some(upstream) = upstream.as_ref() {
+        let context = format!("git push 失败（本地提交 {} 已保留）", short_sha(&sha));
+        push(git, upstream, &context)?;
+        report.pushed = true;
+    }
+    Ok(PushOutcome::Commit { ahead_after })
+}
 
-    Ok(PushOutcome::Committed {
-        workspace,
-        branch,
-        upstream: upstream.map(|u| u.label),
-        short_sha,
-        message: commit_message,
-        file_count: staged_paths.len(),
-        pushed_commits,
+fn push_message(args: &PushArgs, changes: &[Change]) -> String {
+    args.message.clone().unwrap_or_else(|| {
+        let paths: Vec<_> = changes.iter().map(|change| change.path.clone()).collect();
+        default_commit_message(&paths)
     })
 }
 
 fn handle_clean_workspace(
     git: &GitRepo,
-    args: &PushArgs,
-    workspace: PathBuf,
-    branch: String,
-    upstream: Option<Upstream>,
+    report: &mut PushReport,
+    upstream: Option<&Upstream>,
 ) -> Result<PushOutcome, RepoError> {
-    let Some(upstream) = upstream else {
-        return Ok(PushOutcome::NothingToCommit {
-            workspace,
-            branch,
-            upstream: None,
-            no_push: args.no_push,
-        });
+    let Some(upstream) = upstream.filter(|upstream| upstream.ahead != 0) else {
+        report.up_to_date = true;
+        return Ok(PushOutcome::UpToDate);
     };
-    if upstream.ahead == 0 {
-        return Ok(PushOutcome::NothingToCommit {
-            workspace,
-            branch,
-            upstream: Some(upstream.label),
-            no_push: false,
-        });
+    if !report.dry_run {
+        push(git, upstream, "git push 失败")?;
+        report.pushed = true;
     }
-    if args.dry_run {
-        return Ok(PushOutcome::DryRunPushOnly {
-            workspace,
-            branch,
-            upstream: upstream.label,
-            ahead: upstream.ahead,
-        });
-    }
-    let push_out = git.push(&upstream.remote, &upstream.merge_ref)?;
-    if !push_out.status.success() {
-        let stderr = stderr_text(&push_out);
-        let code = push_failure_code(&stderr);
-        return Err(RepoError::new(
-            code,
-            format_git_failure("git push 失败", &push_out),
-        ));
-    }
-    Ok(PushOutcome::PushedOnly {
-        workspace,
-        branch,
-        upstream: upstream.label,
+    Ok(PushOutcome::PushOnly {
         ahead: upstream.ahead,
     })
 }
 
-fn resolve_workspace() -> Result<Workspace, RepoError> {
-    let paths = ConfigPaths::from_environment()
-        .map_err(|error| RepoError::new(error.exit_code(), error.to_string()))?;
-    let user = paths
-        .load_user()
-        .map_err(|error| RepoError::new(error.exit_code(), error.to_string()))?;
-    let cwd = env::current_dir().map_err(|error| RepoError::new(1, error.to_string()))?;
-    let workspace = user
-        .workspace(&cwd)
-        .map_err(|error| RepoError::new(error.exit_code(), error.to_string()))?
-        .ok_or_else(|| {
-            RepoError::new(
-                config::Error::NoWorkspace.exit_code(),
-                config::Error::NoWorkspace.to_string(),
-            )
-        })?;
-    Ok(workspace)
+fn push(git: &GitRepo, upstream: &Upstream, context: &str) -> Result<(), RepoError> {
+    let out = git.push(&upstream.remote, &upstream.merge_ref)?;
+    if !out.status.success() {
+        let code = push_failure_code(&stderr_text(&out));
+        return Err(RepoError::new(code, format_git_failure(context, &out)));
+    }
+    Ok(())
+}
+
+fn resolve_workspace(ctx: &RuntimeContext) -> Result<Workspace, RepoError> {
+    let result = ctx
+        .user_settings()
+        .and_then(|user| ctx.workspace(&user)?.ok_or(config::Error::NoWorkspace));
+    result.map_err(|error| RepoError::new(error.exit_code(), error.to_string()))
 }
 
 fn check_toplevel(git: &GitRepo) -> Result<PathBuf, RepoError> {
@@ -759,6 +769,10 @@ fn ensure_current_unstaged(git: &GitRepo, has_head: bool) -> Result<(), RepoErro
 }
 
 fn read_staged_paths(git: &GitRepo) -> Result<Vec<String>, RepoError> {
+    Ok(read_staged_changes(git)?.into_keys().collect())
+}
+
+fn read_staged_changes(git: &GitRepo) -> Result<BTreeMap<String, ChangeKind>, RepoError> {
     let out = git.output(&["diff", "--cached", "--name-status", "-z"], false)?;
     if !out.status.success() {
         return Err(RepoError::new(
@@ -766,37 +780,66 @@ fn read_staged_paths(git: &GitRepo) -> Result<Vec<String>, RepoError> {
             format_git_failure("无法读取暂存区变更", &out),
         ));
     }
-    parse_name_status_z(&out.stdout)
+    parse_name_status_changes(&out.stdout)
+}
+
+fn read_commit_changes(
+    git: &GitRepo,
+    sha: &str,
+) -> Result<BTreeMap<String, ChangeKind>, RepoError> {
+    let out = git.output(
+        &[
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "-r",
+            "-M",
+            "--name-status",
+            "-z",
+            sha,
+        ],
+        false,
+    )?;
+    if !out.status.success() {
+        return Err(RepoError::new(
+            1,
+            format_git_failure("无法读取新提交的变更", &out),
+        ));
+    }
+    parse_name_status_changes(&out.stdout)
 }
 
 fn parse_name_status_z(bytes: &[u8]) -> Result<Vec<String>, RepoError> {
-    let mut paths = Vec::new();
+    Ok(parse_name_status_changes(bytes)?.into_keys().collect())
+}
+
+fn parse_name_status_changes(bytes: &[u8]) -> Result<BTreeMap<String, ChangeKind>, RepoError> {
+    let invalid_diff = || RepoError::new(1, "无法解析 git 文件差异");
+    let mut changes = BTreeMap::new();
     let mut parts = bytes.split(|&b| b == 0).filter(|slice| !slice.is_empty());
-    while let Some(status_bytes) = parts.next() {
-        let status = std::str::from_utf8(status_bytes)
-            .map_err(|_| RepoError::new(1, "无法解析 git diff --cached 输出"))?;
-        let Some(first) = parts.next() else {
-            return Err(RepoError::new(1, "无法解析 git diff --cached 输出"));
-        };
-        let path_bytes = if status.starts_with('R') || status.starts_with('C') {
-            parts
-                .next()
-                .ok_or_else(|| RepoError::new(1, "无法解析 git diff --cached 重命名条目"))?
+    while let Some(status) = parts.next() {
+        let first = parts.next().ok_or_else(invalid_diff)?;
+        let path = if matches!(status[0], b'R' | b'C') {
+            parts.next().ok_or_else(invalid_diff)?
         } else {
             first
         };
-        let path = std::str::from_utf8(path_bytes)
-            .map_err(|_| RepoError::new(1, "仓库包含非 UTF-8 路径，无法安全处理"))?
-            .to_owned();
-        paths.push(path);
+        let path = std::str::from_utf8(path)
+            .map_err(|_| RepoError::new(1, "仓库包含非 UTF-8 路径，无法安全处理"))?;
+        let kind = match status[0] {
+            b'A' | b'C' => ChangeKind::Added,
+            b'D' => ChangeKind::Deleted,
+            b'R' => ChangeKind::Renamed,
+            b'U' => ChangeKind::Conflict,
+            _ => ChangeKind::Modified,
+        };
+        changes.insert(path.to_owned(), kind);
     }
-    paths.sort();
-    paths.dedup();
-    Ok(paths)
+    Ok(changes)
 }
 
-fn read_short_head(git: &GitRepo) -> Result<String, RepoError> {
-    let out = git.output(&["rev-parse", "--short", "HEAD"], false)?;
+fn read_head(git: &GitRepo) -> Result<String, RepoError> {
+    let out = git.output(&["rev-parse", "--verify", "HEAD"], false)?;
     if !out.status.success() {
         return Err(RepoError::new(
             1,
@@ -804,6 +847,10 @@ fn read_short_head(git: &GitRepo) -> Result<String, RepoError> {
         ));
     }
     Ok(stdout_trimmed(&out))
+}
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
 }
 
 fn is_current_path(path: &str) -> bool {
@@ -977,53 +1024,46 @@ fn write_row(stdout: &mut impl Write, ui: Output, label: &str, value: &str) -> i
     )
 }
 
-fn write_report(stdout: &mut impl Write, color: Color, outcome: &PushOutcome) -> io::Result<()> {
-    let ui = Output::new(color, false);
+fn write_report(
+    stdout: &mut impl Write,
+    ui: Output,
+    report: &PushReport,
+    outcome: PushOutcome,
+) -> io::Result<()> {
+    let title = match outcome {
+        PushOutcome::UpToDate if report.no_push => "无需提交",
+        PushOutcome::UpToDate => "无需提交或推送",
+        PushOutcome::PushOnly { .. } if report.dry_run => "预演推送",
+        PushOutcome::PushOnly { .. } => "已推送",
+        PushOutcome::Commit { .. } if report.dry_run => "预演提交",
+        PushOutcome::Commit { .. } if report.pushed => "已提交并推送",
+        PushOutcome::Commit { .. } => "已提交",
+    };
+    let mark = if report.dry_run && !report.up_to_date {
+        ui.paint(Tone::Info, "·")
+    } else {
+        ui.paint(Tone::Good, "✓")
+    };
+    let workspace = report.workspace.as_deref().expect("successful workspace");
+    writeln!(
+        stdout,
+        "{mark} {} {}",
+        ui.heading(HeadingIcon::Summary, title),
+        ui.paint(Tone::Muted, format!("· {}", clean(workspace))),
+    )?;
+    write_row(
+        stdout,
+        ui,
+        "分支",
+        report.branch.as_deref().expect("successful branch"),
+    )?;
+    if let Some(upstream) = &report.upstream {
+        write_row(stdout, ui, "上游", upstream)?;
+    }
+
     match outcome {
-        PushOutcome::NothingToCommit {
-            workspace,
-            branch,
-            upstream,
-            no_push,
-        } => {
-            let title = if *no_push {
-                "无需提交"
-            } else {
-                "无需提交或推送"
-            };
-            writeln!(
-                stdout,
-                "{} {} {}",
-                ui.paint(Tone::Good, "✓"),
-                ui.paint(Tone::Title, title),
-                ui.paint(
-                    Tone::Muted,
-                    format!("· {}", clean(&workspace.to_string_lossy()))
-                ),
-            )?;
-            write_row(stdout, ui, "分支", branch)?;
-            if let Some(upstream) = upstream {
-                write_row(stdout, ui, "上游", upstream)?;
-            }
-        }
-        PushOutcome::DryRunPushOnly {
-            workspace,
-            branch,
-            upstream,
-            ahead,
-        } => {
-            writeln!(
-                stdout,
-                "{} {} {}",
-                ui.paint(Tone::Info, "·"),
-                ui.paint(Tone::Title, "预演推送"),
-                ui.paint(
-                    Tone::Muted,
-                    format!("· {}", clean(&workspace.to_string_lossy()))
-                ),
-            )?;
-            write_row(stdout, ui, "分支", branch)?;
-            write_row(stdout, ui, "上游", upstream)?;
+        PushOutcome::UpToDate => {}
+        PushOutcome::PushOnly { ahead } if report.dry_run => {
             write_row(
                 stdout,
                 ui,
@@ -1031,105 +1071,54 @@ fn write_report(stdout: &mut impl Write, color: Color, outcome: &PushOutcome) ->
                 &format!("将推送 {ahead} 个已有未推送提交"),
             )?;
         }
-        PushOutcome::PushedOnly {
-            workspace,
-            branch,
-            upstream,
-            ahead,
-        } => {
-            writeln!(
-                stdout,
-                "{} {} {}",
-                ui.paint(Tone::Good, "✓"),
-                ui.paint(Tone::Title, "已推送"),
-                ui.paint(
-                    Tone::Muted,
-                    format!("· {}", clean(&workspace.to_string_lossy()))
-                ),
-            )?;
-            write_row(stdout, ui, "分支", branch)?;
-            write_row(stdout, ui, "上游", upstream)?;
+        PushOutcome::PushOnly { ahead } => {
             write_row(stdout, ui, "推送", &format!("{ahead} 个提交"))?;
         }
-        PushOutcome::DryRunCommit {
-            workspace,
-            branch,
-            upstream,
-            message,
-            changes,
-            ahead_after,
-        } => {
-            writeln!(
+        PushOutcome::Commit { ahead_after } => {
+            let message = report.message.as_deref().expect("commit message");
+            if let Some(sha) = &report.commit_sha {
+                write_row(stdout, ui, "提交", &format!("{} {message}", short_sha(sha)))?;
+            } else {
+                if report.no_push {
+                    write_row(stdout, ui, "推送", "已跳过（--no-push）")?;
+                }
+                write_row(stdout, ui, "消息", message)?;
+            }
+            write_row(
                 stdout,
-                "{} {} {}",
-                ui.paint(Tone::Info, "·"),
-                ui.paint(Tone::Title, "预演提交"),
-                ui.paint(
-                    Tone::Muted,
-                    format!("· {}", clean(&workspace.to_string_lossy()))
-                ),
+                ui,
+                "变更",
+                &format!("{} 个文件", report.changes.len()),
             )?;
-            write_row(stdout, ui, "分支", branch)?;
-            match upstream {
-                Some(upstream) => write_row(stdout, ui, "上游", upstream)?,
-                None => write_row(stdout, ui, "推送", "已跳过（--no-push）")?,
-            }
-            write_row(stdout, ui, "消息", message)?;
-            write_row(stdout, ui, "变更", &format!("{} 个文件", changes.len()))?;
-            for (path, kind) in changes.iter().take(MAX_DISPLAY_CHANGES) {
-                writeln!(
-                    stdout,
-                    "    {} {}",
-                    ui.paint(kind.tone(), kind.symbol()),
-                    clean(path)
-                )?;
-            }
-            if changes.len() > MAX_DISPLAY_CHANGES {
-                writeln!(
-                    stdout,
-                    "    {}",
-                    ui.paint(
-                        Tone::Muted,
-                        format!("… 另有 {} 个文件", changes.len() - MAX_DISPLAY_CHANGES)
-                    )
-                )?;
+            if report.dry_run {
+                for Change { path, kind } in report.changes.iter().take(MAX_DISPLAY_CHANGES) {
+                    writeln!(
+                        stdout,
+                        "    {} {}",
+                        ui.paint(kind.tone(), kind.symbol()),
+                        clean(path)
+                    )?;
+                }
+                if report.changes.len() > MAX_DISPLAY_CHANGES {
+                    writeln!(
+                        stdout,
+                        "    {}",
+                        ui.paint(
+                            Tone::Muted,
+                            format!(
+                                "… 另有 {} 个文件",
+                                report.changes.len() - MAX_DISPLAY_CHANGES
+                            )
+                        )
+                    )?;
+                }
             }
             if let Some(ahead) = ahead_after {
-                write_row(stdout, ui, "计划", &format!("提交后将推送 {ahead} 个提交"))?;
-            }
-        }
-        PushOutcome::Committed {
-            workspace,
-            branch,
-            upstream,
-            short_sha,
-            message,
-            file_count,
-            pushed_commits,
-        } => {
-            let title = if pushed_commits.is_some() {
-                "已提交并推送"
-            } else {
-                "已提交"
-            };
-            writeln!(
-                stdout,
-                "{} {} {}",
-                ui.paint(Tone::Good, "✓"),
-                ui.paint(Tone::Title, title),
-                ui.paint(
-                    Tone::Muted,
-                    format!("· {}", clean(&workspace.to_string_lossy()))
-                ),
-            )?;
-            write_row(stdout, ui, "分支", branch)?;
-            if let Some(upstream) = upstream {
-                write_row(stdout, ui, "上游", upstream)?;
-            }
-            write_row(stdout, ui, "提交", &format!("{short_sha} {message}"))?;
-            write_row(stdout, ui, "变更", &format!("{file_count} 个文件"))?;
-            if let Some(pushed) = pushed_commits {
-                write_row(stdout, ui, "推送", &format!("{pushed} 个提交"))?;
+                if report.dry_run {
+                    write_row(stdout, ui, "计划", &format!("提交后将推送 {ahead} 个提交"))?;
+                } else {
+                    write_row(stdout, ui, "推送", &format!("{ahead} 个提交"))?;
+                }
             }
         }
     }

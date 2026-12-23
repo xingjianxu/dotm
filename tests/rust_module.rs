@@ -1,3 +1,6 @@
+#[path = "support/build_report.rs"]
+mod build_report;
+
 use std::fs;
 use std::process::Command;
 
@@ -315,13 +318,16 @@ fn rustup_bundle_is_reusable_without_ruby() {
         if cached {
             command.env("PATH", "");
         }
-        let output = command.args(["build", "--host", "lab"]).output().unwrap();
+        let output = command
+            .args(["build", "--json", "--host", "lab"])
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        serde_json::from_slice(&output.stdout).unwrap()
+        build_report::single_bundle(&output)
     };
     let first = cli(false);
     assert_eq!(first.sha256, cli(true).sha256);

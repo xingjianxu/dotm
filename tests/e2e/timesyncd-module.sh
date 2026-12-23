@@ -146,8 +146,8 @@ GUEST
 
 build_bundle() {
     local label=$1 archive
-    record 0 "$label-build" on_a 'dotm build --host lab'
-    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/$label-build.stdout")
+    record 0 "$label-build" on_a 'dotm build --json --host lab'
+    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/$label-build.stdout")
     on_a "cat -- $(printf '%q' "$archive")" > "$out/$label.bundle"
 }
 frame() {
@@ -158,7 +158,7 @@ import json
 import sys
 from pathlib import Path
 
-build = json.loads(Path(sys.argv[1]).read_text())
+build = json.loads(Path(sys.argv[1]).read_text())["hosts"][0]
 bundle = Path(sys.argv[2]).read_bytes()
 digest = hashlib.sha256(bundle).hexdigest()
 assert build["sha256"] == digest, build
@@ -270,7 +270,7 @@ record 0 b-apply root_guest b 'dotm apply --bundle - --json' < "$out/enabled.fra
 python3 - "$out/enabled-build.stdout" "$out/a-plan.stdout" "$out/a-apply.stdout" "$out/b-apply.stdout" <<'PY'
 import json
 import sys
-digest = json.load(open(sys.argv[1]))["sha256"]
+digest = json.load(open(sys.argv[1]))["hosts"][0]["sha256"]
 for path in sys.argv[2:]:
     host, = json.load(open(path))["hosts"]
     assert host["bundle_sha256"] == digest, host

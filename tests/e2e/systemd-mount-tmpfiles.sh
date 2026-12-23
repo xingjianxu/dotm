@@ -58,7 +58,7 @@ import json
 import sys
 from pathlib import Path
 
-bundle = json.load(sys.stdin)
+bundle = json.load(sys.stdin)["hosts"][0]
 payload = Path(bundle["path"]).read_bytes()
 header = {"frame_version": 1, "expect_sha256": bundle["sha256"], "bundle_size": len(payload), "delete_decisions": []}
 if len(sys.argv) == 2:
@@ -74,7 +74,7 @@ systemd.tmpfiles "dotm70-legacy.conf", scope: :system do
   entry "d", "/run/dotm70-legacy", mode: 0o755
 end
 RUBY
-record 0 legacy-frame on_a 'dotm build | python frame.py'
+record 0 legacy-frame on_a 'dotm build --json | python frame.py'
 record 4 legacy-reject remote admin-b 'sudo -n /var/tmp/dsl70-legacy/usr/bin/dotm apply --bundle - --json' < "$out/legacy-frame.stdout"
 rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject.*
 [[ $before == "$(root b 'find /etc/tmpfiles.d -name "*dotm70*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state/state.db ]]; then sha256sum /var/lib/dotm/state/state.db; fi')" ]]
@@ -195,7 +195,7 @@ assert candidate["path"].endswith("/dsl70 config/user-tmpfiles.d/dotm70-user.con
 print(json.dumps([{"path": candidate["path"], "fingerprint": candidate["fingerprint"], "action": "delete"}]))
 PY
     on_a 'cat > decisions.json' < "$out/decisions-$node.json"
-    record 0 "withdrawal-frame-$node" on_a 'dotm build | python frame.py decisions.json'
+    record 0 "withdrawal-frame-$node" on_a 'dotm build --json | python frame.py decisions.json'
     record 0 "withdraw-$node" remote "admin-$node" 'sudo -n dotm apply --bundle - --json' < "$out/withdrawal-frame-$node.stdout"
     record 0 "verify-withdrawn-$node" verify "$node" withdrawn
 done

@@ -79,8 +79,8 @@ RUBY
 }
 
 write_host '' 'anthropic: { api_key_secret: "@/secrets/anthropic.key.age" },'
-record 0 build on_a 'dotm build --host lab'
-bundle=$(jq -er '.path' "$out/build.stdout")
+record 0 build on_a 'dotm build --json --host lab'
+bundle=$(jq -er '.hosts[0].path' "$out/build.stdout")
 on_a "zstd -dc -- '$bundle'" > "$out/build.tar"
 record 0 preview plan
 jq -e '.hosts[0].changes[] | select(.path | endswith("/models.json")) |
@@ -88,7 +88,7 @@ jq -e '.hosts[0].changes[] | select(.path | endswith("/models.json")) |
       .attribute == "content" and .before == "redacted" and .after == "redacted")' \
     "$out/preview.stdout" > /dev/null
 record 0 initial apply
-jq -e --arg sha "$(jq -er '.sha256' "$out/build.stdout")" \
+jq -e --arg sha "$(jq -er '.hosts[0].sha256' "$out/build.stdout")" \
     '.hosts[0].bundle_sha256 == $sha' "$out/initial.stdout" > /dev/null
 record 0 installed remote b 'pacman -Q pi-coding-agent-bin python && pi --version'
 record 0 files as_user 'bash -s' <<'GUEST'
@@ -124,8 +124,8 @@ record 0 probe-remaining probe withdraw-one
 
 on_a 'echo "# Pi withdrawn" > hosts/lab.rb'
 record 0 withdrawn-plan plan
-record 0 withdrawn-build on_a 'dotm build --host lab'
-bundle=$(jq -er '.path' "$out/withdrawn-build.stdout")
+record 0 withdrawn-build on_a 'dotm build --json --host lab'
+bundle=$(jq -er '.hosts[0].path' "$out/withdrawn-build.stdout")
 on_a "cat -- '$bundle'" > "$out/withdrawn.bundle"
 python3 - "$out" "$account" > "$out/withdrawn.frame" <<'PY'
 import hashlib, json, sys

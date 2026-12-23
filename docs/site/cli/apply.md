@@ -5,7 +5,7 @@
 ## 用法
 
 ```text
-dotm apply [--host <NAME> ...] [--json] [--color auto|always|never]
+dotm apply [-H <NAME> ... | --all] [--json] [--color auto|always|never]
            [--icons auto|unicode|emoji|ascii|never] [--verbose]
            [--bundle <SHA256-OR-PATH> [--strict-bundle]]
 ```
@@ -15,13 +15,14 @@ dotm apply [--host <NAME> ...] [--json] [--color auto|always|never]
 - 自动为每台目标主机准备配置包（存在有效缓存时直接复用）。
 - 在目标机获取独占锁后重算计划，预检通过后展示本轮变更并执行。
 - 常规变更自动应用。在交互终端中遇到删除候选时，会逐项询问如何处理；非交互模式下按安全规则保留并报告。
-- 省略 `--host` 时操作本机（特权操作经由本机 `dotm.socket` 执行）；只要显式传入 `--host`，即使名称与本机相同，也会通过 SSH 连接目标机。
+- 省略主机选择时操作本机，特权操作经由本机 `dotm.socket` 执行。显式指定主机或使用 `--all` 时通过 SSH 连接，即使选中的名称与本机相同。
 
 ## 参数与选项
 
 | 选项 | 取值与默认 | 说明 |
 | --- | --- | --- |
-| `--host <NAME>` | 可重复 | 指定目标主机名，可重复传入以批量部署。并发数由用户级 `jobs` 控制（默认 `4`）。 |
+| `-H, --host <NAME>` | 可重复或逗号分隔 | 指定要部署的主机。并发上限由用户级 `jobs` 控制，默认 `4`。 |
+| `--all` | 与主机选项互斥 | 通过 SSH 部署到工作区中的全部主机。 |
 | `--json` | 开关 | 将无色机器可读 JSON 报告写入标准输出，诊断仍写入标准错误。 |
 | `--color <MODE>` | `auto`（默认）、`always`、`never` | 控制文本报告颜色。也可通过非空 `NO_COLOR` 环境变量关闭自动着色。 |
 | `--icons <MODE>` | `auto`（默认）、`unicode`、`emoji`、`ascii`、`never` | 控制文本报告的标题图标。 |
@@ -45,10 +46,10 @@ dotm apply
 dotm apply --host lab --verbose
 
 # 批量部署多台主机并输出 JSON
-dotm apply --host lab --host workstation --json
+dotm apply -H lab,workstation --json
 
 # 严格使用预先构建的配置包
-sha=$(dotm build --host lab --json | jq -r .sha256)
+sha=$(dotm build -H lab --json | jq -er ".hosts[0].sha256")
 dotm apply --host lab --bundle "$sha" --strict-bundle
 ```
 

@@ -8,7 +8,7 @@
 
 ### 找不到配置工作区或主机入口
 
-- **确认执行目录**。在包含 `hosts/` 或 `hosts.rb` 的配置仓库或其子目录下运行 `dotm`。在工作区之外，dotm 依次检查用户 `repo` 和 `/etc/dotm`。 [工作区查找顺序](./usage.md#workspace-discovery)
+- **确认执行目录**。用 `dotm -C <目录> config get repo` 读取目标路径。显式指定的工作区须包含 `hosts/` 或 `hosts.rb`。`DOTM_WORKSPACE` 非空时也会改变工作区选择。 [工作区查找顺序](./usage.md#workspace-discovery)
 - **核对当前生效配置**：运行 `dotm config`，查看 `repo` 和 `host` 的实际取值及来源。
 - **检查重复入口**：同一个名称不能同时存在单文件写法和目录写法（例如 `hosts/lab.rb` 与 `hosts/lab/host.rb`），只保留其中一份即可。
 
@@ -23,7 +23,7 @@
 
 ### 运行命令时意外走了 SSH，或连到了别的机器
 
-- **记住一条规则**：只要命令里带了 `--host <名称>`，dotm 一定会走 SSH，即使名称与本机相同。想操作本机请省略 `--host`。
+- `plan`、`apply`、`status` 和 `doctor` 在显式选中主机时通过 SSH 连接，即使选中了本机。直接操作本机时省略 `-H`、`--host` 和 `--all`。
 - **排查 SSH 解析**：先单独执行 `ssh <名称> dotm --version` 验证连通性；如果连到了意料之外的 IP，检查仓库根目录的 `hosts.rb` 是否为该别名配置了覆盖 IP。
 
 <a id="privilege-errors"></a>

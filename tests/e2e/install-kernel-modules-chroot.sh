@@ -71,8 +71,8 @@ import json
 import sys
 print('use_module "system/base", kernel_modules: ' + json.dumps(sys.argv[1:]))
 PY
-    record 0 "$label-build" "$initiator_dotm" build --host lab
-    readarray -t built < <(python -c 'import json, sys; d=json.load(sys.stdin); print(d["path"]); print(d["sha256"])' < "$work/$label-build.json")
+    record 0 "$label-build" "$initiator_dotm" build --json --host lab
+    readarray -t built < <(python -c 'import json, sys; d=json.load(sys.stdin)["hosts"][0]; print(d["path"]); print(d["sha256"])' < "$work/$label-build.json")
     [[ ${#built[@]} == 2 ]]
 }
 

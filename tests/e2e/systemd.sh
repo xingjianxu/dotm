@@ -190,7 +190,7 @@ for node in a b; do
 done
 manifest second no no
 record 0 withdrawal-plan plan_a
-on_a 'dotm build > withdrawal.bundle.json'
+on_a 'dotm build --json > withdrawal.bundle.json'
 python3 - "$out/withdrawal-plan.stdout" > "$out/confirm.json" <<'PY'
 import json, sys
 host = json.load(open(sys.argv[1]))['hosts'][0]
@@ -201,7 +201,7 @@ on_a 'cat > confirm.json' < "$out/confirm.json"
 on_a 'python -' <<'PY'
 import json
 from pathlib import Path
-bundle = json.loads(Path('withdrawal.bundle.json').read_text())
+bundle = json.loads(Path('withdrawal.bundle.json').read_text())['hosts'][0]
 bytes_ = Path(bundle['path']).read_bytes()
 header = {'frame_version': 1, 'expect_sha256': bundle['sha256'], 'bundle_size': len(bytes_), 'delete_decisions': json.loads(Path('confirm.json').read_text())}
 Path('withdrawal.raw').write_bytes(json.dumps(header).encode() + b'\n' + bytes_)

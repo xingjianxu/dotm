@@ -5,13 +5,13 @@
 ## 用法
 
 ```text
-dotm check [--host <NAME> ...] [--build] [--strict] [--json]
+dotm check [-H <NAME> ... | --all] [--build] [--strict] [--json]
            [--color auto|always|never] [--icons auto|unicode|emoji|ascii|never]
 ```
 
 ## 功能说明
 
-- 默认按名称检查工作区内所有逻辑主机；重复传入 `--host` 时仅对所选主机求值。
+- 默认按名称检查工作区内所有逻辑主机。传入 `-H` 或 `--host` 时仅对所选主机求值。
 - 全仓库检查时会列出未被任何主机引用的 `.age` 密文。
 - 检查 age 密文头部可确认格式和收件人类型（不验证实际收件人归属）。
 - 命令本身不写工作区，也不写入持久配置包缓存。由于求值会以当前账号执行工作区内的 Ruby 代码，请在可信的工作区运行。
@@ -20,7 +20,8 @@ dotm check [--host <NAME> ...] [--build] [--strict] [--json]
 
 | 选项 | 取值与默认 | 说明 |
 | --- | --- | --- |
-| `--host <NAME>` | 可重复 | 仅检查指定的逻辑主机名。省略时检查全部主机。 |
+| `-H, --host <NAME>` | 可重复或逗号分隔 | 仅检查指定的逻辑主机名。 |
+| `--all` | 与主机选项互斥 | 显式检查全部主机，与省略主机选择的行为相同。 |
 | `--build` | 开关 | 额外在内存中生成并校验完整的配置包，不写入持久缓存。 |
 | `--strict` | 开关 | 将告警计入失败，存在告警时返回退出码 `1`。 |
 | `--json` | 开关 | 输出 `schema_version: 1` 的 JSON 对象。 |
@@ -39,10 +40,10 @@ dotm check [--host <NAME> ...] [--build] [--strict] [--json]
 dotm check
 
 # 仅检查指定主机并校验内存构建的配置包
-dotm check --host lab --build
+dotm check -H lab --build
 
 # 在 CI 中将告警视为失败并输出 JSON
-dotm check --build --strict --json
+DOTM_WORKSPACE="$HOME/dotfiles" dotm check --all --build --strict --json
 ```
 
 ## 相关页面

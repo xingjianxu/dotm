@@ -84,7 +84,7 @@ sudo pacman -U ./dotm-*.pkg.tar.zst
 
 ## 查询内置配置
 
-运行 `dotm builtin list --filter ssh` 查找相关内置单元，用 `dotm builtin info network/sshd` 查看接口和调用示例。这两条命令可以在纯目标机运行。 [内置命令参考](./cli.md#builtin)
+运行 `dotm builtin --filter ssh` 查找相关内置单元，用 `dotm builtin info network/sshd` 查看接口和调用示例。这两条命令可以在纯目标机运行。 [内置命令参考](./cli.md#builtin)
 
 ## 配置仓库目录结构
 
@@ -131,26 +131,30 @@ Git 工作区在根 `.gitignore` 添加 `/.current/`，为 `/etc/dotm` 下的本
 
 ### dotm 如何定位配置仓库 {#workspace-discovery}
 
-dotm 按以下顺序查找工作区，选用第一个包含 `hosts/` 目录或 `hosts.rb` 文件的位置。
+dotm 按以下顺序查找工作区。可用的目录须包含 `hosts/` 或 `hosts.rb`。
 
-1. 从当前目录向上查找，优先选择最近的工作区。
-2. 检查当前账号配置的 `repo` 绝对路径。
-3. 检查安装器部署的 `/etc/dotm`。
+1. 用 `-C` 或 `--workspace` 显式指定目录。
+2. 使用非空的 `DOTM_WORKSPACE` 环境变量。
+3. 从当前目录向上查找最近的工作区。
+4. 检查当前账号配置的 `repo` 绝对路径。
+5. 检查安装器部署的 `/etc/dotm`。
 
-用 `dotm config` 查看实际路径和来源。要在工作区外优先使用自己的仓库，可以配置 `repo`。
+命令行或环境变量指定的目录无效时，dotm 返回 `2` 并停止查找。用 `dotm config` 查看实际路径和来源，或用 `dotm config get repo` 只读取路径。
 
 ```bash
+dotm -C /home/alice/dotfiles plan
+DOTM_WORKSPACE=/home/alice/dotfiles dotm check
 dotm config set repo /home/alice/dotfiles
 ```
 
-要同步工作区的上游提交，先用 `dotm repo status --fetch` 查看领先和落后状态，再用 `dotm repo pull --dry-run` 预览。工作区干净且可快进时，运行 `dotm repo pull` 更新文件，再运行 `dotm plan` 预览这次配置变更。 [配置仓库状态与拉取](./cli.md#repo-sync)
+要同步工作区的上游提交，先用 `dotm repo --fetch` 查看领先和落后状态，再用 `dotm repo pull --dry-run` 预览。工作区干净且可快进时，运行 `dotm repo pull` 更新文件，再运行 `dotm plan` 预览这次配置变更。 [配置仓库状态与拉取](./cli.md#repo-sync)
 
 > [!TIP]
 > 每次执行 `build`、`plan`、`apply`、`diff` 或 `pull` 时，dotm 都会直接读取磁盘上的当前文件——**未提交到 Git 的修改也会立即生效**，方便本地边改边测。
 
 ## 部署前检查配置工作区
 
-从工作区运行 `dotm check`，查看目录结构、Ruby 声明和密文格式检查结果。默认覆盖所有主机。修改一台主机时，可用 `dotm check --host lab` 聚焦该主机的求值。CI 可以运行 `dotm check --build --strict --json`，把完整配置包验证和告警纳入门禁。 [命令用法](./cli.md#check)
+从工作区运行 `dotm check`，查看目录结构、Ruby 声明和密文格式检查结果。默认覆盖所有主机，也可用 `--all` 显式选择。修改一台主机时，可用 `dotm check -H lab` 聚焦该主机的求值。CI 可以运行 `dotm check --build --strict --json`，把完整配置包验证和告警纳入门禁。 [命令用法](./cli.md#check)
 
 ## 统一设置服务和防火墙端口
 
@@ -170,7 +174,7 @@ use_module "network/sshd"
 
 ## 本机主机名匹配与主机绑定
 
-当你省略 `--host` 参数直接在本机运行 `dotm plan` 或 `dotm apply` 时，dotm 需要决定“这台机器应该套用 `hosts/` 里的哪份配置”。
+当你省略主机选择直接在本机运行 `dotm plan` 或 `dotm apply` 时，dotm 需要决定“这台机器应该套用 `hosts/` 里的哪份配置”。
 
 这里涉及三个概念，按下面的逻辑配合工作：
 
@@ -218,7 +222,7 @@ sudo usermod -aG dotm "$(id -un)"
 ## 通过 SSH 部署到远程主机
 
 > [!IMPORTANT]
-> 只要命令行里带了 `--host <名称>`，dotm **一定会通过 SSH 连接目标**——即使 `<名称>` 碰巧就是本机的名字。操作本机请直接省略 `--host`。
+> 对 `plan` 和 `apply`，显式指定主机或使用 `--all` 时通过 SSH 访问所选目标，即使其中有本机。要直接操作本机，省略主机选择。
 
 ### 1. 准备 SSH 连接
 
@@ -244,13 +248,14 @@ dotm plan --host lab
 dotm apply --host lab
 
 # 同时预览或部署多台主机
-dotm plan --host lab --host workstation
-dotm apply --host lab --host workstation
+dotm plan -H lab,workstation
+dotm apply -H lab -H workstation
 ```
 
 关于远程部署的几点说明：
 - **远程提权**：远端 dotm 连接目标机上的 `dotm.socket`。需要特权时，在目标机启用该 socket，并将 SSH 登录账号加入目标机的 `dotm` 组。 [本机特权服务](#privileged-socket)
-- **并发控制**：一次指定多个 `--host` 时，dotm 默认最多同时处理 4 台主机，并按你传入的顺序汇总结果。想改成逐台串行执行，可以运行 `dotm config set jobs 1`。
+- 用 `--all` 选择工作区中的全部主机。该选项与 `-H` 和 `--host` 互斥。
+- 批量操作默认最多同时处理 4 台主机，按选择顺序汇总结果。可用 `dotm config set jobs 1` 改为逐台执行。
 - **远程首次绑定**：远程主机首次 `apply` 通过预检后，会自动绑定你在 `--host` 里指定的逻辑主机名。
 
 用 `--verbose` 展开计划中的资源和声明来源。可用 `--icons emoji` 显示 Emoji 标题图标。批量任务的脚本可用 `--json` 读取每台主机的结果，并用进程退出码判断整批是否成功。 [颜色、图标与输出模式](./cli.md#report-output)
@@ -259,7 +264,7 @@ dotm apply --host lab --host workstation
 
 部署后运行 `dotm status --history` 回顾本机的应用记录。远程机器可从管理机使用 `dotm status --host lab` 查询。纯目标机上可加 `--no-workspace` 跳过本机工作区对照。
 
-遇到部署前提或权限问题时，运行 `dotm doctor` 检查本机，或用 `dotm doctor --host lab` 同时检查发起端和远程目标。两条命令只读取目标状态，纯目标端无需 Ruby。 [部署状态](./cli.md#status) [环境检查](./cli.md#doctor)
+遇到部署前提或权限问题时，运行 `dotm doctor` 检查本机，或用 `dotm doctor --host lab` 同时检查发起端和远程目标。两条命令只读取目标状态，纯目标端无需 Ruby。远程查询按工作区的 `hosts.rb` 地址映射连接，也可使用 SSH 别名或 IP。 [部署状态](./cli.md#status) [环境检查](./cli.md#doctor)
 
 ## 手动构建与复用配置包
 
@@ -270,7 +275,7 @@ dotm apply --host lab --host workstation
 dotm build --host lab
 ```
 
-`build` 把 `.tar.zst` 配置包写入本地缓存目录（`$XDG_CACHE_HOME/dotm/bundles/`，默认 `~/.cache/dotm/bundles/`），并在终端显示完整包路径和 SHA-256 摘要。用 `dotm build --host lab --json` 可读取同样的信息。管道和重定向还会自动沿用逐行 JSON 格式。
+`build` 把 `.tar.zst` 配置包写入本地缓存目录（`$XDG_CACHE_HOME/dotm/bundles/`，默认 `~/.cache/dotm/bundles/`），并在文本报告中显示完整包路径和 SHA-256 摘要。显式传入 `--json` 时，结果放在同一个 JSON 对象的 `hosts` 数组中。
 
 随后可以把摘要或文件路径传给 `plan` 或 `apply`：
 

@@ -120,9 +120,9 @@ python3 "$terminal" 1 bash "$installer" plan --online --unlock |
 grep -Fq 'referenced secrets: verified' "$scratch/installer-preview.log"
 BASH
 step 0 second-host on_a 'dotm build --host desktop'
-step 0 build on_a 'dotm build --host lab'
-digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' < "$out/build.stdout")
-bundle=$(python3 -c 'import json,shlex,sys; print(shlex.quote(json.load(sys.stdin)["path"]))' < "$out/build.stdout")
+step 0 build on_a 'dotm build --json --host lab'
+digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["hosts"][0]["sha256"])' < "$out/build.stdout")
+bundle=$(python3 -c 'import json,shlex,sys; print(shlex.quote(json.load(sys.stdin)["hosts"][0]["path"]))' < "$out/build.stdout")
 on_a "cat -- $bundle" > "$out/bundle.dotm"
 [[ $(sha256sum "$out/bundle.dotm" | cut -d' ' -f1) == "$digest" ]]
 python3 - "$out/bundle.dotm" "$digest" > "$out/frame" <<'PY'

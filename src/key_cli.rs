@@ -5,6 +5,7 @@ use clap::{Args, Subcommand};
 use dotm::secrets::{management, workspace};
 
 use crate::cli::path_without_dash;
+use crate::runtime::RuntimeContext;
 
 #[derive(Subcommand)]
 pub(super) enum KeyCommand {
@@ -37,10 +38,10 @@ pub(super) struct KeyIdentity {
     identity: Option<PathBuf>,
 }
 
-pub(super) fn key(command: KeyCommand) -> io::Result<u8> {
-    let (workspace, _) = match crate::prepare_build(false) {
+pub(super) fn key(command: KeyCommand, ctx: &RuntimeContext) -> io::Result<u8> {
+    let (workspace, _) = match crate::prepare_build(false, ctx) {
         Ok(workspace) => workspace,
-        Err(error) => return crate::handle_config(Err(error)),
+        Err(error) => return crate::handle_config(Err(error), ctx.color),
     };
     let mut stdout = io::stdout().lock();
     match command {
@@ -68,7 +69,7 @@ pub(super) fn key(command: KeyCommand) -> io::Result<u8> {
                 management::rotate(&workspace, options.identity.as_deref())?
             )?;
             crate::output::eprint_warning(
-                crate::output::Color::Auto,
+                ctx.color,
                 "请重新部署工作区私钥、重新生成安装脚本，并收回旧密钥副本；建议离线保留一份加密导出的旧密钥以恢复历史备份",
             );
         }

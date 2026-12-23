@@ -61,9 +61,9 @@ use_feature "builtin/dev",
 RUBY
 
 printf 'dev-fixture-new' | record 0 seed on_a 'dotm age encrypt secrets/gh.token.age'
-record 0 build on_a 'dotm build --host lab'
-digest=$(jq -er .sha256 "$out/build.stdout")
-bundle=$(jq -er .path "$out/build.stdout")
+record 0 build on_a 'dotm build --json --host lab'
+digest=$(jq -er '.hosts[0].sha256' "$out/build.stdout")
+bundle=$(jq -er '.hosts[0].path' "$out/build.stdout")
 on_a "cat -- $(printf '%q' "$bundle")" | zstd -dc > "$out/content.tar"
 for role in a b; do
     record 0 "$role-plan" run_dotm "$role" plan

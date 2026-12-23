@@ -135,8 +135,8 @@ RUBY
 cp "$work/manifest.rb" hosts/lab.rb
 
 build_bundle() {
-    record 0 "$1-build" "$initiator_dotm" build --host lab
-    readarray -t built < <(python -c 'import json, sys; d=json.load(sys.stdin); print(d["path"]); print(d["sha256"])' < "$work/$1-build.json")
+    record 0 "$1-build" "$initiator_dotm" build --json --host lab
+    readarray -t built < <(python -c 'import json, sys; d=json.load(sys.stdin)["hosts"][0]; print(d["path"]); print(d["sha256"])' < "$work/$1-build.json")
     [[ ${#built[@]} == 2 ]]
 }
 frame() {

@@ -122,8 +122,8 @@ file "~/.config/fish/conf.d/50-dotm-proof.fish", content: "set -gx DOTM_LOGIN_SH
   end
 end
 RUBY
-record 0 build on_a 'dotm build --host lab'
-digest=$(jq -er .sha256 "$out/build.stdout")
+record 0 build on_a 'dotm build --json --host lab'
+digest=$(jq -er '.hosts[0].sha256' "$out/build.stdout")
 for role in a b; do
     record 0 "$role-first-plan" dotm_target "$role" plan
     shell_plan "$role-first-plan" dotmsha set "$bash_path" "$fish_path"

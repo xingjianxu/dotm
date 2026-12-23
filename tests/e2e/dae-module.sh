@@ -196,7 +196,7 @@ printf 'proxy = "socks5://dotm:%s@%s:%s"\n' "$password" "$a_ip" "$socks_port" |
         --retry-delay 1 --fail --silent --show-error --max-time 5 'http://$probe_ip:$http_port/probe'"
 printf proxy | cmp - "$out/baseline-socks.stdout"
 
-record 0 first-build on_a 'dotm build --host lab'
+record 0 first-build on_a 'dotm build --json --host lab'
 record 0 clean-plan on_a 'dotm plan --host lab --json'
 record 1 package-apply on_a 'dotm apply --host lab --json'
 grep -Fq 'an unplanned ordinary file would require a backup' "$out/package-apply.stdout"
@@ -215,7 +215,7 @@ import sys
 from pathlib import Path
 
 out, config = Path(sys.argv[1]), sys.argv[2]
-built = json.loads((out / "first-build.stdout").read_text())
+built = json.loads((out / "first-build.stdout").read_text())["hosts"][0]
 for label in ("clean-plan", "takeover-plan", "first-apply"):
     report, = json.loads((out / f"{label}.stdout").read_text())["hosts"]
     assert report["host"] == "lab" and report["bundle_sha256"] == built["sha256"], report
@@ -343,14 +343,14 @@ printf proxy | cmp - "$out/still-proxy.stdout"
 record 0 fix-declaration on_a 'cp updated.rb hosts/lab.rb'
 
 archive_path() {
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/$1-build.stdout"
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/$1-build.stdout"
 }
 copy_bundle() { on_a "cat -- $(printf '%q' "$(archive_path "$1")")"; }
 
 # Run the production installer helper with read-only binaries from VM-B.
 # Bind the target root in a private mount namespace, with entirely separate
 # configuration, state and systemd enablement directories.
-record 0 install-build on_a 'dotm build --host lab'
+record 0 install-build on_a 'dotm build --json --host lab'
 copy_bundle install > "$out/install.bundle"
 tar -cf "$out/install-helper.tar" -C "$(dirname "$0")/../.." src/install_cli/apply.sh
 tar -rf "$out/install-helper.tar" -C "$out" install.bundle
@@ -522,7 +522,7 @@ printf proxy | cmp - "$out/geo-rejected-still-proxy.stdout"
 record 0 disable-declaration on_a "printf '%s\n' 'systemd.disable \"dae.service\", \"$geo_timer\", scope: :system' > hosts/lab.rb"
 record 0 disable-service on_a 'dotm apply --host lab --json'
 record 0 withdraw-plan on_a 'dotm plan --host lab --json'
-record 0 withdraw-build on_a 'dotm build --host lab'
+record 0 withdraw-build on_a 'dotm build --json --host lab'
 copy_bundle withdraw > "$out/withdraw.bundle"
 python3 - "$out" "$config" "$dropin" "$geoip_first" "$geoip_update" "$geosite" \
     "$geo_updater" "/etc/systemd/system/$geo_timer" "/etc/systemd/system/$geo_service" \

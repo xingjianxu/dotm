@@ -151,29 +151,29 @@ rg -F 'migrate' "$out/legacy-build.stderr"
 expect 2 legacy-import on_a "dotm import '$local_tree' features/editor.rb --as editor-tree"
 rg -F 'migrate' "$out/legacy-import.stderr"
 expect 0 remove-legacy-fixture on_a "rm features/editor/editor-tree.dotm-tree.json && test -z \"\$(git status --porcelain)\""
-expect 0 build on_a 'dotm build --host dotm-control --host lab'
-expect 0 build-repeat on_a 'dotm build --host dotm-control --host lab'
+expect 0 build on_a 'dotm build --json --host dotm-control --host lab'
+expect 0 build-repeat on_a 'dotm build --json --host dotm-control --host lab'
 expect 0 build-changes on_a 'bash -s' <<'A'
 set -euo pipefail
 tree=features/editor/editor-tree
 printf 'new\n' > "$tree/probe"
 chmod 0644 "$tree/probe"
-dotm build --host lab
+dotm build --json --host lab
 chmod 0755 "$tree/probe"
-dotm build --host lab
+dotm build --json --host lab
 printf 'updated\n' > "$tree/probe"
-dotm build --host lab
+dotm build --json --host lab
 ln -sfn 'missing' "$tree/dangling"
-dotm build --host lab
+dotm build --json --host lab
 ln -sfn './missing' "$tree/dangling"
 rm "$tree/probe"
-dotm build --host lab
+dotm build --json --host lab
 A
 expect 0 old-install remote b "umask 077; cat > '/var/tmp/$tag-old-dotm' && chmod 700 '/var/tmp/$tag-old-dotm'" < <(tar --zstd -xOf "$previous" usr/bin/dotm)
 expect 0 old-frame on_a 'bash -s' <<'A'
 set -euo pipefail
-dotm build --host lab | ruby -rjson -e '
-  info = JSON.parse(STDIN.read)
+dotm build --json --host lab | ruby -rjson -e '
+  info = JSON.parse(STDIN.read).fetch("hosts").fetch(0)
   bytes = File.binread(info.fetch("path"))
   puts JSON.generate(frame_version: 1, bundle_size: bytes.bytesize, expect_sha256: info.fetch("sha256"), delete_decisions: [])
   STDOUT.binmode.write(bytes)
@@ -257,10 +257,10 @@ out = Path(sys.argv[1])
 tree = sys.argv[2]
 def builds(label):
     return {row["host"]: row["sha256"] for row in
-            map(json.loads, (out / f"{label}.stdout").read_text().splitlines())}
+            json.loads((out / f"{label}.stdout").read_text())["hosts"]}
 first = builds("build")
 assert first == builds("build-repeat"), first
-changes = [json.loads(row)["sha256"] for row in (out / "build-changes.stdout").read_text().splitlines()]
+changes = [json.loads(row)["hosts"][0]["sha256"] for row in (out / "build-changes.stdout").read_text().splitlines()]
 assert len(changes) == len(set(changes)) == 5 and changes[-1] == first["lab"], changes
 for role, host in (("a", "dotm-control"), ("b", "lab")):
     def report(stage):

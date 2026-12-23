@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 
+use crate::runtime::RuntimeContext;
 use clap::ValueEnum;
 use dotm::build::discover_hosts;
 use dotm::transport::ssh;
@@ -14,7 +15,7 @@ pub(super) enum Kind {
     Syntax,
 }
 
-pub(super) fn run(kind: Kind) -> io::Result<u8> {
+pub(super) fn run(kind: Kind, ctx: &RuntimeContext) -> io::Result<u8> {
     if kind == Kind::Builtins {
         return crate::builtin_cli::complete();
     }
@@ -27,7 +28,7 @@ pub(super) fn run(kind: Kind) -> io::Result<u8> {
         return Ok(0);
     }
     if kind == Kind::Secrets {
-        let Ok((workspace, _)) = crate::prepare_build(false) else {
+        let Ok((workspace, _)) = crate::prepare_build(false, ctx) else {
             return Ok(0);
         };
         let Ok(names) = dotm::secrets::workspace::list(&workspace) else {
@@ -41,7 +42,7 @@ pub(super) fn run(kind: Kind) -> io::Result<u8> {
         }
         return Ok(0);
     }
-    let Ok((workspace, _)) = crate::prepare_build(false) else {
+    let Ok((workspace, _)) = crate::prepare_build(false, ctx) else {
         return Ok(0);
     };
     let Ok(discovered) = discover_hosts(&workspace) else {
@@ -74,7 +75,10 @@ fn write_syntax(command: &clap::Command, path: &str, output: &mut impl Write) ->
             writeln!(output, "{path}\t-{short}\t{kind}")?;
         }
     }
-    for subcommand in command.get_subcommands() {
+    for subcommand in command
+        .get_subcommands()
+        .filter(|command| !command.is_hide_set())
+    {
         let name = subcommand.get_name();
         writeln!(output, "{path}\t{name}\tcommand")?;
         write_syntax(subcommand, &format!("{path} {name}"), output)?;

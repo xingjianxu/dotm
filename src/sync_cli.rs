@@ -10,8 +10,9 @@ use dotm::sync::{Entry, Request, Status};
 use dotm::{config, secrets, target};
 use serde::Serialize;
 
-use crate::cli::nonempty_without_dash;
-use crate::output::{self, Color};
+use crate::cli::SingleHostArgs;
+use crate::output::{self, Output};
+use crate::runtime::RuntimeContext;
 
 mod adapter;
 mod exchange;
@@ -22,9 +23,8 @@ pub(super) use exchange::serve;
 
 #[derive(Args)]
 pub(super) struct TargetArgs {
-    /// 通过 SSH 检查指定主机，而不是本机
-    #[arg(long, value_name = "NAME", value_parser = nonempty_without_dash)]
-    host: Option<String>,
+    #[command(flatten)]
+    selector: SingleHostArgs,
     /// 输出单行 JSON 报告
     #[arg(long)]
     json: bool,
@@ -97,18 +97,29 @@ struct Report {
     error: Option<String>,
 }
 
-pub(super) fn run(args: &TargetArgs, pull: Option<&PullArgs>) -> io::Result<u8> {
+pub(super) fn run(
+    args: &TargetArgs,
+    pull: Option<&PullArgs>,
+    ctx: &RuntimeContext,
+) -> io::Result<u8> {
     let mut report = Report {
         schema_version: 1,
         command: if pull.is_some() { "pull" } else { "diff" },
-        host: args.host.clone(),
+        host: args.selector.host.clone(),
         dry_run: pull.is_some_and(|p| p.dry_run),
         exit_code: 0,
         entries: vec![],
         error: None,
     };
-    if let Err(Failure(code, message)) = inspect(args, pull, &mut report) {
-        output::eprint_error(Color::Auto, &message);
+    if let Err(Failure(code, message)) = inspect(args, pull, &mut report, ctx) {
+        output::eprint_error(
+            if args.json {
+                crate::output::Color::Never
+            } else {
+                ctx.color
+            },
+            &message,
+        );
         report.exit_code = code;
         report.error = Some(message);
     }
@@ -117,16 +128,25 @@ pub(super) fn run(args: &TargetArgs, pull: Option<&PullArgs>) -> io::Result<u8> 
         serde_json::to_writer(&mut out, &report)?;
         writeln!(out)?;
     } else if report.error.is_none() {
-        report::write(&mut out, &report)?;
+        report::write(
+            &mut out,
+            &report,
+            Output::new(ctx.color, false).with_icons(ctx.icons),
+        )?;
     }
     Ok(report.exit_code)
 }
 
-fn inspect(args: &TargetArgs, pull: Option<&PullArgs>, report: &mut Report) -> Result<(), Failure> {
-    let (root, local) = match crate::prepare_build(args.host.is_none()) {
+fn inspect(
+    args: &TargetArgs,
+    pull: Option<&PullArgs>,
+    report: &mut Report,
+    ctx: &RuntimeContext,
+) -> Result<(), Failure> {
+    let (root, local) = match crate::prepare_build(args.selector.host.is_none(), ctx) {
         Err(config::Error::State(error)) if error.permission_denied() => {
             if let Some(host) = exchange::local_host_via_daemon()? {
-                let (root, _) = crate::prepare_build(false)?;
+                let (root, _) = crate::prepare_build(false, ctx)?;
                 (root, Some(host))
             } else {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, error).into());
@@ -155,7 +175,7 @@ fn inspect(args: &TargetArgs, pull: Option<&PullArgs>, report: &mut Report) -> R
         secret: pull.is_some_and(|p| p.secret),
     };
     let bundle = &package.verified;
-    let mut entries = if let Some(host) = &args.host {
+    let mut entries = if let Some(host) = &args.selector.host {
         exchange::read_remote(&root, host, &request, &package)?
     } else if let Some(entries) = exchange::try_read_via_daemon(&request, &package)? {
         entries

@@ -129,8 +129,8 @@ cmp "$out/bad-login-before.stdout" "$out/bad-login-after.stdout"
 as_user "$second" bash -c 'cd ~/.codex && mv valid-login auth.json'
 
 write_host "$both, extra_config: 'model_reasoning_effort = \"low\"'"
-record 0 build on_a 'dotm build --host lab'
-bundle=$(jq -er '.path' "$out/build.stdout")
+record 0 build on_a 'dotm build --json --host lab'
+bundle=$(jq -er '.hosts[0].path' "$out/build.stdout")
 on_a "zstd -dc -- '$bundle'" > "$out/build.tar"
 record 0 initial-plan plan
 jq -e --arg file "/home/$first/.codex/dotm/api-key" '.hosts[0].changes[] |
@@ -138,7 +138,7 @@ jq -e --arg file "/home/$first/.codex/dotm/api-key" '.hosts[0].changes[] |
   any(.diff[]; .attribute == "content" and .before == "redacted" and .after == "redacted")' \
     "$out/initial-plan.stdout" > /dev/null
 record 0 initial-apply apply
-jq -e '.hosts[0].bundle_sha256 == $build' --arg build "$(jq -er '.sha256' "$out/build.stdout")" "$out/initial-apply.stdout" > /dev/null
+jq -e '.hosts[0].bundle_sha256 == $build' --arg build "$(jq -er '.hosts[0].sha256' "$out/build.stdout")" "$out/initial-apply.stdout" > /dev/null
 record 0 codex-package remote b 'pacman -Q openai-codex python && codex --version'
 record 0 full-access check_settings "$first" danger-full-access never dotm-api
 record 0 read-only check_settings "$second" read-only on-request openai
@@ -269,8 +269,8 @@ jq -e --arg dir "/home/$first/.codex/" '
 
 on_a 'echo "# Codex withdrawn" > hosts/lab.rb'
 record 0 withdrawn-plan plan
-record 0 withdrawn-build on_a 'dotm build --host lab'
-bundle=$(jq -er '.path' "$out/withdrawn-build.stdout")
+record 0 withdrawn-build on_a 'dotm build --json --host lab'
+bundle=$(jq -er '.hosts[0].path' "$out/withdrawn-build.stdout")
 on_a "cat -- '$bundle'" > "$out/withdrawn.bundle"
 python3 - "$out" "$first" "$second" > "$out/withdrawn.frame" <<'PY'
 import hashlib, json, sys

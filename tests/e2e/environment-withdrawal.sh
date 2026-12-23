@@ -329,8 +329,8 @@ header = {"frame_version": 1, "expect_sha256": digest, "bundle_size": len(data),
                                 "fingerprint": items[snapshot]["fingerprint"]}]}
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + data)
 PY
-record 0 build-empty on_a 'dotm build --host lab'
-archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/build-empty.out")
+record 0 build-empty on_a 'dotm build --json --host lab'
+archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/build-empty.out")
 confirm_b() { on_a "python3 confirm.py '$archive' '$1' | ssh -T lab /usr/bin/dotm apply --bundle - --json"; }
 expect_decision() {
     python3 - "$out/$1.out" "$2" <<'PYTHON'

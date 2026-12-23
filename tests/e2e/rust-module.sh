@@ -57,7 +57,7 @@ stage_install() {
 default_user "runner"
 use_module "dev/rust"
 RUBY
-    record 0 initial-build on_a 'dotm build --host lab'
+    record 0 initial-build on_a 'dotm build --json --host lab'
     for role in a b; do
         record 0 "$role-plan" run_dotm "$role" plan
     done
@@ -66,7 +66,7 @@ RUBY
     record 0 b-install run_dotm b apply </dev/null || failed=1
     wait "$first" || failed=1
     (( failed == 0 ))
-    jq -es --arg sha "$(jq -er .sha256 "$out/initial-build.stdout")" \
+    jq -es --arg sha "$(jq -er '.hosts[0].sha256' "$out/initial-build.stdout")" \
         'all(.[]; .hosts[0].bundle_sha256 == $sha)' "$out"/{a,b}-{plan,install}.stdout >/dev/null
 }
 
@@ -177,9 +177,9 @@ stage_withdraw() {
     write_host <<'RUBY'
 default_user "runner"
 RUBY
-    record 0 withdraw-build on_a 'dotm build --host lab'
+    record 0 withdraw-build on_a 'dotm build --json --host lab'
     local bundle
-    bundle=$(jq -er .path "$out/withdraw-build.stdout")
+    bundle=$(jq -er '.hosts[0].path' "$out/withdraw-build.stdout")
     on_a "cat -- $(printf '%q' "$bundle")" > "$out/withdraw.bundle"
     for role in a b; do
         record 0 "$role-withdraw-plan" run_dotm "$role" plan

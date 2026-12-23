@@ -1,3 +1,6 @@
+#[path = "support/build_report.rs"]
+mod build_report;
+
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -93,40 +96,61 @@ fn json_lines(output: &Output) -> Vec<Value> {
 }
 
 #[test]
-fn build_preserves_jsonl_and_renders_bundle_path_and_digest_in_the_terminal() {
+fn build_uses_explicit_json_and_renders_text_when_redirected_or_in_a_terminal() {
     let workspace = workspace();
     let root = workspace.path();
-    let args = [
-        "build", "--host", "idle", "--host", "broken", "--host", "lab",
-    ];
-    let redirected = run(root, &args);
-    assert_eq!(redirected.status.code(), Some(2), "{redirected:?}");
-    let reports = json_lines(&redirected);
-    assert_eq!(reports.len(), 2);
-    assert_eq!(reports[0]["host"], "idle");
-    assert_eq!(reports[1]["host"], "lab");
-    assert!(String::from_utf8_lossy(&redirected.stderr).contains("broken configuration"));
-
-    let redirected_path = root.join("build.jsonl");
-    let output = dotm(
+    let redirected = run(
         root,
-        &[
-            "build", "--color", "always", "--icons", "emoji", "--host", "lab",
-        ],
-    )
-    .stdout(File::create(&redirected_path).unwrap())
-    .output()
-    .unwrap();
+        &["build", "--json", "-H", "idle,broken", "--host", "idle,lab"],
+    );
+    assert_eq!(redirected.status.code(), Some(2), "{redirected:?}");
+    let report = build_report::report(&redirected);
+    let hosts = report["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 3);
+    assert_eq!(hosts[0]["host"], "idle");
+    assert_eq!(hosts[0]["status"], "ok");
+    assert_eq!(hosts[1]["host"], "broken");
+    assert_eq!(hosts[1]["exit_code"], 2);
+    assert!(!hosts[1]["errors"].as_array().unwrap().is_empty());
+    let lab = &hosts[2];
+    assert_eq!(lab["host"], "lab");
+    assert_eq!(lab["status"], "ok");
+    let stderr = String::from_utf8_lossy(&redirected.stderr);
+    assert!(stderr.contains("broken configuration"), "{stderr}");
+    assert!(stderr.contains("workspace diagnostic"), "{stderr}");
+
+    let all = run(root, &["build", "--all", "--json"]);
+    let all = build_report::report(&all);
+    assert_eq!(
+        all["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["host"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["broken", "idle", "lab"]
+    );
+
+    let redirected_path = root.join("build.txt");
+    let output = dotm(root, &["build", "-H", "lab"])
+        .stdout(File::create(&redirected_path).unwrap())
+        .output()
+        .unwrap();
     assert!(output.status.success(), "{output:?}");
     let file_output = fs::read_to_string(redirected_path).unwrap();
     assert!(!file_output.contains('\x1b'), "{file_output}");
     assert!(file_output.ends_with('\n'), "{file_output}");
-    assert_eq!(
-        serde_json::from_str::<Value>(&file_output).unwrap(),
-        reports[1]
+    assert!(file_output.contains("主机 lab"), "{file_output}");
+    assert!(
+        file_output.contains(lab["sha256"].as_str().unwrap()),
+        "{file_output}"
+    );
+    assert!(
+        file_output.contains(lab["path"].as_str().unwrap()),
+        "{file_output}"
     );
 
-    let args = ["build", "--host", "lab"];
+    let args = ["build", "-H", "lab"];
     for width in [40, 80, 120] {
         let output = run_with_terminal(dotm(root, &args), width);
         assert!(output.status.success(), "{output:?}");
@@ -134,22 +158,22 @@ fn build_preserves_jsonl_and_renders_bundle_path_and_digest_in_the_terminal() {
         let plain = console::strip_ansi_codes(stdout(&output));
         assert!(plain.contains("▪ 主机 lab"), "{plain}");
         assert!(stdout(&output).contains("\x1b[1m▪ 主机 lab"), "{output:?}");
-        assert!(stdout(&output).contains(reports[1]["sha256"].as_str().unwrap()));
-        assert!(stdout(&output).contains(reports[1]["path"].as_str().unwrap()));
+        assert!(stdout(&output).contains(lab["sha256"].as_str().unwrap()));
+        assert!(stdout(&output).contains(lab["path"].as_str().unwrap()));
     }
 
     let output = run_with_terminal(
         dotm(
             root,
             &[
-                "build", "--json", "--color", "always", "--icons", "emoji", "--host", "lab",
+                "--color", "always", "build", "--json", "--icons", "emoji", "-H", "lab",
             ],
         ),
         80,
     );
     assert!(output.status.success(), "{output:?}");
     assert!(!has_color(&output), "{output:?}");
-    assert_eq!(json_lines(&output), reports[1..]);
+    assert_eq!(build_report::report(&output)["hosts"], json!([lab]));
 }
 
 #[test]
@@ -318,6 +342,35 @@ fn ports_uses_color_policy_and_adapts_columns_to_the_terminal() {
 }
 
 #[test]
+fn configured_output_preferences_apply_until_overridden_globally() {
+    let workspace = workspace();
+    let root = workspace.path();
+    let config = root.join("config/dotm");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "color = 'always'\nicons = 'ascii'\n",
+    )
+    .unwrap();
+    let mut command = dotm(root, &["build", "-H", "lab"]);
+    command.env("NO_COLOR", "1");
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let plain = console::strip_ansi_codes(stdout(&output));
+    assert!(plain.contains("[BUILD] 主机 lab"), "{plain}");
+    assert!(has_color(&output), "{output:?}");
+
+    let cli = run(
+        root,
+        &["--color", "never", "build", "-H", "lab", "--icons", "never"],
+    );
+    assert!(cli.status.success(), "{cli:?}");
+    assert!(stdout(&cli).contains("✓ 主机 lab"), "{cli:?}");
+    assert!(!stdout(&cli).contains("[BUILD]"), "{cli:?}");
+    assert!(!has_color(&cli), "{cli:?}");
+}
+
+#[test]
 fn malformed_output_options_stop_before_building_or_connecting() {
     let workspace = workspace();
     let root = workspace.path();
@@ -366,9 +419,6 @@ fn malformed_output_options_stop_before_building_or_connecting() {
     for args in [
         &["plan", "--host", "lab", "--verbose", "--verbose"][..],
         &["apply", "--host", "lab", "--verbose", "--verbose"],
-        &["ports", "get", "sshd", "--host", "lab", "--color", "never"],
-        &["ports", "--host", "lab", "--icons", "emoji"],
-        &["ports", "get", "sshd", "--host", "lab", "--icons", "emoji"],
     ] {
         let output = run(root, args);
         assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
@@ -384,13 +434,9 @@ fn plan_groups_hosts_and_keeps_attention_items_and_verbose_details_readable() {
     let very_long_path = format!("/etc/示例/{}-a.conf", "配置".repeat(30));
     let controlled_path = "/etc/escaped\x1b[2J\nconfig";
     let unchanged_path = "/etc/unchanged-file";
-    let build = run(
-        root,
-        &[
-            "build", "--host", "lab", "--host", "idle", "--host", "broken",
-        ],
-    );
-    for bundle in json_lines(&build) {
+    let build = run(root, &["build", "--json", "-H", "lab,idle"]);
+    let report = build_report::report(&build);
+    for bundle in report["hosts"].as_array().unwrap() {
         let host = bundle["host"].as_str().unwrap();
         let (changes, candidates, actions) = if host == "lab" {
             (
@@ -514,10 +560,10 @@ puts File.read("#{host}.reply")
 fn plan_distinguishes_service_changes_from_unchanged_environment_and_incomplete_checks() {
     let workspace = workspace();
     let root = workspace.path();
-    let output = run(root, &["build", "--host", "lab"]);
+    let output = run(root, &["build", "--json", "-H", "lab"]);
     assert!(output.status.success(), "{output:?}");
-    let builds = json_lines(&output);
-    let bundle = &builds[0];
+    let report = build_report::report(&output);
+    let bundle = &report["hosts"][0];
     let response = json!({
         "schema_version": 1, "command": "plan", "hosts": [{
             "host": "lab", "status": "complete", "exit_code": 0,

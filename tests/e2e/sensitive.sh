@@ -174,7 +174,7 @@ cmp hosts/lab/auth.rb private/import-before.rb
 BASH
 record 0 check-refresh-ciphertext remote admin-a "sudo -n bash -o pipefail -c 'dotm age decrypt \"$repo/secrets/imported.age\" | sha256sum'"
 [[ $(cut -d' ' -f1 "$out/check-refresh-ciphertext.stdout") == $(printf 'private-origin-refresh-20\0\374\n' | sha256sum | cut -d' ' -f1) ]]
-record 0 rebuild on_a 'dotm build --host lab'
+record 0 rebuild on_a 'dotm build --json --host lab'
 record 0 source-unchanged remote admin-a "sudo -n bash -s -- '$source_dir'" <<'BASH'
 set -euo pipefail
 [[ $(stat -c '%U:%a' "$1/import") == root:0 ]]
@@ -190,7 +190,7 @@ from pathlib import Path
 import sys
 
 out = Path(sys.argv[1])
-built = json.loads((out / "rebuild.stdout").read_text())
+built = json.loads((out / "rebuild.stdout").read_text())["hosts"][0]
 for command in ("plan", "apply"):
     report, = json.loads((out / f"import-{command}.stdout").read_text())["hosts"]
     assert report["host"] == "lab" and report["bundle_sha256"] == built["sha256"], report

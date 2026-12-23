@@ -3,17 +3,26 @@ use std::io::{self, Write};
 
 use clap::{Args, Subcommand, ValueEnum, builder::NonEmptyStringValueParser};
 use console::measure_text_width;
-use dotm::{build, config::ConfigPaths, resources};
+use dotm::{build, resources};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::output::{Color, Output, Tone, clean, eprint_error, pad_right};
+use crate::output::{Color, HeadingIcon, Output, Tone, clean, eprint_error, pad_right};
+use crate::runtime::RuntimeContext;
 
 const CATALOG_PATH: &str = "builtin/catalog.json";
 const SCHEMA_VERSION: u8 = 1;
 
+#[derive(Args)]
+pub(super) struct BuiltinArgs {
+    #[command(subcommand)]
+    command: Option<BuiltinCommand>,
+    #[command(flatten)]
+    list: ListArgs,
+}
+
 #[derive(Subcommand)]
-pub(super) enum BuiltinCommand {
+enum BuiltinCommand {
     /// 列出可用的内置 module 与 feature
     List(ListArgs),
     /// 查询内置单元的参数与调用示例
@@ -31,8 +40,9 @@ pub(super) struct ListArgs {
     /// 按名称、摘要或软件包名筛选
     #[arg(long, value_name = "关键词", value_parser = NonEmptyStringValueParser::new())]
     filter: Option<String>,
-    #[command(flatten)]
-    output: OutputArgs,
+    /// 输出机器可读的 JSON
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -43,18 +53,9 @@ pub(super) struct InfoArgs {
     /// 指定所查内置单元的类型
     #[arg(long, value_enum)]
     kind: Option<Kind>,
-    #[command(flatten)]
-    output: OutputArgs,
-}
-
-#[derive(Args)]
-struct OutputArgs {
     /// 输出机器可读的 JSON
     #[arg(long)]
     json: bool,
-    /// 设置终端输出颜色
-    #[arg(long, value_enum, default_value = "auto")]
-    color: Color,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -167,10 +168,11 @@ fn load() -> io::Result<Catalog> {
     Ok(catalog)
 }
 
-pub(super) fn run(command: BuiltinCommand) -> io::Result<u8> {
-    let (name, output) = match &command {
-        BuiltinCommand::List(args) => ("builtin_list", &args.output),
-        BuiltinCommand::Info(args) => ("builtin_info", &args.output),
+pub(super) fn run(args: BuiltinArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    let command = args.command.unwrap_or(BuiltinCommand::List(args.list));
+    let (name, json) = match &command {
+        BuiltinCommand::List(args) => ("builtin_list", args.json),
+        BuiltinCommand::Info(args) => ("builtin_info", args.json),
     };
     let catalog = match load() {
         Ok(catalog) => catalog,
@@ -180,16 +182,16 @@ pub(super) fn run(command: BuiltinCommand) -> io::Result<u8> {
             } else {
                 1
             };
-            return report_error(name, output, code, &error.to_string());
+            return report_error(name, json, ctx.color, code, &error.to_string());
         }
     };
     match command {
-        BuiltinCommand::List(args) => list(&catalog, args),
-        BuiltinCommand::Info(args) => info(&catalog, args),
+        BuiltinCommand::List(args) => list(&catalog, args, ctx.color),
+        BuiltinCommand::Info(args) => info(&catalog, args, ctx),
     }
 }
 
-fn list(catalog: &Catalog, args: ListArgs) -> io::Result<u8> {
+fn list(catalog: &Catalog, args: ListArgs, color: Color) -> io::Result<u8> {
     let keyword = args.filter.as_deref().map(str::to_lowercase);
     let units: Vec<_> = catalog
         .units
@@ -206,7 +208,7 @@ fn list(catalog: &Catalog, args: ListArgs) -> io::Result<u8> {
         })
         .collect();
 
-    if args.output.json {
+    if args.json {
         write_json(&json!({
             "schema_version": SCHEMA_VERSION,
             "command": "builtin_list",
@@ -216,7 +218,7 @@ fn list(catalog: &Catalog, args: ListArgs) -> io::Result<u8> {
             "errors": [],
         }))?;
     } else {
-        let ui = Output::new(args.output.color, false);
+        let ui = Output::new(color, false);
         let mut stdout = io::stdout().lock();
         if units.is_empty() {
             writeln!(stdout, "未找到符合条件的内置单元")?;
@@ -235,7 +237,7 @@ fn list(catalog: &Catalog, args: ListArgs) -> io::Result<u8> {
     Ok(0)
 }
 
-fn info(catalog: &Catalog, args: InfoArgs) -> io::Result<u8> {
+fn info(catalog: &Catalog, args: InfoArgs, ctx: &RuntimeContext) -> io::Result<u8> {
     let name = args.name.strip_prefix("builtin/").unwrap_or(&args.name);
     let mut matches = catalog.units.iter().filter(|unit| {
         unit.summary.name == name && args.kind.is_none_or(|kind| unit.summary.kind == kind)
@@ -243,7 +245,8 @@ fn info(catalog: &Catalog, args: InfoArgs) -> io::Result<u8> {
     let Some(unit) = matches.next() else {
         return report_error(
             "builtin_info",
-            &args.output,
+            args.json,
+            ctx.color,
             1,
             &format!("找不到内置单元 {:?}", args.name),
         );
@@ -251,7 +254,8 @@ fn info(catalog: &Catalog, args: InfoArgs) -> io::Result<u8> {
     if matches.next().is_some() {
         return report_error(
             "builtin_info",
-            &args.output,
+            args.json,
+            ctx.color,
             2,
             &format!(
                 "内置单元 {:?} 同时存在于 module 和 feature 中，请指定 --kind module 或 --kind feature",
@@ -263,8 +267,8 @@ fn info(catalog: &Catalog, args: InfoArgs) -> io::Result<u8> {
     let kind = unit.summary.kind;
     let label = kind.label();
     let source_path = resources::root().join(format!("builtin/{label}s/{name}/{label}.rb"));
-    let workspace_override = kind == Kind::Feature && overridden_feature(name);
-    if args.output.json {
+    let workspace_override = kind == Kind::Feature && overridden_feature(name, ctx);
+    if args.json {
         #[derive(Serialize)]
         struct Info<'a> {
             #[serde(flatten)]
@@ -281,7 +285,7 @@ fn info(catalog: &Catalog, args: InfoArgs) -> io::Result<u8> {
             "errors": [],
         }))?;
     } else {
-        let ui = Output::new(args.output.color, false);
+        let ui = Output::new(ctx.color, false).with_icons(ctx.icons);
         let mut stdout = io::stdout().lock();
         write_info(&mut stdout, ui, unit)?;
         writeln!(stdout, "源码  {}", clean(&source_path.to_string_lossy()))?;
@@ -300,16 +304,13 @@ fn info(catalog: &Catalog, args: InfoArgs) -> io::Result<u8> {
     Ok(0)
 }
 
-fn overridden_feature(name: &str) -> bool {
-    let Ok(cwd) = std::env::current_dir() else {
-        return false;
-    };
-    let settings = ConfigPaths::from_environment()
-        .and_then(|paths| paths.load_user())
-        .unwrap_or_default();
-    settings.workspace(&cwd).is_ok_and(|workspace| {
-        workspace.is_some_and(|workspace| build::find_feature_entry(&workspace.root, name).is_ok())
-    })
+fn overridden_feature(name: &str, ctx: &RuntimeContext) -> bool {
+    ctx.user_settings()
+        .and_then(|settings| ctx.workspace(&settings))
+        .is_ok_and(|workspace| {
+            workspace
+                .is_some_and(|workspace| build::find_feature_entry(&workspace.root, name).is_ok())
+        })
 }
 
 fn write_info(out: &mut impl Write, ui: Output, unit: &Unit) -> io::Result<()> {
@@ -317,7 +318,7 @@ fn write_info(out: &mut impl Write, ui: Output, unit: &Unit) -> io::Result<()> {
     writeln!(
         out,
         "{}  {} · {}",
-        ui.paint(Tone::Title, clean(&summary.name)),
+        ui.heading(HeadingIcon::Resource, clean(&summary.name)),
         summary.kind.label(),
         summary.scope.label(),
     )?;
@@ -433,8 +434,14 @@ fn write_parameters(out: &mut impl Write, ui: Output, parameters: &[Parameter]) 
     Ok(())
 }
 
-fn report_error(command: &str, output: &OutputArgs, code: u8, message: &str) -> io::Result<u8> {
-    if output.json {
+fn report_error(
+    command: &str,
+    json: bool,
+    color: Color,
+    code: u8,
+    message: &str,
+) -> io::Result<u8> {
+    if json {
         let mut value = json!({
             "schema_version": SCHEMA_VERSION,
             "command": command,
@@ -449,7 +456,7 @@ fn report_error(command: &str, output: &OutputArgs, code: u8, message: &str) -> 
         }
         write_json(&value)?;
     } else {
-        eprint_error(output.color, message);
+        eprint_error(color, message);
     }
     Ok(code)
 }

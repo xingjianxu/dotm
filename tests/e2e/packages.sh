@@ -86,11 +86,11 @@ aur_packages 'hello'
 RUBY
 on_a 'bsdtar -xOf ~/issue14-old-dotm.pkg.tar.zst usr/bin/dotm > old-dotm; chmod 0755 old-dotm'
 result 0 legacy-cache on_a './old-dotm build --host lab'
-result 0 rebuilt-cache on_a '/usr/bin/dotm build --host lab'
+result 0 rebuilt-cache on_a '/usr/bin/dotm build --json --host lab'
 python3 - "$out/legacy-cache.stdout" "$out/rebuilt-cache.stdout" <<'PY'
 import json, sys
 with open(sys.argv[1]) as old, open(sys.argv[2]) as new:
-    assert json.load(old)['sha256'] != json.load(new)['sha256']
+    assert json.load(old)['sha256'] != json.load(new)['hosts'][0]['sha256']
 PY
 before_b=$(db_sha b)
 result 4 old-receiver on_a '/usr/bin/dotm apply --host lab --json'

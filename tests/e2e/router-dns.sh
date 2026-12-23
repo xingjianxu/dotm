@@ -245,7 +245,7 @@ systemd.disable "dae.service", scope: :system
 RUBY
 record 0 withdrawal-plan on_a 'dotm plan --host lab --json'
 record 0 withdrawal-build on_a 'dotm build --host lab --json'
-archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/withdrawal-build.stdout")
+archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"
 python3 - "$out/withdrawal-plan.stdout" "$out/withdrawal.bundle" > "$out/withdrawal.frame" <<'PY'
 import hashlib

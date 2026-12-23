@@ -1,3 +1,6 @@
+#[path = "support/build_report.rs"]
+mod build_report;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -21,7 +24,7 @@ fn build(workspace: &Path, hosts: &[&str]) -> Output {
         .env("GEM_PATH", "/invalid-gem-path")
         .env("BUNDLE_GEMFILE", "/invalid-gemfile")
         .env("BUNDLE_DOTM_TEST", "also-scrubbed")
-        .arg("build");
+        .args(["build", "--json"]);
     for host in hosts {
         command.args(["--host", host]);
     }
@@ -639,11 +642,9 @@ fn separates_ruby_logs_and_scrubs_environment_for_each_host() {
     let output = build(root, &["lab", "other"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let results: Vec<Value> = stdout
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let report = build_report::report(&output);
+    let results = report["hosts"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
     for (i, host) in ["lab", "other"].into_iter().enumerate() {
         assert_eq!(results[i]["host"], host);
         let info: dotm::bundle::BundleInfo = serde_json::from_value(results[i].clone()).unwrap();
@@ -710,8 +711,11 @@ fn reports_ruby_errors_with_host_and_source_and_continues_other_hosts() {
         for part in expected {
             assert!(stderr.contains(part), "missing {part:?}: {stderr}");
         }
-        let good: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(good["host"], "good");
+        let report = build_report::report(&output);
+        assert_eq!(report["hosts"][0]["host"], host);
+        assert_eq!(report["hosts"][0]["exit_code"], 2);
+        assert_eq!(report["hosts"][1]["host"], "good");
+        assert_eq!(report["hosts"][1]["exit_code"], 0);
     }
 
     put(root, "features/a/feature.rb", "");
@@ -2728,7 +2732,7 @@ end
         .current_dir(root)
         .env("XDG_CACHE_HOME", root.join(".test-cache"))
         .env("LC_ALL", "C")
-        .args(["build", "--host", host])
+        .args(["build", "--json", "--host", host])
         .output()
         .unwrap();
     assert!(
@@ -2736,7 +2740,7 @@ end
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let info: dotm::bundle::BundleInfo = serde_json::from_slice(&output.stdout).unwrap();
+    let info: dotm::bundle::BundleInfo = build_report::single_bundle(&output);
     let bytes = fs::read(info.path).unwrap();
     let bundle = dotm::bundle::read_verified(&bytes, &info.sha256).unwrap();
     let disks = bundle.manifest.disks_config().unwrap().unwrap();

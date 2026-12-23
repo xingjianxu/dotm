@@ -160,10 +160,10 @@ snapshot standalone "$file_a" > "$out/standalone-initial"
 
 # 1. Build with the default cache as the initiating user.
 runner_home=$(dual_a 'getent passwd runner | cut -d: -f6')
-step build 0 on_a 'unset XDG_CACHE_HOME; dotm build --host lab'
-bundle=$(json build path)
-sha=$(json build sha256)
-fingerprint=$(json build workspace_fingerprint)
+step build 0 on_a 'unset XDG_CACHE_HOME; dotm build --json --host lab'
+bundle=$(host_value build path)
+sha=$(host_value build sha256)
+fingerprint=$(host_value build workspace_fingerprint)
 [[ $sha =~ ^[a-f0-9]{64}$ && $fingerprint =~ ^[a-f0-9]{64}$ ]]
 [[ $bundle == "$runner_home/.cache/dotm/bundles/$sha.tar.zst" ]]
 grep -Fx "$log_marker" "$out/build.stderr"
@@ -191,8 +191,8 @@ for file in hosts/lab/imports.rb features/demo/imports.rb; do
     printf '%s\n' 'raise "legacy imports.rb should only run if explicitly loaded"' > "$file"
 done
 A_SCRIPT
-step build-with-legacy-imports 0 on_a 'unset XDG_CACHE_HOME; dotm build --host lab'
-[[ $(json build-with-legacy-imports sha256) == "$sha" ]]
+step build-with-legacy-imports 0 on_a 'unset XDG_CACHE_HOME; dotm build --json --host lab'
+[[ $(host_value build-with-legacy-imports sha256) == "$sha" ]]
 [[ $(cache_stamp "$bundle") == "$initial_cache_stamp" ]]
 printf '1. Build and cache checked, bundle %s\n' "$sha"
 
@@ -425,8 +425,8 @@ expect_file b-demo b "$file_b" hello
 
 snapshot b "$file_b" > "$out/b-before-wrong-host"
 step wrong-host-entry 0 on_a 'cp hosts/lab/host.rb hosts/wrong.rb'
-step wrong-host-build 0 on_a 'dotm build --host wrong'
-step b-wrong-host 4 frame valid "$(json wrong-host-build path)"
+step wrong-host-build 0 on_a 'dotm build --json --host wrong'
+step b-wrong-host 4 frame valid "$(host_value wrong-host-build path)"
 grep -F 'host binding conflict' "$out/b-wrong-host.stderr"
 snapshot b "$file_b" > "$out/b-after-wrong-host"
 cmp "$out/b-before-wrong-host" "$out/b-after-wrong-host"

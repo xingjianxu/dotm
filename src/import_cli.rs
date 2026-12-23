@@ -7,9 +7,11 @@ use clap::builder::NonEmptyStringValueParser;
 use dotm::build::{
     self, BuildErrorKind, ContentOrigin, Declaration, Evaluation, Excludes, FileData,
 };
-use dotm::config::{self, ConfigPaths};
+use dotm::config;
 use dotm::secrets::workspace::SecretItem;
 use dotm::state::StatePaths;
+
+use crate::runtime::RuntimeContext;
 
 mod destination;
 mod managed;
@@ -43,13 +45,13 @@ pub(super) struct ImportArgs {
     exclude: Vec<String>,
 }
 
-pub(super) fn run(arguments: &ImportArgs) -> io::Result<u8> {
-    let result =
-        Options::from_args(arguments).and_then(|options| import(options, &mut io::stdout().lock()));
+pub(super) fn run(arguments: &ImportArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    let result = Options::from_args(arguments)
+        .and_then(|options| import(options, &mut io::stdout().lock(), ctx));
     match result {
         Ok(()) => Ok(0),
         Err(Error(code, reason)) => {
-            crate::output::eprint_error(crate::output::Color::Auto, &reason);
+            crate::output::eprint_error(ctx.color, &reason);
             Ok(code)
         }
     }
@@ -148,11 +150,14 @@ impl<'a> Options<'a> {
     }
 }
 
-fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
-    let settings = ConfigPaths::from_environment()?.load()?;
-    let workspace = settings
-        .user
-        .workspace(&std::env::current_dir()?)?
+fn import(
+    options: Options<'_>,
+    output: &mut impl Write,
+    ctx: &RuntimeContext,
+) -> Result<(), Error> {
+    let settings = ctx.settings()?;
+    let workspace = ctx
+        .workspace(&settings.user)?
         .ok_or(config::Error::NoWorkspace)?
         .root;
     let _lock = dotm::secrets::workspace::lock(&workspace)?;
@@ -251,7 +256,7 @@ fn import(options: Options<'_>, output: &mut impl Write) -> Result<(), Error> {
     let bytes = reader.files(&input, files)?;
     let copied = copies.len();
     managed::commit(&workspace, copies, bytes, &managed, tree.as_ref())?;
-    let ui = crate::output::Output::new(crate::output::Color::Auto, false);
+    let ui = crate::output::Output::new(ctx.color, false);
     for note in mode_notes {
         writeln!(output, "{note}")?;
     }

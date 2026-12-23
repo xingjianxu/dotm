@@ -71,8 +71,8 @@ RUBY
     dirty_repository "$PWD"
     mkdir -- "$output"
     "$dotm" installer build --host "$host" --output "$output/install-$host.sh" --no-identities
-    "$dotm" build --host "$host" > "$workspace/build.json"
-    bundle=$(jq -er .path "$workspace/build.json")
+    "$dotm" build --json --host "$host" > "$workspace/build.json"
+    bundle=$(jq -er '.hosts[0].path' "$workspace/build.json")
     install -m 0600 -- "$bundle" "$output/ordinary-bundle.tar.zst"
     (cd -- "$output" && sha256sum -- "install-$host.sh" ordinary-bundle.tar.zst)
 )

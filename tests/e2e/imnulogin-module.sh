@@ -77,11 +77,11 @@ RUBY
 
 apply_module() { on_a 'dotm apply --host lab --json'; }
 plan_module() { on_a 'dotm plan --host lab --json'; }
-build_module() { on_a 'dotm build --host lab'; }
+build_module() { on_a 'dotm build --json --host lab'; }
 
 fetch_bundle() {
     local path
-    path=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/$1.stdout")
+    path=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/$1.stdout")
     on_a "cat -- $(printf '%q' "$path")"
 }
 

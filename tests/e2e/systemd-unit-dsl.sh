@@ -56,7 +56,7 @@ import json
 import sys
 from pathlib import Path
 
-bundle = json.load(sys.stdin)
+bundle = json.load(sys.stdin)["hosts"][0]
 payload = Path(bundle["path"]).read_bytes()
 header = {"frame_version": 1, "expect_sha256": bundle["sha256"], "bundle_size": len(payload), "delete_decisions": []}
 if len(sys.argv) == 2:
@@ -73,14 +73,14 @@ systemd.timer "dotm-dsl69-legacy.timer", scope: :system do
   on_calendar "daily"
 end
 RUBY
-record 0 legacy-unit-file-frame on_a 'dotm build | python frame.py'
+record 0 legacy-unit-file-frame on_a 'dotm build --json | python frame.py'
 record 4 legacy-reject-unit-file remote admin-b 'sudo -n /var/tmp/dsl69-legacy/usr/bin/dotm apply --bundle - --json' < "$out/legacy-unit-file-frame.stdout"
 rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject-unit-file.*
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.enable "dotm-dsl69-legacy.socket", scope: :system
 RUBY
-record 0 legacy-unit-types-frame on_a 'dotm build | python frame.py'
+record 0 legacy-unit-types-frame on_a 'dotm build --json | python frame.py'
 record 4 legacy-reject-unit-types remote admin-b 'sudo -n /var/tmp/dsl69-legacy/usr/bin/dotm apply --bundle - --json' < "$out/legacy-unit-types-frame.stdout"
 rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject-unit-types.*
 [[ $before == "$(root b 'find /etc/systemd/system -name "*dsl69*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state/state.db ]]; then sha256sum /var/lib/dotm/state/state.db; fi')" ]]
@@ -238,7 +238,7 @@ assert candidate["path"] == "/etc/systemd/system/dotm-dsl69-system.timer.d/50-ca
 print(json.dumps([{"path": candidate["path"], "fingerprint": candidate["fingerprint"], "action": "delete"}]))
 PY
     on_a 'cat > decisions.json' < "$out/decisions-$node.json"
-    record 0 "withdrawal-frame-$node" on_a 'dotm build | python frame.py decisions.json'
+    record 0 "withdrawal-frame-$node" on_a 'dotm build --json | python frame.py decisions.json'
     record 0 "withdraw-$node" remote "admin-$node" 'sudo -n dotm apply --bundle - --json' < "$out/withdrawal-frame-$node.stdout"
     record 0 "restored-$node" verify "$node" initial
 done

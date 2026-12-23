@@ -1,16 +1,19 @@
 use std::env;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use dotm::bundle::{BundleError, BundleInfo, Cache};
-use dotm::config::{self, ConfigPaths, HostSource, WorkspaceSource};
+use dotm::config;
 use dotm::state::StatePaths;
+use serde_json::json;
 
 mod age_cli;
 mod builtin_cli;
 mod check_cli;
 mod cli;
 mod completion_cli;
+mod config_cli;
 mod disk_cli;
 mod doctor_cli;
 mod import_cli;
@@ -22,11 +25,13 @@ mod output;
 mod plan_cli;
 mod ports_cli;
 mod repo_cli;
+mod runtime;
 mod status_cli;
 mod sync_cli;
 
-use cli::{Cli, Command, ConfigCommand, EnvCommand, HostListArgs, HostReportArgs};
+use cli::{Cli, Command, EnvCommand, HostReportArgs};
 use output::{Color, HeadingIcon, Output, Tone, clean, eprint_error, pad_right};
+use runtime::RuntimeContext;
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().collect();
@@ -34,29 +39,63 @@ fn run() -> io::Result<u8> {
         Ok(cli) => cli,
         Err(error) => return cli::report_error(&arguments, error),
     };
+    let internal = match &cli.command {
+        Command::Plan(options) | Command::Apply(options) => options.receives_bundle(),
+        Command::Inspect { .. }
+        | Command::SyncRead { .. }
+        | Command::InitializeState
+        | Command::Daemon
+        | Command::BuildImage { .. }
+        | Command::DiskProvision
+        | Command::ReloadDaemon
+        | Command::InstallApply { .. }
+        | Command::Complete {
+            kind: completion_cli::Kind::Syntax,
+        }
+        | Command::ActionEnvExec(_) => true,
+        _ => false,
+    };
+    let color = cli.global.color.unwrap_or_default();
+    let ctx = match RuntimeContext::resolve(cli.global, internal) {
+        Ok(ctx) => ctx,
+        Err(_) if matches!(cli.command, Command::Complete { .. }) => return Ok(2),
+        Err(error) => {
+            if let Command::Repo(args) = &cli.command
+                && repo_cli::report_context_error(args, &error)?
+            {
+                return Ok(error.exit_code());
+            }
+            return report_command_error(
+                error.exit_code(),
+                &error,
+                cli.json_command.as_deref(),
+                color,
+            );
+        }
+    };
     match cli.command {
-        Command::Build(options) => run_build(options),
-        Command::Builtin(command) => builtin_cli::run(command),
-        Command::Check(options) => check_cli::run(options),
-        Command::Ports(options) => ports_cli::run(options),
-        Command::Disk(command) => disk_cli::run(command),
-        Command::Installer(command) => install_cli::run(command),
-        Command::Config { command } => handle_config(run_config(command)),
-        Command::Plan(options) => plan_cli::run(&options, false),
-        Command::Apply(options) => plan_cli::run(&options, true),
-        Command::Status(options) => status_cli::run(options),
-        Command::Doctor(options) => doctor_cli::run(options),
+        Command::Build(options) => run_build(options, &ctx),
+        Command::Builtin(options) => builtin_cli::run(options, &ctx),
+        Command::Check(options) => check_cli::run(options, &ctx),
+        Command::Ports(options) => ports_cli::run(options, &ctx),
+        Command::Disk(command) => disk_cli::run(command, &ctx),
+        Command::Installer(command) => install_cli::run(command, &ctx),
+        Command::Config(options) => config_cli::run(options, &ctx),
+        Command::Plan(options) => plan_cli::run(&options, false, &ctx),
+        Command::Apply(options) => plan_cli::run(&options, true, &ctx),
+        Command::Status(options) => status_cli::run(options, &ctx),
+        Command::Doctor(options) => doctor_cli::run(options, &ctx),
         Command::Inspect { mode } => dotm::target::inspect::serve(mode),
-        Command::Diff(options) => sync_cli::run(&options, None),
-        Command::Pull(options) => sync_cli::run(&options.target, Some(&options)),
-        Command::Repo(command) => repo_cli::run(command),
+        Command::Diff(options) => sync_cli::run(&options, None, &ctx),
+        Command::Pull(options) => sync_cli::run(&options.target, Some(&options), &ctx),
+        Command::Repo(command) => repo_cli::run(command, &ctx),
         Command::SyncRead { host_probe } => sync_cli::serve(host_probe),
-        Command::Init(options) => init_cli::run(&options),
-        Command::Import(options) => import_cli::run(&options),
-        Command::Key(command) => key_cli::key(command),
-        Command::Age(command) => age_cli::run(command),
+        Command::Init(options) => init_cli::run(&options, &ctx),
+        Command::Import(options) => import_cli::run(&options, &ctx),
+        Command::Key(command) => key_cli::key(command, &ctx),
+        Command::Age(command) => age_cli::run(command, &ctx),
         Command::Env(EnvCommand::Exec(options)) => options.run(false),
-        Command::Complete { kind } => completion_cli::run(kind),
+        Command::Complete { kind } => completion_cli::run(kind, &ctx),
         Command::InitializeState => initialize_state(),
         Command::Daemon => dotm::daemon::server::serve_production().map(|()| 0),
         Command::BuildImage { output } => install_cli::serve_build_image(output),
@@ -131,38 +170,47 @@ fn reload_daemon() -> io::Result<u8> {
     Ok(0)
 }
 
-fn run_build(
-    HostReportArgs {
-        list: HostListArgs {
-            mut hosts,
-            json,
-            color,
-        },
-        icons,
-    }: HostReportArgs,
-) -> io::Result<u8> {
-    let ui = Output::new(color, false).with_icons(icons);
-    // build originally emitted JSON Lines unconditionally. Keep that stream for scripts.
-    let json = json || !ui.terminal;
-    let (workspace, local_host) = match prepare_build(hosts.is_empty()) {
-        Ok(result) => result,
-        Err(error) => return handle_config(Err(error)),
+fn run_build(options: HostReportArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    let json = options.json.then_some("build");
+    let selection = prepare_build(
+        !options.selector.all && options.selector.hosts.is_empty(),
+        ctx,
+    )
+    .and_then(|(workspace, local_host)| {
+        let hosts = match local_host {
+            Some(host) => vec![host],
+            None => options.selector.selected(&workspace)?,
+        };
+        Ok((workspace, hosts))
+    });
+    let (workspace, hosts) = match selection {
+        Ok(selection) => selection,
+        Err(error) => return report_command_error(error.exit_code(), &error, json, ctx.color),
     };
-    if let Some(host) = local_host {
-        hosts.push(host);
-    }
-    let cache = Cache::from_environment()?;
+    let cache = match Cache::from_environment() {
+        Ok(cache) => cache,
+        Err(error) => return report_command_error(1, &error, json, ctx.color),
+    };
+    let ui = Output::new(ctx.color, false).with_icons(ctx.icons);
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     let mut exit_code = 0;
     let mut printed_host = false;
+    let mut reports = Vec::new();
     for host in hosts {
         match cache.build(&workspace, &host) {
             Ok(output) => {
                 stderr.write_all(&output.logs)?;
-                if json {
-                    serde_json::to_writer(&mut stdout, &output.info)?;
-                    writeln!(stdout)?;
+                if json.is_some() {
+                    reports.push(json!({
+                        "host": host,
+                        "status": "ok",
+                        "exit_code": 0,
+                        "path": output.info.path.to_string_lossy(),
+                        "sha256": output.info.sha256,
+                        "workspace_fingerprint": output.info.workspace_fingerprint,
+                        "errors": [],
+                    }));
                 } else {
                     if printed_host {
                         writeln!(stdout)?;
@@ -175,10 +223,27 @@ fn run_build(
                 if let BundleError::Build(error) = &error {
                     stderr.write_all(&error.logs)?;
                 }
-                output::write_error(&mut stderr, color, &error)?;
-                exit_code = exit_code.max(error.exit_code());
+                let code = error.exit_code();
+                if json.is_some() {
+                    output::write_error(&mut stderr, Color::Never, &error)?;
+                    reports.push(json!({
+                        "host": host,
+                        "status": "error",
+                        "exit_code": code,
+                        "errors": [error.to_string()],
+                    }));
+                } else {
+                    output::write_error(&mut stderr, ctx.color, &error)?;
+                }
+                exit_code = exit_code.max(code);
             }
         }
+    }
+    if json.is_some() {
+        write_json(
+            &mut stdout,
+            &json!({"schema_version": 1, "command": "build", "exit_code": exit_code, "hosts": reports}),
+        )?;
     }
     Ok(exit_code)
 }
@@ -209,23 +274,52 @@ fn write_build_result(stdout: &mut impl Write, ui: Output, info: &BundleInfo) ->
     Ok(())
 }
 
-fn handle_config(result: Result<(), config::Error>) -> io::Result<u8> {
-    Ok(match result {
-        Ok(()) => 0,
-        Err(error) => {
-            eprint_error(Color::Auto, &error);
-            error.exit_code()
-        }
-    })
+fn handle_config(result: Result<(), config::Error>, color: Color) -> io::Result<u8> {
+    match result {
+        Ok(()) => Ok(0),
+        Err(error) => report_command_error(error.exit_code(), &error, None, color),
+    }
 }
 
-fn prepare_build(local: bool) -> Result<(std::path::PathBuf, Option<String>), config::Error> {
-    let paths = ConfigPaths::from_environment()?;
-    let settings = paths.load()?;
-    let cwd = env::current_dir().map_err(config::Error::Io)?;
-    let workspace = settings
-        .user
-        .workspace(&cwd)?
+fn write_json(writer: &mut impl Write, report: &impl serde::Serialize) -> io::Result<()> {
+    serde_json::to_writer(&mut *writer, report)?;
+    writeln!(writer)
+}
+
+fn report_command_error(
+    code: u8,
+    error: &impl std::fmt::Display,
+    command: Option<&str>,
+    color: Color,
+) -> io::Result<u8> {
+    if let Some(command) = command {
+        output::write_error(&mut io::stderr().lock(), Color::Never, error)?;
+        let mut report = json!({
+            "schema_version": 1,
+            "command": command,
+            "exit_code": code,
+            "errors": [error.to_string()],
+        });
+        if matches!(
+            command,
+            "build" | "plan" | "apply" | "status" | "doctor" | "check"
+        ) {
+            report["hosts"] = json!([]);
+        }
+        write_json(&mut io::stdout().lock(), &report)?;
+    } else {
+        output::write_error(&mut io::stderr().lock(), color, error)?;
+    }
+    Ok(code)
+}
+
+fn prepare_build(
+    local: bool,
+    ctx: &RuntimeContext,
+) -> Result<(PathBuf, Option<String>), config::Error> {
+    let settings = ctx.settings()?;
+    let workspace = ctx
+        .workspace(&settings.user)?
         .ok_or(config::Error::NoWorkspace)?;
     let host = if local {
         Some(
@@ -237,121 +331,6 @@ fn prepare_build(local: bool) -> Result<(std::path::PathBuf, Option<String>), co
         None
     };
     Ok((workspace.root, host))
-}
-
-fn run_config(command: Option<ConfigCommand>) -> Result<(), config::Error> {
-    let paths = ConfigPaths::from_environment()?;
-    let state = StatePaths::default();
-    match command {
-        None => show_config(&paths, &state),
-        Some(ConfigCommand::Set { setting }) => {
-            let [key, value] = setting.as_slice() else {
-                unreachable!("clap requires a key and value");
-            };
-            if dotm::daemon::client::try_config_update(key, Some(value))? {
-                return Ok(());
-            }
-            paths.update(&state, key, Some(value))
-        }
-        Some(ConfigCommand::Unset { key }) => {
-            if dotm::daemon::client::try_config_update(&key, None)? {
-                return Ok(());
-            }
-            paths.update(&state, &key, None)
-        }
-    }
-}
-
-fn show_config(paths: &ConfigPaths, state: &StatePaths) -> Result<(), config::Error> {
-    let settings = paths.load()?;
-    let host = config::effective_host(&settings.machine, state)?;
-    let host_source = match host.source {
-        HostSource::Preset => format!("预设 ({})", paths.machine.display()),
-        HostSource::Binding => format!("绑定 ({})", state.database.display()),
-        HostSource::Hostname => "系统主机名".to_owned(),
-    };
-    let cwd = env::current_dir().map_err(config::Error::Io)?;
-    let workspace = settings.user.workspace(&cwd)?;
-    let ui = Output::new(Color::Auto, false);
-    let mut stdout = io::stdout().lock();
-    let result = (|| -> io::Result<()> {
-        writeln!(stdout, "{}", ui.paint(Tone::Title, "当前设置"))?;
-        let mut write_row = |key: &str, value: String, source: Option<&str>| -> io::Result<()> {
-            let key_col = ui.paint(Tone::Muted, pad_right(key, 8));
-            match source {
-                Some(source)
-                    if 16
-                        + console::measure_text_width(&value)
-                        + console::measure_text_width(source)
-                        <= ui.width =>
-                {
-                    writeln!(
-                        stdout,
-                        "  {key_col}  {}  {}",
-                        pad_right(&value, 18),
-                        ui.paint(Tone::Muted, source)
-                    )
-                }
-                Some(source) => {
-                    writeln!(stdout, "  {key_col}  {value}")?;
-                    writeln!(stdout, "              {}", ui.paint(Tone::Muted, source))
-                }
-                None => writeln!(stdout, "  {key_col}  {}", ui.paint(Tone::Muted, value)),
-            }
-        };
-        write_row("host", clean(&host.name), Some(&host_source))?;
-        match settings.machine.aur_user {
-            Some(user) => write_row(
-                "aur_user",
-                clean(&user),
-                Some(&paths.machine.display().to_string()),
-            )?,
-            None => write_row("aur_user", "(未设置)".to_owned(), None)?,
-        }
-        match workspace {
-            Some(workspace) => {
-                let source = match workspace.source {
-                    WorkspaceSource::CurrentDirectory => "当前工作区".into(),
-                    WorkspaceSource::Config => paths.user.display().to_string(),
-                    WorkspaceSource::Installed => "系统工作区".into(),
-                };
-                write_row(
-                    "repo",
-                    clean(&workspace.root.to_string_lossy()),
-                    Some(&source),
-                )?;
-            }
-            None if let Some(repo) = settings.user.repo.as_ref() => {
-                write_row(
-                    "repo",
-                    clean(&repo.to_string_lossy()),
-                    Some(&format!("配置路径无有效工作区 ({})", paths.user.display())),
-                )?;
-            }
-            None => write_row("repo", "(未设置)".to_owned(), None)?,
-        }
-        let jobs_source = if settings.user.jobs.is_some() {
-            paths.user.display().to_string()
-        } else {
-            "默认".to_owned()
-        };
-        write_row("jobs", settings.user.jobs().to_string(), Some(&jobs_source))?;
-
-        writeln!(stdout, "\n{}", ui.paint(Tone::Title, "配置文件"))?;
-        writeln!(
-            stdout,
-            "  {}  {}",
-            ui.paint(Tone::Muted, pad_right("机器级", 8)),
-            paths.machine.display()
-        )?;
-        writeln!(
-            stdout,
-            "  {}  {}",
-            ui.paint(Tone::Muted, pad_right("用户级", 8)),
-            paths.user.display()
-        )
-    })();
-    result.map_err(config::Error::Io)
 }
 
 fn main() -> ExitCode {

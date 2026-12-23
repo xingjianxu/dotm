@@ -92,8 +92,8 @@ use_module "system/sudo", rules: {
 }
 RUBY
     } | on_a 'cat > hosts/lab.rb'
-    record 0 "$stage-build" on_a '/usr/bin/dotm build --host lab'
-    digest=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' "$out/$stage-build.stdout")
+    record 0 "$stage-build" on_a '/usr/bin/dotm build --json --host lab'
+    digest=$(jq -er '.hosts[0].sha256 | select(test("^[a-f0-9]{64}$"))' "$out/$stage-build.stdout")
 }
 run_dotm() {
     local role=$1 command=$2 host=

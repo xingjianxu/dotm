@@ -5,7 +5,7 @@
 ## 用法
 
 ```text
-dotm plan [--host <NAME> ...] [--json] [--color auto|always|never]
+dotm plan [-H <NAME> ... | --all] [--json] [--color auto|always|never]
           [--icons auto|unicode|emoji|ascii|never] [--verbose]
           [--bundle <SHA256-OR-PATH> [--strict-bundle]]
 ```
@@ -13,14 +13,15 @@ dotm plan [--host <NAME> ...] [--json] [--color auto|always|never]
 ## 功能说明
 
 - 只读预览，不会修改目标机状态。
-- 省略 `--host` 时检查本机；显式传入 `--host` 时始终通过 SSH 连接目标机（即使名称与本机相同）。
+- 省略主机选择时检查本机。显式指定主机或使用 `--all` 时通过 SSH 连接，即使选中的名称与本机相同。
 - 完整完成预览时返回退出码 `0`，包括发现待变更项的情况。
 
 ## 参数与选项
 
 | 选项 | 取值与默认 | 说明 |
 | --- | --- | --- |
-| `--host <NAME>` | 可重复 | 选择目标主机，可重复传入以批量预览。 |
+| `-H, --host <NAME>` | 可重复或逗号分隔 | 指定要预览的主机。 |
+| `--all` | 与主机选项互斥 | 通过 SSH 预览工作区中的全部主机。 |
 | `--json` | 开关 | 将无色机器可读 JSON 报告写入标准输出，诊断写入标准错误。 |
 | `--color <MODE>` | `auto`（默认）、`always`、`never` | 控制文本报告颜色。 |
 | `--icons <MODE>` | `auto`（默认）、`unicode`、`emoji`、`ascii`、`never` | 控制文本报告的标题图标。 |
@@ -40,7 +41,7 @@ dotm plan [--host <NAME> ...] [--json] [--color auto|always|never]
 dotm plan
 
 # 通过 SSH 预览远程主机并展开声明来源
-dotm plan --host lab --verbose
+dotm -C ~/dotfiles plan -H lab --verbose
 
 # 以纯文本或 JSON 导出预览报告
 dotm plan --host lab --color never --icons never > plan.txt

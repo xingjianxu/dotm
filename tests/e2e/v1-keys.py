@@ -180,8 +180,8 @@ path.write_bytes({EDITED!r})
     require(not public_path.exists(), "missing public key was recreated")
     put(public_path, before[0])
 
-    build = json.loads(cli("build", "--host", "lab"))
-    desktop = json.loads(cli("build", "--host", "desktop"))
+    build = json.loads(cli("build", "--json", "--host", "lab"))["hosts"][0]
+    desktop = json.loads(cli("build", "--json", "--host", "desktop"))["hosts"][0]
     for report in (build, desktop):
         contents = check("zstd", "-dc", report["path"])
         require(digest(Path(report["path"]).read_bytes()) == report["sha256"], "bundle hash differs")
@@ -207,7 +207,7 @@ path.write_bytes({EDITED!r})
     put(erb, b"line one\n<%= secret('@/secrets/token.age').strip %>\n")
     cli("build", "--host", "lab", expected=2, diagnostics=(b"hosts/lab/client.erb:2", b"opaque"))
     put(erb, original_template)
-    bundle = json.loads(cli("build", "--host", "lab"))
+    bundle = json.loads(cli("build", "--json", "--host", "lab"))["hosts"][0]
     require(bundle["sha256"] != build["sha256"], "rotation reused the stale cached bundle")
     print(json.dumps({"bundle": bundle, "token": str(token.resolve()), "large": str(unused.resolve()),
                       "active": str(active_key), "wrong": str(wrong)}))

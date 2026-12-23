@@ -7,19 +7,23 @@ use std::time::Instant;
 use clap::Args;
 use dotm::build::{self, BuildError, BuildErrorKind, FileData, FileFragment, HostEntryConflict};
 use dotm::bundle;
-use dotm::config::{self, ConfigPaths};
+use dotm::config;
 use serde::Serialize;
 
-use crate::cli::HostReportArgs;
+use crate::cli::HostSelectorArgs;
 use crate::output::{HeadingIcon, Output, Tone, clean};
 use crate::repo_cli::contains_plaintext_age_secret;
+use crate::runtime::RuntimeContext;
 
 mod scan;
 
 #[derive(Args)]
 pub(super) struct CheckArgs {
     #[command(flatten)]
-    display: HostReportArgs,
+    hosts: HostSelectorArgs,
+    /// 输出机器可读的 JSON
+    #[arg(long)]
+    json: bool,
     /// 在内存中生成并校验完整配置包
     #[arg(long)]
     build: bool,
@@ -144,7 +148,7 @@ struct SecretReport {
     paths: BTreeSet<String>,
 }
 
-pub(super) fn run(options: CheckArgs) -> io::Result<u8> {
+pub(super) fn run(options: CheckArgs, ctx: &RuntimeContext) -> io::Result<u8> {
     let started = Instant::now();
     let mut report = Report {
         schema_version: 1,
@@ -161,7 +165,7 @@ pub(super) fn run(options: CheckArgs) -> io::Result<u8> {
         },
         elapsed_ms: 0,
     };
-    inspect(&options, &mut report);
+    inspect(&options, &mut report, ctx);
     let (_, warnings) = counts(&report);
     report.exit_code = report
         .workspace_checks
@@ -175,22 +179,21 @@ pub(super) fn run(options: CheckArgs) -> io::Result<u8> {
     report.elapsed_ms = started.elapsed().as_millis();
 
     let mut stdout = io::stdout().lock();
-    if options.display.list.json {
+    if options.json {
         serde_json::to_writer(&mut stdout, &report)?;
         writeln!(stdout)?;
     } else {
-        let ui = Output::new(options.display.list.color, false).with_icons(options.display.icons);
+        let ui = Output::new(ctx.color, false).with_icons(ctx.icons);
         render(&mut stdout, ui, &report)?;
     }
     Ok(report.exit_code)
 }
 
-fn inspect(options: &CheckArgs, report: &mut Report) {
+fn inspect(options: &CheckArgs, report: &mut Report, ctx: &RuntimeContext) {
     let setup = || {
-        let settings = ConfigPaths::from_environment()?.load_user()?;
-        let cwd = std::env::current_dir().map_err(config::Error::Io)?;
-        let workspace = settings
-            .workspace(&cwd)?
+        let settings = ctx.user_settings()?;
+        let workspace = ctx
+            .workspace(&settings)?
             .ok_or(config::Error::NoWorkspace)?;
         Ok::<_, config::Error>((workspace.root, settings.jobs()))
     };
@@ -258,7 +261,7 @@ fn inspect(options: &CheckArgs, report: &mut Report) {
         .errors
         .sort_by(|left, right| (left.id, &left.message).cmp(&(right.id, &right.message)));
 
-    let all_hosts = options.display.list.hosts.is_empty();
+    let all_hosts = options.hosts.hosts.is_empty();
     let hosts: Vec<_> = if all_hosts {
         let mut names = discovered.hosts;
         names.extend(discovered.conflicts.iter().map(|item| item.host.clone()));
@@ -266,15 +269,7 @@ fn inspect(options: &CheckArgs, report: &mut Report) {
         names.sort_unstable();
         names
     } else {
-        let mut seen = BTreeSet::new();
-        options
-            .display
-            .list
-            .hosts
-            .iter()
-            .filter(|name| seen.insert(name.as_str()))
-            .cloned()
-            .collect()
+        options.hosts.explicit_hosts()
     };
     let unavailable: BTreeMap<_, _> = discovered
         .conflicts

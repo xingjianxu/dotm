@@ -184,8 +184,8 @@ WORKSPACE
     diff -u "$out/b-before-invalid.stdout" "$out/b-after-home-cert.stdout"
 
     record 0 withdraw-preview on_a 'truncate -s 0 hosts/lab.rb && dotm plan --host lab --json'
-    record 0 withdraw-build on_a 'dotm build --host lab'
-    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/withdraw-build.stdout")
+    record 0 withdraw-build on_a 'dotm build --json --host lab'
+    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/withdraw-build.stdout")
     on_a "cat -- $(printf '%q' "$archive")" > "$out/withdraw.bundle"
     python3 - "$out/withdraw-preview.stdout" "$out/withdraw.bundle" > "$out/withdraw.frame" <<'PYTHON'
 import hashlib

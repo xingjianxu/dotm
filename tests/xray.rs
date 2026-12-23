@@ -1,3 +1,6 @@
+#[path = "support/build_report.rs"]
+mod build_report;
+
 #[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
@@ -905,8 +908,10 @@ fn success(output: Output) -> Vec<u8> {
 }
 
 fn build_bundle(root: &Path) -> BundleInfo {
-    let output = success(dotm(root, &["build", "--host", "lab"]).output().unwrap());
-    serde_json::from_slice(&output).unwrap()
+    let output = dotm(root, &["build", "--json", "--host", "lab"])
+        .output()
+        .unwrap();
+    build_report::single_bundle(&output)
 }
 
 fn set_secret(root: &Path, name: &str, value: &[u8]) {

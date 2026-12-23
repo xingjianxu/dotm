@@ -148,8 +148,8 @@ for_user "dotm_shell_other" do
   use_module "shell/fish", as_login_shell: false
 end
 RUBY
-record 0 valid-build on_a 'dotm build --host lab'
-digest=$(jq -er .sha256 "$out/valid-build.stdout")
+record 0 valid-build on_a 'dotm build --json --host lab'
+digest=$(jq -er '.hosts[0].sha256' "$out/valid-build.stdout")
 for role in a b; do
     record 0 "$role-first" dotm_target "$role" apply
     jq -e --arg digest "$digest" '.hosts[0].bundle_sha256 == $digest' "$out/$role-first.stdout" >/dev/null
@@ -280,12 +280,12 @@ done
 manifest <<'RUBY'
 # Withdraw the feature from both accounts.
 RUBY
-record 0 withdraw-build on_a 'dotm build --host lab'
-archive=$(jq -er '.path' "$out/withdraw-build.stdout")
+record 0 withdraw-build on_a 'dotm build --json --host lab'
+archive=$(jq -er '.hosts[0].path' "$out/withdraw-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdraw.bundle"
 digest=$(sha256sum < "$out/withdraw.bundle" | cut -d' ' -f1)
 size=$(wc -c < "$out/withdraw.bundle")
-[[ $digest == "$(jq -er '.sha256' "$out/withdraw-build.stdout")" ]]
+[[ $digest == "$(jq -er '.hosts[0].sha256' "$out/withdraw-build.stdout")" ]]
 for role in a b; do
     record 0 "$role-withdraw-plan" dotm_target "$role" plan
     jq -ce --arg digest "$digest" --argjson size "$size" '

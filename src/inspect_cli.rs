@@ -1,38 +1,69 @@
 use std::io::{self, Read, Write};
+use std::net::IpAddr;
 use std::process::Stdio;
 use std::sync::{Mutex, mpsc};
 
 use clap::Args;
+use dotm::config::{self, Workspace};
 use dotm::target::inspect::{self, InspectMode, InspectRequest, InspectResponse};
 use dotm::transport::ssh;
 
-use crate::output::{Color, IconMode};
+use crate::cli::HostSelectorArgs;
 
 const MAX_RESPONSE_BYTES: usize = dotm::transport::MAX_CONTROL_FRAME_BYTES;
 const MAX_DIAGNOSTIC_BYTES: usize = 16 * 1024;
 
 #[derive(Args)]
 pub(super) struct Options {
-    /// 选择远程 SSH 主机，可重复指定
-    #[arg(long = "host", value_name = "NAME", value_parser = parse_host)]
-    pub hosts: Vec<String>,
+    #[command(flatten)]
+    selector: HostSelectorArgs,
     /// 输出机器可读的 JSON
     #[arg(long)]
     pub json: bool,
-    /// 设置终端输出颜色
-    #[arg(long, value_enum, default_value = "auto")]
-    pub color: Color,
-    /// 设置文本报告的标题图标
-    #[arg(long, value_enum, default_value = "auto")]
-    pub icons: IconMode,
 }
 
-fn parse_host(host: &str) -> Result<String, &'static str> {
-    if ssh::valid_alias(host) {
-        Ok(host.to_owned())
-    } else {
-        Err("请输入有效的 OpenSSH 主机别名或 IP 地址")
+impl Options {
+    pub fn all(&self) -> bool {
+        self.selector.all
     }
+
+    pub fn remote(&self) -> bool {
+        self.selector.all || !self.selector.hosts.is_empty()
+    }
+
+    pub fn targets(&self, workspace: Option<&Workspace>) -> Result<Vec<SshTarget>, config::Error> {
+        if !self.remote() {
+            return Ok(Vec::new());
+        }
+        let names = match workspace {
+            Some(workspace) => self.selector.selected(&workspace.root)?,
+            None if self.all() => return Err(config::Error::NoWorkspace),
+            None => self.selector.explicit_hosts(),
+        };
+        for name in &names {
+            if !ssh::valid_alias(name) {
+                return Err(config::Error::Invalid(format!(
+                    "{name:?} 不是有效的 OpenSSH 主机别名或 IP 地址"
+                )));
+            }
+        }
+        let addresses = match workspace {
+            Some(workspace) => ssh::addresses(&workspace.root, &mut io::stderr().lock())?,
+            None => Default::default(),
+        };
+        Ok(names
+            .into_iter()
+            .map(|name| SshTarget {
+                address: addresses.get(&name).copied(),
+                name,
+            })
+            .collect())
+    }
+}
+
+pub(super) struct SshTarget {
+    name: String,
+    address: Option<IpAddr>,
 }
 
 pub(super) struct TargetResult {
@@ -52,7 +83,7 @@ impl ProbeError {
 }
 
 pub(super) fn inspect_targets(
-    hosts: Vec<String>,
+    hosts: Vec<SshTarget>,
     jobs: usize,
     request: &InspectRequest,
 ) -> Vec<TargetResult> {
@@ -88,7 +119,7 @@ pub(super) fn inspect_targets(
                         .send((
                             index,
                             TargetResult {
-                                host: Some(host),
+                                host: Some(host.name),
                                 result,
                             },
                         ))
@@ -110,7 +141,7 @@ pub(super) fn inspect_targets(
         .collect()
 }
 
-fn remote(host: &str, request: &InspectRequest) -> Result<InspectResponse, ProbeError> {
+fn remote(host: &SshTarget, request: &InspectRequest) -> Result<InspectResponse, ProbeError> {
     let mode = match request.mode {
         InspectMode::Status => "status",
         InspectMode::Doctor => "doctor",
@@ -118,7 +149,7 @@ fn remote(host: &str, request: &InspectRequest) -> Result<InspectResponse, Probe
     let mut request_line =
         serde_json::to_vec(request).map_err(|_| ProbeError::runtime("无法编码只读探测请求"))?;
     request_line.push(b'\n');
-    let mut child = ssh::inspect_command(host)
+    let mut child = ssh::inspect_command(&host.name, host.address)
         .and_then(|mut command| {
             command
                 .args(["dotm", "__inspect", "--mode", mode])
@@ -185,6 +216,13 @@ fn remote(host: &str, request: &InspectRequest) -> Result<InspectResponse, Probe
         Err(ProbeError::runtime("SSH 连接或认证失败"))
     } else {
         Err(ProbeError::runtime("SSH 目标未返回有效的只读探测报告"))
+    }
+}
+
+pub(super) fn config_exit_code(error: &config::Error) -> u8 {
+    match error {
+        config::Error::Io(error) if error.kind() == io::ErrorKind::PermissionDenied => 3,
+        _ => error.exit_code(),
     }
 }
 

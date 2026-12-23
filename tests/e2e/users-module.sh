@@ -53,8 +53,8 @@ target_only() {
 
 build_stage() {
     local stage=$1
-    record 0 "$stage-build" on_a '/usr/bin/dotm build --host lab'
-    digest=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' "$out/$stage-build.stdout")
+    record 0 "$stage-build" on_a '/usr/bin/dotm build --json --host lab'
+    digest=$(jq -er '.hosts[0].sha256 | select(test("^[a-f0-9]{64}$"))' "$out/$stage-build.stdout")
 }
 check_report() {
     local label=$1 expected=$2
@@ -239,7 +239,7 @@ printf '%s\n' "$invalid_hash" |
     record 0 invalid-secret on_a '/usr/bin/dotm age encrypt secrets/dotmunew.invalid.age'
 build_stage initial
 initial_digest=$digest
-archive=$(jq -er '.path' "$out/initial-build.stdout")
+archive=$(jq -er '.hosts[0].path' "$out/initial-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/initial.bundle"
 [[ $(sha256sum < "$out/initial.bundle" | cut -d' ' -f1) == "$initial_digest" ]]
 

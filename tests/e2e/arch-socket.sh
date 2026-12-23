@@ -228,14 +228,14 @@ manifest "$member" <<'RUBY'
 default_user "alice", nopasswd: false
 file "~/.dotm-issue7-target", content: "from the verified frame", mode: 0o600
 RUBY
-at_workspace "$member" /usr/bin/dotm build --host "$host" > "$base/target-build.json"
+at_workspace "$member" /usr/bin/dotm build --json --host "$host" > "$base/target-build.json"
 python3 - "$base" <<'PY'
 import json
 from pathlib import Path
 import sys
 
 base = Path(sys.argv[1])
-built = json.loads((base / "target-build.json").read_text())
+built = json.loads((base / "target-build.json").read_text())["hosts"][0]
 payload = Path(built["path"]).read_bytes()
 header = dict(frame_version=1, expect_sha256=built["sha256"], bundle_size=len(payload), delete_decisions=[])
 for name, expected, data in [

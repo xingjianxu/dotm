@@ -17,7 +17,7 @@ require_arch_builder() {
 
 build_fixture_bundle() {
     local dotm=$1 path
-    path=$("$dotm" build --host lab | jq -er .path)
+    path=$("$dotm" build --json --host lab | jq -er '.hosts[0].path')
     cp -- "$path" "$2"
 }
 

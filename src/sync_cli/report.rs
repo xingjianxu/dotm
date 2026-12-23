@@ -7,7 +7,7 @@ use dotm::bundle::{BlobData, VerifiedBundle};
 use dotm::sync::{Entry, Status};
 use serde::Serialize;
 
-use crate::output::{Color, Output, Tone, clean};
+use crate::output::{Output, Tone, clean};
 
 use super::Report;
 
@@ -130,8 +130,7 @@ fn status_badge(status: Status) -> (Tone, &'static str, &'static str) {
     }
 }
 
-pub(super) fn write(out: &mut impl Write, report: &Report) -> io::Result<()> {
-    let ui = Output::new(Color::Auto, false);
+pub(super) fn write(out: &mut impl Write, report: &Report, ui: Output) -> io::Result<()> {
     let host = report.host.as_deref().unwrap_or("(未知主机)");
     let action = if report.command == "pull" {
         if report.dry_run {

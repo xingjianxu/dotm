@@ -243,8 +243,9 @@ sudo bash tests/e2e/install-repository-image.sh socket runner
 | 场景 | 验收观察 |
 | --- | --- |
 | 终端布局 | 以 40、80、120 列伪终端执行 `plan`、`apply`、`build` 和 `ports` 列表。比较宽窄布局并核对长路径、中文路径和表格对齐。关闭颜色后仍可辨认变更和错误。带控制字符的报告字段以可见文本展示。 |
-| 输出控制 | 覆盖管道、重定向、`NO_COLOR`、`TERM=dumb`、三个 `--color` 取值及缺值、重复和非法取值。组合 `--json` 与颜色选项时，标准输出仍可直接解析。核对逐行 `build` JSON、`plan` 和 `apply` 的单对象报告、`ports` 结构、`ports get` 原始值、退出码和标准错误。 |
-| 标题图标 | 在真实 CLI 和伪终端覆盖 `plan`、`apply`、`build`、`check`、`doctor` 和 `status` 的 `--icons`。普通终端自动使用 Unicode 图标，重定向和 `TERM=dumb` 自动省略。显式图标模式独立于颜色。无图标时保留文字与状态符号。覆盖非法、重复、缺值、JSON 和隐式 `build` JSON Lines。 |
+| 输出控制 | 覆盖管道、重定向、`NO_COLOR`、`TERM=dumb`、三个 `--color` 取值及缺值、重复和非法取值。确认 `build` 在管道和重定向中仍默认输出文本。显式传入 `--json` 时，核对 `build`、`plan`、`apply` 和 `ports` 的单对象报告及逐主机结果。另核对 `ports get` 的原始值、退出码和标准错误。 |
+| JSON 参数错误 | 对支持 `--json` 的入口显式请求 JSON，再传入非法参数。核对退出码 `2`、标准输出的单个对象及其 `schema_version`、`command` 和 `exit_code`。省略 `--json` 后，核对诊断写入标准错误。 |
+| 标题图标 | 在真实 CLI 和伪终端覆盖 `plan`、`apply`、`build`、`check`、`doctor` 和 `status` 的 `--icons`。普通终端自动使用 Unicode 图标，重定向和 `TERM=dumb` 自动省略。显式图标模式独立于颜色。无图标时保留文字与状态符号。覆盖非法、重复、缺值和显式 JSON。组合颜色或图标选项时，JSON 仍可直接解析。 |
 | 计划与执行 | 核对新增、更新、接管、无变更、待处理动作、备份、撤回候选、预览不完整、冲突和应用部分失败。详细模式补充未变项、差异与来源，密码和敏感数据继续脱敏。 |
 | 本机特权服务、SSH 与多机 | 从本地模板启动 Arch A/B，运行本机和远程应用。核对锁内预览在实际写入前刷新，提权后沿用发起端的颜色、图标和宽度设置，SSH 按发起端设置渲染报告，旧版 V2 预览文本仍可展示。最终汇总按请求顺序列出成功、失败和待处理结果。 |
 | 补全 | 用 [Fish 补全验收](../../tests/e2e/fish-completion.sh) 检查新增选项的命令范围、颜色及图标模式、重复选项、附带等号和等待单独参数时的候选。 |

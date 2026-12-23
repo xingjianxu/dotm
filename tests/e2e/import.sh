@@ -255,7 +255,7 @@ tag=$1
 [[ $(cat "common/$tag-shared") == 'shared user data' ]]
 ruby -c common/files.rb
 A
-expect 0 a-shared-unreferenced on_a 'dotm build --host dotm-control --host lab'
+expect 0 a-shared-unreferenced on_a 'dotm build --json --host dotm-control --host lab'
 expect 0 a-shared-reference on_a 'bash -s' <<'A'
 set -euo pipefail
 for feature in features/demo.rb features/extra/feature.rb; do
@@ -304,10 +304,10 @@ cmp "$out/b-before.stdout" "$out/b-after-import.stdout"
 
 # Change the live file on A after import. B already has distinct target bytes.
 expect 0 a-live-drift remote admin-a "sudo -n sh -c 'printf drift > \"$local_root/program\"; chmod 0600 \"$local_root/program\"'"
-expect 0 a-build on_a 'dotm build --host dotm-control --host lab'
+expect 0 a-build on_a 'dotm build --json --host dotm-control --host lab'
 expect 0 a-manifest on_a 'bash -s' <<'A'
 set -euo pipefail
-pkg=$(dotm build --host lab | ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("path")')
+pkg=$(dotm build --json --host lab | ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("hosts").fetch(0).fetch("path")')
 tar --zstd -xOf "$pkg" manifest.json
 A
 expect 0 a-plan on_a 'dotm plan --json'
@@ -320,10 +320,11 @@ from pathlib import Path
 import sys
 
 out, local_root, tag = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-build = {value["host"]: value["sha256"] for value in map(json.loads, (out / "a-build.stdout").read_text().splitlines())}
-unreferenced = {value["host"]: value["sha256"] for value in map(
-    json.loads, (out / "a-shared-unreferenced.stdout").read_text().splitlines()
-)}
+build = {value["host"]: value["sha256"] for value in json.loads((out / "a-build.stdout").read_text())["hosts"]}
+unreferenced = {
+    value["host"]: value["sha256"]
+    for value in json.loads((out / "a-shared-unreferenced.stdout").read_text())["hosts"]
+}
 for label, host, home in (("a", "dotm-control", "/home/runner"), ("b", "lab", "/srv/home/alice")):
     assert unreferenced[host] != build[host], host
     for command in ("plan", "apply"):

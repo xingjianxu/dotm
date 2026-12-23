@@ -113,7 +113,7 @@ GUEST
 
 default_options='discovery: [:wsd, :netbios], extra_config: "server string = dotm acceptance fixture"'
 write_host "$default_options"
-record 0 default-build on_a 'dotm build --host lab'
+record 0 default-build on_a 'dotm build --json --host lab'
 record 0 default-plan on_a 'dotm plan --host lab --json'
 record 0 default-apply on_a 'dotm apply --host lab --json'
 python3 - "$out/default-build.stdout" "$out/default-plan.stdout" "$out/default-apply.stdout" <<'PYTHON'
@@ -121,7 +121,7 @@ import json
 import sys
 
 built, plan, applied = (json.load(open(path)) for path in sys.argv[1:])
-assert all(report["hosts"][0]["bundle_sha256"] == built["sha256"] for report in (plan, applied))
+assert all(report["hosts"][0]["bundle_sha256"] == built["hosts"][0]["sha256"] for report in (plan, applied))
 PYTHON
 
 record 0 b-default-state root_b "bash -s -- '$expected_name' '$target' '$wan_address'" <<'GUEST'
@@ -343,8 +343,8 @@ on_a 'cat > hosts/lab.rb' <<'RUBY'
 systemd.disable "smb.service", "nmb.service", "wsdd.service", scope: :system
 RUBY
 record 0 withdrawal-preview on_a 'dotm plan --host lab --json'
-record 0 withdrawal-build on_a 'dotm build --host lab'
-archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/withdrawal-build.stdout")
+record 0 withdrawal-build on_a 'dotm build --json --host lab'
+archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"
 python3 - "$out/withdrawal-preview.stdout" "$out/withdrawal.bundle" > "$out/withdrawal.frame" <<'PYTHON'
 import hashlib

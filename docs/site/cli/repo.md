@@ -5,9 +5,9 @@
 ## 用法
 
 ```text
-dotm repo status [--fetch] [--json] [--color auto|always|never]
-dotm repo pull [--rebase] [--dry-run] [--json] [--color auto|always|never]
-dotm repo push [-m|--message <MSG>] [--no-push] [--dry-run] [--color auto|always|never]
+dotm repo [status] [--fetch] [--json]
+dotm repo pull [--rebase] [--dry-run] [--json]
+dotm repo push [-m|--message <MSG>] [--no-push] [--dry-run] [--json]
 ```
 
 所有 `repo` 子命令均保护保留目录 `.current/`，并对 `/etc/dotm` 系统工作区自动处理 `safe.directory` 与组共享权限。
@@ -16,7 +16,7 @@ dotm repo push [-m|--message <MSG>] [--no-push] [--dry-run] [--color auto|always
 
 ### `status` {#status}
 
-显示配置仓库来源、当前分支、上游跟踪分支、领先/落后提交数与本地改动，并提示进行中的 Git 操作、被跟踪的 `.current/` 以及疑似明文私钥路径。
+省略子命令时执行状态查询。显示配置仓库来源、当前分支、上游跟踪分支、领先/落后提交数与本地改动，并提示进行中的 Git 操作、被跟踪的 `.current/` 以及疑似明文私钥路径。
 
 #### 选项
 
@@ -54,21 +54,22 @@ dotm repo push [-m|--message <MSG>] [--no-push] [--dry-run] [--color auto|always
 | --- | --- | --- |
 | `-m, --message <MSG>` | 非空字符串 | 自定义提交消息。省略时按待提交文件自动生成摘要；空或纯空白消息返回退出码 `2`。 |
 | `--no-push` | 开关 | 仅在本地提交，不推送到远程。 |
-| `--dry-run` | 开关 | 仅预览待提交/待推送内容，不修改索引、提交或远端。 |
+| `--dry-run` | 开关 | 仅预览待提交或待推送内容，保留索引、提交及远端。 |
+| `--json` | 开关 | 输出 `command: "repo_push"` 的 JSON 报告，包含变更路径、提交摘要、推送结果和退出码。 |
 | `--color <MODE>` | `auto`（默认）、`always`、`never` | 控制终端输出颜色。 |
 
 ## 使用示例
 
 ```bash
 # 获取上游并查看仓库状态
-dotm repo status --fetch
+dotm repo --fetch
 
 # 预览并拉取上游更新
 dotm repo pull --dry-run
 dotm repo pull --rebase
 
 # 预览并提交推送本地配置改动
-dotm repo push --dry-run
+dotm repo push --dry-run --json
 dotm repo push -m "更新 lab 防火墙端口"
 ```
 

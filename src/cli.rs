@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser};
 use clap::error::{ContextKind, ErrorKind};
@@ -25,8 +26,25 @@ use crate::{
     infer_long_args = true
 )]
 pub(super) struct Cli {
+    #[command(flatten)]
+    pub global: GlobalArgs,
     #[command(subcommand)]
     pub command: Command,
+    #[arg(skip)]
+    pub json_command: Option<String>,
+}
+
+#[derive(Args, Default)]
+pub(super) struct GlobalArgs {
+    /// 指定配置工作区目录
+    #[arg(short = 'C', long, global = true, value_name = "DIR")]
+    pub workspace: Option<PathBuf>,
+    /// 设置终端输出颜色
+    #[arg(long, global = true, value_enum)]
+    pub color: Option<Color>,
+    /// 设置文本报告的标题图标
+    #[arg(long, global = true, value_enum)]
+    pub icons: Option<IconMode>,
 }
 
 #[derive(Subcommand)]
@@ -34,8 +52,7 @@ pub(super) enum Command {
     /// 在本地离线构建配置包
     Build(HostReportArgs),
     /// 查看内置 module 与 feature
-    #[command(subcommand)]
-    Builtin(builtin_cli::BuiltinCommand),
+    Builtin(builtin_cli::BuiltinArgs),
     /// 离线检查配置工作区
     Check(check_cli::CheckArgs),
     /// 列出或查询当前工作区端口
@@ -47,10 +64,7 @@ pub(super) enum Command {
     #[command(subcommand)]
     Installer(install_cli::InstallerCommand),
     /// 查看或修改本地 dotm 设置
-    Config {
-        #[command(subcommand)]
-        command: Option<ConfigCommand>,
-    },
+    Config(ConfigArgs),
     /// 预览目标机上的变更
     Plan(plan_cli::PlanArgs),
     /// 在目标机上应用变更
@@ -69,8 +83,7 @@ pub(super) enum Command {
     /// 将目标机受管文件修改同步回工作区
     Pull(sync_cli::PullArgs),
     /// 管理配置仓库的 Git 同步
-    #[command(subcommand)]
-    Repo(repo_cli::RepoCommand),
+    Repo(repo_cli::RepoArgs),
     #[command(name = "__sync-read", hide = true, disable_help_flag = true)]
     SyncRead {
         #[arg(long)]
@@ -119,29 +132,84 @@ pub(super) enum Command {
 }
 
 #[derive(Args)]
-pub(super) struct HostListArgs {
-    /// 选择逻辑主机名，可重复指定多个主机
-    #[arg(long = "host", value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+pub(super) struct HostSelectorArgs {
+    /// 选择主机，可重复指定或用逗号分隔
+    #[arg(short = 'H', long = "host", value_name = "NAME", value_delimiter = ',', allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
     pub hosts: Vec<String>,
-    /// 输出机器可读的 JSON
-    #[arg(long)]
-    pub json: bool,
-    /// 设置终端输出颜色
-    #[arg(long, value_enum, default_value = "auto")]
-    pub color: Color,
+    /// 选择工作区的全部逻辑主机
+    #[arg(long, conflicts_with = "hosts")]
+    pub all: bool,
+}
+
+impl HostSelectorArgs {
+    pub fn explicit_hosts(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.hosts
+            .iter()
+            .filter(|host| seen.insert(host.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    pub fn selected(&self, root: &Path) -> Result<Vec<String>, dotm::config::Error> {
+        use dotm::config::Error;
+        if !self.all {
+            return Ok(self.explicit_hosts());
+        }
+        let discovered = dotm::build::discover_hosts(root).map_err(Error::Io)?;
+        let mut hosts = discovered.hosts;
+        hosts.extend(discovered.conflicts.into_iter().map(|entry| entry.host));
+        hosts.extend(discovered.invalid.into_iter().map(|entry| entry.host));
+        if hosts.is_empty() {
+            return Err(Error::Invalid("工作区没有可选的逻辑主机".to_owned()));
+        }
+        hosts.sort();
+        hosts.dedup();
+        Ok(hosts)
+    }
+}
+
+#[derive(Args)]
+pub(super) struct SingleHostArgs {
+    /// 选择单台主机
+    #[arg(short = 'H', long, value_name = "NAME", allow_hyphen_values = true, value_parser = single_host)]
+    pub host: Option<String>,
+}
+
+pub(super) fn single_host(value: &str) -> Result<String, &'static str> {
+    if value.is_empty() || value.contains(',') {
+        return Err("请选择一个非空主机名");
+    }
+    Ok(value.to_owned())
 }
 
 #[derive(Args)]
 pub(super) struct HostReportArgs {
     #[command(flatten)]
-    pub list: HostListArgs,
-    /// 设置文本报告的标题图标
-    #[arg(long, value_enum, default_value = "auto")]
-    pub icons: IconMode,
+    pub selector: HostSelectorArgs,
+    /// 输出机器可读的 JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args)]
+pub(super) struct ConfigArgs {
+    #[command(subcommand)]
+    pub command: Option<ConfigCommand>,
+    /// 输出机器可读的 JSON
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Subcommand)]
 pub(super) enum ConfigCommand {
+    /// 读取单个生效设置项
+    Get {
+        key: String,
+        /// 输出机器可读的 JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// 设置本地配置项
     #[command(override_usage = "dotm config set <KEY> <VALUE>")]
     Set {
@@ -187,10 +255,22 @@ impl ExecArgs {
 
 pub(super) fn localized_command() -> clap::Command {
     fn style(command: clap::Command) -> clap::Command {
+        let remote_host = match command.get_name() {
+            "plan" | "apply" | "status" | "doctor" => Some("hosts"),
+            "diff" | "pull" => Some("host"),
+            _ => None,
+        };
         let mut command = command
             .help_template("{about-with-newline}\n用法: {usage}\n\n{all-args}{after-help}")
             .subcommand_help_heading("命令")
             .mut_args(|arg| {
+                // Offline logical names may look like options. Check SSH names
+                // before any host in a remote batch can be contacted.
+                let arg = if remote_host.is_some_and(|id| arg.get_id() == id) {
+                    arg.allow_hyphen_values(false).value_parser(ssh_host)
+                } else {
+                    arg
+                };
                 let heading = if arg.is_positional() {
                     "参数"
                 } else {
@@ -215,7 +295,72 @@ pub(super) fn localized_command() -> clap::Command {
 impl Cli {
     pub fn parse_arguments(arguments: &[OsString]) -> Result<Self, clap::Error> {
         let mut matches = localized_command().try_get_matches_from_mut(arguments)?;
-        Self::from_arg_matches_mut(&mut matches)
+        check_default_args(&matches)?;
+        let json_command = json_command(&matches);
+        let mut cli = Self::from_arg_matches_mut(&mut matches)?;
+        cli.json_command = json_command;
+        Ok(cli)
+    }
+}
+
+fn ssh_host(value: &str) -> Result<String, &'static str> {
+    if dotm::transport::ssh::valid_alias(value) {
+        Ok(value.to_owned())
+    } else {
+        Err("请输入有效的 OpenSSH 主机别名或 IP 地址")
+    }
+}
+
+fn check_default_args(matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+    let Some((group, matches)) = matches.subcommand() else {
+        return Ok(());
+    };
+    let Some(child) = matches.subcommand_name() else {
+        return Ok(());
+    };
+    let default_args: &[(&str, &str)] = match group {
+        "builtin" => &[
+            ("kind", "--kind"),
+            ("scope", "--scope"),
+            ("filter", "--filter"),
+            ("json", "--json"),
+        ],
+        "config" => &[("json", "--json")],
+        "ports" => &[("hosts", "--host"), ("all", "--all"), ("json", "--json")],
+        "repo" => &[("fetch", "--fetch"), ("json", "--json")],
+        _ => return Ok(()),
+    };
+    if let Some((_, flag)) = default_args
+        .iter()
+        .find(|(id, _)| matches.value_source(id) == Some(ValueSource::CommandLine))
+    {
+        return Err(clap::Error::raw(
+            ErrorKind::ArgumentConflict,
+            format!("{flag} 不能与 {group} {child} 同时使用；子命令的选项须写在子命令后"),
+        ));
+    }
+    Ok(())
+}
+
+fn json_command(matches: &clap::ArgMatches) -> Option<String> {
+    let (command, mut matches) = matches.subcommand()?;
+    let mut name = command.to_owned();
+    while let Some((subcommand, nested)) = matches.subcommand() {
+        name.push('_');
+        name.push_str(subcommand);
+        matches = nested;
+    }
+    if matches.try_get_one::<bool>("json").ok().flatten() != Some(&true) {
+        return None;
+    }
+    Some(report_name(&name))
+}
+
+fn report_name(name: &str) -> String {
+    match name {
+        "builtin" => "builtin_list".to_owned(),
+        "repo" => "repo_status".to_owned(),
+        _ => name.replace('-', "_"),
     }
 }
 
@@ -231,8 +376,8 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
     if code == 2 {
         // Clap's first error need not identify the chosen command. Recover the
         // command path for diagnostics without requiring its operands.
-        let mut root = Cli::command().ignore_errors(true);
-        if let Ok(matches) = root.try_get_matches_from_mut(arguments.iter().take(3))
+        let mut root = localized_command().ignore_errors(true);
+        if let Ok(matches) = root.try_get_matches_from_mut(arguments)
             && let Some((name, matches)) = matches.subcommand()
         {
             match name {
@@ -248,14 +393,22 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
                     };
                     let usage = usage.to_string();
                     let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage);
+                    if name == "build" && requests_json(arguments) {
+                        return crate::report_command_error(
+                            code,
+                            &format!("用法: {usage}"),
+                            Some("build"),
+                            Color::Never,
+                        );
+                    }
                     writeln!(io::stderr().lock(), "用法: {usage}")?;
                     return Ok(2);
                 }
-                "ports" => return ports_cli::usage_error(),
+                "ports" if !requests_json(arguments) => return ports_cli::usage_error(),
                 "plan" | "apply" => {
                     let command = root.find_subcommand_mut(name).expect("matched subcommand");
                     // A JSON request can follow the token that caused strict parsing to stop.
-                    let json = arguments[2..]
+                    let json = arguments[1..]
                         .iter()
                         .take_while(|token| *token != "--")
                         .any(|token| {
@@ -270,6 +423,27 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
                 "__install-apply" => return plan_cli::install_usage_error(),
                 "__sync-read" | "__complete" => return Ok(2),
                 _ => {}
+            }
+            let mut leaf = matches;
+            let mut label = name.to_owned();
+            let mut command = root.find_subcommand(name).expect("matched subcommand");
+            while let Some((subcommand, nested)) = leaf.subcommand() {
+                label.push('_');
+                label.push_str(subcommand);
+                leaf = nested;
+                command = command
+                    .find_subcommand(subcommand)
+                    .expect("matched subcommand");
+            }
+            if command.get_arguments().any(|arg| arg.get_id() == "json") && requests_json(arguments)
+            {
+                let label = report_name(&label);
+                return crate::report_command_error(
+                    code,
+                    &format_clap_error(&error),
+                    Some(&label),
+                    Color::Never,
+                );
             }
         }
     }
@@ -286,6 +460,16 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
         )?;
     }
     Ok(code)
+}
+
+fn requests_json(arguments: &[OsString]) -> bool {
+    arguments[1..]
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| {
+            arg.to_str()
+                .is_some_and(|arg| matches!(arg, "--j" | "--js" | "--jso" | "--json"))
+        })
 }
 
 fn format_clap_error(error: &clap::Error) -> String {

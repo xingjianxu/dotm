@@ -1,3 +1,6 @@
+#[path = "support/build_report.rs"]
+mod build_report;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -81,8 +84,8 @@ impl Workspace {
     }
 
     fn bundle_for(&self, host: &str) -> dotm::bundle::VerifiedBundle {
-        let output = self.ok(&["build", "--host", host]);
-        let info: dotm::bundle::BundleInfo = serde_json::from_slice(&output.stdout).unwrap();
+        let output = self.ok(&["build", "--json", "--host", host]);
+        let info: dotm::bundle::BundleInfo = build_report::single_bundle(&output);
         let bytes = fs::read(info.path).unwrap();
         dotm::bundle::read_verified(&bytes, &info.sha256).unwrap()
     }

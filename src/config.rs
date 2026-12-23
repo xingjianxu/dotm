@@ -71,7 +71,7 @@ impl fmt::Display for Error {
             }
             Self::Entry { source, hint } => write!(formatter, "{source}；{hint}"),
             Self::NoWorkspace => formatter.write_str(
-                "未找到 dotm 工作区；请进入配置仓库目录，或运行 dotm config set repo <绝对路径>",
+                "未找到 dotm 工作区；请使用 --workspace <目录>、进入配置仓库，或设置 repo",
             ),
             Self::Daemon { message, .. } => formatter.write_str(message),
         }
@@ -233,10 +233,13 @@ pub struct MachineSettings {
     pub aur_user: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct UserSettings {
     pub repo: Option<PathBuf>,
     pub jobs: Option<usize>,
+    pub color: Option<String>,
+    pub icons: Option<String>,
+    pub confirm: Option<bool>,
 }
 
 impl UserSettings {
@@ -308,8 +311,10 @@ pub fn load_machine(path: &Path) -> Result<MachineSettings, Error> {
     Ok(parse_settings(&document, path, Scope::Machine)?.machine)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceSource {
+    CommandLine,
+    Environment,
     CurrentDirectory,
     Config,
     Installed,
@@ -442,6 +447,9 @@ enum Key {
     AurUser,
     Repo,
     Jobs,
+    Color,
+    Icons,
+    Confirm,
 }
 
 impl std::str::FromStr for Key {
@@ -453,6 +461,9 @@ impl std::str::FromStr for Key {
             "aur_user" => Ok(Self::AurUser),
             "repo" => Ok(Self::Repo),
             "jobs" => Ok(Self::Jobs),
+            "color" => Ok(Self::Color),
+            "icons" => Ok(Self::Icons),
+            "confirm" => Ok(Self::Confirm),
             _ => Err(()),
         }
     }
@@ -465,13 +476,16 @@ impl Key {
             Self::AurUser => "aur_user",
             Self::Repo => "repo",
             Self::Jobs => "jobs",
+            Self::Color => "color",
+            Self::Icons => "icons",
+            Self::Confirm => "confirm",
         }
     }
 
     fn scope(self) -> Scope {
         match self {
             Self::Host | Self::AurUser => Scope::Machine,
-            Self::Repo | Self::Jobs => Scope::User,
+            Self::Repo | Self::Jobs | Self::Color | Self::Icons | Self::Confirm => Scope::User,
         }
     }
 
@@ -481,6 +495,10 @@ impl Key {
                 .parse::<i64>()
                 .map(toml_edit::value)
                 .map_err(|_| invalid_setting(path, self.name(), "需要正整数")),
+            Self::Confirm => value
+                .parse::<bool>()
+                .map(toml_edit::value)
+                .map_err(|_| invalid_setting(path, self.name(), "需要 true 或 false")),
             _ => Ok(toml_edit::value(value)),
         }
     }
@@ -539,6 +557,27 @@ fn parse_value(settings: &mut Settings, path: &Path, key: Key, value: &Item) -> 
                 .filter(|jobs| *jobs > 0)
                 .ok_or_else(|| invalid("expected a positive integer"))?;
             settings.user.jobs = Some(jobs);
+        }
+        Key::Color => {
+            let color = value
+                .as_str()
+                .filter(|value| matches!(*value, "auto" | "always" | "never"))
+                .ok_or_else(|| invalid("需要 auto、always 或 never"))?;
+            settings.user.color = Some(color.to_owned());
+        }
+        Key::Icons => {
+            let icons = value
+                .as_str()
+                .filter(|value| matches!(*value, "auto" | "unicode" | "emoji" | "ascii" | "never"))
+                .ok_or_else(|| invalid("需要 auto、unicode、emoji、ascii 或 never"))?;
+            settings.user.icons = Some(icons.to_owned());
+        }
+        Key::Confirm => {
+            settings.user.confirm = Some(
+                value
+                    .as_bool()
+                    .ok_or_else(|| invalid("需要布尔值 true 或 false"))?,
+            );
         }
     }
     Ok(())
