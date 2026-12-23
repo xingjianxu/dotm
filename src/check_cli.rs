@@ -60,6 +60,7 @@ impl Finding {
 struct Report {
     schema_version: u32,
     command: &'static str,
+    #[serde(serialize_with = "serialize_workspace")]
     workspace: Option<PathBuf>,
     strict: bool,
     exit_code: u8,
@@ -67,6 +68,16 @@ struct Report {
     hosts: Vec<HostReport>,
     secrets: SecretReport,
     elapsed_ms: u128,
+}
+
+fn serialize_workspace<S: serde::Serializer>(
+    workspace: &Option<PathBuf>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    workspace
+        .as_deref()
+        .map(Path::to_string_lossy)
+        .serialize(serializer)
 }
 
 #[derive(Serialize)]

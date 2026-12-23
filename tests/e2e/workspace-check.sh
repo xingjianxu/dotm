@@ -169,4 +169,20 @@ fi
     done
 )
 
+(
+    workspace=$scratch/$'workspace-\xff'
+    mkdir -p "$workspace/hosts"
+    cd "$workspace"
+    touch hosts/lab.rb
+    step 0 non-utf8
+    step 0 non-utf8-build --build
+    for name in non-utf8 non-utf8-build; do
+        jq -e '
+            (.workspace | type == "string")
+            and any(.hosts[]; .host == "lab" and .exit_code == 0)
+            and .secrets.orphan_check == "complete"
+        ' "$scratch/$name.json" >/dev/null
+    done
+)
+
 printf '%s\n' 'Workspace check passed with Ruby 3.4 and without the fixture identity.'
