@@ -1,3 +1,5 @@
+use environment::withdrawal::Artifact;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -677,13 +679,25 @@ fn plan_resources(
     if !report.pam_edits.is_empty() {
         report.pam_login = Some(pam::STAGE_DESCRIPTION);
     }
-    if !report.pam_edits.is_empty() || !report.neutral_environment_files.is_empty() {
-        report.resources.sort_by_key(|resource| {
+    if !report.pam_edits.is_empty()
+        || !report.neutral_environment_files.is_empty()
+        || report
+            .environment_files
+            .values()
+            .any(|artifact| *artifact == Artifact::UnitValues)
+    {
+        report.resources.sort_by_cached_key(|resource| {
             let path = &resource.desired.path;
-            report.neutral_environment_files.get(path).map_or_else(
-                || pam::publication_order(path, &report.pam_edits),
-                |(artifact, _)| artifact.cleanup_order(),
-            )
+            if let Some((artifact, _)) = report.neutral_environment_files.get(path) {
+                return (artifact.cleanup_order(), path.clone(), 1);
+            }
+            let order = pam::publication_order(path, &report.pam_edits);
+            if report.environment_files.get(path) == Some(&Artifact::UnitValues) {
+                // Publish the values after any declared ancestor but before
+                // the adjacent drop-in that references them.
+                return (order, path.with_file_name(systemd::ENVIRONMENT_DROP_IN), 0);
+            }
+            (order, path.clone(), 1)
         });
     }
     if report.boot.is_some() {
@@ -1200,7 +1214,7 @@ pub(crate) fn open_parent(path: &Path) -> io::Result<Option<fs::File>> {
             }
             Err(error) => return Err(error.into()),
         };
-        crate::config::protect_system_parent(&directory, &logical)?;
+        crate::config::protect_system_parent(&directory, &logical, path)?;
     }
     Ok(Some(directory))
 }

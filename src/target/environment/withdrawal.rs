@@ -223,31 +223,21 @@ fn checked_digest(path: &Path, object: &withdrawal::Observed) -> io::Result<Stri
 }
 
 fn looks_like_old_artifact(path: &Path) -> bool {
-    let encoded_name = || {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                name.len() == 64
-                    && name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-            })
-    };
     path == Path::new(super::SYSTEM_FILE)
         || path.ends_with(super::USER_FILE)
         || path == Path::new("/etc/environment.d/60-dotm-system.conf")
         || path.ends_with("environment.d/70-dotm-user.conf")
         || path == Path::new("/etc/pam.d/dotm-env-session")
         || path.starts_with(super::super::pam::DATA)
-        || path
-            .file_name()
-            .is_some_and(|name| name == "60-dotm-environment.conf")
-            && path
-                .parent()
-                .and_then(Path::extension)
-                .is_some_and(|extension| extension == "d")
-        || path.parent().is_some_and(|parent| {
-            parent == systemd::Manager::system().unit_values_dir()
-                || parent.ends_with(systemd::USER_UNIT_VALUES_SUBDIR)
-        }) && encoded_name()
+        || path.file_name().is_some_and(|name| {
+            name == systemd::ENVIRONMENT_DROP_IN || name == systemd::UNIT_VALUES
+        }) && path.parent().is_some_and(|directory| {
+            directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".service.d"))
+                && directory.parent().is_some_and(|root| {
+                    root == Path::new("/etc/systemd/system") || root.ends_with("systemd/user")
+                })
+        })
 }

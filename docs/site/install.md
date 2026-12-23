@@ -65,19 +65,24 @@ sudo git -C /etc/dotm fsck
 
 ### 本机运行文件
 
-装机时先发布工作区，再写入 `/etc/dotm/.current/` 下的运行文件。此目录由 root 管理，其他账号可以穿越目录来读取机器设置和公共环境。系统私钥保持 `root:root`、`0600`。
+装机时先发布工作区，再写入 `/etc/dotm/.current/` 下的运行文件。此目录由 root 管理，其他账号可以穿越目录来读取机器设置。系统私钥保持 `root:root`、`0600`。
 
 | 文件或目录 | 用途 |
 | --- | --- |
 | `/etc/dotm/.current/config.toml` | 机器级设置。 |
 | `/etc/dotm/.current/age.txt` | 系统 age 私钥。 |
-| `/etc/dotm/.current/environment/` | 生成的 PAM、系统服务及 `env exec` 系统环境数据。 |
+
+应用配置时，系统环境快照生成在 `/var/lib/dotm/environment.json`，PAM 登录环境生成在 `/etc/security/dotm/`，服务专用环境值放在相应服务的 drop-in 目录。 [环境变量声明](./ruby-api.md#环境变量与登录会话)
 
 在配置仓库根 `.gitignore` 添加 `/.current/`。安装器从所有工作区载荷排除根级 `.current`，并按需给目标 Git 仓库添加本地忽略规则。根级 `.current` 若已进入索引或随载荷保留的历史，需在构建前处理，否则构建会报错。
 
 ### 已有机器的旧路径 {#previous-system-paths}
 
-升级已有机器时，由管理员先备份仓库、本机设置和系统私钥。将旧 `/etc/dotm/config.toml` 中的机器设置保存到 `/etc/dotm/.current/config.toml`，将匹配的 `/etc/dotm/age/keys.txt` 安装到 `/etc/dotm/.current/age.txt` 并保留 `root:root`、`0600`。系统环境由当前声明重新应用生成；检查 PAM、systemd 或自定义脚本是否仍引用 `/etc/dotm/environment/`。随后用 `dotm config`、`dotm plan` 和 `dotm env exec` 核对生效的配置及环境。
+升级已有机器时，由管理员先备份仓库、本机设置和系统私钥。将旧 `/etc/dotm/config.toml` 中的机器设置保存到 `/etc/dotm/.current/config.toml`，将匹配的 `/etc/dotm/age/keys.txt` 安装到 `/etc/dotm/.current/age.txt` 并保留 `root:root`、`0600`。
+
+若旧版本已发布环境文件，在新版首次应用前备份旧文件、引用配置和目标状态库。检查 PAM、systemd 和自定义启动脚本是否仍引用 `/etc/dotm/.current/environment/`、更早的 `/etc/dotm/environment/` 或用户实际配置目录下的 `dotm/environment/units/`。首次应用新版时，dotm 可能清空旧的受管值文件。对仍需保留的独立引用，先将旧值复制到独立路径并保留原权限，再切换引用。PAM 值文件及其父目录须由 root 管理。systemd 引用变更后，重载对应的系统或用户管理器。
+
+重新应用当前声明生成新文件并切换 dotm 管理的引用。用 `dotm config`、`dotm plan`、`dotm env exec` 及对应的登录和服务入口核对结果，再按预览清理已确认无引用的旧生成文件及空目录。
 
 <a id="build-image"></a>
 

@@ -66,6 +66,11 @@ while True:
     time.sleep(3600)
 PY
 chmod 0755 /usr/local/libexec/dotm-env22-probe
+cat > "$base/vendor.env" <<'ENV'
+DOTM22_SYSTEM_UNIT=vendor
+ENV
+install -d /etc/systemd/system/dotm22-system.service.d
+printf '[Service]\nEnvironmentFile=%s/vendor.env\n' "$base" > /etc/systemd/system/dotm22-system.service.d/40-vendor.conf
 systemctl daemon-reload
 loginctl enable-linger alice
 systemctl restart "user@$alice_uid.service"
@@ -189,7 +194,20 @@ assert a["DOTM22_REV"] == ("second" if phase == "new" else "first"), a
 assert f'DOTM22_REV={a["DOTM22_REV"]}'.encode() in Path(f'/proc/{a["pid"]}/environ').read_bytes().split(b'\0')
 xdg = home / "xdg % 22 [local]"
 assert (xdg / "environment.d/70-dotm-user.conf").is_file()
-assert (xdg / "systemd/user/dotm22-special.service.d/60-dotm-environment.conf").is_file()
+user_dir = xdg / "systemd/user/dotm22-special.service.d"
+system_dir = Path("/etc/systemd/system/dotm22-system.service.d")
+for directory, uid, gid, mode in (
+    (system_dir, 0, 0, 0o644), (user_dir, alice.pw_uid, alice.pw_gid, 0o600)
+):
+    values = directory / "60-dotm-environment.env"
+    reference = directory / "60-dotm-environment.conf"
+    for path in (values, reference):
+        stat = path.stat()
+        assert (stat.st_uid, stat.st_gid, stat.st_mode & 0o777) == (uid, gid, mode), path
+    assert "EnvironmentFile=" in reference.read_text()
+    assert "60-dotm-environment.env" in reference.read_text()
+assert not Path("/etc/dotm/.current/environment").exists()
+assert not (xdg / "dotm/environment/units").exists()
 assert not (home / ".config/environment.d/70-dotm-user.conf").exists()
 assert not (bob_home / ".config/environment.d/70-dotm-user.conf").exists()
 if phase != "first":
@@ -278,5 +296,11 @@ RUBY
 record 2 rejected-timer on_a 'dotm plan --host lab --json'
 root b 'sha256sum /var/lib/dotm/state/state.db /etc/environment.d/60-dotm-system.conf' > "$out/preflight-after"
 cmp "$out/preflight-before" "$out/preflight-after"
+on_a 'cat > hosts/lab.rb' <<'RUBY'
+systemd.env 'dotm22-system.service', { 'DOTM22_SYSTEM_UNIT' => 'collision' }
+file '/etc/systemd/system/dotm22-system.service.d/60-dotm-environment.env', content: 'DOTM22_SYSTEM_UNIT=handwritten'
+RUBY
+record 4 rejected-values-path-collision on_a 'dotm plan --host lab --json'
+rg -Fq 'generated systemd environment file conflicts with a declaration' "$out/rejected-values-path-collision.stdout"
 record 0 role-b-final remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 printf 'Verified real system and user service environments, reloads, and preflight rejection on Arch A/B.\n'

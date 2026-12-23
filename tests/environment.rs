@@ -41,7 +41,13 @@ fn evaluates_environment_and_resolves_path_order_in_target_plan() {
     assert_eq!(verified.manifest.required_capabilities, ["env"]);
     let plan = target::plan(&verified, None);
     assert!(plan.errors.is_empty(), "{:?}", plan.errors);
-    let file = &plan.resources[0];
+    let file = plan
+        .resources
+        .iter()
+        .find(|resource| {
+            resource.desired.path == std::path::Path::new("/var/lib/dotm/environment.json")
+        })
+        .expect("expected an environment snapshot");
     let target::DesiredKind::File {
         content: Some(bytes),
     } = &file.desired.kind
@@ -216,12 +222,15 @@ fn publishes_systemd_environment_and_resolves_service_keys_independently() {
     // The development machine may place its unit directory behind a symlink.
     // Arch exercises publication of the actual drop-in in the dual-machine test.
     let drop_in_path = "/etc/systemd/system/demo22.service.d/60-dotm-environment.conf";
+    let values_path = "/etc/systemd/system/demo22.service.d/60-dotm-environment.env";
     let unit_directory_is_symlink =
         fs::symlink_metadata("/etc/systemd/system").is_ok_and(|metadata| metadata.is_symlink());
     if unit_directory_is_symlink {
         assert!(
             plan.errors.iter().all(|error| {
-                error.path.as_deref() == Some(std::path::Path::new(drop_in_path))
+                [drop_in_path, values_path]
+                    .iter()
+                    .any(|path| error.path.as_deref() == Some(std::path::Path::new(path)))
                     && error.message.contains("symbolic link")
             }),
             "{:?}",
@@ -250,18 +259,14 @@ fn publishes_systemd_environment_and_resolves_service_keys_independently() {
         files["/etc/environment.d/60-dotm-system.conf"],
         "SHARED=\"$$HOME # 中文\"\n"
     );
-    let service = files
-        .iter()
-        .find(|(path, _)| path.starts_with("/etc/dotm/.current/environment/units/"))
-        .unwrap();
-    assert_eq!(
-        *service.1,
-        "OTHER=\"service\"\nPATH=\"/bin:/opt/custom\"\nSHARED=\"explicit\"\n"
-    );
     if !unit_directory_is_symlink {
         assert_eq!(
+            files[values_path],
+            "OTHER=\"service\"\nPATH=\"/bin:/opt/custom\"\nSHARED=\"explicit\"\n"
+        );
+        assert_eq!(
             files[drop_in_path],
-            format!("[Service]\nEnvironmentFile={}\n", service.0)
+            format!("[Service]\nEnvironmentFile={values_path}\n")
         );
     }
 }
@@ -315,9 +320,16 @@ fn modules_can_contribute_to_the_same_path_list() {
     let verified = build(&Cache::at(root.join("cache")), root);
     let plan = target::plan(&verified, None);
     assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+    let file = plan
+        .resources
+        .iter()
+        .find(|resource| {
+            resource.desired.path == std::path::Path::new("/var/lib/dotm/environment.json")
+        })
+        .expect("expected an environment snapshot");
     let target::DesiredKind::File {
         content: Some(bytes),
-    } = &plan.resources[0].desired.kind
+    } = &file.desired.kind
     else {
         panic!("expected environment snapshot");
     };

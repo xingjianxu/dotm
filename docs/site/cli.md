@@ -196,7 +196,7 @@ dotm secret remove <密文路径>
 dotm env exec -- <程序> [参数...]
 ```
 
-读取 `/etc/dotm/.current/environment/exec.json` 和当前用户已部署的环境变量快照（含 `PATH` 规则），叠加到当前继承环境后直接 `exec` 启动指定程序。纯目标机也可直接运行。
+读取 `/var/lib/dotm/environment.json` 和当前用户已部署的环境变量快照（含 `PATH` 规则），叠加到当前继承环境后直接 `exec` 启动指定程序。纯目标机也可直接运行。
 
 ## 退出码与 `--json` 输出
 
