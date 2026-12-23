@@ -179,14 +179,16 @@ module Dotm
       nil
     end
 
-    def default_user(user, nopasswd: UNSET)
+    def default_user(user, nopasswd: UNSET, password_hash: UNSET)
       unless @feature_calls.empty? && !@module_origin && @user_override.nil? && !@system_override
         raise EvaluationError, "default_user is only available at the top level of host declarations"
       end
 
       validate.bool(nopasswd, "default_user nopasswd") unless UNSET.equal?(nopasswd)
+      validate_password_hash(password_hash) unless UNSET.equal?(password_hash)
       @default_user_site = source_location
       @default_user_nopasswd = nopasswd
+      @default_user_password_hash = password_hash
       @evaluation.default_user = @default_user = validate_user(user)
     end
 
@@ -532,12 +534,7 @@ module Dotm
       end
 
       unless UNSET.equal?(password_hash)
-        value, priority = priority_value(password_hash)
-        unless String === value && value.valid_encoding? && value.ascii_only? &&
-            value.bytesize >= 13 && value.start_with?("$") &&
-            value.match?(/\A[\x21-\x39\x3b-\x7e]+\z/)
-          raise EvaluationError, "account password_hash must be a valid crypt(3) password hash"
-        end
+        value, priority = validate_password_hash(password_hash)
         body = file_content(value, {kind: "literal"}, priority)
       end
 
@@ -1252,10 +1249,23 @@ module Dotm
       declare("packages", ["systemd", "mkinitcpio", *kernels], {}, nil, nil, site)
     end
 
+    def validate_password_hash(password_hash)
+      value, priority = priority_value(password_hash)
+      unless String === value && value.valid_encoding? && value.ascii_only? &&
+          value.bytesize >= 13 && value.start_with?("$") &&
+          value.match?(/\A[\x21-\x39\x3b-\x7e]+\z/)
+        raise EvaluationError, "account password_hash must be a valid crypt(3) password hash"
+      end
+
+      [value, priority]
+    end
+
     def declare_default_account
       @declaring_default_account = true
       nopasswd = UNSET.equal?(@default_user_nopasswd) ? true : @default_user_nopasswd
-      account(@default_user, nopasswd: nopasswd)
+      options = {nopasswd: nopasswd}
+      options[:password_hash] = @default_user_password_hash unless UNSET.equal?(@default_user_password_hash)
+      account(@default_user, **options)
     ensure
       @declaring_default_account = false
     end

@@ -547,6 +547,74 @@ fn default_user_creates_with_account_even_when_sudo_is_disabled() {
 }
 
 #[test]
+fn default_user_forwards_and_validates_password_hash() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let first = "$6$fixture$first-default-user-password-hash";
+    let second = "$6$fixture$second-default-user-password-hash";
+
+    put(
+        root,
+        HOST,
+        &format!("default_user 'alice', password_hash: '{first}'"),
+    );
+    let bundle = build(root);
+    let declaration = bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|item| item.kind == "ensure_user" && item.arguments == [json!("alice")])
+        .unwrap();
+    let content = declaration.content.as_ref().unwrap();
+    assert!(matches!(content.priority, Priority::Normal));
+    assert!(matches!(content.origin, ContentOrigin::Literal));
+    let expected_digest = format!("{:x}", Sha256::digest(first.as_bytes()));
+    let BlobData::Plain { blob } = &content.data else {
+        panic!("expected plain password hash content");
+    };
+    assert_eq!(blob, &expected_digest);
+    assert_eq!(bundle.blobs.get(blob).unwrap(), first.as_bytes());
+
+    let conflict_name = format!("dotm-default-user-conflict-{}", std::process::id());
+    put(
+        root,
+        HOST,
+        &format!(
+            "default_user '{conflict_name}', password_hash: '{first}'\naccount '{conflict_name}', password_hash: '{second}'\n"
+        ),
+    );
+    let conflict = dotm::target::plan(&build(root), None);
+    assert!(
+        conflict
+            .errors
+            .iter()
+            .any(|issue| issue.message.contains("conflicting password hash")),
+        "{conflict:?}"
+    );
+
+    put(
+        root,
+        HOST,
+        &format!(
+            "default_user '{conflict_name}', password_hash: default('{first}')\naccount '{conflict_name}', password_hash: force('{second}')\n"
+        ),
+    );
+    let forced = dotm::target::plan(&build(root), None);
+    assert!(forced.errors.is_empty(), "{forced:?}");
+
+    rejects(
+        root,
+        "default_user 'alice', password_hash: 'plaintext'\ndefault_user 'bob'",
+        "account password_hash must be a valid crypt(3) password hash",
+    );
+    rejects(
+        root,
+        "default_user 'alice', password_hash: force('$6$salt$bad:hash')",
+        "account password_hash must be a valid crypt(3) password hash",
+    );
+}
+
+#[test]
 fn account_sudo_defaults_can_be_overridden_by_explicit_host_settings() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();

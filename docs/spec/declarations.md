@@ -73,7 +73,7 @@ use_feature "development", git: { editor: "hx", default_branch: "main" }
 
 | 语法 | 作用 |
 | --- | --- |
-| `default_user "alice", nopasswd: true` | 仅可在主机入口顶层调用，为后续声明设置默认目标用户，同时作为 `aur_user` 回退值。最终默认用户通过 `account` 创建或复用，省略 `nopasswd:` 时默认免密 sudo。[账号规则](system-resources.md#账号免密-sudo) |
+| `default_user "alice", nopasswd: true, password_hash: "$6$..."` | 仅可在主机入口顶层调用，为后续声明设置默认目标用户，同时作为 `aur_user` 回退值。最终默认用户通过 `account` 创建或复用，省略 `nopasswd:` 时默认免密 sudo；`password_hash:` 直接转发给 `account` 处理。[账号规则](system-resources.md#账号免密-sudo) |
 | `for_user("bob") { ... }` | 在块内临时切换 `target_user` 为 `"bob"`，退出块后恢复原有上下文。 |
 | `for_system { ... }` | 与 `for_user` 对称，在块内临时将 `target_user` 置为 `nil`（系统上下文），退出块后恢复原有上下文；可与 `for_user` 任意嵌套。 |
 | `scope :system` / `scope :user` | 仅可在 `module` 或 `feature` 入口顶层静态声明一次，用于声明该配置单元的固有作用域。`scope :system` 的单元无论当前是否设置了 `default_user`，均自动在系统上下文（`target_user == nil`）求值并合并到系统实例，无需外层包裹 `for_system`；若直接写在显式 `for_user` 块内，仍按系统作用域执行并在标准错误输出 `warning:` 提示。`scope :user` 的单元要求调用处存在目标用户，否则在构建阶段报错并指出调用与声明位置。 |
