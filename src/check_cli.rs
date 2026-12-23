@@ -10,8 +10,8 @@ use dotm::bundle;
 use dotm::config::{self, ConfigPaths};
 use serde::Serialize;
 
-use crate::cli::HostListArgs;
-use crate::output::{Color, Output, Tone, clean};
+use crate::cli::HostReportArgs;
+use crate::output::{HeadingIcon, Output, Tone, clean};
 use crate::repo_cli::contains_plaintext_age_secret;
 
 mod scan;
@@ -19,7 +19,7 @@ mod scan;
 #[derive(Args)]
 pub(super) struct CheckArgs {
     #[command(flatten)]
-    list: HostListArgs,
+    display: HostReportArgs,
     /// 在内存中生成并校验完整配置包
     #[arg(long)]
     build: bool,
@@ -175,11 +175,12 @@ pub(super) fn run(options: CheckArgs) -> io::Result<u8> {
     report.elapsed_ms = started.elapsed().as_millis();
 
     let mut stdout = io::stdout().lock();
-    if options.list.json {
+    if options.display.list.json {
         serde_json::to_writer(&mut stdout, &report)?;
         writeln!(stdout)?;
     } else {
-        render(&mut stdout, options.list.color, &report)?;
+        let ui = Output::new(options.display.list.color, false).with_icons(options.display.icons);
+        render(&mut stdout, ui, &report)?;
     }
     Ok(report.exit_code)
 }
@@ -257,7 +258,7 @@ fn inspect(options: &CheckArgs, report: &mut Report) {
         .errors
         .sort_by(|left, right| (left.id, &left.message).cmp(&(right.id, &right.message)));
 
-    let all_hosts = options.list.hosts.is_empty();
+    let all_hosts = options.display.list.hosts.is_empty();
     let hosts: Vec<_> = if all_hosts {
         let mut names = discovered.hosts;
         names.extend(discovered.conflicts.iter().map(|item| item.host.clone()));
@@ -267,6 +268,7 @@ fn inspect(options: &CheckArgs, report: &mut Report) {
     } else {
         let mut seen = BTreeSet::new();
         options
+            .display
             .list
             .hosts
             .iter()
@@ -477,9 +479,8 @@ fn counts(report: &Report) -> (usize, usize) {
     (errors, warnings)
 }
 
-fn render(out: &mut impl Write, color: Color, report: &Report) -> io::Result<()> {
-    let ui = Output::new(color, false);
-    writeln!(out, "{}", ui.paint(Tone::Title, "工作区检查"))?;
+fn render(out: &mut impl Write, ui: Output, report: &Report) -> io::Result<()> {
+    writeln!(out, "{}", ui.heading(HeadingIcon::Check, "工作区检查"))?;
     if let Some(root) = &report.workspace {
         writeln!(out, "  {}", text(&root.display().to_string()))?;
     }
@@ -498,14 +499,19 @@ fn render(out: &mut impl Write, color: Color, report: &Report) -> io::Result<()>
         .filter(|host| host.exit_code == 0)
         .count();
     let title = format!("主机求值（{passed}/{} 通过）", report.hosts.len());
-    writeln!(out, "{}", ui.paint(Tone::Title, title))?;
+    writeln!(out, "{}", ui.heading(HeadingIcon::Host, title))?;
     for host in &report.hosts {
         let (label, tone) = match host.status {
             "error" => ("失败", Tone::Bad),
             "warn" => ("有告警", Tone::Warn),
             _ => ("通过", Tone::Good),
         };
-        writeln!(out, "  {}  {}", text(&host.host), ui.paint(tone, label))?;
+        writeln!(
+            out,
+            "  {}  {}",
+            text(&host.host),
+            ui.paint_bold(tone, label)
+        )?;
         for warning in &host.warnings {
             writeln!(out, "    {}", ui.paint(Tone::Warn, warning))?;
         }
@@ -514,7 +520,7 @@ fn render(out: &mut impl Write, color: Color, report: &Report) -> io::Result<()>
         }
     }
 
-    writeln!(out, "{}", ui.paint(Tone::Title, "敏感项检查"))?;
+    writeln!(out, "{}", ui.heading(HeadingIcon::Secrets, "敏感项检查"))?;
     writeln!(
         out,
         "  {} 份密文，引用 {} 项",

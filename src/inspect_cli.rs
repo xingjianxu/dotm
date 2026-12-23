@@ -6,7 +6,7 @@ use clap::Args;
 use dotm::target::inspect::{self, InspectMode, InspectRequest, InspectResponse};
 use dotm::transport::ssh;
 
-use crate::output::Color;
+use crate::output::{Color, IconMode};
 
 const MAX_RESPONSE_BYTES: usize = dotm::transport::MAX_CONTROL_FRAME_BYTES;
 const MAX_DIAGNOSTIC_BYTES: usize = 16 * 1024;
@@ -22,6 +22,9 @@ pub(super) struct Options {
     /// 设置终端输出颜色
     #[arg(long, value_enum, default_value = "auto")]
     pub color: Color,
+    /// 设置文本报告的标题图标
+    #[arg(long, value_enum, default_value = "auto")]
+    pub icons: IconMode,
 }
 
 fn parse_host(host: &str) -> Result<String, &'static str> {

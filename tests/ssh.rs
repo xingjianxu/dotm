@@ -330,7 +330,7 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported frame_version"));
     fs::remove_file(legacy).unwrap();
     for structured in [false, true] {
-        let mut args = vec!["apply", "--host", "lab"];
+        let mut args = vec!["apply", "--host", "lab", "--icons", "emoji"];
         if structured {
             fs::write(workspace.join("structured-preview"), "").unwrap();
             args.push("--verbose");
@@ -379,6 +379,15 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
             lines.iter().any(|line| line.contains("应用成功")),
             "{lines:?}"
         );
+        assert!(
+            lines.iter().any(|line| line.contains("🖥️ 主机 lab")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            preview.iter().any(|line| line.contains("🖥️ 主机 lab")),
+            structured,
+            "{preview:?}"
+        );
         if structured {
             let text = preview
                 .iter()
@@ -392,7 +401,10 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
         }
         fs::remove_file(workspace.join("plan-seen")).unwrap();
     }
-    let output = run(workspace, &["apply", "--host", "lab", "--json"]);
+    let output = run(
+        workspace,
+        &["apply", "--host", "lab", "--json", "--icons", "emoji"],
+    );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),

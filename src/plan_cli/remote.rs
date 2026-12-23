@@ -13,7 +13,7 @@ use dotm::target::Plan;
 use dotm::target::withdrawal::{Candidate, Decisions};
 use dotm::transport::{self, ssh};
 
-use crate::output::{self, Output, Tone, clean};
+use crate::output::{self, IconMode, Output, Tone, clean};
 
 use super::render::{self, Phase};
 use super::{
@@ -74,6 +74,7 @@ pub(super) fn write_apply_preview(
         width: 80,
         verbose: true,
         terminal: false,
+        icons: IconMode::Never,
     };
     let mut text = Vec::new();
     render::host(&mut text, fallback, &report, Phase::Preview)?;
@@ -695,6 +696,7 @@ fn account_text_redacts_passwords_for_remote_preview_and_apply() {
         width: 80,
         verbose: true,
         terminal: false,
+        icons: IconMode::Never,
     };
     let mut preview = Vec::new();
     render::host(&mut preview, output, &report, Phase::Preview).unwrap();

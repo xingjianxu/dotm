@@ -38,7 +38,7 @@ dotm ports get sshd --host lab
 | 命令或选项 | 行为 |
 |---|---|
 | `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录。省略 `--host` 时按本机配置选择规则构建当前主机。结果包含路径和 SHA-256。 |
-| `check [--host <名称> ...] [--build] [--strict] [--json] [--color <模式>]` | 读取当前工作区并离线检查主机声明及敏感项。默认检查全部逻辑主机，详见[离线检查](#check)。 |
+| `check [--host <名称> ...] [--build] [--strict] [--json] [--color <模式>] [--icons <模式>]` | 读取当前工作区并离线检查主机声明及敏感项。默认检查全部逻辑主机，详见[离线检查](#check)。 |
 | `dotm ports [--host <name> ...] [--json] [--color <模式>]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
 | `dotm ports get <name> [--host <name>] [--json]` | 在发起端离线读取指定主机的单个生效端口值。工作区与默认主机的选择规则同 `build`。 |
 | `dotm builtin list [--kind all\|module\|feature] [--scope system\|user] [--filter <关键词>] [--json] [--color <模式>]` | 从已安装的静态目录读取内置单元，按名称排序。可按类型、固有作用域及关键词筛选。 |
@@ -51,8 +51,8 @@ dotm ports get sshd --host lab
 | `dotm installer write-image --image <镜像> --ssh <目标> --device <整盘> [--compression zstd\|openssh\|none] [--plan \| --yes]` | 在任意目录通过 SSH 预检或写入远端救援环境中的整盘，默认用 zstd 压缩。见[通过 SSH 写入裸盘镜像](install.md#write-image)。 |
 | `plan` | 在目标端比较声明与实际状态，展示差异、待处理动作及删除候选。可用 `--verbose` 查看声明来源。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
-| `status [--host <名称> ...] [--history [N]] [--no-workspace] [--verbose] [--json] [--color <模式>]` | 查看目标机版本、绑定、部署历史、受管规模及待处理项目。 |
-| `doctor [--host <名称> ...] [--strict] [--json] [--color <模式>]` | 检查发起端依赖和配置以及目标机状态、权限、软件包和密钥。 |
+| `status [--host <名称> ...] [--history [N]] [--no-workspace] [--verbose] [--json] [--color <模式>] [--icons <模式>]` | 查看目标机版本、绑定、部署历史、受管规模及待处理项目。 |
+| `doctor [--host <名称> ...] [--strict] [--json] [--color <模式>] [--icons <模式>]` | 检查发起端依赖和配置以及目标机状态、权限、软件包和密钥。 |
 | `diff [路径]` | 对比上次成功部署、本次工作区内容与实机文件。支持 `--host <名称>` 和 `--json`。 |
 | `pull [路径]` | 将选定的实机修改写回工作区。除 `diff` 的选项外支持 `--dry-run`、`--delete`、`--allow-shared` 和 `--secret`。见[反向同步](import.md#pull)。 |
 | `config` | 显示 dotm 的有效设置、来源与配置文件路径。用 `set` 或 `unset` 修改指定项。 |
@@ -88,7 +88,17 @@ dotm ports get sshd --host lab
 | `always` | 强制启用颜色，适用于支持 ANSI 的分页器或日志查看器。 |
 | `never` | 禁用颜色。 |
 
-窄终端使用缩进布局，保留完整的路径和值。颜色设置只影响文本报告与 `错误:`/`警告:` 诊断。显式 `--json` 始终输出无样式的机器结果，不受 `--color` 或 `--verbose` 影响。`build` 在非终端上的逐行 JSON 遵循同一规则。日志与统一格式的诊断仍走标准错误。`ports get` 默认仍输出一行端口值。
+`plan`、`apply`、`build`、`check`、`doctor` 和 `status` 接受 `--icons <模式>`，控制标准输出中文本报告的标题图标。资源变更标记与状态文字保留。颜色与图标可独立设置。每条命令至多指定一次，缺值、未知取值或重复指定返回 `2`。
+
+| 图标模式 | 文本报告 |
+| --- | --- |
+| `auto`（默认） | 标准输出连接终端且 `TERM` 不是 `dumb` 时使用 Unicode 图标。其他情况省略标题图标。 |
+| `unicode` | 使用 Unicode 符号。 |
+| `emoji` | 使用 Emoji 图标，显示效果取决于终端和字体。 |
+| `ascii` | 使用 ASCII 标记。 |
+| `never` | 省略标题图标。 |
+
+显式指定图标模式时，文本报告重定向后也沿用该模式。窄终端使用缩进布局，保留完整的路径和值。颜色设置只影响文本报告与 `错误:`/`警告:` 诊断。显式 `--json` 始终输出无样式的机器结果，不受 `--color`、`--icons` 或 `--verbose` 影响。`build` 在非终端上的逐行 JSON 遵循同一规则。日志与统一格式的诊断仍走标准错误。`ports get` 默认仍输出一行端口值。
 
 ### Fish 补全
 
@@ -97,6 +107,8 @@ dotm ports get sshd --host lab
 `--host` 和 `config set host` 的候选名称来自按本地设置一节的顺序选中的工作区。主机名查询仅读取本地设置和文件元数据。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。`import --secret` 和 `secret set/edit/remove` 补全工作区相对密文路径。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收密文路径。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
 
 `dotm ports` 补全子命令 `get`。端口查询的 `--host` 与 `dotm build --host` 均补全本地工作区的逻辑主机名。列表查询可重复补全 `--host`。`build`、`plan`、`apply` 和 `ports` 列表补全 `--json`、`--color` 及三个颜色模式，`plan` 和 `apply` 另补全 `--verbose`。这些选项各补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会触发 Ruby 求值。
+
+`plan`、`apply`、`build`、`check`、`doctor` 和 `status` 补全 `--icons` 及其五种取值，已指定后不再补全该选项。
 
 `dotm disk` 补全 `generate` 和 `prepare-packages`。生成命令的 `--host` 查询本地工作区主机名，不运行 Ruby。包集路径与 Arch 基线目录按本机目录补全。
 
@@ -237,7 +249,7 @@ jobs = 4
 
 `--json` 输出一个以换行结尾的对象，包含 `schema_version: 1`、`command: "check"`、`workspace`、`strict`、`exit_code`、`workspace_checks`、`hosts`、`secrets` 与 `elapsed_ms`。主机条目包括 `host`、`status`、`exit_code`、`ports_count`、`declarations_count`、`warnings` 和 `errors`。Ruby 发出的 `warning:` 诊断归入该主机的 `warnings`。 `secrets` 给出 `total`、`referenced`、`orphans`、`errors`、`orphan_check` 与 `recipient_verification`。
 
-完整检查通过返回 `0`。启用 `--strict` 后告警返回 `1`。运行失败返回 `1`，参数、配置或 Ruby 求值失败返回 `2`，检查权限不足返回 `3`，结构冲突或校验失败返回 `4`。同时出现多个错误时返回其中最大值。Fish 为 `--host` 提供可重复的逻辑主机名补全，并补全 `--build`、`--strict`、`--json` 和 `--color`。
+完整检查通过返回 `0`。启用 `--strict` 后告警返回 `1`。运行失败返回 `1`，参数、配置或 Ruby 求值失败返回 `2`，检查权限不足返回 `3`，结构冲突或校验失败返回 `4`。同时出现多个错误时返回其中最大值。Fish 为 `--host` 提供可重复的逻辑主机名补全，并补全 `--build`、`--strict`、`--json`、`--color` 和 `--icons`。
 
 ### `dotm ports` 输出
 

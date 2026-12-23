@@ -8,7 +8,7 @@ use serde_json::Value;
 use dotm::build::{FeatureCall, ModuleOrigin, call_locations};
 use dotm::target::withdrawal::Resolution;
 
-use crate::output::{Output, Tone, clean, pad_left, pad_right};
+use crate::output::{HeadingIcon, Output, Tone, clean, pad_left, pad_right};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -60,7 +60,11 @@ impl Mark {
 
     fn paint(self, ui: Output) -> String {
         let (tone, mark) = self.style();
-        ui.paint(tone, mark)
+        if matches!(self, Self::Warning | Self::Failure) {
+            ui.paint_bold(tone, mark)
+        } else {
+            ui.paint(tone, mark)
+        }
     }
 }
 
@@ -169,14 +173,20 @@ fn difference(name: &str, before: &Value, after: &Value) -> String {
     format!("{}: {} → {}", clean(name), literal(before), literal(after))
 }
 
-fn section(out: &mut impl Write, ui: Output, name: &str, rows: &[Row]) -> io::Result<bool> {
+fn section(
+    out: &mut impl Write,
+    ui: Output,
+    icon: HeadingIcon,
+    name: &str,
+    rows: &[Row],
+) -> io::Result<bool> {
     if rows.is_empty() {
         return Ok(false);
     }
     writeln!(
         out,
         "\n  {} {}",
-        ui.paint(Tone::Title, name),
+        ui.heading(icon, name),
         ui.paint(Tone::Muted, format!("({})", rows.len())),
     )?;
     for row in rows {
@@ -220,15 +230,23 @@ pub(super) fn host(
         work |= section(
             out,
             ui,
+            HeadingIcon::Package,
             "软件包",
             &packages(&report["packages"], planning, ui.verbose),
         )?;
     }
-    work |= section(out, ui, "账号", &accounts(report, planning, ui.verbose))?;
+    work |= section(
+        out,
+        ui,
+        HeadingIcon::Account,
+        "账号",
+        &accounts(report, planning, ui.verbose),
+    )?;
     let disks_managed = report["disks"].is_object();
     work |= section(
         out,
         ui,
+        HeadingIcon::Resource,
         "资源",
         &resources(changes, planning, ui.verbose, disks_managed),
     )?;
@@ -236,16 +254,41 @@ pub(super) fn host(
         work |= section(
             out,
             ui,
+            HeadingIcon::Disk,
             "磁盘",
             &disks(&report["disks"], phase, status.success()),
         )?;
     }
-    work |= section(out, ui, "服务", &services(report, planning, ui.verbose))?;
+    work |= section(
+        out,
+        ui,
+        HeadingIcon::Service,
+        "服务",
+        &services(report, planning, ui.verbose),
+    )?;
     if planning {
-        work |= section(out, ui, "环境", &environment(report, ui.verbose))?;
+        work |= section(
+            out,
+            ui,
+            HeadingIcon::Environment,
+            "环境",
+            &environment(report, ui.verbose),
+        )?;
     }
-    work |= section(out, ui, "动作", &actions(report, ui.verbose))?;
-    work |= section(out, ui, "注意", &attention(report, planning, ui.verbose))?;
+    work |= section(
+        out,
+        ui,
+        HeadingIcon::Action,
+        "动作",
+        &actions(report, ui.verbose),
+    )?;
+    work |= section(
+        out,
+        ui,
+        HeadingIcon::Attention,
+        "注意",
+        &attention(report, planning, ui.verbose),
+    )?;
 
     let errors = items(&report["errors"]);
     let incomplete_reasons = items(&report["incomplete_reasons"]);
@@ -308,7 +351,7 @@ fn write_status_line(
             out,
             "\n  {} {}  {}",
             mark.paint(ui),
-            ui.paint(mark.style().0, title),
+            ui.paint_bold(mark.style().0, title),
             ui.paint(Tone::Muted, summary),
         )
     } else {
@@ -316,7 +359,7 @@ fn write_status_line(
             out,
             "\n  {} {}",
             mark.paint(ui),
-            ui.paint(mark.style().0, title)
+            ui.paint_bold(mark.style().0, title)
         )?;
         write_counts(out, ui.width, counts)
     }
@@ -1086,7 +1129,7 @@ pub(super) fn summary(
     } else {
         "预览汇总"
     };
-    writeln!(out, "\n  {}", ui.paint(Tone::Title, title))?;
+    writeln!(out, "\n  {}", ui.heading(HeadingIcon::Summary, title))?;
     let host_width = reports
         .iter()
         .map(|report| measure_text_width(&clean(string(&report["host"], "(未知主机)"))))

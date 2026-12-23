@@ -18,7 +18,7 @@ use dotm::target::{
 use dotm::transport::{self, Frame};
 
 use crate::cli::nonempty_without_dash;
-use crate::output::{self, Color, Output, clean};
+use crate::output::{self, Color, IconMode, Output, clean};
 
 mod remote;
 mod render;
@@ -28,7 +28,7 @@ mod withdrawal;
 use render::Phase;
 use withdrawal::Terminal;
 
-const OPTIONS: &str = "[--host <名称> ...] [--json] [--verbose] [--color auto|always|never] [--bundle <SHA-256或路径|->] [--strict-bundle]";
+const OPTIONS: &str = "[--host <名称> ...] [--json] [--verbose] [--color auto|always|never] [--icons auto|unicode|emoji|ascii|never] [--bundle <SHA-256或路径|->] [--strict-bundle]";
 
 #[derive(Args)]
 pub(super) struct PlanArgs {
@@ -41,6 +41,9 @@ pub(super) struct PlanArgs {
     /// 设置终端输出颜色
     #[arg(long, value_enum, default_value = "auto")]
     color: Color,
+    /// 设置文本报告的标题图标
+    #[arg(long, value_enum, default_value = "auto")]
+    icons: IconMode,
     /// 展开未变更资源、差异详情和声明来源
     #[arg(long)]
     verbose: bool,
@@ -67,13 +70,14 @@ struct Options<'a> {
     withdrawal_preflight: bool,
     json: bool,
     color: Color,
+    icons: IconMode,
     verbose: bool,
     local_output_width: Option<u16>,
 }
 
 impl Options<'_> {
     fn output(&self) -> Output {
-        let mut output = Output::new(self.color, self.verbose);
+        let mut output = Output::new(self.color, self.verbose).with_icons(self.icons);
         if let Some(width) = self.local_output_width {
             output.terminal = true;
             output.width = usize::from(width);
@@ -342,6 +346,7 @@ fn run_target(parsed: Result<Options<'_>, ()>, apply: bool, json: bool) -> io::R
                             color,
                             verbose: !json && options.verbose,
                             output_width: (!json).then_some(options.local_output_width).flatten(),
+                            icons: if json { None } else { ui.wire_icons() },
                             host_probe: options.host_probe,
                             withdrawal_preflight: options.withdrawal_preflight,
                         });
@@ -541,6 +546,7 @@ impl PlanArgs {
             withdrawal_preflight: self.withdrawal_preflight,
             json: self.json,
             color: self.color,
+            icons: self.icons,
             verbose: self.verbose,
             local_output_width: self.local_output_width,
         })

@@ -469,7 +469,7 @@ exit 3
     config.inherit_env = false;
     let server = RunningServer::start(temp.path(), config);
 
-    // 1. Streaming proxy_stdio for Target (SSH remote path).
+    // 1. Streaming proxy_stdio for Target (SSH remote path) ignores icons for JSON.
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let code = server
@@ -479,6 +479,7 @@ exit 3
                 apply: true,
                 json: true,
                 color: None,
+                icons: Some("emoji".to_owned()),
                 verbose: false,
                 output_width: None,
                 host_probe: false,
@@ -504,6 +505,7 @@ exit 3
             apply: true,
             json: false,
             color: Some("always".to_owned()),
+            icons: Some("emoji".to_owned()),
             verbose: true,
             output_width: Some(100),
             host_probe: true,
@@ -516,7 +518,7 @@ exit 3
         .unwrap()
         .unwrap();
     assert!(
-        args_line.contains("apply --bundle - --color always --verbose --local-output-width 100 --local-host-probe --local-withdrawal-preflight"),
+        args_line.contains("apply --bundle - --color always --verbose --local-output-width 100 --icons emoji --local-host-probe --local-withdrawal-preflight"),
         "args_line={args_line}"
     );
     let env_line = session
@@ -626,6 +628,7 @@ fn rejects_unauthorized_peers_spoofed_server_and_invalid_requests() {
                 apply: false,
                 json: false,
                 color: Some("purple".to_owned()),
+                icons: None,
                 verbose: false,
                 output_width: None,
                 host_probe: false,
@@ -638,6 +641,26 @@ fn rejects_unauthorized_peers_spoofed_server_and_invalid_requests() {
         .unwrap_err();
     assert_eq!(bad_color.kind(), io::ErrorKind::InvalidInput);
 
+    let bad_icons = ok_server
+        .connect()
+        .proxy_stdio(
+            Request::Target(TargetRequest {
+                apply: false,
+                json: false,
+                color: None,
+                icons: Some("rainbow".to_owned()),
+                verbose: false,
+                output_width: None,
+                host_probe: false,
+                withdrawal_preflight: false,
+            }),
+            io::empty(),
+            &mut bad_out,
+            &mut bad_err,
+        )
+        .unwrap_err();
+    assert_eq!(bad_icons.kind(), io::ErrorKind::InvalidInput);
+
     let zero_width = ok_server
         .connect()
         .proxy_stdio(
@@ -645,6 +668,7 @@ fn rejects_unauthorized_peers_spoofed_server_and_invalid_requests() {
                 apply: false,
                 json: false,
                 color: None,
+                icons: None,
                 verbose: false,
                 output_width: Some(0),
                 host_probe: false,
