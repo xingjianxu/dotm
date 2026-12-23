@@ -64,11 +64,11 @@ def check_build(binary)
     Dir.mkdir("#{dir}/hosts")
     {"index" => index, "fields" => fields}.each do |host, text|
       File.write("#{dir}/hosts/#{host}.rb", snippet(text, "ruby", host))
-      result, status = Open3.capture2(env, binary, "build", "--host", host, chdir: dir)
+      result, status = Open3.capture2(env, binary, "build", "--host", host, "--json", chdir: dir)
       check(status.success?, "Failed to build #{host} example")
       next unless host == "fields"
 
-      path = JSON.parse(result).fetch("path")
+      path = JSON.parse(result).fetch("hosts").fetch(0).fetch("path")
       manifest, status = Open3.capture2("tar", "--zstd", "-xOf", path, "manifest.json")
       check(status.success?, "Failed to read manifest")
       expected = JSON.parse(snippet(fields, "json", host))
