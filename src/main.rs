@@ -6,6 +6,7 @@ use dotm::bundle::{BundleError, BundleInfo, Cache};
 use dotm::config::{self, ConfigPaths, HostSource, WorkspaceSource};
 use dotm::state::StatePaths;
 
+mod builtin_cli;
 mod check_cli;
 mod cli;
 mod completion_cli;
@@ -32,6 +33,7 @@ fn run() -> io::Result<u8> {
     };
     match cli.command {
         Command::Build(options) => run_build(options),
+        Command::Builtin(command) => builtin_cli::run(command),
         Command::Check(options) => check_cli::run(options),
         Command::Ports(options) => ports_cli::run(options),
         Command::Disk(command) => disk_cli::run(command),

@@ -16,6 +16,7 @@
 | `dotm check` | 在管理机离线检查配置工作区，适用于本地验证和 CI。 |
 | `dotm ports` | 在管理机离线查看一台或多台主机的端口值、占用状态与声明来源。 |
 | `dotm ports get` | 按名称读取一台主机的生效端口值，供脚本使用。 |
+| [`dotm builtin list` / `info`](#builtin) | 查找内置 module 与 feature，查看其参数和调用示例。 |
 | [`dotm installer build`](./install.md) | 生成一台主机的 Arch LiveCD 安装器及可选离线资源。 |
 | [`dotm installer build-image`](./install.md#build-image) | 构建可直接 `dd` 写入新硬盘、首次启动由 `systemd-repart` 扩容的裸盘镜像。 |
 | [`dotm installer write-image`](./install.md#write-image) | 通过 SSH 预检或写入远端救援环境中的整盘。 |
@@ -85,6 +86,23 @@ dotm build --host lab --host workstation --json > bundles.jsonl
 ```
 
 脚本建议显式使用 `--json`。JSON 输出不受 `--color` 和 `--verbose` 影响。`build` 重定向时依旧输出逐行 JSON，即使指定了 `--color always`。
+
+## 查询内置配置单元 {#builtin}
+
+```bash
+dotm builtin list [--kind all|module|feature] [--scope system|user] [--filter <关键词>] [--json] [--color auto|always|never]
+dotm builtin info <名称> [--kind module|feature] [--json] [--color auto|always|never]
+```
+
+可以在任意目录查询，包括没有 Ruby 和配置仓库的目标机。`list` 默认列出所有内置单元，`--filter` 按名称、摘要和软件包名匹配。`info` 显示固有作用域、参数及默认表达式、调用示例、依赖、端口名和文档链接。
+
+```bash
+dotm builtin list --scope system --filter ssh
+dotm builtin info network/sshd --kind module --json
+dotm builtin info builtin/base
+```
+
+内置 module 与 feature 同名时，必须用 `--kind` 指定类型。找不到单元返回 `1`，名称有歧义返回 `2`。JSON 输出包含 `schema_version: 1`，列表读 `units`，详情读 `unit`。
 
 ## 离线检查配置工作区 {#check}
 
@@ -278,6 +296,7 @@ Fish 提供以下补全。
 - 所有子命令、选项和本地文件路径。
 - `--host` 和 `dotm config set host` 从 dotm 选中的工作区读取主机名候选，包括安装器部署的 `/etc/dotm`。
 - `plan`、`apply`、`build` 和 `ports` 列表会补全 `--color` 和颜色模式。`plan` 和 `apply` 也补全 `--verbose`。
+- `dotm builtin` 补全 `list`、`info`、筛选选项和内置名称。
 - `dotm ports` 会补全 `get`。列表查询可重复补全 `--host`，`--json` 只补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会运行 Ruby。
 - `dotm disk` 补全 `generate` 和 `prepare-packages`，提供逻辑主机名、离线包目录、Arch 基线目录和输出路径的候选。
 - `dotm import` 的第一个参数补全本机文件和目录，包括带冒号的名称。第二个参数补全本机目录和 `.rb` 文件，`--user` 补全本机账号。

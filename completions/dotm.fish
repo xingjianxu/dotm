@@ -133,7 +133,7 @@ end
 function __dotm_seen
     set -l words (commandline -opc)
     set -l first 3
-    if contains -- "$words[2]" disk installer key repo secret; or test "$words[2]" = ports -a "$words[3]" = get
+    if contains -- "$words[2]" builtin disk installer key repo secret; or test "$words[2]" = ports -a "$words[3]" = get
         set first 4
     end
     set -l option
@@ -152,7 +152,7 @@ function __dotm_seen
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
             if test "$words[2]" = pull; and test "$word" = --secret
                 contains -- "$word" $argv; and return 0
-            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror --device --image --ssh --compression --aur-user -m --message
+            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror --device --image --ssh --compression --aur-user -m --message --kind --scope --filter
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -294,6 +294,7 @@ complete -c __dotm_completion_context -n __dotm_at -s h -l help -d 'Show help'
 complete -c __dotm_completion_context -n __dotm_at -s V -l version -d 'Show version and Git commit ID'
 complete -c __dotm_completion_context -n __dotm_at -a apply -d 'Apply configuration'
 complete -c __dotm_completion_context -n __dotm_at -a build -d 'Build configuration bundles'
+complete -c __dotm_completion_context -n __dotm_at -a builtin -d 'Browse built-in modules and features'
 complete -c __dotm_completion_context -n __dotm_at -a check -d 'Check the configuration workspace offline'
 complete -c __dotm_completion_context -n __dotm_at -a config -d 'Show or edit local settings'
 complete -c __dotm_completion_context -n __dotm_at -a decrypt -d 'Decrypt an age file'
@@ -353,6 +354,25 @@ complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action inst
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen --compression' -l compression -x -a 'zstd openssh none' -d 'Set transfer compression (default: zstd)'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen -- --plan --yes' -l plan -d 'Check the remote disk without writing'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen -- --plan --yes' -l yes -d 'Confirm writing the image to the specified disk'
+
+function __dotm_builtin_names
+    if string match -q 'builtin/*' -- (commandline -ct)
+        __dotm_workspace_names builtins | string replace -r '^' 'builtin/'
+    else
+        __dotm_workspace_names builtins
+    end
+end
+
+complete -c __dotm_completion_context -n '__dotm_at builtin; or __dotm_at builtin list; or __dotm_at builtin info' -s h -l help -d 'Show help'
+complete -c __dotm_completion_context -n '__dotm_at builtin' -a list -d 'List built-in modules and features'
+complete -c __dotm_completion_context -n '__dotm_at builtin' -a info -d 'Show built-in parameters and usage'
+complete -c __dotm_completion_context -n '__dotm_action builtin info; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_builtin_names)'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action builtin list; and not __dotm_seen --kind' -l kind -x -a 'all module feature' -d 'Filter by unit kind'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action builtin list; and not __dotm_seen --scope' -l scope -x -a 'system user' -d 'Filter by scope'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action builtin list; and not __dotm_seen --filter' -l filter -x -d 'Filter by name, summary or package'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action builtin info; and not __dotm_seen --kind' -l kind -x -a 'module feature' -d 'Select the unit kind'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action builtin list info; and not __dotm_seen --json' -l json -d 'Print JSON'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action builtin list info; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
 
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command check; and not __dotm_seen --build' -l build -d 'Validate complete bundles in memory'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command check; and not __dotm_seen --strict' -l strict -d 'Fail on warnings'

@@ -9,8 +9,8 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::output::{self, Color, Output, Tone};
 use crate::{
-    check_cli, completion_cli, disk_cli, import_cli, init_cli, install_cli, key_cli, plan_cli,
-    ports_cli, repo_cli, secret_cli, sync_cli,
+    builtin_cli, check_cli, completion_cli, disk_cli, import_cli, init_cli, install_cli, key_cli,
+    plan_cli, ports_cli, repo_cli, secret_cli, sync_cli,
 };
 
 #[derive(Parser)]
@@ -32,6 +32,9 @@ pub(super) struct Cli {
 pub(super) enum Command {
     /// 在本地离线构建配置包
     Build(HostListArgs),
+    /// 查看内置 module 与 feature
+    #[command(subcommand)]
+    Builtin(builtin_cli::BuiltinCommand),
     /// 离线检查配置工作区
     Check(check_cli::CheckArgs),
     /// 列出或查询当前工作区端口

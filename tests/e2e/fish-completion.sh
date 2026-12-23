@@ -86,7 +86,7 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build check config decrypt diff disk env import init installer key plan ports pull repo secret
+expect_candidates 'dotm ' apply build builtin check config decrypt diff disk env import init installer key plan ports pull repo secret
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm p' plan ports pull
 expect_candidates 'dotm p --'
@@ -195,7 +195,9 @@ require_candidate 'dotm plan --bundle demo.tar.zst --' --strict-bundle
 reject_candidate 'dotm apply --bundle demo.tar.zst --strict-bundle --' --strict-bundle
 reject_candidate 'dotm apply --strict-bundle --bundle ' -
 expect_candidates 'dotm plan --host --'
-expect_candidates 'dotm b --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
+expect_candidates 'dotm b' build builtin
+expect_candidates 'dotm b --host=la'
+expect_candidates 'dotm buil --host=la'
 expect_candidates 'dotm build --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
 expect_candidates 'dotm ports --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
 expect_candidates 'dotm ports get --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
@@ -209,6 +211,14 @@ expect_candidates 'dotm import --user=root' --user=root
 expect_candidates 'dotm decrypt --identity=iden' --identity=identity.age
 expect_candidates 'dotm decrypt -iiden' -iidentity.age
 expect_candidates 'dotm decrypt -i=iden' -i=identity.age
+expect_candidates 'dotm builtin ' info list
+expect_candidates 'dotm builtin list --' --color --filter --help --json --kind --scope
+expect_candidates 'dotm builtin list --kind ' all feature module
+expect_candidates 'dotm builtin list --scope ' system user
+expect_candidates 'dotm builtin info --' --color --help --json --kind
+expect_candidates 'dotm builtin info --kind ' feature module
+require_candidate 'dotm builtin info network/ss' network/sshd
+require_candidate 'dotm builtin i ba' base
 expect_candidates 'dotm config ' set unset
 expect_candidates 'dotm config --' --help
 for action in set unset; do

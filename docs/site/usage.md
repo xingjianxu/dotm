@@ -82,6 +82,10 @@ sudo pacman -U ./dotm-*.pkg.tar.zst
 
 管理机和目标机请尽量保持同一版本的 dotm，避免新特性不兼容。构建工具和 Ruby 只需留在管理机。
 
+## 查询内置配置
+
+运行 `dotm builtin list --filter ssh` 查找相关内置单元，用 `dotm builtin info network/sshd` 查看接口和调用示例。这两条命令可以在纯目标机运行。 [内置命令参考](./cli.md#builtin)
+
 ## 配置仓库目录结构
 
 一个典型的 dotm 配置仓库长这样：
