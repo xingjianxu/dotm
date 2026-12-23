@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Cursor, Seek};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -416,10 +416,26 @@ pub(crate) fn validate_recipient(value: &str) -> io::Result<()> {
 }
 
 pub(crate) fn verify_ciphertext(bytes: &[u8], recipient: &str) -> io::Result<()> {
-    let expected = canonical_recipient(recipient)?.stanza_tag();
+    check_ciphertext_header(Cursor::new(bytes), Some(recipient))
+}
+
+/// Check age header syntax and the configured native recipient type.
+/// This uses the public format only and does not authenticate the ciphertext.
+pub fn check_ciphertext_header(
+    mut input: impl BufRead + Seek,
+    recipient: Option<&str>,
+) -> io::Result<()> {
+    let expected = recipient
+        .map(canonical_recipient)
+        .transpose()?
+        .map(|recipient| recipient.stanza_tag());
     let invalid = || io::Error::other("age 密文无效");
-    age::Decryptor::new_buffered(ArmoredReader::new(bytes)).map_err(|_| invalid())?;
-    let mut lines = BufReader::new(ArmoredReader::new(bytes)).lines();
+    age::Decryptor::new_buffered(ArmoredReader::new(&mut input)).map_err(|_| invalid())?;
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    input.rewind()?;
+    let mut lines = BufReader::new(ArmoredReader::new(input)).lines();
     if lines.next().transpose()?.as_deref() != Some("age-encryption.org/v1") {
         return Err(invalid());
     }
