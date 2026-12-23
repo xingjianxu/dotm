@@ -65,7 +65,7 @@ use_module "network/easytier",
 [初始化工作区 age 密钥](../../../secrets.md)后，录入一份组网密钥供 `office` 与 `laptop` 引用。
 
 ~~~bash
-dotm secret edit secrets/easytier.office.age
+dotm age edit secrets/easytier.office.age
 ~~~
 
 [敏感配置与密钥初始化](../../../secrets.md)

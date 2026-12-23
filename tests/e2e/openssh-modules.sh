@@ -70,7 +70,7 @@ RUBY
 record 0 signed-host on_a 'cat > features/signed-host.rb' <<RUBY
 use_module "network/ssh", hosts: {signed: {hostname: "$tunnel_host", user: "alice", port: 2223, certificate_file: "~/.ssh/trusted%key.pub"}}
 RUBY
-record 0 seal-private-key on_a 'dotm secret set secrets/client-login.age' < "$keys/login"
+record 0 seal-private-key on_a 'dotm age encrypt secrets/client-login.age' < "$keys/login"
 record 0 client-manifest on_a 'bash -s' <<'GUEST'
 set -euo pipefail
 bundle=$(dotm build | python -c 'import json,sys; print(json.load(sys.stdin)["path"])')

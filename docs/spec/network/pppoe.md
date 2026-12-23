@@ -107,7 +107,7 @@ use_module "network/pppoe",
 
 1. 撤回单项时，设置 `use_peer_dns: :none` 或 `ipv6: false` 并按需重拨（启用 `restart_on_change: true` 或手动重启 `ppp@<name>.service`），验证对端 DNS 注册已撤销或 IPv6CP 已关闭。从 `use_peer_dns: :file` 切换为其他模式时，两个钩子文件按普通受管文件撤回；若重拨前钩子已移除，遗留的 `/run/dotm-<name>-dns.conf` 需手动删除或待重启后由 `/run` 自动清理，同时调整 `network/dnsmasq` 的 `resolv_file:`。
 2. 撤回整模块时，先保留声明并用 `enabled: false` 应用，或从控制台停止并禁用 `ppp@<name>.service`。确认拨号服务已停止、链路和默认路由已撤回，再移除最后一次模块引用。预览并确认删除 `/etc/ppp/peers/<name>`、`/etc/systemd/system/ppp@<name>.service.d/50-dotm-pppoe.conf` 及已启用的 `/etc/ppp/ip-{up,down}.d/50-dotm-<name>-dns.sh`，随后核对默认路由及解析器配置。软件包由管理员按迁移方案处理。
-3. 恢复接管前配置时，用 `dotm decrypt <备份路径> -o <新文件>` 在受保护的位置恢复拨号文件。核对后以 `root:root 0600` 安装到原路径。恢复原有 drop-in、启动方式和解析器配置，执行 `systemctl daemon-reload`，再按接管前记录恢复服务状态。
+3. 恢复接管前配置时，用 `dotm age decrypt <备份路径> -o <新文件>` 在受保护的位置恢复拨号文件。核对后以 `root:root 0600` 安装到原路径。恢复原有 drop-in、启动方式和解析器配置，执行 `systemctl daemon-reload`，再按接管前记录恢复服务状态。
 4. 经本机远程管理时，首次接管、路由优先级调整、采用对端 DNS、立即重拨和撤回均应保留控制台或独立链路。验证实际 IPv4/IPv6 地址、路由、DNS 及从管理端发起的新 SSH 连接。
 
 <!-- #endregion withdrawal -->

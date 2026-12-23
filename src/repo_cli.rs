@@ -278,7 +278,7 @@ fn execute_push_in(args: &PushArgs, git: &GitRepo) -> Result<PushOutcome, RepoEr
         return Err(RepoError::new(
             4,
             format!(
-                "检测到疑似明文 age 私钥文件：{}；拒绝自动提交。请移除该文件或改用 dotm secret 加密管理",
+                "检测到疑似明文 age 私钥文件：{}，已拒绝自动提交。请将私钥移出工作区。如需备份，可用 dotm key export 在工作区外生成加密副本",
                 secret_paths.join("、")
             ),
         ));

@@ -76,9 +76,8 @@ pub(super) fn edit_with_cancellation<T>(
     copy.write_all(initial)?;
     drop(copy);
 
-    let program = env::var_os("VISUAL")
+    let program = env::var_os("EDITOR")
         .filter(|value| !value.is_empty())
-        .or_else(|| env::var_os("EDITOR").filter(|value| !value.is_empty()))
         .unwrap_or_else(|| "vi".into());
     let arguments = shlex::bytes::split(program.as_bytes())
         .filter(|arguments| !arguments.is_empty() && !arguments[0].is_empty())

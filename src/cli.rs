@@ -10,8 +10,8 @@ use dotm::target::inspect::InspectMode;
 
 use crate::output::{self, Color, IconMode, Output, Tone};
 use crate::{
-    builtin_cli, check_cli, completion_cli, disk_cli, doctor_cli, import_cli, init_cli,
-    install_cli, key_cli, plan_cli, ports_cli, repo_cli, secret_cli, status_cli, sync_cli,
+    age_cli, builtin_cli, check_cli, completion_cli, disk_cli, doctor_cli, import_cli, init_cli,
+    install_cli, key_cli, plan_cli, ports_cli, repo_cli, status_cli, sync_cli,
 };
 
 #[derive(Parser)]
@@ -83,14 +83,12 @@ pub(super) enum Command {
     /// 管理工作区 age 密钥
     #[command(subcommand)]
     Key(key_cli::KeyCommand),
-    /// 解密单个 age 文件
-    Decrypt(key_cli::DecryptArgs),
+    /// 加密、解密和编辑 age 文件
+    #[command(subcommand)]
+    Age(age_cli::AgeCommand),
     /// 在已部署环境中运行命令
     #[command(subcommand)]
     Env(EnvCommand),
-    /// 管理工作区敏感配置项
-    #[command(subcommand)]
-    Secret(secret_cli::SecretCommand),
     #[command(name = "__complete", hide = true, disable_help_flag = true)]
     Complete {
         #[arg(value_enum)]
@@ -238,7 +236,7 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
             && let Some((name, matches)) = matches.subcommand()
         {
             match name {
-                "build" | "secret" => {
+                "build" | "age" => {
                     let command = root.find_subcommand_mut(name).expect("matched subcommand");
                     // The original error can contain plaintext supplied by a secret caller.
                     let usage = match matches.subcommand_name() {

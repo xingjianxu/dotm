@@ -97,8 +97,8 @@ GUEST
 record 0 age-fixture seed_age_fixture "$workspace" a b
 record 0 initial-secrets on_a 'bash -s' <<'GUEST'
 set -euo pipefail
-printf 'fixture-secret-original\0\377' | dotm secret set hosts/lab/credentials/reverse.whole.age
-printf 'fixture-secret-part' | dotm secret set hosts/lab/credentials/reverse.part.age
+printf 'fixture-secret-original\0\377' | dotm age encrypt hosts/lab/credentials/reverse.whole.age
+printf 'fixture-secret-part' | dotm age encrypt hosts/lab/credentials/reverse.part.age
 git add .
 git -c user.name=Fixture -c user.email=fixture@example.org commit --quiet -m baseline
 GUEST
@@ -244,7 +244,7 @@ record 0 private-workspace on_a 'git diff --exit-code -- hosts/lab.rb hosts/lab/
 diff <(printf 'hosts/lab/credentials/reverse.whole.age\n') "$out/private-workspace.stdout"
 record 0 private-decrypted remote admin-a "sudo -n bash -s -- '$workspace'" <<'GUEST'
 set -euo pipefail
-cmp <(dotm decrypt "$1/hosts/lab/credentials/reverse.whole.age") <(printf 'fixture-secret-replaced\0\376')
+cmp <(dotm age decrypt "$1/hosts/lab/credentials/reverse.whole.age") <(printf 'fixture-secret-replaced\0\376')
 GUEST
 if grep -alF 'fixture-secret-' "$out"/*.stdout "$out"/*.stderr "$out/commands"; then
     echo 'Synthetic secret bytes appeared in captured command output' >&2

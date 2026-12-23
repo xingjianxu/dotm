@@ -55,7 +55,7 @@ Persistent=true
 
 ### 迁移旧客户端的两份配置
 
-先为工作区和目标机准备 age 密钥。用 `dotm secret edit secrets/imnu.credentials.age` 输入原凭据的两行内容，再用 `dotm secret edit secrets/imnu.site.age` 写入站点 JSON。下面的门户地址和字段值为虚构示例，部署前替换为实际站点的值。
+先为工作区和目标机准备 age 密钥。用 `dotm age edit secrets/imnu.credentials.age` 输入原凭据的两行内容，再用 `dotm age edit secrets/imnu.site.age` 写入站点 JSON。下面的门户地址和字段值为虚构示例，部署前替换为实际站点的值。
 
 ~~~json
 {

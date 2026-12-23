@@ -82,7 +82,7 @@ action 'skipped', watch: '/etc/dotm-i1.conf', on_install: :skip,
 RUBY
     (
         cd -- "$workspace/main"
-        printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set secrets/i1-root-password.age
+        printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" age encrypt secrets/i1-root-password.age
         unset password
         printf 'previous installer\n' > "$output/install-lab.sh"
         printf 'previous resource archive\n' > "$output/install-lab.tar.zst"

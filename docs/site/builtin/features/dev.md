@@ -84,7 +84,7 @@ use_feature "builtin/dev",
   }
 ```
 
-准备好[工作区密钥](../../secrets.md)后，运行 `dotm secret edit secrets/gh.token.age` 录入令牌。Git 的 HTTPS 凭据由 [`git:` 选项](../modules/dev/git.md#参数参考)单独管理。
+准备好[工作区密钥](../../secrets.md)后，运行 `dotm age edit secrets/gh.token.age` 录入令牌。Git 的 HTTPS 凭据由 [`git:` 选项](../modules/dev/git.md#参数参考)单独管理。
 
 ### 精简附加工具并保留已有 Cargo 设置
 

@@ -91,9 +91,9 @@ cat > hosts/client.rb <<RUBY
 use_module "network/xray", role: :client, server: "$server", uuid_secret: "@/secrets/xray.uuid.age", public_key_secret: "@/secrets/xray.public_key.age",
   log_level: :warning, extra_config: {stats: {}, log: {dnsLog: false}}
 RUBY
-printf '%s\n' "$private_key" | dotm secret set secrets/xray.private_key.age
-printf '%s\r\n' "$uuid" | dotm secret set secrets/xray.uuid.age
-printf '%s\n' "$public_key" | dotm secret set secrets/xray.public_key.age
+printf '%s\n' "$private_key" | dotm age encrypt secrets/xray.private_key.age
+printf '%s\r\n' "$uuid" | dotm age encrypt secrets/xray.uuid.age
+printf '%s\n' "$public_key" | dotm age encrypt secrets/xray.public_key.age
 
 dotm build --host lab > lab.build
 dotm build --host client > client.build

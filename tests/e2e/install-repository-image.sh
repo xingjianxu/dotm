@@ -58,7 +58,7 @@ export XDG_DATA_HOME=$work/data XDG_STATE_HOME=$work/state
 (
     cd -- "$work/source"
     dotm key init --identity "$work/identity.txt" >/dev/null
-    openssl rand -hex 12 | openssl passwd -6 -stdin | dotm secret set secrets/image-password.age
+    openssl rand -hex 12 | openssl passwd -6 -stdin | dotm age encrypt secrets/image-password.age
 )
 prepare_repository "$work/source"
 

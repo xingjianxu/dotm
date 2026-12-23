@@ -90,7 +90,7 @@ dotm import /etc/example/app.conf hosts/lab.rb
 
 ## 管理敏感配置
 
-在配置仓库运行 `dotm key init` 生成仓库密钥，或用 `dotm key import <路径>` 导入已有私钥。私钥默认写入 `/etc/dotm/.current/age.txt`。普通用户可以用 `--identity <私钥路径>` 指定仓库外的可写位置。用 `dotm secret set <密文路径.age>` 加密内容，通过 `secret("密文路径.age")` 从声明文件所在目录引用。用 `@/` 可从工作区根目录引用。部署时将同一私钥安装到目标机的 `/etc/dotm/.current/age.txt`。[敏感配置](https://xingjianxu.github.io/dotm/secrets.html)
+在配置仓库运行 `dotm key init` 生成仓库密钥，或用 `dotm key import <路径>` 导入已有私钥。私钥默认写入 `/etc/dotm/.current/age.txt`。普通用户可以用 `--identity <私钥路径>` 指定仓库外的可写位置。用 `dotm age encrypt <密文路径.age>` 加密内容，通过 `secret("密文路径.age")` 从声明文件所在目录引用。用 `@/` 可从工作区根目录引用。部署时将同一私钥安装到目标机的 `/etc/dotm/.current/age.txt`。[敏感配置](https://xingjianxu.github.io/dotm/secrets.html)
 
 ## 文档与反馈
 

@@ -86,7 +86,7 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build builtin check config decrypt diff disk doctor env import init installer key plan ports pull repo secret status
+expect_candidates 'dotm ' age apply build builtin check config diff disk doctor env import init installer key plan ports pull repo status
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm p' plan ports pull
 expect_candidates 'dotm p --'
@@ -223,9 +223,9 @@ reject_candidate 'dotm check --host ' broken
 expect_candidates 'dotm check --strict --color=au' --color=auto
 reject_candidate 'dotm check --json --' --json
 expect_candidates 'dotm import --user=root' --user=root
-expect_candidates 'dotm decrypt --identity=iden' --identity=identity.age
-expect_candidates 'dotm decrypt -iiden' -iidentity.age
-expect_candidates 'dotm decrypt -i=iden' -i=identity.age
+expect_candidates 'dotm age decrypt --identity=iden' --identity=identity.age
+expect_candidates 'dotm age decrypt -iiden' -iidentity.age
+expect_candidates 'dotm age decrypt -i=iden' -i=identity.age
 expect_candidates 'dotm builtin ' info list
 expect_candidates 'dotm builtin list --' --color --filter --help --json --kind --scope
 expect_candidates 'dotm builtin list --kind ' all feature module
@@ -267,12 +267,14 @@ expect_candidates 'dotm env exec --h' --help
 require_candidate 'dotm env exec -- prin' printf
 expect_candidates 'dotm env exec -- printf --fixture-' --fixture-option
 expect_candidates 'dotm en ex -- printf --fixture-' --fixture-option
-expect_candidates 'dotm secret ' edit list remove set
-expect_candidates 'dotm secret set --' --from-file --help
-expect_candidates 'dotm secret edit --' --help --identity
-require_candidate 'dotm secret edit --identity iden' identity.age
-expect_candidates 'dotm secret remove --' --help
-expect_candidates 'dotm secret list --' --help
+expect_candidates 'dotm age ' decrypt edit encrypt
+expect_candidates 'dotm age encrypt --' --from-file --help
+expect_candidates 'dotm age edit --' --help --identity
+require_candidate 'dotm age edit --identity iden' identity.age
+expect_candidates 'dotm a' age apply
+expect_candidates 'dotm a --'
+expect_candidates 'dotm ag ' decrypt edit encrypt
+require_candidate 'dotm ag ed -i iden' identity.age
 
 expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm ports --host ' -dash lab lab-link lab-nested 'lab spaced'
@@ -306,31 +308,30 @@ require_candidate 'dotm import -- import-s' import-source
 require_candidate 'dotm import --as copy -- import-source import-' import-target.rb
 require_candidate 'dotm import ' ./-escaped-path
 reject_candidate 'dotm import ' -escaped-path
-require_candidate 'dotm decrypt iden' identity.age
-require_candidate 'dotm decrypt ' ./-escaped-path
-reject_candidate 'dotm decrypt ' -escaped-path
-require_candidate 'dotm decrypt -i iden' identity.age
-require_candidate 'dotm decrypt --identity ' ./-escaped-path
-reject_candidate 'dotm decrypt --identity ' -escaped-path
-require_candidate 'dotm decrypt --identity escaped-pa' ./-escaped-path
-reject_candidate 'dotm decrypt --identity escaped-pa' -escaped-path
-require_candidate 'dotm decrypt --identity "with s' 'with space.age'
-require_candidate 'dotm decrypt --identity literal\*' 'literal*star.age'
-expect_candidates 'dotm decrypt --identity=literal\*' '--identity=literal*star.age'
-reject_candidate 'dotm decrypt --identity ' segments.age
-reject_candidate 'dotm decrypt --identity ' with
-require_candidate 'dotm decrypt --output iden' identity.age
-reject_candidate 'dotm decrypt --output ' -escaped-path
-require_candidate 'dotm decrypt -- iden' identity.age
-require_candidate 'dotm decrypt -- -escaped' -escaped-path
+require_candidate 'dotm age decrypt iden' identity.age
+require_candidate 'dotm age decrypt ' ./-escaped-path
+reject_candidate 'dotm age decrypt ' -escaped-path
+require_candidate 'dotm age decrypt -i iden' identity.age
+require_candidate 'dotm age decrypt --identity ' ./-escaped-path
+reject_candidate 'dotm age decrypt --identity ' -escaped-path
+require_candidate 'dotm age decrypt --identity escaped-pa' ./-escaped-path
+reject_candidate 'dotm age decrypt --identity escaped-pa' -escaped-path
+require_candidate 'dotm age decrypt --identity "with s' 'with space.age'
+require_candidate 'dotm age decrypt --identity literal\*' 'literal*star.age'
+expect_candidates 'dotm age decrypt --identity=literal\*' '--identity=literal*star.age'
+reject_candidate 'dotm age decrypt --identity ' segments.age
+reject_candidate 'dotm age decrypt --identity ' with
+require_candidate 'dotm age decrypt --output iden' identity.age
+reject_candidate 'dotm age decrypt --output ' -escaped-path
+require_candidate 'dotm age decrypt -- iden' identity.age
+require_candidate 'dotm age decrypt -- -escaped' -escaped-path
 require_candidate 'dotm import -- -escaped' -escaped-path
-require_candidate 'dotm secret set cre' credentials/
-require_candidate 'dotm secret edit credentials/nested/to' credentials/nested/token.age
-require_candidate 'dotm secret remove credentials/nested/to' credentials/nested/token.age
-reject_candidate 'dotm secret remove credentials/nested/' credentials/nested/plain.txt
+require_candidate 'dotm age encrypt cre' credentials/
+require_candidate 'dotm age edit credentials/nested/to' credentials/nested/token.age
+reject_candidate 'dotm age edit credentials/nested/' credentials/nested/plain.txt
 require_candidate 'dotm import --secret credentials/n' credentials/nested/
-require_candidate 'dotm secret set --from-file iden' identity.age
-reject_candidate 'dotm secret set --from-file ' -escaped-path
+require_candidate 'dotm age encrypt --from-file iden' identity.age
+reject_candidate 'dotm age encrypt --from-file ' -escaped-path
 require_candidate 'dotm apply --bundle pack' package.dotm
 require_candidate 'dotm apply --bundle ' -
 expect_candidates 'dotm apply --bundle -' -

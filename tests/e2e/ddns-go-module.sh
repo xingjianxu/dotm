@@ -191,8 +191,8 @@ use_module "network/ddns-go", extra_config: {lang: "en"},
     ipv4: {domains: "fixture.example.net"}, ipv6: {domains: "fixture.example.net"}}}
 RUBY
 on_a 'cp client-good.rb hosts/client.rb; sed -e "s/extra_config:/package: nil, extra_config:/" -e "s/cloudflare.token/cloudflare.lab-token/g" client-good.rb > hosts/lab.rb'
-printf '%s\r\n' "$token" | record 0 a-token on_a 'dotm secret set secrets/cloudflare.token.age'
-printf '\n' | record 0 b-empty-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
+printf '%s\r\n' "$token" | record 0 a-token on_a 'dotm age encrypt secrets/cloudflare.token.age'
+printf '\n' | record 0 b-empty-token on_a 'dotm age encrypt secrets/cloudflare.lab-token.age'
 record 0 a-build on_a 'dotm build'
 record 0 a-plan on_a 'dotm plan --json'
 jq -e '.hosts[0].packages.aur == ["ddns-go"]' "$out/a-plan.stdout" >/dev/null
@@ -220,7 +220,7 @@ jq -e '.hosts[0].packages == null' "$out/b-plan.stdout" >/dev/null
 record 1 b-blocked-first on_a 'dotm apply --host lab --json'
 record 0 b-existing-retained root_guest b 'bash -ec "test ! -e /etc/ddns-go/config.yml.bak && sha256sum /etc/ddns-go/config.yml"'
 cmp "$out/b-existing.stdout" "$out/b-existing-retained.stdout"
-printf '%s\r\n' "$token" | record 0 b-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
+printf '%s\r\n' "$token" | record 0 b-token on_a 'dotm age encrypt secrets/cloudflare.lab-token.age'
 record 0 b-install on_a 'dotm apply --host lab --json'
 
 await_writes() {
@@ -288,10 +288,10 @@ fi
 record 0 b-update-records await_writes b PUT 192.0.2.42 2001:db8::42
 record 0 b-config root_guest b 'sha256sum /etc/ddns-go/config.yml /etc/ddns-go/config.yml.bak'
 printf 'invalid-%s\nsecond-line\n' "$token" |
-    record 0 b-invalid-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
+    record 0 b-invalid-token on_a 'dotm age encrypt secrets/cloudflare.lab-token.age'
 record 1 b-blocked-update on_a 'dotm apply --host lab --json'
 head -c 1048576 /dev/zero | tr '\000' 'x' |
-    record 0 b-oversized-token on_a 'dotm secret set secrets/cloudflare.lab-token.age'
+    record 0 b-oversized-token on_a 'dotm age encrypt secrets/cloudflare.lab-token.age'
 record 1 b-blocked-oversize on_a 'dotm apply --host lab --json'
 record 0 b-retained-running running b
 record 0 b-retained-config root_guest b 'sha256sum /etc/ddns-go/config.yml /etc/ddns-go/config.yml.bak'
@@ -334,7 +334,7 @@ test ! -e /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf
 test "$(systemctl show -P UnitFileState ddns-go.service)" = disabled
 test "$(systemctl show -P ActiveState ddns-go.service)" = inactive
 umask 077
-dotm decrypt "$path.bak" -o "$path"
+dotm age decrypt "$path.bak" -o "$path"
 sha256sum "$path"
 GUEST
 cmp "$out/b-existing.stdout" "$out/b-restore.stdout"

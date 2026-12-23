@@ -215,7 +215,15 @@ fn historical_backup_can_be_restored_using_pre_rotation_encrypted_export() {
     let decrypt_historical = |identity, answers: &[&str]| {
         interactive(
             root,
-            &["decrypt", "old-file.bak", "-i", identity, "-o", "restored"],
+            &[
+                "age",
+                "decrypt",
+                "old-file.bak",
+                "-i",
+                identity,
+                "-o",
+                "restored",
+            ],
             answers,
         )
     };
@@ -396,7 +404,7 @@ fn recovers_the_selected_private_key_after_an_interrupted_rotation() {
     assert_eq!(
         successful(interactive(
             &root,
-            &["decrypt", "secrets/token.age", "-i", IDENTITY],
+            &["age", "decrypt", "secrets/token.age", "-i", IDENTITY],
             &[],
         )),
         plaintext
@@ -474,7 +482,15 @@ fn decrypt_rejects_non_age_input_without_creating_output() {
     native_identity(&root.join("keys.txt"));
     fs::write(root.join("plain.bak"), b"not an age file\n".repeat(4)).unwrap();
     let output = dotm(root)
-        .args(["decrypt", "plain.bak", "-i", "keys.txt", "-o", "restored"])
+        .args([
+            "age",
+            "decrypt",
+            "plain.bak",
+            "-i",
+            "keys.txt",
+            "-o",
+            "restored",
+        ])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -503,7 +519,7 @@ fn decrypt_preserves_binary_data_and_never_publishes_truncated_output() {
 
     let decrypt = |args: &[&str]| {
         dotm(root)
-            .args(["decrypt", "backup.bak.1", "-i", "keys.txt"])
+            .args(["age", "decrypt", "backup.bak.1", "-i", "keys.txt"])
             .args(args)
             .output()
             .unwrap()
@@ -519,7 +535,7 @@ fn decrypt_preserves_binary_data_and_never_publishes_truncated_output() {
     fs::write(root.join(native_input), &ciphertext).unwrap();
     successful(
         dotm(root)
-            .args(["decrypt", "--identity", "keys.txt", "--output"])
+            .args(["age", "decrypt", "--identity", "keys.txt", "--output"])
             .arg(native_output)
             .arg("--")
             .arg(native_input)

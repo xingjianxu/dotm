@@ -12,6 +12,7 @@ import time
 
 
 PASSPHRASE = b"dotm-lab-passphrase-fixture"
+PROMPTS = (b"passphrase: ", "口令: ".encode())
 
 
 def run(command, answers, *, cwd=None, env=None):
@@ -40,12 +41,18 @@ def run(command, answers, *, cwd=None, env=None):
             transcript.extend(chunk)
             if PASSPHRASE in transcript:
                 raise AssertionError("passphrase was echoed")
-            prompt = transcript.lower().find(b"passphrase: ", offset)
+            lower = transcript.lower()
+            prompts_seen = [
+                (position, marker)
+                for marker in PROMPTS
+                if (position := lower.find(marker, offset)) >= 0
+            ]
             hidden = not termios.tcgetattr(terminal)[3] & termios.ECHO
-            if answer is not None and prompt >= 0 and hidden:
+            if answer is not None and prompts_seen and hidden:
+                position, marker = min(prompts_seen)
                 os.write(terminal, answer + b"\n")
                 answer = next(prompts, None)
-                offset = prompt + len(b"passphrase: ")
+                offset = position + len(marker)
         else:
             raise TimeoutError("dotm terminal did not finish")
     except BaseException:

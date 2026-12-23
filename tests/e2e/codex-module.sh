@@ -46,9 +46,9 @@ done
 GUEST
 on_a 'mkdir -p hosts'
 record 0 age-fixture seed_age_fixture "$workspace" b
-api_secret() { printf '%s\n' "$2" | on_a "dotm secret set 'secrets/$1.age'"; }
+api_secret() { printf '%s\n' "$2" | on_a "dotm age encrypt 'secrets/$1.age'"; }
 chat_secret() {
-    python3 "$fixture" seed "$2" | on_a "dotm secret set secrets/chat-login-$1.age"
+    python3 "$fixture" seed "$2" | on_a "dotm age encrypt secrets/chat-login-$1.age"
 }
 record 0 secrets-api api_secret api-key fixture-codex-api-one
 record 0 secrets-chat chat_secret "$first" one
@@ -216,12 +216,12 @@ snapshot() {
     as_user "$first" bash -c 'cd ~/.codex && sha256sum auth.json config.toml{,.bak} dotm/api-key{,.bak} dotm/chatgpt-auth.seed'
 }
 record 0 private-before snapshot
-printf 'fixture-codex-invalid api\n' | on_a "dotm secret set secrets/api-key.age"
+printf 'fixture-codex-invalid api\n' | on_a "dotm age encrypt secrets/api-key.age"
 record 1 reject-invalid-api apply
 record 0 private-after-api snapshot
 cmp "$out/private-before.stdout" "$out/private-after-api.stdout"
 record 0 restore-api api_secret api-key fixture-codex-api-two
-printf '%s' '{"tokens":"fixture-codex-invalid-json"}' | on_a "dotm secret set secrets/chat-login-$first.age"
+printf '%s' '{"tokens":"fixture-codex-invalid-json"}' | on_a "dotm age encrypt secrets/chat-login-$first.age"
 record 1 reject-invalid-seed apply
 record 0 private-after-seed snapshot
 cmp "$out/private-before.stdout" "$out/private-after-seed.stdout"
@@ -231,7 +231,7 @@ for variant in missing-timestamp ambiguous-login; do
         ambiguous-login) change='del(.auth_mode) | .OPENAI_API_KEY = ""' ;;
     esac
     python3 "$fixture" seed unusable | jq -c "$change" |
-        on_a "dotm secret set secrets/chat-login-$first.age"
+        on_a "dotm age encrypt secrets/chat-login-$first.age"
     record 1 "reject-$variant" apply
     record 0 "after-$variant" snapshot
     cmp "$out/private-before.stdout" "$out/after-$variant.stdout"

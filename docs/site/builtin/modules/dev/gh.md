@@ -65,7 +65,7 @@ use_module "dev/gh", credentials: {
 
 ### 录入与轮换令牌
 
-初始化工作区 age 密钥后，在管理机运行 `dotm secret edit secrets/gh.token.age`，录入令牌并保存。轮换时用同一命令更新条目，再运行 `dotm apply --host workstation`。 [age 密钥与录入流程](../../../secrets.md)
+初始化工作区 age 密钥后，在管理机运行 `dotm age edit secrets/gh.token.age`，录入令牌并保存。轮换时用同一命令更新条目，再运行 `dotm apply --host workstation`。 [age 密钥与录入流程](../../../secrets.md)
 
 ### 在一台机器配置多个站点
 

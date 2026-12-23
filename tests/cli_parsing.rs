@@ -334,10 +334,15 @@ fn unknown_commands_do_not_suggest_internal_entry_points() {
 }
 
 #[test]
-fn unexpected_secret_set_argument_is_not_echoed() {
+fn unexpected_age_argument_is_not_echoed() {
     let workspace = tempfile::tempdir().unwrap();
     let private_value = "EXAMPLE_PRIVATE_VALUE";
-    for (command, action) in [("secret", "set"), ("se", "s")] {
+    for (command, action) in [
+        ("age", "encrypt"),
+        ("ag", "en"),
+        ("age", "edit"),
+        ("age", "decrypt"),
+    ] {
         let output = run(
             workspace.path(),
             &[command, action, "nested/name.age", private_value],
@@ -347,6 +352,37 @@ fn unexpected_secret_set_argument_is_not_echoed() {
         let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
         assert!(diagnostic.contains("用法"), "{diagnostic}");
         assert!(!diagnostic.contains(private_value), "{diagnostic}");
+    }
+}
+
+#[test]
+fn age_cli_exposes_only_encrypt_decrypt_and_edit() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let help = run(root, &["ag", "--help"]);
+    assert!(help.status.success(), "{help:?}");
+    let help = std::str::from_utf8(&help.stdout).unwrap();
+    let mut actions: Vec<_> = help
+        .split_once("命令")
+        .unwrap()
+        .1
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.trim().is_empty())
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    actions.sort_unstable();
+    assert_eq!(actions, ["decrypt", "edit", "encrypt"]);
+
+    for args in [
+        &["secret", "--help"][..],
+        &["decrypt", "--help"],
+        &["age", "list", "--help"],
+        &["age", "remove", "--help"],
+        &["a", "--help"],
+    ] {
+        let output = run(root, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
     }
 }
 
@@ -401,7 +437,7 @@ fn argument_errors_keep_the_deployment_json_protocol() {
             &["apply", "--json", "--bundle", "-", "--host", "lab"],
             "apply",
         ),
-        (&["a", "--j", "--bu=-", "--ho=lab"], "apply"),
+        (&["ap", "--j", "--bu=-", "--ho=lab"], "apply"),
     ] {
         let output = run(root, args);
         let report = argument_error_report(&output, canonical);
@@ -454,15 +490,15 @@ fn attached_short_options_and_separators_use_clap_syntax() {
     )
     .unwrap();
 
-    let attached = run(root, &["decrypt", "-ooutput", "missing-input"]);
-    let separate = run(root, &["decrypt", "-o", "output", "missing-input"]);
+    let attached = run(root, &["age", "decrypt", "-ooutput", "missing-input"]);
+    let separate = run(root, &["age", "decrypt", "-o", "output", "missing-input"]);
     assert_eq!(attached.status, separate.status);
     assert_ne!(attached.status.code(), Some(2), "{attached:?}");
     assert_eq!(attached.stderr, separate.stderr);
     assert!(!root.join("output").exists());
 
     for args in [
-        &["decrypt", "missing-input", "-o", "-"][..],
+        &["age", "decrypt", "missing-input", "-o", "-"][..],
         &["ports", "--host", "lab", "get", "sshd"],
     ] {
         let output = run(root, args);
