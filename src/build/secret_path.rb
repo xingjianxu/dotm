@@ -1,5 +1,100 @@
 module Dotm
   module SecretPath
+    # Borrowed parameters keep ordinary Ruby identity and mutability.
+    class References
+      Observation = Struct.new(:original, :locations)
+
+      def initialize(observations = {}.compare_by_identity)
+        @observations = observations
+      end
+
+      def fork(value, site, inherit: false)
+        child = References.new(inherit ? @observations.dup : {}.compare_by_identity)
+        [child, child.capture(value, site, from: self)]
+      end
+
+      def capture(value, site, from: self)
+        parents = {}.compare_by_identity
+        parents[value] = []
+        copies = {}.compare_by_identity
+        pending = [value]
+        pending.each do |item|
+          case item
+          when String
+            observed = from.observation(item)
+            if observed
+              @observations[item] = observed
+            else
+              locations = SecretPath.sources(item)
+              if locations.empty? && SecretPath.path_string?(item) && item.frozen?
+                # Frozen literals and Ruby Hash keys can be interned across files.
+                # A private copy keeps a caller's path distinct from a local literal.
+                copies[item] = SecretPath.with_sources(item, [site]).freeze
+              elsif locations.include?(nil) || (locations.empty? && SecretPath.path_string?(item))
+                bound = SecretPath.bind(locations, site).freeze
+                @observations[item] = Observation.new(String.new(item).freeze, bound)
+              end
+            end
+          when Array, Hash
+            children = Array === item ? item : item.keys + item.values
+            children.each do |child|
+              next unless String === child || Array === child || Hash === child
+
+              unless parents.key?(child)
+                pending << child
+                parents[child] = []
+              end
+              parents[child] << item
+            end
+          end
+        end
+        return value if copies.empty?
+
+        # Copy only containers that reach isolated strings, including through
+        # cycles. Every occurrence of a key and a separate argument shares a copy.
+        affected = copies.keys
+        affected.each do |item|
+          parents.fetch(item).each do |parent|
+            next if copies.key?(parent)
+
+            copies[parent] = nil
+            affected << parent
+          end
+        end
+        replace_isolated(value, copies)
+      end
+
+      def observation(value)
+        record = @observations[value]
+        return unless record&.locations
+
+        # Share the invalidation across all scopes that forwarded this object.
+        unless SecretPath.same_text?(record.original, value)
+          record.locations = nil
+          SecretPath.sources(value)
+        end
+        record if record.locations
+      end
+
+      private
+
+      def replace_isolated(value, copies)
+        return value unless copies.key?(value)
+        return copies[value] if copies[value]
+
+        copy = copies[value] = value.dup
+        if Array === value
+          copy.map! { |item| replace_isolated(item, copies) }
+        else
+          copy.clear
+          value.each_pair do |key, entry|
+            copy[replace_isolated(key, copies)] = replace_isolated(entry, copies)
+          end
+        end
+        value.frozen? ? copy.freeze : copy
+      end
+    end
+
     module_function
 
     def valid_reference?(value)
@@ -42,34 +137,67 @@ module Dotm
       parts.join("/")
     end
 
-    def sources(value)
+    def same_text?(original, value)
+      original.eql?(value) && original.encoding == value.encoding
+    end
+
+    def sources(value, references: nil)
       return [] unless String === value
 
-      original, locations = value.instance_variable_get(:@dotm_secret_sources)
-      original && original.eql?(value) && original.encoding == value.encoding ? locations : []
+      borrowed = references&.observation(value)
+      return borrowed.locations if borrowed
+
+      owner, original, locations = value.instance_variable_get(:@dotm_secret_sources)
+      return [] unless original
+      # Ruby may copy instance variables with String#dup. Only an explicit
+      # DSL transfer may associate that newly created string with these sites.
+      return locations if owner.equal?(value) && same_text?(original, value)
+
+      value.remove_instance_variable(:@dotm_secret_sources) unless value.frozen?
+      []
     end
 
     def path_string?(value)
       String === value && value.encoding.ascii_compatible? && value.end_with?(".age")
     end
 
-    def needs_source?(value)
-      path_string?(value) && sources(value).empty?
+    def copy(value, site, references: nil)
+      locations = sources(value, references: references)
+      return value.dup if locations.empty? && !path_string?(value)
+
+      with_sources(value, bind(locations, site))
     end
 
-    def copy(value, site)
-      needs_source?(value) ? with_sources(value, [site]) : value.dup
+    def bind(locations, site)
+      locations.empty? ? [site] : locations.map { |location| location || site }.uniq
     end
 
     def with_sources(value, locations)
       copy = value.dup
-      copy.instance_variable_set(:@dotm_secret_sources, [String.new(value).freeze, locations.freeze].freeze)
+      copy.instance_variable_set(:@dotm_secret_sources, [copy, String.new(value).freeze, locations.freeze].freeze)
       copy
     end
 
-    def unique(values)
-      values.group_by(&:itself).values.map do |equal|
-        equal.reduce { |combined, value| combine_sources(combined, value) }
+    def unique(values, references: nil)
+      unique = values.uniq
+      # validate.list accepts arbitrary Ruby values. Keep Array#uniq's first
+      # element and only merge the sources of coalesced path strings.
+      paths = {}
+      values.each do |value|
+        locations = sources(value, references: references)
+        next if unique.size == values.size || (locations.empty? && !path_string?(value))
+
+        # Keep an unsourced occurrence for resolution at its next DSL boundary.
+        paths[value] = (paths[value] || []) | (locations.empty? ? [nil] : locations)
+      end
+      unique.map! do |value|
+        next value unless String === value && paths.key?(value)
+
+        locations = paths.fetch(value)
+        next value if locations == [nil] || locations == sources(value, references: references)
+
+        copy = with_sources(value, locations)
+        value.frozen? ? copy.freeze : copy
       end
     end
 
@@ -110,9 +238,8 @@ module Dotm
       end
     end
 
-    def resolve_at(reference, site)
-      locations = sources(reference)
-      locations = [site] if locations.empty?
+    def resolve_at(reference, site, references: nil)
+      locations = bind(sources(reference, references: references), site)
       locations = locations.sort_by { |location| [location[:path], location[:line]] }
       unless valid_reference?(reference)
         path = path_string?(reference) ? " #{reference.inspect}" : ""

@@ -542,6 +542,190 @@ file "/tmp/plain", content: value
 }
 
 #[test]
+fn validate_list_keeps_all_origins_of_equal_secret_paths() {
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        HOST_ENTRY,
+        r#"use_module "@/consumer", paths: [module_output("@/east", :path), module_output("@/west", :path)]
+use_module "@/east"
+use_module "@/west"
+"#,
+    );
+    for side in ["east", "west"] {
+        site.put(
+            &format!("modules/{side}/module.rb"),
+            r#"output :path, "./same.age""#,
+        );
+        site.seal(&format!("modules/{side}/same.age"), side.as_bytes());
+    }
+    site.seal("modules/same.age", b"consumer decoy");
+    site.put(
+        "modules/consumer.rb",
+        r#"param :paths, required: true
+paths = validate.list(params[:paths], "paths") { |path, label| validate.secret_name(path, label) }
+file "/tmp/validated", content: concat(*paths.map { |path| secret(path) })
+"#,
+    );
+    failure(
+        site.build(),
+        2,
+        &["same.age", "modules/east", "modules/west"],
+    );
+}
+
+#[test]
+fn a_new_hash_string_key_takes_its_origin_from_the_forwarding_feature() {
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        HOST_ENTRY,
+        r#"use_feature "forward", path: String.new("./same.age")"#,
+    );
+    site.put(
+        "features/forward/feature.rb",
+        r#"param :path, required: true
+use_feature "consume", paths: { params[:path] => true }
+"#,
+    );
+    site.put(
+        "features/consume/feature.rb",
+        r#"param :paths, required: true
+file "/tmp/from-key", content: secret(params[:paths].keys.first)
+"#,
+    );
+    site.seal("hosts/same.age", b"original path decoy");
+    let expected = site.seal("features/forward/same.age", SECRET);
+    site.seal("features/consume/same.age", b"consuming feature decoy");
+    assert_bundled_secrets(
+        &site.verified_bundle(),
+        "/tmp/from-key",
+        SecretFormat::Raw,
+        &[("features/forward/same.age", &expected)],
+    );
+}
+
+#[test]
+fn forwarding_a_hash_preserves_the_origin_of_its_existing_string_key() {
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        HOST_ENTRY,
+        r#"use_feature "forward", paths: { String.new("./same.age") => true }"#,
+    );
+    site.put(
+        "features/forward/feature.rb",
+        r#"param :paths, required: true
+use_feature "consume", paths: params[:paths]
+"#,
+    );
+    site.put(
+        "features/consume/feature.rb",
+        r#"param :paths, required: true
+file "/tmp/from-key", content: secret(params[:paths].keys.first)
+"#,
+    );
+    let expected = site.seal("hosts/same.age", SECRET);
+    site.seal("features/forward/same.age", b"forwarding feature decoy");
+    site.seal("features/consume/same.age", b"consuming feature decoy");
+    assert_bundled_secrets(
+        &site.verified_bundle(),
+        "/tmp/from-key",
+        SecretFormat::Raw,
+        &[("hosts/same.age", &expected)],
+    );
+}
+
+#[test]
+fn identical_frozen_literals_keep_their_own_secret_origins() {
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        HOST_ENTRY,
+        "# frozen_string_literal: true\nuse_feature 'frozen', path: './same.age'\n",
+    );
+    site.put(
+        "features/frozen/feature.rb",
+        r#"# frozen_string_literal: true
+param :path, required: true
+file '/tmp/from-parameter', content: secret(params[:path])
+file '/tmp/from-literal', content: secret('./same.age')
+"#,
+    );
+    let bundle_paths = [
+        ("/tmp/from-parameter", "hosts/same.age"),
+        ("/tmp/from-literal", "features/frozen/same.age"),
+    ];
+    let ciphertext = bundle_paths.map(|(_, path)| site.seal(path, path.as_bytes()));
+    let bundle = site.verified_bundle();
+    for ((target, path), bytes) in bundle_paths.into_iter().zip(&ciphertext) {
+        assert_bundled_secrets(&bundle, target, SecretFormat::Raw, &[(path, bytes)]);
+    }
+}
+
+#[test]
+fn restoring_a_mutated_secret_path_does_not_restore_its_previous_origin() {
+    let site = Workspace::new();
+    site.key();
+    site.put(HOST_ENTRY, r#"use_feature "change", path: "./same.age""#);
+    site.put(
+        "features/change/feature.rb",
+        r#"param :path, required: true
+path = params[:path]
+path.replace("./changed.age")
+validate.secret_name(path, "path")
+path.replace("./same.age")
+file "/tmp/restored", content: secret(path)
+"#,
+    );
+    site.seal("hosts/same.age", b"stale origin");
+    let expected = site.seal("features/change/same.age", SECRET);
+    assert_bundled_secrets(
+        &site.verified_bundle(),
+        "/tmp/restored",
+        SecretFormat::Raw,
+        &[("features/change/same.age", &expected)],
+    );
+}
+
+#[test]
+fn ordinary_feature_arguments_preserve_array_mutation_and_identity_keys() {
+    let site = Workspace::new();
+    site.put(
+        HOST_ENTRY,
+        r#"items = ["./ordinary.age"]
+key = String.new("./key.age")
+index = {}.compare_by_identity
+index[key] = "first"
+index[String.new(key)] = "second"
+observed = []
+use_feature "observe", items: items, index: index, key: key, observed: observed
+file "/tmp/plain-ruby", content: (items + observed).join("|")
+"#,
+    );
+    site.put(
+        "features/observe.rb",
+        r#"param :items, required: true
+param :index, required: true
+param :key, required: true
+param :observed, required: true
+params[:items].first << ".edited"
+params[:items] << "added"
+index = params[:index]
+params[:observed].push(index.compare_by_identity?, index.keys.size, index[params[:key]])
+"#,
+    );
+    let bundle = site.verified_bundle();
+    let BlobData::Plain { blob } = file_data(&bundle, "/tmp/plain-ruby") else {
+        panic!("expected plain file");
+    };
+    assert_eq!(
+        std::str::from_utf8(&bundle.blobs[blob]).unwrap(),
+        "./ordinary.age.edited|added|true|2|first"
+    );
+}
+
+#[test]
 fn forwarded_secret_paths_cannot_escape_fall_back_or_follow_symlinks() {
     use std::os::unix::fs::symlink;
 

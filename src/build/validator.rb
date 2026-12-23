@@ -13,8 +13,9 @@ module Dotm
         0x051_953eb961_8e1c9a1f_929a21a0_b68540ee_a2da725b_99b315f3_b8b48991_8ef109e1_56193951_ec7e937b_1652c0bd_3bb1bf07_3573df88_3d2c34f1_ef451fd4_6b503f00].freeze
     }.freeze
 
-    def initialize(evaluation)
+    def initialize(evaluation, &secret_references)
       @evaluation = evaluation
+      @secret_references = secret_references
     end
 
     def port(value, label)
@@ -59,6 +60,7 @@ module Dotm
     end
 
     def secret_name(value, label)
+      SecretPath.sources(value, references: @secret_references&.call)
       unless SecretPath.valid_reference?(value)
         raise EvaluationError, "invalid secret #{label}; expected a relative .age path"
       end
@@ -98,7 +100,7 @@ module Dotm
       if block_given?
         items = items.each_with_index.map { |item, index| yield item, "#{label} entry #{index + 1}" }
       end
-      uniq ? items.uniq : items
+      uniq ? SecretPath.unique(items, references: @secret_references&.call) : items
     end
 
     def mapping(value, allowed_keys, label, required: [])
@@ -113,7 +115,7 @@ module Dotm
     end
 
     def keyed_entries(hash, label, case_insensitive: true)
-      Dotm.string_keyed_entries(hash, label, case_insensitive: case_insensitive)
+      Dotm.string_keyed_entries(hash, label, case_insensitive: case_insensitive, references: @secret_references&.call)
     end
 
     def openssh_public_key(value, label)
@@ -165,7 +167,7 @@ module Dotm
     def extra_json(value, label = "extra_config")
       raise EvaluationError, "#{label} must be a Hash" unless Hash === value
 
-      JsonContent.normalize(value, label).reject { |_key, item| item.nil? }
+      JsonContent.normalize(value, label, references: @secret_references&.call).reject { |_key, item| item.nil? }
     end
 
     private

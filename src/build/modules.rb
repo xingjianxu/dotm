@@ -130,14 +130,14 @@ module Dotm
       end
     end
 
-    def canonical_set(value, parameter)
+    def canonical_set(value, parameter, references: nil)
       return nil if nil.equal?(value)
 
       items = Array === value ? value : [value]
       unless !items.empty? && (items.all? { |v| String === v } || items.all? { |v| Symbol === v })
         raise EvaluationError, "#{parameter} requires a nonempty list of strings or symbols of one type"
       end
-      SecretPath.unique(items).sort
+      SecretPath.unique(items, references: references).sort
     end
 
     def parameter(origin, calls, name, merge, site, unset)
