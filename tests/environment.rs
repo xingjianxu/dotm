@@ -41,7 +41,13 @@ fn evaluates_environment_and_resolves_path_order_in_target_plan() {
     assert_eq!(verified.manifest.required_capabilities, ["env"]);
     let plan = target::plan(&verified, None);
     assert!(plan.errors.is_empty(), "{:?}", plan.errors);
-    let file = &plan.resources[0];
+    let file = plan
+        .resources
+        .iter()
+        .find(|resource| {
+            resource.desired.path == std::path::Path::new("/var/lib/dotm/environment.json")
+        })
+        .expect("expected an environment snapshot");
     let target::DesiredKind::File {
         content: Some(bytes),
     } = &file.desired.kind
@@ -314,9 +320,16 @@ fn modules_can_contribute_to_the_same_path_list() {
     let verified = build(&Cache::at(root.join("cache")), root);
     let plan = target::plan(&verified, None);
     assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+    let file = plan
+        .resources
+        .iter()
+        .find(|resource| {
+            resource.desired.path == std::path::Path::new("/var/lib/dotm/environment.json")
+        })
+        .expect("expected an environment snapshot");
     let target::DesiredKind::File {
         content: Some(bytes),
-    } = &plan.resources[0].desired.kind
+    } = &file.desired.kind
     else {
         panic!("expected environment snapshot");
     };
