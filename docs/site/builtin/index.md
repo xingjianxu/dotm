@@ -291,6 +291,8 @@ dotm 的 Arch 包把常用配置单元安装到 `/usr/share/dotm/builtin/`。你
 
 ## 目录与现有内置单元
 
+在终端运行 `dotm builtin list` 浏览此目录，或用 `dotm builtin info network/sshd` 查看单元的参数、调用示例和文档地址。 [命令参数](../cli.md#builtin)
+
 ### 内置 Feature
 
 <BuiltinCatalog :items="builtinFeatures" />

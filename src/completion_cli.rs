@@ -12,10 +12,14 @@ pub(super) enum Kind {
     SshHosts,
     InstallHosts,
     Secrets,
+    Builtins,
     Syntax,
 }
 
 pub(super) fn run(kind: Kind) -> io::Result<u8> {
+    if kind == Kind::Builtins {
+        return crate::builtin_cli::complete();
+    }
     if kind == Kind::Syntax {
         write_syntax(
             &crate::cli::localized_command(),

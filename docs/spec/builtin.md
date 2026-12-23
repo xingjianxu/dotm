@@ -114,6 +114,8 @@
 
 1. **单元实现**：`builtin/modules/<名称>/module.rb` 或 `builtin/features/<名称>/feature.rb`（及必要配套资产）。
 2. **权威规范**：`docs/spec/<名称>.md`（严格遵循[权威规范格式](#doc-rules)，含四个纯 GFM `#region` 复用标记）并在 [design.md](../../design.md) 与 [declarations.md](declarations.md#builtin) 按字母序登记。
-3. **用户文档**：`docs/site/builtin/modules/<名称>.md` 或 `docs/site/builtin/features/<名称>.md`（严格遵循[VitePress 用户文档格式](#doc-rules)，使用 `<BuiltinMeta>` 与 `<!--@include-->` 单源复用，零重复手写），按字母序同步更新 `builtin/index.md`、`config.mts`、`docs/site/index.md` 与 `ruby-api.md`，提交前通过 `npm --prefix docs/site run build`。
+3. **用户文档**：`docs/site/builtin/modules/<名称>.md` 或 `docs/site/builtin/features/<名称>.md`（严格遵循[VitePress 用户文档格式](#doc-rules)，使用 `<BuiltinMeta>` 与 `<!--@include-->` 单源复用，零重复手写），按字母序同步更新 `builtin/index.md`、`config.mts`、`docs/site/index.md` 与 `ruby-api.md`，用 `ruby --disable-gems scripts/gen-builtin-catalog.rb --write` 同步 `builtin/catalog.json`，提交前通过 `npm --prefix docs/site run build`。
 4. **发起端与本地单元测试**：`tests/<名称>.rs`（或在既有对应测试文件中覆盖默认展开、参数合并/冲突、所有非法入参拒绝、`package: nil`、`extra_config:`、`validate:` 属性、敏感项脱敏与 `reusable == true`）。
 5. **Arch 客体 E2E 验收**：`tests/e2e/<名称>-module.sh`（或对应 `feature` 验收脚本，覆盖实机应用、幂等性、`extra_config:` 生效、坏配置落盘前阻断与撤回恢复）。
+
+内置查询目录从入口文件的顶层 `scope` 和 `param` 声明、静态单元与端口引用、站点目录项及权威规范的调用示例生成。入口文件和站点目录必须一一对应，作用域必须一致。必填参数的调用值取自权威规范「定位与作用域」中的 Ruby 示例。更新入口声明、站点元数据或调用示例后，使用 Ruby 3.4 重新生成目录。`cargo test --test builtin_catalog` 会逐字节检查生成结果。Arch 软件包随其他内置资产安装目录，`dotm builtin` 直接读取该目录。
