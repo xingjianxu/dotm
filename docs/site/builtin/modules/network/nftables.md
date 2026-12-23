@@ -1,6 +1,6 @@
 # `network/nftables` {#builtin-network-nftables}
 
-管理 Arch 主机的入站端口白名单，或为网关配置 IPv4 出网转换、入站端口转发、本地端口重定向及转发 TCP MSS 钳制。
+管理 Arch 主机的入站端口白名单，或为网关配置 IPv4 接口间转发和源地址转换、入站端口转发、本地端口重定向及转发 TCP MSS 钳制。
 
 <BuiltinMeta
   kind="Module"
@@ -32,7 +32,7 @@ use_module "network/nftables", role: :host,
 use_module "system/base", sysctl: { "net.ipv4.ip_forward" => true }
 use_module "network/nftables", role: :gateway,
   source_nat: {
-    lan: { in_interface: "lan0", out_interface: "wan0", source: "10.10.0.0/24" }
+    lan_to_wan: { in_interface: "lan0", out_interface: "wan0" }
   },
   port_forward: {
     web: { in_interface: "wan0", protocol: :tcp, port: 8443,
@@ -42,7 +42,7 @@ use_module "network/nftables", role: :gateway,
 
 :::
 
-把接口、地址和 SSH 端口换成实机值。网关示例将 WAN 上发往本机 TCP 8443 的新连接转发到 `10.10.0.20:443`。
+把接口、地址和 SSH 端口换成实机值。网关示例放行从 `lan0` 经路由转发到 `wan0` 的 IPv4 连接，使用 `wan0` 的地址做源地址转换。它还将 WAN 上发往本机 TCP 8443 的新连接转发到 `10.10.0.20:443`。
 
 普通应用首次在目标机接管主配置时，按[校验与生效](#校验与生效)中的首装步骤核对备份。
 
@@ -86,21 +86,21 @@ use_module "network/nftables", role: :gateway,
 
 应用后，发往 `10.10.0.1:53` 的 LAN 入站流量与网关本机发出流量都会由 `ip dotm_nat` 中的 `local_redirect_prerouting` / `local_redirect_output` 链静态改写到 `10.10.0.1:1053`。修改或撤回规则后，用新的 TCP 或 UDP 连接验证结果。
 
-### 为 PPPoE 网关开启 TCP MSS 钳制
+### 从 PPPoE 网关的 LAN 访问上游设备
 
 ~~~ruby
 use_module "network/nftables", role: :gateway,
   source_nat: {
-    lan_to_pppoe: { in_interface: "lan0", out_interface: "ppp0", source: "10.10.0.0/24" }
+    lan_to_pppoe: { in_interface: "lan0", out_interface: "ppp0", source: "10.10.0.0/24" },
+    lan_to_management: { in_interface: "lan0", out_interface: "wan0",
+                         source: "10.10.0.0/24", destination: "192.168.1.1" }
   },
   mss_clamp: "ppp0"
 ~~~
 
-启用后，模块在 `inet dotm_filter` 表的 `forward_mangle` 链（`priority mangle`）按路由 MTU 双向钳制 `ppp0` 上转发的 TCP SYN/SYN-ACK 报文（同时覆盖 IPv4 与 IPv6）。主机级撤回时可传 `mss_clamp: nil`。
+为 PPPoE 承载接口 `wan0` 配置管理子网内的地址，例如 `192.168.1.2/24`。LAN 经 `wan0` 访问 `192.168.1.1` 时，对端看到的源地址是 `192.168.1.2`，可以直接回包。网关通过 `ppp0` 为 LAN 出网流量做源地址转换，并按路由 MTU 双向钳制该接口上转发的 TCP MSS。[NetworkManager 接口配置](./networkmanager.md) · [PPPoE 拨号](./pppoe.md)
 
-### 在主机层撤回继承规则
-
-feature 声明了名为 `web` 的端口转发时，主机可以用 `port_forward: { web: nil }` 撤回该条规则。应用后从 WAN 用新连接验证。
+主机可以用 `source_nat: { lan_to_management: nil }` 撤回继承的管理访问规则。应用后，从 LAN 用新连接验证。
 
 ## 安全边界、迁移与撤回
 

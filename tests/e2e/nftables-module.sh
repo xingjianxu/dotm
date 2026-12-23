@@ -88,23 +88,31 @@ cat > topology.sh <<'TOPOLOGY'
 set -euo pipefail
 ip netns add nft-lan
 ip netns add nft-wan
+ip netns add nft-edge
 ip link add ln-dotm type veth peer name ln-peer netns nft-lan
 ip link add wn-dotm type veth peer name wn-peer netns nft-wan
+ip link add ed-dotm type veth peer name ed-peer netns nft-edge
 ip addr add 10.201.0.1/24 dev ln-dotm
 ip addr add 10.201.1.1/24 dev ln-dotm
 ip addr add 198.18.0.1/24 dev wn-dotm
 ip addr add 198.18.0.3/24 dev wn-dotm
+ip addr add 198.18.1.1/24 dev ed-dotm
 ip addr add 2001:db8:1::1/64 dev ln-dotm nodad
 ip addr add 2001:db8:2::1/64 dev wn-dotm nodad
 ip link set ln-dotm up
 ip link set wn-dotm up
+ip link set ed-dotm up
 ip -n nft-lan link set lo up
 ip -n nft-wan link set lo up
 ip -n nft-lan link set ln-peer up
 ip -n nft-wan link set wn-peer up
+ip -n nft-edge link set lo up
+ip -n nft-edge link set ed-peer up
 ip -n nft-lan addr add 10.201.0.2/24 dev ln-peer
 ip -n nft-lan addr add 10.201.1.2/24 dev ln-peer
 ip -n nft-wan addr add 198.18.0.2/24 dev wn-peer
+ip -n nft-edge addr add 198.18.1.2/24 dev ed-peer
+ip -n nft-edge addr add 198.18.1.3/24 dev ed-peer
 ip -n nft-lan addr add 2001:db8:1::2/64 dev ln-peer nodad
 ip -n nft-wan addr add 2001:db8:2::2/64 dev wn-peer nodad
 ip -n nft-lan route add default via 10.201.0.1
@@ -116,10 +124,12 @@ nft add chain inet nft_test_external sentinel
 systemd-run --quiet --unit=dotm-nft-test-host python /var/tmp/dotm-nft-test/server.py 18080 18081 18082
 systemd-run --quiet --unit=dotm-nft-test-lan ip netns exec nft-lan python /var/tmp/dotm-nft-test/server.py 18100
 systemd-run --quiet --unit=dotm-nft-test-wan ip netns exec nft-wan python /var/tmp/dotm-nft-test/server.py 18100
+systemd-run --quiet --unit=dotm-nft-test-edge ip netns exec nft-edge python /var/tmp/dotm-nft-test/server.py 18100
 for _ in {1..20}; do
     if python /var/tmp/dotm-nft-test/client.py ::1 18080 '' &&
        ip netns exec nft-lan python /var/tmp/dotm-nft-test/client.py ::1 18100 '' &&
-       ip netns exec nft-wan python /var/tmp/dotm-nft-test/client.py ::1 18100 ''; then exit 0; fi
+       ip netns exec nft-wan python /var/tmp/dotm-nft-test/client.py ::1 18100 '' &&
+       ip netns exec nft-edge python /var/tmp/dotm-nft-test/client.py ::1 18100 ''; then exit 0; fi
     sleep 0.2
 done
 exit 1
@@ -149,8 +159,9 @@ probe 1 input-v6-denied nft-lan 2001:db8:1::1 18081
 probe 1 input-other-interface nft-wan 198.18.0.1 18080
 probe 0 input-extra nft-lan 10.201.0.1 18082 10.201.0.2
 probe 0 input-loopback host ::1 18081 ::1
-apply idempotent
-python3 - "$out/idempotent.stdout" <<'PY'
+check_idempotent() {
+    apply "$1"
+    python3 - "$out/$1.stdout" <<'PY'
 import json
 import sys
 
@@ -158,6 +169,8 @@ host, = json.load(open(sys.argv[1]))["hosts"]
 assert all(change["change"] == "unchanged" for change in host["changes"]), host
 assert not host["actions"], host
 PY
+}
+check_idempotent idempotent
 
 snapshot='sha256sum /etc/nftables.conf* && nft -s list ruleset && systemctl show -p ActiveEnterTimestampMonotonic nftables.service'
 record 0 original-snapshot root_b "$snapshot"
@@ -187,7 +200,8 @@ use_module "system/base", sysctl: {
 use_module "network/nftables", role: :gateway, mss_clamp: "wn-dotm",
   source_nat: {
     dynamic: { in_interface: "ln-dotm", out_interface: "wn-dotm", source: "10.201.0.0/24" },
-    static: { in_interface: "ln-dotm", out_interface: "wn-dotm", source: "10.201.1.0/24", snat_to: "198.18.0.3" }
+    static: { in_interface: "ln-dotm", out_interface: "wn-dotm", source: "10.201.1.0/24", snat_to: "198.18.0.3" },
+    edge: { in_interface: "ln-dotm", out_interface: "ed-dotm", source: "10.201.0.2", destination: "198.18.1.2" }
   },
   port_forward: {
     service: { in_interface: "wn-dotm", protocol: :tcp, port: 18443, destination: "198.18.0.1",
@@ -222,6 +236,9 @@ for direction in ("iifname", "oifname"):
 PY
 probe 0 masquerade nft-lan 198.18.0.2 18100 198.18.0.1 10.201.0.2
 probe 0 snat nft-lan 198.18.0.2 18100 198.18.0.3 10.201.1.2
+probe 0 edge-narrow nft-lan 198.18.1.2 18100 198.18.1.1 10.201.0.2
+probe 1 edge-other-destination nft-lan 198.18.1.3 18100 '' 10.201.0.2
+probe 1 edge-other-source nft-lan 198.18.1.2 18100 '' 10.201.1.2
 probe 0 dnat nft-wan 198.18.0.1 18443 198.18.0.2
 probe 1 dnat-other-destination nft-wan 198.18.0.3 18443
 probe 1 ipv4-direct-forward-denied nft-wan 10.201.0.2 18100
@@ -246,6 +263,18 @@ probe 0 fixed-redirect-lan nft-lan 10.201.0.1 18500 10.201.0.2
 probe 0 fixed-redirect-local host 10.201.0.1 18500 10.201.0.1
 record 1 fixed-redirect-no-dynamic-table root_b 'nft list table ip dotm_local_redirect'
 
+write_host <<'RUBY'
+use_feature "firewall"
+use_module "network/nftables", source_nat: {
+  edge: { in_interface: "ln-dotm", out_interface: "ed-dotm" }
+}
+RUBY
+apply edge-interface-pair
+probe 0 edge-pair nft-lan 198.18.1.3 18100 198.18.1.1 10.201.1.2
+record 0 edge-reverse-route root_b 'ip -n nft-edge route add 10.201.0.0/24 via 198.18.1.1'
+probe 1 edge-reverse-initiation nft-edge 10.201.0.2 18100
+check_idempotent edge-idempotent
+
 before_boot=$(remote b 'cat /proc/sys/kernel/random/boot_id')
 root_b 'systemctl reboot --no-block'
 after_boot=
@@ -258,14 +287,16 @@ done
 record 0 b-after-reboot root_b 'systemctl is-active nftables.service && nft list table ip dotm_nat && sysctl -n net.ipv4.ip_forward | grep -Fx 1'
 record 0 b-rebuild-topology root_b 'bash /var/tmp/dotm-nft-test/topology.sh'
 probe 0 dnat-after-reboot nft-wan 198.18.0.1 18443 198.18.0.2
+probe 0 edge-after-reboot nft-lan 198.18.1.3 18100 198.18.1.1 10.201.1.2
 
 write_host <<'RUBY'
 use_feature "firewall"
-use_module "network/nftables", port_forward: { service: nil }, mss_clamp: nil
+use_module "network/nftables", source_nat: { edge: nil }, port_forward: { service: nil }, mss_clamp: nil
 RUBY
 apply rule-withdrawal
 record 1 withdrawn-mss-chain root_b 'nft list chain inet dotm_filter forward_mangle'
 probe 1 withdrawn-dnat nft-wan 198.18.0.1 18443
+probe 1 withdrawn-edge nft-lan 198.18.1.3 18100
 probe 0 masquerade-after-rule-withdrawal nft-lan 198.18.0.2 18100 198.18.0.1 10.201.0.2
 
 record 0 stop-and-disable root_b 'systemctl disable --now nftables.service && nft destroy table inet dotm_filter && nft destroy table ip dotm_nat'

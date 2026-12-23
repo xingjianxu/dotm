@@ -147,7 +147,7 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 ## nftables 内置模块
 
-从本地角色模板启动一组新的 Arch A/B 覆盖盘，按 [KVM 环境规程](kvm.md#local-vm-templates)在 A 构建原生包，并将同一包安装到 A、B。用 [nftables-module.sh](../../tests/e2e/nftables-module.sh) 传入 `/data/dotm/runs/<run-id>`。A 经 SSH 在 B 预览和应用，并重连管理入口。B 使用独立 LAN/WAN 网络命名空间核对双栈入站、三类 IPv4 NAT、默认转发边界、重载、幂等、重启、撤回和备份恢复。脚本保留未受管规则的对照，并检查非法配置无法替换文件。证据保存在运行目录的 `nftables-module.*/`。
+从本地角色模板启动一组新的 Arch A/B 覆盖盘，按 [KVM 环境规程](kvm.md#local-vm-templates)在 A 构建原生包，并将同一包安装到 A、B。用 [nftables-module.sh](../../tests/e2e/nftables-module.sh) 传入 `/data/dotm/runs/<run-id>`。A 经 SSH 在 B 预览和应用，并重连管理入口。B 使用独立网络命名空间核对双栈入站、仅指定接口的 IPv4 转发、限定源或目标的源地址转换、入站端口转发、默认转发边界、重载、幂等、重启、撤回和备份恢复。脚本在对端核对转换后的源地址，保留未受管规则的对照，并检查非法配置无法替换文件。证据保存在运行目录的 `nftables-module.*/`。
 
 ## dae 内置模块
 
