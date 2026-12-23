@@ -331,6 +331,12 @@ pub(crate) fn resolve(
     })
 }
 
+/// Inspect workspace entries without opening ciphertext files or repairing transactions.
+/// Take the read-only workspace lock when using this together with the public key.
+pub fn ciphertexts_present(workspace: &Path) -> io::Result<bool> {
+    ciphertext_paths(workspace, || Ok(())).map(|paths| !paths.is_empty())
+}
+
 pub fn optional_public(workspace: &Path) -> io::Result<Option<String>> {
     read_optional(workspace, PUBLIC_KEY)?
         .as_deref()
@@ -339,7 +345,12 @@ pub fn optional_public(workspace: &Path) -> io::Result<Option<String>> {
 }
 
 fn parse_workspace_public_key(bytes: &[u8]) -> io::Result<String> {
-    parse_public_key(bytes).map_err(|error| path_error(Path::new(PUBLIC_KEY), error))
+    parse_public_key(bytes).map_err(|error| {
+        path_error(
+            Path::new(PUBLIC_KEY),
+            io::Error::new(io::ErrorKind::InvalidData, error),
+        )
+    })
 }
 
 pub fn public_key(workspace: &Path) -> io::Result<String> {

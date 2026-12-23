@@ -19,6 +19,7 @@ use crate::target::ResourceKind;
 mod actions;
 mod apply;
 pub(crate) mod disks;
+pub(crate) mod inspect;
 mod installation;
 pub(crate) mod login_shells;
 mod migration;
@@ -57,6 +58,10 @@ pub struct StatePaths {
 impl StatePaths {
     /// Use the apply lock without creating it or adjusting ownership and permissions.
     pub fn lock_sync_read_only(&self) -> io::Result<Option<File>> {
+        self.read_lock(true)
+    }
+
+    fn read_lock(&self, wait: bool) -> io::Result<Option<File>> {
         let open = || -> io::Result<File> {
             let parent = crate::target::open_parent(&self.apply_lock)?
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
@@ -79,7 +84,11 @@ impl StatePaths {
             {
                 check_system_owner(&metadata, true)?;
             }
-            file.lock_shared()?;
+            if wait {
+                file.lock_shared()?;
+            } else {
+                file.try_lock_shared().map_err(io::Error::from)?;
+            }
             Ok(file)
         };
         match open() {

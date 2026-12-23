@@ -28,6 +28,7 @@ pub mod actions;
 pub(crate) mod boot;
 pub(crate) mod disks;
 pub mod environment;
+pub mod inspect;
 pub(crate) mod login_shells;
 pub(crate) mod packages;
 pub(crate) mod pam;

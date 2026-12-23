@@ -52,12 +52,33 @@ pub fn addresses(
 /// Start with an OpenSSH alias, optionally overriding just its network address.
 /// Callers must supply a fixed remote command or quote each remote argument.
 pub fn command(alias: &str, address: Option<IpAddr>) -> io::Result<Command> {
-    command_with_prompts(alias, address, true)
+    command_with_prompts(alias, address, true, &[])
 }
 
 /// Start a worker that cannot prompt, including OpenSSH clients used by ProxyJump.
 pub fn batch_command(alias: &str, address: Option<IpAddr>) -> io::Result<Command> {
-    command_with_prompts(alias, address, false)
+    command_with_prompts(alias, address, false, &[])
+}
+
+/// Connect to a known host without changing host keys or opening local sockets.
+pub fn inspect_command(alias: &str) -> io::Result<Command> {
+    command_with_prompts(
+        alias,
+        None,
+        false,
+        &[
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "UpdateHostKeys=no",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "PermitLocalCommand=no",
+        ],
+    )
 }
 
 pub fn may_prompt() -> bool {
@@ -74,6 +95,7 @@ fn command_with_prompts(
     alias: &str,
     address: Option<IpAddr>,
     prompts: bool,
+    options: &[&str],
 ) -> io::Result<Command> {
     if !valid_alias(alias) {
         return Err(io::Error::new(
@@ -82,7 +104,7 @@ fn command_with_prompts(
         ));
     }
     let mut ssh = Command::new("ssh");
-    ssh.arg("-T");
+    ssh.arg("-T").args(options);
     if !prompts {
         // OpenSSH does not forward BatchMode to the client it starts for ProxyJump.
         // Force a failed askpass there too, keeping the user's terminal untouched.

@@ -784,7 +784,7 @@ fn path_error(path: &Path, error: io::Error) -> Error {
     ))
 }
 
-fn is_workspace(path: &Path) -> Result<bool, Error> {
+pub fn is_workspace(path: &Path) -> Result<bool, Error> {
     for (marker, directory) in [("hosts", true), ("hosts.rb", false)] {
         let candidate = path.join(marker);
         match fs::metadata(&candidate) {

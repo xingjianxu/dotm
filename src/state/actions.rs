@@ -58,17 +58,18 @@ pub(super) fn complete_write(
     Ok(())
 }
 
+pub(super) const PENDING_ACTIONS_QUERY: &str =
+    "SELECT source, account, name, path, status, NULL FROM pending_actions
+     UNION ALL
+     SELECT w.source, w.account, w.name, w.path, 'pending', i.identity
+     FROM action_write_intents AS i
+     JOIN action_watches AS w ON w.run_id = i.run_id AND w.path = i.path";
+
 pub(super) fn read(connection: &Connection) -> Result<Vec<PendingAction>> {
     if !table_exists(connection, "pending_actions")? {
         return Ok(Vec::new());
     }
-    let mut statement = connection.prepare(
-        "SELECT source, account, name, path, status, NULL FROM pending_actions
-         UNION ALL
-         SELECT w.source, w.account, w.name, w.path, 'pending', i.identity
-         FROM action_write_intents AS i
-         JOIN action_watches AS w ON w.run_id = i.run_id AND w.path = i.path",
-    )?;
+    let mut statement = connection.prepare(PENDING_ACTIONS_QUERY)?;
     statement
         .query_map([], |row| {
             Ok(PendingAction {

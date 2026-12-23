@@ -9,16 +9,35 @@ const OLD_INSTALL_LOCK: &str = "/var/lib/dotm-install/apply.lock";
 const OLD_SNAPPER: &str = "/var/lib/dotm-disk";
 const OLD_RESOURCES: &str = "/var/lib/dotm-install-resources";
 
+fn moves() -> [(&'static str, PathBuf, u32, bool); 6] {
+    let root = Path::new(SYSTEM_STATE_ROOT);
+    [
+        (OLD_LOGIN_SHELLS, root.join("login-shells.db"), 0o644, false),
+        (
+            OLD_BOOT_BINDING,
+            root.join("boot-binding.json"),
+            0o600,
+            false,
+        ),
+        (OLD_INSTALL_LOCK, root.join("install.lock"), 0o600, false),
+        (OLD_SNAPPER, root.join("snapper"), 0o700, true),
+        (OLD_RESOURCES, root.join("install-resources"), 0o755, true),
+        (OLD_DATABASE, PathBuf::from(SYSTEM_DATABASE), 0o664, false),
+    ]
+}
+
 pub(super) fn has_legacy_state() -> io::Result<bool> {
-    for path in [
-        OLD_DATABASE,
-        OLD_LOGIN_SHELLS,
-        OLD_BOOT_BINDING,
-        OLD_INSTALL_LOCK,
-        OLD_SNAPPER,
-        OLD_RESOURCES,
-    ] {
-        if metadata(Path::new(path))?.is_some() {
+    for (source, ..) in moves() {
+        if metadata(Path::new(source))?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn has_legacy_conflict() -> io::Result<bool> {
+    for (source, destination, ..) in moves() {
+        if metadata(Path::new(source))?.is_some() && metadata(&destination)?.is_some() {
             return Ok(true);
         }
     }
@@ -61,21 +80,8 @@ pub(super) fn migrate() -> io::Result<()> {
         }
     }
 
-    let moves = [
-        (OLD_LOGIN_SHELLS, root.join("login-shells.db"), 0o644, false),
-        (
-            OLD_BOOT_BINDING,
-            root.join("boot-binding.json"),
-            0o600,
-            false,
-        ),
-        (OLD_INSTALL_LOCK, root.join("install.lock"), 0o600, false),
-        (OLD_SNAPPER, root.join("snapper"), 0o700, true),
-        (OLD_RESOURCES, root.join("install-resources"), 0o755, true),
-        (OLD_DATABASE, PathBuf::from(SYSTEM_DATABASE), 0o664, false),
-    ];
     let mut pending = Vec::new();
-    for (source, destination, mode, directory) in moves {
+    for (source, destination, mode, directory) in moves() {
         let source = Path::new(source);
         let Some(info) = metadata(source)? else {
             continue;

@@ -46,6 +46,9 @@ function __dotm_candidates
     set -l pending
     set -l operands
     for word in $rest
+        if test "$pending" = --history; and string match -q -- '-*' "$word"
+            set -e pending
+        end
         if set -q pending[1]
             set -e pending
         else if not set -q operands[1]
@@ -59,14 +62,14 @@ function __dotm_candidates
                     if set -q parts[2]
                         set -a normalized "$parts[2]"
                     else
-                        set pending yes
+                        set pending "$option"
                     end
                     continue
                 end
                 set -q parts[2]; and return
                 set word "$option"
             else if contains -- "$word" $values
-                set pending yes
+                set pending "$word"
             else if string match -qr -- '^-[^-].' "$word"
                 set -l option (string sub -l 2 -- "$word")
                 if contains -- "$option" $values
@@ -80,6 +83,9 @@ function __dotm_candidates
     end
 
     set -l attached
+    if test "$pending" = --history; and string match -q -- '-*' "$current"
+        set -e pending
+    end
     if not set -q operands[1]; and not set -q pending[1]
         if string match -qr -- '^--[^=]+=' "$current"
             set -l parts (string split -m 1 -- '=' "$current")
@@ -230,6 +236,11 @@ function __dotm_path_option --argument-names condition extra
     complete -c dotm -n __dotm_file_glob -n "$condition; and __dotm_native_file_paths" $flags -rF -a "$extra"
 end
 
+function __dotm_history_value
+    set -l words (commandline -opc)
+    test "$words[-1]" = --history; and not string match -q -- '-*' (commandline -ct)
+end
+
 function __dotm_workspace_names
     command "$__dotm_executable" __complete $argv 2>/dev/null
 end
@@ -298,6 +309,7 @@ complete -c __dotm_completion_context -n __dotm_at -a config -d 'Show or edit lo
 complete -c __dotm_completion_context -n __dotm_at -a decrypt -d 'Decrypt an age file'
 complete -c __dotm_completion_context -n __dotm_at -a diff -d 'Compare workspace and target files'
 complete -c __dotm_completion_context -n __dotm_at -a disk -d 'Provision local disks or generate offline disk scripts'
+complete -c __dotm_completion_context -n __dotm_at -a doctor -d 'Check the initiator and target environments'
 complete -c __dotm_completion_context -n __dotm_at -a env -d 'Run with deployed environment variables'
 complete -c __dotm_completion_context -n __dotm_at -a import -d 'Import a file, directory or symlink'
 complete -c __dotm_completion_context -n __dotm_at -a init -d 'Clone a configuration repository and initialize local state'
@@ -308,6 +320,7 @@ complete -c __dotm_completion_context -n __dotm_at -a ports -d 'Show resolved ho
 complete -c __dotm_completion_context -n __dotm_at -a pull -d 'Bring target edits back into the workspace'
 complete -c __dotm_completion_context -n __dotm_at -a repo -d 'Manage Git synchronization of the configuration repository'
 complete -c __dotm_completion_context -n __dotm_at -a secret -d 'Manage encrypted configuration items'
+complete -c __dotm_completion_context -n __dotm_at -a status -d 'Show target status and deployment history'
 
 for command in apply build config 'config set' 'config unset' diff env 'env exec' import init plan pull ports 'ports get'
     complete -c __dotm_completion_context -n "__dotm_at $command" -s h -l help -d 'Show help'
@@ -370,6 +383,18 @@ complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command pul
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --delete' -l delete -d 'Allow removing missing files from a recursive source'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --allow-shared' -l allow-shared -d 'Allow updating shared sources'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command pull; and not __dotm_seen --secret' -l secret -d 'Allow encrypted whole-file updates'
+
+for command in status doctor
+    complete -c __dotm_completion_context -n "__dotm_at $command" -s h -l help -d 'Show help'
+    complete -c __dotm_completion_context -n "__dotm_options; and __dotm_command $command" -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'
+    complete -c __dotm_completion_context -n "__dotm_options; and __dotm_command $command; and not __dotm_seen --json" -l json -d 'Print JSON'
+    complete -c __dotm_completion_context -n "__dotm_options; and __dotm_command $command; and not __dotm_seen --color" -l color -x -a 'auto always never' -d 'Control terminal colors'
+end
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command status; and not __dotm_seen --history' -l history -d 'Show recent runs (default: 5, max: 100)'
+complete -c __dotm_completion_context -n '__dotm_command status; and __dotm_history_value' -a '5 10 20 50 100'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command status; and not __dotm_seen --no-workspace' -l no-workspace -d 'Skip workspace and bundle cache comparison'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command status; and not __dotm_seen --verbose' -l verbose -d 'Show failures and pending details'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command doctor; and not __dotm_seen --strict' -l strict -d 'Fail on warnings'
 
 complete -c __dotm_completion_context -n '__dotm_at config' -a set -d 'Set a local setting'
 complete -c __dotm_completion_context -n '__dotm_at config' -a unset -d 'Remove a local setting'

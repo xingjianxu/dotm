@@ -1055,3 +1055,289 @@ impl TapMkdir for std::path::PathBuf {
         self
     }
 }
+
+fn start_inspect_server(
+    temp: &TempDir,
+    paths: &StatePaths,
+    machine: Option<&Path>,
+    identity: Option<&Path>,
+) -> RunningServer {
+    let mut config = test_config();
+    config.state_paths = Some(paths.clone());
+    config.machine_config = Some(
+        machine
+            .map(Path::to_owned)
+            .unwrap_or_else(|| temp.path().join("missing.toml")),
+    );
+    config.identity_path = Some(
+        identity
+            .map(Path::to_owned)
+            .unwrap_or_else(|| temp.path().join("missing.age")),
+    );
+    RunningServer::start(temp.path(), config)
+}
+
+fn inspection_paths(dir: &Path) -> StatePaths {
+    StatePaths {
+        database: dir.join("state.db"),
+        apply_lock: dir.join("apply.lock"),
+    }
+}
+
+fn status_request() -> dotm::target::inspect::InspectRequest {
+    dotm::target::inspect::InspectRequest {
+        mode: dotm::target::inspect::InspectMode::Status,
+        history_limit: 5,
+        verbose: true,
+        expected_recipient: None,
+        identity_required: false,
+    }
+}
+
+#[test]
+fn inspect_socket_handles_empty_and_active_state_without_creating_files() {
+    use dotm::target::inspect::InspectResponse;
+
+    let temp = TempDir::new().unwrap();
+    let paths = inspection_paths(temp.path());
+    let server = start_inspect_server(&temp, &paths, None, None);
+    let request = status_request();
+    let InspectResponse::Status(report) = server.connect().inspect(&request).unwrap() else {
+        panic!("expected status report");
+    };
+    assert_eq!(report.exit_code, 0);
+    assert_eq!(report.state.initialized, Some(false));
+    assert!(!paths.database.exists());
+    assert!(!paths.apply_lock.exists());
+
+    let lock = fs::File::create(&paths.apply_lock).unwrap();
+    lock.lock().unwrap();
+    let InspectResponse::Status(report) = server.connect().inspect(&request).unwrap() else {
+        panic!("expected status report");
+    };
+    assert_eq!(report.exit_code, 3);
+    assert_eq!(report.state.initialized, None);
+    assert!(report.state.apply_in_progress);
+    assert!(!paths.database.exists());
+}
+
+#[test]
+fn inspect_socket_reports_history_and_pending_counts_with_protected_fields_hidden() {
+    use dotm::target::inspect::InspectResponse;
+    use rusqlite::{Connection, params};
+
+    let temp = TempDir::new().unwrap();
+    let paths = inspection_paths(temp.path());
+    fs::File::create(&paths.apply_lock).unwrap();
+    Connection::open(&paths.database).unwrap();
+    {
+        let write_lock = paths.lock_apply().unwrap();
+        paths.initialize_database(&write_lock).unwrap();
+    }
+    let connection = Connection::open(&paths.database).unwrap();
+    connection
+        .execute("INSERT INTO host_binding VALUES (1, 'lab')", [])
+        .unwrap();
+    connection.execute(
+        "INSERT INTO apply_runs (id, host, workspace_id, workspace_fingerprint, bundle_sha256, status, finished_at)
+         VALUES (1, 'lab', ?1, ?2, ?3, 'succeeded', CURRENT_TIMESTAMP),
+                (2, 'lab', ?1, ?2, ?4, 'running', NULL)",
+        params!["a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(64)],
+    ).unwrap();
+    connection.execute_batch(
+        "INSERT INTO last_success SELECT 1, id, workspace_id, bundle_sha256, finished_at FROM apply_runs WHERE id = 1;
+         UPDATE apply_runs SET error = 'private stderr evidence' WHERE id = 2;
+         INSERT INTO managed_resources VALUES ('/etc/public.conf', 'file'), ('/etc/protected-dotm-fixture', 'file');
+         INSERT INTO sensitive_paths VALUES ('/etc/protected-dotm-fixture', 'private recipient metadata');
+         INSERT INTO pending_withdrawals VALUES ('/etc/public.conf'), ('/etc/protected-dotm-fixture');
+         INSERT INTO apply_run_resources VALUES (2, '/etc/protected-dotm-fixture', 'file', 'failed', 'private command evidence');
+         INSERT INTO pending_actions VALUES ('private source evidence', 'root', 'restart', '/etc/public.conf', 'pending');
+         INSERT INTO action_write_intents VALUES ('/etc/protected-dotm-fixture', 2, 'private inode evidence');
+         INSERT INTO action_watches VALUES (2, 'private source evidence', 'root', 'secret-action', '/etc/protected-dotm-fixture');",
+    ).unwrap();
+    drop(connection);
+    let before = fs::read(&paths.database).unwrap();
+    let server = start_inspect_server(&temp, &paths, None, None);
+    let InspectResponse::Status(report) = server.connect().inspect(&status_request()).unwrap()
+    else {
+        panic!("expected status report");
+    };
+    assert_eq!(report.exit_code, 0);
+    assert_eq!(report.binding.bound_host.as_deref(), Some("lab"));
+    assert_eq!(report.last_success.as_ref().unwrap().run_id, 1);
+    assert_eq!(report.latest_run.as_ref().unwrap().status, "interrupted");
+    assert_eq!(
+        report
+            .history
+            .iter()
+            .map(|run| run.run_id)
+            .collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert_eq!(report.pending.withdrawals, 2);
+    assert_eq!(report.pending.actions, 2);
+    assert_eq!(report.pending.incomplete_intents, 1);
+    assert_eq!(report.latest_failures.len(), 1);
+    assert!(
+        report.latest_failures[0]
+            .resource
+            .as_ref()
+            .unwrap()
+            .sensitive
+    );
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(json.contains("/etc/public.conf"));
+    for protected in [
+        "/etc/protected-dotm-fixture",
+        "private stderr evidence",
+        "private command evidence",
+        "private source evidence",
+        "private inode evidence",
+        "private recipient metadata",
+        "secret-action",
+    ] {
+        assert!(
+            !json.contains(protected),
+            "privileged report contains a protected field"
+        );
+    }
+    assert_eq!(fs::read(&paths.database).unwrap(), before);
+    assert!(!temp.path().join("state.db-journal").exists());
+}
+
+#[test]
+fn inspect_socket_doctor_compares_public_recipients_and_preserves_exit_codes() {
+    use dotm::target::inspect::{CheckStatus, InspectMode, InspectRequest, InspectResponse};
+
+    let temp = TempDir::new().unwrap();
+    let paths = inspection_paths(temp.path());
+    let machine = temp.path().join("machine.toml");
+    let (identity, recipient) = generate_test_identity(temp.path());
+    let wrong = age::pq::Identity::generate().to_public().to_string();
+    let server = start_inspect_server(&temp, &paths, Some(&machine), Some(&identity));
+    let request = |expected| InspectRequest {
+        mode: InspectMode::Doctor,
+        history_limit: 0,
+        verbose: false,
+        expected_recipient: Some(expected),
+        identity_required: true,
+    };
+    let response = server
+        .connect()
+        .inspect(&request(recipient.clone()))
+        .unwrap();
+    let InspectResponse::Doctor(report) = response else {
+        panic!("expected doctor report");
+    };
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.id == "secrets.identity_match")
+        .unwrap();
+    assert_eq!(check.status, CheckStatus::Ok);
+    assert!(!serde_json::to_string(check).unwrap().contains(&recipient));
+    let InspectResponse::Doctor(report) = server.connect().inspect(&request(wrong)).unwrap() else {
+        panic!("expected doctor report");
+    };
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.id == "secrets.identity_match")
+        .unwrap();
+    assert_eq!(check.status, CheckStatus::Error);
+    assert_eq!(check.exit_code, 4);
+    fs::write(machine, "host = [ malformed").unwrap();
+    let response = server.connect().inspect(&status_request()).unwrap();
+    assert_eq!(response.exit_code(), 2);
+    assert_eq!(response.wire_exit_code(), 1);
+}
+
+#[test]
+fn inspect_socket_rejects_wal_without_creating_shared_memory() {
+    use dotm::target::inspect::InspectResponse;
+    use rusqlite::Connection;
+
+    let temp = TempDir::new().unwrap();
+    let paths = inspection_paths(temp.path());
+    fs::File::create(&paths.apply_lock).unwrap();
+    let connection = Connection::open(&paths.database).unwrap();
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    connection.execute("CREATE TABLE fixture(id);", []).unwrap();
+    drop(connection);
+    for name in ["state.db-wal", "state.db-shm"] {
+        assert!(!temp.path().join(name).exists());
+    }
+    let before = fs::read(&paths.database).unwrap();
+    let server = start_inspect_server(&temp, &paths, None, None);
+    let InspectResponse::Status(report) = server.connect().inspect(&status_request()).unwrap()
+    else {
+        panic!("expected status report");
+    };
+    assert_eq!(report.exit_code, 4);
+    assert!(report.errors.iter().any(|error| error.contains("WAL")));
+    assert_eq!(before, fs::read(&paths.database).unwrap());
+    for name in ["state.db-wal", "state.db-shm"] {
+        assert!(!temp.path().join(name).exists());
+    }
+}
+
+#[test]
+fn inspect_fixture_stops_during_rollback_transaction() {
+    let Some(path) = std::env::var_os("DOTM_INSPECT_TEST_INTERRUPT_DATABASE") else {
+        return;
+    };
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "PRAGMA cache_size = 3;
+         PRAGMA cache_spill = ON;
+         PRAGMA synchronous = FULL;
+         BEGIN IMMEDIATE;
+         UPDATE fixture SET data = randomblob(4080)",
+    )
+    .unwrap();
+    // Deliberately bypass the database destructor in this disposable child.
+    std::process::exit(0);
+}
+
+#[test]
+fn inspect_socket_reports_hot_journal_without_recovery() {
+    use dotm::target::inspect::InspectResponse;
+    use rusqlite::Connection;
+
+    let temp = TempDir::new().unwrap();
+    let paths = inspection_paths(temp.path());
+    fs::File::create(&paths.apply_lock).unwrap();
+    let connection = Connection::open(&paths.database).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE fixture (data BLOB);
+             WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < 100)
+             INSERT INTO fixture SELECT zeroblob(4080) FROM rows;",
+        )
+        .unwrap();
+    drop(connection);
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "inspect_fixture_stops_during_rollback_transaction",
+        ])
+        .env("DOTM_INSPECT_TEST_INTERRUPT_DATABASE", &paths.database)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let journal = temp.path().join("state.db-journal");
+    let database_before = fs::read(&paths.database).unwrap();
+    let journal_before = fs::read(&journal).unwrap();
+    let server = start_inspect_server(&temp, &paths, None, None);
+    let InspectResponse::Status(report) = server.connect().inspect(&status_request()).unwrap()
+    else {
+        panic!("expected status report");
+    };
+    assert_eq!(report.exit_code, 4);
+    assert!(report.state.journal_recovery_needed, "{:?}", report.errors);
+    assert_eq!(database_before, fs::read(&paths.database).unwrap());
+    assert_eq!(journal_before, fs::read(&journal).unwrap());
+}

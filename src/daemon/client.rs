@@ -4,6 +4,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::thread;
+use std::time::Duration;
 
 use age::secrecy::{ExposeSecret, SecretString};
 use nix::sys::socket::{getsockopt, sockopt};
@@ -11,6 +12,7 @@ use nix::unistd::geteuid;
 use zeroize::Zeroizing;
 
 use crate::config;
+use crate::target::inspect::{InspectRequest, InspectResponse};
 
 use super::import;
 use super::protocol::{
@@ -63,6 +65,55 @@ impl Client {
             }
         }
         Ok(Some(Self { stream }))
+    }
+
+    pub fn inspect(mut self, request: &InspectRequest) -> io::Result<InspectResponse> {
+        self.stream
+            .set_read_timeout(Some(Duration::from_secs(10)))?;
+        self.stream
+            .set_write_timeout(Some(Duration::from_secs(10)))?;
+        write_request(&mut self.stream, Request::Inspect(request.clone()))?;
+        let mut output = Vec::new();
+        while let Some((tag, payload)) = read_frame(&mut self.stream)? {
+            match tag {
+                FrameTag::StdoutData if output.len() + payload.len() <= MAX_FRAME_BYTES => {
+                    output.extend(payload);
+                }
+                FrameTag::Exit => {
+                    let exit: ExitPayload = serde_json::from_slice(&payload)
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                    let response: InspectResponse =
+                        serde_json::from_slice(&output).map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid daemon inspection response",
+                            )
+                        })?;
+                    if response.mode() != request.mode || response.wire_exit_code() != exit.code {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "daemon inspection response does not match its request or exit code",
+                        ));
+                    }
+                    return Ok(response);
+                }
+                FrameTag::Error => {
+                    let error: ErrorPayload = serde_json::from_slice(&payload)
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                    return Err(error.into_io_error());
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unexpected frame from daemon inspection",
+                    ));
+                }
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "dotm daemon closed connection during inspection",
+        ))
     }
 
     pub fn start_target(mut self, request: TargetRequest) -> io::Result<TargetSession> {
