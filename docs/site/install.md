@@ -78,7 +78,11 @@ sudo git -C /etc/dotm fsck
 
 ### 已有机器的旧路径 {#previous-system-paths}
 
-升级已有机器时，由管理员先备份仓库、本机设置和系统私钥。将旧 `/etc/dotm/config.toml` 中的机器设置保存到 `/etc/dotm/.current/config.toml`，将匹配的 `/etc/dotm/age/keys.txt` 安装到 `/etc/dotm/.current/age.txt` 并保留 `root:root`、`0600`。若旧版本已发布环境文件，先备份旧环境文件、引用配置和目标状态库。重新应用当前声明生成新文件并切换受管引用，核对其他 PAM、systemd 或自定义脚本的引用。用 `dotm config`、`dotm plan`、`dotm env exec` 及对应的登录和服务入口验证，再按预览结果清理无引用的旧生成文件。
+升级已有机器时，由管理员先备份仓库、本机设置和系统私钥。将旧 `/etc/dotm/config.toml` 中的机器设置保存到 `/etc/dotm/.current/config.toml`，将匹配的 `/etc/dotm/age/keys.txt` 安装到 `/etc/dotm/.current/age.txt` 并保留 `root:root`、`0600`。
+
+若旧版本已发布环境文件，在新版首次应用前备份旧文件、引用配置和目标状态库。检查 PAM、systemd 和自定义启动脚本是否仍引用 `/etc/dotm/.current/environment/`、更早的 `/etc/dotm/environment/` 或用户实际配置目录下的 `dotm/environment/units/`。首次应用新版时，dotm 可能清空旧的受管值文件。对仍需保留的独立引用，先将旧值复制到独立路径并保留原权限，再切换引用。PAM 值文件及其父目录须由 root 管理。systemd 引用变更后，重载对应的系统或用户管理器。
+
+重新应用当前声明生成新文件并切换 dotm 管理的引用。用 `dotm config`、`dotm plan`、`dotm env exec` 及对应的登录和服务入口核对结果，再按预览清理已确认无引用的旧生成文件及空目录。
 
 <a id="build-image"></a>
 
