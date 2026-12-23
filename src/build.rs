@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -385,6 +385,101 @@ pub(crate) fn valid_host_name(host: &str) -> bool {
 /// Find the selected host's entry without starting Ruby or reading its code.
 pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildError> {
     find_entry(workspace, host, "hosts", "host")
+}
+
+#[derive(Debug, Default)]
+pub struct DiscoveredHosts {
+    pub hosts: Vec<String>,
+    pub conflicts: Vec<HostEntryConflict>,
+    pub invalid: Vec<InvalidHostEntry>,
+    pub ignored: Vec<PathBuf>,
+}
+
+#[derive(Debug)]
+pub struct HostEntryConflict {
+    pub host: String,
+    pub flat: PathBuf,
+    pub nested: PathBuf,
+}
+
+#[derive(Debug)]
+pub struct InvalidHostEntry {
+    pub host: String,
+    pub path: PathBuf,
+    pub error: io::Error,
+}
+
+/// Find the logical hosts represented by the two supported entry layouts.
+pub fn discover_hosts(workspace: &Path) -> io::Result<DiscoveredHosts> {
+    let directory = workspace.join("hosts");
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(DiscoveredHosts::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let mut candidates = BTreeSet::new();
+    let mut discovered = DiscoveredHosts::default();
+    for entry in entries {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let relative = Path::new("hosts").join(&file_name);
+        let is_dir = match fs::metadata(entry.path()) {
+            Ok(metadata) => metadata.is_dir(),
+            // Preserve a flat entry even if its symlink target is missing.
+            // An unreadable directory without a host entry name is not a host.
+            Err(_) if file_name.as_encoded_bytes().ends_with(b".rb") => false,
+            Err(error) if missing(&error) => {
+                discovered.ignored.push(relative);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let host = file_name.to_str().and_then(|name| {
+            if is_dir {
+                Some(name)
+            } else {
+                name.strip_suffix(".rb")
+            }
+        });
+        if let Some(host) = host.filter(|host| valid_host_name(host)) {
+            candidates.insert(host.to_owned());
+        } else {
+            discovered.ignored.push(relative);
+        }
+    }
+    for host in candidates {
+        match find_host_entry(workspace, &host) {
+            Ok(entry) => {
+                let path = PathBuf::from(entry.path);
+                let error = match fs::metadata(workspace.join(&path)) {
+                    Ok(metadata) if metadata.is_file() => {
+                        discovered.hosts.push(host);
+                        continue;
+                    }
+                    Ok(_) => io::Error::new(io::ErrorKind::InvalidData, "主机入口不是普通文件"),
+                    Err(error) => error,
+                };
+                discovered
+                    .invalid
+                    .push(InvalidHostEntry { host, path, error });
+            }
+            Err(error) if error.kind == BuildErrorKind::DuplicateHostEntry => {
+                discovered.conflicts.push(HostEntryConflict {
+                    flat: PathBuf::from(format!("hosts/{host}.rb")),
+                    nested: PathBuf::from(format!("hosts/{host}/host.rb")),
+                    host,
+                });
+            }
+            Err(error) if error.kind == BuildErrorKind::Io => {
+                return Err(io::Error::other(error));
+            }
+            _ => discovered.ignored.push(Path::new("hosts").join(host)),
+        }
+    }
+    discovered.ignored.sort_unstable();
+    Ok(discovered)
 }
 
 pub fn find_feature_entry(workspace: &Path, feature: &str) -> Result<HostEntry, BuildError> {

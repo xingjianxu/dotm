@@ -13,6 +13,7 @@
 | `dotm plan` | 预览配置与目标机实际状态的差异（只读）。 |
 | `dotm apply` | 自动打包、重算计划并应用变更到目标机。 |
 | `dotm build` | 仅在管理机离线构建 `.tar.zst` 配置包。 |
+| `dotm check` | 在管理机离线检查配置工作区，适用于本地验证和 CI。 |
 | `dotm ports` | 在管理机离线查看一台或多台主机的端口值、占用状态与声明来源。 |
 | `dotm ports get` | 按名称读取一台主机的生效端口值，供脚本使用。 |
 | [`dotm builtin list` / `info`](#builtin) | 查找内置 module 与 feature，查看其参数和调用示例。 |
@@ -102,6 +103,18 @@ dotm builtin info builtin/base
 ```
 
 内置 module 与 feature 同名时，必须用 `--kind` 指定类型。找不到单元返回 `1`，名称有歧义返回 `2`。JSON 输出包含 `schema_version: 1`，列表读 `units`，详情读 `unit`。
+
+## 离线检查配置工作区 {#check}
+
+```text
+dotm check [--host <名称> ...] [--build] [--strict] [--json] [--color auto|always|never]
+```
+
+`dotm check` 检查工作区结构、主机 Ruby 声明、可离线判定的冲突和 age 密文格式。默认按名称检查所有逻辑主机。可重复传入 `--host`，只对所选的主机求值。全仓库检查会列出未被任何主机引用的密文。检查头部可确认格式和收件人类型，实际收件人归属未经验证。
+
+`--build` 另在内存中生成并校验完整的配置包。命令本身不写工作区和持久配置包缓存。它以当前账号执行工作区内的 Ruby，请在信任的工作区运行。
+
+在 CI 中用 `dotm check --build --strict --json`。 `--strict` 将告警视为失败，退出码为 `1`。其他错误按下文通用退出码分类。 `--json` 输出一个 `schema_version: 1` 对象，包含工作区检查、各主机的统计和诊断，以及敏感项检查结果。
 
 ## 查询主机端口 {#ports}
 

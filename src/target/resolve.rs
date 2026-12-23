@@ -217,6 +217,43 @@ pub(super) fn resources_filtered(
     report: &mut Plan,
     include: impl Fn(&Path, Option<&TargetUser>) -> bool,
 ) -> BTreeMap<PathBuf, Option<ResolvedResource>> {
+    collect_resources(bundle, Some(key), report, include)
+}
+
+pub(crate) fn check_resource_declarations(bundle: &VerifiedBundle) -> Vec<Issue> {
+    let mut report = Plan::default();
+    let resolved = collect_resources(bundle, None, &mut report, |_, _| true);
+    for (path, resource) in &resolved {
+        if resource.is_none() {
+            continue;
+        }
+        if let Some(parent) = path
+            .ancestors()
+            .skip(1)
+            .find(|parent| match resolved.get(*parent) {
+                Some(Some(ResolvedResource::Complete(parent))) => {
+                    parent.kind.kind() != ResourceKind::Directory
+                }
+                Some(Some(ResolvedResource::TypeOnly(parent))) => !parent.directory_possible,
+                _ => false,
+            })
+        {
+            report.errors.push(Issue::at(
+                path,
+                "type",
+                format!("declared parent {} is not a directory", parent.display()),
+            ));
+        }
+    }
+    report.errors
+}
+
+fn collect_resources(
+    bundle: &VerifiedBundle,
+    key: Option<&TargetKey>,
+    report: &mut Plan,
+    include: impl Fn(&Path, Option<&TargetUser>) -> bool,
+) -> BTreeMap<PathBuf, Option<ResolvedResource>> {
     let mut by_path = BTreeMap::<_, Vec<_>>::new();
     let mut by_pending_user = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
     let tree_roots = bundle
@@ -230,6 +267,10 @@ pub(super) fn resources_filtered(
             declaration.kind.as_str(),
             "systemd_service" | "systemd_unit_file" | "systemd_tmpfiles"
         ) {
+            // User managers can use a target-specific configuration directory.
+            if key.is_none() && declaration.target_user.is_some() {
+                continue;
+            }
             let located = if declaration.kind == "systemd_tmpfiles" {
                 super::systemd::tmpfiles_path(declaration, report)
             } else {
@@ -279,6 +320,31 @@ pub(super) fn resources_filtered(
                     "path",
                     "invalid home-relative path",
                 );
+                continue;
+            }
+            if key.is_none() {
+                if let Some(account) = &declaration.target_user {
+                    by_pending_user
+                        .entry(account.clone())
+                        .or_default()
+                        .entry(Path::new(path).components().collect())
+                        .or_default()
+                        .push(Located {
+                            order,
+                            declaration,
+                            kind,
+                            rank,
+                            user: None,
+                        });
+                } else {
+                    invalid(
+                        report,
+                        declaration,
+                        Some(Path::new(path)),
+                        "path",
+                        "home-relative path requires a target account",
+                    );
+                }
                 continue;
             }
             let deferred_before = report.deferred_resources.len();
@@ -411,7 +477,7 @@ pub(super) fn resources_filtered(
 // components. A particular home can match only one such absolute path.
 fn check_pending_paths<'group, 'declaration>(
     bundle: &VerifiedBundle,
-    key: &TargetKey,
+    key: Option<&TargetKey>,
     by_user: &'group BTreeMap<String, BTreeMap<PathBuf, Vec<Located<'declaration>>>>,
     absolute: &BTreeMap<PathBuf, Vec<Located<'declaration>>>,
     report: &mut Plan,
@@ -478,7 +544,7 @@ fn check_pending_paths<'group, 'declaration>(
 
 fn check_possible_types<'group, 'declaration: 'group>(
     bundle: &VerifiedBundle,
-    key: &TargetKey,
+    key: Option<&TargetKey>,
     path: &Path,
     candidates: &[Located<'declaration>],
     aliases: impl IntoIterator<Item = &'group [Located<'declaration>]>,
@@ -570,7 +636,7 @@ fn select_type(path: &Path, all: &[Located<'_>]) -> Result<Option<Selection<Reso
 
 fn merge(
     bundle: &VerifiedBundle,
-    key: &TargetKey,
+    key: Option<&TargetKey>,
     path: &Path,
     all: &[Located<'_>],
     locate_user: bool,
@@ -665,11 +731,11 @@ fn merge(
                         return None;
                     };
                     DesiredKind::File {
-                        content: Some(bytes.clone()),
+                        content: key.map(|_| bytes.clone()),
                     }
                 }
-                Some(BlobData::Sensitive { secret_parts }) => {
-                    match super::sensitive::materialize(bundle, secret_parts, key) {
+                Some(BlobData::Sensitive { secret_parts }) if key.is_some() => {
+                    match super::sensitive::materialize(bundle, secret_parts, key.unwrap()) {
                         Ok(contents) => DesiredKind::Sensitive(contents),
                         Err((message, permission_denied)) => {
                             let mut issue = Issue::at(path, SECRET_ATTRIBUTE, message);
@@ -679,7 +745,7 @@ fn merge(
                         }
                     }
                 }
-                None => DesiredKind::File { content: None },
+                Some(BlobData::Sensitive { .. }) | None => DesiredKind::File { content: None },
             }
         }
         ResourceKind::Directory => DesiredKind::Directory,
@@ -734,10 +800,37 @@ fn merge(
         );
         select(&modes, path, "mode", &mut sources, report).copied()
     };
-    let owners = attributes(&same_type, path, "owner", owner, report);
-    let groups = attributes(&same_type, path, "group", group, report);
-    let uid = select(&owners, path, "owner", &mut sources, report).copied();
-    let gid = select(&groups, path, "group", &mut sources, report).copied();
+    let (uid, gid) = if key.is_some() {
+        let owners = attributes(&same_type, path, "owner", owner, report);
+        let groups = attributes(&same_type, path, "group", group, report);
+        (
+            select(&owners, path, "owner", &mut sources, report).copied(),
+            select(&groups, path, "group", &mut sources, report).copied(),
+        )
+    } else {
+        for attribute in ["owner", "group"] {
+            let mut ids = attributes(
+                &same_type,
+                path,
+                attribute,
+                |value| {
+                    if value
+                        .as_str()
+                        .is_some_and(|name| !name.is_empty() && !name.contains('\0'))
+                    {
+                        return Ok(None);
+                    }
+                    account_id(value, attribute, |_| Ok(None)).map(Some)
+                },
+                report,
+            );
+            // An unresolved name can alias any ID. It cannot make two
+            // distinct known IDs equivalent.
+            ids.retain(|candidate| candidate.value.is_some());
+            select(&ids, path, attribute, &mut sources, report);
+        }
+        (None, None)
+    };
     let validate = if matches!(selected, ResourceKind::File | ResourceKind::Symlink) {
         let validators = attributes(&same_type, path, "validate", validate_command, report);
         select(&validators, path, "validate", &mut sources, report)
@@ -782,7 +875,7 @@ fn merge(
         .or(all[winner].user.as_ref());
     let user = match located_user {
         Some(user) => Some(user.clone()),
-        None if !locate_user => None,
+        None if !locate_user || key.is_none() => None,
         None => {
             let deferred_before = report.deferred_resources.len();
             match resolve_user(all[winner].declaration, path, report) {

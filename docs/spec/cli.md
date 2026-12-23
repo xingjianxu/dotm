@@ -38,6 +38,7 @@ dotm ports get sshd --host lab
 | 命令或选项 | 行为 |
 |---|---|
 | `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录。省略 `--host` 时按本机配置选择规则构建当前主机。结果包含路径和 SHA-256。 |
+| `check [--host <名称> ...] [--build] [--strict] [--json] [--color <模式>]` | 读取当前工作区并离线检查主机声明及敏感项。默认检查全部逻辑主机，详见[离线检查](#check)。 |
 | `dotm ports [--host <name> ...] [--json] [--color <模式>]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
 | `dotm ports get <name> [--host <name>] [--json]` | 在发起端离线读取指定主机的单个生效端口值。工作区与默认主机的选择规则同 `build`。 |
 | `dotm builtin list [--kind all\|module\|feature] [--scope system\|user] [--filter <关键词>] [--json] [--color <模式>]` | 从已安装的静态目录读取内置单元，按名称排序。可按类型、固有作用域及关键词筛选。 |
@@ -187,6 +188,20 @@ jobs = 4
 | 撤回结果 | `apply` 有处置结果时输出 `withdrawal_results` |
 
 `actions` 列出本轮预计执行、待重试或已经执行的动作。每项给出名称、账号（系统动作为 `null`）、状态、路径、超时秒数和声明来源。预览中的路径来自内容差异或已登记触发，应用结果中的路径来自实际变化及待重试记录。之前执行中断且未记录结果时显示 `unknown`，明确失败显示 `failed`。
+
+<a id="check"></a>
+
+### `dotm check` 离线检查
+
+`dotm check` 采用通用工作区查找顺序和用户级 `jobs` 设置。默认按逻辑主机名升序检查 `hosts/<名称>.rb` 和 `hosts/<名称>/host.rb` 所代表的所有主机。重复指定 `--host` 可限定求值范围，按首次指定的顺序报告。每台主机在当前账号下按现有 Ruby 规则求值，请在信任的工作区运行。命令本身只读工作区，无需连接目标机、读取目标机状态或写入持久配置包缓存。遇到待恢复的敏感项事务时停止检查，由后续构建操作按事务规则恢复。
+
+工作区检查报告重复或失效的主机入口、遗留的 `*.dotm-tree.json`、Git 已跟踪的 `.current/` 和疑似明文 age 私钥。没有逻辑主机或 Git 工作区根 `.gitignore` 缺少 `/.current/` 时报告告警。主机检查执行 DSL 校验、统一端口与磁盘校验、软件包冲突校验及可离线判定的文件资源合并。涉及目标账号的实际 UID、GID、家目录和用户服务目录由目标机解析。 `--build` 另在内存中生成并读回完整的配置包，核对归档和 blob 约束。
+
+敏感项检查验证密文头部格式和工作区公钥对应的原生收件人类型。JSON 中 `recipient_verification: "unverified"` 表示密文的实际收件人未经核验。全仓库模式取得所有主机的敏感项引用后，报告未被引用的密文。通过 `--host` 限定范围或未取得完整引用集合时，`orphan_check` 值为 `"skipped"`。
+
+`--json` 输出一个以换行结尾的对象，包含 `schema_version: 1`、`command: "check"`、`workspace`、`strict`、`exit_code`、`workspace_checks`、`hosts`、`secrets` 与 `elapsed_ms`。主机条目包括 `host`、`status`、`exit_code`、`ports_count`、`declarations_count`、`warnings` 和 `errors`。Ruby 发出的 `warning:` 诊断归入该主机的 `warnings`。 `secrets` 给出 `total`、`referenced`、`orphans`、`errors`、`orphan_check` 与 `recipient_verification`。
+
+完整检查通过返回 `0`。启用 `--strict` 后告警返回 `1`。运行失败返回 `1`，参数、配置或 Ruby 求值失败返回 `2`，检查权限不足返回 `3`，结构冲突或校验失败返回 `4`。同时出现多个错误时返回其中最大值。Fish 为 `--host` 提供可重复的逻辑主机名补全，并补全 `--build`、`--strict`、`--json` 和 `--color`。
 
 ### `dotm ports` 输出
 

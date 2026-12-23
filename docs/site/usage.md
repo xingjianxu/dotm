@@ -146,6 +146,10 @@ dotm config set repo /home/alice/dotfiles
 > [!TIP]
 > 每次执行 `build`、`plan`、`apply`、`diff` 或 `pull` 时，dotm 都会直接读取磁盘上的当前文件——**未提交到 Git 的修改也会立即生效**，方便本地边改边测。
 
+## 部署前检查配置工作区
+
+从工作区运行 `dotm check`，查看目录结构、Ruby 声明和密文格式检查结果。默认覆盖所有主机。修改一台主机时，可用 `dotm check --host lab` 聚焦该主机的求值。CI 可以运行 `dotm check --build --strict --json`，把完整配置包验证和告警纳入门禁。 [命令用法](./cli.md#check)
+
 ## 统一设置服务和防火墙端口
 
 在主机入口用一个名称设置 SSH 端口，sshd 和 nftables 就能取到相同的值。防火墙规则可以写在服务声明前面。

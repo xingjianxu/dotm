@@ -76,9 +76,9 @@ impl ChangeKind {
 }
 
 #[derive(Debug)]
-struct RepoError {
-    code: u8,
-    message: String,
+pub(super) struct RepoError {
+    pub(super) code: u8,
+    pub(super) message: String,
 }
 
 impl RepoError {
@@ -90,14 +90,14 @@ impl RepoError {
     }
 }
 
-struct GitRepo {
+pub(super) struct GitRepo {
     root: PathBuf,
     safe_directories: Vec<PathBuf>,
     shared_group: bool,
 }
 
 impl GitRepo {
-    fn new(root: PathBuf) -> Self {
+    pub(super) fn new(root: PathBuf) -> Self {
         let system_path = Path::new(SYSTEM_WORKSPACE);
         let canonical = fs::canonicalize(&root).ok();
         let is_system =
@@ -479,7 +479,7 @@ fn check_has_head(git: &GitRepo) -> Result<bool, RepoError> {
     Ok(out.status.success())
 }
 
-fn check_current_not_tracked(git: &GitRepo) -> Result<(), RepoError> {
+pub(super) fn check_current_not_tracked(git: &GitRepo) -> Result<(), RepoError> {
     let out = git.output(&["ls-files", "-z", "--", ".current"], false)?;
     if !out.status.success() {
         return Err(RepoError::new(
@@ -801,7 +801,7 @@ fn scan_plaintext_age_secrets(
     Ok(hits)
 }
 
-fn contains_plaintext_age_secret(line: &[u8]) -> bool {
+pub(super) fn contains_plaintext_age_secret(line: &[u8]) -> bool {
     let mut rest = line;
     while let Some(pos) = rest
         .windows(AGE_SECRET_PREFIX.len())
