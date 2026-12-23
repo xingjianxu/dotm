@@ -166,13 +166,15 @@ file peer, owner: "root", group: "root", mode: 0o600, backup: :hidden, content: 
                 "/usr/bin/sh", "-ec", resource_text("validate-peer.sh"), "sh", "%s", interface]
 
 if dns_mode == :file
+  resolv_file = "/run/dotm-#{peer_name}-dns.conf"
+  output :dns_resolv_file, resolv_file
   file "/etc/ppp/ip-up.d/50-dotm-#{peer_name}-dns.sh",
        owner: "root", group: "root", mode: 0o755,
-       content: template("dns-up.sh.erb", name: peer_name),
+       content: template("dns-up.sh.erb", name: peer_name, resolv_file: resolv_file),
        validate: ["/usr/bin/sh", "-n", "%s"]
   file "/etc/ppp/ip-down.d/50-dotm-#{peer_name}-dns.sh",
        owner: "root", group: "root", mode: 0o755,
-       content: template("dns-down.sh.erb", name: peer_name),
+       content: template("dns-down.sh.erb", name: peer_name, resolv_file: resolv_file),
        validate: ["/usr/bin/sh", "-n", "%s"]
 end
 

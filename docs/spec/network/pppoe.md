@@ -42,7 +42,7 @@ use_module "network/pppoe",
 | `padi_attempts:` | Integer | `3` | PPPoE 发现的尝试次数，范围 `1..5`。 |
 | `default_route:` | Boolean | `true` | 拨号后申请 IPv4 默认路由。 |
 | `route_metric:` | Integer | `600` | PPP 默认路由的优先级，值越小越优先。已有路由保留，默认不抢占同优先级路由。仅在 `default_route: true` 时生效。 |
-| `use_peer_dns:` | Symbol / Boolean | `:none` | `:system`（兼容 `true`）写入 `usepeerdns`，直接沿用 Arch `ppp` 原生钩子将对端 DNS 交给系统解析器；`:file` 同时写入 `usepeerdns` 与 `noresolvconf`，通过两个最小原生钩子将对端 IPv4 DNS 原子写入 `/run/dotm-<name>-dns.conf`（默认 `/run/dotm-pppoe-dns.conf`）供 `network/dnsmasq` 的 `resolv_file:` 读取；`:none`（兼容 `false`）写入 `noresolvconf`，忽略对端 DNS。 |
+| `use_peer_dns:` | Symbol / Boolean | `:none` | `:system`（兼容 `true`）写入 `usepeerdns`，直接沿用 Arch `ppp` 原生钩子将对端 DNS 交给系统解析器；`:file` 同时写入 `usepeerdns` 与 `noresolvconf`，通过两个最小原生钩子将对端 IPv4 DNS 原子写入 `/run/dotm-<name>-dns.conf`（默认 `/run/dotm-pppoe-dns.conf`），并导出模块输出 `:dns_resolv_file` 供 `network/dnsmasq` 的 `resolv_file: module_output("network/pppoe", :dns_resolv_file)` 读取；`:none`（兼容 `false`）写入 `noresolvconf`，忽略对端 DNS。 |
 | `ipv6:` | Boolean | `true` | 启用或关闭拨号文件中的 IPv6CP 开关（`+ipv6` 或 `noipv6`）。 |
 | `extra_config:` | String / `Array<String>` / nil | `nil` | 采用普通参数覆盖规则。单行或多行文本按声明顺序追加到拨号配置末尾，具体范围见下文。 |
 

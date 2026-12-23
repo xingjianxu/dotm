@@ -20,7 +20,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 | `package:` | String / nil | `"dnsmasq"` | Arch 官方包。传 `nil` 跳过包安装，目标机须已有兼容的 `/usr/bin/dnsmasq` 和 `dnsmasq.service`。 |
 | `interfaces:` | String / `Array<String>` / nil | `nil`（回环） | `[:dns]` 单个接口名或非空列表。默认只接受回环查询。显式指定接口时也保留回环。 |
 | `upstreams:` | String / `Array<String>` / nil | `nil` | 传 IPv4、IPv6 字面地址或非空地址列表时，生成 `no-resolv` 并使用指定上游。与 `resolv_file:` 二选一，两项均省略时读取目标机的 `/etc/resolv.conf`。 |
-| `resolv_file:` | String / nil | `nil` | 指定存放动态上游的 resolv.conf 格式文件。使用至少含一层目录的绝对路径，例如 PPPoE 默认连接名对应的 `"/run/dotm-pppoe-dns.conf"`。路径分量使用 ASCII 字母、数字、下划线、点或连字符，排除 `.` 和 `..`。 |
+| `resolv_file:` | String / nil | `nil` | 指定存放动态上游的 resolv.conf 格式文件。使用至少含一层目录的绝对路径，例如 PPPoE 模块导出的 `module_output("network/pppoe", :dns_resolv_file)`（默认 `"/run/dotm-pppoe-dns.conf"`）。路径分量使用 ASCII 字母、数字、下划线、点或连字符，排除 `.` 和 `..`。 |
 | `cache_size:` | Integer / nil | `40960` | DNS 缓存中的记录数，范围 `0..5000000`。使用 `0` 禁用缓存，显式传 `nil` 时不写入 `cache-size` 并沿用 dnsmasq 默认值。 |
 | `forward_zones:` | Hash | `{}` | **`by_key`** 按域名后缀字符串合并。每个后缀指向一个上游 IP 或非空列表。该域与子域的查询转给匹配的上游，更具体的后缀优先。 |
 | `hosts:` | Hash | `{}` | **`by_key`** 按主机名字符串合并。每个名称指向一个 IP 或非空列表，可同时返回 A 和 AAAA 记录。 |

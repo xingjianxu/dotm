@@ -114,6 +114,15 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 - 所有调用方都省略参数时才使用默认值。dotm 在汇总后检查必填、未知参数和可选 `values:` 白名单。显式传入 `nil` 属于提供了值，可通过 `param_provided?(:name)` 区分“未传入（包括回退到默认值）”与“显式传入（包括显式传入 `nil`）”。
 - 在 module 入口顶层用字面名称引用依赖，例如 `use_module "@/git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。用户级或未限定作用域的 module 可以依赖 `scope :system` 的 module（依赖节点自动归入该主机的唯一系统实例）；`scope :system` 的 module 依赖 `scope :user` 的 module 会在构建阶段报错。module 内的条件引用、动态依赖名称、非顶层 `scope` 声明和调用 `use_feature` 会报错。
 
+#### 模块输出（`output` 与 `module_output`）
+
+模块可在执行体中用 `output :name, value` 导出派生只读值（例如按参数生成的运行时文件路径），供其他模块在 `use_module` 参数中通过 `module_output(module_name, :name, user: nil)` 引用，避免在主机或上下游配置中手动硬编码同一派生值。
+
+- **导出规则**：`output` 仅在 module 求值上下文内可用，在主机入口或 `feature` 中调用报错。名称为匹配 `\A[a-z][a-z0-9_]{0,63}\z` 的小写 Symbol，同一模块实例内禁止重复导出同名键。导出值会执行深拷贝快照，仅允许普通不可变数据（`String`、`Symbol`、`Integer`、有限 `Float`、`true`/`false`/`nil` 及无环 `Array`/`Hash`），禁止导出 `secret(...)` 等不透明敏感内容、`default`/`force` 修饰器或 `module_output` 引用。
+- **引用规则**：`module_output(module_name, key, user: nil)` 在调用处捕获位置并即时校验模块名、键名与作用域：目标为 `scope :system` 模块时自动指向主机唯一系统实例（显式传非 `nil` 的 `user:` 会报错）；目标为 `scope :user` 模块时取显式 `user:` 或当前 `target_user`（两者皆空时报错）。返回值是不可变引用占位对象，支持嵌套在 `Array`/`Hash` 中及经 `use_feature` 透传给 `use_module`，但**禁止**用作 `Hash` 键、字符串插值/拼接、或直接传入 `file`/`systemd`/ERB 模板/`json_content`。
+- **调度与合并**：发起端按静态调用边（父 → 子）和输出依赖边（生产者 → 消费者）做动态就绪拓扑排序，与 `use_module` 书写顺序无关。进入消费者模块前，所有活跃调用参数中的 `module_output` 会先解包为生产者导出的真实值，再执行参数合并、冲突裁决、`merge: :set` / `merge: :by_key` 及 `values:` 校验。字面值与引用解包后相等时可正常合并。
+- **错误与缓存**：生产者未启用、未导出指定键、自引用或跨调用/输出混合成环均在构建期报错并给出位置。全流程纯内存计算，保持 `inputs.reusable == true` 且目标端配置包格式不变。
+
 <a id="core-dsl-helpers"></a>
 
 ### 参数校验与 JSON 渲染辅助

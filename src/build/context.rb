@@ -248,6 +248,44 @@ module Dotm
       @provided_params.fetch(name)
     end
 
+    def output(name, value)
+      site = source_location
+      unless @module_origin
+        raise EvaluationError, "#{@evaluation.format_location(site)}: output is only available inside modules"
+      end
+      validate_output_key(name, site, "output")
+      snapshot = snapshot_output(value, site)
+      @evaluation.modules.register_output(@module_origin[:user], @entry, name, snapshot, site)
+      nil
+    end
+
+    def module_output(name, key, user: UNSET)
+      site = source_location
+      validate_output_key(key, site, "module_output")
+      entry = @evaluation.module_entry(name)
+      analysis = @evaluation.unit_analysis(entry, "module", site, feature_calls: @feature_calls)
+      unit_scope = analysis[:scope]&.fetch(:value)
+      resolved_user = case unit_scope
+      when :system
+        unless UNSET.equal?(user) || user.nil?
+          raise EvaluationError, "#{@evaluation.format_location(site)}: module_output for system module #{entry.name.inspect} cannot specify user:"
+        end
+        nil
+      when :user
+        selected = UNSET.equal?(user) ? target_user : (user.nil? ? nil : validate_user(user))
+        if selected.nil?
+          raise EvaluationError, "#{@evaluation.format_location(site)}: module_output for user module #{entry.name.inspect} requires a target user or explicit user:"
+        end
+        selected
+      else
+        UNSET.equal?(user) ? target_user : (user.nil? ? nil : validate_user(user))
+      end
+      ModuleOutputRef.new(entry, resolved_user, key, site)
+    rescue EvaluationError => error
+      raise EvaluationError, "#{@evaluation.format_location(site)}: #{error.message}" unless error.message.start_with?("#{@evaluation.format_location(site)}:")
+      raise
+    end
+
     def validate
       @validator ||= Validator.new(@evaluation)
     end
@@ -926,10 +964,53 @@ module Dotm
       params[name] = value
     end
 
-    def snapshot_parameter(value, ancestors = [])
+    def validate_output_key(name, site, label)
+      unless Symbol === name && name.name.match?(/\A[a-z][a-z0-9_]{0,63}\z/)
+        raise EvaluationError, "#{@evaluation.format_location(site)}: #{label} name must be a lowercase symbol matching /[a-z][a-z0-9_]*/ (1..64 chars)"
+      end
+    end
+
+    def snapshot_output(value, site, ancestors = [])
+      case value
+      when String then value.dup.freeze
+      when Symbol, Integer, NilClass, TrueClass, FalseClass then value
+      when Float
+        unless value.finite?
+          raise EvaluationError, "#{@evaluation.format_location(site)}: output values require finite numbers"
+        end
+        value
+      when Array, Hash
+        if ancestors.include?(value.__id__)
+          raise EvaluationError, "#{@evaluation.format_location(site)}: output values cannot contain circular values"
+        end
+
+        nested = ancestors + [value.__id__]
+        if Array === value
+          value.map { |item| snapshot_output(item, site, nested) }.freeze
+        else
+          pairs = value.map { |key, item| [snapshot_output(key, site, nested), snapshot_output(item, site, nested)] }
+          pairs.sort_by { |key, _| [key.class.name, key.inspect] }.to_h.freeze
+        end
+      when ModuleOutputRef
+        raise EvaluationError, "#{@evaluation.format_location(site)}: output cannot re-export #{value.label}"
+      when OpaqueContent
+        raise EvaluationError, "#{@evaluation.format_location(site)}: output cannot contain opaque secret content"
+      when Modifier
+        raise EvaluationError, "#{@evaluation.format_location(site)}: output cannot contain priority modifiers"
+      else
+        raise EvaluationError, "#{@evaluation.format_location(site)}: output values require ordinary Ruby values (strings, symbols, numbers, booleans, arrays, maps or nil)"
+      end
+    end
+
+    def snapshot_parameter(value, ancestors = [], allow_output_ref: true)
       case value
       when String then value.dup
       when Symbol, Numeric, NilClass, TrueClass, FalseClass then value
+      when ModuleOutputRef
+        unless allow_output_ref
+          raise EvaluationError, "module_output cannot be used as a Hash key"
+        end
+        value
       when Array, Hash
         if ancestors.include?(value.__id__)
           raise EvaluationError, "module parameters cannot contain circular values"
@@ -937,9 +1018,12 @@ module Dotm
 
         nested = ancestors + [value.__id__]
         if Array === value
-          value.map { |item| snapshot_parameter(item, nested) }
+          value.map { |item| snapshot_parameter(item, nested, allow_output_ref: allow_output_ref) }
         else
-          pairs = value.map { |key, item| [snapshot_parameter(key, nested), snapshot_parameter(item, nested)] }
+          pairs = value.map do |key, item|
+            [snapshot_parameter(key, nested, allow_output_ref: false),
+             snapshot_parameter(item, nested, allow_output_ref: allow_output_ref)]
+          end
           pairs.sort_by { |key, _| [key.class.name, key.inspect] }.to_h
         end
       else
@@ -1190,6 +1274,7 @@ module Dotm
 
     def encode(value)
       case value
+      when ModuleOutputRef then raise EvaluationError, "#{value.label} can only be passed as a module parameter"
       when OpaqueContent then raise EvaluationError, "opaque secret content belongs in ERB, content: or concat"
       when Modifier then {"$dotm" => value.kind, "value" => encode(value.value)}
       when Array then value.map { |item| encode(item) }
