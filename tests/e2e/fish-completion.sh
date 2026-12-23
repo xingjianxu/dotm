@@ -314,12 +314,14 @@ expect_candidates 'dotm apply --host lab --host ' lab lab-link lab-nested
 expect_candidates 'dotm config set host lab\ s' 'lab spaced'
 expect_candidates 'dotm build --host -d' -dash
 expect_candidates 'dotm apply --host -d'
-expect_candidates 'dotm import --' --as --exclude --help --secret --user
-expect_candidates 'dotm import --as copy --' --exclude --user
-expect_candidates 'dotm import --as --user --' --exclude --user
-expect_candidates 'dotm import --secret secrets/token.age --' --user
-expect_candidates 'dotm import --exclude .git --' --as --exclude --user
+expect_candidates 'dotm import --' --as --dry-run --exclude --help --json --secret --user
+expect_candidates 'dotm import --as copy --' --dry-run --exclude --json --user
+expect_candidates 'dotm import --as=--user --' --dry-run --exclude --json --user
+expect_candidates 'dotm import --secret secrets/token.age --' --dry-run --json --user
+expect_candidates 'dotm import --exclude .git --' --as --dry-run --exclude --json --user
 expect_candidates 'dotm import --exclude .git import-source import-' import-target.rb
+reject_candidate 'dotm import --dry-run --' --dry-run
+reject_candidate 'dotm import --json --' --json
 expect_candidates 'dotm import la' lab:config lab:dir/
 expect_candidates 'dotm import lab:con' lab:config
 require_candidate 'dotm import lab:config --user roo' root
@@ -368,6 +370,13 @@ require_candidate 'dotm apply --host lab --bundle ' ./-
 reject_candidate 'dotm apply --host lab --bundle ' -
 
 require_candidate 'dotm init --' --host
+require_candidate 'dotm init --' --new
+require_candidate 'dotm init --' --json
+require_candidate 'dotm init --new lab:di' lab:dir/
+require_candidate 'dotm init -i iden' identity.age
+reject_candidate 'dotm init --new --' --identity
+reject_candidate 'dotm init --new --' --aur-user
+reject_candidate 'dotm init --json --' --json
 require_candidate 'dotm init --' --aur-user
 require_candidate 'dotm init --' --identity
 require_candidate 'dotm init --' --color

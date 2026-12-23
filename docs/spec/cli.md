@@ -92,11 +92,12 @@ dotm ports get sshd --host lab
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 `4`，停止该主机的部署。 |
 | `apply --confirm`、`apply --no-confirm` | 请求在应用前审阅并确认本轮变更，或覆盖用户级确认偏好。两者互斥。 |
-| `init <URL> [路径] [--host <名称>] [--aur-user <账号>] [--identity <私钥路径>]` | 以调用者权限克隆远程 Git 配置仓库到本地预定位置（默认 `/etc/dotm`）。目标为 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`，拒绝覆盖其他已有内容（返回 `4`），并经 `root` 或 `dotm.socket` 将仓库权限对齐为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。非默认路径克隆后自动将绝对路径写入用户级 `repo` 配置。可选 `--host` / `--aur-user` 写入 `/etc/dotm/.current/config.toml`；可选 `--identity` 在调用者侧解锁并核对仓库 `keys/dotm.pub`（缺少公钥时返回 `2`、不匹配时返回 `4`），以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`。 |
+| `init [--host <名称>] [--json]`、`init --new [路径] [--host <名称>] [--json]` | 生成本地工作区，默认当前目录。已有主机入口时拒绝覆盖。 |
+| `init <URL> [路径] [--host <名称>] [--aur-user <账号>] [-i <私钥路径>] [--json]` | 以调用者权限克隆远程 Git 配置仓库到本地预定位置（默认 `/etc/dotm`）。目标为 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`，拒绝覆盖其他已有内容（返回 `4`），并经 `root` 或 `dotm.socket` 将仓库权限对齐为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。非默认路径克隆后自动将绝对路径写入用户级 `repo` 配置。可选 `--host` / `--aur-user` 写入 `/etc/dotm/.current/config.toml`；可选 `--identity` 在调用者侧解锁并核对仓库 `keys/dotm.pub`（缺少公钥时返回 `2`、不匹配时返回 `4`），以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`。 |
 | `repo [status] [--fetch] [--json]` | 显示配置仓库来源、分支或游离 HEAD、上游、领先与落后的提交数，以及工作区变更和进行中的 Git 操作。默认只读本地 Git 信息。`--fetch` 获取当前分支配置的上游，更新 `FETCH_HEAD` 和匹配的跟踪引用。 |
 | `repo pull [--rebase] [--dry-run] [--json]` | 从当前分支配置的 Git 上游同步干净的工作区，默认仅允许快进。`--rebase` 在分叉时重放本地提交。`--dry-run` 获取上游并报告差异，保留索引、工作树和 `HEAD`。 |
 | `repo push [-m\|--message <消息>] [--no-push] [--dry-run] [--json]` | 沿用工作区查找顺序定位配置仓库，自动暂存并提交变更（默认推送到当前分支的上游跟踪分支；系统工作区 `/etc/dotm` 临时传入 `-c safe.directory=<路径>`，写操作附加 `-c core.sharedRepository=group`，不改动全局 Git 配置）。省略 `-m` 时按变更文件生成摘要（如 `dotm: update hosts/lab.rb`、`dotm: update hosts/lab.rb (+1 file)`、`dotm: update hosts/lab.rb (+2 files)`）；空或纯空白消息返回 `2`。始终排除 `.current/`，若索引已跟踪 `.current/` 则拒绝（返回 `4`）；提交前扫描非删除待提交普通文件并拦截疑似明文 age 私钥（`AGE-SECRET-KEY-[PQ-]1...`，报错不回显内容，返回 `4`）；工作区为非 Git 仓库返回 `2`，嵌套在父 Git 仓库子目录、存在未完成合并/变基/拣选、合并冲突、游离 HEAD、未配置上游跟踪分支（推送时）或本地落后于上游时均拒绝并返回 `4`（不做隐式 rebase 或 force push）。工作区干净但本地领先上游时直接推送，完全同步时提示「无需提交或推送」并返回 `0`。`--no-push` 仅本地提交，`--dry-run` 仅预览不修改索引、提交或远端。 |
-| `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
+| `import <本机路径> <目标.rb> [--dry-run] [--json]` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。用 `--dry-run` 核对配套文件与声明片段。见[导入现有配置](import.md#import)。 |
 | `env [--json]` | 查看系统、当前账号及合并后的已部署环境变量和 PATH。 |
 | `env -- <程序> [参数...]`、`env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
 | `env export [--shell fish\|sh]` | 输出可由 shell 载入的已部署变量和重组后的 PATH。见[环境快照查询与导出](environment.md#env-inspect)。 |
@@ -193,6 +194,14 @@ confirm = false
 `dotm config --json` 的 `command` 为 `"config"`。`settings` 将键映射到 `value` 和 `source`，未设置时两者为 `null`。`files` 给出 `machine` 和 `user` 配置文件路径。`dotm config get <键> --json` 的 `command` 为 `"config_get"`，顶层包含 `key`、`value` 和 `source`。两种查询均包含 `schema_version` 和 `exit_code`。配置无效或键未知时，报告包含 `errors`。
 
 系统文件保存 host 预设，SQLite 保存首次实际应用建立的绑定。`config unset host` 只在应用锁保护下清除 TOML 中的键，不因机器已绑定而拒绝。手工编辑 TOML 后若预设与绑定冲突，`plan` 和 `apply` 报告两个名称并停止。SSH 地址继续由仓库根目录的 `hosts.rb` 管理，默认编辑器沿用 `VISUAL` 和 `EDITOR`。
+
+### 初始化工作区
+
+无位置参数的 `dotm init` 在当前目录生成工作区。显式 `--new [路径]` 可在给定目录生成。入口为 `hosts/<名称>.rb`，名称来自 `--host` 或系统 hostname。有 `hosts/`、`hosts.rb` 或非普通 `.gitignore` 条目时返回 `4`。普通 `.gitignore` 的内容保留，缺少 `/.current/` 时追加。脚手架只写工作区，不初始化 Git、不更新本机配置。可在新目录直接运行 `dotm check` 和 `dotm plan`。
+
+有第一个位置参数且省略 `--new` 时，带协议的 Git 地址、SCP 形式或以 `.git` 结尾的地址进入克隆模式。其他路径返回 `2` 并提示如何显式选择。克隆本地仓库可使用 `file://<绝对路径>`。克隆模式保持工作区权限、本地设置及私钥初始化规则。私钥路径可用 `-i` 或 `--identity`。
+
+`init --json` 输出 `schema_version: 1`、`command: "init"`、`mode`（`new` 或 `clone`）、`workspace`、`host`、`aur_user`、`recipient`、`repo_updated`、`written_files`、`exit_code` 和 `errors`。脚手架的 `written_files` 记录本次实际新建或更新的工作区相对路径。
 
 ### 比较和回收实机改动
 

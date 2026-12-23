@@ -65,6 +65,11 @@ fn run() -> io::Result<u8> {
             {
                 return Ok(error.exit_code());
             }
+            if let Command::Import(args) = &cli.command
+                && import_cli::report_context_error(args, &error)?
+            {
+                return Ok(error.exit_code());
+            }
             return report_command_error(
                 error.exit_code(),
                 &error,

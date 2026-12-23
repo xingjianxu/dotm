@@ -240,19 +240,15 @@ impl Managed {
         self.current_mode().map(|_| ())
     }
 
-    pub fn stage(&self) -> Result<Option<Staged<'_>>, Error> {
-        let mode = self.current_mode()?;
+    pub(super) fn render(&self) -> Result<Option<DeclarationWrite>, Error> {
+        self.check_current()?;
         if self.additions.is_empty() && self.exclude_edit.is_none() {
             return Ok(None);
         }
-        ensure_parents(
-            &self.root,
-            self.path.parent().expect("destination parent"),
-            true,
-        )?;
         let before = self.before.as_deref().unwrap_or_default();
         let (code, data) = before.split_at(self.end_offset.unwrap_or(before.len()));
         let mut text = code.to_owned();
+        let mut preview = String::new();
         if let Some(rewrite) = &self.exclude_edit {
             text.splice(
                 rewrite.edit.start..rewrite.edit.finish,
@@ -277,16 +273,39 @@ impl Managed {
             {
                 return Err(failure());
             }
+            writeln!(preview, "exclude: [{}]", ruby_patterns(&rewrite.expected)).unwrap();
         }
         if !self.additions.is_empty() && !text.is_empty() && !text.ends_with(b"\n") {
             text.push(b'\n');
         }
         text.extend_from_slice(self.additions.as_bytes());
         text.extend_from_slice(data);
-        let mut staged = Staged::new(&self.root, &self.path, &text, mode, self.before.is_some())?;
-        staged.expected = self.before.as_deref();
-        Ok(Some(staged))
+        preview.push_str(&self.additions);
+        Ok(Some(DeclarationWrite { text, preview }))
     }
+
+    pub(super) fn stage(&self, declaration: &DeclarationWrite) -> Result<Staged<'_>, Error> {
+        let mode = self.current_mode()?;
+        ensure_parents(
+            &self.root,
+            self.path.parent().expect("destination parent"),
+            true,
+        )?;
+        let mut staged = Staged::new(
+            &self.root,
+            &self.path,
+            &declaration.text,
+            mode,
+            self.before.is_some(),
+        )?;
+        staged.expected = self.before.as_deref();
+        Ok(staged)
+    }
+}
+
+pub(super) struct DeclarationWrite {
+    text: Vec<u8>,
+    pub preview: String,
 }
 
 fn inspect_ruby(root: &Path, relative: &Path, bytes: &[u8]) -> Result<Inspection, Error> {
@@ -360,68 +379,121 @@ pub(super) struct TreeWrites {
     pub markers: Vec<PathBuf>,
 }
 
-pub(super) fn commit(
-    root: &Path,
+pub(super) struct PreparedWrites {
     copies: Vec<Copy>,
     bytes: BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>,
-    managed: &Managed,
-    tree: Option<&TreeWrites>,
-) -> Result<(), Error> {
-    let mut directories = CreatedDirectories::default();
-    let mut staged = Vec::new();
-    directories.ensure(root, managed.path.parent().expect("destination parent"))?;
-    let declaration = managed.stage()?;
-    if let Some(tree) = tree {
-        for path in &tree.directories {
-            directories.ensure(root, &root.join(path))?;
-        }
-        for (path, target, replace) in &tree.links {
-            let path = root.join(path);
-            directories.ensure(root, path.parent().expect("link parent"))?;
-            if *replace
-                && fs::read_link(&path)
-                    .is_ok_and(|old| old.as_os_str() == std::ffi::OsStr::new(target))
+    tree: Option<TreeWrites>,
+    declaration: Option<DeclarationWrite>,
+}
+
+impl PreparedWrites {
+    pub(super) fn new(
+        root: &Path,
+        copies: Vec<Copy>,
+        bytes: BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>,
+        managed: &Managed,
+        mut tree: Option<TreeWrites>,
+    ) -> Result<Self, Error> {
+        let declaration = managed.render()?;
+        let mut changed = Vec::new();
+        for copy in copies {
+            let content = bytes
+                .get(&copy.relative)
+                .ok_or_else(|| io::Error::other("missing source contents in import response"))?;
+            let path = root.join(&copy.path);
+            let mode = copy.stamp.mode | 0o400;
+            if let Some(existing) = metadata(&path)?
+                && copy.replace
+                && existing.is_file()
+                && existing.mode() & 0o7777 == mode
+                && fs::read(&path).map_err(|error| at(&path, error))? == content.as_slice()
             {
                 continue;
             }
-            staged.push(Staged::link(root, &path, target, *replace)?);
+            changed.push(copy);
         }
-    }
-    for copy in copies {
-        let bytes = bytes
-            .get(&copy.relative)
-            .ok_or_else(|| io::Error::other("missing source contents in import response"))?;
-        let path = root.join(copy.path);
-        directories.ensure(root, path.parent().expect("absolute resource path"))?;
-        // A 0000 deployment still needs readable input in the workspace.
-        let repository_mode = copy.stamp.mode | 0o400;
-        if let Some(existing) = metadata(&path)?
-            && copy.replace
-            && existing.is_file()
-            && existing.mode() & 0o7777 == repository_mode
-            && fs::read(&path).map_err(|error| at(&path, error))? == bytes.as_slice()
-        {
-            continue;
+        if let Some(tree) = &mut tree {
+            tree.links.retain(|(path, target, replace)| {
+                !*replace
+                    || !fs::read_link(root.join(path))
+                        .is_ok_and(|old| old.as_os_str() == std::ffi::OsStr::new(target))
+            });
         }
-        staged.push(Staged::new(
-            root,
-            &path,
+        Ok(Self {
+            copies: changed,
             bytes,
-            repository_mode,
-            copy.replace,
-        )?);
+            tree,
+            declaration,
+        })
     }
-    if let Some(tree) = tree {
-        for path in &tree.markers {
-            let path = root.join(path);
-            staged.push(Staged::new(root, &path, &[], 0o644, false)?);
+
+    pub(super) fn changes(&self, destination: &Path) -> super::Changes {
+        let mut written_files: Vec<_> = self.copies.iter().map(|copy| copy.path.clone()).collect();
+        if let Some(tree) = &self.tree {
+            written_files.extend(tree.links.iter().map(|(path, _, _)| path.clone()));
+            written_files.extend(tree.markers.iter().cloned());
+        }
+        if self.declaration.is_some() {
+            written_files.push(destination.to_owned());
+        }
+        written_files.sort();
+        super::Changes {
+            written_files,
+            declaration: self
+                .declaration
+                .as_ref()
+                .map(|declaration| declaration.preview.clone()),
         }
     }
-    managed.check_current()?;
-    staged.extend(declaration);
-    install_all(staged)?;
-    directories.0.clear();
-    Ok(())
+
+    pub(super) fn commit(self, root: &Path, managed: &Managed) -> Result<(), Error> {
+        let mut directories = CreatedDirectories::default();
+        let mut staged = Vec::new();
+        directories.ensure(root, managed.path.parent().expect("destination parent"))?;
+        let declaration = self
+            .declaration
+            .as_ref()
+            .map(|text| managed.stage(text))
+            .transpose()?;
+        if let Some(tree) = &self.tree {
+            for path in &tree.directories {
+                directories.ensure(root, &root.join(path))?;
+            }
+            for (path, target, replace) in &tree.links {
+                let path = root.join(path);
+                directories.ensure(root, path.parent().expect("link parent"))?;
+                staged.push(Staged::link(root, &path, target, *replace)?);
+            }
+        }
+        for copy in self.copies {
+            let bytes = self
+                .bytes
+                .get(&copy.relative)
+                .expect("prepared source contents");
+            let path = root.join(copy.path);
+            directories.ensure(root, path.parent().expect("absolute resource path"))?;
+            // A 0000 deployment still needs readable input in the workspace.
+            let repository_mode = copy.stamp.mode | 0o400;
+            staged.push(Staged::new(
+                root,
+                &path,
+                bytes,
+                repository_mode,
+                copy.replace,
+            )?);
+        }
+        if let Some(tree) = &self.tree {
+            for path in &tree.markers {
+                let path = root.join(path);
+                staged.push(Staged::new(root, &path, &[], 0o644, false)?);
+            }
+        }
+        managed.check_current()?;
+        staged.extend(declaration);
+        install_all(staged)?;
+        directories.0.clear();
+        Ok(())
+    }
 }
 
 fn install_all(staged: Vec<Staged<'_>>) -> Result<(), Error> {
@@ -726,7 +798,8 @@ mod tests {
                 },
                 &Resource::Directory { mode: 0o755 },
             );
-            let staged = ruby.stage().unwrap().unwrap();
+            let declaration = ruby.render().unwrap().unwrap();
+            let staged = ruby.stage(&declaration).unwrap();
             if remove {
                 fs::remove_file(&entry).unwrap()
             } else {

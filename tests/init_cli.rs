@@ -1,9 +1,24 @@
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
 
 fn dotm() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_dotm"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    command.env_remove("DOTM_WORKSPACE");
+    command
+}
+
+fn init_report(output: &Output, code: i32) -> Value {
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    assert!(output.stdout.ends_with(b"\n"), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["command"], "init");
+    assert_eq!(report["exit_code"], code);
+    report
 }
 
 fn create_bare_repo(dir: &Path, with_public_key: Option<&str>) -> std::path::PathBuf {
@@ -50,17 +65,16 @@ fn init_clones_custom_path_and_writes_user_repo_config() {
     let xdg = temp.path().join("xdg");
 
     let output = dotm()
-        .args(["init"])
-        .arg(&bare)
+        .args(["init", "--json"])
+        .arg(format!("file://{}", bare.display()))
         .arg(&dest)
         .env("XDG_CONFIG_HOME", &xdg)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let report = init_report(&output, 0);
+    assert_eq!(report["mode"], "clone");
+    assert_eq!(report["workspace"], dest.to_str().unwrap());
+    assert_eq!(report["repo_updated"], true);
     assert!(dest.join("hosts/lab.rb").is_file());
     let user_config = fs::read_to_string(xdg.join("dotm/config.toml")).unwrap();
     let expected = fs::canonicalize(&dest).unwrap();
@@ -94,8 +108,23 @@ fn init_refuses_non_empty_custom_target() {
 
 #[test]
 fn init_rejects_invalid_arguments_with_exit_2() {
-    let missing_url = dotm().args(["init"]).output().unwrap();
-    assert_eq!(missing_url.status.code(), Some(2));
+    let area = tempfile::tempdir().unwrap();
+    let local = area.path().join("local");
+    fs::create_dir(&local).unwrap();
+    let output = dotm()
+        .current_dir(area.path())
+        .args(["init", "./local", "--json"])
+        .env("XDG_CONFIG_HOME", area.path().join("xdg"))
+        .output()
+        .unwrap();
+    let report = init_report(&output, 2);
+    let diagnostic = report["errors"][0].as_str().unwrap();
+    assert!(
+        diagnostic.contains("--new") && diagnostic.contains("file://"),
+        "{report}"
+    );
+    assert!(fs::read_dir(&local).unwrap().next().is_none());
+    assert!(!area.path().join("xdg").exists());
 
     let empty_url = dotm().args(["init", ""]).output().unwrap();
     assert_eq!(empty_url.status.code(), Some(2));
@@ -110,7 +139,6 @@ fn init_rejects_invalid_arguments_with_exit_2() {
 #[test]
 fn init_rejects_identity_when_repo_lacks_public_key() {
     use age::secrecy::ExposeSecret;
-    use std::os::unix::fs::PermissionsExt;
 
     let temp = tempfile::tempdir().unwrap();
     let bare = create_bare_repo(temp.path(), None);
@@ -124,7 +152,7 @@ fn init_rejects_identity_when_repo_lacks_public_key() {
         .args(["init"])
         .arg(&bare)
         .arg(&dest)
-        .arg("--identity")
+        .arg("-i")
         .arg(&key_path)
         .env("XDG_CONFIG_HOME", temp.path().join("xdg"))
         .output()
@@ -135,4 +163,117 @@ fn init_rejects_identity_when_repo_lacks_public_key() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn new_workspace_preserves_existing_gitignore_and_refuses_occupied_paths() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let dest = root.join("workspace");
+    fs::create_dir(&dest).unwrap();
+    let ignore = dest.join(".gitignore");
+    fs::write(&ignore, b"# keep local rules\n*.log").unwrap();
+    fs::set_permissions(&ignore, fs::Permissions::from_mode(0o640)).unwrap();
+
+    let initialize = |workspace: &Path| {
+        dotm()
+            .current_dir(root)
+            .args(["init", "--new", "--host", "lab", "--json"])
+            .arg(workspace)
+            .env("XDG_CONFIG_HOME", root.join("xdg"))
+            .output()
+            .unwrap()
+    };
+    let report = init_report(&initialize(&dest), 0);
+    assert_eq!(report["mode"], "new");
+    assert_eq!(report["host"], "lab");
+    assert_eq!(report["workspace"], dest.to_str().unwrap());
+    assert_eq!(report["repo_updated"], false);
+    assert_eq!(
+        report["written_files"],
+        json!(["hosts/lab.rb", ".gitignore"])
+    );
+    assert_eq!(
+        fs::read(&ignore).unwrap(),
+        b"# keep local rules\n*.log\n/.current/\n"
+    );
+    assert_eq!(
+        fs::metadata(&ignore).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert!(!root.join("xdg").exists());
+
+    let entry = dest.join("hosts/lab.rb");
+    fs::write(&entry, b"# existing host declaration\n").unwrap();
+    let report = init_report(&initialize(&dest), 4);
+    assert_eq!(report["written_files"], json!([]));
+    assert_eq!(fs::read(&entry).unwrap(), b"# existing host declaration\n");
+
+    let already_ignored = root.join("already-ignored");
+    fs::create_dir(&already_ignored).unwrap();
+    let existing = already_ignored.join(".gitignore");
+    fs::write(&existing, b"before\r\n/.current/\r\nafter").unwrap();
+    let unchanged = fs::metadata(&existing).unwrap().modified().unwrap();
+    let report = init_report(&initialize(&already_ignored), 0);
+    assert_eq!(report["written_files"], json!(["hosts/lab.rb"]));
+    assert_eq!(
+        fs::read(&existing).unwrap(),
+        b"before\r\n/.current/\r\nafter"
+    );
+    assert_eq!(
+        fs::metadata(&existing).unwrap().modified().unwrap(),
+        unchanged
+    );
+
+    let registry = root.join("registry");
+    fs::create_dir(&registry).unwrap();
+    fs::write(registry.join("hosts.rb"), b"# existing registry").unwrap();
+    init_report(&initialize(&registry), 4);
+    assert!(!registry.join("hosts").exists() && !registry.join(".gitignore").exists());
+    assert_eq!(
+        fs::read(registry.join("hosts.rb")).unwrap(),
+        b"# existing registry"
+    );
+
+    let linked = root.join("linked");
+    fs::create_dir(&linked).unwrap();
+    symlink(&ignore, linked.join(".gitignore")).unwrap();
+    init_report(&initialize(&linked), 4);
+    assert!(!linked.join("hosts").exists());
+    assert_eq!(fs::read_link(linked.join(".gitignore")).unwrap(), ignore);
+}
+
+#[test]
+fn concurrent_scaffolds_publish_a_single_host_entry_and_ignore_rule() {
+    let area = tempfile::tempdir().unwrap();
+    let dest = area.path().join("workspace");
+    let start = |host| {
+        dotm()
+            .current_dir(area.path())
+            .args(["init", "--new", "--json", "--host", host])
+            .arg(&dest)
+            .env("XDG_CONFIG_HOME", area.path().join("xdg"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = start("first");
+    let second = start("second");
+    let mut outputs = [
+        first.wait_with_output().unwrap(),
+        second.wait_with_output().unwrap(),
+    ];
+    outputs.sort_by_key(|output| output.status.code());
+    let success = init_report(&outputs[0], 0);
+    let rejected = init_report(&outputs[1], 4);
+    assert_eq!(rejected["written_files"], json!([]));
+    let host = success["host"].as_str().unwrap();
+    let entries: Vec<_> = fs::read_dir(dest.join("hosts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries, [dest.join(format!("hosts/{host}.rb"))]);
+    assert_eq!(fs::read(dest.join(".gitignore")).unwrap(), b"/.current/\n");
+    assert_eq!(fs::read_dir(dest).unwrap().count(), 2);
 }

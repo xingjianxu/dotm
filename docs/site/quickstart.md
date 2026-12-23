@@ -30,10 +30,13 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 dotm 通过一个普通的文件夹（通常用 Git 管理）存放你的所有配置。我们先建一个临时练习目录：
 
 ```bash
-mkdir ~/dotm-demo && cd ~/dotm-demo && mkdir -p hosts features/editor
+dotm init --new ~/dotm-demo
+cd ~/dotm-demo
+dotm check
+mkdir -p features/editor
 ```
 
-目录里只需要两类文件：
+脚手架生成主机入口和 `.gitignore`，练习还会用到以下目录。
 - **`features/`**：可复用的功能组合，例如开发工具集。
 - **`hosts/`**：每台主机的入口文件，用来决定这台机器要启用哪些 feature 和 module。
 
@@ -68,7 +71,7 @@ theme=<%= params[:theme] %>
 
 先运行 `dotm config` 查看本机使用的配置名。只有在没有预设或既有绑定时，dotm 才使用 `uname -n` 返回的完整主机名。以下示例假设本机尚未设置配置名，练习目录与演示文件也尚不存在。若已有配置，请在独立测试机上练习。
 
-执行下面命令，为当前机器生成主机配置：
+执行下面命令，替换当前主机入口中的注释示例。
 
 ```bash
 cat > "hosts/$(uname -n).rb" <<EOF
@@ -85,6 +88,7 @@ EOF
 
 ```text
 ~/dotm-demo/
+├── .gitignore
 ├── hosts/
 │   └── <你的主机名>.rb
 └── features/

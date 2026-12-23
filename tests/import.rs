@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use dotm::build::{self, ContentOrigin};
+use serde_json::{Value, json};
 
 #[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
@@ -658,6 +659,14 @@ fn tree_conflicts_leave_existing_resources_and_ruby_intact() {
     for collision in ["tree", "tree.dotm-tree.json"] {
         let other = repo.join("hosts/lab").join(collision);
         fs::create_dir(&other).unwrap();
+        let dry_run = import(&repo, &tree, &["hosts/lab.rb", "--dry-run", "--json"]);
+        let report = import_report(&dry_run, 4);
+        assert_eq!(report["dry_run"], true);
+        assert_eq!(report["written_files"], json!([]));
+        assert!(report["declaration"].is_null());
+        assert_eq!(fs::read_to_string(repo.join("hosts/lab.rb")).unwrap(), hand);
+        assert_eq!(fs::read(repo.join("hosts/lab/custom")).unwrap(), b"old");
+
         let result = import(&repo, &tree, &["hosts/lab.rb"]);
         assert_eq!(
             result.status.code(),
@@ -1521,4 +1530,117 @@ fn build_port_prescan_and_import_share_the_same_workspace_semantics() {
     );
     assert!(!import(&repo, &input, &[entry]).status.success());
     assert_eq!(fs::read_to_string(repo.join(entry)).unwrap(), updated);
+}
+
+fn import_report(output: &Output, code: i32) -> Value {
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    assert!(output.stdout.ends_with(b"\n"), "{output:?}");
+    assert!(
+        !output.stdout[..output.stdout.len() - 1].contains(&b'\n'),
+        "{output:?}"
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["command"], "import");
+    assert_eq!(report["exit_code"], code);
+    report
+}
+
+#[test]
+fn dry_run_reports_the_same_writes_as_import_without_touching_workspace() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let repo = root.join("repo");
+    let source = root.join("input.conf");
+    put(root, "input.conf", "fixture payload\n");
+    let original = "# keep this hand-written comment\n";
+    put(&repo, "hosts/lab.rb", original);
+
+    let entry = repo.join("hosts/lab.rb");
+    let import = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dotm"))
+            .current_dir(root)
+            .env("XDG_CONFIG_HOME", root.join("xdg"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env_remove("DOTM_WORKSPACE")
+            .arg("-C")
+            .arg(&repo)
+            .args(["import", "input.conf"])
+            .arg(&entry)
+            .args(["--as", "renamed.conf", "--json"])
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    let workspace_mtime = fs::metadata(&repo).unwrap().modified().unwrap();
+    let hosts_mtime = fs::metadata(repo.join("hosts"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let entry_mtime = fs::metadata(&entry).unwrap().modified().unwrap();
+    let preview = import_report(&import(&["--dry-run"]), 0);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["destination"], "hosts/lab.rb");
+    assert_eq!(preview["errors"], json!([]));
+    let files = preview["written_files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{preview}");
+    assert!(files.contains(&json!("hosts/lab.rb")));
+    assert!(files.contains(&json!("hosts/lab/renamed.conf")));
+    let declaration = preview["declaration"].as_str().unwrap();
+    assert!(
+        declaration.contains("source:") && declaration.contains("renamed.conf"),
+        "{preview}"
+    );
+    assert!(declaration.contains(source.to_str().unwrap()), "{preview}");
+    assert_eq!(fs::read_to_string(&entry).unwrap(), original);
+    assert_eq!(
+        fs::metadata(&entry).unwrap().modified().unwrap(),
+        entry_mtime
+    );
+    assert_eq!(
+        fs::metadata(&repo).unwrap().modified().unwrap(),
+        workspace_mtime
+    );
+    assert_eq!(
+        fs::metadata(repo.join("hosts"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        hosts_mtime
+    );
+    assert_eq!(fs::read_dir(&repo).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(repo.join("hosts")).unwrap().count(), 1);
+    assert!(!root.join("xdg").exists() && !root.join("cache").exists());
+
+    let actual = import_report(&import(&[]), 0);
+    assert_eq!(actual["dry_run"], false);
+    assert_eq!(actual["written_files"], preview["written_files"]);
+    assert_eq!(actual["declaration"], preview["declaration"]);
+    assert!(fs::read_to_string(&entry).unwrap().contains(declaration));
+    assert_eq!(
+        fs::read(repo.join("hosts/lab/renamed.conf")).unwrap(),
+        b"fixture payload\n"
+    );
+}
+
+#[test]
+fn missing_import_option_values_do_not_consume_dry_run() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let repo = root.join("repo");
+    put(root, "source/file", "fixture payload");
+    put(&repo, "hosts/lab.rb", "# existing");
+    let source = root.join("source");
+    for option in ["--as", "--exclude"] {
+        let output = import(
+            &repo,
+            &source,
+            &["hosts/lab.rb", option, "--dry-run", "--json"],
+        );
+        let report = import_report(&output, 2);
+        assert!(!report["errors"].as_array().unwrap().is_empty(), "{report}");
+        assert_eq!(fs::read_dir(&repo).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(repo.join("hosts")).unwrap().count(), 1);
+        assert_eq!(fs::read(repo.join("hosts/lab.rb")).unwrap(), b"# existing");
+    }
 }

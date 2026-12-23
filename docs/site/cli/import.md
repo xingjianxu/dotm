@@ -7,7 +7,7 @@
 ```text
 dotm import <LOCAL-PATH> <DESTINATION.RB> [--user <ACCOUNT>]
             [--as <RELATIVE-NAME> | --secret <WORKSPACE-PATH.AGE>]
-            [--exclude <PATTERN> ...]
+            [--exclude <PATTERN> ...] [--dry-run] [--json]
 ```
 
 ## 功能说明
@@ -27,11 +27,20 @@ dotm import <LOCAL-PATH> <DESTINATION.RB> [--user <ACCOUNT>]
 | `--as <RELATIVE-NAME>` | 选项 | 指定导入内容在工作区内的相对名称。与 `--secret` 互斥。 |
 | `--secret <WORKSPACE-PATH.AGE>` | 选项 | 将导入文件加密保存到指定的工作区相对 `.age` 路径。与 `--as`、`--exclude` 互斥。 |
 | `--exclude <PATTERN>` | 可重复选项 | 跳过匹配此模式的条目，可重复传入。与 `--secret` 互斥。 |
+| `--dry-run` | 开关 | 检查来源与目标并预览将写入的路径及 Ruby 声明。保留工作区文件。 |
+| `--json` | 开关 | 输出单个结构化报告。 |
+
+## 预演与 JSON {#preview}
+
+预演使用正式导入的来源读取、声明生成及冲突检查。报告列出将写入的配套文件及新增或修改的 Ruby 声明，工作区无写入。`-C` 可从工作区外选定工作区，相对参数仍从当前目录解析。
+
+JSON 包含 `schema_version: 1`、`command: "import"`、`dry_run`、`destination`、`written_files`、`declaration`、`exit_code` 和 `errors`。成功时 `destination` 是声明文件的工作区相对路径，`written_files` 列出实际写入或预演拟写入的相对文件路径。声明没有变化时 `declaration` 为 `null`。
 
 ## 使用示例
 
 ```bash
-# 导入系统级配置文件
+# 先预演，再导入系统级配置文件
+dotm import /etc/ssh/sshd_config modules/sshd.rb --dry-run --json
 dotm import /etc/ssh/sshd_config modules/sshd.rb
 
 # 导入用户目录并排除缓存文件

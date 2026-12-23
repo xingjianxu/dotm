@@ -379,7 +379,7 @@ complete -c __dotm_completion_context -n __dotm_at -a disk -d 'Provision local d
 complete -c __dotm_completion_context -n __dotm_at -a doctor -d 'Check the initiator and target environments'
 complete -c __dotm_completion_context -n __dotm_at -a env -d 'Inspect or use the deployed environment'
 complete -c __dotm_completion_context -n __dotm_at -a import -d 'Import a file, directory or symlink'
-complete -c __dotm_completion_context -n __dotm_at -a init -d 'Clone a configuration repository and initialize local state'
+complete -c __dotm_completion_context -n __dotm_at -a init -d 'Create a workspace or clone a configuration repository'
 complete -c __dotm_completion_context -n __dotm_at -a installer -d 'Build Arch installers and write disk images'
 complete -c __dotm_completion_context -n __dotm_at -a plan -d 'Preview configuration changes'
 complete -c __dotm_completion_context -n __dotm_at -a ports -d 'Show resolved host ports'
@@ -502,10 +502,20 @@ complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action_or_d
 complete -c __dotm_completion_context -n '__dotm_at env; or __dotm_at env exec' -a -- -d 'Start the program and its arguments'
 complete -c __dotm_completion_context -n '__dotm_command env; and not __dotm_action env export; and __dotm_seen --' -a '(__dotm_exec)'
 
-complete -c __dotm_completion_context -n '__dotm_command init; and __dotm_seen positional; and not __dotm_seen second-positional option-value; and __dotm_file_operand' -a '(__dotm_directories)'
+function __dotm_init_destination
+    if __dotm_seen --new
+        not __dotm_seen positional
+    else
+        __dotm_seen positional; and not __dotm_seen second-positional
+    end
+end
+complete -c __dotm_completion_context -n '__dotm_command init; and not __dotm_seen option-value; and __dotm_file_operand; and __dotm_init_destination' -a '(__dotm_directories)'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --new -i --identity --aur-user' -l new -d 'Create a local workspace'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init import; and not __dotm_seen --json' -l json -d 'Print JSON'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command import; and not __dotm_seen --dry-run' -l dry-run -d 'Preview the import without writing files'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Preset the local logical host'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --aur-user' -l aur-user -x -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")' -d 'Preset the non-root AUR build account'
-__dotm_path_option '__dotm_options; and __dotm_command init; and not __dotm_seen -- --identity' '' -l identity -d 'Import the workspace age private key'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --new --aur-user' -l aur-user -x -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")' -d 'Preset the non-root AUR build account'
+__dotm_path_option '__dotm_options; and __dotm_command init; and not __dotm_seen -- --new -i --identity' '' -s i -l identity -d 'Import the workspace age private key'
 
 complete -c __dotm_completion_context -n '__dotm_at repo; or __dotm_at repo push; or __dotm_at repo status; or __dotm_at repo pull' -s h -l help -d 'Show help'
 complete -c __dotm_completion_context -n '__dotm_at repo' -a status -d 'Show configuration repository status'

@@ -90,7 +90,7 @@ pub(super) enum Command {
         #[arg(long)]
         host_probe: bool,
     },
-    /// 克隆配置仓库到指定位置（默认 /etc/dotm）并完成初始化
+    /// 创建本地工作区或克隆配置仓库并初始化本机
     Init(init_cli::InitArgs),
     /// 将本地路径导入当前工作区
     Import(import_cli::ImportArgs),
