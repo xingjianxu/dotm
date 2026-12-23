@@ -30,7 +30,7 @@ file "~/dotm-demo.secret",
      mode: 0o600
 ```
 
-CLI 的密文路径相对于工作区根目录。`secret(...)` 的路径相对于调用所在的 Ruby 文件，因此示例读取同目录的 `hosts/demo.token.age`。也可以写 `secret("@/hosts/demo.token.age")` 从工作区根目录定位。示例将解密后的文件部署到 `alice` 的家目录。
+`dotm secret edit` 和 `dotm secret encrypt` 的密文路径相对于工作区根目录。示例中的 `secret("demo.token.age")` 从 `hosts/lab.rb` 所在目录读取 `hosts/demo.token.age`。也可以写 `secret("@/hosts/demo.token.age")` 从工作区根目录定位。示例将解密后的文件部署到 `alice` 的家目录。
 
 导出私钥时，在终端设置导出口令。通过受保护的通道把加密副本交给目标机管理员。
 
@@ -47,6 +47,12 @@ dotm apply --host lab
 
 `plan` 报告路径、属性和内容是否变化。目标端解密成功后，`apply` 将原始字节写入 `alice` 的文件。预览、日志和应用状态隐藏敏感内容。只有普通资源的部署无需读私钥。
 
+## 在模块和 feature 中引用密文 {#secret-paths}
+
+在主机的声明中向内置模块传入 `"./token.age"`，可引用放在该声明文件旁边的密文。工作区自定义单元也按同一规则处理参数。例如，把 `"./token.age"` 从 `hosts/lab/host.rb` 传入 feature，再原样转发给模块中的 `secret(params[:path])`，读取的是 `hosts/lab/token.age`。可用 `@/secrets/token.age` 显式引用工作区的共享密文。[PPPoE 两个相邻密文的示例](./builtin/modules/network/pppoe.md#录入口令和账号) · [Ruby API 路径说明](./ruby-api.md#敏感配置与密钥授权)
+
+相对路径可以包含 `..`，解析结果须留在工作区内。应使用实际的文件和目录，密文路径经过符号链接时构建会报错。
+
 ## 在模板中使用敏感项
 
 ```ruby
@@ -55,9 +61,18 @@ file "~/.config/app/token.env",
      mode: 0o600
 ```
 
-ERB 模板可用 `<%= secret("token.age") %>` 读取模板同目录的密文，也支持 `@/`。在 JSON 或 TOML 的值位置使用 `format: :json_string` 或 `format: :toml_string`，目标端会转义并加双引号。内置模块的敏感项参数使用带 `@/` 的路径，例如 `psk_secret: "@/hosts/demo.token.age"`。Ruby 字符串插值和对占位对象调用 `.strip`、`+` 等字符串方法会触发构建错误。[敏感占位符语法](./ruby-api.md#json-string-secret)
+ERB 模板可用 `<%= secret("token.age") %>` 读取模板同目录的密文，也支持 `@/`。把路径通过 `template("config.erb", token_path: "./token.age")` 传入模板时，用 `<%= secret(token_path) %>` 读取首次传入路径的声明文件旁边的密文。在 JSON 或 TOML 的值位置使用 `format: :json_string` 或 `format: :toml_string`，目标端会转义并加双引号。Ruby 字符串插值和对占位对象调用 `.strip`、`+` 等字符串方法会触发构建错误。[敏感占位符语法](./ruby-api.md#json-string-secret)
 
-PPPoE 模块通过 `password_secret:` 和 `username_secret:` 引用加密条目。目标端按 PPP 语法写入带引号的值。[PPPoE 凭据示例](./builtin/modules/network/pppoe.md#录入口令和账号)
+## 迁移相对于接收模块的旧路径 {#migrate-module-secret-paths}
+
+旧版可能会从接收路径的自定义模块目录读取密文。例如，`hosts/lab/host.rb` 将 `path: "./token.age"` 传给 `modules/backup/module.rb`，后者调用 `secret(params[:path])`。升级后该写法读取 `hosts/lab/token.age`。如果密文应继续保存在 `modules/backup/token.age`，在主机入口显式指定原位置。
+
+```ruby
+# hosts/lab/host.rb
+use_module "@/backup", path: "@/modules/backup/token.age"
+```
+
+迁移后用 `dotm check -H lab --build` 验证声明及密文引用。
 
 ## 升级按名称引用的工作区
 

@@ -24,8 +24,8 @@ use_module "network/pppoe",
 | `interface:` | String | **必填** | 承载 PPPoE 的已有以太网或 VLAN 接口，如 `"enp1s0"` 或 `"enp1s0.35"`。 |
 | `ifname:` | String | `"ppp0"` | PPP 虚拟接口名，不可与承载接口或已有接口重名。 |
 | `username:` | String / nil | 与 `username_secret:` 二选一 | 运营商提供的账号，写入 `user` 指令。 |
-| `username_secret:` | String / nil | 与 `username:` 二选一 | 账号的以 `@/` 为前缀的工作区 `.age` 路径。 |
-| `password_secret:` | String | **必填** | 密码的以 `@/` 为前缀的工作区 `.age` 路径，写入 `password` 指令。 |
+| `username_secret:` | String / nil | 与 `username:` 二选一 | 账号的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。 |
+| `password_secret:` | String | **必填** | 密码的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。解密后写入 `password` 指令。 |
 | `enabled:` | Boolean | `true` | 开机自动拨号并在普通应用时确保服务运行。设为 `false` 后停止服务并关闭自启，保留配置供手动启动。 |
 | `restart_on_change:` | Boolean | `false` | 拨号文件或实例 drop-in 内容变化时通过 `systemd.enable(..., try_restart_on:)` 自动执行 `systemctl try-restart` 重拨。默认由服务下次启动时读取配置。 |
 | `mtu:` / `mru:` | Integer | `1492` | PPP 发包上限和接收协商上限，范围 `128..1500`。启用 IPv6 时须至少为 1280。使用 1500 还需承载链路及运营商支持。 |

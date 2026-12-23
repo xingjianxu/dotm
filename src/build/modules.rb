@@ -1,5 +1,5 @@
 module Dotm
-  ModuleCall = Data.define(:site, :feature_calls, :parent, :parent_user, :arguments) do
+  ModuleCall = Data.define(:site, :feature_calls, :parent, :parent_user, :arguments, :workspace_callers) do
     def host?
       parent.nil? && feature_calls.empty?
     end
@@ -10,6 +10,24 @@ module Dotm
   end
 
   class Modules
+    # Only these built-in parameters denote ciphertext. A field name denotes
+    # the secret inside one :by_key entry, never arbitrary nested values.
+    SECRET_PARAMETERS = {
+      "builtin/ai/codex" => {api_key_secret: :path, chatgpt_auth_secret: :path},
+      "builtin/ai/pi" => {providers: "api_key_secret"},
+      "builtin/dev/gh" => {credentials: "token_secret"},
+      "builtin/dev/git" => {credentials: "token_secret"},
+      "builtin/network/dae" => {node_secrets: :path_list, subscription_secrets: :path_list},
+      "builtin/network/ddns-go" => {updates: "token_secret"},
+      "builtin/network/easytier" => {network_key_secret: :path},
+      "builtin/network/imnulogin" => {credentials_secret: :path, site_secret: :path},
+      "builtin/network/networkmanager" => {connections: "psk_secret"},
+      "builtin/network/pppoe" => {username_secret: :path, password_secret: :path},
+      "builtin/network/ssh" => {identity_secret: :path},
+      "builtin/network/xray" => {private_key_secret: :path, public_key_secret: :path,
+        uuid_secret: :path_list, short_id_secret: :path_list}
+    }.freeze
+
     def initialize(evaluation)
       @evaluation = evaluation
       @calls = Hash.new { |hash, key| hash[key] = [] }
@@ -112,14 +130,14 @@ module Dotm
       end
     end
 
-    def canonical_set(value, parameter)
+    def canonical_set(value, parameter, references: nil)
       return nil if nil.equal?(value)
 
       items = Array === value ? value : [value]
       unless !items.empty? && (items.all? { |v| String === v } || items.all? { |v| Symbol === v })
         raise EvaluationError, "#{parameter} requires a nonempty list of strings or symbols of one type"
       end
-      items.uniq.sort
+      SecretPath.unique(items, references: references).sort
     end
 
     def parameter(origin, calls, name, merge, site, unset)
@@ -127,25 +145,35 @@ module Dotm
         [call.arguments.fetch(name), call] if call.arguments.key?(name)
       end
       return unset if entries.empty?
-      return select(origin, name.inspect, entries, merge) unless merge == :by_key
+
+      shape = SECRET_PARAMETERS[origin[:name]]&.fetch(name, nil)
+      return select(origin, name.inspect, preferred(entries), merge, shape) unless merge == :by_key
 
       values = {}
       entries.each do |value, call|
         unless Hash === value && value.keys.all? { |key| String === key || Symbol === key }
           raise EvaluationError, "#{location(call.site)}: module #{origin[:name].inspect} parameter #{name.inspect} requires a map with string or symbol keys (#{location(site)})"
         end
-        value.each { |key, item| (values[key] ||= []) << [item, call] }
+        value.each { |key, item| (values[key] ||= []) << [item, call, key] }
       end
       values.keys.sort_by { |key| [key.class.name, key.to_s] }.to_h do |key|
-        [key, select(origin, "#{name.inspect}[#{key.inspect}]", values.fetch(key))]
+        candidates = preferred(values.fetch(key))
+        merged_key = combine_sources(candidates.map(&:last))
+        [merged_key, select(origin, "#{name.inspect}[#{key.inspect}]", candidates, nil, shape)]
       end
     end
 
     private
 
-    def select(origin, parameter, entries, merge = nil)
+    def preferred(entries)
       host_values = entries.select { |_, call| call.host? }
-      candidates = host_values.empty? ? entries : host_values
+      host_values.empty? ? entries : host_values
+    end
+
+    def select(origin, parameter, candidates, merge, secret_shape)
+      if secret_shape
+        candidates = candidates.map { |value, call| [normalize_secret(value, secret_shape, call.site), call] }
+      end
       if merge == :set
         candidates = candidates.map { |value, call| [canonical_set(value, parameter), call] }
       end
@@ -154,6 +182,46 @@ module Dotm
         sites = candidates.map { |_, call| location(call.site) }.uniq
         raise EvaluationError, "module #{origin[:name].inspect} (target user #{origin[:user].inspect}): conflicting parameter #{parameter} at #{sites.join(', ')}"
       end
+      combine_sources(candidates.map(&:first))
+    end
+
+    def combine_sources(values)
+      values.reduce { |combined, value| SecretPath.combine_sources(combined, value) }
+    end
+
+    def normalize_secret(value, shape, site)
+      case shape
+      when :path
+        normalize_secret_path(value, site)
+      when :path_list
+        return normalize_secret_path(value, site) unless Array === value
+
+        value.map { |item| normalize_secret_path(item, site) }
+      else
+        return value unless Hash === value
+
+        value.to_h do |key, item|
+          if (String === key || Symbol === key) && key.to_s == shape
+            item = normalize_secret_path(item, site)
+          end
+          [key, item]
+        end
+      end
+    end
+
+    def normalize_secret_path(value, site)
+      return value unless SecretPath.valid_reference?(value)
+
+      relative, origin = SecretPath.resolve_at(value, site)
+      canonical = "@/#{relative}"
+      return value if canonical == value
+
+      sources = SecretPath.sources(value)
+      normalized = SecretPath.with_sources(canonical, sources.empty? ? [origin] : sources)
+      value.frozen? ? normalized.freeze : normalized
+    rescue EvaluationError
+      # Preserve the module's own validation of the selected option, including
+      # role-dependent fields. The actual secret use emits the path diagnostic.
       value
     end
 
@@ -209,7 +277,7 @@ module Dotm
     def resolve_call_outputs(key)
       resolved = @calls.fetch(key).map do |call|
         args = call.arguments.transform_values { |value| resolve_output_value(value) }
-        ModuleCall.new(call.site, call.feature_calls, call.parent, call.parent_user, args)
+        ModuleCall.new(call.site, call.feature_calls, call.parent, call.parent_user, args, call.workspace_callers)
       end
       @calls[key] = resolved
     end

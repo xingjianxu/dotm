@@ -30,7 +30,7 @@ end
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `api_key_secret:` | `String` | **必填** | 工作区 以 `@/` 为前缀的工作区 `.age` 路径。目标端解密后填入原生 `apiKey`。禁止直接传入 `apiKey` 或 `headers`。 |
+| `api_key_secret:` | `String` | **必填** | API key 的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。目标端解密后填入原生 `apiKey`。禁止直接传入 `apiKey` 或 `headers`。 |
 | `name:` | `String` | 省略 | 服务商显示名。 |
 | `baseUrl:` | `String` | 省略 | API 根地址。使用 HTTPS，仅 `localhost`、`127.0.0.1` 和 `[::1]` 可用 HTTP。禁止 URL 用户信息、查询和片段。 |
 | `api:` | `String` | 省略 | Pi 的协议标识，例如 `"openai-completions"` 或 `"openai-responses"`。 |

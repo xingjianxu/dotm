@@ -97,7 +97,27 @@ use_module "network/pppoe",
 
 ### 录入口令和账号
 
-在已初始化密钥的工作区运行 `dotm secret edit secrets/broadband.password.age`，写入运营商提供的密码。账号也需要加密时，运行 `dotm secret edit secrets/broadband.username.age`，将示例中的 `username:` 改为 `username_secret: "@/secrets/broadband.username.age"`。密码轮换后重新应用；启用 `restart_on_change: true` 时会自动 `try-restart`，否则从控制台按需运行 `sudo systemctl restart ppp@pppoe.service`（或实际 `ppp@<name>.service`）以使用新凭据。
+在已初始化密钥的工作区，运行以下命令将账号和密码录入 `hosts/ros/host.rb` 旁的两个密文。命令参数以工作区根目录为基准。
+
+::: code-group
+
+~~~bash [录入凭据]
+dotm secret edit hosts/ros/pppoe.username.age
+dotm secret edit hosts/ros/pppoe.password.age
+~~~
+
+~~~ruby [hosts/ros/host.rb]
+use_module "network/pppoe",
+  interface: "enp1s0",
+  username_secret: "./pppoe.username.age",
+  password_secret: "./pppoe.password.age"
+~~~
+
+:::
+
+Ruby 声明中的相对路径以 `host.rb` 所在目录为基准。若如快速示例所示把密码放在工作区的 `secrets/` 目录，可继续使用 `password_secret: "@/secrets/broadband.password.age"`，录入时运行 `dotm secret edit secrets/broadband.password.age`。
+
+密码轮换后重新应用。启用 `restart_on_change: true` 时会自动 `try-restart`，否则从控制台按需运行 `sudo systemctl restart ppp@pppoe.service`（或实际 `ppp@<name>.service`）以使用新凭据。[密文路径规则](../../../secrets.md#secret-paths)
 
 ### 选择运营商 DNS 的使用方式
 

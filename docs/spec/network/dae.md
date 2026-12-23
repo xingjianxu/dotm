@@ -15,8 +15,8 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `package:` | `String \| nil` | `"dae"` | 安装 Arch 官方包 `dae` 和 `python`。传 `nil` 跳过本模块的全部包声明，目标机须自行提供相应程序和读取 `/etc/dae/config.dae` 的 `dae.service`。内置数据另有 Python 版本、服务重载和初始文件要求。 |
-| `node_secrets:` | `String \| Array<String> \| nil` | `nil` | 以 `@/` 为前缀的工作区 `.age` 路径。每项解密为一条 dae 节点 URI。 |
-| `subscription_secrets:` | `String \| Array<String> \| nil` | `nil` | 以 `@/` 为前缀的工作区 `.age` 路径。每项解密为一个 HTTPS 订阅 URL。 |
+| `node_secrets:` | `String \| Array<String> \| nil` | `nil` | 节点的 `.age` 密文路径。每项解密为一条 dae 节点 URI。 |
+| `subscription_secrets:` | `String \| Array<String> \| nil` | `nil` | 订阅的 `.age` 密文路径。每项解密为一个 HTTPS 订阅 URL。 |
 | `wan_interface:` | `:auto \| String \| Array<String \| :auto> \| nil` | `:auto` | 绑定 WAN 接口以代理本机流量。`:auto` 可与显式接口写在同一列表中，`nil` 关闭 WAN 绑定。 |
 | `lan_interface:` | `String \| Array<String> \| nil` | `nil` | 绑定一个或多个 LAN 接口以代理经由本机的下游流量。 |
 | `auto_config_kernel_parameter:` | `Boolean` | `false` | 允许 dae 自动配置转发等网关内核参数。 |
@@ -33,7 +33,7 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 
 ### 节点、订阅与接口
 
-- 至少声明一个节点或订阅。两个参数都接受单个带 `@/` 前缀的工作区 `.age` 路径或非空数组，按首次出现去重。每份密文保存一条节点或订阅 URL。
+- 至少声明一个节点或订阅。两个参数都接受单个 `.age` 路径或非空数组，支持相对路径及 `@/` 工作区路径，按解析后的路径和首次出现顺序去重。每份密文保存一条节点或订阅 URL。
 - 节点接受 `socks5://`、`http://`、`https://`、`ss://`、`ssr://`、`vmess://`、`vless://`、`trojan://`、`tuic://`、`juicity://`、`hysteria2://`、`hy2://`、`anytls://`、`shadowtls://` 的常见链接格式。订阅入口仅接受 `https://`。录入一个完整 URI，备注中的 Unicode 字符及空格须用 UTF-8 百分号编码。校验拒绝尾随换行之外的原始空白、控制字符、单引号、双引号、反斜杠、无效百分号转义以及链式节点。
 - 校验节点的服务器名称或 IP、端口及协议所需的 UUID 或认证字段。Shadowsocks、ShadowsocksR 和 VMess 的常见 Base64 链接还须能解出所需字段。端口范围为 `1..65535`，HTTP、HTTPS 和 Hysteria2 节点可省略端口。URI 中的 IPv6 地址用方括号包裹。
 - WAN 和 LAN 至少一侧启用。接口列表接受单个名称或非空数组，按首次出现去重。名称限 1–15 个 ASCII 字母、数字、下划线、点或连字符，排除 `.`、`..` 和 `auto`。同一字面接口不能出现在两侧。WAN 可写成 `[:auto, "ppp0"]`，在启动时自动探测默认路由，同时绑定稍后出现的拨号接口。确认自动检测出的接口与 LAN 分离。

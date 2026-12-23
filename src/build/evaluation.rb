@@ -113,7 +113,7 @@ module Dotm
 
         selected = connection.transform_keys(&:to_s).slice(*fields)
         if selected.key?("psk_secret")
-          selected["psk_secret"] = SecretPath.resolve(selected["psk_secret"])
+          selected["psk_secret"] = yield selected["psk_secret"]
         end
         @install_connections[name.to_s] = selected
       end

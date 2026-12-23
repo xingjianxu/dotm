@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use dotm::build::SecretFormat;
+use dotm::bundle::{BlobData, BlobFragment, VerifiedBundle};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -83,15 +85,19 @@ impl Workspace {
         self.run(&["build", "--host", "lab"])
     }
 
-    fn bundle_for(&self, host: &str) -> dotm::bundle::VerifiedBundle {
+    fn bundle_for(&self, host: &str) -> VerifiedBundle {
         let output = self.ok(&["build", "--json", "--host", host]);
         let info: dotm::bundle::BundleInfo = build_report::single_bundle(&output);
         let bytes = fs::read(info.path).unwrap();
         dotm::bundle::read_verified(&bytes, &info.sha256).unwrap()
     }
 
-    fn verified_bundle(&self) -> dotm::bundle::VerifiedBundle {
+    fn verified_bundle(&self) -> VerifiedBundle {
         self.bundle_for("lab")
+    }
+
+    fn seal(&self, path: &str, bytes: &[u8]) -> Vec<u8> {
+        age_fixture::seal_path(&self.path(""), path, bytes)
     }
 }
 
@@ -118,6 +124,50 @@ fn failure(output: Output, exit: i32, diagnostics: &[&str]) {
     }
     for stream in [&output.stdout, &output.stderr] {
         assert!(!stream.windows(SECRET.len()).any(|bytes| bytes == SECRET));
+    }
+}
+
+fn file_data<'a>(bundle: &'a VerifiedBundle, target: &str) -> &'a BlobData {
+    &bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|entry| entry.kind == "file" && entry.arguments[0] == target)
+        .unwrap_or_else(|| panic!("missing file {target}"))
+        .content
+        .as_ref()
+        .unwrap()
+        .data
+}
+
+fn assert_bundled_secrets(
+    bundle: &VerifiedBundle,
+    target: &str,
+    expected_format: SecretFormat,
+    expected: &[(&str, &[u8])],
+) {
+    let BlobData::Sensitive { secret_parts } = file_data(bundle, target) else {
+        panic!("expected sensitive file {target}");
+    };
+    let actual: Vec<_> = secret_parts
+        .iter()
+        .filter_map(|part| match part {
+            BlobFragment::Secret { blob, item, format } => {
+                assert_eq!(*format, expected_format);
+                Some((item.name.as_str(), blob))
+            }
+            BlobFragment::Literal { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        actual.iter().map(|(path, _)| *path).collect::<Vec<_>>(),
+        expected.iter().map(|(path, _)| *path).collect::<Vec<_>>()
+    );
+    for ((path, blob), (_, ciphertext)) in actual.into_iter().zip(expected) {
+        assert!(
+            bundle.blobs[blob] == *ciphertext,
+            "incorrect ciphertext for {path}"
+        );
     }
 }
 
@@ -298,6 +348,461 @@ use_module "@/local"
         let part = &file["content"]["secret_parts"][0];
         assert_eq!(&part["item"]["name"], path);
         assert_eq!(&bundle.blobs[part["blob"].as_str().unwrap()], ciphertext);
+    }
+}
+
+#[test]
+fn pppoe_resolves_credentials_beside_a_directory_host_and_merges_path_aliases() {
+    let site = Workspace::new();
+    site.key();
+    let host = "hosts/ros/host.rb";
+    let login_path = "hosts/ros/pppoe.username.age";
+    let password_path = "hosts/ros/pppoe.password.age";
+    let login = site.seal(login_path, b"synthetic-user");
+    let password = site.seal(password_path, SECRET);
+    let decoy = site.seal("pppoe.password.age", b"wrong directory");
+    let direct = r#"use_module "network/pppoe", interface: "enp1s0",
+  username_secret: "./pppoe.username.age", password_secret: "./pppoe.password.age"
+"#;
+    let verify = |bundle: &VerifiedBundle, expected_password: &[u8]| {
+        assert_bundled_secrets(
+            bundle,
+            "/etc/ppp/peers/pppoe",
+            SecretFormat::PppWord,
+            &[(login_path, &login), (password_path, expected_password)],
+        );
+        assert!(bundle.blobs.values().all(|blob| blob != &decoy));
+    };
+
+    site.put(host, direct);
+    verify(&site.bundle_for("ros"), &password);
+
+    site.put(
+        host,
+        format!(
+            r#"{direct}use_module "network/pppoe", username_secret: "@/{login_path}",
+  password_secret: "../ros/./pppoe.password.age"
+"#
+        ),
+    );
+    let first = site.bundle_for("ros");
+    verify(&first, &password);
+    assert_eq!(first.sha256(), site.bundle_for("ros").sha256());
+
+    let replacement = site.seal(password_path, b"synthetic replacement");
+    let rebuilt = site.bundle_for("ros");
+    assert_ne!(rebuilt.sha256(), first.sha256());
+    verify(&rebuilt, &replacement);
+}
+
+#[test]
+fn preserves_nested_secret_paths_from_split_files_and_defaults_through_erb() {
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        HOST_ENTRY,
+        r#"include_file "hosts/lab/wiring/credentials.rb""#,
+    );
+    site.put(
+        "hosts/lab/wiring/credentials.rb",
+        r#"use_feature "credentials", inputs: { accounts: [{ token: "./same.age" }] }"#,
+    );
+    site.put(
+        "features/credentials/feature.rb",
+        r#"param :inputs, required: true
+param :fallback, default: "./same.age"
+use_module "@/forward", inputs: params[:inputs], fallback: params[:fallback]
+"#,
+    );
+    site.put(
+        "modules/forward.rb",
+        r#"param :inputs, required: true
+param :fallback, required: true
+use_module "@/render", **params, derived: params[:fallback].sub("same", "derived")
+"#,
+    );
+    site.put(
+        "modules/render/module.rb",
+        r#"param :inputs, required: true
+param :fallback, required: true
+param :module_default, default: { token: "./same.age" }
+param :derived, required: true
+include_file "modules/render/pieces/files.rb"
+"#,
+    );
+    site.put(
+        "modules/render/pieces/files.rb",
+        r#"file "/tmp/credentials", content: template("credentials.erb", inputs: params[:inputs],
+  fallback: params[:fallback], module_default: params[:module_default],
+  local_path: "./local.age", derived: params[:derived])"#,
+    );
+    site.put(
+        "modules/render/pieces/credentials.erb",
+        r#"<%= secret(inputs[:accounts].first[:token]) %>
+<%= secret(fallback) %>
+<%= secret(module_default[:token]) %>
+<%= secret(local_path) %>
+<%= secret("./same.age") %>
+<%= secret(derived) %>
+"#,
+    );
+    let paths = [
+        "hosts/lab/wiring/same.age",
+        "features/credentials/same.age",
+        "modules/render/same.age",
+        "modules/render/pieces/local.age",
+        "modules/render/pieces/same.age",
+        "modules/derived.age",
+    ];
+    site.seal("modules/render/pieces/derived.age", b"template decoy");
+    let ciphertext = paths.map(|path| site.seal(path, path.as_bytes()));
+    let expected: Vec<_> = paths
+        .into_iter()
+        .zip(ciphertext.iter().map(Vec::as_slice))
+        .collect();
+    let bundle = site.verified_bundle();
+    assert_bundled_secrets(&bundle, "/tmp/credentials", SecretFormat::Raw, &expected);
+}
+
+#[test]
+fn secret_paths_from_module_outputs_keep_the_source_of_each_exported_value() {
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        HOST_ENTRY,
+        r#"use_module "@/consumer", paths: module_output("@/producer", :paths)
+use_module "@/producer", path: "./same.age"
+"#,
+    );
+    site.put(
+        "modules/producer/module.rb",
+        r#"param :path, required: true
+output :paths, ["./same.age", params[:path]]
+"#,
+    );
+    site.put(
+        "modules/consumer/module.rb",
+        r#"param :paths, required: true
+file "/tmp/exported-paths", content: concat(secret(params[:paths][0]), secret(params[:paths][1]))
+"#,
+    );
+    let producer = site.seal("modules/producer/same.age", b"producer");
+    let host = site.seal("hosts/same.age", b"host");
+    site.seal("modules/consumer/same.age", b"consumer decoy");
+    assert_bundled_secrets(
+        &site.verified_bundle(),
+        "/tmp/exported-paths",
+        SecretFormat::Raw,
+        &[
+            ("modules/producer/same.age", &producer),
+            ("hosts/same.age", &host),
+        ],
+    );
+}
+
+#[test]
+fn reports_ambiguous_relative_secret_sources_without_changing_plain_string_merging() {
+    let site = Workspace::new();
+    site.key();
+    site.put(HOST_ENTRY, "use_feature 'east'\nuse_feature 'west'\n");
+    for side in ["east", "west"] {
+        site.put(
+            &format!("features/{side}/feature.rb"),
+            r#"use_module "@/consumer", paths: { primary: "./same.age" }"#,
+        );
+        site.seal(&format!("features/{side}/same.age"), side.as_bytes());
+    }
+    site.seal("modules/same.age", b"module decoy");
+    let consumer = "modules/consumer.rb";
+    let parameter = "param :paths, merge: :by_key, required: true\n";
+    site.put(
+        consumer,
+        format!(
+            r#"{parameter}value = params[:paths][:primary]
+raise "expected ordinary String" unless value.instance_of?(String)
+file "/tmp/plain", content: value
+"#
+        ),
+    );
+    let bundle = site.verified_bundle();
+    let BlobData::Plain { blob } = file_data(&bundle, "/tmp/plain") else {
+        panic!("expected plain file");
+    };
+    assert_eq!(bundle.blobs[blob], b"./same.age");
+
+    site.put(
+        consumer,
+        format!(r#"{parameter}file "/tmp/ambiguous", content: secret(params[:paths][:primary])"#),
+    );
+    failure(
+        site.build(),
+        2,
+        &["same.age", "features/east", "features/west"],
+    );
+}
+
+#[test]
+fn validate_list_keeps_all_origins_of_equal_secret_paths() {
+    let site = Workspace::new();
+    site.key();
+    for side in ["east", "west"] {
+        site.seal(&format!("modules/{side}/same.age"), side.as_bytes());
+    }
+    site.seal("modules/same.age", b"consumer decoy");
+    let mut regressions = Vec::new();
+    for (value, path) in [
+        (r#""./same.age""#, "item"),
+        (r#"{token: "./same.age"}"#, "item[:token]"),
+        (r#"["./same.age"]"#, "item.first"),
+    ] {
+        for side in ["east", "west"] {
+            site.put(
+                &format!("modules/{side}/module.rb"),
+                format!("output :path, {value}\n"),
+            );
+        }
+        site.put(
+            "modules/consumer.rb",
+            format!(
+                r#"param :paths, required: true
+paths = validate.list(params[:paths], "paths") do |item, label|
+  validate.secret_name({path}, label)
+  item
+end
+file "/tmp/validated", content: concat(*paths.map {{ |item| secret({path}) }})
+"#
+            ),
+        );
+
+        let results = [["east", "west"], ["west", "east"]].map(|[first, second]| {
+            site.put(
+                HOST_ENTRY,
+                format!(
+                    r#"use_module "@/consumer", paths: [module_output("@/{first}", :path), module_output("@/{second}", :path)]
+use_module "@/east"
+use_module "@/west"
+"#
+                ),
+            );
+            let output = site.build();
+            let diagnostic = if output.status.success() {
+                let bundle = site.verified_bundle();
+                let BlobData::Sensitive { secret_parts } = file_data(&bundle, "/tmp/validated")
+                else {
+                    panic!("expected a sensitive file");
+                };
+                let paths: Vec<_> = secret_parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        BlobFragment::Secret { item, .. } => Some(item.name.as_str()),
+                        BlobFragment::Literal { .. } => None,
+                    })
+                    .collect();
+                format!("unexpectedly bundled {paths:?}")
+            } else {
+                String::from_utf8(output.stderr).unwrap()
+            };
+            (output.status.code(), diagnostic)
+        });
+        if results[0] != results[1]
+            || results[0].0 != Some(2)
+            || ![
+                "ambiguous secret",
+                "modules/east/same.age",
+                "modules/west/same.age",
+            ]
+            .iter()
+            .all(|part| results[0].1.contains(part))
+        {
+            regressions.push((value, results));
+        }
+    }
+    assert!(
+        regressions.is_empty(),
+        "expected the same ambiguity in east/west and west/east order: {regressions:#?}"
+    );
+}
+
+#[test]
+fn a_new_hash_string_key_takes_its_origin_from_the_forwarding_feature() {
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        HOST_ENTRY,
+        r#"use_feature "forward", path: String.new("./same.age")"#,
+    );
+    site.put(
+        "features/forward/feature.rb",
+        r#"param :path, required: true
+use_feature "consume", paths: { params[:path] => true }
+"#,
+    );
+    site.put(
+        "features/consume/feature.rb",
+        r#"param :paths, required: true
+file "/tmp/from-key", content: secret(params[:paths].keys.first)
+"#,
+    );
+    site.seal("hosts/same.age", b"original path decoy");
+    let expected = site.seal("features/forward/same.age", SECRET);
+    site.seal("features/consume/same.age", b"consuming feature decoy");
+    assert_bundled_secrets(
+        &site.verified_bundle(),
+        "/tmp/from-key",
+        SecretFormat::Raw,
+        &[("features/forward/same.age", &expected)],
+    );
+}
+
+#[test]
+fn forwarding_a_hash_preserves_the_origin_of_its_existing_string_key() {
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        HOST_ENTRY,
+        r#"use_feature "forward", paths: { String.new("./same.age") => true }"#,
+    );
+    site.put(
+        "features/forward/feature.rb",
+        r#"param :paths, required: true
+use_feature "consume", paths: params[:paths]
+"#,
+    );
+    site.put(
+        "features/consume/feature.rb",
+        r#"param :paths, required: true
+file "/tmp/from-key", content: secret(params[:paths].keys.first)
+"#,
+    );
+    let expected = site.seal("hosts/same.age", SECRET);
+    site.seal("features/forward/same.age", b"forwarding feature decoy");
+    site.seal("features/consume/same.age", b"consuming feature decoy");
+    assert_bundled_secrets(
+        &site.verified_bundle(),
+        "/tmp/from-key",
+        SecretFormat::Raw,
+        &[("hosts/same.age", &expected)],
+    );
+}
+
+#[test]
+fn identical_frozen_literals_keep_their_own_secret_origins() {
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        HOST_ENTRY,
+        "# frozen_string_literal: true\nuse_feature 'frozen', path: './same.age'\n",
+    );
+    site.put(
+        "features/frozen/feature.rb",
+        r#"# frozen_string_literal: true
+param :path, required: true
+file '/tmp/from-parameter', content: secret(params[:path])
+file '/tmp/from-literal', content: secret('./same.age')
+"#,
+    );
+    let bundle_paths = [
+        ("/tmp/from-parameter", "hosts/same.age"),
+        ("/tmp/from-literal", "features/frozen/same.age"),
+    ];
+    let ciphertext = bundle_paths.map(|(_, path)| site.seal(path, path.as_bytes()));
+    let bundle = site.verified_bundle();
+    for ((target, path), bytes) in bundle_paths.into_iter().zip(&ciphertext) {
+        assert_bundled_secrets(&bundle, target, SecretFormat::Raw, &[(path, bytes)]);
+    }
+}
+
+#[test]
+fn restoring_a_mutated_secret_path_does_not_restore_its_previous_origin() {
+    let site = Workspace::new();
+    site.key();
+    site.put(HOST_ENTRY, r#"use_feature "change", path: "./same.age""#);
+    site.put(
+        "features/change/feature.rb",
+        r#"param :path, required: true
+path = params[:path]
+path.replace("./changed.age")
+validate.secret_name(path, "path")
+path.replace("./same.age")
+file "/tmp/restored", content: secret(path)
+"#,
+    );
+    site.seal("hosts/same.age", b"stale origin");
+    let expected = site.seal("features/change/same.age", SECRET);
+    assert_bundled_secrets(
+        &site.verified_bundle(),
+        "/tmp/restored",
+        SecretFormat::Raw,
+        &[("features/change/same.age", &expected)],
+    );
+}
+
+#[test]
+fn ordinary_feature_arguments_preserve_array_mutation_and_identity_keys() {
+    let site = Workspace::new();
+    site.put(
+        HOST_ENTRY,
+        r#"items = ["./ordinary.age", "@/log.age".freeze]
+key = String.new("./key.age")
+index = {}.compare_by_identity
+index[key] = "first"
+index[String.new(key)] = "second"
+observed = []
+use_feature "observe", items: items, index: index, key: key, observed: observed
+file "/tmp/plain-ruby", content: (items + observed).join("|")
+"#,
+    );
+    site.put(
+        "features/observe.rb",
+        r#"param :items, required: true
+param :index, required: true
+param :key, required: true
+param :observed, required: true
+params[:items].first << ".edited"
+params[:items] << "added"
+index = params[:index]
+params[:observed].push(index.compare_by_identity?, index.keys.size, index[params[:key]])
+"#,
+    );
+    let bundle = site.verified_bundle();
+    let BlobData::Plain { blob } = file_data(&bundle, "/tmp/plain-ruby") else {
+        panic!("expected plain file");
+    };
+    assert_eq!(
+        std::str::from_utf8(&bundle.blobs[blob]).unwrap(),
+        "./ordinary.age.edited|@/log.age|added|true|2|first"
+    );
+}
+
+#[test]
+fn forwarded_secret_paths_cannot_escape_fall_back_or_follow_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let site = Workspace::new();
+    site.key();
+    site.put(
+        "modules/consumer/module.rb",
+        r#"param :path, required: true
+file "/tmp/credential", content: secret(params[:path])
+"#,
+    );
+    site.seal("outside.age", b"inside module's old resolution");
+    site.seal("modules/consumer/missing.age", b"wrong directory");
+    let referent = "modules/consumer/link.age";
+    site.seal(referent, b"symlink destination");
+    symlink(site.path(referent), site.path("hosts/link.age")).unwrap();
+    for (path, code, diagnostic) in [
+        ("../../outside.age", 2, "outside.age"),
+        ("/absolute.age", 2, "absolute.age"),
+        ("../.git/private.age", 2, ".git"),
+        ("./missing.age", 4, "hosts/missing.age"),
+        ("./link.age", 4, "hosts/link.age"),
+    ] {
+        site.put(
+            HOST_ENTRY,
+            format!(r#"use_module "@/consumer", path: {path:?}"#),
+        );
+        failure(site.build(), code, &[diagnostic]);
     }
 }
 

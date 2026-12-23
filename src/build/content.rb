@@ -118,7 +118,7 @@ module Dotm
     end
   end
 
-  def self.string_keyed_entries(value, label, case_insensitive:)
+  def self.string_keyed_entries(value, label, case_insensitive:, references: nil)
     raise EvaluationError, "#{label} must be a Hash" unless Hash === value
 
     value.each_with_object({}) do |(key, item), entries|
@@ -130,6 +130,10 @@ module Dotm
       name = yield name if block_given?
       raise EvaluationError, "#{label} has duplicate key #{name.inspect}" if entries.key?(name)
 
+      if !name.frozen? && (name.equal?(key) || block_given?)
+        locations = SecretPath.sources(name, references: references)
+        name = SecretPath.with_sources(name, locations).freeze unless locations.empty?
+      end
       entries[name] = item
     end
   end
@@ -139,7 +143,7 @@ module Dotm
 
     module_function
 
-    def normalize(value, label, allow_secret: false, ancestors: [])
+    def normalize(value, label, allow_secret: false, ancestors: [], references: nil)
       case value
       when Hash, Array
         depth = ancestors.length + 1
@@ -149,15 +153,15 @@ module Dotm
         raise EvaluationError, "#{label} cannot contain circular values" if ancestors.include?(id)
 
         nested = ancestors + [id]
-        normalize_item = ->(item) { normalize(item, label, allow_secret: allow_secret, ancestors: nested) }
+        normalize_item = ->(item) { normalize(item, label, allow_secret: allow_secret, ancestors: nested, references: references) }
         if Hash === value
-          entries = Dotm.string_keyed_entries(value, label, case_insensitive: false) { |key| utf8(key, label) }
+          entries = Dotm.string_keyed_entries(value, label, case_insensitive: false) { |key| utf8(key, label, references) }
           entries.transform_values(&normalize_item)
         else
           value.map(&normalize_item)
         end
       when String
-        utf8(value, label)
+        utf8(value, label, references)
       when Integer, TrueClass, FalseClass, NilClass
         value
       when Float
@@ -182,11 +186,12 @@ module Dotm
       end
     end
 
-    def utf8(value, label)
+    def utf8(value, label, references)
       text = value.encode(Encoding::UTF_8)
       raise EvaluationError, "#{label} requires valid UTF-8 text" unless text.valid_encoding?
 
-      text
+      sources = SecretPath.sources(value, references: references)
+      sources.empty? ? text : SecretPath.with_sources(text, sources)
     rescue EncodingError
       raise EvaluationError, "#{label} requires valid UTF-8 text"
     end

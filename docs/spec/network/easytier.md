@@ -19,7 +19,7 @@ use_module "network/easytier",
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `network_name:` | `String` | **必填** | 组网名称。接受 1–64 个 ASCII 字母、数字、点、下划线或连字符，首字符须为字母或数字。 |
-| `network_key_secret:` | `String` | **必填** | 以 `@/` 为前缀的工作区 `.age` 路径。组网成员使用相同的密钥，由目标机解密为 TOML 的 `network_secret`。 |
+| `network_key_secret:` | `String` | **必填** | 组网密钥的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。组网成员使用相同的密钥，由目标机解密为 TOML 的 `network_secret`。 |
 | `ipv4:` | `String \| nil` | `nil` | 虚拟网卡的静态 IPv4 地址，支持 `/1` 至 `/31`，省略前缀按 `/24`。 |
 | `dhcp:` | `Boolean` | 由 `ipv4:` 决定 | 省略静态地址时默认由 EasyTier 分配地址。显式传 `false` 时须提供静态地址。静态地址与 `true` 互斥。 |
 | `peers:` | `String \| Array<String> \| nil` | `nil` | 初始对等节点，按首见顺序去重。可用 `nil` 清空继承值。 |

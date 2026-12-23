@@ -414,7 +414,7 @@ fn merges_one_system_instance_and_resolves_feature_conflicts_at_the_host() {
 fn preserves_secret_source_order_and_places_extra_lines_at_the_end_of_global() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    let common = "node_secrets: ['@/secrets/second.node.age', '@/secrets/first.node.age', '@/secrets/second.node.age'], subscription_secrets: ['@/secrets/second.sub.age', '@/secrets/first.sub.age', '@/secrets/second.sub.age'], wan_interface: 'wan0', lan_interface: 'lan0', policy: :random, log_level: :error";
+    let common = "node_secrets: ['../secrets/second.node.age', '@/secrets/first.node.age', '@/secrets/./second.node.age'], subscription_secrets: ['@/secrets/second.sub.age', '../secrets/first.sub.age', '../secrets/second.sub.age'], wan_interface: 'wan0', lan_interface: 'lan0', policy: :random, log_level: :error";
     let lines = [
         "# health check timing",
         "",

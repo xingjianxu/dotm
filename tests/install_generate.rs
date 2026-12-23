@@ -1552,11 +1552,18 @@ fn rejects_conflicting_or_mismatched_installer_identity_options() {
 fn livecd_secret_preflight_without_installed_age_or_dotm() {
     assert!(env::var_os("DOTM_INSTALL_AGE_PACKAGE").is_some());
     let site = Workspace::new();
-    site.host(
-        r#"disable_cache!
-use_module 'network/networkmanager', connections: {
-  labwireless: { type: :wifi, ssid: 'test-213', psk_secret: '@/secrets/wifi.lab.age' }
+    site.host("disable_cache!\ninclude_file 'hosts/lab/network/wifi.rb'");
+    site.put(
+        "repo/hosts/lab/network/wifi.rb",
+        r#"use_feature 'wifi', connections: {
+  labwireless: { type: :wifi, ssid: 'test-213', psk_secret: './wifi.lab.age' }
 }"#,
+    );
+    site.put(
+        "repo/features/wifi.rb",
+        r#"param :connections, required: true
+use_module 'network/networkmanager', connections: params[:connections]
+"#,
     );
     site.put(
         "repo/hosts/other.rb",
@@ -1564,7 +1571,9 @@ use_module 'network/networkmanager', connections: {
     );
     let identity = site.path("identity.txt");
     age_fixture::workspace_identity(&site.path("repo"), &identity);
-    let selected = age_fixture::seal(&site.path("repo"), "wifi.lab", WIFI_PSK);
+    let wifi_path = "hosts/lab/network/wifi.lab.age";
+    let selected = age_fixture::seal_path(&site.path("repo"), wifi_path, WIFI_PSK);
+    let decoy = age_fixture::seal_path(&site.path("repo"), "features/wifi.lab.age", b"wrong-psk");
     let other = age_fixture::seal(&site.path("repo"), "other", b"synthetic-other-secret");
     let unused = age_fixture::seal(
         &site.path("repo"),
@@ -1592,11 +1601,11 @@ use_module 'network/networkmanager', connections: {
         configuration
             .blobs
             .values()
-            .all(|bytes| bytes != &other && bytes != &unused)
+            .all(|bytes| bytes != &other && bytes != &unused && bytes != &decoy)
     );
     assert_eq!(
         manifest["secret_blobs"],
-        serde_json::json!({"secrets/wifi.lab.age": format!("{:x}", Sha256::digest(&selected))})
+        serde_json::json!({ (wifi_path): format!("{:x}", Sha256::digest(&selected)) })
     );
     let requirements: Value =
         serde_json::from_slice(&payload(&script, "requirements.json").unwrap()).unwrap();
@@ -1638,7 +1647,7 @@ use_module 'network/networkmanager', connections: {
     fs::set_permissions(&multiple, fs::Permissions::from_mode(0o600)).unwrap();
     failure(
         site.plan(&["--identity", multiple.to_str().unwrap()]),
-        "恰好包含一个",
+        "需要且仅需要一把原生 age 私钥",
     );
     let identity_path = identity.to_str().unwrap();
     let report = success(site.plan(&["--identity", identity_path]));

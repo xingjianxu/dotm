@@ -40,7 +40,7 @@ use_module "dev/git", name: "Alice", email: "alice@example.org"
 
 ### 凭据文件
 
-`credentials:` 每个主机名对应一个账户，必须提供非空单行 `username:` 和 `token_secret:`。`token_secret:` 为工作区 以 `@/` 为前缀的工作区 `.age` 路径。用户名和 token 按 Git URL 用户信息的规则进行百分号编码。目标账号的远端 URL 使用小写主机名，并省略端口。
+`credentials:` 每个主机名对应一个账户，必须提供非空单行 `username:` 和 `token_secret:`。`token_secret:` 引用令牌密文，支持相对 `.age` 路径或 `@/` 工作区路径。用户名和 token 按 Git URL 用户信息的规则进行百分号编码。目标账号的远端 URL 使用小写主机名，并省略端口。
 
 两种映射的键均接受 String 或 Symbol，大小写变体和 String/Symbol 同名键视为冲突。用原键及 `nil` 取消继承项。`credential_helpers:` 的 `nil` 撤回助手声明，`:none` 则令 Git 清空已读取的助手。
 

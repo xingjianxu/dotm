@@ -69,6 +69,8 @@ use_feature "development", git: { editor: "hx", default_branch: "main" }
 
 整组开放时，feature 文档须写明参数对应的 module，并链接其参数说明，例如 [`dev/git` 参数](dev/git.md#参数与逃生舱)。合并多个调用的细则见 [module 参数合并规则](#modules)。
 
+通过具名参数或 `**` 转发密文路径时，直接转发的参数保留首次传入时的来源，包括嵌套数组或映射中的路径。见[密文路径与来源](secrets.md#secret-paths)。
+
 #### 上下文与作用域规则
 
 | 语法 | 作用 |
@@ -137,7 +139,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
   - `validate.hostname(value, label)`：校验单个纯主机名/域名（同 `validate.domain`）或合法裸 IPv6 地址（同 `validate.ip`），拒绝端口、注释标记与空白/分隔符。
   - `validate.domain(value, label)`：校验点分 ASCII 域名。
   - `validate.unix_name(value, label)`：校验 `\A[a-z_][a-z0-9_-]*\$?\z`。
-  - `validate.secret_name(value, label)`：校验 `.age` 密文引用的路径语法。工作区根目录前缀为 `@/`。
+  - `validate.secret_name(value, label)`：校验 `.age` 密文引用路径，支持相对路径与工作区根目录前缀 `@/`。
   - `validate.bool(value, label)`：校验严格布尔值 `true` 或 `false`。
   - `validate.enum(value, allowed, label)`：按 `eql?` 严格校验取值属于 `allowed` 非空数组。
   - `validate.list(value, label, allow_single: false, allow_empty: false, uniq: true) { |item, item_label| ... }`：按需接受单个值或数组，逐项执行块内校验并可选按首次出现去重。
@@ -249,7 +251,9 @@ ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`
 
 `secret(...)` 在发起端返回一个不透明的占位对象，可直接放入 `<%= ... %>`、`content:`、`concat(...)` 或 `json_content(...)`（需配合 `format: :json_string`）。以上用法均由目标端解密。禁止对该占位对象调用任何字符串方法（如 `.strip`、`+`）或将其塞入普通 Ruby 字符串插值；触发时在构建阶段立即报错并指出声明位置。
 
-`secret(path, format: :raw | :json_string | :toml_string | :url_userinfo | :nm_psk | :ppp_word)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token.age", format: :json_string) %>}`，占位符无需再加双引号。`format: :toml_string` 使用相同的 UTF-8 检查和尾随 CR/LF 处理，输出完整的 TOML 1.0 基本字符串，供 `concat(...)` 或 ERB 在值位置写入。`format: :url_userinfo` 在目标端执行同样的 UTF-8 检查和尾随 CR/LF 处理，拒绝空文本或剩余控制字符，将非 RFC 3986 非保留字符的 UTF-8 字节编码为大写 `%HH`。可用于 `concat(...)` 或 ERB 中 URL 的单个用户名或密码组件。`format: :nm_psk` 在目标端去除尾随 CR/LF，接受 8–63 字节的可打印 ASCII 口令或 64 字节十六进制密钥，再转义为 NetworkManager keyfile 的 `psk=` 值。`format: :ppp_word` 校验 UTF-8 并去除尾随 CR/LF，接受 1–255 字节且没有控制字符的文本，转义双引号和反斜杠后写为含外层双引号的单个 PPP 配置词。密文从实际调用 `secret(...)` 的 Ruby 或 ERB 文件所在目录解析。`@/` 以工作区根目录为基准，内置模块的敏感项参数使用这个前缀。格式仅影响目标端渲染。[age 敏感配置与密钥](secrets.md#secrets)
+`secret(path, format: :raw | :json_string | :toml_string | :url_userinfo | :nm_psk | :ppp_word)` 默认使用 `:raw`，逐字节填入解密结果。`format: :json_string` 在目标端校验 UTF-8、去除尾随的 `\r` 和 `\n`，再填入含双引号及必要转义的完整 JSON 字符串字面量。ERB 可写成 `{"token": <%= secret("app.token.age", format: :json_string) %>}`，占位符无需再加双引号。`format: :toml_string` 使用相同的 UTF-8 检查和尾随 CR/LF 处理，输出完整的 TOML 1.0 基本字符串，供 `concat(...)` 或 ERB 在值位置写入。`format: :url_userinfo` 在目标端执行同样的 UTF-8 检查和尾随 CR/LF 处理，拒绝空文本或剩余控制字符，将非 RFC 3986 非保留字符的 UTF-8 字节编码为大写 `%HH`。可用于 `concat(...)` 或 ERB 中 URL 的单个用户名或密码组件。`format: :nm_psk` 在目标端去除尾随 CR/LF，接受 8–63 字节的可打印 ASCII 口令或 64 字节十六进制密钥，再转义为 NetworkManager keyfile 的 `psk=` 值。`format: :ppp_word` 校验 UTF-8 并去除尾随 CR/LF，接受 1–255 字节且没有控制字符的文本，转义双引号和反斜杠后写为含外层双引号的单个 PPP 配置词。格式仅影响目标端渲染。
+
+直接引用的相对路径以实际调用 `secret(...)` 的工作区 Ruby 或 ERB 文件为基准。feature、module 和模板接收并直接使用的路径参数以首次传入的工作区声明文件为基准。`@/` 显式以工作区根目录为基准。内置模块的密文参数适用同一套规则。见[密文路径与来源](secrets.md#secret-paths)。
 
 目标路径中的 `~` 在目标端按对应账号的实际家目录展开。若既未设置 `default_user` 也不在 `for_user` 块内（或处于 `for_system` 块内），声明以 `~` 开头的目标路径必须在构建阶段报错，绝不默认展开为 `root` 家目录。`symlink` 的 `to` 按原值保留，包括相对路径。`file`、`directory`、`symlink` 仅接受显式定义的关键字参数（`mode`、`owner`、`group` 等），未知关键字与非法属性值在构建阶段立即报错。用户配置默认归目标用户；已有资源的其他未声明属性保持原样。
 
