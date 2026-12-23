@@ -68,7 +68,7 @@ prepare_release() {
         [[ -z $(git -C "$repo" ls-files --others --exclude-standard -- "${product_paths[@]}") ]] ||
         die 'the working tree product files differ from the selected signed product SHA'
 
-    for file in verified.json verified-index.json trusted-root.jsonl; do
+    for file in verified.json verified-index.json; do
         [[ -s $supplied/$file ]] || die "verified release file is missing: $file"
         cp -- "$supplied/$file" "$release_dir/$file"
     done
@@ -77,13 +77,13 @@ prepare_release() {
     package=$release_dir/${packages[0]##*/}
     cp -- "${packages[0]}" "$package"
     timeout 180 bash "$channel" verify latest "$release_dir/verified-index.json" \
-        --trusted-root "$release_dir/trusted-root.jsonl" --require install-apply-v1 \
+        --require install-apply-v1 \
         --require installed-workspace \
         --package "$package" > "$report/release.json"
     cmp -s <(jq -S . "$release_dir/verified.json") <(jq -S . "$report/release.json") ||
-        die 'verified.json differs from the verified attestation'
+        die 'verified.json differs from the verified release manifest'
     commit=$(jq -er .git_sha "$report/release.json")
-    [[ $commit == "$DOTM_LIVECD_PRODUCT_SHA" ]] || die 'attested package Git SHA differs from the selected product SHA'
+    [[ $commit == "$DOTM_LIVECD_PRODUCT_SHA" ]] || die 'release package Git SHA differs from the selected product SHA'
     expected_version=$(jq -er '"\(.version)-\(.pkgrel)"' "$report/release.json")
     package_sha=$(jq -er .sha256 "$report/release.json")
     manifest_name="dotm-$expected_version-x86_64.pkg.tar.zst"
@@ -357,7 +357,7 @@ run_case() {
         case_stage=channel
         # The installed system is compared against the pinned package too,
         # so a subsequent channel advance cannot pass this run.
-        timeout 180 bash "$channel" resolve latest --trusted-root "$release_dir/trusted-root.jsonl" \
+        timeout 180 bash "$channel" resolve latest \
             --require install-apply-v1 --require installed-workspace > "$case_path/current-latest.json"
         cmp -s <(jq -S . "$report/release.json") <(jq -S . "$case_path/current-latest.json") ||
             die 'online channel advanced away from the pinned build'

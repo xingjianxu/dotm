@@ -1098,7 +1098,7 @@ pub(super) fn prepare_resources(
         resolve.args(["--require", capability.as_str().unwrap()]);
     }
     let selected = resolve.stderr(Stdio::inherit()).output()?;
-    checked(selected.status, "select and attest dotm release")?;
+    checked(selected.status, "select and verify dotm release")?;
     let selected: Value = serde_json::from_slice(&selected.stdout)?;
     let url = selected["url"]
         .as_str()
@@ -1118,7 +1118,7 @@ pub(super) fn prepare_resources(
     download(url, &package)?;
     if selected["sha256"] != file_sha256(&package)? {
         return Err(io::Error::other(
-            "downloaded dotm package SHA-256 differs from attested release",
+            "downloaded dotm package SHA-256 differs from release manifest",
         ));
     }
     write_json(&input.join("dotm.json"), &selected)?;

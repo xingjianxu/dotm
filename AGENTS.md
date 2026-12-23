@@ -32,7 +32,7 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 
 - 基本用法见 [README.md](README.md)。详细用法、示例和 Ruby API 维护在本仓库的 [VitePress 文档源码](docs/site/)，通过 [dotm 用户文档站](https://xingjianxu.github.io/dotm/) 发布。
 - 改动安装、部署、命令、配置声明或示例时，在同一个 PR 更新 `docs/site/` 下受影响的页面，在原 Issue 记录已核对的页面。
-- 在仓库根目录使用 Node.js 24，运行 `npm --prefix docs/site ci` 安装锁定依赖，运行 `npm --prefix docs/site run dev` 在 `http://localhost:5173/dotm/` 预览，提交前运行 `npm --prefix docs/site run build` 核对构建。GitHub Actions 会将默认分支的构建发布到 GitHub Pages。
+- 在仓库根目录运行 `npm --prefix docs/site ci` 安装锁定依赖，运行 `npm --prefix docs/site run dev` 在 `http://localhost:5173/dotm/` 预览，提交前运行 `npm --prefix docs/site run build` 核对构建。默认分支文档通过 `scripts/release/deploy-docs.sh` 推送至 `gh-pages` 分支，由 GitHub Pages 直接托管。
 
 ## 工具链与安装位置
 
@@ -61,4 +61,4 @@ NixOS 开发机上可用 `nix profile add` 给当前账号补齐缺少的工具�
 
 ## 本地交付
 
-dotm 开发任务合入后，从实际合并提交在本地 Arch 环境用 `makepkg` 构建原生包，经已有部署入口安装到 `dotm-manual`。在客体内核对包版本、安装文件和任务涉及的实际入口，记录提交、包摘要和验证结果后再结项。每次任务结项收尾时，除用户明确要求提前停止外，必须完成合并、推送、删除已合并的远端分支、关单，并执行 `git fetch origin` 将本地默认分支与工作区同步到最新 `origin`。虚拟机连接与部署入口见 `/data/dotm/manual/README.md`。GitHub 发布与定时部署继续按各自流程运行。
+dotm 开发任务合入后，从实际合并提交运行 `scripts/release/publish.sh refs/heads/master` 在本地 Arch 容器用 `makepkg` 构建原生包、执行冒烟测试并上传到 GitHub Release，再经已有部署入口安装到 `dotm-manual`。在客体内核对包版本、安装文件和任务涉及的实际入口，记录提交、包摘要和验证结果后再结项。日常检查统一运行 `scripts/check.sh`，文档站发布运行 `scripts/release/deploy-docs.sh`。每次任务结项收尾时，除用户明确要求提前停止外，必须完成合并、推送、删除已合并的远端分支、关单，并执行 `git fetch origin` 将本地默认分支与工作区同步到最新 `origin`。虚拟机连接与部署入口见 `/data/dotm/manual/README.md`。

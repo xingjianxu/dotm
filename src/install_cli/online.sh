@@ -33,55 +33,6 @@ def load_resources(path):
     return module
 
 
-def prepare_verifier(arch, bootstrap, default_mirror):
-    bootstrap.mkdir()
-    root = bootstrap / "root"
-    root.mkdir()
-    with arch.key_home(bootstrap / "official", official=True) as keys:
-        official = arch.Official(bootstrap, keys, default_mirror=default_mirror)
-        packages = official.archives(["github-cli"])
-        for package in packages:
-            actual = arch.package_info(package["archive"])
-            arch.require(all(actual[key] == package[key] for key in ("name", "version", "arch")),
-                         "Arch 验证器软件包与镜像元数据不一致")
-        arch.require(any(package["name"] == "github-cli" for package in packages),
-                     "Arch 镜像缺少 github-cli 软件包")
-        conf = arch.local_conf(bootstrap / "install.conf", keys)
-        archives = [package["archive"] for package in packages]
-        arch.install_transaction(root, archives, conf, simulate=True)
-        # Stage the verified files without executing their hooks or scriptlets
-        # in this small root. The blank database transaction checks dependencies.
-        for archive in archives:
-            arch.run(["bsdtar", "-xf", archive, "-C", root, "--no-same-owner",
-                      "--exclude", ".BUILDINFO", "--exclude", ".MTREE",
-                      "--exclude", ".PKGINFO", "--exclude", ".INSTALL",
-                      "--exclude", ".CHANGELOG"], offline=True, umask=0o022)
-
-    # The verifier chroot shares the LiveCD network. Provide only the public TLS
-    # trust store and the resolver configuration it needs for GitHub requests.
-    (root / "attest").mkdir()
-    (root / "etc/ssl/certs").mkdir(parents=True, exist_ok=True)
-    for name in ("resolv.conf", "hosts", "ssl/certs/ca-certificates.crt"):
-        destination = root / "etc" / name
-        destination.unlink(missing_ok=True)
-        shutil.copyfile(Path("/etc") / name, destination)
-    (root / "dev/null").touch(mode=0o600)
-    (bootstrap / "bin").mkdir()
-    wrapper = bootstrap / "bin/gh"
-    wrapper.write_text(
-        """#!/usr/bin/bash
-exec /usr/bin/unshare --mount --propagation private -- /usr/bin/bash -ec '
-    /usr/bin/mount --bind /dev/null "$DOTM_ONLINE_VERIFIER_ROOT/dev/null"
-    exec /usr/bin/env HOME=/attest GH_CONFIG_DIR=/attest/gh GODEBUG=netdns=go \
-        /usr/bin/chroot "$DOTM_ONLINE_VERIFIER_ROOT" /usr/bin/gh "$@"
-' dotm-gh "$@"
-""",
-        encoding="ascii",
-    )
-    wrapper.chmod(0o700)
-    return root, official.mirror
-
-
 def prepare(source, work, output):
     if (work.parent != output.parent or work == output
             or os.path.lexists(work) or os.path.lexists(output)):
@@ -94,42 +45,32 @@ def prepare(source, work, output):
     shutil.copyfile(source / "requirements.json", inputs / "requirements.json")
     arch = load_resources(work / "resources.py")
     arch.root_arch("pacman", "pacman-key", "gpg", "gpgconf", "bsdtar", "unshare",
-                   "curl", "jq", "chroot", "mount")
+                   "curl", "jq")
     install = arch.parse_json(arch.read_file(source / "install.json"))
     default_mirror = install.get("arch_mirror")
+    mirror = arch.arch_mirror_source(default_mirror)
     request = arch.requirements(inputs)
     channel = request.get("dotm_channel", "latest")
 
-    _status("正在准备 Arch 签名发布验证环境")
-    bootstrap = work / "verifier"
-    root, mirror = prepare_verifier(arch, bootstrap, default_mirror)
     home = work / "home"
     home.mkdir()
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LC_ALL": "C"}
     args = []
     for capability in request.get("required_capabilities", []):
         args.extend(("--require", capability))
-    # Relative scratch paths from channel.sh are valid both here and inside
-    # gh's chroot. Resolving the channel once also pins its exact asset URL.
-    _status("正在校验 dotm 发布版本")
+    _status("正在解析并校验 dotm 发布版本")
     selected = arch.run(
         ["/usr/bin/bash", work / "channel.sh", "resolve", channel, *args],
-        capture=True, cwd=root,
-        env=env | {
-            "PATH": f"{bootstrap / 'bin'}:/usr/bin:/bin",
-            "TMPDIR": "attest",
-            "DOTM_ONLINE_VERIFIER_ROOT": str(root),
-            "GH_PROMPT_DISABLED": "1",
-        },
+        capture=True, cwd=work,
+        env=env | {"TMPDIR": str(work)},
     )
     release = arch.parse_json(selected.encode("utf-8"))
     filename = arch.release_filename(release, request)
     package = inputs / filename
     arch.download(release["url"], package)
     arch.require(arch.file_digest(package)[1] == release["sha256"],
-                 "下载的 dotm 软件包 SHA-256 与已认证发布不一致")
+                 "下载的 dotm 软件包 SHA-256 与发布清单不一致")
     (inputs / "dotm.json").write_bytes(arch.json_bytes(release))
-    shutil.rmtree(bootstrap)
 
     _status("正在准备并核验本地 Arch 软件包事务")
     env |= {

@@ -2,8 +2,6 @@
 set -euo pipefail
 
 repository=xingjianxu/dotm
-repository_id=1488475180
-signer="https://github.com/$repository/.github/workflows/install-release.yml@refs/heads/master"
 download_base="https://github.com/$repository/releases/download"
 release_api="https://api.github.com/repos/$repository/releases"
 index_ref=refs/heads/install-release-index
@@ -16,11 +14,10 @@ die() {
 }
 
 usage() {
-    die 'usage: channel.sh resolve <latest|stable|vX.Y.Z> [--require CAP] [--trusted-root FILE] [--index-out FILE]
-       channel.sh verify <latest|stable|vX.Y.Z> INDEX --trusted-root FILE [--require CAP] [--package FILE]
-       channel.sh trusted-root
+    die 'usage: channel.sh resolve <latest|stable|vX.Y.Z> [--require CAP] [--index-out FILE]
+       channel.sh verify <latest|stable|vX.Y.Z> INDEX [--require CAP] [--package FILE]
        channel.sh publish-stable TAG
-       channel.sh advance-latest REMOTE INDEX --trusted-root FILE'
+       channel.sh advance-latest REMOTE INDEX'
 }
 
 select_channel() {
@@ -31,12 +28,7 @@ select_channel() {
 }
 
 require_tool() {
-    command -v "$1" >/dev/null || die "missing $1 (Arch verifier packages: github-cli and jq)"
-}
-
-trusted_root() {
-    require_tool gh
-    GH_NO_UPDATE_NOTIFIER=1 gh attestation trusted-root --hostname github.com
+    command -v "$1" >/dev/null || die "missing $1"
 }
 
 fetch() {
@@ -46,49 +38,29 @@ fetch() {
 }
 
 verify_index() {
-    local selector=$1 index=$2 manifest=$scratch/manifest bundle=$scratch/bundle.json
-    local data source_ref source_sha digest capability
-    if ! jq -jes 'if length == 1 then .[0] else error("expected one index") end |
-        .manifest | select(type == "string" and length > 0)' "$index" >"$manifest" ||
-        ! jq -jes '.[0].bundle | select(type == "string" and length > 0)' "$index" >"$bundle"; then
-        die 'invalid release index envelope'
-    fi
-
+    local selector=$1 index=$2
+    local data digest capability
     data=$(jq -ces --arg selector "$selector" --arg tag_pattern "$formal_tag" \
         --arg download "$download_base" '
         if length == 1 then .[0] else error("expected one manifest") end |
+        select(type == "object") |
         select(.schema == 1 and .arch == "x86_64") |
-        select(.git_sha | test("^[a-f0-9]{40}$")) |
-        select(.sha256 | test("^[a-f0-9]{64}$")) |
+        select(.git_sha | type == "string" and test("^[a-f0-9]{40}$")) |
+        select(.sha256 | type == "string" and test("^[a-f0-9]{64}$")) |
         select(.pkgrel | type == "number" and . > 0 and . == floor) |
         select(.capabilities | type == "array" and
             all(.[]; type == "string" and test("^[a-z0-9][a-z0-9._-]*$")) and
             length == (unique | length)) |
         if $selector == "latest" then
             select(.tag == "arch-master-\(.git_sha)" and
-                (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+\\.r[1-9][0-9]*\\.g[a-f0-9]{12}$")) and
+                (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+\\.r[1-9][0-9]*\\.g[a-f0-9]{12}$")) and
                 (. as $manifest | .version | endswith($manifest.git_sha[:12])))
         else
-            select((.tag | test($tag_pattern)) and .tag == "v\(.version)" and
+            select((.tag | type == "string" and test($tag_pattern)) and .tag == "v\(.version)" and
                 ($selector == "stable" or .tag == $selector))
         end |
         select(.url == "\($download)/\(.tag)/dotm-\(.version)-\(.pkgrel)-\(.arch).pkg.tar.zst")
-    ' "$manifest") || die 'invalid or incompatible release manifest (channel, version, architecture or digest)'
-
-    source_sha=$(jq -r '.git_sha' <<<"$data")
-    source_ref=refs/heads/master
-    if [[ "$selector" != latest ]]; then
-        source_ref="refs/tags/$(jq -r '.tag' <<<"$data")"
-    fi
-    if ! GH_NO_UPDATE_NOTIFIER=1 gh attestation verify "$manifest" --hostname github.com \
-        --repo "$repository" --cert-identity "$signer" --deny-self-hosted-runners \
-        --source-ref "$source_ref" --source-digest "$source_sha" \
-        --bundle "$bundle" --custom-trusted-root "$root" --format json >"$scratch/verification"; then
-        die 'release manifest attestation failed'
-    fi
-    jq -e --arg repo_id "$repository_id" 'any(.[];
-        .verificationResult.signature.certificate.sourceRepositoryIdentifier == $repo_id)' \
-        "$scratch/verification" >/dev/null || die 'release attestation repository ID differs'
+    ' "$index") || die 'invalid or incompatible release manifest (channel, version, architecture or digest)'
 
     for capability in "${requirements[@]}"; do
         jq -e --arg cap "$capability" '.capabilities | index($cap) != null' <<<"$data" >/dev/null ||
@@ -100,6 +72,16 @@ verify_index() {
         [[ "${digest%% *}" == "$(jq -r '.sha256' <<<"$data")" ]] || die 'package SHA-256 digest differs'
     fi
     printf '%s\n' "$data"
+}
+
+extract_legacy_manifest() {
+    local index=$1 output=$2
+    if jq -es 'length == 1 and (.[0] | type == "object" and has("manifest") and has("bundle") and
+        (.manifest | type == "string" and length > 0) and (.bundle | type == "string"))' "$index" >/dev/null 2>&1; then
+        jq -jes '.[0].manifest' "$index" >"$output"
+    else
+        cp -- "$index" "$output"
+    fi
 }
 
 resolve_index() {
@@ -116,7 +98,7 @@ resolve_index() {
             die "unexpected formal release tag: $tag"
         url="$download_base/$tag/$index_name"
     fi
-    fetch "$url" "$scratch/index" || die "no signed installation index for $selector"
+    fetch "$url" "$scratch/index" || die "no installation index for $selector"
     local data output_tmp
     data=$(verify_index "$tag" "$scratch/index") || return 1
     if [[ -n "$index_out" ]]; then
@@ -135,7 +117,6 @@ publish_stable() {
     require_tool gh
     require_tool jq
 
-    # The workflow serializes formal publishers across the read and the edit.
     releases=$(gh api --paginate --slurp "repos/$repository/releases?per_page=100") ||
         die 'cannot read published formal releases'
     published_tags=$(jq -ers --arg pattern "$formal_tag" '
@@ -182,7 +163,8 @@ advance_latest() {
         if [[ -n "$observed" ]]; then
             git fetch --no-tags --no-write-fetch-head -- "$remote" "$index_ref:$ref_prefix/index"
             old=$(git rev-parse "$ref_prefix/index")
-            git show "$old:$index_name" >"$scratch/current" || die 'published channel ref lacks its index'
+            git show "$old:$index_name" >"$scratch/current-raw" || die 'published channel ref lacks its index'
+            extract_legacy_manifest "$scratch/current-raw" "$scratch/current"
             current_data=$(verify_index latest "$scratch/current") || return 1
             current=$(jq -r '.git_sha' <<<"$current_data")
             if git merge-base --is-ancestor "$candidate" "$current"; then
@@ -192,7 +174,7 @@ advance_latest() {
             git merge-base --is-ancestor "$current" "$candidate" || die 'candidate diverges from published master history'
             parents=(-p "$old")
         fi
-        next=$(git -c user.name='dotm release' -c user.email='github-actions[bot]@users.noreply.github.com' \
+        next=$(git -c user.name='dotm release' -c user.email='dotm-release@users.noreply.github.com' \
             commit-tree "$tree" "${parents[@]}" -m "Publish Arch package for $candidate")
         if git push -- "$remote" "$next:$index_ref"; then
             return 0
@@ -213,10 +195,9 @@ cleanup() {
 }
 
 main() {
-    local command=${1:-} selector='' index='' remote='' root='' package='' index_out='' scratch='' ref_prefix=''
+    local command=${1:-} selector='' index='' remote='' package='' index_out='' scratch='' ref_prefix=''
     local requirements=()
     case "$command" in
-        trusted-root) [[ $# == 1 ]] || usage; trusted_root; return ;;
         publish-stable) [[ $# == 2 ]] || usage; publish_stable "$2"; return ;;
         resolve) [[ $# -ge 2 ]] || usage; selector=$2; shift 2 ;;
         verify) [[ $# -ge 3 ]] || usage; selector=$2; index=$3; shift 3 ;;
@@ -226,7 +207,6 @@ main() {
     while [[ $# -gt 0 ]]; do
         [[ $# -ge 2 && -n "$2" ]] || usage
         case "$1:$command" in
-            --trusted-root:*) root=$2 ;;
             --require:resolve|--require:verify) requirements+=("$2") ;;
             --package:verify) package=$2 ;;
             --index-out:resolve) index_out=$2 ;;
@@ -236,18 +216,9 @@ main() {
     done
     [[ -z "$selector" ]] || select_channel "$selector"
     require_tool jq
-    require_tool gh
     scratch=$(mktemp -d)
-    # A subshell keeps the cleanup trap and command state out of the caller.
     (
         trap cleanup EXIT
-        if [[ -z "$root" ]]; then
-            [[ "$command" == resolve ]] || die 'offline verification requires --trusted-root'
-            require_tool curl
-            root=$scratch/trusted-root.jsonl
-            trusted_root >"$root" || die 'cannot obtain Sigstore trusted root'
-        fi
-        [[ -f "$root" && -s "$root" ]] || die "missing or empty trusted root: $root"
         case "$command" in
             resolve) require_tool curl; resolve_index "$selector" ;;
             verify) cp -- "$index" "$scratch/index"; verify_index "$selector" "$scratch/index" ;;

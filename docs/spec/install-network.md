@@ -21,7 +21,7 @@
 
 - `sources` 至少含一个无内嵌凭据的 HTTP 或 HTTPS URL。生成器应列出安装预检所需的来源。模块先发送 HEAD，遇到 405 或 501 时改用限定范围的 GET。对每个请求设置连接与传输时限，HTTPS 请求只跟随 HTTPS 重定向。
 - 生成器在 `network.json` 中记录默认 Arch 镜像源（`arch_mirror`，默认 TUNA `https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`），并在默认镜像为 HTTPS 时将其 `core.db` 写入 `sources`。LiveCD 按软件事务的镜像规则解析 `DOTM_ARCH_MIRROR`（脚本 `--mirror` 也会设置该变量）与默认 `arch_mirror`，探测最终 HTTPS 镜像源对应的 `core.db`。选择合法的本地 `file:///` 镜像时，只略过这个网络探测，软件准备阶段继续核对本地仓库。无效的镜像地址在尝试接入前报错。[Arch 软件事务](install-resources.md#arch-软件事务)
-- `latest` 探测发布索引所在路径。`stable` 和固定正式标签探测 GitHub 仓库端点，具体 Release 的存在性和签名由发布验证器核对。[发布渠道](install-release.md#渠道)
+- `latest` 探测发布索引所在路径。`stable` 和固定正式标签探测 GitHub 仓库端点，具体 Release 的存在性、清单字段和包摘要由发布校验入口核对。[发布渠道](install-release.md#渠道)
 - Rust 只探测本机各账号所请求工具链的实际 TOML 清单。清单地址采用资源准备阶段的镜像和版本规则，包含固定版本和带日期的渠道。多个账号共用同一清单地址时只探测一次，同一工具链使用不同镜像时分别探测。资源准备阶段继续下载并核对清单摘要。[Rust 安装资源](install-resources.md#准备输入)
 - `connections` 是 [NetworkManager 内置模块](network/networkmanager.md)中合并后的 `connections:`，Ruby Symbol 按字符串序列化，已取消的连接可省略或写成 `null`。未声明目标网络时可传空对象。
 - WPA-PSK 连接的 `psk_secret` 是配置包内密文 blob 的 SHA-256。调用方按该摘要把对应的已解密字节放在 `DIR/secrets/<blob SHA-256>`。敏感目录须位于 tmpfs，目录和文件归当前用户所有且禁止组和其他用户访问。模块按目标端规则检查整个文件，去掉尾随 CR/LF 后接受 8–63 字节 ASCII 口令或 64 字节十六进制密钥。
