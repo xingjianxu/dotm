@@ -184,7 +184,7 @@ use_module "system/base", sysctl: {
   "net.ipv4.ip_forward" => true,
   "net.ipv6.conf.all.forwarding" => true
 }
-use_module "network/nftables", role: :gateway,
+use_module "network/nftables", role: :gateway, mss_clamp: "wn-dotm",
   source_nat: {
     dynamic: { in_interface: "ln-dotm", out_interface: "wn-dotm", source: "10.201.0.0/24" },
     static: { in_interface: "ln-dotm", out_interface: "wn-dotm", source: "10.201.1.0/24", snat_to: "198.18.0.3" }
@@ -206,6 +206,20 @@ RUBY
 preview gateway-plan
 apply gateway-apply
 record 0 gateway-tables root_b 'nft list table ip dotm_nat && nft list table inet dotm_filter && nft list table inet nft_test_external && sysctl net.ipv4.ip_forward'
+record 0 gateway-mss-chain root_b 'nft -j list chain inet dotm_filter forward_mangle'
+python3 - "$out/gateway-mss-chain.stdout" <<'PY'
+import json
+import sys
+
+entries = json.load(open(sys.argv[1]))["nftables"]
+rules = [entry["rule"]["expr"] for entry in entries if "rule" in entry]
+assert len(rules) == 2, rules
+rewrite = {"mangle": {"key": {"tcp option": {"name": "maxseg", "field": "size"}},
+                      "value": {"rt": {"key": "mtu"}}}}
+for direction in ("iifname", "oifname"):
+    match = {"match": {"op": "==", "left": {"meta": {"key": direction}}, "right": "wn-dotm"}}
+    assert any(match in rule and rewrite in rule for rule in rules), rules
+PY
 probe 0 masquerade nft-lan 198.18.0.2 18100 198.18.0.1 10.201.0.2
 probe 0 snat nft-lan 198.18.0.2 18100 198.18.0.3 10.201.1.2
 probe 0 dnat nft-wan 198.18.0.1 18443 198.18.0.2
@@ -247,9 +261,10 @@ probe 0 dnat-after-reboot nft-wan 198.18.0.1 18443 198.18.0.2
 
 write_host <<'RUBY'
 use_feature "firewall"
-use_module "network/nftables", port_forward: { service: nil }
+use_module "network/nftables", port_forward: { service: nil }, mss_clamp: nil
 RUBY
 apply rule-withdrawal
+record 1 withdrawn-mss-chain root_b 'nft list chain inet dotm_filter forward_mangle'
 probe 1 withdrawn-dnat nft-wan 198.18.0.1 18443
 probe 0 masquerade-after-rule-withdrawal nft-lan 198.18.0.2 18100 198.18.0.1 10.201.0.2
 
