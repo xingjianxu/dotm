@@ -41,10 +41,11 @@ module Dotm
     end
 
     def evaluate
+      order = []
       active = {}
       @calls.keys.sort_by { |user, entry| [user ? 1 : 0, user.to_s, entry.name] }.each do |key|
         call = @calls.fetch(key).first
-        visit(key, call.site, active)
+        visit(key, call.site, active, order)
       rescue EvaluationError => error
         raise if call.feature_calls.empty?
 
@@ -52,6 +53,7 @@ module Dotm
         raise EvaluationError, ([error.message] + sites).join("\n")
       end
 
+      priority = order.reverse.each_with_index.to_h
       universe = @dependencies.keys
       evaluated = {}
       origins = {}
@@ -79,7 +81,7 @@ module Dotm
           raise_dependency_cycle(remaining, evaluated)
         end
 
-        key = ready.min_by { |user, entry| [user ? 1 : 0, user.to_s, entry.name] }
+        key = ready.min_by { |node| priority.fetch(node) }
         user, entry = key
         name = entry.name
         calls = resolve_call_outputs(key)
@@ -161,7 +163,7 @@ module Dotm
       raise EvaluationError, "#{location(site)}: #{error.message}"
     end
 
-    def visit(key, site, active)
+    def visit(key, site, active, order)
       if active.key?(key)
         sites = active.values.drop(active.keys.index(key)) + [site]
         raise EvaluationError, "module cycle: #{sites.map { |item| location(item) }.join(' -> ')} (#{key.last.name.inspect})"
@@ -180,9 +182,10 @@ module Dotm
         child_key = [child_user, child_entry]
         @children[key] << child_key unless @children[key].include?(child_key)
         @pending_callers[child_key][key] = child_site
-        visit(child_key, child_site, active)
+        visit(child_key, child_site, active, order)
       end
       active.delete(key)
+      order << key
     rescue EvaluationError, SyntaxError => error
       raise EvaluationError, "#{location(site)}: #{error.message}"
     end
