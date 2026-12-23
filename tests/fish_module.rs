@@ -75,6 +75,7 @@ fn defaults_to_the_fish_package_and_shortcuts_with_plugins_disabled() {
         .unwrap();
     assert_eq!(package.arguments, [json!("fish")]);
     let startup = config(&evaluation, "alice", DROPIN);
+    assert!(startup.contains("fish_add_path --path --move --prepend -- ~/'.local/bin'\n"));
     assert!(startup.contains("if status is-interactive\n"));
     assert_eq!(startup.matches("builtin abbr --add").count(), 4);
     for (name, expansion) in [
@@ -98,7 +99,7 @@ fn disabling_shortcuts_skips_empty_settings() {
     let root = workspace();
     host(
         &root,
-        "default_user 'alice'\nuse_module 'shell/fish', package: nil, shortcuts: false, functions: {old: nil}, extra_config: ['   ']",
+        "default_user 'alice'\nuse_module 'shell/fish', package: nil, shortcuts: false, path_prepend: nil, functions: {old: nil}, extra_config: ['   ']",
     );
     assert!(
         evaluate(root.path(), "lab")
@@ -267,7 +268,7 @@ fn fish_module_sets_or_releases_the_login_shell() {
         host(
             &root,
             &format!(
-                "default_user 'alice'\nuse_module 'shell/fish', package: nil, shortcuts: false, as_login_shell: {switch}"
+                "default_user 'alice'\nuse_module 'shell/fish', package: nil, shortcuts: false, path_prepend: nil, as_login_shell: {switch}"
             ),
         );
         let evaluation = evaluate(root.path(), "lab").unwrap();
@@ -684,7 +685,7 @@ end
 }
 
 #[test]
-fn builtin_shell_path_conflicts_require_a_host_override() {
+fn explicit_feature_paths_can_replace_the_module_default() {
     let root = workspace();
     fs::create_dir(root.path().join("features")).unwrap();
     fs::write(
@@ -694,8 +695,10 @@ fn builtin_shell_path_conflicts_require_a_host_override() {
     .unwrap();
     let shared = "default_user 'alice'\nuse_feature 'shared'\nuse_feature 'builtin/shell'";
     host(&root, shared);
-    let error = evaluate(root.path(), "lab").unwrap_err();
-    assert!(error.to_string().contains("path_prepend"), "{error:?}");
+    let evaluation = evaluate(root.path(), "lab").unwrap();
+    let setup = config(&evaluation, "alice", DROPIN);
+    assert!(setup.contains("fish_add_path --path --move --prepend -- ~/'shared'\n"));
+    assert!(!setup.contains(".local/bin"));
 
     host(
         &root,

@@ -18,7 +18,7 @@ use_module "shell/fish", env: { EDITOR: "nvim" }, greeting: ""
 | `package:` | `String \| nil` | `"fish"` | 安装 Arch 官方 `fish` 包。传入 `nil` 跳过包声明。 |
 | `config_dir:` | `String` | `"~/.config/fish"` | 目标用户的 Fish 配置目录。自定义 `XDG_CONFIG_HOME` 时应填写其下的 `fish` 目录。 |
 | `env:` | `Hash` | `{}` | **`by_key`**。变量名对应单行字符串。Fish 启动时导出字面值，可传空字符串。 |
-| `path_prepend:` | `String \| Array<String> \| nil` | `nil` | 将单个目录或非空目录列表前置到当前 Fish 的 `PATH`，按整个参数裁决。 |
+| `path_prepend:` | `String \| Array<String> \| nil` | `"~/.local/bin"` | 将单个目录或非空目录列表前置到当前 Fish 的 `PATH`。显式路径整体替换默认值，传 `nil` 关闭前置。 |
 | `aliases:` | `Hash` | `{}` | **`by_key`**。别名对应非空单行 Fish 命令，交互会话可用，调用时透传参数。 |
 | `abbreviations:` | `Hash` | `{}` | **`by_key`**。缩写对应非空单行展开文本。在交互命令行输入缩写并按空格或回车时展开。 |
 | `shortcuts:` | `Boolean` | `true` | 启用 `..`、`...`、`md`、`se` 和 `take`。传 `false` 关闭这组快捷项。 |
@@ -101,7 +101,7 @@ use_module "shell/fish", env: { EDITOR: "nvim" }, greeting: ""
 
 首次替换已有同名文件时，dotm 在原目录保留 `.bak` 备份，名称已占用时追加数字后缀。Fish 代码可能在打开终端、调用函数或请求补全时执行。脚本应来自受信任的配置仓库，模块参数按普通明文进入配置包。
 
-1. 删除单个设置，或用同键 `nil` 撤回继承项。可用 `shortcuts: false` 禁用默认快捷项，用 `plugins: { autopair: false, systemd: false }` 禁用插件。移除函数或命令补全后，在 `plan` 中核对相应的删除候选，在 `apply` 时选择处理方式。若保留插件的函数文件，Fish 仍可自动加载它们，例如禁用 systemd 插件后仍可调用保留下来的 `systemctl` 函数。
+1. 删除单个设置，或用同键 `nil` 撤回继承项。用 `path_prepend: nil` 关闭路径前置。可用 `shortcuts: false` 禁用默认快捷项，用 `plugins: { autopair: false, systemd: false }` 禁用插件。移除函数或命令补全后，在 `plan` 中核对相应的删除候选，在 `apply` 时选择处理方式。若保留插件的函数文件，Fish 仍可自动加载它们，例如禁用 systemd 插件后仍可调用保留下来的 `systemctl` 函数。
 2. 移除整模块或最后一项启动配置后，预览并处理剩余文件的撤回。已安装的软件包与用户目录保留。如果 dotm 实际将该账户切换到了 `/usr/bin/fish`，撤回登录 shell 声明时还会在账户身份和当前路径均匹配的情况下切回 `/usr/bin/bash`。要保留当前路径并放弃撤回，先应用 `as_login_shell: false`。
 3. 恢复首次接管前的文件时，先结束该路径的管理，再从同目录实际生成的 `.bak` 或编号备份恢复原名并核对属主与权限。
 4. 保留当前可用终端，另开 Fish 检查启动环境、调用函数并尝试命令补全。若启动代码妨碍交互，可用 `fish --no-config` 打开跳过启动配置的会话进行排查。
