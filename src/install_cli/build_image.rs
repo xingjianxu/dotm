@@ -441,6 +441,20 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
 
     let ui = crate::output::Output::new(crate::output::Color::Auto, false);
     let mut stdout = io::stdout().lock();
+    writeln!(
+        stdout,
+        "{}",
+        format_summary(&ui, output, &image_sha, &summary),
+    )?;
+    Ok(0)
+}
+
+fn format_summary(
+    ui: &crate::output::Output,
+    output: &Path,
+    image_sha: &str,
+    summary: &Value,
+) -> String {
     let ok = ui.paint(crate::output::Tone::Good, "✓");
     let sha_label = ui.paint(crate::output::Tone::Muted, "SHA-256");
     let size_label = ui.paint(crate::output::Tone::Muted, "镜像大小");
@@ -457,11 +471,9 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         })
         .unwrap_or_default();
     let display_output = crate::output::clean(&output.to_string_lossy());
-    writeln!(
-        stdout,
-        "{ok} 已生成 {display_output}\n  {sha_label}  {image_sha}\n  {size_label}  {total_mib} MiB\n  {repart_label}  {repart_files}\n  写入磁盘  dd if={display_output} of=/dev/<目标盘> bs=4M status=progress conv=fsync",
-    )?;
-    Ok(0)
+    format!(
+        "{ok} 已生成 {display_output}\n  {sha_label}  {image_sha}\n  {size_label}  {total_mib} MiB\n  {repart_label}  {repart_files}\n  写入磁盘  dd if={display_output} of=/dev/<目标盘> bs=4M status=progress conv=fsync\n  远程写入  dotm installer write-image --image {display_output} --ssh <目标> --device /dev/<目标盘>",
+    )
 }
 
 pub(super) fn serve(output: &Path) -> io::Result<u8> {
@@ -1408,5 +1420,25 @@ mod tests {
         assert_eq!(stat.filesystem_type(), TMPFS_MAGIC);
         let mode = fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn format_summary_includes_local_and_remote_write_commands() {
+        let ui = crate::output::Output::new(crate::output::Color::Never, false);
+        let summary = serde_json::json!({
+            "total_mib": 2048,
+            "repart_files": ["20-root.conf", "30-home.conf"],
+        });
+        let text = format_summary(&ui, Path::new("ros.raw"), "deadbeef", &summary);
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines[0], "✓ 已生成 ros.raw");
+        assert_eq!(
+            lines[4],
+            "  写入磁盘  dd if=ros.raw of=/dev/<目标盘> bs=4M status=progress conv=fsync"
+        );
+        assert_eq!(
+            lines[5],
+            "  远程写入  dotm installer write-image --image ros.raw --ssh <目标> --device /dev/<目标盘>"
+        );
     }
 }
