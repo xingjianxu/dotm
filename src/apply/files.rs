@@ -684,7 +684,7 @@ fn open_parent(parent: &Path, desired: &DesiredResource) -> io::Result<File> {
             }
             Err(error) => return Err(error),
         };
-        crate::config::protect_system_parent(&directory, &path)?;
+        crate::config::protect_system_parent(&directory, &path, &desired.path)?;
     }
     Ok(directory)
 }
@@ -709,11 +709,13 @@ fn check_parent(
         let planned = declared.get(path.as_path()).copied();
         let planned_directory =
             planned.filter(|plan| plan.desired.kind.kind() == ResourceKind::Directory);
-        let attributes = || {
-            planned_directory.map_or_else(
+        let attributes = || -> io::Result<Attributes> {
+            let attrs = planned_directory.map_or_else(
                 || implicit_directory(desired, &path),
                 |plan| Ok(replacement_attributes(plan, None)),
-            )
+            )?;
+            check_environment_parent_attrs(desired, &path, attrs)?;
+            Ok(attrs)
         };
         directory = match directory {
             CheckedParent::Pending(parent) => {
@@ -732,12 +734,13 @@ fn check_parent(
                 } else {
                     match open_directory(&dir, name, &path) {
                         Ok(child) => {
-                            crate::config::protect_system_parent(&child, &path)?;
+                            crate::config::protect_system_parent(&child, &path, &desired.path)?;
                             let future = if let Some(plan) = planned_directory {
                                 let stat = fstat(&child)?;
                                 let attrs = Attributes::requested(&plan.desired);
                                 if attrs.changes(&stat) {
                                     let attrs = attrs.with_current(&stat);
+                                    check_environment_parent_attrs(desired, &path, attrs)?;
                                     virtual_access(attrs, 0o1)?;
                                     Some(attrs)
                                 } else {
@@ -761,6 +764,21 @@ fn check_parent(
         };
     }
     Ok(directory)
+}
+
+fn check_environment_parent_attrs(
+    desired: &DesiredResource,
+    path: &Path,
+    attrs: Attributes,
+) -> io::Result<()> {
+    if crate::config::system_environment_path(&desired.path) {
+        crate::config::check_environment_parent(
+            path,
+            attrs.uid.unwrap_or_else(|| nix::unistd::geteuid().as_raw()),
+            attrs.mode.unwrap_or(0o755),
+        )?;
+    }
+    Ok(())
 }
 
 fn current_kind(stat: &FileStat) -> ResourceKind {

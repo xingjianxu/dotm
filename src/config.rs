@@ -18,6 +18,8 @@ use crate::target::{descriptor_path, open_parent};
 pub const SYSTEM_WORKSPACE: &str = "/etc/dotm";
 pub const WORKSPACE_CURRENT: &str = ".current";
 pub const SYSTEM_CURRENT: &str = "/etc/dotm/.current";
+pub(crate) const SYSTEM_ENVIRONMENT_SNAPSHOT: &str = "/var/lib/dotm/environment.json";
+pub(crate) const SYSTEM_PAM_ENVIRONMENT: &str = "/etc/security/dotm";
 
 #[derive(Debug)]
 pub enum Error {
@@ -617,11 +619,35 @@ fn protected_directory(directory: &File, path: &Path, root_group: bool) -> io::R
     Ok(())
 }
 
-pub(crate) fn protect_system_parent(directory: &File, path: &Path) -> io::Result<()> {
+pub(crate) fn system_environment_path(path: &Path) -> bool {
+    path == Path::new(SYSTEM_ENVIRONMENT_SNAPSHOT) || path.starts_with(SYSTEM_PAM_ENVIRONMENT)
+}
+
+pub(crate) fn check_environment_parent(path: &Path, uid: u32, mode: u32) -> io::Result<()> {
+    if uid != 0 || mode & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{}: a system environment parent must be root-owned and protected against non-root writes",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn protect_system_parent(
+    directory: &File,
+    path: &Path,
+    destination: &Path,
+) -> io::Result<()> {
     if path.starts_with(SYSTEM_CURRENT) {
         protected_directory(directory, path, true)?;
     } else if path == Path::new(SYSTEM_WORKSPACE) {
         protected_directory(directory, path, false)?;
+    } else if system_environment_path(destination) {
+        let metadata = directory.metadata()?;
+        check_environment_parent(path, metadata.uid(), metadata.mode())?;
     }
     Ok(())
 }

@@ -5,7 +5,6 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use super::{Manager, UnitDeclarations};
-use crate::bundle::sha256;
 use crate::target::environment::withdrawal::Artifact;
 use crate::target::environment::{self, Layer, PathRule, ResolvedLayer};
 use crate::target::resolve::{Candidate, ResolvedResource};
@@ -16,7 +15,8 @@ use crate::target::{
 
 pub(super) const SYSTEM_ENVIRONMENT: &str = "/etc/environment.d/60-dotm-system.conf";
 const USER_ENVIRONMENT: &str = "environment.d/70-dotm-user.conf";
-pub(super) const DROP_IN: &str = "60-dotm-environment.conf";
+pub(in crate::target) const DROP_IN: &str = "60-dotm-environment.conf";
+pub(in crate::target) const UNIT_VALUES: &str = "60-dotm-environment.env";
 
 pub(in crate::target) fn resources(
     layers: &[ResolvedLayer],
@@ -109,7 +109,7 @@ pub(in crate::target) fn resources(
         if candidates.is_empty() {
             continue;
         }
-        let directory = manager.unit_dir().join(format!("{name}.d"));
+        let directory = manager.unit_values_dir(name);
         let drop_in = directory.join(DROP_IN);
         let Some((layer, sources)) = environment::resolve_layer(&drop_in, candidates, report)
         else {
@@ -118,7 +118,7 @@ pub(in crate::target) fn resources(
         if !usable_config_home(manager, &sources, report) {
             continue;
         }
-        let values = manager.unit_values_dir().join(sha256(name.as_bytes()));
+        let values = directory.join(UNIT_VALUES);
         let Some(content) = encode(&layer, &sources, &values, false, report) else {
             continue;
         };

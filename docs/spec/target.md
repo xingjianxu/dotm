@@ -130,6 +130,7 @@ Arch 包默认启用 `dotm.socket`。非 root 的 `dotm` 组成员可以连接 `
 | `/var/lib/dotm/state` | `root:dotm` | `2775`（setgid） | 应用数据库及 journal 所在目录，`dotm` 组可写，新建的 journal 继承组归属。 |
 | `/var/lib/dotm/state/state.db` | `root:dotm` | `0664` | 使用标准 rollback journal 模式（而非 WAL 模式），避免只读 `plan` 进程因无法创建 `-shm` 文件而失败。 |
 | `/run/dotm` | `root:dotm` | `2775`（setgid） | 存放主机级锁文件。 |
+| `/var/lib/dotm/environment.json` | `root:root` | `0644` | 系统环境快照，供显式启动程序和用户 action 读取。 |
 | `/var/lib/dotm/login-shells.db` | `root:root` | `0644` | 首次管理登录 shell 时按需创建，保存由管理员授权的切换和待完成操作。 |
 | `/var/lib/dotm/boot-binding.json` | `root:root` | `0600` | 原生 systemd-boot 安装生成的实盘绑定。 |
 | `/var/lib/dotm/install.lock` | `root:root` | `0600` | 安装期配置应用串行锁。 |

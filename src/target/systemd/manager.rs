@@ -12,8 +12,6 @@ use nix::unistd::{Gid, Uid, User, geteuid, getgrouplist, setgid, setgroups, setu
 
 use crate::target::TargetUser;
 
-pub(in crate::target) const USER_UNIT_VALUES_SUBDIR: &str = "dotm/environment/units";
-
 #[derive(Clone, Debug)]
 pub struct Manager {
     pub user: Option<TargetUser>,
@@ -80,12 +78,8 @@ impl Manager {
         })
     }
 
-    pub(in crate::target) fn unit_values_dir(&self) -> PathBuf {
-        if self.user.is_some() {
-            self.config_home.join(USER_UNIT_VALUES_SUBDIR)
-        } else {
-            PathBuf::from("/etc/dotm/.current/environment/units")
-        }
+    pub(in crate::target) fn unit_values_dir(&self, unit: &str) -> PathBuf {
+        self.unit_dir().join(format!("{unit}.d"))
     }
 
     pub fn tmpfiles_dir(&self) -> PathBuf {

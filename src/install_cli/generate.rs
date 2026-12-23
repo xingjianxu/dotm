@@ -673,55 +673,60 @@ pub(super) fn check_resource_conflicts(
         }) else {
             continue;
         };
-        let path = match declaration.kind.as_str() {
-            "file" | "symlink" | "directory" if name.starts_with('/') => name.into(),
-            "systemd_sysuser" => format!("/etc/sysusers.d/dotm-{name}.conf"),
+        let paths = match declaration.kind.as_str() {
+            "file" | "symlink" | "directory" if name.starts_with('/') => vec![name.into()],
+            "systemd_sysuser" => vec![format!("/etc/sysusers.d/dotm-{name}.conf")],
             "systemd_unit_file" | "systemd_service"
                 if declaration.attributes.get("scope").and_then(Value::as_str)
                     == Some("system") =>
             {
-                match declaration.arguments.get(1).and_then(Value::as_str) {
+                vec![match declaration.arguments.get(1).and_then(Value::as_str) {
                     Some(fragment) => format!("/etc/systemd/system/{name}.d/{fragment}"),
                     None => format!("/etc/systemd/system/{name}"),
-                }
+                }]
             }
             "systemd_unit"
                 if declaration.attributes.get("scope").and_then(Value::as_str)
                     == Some("system")
                     && declaration.attributes.contains_key("environment") =>
             {
-                format!("/etc/systemd/system/{name}.d/60-dotm-environment.conf")
+                vec![
+                    format!("/etc/systemd/system/{name}.d/60-dotm-environment.conf"),
+                    format!("/etc/systemd/system/{name}.d/60-dotm-environment.env"),
+                ]
             }
             _ => continue,
         };
-        // Compare final paths independent of repeated separators or a trailing slash.
-        let path = format!(
-            "/{}",
-            path.split('/')
-                .filter(|part| !part.is_empty() && *part != ".")
-                .collect::<Vec<_>>()
-                .join("/")
-        );
-        let blocks_descendants = declaration.kind != "directory";
-        if let Some((reserved, owner)) = owned
-            .iter()
-            .find(|(reserved, _)| overlaps(&path, reserved, &esp_paths, blocks_descendants))
-        {
-            return Err(io::Error::other(format!(
-                "installation path conflict: {path} declared at {}:{} overlaps {reserved} from {owner}",
-                declaration.source.path, declaration.source.line
-            )));
-        }
-        if let Some(boot) = native_boot
-            && dotm::target::native_boot_conflicts(Path::new(&path), blocks_descendants)
-        {
-            return Err(io::Error::other(format!(
-                "installation path conflict: {path} declared at {}:{} overlaps boot declared at {}:{}",
-                declaration.source.path,
-                declaration.source.line,
-                boot.source.path,
-                boot.source.line
-            )));
+        for path in paths {
+            // Compare final paths independent of repeated separators or a trailing slash.
+            let path = format!(
+                "/{}",
+                path.split('/')
+                    .filter(|part| !part.is_empty() && *part != ".")
+                    .collect::<Vec<_>>()
+                    .join("/")
+            );
+            let blocks_descendants = declaration.kind != "directory";
+            if let Some((reserved, owner)) = owned
+                .iter()
+                .find(|(reserved, _)| overlaps(&path, reserved, &esp_paths, blocks_descendants))
+            {
+                return Err(io::Error::other(format!(
+                    "installation path conflict: {path} declared at {}:{} overlaps {reserved} from {owner}",
+                    declaration.source.path, declaration.source.line
+                )));
+            }
+            if let Some(boot) = native_boot
+                && dotm::target::native_boot_conflicts(Path::new(&path), blocks_descendants)
+            {
+                return Err(io::Error::other(format!(
+                    "installation path conflict: {path} declared at {}:{} overlaps boot declared at {}:{}",
+                    declaration.source.path,
+                    declaration.source.line,
+                    boot.source.path,
+                    boot.source.line
+                )));
+            }
         }
     }
     Ok(())

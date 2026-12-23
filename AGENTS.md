@@ -19,7 +19,7 @@ dotm 用 Rust 构建单个可执行文件。发起端从当前工作区调用 Ru
 
 ## 维护 systemd 环境文件
 
-生成 unit 专用环境值文件或判断哪个管理器需要重载时，统一用 [`Manager::unit_values_dir()`](src/target/systemd/manager.rs) 取得目录。该方法从管理器的配置根目录派生路径，同时适用于系统服务和使用自定义配置目录的用户服务。
+生成 unit 专用环境值文件或判断哪个管理器需要重载时，统一用 [`Manager::unit_values_dir(unit)`](src/target/systemd/manager.rs) 取得目录。该方法从管理器的实际 unit 配置目录派生 `<unit>.d/` 路径，同时适用于系统服务和使用自定义配置目录的用户服务。
 
 ## 维护内置配置单元
 

@@ -47,7 +47,7 @@ makepkg -si
 
 在工作区用 `dotm installer build --host lab` 生成主机安装脚本。在原生 Arch 管理机可加 `--offline` 一并准备配套软件。安装目标以 64 位 UEFI 启动，并将本轮新建或重建的 GPT ESP 挂载到 `/boot`。进入 Arch LiveCD 后先运行 `bash install-lab.sh plan` 检查方案，再运行脚本、绑定目标设备并确认擦除范围。安装器会在首次启动前应用主机配置，完成后提示移除介质并重启。 [LiveCD 安装与恢复](https://xingjianxu.github.io/dotm/install.html)
 
-LiveCD 脚本和 `dotm installer build-image` 生成的裸盘镜像都会将构建所用的配置工作区安装到 `/etc/dotm`。装机后用 `dotm config` 核对路径和来源。当前目录及其上级没有工作区时，dotm 优先使用有效的用户 `repo` 设置，其次使用系统工作区。系统设置、私钥和生成的系统环境文件保存在 `/etc/dotm/.current/`。Git 工作区在根 `.gitignore` 添加 `/.current/`。 [装机后的工作区](https://xingjianxu.github.io/dotm/install.html#installed-workspace)
+LiveCD 脚本和 `dotm installer build-image` 生成的裸盘镜像都会将构建所用的配置工作区安装到 `/etc/dotm`。装机后用 `dotm config` 核对路径和来源。当前目录及其上级没有工作区时，dotm 优先使用有效的用户 `repo` 设置，其次使用系统工作区。系统设置和私钥保存在 `/etc/dotm/.current/`。系统环境快照保存在 `/var/lib/dotm/environment.json`。Git 工作区在根 `.gitignore` 添加 `/.current/`。 [装机后的工作区](https://xingjianxu.github.io/dotm/install.html#installed-workspace)
 
 ## 快速开始
 

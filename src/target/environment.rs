@@ -16,11 +16,11 @@ use serde_json::{Value, json};
 
 use crate::build::Declaration;
 use crate::bundle::{BlobContent, VerifiedBundle};
+use crate::config::SYSTEM_ENVIRONMENT_SNAPSHOT as SYSTEM_FILE;
 
 use super::resolve::{self, Candidate, Rank, ResolvedResource};
 use super::{DesiredKind, DesiredResource, Issue, Plan, Source, TargetUser};
 
-const SYSTEM_FILE: &str = "/etc/dotm/.current/environment/exec.json";
 const USER_FILE: &str = ".local/state/dotm/environment.json";
 
 type EnvDeclaration = Declaration<BlobContent>;

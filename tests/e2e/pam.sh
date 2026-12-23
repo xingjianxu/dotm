@@ -212,7 +212,11 @@ test "$(stat -c '%u:%g %a' /etc/pam.d/login)" = '0:0 644'
 for file in /etc/pam.d/sshd /etc/pam.d/sshd.bak; do
     test "$(stat -c '%u:%g %a' "$file")" = '0:0 600'
 done
-for file in /etc/pam.d/dotm-env-session /etc/dotm/.current/environment/pam/{system.env,system.conf,users/*.env,users/*.conf}; do
+test ! -e /etc/dotm/.current/environment
+for dir in /etc/security/dotm /etc/security/dotm/users; do
+    test "$(stat -c '%u:%g %a' "$dir")" = '0:0 755'
+done
+for file in /etc/pam.d/dotm-env-session /etc/security/dotm/{system.env,system.conf,users/*.env,users/*.conf}; do
     test "$(stat -c '%u:%g %a' "$file")" = '0:0 644'
 done
 grep -qx 'session substack dotm-env-session' /etc/pam.d/login

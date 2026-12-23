@@ -16,9 +16,10 @@ use super::{DeferredResource, Issue, Plan, ResourceKind, Source, TargetUser, res
 
 mod environment;
 mod manager;
-pub(super) use environment::resources as environment_resources;
+pub(super) use environment::{
+    DROP_IN as ENVIRONMENT_DROP_IN, UNIT_VALUES, resources as environment_resources,
+};
 pub use manager::Manager;
-pub(super) use manager::USER_UNIT_VALUES_SUBDIR;
 
 // Private journal keys. User action names cannot contain NUL.
 pub(crate) const RELOAD_KEY: &str = "\0systemd-daemon-reload";
@@ -1273,7 +1274,6 @@ fn could_be_user_path(path: &Path) -> bool {
         parent.ends_with("systemd/user")
             || parent.ends_with("environment.d")
             || parent.ends_with("user-tmpfiles.d")
-            || parent.ends_with(USER_UNIT_VALUES_SUBDIR)
             || parent
                 .parent()
                 .is_some_and(|path| path.ends_with("systemd/user"))
@@ -1287,10 +1287,6 @@ fn affects(manager: &Manager, path: &Path) -> bool {
     if path == Path::new(environment::SYSTEM_ENVIRONMENT) {
         return manager.user.is_some();
     }
-    if path.parent() == Some(manager.unit_values_dir().as_path()) {
-        return true;
-    }
-
     if manager.user.is_some()
         && path.parent() == Some(manager.config_home().join("environment.d").as_path())
     {
@@ -1323,7 +1319,12 @@ fn affects(manager: &Manager, path: &Path) -> bool {
     }
     let extension = path.extension().and_then(|extension| extension.to_str());
     match directory_type {
-        "d" => extension == Some("conf"),
+        "d" => {
+            extension == Some("conf")
+                || unit.ends_with(".service")
+                    && path.file_name().is_some_and(|name| name == UNIT_VALUES)
+                    && parent == manager.unit_values_dir(unit)
+        }
         "wants" | "requires" | "upholds" => extension.is_some_and(unit_suffix),
         _ => false,
     }
