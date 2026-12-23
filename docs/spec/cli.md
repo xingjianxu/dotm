@@ -40,6 +40,8 @@ dotm ports get sshd --host lab
 | `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录。省略 `--host` 时按本机配置选择规则构建当前主机。结果包含路径和 SHA-256。 |
 | `dotm ports [--host <name> ...] [--json] [--color <模式>]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
 | `dotm ports get <name> [--host <name>] [--json]` | 在发起端离线读取指定主机的单个生效端口值。工作区与默认主机的选择规则同 `build`。 |
+| `dotm builtin list [--kind all\|module\|feature] [--scope system\|user] [--filter <关键词>] [--json] [--color <模式>]` | 从已安装的静态目录读取内置单元，按名称排序。可按类型、固有作用域及关键词筛选。 |
+| `dotm builtin info <名称> [--kind module\|feature] [--json] [--color <模式>]` | 查询内置单元的参数、依赖、端口及调用示例。支持裸名及 `builtin/` 前缀。 |
 | `dotm disk provision <逻辑盘名> --host <名称> [--device <逻辑盘名>=<设备路径>] [--plan]` | 预览或经控制终端确认后重建一块本地整盘，成功后更新已有安装器绑定。`--host` 选择工作区声明。见[本机整盘初始化](disks.md#local-provision)。 |
 | `dotm disk generate --host <名称> [--output <脚本>] [--arch-packages <目录>]` | 从主机声明生成独立的离线 Bash 脚本，默认写到当前目录的 `disk-<名称>.sh`。见[磁盘布局与离线安装](disks.md#disk-entry)。 |
 | `dotm disk prepare-packages --arch-root <目录> --output <目录>` | 为匹配的 Arch 基线准备签名的 Snapper 包集。见[离线软件安装](disks.md#disk-offline-setup)。 |
@@ -100,6 +102,8 @@ dotm ports get sshd --host lab
 `dotm key` 和 `dotm secret` 补全子命令。导入及导出私钥时补全本机路径，密钥操作与 `secret edit` 的 `--identity` 也补全本机路径。敏感项命令列出已存在的工作区相对密文路径及其所在目录。
 
 `dotm repo` 补全子命令 `push`；`dotm repo push` 补全 `-m`/`--message`、`--no-push`、`--dry-run` 和 `--color`（含三个颜色模式），各选项至多补全一次。
+
+`dotm builtin` 补全 `list` 和 `info`。两条命令补全 `--kind`、`--json`、`--color`，各选项至多补全一次。`list` 另补全 `--scope` 与 `--filter`。`info` 从静态目录补全名称，可输入 `builtin/` 前缀。
 
 ### dotm 自身的本地设置
 
@@ -275,6 +279,16 @@ jobs = 4
 ```json
 {"schema_version":1,"command":"ports get","host":"lab","name":"missing","status":"error","exit_code":1,"port":null,"errors":["host \"lab\": port \"missing\" is not defined"]}
 ```
+
+### `dotm builtin` 输出
+
+`builtin list` 以名称升序列出内置单元，同名时按类型升序。默认包含两种类型。`--kind`、`--scope` 与 `--filter` 可以同时使用。关键词按名称、摘要或软件包显示名做大小写不敏感的子串匹配。无匹配时返回空列表和退出码 `0`。
+
+`builtin info` 按名称精确查询。module 和 feature 同名时，传入 `--kind module` 或 `--kind feature` 消歧，否则返回 `2`。目录中没有指定项时返回 `1`。两条命令可在没有配置工作区或 Ruby 的目标机运行。查询 feature 时，如能从当前工作区找到同名 feature，报告工作区覆盖。目录读取失败返回 `1`，权限不足返回 `3`。
+
+显式指定 `--json` 时，标准输出为一行无样式 JSON，包含 `schema_version: 1`、`command`（`builtin_list` 或 `builtin_info`）、`status`（`ok` 或 `error`）、`exit_code` 和 `errors`。列表中的 `units` 包含每项的 `name`、`kind`、`scope`、`summary`、`packages`、`package_source`、`targets` 和 `doc_url`。详情中的 `unit` 包含这些字段和 `params`、`ports`、`dependencies`、`example`、`source_path`、`workspace_override`。失败时 `units` 为空数组，`unit` 为 `null`。
+
+`params` 条目包含 `name`、`required`、`default`、`default_expr`、`values`、`values_expr`、`merge`。`default_expr` 和 `values_expr` 保留 Ruby 源表达式。字面量默认值同时以 JSON 表示，其中 Symbol 用等名的字符串表示。动态表达式的 `default` 为 `null`。`values` 为静态可选值的 Ruby 表达式数组。`merge` 为声明的合并策略名称。依赖条目包含 `kind` 与 `name`。
 
 <a id="hosts"></a>
 
