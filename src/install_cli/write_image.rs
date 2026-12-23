@@ -1,13 +1,20 @@
+use std::env;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::thread;
 use std::time::SystemTime;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Args, ValueEnum};
+use console::{Term, truncate_str};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::path_without_dash;
@@ -16,6 +23,9 @@ use dotm::transport::ssh;
 
 const SECTOR: usize = 512;
 const MAX_CONTROL_BYTES: u64 = 8192;
+const MAX_PROGRESS_LINE_BYTES: usize = 8192;
+const PROGRESS_PREFIX: &str = "镜像进度: 已写入 ";
+const CLEAR_PROGRESS_LINE: &[u8] = b"\r\x1b[2K";
 const RECEIVER: &str = include_str!("write_image.py");
 const BOOTSTRAP: &str = r#"import base64, os, sys
 code = base64.b64decode(sys.argv[1])
@@ -84,14 +94,34 @@ pub(super) fn run(options: WriteImageArgs) -> io::Result<u8> {
             format!("镜像 {}: {error}", clean(&options.image.to_string_lossy())),
         )
     })?;
-    let mut ssh = ssh_command(&options)
+    let mut command = ssh_command(&options);
+    let progress = if !options.dry_run
+        && io::stderr().is_terminal()
+        && env::var_os("TERM").as_deref() != Some(OsStr::new("dumb"))
+    {
+        let (reader, writer) = UnixStream::pair()?;
+        command.stderr(OwnedFd::from(writer.try_clone()?));
+        Some((reader, writer))
+    } else {
+        None
+    };
+    let mut ssh = command
         .spawn()
         .map_err(|error| io::Error::new(error.kind(), format!("无法启动 OpenSSH: {error}")))?;
     let input = ssh.stdin.take().expect("piped SSH stdin");
     let output = ssh.stdout.take().expect("piped SSH stdout");
+    let progress = progress.map(|(reader, writer)| {
+        let worker = thread::spawn(move || relay_progress(BufReader::new(reader)));
+        (writer, worker)
+    });
     let mut started = false;
     let exchange = exchange(&options, image, input, BufReader::new(output), &mut started);
     let status = ssh.wait();
+    if let Some((writer, worker)) = progress {
+        // SSH helpers can inherit stderr and outlive the SSH process.
+        let _ = writer.shutdown(Shutdown::Write);
+        let _ = worker.join();
+    }
     let result = exchange.and_then(|()| {
         let status = status?;
         if status.success() {
@@ -114,6 +144,74 @@ pub(super) fn run(options: WriteImageArgs) -> io::Result<u8> {
         writeln!(io::stdout().lock(), "镜像写入完成，远端已同步落盘")?;
     }
     Ok(0)
+}
+
+fn relay_progress(mut source: impl BufRead) -> io::Result<()> {
+    let terminal = Term::stderr();
+    let stderr = io::stderr();
+    let mut line = Vec::new();
+    let mut active = false;
+    let mut diagnostic = false;
+    let prefix = PROGRESS_PREFIX.as_bytes();
+    let result = (|| {
+        loop {
+            let chunk = source.fill_buf()?;
+            if chunk.is_empty() {
+                return Ok(());
+            }
+            for part in chunk.split_inclusive(|&byte| byte == b'\n') {
+                let complete = part.ends_with(b"\n");
+                let mut out = stderr.lock();
+                if !diagnostic {
+                    line.extend_from_slice(part);
+                    if line.len() <= MAX_PROGRESS_LINE_BYTES
+                        && (prefix.starts_with(&line) || line.starts_with(prefix))
+                    {
+                        if !complete {
+                            continue;
+                        }
+                        if let Ok(progress) = std::str::from_utf8(&line[..line.len() - 1]) {
+                            let width = terminal
+                                .size_checked()
+                                .map(|(_, cols)| usize::from(cols))
+                                .filter(|&cols| cols != 0)
+                                .unwrap_or(80)
+                                .saturating_sub(1);
+                            let progress = clean(progress);
+                            active = true;
+                            write!(out, "\r{}\x1b[K", truncate_str(&progress, width, ""))?;
+                            out.flush()?;
+                            line.clear();
+                            continue;
+                        }
+                    }
+                }
+                if active {
+                    out.write_all(CLEAR_PROGRESS_LINE)?;
+                    active = false;
+                }
+                out.write_all(if diagnostic { part } else { &line })?;
+                out.flush()?;
+                line.clear();
+                diagnostic = !complete;
+            }
+            let consumed = chunk.len();
+            source.consume(consumed);
+        }
+    })();
+    let cleanup = (|| {
+        let mut out = stderr.lock();
+        if active {
+            out.write_all(CLEAR_PROGRESS_LINE)?;
+        }
+        out.write_all(&line)?;
+        out.flush()
+    })();
+    if result.is_err() {
+        // Keep draining the pipe so a failed terminal write cannot block SSH.
+        let _ = io::copy(&mut source, &mut io::sink());
+    }
+    result.and(cleanup)
 }
 
 fn ssh_destination(value: &str) -> Result<String, &'static str> {

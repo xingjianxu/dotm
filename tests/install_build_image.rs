@@ -1,11 +1,14 @@
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nix::errno::Errno;
+use nix::pty::{Winsize, openpty};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
@@ -1148,10 +1151,7 @@ mod.validate_initial_password(Path(sys.argv[2]), sys.argv[3])
     assert!(!bad_hash.status.success());
 }
 
-#[test]
-fn write_image_dry_run_only_sends_the_probe_frame() {
-    let area = tempfile::tempdir().unwrap();
-    let root = area.path();
+fn write_image_fixture(root: &Path, ssh: &str) -> (Command, Vec<u8>) {
     let mut image = vec![0_u8; 6 * 512];
     // The CLI validates the protective MBR and paired GPT headers before SSH.
     image[450] = 0xee;
@@ -1167,8 +1167,35 @@ fn write_image_dry_run_only_sends_the_probe_frame() {
     }
     let image_path = root.join("fixture.raw");
     fs::write(&image_path, &image).unwrap();
-    write_executable(
-        &root.join("ssh"),
+    write_executable(&root.join("ssh"), ssh);
+    let path = env::join_paths(
+        std::iter::once(root.to_owned()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    command
+        .current_dir(root)
+        .env("PATH", path)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env_remove("DOTM_WORKSPACE")
+        .args(["installer", "image", "write"])
+        .arg(image_path)
+        .args([
+            "--ssh",
+            "rescue",
+            "--device",
+            "/dev/fixture",
+            "--compression",
+            "none",
+        ]);
+    (command, image)
+}
+
+#[test]
+fn write_image_dry_run_only_sends_the_probe_frame() {
+    let area = tempfile::tempdir().unwrap();
+    let (mut command, image) = write_image_fixture(
+        area.path(),
         r#"#!/usr/bin/env python3
 import json
 import sys
@@ -1181,32 +1208,189 @@ print(json.dumps({"path": "/dev/fixture", "capacity": 4096, "serial": "fixture-o
 assert sys.stdin.buffer.read(1) == b"", "a dry run must not send a write authorization or image"
 "#,
     );
-    let path = env::join_paths(
-        std::iter::once(root.to_owned()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_dotm"))
-        .current_dir(root)
-        .env("PATH", path)
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env_remove("DOTM_WORKSPACE")
-        .args(["installer", "image", "write"])
-        .arg(&image_path)
-        .args([
-            "--ssh",
-            "rescue",
-            "--device",
-            "/dev/fixture",
-            "--compression",
-            "none",
-            "--dry-run",
-        ])
-        .output()
-        .unwrap();
+    let output = command.arg("--dry-run").output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("fixture-only"),
         "{output:?}"
     );
-    assert_eq!(fs::read(image_path).unwrap(), image);
+    assert_eq!(fs::read(area.path().join("fixture.raw")).unwrap(), image);
+}
+
+const PROGRESS_FIRST: &str = "镜像进度: 已写入 1024/3072 字节（未压缩），33%，写入速度 1.00 MiB/s";
+const PROGRESS_NEXT: &str = "镜像进度: 已写入 2048/3072 字节（未压缩），66%，写入速度 0.50 MiB/s";
+const PROGRESS_DONE: &str =
+    "镜像接收完成: 已写入 3072/3072 字节（未压缩），100%，平均写入速度 0.75 MiB/s，正在同步落盘";
+
+fn write_image_progress_fixture(root: &Path) -> Command {
+    let (mut command, _) = write_image_fixture(
+        root,
+        r#"#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+request = json.loads(sys.stdin.buffer.readline())
+assert request["size"] == 3072 and not request["plan"]
+print(json.dumps({"path": "/dev/fixture", "capacity": 4096}), flush=True)
+assert sys.stdin.buffer.readline() == b"start\n"
+print("ready", flush=True)
+assert len(sys.stdin.buffer.read()) == request["size"]
+print(os.environ["PROGRESS_FIRST"], file=sys.stderr, flush=True)
+if "PROGRESS_GATE" in os.environ:
+    deadline = time.monotonic() + 8
+    while not Path(os.environ["PROGRESS_GATE"]).exists():
+        assert time.monotonic() < deadline, "progress was buffered until SSH exited"
+        time.sleep(0.01)
+    # Like an OpenSSH helper, this child inherits stderr and outlives SSH.
+    subprocess.Popen([sys.executable, "-c", """
+from pathlib import Path
+import time
+for _ in range(800):
+    if Path("release-helper").exists():
+        break
+    time.sleep(0.01)
+else:
+    Path("helper-expired").touch()
+"""], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+print(os.environ["PROGRESS_NEXT"], file=sys.stderr, flush=True)
+failure = os.environ.get("PROGRESS_FAILURE")
+if failure:
+    if failure == "diagnostic":
+        print("fixture write failed", file=sys.stderr, flush=True)
+    sys.exit(1)
+print(os.environ["PROGRESS_DONE"], file=sys.stderr, flush=True)
+print("synced", flush=True)
+"#,
+    );
+    command
+        .arg("--yes")
+        .env("TERM", "xterm")
+        .env_remove("PROGRESS_FAILURE")
+        .env_remove("PROGRESS_GATE")
+        .env("PROGRESS_FIRST", PROGRESS_FIRST)
+        .env("PROGRESS_NEXT", PROGRESS_NEXT)
+        .env("PROGRESS_DONE", PROGRESS_DONE);
+    command
+}
+
+fn with_progress_terminal(mut command: Command, width: u16, gate: Option<PathBuf>) -> Output {
+    let pty = openpty(
+        Some(&Winsize {
+            ws_row: 24,
+            ws_col: width,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        }),
+        None,
+    )
+    .unwrap();
+    let mut master = File::from(pty.master);
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(File::from(pty.slave))
+        .spawn()
+        .unwrap();
+    drop(command);
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(gate) = gate {
+            let first_update = format!("\r{PROGRESS_FIRST}\x1b[K");
+            let mut buffer = [0; 256];
+            while !bytes
+                .windows(first_update.len())
+                .any(|window| window == first_update.as_bytes())
+            {
+                let read = master
+                    .read(&mut buffer)
+                    .expect("first live progress update");
+                assert_ne!(read, 0, "terminal closed before the first progress update");
+                bytes.extend_from_slice(&buffer[..read]);
+            }
+            fs::write(gate, []).unwrap();
+        }
+        if let Err(error) = master.read_to_end(&mut bytes) {
+            assert_eq!(error.raw_os_error(), Some(Errno::EIO as i32));
+        }
+        bytes
+    });
+    let mut output = child.wait_with_output().unwrap();
+    output.stderr = reader.join().unwrap();
+    output
+}
+
+#[test]
+fn write_image_progress_refreshes_in_place_and_cleans_up() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let refreshes = format!("\r{PROGRESS_FIRST}\x1b[K\r{PROGRESS_NEXT}\x1b[K\r\x1b[2K");
+
+    let gate = root.join("allow-second-update");
+    let mut command = write_image_progress_fixture(root);
+    command.env("PROGRESS_GATE", &gate);
+    let output = with_progress_terminal(command, 120, Some(gate));
+    fs::write(root.join("release-helper"), []).unwrap();
+    assert!(
+        !root.join("helper-expired").exists(),
+        "waited for SSH helper's stderr"
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::str::from_utf8(&output.stderr).unwrap(),
+        format!("{refreshes}{PROGRESS_DONE}\r\n")
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("镜像写入完成，远端已同步落盘"));
+
+    for (failure, diagnostic) in [("diagnostic", "fixture write failed\r\n"), ("eof", "")] {
+        let mut command = write_image_progress_fixture(root);
+        command.env("PROGRESS_FAILURE", failure);
+        let output = with_progress_terminal(command, 120, None);
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+        let error = stderr
+            .strip_prefix(&format!("{refreshes}{diagnostic}"))
+            .unwrap();
+        assert!(
+            error.contains("写入未完成，远端磁盘可能已部分写入"),
+            "{error:?}"
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("镜像写入完成"));
+    }
+}
+
+#[test]
+fn write_image_progress_respects_the_terminal_width_and_plain_logs() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let output = with_progress_terminal(write_image_progress_fixture(root), 20, None);
+    assert!(output.status.success(), "{output:?}");
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+    let (progress, summary) = stderr.split_once("\r\x1b[2K").unwrap();
+    let updates: Vec<_> = progress.split_terminator("\x1b[K").collect();
+    assert_eq!(updates.len(), 2, "{stderr:?}");
+    for update in updates {
+        assert!(update.starts_with("\r镜像进度: 已写入 "), "{update:?}");
+        assert!(console::measure_text_width(&update[1..]) < 20, "{update:?}");
+    }
+    assert_eq!(summary, format!("{PROGRESS_DONE}\r\n"));
+
+    let output = write_image_progress_fixture(root).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::str::from_utf8(&output.stderr).unwrap(),
+        format!("{PROGRESS_FIRST}\n{PROGRESS_NEXT}\n{PROGRESS_DONE}\n")
+    );
+
+    let mut command = write_image_progress_fixture(root);
+    command.env("TERM", "dumb");
+    let output = with_progress_terminal(command, 120, None);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::str::from_utf8(&output.stderr).unwrap(),
+        format!("{PROGRESS_FIRST}\r\n{PROGRESS_NEXT}\r\n{PROGRESS_DONE}\r\n")
+    );
 }
