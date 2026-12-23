@@ -294,6 +294,16 @@ fn unique_prefixes_resolve_commands_and_long_options_at_each_level() {
         "{init_help:?}"
     );
 
+    let repo_help_canonical = run(root, &["repo", "push", "--help"]);
+    for args in [&["r", "p", "--he"][..], &["re", "pu", "--he"][..]] {
+        let abbreviated = run(root, args);
+        assert_eq!(
+            successful_stdout(&abbreviated),
+            successful_stdout(&repo_help_canonical),
+            "{args:?}"
+        );
+    }
+
     let build = run(root, &["ins", "build", "--he"]);
     assert!(successful_stdout(&build).contains("--offline"), "{build:?}");
 

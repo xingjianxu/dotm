@@ -133,7 +133,7 @@ end
 function __dotm_seen
     set -l words (commandline -opc)
     set -l first 3
-    if contains -- "$words[2]" disk installer key secret; or test "$words[2]" = ports -a "$words[3]" = get
+    if contains -- "$words[2]" disk installer key repo secret; or test "$words[2]" = ports -a "$words[3]" = get
         set first 4
     end
     set -l option
@@ -152,7 +152,7 @@ function __dotm_seen
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
             if test "$words[2]" = pull; and test "$word" = --secret
                 contains -- "$word" $argv; and return 0
-            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror --device --image --ssh --compression --aur-user
+            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror --device --image --ssh --compression --aur-user -m --message
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -306,6 +306,7 @@ complete -c __dotm_completion_context -n __dotm_at -a key -d 'Manage age identit
 complete -c __dotm_completion_context -n __dotm_at -a plan -d 'Preview configuration changes'
 complete -c __dotm_completion_context -n __dotm_at -a ports -d 'Show resolved host ports'
 complete -c __dotm_completion_context -n __dotm_at -a pull -d 'Bring target edits back into the workspace'
+complete -c __dotm_completion_context -n __dotm_at -a repo -d 'Manage Git synchronization of the configuration repository'
 complete -c __dotm_completion_context -n __dotm_at -a secret -d 'Manage encrypted configuration items'
 
 for command in apply build config 'config set' 'config unset' diff env 'env exec' import init plan pull ports 'ports get'
@@ -386,6 +387,13 @@ complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command ini
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --aur-user' -l aur-user -x -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")' -d 'Preset the non-root AUR build account'
 __dotm_path_option '__dotm_options; and __dotm_command init; and not __dotm_seen -- --identity' '' -l identity -d 'Import the workspace age private key'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
+
+complete -c __dotm_completion_context -n '__dotm_at repo; or __dotm_at repo push' -s h -l help -d 'Show help'
+complete -c __dotm_completion_context -n '__dotm_at repo' -a push -d 'Commit and push local repository changes'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action repo push; and not __dotm_seen -m --message' -s m -l message -x -d 'Use a custom commit message'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action repo push; and not __dotm_seen --no-push' -l no-push -d 'Commit locally without pushing'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action repo push; and not __dotm_seen --dry-run' -l dry-run -d 'Preview without modifying Git state or remote'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action repo push; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
 
 __dotm_path_operand '__dotm_command import; and not __dotm_seen positional option-value; and __dotm_file_operand'
 complete -c __dotm_completion_context -n '__dotm_command import; and __dotm_seen positional; and not __dotm_seen second-positional option-value; and __dotm_file_operand' -a '(__dotm_import_targets)'
