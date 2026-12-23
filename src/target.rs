@@ -50,6 +50,7 @@ pub use disks::{
 };
 pub use login_shells::{LoginShellOperation, LoginShellPlan};
 pub use packages::PackagePlan;
+pub(crate) use resolve::check_resource_declarations;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
