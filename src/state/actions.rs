@@ -148,7 +148,7 @@ impl ApplyStore<'_> {
         })
     }
 
-    pub(crate) fn register_sysuser_watches(
+    pub(crate) fn register_early_watches(
         &mut self,
         run: i64,
         actions: &[Action],
@@ -158,11 +158,11 @@ impl ApplyStore<'_> {
         self.transaction(|tx| {
             record_watches(tx, run, actions, Some(paths))?;
             let mut insert = tx.prepare_cached(INSERT_WATCH)?;
-            for watch in deferred {
-                for source in &watch.sources {
+            for watch in deferred.iter().filter(|watch| paths.contains(&watch.path)) {
+                for source in &watch.source_paths {
                     insert.execute(params![
                         run,
-                        source.path,
+                        source,
                         watch.account,
                         watch.action,
                         watch.path.to_str()

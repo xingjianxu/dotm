@@ -176,3 +176,5 @@ SQLite 记录执行历史，目标端仍须读取真实的文件、软件包、�
 ### 安装后出现计划外文件
 
 安装软件包可能在预检之后创建默认配置。执行器在替换时重新检查路径。若实际需要未列入计划的首次备份，则保留原件并停止，提示重新执行 `dotm plan` 复核备份。已安装的软件包保留。重新预览并核对后再应用。
+
+[`package-manager/arch`](package-manager/arch.md) 的引导安装可以提前列出 `/etc/paru.conf` 的条件备份。JSON 在相应文件变更中同时提供 `conditional_backup: true` 和 `backup_path`，应用后通过 `actual_backup_path` 报告实际完成的备份。仅在能核对该文件由本次安装生成且仍与 paru 包内文件一致时，才按同一个预览完成备份和接管。

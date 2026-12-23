@@ -64,9 +64,10 @@
 
   软件包组从目标机同步库展开，按本地库中的实际成员名核对。单包或虚拟提供项使用 pacman 的依赖核对。
 * **官方仓库包（`packages`）**：仅执行 `pacman -S --needed --noconfirm <缺失官方包列表>`。**严禁执行 `pacman -Sy <包>`（避免部分升级）**，也不自动触发全系统升级。若因本地同步库索引陈旧导致镜像返回 404，或遇到包冲突，本次应用直接报错停止并提示先在目标机执行 `pacman -Syu`。
+* **Arch Linux CN 引导**：常规应用通过内置 [`package-manager/arch`](package-manager/arch.md) 补装 `paru` 时，先校验并发布模块的 pacman 配置，再单独同步 `archlinuxcn`。随后使用 pacman 按依赖顺序安装缺失的密钥环和 `paru`。该流程使用目标机原有的签名信任及官方同步数据库。只读预览报告引导安装，JSON 的 `packages.archlinuxcn` 按安装顺序列出待装的 `仓库/包名`。
 * **AUR 软件包（`aur_packages`）**：在官方仓库包补装完成后，针对仍缺失的 AUR 包通过 `paru` 安装：
   * **非 `root` 构建账号**：由于 `makepkg` / `paru` 严禁以 `root` 身份运行，目标端按以下优先级确定构建账号：`/etc/dotm/.current/config.toml` 中的 `aur_user` → 主机声明的 `default_user` → 若目标端本身以非 `root` 启动则使用当前账号。安装软件包先于创建账号和应用 sudo 规则，同轮安装 AUR 时使用已存在且已授权的构建账号。若最终仍无法确定存在的非 `root` 账号，预检报错停止。
-  * **构建与安装方式**：目标端在降权至上述构建账号（加载其家目录与基本环境）后调用 `paru -S --aur --needed --noconfirm --skipreview <缺失 AUR 包列表>`。paru 使用系统 pacman 和非交互 sudo，目标机的 sudo 策略判定实际命令及有效的缓存认证。应用不执行 `-Sy` 或全系统升级。预检报告缺少必要的 `paru` 命令、构建环境或已能确认缺失的非交互安装权限。归档路径或随命令参数而变的授权在安装时由 sudo 核对，预览报告这一状态。
+  * **构建与安装方式**：目标端在降权至上述构建账号（加载其家目录与基本环境）后调用 `paru -S --aur --needed --noconfirm --skipreview <缺失 AUR 包列表>`。paru 使用系统 pacman 和非交互 sudo，目标机的 sudo 策略判定实际命令及有效的缓存认证。AUR 安装阶段不刷新数据库或执行全系统升级。预检报告缺少必要的 `paru` 命令、构建环境或已能确认缺失的非交互安装权限。归档路径或随命令参数而变的授权在安装时由 sudo 核对，预览报告这一状态。
   * **安全与预览**：`plan` 明确区分“官方仓库待安装”与“AUR（paru）待安装”及预计使用的 `aur_user`。同一包名同时出现在 `packages` 和 `aur_packages` 时在构建阶段报冲突。
 
 <a id="systemd"></a>

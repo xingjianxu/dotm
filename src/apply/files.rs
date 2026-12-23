@@ -808,6 +808,50 @@ fn open_regular(directory: &File, name: &OsStr, stat: &FileStat) -> io::Result<F
     File::open(fd_path(&inode))
 }
 
+pub(super) fn require_missing_paru_config(resource: &ResourcePlan) -> io::Result<()> {
+    let path = &resource.desired.path;
+    let (parent, name) = split_path(path)?;
+    let directory = open_parent(parent, &resource.desired)?;
+    check_preflight_object(
+        &directory,
+        name,
+        stat_at(&directory, name)?.as_ref(),
+        &PreflightObject::Missing,
+    )
+}
+
+pub(super) fn observe_package_paru_config(resource: &mut ResourcePlan) -> io::Result<()> {
+    let path = &resource.desired.path;
+    let (parent, name) = split_path(path)?;
+    let directory = open_parent(parent, &resource.desired)?;
+    let Some(stat) = stat_at(&directory, name)? else {
+        // A future package version need not ship a default file.
+        return Ok(());
+    };
+    let unexpected = || {
+        conflict(
+            "paru installation left an unexpected configuration file; rerun dotm plan before applying",
+        )
+    };
+    if current_kind(&stat) != ResourceKind::File
+        || stat.st_uid != 0
+        || stat.st_gid != 0
+        || stat.st_mode & 0o7777 != 0o644
+    {
+        return Err(unexpected());
+    }
+    let digest = crate::target::sync::digest_reader(open_regular(&directory, name, &stat)?)?;
+    if !crate::target::packages::paru_config_is_unmodified()?
+        || !stat_at(&directory, name)?.is_some_and(|actual| same_state(&actual, &stat))
+    {
+        return Err(unexpected());
+    }
+    resource.preflight_object = Some(PreflightObject::File(crate::target::sync::ContentDigest(
+        digest,
+    )));
+    Ok(())
+}
+
 fn check_preflight_object(
     directory: &File,
     name: &OsStr,
@@ -1223,7 +1267,7 @@ fn replace<'a>(
         actions::run_validation(
             command,
             &staged_path,
-            directory,
+            Some(directory),
             kind.kind(),
             user,
             matches!(kind, DesiredKind::Sensitive(_)),

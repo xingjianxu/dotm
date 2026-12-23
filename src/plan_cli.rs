@@ -274,6 +274,8 @@ struct ResourceReport<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     overwrites_local_changes: bool,
     backup_path: Option<&'a Path>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    conditional_backup: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     encrypted_backup: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -292,6 +294,7 @@ impl<'a> From<&'a ResourcePlan> for ResourceReport<'a> {
             sources: &resource.desired.sources,
             overwrites_local_changes: resource.overwrites_local_changes,
             backup_path: resource.backup_path.as_deref(),
+            conditional_backup: resource.existing.is_none() && resource.backup_path.is_some(),
             encrypted_backup: resource.encrypted_backup().then_some(true),
             actual_backup_path: None,
             result: None,

@@ -457,10 +457,18 @@ fn result_counts(changes: &[Value]) -> Vec<String> {
 fn packages(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     let mark = if planning { Mark::Add } else { Mark::Success };
-    for (key, label) in [("official", None), ("aur", Some("AUR"))] {
+    for (key, label) in [
+        ("archlinuxcn", Some("Arch Linux CN")),
+        ("official", None),
+        ("aur", Some("AUR")),
+    ] {
         let mut first = true;
         for entry in items(&report[key]).iter().filter_map(Value::as_str) {
             let mut row = Row::new(mark, clean(entry)).maybe_status(label);
+            if planning && key == "archlinuxcn" && first {
+                row.details
+                    .push("应用 pacman 配置并同步 archlinuxcn 后安装".to_owned());
+            }
             if planning && key == "aur" && first {
                 let user = clean(string(&report["aur_user"], "(不可用)"));
                 row.details.push(format!("由 {user} 通过 paru 安装"));
@@ -520,6 +528,9 @@ fn resources(changes: &[Value], planning: bool, verbose: bool, disks_managed: bo
             if let Some(path) = backup.as_str() {
                 let encrypted = change["encrypted_backup"] == true;
                 let label = match (planning, encrypted) {
+                    (true, false) if change["conditional_backup"] == true => {
+                        "若软件包创建默认配置则备份至"
+                    }
                     (true, true) => "替换前加密备份至",
                     (true, false) => "替换前备份至",
                     (false, true) => "已加密备份至",

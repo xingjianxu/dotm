@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -10,21 +10,29 @@ use nix::libc;
 use nix::unistd::{AccessFlags, User, faccessat, geteuid};
 use serde::{Deserialize, Serialize};
 
+use crate::build::Declaration;
 use crate::bundle::VerifiedBundle;
 use crate::config::MachineSettings;
 use crate::packages::{Declarations, valid_name};
 use crate::state::PackageGroups;
 
-use super::{Issue, Plan};
+use super::{Issue, Plan, ResourcePlan};
 
 const PACMAN: &str = "/usr/bin/pacman";
 const PARU: &str = "/usr/bin/paru";
 const SUDO: &str = "/usr/bin/sudo";
+const MODULE_PATH: &str = "builtin/modules/package-manager/arch/module.rb";
+const MODULE_NAME: &str = "builtin/package-manager/arch";
+const KEYRING: &str = "archlinuxcn-keyring";
+pub(crate) const PACMAN_CONF: &str = "/etc/pacman.conf";
+pub(crate) const PARU_CONF: &str = "/etc/paru.conf";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct PackagePlan {
     pub official: Vec<String>,
     pub aur: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archlinuxcn: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aur_user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,8 +53,81 @@ pub enum AurAuthorization {
 
 impl PackagePlan {
     pub fn is_empty(&self) -> bool {
-        self.official.is_empty() && self.aur.is_empty()
+        self.official.is_empty() && self.aur.is_empty() && !self.bootstraps_paru()
     }
+
+    pub(crate) fn bootstraps_paru(&self) -> bool {
+        !self.archlinuxcn.is_empty()
+    }
+}
+
+pub(super) fn declares_builtin_paru<C>(declarations: &[Declaration<C>]) -> bool {
+    declarations.iter().any(|declaration| {
+        declaration.kind == "packages"
+            && declaration.source.builtin
+            && declaration.source.path == MODULE_PATH
+            && declaration
+                .module_origin
+                .as_ref()
+                .is_some_and(|origin| origin.name == MODULE_NAME)
+            && declaration
+                .arguments
+                .iter()
+                .any(|name| name.as_str() == Some("paru"))
+    })
+}
+
+fn builtin_config<'a>(report: &'a Plan, path: &str) -> io::Result<&'a ResourcePlan> {
+    report
+        .resources
+        .iter()
+        .find(|resource| {
+            resource.desired.path == Path::new(path)
+                && matches!(
+                    resource.desired.kind,
+                    super::DesiredKind::File { content: Some(_) }
+                )
+                && ["content", "validate"].into_iter().all(|attribute| {
+                    resource
+                        .desired
+                        .sources
+                        .get(attribute)
+                        .is_some_and(|sources| {
+                            sources.iter().any(|source| {
+                                source.path == MODULE_PATH
+                                    && source
+                                        .module_origin
+                                        .as_ref()
+                                        .is_some_and(|origin| origin.name == MODULE_NAME)
+                            })
+                        })
+                })
+        })
+        .ok_or_else(|| {
+            io::Error::other(format!(
+                "installing paru requires the builtin package-manager/arch configuration for {path}"
+            ))
+        })
+}
+
+fn archlinuxcn_bootstrap(report: &Plan) -> io::Result<Vec<String>> {
+    let pacman = builtin_config(report, PACMAN_CONF)?;
+    let content = pacman.desired.kind.file_contents().unwrap();
+    if !content
+        .split(|&byte| byte == b'\n')
+        .any(|line| line == b"[archlinuxcn]")
+    {
+        return Err(io::Error::other(
+            "installing paru requires the archlinuxcn repository; enable it or provide paru with package: nil",
+        ));
+    }
+    builtin_config(report, PARU_CONF)?;
+    let mut packages = Vec::new();
+    if !uninstalled(BTreeSet::from([KEYRING.to_owned()]))?.is_empty() {
+        packages.push(format!("archlinuxcn/{KEYRING}"));
+    }
+    packages.push("archlinuxcn/paru".to_owned());
+    Ok(packages)
 }
 
 pub(crate) fn plan(
@@ -55,7 +136,7 @@ pub(crate) fn plan(
     report: &mut Plan,
     applying: bool,
 ) {
-    let requests = match Declarations::read(&bundle.manifest.declarations) {
+    let mut requests = match Declarations::read(&bundle.manifest.declarations) {
         Ok(requests) => requests,
         Err(error) => {
             report.errors.push(Issue::message(error));
@@ -64,6 +145,28 @@ pub(crate) fn plan(
     };
     if requests.is_empty() {
         return;
+    }
+    let mut archlinuxcn = Vec::new();
+    if declares_builtin_paru(&bundle.manifest.declarations) {
+        match unmet(["paru"]) {
+            Ok(missing) if !missing.is_empty() => match archlinuxcn_bootstrap(report) {
+                Ok(packages) => archlinuxcn = packages,
+                Err(error) => {
+                    report.incomplete(Issue::message(error.to_string()), false);
+                    return;
+                }
+            },
+            Ok(_) => {}
+            Err(error) => {
+                report.incomplete(Issue::message(error.to_string()), false);
+                return;
+            }
+        }
+        // The module's paru request is a package name, independent of sync DB groups.
+        requests.official.remove("paru");
+        if !archlinuxcn.is_empty() {
+            requests.official.remove(KEYRING);
+        }
     }
     report.packages = match missing(
         &requests,
@@ -76,9 +179,23 @@ pub(crate) fn plan(
             return;
         }
     };
-    if applying && !report.packages.official.is_empty() && !geteuid().is_root() {
+    report.packages.archlinuxcn = archlinuxcn;
+    if report.packages.bootstraps_paru()
+        && let Err(error) = super::plan_paru_backup(report)
+    {
+        report.incomplete(Issue::message(error.to_string()), false);
+        return;
+    }
+    if applying
+        && (!report.packages.official.is_empty() || report.packages.bootstraps_paru())
+        && !geteuid().is_root()
+    {
         report.incomplete(
-            Issue::message("installing official packages requires administrator privileges"),
+            Issue::message(if report.packages.bootstraps_paru() {
+                "installing Arch Linux CN packages requires administrator privileges"
+            } else {
+                "installing official packages requires administrator privileges"
+            }),
             true,
         );
     }
@@ -98,7 +215,9 @@ pub(crate) fn plan(
     };
     report.packages.aur_user = Some(account.name.clone());
     let access = can_run_as(&account);
-    if let Err(error) = aur_prerequisites(&report.packages.official) {
+    if let Err(error) =
+        aur_prerequisites(&report.packages.official, report.packages.bootstraps_paru())
+    {
         report.incomplete(Issue::message(error.to_string()), false);
         return;
     }
@@ -313,9 +432,13 @@ fn aur_account(name: Option<&str>) -> io::Result<User> {
     })
 }
 
-fn aur_prerequisites(official: &[String]) -> io::Result<()> {
+fn aur_prerequisites(official: &[String], bootstrap_paru: bool) -> io::Result<()> {
     for program in [PARU, SUDO, "/usr/bin/makepkg", "/usr/bin/git"] {
-        if program == "/usr/bin/git" && official.iter().any(|name| name == "git") {
+        // The archlinuxcn paru package depends on git.
+        if (program == PARU && bootstrap_paru)
+            || (program == "/usr/bin/git"
+                && (bootstrap_paru || official.iter().any(|name| name == "git")))
+        {
             continue;
         }
         faccessat(
@@ -442,6 +565,120 @@ fn unqualified_sudo_rules(listing: &str) -> bool {
     })
 }
 
+pub(crate) fn install_archlinuxcn(
+    plan: &PackagePlan,
+    validate_config: impl FnOnce(&Path) -> io::Result<()>,
+    before_paru: impl FnOnce() -> io::Result<()>,
+) -> Result<(), Issue> {
+    bootstrap_paru(plan, validate_config, before_paru)
+        .map_err(|error| Issue::message(error.to_string()))
+}
+
+fn bootstrap_paru(
+    plan: &PackagePlan,
+    validate_config: impl FnOnce(&Path) -> io::Result<()>,
+    before_paru: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    // Resolve Includes once. Validate the same effective configuration used for
+    // package transactions, including when the published file needed no edits.
+    let output = command("/usr/bin/pacman-conf")
+        .args(["--config", PACMAN_CONF])
+        .output()?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(failed("read effective pacman configuration", &output));
+    }
+    let mut config = tempfile::NamedTempFile::new_in("/run")?;
+    config.write_all(&output.stdout)?;
+    validate_config(config.path())?;
+
+    // Preserve the effective options and signature policy, but expose only
+    // archlinuxcn when refreshing databases.
+    let effective = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
+    let mut sync_config = tempfile::NamedTempFile::new_in("/run")?;
+    let mut keep = false;
+    for line in effective.lines() {
+        if line.starts_with('[') {
+            keep = matches!(line, "[options]" | "[archlinuxcn]");
+        }
+        if keep {
+            writeln!(sync_config, "{line}")?;
+        }
+    }
+    let output = command(PACMAN)
+        .arg("--config")
+        .arg(sync_config.path())
+        .args(["-Sy", "--noconfirm"])
+        .output()?;
+    if !output.status.success() {
+        return Err(failed("synchronize archlinuxcn repository", &output));
+    }
+
+    let (paru, prerequisites) = plan
+        .archlinuxcn
+        .split_last()
+        .expect("paru bootstrap is planned");
+    for package in prerequisites {
+        install_archlinuxcn_package(config.path(), package)?;
+    }
+    if unmet(["paru"])?.is_empty() {
+        return Err(io::Error::other(
+            "paru appeared after preflight; rerun dotm plan to review its configuration",
+        ));
+    }
+    before_paru()?;
+    let output = install_archlinuxcn_package(config.path(), paru)?;
+    // --needed can report success without installing anything if another
+    // pacman installed paru after our check. Require a positive install event.
+    if !String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line == "installing paru...")
+    {
+        return Err(io::Error::other(
+            "cannot verify that this transaction installed paru; rerun dotm plan to review its configuration",
+        ));
+    }
+    check_installed("pacman", &unmet(["paru"])?)
+}
+
+fn install_archlinuxcn_package(config: &Path, package: &str) -> io::Result<Output> {
+    let output = command(PACMAN)
+        .arg("--config")
+        .arg(config)
+        .args([
+            "-S",
+            "--needed",
+            "--noconfirm",
+            "--noprogressbar",
+            "--",
+            package,
+        ])
+        .output()?;
+    if output.status.success() {
+        Ok(output)
+    } else {
+        Err(io::Error::other(format!(
+            "{}; check the Arch Linux CN mirror, trusted keys and system package versions before retrying",
+            failed(&format!("install {package}"), &output),
+        )))
+    }
+}
+
+pub(crate) fn paru_config_is_unmodified() -> io::Result<bool> {
+    let output = command(PACMAN).args(["-Qii", "--", "paru"]).output()?;
+    if !output.status.success() {
+        return Err(failed(
+            "verify the newly installed paru configuration",
+            &output,
+        ));
+    }
+    let text = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
+    Ok(text.lines().any(|line| {
+        line.split_once(':').is_some_and(|(field, value)| {
+            field.trim_end() == "Backup Files" && value.trim() == "/etc/paru.conf [unmodified]"
+        })
+    }))
+}
+
 pub(crate) fn install(plan: &PackagePlan) -> Result<(), Issue> {
     install_missing(plan).map_err(|error| Issue::message(error.to_string()))
 }
@@ -466,6 +703,9 @@ fn install_missing(plan: &PackagePlan) -> io::Result<()> {
     }
     let aur = unmet(plan.aur.iter().map(String::as_str))?;
     if !aur.is_empty() {
+        if plan.bootstraps_paru() {
+            aur_prerequisites(&[], false)?;
+        }
         let account = plan
             .account
             .as_ref()
