@@ -41,7 +41,7 @@ dotm installer build --host lab --offline
 
 ## 装机后的工作区 {#installed-workspace}
 
-`dotm installer build` 将构建时的工作区嵌入 LiveCD 脚本，`dotm installer build-image` 在构建裸盘镜像时安装同样的工作区。两种方式都将其交付到 `/etc/dotm`，由管理员写入，`dotm` 组可读。目录归 `root:dotm`。
+`dotm installer build` 将构建时的工作区嵌入 LiveCD 脚本，`dotm installer build-image` 在构建裸盘镜像时安装同样的工作区。两种方式都将其交付到 `/etc/dotm`，目录与内容归 `root:dotm`，根目录为 `0771`，子目录为 `0770`，普通文件为 `0660`，可执行文件为 `0770`，`dotm` 组内账号可读写配置。
 
 普通目录按构建时的文件树交付。Git 仓库和链接工作树交付为可独立查看的 Git 仓库，包含历史、分支、标签、当前 `HEAD`、暂存和未暂存的修改、未忽略的新文件，以及远端和分支跟踪设置。构建机的钩子和凭据设置会排除。若工作区依赖外部文件或缺少必需的 Git 对象，安装器会报告无法打包的内容。工作区载荷最多压缩后 128 MiB、展开后的归档流 4 GiB。
 
