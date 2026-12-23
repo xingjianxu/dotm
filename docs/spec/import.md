@@ -30,6 +30,12 @@ dotm import /etc/app/config common/app.rb --as etc-app-config
 
 导入检查当前配置时也识别[内置定义](declarations.md#builtin)的声明，并报告相关逻辑位置。导入目的地始终是指定的工作区 Ruby 文件及其配套资源。可以新建与内置定义同名的本地入口。
 
+### 导入预演与报告
+
+`dotm import --dry-run` 读取来源，检查目标路径冲突和已有声明，生成将要发布的 Ruby 片段并列出配套文件。预演保留工作区文件和既有密文。遇到待恢复的敏感项事务时停止，先通过普通构建按原规则恢复。
+
+`--json` 在标准输出产生一个 `schema_version: 1`、`command: "import"` 的 JSON 对象。报告包含 `dry_run`、`destination`、`written_files`、`declaration`、`exit_code` 和 `errors`。成功时 `destination` 是 Ruby 声明在工作区内的相对路径。`written_files` 为本次写入或预演拟写入的相对文件或链接路径。`declaration` 是新增或变更的 Ruby 片段，声明未变时为 `null`。诊断与 Ruby 日志仍走标准错误。
+
 ### 整目录导入和更新
 
 <!-- #region directory-import-example -->

@@ -2,15 +2,17 @@ use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
+use clap::{ArgMatches, Args};
 use dotm::build::{
     self, BuildErrorKind, ContentOrigin, Declaration, Evaluation, Excludes, FileData,
 };
 use dotm::config;
 use dotm::secrets::workspace::SecretItem;
 use dotm::state::StatePaths;
+use serde::Serialize;
 
+use crate::output::{self, Color, Output, Tone, clean};
 use crate::runtime::RuntimeContext;
 
 mod destination;
@@ -23,7 +25,7 @@ use destination::Owner;
 use managed::{Copy, Managed, Resource, StaticDeclaration, Target};
 use source::{EntryKind, Inventory, Reader, Request};
 
-pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <workspace-path.age>] [--exclude <pattern> ...]";
+pub(super) const USAGE: &str = "dotm import <local-path> <destination.rb> [--user <account>] [--as <relative-name> | --secret <workspace-path.age>] [--exclude <pattern> ...] [--dry-run] [--json]";
 
 #[derive(Args)]
 pub(super) struct ImportArgs {
@@ -32,29 +34,153 @@ pub(super) struct ImportArgs {
     #[arg(value_name = "DESTINATION.RB", value_parser = NonEmptyStringValueParser::new())]
     destination: String,
     /// 以指定账号身份读取本地路径
-    #[arg(long, value_name = "ACCOUNT", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    #[arg(long, value_name = "ACCOUNT", value_parser = NonEmptyStringValueParser::new())]
     user: Option<String>,
     /// 以指定相对名称保存导入内容
-    #[arg(long = "as", value_name = "RELATIVE-NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    #[arg(long = "as", value_name = "RELATIVE-NAME", value_parser = NonEmptyStringValueParser::new())]
     name: Option<String>,
     /// 将导入文件加密保存到指定的工作区相对 .age 路径
-    #[arg(long, value_name = "WORKSPACE-PATH.AGE", conflicts_with_all = ["name", "exclude"], allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    #[arg(long, value_name = "WORKSPACE-PATH.AGE", conflicts_with_all = ["name", "exclude"], value_parser = NonEmptyStringValueParser::new())]
     secret: Option<String>,
     /// 跳过匹配此模式的条目，可重复指定多个模式
-    #[arg(long, value_name = "PATTERN", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    #[arg(long, value_name = "PATTERN", value_parser = NonEmptyStringValueParser::new())]
     exclude: Vec<String>,
+    /// 检查来源并预览将写入的文件和声明
+    #[arg(long)]
+    dry_run: bool,
+    /// 输出机器可读的 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Default, Serialize)]
+struct Changes {
+    written_files: Vec<PathBuf>,
+    declaration: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Report {
+    schema_version: u8,
+    command: &'static str,
+    dry_run: bool,
+    destination: Option<String>,
+    #[serde(flatten)]
+    changes: Changes,
+    exit_code: u8,
+    errors: Vec<String>,
+}
+
+impl Report {
+    fn new(dry_run: bool, destination: Option<String>) -> Self {
+        Self {
+            schema_version: 1,
+            command: "import",
+            dry_run,
+            destination,
+            changes: Changes::default(),
+            exit_code: 0,
+            errors: Vec::new(),
+        }
+    }
+
+    fn fail(&mut self, error: Error, color: Color) -> io::Result<()> {
+        self.exit_code = error.0;
+        output::write_error(&mut io::stderr().lock(), color, &error.1)?;
+        self.errors.push(error.1);
+        Ok(())
+    }
+
+    fn write_json(&self) -> io::Result<()> {
+        let mut stdout = io::stdout().lock();
+        serde_json::to_writer(&mut stdout, self)?;
+        writeln!(stdout)
+    }
+}
+
+pub(super) fn report_context_error(args: &ImportArgs, error: &config::Error) -> io::Result<bool> {
+    if !args.json {
+        return Ok(false);
+    }
+    let mut report = Report::new(args.dry_run, Some(args.destination.clone()));
+    report.fail(Error(error.exit_code(), error.to_string()), Color::Never)?;
+    report.write_json()?;
+    Ok(true)
+}
+
+pub(super) fn report_argument_error(
+    matches: &ArgMatches,
+    dry_run_requested: bool,
+    message: &str,
+) -> io::Result<u8> {
+    let destination = matches
+        .try_get_one::<String>("destination")
+        .ok()
+        .flatten()
+        .cloned();
+    let mut report = Report::new(dry_run_requested, destination);
+    report.fail(Error(2, message.to_owned()), Color::Never)?;
+    report.write_json()?;
+    Ok(report.exit_code)
 }
 
 pub(super) fn run(arguments: &ImportArgs, ctx: &RuntimeContext) -> io::Result<u8> {
-    let result = Options::from_args(arguments)
-        .and_then(|options| import(options, &mut io::stdout().lock(), ctx));
-    match result {
-        Ok(()) => Ok(0),
-        Err(Error(code, reason)) => {
-            crate::output::eprint_error(ctx.color, &reason);
-            Ok(code)
+    let mut report = Report::new(arguments.dry_run, Some(arguments.destination.clone()));
+    let result =
+        Options::from_args(arguments).and_then(|options| import(options, &mut report, ctx));
+    let notes = match result {
+        Ok(notes) => notes,
+        Err(error) => {
+            report.fail(
+                error,
+                if arguments.json {
+                    Color::Never
+                } else {
+                    ctx.color
+                },
+            )?;
+            Vec::new()
+        }
+    };
+    if arguments.json {
+        report.write_json()?;
+    } else if report.exit_code == 0 {
+        let mut stdout = io::stdout().lock();
+        for note in notes {
+            writeln!(stdout, "{note}")?;
+        }
+        if report.dry_run {
+            write_preview(&mut stdout, &report, ctx)?;
         }
     }
+    Ok(report.exit_code)
+}
+
+fn write_preview(output: &mut impl Write, report: &Report, ctx: &RuntimeContext) -> io::Result<()> {
+    let ui = Output::new(ctx.color, false).with_icons(ctx.icons);
+    writeln!(
+        output,
+        "{} {}",
+        ui.heading(crate::output::HeadingIcon::Resource, "导入预演"),
+        clean(
+            report
+                .destination
+                .as_deref()
+                .expect("successful import destination")
+        )
+    )?;
+    if report.changes.written_files.is_empty() {
+        writeln!(output, "  无文件需要写入")?;
+    } else {
+        for path in &report.changes.written_files {
+            writeln!(output, "  将写入 {}", clean(&path.to_string_lossy()))?;
+        }
+    }
+    if let Some(declaration) = &report.changes.declaration {
+        writeln!(output, "\n{}", ui.paint(Tone::Title, "Ruby 声明"))?;
+        write!(output, "{declaration}")?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -72,7 +198,12 @@ impl Error {
 
 impl From<io::Error> for Error {
     fn from(value: io::Error) -> Self {
-        Self(1, value.to_string())
+        let code = if value.kind() == io::ErrorKind::PermissionDenied {
+            3
+        } else {
+            1
+        };
+        Self(code, value.to_string())
     }
 }
 
@@ -152,17 +283,22 @@ impl<'a> Options<'a> {
 
 fn import(
     options: Options<'_>,
-    output: &mut impl Write,
+    report: &mut Report,
     ctx: &RuntimeContext,
-) -> Result<(), Error> {
+) -> Result<Vec<String>, Error> {
     let settings = ctx.settings()?;
     let workspace = ctx
         .workspace(&settings.user)?
         .ok_or(config::Error::NoWorkspace)?
         .root;
-    let _lock = dotm::secrets::workspace::lock(&workspace)?;
+    let _lock = if report.dry_run {
+        dotm::bundle::lock_workspace_preview(&workspace)?
+    } else {
+        dotm::secrets::workspace::lock(&workspace)?
+    };
     let entry_path = destination::relative(&workspace, options.destination)?;
     let entry = source::utf8(&entry_path)?;
+    report.destination = Some(entry.to_owned());
     let (owner, resources) = destination::classify(&workspace, &entry_path)?;
     let mut managed = Managed::open(&workspace, &entry_path)?;
 
@@ -225,15 +361,23 @@ fn import(
     let remaining =
         plan.excluded_declarations(&input, selected.as_ref().and_then(|t| t.line), &evaluations);
     if plan.inv.scan.entries.is_empty() && !plan.inv.scan.excluded.is_empty() {
-        writeln!(output, "已跳过 {}: 被目录规则排除", input.display())?;
-        for note in remaining {
-            writeln!(output, "{note}")?;
-        }
-        return Ok(());
+        let mut notes = vec![format!("已跳过 {}: 被目录规则排除", input.display())];
+        notes.extend(remaining);
+        return Ok(notes);
     }
     source::ensure_separate(plan.inv, &workspace, std::iter::once(entry_path.as_path()))?;
-    if options.secret.is_some() {
-        return plan.import_secret(&workspace, &reader, &evaluations, output);
+    let ui = Output::new(ctx.color, false);
+    if let Some(secret) = &options.secret {
+        report.changes = plan.import_secret(&workspace, &reader, &evaluations, report.dry_run)?;
+        return Ok(if report.dry_run {
+            Vec::new()
+        } else {
+            vec![format!(
+                "{} 已导入加密文件至 {}",
+                ui.paint(Tone::Good, "✓"),
+                secret.relative_path()
+            )]
+        });
     }
     let tree = plan.prepare(&workspace, selected, &evaluations)?;
     let Plan {
@@ -255,36 +399,41 @@ fn import(
         .collect();
     let bytes = reader.files(&input, files)?;
     let copied = copies.len();
-    managed::commit(&workspace, copies, bytes, &managed, tree.as_ref())?;
-    let ui = crate::output::Output::new(ctx.color, false);
-    for note in mode_notes {
-        writeln!(output, "{note}")?;
+    let writes = managed::PreparedWrites::new(&workspace, copies, bytes, &managed, tree)?;
+    let changes = writes.changes(&entry_path);
+    if !report.dry_run {
+        writes.commit(&workspace, &managed)?;
     }
-    for path in retained {
-        writeln!(output, "已保留 {path}: 导入源中缺失")?;
+    report.changes = changes;
+
+    let mut notes = mode_notes;
+    notes.extend(
+        retained
+            .into_iter()
+            .map(|path| format!("已保留 {path}: 导入源中缺失")),
+    );
+    notes.extend(
+        inv.scan
+            .excluded
+            .iter()
+            .map(|path| format!("已跳过 {}: 被目录规则排除", input.join(path).display())),
+    );
+    notes.extend(remaining);
+    notes.extend(
+        skipped
+            .iter()
+            .map(|(path, reason)| format!("已跳过 {path}: {reason}")),
+    );
+    if !report.dry_run {
+        notes.push(format!(
+            "{} 已导入 {} 项到 {}（复制 {copied} 个文件源，跳过 {} 项）",
+            ui.paint(Tone::Good, "✓"),
+            inv.scan.entries.len() - skipped.len(),
+            entry,
+            skipped.len() + inv.scan.excluded.len()
+        ));
     }
-    for path in &inv.scan.excluded {
-        writeln!(
-            output,
-            "已跳过 {}: 被目录规则排除",
-            input.join(path).display()
-        )?;
-    }
-    for note in remaining {
-        writeln!(output, "{note}")?;
-    }
-    for (path, reason) in &skipped {
-        writeln!(output, "已跳过 {path}: {reason}")?;
-    }
-    writeln!(
-        output,
-        "{} 已导入 {} 项到 {}（复制 {copied} 个文件源，跳过 {} 项）",
-        ui.paint(crate::output::Tone::Good, "✓"),
-        inv.scan.entries.len() - skipped.len(),
-        entry,
-        skipped.len() + inv.scan.excluded.len()
-    )?;
-    Ok(())
+    Ok(notes)
 }
 
 fn evaluate(

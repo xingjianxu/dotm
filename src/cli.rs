@@ -90,7 +90,7 @@ pub(super) enum Command {
         #[arg(long)]
         host_probe: bool,
     },
-    /// 克隆配置仓库到指定位置（默认 /etc/dotm）并完成初始化
+    /// 创建本地工作区或克隆配置仓库并初始化本机
     Init(init_cli::InitArgs),
     /// 将本地路径导入当前工作区
     Import(import_cli::ImportArgs),
@@ -487,12 +487,23 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
                 && requests_json(arguments)
             {
                 let label = report_name(&label);
-                return crate::report_command_error(
-                    code,
-                    &format_clap_error(&error),
-                    Some(&label),
-                    Color::Never,
-                );
+                let message = format_clap_error(&error);
+                match label.as_str() {
+                    "init" => return init_cli::report_argument_error(leaf, &message),
+                    "import" => {
+                        let dry_run_requested = arguments[1..]
+                            .iter()
+                            .take_while(|arg| *arg != "--")
+                            .any(|arg| arg == "--dry-run");
+                        return import_cli::report_argument_error(
+                            leaf,
+                            dry_run_requested,
+                            &message,
+                        );
+                    }
+                    _ => {}
+                }
+                return crate::report_command_error(code, &message, Some(&label), Color::Never);
             }
         }
     }

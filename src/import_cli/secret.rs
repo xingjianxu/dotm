@@ -1,12 +1,16 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufReader, Cursor};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use dotm::build::{ContentOrigin, Evaluation, Excludes, FileData, FileFragment, SecretFormat};
-use dotm::secrets::workspace::{SecretItem, SecretWrite, public_key, write_secret_then};
+use dotm::secrets::workspace::{
+    SecretItem, SecretWrite, check_ciphertext_header, public_key, write_secret_then,
+};
 
 use super::{
-    EntryKind, Error, Plan, Reader, Request, Resource, Target, destination, managed, source,
+    Changes, EntryKind, Error, Plan, Reader, Request, Resource, Target, destination, managed,
+    source,
 };
 
 impl Plan<'_> {
@@ -15,8 +19,8 @@ impl Plan<'_> {
         workspace: &Path,
         reader: &Reader,
         evaluations: &[Evaluation],
-        output: &mut impl Write,
-    ) -> Result<(), Error> {
+        dry_run: bool,
+    ) -> Result<Changes, Error> {
         let [entry] = self.inv.scan.entries.as_slice() else {
             return Err(Error::usage("--secret 需要单个常规文件"));
         };
@@ -38,7 +42,8 @@ impl Plan<'_> {
             .as_ref()
             .expect("selected secret import");
         let ciphertext = PathBuf::from(item.relative_path());
-        if Path::new(self.entry).starts_with(&ciphertext) {
+        let entry_path = Path::new(self.entry);
+        if entry_path.starts_with(&ciphertext) || ciphertext.starts_with(entry_path) {
             return Err(Error::conflict(format!(
                 "{}: ciphertext destination overlaps the Ruby declaration",
                 ciphertext.display()
@@ -59,54 +64,86 @@ impl Plan<'_> {
             self.managed.append(
                 &target,
                 &Resource::Secret {
-                    reference: relative_reference(Path::new(self.entry), &ciphertext)?,
+                    reference: relative_reference(entry_path, &ciphertext)?,
                     mode: stamp.mode,
                 },
             );
         }
-        // Validate and stage the declaration before asking the source to encrypt the file.
-        let declaration = self.managed.stage()?;
+        let declaration = self.managed.render()?;
+        let staged = if dry_run {
+            None
+        } else {
+            declaration
+                .as_ref()
+                .map(|text| self.managed.stage(text))
+                .transpose()?
+        };
         let bytes = reader.request(Request::Encrypt {
             path: self.inv.path.clone(),
             stamp: stamp.clone(),
             recipient: recipient.clone(),
         })?;
-        validate_workspace_landing(workspace, &ciphertext)?;
+        let landed = validate_workspace_landing(workspace, &ciphertext)?;
         self.managed.check_current()?;
-        write_secret_then(
-            workspace,
-            item,
-            SecretWrite::Ciphertext {
-                bytes: &bytes,
-                recipient: &recipient,
-                replace: already_declared,
-            },
-            || match declaration {
-                Some(edit) => edit.install().map_err(|err| {
-                    io::Error::new(
-                        if err.0 == 4 {
-                            io::ErrorKind::AlreadyExists
-                        } else {
-                            io::ErrorKind::Other
-                        },
-                        err.1,
-                    )
-                }),
-                None => Ok(()),
-            },
-        )
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::AlreadyExists => Error::conflict(error.to_string()),
-            _ => error.into(),
-        })?;
-        let ui = crate::output::Output::new(crate::output::Color::Auto, false);
-        writeln!(
-            output,
-            "{} 已导入加密文件至 {}",
-            ui.paint(crate::output::Tone::Good, "✓"),
-            ciphertext.display()
-        )?;
-        Ok(())
+        if dry_run {
+            if landed != item_exists || public_key(workspace)? != recipient {
+                return Err(Error::conflict(
+                    "工作区密文或公钥在导入预演期间发生变化，请重试",
+                ));
+            }
+            if landed {
+                let path = workspace.join(&ciphertext);
+                let existing = fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+                    .open(&path)?;
+                if !existing.metadata()?.is_file() {
+                    return Err(Error::conflict(format!(
+                        "{}: expected a regular workspace file",
+                        ciphertext.display()
+                    )));
+                }
+                check_ciphertext_header(BufReader::new(existing), Some(&recipient))
+                    .map_err(|error| source::at(&ciphertext, error))?;
+            }
+            check_ciphertext_header(Cursor::new(bytes.as_slice()), Some(&recipient))?;
+        } else {
+            write_secret_then(
+                workspace,
+                item,
+                SecretWrite::Ciphertext {
+                    bytes: &bytes,
+                    recipient: &recipient,
+                    replace: already_declared,
+                },
+                || match staged {
+                    Some(edit) => edit.install().map_err(|err| {
+                        io::Error::new(
+                            if err.0 == 4 {
+                                io::ErrorKind::AlreadyExists
+                            } else {
+                                io::ErrorKind::Other
+                            },
+                            err.1,
+                        )
+                    }),
+                    None => Ok(()),
+                },
+            )
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::AlreadyExists => Error::conflict(error.to_string()),
+                _ => error.into(),
+            })?;
+        }
+        let mut written_files = vec![ciphertext];
+        if declaration.is_some() {
+            written_files.push(PathBuf::from(self.entry));
+            written_files.sort();
+        }
+        Ok(Changes {
+            written_files,
+            declaration: declaration.map(|write| write.preview),
+        })
     }
 
     fn check_secret_declarations(

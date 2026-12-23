@@ -46,11 +46,11 @@
 | [`dotm config`](./cli/config.md) | 查看或修改本机与当前用户的本地配置。 |
 | [`dotm sync diff`](./cli/sync.md#diff) | 比较上次成功部署、工作区和实机的文件内容。 |
 | [`dotm sync pull`](./cli/sync.md#pull) | 把受管文件的实机改动同步回工作区。 |
-| [`dotm init`](./cli/init.md) | 克隆远程配置仓库到本地（默认 `/etc/dotm`）并完成权限与本地设置初始化。 |
+| [`dotm init`](./cli/init.md) | 创建本地工作区，或克隆 Git 配置仓库并完成本机初始化。 |
 | [`dotm repo push`](./cli/repo.md#push) | 自动提交本地配置仓库改动并默认推送到上游远程分支。 |
 | [`dotm repo`](./cli/repo.md#status) | 查看配置仓库的本地变更和上游提交关系。 |
 | [`dotm repo pull`](./cli/repo.md#pull) | 从当前分支的 Git 上游更新配置仓库。 |
-| [`dotm import`](./cli/import.md) | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
+| [`dotm import`](./cli/import.md) | 预演或导入本机文件、目录或符号链接，支持加密敏感文件。 |
 | [`dotm secret key`](./cli/secret.md#key) | 初始化、导入、导出或轮换工作区密钥，也可查看公钥。 |
 | [`dotm secret`](./cli/secret.md) | 加密输入、解密文件或交互式编辑工作区密文。 |
 | [`dotm env`](./cli/env.md) | 查看或导出已部署环境，也可在其中运行指定程序。 |
@@ -242,16 +242,20 @@ confirm = false
 ### 初始化工作区：`dotm init`
 
 ```bash
-dotm init <URL> [路径] [--host <名称>] [--aur-user <账号>] [--identity <私钥路径>] [--color auto|always|never]
+dotm init [--host <名称>] [--json]
+dotm init --new [路径] [--host <名称>] [--json]
+dotm init <URL> [路径] [--host <名称>] [--aur-user <账号>] [-i <私钥路径>] [--json]
 ```
 
-以调用者权限执行 `git clone`（完整保留当前用户的 SSH 密钥、`SSH_AUTH_SOCK` 和 Git 凭据），再完成本地初始化：
+无位置参数时在当前目录创建工作区。用 `--new <路径>` 指定其他目录。脚手架创建主机示例并在 `.gitignore` 中补充 `/.current/`，已有主机入口时返回 `4`。两种模式均可用 `--json` 读取报告。
+
+使用 Git URL 时，以调用者权限执行 `git clone`，保留当前用户的 SSH 密钥、`SSH_AUTH_SOCK` 和 Git 凭据。本地 Git 仓库可通过 `file://<绝对路径>` 克隆。 [dotm init](./cli/init.md)
 
 - 默认目标为 `/etc/dotm`。如果目标目录已存在除 `.current/` 以外的内容，会拒绝覆盖并返回退出码 `4`。
 - 写入 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`（`root:root 0755`），并将仓库内容统一为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。`dotm` 组账号启用 `dotm.socket` 后可免 `sudo` 执行。
 - 克隆到非默认路径时，自动将目标目录的绝对路径写入用户级 `config.toml` 的 `repo`。
 - `--host` 和 `--aur-user` 写入机器级 `/etc/dotm/.current/config.toml`。
-- `--identity` 在调用者侧读取并解锁私钥，校对仓库内的 `keys/dotm.pub` 后以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`（已存在时拒绝覆盖；仓库缺少 `keys/dotm.pub` 时报错提示先运行 `dotm secret key init` 或 `dotm secret key import`）。
+- `-i` 或 `--identity` 在调用者侧读取并解锁私钥，校对仓库内的 `keys/dotm.pub` 后以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`（已存在时拒绝覆盖；仓库缺少 `keys/dotm.pub` 时报错提示先运行 `dotm secret key init` 或 `dotm secret key import`）。
 
 ### 提交并推送工作区：`dotm repo push`
 
@@ -294,10 +298,10 @@ dotm sync pull [-H <名称>] [--json] [--dry-run] [--delete] [--allow-shared] [-
 ### 导入配置
 
 ```bash
-dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | --secret <密文路径>] [--exclude <模式> ...]
+dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | --secret <密文路径>] [--exclude <模式> ...] [--dry-run] [--json]
 ```
 
-从运行命令的机器采集文件、目录或符号链接到配置仓库。冒号按文件名字符处理。读取来源遇到权限不足时，自动使用发起端本机的 `dotm.socket`。整目录导入时可重复传入 `--exclude`，跳过匹配项并把规则写入 Ruby 声明。详见 [导入现有配置](./import.md)。
+从运行命令的机器采集文件、目录或符号链接到配置仓库。冒号按文件名字符处理。读取来源遇到权限不足时，自动使用发起端本机的 `dotm.socket`。整目录导入时可重复传入 `--exclude`，跳过匹配项并把规则写入 Ruby 声明。用 `--dry-run` 预览配套文件和 Ruby 片段，用 `--json` 获取结构化结果。详见 [导入现有配置](./import.md)。
 
 ### 工作区密钥
 

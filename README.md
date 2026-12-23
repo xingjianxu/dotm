@@ -56,7 +56,7 @@ LiveCD 脚本和 `dotm installer image build` 生成的裸盘镜像都会将构�
 ```bash
 workspace=$(mktemp -d "$HOME/dotm-quickstart.XXXXXX")
 cd "$workspace"
-mkdir hosts
+dotm init
 cat > "hosts/$(uname -n).rb" <<EOF_RUBY
 default_user "$(id -un)", nopasswd: false
 file "~/dotm-demo.conf", content: "managed by dotm\n", mode: 0o600
@@ -77,7 +77,7 @@ cat "$HOME/dotm-demo.conf"
 
 已经部署过的文件如果在实机上改过，先用 `dotm sync diff` 核对，再用 `dotm sync pull --dry-run '~/.config/nvim'` 预演。确认后去掉 `--dry-run` 写回工作区。远程主机加 `--host lab`。请在 `apply` 覆盖文件之前[回收要保留的修改](https://xingjianxu.github.io/dotm/import.html#pull)。
 
-在配置工作区用 `dotm import <本机路径> <目标.rb>` 导入本机文件、目录或符号链接。路径里的冒号是普通字符，`lab:config` 指当前目录下的同名文件。第二个参数指定写入声明的 Ruby 文件。遇到读取权限不足时，dotm 通过本机的 `dotm.socket` 读取来源。把示例中的 `hosts/lab.rb` 换成你的主机入口。
+在配置工作区用 `dotm import <本机路径> <目标.rb>` 导入本机文件、目录或符号链接。路径里的冒号是普通字符，`lab:config` 指当前目录下的同名文件。第二个参数指定写入声明的 Ruby 文件。用 `--dry-run` 先核对配套文件与声明片段，用 `--json` 读取结构化报告。遇到读取权限不足时，dotm 通过本机的 `dotm.socket` 读取来源。把示例中的 `hosts/lab.rb` 换成你的主机入口。
 
 ```bash
 dotm import "$HOME/.config/git/config" hosts/lab.rb --user "$(id -un)"

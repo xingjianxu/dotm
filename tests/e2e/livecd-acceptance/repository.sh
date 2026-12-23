@@ -45,13 +45,13 @@ check_repository() (
     cd /
     pacman -Q git
     [[ -d $repo/.git && ! -L $repo && ! -L $repo/.git ]]
-    [[ $(stat -c '%U:%G %a' "$repo") == 'root:dotm 751' ]]
-    [[ $(stat -c '%U:%G %a' "$repo/hosts") == 'root:dotm 750' ]]
+    [[ $(stat -c '%U:%G %a' "$repo") == 'root:dotm 771' ]]
+    [[ $(stat -c '%U:%G %a' "$repo/hosts") == 'root:dotm 770' ]]
     [[ -d $repo/.current && ! -L $repo/.current ]]
     [[ $(stat -c '%U:%G %a' "$repo/.current") == 'root:root 755' ]]
     [[ ! -e $repo/.current/builder-marker ]]
-    [[ $(stat -c '%U:%G %a' "$repo/tracked") == 'root:dotm 640' ]]
-    [[ $(stat -c '%U:%G %a' "$repo/run") == 'root:dotm 750' ]]
+    [[ $(stat -c '%U:%G %a' "$repo/tracked") == 'root:dotm 660' ]]
+    [[ $(stat -c '%U:%G %a' "$repo/run") == 'root:dotm 770' ]]
     [[ $(stat -c '%U:%G' "$repo/tracked-link") == 'root:dotm' ]]
     [[ $(readlink -- "$repo/tracked-link") == tracked ]]
     [[ $(< "$repo/tracked") == unstaged && $(< "$repo/untracked") == untracked ]]

@@ -86,6 +86,10 @@ sudo pacman -U ./dotm-*.pkg.tar.zst
 
 运行 `dotm builtin --filter ssh` 查找相关内置单元，用 `dotm builtin info network/sshd` 查看接口和调用示例。这两条命令可以在纯目标机运行。 [内置命令参考](./cli.md#builtin)
 
+## 创建或克隆配置工作区
+
+`dotm init` 在当前目录生成最小工作区，也可用 `dotm init --new ~/dotfiles` 指定新目录。生成后即可进入工作区运行 `dotm check` 和 `dotm plan`。用 Git URL 调用 `dotm init` 会克隆仓库并完成本机初始化。 [dotm init](./cli/init.md)
+
 ## 配置仓库目录结构
 
 一个典型的 dotm 配置仓库长这样：

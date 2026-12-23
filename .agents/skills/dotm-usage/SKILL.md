@@ -11,6 +11,8 @@ Work from the user's dotm configuration workspace. Check `dotm --version` and `d
 
 Run commands from the configuration root or choose it with `-C <dir>`. A nonempty `DOTM_WORKSPACE` applies when `-C` is absent. Inspect the existing host entry, either `hosts/<name>.rb` or `hosts/<name>/host.rb`, and preserve its convention. Confirm the logical host and, for user-scoped resources, the target account. `dotm config` shows effective local settings and their sources. Use `dotm config get repo` for the selected workspace path. For local `plan` and `apply`, omit host selection. Selecting hosts with `-H`, `--host` or `--all` uses SSH, even when a selected name matches the local host. [Workspace layout and host selection](https://xingjianxu.github.io/dotm/usage.html)
 
+Run `dotm init` in an empty directory, or use `dotm init --new <dir>`, to create a workspace with a host entry and a `.gitignore` rule. Run `dotm check` from that workspace before adding resources. [Workspace initialization](https://xingjianxu.github.io/dotm/cli/init.html)
+
 ## Write the Ruby declaration
 
 Start with the existing host and its shared units. Check the built-in catalog for a matching module and open that module's page for its scope, exact parameters and types, managed resources, and withdrawal behavior. Call built-ins as `use_module "namespace/name", ...` and workspace modules as `use_module "@/name", ...`. Edit an existing call when it already manages the resource. [Built-in configuration units](https://xingjianxu.github.io/dotm/builtin/)
@@ -29,7 +31,7 @@ file "~/dotm-demo.conf", content: "managed by dotm\n", mode: 0o600
 
 ## Recover edits made on a managed host
 
-Before applying over a hand-edited file, inspect it with `dotm sync diff --json '/absolute/path'` or a quoted `'~/path'`. Use `-H <name>` for SSH. Running `dotm sync` without a subcommand defaults to the read-only comparison. Use `dotm sync pull --dry-run` with the same selection to check the source and affected hosts. For a new import, `dotm import` tries the source with the caller's permissions and uses the local `dotm.socket` if the source cannot be read for lack of permission. When asked to recover changes, run `dotm sync pull` after resolving conflicts and reviewing any requested deletion, shared-source or encrypted-file permissions. Check `git status`, `git diff` and the next plan. The next successful apply refreshes the baseline. [Recover target edits](https://xingjianxu.github.io/dotm/import.html#pull)
+Before applying over a hand-edited file, inspect it with `dotm sync diff --json '/absolute/path'` or a quoted `'~/path'`. Use `-H <name>` for SSH. Running `dotm sync` without a subcommand defaults to the read-only comparison. Use `dotm sync pull --dry-run` with the same selection to check the source and affected hosts. For a new import, use `dotm import --dry-run --json` with the source and destination to review the paths and declaration before writing. The command tries the source with the caller's permissions and uses the local `dotm.socket` if the source cannot be read for lack of permission. When asked to recover changes, run `dotm sync pull` after resolving conflicts and reviewing any requested deletion, shared-source or encrypted-file permissions. Check `git status`, `git diff` and the next plan. The next successful apply refreshes the baseline. [Recover target edits](https://xingjianxu.github.io/dotm/import.html#pull)
 
 ## Manage secrets and inspect deployed environment
 

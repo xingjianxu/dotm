@@ -3,10 +3,20 @@
 用 `dotm import` 把运行命令这台机器上的文件、目录或符号链接收进配置仓库，再选择要部署的主机。
 
 ```bash
-dotm import <本机路径> <目标.rb> [选项]
+dotm import <本机路径> <目标.rb> [--dry-run] [--json] [其他选项]
 ```
 
 第一个参数指定本机来源。相对路径从当前目录解析，例如 `lab:config` 指当前目录下的同名文件，冒号是文件名的一部分。第二个参数指定写入声明的 Ruby 文件，可使用相对于当前目录的路径或绝对路径，文件须在配置工作区内。导入阶段只写配置工作区。检查生成的声明和配套文件后，用 `dotm plan` 预览，执行 `dotm apply` 时目标端才会接管文件。
+
+## 预演导入 {#preview}
+
+先用 `--dry-run` 检查来源、路径冲突以及将写入的配套文件和 Ruby 声明，预演保留工作区文件。需要保存报告时加 `--json`，读取 `written_files` 和 `declaration`。
+
+```bash
+dotm import /etc/example/app.conf hosts/lab.rb --dry-run --json
+```
+
+核对结果后去掉 `--dry-run` 才会发布。 [dotm import 命令参考](./cli/import.md#preview)
 
 <a id="pull"></a>
 
