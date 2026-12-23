@@ -18,6 +18,8 @@ dotm 有两份可选的 TOML 配置文件（默认值够用时均可省略）：
 - **机器级**：`/etc/dotm/.current/config.toml`（`dotm` 组账号启用 `dotm.socket` 后可直接修改，否则需要 root 权限）。
 - **用户级**：`$XDG_CONFIG_HOME/dotm/config.toml`（未设置时为 `~/.config/dotm/config.toml`）。
 
+读取机器级配置时，`/etc/dotm/.current` 须为可访问的真实目录，读取不要求目录的属主、属组或权限位满足额外条件。配置文件须为 `root:root 0644` 的普通文件。
+
 | 键名 | 所属文件 | 说明与取值 |
 | --- | --- | --- |
 | `host` | 机器级 | 为本机预设逻辑主机名，对所有账号和 SSH 部署生效。 |

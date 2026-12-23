@@ -170,6 +170,8 @@ Fish 在各层补全全局选项及颜色、图标模式。`apply` 补全互斥�
 
 用户配置位于 `$XDG_CONFIG_HOME/dotm/config.toml`，未设置或为空时使用 `~/.config/dotm/config.toml`。每个键有固定归属。读取配置时若发现键写错文件、名称未知或值无效，指出文件和键。部署时特权服务执行目标侧操作，读取配置仓库和用户设置的进程始终使用发起账号。SSH 收包的目标端只需机器级设置。
 
+读取机器级配置时，`/etc/dotm/.current` 须为可访问的真实目录，读取不要求目录的属主、属组或权限位满足额外条件。配置文件须为 `root:root 0644` 的普通文件。
+
 ```toml
 # /etc/dotm/.current/config.toml
 host = "lab"

@@ -298,7 +298,14 @@ pub struct Settings {
 /// Target-only operations need machine settings even without a user's TOML.
 pub fn load_machine(path: &Path) -> Result<MachineSettings, Error> {
     let (document, _) = if path == Path::new(ConfigPaths::MACHINE) {
-        let Some(parent) = open_current_dir().map_err(|error| path_error(path, error))? else {
+        let current = Path::new(SYSTEM_CURRENT);
+        let parent = open_parent(current)
+            .and_then(|workspace| match workspace {
+                Some(workspace) => open_system_directory(&workspace, current),
+                None => Ok(None),
+            })
+            .map_err(|error| path_error(path, error))?;
+        let Some(parent) = parent else {
             return Ok(MachineSettings::default());
         };
         read_system_document(
@@ -700,19 +707,10 @@ pub(crate) fn protect_system_parent(
     Ok(())
 }
 
-fn open_system_directory(
-    parent: &File,
-    path: &Path,
-    root_group: bool,
-    allow_group_write: bool,
-) -> io::Result<Option<File>> {
+fn open_system_directory(parent: &File, path: &Path) -> io::Result<Option<File>> {
     let name = path.file_name().expect("system directory name");
     match openat(parent, name, DIRECTORY_FLAGS, Mode::empty()) {
-        Ok(fd) => {
-            let directory = File::from(fd);
-            protected_directory(&directory, path, root_group, allow_group_write)?;
-            Ok(Some(directory))
-        }
+        Ok(fd) => Ok(Some(File::from(fd))),
         Err(Errno::ENOENT) => Ok(None),
         Err(Errno::ELOOP | Errno::ENOTDIR) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -733,7 +731,8 @@ pub fn ensure_system_workspace_dir() -> io::Result<File> {
     let workspace = Path::new(SYSTEM_WORKSPACE);
     let etc = open_parent(workspace)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
     protected_directory(&etc, Path::new("/etc"), false, false)?;
-    if let Some(directory) = open_system_directory(&etc, workspace, false, true)? {
+    if let Some(directory) = open_system_directory(&etc, workspace)? {
+        protected_directory(&directory, workspace, false, true)?;
         Ok(directory)
     } else {
         create_system_directory(&etc, workspace, system_workspace_group()?, 0o771)
@@ -760,13 +759,14 @@ fn create_system_directory(parent: &File, path: &Path, gid: Gid, mode: u32) -> i
         Err(Errno::EEXIST) => false,
         Err(error) => return Err(error.into()),
     };
-    let directory = open_system_directory(
-        parent,
+    let directory = open_system_directory(parent, path)?
+        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    protected_directory(
+        &directory,
         path,
         !created && gid.as_raw() == 0,
         path == Path::new(SYSTEM_WORKSPACE),
-    )?
-    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    )?;
     if created {
         let opened = File::open(descriptor_path(&directory))?;
         fchown(&opened, None, Some(gid))?;

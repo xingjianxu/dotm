@@ -171,6 +171,12 @@ for role in a b; do
     step "$role-set-host" 0 admin "$role" 'dotm config set host lab'
     step "$role-set-aur-user" 0 admin "$role" 'dotm config set aur_user alice'
 done
+# Machine configuration reads tolerate a group-writable .current directory.
+step a-current-group-write 0 admin a 'chgrp dotm /etc/dotm/.current && chmod 0775 /etc/dotm/.current'
+step runner-relaxed-current 0 on_a /var/tmp 'dotm config get aur_user'
+grep -Fx 'alice' "$out/runner-relaxed-current.stdout"
+step a-current-restore 0 admin a 'chgrp root /etc/dotm/.current && chmod 0755 /etc/dotm/.current'
+
 step runner-config 0 on_a /var/tmp 'dotm config'
 step member-config 0 as_member /var/tmp 'config'
 grep -Fx "host = \"lab\" (preset in $machine)" "$out/runner-config.stdout" "$out/member-config.stdout"
