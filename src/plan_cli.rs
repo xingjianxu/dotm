@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, ValueEnum};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use dotm::apply;
 use dotm::bundle::{self, BundleSelector, Cache, LocatedBundle, VerifiedBundle};
@@ -178,6 +179,36 @@ impl Outcome {
             4 => "conflict",
             _ => "failed",
         }
+    }
+}
+
+#[derive(Deserialize)]
+struct TargetResponse {
+    schema_version: u32,
+    command: String,
+    exit_code: u8,
+    hosts: Vec<Value>,
+    #[serde(default)]
+    incomplete_reasons: Vec<Value>,
+    #[serde(default)]
+    errors: Vec<Value>,
+}
+
+impl TargetResponse {
+    fn matches_process_exit(&self, code: u8) -> bool {
+        self.schema_version == 1 && code <= 4 && self.exit_code == code
+    }
+
+    fn is_confirmable(&self) -> bool {
+        let [host] = self.hosts.as_slice() else {
+            return false;
+        };
+        self.exit_code == 0
+            && self.errors.is_empty()
+            && self.incomplete_reasons.is_empty()
+            && ["errors", "incomplete_reasons"]
+                .into_iter()
+                .all(|field| host[field].as_array().is_some_and(Vec::is_empty))
     }
 }
 
@@ -840,26 +871,22 @@ fn local_confirmation(
             output::write_error(stderr, Color::Auto, "守护进程在返回预检报告前已停止")?;
             return Ok(Some(code));
         }
-        let response: serde_json::Value = serde_json::from_slice(&response).map_err(|error| {
+        let response: TargetResponse = serde_json::from_slice(&response).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("守护进程未返回有效的预检报告: {error}"),
             )
         })?;
-        if response["schema_version"] != 1
-            || response["command"] != "plan"
-            || response["exit_code"] != code
+        if !response.matches_process_exit(code)
+            || response.command != "plan"
+            || code == 0 && !response.is_confirmable()
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "守护进程预检报告与请求不匹配",
             ));
         }
-        let hosts = response["hosts"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        match hosts {
+        match response.hosts.as_slice() {
             [host]
                 if remote::valid_host_report(
                     host,
@@ -1346,6 +1373,39 @@ fn diagnostic(message: impl std::fmt::Display, json: bool) -> String {
 #[cfg(test)]
 mod confirmation_tests {
     use super::*;
+
+    #[test]
+    fn confirmation_rejects_contradictory_target_reports() {
+        use serde_json::json;
+
+        let success = json!({
+            "schema_version": 1,
+            "command": "plan",
+            "exit_code": 0,
+            "hosts": [{"exit_code": 0, "errors": [], "incomplete_reasons": []}],
+        });
+        let parse = |report| serde_json::from_value::<TargetResponse>(report).unwrap();
+        let report = parse(success.clone());
+        assert!(report.matches_process_exit(0));
+        assert!(!report.matches_process_exit(3));
+        assert!(report.is_confirmable());
+
+        for field in ["errors", "incomplete_reasons"] {
+            let issue = json!([{"message": "预检未通过"}]);
+            let mut contradictory = success.clone();
+            contradictory[field] = issue.clone();
+            assert!(!parse(contradictory).is_confirmable());
+            let mut contradictory = success.clone();
+            contradictory["hosts"][0][field] = issue;
+            assert!(!parse(contradictory).is_confirmable());
+        }
+        let mut incomplete = success;
+        incomplete["exit_code"] = json!(3);
+        incomplete["incomplete_reasons"] = json!([{"message": "预检受阻"}]);
+        let report = parse(incomplete);
+        assert!(report.matches_process_exit(3));
+        assert!(!report.is_confirmable());
+    }
 
     #[test]
     fn resolves_apply_confirmation_preference() {

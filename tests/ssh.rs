@@ -235,6 +235,21 @@ puts File.read('target-report.json')
         }
     }
 
+    for exit_code in [Some(1), None] {
+        let mut invalid_exit = target.clone();
+        if let Some(code) = exit_code {
+            invalid_exit["exit_code"] = serde_json::json!(code);
+        } else {
+            invalid_exit.as_object_mut().unwrap().remove("exit_code");
+        }
+        fs::write(&target_path, invalid_exit.to_string()).unwrap();
+        let output = run(workspace, &["plan", "--host", "lab", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["exit_code"], 1);
+        assert_eq!(report["hosts"][0]["exit_code"], 1);
+    }
+
     let mut wrong_status = target.clone();
     wrong_status["hosts"][0]["status"] = Value::String("failed".into());
     fs::write(&target_path, wrong_status.to_string()).unwrap();
@@ -446,6 +461,7 @@ fn invalid_structured_preview_is_rejected_without_showing_changes() {
 fn partial_apply_reports_pending_resources_even_if_their_content_is_unchanged() {
     let (temp, mut partial) = apply_preview_fixture();
     let workspace = temp.path();
+    partial["exit_code"] = serde_json::json!(1);
     let host = &mut partial["hosts"][0];
     host["status"] = serde_json::json!("failed");
     host["exit_code"] = serde_json::json!(1);
@@ -491,7 +507,7 @@ fn partial_apply_reports_pending_resources_even_if_their_content_is_unchanged() 
     let report = build_report::report(&built);
     let build = &report["hosts"][0];
     let idle = serde_json::json!({
-        "schema_version": 1, "command": "apply",
+        "schema_version": 1, "command": "apply", "exit_code": 0,
         "hosts": [{
             "host": "idle", "status": "succeeded", "exit_code": 0,
             "bundle_sha256": build["sha256"], "workspace_fingerprint": build["workspace_fingerprint"],
@@ -562,7 +578,7 @@ File.open('workers.lock', 'a+') do |lock|
   File.open('finished', 'a') { |out| out.puts host }
 end
 build = JSON.parse(File.read(host + '.json'))['hosts'].fetch(0)
-puts JSON.generate(schema_version: 1, command: 'apply', hosts: [
+puts JSON.generate(schema_version: 1, command: 'apply', exit_code: 0, hosts: [
   {host: host, status: 'succeeded', exit_code: 0, bundle_sha256: header['expect_sha256'],
    workspace_fingerprint: build['workspace_fingerprint'], changes: [], delete_candidates: [],
    actions: [], incomplete_reasons: [], errors: []}
@@ -639,7 +655,7 @@ header = JSON.parse(header)
 STDIN.read
 exit 255 if host == 'node-a'
 build = JSON.parse(File.read(host + '.json'))['hosts'].fetch(0)
-puts JSON.generate(schema_version: 1, command: 'apply', hosts: [
+puts JSON.generate(schema_version: 1, command: 'apply', exit_code: 0, hosts: [
   {host: host, status: 'succeeded', exit_code: 0, bundle_sha256: header['expect_sha256'],
    workspace_fingerprint: build['workspace_fingerprint'], changes: [], delete_candidates: [],
    actions: [], incomplete_reasons: [], errors: []}

@@ -459,7 +459,7 @@ complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command pla
 complete -c __dotm_completion_context -n '__dotm_command build check ports; and not __dotm_action ports get; and not __dotm_options; and __dotm_seen value-of:--host value-of:-H' -a '(__dotm_multi_hosts hosts)'
 complete -c __dotm_completion_context -n '__dotm_action ports get; and not __dotm_options; and __dotm_seen value-of:--host value-of:-H' -a '(__dotm_workspace_names hosts)'
 __dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' '' -l bundle -d 'Select a bundle by digest or path'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check ports sync; and not __dotm_seen --json' -l json -d 'Print JSON'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check ports sync; and not __dotm_seen --json --confirm' -l json -d 'Print JSON'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command apply; and not __dotm_seen --confirm --no-confirm --json' -l confirm -d 'Preview and ask before applying'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command apply; and not __dotm_seen --confirm --no-confirm' -l no-confirm -d 'Disable the configured confirmation prompt'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --verbose' -l verbose -d 'Show unchanged items and declaration sources'

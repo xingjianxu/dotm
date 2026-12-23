@@ -20,20 +20,9 @@ use crate::runtime::RuntimeContext;
 
 use super::render::{self, Phase};
 use super::{
-    ConfirmationSummary, Deployment, Options, Outcome, Report, Terminal, current_package,
-    diagnostic, host_report, preview_report, workspace, write_json,
+    ConfirmationSummary, Deployment, Options, Outcome, Report, TargetResponse, Terminal,
+    current_package, diagnostic, host_report, preview_report, workspace, write_json,
 };
-
-#[derive(Deserialize)]
-struct Response {
-    schema_version: u32,
-    command: String,
-    hosts: Vec<Value>,
-    #[serde(default)]
-    incomplete_reasons: Vec<Value>,
-    #[serde(default)]
-    errors: Vec<Value>,
-}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -242,6 +231,7 @@ enum Connection {
 
 enum Exchange<'a> {
     Plan,
+    ConfirmationPlan,
     Apply {
         decisions: Option<&'a Decisions>,
         show_plan: bool,
@@ -566,7 +556,7 @@ impl HostRun<'_> {
             .package(workspace, options.selector, options.strict_bundle)
             .map_err(Err)?;
         let result = self
-            .request_bundle(&package, Exchange::Plan, |_| Ok(()))
+            .request_bundle(&package, Exchange::ConfirmationPlan, |_| Ok(()))
             .map_err(Err)?;
         if result.0 != 0 {
             return Err(Ok(result));
@@ -649,12 +639,15 @@ fn exchange(
     stderr: &mut impl Write,
 ) -> Result<(u8, Value, bool), (u8, String)> {
     let withdrawal_preview = matches!(request, Exchange::WithdrawalPreview);
+    let confirmation = matches!(request, Exchange::ConfirmationPlan);
     let (command, decisions, show_apply_plan) = match request {
         Exchange::Apply {
             decisions,
             show_plan,
         } => ("apply", decisions, show_plan),
-        Exchange::Plan | Exchange::WithdrawalPreview => ("plan", None, false),
+        Exchange::Plan | Exchange::ConfirmationPlan | Exchange::WithdrawalPreview => {
+            ("plan", None, false)
+        }
     };
     let mut child = ssh
         .stdin(Stdio::piped())
@@ -712,11 +705,13 @@ fn exchange(
     }
     let (output, showed_plan) = response.map_err(collect_error)?;
     let code = status.code().and_then(|code| u8::try_from(code).ok());
-    let response = serde_json::from_slice::<Response>(&output).ok();
+    let response = serde_json::from_slice::<TargetResponse>(&output).ok();
     let (Some(code @ 0..=4), Some(mut response)) = (code, response) else {
         return Err((1, format!("SSH 目标返回 {status}，且未包含有效报告")));
     };
-    if response.schema_version == 1 {
+    if response.matches_process_exit(code)
+        && (!confirmation || code != 0 || response.is_confirmable())
+    {
         // A target can reject the control frame before it receives a manifest
         // and has a host to attach to the report.
         if response.hosts.is_empty()
