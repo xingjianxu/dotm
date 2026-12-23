@@ -1,23 +1,22 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use clap::Args;
 use dotm::config::WorkspaceSource;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use super::{
     ChangeKind, EXCLUDE_CURRENT_PATHSPEC, GitRepo, MAX_DISPLAY_CHANGES, ProcessOutput, RepoError,
     check_current_not_tracked, check_toplevel, current_is_tracked, format_git_failure,
-    in_progress_markers, is_permission_denied, parse_ahead_behind, parse_name_status_z,
-    read_git_changes, resolve_workspace, scan_plaintext_age_secrets, stderr_text, stdout_trimmed,
+    in_progress_markers, io_error, is_current_path, is_permission_denied, parse_ahead_behind,
+    parse_name_status_z, permissions, read_git_changes, read_plaintext_age_secret,
+    read_staged_paths, resolve_workspace, scan_plaintext_age_secrets, stderr_text, stdout_trimmed,
     write_row,
 };
 use crate::output::{self, Color, Output, Tone, clean};
-
-mod permissions;
 
 #[derive(Args)]
 pub(crate) struct StatusArgs {
@@ -52,6 +51,7 @@ struct ReportArgs {
 
 #[derive(Serialize)]
 struct StatusReport {
+    #[serde(serialize_with = "serialize_path")]
     workspace: PathBuf,
     workspace_source: &'static str,
     branch: Option<String>,
@@ -75,6 +75,7 @@ struct StatusChange {
 
 #[derive(Serialize)]
 struct PullReport {
+    #[serde(serialize_with = "serialize_path")]
     workspace: PathBuf,
     branch: String,
     upstream: String,
@@ -95,6 +96,10 @@ struct UpstreamRef {
     label: String,
     remote: String,
     branch_ref: String,
+}
+
+fn serialize_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
 }
 
 pub(super) fn run_status(args: &StatusArgs) -> io::Result<u8> {
@@ -192,7 +197,10 @@ fn execute_status(args: &StatusArgs) -> Result<StatusReport, RepoError> {
         _ => (None, None),
     };
     let changes = read_git_changes(&git, true)?;
-    let plaintext_age_secret_paths = scan_plaintext_age_secrets(&git.root, &changes)?;
+    let mut plaintext_age_secret_paths = scan_plaintext_age_secrets(&git.root, &changes)?;
+    plaintext_age_secret_paths.extend(scan_staged_age_secrets(&git)?);
+    plaintext_age_secret_paths.sort();
+    plaintext_age_secret_paths.dedup();
     let current_tracked = current_is_tracked(&git)?
         || head
             .as_deref()
@@ -314,9 +322,19 @@ fn execute_pull(args: &PullArgs) -> Result<PullReport, RepoError> {
                 false,
             )?
         } else {
+            let merge_options = format!("branch.{branch}.mergeOptions=");
             run_write(
                 &git,
-                &["merge", "--ff-only", "--no-overwrite-ignore", &fetched],
+                &[
+                    "-c",
+                    &merge_options,
+                    "merge",
+                    "--ff-only",
+                    "--no-squash",
+                    "--no-autostash",
+                    "--no-overwrite-ignore",
+                    &fetched,
+                ],
                 shared.as_ref(),
                 false,
             )?
@@ -350,6 +368,12 @@ fn execute_pull(args: &PullArgs) -> Result<PullReport, RepoError> {
             checkout_paths.extend(changed_paths.iter().cloned());
             shared.repair_checkout(checkout_paths.iter().map(String::as_str))?;
         }
+        if !diverged && current != fetched {
+            return Err(RepoError::new(
+                1,
+                "快进完成后 HEAD 与已获取的上游提交不一致",
+            ));
+        }
         new_sha = Some(current);
     }
 
@@ -371,6 +395,81 @@ fn execute_pull(args: &PullArgs) -> Result<PullReport, RepoError> {
     })
 }
 
+fn scan_staged_age_secrets(git: &GitRepo) -> Result<Vec<String>, RepoError> {
+    let staged = read_staged_paths(git)?;
+    if staged.iter().all(|path| is_current_path(path)) {
+        return Ok(Vec::new());
+    }
+    let entries = git.output(
+        &[
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            ".",
+            EXCLUDE_CURRENT_PATHSPEC,
+        ],
+        false,
+    )?;
+    let entries = checked(entries, "无法读取 Git 索引")?;
+    let mut hits = Vec::new();
+    for entry in entries
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let tab = entry
+            .iter()
+            .position(|&byte| byte == b'\t')
+            .ok_or_else(|| RepoError::new(1, "无法解析 Git 索引条目"))?;
+        let Ok(path) = std::str::from_utf8(&entry[tab + 1..]) else {
+            // read_staged_paths reports a non-UTF-8 changed path before we get here.
+            continue;
+        };
+        if staged
+            .binary_search_by(|staged| staged.as_str().cmp(path))
+            .is_err()
+        {
+            continue;
+        }
+        let mut fields = entry[..tab].split(|&byte| byte == b' ');
+        let (Some(b"100644" | b"100755"), Some(id), Some(b"0"), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let id = std::str::from_utf8(id).map_err(|_| RepoError::new(1, "无法解析 Git blob ID"))?;
+        if staged_blob_contains_age_secret(git, id, path)? {
+            hits.push(path.to_owned());
+        }
+    }
+    Ok(hits)
+}
+
+fn staged_blob_contains_age_secret(git: &GitRepo, id: &str, path: &str) -> Result<bool, RepoError> {
+    let mut child = git
+        .command(false)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args(["cat-file", "blob", id])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| io_error("无法读取 Git 暂存文件", error))?;
+    // Consume the pipe even after a hit so Git can finish. Keep the contents
+    // out of process arguments, error messages, and either output stream.
+    let mut stream = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let found = read_plaintext_age_secret(&mut stream);
+    let drained = io::copy(&mut stream, &mut io::sink());
+    let status = child
+        .wait()
+        .map_err(|error| io_error("无法读取 Git 暂存文件", error))?;
+    if !status.success() {
+        return Err(RepoError::new(1, format!("无法读取 Git 暂存文件 {path}")));
+    }
+    drained.map_err(|error| io_error("无法读取 Git 暂存文件", error))?;
+    found.map_err(|error| io_error("无法读取 Git 暂存文件", error))
+}
+
 fn check_root(git: &GitRepo) -> Result<(), RepoError> {
     let top = check_toplevel(git).map_err(|error| {
         if error.code == 2 {
@@ -390,7 +489,7 @@ fn check_root(git: &GitRepo) -> Result<(), RepoError> {
     Ok(())
 }
 
-fn lock(workspace: &Path, exclusive: bool, recover: bool) -> Result<File, RepoError> {
+pub(super) fn lock(workspace: &Path, exclusive: bool, recover: bool) -> Result<File, RepoError> {
     let result = if recover {
         dotm::secrets::workspace::lock(workspace)
     } else if exclusive {
@@ -558,19 +657,18 @@ fn run_write(
             "submodule.recurse=false",
         ])
         .args(args);
-    if let Some(shared) = shared {
-        shared.prepare_command(&mut command);
-    }
     if inherit_stdin {
         command.stdin(Stdio::inherit());
     }
-    let result = command
-        .output()
-        .map_err(|error| io_error("无法执行 Git", error))?;
-    if let Some(shared) = shared {
-        shared.repair_git()?;
+    let mut run = || {
+        command
+            .output()
+            .map_err(|error| io_error("无法执行 Git", error))
+    };
+    match shared {
+        Some(shared) => shared.write_git(run),
+        None => run(),
     }
-    Ok(result)
 }
 
 fn checked(out: ProcessOutput, context: &str) -> Result<ProcessOutput, RepoError> {
@@ -583,15 +681,6 @@ fn checked(out: ProcessOutput, context: &str) -> Result<ProcessOutput, RepoError
         1
     };
     Err(RepoError::new(code, format_git_failure(context, &out)))
-}
-
-fn io_error(context: &str, error: io::Error) -> RepoError {
-    let code = if error.kind() == io::ErrorKind::PermissionDenied {
-        3
-    } else {
-        1
-    };
-    RepoError::new(code, format!("{context}: {error}"))
 }
 
 fn tracks_current(git: &GitRepo, commit: &str) -> Result<bool, RepoError> {

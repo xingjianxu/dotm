@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output as ProcessOutput, Stdio};
 
@@ -11,6 +13,7 @@ use serde::Serialize;
 
 use crate::output::{self, Color, Output, Tone, clean, pad_right};
 
+mod permissions;
 mod sync;
 
 const EXCLUDE_CURRENT_PATHSPEC: &str = ":(top,exclude).current";
@@ -140,6 +143,7 @@ impl GitRepo {
         }
         if write && self.shared_group {
             cmd.args(["-c", "core.sharedRepository=group"]);
+            permissions::prepare_command(&mut cmd);
         }
         cmd
     }
@@ -152,7 +156,7 @@ impl GitRepo {
     }
 
     fn push(&self, remote: &str, merge_ref: &str) -> Result<ProcessOutput, RepoError> {
-        self.command(false)
+        self.command(self.shared_group)
             .args(["push", "--", remote, &format!("HEAD:{merge_ref}")])
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
@@ -246,19 +250,29 @@ fn execute_push(args: &PushArgs) -> Result<PushOutcome, RepoError> {
             ),
         ));
     }
+    if !args.dry_run
+        && let Some(shared) = permissions::SharedWorkspace::new(&git)?
+    {
+        let _lock = sync::lock(&git.root, true, false)?;
+        return shared.write_git(|| execute_push_in(args, &git));
+    }
+    execute_push_in(args, &git)
+}
 
-    check_no_in_progress_op(&git)?;
-    let branch = read_branch(&git)?;
-    let has_head = check_has_head(&git)?;
-    check_current_not_tracked(&git)?;
+fn execute_push_in(args: &PushArgs, git: &GitRepo) -> Result<PushOutcome, RepoError> {
+    let workspace = git.root.clone();
+    check_no_in_progress_op(git)?;
+    let branch = read_branch(git)?;
+    let has_head = check_has_head(git)?;
+    check_current_not_tracked(git)?;
 
     let upstream = if args.no_push {
         None
     } else {
-        Some(read_upstream(&git, &branch, has_head)?)
+        Some(read_upstream(git, &branch, has_head)?)
     };
 
-    let changes = read_changes(&git)?;
+    let changes = read_changes(git)?;
     let secret_paths = scan_plaintext_age_secrets(&workspace, &changes)?;
     if !secret_paths.is_empty() {
         return Err(RepoError::new(
@@ -271,7 +285,7 @@ fn execute_push(args: &PushArgs) -> Result<PushOutcome, RepoError> {
     }
 
     if changes.is_empty() {
-        return handle_clean_workspace(&git, args, workspace, branch, upstream);
+        return handle_clean_workspace(git, args, workspace, branch, upstream);
     }
 
     let change_paths: Vec<String> = changes.keys().cloned().collect();
@@ -301,11 +315,11 @@ fn execute_push(args: &PushArgs) -> Result<PushOutcome, RepoError> {
         ));
     }
 
-    ensure_current_unstaged(&git, has_head)?;
+    ensure_current_unstaged(git, has_head)?;
 
-    let staged_paths = read_staged_paths(&git)?;
+    let staged_paths = read_staged_paths(git)?;
     if staged_paths.is_empty() {
-        return handle_clean_workspace(&git, args, workspace, branch, upstream);
+        return handle_clean_workspace(git, args, workspace, branch, upstream);
     }
 
     let commit_message = args
@@ -323,7 +337,7 @@ fn execute_push(args: &PushArgs) -> Result<PushOutcome, RepoError> {
         ));
     }
 
-    let short_sha = read_short_head(&git)?;
+    let short_sha = read_short_head(git)?;
     let pushed_commits = if let Some(ref upstream) = upstream {
         let push_out = git.push(&upstream.remote, &upstream.merge_ref)?;
         if !push_out.status.success() {
@@ -446,8 +460,7 @@ fn check_toplevel(git: &GitRepo) -> Result<PathBuf, RepoError> {
             format_git_failure("无法识别 Git 仓库", &out),
         ));
     }
-    let path = stdout_trimmed(&out);
-    Ok(PathBuf::from(path))
+    Ok(stdout_path(out))
 }
 
 fn check_no_in_progress_op(git: &GitRepo) -> Result<(), RepoError> {
@@ -470,7 +483,7 @@ fn git_directory(git: &GitRepo) -> Result<PathBuf, RepoError> {
             format_git_failure("无法定位 Git 目录", &out),
         ));
     }
-    Ok(PathBuf::from(stdout_trimmed(&out)))
+    Ok(stdout_path(out))
 }
 
 fn in_progress_markers(git: &GitRepo) -> Result<Vec<&'static str>, RepoError> {
@@ -832,23 +845,24 @@ fn scan_plaintext_age_secrets(
                 return Err(RepoError::new(1, format!("无法读取文件 {rel}: {error}")));
             }
         };
-        let mut reader = BufReader::new(file);
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            let read = reader
-                .read_until(b'\n', &mut line)
-                .map_err(|error| RepoError::new(1, format!("无法读取文件 {rel}: {error}")))?;
-            if read == 0 {
-                break;
-            }
-            if contains_plaintext_age_secret(&line) {
-                hits.push(rel.clone());
-                break;
-            }
+        if read_plaintext_age_secret(BufReader::new(file))
+            .map_err(|error| RepoError::new(1, format!("无法读取文件 {rel}: {error}")))?
+        {
+            hits.push(rel.clone());
         }
     }
     Ok(hits)
+}
+
+fn read_plaintext_age_secret(mut reader: impl BufRead) -> io::Result<bool> {
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        if contains_plaintext_age_secret(&line) {
+            return Ok(true);
+        }
+        line.clear();
+    }
+    Ok(false)
 }
 
 fn contains_plaintext_age_secret(line: &[u8]) -> bool {
@@ -899,6 +913,13 @@ fn stdout_trimmed(out: &ProcessOutput) -> String {
         .to_owned()
 }
 
+fn stdout_path(mut out: ProcessOutput) -> PathBuf {
+    if out.stdout.last() == Some(&b'\n') {
+        out.stdout.pop();
+    }
+    PathBuf::from(OsString::from_vec(out.stdout))
+}
+
 fn stderr_text(out: &ProcessOutput) -> String {
     String::from_utf8_lossy(&out.stderr).trim().to_owned()
 }
@@ -921,6 +942,15 @@ fn is_permission_denied(stderr: &str) -> bool {
         || lower.contains("insufficient permission")
         || lower.contains("dubious ownership")
         || (lower.contains("unable to create") && lower.contains("permission"))
+}
+
+fn io_error(context: &str, error: io::Error) -> RepoError {
+    let code = if error.kind() == io::ErrorKind::PermissionDenied {
+        3
+    } else {
+        1
+    };
+    RepoError::new(code, format!("{context}: {error}"))
 }
 
 fn push_failure_code(stderr: &str) -> u8 {

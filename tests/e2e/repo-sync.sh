@@ -80,8 +80,12 @@ test "$(git rev-parse HEAD)" = "$head_before"
 test "$(sha256sum .git/index)" = "$index_before"
 grep -Fxq '# initial configuration' hosts/lab.rb
 test ! -e only-main
+git config branch.main.mergeOptions '--squash --no-commit'
 step 0 fast-forward dotm repo pull --json
 test "$(git rev-parse HEAD)" = "$remote_head"
+git diff --cached --quiet
+test "$(git config branch.main.mergeOptions)" = '--squash --no-commit'
+git config --unset branch.main.mergeOptions
 grep -Fxq '# deployed configuration' hosts/lab.rb
 grep -Fxq 'local metadata' .current/local
 test ! -e only-main
@@ -137,6 +141,39 @@ git switch -q --detach
 step 0 detached-status dotm repo status --json
 step 4 detached-pull dotm repo pull --json
 
+# A clean worktree copy does not remove the secret from the staged blob.
+printf 'AGE-SECRET-KEY-1%s\n' "$(printf 'A%.0s' {1..80})" >staged-suspicious
+git add staged-suspicious
+printf 'clean worktree version\n' >staged-suspicious
+index_before=$(sha256sum .git/index)
+step 0 staged-suspicious dotm repo status --json
+jq -e '
+    (.warnings | length) > 0 and .plaintext_age_secret_paths == ["staged-suspicious"]
+' "$scratch/staged-suspicious.json" >/dev/null
+test "$(sha256sum .git/index)" = "$index_before"
+if grep -Fq 'AGE-SECRET-KEY-1AAAA' "$scratch/staged-suspicious.json" "$scratch/staged-suspicious.stderr"; then
+    printf '%s\n' 'Repository status exposed the staged synthetic key value.' >&2
+    exit 1
+fi
+
 dotm r st --js >"$scratch/abbreviated.json"
 jq -e '.schema_version == 1' "$scratch/abbreviated.json" >/dev/null
+(
+    non_utf8=$scratch/$'workspace-\xff'
+    displayed=$scratch/$'workspace-\xef\xbf\xbd'
+    git clone -q "$scratch/remote.git" "$non_utf8"
+    cd "$non_utf8"
+    step 0 non-utf8-status dotm repo status --json
+    jq -e --arg workspace "$displayed" '.workspace == $workspace' "$scratch/non-utf8-status.json" >/dev/null
+    git -C "$scratch/source" switch -q main
+    printf 'new deployment from main\n' >"$scratch/source/hosts/lab.rb"
+    git -C "$scratch/source" commit -qam "update main"
+    git -C "$scratch/source" push -q origin main
+    step 0 non-utf8-pull dotm repo pull --json
+    jq -e --arg workspace "$displayed" '
+        .workspace == $workspace and .updated
+    ' "$scratch/non-utf8-pull.json" >/dev/null
+    grep -Fxq 'new deployment from main' hosts/lab.rb
+)
+
 printf '%s\n' 'Repository synchronization checks passed.'
