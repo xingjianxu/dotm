@@ -142,7 +142,13 @@ fn secret_set_cancels_fifo_open_without_a_writer() {
     for signal in [Signal::SIGINT, Signal::SIGTERM] {
         let mut child = Process(
             dotm(&root)
-                .args(["secret", "set", "secrets/token.age", "--from-file", "input"])
+                .args([
+                    "age",
+                    "encrypt",
+                    "secrets/token.age",
+                    "--from-file",
+                    "input",
+                ])
                 .spawn()
                 .unwrap(),
         );
@@ -150,13 +156,13 @@ fn secret_set_cancels_fifo_open_without_a_writer() {
         cancel_waiting_child(
             &mut child,
             signal,
-            "secret set hung waiting for a FIFO writer",
+            "age encrypt hung waiting for a FIFO writer",
         );
         assert_eq!(workspace_bytes(&root), before);
         assert!(staging_directory(&root).is_none());
         assert!(
             dotm(&root)
-                .args(["secret", "list"])
+                .args(["key", "public"])
                 .status()
                 .unwrap()
                 .success()
@@ -179,13 +185,13 @@ fn secret_set_does_not_change_the_callers_stdin_flags() {
         writer.write_all(b"synthetic stdin fixture").unwrap();
         let mut child = Process(
             dotm(&root)
-                .args(["secret", "set", "secrets/token.age"])
+                .args(["age", "encrypt", "secrets/token.age"])
                 .stdin(Stdio::from(reader.try_clone().unwrap()))
                 .spawn()
                 .unwrap(),
         );
         if cancel {
-            until("secret set did not consume stdin", || {
+            until("age encrypt did not consume stdin", || {
                 let mut bytes_queued: libc::c_int = -1;
                 // FIONREAD writes the count without consuming any of the caller's input.
                 let result =
@@ -196,13 +202,13 @@ fn secret_set_does_not_change_the_callers_stdin_flags() {
             cancel_waiting_child(
                 &mut child,
                 Signal::SIGINT,
-                "secret set hung on inherited stdin",
+                "age encrypt hung on inherited stdin",
             );
             assert_eq!(workspace_bytes(&root), before);
         } else {
             drop(writer);
             assert!(
-                until("secret set did not finish after EOF", || child
+                until("age encrypt did not finish after EOF", || child
                     .0
                     .try_wait()
                     .unwrap())
@@ -319,8 +325,8 @@ wait
     .unwrap();
 
     let mut command = dotm(root);
-    command.env("VISUAL", "sh editor.sh").args([
-        "secret",
+    command.env("EDITOR", "sh editor.sh").args([
+        "age",
         "edit",
         "secrets/token.age",
         "--identity",
@@ -383,6 +389,7 @@ fn interrupted_decrypt_cleans_partial_plaintext_while_waiting_on_fifo() {
         let mut dotm = Process(
             dotm(root)
                 .args([
+                    "age",
                     "decrypt",
                     "transfer.age",
                     "-i",

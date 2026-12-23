@@ -34,8 +34,8 @@ step() {
 }
 
 dotm key init --identity "$scratch/fixture-age.txt" >"$scratch/recipient"
-printf 'fixture-plaintext-used\n' | dotm secret set secrets/used.age
-printf 'fixture-plaintext-orphan\n' | dotm secret set secrets/orphan.age
+printf 'fixture-plaintext-used\n' | dotm age encrypt secrets/used.age
+printf 'fixture-plaintext-orphan\n' | dotm age encrypt secrets/orphan.age
 rm -f "$scratch/fixture-age.txt"
 git add .
 index_before=$(sha256sum .git/index)

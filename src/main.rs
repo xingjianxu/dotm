@@ -6,6 +6,7 @@ use dotm::bundle::{BundleError, BundleInfo, Cache};
 use dotm::config::{self, ConfigPaths, HostSource, WorkspaceSource};
 use dotm::state::StatePaths;
 
+mod age_cli;
 mod builtin_cli;
 mod check_cli;
 mod cli;
@@ -21,7 +22,6 @@ mod output;
 mod plan_cli;
 mod ports_cli;
 mod repo_cli;
-mod secret_cli;
 mod status_cli;
 mod sync_cli;
 
@@ -54,9 +54,8 @@ fn run() -> io::Result<u8> {
         Command::Init(options) => init_cli::run(&options),
         Command::Import(options) => import_cli::run(&options),
         Command::Key(command) => key_cli::key(command),
-        Command::Decrypt(options) => key_cli::decrypt(&options),
+        Command::Age(command) => age_cli::run(command),
         Command::Env(EnvCommand::Exec(options)) => options.run(false),
-        Command::Secret(command) => secret_cli::run(command),
         Command::Complete { kind } => completion_cli::run(kind),
         Command::InitializeState => initialize_state(),
         Command::Daemon => dotm::daemon::server::serve_production().map(|()| 0),

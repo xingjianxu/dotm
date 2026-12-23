@@ -112,8 +112,8 @@ cd "$workspace"
 install -D -o root -g root -m 0600 "$work/keys.txt" "$root/etc/dotm/.current/age.txt"
 rm "$work/keys.txt"
 wifi_marker=fixture-private-install-wifi
-record 0 seed-wifi "$initiator_dotm" secret set secrets/install-wifi.age <<< "$wifi_marker"
-python "$codex_probe" seed c2 | record 0 seed-codex "$initiator_dotm" secret set secrets/install-login.age
+record 0 seed-wifi "$initiator_dotm" age encrypt secrets/install-wifi.age <<< "$wifi_marker"
+python "$codex_probe" seed c2 | record 0 seed-codex "$initiator_dotm" age encrypt secrets/install-login.age
 
 cat > "$work/manifest.rb" <<'RUBY'
 default_user "c2alice"

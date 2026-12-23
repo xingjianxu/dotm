@@ -29,7 +29,7 @@ prepare() (
     "$dotm" --version
     sha256sum < "$dotm" | cut -d ' ' -f1 > "$output/generator.sha256"
     "$dotm" key init --identity "$workspace/keys.txt" > "$workspace/key-init.log"
-    printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret set secrets/t2-root-password.age
+    printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" age encrypt secrets/t2-root-password.age
     prepare_repository "$PWD"
     git worktree add --quiet --detach "$workspace/linked" main
     cd -- "$workspace/linked"

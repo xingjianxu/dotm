@@ -76,12 +76,12 @@ cat > hosts/lab/rendered.erb <<'ERB'
 user=<%= secret('@/secrets/userpart.age') %>
 host=<%= secret('@/secrets/hostpart.age') %>
 ERB
-printf 'private-whole-20\0\377\n' | dotm secret set secrets/whole.age
-printf 'private-user-20' | dotm secret set secrets/userpart.age
-printf 'private-host-20' | dotm secret set secrets/hostpart.age
-printf 'private-fallback-20' | dotm secret set secrets/fallback.age
-printf 'private-disjoint-host-20' | dotm secret set secrets/lone-host.age
-printf 'private-disjoint-user-20' | dotm secret set secrets/lone-user.age
+printf 'private-whole-20\0\377\n' | dotm age encrypt secrets/whole.age
+printf 'private-user-20' | dotm age encrypt secrets/userpart.age
+printf 'private-host-20' | dotm age encrypt secrets/hostpart.age
+printf 'private-fallback-20' | dotm age encrypt secrets/fallback.age
+printf 'private-disjoint-host-20' | dotm age encrypt secrets/lone-host.age
+printf 'private-disjoint-user-20' | dotm age encrypt secrets/lone-user.age
 BASH
 record 0 plan on_a 'dotm plan --host lab --json'
 python3 - "$out/plan.stdout" "$base/whole" "$user_path/rendered" <<'PY'
@@ -115,8 +115,8 @@ runner_home=$(getent passwd runner | cut -d: -f6)
 cmp "$runner_home/${base##*/}-fallback" <(printf 'private-fallback-20')
 cmp "$user_path/rendered" <(printf 'user=private-user-20\nhost=private-host-20\n')
 cmp "$base/whole.bak" <(printf 'already-present-backup\n')
-cmp <(dotm decrypt "$base/whole.bak.1") <(printf 'private-retired-whole-20\0\376\n')
-cmp <(dotm decrypt "$user_path/rendered.bak") <(printf 'private-retired-rendered-20\n')
+cmp <(dotm age decrypt "$base/whole.bak.1") <(printf 'private-retired-whole-20\0\376\n')
+cmp <(dotm age decrypt "$user_path/rendered.bak") <(printf 'private-retired-rendered-20\n')
 [[ $(stat -c '%a' "$base/whole.bak.1") == 600 ]]
 [[ $(stat -c '%U:%a' "$user_path/rendered") == alice:600 ]]
 sqlite3 /var/lib/dotm/state/state.db \
@@ -157,7 +157,7 @@ if grep -raqF 'private-origin-import-20' hosts; then exit 1; fi
 test ! -e hosts/lab/imports.rb
 cp hosts/lab/auth.rb private/import-before.rb
 BASH
-record 0 check-import-ciphertext remote admin-a "sudo -n bash -o pipefail -c 'dotm decrypt \"$repo/secrets/imported.age\" | sha256sum'"
+record 0 check-import-ciphertext remote admin-a "sudo -n bash -o pipefail -c 'dotm age decrypt \"$repo/secrets/imported.age\" | sha256sum'"
 [[ $(cut -d' ' -f1 "$out/check-import-ciphertext.stdout") == $(printf 'private-origin-import-20\0\375\n' | sha256sum | cut -d' ' -f1) ]]
 record 0 import-reference on_a 'cat >> hosts/lab.rb' <<'RUBY'
 path = 'hosts/lab/auth.rb'
@@ -172,7 +172,7 @@ record 0 check-refresh on_a 'bash -s' <<'BASH'
 set -euo pipefail
 cmp hosts/lab/auth.rb private/import-before.rb
 BASH
-record 0 check-refresh-ciphertext remote admin-a "sudo -n bash -o pipefail -c 'dotm decrypt \"$repo/secrets/imported.age\" | sha256sum'"
+record 0 check-refresh-ciphertext remote admin-a "sudo -n bash -o pipefail -c 'dotm age decrypt \"$repo/secrets/imported.age\" | sha256sum'"
 [[ $(cut -d' ' -f1 "$out/check-refresh-ciphertext.stdout") == $(printf 'private-origin-refresh-20\0\374\n' | sha256sum | cut -d' ' -f1) ]]
 record 0 rebuild on_a 'dotm build --host lab'
 record 0 source-unchanged remote admin-a "sudo -n bash -s -- '$source_dir'" <<'BASH'
@@ -218,7 +218,7 @@ cmp "$out/before-failure.stdout" "$out/after-failure.stdout"
 record 0 incomplete-backup on_b "sudo -n bash -c 'test \"\$(stat -c %s \"$base/limited/blocked\")\" = 983040 && test \"\$(stat -c %a \"$base/limited/blocked.bak\")\" = 0'"
 record 0 increase-space on_b "sudo -n mount -o remount,size=4M '$base/limited'"
 record 0 retry on_a 'dotm apply --host lab --json'
-record 0 recovered-backup on_b "sudo -n bash -c 'dotm decrypt \"$base/limited/blocked.bak.1\" | cmp - <(head -c 983040 /dev/zero)'"
+record 0 recovered-backup on_b "sudo -n bash -c 'dotm age decrypt \"$base/limited/blocked.bak.1\" | cmp - <(head -c 983040 /dev/zero)'"
 # The file can be published before its completion transaction reports a failure.
 # A later ordinary declaration must still protect the old bytes and their backup.
 record 0 checkpoint-fixture on_b "sudo -n sqlite3 /var/lib/dotm/state/state.db \"CREATE TRIGGER i20_failure BEFORE INSERT ON apply_run_resources WHEN NEW.path='$base/unrecorded' BEGIN SELECT RAISE(ABORT,'sensitive completion checkpoint'); END;\""
@@ -244,7 +244,7 @@ PY_CHECKPOINT
 record 0 pending-redact-apply on_a 'dotm apply --host lab --json'
 record 0 pending-encrypted-backup on_b "sudo -n bash -s -- '$base'" <<'BASH'
 set -o pipefail
-dotm decrypt "$1/unrecorded.bak" | cmp - <(printf 'private-whole-20\0\377\n')
+dotm age decrypt "$1/unrecorded.bak" | cmp - <(printf 'private-whole-20\0\377\n')
 BASH
 record 0 target-after on_b "$role && sha256sum /usr/bin/dotm"
 if grep -qaE 'private-(whole|user|host|retired|origin|disjoint|fallback)-' "$out"/*.stdout "$out"/*.stderr; then

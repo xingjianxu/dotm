@@ -117,7 +117,7 @@ use_module "network/xray",
 - **撤回与恢复步骤**：
   1. **单项调整与取消**：修改节点或入站参数、或通过 `extra_config: { <key>: nil }` 取消继承的扩展段后重新 `apply`，将经落盘前校验后原子更新并重启服务。
   2. **撤回整个模块**：移除最后一条 `xray` 声明后，`/etc/xray/config.json` 进入受管文件删除候选（可保留、确认删除或延期），同时移除 `restart_on:` 变更触发；已有软件包与 `xray.service` 启用/运行状态需按需处理。
-  3. **恢复接管前配置**：结束对应文件管理后，从原目录 `.bak` 或编号备份恢复配置（若为加密 JSON 备份，先用对应私钥通过 `dotm decrypt` 解密并保持 `root:xray`、`0640`）。
+  3. **恢复接管前配置**：结束对应文件管理后，从原目录 `.bak` 或编号备份恢复配置（若为加密 JSON 备份，先用对应私钥通过 `dotm age decrypt` 解密并保持 `root:xray`、`0640`）。
   4. **校验并重启服务**：使用 `/usr/bin/xray run -test -config /etc/xray/config.json` 校验无误后，执行 `systemctl restart xray.service` 验证运行状态。
 
 <!-- #endregion withdrawal -->

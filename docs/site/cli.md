@@ -32,8 +32,7 @@
 | `dotm repo pull` | 从当前分支的 Git 上游更新配置仓库。 |
 | `dotm import` | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
 | `dotm key` | 生成、编辑本地 age 私钥或导出公钥。 |
-| `dotm secret` | 创建、编辑或重新加密仓库中的敏感配置项。 |
-| `dotm decrypt` | 解密单个 `.age` 文件或加密的 `.bak` 备份。 |
+| `dotm age` | 加密输入、解密文件或交互式编辑工作区密文。 |
 | `dotm env exec` | 在已部署的系统和当前账号环境变量下运行指定程序。 |
 
 ## 生成 LiveCD 安装器
@@ -274,29 +273,27 @@ dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | 
 
 从运行命令的机器采集文件、目录或符号链接到配置仓库。冒号按文件名字符处理。读取来源遇到权限不足时，自动使用发起端本机的 `dotm.socket`。整目录导入时可重复传入 `--exclude`，跳过匹配项并把规则写入 Ruby 声明。详见 [导入现有配置](./import.md)。
 
-### 工作区密钥与解密
+### 工作区密钥
 
 ```text
 dotm key public
 dotm key <init|rotate> [--identity <私钥路径>]
 dotm key <import|export> <路径> [--identity <私钥路径>]
-dotm decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
 ```
 
 `key init` 初始化仓库的一对密钥，`key public` 输出公钥，`key import` 导入单个私钥，`key export` 输出口令加密副本，`key rotate` 换钥并重新加密本仓库所有敏感项。私钥文件默认是 `/etc/dotm/.current/age.txt`。用 `--identity` 指定的文件是 `init`、`import` 的写入目标，或 `export`、`rotate` 的私钥来源。需要的口令从终端输入。
 
-`decrypt` 解密 `.age` 密文或加密 `.bak` 备份。默认使用 `/etc/dotm/.current/age.txt`（`dotm` 组账号启用 `dotm.socket` 时免 `sudo` 通过本地特权服务解密）并把原始字节写到标准输出。可用 `-i`（`--identity`）指定单个私钥或加密导出，用 `-o`（`--output`）以调用方权限写入新文件。
-
-### 管理仓库中的敏感项
+### 加密、解密和编辑
 
 ```text
-dotm secret set <密文路径> [--from-file <路径>]
-dotm secret edit <密文路径> [--identity <私钥路径>]
-dotm secret list
-dotm secret remove <密文路径>
+dotm age encrypt <密文路径> [--from-file <路径>]
+dotm age decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
+dotm age edit <密文路径> [-i <私钥路径>]
 ```
 
-`set` 从标准输入或指定文件读取内容。`edit` 使用系统私钥或 `--identity` 指定的私钥，将已有条目解密到内存文件系统上的 `0600` 临时文件，编辑结束后重新加密。密文路径以工作区根目录为基准，包含 `.age` 后缀。`list` 按路径排序列出条目，`remove` 删除指定密文。
+`age encrypt` 读取标准输入或 `--from-file` 指定的明文文件，用工作区公钥创建或更新密文。`age edit` 用 `$EDITOR` 打开已有文件解密后的内容或空白文件。`$EDITOR` 为空或未设置时用 `vi`。编辑器成功退出后，dotm 仅在内容变化时加密写回。这两个命令的密文路径相对于工作区根目录，须以 `.age` 结尾。
+
+`age decrypt` 可在工作区外解密 `.age` 文件和加密的 `.bak` 备份。默认输出原始字节到标准输出。指定 `-o` 或 `--output` 时创建 `0600` 的新文件，路径已存在时返回错误。`age decrypt` 和 `age edit` 默认使用系统私钥，也可用 `-i` 或 `--identity` 选择私钥或加密导出。
 
 详细用法见 [敏感配置与密钥管理](./secrets.md)。
 
@@ -348,4 +345,5 @@ Fish 提供以下补全。
 - `dotm ports` 会补全 `get`。列表查询可重复补全 `--host`，`--json` 只补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会运行 Ruby。
 - `dotm disk` 补全 `generate` 和 `prepare-packages`，提供逻辑主机名、离线包目录、Arch 基线目录和输出路径的候选。
 - `dotm import` 的第一个参数补全本机文件和目录，包括带冒号的名称。第二个参数补全本机目录和 `.rb` 文件，`--user` 补全本机账号。
+- `dotm age encrypt` 和 `dotm age edit` 补全工作区相对密文路径。`dotm age decrypt` 补全本机路径。
 - `dotm env exec --` 之后自动沿用目标程序自身的 Fish 补全规则。

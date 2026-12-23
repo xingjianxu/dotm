@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise interactive dotm secret editing through a Bash job-control terminal."""
+"""Exercise interactive dotm age editing through a Bash job-control terminal."""
 
 import argparse
 import errno
@@ -39,7 +39,7 @@ class Shell:
         self.pid, self.terminal = pty.fork()
         if self.pid == 0:
             os.chdir(root)
-            env = dict(environment, PS1=PROMPT.decode(), TERM="xterm", VISUAL=visual)
+            env = dict(environment, PS1=PROMPT.decode(), TERM="xterm", EDITOR=visual)
             env.pop("PROMPT_COMMAND", None)
             os.execvpe("bash", ["bash", "--noprofile", "--norc", "-i"], env)
         termios.tcsetwinsize(self.terminal, (28, 100))
@@ -97,7 +97,7 @@ def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False)
             cwd=root, env=environment,
         )
         assert status == 0, output
-        subprocess.run([dotm, "secret", "set", "secrets/token.age"], input=INITIAL, cwd=root,
+        subprocess.run([dotm, "age", "encrypt", "secrets/token.age"], input=INITIAL, cwd=root,
                        env=environment, check=True)
         ciphertext = root / "secrets/token.age"
         before = ciphertext.read_bytes()
@@ -115,7 +115,7 @@ def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False)
         try:
             shell.expect(PROMPT, "Bash did not present an interactive prompt")
             shell.send((shlex.join([
-                dotm, "secret", "edit", "secrets/token.age", "--identity", str(encrypted)
+                dotm, "age", "edit", "secrets/token.age", "--identity", str(encrypted)
             ]) + "\n").encode())
             shell.expect(b"\xe5\x8f\xa3\xe4\xbb\xa4: ", "dotm did not request a passphrase")
             assert not termios.tcgetattr(shell.terminal)[3] & termios.ECHO
@@ -164,10 +164,10 @@ def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False)
             shell.job = None
             shell.send(b"printf 'dotm-status:%s\\n' \"$?\"\n")
             code = 1 if suffix is None else 0
-            shell.expect(f"dotm-status:{code}".encode(), "unexpected secret edit result after fg")
+            shell.expect(f"dotm-status:{code}".encode(), "unexpected age edit result after fg")
             assert (ciphertext.read_bytes() == before) == (suffix is None)
             plaintext = subprocess.check_output(
-                [dotm, "decrypt", ciphertext, "-i", identity], cwd=root, env=environment
+                [dotm, "age", "decrypt", ciphertext, "-i", identity], cwd=root, env=environment
             )
             assert plaintext == INITIAL + (suffix or b"")
             assert not copy.parent.exists()
@@ -183,9 +183,9 @@ def stopped_without_job_control(dotm):
             'readlink -f "$1" > copy\nkill -STOP "$$"\n'
         )
         output = subprocess.run(
-            [dotm, "secret", "edit", "secrets/new-token.age"],
+            [dotm, "age", "edit", "secrets/new-token.age"],
             cwd=root,
-            env=dict(environment, VISUAL="sh editor.sh"),
+            env=dict(environment, EDITOR="sh editor.sh"),
             start_new_session=True,
             capture_output=True,
             timeout=6,

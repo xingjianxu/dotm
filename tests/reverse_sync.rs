@@ -435,7 +435,7 @@ fn pull_recovers_a_partially_published_secret_transaction_before_reading_the_wor
     assert!(!journal.exists());
     let decrypted = fixture
         .command()
-        .arg("decrypt")
+        .args(["age", "decrypt"])
         .arg(&token)
         .arg("-i")
         .arg(identity)

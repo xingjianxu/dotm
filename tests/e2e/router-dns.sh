@@ -97,8 +97,8 @@ record 0 target-name root_b 'dotm config set host lab'
 record 0 proxy-fixture on_a 'cat > fixture.py' < "$sources/router-dns/fixture.py"
 record 0 start-proxy root_a "systemd-run --quiet --collect --unit=$prefix-proxy --uid=runner \
     /usr/bin/python '$workspace/fixture.py' proxy '$proxy_ip'"
-printf 'socks5://%s:18087\n' "$proxy_ip" | record 0 proxy-secret on_a 'dotm secret set secrets/proxy.age'
-printf '%s\n' 'dotm-273-test-only' | record 0 ppp-secret on_a 'dotm secret set secrets/ppp.age'
+printf 'socks5://%s:18087\n' "$proxy_ip" | record 0 proxy-secret on_a 'dotm age encrypt secrets/proxy.age'
+printf '%s\n' 'dotm-273-test-only' | record 0 ppp-secret on_a 'dotm age encrypt secrets/ppp.age'
 
 record 0 stage-lan-declaration on_a 'cat > base.rb; printf "%s\n" "include_file \"base.rb\"" > hosts/lab.rb' <<'RUBY'
 use_module "system/base", sysctl: {

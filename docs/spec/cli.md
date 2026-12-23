@@ -65,10 +65,9 @@ dotm ports get sshd --host lab
 | `repo pull [--rebase] [--dry-run] [--json] [--color <模式>]` | 从当前分支配置的 Git 上游同步干净的工作区，默认仅允许快进。`--rebase` 在分叉时重放本地提交。`--dry-run` 获取上游并报告差异，保留索引、工作树和 `HEAD`。 |
 | `repo push [-m\|--message <消息>] [--no-push] [--dry-run] [--color <模式>]` | 沿用工作区查找顺序定位配置仓库（不改动现有 `dotm pull` 语义），自动暂存并提交变更（默认推送到当前分支的上游跟踪分支；系统工作区 `/etc/dotm` 临时传入 `-c safe.directory=<路径>`，写操作附加 `-c core.sharedRepository=group`，不改动全局 Git 配置）。省略 `-m` 时按变更文件生成摘要（如 `dotm: update hosts/lab.rb`、`dotm: update hosts/lab.rb (+1 file)`、`dotm: update hosts/lab.rb (+2 files)`）；空或纯空白消息返回 `2`。始终排除 `.current/`，若索引已跟踪 `.current/` 则拒绝（返回 `4`）；提交前扫描非删除待提交普通文件并拦截疑似明文 age 私钥（`AGE-SECRET-KEY-[PQ-]1...`，报错不回显内容，返回 `4`）；工作区为非 Git 仓库返回 `2`，嵌套在父 Git 仓库子目录、存在未完成合并/变基/拣选、合并冲突、游离 HEAD、未配置上游跟踪分支（推送时）或本地落后于上游时均拒绝并返回 `4`（不做隐式 rebase 或 force push）。工作区干净但本地领先上游时直接推送，完全同步时提示「无需提交或推送」并返回 `0`。`--no-push` 仅本地提交，`--dry-run` 仅预览不修改索引、提交或远端。 |
 | `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
-| `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
 | `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
 | `key init`、`key public`、`key import <路径>`、`key export <路径>`、`key rotate` | 管理配置仓库的唯一 age 密钥。除 `key public` 外可用 `--identity <路径>` 选择私钥文件，默认使用 `/etc/dotm/.current/age.txt`。见[密钥管理](secrets.md#keys)。 |
-| `secret set`、`secret edit`、`secret list`、`secret remove` | 管理仓库内的 `.age` 密文。`secret edit --identity <路径>` 指定解密已有条目所用的私钥。[命令参数](secrets.md#keys) |
+| `age encrypt`、`age decrypt`、`age edit` | 从文件或标准输入加密、独立解密单个文件，或交互式创建和编辑工作区密文。[命令参数](secrets.md#keys) |
 
 `plan`、`apply`、`diff` 和 `pull` 在目标机上使用 [本机特权服务](target.md#sudo)。`import` 遇到源文件读取权限不足时使用发起端本机的特权服务。
 
@@ -104,7 +103,7 @@ dotm ports get sshd --host lab
 
 安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。Fish 提示完整的命令和选项名，已输入的唯一前缀也可用于继续补全。
 
-`--host` 和 `config set host` 的候选名称来自按本地设置一节的顺序选中的工作区。主机名查询仅读取本地设置和文件元数据。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。`import --secret` 和 `secret set/edit/remove` 补全工作区相对密文路径。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收密文路径。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
+`--host` 和 `config set host` 的候选名称来自按本地设置一节的顺序选中的工作区。主机名查询仅读取本地设置和文件元数据。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。`import --secret` 补全工作区相对密文路径。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收密文路径。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
 
 `dotm ports` 补全子命令 `get`。端口查询的 `--host` 与 `dotm build --host` 均补全本地工作区的逻辑主机名。列表查询可重复补全 `--host`。`build`、`plan`、`apply` 和 `ports` 列表补全 `--json`、`--color` 及三个颜色模式，`plan` 和 `apply` 另补全 `--verbose`。这些选项各补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会触发 Ruby 求值。
 
@@ -114,7 +113,7 @@ dotm ports get sshd --host lab
 
 `dotm installer` 补全 `build`、`build-image` 和 `write-image`。两条构建命令的 `--host` 按安装器的命名规则筛选本地工作区的逻辑主机名，`--output` 和 `--identity` 补全本机路径。`--identity` 和 `--no-identities` 互斥。`write-image` 的 `--image` 补全本机路径，`--compression` 补全三个模式，`--device` 接收远端设备路径。
 
-`dotm key` 和 `dotm secret` 补全子命令。导入及导出私钥时补全本机路径，密钥操作与 `secret edit` 的 `--identity` 也补全本机路径。敏感项命令列出已存在的工作区相对密文路径及其所在目录。
+`dotm key` 和 `dotm age` 补全子命令。导入及导出私钥时补全本机路径，密钥操作的 `--identity` 也补全本机路径。`age encrypt` 和 `age edit` 补全已有的工作区相对密文路径及其目录。`age decrypt` 的输入路径与三个子命令的文件选项补全本机路径。
 
 `dotm repo` 补全 `status`、`pull` 和 `push`。三个子命令均补全 `--color` 及其三个取值。`status` 另补全 `--fetch` 和 `--json`，`pull` 另补全 `--rebase`、`--dry-run` 和 `--json`，`push` 另补全 `-m`/`--message`、`--no-push`、`--dry-run`。各选项至多补全一次。
 

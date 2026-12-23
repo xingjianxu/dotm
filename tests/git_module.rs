@@ -326,7 +326,7 @@ fn declared_credentials_use_global_encrypted_items() {
         .current_dir(root.path())
         .env("XDG_CACHE_HOME", root.path().join("cache"))
         .env("XDG_CONFIG_HOME", root.path().join("config"))
-        .args(["secret", "set", "secrets/git.token.age"])
+        .args(["age", "encrypt", "secrets/git.token.age"])
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();

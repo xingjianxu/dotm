@@ -87,7 +87,7 @@ dotm 首次替换已有文件时在原目录保留 `~/.gitconfig.bak` 或 `~/.gi
 
 1. 删除对应参数或用 `nil` 撤回继承的映射项。轮换凭据时先更新 age 条目，再预览和应用。
 2. 移除最后一条配置、凭据或整个模块后，按 dotm 的撤回提示处理相应文件。已安装的 Git 包保留。
-3. 恢复接管前配置时，确认相应文件已撤回管理。还原 `~/.gitconfig.bak`，或用 `dotm decrypt` 将加密的 `~/.git-credentials.bak` 恢复到新的受限权限文件，确认属主和 `0600` 后再放回目标路径。
+3. 恢复接管前配置时，确认相应文件已撤回管理。还原 `~/.gitconfig.bak`，或用 `dotm age decrypt` 将加密的 `~/.git-credentials.bak` 恢复到新的受限权限文件，确认属主和 `0600` 后再放回目标路径。
 4. 接管前在常用仓库检查全局配置的来源和各助手的使用范围，把仍需保留的设置和凭据迁入声明。应用后用 `git config --show-scope --show-origin --get-all credential.helper` 核对全局助手，再从常用仓库验证实际登录。
 
 <!-- #endregion withdrawal -->

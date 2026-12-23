@@ -75,7 +75,7 @@ use_module "network/ddns-go", updates: {
 先为目标主机准备 age 密钥。在提示时输入 Token，随后预览并应用。
 
 ~~~bash
-dotm secret edit secrets/cloudflare.home.age
+dotm age edit secrets/cloudflare.home.age
 dotm plan --host home
 dotm apply --host home
 ~~~

@@ -129,8 +129,8 @@ installed=true
 printf '# Original peer before dotm takeover\n' | record 0 fixture guest setup
 record 0 age seed_age_fixture "$workspace" a
 record 0 bind root_a 'dotm config set host lab'
-printf '%s\n' 'dotm-e2e' | record 0 username on_a 'dotm secret set secrets/pppoe-user.age'
-with_password "$old_password" record 0 password on_a 'dotm secret set secrets/pppoe-password.age'
+printf '%s\n' 'dotm-e2e' | record 0 username on_a 'dotm age encrypt secrets/pppoe-user.age'
+with_password "$old_password" record 0 password on_a 'dotm age encrypt secrets/pppoe-password.age'
 with_password "$old_password" record 0 isp-pap guest isp pap 192.0.2.53 192.0.2.54
 
 write_host pap true false 1492 false
@@ -151,7 +151,7 @@ record 0 pap-server-log root_a "journalctl -b --no-pager -u '$isp'"
 grep -Ei 'authenticated with PAP|PAP peer authentication succeeded' "$out/pap-server-log.stdout"
 record 0 peer-ownership root_a "stat -c '%U:%G:%a' '$peer'"
 grep -Fx 'root:root:600' "$out/peer-ownership.stdout"
-record 0 backup root_a "bash -ec 'test -f $backup && dotm decrypt $backup | cmp $fixture/prior-peer -'"
+record 0 backup root_a "bash -ec 'test -f $backup && dotm age decrypt $backup | cmp $fixture/prior-peer -'"
 record 0 native-options root_a "grep -Ex 'lcp-restart 1|noccp|noipdefault' '$peer'"
 test "$(wc -l < "$out/native-options.stdout")" -eq 3
 record 0 routes guest routes
@@ -164,12 +164,12 @@ apply 0 repeat
 snapshot repeat-after
 cmp "$out/repeat-before.stdout" "$out/repeat-after.stdout"
 
-printf '%s\n' "$initial_marker" "extra line" | record 0 invalid-password on_a 'dotm secret set secrets/pppoe-password.age'
+printf '%s\n' "$initial_marker" "extra line" | record 0 invalid-password on_a 'dotm age encrypt secrets/pppoe-password.age'
 apply 3 invalid-password-apply
 grep -Fq 'ppp_word' "$out/invalid-password-apply.stdout" "$out/invalid-password-apply.stderr"
 snapshot invalid-password-after
 cmp "$out/repeat-after.stdout" "$out/invalid-password-after.stdout"
-with_password "$old_password" record 0 password-restored on_a 'dotm secret set secrets/pppoe-password.age'
+with_password "$old_password" record 0 password-restored on_a 'dotm age encrypt secrets/pppoe-password.age'
 
 first_pid=$(pid)
 write_host pap true false 1422 false
@@ -198,7 +198,7 @@ apply 0 manually-stopped
 record 0 manually-down guest down
 
 with_password "$new_password" record 0 isp-chap guest isp chap
-with_password "$new_password" record 0 rotated-password on_a 'dotm secret set secrets/pppoe-password.age'
+with_password "$new_password" record 0 rotated-password on_a 'dotm age encrypt secrets/pppoe-password.age'
 write_host chap true false 1492 true
 apply 0 ipv6cp-enabled
 record 0 chap-uplink guest uplink
@@ -291,7 +291,7 @@ systemd.disable "ppp@pppoe.service", scope: :system
 RUBY
 apply_withdrawals withdrawal "$peer" "$dropin"
 record 0 restore root_a "bash -ec 'test ! -e $peer && test ! -e $dropin && ! systemctl is-enabled --quiet $service &&
-    dotm decrypt $backup -o $peer && cmp $peer $fixture/prior-peer'"
+    dotm age decrypt $backup -o $peer && cmp $peer $fixture/prior-peer'"
 record 0 withdrawn-down guest down
 
 # Exercise custom name: "unicom_pppoe" with use_peer_dns: :file and verify clean withdrawal.

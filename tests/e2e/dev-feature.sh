@@ -60,7 +60,7 @@ use_feature "builtin/dev",
         extra_config: { editor: "vim", pager: "cat" } }
 RUBY
 
-printf 'dev-fixture-new' | record 0 seed on_a 'dotm secret set secrets/gh.token.age'
+printf 'dev-fixture-new' | record 0 seed on_a 'dotm age encrypt secrets/gh.token.age'
 record 0 build on_a 'dotm build --host lab'
 digest=$(jq -er .sha256 "$out/build.stdout")
 bundle=$(jq -er .path "$out/build.stdout")

@@ -1,6 +1,6 @@
 # 敏感配置与密钥管理
 
-dotm 为每个配置仓库使用一对 age 密钥。仓库里保存公钥 `keys/dotm.pub` 和逐项加密的 `.age` 文件。发起端和目标端默认从 `/etc/dotm/.current/age.txt` 读取原生私钥，该文件归 `root:root` 所有，权限为 `0600`。当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，`dotm decrypt`、`dotm secret edit`、`dotm key export`、`dotm installer build`、`dotm installer build-image` 以及本机/远程 `plan`/`apply`/`diff`/`pull` 会自动通过 `/run/dotm/dotm.sock` 在特权服务内存中完成解密或口令封装，无需 `sudo` 且不暴露私钥文件。发起端也可以用 `--identity` 显式指定其他私钥文件。 [age 加密工具](https://age-encryption.org/)
+dotm 为每个配置仓库使用一对 age 密钥。仓库里保存公钥 `keys/dotm.pub` 和逐项加密的 `.age` 文件。发起端和目标端默认从 `/etc/dotm/.current/age.txt` 读取原生私钥，该文件归 `root:root` 所有，权限为 `0600`。当本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，`dotm age decrypt`、`dotm age edit`、`dotm key export`、`dotm installer build`、`dotm installer build-image` 以及本机/远程 `plan`/`apply`/`diff`/`pull` 会自动通过 `/run/dotm/dotm.sock` 在特权服务内存中完成解密或口令封装，无需 `sudo` 且不暴露私钥文件。发起端也可以用 `--identity` 显式指定其他私钥文件。 [age 加密工具](https://age-encryption.org/)
 
 > [!IMPORTANT]
 > 持有该仓库私钥的机器可以解密它能取得的该公钥下的所有密文。把私钥和加密导出保存在配置仓库之外，按需要分发给受信任的目标机。
@@ -12,11 +12,13 @@ dotm 为每个配置仓库使用一对 age 密钥。仓库里保存公钥 `keys/
 ```bash
 mkdir -p -m 0700 "$HOME/.config/dotm-keys"
 dotm key init --identity "$HOME/.config/dotm-keys/lab.key"
-dotm secret edit hosts/demo.token.age --identity "$HOME/.config/dotm-keys/lab.key"
+dotm age edit hosts/demo.token.age --identity "$HOME/.config/dotm-keys/lab.key"
 dotm key public
 ```
 
-也可以通过标准输入录入原始字节，或运行 `dotm secret set hosts/demo.token.age --from-file /path/to/token.txt`。要录入整份文件并同时写下 Ruby 声明，使用 [加密导入](./import.md#导入整份敏感文件)。
+`age edit` 使用 `$EDITOR` 指定的编辑器，未设置或为空时使用 `vi`。新条目从空白文件开始。再次编辑已有密文时，会打开解密后的内容。保存并成功退出后，dotm 将变动加密写回。无变化时保留原密文，直接退出空白编辑也不会创建新文件。
+
+也可以用 `dotm age encrypt hosts/demo.token.age` 从标准输入录入原始字节，或加上 `--from-file /path/to/token.txt` 读取文件。要录入整份文件并同时写下 Ruby 声明，使用 [加密导入](./import.md#导入整份敏感文件)。
 
 在 `hosts/lab.rb` 中写入。
 
@@ -71,7 +73,7 @@ dotm key import "${XDG_DATA_HOME:-$HOME/.local/share}/dotm/identity.age" \
   --identity "$HOME/.config/dotm-keys/lab.key"
 ```
 
-可把导入结果用于 `installer build --identity`、`secret edit --identity` 等操作。管理员也可以把匹配的原生私钥部署到发起端的系统路径，启用默认读取方式。
+可把导入结果用于 `installer build --identity`、`age edit --identity` 等操作。管理员也可以把匹配的原生私钥部署到发起端的系统路径，启用默认读取方式。
 
 如果旧版在换钥时已提交新公钥和密文，却在切换私钥前中断，导入 `identity.age` 会报公钥不匹配。进入原工作区并运行 `dotm key public` 确认当前公钥，然后在同一个用户数据目录中查找 `.identity-<工作区摘要>-<公钥摘要>.pending`。两个摘要分别取轮换时工作区规范绝对路径和 `dotm key public` 输出的公钥字符串的 SHA-256，计算时省略末尾换行。找到匹配的文件后，用下列命令导入。保留原文件，以便核验和恢复。
 
@@ -83,16 +85,15 @@ dotm key import <与当前公钥匹配的旧暂存文件> --identity <新的私�
 
 ## 管理、换钥与恢复备份
 
-- 用 `dotm secret list` 查看工作区内的 `.age` 路径。删除前先移除引用，随后运行 `dotm secret remove <密文路径>`。
-- 用 `dotm key rotate` 更新所选路径的私钥、仓库公钥及所有敏感项的密文。使用个人私钥路径时，传入同一个 `--identity`。完成后把新私钥重新部署到目标机，重新生成配套安装脚本，再回收旧副本。有需要恢复的旧备份时，在换钥前把旧私钥加密导出并单独保存。
+用 `dotm key rotate` 更新所选路径的私钥、仓库公钥及所有敏感项的密文。使用个人私钥路径时，传入同一个 `--identity`。完成后把新私钥重新部署到目标机，重新生成配套安装脚本，再回收旧副本。有需要恢复的旧备份时，在换钥前把旧私钥加密导出并单独保存。
 
 如果当前版本的换钥在切换私钥前中断，在同一工作区执行 `dotm key export <新的受保护输出路径>`。轮换时若用了 `--identity`，导出时继续指定同一个私钥文件。该操作按已提交的公钥恢复对应私钥，再生成加密导出。目标机应用配置时从固定的 `/etc/dotm/.current/age.txt` 读取私钥。
 
 首次覆盖已有敏感文件时，dotm 在同目录创建加密备份。可在目标机用当前私钥恢复（`dotm` 组账号启用 `dotm.socket` 时免 `sudo`；否则需使用 `sudo`），也可用备份对应的历史导出在离线环境中恢复。指定输出文件时，dotm 以调用方自身权限创建 `0600` 的新文件。
 
 ```bash
-dotm decrypt /受保护位置/config.bak -o /受保护位置/config.recovered
-dotm decrypt config.bak -i /安全位置/old-identity.age -o config.recovered
+dotm age decrypt /受保护位置/config.bak -o /受保护位置/config.recovered
+dotm age decrypt config.bak -i /安全位置/old-identity.age -o config.recovered
 ```
 
 [原位备份规则](./how-it-works.md#file-backups) · [age 敏感配置规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/secrets.md)

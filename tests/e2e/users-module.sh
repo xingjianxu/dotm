@@ -234,9 +234,9 @@ write_manifest initial "$groups_append"
 password_hash=$(on_a "printf '%s\n' 'users-e2e-only' | /usr/bin/openssl passwd -6 -stdin")
 [[ $password_hash == \$6\$* && $password_hash != *$'\n'* ]]
 printf '%s\n' "$password_hash" |
-    record 0 password-secret on_a '/usr/bin/dotm secret set secrets/dotmunew.passwd.age'
+    record 0 password-secret on_a '/usr/bin/dotm age encrypt secrets/dotmunew.passwd.age'
 printf '%s\n' "$invalid_hash" |
-    record 0 invalid-secret on_a '/usr/bin/dotm secret set secrets/dotmunew.invalid.age'
+    record 0 invalid-secret on_a '/usr/bin/dotm age encrypt secrets/dotmunew.invalid.age'
 build_stage initial
 initial_digest=$digest
 archive=$(jq -er '.path' "$out/initial-build.stdout")

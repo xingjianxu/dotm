@@ -111,7 +111,7 @@ RUBY
 cp hosts/lab.rb initial.rb
 WORKSPACE
 printf 'socks5://dotm:%s@%s:%s' "$password" "$a_ip" "$socks_port" |
-    record 0 secret on_a 'dotm secret set secrets/dae.node.age'
+    record 0 secret on_a 'dotm age encrypt secrets/dae.node.age'
 
 record 0 fixture-script on_a 'cat > probe.py' <<'PY'
 import socket
@@ -276,7 +276,7 @@ record 0 running-initial service 45s
 record 0 initial-direct probe "$probe_ip"
 printf direct | cmp - "$out/initial-direct.stdout"
 record 0 b-backup root_guest b "bash -ec 'head -n1 \"$config.bak\" | grep -Fx age-encryption.org/v1;
-    dotm decrypt \"$config.bak\" | sha256sum; stat -c \"%a\" \"$config.bak\" | grep -Fx 600'"
+    dotm age decrypt \"$config.bak\" | sha256sum; stat -c \"%a\" \"$config.bak\" | grep -Fx 600'"
 [[ $(awk -v config="$config" '$2 == config {print $1}' "$out/b-package.stdout") == \
     "$(awk '$2 == "-" {print $1}' "$out/b-backup.stdout")" ]]
 
@@ -323,20 +323,20 @@ verify_rejected() {
     cmp "$out/$baseline.stdout" "$out/after-$label.stdout"
 }
 printf 'socks5://dotm:%s@%s:%s\nsecond-line' "$password" "$a_ip" "$socks_port" |
-    record 0 bad-node-secret on_a 'dotm secret set secrets/dae.node.age'
+    record 0 bad-node-secret on_a 'dotm age encrypt secrets/dae.node.age'
 verify_rejected invalid-multiline-node
-printf %s 'vmess://x' | record 0 bad-vmess-secret on_a 'dotm secret set secrets/dae.node.age'
+printf %s 'vmess://x' | record 0 bad-vmess-secret on_a 'dotm age encrypt secrets/dae.node.age'
 verify_rejected invalid-vmess-node
-printf %s 'vless://127.0.0.1:443' | record 0 bad-vless-secret on_a 'dotm secret set secrets/dae.node.age'
+printf %s 'vless://127.0.0.1:443' | record 0 bad-vless-secret on_a 'dotm age encrypt secrets/dae.node.age'
 verify_rejected invalid-vless-node
 printf 'socks5://dotm:%s@%s:%s' "$password" "$a_ip" "$socks_port" |
-    record 0 fixed-node-secret on_a 'dotm secret set secrets/dae.node.age'
+    record 0 fixed-node-secret on_a 'dotm age encrypt secrets/dae.node.age'
 printf 'http://%s/%s' "$a_ip" "$password" |
-    record 0 bad-subscription-secret on_a 'dotm secret set secrets/dae.subscription.age'
+    record 0 bad-subscription-secret on_a 'dotm age encrypt secrets/dae.subscription.age'
 record 0 bad-subscription-declaration on_a 'cp hosts/lab.rb updated.rb; sed -i "s|policy: :fixed|subscription_secrets: \"@/secrets/dae.subscription.age\", policy: :fixed|" hosts/lab.rb'
 verify_rejected invalid-http-subscription
 printf 'https://[:]/%s' "$password" |
-    record 0 invalid-ipv6-subscription-secret on_a 'dotm secret set secrets/dae.subscription.age'
+    record 0 invalid-ipv6-subscription-secret on_a 'dotm age encrypt secrets/dae.subscription.age'
 verify_rejected invalid-ipv6-subscription
 record 0 still-proxy probe "$probe_ip"
 printf proxy | cmp - "$out/still-proxy.stdout"
@@ -562,7 +562,7 @@ record 0 restore root_guest b "bash -ec '
     test -f \"$geo_state/geoip.dat\" && test -f \"$geo_state/geosite.dat\"
     test \"\$(systemctl show -P ActiveState dae.service)\" = inactive
     test \"\$(systemctl show -P UnitFileState dae.service)\" = disabled
-    dotm decrypt \"$config.bak\" -o \"$config\"
+    dotm age decrypt \"$config.bak\" -o \"$config\"
     chmod \"$original_mode\" \"$config\"
     test \"\$(stat -c \"%U:%G %a\" \"$config\")\" = \"root:root $original_mode\"
     sha256sum \"$config\" \"$vendor\"

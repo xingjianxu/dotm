@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
 use zeroize::Zeroizing;
@@ -164,6 +164,14 @@ fn write(
     let path = item.relative_path();
     let recipient = public_key(workspace)?;
     let previous = previous(workspace, &path, &recipient)?;
+    let verify_unchanged = || {
+        if public_key(workspace)? != recipient || read_optional(workspace, &path)? != previous {
+            return Err(io::Error::other(
+                "workspace public key or ciphertext changed while writing the secret; retry",
+            ));
+        }
+        Ok(())
+    };
     let ciphertext = match method {
         SecretWrite::Set(input) => {
             let encryptor = encryptor(&recipient)?;
@@ -214,9 +222,17 @@ fn write(
             }
             // The editor's working copy belongs in volatile storage.
             let directory = File::open("/dev/shm")?;
-            edit_with_cancellation(&directory, &initial, cancellation, |file| {
-                encrypt(file, encryptor(&recipient)?)
-            })?
+            let edited = edit_with_cancellation(&directory, &initial, cancellation, |mut file| {
+                if matches_plaintext(&mut file, &initial)? {
+                    return Ok(None);
+                }
+                file.rewind()?;
+                encrypt(file, encryptor(&recipient)?).map(Some)
+            })?;
+            let Some(ciphertext) = edited else {
+                return verify_unchanged();
+            };
+            ciphertext
         }
     };
 
@@ -224,14 +240,7 @@ fn write(
         workspace,
         BTreeMap::from([(path.clone(), Some(ciphertext))]),
         || cancellation.check(),
-        || {
-            if public_key(workspace)? != recipient || read_optional(workspace, &path)? != previous {
-                return Err(io::Error::other(
-                    "workspace public key or ciphertext changed while writing the secret; retry",
-                ));
-            }
-            Ok(())
-        },
+        verify_unchanged,
     )
     .map_err(|(_, error)| error)?;
     if let Err(error) = publish() {
@@ -243,6 +252,20 @@ fn write(
     Ok(())
 }
 
+fn matches_plaintext(file: &mut File, mut expected: &[u8]) -> io::Result<bool> {
+    let mut buffer = Zeroizing::new([0; 8192]);
+    loop {
+        let count = file.read(&mut buffer[..])?;
+        if count == 0 {
+            return Ok(expected.is_empty());
+        }
+        let Some(remaining) = expected.strip_prefix(&buffer[..count]) else {
+            return Ok(false);
+        };
+        expected = remaining;
+    }
+}
+
 pub fn list(workspace: &Path) -> io::Result<Vec<String>> {
     let _lock = lock(workspace)?;
     let mut paths: Vec<_> = ciphertext_paths(workspace, || Ok(()))?
@@ -252,25 +275,6 @@ pub fn list(workspace: &Path) -> io::Result<Vec<String>> {
         .collect();
     paths.sort_unstable();
     Ok(paths)
-}
-
-pub fn remove(workspace: &Path, item: &SecretItem) -> io::Result<()> {
-    if !item.valid() {
-        return Err(io::Error::other("invalid workspace secret path"));
-    }
-    let cancellation = Cancellation::watch()?;
-    let _lock = cancellable_lock(workspace, &cancellation)?;
-    let recipient = public_key(workspace)?;
-    let path = item.relative_path();
-    if previous(workspace, &path, &recipient)?.is_none() {
-        return Err(path_error(
-            Path::new(&path),
-            io::Error::from(io::ErrorKind::NotFound),
-        ));
-    }
-    transaction::commit(workspace, BTreeMap::from([(path, None)]), || {
-        cancellation.check()
-    })
 }
 
 pub(in crate::secrets) struct RotatedCiphertexts {

@@ -125,7 +125,7 @@ fn livecd_k1_contract_shares_only_referenced_ciphertext() {
     site.put("keys/dotm.pub", format!("{public}\n"));
     site.put("fixture-input", SECRET);
     for name in ["secrets/wifi-password.age", "secrets/unused.age"] {
-        site.ok(&["secret", "set", name, "--from-file", "fixture-input"]);
+        site.ok(&["age", "encrypt", name, "--from-file", "fixture-input"]);
     }
     let selected = fs::read(site.path("secrets/wifi-password.age")).unwrap();
     let unused = fs::read(site.path("secrets/unused.age")).unwrap();
@@ -169,7 +169,10 @@ fn builds_without_catalog_and_invalidates_the_cache_for_ciphertext_and_key_chang
 
     site.put(META, "obsolete, invalid JSON");
     assert_eq!(first.sha256(), site.verified_bundle().sha256());
-    assert_eq!(site.ok(&["secret", "list"]).stdout, b"secrets/token.age\n");
+    assert_eq!(
+        site.ok(&["__complete", "secrets"]).stdout,
+        b"secrets/token.age\n"
+    );
 
     let [public, before] = site.snapshot();
     let other = native_identity(&site.path("other.id"));
@@ -327,7 +330,7 @@ fn refuses_paths_outside_the_workspace_and_symlinked_ciphertext() {
         fs::read(outside.path().join("secret.age")).unwrap(),
         b"outside"
     );
-    assert_eq!(site.ok(&["secret", "list"]).stdout, b"");
+    assert_eq!(site.ok(&["__complete", "secrets"]).stdout, b"");
 }
 
 #[test]
@@ -373,11 +376,11 @@ fn rotates_all_items_and_a_mismatched_identity_preserves_workspace() {
     for file in [SEALED, adjacent, nested] {
         assert!(
             !site
-                .run(&["decrypt", file, "-i", "host.id"])
+                .run(&["age", "decrypt", file, "-i", "host.id"])
                 .status
                 .success()
         );
-        let result = site.ok(&["decrypt", file, "-i", IDENTITY]);
+        let result = site.ok(&["age", "decrypt", file, "-i", IDENTITY]);
         assert_eq!(result.stdout, SECRET);
     }
     let report = format!(
@@ -477,9 +480,9 @@ fi
     fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
     site.import_key();
     let edit = || {
-        let mut cmd = site.command(&["secret", "edit", SEALED, "--identity", IDENTITY]);
-        cmd.env("EDITOR", "false")
-            .env("VISUAL", format!("'{}' --wait", editor.display()))
+        let mut cmd = site.command(&["age", "edit", SEALED, "--identity", IDENTITY]);
+        cmd.env("VISUAL", "false")
+            .env("EDITOR", format!("'{}' --wait", editor.display()))
             .env_remove("EDIT_EXISTING")
             .env_remove("FAIL_EDIT")
             .env_remove("NEW_CONTENT");
@@ -487,7 +490,7 @@ fi
     };
     success(edit().output().unwrap());
     assert_eq!(
-        site.ok(&["decrypt", SEALED, "-i", "host.id"]).stdout,
+        site.ok(&["age", "decrypt", SEALED, "-i", "host.id"]).stdout,
         b"synthetic edit"
     );
     let ciphertext = fs::read(site.path(SEALED)).unwrap();
@@ -506,7 +509,7 @@ fi
             .unwrap(),
     );
     assert_eq!(
-        site.ok(&["decrypt", SEALED, "-i", IDENTITY]).stdout,
+        site.ok(&["age", "decrypt", SEALED, "-i", IDENTITY]).stdout,
         b"updated synthetic edit"
     );
     assert_eq!(
@@ -555,7 +558,71 @@ fn uses_one_canonical_key_and_builds_ordinary_resources_without_it() {
 }
 
 #[test]
-fn lists_and_removes_nested_ciphertext_without_touching_other_items() {
+fn edit_uses_vi_for_an_empty_or_missing_editor_and_skips_unchanged_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let site = Workspace::new();
+    site.key();
+    site.put("bin/vi", "#!/bin/sh\nprintf 'vi ran' > vi-invoked\n");
+    fs::set_permissions(site.path("bin/vi"), fs::Permissions::from_mode(0o700)).unwrap();
+    let edit = || {
+        let mut command = site.command(&["age", "edit", SEALED, "-i", "host.id"]);
+        command
+            .env("PATH", site.path("bin"))
+            .env("VISUAL", "/unused");
+        command
+    };
+    success(edit().env_remove("EDITOR").output().unwrap());
+    assert_eq!(fs::read(site.path("vi-invoked")).unwrap(), b"vi ran");
+    assert!(!site.path(SEALED).exists());
+
+    success(site.set());
+    let before = fs::read(site.path(SEALED)).unwrap();
+    fs::remove_file(site.path("vi-invoked")).unwrap();
+    success(edit().env("EDITOR", "").output().unwrap());
+    assert_eq!(fs::read(site.path("vi-invoked")).unwrap(), b"vi ran");
+    assert_eq!(fs::read(site.path(SEALED)).unwrap(), before);
+
+    success(
+        site.command(&["age", "edit", SEALED, "-i", "host.id"])
+            .env("EDITOR", "sh -c ': > \"$1\"' dotm-editor")
+            .output()
+            .unwrap(),
+    );
+    assert_ne!(fs::read(site.path(SEALED)).unwrap(), before);
+    assert!(
+        site.ok(&["age", "decrypt", SEALED, "-i", "host.id"])
+            .stdout
+            .is_empty()
+    );
+}
+
+#[test]
+fn edit_rejects_a_ciphertext_replaced_while_the_editor_is_open() {
+    let site = Workspace::new();
+    site.key();
+    success(site.set());
+    let replacement_path = "secrets/concurrent.age";
+    success(set_secret(
+        &mut site.command(&[]),
+        replacement_path,
+        b"concurrent edit",
+    ));
+    let replacement = fs::read(site.path(replacement_path)).unwrap();
+    let output = site
+        .command(&["age", "edit", SEALED, "-i", "host.id"])
+        .env(
+            "EDITOR",
+            "sh -c 'mv secrets/concurrent.age secrets/token.age && printf draft > \"$1\"' dotm-editor",
+        )
+        .output()
+        .unwrap();
+    failure(output, 1, &["changed"]);
+    assert_eq!(fs::read(site.path(SEALED)).unwrap(), replacement);
+}
+
+#[test]
+fn completes_nested_ciphertext_paths_without_exposing_plaintext() {
     let site = Workspace::new();
     site.key();
     success(site.set());
@@ -564,24 +631,14 @@ fn lists_and_removes_nested_ciphertext_without_touching_other_items() {
         "other/deeper/keep.age",
         b"kept",
     ));
-    let retained = fs::read(site.path("other/deeper/keep.age")).unwrap();
-    let listed = site.ok(&["secret", "list"]);
+    site.put("other/deeper/plain.txt", SECRET);
+    let listed = site.ok(&["__complete", "secrets"]);
     assert_eq!(
         String::from_utf8(listed.stdout)
             .unwrap()
             .lines()
             .collect::<Vec<_>>(),
         ["other/deeper/keep.age", SEALED]
-    );
-    success(site.run(&["secret", "remove", SEALED]));
-    assert!(!site.path(SEALED).exists());
-    assert_eq!(
-        fs::read(site.path("other/deeper/keep.age")).unwrap(),
-        retained
-    );
-    assert_eq!(
-        site.ok(&["secret", "list"]).stdout,
-        b"other/deeper/keep.age\n"
     );
 }
 
@@ -676,7 +733,7 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
             .all(|blob| !blob.windows(SECRET.len()).any(|window| window == SECRET))
     );
     assert_eq!(
-        site.ok(&["decrypt", SEALED, "-i", "host.id"]).stdout,
+        site.ok(&["age", "decrypt", SEALED, "-i", "host.id"]).stdout,
         SECRET
     );
     assert!(
@@ -692,7 +749,7 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
     assert_eq!(fs::read_to_string(declaration).unwrap(), initial);
     assert_ne!(site.verified_bundle().sha256(), first.sha256());
     assert_eq!(
-        site.ok(&["decrypt", SEALED, "-i", "host.id"]).stdout,
+        site.ok(&["age", "decrypt", SEALED, "-i", "host.id"]).stdout,
         replacement
     );
 }
@@ -751,7 +808,8 @@ fn first_secret_import_requires_the_ciphertext_to_be_excluded_from_the_deployed_
     );
     site.ok(&arguments);
     assert_eq!(
-        site.ok(&["decrypt", ciphertext, "-i", "host.id"]).stdout,
+        site.ok(&["age", "decrypt", ciphertext, "-i", "host.id"])
+            .stdout,
         SECRET
     );
     let bundle = site.verified_bundle();
@@ -797,7 +855,7 @@ fn imports_a_secret_into_an_unreferenced_nested_host_file() {
     site.ok(&args);
     let declaration = fs::read(site.path(dest)).unwrap();
     assert_eq!(
-        site.ok(&["decrypt", SEALED, "-i", "host.id"]).stdout,
+        site.ok(&["age", "decrypt", SEALED, "-i", "host.id"]).stdout,
         SECRET
     );
     site.ok(&args);

@@ -139,7 +139,7 @@ end
 function __dotm_seen
     set -l words (commandline -opc)
     set -l first 3
-    if contains -- "$words[2]" builtin disk installer key repo secret; or test "$words[2]" = ports -a "$words[3]" = get
+    if contains -- "$words[2]" age builtin disk installer key repo; or test "$words[2]" = ports -a "$words[3]" = get
         set first 4
     end
     set -l option
@@ -303,12 +303,12 @@ end
 complete -c __dotm_completion_context -f
 complete -c __dotm_completion_context -n __dotm_at -s h -l help -d 'Show help'
 complete -c __dotm_completion_context -n __dotm_at -s V -l version -d 'Show version and Git commit ID'
+complete -c __dotm_completion_context -n __dotm_at -a age -d 'Encrypt, decrypt or edit age files'
 complete -c __dotm_completion_context -n __dotm_at -a apply -d 'Apply configuration'
 complete -c __dotm_completion_context -n __dotm_at -a build -d 'Build configuration bundles'
 complete -c __dotm_completion_context -n __dotm_at -a builtin -d 'Browse built-in modules and features'
 complete -c __dotm_completion_context -n __dotm_at -a check -d 'Check the configuration workspace offline'
 complete -c __dotm_completion_context -n __dotm_at -a config -d 'Show or edit local settings'
-complete -c __dotm_completion_context -n __dotm_at -a decrypt -d 'Decrypt an age file'
 complete -c __dotm_completion_context -n __dotm_at -a diff -d 'Compare workspace and target files'
 complete -c __dotm_completion_context -n __dotm_at -a disk -d 'Provision local disks or generate offline disk scripts'
 complete -c __dotm_completion_context -n __dotm_at -a doctor -d 'Check the initiator and target environments'
@@ -321,7 +321,6 @@ complete -c __dotm_completion_context -n __dotm_at -a plan -d 'Preview configura
 complete -c __dotm_completion_context -n __dotm_at -a ports -d 'Show resolved host ports'
 complete -c __dotm_completion_context -n __dotm_at -a pull -d 'Bring target edits back into the workspace'
 complete -c __dotm_completion_context -n __dotm_at -a repo -d 'Manage Git synchronization of the configuration repository'
-complete -c __dotm_completion_context -n __dotm_at -a secret -d 'Manage encrypted configuration items'
 complete -c __dotm_completion_context -n __dotm_at -a status -d 'Show target status and deployment history'
 
 for command in apply build check config 'config set' 'config unset' diff env 'env exec' import init plan pull ports 'ports get'
@@ -330,8 +329,8 @@ end
 for action in export import init public rotate
     complete -c __dotm_completion_context -n "__dotm_at key $action" -s h -l help -d 'Show help'
 end
-for action in edit list remove set
-    complete -c __dotm_completion_context -n "__dotm_at secret $action" -s h -l help -d 'Show help'
+for action in decrypt edit encrypt
+    complete -c __dotm_completion_context -n "__dotm_at age $action" -s h -l help -d 'Show help'
 end
 
 complete -c __dotm_completion_context -n '__dotm_at disk; or __dotm_at disk generate; or __dotm_at disk prepare-packages; or __dotm_at disk provision' -s h -l help -d 'Show help'
@@ -457,7 +456,7 @@ complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command imp
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret --as --exclude' -l secret -x -a '(__dotm_secret_paths)' -d 'Write to a workspace-relative .age path'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command import; and not __dotm_seen -- --secret' -l exclude -x -d 'Skip entries matching a glob when importing a directory'
 
-complete -c __dotm_completion_context -n '__dotm_at key; or __dotm_at decrypt; or __dotm_at secret' -s h -l help -d 'Show help'
+complete -c __dotm_completion_context -n '__dotm_at key; or __dotm_at age' -s h -l help -d 'Show help'
 complete -c __dotm_completion_context -n '__dotm_at key' -a init -d 'Initialize the workspace key pair'
 complete -c __dotm_completion_context -n '__dotm_at key' -a public -d 'Print the workspace public key'
 complete -c __dotm_completion_context -n '__dotm_at key' -a import -d 'Import a workspace private key'
@@ -466,17 +465,14 @@ complete -c __dotm_completion_context -n '__dotm_at key' -a rotate -d 'Rotate th
 __dotm_path_operand '__dotm_action key import export; and not __dotm_seen positional option-value; and __dotm_file_operand'
 __dotm_path_option '__dotm_options; and __dotm_action key init import export rotate; and not __dotm_seen -- --identity' '' -l identity -d 'Select the workspace private key file'
 
-__dotm_path_operand '__dotm_command decrypt; and not __dotm_seen positional option-value; and __dotm_file_operand'
-__dotm_path_option '__dotm_options; and __dotm_command decrypt; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'
-__dotm_path_option '__dotm_options; and __dotm_command decrypt; and not __dotm_seen -- -o --output' '' -o o -l output -d 'Write plaintext to a file'
-
-complete -c __dotm_completion_context -n '__dotm_at secret' -a set -d 'Create or replace a secret'
-complete -c __dotm_completion_context -n '__dotm_at secret' -a edit -d 'Edit a secret'
-complete -c __dotm_completion_context -n '__dotm_at secret' -a list -d 'List encrypted items'
-complete -c __dotm_completion_context -n '__dotm_at secret' -a remove -d 'Remove an encrypted item'
-complete -c __dotm_completion_context -n '__dotm_action secret set edit remove; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_secret_paths)'
-__dotm_path_option '__dotm_options; and __dotm_action secret set; and not __dotm_seen -- --from-file' '' -l from-file -d 'Read plaintext from a file'
-__dotm_path_option '__dotm_options; and __dotm_action secret edit; and not __dotm_seen -- --identity' '' -l identity -d 'Read the private key for an existing item'
+complete -c __dotm_completion_context -n '__dotm_at age' -a encrypt -d 'Encrypt input to a workspace .age file'
+complete -c __dotm_completion_context -n '__dotm_at age' -a decrypt -d 'Decrypt an age file'
+complete -c __dotm_completion_context -n '__dotm_at age' -a edit -d 'Create or edit an encrypted item'
+complete -c __dotm_completion_context -n '__dotm_action age encrypt edit; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_secret_paths)'
+__dotm_path_operand '__dotm_action age decrypt; and not __dotm_seen positional option-value; and __dotm_file_operand'
+__dotm_path_option '__dotm_options; and __dotm_action age encrypt; and not __dotm_seen -- --from-file' '' -l from-file -d 'Read plaintext from a file'
+__dotm_path_option '__dotm_options; and __dotm_action age decrypt edit; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'
+__dotm_path_option '__dotm_options; and __dotm_action age decrypt; and not __dotm_seen -- -o --output' '' -o o -l output -d 'Write plaintext to a file'
 
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and __dotm_seen --bundle; and not __dotm_seen --strict-bundle bundle-stdin' -l strict-bundle -d 'Require the specified current bundle'
 
