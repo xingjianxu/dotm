@@ -286,7 +286,7 @@ decisions = [dict(path=entry["path"], action="delete", fingerprint=entry["finger
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=decisions)
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
-record 0 withdrawal-apply root_b '/usr/bin/dotm apply --bundle - --json' < "$out/withdrawal.frame"
+record 0 withdrawal-apply root_b '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
 record 0 restore-backup root_b 'bash -s' <<'GUEST'
 set -euo pipefail
 test ! -e /etc/nftables.conf

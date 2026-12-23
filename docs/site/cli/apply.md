@@ -5,7 +5,7 @@
 ## 用法
 
 ```text
-dotm apply [-H <NAME> ... | --all] [--json] [--color auto|always|never]
+dotm apply [-H <NAME> ... | --all] [--confirm | --no-confirm] [--json] [--color auto|always|never]
            [--icons auto|unicode|emoji|ascii|never] [--verbose]
            [--bundle <SHA256-OR-PATH> [--strict-bundle]]
 ```
@@ -14,7 +14,7 @@ dotm apply [-H <NAME> ... | --all] [--json] [--color auto|always|never]
 
 - 自动为每台目标主机准备配置包（存在有效缓存时直接复用）。
 - 在目标机获取独占锁后重算计划，预检通过后展示本轮变更并执行。
-- 常规变更自动应用。在交互终端中遇到删除候选时，会逐项询问如何处理；非交互模式下按安全规则保留并报告。
+- 默认自动应用常规变更。在交互终端中遇到删除候选时，会逐项询问如何处理；非交互模式下按安全规则保留并报告。
 - 省略主机选择时操作本机，特权操作经由本机 `dotm.socket` 执行。显式指定主机或使用 `--all` 时通过 SSH 连接，即使选中的名称与本机相同。
 
 ## 参数与选项
@@ -26,9 +26,17 @@ dotm apply [-H <NAME> ... | --all] [--json] [--color auto|always|never]
 | `--json` | 开关 | 将无色机器可读 JSON 报告写入标准输出，诊断仍写入标准错误。 |
 | `--color <MODE>` | `auto`（默认）、`always`、`never` | 控制文本报告颜色。也可通过非空 `NO_COLOR` 环境变量关闭自动着色。 |
 | `--icons <MODE>` | `auto`（默认）、`unicode`、`emoji`、`ascii`、`never` | 控制文本报告的标题图标。 |
+| `--confirm` | 开关 | 先预览本轮目标，等待一次确认后应用。与 `--no-confirm` 和 `--json` 互斥。 |
+| `--no-confirm` | 开关 | 本次覆盖用户级 `confirm = true`，可与 `--json` 同用。 |
 | `--verbose` | 开关 | 在文本报告中展开未变更资源、差异详情和声明来源。 |
-| `--bundle <SHA256-OR-PATH>` | 摘要或路径 | 优先复用指定配置包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。`-` 为内部标准输入传输协议入口。 |
-| `--strict-bundle` | 开关 | 必须与 `--bundle <SHA256-OR-PATH>` 同用。指定包缺失或不再匹配时返回 `4` 并停止该主机部署。不能与 `--bundle -` 同用。 |
+| `--bundle <SHA256-OR-PATH>` | 摘要或路径 | 优先复用指定配置包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
+| `--strict-bundle` | 开关 | 必须与 `--bundle <SHA256-OR-PATH>` 同用。指定包缺失或不再匹配时返回 `4` 并停止该主机部署。 |
+
+## 应用前确认 {#confirm}
+
+传入 `--confirm`，或使用 `dotm config set confirm true`，可在应用前查看完整预览。多主机只请求一次确认。任一主机预检失败时整批停止，全部主机无待处理项时直接返回 `0`。拒绝或取消也返回 `0`。预览确认后使用同一批包，目标仍在锁内重新检查状态，删除候选继续单独询问。
+
+确认模式缺少可交互终端时返回 `3`。默认开启确认的机器上，自动化调用须显式使用 `dotm apply --no-confirm --json`，否则返回 `2`。
 
 ## 输出与退出码
 
@@ -45,8 +53,11 @@ dotm apply
 # 通过 SSH 部署单台主机并展开详情
 dotm apply --host lab --verbose
 
+# 先预览两台主机，确认后使用预览过的包应用
+dotm apply -H lab,workstation --confirm
+
 # 批量部署多台主机并输出 JSON
-dotm apply -H lab,workstation --json
+dotm apply -H lab,workstation --no-confirm --json
 
 # 严格使用预先构建的配置包
 sha=$(dotm build -H lab --json | jq -er ".hosts[0].sha256")

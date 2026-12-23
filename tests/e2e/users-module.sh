@@ -418,7 +418,7 @@ PYTHON
 for role in a b; do
     for command in plan apply; do
         record 4 "$role-missing-capability-$command" root_guest "$role" \
-            "/usr/bin/dotm $command --bundle - --json" < "$out/missing-capability.frame"
+            "/usr/bin/dotm __target --mode $command --json" < "$out/missing-capability.frame"
         grep -Fq 'inconsistent manifest capabilities' "$out/$role-missing-capability-$command.stderr"
     done
     record 0 "$role-after-rejections" fingerprint_state "$role"

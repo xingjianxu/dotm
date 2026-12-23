@@ -73,13 +73,13 @@ dotm installer image write <镜像路径> --ssh <目标> --device <整盘路径>
 dotm build [-H <名称> ... | --all] [--json]
 dotm plan  [-H <名称> ... | --all] [--json] [--verbose]
            [--bundle <SHA-256或路径> [--strict-bundle]]
-dotm apply [-H <名称> ... | --all] [--json] [--verbose]
+dotm apply [-H <名称> ... | --all] [--confirm | --no-confirm] [--json] [--verbose]
            [--bundle <SHA-256或路径> [--strict-bundle]]
 ```
 
 - `dotm build` 在发起端读取选中的工作区，构建配置包并写入 `$XDG_CACHE_HOME/dotm/bundles/`，默认为 `~/.cache/dotm/bundles/`。文本报告列出成功主机的包路径和 SHA-256。显式使用 `--json` 时返回一个含所有主机结果的 JSON 对象。
 - `dotm plan` 对比声明与实机状态，按主机展示变更项、待执行动作和删除候选。加 `--verbose` 可查看未变资源和声明来源。预览完整时返回 `0`，包括发现待变更项的情况。
-- `dotm apply` 自动准备配置包，有有效缓存时复用，在目标机加锁重算计划，预检通过后展示本轮计划，执行结束后报告结果。常规变更自动应用。交互模式逐项询问如何处理删除候选。
+- `dotm apply` 自动准备配置包，有有效缓存时复用，在目标机加锁重算计划，预检通过后展示本轮计划，执行结束后报告结果。默认自动应用常规变更。可用 `--confirm` 先预览整批再确认。删除候选继续逐项询问。
 
 特权操作通过目标机上的 `dotm.socket` 执行。 [本机特权服务](./usage.md#privileged-socket)
 
@@ -94,8 +94,8 @@ dotm apply [-H <名称> ... | --all] [--json] [--verbose]
 | `--color <模式>` | 控制文本报告的颜色，可选 `auto`（默认）、`always`、`never`。 |
 | `--icons <模式>` | 选择文本报告的标题图标。取值为 `auto`、`unicode`、`emoji`、`ascii` 或 `never`。 |
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
-| `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
-| `--bundle -` | 内部传输协议入口：目标端从标准输入读取控制帧和配置包字节流。常规 SSH 和本机提权部署会自动使用，无需手动调用。 |
+| `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 `4`，停止该主机的部署。 |
+| `--confirm`、`--no-confirm` | 请求应用前确认，或覆盖用户级确认偏好。详见 [dotm apply](./cli/apply.md#confirm)。 |
 
 ### 颜色、图标与输出模式 {#report-output}
 
@@ -114,7 +114,7 @@ dotm build --all --json > bundles.json
 
 脚本用 `--json` 请求无样式的结构化结果。管道和重定向继续使用命令的默认文本输出。
 
-本机使用特权服务时，请从同一版本的 Arch 包运行客户端和守护进程。若新客户端的 `plan` 或 `apply` 图标请求被本机旧守护进程拒绝，可以暂用 `--icons never`。
+通过 SSH 或本机特权服务预览和应用时，发起端、目标端和守护进程使用同一版本的 dotm。
 
 ## 查询内置配置单元 {#builtin}
 
@@ -216,7 +216,7 @@ dotm 有两份可选的 TOML 配置文件（默认值够用时两份文件均可
 | `jobs` | 用户级配置 | 批量部署多台主机时的最大并发数（正整数，默认 `4`，设为 `1` 则逐台串行）。 |
 | `color` | 用户级配置 | 文本颜色模式，取 `auto`、`always` 或 `never`，默认 `auto`。 |
 | `icons` | 用户级配置 | 报告标题图标模式，取 `auto`、`unicode`、`emoji`、`ascii` 或 `never`，默认 `auto`。 |
-| `confirm` | 用户级配置 | 应用前确认偏好，取 `true` 或 `false`，默认 `false`。交互确认入口随 CLI 重构第三阶段交付。 |
+| `confirm` | 用户级配置 | 控制 `apply` 是否默认请求应用前确认。取 `true` 或 `false`，默认 `false`。 |
 
 `dotm config` 显示实际使用的工作区路径及来源。脚本可用 `repo=$(dotm config get repo)` 读取路径。查询未设置的键返回 `1`，未知键返回 `2`。没有选中有效工作区时，`config get repo` 也返回 `1`。 [工作区查找顺序](./usage.md#workspace-discovery) · [已有机器的旧路径](./install.md#previous-system-paths)
 
@@ -234,6 +234,7 @@ repo = "/home/alice/dotfiles"
 jobs = 4
 color = "auto"
 icons = "auto"
+confirm = false
 ```
 
 ## 导入、密钥、敏感配置与环境命令

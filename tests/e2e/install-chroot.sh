@@ -170,7 +170,7 @@ guest_file_before=$(fingerprint /etc/dotm-c1.conf)
 record reject ordinary-root env DOTM_INSTALL_CONTEXT=1 DOTM_INSTALL_MODE=1 \
     "$target_dotm" __install-apply --bundle - --json < "$work/install.frame"
 grep -Fq 'installation requires an isolated target chroot' "$work/ordinary-root.json" "$work/ordinary-root.err"
-record reject ordinary-frame "$target_dotm" plan --bundle - --json < "$work/install.frame"
+record reject ordinary-frame "$target_dotm" __target --mode plan --json < "$work/install.frame"
 grep -Fq 'install_id is only accepted by installation mode' "$work/ordinary-frame.json" "$work/ordinary-frame.err"
 [[ $(fingerprint /var/lib/dotm/state/state.db) == "$guest_before" ]]
 [[ $(fingerprint /etc/dotm-c1.conf) == "$guest_file_before" ]]
@@ -261,8 +261,8 @@ boot_target() {
 
 # Boot this same target in a private-network container for the ordinary plan.
 boot_target normal
-record 0 ordinary-plan target_command /usr/bin/dotm plan --bundle - --json < "$work/normal.frame"
-record 0 ordinary-apply target_command /usr/bin/dotm apply --bundle - --json < "$work/normal.frame"
+record 0 ordinary-plan target_command /usr/bin/dotm __target --mode plan --json < "$work/normal.frame"
+record 0 ordinary-apply target_command /usr/bin/dotm __target --mode apply --json < "$work/normal.frame"
 [[ ! -e $root/var/lib/pacman/sync/core.db && ! -e $root/var/lib/pacman/sync/extra.db ]]
 [[ $(wc -l < "$root/var/tmp/dotm-c1-runs") == 2 ]]
 [[ $(wc -l < "$root/var/tmp/dotm-c1-retries") == 2 ]]
@@ -270,8 +270,8 @@ record 0 ordinary-apply target_command /usr/bin/dotm apply --bundle - --json < "
 [[ ! -e $root/var/tmp/dotm-c1-explicit-skip && ! -e $root/var/tmp/dotm-c1-implicit-skip ]]
 
 record 0 remove-group-member target_command pacman -R --noconfirm xorg-font-util
-record 0 stale-plan target_command /usr/bin/dotm plan --bundle - --json < "$work/normal.frame"
-record 3 stale-apply target_command /usr/bin/dotm apply --bundle - --json < "$work/normal.frame"
+record 0 stale-plan target_command /usr/bin/dotm __target --mode plan --json < "$work/normal.frame"
+record 3 stale-apply target_command /usr/bin/dotm __target --mode apply --json < "$work/normal.frame"
 record reject group-member-still-missing target_command pacman -Q xorg-font-util
 [[ ! -e $root/var/lib/pacman/sync/core.db && ! -e $root/var/lib/pacman/sync/extra.db ]]
 stop_target
@@ -281,7 +281,7 @@ record 3 stale-install-retry install_apply "$root" "$second_id" "$bundle" "$sha"
 grep -Fq 'installation requires preinstalled packages' "$work/stale-install-retry.json"
 [[ $(fingerprint "$db") == "$stale_state" ]]
 boot_target after-rejected-retry
-record 0 post-retry-plan target_command /usr/bin/dotm plan --bundle - --json < "$work/normal.frame"
+record 0 post-retry-plan target_command /usr/bin/dotm __target --mode plan --json < "$work/normal.frame"
 
 python - "$work" "$first_id" "$second_id" "$sha" <<'PY'
 import json, sys

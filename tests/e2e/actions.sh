@@ -170,7 +170,7 @@ data = pathlib.Path(bundle[\"path\"]).read_bytes()
 header = dict(frame_version=1, expect_sha256=bundle[\"sha256\"], bundle_size=len(data), delete_decisions=[])
 pathlib.Path(\"request.raw\").write_bytes(json.dumps(header).encode() + b\"\\n\" + data)
 '"
-remote admin-a "sudo -n bash -c 'echo \$\$ > $base/apply.pid; exec /usr/bin/dotm apply --bundle - --json < $repo/request.raw'" > "$out/interrupted.log" 2>&1 &
+remote admin-a "sudo -n bash -c 'echo \$\$ > $base/apply.pid; exec /usr/bin/dotm __target --mode apply --json < $repo/request.raw'" > "$out/interrupted.log" 2>&1 &
 ssh_pid=$!
 ready=false
 for _ in {1..60}; do

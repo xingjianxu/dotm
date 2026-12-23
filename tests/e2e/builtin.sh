@@ -127,19 +127,19 @@ PY
 b_backup=$(remote admin-b "sudo -n mktemp -d /usr/share/.dotm-builtin.XXXXXXXX")
 step 0 hide-target-resources remote admin-b "sudo -n mv -T -- '$resources' '$b_backup/dotm'"
 for role in a b; do
-    step 0 "plan-text-$role" remote "admin-$role" 'cd / && sudo -n dotm plan --bundle - --verbose' < "$out/bundle.frame"
+    step 0 "plan-text-$role" remote "admin-$role" 'cd / && sudo -n dotm __target --mode plan --verbose' < "$out/bundle.frame"
     grep -Fq 'builtin/modules/fixtures/sample/module.rb:3' "$out/plan-text-$role.stdout"
     grep -Fq 'called at hosts/lab.rb:3' "$out/plan-text-$role.stdout"
     grep -Fq 'builtin/modules/system/base/module.rb:' "$out/plan-text-$role.stdout"
     grep -Fq 'builtin/modules/system/sudo/module.rb:' "$out/plan-text-$role.stdout"
     grep -F 'builtin/modules/fixtures/leaf/module.rb:1' "$out/plan-text-$role.stdout" |
         grep -F 'called at hosts/lab.rb:3' >/dev/null
-    step 0 "plan-$role" remote "admin-$role" 'cd / && sudo -n dotm plan --bundle - --json' < "$out/bundle.frame"
+    step 0 "plan-$role" remote "admin-$role" 'cd / && sudo -n dotm __target --mode plan --json' < "$out/bundle.frame"
     [[ $(plan_digest "plan-$role") == "$initial" ]]
     jq -e '.hosts[0].changes | any(.[]; .change == "add")' "$out/plan-$role.stdout" >/dev/null
-    step 0 "apply-$role" remote "admin-$role" 'cd / && sudo -n dotm apply --bundle - --json' < "$out/bundle.frame"
+    step 0 "apply-$role" remote "admin-$role" 'cd / && sudo -n dotm __target --mode apply --json' < "$out/bundle.frame"
     [[ $(plan_digest "apply-$role") == "$initial" ]]
-    step 0 "replan-$role" remote "admin-$role" 'cd / && sudo -n dotm plan --bundle - --json' < "$out/bundle.frame"
+    step 0 "replan-$role" remote "admin-$role" 'cd / && sudo -n dotm __target --mode plan --json' < "$out/bundle.frame"
     [[ $(plan_digest "replan-$role") == "$initial" ]]
     jq -e '.hosts[0].changes | length > 0 and all(.[]; .change == "unchanged")' "$out/replan-$role.stdout" >/dev/null
     step 0 "files-$role" remote "admin-$role" 'sudo -n bash -s' <<'GUEST'

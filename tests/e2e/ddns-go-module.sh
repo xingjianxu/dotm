@@ -325,7 +325,7 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 ])
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PYTHON
-record 0 b-withdraw root_guest b 'dotm apply --bundle - --json' < "$out/withdrawal.frame"
+record 0 b-withdraw root_guest b 'dotm __target --mode apply --json' < "$out/withdrawal.frame"
 record 0 b-restore root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
 path=/etc/ddns-go/config.yml

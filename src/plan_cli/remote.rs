@@ -13,13 +13,15 @@ use dotm::target::Plan;
 use dotm::target::withdrawal::{Candidate, Decisions};
 use dotm::transport::{self, ssh};
 
-use crate::output::{self, Color, IconMode, Output, Tone, clean};
+#[cfg(test)]
+use crate::output::IconMode;
+use crate::output::{self, Color, Output, Tone, clean};
 use crate::runtime::RuntimeContext;
 
 use super::render::{self, Phase};
 use super::{
-    Options, Outcome, Report, Terminal, current_package, diagnostic, host_report, preview_report,
-    workspace, write_json,
+    ConfirmationSummary, Deployment, Options, Outcome, Report, Terminal, current_package,
+    diagnostic, host_report, preview_report, workspace, write_json,
 };
 
 #[derive(Deserialize)]
@@ -34,27 +36,11 @@ struct Response {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ApplyPreview<'a> {
     host: &'a str,
     bundle_sha256: &'a str,
-    apply_plan: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    preview_report: Option<Value>,
-}
-
-fn present_value<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(deserializer).map(Some)
-}
-
-enum Preview {
-    Structured(Value),
-    Legacy(String),
+    preview_report: Value,
 }
 
 pub(super) fn write_apply_preview(
@@ -67,26 +53,12 @@ pub(super) fn write_apply_preview(
         .bundle_sha256
         .as_deref()
         .expect("verified package digest");
-    let report = preview_report(outcome, plan)?;
-    // Older initiators display this string. Keep it plain and include the
-    // details that those versions used to show.
-    let fallback = Output {
-        color: false,
-        width: 80,
-        verbose: true,
-        terminal: false,
-        icons: IconMode::Never,
-    };
-    let mut text = Vec::new();
-    render::host(&mut text, fallback, &report, Phase::Preview)?;
-    let apply_plan = String::from_utf8(text).map_err(io::Error::other)?;
     serde_json::to_writer(
         &mut *stdout,
         &ApplyPreview {
             host,
             bundle_sha256,
-            apply_plan,
-            preview_report: Some(report),
+            preview_report: preview_report(outcome, plan)?,
         },
     )?;
     writeln!(stdout)
@@ -94,8 +66,11 @@ pub(super) fn write_apply_preview(
 
 pub(super) fn run(
     options: Options<'_>,
-    apply: bool,
-    terminal: Option<&mut Terminal>,
+    Deployment {
+        apply,
+        confirm,
+        terminal,
+    }: Deployment<'_>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
     ui: Output,
@@ -132,7 +107,6 @@ pub(super) fn run(
         }
         return Ok(outcome.exit_code);
     }
-    let multi_host = selected.len() > 1;
     let mut report = Report {
         schema_version: 1,
         exit_code: 0,
@@ -151,18 +125,35 @@ pub(super) fn run(
                 selection: None,
                 connection: Connection::Normal,
             });
-            run_hosts(
-                hosts.collect(),
-                jobs,
-                (&root, &cache),
-                &options,
-                apply,
-                terminal,
-                |host, preview| {
-                    write_preview(stdout, ui, preview, &host, multi_host)?;
-                    stdout.flush()
-                },
-            )?
+            let hosts = check_connections(hosts.collect(), jobs, apply && !confirm)?;
+            if confirm {
+                let operator = terminal.expect("confirmation requires an interactive terminal");
+                match run_confirmed(
+                    hosts,
+                    jobs,
+                    (&root, &cache),
+                    &options,
+                    operator,
+                    (stdout, stderr),
+                    ui,
+                )? {
+                    ConfirmedBatch::Applied(results) => results,
+                    ConfirmedBatch::Stopped(code) => return Ok(code),
+                }
+            } else {
+                run_hosts(
+                    hosts,
+                    jobs,
+                    (&root, &cache),
+                    &options,
+                    apply,
+                    terminal,
+                    |preview| {
+                        render::host(stdout, ui, &preview, Phase::Preview)?;
+                        stdout.flush()
+                    },
+                )?
+            }
         }
         Err(error) => selected
             .iter()
@@ -221,6 +212,18 @@ pub(super) fn run(
 }
 
 type HostResult = Result<(u8, Value, bool), (u8, String)>;
+type HostResults<'a> = Vec<(HostRun<'a>, HostResult)>;
+
+enum ConfirmedBatch<'a> {
+    Applied(HostResults<'a>),
+    Stopped(u8),
+}
+
+struct PlannedHost {
+    package: LocatedBundle,
+    report: Value,
+    candidates: Vec<Candidate>,
+}
 
 struct HostRun<'a> {
     name: &'a str,
@@ -246,6 +249,111 @@ enum Exchange<'a> {
     WithdrawalPreview,
 }
 
+fn check_connections(
+    hosts: Vec<HostRun<'_>>,
+    jobs: usize,
+    apply: bool,
+) -> io::Result<Vec<HostRun<'_>>> {
+    if hosts.len() < 2 || jobs <= 1 || !ssh::may_prompt() {
+        return Ok(hosts);
+    }
+    run_jobs(
+        hosts,
+        jobs,
+        |_| false,
+        |mut host, _| {
+            host.check_connection(apply);
+            host
+        },
+        |_| Ok(()),
+    )
+}
+
+fn run_confirmed<'a>(
+    hosts: Vec<HostRun<'a>>,
+    jobs: usize,
+    workspace: (&Path, &Cache),
+    options: &Options<'_>,
+    terminal: &mut Terminal,
+    (stdout, stderr): (&mut impl Write, &mut impl Write),
+    ui: Output,
+) -> io::Result<ConfirmedBatch<'a>> {
+    let checked = run_jobs(
+        hosts,
+        jobs,
+        HostRun::needs_prompt,
+        |mut host, _| {
+            let result = host.preview_for_confirmation(workspace, options);
+            (host, result)
+        },
+        |_| Ok(()),
+    )?;
+    let mut ready = Vec::with_capacity(checked.len());
+    let mut summary = ConfirmationSummary::default();
+    let mut exit_code = 0;
+    for (mut host, result) in checked {
+        stderr.write_all(&std::mem::take(&mut host.diagnostics))?;
+        match result {
+            Ok(preview) => {
+                let pending = render::host(stdout, ui, &preview.report, Phase::Plan)?;
+                summary.record(&preview.report, pending);
+                ready.push((host, preview));
+            }
+            Err(Ok((code, report, _))) => {
+                exit_code = exit_code.max(code);
+                render::host(stdout, ui, &report, Phase::Plan)?;
+            }
+            Err(Err((code, reason))) => {
+                exit_code = exit_code.max(code);
+                output::write_error(
+                    stderr,
+                    options.color,
+                    format!("SSH {}: {}", clean(host.name), diagnostic(reason, false)),
+                )?;
+            }
+        }
+    }
+    if exit_code != 0 {
+        writeln!(stdout, "至少一台目标机预检失败，未执行应用")?;
+        return Ok(ConfirmedBatch::Stopped(exit_code));
+    }
+    if !summary.confirm(terminal, stdout)? {
+        return Ok(ConfirmedBatch::Stopped(0));
+    }
+
+    let mut approved = Vec::with_capacity(ready.len());
+    for (host, preview) in ready {
+        let decisions =
+            terminal.confirm(host.name, &preview.package.info.sha256, &preview.candidates)?;
+        approved.push((host, preview.package, decisions));
+    }
+    let results = run_jobs(
+        approved,
+        jobs,
+        |(host, _, _)| host.needs_prompt(),
+        |(mut host, package, decisions), events| {
+            let result = host.request_bundle(
+                &package,
+                Exchange::Apply {
+                    decisions: Some(&decisions),
+                    show_plan: true,
+                },
+                |preview| {
+                    events
+                        .send(Event::Preview(preview))
+                        .map_err(|_| io::ErrorKind::BrokenPipe.into())
+                },
+            );
+            (host, result)
+        },
+        |preview| {
+            render::host(stdout, ui, &preview, Phase::Preview)?;
+            stdout.flush()
+        },
+    )?;
+    Ok(ConfirmedBatch::Applied(results))
+}
+
 fn run_hosts<'a>(
     hosts: Vec<HostRun<'a>>,
     jobs: usize,
@@ -253,23 +361,9 @@ fn run_hosts<'a>(
     options: &Options<'_>,
     apply: bool,
     terminal: Option<&mut Terminal>,
-    display: impl FnMut(String, Preview) -> io::Result<()>,
-) -> io::Result<Vec<(HostRun<'a>, HostResult)>> {
+    display: impl FnMut(Value) -> io::Result<()>,
+) -> io::Result<HostResults<'a>> {
     let show_plan = apply && !options.json;
-    let hosts = if hosts.len() > 1 && jobs > 1 && ssh::may_prompt() {
-        run_jobs(
-            hosts,
-            jobs,
-            |_| false,
-            |mut host, _| {
-                host.check_connection(apply);
-                host
-            },
-            |_, _| Ok(()),
-        )?
-    } else {
-        hosts
-    };
     let ready = if let Some(terminal) = terminal {
         let checked = run_jobs(
             hosts,
@@ -279,7 +373,7 @@ fn run_hosts<'a>(
                 let preview = host.preflight(workspace, options);
                 (host, preview)
             },
-            |_, _| Ok(()),
+            |_| Ok(()),
         )?;
         checked
             .into_iter()
@@ -301,7 +395,6 @@ fn run_hosts<'a>(
         jobs,
         |(host, _)| host.needs_prompt(),
         |(mut host, ready), events| {
-            let name = host.name;
             let result = match ready {
                 Err(result) => result,
                 Ok(approval) => host.request(
@@ -312,7 +405,7 @@ fn run_hosts<'a>(
                     show_plan,
                     |plan| {
                         events
-                            .send(Event::Preview(name.to_owned(), plan))
+                            .send(Event::Preview(plan))
                             .map_err(|_| io::ErrorKind::BrokenPipe.into())
                     },
                 ),
@@ -323,40 +416,17 @@ fn run_hosts<'a>(
     )
 }
 
-fn write_preview(
-    stdout: &mut impl Write,
-    ui: Output,
-    preview: Preview,
-    host: &str,
-    label: bool,
-) -> io::Result<()> {
-    match preview {
-        Preview::Structured(report) => render::host(stdout, ui, &report, Phase::Preview),
-        Preview::Legacy(plan) => {
-            if label {
-                writeln!(stdout, "主机 {} · 应用前预览", clean(host))?;
-            }
-            for line in plan.trim_end_matches('\n').lines() {
-                writeln!(stdout, "{}", clean(line))?;
-            }
-            Ok(())
-        }
-    }
-}
-
 enum Event<R> {
-    Preview(String, Preview),
+    Preview(Value),
     Finished(usize, R),
 }
 
-// A worker handles one host at a time. Keep previews live on the stdout owner
-// and retain the input index for the final report, regardless of finish order.
 fn run_jobs<T: Send, R: Send>(
     inputs: Vec<T>,
     jobs: usize,
     needs_prompt: impl Fn(&T) -> bool,
     work: impl Fn(T, &Sender<Event<R>>) -> R + Sync,
-    mut display: impl FnMut(String, Preview) -> io::Result<()>,
+    mut display: impl FnMut(Value) -> io::Result<()>,
 ) -> io::Result<Vec<R>> {
     let mut results: Vec<_> = (0..inputs.len()).map(|_| None).collect();
     let (parallel, interactive): (Vec<_>, Vec<_>) = inputs
@@ -375,7 +445,7 @@ fn run_queue<T: Send, R: Send>(
     inputs: Vec<(usize, T)>,
     jobs: usize,
     work: &(impl Fn(T, &Sender<Event<R>>) -> R + Sync),
-    display: &mut impl FnMut(String, Preview) -> io::Result<()>,
+    display: &mut impl FnMut(Value) -> io::Result<()>,
     results: &mut [Option<R>],
 ) -> io::Result<()> {
     let count = inputs.len();
@@ -400,7 +470,7 @@ fn run_queue<T: Send, R: Send>(
         let mut displayed = Ok(());
         for event in receive {
             match event {
-                Event::Preview(host, plan) if displayed.is_ok() => displayed = display(host, plan),
+                Event::Preview(plan) if displayed.is_ok() => displayed = display(plan),
                 Event::Preview(..) => {}
                 Event::Finished(index, result) => results[index] = Some(result),
             }
@@ -417,7 +487,7 @@ impl HostRun<'_> {
             ssh::command(self.name, self.address)
         }
         .map_err(|error| (2, error.to_string()))?;
-        ssh.args(["/usr/bin/dotm", command, "--bundle", "-", "--json"]);
+        ssh.args(["/usr/bin/dotm", "__target", "--mode", command, "--json"]);
         Ok(ssh)
     }
 
@@ -487,6 +557,50 @@ impl HostRun<'_> {
         Ok((package.info.sha256, candidates))
     }
 
+    fn preview_for_confirmation(
+        &mut self,
+        workspace: (&Path, &Cache),
+        options: &Options<'_>,
+    ) -> Result<PlannedHost, HostResult> {
+        let package = self
+            .package(workspace, options.selector, options.strict_bundle)
+            .map_err(Err)?;
+        let result = self
+            .request_bundle(&package, Exchange::Plan, |_| Ok(()))
+            .map_err(Err)?;
+        if result.0 != 0 {
+            return Err(Ok(result));
+        }
+        let candidates = serde_json::from_value(result.1["delete_candidates"].clone())
+            .map_err(|error| Err((1, format!("SSH 目标返回无效的删除候选: {error}"))))?;
+        Ok(PlannedHost {
+            package,
+            report: result.1,
+            candidates,
+        })
+    }
+
+    fn request_bundle(
+        &mut self,
+        package: &LocatedBundle,
+        request: Exchange<'_>,
+        display: impl FnOnce(Value) -> io::Result<()>,
+    ) -> HostResult {
+        let ssh = self.connect(if matches!(request, Exchange::Apply { .. }) {
+            "apply"
+        } else {
+            "plan"
+        })?;
+        exchange(
+            ssh,
+            self.name,
+            package,
+            request,
+            display,
+            &mut self.diagnostics,
+        )
+    }
+
     fn request(
         &mut self,
         workspace: (&Path, &Cache),
@@ -494,7 +608,7 @@ impl HostRun<'_> {
         apply: bool,
         approval: Option<&Decisions>,
         show_plan: bool,
-        display: impl FnOnce(Preview) -> io::Result<()>,
+        display: impl FnOnce(Value) -> io::Result<()>,
     ) -> HostResult {
         let ssh = self.connect(if apply { "apply" } else { "plan" })?;
         let selector = options
@@ -531,7 +645,7 @@ fn exchange(
     host: &str,
     package: &LocatedBundle,
     request: Exchange<'_>,
-    display: impl FnOnce(Preview) -> io::Result<()>,
+    display: impl FnOnce(Value) -> io::Result<()>,
     stderr: &mut impl Write,
 ) -> Result<(u8, Value, bool), (u8, String)> {
     let withdrawal_preview = matches!(request, Exchange::WithdrawalPreview);
@@ -603,8 +717,8 @@ fn exchange(
         return Err((1, format!("SSH 目标返回 {status}，且未包含有效报告")));
     };
     if response.schema_version == 1 {
-        // A receiver that rejects the new preview version reports the apply
-        // argv it received before it has read the manifest or any package data.
+        // A target can reject the control frame before it receives a manifest
+        // and has a host to attach to the report.
         if response.hosts.is_empty()
             && code != 0
             && (response.command == command || withdrawal_preview && response.command == "apply")
@@ -629,7 +743,7 @@ fn exchange(
 
 fn read_response(
     output: impl Read,
-    display: Option<impl FnOnce(Preview) -> io::Result<()>>,
+    display: Option<impl FnOnce(Value) -> io::Result<()>>,
     host: &str,
     bundle: &dotm::bundle::BundleInfo,
 ) -> io::Result<(Vec<u8>, bool)> {
@@ -646,16 +760,13 @@ fn read_response(
                 )
             };
             preview = Some(
-                if frame.host != host || frame.bundle_sha256 != bundle.sha256 {
+                if frame.host != host
+                    || frame.bundle_sha256 != bundle.sha256
+                    || !valid_host_report(&frame.preview_report, host, bundle, 0, false)
+                {
                     Err(mismatch())
                 } else {
-                    match frame.preview_report {
-                        Some(report) if valid_host_report(&report, host, bundle, 0, false) => {
-                            display(Preview::Structured(report))
-                        }
-                        Some(_) => Err(mismatch()),
-                        None => display(Preview::Legacy(frame.apply_plan)),
-                    }
+                    display(frame.preview_report)
                 },
             );
             response.clear();
@@ -668,7 +779,7 @@ fn read_response(
     Ok((response, showed_plan))
 }
 
-fn valid_host_report(
+pub(super) fn valid_host_report(
     report: &Value,
     host: &str,
     bundle: &dotm::bundle::BundleInfo,

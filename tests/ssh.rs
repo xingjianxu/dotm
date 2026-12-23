@@ -189,7 +189,7 @@ puts File.read('target-report.json')
         ]
     );
     let remote = argv[7..].join(" ");
-    assert_eq!(remote, "/usr/bin/dotm plan --bundle - --json");
+    assert_eq!(remote, "/usr/bin/dotm __target --mode plan --json");
     assert!(!remote.contains(build["sha256"].as_str().unwrap()));
 
     fs::remove_file(&addresses).unwrap();
@@ -211,7 +211,7 @@ puts File.read('target-report.json')
     assert_eq!(argv[alias], "denied");
     assert_eq!(
         argv[alias + 1..].join(" "),
-        "/usr/bin/dotm plan --bundle - --json"
+        "/usr/bin/dotm __target --mode plan --json"
     );
 
     for (selector, strict, decision, code) in [
@@ -266,39 +266,29 @@ rest = ARGV[(sep + 1)..]
 host = rest.first
 abort 'expected a single apply request' unless ['lab', 'idle'].include?(host) &&
   (prefix == ['-T'] || prefix == ['-T', '-o', 'BatchMode=yes']) &&
-  rest == [host, '/usr/bin/dotm', 'apply', '--bundle', '-', '--json']
+  rest == [host, '/usr/bin/dotm', '__target', '--mode', 'apply', '--json']
 header = JSON.parse(STDIN.gets)
 STDIN.read
 report = JSON.parse(File.read(host == 'lab' ? 'target-report.json' : 'target-idle-report.json'))
-if File.exist?('legacy-receiver')
-  if header['frame_version'] != 1
-    warn 'dotm: invalid bundle: stdin: unsupported frame_version'
-    puts JSON.generate(schema_version: 1, command: 'apply', hosts: [], errors: [{message: 'unsupported frame_version'}])
-    exit 4
-  end
-  File.write('legacy-applied', 'yes')
-end
 if header['frame_version'] == 2
   STDOUT.sync = true
-  preview = {apply_plan: '/target/demo: add', host: host, bundle_sha256: header.fetch('expect_sha256')}
-  if File.exist?('structured-preview')
-    preview[:preview_report] = report.fetch('hosts').first.merge(
-      'status' => 'complete',
-      'exit_code' => 0, 'errors' => [],
+  preview = {
+    host: host, bundle_sha256: header.fetch('expect_sha256'),
+    preview_report: report.fetch('hosts').first.merge(
+      'status' => 'complete', 'exit_code' => 0, 'errors' => [],
       'changes' => [
         { 'path' => '/target/demo', 'change' => 'add',
           'sources' => { 'content' => [{ 'path' => 'features/visible.rb', 'line' => 2 }] } },
         { 'path' => '/target/unchanged', 'change' => 'unchanged' }
       ]
     )
-    preview[:apply_plan] = 'legacy fallback marker'
-    if File.exist?('invalid-preview')
-      field = File.read('invalid-preview')
-      if field == 'null'
-        preview[:preview_report] = nil
-      else
-        preview[:preview_report][field] = 'does not match'
-      end
+  }
+  if File.exist?('invalid-preview')
+    field = File.read('invalid-preview')
+    if field == 'null'
+      preview[:preview_report] = nil
+    else
+      preview[:preview_report][field] = 'does not match'
     end
   end
   puts JSON.generate(preview)
@@ -338,17 +328,9 @@ exit code
 fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
     let (temp, report) = apply_preview_fixture();
     let workspace = temp.path();
-    let legacy = workspace.join("legacy-receiver");
-    fs::write(&legacy, "").unwrap();
-    let output = run(workspace, &["apply", "--host", "lab"]);
-    assert!(!workspace.join("legacy-applied").exists(), "{output:?}");
-    assert_eq!(output.status.code(), Some(4), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported frame_version"));
-    fs::remove_file(legacy).unwrap();
-    for structured in [false, true] {
+    for verbose in [false, true] {
         let mut args = vec!["apply", "--host", "lab", "--icons", "emoji"];
-        if structured {
-            fs::write(workspace.join("structured-preview"), "").unwrap();
+        if verbose {
             args.push("--verbose");
         }
         let mut child = dotm(workspace, &args)
@@ -366,10 +348,10 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
 
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut preview = Vec::new();
-        let expected = if structured {
+        let expected = if verbose {
             "features/visible.rb:2"
         } else {
-            "/target/demo: add"
+            "/target/demo"
         };
         let mut timely = false;
         while let Ok(line) =
@@ -381,7 +363,7 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
                 break;
             }
         }
-        // In both protocol forms the fake target blocks before reporting success.
+        // The fake target blocks until the initiator displays the locked preview.
         fs::write(workspace.join("plan-seen"), "").unwrap();
         let output = child.wait_with_output().unwrap();
         reader.join().unwrap();
@@ -399,12 +381,11 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
             lines.iter().any(|line| line.contains("🖥️ 主机 lab")),
             "{lines:?}"
         );
-        assert_eq!(
+        assert!(
             preview.iter().any(|line| line.contains("🖥️ 主机 lab")),
-            structured,
             "{preview:?}"
         );
-        if structured {
+        if verbose {
             let text = preview
                 .iter()
                 .chain(&lines)
@@ -413,13 +394,26 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
                 .join("\n");
             assert!(text.contains("/target/demo"), "{text}");
             assert!(text.contains("/target/unchanged"), "{text}");
-            assert!(!text.contains("legacy fallback marker"), "{text}");
         }
         fs::remove_file(workspace.join("plan-seen")).unwrap();
     }
+    fs::create_dir_all(workspace.join("config/dotm")).unwrap();
+    fs::write(
+        workspace.join("config/dotm/config.toml"),
+        "confirm = true\n",
+    )
+    .unwrap();
     let output = run(
         workspace,
-        &["apply", "--host", "lab", "--json", "--icons", "emoji"],
+        &[
+            "apply",
+            "--host",
+            "lab",
+            "--json",
+            "--no-confirm",
+            "--icons",
+            "emoji",
+        ],
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -429,17 +423,15 @@ fn text_apply_displays_the_locked_plan_while_ssh_is_still_running() {
 }
 
 #[test]
-fn invalid_structured_preview_is_rejected_without_showing_legacy_text() {
+fn invalid_structured_preview_is_rejected_without_showing_changes() {
     let (temp, _) = apply_preview_fixture();
     let workspace = temp.path();
-    fs::write(workspace.join("structured-preview"), "").unwrap();
     fs::write(workspace.join("plan-seen"), "").unwrap();
     for invalid_field in ["host", "bundle_sha256", "workspace_fingerprint", "null"] {
         fs::write(workspace.join("invalid-preview"), invalid_field).unwrap();
         let output = run(workspace, &["apply", "--host", "lab"]);
         assert_eq!(output.status.code(), Some(1), "{invalid_field}: {output:?}");
         let text = String::from_utf8_lossy(&output.stdout);
-        assert!(!text.contains("legacy fallback marker"), "{text}");
         assert!(!text.contains("/target/demo"), "{text}");
         assert!(!text.contains("应用成功"), "{text}");
         let error = String::from_utf8_lossy(&output.stderr);
@@ -454,7 +446,6 @@ fn invalid_structured_preview_is_rejected_without_showing_legacy_text() {
 fn partial_apply_reports_pending_resources_even_if_their_content_is_unchanged() {
     let (temp, mut partial) = apply_preview_fixture();
     let workspace = temp.path();
-    fs::write(workspace.join("structured-preview"), "").unwrap();
     let host = &mut partial["hosts"][0];
     host["status"] = serde_json::json!("failed");
     host["exit_code"] = serde_json::json!(1);
@@ -639,7 +630,7 @@ fn lost_ssh_connection_after_sending_a_bundle_does_not_repeat_apply() {
 require 'json'
 separator = ARGV.index('--')
 host = ARGV[separator + 1]
-abort 'wrong target command' unless ARGV[separator + 2..] == ['/usr/bin/dotm', 'apply', '--bundle', '-', '--json']
+abort 'wrong target command' unless ARGV[separator + 2..] == ['/usr/bin/dotm', '__target', '--mode', 'apply', '--json']
 abort 'worker could prompt' unless ARGV.include?('BatchMode=yes') && ENV['SSH_ASKPASS'] == ''
 header = STDIN.gets
 File.open(host + '-calls', 'a') { |out| out.puts(header.nil? ? 'probe' : 'apply') }

@@ -316,7 +316,7 @@ decisions = [dict(path=c["path"], fingerprint=c["fingerprint"], action="keep") f
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=decisions)
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
-    record 0 "$role-withdrawal-keep" root_guest "$role" 'dotm apply --bundle - --json' < "$out/$role-withdrawal.frame"
+    record 0 "$role-withdrawal-keep" root_guest "$role" 'dotm __target --mode apply --json' < "$out/$role-withdrawal.frame"
     if [[ $role == a ]]; then
         record 0 "$role-withdrawal-follow-up" on_a 'dotm plan --json'
     else

@@ -319,13 +319,13 @@ record 0 boot-rustfmt target_command /usr/bin/runuser -u c2alice -- rustup run s
 record 0 boot-rust-targets target_command /usr/bin/runuser -u c2alice -- rustup target list --installed
 grep -Fxq 'wasm32-unknown-unknown' "$work/boot-rust-targets.json"
 
-record 0 ordinary-plan target_command /usr/bin/dotm plan --bundle - --json < "$work/ordinary.frame"
-record 0 ordinary-apply target_command /usr/bin/dotm apply --bundle - --json < "$work/ordinary.frame"
+record 0 ordinary-plan target_command /usr/bin/dotm __target --mode plan --json < "$work/ordinary.frame"
+record 0 ordinary-apply target_command /usr/bin/dotm __target --mode apply --json < "$work/ordinary.frame"
 cp "$work/manifest.rb" hosts/lab.rb
 sed -i 's/respond install-ready/respond runtime-ready/' hosts/lab.rb
 build_bundle runtime
 frame "${built[@]}" > "$work/ordinary-update.frame"
-record 3 ordinary-update-no-sync target_command /usr/bin/dotm apply --bundle - --json < "$work/ordinary-update.frame"
+record 3 ordinary-update-no-sync target_command /usr/bin/dotm __target --mode apply --json < "$work/ordinary-update.frame"
 grep -Fq 'read pacman package groups failed' "$work/ordinary-update-no-sync.json" "$work/ordinary-update-no-sync.err"
 record 0 unchanged-caddy target_command /usr/bin/curl --fail --silent --show-error http://127.0.0.1:18091
 grep -Fxq 'install-ready' "$work/unchanged-caddy.json"
@@ -334,7 +334,7 @@ grep -Fxq 'install-ready' "$work/unchanged-caddy.json"
 # metadata to the regular apply path while the booted target stays disconnected.
 install -D -m 0644 "$pacman_sync/core.db" "$root/var/lib/pacman/sync/core.db"
 install -D -m 0644 "$pacman_sync/extra.db" "$root/var/lib/pacman/sync/extra.db"
-record 0 ordinary-update target_command /usr/bin/dotm apply --bundle - --json < "$work/ordinary-update.frame"
+record 0 ordinary-update target_command /usr/bin/dotm __target --mode apply --json < "$work/ordinary-update.frame"
 record 0 runtime-caddy target_command /usr/bin/curl --fail --silent --show-error http://127.0.0.1:18091
 grep -Fxq 'runtime-ready' "$work/runtime-caddy.json"
 stop_target

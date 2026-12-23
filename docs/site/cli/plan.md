@@ -26,8 +26,8 @@ dotm plan [-H <NAME> ... | --all] [--json] [--color auto|always|never]
 | `--color <MODE>` | `auto`（默认）、`always`、`never` | 控制文本报告颜色。 |
 | `--icons <MODE>` | `auto`（默认）、`unicode`、`emoji`、`ascii`、`never` | 控制文本报告的标题图标。 |
 | `--verbose` | 开关 | 展开未变更资源、差异详情和声明来源。 |
-| `--bundle <SHA256-OR-PATH>` | 摘要或路径 | 优先复用指定配置包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。`-` 为内部传输协议入口。 |
-| `--strict-bundle` | 开关 | 必须与 `--bundle <SHA256-OR-PATH>` 同用。指定包缺失或不再匹配时返回 `4` 并停止该主机预览。不能与 `--bundle -` 同用。 |
+| `--bundle <SHA256-OR-PATH>` | 摘要或路径 | 优先复用指定配置包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。摘要或路径按发起端工作区校验。 |
+| `--strict-bundle` | 开关 | 必须与 `--bundle <SHA256-OR-PATH>` 同用。指定包缺失或不再匹配时返回 `4` 并停止该主机预览。 |
 
 ## 输出与退出码
 

@@ -364,7 +364,7 @@ decisions = [dict(path=candidate["path"], action="delete", fingerprint=candidate
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(blob), delete_decisions=decisions)
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + blob)
 PYTHON
-record 0 withdrawal-apply root_b '/usr/bin/dotm apply --bundle - --json' < "$out/withdrawal.frame"
+record 0 withdrawal-apply root_b '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
 record 0 b-restore-backup root_b 'bash -s' <<'GUEST'
 set -euo pipefail
 [[ ! -e /etc/samba/smb.conf && ! -e /etc/conf.d/wsdd && ! -e /etc/samba/dotm-smbd-interfaces.sh ]]

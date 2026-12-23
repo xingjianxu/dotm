@@ -69,7 +69,9 @@ pub(super) enum Command {
     /// 预览目标机上的变更
     Plan(plan_cli::PlanArgs),
     /// 在目标机上应用变更
-    Apply(plan_cli::PlanArgs),
+    Apply(plan_cli::ApplyArgs),
+    #[command(name = "__target", hide = true, disable_help_flag = true)]
+    Target(plan_cli::TargetArgs),
     /// 查看目标机部署状态与历史
     Status(status_cli::StatusArgs),
     /// 检查发起端配置与目标机运行环境

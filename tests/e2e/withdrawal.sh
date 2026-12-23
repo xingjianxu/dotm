@@ -145,7 +145,7 @@ for version in sys.argv[2:]:
 PYTHON
 initial_archive=$(on_a "dotm build --json --host lab | python -c 'import json, sys; print(json.load(sys.stdin)[\"hosts\"][0][\"path\"])'")
 before=$(remote admin-a "sha256sum '$db'; sudo -n stat -c '%y' /run/dotm/apply.lock")
-result 4 a-post-preflight-v2 on_a "python versions.py '$initial_archive' 3 2 | /usr/bin/dotm apply --bundle - --json --local-withdrawal-preflight"
+result 4 a-post-preflight-v2 on_a "python versions.py '$initial_archive' 3 2 | /usr/bin/dotm __target --mode apply --json --local-withdrawal-preflight"
 rg -F 'unsupported frame_version' "$out/a-post-preflight-v2.err"
 python3 - "$out/a-post-preflight-v2.json" <<'PYTHON'
 import json
@@ -167,7 +167,7 @@ for scope in a b; do
         restrict_b
         before=$(remote admin-b "sha256sum '$db'")
         result 0 b-socket-plan on_a 'dotm plan --host lab --json'
-        result 4 b-trailing-v4 on_a "{ python versions.py '$initial_archive' 4; printf x; } | ssh -T lab /usr/bin/dotm apply --bundle - --json"
+        result 4 b-trailing-v4 on_a "{ python versions.py '$initial_archive' 4; printf x; } | ssh -T lab /usr/bin/dotm __target --mode apply --json"
         rg -F 'trailing bytes' "$out/b-trailing-v4.err"
         [[ $(remote admin-b "sha256sum '$db'") == "$before" ]]
         target "test ! -e '$(home b)/$base'"
@@ -264,7 +264,7 @@ PYTHON
 on_a "dotm build --json --host lab > build.json"
 arc=$(on_a "python -c 'import json; print(json.load(open(\"build.json\"))[\"hosts\"][0][\"path\"])'")
 for scope in a b; do
-    consumer='/usr/bin/dotm apply --bundle - --json'
+    consumer='/usr/bin/dotm __target --mode apply --json'
     if [[ $scope == b ]]; then consumer="ssh -T lab $consumer"; fi
     before=$(sql "$scope" 'SELECT bundle_sha256 FROM last_success')
     result 4 "$scope-wrong-package" on_a "python frame.py wrong-package '$scope-old.json' '$arc' '$old_digest' | $consumer"

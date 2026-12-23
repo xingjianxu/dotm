@@ -204,8 +204,8 @@ if [[ -n $legacy ]]; then
     record 4 b-legacy-rejects root_guest b "$(printf '%q' "$legacy") apply --bundle - --json" < "$out/enabled.frame"
     grep -F 'systemd_unit_refuse_if_active' "$out"/b-legacy-rejects.*
 fi
-record 4 b-conflict-plan root_guest b 'dotm plan --bundle - --json' < "$out/enabled.frame"
-record 4 b-conflict-apply root_guest b 'dotm apply --bundle - --json' < "$out/enabled.frame"
+record 4 b-conflict-plan root_guest b 'dotm __target --mode plan --json' < "$out/enabled.frame"
+record 4 b-conflict-apply root_guest b 'dotm __target --mode apply --json' < "$out/enabled.frame"
 record 0 b-conflict-preserved root_guest b "bash -s -- '$dropin' '$service'" <<'GUEST'
 set -euo pipefail
 systemctl show -p ActiveState -p MainPID chronyd.service
@@ -232,14 +232,14 @@ systemd.enable "systemd-timesyncd.service", scope: :system, refuse_if_active: ["
 RUBY
 build_bundle native-conflict
 frame native-conflict
-record 0 b-native-conflict-plan root_guest b 'dotm plan --bundle - --json' < "$out/native-conflict.frame"
-record 1 b-native-conflict-apply root_guest b 'dotm apply --bundle - --json' < "$out/native-conflict.frame"
+record 0 b-native-conflict-plan root_guest b 'dotm __target --mode plan --json' < "$out/native-conflict.frame"
+record 1 b-native-conflict-apply root_guest b 'dotm __target --mode apply --json' < "$out/native-conflict.frame"
 grep -F 'chronyd.service/stop would stop a running unit' "$out/b-native-conflict-apply.stdout"
 record 0 b-native-conflict-preserved root_guest b 'systemctl show -p ActiveState -p MainPID chronyd.service'
 diff <(head -n 2 "$out/b-local-chronyd-conflict.stdout") "$out/b-native-conflict-preserved.stdout"
 
 # A retry must refuse the start even when the enablement links already exist.
-record 4 b-already-enabled-conflict root_guest b 'dotm apply --bundle - --json' < "$out/enabled.frame"
+record 4 b-already-enabled-conflict root_guest b 'dotm __target --mode apply --json' < "$out/enabled.frame"
 record 0 b-still-enabled-and-stopped root_guest b "bash -ec 'systemctl is-enabled $service && ! systemctl is-active $service && systemctl is-active chronyd.service && test ! -e $dropin'"
 record 0 b-stop-conflicting-daemon root_guest b 'systemctl stop chronyd.service'
 
@@ -251,8 +251,8 @@ use_module "systemd/timesyncd", enabled: true
 RUBY
 build_bundle late-conflict
 frame late-conflict
-record 0 b-late-conflict-plan root_guest b 'dotm plan --bundle - --json' < "$out/late-conflict.frame"
-record 1 b-late-conflict-apply root_guest b 'dotm apply --bundle - --json' < "$out/late-conflict.frame"
+record 0 b-late-conflict-plan root_guest b 'dotm __target --mode plan --json' < "$out/late-conflict.frame"
+record 1 b-late-conflict-apply root_guest b 'dotm __target --mode apply --json' < "$out/late-conflict.frame"
 grep -F 'refusing to enable or start due to active units: chronyd.service (active)' "$out/b-late-conflict-apply.stdout"
 record 0 b-late-conflict-preserved root_guest b "bash -ec 'systemctl is-active chronyd.service; systemctl is-enabled $service; ! systemctl is-active $service'"
 record 0 b-stop-late-conflict root_guest b 'systemctl disable --now chronyd.service'
@@ -266,7 +266,7 @@ GUEST
 
 record 0 a-plan on_a 'dotm plan --json'
 record 0 a-apply on_a 'dotm apply --json'
-record 0 b-apply root_guest b 'dotm apply --bundle - --json' < "$out/enabled.frame"
+record 0 b-apply root_guest b 'dotm __target --mode apply --json' < "$out/enabled.frame"
 python3 - "$out/enabled-build.stdout" "$out/a-plan.stdout" "$out/a-apply.stdout" "$out/b-apply.stdout" <<'PY'
 import json
 import sys
@@ -303,7 +303,7 @@ record 0 b-backup root_guest b "cmp '$fixture/before.conf' '$dropin.bak'"
 for role in a b; do
     record 0 "$role-synced" check_sync "$role" 16
     record 0 "$role-before-idempotency" root_guest "$role" "systemctl show -p InvocationID '$service'"
-    record 0 "$role-idempotent" root_guest "$role" 'dotm apply --bundle - --json' < "$out/enabled.frame"
+    record 0 "$role-idempotent" root_guest "$role" 'dotm __target --mode apply --json' < "$out/enabled.frame"
     record 0 "$role-after-idempotency" root_guest "$role" "systemctl show -p InvocationID '$service'"
     cmp "$out/$role-before-idempotency.stdout" "$out/$role-after-idempotency.stdout"
 done
@@ -312,7 +312,7 @@ done
 write_config nil 20
 build_bundle config-only
 frame config-only
-record 0 b-config-only root_guest b 'dotm apply --bundle - --json' < "$out/config-only.frame"
+record 0 b-config-only root_guest b 'dotm __target --mode apply --json' < "$out/config-only.frame"
 record 0 b-synced-after-update check_sync b 20
 record 0 b-after-update root_guest b "systemctl show -p InvocationID '$service'"
 if cmp -s "$out/b-after-idempotency.stdout" "$out/b-after-update.stdout"; then
@@ -323,23 +323,23 @@ fi
 write_config false 20
 build_bundle disabled
 frame disabled
-record 0 a-disabled root_guest a 'dotm apply --bundle - --json' < "$out/disabled.frame"
+record 0 a-disabled root_guest a 'dotm __target --mode apply --json' < "$out/disabled.frame"
 record 0 a-stopped root_guest a "bash -ec '! systemctl is-enabled $service && ! systemctl is-active $service'"
 
 # Updating files on a stopped service must leave it stopped and disabled.
 write_config nil 32
 build_bundle inactive-config
 frame inactive-config
-record 0 a-inactive-config root_guest a 'dotm apply --bundle - --json' < "$out/inactive-config.frame"
+record 0 a-inactive-config root_guest a 'dotm __target --mode apply --json' < "$out/inactive-config.frame"
 record 0 a-remains-stopped root_guest a "bash -ec 'grep -Fx PollIntervalMinSec=32 $dropin; ! systemctl is-enabled $service && ! systemctl is-active $service'"
 
 on_a 'printf "# Withdraw builtin/timesyncd\n" > hosts/lab.rb'
 build_bundle withdrawn
 for role in a b; do
     frame withdrawn
-    record 0 "$role-withdrawal-preview" root_guest "$role" 'dotm plan --bundle - --json' < "$out/withdrawn.frame"
+    record 0 "$role-withdrawal-preview" root_guest "$role" 'dotm __target --mode plan --json' < "$out/withdrawn.frame"
     frame withdrawn "$out/$role-withdrawal-preview.stdout"
-    record 0 "$role-withdrawal" root_guest "$role" 'dotm apply --bundle - --json' < "$out/withdrawn.frame"
+    record 0 "$role-withdrawal" root_guest "$role" 'dotm __target --mode apply --json' < "$out/withdrawn.frame"
     record 0 "$role-dropin-removed" root_guest "$role" "test ! -e '$dropin'"
 done
 record 0 b-enable-left-intact root_guest b "bash -ec 'systemctl is-enabled $service; systemctl is-active $service'"

@@ -97,7 +97,7 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 ])
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
-    record 0 "$label-apply" root_b 'dotm apply --bundle - --json' < "$out/$label.frame"
+    record 0 "$label-apply" root_b 'dotm __target --mode apply --json' < "$out/$label.frame"
 }
 
 check_active() {

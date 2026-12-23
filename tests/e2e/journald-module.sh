@@ -221,7 +221,7 @@ write_policy persistent 604800
 build_bundle persistent
 frame persistent
 record 0 a-plan on_a 'dotm plan --json'
-record 0 b-plan root_guest b 'dotm plan --bundle - --json' < "$out/persistent.frame"
+record 0 b-plan root_guest b 'dotm __target --mode plan --json' < "$out/persistent.frame"
 for role in a b; do
     record 0 "$role-after-plan" snapshot "$role"
     cmp "$out/$role-before-plan.stdout" "$out/$role-after-plan.stdout"
@@ -236,7 +236,7 @@ for stage in persistent volatile; do
         frame volatile
     fi
     record 0 "a-$stage-apply" on_a 'dotm apply --json'
-    record 0 "b-$stage-apply" root_guest b 'dotm apply --bundle - --json' < "$out/$stage.frame"
+    record 0 "b-$stage-apply" root_guest b 'dotm __target --mode apply --json' < "$out/$stage.frame"
     for role in a b; do
         verify_apply "$stage" "$out/$role-$stage-apply.stdout" changed
         record 0 "$role-$stage-journal" check_journal "$role" "$stage"
@@ -254,7 +254,7 @@ record 0 a-no-backup root_guest a "test ! -e '$dropin.bak'"
 record 0 b-original-backup root_guest b "cmp '$dropin.bak' '$fixture/original.conf'"
 
 record 0 a-reapply on_a 'dotm apply --json'
-record 0 b-reapply root_guest b 'dotm apply --bundle - --json' < "$out/volatile.frame"
+record 0 b-reapply root_guest b 'dotm __target --mode apply --json' < "$out/volatile.frame"
 for role in a b; do
     verify_apply volatile "$out/$role-reapply.stdout" unchanged
     record 0 "$role-after-reapply" snapshot "$role"
@@ -275,11 +275,11 @@ on_a 'echo "# Withdraw builtin/journald" > hosts/lab.rb'
 build_bundle withdrawal
 for role in a b; do
     frame withdrawal
-    record 0 "$role-withdrawal-plan" root_guest "$role" 'dotm plan --bundle - --json' < "$out/withdrawal.frame"
+    record 0 "$role-withdrawal-plan" root_guest "$role" 'dotm __target --mode plan --json' < "$out/withdrawal.frame"
     decision=delete
     [[ $role != a ]] || decision=keep
     frame withdrawal "$out/$role-withdrawal-plan.stdout" "$decision"
-    record 0 "$role-withdraw" root_guest "$role" 'dotm apply --bundle - --json' < "$out/withdrawal.frame"
+    record 0 "$role-withdraw" root_guest "$role" 'dotm __target --mode apply --json' < "$out/withdrawal.frame"
     verify_apply withdrawal "$out/$role-withdraw.stdout" withdrawal
     record 0 "$role-after-withdraw" snapshot "$role"
     [[ $(head -n 1 "$out/$role-after-withdraw.stdout") == "$(head -n 1 "$out/$role-volatile-snapshot.stdout")" ]]

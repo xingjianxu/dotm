@@ -388,7 +388,7 @@ end
 puts JSON.generate(frame_version: 1, expect_sha256: sha, bundle_size: size, delete_decisions: [])
 print bytes
 RUBY
-ssh -T -- lab /usr/bin/dotm apply --bundle - --json
+ssh -T -- lab /usr/bin/dotm __target --mode apply --json
 A_SCRIPT
 }
 step b-remote-plan 0 on_a 'dotm plan --host lab --json'

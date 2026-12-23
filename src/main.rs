@@ -40,8 +40,8 @@ fn run() -> io::Result<u8> {
         Err(error) => return cli::report_error(&arguments, error),
     };
     let internal = match &cli.command {
-        Command::Plan(options) | Command::Apply(options) => options.receives_bundle(),
-        Command::Inspect { .. }
+        Command::Target(_)
+        | Command::Inspect { .. }
         | Command::SyncRead { .. }
         | Command::InitializeState
         | Command::Daemon
@@ -81,8 +81,9 @@ fn run() -> io::Result<u8> {
         Command::Disk(command) => disk_cli::run(command, &ctx),
         Command::Installer(command) => install_cli::run(command, &ctx),
         Command::Config(options) => config_cli::run(options, &ctx),
-        Command::Plan(options) => plan_cli::run(&options, false, &ctx),
-        Command::Apply(options) => plan_cli::run(&options, true, &ctx),
+        Command::Plan(options) => plan_cli::run_plan(&options, &ctx),
+        Command::Apply(options) => plan_cli::run_apply(&options, &ctx),
+        Command::Target(options) => plan_cli::run_target(&options, &ctx),
         Command::Status(options) => status_cli::run(options, &ctx),
         Command::Doctor(options) => doctor_cli::run(options, &ctx),
         Command::Inspect { mode } => dotm::target::inspect::serve(mode),

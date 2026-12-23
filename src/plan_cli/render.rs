@@ -202,7 +202,7 @@ pub(super) fn host(
     ui: Output,
     report: &Value,
     phase: Phase,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let host_name = string(&report["host"], "(未知主机)");
     ui.header(out, host_name, phase.title())?;
     if phase != Phase::Applied {
@@ -333,7 +333,7 @@ pub(super) fn host(
     for item in incomplete_reasons {
         write_issue(out, ui, Mark::Warning, item, host_name)?;
     }
-    Ok(())
+    Ok(work)
 }
 
 fn write_status_line(

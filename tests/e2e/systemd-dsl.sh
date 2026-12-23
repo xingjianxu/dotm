@@ -173,7 +173,7 @@ print(json.dumps([{"path": candidate["path"], "fingerprint": candidate["fingerpr
 PY
 on_a 'cat > decisions.json' < "$out/decisions.json"
 record 0 withdrawal-frame on_a 'dotm build --json | python frame.py decisions.json'
-record 0 withdraw-a remote admin-a 'sudo -n dotm apply --bundle - --json' < "$out/withdrawal-frame.stdout"
+record 0 withdraw-a remote admin-a 'sudo -n dotm __target --mode apply --json' < "$out/withdrawal-frame.stdout"
 record 0 restored-files-a root a 'test -f /etc/systemd/system/dotm-dsl66-vendor.service.d/50-restart.conf && test ! -e /etc/systemd/system/dotm-dsl66-vendor.service.d/70-command.conf'
 record 0 restart-after-withdraw-a root a 'systemctl restart dotm-dsl66-vendor.service'
 record 0 restored-a verify a initial

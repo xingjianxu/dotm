@@ -34,7 +34,7 @@ fn target_rejects_incomplete_or_invalid_frames_before_reading_workspace() {
     ];
     for (input, explanation) in cases {
         let mut child = Command::new(env!("CARGO_BIN_EXE_dotm"))
-            .args(["apply", "--bundle", "-", "--json"])
+            .args(["__target", "--mode", "apply", "--json"])
             .current_dir(workspace.path())
             .env_clear()
             .stdin(Stdio::piped())

@@ -260,6 +260,12 @@ dotm apply -H lab -H workstation
 
 用 `--verbose` 展开计划中的资源和声明来源。可用 `--icons emoji` 显示 Emoji 标题图标。批量任务的脚本可用 `--json` 读取每台主机的结果，并用进程退出码判断整批是否成功。 [颜色、图标与输出模式](./cli.md#report-output)
 
+### 应用前确认
+
+用 `dotm apply --confirm` 在应用前查看本机预览，远端可用 `dotm apply -H lab,workstation --confirm` 预览整批并一次确认。确认后使用已经预览的配置包。预检有失败时整批停止，取消或无待处理项时返回 `0`。
+
+可用 `dotm config set confirm true` 默认开启。需要非交互执行且已开启此偏好时，使用 `dotm apply --no-confirm --json`。 [应用前确认](./cli/apply.md#confirm)
+
 ## 查看部署状态和检查环境
 
 部署后运行 `dotm status --history` 回顾本机的应用记录。远程机器可从管理机使用 `dotm status --host lab` 查询。纯目标机上可加 `--no-workspace` 跳过本机工作区对照。

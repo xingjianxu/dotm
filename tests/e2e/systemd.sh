@@ -206,7 +206,7 @@ bytes_ = Path(bundle['path']).read_bytes()
 header = {'frame_version': 1, 'expect_sha256': bundle['sha256'], 'bundle_size': len(bytes_), 'delete_decisions': json.loads(Path('confirm.json').read_text())}
 Path('withdrawal.raw').write_bytes(json.dumps(header).encode() + b'\n' + bytes_)
 PY
-record 0 withdraw-a root a "/usr/bin/dotm apply --bundle - --json < '$repo/withdrawal.raw'"
+record 0 withdraw-a root a "/usr/bin/dotm __target --mode apply --json < '$repo/withdrawal.raw'"
 verify_log a 1 0 "$out/a-withdraw.trace"
 # shellcheck disable=SC2016
 record 0 removed-a root a 'test ! -L /etc/systemd/system/dotm-obsolete16.timer && test "$(sqlite3 /var/lib/dotm/state/state.db "select count(*) from deletion_events where path like '\''%dotm-obsolete16.timer'\''")" = 1'

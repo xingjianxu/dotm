@@ -216,7 +216,7 @@ decisions = [
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=decisions)
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
-    record 0 "$role-withdrawn" remote "admin-$role" 'sudo -n dotm apply --bundle - --json' < "$out/$role-withdrawn.frame"
+    record 0 "$role-withdrawn" remote "admin-$role" 'sudo -n dotm __target --mode apply --json' < "$out/$role-withdrawn.frame"
     record 0 "$role-decrypt-backup" restore_age_fixture "$role" runner .config/gh/hosts.yml
     record 0 "$role-restored-backup" remote "$role" 'bash -s' <<'GUEST'
 set -euo pipefail

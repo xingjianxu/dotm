@@ -92,12 +92,12 @@ run_socket() {
     remote "$dir" admin-b "sudo -n sha256sum /var/lib/dotm/state/state.db" > "$evidence/frame-before.sha"
     for label in truncated wrong-digest; do
         status=0
-        remote "$dir" admin-a "cat '$frames/$label.frame'" | remote "$dir" b 'dotm apply --bundle - --json' > "$evidence/$label.json" 2> "$evidence/$label.err" || status=$?
+        remote "$dir" admin-a "cat '$frames/$label.frame'" | remote "$dir" b 'dotm __target --mode apply --json' > "$evidence/$label.json" 2> "$evidence/$label.err" || status=$?
         [[ $status == 4 ]]
         remote "$dir" admin-b 'sudo -n sha256sum /var/lib/dotm/state/state.db' > "$evidence/$label.sha"
         cmp "$evidence/frame-before.sha" "$evidence/$label.sha"
     done
-    remote "$dir" admin-a "cat '$frames/valid.frame'" | remote "$dir" b 'dotm apply --bundle - --json' > "$evidence/valid.json"
+    remote "$dir" admin-a "cat '$frames/valid.frame'" | remote "$dir" b 'dotm __target --mode apply --json' > "$evidence/valid.json"
     remote "$dir" admin-b 'sudo -n bash -s' > "$evidence/valid.sqlite" <<'GUEST'
 set -euo pipefail
 [[ $(cat /srv/home/alice/.dotm-issue7-target) == 'from the verified frame' ]]

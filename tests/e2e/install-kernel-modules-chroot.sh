@@ -152,7 +152,7 @@ ordinary() {
         mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$1/run"
         mount --bind /dev "$1/dev"
         exec chroot "$1" /usr/bin/env -i PATH=/usr/bin HOME=/root LANG=C.UTF-8 \
-            /usr/bin/dotm apply --bundle - --json
+            /usr/bin/dotm __target --mode apply --json
     ' bash "$root" < "$work/ordinary.frame"
 }
 record 1 ordinary-missing-running ordinary
