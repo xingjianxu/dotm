@@ -405,6 +405,41 @@ fn handle_connection(mut stream: UnixStream, config: &ServerConfig) -> io::Resul
         Request::BuildImage(request) => handle_build_image(stream, config, request),
         Request::DiskProvision => handle_disk_provision(stream, config),
         Request::ImportRead => handle_import_read(stream, config, uid),
+        Request::InitWorkspace => handle_init_workspace(stream),
+        Request::InstallIdentity { expected_recipient } => {
+            handle_install_identity(stream, expected_recipient.as_deref())
+        }
+    }
+}
+
+fn handle_init_workspace(mut stream: UnixStream) -> io::Result<()> {
+    let reader = FrameStdinReader::new(&mut stream);
+    match super::init::install_system_workspace_from_tar(reader) {
+        Ok(()) => write_exit(&mut stream, 0),
+        Err(error) => write_error(&mut stream, &ErrorPayload::from_io(&error)),
+    }
+}
+
+fn handle_install_identity(
+    mut stream: UnixStream,
+    expected_recipient: Option<&str>,
+) -> io::Result<()> {
+    let mut reader = FrameStdinReader::new(&mut stream);
+    let mut raw_key = Zeroizing::new(Vec::new());
+    reader.read_to_end(&mut raw_key)?;
+    if !reader.received_eof {
+        return send_error(
+            &mut stream,
+            ErrorKindWire::InvalidData,
+            "私钥传输缺少结束帧".into(),
+        );
+    }
+    match super::init::install_system_identity(&raw_key, expected_recipient) {
+        Ok(recipient) => {
+            write_frame(&mut stream, FrameTag::StdoutData, recipient.as_bytes())?;
+            write_exit(&mut stream, 0)
+        }
+        Err(error) => write_error(&mut stream, &ErrorPayload::from_io(&error)),
     }
 }
 

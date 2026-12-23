@@ -9,8 +9,8 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::output::{self, Color, Output, Tone};
 use crate::{
-    completion_cli, disk_cli, import_cli, install_cli, key_cli, plan_cli, ports_cli, secret_cli,
-    sync_cli,
+    completion_cli, disk_cli, import_cli, init_cli, install_cli, key_cli, plan_cli, ports_cli,
+    secret_cli, sync_cli,
 };
 
 #[derive(Parser)]
@@ -58,6 +58,8 @@ pub(super) enum Command {
         #[arg(long)]
         host_probe: bool,
     },
+    /// 克隆配置仓库到指定位置（默认 /etc/dotm）并完成初始化
+    Init(init_cli::InitArgs),
     /// 将本地路径导入当前工作区
     Import(import_cli::ImportArgs),
     /// 管理工作区 age 密钥

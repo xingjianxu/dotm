@@ -152,7 +152,7 @@ function __dotm_seen
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
             if test "$words[2]" = pull; and test "$word" = --secret
                 contains -- "$word" $argv; and return 0
-            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror --device --image --ssh --compression
+            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror --device --image --ssh --compression --aur-user
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -300,6 +300,7 @@ complete -c __dotm_completion_context -n __dotm_at -a diff -d 'Compare workspace
 complete -c __dotm_completion_context -n __dotm_at -a disk -d 'Provision local disks or generate offline disk scripts'
 complete -c __dotm_completion_context -n __dotm_at -a env -d 'Run with deployed environment variables'
 complete -c __dotm_completion_context -n __dotm_at -a import -d 'Import a file, directory or symlink'
+complete -c __dotm_completion_context -n __dotm_at -a init -d 'Clone a configuration repository and initialize local state'
 complete -c __dotm_completion_context -n __dotm_at -a installer -d 'Build Arch installers and write disk images'
 complete -c __dotm_completion_context -n __dotm_at -a key -d 'Manage age identities'
 complete -c __dotm_completion_context -n __dotm_at -a plan -d 'Preview configuration changes'
@@ -307,7 +308,7 @@ complete -c __dotm_completion_context -n __dotm_at -a ports -d 'Show resolved ho
 complete -c __dotm_completion_context -n __dotm_at -a pull -d 'Bring target edits back into the workspace'
 complete -c __dotm_completion_context -n __dotm_at -a secret -d 'Manage encrypted configuration items'
 
-for command in apply build config 'config set' 'config unset' diff env 'env exec' import plan pull ports 'ports get'
+for command in apply build config 'config set' 'config unset' diff env 'env exec' import init plan pull ports 'ports get'
     complete -c __dotm_completion_context -n "__dotm_at $command" -s h -l help -d 'Show help'
 end
 for action in export import init public rotate
@@ -379,6 +380,12 @@ complete -c __dotm_completion_context -n '__dotm_at config set repo' -a '(__dotm
 complete -c __dotm_completion_context -n '__dotm_at env' -a exec -d 'Run a program'
 complete -c __dotm_completion_context -n '__dotm_at env exec' -a -- -d 'Start the program and its arguments'
 complete -c __dotm_completion_context -n '__dotm_action env exec; and __dotm_seen --' -a '(__dotm_exec)'
+
+complete -c __dotm_completion_context -n '__dotm_command init; and __dotm_seen positional; and not __dotm_seen second-positional option-value; and __dotm_file_operand' -a '(__dotm_directories)'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Preset the local logical host'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --aur-user' -l aur-user -x -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")' -d 'Preset the non-root AUR build account'
+__dotm_path_option '__dotm_options; and __dotm_command init; and not __dotm_seen -- --identity' '' -l identity -d 'Import the workspace age private key'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
 
 __dotm_path_operand '__dotm_command import; and not __dotm_seen positional option-value; and __dotm_file_operand'
 complete -c __dotm_completion_context -n '__dotm_command import; and __dotm_seen positional; and not __dotm_seen second-positional option-value; and __dotm_file_operand' -a '(__dotm_import_targets)'

@@ -22,6 +22,7 @@
 | `dotm config` | 查看或修改本机与当前用户的本地配置。 |
 | [`dotm diff`](./import.md#pull) | 比较上次成功部署、工作区和实机的文件内容。 |
 | [`dotm pull`](./import.md#pull) | 把受管文件的实机改动同步回工作区。 |
+| `dotm init` | 克隆远程配置仓库到本地（默认 `/etc/dotm`）并完成权限与本地设置初始化。 |
 | `dotm import` | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
 | `dotm key` | 生成、编辑本地 age 私钥或导出公钥。 |
 | `dotm secret` | 创建、编辑或重新加密仓库中的敏感配置项。 |
@@ -146,6 +147,20 @@ jobs = 4
 ```
 
 ## 导入、密钥、敏感配置与环境命令
+
+### 初始化工作区：`dotm init`
+
+```bash
+dotm init <URL> [路径] [--host <名称>] [--aur-user <账号>] [--identity <私钥路径>] [--color auto|always|never]
+```
+
+以调用者权限执行 `git clone`（完整保留当前用户的 SSH 密钥、`SSH_AUTH_SOCK` 和 Git 凭据），再完成本地初始化：
+
+- 默认目标为 `/etc/dotm`。如果目标目录已存在除 `.current/` 以外的内容，会拒绝覆盖并返回退出码 `4`。
+- 写入 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`（`root:root 0755`），并将仓库内容统一为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。`dotm` 组账号启用 `dotm.socket` 后可免 `sudo` 执行。
+- 克隆到非默认路径时，自动将目标目录的绝对路径写入用户级 `config.toml` 的 `repo`。
+- `--host` 和 `--aur-user` 写入机器级 `/etc/dotm/.current/config.toml`。
+- `--identity` 在调用者侧读取并解锁私钥，校对仓库内的 `keys/dotm.pub` 后以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`（已存在时拒绝覆盖；仓库缺少 `keys/dotm.pub` 时报错提示先运行 `dotm key init` 或 `dotm key import`）。
 
 ### 查看和回收实机修改
 

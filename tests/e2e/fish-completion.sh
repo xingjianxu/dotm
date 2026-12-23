@@ -85,7 +85,7 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build config decrypt diff disk env import installer key plan ports pull secret
+expect_candidates 'dotm ' apply build config decrypt diff disk env import init installer key plan ports pull secret
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm p' plan ports pull
 expect_candidates 'dotm p --'
@@ -99,8 +99,8 @@ expect_candidates 'dotm po g --ho=la' --ho=lab --ho=lab-link --ho=lab-nested '--
 expect_candidates 'dotm po g sshd --ho=lab --' --json
 expect_candidates 'dotm pl --co au' auto
 expect_candidates 'dotm pl --co=au' --co=auto
-expect_candidates 'dotm in bu --'
-expect_candidates 'dotm in build --' --help --host --identity --mirror --no-identities --offline --output
+expect_candidates 'dotm ins bu --'
+expect_candidates 'dotm ins build --' --help --host --identity --mirror --no-identities --offline --output
 expect_candidates 'dotm build --' --color --help --host --json
 expect_candidates 'dotm disk ' generate prepare-packages provision
 expect_candidates 'dotm disk --' --help
@@ -305,6 +305,14 @@ expect_candidates 'dotm apply --bundle -' -
 expect_candidates 'dotm apply --host lab --bundle -'
 require_candidate 'dotm apply --host lab --bundle ' ./-
 reject_candidate 'dotm apply --host lab --bundle ' -
+
+require_candidate 'dotm init --' --host
+require_candidate 'dotm init --' --aur-user
+require_candidate 'dotm init --' --identity
+require_candidate 'dotm init --' --color
+reject_candidate 'dotm init --host lab --' --host
+require_candidate 'dotm ini' init
+expect_candidates 'dotm in' init installer
 
 printf 'repo = "%s"\n' "$fallback" > "$XDG_CONFIG_HOME/dotm/config.toml"
 cd "$workspace/subdir"

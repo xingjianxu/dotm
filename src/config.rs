@@ -687,21 +687,25 @@ pub(crate) fn open_current_dir() -> io::Result<Option<File>> {
     open_parent(Path::new(ConfigPaths::MACHINE))
 }
 
-pub(crate) fn ensure_current_dir() -> io::Result<File> {
-    if let Some(directory) = open_current_dir()? {
-        return Ok(directory);
-    }
+pub fn ensure_system_workspace_dir() -> io::Result<File> {
     if !geteuid().is_root() {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     let workspace = Path::new(SYSTEM_WORKSPACE);
     let etc = open_parent(workspace)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
     protected_directory(&etc, Path::new("/etc"), false, false)?;
-    let directory = if let Some(directory) = open_system_directory(&etc, workspace, false, true)? {
-        directory
+    if let Some(directory) = open_system_directory(&etc, workspace, false, true)? {
+        Ok(directory)
     } else {
-        create_system_directory(&etc, workspace, system_workspace_group()?, 0o771)?
-    };
+        create_system_directory(&etc, workspace, system_workspace_group()?, 0o771)
+    }
+}
+
+pub(crate) fn ensure_current_dir() -> io::Result<File> {
+    if let Some(directory) = open_current_dir()? {
+        return Ok(directory);
+    }
+    let directory = ensure_system_workspace_dir()?;
     create_system_directory(
         &directory,
         Path::new(SYSTEM_CURRENT),

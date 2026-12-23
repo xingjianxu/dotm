@@ -379,6 +379,79 @@ impl Client {
         }
     }
 
+    pub fn init_workspace(mut self, source_dir: &Path) -> io::Result<()> {
+        write_request(&mut self.stream, Request::InitWorkspace)?;
+        let mut writer = self.stream.try_clone()?;
+        let mut frame_writer = FrameStreamWriter(&mut writer);
+        super::init::write_workspace_tar(source_dir, &mut frame_writer)?;
+        frame_writer.flush()?;
+        write_frame(&mut writer, FrameTag::StdinEof, &[])?;
+        drop(writer);
+        match read_frame(&mut self.stream)? {
+            Some((FrameTag::Exit, payload)) => {
+                let exit: ExitPayload = serde_json::from_slice(&payload)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                if exit.code == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("dotm daemon init workspace failed"))
+                }
+            }
+            Some((FrameTag::Error, payload)) => {
+                let error: ErrorPayload = serde_json::from_slice(&payload)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                Err(error.into_io_error())
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "dotm daemon closed connection during init workspace",
+            )),
+        }
+    }
+
+    pub fn install_identity(
+        mut self,
+        raw_key: &[u8],
+        expected_recipient: Option<&str>,
+    ) -> io::Result<String> {
+        write_request(
+            &mut self.stream,
+            Request::InstallIdentity {
+                expected_recipient: expected_recipient.map(str::to_owned),
+            },
+        )?;
+        for chunk in raw_key.chunks(STREAM_CHUNK_BYTES) {
+            write_frame(&mut self.stream, FrameTag::StdinData, chunk)?;
+        }
+        write_frame(&mut self.stream, FrameTag::StdinEof, &[])?;
+        let mut recipient = Vec::new();
+        loop {
+            match read_frame(&mut self.stream)? {
+                Some((FrameTag::StdoutData, payload)) => recipient.extend_from_slice(&payload),
+                Some((FrameTag::Exit, payload)) => {
+                    let exit: ExitPayload = serde_json::from_slice(&payload)
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                    if exit.code == 0 {
+                        return String::from_utf8(recipient)
+                            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+                    }
+                    return Err(io::Error::other("dotm daemon install identity failed"));
+                }
+                Some((FrameTag::Error, payload)) => {
+                    let error: ErrorPayload = serde_json::from_slice(&payload)
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                    return Err(error.into_io_error());
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "dotm daemon closed connection during install identity",
+                    ));
+                }
+            }
+        }
+    }
+
     pub fn config_update(mut self, key: &str, value: Option<&str>) -> Result<(), config::Error> {
         write_request(
             &mut self.stream,
@@ -744,4 +817,40 @@ pub fn try_config_update(key: &str, value: Option<&str>) -> Result<bool, config:
     };
     client.config_update(key, value)?;
     Ok(true)
+}
+
+pub fn try_init_workspace(source_dir: &Path) -> io::Result<bool> {
+    let Some(client) = Client::connect()? else {
+        return Ok(false);
+    };
+    client.init_workspace(source_dir)?;
+    Ok(true)
+}
+
+pub fn try_install_identity(
+    raw_key: &[u8],
+    expected_recipient: Option<&str>,
+) -> io::Result<Option<String>> {
+    let Some(client) = Client::connect()? else {
+        return Ok(None);
+    };
+    client
+        .install_identity(raw_key, expected_recipient)
+        .map(Some)
+}
+
+struct FrameStreamWriter<'a>(&'a mut UnixStream);
+
+impl Write for FrameStreamWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let len = buf.len().min(STREAM_CHUNK_BYTES);
+        if len > 0 {
+            write_frame(self.0, FrameTag::StdinData, &buf[..len])?;
+        }
+        Ok(len)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
