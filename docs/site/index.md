@@ -55,6 +55,7 @@ dotm 能帮你统一管理：
 | [`dev/git`](./builtin/modules/dev/git.md) | 安装 Git 并管理用户的全局配置和 HTTPS 凭据。 |
 | [`dev/js`](./builtin/modules/dev/js.md) | 通过 pacman 安装全机共享的 TypeScript、pnpm 等开发工具，可选 Bun。 |
 | [`dev/rust`](./builtin/modules/dev/rust.md) | 用 rustup 安装指定版本的 Rust 工具链，配置 Rust 和 Cargo 镜像。 |
+| [`editor/neovim`](./builtin/modules/editor/neovim.md) | 安装 Neovim，默认提供全机共享的 `vi` 和 `vim` 命令。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | 通过原生 Caddyfile 和站点快捷入口部署反向代理、静态网站以及带插件的 Caddy。 |
 | [`network/dae`](./builtin/modules/network/dae.md) | 为本机或下游 LAN 部署 dae 透明代理，支持 DNS 分流和自动更新的 Loyalsoldier Geo 数据。 |
 | [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | 将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用age Token。 |

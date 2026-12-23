@@ -238,6 +238,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从工作区 age 条目部署 `~/.git-credentials`。 |
 | [`dev/js`](./builtin/modules/dev/js.md) | `scope :system`。通过 pacman 安装 Node.js、npm、TypeScript 及开发工具。`bun: true` 加装 Bun，`package: nil` 跳过全部安装。 |
 | [`dev/rust`](./builtin/modules/dev/rust.md) | `scope :user`。用 `default_toolchain:` 和 `toolchains:` 指定默认版本及各版本的组件与编译目标。默认使用清华 TUNA，`manage_cargo: false` 保留用户的 Cargo 配置。 |
+| [`editor/neovim`](./builtin/modules/editor/neovim.md) | `scope :system`。安装 Neovim，`vi_alias:` 和 `vim_alias:` 默认启用，可单独关闭。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | `scope :system`。通过 `caddy.host` 或现有 Caddyfile 管理站点，复用软件包提供的服务。 |
 | [`network/dae`](./builtin/modules/network/dae.md) | `scope :system`。绑定 WAN 或 LAN 接口，通过 age 节点与 HTTPS 订阅提供透明代理。支持 DNS、原生分流规则及自动更新的内置 Geo 数据。 |
 | [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | `scope :system`。按名称合并 Cloudflare 更新条目，支持 A、AAAA 和age Token。 |

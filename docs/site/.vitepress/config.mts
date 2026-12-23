@@ -56,6 +56,7 @@ export default defineConfig({
               { text: 'dev/git', link: '/builtin/modules/dev/git' },
               { text: 'dev/js', link: '/builtin/modules/dev/js' },
               { text: 'dev/rust', link: '/builtin/modules/dev/rust' },
+              { text: 'editor/neovim', link: '/builtin/modules/editor/neovim' },
               { text: 'network/caddy', link: '/builtin/modules/network/caddy' },
               { text: 'network/dae', link: '/builtin/modules/network/dae' },
               { text: 'network/ddns-go', link: '/builtin/modules/network/ddns-go' },
