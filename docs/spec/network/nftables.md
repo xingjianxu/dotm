@@ -24,7 +24,7 @@ use_module "network/nftables", role: :host,
 | `input_policy:` | Symbol | `:unmanaged` | `[:gateway]` `:drop` 启用主机入站白名单。`:unmanaged` 由已有输入策略处理。 |
 | `forward_policy:` | Symbol | `:drop` | `[:gateway]` `:drop` 限制 IPv4 转发到已声明 NAT 流量。`:unmanaged` 由已有防火墙处理转发。 |
 | `allow_input:` | Hash | `{}` | **`by_key`** 双栈入站放行规则。网关须启用 `input_policy: :drop`。 |
-| `source_nat:` | Hash | `{}` | **`by_key`** `[:gateway]` 按名称声明 IPv4 出网转换。 |
+| `source_nat:` | Hash | `{}` | **`by_key`** `[:gateway]` 按名称声明接口间 IPv4 转发与源地址转换。 |
 | `port_forward:` | Hash | `{}` | **`by_key`** `[:gateway]` 按名称声明 IPv4 入站端口转发。 |
 | `local_redirect:` | Hash | `{}` | **`by_key`** `[:gateway]` 将发往网关指定 IPv4 地址的流量改写到该地址的另一端口。 |
 | `mss_clamp:` | String / `Array<String>` / nil | `nil` | **`set`** `[:gateway]` 在转发流量进入 `priority mangle` 时，按路由 MTU 双向钳制指定接口上的 TCP MSS。 |
@@ -39,14 +39,19 @@ use_module "network/nftables", role: :host,
 | `interface:` | String / nil | `nil` | 限定入接口。 |
 | `source:` | String / nil | `nil` | 限定 IPv4 或 IPv6 字面地址与可选 CIDR。 |
 
-### 出网转换 `source_nat:`
+### 接口间转发与源地址转换 `source_nat:`
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `in_interface:` | String | **必填** | LAN 入接口。 |
+| `in_interface:` | String | **必填** | 发起连接一侧的入接口。 |
 | `out_interface:` | String | **必填** | 出接口，须与入接口不同。 |
-| `source:` | String | **必填** | 源 IPv4 CIDR。 |
+| `source:` | String / nil | `nil` | 源 IPv4 字面地址或 CIDR。省略或传 `nil` 时匹配任意 IPv4 源地址。 |
+| `destination:` | String / nil | `nil` | 目的 IPv4 字面地址或 CIDR。省略或传 `nil` 时匹配任意 IPv4 目的地址。 |
 | `snat_to:` | String / nil | `nil` | `nil` 使用出接口地址做 masquerade。填入可路由的 IPv4 地址时使用 SNAT。 |
+
+仅指定接口时，规则匹配该方向经路由选中出接口的所有 IPv4 转发流量。两个地址条件同时生效，CIDR 按网络地址规范化，`/0` 匹配任意 IPv4 地址。受管转发链放行匹配的新连接和已建立或关联的回包。允许反向发起新连接需另外声明反向规则。设置 `forward_policy: :unmanaged` 时，转发过滤交给已有防火墙，模块仍生成源地址转换规则。
+
+同一对入、出接口上，两条规则的源地址范围和目的地址范围同时重叠时会报错。任意 IPv4 地址与该维度内的所有范围重叠。
 
 ### 端口转发 `port_forward:`
 
@@ -59,7 +64,7 @@ use_module "network/nftables", role: :host,
 | `to_address:` | String | **必填** | 内部目标的 IPv4 字面地址。 |
 | `to_port:` | Integer / nil | `nil` | 内部目标端口。缺省保留外部端口。 |
 
-命名映射以同键整体覆盖一条规则，以同键 `nil` 撤回继承规则。键名区分合并时的类型和拼写，同名的 String/Symbol 或大小写变体报错。接口名使用 1–15 个 ASCII 字母、数字、`_`、`-` 或 `.`，排除 `.` 和 `..`。网关专属参数在主机角色下显式传入即报错，包括 `nil`。同一对入/出接口上的出网源 CIDR 不得重叠。同一入接口、协议和外部端口的转发须使用互不重叠的目的地址匹配，缺省目的地址与该组内任何地址重叠。
+命名映射以同键整体覆盖一条规则，以同键 `nil` 撤回继承规则。键名区分合并时的类型和拼写，同名的 String/Symbol 或大小写变体报错。接口名使用 1–15 个 ASCII 字母、数字、`_`、`-` 或 `.`，排除 `.` 和 `..`。网关专属参数在主机角色下显式传入即报错，包括 `nil`。同一入接口、协议和外部端口的转发须使用互不重叠的目的地址匹配，缺省目的地址与该组内任何地址重叠。
 
 ### 本地端口重定向 `local_redirect:`
 
@@ -110,7 +115,7 @@ use_module "network/nftables", role: :host,
 - 启用 `mss_clamp:` 后，`inet dotm_filter` 包含 `forward_mangle` 链。入站与转发策略均为 `:unmanaged` 时，该表仅含这条链。若仅将转发策略设为 `:unmanaged`，同时保留 `input_policy: :drop`，该表还包含 `input` 和 `input_extra` 链。撤回 `mss_clamp:` 或切换回主机角色后，事务开头的 `destroy table inet dotm_filter` 会一并移除 `forward_mangle`。
 - 本地重定向匹配网关的本地目的地址，对 TCP 或 UDP 按声明改写端口。LAN 入站启用 `input_policy: :drop` 时，须放行改写后的目标端口；若计划撤回重定向，也应核对原目的端口的放行规则。
 - 入站白名单允许回环、已建立及关联连接、ICMP 和 ICMPv6，并丢弃其他未放行的入站流量。需要 DHCP 客户端、管理连接或其他监听端口时，为相应接口和端口声明放行规则。
-- 网关转发白名单只过滤 IPv4。放行已建立及关联流量、匹配出网规则的新连接，以及匹配原始连接和改写后的目标的 DNAT 流量。模块在受管转发模式下用 conntrack 标签位 127 标记自己执行的 DNAT，主机上的其他规则管理器须为 dotm 保留该位。其他 IPv4 新连接默认丢弃。调用方负责 IP 地址、路由和 `net.ipv4.ip_forward`。
+- 网关转发白名单只过滤 IPv4。放行已建立及关联流量、匹配源地址转换规则的新连接，以及匹配原始连接和改写后的目标的 DNAT 流量。模块在受管转发模式下用 conntrack 标签位 127 标记自己执行的 DNAT，主机上的其他规则管理器须为 dotm 保留该位。其他 IPv4 新连接默认丢弃。调用方负责 IP 地址、路由和 `net.ipv4.ip_forward`。
 - 模块加载和重载只操作保留表。停止包单元后保留表仍由内核保留。其他基础链仍会影响数据包结果，现有的 drop 策略也能拦截本模块允许的流量。
 - Arch LiveCD 安装先完成目标根内的软件包事务，再预检并应用配置。包自带配置在预检时已可见，由安装过程按常规规则备份和接管。安装时在隔离的网络命名空间使用 `nft -c` 校验暂存规则，通过后写入配置并持久化启用 `nftables.service`。内建的 `reload_on:` 触发在安装阶段记为跳过，启用的单元开机后按正常顺序加载规则。
 <!-- #endregion validation -->

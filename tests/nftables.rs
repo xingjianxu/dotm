@@ -287,6 +287,108 @@ use_module "network/nftables", role: :gateway, package: nil,
 }
 
 #[test]
+fn source_nat_accepts_interface_pairs_and_disjoint_address_ranges() {
+    let root = TempDir::new().unwrap();
+    let bundle = build(
+        root.path(),
+        r##"
+use_module "network/nftables", role: :gateway,
+  source_nat: {
+    pair: {in_interface: "lan0", out_interface: "ppp0"},
+    office: {in_interface: "lan0", out_interface: "wan0", source: "10.0.0.0/24",
+             destination: "192.0.2.1"},
+    devices: {in_interface: "lan0", out_interface: "wan0", source: "10.0.0.2",
+              destination: "198.51.100.5/24", snat_to: "198.51.100.3"},
+    lab: {in_interface: "lan0", out_interface: "wan0", source: "10.1.0.2",
+          destination: "192.0.2.1"}
+  }
+"##,
+    );
+    let rules = render_blob(&bundle, "file", CONFIG);
+    let pair = r#"iifname "lan0" oifname "ppp0""#;
+    assert!(rules.contains(&format!("{pair} masquerade")), "{rules}");
+    assert!(
+        rules.lines().any(|line| line.contains(pair)
+            && line.contains("meta nfproto ipv4")
+            && line.contains("ct state new accept")),
+        "{rules}"
+    );
+
+    let interfaces = r#"iifname "lan0" oifname "wan0""#;
+    for (source, destination, translation) in [
+        ("10.0.0.0/24", "192.0.2.1", "masquerade"),
+        ("10.0.0.2", "198.51.100.0/24", "snat to 198.51.100.3"),
+        ("10.1.0.2", "192.0.2.1", "masquerade"),
+    ] {
+        for tail in [translation, "ct state new accept"] {
+            assert!(
+                rules.lines().any(|line| line.contains(interfaces)
+                    && line.contains(&format!("ip saddr {source}"))
+                    && line.contains(&format!("ip daddr {destination}"))
+                    && line.ends_with(tail)),
+                "{source} to {destination} with {tail}: {rules}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unmanaged_source_nat_supports_nil_and_withdrawal_by_name() {
+    let root = TempDir::new().unwrap();
+    put(
+        root.path(),
+        "features/firewall.rb",
+        r##"
+use_module "network/nftables", role: :gateway, forward_policy: :unmanaged,
+  source_nat: {
+    retained: {in_interface: "lan0", out_interface: "wan0", source: nil, destination: nil},
+    removed: {in_interface: "lan0", out_interface: "ppp0"}
+  }
+"##,
+    );
+    let bundle = build(
+        root.path(),
+        r##"
+use_feature "firewall"
+use_module "network/nftables", source_nat: {removed: nil}
+"##,
+    );
+    let rules = render_blob(&bundle, "file", CONFIG);
+    assert!(
+        rules.contains(r#"iifname "lan0" oifname "wan0" masquerade"#),
+        "{rules}"
+    );
+    assert!(!rules.contains("ppp0"), "{rules}");
+    assert!(!rules.contains("chain forward {"), "{rules}");
+}
+
+#[test]
+fn source_nat_rejects_overlapping_address_pairs() {
+    let root = TempDir::new().unwrap();
+    for blanket in [
+        "",
+        ", source: '0.0.0.0/0', destination: '0.0.0.0/0'",
+        ", source: '10.0.0.0/24', destination: '192.0.2.0/24'",
+    ] {
+        put(
+            root.path(),
+            "hosts/lab.rb",
+            &format!(
+                r##"
+use_module "network/nftables", role: :gateway, source_nat: {{
+  blanket: {{in_interface: "lan0", out_interface: "wan0"{blanket}}},
+  specific: {{in_interface: "lan0", out_interface: "wan0", source: "10.0.0.2",
+              destination: "192.0.2.1"}}
+}}
+"##
+            ),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains("overlapping source NAT"), "{error}");
+    }
+}
+
+#[test]
 fn rule_maps_merge_by_name_and_extra_rules_follow_structured_rules() {
     let root = TempDir::new().unwrap();
     put(
@@ -475,6 +577,22 @@ fn invalid_rules_are_rejected_during_evaluation() {
         (
             ", role: :gateway, source_nat: {lan: {in_interface: 'lan0', out_interface: 'wan0', source: '2001:db8::/64'}}",
             "IPv4",
+        ),
+        (
+            ", role: :gateway, source_nat: {lan: {in_interface: 'lan0'}}",
+            "out_interface",
+        ),
+        (
+            ", role: :gateway, source_nat: {lan: {in_interface: 'lan0', out_interface: 'lan0'}}",
+            "different",
+        ),
+        (
+            ", role: :gateway, source_nat: {lan: {in_interface: 'lan0', out_interface: 'wan0', destination: '2001:db8::1'}}",
+            "IPv4",
+        ),
+        (
+            ", role: :gateway, source_nat: {lan: {in_interface: 'lan0', out_interface: 'wan0', destination: '192.0.2.0/33'}}",
+            "prefix",
         ),
         (
             ", role: :gateway, source_nat: {lan: {in_interface: 'lan0', out_interface: 'wan0', source: '192.0.2.0/24'}, other: {in_interface: 'lan0', out_interface: 'wan0', source: '192.0.2.128/25'}}",

@@ -38,9 +38,9 @@ protocols = lambda do |value, label|
   validate.enum(value, [:tcp, :udp, :tcp_udp], label)
   value == :tcp_udp ? [:tcp, :udp] : [value]
 end
-address = lambda do |value, label, ipv4: false, cidr: false, require_cidr: false|
+address = lambda do |value, label, ipv4: false, cidr: false|
   unless String === value
-    raise "#{label} must be a literal IP address#{' with a CIDR prefix' if require_cidr}"
+    raise "#{label} must be a literal IP address"
   end
   host, prefix = cidr ? value.split("/", 2) : [value, nil]
   ip = IPAddr.new(validate.ip(host, label))
@@ -51,15 +51,13 @@ address = lambda do |value, label, ipv4: false, cidr: false, require_cidr: false
       raise "#{label} has an invalid CIDR prefix"
     end
     ip.mask(prefix.to_i)
-  elsif require_cidr
-    raise "#{label} requires a CIDR prefix"
   else
     ip
   end
 end
-source_match = lambda do |network, prefix|
+address_match = lambda do |field, network, prefix|
   family = network.ipv4? ? "ip" : "ip6"
-  "#{family} saddr #{network}#{"/#{network.prefix}" if prefix}"
+  "#{family} #{field} #{network}#{"/#{network.prefix}" if prefix}"
 end
 
 input = entries.call(:allow_input).flat_map do |label, raw|
@@ -74,27 +72,37 @@ input = entries.call(:allow_input).flat_map do |label, raw|
   matches << "iifname \"#{interface.call(rule[:interface], "#{label} interface")}\"" unless rule[:interface].nil?
   unless rule[:source].nil?
     source = address.call(rule[:source], "#{label} source", cidr: true)
-    matches << source_match.call(source, rule[:source].include?("/"))
+    matches << address_match.call("saddr", source, rule[:source].include?("/"))
   end
   protocols.call(rule[:protocol], "#{label} protocol").map do |protocol|
     [*matches, "#{protocol} dport #{port_match} accept"].join(" ")
   end
 end
 
+nat_network = lambda do |value, label|
+  next if value.nil?
+
+  network = address.call(value, label, ipv4: true, cidr: true)
+  network unless network.prefix.zero?
+end
 source_nat = entries.call(:source_nat).map do |label, raw|
-  rule = validate.mapping(raw, [:in_interface, :out_interface, :source, :snat_to], label,
-    required: [:in_interface, :out_interface, :source])
+  rule = validate.mapping(raw, [:in_interface, :out_interface, :source, :destination, :snat_to], label,
+    required: [:in_interface, :out_interface])
   ingress = interface.call(rule[:in_interface], "#{label} in_interface")
   egress = interface.call(rule[:out_interface], "#{label} out_interface")
   raise "#{label} requires different in_interface and out_interface values" if ingress == egress
 
-  network = address.call(rule[:source], "#{label} source", ipv4: true, cidr: true, require_cidr: true)
+  source = nat_network.call(rule[:source], "#{label} source")
+  destination = nat_network.call(rule[:destination], "#{label} destination")
   target = address.call(rule[:snat_to], "#{label} snat_to", ipv4: true) unless rule[:snat_to].nil?
-  { label: label, ingress: ingress, egress: egress, network: network, target: target }
+  { label: label, ingress: ingress, egress: egress, source: source, destination: destination, target: target }
+end
+overlap = lambda do |left, right|
+  left.nil? || right.nil? || left.include?(right) || right.include?(left)
 end
 source_nat.group_by { |rule| rule.values_at(:ingress, :egress) }.each_value do |rules|
   rules.combination(2).each do |left, right|
-    if left[:network].include?(right[:network]) || right[:network].include?(left[:network])
+    if overlap.call(left[:source], right[:source]) && overlap.call(left[:destination], right[:destination])
       raise "#{left[:label]} and #{right[:label]} have overlapping source NAT matches"
     end
   end
@@ -172,10 +180,16 @@ postrouting = []
 prerouting = []
 forward = []
 source_nat.each do |rule|
-  match = "iifname \"#{rule[:ingress]}\" oifname \"#{rule[:egress]}\" #{source_match.call(rule[:network], true)}"
+  interfaces = "iifname \"#{rule[:ingress]}\" oifname \"#{rule[:egress]}\""
+  source, destination = rule.values_at(:source, :destination)
+  addresses = []
+  addresses << address_match.call("saddr", source, source.prefix < 32) if source
+  addresses << address_match.call("daddr", destination, destination.prefix < 32) if destination
+  match = [interfaces, *addresses].join(" ")
+  forward_match = addresses.empty? ? "meta nfproto ipv4 #{match}" : match
   translation = rule[:target] ? "snat to #{rule[:target]}" : "masquerade"
   postrouting << "#{match} #{translation}"
-  forward << "#{match} ct state new accept"
+  forward << "#{forward_match} ct state new accept"
 end
 # Conntrack's DNAT status also covers translations performed by other tables.
 dnat_label = 127
