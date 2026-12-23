@@ -81,7 +81,7 @@ impl ProbeReport {
 
 #[derive(Serialize)]
 struct WorkspaceComparison {
-    path: std::path::PathBuf,
+    path: String,
     host_entry: &'static str,
     cache_status: &'static str,
     latest_cached_bundle_sha256: Option<String>,
@@ -213,7 +213,7 @@ fn compare_workspace(
         ("unavailable", None)
     };
     WorkspaceComparison {
-        path: workspace.root.clone(),
+        path: workspace.root.to_string_lossy().into_owned(),
         host_entry,
         cache_status,
         latest_cached_bundle_sha256,
@@ -380,7 +380,7 @@ fn render(out: &mut impl Write, ui: Output, host: &HostReport) -> io::Result<()>
         writeln!(
             out,
             "  工作区 {}，{entry}，{cached}",
-            clean(&workspace.path.to_string_lossy())
+            clean(&workspace.path)
         )?;
     }
     Ok(())

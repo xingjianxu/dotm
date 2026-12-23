@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ReadBindingError, StatePaths, actions, login_shells, migration, table_exists};
 use crate::bundle::is_sha256;
+use crate::target::actions::ActionStatus;
 
 use std::path::{Component, Path};
 
@@ -143,7 +144,9 @@ impl StateFinding {
             Self::LockUnavailable => "无法读取应用锁，数据库快照可能早于正在进行的应用",
             Self::UnsafeLock => "应用锁的类型或属主异常",
             Self::JournalRecovery => "数据库需要恢复上次中断留下的回滚日志",
-            Self::UnsupportedJournal => "数据库采用 WAL 模式，已跳过可能更新共享内存的检查",
+            Self::UnsupportedJournal => {
+                "检测到 WAL 模式或残留的 WAL 侧文件，已跳过可能更新共享内存的检查"
+            }
             Self::Permission => "权限不足，无法读取目标状态",
             Self::Invalid => "目标状态数据库或数据库架构异常",
             Self::Io => "无法读取目标状态",
@@ -246,6 +249,23 @@ impl StatePaths {
                     run.status = "interrupted".to_owned();
                 }
             }
+            // A shared apply lock rules out a live action. As in apply's recovery,
+            // an old running record cannot establish whether its command completed.
+            let queue = snapshot
+                .pending
+                .action_details
+                .iter_mut()
+                .map(|action| &mut action.status);
+            let history = snapshot
+                .latest_failures
+                .iter_mut()
+                .filter(|failure| failure.category == "action")
+                .map(|failure| &mut failure.status);
+            for status in queue.chain(history) {
+                if status == "running" {
+                    *status = ActionStatus::Unknown.as_str().to_owned();
+                }
+            }
         }
         let login_database = login_shells::LoginShellDatabase::new(self);
         match require_rollback_format(&login_database.path) {
@@ -303,7 +323,20 @@ pub(super) fn require_rollback_format(path: &Path) -> Result<(), StateFinding> {
         return Ok(());
     };
     let filename = path.file_name().ok_or(StateFinding::Invalid)?;
-    let anchored = crate::target::descriptor_path(&parent).join(filename);
+    let directory = crate::target::descriptor_path(&parent);
+    // A stale sidecar can make SQLite try WAL shared memory even when the
+    // database header still specifies rollback mode. Do not open SQLite if
+    // either sidecar exists, including a dangling symlink.
+    for suffix in ["-wal", "-shm"] {
+        let mut name = filename.to_os_string();
+        name.push(suffix);
+        match std::fs::symlink_metadata(directory.join(name)) {
+            Ok(_) => return Err(StateFinding::UnsupportedJournal),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(classify_io(error)),
+        }
+    }
+    let anchored = directory.join(filename);
     match std::fs::symlink_metadata(&anchored) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Err(StateFinding::Invalid),

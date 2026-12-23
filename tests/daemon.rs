@@ -1130,10 +1130,8 @@ fn inspect_socket_reports_history_and_pending_counts_with_protected_fields_hidde
     let paths = inspection_paths(temp.path());
     fs::File::create(&paths.apply_lock).unwrap();
     Connection::open(&paths.database).unwrap();
-    {
-        let write_lock = paths.lock_apply().unwrap();
-        paths.initialize_database(&write_lock).unwrap();
-    }
+    let write_lock = paths.lock_apply().unwrap();
+    paths.initialize_database(&write_lock).unwrap();
     let connection = Connection::open(&paths.database).unwrap();
     connection
         .execute("INSERT INTO host_binding VALUES (1, 'lab')", [])
@@ -1151,13 +1149,23 @@ fn inspect_socket_reports_history_and_pending_counts_with_protected_fields_hidde
          INSERT INTO sensitive_paths VALUES ('/etc/protected-dotm-fixture', 'private recipient metadata');
          INSERT INTO pending_withdrawals VALUES ('/etc/public.conf'), ('/etc/protected-dotm-fixture');
          INSERT INTO apply_run_resources VALUES (2, '/etc/protected-dotm-fixture', 'file', 'failed', 'private command evidence');
-         INSERT INTO pending_actions VALUES ('private source evidence', 'root', 'restart', '/etc/public.conf', 'pending');
+         INSERT INTO pending_actions VALUES ('private source evidence', 'root', 'restart', '/etc/public.conf', 'running');
+         INSERT INTO apply_run_actions VALUES (2, 'root', 'restart', '[]', '[\"/etc/public.conf\"]', 'running', NULL);
          INSERT INTO action_write_intents VALUES ('/etc/protected-dotm-fixture', 2, 'private inode evidence');
          INSERT INTO action_watches VALUES (2, 'private source evidence', 'root', 'secret-action', '/etc/protected-dotm-fixture');",
     ).unwrap();
     drop(connection);
     let before = fs::read(&paths.database).unwrap();
     let server = start_inspect_server(&temp, &paths, None, None);
+    let InspectResponse::Status(active) = server.connect().inspect(&status_request()).unwrap()
+    else {
+        panic!("expected status report");
+    };
+    assert_eq!(active.exit_code, 3);
+    assert!(active.state.apply_in_progress);
+    assert!(active.latest_run.is_none());
+    assert!(active.pending.action_details.is_empty());
+    drop(write_lock);
     let InspectResponse::Status(report) = server.connect().inspect(&status_request()).unwrap()
     else {
         panic!("expected status report");
@@ -1177,9 +1185,39 @@ fn inspect_socket_reports_history_and_pending_counts_with_protected_fields_hidde
     assert_eq!(report.pending.withdrawals, 2);
     assert_eq!(report.pending.actions, 2);
     assert_eq!(report.pending.incomplete_intents, 1);
-    assert_eq!(report.latest_failures.len(), 1);
+    assert!(!report.state.apply_in_progress);
+    let actions = &report.pending.action_details;
+    assert_eq!(actions.len(), 2);
+    assert_eq!(
+        actions
+            .iter()
+            .find(|action| !action.watched.sensitive)
+            .unwrap()
+            .status,
+        "unknown",
+    );
+    assert_eq!(
+        actions
+            .iter()
+            .find(|action| action.watched.sensitive)
+            .unwrap()
+            .status,
+        "pending",
+    );
+    assert_eq!(report.latest_failures.len(), 2);
+    let action = report
+        .latest_failures
+        .iter()
+        .find(|failure| failure.category == "action")
+        .unwrap();
+    assert_eq!(action.name.as_deref(), Some("restart"));
+    assert_eq!(action.status, "unknown");
     assert!(
-        report.latest_failures[0]
+        report
+            .latest_failures
+            .iter()
+            .find(|failure| failure.category == "resource")
+            .unwrap()
             .resource
             .as_ref()
             .unwrap()
@@ -1281,6 +1319,72 @@ fn inspect_socket_rejects_wal_without_creating_shared_memory() {
     assert_eq!(before, fs::read(&paths.database).unwrap());
     for name in ["state.db-wal", "state.db-shm"] {
         assert!(!temp.path().join(name).exists());
+    }
+}
+
+#[test]
+fn inspect_socket_rejects_wal_sidecars_on_rollback_databases_without_changing_them() {
+    use std::os::unix::fs::symlink;
+
+    use dotm::target::inspect::InspectResponse;
+    use rusqlite::Connection;
+
+    let temp = TempDir::new().unwrap();
+    let paths = inspection_paths(temp.path());
+    fs::File::create(&paths.apply_lock).unwrap();
+    Connection::open(&paths.database).unwrap();
+    {
+        let write_lock = paths.lock_apply().unwrap();
+        paths.initialize_database(&write_lock).unwrap();
+    }
+    let login_path = temp.path().join("state.db.login-shells");
+    Connection::open(&login_path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE managed_login_shells(name);
+             CREATE TABLE login_shell_intents(name);",
+        )
+        .unwrap();
+
+    let server = start_inspect_server(&temp, &paths, None, None);
+    for database in [&paths.database, &login_path] {
+        let before = fs::read(database).unwrap();
+        assert_eq!(&before[18..20], &[1, 1]);
+        let wal = database.with_file_name(format!(
+            "{}-wal",
+            database.file_name().unwrap().to_string_lossy(),
+        ));
+        let shm = database.with_file_name(format!(
+            "{}-shm",
+            database.file_name().unwrap().to_string_lossy(),
+        ));
+        let residue = [0; 256];
+        fs::write(&wal, residue).unwrap();
+
+        let InspectResponse::Status(report) = server.connect().inspect(&status_request()).unwrap()
+        else {
+            panic!("expected status report");
+        };
+        assert_eq!(report.exit_code, 4);
+        assert!(report.errors.iter().any(|error| error.contains("WAL")));
+        assert_eq!(fs::read(&wal).unwrap(), residue);
+        assert!(!shm.exists());
+        assert_eq!(fs::read(database).unwrap(), before);
+        fs::remove_file(&wal).unwrap();
+
+        let missing = temp.path().join("absent-shm-target");
+        symlink(&missing, &shm).unwrap();
+        let InspectResponse::Status(report) = server.connect().inspect(&status_request()).unwrap()
+        else {
+            panic!("expected status report");
+        };
+        assert_eq!(report.exit_code, 4);
+        assert!(report.errors.iter().any(|error| error.contains("WAL")));
+        assert_eq!(fs::read_link(&shm).unwrap(), missing);
+        assert!(!missing.exists());
+        assert!(!wal.exists());
+        assert_eq!(fs::read(database).unwrap(), before);
+        fs::remove_file(&shm).unwrap();
     }
 }
 

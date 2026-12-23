@@ -76,8 +76,9 @@ with sqlite3.connect(sys.argv[1]) as conn:
                                              ('/etc/public-fixture', 'directory');
         INSERT INTO sensitive_paths VALUES ('/etc/private-name-sentinel', 'fixture');
         INSERT INTO pending_withdrawals VALUES ('/etc/private-name-sentinel'), ('/etc/public-fixture');
-        INSERT INTO pending_actions VALUES ('changed', '', 'fixture-action', '/etc/private-name-sentinel', 'failed');
+        INSERT INTO pending_actions VALUES ('changed', '', 'fixture-action', '/etc/private-name-sentinel', 'running');
         INSERT INTO apply_run_resources VALUES (2, '/etc/private-name-sentinel', 'file', 'failed', 'probe-private-error');
+        INSERT INTO apply_run_actions VALUES (2, '', 'fixture-action', '[]', '[]', 'running', NULL);
         INSERT INTO environment_files VALUES ('/etc/public-fixture', NULL, 'fixture');
     """)
 PY
@@ -92,6 +93,8 @@ jq -e '
     and ([.history[].run_id] == [2, 1])
     and .managed.files == 1 and .managed.directories == 1
     and .pending.withdrawals == 2 and .pending.actions == 1 and .pending.incomplete_intents == 1
+    and any(.pending.action_details[]; .status == "unknown")
+    and any(.latest_failures[]; .category == "action" and .status == "unknown")
 ' "$scratch/initialized.json" >/dev/null
 grep -Fq /etc/public-fixture "$scratch/initialized.json"
 capture implicit-history "$dotm_exe" status --no-workspace --history --json
@@ -146,6 +149,23 @@ jq -e '
     and .hosts[1].exit_code == 1 and any(.hosts[1].errors[]; contains("升级"))
 ' "$scratch/remote.json" >/dev/null
 
+(
+    workspace=$scratch/$'workspace-\xff'
+    displayed=$scratch/$'workspace-\xef\xbf\xbd'
+    mkdir -p "$workspace/hosts"
+    touch "$workspace/hosts/lab.rb"
+    cd "$workspace"
+    capture non-utf8-status "$dotm_exe" status --json
+    expect_code 0 non-utf8-status
+    jq -e --arg path "$displayed" '
+        .hosts[0].workspace | .path == $path and .host_entry == "present"
+    ' "$scratch/non-utf8-status.json" >/dev/null
+    capture non-utf8-doctor "$dotm_exe" doctor --json
+    jq -e --arg path "$displayed" '
+        any(.initiator[]; .id == "initiator.workspace" and .status == "ok" and .detail == $path)
+    ' "$scratch/non-utf8-doctor.json" >/dev/null
+)
+
 capture doctor "$dotm_exe" doctor --json
 jq -e '
     .command == "doctor"
@@ -185,6 +205,16 @@ jq -e 'any(.. | objects; .id == "secrets.identity_match" and .status == "ok")' "
     expect_code 3 busy
     jq -e '.hosts[0].state.apply_in_progress == true and .hosts[0].latest_run == null' "$scratch/busy.json" >/dev/null
 ) 9<"$scratch/run/dotm/apply.lock"
+
+# A leftover WAL sidecar must be rejected without creating shared memory.
+dd if=/dev/zero of="$db-wal" bs=256 count=1 status=none
+wal_before=$(sha256sum "$db" "$db-wal")
+capture stale-wal "$dotm_exe" status --no-workspace --json
+expect_code 4 stale-wal
+jq -e '.hosts[0].errors | any(contains("WAL"))' "$scratch/stale-wal.json" >/dev/null
+test ! -e "$db-shm"
+test "$(sha256sum "$db" "$db-wal")" = "$wal_before"
+rm "$db-wal"
 
 # Spill a SQLite rollback journal, then emulate abrupt process exit.
 python3 - "$db" <<'PYSQL'
