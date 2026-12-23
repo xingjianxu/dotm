@@ -1,3 +1,6 @@
+#[path = "support/build_report.rs"]
+mod build_report;
+
 #[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
@@ -24,7 +27,7 @@ fn build(root: &Path, home: &Path, fail_if_ruby_runs: bool) -> Output {
         .current_dir(root)
         .env("HOME", home)
         .env_remove("XDG_CACHE_HOME")
-        .args(["build", "--host", "lab"]);
+        .args(["build", "--json", "--host", "lab"]);
     if fail_if_ruby_runs {
         command.env("PATH", "");
     }
@@ -37,7 +40,7 @@ fn info(output: Output) -> BundleInfo {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    build_report::single_bundle(&output)
 }
 
 #[test]

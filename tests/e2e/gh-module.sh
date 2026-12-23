@@ -140,13 +140,13 @@ GUEST
 printf '%s\n' gh-fixture-cloud | record 0 seed-cloud secret_set gh.cloud
 build_bundle() {
     local label=$1 path
-    record 0 "$label-build" on_a 'dotm build --host lab'
-    path=$(jq -er '.path' "$out/$label-build.stdout")
+    record 0 "$label-build" on_a 'dotm build --json --host lab'
+    path=$(jq -er '.hosts[0].path' "$out/$label-build.stdout")
     on_a "cat -- $(printf '%q' "$path")" > "$out/$label.bundle"
 }
 
 build_bundle initial
-digest=$(jq -er '.sha256' "$out/initial-build.stdout")
+digest=$(jq -er '.hosts[0].sha256' "$out/initial-build.stdout")
 printf '%s  %s\n' "$digest" "$out/initial.bundle" | sha256sum --check --status
 record 0 a-plan on_a 'dotm plan --json'
 record 0 b-plan on_a 'dotm plan --host lab --json'

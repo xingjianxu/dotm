@@ -63,8 +63,8 @@ RUBY
 
 build_frame() {
     local label=$1 archive
-    record 0 "$label-build" on_a 'dotm build --host lab'
-    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/$label-build.stdout")
+    record 0 "$label-build" on_a 'dotm build --json --host lab'
+    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/$label-build.stdout")
     on_a "cat -- $(printf '%q' "$archive")" > "$out/$label.bundle"
     python3 - "$out/$label-build.stdout" "$out/$label.bundle" > "$out/$label.frame" <<'PYTHON'
 import hashlib
@@ -72,7 +72,7 @@ import json
 import sys
 from pathlib import Path
 
-build = json.loads(Path(sys.argv[1]).read_text())
+build = json.loads(Path(sys.argv[1]).read_text())["hosts"][0]
 payload = Path(sys.argv[2]).read_bytes()
 assert hashlib.sha256(payload).hexdigest() == build["sha256"], build
 header = dict(frame_version=1, expect_sha256=build["sha256"], bundle_size=len(payload), delete_decisions=[])

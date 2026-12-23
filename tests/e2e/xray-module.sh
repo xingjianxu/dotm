@@ -95,8 +95,8 @@ printf '%s\n' "$private_key" | dotm age encrypt secrets/xray.private_key.age
 printf '%s\r\n' "$uuid" | dotm age encrypt secrets/xray.uuid.age
 printf '%s\n' "$public_key" | dotm age encrypt secrets/xray.public_key.age
 
-dotm build --host lab > lab.build
-dotm build --host client > client.build
+dotm build --json --host lab > lab.build
+dotm build --json --host client > client.build
 dotm plan --host lab --json > lab.plan 2> lab.plan.err
 dotm plan --json > client.plan 2> client.plan.err
 if printf '%s\n' "$uuid" "$private_key" "$public_key" |
@@ -119,7 +119,7 @@ from pathlib import Path
 
 out = Path(sys.argv[1])
 for name in ("lab", "client"):
-    built = json.loads((out / f"{name}-build.stdout").read_text())
+    built = json.loads((out / f"{name}-build.stdout").read_text())["hosts"][0]
     plan, = json.loads((out / f"{name}-plan.stdout").read_text())["hosts"]
     assert plan["host"] == name and plan["exit_code"] == 0, plan
     assert plan["bundle_sha256"] == built["sha256"], plan

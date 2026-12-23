@@ -163,9 +163,9 @@ result 0 drop-watch apply_a
 [[ $(sql a 'SELECT COUNT(*) FROM pending_actions') == 0 ]]
 
 manifest five TWO USER-ONE 0o640 blocked "$watch_base" present
-on_a "dotm build > built.json && python -c '
+on_a "dotm build --json > built.json && python -c '
 import json, pathlib
-bundle = json.load(open(\"built.json\"))
+bundle = json.load(open(\"built.json\"))[\"hosts\"][0]
 data = pathlib.Path(bundle[\"path\"]).read_bytes()
 header = dict(frame_version=1, expect_sha256=bundle[\"sha256\"], bundle_size=len(data), delete_decisions=[])
 pathlib.Path(\"request.raw\").write_bytes(json.dumps(header).encode() + b\"\\n\" + data)

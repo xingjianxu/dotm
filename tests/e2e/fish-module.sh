@@ -104,8 +104,8 @@ use_module "shell/fish",
   completions: { fish_fixture_tool: resource_text("completions/fish_fixture_tool.fish") },
   extra_config: ["set -g DOTM_EXTRA ok"]
 RUBY
-record 0 valid-build on_a 'dotm build --host lab'
-digest=$(jq -er .sha256 "$out/valid-build.stdout")
+record 0 valid-build on_a 'dotm build --json --host lab'
+digest=$(jq -er '.hosts[0].sha256' "$out/valid-build.stdout")
 for role in a b; do
     record 0 "$role-first" dotm_target "$role" apply
     jq -e --arg digest "$digest" '.hosts[0].bundle_sha256 == $digest' "$out/$role-first.stdout" >/dev/null
@@ -207,12 +207,12 @@ done
 withdraw() {
     local phase=$1 archive digest size role
     shift
-    record 0 "$phase-build" on_a 'dotm build --host lab'
-    archive=$(jq -er '.path' "$out/$phase-build.stdout")
+    record 0 "$phase-build" on_a 'dotm build --json --host lab'
+    archive=$(jq -er '.hosts[0].path' "$out/$phase-build.stdout")
     on_a "cat -- $(printf '%q' "$archive")" > "$out/$phase.bundle"
     digest=$(sha256sum < "$out/$phase.bundle" | cut -d' ' -f1)
     size=$(wc -c < "$out/$phase.bundle")
-    [[ $digest == "$(jq -er '.sha256' "$out/$phase-build.stdout")" ]]
+    [[ $digest == "$(jq -er '.hosts[0].sha256' "$out/$phase-build.stdout")" ]]
     for role in a b; do
         record 0 "$role-$phase-plan" dotm_target "$role" plan
         jq -ce --arg digest "$digest" --argjson size "$size" --args '

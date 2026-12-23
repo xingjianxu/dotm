@@ -89,8 +89,8 @@ RUBY
 
 build_bundle() {
     local label=$1 path
-    record 0 "$label-build" on_a 'dotm build --host lab'
-    path=$(jq -er '.path' "$out/$label-build.stdout")
+    record 0 "$label-build" on_a 'dotm build --json --host lab'
+    path=$(jq -er '.hosts[0].path' "$out/$label-build.stdout")
     on_a "cat -- $(printf '%q' "$path")" > "$out/$label.bundle"
 }
 
@@ -102,7 +102,7 @@ import json
 import sys
 from pathlib import Path
 
-build = json.loads(Path(sys.argv[1]).read_text())
+build = json.loads(Path(sys.argv[1]).read_text())["hosts"][0]
 bundle = Path(sys.argv[2]).read_bytes()
 digest = hashlib.sha256(bundle).hexdigest()
 assert digest == build["sha256"]
@@ -230,7 +230,7 @@ record 0 a-repeat-apply on_a 'dotm apply --json'
 record 0 b-repeat-apply root_guest b 'dotm apply --bundle - --json' < "$out/valid.frame"
 record 0 a-repeat-plan on_a 'dotm plan --json'
 record 0 b-repeat-plan root_guest b 'dotm plan --bundle - --json' < "$out/valid.frame"
-digest=$(jq -er '.sha256' "$out/valid-build.stdout")
+digest=$(jq -er '.hosts[0].sha256' "$out/valid-build.stdout")
 for role in a b; do
     record 0 "$role-effective" check_config "$role"
     record 0 "$role-credentials" check_credentials "$role"

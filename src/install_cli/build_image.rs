@@ -31,6 +31,7 @@ use super::generate::{
 };
 use super::repository::RepositoryPayload;
 use crate::disk_cli::{self, DiskError, Layout, ScriptSources};
+use crate::runtime::RuntimeContext;
 
 const BUILD_IMAGE_PY: &str = "src/install_cli/build_image.py";
 const EXTRA_OWNED: &[(&str, &str)] = &[
@@ -64,10 +65,10 @@ enum ExecutionMode {
     Daemon(Client),
 }
 
-pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
-    let (workspace, _) = match crate::prepare_build(false) {
+pub(super) fn run(options: BuildImageArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    let (workspace, _) = match crate::prepare_build(false, ctx) {
         Ok(result) => result,
-        Err(error) => return crate::handle_config(Err(error)),
+        Err(error) => return crate::handle_config(Err(error), ctx.color),
     };
     let workspace = fs::canonicalize(workspace)?;
     let reader = bundle::lock_workspace_reader(&workspace)?;
@@ -80,17 +81,14 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
     } = options;
     let host = host.as_str();
     if !super::valid_host_name(host) {
-        crate::output::eprint_error(
-            crate::output::Color::Auto,
-            format!("安装主机名 {host:?} 无效"),
-        );
+        crate::output::eprint_error(ctx.color, format!("安装主机名 {host:?} 无效"));
         return Ok(2);
     }
     let cli_mirror = match mirror {
         Some(value) => match normalize_arch_mirror(&value) {
             Ok(normalized) => Some(normalized),
             Err(message) => {
-                crate::output::eprint_error(crate::output::Color::Auto, message);
+                crate::output::eprint_error(ctx.color, message);
                 return Ok(2);
             }
         },
@@ -98,14 +96,14 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
             Ok(value) => match normalize_arch_mirror(&value) {
                 Ok(normalized) => Some(normalized),
                 Err(message) => {
-                    crate::output::eprint_error(crate::output::Color::Auto, message);
+                    crate::output::eprint_error(ctx.color, message);
                     return Ok(2);
                 }
             },
             Err(std::env::VarError::NotPresent) => None,
             Err(std::env::VarError::NotUnicode(_)) => {
                 crate::output::eprint_error(
-                    crate::output::Color::Auto,
+                    ctx.color,
                     "镜像源须为无凭据、无查询参数和片段的 HTTPS 或本地 file:/// pacman 镜像地址",
                 );
                 return Ok(2);
@@ -122,7 +120,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
             "--offline requires a native Arch Linux x86_64 management machine",
             "build-image 需要在原生 Arch Linux x86_64 管理机上运行",
         );
-        crate::output::eprint_error(crate::output::Color::Auto, message);
+        crate::output::eprint_error(ctx.color, message);
         return Ok(1);
     }
     let mode = if nix::unistd::geteuid().is_root() {
@@ -131,7 +129,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         ExecutionMode::Daemon(client)
     } else {
         crate::output::eprint_error(
-            crate::output::Color::Auto,
+            ctx.color,
             "build-image 需要 root 权限，或启用 dotm.socket 并将当前账号加入 dotm 组（也可使用 sudo 运行）",
         );
         return Ok(1);
@@ -164,14 +162,14 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
     let mut evaluated = match disk_cli::evaluate_layout(&workspace, host, Some(DSL), &mut scripts) {
         Ok(evaluated) => evaluated,
         Err(DiskError::Configuration { message, exit_code }) => {
-            crate::output::eprint_error(crate::output::Color::Auto, message);
+            crate::output::eprint_error(ctx.color, message);
             return Ok(exit_code);
         }
         Err(DiskError::Io(error)) => return Err(error),
     };
     let built = match bundle::encode_installation(&workspace, host, &evaluated.disks) {
         Ok(built) => built,
-        Err(error) => return report_bundle_error(error),
+        Err(error) => return report_bundle_error(error, ctx.color),
     };
     io::stderr().lock().write_all(&built.logs)?;
     check_inputs(&workspace, &built, &evaluated)?;
@@ -183,7 +181,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         .clone()
         .expect("install evaluator options");
     if let Err(message) = set_boot_options(&mut install, &built.verified) {
-        crate::output::eprint_error(crate::output::Color::Auto, message);
+        crate::output::eprint_error(ctx.color, message);
         return Ok(2);
     }
     let host_mirror = match install["arch_mirror"].as_str() {
@@ -229,7 +227,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
                 if no_identities {
                     if !secrets.is_empty() {
                         crate::output::eprint_error(
-                            crate::output::Color::Auto,
+                            ctx.color,
                             "当前主机配置引用了敏感密文，构建镜像需要工作区私钥以完成配置应用；请移除 --no-identities",
                         );
                         return Ok(1);
@@ -258,7 +256,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
             };
 
             if embedded_key {
-                crate::output::eprint_warning(crate::output::Color::Auto, IDENTITY_WARNING);
+                crate::output::eprint_warning(ctx.color, IDENTITY_WARNING);
             }
 
             let channel = install["dotm_channel"].as_str().expect("install channel");
@@ -308,7 +306,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
                 if no_identities {
                     if !secrets.is_empty() {
                         crate::output::eprint_error(
-                            crate::output::Color::Auto,
+                            ctx.color,
                             "当前主机配置引用了敏感密文，构建镜像需要工作区私钥以完成配置应用；请移除 --no-identities",
                         );
                         return Ok(1);
@@ -337,7 +335,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
             };
 
             if identity_source != BuildImageIdentitySource::None {
-                crate::output::eprint_warning(crate::output::Color::Auto, IDENTITY_WARNING);
+                crate::output::eprint_warning(ctx.color, IDENTITY_WARNING);
             }
 
             let initial_password_bytes = collect_initial_password_if_needed(&description)?;
@@ -439,7 +437,7 @@ pub(super) fn run(options: BuildImageArgs) -> io::Result<u8> {
         directory.sync_all()?;
     }
 
-    let ui = crate::output::Output::new(crate::output::Color::Auto, false);
+    let ui = crate::output::Output::new(ctx.color, false);
     let mut stdout = io::stdout().lock();
     writeln!(
         stdout,
@@ -593,7 +591,7 @@ pub(super) fn serve(output: &Path) -> io::Result<u8> {
 
     let verified = match bundle::read_verified(&bundle_bytes, &request.bundle_sha256) {
         Ok(verified) => verified,
-        Err(error) => return report_bundle_error(error),
+        Err(error) => return report_bundle_error(error, crate::output::Color::Auto),
     };
     if verified.manifest.host != request.host {
         return Err(io::Error::new(

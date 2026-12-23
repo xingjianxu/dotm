@@ -132,8 +132,8 @@ GUEST
 
 build_bundle() {
     local label=$1 archive
-    record 0 "$label-build" on_a 'dotm build --host lab'
-    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/$label-build.stdout")
+    record 0 "$label-build" on_a 'dotm build --json --host lab'
+    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/$label-build.stdout")
     on_a "cat -- $(printf '%q' "$archive")" > "$out/$label.bundle"
 }
 
@@ -166,7 +166,7 @@ import json
 import sys
 from pathlib import Path
 
-build = json.loads(Path(sys.argv[1]).read_text())
+build = json.loads(Path(sys.argv[1]).read_text())["hosts"][0]
 host, = json.loads(Path(sys.argv[2]).read_text())["hosts"]
 assert host["bundle_sha256"] == build["sha256"], host
 if sys.argv[3] == "changed":

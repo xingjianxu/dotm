@@ -1,3 +1,6 @@
+#[path = "support/build_report.rs"]
+mod build_report;
+
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
@@ -131,12 +134,14 @@ puts File.read('target-report.json')
     .unwrap();
     fs::set_permissions(workspace.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
 
-    let built = run(workspace, &["build", "--host", "lab"]);
+    let built = run(workspace, &["build", "--json", "--host", "lab"]);
     assert!(built.status.success(), "{built:?}");
-    let build: Value = serde_json::from_slice(&built.stdout).unwrap();
+    let report = build_report::report(&built);
+    let build = &report["hosts"][0];
     let mut target = serde_json::json!({
         "schema_version": 1,
         "command": "plan",
+        "exit_code": 0,
         "hosts": [{
             "host": "lab", "status": "complete", "exit_code": 0,
             "bundle_sha256": build["sha256"],
@@ -154,7 +159,17 @@ puts File.read('target-report.json')
         "puts 'mapping log'\nhost 'lab', ip: '192.0.2.20'\n",
     )
     .unwrap();
-    let output = run(workspace, &["plan", "--host", "lab", "--json"]);
+    let output = run(
+        workspace,
+        &[
+            "-C",
+            workspace.to_str().unwrap(),
+            "plan",
+            "-H",
+            "lab",
+            "--json",
+        ],
+    );
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("mapping log"));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -301,11 +316,12 @@ exit code
     )
     .unwrap();
     fs::set_permissions(workspace.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
-    let built = run(workspace, &["build", "--host", "lab"]);
+    let built = run(workspace, &["build", "--json", "--host", "lab"]);
     assert!(built.status.success(), "{built:?}");
-    let build: Value = serde_json::from_slice(&built.stdout).unwrap();
+    let report = build_report::report(&built);
+    let build = &report["hosts"][0];
     let report = serde_json::json!({
-        "schema_version": 1, "command": "apply",
+        "schema_version": 1, "command": "apply", "exit_code": 0,
         "hosts": [{
             "host": "lab", "status": "succeeded", "exit_code": 0,
             "bundle_sha256": build["sha256"],
@@ -479,9 +495,10 @@ fn partial_apply_reports_pending_resources_even_if_their_content_is_unchanged() 
     assert!(!result.contains("应用成功"), "{result}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("fixture: write failed"));
 
-    let built = run(workspace, &["build", "--host", "idle"]);
+    let built = run(workspace, &["build", "--json", "--host", "idle"]);
     assert!(built.status.success(), "{built:?}");
-    let build: Value = serde_json::from_slice(&built.stdout).unwrap();
+    let report = build_report::report(&built);
+    let build = &report["hosts"][0];
     let idle = serde_json::json!({
         "schema_version": 1, "command": "apply",
         "hosts": [{
@@ -522,7 +539,7 @@ fn batch_obeys_jobs_and_reports_hosts_in_request_order() {
             "# empty\n",
         )
         .unwrap();
-        let built = run(workspace, &["build", "--host", host]);
+        let built = run(workspace, &["build", "--json", "--host", host]);
         assert!(built.status.success(), "{built:?}");
         fs::write(workspace.join(format!("{host}.json")), built.stdout).unwrap();
     }
@@ -553,7 +570,7 @@ File.open('workers.lock', 'a+') do |lock|
   File.write('active', File.read('active').to_i - 1)
   File.open('finished', 'a') { |out| out.puts host }
 end
-build = JSON.parse(File.read(host + '.json'))
+build = JSON.parse(File.read(host + '.json'))['hosts'].fetch(0)
 puts JSON.generate(schema_version: 1, command: 'apply', hosts: [
   {host: host, status: 'succeeded', exit_code: 0, bundle_sha256: header['expect_sha256'],
    workspace_fingerprint: build['workspace_fingerprint'], changes: [], delete_candidates: [],
@@ -612,7 +629,7 @@ fn lost_ssh_connection_after_sending_a_bundle_does_not_repeat_apply() {
             "# empty\n",
         )
         .unwrap();
-        let built = run(workspace, &["build", "--host", host]);
+        let built = run(workspace, &["build", "--json", "--host", host]);
         assert!(built.status.success(), "{built:?}");
         fs::write(workspace.join(format!("{host}.json")), built.stdout).unwrap();
     }
@@ -630,7 +647,7 @@ exit 4 if header.nil?
 header = JSON.parse(header)
 STDIN.read
 exit 255 if host == 'node-a'
-build = JSON.parse(File.read(host + '.json'))
+build = JSON.parse(File.read(host + '.json'))['hosts'].fetch(0)
 puts JSON.generate(schema_version: 1, command: 'apply', hosts: [
   {host: host, status: 'succeeded', exit_code: 0, bundle_sha256: header['expect_sha256'],
    workspace_fingerprint: build['workspace_fingerprint'], changes: [], delete_candidates: [],

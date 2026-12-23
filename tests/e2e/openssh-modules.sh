@@ -73,7 +73,7 @@ RUBY
 record 0 seal-private-key on_a 'dotm age encrypt secrets/client-login.age' < "$keys/login"
 record 0 client-manifest on_a 'bash -s' <<'GUEST'
 set -euo pipefail
-bundle=$(dotm build | python -c 'import json,sys; print(json.load(sys.stdin)["path"])')
+bundle=$(dotm build --json | python -c 'import json,sys; print(json.load(sys.stdin)["hosts"][0]["path"])')
 bsdtar -xOf "$bundle" manifest.json
 GUEST
 jq -e '.declarations | any(.[]; .arguments[0] == "~/.ssh/dotm-client"

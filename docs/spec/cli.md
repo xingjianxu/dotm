@@ -10,7 +10,40 @@
 
 根命令提供 `--version` 和 `-V`，输出格式为 `dotm <Cargo 版本> (<完整 Git 提交 ID>)`。提交 ID 是构建二进制时源码检出的 `HEAD`。无法取得提交 ID 时显示 `unknown`。帮助与版本写入标准输出，退出码为 `0`。Clap 可能在识别到帮助或版本选项时提前返回，后续参数可能未校验。
 
-**每次操作以发起端当前工作区为准，包含未提交修改。** 用户既可以在管理机上集中维护多台主机，也可以在目标机上以本机作为发起端独立更新。第一版不提供按历史 Git 提交或快照部署、回滚配置的功能。
+### 全局选项与工作区选择
+
+全局选项可写在子命令前后。缺值或取值无效时返回退出码 `2`。
+
+| 全局选项 | 用途 |
+| --- | --- |
+| `-C, --workspace <目录>` | 显式选定工作区。 |
+| `--color <模式>` | 设置文本报告与诊断的颜色模式。 |
+| `--icons <模式>` | 设置文本报告的标题图标模式。 |
+
+发起端按以下优先级查找工作区。有效目录须包含 `hosts/` 或 `hosts.rb`。
+
+1. 命令行 `-C` 或 `--workspace`。
+2. 非空的环境变量 `DOTM_WORKSPACE`。
+3. 从当前目录向上找到的最近工作区。
+4. 用户配置的 `repo` 绝对路径。
+5. 系统工作区 `/etc/dotm`。
+
+命令行或环境变量显式指定的路径无效时，返回退出码 `2`，停止查找。需要工作区的命令在未找到可用工作区时提示如何指定。Fish 补全使用同一查找顺序。
+
+### 主机选择
+
+多主机命令接受 `-H, --host <名称>`，可重复指定，也可用逗号分隔。空段返回退出码 `2`。按首次指定的顺序去重。`--all` 选择工作区中的全部逻辑主机，与 `-H` 和 `--host` 互斥。单主机命令只接受一个名称。`--all` 按逻辑主机名升序选择。
+
+| 命令 | 省略选择选项 | 指定主机 | 指定 `--all` |
+| --- | --- | --- | --- |
+| `plan`、`apply` | 本机 | 经 SSH 连接指定主机，即使逻辑名称与本机相同 | 经 SSH 连接工作区中的全部主机 |
+| `status`、`doctor` | 探测本机 | 经 SSH 探测指定主机 | 经 SSH 探测工作区中的全部主机 |
+| `build`、`ports` 列表 | 离线选择本机配置 | 离线处理指定主机 | 离线处理工作区中的全部主机 |
+| `check` | 离线检查工作区中的全部主机 | 离线检查指定主机 | 离线检查工作区中的全部主机 |
+| `ports get` | 离线查询本机配置 | 离线查询指定主机 | 不适用 |
+| `diff`、`pull` | 读取本机 | 经 SSH 读取指定主机 | 不适用 |
+
+**每次操作以发起端选中的工作区为准，包含未提交修改。** 用户既可以在管理机上集中维护多台主机，也可以在目标机上以本机作为发起端独立更新。第一版不提供按历史 Git 提交或快照部署、回滚配置的功能。
 
 ```bash
 # 可选：本机要使用的配置名与系统 hostname 不同时，先指定一次
@@ -22,7 +55,7 @@ dotm apply
 
 # 从管理机通过 SSH 部署
 dotm apply --host lab
-dotm apply --host lab --host workstation
+dotm apply -H lab,workstation
 
 # 只想查看变更或只需要构建包时，可单独执行
 dotm plan --host lab
@@ -31,18 +64,18 @@ dotm build --host lab
 
 # 在发起端查看各主机的端口声明
 dotm ports
-dotm ports --host lab --host workstation --json
+dotm ports --all --json
 dotm ports get sshd --host lab
 ```
 
 | 命令或选项 | 行为 |
 |---|---|
-| `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录。省略 `--host` 时按本机配置选择规则构建当前主机。结果包含路径和 SHA-256。 |
-| `check [--host <名称> ...] [--build] [--strict] [--json] [--color <模式>] [--icons <模式>]` | 读取当前工作区并离线检查主机声明及敏感项。默认检查全部逻辑主机，详见[离线检查](#check)。 |
-| `dotm ports [--host <name> ...] [--json] [--color <模式>]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
-| `dotm ports get <name> [--host <name>] [--json]` | 在发起端离线读取指定主机的单个生效端口值。工作区与默认主机的选择规则同 `build`。 |
-| `dotm builtin list [--kind all\|module\|feature] [--scope system\|user] [--filter <关键词>] [--json] [--color <模式>]` | 从已安装的静态目录读取内置单元，按名称排序。可按类型、固有作用域及关键词筛选。 |
-| `dotm builtin info <名称> [--kind module\|feature] [--json] [--color <模式>]` | 查询内置单元的参数、依赖、端口及调用示例。支持裸名及 `builtin/` 前缀。 |
+| `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录。省略主机选择时按本机配置选择规则构建当前主机。结果包含路径和 SHA-256。 |
+| `check [-H <名称> ... \| --all] [--build] [--strict] [--json]` | 读取当前工作区并离线检查主机声明及敏感项。默认检查全部逻辑主机，详见[离线检查](#check)。 |
+| `dotm ports [-H <名称> ... \| --all] [--json]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
+| `dotm ports get <名称> [-H <名称>] [--json]` | 在发起端离线读取指定主机的单个生效端口值。工作区与默认主机的选择规则同 `build`。 |
+| `dotm builtin [list] [--kind all\|module\|feature] [--scope system\|user] [--filter <关键词>] [--json]` | 从已安装的静态目录读取内置单元，按名称排序。可按类型、固有作用域及关键词筛选。 |
+| `dotm builtin info <名称> [--kind module\|feature] [--json]` | 查询内置单元的参数、依赖、端口及调用示例。支持裸名及 `builtin/` 前缀。 |
 | `dotm disk provision <逻辑盘名> --host <名称> [--device <逻辑盘名>=<设备路径>] [--plan]` | 预览或经控制终端确认后重建一块本地整盘，成功后更新已有安装器绑定。`--host` 选择工作区声明。见[本机整盘初始化](disks.md#local-provision)。 |
 | `dotm disk generate --host <名称> [--output <脚本>] [--arch-packages <目录>]` | 从主机声明生成独立的离线 Bash 脚本，默认写到当前目录的 `disk-<名称>.sh`。见[磁盘布局与离线安装](disks.md#disk-entry)。 |
 | `dotm disk prepare-packages --arch-root <目录> --output <目录>` | 为匹配的 Arch 基线准备签名的 Snapper 包集。见[离线软件安装](disks.md#disk-offline-setup)。 |
@@ -51,19 +84,18 @@ dotm ports get sshd --host lab
 | `dotm installer write-image --image <镜像> --ssh <目标> --device <整盘> [--compression zstd\|openssh\|none] [--plan \| --yes]` | 在任意目录通过 SSH 预检或写入远端救援环境中的整盘，默认用 zstd 压缩。见[通过 SSH 写入裸盘镜像](install.md#write-image)。 |
 | `plan` | 在目标端比较声明与实际状态，展示差异、待处理动作及删除候选。可用 `--verbose` 查看声明来源。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
-| `status [--host <名称> ...] [--history [N]] [--no-workspace] [--verbose] [--json] [--color <模式>] [--icons <模式>]` | 查看目标机版本、绑定、部署历史、受管规模及待处理项目。 |
-| `doctor [--host <名称> ...] [--strict] [--json] [--color <模式>] [--icons <模式>]` | 检查发起端依赖和配置以及目标机状态、权限、软件包和密钥。 |
+| `status [-H <名称> ... \| --all] [--history [N]] [--no-workspace] [--verbose] [--json]` | 查看目标机版本、绑定、部署历史、受管规模及待处理项目。 |
+| `doctor [-H <名称> ... \| --all] [--strict] [--json]` | 检查发起端依赖和配置以及目标机状态、权限、软件包和密钥。 |
 | `diff [路径]` | 对比上次成功部署、本次工作区内容与实机文件。支持 `--host <名称>` 和 `--json`。 |
 | `pull [路径]` | 将选定的实机修改写回工作区。除 `diff` 的选项外支持 `--dry-run`、`--delete`、`--allow-shared` 和 `--secret`。见[反向同步](import.md#pull)。 |
-| `config` | 显示 dotm 的有效设置、来源与配置文件路径。用 `set` 或 `unset` 修改指定项。 |
-| `--host <名称>` | `plan` 和 `apply` 省略此选项时操作本机，显式指定时通过 SSH 访问指定主机，即使名称与本机配置名相同。`plan` 和 `apply` 可重复指定多个 host。`build --host <名称>` 仅在发起端构建该主机的配置包。 |
+| `config [--json]` | 显示 dotm 的有效设置、来源与配置文件路径。用 `get` 读取单项，用 `set` 或 `unset` 修改指定项。 |
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
 | `--bundle -` | 目标端从标准输入按两段式帧协议接收控制请求头与完整包，核对整包摘要后，从清单读取逻辑 host，在接收端执行。 |
-| `init <URL> [路径] [--host <名称>] [--aur-user <账号>] [--identity <私钥路径>] [--color <模式>]` | 以调用者权限克隆远程 Git 配置仓库到本地预定位置（默认 `/etc/dotm`）。目标为 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`，拒绝覆盖其他已有内容（返回 `4`），并经 `root` 或 `dotm.socket` 将仓库权限对齐为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。非默认路径克隆后自动将绝对路径写入用户级 `repo` 配置。可选 `--host` / `--aur-user` 写入 `/etc/dotm/.current/config.toml`；可选 `--identity` 在调用者侧解锁并核对仓库 `keys/dotm.pub`（缺少公钥时返回 `2`、不匹配时返回 `4`），以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`。 |
-| `repo status [--fetch] [--json] [--color <模式>]` | 显示配置仓库来源、分支或游离 HEAD、上游、领先与落后的提交数，以及工作区变更和进行中的 Git 操作。默认只读本地 Git 信息。`--fetch` 获取当前分支配置的上游，更新 `FETCH_HEAD` 和匹配的跟踪引用。 |
-| `repo pull [--rebase] [--dry-run] [--json] [--color <模式>]` | 从当前分支配置的 Git 上游同步干净的工作区，默认仅允许快进。`--rebase` 在分叉时重放本地提交。`--dry-run` 获取上游并报告差异，保留索引、工作树和 `HEAD`。 |
-| `repo push [-m\|--message <消息>] [--no-push] [--dry-run] [--color <模式>]` | 沿用工作区查找顺序定位配置仓库（不改动现有 `dotm pull` 语义），自动暂存并提交变更（默认推送到当前分支的上游跟踪分支；系统工作区 `/etc/dotm` 临时传入 `-c safe.directory=<路径>`，写操作附加 `-c core.sharedRepository=group`，不改动全局 Git 配置）。省略 `-m` 时按变更文件生成摘要（如 `dotm: update hosts/lab.rb`、`dotm: update hosts/lab.rb (+1 file)`、`dotm: update hosts/lab.rb (+2 files)`）；空或纯空白消息返回 `2`。始终排除 `.current/`，若索引已跟踪 `.current/` 则拒绝（返回 `4`）；提交前扫描非删除待提交普通文件并拦截疑似明文 age 私钥（`AGE-SECRET-KEY-[PQ-]1...`，报错不回显内容，返回 `4`）；工作区为非 Git 仓库返回 `2`，嵌套在父 Git 仓库子目录、存在未完成合并/变基/拣选、合并冲突、游离 HEAD、未配置上游跟踪分支（推送时）或本地落后于上游时均拒绝并返回 `4`（不做隐式 rebase 或 force push）。工作区干净但本地领先上游时直接推送，完全同步时提示「无需提交或推送」并返回 `0`。`--no-push` 仅本地提交，`--dry-run` 仅预览不修改索引、提交或远端。 |
+| `init <URL> [路径] [--host <名称>] [--aur-user <账号>] [--identity <私钥路径>]` | 以调用者权限克隆远程 Git 配置仓库到本地预定位置（默认 `/etc/dotm`）。目标为 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`，拒绝覆盖其他已有内容（返回 `4`），并经 `root` 或 `dotm.socket` 将仓库权限对齐为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。非默认路径克隆后自动将绝对路径写入用户级 `repo` 配置。可选 `--host` / `--aur-user` 写入 `/etc/dotm/.current/config.toml`；可选 `--identity` 在调用者侧解锁并核对仓库 `keys/dotm.pub`（缺少公钥时返回 `2`、不匹配时返回 `4`），以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`。 |
+| `repo [status] [--fetch] [--json]` | 显示配置仓库来源、分支或游离 HEAD、上游、领先与落后的提交数，以及工作区变更和进行中的 Git 操作。默认只读本地 Git 信息。`--fetch` 获取当前分支配置的上游，更新 `FETCH_HEAD` 和匹配的跟踪引用。 |
+| `repo pull [--rebase] [--dry-run] [--json]` | 从当前分支配置的 Git 上游同步干净的工作区，默认仅允许快进。`--rebase` 在分叉时重放本地提交。`--dry-run` 获取上游并报告差异，保留索引、工作树和 `HEAD`。 |
+| `repo push [-m\|--message <消息>] [--no-push] [--dry-run] [--json]` | 沿用工作区查找顺序定位配置仓库（不改动现有 `dotm pull` 语义），自动暂存并提交变更（默认推送到当前分支的上游跟踪分支；系统工作区 `/etc/dotm` 临时传入 `-c safe.directory=<路径>`，写操作附加 `-c core.sharedRepository=group`，不改动全局 Git 配置）。省略 `-m` 时按变更文件生成摘要（如 `dotm: update hosts/lab.rb`、`dotm: update hosts/lab.rb (+1 file)`、`dotm: update hosts/lab.rb (+2 files)`）；空或纯空白消息返回 `2`。始终排除 `.current/`，若索引已跟踪 `.current/` 则拒绝（返回 `4`）；提交前扫描非删除待提交普通文件并拦截疑似明文 age 私钥（`AGE-SECRET-KEY-[PQ-]1...`，报错不回显内容，返回 `4`）；工作区为非 Git 仓库返回 `2`，嵌套在父 Git 仓库子目录、存在未完成合并/变基/拣选、合并冲突、游离 HEAD、未配置上游跟踪分支（推送时）或本地落后于上游时均拒绝并返回 `4`（不做隐式 rebase 或 force push）。工作区干净但本地领先上游时直接推送，完全同步时提示「无需提交或推送」并返回 `0`。`--no-push` 仅本地提交，`--dry-run` 仅预览不修改索引、提交或远端。 |
 | `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
 | `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
 | `key init`、`key public`、`key import <路径>`、`key export <路径>`、`key rotate` | 管理配置仓库的唯一 age 密钥。除 `key public` 外可用 `--identity <路径>` 选择私钥文件，默认使用 `/etc/dotm/.current/age.txt`。见[密钥管理](secrets.md#keys)。 |
@@ -75,11 +107,11 @@ dotm ports get sshd --host lab
 
 ### 终端报告
 
-`plan`、`apply` 和 `ports` 列表默认生成文本报告。`build` 在标准输出连接终端时生成文本报告，显示成功主机的完整缓存路径和 SHA-256。标准输出重定向或接入管道时，`build` 继续按主机输出逐行 JSON。
+`plan`、`apply`、`build` 和 `ports` 列表默认生成文本报告。即使接入管道或重定向，`build` 仍在文本报告中显示成功主机的完整缓存路径和 SHA-256。
 
 `plan` 和 `apply` 的文本报告按主机分组使用简洁中文展示，用符号与色彩区分新增、修改、接管、风险、异常原因和执行状态，默认省略与符号重复的状态词。默认突出变更，将未变资源纳入统计，可用 `--verbose` 展开未变资源、差异详情和声明来源。预览仍须展示首次绑定、备份、删除候选与待处理动作。完整且无需处理任何项目的预览显示 `无变更`。应用通过锁内预检后先刷新预览，再显示实际完成、失败或尚未尝试的结果。失败或不完整的主机在结果末尾内联显示具体原因。多台主机的最终汇总按请求顺序排列。详细模式须遵循同样的敏感信息脱敏规则。`diff` 与 `pull` 同样按主机输出简洁彩色中文差异报告。
 
-上述四条命令接受 `--color <模式>`。模式取值为 `auto`、`always` 或 `never`。每条命令至多指定一次，缺值、未知取值或重复指定返回 `2`。
+颜色模式优先取全局选项 `--color`，其次取用户配置 `color`，两者都省略时使用 `auto`。
 
 | 模式 | 标准输出与标准错误文本 |
 | --- | --- |
@@ -87,7 +119,7 @@ dotm ports get sshd --host lab
 | `always` | 强制启用颜色，适用于支持 ANSI 的分页器或日志查看器。 |
 | `never` | 禁用颜色。 |
 
-`plan`、`apply`、`build`、`check`、`doctor` 和 `status` 接受 `--icons <模式>`，控制标准输出中文本报告的标题图标。资源变更标记与状态文字保留。颜色与图标可独立设置。每条命令至多指定一次，缺值、未知取值或重复指定返回 `2`。
+报告的标题图标优先取全局选项 `--icons`，其次取用户配置 `icons`，两者都省略时使用 `auto`。资源变更标记与状态文字保留。颜色与图标可独立设置。
 
 | 图标模式 | 文本报告 |
 | --- | --- |
@@ -97,17 +129,17 @@ dotm ports get sshd --host lab
 | `ascii` | 使用 ASCII 标记。 |
 | `never` | 省略标题图标。 |
 
-显式指定图标模式时，文本报告重定向后也沿用该模式。窄终端使用缩进布局，保留完整的路径和值。颜色设置只影响文本报告与 `错误:`/`警告:` 诊断。显式 `--json` 始终输出无样式的机器结果，不受 `--color`、`--icons` 或 `--verbose` 影响。`build` 在非终端上的逐行 JSON 遵循同一规则。日志与统一格式的诊断仍走标准错误。`ports get` 默认仍输出一行端口值。
+选择固定图标模式时，文本报告重定向后也沿用该模式。窄终端使用缩进布局，保留完整的路径和值。颜色设置只影响文本报告与 `错误:`/`警告:` 诊断。显式 `--json` 输出一个无样式的 JSON 对象，以换行符结束。颜色、图标和详细模式只改变文本报告。日志和诊断仍走标准错误。`ports get` 默认仍输出一行端口值。
 
 ### Fish 补全
 
 安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。Fish 提示完整的命令和选项名，已输入的唯一前缀也可用于继续补全。
 
-`--host` 和 `config set host` 的候选名称来自按本地设置一节的顺序选中的工作区。主机名查询仅读取本地设置和文件元数据。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。`import --secret` 补全工作区相对密文路径。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收密文路径。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
+`-H`、`--host` 和 `config set host` 的候选名称来自选中的工作区，包含 `-C` 或 `--workspace` 显式指定的位置。主机名查询仅读取本地设置和文件元数据。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。`import --secret` 补全工作区相对密文路径。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收密文路径。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
 
-`dotm ports` 补全子命令 `get`。端口查询的 `--host` 与 `dotm build --host` 均补全本地工作区的逻辑主机名。列表查询可重复补全 `--host`。`build`、`plan`、`apply` 和 `ports` 列表补全 `--json`、`--color` 及三个颜色模式，`plan` 和 `apply` 另补全 `--verbose`。这些选项各补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会触发 Ruby 求值。
+Fish 在各层补全全局选项及颜色、图标模式。多主机命令可在逗号后续补主机名。指定主机后不再提示 `--all`，已选择 `--all` 时不再提示主机选项。
 
-`plan`、`apply`、`build`、`check`、`doctor` 和 `status` 补全 `--icons` 及其五种取值，已指定后不再补全该选项。
+`dotm ports` 补全子命令 `get`。单端口查询的主机选项与 `--json` 各补全一次，输入端口名时不运行 Ruby。`config get`、`config set` 和 `config unset` 补全设置键。
 
 `dotm disk` 补全 `generate` 和 `prepare-packages`。生成命令的 `--host` 查询本地工作区主机名，不运行 Ruby。包集路径与 Arch 基线目录按本机目录补全。
 
@@ -115,13 +147,13 @@ dotm ports get sshd --host lab
 
 `dotm key` 和 `dotm age` 补全子命令。导入及导出私钥时补全本机路径，密钥操作的 `--identity` 也补全本机路径。`age encrypt` 和 `age edit` 补全已有的工作区相对密文路径及其目录。`age decrypt` 的输入路径与三个子命令的文件选项补全本机路径。
 
-`dotm repo` 补全 `status`、`pull` 和 `push`。三个子命令均补全 `--color` 及其三个取值。`status` 另补全 `--fetch` 和 `--json`，`pull` 另补全 `--rebase`、`--dry-run` 和 `--json`，`push` 另补全 `-m`/`--message`、`--no-push`、`--dry-run`。各选项至多补全一次。
+`dotm repo` 补全 `status`、`pull` 和 `push`。默认状态查询与 `status` 补全 `--fetch`、`--json`；`pull` 补全 `--rebase`、`--dry-run`、`--json`；`push` 补全 `-m`/`--message`、`--no-push`、`--dry-run`、`--json`。
 
-`dotm builtin` 补全 `list` 和 `info`。两条命令补全 `--kind`、`--json`、`--color`，各选项至多补全一次。`list` 另补全 `--scope` 与 `--filter`。`info` 从静态目录补全名称，可输入 `builtin/` 前缀。
+`dotm builtin` 补全 `list` 和 `info`。两条命令补全 `--kind` 与 `--json`。默认列表和 `list` 另补全 `--scope` 与 `--filter`。`info` 从静态目录补全名称，可输入 `builtin/` 前缀。
 
 ### dotm 自身的本地设置
 
-第一版提供以下可选设置。程序用 Rust 直接读取 TOML，纯目标机也能读取自己的设置。配置仓库中的主机、feature 和 module 使用 Ruby。默认值足够时，两个 TOML 文件均可省略。
+以下设置均可省略。程序用 Rust 直接读取 TOML，纯目标机也能读取自己的设置。配置仓库中的主机、feature 和 module 使用 Ruby。默认值足够时，两个 TOML 文件均可省略。
 
 | 键 | 写入位置 | 取值与用途 |
 |---|---|---|
@@ -129,8 +161,9 @@ dotm ports get sshd --host lab
 | `aur_user` | 机器级 `/etc/dotm/.current/config.toml` | 本机调用 `paru` 构建 AUR 软件包时使用的非 `root` 账号（可选；未设置时按[软件包管理](system-resources.md#packages)规则回退）。 |
 | `repo` | 当前账号的用户配置 | 配置仓库的绝对路径。在工作区之外运行时，可用此项优先于系统工作区。 |
 | `jobs` | 当前账号的用户配置 | 一次批量操作中同时处理的主机数上限，取正整数，默认 4，设为 1 时依次处理。 |
-
-`plan` 等发起端命令、`config` 和 Fish 主机名补全共用工作区查找顺序。先从当前目录向上选取最近的工作区，再检查用户设置的 `repo`，最后检查 `/etc/dotm`。有效工作区有 `hosts/` 目录或 `hosts.rb` 文件。三处都没有可用工作区时，需要工作区的命令提示进入仓库或设置 `repo`。
+| `color` | 当前账号的用户配置 | 文本颜色模式，取 `auto`、`always` 或 `never`，默认 `auto`。 |
+| `icons` | 当前账号的用户配置 | 报告标题图标模式，取 `auto`、`unicode`、`emoji`、`ascii` 或 `never`，默认 `auto`。 |
+| `confirm` | 当前账号的用户配置 | 保存应用前确认偏好，取 `true` 或 `false`，默认 `false`。交互确认入口随 CLI 重构第三阶段交付。 |
 
 用户配置位于 `$XDG_CONFIG_HOME/dotm/config.toml`，未设置或为空时使用 `~/.config/dotm/config.toml`。每个键有固定归属。读取配置时若发现键写错文件、名称未知或值无效，指出文件和键。部署时特权服务执行目标侧操作，读取配置仓库和用户设置的进程始终使用发起账号。SSH 收包的目标端只需机器级设置。
 
@@ -144,9 +177,18 @@ aur_user = "alice"
 # ~/.config/dotm/config.toml
 repo = "/home/alice/dotfiles"
 jobs = 4
+color = "auto"
+icons = "auto"
+confirm = false
 ```
 
-直接运行 `dotm config` 显示有效值及其来源。`host` 标注手工预设、绑定或系统 hostname。`repo` 显示选中的实际路径，并标注「当前工作区」、用户配置文件路径或「系统工作区」。`dotm config set <键> <值>` 和 `dotm config unset <键>` 按键选择文件，在成功校验后原子保存该项，保留同文件内的其他设置。修改 `/etc/dotm/.current/config.toml` 时，`dotm` 组账号在启用 `dotm.socket` 后可自动通过 `/run/dotm/dotm.sock` 完成写入，否则需要 `root` 权限。用户级设置由当前账号自行维护。
+直接运行 `dotm config` 显示有效值及其来源。`host` 标注手工预设、绑定或系统 hostname。`repo` 显示选中的实际路径及其来源。
+
+`dotm config set <键> <值>` 和 `dotm config unset <键>` 按键选择文件，在成功校验后原子保存该项，保留同文件内的其他设置。修改 `/etc/dotm/.current/config.toml` 时，`dotm` 组账号在启用 `dotm.socket` 后可自动通过 `/run/dotm/dotm.sock` 完成写入，否则需要 `root` 权限。用户级设置由当前账号自行维护。
+
+`dotm config get <键>` 将一个生效值写为一行纯文本，未设置时返回 `1`，未知键返回 `2`。例如 `repo=$(dotm config get repo)`。值可来自当前工作区、有效主机绑定或默认设置。没有选中有效工作区时，`config get repo` 按未设置处理。
+
+`dotm config --json` 的 `command` 为 `"config"`。`settings` 将键映射到 `value` 和 `source`，未设置时两者为 `null`。`files` 给出 `machine` 和 `user` 配置文件路径。`dotm config get <键> --json` 的 `command` 为 `"config_get"`，顶层包含 `key`、`value` 和 `source`。两种查询均包含 `schema_version` 和 `exit_code`。配置无效或键未知时，报告包含 `errors`。
 
 系统文件保存 host 预设，SQLite 保存首次实际应用建立的绑定。`config unset host` 只在应用锁保护下清除 TOML 中的键，不因机器已绑定而拒绝。手工编辑 TOML 后若预设与绑定冲突，`plan` 和 `apply` 报告两个名称并停止。SSH 地址继续由仓库根目录的 `hosts.rb` 管理，默认编辑器沿用 `VISUAL` 和 `EDITOR`。
 
@@ -169,9 +211,9 @@ jobs = 4
 
 ### 目标机状态和环境检查
 
-`status` 和 `doctor` 省略 `--host` 时检查本机。显式指定时按 OpenSSH 别名或 IP 建立非交互连接，可重复指定，按用户 `jobs` 限制并发并保留输入顺序。远程目标需要支持只读探测的 dotm 版本。目标端读取状态库与配置无需 Ruby，按[目标端只读探测](target.md#target-inspection)使用本机特权服务或回退到当前账号权限。
+`status` 和 `doctor` 省略主机选择时检查本机。显式指定主机或使用 `--all` 时，通过非交互 SSH 查询远程目标，按用户 `jobs` 限制并发。工作区的 `hosts.rb` 中有逻辑名对应的 `ip:` 时，用该地址连接并保留别名对应的 SSH 设置。没有对应映射或没有工作区时，可直接使用 OpenSSH 别名或 IP。远程目标需要支持只读探测的 dotm 版本。目标端读取状态库与配置无需 Ruby，按[目标端只读探测](target.md#target-inspection)使用本机特权服务或回退到当前账号权限。
 
-`status` 默认展示最近成功部署和最新应用摘要。指定 `--history` 时再展示最近 5 次应用，也可传入 `1` 至 `100`。`--verbose` 展开最新失败的资源、账号与动作，以及待撤回、待重试条目。敏感路径在报告中脱敏。执行中的应用、过去的失败和待处理项目会在报告中标出，退出码反映此次探测结果。已有工作区时，默认查看主机入口和包缓存最新索引摘要，给出 `in_sync`、`cached_newer`、`no_cache` 或 `unavailable`。`cached_newer` 表示索引中最新缓存摘要与最近成功部署不同。此比较只读取索引与包的存在性。`status` 不运行 Ruby 也不读取受管文件内容，`--no-workspace` 还跳过本机工作区发现和缓存对照。
+`status` 默认展示最近成功部署和最新应用摘要。指定 `--history` 时再展示最近 5 次应用，也可传入 `1` 至 `100`。`--verbose` 展开最新失败的资源、账号与动作，以及待撤回、待重试条目。敏感路径在报告中脱敏。执行中的应用、过去的失败和待处理项目会在报告中标出，退出码反映此次探测结果。已有工作区时，默认查看主机入口和包缓存最新索引摘要，给出 `in_sync`、`cached_newer`、`no_cache` 或 `unavailable`。`cached_newer` 表示索引中最新缓存摘要与最近成功部署不同。此比较只读取索引与包的存在性。本机探测和缓存对照无需 Ruby，也不读取受管文件内容。远程查询需要解析 `hosts.rb` 时，发起端用 Ruby 求值其地址映射。`--no-workspace` 跳过缓存对照。使用 `--all` 时，或在远程查询中显式指定工作区时，仍会读取该工作区中的地址映射。其余场景使用此选项会跳过工作区发现。
 
 `doctor` 在发起端检查用户 TOML、工作区来源、内置文件、Ruby 与 ERB、Git、SSH 和工作区 age 公钥。目标端检查机器 TOML、状态库、组与 socket、绑定、已部署密钥和 Arch 软件包环境。无工作区时跳过工作区专属检查。无 Ruby 或 Git 时，纯目标机默认只报告警告。有工作区时 Ruby 3.2 和 ERB 为必要条件。显式指定远程主机时 SSH 客户端为必要条件。远程身份对照请求仅携带工作区公钥。
 
@@ -201,7 +243,7 @@ jobs = 4
 | 退出码 | 含义 |
 |---|---|
 | `0` | 成功完成（包括 `plan` 完整检查后发现待变更项，或 `apply` 存在“稍后决定”的删除候选但其余操作均成功）。 |
-| `1` | `ports get` 查询的端口未定义、一般运行时失败、I/O 错误或应用阶段写入/动作失败。 |
+| `1` | `ports get` 查询的端口未定义、`config get` 查询的已知配置键未设置、一般运行时失败、I/O 错误或应用阶段写入/动作失败。 |
 | `2` | 命令行参数错误、本地 TOML 配置无效或 Ruby 构建求值错误。 |
 | `3` | 预览不完整（如缺少必需权限、无法读取状态库或无法解开必要密文）。 |
 | `4` | 声明冲突、host 绑定冲突、包校验失败或敏感项授权过期需要 `rekey`。 |
@@ -210,37 +252,40 @@ jobs = 4
 
 所有主机成功时，批量命令返回 `0`。部分或全部失败时，按严重程度返回对应的非零码，并逐台输出结果。
 
-`build --json` 按请求顺序在标准输出为每台成功主机写一行 JSON，每行包含 `host`、`path`、`sha256` 和 `workspace_fingerprint`，并以换行符结束。失败主机的诊断和 Ruby 日志写入标准错误。标准输出未连接终端时，省略 `--json` 也采用此格式。
+`build --json` 在标准输出写入一个 `command: "build"` 的对象，按请求顺序将逐主机结果置于 `hosts`。每项包含 `host`、`status`、`exit_code` 和 `errors`。成功项提供配置包 `path`、`sha256` 和 `workspace_fingerprint`。Ruby 日志写入标准错误。
 
 `plan --json` 与 `apply --json` 在标准输出写入一个 JSON 对象。诊断写入标准错误，交互提示使用发起端终端。
 
 | 层级 | 字段与含义 |
 | --- | --- |
-| 顶层 | `schema_version`、`command` 和按请求顺序排列的 `hosts` 数组 |
+| 顶层 | `schema_version`、`command`、`exit_code` 和按请求顺序排列的 `hosts` 数组 |
 | 主机 | `host`、`status`、`exit_code`、`bundle_sha256`、`workspace_fingerprint`、`changes`、`delete_candidates`、`actions`、`incomplete_reasons`、`errors` |
 | 删除候选 | 最终路径、对象类型、预检指纹、本地修改提示和待决定记录 |
 | 撤回结果 | `apply` 有处置结果时输出 `withdrawal_results` |
 
 `actions` 列出本轮预计执行、待重试或已经执行的动作。每项给出名称、账号（系统动作为 `null`）、状态、路径、超时秒数和声明来源。预览中的路径来自内容差异或已登记触发，应用结果中的路径来自实际变化及待重试记录。之前执行中断且未记录结果时显示 `unknown`，明确失败显示 `failed`。
 
-### 配置仓库状态与拉取
+<a id="配置仓库状态与拉取"></a>
 
-`repo status` 和 `repo pull` 要求工作区本身是 Git 仓库根目录。两者均隐藏 `.current/` 下的文件路径，继续使用当前账号的 Git 凭据。默认的 `repo status` 持工作区共享锁，并禁止 Git 刷新索引。`repo status --fetch` 和 `repo pull` 持工作区排他锁。获取上游更新会写入 Git 对象、`FETCH_HEAD` 和匹配的跟踪引用。对 `/etc/dotm`，写入时使用 Git 共享组配置。`repo status --fetch`、`repo pull` 和实际执行的 `repo push` 对齐本次写入且由调用者持有的 Git 元数据权限。`repo pull` 也对齐本次更新的工作树文件权限。
+### 配置仓库状态、拉取与推送
+
+省略子命令的 `dotm repo` 执行 `repo status`，可直接传入 `--fetch` 和 `--json`。`repo status`、`repo pull` 和 `repo push` 均要求工作区本身是 Git 仓库根目录。状态和拉取报告隐藏 `.current/` 下的文件路径，Git 操作使用当前账号的凭据。默认的 `repo status` 持工作区共享锁，并禁止 Git 刷新索引。`repo status --fetch` 和 `repo pull` 持工作区排他锁。获取上游更新会写入 Git 对象、`FETCH_HEAD` 和匹配的跟踪引用。对 `/etc/dotm`，写入时使用 Git 共享组配置。`repo status --fetch`、`repo pull` 和实际执行的 `repo push` 对齐本次写入且由调用者持有的 Git 元数据权限。`repo pull` 也对齐本次更新的工作树文件权限。
 
 `repo status` 发现未提交改动、分叉、正在进行的 Git 操作、跟踪 `.current/` 或疑似明文 age 私钥时仍返回 `0`。它检查工作树的改动文件和 Git 暂存区的普通文件，只报告疑似私钥所在路径。`repo pull` 遇到脏工作区、未完成的 Git 操作、游离 HEAD 或缺少上游时返回 `4`。本地索引、`HEAD` 或将要检出的提交跟踪 `.current/` 时拒绝拉取。变基时也检查待重放提交。快进或变基可能覆盖被 Git 忽略的本地文件时返回 `4`。上游没有新提交时保留本地提交。分叉时，预演报告无法快进，实际拉取须显式使用 `--rebase`。变基冲突返回 `4`，保留 Git 冲突状态以便继续或中止。运行或获取失败返回 `1`，本地权限不足返回 `3`。
 
-两个子命令的 `--json` 均在标准输出写入一个对象，包含 `schema_version: 1`、`command` 和 `exit_code`。运行失败时包含 `error`。成功时包含以下字段。
+三个子命令的 `--json` 均在标准输出写入一个对象，包含 `schema_version: 1`、`command` 和 `exit_code`。运行失败时包含 `error`。
 
 | `command` | 字段与含义 |
 | --- | --- |
-| `repo_status` | `workspace`、`workspace_source`（`cwd`、`user_config` 或 `system`）、`branch`、`detached`、`head`、`upstream`、`ahead`、`behind`、`changes`（`path` 与 `kind`）、`in_progress`（Git 操作标记）、`current_tracked`、`plaintext_age_secret_paths`、`warnings`。无法比较的领先与落后计数为 `null`。 |
+| `repo_status` | `workspace`、`workspace_source`（`cli`、`environment`、`cwd`、`user_config` 或 `system`）、`branch`、`detached`、`head`、`upstream`、`ahead`、`behind`、`changes`（`path` 与 `kind`）、`in_progress`（Git 操作标记）、`current_tracked`、`plaintext_age_secret_paths`、`warnings`。无法比较的领先与落后计数为 `null`。 |
 | `repo_pull` | `workspace`、`branch`、`upstream`、`old_sha`、`new_sha`、拉取前的 `ahead` 和 `behind`、`can_fast_forward`、`commits`（上游新提交数）、`changes`（文件路径）、`affected_hosts`、`dry_run`、`rebase`、`updated`。分叉的预演中，`new_sha` 为 `null`。 |
+| `repo_push` | `workspace`、`branch`、`upstream`、`dry_run`、`no_push`、`commit_sha`、`message`、`changes`（`path` 与 `kind`）、`pushed`、`up_to_date` 和 `error`。创建了提交时，`commit_sha` 保留完整提交 ID，即使随后推送失败。成功时 `error` 为 `null`。 |
 
 <a id="check"></a>
 
 ### `dotm check` 离线检查
 
-`dotm check` 采用通用工作区查找顺序和用户级 `jobs` 设置。默认按逻辑主机名升序检查 `hosts/<名称>.rb` 和 `hosts/<名称>/host.rb` 所代表的所有主机。重复指定 `--host` 可限定求值范围，按首次指定的顺序报告。每台主机在当前账号下按现有 Ruby 规则求值，请在信任的工作区运行。命令本身只读工作区，无需连接目标机、读取目标机状态或写入持久配置包缓存。遇到待恢复的敏感项事务时停止检查，由后续构建操作按事务规则恢复。
+`dotm check` 采用通用工作区查找顺序和用户级 `jobs` 设置。默认和 `--all` 均按逻辑主机名升序检查 `hosts/<名称>.rb` 和 `hosts/<名称>/host.rb` 所代表的所有主机。可用 `-H` 或 `--host` 限定求值范围，按首次指定的顺序报告。每台主机在当前账号下按现有 Ruby 规则求值，请在信任的工作区运行。命令本身只读工作区，无需连接目标机、读取目标机状态或写入持久配置包缓存。遇到待恢复的敏感项事务时停止检查，由后续构建操作按事务规则恢复。
 
 工作区检查报告重复或失效的主机入口、遗留的 `*.dotm-tree.json`、Git 已跟踪的 `.current/` 和疑似明文 age 私钥。没有逻辑主机或 Git 工作区根 `.gitignore` 缺少 `/.current/` 时报告告警。主机检查执行 DSL 校验、统一端口与磁盘校验、软件包冲突校验及可离线判定的文件资源合并。涉及目标账号的实际 UID、GID、家目录和用户服务目录由目标机解析。 `--build` 另在内存中生成并读回完整的配置包，核对归档和 blob 约束。
 
@@ -248,17 +293,17 @@ jobs = 4
 
 `--json` 输出一个以换行结尾的对象，包含 `schema_version: 1`、`command: "check"`、`workspace`、`strict`、`exit_code`、`workspace_checks`、`hosts`、`secrets` 与 `elapsed_ms`。主机条目包括 `host`、`status`、`exit_code`、`ports_count`、`declarations_count`、`warnings` 和 `errors`。Ruby 发出的 `warning:` 诊断归入该主机的 `warnings`。 `secrets` 给出 `total`、`referenced`、`orphans`、`errors`、`orphan_check` 与 `recipient_verification`。
 
-完整检查通过返回 `0`。启用 `--strict` 后告警返回 `1`。运行失败返回 `1`，参数、配置或 Ruby 求值失败返回 `2`，检查权限不足返回 `3`，结构冲突或校验失败返回 `4`。同时出现多个错误时返回其中最大值。Fish 为 `--host` 提供可重复的逻辑主机名补全，并补全 `--build`、`--strict`、`--json`、`--color` 和 `--icons`。
+完整检查通过返回 `0`。启用 `--strict` 后告警返回 `1`。运行失败返回 `1`，参数、配置或 Ruby 求值失败返回 `2`，检查权限不足返回 `3`，结构冲突或校验失败返回 `4`。同时出现多个错误时返回其中最大值。Fish 补全主机名以及 `--all`、`--build`、`--strict` 和 `--json`。
 
 ### `dotm ports` 输出
 
-`ports` 后的首个参数匹配子命令 `get` 时，查询单个端口。`dotm ports --host get` 列出名为 `get` 的主机的端口表。列表查询可重复指定 `--host <name>`，可指定一次 `--color <模式>`。单端口查询需要一个 `<name>`，可与 `--host <name>`、`--json` 交错传入，`--host` 至多一次。两种查询都只接受一次 `--json`。`--host` 的值必须非空，可以以 `--` 开头。
+`ports` 后的首个参数匹配子命令 `get` 时，查询单个端口。`dotm ports --host get` 列出名为 `get` 的主机的端口表。列表查询支持多主机选择，省略选择时使用本机配置。单端口查询需要一个 `<name>`，可与 `--host <name>`、`--json` 交错传入，`--host` 至多一次。两种查询都只接受一次 `--json`。`--host` 的值必须非空，可用 `--host=值` 传入以连字符开头的主机名。
 
-未知选项、非 UTF-8 参数、缺少或多余的参数、空值或重复使用限一次的选项，均在求值前返回 `2`。标准输出为空，标准错误给出两行用法。
+未知选项、非 UTF-8 参数、缺少或多余的参数、空值或重复使用限一次的选项，均在求值前返回 `2`。显式请求 `--json` 时，标准输出为一个对象，包含 `schema_version: 1`、`command`、`exit_code: 2` 和 `errors` 数组。文本模式将诊断写入标准错误。
 
 ```text
-用法: dotm ports [--host <名称> ...] [--json] [--color auto|always|never]
-      dotm ports get <名称> [--host <名称>] [--json]
+用法: dotm ports [-H <名称> ... | --all] [--json]
+      dotm ports get <名称> [-H <名称>] [--json]
 ```
 
 列表查询的文本输出按主机分组。没有条目时显示 `(无端口)`。端口按名称升序展示名称、值、状态和 `path:line` 来源，宽度足够时使用 `名称`、`端口`、`状态`、`来源` 列，否则分行缩进。列表用逗号分隔，范围显示为 `start..end`，共享状态附加 `(共享)`。占用来源有多处或与生效来源不同时，另列占用来源。条目状态见[统一端口表](declarations.md#ports)。
@@ -269,6 +314,7 @@ jobs = 4
 {
   "schema_version": 1,
   "command": "ports",
+  "exit_code": 2,
   "hosts": [
     {
       "host": "lab",
@@ -301,7 +347,7 @@ jobs = 4
 
 #### 单端口查询
 
-`dotm ports get` 的端口名长 1 至 64 个 ASCII 字节，首字符为小写字母，其余字符可以是小写字母、数字或下划线。名称格式错误时，命令在主机求值前将诊断写入标准错误，标准输出为空，退出码为 `2`。
+`dotm ports get` 的端口名长 1 至 64 个 ASCII 字节，首字符为小写字母，其余字符可以是小写字母、数字或下划线。名称格式错误时，在主机求值前返回退出码 `2`。显式请求 `--json` 时输出一个 `command: "ports_get"` 的错误对象，文本模式将诊断写入标准错误。
 
 | 查询结果 | 文本模式输出 | 退出码 |
 | --- | --- | --- |
@@ -309,21 +355,21 @@ jobs = 4
 | 主机求值成功，端口未定义 | 标准输出为空，标准错误显示 `host "<host>": port "<name>" is not defined`。 | `1` |
 | 主机求值失败 | 标准输出为空，诊断写入标准错误。 | 对应的非零退出码，Ruby 求值错误（含端口冲突）为 `2`。 |
 
-`--json` 将查询结果作为单行 JSON 对象写入标准输出，以一个换行符结束。`schema_version` 为 `1`，`command` 为 `"ports get"`，`host` 和 `name` 是所查的逻辑主机名与端口名，`exit_code` 与进程退出码一致。查询成功时，`status` 为 `"ok"`，`port` 与列表中的单个端口条目（`PortEntry`）结构相同，`errors` 为空数组。
+`--json` 将查询结果作为单行 JSON 对象写入标准输出，以一个换行符结束。`schema_version` 为 `1`，`command` 为 `"ports_get"`，`host` 和 `name` 是所查的逻辑主机名与端口名，`exit_code` 与进程退出码一致。查询成功时，`status` 为 `"ok"`，`port` 与列表中的单个端口条目（`PortEntry`）结构相同，`errors` 为空数组。
 
 ```json
-{"schema_version":1,"command":"ports get","host":"lab","name":"sshd","status":"ok","exit_code":0,"port":{"name":"sshd","status":"active","value":{"kind":"single","port":2222},"shared":false,"source":{"path":"ports.rb","line":2},"claims":[{"path":"hosts/lab.rb","line":1}]},"errors":[]}
+{"schema_version":1,"command":"ports_get","host":"lab","name":"sshd","status":"ok","exit_code":0,"port":{"name":"sshd","status":"active","value":{"kind":"single","port":2222},"shared":false,"source":{"path":"ports.rb","line":2},"claims":[{"path":"hosts/lab.rb","line":1}]},"errors":[]}
 ```
 
 两种输出模式都将 Ruby 日志原样写入标准错误。端口未定义或主机求值失败时，JSON 中的 `status` 为 `"error"`，`port` 为 `null`，`errors` 包含诊断。下例查询了未定义的端口 `missing`。
 
 ```json
-{"schema_version":1,"command":"ports get","host":"lab","name":"missing","status":"error","exit_code":1,"port":null,"errors":["host \"lab\": port \"missing\" is not defined"]}
+{"schema_version":1,"command":"ports_get","host":"lab","name":"missing","status":"error","exit_code":1,"port":null,"errors":["host \"lab\": port \"missing\" is not defined"]}
 ```
 
 ### `dotm builtin` 输出
 
-`builtin list` 以名称升序列出内置单元，同名时按类型升序。默认包含两种类型。`--kind`、`--scope` 与 `--filter` 可以同时使用。关键词按名称、摘要或软件包显示名做大小写不敏感的子串匹配。无匹配时返回空列表和退出码 `0`。
+`builtin list` 以名称升序列出内置单元，同名时按类型升序。默认包含两种类型。省略 `list` 时也可直接传入列表选项。`--kind`、`--scope` 与 `--filter` 可以同时使用。关键词按名称、摘要或软件包显示名做大小写不敏感的子串匹配。无匹配时返回空列表和退出码 `0`。
 
 `builtin info` 按名称精确查询。module 和 feature 同名时，传入 `--kind module` 或 `--kind feature` 消歧，否则返回 `2`。目录中没有指定项时返回 `1`。两条命令可在没有配置工作区或 Ruby 的目标机运行。查询 feature 时，如能从当前工作区找到同名 feature，报告工作区覆盖。目录读取失败返回 `1`，权限不足返回 `3`。
 

@@ -47,8 +47,8 @@ use_module "system/users", users: {
   "dotm367locked" => { nopasswd: false }
 }
 RUBY
-/usr/bin/dotm build --host lab > "$work/build.json"
-readarray -t build_info < <(python -c 'import json, sys; d=json.load(sys.stdin); print(d["path"]); print(d["sha256"])' < "$work/build.json")
+/usr/bin/dotm build --json --host lab > "$work/build.json"
+readarray -t build_info < <(python -c 'import json, sys; d=json.load(sys.stdin)["hosts"][0]; print(d["path"]); print(d["sha256"])' < "$work/build.json")
 [[ ${#build_info[@]} == 2 ]]
 mount --bind "$root" "$root"
 mounted=true

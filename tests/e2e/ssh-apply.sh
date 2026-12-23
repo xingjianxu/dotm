@@ -55,8 +55,8 @@ on_a 'mkdir hosts && cat > hosts/lab.rb' <<'RUBY'
 default_user 'alice'
 file '~/.dotm-issue8-config', content: 'from the same package', mode: 0o600
 RUBY
-assert_code 0 a-build on_a 'dotm build --host lab'
-digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' < "$out/a-build.json")
+assert_code 0 a-build on_a 'dotm build --json --host lab'
+digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["hosts"][0]["sha256"])' < "$out/a-build.json")
 assert_code 0 a-preview on_a 'dotm plan --json'
 assert_code 0 a-apply on_a 'dotm apply --json'
 [[ $(value bundle_sha256 < "$out/a-apply.json") == "$digest" ]]
@@ -128,7 +128,7 @@ on_a "sed -i 's/from the same package/pending update/' hosts/lab.rb"
 for scenario in truncated oversized undersized digest; do
     assert_code 4 "b-$scenario" on_a "bash -s -- '$scenario'" <<'A_SCRIPT'
 set -euo pipefail
-archive=$(dotm build --host lab | ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("path")')
+archive=$(dotm build --json --host lab | ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("hosts").fetch(0).fetch("path")')
 ruby -rjson -rdigest - "$archive" "$1" <<'RUBY' | ssh -T -- lab /usr/bin/dotm apply --bundle - --json
 bytes = File.binread(ARGV.fetch(0))
 size = bytes.bytesize

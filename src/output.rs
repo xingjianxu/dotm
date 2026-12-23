@@ -6,7 +6,8 @@ use std::io::{self, IsTerminal, Write};
 use clap::ValueEnum;
 use console::{Style, Term, measure_text_width};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Color {
     #[default]
     Auto,
@@ -15,6 +16,11 @@ pub(crate) enum Color {
 }
 
 impl Color {
+    pub(crate) fn resolve_with_config(cli: Option<Self>, configured: Option<&str>) -> Self {
+        cli.or_else(|| configured.and_then(|value| Self::from_str(value, false).ok()))
+            .unwrap_or_default()
+    }
+
     fn enabled(self, terminal: bool, no_color: Option<OsString>, term: Option<OsString>) -> bool {
         match self {
             Self::Auto => {
@@ -28,7 +34,8 @@ impl Color {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum IconMode {
     #[default]
     Auto,
@@ -39,6 +46,11 @@ pub(crate) enum IconMode {
 }
 
 impl IconMode {
+    pub(crate) fn resolve_with_config(cli: Option<Self>, configured: Option<&str>) -> Self {
+        cli.or_else(|| configured.and_then(|value| Self::from_str(value, false).ok()))
+            .unwrap_or_default()
+    }
+
     fn resolve(self, terminal: bool, term: Option<&OsStr>) -> Self {
         match self {
             Self::Auto if terminal && term != Some(OsStr::new("dumb")) => Self::Unicode,

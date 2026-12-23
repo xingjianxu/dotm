@@ -1,4 +1,3 @@
-use std::env;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -6,13 +5,14 @@ use std::process::{Command, Stdio};
 use clap::Args;
 use dotm::build;
 use dotm::bundle::lock_workspace_preview;
-use dotm::config::{self, ConfigPaths, UserSettings, Workspace, WorkspaceSource};
+use dotm::config::{self, Workspace, WorkspaceSource};
 use dotm::secrets::workspace;
 use dotm::target::inspect::{Check, CheckStatus, InspectMode, InspectRequest, InspectResponse};
 use serde::Serialize;
 
-use crate::inspect_cli::{self, Options, ProbeError, TargetResult};
+use crate::inspect_cli::{self, Options, ProbeError, TargetResult, config_exit_code};
 use crate::output::{HeadingIcon, Output, Tone, clean};
+use crate::runtime::RuntimeContext;
 
 #[derive(Args)]
 pub(super) struct DoctorArgs {
@@ -48,11 +48,12 @@ struct Initiator {
     jobs: usize,
     expected_recipient: Option<String>,
     identity_required: bool,
+    workspace: Result<Option<Workspace>, config::Error>,
 }
 
-pub(super) fn run(args: DoctorArgs) -> io::Result<u8> {
-    let remote = !args.options.hosts.is_empty();
-    let initiator = check_initiator(remote);
+pub(super) fn run(args: DoctorArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    let remote = args.options.remote();
+    let mut initiator = check_initiator(remote, ctx);
     let request = InspectRequest {
         mode: InspectMode::Doctor,
         history_limit: 0,
@@ -60,10 +61,26 @@ pub(super) fn run(args: DoctorArgs) -> io::Result<u8> {
         expected_recipient: initiator.expected_recipient,
         identity_required: initiator.identity_required,
     };
-    let hosts = inspect_cli::inspect_targets(args.options.hosts, initiator.jobs, &request)
-        .into_iter()
-        .map(|target| host_report(target, args.strict))
-        .collect::<Vec<_>>();
+    let hosts = if remote && initiator.workspace.is_err() {
+        Vec::new()
+    } else {
+        let workspace = initiator.workspace.as_ref().ok().and_then(Option::as_ref);
+        match args.options.targets(workspace) {
+            Ok(targets) => inspect_cli::inspect_targets(targets, initiator.jobs, &request)
+                .into_iter()
+                .map(|target| host_report(target, args.strict))
+                .collect(),
+            Err(error) => {
+                initiator.checks.push(check(
+                    "ssh_targets",
+                    CheckStatus::Error,
+                    clean(&error.to_string()),
+                    config_exit_code(&error),
+                ));
+                Vec::new()
+            }
+        }
+    };
     let exit_code = hosts
         .iter()
         .map(|host| host.exit_code)
@@ -81,7 +98,7 @@ pub(super) fn run(args: DoctorArgs) -> io::Result<u8> {
     if args.options.json {
         inspect_cli::write_json(&mut out, &report)?;
     } else {
-        let ui = Output::new(args.options.color, false).with_icons(args.options.icons);
+        let ui = Output::new(ctx.color, false).with_icons(ctx.icons);
         writeln!(out, "{}", ui.heading(HeadingIcon::Doctor, "发起端"))?;
         write_checks(&mut out, ui, &report.initiator)?;
         for host in report.hosts {
@@ -157,8 +174,8 @@ fn check_exit_code(checks: &[Check], strict: bool) -> u8 {
         .unwrap_or(0)
 }
 
-fn check_initiator(remote: bool) -> Initiator {
-    let settings = ConfigPaths::from_environment().and_then(|paths| paths.load_user());
+fn check_initiator(remote: bool, ctx: &RuntimeContext) -> Initiator {
+    let settings = ctx.user_settings();
     let config_check = match &settings {
         Ok(_) => check("config_toml", CheckStatus::Ok, "用户配置可读取", 0),
         Err(error) => check(
@@ -169,12 +186,14 @@ fn check_initiator(remote: bool) -> Initiator {
         ),
     };
     let settings = settings.unwrap_or_default();
-    let workspace = env::current_dir()
-        .map_err(config::Error::Io)
-        .and_then(|cwd| settings.workspace(&cwd));
-    let workspace_check = check_workspace(&settings, workspace.as_ref());
-    let workspace = workspace.as_ref().ok().and_then(Option::as_ref);
-    let (recipient_check, expected_recipient, identity_required) = check_recipient(workspace);
+    let workspace = ctx.workspace(&settings);
+    let repo = settings
+        .repo
+        .as_deref()
+        .filter(|_| !ctx.has_explicit_workspace());
+    let workspace_check = check_workspace(repo, workspace.as_ref());
+    let workspace_ref = workspace.as_ref().ok().and_then(Option::as_ref);
+    let (recipient_check, expected_recipient, identity_required) = check_recipient(workspace_ref);
     let builtin_check = if build::check_builtin_assets().is_ok() {
         check(
             "builtin_assets",
@@ -197,7 +216,7 @@ fn check_initiator(remote: bool) -> Initiator {
         checks: vec![
             config_check,
             workspace_check,
-            check_ruby(workspace.is_some()),
+            check_ruby(workspace_ref.is_some()),
             check_program("git", "git", "--version", false, "请安装 Git"),
             check_program("ssh", "ssh", "-V", remote, "请安装 OpenSSH 客户端"),
             builtin_check,
@@ -206,22 +225,16 @@ fn check_initiator(remote: bool) -> Initiator {
         jobs: settings.jobs(),
         expected_recipient,
         identity_required,
-    }
-}
-
-fn config_exit_code(error: &config::Error) -> u8 {
-    match error {
-        config::Error::Io(error) if error.kind() == io::ErrorKind::PermissionDenied => 3,
-        _ => error.exit_code(),
+        workspace,
     }
 }
 
 fn check_workspace(
-    settings: &UserSettings,
+    repo: Option<&Path>,
     workspace: Result<&Option<Workspace>, &config::Error>,
 ) -> Check {
     let id = "workspace";
-    if let Some(repo) = &settings.repo {
+    if let Some(repo) = repo {
         match config::is_workspace(repo) {
             Ok(true) => {}
             Ok(false) => {
@@ -246,6 +259,8 @@ fn check_workspace(
     match workspace {
         Ok(Some(workspace)) => {
             let source = match workspace.source {
+                WorkspaceSource::CommandLine => "命令行工作区",
+                WorkspaceSource::Environment => "DOTM_WORKSPACE",
                 WorkspaceSource::CurrentDirectory => "当前目录",
                 WorkspaceSource::Config => "用户 repo",
                 WorkspaceSource::Installed => "系统工作区",

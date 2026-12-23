@@ -9,7 +9,7 @@ description: Use when operating dotm to configure an Arch Linux host, author or 
 
 Work from the user's dotm configuration workspace. Check `dotm --version` and `dotm --help` for the installed CLI. The initiator needs Ruby 3.2+ with ERB. A dedicated Arch target receives the built bundle over SSH and needs dotm and OpenSSH, with no Ruby or workspace checkout required. [Installation and deployment](https://xingjianxu.github.io/dotm/usage.html)
 
-Run commands from the configuration root. Inspect the existing host entry, either `hosts/<name>.rb` or `hosts/<name>/host.rb`, and preserve its convention. Confirm the logical host and, for user-scoped resources, the target account. `dotm config` shows effective local settings when workspace or host selection is unclear. For local `plan` and `apply`, omit `--host`. Passing `--host <name>` to either command always uses SSH, even when that name matches the local host. [Workspace layout and host selection](https://xingjianxu.github.io/dotm/usage.html)
+Run commands from the configuration root or choose it with `-C <dir>`. A nonempty `DOTM_WORKSPACE` applies when `-C` is absent. Inspect the existing host entry, either `hosts/<name>.rb` or `hosts/<name>/host.rb`, and preserve its convention. Confirm the logical host and, for user-scoped resources, the target account. `dotm config` shows effective local settings and their sources. Use `dotm config get repo` for the selected workspace path. For local `plan` and `apply`, omit host selection. Selecting hosts with `-H`, `--host` or `--all` uses SSH, even when a selected name matches the local host. [Workspace layout and host selection](https://xingjianxu.github.io/dotm/usage.html)
 
 ## Write the Ruby declaration
 
@@ -33,7 +33,7 @@ Before applying over a hand-edited file, inspect it with `dotm diff --json '/abs
 
 ## Build, preview, and deploy
 
-- For an offline check, run `dotm build --host <name>` or `dotm build` for the local host selection. `build --host` selects a configuration without connecting. A successful build validates Ruby evaluation and bundle creation. Use `plan` for checks against live target state.
+- For an offline check, run `dotm build --host <name>` or `dotm build` for the local host selection. `build -H lab,workstation` selects several configurations offline, and `build --all --json` returns one JSON object with the results in `hosts`. `dotm check` checks all hosts offline by default. A successful build validates Ruby evaluation and bundle creation. Use `plan` for checks against live target state.
 - For a remote preview, run `dotm plan --host <name> --json`. For a local preview, run `dotm plan --json`. Privileged previews use `dotm.socket` on the target. Check that the socket is active and the executing account belongs to the target's `dotm` group. Exit code `3` indicates an incomplete preview. Use the host's `incomplete_reasons` to diagnose it.
 - Report each host's `changes`, `actions`, `delete_candidates`, and any `incomplete_reasons` or `errors`. Read the per-host `status` and `exit_code` as well as the command's exit status. Exit code `0` means the preview completed, including when changes are pending. JSON goes to stdout and diagnostics to stderr.
 - For a preview request, stop at `plan`. When deployment is part of the user's request, run `dotm apply --json` with the same target selection and required privileges after reviewing the preview. `apply` recomputes the plan on the target. Then preview again to check the resulting state and report any pending withdrawal decisions.

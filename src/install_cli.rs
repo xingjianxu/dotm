@@ -1,10 +1,10 @@
 use std::io;
 use std::path::PathBuf;
 
-use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, Subcommand};
 
-use crate::cli::{nonempty_without_dash, path_without_dash};
+use crate::cli::{nonempty_without_dash, path_without_dash, single_host};
+use crate::runtime::RuntimeContext;
 
 mod build_image;
 mod generate;
@@ -24,7 +24,7 @@ pub(super) enum InstallerCommand {
 #[derive(Args)]
 pub(super) struct InstallArgs {
     /// 选择要构建安装器的逻辑主机名
-    #[arg(long, value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    #[arg(short = 'H', long, value_name = "NAME", allow_hyphen_values = true, value_parser = single_host)]
     host: String,
     /// 指定输出路径（默认为 install-<name>.sh）
     #[arg(long, value_name = "FILE", value_parser = path_without_dash())]
@@ -46,7 +46,7 @@ pub(super) struct InstallArgs {
 #[derive(Args)]
 pub(super) struct BuildImageArgs {
     /// 选择要构建裸盘镜像的逻辑主机名
-    #[arg(long, value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+    #[arg(short = 'H', long, value_name = "NAME", allow_hyphen_values = true, value_parser = single_host)]
     host: String,
     /// 指定输出镜像路径（默认为 install-<name>.raw）
     #[arg(long, value_name = "FILE", value_parser = path_without_dash())]
@@ -62,10 +62,10 @@ pub(super) struct BuildImageArgs {
     identity: Option<PathBuf>,
 }
 
-pub(super) fn run(command: InstallerCommand) -> io::Result<u8> {
+pub(super) fn run(command: InstallerCommand, ctx: &RuntimeContext) -> io::Result<u8> {
     match command {
-        InstallerCommand::Build(options) => generate::run(options),
-        InstallerCommand::BuildImage(options) => build_image::run(options),
+        InstallerCommand::Build(options) => generate::run(options, ctx),
+        InstallerCommand::BuildImage(options) => build_image::run(options, ctx),
         InstallerCommand::WriteImage(options) => write_image::run(options),
     }
 }

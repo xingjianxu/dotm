@@ -60,11 +60,11 @@ step() {
     fi
 }
 
-digest() { jq -er '.sha256' "$out/$1.stdout"; }
-bundle_path() { jq -er '.path' "$out/$1.stdout"; }
+digest() { jq -er '.hosts[0].sha256' "$out/$1.stdout"; }
+bundle_path() { jq -er '.hosts[0].path' "$out/$1.stdout"; }
 plan_digest() { jq -er '.hosts[0].bundle_sha256' "$out/$1.stdout"; }
 stamp() { on_a "stat -c '%i:%y' '$1'"; }
-build() { on_a "XDG_CACHE_HOME=\$PWD/cache ${1:-dotm} build --host ${2:-lab}"; }
+build() { on_a "XDG_CACHE_HOME=\$PWD/cache ${1:-dotm} build --json --host ${2:-lab}"; }
 target_only() {
     remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 }
@@ -86,7 +86,7 @@ initial=$(digest initial)
 bundle=$(bundle_path initial)
 original_stamp=$(stamp "$bundle")
 step 0 symlink-temp on_a 'mkdir private-tmp && ln -s private-tmp symlink-tmp'
-step 0 symlink-temp-build on_a 'TMPDIR=$PWD/symlink-tmp XDG_CACHE_HOME=$PWD/another-cache dotm build --host lab'
+step 0 symlink-temp-build on_a 'TMPDIR=$PWD/symlink-tmp XDG_CACHE_HOME=$PWD/another-cache dotm build --json --host lab'
 [[ $(digest symlink-temp-build) == "$initial" ]]
 step 0 repeated build
 [[ $(digest repeated) == "$initial" && $(stamp "$bundle") == "$original_stamp" ]]
@@ -247,7 +247,7 @@ a_backup=$(remote admin-a "cd '$resources' && sudo -n bash -ec '
     cp -a --parents -- $unused_module $used_asset $evaluator $disk_runtime $install_preflight \"\$backup\"
     printf \"%s\\n\" \"\$backup\"
 '")
-step 0 admin-base root_a 'XDG_CACHE_HOME=$PWD/admin-cache dotm build --host lab'
+step 0 admin-base root_a 'XDG_CACHE_HOME=$PWD/admin-cache dotm build --json --host lab'
 admin_initial=$(digest admin-base)
 admin_path=$(bundle_path admin-base)
 [[ $admin_initial == "$initial" ]]

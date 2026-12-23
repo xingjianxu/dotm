@@ -96,7 +96,7 @@ import json
 import sys
 from pathlib import Path
 
-bundle = json.load(sys.stdin)
+bundle = json.load(sys.stdin)["hosts"][0]
 payload = Path(bundle["path"]).read_bytes()
 decisions = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv) > 1 else []
 header = {
@@ -115,7 +115,7 @@ snapshot() {
 }
 record 0 legacy-extract remote admin-b 'mkdir -p /var/tmp/dotm238-legacy && bsdtar -xf - -C /var/tmp/dotm238-legacy usr/bin/dotm' < "$2"
 record 0 legacy-before snapshot
-record 0 legacy-frame on_a 'dotm build --host lab | python frame.py'
+record 0 legacy-frame on_a 'dotm build --json --host lab | python frame.py'
 record 4 legacy-reject remote admin-b 'sudo -n /var/tmp/dotm238-legacy/usr/bin/dotm apply --bundle - --json' < "$out/legacy-frame.stdout"
 rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject.*
 record 0 legacy-after snapshot
@@ -277,7 +277,7 @@ assert {item["path"] for item in candidates} == set(sys.argv[2:]), candidates
 print(json.dumps([{"path": item["path"], "fingerprint": item["fingerprint"], "action": "delete"} for item in candidates]))
 PY
     on_a 'cat > decisions.json' < "$out/$phase-decisions-$node.json"
-    record 0 "$phase-frame-$node" on_a 'dotm build --host lab | python frame.py decisions.json'
+    record 0 "$phase-frame-$node" on_a 'dotm build --json --host lab | python frame.py decisions.json'
     record 0 "$phase-apply-$node" remote "admin-$node" 'sudo -n dotm apply --bundle - --json' < "$out/$phase-frame-$node.stdout"
 }
 

@@ -73,8 +73,8 @@ apply_withdrawals() {
     local label=$1 archive
     shift
     plan 0 "$label-plan"
-    record 0 "$label-build" on_a 'dotm build --host lab'
-    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/$label-build.stdout")
+    record 0 "$label-build" on_a 'dotm build --json --host lab'
+    archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/$label-build.stdout")
     on_a "cat -- $(printf '%q' "$archive")" > "$out/$label.bundle"
     python3 - "$out/$label-plan.stdout" "$out/$label.bundle" "$@" > "$out/$label.frame" <<'PY'
 import hashlib

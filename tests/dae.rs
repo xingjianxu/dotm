@@ -1,3 +1,6 @@
+#[path = "support/build_report.rs"]
+mod build_report;
+
 #[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
@@ -10,7 +13,7 @@ use std::process::{Command, Output};
 use dotm::build::{
     Declaration, Evaluation, FileData, FileFragment, PortStatus, PortValue, SecretFormat, evaluate,
 };
-use dotm::bundle::{BlobData, BlobFragment, BundleInfo, read_verified};
+use dotm::bundle::{BlobData, BlobFragment, read_verified};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -1007,13 +1010,15 @@ fn cli_build_caches_verified_bundles_and_carries_only_referenced_ciphertext() {
     }
 
     let build = || {
-        let output = dotm(root, &["build", "--host", "lab"]).output().unwrap();
+        let output = dotm(root, &["build", "--json", "--host", "lab"])
+            .output()
+            .unwrap();
         successful(&output);
         for (_, cleartext) in fixtures {
             assert_no_bytes(&output.stdout, cleartext);
             assert_no_bytes(&output.stderr, cleartext);
         }
-        let info = serde_json::from_slice::<BundleInfo>(&output.stdout).unwrap();
+        let info = build_report::single_bundle(&output);
         (info, output.stderr)
     };
     let (first, first_log) = build();
@@ -1090,7 +1095,7 @@ fn cli_build_tracks_geo_asset_updates_and_rechecks_symlinks_on_cache_hits() {
         successful(&output);
         assert_no_bytes(&output.stdout, node);
         assert_no_bytes(&output.stderr, node);
-        let info = serde_json::from_slice::<BundleInfo>(&output.stdout).unwrap();
+        let info = build_report::single_bundle(&output);
         (info, output.stderr)
     };
     let (first, first_log) = build();

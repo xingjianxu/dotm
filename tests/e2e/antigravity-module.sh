@@ -82,8 +82,8 @@ done
 record 0 workspace on_a 'mkdir hosts && cat > hosts/control.rb && cp hosts/control.rb hosts/lab.rb' <<'RUBY'
 use_module "ai/antigravity"
 RUBY
-record 0 build on_a 'dotm build --host control'
-digest=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["sha256"])' < "$out/build.stdout")
+record 0 build on_a 'dotm build --json --host control'
+digest=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["sha256"])' < "$out/build.stdout")
 record 0 local-plan on_a 'dotm plan --json'
 packages local-plan complete antigravity-cli "$digest"
 record 0 local-apply on_a 'dotm apply --json'

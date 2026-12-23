@@ -84,7 +84,7 @@ import json
 import sys
 from pathlib import Path
 
-bundle = json.load(sys.stdin)
+bundle = json.load(sys.stdin)["hosts"][0]
 payload = Path(bundle["path"]).read_bytes()
 header = {"frame_version": 1, "expect_sha256": bundle["sha256"], "bundle_size": len(payload), "delete_decisions": []}
 if len(sys.argv) == 2:
@@ -93,7 +93,7 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + payload)
 PY
 
 record 0 legacy-install remote admin-b 'mkdir -p /var/tmp/dsl66-legacy && bsdtar -xf - -C /var/tmp/dsl66-legacy usr/bin/dotm' < "$2"
-record 0 legacy-frame on_a 'dotm build | python frame.py'
+record 0 legacy-frame on_a 'dotm build --json | python frame.py'
 before=$(root b 'find /etc/systemd/system -name "*dsl66*" -type f -exec sha256sum {} \; | sort; if [[ -f /var/lib/dotm/state/state.db ]]; then sha256sum /var/lib/dotm/state/state.db; fi')
 record 4 legacy-reject remote admin-b 'sudo -n /var/tmp/dsl66-legacy/usr/bin/dotm apply --bundle - --json' < "$out/legacy-frame.stdout"
 rg -q 'unsupported or inconsistent manifest capabilities' "$out"/legacy-reject.*
@@ -172,7 +172,7 @@ assert candidate["path"] == "/etc/systemd/system/dotm-dsl66-vendor.service.d/70-
 print(json.dumps([{"path": candidate["path"], "fingerprint": candidate["fingerprint"], "action": "delete"}]))
 PY
 on_a 'cat > decisions.json' < "$out/decisions.json"
-record 0 withdrawal-frame on_a 'dotm build | python frame.py decisions.json'
+record 0 withdrawal-frame on_a 'dotm build --json | python frame.py decisions.json'
 record 0 withdraw-a remote admin-a 'sudo -n dotm apply --bundle - --json' < "$out/withdrawal-frame.stdout"
 record 0 restored-files-a root a 'test -f /etc/systemd/system/dotm-dsl66-vendor.service.d/50-restart.conf && test ! -e /etc/systemd/system/dotm-dsl66-vendor.service.d/70-command.conf'
 record 0 restart-after-withdraw-a root a 'systemctl restart dotm-dsl66-vendor.service'

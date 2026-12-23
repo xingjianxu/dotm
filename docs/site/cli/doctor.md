@@ -5,13 +5,13 @@
 ## 用法
 
 ```text
-dotm doctor [--host <NAME> ...] [--strict] [--json]
+dotm doctor [-H <NAME> ... | --all] [--strict] [--json]
             [--color auto|always|never] [--icons auto|unicode|emoji|ascii|never]
 ```
 
 ## 功能说明
 
-- 省略 `--host` 时检查本机；显式指定 `--host` 时通过非交互 OpenSSH 检查远程机器（需预先完成 SSH 认证）。
+- 省略主机选择时检查本机。显式指定主机或使用 `--all` 时通过非交互 SSH 检查远程机器，需预先完成 SSH 认证。可用逻辑名读取工作区 `hosts.rb` 中的地址映射，也可用 OpenSSH 别名或 IP。
 - 存在配置工作区时，还会检查工作区公钥作为部署密钥的对照依据。
 - 可在没有 Ruby 和配置仓库的纯目标机上直接运行，此时缺少 Ruby 仅产生警告。
 
@@ -19,7 +19,8 @@ dotm doctor [--host <NAME> ...] [--strict] [--json]
 
 | 选项 | 取值与默认 | 说明 |
 | --- | --- | --- |
-| `--host <NAME>` | 可重复 | 选择要检查的远程 SSH 主机名或地址，可重复指定。 |
+| `-H, --host <NAME>` | 可重复或逗号分隔 | 选择要检查的远程逻辑主机名、SSH 别名或 IP。 |
+| `--all` | 与主机选项互斥 | 通过 SSH 检查工作区中的全部主机。 |
 | `--strict` | 开关 | 存在警告时也返回非零退出码。 |
 | `--json` | 开关 | 输出机器可读 JSON 报告。 |
 | `--color <MODE>` | `auto`（默认）、`always`、`never` | 控制文本报告颜色。 |
@@ -37,7 +38,7 @@ dotm doctor [--host <NAME> ...] [--strict] [--json]
 dotm doctor
 
 # 检查多台远程主机并在有警告时失败
-dotm doctor --host lab --host workstation --strict --json
+dotm doctor --all --strict --json
 ```
 
 ## 相关页面

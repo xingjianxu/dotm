@@ -264,8 +264,8 @@ use_module "system/base", sysctl: {
 }
 RUBY
 preview withdrawal-plan
-record 0 withdrawal-build on_a 'dotm build --host lab'
-archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])' < "$out/withdrawal-build.stdout")
+record 0 withdrawal-build on_a 'dotm build --json --host lab'
+archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"
 python3 - "$out/withdrawal-plan.stdout" "$out/withdrawal.bundle" > "$out/withdrawal.frame" <<'PY'
 import hashlib

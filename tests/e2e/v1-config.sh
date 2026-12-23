@@ -215,8 +215,8 @@ for combination in short-short directory-short directory-directory short-directo
         dotm import '$target/feature-import' '$feature_entry' &&
         cmp original-host.rb '$host_entry' &&
         cmp original-feature.rb '$feature_entry'"
-    step "$combination-build" 0 workspace 'dotm build --host lab'
-    bundle=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])' < "$out/$combination-build.stdout")
+    step "$combination-build" 0 workspace 'dotm build --json --host lab'
+    bundle=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/$combination-build.stdout")
     step "$combination-manifest" 0 workspace "tar --zstd -xOf '$bundle' manifest.json"
     # Direct plan reports the selected entry. Bundle receivers report entry:null
     # and preserve declaration sources from the manifest on both targets.
@@ -240,7 +240,7 @@ out, name, host_entry, feature_entry = Path(sys.argv[1]), *sys.argv[2:]
 def read(label):
     return json.loads((out / f"{name}-{label}.stdout").read_text())
 
-built = read("build")
+built = read("build")["hosts"][0]
 assert built["host"] == "lab", built
 manifest = read("manifest")
 assert manifest["host"] == "lab", manifest
@@ -270,7 +270,7 @@ from pathlib import Path
 import sys
 
 records = Path(sys.argv[1]).glob("*-build.stdout")
-fingerprints = {json.loads(path.read_text())["workspace_fingerprint"] for path in records}
+fingerprints = {json.loads(path.read_text())["hosts"][0]["workspace_fingerprint"] for path in records}
 assert len(fingerprints) == 4, fingerprints
 PYTHON
 

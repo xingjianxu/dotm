@@ -1,3 +1,6 @@
+#[path = "support/build_report.rs"]
+mod build_report;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -68,7 +71,7 @@ fn bundle_info(root: &Path, code: &str) -> BundleInfo {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    build_report::single_bundle(&output)
 }
 
 fn reject(root: &Path, code: &str, diagnostic: &str) {

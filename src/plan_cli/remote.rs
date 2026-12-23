@@ -13,12 +13,13 @@ use dotm::target::Plan;
 use dotm::target::withdrawal::{Candidate, Decisions};
 use dotm::transport::{self, ssh};
 
-use crate::output::{self, IconMode, Output, Tone, clean};
+use crate::output::{self, Color, IconMode, Output, Tone, clean};
+use crate::runtime::RuntimeContext;
 
 use super::render::{self, Phase};
 use super::{
     Options, Outcome, Report, Terminal, current_package, diagnostic, host_report, preview_report,
-    workspace,
+    workspace, write_json,
 };
 
 #[derive(Deserialize)]
@@ -98,25 +99,52 @@ pub(super) fn run(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
     ui: Output,
+    ctx: &RuntimeContext,
 ) -> io::Result<u8> {
     let command = if apply { "apply" } else { "plan" };
-    let multi_host = options.hosts.len() > 1;
-    let workspace = workspace().and_then(|(settings, root)| {
+    let mut selected = options.hosts.explicit_hosts();
+    let workspace = workspace(ctx).and_then(|(settings, root)| {
+        if options.hosts.all {
+            selected = options.hosts.selected(&root)?;
+        }
+        if let Some(name) = selected.iter().find(|name| !ssh::valid_alias(name)) {
+            return Err(dotm::config::Error::Invalid(format!(
+                "{name:?} 不是有效的 OpenSSH 主机别名或 IP 地址"
+            )));
+        }
         let addresses = ssh::addresses(&root, stderr)?;
         let cache = Cache::from_environment().map_err(dotm::config::Error::Io)?;
         Ok((root, addresses, cache, settings.user.jobs()))
     });
+    let err_color = if options.json {
+        Color::Never
+    } else {
+        options.color
+    };
+    if let Err(error) = &workspace
+        && selected.is_empty()
+    {
+        output::write_error(stderr, err_color, diagnostic(error, options.json))?;
+        let mut outcome = Outcome::default();
+        outcome.failure(error.exit_code(), error);
+        if options.json {
+            write_json(stdout, &outcome, apply)?;
+        }
+        return Ok(outcome.exit_code);
+    }
+    let multi_host = selected.len() > 1;
     let mut report = Report {
         schema_version: 1,
+        exit_code: 0,
         command,
         install_id: None,
-        hosts: Vec::with_capacity(options.hosts.len()),
+        hosts: Vec::with_capacity(selected.len()),
         incomplete_reasons: &[],
         errors: &[],
     };
     let results = match workspace {
         Ok((root, addresses, cache, jobs)) => {
-            let hosts = options.hosts.iter().map(|&name| HostRun {
+            let hosts = selected.iter().map(String::as_str).map(|name| HostRun {
                 name,
                 address: addresses.get(name).copied(),
                 diagnostics: Vec::new(),
@@ -136,10 +164,10 @@ pub(super) fn run(
                 },
             )?
         }
-        Err(error) => options
-            .hosts
+        Err(error) => selected
             .iter()
-            .map(|&name| {
+            .map(String::as_str)
+            .map(|name| {
                 (
                     HostRun {
                         name,
@@ -153,7 +181,6 @@ pub(super) fn run(
             })
             .collect(),
     };
-    let mut exit_code = 0;
     for (host, result) in results {
         stderr.write_all(&host.diagnostics)?;
         let name = host.name;
@@ -162,13 +189,13 @@ pub(super) fn run(
             Err((code, reason)) => {
                 output::write_error(
                     stderr,
-                    options.color,
+                    err_color,
                     format!("SSH {}: {}", clean(name), diagnostic(&reason, options.json)),
                 )?;
                 (code, failed_host(name, code, &reason, apply), false)
             }
         };
-        exit_code = exit_code.max(code);
+        report.exit_code = report.exit_code.max(code);
         if options.selector.is_some()
             && let Some(selection) = host.selection
         {
@@ -190,7 +217,7 @@ pub(super) fn run(
     } else if report.hosts.len() > 1 {
         render::summary(stdout, ui, &report.hosts, apply)?;
     }
-    Ok(exit_code)
+    Ok(report.exit_code)
 }
 
 type HostResult = Result<(u8, Value, bool), (u8, String)>;

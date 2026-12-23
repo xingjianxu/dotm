@@ -543,3 +543,60 @@ fn rejects_nested_workspace_non_git_workspace_and_invalid_arguments() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
 }
+
+#[test]
+fn default_repo_status_and_json_push_use_the_explicit_workspace() {
+    let fx = Fixture::new();
+    fs::write(fx.repo.join("hosts/lab.rb"), "# pending\n").unwrap();
+    let dotm = || {
+        let mut dotm = dotm(&fx.xdg);
+        dotm.current_dir(fx.root()).arg("--workspace").arg(&fx.repo);
+        dotm
+    };
+    let status = dotm().args(["repo", "--json"]).output().unwrap();
+    let explicit = dotm()
+        .args(["repo", "--color", "never", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(explicit.status.success(), "{explicit:?}");
+    assert!(status.status.success(), "{status:?}");
+    assert_eq!(status.stdout, explicit.stdout);
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["command"], "repo_status");
+    assert_eq!(report["exit_code"], 0);
+
+    let head_before = git(&fx.repo, &["rev-parse", "HEAD"]);
+    let index_before = fs::read(fx.repo.join(".git/index")).unwrap();
+    let output = dotm()
+        .args([
+            "repo",
+            "push",
+            "--dry-run",
+            "--no-push",
+            "--json",
+            "--color",
+            "always",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.ends_with(b"\n"), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["command"], "repo_push");
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(report["workspace"], fx.repo.to_str().unwrap());
+    assert_eq!(report["branch"], "main");
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(report["no_push"], true);
+    assert_eq!(report["pushed"], false);
+    assert!(report["commit_sha"].is_null());
+    assert!(report["error"].is_null());
+    assert!(
+        report["changes"].to_string().contains("hosts/lab.rb"),
+        "{report}"
+    );
+    assert_eq!(fs::read(fx.repo.join(".git/index")).unwrap(), index_before);
+    assert_eq!(git(&fx.repo, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(git(&fx.bare, &["rev-parse", "main"]), head_before);
+}

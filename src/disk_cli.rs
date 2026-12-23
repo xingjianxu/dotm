@@ -16,6 +16,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
+use crate::cli::single_host;
+use crate::runtime::RuntimeContext;
+
 mod provision;
 mod snapper;
 pub(super) use provision::serve as serve_provision;
@@ -137,7 +140,7 @@ pub(super) enum DiskCommand {
     /// 生成离线磁盘配置脚本
     Generate {
         /// 选择逻辑主机名
-        #[arg(long, value_name = "NAME", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+        #[arg(short = 'H', long, value_name = "NAME", allow_hyphen_values = true, value_parser = single_host)]
         host: String,
         /// 指定输出路径（默认为 disk-<name>.sh）
         #[arg(long, value_name = "FILE", allow_hyphen_values = true)]
@@ -161,7 +164,7 @@ pub(super) enum DiskCommand {
         #[arg(value_name = "DISK", value_parser = NonEmptyStringValueParser::new())]
         disk: String,
         /// 选择本机工作区中的逻辑主机，设备始终在本机解析
-        #[arg(long, value_name = "HOST", allow_hyphen_values = true, value_parser = NonEmptyStringValueParser::new())]
+        #[arg(short = 'H', long, value_name = "HOST", allow_hyphen_values = true, value_parser = single_host)]
         host: String,
         /// 绑定选中的动态盘到本机整盘路径
         #[arg(long, value_name = "DISK=PATH", value_parser = NonEmptyStringValueParser::new())]
@@ -172,14 +175,14 @@ pub(super) enum DiskCommand {
     },
 }
 
-pub(super) fn run(command: DiskCommand) -> io::Result<u8> {
-    let ui = crate::output::Output::new(crate::output::Color::Auto, false);
+pub(super) fn run(command: DiskCommand, ctx: &RuntimeContext) -> io::Result<u8> {
+    let ui = crate::output::Output::new(ctx.color, false);
     match command {
         DiskCommand::Generate {
             host,
             output,
             arch_packages,
-        } => generate(&host, output.as_deref(), arch_packages.as_deref(), ui),
+        } => generate(&host, output.as_deref(), arch_packages.as_deref(), ctx),
         DiskCommand::PreparePackages { arch_root, output } => {
             snapper::prepare(&arch_root, &output)?;
             writeln!(
@@ -195,7 +198,7 @@ pub(super) fn run(command: DiskCommand) -> io::Result<u8> {
             host,
             device,
             plan,
-        } => provision::run(host, disk, device, plan),
+        } => provision::run(host, disk, device, plan, ctx),
     }
 }
 
@@ -203,22 +206,23 @@ fn generate(
     host: &str,
     output: Option<&Path>,
     packages: Option<&Path>,
-    ui: crate::output::Output,
+    ctx: &RuntimeContext,
 ) -> io::Result<u8> {
+    let ui = crate::output::Output::new(ctx.color, false);
     if host.chars().any(char::is_control) {
-        crate::output::eprint_error(crate::output::Color::Auto, "主机名不能包含控制字符");
+        crate::output::eprint_error(ctx.color, "主机名不能包含控制字符");
         return Ok(2);
     }
-    let (workspace, _) = match crate::prepare_build(false) {
+    let (workspace, _) = match crate::prepare_build(false, ctx) {
         Ok(workspace) => workspace,
-        Err(error) => return crate::handle_config(Err(error)),
+        Err(error) => return crate::handle_config(Err(error), ctx.color),
     };
     let _reader = lock_workspace_reader(&workspace)?;
     let mut scripts = ScriptSources::default();
     let layout = match evaluate_layout(&workspace, host, None, &mut scripts) {
         Ok(evaluation) => evaluation.layout,
         Err(DiskError::Configuration { message, exit_code }) => {
-            crate::output::eprint_error(crate::output::Color::Auto, message);
+            crate::output::eprint_error(ctx.color, message);
             return Ok(exit_code);
         }
         Err(DiskError::Io(error)) => return Err(error),
@@ -229,7 +233,7 @@ fn generate(
         (false, Some(path)) => snapper::render(path, scripts.read(SNAPPER)?)?,
         (false, None) => {
             crate::output::eprint_error(
-                crate::output::Color::Auto,
+                ctx.color,
                 format!(
                     "主机 {host:?} 启用了 Snapper；请通过 --arch-packages 提供已准备的软件包集合"
                 ),

@@ -957,7 +957,7 @@ fn ports_cli_json_reports_single_and_multiple_hosts_in_argument_order() {
         let report = json_line(&output.stdout);
         assert_eq!(
             report,
-            json!({"schema_version": 1, "command": "ports", "hosts": hosts})
+            json!({"schema_version": 1, "command": "ports", "exit_code": 0, "hosts": hosts})
         );
     }
 }
@@ -1017,7 +1017,7 @@ fn ports_cli_keeps_evaluating_hosts_after_a_conflict() {
     assert_eq!(output.stderr, b"ruby log\n");
     assert_eq!(
         json_line(&output.stdout),
-        json!({"schema_version": 1, "command": "ports get", "host": "lab", "name": "first",
+        json!({"schema_version": 1, "command": "ports_get", "host": "lab", "name": "first",
                "status": "error", "exit_code": 2, "port": null, "errors": [diagnostic]})
     );
 }
@@ -1057,8 +1057,21 @@ fn ports_cli_rejects_invalid_options_with_its_usage() {
     ] {
         let output = ports_cli(workspace.path(), options);
         assert_eq!(output.status.code(), Some(2), "{options:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        assert_eq!(output.stderr, PORTS_USAGE);
+        if options.contains(&"--json") {
+            let report = json_line(&output.stdout);
+            let command = if options[0] == "get" {
+                "ports_get"
+            } else {
+                "ports"
+            };
+            assert_eq!(report["schema_version"], 1);
+            assert_eq!(report["command"], command);
+            assert_eq!(report["exit_code"], 2);
+            assert!(!report["errors"].as_array().unwrap().is_empty());
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert_eq!(output.stderr, PORTS_USAGE);
+        }
     }
     let invalid = OsStr::from_bytes(b"\xff");
     for args in [
@@ -1077,7 +1090,7 @@ fn ports_cli_rejects_invalid_options_with_its_usage() {
     assert!(!workspace.path().join("evaluated").exists());
 }
 
-const PORTS_USAGE: &[u8] = "用法: dotm ports [--host <名称> ...] [--json] [--color auto|always|never]\n      dotm ports get <名称> [--host <名称>] [--json]\n".as_bytes();
+const PORTS_USAGE: &[u8] = "用法: dotm ports [-H <名称> ... | --all] [--json]\n      dotm ports get <名称> [-H <名称>] [--json]\n".as_bytes();
 
 #[test]
 fn ports_get_rejects_invalid_names_before_evaluating_ruby() {
@@ -1085,13 +1098,14 @@ fn ports_get_rejects_invalid_names_before_evaluating_ruby() {
     for name in [":sshd", "SSHD", "1abc", "a-b", "aé", &"a".repeat(65)] {
         let output = ports_cli(workspace.path(), &["get", "--json", name, "--host", "lab"]);
         assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        assert_eq!(
-            String::from_utf8(output.stderr).unwrap(),
-            format!(
-                "错误: 端口名 {name:?} 无效；须为 1 至 64 个以小写字母开头的 ASCII 小写字母、数字或下划线\n"
-            )
-        );
+        let report = json_line(&output.stdout);
+        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["command"], "ports_get");
+        assert_eq!(report["exit_code"], 2);
+        assert_eq!(report["name"], name);
+        assert_eq!(report["host"], "lab");
+        assert!(report["port"].is_null());
+        assert!(report["errors"][0].as_str().unwrap().contains("端口名"));
     }
     assert!(!workspace.path().join("evaluated").exists());
 }
@@ -1146,7 +1160,7 @@ fn ports_get_reports_the_entry_or_an_undefined_name() {
     assert_eq!(
         json_line(&output.stdout),
         json!({
-            "schema_version": 1, "command": "ports get", "host": "lab", "name": "sshd",
+            "schema_version": 1, "command": "ports_get", "host": "lab", "name": "sshd",
             "status": "ok", "exit_code": 0, "errors": [],
             "port": {"name": "sshd", "status": "active", "shared": false,
                      "value": {"kind": "single", "port": 2222}, "source": {"path": "hosts/lab.rb", "line": 2},
@@ -1168,7 +1182,7 @@ fn ports_get_reports_the_entry_or_an_undefined_name() {
         assert_eq!(
             json_line(&output.stdout),
             json!({
-                "schema_version": 1, "command": "ports get", "host": "lab", "name": name,
+                "schema_version": 1, "command": "ports_get", "host": "lab", "name": name,
                 "status": "error", "exit_code": 1, "port": null,
                 "errors": [format!("主机 \"lab\"：端口 {name:?} 未定义")]
             })

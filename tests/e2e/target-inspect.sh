@@ -8,6 +8,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 export HOME=$scratch/home XDG_CONFIG_HOME=$scratch/config XDG_CACHE_HOME=$scratch/cache
 export DOTM_INSPECT_TEST_EXE=$dotm_exe
+unset DOTM_WORKSPACE
 mkdir -p "$HOME" "$scratch/"{bin,etc/dotm/.current,var-lib/dotm,run/dotm,workspace/hosts}
 chmod 0755 "$scratch/var-lib/dotm"
 chmod 2775 "$scratch/run/dotm"
@@ -124,8 +125,10 @@ if [[ ${1:-} == -V ]]; then
     printf 'OpenSSH fixture\n' >&2
     exit 0
 fi
+argv=("$@")
 while [[ $1 != -- ]]; do shift; done
 host=$2
+printf '%s\n' "${argv[@]}" >"/run/dotm/ssh-$host"
 shift 2
 if [[ $host == old ]]; then
     printf 'error: unrecognized subcommand \x27__inspect\x27\n' >&2
@@ -148,6 +151,26 @@ jq -e '
     and .hosts[0].state.initialized == true
     and .hosts[1].exit_code == 1 and any(.hosts[1].errors[]; contains("升级"))
 ' "$scratch/remote.json" >/dev/null
+
+cat >hosts.rb <<'RUBY'
+host "lab", ip: "192.0.2.10"
+host "ws", ip: "192.0.2.11"
+RUBY
+printf '# fixture\n' >hosts/ws.rb
+capture mapped "$dotm_exe" status -H ws,lab --host ws --json
+expect_code 0 mapped
+jq -e '.command == "status" and .exit_code == 0 and [.hosts[].host] == ["ws", "lab"]' \
+    "$scratch/mapped.json" >/dev/null
+grep -Fx 'HostName=192.0.2.11' "$scratch/run/dotm/ssh-ws"
+grep -Fx 'HostName=192.0.2.10' "$scratch/run/dotm/ssh-lab"
+capture all-remote "$dotm_exe" status --all --json
+expect_code 0 all-remote
+jq -e '[.hosts[].host] == ["lab", "ws"]' "$scratch/all-remote.json" >/dev/null
+
+capture unset-config "$dotm_exe" config get aur_user --json
+expect_code 1 unset-config
+jq -e '.command == "config_get" and .exit_code == 1 and .value == null' \
+    "$scratch/unset-config.json" >/dev/null
 
 (
     workspace=$scratch/$'workspace-\xff'

@@ -12,6 +12,7 @@ use nix::unistd::geteuid;
 
 use crate::cli::{nonempty_without_dash, path_without_dash};
 use crate::output::{self, Color, Output, Tone, clean, pad_right};
+use crate::runtime::RuntimeContext;
 
 #[derive(Args)]
 pub(super) struct InitArgs {
@@ -30,12 +31,9 @@ pub(super) struct InitArgs {
     /// 导入工作区 age 私钥到 /etc/dotm/.current/age.txt
     #[arg(long, value_name = "PATH", value_parser = path_without_dash())]
     pub identity: Option<PathBuf>,
-    /// 设置终端输出颜色
-    #[arg(long, value_enum, default_value = "auto")]
-    pub color: Color,
 }
 
-pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
+pub(super) fn run(args: &InitArgs, ctx: &RuntimeContext) -> io::Result<u8> {
     let mut stderr = io::stderr().lock();
     let target = match &args.path {
         Some(path) if path.is_absolute() => path.clone(),
@@ -46,11 +44,11 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
 
     if is_system {
         if let Err(error) = daemon::init::check_system_workspace_empty(&target) {
-            output::write_error(&mut stderr, args.color, &error)?;
+            output::write_error(&mut stderr, ctx.color, &error)?;
             return Ok(conflict_or_io_code(&error));
         }
     } else if let Err(error) = daemon::init::check_custom_target_empty(&target) {
-        output::write_error(&mut stderr, args.color, &error)?;
+        output::write_error(&mut stderr, ctx.color, &error)?;
         return Ok(conflict_or_io_code(&error));
     }
 
@@ -58,7 +56,7 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
         match management::read_explicit_raw(identity_path) {
             Ok(material) => Some(material),
             Err(error) => {
-                output::write_error(&mut stderr, args.color, &error)?;
+                output::write_error(&mut stderr, ctx.color, &error)?;
                 return Ok(1);
             }
         }
@@ -71,12 +69,12 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
             .prefix("dotm-init-clone-")
             .tempdir()?;
         let clone_dir = staging.path().join("repo");
-        if let Err(code) = run_git_clone(&args.url, &clone_dir, args.color, &mut stderr)? {
+        if let Err(code) = run_git_clone(&args.url, &clone_dir, ctx.color, &mut stderr)? {
             return Ok(code);
         }
         if let Some((recipient, _)) = &identity_material
             && let Err(code) =
-                verify_cloned_recipient(&clone_dir, recipient, args.color, &mut stderr)?
+                verify_cloned_recipient(&clone_dir, recipient, ctx.color, &mut stderr)?
         {
             return Ok(code);
         }
@@ -86,7 +84,7 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
             use std::io::Seek;
             tar_file.seek(io::SeekFrom::Start(0))?;
             if let Err(error) = daemon::init::install_system_workspace_from_tar(tar_file) {
-                output::write_error(&mut stderr, args.color, &error)?;
+                output::write_error(&mut stderr, ctx.color, &error)?;
                 return Ok(conflict_or_io_code(&error));
             }
         } else {
@@ -95,13 +93,13 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
                 Ok(false) => {
                     output::write_error(
                         &mut stderr,
-                        args.color,
+                        ctx.color,
                         format!("写入 {SYSTEM_WORKSPACE} 需要 root 权限；{SOCKET_ACCESS_HINT}"),
                     )?;
                     return Ok(3);
                 }
                 Err(error) => {
-                    output::write_error(&mut stderr, args.color, &error)?;
+                    output::write_error(&mut stderr, ctx.color, &error)?;
                     return Ok(conflict_or_io_code(&error));
                 }
             }
@@ -113,11 +111,11 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
         {
             std::fs::create_dir_all(parent)?;
         }
-        if let Err(code) = run_git_clone(&args.url, &target, args.color, &mut stderr)? {
+        if let Err(code) = run_git_clone(&args.url, &target, ctx.color, &mut stderr)? {
             return Ok(code);
         }
         if let Some((recipient, _)) = &identity_material
-            && let Err(code) = verify_cloned_recipient(&target, recipient, args.color, &mut stderr)?
+            && let Err(code) = verify_cloned_recipient(&target, recipient, ctx.color, &mut stderr)?
         {
             return Ok(code);
         }
@@ -133,7 +131,7 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
         let canonical = std::fs::canonicalize(&installed_path).unwrap_or(installed_path.clone());
         let repo_str = canonical.to_string_lossy().into_owned();
         if let Err(error) = paths.update(&state, "repo", Some(&repo_str)) {
-            output::write_error(&mut stderr, args.color, &error)?;
+            output::write_error(&mut stderr, ctx.color, &error)?;
             return Ok(error.exit_code());
         }
         updated_repo = true;
@@ -141,20 +139,14 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
 
     if let Some(host) = &args.host
         && let Err(code) =
-            apply_machine_setting(&paths, &state, "host", host, args.color, &mut stderr)?
+            apply_machine_setting(&paths, &state, "host", host, ctx.color, &mut stderr)?
     {
         return Ok(code);
     }
 
     if let Some(aur_user) = &args.aur_user
-        && let Err(code) = apply_machine_setting(
-            &paths,
-            &state,
-            "aur_user",
-            aur_user,
-            args.color,
-            &mut stderr,
-        )?
+        && let Err(code) =
+            apply_machine_setting(&paths, &state, "aur_user", aur_user, ctx.color, &mut stderr)?
     {
         return Ok(code);
     }
@@ -165,7 +157,7 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
             match daemon::init::install_system_identity(raw_key, Some(recipient)) {
                 Ok(got) => installed_recipient = Some(got),
                 Err(error) => {
-                    output::write_error(&mut stderr, args.color, &error)?;
+                    output::write_error(&mut stderr, ctx.color, &error)?;
                     return Ok(conflict_or_io_code(&error));
                 }
             }
@@ -175,7 +167,7 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
                 Ok(None) => {
                     output::write_error(
                         &mut stderr,
-                        args.color,
+                        ctx.color,
                         format!(
                             "写入 /etc/dotm/.current/age.txt 需要 root 权限；{SOCKET_ACCESS_HINT}"
                         ),
@@ -183,14 +175,14 @@ pub(super) fn run(args: &InitArgs) -> io::Result<u8> {
                     return Ok(3);
                 }
                 Err(error) => {
-                    output::write_error(&mut stderr, args.color, &error)?;
+                    output::write_error(&mut stderr, ctx.color, &error)?;
                     return Ok(conflict_or_io_code(&error));
                 }
             }
         }
     }
 
-    let ui = Output::new(args.color, false);
+    let ui = Output::new(ctx.color, false);
     let mut stdout = io::stdout().lock();
     writeln!(
         stdout,

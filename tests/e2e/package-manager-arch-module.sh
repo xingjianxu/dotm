@@ -255,7 +255,7 @@ on_a 'mv original-host.rb hosts/lab.rb'
 
 record 0 module-validators on_a 'bash -s' <<'GUEST'
 set -euo pipefail
-bundle=$(dotm build --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')
+bundle=$(dotm build --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["hosts"][0]["path"])')
 bsdtar -xOf "$bundle" manifest.json > original-manifest.json
 GUEST
 on_a 'cat > hosts/lab.rb' <<'RUBY'
@@ -290,7 +290,7 @@ done
 
 on_a 'echo "# Withdraw package-manager/arch" > hosts/lab.rb'
 record 0 withdrawal-build on_a 'dotm build --json'
-archive=$(jq -r .path "$out/withdrawal-build.stdout")
+archive=$(jq -r '.hosts[0].path' "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"
 
 for role in a b; do

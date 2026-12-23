@@ -21,6 +21,8 @@ use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::unistd::geteuid;
 use serde::{Deserialize, Serialize};
 
+use crate::runtime::RuntimeContext;
+
 use super::{DiskError, Layout, RUNTIME, ScriptSources, evaluate_layout, script_data};
 
 #[derive(Deserialize, Serialize)]
@@ -46,13 +48,14 @@ pub(super) fn run(
     disk: String,
     device: Option<String>,
     plan: bool,
+    ctx: &RuntimeContext,
 ) -> io::Result<u8> {
-    let (workspace, _) = match crate::prepare_build(false) {
+    let (workspace, _) = match crate::prepare_build(false, ctx) {
         Ok(workspace) => workspace,
-        Err(error) => return crate::handle_config(Err(error)),
+        Err(error) => return crate::handle_config(Err(error), ctx.color),
     };
     if host.chars().any(char::is_control) {
-        crate::output::eprint_error(crate::output::Color::Auto, "主机名不能包含控制字符");
+        crate::output::eprint_error(ctx.color, "主机名不能包含控制字符");
         return Ok(2);
     }
     let layout = {
@@ -64,7 +67,7 @@ pub(super) fn run(
                 evaluation.layout
             }
             Err(DiskError::Configuration { message, exit_code }) => {
-                crate::output::eprint_error(crate::output::Color::Auto, message);
+                crate::output::eprint_error(ctx.color, message);
                 return Ok(exit_code);
             }
             Err(DiskError::Io(error)) => return Err(error),
@@ -78,7 +81,7 @@ pub(super) fn run(
         layout,
     };
     if let Err(error) = request.validate() {
-        crate::output::eprint_error(crate::output::Color::Auto, error);
+        crate::output::eprint_error(ctx.color, error);
         return Ok(2);
     }
     let mut terminal = Terminal::open(plan)?;

@@ -303,8 +303,8 @@ systemd.disable "ddns-go.service", scope: :system
 RUBY
 record 0 b-disable on_a 'dotm apply --host lab --json'
 record 0 b-withdrawal-plan on_a 'dotm plan --host lab --json'
-record 0 b-withdrawal-build on_a 'dotm build --host lab'
-archive=$(jq -er .path "$out/b-withdrawal-build.stdout")
+record 0 b-withdrawal-build on_a 'dotm build --json --host lab'
+archive=$(jq -er '.hosts[0].path' "$out/b-withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"
 python3 - "$out/b-withdrawal-plan.stdout" "$out/withdrawal.bundle" > "$out/withdrawal.frame" <<'PYTHON'
 import hashlib

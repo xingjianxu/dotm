@@ -109,11 +109,11 @@ dotm apply --host lab
 
 部署完成后，在 `lab` 上以 `alice` 查看 `~/dotm-editor.conf`，内容会自动渲染成 `host=lab`、`user=alice`、`theme=light`——即使管理机和远程机的家目录路径不同（比如 `/home/alice` 与 `/srv/home/alice`），`~/` 也会按目标机上的真实家目录展开。
 
-同时部署多台主机只需重复 `--host`：
+可重复指定 `-H`，或在同一个选项中用逗号分隔主机名。
 
 ```bash
-dotm plan --host lab --host workstation
-dotm apply --host lab --host workstation
+dotm plan -H lab,workstation
+dotm apply -H lab -H workstation
 ```
 
 ## 场景 4：安装软件 + 配置服务 + 改配置后自动重载
@@ -346,7 +346,7 @@ use_module "network/sshd", extra_config: "ClientAliveInterval 60"
 ```
 
 ```bash
-dotm ports --host build --host workstation
+dotm ports -H build,workstation
 dotm ports get sshd --host build
 ```
 

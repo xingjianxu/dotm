@@ -11,12 +11,16 @@ mkdir "$HOME"
 run() { PATH="$scratch/empty" "$dotm_exe" "$@"; }
 
 run builtin list --json >list.json
+run builtin --json >default.json
+cmp list.json default.json
 jq -e '
   .schema_version == 1 and .command == "builtin_list"
   and any(.units[]; .name == "network/sshd" and .kind == "module" and .scope == "system")
   and any(.units[]; .name == "base" and .kind == "feature" and .scope == "user")
 ' list.json >/dev/null
 run builtin list --kind module --scope system --filter SSH --json >filtered.json
+run builtin --kind module --scope system --filter SSH --json >default-filtered.json
+cmp filtered.json default-filtered.json
 jq -e '
   .units as $units
   | ($units | length) > 0
@@ -24,7 +28,7 @@ jq -e '
     and any($units[]; .name == "network/sshd")
 ' filtered.json >/dev/null
 
-run builtin info network/sshd --kind module --json >module.json
+run builtin --color never info network/sshd --kind module --json >module.json
 jq -e '
   .schema_version == 1 and .command == "builtin_info" and
   (.unit | .name == "network/sshd" and .scope == "system" and .kind == "module"
