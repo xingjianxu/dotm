@@ -10,30 +10,30 @@
 
 | 命令 | 一句话用途 |
 | --- | --- |
-| `dotm plan` | 预览配置与目标机实际状态的差异（只读）。 |
-| `dotm apply` | 自动打包、重算计划并应用变更到目标机。 |
-| [`dotm status`](#status) | 查看目标机版本、部署历史与待处理项目。 |
-| [`dotm doctor`](#doctor) | 检查发起端与目标机环境。 |
-| `dotm build` | 仅在管理机离线构建 `.tar.zst` 配置包。 |
-| `dotm check` | 在管理机离线检查配置工作区，适用于本地验证和 CI。 |
-| `dotm ports` | 在管理机离线查看一台或多台主机的端口值、占用状态与声明来源。 |
-| `dotm ports get` | 按名称读取一台主机的生效端口值，供脚本使用。 |
-| [`dotm builtin list` / `info`](#builtin) | 查找内置 module 与 feature，查看其参数和调用示例。 |
-| [`dotm installer build`](./install.md) | 生成一台主机的 Arch LiveCD 安装器及可选离线资源。 |
-| [`dotm installer build-image`](./install.md#build-image) | 构建可直接 `dd` 写入新硬盘、首次启动由 `systemd-repart` 扩容的裸盘镜像。 |
-| [`dotm installer write-image`](./install.md#write-image) | 通过 SSH 预检或写入远端救援环境中的整盘。 |
-| [`dotm disk`](#disk) | 重建本机硬盘、生成独立离线磁盘脚本或准备 Snapper 签名包集。 |
-| `dotm config` | 查看或修改本机与当前用户的本地配置。 |
-| [`dotm diff`](./import.md#pull) | 比较上次成功部署、工作区和实机的文件内容。 |
-| [`dotm pull`](./import.md#pull) | 把受管文件的实机改动同步回工作区。 |
-| `dotm init` | 克隆远程配置仓库到本地（默认 `/etc/dotm`）并完成权限与本地设置初始化。 |
-| `dotm repo push` | 自动提交本地配置仓库改动并默认推送到上游远程分支。 |
-| `dotm repo status` | 查看配置仓库的本地变更和上游提交关系。 |
-| `dotm repo pull` | 从当前分支的 Git 上游更新配置仓库。 |
-| `dotm import` | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
-| `dotm key` | 生成、编辑本地 age 私钥或导出公钥。 |
-| `dotm age` | 加密输入、解密文件或交互式编辑工作区密文。 |
-| `dotm env exec` | 在已部署的系统和当前账号环境变量下运行指定程序。 |
+| [`dotm plan`](./cli/plan.md) | 预览配置与目标机实际状态的差异（只读）。 |
+| [`dotm apply`](./cli/apply.md) | 自动打包、重算计划并应用变更到目标机。 |
+| [`dotm status`](./cli/status.md) | 查看目标机版本、部署历史与待处理项目。 |
+| [`dotm doctor`](./cli/doctor.md) | 检查发起端与目标机环境。 |
+| [`dotm build`](./cli/build.md) | 仅在管理机离线构建 `.tar.zst` 配置包。 |
+| [`dotm check`](./cli/check.md) | 在管理机离线检查配置工作区，适用于本地验证和 CI。 |
+| [`dotm ports`](./cli/ports.md) | 在管理机离线查看一台或多台主机的端口值、占用状态与声明来源。 |
+| [`dotm ports get`](./cli/ports.md#get) | 按名称读取一台主机的生效端口值，供脚本使用。 |
+| [`dotm builtin list`](./cli/builtin.md#list) / [`info`](./cli/builtin.md#info) | 查找内置 module 与 feature，查看其参数和调用示例。 |
+| [`dotm installer build`](./cli/installer.md#build) | 生成一台主机的 Arch LiveCD 安装器及可选离线资源。 |
+| [`dotm installer build-image`](./cli/installer.md#build-image) | 构建可直接 `dd` 写入新硬盘、首次启动由 `systemd-repart` 扩容的裸盘镜像。 |
+| [`dotm installer write-image`](./cli/installer.md#write-image) | 通过 SSH 预检或写入远端救援环境中的整盘。 |
+| [`dotm disk`](./cli/disk.md) | 重建本机硬盘、生成独立离线磁盘脚本或准备 Snapper 签名包集。 |
+| [`dotm config`](./cli/config.md) | 查看或修改本机与当前用户的本地配置。 |
+| [`dotm diff`](./cli/diff.md) | 比较上次成功部署、工作区和实机的文件内容。 |
+| [`dotm pull`](./cli/pull.md) | 把受管文件的实机改动同步回工作区。 |
+| [`dotm init`](./cli/init.md) | 克隆远程配置仓库到本地（默认 `/etc/dotm`）并完成权限与本地设置初始化。 |
+| [`dotm repo push`](./cli/repo.md#push) | 自动提交本地配置仓库改动并默认推送到上游远程分支。 |
+| [`dotm repo status`](./cli/repo.md#status) | 查看配置仓库的本地变更和上游提交关系。 |
+| [`dotm repo pull`](./cli/repo.md#pull) | 从当前分支的 Git 上游更新配置仓库。 |
+| [`dotm import`](./cli/import.md) | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
+| [`dotm key`](./cli/key.md) | 生成、编辑本地 age 私钥或导出公钥。 |
+| [`dotm age`](./cli/age.md) | 加密输入、解密文件或交互式编辑工作区密文。 |
+| [`dotm env exec`](./cli/env.md#exec) | 在已部署的系统和当前账号环境变量下运行指定程序。 |
 
 ## 生成 LiveCD 安装器
 
