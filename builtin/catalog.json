@@ -821,6 +821,72 @@
     },
     {
       "kind": "module",
+      "name": "editor/neovim",
+      "scope": "system",
+      "summary": "安装 Neovim，默认提供全机共享的 vi 和 vim 命令。",
+      "packages": "neovim",
+      "package_source": "official",
+      "targets": [
+        "/usr/local/bin/vi",
+        "/usr/local/bin/vim"
+      ],
+      "ports": [],
+      "outputs": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "neovim",
+          "default_expr": "\"neovim\"",
+          "values": [
+            "\"neovim\"",
+            "nil"
+          ],
+          "values_expr": "[\"neovim\", nil]",
+          "merge": null
+        },
+        {
+          "name": "vi_alias",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "vim_alias",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": "nil",
+          "values": [
+            "nil"
+          ],
+          "values_expr": "[nil]",
+          "merge": null
+        }
+      ],
+      "example": "use_module \"editor/neovim\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/editor/neovim.html"
+    },
+    {
+      "kind": "module",
       "name": "network/caddy",
       "scope": "system",
       "summary": "通过站点快捷入口和原生 Caddyfile 部署反代、静态网站及 Cloudflare DNS 插件。",

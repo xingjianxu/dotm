@@ -94,6 +94,15 @@ const builtinModules = [
     targets: '~/.config/dotm/rust-toolchains.json · ~/.cargo/config.toml',
   },
   {
+    name: 'editor/neovim',
+    link: '/builtin/modules/editor/neovim.html',
+    scope: 'system',
+    pkg: 'neovim',
+    pkgSource: 'official',
+    summary: '安装 Neovim，默认提供全机共享的 vi 和 vim 命令。',
+    targets: '/usr/local/bin/vi · /usr/local/bin/vim',
+  },
+  {
     name: 'network/caddy',
     link: '/builtin/modules/network/caddy.html',
     scope: 'system',
