@@ -1,0 +1,3198 @@
+{
+  "schema_version": 1,
+  "units": [
+    {
+      "kind": "module",
+      "name": "ai/antigravity",
+      "scope": "system",
+      "summary": "安装 Google Antigravity CLI。登录和设置由目标用户通过 agy 管理。",
+      "packages": "antigravity-cli",
+      "package_source": "aur",
+      "targets": [],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "antigravity-cli",
+          "default_expr": "\"antigravity-cli\"",
+          "values": [
+            "\"antigravity-cli\"",
+            "nil"
+          ],
+          "values_expr": "[\"antigravity-cli\", nil]",
+          "merge": null
+        }
+      ],
+      "example": "use_module \"ai/antigravity\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/ai/antigravity.html"
+    },
+    {
+      "kind": "module",
+      "name": "ai/codex",
+      "scope": "user",
+      "summary": "按用户管理 Codex CLI 访问权限、双身份认证及多 Agent 协作。",
+      "packages": "openai-codex、python",
+      "package_source": "official",
+      "targets": [
+        "~/.codex/config.toml",
+        "~/.codex/AGENTS.md",
+        "~/.codex/agents/*.toml",
+        "~/.codex/dotm/api-key",
+        "~/.codex/dotm-api.config.toml",
+        "~/.codex/dotm/chatgpt-auth.seed",
+        "~/.codex/dotm-chatgpt.config.toml"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "openai-codex",
+          "default_expr": "\"openai-codex\"",
+          "values": [
+            "\"openai-codex\"",
+            "nil"
+          ],
+          "values_expr": "[\"openai-codex\", nil]",
+          "merge": null
+        },
+        {
+          "name": "access",
+          "required": false,
+          "default": "full",
+          "default_expr": ":full",
+          "values": [
+            ":full",
+            ":workspace",
+            ":read_only"
+          ],
+          "values_expr": "[:full, :workspace, :read_only]",
+          "merge": null
+        },
+        {
+          "name": "api_key_secret",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "chatgpt_auth_secret",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "default_auth",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": [
+            ":api_key",
+            ":chatgpt",
+            "nil"
+          ],
+          "values_expr": "[:api_key, :chatgpt, nil]",
+          "merge": null
+        },
+        {
+          "name": "multi_agent",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "worker_model",
+          "required": false,
+          "default": "gpt-6.2-sol",
+          "default_expr": "\"gpt-6.2-sol\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "explorer_model",
+          "required": false,
+          "default": "gpt-6-luna",
+          "default_expr": "\"gpt-6-luna\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "for_user \"alice\" do\n  use_module \"ai/codex\"\nend",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/ai/codex.html"
+    },
+    {
+      "kind": "module",
+      "name": "ai/pi",
+      "scope": "user",
+      "summary": "为 Pi 配置 OpenAI 等服务商的 API key、自定义模型及启动设置。",
+      "packages": "pi-coding-agent-bin",
+      "package_source": "aur",
+      "targets": [
+        "~/.pi/agent/models.json",
+        "~/.pi/agent/settings.json"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "pi-coding-agent-bin",
+          "default_expr": "\"pi-coding-agent-bin\"",
+          "values": [
+            "\"pi-coding-agent-bin\"",
+            "nil"
+          ],
+          "values_expr": "[\"pi-coding-agent-bin\", nil]",
+          "merge": null
+        },
+        {
+          "name": "providers",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        }
+      ],
+      "example": "for_user \"alice\" do\n  use_module \"ai/pi\", providers: { openai: { api_key_secret: \"@/secrets/openai.api_key.age\" } }\nend",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/ai/pi.html"
+    },
+    {
+      "kind": "feature",
+      "name": "base",
+      "scope": "user",
+      "summary": "设置主机名、时区和语言，为主账号配置 Fish 与 SSH 公钥登录。",
+      "packages": "fish、openssh",
+      "package_source": "official",
+      "targets": [
+        "/etc/hostname",
+        "/etc/localtime",
+        "/etc/locale.conf",
+        "/etc/locale.gen",
+        "~/.config/fish/conf.d/50-dotm.fish",
+        "~/.config/fish/functions/take.fish",
+        "~/.ssh/authorized_keys",
+        "/etc/ssh/sshd_config"
+      ],
+      "ports": [],
+      "dependencies": [
+        {
+          "kind": "module",
+          "name": "network/ssh"
+        },
+        {
+          "kind": "module",
+          "name": "network/sshd"
+        },
+        {
+          "kind": "module",
+          "name": "shell/fish"
+        },
+        {
+          "kind": "module",
+          "name": "system/base"
+        },
+        {
+          "kind": "module",
+          "name": "system/users"
+        }
+      ],
+      "params": [
+        {
+          "name": "hostname",
+          "required": true,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "timezone",
+          "required": false,
+          "default": "Asia/Shanghai",
+          "default_expr": "\"Asia/Shanghai\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "locale",
+          "required": false,
+          "default": "en_US.UTF-8",
+          "default_expr": "\"en_US.UTF-8\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "uid",
+          "required": false,
+          "default": 1000,
+          "default_expr": "1000",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "home",
+          "required": false,
+          "default": null,
+          "default_expr": "\"/home/#{target_user}\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "groups",
+          "required": false,
+          "default": [
+            "wheel",
+            "dotm"
+          ],
+          "default_expr": "%w[wheel dotm]",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "as_login_shell",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "authorized_keys",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "authorized_keys_files",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "ssh_ports",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "ssh_extra_users",
+          "required": false,
+          "default": [
+            "dotm-deploy"
+          ],
+          "default_expr": "%w[dotm-deploy]",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "for_user \"alice\" do\n  use_feature \"builtin/base\",\n              hostname: \"wks-lab\",\n              authorized_keys_files: \"keys/ssh/xingjian.pub\"\nend",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/features/base.html"
+    },
+    {
+      "kind": "feature",
+      "name": "dev",
+      "scope": "user",
+      "summary": "安装 Rust 和 JS 工具链，按用户配置 Git 与 GitHub CLI。",
+      "packages": "四个模块与七个附加工具",
+      "package_source": "official",
+      "targets": [
+        "~/.config/dotm/rust-toolchains.json",
+        "~/.cargo/config.toml",
+        "~/.gitconfig",
+        "~/.git-credentials",
+        "~/.config/gh/hosts.yml",
+        "~/.config/gh/config.yml"
+      ],
+      "ports": [],
+      "dependencies": [
+        {
+          "kind": "module",
+          "name": "dev/gh"
+        },
+        {
+          "kind": "module",
+          "name": "dev/git"
+        },
+        {
+          "kind": "module",
+          "name": "dev/js"
+        },
+        {
+          "kind": "module",
+          "name": "dev/rust"
+        }
+      ],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": null,
+          "default_expr": "tools",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "rust",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "js",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "git",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "gh",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "for_user \"alice\" do\n  use_feature \"builtin/dev\"\nend",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/features/dev.html"
+    },
+    {
+      "kind": "module",
+      "name": "dev/gh",
+      "scope": "user",
+      "summary": "安装 GitHub CLI，按站点管理目标用户的登录令牌。",
+      "packages": "github-cli，配置校验用 python",
+      "package_source": "official",
+      "targets": [
+        "~/.config/gh/hosts.yml",
+        "~/.config/gh/config.yml"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "github-cli",
+          "default_expr": "\"github-cli\"",
+          "values": [
+            "\"github-cli\"",
+            "nil"
+          ],
+          "values_expr": "[\"github-cli\", nil]",
+          "merge": null
+        },
+        {
+          "name": "credentials",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        }
+      ],
+      "example": "for_user \"alice\" do\n  use_module \"dev/gh\", credentials: {\n    \"github.com\" => { username: \"alice\", token_secret: \"@/secrets/gh.token.age\" }\n  }\nend",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/dev/gh.html"
+    },
+    {
+      "kind": "module",
+      "name": "dev/git",
+      "scope": "user",
+      "summary": "安装 Git，管理用户的全局配置、HTTPS 凭据助手和凭据文件。",
+      "packages": "git",
+      "package_source": "official",
+      "targets": [
+        "~/.gitconfig",
+        "~/.git-credentials"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "git",
+          "default_expr": "\"git\"",
+          "values": [
+            "\"git\"",
+            "nil"
+          ],
+          "values_expr": "[\"git\", nil]",
+          "merge": null
+        },
+        {
+          "name": "name",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "email",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "editor",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "default_branch",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "aliases",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "credential_helpers",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "credentials",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "for_user \"alice\" do\n  use_module \"dev/git\", name: \"Alice\", email: \"alice@example.org\"\nend",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/dev/git.html"
+    },
+    {
+      "kind": "module",
+      "name": "dev/js",
+      "scope": "system",
+      "summary": "通过 pacman 为整台主机安装 JavaScript 和 TypeScript 开发工具。",
+      "packages": "nodejs、npm、typescript、typescript-language-server、node-gyp、gcc、make、python、biome、pnpm，可选 bun",
+      "package_source": "official",
+      "targets": [],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "nodejs",
+          "default_expr": "\"nodejs\"",
+          "values": [
+            "\"nodejs\"",
+            "\"nodejs-lts-jod\"",
+            "\"nodejs-lts-krypton\"",
+            "nil"
+          ],
+          "values_expr": "[\"nodejs\", \"nodejs-lts-jod\", \"nodejs-lts-krypton\", nil]",
+          "merge": null
+        },
+        {
+          "name": "language_server",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "native_build",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "biome",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "pnpm",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "bun",
+          "required": false,
+          "default": false,
+          "default_expr": "false",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        }
+      ],
+      "example": "use_module \"dev/js\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/dev/js.html"
+    },
+    {
+      "kind": "module",
+      "name": "dev/rust",
+      "scope": "user",
+      "summary": "用 rustup 安装指定版本的工具链、组件和编译目标，默认使用清华 TUNA 镜像。",
+      "packages": "rustup、base-devel、python",
+      "package_source": "official",
+      "targets": [
+        "~/.config/dotm/rust-toolchains.json",
+        "~/.cargo/config.toml"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "rustup",
+          "default_expr": "\"rustup\"",
+          "values": [
+            "\"rustup\"",
+            "nil"
+          ],
+          "values_expr": "[\"rustup\", nil]",
+          "merge": null
+        },
+        {
+          "name": "base_devel",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "tools",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": "set"
+        },
+        {
+          "name": "default_toolchain",
+          "required": false,
+          "default": "stable",
+          "default_expr": "\"stable\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "toolchains",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "profile",
+          "required": false,
+          "default": "default",
+          "default_expr": ":default",
+          "values": [
+            ":default",
+            ":minimal"
+          ],
+          "values_expr": "[:default, :minimal]",
+          "merge": null
+        },
+        {
+          "name": "components",
+          "required": false,
+          "default": [
+            "rust-analyzer",
+            "rust-src"
+          ],
+          "default_expr": "[\"rust-analyzer\", \"rust-src\"]",
+          "values": null,
+          "values_expr": null,
+          "merge": "set"
+        },
+        {
+          "name": "targets",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": "set"
+        },
+        {
+          "name": "mirror",
+          "required": false,
+          "default": "tuna",
+          "default_expr": ":tuna",
+          "values": [
+            ":tuna",
+            ":official"
+          ],
+          "values_expr": "[:tuna, :official]",
+          "merge": null
+        },
+        {
+          "name": "manage_cargo",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "for_user \"alice\" do\n  use_module \"dev/rust\"\nend",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/dev/rust.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/caddy",
+      "scope": "system",
+      "summary": "通过站点快捷入口和原生 Caddyfile 部署反代、静态网站及 Cloudflare DNS 插件。",
+      "packages": "caddy，可选 AUR caddy-cloudflare",
+      "package_source": "official",
+      "targets": [
+        "/etc/caddy/Caddyfile"
+      ],
+      "ports": [
+        "caddy"
+      ],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "caddy",
+          "default_expr": "\"caddy\"",
+          "values": [
+            "\"caddy\"",
+            "\"caddy-cloudflare\"",
+            "nil"
+          ],
+          "values_expr": "[\"caddy\", \"caddy-cloudflare\", nil]",
+          "merge": null
+        },
+        {
+          "name": "caddyfile",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "hosts",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "on_change",
+          "required": false,
+          "default": "reload",
+          "default_expr": ":reload",
+          "values": [
+            ":reload",
+            ":restart"
+          ],
+          "values_expr": "[:reload, :restart]",
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/caddy\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/caddy.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/dae",
+      "scope": "system",
+      "summary": "为本机或下游 LAN 部署 dae 透明代理，支持 DNS 分流和自动更新的 Loyalsoldier Geo 数据。",
+      "packages": "dae、python",
+      "package_source": "official",
+      "targets": [
+        "/etc/dae/config.dae",
+        "/etc/dae/assets/geoip-<sha256>.dat",
+        "/etc/dae/assets/geosite-<sha256>.dat",
+        "/usr/local/lib/dotm/dae-geo-update.py",
+        "/etc/systemd/system/dae.service.d/50-dotm-config.conf",
+        "/etc/systemd/system/loyalsoldier-v2ray-rules-dat-update.service",
+        "/etc/systemd/system/loyalsoldier-v2ray-rules-dat-update.timer"
+      ],
+      "ports": [
+        "dae",
+        "dae_dns"
+      ],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "dae",
+          "default_expr": "\"dae\"",
+          "values": [
+            "\"dae\"",
+            "nil"
+          ],
+          "values_expr": "[\"dae\", nil]",
+          "merge": null
+        },
+        {
+          "name": "node_secrets",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "subscription_secrets",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "wan_interface",
+          "required": false,
+          "default": "auto",
+          "default_expr": ":auto",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "lan_interface",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "auto_config_kernel_parameter",
+          "required": false,
+          "default": false,
+          "default_expr": "false",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "log_level",
+          "required": false,
+          "default": "warn",
+          "default_expr": ":warn",
+          "values": [
+            ":error",
+            ":warn",
+            ":info"
+          ],
+          "values_expr": "[:error, :warn, :info]",
+          "merge": null
+        },
+        {
+          "name": "policy",
+          "required": false,
+          "default": "min_moving_avg",
+          "default_expr": ":min_moving_avg",
+          "values": [
+            ":min_moving_avg",
+            ":random",
+            ":fixed"
+          ],
+          "values_expr": "[:min_moving_avg, :random, :fixed]",
+          "merge": null
+        },
+        {
+          "name": "direct_domains",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "proxy_domains",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "routing_rules",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "fallback",
+          "required": false,
+          "default": "proxy",
+          "default_expr": ":proxy",
+          "values": [
+            ":proxy",
+            ":direct"
+          ],
+          "values_expr": "[:proxy, :direct]",
+          "merge": null
+        },
+        {
+          "name": "dns",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "geo_data",
+          "required": false,
+          "default": "loyalsoldier",
+          "default_expr": ":loyalsoldier",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "geo_update",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/dae\", node_secrets: \"@/secrets/dae.office-node.age\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/dae.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/ddns-go",
+      "scope": "system",
+      "summary": "将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用age Token。",
+      "packages": "ddns-go",
+      "package_source": "aur",
+      "targets": [
+        "/etc/ddns-go/config.yml"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "updates",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "package",
+          "required": false,
+          "default": "ddns-go",
+          "default_expr": "\"ddns-go\"",
+          "values": [
+            "\"ddns-go\"",
+            "nil"
+          ],
+          "values_expr": "[\"ddns-go\", nil]",
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/ddns-go\", updates: {\n  home: {\n    token_secret: \"@/secrets/cloudflare.home.age\",\n    ipv4: { domains: \"home.example.net\" },\n    ipv6: { domains: \"home.example.net\", interface: \"wan0\" }\n  }\n}",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/ddns-go.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/dnsmasq",
+      "scope": "system",
+      "summary": "管理 DNS 转发和本地记录，按网段提供 DHCPv4、DHCPv6 和 IPv6 路由通告。",
+      "packages": "dnsmasq",
+      "package_source": "official",
+      "targets": [
+        "/etc/dnsmasq.conf"
+      ],
+      "ports": [
+        "dnsmasq"
+      ],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "role",
+          "required": false,
+          "default": "dns",
+          "default_expr": ":dns",
+          "values": [
+            ":dns",
+            ":router"
+          ],
+          "values_expr": "[:dns, :router]",
+          "merge": null
+        },
+        {
+          "name": "package",
+          "required": false,
+          "default": "dnsmasq",
+          "default_expr": "\"dnsmasq\"",
+          "values": [
+            "\"dnsmasq\"",
+            "nil"
+          ],
+          "values_expr": "[\"dnsmasq\", nil]",
+          "merge": null
+        },
+        {
+          "name": "interfaces",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "upstreams",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "resolv_file",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "cache_size",
+          "required": false,
+          "default": 40960,
+          "default_expr": "40960",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "forward_zones",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "hosts",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "pools",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "dhcp_authoritative",
+          "required": false,
+          "default": false,
+          "default_expr": "false",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "domain",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "domain_search",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/dnsmasq\", hosts: { \"printer.home.arpa\" => \"192.168.40.10\" }",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/dnsmasq.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/easytier",
+      "scope": "system",
+      "summary": "部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听及 age 密钥。",
+      "packages": "easytier-core",
+      "package_source": "official",
+      "targets": [
+        "/etc/easytier/config.toml"
+      ],
+      "ports": [
+        "easytier",
+        "easytier_rpc"
+      ],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "network_name",
+          "required": true,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "network_key_secret",
+          "required": true,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "ipv4",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "dhcp",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "peers",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "listeners",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "package",
+          "required": false,
+          "default": "easytier-core",
+          "default_expr": "\"easytier-core\"",
+          "values": [
+            "\"easytier-core\"",
+            "nil"
+          ],
+          "values_expr": "[\"easytier-core\", nil]",
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/easytier\",\n  network_name: \"office-mesh\",\n  network_key_secret: \"@/secrets/easytier.office.age\",\n  ipv4: \"10.144.144.10/24\",\n  listeners: \"tcp://192.0.2.10:11010\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/easytier.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/fail2ban",
+      "scope": "system",
+      "summary": "管理 Fail2Ban 的 SSH jail，支持 journald、整机 :sshd 端口表联动与 nftables 封禁。",
+      "packages": "fail2ban，启用 SSH jail 时另装 nftables",
+      "package_source": "official",
+      "targets": [
+        "/etc/fail2ban/jail.d/50-dotm-sshd.local"
+      ],
+      "ports": [
+        "sshd"
+      ],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "fail2ban",
+          "default_expr": "\"fail2ban\"",
+          "values": [
+            "\"fail2ban\"",
+            "nil"
+          ],
+          "values_expr": "[\"fail2ban\", nil]",
+          "merge": null
+        },
+        {
+          "name": "sshd",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/fail2ban\", sshd: { enabled: true, ignore_ips: \"192.0.2.10\" }",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/fail2ban.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/imnulogin",
+      "scope": "system",
+      "summary": "登录 IMNU 校园网，通过动态用户服务执行定时登录和普通用户触发的登录。",
+      "packages": "python、polkit",
+      "package_source": "official",
+      "targets": [
+        "/etc/imnulogin/credentials",
+        "/etc/imnulogin/site.json",
+        "/usr/local/lib/imnulogin/login.py",
+        "/usr/local/bin/imnulogin",
+        "/etc/polkit-1/rules.d/50-imnulogin.rules",
+        "/etc/systemd/system/imnulogin.service",
+        "/etc/systemd/system/imnulogin.timer"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "credentials_secret",
+          "required": true,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "site_secret",
+          "required": true,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "enabled",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "boot_delay",
+          "required": false,
+          "default": "1min",
+          "default_expr": "\"1min\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "interval",
+          "required": false,
+          "default": "1h",
+          "default_expr": "\"1h\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "retry_delay",
+          "required": false,
+          "default": "30s",
+          "default_expr": "\"30s\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "timeout",
+          "required": false,
+          "default": 15,
+          "default_expr": "15",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "package",
+          "required": false,
+          "default": "python",
+          "default_expr": "\"python\"",
+          "values": [
+            "\"python\"",
+            "nil"
+          ],
+          "values_expr": "[\"python\", nil]",
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        }
+      ],
+      "example": "use_module \"network/imnulogin\",\n  credentials_secret: \"@/secrets/imnu.credentials.age\",\n  site_secret: \"@/secrets/imnu.site.age\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/imnulogin.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/networkmanager",
+      "scope": "system",
+      "summary": "管理双栈以太网、Wi-Fi、Bond、VLAN 和网桥连接。",
+      "packages": "networkmanager",
+      "package_source": "official",
+      "targets": [
+        "/etc/NetworkManager/system-connections/50-dotm-<name>.nmconnection",
+        "/etc/NetworkManager/conf.d/50-dotm-static-dns.conf",
+        "/etc/resolv.conf"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "networkmanager",
+          "default_expr": "\"networkmanager\"",
+          "values": [
+            "\"networkmanager\"",
+            "nil"
+          ],
+          "values_expr": "[\"networkmanager\", nil]",
+          "merge": null
+        },
+        {
+          "name": "connections",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "static_nameservers",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/networkmanager\", connections: {\n  uplink: { type: :ethernet, interface: \"enp1s0\" }\n}",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/networkmanager.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/nftables",
+      "scope": "system",
+      "summary": "管理主机入站端口白名单、IPv4 出网转换、入站端口转发、本地端口重定向与 TCP MSS 钳制。",
+      "packages": "nftables",
+      "package_source": "official",
+      "targets": [
+        "/etc/nftables.conf",
+        "/etc/systemd/system/nftables.service.d/50-dotm-config.conf",
+        "/etc/nftables.d/50-dotm.nft"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "role",
+          "required": true,
+          "default": null,
+          "default_expr": null,
+          "values": [
+            ":host",
+            ":gateway"
+          ],
+          "values_expr": "[:host, :gateway]",
+          "merge": null
+        },
+        {
+          "name": "package",
+          "required": false,
+          "default": "nftables",
+          "default_expr": "\"nftables\"",
+          "values": [
+            "\"nftables\"",
+            "nil"
+          ],
+          "values_expr": "[\"nftables\", nil]",
+          "merge": null
+        },
+        {
+          "name": "loader",
+          "required": false,
+          "default": "systemd",
+          "default_expr": ":systemd",
+          "values": [
+            ":systemd",
+            ":external"
+          ],
+          "values_expr": "[:systemd, :external]",
+          "merge": null
+        },
+        {
+          "name": "input_policy",
+          "required": false,
+          "default": "unmanaged",
+          "default_expr": ":unmanaged",
+          "values": [
+            ":unmanaged",
+            ":drop"
+          ],
+          "values_expr": "[:unmanaged, :drop]",
+          "merge": null
+        },
+        {
+          "name": "forward_policy",
+          "required": false,
+          "default": "drop",
+          "default_expr": ":drop",
+          "values": [
+            ":unmanaged",
+            ":drop"
+          ],
+          "values_expr": "[:unmanaged, :drop]",
+          "merge": null
+        },
+        {
+          "name": "allow_input",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "source_nat",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "port_forward",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "local_redirect",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "mss_clamp",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": "set"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/nftables\", role: :host,\n  allow_input: {\n    ssh: { protocol: :tcp, ports: 22, source: \"192.0.2.0/24\" }\n  }",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/nftables.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/pppoe",
+      "scope": "system",
+      "summary": "复用 Arch ppp 原生拨号配置、模板服务与钩子，管理单条 PPPoE 宽带线路。",
+      "packages": "ppp、iproute2、util-linux",
+      "package_source": "official",
+      "targets": [
+        "/etc/ppp/peers/<name>",
+        "/etc/systemd/system/ppp@<name>.service.d/50-dotm-pppoe.conf",
+        "/etc/ppp/ip-{up,down}.d/50-dotm-<name>-dns.sh"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "ppp",
+          "default_expr": "\"ppp\"",
+          "values": [
+            "\"ppp\"",
+            "nil"
+          ],
+          "values_expr": "[\"ppp\", nil]",
+          "merge": null
+        },
+        {
+          "name": "name",
+          "required": false,
+          "default": "pppoe",
+          "default_expr": "\"pppoe\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "interface",
+          "required": true,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "ifname",
+          "required": false,
+          "default": "ppp0",
+          "default_expr": "\"ppp0\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "username",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "username_secret",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "password_secret",
+          "required": true,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "enabled",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "restart_on_change",
+          "required": false,
+          "default": false,
+          "default_expr": "false",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "mtu",
+          "required": false,
+          "default": 1492,
+          "default_expr": "1492",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "mru",
+          "required": false,
+          "default": 1492,
+          "default_expr": "1492",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "auth",
+          "required": false,
+          "default": "auto",
+          "default_expr": ":auto",
+          "values": [
+            ":auto",
+            ":pap",
+            ":chap",
+            ":mschap",
+            ":mschap_v2"
+          ],
+          "values_expr": "[:auto, :pap, :chap, :mschap, :mschap_v2]",
+          "merge": null
+        },
+        {
+          "name": "persist",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "holdoff",
+          "required": false,
+          "default": 10,
+          "default_expr": "10",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "maxfail",
+          "required": false,
+          "default": 0,
+          "default_expr": "0",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "lcp_echo_interval",
+          "required": false,
+          "default": 30,
+          "default_expr": "30",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "lcp_echo_failure",
+          "required": false,
+          "default": 4,
+          "default_expr": "4",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "lcp_echo_adaptive",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "service_name",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "ac_name",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "padi_timeout",
+          "required": false,
+          "default": 5,
+          "default_expr": "5",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "padi_attempts",
+          "required": false,
+          "default": 3,
+          "default_expr": "3",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "default_route",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "route_metric",
+          "required": false,
+          "default": 600,
+          "default_expr": "600",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "use_peer_dns",
+          "required": false,
+          "default": "none",
+          "default_expr": ":none",
+          "values": [
+            ":none",
+            ":system",
+            ":file",
+            "false",
+            "true"
+          ],
+          "values_expr": "[:none, :system, :file, false, true]",
+          "merge": null
+        },
+        {
+          "name": "ipv6",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/pppoe\",\n  interface: \"enp1s0\",\n  username: \"example@isp\",\n  password_secret: \"@/secrets/broadband.password.age\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/pppoe.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/smbd",
+      "scope": "system",
+      "summary": "管理 Samba 认证共享与访客共享，可启用 WSD 或 NetBIOS 发现，落盘前通过 testparm 校验。",
+      "packages": "samba，启用 WSD 时另装 wsdd",
+      "package_source": "official",
+      "targets": [
+        "/etc/samba/smb.conf",
+        "/etc/conf.d/wsdd"
+      ],
+      "ports": [
+        "smb",
+        "smb_netbios",
+        "smb_wsd"
+      ],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "samba",
+          "default_expr": "\"samba\"",
+          "values": [
+            "\"samba\"",
+            "nil"
+          ],
+          "values_expr": "[\"samba\", nil]",
+          "merge": null
+        },
+        {
+          "name": "listen_addresses",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "server_name",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "workgroup",
+          "required": false,
+          "default": "WORKGROUP",
+          "default_expr": "\"WORKGROUP\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "discovery",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "shares",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/smbd\",\n  discovery: :wsd,\n  shares: {\n    team: { path: \"/srv/samba/team\", groups: \"staff\", writable: true },\n    public: { path: \"/srv/samba/public\", access: :guest }\n  }",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/smbd.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/ssh",
+      "scope": "user",
+      "summary": "管理目标用户的 ~/.ssh/config、通过 age 加密分发的默认私钥，以及 ~/.ssh/authorized_keys 入站授权公钥。",
+      "packages": "openssh",
+      "package_source": "official",
+      "targets": [
+        "~/.ssh/config",
+        "<identity_file>",
+        "~/.ssh/authorized_keys"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "openssh",
+          "default_expr": "\"openssh\"",
+          "values": [
+            "\"openssh\"",
+            "nil"
+          ],
+          "values_expr": "[\"openssh\", nil]",
+          "merge": null
+        },
+        {
+          "name": "identity_file",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "identity_secret",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "hosts",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "authorized_keys",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "authorized_keys_files",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "for_user \"alice\" do\n  use_module \"network/ssh\",\n    identity_file: \"~/.ssh/id_ed25519\",\n    hosts: {\n      build: { hostname: \"build.example.org\", user: \"ci\", port: 2222 },\n      git: { hostname: \"git.example.org\", user: \"git\", identity_file: \"~/.ssh/id_git\" }\n    },\n    authorized_keys_files: \"keys/ssh/alice.pub\",\n    extra_config: [\"Host *\", \"  ServerAliveInterval 60\"]\nend",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/ssh.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/sshd",
+      "scope": "system",
+      "summary": "管理整机 /etc/ssh/sshd_config、多端口监听、公钥或 CA 用户证书认证、sshd.service 自启与校验后安全重载。",
+      "packages": "openssh",
+      "package_source": "official",
+      "targets": [
+        "/etc/ssh/sshd_config",
+        "/etc/ssh/dotm-user-ca-keys.pub"
+      ],
+      "ports": [
+        "sshd"
+      ],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "openssh",
+          "default_expr": "\"openssh\"",
+          "values": [
+            "\"openssh\"",
+            "nil"
+          ],
+          "values_expr": "[\"openssh\", nil]",
+          "merge": null
+        },
+        {
+          "name": "ports",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "authentication",
+          "required": false,
+          "default": "public_key",
+          "default_expr": ":public_key",
+          "values": [
+            ":public_key",
+            ":certificate"
+          ],
+          "values_expr": "[:public_key, :certificate]",
+          "merge": null
+        },
+        {
+          "name": "trusted_user_ca_keys",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/sshd\",\n  ports: [22, 2222],\n  extra_config: \"ClientAliveInterval 60\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/sshd.html"
+    },
+    {
+      "kind": "module",
+      "name": "network/xray",
+      "scope": "system",
+      "summary": "部署 VLESS + TCP + Reality 服务端、本机代理客户端或 TPROXY 透明代理网关，管理 JSON 配置与 age 凭据，沿用 xray.service。",
+      "packages": "xray-bin",
+      "package_source": "aur",
+      "targets": [
+        "/etc/xray/config.json"
+      ],
+      "ports": [
+        "xray_http",
+        "xray_server",
+        "xray_socks",
+        "xray_tproxy"
+      ],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "role",
+          "required": true,
+          "default": null,
+          "default_expr": null,
+          "values": [
+            ":server",
+            ":client"
+          ],
+          "values_expr": "[:server, :client]",
+          "merge": null
+        },
+        {
+          "name": "profile",
+          "required": false,
+          "default": "vless_reality",
+          "default_expr": ":vless_reality",
+          "values": [
+            ":vless_reality"
+          ],
+          "values_expr": "[:vless_reality]",
+          "merge": null
+        },
+        {
+          "name": "port",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "listen",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "log_level",
+          "required": false,
+          "default": "warning",
+          "default_expr": ":warning",
+          "values": [
+            ":debug",
+            ":info",
+            ":warning",
+            ":error",
+            ":none"
+          ],
+          "values_expr": "[:debug, :info, :warning, :error, :none]",
+          "merge": null
+        },
+        {
+          "name": "sniffing",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "package",
+          "required": false,
+          "default": "xray-bin",
+          "default_expr": "\"xray-bin\"",
+          "values": [
+            "\"xray-bin\"",
+            "\"xray\"",
+            "nil"
+          ],
+          "values_expr": "[\"xray-bin\", \"xray\", nil]",
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "socks_port",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "http_port",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "socks_udp",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "socks_udp_ip",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "tproxy_port",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "tproxy_listen",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "tproxy_network",
+          "required": false,
+          "default": "tcp_udp",
+          "default_expr": ":tcp_udp",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "tproxy_tag",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "server",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "server_name",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "dest",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "uuid",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "uuid_secret",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "private_key_secret",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "public_key",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "public_key_secret",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "short_id",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "short_id_secret",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "fingerprint",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "flow",
+          "required": false,
+          "default": "xtls_rprx_vision",
+          "default_expr": ":xtls_rprx_vision",
+          "values": [
+            ":xtls_rprx_vision",
+            ":none"
+          ],
+          "values_expr": "[:xtls_rprx_vision, :none]",
+          "merge": null
+        }
+      ],
+      "example": "use_module \"network/xray\",\n  role: :server,\n  uuid_secret: \"@/secrets/xray.uuid.age\",\n  private_key_secret: \"@/secrets/xray.private_key.age\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/xray.html"
+    },
+    {
+      "kind": "module",
+      "name": "package-manager/arch",
+      "scope": "system",
+      "summary": "管理 Arch 主机上的 pacman 和 paru 系统配置，使用上游工具进行落盘前校验。",
+      "packages": "paru（Arch Linux CN）",
+      "package_source": "archlinuxcn",
+      "targets": [
+        "/etc/pacman.conf",
+        "/etc/paru.conf"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "paru",
+          "default_expr": "\"paru\"",
+          "values": [
+            "\"paru\"",
+            "nil"
+          ],
+          "values_expr": "[\"paru\", nil]",
+          "merge": null
+        },
+        {
+          "name": "color",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "progress_bar",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "multilib",
+          "required": false,
+          "default": false,
+          "default_expr": "false",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "official_mirrors",
+          "required": false,
+          "default": "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch",
+          "default_expr": "\"https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "pacman_repositories",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "pgp_fetch",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "devel",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "provides",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "devel_suffixes",
+          "required": false,
+          "default": [
+            "-git",
+            "-cvs",
+            "-svn",
+            "-bzr",
+            "-darcs",
+            "-always",
+            "-hg",
+            "-fossil"
+          ],
+          "default_expr": "%w[-git -cvs -svn -bzr -darcs -always -hg -fossil]",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "search_order",
+          "required": false,
+          "default": "bottom_up",
+          "default_expr": ":bottom_up",
+          "values": [
+            ":bottom_up",
+            ":top_down"
+          ],
+          "values_expr": "[:bottom_up, :top_down]",
+          "merge": null
+        },
+        {
+          "name": "paru_repositories",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "paru_extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"package-manager/arch\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/package-manager/arch.html"
+    },
+    {
+      "kind": "feature",
+      "name": "shell",
+      "scope": "user",
+      "summary": "组合 Fish、ripgrep、fzf 和 zoxide 等命令行工具。",
+      "packages": "Fish 与六个附加工具",
+      "package_source": "official",
+      "targets": [
+        "~/.config/fish/conf.d/50-dotm.fish",
+        "~/.config/fish/functions/*.fish",
+        "~/.config/fish/completions/*.fish"
+      ],
+      "ports": [],
+      "dependencies": [
+        {
+          "kind": "module",
+          "name": "shell/fish"
+        }
+      ],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": null,
+          "default_expr": "tools",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "fish",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "login_shell",
+          "required": false,
+          "default": "fish",
+          "default_expr": ":fish",
+          "values": [
+            ":fish",
+            "nil"
+          ],
+          "values_expr": "[:fish, nil]",
+          "merge": null
+        }
+      ],
+      "example": "for_user \"alice\" do\n  use_feature \"builtin/shell\"\nend",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/features/shell.html"
+    },
+    {
+      "kind": "module",
+      "name": "shell/fish",
+      "scope": "user",
+      "summary": "管理 Fish 会话的变量与 PATH、交互别名和缩写，以及按名称加载的函数与补全。",
+      "packages": "fish",
+      "package_source": "official",
+      "targets": [
+        "<config_dir>/conf.d/50-dotm.fish",
+        "<config_dir>/functions/*.fish",
+        "<config_dir>/completions/*.fish"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": "fish",
+          "default_expr": "\"fish\"",
+          "values": [
+            "\"fish\"",
+            "nil"
+          ],
+          "values_expr": "[\"fish\", nil]",
+          "merge": null
+        },
+        {
+          "name": "config_dir",
+          "required": false,
+          "default": "~/.config/fish",
+          "default_expr": "\"~/.config/fish\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "env",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "path_prepend",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "aliases",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "abbreviations",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "shortcuts",
+          "required": false,
+          "default": true,
+          "default_expr": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "greeting",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "integrations",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "plugins",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "as_login_shell",
+          "required": false,
+          "default": false,
+          "default_expr": "false",
+          "values": [
+            "true",
+            "false"
+          ],
+          "values_expr": "[true, false]",
+          "merge": null
+        },
+        {
+          "name": "functions",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "completions",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "for_user \"alice\" do\n  use_module \"shell/fish\", env: { EDITOR: \"nvim\" }, greeting: \"\"\nend",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/shell/fish.html"
+    },
+    {
+      "kind": "module",
+      "name": "system/base",
+      "scope": "system",
+      "summary": "管理 Arch 主机名、时区、locale、虚拟控制台、本地名称表和内核设置。",
+      "packages": "Arch 系统基线",
+      "package_source": "none",
+      "targets": [
+        "/etc/hostname",
+        "/etc/sysctl.d/60-dotm-system.conf",
+        "/etc/localtime",
+        "/etc/locale.conf",
+        "/etc/locale.gen",
+        "/etc/vconsole.conf",
+        "/etc/hosts",
+        "/etc/modules-load.d/60-dotm-system.conf"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "hostname",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "sysctl",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "timezone",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "locale",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "locale_gen",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "vconsole",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "hosts",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "kernel_modules",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"system/base\", hostname: \"arch-lab\",\n  sysctl: { \"vm.swappiness\" => 10 }, timezone: \"Asia/Shanghai\",\n  locale: { lang: \"en_US.UTF-8\" }, locale_gen: \"en_US.UTF-8\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/system/base.html"
+    },
+    {
+      "kind": "module",
+      "name": "system/sudo",
+      "scope": "system",
+      "summary": "安装 Arch 官方 sudo 软件包，管理 /etc/sudoers.d/50-<dropin> 规则文件，落盘前通过 visudo -cf 校验。",
+      "packages": "sudo",
+      "package_source": "official",
+      "targets": [
+        "/etc/sudoers.d/50-<dropin>"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "dropin",
+          "required": false,
+          "default": "dotm",
+          "default_expr": "\"dotm\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "rules",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "defaults",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "package",
+          "required": false,
+          "default": "sudo",
+          "default_expr": "\"sudo\"",
+          "values": [
+            "\"sudo\"",
+            "nil"
+          ],
+          "values_expr": "[\"sudo\", nil]",
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"system/sudo\",\n  rules: {\n    wheel: { group: \"wheel\", nopasswd: true, commands: :all }\n  }",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/system/sudo.html"
+    },
+    {
+      "kind": "module",
+      "name": "system/users",
+      "scope": "system",
+      "summary": "创建和管理本地账号，设置附加组、登录 shell、linger、免密 sudo 与 age 加密的密码哈希。",
+      "packages": "Arch 系统基线",
+      "package_source": "none",
+      "targets": [],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "users",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        }
+      ],
+      "example": "use_module \"system/users\", users: { \"alice\" => { comment: \"Alice\" } }",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/system/users.html"
+    },
+    {
+      "kind": "module",
+      "name": "systemd/journald",
+      "scope": "system",
+      "summary": "管理系统日志的持久化、容量上限和保留期。",
+      "packages": "Arch 系统基线",
+      "package_source": "none",
+      "targets": [
+        "/etc/systemd/journald.conf.d/60-dotm-journald.conf"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "storage",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": [
+            "nil",
+            ":auto",
+            ":persistent",
+            ":volatile"
+          ],
+          "values_expr": "[nil, :auto, :persistent, :volatile]",
+          "merge": null
+        },
+        {
+          "name": "system_max_use_mib",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "runtime_max_use_mib",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "max_retention_sec",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"systemd/journald\", storage: :persistent, system_max_use_mib: 256",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/systemd/journald.html"
+    },
+    {
+      "kind": "module",
+      "name": "systemd/timesyncd",
+      "scope": "system",
+      "summary": "管理 NTP 和备用服务器，启用 systemd-timesyncd 前检查其他授时服务。",
+      "packages": "Arch systemd 基线",
+      "package_source": "none",
+      "targets": [
+        "/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf"
+      ],
+      "ports": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "ntp_servers",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "fallback_ntp_servers",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "enabled",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": [
+            "true",
+            "false",
+            "nil"
+          ],
+          "values_expr": "[true, false, nil]",
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"systemd/timesyncd\", ntp_servers: [\"ntp.example.org\", \"192.0.2.10\"], enabled: true",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/systemd/timesyncd.html"
+    }
+  ]
+}
