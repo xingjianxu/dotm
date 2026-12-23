@@ -73,11 +73,11 @@ Git 用户配置的读取顺序见 [Git 配置文档](https://git-scm.com/docs/g
 
 ### 回收已部署主机上的 Git 身份改动
 
-以受管用户身份更新已声明的邮箱，再回到发起端的工作区预览回写。确认预览后去掉 `--dry-run` 执行回写。通过 SSH 操作 `lab` 时，给 `dotm pull` 加上 `--host lab`。
+以受管用户身份更新已声明的邮箱，再回到发起端的工作区预览回写。确认预览后去掉 `--dry-run` 执行回写。通过 SSH 操作 `lab` 时，给 `dotm sync pull` 加上 `--host lab`。
 
 ```bash
 git config --global user.email alice@work.example.org
-dotm pull --dry-run '~/.gitconfig'
+dotm sync pull --dry-run '~/.gitconfig'
 ```
 
 ### 在多台主机共享别名
@@ -89,7 +89,7 @@ dotm pull --dry-run '~/.gitconfig'
 初始化工作区 age 密钥后，在管理机录入 token。此例部署到 `workstation` 的用户 `alice`。
 
 ```bash
-dotm age edit secrets/git.example.token.age
+dotm secret edit secrets/git.example.token.age
 ```
 
 ```ruby

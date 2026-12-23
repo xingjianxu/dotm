@@ -909,7 +909,7 @@ def build_image(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="dotm build-image")
+    parser = argparse.ArgumentParser(prog="dotm installer image build")
     sub = parser.add_subparsers(dest="action", required=True)
     plan_cmd = sub.add_parser("plan")
     plan_cmd.add_argument("description")

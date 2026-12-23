@@ -74,7 +74,7 @@ use_module "dev/git", name: "Alice", email: "alice@example.org"
 - 目标端使用 `/usr/bin/git config --file %s --no-includes --name-only --list` 解析候选文件。语法错误会阻止覆盖及新增备份。使用 `package: nil` 且管理 `~/.gitconfig` 时，目标端须已有 `/usr/bin/git`。
 - 凭据 token 仅在目标端解密并编码。空 token、无效 UTF-8 和控制字符会在写入前拒绝，诊断仅显示密文路径和格式问题。Git 的 `credential-store` 可在实际读取时核对匹配结果。
 - 校验器只解析候选文件。外部 Include 文件和各 Git 命令使用配置项时的语义由 Git 在实际运行时校验。Git 下次运行即读取新配置。
-- `dotm pull` 可以将受管 `~/.gitconfig` 中现有的 `user.name`、`user.email` 值回写至唯一直接的工作区 `use_module "dev/git"` 调用。每个修改项须对应原有的行内字符串字面量 `name:` 或 `email:`。模块调用可位于顶层或明确指定该用户的 `for_user` 块内。隐式继承、条件调用、合并调用及动态值需要手工处理。
+- `dotm sync pull` 可以将受管 `~/.gitconfig` 中现有的 `user.name`、`user.email` 值回写至唯一直接的工作区 `use_module "dev/git"` 调用。每个修改项须对应原有的行内字符串字面量 `name:` 或 `email:`。模块调用可位于顶层或明确指定该用户的 `for_user` 块内。隐式继承、条件调用、合并调用及动态值需要手工处理。
 - 回写前在临时工作区重新渲染候选声明。身份值按 Git 的引号与转义规则比较，其他内容逐字节核对。Git 重新写入身份值时可能移除引号，后续 `dotm plan` 仍会显示恢复生成格式的差异。
 
 <!-- #endregion validation -->
@@ -87,7 +87,7 @@ dotm 首次替换已有文件时在原目录保留 `~/.gitconfig.bak` 或 `~/.gi
 
 1. 删除对应参数或用 `nil` 撤回继承的映射项。轮换凭据时先更新 age 条目，再预览和应用。
 2. 移除最后一条配置、凭据或整个模块后，按 dotm 的撤回提示处理相应文件。已安装的 Git 包保留。
-3. 恢复接管前配置时，确认相应文件已撤回管理。还原 `~/.gitconfig.bak`，或用 `dotm age decrypt` 将加密的 `~/.git-credentials.bak` 恢复到新的受限权限文件，确认属主和 `0600` 后再放回目标路径。
+3. 恢复接管前配置时，确认相应文件已撤回管理。还原 `~/.gitconfig.bak`，或用 `dotm secret decrypt` 将加密的 `~/.git-credentials.bak` 恢复到新的受限权限文件，确认属主和 `0600` 后再放回目标路径。
 4. 接管前在常用仓库检查全局配置的来源和各助手的使用范围，把仍需保留的设置和凭据迁入声明。应用后用 `git config --show-scope --show-origin --get-all credential.helper` 核对全局助手，再从常用仓库验证实际登录。
 
 <!-- #endregion withdrawal -->

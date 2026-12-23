@@ -27,7 +27,7 @@ pub(super) fn advice(status: Status) -> &'static str {
         Status::Unchanged => "内容一致",
         Status::Converged => "两端一致，可运行 dotm apply 刷新部署基线",
         Status::Workspace => "工作区已修改，应用前请运行 dotm plan 检查",
-        Status::Target => "目标端已修改，可用 dotm pull --dry-run 预览",
+        Status::Target => "目标端已修改，可用 dotm sync pull --dry-run 预览",
         Status::Unknown => "无法安全比较，请检查上次部署与文件类型",
         Status::Conflict => "两端均已修改，应用前请手动合并",
         Status::Deleted => "目标端缺失该文件，删除源码前请确认",
@@ -132,7 +132,7 @@ fn status_badge(status: Status) -> (Tone, &'static str, &'static str) {
 
 pub(super) fn write(out: &mut impl Write, report: &Report, ui: Output) -> io::Result<()> {
     let host = report.host.as_deref().unwrap_or("(未知主机)");
-    let action = if report.command == "pull" {
+    let action = if report.command == "sync_pull" {
         if report.dry_run {
             "回拉（演练）"
         } else {
@@ -183,12 +183,23 @@ pub(super) fn write(out: &mut impl Write, report: &Report, ui: Output) -> io::Re
             ui.paint(Tone::Bad, "✗"),
             ui.paint(Tone::Bad, "回拉已阻塞，未修改任何工作区文件")
         )?;
-    } else if report.command == "pull" && !report.dry_run {
+    } else if report.command == "sync_pull" && !report.dry_run {
         writeln!(
             out,
             "\n  {} 请检查 git diff，并在应用前运行 dotm plan",
             ui.paint(Tone::Good, "✓")
         )?;
+    }
+    if !report.workspace_paths.is_empty() {
+        let title = if report.dry_run {
+            "拟修改的工作区路径"
+        } else {
+            "已修改的工作区路径"
+        };
+        writeln!(out, "\n  {}", ui.paint(Tone::Title, title))?;
+        for path in &report.workspace_paths {
+            writeln!(out, "    {}", clean(&path.to_string_lossy()))?;
+        }
     }
     Ok(())
 }

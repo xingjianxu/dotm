@@ -120,13 +120,13 @@ end
 在待操作的 Arch 主机上进入配置工作区。`--host lab` 选择该工作区的逻辑主机。下例假设 `archive` 声明了 `device: :runtime`。请用核对后的整盘设备路径替换示例中的 `/dev/vdb`。固定设备路径盘省略 `--device`。
 
 ```bash
-dotm disk provision archive --host lab --device archive=/dev/vdb --plan
+dotm disk provision archive -H lab --device archive=/dev/vdb --dry-run
 ```
 
 本机启用了 `dotm.socket` 且当前账号属于 `dotm` 组时，可以直接运行。预览会显示实际设备、已有签名、拟写入的分区及缺少的文件系统工具。确认盘上原数据和快照可以清除，再在控制终端执行并输入 `y`。
 
 ```bash
-dotm disk provision archive --host lab --device archive=/dev/vdb
+dotm disk provision archive -H lab --device archive=/dev/vdb
 ```
 
 命令直接创建分区、文件系统和声明中的 Btrfs 子卷。若本机已有安装器绑定，成功后会更新该逻辑盘的分区标识。接着可以用日常 `dotm plan`、`dotm apply` 预览和管理新文件系统的挂载。[本机整盘初始化规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#local-provision)
@@ -148,7 +148,7 @@ dotm disk prepare-packages --arch-root /srv/arch/base --output ./arch-packages
 把包目录放到运行 dotm 的管理机上，在配置工作区中为 `lab` 生成脚本。
 
 ```bash
-dotm disk generate --host lab --arch-packages ./arch-packages
+dotm disk script -H lab --arch-packages ./arch-packages
 ```
 
 未启用 Snapper 时省略 `--arch-packages`。脚本默认写入当前目录的 `disk-lab.sh`。需要另选路径时用 `--output` 指定新文件。生成器不会查询目标设备，管理机上无需存在所声明的设备路径。已有脚本不会被覆写。检查新文件和生成时报告的 SHA-256，通过可信渠道传给目标机。

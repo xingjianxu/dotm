@@ -44,16 +44,19 @@ fn invalid_engine() -> io::Error {
 }
 
 pub(super) fn run(
-    host: String,
+    host: Option<String>,
     disk: String,
     device: Option<String>,
-    plan: bool,
+    dry_run: bool,
     ctx: &RuntimeContext,
 ) -> io::Result<u8> {
-    let (workspace, _) = match crate::prepare_build(false, ctx) {
+    let (workspace, local_host) = match crate::prepare_build(host.is_none(), ctx) {
         Ok(workspace) => workspace,
         Err(error) => return crate::handle_config(Err(error), ctx.color),
     };
+    let host = host
+        .or(local_host)
+        .expect("requested or selected local host");
     if host.chars().any(char::is_control) {
         crate::output::eprint_error(ctx.color, "主机名不能包含控制字符");
         return Ok(2);
@@ -77,14 +80,14 @@ pub(super) fn run(
         host,
         disk,
         device,
-        plan,
+        plan: dry_run,
         layout,
     };
     if let Err(error) = request.validate() {
         crate::output::eprint_error(ctx.color, error);
         return Ok(2);
     }
-    let mut terminal = Terminal::open(plan)?;
+    let mut terminal = Terminal::open(dry_run)?;
     if geteuid().is_root() {
         return provision(&request, &mut terminal);
     }

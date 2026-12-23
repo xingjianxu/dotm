@@ -8,7 +8,6 @@ use dotm::config;
 use dotm::state::StatePaths;
 use serde_json::json;
 
-mod age_cli;
 mod builtin_cli;
 mod check_cli;
 mod cli;
@@ -16,20 +15,21 @@ mod completion_cli;
 mod config_cli;
 mod disk_cli;
 mod doctor_cli;
+mod env_cli;
 mod import_cli;
 mod init_cli;
 mod inspect_cli;
 mod install_cli;
-mod key_cli;
 mod output;
 mod plan_cli;
 mod ports_cli;
 mod repo_cli;
 mod runtime;
+mod secret_cli;
 mod status_cli;
 mod sync_cli;
 
-use cli::{Cli, Command, EnvCommand, HostReportArgs};
+use cli::{Cli, Command, HostReportArgs};
 use output::{Color, HeadingIcon, Output, Tone, clean, eprint_error, pad_right};
 use runtime::RuntimeContext;
 
@@ -86,15 +86,13 @@ fn run() -> io::Result<u8> {
         Command::Status(options) => status_cli::run(options, &ctx),
         Command::Doctor(options) => doctor_cli::run(options, &ctx),
         Command::Inspect { mode } => dotm::target::inspect::serve(mode),
-        Command::Diff(options) => sync_cli::run(&options, None, &ctx),
-        Command::Pull(options) => sync_cli::run(&options.target, Some(&options), &ctx),
+        Command::Sync(options) => sync_cli::run(options, &ctx),
         Command::Repo(command) => repo_cli::run(command, &ctx),
         Command::SyncRead { host_probe } => sync_cli::serve(host_probe),
         Command::Init(options) => init_cli::run(&options, &ctx),
         Command::Import(options) => import_cli::run(&options, &ctx),
-        Command::Key(command) => key_cli::key(command, &ctx),
-        Command::Age(command) => age_cli::run(command, &ctx),
-        Command::Env(EnvCommand::Exec(options)) => options.run(false),
+        Command::Secret(command) => secret_cli::run(command, &ctx),
+        Command::Env(options) => env_cli::run(options, &ctx),
         Command::Complete { kind } => completion_cli::run(kind, &ctx),
         Command::InitializeState => initialize_state(),
         Command::Daemon => dotm::daemon::server::serve_production().map(|()| 0),

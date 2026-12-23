@@ -92,12 +92,12 @@ def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False)
         root, identity, environment = workspace(dotm, Path(directory))
         encrypted = identity.with_suffix(".age")
         status, output = age_pty.run(
-            [dotm, "key", "export", str(encrypted), "--identity", str(identity)],
+            [dotm, "secret", "key", "export", str(encrypted), "--identity", str(identity)],
             [age_pty.PASSPHRASE] * 2,
             cwd=root, env=environment,
         )
         assert status == 0, output
-        subprocess.run([dotm, "age", "encrypt", "secrets/token.age"], input=INITIAL, cwd=root,
+        subprocess.run([dotm, "secret", "encrypt", "secrets/token.age"], input=INITIAL, cwd=root,
                        env=environment, check=True)
         ciphertext = root / "secrets/token.age"
         before = ciphertext.read_bytes()
@@ -115,7 +115,7 @@ def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False)
         try:
             shell.expect(PROMPT, "Bash did not present an interactive prompt")
             shell.send((shlex.join([
-                dotm, "age", "edit", "secrets/token.age", "--identity", str(encrypted)
+                dotm, "secret", "edit", "secrets/token.age", "--identity", str(encrypted)
             ]) + "\n").encode())
             shell.expect(b"\xe5\x8f\xa3\xe4\xbb\xa4: ", "dotm did not request a passphrase")
             assert not termios.tcgetattr(shell.terminal)[3] & termios.ECHO
@@ -167,7 +167,7 @@ def exercise(dotm, visual, editor_input, suffix, *, vim=False, background=False)
             shell.expect(f"dotm-status:{code}".encode(), "unexpected age edit result after fg")
             assert (ciphertext.read_bytes() == before) == (suffix is None)
             plaintext = subprocess.check_output(
-                [dotm, "age", "decrypt", ciphertext, "-i", identity], cwd=root, env=environment
+                [dotm, "secret", "decrypt", ciphertext, "-i", identity], cwd=root, env=environment
             )
             assert plaintext == INITIAL + (suffix or b"")
             assert not copy.parent.exists()
@@ -183,7 +183,7 @@ def stopped_without_job_control(dotm):
             'readlink -f "$1" > copy\nkill -STOP "$$"\n'
         )
         output = subprocess.run(
-            [dotm, "age", "edit", "secrets/new-token.age"],
+            [dotm, "secret", "edit", "secrets/new-token.age"],
             cwd=root,
             env=dict(environment, EDITOR="sh editor.sh"),
             start_new_session=True,

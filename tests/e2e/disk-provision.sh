@@ -217,9 +217,9 @@ dotm config set host "$host"
 systemctl start dotm.socket
 [[ $(systemctl show -p User --value dotm.service) == root ]]
 
-record fixed-override fail as_member dotm disk provision witness --host "$host" --device "witness=$data" --plan
-record root-fixed-plan 0 dotm disk provision witness --host "$host" --plan
-record root-fixed-provision 0 with_terminal root y dotm disk provision witness --host "$host"
+record fixed-override fail as_member dotm disk provision witness -H "$host" --device "witness=$data" --dry-run
+record root-fixed-plan 0 dotm disk provision witness --dry-run
+record root-fixed-provision 0 with_terminal root y dotm disk provision witness -H "$host"
 [[ ! -e $binding && $(fs_id TYPE "${witness}1") == ext4 && $(fs_id LABEL "${witness}1") == PROVISION-HOLD ]]
 
 sfdisk --lock=yes -- "$data" >"$evidence/seed-data.out" <<'PARTITIONS'
@@ -266,19 +266,19 @@ old_uuid=$(fs_id UUID "$data_part")
 write_layout btrfs :runtime
 find . -type f -print | sort >"$evidence/workspace-before"
 command=(dotm disk provision archive --host "$host" --device "archive=$data")
-record unauthorized fail runuser -u "$outside" -- "${command[@]}" --plan
-record occupied fail as_member "${command[@]}" --plan
+record unauthorized fail runuser -u "$outside" -- "${command[@]}" --dry-run
+record occupied fail as_member "${command[@]}" --dry-run
 umount -- "$data_mount" "$witness_mount"
 swapoff -- "$swap_part"
-record bound-to-other-disk fail as_member dotm disk provision archive --host "$host" --device "archive=$witness" --plan
-record missing-device fail as_member dotm disk provision archive --host "$host" --plan
-record wrong-logical-disk fail as_member dotm disk provision archive --host "$host" --device "witness=$data" --plan
-record partition-instead-of-disk fail as_member dotm disk provision archive --host "$host" --device "archive=$data_part" --plan
+record bound-to-other-disk fail as_member dotm disk provision archive --host "$host" --device "archive=$witness" --dry-run
+record missing-device fail as_member dotm disk provision archive --host "$host" --dry-run
+record wrong-logical-disk fail as_member dotm disk provision archive --host "$host" --device "witness=$data" --dry-run
+record partition-instead-of-disk fail as_member dotm disk provision archive --host "$host" --device "archive=$data_part" --dry-run
 
 systemctl stop dotm.socket dotm.service
-record no-socket fail as_member "${command[@]}" --plan
+record no-socket fail as_member "${command[@]}" --dry-run
 systemctl start dotm.socket
-record preview 0 as_member "${command[@]}" --plan
+record preview 0 as_member "${command[@]}" --dry-run
 grep -F "dotm-ruby-euid=$(id -u "$member")" "$evidence/preview."{out,err}
 grep -F '绑定更新' "$evidence/preview."{out,err}
 grep -F 'btrfs' "$evidence/preview.out"

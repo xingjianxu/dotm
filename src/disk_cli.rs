@@ -138,24 +138,24 @@ pub(super) struct Snapshot {
 #[derive(Subcommand)]
 pub(super) enum DiskCommand {
     /// 生成离线磁盘配置脚本
-    Generate {
+    Script {
         /// 选择逻辑主机名
-        #[arg(short = 'H', long, value_name = "NAME", allow_hyphen_values = true, value_parser = single_host)]
+        #[arg(short = 'H', long, value_name = "NAME", value_parser = single_host)]
         host: String,
         /// 指定输出路径（默认为 disk-<name>.sh）
-        #[arg(long, value_name = "FILE", allow_hyphen_values = true)]
+        #[arg(short = 'o', long, value_name = "FILE", allow_hyphen_values = true)]
         output: Option<PathBuf>,
         /// 使用离线软件包目录
         #[arg(long, allow_hyphen_values = true, value_name = "DIR")]
         arch_packages: Option<PathBuf>,
     },
-    /// 从已有 Arch 根目录准备离线软件包集合
+    /// 从已有 Arch 根目录准备 Snapper 所需的离线签名软件包集合
     PreparePackages {
         /// 从此 Arch 根目录读取软件包
         #[arg(long, allow_hyphen_values = true, value_name = "DIR")]
         arch_root: PathBuf,
         /// 指定输出目录
-        #[arg(long, allow_hyphen_values = true, value_name = "DIR")]
+        #[arg(short = 'o', long, allow_hyphen_values = true, value_name = "DIR")]
         output: PathBuf,
     },
     /// 按主机声明在本机预览或重建一块整盘
@@ -163,22 +163,22 @@ pub(super) enum DiskCommand {
         /// 要初始化的逻辑盘名
         #[arg(value_name = "DISK", value_parser = NonEmptyStringValueParser::new())]
         disk: String,
-        /// 选择本机工作区中的逻辑主机，设备始终在本机解析
-        #[arg(short = 'H', long, value_name = "HOST", allow_hyphen_values = true, value_parser = single_host)]
-        host: String,
+        /// 选择磁盘声明所属的逻辑主机（默认为本机），设备始终在本机解析
+        #[arg(short = 'H', long, value_name = "HOST", value_parser = single_host)]
+        host: Option<String>,
         /// 绑定选中的动态盘到本机整盘路径
         #[arg(long, value_name = "DISK=PATH", value_parser = NonEmptyStringValueParser::new())]
         device: Option<String>,
         /// 只读预览所选设备、分区和格式化布局
         #[arg(long)]
-        plan: bool,
+        dry_run: bool,
     },
 }
 
 pub(super) fn run(command: DiskCommand, ctx: &RuntimeContext) -> io::Result<u8> {
     let ui = crate::output::Output::new(ctx.color, false);
     match command {
-        DiskCommand::Generate {
+        DiskCommand::Script {
             host,
             output,
             arch_packages,
@@ -197,8 +197,8 @@ pub(super) fn run(command: DiskCommand, ctx: &RuntimeContext) -> io::Result<u8> 
             disk,
             host,
             device,
-            plan,
-        } => provision::run(host, disk, device, plan, ctx),
+            dry_run,
+        } => provision::run(host, disk, device, dry_run, ctx),
     }
 }
 
@@ -513,7 +513,7 @@ fn shell_quote(output: &mut String, value: &str) {
     output.push('\'');
 }
 
-fn shell_display(value: &OsStr) -> String {
+pub(super) fn shell_display(value: &OsStr) -> String {
     let mut output = String::new();
     shell_quote(&mut output, &value.to_string_lossy());
     output

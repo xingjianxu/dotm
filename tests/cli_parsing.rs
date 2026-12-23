@@ -41,8 +41,8 @@ fn root_help_and_version_keep_their_streams() {
             "ports",
             "plan",
             "apply",
-            "diff",
-            "pull",
+            "sync",
+            "secret",
             "installer",
             "env",
         ] {
@@ -51,12 +51,23 @@ fn root_help_and_version_keep_their_streams() {
                 "{public}: {help}"
             );
         }
-        assert!(
-            !help
-                .lines()
-                .any(|line| line.split_ascii_whitespace().next() == Some("install")),
-            "{help}"
-        );
+        for group in [
+            "日常部署与巡检",
+            "实机采集与双向同步",
+            "工作区、设置与查询",
+            "敏感配置与密钥",
+            "磁盘与装机",
+        ] {
+            assert!(help.contains(group), "{group}: {help}");
+        }
+        for removed in ["install", "age", "key", "diff", "pull"] {
+            assert!(
+                !help
+                    .lines()
+                    .any(|line| line.split_ascii_whitespace().next() == Some(removed)),
+                "{removed}: {help}"
+            );
+        }
         for hidden in [
             "__complete",
             "__import-read",
@@ -117,7 +128,7 @@ fn subcommand_help_lists_only_its_public_arguments() {
 fn reverse_sync_help_lists_target_selection_and_pull_permissions() {
     let workspace = tempfile::tempdir().unwrap();
     for command in ["diff", "pull"] {
-        let help = run(workspace.path(), &[command, "--help"]);
+        let help = run(workspace.path(), &["sync", command, "--help"]);
         let help = successful_stdout(&help);
         assert!(help.contains("[PATH]"), "{help}");
         for option in ["--host", "--json"] {
@@ -132,6 +143,7 @@ fn reverse_sync_help_lists_target_selection_and_pull_permissions() {
             vec![command, "/one/../two"],
             vec![command, "--host", "one", "--host", "two"],
         ] {
+            let args = [&["sync"][..], &args[..]].concat();
             let output = run(workspace.path(), &args);
             assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
             assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
@@ -142,13 +154,19 @@ fn reverse_sync_help_lists_target_selection_and_pull_permissions() {
 #[test]
 fn commands_using_socket_privileges_reject_the_old_sudo_option() {
     let workspace = tempfile::tempdir().unwrap();
-    for command in ["plan", "apply", "diff", "pull", "import"] {
-        let output = run(workspace.path(), &[command, "--help"]);
+    for command in [
+        &["plan"][..],
+        &["apply"],
+        &["sync", "diff"],
+        &["sync", "pull"],
+        &["import"],
+    ] {
+        let output = run(workspace.path(), &[command, &["--help"]].concat());
         let help = successful_stdout(&output);
         assert!(!help.contains("--sudo"), "{help}");
 
-        let mut arguments = vec![command, "--sudo"];
-        if command == "import" {
+        let mut arguments = [command, &["--sudo"]].concat();
+        if command == ["import"] {
             arguments.extend(["source", "hosts/lab.rb"]);
         }
         let output = run(workspace.path(), &arguments);
@@ -169,21 +187,31 @@ fn installer_help_lists_commands_and_their_options() {
         .lines()
         .filter_map(|line| line.split_ascii_whitespace().next())
         .collect();
-    assert!(entries.contains(&"build"), "{help}");
-    assert!(entries.contains(&"build-image"), "{help}");
-    assert!(entries.contains(&"write-image"), "{help}");
+    assert!(entries.contains(&"script"), "{help}");
+    assert!(entries.contains(&"image"), "{help}");
+    for removed in ["build", "build-image", "write-image"] {
+        assert!(!entries.contains(&removed), "{help}");
+    }
     assert!(!entries.contains(&"generate"), "{help}");
 
-    let build = run(root, &["installer", "build", "--help"]);
+    let build = run(root, &["installer", "script", "--help"]);
     let help = successful_stdout(&build);
-    assert!(help.contains("用法: dotm installer build"), "{help}");
-    for option in ["--host", "--output", "--offline", "--no-identities"] {
+    assert!(help.contains("用法: dotm installer script"), "{help}");
+    for option in [
+        "-H",
+        "-o",
+        "-i",
+        "--host",
+        "--output",
+        "--offline",
+        "--no-identities",
+    ] {
         assert!(help.contains(option), "{help}");
     }
 
-    let build_image = run(root, &["installer", "build-image", "--help"]);
+    let build_image = run(root, &["installer", "image", "build", "--help"]);
     let help = successful_stdout(&build_image);
-    assert!(help.contains("用法: dotm installer build-image"), "{help}");
+    assert!(help.contains("用法: dotm installer image build"), "{help}");
     for option in [
         "--host",
         "--output",
@@ -195,15 +223,15 @@ fn installer_help_lists_commands_and_their_options() {
     }
     assert!(!help.contains("--offline"), "{help}");
 
-    let write_image = run(root, &["installer", "write-image", "--help"]);
+    let write_image = run(root, &["installer", "image", "write", "--help"]);
     let help = successful_stdout(&write_image);
-    assert!(help.contains("用法: dotm installer write-image"), "{help}");
+    assert!(help.contains("用法: dotm installer image write"), "{help}");
     for option in [
-        "--image",
+        "<IMAGE>",
         "--ssh",
         "--device",
         "--compression",
-        "--plan",
+        "--dry-run",
         "--yes",
     ] {
         assert!(help.contains(option), "{help}");
@@ -213,17 +241,22 @@ fn installer_help_lists_commands_and_their_options() {
     }
     let base = [
         "installer",
-        "write-image",
-        "--image",
+        "image",
+        "write",
         "system.raw",
         "--ssh",
         "root@rescue",
         "--device",
         "/dev/vda",
     ];
-    for invalid in [["--plan", "--yes"], ["--compression", "gzip"]] {
+    for invalid in [
+        &["--dry-run", "--yes"][..],
+        &["--compression", "gzip"],
+        &["--plan"],
+        &["--image", "system.raw"],
+    ] {
         let mut arguments = base.to_vec();
-        arguments.extend(invalid);
+        arguments.extend_from_slice(invalid);
         let output = run(root, &arguments);
         assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
     }
@@ -320,7 +353,7 @@ fn unique_prefixes_resolve_commands_and_long_options_at_each_level() {
         );
     }
 
-    let build = run(root, &["ins", "build", "--he"]);
+    let build = run(root, &["ins", "sc", "--he"]);
     assert!(successful_stdout(&build).contains("--offline"), "{build:?}");
 
     for args in [
@@ -350,14 +383,14 @@ fn unknown_commands_do_not_suggest_internal_entry_points() {
 }
 
 #[test]
-fn unexpected_age_argument_is_not_echoed() {
+fn unexpected_secret_argument_is_not_echoed() {
     let workspace = tempfile::tempdir().unwrap();
     let private_value = "EXAMPLE_PRIVATE_VALUE";
     for (command, action) in [
-        ("age", "encrypt"),
-        ("ag", "en"),
-        ("age", "edit"),
-        ("age", "decrypt"),
+        ("secret", "encrypt"),
+        ("se", "en"),
+        ("secret", "edit"),
+        ("secret", "decrypt"),
     ] {
         let output = run(
             workspace.path(),
@@ -372,10 +405,10 @@ fn unexpected_age_argument_is_not_echoed() {
 }
 
 #[test]
-fn age_cli_exposes_only_encrypt_decrypt_and_edit() {
+fn secret_cli_groups_file_and_key_operations() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
-    let help = run(root, &["ag", "--help"]);
+    let help = run(root, &["se", "--help"]);
     assert!(help.status.success(), "{help:?}");
     let help = std::str::from_utf8(&help.stdout).unwrap();
     let mut actions: Vec<_> = help
@@ -388,14 +421,27 @@ fn age_cli_exposes_only_encrypt_decrypt_and_edit() {
         .map(|line| line.split_whitespace().next().unwrap())
         .collect();
     actions.sort_unstable();
-    assert_eq!(actions, ["decrypt", "edit", "encrypt"]);
+    assert_eq!(actions, ["decrypt", "edit", "encrypt", "key"]);
+
+    let key = run(root, &["secret", "key", "rotate", "--help"]);
+    let help = successful_stdout(&key);
+    assert!(help.contains("用法: dotm secret key rotate"), "{help}");
+    for option in ["--identity", "-i", "--dry-run"] {
+        assert!(help.contains(option), "{help}");
+    }
 
     for args in [
-        &["secret", "--help"][..],
-        &["decrypt", "--help"],
-        &["age", "list", "--help"],
-        &["age", "remove", "--help"],
-        &["a", "--help"],
+        &["decrypt", "--help"][..],
+        &["secret", "list", "--help"],
+        &["secret", "remove", "--help"],
+        &["age", "--help"],
+        &["key", "--help"],
+        &["diff", "--help"],
+        &["pull", "--help"],
+        &["disk", "generate", "--help"],
+        &["installer", "build", "--help"],
+        &["installer", "build-image", "--help"],
+        &["installer", "write-image", "--help"],
     ] {
         let output = run(root, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -506,15 +552,18 @@ fn attached_short_options_and_separators_use_clap_syntax() {
     )
     .unwrap();
 
-    let attached = run(root, &["age", "decrypt", "-ooutput", "missing-input"]);
-    let separate = run(root, &["age", "decrypt", "-o", "output", "missing-input"]);
+    let attached = run(root, &["secret", "decrypt", "-ooutput", "missing-input"]);
+    let separate = run(
+        root,
+        &["secret", "decrypt", "-o", "output", "missing-input"],
+    );
     assert_eq!(attached.status, separate.status);
     assert_ne!(attached.status.code(), Some(2), "{attached:?}");
     assert_eq!(attached.stderr, separate.stderr);
     assert!(!root.join("output").exists());
 
     for args in [
-        &["age", "decrypt", "missing-input", "-o", "-"][..],
+        &["secret", "decrypt", "missing-input", "-o", "-"][..],
         &["ports", "--host", "lab", "get", "sshd"],
     ] {
         let output = run(root, args);
@@ -556,7 +605,7 @@ fn empty_import_operands_are_rejected_before_reading_the_workspace() {
 #[test]
 fn exec_requires_separator_and_a_nonempty_program() {
     let workspace = tempfile::tempdir().unwrap();
-    for prefix in [&["env", "exec"][..], &["__action-env-exec"]] {
+    for prefix in [&["env", "exec"][..], &["env"], &["__action-env-exec"]] {
         for rest in [&["/bin/sh", "-c", "true"][..], &["--"], &["--", ""]] {
             let output = dotm(workspace.path())
                 .args(prefix)
@@ -575,11 +624,28 @@ fn exec_requires_separator_and_a_nonempty_program() {
 }
 
 #[test]
+fn env_default_json_conflicts_with_execution_and_export() {
+    let workspace = tempfile::tempdir().unwrap();
+    for (args, command) in [
+        (&["env", "--json", "exec", "--", "true"][..], "env_exec"),
+        (&["env", "--json", "export"], "env_export"),
+    ] {
+        let output = run(workspace.path(), args);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["command"], command);
+        assert_eq!(report["exit_code"], 2);
+    }
+}
+
+#[test]
 fn exec_passes_program_arguments_as_raw_bytes() {
     let workspace = tempfile::tempdir().unwrap();
     for prefix in [
         &["env", "exec"][..],
-        &["en", "ex"],
+        &["en", "exe"],
+        &["env"],
         &["__action-env-exec"],
         &["__action-env"],
     ] {

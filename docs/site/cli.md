@@ -4,7 +4,7 @@
 
 运行 `dotm --version`（或 `-V`）查看版本和构建时的完整 Git 提交 ID。输出格式为 `dotm <版本号> (<Git 提交 ID>)`。无法取得提交 ID 时显示 `unknown`。
 
-子命令和长选项支持唯一前缀。`dotm pl --he` 等同于 `dotm plan --help`，而 `dotm p` 可匹配 `plan`、`ports` 和 `pull`，会报错。完整名称优先匹配。带值长选项可写成 `--host lab` 或 `--host=lab`。脚本里使用完整名称，可以避免新增命令或选项造成歧义。
+子命令和长选项支持唯一前缀。`dotm pl --he` 等同于 `dotm plan --help`，而 `dotm p` 可匹配 `plan` 和 `ports`，会报错。完整名称优先匹配。带值长选项可写成 `--host lab` 或 `--host=lab`。脚本里使用完整名称，可以避免新增命令或选项造成歧义。
 
 ## 全局选项 {#global-options}
 
@@ -26,6 +26,8 @@
 
 ## 命令速查
 
+`dotm --help` 按日常部署、实机同步、工作区与查询、敏感配置、磁盘与装机列出命令。
+
 | 命令 | 一句话用途 |
 | --- | --- |
 | [`dotm plan`](./cli/plan.md) | 预览配置与目标机实际状态的差异（只读）。 |
@@ -37,31 +39,31 @@
 | [`dotm ports`](./cli/ports.md) | 在管理机离线查看一台或多台主机的端口值、占用状态与声明来源。 |
 | [`dotm ports get`](./cli/ports.md#get) | 按名称读取一台主机的生效端口值，供脚本使用。 |
 | [`dotm builtin`](./cli/builtin.md#list) / [`info`](./cli/builtin.md#info) | 查找内置 module 与 feature，查看其参数和调用示例。 |
-| [`dotm installer build`](./cli/installer.md#build) | 生成一台主机的 Arch LiveCD 安装器及可选离线资源。 |
-| [`dotm installer build-image`](./cli/installer.md#build-image) | 构建可直接 `dd` 写入新硬盘、首次启动由 `systemd-repart` 扩容的裸盘镜像。 |
-| [`dotm installer write-image`](./cli/installer.md#write-image) | 通过 SSH 预检或写入远端救援环境中的整盘。 |
+| [`dotm installer script`](./cli/installer.md#script) | 生成一台主机的 Arch LiveCD 安装器及可选离线资源。 |
+| [`dotm installer image build`](./cli/installer.md#image-build) | 构建可直接 `dd` 写入新硬盘、首次启动由 `systemd-repart` 扩容的裸盘镜像。 |
+| [`dotm installer image write`](./cli/installer.md#image-write) | 通过 SSH 预检或写入远端救援环境中的整盘。 |
 | [`dotm disk`](./cli/disk.md) | 重建本机硬盘、生成独立离线磁盘脚本或准备 Snapper 签名包集。 |
 | [`dotm config`](./cli/config.md) | 查看或修改本机与当前用户的本地配置。 |
-| [`dotm diff`](./cli/diff.md) | 比较上次成功部署、工作区和实机的文件内容。 |
-| [`dotm pull`](./cli/pull.md) | 把受管文件的实机改动同步回工作区。 |
+| [`dotm sync diff`](./cli/sync.md#diff) | 比较上次成功部署、工作区和实机的文件内容。 |
+| [`dotm sync pull`](./cli/sync.md#pull) | 把受管文件的实机改动同步回工作区。 |
 | [`dotm init`](./cli/init.md) | 克隆远程配置仓库到本地（默认 `/etc/dotm`）并完成权限与本地设置初始化。 |
 | [`dotm repo push`](./cli/repo.md#push) | 自动提交本地配置仓库改动并默认推送到上游远程分支。 |
 | [`dotm repo`](./cli/repo.md#status) | 查看配置仓库的本地变更和上游提交关系。 |
 | [`dotm repo pull`](./cli/repo.md#pull) | 从当前分支的 Git 上游更新配置仓库。 |
 | [`dotm import`](./cli/import.md) | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
-| [`dotm key`](./cli/key.md) | 生成、编辑本地 age 私钥或导出公钥。 |
-| [`dotm age`](./cli/age.md) | 加密输入、解密文件或交互式编辑工作区密文。 |
-| [`dotm env exec`](./cli/env.md#exec) | 在已部署的系统和当前账号环境变量下运行指定程序。 |
+| [`dotm secret key`](./cli/secret.md#key) | 初始化、导入、导出或轮换工作区密钥，也可查看公钥。 |
+| [`dotm secret`](./cli/secret.md) | 加密输入、解密文件或交互式编辑工作区密文。 |
+| [`dotm env`](./cli/env.md) | 查看或导出已部署环境，也可在其中运行指定程序。 |
 
 ## 生成 LiveCD 安装器
 
 ```bash
-dotm installer build --host <名称> [--output <脚本路径>] [--offline] [--mirror <URL>] [--identity <私钥路径> | --no-identities]
-dotm installer build-image --host <名称> [--output <镜像路径>] [--mirror <URL>] [--identity <私钥路径> | --no-identities]
-dotm installer write-image --image <镜像路径> --ssh <目标> --device <整盘路径> [--compression zstd|openssh|none] [--plan | --yes]
+dotm installer script -H <名称> [-o <脚本路径>] [--offline] [--mirror <URL>] [-i <私钥路径> | --no-identities]
+dotm installer image build -H <名称> [-o <镜像路径>] [--mirror <URL>] [-i <私钥路径> | --no-identities]
+dotm installer image write <镜像路径> --ssh <目标> --device <整盘路径> [--compression zstd|openssh|none] [--dry-run | --yes]
 ```
 
-`build-image` 需在原生 Arch Linux x86_64 管理机运行。本机启用 `dotm.socket` 且当前账号属于 `dotm` 组时自动经 `/run/dotm/dotm.sock` 构建（免 `sudo`），否则需使用 `sudo` 以 root 身份运行；默认生成当前目录下的 `install-<名称>.raw`（归调用者所有、权限 `0600`）。 [裸盘镜像与 systemd-repart](./install.md#build-image)
+`installer image build` 需在原生 Arch Linux x86_64 管理机运行。本机启用 `dotm.socket` 且当前账号属于 `dotm` 组时自动经 `/run/dotm/dotm.sock` 构建（免 `sudo`），否则需使用 `sudo` 以 root 身份运行；默认生成当前目录下的 `install-<名称>.raw`（归调用者所有、权限 `0600`）。 [裸盘镜像与 systemd-repart](./install.md#build-image)
 
 默认脚本为当前目录下的 `install-<名称>.sh`，默认直接使用最新的 TUNA pacman 镜像源（`https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`）。可用 `--mirror` 在构建时修改默认镜像源（也可在主机 `install do` 块中通过 `mirror` 声明，或在 LiveCD 上通过脚本的 `--mirror` / `DOTM_ARCH_MIRROR` 覆盖）。`--offline` 还会生成配对软件归档，需在原生 Arch Linux x86_64 管理机执行。默认从 `/etc/dotm/.current/age.txt` 读取待嵌入的工作区私钥，也可用 `--identity` 指定其他文件。`--no-identities` 要求在 LiveCD 提供工作区私钥。在 LiveCD 上运行 `bash SCRIPT --help` 查看预览、镜像源、设备绑定、保留或重建、工作目录和恢复选项。 [Arch LiveCD 安装](./install.md)
 
@@ -97,7 +99,7 @@ dotm apply [-H <名称> ... | --all] [--json] [--verbose]
 
 ### 颜色、图标与输出模式 {#report-output}
 
-`plan`、`apply`、`build`、`ports` 列表、`diff` 和 `pull` 会在终端中自动启用彩色中文输出，用符号和颜色标明变更类型、执行状态以及 `错误:` / `警告:` 诊断。窄终端会简化排版并保留完整路径。
+`plan`、`apply`、`build`、`ports` 列表、`sync diff` 和 `sync pull` 会在终端中自动启用彩色中文输出，用符号和颜色标明变更类型、执行状态以及 `错误:` / `警告:` 诊断。窄终端会简化排版并保留完整路径。
 
 命令行的 `--color` 和 `--icons` 优先于用户级的 `color` 和 `icons` 设置。两处均未指定时，使用 `auto`。用 `--color never` 关闭颜色，或用非空的 `NO_COLOR` 环境变量关闭自动着色。自动模式在 `TERM=dumb` 或输出重定向时也关闭颜色。`--color always` 可为文本报告强制着色，例如将报告传给支持 ANSI 的分页器。
 
@@ -189,7 +191,7 @@ port=$(dotm ports get sshd --host lab)
 
 <!--@include: ../spec/disks.md#disk-author-cli-->
 
-`provision` 在本机预览或重建所选硬盘。`generate` 输出可带到离线安装环境的脚本，`prepare-packages` 为离线设置准备软件包。具体步骤见[磁盘布局、挂载与 Snapper](./disks.md)。
+`provision` 在本机预览或重建所选硬盘。`script` 输出可带到离线安装环境的脚本，`prepare-packages` 为离线设置准备软件包。具体步骤见[磁盘布局、挂载与 Snapper](./disks.md)。
 
 ## 本地设置：`dotm config`
 
@@ -248,7 +250,7 @@ dotm init <URL> [路径] [--host <名称>] [--aur-user <账号>] [--identity <�
 - 写入 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`（`root:root 0755`），并将仓库内容统一为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。`dotm` 组账号启用 `dotm.socket` 后可免 `sudo` 执行。
 - 克隆到非默认路径时，自动将目标目录的绝对路径写入用户级 `config.toml` 的 `repo`。
 - `--host` 和 `--aur-user` 写入机器级 `/etc/dotm/.current/config.toml`。
-- `--identity` 在调用者侧读取并解锁私钥，校对仓库内的 `keys/dotm.pub` 后以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`（已存在时拒绝覆盖；仓库缺少 `keys/dotm.pub` 时报错提示先运行 `dotm key init` 或 `dotm key import`）。
+- `--identity` 在调用者侧读取并解锁私钥，校对仓库内的 `keys/dotm.pub` 后以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`（已存在时拒绝覆盖；仓库缺少 `keys/dotm.pub` 时报错提示先运行 `dotm secret key init` 或 `dotm secret key import`）。
 
 ### 提交并推送工作区：`dotm repo push`
 
@@ -282,11 +284,11 @@ dotm repo pull [--rebase] [--dry-run] [--json]
 ### 查看和回收实机修改
 
 ```bash
-dotm diff [--host <名称>] [--json] [路径]
-dotm pull [--host <名称>] [--json] [--dry-run] [--delete] [--allow-shared] [--secret] [路径]
+dotm sync [diff] [-H <名称>] [--json] [路径]
+dotm sync pull [-H <名称>] [--json] [--dry-run] [--delete] [--allow-shared] [--secret] [路径]
 ```
 
-每次检查一台主机，用绝对路径或带引号的 `~/路径` 选择受管文件或目录。省略路径会扫描全部受管文件内容。显式指定 `--host` 走 SSH。特权读取通过目标机的 `dotm.socket` 执行。预演和正式回收如果被阻塞，均返回 4。详见[按路径回收、确认共享和删除](./import.md#pull)。
+省略子命令的 `dotm sync` 执行只读比较。每次检查一台主机，用绝对路径或带引号的 `~/路径` 选择受管文件或目录。省略路径会扫描全部受管文件内容。显式指定 `--host` 走 SSH。特权读取通过目标机的 `dotm.socket` 执行。预演和正式回收如果被阻塞，均返回 `4`。`--json` 报告的 `command` 为 `sync_diff` 或 `sync_pull`。详见[按路径回收、确认共享和删除](./import.md#pull)。
 
 ### 导入配置
 
@@ -299,34 +301,38 @@ dotm import <本机路径> <目标.rb> [--user <账号>] [--as <相对名称> | 
 ### 工作区密钥
 
 ```text
-dotm key public
-dotm key <init|rotate> [--identity <私钥路径>]
-dotm key <import|export> <路径> [--identity <私钥路径>]
+dotm secret key public [--json]
+dotm secret key init [-i <私钥路径>]
+dotm secret key rotate [-i <私钥路径>] [--dry-run]
+dotm secret key <import|export> <路径> [-i <私钥路径>]
 ```
 
-`key init` 初始化仓库的一对密钥，`key public` 输出公钥，`key import` 导入单个私钥，`key export` 输出口令加密副本，`key rotate` 换钥并重新加密本仓库所有敏感项。私钥文件默认是 `/etc/dotm/.current/age.txt`。用 `--identity` 指定的文件是 `init`、`import` 的写入目标，或 `export`、`rotate` 的私钥来源。需要的口令从终端输入。
+`secret key init` 初始化仓库的一对密钥，`secret key public` 输出公钥，可用 `--json` 获取 `recipient`，`secret key import` 导入单个私钥，`secret key export` 输出口令加密副本，`secret key rotate` 换钥并重新加密本仓库所有敏感项。用 `--dry-run` 校验旧私钥与现有密文，并查看受影响的路径。私钥文件默认是 `/etc/dotm/.current/age.txt`。用 `--identity` 指定的文件是 `init`、`import` 的写入目标，或 `export`、`rotate` 的私钥来源。需要的口令从终端输入。
 
 ### 加密、解密和编辑
 
 ```text
-dotm age encrypt <密文路径> [--from-file <路径>]
-dotm age decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
-dotm age edit <密文路径> [-i <私钥路径>]
+dotm secret encrypt <密文路径> [--from-file <路径>]
+dotm secret decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
+dotm secret edit <密文路径> [-i <私钥路径>]
 ```
 
-`age encrypt` 读取标准输入或 `--from-file` 指定的明文文件，用工作区公钥创建或更新密文。`age edit` 用 `$EDITOR` 打开已有文件解密后的内容或空白文件。`$EDITOR` 为空或未设置时用 `vi`。编辑器成功退出后，dotm 仅在内容变化时加密写回。这两个命令的密文路径相对于工作区根目录，须以 `.age` 结尾。
+`secret encrypt` 读取标准输入或 `--from-file` 指定的明文文件，用工作区公钥创建或更新密文。`secret edit` 用 `$EDITOR` 打开已有文件解密后的内容或空白文件。`$EDITOR` 为空或未设置时用 `vi`。编辑器成功退出后，dotm 仅在内容变化时加密写回。这两个命令的密文路径相对于工作区根目录，须以 `.age` 结尾。
 
-`age decrypt` 可在工作区外解密 `.age` 文件和加密的 `.bak` 备份。默认输出原始字节到标准输出。指定 `-o` 或 `--output` 时创建 `0600` 的新文件，路径已存在时返回错误。`age decrypt` 和 `age edit` 默认使用系统私钥，也可用 `-i` 或 `--identity` 选择私钥或加密导出。
+`secret decrypt` 可在工作区外解密 `.age` 文件和加密的 `.bak` 备份。默认输出原始字节到标准输出。指定 `-o` 或 `--output` 时创建 `0600` 的新文件，路径已存在时返回错误。`secret decrypt` 和 `secret edit` 默认使用系统私钥，也可用 `-i` 或 `--identity` 选择私钥或加密导出。
 
 详细用法见 [敏感配置与密钥管理](./secrets.md)。
 
-### 在受管环境中运行程序
+### 查看或使用已部署环境
 
-```bash
+```text
+dotm env [--json]
+dotm env -- <程序> [参数...]
 dotm env exec -- <程序> [参数...]
+dotm env export [--shell fish|sh]
 ```
 
-读取 `/var/lib/dotm/environment.json` 和当前用户已部署的环境变量快照（含 `PATH` 规则），叠加到当前继承环境后直接 `exec` 启动指定程序。纯目标机也可直接运行。
+`dotm env` 展示已部署的系统环境、当前账号环境及合并结果。`env --` 和 `env exec --` 将快照叠加到继承环境，直接启动指定程序。`env export` 输出可由当前 shell 载入的赋值语句，适用于现有会话。详见 [dotm env](./cli/env.md)。
 
 ## 退出码与 `--json` 输出
 
@@ -366,7 +372,8 @@ Fish 提供以下补全。
 - 全局选项 `-C`、`--workspace`、`--color` 和 `--icons` 可在各层补全。多主机命令在未指定主机时补全 `--all`。
 - `dotm builtin` 补全 `list`、`info`、筛选选项和内置名称。
 - `dotm ports` 会补全 `get`。列表查询可重复补全 `--host`，`--json` 只补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会运行 Ruby。
-- `dotm disk` 补全 `generate` 和 `prepare-packages`，提供逻辑主机名、离线包目录、Arch 基线目录和输出路径的候选。
+- `dotm disk` 补全 `provision`、`script` 和 `prepare-packages`，提供逻辑主机名、离线包目录、Arch 基线目录和输出路径的候选。
 - `dotm import` 的第一个参数补全本机文件和目录，包括带冒号的名称。第二个参数补全本机目录和 `.rb` 文件，`--user` 补全本机账号。
-- `dotm age encrypt` 和 `dotm age edit` 补全工作区相对密文路径。`dotm age decrypt` 补全本机路径。
-- `dotm env exec --` 之后自动沿用目标程序自身的 Fish 补全规则。
+- `dotm secret key` 和 `dotm installer image` 补全第三级子命令。
+- `dotm secret encrypt` 和 `dotm secret edit` 补全工作区相对密文路径。`dotm secret decrypt` 补全本机路径。
+- `dotm env --` 与 `dotm env exec --` 之后自动沿用目标程序自身的 Fish 补全规则。

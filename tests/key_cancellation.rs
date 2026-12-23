@@ -143,7 +143,7 @@ fn secret_set_cancels_fifo_open_without_a_writer() {
         let mut child = Process(
             dotm(&root)
                 .args([
-                    "age",
+                    "secret",
                     "encrypt",
                     "secrets/token.age",
                     "--from-file",
@@ -162,7 +162,7 @@ fn secret_set_cancels_fifo_open_without_a_writer() {
         assert!(staging_directory(&root).is_none());
         assert!(
             dotm(&root)
-                .args(["key", "public"])
+                .args(["secret", "key", "public"])
                 .status()
                 .unwrap()
                 .success()
@@ -185,7 +185,7 @@ fn secret_set_does_not_change_the_callers_stdin_flags() {
         writer.write_all(b"synthetic stdin fixture").unwrap();
         let mut child = Process(
             dotm(&root)
-                .args(["age", "encrypt", "secrets/token.age"])
+                .args(["secret", "encrypt", "secrets/token.age"])
                 .stdin(Stdio::from(reader.try_clone().unwrap()))
                 .spawn()
                 .unwrap(),
@@ -234,9 +234,10 @@ fn key_commands_can_be_cancelled_while_waiting_for_the_workspace_lock() {
     let lock = File::open(&root).unwrap();
     lock.lock().unwrap();
     for arguments in [
-        ["key", "init", "--identity", "../keys.txt"].as_slice(),
-        &["key", "rotate", "--identity", "../keys.txt"],
+        ["secret", "key", "init", "--identity", "../keys.txt"].as_slice(),
+        &["secret", "key", "rotate", "--identity", "../keys.txt"],
         &[
+            "secret",
             "key",
             "import",
             "synthetic.key",
@@ -244,6 +245,7 @@ fn key_commands_can_be_cancelled_while_waiting_for_the_workspace_lock() {
             "../keys.txt",
         ],
         &[
+            "secret",
             "key",
             "export",
             "../export.age",
@@ -279,8 +281,16 @@ fn key_commands_can_be_cancelled_while_waiting_for_the_identity_directory_lock()
     let lock = File::open(&identity_directory).unwrap();
     lock.lock().unwrap();
     for arguments in [
-        ["key", "rotate", "--identity", "../private/keys.txt"].as_slice(),
+        [
+            "secret",
+            "key",
+            "rotate",
+            "--identity",
+            "../private/keys.txt",
+        ]
+        .as_slice(),
         &[
+            "secret",
             "key",
             "export",
             "../export.age",
@@ -326,7 +336,7 @@ wait
 
     let mut command = dotm(root);
     command.env("EDITOR", "sh editor.sh").args([
-        "age",
+        "secret",
         "edit",
         "secrets/token.age",
         "--identity",
@@ -389,7 +399,7 @@ fn interrupted_decrypt_cleans_partial_plaintext_while_waiting_on_fifo() {
         let mut dotm = Process(
             dotm(root)
                 .args([
-                    "age",
+                    "secret",
                     "decrypt",
                     "transfer.age",
                     "-i",
@@ -449,6 +459,7 @@ fn livecd_k1_contract_rotate_interrupted_at_passphrase_preserves_the_workspace()
     age_fixture::seal(root, "token", b"synthetic plaintext");
     let mut export = dotm(root);
     export.args([
+        "secret",
         "key",
         "export",
         "../legacy.age",
@@ -461,7 +472,7 @@ fn livecd_k1_contract_rotate_interrupted_at_passphrase_preserves_the_workspace()
     let saved = paths.map(|path| fs::read(root.join(path)).unwrap());
     for interrupt in [Signal::SIGINT, Signal::SIGHUP, Signal::SIGTERM] {
         let mut rotate = dotm(root);
-        rotate.args(["key", "rotate", "--identity", "../legacy.age"]);
+        rotate.args(["secret", "key", "rotate", "--identity", "../legacy.age"]);
         let mut child = terminal::Terminal::spawn(rotate);
         child.prompt();
         kill(child.pid(), interrupt).unwrap();

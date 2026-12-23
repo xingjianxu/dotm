@@ -30,7 +30,7 @@ LiveCD 连通软件来源后，在独立于待安装磁盘的私有工作区预�
 
 ## Arch 软件事务
 
-- 默认直接使用最新的 TUNA 官方镜像源 `https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`，不再使用 Arch Linux Archive 仓库快照。可通过主机声明 `install { mirror ... }`、构建选项 `dotm installer build --mirror <URL>`、安装脚本选项 `--mirror <URL>` 或环境变量 `DOTM_ARCH_MIRROR` 指定其他 HTTPS 或本地 `file:///` pacman 镜像源。传入镜像根地址（如 `https://mirrors.ustc.edu.cn/archlinux`）时自动规范化为 `/$repo/os/$arch` 模板；传入含占位符的模板地址时仅允许 `$repo` 与 `$arch` 且必须包含 `$repo`。`core`、`extra`、`multilib` 三份官方仓库共用该镜像模板。
+- 默认直接使用最新的 TUNA 官方镜像源 `https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`，不再使用 Arch Linux Archive 仓库快照。可通过主机声明 `install { mirror ... }`、构建选项 `dotm installer script --mirror <URL>`、安装脚本选项 `--mirror <URL>` 或环境变量 `DOTM_ARCH_MIRROR` 指定其他 HTTPS 或本地 `file:///` pacman 镜像源。传入镜像根地址（如 `https://mirrors.ustc.edu.cn/archlinux`）时自动规范化为 `/$repo/os/$arch` 模板；传入含占位符的模板地址时仅允许 `$repo` 与 `$arch` 且必须包含 `$repo`。`core`、`extra`、`multilib` 三份官方仓库共用该镜像模板。
 - 基础事务补齐 `base`、`archlinux-keyring`，并在全新的 pacman 数据库中展开官方包组、虚拟提供项和依赖。管理机已安装的软件不参与解析。生成器负责枚举现场可选的内核、固件、微码、引导器、文件系统工具和 Snapper。安装器在持有全部候选包的前提下执行现场决策。
 - 官方包使用 Arch 原生 OpenPGP 签名，在独立的 Arch 密钥环中核验发布者与包内容。仓库索引签名如存在也必须通过。AUR 和已验证的 dotm 发行包由本轮的独立事务密钥签名。只在隔离的临时 pacman 密钥环信任该公钥。安装前先用官方密钥环独立核对官方包，再引入清单约束的事务公钥。整个本地事务强制验证每个包的签名。[pacman 签名策略](https://man.archlinux.org/man/pacman.conf.5.en)
 - AUR 依据 HTTPS 提供的包信息及 Git 提交读取 `.SRCINFO`，解析官方与 AUR 构建依赖。虚拟依赖先搜索提供者名称，再批量查询包详情，按详情中的提供项及其版本筛选。包缺少唯一匹配的 AUR 提供者时报告失败。源签名核验与下载由 makepkg 在专用非 root 用户及临时 Arch 根中执行。依赖安装事务跳过构建根里的包脚本和 hook。实际构建在无外部网络的命名空间中运行。该步骤需要所有构建输入在源码获取阶段就绪。工作目录和环境不含管理机的家目录、私钥或配置包。[AUR RPC](https://wiki.archlinux.org/title/Aurweb_RPC_interface) · [AUR .SRCINFO](https://man.archlinux.org/man/SRCINFO.5.en)

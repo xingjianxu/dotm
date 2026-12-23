@@ -12,27 +12,27 @@ dotm import <本机路径> <目标.rb> [选项]
 
 ## 把实机修改同步回仓库
 
-直接改过受管文件后，先运行 `dotm diff`。**在保留手工改动之前不要运行 `apply`**，它会按工作区声明覆盖实机文件。首次使用反向同步时，如果旧版部署没有留下比较基线，请先备份需要保留的实机内容，再用原有的 `import` 或手动合并更新源文件。
+直接改过受管文件后，先运行 `dotm sync`，它默认比较实机与工作区。**在保留手工改动之前不要运行 `apply`**，它会按工作区声明覆盖实机文件。首次使用反向同步时，如果旧版部署没有留下比较基线，请先备份需要保留的实机内容，再用原有的 `import` 或手动合并更新源文件。
 
 例如，已经部署过带 `source:` 的 Neovim 目录，在本机修改了 `init.lua` 后，可以只回收这一个文件。
 
 ```bash
-dotm diff '~/.config/nvim/init.lua'
-dotm pull --dry-run '~/.config/nvim/init.lua'
-dotm pull '~/.config/nvim/init.lua'
+dotm sync diff '~/.config/nvim/init.lua'
+dotm sync pull --dry-run '~/.config/nvim/init.lua'
+dotm sync pull '~/.config/nvim/init.lua'
 git status --short
 git diff
 dotm plan
 ```
 
-普通文本里 `-` 是工作区原文，`+` 是实机内容。看到 `target` 表示只有实机改过，`workspace` 表示只有仓库改过，`conflict` 表示双方改动不同。遇到冲突先人工合并。看到 `converged` 表示双方已经一致，下一次成功的 `apply` 会更新比较基线。`pull` 不提交 Git，也不会部署或重载服务。
+普通文本里 `-` 是工作区原文，`+` 是实机内容。看到 `target` 表示只有实机改过，`workspace` 表示只有仓库改过，`conflict` 表示双方改动不同。遇到冲突先人工合并。看到 `converged` 表示双方已经一致，下一次成功的 `apply` 会更新比较基线。`sync pull` 只回写工作区，提交和部署仍由各自的命令执行。
 
 远程主机同样从管理机的配置仓库操作。以下例子假设 `lab` 已部署过这个文件，且 SSH 登录账号可以访问 `lab` 上的 `dotm.socket`。
 
 ```bash
-dotm diff --host lab /etc/example/app.conf
-dotm pull --host lab --dry-run /etc/example/app.conf
-dotm pull --host lab /etc/example/app.conf
+dotm sync diff --host lab /etc/example/app.conf
+dotm sync pull --host lab --dry-run /etc/example/app.conf
+dotm sync pull --host lab /etc/example/app.conf
 dotm plan --host lab
 ```
 

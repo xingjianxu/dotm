@@ -82,9 +82,9 @@ end
 先[初始化工作区 age 密钥](../../../secrets.md)，在发起端为每家服务商录入独立条目。以下命令会打开编辑器，每次只填入对应密钥。
 
 ```bash
-dotm age edit secrets/openai.api_key.age
-dotm age edit secrets/anthropic.api_key.age
-dotm age edit secrets/google.api_key.age
+dotm secret edit secrets/openai.api_key.age
+dotm secret edit secrets/anthropic.api_key.age
+dotm secret edit secrets/google.api_key.age
 ```
 
 轮换时只需更新相应条目，运行 `dotm plan --host workstation` 核对变更，再运行 `dotm apply --host workstation`。以 Alice 身份启动 Pi，输入 `/model` 核对模型列表。

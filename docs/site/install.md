@@ -19,10 +19,10 @@ end
 在管理机上生成，需准备 Ruby、Bash、Python 3.11+ 和 `zstd` 命令。工作区使用 Git 时还需在构建机安装 `git`。使用 Arch 包时，生成器从 `/usr/share/dotm/` 读取脚本素材，将其写入可在 LiveCD 上独立运行的安装脚本。下载 age 组件或安装资源时使用 curl。
 
 ```bash
-dotm installer build --host lab
-dotm installer build --host lab --mirror https://mirrors.ustc.edu.cn/archlinux
-dotm installer build --host lab --identity /安全位置/lab-identity.age --output install-lab-embedded.sh
-dotm installer build --host lab --output /media/usb/node.sh --no-identities
+dotm installer script --host lab
+dotm installer script --host lab --mirror https://mirrors.ustc.edu.cn/archlinux
+dotm installer script --host lab --identity /安全位置/lab-identity.age --output install-lab-embedded.sh
+dotm installer script --host lab --output /media/usb/node.sh --no-identities
 ```
 
 默认文件 `install-lab.sh` 输出到当前目录。新脚本验证通过后会直接覆盖同名文件。导出脚本默认直接使用最新的 TUNA pacman 镜像源（不使用 Arch 仓库快照），构建时可用 `--mirror <URL>` 覆盖默认镜像源（同时对 `--offline` 离线拉包生效）。工作区已初始化密钥时，生成器默认读取发起端的 `/etc/dotm/.current/age.txt`，再提示设置加密脚本内私钥的安装口令。
@@ -34,14 +34,14 @@ dotm installer build --host lab --output /media/usb/node.sh --no-identities
 在原生 Arch Linux x86_64 管理机上可准备离线材料。重新生成时，脚本和配套归档会覆盖各自的同名文件。
 
 ```bash
-dotm installer build --host lab --offline
+dotm installer script --host lab --offline
 ```
 
 生成后，将脚本和 `install-lab.tar.zst` 一起复制到 LiveCD 能访问的介质。生成器输出两个文件的 SHA-256，可经可信渠道复核。配套文件包含软件和安装材料，密钥保存在脚本的口令加密载荷里，或由操作者单独带到现场。如果之后改为联网生成，现场可用 `--online` 跳过以前生成的同名归档。
 
 ## 装机后的工作区 {#installed-workspace}
 
-`dotm installer build` 将构建时的工作区嵌入 LiveCD 脚本，`dotm installer build-image` 在构建裸盘镜像时安装同样的工作区。两种方式都将其交付到 `/etc/dotm`，目录与内容归 `root:dotm`，根目录为 `0771`，子目录为 `0770`，普通文件为 `0660`，可执行文件为 `0770`，`dotm` 组内账号可读写配置。
+`dotm installer script` 将构建时的工作区嵌入 LiveCD 脚本，`dotm installer image build` 在构建裸盘镜像时安装同样的工作区。两种方式都将其交付到 `/etc/dotm`，目录与内容归 `root:dotm`，根目录为 `0771`，子目录为 `0770`，普通文件为 `0660`，可执行文件为 `0770`，`dotm` 组内账号可读写配置。
 
 普通目录按构建时的文件树交付。Git 仓库和链接工作树交付为可独立查看的 Git 仓库，包含历史、分支、标签、当前 `HEAD`、暂存和未暂存的修改、未忽略的新文件，以及远端和分支跟踪设置。构建机的钩子和凭据设置会排除。若工作区依赖外部文件或缺少必需的 Git 对象，安装器会报告无法打包的内容。工作区载荷最多压缩后 128 MiB、展开后的归档流 4 GiB。
 
@@ -91,12 +91,12 @@ sudo git -C /etc/dotm fsck
 在原生 Arch Linux x86_64 管理机运行，可直接生成写入新系统硬盘的未压缩 GPT raw 镜像（默认 `install-<名称>.raw`，归调用者所有、权限 `0600`）。本机启用 `dotm.socket` 且当前账号属于 `dotm` 组时自动经 `/run/dotm/dotm.sock` 完成特权构建，无需 `sudo`：
 
 ```bash
-dotm installer build-image --host lab
-dotm installer build-image --host lab --mirror https://mirrors.ustc.edu.cn/archlinux --output lab.raw
-dotm installer build-image --host lab --no-identities --output lab.raw
+dotm installer image build --host lab
+dotm installer image build --host lab --mirror https://mirrors.ustc.edu.cn/archlinux --output lab.raw
+dotm installer image build --host lab --no-identities --output lab.raw
 ```
 
-未启用 `dotm.socket` 或当前账号不在 `dotm` 组时，可直接使用 `sudo dotm installer build-image ...` 运行。若通过 `dotm.sock` 构建且需要配置 HTTP 代理或自定义工作目录，请在 `dotm.service` 的 systemd drop-in 中设置 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`、`DOTM_ARCH_WORK_DIR` 或 `DOTM_ARCH_AUR_CACHE`。
+未启用 `dotm.socket` 或当前账号不在 `dotm` 组时，可直接使用 `sudo dotm installer image build ...` 运行。若通过 `dotm.sock` 构建且需要配置 HTTP 代理或自定义工作目录，请在 `dotm.service` 的 systemd drop-in 中设置 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`、`DOTM_ARCH_WORK_DIR` 或 `DOTM_ARCH_AUR_CACHE`。
 
 写入目标硬盘示例：
 
@@ -118,8 +118,8 @@ sudo dd if=install-lab.raw of=/dev/<目标盘> bs=4M status=progress conv=fsync
 先预检目标盘，再开始写入。以下示例通过 `root` 登录 OpenSSH 别名 `lab-rescue`，目标是远端整盘 `/dev/vda`。也可用远端的 `/dev/disk/by-id/` 整盘路径。
 
 ```bash
-dotm installer write-image --image install-lab.raw --ssh root@lab-rescue --device /dev/vda --plan
-dotm installer write-image --image install-lab.raw --ssh root@lab-rescue --device /dev/vda
+dotm installer image write install-lab.raw --ssh root@lab-rescue --device /dev/vda --dry-run
+dotm installer image write install-lab.raw --ssh root@lab-rescue --device /dev/vda
 ```
 
 预检会显示磁盘路径、容量、可用的硬件标识和压缩模式。正式执行时，核对显示的目标，输入解析后的磁盘路径确认覆盖。自动化可显式传入 `--yes`。

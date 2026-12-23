@@ -5,9 +5,9 @@
 ## 用法
 
 ```text
-dotm disk provision <DISK> --host <HOST> [--device <DISK=PATH>] [--plan]
-dotm disk generate --host <NAME> [--output <FILE>] [--arch-packages <DIR>]
-dotm disk prepare-packages --arch-root <DIR> --output <DIR>
+dotm disk provision <DISK> [-H <HOST>] [--device <DISK=PATH>] [--dry-run]
+dotm disk script -H <NAME> [-o <FILE>] [--arch-packages <DIR>]
+dotm disk prepare-packages --arch-root <DIR> -o <DIR>
 ```
 
 ## 子命令
@@ -21,11 +21,11 @@ dotm disk prepare-packages --arch-root <DIR> --output <DIR>
 | 名称 | 类型 | 说明 |
 | --- | --- | --- |
 | `<DISK>` | 必填参数 | 要初始化的逻辑盘名。 |
-| `--host <HOST>` | 必填选项 | 选择本机工作区中的逻辑主机声明（设备路径始终在本机解析）。 |
+| `-H, --host <HOST>` | 选项 | 指定工作区中的逻辑主机声明。省略时沿用本机主机选择，设备路径始终在本机解析。 |
 | `--device <DISK=PATH>` | 选项 | 将选中的动态盘绑定到本机整盘设备路径。 |
-| `--plan` | 开关 | 只读预览所选设备、分区和格式化布局，不执行写入。 |
+| `--dry-run` | 开关 | 只读预览所选设备、分区和格式化布局，不执行写入。 |
 
-### `generate` {#generate}
+### `script` {#script}
 
 从主机磁盘声明生成可带到离线安装环境运行的独立 Bash 脚本，默认输出为当前目录的 `disk-<NAME>.sh`。
 
@@ -33,8 +33,8 @@ dotm disk prepare-packages --arch-root <DIR> --output <DIR>
 
 | 选项 | 说明 |
 | --- | --- |
-| `--host <NAME>` | 必填。选择逻辑主机名。 |
-| `--output <FILE>` | 指定输出脚本路径，默认为 `disk-<NAME>.sh`。 |
+| `-H, --host <NAME>` | 必填。选择逻辑主机名。 |
+| `-o, --output <FILE>` | 指定输出脚本路径，默认为 `disk-<NAME>.sh`。 |
 | `--arch-packages <DIR>` | 指定离线软件包目录。 |
 
 ### `prepare-packages` {#prepare-packages}
@@ -46,19 +46,19 @@ dotm disk prepare-packages --arch-root <DIR> --output <DIR>
 | 选项 | 说明 |
 | --- | --- |
 | `--arch-root <DIR>` | 必填。从此 Arch 根目录读取软件包。 |
-| `--output <DIR>` | 必填。指定离线软件包集合输出目录。 |
+| `-o, --output <DIR>` | 必填。指定离线软件包集合输出目录。 |
 
 ## 使用示例
 
 ```bash
 # 只读预览本机磁盘重建计划
-dotm disk provision data --host lab --device data=/dev/sdb --plan
+dotm disk provision data --device data=/dev/sdb --dry-run
 
 # 生成离线磁盘配置脚本
-dotm disk generate --host lab --output ./disk-lab.sh
+dotm disk script -H lab -o ./disk-lab.sh
 
 # 准备离线 Snapper 软件包集合
-dotm disk prepare-packages --arch-root /mnt/arch --output ./arch-packages
+dotm disk prepare-packages --arch-root /mnt/arch -o ./arch-packages
 ```
 
 ## 相关页面

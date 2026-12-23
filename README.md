@@ -8,7 +8,7 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 
 用统一端口表让服务、防火墙和跨主机客户端引用同一个端口名。部署前运行 `dotm ports --host lab` 可离线查看生效值、占用状态和声明来源，发现同一主机已登记的端口声明之间的冲突。外部脚本可用 `dotm ports get <name>` 读取单个端口的生效值。[端口表 DSL](docs/spec/declarations.md#ports)
 
-将磁盘布局写在主机配置中，用 `dotm disk provision` 预览和重建本机硬盘，或用 `dotm disk generate` 生成独立脚本，在离线安装环境中分区、格式化、挂载、导出 fstab 和配置 Snapper。日常部署用同一份声明管理 `/etc/fstab` 和数据盘挂载。[磁盘布局与挂载指南](https://xingjianxu.github.io/dotm/disks.html)
+将磁盘布局写在主机配置中，用 `dotm disk provision` 预览和重建本机硬盘，或用 `dotm disk script` 生成独立脚本，在离线安装环境中分区、格式化、挂载、导出 fstab 和配置 Snapper。日常部署用同一份声明管理 `/etc/fstab` 和数据盘挂载。[磁盘布局与挂载指南](https://xingjianxu.github.io/dotm/disks.html)
 
 使用 `use_module "@/git", editor: "nvim"` 启用配置单元。多处引用同一个 module 时，dotm 为每台主机上的每个目标用户合并参数。[Module 规则和示例](docs/spec/declarations.md#modules)
 
@@ -45,9 +45,9 @@ makepkg -si
 
 ## 从 Arch LiveCD 安装主机
 
-在工作区用 `dotm installer build --host lab` 生成主机安装脚本。在原生 Arch 管理机可加 `--offline` 一并准备配套软件。安装目标以 64 位 UEFI 启动，并将本轮新建或重建的 GPT ESP 挂载到 `/boot`。进入 Arch LiveCD 后先运行 `bash install-lab.sh plan` 检查方案，再运行脚本、绑定目标设备并确认擦除范围。安装器会在首次启动前应用主机配置，完成后提示移除介质并重启。 [LiveCD 安装与恢复](https://xingjianxu.github.io/dotm/install.html)
+在工作区用 `dotm installer script --host lab` 生成主机安装脚本。在原生 Arch 管理机可加 `--offline` 一并准备配套软件。安装目标以 64 位 UEFI 启动，并将本轮新建或重建的 GPT ESP 挂载到 `/boot`。进入 Arch LiveCD 后先运行 `bash install-lab.sh plan` 检查方案，再运行脚本、绑定目标设备并确认擦除范围。安装器会在首次启动前应用主机配置，完成后提示移除介质并重启。 [LiveCD 安装与恢复](https://xingjianxu.github.io/dotm/install.html)
 
-LiveCD 脚本和 `dotm installer build-image` 生成的裸盘镜像都会将构建所用的配置工作区安装到 `/etc/dotm`。装机后用 `dotm config` 核对路径和来源。可用 `-C` 或 `DOTM_WORKSPACE` 指定工作区。未显式指定时，dotm 依次检查当前目录及上级、有效的用户 `repo` 和系统工作区。系统设置和私钥保存在 `/etc/dotm/.current/`。系统环境快照保存在 `/var/lib/dotm/environment.json`。Git 工作区在根 `.gitignore` 添加 `/.current/`。 [装机后的工作区](https://xingjianxu.github.io/dotm/install.html#installed-workspace)
+LiveCD 脚本和 `dotm installer image build` 生成的裸盘镜像都会将构建所用的配置工作区安装到 `/etc/dotm`。装机后用 `dotm config` 核对路径和来源。可用 `-C` 或 `DOTM_WORKSPACE` 指定工作区。未显式指定时，dotm 依次检查当前目录及上级、有效的用户 `repo` 和系统工作区。系统设置和私钥保存在 `/etc/dotm/.current/`。系统环境快照保存在 `/var/lib/dotm/environment.json`。Git 工作区在根 `.gitignore` 添加 `/.current/`。 [装机后的工作区](https://xingjianxu.github.io/dotm/install.html#installed-workspace)
 
 ## 快速开始
 
@@ -75,7 +75,7 @@ cat "$HOME/dotm-demo.conf"
 
 ## 导入现有配置
 
-已经部署过的文件如果在实机上改过，先用 `dotm diff` 核对，再用 `dotm pull --dry-run '~/.config/nvim'` 预演。确认后去掉 `--dry-run` 写回工作区。远程主机加 `--host lab`。请在 `apply` 覆盖文件之前[回收要保留的修改](https://xingjianxu.github.io/dotm/import.html#pull)。
+已经部署过的文件如果在实机上改过，先用 `dotm sync diff` 核对，再用 `dotm sync pull --dry-run '~/.config/nvim'` 预演。确认后去掉 `--dry-run` 写回工作区。远程主机加 `--host lab`。请在 `apply` 覆盖文件之前[回收要保留的修改](https://xingjianxu.github.io/dotm/import.html#pull)。
 
 在配置工作区用 `dotm import <本机路径> <目标.rb>` 导入本机文件、目录或符号链接。路径里的冒号是普通字符，`lab:config` 指当前目录下的同名文件。第二个参数指定写入声明的 Ruby 文件。遇到读取权限不足时，dotm 通过本机的 `dotm.socket` 读取来源。把示例中的 `hosts/lab.rb` 换成你的主机入口。
 
@@ -90,7 +90,7 @@ dotm import /etc/example/app.conf hosts/lab.rb
 
 ## 管理敏感配置
 
-在配置仓库运行 `dotm key init` 生成仓库密钥，或用 `dotm key import <路径>` 导入已有私钥。私钥默认写入 `/etc/dotm/.current/age.txt`。普通用户可以用 `--identity <私钥路径>` 指定仓库外的可写位置。用 `dotm age encrypt <密文路径.age>` 加密内容，通过 `secret("密文路径.age")` 从声明文件所在目录引用。用 `@/` 可从工作区根目录引用。部署时将同一私钥安装到目标机的 `/etc/dotm/.current/age.txt`。[敏感配置](https://xingjianxu.github.io/dotm/secrets.html)
+在配置仓库运行 `dotm secret key init` 生成仓库密钥，或用 `dotm secret key import <路径>` 导入已有私钥。私钥默认写入 `/etc/dotm/.current/age.txt`。普通用户可以用 `--identity <私钥路径>` 指定仓库外的可写位置。用 `dotm secret encrypt <密文路径.age>` 加密内容，通过 `secret("密文路径.age")` 从声明文件所在目录引用。用 `@/` 可从工作区根目录引用。部署时将同一私钥安装到目标机的 `/etc/dotm/.current/age.txt`。[敏感配置](https://xingjianxu.github.io/dotm/secrets.html)
 
 ## 文档与反馈
 

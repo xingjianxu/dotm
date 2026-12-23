@@ -64,7 +64,7 @@ write_lab() { on_a "sed s/FLAGS_VALUE/$1/ lab-good.rb > hosts/lab.rb"; }
 write_lab 1
 marker=private-easytier-acceptance-key
 key="$marker "'" ${ET_UNUSED} \backslash'
-printf '%s\r\n' "$key" | record 0 shared-secret on_a 'dotm age encrypt secrets/easytier.lab.age'
+printf '%s\r\n' "$key" | record 0 shared-secret on_a 'dotm secret encrypt secrets/easytier.lab.age'
 
 record 0 b-previous-config root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -162,11 +162,11 @@ cmp "$out/b-after-update.stdout" "$out/b-failed-update-preserved.stdout"
 record 0 a-to-b-after-rejection ping_mesh a 10.0.0.22
 
 write_lab true
-printf '\r\n' | record 0 lab-empty-secret on_a 'dotm age encrypt secrets/easytier.lab.age'
+printf '\r\n' | record 0 lab-empty-secret on_a 'dotm secret encrypt secrets/easytier.lab.age'
 record 1 empty-key-apply on_a 'dotm apply --host lab --json'
 record 0 b-empty-key-preserved root_guest b "$snapshot"
 cmp "$out/b-after-update.stdout" "$out/b-empty-key-preserved.stdout"
-printf '%s\r\n' "$key" | record 0 lab-reset-secret on_a 'dotm age encrypt secrets/easytier.lab.age'
+printf '%s\r\n' "$key" | record 0 lab-reset-secret on_a 'dotm secret encrypt secrets/easytier.lab.age'
 
 on_a "sed -i 's/ipv4: \"10.0.0.21\/24\",/dhcp: true,/' hosts/client.rb"
 record 0 client-dhcp-apply on_a 'dotm apply --json'
@@ -261,7 +261,7 @@ path=/etc/easytier/config.toml
 [[ $(systemctl show -P UnitFileState easytier.service) == disabled ]]
 [[ $(systemctl show -P ActiveState easytier.service) == inactive ]]
 umask 077
-dotm age decrypt "$path.bak" -o "$path"
+dotm secret decrypt "$path.bak" -o "$path"
 easytier-core --check-config --config-file "$path" >/dev/null 2>&1
 sha256sum "$path"
 GUEST

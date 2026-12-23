@@ -82,7 +82,7 @@ image_sha=$(sha256sum < "$image")
 write_image() {
     local target=$1
     shift
-    timeout 120 "$dotm" installer write-image --image "$image" --ssh rescue --device "$target" "$@"
+    timeout 120 "$dotm" installer image write "$image" --ssh rescue --device "$target" "$@"
 }
 
 expect_failure() {
@@ -118,11 +118,11 @@ set_marker() {
             printf 'dotm write-image marker' | sudo -n dd of=$disk bs=1M seek=8 conv=notrunc,fsync status=none"
 }
 
-expect_failure image_directory '普通文件|regular file' timeout 20 "$dotm" installer write-image --image "$work" \
+expect_failure image_directory '普通文件|regular file' timeout 20 "$dotm" installer image write "$work" \
     --ssh rescue --device "$disk" --yes
 cp --reflink=auto -- "$image" "$work/truncated.raw"
 truncate -s 15MiB "$work/truncated.raw"
-expect_failure invalid_gpt 'GPT' timeout 20 "$dotm" installer write-image --image "$work/truncated.raw" \
+expect_failure invalid_gpt 'GPT' timeout 20 "$dotm" installer image write "$work/truncated.raw" \
     --ssh rescue --device "$disk" --yes
 [[ ! -e $DOTM_WRITE_TEST_SSH_TRACE ]]
 
@@ -137,7 +137,7 @@ remote "test -b $partition && test \"\$(lsblk -nro PKNAME -- $partition)\" = ${d
 unchanged() { [[ $(read_prefix "$disk" "$image_bytes" | sha256sum) == "$before" ]]; }
 before=$(read_prefix "$disk" "$image_bytes" | sha256sum)
 
-write_image "$disk_alias" --plan | tee "$work/plan.log"
+write_image "$disk_alias" --dry-run | tee "$work/plan.log"
 grep -Fq -- "$disk" "$work/plan.log"
 grep -Fq 'DOTM-380-DISK' "$work/plan.log"
 grep -Eiq '10737418240|10([.][0-9]+)?[[:space:]]*Gi?B' "$work/plan.log"
@@ -145,13 +145,13 @@ grep -Fq 'zstd' "$work/plan.log"
 unchanged
 
 expect_failure cancel '已取消镜像写入' python3 "$helpers/confirm.py" cancel "$image" "$disk" \
-    "$dotm" installer write-image --image "$image" --ssh rescue --device "$disk_alias"
+    "$dotm" installer image write "$image" --ssh rescue --device "$disk_alias"
 unchanged
 
 cp --reflink=auto -- "$image" "$work/change-at-confirmation.raw"
 expect_failure changed_before_write '写入授权前发生变化' python3 "$helpers/confirm.py" truncate \
-    "$work/change-at-confirmation.raw" "$disk" "$dotm" installer write-image \
-    --image "$work/change-at-confirmation.raw" --ssh rescue --device "$disk_alias"
+    "$work/change-at-confirmation.raw" "$disk" "$dotm" installer image write \
+    "$work/change-at-confirmation.raw" --ssh rescue --device "$disk_alias"
 [[ $(stat -c '%s' -- "$work/change-at-confirmation.raw") == 1048576 ]]
 if grep -Fq '可能已部分写入' "$work/changed_before_write.log"; then
     printf 'Write started after the local image changed at confirmation\n' >&2
@@ -212,7 +212,7 @@ for mode in zstd none; do
     if [[ $mode == zstd ]]; then
         write_image "$disk" --yes 2> "$work/$mode.progress.log" | tee "$work/$mode.log"
     else
-        timeout 120 "$dotm" installer write-image --image "$image" --ssh rescue-root \
+        timeout 120 "$dotm" installer image write "$image" --ssh rescue-root \
             --device "$disk_alias" --compression none --yes 2> "$work/$mode.progress.log" | tee "$work/$mode.log"
     fi
     [[ $(tail -n 1 "$DOTM_WRITE_TEST_SSH_TRACE") == Compression=no ]]
@@ -235,7 +235,7 @@ for fault in short interrupt corrupt; do
 done
 
 if [[ -n $boot_image ]]; then
-    timeout 420 "$dotm" installer write-image --image "$boot_image" --ssh rescue --device "$disk_alias" --yes \
+    timeout 420 "$dotm" installer image write "$boot_image" --ssh rescue --device "$disk_alias" --yes \
         2> "$work/boot-image.progress.log" |
         tee "$work/boot-image.log"
     check_progress "$work/boot-image.progress.log" "$(stat -c '%s' -- "$boot_image")"

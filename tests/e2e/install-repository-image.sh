@@ -57,8 +57,8 @@ export HOME=$work/home XDG_CONFIG_HOME=$work/config XDG_CACHE_HOME=$work/cache
 export XDG_DATA_HOME=$work/data XDG_STATE_HOME=$work/state
 (
     cd -- "$work/source"
-    dotm key init --identity "$work/identity.txt" >/dev/null
-    openssl rand -hex 12 | openssl passwd -6 -stdin | dotm age encrypt secrets/image-password.age
+    dotm secret key init --identity "$work/identity.txt" >/dev/null
+    openssl rand -hex 12 | openssl passwd -6 -stdin | dotm secret encrypt secrets/image-password.age
 )
 prepare_repository "$work/source"
 
@@ -78,7 +78,7 @@ printf '%s\n' 'previous image' > "$image"
 
 (
     cd -- "$source"
-    command=(dotm installer build-image --host "$host" --identity "$work/identity.txt" --output "$image")
+    command=(dotm installer image build --host "$host" --identity "$work/identity.txt" --output "$image")
     if [[ -n ${DOTM_ARCH_MIRROR:-} ]]; then command+=(--mirror "$DOTM_ARCH_MIRROR"); fi
     if [[ $mode == socket ]]; then
         chown -R -- "$runner:$(id -gn "$runner")" "$work"

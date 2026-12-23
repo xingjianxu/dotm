@@ -115,9 +115,9 @@ use_module "network/xray",
 [初始化工作区 age 密钥](../../../secrets.md)后，在管理机录入 Xray UUID 及一对 Reality 密钥。各主机按名称引用同一条 UUID。服务端引用 Reality 私钥，客户端引用配对公钥。
 
 ```bash
-dotm age encrypt secrets/xray.uuid.age --from-file /path/to/uuid.txt
-dotm age encrypt secrets/xray.private_key.age --from-file /path/to/reality-private.txt
-dotm age encrypt secrets/xray.public_key.age --from-file /path/to/reality-public.txt
+dotm secret encrypt secrets/xray.uuid.age --from-file /path/to/uuid.txt
+dotm secret encrypt secrets/xray.private_key.age --from-file /path/to/reality-private.txt
+dotm secret encrypt secrets/xray.public_key.age --from-file /path/to/reality-public.txt
 ```
 
 随后可从管理机批量预览与部署：

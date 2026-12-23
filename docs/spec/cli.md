@@ -4,7 +4,7 @@
 
 ## 使用方式与配置来源
 
-根命令和公开子命令均提供 `--help` 和 `-h`。在目标命令名后传入帮助选项，例如 `dotm disk generate --help`。带值长选项支持 `--host lab` 和 `--host=lab` 两种写法。
+根命令和公开子命令均提供 `--help` 和 `-h`。在目标命令名后传入帮助选项，例如 `dotm disk script --help`。带值长选项支持 `--host lab` 和 `--host=lab` 两种写法。根帮助按日常部署与巡检、实机采集与双向同步、工作区与查询、敏感配置与密钥、磁盘与装机分组。
 
 子命令和长选项可用当前层级的唯一前缀。例如 `dotm pl --he` 等同于 `dotm plan --help`。完整名称优先匹配，歧义前缀返回退出码 `2`。匹配范围包括 Clap 在该层注册的隐藏名称。脚本和内部调用使用完整名称，避免新增命令或选项使前缀产生歧义。
 
@@ -41,7 +41,7 @@
 | `build`、`ports` 列表 | 离线选择本机配置 | 离线处理指定主机 | 离线处理工作区中的全部主机 |
 | `check` | 离线检查工作区中的全部主机 | 离线检查指定主机 | 离线检查工作区中的全部主机 |
 | `ports get` | 离线查询本机配置 | 离线查询指定主机 | 不适用 |
-| `diff`、`pull` | 读取本机 | 经 SSH 读取指定主机 | 不适用 |
+| `sync diff`、`sync pull` | 读取本机 | 经 SSH 读取指定主机 | 不适用 |
 
 **每次操作以发起端选中的工作区为准，包含未提交修改。** 用户既可以在管理机上集中维护多台主机，也可以在目标机上以本机作为发起端独立更新。第一版不提供按历史 Git 提交或快照部署、回滚配置的功能。
 
@@ -76,18 +76,18 @@ dotm ports get sshd --host lab
 | `dotm ports get <名称> [-H <名称>] [--json]` | 在发起端离线读取指定主机的单个生效端口值。工作区与默认主机的选择规则同 `build`。 |
 | `dotm builtin [list] [--kind all\|module\|feature] [--scope system\|user] [--filter <关键词>] [--json]` | 从已安装的静态目录读取内置单元，按名称排序。可按类型、固有作用域及关键词筛选。 |
 | `dotm builtin info <名称> [--kind module\|feature] [--json]` | 查询内置单元的参数、依赖、端口及调用示例。支持裸名及 `builtin/` 前缀。 |
-| `dotm disk provision <逻辑盘名> --host <名称> [--device <逻辑盘名>=<设备路径>] [--plan]` | 预览或经控制终端确认后重建一块本地整盘，成功后更新已有安装器绑定。`--host` 选择工作区声明。见[本机整盘初始化](disks.md#local-provision)。 |
-| `dotm disk generate --host <名称> [--output <脚本>] [--arch-packages <目录>]` | 从主机声明生成独立的离线 Bash 脚本，默认写到当前目录的 `disk-<名称>.sh`。见[磁盘布局与离线安装](disks.md#disk-entry)。 |
-| `dotm disk prepare-packages --arch-root <目录> --output <目录>` | 为匹配的 Arch 基线准备签名的 Snapper 包集。见[离线软件安装](disks.md#disk-offline-setup)。 |
-| `dotm installer build --host <名称> [--output <脚本>] [--offline] [--mirror <URL>] [--identity <私钥路径> \| --no-identities]` | 在管理机为指定主机构建 Arch LiveCD 安装脚本和可选的配套离线归档。见[安装脚本](install.md)。 |
-| `dotm installer build-image --host <名称> [--output <镜像>] [--mirror <URL>] [--identity <私钥路径> \| --no-identities]` | 在原生 Arch Linux x86_64 管理机（`dotm` 组账号启用 `dotm.socket` 时免 `sudo` 自动经 `/run/dotm/dotm.sock` 执行，否则需 `root`）构建可直接 `dd` 写入新硬盘的未压缩 GPT 裸盘镜像（默认 `install-<名称>.raw`，归调用者所有且权限 `0600`），首次启动由 `systemd-repart.service` 扩容。见[安装脚本](install.md#build-image)。 |
-| `dotm installer write-image --image <镜像> --ssh <目标> --device <整盘> [--compression zstd\|openssh\|none] [--plan \| --yes]` | 在任意目录通过 SSH 预检或写入远端救援环境中的整盘，默认用 zstd 压缩。见[通过 SSH 写入裸盘镜像](install.md#write-image)。 |
+| `dotm disk provision <逻辑盘名> [-H <名称>] [--device <逻辑盘名>=<设备路径>] [--dry-run]` | 预览或经控制终端确认后重建一块本地整盘，成功后更新已有安装器绑定。省略主机选项时使用本机配置。见[本机整盘初始化](disks.md#local-provision)。 |
+| `dotm disk script -H <名称> [-o <脚本>] [--arch-packages <目录>]` | 从主机声明生成独立的离线 Bash 脚本，默认写到当前目录的 `disk-<名称>.sh`。见[磁盘布局与离线安装](disks.md#disk-entry)。 |
+| `dotm disk prepare-packages --arch-root <目录> -o <目录>` | 为匹配的 Arch 基线准备签名的 Snapper 包集。见[离线软件安装](disks.md#disk-offline-setup)。 |
+| `dotm installer script -H <名称> [-o <脚本>] [--offline] [--mirror <URL>] [-i <私钥路径> \| --no-identities]` | 在管理机为指定主机构建 Arch LiveCD 安装脚本和可选的配套离线归档。见[安装脚本](install.md)。 |
+| `dotm installer image build -H <名称> [-o <镜像>] [--mirror <URL>] [-i <私钥路径> \| --no-identities]` | 在原生 Arch Linux x86_64 管理机（`dotm` 组账号启用 `dotm.socket` 时免 `sudo` 自动经 `/run/dotm/dotm.sock` 执行，否则需 `root`）构建可直接 `dd` 写入新硬盘的未压缩 GPT 裸盘镜像（默认 `install-<名称>.raw`，归调用者所有且权限 `0600`），首次启动由 `systemd-repart.service` 扩容。见[安装脚本](install.md#build-image)。 |
+| `dotm installer image write <镜像> --ssh <目标> --device <整盘> [--compression zstd\|openssh\|none] [--dry-run \| --yes]` | 在任意目录通过 SSH 预检或写入远端救援环境中的整盘，默认用 zstd 压缩。见[通过 SSH 写入裸盘镜像](install.md#write-image)。 |
 | `plan` | 在目标端比较声明与实际状态，展示差异、待处理动作及删除候选。可用 `--verbose` 查看声明来源。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
 | `status [-H <名称> ... \| --all] [--history [N]] [--no-workspace] [--verbose] [--json]` | 查看目标机版本、绑定、部署历史、受管规模及待处理项目。 |
 | `doctor [-H <名称> ... \| --all] [--strict] [--json]` | 检查发起端依赖和配置以及目标机状态、权限、软件包和密钥。 |
-| `diff [路径]` | 对比上次成功部署、本次工作区内容与实机文件。支持 `--host <名称>` 和 `--json`。 |
-| `pull [路径]` | 将选定的实机修改写回工作区。除 `diff` 的选项外支持 `--dry-run`、`--delete`、`--allow-shared` 和 `--secret`。见[反向同步](import.md#pull)。 |
+| `sync [diff] [-H <名称>] [--json] [路径]` | 对比上次成功部署、本次工作区内容与实机文件。省略子命令时执行比较。 |
+| `sync pull [-H <名称>] [--json] [路径]` | 将选定的实机修改写回工作区。除 `sync diff` 的选项外支持 `--dry-run`、`--delete`、`--allow-shared` 和 `--secret`。见[反向同步](import.md#pull)。 |
 | `config [--json]` | 显示 dotm 的有效设置、来源与配置文件路径。用 `get` 读取单项，用 `set` 或 `unset` 修改指定项。 |
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
@@ -95,13 +95,15 @@ dotm ports get sshd --host lab
 | `init <URL> [路径] [--host <名称>] [--aur-user <账号>] [--identity <私钥路径>]` | 以调用者权限克隆远程 Git 配置仓库到本地预定位置（默认 `/etc/dotm`）。目标为 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`，拒绝覆盖其他已有内容（返回 `4`），并经 `root` 或 `dotm.socket` 将仓库权限对齐为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。非默认路径克隆后自动将绝对路径写入用户级 `repo` 配置。可选 `--host` / `--aur-user` 写入 `/etc/dotm/.current/config.toml`；可选 `--identity` 在调用者侧解锁并核对仓库 `keys/dotm.pub`（缺少公钥时返回 `2`、不匹配时返回 `4`），以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`。 |
 | `repo [status] [--fetch] [--json]` | 显示配置仓库来源、分支或游离 HEAD、上游、领先与落后的提交数，以及工作区变更和进行中的 Git 操作。默认只读本地 Git 信息。`--fetch` 获取当前分支配置的上游，更新 `FETCH_HEAD` 和匹配的跟踪引用。 |
 | `repo pull [--rebase] [--dry-run] [--json]` | 从当前分支配置的 Git 上游同步干净的工作区，默认仅允许快进。`--rebase` 在分叉时重放本地提交。`--dry-run` 获取上游并报告差异，保留索引、工作树和 `HEAD`。 |
-| `repo push [-m\|--message <消息>] [--no-push] [--dry-run] [--json]` | 沿用工作区查找顺序定位配置仓库（不改动现有 `dotm pull` 语义），自动暂存并提交变更（默认推送到当前分支的上游跟踪分支；系统工作区 `/etc/dotm` 临时传入 `-c safe.directory=<路径>`，写操作附加 `-c core.sharedRepository=group`，不改动全局 Git 配置）。省略 `-m` 时按变更文件生成摘要（如 `dotm: update hosts/lab.rb`、`dotm: update hosts/lab.rb (+1 file)`、`dotm: update hosts/lab.rb (+2 files)`）；空或纯空白消息返回 `2`。始终排除 `.current/`，若索引已跟踪 `.current/` 则拒绝（返回 `4`）；提交前扫描非删除待提交普通文件并拦截疑似明文 age 私钥（`AGE-SECRET-KEY-[PQ-]1...`，报错不回显内容，返回 `4`）；工作区为非 Git 仓库返回 `2`，嵌套在父 Git 仓库子目录、存在未完成合并/变基/拣选、合并冲突、游离 HEAD、未配置上游跟踪分支（推送时）或本地落后于上游时均拒绝并返回 `4`（不做隐式 rebase 或 force push）。工作区干净但本地领先上游时直接推送，完全同步时提示「无需提交或推送」并返回 `0`。`--no-push` 仅本地提交，`--dry-run` 仅预览不修改索引、提交或远端。 |
+| `repo push [-m\|--message <消息>] [--no-push] [--dry-run] [--json]` | 沿用工作区查找顺序定位配置仓库，自动暂存并提交变更（默认推送到当前分支的上游跟踪分支；系统工作区 `/etc/dotm` 临时传入 `-c safe.directory=<路径>`，写操作附加 `-c core.sharedRepository=group`，不改动全局 Git 配置）。省略 `-m` 时按变更文件生成摘要（如 `dotm: update hosts/lab.rb`、`dotm: update hosts/lab.rb (+1 file)`、`dotm: update hosts/lab.rb (+2 files)`）；空或纯空白消息返回 `2`。始终排除 `.current/`，若索引已跟踪 `.current/` 则拒绝（返回 `4`）；提交前扫描非删除待提交普通文件并拦截疑似明文 age 私钥（`AGE-SECRET-KEY-[PQ-]1...`，报错不回显内容，返回 `4`）；工作区为非 Git 仓库返回 `2`，嵌套在父 Git 仓库子目录、存在未完成合并/变基/拣选、合并冲突、游离 HEAD、未配置上游跟踪分支（推送时）或本地落后于上游时均拒绝并返回 `4`（不做隐式 rebase 或 force push）。工作区干净但本地领先上游时直接推送，完全同步时提示「无需提交或推送」并返回 `0`。`--no-push` 仅本地提交，`--dry-run` 仅预览不修改索引、提交或远端。 |
 | `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
-| `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
-| `key init`、`key public`、`key import <路径>`、`key export <路径>`、`key rotate` | 管理配置仓库的唯一 age 密钥。除 `key public` 外可用 `--identity <路径>` 选择私钥文件，默认使用 `/etc/dotm/.current/age.txt`。见[密钥管理](secrets.md#keys)。 |
-| `age encrypt`、`age decrypt`、`age edit` | 从文件或标准输入加密、独立解密单个文件，或交互式创建和编辑工作区密文。[命令参数](secrets.md#keys) |
+| `env [--json]` | 查看系统、当前账号及合并后的已部署环境变量和 PATH。 |
+| `env -- <程序> [参数...]`、`env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
+| `env export [--shell fish\|sh]` | 输出可由 shell 载入的已部署变量和重组后的 PATH。见[环境快照查询与导出](environment.md#env-inspect)。 |
+| `secret key init`、`secret key public [--json]`、`secret key import <路径>`、`secret key export <路径>`、`secret key rotate [--dry-run]` | 管理配置仓库的唯一 age 密钥。除 `secret key public` 外可用 `-i` 或 `--identity` 选择私钥文件，默认使用 `/etc/dotm/.current/age.txt`。见[密钥管理](secrets.md#keys)。 |
+| `secret encrypt`、`secret decrypt`、`secret edit` | 从文件或标准输入加密、独立解密单个文件，或交互式创建和编辑工作区密文。[命令参数](secrets.md#keys) |
 
-`plan`、`apply`、`diff` 和 `pull` 在目标机上使用 [本机特权服务](target.md#sudo)。`import` 遇到源文件读取权限不足时使用发起端本机的特权服务。
+`plan`、`apply`、`sync diff` 和 `sync pull` 在目标机上使用 [本机特权服务](target.md#sudo)。`import` 遇到源文件读取权限不足时使用发起端本机的特权服务。
 
 <a id="report-output"></a>
 
@@ -109,7 +111,7 @@ dotm ports get sshd --host lab
 
 `plan`、`apply`、`build` 和 `ports` 列表默认生成文本报告。即使接入管道或重定向，`build` 仍在文本报告中显示成功主机的完整缓存路径和 SHA-256。
 
-`plan` 和 `apply` 的文本报告按主机分组使用简洁中文展示，用符号与色彩区分新增、修改、接管、风险、异常原因和执行状态，默认省略与符号重复的状态词。默认突出变更，将未变资源纳入统计，可用 `--verbose` 展开未变资源、差异详情和声明来源。预览仍须展示首次绑定、备份、删除候选与待处理动作。完整且无需处理任何项目的预览显示 `无变更`。应用通过锁内预检后先刷新预览，再显示实际完成、失败或尚未尝试的结果。失败或不完整的主机在结果末尾内联显示具体原因。多台主机的最终汇总按请求顺序排列。详细模式须遵循同样的敏感信息脱敏规则。`diff` 与 `pull` 同样按主机输出简洁彩色中文差异报告。
+`plan` 和 `apply` 的文本报告按主机分组使用简洁中文展示，用符号与色彩区分新增、修改、接管、风险、异常原因和执行状态，默认省略与符号重复的状态词。默认突出变更，将未变资源纳入统计，可用 `--verbose` 展开未变资源、差异详情和声明来源。预览仍须展示首次绑定、备份、删除候选与待处理动作。完整且无需处理任何项目的预览显示 `无变更`。应用通过锁内预检后先刷新预览，再显示实际完成、失败或尚未尝试的结果。失败或不完整的主机在结果末尾内联显示具体原因。多台主机的最终汇总按请求顺序排列。详细模式须遵循同样的敏感信息脱敏规则。`sync diff` 与 `sync pull` 同样按主机输出简洁彩色中文差异报告。
 
 颜色模式优先取全局选项 `--color`，其次取用户配置 `color`，两者都省略时使用 `auto`。
 
@@ -135,17 +137,17 @@ dotm ports get sshd --host lab
 
 安装 dotm 的 Arch 包后，新启动的 Fish 会话会自动加载补全。在源码检出目录手动加载时，运行 `source ./completions/dotm.fish`，并确保构建好的 `dotm` 在 `PATH` 中。Fish 提示完整的命令和选项名，已输入的唯一前缀也可用于继续补全。
 
-`-H`、`--host` 和 `config set host` 的候选名称来自选中的工作区，包含 `-C` 或 `--workspace` 显式指定的位置。主机名查询仅读取本地设置和文件元数据。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。`import --secret` 补全工作区相对密文路径。`plan`、`apply`、`diff` 和 `pull` 的 `--host` 候选遵循 SSH 别名规则。`diff` 和 `pull` 最多补全一个主机，指定远端后停止补全本机路径。`pull` 的 `--secret` 是开关，不接收密文路径。`env exec --` 后由 Fish 按所选程序的补全规则提供候选。
+`-H`、`--host` 和 `config set host` 的候选名称来自选中的工作区，包含 `-C` 或 `--workspace` 显式指定的位置。主机名查询仅读取本地设置和文件元数据。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。`import --secret` 补全工作区相对密文路径。`plan`、`apply`、`sync diff` 和 `sync pull` 的 `--host` 候选遵循 SSH 别名规则。`sync diff` 和 `sync pull` 最多补全一个主机，指定远端后停止补全本机路径。`sync pull` 的 `--secret` 是开关，不接收密文路径。`env --` 和 `env exec --` 后由 Fish 按所选程序的补全规则提供候选。`env export --shell` 补全 `fish` 和 `sh`。
 
 Fish 在各层补全全局选项及颜色、图标模式。多主机命令可在逗号后续补主机名。指定主机后不再提示 `--all`，已选择 `--all` 时不再提示主机选项。
 
 `dotm ports` 补全子命令 `get`。单端口查询的主机选项与 `--json` 各补全一次，输入端口名时不运行 Ruby。`config get`、`config set` 和 `config unset` 补全设置键。
 
-`dotm disk` 补全 `generate` 和 `prepare-packages`。生成命令的 `--host` 查询本地工作区主机名，不运行 Ruby。包集路径与 Arch 基线目录按本机目录补全。
+`dotm disk` 补全 `provision`、`script` 和 `prepare-packages`。生成命令的 `--host` 查询本地工作区主机名，不运行 Ruby。包集路径与 Arch 基线目录按本机目录补全。
 
-`dotm installer` 补全 `build`、`build-image` 和 `write-image`。两条构建命令的 `--host` 按安装器的命名规则筛选本地工作区的逻辑主机名，`--output` 和 `--identity` 补全本机路径。`--identity` 和 `--no-identities` 互斥。`write-image` 的 `--image` 补全本机路径，`--compression` 补全三个模式，`--device` 接收远端设备路径。
+`dotm installer` 补全 `script`、`image build` 和 `image write`。两条构建命令的 `--host` 按安装器的命名规则筛选本地工作区的逻辑主机名，`--output` 和 `--identity` 补全本机路径。`--identity` 和 `--no-identities` 互斥。`image write` 的镜像参数补全本机路径，`--compression` 补全三个模式，`--device` 接收远端设备路径。
 
-`dotm key` 和 `dotm age` 补全子命令。导入及导出私钥时补全本机路径，密钥操作的 `--identity` 也补全本机路径。`age encrypt` 和 `age edit` 补全已有的工作区相对密文路径及其目录。`age decrypt` 的输入路径与三个子命令的文件选项补全本机路径。
+`dotm secret` 补全 `encrypt`、`decrypt`、`edit` 和 `key`。密钥操作还提供第三级子命令补全。导入及导出私钥时补全本机路径，密钥操作的 `--identity` 也补全本机路径。`secret encrypt` 和 `secret edit` 补全已有的工作区相对密文路径及其目录。`secret decrypt` 的输入路径与三个子命令的文件选项补全本机路径。
 
 `dotm repo` 补全 `status`、`pull` 和 `push`。默认状态查询与 `status` 补全 `--fetch`、`--json`；`pull` 补全 `--rebase`、`--dry-run`、`--json`；`push` 补全 `-m`/`--message`、`--no-push`、`--dry-run`、`--json`。
 
@@ -194,9 +196,9 @@ confirm = false
 
 ### 比较和回收实机改动
 
-`diff` 和 `pull` 每次选择一台主机。省略 `--host` 按本机设置、绑定和 hostname 选择，显式指定时通过 SSH 读取。路径为目标端绝对路径或带引号的 `~/路径`，不允许 `..`。选择目录时包含其子树。家目录写法按声明的目标账号匹配，可能匹配多个账号，指定绝对路径可限定账号。省略路径检查所有生效的受管文件内容声明和可发现的递归新增项。特权服务仅承担目标端读取，回写工作区使用发起账号。
+`sync diff` 和 `sync pull` 每次选择一台主机。省略子命令的 `dotm sync` 执行只读比较。省略 `--host` 按本机设置、绑定和 hostname 选择，显式指定时通过 SSH 读取。路径为目标端绝对路径或带引号的 `~/路径`，不允许 `..`。选择目录时包含其子树。家目录写法按声明的目标账号匹配，可能匹配多个账号，指定绝对路径可限定账号。省略路径检查所有生效的受管文件内容声明和可发现的递归新增项。特权服务仅承担目标端读取，回写工作区使用发起账号。
 
-两条命令的 `--json` 结果为单个对象，包含 `schema_version: 1`、`command`、`host`、`dry_run`、`exit_code`、`entries` 和失败时的 `error`。每项列出目标 `path`、`status`、`source`、`message`、`blocked`，可附有从工作区到实机方向的 `diff` 摘要。普通文本按共同前后缀截取，每侧至多显示 24 行。二进制、大文件和受保护内容不输出正文。终端略去 `unchanged` 项。
+两条命令的 `--json` 结果为单个对象，包含 `schema_version: 1`、`command`（`sync_diff` 或 `sync_pull`）、`host`、`dry_run`、`exit_code`、`entries` 和失败时的 `error`。`sync pull` 成功时列出拟修改或已修改的工作区相对路径，JSON 将它们记录在可选的 `workspace_paths`。每项列出目标 `path`、`status`、`source`、`message`、`blocked`，可附有从工作区到实机方向的 `diff` 摘要。普通文本按共同前后缀截取，每侧至多显示 24 行。二进制、大文件和受保护内容不输出正文。终端略去 `unchanged` 项。
 
 | 文件状态 | 含义 |
 | --- | --- |
@@ -205,7 +207,7 @@ confirm = false
 | `conflict` / `unknown` | 两边改动不同，或无法安全判定 |
 | `added` / `deleted` | 递归目录新增文件，或实机缺失受管文件 |
 
-完整比较即使发现冲突也返回 0。显式路径没有匹配项返回 4。`pull` 和预演遇到阻塞项时整批停止并返回 4，只有实际写回成功时才能把报告中的更新视为已完成。参数错误返回 2。读取权限不足时，核对目标机的 `dotm.socket` 和执行账号的组成员身份。
+完整比较即使发现冲突也返回 0。显式路径没有匹配项返回 4。`sync pull` 和预演遇到阻塞项时整批停止并返回 4，只有实际写回成功时才能把报告中的更新视为已完成。参数错误返回 2。读取权限不足时，核对目标机的 `dotm.socket` 和执行账号的组成员身份。
 
 <a id="status-doctor"></a>
 

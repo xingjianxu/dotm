@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -11,8 +12,8 @@ use dotm::target::inspect::InspectMode;
 
 use crate::output::{self, Color, IconMode, Output, Tone};
 use crate::{
-    age_cli, builtin_cli, check_cli, completion_cli, disk_cli, doctor_cli, import_cli, init_cli,
-    install_cli, key_cli, plan_cli, ports_cli, repo_cli, status_cli, sync_cli,
+    builtin_cli, check_cli, completion_cli, disk_cli, doctor_cli, env_cli, import_cli, init_cli,
+    install_cli, plan_cli, ports_cli, repo_cli, secret_cli, status_cli, sync_cli,
 };
 
 #[derive(Parser)]
@@ -78,10 +79,8 @@ pub(super) enum Command {
         #[arg(long, value_enum)]
         mode: InspectMode,
     },
-    /// 对比受管文件与工作区及上次成功部署的差异
-    Diff(sync_cli::TargetArgs),
-    /// 将目标机受管文件修改同步回工作区
-    Pull(sync_cli::PullArgs),
+    /// 比较或回收目标机受管文件的实机修改
+    Sync(sync_cli::SyncArgs),
     /// 管理配置仓库的 Git 同步
     Repo(repo_cli::RepoArgs),
     #[command(name = "__sync-read", hide = true, disable_help_flag = true)]
@@ -93,15 +92,11 @@ pub(super) enum Command {
     Init(init_cli::InitArgs),
     /// 将本地路径导入当前工作区
     Import(import_cli::ImportArgs),
-    /// 管理工作区 age 密钥
+    /// 加解密敏感项与管理工作区密钥
     #[command(subcommand)]
-    Key(key_cli::KeyCommand),
-    /// 加密、解密和编辑 age 文件
-    #[command(subcommand)]
-    Age(age_cli::AgeCommand),
-    /// 在已部署环境中运行命令
-    #[command(subcommand)]
-    Env(EnvCommand),
+    Secret(secret_cli::SecretCommand),
+    /// 查看已部署环境变量或在该环境中运行程序
+    Env(env_cli::EnvArgs),
     #[command(name = "__complete", hide = true, disable_help_flag = true)]
     Complete {
         #[arg(value_enum)]
@@ -223,18 +218,11 @@ pub(super) enum ConfigCommand {
     },
 }
 
-#[derive(Subcommand)]
-pub(super) enum EnvCommand {
-    /// 在已部署的系统和用户环境变量下运行指定程序
-    #[command(override_usage = "dotm env exec -- <PROGRAM> [ARGS]...")]
-    Exec(ExecArgs),
-}
-
 #[derive(Args)]
 pub(super) struct ExecArgs {
     /// 要运行的程序及其参数
     #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
-    argv: Vec<OsString>,
+    pub argv: Vec<OsString>,
 }
 
 impl ExecArgs {
@@ -257,7 +245,7 @@ pub(super) fn localized_command() -> clap::Command {
     fn style(command: clap::Command) -> clap::Command {
         let remote_host = match command.get_name() {
             "plan" | "apply" | "status" | "doctor" => Some("hosts"),
-            "diff" | "pull" => Some("host"),
+            "sync" | "diff" | "pull" => Some("host"),
             _ => None,
         };
         let mut command = command
@@ -289,13 +277,46 @@ pub(super) fn localized_command() -> clap::Command {
     }
     let mut command = Cli::command();
     command.build();
-    style(command)
+    let command = style(command);
+    let groups = grouped_help(&command);
+    command.help_template(format!(
+        "{{about-with-newline}}\n用法: {{usage}}\n\n{groups}全局选项\n{{options}}{{after-help}}"
+    ))
+}
+
+fn grouped_help(command: &clap::Command) -> String {
+    let sections: &[(&str, &[&str])] = &[
+        (
+            "日常部署与巡检",
+            &["plan", "apply", "status", "doctor", "check", "build"],
+        ),
+        ("实机采集与双向同步", &["import", "sync"]),
+        (
+            "工作区、设置与查询",
+            &["init", "repo", "config", "ports", "builtin", "env"],
+        ),
+        ("敏感配置与密钥", &["secret"]),
+        ("磁盘与装机", &["disk", "installer"]),
+    ];
+    let mut help = String::new();
+    for (title, names) in sections {
+        writeln!(help, "【{title}】").expect("writing to a String");
+        for name in *names {
+            let child = command
+                .find_subcommand(name)
+                .expect("listed public command");
+            let about = child.get_about().expect("public command description");
+            writeln!(help, "  {name:<11} {about}").expect("writing to a String");
+        }
+        help.push('\n');
+    }
+    help
 }
 
 impl Cli {
     pub fn parse_arguments(arguments: &[OsString]) -> Result<Self, clap::Error> {
         let mut matches = localized_command().try_get_matches_from_mut(arguments)?;
-        check_default_args(&matches)?;
+        check_default_args(&matches, arguments)?;
         let json_command = json_command(&matches);
         let mut cli = Self::from_arg_matches_mut(&mut matches)?;
         cli.json_command = json_command;
@@ -311,11 +332,23 @@ fn ssh_host(value: &str) -> Result<String, &'static str> {
     }
 }
 
-fn check_default_args(matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+fn check_default_args(
+    matches: &clap::ArgMatches,
+    arguments: &[OsString],
+) -> Result<(), clap::Error> {
     let Some((group, matches)) = matches.subcommand() else {
         return Ok(());
     };
     let Some(child) = matches.subcommand_name() else {
+        if group == "env"
+            && arguments.last().is_some_and(|argument| argument == "--")
+            && matches.value_source("argv") != Some(ValueSource::CommandLine)
+        {
+            return Err(clap::Error::raw(
+                ErrorKind::MissingRequiredArgument,
+                "用法: dotm env -- <PROGRAM> [ARGS]...",
+            ));
+        }
         return Ok(());
     };
     let default_args: &[(&str, &str)] = match group {
@@ -326,8 +359,10 @@ fn check_default_args(matches: &clap::ArgMatches) -> Result<(), clap::Error> {
             ("json", "--json"),
         ],
         "config" => &[("json", "--json")],
+        "env" => &[("json", "--json"), ("argv", "<PROGRAM>")],
         "ports" => &[("hosts", "--host"), ("all", "--all"), ("json", "--json")],
         "repo" => &[("fetch", "--fetch"), ("json", "--json")],
+        "sync" => &[("host", "--host"), ("path", "[PATH]"), ("json", "--json")],
         _ => return Ok(()),
     };
     if let Some((_, flag)) = default_args
@@ -360,6 +395,7 @@ fn report_name(name: &str) -> String {
     match name {
         "builtin" => "builtin_list".to_owned(),
         "repo" => "repo_status".to_owned(),
+        "sync" => "sync_diff".to_owned(),
         _ => name.replace('-', "_"),
     }
 }
@@ -384,23 +420,28 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
             && let Some((name, matches)) = matches.subcommand()
         {
             match name {
-                "build" | "age" => {
+                "build" | "secret" => {
                     let command = root.find_subcommand_mut(name).expect("matched subcommand");
                     // The original error can contain plaintext supplied by a secret caller.
-                    let usage = match matches.subcommand_name() {
-                        Some(name) => command
-                            .find_subcommand_mut(name)
-                            .expect("matched subcommand")
-                            .render_usage(),
-                        None => command.render_usage(),
-                    };
+                    let mut child = command;
+                    let mut leaf = matches;
+                    let mut label = name.to_owned();
+                    while let Some((name, nested)) = leaf.subcommand() {
+                        child = child.find_subcommand_mut(name).expect("matched subcommand");
+                        leaf = nested;
+                        label.push('_');
+                        label.push_str(name);
+                    }
+                    let usage = child.render_usage();
                     let usage = usage.to_string();
                     let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage);
-                    if name == "build" && requests_json(arguments) {
+                    if matches!(label.as_str(), "build" | "secret_key_public")
+                        && requests_json(arguments)
+                    {
                         return crate::report_command_error(
                             code,
                             &format!("用法: {usage}"),
-                            Some("build"),
+                            Some(&label),
                             Color::Never,
                         );
                     }
@@ -438,7 +479,10 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
                     .find_subcommand(subcommand)
                     .expect("matched subcommand");
             }
-            if command.get_arguments().any(|arg| arg.get_id() == "json") && requests_json(arguments)
+            let group_requests_json =
+                matches.try_get_one::<bool>("json").ok().flatten() == Some(&true);
+            if (group_requests_json || command.get_arguments().any(|arg| arg.get_id() == "json"))
+                && requests_json(arguments)
             {
                 let label = report_name(&label);
                 return crate::report_command_error(

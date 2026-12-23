@@ -169,7 +169,7 @@ use_module "dev/rust", mirror: :official, base_devel: false, profile: :minimal, 
     )}}
     (root / "home").mkdir()
     result = subprocess.run(
-        [DOTM, "installer", "build", "--host", "lab", "--no-identities"],
+        [DOTM, "installer", "script", "-H", "lab", "--no-identities"],
         cwd=root, env=env, capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr

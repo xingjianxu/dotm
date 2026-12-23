@@ -651,52 +651,80 @@ fn read_snapshot(path: &Path, uid: u32, forbidden_mode: u32) -> io::Result<Optio
     })
 }
 
-pub fn exec(program: &std::ffi::OsStr, args: &[OsString], action: bool) -> io::Error {
+pub struct CurrentEnvironment {
+    pub system: Option<Layer>,
+    pub user: Option<Layer>,
+    pub effective: EffectiveEnvironment,
+}
+
+#[derive(Default)]
+pub struct EffectiveEnvironment {
+    pub vars: BTreeMap<String, String>,
+    pub path: Option<Vec<OsString>>,
+}
+
+pub fn inspect_current() -> io::Result<CurrentEnvironment> {
+    load_current(false).map(|(_, environment)| environment)
+}
+
+fn load_current(action: bool) -> io::Result<(User, CurrentEnvironment)> {
     let uid = getuid();
     if uid != geteuid() || getgid() != getegid() {
-        return io::Error::new(
+        return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "environment execution requires the calling account's privileges",
-        );
+        ));
     }
-    let run = || -> io::Result<()> {
-        let account = User::from_uid(uid)?
-            .filter(|account| {
-                account.dir.is_absolute()
-                    && !account
-                        .dir
-                        .components()
-                        .any(|part| part == std::path::Component::ParentDir)
-            })
-            .ok_or_else(|| {
-                io::Error::other(format!(
-                    "no account with an absolute NSS home for UID {uid}"
-                ))
-            })?;
-        let system = read_snapshot(Path::new(SYSTEM_FILE), 0, 0o022)?;
-        let user = if action && uid.is_root() {
-            None
-        } else {
-            read_snapshot(&account.dir.join(USER_FILE), uid.as_raw(), 0o077)?
-        };
-        let mut command = Command::new(program);
-        command.args(args);
-        let mut paths = None;
-        for layer in system.iter().chain(user.iter()) {
-            command.envs(&layer.vars);
-            if let Some(rule) = &layer.path {
-                let inherited = paths.take().unwrap_or_else(|| {
-                    env::var_os("PATH")
-                        .as_deref()
-                        .into_iter()
-                        .flat_map(env::split_paths)
-                        .map(PathBuf::into_os_string)
-                        .collect()
-                });
-                paths = Some(apply_path_rule(rule, inherited));
-            }
+    let account = User::from_uid(uid)?
+        .filter(|account| {
+            account.dir.is_absolute()
+                && !account
+                    .dir
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+        })
+        .ok_or_else(|| {
+            io::Error::other(format!(
+                "no account with an absolute NSS home for UID {uid}"
+            ))
+        })?;
+    let system = read_snapshot(Path::new(SYSTEM_FILE), 0, 0o022)?;
+    let user = if action && uid.is_root() {
+        None
+    } else {
+        read_snapshot(&account.dir.join(USER_FILE), uid.as_raw(), 0o077)?
+    };
+    let mut effective = EffectiveEnvironment::default();
+    for layer in system.iter().chain(user.iter()) {
+        effective.vars.extend(layer.vars.clone());
+        if let Some(rule) = &layer.path {
+            let inherited = effective.path.take().unwrap_or_else(|| {
+                env::var_os("PATH")
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(env::split_paths)
+                    .map(PathBuf::into_os_string)
+                    .collect()
+            });
+            effective.path = Some(apply_path_rule(rule, inherited));
         }
-        if let Some(paths) = paths {
+    }
+    Ok((
+        account,
+        CurrentEnvironment {
+            system,
+            user,
+            effective,
+        },
+    ))
+}
+
+pub fn exec(program: &std::ffi::OsStr, args: &[OsString], action: bool) -> io::Error {
+    let run = || -> io::Result<()> {
+        let (account, environment) = load_current(action)?;
+        let mut command = Command::new(program);
+        command.args(args).envs(environment.effective.vars);
+        if let Some(paths) = environment.effective.path {
             command.env("PATH", env::join_paths(paths).map_err(io::Error::other)?);
         }
         if action {

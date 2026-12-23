@@ -9,6 +9,21 @@ use tempfile::TempDir;
 
 struct Workspace(TempDir);
 
+#[test]
+fn provision_does_not_treat_a_dry_run_flag_as_a_host() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "hosts/--dry-run.rb",
+        "File.write('evaluated', 'yes'); abort",
+    );
+    let output = workspace
+        .dotm(&["disk", "provision", "data", "-H", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!workspace.path().join("evaluated").exists());
+}
+
 impl Workspace {
     fn new() -> Self {
         Self(tempfile::tempdir().unwrap())
@@ -35,7 +50,7 @@ impl Workspace {
     }
 
     fn generate(&self, output: &str, extras: &[&str]) -> Output {
-        self.dotm(&["disk", "generate", "--host", "lab", "--output", output])
+        self.dotm(&["disk", "script", "-H", "lab", "-o", output])
             .args(extras)
             .output()
             .unwrap()
@@ -378,7 +393,7 @@ fn livecd_d1_contract_default_output_refuses_to_overwrite() {
     let output = caller.join("disk-lab.sh");
     let generate = || {
         workspace
-            .dotm(&["disk", "generate", "--host", "lab"])
+            .dotm(&["disk", "script", "--host", "lab"])
             .current_dir(&caller)
             .output()
             .unwrap()
@@ -1392,7 +1407,7 @@ end
     );
     stdout(
         workspace
-            .dotm(&["disk", "generate", "--host", "lab", "--output", "lab.sh"])
+            .dotm(&["disk", "script", "--host", "lab", "--output", "lab.sh"])
             .env("LC_ALL", "C")
             .output()
             .unwrap(),

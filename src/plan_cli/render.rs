@@ -513,8 +513,9 @@ fn resources(changes: &[Value], planning: bool, verbose: bool, disks_managed: bo
             }
             let mut row = Row::new(mark, path).maybe_status(status);
             if planning && change["overwrites_local_changes"] == true {
-                row.details
-                    .push("警告: 将覆盖本地修改（可用 dotm diff 查看或 dotm pull 同步）".into());
+                row.details.push(
+                    "警告: 将覆盖本地修改（可用 dotm sync diff 查看或 dotm sync pull 同步）".into(),
+                );
             }
             if let Some(path) = backup.as_str() {
                 let encrypted = change["encrypted_backup"] == true;

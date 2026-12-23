@@ -290,6 +290,40 @@ pub(in crate::secrets) fn rotate_items(
 ) -> io::Result<RotatedCiphertexts> {
     let mut before = BTreeMap::new();
     let mut changes = BTreeMap::new();
+    visit_rotation_items(workspace, old, cancellation, |path, previous| {
+        let mut ciphertext = Vec::new();
+        let mut stream = encryptor(recipient)?
+            .wrap_output(&mut ciphertext)
+            .map_err(io::Error::other)?;
+        decrypt_rotation_item(path, previous, old, &mut stream)?;
+        stream.finish()?;
+        before.insert(path.to_owned(), sha256(previous));
+        changes.insert(path.to_owned(), Some(ciphertext));
+        Ok(())
+    })?;
+    Ok(RotatedCiphertexts { before, changes })
+}
+
+pub(in crate::secrets) fn validate_rotation_items(
+    workspace: &Path,
+    old: &crate::secrets::Identity,
+    cancellation: &Cancellation,
+) -> io::Result<Vec<String>> {
+    let mut paths = Vec::new();
+    visit_rotation_items(workspace, old, cancellation, |path, previous| {
+        decrypt_rotation_item(path, previous, old, io::sink())?;
+        paths.push(path.to_owned());
+        Ok(())
+    })?;
+    Ok(paths)
+}
+
+fn visit_rotation_items(
+    workspace: &Path,
+    old: &crate::secrets::Identity,
+    cancellation: &Cancellation,
+    mut visit: impl FnMut(&str, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     for path in ciphertext_paths(workspace, || cancellation.check())? {
         cancellation.check()?;
         let path = path
@@ -298,21 +332,23 @@ pub(in crate::secrets) fn rotate_items(
             .ok_or_else(|| path_error(&path, io::Error::other("invalid workspace secret path")))?;
         let previous = previous(workspace, path, &old.recipient)?
             .ok_or_else(|| path_error(Path::new(path), io::ErrorKind::NotFound.into()))?;
-        let mut ciphertext = Vec::new();
-        let mut stream = encryptor(recipient)?
-            .wrap_output(&mut ciphertext)
-            .map_err(io::Error::other)?;
-        decrypt(previous.as_slice(), old, &mut stream).map_err(|_| {
-            path_error(
-                Path::new(path),
-                io::Error::other("cannot decrypt with the current workspace private key"),
-            )
-        })?;
-        stream.finish()?;
-        before.insert(path.to_owned(), sha256(&previous));
-        changes.insert(path.to_owned(), Some(ciphertext));
+        visit(path, &previous)?;
     }
-    Ok(RotatedCiphertexts { before, changes })
+    cancellation.check()
+}
+
+fn decrypt_rotation_item(
+    path: &str,
+    ciphertext: &[u8],
+    old: &crate::secrets::Identity,
+    output: impl Write,
+) -> io::Result<()> {
+    decrypt(ciphertext, old, output).map_err(|_| {
+        path_error(
+            Path::new(path),
+            io::Error::other("cannot decrypt with the current workspace private key"),
+        )
+    })
 }
 
 fn encrypt(input: impl Read, encryptor: age::Encryptor) -> io::Result<Vec<u8>> {

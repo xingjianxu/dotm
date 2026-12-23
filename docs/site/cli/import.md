@@ -45,5 +45,5 @@ dotm import /etc/example/token hosts/lab.rb --secret secrets/example-token.age
 
 - [命令行参考](../cli.md)
 - [导入现有配置](../import.md)
-- [dotm pull](./pull.md)
-- [dotm age](./age.md)
+- [dotm sync pull](./sync.md#pull)
+- [dotm secret](./secret.md)

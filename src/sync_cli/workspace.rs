@@ -27,7 +27,7 @@ pub(super) fn pull(
     inputs: &Inputs,
     entries: &[Entry],
     options: &PullArgs,
-) -> io::Result<Notes> {
+) -> io::Result<(Notes, Vec<PathBuf>)> {
     let workspace = &fs::canonicalize(workspace)?;
     let root = File::open(workspace)?;
     let mut notes = vec![(String::new(), false); entries.len()];
@@ -58,7 +58,7 @@ pub(super) fn pull(
         }
     }
     if proposals.is_empty() {
-        return Ok(notes);
+        return Ok((notes, Vec::new()));
     }
 
     let hosts = host_names(workspace)?;
@@ -180,7 +180,7 @@ pub(super) fn pull(
         }
     }
     if notes.iter().any(|(_, blocked)| *blocked) {
-        return Ok(notes);
+        return Ok((notes, Vec::new()));
     }
     for directory in deleted_parents {
         if !transaction::has_children_after_removals(&root, directory, &changes)? {
@@ -236,6 +236,13 @@ pub(super) fn pull(
         }
         Ok(())
     };
+    let paths = selected
+        .keys()
+        .chain(changes.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     if options.dry_run {
         check()?;
     } else {
@@ -255,7 +262,7 @@ pub(super) fn pull(
             })
         })?;
     }
-    Ok(notes)
+    Ok((notes, paths))
 }
 
 struct Proposal {

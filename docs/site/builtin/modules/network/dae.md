@@ -73,8 +73,8 @@ dotm apply --host office
 初始化工作区密钥后，每个条目只录入一行。使用手工节点时录入 `secrets/dae.office-node.age`，或把订阅录入 `secrets/dae.office-subscription.age` 并在 `subscription_secrets:` 引用 `@/secrets/dae.office-subscription.age`。部署时把工作区私钥交给目标机。[敏感配置与密钥部署](../../../secrets.md)
 
 ~~~bash
-dotm age edit secrets/dae.office-node.age
-dotm age edit secrets/dae.office-subscription.age
+dotm secret edit secrets/dae.office-node.age
+dotm secret edit secrets/dae.office-subscription.age
 ~~~
 
 ### 只代理下游 LAN

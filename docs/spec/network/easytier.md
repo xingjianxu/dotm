@@ -76,7 +76,7 @@ use_module "network/easytier",
 
 1. **撤回单项**。从 `peers:` 或 `listeners:` 列表移除对应地址，或传 `nil` 清空其中一项。剩余配置仍须提供对等节点或监听。预览后应用，服务重启时会短暂中断组网。
 2. **撤回模块**。保留独立管理连接，移除模块调用，显式声明 `systemd.disable "easytier.service", scope: :system` 并应用。服务停止后，从预览处理 `/etc/easytier/config.toml` 删除候选。
-3. **恢复备份或原先配置**。需要恢复加密备份时，用 `dotm age decrypt` 写入仅管理员可访问的临时路径，校验通过后按旧服务要求恢复 `/etc/easytier/config.toml` 与权限，再重新加载 systemd。
+3. **恢复备份或原先配置**。需要恢复加密备份时，用 `dotm secret decrypt` 写入仅管理员可访问的临时路径，校验通过后按旧服务要求恢复 `/etc/easytier/config.toml` 与权限，再重新加载 systemd。
 4. **实机核验**。应用或恢复后核对管理通道、`systemctl status easytier.service`、实际 TUN 地址和节点互通，再结束旧管理连接。
 
 <!-- #endregion withdrawal -->

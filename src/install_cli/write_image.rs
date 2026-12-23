@@ -26,7 +26,7 @@ exec(code)"#;
 #[derive(Args)]
 pub(crate) struct WriteImageArgs {
     /// 本地 512 字节扇区的 GPT 裸盘镜像
-    #[arg(long, value_name = "FILE", value_parser = path_without_dash())]
+    #[arg(value_name = "IMAGE", value_parser = path_without_dash())]
     image: PathBuf,
     /// OpenSSH 别名或 IP 地址，可带 user@ 前缀
     #[arg(long = "ssh", value_name = "DEST", value_parser = ssh_destination)]
@@ -39,7 +39,7 @@ pub(crate) struct WriteImageArgs {
     compression: Compression,
     /// 仅检查并展示远端磁盘
     #[arg(long, conflicts_with = "yes")]
-    plan: bool,
+    dry_run: bool,
     /// 跳过交互确认，直接覆盖远端磁盘开头的镜像区域
     #[arg(long)]
     yes: bool,
@@ -110,7 +110,7 @@ pub(super) fn run(options: WriteImageArgs) -> io::Result<u8> {
             error
         }
     })?;
-    if !options.plan {
+    if !options.dry_run {
         writeln!(io::stdout().lock(), "镜像写入完成，远端已同步落盘")?;
     }
     Ok(0)
@@ -209,7 +209,7 @@ fn exchange(
             device: &options.device,
             size: image.size,
             compression: options.compression,
-            plan: options.plan,
+            plan: options.dry_run,
         },
     )?;
     input.write_all(b"\n")?;
@@ -219,12 +219,12 @@ fn exchange(
     if preview.capacity < image.size {
         return Err(io::Error::other("远端磁盘容量小于镜像"));
     }
-    if options.plan || options.yes {
+    if options.dry_run || options.yes {
         preview.show(&mut io::stdout().lock(), options, image.size)?;
     } else {
         preview.confirm(options, image.size)?;
     }
-    if options.plan {
+    if options.dry_run {
         return Ok(());
     }
 

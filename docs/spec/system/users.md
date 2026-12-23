@@ -46,10 +46,10 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 
 - `:append` 保留未声明的附加组，加入 `groups:` 并移除 `remove_groups:`。`:exact` 在提供 `groups:` 时收敛到该集合，`groups: []` 清空附加组。`:exact` 禁止搭配 `remove_groups:`。两种模式均排除主组。
 - 指定绝对路径时使用 `login_shell` 管理。显式 `shell: nil` 发出 `login_shell(nil)`，保留当前 shell 并清除原有撤回登记。服务账号可用 `shell: :nologin` 设为 `/usr/bin/nologin`，此时禁止同时声明有效的登录 shell。若由 `shell/fish` 负责切换，省略 `system/users` 条目中的 `shell:`。
-- 整个配置仓库共用一对 age 密钥。尚未初始化时，在发起端运行 `dotm key init`。生成 yescrypt 哈希后，将输出通过管道交给 `dotm age encrypt`，使用工作区公钥加密并保存为密文 `secrets/alice.password_hash.age`。
+- 整个配置仓库共用一对 age 密钥。尚未初始化时，在发起端运行 `dotm secret key init`。生成 yescrypt 哈希后，将输出通过管道交给 `dotm secret encrypt`，使用工作区公钥加密并保存为密文 `secrets/alice.password_hash.age`。
 
   ```sh
-  mkpasswd -m yescrypt | dotm age encrypt secrets/alice.password_hash.age
+  mkpasswd -m yescrypt | dotm secret encrypt secrets/alice.password_hash.age
   ```
 
   在账号条目设置 `password_hash_secret: "@/secrets/alice.password_hash.age"`。有密码哈希声明时，默认启用该密码，可用 `locked: true` 保持锁定。仅声明 `locked: false` 时，账号必须已有可用的密码哈希。

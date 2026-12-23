@@ -97,7 +97,7 @@ use_module "network/pppoe",
 
 ### 录入口令和账号
 
-在已初始化密钥的工作区运行 `dotm age edit secrets/broadband.password.age`，写入运营商提供的密码。账号也需要加密时，运行 `dotm age edit secrets/broadband.username.age`，将示例中的 `username:` 改为 `username_secret: "@/secrets/broadband.username.age"`。密码轮换后重新应用；启用 `restart_on_change: true` 时会自动 `try-restart`，否则从控制台按需运行 `sudo systemctl restart ppp@pppoe.service`（或实际 `ppp@<name>.service`）以使用新凭据。
+在已初始化密钥的工作区运行 `dotm secret edit secrets/broadband.password.age`，写入运营商提供的密码。账号也需要加密时，运行 `dotm secret edit secrets/broadband.username.age`，将示例中的 `username:` 改为 `username_secret: "@/secrets/broadband.username.age"`。密码轮换后重新应用；启用 `restart_on_change: true` 时会自动 `try-restart`，否则从控制台按需运行 `sudo systemctl restart ppp@pppoe.service`（或实际 `ppp@<name>.service`）以使用新凭据。
 
 ### 选择运营商 DNS 的使用方式
 

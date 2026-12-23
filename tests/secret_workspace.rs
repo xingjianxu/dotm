@@ -68,7 +68,7 @@ impl Workspace {
     }
 
     fn import_key(&self) {
-        self.ok(&["key", "import", "host.id", "--identity", IDENTITY]);
+        self.ok(&["secret", "key", "import", "host.id", "--identity", IDENTITY]);
     }
 
     fn set(&self) -> Output {
@@ -128,7 +128,7 @@ fn livecd_k1_contract_shares_only_referenced_ciphertext() {
     site.put("keys/dotm.pub", format!("{public}\n"));
     site.put("fixture-input", SECRET);
     for name in ["secrets/wifi-password.age", "secrets/unused.age"] {
-        site.ok(&["age", "encrypt", name, "--from-file", "fixture-input"]);
+        site.ok(&["secret", "encrypt", name, "--from-file", "fixture-input"]);
     }
     let selected = fs::read(site.path("secrets/wifi-password.age")).unwrap();
     let unused = fs::read(site.path("secrets/unused.age")).unwrap();
@@ -360,7 +360,7 @@ fn rotates_all_items_and_a_mismatched_identity_preserves_workspace() {
     let wrong_path = site.path("../wrong.id");
     native_identity(&wrong_path);
     let wrong_before = fs::read(&wrong_path).unwrap();
-    let denied = site.run(&["key", "rotate", "--identity", "../wrong.id"]);
+    let denied = site.run(&["secret", "key", "rotate", "--identity", "../wrong.id"]);
     failure(denied, 1, &["不匹配"]);
     assert_eq!(site.snapshot(), old);
     assert_eq!(fs::read(&second_path).unwrap(), old_second);
@@ -368,7 +368,7 @@ fn rotates_all_items_and_a_mismatched_identity_preserves_workspace() {
     assert_eq!(fs::read(&identity_path).unwrap(), old_identity);
     assert_eq!(fs::read(wrong_path).unwrap(), wrong_before);
 
-    let output = site.ok(&["key", "rotate", "--identity", IDENTITY]);
+    let output = site.ok(&["secret", "key", "rotate", "--identity", IDENTITY]);
     for (before, after) in old.iter().zip(site.snapshot()) {
         assert_ne!(*before, after);
     }
@@ -379,11 +379,11 @@ fn rotates_all_items_and_a_mismatched_identity_preserves_workspace() {
     for file in [SEALED, adjacent, nested] {
         assert!(
             !site
-                .run(&["age", "decrypt", file, "-i", "host.id"])
+                .run(&["secret", "decrypt", file, "-i", "host.id"])
                 .status
                 .success()
         );
-        let result = site.ok(&["age", "decrypt", file, "-i", IDENTITY]);
+        let result = site.ok(&["secret", "decrypt", file, "-i", IDENTITY]);
         assert_eq!(result.stdout, SECRET);
     }
     let report = format!(
@@ -483,7 +483,7 @@ fi
     fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
     site.import_key();
     let edit = || {
-        let mut cmd = site.command(&["age", "edit", SEALED, "--identity", IDENTITY]);
+        let mut cmd = site.command(&["secret", "edit", SEALED, "--identity", IDENTITY]);
         cmd.env("VISUAL", "false")
             .env("EDITOR", format!("'{}' --wait", editor.display()))
             .env_remove("EDIT_EXISTING")
@@ -493,7 +493,8 @@ fi
     };
     success(edit().output().unwrap());
     assert_eq!(
-        site.ok(&["age", "decrypt", SEALED, "-i", "host.id"]).stdout,
+        site.ok(&["secret", "decrypt", SEALED, "-i", "host.id"])
+            .stdout,
         b"synthetic edit"
     );
     let ciphertext = fs::read(site.path(SEALED)).unwrap();
@@ -512,7 +513,8 @@ fi
             .unwrap(),
     );
     assert_eq!(
-        site.ok(&["age", "decrypt", SEALED, "-i", IDENTITY]).stdout,
+        site.ok(&["secret", "decrypt", SEALED, "-i", IDENTITY])
+            .stdout,
         b"updated synthetic edit"
     );
     assert_eq!(
@@ -569,7 +571,7 @@ fn edit_uses_vi_for_an_empty_or_missing_editor_and_skips_unchanged_bytes() {
     site.put("bin/vi", "#!/bin/sh\nprintf 'vi ran' > vi-invoked\n");
     fs::set_permissions(site.path("bin/vi"), fs::Permissions::from_mode(0o700)).unwrap();
     let edit = || {
-        let mut command = site.command(&["age", "edit", SEALED, "-i", "host.id"]);
+        let mut command = site.command(&["secret", "edit", SEALED, "-i", "host.id"]);
         command
             .env("PATH", site.path("bin"))
             .env("VISUAL", "/unused");
@@ -587,14 +589,14 @@ fn edit_uses_vi_for_an_empty_or_missing_editor_and_skips_unchanged_bytes() {
     assert_eq!(fs::read(site.path(SEALED)).unwrap(), before);
 
     success(
-        site.command(&["age", "edit", SEALED, "-i", "host.id"])
+        site.command(&["secret", "edit", SEALED, "-i", "host.id"])
             .env("EDITOR", "sh -c ': > \"$1\"' dotm-editor")
             .output()
             .unwrap(),
     );
     assert_ne!(fs::read(site.path(SEALED)).unwrap(), before);
     assert!(
-        site.ok(&["age", "decrypt", SEALED, "-i", "host.id"])
+        site.ok(&["secret", "decrypt", SEALED, "-i", "host.id"])
             .stdout
             .is_empty()
     );
@@ -613,7 +615,7 @@ fn edit_rejects_a_ciphertext_replaced_while_the_editor_is_open() {
     ));
     let replacement = fs::read(site.path(replacement_path)).unwrap();
     let output = site
-        .command(&["age", "edit", SEALED, "-i", "host.id"])
+        .command(&["secret", "edit", SEALED, "-i", "host.id"])
         .env(
             "EDITOR",
             "sh -c 'mv secrets/concurrent.age secrets/token.age && printf draft > \"$1\"' dotm-editor",
@@ -736,7 +738,8 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
             .all(|blob| !blob.windows(SECRET.len()).any(|window| window == SECRET))
     );
     assert_eq!(
-        site.ok(&["age", "decrypt", SEALED, "-i", "host.id"]).stdout,
+        site.ok(&["secret", "decrypt", SEALED, "-i", "host.id"])
+            .stdout,
         SECRET
     );
     assert!(
@@ -752,7 +755,8 @@ fn imports_and_refreshes_a_whole_secret_with_no_plain_workspace_copy() {
     assert_eq!(fs::read_to_string(declaration).unwrap(), initial);
     assert_ne!(site.verified_bundle().sha256(), first.sha256());
     assert_eq!(
-        site.ok(&["age", "decrypt", SEALED, "-i", "host.id"]).stdout,
+        site.ok(&["secret", "decrypt", SEALED, "-i", "host.id"])
+            .stdout,
         replacement
     );
 }
@@ -811,7 +815,7 @@ fn first_secret_import_requires_the_ciphertext_to_be_excluded_from_the_deployed_
     );
     site.ok(&arguments);
     assert_eq!(
-        site.ok(&["age", "decrypt", ciphertext, "-i", "host.id"])
+        site.ok(&["secret", "decrypt", ciphertext, "-i", "host.id"])
             .stdout,
         SECRET
     );
@@ -858,7 +862,8 @@ fn imports_a_secret_into_an_unreferenced_nested_host_file() {
     site.ok(&args);
     let declaration = fs::read(site.path(dest)).unwrap();
     assert_eq!(
-        site.ok(&["age", "decrypt", SEALED, "-i", "host.id"]).stdout,
+        site.ok(&["secret", "decrypt", SEALED, "-i", "host.id"])
+            .stdout,
         SECRET
     );
     site.ok(&args);

@@ -800,7 +800,7 @@ fn cli_build_image_preflight_validation() {
     let ws = Workspace::new();
 
     // Invalid host name -> exit code 2.
-    let bad_host = ws.dotm(&["installer", "build-image", "--host", "../bad"]);
+    let bad_host = ws.dotm(&["installer", "image", "build", "-H", "../bad"]);
     assert_eq!(
         bad_host.status.code(),
         Some(2),
@@ -812,8 +812,9 @@ fn cli_build_image_preflight_validation() {
     // Invalid --mirror -> exit code 2.
     let bad_mirror = ws.dotm(&[
         "installer",
-        "build-image",
-        "--host",
+        "image",
+        "build",
+        "-H",
         "lab",
         "--mirror",
         "ftp://example.com",
@@ -828,10 +829,11 @@ fn cli_build_image_preflight_validation() {
     // --identity and --no-identities are mutually exclusive -> exit code 2.
     let conflicting_identity = ws.dotm(&[
         "installer",
-        "build-image",
-        "--host",
+        "image",
+        "build",
+        "-H",
         "lab",
-        "--identity",
+        "-i",
         "key.txt",
         "--no-identities",
     ]);
@@ -845,10 +847,11 @@ fn cli_build_image_preflight_validation() {
     // Trailing slash output path rejected without leaving any artifact.
     let trailing_slash = ws.dotm(&[
         "installer",
-        "build-image",
+        "image",
+        "build",
         "--host",
         "lab",
-        "--output",
+        "-o",
         "nonexistent/",
     ]);
     assert!(!trailing_slash.status.success());
@@ -1040,4 +1043,67 @@ mod.validate_initial_password(Path(sys.argv[2]), sys.argv[3])
         .output()
         .unwrap();
     assert!(!bad_hash.status.success());
+}
+
+#[test]
+fn write_image_dry_run_only_sends_the_probe_frame() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let mut image = vec![0_u8; 6 * 512];
+    // The CLI validates the protective MBR and paired GPT headers before SSH.
+    image[450] = 0xee;
+    image[454..458].copy_from_slice(&1_u32.to_le_bytes());
+    image[510..512].copy_from_slice(&[0x55, 0xaa]);
+    for (current, alternate) in [(1_u64, 5_u64), (5, 1)] {
+        let start = current as usize * 512;
+        let header = &mut image[start..start + 512];
+        header[..8].copy_from_slice(b"EFI PART");
+        header[12..16].copy_from_slice(&92_u32.to_le_bytes());
+        header[24..32].copy_from_slice(&current.to_le_bytes());
+        header[32..40].copy_from_slice(&alternate.to_le_bytes());
+    }
+    let image_path = root.join("fixture.raw");
+    fs::write(&image_path, &image).unwrap();
+    write_executable(
+        &root.join("ssh"),
+        r#"#!/usr/bin/env python3
+import json
+import sys
+
+request = json.loads(sys.stdin.buffer.readline())
+assert request == {
+    "version": 1, "device": "/dev/fixture", "size": 3072, "compression": "none", "plan": True,
+}
+print(json.dumps({"path": "/dev/fixture", "capacity": 4096, "serial": "fixture-only"}), flush=True)
+assert sys.stdin.buffer.read(1) == b"", "a dry run must not send a write authorization or image"
+"#,
+    );
+    let path = env::join_paths(
+        std::iter::once(root.to_owned()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dotm"))
+        .current_dir(root)
+        .env("PATH", path)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env_remove("DOTM_WORKSPACE")
+        .args(["installer", "image", "write"])
+        .arg(&image_path)
+        .args([
+            "--ssh",
+            "rescue",
+            "--device",
+            "/dev/fixture",
+            "--compression",
+            "none",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("fixture-only"),
+        "{output:?}"
+    );
+    assert_eq!(fs::read(image_path).unwrap(), image);
 }

@@ -264,7 +264,7 @@ fn verify_cloned_recipient(
             output::write_error(
                 stderr,
                 color,
-                "仓库尚未包含 keys/dotm.pub；请先完成克隆后在仓库内运行 dotm key init 或 dotm key import",
+                "仓库尚未包含 keys/dotm.pub；请先完成克隆后在仓库内运行 dotm secret key init 或 dotm secret key import",
             )?;
             return Ok(Err(2));
         }

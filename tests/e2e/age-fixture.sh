@@ -23,7 +23,7 @@ account=$1
 home=$(getent passwd "$account" | cut -d: -f6)
 path=$home/$2
 test ! -e "$path"
-dotm age decrypt "$path.bak" -o "$path"
+dotm secret decrypt "$path.bak" -o "$path"
 chown "$account:$(id -gn "$account")" "$path"
 GUEST
 }

@@ -27,7 +27,7 @@ pub fn workspace_identity(root: &Path, identity: &Path) {
 
 pub fn set_secret(command: &mut Command, path: &str, bytes: &[u8]) -> Output {
     let mut child = command
-        .args(["age", "encrypt", path])
+        .args(["secret", "encrypt", path])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
