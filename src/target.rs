@@ -361,21 +361,6 @@ pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan
     )
 }
 
-#[cfg(test)]
-pub(crate) fn plan_with_identity(
-    bundle: &VerifiedBundle,
-    managed: Option<&ManagedResources>,
-    path: &Path,
-) -> Plan {
-    plan_resources(
-        bundle,
-        &sensitive::TargetKey::from_path(path),
-        managed,
-        None,
-        false,
-    )
-}
-
 pub fn plan_with_snapshot(
     bundle: &VerifiedBundle,
     _machine: &MachineSettings,
@@ -417,7 +402,7 @@ fn plan_resources(
         installing,
         ..Plan::default()
     };
-    accounts::plan(bundle, key, &mut report);
+    accounts::plan(bundle, &mut report);
     sysusers::plan(bundle, managed, &mut report);
     login_shells::plan(bundle, login_shell_state, &mut report);
     accounts::check_login_shell_conflicts(&mut report);

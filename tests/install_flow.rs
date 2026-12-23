@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::bundle::read_verified;
@@ -1049,6 +1049,46 @@ fn install_preflight_rejects_an_unlocked_account_without_a_usable_password_hash(
             "{diagnostic}"
         );
     }
+}
+
+#[test]
+fn install_preflight_accepts_direct_login_hash_without_secrets_and_rejects_non_login_hash() {
+    let hash_out = Command::new("openssl")
+        .args(["passwd", "-6", "-stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"test-password\n")?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    assert!(hash_out.status.success());
+    let valid_hash = String::from_utf8(hash_out.stdout)
+        .unwrap()
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+
+    let site = Workspace::new();
+    let inputs = site.unpack_preflight(&format!(
+        "account 'alice', password_hash: '{valid_hash}', locked: false\n"
+    ));
+    assert!(!inputs.join("secrets").exists());
+    checked(site.preflight(&inputs, "accounts", &[]));
+    let accounts: Value =
+        serde_json::from_slice(&fs::read(inputs.join("accounts.json")).unwrap()).unwrap();
+    assert_eq!(accounts["alice"]["credential"], true);
+
+    let bad_site = Workspace::new();
+    let bad_inputs = bad_site
+        .unpack_preflight("account 'alice', password_hash: '$123456789012', locked: false\n");
+    let bad_output = bad_site.preflight(&bad_inputs, "accounts", &[]);
+    assert!(!bad_output.status.success());
 }
 
 #[test]

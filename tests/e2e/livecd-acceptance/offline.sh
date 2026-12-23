@@ -28,8 +28,15 @@ prepare() (
     cd -- "$workspace/project"
     "$dotm" --version
     sha256sum < "$dotm" | cut -d ' ' -f1 > "$output/generator.sha256"
+    root_hash=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)
+    python3 - "$workspace/project/hosts/t2offline.rb" "$root_hash" <<'PYTHON'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+path.write_text(path.read_text().replace("__T2_ROOT_PASSWORD_HASH__", sys.argv[2], 1))
+PYTHON
+    unset root_hash
     "$dotm" secret key init --identity "$workspace/keys.txt" > "$workspace/key-init.log"
-    printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret encrypt secrets/t2-root-password.age
     prepare_repository "$PWD"
     git worktree add --quiet --detach "$workspace/linked" main
     cd -- "$workspace/linked"

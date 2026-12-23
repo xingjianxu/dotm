@@ -8,14 +8,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::sensitive::TargetKey;
-use crate::build::{Declaration, SecretFormat};
-use crate::bundle::{BlobContent, BlobData, BlobFragment, VerifiedBundle};
+use crate::build::Declaration;
+use crate::bundle::{BlobContent, BlobData, VerifiedBundle};
 
 use super::resolve::{
     AttributeError, Candidate, attributes, choose, invalid, prioritized, select, source,
 };
-use super::{Issue, LoginShellOperation, Plan, Source, TargetUser, sensitive};
+use super::{Issue, LoginShellOperation, Plan, Source, TargetUser};
 
 pub(crate) const NOLOGIN: &str = "/usr/bin/nologin";
 const ACCOUNT_ATTRIBUTES: &[&str] = &[
@@ -329,7 +328,7 @@ pub(crate) fn linger_marker(user: &TargetUser) -> io::Result<PathBuf> {
     Ok(Path::new("/var/lib/systemd/linger").join(escaped))
 }
 
-pub(super) fn plan(bundle: &VerifiedBundle, key: &TargetKey, report: &mut Plan) {
+pub(super) fn plan(bundle: &VerifiedBundle, report: &mut Plan) {
     let mut by_account = BTreeMap::<_, (Option<TargetUser>, Vec<&Declaration<BlobContent>>)>::new();
     for declaration in &bundle.manifest.declarations {
         if declaration.kind != "ensure_user" {
@@ -481,7 +480,7 @@ pub(super) fn plan(bundle: &VerifiedBundle, key: &TargetKey, report: &mut Plan) 
                 || declaration.attributes.keys().any(|key| key != "linger")
         }) {
             account.has_managed_attributes = true;
-            plan_attributes(&mut account, &declarations, bundle, key, report);
+            plan_attributes(&mut account, &declarations, bundle, report);
         }
         if let Some(uid) = account.desired_uid
             && let Some(other) = planned_uids.insert(uid, account.name.clone())
@@ -637,7 +636,6 @@ fn plan_attributes(
     account: &mut AccountPlan,
     declarations: &[&Declaration<BlobContent>],
     bundle: &VerifiedBundle,
-    key: &TargetKey,
     report: &mut Plan,
 ) {
     let name = account.name.clone();
@@ -897,7 +895,6 @@ fn plan_attributes(
         local,
         declarations,
         bundle,
-        key,
         sources.remove("locked"),
         report,
     );
@@ -1062,25 +1059,17 @@ fn password_candidate<'a>(
     account: &AccountPlan,
     declarations: &[&'a Declaration<BlobContent>],
     report: &mut Plan,
-) -> Option<(&'a [BlobFragment], Vec<Source>)> {
+) -> Option<(&'a str, Vec<Source>)> {
     let mut candidates = Vec::new();
     for &declaration in declarations {
         let Some(content) = &declaration.content else {
             continue;
         };
-        if let BlobData::Sensitive { secret_parts } = &content.data
-            && matches!(
-                secret_parts.as_slice(),
-                [BlobFragment::Secret {
-                    format: SecretFormat::Raw,
-                    ..
-                }]
-            )
-        {
+        if let BlobData::Plain { blob } = &content.data {
             candidates.push(Candidate {
                 declaration,
                 rank: (&content.priority).into(),
-                value: secret_parts.as_slice(),
+                value: blob.as_str(),
                 origin: Some(&content.origin),
             });
         } else {
@@ -1089,7 +1078,7 @@ fn password_candidate<'a>(
                 declaration,
                 None,
                 "password",
-                "expected one system-level raw age secret",
+                "expected plain crypt(3) password hash content",
             );
         }
     }
@@ -1106,7 +1095,7 @@ fn password_candidate<'a>(
         report.errors.push(account_issue(
             &account.name,
             "password",
-            "conflicting password secret declarations at the same priority",
+            "conflicting password hash declarations at the same priority",
             sources,
         ));
         return None;
@@ -1122,7 +1111,6 @@ fn plan_password(
     local: Option<&LocalAccount>,
     declarations: &[&Declaration<BlobContent>],
     bundle: &VerifiedBundle,
-    key: &TargetKey,
     locked_sources: Option<Vec<Source>>,
     report: &mut Plan,
 ) {
@@ -1148,7 +1136,7 @@ fn plan_password(
         return;
     }
     let has_password = selected.is_some();
-    if let Some((parts, sources)) = selected {
+    if let Some((blob, sources)) = selected {
         account.attributes.push(AccountAttributePlan {
             attribute: "password",
             before: json!("<redacted>"),
@@ -1156,17 +1144,19 @@ fn plan_password(
             needs_change: false,
             sources,
         });
-        account.password_material = match sensitive::materialize(bundle, parts, key) {
-            Ok(content) => match validate_hash(content.bytes()) {
+        account.password_material = match bundle.blobs.get(blob) {
+            Some(bytes) => match validate_hash(bytes) {
                 Ok(hash) => Some(Zeroizing::new(hash.to_owned())),
                 Err(message) => {
                     report.errors.push(account.issue("password", message));
                     None
                 }
             },
-            Err((message, permission_denied)) => {
-                report.incomplete(account.issue("password", message), permission_denied);
-                return;
+            None => {
+                report
+                    .errors
+                    .push(account.issue("password", format!("missing blob {blob}")));
+                None
             }
         };
     }
@@ -1220,9 +1210,8 @@ fn plan_password(
     }
 }
 
-fn validate_hash(bytes: &[u8]) -> Result<&str, &'static str> {
+pub(crate) fn validate_hash(bytes: &[u8]) -> Result<&str, &'static str> {
     let hash = std::str::from_utf8(bytes).map_err(|_| "password hash is not valid UTF-8")?;
-    let hash = hash.trim_end_matches(['\r', '\n']);
     if hash.len() < 13
         || !hash.starts_with('$')
         || !hash
@@ -1549,11 +1538,10 @@ mod tests {
         );
         assert!(shadow_field(&shadow, "missing").is_err());
         assert!(shadow_field("alice:!:\nalice:*:\n", "alice").is_err());
-        assert_eq!(
-            validate_hash(format!("{HASH}\r\n").as_bytes()).unwrap(),
-            HASH
-        );
+        assert_eq!(validate_hash(HASH.as_bytes()).unwrap(), HASH);
         assert_eq!(validate_hash(b"$123456789012").unwrap(), "$123456789012");
+        let with_lf = format!("{HASH}\n");
+        let with_crlf = format!("{HASH}\r\n");
         for invalid in [
             b"".as_slice(),
             b"$12345678901",
@@ -1564,6 +1552,8 @@ mod tests {
             b"$6$salt$not:valid",
             b"$6$salt$not\nvalid",
             b"$6$salt$not\x7fvalid",
+            with_lf.as_bytes(),
+            with_crlf.as_bytes(),
         ] {
             assert!(validate_hash(invalid).is_err());
         }

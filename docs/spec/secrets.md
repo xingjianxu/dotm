@@ -39,7 +39,7 @@
 
 `secret(path, format: :raw)` 从调用所在的 Ruby 或 ERB 文件目录解析 `path`。例如 `hosts/lab.rb` 可用 `secret("lab/token.age")` 引用 `hosts/lab/token.age`。路径可以使用 `..`，规范化后的文件必须留在工作区内。`@/` 以工作区根目录为基准，例如内置模块参数 `psk_secret: "@/hosts/lab/token.age"`。多个调用解析到同一路径时，引用同一份密文。资源自身的系统和用户作用域决定落盘位置和权限。敏感占位对象可直接用于文件 `content:`、`concat(...)` 及 ERB 输出。Ruby 字符串插值或对占位对象调用字符串方法会在求值时失败。
 
-- `:raw` 保留所有解密字节，可用于二进制文件、整份敏感文件和账号密码哈希。
+- `:raw` 保留所有解密字节，可用于二进制文件和整份敏感文件。
 - `:json_string`、`:toml_string` 校验 UTF-8，移除末尾连续的 CR/LF，将值转义为带双引号的 JSON 或 TOML 字符串。JSON 值可配合 `json_content(...)`。
 - `:url_userinfo` 同样检查 UTF-8 并移除尾随 CR/LF，拒绝空文本和剩余控制字符。RFC 3986 的非保留字符原样输出，其余 UTF-8 字节编码为大写 `%HH`。
 - `:nm_psk` 移除尾随 CR/LF，接受 8–63 字节可打印 ASCII 口令或 64 字节十六进制密钥。将空格转为 `\s`、反斜杠转为 `\\` 后写入 NetworkManager keyfile 的 `psk=`。

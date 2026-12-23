@@ -54,7 +54,7 @@
 
 任一 `ensure_user` 声明含 `linger` 之外的属性或带有 `content` 时，包使用格式版本 2，并在按字母序排列的 `required_capabilities` 中声明 `account_attributes`。仅声明账号存在或设置 `linger` 时，无其他能力需求的包仍可使用版本 1。
 
-`ensure_user.content` 表示密码哈希引用，只允许一个 `Secret` 敏感片段。片段须引用工作区 age 密文 blob，格式为 `:raw`。接收端拒绝明文 blob、非 `:raw` 格式、字面片段和多片段载荷，返回 4。密码哈希在目标机解密，包内只存密文及相应引用。[账号属性与密码规则](system-resources.md#accounts)
+`ensure_user.content` 表示密码哈希引用，只允许普通 blob（`BlobData::Plain`），内容为不含尾部换行的 UTF-8 Linux `crypt(3)` 哈希字节。接收端拒绝 `BlobData::Sensitive` 载荷以及格式非法的密码哈希，返回 4。[账号属性与密码规则](system-resources.md#accounts)
 
 账号声明生成的免密 sudo 使用版本 2 和 `account_sudoers` 能力。清单最多包含一条同名系统声明，参数为非空、按字节序排序且无重复的账号名列表。此声明无属性或内容，同时携带官方 `sudo` 软件包声明。目标端依据列表生成专用 sudoers 文件。历史包按其已有声明应用。
 

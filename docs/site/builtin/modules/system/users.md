@@ -1,6 +1,6 @@
 # `system/users` {#builtin-system-users}
 
-在同一处声明 Arch 主机的本地账号、附加组、登录 shell、linger 和免密 sudo。可用 age 敏感项设置密码哈希。
+在同一处声明 Arch 主机的本地账号、附加组、登录 shell、linger 和免密 sudo。可直接传入 Linux `crypt(3)` 密码哈希。
 
 <BuiltinMeta
   kind="Module"
@@ -38,10 +38,9 @@ use_module "system/users", users: {
 }
 ```
 
-```ruby [用 age 设置密码哈希]
-
+```ruby [设置密码哈希]
 use_module "system/users", users: {
-  "alice" => { password_hash_secret: "@/secrets/alice.password_hash.age" }
+  "alice" => { password_hash: '$y$j9T$...' }
 }
 ```
 
@@ -65,9 +64,9 @@ use_module "system/users", users: {
 
 ## 常见场景与协作
 
-### 用 age 录入密码哈希
+### 生成并填写密码哈希
 
-初始化工作区 age 密钥后，运行参数参考中的哈希录入命令，再写入上面的账号声明。运行预览，检查 `alice` 的密码是否列为待更新。[工作区密钥与敏感项](../../../secrets.md)
+在发起端用参数参考中的命令生成不含尾部换行的 `crypt(3)` 哈希，用单引号填入账号条目的 `password_hash:`。运行预览，检查 `alice` 的密码是否列为待更新（输出保持脱敏）。公开仓库直接保存密码哈希存在离线破解风险，请妥善控制仓库访问权限。
 
 ### 让多个 feature 管理账号，由主机裁决
 
@@ -111,7 +110,6 @@ use_module "system/sudo", rules: {
 - [内置配置单元](../../index.md)
 - [`system/sudo`](./sudo.md)
 - [`shell/fish`](../shell/fish.md)
-- [敏感配置与密钥管理](../../../secrets.md)
 - [Ruby DSL 参考](../../../ruby-api.md#account)
 - [权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system/users.md)
 
@@ -124,7 +122,7 @@ use_module "system/sudo", rules: {
 - **软件包管理**：账号免密授权由 `account` 声明官方 `sudo` 软件包。
 - **文件与目录写入**：不直接声明任何配置文件、目录或符号链接。
 - **账号与登录 shell 操作**：对 `users` 中每个非 `nil` 条目（按用户名排序）：
-  - 声明 `account(name, ...)`，转交账号属性与 `nopasswd:`。当 `shell: :nologin` 时设置 `nologin: true`。当指定 `password_hash_secret:` 时，通过 `secret(...)` 转交密码哈希。
+  - 声明 `account(name, ...)`，转交账号属性、`password_hash:` 与 `nopasswd:`。当 `shell: :nologin` 时设置 `nologin: true`。
   - 当条目显式包含 `shell:` 键且值不是 `:nologin` 时，额外声明 `for_user(name) { login_shell(shell, on_withdrawal: withdrawal) }`（显式传 `shell: nil` 也会调用 `login_shell(nil)`）。
 - **服务与系统命令 / 动作**：模块自身不直接声明 `systemd` 或 `action`；底层账号管理与登录 shell 变更由目标端执行器通过系统账号工具完成。
 - **校验动作**：无文件级 `validate:`。

@@ -119,7 +119,7 @@ def attribute(value):
     return RANK["normal"], value
 
 
-def collect_accounts(directory, verify_secrets=True):
+def collect_accounts(directory, verify_hashes=True):
     manifest = json.loads(contents_at(directory / "bundle.tar.zst", "manifest.json"))
     fields = defaultdict(lambda: defaultdict(list))
     declared = {"root"}
@@ -139,11 +139,11 @@ def collect_accounts(directory, verify_secrets=True):
                 account[key].append(attribute(entry["attributes"][key]))
         content = entry.get("content")
         if content:
-            secret, = content["secret_parts"]
-            digest = secret["blob"]
+            require("secret_parts" not in content, "账号密码哈希不再接受敏感密文引用")
+            digest = content.get("blob")
             require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest),
-                    "密码密文对象摘要无效")
-            account["password"].append((RANK[content["priority"]], (secret["item"]["name"], digest)))
+                    "密码哈希对象摘要无效")
+            account["password"].append((RANK[content["priority"]], digest))
     result = {}
     uids = {}
     for name in sorted(declared):
@@ -160,9 +160,8 @@ def collect_accounts(directory, verify_secrets=True):
         if account.get("locked") is False:
             require(password is not None, f"显式解锁的账号 {name} 在安装时必须声明 password_hash")
         if password:
-            if verify_secrets:
-                _, digest = password
-                data = (directory / "secrets" / digest).read_bytes().rstrip(b"\r\n")
+            if verify_hashes:
+                data = contents_at(directory / "bundle.tar.zst", f"blobs/{password}")
                 require(LOGIN_HASH.fullmatch(data), f"账号 {name} 的本地登录密码哈希无效")
             account["credential"] = True
         result[name] = account
@@ -170,7 +169,7 @@ def collect_accounts(directory, verify_secrets=True):
 
 
 def accounts(directory):
-    write_json(directory / "accounts.json", collect_accounts(directory, verify_secrets=True))
+    write_json(directory / "accounts.json", collect_accounts(directory, verify_hashes=True))
 
 
 def select_login(candidates):
@@ -195,7 +194,7 @@ def login_choice(directory):
 
 
 def login_plan(directory):
-    select_login(collect_accounts(directory, verify_secrets=False))
+    select_login(collect_accounts(directory, verify_hashes=False))
 
 
 def validate_initial_password(directory, name):

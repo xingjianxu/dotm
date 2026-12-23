@@ -797,18 +797,16 @@ file {explicit:?}, content: secret("@/secrets/raw.age", format: :raw), mode: 0o6
 fn target_password_plan_redacts_hash_and_blocks_unprivileged_shadow_reads() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();
-    let identity = age_workspace(root);
     let name = format!("dotm-users-test-{}", std::process::id());
+    let hash = "$6$fixture$synthetic-password-hash-for-target-planning";
     put(
         root,
         HOST,
         format!(
-            "use_module 'system/users', users: {{{name:?} => {{password_hash_secret: '@/secrets/login-hash.age', locked: true}}}}"
+            "use_module 'system/users', users: {{{name:?} => {{password_hash: '{hash}', locked: true}}}}"
         ),
     );
-    let hash = "$6$fixture$synthetic-password-hash-for-target-planning";
-    seal(root, "login-hash", format!("{hash}\r\n").as_bytes());
-    let plan = crate::target::plan_with_identity(&build(root), None, &identity);
+    let plan = crate::target::plan(&build(root), None);
     assert!(
         plan.errors.is_empty() && plan.incomplete_reasons.is_empty(),
         "{plan:?}"
@@ -832,7 +830,7 @@ fn target_password_plan_redacts_hash_and_blocks_unprivileged_shadow_reads() {
         .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
     {
         put(root, HOST, "account 'root', locked: true");
-        let plan = crate::target::plan_with_identity(&build(root), None, &identity);
+        let plan = crate::target::plan(&build(root), None);
         assert!(plan.errors.is_empty(), "{plan:?}");
         assert_eq!(plan.incomplete_reasons.len(), 1, "{plan:?}");
         assert!(
