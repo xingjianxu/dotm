@@ -177,7 +177,10 @@ fn run_key(command: KeyCommand, ctx: &RuntimeContext) -> io::Result<u8> {
             source,
             dry_run: true,
         } => {
-            let paths = management::preview_rotation(&workspace, source.identity.as_deref())?;
+            let paths = match management::preview_rotation(&workspace, source.identity.as_deref()) {
+                Ok(paths) => paths,
+                Err(error) => return crate::report_command_error(3, &error, None, ctx.color),
+            };
             let ui = Output::new(ctx.color, false);
             if paths.is_empty() {
                 writeln!(

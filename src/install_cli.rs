@@ -31,7 +31,7 @@ pub(super) enum InstallerImageCommand {
 #[derive(Args)]
 pub(super) struct InstallArgs {
     /// 选择要构建安装器的逻辑主机名
-    #[arg(short = 'H', long, value_name = "NAME", allow_hyphen_values = true, value_parser = single_host)]
+    #[arg(short = 'H', long, value_name = "NAME", value_parser = single_host)]
     host: String,
     /// 指定输出路径（默认为 install-<name>.sh）
     #[arg(short = 'o', long, value_name = "FILE", value_parser = path_without_dash())]
@@ -53,7 +53,7 @@ pub(super) struct InstallArgs {
 #[derive(Args)]
 pub(super) struct BuildImageArgs {
     /// 选择要构建裸盘镜像的逻辑主机名
-    #[arg(short = 'H', long, value_name = "NAME", allow_hyphen_values = true, value_parser = single_host)]
+    #[arg(short = 'H', long, value_name = "NAME", value_parser = single_host)]
     host: String,
     /// 指定输出镜像路径（默认为 install-<name>.raw）
     #[arg(short = 'o', long, value_name = "FILE", value_parser = path_without_dash())]

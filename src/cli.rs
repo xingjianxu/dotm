@@ -316,7 +316,7 @@ fn grouped_help(command: &clap::Command) -> String {
 impl Cli {
     pub fn parse_arguments(arguments: &[OsString]) -> Result<Self, clap::Error> {
         let mut matches = localized_command().try_get_matches_from_mut(arguments)?;
-        check_default_args(&matches)?;
+        check_default_args(&matches, arguments)?;
         let json_command = json_command(&matches);
         let mut cli = Self::from_arg_matches_mut(&mut matches)?;
         cli.json_command = json_command;
@@ -332,11 +332,23 @@ fn ssh_host(value: &str) -> Result<String, &'static str> {
     }
 }
 
-fn check_default_args(matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+fn check_default_args(
+    matches: &clap::ArgMatches,
+    arguments: &[OsString],
+) -> Result<(), clap::Error> {
     let Some((group, matches)) = matches.subcommand() else {
         return Ok(());
     };
     let Some(child) = matches.subcommand_name() else {
+        if group == "env"
+            && arguments.last().is_some_and(|argument| argument == "--")
+            && matches.value_source("argv") != Some(ValueSource::CommandLine)
+        {
+            return Err(clap::Error::raw(
+                ErrorKind::MissingRequiredArgument,
+                "用法: dotm env -- <PROGRAM> [ARGS]...",
+            ));
+        }
         return Ok(());
     };
     let default_args: &[(&str, &str)] = match group {
@@ -467,7 +479,10 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
                     .find_subcommand(subcommand)
                     .expect("matched subcommand");
             }
-            if command.get_arguments().any(|arg| arg.get_id() == "json") && requests_json(arguments)
+            let group_requests_json =
+                matches.try_get_one::<bool>("json").ok().flatten() == Some(&true);
+            if (group_requests_json || command.get_arguments().any(|arg| arg.get_id() == "json"))
+                && requests_json(arguments)
             {
                 let label = report_name(&label);
                 return crate::report_command_error(

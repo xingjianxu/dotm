@@ -9,6 +9,21 @@ use tempfile::TempDir;
 
 struct Workspace(TempDir);
 
+#[test]
+fn provision_does_not_treat_a_dry_run_flag_as_a_host() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "hosts/--dry-run.rb",
+        "File.write('evaluated', 'yes'); abort",
+    );
+    let output = workspace
+        .dotm(&["disk", "provision", "data", "-H", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!workspace.path().join("evaluated").exists());
+}
+
 impl Workspace {
     fn new() -> Self {
         Self(tempfile::tempdir().unwrap())

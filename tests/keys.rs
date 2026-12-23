@@ -702,7 +702,7 @@ fn secret_rotation_dry_run_checks_all_ciphertexts_without_writing() {
     let invalid = root.join("secrets/broken.age");
     fs::write(&invalid, "not a ciphertext").unwrap();
     let refused = rotate();
-    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
     assert_eq!(fs::read_to_string(invalid).unwrap(), "not a ciphertext");
     assert_eq!(snapshot(), before);
     assert!(!root.join(".dotm-secrets-transaction").exists());

@@ -605,7 +605,7 @@ fn empty_import_operands_are_rejected_before_reading_the_workspace() {
 #[test]
 fn exec_requires_separator_and_a_nonempty_program() {
     let workspace = tempfile::tempdir().unwrap();
-    for prefix in [&["env", "exec"][..], &["__action-env-exec"]] {
+    for prefix in [&["env", "exec"][..], &["env"], &["__action-env-exec"]] {
         for rest in [&["/bin/sh", "-c", "true"][..], &["--"], &["--", ""]] {
             let output = dotm(workspace.path())
                 .args(prefix)
@@ -620,6 +620,22 @@ fn exec_requires_separator_and_a_nonempty_program() {
             assert!(output.stdout.is_empty(), "{output:?}");
             assert!(!output.stderr.is_empty(), "{output:?}");
         }
+    }
+}
+
+#[test]
+fn env_default_json_conflicts_with_execution_and_export() {
+    let workspace = tempfile::tempdir().unwrap();
+    for (args, command) in [
+        (&["env", "--json", "exec", "--", "true"][..], "env_exec"),
+        (&["env", "--json", "export"], "env_export"),
+    ] {
+        let output = run(workspace.path(), args);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["command"], command);
+        assert_eq!(report["exit_code"], 2);
     }
 }
 

@@ -140,7 +140,7 @@ pub(super) enum DiskCommand {
     /// 生成离线磁盘配置脚本
     Script {
         /// 选择逻辑主机名
-        #[arg(short = 'H', long, value_name = "NAME", allow_hyphen_values = true, value_parser = single_host)]
+        #[arg(short = 'H', long, value_name = "NAME", value_parser = single_host)]
         host: String,
         /// 指定输出路径（默认为 disk-<name>.sh）
         #[arg(short = 'o', long, value_name = "FILE", allow_hyphen_values = true)]
@@ -164,7 +164,7 @@ pub(super) enum DiskCommand {
         #[arg(value_name = "DISK", value_parser = NonEmptyStringValueParser::new())]
         disk: String,
         /// 选择磁盘声明所属的逻辑主机（默认为本机），设备始终在本机解析
-        #[arg(short = 'H', long, value_name = "HOST", allow_hyphen_values = true, value_parser = single_host)]
+        #[arg(short = 'H', long, value_name = "HOST", value_parser = single_host)]
         host: Option<String>,
         /// 绑定选中的动态盘到本机整盘路径
         #[arg(long, value_name = "DISK=PATH", value_parser = NonEmptyStringValueParser::new())]
