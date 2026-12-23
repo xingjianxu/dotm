@@ -308,7 +308,7 @@ fn execute(action: &Action, executable: Option<&Path>, installing: bool) -> Resu
 pub(super) fn run_validation(
     command: &[String],
     staged_path: &Path,
-    staged_parent: &File,
+    staged_parent: Option<&File>,
     kind: ResourceKind,
     user: Option<&TargetUser>,
     sensitive: bool,
@@ -322,7 +322,9 @@ pub(super) fn run_validation(
     // Keep the relative referent anchored in the same directory as publication.
     let directory = if kind == ResourceKind::Symlink {
         Some(ValidationDirectory {
-            fd: staged_parent.as_raw_fd(),
+            fd: staged_parent
+                .expect("symlink staging has a parent")
+                .as_raw_fd(),
             public_path: CString::new(
                 staged_path
                     .parent()

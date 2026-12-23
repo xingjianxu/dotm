@@ -61,7 +61,7 @@ pub(crate) struct EarlyWatch {
     pub account: String,
     pub action: String,
     pub path: PathBuf,
-    pub sources: Vec<Source>,
+    pub source_paths: Vec<String>,
 }
 
 pub(crate) struct PendingAction {
@@ -243,20 +243,24 @@ fn resolve_action(
                 .iter()
                 .any(|entry| entry.create && entry.name == account)
             {
-                for path in &report.sysuser_files {
-                    if first.watch.iter().any(|watch| {
-                        if let Ok(relative) = Path::new(watch).strip_prefix("~") {
-                            // Check the prospective alias again once the action's home resolves.
-                            path.ends_with(relative)
-                        } else {
-                            resolve::absolute_path(watch, None).as_ref() == Some(path)
-                        }
-                    }) {
-                        report.deferred_sysuser_watches.push(EarlyWatch {
+                for path in report
+                    .sysuser_files
+                    .iter()
+                    .chain(&report.package_config_files)
+                {
+                    if first
+                        .watch
+                        .iter()
+                        .any(|watch| matches_prospective_watch(path, watch))
+                    {
+                        report.deferred_early_watches.push(EarlyWatch {
                             account: account.clone(),
                             action: name.clone(),
                             path: path.clone(),
-                            sources: sources.clone(),
+                            source_paths: sources
+                                .iter()
+                                .map(|source| source.path.clone())
+                                .collect(),
                         });
                     }
                 }
@@ -401,6 +405,15 @@ pub(super) fn changed_paths(report: &Plan) -> BTreeSet<PathBuf> {
         }
     }
     changed
+}
+
+pub(super) fn matches_prospective_watch(path: &Path, watch: &str) -> bool {
+    if let Ok(relative) = Path::new(watch).strip_prefix("~") {
+        // Check the prospective alias again once the action's home resolves.
+        path.ends_with(relative)
+    } else {
+        resolve::absolute_path(watch, None).as_deref() == Some(path)
+    }
 }
 
 pub(super) fn valid_watch(path: &str, user_scope: bool) -> bool {

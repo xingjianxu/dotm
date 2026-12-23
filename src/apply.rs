@@ -43,6 +43,8 @@ pub enum ResourceResult {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResourceStage {
+    PacmanConfig,
+    ParuConfig,
     Sysusers,
     Ordinary,
     Boot,
@@ -412,6 +414,72 @@ impl PreparedApply<'_> {
                 .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         }
         if !installing {
+            if self.plan.packages.bootstraps_paru() {
+                store
+                    .recover_action_writes(
+                        &self.plan.actions,
+                        Some(&self.plan.package_config_files),
+                    )
+                    .and_then(|()| {
+                        store.register_early_watches(
+                            run,
+                            &self.plan.actions,
+                            &self.plan.deferred_early_watches,
+                            &self.plan.package_config_files,
+                        )
+                    })
+                    .map_err(|error| record_failure(&mut store, run, None, state_error(error)))?;
+                self.apply_resources(
+                    &mut store,
+                    run,
+                    results,
+                    backups,
+                    ResourceStage::PacmanConfig,
+                )?;
+
+                let resource_index = |path| {
+                    self.plan
+                        .resources
+                        .iter()
+                        .position(|resource| resource.desired.path == Path::new(path))
+                        .expect("paru bootstrap has both configuration resources")
+                };
+                let paru_index = resource_index(target::packages::PARU_CONF);
+                let pacman = &self.plan.resources[resource_index(target::packages::PACMAN_CONF)];
+                let paru = &self.plan.resources[paru_index];
+                target::packages::install_archlinuxcn(
+                    &self.plan.packages,
+                    |config| {
+                        actions::run_validation(
+                            pacman
+                                .desired
+                                .validate
+                                .as_deref()
+                                .expect("pacman source has a validator"),
+                            config,
+                            None,
+                            ResourceKind::File,
+                            None,
+                            false,
+                            false,
+                        )
+                    },
+                    || {
+                        if paru.existing.is_none() {
+                            files::require_missing_paru_config(paru)?;
+                        }
+                        Ok(())
+                    },
+                )
+                .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+                let paru = &mut self.plan.resources[paru_index];
+                if paru.existing.is_none() {
+                    files::observe_package_paru_config(paru).map_err(|error| {
+                        record_failure(&mut store, run, None, resource_error(paru, error))
+                    })?;
+                }
+                self.apply_resources(&mut store, run, results, backups, ResourceStage::ParuConfig)?;
+            }
             target::packages::install(&self.plan.packages)
                 .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         }
@@ -444,10 +512,10 @@ impl PreparedApply<'_> {
                 store
                     .recover_action_writes(&self.plan.actions, Some(&self.plan.sysuser_files))
                     .and_then(|()| {
-                        store.register_sysuser_watches(
+                        store.register_early_watches(
                             run,
                             &self.plan.actions,
-                            &self.plan.deferred_sysuser_watches,
+                            &self.plan.deferred_early_watches,
                             &self.plan.sysuser_files,
                         )
                     })
@@ -582,7 +650,13 @@ impl PreparedApply<'_> {
             // observation for file operations still to be performed.
             for resource in &mut refreshed.resources {
                 if let Some(original) = original_resources.remove(&resource.desired.path) {
-                    if self.plan.sysuser_files.contains(&resource.desired.path) {
+                    if self.plan.sysuser_files.contains(&resource.desired.path)
+                        || (self.plan.packages.bootstraps_paru()
+                            && self
+                                .plan
+                                .package_config_files
+                                .contains(&resource.desired.path))
+                    {
                         *resource = original;
                     } else {
                         resource.overwrites_local_changes |= original.overwrites_local_changes;
@@ -820,7 +894,15 @@ impl PreparedApply<'_> {
                 .is_some_and(|(artifact, _)| {
                     *artifact == target::environment::withdrawal::Artifact::UnitValues
                 });
-            let resource_stage = if self.plan.sysuser_files.contains(&resource.desired.path) {
+            let resource_stage = if self.plan.packages.bootstraps_paru()
+                && resource.desired.path == Path::new(target::packages::PACMAN_CONF)
+            {
+                ResourceStage::PacmanConfig
+            } else if self.plan.packages.bootstraps_paru()
+                && resource.desired.path == Path::new(target::packages::PARU_CONF)
+            {
+                ResourceStage::ParuConfig
+            } else if self.plan.sysuser_files.contains(&resource.desired.path) {
                 ResourceStage::Sysusers
             } else if after_reload {
                 ResourceStage::RetiredUnitValues
@@ -960,10 +1042,15 @@ impl PreparedApply<'_> {
                             action_write = true;
                         }
                         action_write |= !self.plan.installing
-                            && stage == ResourceStage::Sysusers
+                            && matches!(
+                                stage,
+                                ResourceStage::Sysusers
+                                    | ResourceStage::PacmanConfig
+                                    | ResourceStage::ParuConfig
+                            )
                             && self
                                 .plan
-                                .deferred_sysuser_watches
+                                .deferred_early_watches
                                 .iter()
                                 .any(|watch| watch.path == *path);
                         if action_write {

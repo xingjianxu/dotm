@@ -948,6 +948,31 @@ pub(super) fn collect_units<'a>(
                         .iter()
                         .any(|pending| pending.name == account && pending.create) =>
                     {
+                        for path in &report.package_config_files {
+                            let watches_path = declaration
+                                .attributes
+                                .iter()
+                                .filter(|(attribute, _)| {
+                                    UnitReloadMode::from_attribute(attribute).is_some()
+                                })
+                                .filter_map(|(_, value)| value.as_array())
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .any(|watch| {
+                                    super::actions::matches_prospective_watch(path, watch)
+                                });
+                            if watches_path {
+                                report
+                                    .deferred_early_watches
+                                    .push(super::actions::EarlyWatch {
+                                        account: account.to_owned(),
+                                        action: format!("{UNIT_CHANGE_KEY_PREFIX}{name}"),
+                                        path: path.clone(),
+                                        // A resolved systemd unit trigger uses the empty source key.
+                                        source_paths: vec![String::new()],
+                                    });
+                            }
+                        }
                         report.deferred_resources.push(DeferredResource {
                             account: account.to_owned(),
                             path: PathBuf::from(name),

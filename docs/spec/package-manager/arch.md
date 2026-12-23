@@ -2,7 +2,7 @@
 
 ## 定位与作用域
 
-`package-manager/arch` 为 Arch Linux 主机统一管理 pacman 和 paru 的系统配置。固有作用域为 `scope :system`，同一主机的 feature 与 host 调用汇总为一个实例。目标机提供 pacman，模块默认通过目标机已配置的 Arch Linux CN 仓库补装 paru。
+`package-manager/arch` 为 Arch Linux 主机统一管理 pacman 和 paru 的系统配置。固有作用域为 `scope :system`，同一主机的 feature 与 host 调用汇总为一个实例。目标机提供 pacman，模块默认先应用 Arch Linux CN 仓库配置，再通过 pacman 补装 paru。
 
 ```ruby
 use_module "package-manager/arch"
@@ -15,7 +15,7 @@ use_module "package-manager/arch"
 <!-- #region params -->
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `package:` | String 或 nil | `"paru"` | 通过 pacman 补装 `paru`。只接受 `"paru"` 或 `nil`。传入 `nil` 时省略包声明，由目标机另行提供 `/usr/bin/paru` 用于配置校验。 |
+| `package:` | String 或 nil | `"paru"` | 通过 pacman 从 `archlinuxcn` 补装 `paru`。只接受 `"paru"` 或 `nil`。传入 `nil` 时跳过模块的补装和仓库同步，由目标机另行提供 `/usr/bin/paru` 用于配置校验。 |
 | `color:` | Boolean | `true` | 启用 pacman 的 `Color`。 |
 | `progress_bar:` | Boolean | `true` | 设为 `false` 时写入 `NoProgressBar`。 |
 | `multilib:` | Boolean | `false` | 启用官方 `multilib`，与其他官方仓库共用镜像。 |
@@ -53,9 +53,9 @@ use_module "package-manager/arch"
 
 <!-- #region validation -->
 - 发起端校验参数并确定性生成文本，构建可复用。目标机须有 `pacman-conf`。设为 `official_mirrors: nil` 时，目标机的镜像列表应提供有效的官方仓库地址。
-- 首次应用前，管理员在目标机的现有 pacman 配置中启用 `archlinuxcn`、建立签名信任并同步数据库。dotm 在写入新配置前使用当前配置补装缺失的 `paru`，沿用目标机的签名策略和同步库。已安装的 `paru` 保留。若其他声明需要补装 AUR 包，先完成 `paru` 的安装，再应用这些声明。
-- pacman 首次安装 `paru` 时会创建 `/etc/paru.conf`。如果预览时该文件尚不存在，dotm 会在覆盖前停止并保留包自带配置。重新运行 `dotm plan` 核对文件差异和备份路径，再用 `dotm apply` 接管。若上一轮还启用了新的仓库，先随完整系统更新同步它们的数据库。
-- Arch LiveCD 的资源准备从官方 pacman 镜像源（默认 TUNA）解析 `packages`。新装系统可在安装结束后先准备 Arch Linux CN，再用常规 `dotm apply` 启用此模块。若安装配置以 `package: nil` 调用模块，验证配置前须在目标根另行提供 `/usr/bin/paru`。
+- 常规 `apply` 发现缺少 `paru` 时，先校验并应用 `/etc/pacman.conf`，仅同步 `archlinuxcn` 的数据库，再用 pacman 依次补装缺失的 `archlinuxcn-keyring` 和 `paru`。需要的官方仓库同步库由目标机提供。dotm 沿用现有的 Arch 签名信任，遇到镜像、依赖或签名错误即停止。修复原因后可重新预览并应用。若显式撤回 `archlinuxcn` 而仍需要补装 `paru`，预检报错。
+- `plan` 展示待同步仓库、待装包及可能需要的备份。pacman 首次安装 `paru` 时会创建 `/etc/paru.conf`。如果能够确认该文件由本轮安装且仍为包内原件，dotm 在同轮备份并接管。遇到来源无法确认或已被修改的文件时，dotm 保留原件并停止，管理员可以重新预览备份后再应用。程序就绪后可继续安装同轮声明的 AUR 包，仍须满足构建账号、构建环境和 sudo 的预检要求。
+- 已安装的 `paru` 保留，模块跳过引导安装及仓库同步。Arch LiveCD 仍从官方 pacman 镜像准备 `packages`。新装系统可在安装结束后通过常规 `dotm apply` 启用该模块。若安装配置以 `package: nil` 调用模块，验证配置前须在目标根另行提供 `/usr/bin/paru`。
 - `apply` 在每份文件写入前离线验证候选。pacman 使用 `pacman-conf --config` 解析并核对仓库顺序、镜像地址及每个仓库的有效包签名策略。paru 用隔离的 HOME 和 XDG 环境，通过 `PARU_CONF` 解析候选后查询版本。解析诊断或非零退出均阻止对应文件替换与备份。
 - 配置在下一次相应程序启动时生效。通过模块新增的其他仓库，可在配置应用后由管理员建立签名信任并随完整系统更新同步数据库，再声明需要从这些仓库补装的软件。
 <!-- #endregion validation -->

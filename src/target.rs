@@ -267,7 +267,8 @@ pub struct Plan {
     pub packages: PackagePlan,
     pub accounts: Vec<AccountPlan>,
     pub(crate) sysuser_files: BTreeSet<PathBuf>,
-    pub(crate) deferred_sysuser_watches: Vec<actions::EarlyWatch>,
+    pub(crate) deferred_early_watches: Vec<actions::EarlyWatch>,
+    pub(crate) package_config_files: BTreeSet<PathBuf>,
     pub login_shells: Vec<LoginShellPlan>,
     pub(crate) login_shell_recovery: BTreeMap<String, login_shells::Recovery>,
     pub actions: Vec<actions::Action>,
@@ -402,6 +403,10 @@ fn plan_resources(
         installing,
         ..Plan::default()
     };
+    if !installing && packages::declares_builtin_paru(&bundle.manifest.declarations) {
+        report.package_config_files =
+            BTreeSet::from([packages::PACMAN_CONF.into(), packages::PARU_CONF.into()]);
+    }
     accounts::plan(bundle, &mut report);
     sysusers::plan(bundle, managed, &mut report);
     login_shells::plan(bundle, login_shell_state, &mut report);
@@ -1244,6 +1249,41 @@ fn content_preview(bytes: &[u8]) -> Value {
         return json!(text);
     }
     json!({ "size": bytes.len(), "sha256": format!("{:x}", Sha256::digest(bytes)) })
+}
+
+fn plan_paru_backup(report: &mut Plan) -> io::Result<()> {
+    let declared = report
+        .resources
+        .iter()
+        .map(|resource| resource.desired.path.clone())
+        .chain(
+            report
+                .deferred_resources
+                .iter()
+                .filter(|resource| resource.path.is_absolute())
+                .map(|resource| resource.path.clone()),
+        )
+        .collect();
+    let resource = report
+        .resources
+        .iter_mut()
+        .find(|resource| resource.desired.path == Path::new(packages::PARU_CONF))
+        .expect("paru bootstrap requires the builtin resource");
+    if resource.existing.is_none() {
+        resource.preflight_object = Some(PreflightObject::Missing);
+        if resource.managed != Some(ResourceKind::File) {
+            let path = &resource.desired.path;
+            let parent = open_parent(path)?
+                .ok_or_else(|| io::Error::other("paru configuration parent disappeared"))?;
+            resource.backup_path = Some(first_backup_path(
+                path,
+                &descriptor_path(&parent),
+                &declared,
+                resource.desired.hidden_backup,
+            )?);
+        }
+    }
+    Ok(())
 }
 
 fn first_backup_path(
