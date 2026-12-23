@@ -1647,7 +1647,7 @@ use_module 'network/networkmanager', connections: params[:connections]
     fs::set_permissions(&multiple, fs::Permissions::from_mode(0o600)).unwrap();
     failure(
         site.plan(&["--identity", multiple.to_str().unwrap()]),
-        "恰好包含一个",
+        "需要且仅需要一把原生 age 私钥",
     );
     let identity_path = identity.to_str().unwrap();
     let report = success(site.plan(&["--identity", identity_path]));
