@@ -30,6 +30,7 @@ pub(crate) mod disks;
 pub mod environment;
 pub mod inspect;
 pub(crate) mod login_shells;
+pub(crate) mod package_config;
 pub(crate) mod packages;
 pub(crate) mod pam;
 mod resolve;
@@ -245,10 +246,42 @@ pub struct ResourcePlan {
 pub(crate) enum PreflightObject {
     Missing,
     File(sync::ContentDigest),
+    PackageFile {
+        fingerprint: String,
+        force_backup: bool,
+    },
     Other {
         kind: ResourceKind,
         fingerprint: String,
     },
+}
+
+impl PreflightObject {
+    pub(crate) fn same_package_config_observation(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Missing, Self::Missing) => true,
+            (
+                Self::PackageFile {
+                    fingerprint: before,
+                    ..
+                },
+                Self::PackageFile {
+                    fingerprint: after, ..
+                },
+            ) => before == after,
+            (
+                Self::Other {
+                    kind: before_kind,
+                    fingerprint: before,
+                },
+                Self::Other {
+                    kind: after_kind,
+                    fingerprint: after,
+                },
+            ) => before_kind == after_kind && before == after,
+            _ => false,
+        }
+    }
 }
 
 impl ResourcePlan {
@@ -269,6 +302,8 @@ pub struct Plan {
     pub(crate) sysuser_files: BTreeSet<PathBuf>,
     pub(crate) deferred_early_watches: Vec<actions::EarlyWatch>,
     pub(crate) package_config_files: BTreeSet<PathBuf>,
+    pub(crate) package_configs: BTreeMap<PathBuf, package_config::Plan>,
+    account_deferred_package_configs: Vec<ResourcePlan>,
     pub login_shells: Vec<LoginShellPlan>,
     pub(crate) login_shell_recovery: BTreeMap<String, login_shells::Recovery>,
     pub actions: Vec<actions::Action>,
@@ -306,9 +341,56 @@ impl Plan {
         machine: &crate::config::MachineSettings,
     ) {
         packages::plan(bundle, machine, self, false);
+        self.finalize_package_configs(true);
         if self.packages.is_empty() {
             accounts::validate_groups(self);
             login_shells::validate_paths(self);
+        }
+    }
+
+    pub fn package_config_attributes_deferred(&self, path: &Path) -> bool {
+        self.package_configs
+            .get(path)
+            .is_some_and(|plan| plan.waiting)
+    }
+
+    pub fn package_config_attributes_source(&self, path: &Path) -> Option<&str> {
+        self.package_configs
+            .get(path)
+            .and_then(package_config::Plan::attributes_source)
+    }
+
+    pub(crate) fn original_package_config(&self, path: &Path) -> Option<&ResourcePlan> {
+        self.resources
+            .iter()
+            .chain(&self.account_deferred_package_configs)
+            .find(|resource| resource.desired.path == path)
+    }
+
+    pub(crate) fn finalize_package_configs(&mut self, before_packages: bool) {
+        if before_packages {
+            // Account resolution normally hides pending files. Keep the original
+            // observation and conditional backup when their package is also
+            // going to run before the account database is refreshed.
+            self.resources
+                .extend(
+                    self.account_deferred_package_configs
+                        .extract_if(.., |resource| {
+                            self.package_configs[&resource.desired.path]
+                                .will_install_package(&self.packages)
+                        }),
+                );
+        }
+        for resource in &mut self.resources {
+            if let Some(config) = self.package_configs.get_mut(&resource.desired.path)
+                && let Err(issue) = config.finalize(
+                    resource,
+                    before_packages.then_some(&self.packages),
+                    self.installing,
+                )
+            {
+                self.incomplete_reasons.push(issue);
+            }
         }
     }
 
@@ -353,13 +435,15 @@ impl ObservedPath {
 /// with a known managed snapshot. Pass `None` to retain partial filesystem findings if
 /// the caller could not read managed state.
 pub fn plan(bundle: &VerifiedBundle, managed: Option<&ManagedResources>) -> Plan {
-    plan_resources(
+    let mut plan = plan_resources(
         bundle,
         &sensitive::TargetKey::default(),
         managed,
         None,
         false,
-    )
+    );
+    plan.finalize_package_configs(false);
+    plan
 }
 
 pub fn plan_with_snapshot(
@@ -382,6 +466,38 @@ pub(crate) fn plan_with_snapshot_and_key(
         .filter(|installed| installed.bundle_sha256 == bundle.sha256())
         .map(|installed| installed.groups.clone());
     plan
+}
+
+pub(crate) fn resolve_bootstrap_package_config(
+    bundle: &VerifiedBundle,
+    key: &sensitive::TargetKey,
+    path: &Path,
+) -> Result<DesiredResource, Issue> {
+    let mut report = Plan::default();
+    let mut resources =
+        resolve::resources_filtered(bundle, key, &mut report, |candidate, _| candidate == path);
+    if let Some(issue) = report
+        .errors
+        .pop()
+        .or_else(|| report.incomplete_reasons.pop())
+    {
+        return Err(issue);
+    }
+    if let Some(issue) = report
+        .package_configs
+        .get_mut(path)
+        .and_then(|plan| plan.missing_accounts.pop())
+    {
+        return Err(issue);
+    }
+    match resources.remove(path).flatten() {
+        Some(resolve::ResolvedResource::Complete(resource)) => Ok(resource),
+        _ => Err(Issue::at(
+            path,
+            "package_config",
+            "could not resolve bootstrap configuration; rerun dotm plan",
+        )),
+    }
 }
 
 fn plan_resources(
@@ -539,6 +655,11 @@ fn plan_resources(
             },
             beneath_new_directory,
             &backup,
+            report.package_configs.get_mut(&path).map(|plan| {
+                let previous =
+                    snapshot.and_then(|snapshot| snapshot.package_config_baselines.get(&path));
+                (plan, previous)
+            }),
         ) {
             Ok(Ok(result)) => {
                 if let Some(mut resource) = result.resource {
@@ -621,6 +742,12 @@ fn plan_resources(
                                 attribute: "parent",
                                 sources: resource.desired.sources["type"].clone(),
                             });
+                        }
+                        if !report.sysuser_files.contains(&path)
+                            && let Some(config) = report.package_configs.get_mut(&path)
+                        {
+                            config.account_deferred();
+                            report.account_deferred_package_configs.push(resource);
                         }
                     } else {
                         report.resources.push(resource);
@@ -871,6 +998,10 @@ fn compare_resource(
     managed: Option<&ManagedResources>,
     beneath_new_directory: bool,
     backup: &SensitiveBackup<'_>,
+    config: Option<(
+        &mut package_config::Plan,
+        Option<&crate::state::package_config::Baseline>,
+    )>,
 ) -> io::Result<Result<Comparison, Issue>> {
     let observed = observe_path(path, beneath_new_directory)?;
     let existing = observed.kind();
@@ -912,8 +1043,21 @@ fn compare_resource(
     }
 
     let resource = match resource {
-        resolve::ResolvedResource::Complete(resource) => {
-            match compare(resource, declared, managed, observed, backup)? {
+        resolve::ResolvedResource::Complete(mut resource) => {
+            let prospective_package = if let Some((config, previous)) = config {
+                config.observe(&mut resource, observed.metadata.as_ref(), previous)?;
+                config.declaration.package.is_some()
+            } else {
+                false
+            };
+            match compare(
+                resource,
+                declared,
+                managed,
+                observed,
+                backup,
+                prospective_package,
+            )? {
                 Ok(resource) => Some(resource),
                 Err(issue) => return Ok(Err(issue)),
             }
@@ -955,10 +1099,12 @@ fn compare(
     managed: Option<&ManagedResources>,
     observed: ObservedPath,
     backup: &SensitiveBackup<'_>,
+    prospective_package: bool,
 ) -> io::Result<Result<ResourcePlan, Issue>> {
     let path = &resource.path;
     let existing = observed.kind();
     let wanted = resource.kind.kind();
+    let package_config = resource.sources.contains_key(package_config::ATTRIBUTE);
     let current_path = || {
         observed
             .lookup
@@ -1048,7 +1194,9 @@ fn compare(
                 backup_required = unmanaged_file;
             }
         }
-        DesiredKind::File { content: None } if existing != Some(ResourceKind::File) => {
+        DesiredKind::File { content: None }
+            if existing != Some(ResourceKind::File) && !package_config =>
+        {
             let mut issue = Issue::at(
                 path,
                 "content",
@@ -1116,6 +1264,8 @@ fn compare(
     } else {
         Change::TakeOver
     };
+    backup_required |=
+        prospective_package && existing.is_none() && resource.kind.file_contents().is_some();
     let mut backup_recipient = None;
     if backup_required {
         let recipient = match &resource.kind {
@@ -1143,12 +1293,18 @@ fn compare(
     }
     let backup_path = backup_required
         .then(|| {
-            first_backup_path(
-                path,
-                &descriptor_path(observed.parent.as_ref().unwrap()),
-                declared,
-                resource.hidden_backup,
-            )
+            if let Some(parent) = &observed.parent {
+                first_backup_path(
+                    path,
+                    &descriptor_path(parent),
+                    declared,
+                    resource.hidden_backup,
+                )
+            } else {
+                Ok(backup_candidates(path, declared, resource.hidden_backup)
+                    .next()
+                    .expect("backup candidate names are unbounded"))
+            }
         })
         .transpose()?;
     if guard_contents && existing == Some(ResourceKind::File) && live_digest.is_none() {
@@ -1159,16 +1315,43 @@ fn compare(
     } else {
         false
     };
-    let preflight_object = guard_file.then(|| match (existing, live_digest) {
-        (Some(ResourceKind::File), Some(digest)) => {
-            PreflightObject::File(sync::ContentDigest(digest))
+    let preflight_object = if package_config {
+        let initial = observed
+            .metadata
+            .as_ref()
+            .map(withdrawal::metadata_fingerprint);
+        if let Some(current_path) = observed.lookup.as_deref() {
+            let current = match fs::symlink_metadata(current_path) {
+                Ok(metadata) => Some(withdrawal::metadata_fingerprint(&metadata)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            if current != initial {
+                return Err(io::Error::other(
+                    "package configuration changed during planning; rerun dotm plan",
+                ));
+            }
         }
-        (Some(kind), _) => PreflightObject::Other {
-            kind,
-            fingerprint: withdrawal::metadata_fingerprint(observed.metadata.as_ref().unwrap()),
-        },
-        (None, _) => PreflightObject::Missing,
-    });
+        Some(match (existing, initial) {
+            (Some(ResourceKind::File), Some(fingerprint)) => PreflightObject::PackageFile {
+                fingerprint,
+                force_backup: false,
+            },
+            (Some(kind), Some(fingerprint)) => PreflightObject::Other { kind, fingerprint },
+            _ => PreflightObject::Missing,
+        })
+    } else {
+        guard_file.then(|| match (existing, live_digest) {
+            (Some(ResourceKind::File), Some(digest)) => {
+                PreflightObject::File(sync::ContentDigest(digest))
+            }
+            (Some(kind), _) => PreflightObject::Other {
+                kind,
+                fingerprint: withdrawal::metadata_fingerprint(observed.metadata.as_ref().unwrap()),
+            },
+            (None, _) => PreflightObject::Missing,
+        })
+    };
     Ok(Ok(ResourcePlan {
         desired: resource,
         existing,
@@ -1271,7 +1454,7 @@ fn plan_paru_backup(report: &mut Plan) -> io::Result<()> {
         .expect("paru bootstrap requires the builtin resource");
     if resource.existing.is_none() {
         resource.preflight_object = Some(PreflightObject::Missing);
-        if resource.managed != Some(ResourceKind::File) {
+        if resource.backup_path.is_none() && resource.managed != Some(ResourceKind::File) {
             let path = &resource.desired.path;
             let parent = open_parent(path)?
                 .ok_or_else(|| io::Error::other("paru configuration parent disappeared"))?;

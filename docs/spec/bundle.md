@@ -41,7 +41,7 @@
 
 | 包内位置 | 内容 |
 |---|---|
-| `manifest.json` | 格式版本、逻辑 host、工作区来源标识、资源声明与来源、候选值、优先级与排序标记，以及可选的工作区单个 age 公钥 `age_recipient`（核对目标端私钥及加密原位备份）。目标路径、权限、属主、属组、链接目标及文件的 `validate` 与 `backup` 属性保存在清单中。 |
+| `manifest.json` | 格式版本、逻辑 host、工作区来源标识、资源声明与来源、候选值、优先级与排序标记，以及可选的工作区单个 age 公钥 `age_recipient`（核对目标端私钥及加密原位备份）。目标路径、权限、属主、属组、链接目标及文件的 `validate`、`backup` 和 `package_config` 属性保存在清单中。 |
 | `blobs/<sha256>` | 普通文件内容或 age 密文。摘要基于实际存储字节，相同内容只存一份。含敏感值的生成文件以文本片段和敏感引用表示。 |
 
 工作区递归目录额外在可选的 `directory_trees` 数组中记录根目录声明的零起始索引 `declaration` 与 `exclude`。验证时检查索引唯一、指向工作区目录且模式有效。旧包缺少此字段仍可部署，重新构建并成功应用后方可识别递归新增。
@@ -65,6 +65,10 @@
 `file` 或 `symlink` 声明带有 `validate` 属性时，包使用格式版本 2，并在 `required_capabilities` 中分别列出 `file_validate` 或 `symlink_validate`。显式 `nil` 和带优先级修饰符的值同样要求此能力，即使目标端合并后没有校验命令。清单缺少该能力或目标端不支持该能力时，接收端在资源写入前拒绝该包，返回 4。[落盘前校验](target.md#writes)
 
 `file` 带有 `backup` 属性时，包使用格式版本 2 并要求 `file_hidden_backup`。属性存为 `"hidden"` 或 `null`，也可带优先级修饰符。显式 `nil` 同样要求此能力。接收端缺少该能力时，在任何目标写入前拒绝该包，返回 4。[备份命名](target.md#backups)
+
+<a id="package-config-attributes"></a>
+
+`package_config` 生成 `kind: "file"` 声明。`attributes.package_config` 是含 `package` 与 `service` 两个字段的对象。`package` 保存 Arch 包名或 `null`。`service` 保存具体的 `.service` 单元名、按字节排序且无重复的非空单元名数组或 `null`。发起端和接收端都检查绝对文件路径、系统作用域和内置声明来源。包使用格式版本 2 并要求 `package_config_attributes`。能力与清单不一致或接收端缺少该能力时，在任何目标写入前拒绝该包，返回 4。[内置软件包配置声明](declarations.md#package-config)
 
 使用工作区相对密文路径的包使用格式版本 2，并在 `required_capabilities` 中声明 `secret_paths`。敏感片段的 `item.name` 记录规范化路径。目标端仍可读取此前以单个名称标识条目的包。任一敏感片段使用非 `:raw` 格式时，包还须声明对应格式能力。JSON 字符串片段记录 `"format": "json_string"`，对应 `secret_format`。TOML 基本字符串片段记录 `"format": "toml_string"`，对应 `secret_format_toml_string`。URL 用户信息组件记录 `"format": "url_userinfo"`，对应 `secret_format_url_userinfo`。NetworkManager Wi-Fi 密钥片段记录 `"format": "nm_psk"`，对应 `secret_format_nm_psk`。PPP 配置词片段记录 `"format": "ppp_word"`，对应 `secret_format_ppp_word`。密文保存为 blob。省略片段的 `format` 字段时按 `:raw` 处理。`:raw` 片段沿用包的工作区密钥与路径能力。目标端在验证清单时拒绝使用非原始格式但缺少该能力的包，返回 4。[敏感项格式](secrets.md#secrets)
 

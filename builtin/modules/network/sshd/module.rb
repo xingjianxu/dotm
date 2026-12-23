@@ -58,7 +58,7 @@ validate_config = <<~'SH'
   exec /usr/bin/sshd -t -f "$1"
 SH
 packages params[:package] unless params[:package].nil?
-file config_path, content: lines.join("\n") + "\n", owner: "root", group: "root", mode: 0o644,
+package_config config_path, package: params[:package], service: "sshd.service", content: lines.join("\n") + "\n",
      validate: ["/bin/sh", "-ec", validate_config, "sh", "%s"]
 systemd.enable "sshd.service"
 action "reload-sshd",

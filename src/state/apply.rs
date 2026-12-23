@@ -489,6 +489,9 @@ impl<'a> ApplyStore<'a> {
                 tx.execute("DELETE FROM managed_resource_fingerprints WHERE path = ?1", [path])?;
             }
             tx.execute("DELETE FROM pending_withdrawals WHERE path = ?1", [path])?;
+            if !resource.desired.sources.contains_key("package_config") {
+                tx.execute("DELETE FROM package_config_baselines WHERE path = ?1", [path])?;
+            }
             tx.execute("INSERT INTO apply_run_resources (run_id, path, kind, status) VALUES (?1, ?2, ?3, 'completed')", params![run, path, kind])?;
             if action_write {
                 super::actions::complete_write(tx, run, path, true)?;
@@ -578,6 +581,7 @@ impl<'a> ApplyStore<'a> {
         let path = path.to_str().expect("managed UTF-8 path");
         self.transaction(|tx| {
             tx.execute("DELETE FROM environment_files WHERE path = ?1", [path])?;
+            tx.execute("DELETE FROM package_config_baselines WHERE path = ?1", [path])?;
             if path == account_sudoers::DROPIN {
                 tx.execute("DELETE FROM account_sudoers_files WHERE path = ?1", [path])?;
             }
@@ -711,6 +715,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
     schema.execute_batch(super::actions::SCHEMA)?;
     schema.execute_batch(super::installation::SCHEMA)?;
     schema.execute_batch(super::sync::SCHEMA)?;
+    schema.execute_batch(super::package_config::SCHEMA)?;
     schema.commit()?;
     Ok(connection)
 }

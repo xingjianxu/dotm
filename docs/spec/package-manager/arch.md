@@ -15,7 +15,7 @@ use_module "package-manager/arch"
 <!-- #region params -->
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `package:` | String 或 nil | `"paru"` | 通过 pacman 从 `archlinuxcn` 补装 `paru`。只接受 `"paru"` 或 `nil`。传入 `nil` 时跳过模块的补装和仓库同步，由目标机另行提供 `/usr/bin/paru` 用于配置校验。 |
+| `package:` | String 或 nil | `"paru"` | 通过 pacman 从 `archlinuxcn` 补装 `paru`。只接受 `"paru"` 或 `nil`。传入 `nil` 时跳过模块的补装和仓库同步，由目标机另行提供 `/usr/bin/paru` 用于配置校验。使用自备的 paru 时应提供已有的普通配置文件 `/etc/paru.conf`，或对该路径显式声明属性。 |
 | `color:` | Boolean | `true` | 启用 pacman 的 `Color`。 |
 | `progress_bar:` | Boolean | `true` | 设为 `false` 时写入 `NoProgressBar`。 |
 | `multilib:` | Boolean | `false` | 启用官方 `multilib`，与其他官方仓库共用镜像。 |
@@ -45,8 +45,8 @@ use_module "package-manager/arch"
 <!-- #region resources -->
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
-| `/etc/pacman.conf` | `root:root`、`0644` | 启用模块 | 完整配置。稳定官方仓库使用 `official_mirrors:` 生成的 `Server` 指令，传入 `nil` 时引用 `/etc/pacman.d/mirrorlist`。仓库包使用 `SigLevel = Required DatabaseOptional`。 |
-| `/etc/paru.conf` | `root:root`、`0644` | 启用模块 | 完整系统配置。交互运行 paru 时，`PARU_CONF` 和已有用户配置按上游顺序优先。 |
+| `/etc/pacman.conf` | 继承目标机属性 | 启用模块 | 关联 `pacman` 包的完整配置。稳定官方仓库使用 `official_mirrors:` 生成的 `Server` 指令，传入 `nil` 时引用 `/etc/pacman.d/mirrorlist`。仓库包使用 `SigLevel = Required DatabaseOptional`。 |
+| `/etc/paru.conf` | 继承目标机属性 | 启用模块 | 关联选定的 `paru` 包的完整系统配置。交互运行 paru 时，`PARU_CONF` 和已有用户配置按上游顺序优先。 |
 <!-- #endregion resources -->
 
 ### 校验与生效

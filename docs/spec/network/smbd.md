@@ -65,8 +65,8 @@ use_module "network/smbd",
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | Arch 官方包 `samba`、`wsdd` | — | `package:` 非 `nil`，`wsdd` 还须启用 WSD | 提供 `smbd`、`nmbd`、`testparm`、`wsdd` 及所需的 systemd 单元。 |
-| `/etc/samba/smb.conf` | `root:root`，`0644` | 始终声明 | 整文件管理，首行为 `# Managed by dotm (builtin/network/smbd)`。 |
-| `/etc/conf.d/wsdd` | `root:root`，`0644` | 启用 WSD | Arch 官方 `wsdd` 软件包自带的原生配置文件，首行为 `# Managed by dotm (builtin/network/smbd)`，设置 `WSDD_PARAMS="--workgroup <workgroup>[ --hostname <server_name>]"`。 |
+| `/etc/samba/smb.conf` | 继承目标机属性 | 始终声明 | 原生主配置，关联选定的 `samba` 包与 `smb.service`。启用 NetBIOS 时同时关联 `nmb.service`。Arch 包未附带此文件。 |
+| `/etc/conf.d/wsdd` | 继承目标机属性 | 启用 WSD | 原生配置，关联官方 `wsdd` 包与 `wsdd.service`，设置 `WSDD_PARAMS="--workgroup <workgroup>[ --hostname <server_name>]"`。 |
 | `smb.service`、`nmb.service`、`wsdd.service` | — | 按模块和发现方式声明 | 直接沿用软件包原生单元（不生成 systemd drop-in），持续启用并运行文件服务，按发现配置启停相应单元；通过 `try_restart_on:` 分别监听 `/etc/samba/smb.conf`（`smb.service` 与启用时的 `nmb.service`）及 `/etc/conf.d/wsdd`（`wsdd.service`）的内容变更，自动执行 `systemctl try-restart`。 |
 
 <!-- #endregion resources -->
@@ -77,6 +77,7 @@ use_module "network/smbd",
 
 - 模块始终登记固定端口 `:smb`（`445`）。启用 `:netbios` 发现时额外登记 `:smb_netbios`（`137, 138, 139`），启用 `:wsd` 时登记 `:smb_wsd`（`3702, 5357`）。生效的固定端口自动参与整机冲突检查，同名覆写只接受相同端口集合。
 - **发起端**在 Ruby 求值中检查参数和转义边界，稳定渲染 `/etc/samba/smb.conf` 与可选的 `/etc/conf.d/wsdd`，构建保持 `reusable: true`。运行时的默认主机名由目标机决定。
+- **缺少现成配置时的文件属性**。首次接管时，若没有可继承的普通文件，按 `smb.service` 的有效身份推导。启用 NetBIOS 时，`smb.service` 与 `nmb.service` 必须推导出相同的属性。身份无法确定或推导结果不一致时，须对该路径显式声明所缺属性。
 - **目标端落盘前校验**对 `/etc/samba/smb.conf` 执行 `/usr/bin/testparm -s %s`。失败时保留原文件且跳过此次备份。通过校验后再按需备份和原子发布配置。固定地址是否已配置需在目标机用 `ip address` 和 `ss -ltn` 核对。
 - **服务行为**固定独立服务器角色、最低 SMB2，关闭打印和动态共享，拒绝 `root` 连接。纯认证配置要求 SMB 签名。存在访客共享时允许访客协商，将未知账号映射为访客，已知账号的错误密码仍拒绝。启用 WSD 时直接沿用 Arch 官方 `wsdd.service`（`EnvironmentFile=-/etc/conf.d/wsdd` 与 `ExecStart=/usr/bin/wsdd --shortlog --chroot=/run/wsdd $WSDD_PARAMS`），不生成 systemd drop-in。
 - **重新加载服务**通过 `systemd.enable(..., try_restart_on:)` 实现：`/etc/samba/smb.conf` 内容变化后对 `smb.service`（及启用时的 `nmb.service`）执行 `systemctl try-restart`，`/etc/conf.d/wsdd` 内容变化后对 `wsdd.service` 执行 `systemctl try-restart`（重启会中断对应的已有客户连接）。不再声明额外的 `action`。关闭 WSD 或 NetBIOS 时会停用相应单元。
@@ -95,9 +96,9 @@ use_module "network/smbd",
 
 1. **撤回单项**。将继承的共享设为同键 `nil`，或删除它的最后一条定义，再应用。共享从 `smb.conf` 移除，目录和数据仍由管理员保管。通过 `listen_addresses: nil` 撤回固定地址后会恢复全网卡监听，可按需通过防火墙限制访问范围。关闭 `:wsd` 后可按预览处理 `/etc/conf.d/wsdd` 的删除候选或恢复备份。
 2. **撤回整套配置**。先显式禁用并停止 `smb.service` 与已安装的发现服务，再移除模块调用，预览并处理 `/etc/samba/smb.conf` 与 `/etc/conf.d/wsdd` 的删除候选。软件包与账号可继续保留。
-3. **恢复接管前设置**。按应用报告找到实际备份路径，将 `/etc/samba/smb.conf` 及需要保留的 `/etc/conf.d/wsdd` 恢复到原路径（若曾依赖旧 drop-in 则一并恢复）。用 `sudo testparm -s /etc/samba/smb.conf` 核对配置，再启动原先使用的服务。
+3. **恢复接管前设置**。按应用报告找到实际备份路径，将 `/etc/samba/smb.conf` 及需要保留的 `/etc/conf.d/wsdd` 恢复到原路径（若曾依赖旧 drop-in 则一并恢复）。恢复原属主、属组与权限，用 `sudo testparm -s /etc/samba/smb.conf` 核对配置，再启动原先使用的服务。
 4. **核验服务**。接管和恢复期间保留可用的 SSH 或控制台管理路径。应用后从客户端验证已授权账号、读写和发现范围，再结束旧会话。
 
 <!-- #endregion withdrawal -->
 
-[首次覆盖备份与删除候选](../target.md#backups)
+[Arch Samba 文件清单](https://archlinux.org/packages/extra/x86_64/samba/files/) · [Arch wsdd 文件清单](https://archlinux.org/packages/extra/any/wsdd/files/) · [首次覆盖备份与删除候选](../target.md#backups)

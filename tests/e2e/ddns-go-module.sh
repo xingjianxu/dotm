@@ -15,6 +15,8 @@ source "$(dirname "$0")/age-fixture.sh"
 root_guest() { local guest=$1; shift; remote "admin-$guest" "sudo -n $*"; }
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-ddns-go.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
+tag=$(basename "$workspace")
+sudoers="/etc/sudoers.d/${tag//./-}"
 
 record() {
     local expected=$1 label=$2 actual=0
@@ -26,7 +28,11 @@ record() {
         return 1
     fi
 }
-trap 'remote a "rm -rf -- $workspace" || true' EXIT
+cleanup() {
+    remote a "rm -rf -- '$workspace'" || true
+    root_guest a "rm -f -- '$sudoers'" || true
+}
+trap cleanup EXIT
 
 target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 record 0 a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm && ruby --disable-gems -rerb -e "puts RUBY_VERSION" && paru --version'
@@ -163,23 +169,8 @@ exit 1
 GUEST
 done
 
-record 0 a-existing-root-unit root_guest a 'bash -s' <<'GUEST'
-set -euo pipefail
-# ddns-go -s install can leave a local unit that shadows the vendor unit.
-cat > /etc/systemd/system/ddns-go.service <<'SYSTEMD'
-[Unit]
-Description=Existing ddns-go service
-After=network-online.target
-
-[Service]
-ExecStart=/usr/bin/ddns-go -c /etc/ddns-go/config.yml
-
-[Install]
-WantedBy=multi-user.target
-SYSTEMD
-sha256sum /etc/systemd/system/ddns-go.service
-GUEST
-
+printf '%s\n' 'runner ALL=(root) NOPASSWD: /usr/bin/pacman' |
+    record 0 a-build-permission root_guest a "install -m 0440 /dev/stdin '$sudoers' && sudo -n visudo -cf '$sudoers'"
 record 0 a-aur-user root_guest a 'dotm config set aur_user runner'
 record 0 a-host root_guest a 'dotm config set host client'
 record 0 b-host root_guest b 'dotm config set host lab'
@@ -195,22 +186,34 @@ printf '%s\r\n' "$token" | record 0 a-token on_a 'dotm secret encrypt secrets/cl
 printf '\n' | record 0 b-empty-token on_a 'dotm secret encrypt secrets/cloudflare.lab-token.age'
 record 0 a-build on_a 'dotm build'
 record 0 a-plan on_a 'dotm plan --json'
-jq -e '.hosts[0].packages.aur == ["ddns-go"]' "$out/a-plan.stdout" >/dev/null
+jq -e '.hosts[0] |
+    .packages.aur == ["ddns-go"] and
+    any(.changes[]; .path == "/etc/ddns-go/config.yml" and .package_config_attributes_deferred)' \
+    "$out/a-plan.stdout" >/dev/null
 record 0 a-install on_a 'dotm apply --json'
 
 package=$(remote a 'find "$HOME/.cache/paru/clone/ddns-go" -maxdepth 1 -type f -name "ddns-go-[0-9]*-x86_64.pkg.tar.zst"')
 [[ $package =~ ^/home/runner/.cache/paru/clone/ddns-go/ddns-go-[0-9][^[:space:]]*\.pkg\.tar\.zst$ ]]
 remote a "cat '$package'" | record 0 b-upload remote admin-b 'umask 077; cat > /var/tmp/dotm-ddns-go.pkg.tar.zst'
+record 0 b-validator root_guest b 'pacman -S --needed --noconfirm jq'
 record 0 b-package root_guest b 'pacman -U --needed --noconfirm /var/tmp/dotm-ddns-go.pkg.tar.zst'
 for guest in a b; do
     record 0 "$guest-ddns-version" remote "$guest" 'pacman -Q ddns-go jq && ddns-go -v'
     record 0 "$guest-package-config" remote "$guest" 'sha256sum /etc/ddns-go/ddns-go.env /usr/lib/systemd/system/ddns-go.service'
 done
 cmp "$out/a-ddns-version.stdout" "$out/b-ddns-version.stdout"
+record 0 b-tmpfiles-attributes root_guest b 'bash -s' <<'GUEST'
+set -euo pipefail
+config=/etc/ddns-go/config.yml
+! pacman -Ql ddns-go | grep -F " $config"
+systemd-tmpfiles --cat-config | grep -F " $config "
+stat -c '%U:%G:%a' "$config"
+GUEST
+tail -n 1 "$out/b-tmpfiles-attributes.stdout" > "$out/vendor-attributes"
+
 
 record 0 b-existing root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
-umask 077
 printf '{"previous":true}\n' > /etc/ddns-go/config.yml
 sha256sum /etc/ddns-go/config.yml
 GUEST
@@ -222,6 +225,10 @@ record 0 b-existing-retained root_guest b 'bash -ec "test ! -e /etc/ddns-go/conf
 cmp "$out/b-existing.stdout" "$out/b-existing-retained.stdout"
 printf '%s\r\n' "$token" | record 0 b-token on_a 'dotm secret encrypt secrets/cloudflare.lab-token.age'
 record 0 b-install on_a 'dotm apply --host lab --json'
+for guest in a b; do
+    record 0 "$guest-config-attributes" root_guest "$guest" "stat -c '%U:%G:%a' /etc/ddns-go/config.yml"
+    cmp "$out/vendor-attributes" "$out/$guest-config-attributes.stdout"
+done
 
 await_writes() {
     local guest=$1 method=$2 v4=$3 v6=$4
@@ -247,7 +254,6 @@ GUEST
 running() {
     root_guest "$1" 'bash -s' <<'GUEST'
 set -euo pipefail
-test "$(stat -c "%U:%G %a" /etc/ddns-go/config.yml)" = 'root:ddns-go 640'
 test ! -e /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf
 test ! -e /run/credentials/ddns-go.service/ddns-go.json
 systemctl is-enabled --quiet ddns-go.service
@@ -350,7 +356,5 @@ if grep -aFq "$token" "$out"/*.stdout "$out"/*.stderr; then
     echo 'Credential found in command or journal evidence' >&2
     exit 1
 fi
-record 0 a-local-unit-unchanged root_guest a 'sha256sum /etc/systemd/system/ddns-go.service'
-cmp "$out/a-existing-root-unit.stdout" "$out/a-local-unit-unchanged.stdout"
 record 0 b-target-only remote b "$target_only"
 printf 'ddns-go module acceptance passed. Evidence directory %s\n' "$out"

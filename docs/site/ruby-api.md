@@ -379,6 +379,18 @@ end
 
 `validate:` 独立于文件内容选择，支持 `default(...)` 与 `force(...)`。可在主机声明中用 `file "/etc/sudoers.d/60-local", validate: nil` 清除普通优先级的下层命令。包含此属性的包需要支持 `file_validate` 的目标端，显式传入 `nil` 也一样。[内置 sudo 模块](./builtin/modules/system/sudo.md)
 
+### `package_config` {#package-config}
+
+内置 module 和 feature 在系统上下文使用 `package_config(path, package:, service: nil, source: ..., content: ..., validate: ..., backup: ...)` 声明原生软件包配置文件。`path` 为绝对文件路径，`package:` 接受字面包名或 `nil`，`service:` 接受具体的 `.service` 单元名、由不同单元名组成的非空数组或 `nil`。软件包安装沿用 `packages` 或 `aur_packages`。文件内容、校验与备份沿用 `file` 的规则，目标端按软件包配置基线处理未声明的归属和权限，包括敏感文件。需要从多个服务推导时，各服务的结果须一致。
+
+在工作区用普通 `file` 独立设置所需属性，其余属性继续继承。已启用 EasyTier 的主机可按下例仅覆盖配置文件的权限模式。删除此声明后，下一次应用恢复该项基线。
+
+```ruby
+for_system do
+  file "/etc/easytier/config.toml", mode: 0o640
+end
+```
+
 ### `directory`（单个目录 / 整目录递归部署）
 
 参数示意如下。

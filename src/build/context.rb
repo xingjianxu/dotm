@@ -605,49 +605,37 @@ module Dotm
     end
 
     def file(path, source: UNSET, content: UNSET, mode: UNSET, owner: UNSET, group: UNSET, validate: UNSET, backup: UNSET)
-      if !source.equal?(UNSET) && !content.equal?(UNSET)
-        raise EvaluationError, "file accepts only one of source and content"
+      declare_file(path, source: source, content: content, mode: mode, owner: owner, group: group,
+        validate: validate, backup: backup)
+    end
+
+    def package_config(path, package:, service: nil, source: UNSET, content: UNSET, validate: UNSET, backup: UNSET)
+      unless @entry.builtin && source_location[:builtin]
+        raise EvaluationError, "package_config is only available in built-in modules and features"
+      end
+      unless target_user.nil?
+        raise EvaluationError, "package_config requires system scope"
+      end
+      unless String === path && path.valid_encoding? && path.encoding.ascii_compatible? &&
+          path.start_with?("/") && path.split("/").any? { |part| !part.empty? && part != "." }
+        raise EvaluationError, "package_config requires an absolute file path"
+      end
+      unless nil.equal?(package) || (String === package && package.ascii_only? &&
+          /\A[A-Za-z0-9@_+][A-Za-z0-9@._+-]*\z/.match?(package))
+        raise EvaluationError, "package_config package: requires a literal Arch package name or nil"
+      end
+      unless nil.equal?(service)
+        services = Array === service ? service : [service]
+        unless !services.empty? && services.uniq == services && services.all? { |name|
+          String === name && name.ascii_only? && systemd_unit_suffix(name) == "service" && !name.end_with?("@.service")
+        }
+          raise EvaluationError, "package_config service: requires a concrete .service name, a nonempty array of distinct names, or nil"
+        end
+        service = services.sort if Array === service
       end
 
-      validate_target_path(path)
-      attributes = {}
-      attributes[:mode] = validate_mode_attribute(mode, "file mode") unless UNSET.equal?(mode)
-      attributes[:owner] = validate_identity_attribute(owner, "file owner") unless UNSET.equal?(owner)
-      attributes[:group] = validate_identity_attribute(group, "file group") unless UNSET.equal?(group)
-      attributes[:validate] = validate_command_attribute(validate, "file validate") unless UNSET.equal?(validate)
-      unless UNSET.equal?(backup)
-        style, = priority_value(backup)
-        unless nil.equal?(style) || :hidden.equal?(style)
-          raise EvaluationError, "file backup must be :hidden or nil"
-        end
-        attributes[:backup] = backup
-      end
-      body = if !source.equal?(UNSET)
-        resource, priority = priority_value(source)
-        resource = @evaluation.resource_path(source_directory, resource)
-        file_content(@evaluation.source_bytes(resource, builtin_resources: (@entry.resources if @entry.builtin)), {kind: "source", path: resource}, priority)
-      elsif !content.equal?(UNSET)
-        value, priority = priority_value(content)
-        if nil.equal?(value)
-          raise EvaluationError, 'file content cannot be nil. Omit content to inherit it or pass "" to write an empty file'
-        end
-        if OpaqueContent === value
-          origin = SensitiveTemplate === value ? {kind: "template", path: value.dotm_path} : {kind: "literal"}
-          fragments = value.dotm_parts.map do |part|
-            if String === part
-              {kind: "literal", bytes: [part].pack("m0")}
-            else
-              part
-            end
-          end
-          {fragments: fragments, origin: origin, priority: priority}
-        elsif value.is_a?(Template)
-          file_content(value, {kind: "template", path: value.path}, priority)
-        else
-          file_content(value.to_s, {kind: "literal"}, priority)
-        end
-      end
-      declare("file", [path], attributes, body)
+      declare_file(path, source: source, content: content, validate: validate, backup: backup,
+        attributes: {package_config: {package: package, service: service}})
     end
 
     def directory(path, source: UNSET, mode: UNSET, file_mode: UNSET, owner: UNSET, group: UNSET, exclude: UNSET, metadata: UNSET)
@@ -739,6 +727,51 @@ module Dotm
     end
 
     private
+
+    def declare_file(path, source:, content:, validate:, backup:, mode: UNSET, owner: UNSET, group: UNSET, attributes: {})
+      if !source.equal?(UNSET) && !content.equal?(UNSET)
+        raise EvaluationError, "file accepts only one of source and content"
+      end
+
+      validate_target_path(path)
+      attributes[:mode] = validate_mode_attribute(mode, "file mode") unless UNSET.equal?(mode)
+      attributes[:owner] = validate_identity_attribute(owner, "file owner") unless UNSET.equal?(owner)
+      attributes[:group] = validate_identity_attribute(group, "file group") unless UNSET.equal?(group)
+      attributes[:validate] = validate_command_attribute(validate, "file validate") unless UNSET.equal?(validate)
+      unless UNSET.equal?(backup)
+        style, = priority_value(backup)
+        unless nil.equal?(style) || :hidden.equal?(style)
+          raise EvaluationError, "file backup must be :hidden or nil"
+        end
+        attributes[:backup] = backup
+      end
+      body = if !source.equal?(UNSET)
+        resource, priority = priority_value(source)
+        resource = @evaluation.resource_path(source_directory, resource)
+        file_content(@evaluation.source_bytes(resource, builtin_resources: (@entry.resources if @entry.builtin)), {kind: "source", path: resource}, priority)
+      elsif !content.equal?(UNSET)
+        value, priority = priority_value(content)
+        if nil.equal?(value)
+          raise EvaluationError, 'file content cannot be nil. Omit content to inherit it or pass "" to write an empty file'
+        end
+        if OpaqueContent === value
+          origin = SensitiveTemplate === value ? {kind: "template", path: value.dotm_path} : {kind: "literal"}
+          fragments = value.dotm_parts.map do |part|
+            if String === part
+              {kind: "literal", bytes: [part].pack("m0")}
+            else
+              part
+            end
+          end
+          {fragments: fragments, origin: origin, priority: priority}
+        elsif value.is_a?(Template)
+          file_content(value, {kind: "template", path: value.path}, priority)
+        else
+          file_content(value.to_s, {kind: "literal"}, priority)
+        end
+      end
+      declare("file", [path], attributes, body)
+    end
 
     def decode_resource_text(bytes, path, operation)
       text = bytes.dup.force_encoding(Encoding::UTF_8)

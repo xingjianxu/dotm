@@ -56,6 +56,7 @@ const FILE_HIDDEN_BACKUP_CAPABILITY: &str = "file_hidden_backup";
 const FILE_VALIDATE_CAPABILITY: &str = "file_validate";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
 const LOGIN_SHELL_CAPABILITY: &str = "login_shell";
+const PACKAGE_CONFIG_ATTRIBUTES: &str = "package_config_attributes";
 const PACKAGES_CAPABILITY: &str = "packages";
 const WORKSPACE_AGE_KEY_CAPABILITY: &str = "workspace_age_key";
 const SECRET_FORMAT_CAPABILITY: &str = "secret_format";
@@ -350,6 +351,10 @@ fn required_capabilities<C: HasSecretFormat>(
             .iter()
             .any(|declaration| declaration.module_origin.is_some())
             .then_some(MODULE_CAPABILITY),
+        declarations
+            .iter()
+            .any(|declaration| declaration.attributes.contains_key("package_config"))
+            .then_some(PACKAGE_CONFIG_ATTRIBUTES),
         packages::has_packages(declarations).then_some(PACKAGES_CAPABILITY),
         uses_secret_format(SecretFormat::JsonString).then_some(SECRET_FORMAT_CAPABILITY),
         uses_secret_format(SecretFormat::NmPsk).then_some(NM_PSK_CAPABILITY),
@@ -417,6 +422,96 @@ fn required_capabilities<C: HasSecretFormat>(
     .flatten()
     .map(str::to_owned)
     .collect()
+}
+
+fn builtin_package_config_source<C>(declaration: &Declaration<C>) -> bool {
+    let (collection, name) = if let Some(origin) = &declaration.module_origin {
+        ("builtin/modules/", origin.name.as_str())
+    } else if let Some(feature) = declaration.feature_calls.last() {
+        ("builtin/features/", feature.name.as_str())
+    } else {
+        return false;
+    };
+    let Some(name) = name
+        .strip_prefix("builtin/")
+        .filter(|name| crate::build::relative_path(name))
+    else {
+        return false;
+    };
+    declaration.source.builtin
+        && declaration.source.line > 0
+        && declaration
+            .source
+            .path
+            .strip_prefix(collection)
+            .and_then(|path| path.strip_prefix(name))
+            .and_then(|path| path.strip_prefix('/'))
+            .is_some_and(crate::build::relative_path)
+}
+
+fn validate_package_configs<C>(declarations: &[Declaration<C>]) -> Result<(), BundleError> {
+    for declaration in declarations {
+        let Some(raw) = declaration.attributes.get("package_config") else {
+            continue;
+        };
+        let fail = |message| {
+            invalid(format!(
+                "{}:{}: package_config {message}",
+                declaration.source.path, declaration.source.line
+            ))
+        };
+        if declaration.kind != "file" || !builtin_package_config_source(declaration) {
+            return Err(fail("requires a file from a built-in module or feature"));
+        }
+        let path = match declaration.arguments.as_slice() {
+            [path] => path.as_str(),
+            _ => None,
+        };
+        if declaration.target_user.is_some()
+            || !path.is_some_and(|path| {
+                Path::new(path).is_absolute()
+                    && Path::new(path).file_name().is_some()
+                    && !path.contains('\0')
+                    && !path.split('/').any(|part| part == "..")
+            })
+        {
+            return Err(fail("requires an absolute file path in system scope"));
+        }
+        let Some(policy) = raw.as_object().filter(|policy| policy.len() == 2) else {
+            return Err(fail("requires an object with package and service fields"));
+        };
+        if !policy.get("package").is_some_and(|value| {
+            value.is_null() || value.as_str().is_some_and(packages::valid_name)
+        }) {
+            return Err(fail("package requires a literal Arch package name or null"));
+        }
+        if !policy
+            .get("service")
+            .is_some_and(valid_package_config_services)
+        {
+            return Err(fail(
+                "service requires a concrete .service name, a sorted nonempty array of distinct names, or null",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn valid_package_config_services(value: &Value) -> bool {
+    let valid_service = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(crate::target::systemd::concrete_service)
+    };
+    match value {
+        Value::Null => true,
+        Value::Array(services) => {
+            !services.is_empty()
+                && services.iter().all(valid_service)
+                && services.is_sorted_by(|left, right| left.as_str() < right.as_str())
+        }
+        _ => valid_service(value),
+    }
 }
 
 pub(crate) fn valid_sysuser_name(name: &str) -> bool {
@@ -818,6 +913,7 @@ fn prepare_bundle(
     disks::read_disks_config(&evaluation.host, &evaluation.declarations).map_err(invalid)?;
     validate_sysusers(&evaluation.declarations)?;
     validate_account_sudoers(&evaluation.declarations, &packages)?;
+    validate_package_configs(&evaluation.declarations)?;
     let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
     let required_capabilities = required_capabilities(
         &evaluation.declarations,
@@ -1254,6 +1350,7 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     manifest.disks_config().map_err(invalid)?;
     validate_sysusers(&manifest.declarations)?;
     validate_account_sudoers(&manifest.declarations, &packages)?;
+    validate_package_configs(&manifest.declarations)?;
     let required = required_capabilities(
         &manifest.declarations,
         manifest.age_recipient.is_some(),

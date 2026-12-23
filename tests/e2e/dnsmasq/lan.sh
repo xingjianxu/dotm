@@ -41,4 +41,4 @@ systemctl daemon-reload
 for address in 2 3; do
     ip netns exec dm-router drill -Q @10.143.3."$address" upstream.example.test | grep -Fx "192.0.2.$address"
 done
-cp -p /etc/dnsmasq.conf "$fixture/prior.conf"
+cp -p /etc/dnsmasq.conf.bak "$fixture/prior.conf"

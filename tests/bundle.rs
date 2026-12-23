@@ -9,8 +9,11 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use dotm::bundle::{BundleInfo, BundleSelector, Cache, read_verified};
+use dotm::bundle::{BundleInfo, BundleSelector, Cache, VerifiedBundle, read_verified};
 use tempfile::TempDir;
+
+#[path = "support/bundle_assertions.rs"]
+mod bundle_assertions;
 
 #[path = "support/service_identity.rs"]
 mod service_identity;
@@ -405,6 +408,76 @@ fn package_bundle_requires_package_support_and_preserves_host_default_user() {
         serde_json::json!(["packages"])
     );
     assert_eq!(manifest["default_user"], "alice");
+}
+
+#[test]
+fn package_config_requires_builtin_provenance_and_target_capability() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "hosts/lab.rb",
+        "use_module 'network/dnsmasq'\nfile '/etc/dnsmasq.conf', mode: 0o600\n",
+    );
+    let built = info(build(root, home.path(), false));
+    let bundle = read_verified(&fs::read(built.path).unwrap(), &built.sha256).unwrap();
+    assert_eq!(bundle.manifest.format_version, 2);
+    bundle_assertions::assert_capability_is_required(&bundle, "package_config_attributes");
+    let native = bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|entry| entry.attributes.contains_key("package_config"))
+        .unwrap();
+    assert_eq!(native.kind, "file");
+    assert_eq!(native.arguments, ["/etc/dnsmasq.conf"]);
+    assert_eq!(
+        native.attributes["package_config"],
+        serde_json::json!({"package": "dnsmasq", "service": "dnsmasq.service"})
+    );
+    let mode_override = bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|entry| entry.attributes.contains_key("mode"))
+        .unwrap();
+    assert_eq!(mode_override.kind, "file");
+    assert_eq!(mode_override.arguments, native.arguments);
+    assert_eq!(mode_override.attributes["mode"], 0o600);
+    assert!(!mode_override.attributes.contains_key("package_config"));
+
+    let original = serde_json::to_value(&bundle.manifest).unwrap();
+    let native_index = bundle
+        .manifest
+        .declarations
+        .iter()
+        .position(|entry| entry.attributes.contains_key("package_config"))
+        .unwrap();
+    for path in ["relative.conf", "/etc/../native.conf", "/"] {
+        let mut manifest = original.clone();
+        manifest["declarations"][native_index]["arguments"][0] = path.into();
+        let error = bundle_assertions::read_with_manifest(&bundle, &manifest).unwrap_err();
+        assert!(
+            error.contains("absolute file path in system scope"),
+            "{error}"
+        );
+    }
+
+    for declaration in [
+        "package_config '/etc/dnsmasq.conf', package: 'dnsmasq', content: 'workspace'",
+        "package_config 'relative.conf', package: nil, content: 'workspace'",
+        "for_user('alice') { package_config '/etc/dnsmasq.conf', package: nil, content: 'workspace' }",
+    ] {
+        put(root, "hosts/lab.rb", declaration);
+        let output = build(root, home.path(), false);
+        assert_eq!(output.status.code(), Some(2), "{declaration}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("package_config is only available in built-in modules and features"),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]

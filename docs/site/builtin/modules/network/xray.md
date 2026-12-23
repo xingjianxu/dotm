@@ -1,6 +1,6 @@
 # `network/xray` {#builtin-network-xray}
 
-`xray` 是系统级 Xray 配置模块，在 Arch Linux 上部署 VLESS + TCP + Reality（默认启用 XTLS Vision），支持服务端、本机 SOCKS/HTTP 客户端与透明代理（TPROXY）网关三种形态，统一管理 `/etc/xray/config.json`（`root:xray`、`0640`）、`age` 凭据注入与脱敏校验重启，沿用软件包自带的 `xray.service`。
+`xray` 是系统级 Xray 配置模块，在 Arch Linux 上部署 VLESS + TCP + Reality（默认启用 XTLS Vision），支持服务端、本机 SOCKS/HTTP 客户端与透明代理（TPROXY）网关三种形态，按目标机属性管理 `/etc/xray/config.json`，支持 `age` 凭据注入和脱敏校验，沿用软件包自带的 `xray.service`。
 
 <BuiltinMeta
   kind="Module"
@@ -163,24 +163,3 @@ use_module "network/xray",
 - [敏感配置与密钥管理](../../../secrets.md)
 - [Ruby DSL：JSON 字符串敏感项](../../../ruby-api.md#json-string-secret)
 - [`xray` 内置模块规范（GitHub）](https://github.com/xingjianxu/dotm/blob/master/docs/spec/network/xray.md)
-
-## 实际系统操作与产出文件
-
-该模块（`scope :system`）从 AUR 安装 Xray（默认 `xray-bin`），直接以 `root:xray`、`0640` 写入含 VLESS+REALITY 凭据的 `/etc/xray/config.json`，沿用软件包自带的 `xray.service`（`User=xray`），启用并在变更时脱敏校验后重启服务。
-
-### 实际配置操作
-
-- **软件包管理**：`package:` 非 `nil`（默认 `"xray-bin"`，可选 `"xray"`）时声明 `aur_packages params[:package]`（注意使用 AUR 而非官方 pacman 仓库）；传入 `package: nil` 时省略（目标机须已有 `/usr/bin/xray`、`xray` 组与 `xray.service`）。
-- **端口声明**：`:server` 角色声明 `port(:xray_server, ...)`（默认 `443`）；`:client` 角色按需声明 `port(:xray_socks, default: 6464)`、`port(:xray_http, default: 6465)` 与 `port(:xray_tproxy, claim: ...)`。
-- **目录与文件写入**：不显式创建目录、符号链接或 systemd drop-in，始终以 `root:xray`、`0640` 写入 `/etc/xray/config.json`（无注释头，由 `json_content` 生成，含 `secret(..., format: :json_string)` 嵌入的私钥/UUID/shortId 及深合并后的 `extra_config`）。若选用 `package: "xray"`（其单元默认使用 `-confdir /etc/xray/`），须避免在 `/etc/xray/` 保留其他多余的配置文件。
-- **服务与系统命令 / 动作**：
-  - 始终声明 `systemd.enable "xray.service", restart_on: ["/etc/xray/config.json"]`：配置文件内容变更后在运行状态同步完成时自动执行 `systemctl restart xray.service`。
-- **校验动作**：落盘前运行 `/bin/sh -ec 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"' sh %s`；含敏感片段时目标端自动屏蔽校验器 stdout/stderr，避免凭据进入日志。
-
-### 产出文件与目录
-
-| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
-| --- | --- | --- | --- |
-| `/etc/xray/config.json` | 文件，`root:xray`，`0640` | 始终 | Xray 完整 JSON 配置（含解密后的 VLESS/REALITY 凭据，由包自带 `xray.service` 直接读取） |
-
-运行时副作用：`systemd.enable` 维护 `xray.service` 启用符号链接；首次覆盖已有 `/etc/xray/config.json` 时 dotm 会留存加密备份。

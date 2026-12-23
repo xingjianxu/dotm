@@ -116,9 +116,13 @@ fn module_uses_official_package_sensitive_config_and_restricted_service() {
     assert_eq!(declaration(&declarations, "easytier-core").kind, "packages");
     let file = declaration(&declarations, CONFIG);
     assert!(file.target_user.is_none());
-    assert_eq!(file.attributes["owner"], "root");
-    assert_eq!(file.attributes["group"], "easytier");
-    assert_eq!(file.attributes["mode"], 0o640);
+    assert_eq!(
+        file.attributes["package_config"],
+        serde_json::json!({"package": "easytier-core", "service": "easytier.service"})
+    );
+    for attribute in ["owner", "group", "mode"] {
+        assert!(!file.attributes.contains_key(attribute), "{attribute}");
+    }
     assert!(
         file.attributes["validate"]
             .as_array()

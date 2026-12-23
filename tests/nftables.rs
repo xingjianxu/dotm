@@ -31,9 +31,28 @@ fn render_blob(bundle: &VerifiedBundle, kind: &str, name: &str) -> String {
         .unwrap_or_else(|| panic!("missing {kind} {name}"));
     assert_eq!(file.target_user, None);
     if kind == "file" {
-        assert_eq!(file.attributes["owner"], "root");
-        assert_eq!(file.attributes["group"], "root");
-        assert_eq!(file.attributes["mode"], 0o644);
+        if name == CONFIG {
+            let package = bundle
+                .manifest
+                .declarations
+                .iter()
+                .any(|entry| {
+                    entry.kind == "packages" && entry.arguments.contains(&json!("nftables"))
+                })
+                .then_some("nftables");
+            assert_eq!(
+                file.attributes["package_config"],
+                serde_json::json!({"package": package, "service": "nftables.service"})
+            );
+            for attribute in ["owner", "group", "mode"] {
+                assert!(!file.attributes.contains_key(attribute), "{attribute}");
+            }
+        } else {
+            assert_eq!(file.attributes["owner"], "root");
+            assert_eq!(file.attributes["group"], "root");
+            assert_eq!(file.attributes["mode"], 0o644);
+            assert!(!file.attributes.contains_key("package_config"));
+        }
         assert_eq!(
             file.attributes["validate"],
             json!(["/usr/bin/nft", "-c", "-f", "%s"])

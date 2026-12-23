@@ -195,9 +195,13 @@ fn site_shortcuts_merge_with_native_config_and_use_the_packaged_unit() {
         json!(["caddy-api.service"])
     );
     let file = declaration(&built, "file", CONFIG);
-    assert_eq!(file.attributes["owner"], "root");
-    assert_eq!(file.attributes["group"], "root");
-    assert_eq!(file.attributes["mode"], 0o644);
+    assert_eq!(
+        file.attributes["package_config"],
+        serde_json::json!({"package": "caddy-cloudflare", "service": "caddy.service"})
+    );
+    for attribute in ["owner", "group", "mode"] {
+        assert!(!file.attributes.contains_key(attribute), "{attribute}");
+    }
     let validator = &file.attributes["validate"];
     assert_eq!(validator.as_array().unwrap().last().unwrap(), "%s");
     assert!(validator.to_string().contains("/var/lib/caddy/envfile"));

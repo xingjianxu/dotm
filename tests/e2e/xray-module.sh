@@ -7,6 +7,11 @@ umask 077
     exit 2
 }
 run=$1
+xray_package=${XRAY_PACKAGE:-xray-bin}
+case $xray_package in
+    xray|xray-bin) ;;
+    *) echo 'XRAY_PACKAGE must be xray or xray-bin' >&2; exit 2 ;;
+esac
 config=$run/current/ssh_config
 out=$(mktemp -d "$run/xray-module.XXXXXXXX")
 printf 'Evidence directory %s\n' "$out"
@@ -58,14 +63,27 @@ diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 
 printf '%s\n' 'runner ALL=(root) NOPASSWD: /usr/bin/pacman' |
     record a-build-permission root_guest a "install -m 0440 /dev/stdin '$sudoers' && sudo -n visudo -cf '$sudoers'"
-record a-package-build on_a 'set -e; timeout 2m paru -G xray-bin; cd xray-bin; export PKGDEST="$PWD"; timeout 5m makepkg --syncdeps --noconfirm --nosign'
+record a-package-build on_a "set -e; timeout 2m paru -G '$xray_package'; cd '$xray_package'; export PKGDEST=\"\$PWD\"; timeout 5m makepkg --syncdeps --noconfirm --nosign"
 record a-remove-build-permission root_guest a "rm -f -- '$sudoers'"
-package=$(on_a 'cd xray-bin && PKGDEST="$PWD" makepkg --packagelist | grep -E "/xray-bin-[0-9][^/]*\.pkg\.tar\.zst$"')
+package=$(on_a "cd '$xray_package' && PKGDEST=\"\$PWD\" makepkg --packagelist | grep -E '/$xray_package-[0-9][^/]*\.pkg\.tar\.zst$'")
 record a-package root_guest a "timeout 5m pacman -U --needed --noconfirm -- '$package'"
 on_a "cat '$package'" | record b-package-upload remote admin-b "umask 077; cat > '$upload'"
 record b-package root_guest b "timeout 5m pacman -U --needed --noconfirm -- '$upload'"
 for guest in a b; do
-    record "$guest-xray-version" remote "$guest" 'pacman -Q xray-bin && xray version'
+    record "$guest-xray-version" remote "$guest" "pacman -Q '$xray_package' && xray version"
+    record "$guest-vendor-attributes" root_guest "$guest" "bash -s -- '$xray_package'" <<'GUEST'
+set -euo pipefail
+if [[ -f /etc/xray/config.json ]]; then
+    stat -c '%U:%G:%a' /etc/xray/config.json
+else
+    [[ $1 == xray ]]
+    [[ $(systemctl show -P User xray.service) == xray ]]
+    [[ $(systemctl show -P DynamicUser xray.service) == no ]]
+    group=$(systemctl show -P Group xray.service)
+    [[ -n $group ]] || group=$(id -gn xray)
+    printf 'root:%s:640\n' "$group"
+fi
+GUEST
 done
 cmp "$out/a-xray-version.stdout" "$out/b-xray-version.stdout"
 
@@ -73,7 +91,7 @@ record a-preset root_guest a '/usr/bin/dotm config set host client'
 record b-preset root_guest b '/usr/bin/dotm config set host lab'
 record age-fixture seed_age_fixture "$workspace" a b
 
-record declarations-and-plans on_a 'bash -s' <<'GUEST'
+record declarations-and-plans on_a "bash -s -- '$xray_package'" <<'GUEST'
 set -euo pipefail
 umask 077
 server=$(ssh -G lab | awk '$1 == "hostname" {print $2}')
@@ -84,11 +102,11 @@ private_key=$(awk -F ': ' '$1 ~ /^Private ?[Kk]ey$/ {print $2}' <<< "$pair")
 public_key=$(awk -F ': ' '$1 ~ /^(Public ?[Kk]ey|Password( \([Pp]ublic ?[Kk]ey\))?)$/ {print $2}' <<< "$pair")
 [[ -n $uuid && -n $private_key && -n $public_key ]]
 
-cat > hosts/lab.rb <<'RUBY'
-use_module "network/xray", role: :server, uuid_secret: "@/secrets/xray.uuid.age", private_key_secret: "@/secrets/xray.private_key.age"
+cat > hosts/lab.rb <<RUBY
+use_module "network/xray", package: "$1", role: :server, uuid_secret: "@/secrets/xray.uuid.age", private_key_secret: "@/secrets/xray.private_key.age"
 RUBY
 cat > hosts/client.rb <<RUBY
-use_module "network/xray", role: :client, server: "$server", uuid_secret: "@/secrets/xray.uuid.age", public_key_secret: "@/secrets/xray.public_key.age",
+use_module "network/xray", package: "$1", role: :client, server: "$server", uuid_secret: "@/secrets/xray.uuid.age", public_key_secret: "@/secrets/xray.public_key.age",
   log_level: :warning, extra_config: {stats: {}, log: {dnsLog: false}}
 RUBY
 printf '%s\n' "$private_key" | dotm secret encrypt secrets/xray.private_key.age
@@ -132,11 +150,12 @@ record lab-apply on_a 'dotm apply --host lab --json'
 record client-apply on_a 'dotm apply --json'
 
 for guest in a b; do
-    record "$guest-service" root_guest "$guest" "bash -s -- '$guest'" <<'GUEST'
+    record "$guest-config-attributes" root_guest "$guest" "stat -c '%U:%G:%a' /etc/xray/config.json"
+    cmp "$out/$guest-vendor-attributes.stdout" "$out/$guest-config-attributes.stdout"
+    record "$guest-service" root_guest "$guest" "bash -s -- '$guest' '$xray_package'" <<'GUEST'
 set -euo pipefail
 config=/etc/xray/config.json
 dropin=/etc/systemd/system/xray.service.d/50-dotm-config.conf
-stat -c '%a %U %G %n' "$config" | grep -Fx "640 root xray $config"
 test ! -e "$dropin"
 ! systemctl show -p DropInPaths --value xray.service | grep -F "$dropin"
 systemctl is-enabled xray.service
@@ -161,7 +180,10 @@ for attempt in {1..20}; do
     sleep 0.2
 done
 mapfile -d '' -t command < "/proc/$pid/cmdline"
-[[ "${command[*]}" == "/usr/bin/xray run -config $config" ]]
+case $2 in
+    xray) [[ "${command[*]}" == "/usr/bin/xray run -confdir /etc/xray/" ]] ;;
+    xray-bin) [[ "${command[*]}" == "/usr/bin/xray run -config $config" ]] ;;
+esac
 xray run -test -config "$config" >/dev/null 2>&1 || {
     echo 'xray configuration test failed (details redacted)' >&2
     exit 1

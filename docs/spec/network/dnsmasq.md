@@ -88,7 +88,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | `dnsmasq` 软件包 | pacman 管理 | `package: "dnsmasq"` | 提供 DNS、DHCP、RA 程序和原生 systemd 服务。 |
-| `/etc/dnsmasq.conf` | `root:root 0644` | 启用模块 | 完整接管原生主配置，固定写入 `bind-dynamic`，统一限定 DNS 监听和地址池范围。 |
+| `/etc/dnsmasq.conf` | 继承目标机属性 | 启用模块 | 完整接管原生主配置，关联选定的 `dnsmasq` 包与 `dnsmasq.service`。固定写入 `bind-dynamic`，统一限定 DNS 监听和地址池范围。 |
 | `dnsmasq.service` | 发行版软件包管理 | 启用模块 | 由 dotm 启用原生服务。通过 `restart_on: ["/etc/dnsmasq.conf"]` 在主配置内容变化时重启服务。 |
 
 <!-- #endregion resources -->
@@ -99,7 +99,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 
 - 两种角色均以 `:dnsmasq` 登记固定 DNS 端口 `53`。离线检查按整台主机判重，监听地址或协议不同也会冲突。DHCP 与 RA 的实际网络环境仍需另行核对。
 - 发起端检查角色、地址与地址族、地址池范围、键冲突及扩展指令。声明生成确定性配置，发起端无需安装 dnsmasq，构建可复用缓存。
-- 全新 Arch 目标有两种首装路径。可先单独应用 `packages "dnsmasq"`，再加入模块并预览接管。也可直接应用模块。首次 `apply` 安装软件包后，pacman 会创建预览时尚不存在的 `/etc/dnsmasq.conf`，dotm 报 `an unplanned ordinary file would require a backup` 并停止，保留包自带配置。此时重新执行 `plan` 核对备份路径和差异，再执行 `apply`，即可备份并接管该文件。
+- 若目标机尚未安装 dnsmasq，预览列出待安装包与待确定属性。应用时安装软件包。确认新建的 `/etc/dnsmasq.conf` 来自本轮安装后，同轮校验、备份并接管。
 - 目标端写入前执行 `/usr/bin/dnsmasq --test -C %s`，其中 `%s` 是同目录暂存文件。语法错误会阻断发布、首次覆盖备份及本次配置重启，原文件继续使用。预览不会执行此命令。
 - 原生校验只检查语法。应用前核对接口地址及现有 DNS、DHCP 和 RA 服务，避免抢占端口或在同一链路重复分配地址。实际启动、客户端租约和通告须在目标网段核验。
 - `resolv_file:` 的父目录须在服务启动前存在。文件可由 PPPoE 等服务稍后发布。上游首次发布前仍可使用本地 DNS 和 DHCP。dnsmasq 监视文件的发布和替换，变更后用新域名查询核对上游，旧的 DNS 缓存仍按 TTL 过期。

@@ -191,9 +191,9 @@ SH
 
 header = "# Managed by dotm (builtin/package-manager/arch)"
 [
-  ["/etc/pacman.conf", pacman_sections, ["/usr/bin/sh", "-c", pacman_validate, "dotm-pacman", "%s", *official_repos, *pacman_repos.keys]],
-  ["/etc/paru.conf", paru_sections, ["/usr/bin/sh", "-c", paru_validate, "dotm-paru", "%s"]]
-].each do |path, sections, command|
+  ["/etc/pacman.conf", "pacman", pacman_sections, ["/usr/bin/sh", "-c", pacman_validate, "dotm-pacman", "%s", *official_repos, *pacman_repos.keys]],
+  ["/etc/paru.conf", params[:package], paru_sections, ["/usr/bin/sh", "-c", paru_validate, "dotm-paru", "%s"]]
+].each do |path, package, sections, command|
   content = ([header] + sections.map { |section| section.join("\n") }).join("\n\n") + "\n"
-  file path, content: content, owner: "root", group: "root", mode: 0o644, validate: command
+  package_config path, package: package, content: content, validate: command
 end

@@ -94,7 +94,7 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 | `/usr/share/dotm/geo/loyalsoldier-v2ray-rules-dat/` | `root:root`，目录 `0755`，数据 `0644` | 安装 dotm Arch 包 | 提供经过打包校验的固定版初始数据。 |
 | `/var/lib/loyalsoldier-v2ray-rules-dat/` | `root:root`，目录 `0755`，数据 `0644` | 启用内置数据 | 持久保存当前使用的 `geoip.dat` 和 `geosite.dat`。正常完成更新后仅保留这两份文件。 |
 | `/usr/local/lib/dotm/dae-geo-update.py` | `root:root`，`0644` | 启用内置数据 | 初始化和更新数据。由 Python 执行。 |
-| `/etc/dae/config.dae` | `root:root`，`0600` | 始终声明 | 原生主配置，含目标端解密的节点或订阅。 |
+| `/etc/dae/config.dae` | 继承目标机属性 | 始终声明 | 原生主配置，关联选定的 `dae` 包与 `dae.service`，含目标端解密的节点或订阅。 |
 | `/etc/systemd/system/dae.service.d/50-dotm-config.conf` | `root:root`，`0644` | 启用内置数据 | 仅包含功能所需的 `ExecCondition=`（离线初始化数据）与 `Environment=DAE_LOCATION_ASSET=/var/lib/loyalsoldier-v2ray-rules-dat`。 |
 | `loyalsoldier-v2ray-rules-dat-update.service` 和 `loyalsoldier-v2ray-rules-dat-update.timer` | `root:root`，单元文件 `0644` | 启用内置数据 | 执行单次更新（`TimeoutStartSec=5m`）并安排定期触发。仅在 `geo_update: true` 时启用定时器。 |
 | `systemd.enable "dae.service", try_restart_on: [...]` | — | 始终声明 | 使用包提供的服务入口，设置开机自启并确保运行；主配置、内置数据 drop-in（如存在）或受管的工作区规则数据内容变化后自动执行 `systemctl try-restart dae.service`。 |
@@ -111,7 +111,7 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 - **内置数据权限**。运行目录须归 `root` 所有，属组和其他用户均不可写。已有数据须是由 `root` 所有的 `0644` 非空普通文件。目录或文件不符合要求、存在符号链接或只缺一份数据时，配置落盘校验及数据初始化或更新会拒绝继续。
 - **内置数据更新**。定时器每天北京时间 07:00 触发，随机延迟最多 15 分钟，恢复运行后补触发错过的执行。目标机通过 HTTPS 查询 GitHub 最新发布，只下载 SHA-256 发生变化的文件。单文件下载设有 240 秒总时长上限，更新服务设有 `TimeoutStartSec=5m`。服务按同一发布的摘要核对两份候选文件，并用候选数据执行 `dae validate`。校验通过后替换文件，对运行中的 dae 执行 `systemctl reload dae.service`。数据相同时跳过重载。下载或校验失败保留现用数据，替换或重载报错时尝试恢复。若触发时 `dotm apply` 正持有 `/run/dotm/apply.lock` 排他锁，更新会安全跳过并延至下次运行。日志只报告更新阶段和结果，隐藏 dae 校验与重载的原始输出。
 - **落盘前校验**。应用时目标机用 age 解密，检查 UTF-8 并移除尾随 CR/LF，按 `format: :json_string` 转义节点或订阅。`validate:` 用 Python 标准库离线检查 URI，再用 `/usr/bin/dae validate -c <路径>` 检查最终配置和规则引用的数据。为满足 dae 的 `.dae` 后缀要求，校验器在同目录创建并清理指向暂存文件的临时链接。失败时清理暂存文件、保留原配置及已有备份，本次不生成该文件的备份，也不执行重启动作。dotm 隐藏敏感文件校验输出。
-- **首次安装软件包**。若 pacman 在预检之后创建默认配置，而本轮预览未列出覆盖所需的加密备份，dotm 保留已安装的软件包及其原配置并停止。重新预览核对备份，再应用一次。
+- **首次安装软件包**。预览列出待安装包与待确定属性。安装创建默认配置后，dotm 可在同一轮继承属性、校验暂存内容并加密备份包内原配置。若无法确认新文件由本轮软件包安装生成，dotm 保留原件。
 - **首次在线启用 LAN 绑定**。使用默认的 `auto_config_kernel_parameter: false` 时，先将 LAN 接口、地址和 `system/base` 的转发设置作为基础配置应用，再启用 dae。dotm 在普通应用中先启动需启用的服务，后执行 `apply-system-sysctl`。在目标机确认 `net.ipv4.ip_forward` 已为 `1`，且每个代理 LAN 的 IPv4、IPv6 接口转发均为 `1`。dae 2.1.3 即使搭配仅启用 IPv4 的 PPPoE，也会检查 LAN 的 `net/ipv6/conf/<LAN>/forwarding`。启用 IPv4 全局转发后，将 `net.ipv4.conf.all.send_redirects` 和每个代理 LAN 的 `net/ipv4/conf/<LAN>/send_redirects` 均设为 `0`，并在启动 dae 前确认实际值。
 - **运行**。`systemd.enable` 启用包提供的服务。未启用内置数据时不生成 systemd drop-in（Arch 官方 `dae` 2.1.3+ 自带的 `dae.service` 已包含 `Wants=network-online.target` 与 `After=network-online.target`）；启用内置数据时仅生成用于初始化与指定数据目录的最小 drop-in，不再添加 `LimitCORE=0`、`StandardOutput=null`、`StandardError=null`。配置、内置数据 drop-in 或受管工作区规则数据内容变化后，内建 `try_restart_on:` 让已运行的服务读取新配置；仅修改更新脚本本身不会重启正在运行的 dae。离线校验通过后，仍须在服务运行时核验接口、端口占用、eBPF 加载、实际命中规则以及节点认证与连通性。
 - **DNS 监听就绪**。首次启用非回环 DNS 监听前，用 `ip address show dev <接口>` 确认该接口已有配置的监听地址。`network-online.target` 的就绪范围取决于网络管理器。若地址晚于 dae 启动或曾暂时消失，待地址恢复后用 `ss -lntu` 检查监听，并向 `dns.bind:` 地址和端口发起本地探测。即使 `dae.service` 显示 `active`，监听缺失时也需要重启服务，再验证声明的 TCP、UDP 协议。

@@ -278,15 +278,18 @@ end
 packages params[:package] unless params[:package].nil?
 native_loader = params[:loader] == :systemd
 config = native_loader ? "/etc/nftables.conf" : "/etc/nftables.d/50-dotm.nft"
-directory "/etc/nftables.d", owner: "root", group: "root", mode: 0o755 unless native_loader
-file config, content: [*lines, *extra].join("\n") + "\n", owner: "root", group: "root", mode: 0o644,
-  validate: ["/usr/bin/nft", "-c", "-f", "%s"]
+content = [*lines, *extra].join("\n") + "\n"
+validator = ["/usr/bin/nft", "-c", "-f", "%s"]
 
 if native_loader
   unit = "nftables.service"
+  package_config config, package: params[:package], service: unit, content: content, validate: validator
   dropin = "50-dotm-config.conf"
   systemd.dropin unit, dropin do
     service "RemainAfterExit" => true, "ExecReload" => "/usr/bin/nft -f #{config}"
   end
   systemd.enable unit, reload_on: [config, "/etc/systemd/system/#{unit}.d/#{dropin}"]
+else
+  directory "/etc/nftables.d", owner: "root", group: "root", mode: 0o755
+  file config, content: content, owner: "root", group: "root", mode: 0o644, validate: validator
 end

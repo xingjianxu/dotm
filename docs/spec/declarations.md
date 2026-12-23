@@ -263,6 +263,14 @@ ERB 在发起端求值，可以使用条件、循环、传入的局部变量（`
 
 反向同步仅从已解析的生效内容声明追溯源文件。求值记录工作区中被当作 Ruby 与 ERB 求值的路径，避免把目标文件字节写入这些输入。内置模块可在发起端提供按模块名称分派的反向适配器，须限定可修改的调用位置和参数，按候选声明重新渲染并核对结果。无法证明一致时只报告差异和来源。见[反向同步受管文件](import.md#pull)。
 
+<a id="package-config"></a>
+
+### 内置软件包配置
+
+`package_config(path, package:, service: nil, source: ..., content: ..., validate: ..., backup: ...)` 供内置 module 和 feature 在系统上下文声明原生软件包配置。`path` 为绝对文件路径。`package:` 必填，接受与 `packages` 相同的字面包名或 `nil`。`service:` 接受具体的 systemd `.service` 单元名、由不同单元名组成的非空数组或 `nil`，例如 `worker@main.service`。数组按字节序写入清单。此声明关联软件包，软件包安装仍使用 `packages` 或 `aur_packages`。
+
+`source:`、`content:`、`validate:` 和 `backup:` 沿用 `file` 的规则。目标端为省略的归属和权限解析软件包配置基线，也适用于敏感内容。需要从多个服务推导时，只有各服务推导出一致的归属与权限才可继承。无法确定时用同路径的普通 `file` 显式声明所需的 `owner:`、`group:` 和 `mode:`。这些属性可以分别覆盖。保留内置文件声明并撤回某项显式覆盖时，目标端恢复该项基线。[内置配置生命周期](builtin.md#package-owned-files) · [配置包能力](bundle.md#package-config-attributes)
+
 ### 递归部署目录
 
 ```ruby

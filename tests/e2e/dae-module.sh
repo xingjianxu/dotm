@@ -198,16 +198,26 @@ printf proxy | cmp - "$out/baseline-socks.stdout"
 
 record 0 first-build on_a 'dotm build --json --host lab'
 record 0 clean-plan on_a 'dotm plan --host lab --json'
-record 1 package-apply on_a 'dotm apply --host lab --json'
-grep -Fq 'an unplanned ordinary file would require a backup' "$out/package-apply.stdout"
-record 0 b-package root_guest b "bash -ec 'pacman -Q dae; pacman -Qo \"$vendor\" \"$config\";
-    dae --version; stat -c \"%U:%G %a\" \"$config\";
-    test ! -e \"$config.bak\" && test ! -e \"$dropin\";
-    sha256sum \"$config\" \"$vendor\"'"
+record 0 first-apply on_a 'dotm apply --host lab --json'
+record 0 b-package root_guest b "bash -s -- '$config' '$vendor'" <<'GUEST'
+set -euo pipefail
+config=$1 vendor=$2
+pacman -Q dae
+pacman -Qo "$vendor" "$config"
+dae --version
+stat -c '%U:%G %a' "$config"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+version=$(pacman -Q dae | cut -d' ' -f2)
+package="/var/cache/pacman/pkg/dae-${version#*:}-x86_64.pkg.tar.zst"
+bsdtar -xpf "$package" -C "$scratch" "${config#/}"
+test "$(stat -c '%U:%G %a' "$config")" = "$(stat -c '%U:%G %a' "$scratch$config")"
+digest=$(sha256sum < "$scratch$config")
+printf '%s  %s\n' "${digest%% *}" "$config"
+sha256sum "$vendor"
+GUEST
 original_mode=$(awk '$1 == "root:root" {print $2}' "$out/b-package.stdout")
 [[ $original_mode =~ ^[0-7]{3}$ ]]
-record 0 takeover-plan on_a 'dotm plan --host lab --json'
-record 0 first-apply on_a 'dotm apply --host lab --json'
 
 python3 - "$out" "$config" <<'PY'
 import json
@@ -216,7 +226,7 @@ from pathlib import Path
 
 out, config = Path(sys.argv[1]), sys.argv[2]
 built = json.loads((out / "first-build.stdout").read_text())["hosts"][0]
-for label in ("clean-plan", "takeover-plan", "first-apply"):
+for label in ("clean-plan", "first-apply"):
     report, = json.loads((out / f"{label}.stdout").read_text())["hosts"]
     assert report["host"] == "lab" and report["bundle_sha256"] == built["sha256"], report
     change, = [change for change in report["changes"] if change["path"] == config]
@@ -225,16 +235,16 @@ for label in ("clean-plan", "takeover-plan", "first-apply"):
     if label == "clean-plan":
         assert report["packages"]["official"] == ["dae"], report
         assert report["packages"]["aur"] == [], report
+        assert change["package_config_attributes_deferred"] is True, change
     else:
-        assert diff["before"] == "redacted" and change["encrypted_backup"], change
-        assert change["backup_path"] == config + ".bak", change
+        assert not report["errors"], report
 PY
 
 service() {
-    root_guest b "bash -s -- '$config' '$dropin' '$vendor' '$1' '${2:-}'" <<'GUEST'
+    root_guest b "bash -s -- '$config' '$dropin' '$vendor' '$1' '${2:-}' '$original_mode'" <<'GUEST'
 set -euo pipefail
 config=$1 dropin=$2 vendor=$3 check_interval=$4 geo_dir=$5
-stat -c '%U:%G %a' "$config" | grep -Fx 'root:root 600'
+stat -c '%U:%G %a' "$config" | grep -Fx "root:root $6"
 head -n1 "$config" | grep -Fx '# Managed by dotm (builtin/network/dae)'
 systemctl is-enabled dae.service
 test "$(systemctl show -P FragmentPath dae.service)" = "$vendor"
@@ -370,6 +380,10 @@ install_check=$(cat <<'GUEST'
     ln -s usr/lib "$root/lib"
     ln -s usr/lib "$root/lib64"
     cp /etc/{os-release,passwd,group,nsswitch.conf} "$root/etc/"
+    version=$(pacman -Q dae | cut -d' ' -f2)
+    package="/var/cache/pacman/pkg/dae-${version#*:}-x86_64.pkg.tar.zst"
+    bsdtar -xpf "$package" -C "$root" etc/dae/config.dae
+    prior=$(stat -c '%u:%g:%a' "$root/etc/dae/config.dae")
     install -D -m 0600 /etc/dotm/.current/age.txt "$root/etc/dotm/.current/age.txt"
     mount --bind "$root" "$root"
     mount --bind /usr "$root/usr"
@@ -377,7 +391,8 @@ install_check=$(cat <<'GUEST'
     read -r digest _ < <(sha256sum "$work/install.bundle")
     install_apply "$root" 37dade00000000000000000000000235 "$work/install.bundle" "$digest"
     test -L "$root/etc/systemd/system/multi-user.target.wants/dae.service"
-    test "$(stat -c %a "$root/etc/dae/config.dae")" = 600
+    test "$(stat -c '%u:%g:%a' "$root/etc/dae/config.dae")" = "$prior"
+    grep -aFxq 'age-encryption.org/v1' "$root/etc/dae/config.dae.bak"
 GUEST
 )
 record 0 install-apply root_guest b "unshare --mount --propagation private -- bash -ec $(printf '%q' "$install_check")" < "$out/install-helper.tar"
@@ -408,7 +423,7 @@ use_module "network/dae",
     pname(NetworkManager, ssh, sshd, sshd-session, sshd-auth) -> direct
     l4proto(tcp) && sport(22) -> direct
     l4proto(tcp) && dport(22) -> direct
-    dip(\$1) -> direct
+    dip($1) -> direct
     dip(geoip:private) -> direct
   RULES
 RUBY

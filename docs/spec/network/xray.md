@@ -26,7 +26,7 @@ use_module "network/xray",
 | `listen:` | `String` | 服务端 `"0.0.0.0"`，客户端 `"127.0.0.1"` | 服务端 VLESS 或客户端 HTTP/SOCKS 的监听地址；所有 IP 字面量须可由 `IPAddr` 解析，禁止空白、控制字符、`/` 及带 `%` 的 IPv6 区域标识。 |
 | `log_level:` | `Symbol` | `:warning` | 接受 `:debug`、`:info`、`:warning`、`:error`、`:none`，序列化为 JSON 字符串。 |
 | `sniffing:` | `Boolean \| Symbol \| Array<Symbol>` | `true` | `true` 启用 `http`、`tls`、`quic` 嗅探；`false` 关闭；也可传 `:http`、`:tls`、`:quic`、`:fakedns` 中的单个 Symbol 或非空数组（按首次出现去重）。 |
-| `package:` | `String \| nil` | `"xray-bin"` | 接受 `"xray-bin"`、`"xray"`（经 `aur_packages` 安装）或 `nil`；传 `nil` 省略包声明，目标机须已有 `/usr/bin/xray`、`xray` 组与 `xray.service`。 |
+| `package:` | `String \| nil` | `"xray-bin"` | 接受 `"xray-bin"`、`"xray"`（经 `aur_packages` 安装）或 `nil`；传 `nil` 省略包声明，目标机须已有 `/usr/bin/xray`、`xray.service` 及其实际使用的账号和组。 |
 | `extra_config:` | `Hash` | `{}` | **`by_key`** JSON 兼容 Hash 逃生舱；跨层按顶层键合并，顶层 `nil` 取消继承项，最终递归深合并至生成 JSON。 |
 
 `extra_config:` 边界约束：
@@ -90,7 +90,7 @@ use_module "network/xray",
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | `aur_packages` | — | `package:` 非 `nil`（默认 `"xray-bin"`） | 通过 AUR 安装 `xray-bin` 或 `xray`。 |
-| `/etc/xray/config.json` | `root:xray`，`0640` | 始终声明 | 整份确定性 JSON 配置（无注释头）；供包自带 `User=xray` 的 `xray.service` 直接读取，包含敏感片段时预览隐藏内容。 |
+| `/etc/xray/config.json` | 继承目标机属性 | 始终声明 | 整份确定性 JSON 配置，关联选定的 Xray 包与 `xray.service`。包含敏感片段时预览隐藏内容。 |
 | `systemd.enable "xray.service", restart_on: ["/etc/xray/config.json"]` | — | 始终声明 | 确保软件包自带的 `xray.service` 开机自启并运行；`/etc/xray/config.json` 内容变更后自动触发 `systemctl restart xray.service`。 |
 
 <!-- #endregion resources -->
@@ -102,7 +102,7 @@ use_module "network/xray",
 - 服务端只登记 `:xray_server`。客户端只登记实际开启的本地入站，连接远端的 `port:` 不占用本机端口。显式指定的本地端口须与端口表的生效覆写和此前读取的值一致。
 - 客户端的多个入站使用同号端口时，须先通过监听地址重叠检查。地址互不重叠时，这些入站均以 `shared: true` 登记。其他未声明共享的服务仍会与之冲突。
 - **目标端落盘前校验（`validate:`）**：替换 `/etc/xray/config.json` 前，dotm 对同目录暂存文件执行 `["/bin/sh", "-ec", 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"', "sh", "%s"]`（通过标准输入读取，绕过无 `.json` 后缀限制且不复制明文）。校验失败时原文件保持不变且不创建备份；含敏感片段时目标端自动屏蔽校验器的 stdout/stderr。
-- **直接沿用包单元**：模块不再生成 `xray.service.d` drop-in，直接由软件包自带的 `xray.service`（`User=xray`）读取 `root:xray`、`0640` 的 `/etc/xray/config.json`。若选用 `package: "xray"`（其单元默认使用 `-confdir /etc/xray/`），须避免在 `/etc/xray/` 保留其他多余的配置文件。
+- **直接沿用包单元**：软件包自带的 `xray.service` 直接读取 `/etc/xray/config.json`。`xray-bin` 安装原始配置，当前打包权限为 `0644`。`xray` 未附带文件，缺少现成配置时按 `xray.service` 的有效身份推导。该包的单元默认使用 `-confdir /etc/xray/`，须避免在此目录内保留其他多余配置。
 - **敏感信息防泄漏红线**：含敏感片段时目标端自动屏蔽落盘前 `validate:` 校验器的原始 stdout/stderr，确保解密凭据与原始诊断绝不进入应用错误输出或 SQLite 状态库；重启动作通过 `systemd.enable` 内建 `restart_on:` 触发，不再执行重启前二次 `xray run -test`。失败后修正配置重新 `apply` 即可重试。
 - Arch LiveCD 安装时仍用 `xray run -test` 检查暂存配置并屏蔽含凭据诊断。`restart_on:` 重启记为跳过，`xray.service` 开机加载。
 
@@ -118,9 +118,9 @@ use_module "network/xray",
 - **撤回与恢复步骤**：
   1. **单项调整与取消**：修改节点或入站参数、或通过 `extra_config: { <key>: nil }` 取消继承的扩展段后重新 `apply`，将经落盘前校验后原子更新并重启服务。
   2. **撤回整个模块**：移除最后一条 `xray` 声明后，`/etc/xray/config.json` 进入受管文件删除候选（可保留、确认删除或延期），同时移除 `restart_on:` 变更触发；已有软件包与 `xray.service` 启用/运行状态需按需处理。
-  3. **恢复接管前配置**：结束对应文件管理后，从原目录 `.bak` 或编号备份恢复配置（若为加密 JSON 备份，先用对应私钥通过 `dotm secret decrypt` 解密并保持 `root:xray`、`0640`）。
+  3. **恢复接管前配置**：结束对应文件管理后，从原目录 `.bak` 或编号备份恢复配置（若为加密 JSON 备份，先用对应私钥通过 `dotm secret decrypt` 解密到受限的临时文件，再恢复接管前的属主、属组与权限）。
   4. **校验并重启服务**：使用 `/usr/bin/xray run -test -config /etc/xray/config.json` 校验无误后，执行 `systemctl restart xray.service` 验证运行状态。
 
 <!-- #endregion withdrawal -->
 
-[首次覆盖备份](../target.md#backups) · [受管文件撤回](../target.md#withdrawal) · [变更动作](../system-resources.md#actions)
+[AUR `xray-bin` 打包脚本](https://github.com/archlinux/aur/blob/xray-bin/PKGBUILD) · [AUR `xray` 打包脚本](https://github.com/archlinux/aur/blob/xray/PKGBUILD) · [首次覆盖备份](../target.md#backups) · [受管文件撤回](../target.md#withdrawal) · [变更动作](../system-resources.md#actions)

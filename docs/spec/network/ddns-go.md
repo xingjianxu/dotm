@@ -21,7 +21,7 @@ use_module "network/ddns-go", updates: {
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `updates:` | `Hash` | **必填** | **`by_key`** 按名称合并。多个 feature 可以添加不同条目。主机按同名整条覆盖，或沿用原键的拼写和类型以 `nil` 撤回。至少需要一条活动配置。 |
-| `package:` | `String \| nil` | `"ddns-go"` | 接受安装自 AUR 的 `"ddns-go"`。传 `nil` 跳过包声明，目标机须另行提供兼容的 `/usr/bin/ddns-go`、非 root 的 `ddns-go.service`、`ddns-go` 组和 `/usr/bin/jq`。 |
+| `package:` | `String \| nil` | `"ddns-go"` | 接受安装自 AUR 的 `"ddns-go"`。传 `nil` 跳过包声明，目标机须另行提供兼容的 `/usr/bin/ddns-go`、`ddns-go.service` 及其实际使用的账号和组，并提供 `/usr/bin/jq`。 |
 | `extra_config:` | `Hash` | `{}` | **`by_key`** 仅开放 ddns-go 原生 `lang` 字段，值为语言标签字符串，例如 `"zh"`。同键 `nil` 撤回继承项。通过 `json_content` 合并到原生配置。 |
 
 ### 更新条目
@@ -60,7 +60,7 @@ use_module "network/ddns-go", updates: {
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | AUR 包 `ddns-go` 与官方包 `jq` | — | `package:` 非 `nil` | 提供程序、非 root 单元和离线校验器。参考包为 `ddns-go 6.18.2-1`。 |
-| `/etc/ddns-go/config.yml` | `root:ddns-go`，`0640`（上游 `tmpfiles.d` 可能重置为 `0664`） | 始终声明 | JSON 格式（YAML 1.2 子集）的原生配置，含目标端解密的 Token 与 `notallowwanaccess: true`。 |
+| `/etc/ddns-go/config.yml` | 继承目标机属性 | 始终声明 | 原生配置采用 JSON 格式（YAML 1.2 子集），关联选定的 AUR 包及 `ddns-go.service`，含目标端解密的 Token 与 `notallowwanaccess: true`。 |
 | `ddns-go.service` | AUR 包提供的 `ddns-go` 账号 | 始终启用 | 直接沿用包单元开机自启并运行；通过 `try_restart_on:` 监听配置内容变更后自动执行 `systemctl try-restart`。 |
 
 <!-- #endregion resources -->
@@ -71,13 +71,13 @@ use_module "network/ddns-go", updates: {
 
 - **发起端**。Ruby 校验域名、来源、时间值、合并冲突及敏感项路径，使用 Core DSL 生成确定性配置。构建保持 `reusable: true`。
 - **落盘前**。ddns-go 无离线校验参数。目标端使用 `jq` 检查最终结构、启用的地址族及 Bearer Token 字符串，并限制配置文件不超过 1 MiB。解密时按 JSON 字符串转义并移除尾随 CR/LF。失败时旧文件继续保留，本次不生成备份。Token 的权限和实际 DNS 更新须在运行时核验。
-- **服务启动**。模块不再生成 `ddns-go.service.d` drop-in，完全沿用 AUR 软件包自带的 `ddns-go.service` 读取 `/etc/ddns-go/config.yml`（同步间隔、Web 监听与 `EnvironmentFile` 等均沿用包单元默认行为）。配置文件内固定写入 `notallowwanaccess: true` 拒绝外网访问 Web UI。模块写入时设置 `root:ddns-go`、`0640`；AUR 默认配置目录可由服务组写入，且其 `tmpfiles.d` 可能将 `/etc/ddns-go/config.yml` 权限重置为 `0664`，用户已确认接受此行为。传 `package: nil` 时由目标机提供兼容的 `ddns-go.service`（须具备 `ddns-go` 组读权限）。
+- **服务启动**。模块不再生成 `ddns-go.service.d` drop-in，完全沿用 AUR 软件包自带的 `ddns-go.service` 读取 `/etc/ddns-go/config.yml`（同步间隔、Web 监听与 `EnvironmentFile` 等均沿用包单元默认行为）。配置文件内固定写入 `notallowwanaccess: true` 拒绝外网访问 Web UI。AUR 包使用 `tmpfiles.d` 生成配置，当前规则设置 `root:ddns-go` 和 `0664`，允许其他本机用户读取文件。首次接管时应用继承实际属性。
 - **应用与诊断**。敏感预览和落盘校验输出隐藏明文。运行期日志与诊断沿用包单元默认行为，可通过 systemd 查看服务状态与日志，并在 Cloudflare 核对记录实际地址。
 - Arch LiveCD 安装时仍用 jq 校验暂存配置并持久化服务设置。重启动作记为跳过，服务开机读取配置。
 
 <!-- #endregion validation -->
 
-[落盘前校验](../target.md#writes) · [AUR 服务单元](https://raw.githubusercontent.com/archlinux/aur/ddns-go/ddns-go.service) · [Cloudflare API](https://developers.cloudflare.com/api/dns/records/)
+[落盘前校验](../target.md#writes) · [AUR 服务单元](https://raw.githubusercontent.com/archlinux/aur/ddns-go/ddns-go.service) · [AUR tmpfiles 规则](https://github.com/archlinux/aur/blob/ddns-go/ddns-go.tmpfiles) · [Cloudflare API](https://developers.cloudflare.com/api/dns/records/)
 
 ## 安全边界、备份与撤回
 
