@@ -28,12 +28,78 @@ impl Color {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum IconMode {
+    #[default]
+    Auto,
+    Unicode,
+    Emoji,
+    Ascii,
+    Never,
+}
+
+impl IconMode {
+    fn resolve(self, terminal: bool, term: Option<&OsStr>) -> Self {
+        match self {
+            Self::Auto if terminal && term != Some(OsStr::new("dumb")) => Self::Unicode,
+            Self::Auto => Self::Never,
+            explicit => explicit,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum HeadingIcon {
+    Host,
+    Build,
+    Check,
+    Doctor,
+    Package,
+    Account,
+    Resource,
+    Disk,
+    Service,
+    Environment,
+    Action,
+    Attention,
+    Secrets,
+    Summary,
+}
+
+impl HeadingIcon {
+    fn prefix(self, mode: IconMode) -> Option<&'static str> {
+        let (unicode, emoji, ascii) = match self {
+            Self::Host => ("◇", "🖥️", "[HOST]"),
+            Self::Build => ("▪", "📦", "[BUILD]"),
+            Self::Check => ("▪", "🔍", "[CHECK]"),
+            Self::Doctor => ("▪", "🩺", "[DOCTOR]"),
+            Self::Package => ("▪", "📦", "[PKG]"),
+            Self::Account => ("▪", "👤", "[USER]"),
+            Self::Resource => ("▪", "📄", "[FILE]"),
+            Self::Disk => ("▪", "💾", "[DISK]"),
+            Self::Service => ("▪", "⚙️", "[SVC]"),
+            Self::Environment => ("▪", "🌐", "[ENV]"),
+            Self::Action => ("▪", "🔧", "[ACTION]"),
+            Self::Attention => ("▪", "⚠️", "[NOTE]"),
+            Self::Secrets => ("▪", "🔐", "[SECRET]"),
+            Self::Summary => ("◇", "📋", "[SUMMARY]"),
+        };
+        match mode {
+            IconMode::Unicode => Some(unicode),
+            IconMode::Emoji => Some(emoji),
+            IconMode::Ascii => Some(ascii),
+            IconMode::Auto | IconMode::Never => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Output {
     pub(crate) terminal: bool,
     pub(crate) color: bool,
     pub(crate) width: usize,
     pub(crate) verbose: bool,
+    pub(crate) icons: IconMode,
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +141,29 @@ impl Output {
             color: color.enabled(terminal, env::var_os("NO_COLOR"), env::var_os("TERM")),
             width,
             verbose,
+            icons: IconMode::Never,
+        }
+    }
+
+    pub(crate) fn with_icons(mut self, mode: IconMode) -> Self {
+        self.icons = mode.resolve(self.terminal, env::var_os("TERM").as_deref());
+        self
+    }
+
+    pub(crate) fn wire_icons(self) -> Option<String> {
+        let mode = match self.icons {
+            IconMode::Unicode => "unicode",
+            IconMode::Emoji => "emoji",
+            IconMode::Ascii => "ascii",
+            IconMode::Auto | IconMode::Never => return None,
+        };
+        Some(mode.to_owned())
+    }
+
+    pub(crate) fn heading(self, icon: HeadingIcon, text: impl Display) -> String {
+        match icon.prefix(self.icons) {
+            Some(prefix) => self.paint(Tone::Title, format!("{prefix} {text}")),
+            None => self.paint(Tone::Title, text),
         }
     }
 
@@ -107,12 +196,16 @@ impl Output {
         let title = format!("主机 {}", clean(host));
         let label = clean(label);
         if label.is_empty() {
-            writeln!(out, "{}", self.paint(Tone::Title, format!("{title}:")))
+            writeln!(
+                out,
+                "{}",
+                self.heading(HeadingIcon::Host, format!("{title}:"))
+            )
         } else {
             writeln!(
                 out,
                 "{} {}",
-                self.paint(Tone::Title, title),
+                self.heading(HeadingIcon::Host, title),
                 self.paint(Tone::Muted, format!("· {label}"))
             )
         }

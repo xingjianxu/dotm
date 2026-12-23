@@ -51,10 +51,12 @@ dotm installer write-image --image <镜像路径> --ssh <目标> --device <整�
 ## 核心部署命令：`plan`、`apply`、`build`
 
 ```bash
-dotm build [--host <名称> ...] [--json] [--color auto|always|never]
+dotm build [--host <名称> ...] [--json] [--color auto|always|never] [--icons <模式>]
 dotm plan  [--host <名称> ...] [--json] [--verbose] [--color auto|always|never]
+           [--icons <模式>]
            [--bundle <SHA-256或路径> [--strict-bundle]]
 dotm apply [--host <名称> ...] [--json] [--verbose] [--color auto|always|never]
+           [--icons <模式>]
            [--bundle <SHA-256或路径> [--strict-bundle]]
 ```
 
@@ -72,24 +74,29 @@ dotm apply [--host <名称> ...] [--json] [--verbose] [--color auto|always|never
 | `--json` | 将无色机器结果写入标准输出，适合脚本和 CI。诊断仍写入标准错误。 |
 | `--verbose` | 为 `plan` 和 `apply` 的文本报告展开未变资源、差异详情和声明来源。 |
 | `--color <模式>` | 控制文本报告的颜色，可选 `auto`（默认）、`always`、`never`。 |
+| `--icons <模式>` | 选择文本报告的标题图标。取值为 `auto`、`unicode`、`emoji`、`ascii` 或 `never`。 |
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
 | `--bundle -` | 内部传输协议入口：目标端从标准输入读取控制帧和配置包字节流。常规 SSH 和本机提权部署会自动使用，无需手动调用。 |
 
-### 颜色与输出模式 {#report-output}
+### 颜色、图标与输出模式 {#report-output}
 
 `plan`、`apply`、`build`、`ports` 列表、`diff` 和 `pull` 会在终端中自动启用彩色中文输出，用符号和颜色标明变更类型、执行状态以及 `错误:` / `警告:` 诊断。窄终端会简化排版并保留完整路径。
 
 用 `--color never` 关闭颜色，或用非空的 `NO_COLOR` 环境变量关闭自动着色。自动模式在 `TERM=dumb` 或输出重定向时也关闭颜色。`--color always` 可为文本报告强制着色，例如将报告传给支持 ANSI 的分页器。
 
+`plan`、`apply`、`build`、`check`、`doctor` 和 `status` 支持 `--icons`。默认 `auto` 在标准输出连接终端且 `TERM` 不是 `dumb` 时显示 Unicode 图标。可用 `--icons emoji`、`--icons unicode` 或 `--icons ascii` 显式选择图标风格，用 `--icons never` 隐藏标题图标。图标与颜色可独立设置，资源变更和执行状态仍用原有符号或文字标识。
+
 ```bash
-dotm plan --host lab --verbose
-dotm plan --host lab --color never > plan.txt
+dotm plan --host lab --verbose --icons emoji
+dotm plan --host lab --color never --icons never > plan.txt
 dotm plan --host lab --json > plan.json
 dotm build --host lab --host workstation --json > bundles.jsonl
 ```
 
-脚本建议显式使用 `--json`。JSON 输出不受 `--color` 和 `--verbose` 影响。`build` 重定向时依旧输出逐行 JSON，即使指定了 `--color always`。
+脚本建议显式使用 `--json`。JSON 输出不受 `--color`、`--icons` 或 `--verbose` 影响。`build` 重定向时仍输出逐行 JSON。
+
+本机使用特权服务时，请从同一版本的 Arch 包运行客户端和守护进程。若新客户端的 `plan` 或 `apply` 图标请求被本机旧守护进程拒绝，可以暂用 `--icons never`。
 
 ## 查询内置配置单元 {#builtin}
 
@@ -111,7 +118,7 @@ dotm builtin info builtin/base
 ## 离线检查配置工作区 {#check}
 
 ```text
-dotm check [--host <名称> ...] [--build] [--strict] [--json] [--color auto|always|never]
+dotm check [--host <名称> ...] [--build] [--strict] [--json] [--color auto|always|never] [--icons <模式>]
 ```
 
 `dotm check` 检查工作区结构、主机 Ruby 声明、可离线判定的冲突和 age 密文格式。默认按名称检查所有逻辑主机。可重复传入 `--host`，只对所选的主机求值。全仓库检查会列出未被任何主机引用的密文。检查头部可确认格式和收件人类型，实际收件人归属未经验证。
@@ -141,7 +148,7 @@ dotm doctor --host lab --host workstation --strict --json
 
 `doctor` 检查发起端工具和配置，以及目标端权限、状态库、套接字、密钥和 Arch 软件包环境。存在工作区时还会检查工作区公钥，作为部署密钥的对照依据。纯目标机可以直接运行；缺少 Ruby 在没有工作区时只产生警告。
 
-两条命令在省略 `--host` 时检查本机，显式指定时用 OpenSSH 别名或 IP 检查远程机器。远程查询为非交互模式，需预先完成 SSH 认证。支持 `--json` 和 `--color auto|always|never`。`doctor --strict` 会在存在警告时返回非零退出码。 [CLI 与 JSON 规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/cli.md#status-doctor)
+两条命令在省略 `--host` 时检查本机，显式指定时用 OpenSSH 别名或 IP 检查远程机器。远程查询为非交互模式，需预先完成 SSH 认证。支持 `--json`、`--color` 和 `--icons`。`doctor --strict` 会在存在警告时返回非零退出码。 [颜色、图标与输出模式](#report-output) [CLI 与 JSON 规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/cli.md#status-doctor)
 
 ## 查询主机端口 {#ports}
 
@@ -336,6 +343,7 @@ Fish 提供以下补全。
 - 所有子命令、选项和本地文件路径。
 - `--host` 和 `dotm config set host` 从 dotm 选中的工作区读取主机名候选，包括安装器部署的 `/etc/dotm`。
 - `plan`、`apply`、`build` 和 `ports` 列表会补全 `--color` 和颜色模式。`plan` 和 `apply` 也补全 `--verbose`。
+- `plan`、`apply`、`build`、`check`、`doctor` 和 `status` 会补全 `--icons` 和五种图标模式。
 - `dotm builtin` 补全 `list`、`info`、筛选选项和内置名称。
 - `dotm ports` 会补全 `get`。列表查询可重复补全 `--host`，`--json` 只补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会运行 Ruby。
 - `dotm disk` 补全 `generate` 和 `prepare-packages`，提供逻辑主机名、离线包目录、Arch 基线目录和输出路径的候选。

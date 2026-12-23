@@ -76,6 +76,7 @@ impl Target {
             color,
             verbose,
             output_width,
+            icons: if json { None } else { output.wire_icons() },
             host_probe: probe,
             withdrawal_preflight,
         })?;

@@ -158,7 +158,7 @@ function __dotm_seen
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
             if test "$words[2]" = pull; and test "$word" = --secret
                 contains -- "$word" $argv; and return 0
-            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --mirror --device --image --ssh --compression --aur-user -m --message --kind --scope --filter
+            else if contains -- "$word" --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --icons --mirror --device --image --ssh --compression --aur-user -m --message --kind --scope --filter
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -398,6 +398,7 @@ __dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dot
 complete -c __dotm_completion_context -n '__dotm_command plan apply; and __dotm_seen value-of:--bundle; and not __dotm_options' -a '(__dotm_bundle_stdin)'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check ports diff pull; and not __dotm_seen --json' -l json -d 'Print JSON'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check ports; and not __dotm_action ports get; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check doctor status; and not __dotm_seen --icons' -l icons -x -a 'auto unicode emoji ascii never' -d 'Control report heading icons'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --verbose' -l verbose -d 'Show unchanged items and declaration sources'
 
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command diff pull; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'

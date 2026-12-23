@@ -90,7 +90,7 @@ expect_candidates 'dotm ' apply build builtin check config decrypt diff disk doc
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm p' plan ports pull
 expect_candidates 'dotm p --'
-expect_candidates 'dotm pl --' --bundle --color --help --host --json --verbose
+expect_candidates 'dotm pl --' --bundle --color --help --host --icons --json --verbose
 expect_candidates 'dotm pl --h' --help --host
 reject_candidate 'dotm pl --h ' lab
 expect_candidates 'dotm po ' get
@@ -102,7 +102,7 @@ expect_candidates 'dotm pl --co au' auto
 expect_candidates 'dotm pl --co=au' --co=auto
 expect_candidates 'dotm ins bu --'
 expect_candidates 'dotm ins build --' --help --host --identity --mirror --no-identities --offline --output
-expect_candidates 'dotm build --' --color --help --host --json
+expect_candidates 'dotm build --' --color --help --host --icons --json
 expect_candidates 'dotm disk ' generate prepare-packages provision
 expect_candidates 'dotm disk --' --help
 expect_candidates 'dotm disk generate --' --arch-packages --help --host --output
@@ -155,12 +155,12 @@ reject_candidate 'dotm installer write-image --yes --' --plan
 for command in plan apply diff pull import; do
     reject_candidate "dotm $command --" --sudo
 done
-expect_candidates 'dotm plan --' --bundle --color --help --host --json --verbose
-expect_candidates 'dotm st --' --color --help --history --host --json --no-workspace --verbose
-expect_candidates 'dotm status --history 2 --' --color --host --json --no-workspace --verbose
+expect_candidates 'dotm plan --' --bundle --color --help --host --icons --json --verbose
+expect_candidates 'dotm st --' --color --help --history --host --icons --json --no-workspace --verbose
+expect_candidates 'dotm status --history 2 --' --color --host --icons --json --no-workspace --verbose
 require_candidate 'dotm status --history --' --verbose
 expect_candidates 'dotm status --host lab --host ' lab lab-link lab-nested
-expect_candidates 'dotm do --' --color --help --host --json --strict
+expect_candidates 'dotm do --' --color --help --host --icons --json --strict
 expect_candidates 'dotm doctor --host=la' --host=lab --host=lab-link --host=lab-nested
 reject_candidate 'dotm doctor --strict --' --strict
 expect_candidates 'dotm diff --' --help --host --json
@@ -188,13 +188,21 @@ expect_candidates 'dotm ports get --host lab --' --json
 expect_candidates 'dotm ports get --json --' --host
 expect_candidates 'dotm ports get --host --json --' --json
 expect_candidates 'dotm ports get --host lab --json --'
-expect_candidates 'dotm apply --host lab --' --bundle --color --host --json --verbose
-expect_candidates 'dotm plan --bundle - --' --color --json --verbose
+expect_candidates 'dotm apply --host lab --' --bundle --color --host --icons --json --verbose
+expect_candidates 'dotm plan --bundle - --' --color --icons --json --verbose
 for command in build plan apply ports; do
     expect_candidates "dotm $command --color " always auto never
     expect_candidates "dotm $command --color=au" --color=auto
     reject_candidate "dotm $command --color auto --" --color
 done
+for command in plan apply build check doctor status; do
+    expect_candidates "dotm $command --icons " ascii auto emoji never unicode
+    expect_candidates "dotm $command --icons=em" --icons=emoji
+    reject_candidate "dotm $command --icons emoji --" --icons
+done
+expect_candidates 'dotm pl --ic un' unicode
+expect_candidates 'dotm pl --ic=as' --ic=ascii
+reject_candidate 'dotm plan --icons=emoji --' --icons
 reject_candidate 'dotm build --json --' --json
 reject_candidate 'dotm apply --verbose --' --verbose
 require_candidate 'dotm plan --json --' --verbose
@@ -208,7 +216,7 @@ expect_candidates 'dotm buil --host=la'
 expect_candidates 'dotm build --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
 expect_candidates 'dotm ports --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
 expect_candidates 'dotm ports get --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
-expect_candidates 'dotm check --' --build --color --help --host --json --strict
+expect_candidates 'dotm check --' --build --color --help --host --icons --json --strict
 expect_candidates 'dotm ch --ho la' lab lab-link lab-nested 'lab spaced'
 require_candidate 'dotm check --host lab --host -d' -dash
 reject_candidate 'dotm check --host ' broken

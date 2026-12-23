@@ -12,7 +12,7 @@ use dotm::target::inspect::{Check, CheckStatus, InspectMode, InspectRequest, Ins
 use serde::Serialize;
 
 use crate::inspect_cli::{self, Options, ProbeError, TargetResult};
-use crate::output::{Output, Tone, clean};
+use crate::output::{HeadingIcon, Output, Tone, clean};
 
 #[derive(Args)]
 pub(super) struct DoctorArgs {
@@ -81,8 +81,8 @@ pub(super) fn run(args: DoctorArgs) -> io::Result<u8> {
     if args.options.json {
         inspect_cli::write_json(&mut out, &report)?;
     } else {
-        let ui = Output::new(args.options.color, false);
-        writeln!(out, "{}", ui.paint(Tone::Title, "发起端"))?;
+        let ui = Output::new(args.options.color, false).with_icons(args.options.icons);
+        writeln!(out, "{}", ui.heading(HeadingIcon::Doctor, "发起端"))?;
         write_checks(&mut out, ui, &report.initiator)?;
         for host in report.hosts {
             writeln!(out)?;
@@ -400,7 +400,7 @@ fn write_checks(out: &mut impl Write, ui: Output, checks: &[Check]) -> io::Resul
         writeln!(
             out,
             "  {} {}  {}",
-            ui.paint(tone, label),
+            ui.paint_bold(tone, label),
             clean(&check.id),
             clean(&check.summary)
         )?;

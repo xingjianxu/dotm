@@ -108,10 +108,15 @@ fn build_preserves_jsonl_and_renders_bundle_path_and_digest_in_the_terminal() {
     assert!(String::from_utf8_lossy(&redirected.stderr).contains("broken configuration"));
 
     let redirected_path = root.join("build.jsonl");
-    let output = dotm(root, &["build", "--color", "always", "--host", "lab"])
-        .stdout(File::create(&redirected_path).unwrap())
-        .output()
-        .unwrap();
+    let output = dotm(
+        root,
+        &[
+            "build", "--color", "always", "--icons", "emoji", "--host", "lab",
+        ],
+    )
+    .stdout(File::create(&redirected_path).unwrap())
+    .output()
+    .unwrap();
     assert!(output.status.success(), "{output:?}");
     let file_output = fs::read_to_string(redirected_path).unwrap();
     assert!(!file_output.contains('\x1b'), "{file_output}");
@@ -126,6 +131,9 @@ fn build_preserves_jsonl_and_renders_bundle_path_and_digest_in_the_terminal() {
         let output = run_with_terminal(dotm(root, &args), width);
         assert!(output.status.success(), "{output:?}");
         assert!(has_color(&output), "{output:?}");
+        let plain = console::strip_ansi_codes(stdout(&output));
+        assert!(plain.contains("▪ 主机 lab"), "{plain}");
+        assert!(stdout(&output).contains("\x1b[1m▪ 主机 lab"), "{output:?}");
         assert!(stdout(&output).contains(reports[1]["sha256"].as_str().unwrap()));
         assert!(stdout(&output).contains(reports[1]["path"].as_str().unwrap()));
     }
@@ -133,13 +141,92 @@ fn build_preserves_jsonl_and_renders_bundle_path_and_digest_in_the_terminal() {
     let output = run_with_terminal(
         dotm(
             root,
-            &["build", "--json", "--color", "always", "--host", "lab"],
+            &[
+                "build", "--json", "--color", "always", "--icons", "emoji", "--host", "lab",
+            ],
         ),
         80,
     );
     assert!(output.status.success(), "{output:?}");
     assert!(!has_color(&output), "{output:?}");
     assert_eq!(json_lines(&output), reports[1..]);
+}
+
+#[test]
+fn terminal_icons_are_independent_of_ansi_styling() {
+    let workspace = workspace();
+    let root = workspace.path();
+    let args = ["build", "--host", "lab"];
+
+    let mut no_color = dotm(root, &args);
+    no_color.env("NO_COLOR", "1");
+    let output = run_with_terminal(no_color, 80);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!has_color(&output), "{output:?}");
+    assert!(stdout(&output).contains("▪ 主机 lab"), "{output:?}");
+
+    let mut dumb = dotm(root, &args);
+    dumb.env("TERM", "dumb");
+    let output = run_with_terminal(dumb, 40);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!has_color(&output), "{output:?}");
+    assert!(stdout(&output).contains("✓ 主机 lab"), "{output:?}");
+
+    for (mode, expected) in [
+        ("emoji", "✓ 📦 主机 lab"),
+        ("unicode", "✓ ▪ 主机 lab"),
+        ("ascii", "✓ [BUILD] 主机 lab"),
+        ("never", "✓ 主机 lab"),
+    ] {
+        let output = run_with_terminal(
+            dotm(
+                root,
+                &[
+                    "build", "--host", "lab", "--color", "never", "--icons", mode,
+                ],
+            ),
+            40,
+        );
+        assert!(output.status.success(), "{mode}: {output:?}");
+        assert!(!has_color(&output), "{mode}: {output:?}");
+        assert!(stdout(&output).starts_with(expected), "{mode}: {output:?}");
+    }
+}
+
+#[test]
+fn inspection_and_workspace_check_apply_icons_only_to_text() {
+    let workspace = workspace();
+    let root = workspace.path();
+    let ssh = root.join("ssh");
+    fs::write(&ssh, "#!/bin/sh\ncat > /dev/null\nexit 255\n").unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    for (command, title, marker) in [
+        ("check", "工作区检查", "🔍"),
+        ("doctor", "发起端", "🩺"),
+        ("status", "主机 lab", "🖥️"),
+    ] {
+        let output = run(root, &[command, "--host", "lab"]);
+        assert!(stdout(&output).contains(title), "{command}: {output:?}");
+        assert!(!stdout(&output).contains(marker), "{command}: {output:?}");
+
+        let styled = run(root, &[command, "--host", "lab", "--icons", "emoji"]);
+        assert_eq!(styled.status, output.status, "{command}: {styled:?}");
+        let heading = format!("{marker} {title}");
+        assert!(stdout(&styled).contains(&heading), "{command}: {styled:?}");
+        assert!(!has_color(&styled), "{command}: {styled:?}");
+
+        let json = run(
+            root,
+            &[
+                command, "--host", "lab", "--json", "--icons", "emoji", "--color", "always",
+            ],
+        );
+        assert_eq!(json.status, output.status, "{command}: {json:?}");
+        assert_eq!(json_lines(&json)[0]["command"], command);
+        assert!(!stdout(&json).contains(marker), "{command}: {json:?}");
+        assert!(!has_color(&json), "{command}: {json:?}");
+    }
 }
 
 #[test]
@@ -255,10 +342,33 @@ fn malformed_output_options_stop_before_building_or_connecting() {
             );
         }
     }
+
+    let ssh = root.join("ssh");
+    fs::write(&ssh, "#!/bin/sh\n: > ssh-called\nexit 90\n").unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    for command in ["plan", "apply", "build", "check", "doctor", "status"] {
+        for flags in [
+            &["--icons"][..],
+            &["--icons", "rainbow"],
+            &["--icons", "ascii", "--icons", "never"],
+        ] {
+            let args = [command, "--host", "lab"]
+                .into_iter()
+                .chain(flags.iter().copied())
+                .collect::<Vec<_>>();
+            let output = run(root, &args);
+            assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
+            assert!(output.stdout.is_empty(), "{args:?} {output:?}");
+        }
+    }
+    assert!(!root.join("ssh-called").exists());
+
     for args in [
         &["plan", "--host", "lab", "--verbose", "--verbose"][..],
         &["apply", "--host", "lab", "--verbose", "--verbose"],
         &["ports", "get", "sshd", "--host", "lab", "--color", "never"],
+        &["ports", "--host", "lab", "--icons", "emoji"],
+        &["ports", "get", "sshd", "--host", "lab", "--icons", "emoji"],
     ] {
         let output = run(root, args);
         assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
@@ -359,6 +469,27 @@ puts File.read("#{host}.reply")
     assert!(text.contains("features/source.rb:4"), "{text}");
     assert!(!text.contains("无变更"), "{text}");
 
+    let decorated = run(
+        root,
+        &[
+            "plan", "--host", "lab", "--color", "never", "--icons", "ascii",
+        ],
+    );
+    assert!(decorated.status.success(), "{decorated:?}");
+    let text = stdout(&decorated);
+    assert!(text.contains("[HOST] 主机 lab"), "{text}");
+    assert!(text.contains("[FILE] 资源"), "{text}");
+    assert!(text.contains(&format!("+ {very_long_path}")), "{text}");
+    assert!(!has_color(&decorated), "{text}");
+
+    for width in [40, 120] {
+        let output = run_with_terminal(dotm(root, &["plan", "--host", "lab"]), width);
+        assert!(output.status.success(), "{output:?}");
+        let text = console::strip_ansi_codes(stdout(&output));
+        assert!(text.contains("◇ 主机 lab"), "{text}");
+        assert!(text.contains(&format!("+ {very_long_path}")), "{text}");
+    }
+
     let output = run(root, &["plan", "--host", "lab", "--json"]);
     let decorated = run(
         root,
@@ -370,6 +501,8 @@ puts File.read("#{host}.reply")
             "--verbose",
             "--color",
             "always",
+            "--icons",
+            "emoji",
         ],
     );
     assert_eq!(decorated.status, output.status);

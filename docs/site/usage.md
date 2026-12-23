@@ -253,7 +253,7 @@ dotm apply --host lab --host workstation
 - **并发控制**：一次指定多个 `--host` 时，dotm 默认最多同时处理 4 台主机，并按你传入的顺序汇总结果。想改成逐台串行执行，可以运行 `dotm config set jobs 1`。
 - **远程首次绑定**：远程主机首次 `apply` 通过预检后，会自动绑定你在 `--host` 里指定的逻辑主机名。
 
-用 `--verbose` 展开计划中的资源和声明来源。批量任务的脚本可用 `--json` 读取每台主机的结果，并用进程退出码判断整批是否成功。 [颜色与输出模式](./cli.md#report-output)
+用 `--verbose` 展开计划中的资源和声明来源。可用 `--icons emoji` 显示 Emoji 标题图标。批量任务的脚本可用 `--json` 读取每台主机的结果，并用进程退出码判断整批是否成功。 [颜色、图标与输出模式](./cli.md#report-output)
 
 ## 查看部署状态和检查环境
 

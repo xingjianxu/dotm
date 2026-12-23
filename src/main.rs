@@ -25,8 +25,8 @@ mod secret_cli;
 mod status_cli;
 mod sync_cli;
 
-use cli::{Cli, Command, ConfigCommand, EnvCommand, HostListArgs};
-use output::{Color, Output, Tone, clean, eprint_error, pad_right};
+use cli::{Cli, Command, ConfigCommand, EnvCommand, HostListArgs, HostReportArgs};
+use output::{Color, HeadingIcon, Output, Tone, clean, eprint_error, pad_right};
 
 fn run() -> io::Result<u8> {
     let arguments: Vec<_> = env::args_os().collect();
@@ -133,13 +133,16 @@ fn reload_daemon() -> io::Result<u8> {
 }
 
 fn run_build(
-    HostListArgs {
-        mut hosts,
-        json,
-        color,
-    }: HostListArgs,
+    HostReportArgs {
+        list: HostListArgs {
+            mut hosts,
+            json,
+            color,
+        },
+        icons,
+    }: HostReportArgs,
 ) -> io::Result<u8> {
-    let ui = Output::new(color, false);
+    let ui = Output::new(color, false).with_icons(icons);
     // build originally emitted JSON Lines unconditionally. Keep that stream for scripts.
     let json = json || !ui.terminal;
     let (workspace, local_host) = match prepare_build(hosts.is_empty()) {
@@ -185,8 +188,8 @@ fn write_build_result(stdout: &mut impl Write, ui: Output, info: &BundleInfo) ->
     writeln!(
         stdout,
         "{} {} {}",
-        ui.paint(Tone::Good, "✓"),
-        ui.paint(Tone::Title, format!("主机 {}", clean(&info.host))),
+        ui.paint_bold(Tone::Good, "✓"),
+        ui.heading(HeadingIcon::Build, format!("主机 {}", clean(&info.host))),
         ui.paint(Tone::Muted, "· 构建完成"),
     )?;
     for (label, value) in [

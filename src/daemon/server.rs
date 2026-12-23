@@ -913,6 +913,17 @@ fn handle_target(
             args.push("--local-output-width".to_owned());
             args.push(width.to_string());
         }
+        if let Some(icons) = request.icons {
+            if !matches!(icons.as_str(), "unicode" | "emoji" | "ascii") {
+                return send_error(
+                    &mut stream,
+                    ErrorKindWire::InvalidInput,
+                    format!("invalid icon mode {icons:?}"),
+                );
+            }
+            args.push("--icons".to_owned());
+            args.push(icons);
+        }
     }
     if request.host_probe {
         args.push("--local-host-probe".to_owned());

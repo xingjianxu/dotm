@@ -136,6 +136,8 @@ pub struct TargetRequest {
     pub verbose: bool,
     #[serde(default)]
     pub output_width: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icons: Option<String>,
     #[serde(default)]
     pub host_probe: bool,
     #[serde(default)]

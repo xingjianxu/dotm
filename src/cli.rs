@@ -8,7 +8,7 @@ use clap::parser::ValueSource;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use dotm::target::inspect::InspectMode;
 
-use crate::output::{self, Color, Output, Tone};
+use crate::output::{self, Color, IconMode, Output, Tone};
 use crate::{
     builtin_cli, check_cli, completion_cli, disk_cli, doctor_cli, import_cli, init_cli,
     install_cli, key_cli, plan_cli, ports_cli, repo_cli, secret_cli, status_cli, sync_cli,
@@ -32,7 +32,7 @@ pub(super) struct Cli {
 #[derive(Subcommand)]
 pub(super) enum Command {
     /// 在本地离线构建配置包
-    Build(HostListArgs),
+    Build(HostReportArgs),
     /// 查看内置 module 与 feature
     #[command(subcommand)]
     Builtin(builtin_cli::BuiltinCommand),
@@ -131,6 +131,15 @@ pub(super) struct HostListArgs {
     /// 设置终端输出颜色
     #[arg(long, value_enum, default_value = "auto")]
     pub color: Color,
+}
+
+#[derive(Args)]
+pub(super) struct HostReportArgs {
+    #[command(flatten)]
+    pub list: HostListArgs,
+    /// 设置文本报告的标题图标
+    #[arg(long, value_enum, default_value = "auto")]
+    pub icons: IconMode,
 }
 
 #[derive(Subcommand)]

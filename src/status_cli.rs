@@ -136,7 +136,7 @@ pub(super) fn run(args: StatusArgs) -> io::Result<u8> {
     if args.options.json {
         inspect_cli::write_json(&mut out, &report)?;
     } else {
-        let ui = Output::new(args.options.color, args.verbose);
+        let ui = Output::new(args.options.color, args.verbose).with_icons(args.options.icons);
         if let Some(error) = report.workspace_error {
             writeln!(out, "{}", ui.paint(Tone::Warn, error))?;
         }
