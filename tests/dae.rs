@@ -84,6 +84,20 @@ fn config(declarations: &[Declaration]) -> (String, Vec<&str>) {
     (String::from_utf8(contents).unwrap(), secrets)
 }
 
+const DEFAULT_TRAFFIC_RULES: &str = r#"routing {
+    pname(NetworkManager, ssh, sshd, sshd-session, sshd-auth) -> direct
+    l4proto(tcp) && sport(22) -> direct
+    l4proto(tcp) && dport(22) -> direct
+    dip(0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32) -> direct
+    dip('::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8') -> direct
+"#;
+
+fn traffic_routing(text: &str) -> &str {
+    let start = text.find("\nrouting {\n").unwrap() + 1;
+    let end = text[start..].find("\n}").unwrap() + 2;
+    &text[start..start + end]
+}
+
 fn has_line(text: &str, expected: &str) {
     assert!(
         text.lines().any(|line| line.trim() == expected),
@@ -265,6 +279,10 @@ fn defaults_register_the_port_and_declare_the_sensitive_system_service() {
     ] {
         has_line(&text, line);
     }
+    assert_eq!(
+        traffic_routing(&text),
+        format!("{DEFAULT_TRAFFIC_RULES}    fallback: proxy\n}}")
+    );
     assert!(!text.contains("lan_interface:"));
     assert!(!text.contains("allow_insecure: true"));
     assert!(!text.contains("dns {"));
@@ -289,13 +307,13 @@ fn renders_canonical_domain_rules_after_direct_management_and_local_traffic() {
     let first = module(
         workspace.path(),
         &format!(
-            "{NODE}, direct_domains: ['Zebra.example', 'Alpha.Example', 'alpha.example'], proxy_domains: 'Proxy.EXAMPLE', fallback: :direct"
+            "{NODE}, direct: {{ domains: ['Zebra.example', 'Alpha.Example', 'alpha.example'] }}, proxy: {{ domains: 'Proxy.EXAMPLE' }}, fallback: :direct"
         ),
     );
     let second = module(
         workspace.path(),
         &format!(
-            "fallback: :direct, proxy_domains: ['proxy.example'], direct_domains: ['alpha.example', 'zebra.example'], {NODE}"
+            "fallback: :direct, proxy: {{ domains: ['proxy.example'] }}, direct: {{ domains: ['alpha.example', 'zebra.example'] }}, {NODE}"
         ),
     );
     let (text, secrets) = config(&first.declarations);
@@ -303,40 +321,273 @@ fn renders_canonical_domain_rules_after_direct_management_and_local_traffic() {
     assert_eq!(text, other);
     assert_eq!(secrets, other_secrets);
 
-    let routing = text.split_once("routing {").unwrap().1;
-    let first_domain = routing.find("domain(").unwrap();
-    let guard_rules = &routing[..first_domain];
-    for subnet in [
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "224.0.0.0/4",
-        "fc00::/7",
-        "ff00::/8",
+    assert_eq!(
+        traffic_routing(&text),
+        format!(
+            "{DEFAULT_TRAFFIC_RULES}{}",
+            r#"    domain(suffix: 'alpha.example', suffix: 'zebra.example') -> direct
+    domain(suffix: 'proxy.example') -> proxy
+    fallback: direct
+}"#
+        )
+    );
+    assert_geo_update_unused(&first.declarations);
+}
+
+#[test]
+fn structured_routes_are_normalized_and_ordered_after_native_rules() {
+    let workspace = TempDir::new().unwrap();
+    let first = module(
+        workspace.path(),
+        &format!(
+            r#"{NODE},
+                proxy: {{
+                    geoip: 'Telegram',
+                    geosite: ['Google', 'GITHUB', 'google'],
+                    domains: 'Service.Example'
+                }},
+                direct: {{
+                    geoip: ['Private', 'CN', 'cn'],
+                    domains: ['OFFICE.Example', 'Example', 'office.example'],
+                    geosite: 'GeoLocation-!CN'
+                }},
+                routing_rules: ["domain(suffix: 'service.example') -> must_direct", 'pname(sshd) -> direct']"#
+        ),
+    );
+    let reordered = module(
+        workspace.path(),
+        &format!(
+            r#"{NODE},
+                routing_rules: ["domain(suffix: 'service.example') -> must_direct", 'pname(sshd) -> direct'],
+                direct: {{
+                    'geosite' => ['geolocation-!cn'],
+                    'domains' => ['example', 'office.example'],
+                    'geoip' => ['cn', 'private']
+                }},
+                proxy: {{ domains: ['service.example'], geosite: ['github', 'google'], geoip: ['telegram'] }}"#
+        ),
+    );
+    let (text, secrets) = config(&first.declarations);
+    assert_eq!(config(&reordered.declarations), (text.clone(), secrets));
+    assert_eq!(
+        traffic_routing(&text),
+        r#"routing {
+    domain(suffix: 'service.example') -> must_direct
+    pname(sshd) -> direct
+    domain(suffix: 'example', suffix: 'office.example') -> direct
+    domain(suffix: 'service.example') -> proxy
+    domain(geosite:geolocation-!cn) -> direct
+    domain(geosite:github) -> proxy
+    domain(geosite:google) -> proxy
+    dip(geoip:cn) -> direct
+    dip(geoip:private) -> direct
+    dip(geoip:telegram) -> proxy
+    fallback: proxy
+}"#
+    );
+    has_line(&text, "# Geo data source: Loyalsoldier");
+}
+
+#[test]
+fn structured_child_keys_merge_as_whole_values_and_can_be_withdrawn_individually() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    put(
+        root,
+        "features/a.rb",
+        format!(
+            "{MODULE}, {NODE}, direct: {{ geoip: ['cn'] }}, proxy: {{ domains: 'api.example' }}"
+        ),
+    );
+    let office = format!("{MODULE}, direct: {{ domains: 'office.example' }}");
+    put(root, "features/b.rb", &office);
+    let feature_calls = "use_feature 'a'\nuse_feature 'b'\n";
+
+    put(
+        root,
+        HOST,
+        format!("{feature_calls}{MODULE}, direct: {{ geosite: 'cn' }}, proxy: {{}}\n"),
+    );
+    let merged = evaluate(root, "lab").unwrap();
+    let (text, _) = config(&merged.declarations);
+    for line in [
+        "domain(suffix: 'office.example') -> direct",
+        "domain(suffix: 'api.example') -> proxy",
+        "domain(geosite:cn) -> direct",
+        "dip(geoip:cn) -> direct",
     ] {
-        assert!(
-            guard_rules
-                .lines()
-                .any(|line| line.contains(subnet) && line.ends_with("-> direct")),
-            "{routing}"
+        has_line(&text, line);
+    }
+
+    put(
+        root,
+        "features/b.rb",
+        format!("{office}\n{MODULE}, direct: {{ geoip: ['cn', 'private'] }}"),
+    );
+    let error = evaluate(root, "lab").unwrap_err().to_string();
+    for expected in [
+        "conflicting parameter",
+        "direct",
+        "geoip",
+        "features/a.rb",
+        "features/b.rb",
+    ] {
+        assert!(error.contains(expected), "{error}");
+    }
+
+    put(
+        root,
+        HOST,
+        format!("{feature_calls}{MODULE}, direct: {{ geoip: ['private'] }}\n"),
+    );
+    let overridden = evaluate(root, "lab").unwrap();
+    let (text, _) = config(&overridden.declarations);
+    assert!(!text.contains("dip(geoip:cn)"));
+    has_line(&text, "dip(geoip:private) -> direct");
+    has_line(&text, "domain(suffix: 'office.example') -> direct");
+
+    put(
+        root,
+        HOST,
+        format!("{feature_calls}{MODULE}, direct: {{ geoip: nil }}\n"),
+    );
+    let withdrawn = evaluate(root, "lab").unwrap();
+    let (text, _) = config(&withdrawn.declarations);
+    assert!(!text.contains("dip(geoip:"));
+    for line in [
+        "domain(suffix: 'office.example') -> direct",
+        "domain(suffix: 'api.example') -> proxy",
+    ] {
+        has_line(&text, line);
+    }
+    assert_geo_update_unused(&withdrawn.declarations);
+}
+
+#[test]
+fn structured_routes_reject_invalid_maps_names_and_cross_outlet_conflicts() {
+    let workspace = TempDir::new().unwrap();
+    let overlong_label = "a".repeat(64);
+    let overlong_name = vec!["a".repeat(63); 4].join(".");
+    for (options, diagnostics) in [
+        ("direct: nil", &["direct"][..]),
+        ("proxy: 'google'", &["proxy"]),
+        ("direct: []", &["direct"]),
+        ("direct: { site: 'cn' }", &["direct", "site"]),
+        (
+            "proxy: { geoip: 'cn', 'geoip' => 'private' }",
+            &["proxy", "geoip"],
+        ),
+        ("direct: { domains: [] }", &["direct", "domains"]),
+        ("proxy: { domains: '' }", &["proxy", "domains"]),
+        ("direct: { geosite: ['cn', nil] }", &["direct", "geosite"]),
+        ("proxy: { geosite: :cn }", &["proxy", "geosite"]),
+        ("direct: { geoip: [false] }", &["direct", "geoip"]),
+        ("proxy: { geoip: [] }", &["proxy", "geoip"]),
+        (
+            "direct: { domains: 'bücher.example' }",
+            &["direct", "domains"],
+        ),
+        ("proxy: { domains: '*.example' }", &["proxy", "domains"]),
+        (
+            "proxy: { domains: 'bad.example) -> proxy' }",
+            &["proxy", "domains"],
+        ),
+        ("direct: { geosite: 'cn:private' }", &["direct", "geosite"]),
+        ("proxy: { geoip: 'cn) -> direct' }", &["proxy", "geoip"]),
+        (r#"direct: { geoip: "cn\nprivate" }"#, &["direct", "geoip"]),
+        ("proxy: { geosite: 'cn/private' }", &["proxy", "geosite"]),
+        ("direct: { geosite: '' }", &["direct", "geosite"]),
+        (
+            "proxy: { domains: 'Both.Example' }, direct: { domains: 'both.example' }",
+            &["direct", "proxy", "domains"],
+        ),
+        (
+            "direct: { geosite: 'CN' }, proxy: { geosite: ['cn'] }",
+            &["direct", "proxy", "geosite"],
+        ),
+        (
+            "proxy: { geoip: ['PRIVATE'] }, direct: { geoip: 'private' }",
+            &["direct", "proxy", "geoip"],
+        ),
+        (
+            &format!("direct: {{ domains: '{overlong_label}.example' }}"),
+            &["direct", "domains"],
+        ),
+        (
+            &format!("proxy: {{ domains: '{overlong_name}' }}"),
+            &["proxy", "domains"],
+        ),
+    ] {
+        put(
+            workspace.path(),
+            HOST,
+            format!("{MODULE}, {NODE}, {options}\n"),
+        );
+        let error = evaluate(workspace.path(), "lab").unwrap_err().to_string();
+        for expected in diagnostics {
+            assert!(error.contains(expected), "{options}: {error}");
+        }
+    }
+}
+
+#[test]
+fn old_domain_parameters_are_unknown_even_when_nil() {
+    let workspace = TempDir::new().unwrap();
+    for parameter in ["direct_domains", "proxy_domains"] {
+        for value in ["'office.example'", "nil"] {
+            put(
+                workspace.path(),
+                HOST,
+                format!("{MODULE}, {NODE}, {parameter}: {value}\n"),
+            );
+            let error = evaluate(workspace.path(), "lab").unwrap_err().to_string();
+            assert!(
+                error.contains("unknown") && error.contains(parameter),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn structured_geo_uses_native_or_workspace_references_without_builtin_data() {
+    let workspace = TempDir::new().unwrap();
+    put(workspace.path(), "geo/geoip.dat", GEOIP);
+    put(workspace.path(), "geo/geosite.dat", GEOSITE);
+    let geoip = geo_asset_path("geoip", GEOIP);
+    let geosite = geo_asset_path("geosite", GEOSITE);
+    for (source, ip, site) in [
+        ("nil", "geoip:test".into(), "geosite:test".into()),
+        (
+            "'geo'",
+            format!("ext:'{}:test'", geoip.trim_start_matches("/etc/dae/")),
+            format!("ext:'{}:test'", geosite.trim_start_matches("/etc/dae/")),
+        ),
+    ] {
+        let built = module(
+            workspace.path(),
+            &format!(
+                "{NODE}, geo_data: {source}, direct: {{ geoip: 'TEST' }}, proxy: {{ geosite: 'Test' }}"
+            ),
+        );
+        let entries = &built.declarations;
+        let (text, _) = config(entries);
+        has_line(&text, &format!("domain({site}) -> proxy"));
+        has_line(&text, &format!("dip({ip}) -> direct"));
+        assert_geo_update_unused(entries);
+        assert!(!text.contains("# Geo data source:"));
+        let watched = if source == "nil" {
+            json!([CONFIG])
+        } else {
+            declaration(entries, "file", &geoip);
+            declaration(entries, "file", &geosite);
+            json!([CONFIG, geoip, geosite])
+        };
+        assert_eq!(
+            declaration(entries, "systemd_unit", "dae.service").attributes["try_restart_on"],
+            watched
         );
     }
-    has_line(guard_rules, "l4proto(tcp) && sport(22) -> direct");
-    has_line(guard_rules, "l4proto(tcp) && dport(22) -> direct");
-    assert!(
-        guard_rules.lines().any(|line| {
-            line.trim_start().starts_with("pname(")
-                && line.contains("sshd")
-                && line.ends_with("-> direct")
-        }),
-        "{routing}"
-    );
-    has_line(
-        routing,
-        "domain(suffix: 'alpha.example', suffix: 'zebra.example') -> direct",
-    );
-    has_line(routing, "domain(suffix: 'proxy.example') -> proxy");
-    has_line(routing, "fallback: direct");
 }
 
 #[test]
@@ -503,13 +754,6 @@ fn rejects_invalid_sources_interfaces_policy_domains_and_package() {
         ("log_level: :debug", "log_level"),
         ("policy: :fixed_latency", "policy"),
         ("policy: 'random'", "policy"),
-        ("direct_domains: []", "direct_domains"),
-        ("direct_domains: 'bad.example) -> proxy'", "direct_domains"),
-        ("proxy_domains: '*.example'", "proxy_domains"),
-        (
-            "direct_domains: 'Both.example', proxy_domains: 'both.Example'",
-            "direct_domains and proxy_domains",
-        ),
         ("fallback: 'direct'", "fallback"),
         ("fallback: :block", "fallback"),
         ("package: 'dae-alternative'", "package"),
@@ -622,7 +866,7 @@ fn native_geo_and_quoted_geo_text_do_not_activate_loyalsoldier() {
     for options in [
         "geo_data: nil, routing_rules: 'dip(geoip:cn) -> direct'",
         r##"routing_rules: ["# dip(geoip:cn) -> direct", "domain(full: 'geosite:cn') -> direct"]"##,
-        "geo_data: :loyalsoldier, direct_domains: 'example.test'",
+        "geo_data: :loyalsoldier, direct: { domains: 'example.test' }",
     ] {
         let result = module(workspace.path(), &format!("{NODE}, {options}"));
         assert_geo_update_unused(&result.declarations);
@@ -673,9 +917,7 @@ fn can_stop_the_geo_timer_while_retaining_first_boot_and_manual_updates() {
     let workspace = TempDir::new().unwrap();
     let result = module(
         workspace.path(),
-        &format!(
-            "{NODE}, geo_update: false, package: nil, routing_rules: 'dip(geoip:cn) -> direct'"
-        ),
+        &format!("{NODE}, geo_update: false, package: nil, direct: {{ geoip: 'cn' }}"),
     );
     let entries = &result.declarations;
     assert!(entries.iter().all(|entry| entry.kind != "packages"));
@@ -836,14 +1078,6 @@ fn rejects_invalid_advanced_options_and_rules_that_escape_their_section() {
     put(workspace.path(), "geo/geoip.dat", GEOIP);
     put(workspace.path(), "geo/geosite.dat", GEOSITE);
     for (options, diagnostic) in [
-        (
-            "routing_rules: 'pname(ssh) -> direct', direct_domains: 'example.test'",
-            "routing_rules",
-        ),
-        (
-            "routing_rules: 'pname(ssh) -> direct', proxy_domains: 'example.test'",
-            "routing_rules",
-        ),
         ("routing_rules: 'fallback: direct'", "routing_rules"),
         (
             "routing_rules: ['include { /etc/dae/private.dae }']",
@@ -988,7 +1222,9 @@ fn cli_build_caches_verified_bundles_and_carries_only_referenced_ciphertext() {
     put(
         root,
         HOST,
-        format!("warn 'dae fixture evaluated'\n{MODULE}, {NODE}, {SUBSCRIPTION}\n"),
+        format!(
+            "warn 'dae fixture evaluated'\n{MODULE}, {NODE}, {SUBSCRIPTION}, direct: {{ domains: 'office.example' }}, proxy: {{ geosite: 'github' }}\n"
+        ),
     );
     age_fixture::workspace_identity(root, &root.join("lab.key"));
     let fixtures: [(&str, &[u8]); 3] = [
@@ -1080,7 +1316,7 @@ fn cli_build_tracks_geo_asset_updates_and_rechecks_symlinks_on_cache_hits() {
         root,
         HOST,
         format!(
-            "warn 'geo fixture evaluated'\n{MODULE}, {NODE}, geo_data: 'geo', routing_rules: ['dip(geoip:test) -> direct', 'domain(geosite:test) -> proxy']\n"
+            "warn 'geo fixture evaluated'\n{MODULE}, {NODE}, geo_data: 'geo', direct: {{ geoip: 'test' }}, proxy: {{ geosite: 'test' }}\n"
         ),
     );
     let outside = TempDir::new().unwrap();
