@@ -294,13 +294,13 @@ fn unique_prefixes_resolve_commands_and_long_options_at_each_level() {
         "{init_help:?}"
     );
 
-    let repo_help_canonical = run(root, &["repo", "push", "--help"]);
-    for args in [&["r", "p", "--he"][..], &["re", "pu", "--he"][..]] {
-        let abbreviated = run(root, args);
+    for (repo, abbreviation, command) in [("r", "pus", "push"), ("re", "pul", "pull")] {
+        let abbreviated = run(root, &[repo, abbreviation, "--he"]);
+        let canonical = run(root, &["repo", command, "--help"]);
         assert_eq!(
             successful_stdout(&abbreviated),
-            successful_stdout(&repo_help_canonical),
-            "{args:?}"
+            successful_stdout(&canonical),
+            "{abbreviation}"
         );
     }
 
@@ -312,6 +312,8 @@ fn unique_prefixes_resolve_commands_and_long_options_at_each_level() {
         &["in"],
         &["pl", "--h"],
         &["ins", "bu", "--help"],
+        &["repo", "p", "--help"],
+        &["repo", "pu", "--help"],
     ] {
         let output = run(root, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
