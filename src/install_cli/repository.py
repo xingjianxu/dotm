@@ -21,7 +21,7 @@ import tarfile
 
 LOCATION = "/etc/dotm"
 CURRENT = ".current"
-ROOT_MODE = 0o751
+ROOT_MODE = 0o771
 MIB = 1024**2
 MAX_ARCHIVE = 128 * MIB
 MAX_TAR = 4096 * MIB
@@ -321,7 +321,7 @@ def read_members(reader, git, staging, gid):
         require(path_bytes <= MAX_PATH_BYTES, "仓库归档的路径总大小超限")
         verify_git_entry(parts, kind, git)
         if kind == tarfile.REGTYPE:
-            mode = 0o750 if member.mode & 0o111 else 0o640
+            mode = 0o770 if member.mode & 0o111 else 0o660
             limit = {".git/config": MIB, ".git/HEAD": MAX_PATH + 8}.get(name)
             capture = limit is not None
             require(not capture or member.size <= limit, f"仓库归档的 {name!r} 大小超限")
@@ -339,7 +339,7 @@ def read_members(reader, git, staging, gid):
                 head = data
         else:
             require(member.size == 0, f"仓库归档包含大小无效的目录或符号链接：{name!r}")
-            mode, value = 0o750, b""
+            mode, value = 0o770, b""
             if kind == tarfile.SYMTYPE:
                 mode, value = 0o777, os.fsencode(link)
                 require(0 < len(value) <= MAX_PATH and not value.startswith(b"/") and b"\0" not in value,
@@ -498,7 +498,7 @@ def verify_tree(repo, entries, gid, device, current_required):
     def walk(parent, parts):
         nonlocal seen, current
         path = "/".join(parts) or LOCATION
-        check_mode(os.fstat(parent), gid, 0o750 if parts else ROOT_MODE, device, path)
+        check_mode(os.fstat(parent), gid, 0o770 if parts else ROOT_MODE, device, path)
         check_attributes(parent, path)
         with os.scandir(parent) as iterator:
             for item in iterator:
@@ -585,7 +585,7 @@ def stage_tree(staging, entries, gid):
         fd = os.open(path, DIR_FLAGS)
         try:
             os.fchown(fd, 0, gid)
-            os.fchmod(fd, ROOT_MODE if path == staging else 0o750)
+            os.fchmod(fd, ROOT_MODE if path == staging else 0o770)
             os.fsync(fd)
         finally:
             os.close(fd)

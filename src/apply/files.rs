@@ -637,7 +637,7 @@ fn open_directory(parent: &File, name: &OsStr, path: &Path) -> io::Result<File> 
 fn implicit_directory(desired: &DesiredResource, path: &Path) -> io::Result<Attributes> {
     if path == Path::new(crate::config::SYSTEM_WORKSPACE) {
         return Ok(Attributes {
-            mode: Some(0o751),
+            mode: Some(0o771),
             uid: Some(0),
             gid: Some(crate::config::system_workspace_group()?.as_raw()),
         });

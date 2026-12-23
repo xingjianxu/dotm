@@ -600,20 +600,29 @@ pub(crate) fn system_workspace_group() -> io::Result<Gid> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "system group dotm does not exist"))
 }
 
-fn protected_directory(directory: &File, path: &Path, root_group: bool) -> io::Result<()> {
+fn protected_directory(
+    directory: &File,
+    path: &Path,
+    root_group: bool,
+    allow_group_write: bool,
+) -> io::Result<()> {
     let metadata = directory.metadata()?;
-    if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 || root_group && metadata.gid() != 0 {
+    let write_mask = if allow_group_write { 0o002 } else { 0o022 };
+    if metadata.uid() != 0 || metadata.mode() & write_mask != 0 || root_group && metadata.gid() != 0
+    {
         let requirement = if root_group {
             "root:root"
         } else {
             "root ownership"
         };
+        let write_rule = if allow_group_write {
+            "no other write access"
+        } else {
+            "no group or other write access"
+        };
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!(
-                "{} requires {requirement} and no group or other write access",
-                path.display()
-            ),
+            format!("{} requires {requirement} and {write_rule}", path.display()),
         ));
     }
     Ok(())
@@ -642,9 +651,9 @@ pub(crate) fn protect_system_parent(
     destination: &Path,
 ) -> io::Result<()> {
     if path.starts_with(SYSTEM_CURRENT) {
-        protected_directory(directory, path, true)?;
+        protected_directory(directory, path, true, false)?;
     } else if path == Path::new(SYSTEM_WORKSPACE) {
-        protected_directory(directory, path, false)?;
+        protected_directory(directory, path, false, true)?;
     } else if system_environment_path(destination) {
         let metadata = directory.metadata()?;
         check_environment_parent(path, metadata.uid(), metadata.mode())?;
@@ -652,12 +661,17 @@ pub(crate) fn protect_system_parent(
     Ok(())
 }
 
-fn open_system_directory(parent: &File, path: &Path, root_group: bool) -> io::Result<Option<File>> {
+fn open_system_directory(
+    parent: &File,
+    path: &Path,
+    root_group: bool,
+    allow_group_write: bool,
+) -> io::Result<Option<File>> {
     let name = path.file_name().expect("system directory name");
     match openat(parent, name, DIRECTORY_FLAGS, Mode::empty()) {
         Ok(fd) => {
             let directory = File::from(fd);
-            protected_directory(&directory, path, root_group)?;
+            protected_directory(&directory, path, root_group, allow_group_write)?;
             Ok(Some(directory))
         }
         Err(Errno::ENOENT) => Ok(None),
@@ -682,11 +696,11 @@ pub(crate) fn ensure_current_dir() -> io::Result<File> {
     }
     let workspace = Path::new(SYSTEM_WORKSPACE);
     let etc = open_parent(workspace)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-    protected_directory(&etc, Path::new("/etc"), false)?;
-    let directory = if let Some(directory) = open_system_directory(&etc, workspace, false)? {
+    protected_directory(&etc, Path::new("/etc"), false, false)?;
+    let directory = if let Some(directory) = open_system_directory(&etc, workspace, false, true)? {
         directory
     } else {
-        create_system_directory(&etc, workspace, system_workspace_group()?, 0o751)?
+        create_system_directory(&etc, workspace, system_workspace_group()?, 0o771)?
     };
     create_system_directory(
         &directory,
@@ -703,8 +717,13 @@ fn create_system_directory(parent: &File, path: &Path, gid: Gid, mode: u32) -> i
         Err(Errno::EEXIST) => false,
         Err(error) => return Err(error.into()),
     };
-    let directory = open_system_directory(parent, path, !created && gid.as_raw() == 0)?
-        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    let directory = open_system_directory(
+        parent,
+        path,
+        !created && gid.as_raw() == 0,
+        path == Path::new(SYSTEM_WORKSPACE),
+    )?
+    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
     if created {
         let opened = File::open(descriptor_path(&directory))?;
         fchown(&opened, None, Some(gid))?;

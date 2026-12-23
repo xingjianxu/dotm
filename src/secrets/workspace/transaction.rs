@@ -164,7 +164,7 @@ pub(crate) fn recover(workspace: &Path) -> io::Result<()> {
             let mut staging = NamedTempFile::new_in(&path)?;
             let source = journal_file(&journal_dir, &digest)?;
             io::copy(&mut File::open(fd_path(&source))?, &mut staging)?;
-            permissions.set_group_access(staging.as_file(), 0o640)?;
+            permissions.set_group_access(staging.as_file(), 0o660)?;
             staging.as_file().sync_all()?;
             staging
                 .persist(path.join(name))

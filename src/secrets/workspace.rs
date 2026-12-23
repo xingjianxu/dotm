@@ -93,7 +93,7 @@ impl PublicationPermissions {
     fn for_workspace(root: &File) -> io::Result<Self> {
         if geteuid().is_root() && fs::read_link(fd_path(root))? == Path::new(SYSTEM_WORKSPACE) {
             let metadata = root.metadata()?;
-            if metadata.uid() == 0 && metadata.mode() & 0o022 == 0 {
+            if metadata.uid() == 0 && metadata.mode() & 0o002 == 0 {
                 match system_workspace_group() {
                     Ok(gid) if gid.as_raw() == metadata.gid() => return Ok(Self::Installed(gid)),
                     Ok(_) => (),
@@ -121,7 +121,7 @@ impl PublicationPermissions {
                     .prefix(".dotm-secrets-stage-")
                     .tempdir_in(fd_path(parent))?;
                 let directory = directory(staging.path())?;
-                self.set_group_access(&directory, 0o750)?;
+                self.set_group_access(&directory, 0o770)?;
                 directory.sync_all()?;
                 renameat2(
                     parent,
