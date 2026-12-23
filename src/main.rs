@@ -16,6 +16,7 @@ mod key_cli;
 mod output;
 mod plan_cli;
 mod ports_cli;
+mod repo_cli;
 mod secret_cli;
 mod sync_cli;
 
@@ -38,6 +39,7 @@ fn run() -> io::Result<u8> {
         Command::Apply(options) => plan_cli::run(&options, true),
         Command::Diff(options) => sync_cli::run(&options, None),
         Command::Pull(options) => sync_cli::run(&options.target, Some(&options)),
+        Command::Repo(command) => repo_cli::run(command),
         Command::SyncRead { host_probe } => sync_cli::serve(host_probe),
         Command::Init(options) => init_cli::run(&options),
         Command::Import(options) => import_cli::run(&options),

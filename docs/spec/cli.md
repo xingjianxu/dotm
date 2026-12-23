@@ -56,6 +56,7 @@ dotm ports get sshd --host lab
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
 | `--bundle -` | 目标端从标准输入按两段式帧协议接收控制请求头与完整包，核对整包摘要后，从清单读取逻辑 host，在接收端执行。 |
 | `init <URL> [路径] [--host <名称>] [--aur-user <账号>] [--identity <私钥路径>] [--color <模式>]` | 以调用者权限克隆远程 Git 配置仓库到本地预定位置（默认 `/etc/dotm`）。目标为 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`，拒绝覆盖其他已有内容（返回 `4`），并经 `root` 或 `dotm.socket` 将仓库权限对齐为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。非默认路径克隆后自动将绝对路径写入用户级 `repo` 配置。可选 `--host` / `--aur-user` 写入 `/etc/dotm/.current/config.toml`；可选 `--identity` 在调用者侧解锁并核对仓库 `keys/dotm.pub`（缺少公钥时返回 `2`、不匹配时返回 `4`），以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`。 |
+| `repo push [-m\|--message <消息>] [--no-push] [--dry-run] [--color <模式>]` | 沿用工作区查找顺序定位配置仓库（不改动现有 `dotm pull` 语义），自动暂存并提交变更（默认推送到当前分支的上游跟踪分支；系统工作区 `/etc/dotm` 临时传入 `-c safe.directory=<路径>`，写操作附加 `-c core.sharedRepository=group`，不改动全局 Git 配置）。省略 `-m` 时按变更文件生成摘要（如 `dotm: update hosts/lab.rb`、`dotm: update hosts/lab.rb (+1 file)`、`dotm: update hosts/lab.rb (+2 files)`）；空或纯空白消息返回 `2`。始终排除 `.current/`，若索引已跟踪 `.current/` 则拒绝（返回 `4`）；提交前扫描非删除待提交普通文件并拦截疑似明文 age 私钥（`AGE-SECRET-KEY-[PQ-]1...`，报错不回显内容，返回 `4`）；工作区为非 Git 仓库返回 `2`，嵌套在父 Git 仓库子目录、存在未完成合并/变基/拣选、合并冲突、游离 HEAD、未配置上游跟踪分支（推送时）或本地落后于上游时均拒绝并返回 `4`（不做隐式 rebase 或 force push）。工作区干净但本地领先上游时直接推送，完全同步时提示「无需提交或推送」并返回 `0`。`--no-push` 仅本地提交，`--dry-run` 仅预览不修改索引、提交或远端。 |
 | `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
 | `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
 | `env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
@@ -95,6 +96,8 @@ dotm ports get sshd --host lab
 `dotm installer` 补全 `build`、`build-image` 和 `write-image`。两条构建命令的 `--host` 按安装器的命名规则筛选本地工作区的逻辑主机名，`--output` 和 `--identity` 补全本机路径。`--identity` 和 `--no-identities` 互斥。`write-image` 的 `--image` 补全本机路径，`--compression` 补全三个模式，`--device` 接收远端设备路径。
 
 `dotm key` 和 `dotm secret` 补全子命令。导入及导出私钥时补全本机路径，密钥操作与 `secret edit` 的 `--identity` 也补全本机路径。敏感项命令列出已存在的工作区相对密文路径及其所在目录。
+
+`dotm repo` 补全子命令 `push`；`dotm repo push` 补全 `-m`/`--message`、`--no-push`、`--dry-run` 和 `--color`（含三个颜色模式），各选项至多补全一次。
 
 ### dotm 自身的本地设置
 

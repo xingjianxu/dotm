@@ -10,7 +10,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use crate::output::{self, Color, Output, Tone};
 use crate::{
     completion_cli, disk_cli, import_cli, init_cli, install_cli, key_cli, plan_cli, ports_cli,
-    secret_cli, sync_cli,
+    repo_cli, secret_cli, sync_cli,
 };
 
 #[derive(Parser)]
@@ -53,6 +53,9 @@ pub(super) enum Command {
     Diff(sync_cli::TargetArgs),
     /// 将目标机受管文件修改同步回工作区
     Pull(sync_cli::PullArgs),
+    /// 管理配置仓库的 Git 同步
+    #[command(subcommand)]
+    Repo(repo_cli::RepoCommand),
     #[command(name = "__sync-read", hide = true, disable_help_flag = true)]
     SyncRead {
         #[arg(long)]

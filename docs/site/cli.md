@@ -23,6 +23,7 @@
 | [`dotm diff`](./import.md#pull) | 比较上次成功部署、工作区和实机的文件内容。 |
 | [`dotm pull`](./import.md#pull) | 把受管文件的实机改动同步回工作区。 |
 | `dotm init` | 克隆远程配置仓库到本地（默认 `/etc/dotm`）并完成权限与本地设置初始化。 |
+| `dotm repo push` | 自动提交本地配置仓库改动并默认推送到上游远程分支。 |
 | `dotm import` | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
 | `dotm key` | 生成、编辑本地 age 私钥或导出公钥。 |
 | `dotm secret` | 创建、编辑或重新加密仓库中的敏感配置项。 |
@@ -161,6 +162,22 @@ dotm init <URL> [路径] [--host <名称>] [--aur-user <账号>] [--identity <�
 - 克隆到非默认路径时，自动将目标目录的绝对路径写入用户级 `config.toml` 的 `repo`。
 - `--host` 和 `--aur-user` 写入机器级 `/etc/dotm/.current/config.toml`。
 - `--identity` 在调用者侧读取并解锁私钥，校对仓库内的 `keys/dotm.pub` 后以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`（已存在时拒绝覆盖；仓库缺少 `keys/dotm.pub` 时报错提示先运行 `dotm key init` 或 `dotm key import`）。
+
+### 提交并推送工作区：`dotm repo push`
+
+```bash
+dotm repo push [-m|--message <消息>] [--no-push] [--dry-run] [--color auto|always|never]
+```
+
+沿用 `dotm` 的工作区查找顺序定位本地 Git 配置仓库，在安全护栏通过后自动暂存、提交并默认推送到当前分支的上游跟踪分支（不改动现有 `dotm pull`「目标机 → 工作区」语义）：
+
+- 省略 `-m`/`--message` 时按待提交文件自动生成摘要（如 `dotm: update hosts/lab.rb` 或 `dotm: update hosts/lab.rb (+2 files)`）；空或纯空白消息返回退出码 `2`。
+- 始终排除保留目录 `.current/`；若 `.current/` 已被 Git 索引跟踪，则拒绝继续并返回退出码 `4`。
+- 提交前扫描非删除的待提交普通文件，拦截疑似明文 age 私钥（`AGE-SECRET-KEY-[PQ-]1...`）并返回退出码 `4`，错误输出不泄露私钥内容。
+- 遇到嵌套在父 Git 仓库子目录、未完成的合并/变基/拣选、合并冲突、游离 HEAD、未配置上游跟踪分支（推送时）或本地落后上游时直接停止并返回退出码 `4`，不做隐式 rebase 或 force push。
+- 工作区干净但本地领先上游时直接执行推送；与上游完全同步时提示「无需提交或推送」并返回 `0`。
+- `--no-push` 仅在本地提交，`--dry-run` 仅预览待提交/待推送内容且不修改索引、提交或远端。
+- 对系统工作区 `/etc/dotm`，命令会临时传入 `-c safe.directory=<路径>`（写操作另加 `-c core.sharedRepository=group`），不修改全局 Git 配置。
 
 ### 查看和回收实机修改
 

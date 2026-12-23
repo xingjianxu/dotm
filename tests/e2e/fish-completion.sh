@@ -85,7 +85,7 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build config decrypt diff disk env import init installer key plan ports pull secret
+expect_candidates 'dotm ' apply build config decrypt diff disk env import init installer key plan ports pull repo secret
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm p' plan ports pull
 expect_candidates 'dotm p --'
@@ -313,6 +313,14 @@ require_candidate 'dotm init --' --color
 reject_candidate 'dotm init --host lab --' --host
 require_candidate 'dotm ini' init
 expect_candidates 'dotm in' init installer
+
+expect_candidates 'dotm repo ' push
+expect_candidates 'dotm repo --' --help
+expect_candidates 'dotm repo push --' --color --dry-run --help --message --no-push
+expect_candidates 'dotm repo push -m "msg" --' --color --dry-run --no-push
+expect_candidates 'dotm repo push --color ' always auto never
+expect_candidates 'dotm repo push --no-push --dry-run --' --color --message
+expect_candidates 'dotm r p --' --color --dry-run --help --message --no-push
 
 printf 'repo = "%s"\n' "$fallback" > "$XDG_CONFIG_HOME/dotm/config.toml"
 cd "$workspace/subdir"
