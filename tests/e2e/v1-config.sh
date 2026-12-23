@@ -175,6 +175,10 @@ done
 step a-current-group-write 0 admin a 'chgrp dotm /etc/dotm/.current && chmod 0775 /etc/dotm/.current'
 step runner-relaxed-current 0 on_a /var/tmp 'dotm config get aur_user'
 grep -Fx 'alice' "$out/runner-relaxed-current.stdout"
+step a-config-group-write 0 admin a "chmod 0664 '$machine'"
+step runner-relaxed-config 0 on_a /var/tmp 'dotm config get aur_user'
+grep -Fx 'alice' "$out/runner-relaxed-config.stdout"
+step a-config-restore 0 admin a "chmod 0644 '$machine'"
 step a-current-restore 0 admin a 'chgrp root /etc/dotm/.current && chmod 0755 /etc/dotm/.current'
 
 step runner-config 0 on_a /var/tmp 'dotm config'

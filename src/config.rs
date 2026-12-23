@@ -196,7 +196,7 @@ impl ConfigPaths {
             .as_ref()
             .map(|parent| parent.join(path.file_name().expect("config file name")));
         let (mut document, mode) = if let Some(file) = &anchored_path {
-            read_system_document(path, file)?
+            read_system_document_for_update(path, file)?
         } else {
             read_document(path)?
         };
@@ -308,10 +308,9 @@ pub fn load_machine(path: &Path) -> Result<MachineSettings, Error> {
         let Some(parent) = parent else {
             return Ok(MachineSettings::default());
         };
-        read_system_document(
-            path,
-            &descriptor_path(&parent).join(path.file_name().expect("config file name")),
-        )?
+        let anchored_path =
+            descriptor_path(&parent).join(path.file_name().expect("config file name"));
+        parse_document(path, crate::target::open_regular(&anchored_path))?
     } else {
         read_document(path)?
     };
@@ -594,7 +593,10 @@ fn read_document(path: &Path) -> Result<(DocumentMut, Option<u32>), Error> {
     parse_document(path, File::open(path))
 }
 
-fn read_system_document(path: &Path, anchored: &Path) -> Result<(DocumentMut, Option<u32>), Error> {
+fn read_system_document_for_update(
+    path: &Path,
+    anchored: &Path,
+) -> Result<(DocumentMut, Option<u32>), Error> {
     let file = crate::target::open_regular(anchored).and_then(|file| {
         let metadata = file.metadata()?;
         if metadata.uid() != 0 || metadata.gid() != 0 || metadata.mode() & 0o7777 != 0o644 {
