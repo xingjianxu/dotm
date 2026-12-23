@@ -338,13 +338,20 @@ reject_candidate 'dotm init --host lab --' --host
 require_candidate 'dotm ini' init
 expect_candidates 'dotm in' init installer
 
-expect_candidates 'dotm repo ' push
+expect_candidates 'dotm repo ' pull push status
 expect_candidates 'dotm repo --' --help
 expect_candidates 'dotm repo push --' --color --dry-run --help --message --no-push
 expect_candidates 'dotm repo push -m "msg" --' --color --dry-run --no-push
 expect_candidates 'dotm repo push --color ' always auto never
 expect_candidates 'dotm repo push --no-push --dry-run --' --color --message
-expect_candidates 'dotm r p --' --color --dry-run --help --message --no-push
+expect_candidates 'dotm r p' pull push
+expect_candidates 'dotm r pu --'
+expect_candidates 'dotm r pus --' --color --dry-run --help --message --no-push
+expect_candidates 'dotm r s --' --color --fetch --help --json
+expect_candidates 'dotm repo status --color ' always auto never
+expect_candidates 'dotm repo status --fetch --' --color --json
+expect_candidates 'dotm repo pull --' --color --dry-run --help --json --rebase
+expect_candidates 'dotm repo pull --dry-run --rebase --' --color --json
 
 printf 'repo = "%s"\n' "$fallback" > "$XDG_CONFIG_HOME/dotm/config.toml"
 cd "$workspace/subdir"

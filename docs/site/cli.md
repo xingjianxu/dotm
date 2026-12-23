@@ -28,6 +28,8 @@
 | [`dotm pull`](./import.md#pull) | 把受管文件的实机改动同步回工作区。 |
 | `dotm init` | 克隆远程配置仓库到本地（默认 `/etc/dotm`）并完成权限与本地设置初始化。 |
 | `dotm repo push` | 自动提交本地配置仓库改动并默认推送到上游远程分支。 |
+| `dotm repo status` | 查看配置仓库的本地变更和上游提交关系。 |
+| `dotm repo pull` | 从当前分支的 Git 上游更新配置仓库。 |
 | `dotm import` | 导入本机的文件、目录或符号链接，支持加密敏感文件。 |
 | `dotm key` | 生成、编辑本地 age 私钥或导出公钥。 |
 | `dotm secret` | 创建、编辑或重新加密仓库中的敏感配置项。 |
@@ -233,7 +235,20 @@ dotm repo push [-m|--message <消息>] [--no-push] [--dry-run] [--color auto|alw
 - 遇到嵌套在父 Git 仓库子目录、未完成的合并/变基/拣选、合并冲突、游离 HEAD、未配置上游跟踪分支（推送时）或本地落后上游时直接停止并返回退出码 `4`，不做隐式 rebase 或 force push。
 - 工作区干净但本地领先上游时直接执行推送；与上游完全同步时提示「无需提交或推送」并返回 `0`。
 - `--no-push` 仅在本地提交，`--dry-run` 仅预览待提交/待推送内容且不修改索引、提交或远端。
-- 对系统工作区 `/etc/dotm`，命令会临时传入 `-c safe.directory=<路径>`（写操作另加 `-c core.sharedRepository=group`），不修改全局 Git 配置。
+- 对系统工作区 `/etc/dotm`，命令会临时传入 `-c safe.directory=<路径>`（写操作另加 `-c core.sharedRepository=group`），并对齐本次写入的 Git 元数据权限，供其他 `dotm` 组成员继续使用。
+
+### 查看和拉取配置仓库 {#repo-sync}
+
+```bash
+dotm repo status [--fetch] [--json] [--color auto|always|never]
+dotm repo pull [--rebase] [--dry-run] [--json] [--color auto|always|never]
+```
+
+`repo status` 显示配置仓库来源、当前分支、上游、领先或落后提交和本地改动。它会提示进行中的 Git 操作、被跟踪的 `.current/` 或工作树和暂存区中疑似明文私钥的路径。默认使用本地的 Git 信息，加 `--fetch` 可先从当前分支配置的上游获取提交。
+
+`repo pull` 要求工作区干净、当前分支已经配置上游。默认只快进。分叉时可用 `--rebase` 重放本地提交，遇到冲突时解决后运行 `git rebase --continue`，或运行 `git rebase --abort`。`--dry-run` 获取提交并预览文件差异，保留工作树、索引和 `HEAD`。命令保护保留目录 `.current/`，并在可能覆盖被 Git 忽略的本地文件时停止。拉取后可运行 `dotm plan` 查看部署影响。
+
+这两条命令使用 `--json` 输出版本为 `1` 的结构化报告。`repo pull` 操作的源头是配置仓库的 Git 上游，实机回收入口见下节。
 
 ### 查看和回收实机修改
 
