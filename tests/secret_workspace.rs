@@ -545,32 +545,81 @@ file "/tmp/plain", content: value
 fn validate_list_keeps_all_origins_of_equal_secret_paths() {
     let site = Workspace::new();
     site.key();
-    site.put(
-        HOST_ENTRY,
-        r#"use_module "@/consumer", paths: [module_output("@/east", :path), module_output("@/west", :path)]
-use_module "@/east"
-use_module "@/west"
-"#,
-    );
     for side in ["east", "west"] {
-        site.put(
-            &format!("modules/{side}/module.rb"),
-            r#"output :path, "./same.age""#,
-        );
         site.seal(&format!("modules/{side}/same.age"), side.as_bytes());
     }
     site.seal("modules/same.age", b"consumer decoy");
-    site.put(
-        "modules/consumer.rb",
-        r#"param :paths, required: true
-paths = validate.list(params[:paths], "paths") { |path, label| validate.secret_name(path, label) }
-file "/tmp/validated", content: concat(*paths.map { |path| secret(path) })
-"#,
-    );
-    failure(
-        site.build(),
-        2,
-        &["same.age", "modules/east", "modules/west"],
+    let mut regressions = Vec::new();
+    for (value, path) in [
+        (r#""./same.age""#, "item"),
+        (r#"{token: "./same.age"}"#, "item[:token]"),
+        (r#"["./same.age"]"#, "item.first"),
+    ] {
+        for side in ["east", "west"] {
+            site.put(
+                &format!("modules/{side}/module.rb"),
+                format!("output :path, {value}\n"),
+            );
+        }
+        site.put(
+            "modules/consumer.rb",
+            format!(
+                r#"param :paths, required: true
+paths = validate.list(params[:paths], "paths") do |item, label|
+  validate.secret_name({path}, label)
+  item
+end
+file "/tmp/validated", content: concat(*paths.map {{ |item| secret({path}) }})
+"#
+            ),
+        );
+
+        let results = [["east", "west"], ["west", "east"]].map(|[first, second]| {
+            site.put(
+                HOST_ENTRY,
+                format!(
+                    r#"use_module "@/consumer", paths: [module_output("@/{first}", :path), module_output("@/{second}", :path)]
+use_module "@/east"
+use_module "@/west"
+"#
+                ),
+            );
+            let output = site.build();
+            let diagnostic = if output.status.success() {
+                let bundle = site.verified_bundle();
+                let BlobData::Sensitive { secret_parts } = file_data(&bundle, "/tmp/validated")
+                else {
+                    panic!("expected a sensitive file");
+                };
+                let paths: Vec<_> = secret_parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        BlobFragment::Secret { item, .. } => Some(item.name.as_str()),
+                        BlobFragment::Literal { .. } => None,
+                    })
+                    .collect();
+                format!("unexpectedly bundled {paths:?}")
+            } else {
+                String::from_utf8(output.stderr).unwrap()
+            };
+            (output.status.code(), diagnostic)
+        });
+        if results[0] != results[1]
+            || results[0].0 != Some(2)
+            || ![
+                "ambiguous secret",
+                "modules/east/same.age",
+                "modules/west/same.age",
+            ]
+            .iter()
+            .all(|part| results[0].1.contains(part))
+        {
+            regressions.push((value, results));
+        }
+    }
+    assert!(
+        regressions.is_empty(),
+        "expected the same ambiguity in east/west and west/east order: {regressions:#?}"
     );
 }
 
@@ -693,7 +742,7 @@ fn ordinary_feature_arguments_preserve_array_mutation_and_identity_keys() {
     let site = Workspace::new();
     site.put(
         HOST_ENTRY,
-        r#"items = ["./ordinary.age"]
+        r#"items = ["./ordinary.age", "@/log.age".freeze]
 key = String.new("./key.age")
 index = {}.compare_by_identity
 index[key] = "first"
@@ -721,7 +770,7 @@ params[:observed].push(index.compare_by_identity?, index.keys.size, index[params
     };
     assert_eq!(
         std::str::from_utf8(&bundle.blobs[blob]).unwrap(),
-        "./ordinary.age.edited|added|true|2|first"
+        "./ordinary.age.edited|@/log.age|added|true|2|first"
     );
 }
 

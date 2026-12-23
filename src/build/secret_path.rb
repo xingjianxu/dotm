@@ -26,11 +26,12 @@ module Dotm
               @observations[item] = observed
             else
               locations = SecretPath.sources(item)
-              if locations.empty? && SecretPath.path_string?(item) && item.frozen?
+              relative = SecretPath.path_string?(item) && !item.start_with?("@/")
+              if locations.empty? && relative && item.frozen?
                 # Frozen literals and Ruby Hash keys can be interned across files.
                 # A private copy keeps a caller's path distinct from a local literal.
                 copies[item] = SecretPath.with_sources(item, [site]).freeze
-              elsif locations.include?(nil) || (locations.empty? && SecretPath.path_string?(item))
+              elsif locations.include?(nil) || (locations.empty? && relative)
                 bound = SecretPath.bind(locations, site).freeze
                 @observations[item] = Observation.new(String.new(item).freeze, bound)
               end
@@ -179,62 +180,92 @@ module Dotm
     end
 
     def unique(values, references: nil)
-      unique = values.uniq
       # validate.list accepts arbitrary Ruby values. Keep Array#uniq's first
-      # element and only merge the sources of coalesced path strings.
-      paths = {}
-      values.each do |value|
-        locations = sources(value, references: references)
-        next if unique.size == values.size || (locations.empty? && !path_string?(value))
-
-        # Keep an unsourced occurrence for resolution at its next DSL boundary.
-        paths[value] = (paths[value] || []) | (locations.empty? ? [nil] : locations)
+      # element in each equality group unless its paths need more sources.
+      if values.size < 2
+        sources(values.first, references: references)
+        return values.uniq
       end
-      unique.map! do |value|
-        next value unless String === value && paths.key?(value)
 
-        locations = paths.fetch(value)
-        next value if locations == [nil] || locations == sources(value, references: references)
-
-        copy = with_sources(value, locations)
-        value.frozen? ? copy.freeze : copy
+      values.group_by(&:itself).values.map do |equal|
+        sources(equal.first, references: references)
+        equal.reduce { |combined, value| combine_sources(combined, value, references: references) }
       end
     end
 
     # Keep provenance when ordinary parameter equality coalesces identical values.
-    def combine_sources(value, other)
+    def combine_sources(value, other, references: nil)
+      return value if value.equal?(other)
+
+      state = {active: {}.compare_by_identity, cyclic: false}
+      combined = merge_sources(value, other, references, state)
+      if state[:cyclic] && !combined.equal?(value)
+        # A copied container may leave a back edge pointing at the first
+        # value and expose its old sources again.
+        raise EvaluationError, "cannot merge secret path sources in equal cyclic values"
+      end
+      combined
+    end
+
+    def merge_sources(value, other, references, state)
       case value
       when String
-        existing = sources(value)
-        combined = existing | sources(other)
+        return value unless String === other
+
+        existing = sources(value, references: references)
+        incoming = sources(other, references: references)
+        return value if existing.empty? && incoming.empty?
+
+        # Keep an unsourced occurrence for resolution at its next DSL boundary.
+        combined = (existing.empty? ? [nil] : existing) | (incoming.empty? ? [nil] : incoming)
         return value if combined == existing
 
         copy = with_sources(value, combined)
         value.frozen? ? copy.freeze : copy
-      when Array
-        return value if value.equal?(other) || !(Array === other)
-
-        copy = value.each_with_index.map { |item, index| combine_sources(item, other[index]) }
-        return value if copy.each_with_index.all? { |item, index| item.equal?(value[index]) }
-
-        value.frozen? ? copy.freeze : copy
-      when Hash
-        return value if value.equal?(other) || !(Hash === other)
-
-        other_keys = other.keys.to_h { |key| [key, key] }
-        changed = false
-        pairs = value.map do |key, item|
-          new_key = combine_sources(key, other_keys.fetch(key))
-          new_item = combine_sources(item, other.fetch(key))
-          changed ||= !new_key.equal?(key) || !new_item.equal?(item)
-          [new_key, new_item]
-        end
-        return value unless changed
-
-        copy = pairs.to_h
-        value.frozen? ? copy.freeze : copy
+      when Array, Hash
+        combine_container_sources(value, other, references, state)
       else
         value
+      end
+    end
+
+    def combine_container_sources(value, other, references, state)
+      array = Array === value
+      return value unless (array ? Array === other : Hash === other) && value.size == other.size
+
+      partners = (state[:active][value] ||= {}.compare_by_identity)
+      if partners.key?(other)
+        state[:cyclic] = true
+        return value
+      end
+
+      partners[other] = true
+      combine = ->(item, equal_item) { merge_sources(item, equal_item, references, state) }
+      begin
+        if array
+          copy = value.each_with_index.map { |item, index| combine.call(item, other[index]) }
+          return value if copy.each_with_index.all? { |item, index| item.equal?(value[index]) }
+        else
+          other_keys = other.compare_by_identity? ? {}.compare_by_identity : {}
+          other.each_key { |key| other_keys[key] = key }
+          return value unless value.each_key.all? { |key| other_keys.key?(key) }
+
+          changed = false
+          pairs = value.map do |key, item|
+            other_key = other_keys.fetch(key)
+            new_key = combine.call(key, other_key)
+            new_item = combine.call(item, other.fetch(other_key))
+            changed ||= !new_key.equal?(key) || !new_item.equal?(item)
+            [new_key, new_item]
+          end
+          return value unless changed
+
+          copy = value.dup.clear
+          pairs.each { |key, item| copy[key] = item }
+        end
+        value.frozen? ? copy.freeze : copy
+      ensure
+        partners.delete(other)
       end
     end
 
