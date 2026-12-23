@@ -384,7 +384,7 @@ fn only_autoload_scripts_do_not_take_over_the_startup_snippet() {
     let root = workspace();
     host(
         &root,
-        "default_user 'alice'\nuse_module 'shell/fish', package: nil, shortcuts: false, functions: {foo: 'true', Foo: 'false'}, completions: {'g++' => 'complete -c g++ -l help'}",
+        "default_user 'alice'\nuse_module 'shell/fish', package: nil, shortcuts: false, path_prepend: nil, functions: {foo: 'true', Foo: 'false'}, completions: {'g++' => 'complete -c g++ -l help'}",
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert_eq!(
