@@ -514,8 +514,8 @@ complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command ini
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init import; and not __dotm_seen --json' -l json -d 'Print JSON'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command import; and not __dotm_seen --dry-run' -l dry-run -d 'Preview the import without writing files'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Preset the local logical host'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --new --aur-user' -l aur-user -x -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")' -d 'Preset the non-root AUR build account'
-__dotm_path_option '__dotm_options; and __dotm_command init; and not __dotm_seen -- --new -i --identity' '' -s i -l identity -d 'Import the workspace age private key'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and __dotm_seen positional; and not __dotm_seen --new --aur-user' -l aur-user -x -a '(__fish_complete_users | string match -rv "^root(\\t|\$)")' -d 'Preset the non-root AUR build account'
+__dotm_path_option '__dotm_options; and __dotm_command init; and __dotm_seen positional; and not __dotm_seen -- --new -i --identity' '' -s i -l identity -d 'Import the workspace age private key'
 
 complete -c __dotm_completion_context -n '__dotm_at repo; or __dotm_at repo push; or __dotm_at repo status; or __dotm_at repo pull' -s h -l help -d 'Show help'
 complete -c __dotm_completion_context -n '__dotm_at repo' -a status -d 'Show configuration repository status'

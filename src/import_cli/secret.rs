@@ -42,7 +42,8 @@ impl Plan<'_> {
             .as_ref()
             .expect("selected secret import");
         let ciphertext = PathBuf::from(item.relative_path());
-        if Path::new(self.entry).starts_with(&ciphertext) {
+        let entry_path = Path::new(self.entry);
+        if entry_path.starts_with(&ciphertext) || ciphertext.starts_with(entry_path) {
             return Err(Error::conflict(format!(
                 "{}: ciphertext destination overlaps the Ruby declaration",
                 ciphertext.display()
@@ -63,7 +64,7 @@ impl Plan<'_> {
             self.managed.append(
                 &target,
                 &Resource::Secret {
-                    reference: relative_reference(Path::new(self.entry), &ciphertext)?,
+                    reference: relative_reference(entry_path, &ciphertext)?,
                     mode: stamp.mode,
                 },
             );

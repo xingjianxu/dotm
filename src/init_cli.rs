@@ -1,10 +1,10 @@
-use std::env;
 use std::io::{self, Seek, Write};
 use std::os::fd::AsFd;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::{env, fs};
 
-use clap::Args;
+use clap::{ArgMatches, Args};
 use dotm::config::{self, ConfigPaths, SYSTEM_WORKSPACE};
 use dotm::daemon::{self, SOCKET_ACCESS_HINT};
 use dotm::secrets::{management, workspace};
@@ -58,6 +58,84 @@ struct InitReport {
     errors: Vec<String>,
 }
 
+impl InitReport {
+    fn new() -> Self {
+        Self {
+            schema_version: 1,
+            command: "init",
+            ..Self::default()
+        }
+    }
+
+    fn requested_target(&mut self, new: bool, location: Option<&Path>, path: Option<&Path>) {
+        let target = if new {
+            self.mode = Some("new");
+            absolute(location, Path::new("."))
+        } else if location.and_then(Path::to_str).is_some_and(is_git_url) {
+            self.mode = Some("clone");
+            absolute(path, Path::new(SYSTEM_WORKSPACE))
+        } else {
+            return;
+        };
+        self.workspace = target.ok().map(|path| path.to_string_lossy().into_owned());
+    }
+
+    fn fail(&mut self, Error(code, message): Error, color: Color) -> io::Result<()> {
+        self.exit_code = code;
+        output::write_error(&mut io::stderr().lock(), color, &message)?;
+        self.errors.push(message);
+        Ok(())
+    }
+
+    fn write_json(&self) -> io::Result<()> {
+        let mut stdout = io::stdout().lock();
+        serde_json::to_writer(&mut stdout, self)?;
+        writeln!(stdout)
+    }
+}
+
+pub(super) fn report_context_error(args: &InitArgs, error: &config::Error) -> io::Result<bool> {
+    if !args.json {
+        return Ok(false);
+    }
+    let mut report = InitReport::new();
+    report.requested_target(
+        args.new || args.location.is_none(),
+        args.location.as_deref(),
+        args.path.as_deref(),
+    );
+    report.host = args.host.clone();
+    report.aur_user = args.aur_user.clone();
+    report.fail(Error(error.exit_code(), error.to_string()), Color::Never)?;
+    report.write_json()?;
+    Ok(true)
+}
+
+pub(super) fn report_argument_error(matches: &ArgMatches, message: &str) -> io::Result<u8> {
+    let mut report = InitReport::new();
+    let new = matches.try_get_one::<bool>("new").ok().flatten() == Some(&true);
+    let location = matches.try_get_one::<PathBuf>("location").ok().flatten();
+    let path = matches.try_get_one::<PathBuf>("path").ok().flatten();
+    report.requested_target(
+        new,
+        location.map(PathBuf::as_path),
+        path.map(PathBuf::as_path),
+    );
+    report.host = matches
+        .try_get_one::<String>("host")
+        .ok()
+        .flatten()
+        .cloned();
+    report.aur_user = matches
+        .try_get_one::<String>("aur_user")
+        .ok()
+        .flatten()
+        .cloned();
+    report.fail(Error::usage(message), Color::Never)?;
+    report.write_json()?;
+    Ok(report.exit_code)
+}
+
 #[derive(Debug)]
 struct Error(u8, String);
 
@@ -86,26 +164,14 @@ impl From<config::Error> for Error {
 }
 
 pub(super) fn run(args: &InitArgs, ctx: &RuntimeContext) -> io::Result<u8> {
-    let mut report = InitReport {
-        schema_version: 1,
-        command: "init",
-        ..InitReport::default()
-    };
-    if let Err(Error(code, error)) = initialize(args, &mut report) {
-        report.exit_code = code;
-        output::write_error(
-            &mut io::stderr().lock(),
-            if args.json { Color::Never } else { ctx.color },
-            &error,
-        )?;
-        report.errors.push(error);
+    let mut report = InitReport::new();
+    if let Err(error) = initialize(args, &mut report) {
+        report.fail(error, if args.json { Color::Never } else { ctx.color })?;
     }
-    let mut stdout = io::stdout().lock();
     if args.json {
-        serde_json::to_writer(&mut stdout, &report)?;
-        writeln!(stdout)?;
+        report.write_json()?;
     } else if report.exit_code == 0 {
-        write_report(&mut stdout, args, &report, ctx)?;
+        write_report(&mut io::stdout().lock(), args, &report, ctx)?;
     }
     Ok(report.exit_code)
 }
@@ -161,13 +227,12 @@ fn initialize(args: &InitArgs, report: &mut InitReport) -> Result<(), Error> {
     report.mode = Some("clone");
     let target = absolute(args.path.as_deref(), Path::new(SYSTEM_WORKSPACE))?;
     report.workspace = Some(target.to_string_lossy().into_owned());
+    let target = resolve_clone_target(&target)?;
+    report.workspace = Some(utf8_repo_path(&target)?.to_owned());
     clone_workspace(args, url, &target, report)
 }
 
 fn is_git_url(value: &str) -> bool {
-    if value.ends_with(".git") {
-        return true;
-    }
     if let Some((scheme, destination)) = value.split_once("://") {
         return scheme
             .as_bytes()
@@ -178,12 +243,21 @@ fn is_git_url(value: &str) -> bool {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte))
             && !destination.is_empty();
     }
-    value.split_once(':').is_some_and(|(host, path)| {
-        !host.is_empty()
-            && !host.contains(['/', '\\'])
-            && !path.is_empty()
-            && !path.starts_with(':')
-    })
+    if Path::new(value).is_absolute()
+        || matches!(value, "." | "..")
+        || value.starts_with("./")
+        || value.starts_with("../")
+        || !fs::symlink_metadata(value).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+    value.ends_with(".git")
+        || value.split_once(':').is_some_and(|(host, path)| {
+            !host.is_empty()
+                && !host.contains(['/', '\\'])
+                && !path.is_empty()
+                && !path.starts_with(':')
+        })
 }
 
 fn absolute(path: Option<&Path>, default: &Path) -> io::Result<PathBuf> {
@@ -193,6 +267,46 @@ fn absolute(path: Option<&Path>, default: &Path) -> io::Result<PathBuf> {
     } else {
         Ok(env::current_dir()?.join(path))
     }
+}
+
+fn resolve_clone_target(target: &Path) -> Result<PathBuf, Error> {
+    utf8_repo_path(target)?;
+    let mut resolved = PathBuf::from("/");
+    let mut components = target.components().peekable();
+    while let Some(component) = components.next() {
+        match component {
+            Component::Normal(part) => {
+                resolved.push(part);
+                // The final entry is checked by the installer, which rejects
+                // exposing a symlink as an empty clone target.
+                if components.peek().is_some() {
+                    match fs::symlink_metadata(&resolved) {
+                        Ok(metadata) if metadata.is_symlink() => {
+                            resolved = fs::canonicalize(&resolved)?;
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            _ => {}
+        }
+    }
+    utf8_repo_path(&resolved)?;
+    Ok(resolved)
+}
+
+fn utf8_repo_path(path: &Path) -> Result<&str, Error> {
+    path.to_str().ok_or_else(|| {
+        Error::usage(format!(
+            "克隆目标路径须能以 UTF-8 写入 repo 配置: {}",
+            path.display()
+        ))
+    })
 }
 
 fn clone_workspace(
@@ -246,10 +360,10 @@ fn clone_workspace(
     let paths = ConfigPaths::from_environment()?;
     let state = StatePaths::default();
     if !is_system {
-        let canonical = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_owned());
-        let repo = canonical.to_string_lossy().into_owned();
-        paths.update(&state, "repo", Some(&repo))?;
-        report.workspace = Some(repo);
+        let canonical = fs::canonicalize(target)?;
+        let repo = utf8_repo_path(&canonical)?;
+        paths.update(&state, "repo", Some(repo))?;
+        report.workspace = Some(repo.to_owned());
         report.repo_updated = true;
     }
     if let Some(host) = &args.host {

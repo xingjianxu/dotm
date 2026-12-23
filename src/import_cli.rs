@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
+use clap::{ArgMatches, Args};
 use dotm::build::{
     self, BuildErrorKind, ContentOrigin, Declaration, Evaluation, Excludes, FileData,
 };
@@ -64,7 +64,7 @@ struct Report {
     schema_version: u8,
     command: &'static str,
     dry_run: bool,
-    destination: String,
+    destination: Option<String>,
     #[serde(flatten)]
     changes: Changes,
     exit_code: u8,
@@ -72,12 +72,12 @@ struct Report {
 }
 
 impl Report {
-    fn new(args: &ImportArgs) -> Self {
+    fn new(dry_run: bool, destination: Option<String>) -> Self {
         Self {
             schema_version: 1,
             command: "import",
-            dry_run: args.dry_run,
-            destination: args.destination.clone(),
+            dry_run,
+            destination,
             changes: Changes::default(),
             exit_code: 0,
             errors: Vec::new(),
@@ -102,14 +102,30 @@ pub(super) fn report_context_error(args: &ImportArgs, error: &config::Error) -> 
     if !args.json {
         return Ok(false);
     }
-    let mut report = Report::new(args);
+    let mut report = Report::new(args.dry_run, Some(args.destination.clone()));
     report.fail(Error(error.exit_code(), error.to_string()), Color::Never)?;
     report.write_json()?;
     Ok(true)
 }
 
+pub(super) fn report_argument_error(
+    matches: &ArgMatches,
+    dry_run_requested: bool,
+    message: &str,
+) -> io::Result<u8> {
+    let destination = matches
+        .try_get_one::<String>("destination")
+        .ok()
+        .flatten()
+        .cloned();
+    let mut report = Report::new(dry_run_requested, destination);
+    report.fail(Error(2, message.to_owned()), Color::Never)?;
+    report.write_json()?;
+    Ok(report.exit_code)
+}
+
 pub(super) fn run(arguments: &ImportArgs, ctx: &RuntimeContext) -> io::Result<u8> {
-    let mut report = Report::new(arguments);
+    let mut report = Report::new(arguments.dry_run, Some(arguments.destination.clone()));
     let result =
         Options::from_args(arguments).and_then(|options| import(options, &mut report, ctx));
     let notes = match result {
@@ -146,7 +162,12 @@ fn write_preview(output: &mut impl Write, report: &Report, ctx: &RuntimeContext)
         output,
         "{} {}",
         ui.heading(crate::output::HeadingIcon::Resource, "导入预演"),
-        clean(&report.destination)
+        clean(
+            report
+                .destination
+                .as_deref()
+                .expect("successful import destination")
+        )
     )?;
     if report.changes.written_files.is_empty() {
         writeln!(output, "  无文件需要写入")?;
@@ -277,7 +298,7 @@ fn import(
     };
     let entry_path = destination::relative(&workspace, options.destination)?;
     let entry = source::utf8(&entry_path)?;
-    report.destination = entry.to_owned();
+    report.destination = Some(entry.to_owned());
     let (owner, resources) = destination::classify(&workspace, &entry_path)?;
     let mut managed = Managed::open(&workspace, &entry_path)?;
 

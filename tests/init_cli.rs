@@ -1,4 +1,6 @@
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -85,6 +87,31 @@ fn init_clones_custom_path_and_writes_user_repo_config() {
 }
 
 #[test]
+fn init_requires_a_file_url_for_a_local_git_repository() {
+    let area = tempfile::tempdir().unwrap();
+    let bare = create_bare_repo(area.path(), None);
+    let destination = area.path().join("checkout");
+    let xdg = area.path().join("xdg");
+    for url in [bare.as_os_str(), OsStr::new("remote.git")] {
+        let output = dotm()
+            .current_dir(area.path())
+            .args(["init", "--json"])
+            .arg(url)
+            .arg(&destination)
+            .env("XDG_CONFIG_HOME", &xdg)
+            .output()
+            .unwrap();
+        let report = init_report(&output, 2);
+        assert!(
+            report["errors"][0].as_str().unwrap().contains("file://"),
+            "{report}"
+        );
+        assert!(!destination.exists());
+        assert!(!xdg.exists());
+    }
+}
+
+#[test]
 fn init_refuses_non_empty_custom_target() {
     let temp = tempfile::tempdir().unwrap();
     let bare = create_bare_repo(temp.path(), None);
@@ -94,7 +121,7 @@ fn init_refuses_non_empty_custom_target() {
 
     let output = dotm()
         .args(["init"])
-        .arg(&bare)
+        .arg(format!("file://{}", bare.display()))
         .arg(&dest)
         .env("XDG_CONFIG_HOME", temp.path().join("xdg"))
         .output()
@@ -137,6 +164,72 @@ fn init_rejects_invalid_arguments_with_exit_2() {
 }
 
 #[test]
+fn init_errors_preserve_the_json_report_without_writing() {
+    let area = tempfile::tempdir().unwrap();
+    let workspace = area.path().join("missing");
+    let xdg = area.path().join("xdg");
+    let command = || {
+        let mut command = dotm();
+        command
+            .current_dir(area.path())
+            .env("XDG_CONFIG_HOME", &xdg);
+        command
+    };
+    let invalid_arguments = command()
+        .args(["init", "--new", "--json", "--host"])
+        .output()
+        .unwrap();
+    let invalid_workspace = command()
+        .arg("-C")
+        .arg(&workspace)
+        .args(["init", "--new", "--json", "--host", "lab"])
+        .output()
+        .unwrap();
+    let current_dir = area.path().canonicalize().unwrap();
+    for (output, host) in [
+        (invalid_arguments, Value::Null),
+        (invalid_workspace, json!("lab")),
+    ] {
+        let report = init_report(&output, 2);
+        assert_eq!(report["mode"], "new", "{report}");
+        assert_eq!(
+            report["workspace"],
+            current_dir.to_str().unwrap(),
+            "{report}"
+        );
+        assert_eq!(report.get("host"), Some(&host), "{report}");
+        assert_eq!(report.get("aur_user"), Some(&Value::Null));
+        assert_eq!(report.get("recipient"), Some(&Value::Null));
+        assert_eq!(report["repo_updated"], false);
+        assert_eq!(report["written_files"], json!([]));
+        assert!(!report["errors"].as_array().unwrap().is_empty(), "{report}");
+    }
+    assert_eq!(fs::read_dir(area.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn init_rejects_a_non_utf8_clone_destination_before_writing() {
+    let area = tempfile::tempdir().unwrap();
+    let bare = create_bare_repo(area.path(), None);
+    let xdg = area.path().join("xdg");
+    let destination = area.path().join(OsStr::from_bytes(b"checkout-\xff"));
+    let output = dotm()
+        .args(["init", "--json"])
+        .arg(format!("file://{}", bare.display()))
+        .arg(&destination)
+        .current_dir(area.path())
+        .env("XDG_CONFIG_HOME", &xdg)
+        .output()
+        .unwrap();
+    let report = init_report(&output, 2);
+    assert_eq!(report["repo_updated"], false);
+    assert_eq!(report["written_files"], json!([]));
+    assert!(!report["errors"].as_array().unwrap().is_empty(), "{report}");
+    assert!(!destination.exists());
+    assert!(!xdg.exists());
+}
+
+#[test]
 fn init_rejects_identity_when_repo_lacks_public_key() {
     use age::secrecy::ExposeSecret;
 
@@ -150,7 +243,7 @@ fn init_rejects_identity_when_repo_lacks_public_key() {
 
     let output = dotm()
         .args(["init"])
-        .arg(&bare)
+        .arg(format!("file://{}", bare.display()))
         .arg(&dest)
         .arg("-i")
         .arg(&key_path)

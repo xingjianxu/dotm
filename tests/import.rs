@@ -1624,6 +1624,51 @@ fn dry_run_reports_the_same_writes_as_import_without_touching_workspace() {
 }
 
 #[test]
+fn secret_import_rejects_overlapping_output_paths_before_writing() {
+    for (declaration, ciphertext, ancestor) in [
+        ("extra.rb", "extra.rb/item.age", "extra.rb"),
+        ("secrets/item.age/extra.rb", "secrets/item.age", "secrets"),
+    ] {
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path();
+        let repo = root.join("repo");
+        let source = root.join("input");
+        let recipient = format!("{}\n", age::pq::Identity::generate().to_public());
+        put(root, "input", "synthetic private input");
+        put(&repo, "keys/dotm.pub", &recipient);
+        put(&repo, "hosts/lab.rb", "# existing declaration\n");
+        let original_mtime = fs::metadata(&repo).unwrap().modified().unwrap();
+
+        for dry_run in [true, false] {
+            let mut args = vec![declaration, "--secret", ciphertext, "--json"];
+            if dry_run {
+                args.push("--dry-run");
+            }
+            let output = import(&repo, &source, &args);
+            let report = import_report(&output, 4);
+            assert_eq!(report["dry_run"], dry_run);
+            assert_eq!(report["written_files"], json!([]));
+            assert!(report["declaration"].is_null(), "{report}");
+            assert!(!repo.join(ancestor).exists(), "{report}");
+            assert_eq!(fs::read_dir(&repo).unwrap().count(), 2);
+            assert_eq!(
+                fs::metadata(&repo).unwrap().modified().unwrap(),
+                original_mtime
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("keys/dotm.pub")).unwrap(),
+                recipient
+            );
+            assert_eq!(
+                fs::read(repo.join("hosts/lab.rb")).unwrap(),
+                b"# existing declaration\n"
+            );
+            assert_eq!(fs::read(&source).unwrap(), b"synthetic private input");
+        }
+    }
+}
+
+#[test]
 fn missing_import_option_values_do_not_consume_dry_run() {
     let area = tempfile::tempdir().unwrap();
     let root = area.path();
@@ -1638,6 +1683,10 @@ fn missing_import_option_values_do_not_consume_dry_run() {
             &["hosts/lab.rb", option, "--dry-run", "--json"],
         );
         let report = import_report(&output, 2);
+        assert_eq!(report["dry_run"], true);
+        assert_eq!(report["destination"], "hosts/lab.rb");
+        assert_eq!(report["written_files"], json!([]));
+        assert_eq!(report.get("declaration"), Some(&Value::Null));
         assert!(!report["errors"].as_array().unwrap().is_empty(), "{report}");
         assert_eq!(fs::read_dir(&repo).unwrap().count(), 1);
         assert_eq!(fs::read_dir(repo.join("hosts")).unwrap().count(), 1);

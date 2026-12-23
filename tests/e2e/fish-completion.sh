@@ -373,12 +373,14 @@ require_candidate 'dotm init --' --host
 require_candidate 'dotm init --' --new
 require_candidate 'dotm init --' --json
 require_candidate 'dotm init --new lab:di' lab:dir/
-require_candidate 'dotm init -i iden' identity.age
+require_candidate 'dotm init file:///tmp/config.git -i iden' identity.age
 reject_candidate 'dotm init --new --' --identity
 reject_candidate 'dotm init --new --' --aur-user
 reject_candidate 'dotm init --json --' --json
-require_candidate 'dotm init --' --aur-user
-require_candidate 'dotm init --' --identity
+reject_candidate 'dotm init --' --aur-user
+reject_candidate 'dotm init --' --identity
+require_candidate 'dotm init https://example.com/config.git --' --aur-user
+require_candidate 'dotm init file:///tmp/config.git --' --identity
 require_candidate 'dotm init --' --color
 reject_candidate 'dotm init --host lab --' --host
 require_candidate 'dotm ini' init
