@@ -2864,8 +2864,8 @@
         {
           "name": "path_prepend",
           "required": false,
-          "default": null,
-          "default_expr": null,
+          "default": "~/.local/bin",
+          "default_expr": "\"~/.local/bin\"",
           "values": null,
           "values_expr": null,
           "merge": null

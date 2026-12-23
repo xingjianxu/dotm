@@ -3,7 +3,7 @@ scope :user
 param :package, default: "fish", values: ["fish", nil]
 param :config_dir, default: "~/.config/fish"
 param :env, merge: :by_key, default: {}
-param :path_prepend
+param :path_prepend, default: "~/.local/bin"
 param :aliases, merge: :by_key, default: {}
 param :abbreviations, merge: :by_key, default: {}
 param :shortcuts, default: true, values: [true, false]

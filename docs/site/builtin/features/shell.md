@@ -101,7 +101,7 @@ use_module "shell/fish", integrations: { fzf: false }
 > [!WARNING]
 > 在远程主机切换登录 shell 前，保留一条可用的管理员会话。应用后用新会话核对登录，尤其是依赖 Bash 语法的 SSH 命令。
 
-升级前检查 `~/.local/bin` 中是否有与系统工具同名的程序。如需保留原有搜索顺序，在原调用的 `fish:` 中设置 `path_prepend: nil`。如果另一项 feature 已指定路径，在主机入口用 `use_module "shell/fish", path_prepend: ...` 选定最终值。
+升级前检查 `~/.local/bin` 中是否有与系统工具同名的程序。如需保留原有搜索顺序，在原调用的 `fish:` 中设置 `path_prepend: nil`。如果多个 feature 显式指定了不同的路径，在主机入口用 `use_module "shell/fish", path_prepend: ...` 选定最终值。
 
 关闭 Fish 的前置不会移除从父进程继承的路径。可在新会话中运行 `printf "%s\n" $PATH` 检查实际顺序。
 

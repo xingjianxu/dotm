@@ -35,6 +35,7 @@ use_module "shell/fish",
 ```fish [生成的 conf.d/50-dotm.fish]
 # Managed by dotm (builtin/shell/fish)
 set -gx EDITOR 'nvim'
+fish_add_path --path --move --prepend -- ~/'.local/bin'
 if status is-interactive
     set -g fish_greeting ''
     function ll --wraps 'ls -lh' --description 'alias ll ls -lh'
@@ -147,7 +148,7 @@ use_feature "builtin/shell", fish: { plugins: { autopair: true, systemd: true } 
 ### 实际配置操作
 
 - **软件包管理**：`package:` 非 `nil`（默认 `"fish"`）时声明 `packages "fish"`；传入 `package: nil` 时省略。无 AUR 包声明。
-- **目录与文件写入**：不显式声明目录或符号链接，所有产出文件均归属目标用户、权限 `0600`，首行为 `# Managed by dotm (builtin/shell/fish)`。默认 `shortcuts: true` 会写入 `conf.d/50-dotm.fish`（含 `..`、`...`、`md`、`se` 缩写）和 `functions/take.fish`；仅当 `shortcuts: false` 且无环境变量、`path_prepend`、集成、插件、`greeting`、别名、缩写或非空 `extra_config` 时才会省略 `conf.d/50-dotm.fish`。
+- **目录与文件写入**：不显式声明目录或符号链接，所有产出文件均归属目标用户、权限 `0600`，首行为 `# Managed by dotm (builtin/shell/fish)`。默认 `shortcuts: true` 会写入 `conf.d/50-dotm.fish`（含 `..`、`...`、`md`、`se` 缩写）和 `functions/take.fish`；仅当 `shortcuts: false` 且设为 `path_prepend: nil`，同时无环境变量、集成、插件、`greeting`、别名、缩写或非空 `extra_config` 时才会省略 `conf.d/50-dotm.fish`。
 - **登录 shell 设置**：仅当显式传入 `as_login_shell:` 时声明 `login_shell`——`true` 设为 `"/usr/bin/fish"`（撤回时恢复 `"/usr/bin/bash"`），`false` 设为 `nil`；未传入时不改动登录 shell。
 - **服务与系统命令 / 动作**：无服务管理、无 `action`；内置的 `autopair` 与 `systemd` 插件均为纯 Fish 脚本，不会在磁盘上额外写入文件（其中 `autopair` 的 `LICENSE.md` 会以注释形式前置写入对应 `.fish` 文件）。
 - **校验动作**：每个产出 `.fish` 文件在落盘前执行 `/usr/bin/fish --no-config --no-execute %s` 进行语法检查。
@@ -156,7 +157,7 @@ use_feature "builtin/shell", fish: { plugins: { autopair: true, systemd: true } 
 
 | 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
 | --- | --- | --- | --- |
-| `<config_dir>/conf.d/50-dotm.fish` | 文件，`0600`（目标用户） | `lines` 非空（默认 `shortcuts: true` 时始终生成） | `env`、`path_prepend`、交互式初始化（`fzf`/`zoxide`/`autopair` 主脚本/`greeting`/别名/缩写）及 `extra_config` |
+| `<config_dir>/conf.d/50-dotm.fish` | 文件，`0600`（目标用户） | `lines` 非空（默认启用路径前置和快捷缩写） | `env`、`path_prepend`、交互式初始化（`fzf`/`zoxide`/`autopair` 主脚本/`greeting`/别名/缩写）及 `extra_config` |
 | `<config_dir>/functions/take.fish` | 文件，`0600`（目标用户） | `shortcuts: true`（默认）且未被同名自定义覆盖 | 快捷函数 `take` |
 | `<config_dir>/functions/systemctl.fish` | 文件，`0600`（目标用户） | `plugins[:systemd]` 为真 | 来自 `plugins/systemd/systemctl.fish` 的包装函数（自动对 root 子命令调用 `command sudo systemctl`） |
 | `<config_dir>/functions/_autopair_*.fish` | 文件，`0600`（目标用户） | `plugins[:autopair]` 为真 | 5 个自动配对按键函数（`_autopair_backspace`、`_autopair_insert_left`、`_autopair_insert_right`、`_autopair_insert_same`、`_autopair_tab`），头部附 `LICENSE.md` 注释 |
