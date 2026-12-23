@@ -510,7 +510,7 @@ function __dotm_init_destination
     end
 end
 complete -c __dotm_completion_context -n '__dotm_command init; and not __dotm_seen option-value; and __dotm_file_operand; and __dotm_init_destination' -a '(__dotm_directories)'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --new -i --identity --aur-user' -l new -d 'Create a local workspace'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --new -i --identity --aur-user second-positional' -l new -d 'Create a local workspace'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init import; and not __dotm_seen --json' -l json -d 'Print JSON'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command import; and not __dotm_seen --dry-run' -l dry-run -d 'Preview the import without writing files'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command init; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Preset the local logical host'

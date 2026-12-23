@@ -263,9 +263,13 @@ fn is_git_url(value: &str) -> bool {
 fn absolute(path: Option<&Path>, default: &Path) -> io::Result<PathBuf> {
     let path = path.unwrap_or(default);
     if path.is_absolute() {
-        Ok(path.to_owned())
+        return Ok(path.to_owned());
+    }
+    let cwd = env::current_dir()?;
+    if path == Path::new(".") {
+        Ok(cwd)
     } else {
-        Ok(env::current_dir()?.join(path))
+        Ok(cwd.join(path))
     }
 }
 

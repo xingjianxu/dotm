@@ -381,6 +381,7 @@ reject_candidate 'dotm init --' --aur-user
 reject_candidate 'dotm init --' --identity
 require_candidate 'dotm init https://example.com/config.git --' --aur-user
 require_candidate 'dotm init file:///tmp/config.git --' --identity
+reject_candidate 'dotm init file:///tmp/config.git dest --' --new
 require_candidate 'dotm init --' --color
 reject_candidate 'dotm init --host lab --' --host
 require_candidate 'dotm ini' init
