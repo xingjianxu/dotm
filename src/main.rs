@@ -10,6 +10,7 @@ mod cli;
 mod completion_cli;
 mod disk_cli;
 mod import_cli;
+mod init_cli;
 mod install_cli;
 mod key_cli;
 mod output;
@@ -38,6 +39,7 @@ fn run() -> io::Result<u8> {
         Command::Diff(options) => sync_cli::run(&options, None),
         Command::Pull(options) => sync_cli::run(&options.target, Some(&options)),
         Command::SyncRead { host_probe } => sync_cli::serve(host_probe),
+        Command::Init(options) => init_cli::run(&options),
         Command::Import(options) => import_cli::run(&options),
         Command::Key(command) => key_cli::key(command),
         Command::Decrypt(options) => key_cli::decrypt(&options),

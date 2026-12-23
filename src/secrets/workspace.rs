@@ -331,7 +331,7 @@ pub(crate) fn resolve(
     })
 }
 
-pub(super) fn optional_public(workspace: &Path) -> io::Result<Option<String>> {
+pub fn optional_public(workspace: &Path) -> io::Result<Option<String>> {
     read_optional(workspace, PUBLIC_KEY)?
         .as_deref()
         .map(parse_workspace_public_key)

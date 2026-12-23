@@ -201,6 +201,11 @@ pub enum Request {
     BuildImage(BuildImageRequest),
     ImportRead,
     DiskProvision,
+    InitWorkspace,
+    InstallIdentity {
+        #[serde(default)]
+        expected_recipient: Option<String>,
+    },
 }
 
 impl Drop for Request {

@@ -655,6 +655,13 @@ pub fn read_explicit(path: &Path) -> io::Result<Identity> {
         .map_err(|error| path_error(path, error))
 }
 
+pub fn read_explicit_raw(path: &Path) -> io::Result<(String, Zeroizing<Vec<u8>>)> {
+    let cancellation = Cancellation::watch()?;
+    unlock_file(private_file::open_identity(path)?, true, &cancellation)
+        .map(|unlocked| (unlocked.identity.recipient, unlocked.raw))
+        .map_err(|error| path_error(path, error))
+}
+
 fn is_encrypted(encoded: &[u8]) -> bool {
     encoded.starts_with(b"age-encryption.org/")
         || encoded.starts_with(b"-----BEGIN AGE ENCRYPTED FILE-----")
