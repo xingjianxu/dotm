@@ -376,7 +376,10 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
     if code == 2 {
         // Clap's first error need not identify the chosen command. Recover the
         // command path for diagnostics without requiring its operands.
-        let mut root = localized_command().ignore_errors(true);
+        fn lenient(command: clap::Command) -> clap::Command {
+            command.ignore_errors(true).mut_subcommands(lenient)
+        }
+        let mut root = lenient(localized_command());
         if let Ok(matches) = root.try_get_matches_from_mut(arguments)
             && let Some((name, matches)) = matches.subcommand()
         {

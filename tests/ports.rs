@@ -1057,8 +1057,21 @@ fn ports_cli_rejects_invalid_options_with_its_usage() {
     ] {
         let output = ports_cli(workspace.path(), options);
         assert_eq!(output.status.code(), Some(2), "{options:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        assert_eq!(output.stderr, PORTS_USAGE);
+        if options.contains(&"--json") {
+            let report = json_line(&output.stdout);
+            let command = if options[0] == "get" {
+                "ports_get"
+            } else {
+                "ports"
+            };
+            assert_eq!(report["schema_version"], 1);
+            assert_eq!(report["command"], command);
+            assert_eq!(report["exit_code"], 2);
+            assert!(!report["errors"].as_array().unwrap().is_empty());
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert_eq!(output.stderr, PORTS_USAGE);
+        }
     }
     let invalid = OsStr::from_bytes(b"\xff");
     for args in [

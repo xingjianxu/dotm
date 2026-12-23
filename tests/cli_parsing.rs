@@ -736,7 +736,7 @@ fn all_and_host_conflicts_are_rejected_before_evaluation_or_ssh() {
                 .args(args.iter().chain(std::iter::once(&"--json")))
                 .output()
                 .unwrap();
-            assert_host_selection_json_error(command, &output);
+            assert_json_argument_error(command, &output);
         }
     }
     for args in [
@@ -744,14 +744,14 @@ fn all_and_host_conflicts_are_rejected_before_evaluation_or_ssh() {
         &["apply", "--all", "--json"],
     ] {
         let output = dotm(root).env("PATH", &path).args(args).output().unwrap();
-        assert_host_selection_json_error("apply", &output);
+        assert_json_argument_error("apply", &output);
     }
     assert!(!root.join("evaluated").exists());
     assert!(!root.join("ssh-called").exists());
     assert!(!root.join("cache/dotm/bundles").exists());
 }
 
-fn assert_host_selection_json_error(command: &str, output: &Output) {
+fn assert_json_argument_error(command: &str, output: &Output) {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.ends_with(b"\n"), "{output:?}");
     assert_eq!(
@@ -763,4 +763,21 @@ fn assert_host_selection_json_error(command: &str, output: &Output) {
     assert_eq!(report["schema_version"], 1, "{report}");
     assert_eq!(report["command"], command, "{report}");
     assert_eq!(report["exit_code"], 2, "{report}");
+}
+
+#[test]
+fn json_argument_errors_keep_the_leaf_command_name() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    for (args, command) in [
+        (
+            &["ports", "get", "sshd", "--json", "--all"][..],
+            "ports_get",
+        ),
+        (&["repo", "push", "--json", "-m"][..], "repo_push"),
+        (&["builtin", "info", "--json"][..], "builtin_info"),
+        (&["config", "get", "--json"][..], "config_get"),
+    ] {
+        assert_json_argument_error(command, &run(root, args));
+    }
 }
