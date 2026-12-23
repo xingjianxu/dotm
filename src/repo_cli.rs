@@ -1168,7 +1168,7 @@ mod tests {
         assert_eq!(changes["new.rb"], ChangeKind::Renamed);
 
         let recreated = b"D  hosts/lab.rb\0?? hosts/lab.rb\0";
-        let changes = parse_porcelain_z(recreated).unwrap();
+        let changes = parse_porcelain_z(recreated, false).unwrap();
         assert_eq!(changes["hosts/lab.rb"], ChangeKind::Modified);
 
         for conflict in [
