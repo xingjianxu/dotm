@@ -18,6 +18,9 @@ use crate::state::PackageGroups;
 
 use super::{Issue, Plan, ResourcePlan};
 
+mod config;
+pub(crate) use config::{service_config_attributes, verify_default_config};
+
 const PACMAN: &str = "/usr/bin/pacman";
 const PARU: &str = "/usr/bin/paru";
 const SUDO: &str = "/usr/bin/sudo";
@@ -58,6 +61,17 @@ impl PackagePlan {
 
     pub(crate) fn bootstraps_paru(&self) -> bool {
         !self.archlinuxcn.is_empty()
+    }
+
+    pub(crate) fn will_install(&self, package: &str) -> bool {
+        self.official
+            .iter()
+            .chain(&self.aur)
+            .any(|name| name == package)
+            || self.archlinuxcn.iter().any(|name| {
+                name.split_once('/')
+                    .is_some_and(|(_, name)| name == package)
+            })
     }
 }
 
@@ -663,30 +677,12 @@ fn install_archlinuxcn_package(config: &Path, package: &str) -> io::Result<Outpu
     }
 }
 
-pub(crate) fn paru_config_is_unmodified() -> io::Result<bool> {
-    let output = command(PACMAN).args(["-Qii", "--", "paru"]).output()?;
-    if !output.status.success() {
-        return Err(failed(
-            "verify the newly installed paru configuration",
-            &output,
-        ));
-    }
-    let text = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
-    Ok(text.lines().any(|line| {
-        line.split_once(':').is_some_and(|(field, value)| {
-            field.trim_end() == "Backup Files" && value.trim() == "/etc/paru.conf [unmodified]"
-        })
-    }))
-}
-
-pub(crate) fn install(plan: &PackagePlan) -> Result<(), Issue> {
+pub(crate) fn install(plan: &PackagePlan) -> Result<BTreeSet<String>, Issue> {
     install_missing(plan).map_err(|error| Issue::message(error.to_string()))
 }
 
-fn install_missing(plan: &PackagePlan) -> io::Result<()> {
-    if plan.is_empty() {
-        return Ok(());
-    }
+fn install_missing(plan: &PackagePlan) -> io::Result<BTreeSet<String>> {
+    let mut installed = BTreeSet::new();
     let official = remaining_official(plan)?;
     if !official.is_empty() {
         let output = command(PACMAN)
@@ -700,6 +696,7 @@ fn install_missing(plan: &PackagePlan) -> io::Result<()> {
             )));
         }
         check_installed("pacman", &remaining_official(plan)?)?;
+        installed.extend(transaction_installs(&output, &official));
     }
     let aur = unmet(plan.aur.iter().map(String::as_str))?;
     if !aur.is_empty() {
@@ -728,8 +725,30 @@ fn install_missing(plan: &PackagePlan) -> io::Result<()> {
             return Err(failed("install AUR packages with paru", &output));
         }
         check_installed("paru", &unmet(aur.iter().map(String::as_str))?)?;
+        installed.extend(transaction_installs(&output, &aur));
     }
-    Ok(())
+    Ok(installed)
+}
+
+fn transaction_installs(output: &Output, requested: &[String]) -> BTreeSet<String> {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stdout
+        .lines()
+        .chain(stderr.lines())
+        .filter_map(|line| {
+            let message = line.trim_start();
+            let message = message
+                .strip_prefix('(')
+                .and_then(|counter| counter.split_once(')'))
+                .map_or(message, |(_, rest)| rest.trim_start());
+            let name = message.strip_prefix("installing ")?.strip_suffix("...")?;
+            requested
+                .iter()
+                .find(|requested| *requested == name)
+                .cloned()
+        })
+        .collect()
 }
 
 fn remaining_official(plan: &PackagePlan) -> io::Result<Vec<String>> {

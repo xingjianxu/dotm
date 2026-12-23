@@ -276,6 +276,8 @@ struct ResourceReport<'a> {
     backup_path: Option<&'a Path>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     conditional_backup: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    package_config_attributes_deferred: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     encrypted_backup: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -295,6 +297,7 @@ impl<'a> From<&'a ResourcePlan> for ResourceReport<'a> {
             overwrites_local_changes: resource.overwrites_local_changes,
             backup_path: resource.backup_path.as_deref(),
             conditional_backup: resource.existing.is_none() && resource.backup_path.is_some(),
+            package_config_attributes_deferred: false,
             encrypted_backup: resource.encrypted_backup().then_some(true),
             actual_backup_path: None,
             result: None,
@@ -1318,6 +1321,8 @@ fn host_report<'a>(outcome: &'a Outcome, plan: &'a Plan, apply: bool) -> Option<
             .iter()
             .map(|resource| {
                 let mut report = ResourceReport::from(resource);
+                report.package_config_attributes_deferred =
+                    plan.package_config_attributes_deferred(report.path);
                 report.actual_backup_path = outcome.backups.get(report.path).map(PathBuf::as_path);
                 if outcome.report_results {
                     report.result = Some(match outcome.results.get(report.path) {

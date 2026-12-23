@@ -16,7 +16,7 @@ use_module "system/base", hostname: "arch-lab",
   locale: { lang: "en_US.UTF-8" }, locale_gen: "en_US.UTF-8"
 ```
 
-逻辑主机名、预设和绑定见 [主机选择](../cli.md#hosts)。
+逻辑主机名、预设和绑定见 [主机选择](../cli.md#hosts)。Arch 基础配置的包归属见 [glibc 文件清单](https://archlinux.org/packages/core/x86_64/glibc/files/) 和 [filesystem 文件清单](https://archlinux.org/packages/core/any/filesystem/files/)。
 
 ## 参数与逃生舱
 
@@ -59,9 +59,9 @@ UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统�
 | `/etc/sysctl.d/60-dotm-system.conf` | `root:root`，`0644` | 至少有一条有效 sysctl 赋值（含默认项） | 采用已确认的 `60-` 命名例外，符合 [systemd 的本地配置排序建议](https://www.freedesktop.org/software/systemd/man/latest/sysctl.d.html)。默认写入 `net.ipv4.ip_forward = 1` 与 `net.ipv4.conf.all.send_redirects = 0`；排序更晚的文件可覆盖同键。 |
 | `/etc/localtime` | 链接属主 `root:root` | `timezone:` | 链接指向 `/usr/share/zoneinfo/<timezone>`。 |
 | `/etc/locale.conf` | `root:root`，`0644` | 有 locale 设置 | Arch 系统默认语言与区域格式。 |
-| `/etc/locale.gen` | `root:root`，`0644` | `locale_gen:` | glibc 的完整生成清单。变更后构建 locale archive。 |
+| `/etc/locale.gen` | 继承目标机属性 | `locale_gen:` | 关联已安装的 `glibc` 包，接管完整生成清单。变更后构建 locale archive。 |
 | `/etc/vconsole.conf` | `root:root`，`0644` | 有 vconsole 设置 | Linux 虚拟终端键盘和字体。 |
-| `/etc/hosts` | `root:root`，`0644` | 有 hosts 条目 | 整机静态名称表。 |
+| `/etc/hosts` | 继承目标机属性 | 有 hosts 条目 | 关联已安装的 `filesystem` 包，管理整机静态名称表。 |
 | `/etc/modules-load.d/60-dotm-system.conf` | `root:root`，`0644` | `kernel_modules:` | 开机加载清单。按已确认的 [systemd 本地片段排序建议](https://www.freedesktop.org/software/systemd/man/latest/modules-load.d.html)采用 `60-` 前缀。 |
 <!-- #endregion resources -->
 
@@ -71,7 +71,7 @@ UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统�
 - 构建期校验主机名、sysctl 文本及键冲突和时区名称。时区链接发布前，在目标机检查暂存链接指向带有 `TZif` 文件头的普通文件。缺少对应时区数据时，原链接或文件保持原状。
 - 主机名文件内容变化后，`hostnamectl --transient hostname ""` 让 systemd 从静态配置刷新运行中的主机名。若使用 `systemd.hostname=` 内核命令行参数，应同时核对重启后的名称。
 - sysctl drop-in 内容变化后，以 `systemd-sysctl --strict` 按模块声明的键限制加载范围。指向 sysctl 目录的键会在加载前被拒绝。声明 IPv4 转发时也加载另一同义路径的规则。运行时与启动时均遵从 sysctl.d 文件顺序。内核在运行时检查参数和值，失败的动作可重试。检查失败时已写入的配置及其他成功写入的内核值可能保留。
-- `locale.conf` 发布前检查目标上已提供的 locale，或使用同时声明的生成清单校验。`locale.gen` 发布前检查目标机 glibc 源文件。相关文件内容变化时，由隔离的挂载命名空间运行 Arch 的 `locale-gen`。核对每次 `localedef` 的退出状态和所有生成项后原子发布 archive。生成失败保留旧 archive，配置文件与动作重试记录可能已经写入。按 Arch 的登录和启动流程读取新 locale。
+- `locale.conf` 发布前检查目标上已提供的 locale，或使用同时声明的生成清单校验。`locale.gen` 发布前检查目标机 glibc 源文件。相关文件内容变化时，`generate-system-locales` 在隔离的挂载命名空间运行 Arch 的 `locale-gen`，超时为 600 秒。核对每次 `localedef` 的退出状态和所有生成项后原子发布 archive。生成失败保留旧 archive，配置文件与动作重试记录可能已经写入。按 Arch 的登录和启动流程读取新 locale。
 - 虚拟控制台配置发布前用 `loadkeys --parse` 检查布局并用 `psfxtable` 校验字体，支持 gzip 压缩的 PSF 字体。内容变更后重启 `systemd-vconsole-setup.service`，systemd 根据实际 TTY 判断是否运行。需要在早期启动阶段使用新布局时，按本机工具重建 initramfs。
 - hosts 地址和名称在构建时校验。新查询可用 `getent` 核实，应用程序的缓存按自身机制更新。日常应用在发布模块清单前用 `modinfo --modname` 核对运行中的内核，开机时由 `systemd-modules-load.service` 加载。
 - Arch LiveCD 安装时，以目标根 `/usr/lib/modules/<release>/` 下的 `pkgbase` 和 `vmlinuz` 识别已安装内核，逐一用 `modinfo -k` 核对模块清单。没有这两个标记的目录跳过。找不到内核、内核文件不完整或任一内核缺少声明的模块时，校验失败并保留原文件。
@@ -89,5 +89,5 @@ UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统�
 2. 撤回整个模块时，移除调用并预览。最后一条声明消失时，按 dotm 的删除候选流程决定保留或删除对应路径。
 3. 确认解绑路径后可从实际报告的 `.bak` 恢复普通文件，用接管前记录的链接目标恢复时区。重新加载主机名和所需的内核参数。
 4. 用 `hostnamectl status`、`sysctl` 和 `readlink /etc/localtime` 核对结果。远程调整影响网络的内核参数时，保留一条可用的控制台连接。
-5. 恢复 locale 生成清单后执行 `locale-gen`，用 `locale -a` 和新登录会话核对。恢复虚拟控制台文件后重启 `systemd-vconsole-setup.service`，在 TTY 核对。恢复 hosts 文件后用 `getent` 核对。撤回模块清单后，在下次启动核对加载结果，运行中的模块继续由内核管理。
+5. 按接管前的属主、属组与权限恢复 locale 生成清单后执行 `locale-gen`，用 `locale -a` 和新登录会话核对。恢复虚拟控制台文件后重启 `systemd-vconsole-setup.service`，在 TTY 核对。恢复 hosts 文件及原属主、属组与权限后用 `getent` 核对。撤回模块清单后，在下次启动核对加载结果，运行中的模块继续由内核管理。
 <!-- #endregion withdrawal -->

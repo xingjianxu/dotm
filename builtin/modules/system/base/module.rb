@@ -183,8 +183,8 @@ unless locale_lines.empty? && locales.nil?
       validate: [*locale_command, "check-config", "%s", *locales]
   end
   if locales
-    file locale_gen, content: ([header] + locales.map { |name| "#{name} UTF-8" }).join("\n") + "\n",
-      owner: "root", group: "root", mode: 0o644,
+    package_config locale_gen, package: "glibc",
+      content: ([header] + locales.map { |name| "#{name} UTF-8" }).join("\n") + "\n",
       validate: [*locale_command, "check-list", "%s"]
     watches = locale_lines.empty? ? [locale_gen] : [locale_gen, locale_conf]
     action "generate-system-locales", watch: watches, timeout: 600,
@@ -244,8 +244,8 @@ host_lines = validate.keyed_entries(params[:hosts], "hosts").filter_map do |key,
 end
 unless host_lines.empty?
   lines = host_lines.sort_by { |address, _| [address.ipv4? ? 0 : 1, address.to_i] }.map(&:last)
-  file "/etc/hosts", content: ([header] + loopbacks.map { |ip| "#{ip} localhost" } + lines).join("\n") + "\n",
-    owner: "root", group: "root", mode: 0o644
+  package_config "/etc/hosts", package: "filesystem",
+    content: ([header] + loopbacks.map { |ip| "#{ip} localhost" } + lines).join("\n") + "\n"
 end
 
 modules = params[:kernel_modules]

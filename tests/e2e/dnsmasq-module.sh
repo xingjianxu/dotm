@@ -65,18 +65,20 @@ use_module "network/dnsmasq", upstreams: "10.143.3.2",
 RUBY
 record 0 dns-build on_a 'dotm build --host lab'
 record 0 initial-plan on_a 'dotm plan --host lab --json'
-# pacman creates an ordinary config after the first plan. dotm stops before
-# overwriting it, so the next plan can explicitly show the required backup.
-record 1 first-install on_a 'dotm apply --host lab --json'
-grep -Fq 'an unplanned ordinary file would require a backup' "$out/first-install.stdout"
-record 0 package-config-intact root_b 'test ! -e /etc/dnsmasq.conf.bak && ! systemctl is-active dnsmasq && pacman -Qkk dnsmasq'
-lifecycle='systemctl show dnsmasq -p ActiveState -p UnitFileState'
-record 0 before-takeover root_b "$lifecycle"
-grep -Fx 'ActiveState=inactive' "$out/before-takeover.stdout"
-grep -Fx 'UnitFileState=disabled' "$out/before-takeover.stdout"
+record 0 first-install on_a 'dotm apply --host lab --json'
+python3 - "$out/initial-plan.stdout" <<'PYTHON'
+import json
+import sys
+
+host, = json.load(open(sys.argv[1]))["hosts"]
+assert host["packages"]["official"] == ["dnsmasq"], host
+config, = [change for change in host["changes"] if change["path"] == "/etc/dnsmasq.conf"]
+assert config["package_config_attributes_deferred"] is True, config
+PYTHON
+record 0 package-config-backup root_b 'test -f /etc/dnsmasq.conf.bak && systemctl is-active dnsmasq'
 record 0 versions root_b 'pacman -Q dnsmasq busybox ndisc6 ldns && uname -r'
 tar -C "$(dirname "$0")/dnsmasq" -cf - . | root_b "tar -xf - -C '$fixture'"
-record 0 isolate-lan root_b "bash '$fixture/lan.sh'"
+record 0 isolate-lan root_b "bash '$fixture/lan.sh' && systemctl restart dnsmasq"
 record 0 dns-plan on_a 'dotm plan --host lab --json'
 apply dns-apply
 record 0 service root_b "systemctl is-active dnsmasq && systemctl is-enabled dnsmasq && cmp '$fixture/prior.conf' /etc/dnsmasq.conf.bak"

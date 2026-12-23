@@ -72,7 +72,10 @@ fn default_system_instance_declares_paru_and_manages_both_files_with_native_vali
     let pacman = config_file(&evaluation.declarations, "/etc/pacman.conf");
     let paru = config_file(&evaluation.declarations, "/etc/paru.conf");
 
-    for (file, validator) in [(pacman, "/usr/bin/pacman-conf"), (paru, "/usr/bin/paru")] {
+    for (file, package_name, validator) in [
+        (pacman, "pacman", "/usr/bin/pacman-conf"),
+        (paru, "paru", "/usr/bin/paru"),
+    ] {
         assert!(file.target_user.is_none());
         assert!(file.source.builtin);
         assert_eq!(file.source.path, package.source.path);
@@ -80,9 +83,13 @@ fn default_system_instance_declares_paru_and_manages_both_files_with_native_vali
             file.module_origin.as_ref().unwrap().name,
             package.module_origin.as_ref().unwrap().name
         );
-        assert_eq!(file.attributes["owner"], "root");
-        assert_eq!(file.attributes["group"], "root");
-        assert_eq!(file.attributes["mode"], 0o644);
+        assert_eq!(
+            file.attributes["package_config"],
+            serde_json::json!({"package": package_name, "service": null})
+        );
+        for attribute in ["owner", "group", "mode"] {
+            assert!(!file.attributes.contains_key(attribute), "{attribute}");
+        }
         let command = file.attributes["validate"].as_array().unwrap();
         assert!(command.iter().any(|argument| argument == "%s"));
         assert!(command.iter().any(|argument| {

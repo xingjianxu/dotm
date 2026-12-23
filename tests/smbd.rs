@@ -45,9 +45,31 @@ fn assert_unit(bundle: &VerifiedBundle, unit: &str, enabled: bool) {
 fn rendered<'a>(bundle: &'a VerifiedBundle, path: &str) -> &'a str {
     let file = declaration(bundle, "file", path);
     assert_eq!(file.target_user, None);
-    assert_eq!(file.attributes["owner"], "root");
-    assert_eq!(file.attributes["group"], "root");
-    assert_eq!(file.attributes["mode"], 0o644);
+    let (package_name, service) = match path {
+        CONFIG
+            if declaration(bundle, "systemd_unit", "nmb.service").attributes["enabled"] == true =>
+        {
+            ("samba", json!(["smb.service", "nmb.service"]))
+        }
+        CONFIG => ("samba", json!("smb.service")),
+        WSD => ("wsdd", json!("wsdd.service")),
+        _ => panic!("unexpected Samba configuration {path}"),
+    };
+    let package_name = bundle
+        .manifest
+        .declarations
+        .iter()
+        .any(|declaration| {
+            declaration.kind == "packages" && declaration.arguments.contains(&json!(package_name))
+        })
+        .then_some(package_name);
+    assert_eq!(
+        file.attributes["package_config"],
+        serde_json::json!({"package": package_name, "service": service})
+    );
+    for attribute in ["owner", "group", "mode"] {
+        assert!(!file.attributes.contains_key(attribute), "{attribute}");
+    }
     let BlobData::Plain { blob } = &file.content.as_ref().unwrap().data else {
         panic!("expected plain content");
     };

@@ -37,9 +37,9 @@
 优先复用软件包提供的服务单元和应用配置入口。尽量避免修改软件包安装的 systemd 单元、可执行文件和启动脚本等非应用配置文件。应用配置一律使用软件包自带的原生格式与默认路径（如 `/etc/easytier/config.toml`、`/etc/ddns-go/config.yml`、`/etc/dae/config.dae`、`/etc/xray/config.json`）。**不为了防止泄露密钥等隐私信息而添加 systemd drop-in**（不新增 `LimitCORE=0`、`StandardOutput=null`、`StandardError=null`、`env -i`、`/dev/log` 遮蔽等）。确需调整服务定义以满足功能需求时，优先使用仅覆盖所需字段的最小本地 drop-in，在原 Issue 和单元规范记录原因及撤回方式。对于 Caddy 的完整站点配置，直接管理原生 Caddyfile 可同时保留包的服务入口和全局配置能力。
 
 1. **优先 drop-in，慎改主配置。** 仅当上游无可靠 drop-in 或必须收口整机安全基线（如 `sshd_config`）时接管主配置；规范文档须明确列出首次覆盖备份与原有 `Include`/`Match` 的迁移检查点。
-2. **最小权限显式声明。** 系统级文件、目录显式声明 `owner:`、`group:` 与 `mode:`。
+2. **原生配置继承目标机属性。** 系统级原生软件包普通配置文件使用 `package_config(..., package: ...)`，关联实际提供配置的包。目标端记录初次接管时原文件或软件包生成文件的属主、属组和权限，包括由 `tmpfiles.d` 生成的配置。无可用文件属性时传入实际读取配置的 `service:`，由目标端按可确定的有效服务身份推导。传 `package: nil` 仍可使用已有普通文件或服务身份。两者都无法提供可靠属性时须显式声明所缺属性。同一路径的 `file` 声明可分别覆盖 `owner:`、`group:`、`mode:`。此约定也适用于含敏感项的原生配置。模块生成的片段、脚本、目录、符号链接和专用安全文件继续显式声明适用的属主与权限。
 3. **两层校验与生效模型。**
-   - **落盘前校验（`file(..., validate: [...])`）**：凡目标软件支持对单文件执行离线语法/结构检查的配置文件，**必须**声明 `validate:`（例如 `visudo -cf %s`、`sshd -t -f %s`、`xray run -test -format json -c stdin:`），确保非法配置（含通过 `extra_config:` 注入的错误）在写入前即被阻断，原文件完好且不产生多余备份。
+   - **落盘前校验（`validate: [...]`）**：凡目标软件支持对单文件执行离线语法/结构检查的配置文件，**必须**声明 `validate:`（例如 `visudo -cf %s`、`sshd -t -f %s`、`xray run -test -format json -c stdin:`），确保非法配置（含通过 `extra_config:` 注入的错误）在写入前即被阻断，原文件完好且不产生多余备份。
    - **变更后校验与重载（`action`）**：涉及多文件联动或服务重载/重启时，配合 `action` 在内容变更后校验并执行 `systemctl reload/restart`。
 4. **敏感信息防泄漏红线。**
    - 敏感文件落盘前校验由目标端 `validate:` 自动屏蔽 stdout/stderr 诊断；

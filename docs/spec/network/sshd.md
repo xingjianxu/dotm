@@ -49,7 +49,7 @@ use_module "network/sshd",
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | `packages "openssh"` | — | `package:` 非 `nil`（默认 `"openssh"`） | 安装 Arch 官方 `openssh` 软件包。 |
-| `/etc/ssh/sshd_config` | `root:root`，`0644` | 始终声明 | 整文件管理，首行为 `# Managed by dotm (builtin/network/sshd)`，保留 Arch PAM 与 SFTP 支持，不依赖外部 drop-in。 |
+| `/etc/ssh/sshd_config` | 继承目标机属性 | 始终声明 | 原生主配置，关联选定的 `openssh` 包与 `sshd.service`。保留 Arch PAM 与 SFTP 支持。 |
 | `/etc/ssh/dotm-user-ca-keys.pub` | `root:root`，`0644` | `authentication: :certificate` | 写入去重后的受信用户 CA 公钥列表（纯公钥行，无注释头）。 |
 | `systemd.enable "sshd.service"` | — | 始终声明 | 确保 `sshd.service` 开机自启并处于运行状态。 |
 | `action "reload-sshd"` | `root` | 监听主配置（证书模式同时监听 CA 公钥文件） | 文件内容变化后先校验整机配置再重载 `sshd.service`。 |
@@ -80,7 +80,7 @@ use_module "network/sshd",
 - **撤回与恢复步骤**：
   1. **切回 `:public_key` 模式**：将 `authentication:` 改回 `:public_key` 并移除 `trusted_user_ca_keys:`，应用后服务恢复读取 `~/.ssh/authorized_keys`，原 `/etc/ssh/dotm-user-ca-keys.pub` 进入受管文件删除候选流程。
   2. **撤回整个模块**：从主机配置移除 `sshd` 调用后，`/etc/ssh/sshd_config`（及 CA 公钥文件）按受管文件撤回流程列为删除候选，同时撤回 `reload-sshd` 动作；已有软件包与服务启用状态需按需另行处理。
-  3. **恢复接管前主配置**：结束 `/etc/ssh/sshd_config` 管理后，从原目录 `.bak` 或编号备份恢复原文件，并确保属主与权限为 `root:root`、`0644`。
+  3. **恢复接管前主配置**：结束 `/etc/ssh/sshd_config` 管理后，从原目录 `.bak` 或编号备份恢复原文件，并恢复接管前的属主、属组与权限。
   4. **校验并重载服务**：执行 `/usr/bin/sshd -t` 核对配置无误后运行 `systemctl reload sshd.service`，再以新会话验证远程登录。
 
 <!-- #endregion withdrawal -->

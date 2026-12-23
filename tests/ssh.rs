@@ -49,6 +49,13 @@ fn sshd_uses_and_validates_the_resolved_port_list() {
         .iter()
         .find(|d| d.arguments == ["/etc/ssh/sshd_config"])
         .unwrap();
+    assert_eq!(
+        config.attributes["package_config"],
+        serde_json::json!({"package": "openssh", "service": "sshd.service"})
+    );
+    for attribute in ["owner", "group", "mode"] {
+        assert!(!config.attributes.contains_key(attribute), "{attribute}");
+    }
     let FileData::Plain { bytes } = &config.content.as_ref().unwrap().data else {
         panic!("expected sshd config");
     };

@@ -108,5 +108,5 @@ unless params[:package].nil?
   aur_packages params[:package]
   packages "jq"
 end
-file config_path, content: config, owner: "root", group: "ddns-go", mode: 0o640, validate: check
+package_config config_path, package: params[:package], service: "ddns-go.service", content: config, validate: check
 systemd.enable "ddns-go.service", try_restart_on: [config_path]

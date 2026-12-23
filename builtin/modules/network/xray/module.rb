@@ -440,6 +440,6 @@ config_path = "/etc/xray/config.json"
 xray_bin = "/usr/bin/xray"
 
 aur_packages params[:package] unless params[:package].nil?
-file config_path, content: rendered_config, owner: "root", group: "xray", mode: 0o640,
+package_config config_path, package: params[:package], service: "xray.service", content: rendered_config,
      validate: ["/bin/sh", "-ec", %(exec #{xray_bin} run -test -format json -c stdin: < "$1"), "sh", "%s"]
 systemd.enable "xray.service", restart_on: [config_path]

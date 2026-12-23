@@ -109,9 +109,13 @@ fn server_defaults_manage_direct_config_enablement_and_restart() {
         let file = declaration(&declarations, CONFIG);
         assert_eq!(file.kind, "file");
         assert_eq!(file.target_user, None);
-        assert_eq!(file.attributes["owner"], "root");
-        assert_eq!(file.attributes["group"], "xray");
-        assert_eq!(file.attributes["mode"], 0o640);
+        assert_eq!(
+            file.attributes["package_config"],
+            serde_json::json!({"package": "xray-bin", "service": "xray.service"})
+        );
+        for attribute in ["owner", "group", "mode"] {
+            assert!(!file.attributes.contains_key(attribute), "{attribute}");
+        }
         assert_eq!(
             file.attributes["validate"],
             json!([

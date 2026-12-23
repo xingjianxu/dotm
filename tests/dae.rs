@@ -220,9 +220,13 @@ fn defaults_register_the_port_and_declare_the_sensitive_system_service() {
     assert_eq!(packages, ["dae", "python"]);
     let file = declaration(declarations, "file", CONFIG);
     assert!(file.target_user.is_none());
-    assert_eq!(file.attributes["owner"], "root");
-    assert_eq!(file.attributes["group"], "root");
-    assert_eq!(file.attributes["mode"], 0o600);
+    assert_eq!(
+        file.attributes["package_config"],
+        serde_json::json!({"package": "dae", "service": "dae.service"})
+    );
+    for attribute in ["owner", "group", "mode"] {
+        assert!(!file.attributes.contains_key(attribute), "{attribute}");
+    }
     let validator = file.attributes["validate"].as_array().unwrap();
     let [python, isolated, no_bytecode, command, script, staged] = validator.as_slice() else {
         panic!("expected a Python validator with one staged argument: {validator:?}");

@@ -1377,7 +1377,7 @@ fn system_only_unit(name: &str) -> bool {
         .is_some_and(|(_, suffix)| matches!(suffix, "mount" | "automount" | "swap"))
 }
 
-fn concrete_service(name: &str) -> bool {
+pub(crate) fn concrete_service(name: &str) -> bool {
     name.ends_with(".service") && !name.ends_with("@.service") && valid_name(name)
 }
 

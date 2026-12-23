@@ -59,9 +59,13 @@ fn declares_cloudflare_defaults_and_non_root_headless_service() {
     assert_eq!(declaration(&declarations, "ddns-go").kind, "aur_packages");
     assert_eq!(declaration(&declarations, "jq").kind, "packages");
     let file = declaration(&declarations, CONFIG);
-    assert_eq!(file.attributes["owner"], "root");
-    assert_eq!(file.attributes["group"], "ddns-go");
-    assert_eq!(file.attributes["mode"], 0o640);
+    assert_eq!(
+        file.attributes["package_config"],
+        serde_json::json!({"package": "ddns-go", "service": "ddns-go.service"})
+    );
+    for attribute in ["owner", "group", "mode"] {
+        assert!(!file.attributes.contains_key(attribute), "{attribute}");
+    }
     assert_eq!(file.attributes["validate"][0], "/usr/bin/jq");
     assert_eq!(
         file.attributes["validate"]

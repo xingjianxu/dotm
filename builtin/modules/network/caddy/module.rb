@@ -109,6 +109,7 @@ profile = {"caddy" => "official", "caddy-cloudflare" => "cloudflare"}.fetch(pack
 content = ["# Managed by dotm (builtin/network/caddy)", main, *sites, *extras].compact.join("\n") + "\n"
 service_command = ["/usr/bin/bash", "-ec",
   template("validate.sh", offline: resource_text("validate-offline.sh")), "dotm-caddy", profile, operation]
-file path, content: content, owner: "root", group: "root", mode: 0o644, validate: [*service_command, "%s"]
+package_config path, package: package_name, service: "caddy.service", content: content,
+  validate: [*service_command, "%s"]
 systemd.enable "caddy.service", refuse_if_active: ["caddy-api.service"]
 action "apply-caddy-config", watch: [path], on_install: :skip, command: service_command

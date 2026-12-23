@@ -55,9 +55,13 @@ fn default_local_dns_uses_the_packaged_service_and_validates_before_installation
         f.attributes["validate"],
         json!(["/usr/bin/dnsmasq", "--test", "-C", "%s"])
     );
-    assert_eq!(f.attributes["mode"], 0o644);
-    assert_eq!(f.attributes["owner"], "root");
-    assert_eq!(f.attributes["group"], "root");
+    assert_eq!(
+        f.attributes["package_config"],
+        serde_json::json!({"package": "dnsmasq", "service": "dnsmasq.service"})
+    );
+    for attribute in ["owner", "group", "mode"] {
+        assert!(!f.attributes.contains_key(attribute), "{attribute}");
+    }
     assert!(!items.iter().any(|d| d.kind == "action"));
     assert_eq!(
         config(&items),

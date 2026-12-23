@@ -11,21 +11,30 @@ pub fn assert_capability_is_required(bundle: &VerifiedBundle, capability: &str) 
     if capabilities.is_empty() {
         manifest["format_version"] = 1.into();
     }
+    let error = read_with_manifest(bundle, &manifest)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("inconsistent manifest capabilities"),
+        "{error}"
+    );
+}
+
+pub fn read_with_manifest(
+    bundle: &VerifiedBundle,
+    manifest: &serde_json::Value,
+) -> Result<VerifiedBundle, dotm::bundle::BundleError> {
     let mut archive = tar::Builder::new(zstd::stream::Encoder::new(Vec::new(), 3).unwrap());
     let mut add = |path: &str, bytes: &[u8]| {
         let mut header = tar::Header::new_ustar();
         header.set_size(bytes.len() as u64);
         archive.append_data(&mut header, path, bytes).unwrap();
     };
-    add("manifest.json", &serde_json::to_vec(&manifest).unwrap());
+    add("manifest.json", &serde_json::to_vec(manifest).unwrap());
     for (digest, blob) in &bundle.blobs {
         add(&format!("blobs/{digest}"), blob);
     }
     let compressed = archive.into_inner().unwrap().finish().unwrap();
     let digest = format!("{:x}", Sha256::digest(&compressed));
-    let error = read_verified(&compressed, &digest).unwrap_err().to_string();
-    assert!(
-        error.contains("inconsistent manifest capabilities"),
-        "{error}"
-    );
+    read_verified(&compressed, &digest)
 }

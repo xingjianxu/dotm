@@ -107,7 +107,7 @@ Bond 接受以太网端口。网桥接受以太网、Bond 和 VLAN 端口。VLAN
 | `networkmanager` 软件包 | pacman 管理 | `package: "networkmanager"` | 提供守护进程、`nmcli` 和原生服务。 |
 | `/etc/NetworkManager/system-connections/50-dotm-<name>.nmconnection` | root:root，0600 | 每个有效连接 | 系统级原生 keyfile，连接标识由逻辑名称确定。 |
 | `/etc/NetworkManager/conf.d/50-dotm-static-dns.conf` | root:root，0644 | 设置 `static_nameservers:` | 停止 NetworkManager 对主机解析器和 systemd-resolved 的 DNS 管理。 |
-| `/etc/resolv.conf` | root:root，0644 | 设置 `static_nameservers:` | 系统 nameserver 列表。 |
+| `/etc/resolv.conf` | root:root，0644 | 设置 `static_nameservers:` | 系统 nameserver 列表。接管时可用属性明确的普通文件替换运行时符号链接。 |
 | `NetworkManager.service` | Arch 软件包管理 | 引用模块 | 设置开机启动并确保运行。 |
 
 <!-- #endregion resources -->

@@ -155,9 +155,9 @@ pub(super) fn execute(
     expected_environment: Option<&str>,
     installing: bool,
     report_backup: impl FnOnce(PathBuf),
-    (validate_staged, record_replacement): (
+    (validate_staged, record_write): (
         impl FnOnce(&File) -> io::Result<()>,
-        impl FnOnce(&File) -> io::Result<()>,
+        impl FnOnce(Option<&File>) -> io::Result<()>,
     ),
 ) -> io::Result<()> {
     let desired = &resource.desired;
@@ -230,7 +230,16 @@ pub(super) fn execute(
             let file = open_child(&directory, name, OBJECT_FLAGS)?;
             ensure_current(&file, stat)?;
             check_attribute_target(desired, &directory, &file, attrs, stat)?;
+            record_write(None)?;
+            ensure_current(&file, stat)?;
+            if !stat_at(&directory, name)?.is_some_and(|actual| same_state(&actual, stat)) {
+                return Err(conflict(
+                    "file changed before its attributes could be applied",
+                ));
+            }
             set_attributes(&file, attrs)?;
+        } else {
+            record_write(None)?;
         }
         return Ok(());
     }
@@ -274,7 +283,7 @@ pub(super) fn execute(
                     )
                 })
             {
-                record_replacement(staged)?;
+                record_write(Some(staged))?;
             }
             Ok(backup)
         },
@@ -820,36 +829,103 @@ pub(super) fn require_missing_paru_config(resource: &ResourcePlan) -> io::Result
     )
 }
 
-pub(super) fn observe_package_paru_config(resource: &mut ResourcePlan) -> io::Result<()> {
+pub(super) fn observe_package_paru_config(
+    resource: &mut ResourcePlan,
+) -> io::Result<Option<fs::Metadata>> {
     let path = &resource.desired.path;
     let (parent, name) = split_path(path)?;
     let directory = open_parent(parent, &resource.desired)?;
     let Some(stat) = stat_at(&directory, name)? else {
         // A future package version need not ship a default file.
-        return Ok(());
+        return Ok(None);
     };
     let unexpected = || {
         conflict(
             "paru installation left an unexpected configuration file; rerun dotm plan before applying",
         )
     };
-    if current_kind(&stat) != ResourceKind::File
-        || stat.st_uid != 0
-        || stat.st_gid != 0
-        || stat.st_mode & 0o7777 != 0o644
-    {
+    if current_kind(&stat) != ResourceKind::File || stat.st_nlink != 1 {
         return Err(unexpected());
     }
-    let digest = crate::target::sync::digest_reader(open_regular(&directory, name, &stat)?)?;
-    if !crate::target::packages::paru_config_is_unmodified()?
+    let file = open_regular(&directory, name, &stat)?;
+    let metadata = file.metadata()?;
+    if !crate::target::packages::verify_default_config("paru", path, &file)
+        .map_err(|_| unexpected())?
         || !stat_at(&directory, name)?.is_some_and(|actual| same_state(&actual, &stat))
     {
         return Err(unexpected());
     }
-    resource.preflight_object = Some(PreflightObject::File(crate::target::sync::ContentDigest(
-        digest,
-    )));
-    Ok(())
+    resource.preflight_object = if resource.desired.sources.contains_key("package_config") {
+        Some(PreflightObject::PackageFile {
+            fingerprint: withdrawal::metadata_fingerprint(&metadata),
+            force_backup: true,
+        })
+    } else {
+        let digest = crate::target::sync::digest_reader(file)?;
+        Some(PreflightObject::File(crate::target::sync::ContentDigest(
+            digest,
+        )))
+    };
+    Ok(Some(metadata))
+}
+
+pub(super) fn check_package_config_snapshot(resource: &ResourcePlan) -> io::Result<()> {
+    let path = &resource.desired.path;
+    let expected = resource
+        .preflight_object
+        .as_ref()
+        .expect("package configuration is observed");
+    let Some(directory) = crate::target::open_parent(path)? else {
+        return if matches!(expected, PreflightObject::Missing) {
+            Ok(())
+        } else {
+            Err(conflict(
+                "package configuration parent disappeared; rerun dotm plan",
+            ))
+        };
+    };
+    let (_, name) = split_path(path)?;
+    check_preflight_object(
+        &directory,
+        name,
+        stat_at(&directory, name)?.as_ref(),
+        expected,
+    )
+}
+
+pub(super) fn observe_new_package_config(
+    path: &Path,
+    installed_package: Option<&str>,
+) -> io::Result<PreflightObject> {
+    let Some(directory) = crate::target::open_parent(path)? else {
+        return Ok(PreflightObject::Missing);
+    };
+    let (_, name) = split_path(path)?;
+    let Some(stat) = stat_at(&directory, name)? else {
+        return Ok(PreflightObject::Missing);
+    };
+    let unexpected = || {
+        conflict(
+            "could not verify the package-created configuration; the current entry was preserved. Run dotm plan again before retrying",
+        )
+    };
+    let package = installed_package.ok_or_else(unexpected)?;
+    if current_kind(&stat) != ResourceKind::File || stat.st_nlink != 1 {
+        return Err(unexpected());
+    }
+    let file = open_regular(&directory, name, &stat)?;
+    let authoritative = crate::target::packages::verify_default_config(package, path, &file)
+        .map_err(|_| unexpected())?;
+    let metadata = file.metadata()?;
+    if !authoritative
+        || !stat_at(&directory, name)?.is_some_and(|actual| same_state(&actual, &stat))
+    {
+        return Err(unexpected());
+    }
+    Ok(PreflightObject::PackageFile {
+        fingerprint: withdrawal::metadata_fingerprint(&metadata),
+        force_backup: true,
+    })
 }
 
 fn check_preflight_object(
@@ -867,6 +943,13 @@ fn check_preflight_object(
             let digest = crate::target::sync::digest_reader(file)?;
             stat_at(directory, name)?.is_some_and(|actual| same_state(&actual, stat))
                 && *digest == *expected.0
+        }
+        (Some(stat), PreflightObject::PackageFile { fingerprint, .. })
+            if current_kind(stat) == ResourceKind::File =>
+        {
+            let file = open_child(directory, name, OBJECT_FLAGS)?;
+            ensure_current(&file, stat)?;
+            withdrawal::metadata_fingerprint(&file.metadata()?) == *fingerprint
         }
         (Some(stat), PreflightObject::Other { kind, fingerprint })
             if current_kind(stat) == *kind =>
@@ -936,7 +1019,15 @@ fn needs_replacement(
 }
 
 fn needs_backup(resource: &ResourcePlan, stat: &FileStat) -> bool {
-    current_kind(stat) == ResourceKind::File && resource.managed != Some(ResourceKind::File)
+    current_kind(stat) == ResourceKind::File
+        && (resource.managed != Some(ResourceKind::File)
+            || matches!(
+                resource.preflight_object,
+                Some(PreflightObject::PackageFile {
+                    force_backup: true,
+                    ..
+                })
+            ))
 }
 
 fn backup_attributes(original: &FileStat) -> Attributes {

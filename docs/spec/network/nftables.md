@@ -98,7 +98,7 @@ use_module "network/nftables", role: :host,
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
 | `nftables` 软件包 | 由 pacman 管理 | `package:` 非空 | 提供 `nft` 和 Arch 原生加载单元。 |
-| `/etc/nftables.conf` | root:root，0644 | `loader: :systemd` | 完整的原生主配置，使用保留表 `inet dotm_filter`（含可选 `forward_mangle` 链）和 `ip dotm_nat`（含静态 `local_redirect:` 链）。 |
+| `/etc/nftables.conf` | 继承目标机属性 | `loader: :systemd` | 完整的原生主配置，关联选定的 `nftables` 包与 `nftables.service`。使用保留表 `inet dotm_filter`（含可选 `forward_mangle` 链）和 `ip dotm_nat`（含静态 `local_redirect:` 链）。 |
 | `/etc/systemd/system/nftables.service.d/50-dotm-config.conf` | 系统管理器，root:root，0644 | `loader: :systemd` | 为 Arch 原生 `Type=oneshot` 单元补充 `RemainAfterExit=yes` 与 `ExecReload`，启用运行态重载并沿用包提供的启动命令和顺序。 |
 | `/etc/nftables.d/50-dotm.nft` | root:root，0644 | `loader: :external` | 自包含的规则片段，使用同一组保留表（含可选 `forward_mangle` 与静态 `local_redirect:` 链）。由现有规则管理器引用及加载。 |
 <!-- #endregion resources -->
@@ -107,7 +107,7 @@ use_module "network/nftables", role: :host,
 
 <!-- #region validation -->
 - 发起端校验规则结构、字面量、地址族及 NAT 匹配冲突。按规则名和端口稳定渲染，求值无需发起端安装 nft 或访问外部资源，保持构建缓存可复用。
-- 普通应用首次接管尚未安装 nftables 的主机时，可以先单独应用 `packages "nftables"`，再加入模块并预览。若直接应用模块，pacman 会安装软件包并写入原先不存在的 `/etc/nftables.conf`。默认加载方式此时报告 `an unplanned ordinary file would require a backup` 并停止，保留包自带配置。重新执行 `plan` 核对备份路径和差异，再执行 `apply` 备份并接管。
+- 默认加载方式下，若目标机尚未安装 nftables，预览列出待安装包与待确定属性。应用时安装软件包。确认新建的 `/etc/nftables.conf` 来自本轮安装后，同轮校验、备份并接管。
 - 目标端落盘前由 root 执行 `/usr/bin/nft -c -f %s` 检查完整候选主配置或独立规则片段。非法扩展规则阻断替换和重载，保留当前文件及在线规则。
 - 默认由 `nftables.service` 在开机和即时启动时读取原生主配置。该单元使用发行版提供的 `ExecStart`。本地最小 drop-in 增加 `RemainAfterExit=yes` 和 `ExecReload=/usr/bin/nft -f /etc/nftables.conf`，使包的 oneshot 单元能够运行态重载。模块通过 `systemd.enable "nftables.service", reload_on: [...]` 监听主配置与 drop-in；任一文件内容变化后，由 dotm 内建触发执行 `systemctl reload nftables.service`，在一次事务中替换保留表。重载失败按 dotm 的待重试队列恢复，重复应用相同资源不触发重载。Arch 的 `fail2ban.service` 声明了对 `nftables.service` 的 `PartOf=`，使用重载而非重启可避免连带影响，停止或重启 nftables 前须核对这种依赖。
 - 外部加载方式由管理员在既有规则入口使用 `include "/etc/nftables.d/50-dotm.nft"`，运行该管理器的完整配置检查、首次加载和后续重载。应用只验证和更新片段，规则继续由当前管理器负责加载。该管理器须将片段作为保留表的唯一来源，且不得全局清表。

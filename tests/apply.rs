@@ -48,6 +48,17 @@ impl Fixture {
         read_verified(&fs::read(output.info.path).unwrap(), &output.info.sha256).unwrap()
     }
 
+    fn package_config(&self, declaration: String) -> VerifiedBundle {
+        // Exercise the target on temporary paths. Bundle tests verify that the real
+        // build entry accepts the marker only from built-in modules and features.
+        let mut bundle = self.package(declaration);
+        bundle.manifest.declarations[0].attributes.insert(
+            "package_config".to_owned(),
+            serde_json::json!({"package": null, "service": null}),
+        );
+        bundle
+    }
+
     fn prepare<'a>(&'a self, bundle: &'a VerifiedBundle) -> apply::PreparedApply<'a> {
         apply::prepare(
             bundle,
@@ -1029,4 +1040,155 @@ fn ordinary_apply_initializes_disk_ownership_tables_in_an_existing_database() {
         })
         .unwrap();
     assert_eq!(owned, 0);
+}
+
+#[test]
+fn package_config_keeps_original_attributes_across_overrides_drift_and_deletion() {
+    let fixture = Fixture::new();
+    let path = fixture.path("native.conf");
+    let backup = fixture.path("native.conf.bak");
+    fs::write(&path, "vendor").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o641)).unwrap();
+    let original = fs::metadata(&path).unwrap();
+    let attrs = || {
+        let current = fs::metadata(&path).unwrap();
+        (current.uid(), current.gid(), current.mode() & 0o7777)
+    };
+    let declaration = format!("file {path:?}, content: 'managed'\n");
+    let bundle = fixture.package_config(declaration.clone());
+    let prepared = fixture.prepare(&bundle);
+    assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
+    assert_eq!(attrs(), (original.uid(), original.gid(), 0o641));
+    assert_eq!(fs::read(&path).unwrap(), b"vendor");
+    assert_eq!(prepared.execute().exit_code, 0);
+    assert_eq!(fs::read(&backup).unwrap(), b"vendor");
+    assert_eq!(attrs(), (original.uid(), original.gid(), 0o641));
+
+    let inode = fs::metadata(&path).unwrap().ino();
+    let mode_override =
+        fixture.package_config(format!("{declaration}file {path:?}, mode: 0o600\n"));
+    let independent_override = if geteuid().is_root() {
+        let uid = if original.uid() == 0 { 65534 } else { 0 };
+        let gid = if original.gid() == 0 { 65534 } else { 0 };
+        let override_all = fixture.package_config(format!(
+            "{declaration}file {path:?}, owner: {uid}, group: {gid}, mode: 0o600\n"
+        ));
+        assert_eq!(fixture.prepare(&override_all).execute().exit_code, 0);
+        assert_eq!(attrs(), (uid, gid, 0o600));
+
+        let keep_group =
+            fixture.package_config(format!("{declaration}file {path:?}, group: {gid}\n"));
+        assert_eq!(fixture.prepare(&keep_group).execute().exit_code, 0);
+        assert_eq!(attrs(), (original.uid(), gid, 0o641));
+        keep_group
+    } else {
+        mode_override
+    };
+    assert_eq!(
+        fixture.prepare(&independent_override).execute().exit_code,
+        0
+    );
+    let prepared = fixture.prepare(&bundle);
+    assert!(!prepared.plan().resources[0].diff.is_empty());
+    assert_eq!(prepared.execute().exit_code, 0);
+    assert_eq!(attrs(), (original.uid(), original.gid(), 0o641));
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(fs::read(&path).unwrap(), b"managed");
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+    let prepared = fixture.prepare(&bundle);
+    let diff = &prepared.plan().resources[0].diff;
+    assert_eq!(
+        diff.iter().map(|entry| entry.attribute).collect::<Vec<_>>(),
+        ["mode"]
+    );
+    assert_eq!(prepared.execute().exit_code, 0);
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(attrs(), (original.uid(), original.gid(), 0o641));
+
+    fs::remove_file(&path).unwrap();
+    assert_eq!(fixture.prepare(&bundle).execute().exit_code, 0);
+    assert_eq!(attrs(), (original.uid(), original.gid(), 0o641));
+    assert_eq!(fs::read(&path).unwrap(), b"managed");
+    assert_eq!(fs::read(&backup).unwrap(), b"vendor");
+    assert!(!fixture.path("native.conf.bak.1").exists());
+    assert!(fixture.prepare(&bundle).plan().resources[0].diff.is_empty());
+}
+
+#[test]
+fn package_config_adopts_old_state_and_rejects_invalid_inputs_before_writing() {
+    let fixture = Fixture::new();
+    let path = fixture.path("native.conf");
+    let legacy = fixture.package(format!("file {path:?}, content: 'old', mode: 0o600"));
+    assert_eq!(fixture.prepare(&legacy).execute().exit_code, 0);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o643)).unwrap();
+
+    let declaration = format!("file {path:?}, content: 'new'");
+    let invalid = fixture.package_config(format!("{declaration}, validate: ['/bin/false', '%s']"));
+    assert_ne!(fixture.prepare(&invalid).execute().exit_code, 0);
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o643);
+    assert!(!fixture.path("native.conf.bak").exists());
+
+    let bundle = fixture.package_config(declaration.clone());
+    let prepared = fixture.prepare(&bundle);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o645)).unwrap();
+    assert_ne!(prepared.execute().exit_code, 0);
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o645);
+
+    assert_eq!(fixture.prepare(&bundle).execute().exit_code, 0);
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o645);
+    assert!(!fixture.path("native.conf.bak").exists());
+
+    let referent = fixture.path("outside");
+    fs::rename(&path, &referent).unwrap();
+    symlink(&referent, &path).unwrap();
+    let prepared = fixture.prepare(&bundle);
+    assert_ne!(prepared.exit_code(), 0, "{:?}", prepared.plan());
+    assert_ne!(prepared.execute().exit_code, 0);
+    assert_eq!(fs::read_link(&path).unwrap(), referent);
+    assert_eq!(fs::read(&referent).unwrap(), b"new");
+}
+
+#[test]
+fn package_config_retry_restores_baseline_after_recording_failure_with_an_override() {
+    let fixture = Fixture::new();
+    let path = fixture.path("native.conf");
+    let backup = fixture.path("native.conf.bak");
+    fs::write(&path, b"vendor").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o641)).unwrap();
+    let init = fixture.package("# initialize state".to_owned());
+    assert_eq!(fixture.prepare(&init).execute().exit_code, 0);
+    let db = Connection::open(&fixture.state.database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_package_config_record BEFORE INSERT ON apply_run_resources
+         WHEN NEW.path LIKE '%/native.conf' AND NEW.status = 'completed'
+         BEGIN SELECT RAISE(ABORT, 'injected recording failure'); END;",
+    )
+    .unwrap();
+
+    let declaration = format!("file {path:?}, content: 'changed'\n");
+    let overridden = fixture.package_config(format!("{declaration}file {path:?}, mode: 0o600\n"));
+    let failed = fixture.prepare(&overridden).execute();
+    assert_eq!(failed.exit_code, 1, "{failed:?}");
+    assert_eq!(fs::read(&backup).unwrap(), b"vendor");
+    assert_eq!(fs::read(&path).unwrap(), b"changed");
+    let replaced = fs::metadata(&path).unwrap();
+    assert_eq!(replaced.mode() & 0o7777, 0o600);
+
+    db.execute_batch("DROP TRIGGER fail_package_config_record")
+        .unwrap();
+    let retried = fixture.prepare(&overridden).execute();
+    assert_eq!(retried.exit_code, 0, "{retried:?}");
+    assert!(retried.backups.is_empty());
+    let bundle = fixture.package_config(declaration);
+    assert_eq!(fixture.prepare(&bundle).execute().exit_code, 0);
+    let restored = fs::metadata(&path).unwrap();
+    assert_eq!(
+        (restored.ino(), restored.mode() & 0o7777),
+        (replaced.ino(), 0o641)
+    );
+    assert!(!fixture.path("native.conf.bak.1").exists());
 }

@@ -107,6 +107,6 @@ config_path = "/etc/easytier/config.toml"
 # The TOML encoder always emits a double-quoted basic string, so an empty key has one spelling.
 check = %q(if /usr/bin/grep -qFx 'network_secret = ""' "$1"; then exit 1; fi; exec /usr/bin/easytier-core --check-config --config-file "$1")
 packages params[:package] unless params[:package].nil?
-file config_path, content: content, owner: "root", group: "easytier", mode: 0o640,
+package_config config_path, package: params[:package], service: "easytier.service", content: content,
      validate: ["/bin/sh", "-ec", check, "sh", "%s"]
 systemd.enable "easytier.service", try_restart_on: [config_path]

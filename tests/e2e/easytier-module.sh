@@ -39,7 +39,7 @@ diff <(head -n1 "$out/a-version.stdout") <(head -n1 "$out/b-version.stdout")
 
 for guest in a b; do
     record 0 "$guest-clean" root_guest "$guest" \
-        'bash -ec "! pacman -Q easytier-core && test ! -e /etc/easytier/config.toml"'
+        'bash -ec "! pacman -Q easytier-core && test ! -e /etc/easytier/config.toml && ! getent group easytier"'
     record 0 "$guest-snapshot" root_guest "$guest" 'pacman -Sy --noconfirm'
 done
 
@@ -61,39 +61,26 @@ use_module "network/easytier", network_name: "dotm-lab",
 RUBY
 write_lab() { on_a "sed s/FLAGS_VALUE/$1/ lab-good.rb > hosts/lab.rb"; }
 
-write_lab 1
+write_lab false
 marker=private-easytier-acceptance-key
 key="$marker "'" ${ET_UNUSED} \backslash'
 printf '%s\r\n' "$key" | record 0 shared-secret on_a 'dotm secret encrypt secrets/easytier.lab.age'
 
-record 0 b-previous-config root_guest b 'bash -s' <<'GUEST'
-set -euo pipefail
-umask 077
-install -d -m 0755 /etc/easytier
-cat > /etc/easytier/config.toml <<'TOML'
-ipv4 = "10.0.0.23/24"
-listeners = []
-[network_identity]
-network_name = "previous-easytier"
-network_secret = "old-key"
-TOML
-sha256sum /etc/easytier/config.toml
-GUEST
-
 record 0 lab-build on_a 'dotm build --host lab'
 record 0 lab-plan on_a 'dotm plan --host lab --json'
-record 1 first-bad-apply on_a 'dotm apply --host lab --json'
-record 0 b-prior-still-present root_guest b 'bash -s' <<'GUEST'
-set -euo pipefail
-[[ ! -e /etc/easytier/config.toml.bak ]]
-[[ $(systemctl show -P ActiveState easytier.service) == inactive ]]
-sha256sum /etc/easytier/config.toml
-GUEST
-cmp "$out/b-previous-config.stdout" "$out/b-prior-still-present.stdout"
+record 0 b-plan-left-clean root_guest b \
+    'bash -ec "! pacman -Q easytier-core && test ! -e /etc/easytier/config.toml && ! getent group easytier"'
 
-write_lab false
+record 0 a-vendor-install root_guest a 'pacman -S --needed --noconfirm easytier-core'
+config=/etc/easytier/config.toml
+record 0 a-vendor-config root_guest a "sha256sum '$config'"
+record 0 a-vendor-attributes root_guest a "stat -c '%U:%G:%a' '$config'"
 record 0 lab-apply on_a 'dotm apply --host lab --json'
 record 0 client-apply on_a 'dotm apply --json'
+for guest in a b; do
+    record 0 "$guest-config-attributes" root_guest "$guest" "stat -c '%U:%G:%a' '$config'"
+    cmp "$out/a-vendor-attributes.stdout" "$out/$guest-config-attributes.stdout"
+done
 record 0 a-package remote a 'pacman -Q easytier-core && easytier-core --version'
 record 0 b-package remote b 'pacman -Q easytier-core && easytier-core --version'
 cmp "$out/a-package.stdout" "$out/b-package.stdout"
@@ -112,7 +99,6 @@ for guest in a b; do
     record 0 "$guest-service" root_guest "$guest" "bash -s -- '$guest' '$lan_b'" <<'GUEST'
 set -euo pipefail
 config=/etc/easytier/config.toml
-[[ $(stat -c '%U:%G:%a' "$config") == root:easytier:640 ]]
 [[ ! -e /etc/systemd/system/easytier.service.d/50-dotm-config.conf ]]
 [[ ! -e /run/credentials/easytier.service/easytier.toml ]]
 grep -Fxq 'relay_network_whitelist = "dotm-lab"' "$config"
@@ -147,6 +133,24 @@ record 0 idempotent-lab on_a 'dotm apply --host lab --json'
 record 0 idempotent-client on_a 'dotm apply --json'
 record 0 b-after-idempotent root_guest b "$snapshot"
 cmp "$out/b-before-idempotent.stdout" "$out/b-after-idempotent.stdout"
+
+# Attribute changes must preserve the active inode and avoid a restart.
+on_a 'cp hosts/lab.rb lab.without-overrides.rb'
+on_a 'printf "%s\n" "file \"/etc/easytier/config.toml\", owner: \"easytier\", group: \"root\", mode: 0o600" >> hosts/lab.rb'
+record 0 b-overrides on_a 'dotm apply --host lab --json'
+record 0 b-overridden-attributes root_guest b "stat -c '%U:%G:%a' '$config'"
+grep -Fx easytier:root:600 "$out/b-overridden-attributes.stdout"
+on_a 'cp lab.without-overrides.rb hosts/lab.rb; printf "%s\n" "file \"/etc/easytier/config.toml\", group: \"root\"" >> hosts/lab.rb'
+record 0 b-withdraw-owner-mode on_a 'dotm apply --host lab --json'
+IFS=: read -r vendor_owner _ vendor_mode < "$out/a-vendor-attributes.stdout"
+record 0 b-group-override-only root_guest b "stat -c '%U:%G:%a' '$config'"
+grep -Fx "$vendor_owner:root:$vendor_mode" "$out/b-group-override-only.stdout"
+on_a 'cp lab.without-overrides.rb hosts/lab.rb'
+record 0 b-withdraw-group on_a 'dotm apply --host lab --json'
+record 0 b-withdrawn-attributes root_guest b "stat -c '%U:%G:%a' '$config'"
+cmp "$out/a-vendor-attributes.stdout" "$out/b-withdrawn-attributes.stdout"
+record 0 b-after-attribute-changes root_guest b "$snapshot"
+cmp "$out/b-before-idempotent.stdout" "$out/b-after-attribute-changes.stdout"
 
 write_lab true
 record 0 updated-lab on_a 'dotm apply --host lab --json'
@@ -199,7 +203,9 @@ config = "/etc/easytier/config.toml"
 change = next(change for change in host("lab-plan")["changes"] if change["path"] == config)
 content = next(diff for diff in change["diff"] if diff["attribute"] == "content")
 assert content["after"] == "redacted", content
-for label in ("first-bad-apply", "running-bad-apply", "empty-key-apply"):
+assert host("lab-plan")["packages"]["official"] == ["easytier-core"], host("lab-plan")
+assert change["package_config_attributes_deferred"] is True, change
+for label in ("running-bad-apply", "empty-key-apply"):
     assert any(error.get("path") == config and "validation failed" in error["message"] and
                "redacted" in error["message"] for error in host(label)["errors"]), label
 for label in ("idempotent-lab", "idempotent-client"):
@@ -265,9 +271,7 @@ dotm secret decrypt "$path.bak" -o "$path"
 easytier-core --check-config --config-file "$path" >/dev/null 2>&1
 sha256sum "$path"
 GUEST
-cmp "$out/b-previous-config.stdout" "$out/b-restore.stdout"
-record 0 b-vendor-config-restored root_guest b 'sha256sum /etc/easytier/config.toml'
-cmp "$out/b-vendor-config.stdout" "$out/b-vendor-config-restored.stdout"
+cmp "$out/a-vendor-config.stdout" "$out/b-restore.stdout"
 
 for guest in a b; do
     record 0 "$guest-journal" root_guest "$guest" 'journalctl -b --no-pager -u easytier.service'

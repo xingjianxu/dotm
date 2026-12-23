@@ -23,6 +23,7 @@ pub(crate) mod inspect;
 mod installation;
 pub(crate) mod login_shells;
 mod migration;
+pub(crate) mod package_config;
 pub(crate) mod sync;
 mod withdrawal;
 pub(crate) use apply::{ApplyStore, GeneratedPublication};

@@ -68,6 +68,7 @@ pub(crate) struct DeletionIntent {
 pub struct ManagedSnapshot {
     pub(crate) resources: ManagedResources,
     pub(crate) disks: super::disks::History,
+    pub(crate) package_config_baselines: super::package_config::Baselines,
     pub(crate) sync_baselines: super::sync::Baselines,
     pub(crate) pending_actions: Vec<crate::target::actions::PendingAction>,
     pub(crate) withdrawals: WithdrawalRecords,
@@ -121,6 +122,7 @@ impl StatePaths {
         let read = || -> Result<_> {
             let transaction = connection.unchecked_transaction()?;
             let resources = Self::managed_resources(&transaction)?;
+            let package_config_baselines = super::package_config::read(&transaction)?;
             let sync_baselines = super::sync::Baselines::read(&transaction)?;
             let disks = super::disks::History::read(&transaction)?;
             let withdrawals = WithdrawalRecords::read(&transaction)?;
@@ -152,6 +154,7 @@ impl StatePaths {
             Ok(ManagedSnapshot {
                 resources,
                 disks,
+                package_config_baselines,
                 sync_baselines,
                 pending_actions,
                 withdrawals,

@@ -158,14 +158,14 @@ config_path = "/etc/samba/smb.conf"
 segments = [global] + shares
 segments << (["[global]"] + extra_lines) unless extra_lines.empty?
 config = header + "\n" + segments.map { |segment| segment.join("\n") }.join("\n\n") + "\n"
-unless params[:package].nil?
-  packages(*([params[:package]] + (wsd ? ["wsdd"] : [])))
-end
-file config_path, content: config, owner: "root", group: "root", mode: 0o644,
-     validate: ["/usr/bin/testparm", "-s", "%s"]
-
+wsdd_package = "wsdd" if wsd && params[:package]
+packages(*[params[:package], wsdd_package].compact) if params[:package]
 samba_units = ["smb.service"]
 samba_units << "nmb.service" if netbios
+config_services = netbios ? samba_units : samba_units.first
+
+package_config config_path, package: params[:package], service: config_services, content: config,
+  validate: ["/usr/bin/testparm", "-s", "%s"]
 
 systemd.enable(*samba_units, try_restart_on: [config_path])
 systemd.disable "nmb.service" unless netbios
@@ -175,7 +175,7 @@ if wsd
   wsdd_params = ["--workgroup", workgroup]
   wsdd_params.concat ["--hostname", server_name] unless server_name.nil?
   wsdd_config = "#{header}\nWSDD_PARAMS=\"#{wsdd_params.join(' ')}\"\n"
-  file wsdd_config_path, content: wsdd_config, owner: "root", group: "root", mode: 0o644
+  package_config wsdd_config_path, package: wsdd_package, service: "wsdd.service", content: wsdd_config
   systemd.enable "wsdd.service", try_restart_on: [wsdd_config_path]
 else
   systemd.disable "wsdd.service"

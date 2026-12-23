@@ -47,7 +47,7 @@ caddy.host "docs.example.com", file_server: "/srv/docs"
 
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
-| `/etc/caddy/Caddyfile` | `root:root 0644` | 启用模块 | 使用软件包原生应用配置路径。凭据由目标端单独提供。 |
+| `/etc/caddy/Caddyfile` | 继承目标机属性 | 启用模块 | 原生主配置，关联选定的 Caddy 包与 `caddy.service`。凭据由目标端单独提供。 |
 | `caddy.service` | 发行版软件包管理 | 启用模块 | 启用并确保运行。检测到 `caddy-api.service` 在运行时拒绝启用。 |
 | `apply-caddy-config` | root | Caddyfile 内容变化 | 使用原生服务入口热重载或重启。失败可按 dotm 动作重试流程重试。 |
 
@@ -59,9 +59,9 @@ caddy.host "docs.example.com", file_server: "/srv/docs"
 
 - 结构化 `hosts:` 与 `caddy.host` 按生效站点地址计算监听端口，跳过值为 `nil` 的撤回项。未写端口时，`http://` 登记 `80`，其他地址登记 `80` 和 `443`。显式指定端口时登记该端口。
 - 使用模块生成的默认 Caddyfile 时，带非 `80` 显式端口的域名（含通配域名）在 `https://` 或省略协议时还会登记 HTTP 重定向端口 `80`。例如 `example.test:8443` 登记 `80` 和 `8443`。纯端口、IP 字面量和 `http://` 地址只登记其显式端口。传入自定义 `caddyfile:` 时不推断额外重定向端口，也不解析自由文本。去重后的端口以 `:caddy` 登记并参与整机冲突检查。
-- 新机器先在独立步骤安装所选包，再接管主文件。可先单独应用 `packages "caddy"` 或 `aur_packages "caddy-cloudflare"`。切换互斥包时，显式用包管理器迁移并重启服务，使运行进程加载新二进制。
+- 目标机缺少所选包时，应用先安装软件包，再接管可确认来自该次安装的 Caddyfile。切换互斥包时，显式用包管理器迁移并重启服务，使运行进程加载新二进制。
 - 发起端检查结构化参数并复用构建缓存。普通的 `plan` 不执行 Caddy 校验。目标端通过临时 systemd 服务，采用服务的身份、文件系统限制及 XDG 路径对同目录的暂存文件执行 `caddy validate --adapter caddyfile`。校验会初始化配置引用的模块，需要独占资源的插件可能要求先停止现有进程。
-- 通过校验后再备份并发布。保留当前管理端点的配置可直接通过现有服务热重载。官方包默认使用 `unix//run/caddy/admin.socket`。AUR 包及 `package: nil` 的生成配置使用 `unix//var/lib/caddy/admin.socket`，接管已在默认 TCP 端点运行的 AUR 服务时选 `:restart`。传入完整 Caddyfile 时可在其中沿用当前端点，或使用 `:restart` 切换。
+- 通过校验后再备份并发布。Caddyfile 内容变更后，`apply-caddy-config` 对运行中的服务执行重载或重启。保留当前管理端点的配置可直接通过现有服务热重载。官方包默认使用 `unix//run/caddy/admin.socket`。AUR 包及 `package: nil` 的生成配置使用 `unix//var/lib/caddy/admin.socket`，接管已在默认 TCP 端点运行的 AUR 服务时选 `:restart`。传入完整 Caddyfile 时可在其中沿用当前端点，或使用 `:restart` 切换。
 - Cloudflare 插件使用 `{env.CF_API_TOKEN}`，AUR 服务和暂存校验共同读取目标机的 `/var/lib/caddy/envfile`。文件由管理员提供，使用 `root:root 0600`。暂存校验屏蔽原始诊断，凭据不得直接放入工作区文件或参数。暂存校验和热重载前都会检查当前进程和凭据文件的 Cloudflare token 是否一致，防止进程将旧凭据写入错误日志。变更凭据时使用 `:restart`。仅变更外部凭据文件时，请先验证再显式重启服务。
 - Arch LiveCD 安装时，暂存文件仍由 `caddy validate` 在目标根以 `caddy:caddy` 和服务的 XDG 路径校验。独立挂载命名空间隔离家目录和临时目录，只开放服务所需的写入路径。离线读取的凭据文件仅接受 `CF_API_TOKEN=值`、`CF_ZONE_TOKEN=值`、空行和整行 `#` 注释，值为字母、数字、下划线或连字符组成的字面量。校验失败保留原文件并屏蔽原始输出。应用动作在安装报告中标为跳过，首次启动由原生服务加载。
 

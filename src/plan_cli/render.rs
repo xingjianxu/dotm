@@ -516,10 +516,14 @@ fn resources(changes: &[Value], planning: bool, verbose: bool, disks_managed: bo
                     _ => return None,
                 }
             };
-            if !verbose && mark == Mark::Unchanged && backup.is_null() {
+            let deferred = planning && change["package_config_attributes_deferred"] == true;
+            if !verbose && mark == Mark::Unchanged && backup.is_null() && !deferred {
                 return None;
             }
             let mut row = Row::new(mark, path).maybe_status(status);
+            if deferred {
+                row.details.push("安装软件包后确定配置文件权限".to_owned());
+            }
             if planning && change["overwrites_local_changes"] == true {
                 row.details.push(
                     "警告: 将覆盖本地修改（可用 dotm sync diff 查看或 dotm sync pull 同步）".into(),

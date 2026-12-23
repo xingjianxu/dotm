@@ -61,7 +61,7 @@ Provides
 
 ### 在新目标机上安装 paru
 
-使用默认声明后，先运行 `dotm plan`，核对源配置、待装包以及备份，再运行 `dotm apply`。遇到签名信任问题时，按仓库指南核对目标机的 Arch 密钥环。目标机已用其他方式安装 paru 时，可传入 `package: nil` 仅接管配置。[Arch Linux CN 仓库指南](https://www.archlinuxcn.org/archlinux-cn-repo-and-mirror/)
+使用默认声明后，先运行 `dotm plan`，核对源配置、待装包以及备份，再运行 `dotm apply`。遇到签名信任问题时，按仓库指南核对目标机的 Arch 密钥环。目标机已用其他方式安装 paru 时，可传入 `package: nil` 直接接管已有的普通配置文件 `/etc/paru.conf`。[Arch Linux CN 仓库指南](https://www.archlinuxcn.org/archlinux-cn-repo-and-mirror/)
 
 ### 启用多架构仓库
 

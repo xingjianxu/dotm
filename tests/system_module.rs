@@ -26,9 +26,23 @@ fn find<'a>(
 
 fn rendered<'a>(declarations: &'a [Declaration<FileContent>], path: &str) -> &'a str {
     let file = find(declarations, "file", path);
-    assert_eq!(file.attributes["mode"], 0o644);
-    assert_eq!(file.attributes["owner"], "root");
-    assert_eq!(file.attributes["group"], "root");
+    if let Some(package_name) = match path {
+        "/etc/locale.gen" => Some("glibc"),
+        "/etc/hosts" => Some("filesystem"),
+        _ => None,
+    } {
+        assert_eq!(
+            file.attributes["package_config"],
+            serde_json::json!({"package": package_name, "service": null})
+        );
+        for attribute in ["owner", "group", "mode"] {
+            assert!(!file.attributes.contains_key(attribute), "{attribute}");
+        }
+    } else {
+        assert_eq!(file.attributes["mode"], 0o644);
+        assert_eq!(file.attributes["owner"], "root");
+        assert_eq!(file.attributes["group"], "root");
+    }
     let FileData::Plain { bytes } = &file.content.as_ref().unwrap().data else {
         panic!("expected plain content");
     };

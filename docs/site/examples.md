@@ -404,7 +404,7 @@ dotm apply --host edge
 dotm apply --host desktop --host ros
 ```
 
-预览显示敏感配置是否变化。服务端的扩展配置新增 `stats` 和 `log.dnsLog`，并保留 `log.loglevel`。扩展配置不能覆盖模块的 `inbounds` 或 `outbounds`，包括其大小写变体。两端默认使用 `flow: :xtls_rprx_vision`，可用 `:none` 省略生成的 `flow` 字段。应用时先校验暂存 JSON，发布到 `/etc/xray/config.json`（`root:xray`、`0640`）后由软件包自带的 `xray.service` 直接读取。[参数、受管资源与撤回](./builtin/modules/network/xray.md)
+预览显示敏感配置是否变化。服务端的扩展配置新增 `stats` 和 `log.dnsLog`，并保留 `log.loglevel`。扩展配置不能覆盖模块的 `inbounds` 或 `outbounds`，包括其大小写变体。两端默认使用 `flow: :xtls_rprx_vision`，可用 `:none` 省略生成的 `flow` 字段。应用时先校验暂存 JSON，按目标机继承的属性发布到 `/etc/xray/config.json`，由软件包自带的 `xray.service` 直接读取。[参数、受管资源与撤回](./builtin/modules/network/xray.md)
 
 ## 场景 10：为运维组声明 sudo 权限 {#sudo-module}
 

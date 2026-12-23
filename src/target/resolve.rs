@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use nix::unistd::{Group, User};
 use serde_json::Value;
 
+use super::package_config;
 use super::sensitive::TargetKey;
 use crate::build::{ContentOrigin, Declaration, Priority};
 use crate::bundle::{BlobContent, BlobData, VerifiedBundle};
@@ -664,7 +665,14 @@ fn merge(
         .map(|c| c.declaration)
         .collect();
     let valid_attributes: &[_] = match selected {
-        ResourceKind::File => &["mode", "owner", "group", "validate", "backup"],
+        ResourceKind::File => &[
+            "mode",
+            "owner",
+            "group",
+            "validate",
+            "backup",
+            package_config::ATTRIBUTE,
+        ],
         ResourceKind::Directory => &["mode", "owner", "group"],
         ResourceKind::Symlink => &["to", "owner", "group", "validate"],
         ResourceKind::Other => unreachable!(),
@@ -800,9 +808,59 @@ fn merge(
         );
         select(&modes, path, "mode", &mut sources, report).copied()
     };
+    let package_config = if selected == ResourceKind::File {
+        let candidates = attributes(
+            &same_type,
+            path,
+            package_config::ATTRIBUTE,
+            package_config::Declaration::parse,
+            report,
+        );
+        if let Some(config) = select(
+            &candidates,
+            path,
+            package_config::ATTRIBUTE,
+            &mut sources,
+            report,
+        ) {
+            if all[winner].declaration.target_user.is_some() || !path.is_absolute() {
+                let mut issue = Issue::at(
+                    path,
+                    package_config::ATTRIBUTE,
+                    "package configuration requires a system file path",
+                );
+                issue.sources = sources[package_config::ATTRIBUTE].clone();
+                report.errors.push(issue);
+            }
+            Some(config.clone())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut missing_accounts = Vec::new();
+    let mut package_accounts = package_config
+        .as_ref()
+        .is_some_and(|config| config.package.is_some())
+        .then_some(&mut missing_accounts);
     let (uid, gid) = if key.is_some() {
-        let owners = attributes(&same_type, path, "owner", owner, report);
-        let groups = attributes(&same_type, path, "group", group, report);
+        let owners = attributes_with_missing(
+            &same_type,
+            path,
+            "owner",
+            owner,
+            report,
+            &mut package_accounts,
+        );
+        let groups = attributes_with_missing(
+            &same_type,
+            path,
+            "group",
+            group,
+            report,
+            &mut package_accounts,
+        );
         (
             select(&owners, path, "owner", &mut sources, report).copied(),
             select(&groups, path, "group", &mut sources, report).copied(),
@@ -891,6 +949,15 @@ fn merge(
         origin.user.clone_from(&user);
         report.sync_declarations.insert(path.to_owned(), origin);
     }
+    if let Some(config) = package_config
+        && key.is_some()
+        && locate_user
+    {
+        report.package_configs.insert(
+            path.to_owned(),
+            package_config::Plan::new(config, missing_accounts),
+        );
+    }
     Some(DesiredResource {
         path: path.to_owned(),
         kind,
@@ -940,6 +1007,17 @@ pub(super) fn attributes<'a, T>(
     attribute: &'static str,
     convert: impl Fn(&Value) -> Result<T, AttributeError>,
     report: &mut Plan,
+) -> Vec<Candidate<'a, T>> {
+    attributes_with_missing(declarations, path, attribute, convert, report, &mut None)
+}
+
+fn attributes_with_missing<'a, T>(
+    declarations: &[&'a FileDeclaration],
+    path: &Path,
+    attribute: &'static str,
+    convert: impl Fn(&Value) -> Result<T, AttributeError>,
+    report: &mut Plan,
+    package_accounts: &mut Option<&mut Vec<Issue>>,
 ) -> Vec<Candidate<'a, T>> {
     let candidates: Vec<_> = declarations
         .iter()
@@ -1000,7 +1078,21 @@ pub(super) fn attributes<'a, T>(
                     None
                 }
                 Err(AttributeError::Missing(name)) => {
-                    missing_account(report, path, attribute, &name, candidate.source());
+                    if let Some(issues) = package_accounts.as_deref_mut()
+                        && !report
+                            .accounts
+                            .iter()
+                            .any(|account| account.create && account.name == name)
+                    {
+                        issues.push(missing_account_issue(
+                            path,
+                            attribute,
+                            &name,
+                            candidate.source(),
+                        ));
+                    } else {
+                        missing_account(report, path, attribute, &name, candidate.source());
+                    }
                     None
                 }
                 Err(AttributeError::Unavailable(reason, error)) => {
@@ -1164,15 +1256,24 @@ fn missing_account(
             sources: vec![source],
         });
     } else {
-        let kind = if attribute == "group" {
-            "group"
-        } else {
-            "account"
-        };
-        let mut issue = Issue::at(path, attribute, format!("{kind} {name:?} does not exist"));
-        issue.sources.push(source);
-        report.incomplete(issue, false);
+        report.incomplete(missing_account_issue(path, attribute, name, source), false);
     }
+}
+
+fn missing_account_issue(
+    path: &Path,
+    attribute: &'static str,
+    name: &str,
+    source: Source,
+) -> Issue {
+    let kind = if attribute == "group" {
+        "group"
+    } else {
+        "account"
+    };
+    let mut issue = Issue::at(path, attribute, format!("{kind} {name:?} does not exist"));
+    issue.sources.push(source);
+    issue
 }
 
 fn owner(value: &Value) -> Result<u32, AttributeError> {

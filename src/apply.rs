@@ -236,6 +236,7 @@ fn prepare_with_key<'a>(
     } else {
         target::packages::plan(bundle, &machine, &mut plan, true);
     }
+    plan.finalize_package_configs(true);
     if plan.packages.is_empty() {
         target::accounts::validate_groups(&mut plan);
         target::login_shells::validate_paths(&mut plan);
@@ -413,6 +414,8 @@ impl PreparedApply<'_> {
             boot.verify(installing, false)
                 .map_err(|issue| record_failure(&mut store, run, None, issue))?;
         }
+        let mut package_observations = BTreeMap::new();
+        let mut refresh = false;
         if !installing {
             if self.plan.packages.bootstraps_paru() {
                 store
@@ -473,15 +476,57 @@ impl PreparedApply<'_> {
                 )
                 .map_err(|issue| record_failure(&mut store, run, None, issue))?;
                 let paru = &mut self.plan.resources[paru_index];
-                if paru.existing.is_none() {
+                let metadata = if paru.existing.is_none() {
                     files::observe_package_paru_config(paru).map_err(|error| {
                         record_failure(&mut store, run, None, resource_error(paru, error))
-                    })?;
+                    })?
+                } else {
+                    None
+                };
+                if let Some(config) = self.plan.package_configs.get_mut(&paru.desired.path)
+                    && config.waiting
+                {
+                    let resolved = target::resolve_bootstrap_package_config(
+                        self.bundle,
+                        &self.key,
+                        &paru.desired.path,
+                    )
+                    .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+                    config
+                        .observe_bootstrap(paru, metadata.as_ref(), Some(resolved))
+                        .map_err(|issue| record_failure(&mut store, run, None, issue))?;
                 }
                 self.apply_resources(&mut store, run, results, backups, ResourceStage::ParuConfig)?;
             }
-            target::packages::install(&self.plan.packages)
+            let pending = self.plan.resources.iter().filter_map(|resource| {
+                let package = self
+                    .plan
+                    .package_configs
+                    .get(&resource.desired.path)?
+                    .pending_package()?;
+                Some((resource, package))
+            });
+            for (resource, _) in pending.clone() {
+                files::check_package_config_snapshot(resource).map_err(|error| {
+                    record_failure(&mut store, run, None, resource_error(resource, error))
+                })?;
+            }
+            let installed = target::packages::install(&self.plan.packages)
                 .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+            for (resource, package) in pending {
+                refresh = true;
+                if resource.existing.is_none() {
+                    let path = &resource.desired.path;
+                    let observation = files::observe_new_package_config(
+                        path,
+                        installed.contains(package).then_some(package),
+                    )
+                    .map_err(|error| {
+                        record_failure(&mut store, run, None, resource_error(resource, error))
+                    })?;
+                    package_observations.insert(path.clone(), observation);
+                }
+            }
         }
         target::accounts::validate_groups(&mut self.plan);
         if let Some(issue) = self
@@ -492,7 +537,6 @@ impl PreparedApply<'_> {
         {
             return Err(record_failure(&mut store, run, None, issue));
         }
-        let mut refresh = false;
         if !self.plan.sysuser_files.is_empty() {
             for account in &mut self.plan.accounts {
                 let Some(sysuser) = &account.sysuser else {
@@ -579,6 +623,51 @@ impl PreparedApply<'_> {
                 &self.key,
                 installing,
             );
+            for resource in &mut refreshed.resources {
+                let path = &resource.desired.path;
+                let Some(original) = self
+                    .plan
+                    .resources
+                    .iter()
+                    .find(|original| original.desired.path == *path)
+                else {
+                    continue;
+                };
+                if !self.plan.package_configs.contains_key(path)
+                    || (self.plan.packages.bootstraps_paru()
+                        && self.plan.package_config_files.contains(path))
+                {
+                    continue;
+                }
+                let expected = package_observations
+                    .get(path)
+                    .or(original.preflight_object.as_ref());
+                let unchanged = expected
+                    .zip(resource.preflight_object.as_ref())
+                    .is_some_and(|(expected, actual)| {
+                        expected.same_package_config_observation(actual)
+                    });
+                if !unchanged {
+                    let issue = resource_error(
+                        resource,
+                        "package configuration changed while applying; the current entry was preserved. Run dotm plan again before retrying",
+                    );
+                    return Err(record_failure(&mut store, run, None, issue));
+                }
+                if matches!(
+                    expected,
+                    Some(target::PreflightObject::PackageFile {
+                        force_backup: true,
+                        ..
+                    })
+                ) && let Some(config) = refreshed.package_configs.get_mut(path)
+                {
+                    config
+                        .mark_verified_package(resource)
+                        .map_err(|issue| record_failure(&mut store, run, None, issue))?;
+                }
+            }
+            refreshed.finalize_package_configs(false);
             if let Some(issue) = refreshed
                 .errors
                 .pop()
@@ -597,9 +686,6 @@ impl PreparedApply<'_> {
                         "account database changed while resolving resources after account changes",
                     ),
                 ));
-            }
-            if let Err((_, issue, _)) = files::preflight(&refreshed.resources) {
-                return Err(record_failure(&mut store, run, None, issue));
             }
             actions::preflight(&mut refreshed, decisions);
             check_automatic_withdrawals(&mut refreshed);
@@ -623,6 +709,7 @@ impl PreparedApply<'_> {
                 resource.overwrites_local_changes
                     && !self.plan.sysuser_files.contains(path)
                     && !reviewed_overwrites.contains(path)
+                    && !package_observations.contains_key(path)
             }) {
                 let issue = resource_error(
                     resource,
@@ -659,12 +746,32 @@ impl PreparedApply<'_> {
                     {
                         *resource = original;
                     } else {
-                        resource.overwrites_local_changes |= original.overwrites_local_changes;
-                        if original.preflight_object.is_some() {
+                        if let Some(observed) = package_observations.remove(&resource.desired.path)
+                        {
+                            if matches!(
+                                observed,
+                                target::PreflightObject::PackageFile {
+                                    force_backup: true,
+                                    ..
+                                }
+                            ) && resource
+                                .diff
+                                .iter()
+                                .any(|difference| difference.attribute == "content")
+                            {
+                                resource.backup_path = original.backup_path;
+                                resource.backup_recipient = original.backup_recipient;
+                            }
+                            resource.preflight_object = Some(observed);
+                        } else if original.preflight_object.is_some() {
                             resource.preflight_object = original.preflight_object;
                         }
+                        resource.overwrites_local_changes |= original.overwrites_local_changes;
                     }
                 }
+            }
+            if let Err((_, issue, _)) = files::preflight(&refreshed.resources) {
+                return Err(record_failure(&mut store, run, None, issue));
             }
             refreshed.accounts = std::mem::take(&mut self.plan.accounts);
             refreshed.packages = std::mem::take(&mut self.plan.packages);
@@ -1015,6 +1122,17 @@ impl PreparedApply<'_> {
                     },
                     |staged| {
                         let path = &resource.desired.path;
+                        if let Some(config) = self.plan.package_configs.get(path) {
+                            config.check_inherited_identity(resource)?;
+                            if let Some(baseline) = config.new_baseline() {
+                                store
+                                    .remember_package_config(path, baseline)
+                                    .map_err(io::Error::other)?;
+                            }
+                        }
+                        let Some(staged) = staged else {
+                            return Ok(());
+                        };
                         if let Some(disks) = disks {
                             store.stage_disks(disks).map_err(io::Error::other)?;
                         }

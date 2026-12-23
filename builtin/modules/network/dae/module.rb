@@ -226,5 +226,5 @@ else
 end
 
 packages params[:package], "python" if params[:package]
-file config, owner: "root", group: "root", mode: 0o600, content: concat(*content), validate: validator
+package_config config, package: params[:package], service: unit, content: concat(*content), validate: validator
 systemd.enable unit, try_restart_on: watched
