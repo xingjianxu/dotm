@@ -307,6 +307,10 @@ fn execute_pull(args: &PullArgs) -> Result<PullReport, RepoError> {
                 "当前分支与上游分叉，请使用 dotm repo pull --rebase 或手动合并",
             ));
         }
+        let checkout_snapshot = shared
+            .as_ref()
+            .map(permissions::SharedWorkspace::checkout_snapshot)
+            .transpose()?;
         let updated = if diverged {
             run_write(
                 &git,
@@ -340,10 +344,10 @@ fn execute_pull(args: &PullArgs) -> Result<PullReport, RepoError> {
             )?
         };
         if !updated.status.success() {
-            if let Some(shared) = &shared {
+            if let (Some(shared), Some(snapshot)) = (&shared, &checkout_snapshot) {
                 let conflicts = read_git_changes(&git, true)?;
                 checkout_paths.extend(conflicts.into_keys());
-                shared.repair_checkout(checkout_paths.iter().map(String::as_str))?;
+                shared.repair_checkout(snapshot, checkout_paths.iter().map(String::as_str))?;
             }
             let context = if diverged {
                 "git rebase 失败；如有冲突，请解决后继续，或运行 git rebase --abort"
@@ -364,9 +368,9 @@ fn execute_pull(args: &PullArgs) -> Result<PullReport, RepoError> {
         let current = commit(&git, "HEAD^{commit}")?
             .ok_or_else(|| RepoError::new(1, "无法读取同步后的 HEAD"))?;
         changed_paths = diff_paths(&git, &old_sha, &current)?;
-        if let Some(shared) = &shared {
+        if let (Some(shared), Some(snapshot)) = (&shared, &checkout_snapshot) {
             checkout_paths.extend(changed_paths.iter().cloned());
-            shared.repair_checkout(checkout_paths.iter().map(String::as_str))?;
+            shared.repair_checkout(snapshot, checkout_paths.iter().map(String::as_str))?;
         }
         if !diverged && current != fetched {
             return Err(RepoError::new(

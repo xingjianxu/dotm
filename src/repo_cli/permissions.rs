@@ -21,6 +21,8 @@ pub(super) struct SharedWorkspace {
     uid: Uid,
 }
 
+pub(super) struct CheckoutSnapshot(BTreeMap<PathBuf, Inode>);
+
 #[derive(PartialEq, Eq)]
 struct Inode {
     device: u64,
@@ -36,6 +38,16 @@ impl Inode {
             number: metadata.ino(),
             changed: metadata.ctime(),
             changed_nsec: metadata.ctime_nsec(),
+        }
+    }
+
+    fn same_checkout_entry(&self, metadata: &Metadata) -> bool {
+        if metadata.is_dir() {
+            // Updating a child changes the parent's ctime even though Git
+            // didn't replace the directory or manage its permissions.
+            self.device == metadata.dev() && self.number == metadata.ino()
+        } else {
+            *self == Self::from(metadata)
         }
     }
 }
@@ -93,7 +105,7 @@ impl SharedWorkspace {
     ) -> Result<T, RepoError> {
         // Store only preexisting entries which might otherwise get repaired.
         let mut previous = BTreeMap::new();
-        visit_entries(&self.git, Path::new(""), &mut |path, _, metadata| {
+        visit_entries(&self.git, Path::new(""), &[], &mut |path, _, metadata| {
             if self.needs_share(metadata) {
                 previous.insert(path.to_owned(), Inode::from(metadata));
             }
@@ -102,12 +114,18 @@ impl SharedWorkspace {
         .map_err(|error| io_error("无法检查系统工作区 .git 共享权限", error))?;
 
         let result = run();
-        let repair = visit_entries(&self.git, Path::new(""), &mut |path, file, metadata| {
-            if self.needs_share(metadata) && previous.get(path) != Some(&Inode::from(metadata)) {
-                self.share(file, metadata)?;
-            }
-            Ok(())
-        })
+        let repair = visit_entries(
+            &self.git,
+            Path::new(""),
+            &[],
+            &mut |path, file, metadata| {
+                if self.needs_share(metadata) && previous.get(path) != Some(&Inode::from(metadata))
+                {
+                    self.share(file, metadata)?;
+                }
+                Ok(())
+            },
+        )
         .map_err(|error| io_error("Git 命令结束后无法对齐系统工作区 .git 共享权限", error));
         match (result, repair) {
             (Err(mut error), Err(repair)) => {
@@ -120,19 +138,42 @@ impl SharedWorkspace {
         }
     }
 
+    pub(super) fn checkout_snapshot(&self) -> Result<CheckoutSnapshot, RepoError> {
+        let mut previous = BTreeMap::new();
+        visit_entries(
+            &self.root,
+            Path::new(""),
+            &[".git", ".current"],
+            &mut |path, _, metadata| {
+                if metadata.is_dir() || self.needs_share(metadata) {
+                    previous.insert(path.to_owned(), Inode::from(metadata));
+                }
+                Ok(())
+            },
+        )
+        .map_err(|error| io_error("无法检查拉取前的工作区共享权限", error))?;
+        Ok(CheckoutSnapshot(previous))
+    }
+
     pub(super) fn repair_checkout<'a>(
         &self,
+        before: &CheckoutSnapshot,
         paths: impl Iterator<Item = &'a str>,
     ) -> Result<(), RepoError> {
         let mut repaired = BTreeSet::new();
         for path in paths.filter(|path| !is_current_path(path)) {
-            self.repair_path(Path::new(path), &mut repaired)
+            self.repair_path(Path::new(path), before, &mut repaired)
                 .map_err(|error| io_error(&format!("无法对齐工作区共享权限（{path}）"), error))?;
         }
         Ok(())
     }
 
-    fn repair_path(&self, path: &Path, repaired: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+    fn repair_path(
+        &self,
+        path: &Path,
+        before: &CheckoutSnapshot,
+        repaired: &mut BTreeSet<PathBuf>,
+    ) -> io::Result<()> {
         let mut directory = self.root.try_clone()?;
         let mut prefix = PathBuf::new();
         for component in path.components() {
@@ -149,7 +190,13 @@ impl SharedWorkspace {
                 Err(error) => return Err(error),
             };
             let metadata = child.metadata()?;
-            if repaired.insert(prefix.clone()) && self.needs_share(&metadata) {
+            if repaired.insert(prefix.clone())
+                && self.needs_share(&metadata)
+                && !before
+                    .0
+                    .get(&prefix)
+                    .is_some_and(|entry| entry.same_checkout_entry(&metadata))
+            {
                 self.share(&child, &metadata)?;
             }
             if !metadata.is_dir() {
@@ -190,6 +237,7 @@ fn shared_mode(metadata: &Metadata) -> u32 {
 fn visit_entries(
     directory: &File,
     path: &Path,
+    exclude: &[&str],
     visit: &mut impl FnMut(&Path, &File, &Metadata) -> io::Result<()>,
 ) -> io::Result<()> {
     let entries = match fs::read_dir(descriptor_path(directory)) {
@@ -201,6 +249,9 @@ fn visit_entries(
     };
     for entry in entries {
         let name = entry?.file_name();
+        if exclude.iter().any(|skip| name == *skip) {
+            continue;
+        }
         let child = match open_child(directory, &name) {
             Ok(child) => child,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -210,7 +261,7 @@ fn visit_entries(
         let path = path.join(name);
         visit(&path, &child, &metadata)?;
         if metadata.is_dir() {
-            visit_entries(&child, &path, visit)?;
+            visit_entries(&child, &path, &[], visit)?;
         }
     }
     Ok(())
