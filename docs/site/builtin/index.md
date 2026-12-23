@@ -117,7 +117,7 @@ const builtinModules = [
     scope: 'system',
     pkg: 'dae、python',
     pkgSource: 'official',
-    summary: '为本机或下游 LAN 部署 dae 透明代理，支持 DNS 分流和自动更新的 Loyalsoldier Geo 数据。',
+    summary: '为本机或下游 LAN 部署 dae 透明代理，按域名、GeoSite 或 GeoIP 分流，支持自动更新的内置 Geo 数据。',
     targets: '/etc/dae/config.dae · /etc/dae/assets/geoip-<sha256>.dat · /etc/dae/assets/geosite-<sha256>.dat · /usr/local/lib/dotm/dae-geo-update.py · /etc/systemd/system/dae.service.d/50-dotm-config.conf · /etc/systemd/system/loyalsoldier-v2ray-rules-dat-update.service · /etc/systemd/system/loyalsoldier-v2ray-rules-dat-update.timer',
   },
   {

@@ -57,7 +57,7 @@ dotm 能帮你统一管理：
 | [`dev/rust`](./builtin/modules/dev/rust.md) | 用 rustup 安装指定版本的 Rust 工具链，配置 Rust 和 Cargo 镜像。 |
 | [`editor/neovim`](./builtin/modules/editor/neovim.md) | 安装 Neovim，默认提供全机共享的 `vi` 和 `vim` 命令。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | 通过原生 Caddyfile 和站点快捷入口部署反向代理、静态网站以及带插件的 Caddy。 |
-| [`network/dae`](./builtin/modules/network/dae.md) | 为本机或下游 LAN 部署 dae 透明代理，支持 DNS 分流和自动更新的 Loyalsoldier Geo 数据。 |
+| [`network/dae`](./builtin/modules/network/dae.md) | 为本机或下游 LAN 部署 dae 透明代理，按域名、GeoSite 或 GeoIP 分流，支持自动更新的内置 Geo 数据。 |
 | [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | 将公网 IPv4 或 IPv6 地址同步到 Cloudflare，使用age Token。 |
 | [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 配置本机 DNS 缓存，或为直连网段提供 DHCPv4、DHCPv6 与 IPv6 路由通告。 |
 | [`network/easytier`](./builtin/modules/network/easytier.md) | 部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听和 age 密钥。 |

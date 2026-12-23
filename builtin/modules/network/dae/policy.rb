@@ -1,3 +1,63 @@
+def dae_routing_options(direct, proxy)
+  kinds = %i[domains geosite geoip]
+  routes = {direct: direct, proxy: proxy}.to_h do |outbound, value|
+    options = validate.mapping(value, kinds, outbound.to_s)
+    lists = kinds.to_h do |kind|
+      values = options[kind]
+      next [kind, []] if values.nil?
+
+      names = validate.list(values, "#{outbound}.#{kind}", allow_single: true) do |item, label|
+        name = kind == :domains ? dae_domain(item, label) : dae_geo_category(item, label, kind)
+        name.downcase
+      end
+      [kind, names.sort]
+    end
+    [outbound, lists]
+  end
+
+  kinds.each do |kind|
+    overlap = routes.fetch(:direct).fetch(kind) & routes.fetch(:proxy).fetch(kind)
+    unless overlap.empty?
+      raise "direct.#{kind} and proxy.#{kind} must not overlap: #{overlap.join(', ')}"
+    end
+  end
+  routes
+end
+
+def dae_structured_routing(routes, geo_files, check_geo_matchers: false, &record_geo_reference)
+  domains = routes.filter_map do |outbound, options|
+    names = options.fetch(:domains)
+    next if names.empty?
+
+    arguments = names.map { |domain| "suffix: '#{domain}'" }.join(", ")
+    "domain(#{arguments}) -> #{outbound}"
+  end
+  geo_rules = {geosite: "domain", geoip: "dip"}.flat_map do |kind, matcher|
+    routes.flat_map do |outbound, options|
+      options.fetch(kind).map { |category| "#{matcher}(#{kind}:#{category}) -> #{outbound}" }
+    end
+  end
+  domains + dae_rules(geo_rules, "structured routing", %w[direct proxy], geo_files,
+                     check_geo_matchers: check_geo_matchers, &record_geo_reference)
+end
+
+def dae_domain(value, label)
+  domain = validate.domain(value, label)
+  if domain.bytesize > 253 || domain.split(".").any? { |part| part.bytesize > 63 }
+    raise "#{label} exceeds DNS length limits"
+  end
+
+  domain
+end
+
+def dae_geo_category(value, label, kind)
+  unless String === value && value.ascii_only? && value.match?(/\A[A-Za-z0-9_.!@-]+\z/)
+    raise "#{label} requires a valid #{kind} category"
+  end
+
+  value
+end
+
 def dae_rules(value, label, outbounds, geo_files, phase: :traffic, upstreams: [], check_geo_matchers: false, &record_geo_reference)
   identifier = /[A-Za-z_][A-Za-z0-9_]*/
   quoted = /"[^"\\{};#]*"|'[^'\\{};#]*'/
@@ -42,10 +102,7 @@ def dae_rules(value, label, outbounds, geo_files, phase: :traffic, upstreams: []
         raise "#{site} does not accept ext: data paths" if key == "ext"
         next token unless %w[geoip geosite].include?(key)
 
-        category = dae_unquote(argument_text)
-        unless category.match?(/\A[A-Za-z0-9_.!@-]+\z/)
-          raise "#{site} requires a valid #{key} category"
-        end
+        category = dae_geo_category(dae_unquote(argument_text), site, key)
         filename = geo_files[key]
         if (filename || check_geo_matchers) && geo_matchers[function] != key
           source_label = filename ? "custom geo_data" : "loyalsoldier geo_data"
