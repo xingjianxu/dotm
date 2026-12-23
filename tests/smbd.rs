@@ -49,7 +49,7 @@ fn rendered<'a>(bundle: &'a VerifiedBundle, path: &str) -> &'a str {
         CONFIG
             if declaration(bundle, "systemd_unit", "nmb.service").attributes["enabled"] == true =>
         {
-            ("samba", json!(["smb.service", "nmb.service"]))
+            ("samba", json!(["nmb.service", "smb.service"]))
         }
         CONFIG => ("samba", json!("smb.service")),
         WSD => ("wsdd", json!("wsdd.service")),

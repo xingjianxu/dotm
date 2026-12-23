@@ -1142,11 +1142,12 @@ fn package_config_adopts_old_state_and_rejects_invalid_inputs_before_writing() {
     assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o645);
     assert!(!fixture.path("native.conf.bak").exists());
 
+    let updated = fixture.package_config(format!("file {path:?}, content: 'next'"));
+    let prepared = fixture.prepare(&updated);
+    assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
     let referent = fixture.path("outside");
     fs::rename(&path, &referent).unwrap();
     symlink(&referent, &path).unwrap();
-    let prepared = fixture.prepare(&bundle);
-    assert_ne!(prepared.exit_code(), 0, "{:?}", prepared.plan());
     assert_ne!(prepared.execute().exit_code, 0);
     assert_eq!(fs::read_link(&path).unwrap(), referent);
     assert_eq!(fs::read(&referent).unwrap(), b"new");

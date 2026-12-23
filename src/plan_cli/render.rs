@@ -524,6 +524,16 @@ fn resources(changes: &[Value], planning: bool, verbose: bool, disks_managed: bo
             if deferred {
                 row.details.push("安装软件包后确定配置文件权限".to_owned());
             }
+            let attributes_source = match change["package_config_attributes_source"].as_str() {
+                Some("file") => Some("配置文件权限基线取自接管前的文件"),
+                Some("package") => Some("配置文件权限基线取自软件包生成的默认配置"),
+                Some("service") => Some("配置文件权限基线根据服务身份推导"),
+                Some("explicit") => Some("配置文件权限取自显式声明"),
+                _ => None,
+            };
+            if let Some(source) = attributes_source {
+                row.details.push(source.to_owned());
+            }
             if planning && change["overwrites_local_changes"] == true {
                 row.details.push(
                     "警告: 将覆盖本地修改（可用 dotm sync diff 查看或 dotm sync pull 同步）".into(),
@@ -532,6 +542,9 @@ fn resources(changes: &[Value], planning: bool, verbose: bool, disks_managed: bo
             if let Some(path) = backup.as_str() {
                 let encrypted = change["encrypted_backup"] == true;
                 let label = match (planning, encrypted) {
+                    (true, true) if change["conditional_backup"] == true => {
+                        "若软件包创建默认配置则加密备份至"
+                    }
                     (true, false) if change["conditional_backup"] == true => {
                         "若软件包创建默认配置则备份至"
                     }
@@ -1232,6 +1245,45 @@ pub(super) fn summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_config_reports_attribute_sources_for_visible_rows() {
+        for (source, detail) in [
+            ("file", "配置文件权限基线取自接管前的文件"),
+            ("package", "配置文件权限基线取自软件包生成的默认配置"),
+            ("service", "配置文件权限基线根据服务身份推导"),
+            ("explicit", "配置文件权限取自显式声明"),
+        ] {
+            let changes = [serde_json::json!({
+                "path": "/etc/native.conf",
+                "change": "unchanged",
+                "result": "completed",
+                "package_config_attributes_source": source
+            })];
+            assert!(resources(&changes, true, false, false).is_empty());
+            assert_eq!(resources(&changes, true, true, false)[0].details, [detail]);
+            assert_eq!(resources(&changes, false, true, false)[0].details, [detail]);
+        }
+    }
+
+    #[test]
+    fn encrypted_package_default_backup_stays_conditional_in_preview() {
+        let changes = [serde_json::json!({
+            "path": "/etc/native.conf",
+            "change": "add",
+            "backup_path": "/etc/.native.conf.bak",
+            "conditional_backup": true,
+            "encrypted_backup": true,
+            "package_config_attributes_deferred": true,
+        })];
+        assert_eq!(
+            resources(&changes, true, false, false)[0].details,
+            [
+                "安装软件包后确定配置文件权限",
+                "若软件包创建默认配置则加密备份至 /etc/.native.conf.bak",
+            ]
+        );
+    }
 
     #[test]
     fn fstab_preview_shows_changed_rows_and_keeps_external_comments_out_of_the_diff() {

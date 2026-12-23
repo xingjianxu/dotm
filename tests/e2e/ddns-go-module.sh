@@ -15,6 +15,8 @@ source "$(dirname "$0")/age-fixture.sh"
 root_guest() { local guest=$1; shift; remote "admin-$guest" "sudo -n $*"; }
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-ddns-go.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
+tag=$(basename "$workspace")
+sudoers="/etc/sudoers.d/${tag//./-}"
 
 record() {
     local expected=$1 label=$2 actual=0
@@ -26,7 +28,11 @@ record() {
         return 1
     fi
 }
-trap 'remote a "rm -rf -- $workspace" || true' EXIT
+cleanup() {
+    remote a "rm -rf -- '$workspace'" || true
+    root_guest a "rm -f -- '$sudoers'" || true
+}
+trap cleanup EXIT
 
 target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 record 0 a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm && ruby --disable-gems -rerb -e "puts RUBY_VERSION" && paru --version'
@@ -163,6 +169,8 @@ exit 1
 GUEST
 done
 
+printf '%s\n' 'runner ALL=(root) NOPASSWD: /usr/bin/pacman' |
+    record 0 a-build-permission root_guest a "install -m 0440 /dev/stdin '$sudoers' && sudo -n visudo -cf '$sudoers'"
 record 0 a-aur-user root_guest a 'dotm config set aur_user runner'
 record 0 a-host root_guest a 'dotm config set host client'
 record 0 b-host root_guest b 'dotm config set host lab'

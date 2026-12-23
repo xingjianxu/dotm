@@ -280,6 +280,9 @@ pub(crate) fn service_config_attributes(
         return Ok(None);
     };
     if identity.user.is_empty() || identity.user == "root" || identity.user == "0" {
+        if !identity.group.is_empty() && lookup_group(&identity.group)?.is_none() {
+            return Ok(None);
+        }
         return Ok(Some((0, 0, 0o600)));
     }
     let Some(user) = lookup_user(&identity.user)? else {
@@ -535,9 +538,9 @@ mod tests {
             metadata.gid(),
         );
         let attributes = archive_attributes(&mtree, Path::new("/etc/test.conf")).unwrap();
-        assert!(archive_matches(&attributes, &file).unwrap());
+        assert!(archive_matches(&attributes, file).unwrap());
         file.write_at(b"modified", 0).unwrap();
-        assert!(!archive_matches(&attributes, &file).unwrap());
+        assert!(!archive_matches(&attributes, file).unwrap());
         assert!(archive_attributes(&mtree, Path::new("/etc/other.conf")).is_none());
     }
 

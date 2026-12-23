@@ -1,10 +1,7 @@
-use super::{build, info, put};
+use super::{build, bundle_assertions, info, put};
 use dotm::bundle::{BlobData, VerifiedBundle, read_verified};
 use std::fs;
 use tempfile::TempDir;
-
-#[path = "bundle_assertions.rs"]
-mod bundle_assertions;
 
 fn unit_text<'a>(bundle: &'a VerifiedBundle, unit: &str, fragment: Option<&str>) -> &'a str {
     let entry = bundle

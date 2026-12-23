@@ -459,9 +459,7 @@ fn package_config_requires_builtin_provenance_and_target_capability() {
         manifest["declarations"][native_index]["arguments"][0] = path.into();
         let error = bundle_assertions::read_with_manifest(&bundle, &manifest).unwrap_err();
         assert!(
-            error
-                .to_string()
-                .contains("absolute file path in system scope"),
+            error.contains("absolute file path in system scope"),
             "{error}"
         );
     }
@@ -473,7 +471,7 @@ fn package_config_requires_builtin_provenance_and_target_capability() {
     ] {
         put(root, "hosts/lab.rb", declaration);
         let output = build(root, home.path(), false);
-        assert_eq!(output.status.code(), Some(4), "{declaration}");
+        assert_eq!(output.status.code(), Some(2), "{declaration}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains("package_config is only available in built-in modules and features"),

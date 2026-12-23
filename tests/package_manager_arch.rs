@@ -133,7 +133,11 @@ fn package_nil_skips_the_install_request_and_preserves_both_validated_files() {
         let configured = config_file(&configured.declarations, path);
         let skipped = config_file(&skipped.declarations, path);
         assert_eq!(content(skipped), content(configured));
-        assert_eq!(skipped.attributes, configured.attributes);
+        let mut attributes = configured.attributes.clone();
+        if path == "/etc/paru.conf" {
+            attributes.get_mut("package_config").unwrap()["package"] = json!(null);
+        }
+        assert_eq!(skipped.attributes, attributes);
         assert_eq!(skipped.target_user, configured.target_user);
     }
 }

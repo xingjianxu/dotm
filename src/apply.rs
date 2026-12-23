@@ -625,23 +625,17 @@ impl PreparedApply<'_> {
             );
             for resource in &mut refreshed.resources {
                 let path = &resource.desired.path;
-                let Some(original) = self
-                    .plan
-                    .resources
-                    .iter()
-                    .find(|original| original.desired.path == *path)
-                else {
-                    continue;
-                };
                 if !self.plan.package_configs.contains_key(path)
                     || (self.plan.packages.bootstraps_paru()
                         && self.plan.package_config_files.contains(path))
                 {
                     continue;
                 }
-                let expected = package_observations
-                    .get(path)
-                    .or(original.preflight_object.as_ref());
+                let expected = package_observations.get(path).or_else(|| {
+                    self.plan
+                        .original_package_config(path)
+                        .and_then(|original| original.preflight_object.as_ref())
+                });
                 let unchanged = expected
                     .zip(resource.preflight_object.as_ref())
                     .is_some_and(|(expected, actual)| {

@@ -303,6 +303,7 @@ pub struct Plan {
     pub(crate) deferred_early_watches: Vec<actions::EarlyWatch>,
     pub(crate) package_config_files: BTreeSet<PathBuf>,
     pub(crate) package_configs: BTreeMap<PathBuf, package_config::Plan>,
+    account_deferred_package_configs: Vec<ResourcePlan>,
     pub login_shells: Vec<LoginShellPlan>,
     pub(crate) login_shell_recovery: BTreeMap<String, login_shells::Recovery>,
     pub actions: Vec<actions::Action>,
@@ -353,7 +354,33 @@ impl Plan {
             .is_some_and(|plan| plan.waiting)
     }
 
+    pub fn package_config_attributes_source(&self, path: &Path) -> Option<&str> {
+        self.package_configs
+            .get(path)
+            .and_then(package_config::Plan::attributes_source)
+    }
+
+    pub(crate) fn original_package_config(&self, path: &Path) -> Option<&ResourcePlan> {
+        self.resources
+            .iter()
+            .chain(&self.account_deferred_package_configs)
+            .find(|resource| resource.desired.path == path)
+    }
+
     pub(crate) fn finalize_package_configs(&mut self, before_packages: bool) {
+        if before_packages {
+            // Account resolution normally hides pending files. Keep the original
+            // observation and conditional backup when their package is also
+            // going to run before the account database is refreshed.
+            self.resources
+                .extend(
+                    self.account_deferred_package_configs
+                        .extract_if(.., |resource| {
+                            self.package_configs[&resource.desired.path]
+                                .will_install_package(&self.packages)
+                        }),
+                );
+        }
         for resource in &mut self.resources {
             if let Some(config) = self.package_configs.get_mut(&resource.desired.path)
                 && let Err(issue) = config.finalize(
@@ -715,6 +742,12 @@ fn plan_resources(
                                 attribute: "parent",
                                 sources: resource.desired.sources["type"].clone(),
                             });
+                        }
+                        if !report.sysuser_files.contains(&path)
+                            && let Some(config) = report.package_configs.get_mut(&path)
+                        {
+                            config.account_deferred();
+                            report.account_deferred_package_configs.push(resource);
                         }
                     } else {
                         report.resources.push(resource);

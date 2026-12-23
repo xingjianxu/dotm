@@ -423,7 +423,7 @@ use_module "network/dae",
     pname(NetworkManager, ssh, sshd, sshd-session, sshd-auth) -> direct
     l4proto(tcp) && sport(22) -> direct
     l4proto(tcp) && dport(22) -> direct
-    dip(\$1) -> direct
+    dip($1) -> direct
     dip(geoip:private) -> direct
   RULES
 RUBY

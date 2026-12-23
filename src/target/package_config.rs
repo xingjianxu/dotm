@@ -81,6 +81,7 @@ pub(crate) struct Plan {
     inherit_owner: bool,
     inherit_group: bool,
     pub(crate) waiting: bool,
+    account_deferred: bool,
 }
 
 impl Plan {
@@ -94,7 +95,19 @@ impl Plan {
             inherit_owner: false,
             inherit_group: false,
             waiting: false,
+            account_deferred: false,
         }
+    }
+
+    pub(super) fn account_deferred(&mut self) {
+        self.account_deferred = true;
+    }
+
+    pub(super) fn will_install_package(&self, packages: &PackagePlan) -> bool {
+        self.declaration
+            .package
+            .as_deref()
+            .is_some_and(|package| packages.will_install(package))
     }
 
     pub(crate) fn pending_package(&self) -> Option<&str> {
@@ -159,6 +172,10 @@ impl Plan {
 
     fn baseline(&self) -> Option<&Baseline> {
         self.capture.as_ref().or(self.previous.as_ref())
+    }
+
+    pub(super) fn attributes_source(&self) -> Option<&str> {
+        self.baseline().map(|baseline| baseline.source.as_str())
     }
 
     pub(crate) fn mark_verified_package(
@@ -231,12 +248,9 @@ impl Plan {
         packages: Option<&PackagePlan>,
         installing: bool,
     ) -> Result<(), Issue> {
-        self.waiting = self
-            .declaration
-            .package
-            .as_deref()
-            .is_some_and(|name| packages.is_some_and(|plan| plan.will_install(name)))
+        self.waiting = packages.is_some_and(|plan| self.will_install_package(plan))
             && (resource.existing.is_none()
+                || self.account_deferred
                 || !self.missing_accounts.is_empty()
                 || (self
                     .baseline()
