@@ -1,13 +1,17 @@
 ---
 name: dotm-usage
-description: Use when operating dotm to configure an Arch Linux host, author or troubleshoot a dotm Ruby DSL workspace, use built-in modules, preview changes, or deploy over SSH. 适用于用 dotm 编写配置、预览和部署。
+description: Use when operating dotm to configure an Arch Linux host, author or manage a dotm workspace, discover built-ins, preview or deploy changes, or diagnose deployment status and permissions. 适用于用 dotm 编写配置、预览、部署、排障和管理配置仓库。
 ---
 
 # Using dotm
 
+## Start with the installed CLI
+
+Run `dotm --version` and `dotm --help`. Before using a command, read its local help with `dotm <command> --help` or `dotm <command> <subcommand> --help`, for example `dotm repo pull --help`. Use the installed CLI's available commands and options. Follow the linked documentation for behavior, DSL details and examples.
+
 ## Locate the configuration and target
 
-Work from the user's dotm configuration workspace. Check `dotm --version` and `dotm --help` for the installed CLI. The initiator needs Ruby 3.2+ with ERB. A dedicated Arch target receives the built bundle over SSH and needs dotm and OpenSSH, with no Ruby or workspace checkout required. [Installation and deployment](https://xingjianxu.github.io/dotm/usage.html)
+Work from the user's dotm configuration workspace. The initiator needs Ruby 3.2+ with ERB. A dedicated Arch target receives the built bundle over SSH and needs dotm and OpenSSH, with no Ruby or workspace checkout required. [Installation and deployment](https://xingjianxu.github.io/dotm/usage.html)
 
 Run commands from the configuration root or choose it with `-C <dir>`. A nonempty `DOTM_WORKSPACE` applies when `-C` is absent. Inspect the existing host entry, either `hosts/<name>.rb` or `hosts/<name>/host.rb`, and preserve its convention. Confirm the logical host and, for user-scoped resources, the target account. `dotm config` shows effective local settings and their sources. Use `dotm config get repo` for the selected workspace path. For local `plan` and `apply`, omit host selection. Selecting hosts with `-H`, `--host` or `--all` uses SSH, even when a selected name matches the local host. [Workspace layout and host selection](https://xingjianxu.github.io/dotm/usage.html)
 
@@ -15,7 +19,7 @@ Run `dotm init` in an empty directory, or use `dotm init --new <dir>`, to create
 
 ## Write the Ruby declaration
 
-Start with the existing host and its shared units. Check the built-in catalog for a matching module and open that module's page for its scope, exact parameters and types, managed resources, and withdrawal behavior. Call built-ins as `use_module "namespace/name", ...` and workspace modules as `use_module "@/name", ...`. Edit an existing call when it already manages the resource. [Built-in configuration units](https://xingjianxu.github.io/dotm/builtin/)
+Start with the existing host and its shared units. Search installed units with `dotm builtin list --filter <keyword> --json` and inspect a match with `dotm builtin info <name> --kind module --json`. Use `--kind feature` for a feature. These queries work without Ruby or a workspace. Open the unit's documentation for its managed resources and withdrawal behavior. Call built-ins as `use_module "namespace/name", ...` and workspace modules as `use_module "@/name", ...`. Edit an existing call when it already manages the resource. [Built-in CLI](https://xingjianxu.github.io/dotm/cli/builtin.html) · [Built-in configuration units](https://xingjianxu.github.io/dotm/builtin/)
 
 For plain text, read the catalog source and fetch the matching module spec by appending its name and `.md` to `https://raw.githubusercontent.com/xingjianxu/dotm/master/docs/spec/`. [Catalog source](https://raw.githubusercontent.com/xingjianxu/dotm/master/docs/site/builtin/index.md)
 
@@ -38,6 +42,16 @@ Before applying over a hand-edited file, inspect it with `dotm sync diff --json 
 Use `dotm secret edit <workspace-path.age>` to edit a sensitive item interactively. Use `dotm secret key public --json` to identify the workspace recipient and `dotm secret key rotate --dry-run` to check the files a rotation would affect. To recover an encrypted backup, use `dotm secret decrypt <backup> -o <new-file>`. [Sensitive configuration](https://xingjianxu.github.io/dotm/secrets.html)
 
 Run `dotm env` to see the deployed environment or `dotm env -- <program> [args...]` to launch a program with it. [Environment command reference](https://xingjianxu.github.io/dotm/cli/env.html)
+
+## Inspect deployments and diagnose permissions
+
+- Run `dotm status --json` for the installed version, host binding, last successful deployment and pending work. Add `--history` for recent runs or `--verbose` to investigate failures and pending work. [Status reference](https://xingjianxu.github.io/dotm/cli/status.html)
+- Run `dotm doctor --json` to diagnose dependencies, target permissions, group membership, the privileged socket and state storage. Read the reported checks and hints. Use `--strict` when warnings should also cause a failing exit status. [Doctor reference](https://xingjianxu.github.io/dotm/cli/doctor.html)
+- Both commands inspect the local machine by default. Use `-H <name>` to inspect a target over SSH or `--all` for all hosts in the workspace.
+
+## Manage the configuration repository
+
+Run `dotm repo status --json` to inspect the branch, upstream and local changes. Add `--fetch` when you need current upstream information. Preview synchronization with `dotm repo pull --dry-run --json` or preview committing and pushing with `dotm repo push --dry-run --json`. When requested, use `dotm repo pull` to update the workspace or `dotm repo push` to commit and push its changes. Use `push --no-push` for a local commit only. Use `dotm sync diff` and `dotm sync pull` for files changed on a managed host. [Repository reference](https://xingjianxu.github.io/dotm/cli/repo.html)
 
 ## Build, preview, and deploy
 
