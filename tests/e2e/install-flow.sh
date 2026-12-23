@@ -462,7 +462,7 @@ bundle_command() {
     size=$(stat -c %s -- "$bundle")
     { printf '{"frame_version":1,"expect_sha256":"%s","bundle_size":%s,"delete_decisions":[]}\n' \
           "${hash%% *}" "$size"; cat -- "$bundle"; } |
-        dotm "$command" --bundle - --json
+        dotm __target --mode "$command" --json
 }
 
 verify() {

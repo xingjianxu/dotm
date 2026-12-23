@@ -135,7 +135,7 @@ PY
     {
         printf '{"frame_version":1,"bundle_size":%s,"expect_sha256":"%s","delete_decisions":[]}\n' "$bundle_bytes" "$bundle_sha"
         cat -- "$bundle"
-    } | record installed-plan 0 dotm plan --bundle - --json
+    } | record installed-plan 0 dotm __target --mode plan --json
     check_json installed-plan installed-idle
     cmp -- "$fstab" "$evidence/installed.fstab"
     echo 'First boot disk binding and ordinary plan verified'

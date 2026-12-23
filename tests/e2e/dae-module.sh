@@ -553,7 +553,7 @@ header = dict(
 )
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
-record 0 withdraw root_guest b 'dotm apply --bundle - --json' < "$out/withdraw.frame"
+record 0 withdraw root_guest b 'dotm __target --mode apply --json' < "$out/withdraw.frame"
 rm -- "$out/withdraw.frame" "$out/withdraw.bundle"
 record 0 restore root_guest b "bash -ec '
     test ! -e \"$config\" && test ! -e \"$dropin\"

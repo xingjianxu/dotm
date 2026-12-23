@@ -99,7 +99,7 @@ GUEST
 
     write_host "$guest" '{group: "wheel", nopasswd: true, commands: :all}'
     build_frame "$guest-initial"
-    record 0 "$guest-apply" root_guest "$guest" '/usr/bin/dotm apply --bundle - --json' < "$out/$guest-initial.frame"
+    record 0 "$guest-apply" root_guest "$guest" '/usr/bin/dotm __target --mode apply --json' < "$out/$guest-initial.frame"
     record 0 "$guest-permissions-and-syntax" root_guest "$guest" "bash -s -- '$path'" <<'GUEST'
 set -euo pipefail
 stat -c '%a %U:%G' /etc/sudoers.d | grep -Fx '750 root:root'
@@ -114,7 +114,7 @@ GUEST
     grep -F 'NOPASSWD: ALL' "$out/$guest-wheel-list.stdout"
 
     record 0 "$guest-drift" root_guest "$guest" "chmod 0644 '$path'"
-    record 0 "$guest-drift-plan" root_guest "$guest" '/usr/bin/dotm plan --bundle - --json' < "$out/$guest-initial.frame"
+    record 0 "$guest-drift-plan" root_guest "$guest" '/usr/bin/dotm __target --mode plan --json' < "$out/$guest-initial.frame"
     python3 - "$path" "$out/$guest-drift-plan.stdout" <<'PYTHON'
 import json
 import sys
@@ -124,14 +124,14 @@ host, = json.loads(Path(sys.argv[2]).read_text())["hosts"]
 change = next(entry for entry in host["changes"] if entry["path"] == sys.argv[1])
 assert change["diff"] == [{"attribute": "mode", "before": 0o644, "after": 0o440}], change
 PYTHON
-    record 0 "$guest-drift-repair" root_guest "$guest" '/usr/bin/dotm apply --bundle - --json' < "$out/$guest-initial.frame"
+    record 0 "$guest-drift-repair" root_guest "$guest" '/usr/bin/dotm __target --mode apply --json' < "$out/$guest-initial.frame"
     record 0 "$guest-repaired-mode" root_guest "$guest" "stat -c '%a %U:%G' '$path'"
     grep -Fx '440 root:root' "$out/$guest-repaired-mode.stdout"
 
     record 0 "$guest-before-revoke-inode" root_guest "$guest" "stat -c '%i' '$path'"
     write_host "$guest" nil
     build_frame "$guest-revoked"
-    record 0 "$guest-revoke-apply" root_guest "$guest" '/usr/bin/dotm apply --bundle - --json' < "$out/$guest-revoked.frame"
+    record 0 "$guest-revoke-apply" root_guest "$guest" '/usr/bin/dotm __target --mode apply --json' < "$out/$guest-revoked.frame"
     record 0 "$guest-after-revoke-inode" root_guest "$guest" "stat -c '%i' '$path'"
     if cmp -s "$out/$guest-before-revoke-inode.stdout" "$out/$guest-after-revoke-inode.stdout"; then
         echo "$guest did not replace $path after revocation" >&2
@@ -145,7 +145,7 @@ PYTHON
     record 0 "$guest-before-invalid" root_guest "$guest" "bash -c 'stat -c \"%i %a %U:%G\" \"$path\"; sha256sum \"$path\"'"
     write_host "$guest" nil '"%wheel ALL=("'
     build_frame "$guest-invalid"
-    record 1 "$guest-invalid-apply" root_guest "$guest" '/usr/bin/dotm apply --bundle - --json' < "$out/$guest-invalid.frame"
+    record 1 "$guest-invalid-apply" root_guest "$guest" '/usr/bin/dotm __target --mode apply --json' < "$out/$guest-invalid.frame"
     python3 - "$out/$guest-invalid-apply.stdout" <<'PYTHON'
 import json
 import sys

@@ -352,7 +352,7 @@ printf 'ruby, git, age, config repository and host filesystem mounts absent\n'
     frame = json.dumps({"frame_version": 1, "expect_sha256": bundle["sha256"],
                         "bundle_size": len(payload), "delete_decisions": []}).encode() + b"\n" + payload
     receive = ["sudo", "-n", "env", f"HOME={root / 'fake-home'}", f"XDG_DATA_HOME={root / 'foreign'}", DOTM]
-    plan = json.loads(ssh("target-plan", "admin-b", shlex.join([*receive, "plan", "--bundle", "-", "--json"]), data=frame))
+    plan = json.loads(ssh("target-plan", "admin-b", shlex.join([*receive, "__target", "--mode", "plan", "--json"]), data=frame))
     preview = plan["hosts"][0]
     require(preview["bundle_sha256"] == bundle["sha256"], "target planned a different bundle")
     change = next(item for item in preview["changes"] if item["path"] == target)
@@ -360,7 +360,7 @@ printf 'ruby, git, age, config repository and host filesystem mounts absent\n'
             "plan did not reserve an encrypted numbered backup")
     require({"attribute": "content", "before": "redacted", "after": "redacted"} in change["diff"],
             "sensitive plan diff was not redacted")
-    apply = json.loads(ssh("target-apply", "admin-b", shlex.join([*receive, "apply", "--bundle", "-", "--json"]), data=frame))
+    apply = json.loads(ssh("target-apply", "admin-b", shlex.join([*receive, "__target", "--mode", "apply", "--json"]), data=frame))
     applied = apply["hosts"][0]
     require(applied["bundle_sha256"] == bundle["sha256"] and applied["status"] == "succeeded",
             "target did not apply the planned bundle")

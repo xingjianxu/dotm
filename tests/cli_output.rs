@@ -454,7 +454,7 @@ fn plan_groups_hosts_and_keeps_attention_items_and_verbose_details_readable() {
             (json!([]), json!([]), json!([]))
         };
         let report = json!({
-            "schema_version": 1, "command": "plan",
+            "schema_version": 1, "command": "plan", "exit_code": 0,
             "hosts": [{
                 "host": host, "status": "complete", "exit_code": 0,
                 "bundle_sha256": bundle["sha256"], "workspace_fingerprint": bundle["workspace_fingerprint"],
@@ -565,7 +565,7 @@ fn plan_distinguishes_service_changes_from_unchanged_environment_and_incomplete_
     let report = build_report::report(&output);
     let bundle = &report["hosts"][0];
     let response = json!({
-        "schema_version": 1, "command": "plan", "hosts": [{
+        "schema_version": 1, "command": "plan", "exit_code": 0, "hosts": [{
             "host": "lab", "status": "complete", "exit_code": 0,
             "bundle_sha256": bundle["sha256"], "workspace_fingerprint": bundle["workspace_fingerprint"],
             "changes": [], "actions": [], "delete_candidates": [],
@@ -620,6 +620,7 @@ fn plan_distinguishes_service_changes_from_unchanged_environment_and_incomplete_
     }
 
     let mut incomplete = response;
+    incomplete["exit_code"] = json!(3);
     let report = &mut incomplete["hosts"][0];
     report["systemd_units"] = json!([]);
     report["exit_code"] = json!(3);

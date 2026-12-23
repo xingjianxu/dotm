@@ -253,7 +253,7 @@ decision = dict(path=candidate["path"], action="keep", fingerprint=candidate["fi
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(blob), delete_decisions=[decision])
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + blob)
 PY
-record 0 withdrawal root_b '/usr/bin/dotm apply --bundle - --json' < "$out/withdrawal.frame"
+record 0 withdrawal root_b '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
 grep -Fq '"kept"' "$out/withdrawal.stdout"
 record 0 restored root_b "cmp '$fixture/prior.conf' /etc/dnsmasq.conf.bak && install -m 0644 /etc/dnsmasq.conf.bak /etc/dnsmasq.conf && dnsmasq --test && systemctl restart dnsmasq && systemctl is-active dnsmasq && cmp '$fixture/prior.conf' /etc/dnsmasq.conf && systemctl disable --now dnsmasq"
 record 0 after-restore root_b "$lifecycle"

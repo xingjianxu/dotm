@@ -189,7 +189,7 @@ for role in a b; do
            (if (.path | startswith("/home/dotm_base_home/")) then "delete" else "keep" end)})}
     ' "$out/$role-withdraw-plan.stdout" > "$out/$role-withdraw.frame-header"
     cat "$out/$role-withdraw.frame-header" "$out/withdraw.bundle" |
-        record 0 "$role-withdraw" root_guest "$role" 'dotm apply --bundle - --json'
+        record 0 "$role-withdraw" root_guest "$role" 'dotm __target --mode apply --json'
     check_digest "$role-withdraw"
     record 0 "$role-restored" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail

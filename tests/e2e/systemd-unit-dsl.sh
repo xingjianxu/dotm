@@ -239,7 +239,7 @@ print(json.dumps([{"path": candidate["path"], "fingerprint": candidate["fingerpr
 PY
     on_a 'cat > decisions.json' < "$out/decisions-$node.json"
     record 0 "withdrawal-frame-$node" on_a 'dotm build --json | python frame.py decisions.json'
-    record 0 "withdraw-$node" remote "admin-$node" 'sudo -n dotm apply --bundle - --json' < "$out/withdrawal-frame-$node.stdout"
+    record 0 "withdraw-$node" remote "admin-$node" 'sudo -n dotm __target --mode apply --json' < "$out/withdrawal-frame-$node.stdout"
     record 0 "restored-$node" verify "$node" initial
 done
 

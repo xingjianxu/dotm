@@ -205,8 +205,13 @@ expect_candidates 'dotm ports get --host lab --' --json
 expect_candidates 'dotm ports get --json --' --host
 expect_candidates 'dotm ports get --host --json --' --json
 expect_candidates 'dotm ports get --host lab --json --'
-expect_candidates 'dotm apply --host lab --' --bundle --color --host --icons --json --verbose
-expect_candidates 'dotm plan --bundle - --' --color --icons --json --verbose
+expect_candidates 'dotm apply --host lab --' --bundle --color --confirm --host --icons --json --no-confirm --verbose
+reject_candidate 'dotm plan --' --confirm
+reject_candidate 'dotm apply --confirm --' --no-confirm
+reject_candidate 'dotm apply --confirm --' --json
+reject_candidate 'dotm apply --json --' --confirm
+require_candidate 'dotm apply --json --' --no-confirm
+reject_candidate 'dotm __' __target
 for command in build plan apply ports; do
     expect_candidates "dotm $command --color " always auto never
     expect_candidates "dotm $command --color=au" --color=auto
@@ -356,9 +361,9 @@ require_candidate 'dotm import --secret credentials/n' credentials/nested/
 require_candidate 'dotm secret encrypt --from-file iden' identity.age
 reject_candidate 'dotm secret encrypt --from-file ' -escaped-path
 require_candidate 'dotm apply --bundle pack' package.dotm
-require_candidate 'dotm apply --bundle ' -
-expect_candidates 'dotm apply --bundle -' -
-expect_candidates 'dotm apply --host lab --bundle -'
+reject_candidate 'dotm apply --bundle ' -
+reject_candidate 'dotm apply --bundle -' -
+require_candidate 'dotm apply --bundle ' ./-
 require_candidate 'dotm apply --host lab --bundle ' ./-
 reject_candidate 'dotm apply --host lab --bundle ' -
 

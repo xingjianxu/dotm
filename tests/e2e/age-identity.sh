@@ -148,8 +148,8 @@ step 0 blocked-state state
 cmp "$out/initial-state.stdout" "$out/blocked-state.stdout"
 step 0 restore-key on_b "sudo -n mv -T '$key.saved' '$key'"
 receive="sudo -n env HOME='$base/override' XDG_DATA_HOME='$base/override' dotm"
-step 0 plan on_b "$receive plan --bundle - --json" < "$out/frame"
-step 0 apply on_b "$receive apply --bundle - --json" < "$out/frame"
+step 0 plan on_b "$receive __target --mode plan --json" < "$out/frame"
+step 0 apply on_b "$receive __target --mode apply --json" < "$out/frame"
 python3 - "$out/plan.stdout" "$out/apply.stdout" "$base/host.conf" "$digest" <<'PY'
 import json, pathlib, sys
 plan, applied = (json.loads(pathlib.Path(path).read_bytes())["hosts"][0] for path in sys.argv[1:3])

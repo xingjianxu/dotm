@@ -291,7 +291,7 @@ decisions = [dict(path=i["path"], fingerprint=i["fingerprint"], action="delete")
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(payload), delete_decisions=decisions)
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + payload)
 PY
-record 0 withdraw remote admin-b 'sudo dotm apply --bundle - --json' < "$out/withdrawn.frame"
+record 0 withdraw remote admin-b 'sudo dotm __target --mode apply --json' < "$out/withdrawn.frame"
 record 0 restore-backups as_user "$first" bash -s <<'GUEST'
 set -euo pipefail
 cd ~/.codex

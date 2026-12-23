@@ -269,7 +269,7 @@ decisions = [
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=decisions)
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
-record 0 withdrawal-apply root_b 'dotm apply --bundle - --json' < "$out/withdrawal.frame"
+record 0 withdrawal-apply root_b 'dotm __target --mode apply --json' < "$out/withdrawal.frame"
 record 0 withdrawal-state root_b "bash -ec 'test ! -e /etc/dotm-nftables;
     tables=\$(nft list tables);
     if grep -Fxq \"table ip dotm_local_redirect\" <<< \"\$tables\"; then exit 1; fi;

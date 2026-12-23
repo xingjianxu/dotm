@@ -493,7 +493,10 @@ exit 3
     assert_eq!(code, 3);
     let out = String::from_utf8(stdout).unwrap();
     let err = String::from_utf8(stderr).unwrap();
-    assert!(out.contains("ARGS:apply --bundle - --json\n"), "out={out}");
+    assert!(
+        out.contains("ARGS:__target --mode apply --json\n"),
+        "out={out}"
+    );
     assert!(out.contains("ENV_SECRET:clean\n"), "out={out}");
     assert!(out.contains("STDIN:bundle-payload\n"), "out={out}");
     assert!(err.contains("WARN:live stderr\n"), "err={err}");
@@ -518,7 +521,7 @@ exit 3
         .unwrap()
         .unwrap();
     assert!(
-        args_line.contains("apply --bundle - --color always --verbose --local-output-width 100 --icons emoji --local-host-probe --local-withdrawal-preflight"),
+        args_line.contains("__target --mode apply --color always --verbose --local-output-width 100 --icons emoji --local-host-probe --local-withdrawal-preflight"),
         "args_line={args_line}"
     );
     let env_line = session

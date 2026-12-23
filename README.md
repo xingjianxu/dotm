@@ -71,7 +71,7 @@ cat "$HOME/dotm-demo.conf"
 
 `plan` 显示将新增的文件。首次 `apply` 在通过预检后绑定本机的逻辑主机名。最后一条命令应输出 `managed by dotm`。部署到远程主机时使用 `dotm plan -H lab` 和 `dotm apply -H lab`，将 `lab` 换成你的逻辑主机名。用逗号分隔多个名称，或用 `--all` 选择工作区中的全部主机。 [SSH 与多主机示例](https://xingjianxu.github.io/dotm/examples.html)
 
-终端中的 `plan` 和 `apply` 按主机分组，标出新增、更新、接管和风险。用 `--verbose` 展开详情，用 `--color never` 关闭颜色。脚本可给 `plan`、`apply`、`build` 和 `ports` 加上 `--json`，从同一个 JSON 对象读取各主机结果。 [命令行参考](https://xingjianxu.github.io/dotm/cli.html#report-output)
+终端中的 `plan` 和 `apply` 按主机分组，标出新增、更新、接管和风险。用 `--verbose` 展开详情，用 `--color never` 关闭颜色。`dotm apply --confirm` 先展示本轮预览，确认后复用已预览的配置包。脚本可给 `plan`、`apply`、`build` 和 `ports` 加上 `--json`，从同一个 JSON 对象读取各主机结果。 [命令行参考](https://xingjianxu.github.io/dotm/cli.html#report-output)
 
 ## 导入现有配置
 

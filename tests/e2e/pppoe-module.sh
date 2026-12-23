@@ -94,7 +94,7 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 ])
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
-    record 0 "$label-apply" root_a 'dotm apply --bundle - --json' < "$out/$label.frame"
+    record 0 "$label-apply" root_a 'dotm __target --mode apply --json' < "$out/$label.frame"
 }
 pid() { root_a "systemctl show '$service' -p MainPID --value"; }
 link_mtu() { root_a 'ip -json link show dev doe-ppp' | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["mtu"])'; }

@@ -203,7 +203,7 @@ decision = dict(path=candidate["path"], action="keep", fingerprint=candidate["fi
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(blob), delete_decisions=[decision])
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + blob)
 PYTHON
-    record 0 withdraw-keep root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/withdraw.frame"
+    record 0 withdraw-keep root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/withdraw.frame"
     grep -Fq '"kept"' "$out/withdraw-keep.stdout"
     record 0 restore root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail

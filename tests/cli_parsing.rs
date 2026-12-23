@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -74,6 +75,7 @@ fn root_help_and_version_keep_their_streams() {
             "__sync-read",
             "__initialize-state",
             "__install-apply",
+            "__target",
             "__action-env-exec",
         ] {
             assert!(!help.contains(hidden), "{help}");
@@ -109,6 +111,19 @@ fn subcommand_help_lists_only_its_public_arguments() {
         assert!(help.contains(option), "{help}");
     }
     assert!(!help.contains("--local-"), "{help}");
+    assert!(!help.contains("--confirm"), "{help}");
+
+    let apply = run(workspace.path(), &["apply", "--help"]);
+    let help = successful_stdout(&apply);
+    assert!(
+        help.contains("--confirm") && help.contains("--no-confirm"),
+        "{help}"
+    );
+    let syntax = run(workspace.path(), &["__complete", "syntax"]);
+    assert!(
+        !successful_stdout(&syntax).contains("__target"),
+        "{syntax:?}"
+    );
 
     let get = run(workspace.path(), &["ports", "get", "-h"]);
     let help = successful_stdout(&get);
@@ -287,7 +302,6 @@ fn help_and_version_follow_claps_early_return_behavior() {
             &["ports", "get", "--help"],
         ),
         (&["pl", "--str", "--he"], &["plan", "--help"]),
-        (&["pl", "--local-out", "80", "--he"], &["plan", "--help"]),
     ] {
         assert_eq!(
             successful_stdout(&run(root, args)),
@@ -493,6 +507,9 @@ fn argument_errors_keep_the_deployment_json_protocol() {
     for (args, canonical) in [
         (&["plan", "--json", "--strict-bundle"][..], "plan"),
         (&["plan", "--bundle", "--json"], "plan"),
+        (&["plan", "--bundle", "-", "--json"], "plan"),
+        (&["apply", "--bundle=-", "--json"], "apply"),
+        (&["apply", "--confirm", "--json"], "apply"),
         (&["pl", "--unknown", "--j"], "plan"),
         (&["pl", "--j", "--str"], "plan"),
         (
@@ -846,4 +863,51 @@ fn json_argument_errors_keep_the_leaf_command_name() {
     ] {
         assert_json_argument_error(command, &run(root, args));
     }
+}
+
+#[test]
+fn confirmation_requires_a_terminal_and_explicit_json_override() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let hosts = root.join("hosts");
+    let config = root.join("config/dotm");
+    fs::create_dir_all(&hosts).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        hosts.join("lab.rb"),
+        "File.write('evaluated', 'yes')\nraise 'confirmation must stop before evaluation'",
+    )
+    .unwrap();
+
+    let without_terminal = |args: &[&str]| {
+        let mut command = dotm(root);
+        command.args(args);
+        // Rust integration tests may themselves run under an interactive shell.
+        // Detach the child from any controlling terminal for the CLI preflight.
+        unsafe {
+            command.pre_exec(|| {
+                nix::unistd::setsid()
+                    .map(|_| ())
+                    .map_err(std::io::Error::from)
+            });
+        }
+        command.output().unwrap()
+    };
+    let output = without_terminal(&["apply", "--confirm", "-H", "lab"]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("交互终端"));
+    let conflict = without_terminal(&["apply", "--confirm", "--no-confirm", "-H", "lab"]);
+    assert_eq!(conflict.status.code(), Some(2), "{conflict:?}");
+
+    fs::write(config.join("config.toml"), "confirm = true\n").unwrap();
+    let output = without_terminal(&["apply", "-H", "lab"]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let output = without_terminal(&["apply", "--json", "-H", "lab"]);
+    assert_json_argument_error("apply", &output);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--no-confirm"),
+        "{output:?}"
+    );
+    assert!(!root.join("evaluated").exists());
+    assert!(!root.join("cache/dotm/bundles").exists());
 }

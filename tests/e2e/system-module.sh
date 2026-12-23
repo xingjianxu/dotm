@@ -114,7 +114,7 @@ end
 RUBY
 build_bundle inaccessible-link
 frame inaccessible-link
-record 1 b-inaccessible-link root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/inaccessible-link.frame"
+record 1 b-inaccessible-link root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/inaccessible-link.frame"
 grep -qF 'symlink validation failed: cannot start: Permission denied' "$out/b-inaccessible-link.stdout"
 record 0 b-no-published-link root_guest b 'test ! -L /var/tmp/dotm-system-before/private/inner/alias'
 
@@ -123,7 +123,7 @@ use_module "system/base", timezone: "Dotm/Missing"
 RUBY
 build_bundle invalid-zone
 frame invalid-zone
-record 1 b-invalid-zone root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/invalid-zone.frame"
+record 1 b-invalid-zone root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/invalid-zone.frame"
 grep -qF 'symlink validation failed' "$out/b-invalid-zone.stdout"
 record 0 b-original-zone root_guest b "bash -ec 'test ! -L /etc/localtime && test ! -e /etc/localtime.bak && cmp /etc/localtime /var/tmp/dotm-system-before/tzfile'"
 
@@ -170,13 +170,13 @@ for role in a b; do
     record 0 "$role-before-plan" snapshot "$role"
 done
 record 0 a-plan on_a 'dotm plan --json'
-record 0 b-plan root_guest b '/usr/bin/dotm plan --bundle - --json' < "$out/initial.frame"
+record 0 b-plan root_guest b '/usr/bin/dotm __target --mode plan --json' < "$out/initial.frame"
 for role in a b; do
     record 0 "$role-after-plan" snapshot "$role"
     cmp "$out/$role-before-plan.stdout" "$out/$role-after-plan.stdout"
 done
 record 0 a-apply on_a 'dotm apply --json'
-record 0 b-apply root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/initial.frame"
+record 0 b-apply root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/initial.frame"
 python3 - "$out/initial-build.stdout" "$out/a-apply.stdout" "$out/b-apply.stdout" <<'PY'
 import json
 import sys
@@ -196,7 +196,7 @@ for role in a b; do
     record 0 "$role-before-repeat" snapshot "$role"
 done
 record 0 a-repeat on_a 'dotm apply --json'
-record 0 b-repeat root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/initial.frame"
+record 0 b-repeat root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/initial.frame"
 for role in a b; do
     record 0 "$role-after-repeat" snapshot "$role"
     cmp "$out/$role-before-repeat.stdout" "$out/$role-after-repeat.stdout"
@@ -224,7 +224,7 @@ use_module "system/base", hostname: "dotm-system-lab", timezone: "Asia/Shanghai"
 RUBY
 build_bundle directory-key
 frame directory-key
-record 1 b-directory-key-rejected root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/directory-key.frame"
+record 1 b-directory-key-rejected root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/directory-key.frame"
 grep -qF 'found directory /proc/sys/net/ipv4/conf' "$out/b-directory-key-rejected.stdout"
 record 0 b-after-directory-key root_guest b 'sysctl -n net.ipv4.conf.all.log_martians'
 cmp "$out/b-before-directory-key.stdout" "$out/b-after-directory-key.stdout"
@@ -233,12 +233,12 @@ write_config 11
 build_bundle retry
 frame retry
 record 0 b-invalid-value root_guest b "bash -c 'echo vm.swappiness = invalid > $override'"
-record 1 b-sysctl-failed root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/retry.frame"
-record 0 b-retry-plan root_guest b '/usr/bin/dotm plan --bundle - --json' < "$out/retry.frame"
+record 1 b-sysctl-failed root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/retry.frame"
+record 0 b-retry-plan root_guest b '/usr/bin/dotm __target --mode plan --json' < "$out/retry.frame"
 grep -qF 'apply-system-sysctl' "$out/b-retry-plan.stdout"
 record 0 b-before-retry root_guest b "stat -c %i '$dropin'"
 record 0 b-correct-value root_guest b "bash -c 'echo vm.swappiness = 29 > $override'"
-record 0 b-retried root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/retry.frame"
+record 0 b-retried root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/retry.frame"
 record 0 b-after-retry root_guest b "stat -c %i '$dropin'"
 cmp "$out/b-before-retry.stdout" "$out/b-after-retry.stdout"
 record 0 b-runtime-retry check_settings b 29
@@ -267,11 +267,11 @@ on_a 'echo "# Withdraw builtin/system" > hosts/lab.rb'
 build_bundle withdrawal
 for role in a b; do
     frame withdrawal
-    record 0 "$role-withdrawal-preview" root_guest "$role" '/usr/bin/dotm plan --bundle - --json' < "$out/withdrawal.frame"
+    record 0 "$role-withdrawal-preview" root_guest "$role" '/usr/bin/dotm __target --mode plan --json' < "$out/withdrawal.frame"
     keep=
     if [[ $role == a ]]; then keep=/etc/localtime; fi
     frame withdrawal "$out/$role-withdrawal-preview.stdout" "$keep"
-    record 0 "$role-withdraw" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/withdrawal.frame"
+    record 0 "$role-withdraw" root_guest "$role" '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
     record 0 "$role-restore" root_guest "$role" "bash -s -- '$dropin' '$override' '$keep'" <<'GUEST'
 set -euo pipefail
 [[ ! -e /etc/hostname && ! -e $1 ]]
@@ -316,7 +316,7 @@ use_module "system/base", locale: {lang: "qq_ZZ.UTF-8"}
 RUBY
 build_bundle unavailable-locale
 frame unavailable-locale
-record 1 b-unavailable-locale root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/unavailable-locale.frame"
+record 1 b-unavailable-locale root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/unavailable-locale.frame"
 grep -qF 'Locale is unavailable' "$out/b-unavailable-locale.stdout"
 record 0 b-original-locale root_guest b 'cmp /etc/locale.conf /var/tmp/dotm-system-before/locale.conf && test ! -e /etc/locale.conf.bak'
 
@@ -325,7 +325,7 @@ use_module "system/base", vconsole: {font: "README.eurlatgr"}
 RUBY
 build_bundle unavailable-font
 frame unavailable-font
-record 1 b-unavailable-font root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/unavailable-font.frame"
+record 1 b-unavailable-font root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/unavailable-font.frame"
 grep -qF 'Invalid PSF console font' "$out/b-unavailable-font.stdout"
 record 0 b-original-console root_guest b 'cmp /etc/vconsole.conf /var/tmp/dotm-system-before/vconsole.conf && test ! -e /etc/vconsole.conf.bak'
 
@@ -340,7 +340,7 @@ use_module "system/base", vconsole: {font: "dotm-font-priority"}
 RUBY
 build_bundle invalid-priority-font
 frame invalid-priority-font
-record 1 b-invalid-priority-font root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/invalid-priority-font.frame"
+record 1 b-invalid-priority-font root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/invalid-priority-font.frame"
 grep -qF 'Invalid PSF console font' "$out/b-invalid-priority-font.stdout"
 record 0 b-remove-font-fixture root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -367,12 +367,12 @@ build_bundle baseline
 frame baseline
 for role in a b; do
     record 0 "$role-baseline-before-plan" root_guest "$role" 'sha256sum /etc/{locale.conf,locale.gen,vconsole.conf,hosts} /usr/lib/locale/locale-archive'
-    record 0 "$role-baseline-plan" root_guest "$role" '/usr/bin/dotm plan --bundle - --json' < "$out/baseline.frame"
+    record 0 "$role-baseline-plan" root_guest "$role" '/usr/bin/dotm __target --mode plan --json' < "$out/baseline.frame"
     grep -qF old-dotm-entry.lab "$out/$role-baseline-plan.stdout"
     grep -qF repo.lab "$out/$role-baseline-plan.stdout"
     record 0 "$role-baseline-after-plan" root_guest "$role" 'sha256sum /etc/{locale.conf,locale.gen,vconsole.conf,hosts} /usr/lib/locale/locale-archive'
     cmp "$out/$role-baseline-before-plan.stdout" "$out/$role-baseline-after-plan.stdout"
-    record 0 "$role-baseline-apply" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/baseline.frame"
+    record 0 "$role-baseline-apply" root_guest "$role" '/usr/bin/dotm __target --mode apply --json' < "$out/baseline.frame"
     record 0 "$role-baseline-runtime" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 for file in locale.conf locale.gen vconsole.conf hosts; do
@@ -388,7 +388,7 @@ if getent -s files hosts old-dotm-entry.lab; then
 fi
 test ! -d /sys/module/dummy
 GUEST
-    record 0 "$role-baseline-repeat" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/baseline.frame"
+    record 0 "$role-baseline-repeat" root_guest "$role" '/usr/bin/dotm __target --mode apply --json' < "$out/baseline.frame"
 done
 python3 - "$out/baseline-build.stdout" "$out/a-baseline-repeat.stdout" "$out/b-baseline-repeat.stdout" <<'PY'
 import json
@@ -428,14 +428,14 @@ set -euo pipefail
 install -d /usr/local/share/i18n/locales
 printf 'invalid test source\n' > /usr/local/share/i18n/locales/qq_ZZ
 GUEST
-record 1 b-locale-gen-rejected root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/locale-retry.frame"
+record 1 b-locale-gen-rejected root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/locale-retry.frame"
 grep -qF 'locale-gen reported a failed or missing localedef invocation' "$out/b-locale-gen-rejected.stdout"
 record 0 b-after-locale-gen-failure root_guest b 'sha256sum /usr/lib/locale/locale-archive'
 cmp "$out/b-before-locale-gen-failure.stdout" "$out/b-after-locale-gen-failure.stdout"
-record 0 b-locale-gen-retry-plan root_guest b '/usr/bin/dotm plan --bundle - --json' < "$out/locale-retry.frame"
+record 0 b-locale-gen-retry-plan root_guest b '/usr/bin/dotm __target --mode plan --json' < "$out/locale-retry.frame"
 grep -qF generate-system-locales "$out/b-locale-gen-retry-plan.stdout"
 record 0 b-repair-locale-source root_guest b 'cp /usr/share/i18n/locales/de_DE /usr/local/share/i18n/locales/qq_ZZ'
-record 0 b-retry-locale-gen root_guest b '/usr/bin/dotm apply --bundle - --json' < "$out/locale-retry.frame"
+record 0 b-retry-locale-gen root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/locale-retry.frame"
 record 0 b-generated-retried-locale root_guest b 'locale -a | grep -Fx qq_ZZ.utf8'
 
 for role in a b; do
@@ -448,9 +448,9 @@ on_a 'echo "# Withdraw system baseline" > hosts/lab.rb'
 build_bundle baseline-withdrawal
 for role in a b; do
     frame baseline-withdrawal
-    record 0 "$role-baseline-withdraw-plan" root_guest "$role" '/usr/bin/dotm plan --bundle - --json' < "$out/baseline-withdrawal.frame"
+    record 0 "$role-baseline-withdraw-plan" root_guest "$role" '/usr/bin/dotm __target --mode plan --json' < "$out/baseline-withdrawal.frame"
     frame baseline-withdrawal "$out/$role-baseline-withdraw-plan.stdout"
-    record 0 "$role-baseline-withdraw" root_guest "$role" '/usr/bin/dotm apply --bundle - --json' < "$out/baseline-withdrawal.frame"
+    record 0 "$role-baseline-withdraw" root_guest "$role" '/usr/bin/dotm __target --mode apply --json' < "$out/baseline-withdrawal.frame"
     record 0 "$role-baseline-restore" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 for file in locale.conf locale.gen vconsole.conf hosts; do

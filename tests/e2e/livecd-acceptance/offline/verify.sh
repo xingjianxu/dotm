@@ -66,7 +66,7 @@ verify() (
     for command in plan apply; do
         result=/run/t2-offline-$command.json
         { printf '{"frame_version":1,"expect_sha256":"%s","bundle_size":%s,"delete_decisions":[]}\n' "$hash" "$size"
-          cat -- "$bundle"; } | dotm "$command" --bundle - --json > "$result"
+          cat -- "$bundle"; } | dotm __target --mode "$command" --json > "$result"
         jq -e --arg command "$command" '.command == $command and (.hosts | length == 1) and
             (.hosts[0] | .host == "t2offline" and .exit_code == 0 and (.will_bind | not) and
             (.actions | length == 0) and (.changes | all(.change == "unchanged")))' "$result"

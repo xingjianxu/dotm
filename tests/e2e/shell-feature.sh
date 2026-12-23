@@ -301,7 +301,7 @@ for role in a b; do
          delete_decisions: map({path, fingerprint, action: "delete"})}
     ' < "$out/$role-withdraw-plan.stdout" > "$out/$role-withdraw.frame-header"
     cat "$out/$role-withdraw.frame-header" "$out/withdraw.bundle" |
-        record 0 "$role-withdraw" remote "admin-$role" 'sudo -n dotm apply --bundle - --json'
+        record 0 "$role-withdraw" remote "admin-$role" 'sudo -n dotm __target --mode apply --json'
     record 0 "$role-withdraw-fish" account_shell "$role" dotm_shell_default /usr/bin/fish
     record 0 "$role-withdraw-bash" account_shell "$role" dotm_shell_other /usr/bin/bash
     record 0 "$role-withdraw-resources" remote "admin-$role" 'bash -s' <<'GUEST'

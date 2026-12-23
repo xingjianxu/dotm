@@ -26,7 +26,7 @@ dotm 有两份可选的 TOML 配置文件（默认值够用时均可省略）：
 | `jobs` | 用户级 | 批量部署多台主机时的最大并发数（正整数，默认 `4`；设为 `1` 表示串行）。 |
 | `color` | 用户级 | 文本颜色模式，取 `auto`、`always` 或 `never`，默认 `auto`。 |
 | `icons` | 用户级 | 报告标题图标模式，取 `auto`、`unicode`、`emoji`、`ascii` 或 `never`，默认 `auto`。 |
-| `confirm` | 用户级 | 保存应用前确认偏好，取 `true` 或 `false`，默认 `false`。交互确认入口随 CLI 重构第三阶段交付。 |
+| `confirm` | 用户级 | 指定 `apply` 是否默认请求应用前确认。取 `true` 或 `false`，默认 `false`。 |
 
 ## 子命令
 
@@ -70,6 +70,7 @@ dotm config set aur_user alice
 dotm config set repo /home/alice/dotfiles
 dotm config set jobs 2
 dotm config set color never
+dotm config set confirm true
 
 # 清除设置
 dotm config unset jobs

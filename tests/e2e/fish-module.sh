@@ -222,7 +222,7 @@ withdraw() {
              delete_decisions: map({path, fingerprint, action: "delete"})}
         ' "$@" < "$out/$role-$phase-plan.stdout" > "$out/$role-$phase.frame-header"
         cat "$out/$role-$phase.frame-header" "$out/$phase.bundle" |
-            record 0 "$role-$phase-apply" remote "admin-$role" 'sudo -n dotm apply --bundle - --json'
+            record 0 "$role-$phase-apply" remote "admin-$role" 'sudo -n dotm __target --mode apply --json'
     done
 }
 on_a 'cat >> hosts/lab.rb' <<'RUBY'

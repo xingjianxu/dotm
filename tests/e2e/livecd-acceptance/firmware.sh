@@ -277,7 +277,7 @@ verify_ordinary() (
             printf '{"frame_version":1,"expect_sha256":"%s","bundle_size":%s,"delete_decisions":[]}\n' \
                 "${hash%% *}" "$size"
             cat -- "$bundle"
-        } | dotm "$operation" --bundle - --json > "$work/$operation.json"
+        } | dotm __target --mode "$operation" --json > "$work/$operation.json"
         jq -ce --arg op "$operation" --arg host "$host" '
             select(.command == $op and (.hosts | length == 1)) | .hosts[0] |
             select(.host == $host and .exit_code == 0 and (.will_bind | not) and

@@ -1,5 +1,12 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
+use std::os::fd::AsFd;
+
+use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
+use nix::sys::signalfd::{SfdFlags, SignalFd};
+use serde_json::Value;
 
 use dotm::target::withdrawal::{Candidate, Decision, Decisions};
 
@@ -16,6 +23,33 @@ impl Terminal {
             .open("/dev/tty")
             .ok()?;
         Some(Self(BufReader::new(file)))
+    }
+
+    fn approve(&mut self, summary: &ConfirmationSummary) -> io::Result<bool> {
+        let interrupt = PromptInterrupt::watch()?;
+        write!(
+            self.0.get_mut(),
+            "待变更主机 {}，资源变更 {}，待处理动作 {}，删除候选 {}。确认应用以上变更？[y/N] ",
+            summary.hosts,
+            summary.resources,
+            summary.actions,
+            summary.deletions
+        )?;
+        self.0.get_mut().flush()?;
+        let ready = self
+            .0
+            .buffer()
+            .is_empty()
+            .then(|| interrupt.wait(self.0.get_ref()))
+            .transpose()?;
+        if ready == Some(false) {
+            writeln!(self.0.get_mut())?;
+            return Ok(false);
+        }
+        let mut response = String::new();
+        let entered = self.0.read_line(&mut response)?;
+        let interrupted = interrupt.signals.read_signal()?.is_some();
+        Ok(entered != 0 && !interrupted && approves(&response))
     }
 
     pub(super) fn confirm(
@@ -56,10 +90,154 @@ impl Terminal {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ConfirmationSummary {
+    hosts: usize,
+    resources: usize,
+    actions: usize,
+    deletions: usize,
+}
+
+impl ConfirmationSummary {
+    pub(super) fn record(&mut self, report: &Value, pending: bool) {
+        if !pending {
+            return;
+        }
+        let items = |field: &str| {
+            report[field]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        };
+        self.hosts += 1;
+        self.resources += items("changes")
+            .iter()
+            .filter(|item| item["change"] != "unchanged")
+            .count();
+        self.actions += items("actions")
+            .iter()
+            .filter(|item| item["status"] != "already_succeeded")
+            .count();
+        self.deletions += items("delete_candidates").len();
+    }
+
+    pub(super) fn confirm(
+        &self,
+        terminal: &mut Terminal,
+        stdout: &mut impl Write,
+    ) -> io::Result<bool> {
+        if self.hosts == 0 {
+            writeln!(stdout, "所有目标无变更，未执行应用")?;
+            return Ok(false);
+        }
+        stdout.flush()?;
+        if terminal.approve(self)? {
+            return Ok(true);
+        }
+        writeln!(stdout, "已取消应用")?;
+        Ok(false)
+    }
+}
+
+fn approves(response: &str) -> bool {
+    let response = response.trim();
+    response.eq_ignore_ascii_case("y") || response.eq_ignore_ascii_case("yes")
+}
+
+/// Turn Ctrl-C during the foreground prompt into a voluntary cancellation.
+/// The ordinary signal disposition is restored before starting any apply.
+struct PromptInterrupt {
+    signals: SignalFd,
+    previous_mask: SigSet,
+}
+
+impl PromptInterrupt {
+    fn watch() -> io::Result<Self> {
+        let mut interested = SigSet::empty();
+        interested.add(Signal::SIGINT);
+        let signals =
+            SignalFd::with_flags(&interested, SfdFlags::SFD_CLOEXEC | SfdFlags::SFD_NONBLOCK)?;
+        let mut previous_mask = SigSet::empty();
+        pthread_sigmask(
+            SigmaskHow::SIG_BLOCK,
+            Some(&interested),
+            Some(&mut previous_mask),
+        )?;
+        Ok(Self {
+            signals,
+            previous_mask,
+        })
+    }
+
+    fn wait(&self, terminal: &File) -> io::Result<bool> {
+        let mut descriptors = [
+            PollFd::new(self.signals.as_fd(), PollFlags::POLLIN),
+            PollFd::new(terminal.as_fd(), PollFlags::POLLIN),
+        ];
+        loop {
+            match poll(&mut descriptors, PollTimeout::NONE) {
+                Ok(_) => return Ok(self.signals.read_signal()?.is_none()),
+                Err(Errno::EINTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+impl Drop for PromptInterrupt {
+    fn drop(&mut self) {
+        while matches!(self.signals.read_signal(), Ok(Some(_))) {}
+        let _ = pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&self.previous_mask), None);
+    }
+}
+
 pub(super) fn candidate_note(candidate: &Candidate) -> &'static str {
     match candidate.locally_modified {
         Some(true) => " (本地已修改)",
         Some(false) => "",
         None => " (原有文件状态未知)",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn approval_requires_an_affirmative_reply() {
+        for answer in ["y", " YES\n", "Y\n"] {
+            assert!(approves(answer));
+        }
+        for answer in ["", "n", "no", "y extra", "\u{3}"] {
+            assert!(!approves(answer));
+        }
+    }
+
+    #[test]
+    fn summary_counts_pending_hosts_and_work() {
+        let report = json!({
+            "changes": [
+                {"change": "add"},
+                {"change": "update"},
+                {"change": "unchanged"}
+            ],
+            "actions": [{"status": "pending"}, {"status": "already_succeeded"}],
+            "delete_candidates": [{"path": "/tmp/retired"}]
+        });
+        let mut summary = ConfirmationSummary::default();
+        summary.record(&report, false);
+        assert_eq!(summary.hosts, 0);
+        summary.record(&report, true);
+        assert_eq!(
+            (
+                summary.hosts,
+                summary.resources,
+                summary.actions,
+                summary.deletions
+            ),
+            (1, 2, 1, 1)
+        );
     }
 }

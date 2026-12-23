@@ -881,9 +881,9 @@ fn handle_target(
     request: TargetRequest,
 ) -> io::Result<()> {
     let mut args = vec![
+        "__target".to_owned(),
+        "--mode".to_owned(),
         if request.apply { "apply" } else { "plan" }.to_owned(),
-        "--bundle".to_owned(),
-        "-".to_owned(),
     ];
     if request.json {
         args.push("--json".to_owned());

@@ -197,9 +197,6 @@ function __dotm_seen
     for word in $words[$first..-1]
         if set -q option[1]
             contains -- "$option" $argv; and return 0
-            if test "$option" = --bundle; and test "$word" = -; and contains -- bundle-stdin $argv
-                return 0
-            end
             set -e option
         else if not set -q positional_mode[1]; and test "$word" = --
             contains -- -- $argv; and return 0
@@ -243,7 +240,7 @@ end
 function __dotm_native_file_paths
     __dotm_seen --; and return 0
     # Keep native completion unless it would offer a bare path that dotm
-    # interprets as an option or as the stdin bundle selector.
+    # interprets as an option.
     set -l token (commandline -ct)
     if string match -qr -- '^-[^=]+=' "$token"
         set token (string split -m 1 -f 2 -- '=' "$token")
@@ -333,12 +330,6 @@ end
 
 function __dotm_import_targets
     __dotm_adjusted_file_paths | string match -r -- '^.*(/|\.rb)$'
-end
-
-function __dotm_bundle_stdin
-    if not __dotm_seen -H --host --all --strict-bundle
-        printf '%s\t%s\n' - 'Read bundle from standard input'
-    end
 end
 
 function __dotm_repo_directories
@@ -463,13 +454,14 @@ complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command che
 complete -c __dotm_completion_context -n '__dotm_at ports' -a get -d 'Get a host port value'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command build check ports; and not __dotm_action ports get; and not __dotm_seen --all' -s H -l host -x -a '(__dotm_multi_hosts hosts)' -d 'Select logical hosts'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action ports get; and not __dotm_seen -H --host' -s H -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select one logical host'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply status doctor; and not __dotm_seen --all bundle-stdin' -s H -l host -x -a '(__dotm_multi_hosts ssh-hosts)' -d 'Select remote hosts'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply status doctor check build ports; and not __dotm_action ports get; and not __dotm_seen --all -H --host bundle-stdin' -l all -d 'Select all workspace hosts'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply status doctor; and not __dotm_seen --all' -s H -l host -x -a '(__dotm_multi_hosts ssh-hosts)' -d 'Select remote hosts'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply status doctor check build ports; and not __dotm_action ports get; and not __dotm_seen --all -H --host' -l all -d 'Select all workspace hosts'
 complete -c __dotm_completion_context -n '__dotm_command build check ports; and not __dotm_action ports get; and not __dotm_options; and __dotm_seen value-of:--host value-of:-H' -a '(__dotm_multi_hosts hosts)'
 complete -c __dotm_completion_context -n '__dotm_action ports get; and not __dotm_options; and __dotm_seen value-of:--host value-of:-H' -a '(__dotm_workspace_names hosts)'
-__dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' '(__dotm_bundle_stdin)' -l bundle -d 'Select a bundle by digest or path'
-complete -c __dotm_completion_context -n '__dotm_command plan apply; and __dotm_seen value-of:--bundle; and not __dotm_options' -a '(__dotm_bundle_stdin)'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check ports sync; and not __dotm_seen --json' -l json -d 'Print JSON'
+__dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' '' -l bundle -d 'Select a bundle by digest or path'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check ports sync; and not __dotm_seen --json --confirm' -l json -d 'Print JSON'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command apply; and not __dotm_seen --confirm --no-confirm --json' -l confirm -d 'Preview and ask before applying'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command apply; and not __dotm_seen --confirm --no-confirm' -l no-confirm -d 'Disable the configured confirmation prompt'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --verbose' -l verbose -d 'Show unchanged items and declaration sources'
 
 complete -c __dotm_completion_context -n '__dotm_at sync' -a diff -d 'Compare target files'
@@ -555,6 +547,6 @@ __dotm_path_option '__dotm_options; and __dotm_action secret encrypt; and not __
 __dotm_path_option '__dotm_options; and __dotm_action secret decrypt edit; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'
 __dotm_path_option '__dotm_options; and __dotm_action secret decrypt; and not __dotm_seen -- -o --output' '' -o o -l output -d 'Write plaintext to a file'
 
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and __dotm_seen --bundle; and not __dotm_seen --strict-bundle bundle-stdin' -l strict-bundle -d 'Require the specified current bundle'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and __dotm_seen --bundle; and not __dotm_seen --strict-bundle' -l strict-bundle -d 'Require the specified current bundle'
 
 complete -c dotm -f -a '(__dotm_candidates)'

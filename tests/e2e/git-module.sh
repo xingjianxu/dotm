@@ -221,15 +221,15 @@ printf 'fixture-token:@%%/é\r\n' | record 0 a-token on_a 'dotm secret encrypt s
 build_bundle valid
 frame valid
 record 0 a-first-apply on_a 'dotm apply --json'
-record 0 b-first-apply root_guest b 'dotm apply --bundle - --json' < "$out/valid.frame"
+record 0 b-first-apply root_guest b 'dotm __target --mode apply --json' < "$out/valid.frame"
 jq -e '.hosts[0].packages.official == ["git"]' "$out/b-first-apply.stdout" >/dev/null
 for role in a b; do
     record 0 "$role-first-snapshot" snapshot "$role"
 done
 record 0 a-repeat-apply on_a 'dotm apply --json'
-record 0 b-repeat-apply root_guest b 'dotm apply --bundle - --json' < "$out/valid.frame"
+record 0 b-repeat-apply root_guest b 'dotm __target --mode apply --json' < "$out/valid.frame"
 record 0 a-repeat-plan on_a 'dotm plan --json'
-record 0 b-repeat-plan root_guest b 'dotm plan --bundle - --json' < "$out/valid.frame"
+record 0 b-repeat-plan root_guest b 'dotm __target --mode plan --json' < "$out/valid.frame"
 digest=$(jq -er '.hosts[0].sha256' "$out/valid-build.stdout")
 for role in a b; do
     record 0 "$role-effective" check_config "$role"
@@ -248,7 +248,7 @@ write_host $'[fetch]\n  prune = "unclosed' credentials
 build_bundle invalid
 frame invalid
 record 0 b-managed snapshot b
-record 1 b-invalid-update root_guest b 'dotm apply --bundle - --json' < "$out/invalid.frame"
+record 1 b-invalid-update root_guest b 'dotm __target --mode apply --json' < "$out/invalid.frame"
 rg -q 'validat|bad config' "$out/b-invalid-update.stdout" "$out/b-invalid-update.stderr"
 record 0 b-managed-after-invalid snapshot b
 cmp "$out/b-managed.stdout" "$out/b-managed-after-invalid.stdout"
@@ -258,7 +258,7 @@ write_host $'[fetch]\n  prune = true' credentials
 printf 'fixture-malformed\0' | record 0 a-invalid-token on_a 'dotm secret encrypt secrets/git.token.age'
 build_bundle invalid-token
 frame invalid-token
-record 3 b-invalid-token root_guest b 'dotm apply --bundle - --json' < "$out/invalid-token.frame"
+record 3 b-invalid-token root_guest b 'dotm __target --mode apply --json' < "$out/invalid-token.frame"
 rg -q 'url_userinfo' "$out/b-invalid-token.stdout" "$out/b-invalid-token.stderr"
 record 0 b-after-invalid-token snapshot b
 cmp "$out/b-managed.stdout" "$out/b-after-invalid-token.stdout"
@@ -266,18 +266,18 @@ record 0 b-credentials-after-invalid check_credentials b
 
 remote b "printf 'protocol=https\nhost=git.example.org\n\n' | git credential reject"
 record 0 b-store-drift remote b 'test ! -s ~/.git-credentials'
-record 0 b-store-reapply root_guest b 'dotm apply --bundle - --json' < "$out/valid.frame"
+record 0 b-store-reapply root_guest b 'dotm __target --mode apply --json' < "$out/valid.frame"
 record 0 b-store-restored check_credentials b
 
 on_a 'printf "# Git module withdrawn\n" > hosts/lab.rb'
 build_bundle withdrawn
 frame withdrawn
 for role in a b; do
-    record 0 "$role-withdrawal-plan" root_guest "$role" 'dotm plan --bundle - --json' < "$out/withdrawn.frame"
+    record 0 "$role-withdrawal-plan" root_guest "$role" 'dotm __target --mode plan --json' < "$out/withdrawn.frame"
 done
 for role in a b; do
     frame withdrawn "$out/$role-withdrawal-plan.stdout"
-    record 0 "$role-withdrawal" root_guest "$role" 'dotm apply --bundle - --json' < "$out/withdrawn.frame"
+    record 0 "$role-withdrawal" root_guest "$role" 'dotm __target --mode apply --json' < "$out/withdrawn.frame"
     record 0 "$role-check-backup-content" root_guest "$role" \
         'bash -ec "dotm secret decrypt /home/runner/.git-credentials.bak | sha256sum"'
     [[ $(cut -d' ' -f1 "$out/$role-check-backup-content.stdout") == $(printf '%s\n' 'https://retired:fixture-retired@git.example.org' | sha256sum | cut -d' ' -f1) ]]

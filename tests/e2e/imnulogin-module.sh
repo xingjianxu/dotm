@@ -270,7 +270,7 @@ frame = {
 }
 sys.stdout.buffer.write(json.dumps(frame).encode() + b"\n" + bundle)
 PY
-record 0 withdraw root_b 'dotm apply --bundle - --json' < "$out/withdrawal.frame"
+record 0 withdraw root_b 'dotm __target --mode apply --json' < "$out/withdrawal.frame"
 record 0 restore root_b 'bash -s' <<'GUEST'
 set -euo pipefail
 for path in /etc/imnulogin/{credentials,site.json} /usr/local/bin/imnulogin /usr/local/lib/imnulogin/login.py \

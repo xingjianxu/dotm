@@ -3,8 +3,10 @@ use std::env;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use clap::Args;
-use serde::Serialize;
+use clap::builder::{PathBufValueParser, TypedValueParser};
+use clap::{Args, ValueEnum};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use dotm::apply;
 use dotm::bundle::{self, BundleSelector, Cache, LocatedBundle, VerifiedBundle};
@@ -18,7 +20,7 @@ use dotm::target::{
 use dotm::transport::{self, Frame};
 
 use crate::cli::HostSelectorArgs;
-use crate::output::{self, Color, IconMode, Output, clean};
+use crate::output::{self, Color, Output, clean};
 use crate::runtime::RuntimeContext;
 
 mod remote;
@@ -27,9 +29,9 @@ mod socket;
 mod withdrawal;
 
 use render::Phase;
-use withdrawal::Terminal;
+use withdrawal::{ConfirmationSummary, Terminal};
 
-const OPTIONS: &str = "[-H <名称> ... | --all] [--json] [--verbose] [--color auto|always|never] [--icons auto|unicode|emoji|ascii|never] [--bundle <SHA-256或路径|->] [--strict-bundle]";
+const OPTIONS: &str = "[-H <名称> ... | --all] [--json] [--verbose] [--color auto|always|never] [--icons auto|unicode|emoji|ascii|never] [--bundle <SHA-256或路径>] [--strict-bundle]";
 
 #[derive(Args)]
 pub(super) struct PlanArgs {
@@ -41,12 +43,50 @@ pub(super) struct PlanArgs {
     /// 展开未变更资源、差异详情和声明来源
     #[arg(long)]
     verbose: bool,
-    /// 按 SHA-256 或路径选择配置包；'-' 表示从标准输入接收
-    #[arg(long, value_name = "SHA256-OR-PATH")]
+    /// 按 SHA-256 或路径选择配置包
+    #[arg(long, value_name = "SHA256-OR-PATH", value_parser = PathBufValueParser::new().try_map(bundle_path))]
     bundle: Option<PathBuf>,
     /// 要求所选配置包必须与当前主机和工作区匹配
     #[arg(long, requires = "bundle")]
     strict_bundle: bool,
+}
+
+fn bundle_path(path: PathBuf) -> io::Result<PathBuf> {
+    if path == Path::new("-") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--bundle 需要配置包的 SHA-256 或文件路径",
+        ));
+    }
+    Ok(path)
+}
+
+#[derive(Args)]
+pub(super) struct ApplyArgs {
+    #[command(flatten)]
+    plan: PlanArgs,
+    /// 预览全部目标后，请求一次确认
+    #[arg(long, conflicts_with_all = ["no_confirm", "json"])]
+    confirm: bool,
+    /// 跳过配置指定的整体确认
+    #[arg(long)]
+    no_confirm: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TargetMode {
+    Plan,
+    Apply,
+}
+
+#[derive(Args)]
+pub(super) struct TargetArgs {
+    #[arg(long, value_enum)]
+    mode: TargetMode,
+    #[arg(long)]
+    json: bool,
+    #[arg(long)]
+    verbose: bool,
     #[arg(long = socket::HOST_PROBE.trim_start_matches("--"), hide = true)]
     host_probe: bool,
     #[arg(long = socket::WITHDRAWAL_PREFLIGHT.trim_start_matches("--"), hide = true)]
@@ -59,30 +99,20 @@ struct Options<'a> {
     selector: Option<BundleSelector<'a>>,
     strict_bundle: bool,
     hosts: &'a HostSelectorArgs,
-    stdin: bool,
-    host_probe: bool,
-    withdrawal_preflight: bool,
     json: bool,
     color: Color,
-    icons: IconMode,
     verbose: bool,
-    local_output_width: Option<u16>,
 }
 
-impl Options<'_> {
-    fn output(&self) -> Output {
-        let mut output = Output::new(self.color, self.verbose).with_icons(self.icons);
-        if let Some(width) = self.local_output_width {
-            output.terminal = true;
-            output.width = usize::from(width);
-        }
-        output
-    }
+struct Deployment<'a> {
+    apply: bool,
+    confirm: bool,
+    terminal: Option<&'a mut Terminal>,
 }
 
 struct WorkspaceRequest<'a> {
     options: Options<'a>,
-    apply: bool,
+    deployment: Deployment<'a>,
     state: &'a StatePaths,
     output: Output,
     ctx: &'a RuntimeContext,
@@ -149,6 +179,36 @@ impl Outcome {
             4 => "conflict",
             _ => "failed",
         }
+    }
+}
+
+#[derive(Deserialize)]
+struct TargetResponse {
+    schema_version: u32,
+    command: String,
+    exit_code: u8,
+    hosts: Vec<Value>,
+    #[serde(default)]
+    incomplete_reasons: Vec<Value>,
+    #[serde(default)]
+    errors: Vec<Value>,
+}
+
+impl TargetResponse {
+    fn matches_process_exit(&self, code: u8) -> bool {
+        self.schema_version == 1 && code <= 4 && self.exit_code == code
+    }
+
+    fn is_confirmable(&self) -> bool {
+        let [host] = self.hosts.as_slice() else {
+            return false;
+        };
+        self.exit_code == 0
+            && self.errors.is_empty()
+            && self.incomplete_reasons.is_empty()
+            && ["errors", "incomplete_reasons"]
+                .into_iter()
+                .all(|field| host[field].as_array().is_some_and(Vec::is_empty))
     }
 }
 
@@ -293,280 +353,347 @@ pub(super) fn install() -> io::Result<u8> {
     Ok(outcome.exit_code)
 }
 
-pub(super) fn run(options: &PlanArgs, apply: bool, ctx: &RuntimeContext) -> io::Result<u8> {
-    run_target(
-        options.resolve(ctx).map(|options| (options, ctx)),
-        apply,
-        options.json,
+pub(super) fn run_plan(options: &PlanArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    run_workspace_command(
+        options,
+        Deployment {
+            apply: false,
+            confirm: false,
+            terminal: None,
+        },
+        ctx,
     )
 }
 
-pub(super) fn usage_error(apply: bool, json: bool) -> io::Result<u8> {
-    run_target(Err(()), apply, json)
+pub(super) fn run_apply(options: &ApplyArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    let confirm = match ctx
+        .user_settings()
+        .and_then(|settings| options.confirmation(settings.confirm.unwrap_or_default()))
+    {
+        Ok(value) => value,
+        Err(error) => {
+            return command_error(true, options.plan.json, ctx.color, error.exit_code(), error);
+        }
+    };
+    let mut terminal = Terminal::open();
+    if confirm && terminal.is_none() {
+        return command_error(
+            true,
+            options.plan.json,
+            ctx.color,
+            3,
+            "应用确认需要交互终端",
+        );
+    }
+    run_workspace_command(
+        &options.plan,
+        Deployment {
+            apply: true,
+            confirm,
+            terminal: terminal.as_mut(),
+        },
+        ctx,
+    )
 }
 
-fn run_target(
-    parsed: Result<(Options<'_>, &RuntimeContext), ()>,
+impl ApplyArgs {
+    fn confirmation(&self, configured: bool) -> Result<bool, config::Error> {
+        let confirm = self.confirm || (configured && !self.no_confirm);
+        if confirm && self.plan.json {
+            return Err(config::Error::Invalid(
+                "应用确认需要交互终端；使用 --json 时请显式传入 --no-confirm".to_owned(),
+            ));
+        }
+        Ok(confirm)
+    }
+}
+
+pub(super) fn usage_error(apply: bool, json: bool) -> io::Result<u8> {
+    let (command, confirm) = if apply {
+        ("apply", " [--confirm | --no-confirm]")
+    } else {
+        ("plan", "")
+    };
+    command_error(
+        apply,
+        json,
+        Color::Auto,
+        2,
+        format!("用法: dotm {command} {OPTIONS}{confirm}"),
+    )
+}
+
+fn command_error(
     apply: bool,
     json: bool,
+    color: Color,
+    code: u8,
+    message: impl std::fmt::Display,
 ) -> io::Result<u8> {
-    let command = if apply { "apply" } else { "plan" };
+    let mut outcome = Outcome::default();
+    outcome.failure(code, message);
+    report_outcome(
+        &outcome,
+        apply,
+        json,
+        color,
+        Output::new(color, false),
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+    )
+}
+
+fn run_workspace_command(
+    args: &PlanArgs,
+    deployment: Deployment<'_>,
+    ctx: &RuntimeContext,
+) -> io::Result<u8> {
+    let options = args.resolve(ctx);
+    let apply = deployment.apply;
+    let json = options.json;
+    let ui = Output::new(options.color, options.verbose).with_icons(ctx.icons);
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    if options.hosts.all || !options.hosts.hosts.is_empty() {
+        return remote::run(options, deployment, &mut stdout, &mut stderr, ui, ctx);
+    }
+    let state = StatePaths::default();
+    let request = WorkspaceRequest {
+        options,
+        deployment,
+        state: &state,
+        output: ui,
+        ctx,
+    };
+    let mut outcome = Outcome::default();
+    // A privileged child reports the received bytes. Only the initiator
+    // knows how the explicit workspace selector resolved.
+    if json && request.options.selector.is_some() {
+        let mut forwarded = Vec::new();
+        if let Some(code) = run_workspace(&mut outcome, request, &mut forwarded, &mut stderr)? {
+            let mut report: serde_json::Value = serde_json::from_slice(&forwarded)?;
+            if let Some(host) = report["hosts"].get_mut(0)
+                && let Some(selection) = outcome.selection
+            {
+                host["bundle_selection"] = serde_json::to_value(selection)?;
+            }
+            serde_json::to_writer(&mut stdout, &report)?;
+            writeln!(stdout)?;
+            return Ok(code);
+        }
+    } else if let Some(code) = run_workspace(&mut outcome, request, &mut stdout, &mut stderr)? {
+        return Ok(code);
+    }
+    report_outcome(
+        &outcome,
+        apply,
+        json,
+        ctx.color,
+        ui,
+        &mut stdout,
+        &mut stderr,
+    )
+}
+
+pub(super) fn run_target(options: &TargetArgs, ctx: &RuntimeContext) -> io::Result<u8> {
+    let apply = matches!(options.mode, TargetMode::Apply);
+    let json = options.json;
+    if options.withdrawal_preflight && !apply {
+        return command_error(apply, json, ctx.color, 2, "撤回预检需要应用模式");
+    }
     let mut outcome = Outcome::default();
     let mut report_apply = apply;
     let mut stderr = io::stderr().lock();
     let mut stdout = io::stdout().lock();
     let state = StatePaths::default();
-    let ui = parsed.as_ref().map_or_else(
-        |_| Output::new(Color::default(), false),
-        |(options, _)| options.output(),
-    );
-    let err_color = if json {
-        Color::Never
-    } else {
-        parsed
-            .as_ref()
-            .map_or(Color::Auto, |(options, _)| options.color)
-    };
-    match parsed {
-        Ok((options, ctx)) if options.hosts.all || !options.hosts.hosts.is_empty() => {
-            let mut terminal = apply.then(Terminal::open).flatten();
-            return remote::run(
-                options,
-                apply,
-                terminal.as_mut(),
-                &mut stdout,
-                &mut stderr,
-                ui,
-                ctx,
-            );
-        }
-        Ok((options, _)) if options.stdin => {
-            if !nix::unistd::geteuid().is_root() {
-                match dotm::daemon::Client::connect() {
-                    Ok(Some(client)) => {
-                        let color = (!json).then(|| {
-                            match options.color {
-                                Color::Auto => "auto",
-                                Color::Always => "always",
-                                Color::Never => "never",
-                            }
-                            .to_owned()
-                        });
-                        let request = dotm::daemon::Request::Target(dotm::daemon::TargetRequest {
-                            apply,
-                            json,
-                            color,
-                            verbose: !json && options.verbose,
-                            output_width: (!json).then_some(options.local_output_width).flatten(),
-                            icons: if json { None } else { ui.wire_icons() },
-                            host_probe: options.host_probe,
-                            withdrawal_preflight: options.withdrawal_preflight,
-                        });
-                        return client.proxy_stdio(request, io::stdin(), &mut stdout, &mut stderr);
+    let mut ui = Output::new(ctx.color, options.verbose).with_icons(ctx.icons);
+    if let Some(width) = options.local_output_width {
+        ui.terminal = true;
+        ui.width = usize::from(width);
+    }
+    if !nix::unistd::geteuid().is_root() {
+        match dotm::daemon::Client::connect() {
+            Ok(Some(client)) => {
+                let color = (!json).then(|| {
+                    match ctx.color {
+                        Color::Auto => "auto",
+                        Color::Always => "always",
+                        Color::Never => "never",
                     }
-                    Ok(None) => {}
-                    Err(error) => {
-                        outcome.failure(1, error);
-                        for error in &outcome.plan.errors {
-                            output::write_error(&mut stderr, err_color, diagnostic(error, json))?;
-                        }
-                        if json {
-                            write_json(&mut stdout, &outcome, report_apply)?;
-                        }
-                        return Ok(outcome.exit_code);
-                    }
-                }
+                    .to_owned()
+                });
+                let request = dotm::daemon::Request::Target(dotm::daemon::TargetRequest {
+                    apply,
+                    json,
+                    color,
+                    verbose: !json && options.verbose,
+                    output_width: options.local_output_width,
+                    icons: if json { None } else { ui.wire_icons() },
+                    host_probe: options.host_probe,
+                    withdrawal_preflight: options.withdrawal_preflight,
+                });
+                return client.proxy_stdio(request, io::stdin(), &mut stdout, &mut stderr);
             }
-            let mut input = io::stdin().lock();
-            let ready = if options.host_probe {
-                match probe_binding(&mut stdout, &state, apply) {
-                    Ok(()) if input.fill_buf()?.is_empty() => return Ok(0),
-                    Ok(()) => true,
+            Ok(None) => {}
+            Err(error) => {
+                outcome.failure(1, error);
+                return report_outcome(
+                    &outcome,
+                    apply,
+                    json,
+                    ctx.color,
+                    ui,
+                    &mut stdout,
+                    &mut stderr,
+                );
+            }
+        }
+    }
+    let mut input = io::stdin().lock();
+    let ready = if options.host_probe {
+        match probe_binding(&mut stdout, &state, apply) {
+            Ok(()) if input.fill_buf()?.is_empty() => return Ok(0),
+            Ok(()) => true,
+            Err(error) => {
+                outcome.failure(error.exit_code(), error);
+                false
+            }
+        }
+    } else {
+        true
+    };
+    if ready {
+        let frames: &[Frame] = match (apply, json, options.withdrawal_preflight) {
+            (true, true, true) => &[
+                Frame::Standard,
+                Frame::ApplyPlan,
+                Frame::LocalWithdrawalPreflight,
+            ],
+            (true, false, true) => &[Frame::Standard, Frame::LocalWithdrawalPreflight],
+            (true, true, false) if !options.host_probe => {
+                &[Frame::Standard, Frame::ApplyPlan, Frame::WithdrawalPreview]
+            }
+            (true, true, false) => &[Frame::Standard, Frame::ApplyPlan],
+            _ => &[Frame::Standard],
+        };
+        let request = transport::receive(&mut input, frames);
+        let request = if let Ok(request) = &request
+            && request.frame == Frame::LocalWithdrawalPreflight
+        {
+            outcome.set_bundle(&request.bundle, &request.sha256);
+            preview_target(&mut outcome, &state, &request.bundle);
+            if outcome.exit_code == 0 {
+                socket::write_preflight(&mut stdout, &outcome)?;
+                match transport::receive(&mut input, &[Frame::Standard]) {
+                    Ok(next) if next.sha256 == request.sha256 => Some(Ok(next)),
+                    Ok(_) => {
+                        outcome.failure(4, "stdin: apply bundle differs from withdrawal preflight");
+                        Some(Err(()))
+                    }
                     Err(error) => {
                         outcome.failure(error.exit_code(), error);
-                        false
+                        Some(Err(()))
                     }
                 }
             } else {
-                true
-            };
-            if ready {
-                let frames: &[Frame] = match (apply, json, options.withdrawal_preflight) {
-                    (true, true, true) => &[
-                        Frame::Standard,
-                        Frame::ApplyPlan,
-                        Frame::LocalWithdrawalPreflight,
-                    ],
-                    (true, false, true) => &[Frame::Standard, Frame::LocalWithdrawalPreflight],
-                    (true, true, false) if !options.host_probe => {
-                        &[Frame::Standard, Frame::ApplyPlan, Frame::WithdrawalPreview]
-                    }
-                    (true, true, false) => &[Frame::Standard, Frame::ApplyPlan],
-                    _ => &[Frame::Standard],
-                };
-                let request = transport::receive(&mut input, frames);
-                let request = if let Ok(request) = &request
-                    && request.frame == Frame::LocalWithdrawalPreflight
-                {
-                    outcome.set_bundle(&request.bundle, &request.sha256);
-                    preview_target(&mut outcome, &state, &request.bundle);
-                    if outcome.exit_code == 0 {
-                        socket::write_preflight(&mut stdout, &outcome)?;
-                        match transport::receive(&mut input, &[Frame::Standard]) {
-                            Ok(next) if next.sha256 == request.sha256 => Some(Ok(next)),
-                            Ok(_) => {
-                                outcome.failure(
-                                    4,
-                                    "stdin: apply bundle differs from withdrawal preflight",
-                                );
-                                Some(Err(()))
-                            }
-                            Err(error) => {
-                                outcome.failure(error.exit_code(), error);
-                                Some(Err(()))
-                            }
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    Some(request.map_err(|error| outcome.failure(error.exit_code(), error)))
-                };
-                match request {
-                    Some(Ok(request)) if !apply && !request.decisions.entries().is_empty() => {
-                        outcome.failure(4, "stdin: deletion decisions require apply");
-                    }
-                    Some(Ok(request)) => {
-                        outcome.set_bundle(&request.bundle, &request.sha256);
-                        if request.frame == Frame::WithdrawalPreview {
-                            report_apply = false;
-                        }
-                        if report_apply {
-                            apply_package(
-                                &mut outcome,
-                                &state,
-                                &request.bundle,
-                                Some(&request.decisions),
-                                |outcome, plan| {
-                                    if request.frame == Frame::ApplyPlan {
-                                        remote::write_apply_preview(&mut stdout, outcome, plan)?;
-                                        stdout.flush()?;
-                                    } else if !json {
-                                        write_preview(&mut stdout, ui, outcome, plan)?;
-                                        stdout.flush()?;
-                                    }
-                                    Ok(())
-                                },
-                            )?;
-                        } else {
-                            preview_target(&mut outcome, &state, &request.bundle);
-                        }
-                    }
-                    Some(Err(())) | None => {}
-                }
+                None
             }
-        }
-        Ok((options, ctx)) => {
-            let request = WorkspaceRequest {
-                options,
-                apply,
-                state: &state,
-                output: ui,
-                ctx,
-            };
-            // A privileged child reports the received bytes. Only the initiator
-            // knows how the explicit workspace selector resolved.
-            if json && request.options.selector.is_some() {
-                let mut forwarded = Vec::new();
-                if let Some(code) =
-                    run_workspace(&mut outcome, request, &mut forwarded, &mut stderr)?
-                {
-                    let mut report: serde_json::Value = serde_json::from_slice(&forwarded)?;
-                    if let Some(host) = report["hosts"].get_mut(0)
-                        && let Some(selection) = outcome.selection
-                    {
-                        host["bundle_selection"] = serde_json::to_value(selection)?;
-                    }
-                    serde_json::to_writer(&mut stdout, &report)?;
-                    writeln!(stdout)?;
-                    return Ok(code);
-                }
-            } else if let Some(code) =
-                run_workspace(&mut outcome, request, &mut stdout, &mut stderr)?
-            {
-                return Ok(code);
-            }
-        }
-        Err(()) => outcome.failure(2, format!("用法: dotm {command} {OPTIONS}")),
-    }
-    for reason in &outcome.plan.incomplete_reasons {
-        let stage = if report_apply {
-            "应用预检"
         } else {
-            "预览"
+            Some(request.map_err(|error| outcome.failure(error.exit_code(), error)))
         };
+        match request {
+            Some(Ok(request)) if !apply && !request.decisions.entries().is_empty() => {
+                outcome.failure(4, "stdin: deletion decisions require apply");
+            }
+            Some(Ok(request)) => {
+                outcome.set_bundle(&request.bundle, &request.sha256);
+                if request.frame == Frame::WithdrawalPreview {
+                    report_apply = false;
+                }
+                if report_apply {
+                    apply_package(
+                        &mut outcome,
+                        &state,
+                        &request.bundle,
+                        Some(&request.decisions),
+                        |outcome, plan| {
+                            if request.frame == Frame::ApplyPlan {
+                                remote::write_apply_preview(&mut stdout, outcome, plan)?;
+                                stdout.flush()?;
+                            } else if !json {
+                                write_preview(&mut stdout, ui, outcome, plan)?;
+                                stdout.flush()?;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                } else {
+                    preview_target(&mut outcome, &state, &request.bundle);
+                }
+            }
+            Some(Err(())) | None => {}
+        }
+    }
+    report_outcome(
+        &outcome,
+        report_apply,
+        json,
+        ctx.color,
+        ui,
+        &mut stdout,
+        &mut stderr,
+    )
+}
+
+fn report_outcome(
+    outcome: &Outcome,
+    apply: bool,
+    json: bool,
+    color: Color,
+    ui: Output,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> io::Result<u8> {
+    let err_color = if json { Color::Never } else { color };
+    for reason in &outcome.plan.incomplete_reasons {
+        let stage = if apply { "应用预检" } else { "预览" };
         let reason = diagnostic(reason, json);
-        output::write_warning(&mut stderr, err_color, format!("{stage}不完整: {reason}"))?;
+        output::write_warning(stderr, err_color, format!("{stage}不完整: {reason}"))?;
     }
     for error in &outcome.plan.errors {
-        output::write_error(&mut stderr, err_color, diagnostic(error, json))?;
+        output::write_error(stderr, err_color, diagnostic(error, json))?;
     }
     if json {
-        write_json(&mut stdout, &outcome, report_apply)?;
-    } else if let Some(report) = host_report(&outcome, &outcome.plan, report_apply) {
-        let phase = match (report_apply, outcome.report_results) {
+        write_json(stdout, outcome, apply)?;
+    } else if let Some(report) = host_report(outcome, &outcome.plan, apply) {
+        let phase = match (apply, outcome.report_results) {
             (true, true) => Phase::Applied,
             (true, false) => Phase::PreflightFailed,
             (false, _) => Phase::Plan,
         };
-        render::host(&mut stdout, ui, &serde_json::to_value(report)?, phase)?;
+        render::host(stdout, ui, &serde_json::to_value(report)?, phase)?;
     }
     Ok(outcome.exit_code)
 }
 
 impl PlanArgs {
-    pub fn receives_bundle(&self) -> bool {
-        self.bundle.as_deref() == Some(Path::new("-"))
-    }
-
-    fn resolve(&self, ctx: &RuntimeContext) -> Result<Options<'_>, ()> {
-        let (stdin, selector) = match self.bundle.as_deref() {
-            Some(path) if path == Path::new("-") => (true, None),
-            Some(path) => {
-                let selector = match path.to_str() {
-                    Some(value)
-                        if value.len() == 64
-                            && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-                    {
-                        BundleSelector::Digest(value)
-                    }
-                    _ => BundleSelector::Path(path),
-                };
-                (false, Some(selector))
+    fn resolve(&self, ctx: &RuntimeContext) -> Options<'_> {
+        let selector = self.bundle.as_deref().map(|path| match path.to_str() {
+            Some(value)
+                if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                BundleSelector::Digest(value)
             }
-            None => (false, None),
-        };
-        if stdin && (self.strict_bundle || self.hosts.all || !self.hosts.hosts.is_empty())
-            || !stdin
-                && (self.host_probe
-                    || self.withdrawal_preflight
-                    || self.local_output_width.is_some())
-        {
-            return Err(());
-        }
-        Ok(Options {
+            _ => BundleSelector::Path(path),
+        });
+        Options {
             selector,
             strict_bundle: self.strict_bundle,
             hosts: &self.hosts,
-            stdin,
-            host_probe: self.host_probe,
-            withdrawal_preflight: self.withdrawal_preflight,
             json: self.json,
             color: ctx.color,
-            icons: ctx.icons,
             verbose: self.verbose,
-            local_output_width: self.local_output_width,
-        })
+        }
     }
 }
 
@@ -586,7 +713,12 @@ fn run_workspace(
 ) -> io::Result<Option<u8>> {
     let WorkspaceRequest {
         options,
-        apply,
+        deployment:
+            Deployment {
+                apply,
+                confirm,
+                mut terminal,
+            },
         state,
         output,
         ctx,
@@ -599,8 +731,10 @@ fn run_workspace(
         }
     };
     let machine = settings.machine;
-    let mut terminal = apply.then(Terminal::open).flatten();
-    let mut binding = if apply {
+    // The binding lookup must stay read-only until overall approval. The
+    // ordinary apply lookup can recover an interrupted database journal.
+    let preparing_apply = apply && !confirm;
+    let mut binding = if preparing_apply {
         state.read_binding_before_apply()
     } else {
         state.read_binding()
@@ -611,10 +745,10 @@ fn run_workspace(
         .is_err_and(ReadBindingError::permission_denied)
     {
         match socket::Target::connect(
-            apply,
-            options.json,
+            preparing_apply,
+            options.json || confirm,
             true,
-            apply && terminal.is_some(),
+            preparing_apply && terminal.is_some(),
             output,
         ) {
             Ok(Some(mut privileged)) => {
@@ -633,7 +767,15 @@ fn run_workspace(
     }
 
     outcome.host = machine.host.clone();
-    let package = prepare_package(outcome, &options, apply, &machine, &root, binding, stderr)?;
+    let package = prepare_package(
+        outcome,
+        &options,
+        preparing_apply,
+        &machine,
+        &root,
+        binding,
+        stderr,
+    )?;
     let Some(package) = package else {
         if let Some(target) = target {
             target.finish(None, None, &mut io::sink(), stderr)?;
@@ -642,10 +784,10 @@ fn run_workspace(
     };
     if target.is_none() {
         match socket::Target::connect(
-            apply,
-            options.json,
+            preparing_apply,
+            options.json || confirm,
             false,
-            apply && terminal.is_some(),
+            preparing_apply && terminal.is_some(),
             output,
         ) {
             Ok(connected) => target = connected,
@@ -655,8 +797,31 @@ fn run_workspace(
             }
         }
     }
+    if confirm {
+        let Some(operator) = terminal.as_deref_mut() else {
+            unreachable!("the apply command requires an interactive terminal for confirmation");
+        };
+        if let Some(code) = local_confirmation(
+            target.take(),
+            &package,
+            outcome,
+            state,
+            output,
+            operator,
+            (stdout, stderr),
+        )? {
+            return Ok(Some(code));
+        }
+        match socket::Target::connect(true, false, false, true, output) {
+            Ok(session) => target = session,
+            Err(error) => {
+                outcome.failure(1, error);
+                return Ok(None);
+            }
+        }
+    }
     if let Some(target) = target {
-        return run_via_socket(target, &package, terminal.as_mut(), outcome, stdout, stderr);
+        return run_via_socket(target, &package, terminal, outcome, stdout, stderr);
     }
     if apply {
         let mut decisions = None;
@@ -686,6 +851,85 @@ fn run_workspace(
         )?;
     } else {
         preview(outcome, state, &package.verified, &machine);
+    }
+    Ok(None)
+}
+
+fn local_confirmation(
+    target: Option<socket::Target>,
+    package: &LocatedBundle,
+    outcome: &Outcome,
+    state: &StatePaths,
+    ui: Output,
+    terminal: &mut Terminal,
+    (stdout, stderr): (&mut impl Write, &mut impl Write),
+) -> io::Result<Option<u8>> {
+    let (mut report, code) = if let Some(target) = target {
+        let mut response = Vec::new();
+        let (code, _) = target.finish(Some(package), None, &mut response, stderr)?;
+        if response.is_empty() && code != 0 {
+            output::write_error(stderr, Color::Auto, "守护进程在返回预检报告前已停止")?;
+            return Ok(Some(code));
+        }
+        let response: TargetResponse = serde_json::from_slice(&response).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("守护进程未返回有效的预检报告: {error}"),
+            )
+        })?;
+        if !response.matches_process_exit(code)
+            || response.command != "plan"
+            || code == 0 && !response.is_confirmable()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "守护进程预检报告与请求不匹配",
+            ));
+        }
+        match response.hosts.as_slice() {
+            [host]
+                if remote::valid_host_report(
+                    host,
+                    &package.info.host,
+                    &package.info,
+                    code,
+                    false,
+                ) =>
+            {
+                (host.clone(), code)
+            }
+            [] if code != 0 => return Ok(Some(code)),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "守护进程预检主机或配置包与请求不匹配",
+                ));
+            }
+        }
+    } else {
+        let mut previewed = Outcome::default();
+        previewed.set_bundle(&package.verified, &package.info.sha256);
+        preview_target(&mut previewed, state, &package.verified);
+        (
+            preview_report(&previewed, &previewed.plan)?,
+            previewed.exit_code,
+        )
+    };
+    if let Some(entry) = &outcome.entry {
+        report["entry"] = entry.as_str().into();
+    }
+    if let Some(selection) = &outcome.selection {
+        report["bundle_selection"] = serde_json::to_value(selection)?;
+    }
+    let pending = render::host(stdout, ui, &report, Phase::Plan)?;
+    if code != 0 {
+        writeln!(stdout, "预检失败，未执行应用")?;
+        return Ok(Some(code));
+    }
+    let mut summary = ConfirmationSummary::default();
+    summary.record(&report, pending);
+    if !summary.confirm(terminal, stdout)? {
+        return Ok(Some(0));
     }
     Ok(None)
 }
@@ -1118,10 +1362,83 @@ fn write_preview(
     outcome: &Outcome,
     plan: &Plan,
 ) -> io::Result<()> {
-    render::host(out, ui, &preview_report(outcome, plan)?, Phase::Preview)
+    render::host(out, ui, &preview_report(outcome, plan)?, Phase::Preview).map(|_| ())
 }
 
 fn diagnostic(message: impl std::fmt::Display, json: bool) -> String {
     let message = message.to_string();
     if json { message } else { clean(&message) }
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_rejects_contradictory_target_reports() {
+        use serde_json::json;
+
+        let success = json!({
+            "schema_version": 1,
+            "command": "plan",
+            "exit_code": 0,
+            "hosts": [{"exit_code": 0, "errors": [], "incomplete_reasons": []}],
+        });
+        let parse = |report| serde_json::from_value::<TargetResponse>(report).unwrap();
+        let report = parse(success.clone());
+        assert!(report.matches_process_exit(0));
+        assert!(!report.matches_process_exit(3));
+        assert!(report.is_confirmable());
+
+        for field in ["errors", "incomplete_reasons"] {
+            let issue = json!([{"message": "预检未通过"}]);
+            let mut contradictory = success.clone();
+            contradictory[field] = issue.clone();
+            assert!(!parse(contradictory).is_confirmable());
+            let mut contradictory = success.clone();
+            contradictory["hosts"][0][field] = issue;
+            assert!(!parse(contradictory).is_confirmable());
+        }
+        let mut incomplete = success;
+        incomplete["exit_code"] = json!(3);
+        incomplete["incomplete_reasons"] = json!([{"message": "预检受阻"}]);
+        let report = parse(incomplete);
+        assert!(report.matches_process_exit(3));
+        assert!(!report.is_confirmable());
+    }
+
+    #[test]
+    fn resolves_apply_confirmation_preference() {
+        let mut args = ApplyArgs {
+            plan: PlanArgs {
+                hosts: HostSelectorArgs {
+                    hosts: Vec::new(),
+                    all: false,
+                },
+                json: false,
+                verbose: false,
+                bundle: None,
+                strict_bundle: false,
+            },
+            confirm: false,
+            no_confirm: false,
+        };
+        assert!(!args.confirmation(false).unwrap());
+        assert!(args.confirmation(true).unwrap());
+        args.plan.json = true;
+        assert!(
+            args.confirmation(true)
+                .unwrap_err()
+                .to_string()
+                .contains("--no-confirm")
+        );
+        assert!(!args.confirmation(false).unwrap());
+        args.no_confirm = true;
+        assert!(!args.confirmation(true).unwrap());
+        args.no_confirm = false;
+        args.confirm = true;
+        assert_eq!(args.confirmation(false).unwrap_err().exit_code(), 2);
+        args.plan.json = false;
+        assert!(args.confirmation(false).unwrap());
+    }
 }

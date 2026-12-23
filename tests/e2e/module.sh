@@ -125,7 +125,7 @@ GUEST
 legacy_bundle=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])' < "$out/legacy-build.stdout")
 remote a "cat '$legacy_bundle'" > "$out/legacy.dotm"
 frame "$out/legacy.dotm" > "$out/legacy.frame"
-step 0 reads-legacy-bundle remote b 'dotm plan --bundle - --json' < "$out/legacy.frame"
+step 0 reads-legacy-bundle remote b 'dotm __target --mode plan --json' < "$out/legacy.frame"
 grep -Fq 'module-legacy' "$out/reads-legacy-bundle.stdout"
 step 0 previews on_a 'dotm plan --json && dotm plan --host dotm-target --json'
 step 0 apply-a on_a 'dotm apply --json'

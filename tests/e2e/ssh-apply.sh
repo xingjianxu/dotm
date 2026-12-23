@@ -129,7 +129,7 @@ for scenario in truncated oversized undersized digest; do
     assert_code 4 "b-$scenario" on_a "bash -s -- '$scenario'" <<'A_SCRIPT'
 set -euo pipefail
 archive=$(dotm build --json --host lab | ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("hosts").fetch(0).fetch("path")')
-ruby -rjson -rdigest - "$archive" "$1" <<'RUBY' | ssh -T -- lab /usr/bin/dotm apply --bundle - --json
+ruby -rjson -rdigest - "$archive" "$1" <<'RUBY' | ssh -T -- lab /usr/bin/dotm __target --mode apply --json
 bytes = File.binread(ARGV.fetch(0))
 size = bytes.bytesize
 sha = Digest::SHA256.hexdigest(bytes)

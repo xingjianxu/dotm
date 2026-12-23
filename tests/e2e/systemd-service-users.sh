@@ -278,7 +278,7 @@ print(json.dumps([{"path": item["path"], "fingerprint": item["fingerprint"], "ac
 PY
     on_a 'cat > decisions.json' < "$out/$phase-decisions-$node.json"
     record 0 "$phase-frame-$node" on_a 'dotm build --json --host lab | python frame.py decisions.json'
-    record 0 "$phase-apply-$node" remote "admin-$node" 'sudo -n dotm apply --bundle - --json' < "$out/$phase-frame-$node.stdout"
+    record 0 "$phase-apply-$node" remote "admin-$node" 'sudo -n dotm __target --mode apply --json' < "$out/$phase-frame-$node.stdout"
 }
 
 on_a 'cat common.rb static.rb > hosts/lab.rb'
