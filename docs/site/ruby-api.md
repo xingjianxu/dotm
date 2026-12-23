@@ -498,10 +498,10 @@ account "reportd", system: true, primary_group: "users",
 - `comment:` 设置 GECOS 注释，支持空字符串和 UTF-8 文本，禁止冒号和控制字符。`linger: true` 或 `false` 开启或关闭 systemd linger。
 - `groups:` 和 `remove_groups:` 接受单个组名或数组。`groups_mode: :append` 对跨声明的加入和移除清单分别取并集。用 `:exact` 按优先级选择整份 `groups:` 清单，`groups: []` 清空附加组。`:exact` 禁止使用 `remove_groups:`。
 - `nologin: true` 使用 `/usr/bin/nologin`，与同一账号的有效 `login_shell` 路径互斥。
-- `password_hash:` 仅接受单个 `:raw` 敏感项，例如 `secret("alice.password_hash.age")`。`locked: true` 锁定密码认证，`locked: false` 只有在已有或同轮设置可用哈希时才允许。只设置哈希默认启用该密码。
+- `password_hash:` 直接接受 Linux `crypt(3)` 密码哈希字符串（如 `'$y$...'`、`'$6$...'`），拒绝尾部换行与 `secret(...)`。`locked: true` 锁定密码认证，`locked: false` 只有在已有或同轮设置可用哈希时才允许。只设置哈希默认启用该密码。
 - `nopasswd: true` 允许该账号免密 sudo 执行任意命令。`nopasswd: false` 取消账号声明授予的免密。它也可覆盖普通 `default_user "alice"` 的隐式免密。`default_user` 上的显式布尔值优先于同一账号的其他声明。
 
-`root` 禁止设置 `uid:`、`primary_group:`、`home:`、`system:`、`create_home:`、`move_home:` 或 `groups_mode: :exact`。按用户名维护多条账号声明及录入加密哈希的示例见 [`system/users`](./builtin/modules/system/users.md)。
+`root` 禁止设置 `uid:`、`primary_group:`、`home:`、`system:`、`create_home:`、`move_home:` 或 `groups_mode: :exact`。按用户名维护多条账号声明及设置密码哈希的示例见 [`system/users`](./builtin/modules/system/users.md)。
 
 ```ruby
 default_user "alice"
@@ -737,7 +737,7 @@ file "~/.config/backup/token", content: secret("backup.token.age"), mode: 0o600
 file "~/.config/shared.key", content: secret("shared.key.age"), mode: 0o600
 ```
 
-- `secret(path, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。规范化到同一工作区路径的引用共用一份密文。写入文件时默认的 `format: :raw` 保留全部解密字节。`:raw` 引用也可用作 [账号密码哈希](#account)。
+- `secret(path, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。规范化到同一工作区路径的引用共用一份密文。写入文件时默认的 `format: :raw` 保留全部解密字节。
 
 ### 在 JSON 和 TOML 中插入敏感项 {#json-string-secret}
 

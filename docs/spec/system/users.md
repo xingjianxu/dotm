@@ -2,13 +2,13 @@
 
 ## 定位与作用域
 
-`system/users` 集中管理 Arch 主机的本地账号。它通过 `account` 创建缺少的账号，并管理系统账号的创建方式、UID、主组、家目录、GECOS 注释、附加组、登录 shell、systemd linger、经 age 加密的密码哈希、密码锁定状态和免密 sudo。固有作用域为 `scope :system`，同一主机的调用合并为一个实例。
+`system/users` 集中管理 Arch 主机的本地账号。它通过 `account` 创建缺少的账号，并管理系统账号的创建方式、UID、主组、家目录、GECOS 注释、附加组、登录 shell、systemd linger、Linux `crypt(3)` 密码哈希、密码锁定状态和免密 sudo。固有作用域为 `scope :system`，同一主机的调用合并为一个实例。
 
 ```ruby
 use_module "system/users", users: { "alice" => { comment: "Alice" } }
 ```
 
-底层行为见 [账号、linger 与登录 shell](../system-resources.md#accounts)。包内声明见 [配置包格式](../bundle.md#bundle)，工作区密钥见 [age 敏感配置](../secrets.md#secrets)。
+接口例外说明：类似 NixOS `hashedPassword`，`password_hash:` 直接接受 Linux `crypt(3)` 密码哈希字符串而非 age 密文，不再提供 `password_hash_secret:` 参数。底层行为见 [账号、linger 与登录 shell](../system-resources.md#accounts)。包内声明见 [配置包格式](../bundle.md#bundle)。
 
 ## 参数与逃生舱
 
@@ -38,7 +38,7 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 | `shell:` | `String \| Symbol \| nil` | 省略 | 可执行的绝对路径、`:nologin` 或显式 `nil`。省略时不发出 shell 声明。 |
 | `shell_on_withdrawal:` | `String` | 省略 | 撤回登录 shell 管理时使用的绝对路径。仅当 `shell:` 为路径时可用。 |
 | `linger:` | `Boolean` | 保留现值 | 开启或关闭该账号的 systemd linger。 |
-| `password_hash_secret:` | `String` | 保留现值 | 以 `@/` 为前缀的工作区 `.age` 路径，解密结果为 crypt 密码哈希。 |
+| `password_hash:` | `String` | 保留现值 | Linux `crypt(3)` 密码哈希字符串（如 `$y$...`、`$6$...`），不含尾部换行。 |
 | `locked:` | `Boolean` | 省略 | `true` 锁定密码认证，`false` 解锁。只设置密码哈希时启用该密码。 |
 | `nopasswd:` | `Boolean` | 省略 | 传给 `account`。`true` 允许该账号免密 sudo 执行任意命令，`false` 取消账号声明授予的免密。 |
 
@@ -46,13 +46,13 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 
 - `:append` 保留未声明的附加组，加入 `groups:` 并移除 `remove_groups:`。`:exact` 在提供 `groups:` 时收敛到该集合，`groups: []` 清空附加组。`:exact` 禁止搭配 `remove_groups:`。两种模式均排除主组。
 - 指定绝对路径时使用 `login_shell` 管理。显式 `shell: nil` 发出 `login_shell(nil)`，保留当前 shell 并清除原有撤回登记。服务账号可用 `shell: :nologin` 设为 `/usr/bin/nologin`，此时禁止同时声明有效的登录 shell。若由 `shell/fish` 负责切换，省略 `system/users` 条目中的 `shell:`。
-- 整个配置仓库共用一对 age 密钥。尚未初始化时，在发起端运行 `dotm secret key init`。生成 yescrypt 哈希后，将输出通过管道交给 `dotm secret encrypt`，使用工作区公钥加密并保存为密文 `secrets/alice.password_hash.age`。
+- 在发起端用 `mkpasswd -m yescrypt` 或 `openssl passwd -6` 生成不含尾部换行的 `crypt(3)` 哈希：
 
   ```sh
-  mkpasswd -m yescrypt | dotm secret encrypt secrets/alice.password_hash.age
+  mkpasswd -m yescrypt
   ```
 
-  在账号条目设置 `password_hash_secret: "@/secrets/alice.password_hash.age"`。有密码哈希声明时，默认启用该密码，可用 `locked: true` 保持锁定。仅声明 `locked: false` 时，账号必须已有可用的密码哈希。
+  将输出的哈希用单引号直接填入账号条目的 `password_hash:`（避免 Ruby 双引号插值或解析 `$` 字符）。有密码哈希声明时，默认启用该密码，可用 `locked: true` 保持锁定。仅声明 `locked: false` 时，账号必须已有可用的密码哈希。公开配置仓库中直接提交密码哈希存在离线字典破解风险，请按仓库访问控制妥善保管。
 - `root` 禁止设置 `uid:`、`primary_group:`、`home:`、`system:`、`create_home:`、`move_home:` 及 `groups_mode: :exact`。
 <!-- #endregion params -->
 
@@ -65,7 +65,7 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 | --- | --- | --- | --- |
 | `/etc/passwd` 的本地账号条目 | 由 `shadow` 维护，变更需管理员权限 | 有效的用户条目 | 创建缺少的账号，校正显式声明的 UID、主组、家目录、注释与 `:nologin`。 |
 | `/etc/group` 的附加组成员关系 | 由 `shadow` 维护，变更需管理员权限 | 声明附加组或移除项 | `usermod` 按当前成员关系计算并写入目标集合。 |
-| `/etc/shadow` 的密码字段 | 由 `shadow` 维护，读取和写入受系统权限限制 | `password_hash_secret:` 或 `locked:` | 通过 `chpasswd -e` 和 `usermod` 同步密码哈希及锁定状态。 |
+| `/etc/shadow` 的密码字段 | 由 `shadow` 维护，读取和写入受系统权限限制 | `password_hash:` 或 `locked:` | 通过 `chpasswd -e` 和 `usermod` 同步密码哈希及锁定状态。 |
 | systemd linger | 由 logind 维护，按目标机授权 | `linger:` | 通过 `loginctl` 启用或停用。 |
 | 登录 shell 与撤回登记 | 由 `shadow` 更新 shell，撤回登记仅允许管理员写入 | `shell:` 为绝对路径或显式 `nil` | 按 `login_shell` 规则切换、解除管理或恢复。登记保存在 `/var/lib/dotm/login-shells.db`。 |
 | `/etc/sudoers.d/50-dotm-account-sudo` | `root:root`，`0440` | 主机存在账号免密授权 | 由 `account` 统一生成，发布前通过 `visudo -cf`。 |
@@ -74,10 +74,10 @@ use_module "system/users", users: { "alice" => { comment: "Alice" } }
 ### 校验与生效
 
 <!-- #region validation -->
-- 构建时检查用户名、字段类型、取值范围及声明冲突。模块求值不读取外部文件、环境变量或运行子进程，构建输入记录 `reusable: true`。
+- 构建时检查用户名、字段类型、取值范围、`crypt(3)` 密码哈希格式及声明冲突。模块求值不读取外部文件、环境变量或运行子进程，构建输入记录 `reusable: true`。
 - 除 `linger` 之外的账号实机属性或密码载荷要求清单 v2 的 `account_attributes` 能力。绝对路径或显式 `nil` 的 shell 声明要求 `login_shell` 能力。账号免密授权使用 `account_sudoers` 能力。
-- 目标端只读比对本地 `/etc/passwd`、`/etc/group` 和所需的 `/etc/shadow` 条目，核对账号的 UID、主 GID、家目录和 shell 与 NSS 一致，并检查 UID 占用及本地组。已有账号的密码或锁定变更需要读取 `/etc/shadow`。非 root 缺少读取它或目标端 age 私钥的权限时，报告提权需求。有待装软件包时，缺失组延至装包后复核。
-- 应用在主机锁内先安装软件包并复核组，再用 `useradd` 创建账号、用 `usermod` 同步属性及附加组。在目标端解密并检查 crypt 哈希格式后，通过标准输入将哈希交给 `chpasswd -e`，随后按需用 `usermod` 锁定或解锁。密码哈希不进入命令行参数、输出、日志或 SQLite。
+- 目标端只读比对本地 `/etc/passwd`、`/etc/group` 和所需的 `/etc/shadow` 条目，核对账号的 UID、主 GID、家目录和 shell 与 NSS 一致，并检查 UID 占用及本地组。已有账号的密码或锁定变更需要读取 `/etc/shadow`。非 root 缺少读取 `/etc/shadow` 的权限时，报告提权需求。有待装软件包时，缺失组延至装包后复核。
+- 应用在主机锁内先安装软件包并复核组，再用 `useradd` 创建账号、用 `usermod` 同步属性及附加组。在目标端复核 crypt 哈希格式后，通过标准输入将哈希交给 `chpasswd -e`，随后按需用 `usermod` 锁定或解锁。密码哈希不进入命令行参数、输出、日志或 SQLite。
 - 执行后回读账号库核验。创建账号或改变 UID、主组、家目录时，同轮重新解析依赖资源。随后校正 linger，再应用文件、systemd 与变更动作。受管登录 shell 在这些步骤完成后切换，目标路径须可执行且列在 `/etc/shells` 中。
 <!-- #endregion validation -->
 

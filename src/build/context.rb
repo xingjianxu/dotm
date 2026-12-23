@@ -533,11 +533,12 @@ module Dotm
 
       unless UNSET.equal?(password_hash)
         value, priority = priority_value(password_hash)
-        fragments = value.dotm_parts if Secret === value
-        unless (fragments in [{kind: "secret"}]) && [nil, "raw"].include?(fragments.first[:format])
-          raise EvaluationError, "account password_hash must be a single :raw secret"
+        unless String === value && value.valid_encoding? && value.ascii_only? &&
+            value.bytesize >= 13 && value.start_with?("$") &&
+            value.match?(/\A[\x21-\x39\x3b-\x7e]+\z/)
+          raise EvaluationError, "account password_hash must be a valid crypt(3) password hash"
         end
-        body = {fragments: fragments, origin: {kind: "literal"}, priority: priority}
+        body = file_content(value, {kind: "literal"}, priority)
       end
 
       site = @declaring_default_account ? @default_user_site : source_location

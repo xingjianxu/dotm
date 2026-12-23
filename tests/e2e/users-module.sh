@@ -13,7 +13,6 @@ printf 'Evidence directory %s\n' "$out"
 password_hash=
 invalid_hash=dotmu-fixture-invalid-crypt-hash
 remote() { timeout 180 ssh -T -o BatchMode=yes -o ConnectTimeout=5 -F "$config" "$@"; }
-source "$(dirname "$0")/age-fixture.sh"
 root_guest() { remote "admin-$1" "sudo -n $2"; }
 record() {
     local expected=$1 label=$2 actual=0 scan=0
@@ -98,7 +97,7 @@ groups_append='groups: "dotmugrp3", remove_groups: "dotmugrp2"'
 groups_exact='groups_mode: :exact, groups: ["dotmugrp3"]'
 groups_empty='groups_mode: :exact, groups: []'
 fish_shell='shell: "/usr/bin/fish", shell_on_withdrawal: "/usr/bin/bash",'
-valid_password='password_hash_secret: "@/secrets/dotmunew.passwd.age",'
+valid_password=
 write_manifest() {
     local label=$1 groups=$2 lock=${3-} shell=${4-$fish_shell}
     local password=${5-$valid_password} extra=${6-}
@@ -224,19 +223,10 @@ awk -F: '$1=="dotmuexist" {if ($2 !~ /^!*[*]?$/) exit 1; found=1} END {if (!foun
 GUEST
 done
 
-record 0 age-fixture seed_age_fixture "$workspace" a b
-for role in a b; do
-    record 0 "$role-age-metadata" root_guest "$role" 'stat -c "%U:%G:%a" /etc/dotm/.current/age.txt'
-    grep -Fx 'root:root:600' "$out/$role-age-metadata.stdout"
-done
-
-write_manifest initial "$groups_append"
 password_hash=$(on_a "printf '%s\n' 'users-e2e-only' | /usr/bin/openssl passwd -6 -stdin")
-[[ $password_hash == \$6\$* && $password_hash != *$'\n'* ]]
-printf '%s\n' "$password_hash" |
-    record 0 password-secret on_a '/usr/bin/dotm secret encrypt secrets/dotmunew.passwd.age'
-printf '%s\n' "$invalid_hash" |
-    record 0 invalid-secret on_a '/usr/bin/dotm secret encrypt secrets/dotmunew.invalid.age'
+[[ $password_hash == \$6\$* && $password_hash != *$'\n'* && $password_hash != *"'"* ]]
+valid_password="password_hash: '$password_hash',"
+write_manifest initial "$groups_append"
 build_stage initial
 initial_digest=$digest
 archive=$(jq -er '.hosts[0].path' "$out/initial-build.stdout")
@@ -384,15 +374,57 @@ write_manifest missing-group 'groups: "dotmu_missing"'
 reject_stage missing-group 'missing supplementary groups in /etc/group: ["dotmu_missing"]'
 write_manifest nologin-conflict "$groups_empty" '' "$fish_shell" "$valid_password" 'account "dotmunew", nologin: true'
 reject_stage nologin-conflict 'nologin conflicts with a declared login_shell'
-write_manifest invalid-hash "$groups_empty" '' "$fish_shell" 'password_hash_secret: "@/secrets/dotmunew.invalid.age",'
-reject_stage invalid-hash 'invalid crypt(3) password hash'
-
 write_manifest protected-root "$groups_empty" '' "$fish_shell" "$valid_password" 'account "root", uid: 29103'
 record 2 protected-root-build on_a '/usr/bin/dotm build --host lab'
 grep -Fq 'account uid cannot be set for root' "$out/protected-root-build.stderr"
-write_manifest plaintext-password "$groups_empty" '' "$fish_shell" "$valid_password" 'account "dotmunew", password_hash: "plaintext-fixture"'
-record 2 plaintext-password-build on_a '/usr/bin/dotm build --host lab'
-grep -Fq 'account password_hash must be a single system-level :raw secret' "$out/plaintext-password-build.stderr"
+write_manifest invalid-hash "$groups_empty" '' "$fish_shell" "password_hash: '$invalid_hash',"
+record 2 invalid-hash-build on_a '/usr/bin/dotm build --host lab'
+grep -Fq 'account password_hash must be a valid crypt(3) password hash' "$out/invalid-hash-build.stderr"
+write_manifest legacy-secret-field "$groups_empty" '' "$fish_shell" 'password_hash_secret: "@/secrets/dotmunew.passwd.age",'
+record 2 legacy-secret-field-build on_a '/usr/bin/dotm build --host lab'
+grep -Fq 'unknown keys [:password_hash_secret]' "$out/legacy-secret-field-build.stderr"
+write_manifest secret-password "$groups_empty" '' "$fish_shell" "$valid_password" 'account "dotmunew", password_hash: secret("@/secrets/dotmunew.passwd.age")'
+record 2 secret-password-build on_a '/usr/bin/dotm build --host lab'
+grep -Fq 'account password_hash must be a valid crypt(3) password hash' "$out/secret-password-build.stderr"
+
+zstd -qdc "$out/initial.bundle" | python3 -c '
+import hashlib, io, json, sys, tarfile
+bad = sys.argv[1].encode()
+bad_digest = hashlib.sha256(bad).hexdigest()
+old_digest = None
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as source, \
+     tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.USTAR_FORMAT) as target:
+    for entry in source:
+        data = source.extractfile(entry).read()
+        if entry.name == "manifest.json":
+            manifest = json.loads(data)
+            for decl in manifest["declarations"]:
+                if decl["kind"] == "ensure_user" and decl["arguments"] == ["dotmunew"]:
+                    old_digest = decl["content"]["blob"]
+                    decl["content"]["blob"] = bad_digest
+            data = json.dumps(manifest).encode()
+            entry.size = len(data)
+        elif old_digest and entry.name == f"blobs/{old_digest}":
+            entry.name = f"blobs/{bad_digest}"
+            data = bad
+            entry.size = len(data)
+        target.addfile(entry, io.BytesIO(data))
+' "$invalid_hash" | zstd -q -o "$out/invalid-hash.bundle"
+python3 - "$out/invalid-hash.bundle" > "$out/invalid-hash.frame" <<'PYTHON'
+import hashlib, json, sys
+from pathlib import Path
+data = Path(sys.argv[1]).read_bytes()
+header = dict(frame_version=1, expect_sha256=hashlib.sha256(data).hexdigest(),
+              bundle_size=len(data), delete_decisions=[])
+sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + data)
+PYTHON
+for role in a b; do
+    for command in plan apply; do
+        record 4 "$role-invalid-hash-$command" root_guest "$role" \
+            "/usr/bin/dotm __target --mode $command --json" < "$out/invalid-hash.frame"
+        grep -Fq 'invalid crypt(3) password hash' "$out/$role-invalid-hash-$command.stderr"
+    done
+done
 
 zstd -qdc "$out/initial.bundle" | python3 -c '
 import io, json, sys, tarfile

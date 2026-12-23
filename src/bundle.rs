@@ -1140,22 +1140,19 @@ fn verify_blob_references(
         match &content.data {
             BlobData::Plain { blob } => {
                 if declaration.kind == "ensure_user" {
-                    return Err(invalid("ensure_user does not accept plain content"));
+                    let bytes = blobs
+                        .get(blob)
+                        .ok_or_else(|| invalid(format!("missing blob {blob}")))?;
+                    crate::target::accounts::validate_hash(bytes)
+                        .map_err(|error| invalid(error.to_owned()))?;
                 }
                 used.insert(blob);
             }
             BlobData::Sensitive { secret_parts } => {
                 if declaration.kind == "ensure_user" {
-                    if !matches!(
-                        secret_parts.as_slice(),
-                        [BlobFragment::Secret {
-                            format: SecretFormat::Raw,
-                            ..
-                        }]
-                    ) {
-                        return Err(invalid("ensure_user requires a single raw secret"));
-                    }
-                } else if declaration.kind != "file"
+                    return Err(invalid("ensure_user does not accept sensitive content"));
+                }
+                if declaration.kind != "file"
                     || !secret_parts
                         .iter()
                         .any(|part| matches!(part, BlobFragment::Secret { .. }))

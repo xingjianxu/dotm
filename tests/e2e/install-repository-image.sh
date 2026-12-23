@@ -43,14 +43,15 @@ trap cleanup EXIT
 mkdir -p -- "$work"/{source/hosts,outside,target,home,config}
 host=repo-image
 plan_host=repo-discovery
-cat > "$work/source/hosts/$host.rb" <<'RUBY'
+root_hash=$(openssl rand -hex 12 | openssl passwd -6 -stdin)
+cat > "$work/source/hosts/$host.rb" <<RUBY
 boot bootloader: :systemd_boot
 disks do
   disk :system, device: :runtime, preset: :gpt_xfs
 end
 packages 'sudo'
 file '/etc/dotm-repo-evaluated-uid', content: Process.uid.to_s
-account 'root', password_hash: secret('@/secrets/image-password.age')
+account 'root', password_hash: '$root_hash'
 RUBY
 printf '%s\n' "file '/etc/dotm-repo-installed', content: 'embedded'" > "$work/source/hosts/$plan_host.rb"
 export HOME=$work/home XDG_CONFIG_HOME=$work/config XDG_CACHE_HOME=$work/cache
@@ -58,7 +59,6 @@ export XDG_DATA_HOME=$work/data XDG_STATE_HOME=$work/state
 (
     cd -- "$work/source"
     dotm secret key init --identity "$work/identity.txt" >/dev/null
-    openssl rand -hex 12 | openssl passwd -6 -stdin | dotm secret encrypt secrets/image-password.age
 )
 prepare_repository "$work/source"
 

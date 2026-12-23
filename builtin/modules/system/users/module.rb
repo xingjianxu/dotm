@@ -2,8 +2,8 @@ scope :system
 
 param :users, merge: :by_key, default: {}
 
-account_fields = [:comment, :system, :uid, :primary_group, :home, :create_home, :move_home, :linger, :locked, :nopasswd]
-allowed_keys = account_fields + [:groups, :groups_mode, :remove_groups, :shell, :shell_on_withdrawal, :password_hash_secret]
+account_fields = [:comment, :system, :uid, :primary_group, :home, :create_home, :move_home, :linger, :password_hash, :locked, :nopasswd]
+allowed_keys = account_fields + [:groups, :groups_mode, :remove_groups, :shell, :shell_on_withdrawal]
 
 validate.keyed_entries(params[:users], "users", case_insensitive: false).sort.each do |name, entry|
   next if entry.nil?
@@ -43,10 +43,6 @@ validate.keyed_entries(params[:users], "users", case_insensitive: false).sort.ea
     raise "#{label} shell must be an absolute path, :nologin or nil"
   end
 
-  unless entry[:password_hash_secret].nil?
-    secret_name = validate.secret_name(entry[:password_hash_secret], "#{label} password_hash_secret")
-    options[:password_hash] = secret(secret_name)
-  end
   account(name, **options)
   if entry.key?(:shell) && shell != :nologin
     for_user(name) { login_shell(shell, on_withdrawal: withdrawal) }

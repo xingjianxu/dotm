@@ -913,7 +913,7 @@ fn installer_login_plan_without_secrets_and_validate_password() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "root initial");
 
-    // Case 2: declared user with password_hash secret -> configured without reading secrets/.
+    // Case 2: declared user with plain password_hash blob -> configured without reading secrets/.
     let configured_dir = tmp.path().join("configured");
     let digest = "a".repeat(64);
     write_bundle(
@@ -925,7 +925,8 @@ fn installer_login_plan_without_secrets_and_validate_password() {
                 "attributes": {"locked": false},
                 "content": {
                     "priority": "normal",
-                    "secret_parts": [{"blob": digest, "item": {"name": "alice-pw"}}]
+                    "blob": digest,
+                    "origin": {"kind": "literal"}
                 }
             }
         ]),
@@ -948,10 +949,7 @@ fn installer_login_plan_without_secrets_and_validate_password() {
         "alice configured"
     );
 
-    // Case 3: validate-password checks mode, account name, and crypt format.
-    let pw_dir = tmp.path().join("pw");
-    fs::create_dir_all(&pw_dir).unwrap();
-    let pw_file = pw_dir.join("initial-password");
+    // Case 2b: installer.py accounts reads plain hash blobs from bundle.tar.zst and rejects bad ones.
     let hash_out = Command::new("openssl")
         .args(["passwd", "-6", "-stdin"])
         .stdin(Stdio::piped())
@@ -969,6 +967,111 @@ fn installer_login_plan_without_secrets_and_validate_password() {
         .unwrap();
     assert!(hash_out.status.success());
     let valid_hash = String::from_utf8(hash_out.stdout).unwrap();
+    let trimmed_hash = valid_hash.trim_end_matches(['\r', '\n']);
+    let write_bundle_with_blob = |dir: &Path, declarations: Value, blob: &[u8]| {
+        use sha2::{Digest, Sha256};
+        let blob_digest = format!("{:x}", Sha256::digest(blob));
+        fs::create_dir_all(dir.join("blobs")).unwrap();
+        let manifest = serde_json::to_vec(&json!({ "declarations": declarations })).unwrap();
+        fs::write(dir.join("manifest.json"), &manifest).unwrap();
+        fs::write(dir.join("blobs").join(&blob_digest), blob).unwrap();
+        let status = Command::new("tar")
+            .args(["--zstd", "-cf"])
+            .arg(dir.join("bundle.tar.zst"))
+            .args(["-C"])
+            .arg(dir)
+            .args(["manifest.json", &format!("blobs/{blob_digest}")])
+            .status()
+            .unwrap();
+        assert!(status.success(), "tar failed to build test bundle");
+        fs::remove_file(dir.join("manifest.json")).unwrap();
+        fs::remove_dir_all(dir.join("blobs")).unwrap();
+    };
+    let blob_digest = {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(trimmed_hash.as_bytes()))
+    };
+    let accounts_ok_dir = tmp.path().join("accounts-ok");
+    write_bundle_with_blob(
+        &accounts_ok_dir,
+        json!([{
+            "kind": "ensure_user",
+            "arguments": ["alice"],
+            "attributes": {"locked": false},
+            "content": {"priority": "normal", "blob": blob_digest, "origin": {"kind": "literal"}}
+        }]),
+        trimmed_hash.as_bytes(),
+    );
+    let ok_accounts = Command::new("python3")
+        .env("PATH", &path_with_stub)
+        .arg("-I")
+        .arg(installer_py())
+        .arg("accounts")
+        .arg(&accounts_ok_dir)
+        .output()
+        .unwrap();
+    assert!(
+        ok_accounts.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_accounts.stderr)
+    );
+    let accounts_json: Value =
+        serde_json::from_slice(&fs::read(accounts_ok_dir.join("accounts.json")).unwrap()).unwrap();
+    assert_eq!(accounts_json["alice"]["credential"], true);
+
+    let bad_blob = b"invalid-hash";
+    let bad_digest = {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(bad_blob))
+    };
+    let accounts_bad_dir = tmp.path().join("accounts-bad");
+    write_bundle_with_blob(
+        &accounts_bad_dir,
+        json!([{
+            "kind": "ensure_user",
+            "arguments": ["alice"],
+            "attributes": {"locked": false},
+            "content": {"priority": "normal", "blob": bad_digest, "origin": {"kind": "literal"}}
+        }]),
+        bad_blob,
+    );
+    let bad_accounts = Command::new("python3")
+        .env("PATH", &path_with_stub)
+        .arg("-I")
+        .arg(installer_py())
+        .arg("accounts")
+        .arg(&accounts_bad_dir)
+        .output()
+        .unwrap();
+    assert!(!bad_accounts.status.success());
+
+    let legacy_dir = tmp.path().join("accounts-legacy");
+    write_bundle(
+        &legacy_dir,
+        json!([{
+            "kind": "ensure_user",
+            "arguments": ["alice"],
+            "attributes": {"locked": false},
+            "content": {
+                "priority": "normal",
+                "secret_parts": [{"blob": digest, "item": {"name": "alice-pw"}}]
+            }
+        }]),
+    );
+    let legacy_accounts = Command::new("python3")
+        .env("PATH", &path_with_stub)
+        .arg("-I")
+        .arg(installer_py())
+        .arg("accounts")
+        .arg(&legacy_dir)
+        .output()
+        .unwrap();
+    assert!(!legacy_accounts.status.success());
+
+    // Case 3: validate-password checks mode, account name, and crypt format.
+    let pw_dir = tmp.path().join("pw");
+    fs::create_dir_all(&pw_dir).unwrap();
+    let pw_file = pw_dir.join("initial-password");
     fs::write(&pw_file, format!("root:{valid_hash}")).unwrap();
     fs::set_permissions(&pw_file, fs::Permissions::from_mode(0o600)).unwrap();
 

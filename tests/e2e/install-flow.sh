@@ -51,7 +51,8 @@ prepare() (
     age-keygen -o "$output/identity.txt" 2>/dev/null
     age-keygen -o "$output/wrong-identity.txt" 2>/dev/null
     age-keygen -y "$output/identity.txt" > "$workspace/main/keys/dotm.pub"
-    cat > "$workspace/main/hosts/lab.rb" <<'RUBY'
+    root_hash=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)
+    cat > "$workspace/main/hosts/lab.rb" <<RUBY
 install do
   dotm_channel :latest
 end
@@ -61,7 +62,7 @@ disks do
        esp: { size: '1GiB', mountpoint: '/boot' },
        snapper: { root: { timeline: false }, home: { timeline: false } }
 end
-account 'root', password_hash: secret('@/secrets/i1-root-password.age')
+account 'root', password_hash: '$root_hash'
 account 'autorecover', create_home: true
 packages 'jq'
 file '/etc/hostname', content: "lab\n"
@@ -74,7 +75,7 @@ systemd.service 'dotm-i1-check.service', enabled: true do
   wanted_by 'multi-user.target'
 end
 action 'a-initialize', watch: '/etc/dotm-i1.conf', on_install: :run,
-  command: ['/usr/bin/bash', '-ec', 'test "$DOTM_INSTALL_MODE" = 1; test ! -S /run/systemd/private; test ! -e /sys/class/net; echo init >> /var/tmp/dotm-i1-initialized']
+  command: ['/usr/bin/bash', '-ec', 'test "\$DOTM_INSTALL_MODE" = 1; test ! -S /run/systemd/private; test ! -e /sys/class/net; echo init >> /var/tmp/dotm-i1-initialized']
 action 'z-retry', watch: '/etc/dotm-i1.conf', on_install: :run,
   command: ['/usr/bin/bash', '-ec', 'if ! test -f /home/i1-retained; then echo retained-from-first-attempt > /home/i1-retained; exit 43; fi; echo retry >> /var/tmp/dotm-i1-retries']
 action 'skipped', watch: '/etc/dotm-i1.conf', on_install: :skip,
@@ -82,8 +83,7 @@ action 'skipped', watch: '/etc/dotm-i1.conf', on_install: :skip,
 RUBY
     (
         cd -- "$workspace/main"
-        printf '%s\n' "$password" | openssl passwd -6 -stdin | "$dotm" secret encrypt secrets/i1-root-password.age
-        unset password
+        unset password root_hash
         printf 'previous installer\n' > "$output/install-lab.sh"
         printf 'previous resource archive\n' > "$output/install-lab.tar.zst"
         "$dotm" installer script --host lab --offline --no-identities --output "$output/install-lab.sh"
