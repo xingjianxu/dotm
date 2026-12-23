@@ -152,7 +152,7 @@ record client-apply on_a 'dotm apply --json'
 for guest in a b; do
     record "$guest-config-attributes" root_guest "$guest" "stat -c '%U:%G:%a' /etc/xray/config.json"
     cmp "$out/$guest-vendor-attributes.stdout" "$out/$guest-config-attributes.stdout"
-    record "$guest-service" root_guest "$guest" "bash -s -- '$guest'" <<'GUEST'
+    record "$guest-service" root_guest "$guest" "bash -s -- '$guest' '$xray_package'" <<'GUEST'
 set -euo pipefail
 config=/etc/xray/config.json
 dropin=/etc/systemd/system/xray.service.d/50-dotm-config.conf
@@ -180,7 +180,10 @@ for attempt in {1..20}; do
     sleep 0.2
 done
 mapfile -d '' -t command < "/proc/$pid/cmdline"
-[[ "${command[*]}" == "/usr/bin/xray run -config $config" ]]
+case $2 in
+    xray) [[ "${command[*]}" == "/usr/bin/xray run -confdir /etc/xray/" ]] ;;
+    xray-bin) [[ "${command[*]}" == "/usr/bin/xray run -config $config" ]] ;;
+esac
 xray run -test -config "$config" >/dev/null 2>&1 || {
     echo 'xray configuration test failed (details redacted)' >&2
     exit 1

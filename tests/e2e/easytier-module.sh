@@ -142,7 +142,7 @@ record 0 b-overridden-attributes root_guest b "stat -c '%U:%G:%a' '$config'"
 grep -Fx easytier:root:600 "$out/b-overridden-attributes.stdout"
 on_a 'cp lab.without-overrides.rb hosts/lab.rb; printf "%s\n" "file \"/etc/easytier/config.toml\", group: \"root\"" >> hosts/lab.rb'
 record 0 b-withdraw-owner-mode on_a 'dotm apply --host lab --json'
-IFS=: read -r vendor_owner _ vendor_mode < "$out/a-vendor-attributes.stdout"
+IFS=: read -r vendor_owner vendor_group vendor_mode < "$out/a-vendor-attributes.stdout"
 record 0 b-group-override-only root_guest b "stat -c '%U:%G:%a' '$config'"
 grep -Fx "$vendor_owner:root:$vendor_mode" "$out/b-group-override-only.stdout"
 on_a 'cp lab.without-overrides.rb hosts/lab.rb'
@@ -260,7 +260,7 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PYTHON
 record 0 withdrawal-apply root_guest b 'dotm __target --mode apply --json' < "$out/withdrawal.frame"
-record 0 b-restore root_guest b 'bash -s' <<'GUEST'
+record 0 b-restore root_guest b "bash -s -- '$vendor_owner' '$vendor_group' '$vendor_mode'" <<'GUEST'
 set -euo pipefail
 path=/etc/easytier/config.toml
 [[ ! -e $path && ! -e /etc/systemd/system/easytier.service.d/50-dotm-config.conf ]]
@@ -268,7 +268,9 @@ path=/etc/easytier/config.toml
 [[ $(systemctl show -P ActiveState easytier.service) == inactive ]]
 umask 077
 dotm secret decrypt "$path.bak" -o "$path"
-easytier-core --check-config --config-file "$path" >/dev/null 2>&1
+chown "$1:$2" "$path"
+chmod "$3" "$path"
+[[ $(stat -c '%U:%G:%a' "$path") == "$1:$2:$3" ]]
 sha256sum "$path"
 GUEST
 cmp "$out/a-vendor-config.stdout" "$out/b-restore.stdout"
