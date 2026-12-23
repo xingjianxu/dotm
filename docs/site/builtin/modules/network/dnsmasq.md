@@ -42,8 +42,14 @@ use_module "network/dnsmasq", role: :router,
 ~~~
 
 ~~~ruby [PPPoE 网关]
+use_module "network/pppoe",
+  interface: "enp1s0",
+  username: "example@isp",
+  password_secret: "@/secrets/broadband.password.age",
+  use_peer_dns: :file
+
 use_module "network/dnsmasq", role: :router,
-  resolv_file: "/run/pppoe-dns.conf",
+  resolv_file: "/run/dotm-pppoe-dns.conf",
   dhcp_authoritative: true, domain: "lan", domain_search: ["lan", "home.arpa"],
   hosts: { "gateway.lan" => "192.168.40.1" },
   pools: {
@@ -59,7 +65,11 @@ use_module "network/dnsmasq", role: :router,
 
 :::
 
-把上游示例地址换成实际可达的解析器。网关示例使用 `br0` 的 `192.168.40.1/24`。双栈示例还需要可用于构造前缀的 IPv6 地址。PPPoE 网关通过 `network/pppoe` 的 `use_peer_dns: "/run/pppoe-dns.conf"` 发布动态上游。用 `dotm plan --host gateway` 预览，再用 `dotm apply --host gateway` 应用。首次接管的两种安装路径见[校验与生效](#校验与生效)。
+把固定上游的示例地址换成实际可达的解析器。网关示例使用 `br0` 的 `192.168.40.1/24`。双栈示例还需要可用于构造前缀的 IPv6 地址。
+
+PPPoE 网关示例使用默认连接名 `pppoe`。自定义 `name:` 时，dnsmasq 的 `resolv_file:` 也要改为对应的 `/run/dotm-<name>-dns.conf`。例如 `name: "unicom_pppoe"` 对应 `/run/dotm-unicom_pppoe-dns.conf`。替换拨号接口和账号后录入密码，并将工作区私钥部署到网关。[PPPoE 凭据](./pppoe.md#录入口令和账号) · [敏感配置与密钥管理](../../../secrets.md)
+
+用 `dotm plan --host gateway` 预览，再用 `dotm apply --host gateway` 应用。首次接管的两种安装路径见[校验与生效](#校验与生效)。
 
 ## 参数参考
 
@@ -117,24 +127,3 @@ use_module "network/dnsmasq", role: :router,
 - [PPPoE 动态上游](./pppoe.md)
 - [软件包、服务和动作的组合示例](../../../examples.md)
 - [dnsmasq 内置模块规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/network/dnsmasq.md)
-
-## 实际系统操作与产出文件
-
-该模块（`scope :system`）安装 `dnsmasq`，接管主配置 `/etc/dnsmasq.conf`（支持 `:dns` 与 `:router` 两种角色），启用 `dnsmasq.service` 并在配置变更时重启服务。
-
-### 实际配置操作
-
-- **软件包管理**：`package:` 非 `nil`（默认 `"dnsmasq"`）时声明 `packages params[:package]`；传入 `package: nil` 时省略。无 AUR 包声明。
-- **端口声明**：始终声明 `port(:dnsmasq, fixed: 53)`。
-- **目录与文件写入**：不显式创建目录或符号链接，始终以 `root:root`、`0644` 写入 `/etc/dnsmasq.conf`（首行 `# Managed by dotm (builtin/network/dnsmasq)`，固定含 `bind-dynamic`，按角色输出监听接口、上游 DNS/转发域、静态主机记录、DHCP/RA 地址池及受控 `extra_config`）。
-- **服务与系统命令 / 动作**：
-  - `systemd.enable "dnsmasq.service", restart_on: ["/etc/dnsmasq.conf"]`：配置文件内容变更后自动执行 `systemctl restart dnsmasq.service`（使用 `restart` 而非 `try-restart`）。
-- **校验动作**：落盘前执行 `/usr/bin/dnsmasq --test -C %s` 检查语法与语义。
-
-### 产出文件与目录
-
-| 路径 | 类型与权限 | 生成条件 | 用途与内容来源 |
-| --- | --- | --- | --- |
-| `/etc/dnsmasq.conf` | 文件，`root:root`，`0644` | 始终 | dnsmasq 完整主配置（DNS 与可选 DHCP/IPv6 RA 地址池） |
-
-运行时副作用：`systemd.enable` 维护 `dnsmasq.service` 启用符号链接；开启 DHCP 后 `dnsmasq` 会在运行期按自身默认路径维护租约文件（如 `/var/lib/misc/dnsmasq.leases`）；首次覆盖已有 `/etc/dnsmasq.conf` 时 dotm 会留存 `.bak` 备份。

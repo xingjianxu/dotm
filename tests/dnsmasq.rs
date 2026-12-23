@@ -73,7 +73,7 @@ fn router_options_render_isp_resolver_and_scoped_dhcp_values() {
     let declarations = build(
         workspace.path(),
         r#"
-use_module "network/dnsmasq", role: :router, resolv_file: "/run/pppoe-dns.conf",
+use_module "network/dnsmasq", role: :router, resolv_file: "/run/dotm-pppoe-dns.conf",
   cache_size: 4096, dhcp_authoritative: true, domain: "lan",
   domain_search: ["lan", "local", "example.test"], pools: {
     lan: { interface: "lan0", ipv4: {
@@ -89,7 +89,7 @@ use_module "network/dnsmasq", role: :router, resolv_file: "/run/pppoe-dns.conf",
     );
     let rendered = config(&declarations);
     for fragment in [
-        "resolv-file=/run/pppoe-dns.conf",
+        "resolv-file=/run/dotm-pppoe-dns.conf",
         "cache-size=4096",
         "dhcp-authoritative",
         "domain=lan",
@@ -119,14 +119,50 @@ use_module "network/dnsmasq", role: :router, resolv_file: "/run/pppoe-dns.conf",
 }
 
 #[test]
+fn pppoe_hooks_and_dnsmasq_use_the_same_resolver_file() {
+    let workspace = TempDir::new().unwrap();
+    for (name_option, peer_name) in [("", "pppoe"), (r#", name: "unicom_pppoe""#, "unicom_pppoe")] {
+        let resolver = format!("/run/dotm-{peer_name}-dns.conf");
+        let declarations = build(
+            workspace.path(),
+            &format!(
+                r#"
+use_module "network/pppoe", interface: "wan0", ifname: "ppp0",
+  username: "fixture", password_secret: "@/secrets/ppp.age",
+  use_peer_dns: :file{name_option}
+use_module "network/dnsmasq", resolv_file: "{resolver}"
+"#
+            ),
+        );
+        let expected = format!("resolv-file={resolver}");
+        assert!(config(&declarations).lines().any(|line| line == expected));
+        for direction in ["up", "down"] {
+            let path = format!("/etc/ppp/ip-{direction}.d/50-dotm-{peer_name}-dns.sh");
+            let hook = declarations
+                .iter()
+                .find(|entry| entry.kind == "file" && entry.arguments == [json!(path)])
+                .unwrap_or_else(|| panic!("missing PPPoE hook {path}"));
+            let FileData::Plain { bytes } = &hook.content.as_ref().unwrap().data else {
+                panic!("expected literal hook at {path}");
+            };
+            let script = std::str::from_utf8(bytes).unwrap();
+            assert!(
+                script.contains(&resolver),
+                "{path} points elsewhere: {script}"
+            );
+        }
+    }
+}
+
+#[test]
 fn resolver_file_conflicts_and_router_only_options_fail_at_build() {
     let workspace = TempDir::new().unwrap();
     for (options, diagnostic) in [
         (
-            r#"resolv_file: "/run/pppoe-dns.conf", upstreams: "192.0.2.53""#,
+            r#"resolv_file: "/run/dynamic-dns.conf", upstreams: "192.0.2.53""#,
             "resolv_file",
         ),
-        (r#"resolv_file: "pppoe-dns.conf""#, "resolv_file"),
+        (r#"resolv_file: "dynamic-dns.conf""#, "resolv_file"),
         (r#"resolv_file: "/run/dns\nno-resolv""#, "resolv_file"),
         ("dhcp_authoritative: false", "dhcp_authoritative"),
         (r#"domain_search: "lan""#, "domain_search"),

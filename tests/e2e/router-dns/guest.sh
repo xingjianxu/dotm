@@ -128,15 +128,20 @@ EOF
         -N 1 -O /etc/ppp/pppoe-options -k -g "$plugin"
 }
 
-ppp_dns_is() { grep -Fx "nameserver $1" /run/dotm-pppoe-dns.conf 2>/dev/null; }
+ppp_dns_is() {
+    local resolver=$1 address=$2
+    grep -Fx "nameserver $address" "$resolver" 2>/dev/null
+}
 ppp_up() {
-    wait_for 30 ppp_dns_is "$1"
+    local resolver=$1 address=$2
+    wait_for 30 ppp_dns_is "$resolver" "$address"
+    test "$(stat -c %a "$resolver")" = 644
     ip route replace 192.0.2.0/24 dev "$ppp"
     ip -4 -brief addr show dev "$ppp"
 }
 
 ppp_down() {
-    test ! -e /run/dotm-pppoe-dns.conf && ! ip link show dev "$ppp" >/dev/null 2>&1
+    test ! -e "$1" && ! ip link show dev "$ppp" >/dev/null 2>&1
 }
 
 query() {
@@ -169,14 +174,14 @@ case ${1:-} in
     recover-device-sandbox) recover_device_sandbox "$2" "$3" ;;
     restore-resolver) restore_resolver ;;
     isp) start_isp "$2" ;;
-    ppp-up) ppp_up "$2" ;;
-    ppp-down) wait_for 25 ppp_down ;;
+    ppp-up) ppp_up "$2" "$3" ;;
+    ppp-down) wait_for 25 ppp_down "$2" ;;
     query) query "${@:2}" ;;
     lease) lease "$2" ;;
     nat-probe) nat_probe ;;
     diagnostics)
         systemctl show -p ActiveState -p SubState -p Result dae.service \
-            ppp@pppoe.service nftables.service || true
+            "ppp@$2.service" nftables.service || true
         nft list table ip dotm_nat || true
         journalctl -b --no-pager -u dnsmasq.service \
             -u nftables.service -u dns273-isp.service || true
