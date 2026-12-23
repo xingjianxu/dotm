@@ -8,8 +8,8 @@ param :lan_interface
 param :auto_config_kernel_parameter, default: false
 param :log_level, default: :warn, values: [:error, :warn, :info]
 param :policy, default: :min_moving_avg, values: [:min_moving_avg, :random, :fixed]
-param :direct_domains
-param :proxy_domains
+param :direct, merge: :by_key, default: {}
+param :proxy, merge: :by_key, default: {}
 param :routing_rules
 param :fallback, default: :proxy, values: [:proxy, :direct]
 param :dns
@@ -48,21 +48,7 @@ lan = interfaces.call(:lan_interface)
 raise "dae requires wan_interface or lan_interface" if wan.empty? && lan.empty?
 raise "wan_interface and lan_interface must not overlap" unless (wan & lan).empty?
 
-direct, proxy = [:direct_domains, :proxy_domains].map do |name|
-  next [] if params[name].nil?
-
-  validate.list(params[name], name.to_s, allow_single: true) do |value, label|
-    domain = validate.domain(value, label)
-    if domain.bytesize > 253 || domain.split(".").any? { |part| part.bytesize > 63 }
-      raise "#{label} exceeds DNS length limits"
-    end
-    domain.downcase
-  end.sort
-end
-raise "direct_domains and proxy_domains must not overlap" unless (direct & proxy).empty?
-if !params[:routing_rules].nil? && (!direct.empty? || !proxy.empty?)
-  raise "routing_rules cannot be used with direct_domains or proxy_domains"
-end
+routing = dae_routing_options(params[:direct], params[:proxy])
 
 kernel_auto = validate.bool(params[:auto_config_kernel_parameter], "auto_config_kernel_parameter")
 listener = validate.port(port(:dae, default: 12345), "dae port")
@@ -156,12 +142,9 @@ else
   content << "routing {\n"
   rules.each { |line| content << "    #{line}\n" }
 end
-[[direct, "direct"], [proxy, "proxy"]].each do |domains, outbound|
-  next if domains.empty?
-
-  arguments = domains.map { |domain| "suffix: '#{domain}'" }.join(", ")
-  content << "    domain(#{arguments}) -> #{outbound}\n"
-end
+rules = dae_structured_routing(routing, geo_files,
+                               check_geo_matchers: check_geo_matchers, &record_geo_reference)
+rules.each { |line| content << "    #{line}\n" }
 content << <<~DAE
       fallback: #{params[:fallback]}
   }

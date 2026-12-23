@@ -961,7 +961,7 @@
       "kind": "module",
       "name": "network/dae",
       "scope": "system",
-      "summary": "为本机或下游 LAN 部署 dae 透明代理，支持 DNS 分流和自动更新的 Loyalsoldier Geo 数据。",
+      "summary": "为本机或下游 LAN 部署 dae 透明代理，按域名、GeoSite 或 GeoIP 分流，支持自动更新的内置 Geo 数据。",
       "packages": "dae、python",
       "package_source": "official",
       "targets": [
@@ -1064,22 +1064,22 @@
           "merge": null
         },
         {
-          "name": "direct_domains",
+          "name": "direct",
           "required": false,
-          "default": null,
-          "default_expr": null,
+          "default": {},
+          "default_expr": "{}",
           "values": null,
           "values_expr": null,
-          "merge": null
+          "merge": "by_key"
         },
         {
-          "name": "proxy_domains",
+          "name": "proxy",
           "required": false,
-          "default": null,
-          "default_expr": null,
+          "default": {},
+          "default_expr": "{}",
           "values": null,
           "values_expr": null,
-          "merge": null
+          "merge": "by_key"
         },
         {
           "name": "routing_rules",

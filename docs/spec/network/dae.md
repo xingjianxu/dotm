@@ -2,7 +2,7 @@
 
 ## 定位与作用域
 
-`network/dae` 声明 `scope :system`，在 Arch Linux 上为本机或下游 LAN 提供 dae 透明代理。各处引用合并为每台主机一个实例，列表与 `dns:` 映射按整体参与比较。同一参数出现不同值时，由主机入口显式裁决。[内置模块解析与合并](../declarations.md#builtin) · [Arch 软件包](https://archlinux.org/packages/extra/x86_64/dae/)
+`network/dae` 声明 `scope :system`，在 Arch Linux 上为本机或下游 LAN 提供 dae 透明代理。各处引用合并为每台主机一个实例。`direct:` 和 `proxy:` 按子键合并，同一子键的值与其他参数一样按整体比较。不同值由主机入口显式裁决。[内置模块解析与合并](../declarations.md#builtin) · [Arch 软件包](https://archlinux.org/packages/extra/x86_64/dae/)
 
 ```ruby
 use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
@@ -22,10 +22,10 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 | `auto_config_kernel_parameter:` | `Boolean` | `false` | 允许 dae 自动配置转发等网关内核参数。 |
 | `log_level:` | `Symbol` | `:warn` | 接受 `:error`、`:warn` 或 `:info`，写入 dae 原生配置。 |
 | `policy:` | `Symbol` | `:min_moving_avg` | 代理组节点选择策略。`:min_moving_avg` 取延迟移动平均值最小的节点，`:random` 随机选择，`:fixed` 使用原生 `fixed(0)` 选择组内第一个节点。 |
-| `direct_domains:` | `String \| Array<String> \| nil` | `nil` | 按域名后缀匹配直连流量。 |
-| `proxy_domains:` | `String \| Array<String> \| nil` | `nil` | 按域名后缀匹配代理流量。 |
+| `direct:` | `Hash` | `{}` | **`by_key`**。通过域名后缀、GeoSite 和 GeoIP 匹配直连流量。 |
+| `proxy:` | `Hash` | `{}` | **`by_key`**。通过域名后缀、GeoSite 和 GeoIP 匹配代理流量。 |
+| `routing_rules:` | `String \| Array<String> \| nil` | `nil` | 按声明顺序执行至少一条原生流量规则，接管默认直连预设，优先于 `direct:` 和 `proxy:` 中的规则。 |
 | `fallback:` | `Symbol` | `:proxy` | 应用到未匹配任何规则的流量，接受 `:proxy` 或 `:direct`。 |
-| `routing_rules:` | `String \| Array<String> \| nil` | `nil` | 按顺序声明完整的流量匹配规则，通过 `fallback:` 设置兜底。与 `direct_domains:`、`proxy_domains:` 互斥。 |
 | `dns:` | `Hash \| nil` | `nil` | 配置 DNS 监听、上游以及请求和响应分流。省略时使用 dae 自身的 DNS 行为。 |
 | `geo_data:` | `:loyalsoldier \| String \| nil` | `:loyalsoldier` | 选择内置 Loyalsoldier 数据、工作区相对目录或 dae 原生数据查找。 |
 | `geo_update:` | `Boolean` | `true` | 为内置数据开启定时更新。设为 `false` 停用定时器。选择工作区目录或 `nil` 时不能显式设为 `true`。 |
@@ -40,10 +40,34 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 
 ### 分流与透明代理端口
 
-- 域名接受 ASCII 点分标签。标签以字母或数字开始和结尾，内部可含连字符。域名最长 253 字节，标签最长 63 字节。两组分别转小写、去重、排序，同名冲突会报错。后缀匹配包含域名本身及其子域。
-- 省略 `routing_rules:` 时，直连规则先匹配 WAN 侧的本机 NetworkManager 和 OpenSSH 进程、源端口或目的端口为 `22` 的 TCP 流量，以及本地、私网、链路本地和多播等目的地址。然后依次匹配 `direct_domains:`、`proxy_domains:` 和 `fallback:`。父子域相交时，较早出现的直连规则优先。
-- 设置 `routing_rules:` 时，按声明顺序写入至少一条原生规则，最后追加 `fallback:`。规则去向接受 `direct`、`must_direct`、`proxy` 和 `block`。完整规则接管上述直连预设，须显式将管理端口、管理进程及本地或私网流量放在代理和丢弃规则之前。
-- dae 主要通过经由自身的 DNS 响应关联域名与目的 IP。使用加密 DNS、回环解析、客户端缓存或静态 `hosts` 时，查询可能绕过这个过程。若 dae 也未从其他查询或可嗅探流量获知域名，且未命中前置直连规则，流量使用 `fallback:`。[dae 分流原理](https://github.com/daeuniverse/dae/blob/v2.1.3/docs/en/how-it-works.md#traffic-splitting-principle)
+`direct:` 和 `proxy:` 接受相同的可选子键。
+
+| 参数 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `domains:` | `String \| Array<String> \| nil` | `nil` | 生成 `domain(suffix: 'example.com')`。同一出口的域名合并为一条规则，匹配域名本身及其子域。 |
+| `geosite:` | `String \| Array<String> \| nil` | `nil` | 每个分类生成一条 `domain(geosite:google)` 规则。 |
+| `geoip:` | `String \| Array<String> \| nil` | `nil` | 每个分类生成一条 `dip(geoip:cn)` 规则。 |
+
+- 三个子键均接受单个非空字符串或非空字符串数组。先转为小写，再去重和排序。域名接受 ASCII 点分标签，以字母或数字开始和结尾，内部可含连字符。域名最长 253 字节，标签最长 63 字节。Geo 分类允许 ASCII 字母、数字及 `_`、`.`、`!`、`@`、`-`，例如 `geolocation-!cn`。
+- 同类同名只能声明给一个出口。相同名称可用于不同类型，例如 GeoSite 的 `cn` 和 GeoIP 的 `cn`。父子域名或 Geo 分类的实际覆盖范围相交时，按下表顺序首次命中。原生规则可与这些规则重叠。
+- 多个 feature 可为同一出口声明不同子键。同键列表作为整体参与比较。多个 feature 的同键取值不同时，由主机显式覆盖。主机可用 `direct: { geoip: nil }` 仅撤回继承的 GeoIP 项。覆盖或撤回须沿用原键的拼写和类型。同一个出口中 String 和 Symbol 的同名键会报错，未知键也会报错。`direct: {}` 保留继承项，`direct: nil` 会报错，`proxy:` 同理。
+
+规则按以下固定顺序生成，Hash 键的书写顺序不影响结果。
+
+| 优先级 | 来源 | 出口 |
+| --- | --- | --- |
+| 1 | `routing_rules:` 或默认管理连接及私网直连预设 | 按规则决定 |
+| 2 | `direct.domains` | `direct` |
+| 3 | `proxy.domains` | `proxy` |
+| 4 | `direct.geosite` | `direct` |
+| 5 | `proxy.geosite` | `proxy` |
+| 6 | `direct.geoip` | `direct` |
+| 7 | `proxy.geoip` | `proxy` |
+| 8 | `fallback:` | `direct` 或 `proxy` |
+
+- 省略 `routing_rules:` 时，默认预设直连 WAN 侧的本机 NetworkManager 和 OpenSSH 进程、源端口或目的端口为 `22` 的 TCP 流量，以及目的地址为本地、私网、链路本地或多播等的流量。
+- 设置 `routing_rules:` 时，原生规则接管整组默认预设，按声明顺序执行，接受 `direct`、`must_direct`、`proxy` 和 `block`。如需保护管理连接，先声明管理进程及实际 SSH 端口的 TCP 源端口和目的端口规则，再声明所需的本地、私网、代理和丢弃规则。
+- dae 主要通过经由自身的 DNS 响应关联域名与目的 IP。使用加密 DNS、回环解析、客户端缓存或静态 `hosts` 时，查询可能绕过这个过程。若 dae 也未从其他查询或可嗅探流量获知域名，且其他匹配条件也未命中，流量使用 `fallback:`。[dae 分流原理](https://github.com/daeuniverse/dae/blob/v2.1.3/docs/en/how-it-works.md#traffic-splitting-principle)
 - 经 dae 路由的目的端口 `53` TCP 和 UDP 流量即使命中 `direct`，仍可由 dae 的 DNS 模块处理。LAN 客户端访问网关本机的 `53` 端口也适用。回环接口上的查询绕过 dae 钩子。[dae DNS 行为](https://github.com/daeuniverse/dae/blob/v2.1.3/docs/en/configuration/dns.md#dns)
 - 透明代理端口从端口表 `:dae` 读取，默认 `12345`。可在主机入口用 `port :dae, 12346` 覆写，须为 `1..65535` 内的单个整数，并参与整机端口冲突检查。配置启用 `tproxy_port_protect`，此端口仅供 dae 的透明代理使用。
 
@@ -63,9 +87,9 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 
 ### GeoIP 和 GeoSite 数据
 
-- 省略 `geo_data:` 或设置 `:loyalsoldier` 时，仅在 DNS 或流量规则实际引用 `geoip:` 或 `geosite:` 分类时启用内置数据。普通字符串中的同名文本和注释不会触发。
-- 传入目录时，目录须含非空二进制文件 `geoip.dat` 与 `geosite.dat`。从工作区根目录解释此路径，符号链接解析后也须留在工作区内。两份文件的字节都参与构建指纹。模块将下表匹配项改为引用相应的摘要文件。
-- 使用内置数据或工作区目录时，构建期会按以下对应关系检查匹配器与分类前缀。显式设置 `geo_data: nil` 时，保留规则的原生写法，由 dae 按自身顺序查找数据。所有模式下，规则使用的分类都须存在于所选数据中。
+- 省略 `geo_data:` 或设置 `:loyalsoldier` 时，DNS、`routing_rules:`、`direct:` 和 `proxy:` 共用内置数据。实际使用 GeoIP 或 GeoSite 分类时才初始化数据，只声明域名后缀、普通字符串或注释时无需初始化。
+- 传入目录时，目录须含非空二进制文件 `geoip.dat` 与 `geosite.dat`。从工作区根目录解释此路径，符号链接解析后也须留在工作区内。两份文件的字节都参与构建指纹。模块将下表匹配项改为 `ext:` 引用，指向相应的摘要文件。例如 `domain(ext:'assets/geosite-<sha256>.dat:cn')`。
+- 使用内置数据或工作区目录时，构建期会按以下对应关系检查匹配器与分类前缀。显式设置 `geo_data: nil` 时，保留规则的原生写法，由 dae 按自身顺序查找数据。所有模式下，目标端通过 `dae validate` 检查分类在所选数据中是否存在。
 - 内置数据更新器用 `hashlib.file_digest` 计算摘要，需要 Python 3.11 或更新版。传 `package: nil` 时，管理员须自行提供相应的 `/usr/bin/python`，并确保 `dae.service` 配有 `ExecReload=`，可通过 `systemctl reload dae.service` 重载。首次离线部署还需要 dotm Arch 包提供的初始数据。
 
 | 分类 | 流量规则 | DNS 规则 | 数据文件 |
@@ -132,10 +156,14 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 
 首次覆盖未受管的 `/etc/dae/config.dae` 内容时，dotm 用工作区 age 公钥加密原件，在同目录创建 `.bak` 后缀备份，并报告实际路径。检查旧配置引用的文件和原有服务 drop-in，以便恢复原启动方式。
 
-1. **撤回单项**。从分流、DNS、接口、节点或订阅中移除对应项。传 `nil` 可清空相应参数。至少保留一侧接口绑定以及一个节点或订阅。用 `geo_update: false` 停止定时更新，仍可手动启动更新服务。切换 `geo_data:` 时，先核对剩余规则在新来源中使用的分类。停用内置数据后，dotm 停止定时器，drop-in、更新脚本和更新单元文件进入删除候选。先预览再应用，服务重启时经 dae 的连接可能中断。先解除所有引用，再删除不用的 age 条目。保留旧配置恢复所需的数据，再处理其余删除候选。
+1. **撤回单项**。从分流、DNS、接口、节点或订阅中移除对应项。撤回继承的分流项时，在主机声明中用同一子键设为 `nil`，例如 `direct: { geoip: nil }`，保留其他分流项。至少保留一侧接口绑定以及一个节点或订阅。用 `geo_update: false` 停止定时更新，仍可手动启动更新服务。切换 `geo_data:` 时，先核对剩余规则在新来源中使用的分类。切换到其他数据源或移除最后一处内置 Geo 引用后，dotm 停止定时器，drop-in、更新脚本和更新单元文件进入删除候选。先预览再应用，服务重启时经 dae 的连接可能中断。先解除所有引用，再删除不用的 age 条目。保留旧配置恢复所需的数据，再处理其余删除候选。
 2. **撤回模块**。先撤回指向 dae 监听端口的 nftables 重定向。通过控制台或独立管理通道操作：若使用内置数据，先停用 `loyalsoldier-v2ray-rules-dat-update.timer`，并等待正在运行的更新服务结束。移除所有模块引用并显式声明 `systemd.disable "dae.service", scope: :system`（若曾启用内置数据，一并禁用更新定时器）。预览后应用，确认停止和关闭自启，再处理配置、规则数据、更新脚本、更新单元及 drop-in 的删除候选（若曾由旧版本生成 `/etc/systemd/system/dae.service.d/50-dotm-config.conf`，一并清理）。按原先的恢复计划检查加密备份及 `/etc/dae/persist.d/` 订阅缓存。确认无需恢复且没有其他消费者后，再按需清理 `/var/lib/loyalsoldier-v2ray-rules-dat/` 和含凭据的缓存。
 3. **恢复接管前配置**。确认 dotm 的 drop-in 已移除。用 `dotm secret decrypt <备份路径> -o <受保护的新文件>` 解密到仅管理员可访问的临时路径，恢复备份配置引用的 GeoIP 和 GeoSite 文件。离线校验通过后，按旧启动方式恢复配置与文件权限。按需重新加载 systemd，再按原先的服务启用状态启动或维持停止。若仍使用内置数据但运行目录受损，先停止 dae 和更新单元，再恢复一对已知可用的数据，或移除两份运行数据并重新启动 dae 来恢复随包数据。
 4. **实机核验及防自锁**。首次应用、绑定接口变更及撤回时，保持带外控制台或独立 SSH 路径可用。TCP 22 与进程直连规则不能覆盖所有定制 SSH 端口、转发路径和 VPN 管理流量。用独立的新会话确认能登录，核对 `systemctl status dae.service`、实际路由及上下游连通，再结束原管理会话。撤回后依据原网络基线核对转发及运行时内核参数。
+
+### 迁移旧域名参数
+
+把 `direct_domains: 值` 改为 `direct: { domains: 值 }`，把 `proxy_domains: 值` 改为 `proxy: { domains: 值 }`。旧参数已删除，包括显式传 `nil` 的调用在内，都会在构建时报告未知参数。仅迁移域名声明时生成的路由内容保持一致。
 
 ### 从旧版 DNS 健康检查升级
 
