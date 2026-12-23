@@ -332,7 +332,7 @@ use_module "network/ssh",
   extra_config: ["Host *", "  ServerAliveInterval 60"]
 ```
 
-应用后用 `ssh build` 连接。若主机要使用单独的私钥，可在对应主机的配置中加 `identity_file:`。需要随包部署默认私钥时，先为目标用户设置 [age 敏感项](./secrets.md)，再把以 `@/` 为前缀的密文路径传给 `identity_secret:`。
+应用后用 `ssh build` 连接。若主机要使用单独的私钥，可在对应主机的配置中加 `identity_file:`。需要随包部署默认私钥时，先为目标用户设置 [age 敏感项](./secrets.md)，再把相对声明文件的路径或 `@/` 工作区路径传给 `identity_secret:`。
 
 迁移期间，构建机仍需接受旧端口 `22` 上的连接。在主机入口覆写本机监听集合，让防火墙和 sshd 同时启用新旧端口。把 Alice 的公钥放在工作区根目录下的 `keys/ssh/alice.pub`。
 

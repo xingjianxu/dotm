@@ -16,7 +16,7 @@ module Dotm
     attr_reader :params
 
     def initialize(evaluation, entry, feature_calls = [], user = nil, arguments = {},
-      module_origin: nil, module_calls: [], dependencies: [], unit_scope: nil)
+      module_origin: nil, module_calls: [], dependencies: [], unit_scope: nil, workspace_callers: nil)
       @evaluation = evaluation
       @entry = entry
       @feature_calls = feature_calls
@@ -28,6 +28,7 @@ module Dotm
       @module_calls = module_calls
       @dependencies = dependencies.dup
       @unit_scope = unit_scope
+      @workspace_callers = workspace_callers || module_calls.flat_map(&:workspace_callers).uniq
       @unit_scope_executed = false
       @include_stack = [entry.path]
       @params = {}
@@ -55,7 +56,10 @@ module Dotm
           raise EvaluationError, "#{call.site[:path]}:#{call.site[:line]}: unknown module parameter(s) for #{@module_origin[:name].inspect}: #{unknown.join(', ')}"
         end
         if @entry.builtin && @module_origin[:name] == "builtin/network/networkmanager"
-          @evaluation.record_install_connections(params[:connections])
+          site = secret_source(path: @entry.path, line: 1, builtin: true)
+          @evaluation.record_install_connections(params[:connections]) do |path|
+            SecretPath.resolve_at(path, site).first
+          end
         end
       else
         unknown = @arguments.keys - params.keys
@@ -235,7 +239,7 @@ module Dotm
       resolved = if provided
         @arguments[name]
       elsif !default.equal?(UNSET)
-        default
+        capture_parameter_sources(default, secret_source(source_location))
       elsif required
         raise EvaluationError, "missing required feature parameter #{name.inspect}"
       end
@@ -256,7 +260,7 @@ module Dotm
         raise EvaluationError, "#{@evaluation.format_location(site)}: output is only available inside modules"
       end
       validate_output_key(name, site, "output")
-      snapshot = snapshot_output(value, site)
+      snapshot = snapshot_output(value, secret_source(site))
       @evaluation.modules.register_output(@module_origin[:user], @entry, name, snapshot, site)
       nil
     end
@@ -312,9 +316,11 @@ module Dotm
         end
         @dependencies.delete_at(dependency)
       end
-      snapshot = arguments.to_h { |key, value| [key, snapshot_parameter(value)] }
+      source = secret_source(site)
+      snapshot = arguments.to_h { |key, value| [key, snapshot_parameter(value, source)] }
       call = ModuleCall.new(
-        site, @feature_calls, @module_origin&.fetch(:name), @module_origin&.fetch(:user), snapshot
+        site, @feature_calls, @module_origin&.fetch(:name), @module_origin&.fetch(:user), snapshot,
+        workspace_callers(site)
       )
       @evaluation.modules.add(name, target_user, call, explicit_for_user: @user_override)
     end
@@ -336,7 +342,9 @@ module Dotm
         "feature", entry, analysis[:scope], target_user, site,
         explicit_for_user: @user_override, feature_calls: @feature_calls
       )
-      Context.new(@evaluation, entry, calls, resolved_user, arguments, unit_scope: analysis[:scope]).evaluate
+      snapshot = capture_parameter_sources(arguments, secret_source(site))
+      Context.new(@evaluation, entry, calls, resolved_user, snapshot,
+        unit_scope: analysis[:scope], workspace_callers: workspace_callers(site)).evaluate
     end
 
     def include_file(path)
@@ -573,16 +581,8 @@ module Dotm
       unless [:raw, :json_string, :toml_string, :url_userinfo, :nm_psk, :ppp_word].include?(format)
         raise EvaluationError, "secret #{path.inspect}: format must be :raw, :json_string, :toml_string, :url_userinfo, :nm_psk or :ppp_word"
       end
-      site = source_location
-      validate.secret_name(path, "path")
-      if site[:builtin] && !path.start_with?("@/")
-        raise EvaluationError, "secret #{path.inspect} in a built-in definition must start with @/"
-      end
-      relative = SecretPath.resolve(path, source: (site[:path] unless site[:builtin]))
-      unless relative
-        raise EvaluationError, "secret #{path.inspect} must resolve to a usable path inside the workspace"
-      end
-      part = {kind: "secret", item: {name: relative.freeze}, source: site}
+      relative, origin = SecretPath.resolve_at(path, secret_source(source_location))
+      part = {kind: "secret", item: {name: relative.freeze}, source: origin.slice(:path, :line, :builtin)}
       part[:format] = format.to_s unless format == :raw
       Secret.new([part])
     end
@@ -711,7 +711,7 @@ module Dotm
       path = @evaluation.resource_path(source_directory, name)
       erb = TemplateERB.new(@evaluation.read_code(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8))
       erb.filename = path
-      context = TemplateContext.new(self, locals)
+      context = TemplateContext.new(self, capture_parameter_sources(locals, secret_source(source_location)))
       template_binding = ::Kernel.instance_method(:instance_variable_get).bind_call(context, :@template_binding)
       output = erb.result(template_binding).parts
       if output.any? { |part| Hash === part }
@@ -940,15 +940,17 @@ module Dotm
         raise EvaluationError, "module parameter #{name.inspect}: default must be a map with string or symbol keys"
       end
 
+      site = source_location
       if merge == :set && !default.equal?(UNSET)
+        default = capture_parameter_sources(default, secret_source(site))
         default = @evaluation.modules.canonical_set(default, name.inspect)
       end
-      value = @evaluation.modules.parameter(@module_origin, @module_calls, name, merge, source_location, UNSET)
+      value = @evaluation.modules.parameter(@module_origin, @module_calls, name, merge, site, UNSET)
       provided = !value.equal?(UNSET)
       resolved = if provided
         value
       elsif !default.equal?(UNSET)
-        default
+        merge == :set ? default : capture_parameter_sources(default, secret_source(site))
       elsif required
         sites = @module_calls.map { |call| "#{call.site[:path]}:#{call.site[:line]}" }.uniq
         raise EvaluationError, "module #{@module_origin[:name].inspect}: missing required parameter #{name.inspect} (called at #{sites.join(', ')})"
@@ -970,7 +972,7 @@ module Dotm
 
     def snapshot_output(value, site, ancestors = [])
       case value
-      when String then value.dup.freeze
+      when String then SecretPath.copy(value, site).freeze
       when Symbol, Integer, NilClass, TrueClass, FalseClass then value
       when Float
         unless value.finite?
@@ -1000,9 +1002,9 @@ module Dotm
       end
     end
 
-    def snapshot_parameter(value, ancestors = [], allow_output_ref: true)
+    def snapshot_parameter(value, site, ancestors = [], allow_output_ref: true)
       case value
-      when String then value.dup
+      when String then SecretPath.copy(value, site)
       when Symbol, Numeric, NilClass, TrueClass, FalseClass then value
       when ModuleOutputRef
         unless allow_output_ref
@@ -1016,17 +1018,90 @@ module Dotm
 
         nested = ancestors + [value.__id__]
         if Array === value
-          value.map { |item| snapshot_parameter(item, nested, allow_output_ref: allow_output_ref) }
+          value.map { |item| snapshot_parameter(item, site, nested, allow_output_ref: allow_output_ref) }
         else
           pairs = value.map do |key, item|
-            [snapshot_parameter(key, nested, allow_output_ref: false),
-             snapshot_parameter(item, nested, allow_output_ref: allow_output_ref)]
+            key_copy = snapshot_parameter(key, site, nested, allow_output_ref: false)
+            # Hash would otherwise intern the mutable String key and drop its provenance.
+            key_copy.freeze if String === key_copy && key_copy.instance_of?(String)
+            [key_copy, snapshot_parameter(item, site, nested, allow_output_ref: allow_output_ref)]
           end
           pairs.sort_by { |key, _| [key.class.name, key.inspect] }.to_h
         end
       else
         raise EvaluationError, "module parameters require ordinary Ruby values (strings, symbols, numbers, booleans, arrays, maps or nil)"
       end
+    end
+
+    # Feature arguments, defaults, and template locals can hold arbitrary
+    # Ruby objects. Only copy candidate path strings and the containers
+    # reaching them. Keep ordinary values, aliases, and cycles intact.
+    def capture_parameter_sources(value, site)
+      unless Array === value || Hash === value
+        return value unless SecretPath.needs_source?(value)
+
+        copy = SecretPath.copy(value, site)
+        return value.frozen? ? copy.freeze : copy
+      end
+
+      parents = {}.compare_by_identity
+      parents[value] = []
+      pending = [value]
+      paths = []
+      pending.each do |item|
+        children = if Hash === item
+          item.compare_by_identity? ? item.values : item.keys + item.values
+        else
+          item
+        end
+        children.each do |child|
+          queue = if Array === child || Hash === child
+            pending
+          elsif SecretPath.needs_source?(child)
+            paths
+          end
+          next unless queue
+
+          unless parents.key?(child)
+            queue << child
+            parents[child] = []
+          end
+          parents[child] << item
+        end
+      end
+      return value if paths.empty?
+
+      copies = {}.compare_by_identity
+      paths.each do |path|
+        next if copies.key?(path)
+
+        copies[path] = nil
+        paths.concat(parents.fetch(path))
+      end
+      copy_parameter_sources(value, site, copies)
+    end
+
+    def copy_parameter_sources(value, site, copies)
+      return value unless copies.key?(value)
+      return copies[value] if copies[value]
+
+      case value
+      when String
+        copy = SecretPath.copy(value, site)
+        copies[value] = copy
+      when Array
+        copy = copies[value] = value.dup
+        copy.map! { |item| copy_parameter_sources(item, site, copies) }
+      when Hash
+        copy = copies[value] = value.dup.clear
+        value.each do |key, item|
+          key = copy_parameter_sources(key, site, copies) unless value.compare_by_identity?
+          copy[key] = copy_parameter_sources(item, site, copies)
+        end
+      else
+        return value
+      end
+      value.frozen? ? copy.freeze : copy
     end
 
     def mount_unit_name(where, suffix)
@@ -1227,6 +1302,14 @@ module Dotm
 
     def source_location
       @evaluation.source_location(builtin_resources: (@entry.resources if @entry.builtin))
+    end
+
+    def workspace_callers(site)
+      site[:builtin] ? @workspace_callers : [site]
+    end
+
+    def secret_source(site)
+      site[:builtin] ? site.merge(workspace_callers: @workspace_callers) : site
     end
 
     def source_directory

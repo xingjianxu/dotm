@@ -186,7 +186,8 @@ module Dotm
       text = value.encode(Encoding::UTF_8)
       raise EvaluationError, "#{label} requires valid UTF-8 text" unless text.valid_encoding?
 
-      text
+      sources = SecretPath.sources(value)
+      sources.empty? ? text : SecretPath.with_sources(text, sources)
     rescue EncodingError
       raise EvaluationError, "#{label} requires valid UTF-8 text"
     end

@@ -30,7 +30,7 @@ use_module "network/ddns-go", updates: {
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `token_secret:` | `String` | **必填** | 以 `@/` 为前缀的工作区 `.age` 路径。使用限定至相关 zone 的 Cloudflare API Token，授予 Zone Read 和 DNS Edit 权限。 |
+| `token_secret:` | `String` | **必填** | API Token 的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。使用限定至相关 zone 的 Cloudflare API Token，授予 Zone Read 和 DNS Edit 权限。 |
 | `ipv4:` | `Hash \| nil` | `nil` | 启用 A 记录更新，子键见下。 |
 | `ipv6:` | `Hash \| nil` | `nil` | 启用 AAAA 记录更新，子键见下。 |
 | `ttl:` | `Symbol \| Integer` | `:auto` | Cloudflare TTL。指定整数时范围为 60–86400 秒。Cloudflare 代理记录使用 `:auto`。ddns-go 在创建记录或更新地址时发送 TTL。 |

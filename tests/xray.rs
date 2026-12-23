@@ -174,8 +174,8 @@ fn server_defaults_manage_direct_config_enablement_and_restart() {
 #[test]
 fn server_accepts_multiple_users_short_ids_and_package_overrides() {
     let root = TempDir::new().unwrap();
-    let params = r#"role: :server, port: 10443, uuid_secret: ["@/secrets/xray.uuid.age", "@/secrets/xray.other.age"],
-      private_key_secret: "@/secrets/xray.private_key.age", server_name: ["cover.example", "other.example"],
+    let params = r#"role: :server, port: 10443, uuid_secret: ["../secrets/xray.uuid.age", "@/secrets/xray.other.age", "@/secrets/./xray.uuid.age"],
+      private_key_secret: "../secrets/xray.private_key.age", server_name: ["cover.example", "other.example"],
       dest: "[2001:db8::1]:8443", flow: :none, log_level: :info"#;
     let other_uuid = "cfbf884e-75c0-4fad-8d35-1db8edac2f45";
     let secrets = [
@@ -207,7 +207,7 @@ fn server_accepts_multiple_users_short_ids_and_package_overrides() {
     let declarations = module(
         root.path(),
         &format!(
-            r#"{params}, short_id_secret: ["@/secrets/xray.sid1.age", "@/secrets/xray.sid2.age"], package: nil"#
+            r#"{params}, short_id_secret: ["../secrets/xray.sid1.age", "@/secrets/xray.sid2.age"], package: nil"#
         ),
     );
     assert!(

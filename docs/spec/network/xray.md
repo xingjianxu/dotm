@@ -63,12 +63,12 @@ use_module "network/xray",
 | `server_name:` | `String \| Array<String>` | `["www.iqiyi.com", "iqiyi.com"]` | 单个域名或非空域名数组（点分标签由 ASCII 字母/数字起止，内部可含 `-`）；服务端写入全部 `serverNames`，客户端取首项写入 `serverName`。 |
 | `dest:` | `String` | `server_name` 首项 + `:443` | `[服务端]` Reality 回落目标，格式为 `主机:端口` 或 `[IP]:端口`（端口为无前导零十进制 `1..65535`）；默认值端口固定为 `443`，不随 `port:` 变化。 |
 | `uuid:` | `String \| Array<String>` | 与 `uuid_secret:` 二选一**必填** | 明文十六进制 `8-4-4-4-12` UUID；服务端接受单个或非空数组，客户端仅接受单个字符串。 |
-| `uuid_secret:` | `String \| Array<String>` | 与 `uuid:` 二选一**必填** | 带 `@/` 前缀的工作区 `.age` 路径；服务端接受单个或非空数组（每项生成一个用户），客户端仅接受单个路径。 |
-| `private_key_secret:` | `String` | **必填** | `[服务端]` Reality 私钥对应的单个带 `@/` 前缀的工作区 `.age` 路径（禁止明文）。 |
+| `uuid_secret:` | `String \| Array<String>` | 与 `uuid:` 二选一**必填** | UUID 的 `.age` 密文路径。服务端接受单个或非空数组（每项生成一个用户），客户端仅接受单个路径。 |
+| `private_key_secret:` | `String` | **必填** | `[服务端]` Reality 私钥对应的单个 `.age` 密文路径（禁止明文）。 |
 | `public_key:` | `String` | 与 `public_key_secret:` 二选一**必填** | `[客户端]` 规范无填充 43 字符 Base64URL（解码 32 字节，末字符低两位为零，拒绝 `=`）。 |
-| `public_key_secret:` | `String` | 与 `public_key:` 二选一**必填** | `[客户端]` Reality 公钥对应的单个带 `@/` 前缀的工作区 `.age` 路径。 |
+| `public_key_secret:` | `String` | 与 `public_key:` 二选一**必填** | `[客户端]` Reality 公钥对应的单个 `.age` 密文路径。 |
 | `short_id:` | `String \| Array<String>` | 未指定时：服务端 `[""]`，客户端 `""` | 长度 `0..16` 的偶数个十六进制字符；服务端接受单个或非空数组，客户端仅接受单个字符串。 |
-| `short_id_secret:` | `String \| Array<String>` | 省略 | 与 `short_id:` 互斥的敏感项路径，使用 `@/` 前缀；服务端接受单个或非空数组，客户端仅接受单个路径。 |
+| `short_id_secret:` | `String \| Array<String>` | 省略 | 与 `short_id:` 互斥的 `.age` 密文路径。服务端接受单个或非空数组，客户端仅接受单个路径。 |
 | `fingerprint:` | `String` | `"chrome"` | `[客户端]` Reality 客户端指纹，非空且不含空白或控制字符。 |
 | `flow:` | `:xtls_rprx_vision \| :none` | `:xtls_rprx_vision` | `:xtls_rprx_vision` 输出 `"flow": "xtls-rprx-vision"`；`:none` 省略用户配置中的 `flow` 字段。 |
 
@@ -76,6 +76,7 @@ use_module "network/xray",
 
 - 标有 `[服务端]` 或 `[客户端]` 的专属参数在非所属角色下严格拒绝，显式传 `nil` 也按非法传入报错。
 - 判断明文与敏感项（`uuid` / `public_key` / `short_id`）互斥时，显式 `nil` 视为省略；接受数组的参数均按首次出现顺序去重。
+- 密文参数支持相对 `.age` 路径和 `@/` 工作区路径。密文路径按解析后的路径去重。
 - 模块通过 `secret(..., format: :json_string)` 引用仓库密文。构建期检查密文路径和 age 格式。目标端解密后校验 UTF-8、移除末尾连续 `\r`/`\n` 并转义写入 JSON，由 Xray 校验实际凭据。
 
 <!-- #endregion params -->

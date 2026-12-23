@@ -16,8 +16,8 @@ use_module "network/imnulogin",
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `credentials_secret:` | `String` | **必填** | 以 `@/` 为前缀的工作区 `.age` 路径，解密后为 UTF-8 文本，第一行是用户名，第二行是密码，均不能为空。支持 LF 和 CRLF，末尾换行可省略。文件上限为 16 KiB。 |
-| `site_secret:` | `String` | **必填** | 以 `@/` 为前缀的工作区 `.age` 路径，解密后为下述站点 JSON。 |
+| `credentials_secret:` | `String` | **必填** | 凭据的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。解密后为 UTF-8 文本，第一行是用户名，第二行是密码，均不能为空。支持 LF 和 CRLF，末尾换行可省略。文件上限为 16 KiB。 |
+| `site_secret:` | `String` | **必填** | 站点配置的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。解密后为下述站点 JSON。 |
 | `enabled:` | `Boolean` | `true` | 启用并启动定时器。设为 `false` 关闭自动登录，仍可手动触发。 |
 | `boot_delay:` | `String` | `"1min"` | 开机到第一次自动登录的时间。 |
 | `interval:` | `String` | `"1h"` | 距服务上次触发的间隔。 |

@@ -20,8 +20,8 @@ end
 | --- | --- | --- | --- |
 | `package:` | `String \| nil` | `"openai-codex"` | 使用 Arch 官方包。传入 `nil` 跳过本模块的包声明，目标机须已提供所需程序。 |
 | `access:` | `Symbol` | `:full` | 选择 Codex 的文件系统沙箱和审批策略，见下表。 |
-| `api_key_secret:` | `String \| nil` | `nil` | 目标用户保存 OpenAI API key 的 以 `@/` 为前缀的工作区 `.age` 路径。声明后可选 `dotm-api`。 |
-| `chatgpt_auth_secret:` | `String \| nil` | `nil` | 目标用户保存该主机专用 ChatGPT 登录文件的 以 `@/` 为前缀的工作区 `.age` 路径。声明后可选 `dotm-chatgpt`。 |
+| `api_key_secret:` | `String \| nil` | `nil` | 目标用户的 OpenAI API key 密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。声明后可选 `dotm-api`。 |
+| `chatgpt_auth_secret:` | `String \| nil` | `nil` | 目标用户的主机专用 ChatGPT 登录文件的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。声明后可选 `dotm-chatgpt`。 |
 | `default_auth:` | `Symbol \| nil` | `nil` | `:api_key` 或 `:chatgpt`。显式选择需要对应的敏感项。省略时使用已声明的凭据，两者齐备时优先 API key。 |
 | `multi_agent:` | 布尔值 | `true` | 只接受 `true` 或 `false`。控制 dotm 是否生成多 Agent 配置、角色文件和全局协作指令。 |
 | `worker_model:` | `String` | `"gpt-6.2-sol"` | `worker`、`tester` 及普通子 Agent 的模型。 |

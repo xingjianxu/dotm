@@ -86,7 +86,7 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 | 动作 | `action(name, watch:, command:, timeout: 120, scope:, on_install:)` | `:system` / `:user` | 监听文件内容变化或确认撤回后执行命令 |
 | 环境 | `env(name, value, scope:, prepend:, append:)` | `:system` / `:user` | 声明系统/用户环境变量与 `PATH` 规则 |
 | 环境 | `login_env(*services)` | 仅主机顶层 | 接入 Arch 白名单 PAM 登录会话环境 |
-| 敏感 | `secret(path, format: :raw)` | 调用所在文件目录或 `@/` | 引用加密敏感项，按指定格式填入 |
+| 敏感 | `secret(path, format: :raw)` | 路径来源文件目录或 `@/` | 引用加密敏感项，按指定格式填入 |
 | 修饰符 | `default(v)` / `force(v)` / `first(v)` / `last(v)` | 任意 | 属性优先级与 `PATH` 列表排序 |
 
 ## 上下文、作用域与 SSH 地址 {#上下文作用域与-ssh-地址}
@@ -727,7 +727,7 @@ env "PATH", prepend: [first("~/.local/bin")], append: "/opt/alice/tools"
 
 ## 敏感配置与密钥授权 {#敏感配置与密钥授权}
 
-在主机、feature、module 和 ERB 模板中使用 `secret(...)`。路径默认相对于调用所在 Ruby 或 ERB 文件。用 `@/` 显式以工作区根目录为基准。内置模块的密文路径参数使用 `@/`。
+在主机、feature、module、`include_file` 加载的拆分文件和 ERB 模板中使用 `secret(...)`。直接写入的相对路径从调用所在的文件目录解析。传给单元或模板的路径，包括内置模块的密文参数，按首次传入的工作区声明文件目录解析。使用 `@/` 时从工作区根目录解析。
 
 ```ruby
 # hosts/lab.rb
@@ -737,6 +737,7 @@ file "~/.config/backup/token", content: secret("backup.token.age"), mode: 0o600
 file "~/.config/shared.key", content: secret("shared.key.age"), mode: 0o600
 ```
 
+- `params[:path]` 或嵌套数组、映射中的路径原样转发时保留来源，`module_output` 和模板局部变量亦可传递。默认值以定义默认值的文件为基准。若路径字符串经拼接重新生成，则以首次传入该新路径的声明或直接调用 `secret(...)` 的文件为基准。
 - `secret(path, format: :raw)` 返回不透明的敏感占位对象，可直接传给 `content:`、`concat(...)` 或 ERB `<%= ... %>`。使用 `format: :json_string` 时也可作为 [JSON 值](#json-content)。调用 `.strip`、`+` 或使用普通 Ruby 字符串插值会报错。规范化到同一工作区路径的引用共用一份密文。写入文件时默认的 `format: :raw` 保留全部解密字节。
 
 ### 在 JSON 和 TOML 中插入敏感项 {#json-string-secret}
