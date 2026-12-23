@@ -21,6 +21,23 @@ pub(super) fn matches(used: &BTreeMap<String, Option<String>>) -> bool {
     })
 }
 
+pub(super) fn check_assets() -> io::Result<()> {
+    let source = resources::root();
+    require_directory(&source.join("builtin"))?;
+    for (collection, filename) in COLLECTIONS {
+        require_directory(&source.join(collection))?;
+        let definitions = definitions(source, Path::new(collection), filename)?;
+        if definitions.is_empty() {
+            return Err(io::Error::other("empty built-in collection"));
+        }
+        for definition in definitions {
+            let entry = source.join(definition).join(filename);
+            File::open(&entry).map_err(|error| at(&entry, error))?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn stage() -> io::Result<Option<TempDir>> {
     let source = resources::root();
     require_directory(&source.join("builtin"))?;

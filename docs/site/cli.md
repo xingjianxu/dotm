@@ -12,6 +12,8 @@
 | --- | --- |
 | `dotm plan` | 预览配置与目标机实际状态的差异（只读）。 |
 | `dotm apply` | 自动打包、重算计划并应用变更到目标机。 |
+| [`dotm status`](#status) | 查看目标机版本、部署历史与待处理项目。 |
+| [`dotm doctor`](#doctor) | 检查发起端与目标机环境。 |
 | `dotm build` | 仅在管理机离线构建 `.tar.zst` 配置包。 |
 | `dotm check` | 在管理机离线检查配置工作区，适用于本地验证和 CI。 |
 | `dotm ports` | 在管理机离线查看一台或多台主机的端口值、占用状态与声明来源。 |
@@ -115,6 +117,29 @@ dotm check [--host <名称> ...] [--build] [--strict] [--json] [--color auto|alw
 `--build` 另在内存中生成并校验完整的配置包。命令本身不写工作区和持久配置包缓存。它以当前账号执行工作区内的 Ruby，请在信任的工作区运行。
 
 在 CI 中用 `dotm check --build --strict --json`。 `--strict` 将告警视为失败，退出码为 `1`。其他错误按下文通用退出码分类。 `--json` 输出一个 `schema_version: 1` 对象，包含工作区检查、各主机的统计和诊断，以及敏感项检查结果。
+
+## 查看部署状态 {#status}
+
+```bash
+dotm status
+dotm status --host lab --host workstation --history 10 --verbose
+dotm status --no-workspace --json
+```
+
+默认展示本机版本、主机绑定、最近成功部署与最新一次应用的摘要，以及受管资源和待处理项目数量。仅传入 `--history` 时显示最近 5 次记录，可指定 1 至 100 次。`--verbose` 展开失败的资源、账号和动作，以及待撤回与待重试项目。敏感路径会脱敏。
+
+存在工作区时可查看主机入口和最近一次部署与本地缓存摘要是否一致。`--no-workspace` 跳过这些对照。该命令无需启动 Ruby。
+
+## 检查运行环境 {#doctor}
+
+```bash
+dotm doctor
+dotm doctor --host lab --host workstation --strict --json
+```
+
+`doctor` 检查发起端工具和配置，以及目标端权限、状态库、套接字、密钥和 Arch 软件包环境。存在工作区时还会检查工作区公钥，作为部署密钥的对照依据。纯目标机可以直接运行；缺少 Ruby 在没有工作区时只产生警告。
+
+两条命令在省略 `--host` 时检查本机，显式指定时用 OpenSSH 别名或 IP 检查远程机器。远程查询为非交互模式，需预先完成 SSH 认证。支持 `--json` 和 `--color auto|always|never`。`doctor --strict` 会在存在警告时返回非零退出码。 [CLI 与 JSON 规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/cli.md#status-doctor)
 
 ## 查询主机端口 {#ports}
 

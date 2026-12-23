@@ -253,6 +253,12 @@ dotm apply --host lab --host workstation
 
 用 `--verbose` 展开计划中的资源和声明来源。批量任务的脚本可用 `--json` 读取每台主机的结果，并用进程退出码判断整批是否成功。 [颜色与输出模式](./cli.md#report-output)
 
+## 查看部署状态和检查环境
+
+部署后运行 `dotm status --history` 回顾本机的应用记录。远程机器可从管理机使用 `dotm status --host lab` 查询。纯目标机上可加 `--no-workspace` 跳过本机工作区对照。
+
+遇到部署前提或权限问题时，运行 `dotm doctor` 检查本机，或用 `dotm doctor --host lab` 同时检查发起端和远程目标。两条命令只读取目标状态，纯目标端无需 Ruby。 [部署状态](./cli.md#status) [环境检查](./cli.md#doctor)
+
 ## 手动构建与复用配置包
 
 日常使用直接跑 `dotm plan` 和 `dotm apply` 就够了，它们会自动构建并缓存配置包。但在离线排查、审计包内容，或希望核对部署摘要时，也可以手动构建：

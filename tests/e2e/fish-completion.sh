@@ -86,7 +86,7 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build builtin check config decrypt diff disk env import init installer key plan ports pull repo secret
+expect_candidates 'dotm ' apply build builtin check config decrypt diff disk doctor env import init installer key plan ports pull repo secret status
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm p' plan ports pull
 expect_candidates 'dotm p --'
@@ -156,6 +156,13 @@ for command in plan apply diff pull import; do
     reject_candidate "dotm $command --" --sudo
 done
 expect_candidates 'dotm plan --' --bundle --color --help --host --json --verbose
+expect_candidates 'dotm st --' --color --help --history --host --json --no-workspace --verbose
+expect_candidates 'dotm status --history 2 --' --color --host --json --no-workspace --verbose
+require_candidate 'dotm status --history --' --verbose
+expect_candidates 'dotm status --host lab --host ' lab lab-link lab-nested
+expect_candidates 'dotm do --' --color --help --host --json --strict
+expect_candidates 'dotm doctor --host=la' --host=lab --host=lab-link --host=lab-nested
+reject_candidate 'dotm doctor --strict --' --strict
 expect_candidates 'dotm diff --' --help --host --json
 expect_candidates 'dotm pull --' --allow-shared --delete --dry-run --help --host --json --secret
 for command in diff pull; do

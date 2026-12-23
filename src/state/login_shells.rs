@@ -49,13 +49,13 @@ pub(crate) struct LoginShellIntent {
     pub on_withdrawal: Option<String>,
 }
 
-struct LoginShellDatabase {
-    path: PathBuf,
+pub(super) struct LoginShellDatabase {
+    pub(super) path: PathBuf,
     system: bool,
 }
 
 impl LoginShellDatabase {
-    fn new(paths: &StatePaths) -> Self {
+    pub(super) fn new(paths: &StatePaths) -> Self {
         let system = paths.database == Path::new(SYSTEM_DATABASE);
         let path = if system {
             PathBuf::from(SYSTEM_LOGIN_SHELL_DATABASE)
@@ -122,6 +122,28 @@ impl LoginShellDatabase {
         Connection::open_with_flags(&self.path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)
             .map(Some)
             .map_err(|error| self.sqlite_error(error))
+    }
+
+    pub(super) fn inspect_counts(
+        &self,
+        check_integrity: bool,
+    ) -> Result<(u64, u64), ReadBindingError> {
+        let Some(connection) = self.open(OpenFlags::SQLITE_OPEN_READ_ONLY)? else {
+            return Ok((0, 0));
+        };
+        let read = || -> rusqlite::Result<(u64, u64)> {
+            super::inspect::configure_reader(&connection)?;
+            let transaction = connection.unchecked_transaction()?;
+            if check_integrity {
+                super::inspect::quick_check(&transaction)?;
+            }
+            let count = |query| transaction.query_row(query, [], |row| row.get(0));
+            Ok((
+                count("SELECT COUNT(*) FROM managed_login_shells")?,
+                count("SELECT COUNT(*) FROM login_shell_intents")?,
+            ))
+        };
+        read().map_err(|error| self.sqlite_error(error))
     }
 
     fn check_writer(&self) -> Result<(), ReadBindingError> {

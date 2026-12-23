@@ -11,8 +11,10 @@ mod check_cli;
 mod cli;
 mod completion_cli;
 mod disk_cli;
+mod doctor_cli;
 mod import_cli;
 mod init_cli;
+mod inspect_cli;
 mod install_cli;
 mod key_cli;
 mod output;
@@ -20,6 +22,7 @@ mod plan_cli;
 mod ports_cli;
 mod repo_cli;
 mod secret_cli;
+mod status_cli;
 mod sync_cli;
 
 use cli::{Cli, Command, ConfigCommand, EnvCommand, HostListArgs};
@@ -41,6 +44,9 @@ fn run() -> io::Result<u8> {
         Command::Config { command } => handle_config(run_config(command)),
         Command::Plan(options) => plan_cli::run(&options, false),
         Command::Apply(options) => plan_cli::run(&options, true),
+        Command::Status(options) => status_cli::run(options),
+        Command::Doctor(options) => doctor_cli::run(options),
+        Command::Inspect { mode } => dotm::target::inspect::serve(mode),
         Command::Diff(options) => sync_cli::run(&options, None),
         Command::Pull(options) => sync_cli::run(&options.target, Some(&options)),
         Command::Repo(command) => repo_cli::run(command),

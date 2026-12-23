@@ -234,6 +234,24 @@ impl Cache {
             .then_some(located))
     }
 
+    /// Report the latest indexed artifact for this workspace and host without
+    /// locking or modifying the cache, reading package contents, or hashing inputs.
+    pub fn latest_cached_digest(&self, workspace: &Path, host: &str) -> io::Result<Option<String>> {
+        let workspace_id = workspace_id(&fs::canonicalize(workspace)?);
+        let index = self.read_index()?;
+        for entry in index.entries.into_iter().rev() {
+            if entry.host == host && entry.workspace_id == workspace_id {
+                match fs::symlink_metadata(self.bundle_path(&entry.sha256)) {
+                    Ok(metadata) if metadata.is_file() => return Ok(Some(entry.sha256)),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn bundle_path(&self, sha256: &str) -> PathBuf {
         self.root.join(format!("{sha256}.tar.zst"))
     }

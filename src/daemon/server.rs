@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 use crate::config::{self, ConfigPaths};
 use crate::secrets::{self, Identity};
 use crate::state::StatePaths;
+use crate::target::inspect::{self, InspectRequest};
 
 use super::import;
 use super::protocol::{
@@ -385,6 +386,7 @@ fn handle_connection(mut stream: UnixStream, config: &ServerConfig) -> io::Resul
 
     match &envelope.request {
         Request::Target(target) => handle_target(stream, config, target.clone()),
+        Request::Inspect(request) => handle_inspect(stream, config, uid, request),
         Request::SyncRead { host_probe } => handle_sync_read(stream, config, *host_probe),
         Request::Decrypt { expected_recipient } => {
             handle_decrypt(stream, config, expected_recipient.as_deref())
@@ -409,6 +411,34 @@ fn handle_connection(mut stream: UnixStream, config: &ServerConfig) -> io::Resul
         Request::InstallIdentity { expected_recipient } => {
             handle_install_identity(stream, expected_recipient.as_deref())
         }
+    }
+}
+
+fn handle_inspect(
+    mut stream: UnixStream,
+    config: &ServerConfig,
+    peer: Uid,
+    request: &InspectRequest,
+) -> io::Result<()> {
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let paths = config.state_paths.clone().unwrap_or_default();
+    let machine = config
+        .machine_config
+        .as_deref()
+        .unwrap_or(Path::new(ConfigPaths::MACHINE));
+    let response = inspect::run_target(request, &paths, machine, peer, true, || {
+        load_identity(config)
+    });
+    match response {
+        Ok(report) => {
+            let mut bytes = serde_json::to_vec(&report).map_err(io::Error::other)?;
+            bytes.push(b'\n');
+            for chunk in bytes.chunks(STREAM_CHUNK_BYTES) {
+                write_frame(&mut stream, FrameTag::StdoutData, chunk)?;
+            }
+            write_exit(&mut stream, report.wire_exit_code())
+        }
+        Err(error) => write_error(&mut stream, &ErrorPayload::from_io(&error)),
     }
 }
 

@@ -51,6 +51,8 @@ dotm ports get sshd --host lab
 | `dotm installer write-image --image <镜像> --ssh <目标> --device <整盘> [--compression zstd\|openssh\|none] [--plan \| --yes]` | 在任意目录通过 SSH 预检或写入远端救援环境中的整盘，默认用 zstd 压缩。见[通过 SSH 写入裸盘镜像](install.md#write-image)。 |
 | `plan` | 在目标端比较声明与实际状态，展示差异、待处理动作及删除候选。可用 `--verbose` 查看声明来源。完整预览无论有无变化都返回 0。 |
 | `apply` | 日常入口。从当前工作区自动准备包，在目标端自动计算并展示本轮计划，通过预检后执行。普通变更自动应用；删除候选按[删除候选](target.md#withdrawal)处理。 |
+| `status [--host <名称> ...] [--history [N]] [--no-workspace] [--verbose] [--json] [--color <模式>]` | 查看目标机版本、绑定、部署历史、受管规模及待处理项目。 |
+| `doctor [--host <名称> ...] [--strict] [--json] [--color <模式>]` | 检查发起端依赖和配置以及目标机状态、权限、软件包和密钥。 |
 | `diff [路径]` | 对比上次成功部署、本次工作区内容与实机文件。支持 `--host <名称>` 和 `--json`。 |
 | `pull [路径]` | 将选定的实机修改写回工作区。除 `diff` 的选项外支持 `--dry-run`、`--delete`、`--allow-shared` 和 `--secret`。见[反向同步](import.md#pull)。 |
 | `config` | 显示 dotm 的有效设置、来源与配置文件路径。用 `set` 或 `unset` 修改指定项。 |
@@ -149,6 +151,25 @@ jobs = 4
 | `added` / `deleted` | 递归目录新增文件，或实机缺失受管文件 |
 
 完整比较即使发现冲突也返回 0。显式路径没有匹配项返回 4。`pull` 和预演遇到阻塞项时整批停止并返回 4，只有实际写回成功时才能把报告中的更新视为已完成。参数错误返回 2。读取权限不足时，核对目标机的 `dotm.socket` 和执行账号的组成员身份。
+
+<a id="status-doctor"></a>
+
+### 目标机状态和环境检查
+
+`status` 和 `doctor` 省略 `--host` 时检查本机。显式指定时按 OpenSSH 别名或 IP 建立非交互连接，可重复指定，按用户 `jobs` 限制并发并保留输入顺序。远程目标需要支持只读探测的 dotm 版本。目标端读取状态库与配置无需 Ruby，按[目标端只读探测](target.md#target-inspection)使用本机特权服务或回退到当前账号权限。
+
+`status` 默认展示最近成功部署和最新应用摘要。指定 `--history` 时再展示最近 5 次应用，也可传入 `1` 至 `100`。`--verbose` 展开最新失败的资源、账号与动作，以及待撤回、待重试条目。敏感路径在报告中脱敏。执行中的应用、过去的失败和待处理项目会在报告中标出，退出码反映此次探测结果。已有工作区时，默认查看主机入口和包缓存最新索引摘要，给出 `in_sync`、`cached_newer`、`no_cache` 或 `unavailable`。`cached_newer` 表示索引中最新缓存摘要与最近成功部署不同。此比较只读取索引与包的存在性。`status` 不运行 Ruby 也不读取受管文件内容，`--no-workspace` 还跳过本机工作区发现和缓存对照。
+
+`doctor` 在发起端检查用户 TOML、工作区来源、内置文件、Ruby 与 ERB、Git、SSH 和工作区 age 公钥。目标端检查机器 TOML、状态库、组与 socket、绑定、已部署密钥和 Arch 软件包环境。无工作区时跳过工作区专属检查。无 Ruby 或 Git 时，纯目标机默认只报告警告。有工作区时 Ruby 3.2 和 ERB 为必要条件。显式指定远程主机时 SSH 客户端为必要条件。远程身份对照请求仅携带工作区公钥。
+
+两条命令在标准输出各生成一个 `schema_version: 1` 的 JSON 对象，含 `command`、`exit_code` 和按请求顺序排列的 `hosts`。
+
+| 命令 | 字段 |
+| --- | --- |
+| `status` | 每台主机包含 `host`、`status`、`exit_code` 和 `errors`。收到目标报告时另有 `logical_host`、`dotm_version`、`binding`、`state`、`last_success`、`latest_run`、`managed`、`pending`、`history` 及可用的 `latest_failures`。发起端有工作区时附 `workspace`，本地工作区发现失败时在顶层返回 `workspace_error`。 |
+| `doctor` | 顶层另有 `strict` 与发起端检查 `initiator`。每台主机包含 `host`、`status`、`exit_code`、`dotm_version`、`checks` 和传输失败时的 `errors`。检查项含 `id`、`category`、`status`、`summary`、`exit_code`，可选 `detail`、`hint`。 |
+
+`doctor` 的检查状态为 `ok`、`warn`、`error` 或 `skip`。默认只因错误返回非零码。`--strict` 令警告返回 `1`，更高的错误码优先。两条命令均返回所有检查结果中的最高退出码。
 
 ### 直接执行 apply
 

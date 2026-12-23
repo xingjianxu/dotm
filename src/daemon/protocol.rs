@@ -179,6 +179,7 @@ pub struct ImageReadyPayload {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Target(TargetRequest),
+    Inspect(crate::target::inspect::InspectRequest),
     SyncRead {
         #[serde(default)]
         host_probe: bool,

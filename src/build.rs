@@ -382,6 +382,11 @@ pub(crate) fn valid_host_name(host: &str) -> bool {
     !host.is_empty() && !matches!(host, "." | "..") && !host.contains(['/', '\0'])
 }
 
+/// Check that both built-in collections contain readable entry files.
+pub fn check_builtin_assets() -> io::Result<()> {
+    builtin::check_assets()
+}
+
 /// Find the selected host's entry without starting Ruby or reading its code.
 pub fn find_host_entry(workspace: &Path, host: &str) -> Result<HostEntry, BuildError> {
     find_entry(workspace, host, "hosts", "host")

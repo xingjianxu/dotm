@@ -6,11 +6,12 @@ use clap::builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValuePar
 use clap::error::{ContextKind, ErrorKind};
 use clap::parser::ValueSource;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use dotm::target::inspect::InspectMode;
 
 use crate::output::{self, Color, Output, Tone};
 use crate::{
-    builtin_cli, check_cli, completion_cli, disk_cli, import_cli, init_cli, install_cli, key_cli,
-    plan_cli, ports_cli, repo_cli, secret_cli, sync_cli,
+    builtin_cli, check_cli, completion_cli, disk_cli, doctor_cli, import_cli, init_cli,
+    install_cli, key_cli, plan_cli, ports_cli, repo_cli, secret_cli, status_cli, sync_cli,
 };
 
 #[derive(Parser)]
@@ -54,6 +55,15 @@ pub(super) enum Command {
     Plan(plan_cli::PlanArgs),
     /// 在目标机上应用变更
     Apply(plan_cli::PlanArgs),
+    /// 查看目标机部署状态与历史
+    Status(status_cli::StatusArgs),
+    /// 检查发起端配置与目标机运行环境
+    Doctor(doctor_cli::DoctorArgs),
+    #[command(name = "__inspect", hide = true, disable_help_flag = true)]
+    Inspect {
+        #[arg(long, value_enum)]
+        mode: InspectMode,
+    },
     /// 对比受管文件与工作区及上次成功部署的差异
     Diff(sync_cli::TargetArgs),
     /// 将目标机受管文件修改同步回工作区
