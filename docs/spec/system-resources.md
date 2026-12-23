@@ -28,7 +28,7 @@
 
 ### 账号免密 sudo
 
-`default_user "alice"` 为最终默认账号声明存在并默认授予免密 sudo。每次设置仍影响随后的用户级声明。只有最后一次设置的账号参与这项账号声明，使用同名 `account` 或 `system/users` 声明补充家目录、UID、附加组等属性。
+`default_user "alice"` 为最终默认账号声明存在并默认授予免密 sudo。每次设置仍影响随后的用户级声明。只有最后一次设置的账号参与这项账号声明，使用同名 `account` 或 `system/users` 声明补充家目录、UID、附加组等属性。`default_user` 也直接支持 `password_hash:`，原样转发给底层 `account` 原语校验并按内容优先级合并。
 
 `default_user "alice", nopasswd: false` 显式关闭默认账号的免密权限，`true` 显式开启。该关键字显式提供时优先于同名账号的其他声明。省略时，先按 `account` 标量优先级合并其他显式值，随后才采用默认用户隐式的 `true`。其余账号仅当合并值为 `true` 时获得授权。`root` 无需生成免密规则。
 

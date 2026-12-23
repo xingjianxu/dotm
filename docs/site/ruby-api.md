@@ -56,7 +56,7 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 
 | 分类 | API | 作用域 | 说明 |
 | --- | --- | --- | --- |
-| 上下文 | `default_user(user, nopasswd: ...)` | 仅主机顶层 | 设置默认目标用户，创建缺少的账号并控制免密 sudo |
+| 上下文 | `default_user(user, nopasswd: ..., password_hash: ...)` | 仅主机顶层 | 设置默认目标用户，创建缺少的账号，控制免密 sudo 及密码哈希 |
 | 上下文 | `for_user(user) { ... }` / `for_system { ... }` | 任意 | 临时切换用户 / 系统上下文 |
 | 上下文 | `scope :system` / `scope :user` | Feature / Module 顶层 | 静态声明配置单元的固有作用域（`:system` 免包裹 `for_system`） |
 | 上下文 | `host_id` / `target_user` / `params` | 只读 | 当前逻辑主机名、目标用户、参数哈希 |
@@ -112,7 +112,7 @@ end
 file "~/.bashrc.local", source: "bashrc.local"      # 自动恢复为 alice
 ```
 
-- `default_user(user, nopasswd: ...)`：**只能在主机入口顶层调用**。每次设置影响随后的声明，最终默认用户名用于 `account`。省略 `nopasswd:` 时，最终默认用户默认可免密执行任意 sudo 命令。传入 `nopasswd: false` 可关闭账号声明授予的免密。升级后，重新构建并应用已有的默认用户声明时也会采用新行为。
+- `default_user(user, nopasswd: ..., password_hash: ...)`：**只能在主机入口顶层调用**。每次设置影响随后的声明，最终默认用户名用于 `account`。省略 `nopasswd:` 时，最终默认用户默认可免密执行任意 sudo 命令。传入 `nopasswd: false` 可关闭账号声明授予的免密。传入 `password_hash:` 时原样转发给底层 `account` 处理（支持 `default(...)` / `force(...)` 与 Linux `crypt(3)` 哈希校验）。升级后，重新构建并应用已有的默认用户声明时也会采用新行为。
 - `for_user(user) { ... }`：在代码块内临时切换目标用户，退出块后自动恢复。
 - `for_system { ... }`：在代码块内临时切回系统上下文（`target_user == nil`），退出块后自动恢复，支持与 `for_user` 任意嵌套。
 - `scope :system` / `scope :user`：**只能在 feature 或 module 入口文件顶层静态声明一次**。`scope :system` 单元（如 `sshd`）会自动在系统上下文求值并合并到唯一系统实例，在 `default_user` 下可直接调用而无需包裹 `for_system`；直接写在显式 `for_user` 块内时仍归一化到系统作用域并输出 `warning:`。`scope :user` 单元（如 `ssh`）在无目标用户上下文调用时构建报错。用户级 module 可依赖 `scope :system` module；`scope :system` module 依赖 `scope :user` module 在构建阶段报错。
