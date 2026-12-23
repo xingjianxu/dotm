@@ -12,6 +12,8 @@ prefix=dae-e2e-private-
 tag=${out##*.}
 password=$prefix$tag
 probe_ip=198.51.100.35
+probe_domain=test.invalid
+dns_port=15353
 http_port=18086
 socks_port=18087
 probe_unit=dotm-dae-$tag.service
@@ -58,9 +60,9 @@ record() {
 }
 
 record 0 a-version remote a 'systemd-detect-virt --vm && uname -r && sha256sum /usr/bin/dotm &&
-    pacman -Q dotm && ruby --disable-gems -rerb -e "puts RUBY_VERSION" && python --version'
+    dotm --version && pacman -Q dotm && ruby --disable-gems -rerb -e "puts RUBY_VERSION" && python --version'
 record 0 b-version remote b "systemd-detect-virt --vm && uname -r && sha256sum /usr/bin/dotm &&
-    pacman -Q dotm systemd python && $target_only"
+    dotm --version && pacman -Q dotm systemd python && $target_only"
 grep -Fx 'kvm' "$out/a-version.stdout" "$out/b-version.stdout"
 grep -Eq '^3\.4\.[0-9]+$' "$out/a-version.stdout"
 diff -u <(sed -n '3p' "$out/a-version.stdout") <(sed -n '3p' "$out/b-version.stdout")
@@ -116,10 +118,11 @@ printf 'socks5://dotm:%s@%s:%s' "$password" "$a_ip" "$socks_port" |
 record 0 fixture-script on_a 'cat > probe.py' <<'PY'
 import socket
 import socketserver
+import struct
 import sys
 import threading
 
-private, public, http_port, socks_port = sys.argv[1:]
+private, public, http_port, socks_port, dns_port, domain = sys.argv[1:]
 with open("probe-password", "rb") as password_file:
     password = password_file.read()
 
@@ -158,14 +161,32 @@ class Socks(socketserver.StreamRequestHandler):
             return
         send(b"\x01\x00")
         header = stream.read(4)
-        if header != b"\x05\x01\x00\x01":
+        if header == b"\x05\x01\x00\x01":
+            address = stream.read(4)
+        elif header == b"\x05\x01\x00\x03":
+            length = stream.read(1)
+            if not length:
+                return
+            address = stream.read(length[0]).lower()
+        else:
             return
-        encoded = stream.read(6)
-        if encoded != socket.inet_aton(public) + int(http_port).to_bytes(2, "big"):
+        port = stream.read(2)
+        if address not in (socket.inet_aton(public), domain.encode()) or int.from_bytes(port, "big") != int(http_port):
             send(b"\x05\x02\x00\x01" + bytes(6))
             return
         send(b"\x05\x00\x00\x01" + bytes(6))
         response(self.rfile, self.wfile, b"proxy")
+
+class DNS(socketserver.DatagramRequestHandler):
+    def handle(self):
+        query = self.rfile.read()
+        question = b"".join(bytes([len(label)]) + label.encode() for label in domain.split("."))
+        question += b"\x00\x00\x01\x00\x01"
+        if query[12:12 + len(question)].lower() != question:
+            return
+        header = struct.pack("!5H", 0x8180, 1, 1, 0, 0)
+        answer = struct.pack("!3HIH", 0xc00c, 1, 1, 120, 4) + socket.inet_aton(public)
+        self.wfile.write(query[:2] + header + question + answer)
 
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
@@ -176,7 +197,44 @@ for address, port, handler in (
 ):
     server = Server((address, int(port)), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-threading.Event().wait()
+dns = socketserver.UDPServer((private, int(dns_port)), DNS)
+dns.serve_forever()
+PY
+record 0 dns-query-script on_a 'cat > query.py' <<'PY'
+import secrets
+import socket
+import struct
+import sys
+import time
+
+host, port, name = sys.argv[1:]
+request_id = secrets.randbits(16)
+question = b"".join(bytes([len(label)]) + label.encode() for label in name.split("."))
+question += b"\x00\x00\x01\x00\x01"
+query = struct.pack("!6H", request_id, 0x100, 1, 0, 0, 0) + question
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+    client.settimeout(1)
+    client.connect((host, int(port)))
+    for attempt in range(8):
+        try:
+            client.send(query)
+            response = client.recv(65535)
+            ident, flags, questions, answers, _, _ = struct.unpack("!6H", response[:12])
+            assert ident == request_id and flags & 0x800f == 0x8000 and questions == answers == 1
+            offset = 12 + len(question)
+            if response[offset:offset + 2] == b"\xc0\x0c":
+                offset += 2
+            else:
+                assert response[offset:offset + len(question) - 4] == question[:-4]
+                offset += len(question) - 4
+            assert response[offset:offset + 4] == b"\x00\x01\x00\x01"
+            assert response[offset + 8:offset + 10] == b"\x00\x04"
+            print(socket.inet_ntoa(response[offset + 10:offset + 14]))
+            break
+        except (ConnectionRefusedError, TimeoutError):
+            if attempt == 7:
+                raise
+            time.sleep(0.25)
 PY
 printf %s "$password" | record 0 fixture-password on_a 'umask 077; cat > probe-password'
 record 0 a-fixture-address root_guest a "ip address add '$probe_ip/32' dev lo"
@@ -185,10 +243,26 @@ record 0 b-fixture-route root_guest b "ip route add '$probe_ip/32' via '$a_ip' d
 probe_route=1
 record 0 fixture-services root_guest a "systemd-run --quiet --collect --unit='$probe_unit' \
     --uid=runner --property=WorkingDirectory='$workspace' --property=RuntimeMaxSec=15min \
-    /usr/bin/python probe.py '$a_ip' '$probe_ip' '$http_port' '$socks_port'"
+    /usr/bin/python probe.py '$a_ip' '$probe_ip' '$http_port' '$socks_port' '$dns_port' '$probe_domain'"
 probe() {
-    remote b "curl -q --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1         --fail --silent --show-error --max-time 5 'http://$1:$http_port/probe'"
+    local name=$1 resolved=
+    if [[ $# == 2 ]]; then
+        resolved="--resolve '$name:$http_port:$2'"
+    fi
+    remote b "curl -q --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1 \
+        --fail --silent --show-error --max-time 5 $resolved 'http://$name:$http_port/probe'"
 }
+resolve_probe() {
+    on_a 'cat query.py' | remote b "python - '$1' '$dns_port' '$probe_domain'"
+}
+probe_named() {
+    local answer
+    answer=$(resolve_probe 127.0.0.1) || return
+    [[ $answer == "$probe_ip" ]] || return 1
+    probe "$probe_domain" "$answer"
+}
+record 0 baseline-dns resolve_probe "$a_ip"
+grep -Fx "$probe_ip" "$out/baseline-dns.stdout"
 record 0 baseline-direct probe "$probe_ip"
 printf direct | cmp - "$out/baseline-direct.stdout"
 printf 'proxy = "socks5://dotm:%s@%s:%s"\n' "$password" "$a_ip" "$socks_port" |
@@ -253,15 +327,15 @@ systemctl show -P After dae.service | tr ' ' '\n' | grep -Fx 'network-online.tar
 if [[ -n $geo_dir ]]; then
     systemctl show -P DropInPaths dae.service | grep -Fx "$dropin"
     systemctl show -P Environment dae.service | tr ' ' '\n' | grep -Fx "DAE_LOCATION_ASSET=$geo_dir"
-    ! grep -Eq '^(LimitCORE|StandardOutput|StandardError)=' "$dropin"
+    if grep -Eq '^(LimitCORE|StandardOutput|StandardError)=' "$dropin"; then exit 1; fi
     DAE_LOCATION_ASSET=$geo_dir dae validate -c "$config" >/dev/null 2>&1 || {
         printf '%s\n' 'Native dae validation failed (details redacted)' >&2
         exit 1
     }
 else
-    ! systemctl show -P DropInPaths dae.service | grep -Fx "$dropin"
+    if systemctl show -P DropInPaths dae.service | grep -Fq "$dropin"; then exit 1; fi
     test ! -e "$dropin"
-    ! systemctl show -P Environment dae.service | tr ' ' '\n' | grep -q '^DAE_LOCATION_ASSET='
+    if systemctl show -P Environment dae.service | grep -q 'DAE_LOCATION_ASSET='; then exit 1; fi
     dae validate -c "$config" >/dev/null 2>&1 || {
         printf '%s\n' 'Native dae validation failed (details redacted)' >&2
         exit 1
@@ -357,6 +431,47 @@ archive_path() {
 }
 copy_bundle() { on_a "cat -- $(printf '%q' "$(archive_path "$1")")"; }
 
+# Submit decisions from the same bundle and plan to the target protocol when
+# an isolated test deliberately withdraws files and has no operator terminal.
+apply_deletions() {
+    local label=$1
+    shift
+    record 0 "$label-build" on_a 'dotm build --host lab --json'
+    record 0 "$label-plan" on_a 'dotm plan --host lab --json'
+    copy_bundle "$label" > "$out/$label.bundle" || return
+    python3 - "$out" "$label" "$@" > "$out/$label.frame" <<'PY'
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+out, label = Path(sys.argv[1]), sys.argv[2]
+bundle = (out / f"{label}.bundle").read_bytes()
+digest = hashlib.sha256(bundle).hexdigest()
+host, = json.loads((out / f"{label}-plan.stdout").read_text())["hosts"]
+assert digest == host["bundle_sha256"], host
+candidates = host["delete_candidates"]
+paths = {candidate["path"] for candidate in candidates}
+expected = set(sys.argv[3:])
+assert expected <= paths, candidates
+# A candidate data file can have been published before main configuration validation failed.
+assert paths == expected or (label == "withdraw" and all(
+    re.fullmatch(r"/etc/dae/assets/geo(?:ip|site)-[0-9a-f]{64}\.dat", path)
+    for path in paths - expected
+)), candidates
+header = dict(
+    frame_version=1, expect_sha256=digest, bundle_size=len(bundle),
+    delete_decisions=[
+        dict(path=c["path"], action="delete", fingerprint=c["fingerprint"]) for c in candidates
+    ],
+)
+sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
+PY
+    record 0 "$label" root_guest b 'dotm __target --mode apply --json' < "$out/$label.frame"
+    rm -- "$out/$label.frame" "$out/$label.bundle"
+}
+
 # Run the production installer helper with read-only binaries from VM-B.
 # Bind the target root in a private mount namespace, with entirely separate
 # configuration, state and systemd enablement directories.
@@ -415,18 +530,20 @@ cmp "$out/before-invalid.stdout" "$out/after-install.stdout"
 record 0 builtin-geo-declaration on_a "bash -s -- '$a_ip'" <<'WORKSPACE'
 set -euo pipefail
 cp updated.rb hosts/lab.rb
-cat >> hosts/lab.rb <<RUBY
+cat >> hosts/lab.rb <<'RUBY'
 use_module "network/dae",
   geo_update: false,
+  direct: { geoip: "private" },
   dns: { request: { rules: "qname(geosite:private) -> asis" } },
   routing_rules: <<~RULES
     pname(NetworkManager, ssh, sshd, sshd-session, sshd-auth) -> direct
     l4proto(tcp) && sport(22) -> direct
     l4proto(tcp) && dport(22) -> direct
-    dip($1) -> direct
-    dip(geoip:private) -> direct
+    dip(@A_IP@) -> direct
   RULES
 RUBY
+sed -i "s/@A_IP@/$1/g" hosts/lab.rb
+cp hosts/lab.rb builtin-geo-no-timer.rb
 WORKSPACE
 record 0 builtin-geo-apply on_a 'dotm apply --host lab --json'
 record 0 builtin-geo-dae service 50s "$geo_state"
@@ -464,24 +581,44 @@ test "$(systemctl show -P StateDirectory "$2")" = loyalsoldier-v2ray-rules-dat
 test "$(systemctl show -P TimeoutStartUSec "$2")" = 5min
 GUEST
 
-record 0 geo-declaration on_a "bash -s -- '$a_ip'" <<'WORKSPACE'
+record 0 builtin-geo-disable-timer on_a 'cp builtin-geo-no-timer.rb hosts/lab.rb'
+record 0 builtin-geo-stop-timer on_a 'dotm apply --host lab --json'
+record 0 builtin-geo-remove-references on_a 'cp updated.rb hosts/lab.rb'
+apply_deletions geo-cleanup-builtin "$dropin" "$geo_updater" "/etc/systemd/system/$geo_timer" "/etc/systemd/system/$geo_service"
+record 0 running-without-builtin-geo service 50s
+record 0 builtin-geo-withdrawal root_guest b "bash -s -- '$geo_timer'" <<'GUEST'
+set -euo pipefail
+test "$(systemctl show -P LoadState "$1")" = not-found
+test "$(systemctl show -P ActiveState "$1")" = inactive
+GUEST
+
+# Arch's vendor unit permits five starts in five minutes. The dense,
+# independent fixture phases can exceed that limit with successful starts.
+record 0 before-workspace-geo-start-limit root_guest b 'systemctl reset-failed dae.service'
+record 0 geo-declaration on_a "bash -s -- '$a_ip' '$dns_port' '$probe_domain'" <<'WORKSPACE'
 set -euo pipefail
 cp updated.rb hosts/lab.rb
 mkdir geo
-cat >> hosts/lab.rb <<RUBY
+cat >> hosts/lab.rb <<'RUBY'
 use_module "network/dae",
   geo_data: "geo",
-  dns: { request: { rules: "qname(geosite:test) -> asis" } },
+  direct: { geoip: "TEST" },
+  proxy: { geosite: "Test" },
+  dns: {
+    bind: { address: "127.0.0.1", port: @DNS_PORT@, protocol: :udp },
+    upstreams: { fixture: "udp://@A_IP@:@DNS_PORT@" },
+    request: { rules: "qname(geosite:test) -> fixture", fallback: :reject }
+  },
   routing_rules: <<~RULES
     pname(NetworkManager, ssh, sshd, sshd-session, sshd-auth) -> direct
     l4proto(tcp) && sport(22) -> direct
     l4proto(tcp) && dport(22) -> direct
-    dip($1) -> direct
-    dip(geoip:test) -> direct
-    domain(geosite:test) -> direct
+    dip(@A_IP@) -> direct
   RULES
 RUBY
+sed -i -e "s/@A_IP@/$1/g" -e "s/@DNS_PORT@/$2/g" hosts/lab.rb
 cp hosts/lab.rb geo-valid.rb
+sed "s|direct: {|direct: { domains: \"$3\",|" geo-valid.rb > geo-domain.rb
 WORKSPACE
 geoip_fixture 043 | record 0 geoip-first on_a 'cat > geo/geoip.dat'
 geosite_fixture | record 0 geosite on_a 'cat > geo/geosite.dat'
@@ -492,25 +629,67 @@ geoip_first=/etc/dae/assets/geoip-$geoip_first_sha.dat
 geoip_update=/etc/dae/assets/geoip-$geoip_update_sha.dat
 geosite=/etc/dae/assets/geosite-$geosite_sha.dat
 
+record 0 geo-first-build on_a 'dotm build --host lab --json'
+record 0 geo-first-plan on_a 'dotm plan --host lab --json'
 record 0 geo-first-apply on_a 'dotm apply --host lab --json'
 record 0 running-geo-first service 50s
-record 0 geo-source-switch root_guest b "bash -s -- '$geo_timer'" <<'GUEST'
-set -euo pipefail
-test "$(systemctl show -P UnitFileState "$1")" = disabled
-test "$(systemctl show -P ActiveState "$1")" = inactive
-! systemctl show -P Environment dae.service | tr ' ' '\n' | grep -q '^DAE_LOCATION_ASSET='
-GUEST
+
+record 0 geo-first-routing root_guest b \
+    "sed -n '/^routing {$/,/^}$/p' '$config'"
+diff -u "$out/geo-first-routing.stdout" <(cat <<ROUTING
+routing {
+    pname(NetworkManager, ssh, sshd, sshd-session, sshd-auth) -> direct
+    l4proto(tcp) && sport(22) -> direct
+    l4proto(tcp) && dport(22) -> direct
+    dip($a_ip) -> direct
+    domain(ext:'assets/${geosite##*/}:test') -> proxy
+    dip(ext:'assets/${geoip_first##*/}:test') -> direct
+    fallback: proxy
+}
+ROUTING
+)
 record 0 geo-direct probe "$probe_ip"
 printf direct | cmp - "$out/geo-direct.stdout"
+record 0 geo-first-dns resolve_probe 127.0.0.1
+grep -Fx "$probe_ip" "$out/geo-first-dns.stdout"
+record 0 geosite-over-geoip probe_named
+printf proxy | cmp - "$out/geosite-over-geoip.stdout"
+
+record 0 geo-domain-declaration on_a 'cp geo-domain.rb hosts/lab.rb'
+record 0 geo-domains-apply on_a 'dotm apply --host lab --json'
+record 0 geo-domains-dae service 50s
+record 0 explicit-domain-over-geosite probe_named
+printf direct | cmp - "$out/explicit-domain-over-geosite.stdout"
+
+record 0 geo-native-declaration on_a \
+    "sed '/routing_rules: <<~RULES/a\\    dip($probe_ip) -> proxy' geo-domain.rb > hosts/lab.rb"
+record 0 geo-native-apply on_a 'dotm apply --host lab --json'
+record 0 geo-native-dae service 50s
+record 0 native-over-explicit-domain probe_named
+printf proxy | cmp - "$out/native-over-explicit-domain.stdout"
+record 0 geo-ssh-direct on_a 'ssh -T lab true'
+
+record 0 before-geoip-update-start-limit root_guest b 'systemctl reset-failed dae.service'
+record 0 geoip-proxy-declaration on_a "sed -e 's/fallback: :proxy/fallback: :direct/' \
+    -e '/  direct: {/d' -e 's/proxy: { geosite: \"Test\" }/proxy: { geoip: \"TEST\" }/' geo-valid.rb > hosts/lab.rb"
+record 0 geoip-proxy-apply on_a 'dotm apply --host lab --json'
+record 0 running-geoip-proxy service 50s
+record 0 geoip-proxy probe "$probe_ip"
+printf proxy | cmp - "$out/geoip-proxy.stdout"
+record 0 geoip-private-direct probe "$a_ip"
+printf direct | cmp - "$out/geoip-private-direct.stdout"
 geoip_fixture 044 | record 0 geoip-update on_a 'cat > geo/geoip.dat'
 record 0 geo-update-apply on_a 'dotm apply --host lab --json'
 record 0 running-geo-update service 50s
-if cmp -s "$out/running-geo-first.stdout" "$out/running-geo-update.stdout"; then
+if cmp -s "$out/running-geoip-proxy.stdout" "$out/running-geo-update.stdout"; then
     printf '%s\n' 'GeoIP-only update did not restart dae' >&2
     exit 1
 fi
-record 0 geo-update-proxy probe "$probe_ip"
-printf proxy | cmp - "$out/geo-update-proxy.stdout"
+record 0 geo-update-direct probe "$probe_ip"
+printf direct | cmp - "$out/geo-update-direct.stdout"
+record 0 geo-idempotent on_a 'dotm apply --host lab --json'
+record 0 running-geo-idempotent service 50s
+cmp "$out/running-geo-update.stdout" "$out/running-geo-idempotent.stdout"
 
 check_geo_files() {
     root_guest b "bash -s -- '$geoip_first' '$geoip_update' '$geosite'" <<'GUEST'
@@ -524,52 +703,30 @@ GUEST
 }
 record 0 geo-files-before-rejection check_geo_files
 record 0 before-invalid-geo target_snapshot
-record 0 geo-missing-category on_a 'sed "s/geoip:test/geoip:missing/" geo-valid.rb > hosts/lab.rb'
+record 0 geo-missing-category on_a 'sed "s/geoip: \"TEST\"/geoip: \"missing\"/" geo-valid.rb > hosts/lab.rb'
+record 0 geo-missing-build on_a 'dotm build --host lab --json'
+record 0 geo-missing-plan on_a 'dotm plan --host lab --json'
 verify_rejected invalid-geo-rule before-invalid-geo
 record 0 geo-valid-declaration on_a 'cp geo-valid.rb hosts/lab.rb'
 printf '%s' 'not a V2Ray GeoIP file' | record 0 geo-corrupt-source on_a 'cat > geo/geoip.dat'
 verify_rejected invalid-geodata before-invalid-geo
 record 0 geo-files-after-rejection check_geo_files
 cmp "$out/geo-files-before-rejection.stdout" "$out/geo-files-after-rejection.stdout"
-record 0 geo-rejected-still-proxy probe "$probe_ip"
-printf proxy | cmp - "$out/geo-rejected-still-proxy.stdout"
+record 0 geo-rejected-still-direct probe "$probe_ip"
+printf direct | cmp - "$out/geo-rejected-still-direct.stdout"
+
+record 0 remove-geo-reference on_a 'cp updated.rb hosts/lab.rb'
+record 0 remove-geo-apply on_a 'dotm apply --host lab --json'
+record 0 running-after-geo-removal service 50s
+record 0 routing-after-geo-removal root_guest b "sed -n '/^routing {$/,/^}$/p' '$config'"
+if grep -Eq 'geoip:|geosite:|ext:' "$out/routing-after-geo-removal.stdout"; then exit 1; fi
+record 0 removed-geo-fallback-proxy probe "$probe_ip"
+printf proxy | cmp - "$out/removed-geo-fallback-proxy.stdout"
+record 0 ssh-after-geo-removal on_a 'ssh -T lab true'
 
 record 0 disable-declaration on_a "printf '%s\n' 'systemd.disable \"dae.service\", \"$geo_timer\", scope: :system' > hosts/lab.rb"
 record 0 disable-service on_a 'dotm apply --host lab --json'
-record 0 withdraw-plan on_a 'dotm plan --host lab --json'
-record 0 withdraw-build on_a 'dotm build --json --host lab'
-copy_bundle withdraw > "$out/withdraw.bundle"
-python3 - "$out" "$config" "$dropin" "$geoip_first" "$geoip_update" "$geosite" \
-    "$geo_updater" "/etc/systemd/system/$geo_timer" "/etc/systemd/system/$geo_service" \
-    > "$out/withdraw.frame" <<'PY'
-import hashlib
-import json
-import re
-import sys
-from pathlib import Path
-
-out = Path(sys.argv[1])
-bundle = (out / "withdraw.bundle").read_bytes()
-digest = hashlib.sha256(bundle).hexdigest()
-host, = json.loads((out / "withdraw-plan.stdout").read_text())["hosts"]
-assert digest == host["bundle_sha256"], host
-candidates = host["delete_candidates"]
-paths = {c["path"] for c in candidates}
-expected = set(sys.argv[2:])
-assert expected <= paths, candidates
-# A candidate data file can have been published before main configuration validation failed.
-assert all(re.fullmatch(r"/etc/dae/assets/geo(?:ip|site)-[0-9a-f]{64}\.dat", path)
-           for path in paths - expected), candidates
-header = dict(
-    frame_version=1, expect_sha256=digest, bundle_size=len(bundle),
-    delete_decisions=[
-        dict(path=c["path"], action="delete", fingerprint=c["fingerprint"]) for c in candidates
-    ],
-)
-sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
-PY
-record 0 withdraw root_guest b 'dotm __target --mode apply --json' < "$out/withdraw.frame"
-rm -- "$out/withdraw.frame" "$out/withdraw.bundle"
+apply_deletions withdraw "$config" "$geoip_first" "$geoip_update" "$geosite"
 record 0 restore root_guest b "bash -ec '
     test ! -e \"$config\" && test ! -e \"$dropin\"
     test ! -e \"$geoip_first\" && test ! -e \"$geoip_update\" && test ! -e \"$geosite\"
