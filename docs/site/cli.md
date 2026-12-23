@@ -206,6 +206,8 @@ dotm 有两份可选的 TOML 配置文件（默认值够用时两份文件均可
 - **机器级配置**：`/etc/dotm/.current/config.toml`（`dotm` 组账号启用 `dotm.socket` 后可直接运行 `dotm config set host lab`，否则需要 root 权限）
 - **用户级配置**：`$XDG_CONFIG_HOME/dotm/config.toml`，未设置时为 `~/.config/dotm/config.toml`
 
+读取机器级配置时，`/etc/dotm/.current` 须为可访问的真实目录，读取不要求目录的属主、属组或权限位满足额外条件。配置文件须为 `root:root 0644` 的普通文件。
+
 ### 全部配置键
 
 | 键名 | 所属文件 | 作用与取值 |
