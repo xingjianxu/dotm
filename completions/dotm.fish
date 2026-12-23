@@ -294,6 +294,7 @@ complete -c __dotm_completion_context -n __dotm_at -s h -l help -d 'Show help'
 complete -c __dotm_completion_context -n __dotm_at -s V -l version -d 'Show version and Git commit ID'
 complete -c __dotm_completion_context -n __dotm_at -a apply -d 'Apply configuration'
 complete -c __dotm_completion_context -n __dotm_at -a build -d 'Build configuration bundles'
+complete -c __dotm_completion_context -n __dotm_at -a check -d 'Check the configuration workspace offline'
 complete -c __dotm_completion_context -n __dotm_at -a config -d 'Show or edit local settings'
 complete -c __dotm_completion_context -n __dotm_at -a decrypt -d 'Decrypt an age file'
 complete -c __dotm_completion_context -n __dotm_at -a diff -d 'Compare workspace and target files'
@@ -309,7 +310,7 @@ complete -c __dotm_completion_context -n __dotm_at -a pull -d 'Bring target edit
 complete -c __dotm_completion_context -n __dotm_at -a repo -d 'Manage Git synchronization of the configuration repository'
 complete -c __dotm_completion_context -n __dotm_at -a secret -d 'Manage encrypted configuration items'
 
-for command in apply build config 'config set' 'config unset' diff env 'env exec' import init plan pull ports 'ports get'
+for command in apply build check config 'config set' 'config unset' diff env 'env exec' import init plan pull ports 'ports get'
     complete -c __dotm_completion_context -n "__dotm_at $command" -s h -l help -d 'Show help'
 end
 for action in export import init public rotate
@@ -353,15 +354,17 @@ complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action inst
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen -- --plan --yes' -l plan -d 'Check the remote disk without writing'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action installer write-image; and not __dotm_seen -- --plan --yes' -l yes -d 'Confirm writing the image to the specified disk'
 
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command check; and not __dotm_seen --build' -l build -d 'Validate complete bundles in memory'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command check; and not __dotm_seen --strict' -l strict -d 'Fail on warnings'
 complete -c __dotm_completion_context -n '__dotm_at ports' -a get -d 'Get a host port value'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command build ports; and not __dotm_action ports get' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command build check ports; and not __dotm_action ports get' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action ports get; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select a logical host'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen bundle-stdin' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'
-complete -c __dotm_completion_context -n '__dotm_command build ports; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
+complete -c __dotm_completion_context -n '__dotm_command build check ports; and not __dotm_options; and __dotm_seen value-of:--host' -a '(__dotm_workspace_names hosts)'
 __dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' '(__dotm_bundle_stdin)' -l bundle -d 'Select a bundle by digest or path'
 complete -c __dotm_completion_context -n '__dotm_command plan apply; and __dotm_seen value-of:--bundle; and not __dotm_options' -a '(__dotm_bundle_stdin)'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build ports diff pull; and not __dotm_seen --json' -l json -d 'Print JSON'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build ports; and not __dotm_action ports get; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check ports diff pull; and not __dotm_seen --json' -l json -d 'Print JSON'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check ports; and not __dotm_action ports get; and not __dotm_seen --color' -l color -x -a 'auto always never' -d 'Control terminal colors'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --verbose' -l verbose -d 'Show unchanged items and declaration sources'
 
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command diff pull; and not __dotm_seen --host' -l host -x -a '(__dotm_workspace_names ssh-hosts)' -d 'Select a remote host'

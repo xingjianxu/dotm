@@ -755,11 +755,61 @@ fn fingerprint(inputs: &Inputs, manifest: &Manifest) -> io::Result<String> {
     Ok(sha256(&evidence))
 }
 
+struct PreparedBundle {
+    manifest: Manifest,
+    blobs: BTreeMap<String, Vec<u8>>,
+    inputs: Inputs,
+    logs: Vec<u8>,
+}
+
+/// Validate evaluated declarations on the initiator without a cache or target key.
+pub fn check_evaluation(
+    workspace: &Path,
+    evaluation: Evaluation,
+    full_build: bool,
+) -> Result<Vec<crate::target::Issue>, BundleError> {
+    let workspace_id = sha256(workspace.as_os_str().as_encoded_bytes());
+    let PreparedBundle {
+        manifest, blobs, ..
+    } = prepare_bundle(evaluation, workspace, &workspace_id)?;
+    let verified = if full_build {
+        let bytes = encode_archive(&manifest, &blobs)?;
+        drop((manifest, blobs));
+        read_verified(&bytes, &sha256(&bytes))?
+    } else {
+        VerifiedBundle {
+            sha256: String::new(),
+            manifest,
+            blobs,
+        }
+    };
+    Ok(crate::target::check_resource_declarations(&verified))
+}
+
 fn encode(
-    mut evaluation: Evaluation,
+    evaluation: Evaluation,
     workspace: &Path,
     workspace_id: &str,
 ) -> Result<EncodedBundle, BundleError> {
+    let PreparedBundle {
+        manifest,
+        blobs,
+        inputs,
+        logs,
+    } = prepare_bundle(evaluation, workspace, workspace_id)?;
+    Ok(EncodedBundle {
+        bytes: encode_archive(&manifest, &blobs)?,
+        manifest,
+        inputs,
+        logs,
+    })
+}
+
+fn prepare_bundle(
+    mut evaluation: Evaluation,
+    workspace: &Path,
+    workspace_id: &str,
+) -> Result<PreparedBundle, BundleError> {
     let packages = Declarations::read(&evaluation.declarations).map_err(invalid)?;
     validate_boot_packages(
         read_boot_config(&evaluation.host, &evaluation.declarations).map_err(invalid)?,
@@ -862,19 +912,26 @@ fn encode(
     };
     manifest.workspace_fingerprint = fingerprint(&evaluation.inputs, &manifest)?;
     verify_blob_references(&manifest, &blobs)?;
-    let encoder = zstd::stream::Encoder::new(Vec::new(), 3)?;
-    let mut archive = Builder::new(encoder);
-    let manifest_bytes = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
-    append(&mut archive, "manifest.json", &manifest_bytes)?;
-    for (digest, bytes) in blobs {
-        append(&mut archive, &format!("blobs/{digest}"), &bytes)?;
-    }
-    Ok(EncodedBundle {
+    Ok(PreparedBundle {
         manifest,
-        bytes: archive.into_inner()?.finish()?,
+        blobs,
         inputs: evaluation.inputs,
         logs: evaluation.logs,
     })
+}
+
+fn encode_archive(
+    manifest: &Manifest,
+    blobs: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, BundleError> {
+    let encoder = zstd::stream::Encoder::new(Vec::new(), 3)?;
+    let mut archive = Builder::new(encoder);
+    let manifest_bytes = serde_json::to_vec(manifest).map_err(io::Error::other)?;
+    append(&mut archive, "manifest.json", &manifest_bytes)?;
+    for (digest, bytes) in blobs {
+        append(&mut archive, &format!("blobs/{digest}"), bytes)?;
+    }
+    Ok(archive.into_inner()?.finish()?)
 }
 
 fn insert_blob(blobs: &mut BTreeMap<String, Vec<u8>>, bytes: Vec<u8>) -> String {

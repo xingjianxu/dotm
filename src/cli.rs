@@ -9,8 +9,8 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::output::{self, Color, Output, Tone};
 use crate::{
-    completion_cli, disk_cli, import_cli, init_cli, install_cli, key_cli, plan_cli, ports_cli,
-    repo_cli, secret_cli, sync_cli,
+    check_cli, completion_cli, disk_cli, import_cli, init_cli, install_cli, key_cli, plan_cli,
+    ports_cli, repo_cli, secret_cli, sync_cli,
 };
 
 #[derive(Parser)]
@@ -32,6 +32,8 @@ pub(super) struct Cli {
 pub(super) enum Command {
     /// 在本地离线构建配置包
     Build(HostListArgs),
+    /// 离线检查配置工作区
+    Check(check_cli::CheckArgs),
     /// 列出或查询当前工作区端口
     Ports(ports_cli::PortsArgs),
     /// 初始化本机磁盘、生成磁盘脚本或准备 Arch 软件包

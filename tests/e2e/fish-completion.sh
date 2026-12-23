@@ -33,6 +33,7 @@ touch "$workspace/hosts/lab-nested/host.rb" "$workspace/hosts/lab spaced.rb" \
     "$fallback/hosts/other.rb" "$workspace/-escaped-path" \
     "$workspace/hosts/-dash.rb" "$workspace/features/-tools.rb"
 ln -s lab.rb "$workspace/hosts/lab-link.rb"
+ln -s absent.rb "$workspace/hosts/broken.rb"
 
 fish_options=()
 if [[ -n $completion_dir ]]; then
@@ -85,7 +86,7 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build config decrypt diff disk env import init installer key plan ports pull repo secret
+expect_candidates 'dotm ' apply build check config decrypt diff disk env import init installer key plan ports pull repo secret
 expect_candidates 'dotm --' --help --version
 expect_candidates 'dotm p' plan ports pull
 expect_candidates 'dotm p --'
@@ -198,6 +199,12 @@ expect_candidates 'dotm b --host=la' --host=lab --host=lab-link --host=lab-neste
 expect_candidates 'dotm build --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
 expect_candidates 'dotm ports --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
 expect_candidates 'dotm ports get --host=la' --host=lab --host=lab-link --host=lab-nested '--host=lab spaced'
+expect_candidates 'dotm check --' --build --color --help --host --json --strict
+expect_candidates 'dotm ch --ho la' lab lab-link lab-nested 'lab spaced'
+require_candidate 'dotm check --host lab --host -d' -dash
+reject_candidate 'dotm check --host ' broken
+expect_candidates 'dotm check --strict --color=au' --color=auto
+reject_candidate 'dotm check --json --' --json
 expect_candidates 'dotm import --user=root' --user=root
 expect_candidates 'dotm decrypt --identity=iden' --identity=identity.age
 expect_candidates 'dotm decrypt -iiden' -iidentity.age
