@@ -1,0 +1,1 @@
+import{_ as i,o as a,c as e,a2 as t}from"./chunks/framework.DYQmegef.js";const r=JSON.parse('{"title":"导入现有配置","description":"","frontmatter":{},"headers":[],"relativePath":"import.md","filePath":"import.md"}'),d={name:"import.md"};function l(o,s,h,n,p,c){return a(),e("div",null,[...s[0]||(s[0]=[t("",60)])])}const F=i(d,[["render",l]]);export{r as __pageData,F as default};

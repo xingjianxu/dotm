@@ -1,0 +1,1 @@
+import{_ as a,o as e,c as i,a2 as t}from"./chunks/framework.DYQmegef.js";const k=JSON.parse('{"title":"dotm env","description":"","frontmatter":{},"headers":[],"relativePath":"cli/env.md","filePath":"cli/env.md"}'),n={name:"cli/env.md"};function h(l,s,o,d,p,c){return e(),i("div",null,[...s[0]||(s[0]=[t("",20)])])}const g=a(n,[["render",h]]);export{k as __pageData,g as default};

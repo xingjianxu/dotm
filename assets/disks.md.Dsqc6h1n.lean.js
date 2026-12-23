@@ -1,0 +1,1 @@
+import{_ as i,o as a,c as e,a2 as t}from"./chunks/framework.DYQmegef.js";const r=JSON.parse('{"title":"磁盘布局、挂载与 Snapper","description":"","frontmatter":{},"headers":[],"relativePath":"disks.md","filePath":"disks.md"}'),d={name:"disks.md"};function h(n,s,p,l,o,k){return a(),e("div",null,[...s[0]||(s[0]=[t("",84)])])}const F=i(d,[["render",h]]);export{r as __pageData,F as default};
