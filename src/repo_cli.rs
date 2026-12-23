@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output as ProcessOutput, Stdio};
 
 use clap::{Args, Subcommand};
-use dotm::config::{self, ConfigPaths, SYSTEM_WORKSPACE};
+use dotm::config::{self, ConfigPaths, SYSTEM_WORKSPACE, Workspace};
+use serde::Serialize;
 
 use crate::output::{self, Color, Output, Tone, clean, pad_right};
+
+mod sync;
 
 const EXCLUDE_CURRENT_PATHSPEC: &str = ":(top,exclude).current";
 const MAX_DISPLAY_CHANGES: usize = 20;
@@ -27,6 +30,10 @@ const IN_PROGRESS_MARKERS: &[&str] = &[
 
 #[derive(Subcommand)]
 pub(super) enum RepoCommand {
+    /// 查看工作区 Git 状态和上游提交关系
+    Status(sync::StatusArgs),
+    /// 从当前分支的 Git 上游更新工作区
+    Pull(sync::PullArgs),
     /// 自动提交本地配置仓库改动并默认推送到上游远程分支
     Push(PushArgs),
 }
@@ -47,12 +54,14 @@ pub(super) struct PushArgs {
     pub color: Color,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum ChangeKind {
     Added,
     Modified,
     Deleted,
     Renamed,
+    Conflict,
 }
 
 impl ChangeKind {
@@ -62,6 +71,7 @@ impl ChangeKind {
             Self::Modified => "~",
             Self::Deleted => "-",
             Self::Renamed => "→",
+            Self::Conflict => "!",
         }
     }
 
@@ -69,7 +79,7 @@ impl ChangeKind {
         match self {
             Self::Added => Tone::Good,
             Self::Modified => Tone::Warn,
-            Self::Deleted => Tone::Bad,
+            Self::Deleted | Self::Conflict => Tone::Bad,
             Self::Renamed => Tone::Info,
         }
     }
@@ -161,6 +171,8 @@ struct Upstream {
 
 pub(super) fn run(command: RepoCommand) -> io::Result<u8> {
     match command {
+        RepoCommand::Status(args) => sync::run_status(&args),
+        RepoCommand::Pull(args) => sync::run_pull(&args),
         RepoCommand::Push(args) => run_push(&args),
     }
 }
@@ -218,7 +230,7 @@ enum PushOutcome {
 }
 
 fn execute_push(args: &PushArgs) -> Result<PushOutcome, RepoError> {
-    let workspace = resolve_workspace()?;
+    let workspace = resolve_workspace()?.root;
     let git = GitRepo::new(workspace.clone());
 
     let toplevel = check_toplevel(&git)?;
@@ -389,7 +401,7 @@ fn handle_clean_workspace(
     })
 }
 
-fn resolve_workspace() -> Result<PathBuf, RepoError> {
+fn resolve_workspace() -> Result<Workspace, RepoError> {
     let paths = ConfigPaths::from_environment()
         .map_err(|error| RepoError::new(error.exit_code(), error.to_string()))?;
     let user = paths
@@ -405,7 +417,7 @@ fn resolve_workspace() -> Result<PathBuf, RepoError> {
                 config::Error::NoWorkspace.to_string(),
             )
         })?;
-    Ok(workspace.root)
+    Ok(workspace)
 }
 
 fn check_toplevel(git: &GitRepo) -> Result<PathBuf, RepoError> {
@@ -439,28 +451,45 @@ fn check_toplevel(git: &GitRepo) -> Result<PathBuf, RepoError> {
 }
 
 fn check_no_in_progress_op(git: &GitRepo) -> Result<(), RepoError> {
-    let out = git.output(&["rev-parse", "--git-dir"], false)?;
+    let markers = in_progress_markers(git)?;
+    if markers.is_empty() {
+        Ok(())
+    } else {
+        Err(RepoError::new(
+            4,
+            "仓库存在未完成的合并/变基/拣选操作，请先手动处理后再执行 dotm repo push",
+        ))
+    }
+}
+
+fn git_directory(git: &GitRepo) -> Result<PathBuf, RepoError> {
+    let out = git.output(&["rev-parse", "--absolute-git-dir"], false)?;
     if !out.status.success() {
         return Err(RepoError::new(
             1,
             format_git_failure("无法定位 Git 目录", &out),
         ));
     }
-    let raw = PathBuf::from(stdout_trimmed(&out));
-    let git_dir = if raw.is_absolute() {
-        raw
-    } else {
-        git.root.join(raw)
-    };
-    for marker in IN_PROGRESS_MARKERS {
-        if git_dir.join(marker).exists() {
-            return Err(RepoError::new(
-                4,
-                "仓库存在未完成的合并/变基/拣选操作，请先手动处理后再执行 dotm repo push",
-            ));
+    Ok(PathBuf::from(stdout_trimmed(&out)))
+}
+
+fn in_progress_markers(git: &GitRepo) -> Result<Vec<&'static str>, RepoError> {
+    let git_dir = git_directory(git)?;
+    let mut markers = Vec::new();
+    for &marker in IN_PROGRESS_MARKERS {
+        let path = git_dir.join(marker);
+        if path.try_exists().map_err(|error| {
+            let code = if error.kind() == io::ErrorKind::PermissionDenied {
+                3
+            } else {
+                1
+            };
+            RepoError::new(code, format!("无法检查 Git 操作 {marker}: {error}"))
+        })? {
+            markers.push(marker);
         }
     }
-    Ok(())
+    Ok(markers)
 }
 
 fn read_branch(git: &GitRepo) -> Result<String, RepoError> {
@@ -480,20 +509,29 @@ fn check_has_head(git: &GitRepo) -> Result<bool, RepoError> {
 }
 
 fn check_current_not_tracked(git: &GitRepo) -> Result<(), RepoError> {
-    let out = git.output(&["ls-files", "-z", "--", ".current"], false)?;
-    if !out.status.success() {
-        return Err(RepoError::new(
-            1,
-            format_git_failure("无法检查 .current/ 跟踪状态", &out),
-        ));
-    }
-    if !out.stdout.is_empty() {
+    if current_is_tracked(git)? {
         return Err(RepoError::new(
             4,
             "仓库索引已跟踪保留目录 .current/，请先执行 git rm -r --cached .current 并将其加入 .gitignore",
         ));
     }
     Ok(())
+}
+
+fn current_is_tracked(git: &GitRepo) -> Result<bool, RepoError> {
+    let out = git.output(&["ls-files", "-z", "--", ".current"], false)?;
+    if !out.status.success() {
+        let code = if is_permission_denied(&stderr_text(&out)) {
+            3
+        } else {
+            1
+        };
+        return Err(RepoError::new(
+            code,
+            format_git_failure("无法检查 .current/ 跟踪状态", &out),
+        ));
+    }
+    Ok(!out.stdout.is_empty())
 }
 
 fn read_upstream(git: &GitRepo, branch: &str, has_head: bool) -> Result<Upstream, RepoError> {
@@ -591,18 +629,23 @@ fn parse_ahead_behind(text: &str) -> Result<(usize, usize), RepoError> {
 }
 
 fn read_changes(git: &GitRepo) -> Result<BTreeMap<String, ChangeKind>, RepoError> {
-    let out = git.output(
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "-uall",
-            "--",
-            ".",
-            EXCLUDE_CURRENT_PATHSPEC,
-        ],
-        false,
-    )?;
+    read_git_changes(git, false)
+}
+
+fn read_git_changes(
+    git: &GitRepo,
+    report_all: bool,
+) -> Result<BTreeMap<String, ChangeKind>, RepoError> {
+    let mut args = Vec::new();
+    if report_all {
+        args.extend(["-c", "core.fsmonitor=false"]);
+    }
+    args.extend(["status", "--porcelain=v1", "-z", "-uall"]);
+    if report_all {
+        args.push("--ignore-submodules=none");
+    }
+    args.extend(["--", ".", EXCLUDE_CURRENT_PATHSPEC]);
+    let out = git.output(&args, false)?;
     if !out.status.success() {
         let stderr = stderr_text(&out);
         let code = if is_permission_denied(&stderr) { 3 } else { 1 };
@@ -611,10 +654,13 @@ fn read_changes(git: &GitRepo) -> Result<BTreeMap<String, ChangeKind>, RepoError
             format_git_failure("git status 执行失败", &out),
         ));
     }
-    parse_porcelain_z(&out.stdout)
+    parse_porcelain_z(&out.stdout, report_all)
 }
 
-fn parse_porcelain_z(bytes: &[u8]) -> Result<BTreeMap<String, ChangeKind>, RepoError> {
+fn parse_porcelain_z(
+    bytes: &[u8],
+    report_all: bool,
+) -> Result<BTreeMap<String, ChangeKind>, RepoError> {
     let mut changes = BTreeMap::new();
     let mut parts = bytes.split(|&b| b == 0).filter(|slice| !slice.is_empty());
     while let Some(entry) = parts.next() {
@@ -630,7 +676,7 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<BTreeMap<String, ChangeKind>, RepoE
             let _orig = parts.next();
         }
         if is_current_path(&path) {
-            if x == '?' && y == '?' {
+            if report_all || (x == '?' && y == '?') {
                 continue;
             }
             return Err(RepoError::new(
@@ -639,12 +685,16 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<BTreeMap<String, ChangeKind>, RepoE
             ));
         }
         if x == 'U' || y == 'U' || (x == 'D' && y == 'D') || (x == 'A' && y == 'A') {
+            if report_all {
+                changes.insert(path, ChangeKind::Conflict);
+                continue;
+            }
             return Err(RepoError::new(
                 4,
                 format!("仓库存在未解决的合并冲突（{path}），请先手动解决"),
             ));
         }
-        if x == 'A' && y == 'D' {
+        if !report_all && x == 'A' && y == 'D' {
             continue;
         }
         let kind = if x == 'R' || y == 'R' {
@@ -1111,7 +1161,7 @@ mod tests {
     #[test]
     fn parses_porcelain_z_entries_and_guards() {
         let input = b" M hosts/lab.rb\0?? features/new.rb\0R  new.rb\0old.rb\0AD gone.rb\0?? .current/age.txt\0";
-        let changes = parse_porcelain_z(input).unwrap();
+        let changes = parse_porcelain_z(input, false).unwrap();
         assert_eq!(changes.len(), 3);
         assert_eq!(changes["hosts/lab.rb"], ChangeKind::Modified);
         assert_eq!(changes["features/new.rb"], ChangeKind::Added);
@@ -1126,12 +1176,12 @@ mod tests {
             b"AA hosts/lab.rb\0".as_slice(),
             b"DD hosts/lab.rb\0".as_slice(),
         ] {
-            let err = parse_porcelain_z(conflict).unwrap_err();
+            let err = parse_porcelain_z(conflict, false).unwrap_err();
             assert_eq!(err.code, 4);
         }
 
         let tracked_current = b" M .current/config.toml\0";
-        let err = parse_porcelain_z(tracked_current).unwrap_err();
+        let err = parse_porcelain_z(tracked_current, false).unwrap_err();
         assert_eq!(err.code, 4);
     }
 

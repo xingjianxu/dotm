@@ -56,6 +56,8 @@ dotm ports get sshd --host lab
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 4，停止该主机的部署。不能与 `--bundle -` 同用。 |
 | `--bundle -` | 目标端从标准输入按两段式帧协议接收控制请求头与完整包，核对整包摘要后，从清单读取逻辑 host，在接收端执行。 |
 | `init <URL> [路径] [--host <名称>] [--aur-user <账号>] [--identity <私钥路径>] [--color <模式>]` | 以调用者权限克隆远程 Git 配置仓库到本地预定位置（默认 `/etc/dotm`）。目标为 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`，拒绝覆盖其他已有内容（返回 `4`），并经 `root` 或 `dotm.socket` 将仓库权限对齐为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。非默认路径克隆后自动将绝对路径写入用户级 `repo` 配置。可选 `--host` / `--aur-user` 写入 `/etc/dotm/.current/config.toml`；可选 `--identity` 在调用者侧解锁并核对仓库 `keys/dotm.pub`（缺少公钥时返回 `2`、不匹配时返回 `4`），以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`。 |
+| `repo status [--fetch] [--json] [--color <模式>]` | 显示配置仓库来源、分支或游离 HEAD、上游、领先与落后的提交数，以及工作区变更和进行中的 Git 操作。默认只读本地 Git 信息。`--fetch` 获取当前分支配置的上游，更新 `FETCH_HEAD` 和匹配的跟踪引用。 |
+| `repo pull [--rebase] [--dry-run] [--json] [--color <模式>]` | 从当前分支配置的 Git 上游同步干净的工作区，默认仅允许快进。`--rebase` 在分叉时重放本地提交。`--dry-run` 获取上游并报告差异，保留索引、工作树和 `HEAD`。 |
 | `repo push [-m\|--message <消息>] [--no-push] [--dry-run] [--color <模式>]` | 沿用工作区查找顺序定位配置仓库（不改动现有 `dotm pull` 语义），自动暂存并提交变更（默认推送到当前分支的上游跟踪分支；系统工作区 `/etc/dotm` 临时传入 `-c safe.directory=<路径>`，写操作附加 `-c core.sharedRepository=group`，不改动全局 Git 配置）。省略 `-m` 时按变更文件生成摘要（如 `dotm: update hosts/lab.rb`、`dotm: update hosts/lab.rb (+1 file)`、`dotm: update hosts/lab.rb (+2 files)`）；空或纯空白消息返回 `2`。始终排除 `.current/`，若索引已跟踪 `.current/` 则拒绝（返回 `4`）；提交前扫描非删除待提交普通文件并拦截疑似明文 age 私钥（`AGE-SECRET-KEY-[PQ-]1...`，报错不回显内容，返回 `4`）；工作区为非 Git 仓库返回 `2`，嵌套在父 Git 仓库子目录、存在未完成合并/变基/拣选、合并冲突、游离 HEAD、未配置上游跟踪分支（推送时）或本地落后于上游时均拒绝并返回 `4`（不做隐式 rebase 或 force push）。工作区干净但本地领先上游时直接推送，完全同步时提示「无需提交或推送」并返回 `0`。`--no-push` 仅本地提交，`--dry-run` 仅预览不修改索引、提交或远端。 |
 | `import <本机路径> <目标.rb>` | 从本机路径导入文件、目录或符号链接，将声明写入工作区内指定的 Ruby 文件。整目录导入可重复指定 `--exclude <模式>`。见[导入现有配置](import.md#import)。 |
 | `decrypt <文件>` | 在本机用 age 私钥解密单个文件。默认输出原始明文字节到标准输出，也可指定输出文件；支持加密的原位备份。 |
@@ -97,7 +99,7 @@ dotm ports get sshd --host lab
 
 `dotm key` 和 `dotm secret` 补全子命令。导入及导出私钥时补全本机路径，密钥操作与 `secret edit` 的 `--identity` 也补全本机路径。敏感项命令列出已存在的工作区相对密文路径及其所在目录。
 
-`dotm repo` 补全子命令 `push`；`dotm repo push` 补全 `-m`/`--message`、`--no-push`、`--dry-run` 和 `--color`（含三个颜色模式），各选项至多补全一次。
+`dotm repo` 补全 `status`、`pull` 和 `push`。三个子命令均补全 `--color` 及其三个取值。`status` 另补全 `--fetch` 和 `--json`，`pull` 另补全 `--rebase`、`--dry-run` 和 `--json`，`push` 另补全 `-m`/`--message`、`--no-push`、`--dry-run`。各选项至多补全一次。
 
 ### dotm 自身的本地设置
 
@@ -183,6 +185,19 @@ jobs = 4
 | 撤回结果 | `apply` 有处置结果时输出 `withdrawal_results` |
 
 `actions` 列出本轮预计执行、待重试或已经执行的动作。每项给出名称、账号（系统动作为 `null`）、状态、路径、超时秒数和声明来源。预览中的路径来自内容差异或已登记触发，应用结果中的路径来自实际变化及待重试记录。之前执行中断且未记录结果时显示 `unknown`，明确失败显示 `failed`。
+
+### 配置仓库状态与拉取
+
+`repo status` 和 `repo pull` 要求工作区本身是 Git 仓库根目录。两者均隐藏 `.current/` 下的文件路径，继续使用当前账号的 Git 凭据。默认的 `repo status` 持工作区共享锁，并禁止 Git 刷新索引。`repo status --fetch` 和 `repo pull` 持工作区排他锁。获取上游更新会写入 Git 对象、`FETCH_HEAD` 和匹配的跟踪引用。对 `/etc/dotm`，写入时使用 Git 共享组配置，并将本次 Git 元数据及拉取的工作树路径对齐到工作区组权限。
+
+`repo status` 发现未提交改动、分叉、正在进行的 Git 操作、跟踪 `.current/` 或疑似明文 age 私钥时仍返回 `0`，只报告私钥所在路径。`repo pull` 遇到脏工作区、未完成的 Git 操作、游离 HEAD 或缺少上游时返回 `4`。本地索引、`HEAD` 或将要检出的提交跟踪 `.current/` 时拒绝拉取。变基时也检查待重放提交。快进或变基可能覆盖被 Git 忽略的本地文件时返回 `4`。上游没有新提交时保留本地提交。分叉时，预演报告无法快进，实际拉取须显式使用 `--rebase`。变基冲突返回 `4`，保留 Git 冲突状态以便继续或中止。运行或获取失败返回 `1`，本地权限不足返回 `3`。
+
+两个子命令的 `--json` 均在标准输出写入一个对象，包含 `schema_version: 1`、`command` 和 `exit_code`。运行失败时包含 `error`。成功时包含以下字段。
+
+| `command` | 字段与含义 |
+| --- | --- |
+| `repo_status` | `workspace`、`workspace_source`（`cwd`、`user_config` 或 `system`）、`branch`、`detached`、`head`、`upstream`、`ahead`、`behind`、`changes`（`path` 与 `kind`）、`in_progress`（Git 操作标记）、`current_tracked`、`plaintext_age_secret_paths`、`warnings`。无法比较的领先与落后计数为 `null`。 |
+| `repo_pull` | `workspace`、`branch`、`upstream`、`old_sha`、`new_sha`、拉取前的 `ahead` 和 `behind`、`can_fast_forward`、`commits`（上游新提交数）、`changes`（文件路径）、`affected_hosts`、`dry_run`、`rebase`、`updated`。分叉的预演中，`new_sha` 为 `null`。 |
 
 ### `dotm ports` 输出
 

@@ -19,7 +19,8 @@ use crate::config::{SYSTEM_WORKSPACE, WORKSPACE_CURRENT, system_workspace_group}
 use crate::secrets::path_error;
 
 pub(super) mod transaction;
-pub(crate) use transaction::{recover, recovery_pending};
+pub(crate) use transaction::recover;
+pub use transaction::recovery_pending;
 mod write;
 pub use write::{
     CiphertextUpdate, SecretWrite, commit_ciphertext_updates, encrypt_into, list, lock,

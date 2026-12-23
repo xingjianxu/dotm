@@ -139,6 +139,8 @@ dotm 按以下顺序查找工作区，选用第一个包含 `hosts/` 目录或 `
 dotm config set repo /home/alice/dotfiles
 ```
 
+要同步工作区的上游提交，先用 `dotm repo status --fetch` 查看领先和落后状态，再用 `dotm repo pull --dry-run` 预览。工作区干净且可快进时，运行 `dotm repo pull` 更新文件，再运行 `dotm plan` 预览这次配置变更。 [配置仓库状态与拉取](./cli.md#repo-sync)
+
 > [!TIP]
 > 每次执行 `build`、`plan`、`apply`、`diff` 或 `pull` 时，dotm 都会直接读取磁盘上的当前文件——**未提交到 Git 的修改也会立即生效**，方便本地边改边测。
 

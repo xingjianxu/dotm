@@ -16,7 +16,8 @@ const JOURNAL: &str = ".dotm-secrets-transaction";
 const OPERATIONS: &str = "operations.json";
 const LEGACY_METADATA: &str = "secrets/metadata.json";
 
-pub(crate) fn recovery_pending(workspace: &Path) -> io::Result<bool> {
+/// Check for a pending transaction without recovering or changing the workspace.
+pub fn recovery_pending(workspace: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(workspace.join(JOURNAL)) {
         Ok(metadata) if metadata.is_dir() => Ok(true),
         Ok(_) => Err(io::Error::other(
