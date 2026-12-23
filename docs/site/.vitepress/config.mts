@@ -9,7 +9,7 @@ export default defineConfig({
     nav: [
       { text: '快速上手', link: '/quickstart' },
       { text: '内置配置单元', link: '/builtin/', activeMatch: '/builtin/' },
-      { text: '命令行参考', link: '/cli' },
+      { text: '命令行参考', link: '/cli', activeMatch: '/cli' },
     ],
     sidebar: [
       {
@@ -84,7 +84,32 @@ export default defineConfig({
       {
         text: '查询与排错',
         items: [
-          { text: '命令行参考', link: '/cli' },
+          {
+            text: '命令行参考',
+            link: '/cli',
+            collapsed: false,
+            items: [
+              { text: 'age', link: '/cli/age' },
+              { text: 'apply', link: '/cli/apply' },
+              { text: 'build', link: '/cli/build' },
+              { text: 'builtin', link: '/cli/builtin' },
+              { text: 'check', link: '/cli/check' },
+              { text: 'config', link: '/cli/config' },
+              { text: 'diff', link: '/cli/diff' },
+              { text: 'disk', link: '/cli/disk' },
+              { text: 'doctor', link: '/cli/doctor' },
+              { text: 'env', link: '/cli/env' },
+              { text: 'import', link: '/cli/import' },
+              { text: 'init', link: '/cli/init' },
+              { text: 'installer', link: '/cli/installer' },
+              { text: 'key', link: '/cli/key' },
+              { text: 'plan', link: '/cli/plan' },
+              { text: 'ports', link: '/cli/ports' },
+              { text: 'pull', link: '/cli/pull' },
+              { text: 'repo', link: '/cli/repo' },
+              { text: 'status', link: '/cli/status' },
+            ],
+          },
           { text: '常见问题与故障排查', link: '/troubleshooting' },
         ],
       },
