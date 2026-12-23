@@ -24,9 +24,9 @@
 
 LiveCD 连通软件来源后，在独立于待安装磁盘的私有工作区预取资源。验签工具、包数据库、下载缓存和密钥环也放在此工作区。工作区须允许执行程序，并有足够空间容纳临时验证环境和完整的软件事务。
 
-安装器从本轮选定的最新 Arch pacman 镜像源解析 `github-cli` 及其依赖，使用 LiveCD 自带的 Arch 信任材料核对每个包的官方签名，通过空包数据库事务检查依赖，再将已验证的文件暂存到临时 Arch 根。获取 GitHub 和 Sigstore 的信任根及核对发行证明时，`gh` 在该根中使用临时配置及 LiveCD 的 DNS 和 TLS 信任。LiveCD 的全局 pacman 配置、已装软件和密钥环保持原状。此阶段遇到签名、依赖或连接错误即停止预取。[Arch 官方 github-cli 包](https://archlinux.org/packages/extra/x86_64/github-cli/) · [GitHub CLI 信任根](https://cli.github.com/manual/gh_attestation_trusted-root)
+安装器直接使用 LiveCD 自带的 `curl`、`jq` 和 `scripts/release/channel.sh` 解析本轮指定的 dotm 渠道，核对清单字段和全部所需能力，再下载软件包并核对 SHA-256。此阶段无需临时下载 `github-cli`；遇到连接、清单或摘要错误即停止预取。
 
-安装器按脚本指定的 dotm 渠道取得一次发行索引，核对发布者、全部所需能力和配套软件包的 SHA-256。随后释放临时验证环境，在同一 Arch 镜像源上调用 `prepare-arch.sh`。该入口单独取得软件需求和已验发行物，构建环境不接收配置包、解锁密钥或网络凭据。输出目录和解包归档遵守同一清单格式，授权擦除前仍须核对资源及空白 pacman 事务。
+随后在同一 Arch 镜像源上调用 `prepare-arch.sh`。该入口单独取得软件需求和已校验的发行物，构建环境不接收配置包、解锁密钥或网络凭据。输出目录和解包归档遵守同一清单格式，授权擦除前仍须核对资源及空白 pacman 事务。
 
 ## Arch 软件事务
 

@@ -5,18 +5,12 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 channel=$repo/scripts/release/channel.sh
 
 scratch=$(mktemp -d)
-trap 'rm -r -- "$scratch"' EXIT
+trap 'rm -rf -- "$scratch"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
 export DOTM_RELEASE_FIXTURE=$scratch
 mkdir -p "$scratch"/{bin,responses}
-
-# The fixture cryptographically verifies the exact manifest bytes. Online
-# GitHub attestations, release metadata and downloads are exercised separately.
-openssl genpkey -algorithm ED25519 -out "$scratch/signing.pem"
-openssl pkey -in "$scratch/signing.pem" -pubout -out "$scratch/trusted.pem"
-trust=(--trusted-root "$scratch/trusted.pem")
 
 cat > "$scratch/bin/gh" <<'BASH'
 #!/usr/bin/env bash
@@ -30,40 +24,8 @@ case "$1 $2" in
         printf '%s\n' "$*" >> "$DOTM_RELEASE_FIXTURE/release-edits"
         exit ;;
 esac
-[[ $1 == attestation && $2 == verify ]]
-manifest=$3
-shift 3
-args=("$@")
-value() {
-    local key=$1 i
-    for i in "${!args[@]}"; do
-        if [[ ${args[i]} == "$key" ]]; then
-            printf '%s\n' "${args[i+1]}"
-            return
-        fi
-    done
-    printf 'fixture gh: missing option %s\n' "$key" >&2
-    return 1
-}
-sha=$(jq -er .git_sha "$manifest")
-tag=$(jq -er .tag "$manifest")
-ref=refs/tags/$tag
-if [[ $tag == "arch-master-$sha" ]]; then
-    ref=refs/heads/master
-fi
-[[ $(value --source-digest) == "$sha" ]]
-[[ $(value --source-ref) == "$ref" ]]
-[[ $(value --cert-identity) == https://github.com/xingjianxu/dotm/.github/workflows/install-release.yml@refs/heads/master ]]
-[[ $(value --custom-trusted-root) == "$DOTM_RELEASE_FIXTURE/trusted.pem" ]]
-signature=$(mktemp "$DOTM_RELEASE_FIXTURE/signature.XXXXXX")
-trap 'rm -- "$signature"' EXIT
-bundle=$(value --bundle)
-[[ $bundle == *.json || $bundle == *.jsonl ]]
-jq -er .signature "$bundle" | base64 -d > "$signature"
-openssl pkeyutl -verify -rawin -pubin -inkey "$(value --custom-trusted-root)" \
-    -in "$manifest" -sigfile "$signature" >&2
-jq -n --arg id "${DOTM_FIXTURE_SIGNER_ID:-1488475180}" \
-    '[{verificationResult:{signature:{certificate:{sourceRepositoryIdentifier:$id}}}}]'
+printf 'fixture gh: unexpected invocation %s\n' "$*" >&2
+exit 90
 BASH
 
 cat > "$scratch/bin/curl" <<'BASH'
@@ -104,7 +66,7 @@ chmod +x "$scratch/bin/"{gh,curl}
 export PATH=$scratch/bin:$PATH
 
 run_channel() {
-    bash "$channel" "$@" "${trust[@]}"
+    bash "$channel" "$@"
 }
 
 expect_failure() {
@@ -127,12 +89,7 @@ make_index() {
         --arg sha256 "$digest" \
         --arg url "https://github.com/xingjianxu/dotm/releases/download/$tag/dotm-$version-2-x86_64.pkg.tar.zst" \
         '{schema:1,$git_sha,$tag,$version,pkgrel:2,$sha256,$url,arch:"x86_64",capabilities:["bundle-v1"]}' \
-        > "$scratch/manifest.json"
-    openssl pkeyutl -sign -rawin -inkey "$scratch/signing.pem" \
-        -in "$scratch/manifest.json" -out "$scratch/signature"
-    jq -cn --arg signature "$(base64 -w0 "$scratch/signature")" '{$signature}' > "$scratch/bundle.json"
-    jq -n --rawfile manifest "$scratch/manifest.json" --rawfile bundle "$scratch/bundle.json" \
-        '{$manifest,$bundle}' > "$output"
+        > "$output"
 }
 
 git init -q --bare --initial-branch=master "$scratch/remote.git"
@@ -167,14 +124,15 @@ run_channel verify v1.2.3 "$responses/stable.json" --package "$package" |
 expect_failure 'capabilit' resolve latest --require install-v99 --index-out "$scratch/selected.json"
 cmp -- "$scratch/selected.json" "$responses/latest.json"
 
-# A valid signature is insufficient when the attested numeric repository ID differs.
+# Local verification must stay offline and reject legacy envelopes, malformed fields, and digest mismatches.
 : > "$scratch/http.log"
-DOTM_FIXTURE_SIGNER_ID=0 expect_failure 'repository|signer|attestation' \
-    verify stable "$responses/stable.json"
-jq --arg digest "$(printf '%064d' 1)" \
-    '.manifest |= (fromjson | .sha256 = $digest | tojson)' \
-    "$responses/stable.json" > "$scratch/tampered.json"
-expect_failure 'signature|attestation|verification' verify stable "$scratch/tampered.json"
+jq -n --rawfile manifest "$responses/stable.json" '{"manifest":$manifest,"bundle":"{}"}' > "$scratch/legacy-envelope.json"
+expect_failure 'invalid|incompatible' verify stable "$scratch/legacy-envelope.json"
+jq '.sha256 = "not-a-digest"' "$responses/stable.json" > "$scratch/bad-digest.json"
+expect_failure 'invalid|incompatible' verify stable "$scratch/bad-digest.json"
+jq '.url = "https://example.invalid/dotm-1.2.3-2-x86_64.pkg.tar.zst"' "$responses/stable.json" > "$scratch/bad-url.json"
+expect_failure 'invalid|incompatible' verify stable "$scratch/bad-url.json"
+expect_failure 'invalid|incompatible' verify v9.9.9 "$responses/stable.json"
 printf 'changed bytes\n' >> "$package"
 expect_failure 'digest|sha256|checksum' verify stable "$responses/stable.json" --package "$package"
 [[ ! -s $scratch/http.log ]]
@@ -186,18 +144,26 @@ expect_failure 'stable|release|formal|prerelease' resolve stable
 rm -- "$responses/release.json"
 expect_failure 'stable|release|fetch|download|curl' resolve stable
 
-# The newer publish finishes first. Replaying the older validated build later
-# must preserve the exact remote index commit and its selected version.
-run_channel advance-latest "$scratch/remote.git" "$responses/latest.json"
+# Seed the remote index ref with a legacy wrapped manifest and verify advance-latest
+# can fast-forward cleanly to the new flat manifest format.
 index_ref=refs/heads/install-release-index
+jq -n --rawfile manifest "$scratch/older.json" '{"manifest":$manifest,"bundle":"{}"}' > "$scratch/legacy-older.json"
+legacy_blob=$(git --git-dir="$scratch/remote.git" hash-object -w -- "$scratch/legacy-older.json")
+legacy_tree=$(printf '100644 blob %s\tdotm-install-channel.json\n' "$legacy_blob" | git --git-dir="$scratch/remote.git" mktree)
+legacy_commit=$(git --git-dir="$scratch/remote.git" commit-tree "$legacy_tree" -m 'Legacy index fixture')
+git --git-dir="$scratch/remote.git" update-ref "$index_ref" "$legacy_commit"
+
+run_channel advance-latest "$scratch/remote.git" "$responses/latest.json"
 latest_commit=$(git --git-dir="$scratch/remote.git" rev-parse "$index_ref")
+git --git-dir="$scratch/remote.git" merge-base --is-ancestor "$legacy_commit" "$latest_commit"
 git --git-dir="$scratch/remote.git" show "$index_ref:dotm-install-channel.json" > "$scratch/published.json"
 cmp -- "$scratch/published.json" "$responses/latest.json"
+
+# Replaying the older build later must preserve the exact remote index commit.
 run_channel advance-latest "$scratch/remote.git" "$scratch/older.json"
 [[ $(git --git-dir="$scratch/remote.git" rev-parse "$index_ref") == "$latest_commit" ]]
 
 formal_pages=$responses/formal-pages.json
-# The current highest published formal tag is on a later API page.
 cat > "$formal_pages" <<'JSON'
 [
   [

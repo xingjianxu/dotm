@@ -1,6 +1,6 @@
 # Arch 安装包发布渠道
 
-`scripts/release/channel.sh` 提供 Arch Linux x86_64 发行包的解析与校验入口。联网安装在现场预检时解析一次渠道，离线安装在联网生成配对资源时解析一次渠道。这次解析固定所选包的版本、提交、架构、能力、下载地址和摘要。
+`scripts/release/channel.sh` 提供 Arch Linux x86_64 发行包的解析与校验入口。联网安装在现场预检时解析一次渠道，离线安装在联网生成配对资源时解析一次渠道。这次解析固定所选包的版本、提交、架构、能力、下载地址和 SHA-256 摘要。
 
 ## 包内文件
 
@@ -12,17 +12,17 @@ Arch 构建固定使用 `/usr/share/dotm/` 作为资源根。普通 Cargo 开发
 
 ## 渠道
 
-| 选择 | 版本来源 | 签名约束 |
+| 选择 | 版本来源 | 校验约束 |
 | --- | --- | --- |
-| `latest` | `install-release-index` 分支指向的最新通过测试并发布的 `master` 提交。包位于 `arch-master-<完整 Git SHA>` 预发布。 | 源引用是 `refs/heads/master`，清单提交与证书源提交一致。 |
-| `stable` | GitHub 标为最新的正式 Release。发布流水线按 `X.Y.Z` 数值顺序推进该标记。先固定正式标签，再读该标签的索引。 | 源引用是 `refs/tags/<标签>`，清单提交与证书源提交一致。 |
+| `latest` | `install-release-index` 分支指向的最新通过本地检查并发布的 `master` 提交。包位于 `arch-master-<完整 Git SHA>` 预发布。 | `tag` 为 `arch-master-<git_sha>`，`version` 符合 `.r<提交数>.g<前 12 位 SHA>`，`url` 指向对应 Release 资产。 |
+| `stable` | GitHub 标为最新的正式 Release。发布脚本按 `X.Y.Z` 数值顺序推进该标记。先固定正式标签，再读该标签的索引。 | `tag` 为 `v<version>`，`url` 指向对应 Release 资产。 |
 | `vX.Y.Z` | 指定标签的正式 Release。`X`、`Y`、`Z` 是非负整数，采用规范十进制写法。 | 与 `stable` 相同，并要求标签等于指定值。 |
 
-`stable` 和固定标签要求 GitHub Release 存在并已正式发布。缺少正式版、索引、有效认证或所需能力时，解析失败。`latest` 缺失时同样失败。预发布、草稿和源码构建都不参与回退。
+`stable` 和固定标签要求 GitHub Release 存在并已正式发布。缺少正式版、索引、有效字段或所需能力时，解析失败。`latest` 缺失时同样失败。预发布、草稿和源码构建都不参与回退。
 
-## 清单与身份
+## 清单与校验模型
 
-每条渠道返回 `dotm-install-channel.json`。外层 JSON 有 `manifest` 与 `bundle` 两个字符串，分别保存清单及 GitHub Artifact Attestation 的原始字节。对清单验签时保留原始字节。返回给调用者的 JSON 包含以下字段。
+每条渠道返回 `dotm-install-channel.json`，其内容直接为单个平铺的清单 JSON 对象（不再使用外层 `manifest` / `bundle` 包装）。返回给调用者的 JSON 包含以下字段。
 
 | 字段 | 规则 |
 | --- | --- |
@@ -36,36 +36,31 @@ Arch 构建固定使用 `/usr/share/dotm/` 作为资源根。普通 Cargo 开发
 | `arch` | 当前为 `x86_64`。 |
 | `capabilities` | 二进制宣告的能力集合。`bundle-v1` 与 `bundle-v2` 对应配置包读写能力，`install-apply-v1` 对应 chroot 安装接收入口及动作策略，`installed-workspace` 表示支持 `/etc/dotm` 工作区和 `.current` 本机文件布局。`workspace-age-key` 对应工作区 age 密钥和加密配置包。`secret-paths` 表示可接收使用工作区相对密文路径的配置包。`account_sudoers` 表示可接收并应用账号免密授权。`disks_fstab` 表示可接收主机磁盘布局并管理持久挂载配置。 |
 
-发布签名由 GitHub Actions 短期身份与 Sigstore 生成，独立于工作区的 age 密钥。验证器固定发行仓库 `xingjianxu/dotm`、不可变仓库 ID `1488475180`、GitHub 托管运行器、`refs/heads/master` 上的 `.github/workflows/install-release.yml` 签名身份，以及清单规定的来源引用和提交。包字节由已认证清单中的摘要绑定。
+发布链路不依赖 GitHub Actions OIDC 或 Sigstore attestation。校验基于 GitHub HTTPS 传输、仓库与 Release 的写入权限控制、清单字段约束以及包原始字节的 SHA-256 摘要比对。
 
 ## 手工调用与离线验证
 
 ```bash
-scripts/release/channel.sh trusted-root > trusted-root.jsonl
 scripts/release/channel.sh resolve latest --require bundle-v2 \
-  --trusted-root trusted-root.jsonl --index-out dotm-install-channel.json > resolved.json
+  --index-out dotm-install-channel.json > resolved.json
 
 # 下载 resolved.json 中 URL 指向的包到独立预检目录，再校验该文件。
 scripts/release/channel.sh verify latest dotm-install-channel.json \
-  --trusted-root trusted-root.jsonl --require bundle-v2 --package "$package_path"
+  --require bundle-v2 --package "$package_path"
 ```
 
-`resolve` 输出已认证清单。`--require` 可重复，所有要求都需满足。`--index-out` 保存已验证的原始索引，供包摘要复核或离线携带。联网时省略 `--trusted-root` 会用 GitHub CLI 的 TUF 信任链取得 Sigstore 根材料。`verify` 要求显式提供根材料，全程使用本地文件。断网校验正式版时，传入先前解析得到的具体标签可继续要求标签相符。
-
-手工在断网环境校验单个发行包时，先在联网机器上使用可信的 GitHub CLI 刷新信任根，并通过受保护的清单固定其摘要。将受信验签脚本、根材料、原始索引和选定的 Arch 包一同传输。断网环境使用可信的 `github-cli` 和 `jq` 执行上面的 `verify` 命令。原始索引证明保存时所选的包，获取渠道的新版本需要重新联网解析。
+`resolve` 输出校验通过的清单。`--require` 可重复，所有要求都需满足。`--index-out` 保存原始索引，供包摘要复核或离线携带。`verify` 全程使用本地文件，不发起任何网络请求，仅需 `jq`（指定 `--package` 时另需 `sha256sum`）。断网校验正式版时，传入先前解析得到的具体标签可继续要求标签相符。
 
 ## LiveCD 安装
 
-联网安装时，LiveCD 从本轮选定的 Arch pacman 镜像源取得临时 `github-cli` 及其依赖，在运行前核对官方包签名。发布验证器使用临时工具取得 Sigstore 信任根，核对发行索引的发布者和全部所需能力，再核对下载包的 SHA-256。随后将已验证的包交给本地软件事务准备流程。[联网预取](install-resources.md#联网预取)
+联网安装时，LiveCD 直接使用系统自带的 `curl`、`jq` 和 `scripts/release/channel.sh` 解析发行索引，核对清单字段与全部所需能力，再核对下载包的 SHA-256，无需临时下载 `github-cli`。随后将校验通过的包交给本地软件事务准备流程。[联网预取](install-resources.md#联网预取)
 
-生成配对离线资源时，联网发起端完成同样的发布证明、能力和包摘要校验。生成器将通过校验的发行清单和包纳入资源，绑定整个归档和资源清单的 SHA-256 到配对脚本。断网现场凭受信脚本和配对归档校验资源。解包时核对固定摘要、脚本需求和每项文件内容。授权擦除前，使用 LiveCD 的 pacman 和 Arch 信任材料复核官方包签名、清单绑定的 dotm 与 AUR 事务签名、包元数据及空包数据库事务。校验失败即终止安装。[清单、归档与调用](install-resources.md#清单归档与调用)
+生成配对离线资源时，联网发起端完成同样的清单、能力和包摘要校验。生成器将通过校验的发行清单和包纳入资源，绑定整个归档和资源清单的 SHA-256 到配对脚本。断网现场凭受信脚本和配对归档校验资源。解包时核对固定摘要、脚本需求和每项文件内容。授权擦除前，使用 LiveCD 的 pacman 和 Arch 信任材料复核官方包签名、清单绑定的 dotm 与 AUR 事务签名、包元数据及空包数据库事务。校验失败即终止安装。[清单、归档与调用](install-resources.md#清单归档与调用)
 
-## 发布与故障恢复
+## 本地发布与故障恢复
 
-- 公开发行仓库收到 `master` 或正式版标签的 push 时调用 `master` 上的可复用发布工作流。工作流要求来源提交属于 `master` 历史，正式标签须与 Cargo 版本相同。仓库须允许这两个工作流和其中固定版本的操作，并向发布 job 提供可写入 Release 的 `GITHUB_TOKEN`、`attestations: write` 和 OIDC。保留 `master` 作为工作流的唯一同名引用，保护正式标签及 `master`、`install-release-index` 的历史。更新索引分支需要允许工作流创建分支和快进推送。
-- 在 Ruby 3.4.x 环境检查 Rust 工程，以 Arch 非 root 账号和现有 PKGBUILD 构建锁定依赖。签名前在全新 Arch 环境用 `pacman -U` 安装产物，核对 pacman 包版本、`dotm --version` 中的 Cargo 版本及待签清单中的完整 `git_sha`。同时检查资源内容与 pacman 归属、系统组、tmpfiles 路径、文件权限和已初始化的空 SQLite 数据库。`build-arch.sh build SOURCE_REF OUTPUT_DIR` 产出包及待签清单。`build-arch.sh smoke PACKAGE MANIFEST` 从对应的源码检出在一次性 Arch 环境内实际安装、检查并打印证据。
-- 生成认证后先在草稿中放入包和完整索引，再下载并验签包。发布 job 使用可复用工作流所在提交的发布脚本，构建和认证仍绑定触发事件的源提交。重跑复核已经公开的文件，草稿的文件则可重新准备。工作流无法获得签名或发布权限时会停止。已有公开版本保持原字节。正式标签创建前，仓库可启用 GitHub 的不可变 Release 设置来约束后续更改。
-- 所有正式标签共用一个发布队列。GitHub Actions 的 `queue: max` 允许最多 100 个等待任务，超出容量的任务可重新运行。`channel.sh publish-stable TAG` 在队列中的 job 验签草稿资产后执行。它读取 GitHub 的全部公开正式版并逐段比较版本号。首个正式版本或高于所有现有正式版本的草稿公开时设置 GitHub Latest。迟到的较旧标签照常公开，供固定标签下载，现有 Latest 保持原版本。读取失败或正式标签格式不符时，草稿继续保留。正式版发布和 Latest 标记由同一队列控制。
-- `channel.sh advance-latest REMOTE INDEX --trusted-root FILE` 在发布预发行资产之后执行。它读取并认证旧索引，比较两份清单所记载的 Git 提交。候选必须位于 `master` 上并是当前已发布提交的后继。同一提交或更旧的祖先保持原索引，分叉停止。通过独立分支的一次 Git 快进提交原子切换完整索引。并发推送冲突时重新读取并验证当前索引后判断。保留已发布的版本资产，供已经固定下载地址的消费者使用。
-
-GitHub 离线认证协议见[离线验证证明](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline)。
+- 项目不依赖 GitHub Actions。`scripts/release/publish.sh [REF] [--skip-checks] [--dry-run]` 在本地从已推送到 `origin` 的提交执行完整发布流程：默认发布 `refs/heads/master`，正式版传入 `vX.Y.Z`（要求该标签位于 `origin/master` 历史中且与 Cargo 版本一致）。
+- 脚本在独立克隆的临时检出目录先运行 `scripts/check.sh --skip-docs`（Ruby 3.4.x 环境），再在固定摘要的 Arch 容器（`podman` 或 `docker`）内以非 root 账号和现有 `PKGBUILD` 调用 `build-arch.sh build SOURCE_REF OUTPUT_DIR` 构建锁定依赖。随后以容器内 root 在全新无 `dotm` 状态环境中调用 `build-arch.sh smoke PACKAGE MANIFEST`，核对 pacman 包版本、`dotm --version` 中的 Cargo 版本、清单完整 `git_sha`、资源内容与 pacman 归属、系统组、tmpfiles 路径、文件权限和已初始化的空 SQLite 数据库。
+- 校验通过后，将 `manifest.json` 原样作为 `dotm-install-channel.json`：先创建草稿 Release 并上传包和索引，再从 GitHub 回拉两份资产并重新运行 `channel.sh verify` 核对 `git_sha` 与包 SHA-256。重跑时会复核已经公开的文件，草稿则可覆盖重传。
+- 正式版在回拉校验通过后执行 `channel.sh publish-stable TAG`。它读取 GitHub 的全部公开正式版并逐段比较版本号：首个正式版本或高于所有现有正式版本的草稿公开时设置 GitHub Latest；较旧标签照常公开，现有 Latest 保持原版本。
+- `master` 包在公开预发行资产后执行 `channel.sh advance-latest origin INDEX`。它读取并校验旧索引（首次从旧版 `{"manifest", "bundle"}` 外壳切换时自动解包前序 `git_sha`），要求候选位于 `master` 上且是当前已发布提交的后继。同一提交或更旧祖先保持原索引，分叉停止。通过 `install-release-index` 分支的一次 Git 快进提交原子切换索引。并发推送冲突时重新读取并验证当前索引后重试。

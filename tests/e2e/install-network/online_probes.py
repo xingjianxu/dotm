@@ -470,11 +470,9 @@ print(official_class(work, work / "keys", default_mirror=install.get("arch_mirro
                 probes = {args[-1] for args in self.called("curl")}
                 self.assertIn(RELEASE_API, probes)
                 self.assertFalse(any(url.startswith(RELEASE_API + "/releases/") for url in probes))
-                trusted = self.root / "trusted-root.jsonl"
-                trusted.write_text("{}\n")
                 result = subprocess.run(
-                    ["bash", source / "channel.sh", "resolve", selector,
-                     "--trusted-root", trusted], env=self.env, capture_output=True,
+                    ["bash", source / "channel.sh", "resolve", selector],
+                    env=self.env, capture_output=True,
                     text=True, timeout=15,
                 )
                 self.assertEqual(result.returncode, 1, result)

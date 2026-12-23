@@ -99,14 +99,14 @@ scripts/kvm/install-lab.sh down install-uefi
 | --- | --- |
 | `INSTALL_ISO`、`INSTALL_SHA256` | 已有本地 Arch x86_64 安装 ISO 的绝对路径和 SHA-256。可使用预先核验的 ISO，或从现有 Arch 客体用 `archiso` 的 `releng` 配置制作，记录来源、配置和内核版本。UEFI 引导至主机名 `archiso` 的测试 LiveCD，启用 `console=ttyS0,115200n8` 和 `ttyS0` 上的 root 自动登录。介质提供 `jq` 和 Python 3，起始无 dotm、Ruby、age 和 `gh`。 |
 | `DOTM_LIVECD_SSH_CONFIG` | 宿主机可读的 VM-A SSH 配置绝对路径。别名 `admin-a` 使用普通用户并可非交互 `sudo`，以便从本轮 Arch 工具链准备实际安装材料。 |
-| `DOTM_LIVECD_RELEASE_DIR` | 宿主机上的只读发行输入目录，包含 `trusted-root.jsonl`、`verified-index.json`、`verified.json` 和单个匹配的 `dotm-*.pkg.tar.zst`。按下文保存真实 `latest` 认证结果。 |
+| `DOTM_LIVECD_RELEASE_DIR` | 宿主机上的只读发行输入目录，包含 `verified-index.json`、`verified.json` 和单个匹配的 `dotm-*.pkg.tar.zst`。按下文保存真实 `latest` 校验结果。 |
 | `DOTM_LIVECD_PRODUCT_SHA` | 上述发行包对应的完整 Git SHA，应在本地 `origin/master` 的历史上。检出相同的产品源码。若测试或文档另有改动，确认产品源码和构建输入仍与该发行提交一致，并记录验收脚本所在提交或差异。 |
 | `DOTM_LIVECD_KERNEL` | 用于在线场景升级的 Arch `linux-*.pkg.tar.zst` 绝对路径，旁边应有同名追加 `.sig` 的官方包签名。选择比安装镜像源中内核更新且可在同一客体启动的版本。 |
 | `DOTM_ARCH_MIRROR` | 可选。Arch pacman 官方镜像源地址（HTTPS 或本地 `file:///`），未设置时默认使用 TUNA 镜像源 `https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch`。 |
 | `DOTM_ARCH_AUR_CACHE` | `offline` 场景必需。VM-A 内事先准备的 root 专用 `0700` 缓存目录的绝对路径，供构建离线资源。该目录不挂入测试目标。 |
 | `DOTM_LAB_ROOT` | 可选。已存在的绝对数据根，默认为 `/data/dotm`，包含同一套 `images/` 和 `runs/` 结构。数据根使用实际路径，数据根和 `runs/` 均由当前用户拥有。 |
 
-在选定的发行输入目录中，使用 [发布渠道校验入口](../spec/install-release.md#手工调用与离线验证)生成 `trusted-root.jsonl`，用 `resolve latest --index-out` 保存 `verified-index.json`。按解析出的固定 URL 取得软件包，再用 `verify latest` 对照索引、信任根和软件包，传入 `--require install-apply-v1 --require installed-workspace`，将验证输出保存为 `verified.json`。核对 `git_sha` 与 `DOTM_LIVECD_PRODUCT_SHA` 一致，记录包的 SHA-256。同轮准备和目标安装须使用这个提交的构建。如果 `latest` 在运行中切换，记录不匹配并用当前版本的匹配源码和发行材料重新准备。完成环境后运行 [LiveCD 联合验收](acceptance.md#livecd-acceptance)。
+在选定的发行输入目录中，使用 [发布渠道校验入口](../spec/install-release.md#手工调用与离线验证)运行 `resolve latest --index-out` 保存 `verified-index.json`。按解析出的固定 URL 取得软件包，再用 `verify latest` 对照索引和软件包，传入 `--require install-apply-v1 --require installed-workspace`，将验证输出保存为 `verified.json`。核对 `git_sha` 与 `DOTM_LIVECD_PRODUCT_SHA` 一致，记录包的 SHA-256。同轮准备和目标安装须使用这个提交的构建。如果 `latest` 在运行中切换，记录不匹配并用当前版本的匹配源码和发行材料重新准备。完成环境后运行 [LiveCD 联合验收](acceptance.md#livecd-acceptance)。
 
 测试入口为每例派生独立的 VM-B 角色覆盖盘，先确认空白 `DOTM-SYSTEM`、带标记的 `DOTM-DATA` 及要保护的光盘。原生 Arch LiveCD 与 `DOTMINPUT` 分别只读挂接。`DOTMINPUT` 含生成的安装脚本与适用的配对归档、验证脚本、`expected-sha`、`expected-version` 和 `fixtures.sha256`，在线例另附 `kernel/`。断网场景完全省略客体网卡。首次开机前拔除两张光盘，冷启动前后通过 QMP 和客体报告回读设备。`report.json` 的 `real_iso` 应有输入摘要，`simulation` 应为空。`--simulated-system` 只覆盖实验室生命周期和预装系统引导，真实安装仍须用 ISO、生成脚本和配套材料走完写盘与开机。
 
