@@ -75,14 +75,17 @@ def write_text(path, text, mode=0o644):
             pending.unlink(missing_ok=True)
 
 
-def run(argv, *, capture=False, check=True, env=None, input=None):
+def run(argv, *, capture=False, check=True, env=None, input=None, discard_stdout=False):
     merged_env = {**os.environ, "LC_ALL": "C"}
     if env:
         merged_env.update(env)
+    stdout = subprocess.DEVNULL if discard_stdout else sys.stderr
+    if capture:
+        stdout = subprocess.PIPE
     result = subprocess.run(
         [str(item) for item in argv],
         input=input,
-        stdout=subprocess.PIPE if capture else sys.stderr,
+        stdout=stdout,
         stderr=subprocess.PIPE if capture else sys.stderr,
         text=True,
         encoding="utf-8" if capture else None,
@@ -846,11 +849,11 @@ def build_image(args):
         run(["python3", "-I", description / "installer.py", "cleanup-rust",
              resources, root_dir, resource_sha])
 
-        print("安装并校验 systemd-boot 与回退 EFI 引导...", file=sys.stderr)
         run(["python3", "-I", description / "boot.py", "install",
-             root_dir, boot_plan_dir, "--no-variables"])
+             root_dir, boot_plan_dir, "--no-variables"], discard_stdout=True)
         run(["python3", "-I", description / "boot.py", "verify",
-             root_dir, boot_plan_dir, "--no-variables"])
+             root_dir, boot_plan_dir, "--no-variables"], discard_stdout=True)
+        print("systemd-boot 安装完成，EFI 回退引导校验通过", file=sys.stderr)
 
         prepare_repart_copy_sources(root_dir, plan)
         run(["python3", "-I", description / "repository.py", "verify", description, root_dir])
