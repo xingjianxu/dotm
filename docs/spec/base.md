@@ -2,7 +2,7 @@
 
 ## 定位与作用域
 
-内置 feature `base` 为 Arch 主机配置主机名、时区、语言、主账号、Fish 和 SSH 公钥登录。它声明 `scope :user`，每台主机为一个主账号启用一次。用 `default_user` 或 `for_user` 选定该账号。主机级模块按主机合并，Fish 按主机和目标用户合并。主账号的 SSH 授权由用户 DSL 提供。
+内置 feature `base` 为 Arch 主机配置主机名、时区、语言、主账号、Fish 和 SSH 公钥登录，并通过 `system/base` 安装系统监控与管理工具。它声明 `scope :user`，每台主机为一个主账号启用一次。用 `default_user` 或 `for_user` 选定该账号。主机级模块按主机合并，Fish 按主机和目标用户合并。主账号的 SSH 授权由用户 DSL 提供。
 
 在 `hosts/wks-lab.rb` 中调用。示例公钥放在工作区根目录下的 `keys/ssh/xingjian.pub`。
 
@@ -37,7 +37,7 @@ use_feature "builtin/base", hostname: "wks-lab"
 
 升级时将原 feature 的授权公钥参数移到目标账号声明。用主机的账号声明可以在公钥字符串与文件之间切换。
 
-`package:` 和 `extra_config:` 由相应模块提供。已另行提供 Fish 或 OpenSSH 时，可在主机入口对相应模块传 `package: nil`。本 feature 通过 `network/sshd` 声明 OpenSSH 软件包。若以主机的 `network/sshd` 裁决 `extra_config:`，该参数会整体替换安全规则，须把仍需保留的 `PermitRootLogin` 和 `AllowUsers` 一同声明。
+`package:` 和 `extra_config:` 由相应模块提供。用主机入口的 `use_module "system/base", package: %w[lm_sensors smartmontools]` 仅选择温度和磁盘健康工具，或传 `package: nil` 跳过系统工具包声明。已另行提供 Fish 或 OpenSSH 时，可对 `shell/fish` 或 `network/sshd` 传 `package: nil`。若以主机的 `network/sshd` 裁决 `extra_config:`，该参数会整体替换安全规则，须把仍需保留的 `PermitRootLogin` 和 `AllowUsers` 一同声明。
 
 `locales:` 的显式清单必须包含仍需生成的 `LANG`。使用内建的 `C`、`POSIX` 或 `C.UTF-8` 时，显式列出需要生成的其他 locale，或传 `locales: nil`。已有的 `locale: "de_DE.UTF-8"` 调用改用 `lang: "de_DE.UTF-8"`。
 
@@ -57,7 +57,7 @@ use_feature "builtin/base", hostname: "wks-lab"
 | 主账号登录 shell | 由管理员变更 | `as_login_shell: true` 或撤回已登记的切换 | 设为 `/usr/bin/fish`，下次登录时生效。 |
 | Fish 的 `conf.d/50-dotm.fish`、`functions/take.fish` | 主账号，`0600` | Fish 模块默认启用快捷项 | 默认写入 `~/.config/fish`。可在主机入口对 `shell/fish` 传 `shortcuts: false` 关闭默认快捷项。 |
 | `/etc/ssh/sshd_config`、`sshd.service` | 配置文件 `root:root`，`0644` | 启用 feature | 接管服务端主配置、启用并启动服务。主配置变化时触发校验和重载。 |
-| 官方包 `fish`、`openssh` | 由 pacman 管理 | 相应模块的包声明生效 | 按主机补装缺少的软件包。 |
+| 官方包 `fish`、`openssh` 和系统工具包 | 由 pacman 管理 | 相应模块的包声明生效 | 按主机补装缺少的软件包。系统工具沿用 `system/base` 的默认清单。 |
 
 <!-- #endregion resources -->
 

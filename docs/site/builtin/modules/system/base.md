@@ -1,14 +1,14 @@
 # `system/base` {#builtin-system-base}
 
-`system` 管理 Arch 主机的主机名、时区、locale、虚拟控制台、本地名称表和内核设置。可以按主机只启用需要的设置。
+`system/base` 管理 Arch 主机的主机名、时区、locale、虚拟控制台、本地名称表和内核设置，并安装系统监控与管理工具。
 
 <BuiltinMeta
   kind="Module"
   scope="system"
   call='use_module "system/base", ...'
   path="builtin/modules/system/base/module.rb"
-  pkg="无"
-  pkg-source="none"
+  pkg="bind、btop、inetutils、iperf3、lm_sensors、nmap、smartmontools、usbutils、wget"
+  pkg-source="official"
   validate="时区数据、locale、键盘布局、字体和目标内核模块"
   targets="/etc/hostname · /etc/sysctl.d/60-dotm-system.conf · /etc/localtime · /etc/locale.conf · /etc/locale.gen · /etc/vconsole.conf · /etc/hosts · /etc/modules-load.d/60-dotm-system.conf"
 />
@@ -62,6 +62,14 @@ use_module "system/base",
 可以先用 `dotm plan` 检查文件差异、备份和待执行动作，再用 `dotm apply` 部署。[预览与应用](../../../usage.md)
 
 ## 常见场景与协作
+
+### 只安装温度和磁盘健康工具
+
+```ruby
+use_module "system/base", package: %w[lm_sensors smartmontools]
+```
+
+应用后用 `sensors` 查看可用的传感器读数，用 `smartctl --scan` 列出待检查的设备。目标机另行提供所需工具时，可传 `package: nil`。
 
 ### 为单台机器覆盖共享参数或关闭默认 sysctl
 

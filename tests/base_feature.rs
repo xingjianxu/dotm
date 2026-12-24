@@ -149,6 +149,52 @@ use_module "network/sshd", ports: 22, authentication: :public_key,
 }
 
 #[test]
+fn base_and_shell_declare_system_tools_once_and_honor_the_host_package_selection() {
+    let (root, _) = workspace();
+    let root = root.path();
+    let host = format!(
+        "default_user 'xingjian', nopasswd: false, {AUTH}\n{BASE}\nuse_feature 'builtin/shell'"
+    );
+    let shell_and_ssh = [
+        "bat", "eza", "fd", "fish", "fzf", "openssh", "ripgrep", "zoxide",
+    ];
+    for (override_call, system_tools) in [
+        (
+            "",
+            &[
+                "bind",
+                "btop",
+                "inetutils",
+                "iperf3",
+                "lm_sensors",
+                "nmap",
+                "smartmontools",
+                "usbutils",
+                "wget",
+            ][..],
+        ),
+        (
+            "use_module 'system/base', package: 'smartmontools'",
+            &["smartmontools"],
+        ),
+        ("use_module 'system/base', package: nil", &[]),
+    ] {
+        let built = bundle(root, &format!("{host}\n{override_call}"));
+        let mut packages: Vec<_> = built
+            .manifest
+            .declarations
+            .iter()
+            .filter(|item| item.kind == "packages")
+            .flat_map(|item| item.arguments.iter().map(|arg| arg.as_str().unwrap()))
+            .collect();
+        packages.sort_unstable();
+        let mut expected = [shell_and_ssh.as_slice(), system_tools].concat();
+        expected.sort_unstable();
+        assert_eq!(packages, expected, "{override_call}");
+    }
+}
+
+#[test]
 fn customizes_base_resources_and_deduplicates_keys_ports_and_users() {
     let (root, key) = workspace();
     let root = root.path();

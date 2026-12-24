@@ -1,5 +1,7 @@
 scope :system
 
+tools = %w[bind btop inetutils iperf3 lm_sensors nmap smartmontools usbutils wget]
+param :package, merge: :set, default: tools
 param :hostname
 param :sysctl, merge: :by_key, default: {}
 param :timezone
@@ -9,6 +11,12 @@ param :locale_gen
 param :vconsole, merge: :by_key, default: {}
 param :hosts, merge: :by_key, default: {}
 param :kernel_modules
+
+requested = params[:package]
+unless requested.nil?
+  requested.each { |name| validate.enum(name, tools, "package entry") }
+  packages requested
+end
 
 header = "# Managed by dotm (builtin/system/base)"
 

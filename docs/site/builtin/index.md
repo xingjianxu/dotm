@@ -4,9 +4,9 @@ const builtinFeatures = [
     name: 'base',
     link: '/builtin/features/base.html',
     scope: 'user',
-    pkg: 'fish、openssh',
+    pkg: 'fish、openssh、bind、btop、inetutils、iperf3、lm_sensors、nmap、smartmontools、usbutils、wget',
     pkgSource: 'official',
-    summary: '设置主机名、时区和语言，为主账号配置 Fish 与 SSH 公钥登录。',
+    summary: '设置主机名、时区和语言，安装系统工具，为主账号配置 Fish 与 SSH 公钥登录。',
     targets: '/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · ~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/take.fish · /etc/ssh/sshd_config',
   },
   {
@@ -22,7 +22,7 @@ const builtinFeatures = [
     name: 'shell',
     link: '/builtin/features/shell.html',
     scope: 'user',
-    pkg: 'fish、ripgrep、fd、fzf、bat、eza、zoxide、bind、btop、inetutils、iperf3、nmap、usbutils、wget',
+    pkg: 'fish、ripgrep、fd、fzf、bat、eza、zoxide',
     pkgSource: 'official',
     summary: '组合 Fish、ripgrep、fzf 和 zoxide 等命令行工具。',
     targets: '~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/*.fish · ~/.config/fish/completions/*.fish',
@@ -250,9 +250,9 @@ const builtinModules = [
     name: 'system/base',
     link: '/builtin/modules/system/base.html',
     scope: 'system',
-    pkg: '无',
-    pkgSource: 'none',
-    summary: '管理 Arch 主机名、时区、locale、虚拟控制台、本地名称表和内核设置。',
+    pkg: 'bind、btop、inetutils、iperf3、lm_sensors、nmap、smartmontools、usbutils、wget',
+    pkgSource: 'official',
+    summary: '管理 Arch 主机基础设置，安装温度、磁盘健康与系统管理工具。',
     targets: '/etc/hostname · /etc/sysctl.d/60-dotm-system.conf · /etc/localtime · /etc/locale.conf · /etc/locale.gen · /etc/vconsole.conf · /etc/hosts · /etc/modules-load.d/60-dotm-system.conf',
   },
   {
@@ -395,7 +395,7 @@ use_module "network/ssh",
 
 ### 迁移 `system/shell`
 
-原内置模块 `system/shell` 已移除。若同一主机已使用 `builtin/shell` 的默认包清单，可删除旧模块调用，七个工具会由 feature 安装。只需要原工具清单的主机可用 [`packages`](../ruby-api.md#软件包与系统账号) 声明。
+原内置模块 `system/shell` 已移除。原有七个工具由 [`system/base`](./modules/system/base.md) 默认安装，`builtin/base` 也会引用该模块。沿用系统模块默认清单的主机可删除旧调用。只需要原来七个工具的主机可用 [`packages`](../ruby-api.md#软件包与系统账号) 声明。
 
 ```ruby
 packages %w[bind btop inetutils iperf3 nmap usbutils wget]
@@ -403,6 +403,8 @@ packages %w[bind btop inetutils iperf3 nmap usbutils wget]
 
 - 原来通过 `package:` 选择了单个包或部分包时，只在 `packages` 中列出原先选择的包。例如 `packages "bind", "wget"`。
 - 原来传入 `package: nil` 时，删除旧调用即可。移除声明后，已安装的软件包仍保留。
+
+如果旧配置通过 `builtin/shell` 安装这些工具，按 [Shell feature 的迁移说明](./features/shell.md#安全边界、迁移与撤回) 更新。
 
 ## 相关页面
 

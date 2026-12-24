@@ -80,7 +80,7 @@ use_module "system/base", hostname: "arch-lab.example", timezone: "Asia/Shanghai
             .iter()
             .filter(|item| item.module_origin.is_some())
             .collect();
-        assert_eq!(module_resources.len(), 5);
+        assert_eq!(module_resources.len(), 6);
         assert!(module_resources.iter().all(|d| d.target_user.is_none()));
         assert_eq!(
             rendered(ds, "/etc/hostname"),
@@ -143,8 +143,123 @@ fn each_system_setting_is_opt_in_except_default_sysctl() {
         );
         let evaluated = evaluate(root.path(), "lab").unwrap();
         assert!(evaluated.inputs.reusable);
-        assert_eq!(evaluated.declarations.len(), count, "{args}");
+        let settings = evaluated
+            .declarations
+            .iter()
+            .filter(|item| item.kind != "packages")
+            .count();
+        assert_eq!(settings, count, "{args}");
     }
+}
+
+#[test]
+fn system_tools_default_to_official_packages_and_can_be_replaced() {
+    let root = TempDir::new().unwrap();
+    for (options, expected) in [
+        (
+            "",
+            &[
+                "bind",
+                "btop",
+                "inetutils",
+                "iperf3",
+                "lm_sensors",
+                "nmap",
+                "smartmontools",
+                "usbutils",
+                "wget",
+            ][..],
+        ),
+        (", package: 'lm_sensors'", &["lm_sensors"]),
+        (
+            ", package: ['smartmontools', 'btop', 'smartmontools']",
+            &["btop", "smartmontools"],
+        ),
+        (", package: nil", &[]),
+    ] {
+        put(
+            root.path(),
+            "hosts/lab.rb",
+            format!("use_module 'system/base'{options}"),
+        );
+        let evaluated = evaluate(root.path(), "lab").unwrap();
+        assert!(evaluated.inputs.reusable);
+        let mut packages = Vec::new();
+        for item in &evaluated.declarations {
+            assert!(
+                matches!(item.kind.as_str(), "packages" | "file" | "action"),
+                "{item:?}"
+            );
+            if item.kind == "packages" {
+                assert!(item.target_user.is_none());
+                assert_eq!(item.source.path, "builtin/modules/system/base/module.rb");
+                packages.extend(item.arguments.iter().map(|arg| arg.as_str().unwrap()));
+            }
+        }
+        assert_eq!(packages, expected, "{options}");
+    }
+
+    for (value, diagnostic) in [
+        ("[]", "requires a nonempty list"),
+        ("'ripgrep'", "package"),
+        (":btop", "package"),
+    ] {
+        put(
+            root.path(),
+            "hosts/lab.rb",
+            format!("use_module 'system/base', package: {value}"),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err();
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+}
+
+#[test]
+fn system_module_calls_agree_on_equivalent_package_sets() {
+    let root = TempDir::new().unwrap();
+    let path = root.path();
+    put(
+        path,
+        "hosts/lab.rb",
+        "use_feature 'first'\nuse_feature 'second'",
+    );
+
+    let set_packages = |first, second| {
+        for (feature, packages) in [("first", first), ("second", second)] {
+            put(
+                path,
+                &format!("features/{feature}.rb"),
+                format!("use_module 'system/base', package: {packages}"),
+            );
+        }
+    };
+    for (first, second, expected) in [
+        (
+            "['smartmontools', 'lm_sensors', 'smartmontools']",
+            "['lm_sensors', 'smartmontools']",
+            json!(["lm_sensors", "smartmontools"]),
+        ),
+        ("'btop'", "['btop']", json!(["btop"])),
+    ] {
+        set_packages(first, second);
+        let evaluated = evaluate(path, "lab").unwrap();
+        let declarations: Vec<_> = evaluated
+            .declarations
+            .iter()
+            .filter(|item| item.kind == "packages")
+            .collect();
+        let [package] = declarations.as_slice() else {
+            panic!("expected one package declaration, got {declarations:?}");
+        };
+        assert_eq!(json!(package.arguments), expected);
+    }
+
+    set_packages("['btop']", "['btop', 'lm_sensors']");
+    let error = evaluate(path, "lab").unwrap_err();
+    assert!(
+        error.to_string().contains("conflicting parameter :package"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -204,11 +319,12 @@ use_module "system/base", sysctl: {
           "NET.IPV4.CONF.ALL.SEND_REDIRECTS" => nil
         }"#,
     );
+    let withdrawn = evaluate(root.path(), "lab").unwrap();
     assert!(
-        evaluate(root.path(), "lab")
-            .unwrap()
+        withdrawn
             .declarations
-            .is_empty()
+            .iter()
+            .all(|item| item.kind == "packages")
     );
 
     put(
