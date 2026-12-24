@@ -1,0 +1,1 @@
+import{_ as i,o as a,c as e,a2 as t}from"./chunks/framework.DYQmegef.js";const r=JSON.parse('{"title":"安装与部署","description":"","frontmatter":{},"headers":[],"relativePath":"usage.md","filePath":"usage.md"}'),l={name:"usage.md"};function n(h,s,p,d,o,k){return a(),e("div",null,[...s[0]||(s[0]=[t("",106)])])}const F=i(l,[["render",n]]);export{r as __pageData,F as default};
