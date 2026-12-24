@@ -8,6 +8,7 @@ if [[ $# != 1 || ! -f $1/current/ssh_config || ! -f $1/current/runner.pub ]]; th
 fi
 run=$1
 config=$run/current/ssh_config
+base_tools=(bind btop inetutils iperf3 lm_sensors nmap smartmontools usbutils wget)
 out=$(mktemp -d "$run/base-feature.XXXXXXXX")
 printf 'Evidence directory %s\n' "$out"
 
@@ -101,10 +102,17 @@ use_feature "builtin/base", hostname: "dotm-base-lab", uid: 29102, home: "/home/
 RUBY
 build_stage valid
 for role in a b; do
+    record 0 "$role-missing-packages" remote "$role" \
+        "status=0; pacman -T -- ${base_tools[*]} fish openssh sudo || status=\$?; [[ \$status == 0 || \$status == 127 ]]"
     record 0 "$role-plan" dotm_target "$role" plan
     check_digest "$role-plan"
+    jq -e --rawfile missing "$out/$role-missing-packages.stdout" '
+        .hosts[0].packages.official | sort == ($missing | split("\n") | map(select(length > 0)) | sort)
+    ' "$out/$role-plan.stdout" >/dev/null
     record 0 "$role-apply" dotm_target "$role" apply
     check_digest "$role-apply"
+    record 0 "$role-tools" remote "$role" \
+        "pacman -Q -- ${base_tools[*]} && sensors -v && smartctl --version"
     record 0 "$role-effective" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 IFS=: read -r name pass uid gid comment account_home shell < <(getent passwd dotm_base)
@@ -144,6 +152,9 @@ GUEST
     record 0 "$role-before-repeat" snapshot "$role"
     record 0 "$role-repeat" dotm_target "$role" apply
     check_digest "$role-repeat"
+    record 0 "$role-repeat-plan" dotm_target "$role" plan
+    check_digest "$role-repeat-plan"
+    jq -e '.hosts[0].packages.official | length == 0' "$out/$role-repeat-plan.stdout" >/dev/null
     jq -e '
         .hosts[0] | (.changes | length > 0 and all(.[]; .change == "unchanged")) and
         any(.login_shells[]; .name == "dotm_base" and .operation == "unchanged")
@@ -220,6 +231,7 @@ locale-gen
 systemctl reload sshd.service
 pacman -Q dotm fish openssh
 GUEST
+    record 0 "$role-tools-retained" remote "$role" "pacman -Q -- ${base_tools[*]}"
     record 0 "$role-denied-user-restored" remote -l dotm_base_denied "$role" 'id -un'
     grep -Fxq dotm_base_denied "$out/$role-denied-user-restored.stdout"
     record 0 "$role-released-plan" dotm_target "$role" plan

@@ -8,7 +8,7 @@
 
 ## 定位与作用域
 
-`system/base` 管理 Arch 主机的静态主机名、内核参数、时区、locale、虚拟控制台、本地名称表和开机加载的内核模块。固有作用域为 `scope :system`，同一主机的调用合并到一个实例。各项设置可独立声明。目标端使用 Arch 基线的 systemd、coreutils、tzdata、glibc、kbd、kmod 和 util-linux。
+`system/base` 管理 Arch 主机的静态主机名、内核参数、时区、locale、虚拟控制台、本地名称表和开机加载的内核模块，并安装系统监控与管理工具。固有作用域为 `scope :system`，同一主机的调用合并到一个实例。各项设置可独立声明。目标端使用 Arch 基线的 systemd、coreutils、tzdata、glibc、kbd、kmod 和 util-linux。
 
 ```ruby
 use_module "system/base", hostname: "arch-lab",
@@ -23,6 +23,7 @@ use_module "system/base", hostname: "arch-lab",
 <!-- #region params -->
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
+| `package:` | `String \| Array<String> \| nil` | `%w[bind btop inetutils iperf3 lm_sensors nmap smartmontools usbutils wget]` | **set**。用默认清单中的单个包名或非空数组整体替换清单。包名去重后按集合比较并排序，多个调用给出不同集合时可在主机入口裁决。传 `nil` 跳过工具包声明。 |
 | `hostname:` | `String \| nil` | `nil` | 小写 ASCII DNS 名称，总长最多 64 字节，每段最多 63 字节。 |
 | `sysctl:` | `Hash` | 默认含 IPv4 转发与禁用全局重定向 | **by_key**。键用 String 或 Symbol，值用 Integer、布尔值、单行 String 或 `nil`。默认自动补齐 `"net.ipv4.ip_forward" => true` 与 `"net.ipv4.conf.all.send_redirects" => false`。调用方可用等价键显式覆盖或传 `nil` 撤回。 |
 | `timezone:` | `String \| nil` | `nil` | 目标机 zoneinfo 标识，如 `Asia/Shanghai`、`Etc/UTC`。 |
@@ -55,6 +56,7 @@ UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统�
 <!-- #region resources -->
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
+| 官方监控与管理工具包，见 `package:` 默认清单 | 由 pacman 管理 | 已用 `package:` 选中 | 按主机补装缺少的软件包。用 `sensors` 读取温度等传感器数据，用 `smartctl` 检查磁盘健康，用 `btop` 查看实时资源使用情况。工具按需运行。 |
 | `/etc/hostname` | `root:root`，`0644` | `hostname:` | systemd 启动时读取的静态主机名。 |
 | `/etc/sysctl.d/60-dotm-system.conf` | `root:root`，`0644` | 至少有一条有效 sysctl 赋值（含默认项） | 采用已确认的 `60-` 命名例外，符合 [systemd 的本地配置排序建议](https://www.freedesktop.org/software/systemd/man/latest/sysctl.d.html)。默认写入 `net.ipv4.ip_forward = 1` 与 `net.ipv4.conf.all.send_redirects = 0`；排序更晚的文件可覆盖同键。 |
 | `/etc/localtime` | 链接属主 `root:root` | `timezone:` | 链接指向 `/usr/share/zoneinfo/<timezone>`。 |
@@ -68,6 +70,7 @@ UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统�
 ### 校验与生效
 
 <!-- #region validation -->
+- 构建期校验工具包名。应用时由 pacman 安装缺少的包。传感器与磁盘健康读数取决于目标机硬件支持和运行命令的权限。
 - 构建期校验主机名、sysctl 文本及键冲突和时区名称。时区链接发布前，在目标机检查暂存链接指向带有 `TZif` 文件头的普通文件。缺少对应时区数据时，原链接或文件保持原状。
 - 主机名文件内容变化后，`hostnamectl --transient hostname ""` 让 systemd 从静态配置刷新运行中的主机名。若使用 `systemd.hostname=` 内核命令行参数，应同时核对重启后的名称。
 - sysctl drop-in 内容变化后，以 `systemd-sysctl --strict` 按模块声明的键限制加载范围。指向 sysctl 目录的键会在加载前被拒绝。声明 IPv4 转发时也加载另一同义路径的规则。运行时与启动时均遵从 sysctl.d 文件顺序。内核在运行时检查参数和值，失败的动作可重试。检查失败时已写入的配置及其他成功写入的内核值可能保留。
@@ -86,7 +89,7 @@ UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统�
 首次替换未受管的普通文件时，dotm 按需要保存同目录的 `.bak` 备份，必要时追加编号。接管前用 `readlink /etc/localtime` 记录已有链接的目标，并用 `sysctl` 记录计划调整的内核值。
 
 1. 撤回一项时，省略该设置；对于默认的 `net.ipv4.ip_forward` 和 `net.ipv4.conf.all.send_redirects` 或从 feature 继承的单键，须显式传入 `nil` 撤回（或传 `false`/`true` 显式覆盖）。删除项后，如需同步运行时，显式加载其他配置来源的值或恢复之前记录的值。
-2. 撤回整个模块时，移除调用并预览。最后一条声明消失时，按 dotm 的删除候选流程决定保留或删除对应路径。
+2. 撤回工具包声明时，调整 `package:` 清单或传入 `nil`，已安装的包会保留。撤回整个模块时，移除调用并预览。最后一条声明消失时，按 dotm 的删除候选流程决定保留或删除对应路径。
 3. 确认解绑路径后可从实际报告的 `.bak` 恢复普通文件，用接管前记录的链接目标恢复时区。重新加载主机名和所需的内核参数。
 4. 用 `hostnamectl status`、`sysctl` 和 `readlink /etc/localtime` 核对结果。远程调整影响网络的内核参数时，保留一条可用的控制台连接。
 5. 按接管前的属主、属组与权限恢复 locale 生成清单后执行 `locale-gen`，用 `locale -a` 和新登录会话核对。恢复虚拟控制台文件后重启 `systemd-vconsole-setup.service`，在 TTY 核对。恢复 hosts 文件及原属主、属组与权限后用 `getent` 核对。撤回模块清单后，在下次启动核对加载结果，运行中的模块继续由内核管理。

@@ -49,7 +49,7 @@ dotm 能帮你统一管理：
 | [`ai/antigravity`](./builtin/modules/ai/antigravity.md) | 安装 Google Antigravity CLI。 |
 | [`ai/codex`](./builtin/modules/ai/codex.md) | 按目标用户配置 Codex CLI 的访问权限、API key 和 ChatGPT 登录，默认部署多 Agent 角色和协作指令。 |
 | [`ai/pi`](./builtin/modules/ai/pi.md) | 为 Pi 配置 OpenAI 等服务商的 API key、自定义模型及启动设置。 |
-| [`base`](./builtin/features/base.md) | 为 Arch 主机配置主机名、时区和语言，为主账号配置 Fish 与 SSH 公钥登录。 |
+| [`base`](./builtin/features/base.md) | 配置 Arch 主机基础设置和系统工具，为主账号配置 Fish 与 SSH 公钥登录。 |
 | [`dev`](./builtin/features/dev.md) | 准备 Rust 和 JS 工具链，在同一处配置 Git 与 GitHub CLI。 |
 | [`dev/gh`](./builtin/modules/dev/gh.md) | 安装 GitHub CLI 并为目标用户部署登录令牌。 |
 | [`dev/git`](./builtin/modules/dev/git.md) | 安装 Git 并管理用户的全局配置和 HTTPS 凭据。 |
@@ -71,9 +71,9 @@ dotm 能帮你统一管理：
 | [`network/sshd`](./builtin/modules/network/sshd.md) | 管理整机 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 证书认证与安全重载。 |
 | [`network/xray`](./builtin/modules/network/xray.md) | 部署 VLESS + TCP + Reality 服务端、代理客户端或 TPROXY 网关，含 `age` 凭据与脱敏校验。 |
 | [`package-manager/arch`](./builtin/modules/package-manager/arch.md) | 管理 Arch 主机上的 pacman 和 paru 系统配置。 |
-| [`shell`](./builtin/features/shell.md) | 为目标用户组合 Fish、搜索与目录跳转工具，以及 bind、btop 等系统工具。 |
+| [`shell`](./builtin/features/shell.md) | 为目标用户组合 Fish、文本搜索、文件浏览和目录跳转工具。 |
 | [`shell/fish`](./builtin/modules/shell/fish.md) | 管理用户的 Fish 启动环境、交互快捷命令、函数和命令补全。 |
-| [`system/base`](./builtin/modules/system/base.md) | 管理主机名、时区、locale、虚拟控制台、本地名称表和内核设置。 |
+| [`system/base`](./builtin/modules/system/base.md) | 管理主机基础设置，安装温度、磁盘健康与系统管理工具。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | 管理 `/etc/sudoers.d/50-<dropin>` 授权规则与默认项，落盘前由 `visudo -cf` 校验。 |
 | [`system/users`](./builtin/modules/system/users.md) | 创建和管理本地账号、SSH 密钥、附加组、登录 shell、linger、免密 sudo 与密码哈希。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | 管理系统日志的持久化、容量上限和保留期。 |

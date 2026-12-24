@@ -94,7 +94,7 @@ python "$codex_probe" seed c2 | record 0 seed-codex "$initiator_dotm" secret enc
 cat > "$work/manifest.rb" <<'RUBY'
 default_user "c2alice"
 account "c2alice"
-use_module "system/base", hostname: "c2-install-lab",
+use_module "system/base", package: nil, hostname: "c2-install-lab",
   locale: {lang: "en_NZ.UTF-8"}, locale_gen: "en_NZ.UTF-8",
   sysctl: {"net.ipv4.ip_unprivileged_port_start" => 18000}
 use_module "network/networkmanager", connections: {

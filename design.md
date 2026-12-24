@@ -20,7 +20,7 @@
 | `ai/antigravity` 内置模块 | [Antigravity CLI 安装](docs/spec/ai/antigravity.md) |
 | `ai/codex` 内置模块 | [Codex CLI 用户配置、认证与多 Agent 协作](docs/spec/ai/codex.md) |
 | `ai/pi` 内置模块 | [Pi 多服务商配置与认证](docs/spec/ai/pi.md) |
-| `base` 内置 feature | [主机基础配置与公钥登录](docs/spec/base.md) |
+| `base` 内置 feature | [主机基础配置、系统工具与公钥登录](docs/spec/base.md) |
 | `dev` 内置 feature | [开发工具组合](docs/spec/dev.md) |
 | `dev/gh` 内置模块 | [GitHub CLI 登录与配置](docs/spec/dev/gh.md) |
 | `dev/git` 内置模块 | [Git 用户配置](docs/spec/dev/git.md) |
@@ -44,7 +44,7 @@
 | `package-manager/arch` 内置模块 | [Arch pacman 与 paru 配置](docs/spec/package-manager/arch.md) |
 | `shell` 内置 feature | [Fish 与命令行工具组合](docs/spec/shell.md) |
 | `shell/fish` 内置模块 | [Fish 用户启动配置、函数与补全](docs/spec/shell/fish.md) |
-| `system/base` 内置模块 | [主机名、时区、locale、虚拟控制台、本地名称表和内核设置](docs/spec/system/base.md) |
+| `system/base` 内置模块 | [主机基础设置、监控和管理工具](docs/spec/system/base.md) |
 | `system/sudo` 内置模块 | [Sudo 授权规则](docs/spec/system/sudo.md) |
 | `system/users` 内置模块 | [本地账号、附加组、登录 shell 与密码状态](docs/spec/system/users.md) |
 | `systemd/journald` 内置模块 | [系统日志存储、容量与保留期](docs/spec/systemd/journald.md) |

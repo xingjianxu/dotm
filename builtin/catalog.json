@@ -198,8 +198,8 @@
       "kind": "feature",
       "name": "base",
       "scope": "user",
-      "summary": "设置主机名、时区和语言，为主账号配置 Fish 与 SSH 公钥登录。",
-      "packages": "fish、openssh",
+      "summary": "设置主机名、时区和语言，安装系统工具，为主账号配置 Fish 与 SSH 公钥登录。",
+      "packages": "fish、openssh、bind、btop、inetutils、iperf3、lm_sensors、nmap、smartmontools、usbutils、wget",
       "package_source": "official",
       "targets": [
         "/etc/hostname",
@@ -2755,7 +2755,7 @@
       "name": "shell",
       "scope": "user",
       "summary": "组合 Fish、ripgrep、fzf 和 zoxide 等命令行工具。",
-      "packages": "fish、ripgrep、fd、fzf、bat、eza、zoxide、bind、btop、inetutils、iperf3、nmap、usbutils、wget",
+      "packages": "fish、ripgrep、fd、fzf、bat、eza、zoxide",
       "package_source": "official",
       "targets": [
         "~/.config/fish/conf.d/50-dotm.fish",
@@ -2964,9 +2964,9 @@
       "kind": "module",
       "name": "system/base",
       "scope": "system",
-      "summary": "管理 Arch 主机名、时区、locale、虚拟控制台、本地名称表和内核设置。",
-      "packages": "无",
-      "package_source": "none",
+      "summary": "管理 Arch 主机基础设置，安装温度、磁盘健康与系统管理工具。",
+      "packages": "bind、btop、inetutils、iperf3、lm_sensors、nmap、smartmontools、usbutils、wget",
+      "package_source": "official",
       "targets": [
         "/etc/hostname",
         "/etc/sysctl.d/60-dotm-system.conf",
@@ -2981,6 +2981,15 @@
       "outputs": [],
       "dependencies": [],
       "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": null,
+          "default_expr": "tools",
+          "values": null,
+          "values_expr": null,
+          "merge": "set"
+        },
         {
           "name": "hostname",
           "required": false,

@@ -227,9 +227,9 @@ use_feature "git", email: "alice@example.org", signing: true
 
 | 内置 feature | 作用域与参数 |
 | --- | --- |
-| [`base`](./builtin/features/base.md) | `scope :user`。组合主机设置、主账号、Fish 和 SSH 公钥登录。必填 `hostname:`，主账号须通过用户 DSL 声明非空授权。 |
+| [`base`](./builtin/features/base.md) | `scope :user`。组合主机设置与系统工具、主账号、Fish 和 SSH 公钥登录。必填 `hostname:`，主账号须通过用户 DSL 声明非空授权。 |
 | [`dev`](./builtin/features/dev.md) | `scope :user`。用 `git:`、`gh:`、`js:`、`rust:` 转发模块选项，`package:` 选择附加工具。 |
-| [`shell`](./builtin/features/shell.md) | `scope :user`。组合 Fish 和命令行工具，默认包含 bind、btop 等系统工具，可自选包或保留当前登录 shell。 |
+| [`shell`](./builtin/features/shell.md) | `scope :user`。组合 Fish、文本搜索、文件浏览和目录跳转工具，可自选包或保留当前登录 shell。 |
 
 | 内置模块 | 作用域与参数 |
 | --- | --- |
@@ -257,7 +257,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/xray`](./builtin/modules/network/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
 | [`package-manager/arch`](./builtin/modules/package-manager/arch.md) | `scope :system`。管理 `/etc/pacman.conf` 与 `/etc/paru.conf`，可指定官方仓库共用镜像。默认先配置 Arch Linux CN 仓库，再通过 pacman 补装 `paru`。 |
 | [`shell/fish`](./builtin/modules/shell/fish.md) | `scope :user`。配置 Fish 的交互工具、环境、PATH、函数、补全及登录 shell。 |
-| [`system/base`](./builtin/modules/system/base.md) | `scope :system`。管理主机名、sysctl、时区、locale、虚拟控制台、静态名称表和开机内核模块。`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
+| [`system/base`](./builtin/modules/system/base.md) | `scope :system`。管理主机基础设置与系统监控和管理工具。`package:` 选择工具包，`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
 | [`system/users`](./builtin/modules/system/users.md) | `scope :system`。`users:` 按用户名合并，主机可覆盖或撤回继承条目。管理本地账号、SSH 密钥、附加组、登录 shell、密码状态、免密 sudo 与 linger。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | `scope :system`。管理 `storage:`、持久与运行时容量上限及保留期。受控 `extra_config:` 追加到 journald 片段。 |

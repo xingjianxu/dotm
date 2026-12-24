@@ -56,7 +56,7 @@ bundle_for() {
     python - "$@" > hosts/lab.rb <<'PY'
 import json
 import sys
-print('use_module "system/base", kernel_modules: ' + json.dumps(sys.argv[1:]))
+print('use_module "system/base", package: nil, kernel_modules: ' + json.dumps(sys.argv[1:]))
 PY
     record 0 "$label-build" "$initiator_dotm" build --json --host lab
     read_build_info built "$work/$label-build.json"

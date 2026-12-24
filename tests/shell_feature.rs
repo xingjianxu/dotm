@@ -38,23 +38,7 @@ fn builtin_shell_uses_fish_module_for_the_login_shell_and_interactive_setup() {
         .collect();
     assert_eq!(
         packages,
-        [
-            "bat",
-            "bind",
-            "btop",
-            "eza",
-            "fd",
-            "fish",
-            "fzf",
-            "inetutils",
-            "iperf3",
-            "nmap",
-            "ripgrep",
-            "usbutils",
-            "wget",
-            "zoxide",
-        ]
-        .into()
+        ["bat", "eza", "fd", "fish", "fzf", "ripgrep", "zoxide"].into()
     );
     for item in evaluation.declarations.iter().filter(|item| {
         matches!(item.kind.as_str(), "login_shell" | "file") || item.arguments == [json!("fish")]
@@ -179,6 +163,7 @@ fn builtin_shell_rejects_invalid_options() {
     let root = new();
     for (args, diagnostic) in [
         (", package: 'not-a-tool'", "package"),
+        (", package: 'bind'", "package"),
         (", package: []", "must not be empty"),
         (", login_shell: false", "login_shell"),
         (", fish: {login_shell: nil}", "fish[:login_shell]"),
