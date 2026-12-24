@@ -2,8 +2,9 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, Subcommand};
-use dotm::secrets::workspace::{self, SecretItem, SecretWrite};
+use dotm::secrets::workspace::{self, SecretWrite};
 use dotm::secrets::{self, management};
 use serde_json::json;
 
@@ -18,9 +19,9 @@ pub(super) enum SecretCommand {
     Key(KeyCommand),
     /// 加密文件或标准输入
     Encrypt {
-        /// 工作区相对的 .age 密文路径
-        #[arg(value_name = "PATH", value_parser = secret_item)]
-        path: SecretItem,
+        /// 本机 .age 密文路径（相对路径以当前目录为基准）
+        #[arg(value_name = "PATH", value_parser = ciphertext_path())]
+        path: PathBuf,
         /// 从指定文件读取敏感内容
         #[arg(long, value_name = "PATH", value_parser = path_without_dash())]
         from_file: Option<PathBuf>,
@@ -29,9 +30,9 @@ pub(super) enum SecretCommand {
     Decrypt(DecryptArgs),
     /// 交互式创建或编辑敏感配置项
     Edit {
-        /// 工作区相对的 .age 密文路径
-        #[arg(value_name = "PATH", value_parser = secret_item)]
-        path: SecretItem,
+        /// 本机 .age 密文路径（相对路径以当前目录为基准）
+        #[arg(value_name = "PATH", value_parser = ciphertext_path())]
+        path: PathBuf,
         /// 指定 age 私钥文件（默认 /etc/dotm/.current/age.txt）
         #[arg(short, long, value_name = "PATH", value_parser = path_without_dash())]
         identity: Option<PathBuf>,
@@ -97,15 +98,14 @@ fn decrypt(options: &DecryptArgs) -> io::Result<u8> {
     Ok(0)
 }
 
-fn secret_item(path: &str) -> Result<SecretItem, &'static str> {
-    let item = SecretItem {
-        name: path.strip_prefix("./").unwrap_or(path).to_owned(),
-    };
-    if item.valid() {
-        Ok(item)
-    } else {
-        Err("敏感配置项须为工作区相对的 .age 路径")
-    }
+fn ciphertext_path() -> impl TypedValueParser<Value = PathBuf> {
+    PathBufValueParser::new().try_map(|path| {
+        if workspace::valid_ciphertext_operand(&path) {
+            Ok(path)
+        } else {
+            Err("需要以 .age 结尾的本机密文文件路径")
+        }
+    })
 }
 
 #[derive(Subcommand)]

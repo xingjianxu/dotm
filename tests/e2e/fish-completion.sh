@@ -409,6 +409,12 @@ printf 'repo = "%s"\n' "$fallback" > "$XDG_CONFIG_HOME/dotm/config.toml"
 cd "$workspace/subdir"
 expect_candidates 'dotm build --host ' -dash lab lab-link lab-nested 'lab spaced'
 expect_candidates 'dotm installer script --host ' lab lab-link lab-nested
+touch local.age
+require_candidate 'dotm secret encrypt loc' local.age
+reject_candidate 'dotm secret encrypt cre' credentials/
+require_candidate 'dotm secret edit ../credentials/nested/to' ../credentials/nested/token.age
+require_candidate "dotm secret encrypt $workspace/credentials/nested/to" "$workspace/credentials/nested/token.age"
+require_candidate "dotm -C $fallback secret edit loc" local.age
 cd "$scratch/outside"
 expect_candidates 'dotm build --host ' other
 expect_candidates 'dotm plan --host ' other
