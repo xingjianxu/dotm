@@ -96,6 +96,7 @@ diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 record 0 declaration on_a 'cat > hosts/lab.rb' <<'RUBY'
 default_user "dotm_base"
 use_feature "builtin/base", hostname: "dotm-base-lab", uid: 29102, home: "/home/dotm_base_home",
+  lang: "de_DE.UTF-8", locales: %w[en_US.UTF-8 de_DE.UTF-8],
   authorized_keys_files: "keys/login.pub", ssh_extra_users: %w[dotm-deploy runner labadmin]
 RUBY
 build_stage valid
@@ -114,8 +115,10 @@ grep -Fx dotm-base-lab /etc/hostname
 [[ $(hostnamectl --static hostname) == dotm-base-lab ]]
 [[ $(readlink /etc/localtime) == /usr/share/zoneinfo/Asia/Shanghai ]]
 [[ $(timedatectl show -p Timezone --value) == Asia/Shanghai ]]
-grep -Fx 'LANG=en_US.UTF-8' /etc/locale.conf
+grep -Fx 'LANG=de_DE.UTF-8' /etc/locale.conf
+grep -Fx 'de_DE.UTF-8 UTF-8' /etc/locale.gen
 grep -Fx 'en_US.UTF-8 UTF-8' /etc/locale.gen
+locale -a | grep -Fxi de_DE.utf8
 locale -a | grep -Fxi en_US.utf8
 [[ $(stat -c '%a:%U' "$account_home/.ssh") == 700:dotm_base ]]
 [[ $(stat -c '%a:%U' "$account_home/.ssh/authorized_keys") == 600:dotm_base ]]

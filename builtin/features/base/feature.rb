@@ -2,7 +2,8 @@ scope :user
 
 param :hostname, required: true
 param :timezone, default: "Asia/Shanghai"
-param :locale, default: "en_US.UTF-8"
+param :lang, default: "en_US.UTF-8"
+param :locales
 param :uid, default: 1000
 param :home, default: "/home/#{target_user}"
 param :groups, default: %w[wheel dotm]
@@ -15,7 +16,7 @@ param :ssh_extra_users, default: %w[dotm-deploy]
 user = validate.unix_name(target_user, "base feature target user")
 raise "base feature cannot use root as its target user" if user == "root"
 
-[:hostname, :timezone, :locale, :home].each do |name|
+[:hostname, :timezone, :lang, :home].each do |name|
   raise "#{name} must be a string" unless String === params[name]
 end
 authorization = params.slice(:authorized_keys, :authorized_keys_files).compact
@@ -31,11 +32,13 @@ extra_users = validate.list(params[:ssh_extra_users], "ssh_extra_users", allow_s
 end
 allowed_users = [user, *extra_users].uniq
 
+locale_gen = param_provided?(:locales) ? params[:locales] : params[:lang]
+
 use_module "system/base",
            hostname: params[:hostname],
            timezone: params[:timezone],
-           locale: { lang: params[:locale] },
-           locale_gen: params[:locale]
+           locale: { lang: params[:lang] },
+           locale_gen: locale_gen
 use_module "system/users", users: { user => params.slice(:uid, :home, :groups) }
 use_module "shell/fish", as_login_shell: params[:as_login_shell]
 use_module "network/ssh", **authorization

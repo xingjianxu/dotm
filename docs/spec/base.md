@@ -24,7 +24,8 @@ use_feature "builtin/base",
 | --- | --- | --- | --- |
 | `hostname:` | `String` | **必填** | 小写 ASCII DNS 名称，总长最多 64 字节，每段最多 63 字节。 |
 | `timezone:` | `String` | `"Asia/Shanghai"` | 目标机的 zoneinfo 名称。 |
-| `locale:` | `String` | `"en_US.UTF-8"` | glibc 生成的 UTF-8 locale，同时用于 `LANG` 和完整生成清单。 |
+| `lang:` | `String` | `"en_US.UTF-8"` | 写入 `/etc/locale.conf` 的 `LANG`。 |
+| `locales:` | `String \| Array<String> \| nil` | 生成 `lang:` 指定的单项 | 接管 `/etc/locale.gen` 的完整 UTF-8 生成清单。非空列表去重并排序，显式传 `nil` 撤回生成清单的声明。 |
 | `uid:` | `Integer \| nil` | `1000` | 主账号 UID。传 `nil` 由系统分配或保留现值。 |
 | `home:` | `String` | `"/home/#{target_user}"` | 主账号家目录。接受规范绝对路径。 |
 | `groups:` | `String \| Array<String> \| nil` | `%w[wheel dotm]` | 追加一个或多个本地附加组，保留其他组。传 `nil` 省略附加组声明。 |
@@ -36,11 +37,13 @@ use_feature "builtin/base",
 
 禁止将 `root` 用作主账号。SSH 仅使用公钥认证，生成 `PermitRootLogin no`，主账号和额外放行账号共同形成 `AllowUsers`。额外放行只修改登录名单。额外账号及其公钥由调用方配置。主账号必须提供 `authorized_keys:` 或 `authorized_keys_files:`，两者都有非 `nil` 值时构建报错。
 
-需要用同一个模块配置更多选项时，在主机入口直接调用该模块。多个 feature 为同一个模块给出不同值时，也可在主机入口裁决。用 `system/users` 裁决主账号时，使用相同用户名的 String 键并提供完整账号条目。用 `system/base` 增加其他生成型 locale 时，同时调整 `locale_gen:` 清单。
+需要用同一个模块配置更多选项时，在主机入口直接调用该模块。多个 feature 为同一个模块给出不同值时，也可在主机入口裁决。用 `system/users` 裁决主账号时，使用相同用户名的 String 键并提供完整账号条目。在主机入口可用 `system/base` 的 `locale:` 设置 `LC_TIME` 或 `LC_MESSAGES`。如果这些设置引用了其他生成型 locale，也要在 feature 的 `locales:` 或主机模块声明的 `locale_gen:` 中列出。
 
 主机改用另一种公钥来源时，可在同一条 `network/ssh` 调用中把继承的参数设为 `nil`，并给另一参数传值。
 
 `package:` 和 `extra_config:` 由相应模块提供。已另行提供 Fish 或 OpenSSH 时，可在主机入口对相应模块传 `package: nil`。OpenSSH 的两个模块各有包声明，跳过该包时两处均须指定。若以主机的 `network/sshd` 裁决 `extra_config:`，该参数会整体替换安全规则，须把仍需保留的 `PermitRootLogin` 和 `AllowUsers` 一同声明。
+
+`locales:` 的显式清单必须包含仍需生成的 `LANG`。使用内建的 `C`、`POSIX` 或 `C.UTF-8` 时，显式列出需要生成的其他 locale，或传 `locales: nil`。已有的 `locale: "de_DE.UTF-8"` 调用改用 `lang: "de_DE.UTF-8"`。
 
 <!-- #endregion params -->
 

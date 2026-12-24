@@ -255,10 +255,19 @@
           "merge": null
         },
         {
-          "name": "locale",
+          "name": "lang",
           "required": false,
           "default": "en_US.UTF-8",
           "default_expr": "\"en_US.UTF-8\"",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "locales",
+          "required": false,
+          "default": null,
+          "default_expr": null,
           "values": null,
           "values_expr": null,
           "merge": null
