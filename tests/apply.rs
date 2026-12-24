@@ -371,12 +371,16 @@ fn a_restore_triggers_only_a_watch_that_is_still_declared() {
         .unwrap()
         .name;
     fs::write(&path, b"original").unwrap();
-    let command = format!("cat '{}' >> '{}'", path.display(), log.display());
+    let command = format!(
+        "IFS= read -r data < '{}' || :; printf '%s' \"$data\" >> '{}'",
+        path.display(),
+        log.display(),
+    );
     let current_watch = format!(
         "for_user({user:?}) {{ action 'read', watch: {path:?}, command: ['/bin/sh', '-ec', {command:?}] }}"
     );
     let removed_watch = format!(
-        "for_user({user:?}) {{ action 'removed', watch: {path:?}, command: ['/bin/true'] }}"
+        "for_user({user:?}) {{ action 'removed', watch: {path:?}, command: ['/bin/sh', '-ec', 'true'] }}"
     );
     let take_over = fixture.package(format!(
         "file {path:?}, content: 'managed'\n{current_watch}\n{removed_watch}"
