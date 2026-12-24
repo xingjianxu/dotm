@@ -7,13 +7,11 @@
   scope="system"
   call='use_module "systemd/timesyncd", ...'
   path="builtin/modules/systemd/timesyncd/module.rb"
-  pkg="Arch systemd 基线"
+  pkg="无"
   pkg-source="none"
   targets="/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf"
 />
 
-> [!NOTE]
-> 用 `use_module "systemd/timesyncd"` 启用内置模块。用 `use_module "@/systemd/timesyncd"` 引用工作区里的同名模块。
 
 ## 快速示例
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { withBase } from 'vitepress'
 
 const props = withDefaults(
   defineProps<{
@@ -9,6 +10,7 @@ const props = withDefaults(
     path: string
     pkg: string
     pkgSource?: 'official' | 'aur' | 'archlinuxcn' | 'none'
+    modules?: string[]
     validate?: string
     targets: string
   }>(),
@@ -32,6 +34,7 @@ const pkgSourceLabel = computed(() => {
 })
 const hasPreWriteValidate = computed(() => Boolean(props.validate))
 const validateLabel = computed(() => props.validate ?? '构建期校验')
+const moduleHref = (module: string) => withBase(`/builtin/modules/${module}.html`)
 </script>
 
 <template>
@@ -76,6 +79,14 @@ const validateLabel = computed(() => props.validate ?? '构建期校验')
         <dd>
           <code>{{ pkg }}</code>
           <span v-if="pkgSource !== 'none'" class="dotm-meta-sub">可传 package: nil 跳过</span>
+        </dd>
+      </div>
+      <div v-if="modules?.length" class="dotm-meta-item">
+        <dt>调用的内置 module</dt>
+        <dd>
+          <code v-for="(module, index) in modules" :key="module">
+            <a :href="moduleHref(module)">{{ module }}</a><span v-if="index < modules.length - 1">、</span>
+          </code>
         </dd>
       </div>
       <div class="dotm-meta-item">

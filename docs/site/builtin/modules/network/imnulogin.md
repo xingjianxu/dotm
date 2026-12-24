@@ -13,8 +13,6 @@
   targets="/etc/imnulogin/credentials · /etc/imnulogin/site.json · /usr/local/lib/imnulogin/login.py · /usr/local/bin/imnulogin · /etc/polkit-1/rules.d/50-imnulogin.rules · /etc/systemd/system/imnulogin.service · /etc/systemd/system/imnulogin.timer"
 />
 
-> [!NOTE]
-> 用 `use_module "network/imnulogin"` 引用内置模块。工作区的同名模块用 `use_module "@/network/imnulogin"` 引用。
 
 ## 快速示例
 

@@ -13,8 +13,6 @@
   targets="~/.pi/agent/models.json · ~/.pi/agent/settings.json"
 />
 
-> [!NOTE]
-> 用 `use_module "ai/pi"` 启用内置模块。工作区同名模块用 `use_module "@/ai/pi"` 引用。
 
 ## 快速示例
 

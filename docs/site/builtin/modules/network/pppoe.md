@@ -13,8 +13,6 @@
   targets="/etc/ppp/peers/<name> · /etc/systemd/system/ppp@<name>.service.d/50-dotm-pppoe.conf · /etc/ppp/ip-{up,down}.d/50-dotm-<name>-dns.sh（可选）"
 />
 
-> [!NOTE]
-> 用 `use_module "network/pppoe"` 引用内置模块。工作区同名模块用 `use_module "@/network/pppoe"` 引用。
 
 ## 快速示例
 

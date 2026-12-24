@@ -9,12 +9,10 @@
   path="builtin/features/base/feature.rb"
   pkg="fish、openssh"
   pkg-source="official"
+  :modules="['network/ssh', 'network/sshd', 'shell/fish', 'system/base', 'system/users']"
   validate="sshd -t · zoneinfo 与 glibc locale 校验"
   targets="/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · ~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/take.fish · ~/.ssh/authorized_keys · /etc/ssh/sshd_config"
 />
-
-> [!NOTE]
-> 用 `use_feature "builtin/base"` 显式引用内置 feature。
 
 ## 快速示例
 

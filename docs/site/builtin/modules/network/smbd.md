@@ -7,14 +7,12 @@
   scope="system"
   call='use_module "network/smbd", ...'
   path="builtin/modules/network/smbd/module.rb"
-  pkg="samba，启用 WSD 时另装 wsdd"
+  pkg="samba"
   pkg-source="official"
   validate="testparm -s"
   targets="/etc/samba/smb.conf · /etc/conf.d/wsdd"
 />
 
-> [!NOTE]
-> 用 `use_module "network/smbd"` 启用内置模块。用 `use_module "@/network/smbd"` 引用工作区里的同名模块。
 
 ## 快速示例
 

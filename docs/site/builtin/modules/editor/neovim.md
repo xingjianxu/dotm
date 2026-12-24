@@ -13,8 +13,6 @@
   targets="/usr/local/bin/vi · /usr/local/bin/vim"
 />
 
-> [!NOTE]
-> 工作区同名模块用 `use_module "@/editor/neovim"` 引用。
 
 ## 快速示例
 

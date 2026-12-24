@@ -7,14 +7,12 @@
   scope="system"
   call='use_module "system/users", users: { ... }'
   path="builtin/modules/system/users/module.rb"
-  pkg="Arch 系统基线"
+  pkg="无"
   pkg-source="none"
   validate="本地账号库、组存在性、UID 冲突与 crypt 哈希"
   targets="无"
 />
 
-> [!NOTE]
-> 用 `use_module "system/users"` 启用内置模块。工作区同名模块用 `use_module "@/system/users"` 引用。
 
 ## 快速示例
 

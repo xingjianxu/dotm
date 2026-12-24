@@ -13,8 +13,6 @@
   targets="/etc/dnsmasq.conf"
 />
 
-> [!NOTE]
-> `use_module "network/dnsmasq"` 引用内置模块。工作区同名模块用 `use_module "@/network/dnsmasq"` 引用。
 
 ## 快速示例
 

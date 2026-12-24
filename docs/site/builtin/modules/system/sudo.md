@@ -13,8 +13,6 @@
   targets="/etc/sudoers.d/50-<dropin>"
 />
 
-> [!NOTE]
-> 用 `use_module "system/sudo"` 启用内置模块。用 `use_module "@/system/sudo"` 引用工作区里的同名模块。
 
 ## 快速示例
 

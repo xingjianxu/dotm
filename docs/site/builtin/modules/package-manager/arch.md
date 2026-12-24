@@ -13,8 +13,6 @@
   targets="/etc/pacman.conf · /etc/paru.conf"
 />
 
-> [!NOTE]
-> 用 `use_module "@/package-manager/arch"` 引用工作区里的同名模块。
 
 ## 快速示例
 

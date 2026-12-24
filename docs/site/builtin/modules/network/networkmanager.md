@@ -13,8 +13,6 @@
   targets="/etc/NetworkManager/system-connections/50-dotm-<name>.nmconnection · /etc/NetworkManager/conf.d/50-dotm-static-dns.conf · /etc/resolv.conf"
 />
 
-> [!NOTE]
-> 用 `use_module "network/networkmanager"` 引用内置模块。用 `use_module "@/network/networkmanager"` 引用工作区的同名模块。
 
 ## 快速示例
 

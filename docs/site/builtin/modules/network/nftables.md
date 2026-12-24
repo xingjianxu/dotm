@@ -13,8 +13,6 @@
   targets="/etc/nftables.conf · /etc/systemd/system/nftables.service.d/50-dotm-config.conf · /etc/nftables.d/50-dotm.nft"
 />
 
-> [!NOTE]
-> 用 `use_module "network/nftables"` 引用内置模块。工作区同名模块通过 `use_module "@/network/nftables"` 引用。
 
 ## 快速示例
 

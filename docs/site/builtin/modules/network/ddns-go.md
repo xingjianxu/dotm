@@ -13,8 +13,6 @@
   targets="/etc/ddns-go/config.yml"
 />
 
-> [!NOTE]
-> 用 `use_module "network/ddns-go"` 引用内置模块。工作区的同名模块用 `use_module "@/network/ddns-go"` 引用。
 
 ## 快速示例
 

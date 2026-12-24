@@ -13,8 +13,6 @@
   targets="/etc/ssh/sshd_config · /etc/ssh/dotm-user-ca-keys.pub"
 />
 
-> [!NOTE]
-> 用 `use_module "network/sshd"` 启用内置模块。用 `use_module "@/network/sshd"` 引用工作区里的同名模块。
 
 ## 快速示例
 
