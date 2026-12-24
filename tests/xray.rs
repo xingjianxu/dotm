@@ -260,12 +260,13 @@ fn client_defaults_to_loopback_socks_and_http() {
     assert_eq!(http["port"], 6465);
     let outbound = &config["outbounds"][0];
     assert_eq!(outbound["protocol"], "vless");
+    assert_eq!(outbound["tag"], "proxy");
     assert_eq!(
-        outbound["settings"]["vnext"],
-        json!([{
-            "address": "example.com", "port": 443,
-            "users": [{"id": UUID, "encryption": "none", "flow": "xtls-rprx-vision"}]
-        }])
+        outbound["settings"],
+        json!({
+            "address": "example.com", "port": 443, "id": UUID,
+            "encryption": "none", "flow": "xtls-rprx-vision"
+        })
     );
     let stream = &outbound["streamSettings"];
     assert_eq!(stream["security"], "reality");
@@ -282,14 +283,89 @@ fn client_defaults_to_loopback_socks_and_http() {
 #[test]
 fn client_supports_symbol_flow_values() {
     let root = TempDir::new().unwrap();
-    for (flow, expected) in [
-        (":xtls_rprx_vision", Some(&json!("xtls-rprx-vision"))),
-        (":none", None),
-    ] {
-        let declarations = module(root.path(), &format!("{}, flow: {flow}", client_params()));
+    for flow in [":xtls_rprx_vision", ":none"] {
+        let declarations = module(
+            root.path(),
+            &format!("{}, flow: {flow}, port: 10443", client_params()),
+        );
         let config = config(&declarations, &[]);
-        let user = &config["outbounds"][0]["settings"]["vnext"][0]["users"][0];
-        assert_eq!(user.get("flow"), expected);
+        let mut expected = json!({
+            "address": "example.com", "port": 10443, "id": UUID, "encryption": "none"
+        });
+        if flow == ":xtls_rprx_vision" {
+            expected["flow"] = json!("xtls-rprx-vision");
+        }
+        assert_eq!(config["outbounds"][0]["settings"], expected);
+    }
+}
+
+#[test]
+fn client_tproxy_only_renders_the_same_sensitive_config_for_each_package() {
+    let root = TempDir::new().unwrap();
+    let params = format!(
+        r#"{CLIENT_PARAMS}, port: 8443, socks_port: nil, http_port: nil, tproxy_port: 5200,
+            uuid_secret: "@/secrets/xray.uuid.age", public_key_secret: "@/secrets/xray.public_key.age",
+            short_id_secret: "@/secrets/xray.short_id.age""#
+    );
+    // An escaped fixture value verifies JSON string fragments survive rendering.
+    let uuid = "synthetic\"\\uuid";
+    let secrets = [
+        ("xray.uuid", uuid),
+        ("xray.public_key", PUBLIC_KEY),
+        ("xray.short_id", "01234567"),
+    ];
+    let mut default_config = None;
+    for (options, package) in [
+        ("", Some("xray-bin")),
+        (r#", package: "xray-bin""#, Some("xray-bin")),
+        (r#", package: "xray""#, Some("xray")),
+        (", package: nil", None),
+    ] {
+        let declarations = module(root.path(), &format!("{params}{options}"));
+        let packages: Vec<_> = declarations
+            .iter()
+            .filter(|entry| matches!(entry.kind.as_str(), "packages" | "aur_packages"))
+            .collect();
+        if let Some(package) = package {
+            let [entry] = packages.as_slice() else {
+                panic!("expected one package declaration for {package}");
+            };
+            assert_eq!(entry.kind, "aur_packages");
+            assert_eq!(entry.arguments, [package]);
+        } else {
+            assert!(packages.is_empty());
+        }
+        let file = declaration(&declarations, CONFIG);
+        assert_eq!(
+            file.attributes["package_config"],
+            json!({"package": package, "service": "xray.service"})
+        );
+        let service = declaration(&declarations, "xray.service");
+        assert_eq!(service.kind, "systemd_unit");
+        assert_eq!(service.attributes["restart_on"], json!([CONFIG]));
+        let config = config(&declarations, &secrets);
+        assert_eq!(config["inbounds"].as_array().unwrap().len(), 1);
+        assert_eq!(inbound(&config, "dokodemo-door")["port"], 5200);
+        let outbound = &config["outbounds"][0];
+        assert_eq!(
+            outbound["settings"],
+            json!({
+                "address": "example.com", "port": 8443, "id": uuid,
+                "encryption": "none", "flow": "xtls-rprx-vision"
+            })
+        );
+        assert_eq!(
+            outbound["streamSettings"]["realitySettings"],
+            json!({
+                "serverName": "www.iqiyi.com", "fingerprint": "chrome",
+                "publicKey": PUBLIC_KEY, "shortId": "01234567"
+            })
+        );
+        if let Some(default) = &default_config {
+            assert_eq!(&config, default);
+        } else {
+            default_config = Some(config);
+        }
     }
 }
 
@@ -344,8 +420,13 @@ use_module "network/xray", listen: "10.0.0.1", tproxy_port: 5200
     );
     assert_eq!(tproxy["streamSettings"]["sockopt"]["tproxy"], "tproxy");
     let outbound = &config["outbounds"][0];
-    assert_eq!(outbound["settings"]["vnext"][0]["address"], "example.com");
-    assert_eq!(outbound["settings"]["vnext"][0]["users"][0]["id"], UUID);
+    assert_eq!(
+        outbound["settings"],
+        json!({
+            "address": "example.com", "port": 443, "id": UUID,
+            "encryption": "none", "flow": "xtls-rprx-vision"
+        })
+    );
     assert_eq!(
         outbound["streamSettings"]["realitySettings"]["publicKey"],
         PUBLIC_KEY
@@ -470,7 +551,7 @@ fn client_claims_only_enabled_inbounds_and_shares_only_disjoint_bindings() {
     let cfg = config(&module(root.path(), &client), &[]);
     assert_eq!(inbound(&cfg, "socks")["port"], 10800);
     assert_eq!(inbound(&cfg, "http")["port"], 10801);
-    assert_eq!(cfg["outbounds"][0]["settings"]["vnext"][0]["port"], 443);
+    assert_eq!(cfg["outbounds"][0]["settings"]["port"], 443);
     for (option, name) in [("socks_port", "xray_socks"), ("http_port", "xray_http")] {
         rejects(
             root.path(),

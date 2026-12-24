@@ -96,8 +96,6 @@ use_module "network/xray",
 }
 ```
 
-客户端模式下，HTTP（`udp: false`）与 SOCKS 入站均使用 `noauth`；VLESS 出站标签为 `proxy`，其 `vnext` 写入远端地址、端口与单用户（`encryption: "none"`），Reality 出站使用 `server_name` 首项及配置的公钥、指纹与 short ID。
-
 ### 校验与生效
 
 <!--@include: ../../../../spec/network/xray.md#validation-->

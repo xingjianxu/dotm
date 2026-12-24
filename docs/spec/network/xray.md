@@ -70,7 +70,7 @@ use_module "network/xray",
 | `short_id:` | `String \| Array<String>` | 未指定时：服务端 `[""]`，客户端 `""` | 长度 `0..16` 的偶数个十六进制字符；服务端接受单个或非空数组，客户端仅接受单个字符串。 |
 | `short_id_secret:` | `String \| Array<String>` | 省略 | 与 `short_id:` 互斥的 `.age` 密文路径。服务端接受单个或非空数组，客户端仅接受单个路径。 |
 | `fingerprint:` | `String` | `"chrome"` | `[客户端]` Reality 客户端指纹，非空且不含空白或控制字符。 |
-| `flow:` | `:xtls_rprx_vision \| :none` | `:xtls_rprx_vision` | `:xtls_rprx_vision` 输出 `"flow": "xtls-rprx-vision"`；`:none` 省略用户配置中的 `flow` 字段。 |
+| `flow:` | `:xtls_rprx_vision \| :none` | `:xtls_rprx_vision` | `:xtls_rprx_vision` 输出 `"flow": "xtls-rprx-vision"`；`:none` 省略服务端用户条目或客户端出站 `settings` 中的 `flow` 字段。 |
 
 角色与凭据校验规则：
 
@@ -93,6 +93,8 @@ use_module "network/xray",
 | `/etc/xray/config.json` | 继承目标机属性 | 始终声明 | 整份确定性 JSON 配置，关联选定的 Xray 包与 `xray.service`。包含敏感片段时预览隐藏内容。 |
 | `systemd.enable "xray.service", restart_on: ["/etc/xray/config.json"]` | — | 始终声明 | 确保软件包自带的 `xray.service` 开机自启并运行；`/etc/xray/config.json` 内容变更后自动触发 `systemctl restart xray.service`。 |
 
+普通客户端与 TPROXY 网关共用标签为 `proxy` 的 VLESS 出站。其 `outbounds[].settings` 直接包含远端 `address`、`port`、单个用户的 UUID `id` 和 `encryption: "none"`。默认添加 `flow: "xtls-rprx-vision"`，`flow: :none` 时省略该字段。Reality 出站使用 `server_name:` 首项和配置的公钥、指纹与 short ID。
+
 <!-- #endregion resources -->
 
 ### 校验与生效
@@ -103,6 +105,8 @@ use_module "network/xray",
 - 客户端的多个入站使用同号端口时，须先通过监听地址重叠检查。地址互不重叠时，这些入站均以 `shared: true` 登记。其他未声明共享的服务仍会与之冲突。
 - **目标端落盘前校验（`validate:`）**：替换 `/etc/xray/config.json` 前，dotm 对同目录暂存文件执行 `["/bin/sh", "-ec", 'exec /usr/bin/xray run -test -format json -c stdin: < "$1"', "sh", "%s"]`（通过标准输入读取，绕过无 `.json` 后缀限制且不复制明文）。校验失败时原文件保持不变且不创建备份；含敏感片段时目标端自动屏蔽校验器的 stdout/stderr。
 - **直接沿用包单元**：软件包自带的 `xray.service` 直接读取 `/etc/xray/config.json`。`xray-bin` 安装原始配置，当前打包权限为 `0644`。`xray` 未附带文件，缺少现成配置时按 `xray.service` 的有效身份推导。该包的单元默认使用 `-confdir /etc/xray/`，须避免在此目录内保留其他多余配置。
+- **Arch 回归矩阵**固定为 `xray-bin 26.12.22-1` 与 `xray 26.11.9-1`。使用其他版本或 `package: nil` 自备程序时，目标机的 Xray 须支持平铺的 VLESS 出站 `settings`。上游 `v25.10.15` 的解析器已支持该格式。[`v25.10.15` 解析器源码](https://github.com/XTLS/Xray-core/blob/v25.10.15/infra/conf/vless.go#L199)
+- **升级已有客户端**时沿用原 Ruby 声明和凭据执行 `dotm plan`、`dotm apply`，生成平铺配置。若当前 Xray 已支持平铺格式，先用新版 dotm 应用配置，再升级 Xray。若已升级到拒绝旧 `settings.vnext` 的 Xray，直接用新版 dotm 和原声明重新应用。预览将含凭据的配置更新标记为敏感变更。
 - **敏感信息防泄漏红线**：含敏感片段时目标端自动屏蔽落盘前 `validate:` 校验器的原始 stdout/stderr，确保解密凭据与原始诊断绝不进入应用错误输出或 SQLite 状态库；重启动作通过 `systemd.enable` 内建 `restart_on:` 触发，不再执行重启前二次 `xray run -test`。失败后修正配置重新 `apply` 即可重试。
 - Arch LiveCD 安装时仍用 `xray run -test` 检查暂存配置并屏蔽含凭据诊断。`restart_on:` 重启记为跳过，`xray.service` 开机加载。
 
@@ -118,7 +122,7 @@ use_module "network/xray",
 - **撤回与恢复步骤**：
   1. **单项调整与取消**：修改节点或入站参数、或通过 `extra_config: { <key>: nil }` 取消继承的扩展段后重新 `apply`，将经落盘前校验后原子更新并重启服务。
   2. **撤回整个模块**：移除最后一条 `xray` 声明后，`/etc/xray/config.json` 进入受管文件删除候选（可保留、确认删除或延期），同时移除 `restart_on:` 变更触发；已有软件包与 `xray.service` 启用/运行状态需按需处理。
-  3. **恢复接管前配置**：结束对应文件管理后，从原目录 `.bak` 或编号备份恢复配置（若为加密 JSON 备份，先用对应私钥通过 `dotm secret decrypt` 解密到受限的临时文件，再恢复接管前的属主、属组与权限）。
+  3. **恢复接管前配置**：保留原目录 `.bak` 或编号备份。若备份已加密，用对应私钥通过 `dotm secret decrypt` 解密到受限的临时文件。用目标机现有的 Xray 运行 `/usr/bin/xray run -test -format json -c stdin:`，通过标准输入校验待恢复的 JSON。结束对应文件管理并校验通过后，再恢复配置及接管前的属主、属组与权限。
   4. **校验并重启服务**：使用 `/usr/bin/xray run -test -config /etc/xray/config.json` 校验无误后，执行 `systemctl restart xray.service` 验证运行状态。
 
 <!-- #endregion withdrawal -->

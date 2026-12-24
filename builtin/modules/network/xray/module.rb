@@ -400,21 +400,17 @@ else
     "chrome"
   end
 
-  user = { "id" => uuid }
-  user["flow"] = flow if flow
-  user["encryption"] = "none"
+  settings = {
+    "address" => server_addr,
+    "port" => port,
+    "id" => uuid,
+    "encryption" => "none"
+  }
+  settings["flow"] = flow if flow
 
   outbound = {
     "protocol" => "vless",
-    "settings" => {
-      "vnext" => [
-        {
-          "address" => server_addr,
-          "port" => port,
-          "users" => [user]
-        }
-      ]
-    },
+    "settings" => settings,
     "streamSettings" => {
       "network" => "tcp",
       "security" => "reality",
