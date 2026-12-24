@@ -144,7 +144,7 @@ const builtinModules = [
     scope: 'system',
     pkg: 'easytier-core、easytier-cli',
     pkgSource: 'official',
-    summary: '部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听及 age 密钥。',
+    summary: '部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听、代理网段及 age 密钥。',
     targets: '/etc/easytier/config.toml · /etc/systemd/system/easytier.service.d/50-dotm-config.conf',
   },
   {

@@ -1323,7 +1323,7 @@
       "kind": "module",
       "name": "network/easytier",
       "scope": "system",
-      "summary": "部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听及 age 密钥。",
+      "summary": "部署 EasyTier 私有组网，管理虚拟地址、对等节点、监听、代理网段及 age 密钥。",
       "packages": "easytier-core、easytier-cli",
       "package_source": "official",
       "targets": [
@@ -1390,6 +1390,15 @@
           "values": null,
           "values_expr": null,
           "merge": null
+        },
+        {
+          "name": "proxy_networks",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": "set"
         },
         {
           "name": "package",

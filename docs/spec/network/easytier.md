@@ -24,6 +24,7 @@ use_module "network/easytier",
 | `dhcp:` | `Boolean` | 由 `ipv4:` 决定 | 省略静态地址时默认由 EasyTier 分配地址。显式传 `false` 时须提供静态地址。静态地址与 `true` 互斥。 |
 | `peers:` | `String \| Array<String> \| nil` | `nil` | 初始对等节点，按首见顺序去重。可用 `nil` 清空继承值。 |
 | `listeners:` | `String \| Array<String> \| nil` | `nil` | 模块配置的数据监听，去重后按地址字符串排序。可用 `nil` 清空继承值。 |
+| `proxy_networks:` | `String \| Array<String> \| nil` | `nil` | 将本节点可访问的 IPv4 网段共享给组网成员。接受单个 CIDR 或非空数组，按集合去重排序。主机可替换继承的整组网段，传 `nil` 清空。 |
 | `package:` | `String \| nil` | `"easytier-core"` | 接受官方包名 `"easytier-core"`。非 `nil` 时同时安装 `easytier-core` 与 `easytier-cli`。传 `nil` 跳过安装，由目标机提供兼容的 `/usr/bin/easytier-core`、`/usr/bin/easytier-cli` 和 `easytier.service`，并准备该单元所用的账号和组。自备单元的 `ExecStart` 应省略 `--rpc-portal` 和 `--rpc-portal-whitelist`，使模块注入的环境变量生效。验收基线为 Arch `easytier-core 2.6.4-9` 与对应的 `easytier-cli`。 |
 | `extra_config:` | `String \| Array<String> \| nil` | `nil` | TOML `[flags]` 末尾的白名单项。支持空行、整行注释、布尔与十进制整数赋值。 |
 
@@ -32,6 +33,12 @@ use_module "network/easytier",
 - 至少提供一个对等节点或监听地址。接受 `tcp://主机:端口` 与 `udp://主机:端口`，端口范围为 1–65535。对等节点可用 DNS 名或 IP，监听地址须为字面 IP，IPv6 地址用方括号包裹。URL 须省略凭据、路径、查询和片段。
 - TCP 15888–15899 保留给 EasyTier 的本机管理监听。EasyTier 2.6.4 在监听 `0.0.0.0` 时会尝试添加同端口的 IPv6 通配监听。需要限定物理接口时，请指定该接口的具体 IP，并检查两种地址族的防火墙规则。
 - 私有组网启用加密及 EasyTier 私有模式，中继白名单限于当前组网，关闭出口节点功能。应用前确认所选地址和宿主防火墙策略允许预期的节点互访。
+
+### 代理网段
+
+- 在能访问目标网段的节点上设置 `proxy_networks:`。IPv4 CIDR 须填写网络地址及 `/1` 至 `/32` 的前缀，例如 `192.168.1.0/24` 或 `192.168.2.10/32`。
+- 同层声明的相同集合可以合并，不同集合须由主机裁决。每个网段生成一条原生 `[[proxy_network]]` 配置，沿用 EasyTier 内置 NAT 和对等节点路由同步。
+- 组网成员可经本节点访问声明的网段。应用前确认共享范围，避开对等节点已有的局域网、组网地址和管理路由。
 
 ### `extra_config:` 约束
 
@@ -76,6 +83,7 @@ use_module "network/easytier",
 应用前检查已有 EasyTier 单元、启动参数、监听和路由。模块直接管理 Arch 包自带路径 `/etc/easytier/config.toml`。首次覆盖已有的 `config.toml` 时，dotm 按组网密钥条目的授权公钥加密备份，并在应用结果中报告实际路径。
 
 1. **撤回单项**。从 `peers:` 或 `listeners:` 列表移除对应地址，或传 `nil` 清空其中一项。剩余配置仍须提供对等节点或监听。预览后应用，服务重启时会短暂中断组网。
+   撤回代理网段时从 `proxy_networks:` 中移除该网段，或传 `nil` 清空整组。应用后在对等节点上检查代理路由已撤回。
 2. **撤回模块**。保留独立管理连接，移除模块调用，显式声明 `systemd.disable "easytier.service", scope: :system` 并应用。服务停止后，从预览处理 `/etc/easytier/config.toml` 与 `/etc/systemd/system/easytier.service.d/50-dotm-config.conf` 两个删除候选。删除 drop-in 后，dotm 让 systemd 重载单元配置。
 3. **恢复备份或原先配置**。需要恢复加密备份时，用 `dotm secret decrypt` 写入仅管理员可访问的临时路径，校验通过后按旧服务要求恢复 `/etc/easytier/config.toml` 与权限，再重新加载 systemd。
 4. **实机核验**。应用或恢复后核对管理通道、`systemctl status easytier.service`、实际 TUN 地址和节点互通，再结束旧管理连接。
