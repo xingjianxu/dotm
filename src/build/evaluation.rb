@@ -545,6 +545,8 @@ module Dotm
         case identifier[1]
         when "port", "ports"
           precollect_port_override(source, statement, identifier, args, site)
+        when "networks"
+          precollect_networks_ports(statement, seen) if statement[0] == :method_add_block
         when "include_file", "use_module", "use_feature"
           next if statement[0] == :method_add_block
 
@@ -556,6 +558,21 @@ module Dotm
           else
             precollect_unit_ports(identifier[1], name, seen)
           end
+        end
+      end
+    end
+
+    def precollect_networks_ports(statement, seen)
+      block = statement[2]
+      return unless Array === block
+
+      each_unit_node(block) do |node|
+        identifier, = top_level_call(node)
+        next unless identifier
+
+        case identifier[1]
+        when "router", "dhcp", "ra", "upstream", "domain", "search", "hosts", "forward_zones"
+          precollect_unit_ports("use_module", "network/dnsmasq", seen)
         end
       end
     end

@@ -189,7 +189,12 @@ module Dotm
       if @user_override
         STDERR.puts "warning: #{location}: networks is system-only; ignoring for_user #{@user_override.inspect} and evaluating in system scope"
       end
-      @evaluation.networks.apply(site: site, &block)
+      @evaluation.networks.apply(
+        site: site,
+        secret_source: secret_source(site),
+        secret_references: @secret_references,
+        &block
+      )
     end
 
     def net(name)

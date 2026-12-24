@@ -11,6 +11,9 @@ module Dotm
         @registry.networks.each do |name, network|
           validate_network(name, network, interfaces)
         end
+        validate_pppoes
+        validate_dns
+        validate_dhcp_pool_overlaps
       end
 
       private
@@ -32,6 +35,7 @@ module Dotm
         validate_addresses(name, network)
         validate_family(name, network, :ipv4)
         validate_family(name, network, :ipv6)
+        validate_dhcp(name, network) if network.dhcp
       end
 
       def validate_addresses(name, network)
@@ -88,7 +92,9 @@ module Dotm
           return
         end
 
-        effective_method = method || (addrs.empty? ? :auto : :manual)
+        carrier = @registry.pppoe_carrier?(network)
+        default_method = (addrs.empty? ? (carrier ? :disabled : :auto) : :manual)
+        effective_method = method || default_method
         if effective_method == :auto
           unless addrs.empty?
             raise EvaluationError, "#{loc(addrs.first.site)}: network #{name.inspect} cannot combine #{family} :auto/:dhcp with static address #{addrs.first.address.cidr}"
@@ -111,6 +117,153 @@ module Dotm
         if routes.any? { |route| route.to.prefix.zero? } && (never_default || gateway)
           route = routes.find { |item| item.to.prefix.zero? }
           raise EvaluationError, "#{loc(route.site)}: network #{name.inspect} #{family} default route conflicts with gateway or never_default"
+        end
+      end
+
+      def validate_dhcp(name, network)
+        dhcp = network.dhcp
+        addr = network.primary_address(:ipv4)
+        unless addr
+          raise EvaluationError, "#{loc(dhcp.site)}: network #{name.inspect} dhcp requires a static IPv4 address"
+        end
+
+        network_ip = IPAddr.new(addr.network)
+        broadcast_ip = IPAddr.new(addr.broadcast)
+        router_ip = IPAddr.new(dhcp.gateway || addr.address)
+
+        first_ip, last_ip = if dhcp.range
+          if dhcp.range.begin > dhcp.range.end
+            raise EvaluationError, "#{loc(dhcp.site)}: network #{name.inspect} dhcp range #{dhcp.range} is reversed"
+          end
+          [IPAddr.new(addr.host(dhcp.range.begin)), IPAddr.new(addr.host(dhcp.range.end))]
+        else
+          [IPAddr.new(dhcp.start_ip), IPAddr.new(dhcp.end_ip)]
+        end
+
+        if first_ip > last_ip
+          raise EvaluationError, "#{loc(dhcp.site)}: network #{name.inspect} dhcp start #{first_ip} is after end #{last_ip}"
+        end
+        unless addr.contains?(first_ip) && addr.contains?(last_ip)
+          raise EvaluationError, "#{loc(dhcp.site)}: network #{name.inspect} dhcp range #{first_ip}..#{last_ip} is outside #{addr.subnet}"
+        end
+        if addr.prefix <= 30 && (first_ip <= network_ip || last_ip >= broadcast_ip)
+          raise EvaluationError, "#{loc(dhcp.site)}: network #{name.inspect} dhcp range #{first_ip}..#{last_ip} includes network or broadcast address of #{addr.subnet}"
+        end
+        if (first_ip..last_ip).cover?(router_ip)
+          raise EvaluationError, "#{loc(dhcp.site)}: network #{name.inspect} dhcp range #{first_ip}..#{last_ip} includes gateway address #{router_ip}"
+        end
+
+        seen_macs = {}
+        seen_ips = {}
+        seen_hosts = {}
+        dhcp.reservations.each do |res|
+          if (prev = seen_macs[res.mac])
+            raise EvaluationError, "#{loc(res.site)}: network #{name.inspect} dhcp repeats MAC reservation #{res.mac} (previous at #{loc(prev)})"
+          end
+          seen_macs[res.mac] = res.site
+
+          ip = IPAddr.new(res.address.is_a?(Integer) ? addr.host(res.address) : res.address)
+          unless addr.contains?(ip) && (addr.prefix > 30 || (ip != network_ip && ip != broadcast_ip))
+            raise EvaluationError, "#{loc(res.site)}: network #{name.inspect} dhcp reservation #{ip} is not usable in #{addr.subnet}"
+          end
+          if (prev = seen_ips[ip.to_s])
+            raise EvaluationError, "#{loc(res.site)}: network #{name.inspect} dhcp repeats reserved IP #{ip} (previous at #{loc(prev)})"
+          end
+          seen_ips[ip.to_s] = res.site
+
+          if res.hostname
+            if (prev = seen_hosts[res.hostname])
+              raise EvaluationError, "#{loc(res.site)}: network #{name.inspect} dhcp repeats reserved hostname #{res.hostname} (previous at #{loc(prev)})"
+            end
+            seen_hosts[res.hostname] = res.site
+          end
+        end
+      end
+
+      def validate_dhcp_pool_overlaps
+        pools = @registry.networks.values.select(&:dhcp)
+        pools.combination(2) do |left, right|
+          la = left.primary_address(:ipv4)
+          ra = right.primary_address(:ipv4)
+          next unless la && ra && la.overlaps?(ra)
+
+          raise EvaluationError, "#{loc(right.dhcp.site)}: networks #{left.name.inspect} (#{la.subnet}) and #{right.name.inspect} (#{ra.subnet}) have overlapping DHCP subnets"
+        end
+      end
+
+      def validate_pppoes
+        if @registry.pppoes.size > 1
+          sites = @registry.pppoes.values.map { |p| "#{p.name} (#{loc(p.site)})" }
+          raise EvaluationError, "only one pppoe network is supported per host; found: #{sites.join(', ')}"
+        end
+
+        @registry.pppoes.each do |name, pppoe|
+          if pppoe.username.nil? == pppoe.username_secret.nil?
+            raise EvaluationError, "#{loc(pppoe.site)}: pppoe #{name.inspect} must specify exactly one of username or username_secret"
+          end
+          if pppoe.password_secret.nil?
+            raise EvaluationError, "#{loc(pppoe.site)}: pppoe #{name.inspect} requires password_secret"
+          end
+
+          carrier = @registry.networks[pppoe.over]
+          if carrier && carrier.interface == pppoe.ifname
+            raise EvaluationError, "#{loc(pppoe.ifname_site || pppoe.site)}: pppoe #{name.inspect} ifname #{pppoe.ifname.inspect} must differ from carrier interface"
+          end
+
+          next if pppoe.delegates.empty?
+
+          unless pppoe.ipv6_enabled?
+            raise EvaluationError, "#{loc(pppoe.delegates.first.site)}: pppoe #{name.inspect} delegate requires ipv6: true"
+          end
+
+          seen_ids = {}
+          seen_targets = {}
+          pppoe.delegates.each do |delegate|
+            target = @registry.networks[delegate.target]
+            unless target
+              raise EvaluationError, "#{loc(delegate.site)}: pppoe #{name.inspect} delegate references undeclared network #{delegate.target.inspect}"
+            end
+            if target.interface == carrier&.interface || target.interface == pppoe.ifname
+              raise EvaluationError, "#{loc(delegate.site)}: pppoe #{name.inspect} delegate target #{delegate.target.inspect} must differ from carrier and pppoe interfaces"
+            end
+            if (prev = seen_targets[delegate.target])
+              raise EvaluationError, "#{loc(delegate.site)}: pppoe #{name.inspect} repeats delegate target #{delegate.target.inspect} (previous at #{loc(prev)})"
+            end
+            seen_targets[delegate.target] = delegate.site
+
+            if (prev = seen_ids[delegate.subnet_id])
+              raise EvaluationError, "#{loc(delegate.site)}: pppoe #{name.inspect} repeats delegate subnet_id #{delegate.subnet_id} (previous at #{loc(prev)})"
+            end
+            seen_ids[delegate.subnet_id] = delegate.site
+          end
+        end
+      end
+
+      def validate_dns
+        dns = @registry.dns
+        if dns.upstream_network
+          pppoe = @registry.resolve_pppoe(dns.upstream_network)
+          unless pppoe
+            raise EvaluationError, "#{loc(dns.upstream_site)}: dns upstream #{dns.upstream_network.inspect} must name a declared pppoe network"
+          end
+          if !pppoe.use_peer_dns.nil? && pppoe.use_peer_dns != :file
+            raise EvaluationError, "#{loc(dns.upstream_site)}: dns upstream #{dns.upstream_network.inspect} conflicts with pppoe use_peer_dns: #{pppoe.use_peer_dns.inspect}"
+          end
+        end
+
+        if @registry.needs_dnsmasq? && !dns.has_upstream? && dns.nameservers
+          if dns.nameservers.any? { |ip| loopback?(ip) }
+            raise EvaluationError, "#{loc(dns.nameservers_site)}: dns nameservers contains a loopback address while dnsmasq has no upstream; specify dns { upstream ... } to avoid a DNS loop"
+          end
+        end
+      end
+
+      def loopback?(ip)
+        parsed = IPAddr.new(ip)
+        if parsed.ipv4?
+          IPAddr.new("127.0.0.0/8").include?(parsed)
+        else
+          parsed == IPAddr.new("::1")
         end
       end
     end

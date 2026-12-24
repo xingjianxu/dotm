@@ -8,24 +8,244 @@ module Dotm
 
       def nameservers(*values)
         site = @evaluation.source_location
-        label = "#{@registry.format_location(site)}: dns nameservers"
+        label = "#{loc(site)}: dns nameservers"
         flat = values.flatten
-        if flat.empty?
-          raise EvaluationError, "#{label} requires one or more IP addresses"
-        end
+        raise EvaluationError, "#{label} requires one or more IP addresses" if flat.empty?
+
         parsed = flat.map { |item| Networks.parse_ip(item, label).first }.uniq
         if parsed.length > 3
           raise EvaluationError, "#{label} accepts up to three distinct nameservers"
         end
         @registry.set_dns_nameservers(parsed, site)
       end
+
+      def domain(value)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: dns domain"
+        check_domain(value, label)
+        dns = @registry.dns
+        if dns.domain && dns.domain != value.downcase
+          raise EvaluationError, "#{label} conflicts with #{dns.domain.inspect} at #{loc(dns.domain_site)}"
+        end
+        dns.domain = value.downcase.freeze
+        dns.domain_site = site
+      end
+
+      def search(*values)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: dns search"
+        flat = values.flatten
+        raise EvaluationError, "#{label} requires one or more domain names" if flat.empty?
+
+        domains = flat.map { |item| check_domain(item, label).downcase.freeze }.uniq
+        dns = @registry.dns
+        if dns.search && dns.search != domains
+          raise EvaluationError, "#{label} conflicts with #{dns.search.inspect} at #{loc(dns.search_site)}"
+        end
+        dns.search = domains.freeze
+        dns.search_site = site
+      end
+
+      def upstream(*values)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: dns upstream"
+        flat = values.flatten
+        raise EvaluationError, "#{label} requires a network symbol or one or more IP addresses" if flat.empty?
+
+        dns = @registry.dns
+        if flat.length == 1 && Symbol === flat.first
+          sym = Networks.validate_name(flat.first, label)
+          if dns.upstream_ips
+            raise EvaluationError, "#{label} conflicts with IP upstream at #{loc(dns.upstream_site)}"
+          end
+          if dns.upstream_network && dns.upstream_network != sym
+            raise EvaluationError, "#{label} conflicts with #{dns.upstream_network.inspect} at #{loc(dns.upstream_site)}"
+          end
+          dns.upstream_network = sym
+          dns.upstream_site = site
+        else
+          ips = flat.map { |item| Networks.parse_ip(item, label).first }.uniq
+          if dns.upstream_network
+            raise EvaluationError, "#{label} conflicts with network upstream #{dns.upstream_network.inspect} at #{loc(dns.upstream_site)}"
+          end
+          if dns.upstream_ips && dns.upstream_ips != ips
+            raise EvaluationError, "#{label} conflicts with previous upstream at #{loc(dns.upstream_site)}"
+          end
+          dns.upstream_ips = ips.freeze
+          dns.upstream_site = site
+        end
+      end
+
+      def hosts(entries)
+        site = @evaluation.source_location
+        merge_domain_map(@registry.dns.hosts, entries, "#{loc(site)}: dns hosts", site)
+      end
+
+      def forward_zones(entries)
+        site = @evaluation.source_location
+        merge_domain_map(@registry.dns.forward_zones, entries, "#{loc(site)}: dns forward_zones", site)
+      end
+
+      private
+
+      def loc(site) = @registry.format_location(site)
+
+      def check_domain(value, label)
+        unless String === value && value.ascii_only? &&
+            value.match?(/\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\z/) &&
+            value.bytesize <= 253
+          raise EvaluationError, "#{label} must be a valid ASCII domain name, got #{value.inspect}"
+        end
+
+        value
+      end
+
+      def merge_domain_map(target, entries, label, site)
+        raise EvaluationError, "#{label} must be a Hash" unless Hash === entries
+
+        entries.each do |domain, value|
+          key = check_domain(domain.to_s, "#{label} key").downcase
+          list = Array === value ? value : [value]
+          raise EvaluationError, "#{label}[#{key.inspect}] must not be empty" if list.empty?
+
+          ips = list.map { |ip| Networks.parse_ip(ip, "#{label}[#{key.inspect}]").first }.uniq.freeze
+          if target.key?(key) && target[key] != ips
+            raise EvaluationError, "#{label}[#{key.inspect}] conflicts with previous declaration (#{loc(site)})"
+          end
+          target[key] = ips
+        end
+      end
+    end
+
+    class DhcpDSL
+      def initialize(registry, evaluation, dhcp)
+        @registry = registry
+        @evaluation = evaluation
+        @dhcp = dhcp
+      end
+
+      def reservation(mac, address, hostname: nil)
+        site = @evaluation.source_location
+        label = "#{@registry.format_location(site)}: dhcp reservation"
+        unless String === mac && mac.ascii_only? && mac.downcase.match?(/\A(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\z/)
+          raise EvaluationError, "#{label} MAC must be colon-separated hex (aa:bb:cc:dd:ee:ff), got #{mac.inspect}"
+        end
+
+        normalized_mac = mac.downcase.freeze
+        addr = if Integer === address
+          raise EvaluationError, "#{label} host offset must be >= 0" if address < 0
+
+          address
+        else
+          Networks.parse_ip(address, "#{label} address", family: :ipv4).first
+        end
+        unless hostname.nil? || (String === hostname && hostname.ascii_only? && hostname.match?(/\A[A-Za-z0-9][A-Za-z0-9-]{0,62}\z/))
+          raise EvaluationError, "#{label} hostname must be a single DNS label, got #{hostname.inspect}"
+        end
+        @dhcp.reservations << Reservation.new(normalized_mac, addr, hostname&.downcase&.freeze, site)
+      end
+    end
+
+    class PppoeDSL
+      def initialize(registry, evaluation, pppoe, secret_source, secret_references)
+        @registry = registry
+        @evaluation = evaluation
+        @pppoe = pppoe
+        @secret_source = secret_source
+        @secret_references = secret_references
+      end
+
+      def name(value)
+        site = @evaluation.source_location
+        set_scalar(:peer_name, value, site, "name")
+      end
+
+      def ifname(value)
+        site = @evaluation.source_location
+        validated = Networks.validate_interface(value, "#{loc(site)}: pppoe #{@pppoe.name.inspect} ifname")
+        @registry.check_frozen!([:pppoe, @pppoe.name, :ifname], validated, site, "pppoe #{@pppoe.name.inspect} ifname")
+        set_scalar(:ifname, validated, site, "ifname")
+      end
+
+      def username(value)
+        site = @evaluation.source_location
+        set_scalar(:username, value, site, "username")
+      end
+
+      def username_secret(value)
+        site = @evaluation.source_location
+        tagged = tag_secret(value, site)
+        set_scalar(:username_secret, tagged, site, "username_secret")
+      end
+
+      def password_secret(value)
+        site = @evaluation.source_location
+        tagged = tag_secret(value, site)
+        set_scalar(:password_secret, tagged, site, "password_secret")
+      end
+
+      def enabled(value) = set_bool(:enabled, value, "enabled")
+      def restart_on_change(value) = set_bool(:restart_on_change, value, "restart_on_change")
+      def persist(value) = set_bool(:persist, value, "persist")
+      def default_route(value) = set_bool(:default_route, value, "default_route")
+      def ipv6(value) = set_bool(:ipv6, value, "ipv6")
+
+      def mtu(value) = set_scalar(:mtu, value, @evaluation.source_location, "mtu")
+      def mru(value) = set_scalar(:mru, value, @evaluation.source_location, "mru")
+      def auth(value) = set_scalar(:auth, value, @evaluation.source_location, "auth")
+      def route_metric(value) = set_scalar(:route_metric, value, @evaluation.source_location, "route_metric")
+      def use_peer_dns(value) = set_scalar(:use_peer_dns, value, @evaluation.source_location, "use_peer_dns")
+      def extra_config(value) = set_scalar(:extra_config, value, @evaluation.source_location, "extra_config")
+
+      def delegate(target, subnet_id:)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: pppoe #{@pppoe.name.inspect} delegate"
+        Networks.validate_name(target, label)
+        unless Integer === subnet_id && (0..4_294_967_295).cover?(subnet_id)
+          raise EvaluationError, "#{label} subnet_id must be an integer in 0..4294967295"
+        end
+        @pppoe.delegates << DelegateEntry.new(target, subnet_id, site)
+      end
+
+      private
+
+      def loc(site) = @registry.format_location(site)
+
+      def tag_secret(value, site)
+        return value unless String === value
+
+        src = @secret_source[:builtin] ? site.merge(workspace_callers: @secret_source[:workspace_callers]) : site
+        SecretPath.copy(value, src, references: @secret_references)
+      end
+
+      def set_scalar(attr, value, site, field)
+        previous_site = @pppoe.public_send("#{attr}_site")
+        if previous_site
+          previous = @pppoe.public_send(attr)
+          if previous != value
+            raise EvaluationError, "#{loc(site)}: pppoe #{@pppoe.name.inspect} #{field} conflicts with #{previous.inspect} at #{loc(previous_site)}"
+          end
+        end
+        @pppoe.public_send("#{attr}=", value)
+        @pppoe.public_send("#{attr}_site=", site)
+      end
+
+      def set_bool(attr, value, field)
+        site = @evaluation.source_location
+        unless value.equal?(true) || value.equal?(false)
+          raise EvaluationError, "#{loc(site)}: pppoe #{@pppoe.name.inspect} #{field} must be true or false"
+        end
+        set_scalar(attr, value, site, field)
+      end
     end
 
     class NetworkDSL
-      def initialize(registry, evaluation, network)
+      def initialize(registry, evaluation, network, secret_source, secret_references)
         @registry = registry
         @evaluation = evaluation
         @network = network
+        @secret_source = secret_source
+        @secret_references = secret_references
       end
 
       def interface(value)
@@ -43,9 +263,7 @@ module Dotm
         site = @evaluation.source_location
         label = "#{loc(site)}: network #{@network.name.inspect} address"
         addr = Address.parse(cidr, label)
-        unless name.nil?
-          Networks.validate_name(name, "#{label} name:")
-        end
+        Networks.validate_name(name, "#{label} name:") unless name.nil?
         unless primary.equal?(true) || primary.equal?(false)
           raise EvaluationError, "#{label} primary: must be true or false"
         end
@@ -88,13 +306,82 @@ module Dotm
         site = @evaluation.source_location
         label = "#{loc(site)}: network #{@network.name.inspect} route"
         destination = Address.parse(to, "#{label} to", route: true)
-        via_ip = unless via.nil?
-          Networks.parse_ip(via, "#{label} via:", family: destination.family).first
-        end
+        via_ip = Networks.parse_ip(via, "#{label} via:", family: destination.family).first unless via.nil?
         unless metric.nil? || (Integer === metric && (0..4_294_967_295).cover?(metric))
           raise EvaluationError, "#{label} metric: must be an integer in 0..4294967295"
         end
         @network.routes << RouteEntry.new(destination, via_ip, metric, site)
+      end
+
+      def dhcp(range = nil, lease: nil, start: nil, end: nil, gateway: nil, dns_servers: nil, &block)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: network #{@network.name.inspect} dhcp"
+        if @network.kind == :wan
+          raise EvaluationError, "#{label} is not supported on wan networks"
+        end
+        if @network.dhcp
+          raise EvaluationError, "#{label} already declared at #{loc(@network.dhcp.site)}"
+        end
+
+        end_ip = binding.local_variable_get(:end)
+        if range.nil? && (start.nil? || end_ip.nil?)
+          raise EvaluationError, "#{label} requires either a host offset Range or start: and end: IPs"
+        end
+        if range && (start || end_ip)
+          raise EvaluationError, "#{label} accepts either a host offset Range or start:/end:, not both"
+        end
+        if range && !(Range === range && Integer === range.begin && Integer === range.end)
+          raise EvaluationError, "#{label} range must be an Integer Range (e.g. 50..220)"
+        end
+
+        parsed_start = Networks.parse_ip(start, "#{label} start:", family: :ipv4).first unless start.nil?
+        parsed_end = Networks.parse_ip(end_ip, "#{label} end:", family: :ipv4).first unless end_ip.nil?
+        parsed_gw = Networks.parse_ip(gateway, "#{label} gateway:", family: :ipv4).first unless gateway.nil?
+        parsed_dns = unless dns_servers.nil?
+          list = Array === dns_servers ? dns_servers : [dns_servers]
+          list.map { |ip| Networks.parse_ip(ip, "#{label} dns_servers:", family: :ipv4).first }.freeze
+        end
+
+        config = DhcpConfig.new(
+          range: range, start_ip: parsed_start, end_ip: parsed_end,
+          lease: lease, gateway: parsed_gw, dns_servers: parsed_dns, site: site
+        )
+        @network.dhcp = config
+        DhcpDSL.new(@registry, @evaluation, config).instance_eval(&block) if block
+        config
+      end
+
+      def ra(mode, start: nil, end: nil)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: network #{@network.name.inspect} ra"
+        if @network.kind == :wan
+          raise EvaluationError, "#{label} is not supported on wan networks"
+        end
+        unless %i[only stateless stateful].include?(mode)
+          raise EvaluationError, "#{label} mode must be :only, :stateless or :stateful, got #{mode.inspect}"
+        end
+        end_ip = binding.local_variable_get(:end)
+        parsed_start = Networks.parse_ip(start, "#{label} start:", family: :ipv6).first unless start.nil?
+        parsed_end = Networks.parse_ip(end_ip, "#{label} end:", family: :ipv6).first unless end_ip.nil?
+        if @network.ra && @network.ra.mode != mode
+          raise EvaluationError, "#{label} conflicts with #{loc(@network.ra.site)}"
+        end
+        @network.ra = RaConfig.new(mode, parsed_start, parsed_end, site)
+      end
+
+      def pppoe(name = nil, &block)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: network #{@network.name.inspect} pppoe"
+        unless @network.kind == :wan
+          raise EvaluationError, "#{label} can only be nested inside a wan block"
+        end
+        pppoe_name = name || @network.name
+        entry = @registry.ensure_pppoe(pppoe_name, site, nested_in: @network.name)
+        entry.over = @network.name
+        entry.over_site = site
+        @network.pppoe = entry
+        PppoeDSL.new(@registry, @evaluation, entry, @secret_source, @secret_references).instance_eval(&block) if block
+        entry
       end
 
       def autoconnect(value)
@@ -123,9 +410,7 @@ module Dotm
 
       private
 
-      def loc(site)
-        @registry.format_location(site)
-      end
+      def loc(site) = @registry.format_location(site)
 
       def normalize_method(method, family, label)
         allowed = family == :ipv4 ? %i[dhcp auto manual disabled] : %i[auto manual disabled]
@@ -167,10 +452,16 @@ module Dotm
     end
 
     class DSL
-      def initialize(registry, evaluation, block_site)
+      def initialize(registry, evaluation, block_site, secret_source: nil, secret_references: nil)
         @registry = registry
         @evaluation = evaluation
         @block_site = block_site
+        @secret_source = secret_source || block_site
+        @secret_references = secret_references
+      end
+
+      def router
+        @registry.enable_router!(@evaluation.source_location)
       end
 
       def ethernet(name, interface: Context::UNSET, autoconnect: Context::UNSET,
@@ -197,6 +488,19 @@ module Dotm
           extra_config: extra_config, &block)
       end
 
+      def pppoe(name, over:, &block)
+        site = @evaluation.source_location
+        entry = @registry.ensure_pppoe(name, site)
+        Networks.validate_name(over, "#{@registry.format_location(site)}: pppoe #{name.inspect} over:")
+        if entry.over && entry.over != over
+          raise EvaluationError, "#{@registry.format_location(site)}: pppoe #{name.inspect} over: #{over.inspect} conflicts with #{entry.over.inspect} at #{@registry.format_location(entry.over_site)}"
+        end
+        entry.over = over
+        entry.over_site = site
+        PppoeDSL.new(@registry, @evaluation, entry, @secret_source, @secret_references).instance_eval(&block) if block
+        entry
+      end
+
       def endpoint(name, address, via:)
         site = @evaluation.source_location
         label = "#{@registry.format_location(site)}: endpoint #{name.inspect}"
@@ -216,7 +520,7 @@ module Dotm
       def declare_network(kind, name, interface:, autoconnect:, autoconnect_priority:, activate:, extra_config:, &block)
         site = @evaluation.source_location
         network = @registry.ensure_network(name, kind, site)
-        dsl = NetworkDSL.new(@registry, @evaluation, network)
+        dsl = NetworkDSL.new(@registry, @evaluation, network, @secret_source, @secret_references)
         dsl.interface(interface) unless Context::UNSET.equal?(interface)
         dsl.autoconnect(autoconnect) unless Context::UNSET.equal?(autoconnect)
         dsl.autoconnect_priority(autoconnect_priority) unless Context::UNSET.equal?(autoconnect_priority)

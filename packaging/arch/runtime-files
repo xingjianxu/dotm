@@ -5,7 +5,10 @@ src/build/evaluate.rb
 src/build/evaluation.rb
 src/build/modules.rb
 src/build/networks/address.rb
+src/build/networks/backends/dnsmasq.rb
 src/build/networks/backends/networkmanager.rb
+src/build/networks/backends/pppoe.rb
+src/build/networks/backends/sysctl.rb
 src/build/networks/compiler.rb
 src/build/networks/dsl.rb
 src/build/networks/registry.rb
