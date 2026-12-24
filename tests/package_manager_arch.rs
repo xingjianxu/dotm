@@ -113,7 +113,8 @@ fn default_system_instance_declares_paru_and_manages_both_files_with_native_vali
     assert!(paru.contains("PgpFetch\nDevel\nProvides\n"));
     assert!(paru.contains("DevelSuffixes = -git -cvs -svn -bzr -darcs -always -hg -fossil\n"));
     assert!(paru.contains("BottomUp\n"));
-    assert!(paru.ends_with("[evine]\nUrl = https://gitee.com/evine/wechat-bin\n"));
+    assert!(!paru.contains("[evine]"));
+    assert!(paru.ends_with("BottomUp\n"));
 }
 
 #[test]

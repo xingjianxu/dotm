@@ -133,7 +133,7 @@ paru_options << (boolean.call(:provides) ? "Provides" : "Provides = no")
 paru_options << "DevelSuffixes = #{suffixes.join(' ')}"
 paru_options << (params[:search_order] == :bottom_up ? "BottomUp" : "TopDown")
 paru_repos = repositories.call(
-  :paru_repositories, { "evine" => "https://gitee.com/evine/wechat-bin" },
+  :paru_repositories, {},
   %w[options bin env local aur pkg base], allow_dots: false
 ) do |name, value, label|
   ["[#{name}]", "Url = #{https_url.call(value, label)}"]
