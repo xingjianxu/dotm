@@ -128,7 +128,9 @@ printf '==> Building and smoke-testing Arch package in %s (%s)\n' "$runtime" "$a
         test "$checked_out_sha" = "$EXPECTED_SHA"
         package=$(runuser -u dotm-build -- env CARGO_HOME=/cargo-cache HOME=/home/dotm-build \
             /work/scripts/release/build-arch.sh build "$SOURCE_REF" /tmp/artifacts)
-        pacman -R --noconfirm ruby ruby-erb
+        # Ruby and rubygems depend on each other. Drop Ruby and its dependents
+        # from this disposable container so the smoke install must restore them.
+        pacman -Rc --noconfirm ruby
         /work/scripts/release/build-arch.sh smoke "$package" /tmp/artifacts/manifest.json
         install -m 0644 "$package" /tmp/artifacts/manifest.json /out/
     '
