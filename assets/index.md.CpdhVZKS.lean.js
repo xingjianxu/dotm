@@ -1,1 +1,0 @@
-import{_ as d,o as e,c as o,a2 as r}from"./chunks/framework.DYQmegef.js";const u=JSON.parse('{"title":"dotm 用户文档","description":"","frontmatter":{},"headers":[],"relativePath":"index.md","filePath":"index.md"}'),a={name:"index.md"};function l(i,t,s,n,h,c){return e(),o("div",null,[...t[0]||(t[0]=[r("",20)])])}const b=d(a,[["render",l]]);export{u as __pageData,b as default};
