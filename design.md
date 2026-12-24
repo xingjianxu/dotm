@@ -35,7 +35,7 @@
 | `network/fail2ban` 内置模块 | [Fail2Ban SSH 封禁](docs/spec/network/fail2ban.md) |
 | `network/imnulogin` 内置模块 | [IMNU 校园网登录](docs/spec/network/imnulogin.md) |
 | `network/networkmanager` 内置模块 | [双栈网络连接与虚拟接口](docs/spec/network/networkmanager.md) |
-| `network/nftables` 内置模块 | [主机防火墙与 IPv4 NAT](docs/spec/network/nftables.md) |
+| `network/nftables` 内置模块 | [主机防火墙、IPv4 转发与 NAT](docs/spec/network/nftables.md) |
 | `network/pppoe` 内置模块 | [宽带拨号、运营商 DNS、IPv6 前缀委派与 IPv4 转发 MSS](docs/spec/network/pppoe.md) |
 | `network/smbd` 内置模块 | [Samba 文件共享与局域网发现](docs/spec/network/smbd.md) |
 | `network/ssh` 内置模块 | [系统 OpenSSH 客户端](docs/spec/network/ssh.md) |

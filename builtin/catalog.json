@@ -1636,7 +1636,7 @@
       "kind": "module",
       "name": "network/nftables",
       "scope": "system",
-      "summary": "管理主机入站端口白名单、IPv4 出网转换、入站端口转发、本地端口重定向与 TCP MSS 钳制。",
+      "summary": "管理主机入站端口白名单、IPv4 转发策略及 NAT，并支持本地端口重定向和 TCP MSS 钳制。",
       "packages": "nftables",
       "package_source": "official",
       "targets": [
@@ -1699,17 +1699,27 @@
         {
           "name": "forward_policy",
           "required": false,
-          "default": "drop",
-          "default_expr": ":drop",
+          "default": "accept",
+          "default_expr": ":accept",
           "values": [
-            ":unmanaged",
-            ":drop"
+            ":accept",
+            ":drop",
+            ":unmanaged"
           ],
-          "values_expr": "[:unmanaged, :drop]",
+          "values_expr": "[:accept, :drop, :unmanaged]",
           "merge": null
         },
         {
           "name": "allow_input",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "forward",
           "required": false,
           "default": {},
           "default_expr": "{}",

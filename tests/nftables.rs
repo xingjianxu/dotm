@@ -272,7 +272,7 @@ fn gateway_only_allows_new_forwards_matching_its_nat_rules() {
     let bundle = build(
         root.path(),
         r##"
-use_module "network/nftables", role: :gateway, package: nil,
+use_module "network/nftables", role: :gateway, package: nil, forward_policy: :drop,
   source_nat: {
     lan: {in_interface: "lan0", out_interface: "wan0", source: "192.168.10.1/24"},
     guest: {in_interface: "lan1", out_interface: "wan0", source: "192.168.20.0/24", snat_to: "198.51.100.3"}
@@ -311,7 +311,7 @@ fn source_nat_accepts_interface_pairs_and_disjoint_address_ranges() {
     let bundle = build(
         root.path(),
         r##"
-use_module "network/nftables", role: :gateway,
+use_module "network/nftables", role: :gateway, forward_policy: :drop,
   source_nat: {
     pair: {in_interface: "lan0", out_interface: "ppp0"},
     office: {in_interface: "lan0", out_interface: "wan0", source: "10.0.0.0/24",
@@ -348,6 +348,121 @@ use_module "network/nftables", role: :gateway,
                 "{source} to {destination} with {tail}: {rules}"
             );
         }
+    }
+}
+
+#[test]
+fn gateway_default_accepts_ipv4_without_nat_whitelist_rules() {
+    let root = TempDir::new().unwrap();
+    let declaration = r#"use_module "network/nftables", role: :gateway"#;
+    let router = build(root.path(), declaration);
+    let router_rules = render_blob(&router, "file", CONFIG);
+    let filter = r#"  chain forward_extra {}
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+    meta nfproto ipv4 ct state invalid drop
+    meta nfproto ipv4 ct state { established, related } accept
+    meta nfproto ipv4 jump forward_extra
+  }"#;
+    assert!(router_rules.contains(filter), "{router_rules}");
+    assert!(!router_rules.contains("chain input"), "{router_rules}");
+
+    let with_nat = r#",
+  source_nat: {internet: {in_interface: ["lan1", "lan0", "lan1"], out_interface: ["wan1", "wan0"]}},
+  port_forward: {web: {in_interface: "wan0", protocol: :tcp, port: 8443, to_address: "192.0.2.1", to_port: 443}},
+  extra_config: "add rule inet dotm_filter forward_extra iifname \"guest0\" drop"
+"#;
+    let gateway = build(root.path(), &format!("{declaration}{with_nat}"));
+    let rules = render_blob(&gateway, "file", CONFIG);
+    assert!(rules.contains(filter), "{rules}");
+    assert!(!rules.contains("ct label"), "{rules}");
+    assert!(rules.contains("dnat to 192.0.2.1:443"), "{rules}");
+    assert!(rules.ends_with("add rule inet dotm_filter forward_extra iifname \"guest0\" drop\n"));
+    assert_eq!(
+        rules
+            .lines()
+            .filter(|line| line.ends_with("masquerade"))
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        [
+            r#"iifname "lan0" oifname "wan0" masquerade"#,
+            r#"iifname "lan0" oifname "wan1" masquerade"#,
+            r#"iifname "lan1" oifname "wan0" masquerade"#,
+            r#"iifname "lan1" oifname "wan1" masquerade"#,
+        ]
+    );
+    let reordered = with_nat
+        .replace(r#"["lan1", "lan0", "lan1"]"#, r#"["lan0", "lan1"]"#)
+        .replace(r#"["wan1", "wan0"]"#, r#"["wan0", "wan1"]"#);
+    let same = build(root.path(), &format!("{declaration}{reordered}"));
+    assert_eq!(render_blob(&same, "file", CONFIG), rules);
+}
+
+#[test]
+fn forward_merges_by_name_and_sorts_distinct_ordered_pairs() {
+    let root = TempDir::new().unwrap();
+    put(
+        root.path(),
+        "features/firewall.rb",
+        r#"
+use_module "network/nftables", role: :gateway,
+  forward: {
+    removed: {interfaces: ["wan0", "lan0"]},
+    management: {interfaces: ["wan0", "lan1"]}
+  }
+"#,
+    );
+    let bundle = build(
+        root.path(),
+        r#"
+use_feature "firewall"
+use_module "network/nftables", forward_policy: :drop,
+  forward: {
+    removed: nil,
+    management: {in_interface: ["lan1", "lan0", "lan1"], out_interface: "mx0"},
+    local: {interfaces: ["wg0", "lan1", "lan0", "wg0"]},
+    same_pair: {in_interface: "lan1", out_interface: ["lan0", "wg0"]}
+  },
+  source_nat: {overlap: {in_interface: "lan1", out_interface: ["wg0", "ppp0"]}},
+  extra_config: "add rule inet dotm_filter forward_extra counter"
+"#,
+    );
+    let rules = render_blob(&bundle, "file", CONFIG);
+    let pairs = rules
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("meta nfproto ipv4 iifname "))
+        .map(|line| line.strip_suffix(" ct state new accept").unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pairs,
+        [
+            r#""lan0" oifname "lan1""#,
+            r#""lan0" oifname "mx0""#,
+            r#""lan0" oifname "wg0""#,
+            r#""lan1" oifname "lan0""#,
+            r#""lan1" oifname "mx0""#,
+            r#""lan1" oifname "wg0""#,
+            r#""wg0" oifname "lan0""#,
+            r#""wg0" oifname "lan1""#,
+            r#""lan1" oifname "ppp0""#,
+        ]
+    );
+    assert!(rules.contains("meta nfproto ipv4 jump forward_extra\n    meta nfproto ipv4 drop\n"));
+
+    for policy in [":accept", ":unmanaged"] {
+        let bundle = build(
+            root.path(),
+            &format!(
+                "use_feature 'firewall'\nuse_module 'network/nftables', forward_policy: {policy}, forward: {{removed: nil, management: nil}}"
+            ),
+        );
+        let rules = render_blob(&bundle, "file", CONFIG);
+        assert!(!rules.contains("ct state new accept"), "{rules}");
+        assert_eq!(rules.contains("chain forward_extra"), policy == ":accept");
+        assert_eq!(
+            rules.contains("table inet dotm_filter {"),
+            policy == ":accept"
+        );
     }
 }
 
@@ -395,8 +510,8 @@ fn source_nat_rejects_overlapping_address_pairs() {
             &format!(
                 r##"
 use_module "network/nftables", role: :gateway, source_nat: {{
-  blanket: {{in_interface: "lan0", out_interface: "wan0"{blanket}}},
-  specific: {{in_interface: "lan0", out_interface: "wan0", source: "10.0.0.2",
+  blanket: {{in_interface: ["lan0", "lan1"], out_interface: ["wan0", "wan1"]{blanket}}},
+  specific: {{in_interface: ["lan1", "lan2"], out_interface: ["wan1", "wan2"], source: "10.0.0.2",
               destination: "192.0.2.1"}}
 }}
 "##
@@ -555,6 +670,93 @@ use_module "network/nftables", role: :gateway, input_policy: :drop,
         "{rules}"
     );
     assert!(!rules.contains("chain forward {"), "{rules}");
+}
+
+#[test]
+fn invalid_forward_rules_and_nat_interface_lists_are_rejected() {
+    let root = TempDir::new().unwrap();
+    for (args, expected) in [
+        (
+            "role: :host, forward: {test: nil}",
+            "requires role: :gateway",
+        ),
+        ("role: :host, forward: nil", "parameter :forward"),
+        (
+            "role: :host, forward_policy: :accept",
+            "requires role: :gateway",
+        ),
+        ("role: :gateway, forward_policy: 'accept'", "forward_policy"),
+        (
+            "role: :gateway, forward: {test: {interfaces: ['lan0', 'lan1']}}",
+            "requires forward_policy: :drop",
+        ),
+        (
+            "role: :gateway, forward_policy: :unmanaged, forward: {test: {interfaces: ['lan0', 'lan1']}}",
+            "requires forward_policy: :drop",
+        ),
+        (
+            "role: :gateway, forward_policy: :unmanaged, extra_config: 'add rule inet dotm_filter forward_extra drop'",
+            "active extension chains",
+        ),
+        (
+            "role: :gateway, source_nat: {test: {in_interface: [], out_interface: 'wan0'}}",
+            "in_interface must not be empty",
+        ),
+        (
+            "role: :gateway, source_nat: {test: {in_interface: 'lan0', out_interface: ['wan0', 'wan*']}}",
+            "literal Linux interface name",
+        ),
+        (
+            "role: :gateway, source_nat: {test: {in_interface: ['lan0', 'lan1'], out_interface: ['wan0', 'lan1']}}",
+            "different in_interface and out_interface",
+        ),
+    ] {
+        put(
+            root.path(),
+            "hosts/lab.rb",
+            &format!("use_module 'network/nftables', {args}"),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains(expected), "{args}: {error}");
+    }
+    for (entry, expected) in [
+        (
+            "interfaces: ['lan0', 'lan1'], in_interface: nil",
+            "mutually exclusive",
+        ),
+        ("interfaces: ['lan0', 'lan0']", "two distinct interfaces"),
+        ("interfaces: 'lan0'", "must be an array"),
+        (
+            "interfaces: ['lan0', 'lan*']",
+            "literal Linux interface name",
+        ),
+        (
+            "in_interface: 'lan0'",
+            "requires both in_interface and out_interface",
+        ),
+        (
+            "in_interface: 'lan0', out_interface: []",
+            "out_interface must not be empty",
+        ),
+        (
+            "in_interface: [:lan0], out_interface: 'lan1'",
+            "literal Linux interface name",
+        ),
+        (
+            "in_interface: ['lan0', 'lan1'], out_interface: ['lan2', 'lan1']",
+            "disjoint",
+        ),
+    ] {
+        put(
+            root.path(),
+            "hosts/lab.rb",
+            &format!(
+                "use_module 'network/nftables', role: :gateway, forward_policy: :drop, forward: {{test: {{{entry}}}}}"
+            ),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains(expected), "{entry}: {error}");
+    }
 }
 
 #[test]
