@@ -65,7 +65,7 @@ for user in dotm_shell_default dotm_shell_other; do
     ! getent passwd "$user" || exit 1
     sudo -n useradd --create-home --home-dir "/home/$user" --shell /usr/bin/bash "$user"
 done
-for package in fish ripgrep fd fzf bat eza zoxide; do
+for package in fish ripgrep fd fzf bat eza zoxide bind btop inetutils iperf3 nmap usbutils wget; do
     ! pacman -Q "$package" 2>/dev/null || exit 1
 done
 sudo -n runuser -u dotm_shell_default -- bash -s <<'USER'
@@ -109,7 +109,7 @@ for role in a b; do
     record 0 "$role-selected-effective" remote "admin-$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 pacman -Q ripgrep
-for package in fish fd fzf bat eza zoxide; do
+for package in fish fd fzf bat eza zoxide bind btop inetutils iperf3 nmap usbutils wget; do
     ! pacman -Q "$package" 2>/dev/null || exit 1
 done
 sudo -n test ! -e /home/dotm_shell_other/.config/fish/conf.d/50-dotm.fish
@@ -126,7 +126,7 @@ for role in a b; do
     record 0 "$role-invalid-plan" dotm_target "$role" plan
     jq -e '
         .hosts[0] |
-        ((.packages.official | sort) == ["bat", "eza", "fd", "fish", "fzf", "zoxide"]) and
+        ((.packages.official | sort) == ["bat", "bind", "btop", "eza", "fd", "fish", "fzf", "inetutils", "iperf3", "nmap", "usbutils", "wget", "zoxide"]) and
         any(.login_shells[]; .name == "dotm_shell_default" and .operation == "set" and
             .before == "/usr/bin/bash" and .after == "/usr/bin/fish")
     ' "$out/$role-invalid-plan.stdout" >/dev/null
@@ -157,7 +157,7 @@ for role in a b; do
     record 0 "$role-first-module-override" account_shell "$role" dotm_shell_other /usr/bin/bash
     record 0 "$role-tools" remote "admin-$role" 'bash -s' <<'GUEST'
 set -euo pipefail
-pacman -Q fish ripgrep fd fzf bat eza zoxide
+pacman -Q fish ripgrep fd fzf bat eza zoxide bind btop inetutils iperf3 nmap usbutils wget
 fixture=$(mktemp -d)
 printf 'dotm feature search fixture\n' > "$fixture/probe.txt"
 rg --no-filename -F 'feature search' "$fixture" | grep -Fx 'dotm feature search fixture'
@@ -321,7 +321,7 @@ sudo -n runuser -l dotm_shell_default -c '
     and test -d "$HOME/.local/bin"
     and not contains -- "$HOME/.local/bin" $PATH
 '
-pacman -Q fish ripgrep fd fzf bat eza zoxide
+pacman -Q fish ripgrep fd fzf bat eza zoxide bind btop inetutils iperf3 nmap usbutils wget
 GUEST
     record 0 "$role-runner-after" remote "$role" 'getent passwd runner'
     cmp "$out/$role-runner-before.stdout" "$out/$role-runner-after.stdout"

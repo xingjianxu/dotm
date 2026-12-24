@@ -2,7 +2,7 @@
 
 ## 定位与作用域
 
-内置 feature `shell` 为 Arch 主机上的目标用户组合 Fish、文本搜索、文件浏览和目录跳转工具。它声明 `scope :user`，调用处须设置 `default_user` 或使用 `for_user`。Fish 软件包、启动配置与登录 shell 由 `shell/fish` 模块声明。同一主机和目标用户的模块参数统一汇总，系统软件包按主机去重。
+内置 feature `shell` 为 Arch 主机上的目标用户组合 Fish、文本搜索、文件浏览、目录跳转与系统诊断工具。它声明 `scope :user`，调用处须设置 `default_user` 或使用 `for_user`。Fish 软件包、启动配置与登录 shell 由 `shell/fish` 模块声明。同一主机和目标用户的模块参数统一汇总，系统软件包按主机去重。
 
 ```ruby
 default_user "alice"
@@ -18,7 +18,7 @@ use_feature "builtin/shell"
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `login_shell:` | `Symbol \| nil` | `:fish` | `:fish` 选择 `/usr/bin/fish`。显式传 `nil` 保留账户当前登录 shell，并解除此前的撤回登记。 |
-| `package:` | `String \| Array<String> \| nil` | `["ripgrep", "fd", "fzf", "bat", "eza", "zoxide"]` | 选择一个附加工具或非空列表，限于默认值所列包名。传 `nil` 跳过附加包。 |
+| `package:` | `String \| Array<String> \| nil` | `["ripgrep", "fd", "fzf", "bat", "eza", "zoxide", "bind", "btop", "inetutils", "iperf3", "nmap", "usbutils", "wget"]` | 选择一个附加工具或非空列表，限于默认值所列包名。传 `nil` 跳过附加包。 |
 | `fish:` | `Hash` | `{}` | 向 `shell/fish` 转发公开参数，包括 `env:`、`path_prepend:`、`integrations:` 和 `extra_config:`。传 `fish: { package: nil }` 跳过 Fish 包。登录 shell 由顶层 `login_shell:` 选择，`fish:` 中传入 `login_shell:` 或 `as_login_shell:` 会报错。 |
 
 省略 `fish:` 中的 `path_prepend:` 时，`shell/fish` 使用模块默认值 `"~/.local/bin"`。传 `nil` 关闭前置，传单个路径或非空列表整体替换默认值。跳过 Fish 包安装仍会生成已启用的启动配置，目标机须提供 Fish 用于校验。
@@ -37,7 +37,7 @@ use_feature "builtin/shell"
 
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
-| 官方包 `ripgrep`、`fd`、`fzf`、`bat`、`eza`、`zoxide` | 由 pacman 管理 | 已用 `package:` 选中 | 按主机补装缺失软件包。文本搜索命令为 `rg`。 |
+| 官方命令行工具包，见 `package:` 默认清单 | 由 pacman 管理 | 已用 `package:` 选中 | 按主机补装缺失软件包。`ripgrep` 提供 `rg`，`bind` 提供 `nslookup` 和 `dig`，`inetutils` 提供 `telnet`，`usbutils` 提供 `lsusb`。 |
 | 官方包 `fish` | 由 pacman 管理 | Fish 模块的 `package: "fish"` | 由 `shell/fish` 声明。 |
 | `conf.d/50-dotm.fish`、具名函数和补全文件 | 目标用户，`0600` | 对应的 Fish 模块参数生效 | 由 `shell/fish` 生成，路径相对于该模块的 `config_dir:`。 |
 | 账户登录 shell | 由管理员变更 | `login_shell: :fish` 或撤回已登记的切换 | 由 `shell/fish` 调用核心账户声明。首次创建账户需显式声明 `account`。 |

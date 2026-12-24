@@ -7,7 +7,7 @@
   scope="user"
   call='use_feature "builtin/shell", ...'
   path="builtin/features/shell/feature.rb"
-  pkg="fish、ripgrep、fd、fzf、bat、eza、zoxide"
+  pkg="fish、ripgrep、fd、fzf、bat、eza、zoxide、bind、btop、inetutils、iperf3、nmap、usbutils、wget"
   pkg-source="official"
   :modules="['shell/fish']"
   validate="fish --no-config --no-execute %s"
@@ -98,6 +98,8 @@ use_module "shell/fish", integrations: { fzf: false }
 
 > [!WARNING]
 > 在远程主机切换登录 shell 前，保留一条可用的管理员会话。应用后用新会话核对登录，尤其是依赖 Bash 语法的 SSH 命令。
+
+升级后，省略 `package:` 的调用会使用扩展后的默认工具清单。要继续使用扩展前的六个工具，显式传入 `package: %w[ripgrep fd fzf bat eza zoxide]`。
 
 升级前检查 `~/.local/bin` 中是否有与系统工具同名的程序。如需保留原有搜索顺序，在原调用的 `fish:` 中设置 `path_prepend: nil`。如果多个 feature 显式指定了不同的路径，在主机入口用 `use_module "shell/fish", path_prepend: ...` 选定最终值。
 

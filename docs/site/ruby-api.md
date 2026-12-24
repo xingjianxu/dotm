@@ -227,7 +227,7 @@ use_feature "git", email: "alice@example.org", signing: true
 | --- | --- |
 | [`base`](./builtin/features/base.md) | `scope :user`。组合主机设置、主账号、Fish 和 SSH 公钥登录。必填 `hostname:`，公钥须从 `authorized_keys:` 或 `authorized_keys_files:` 之一提供。 |
 | [`dev`](./builtin/features/dev.md) | `scope :user`。用 `git:`、`gh:`、`js:`、`rust:` 转发模块选项，`package:` 选择附加工具。 |
-| [`shell`](./builtin/features/shell.md) | `scope :user`。组合 Fish 和现代命令行工具，可保留当前登录 shell 或选择工具。 |
+| [`shell`](./builtin/features/shell.md) | `scope :user`。组合 Fish 和命令行工具，默认包含 bind、btop 等系统工具，可自选包或保留当前登录 shell。 |
 
 | 内置模块 | 作用域与参数 |
 | --- | --- |

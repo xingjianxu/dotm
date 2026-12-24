@@ -1,6 +1,6 @@
 scope :user
 
-tools = %w[ripgrep fd fzf bat eza zoxide]
+tools = %w[ripgrep fd fzf bat eza zoxide bind btop inetutils iperf3 nmap usbutils wget]
 param :package, default: tools
 param :fish, default: {}
 param :login_shell, default: :fish, values: [:fish, nil]
