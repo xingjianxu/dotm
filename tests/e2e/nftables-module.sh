@@ -340,7 +340,7 @@ record 1 fixed-redirect-no-dynamic-table root_b 'nft list table ip dotm_local_re
 write_host <<'RUBY'
 use_feature "firewall"
 use_module "network/nftables", forward_policy: :drop, source_nat: {
-  edge: { in_interface: ["ln-dotm", "gs-dotm"], out_interface: "ed-dotm" }
+  edge: { in_interface: ["ln-dotm", "gs-dotm"], out_interface: "ed-dotm", destination: "198.18.1.3" }
 }
 RUBY
 apply edge-interface-pair
