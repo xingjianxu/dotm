@@ -199,14 +199,14 @@ jq -e '.hosts[0].changes | length > 0 and all(.[]; .change == "unchanged")' "$ou
 record 0 target-after remote b "$target_only && test ! -e '$workspace'"
 
 record 0 rotate-client-key on_a 'dotm secret encrypt secrets/client-login.age' < "$keys/old-client"
-record 0 apply-rotated-key on_a 'dotm apply --host client --json'
+record 0 apply-rotated-key on_a 'dotm apply --json'
 record 0 rotated-key-bytes root_a "sha256sum '$alice_a/.ssh/id_rsa' | cut -d' ' -f1"
 cmp "$out/client-backup.stdout" "$out/rotated-key-bytes.stdout"
 
 record 0 withdraw-client-declaration on_a 'cat > hosts/client.rb' <<'RUBY'
 default_user "alice"
 RUBY
-record 0 withdraw-client-plan on_a 'dotm plan --host client --json'
+record 0 withdraw-client-plan on_a 'dotm plan --json'
 record 0 withdraw-client-bundle on_a 'cat "$(dotm build --host client --json | jq -er ".hosts[0].path")"'
 digest=$(sha256sum "$out/withdraw-client-bundle.stdout" | cut -d' ' -f1)
 size=$(wc -c < "$out/withdraw-client-bundle.stdout")
