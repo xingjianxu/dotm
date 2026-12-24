@@ -13,8 +13,6 @@
   targets="~/.gitconfig · ~/.git-credentials"
 />
 
-> [!NOTE]
-> 用 `use_module "dev/git"` 启用内置模块。工作区同名模块用 `use_module "@/dev/git"` 引用。
 
 ## 快速示例
 

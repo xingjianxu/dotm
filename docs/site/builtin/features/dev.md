@@ -7,14 +7,12 @@
   scope="user"
   call='use_feature "builtin/dev", ...'
   path="builtin/features/dev/feature.rb"
-  pkg="Git、GitHub CLI、Rust、JS 和七个附加工具"
+  pkg="rustup、base-devel、python、nodejs、npm、typescript、typescript-language-server、node-gyp、gcc、make、biome、pnpm、git、github-cli、cmake、ninja、just、jq、shellcheck、shfmt、uv"
   pkg-source="official"
+  :modules="['dev/gh', 'dev/git', 'dev/js', 'dev/rust']"
   validate="Git 与 Python 离线检查"
   targets="~/.config/dotm/rust-toolchains.json · ~/.cargo/config.toml · ~/.gitconfig · ~/.git-credentials · ~/.config/gh/hosts.yml · ~/.config/gh/config.yml"
 />
-
-> [!NOTE]
-> 用 `use_feature "builtin/dev"` 显式引用内置 feature。`use_feature "dev"` 会优先使用工作区的同名定义。
 
 ## 快速示例
 

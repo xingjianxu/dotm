@@ -12,8 +12,6 @@
   targets="~/.ssh/config · <identity_file> · ~/.ssh/authorized_keys"
 />
 
-> [!NOTE]
-> 用 `use_module "network/ssh"` 启用内置模块。用 `use_module "@/network/ssh"` 引用工作区里的同名模块。
 
 ## 快速示例
 

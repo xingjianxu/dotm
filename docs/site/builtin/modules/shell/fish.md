@@ -13,8 +13,6 @@
   targets="<config_dir>/conf.d/50-dotm.fish · <config_dir>/functions/*.fish · <config_dir>/completions/*.fish"
 />
 
-> [!NOTE]
-> 用 `use_module "shell/fish"` 启用内置模块。工作区同名模块用 `use_module "@/shell/fish"` 引用。
 
 ## 快速示例
 

@@ -13,8 +13,6 @@
   targets="~/.config/dotm/rust-toolchains.json · ~/.cargo/config.toml"
 />
 
-> [!NOTE]
-> 用 `use_module "dev/rust"` 启用内置模块。工作区同名模块用 `use_module "@/dev/rust"` 引用。
 
 ## 快速示例
 

@@ -7,14 +7,12 @@
   scope="system"
   call='use_module "system/base", ...'
   path="builtin/modules/system/base/module.rb"
-  pkg="Arch 系统基线"
+  pkg="无"
   pkg-source="none"
   validate="时区数据、locale、键盘布局、字体和目标内核模块"
   targets="/etc/hostname · /etc/sysctl.d/60-dotm-system.conf · /etc/localtime · /etc/locale.conf · /etc/locale.gen · /etc/vconsole.conf · /etc/hosts · /etc/modules-load.d/60-dotm-system.conf"
 />
 
-> [!NOTE]
-> 用 `use_module "system/base"` 启用内置模块。用 `use_module "@/system/base"` 引用工作区里的同名模块。
 
 ## 快速示例
 

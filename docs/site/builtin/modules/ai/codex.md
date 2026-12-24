@@ -13,8 +13,6 @@
   targets="~/.codex/config.toml · ~/.codex/AGENTS.md · ~/.codex/agents/*.toml · ~/.codex/dotm/api-key · ~/.codex/dotm-api.config.toml · ~/.codex/dotm/chatgpt-auth.seed · ~/.codex/dotm-chatgpt.config.toml"
 />
 
-> [!NOTE]
-> 用 `use_module "ai/codex"` 启用内置模块。工作区同名模块用 `use_module "@/ai/codex"` 引用。
 
 ## 快速示例
 

@@ -7,13 +7,11 @@
   scope="system"
   call='use_module "systemd/journald", ...'
   path="builtin/modules/systemd/journald/module.rb"
-  pkg="Arch 系统基线"
+  pkg="无"
   pkg-source="none"
   targets="/etc/systemd/journald.conf.d/60-dotm-journald.conf"
 />
 
-> [!NOTE]
-> 用 `use_module "systemd/journald"` 启用内置模块。用 `use_module "@/systemd/journald"` 引用工作区里的同名模块。
 
 ## 快速示例
 

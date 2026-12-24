@@ -7,14 +7,12 @@
   scope="user"
   call='use_module "dev/gh", ...'
   path="builtin/modules/dev/gh/module.rb"
-  pkg="github-cli，配置校验用 python"
+  pkg="github-cli"
   pkg-source="official"
   validate="Python 离线检查"
   targets="~/.config/gh/hosts.yml · ~/.config/gh/config.yml"
 />
 
-> [!NOTE]
-> 用 `use_module "dev/gh"` 启用内置模块。工作区同名模块用 `use_module "@/dev/gh"` 引用。
 
 ## 快速示例
 

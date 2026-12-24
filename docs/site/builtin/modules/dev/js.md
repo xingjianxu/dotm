@@ -7,13 +7,11 @@
   scope="system"
   call='use_module "dev/js"'
   path="builtin/modules/dev/js/module.rb"
-  pkg="nodejs、npm、typescript、typescript-language-server、node-gyp、gcc、make、python、biome、pnpm，可选 bun"
+  pkg="nodejs、npm、typescript、typescript-language-server、node-gyp、gcc、make、python、biome、pnpm"
   pkg-source="official"
   targets="无"
 />
 
-> [!NOTE]
-> 用 `use_module "dev/js"` 启用内置模块。工作区同名模块用 `use_module "@/dev/js"` 引用。
 
 ## 快速示例
 

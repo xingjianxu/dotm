@@ -7,14 +7,12 @@
   scope="user"
   call='use_feature "builtin/shell", ...'
   path="builtin/features/shell/feature.rb"
-  pkg="附加工具 ripgrep、fd、fzf、bat、eza、zoxide"
+  pkg="fish、ripgrep、fd、fzf、bat、eza、zoxide"
   pkg-source="official"
+  :modules="['shell/fish']"
   validate="fish --no-config --no-execute %s"
   targets="~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/*.fish · ~/.config/fish/completions/*.fish"
 />
-
-> [!NOTE]
-> 用 `use_feature "builtin/shell"` 显式引用内置 feature。
 
 ## 快速示例
 

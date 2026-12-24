@@ -98,7 +98,7 @@
 ### 2. VitePress 用户文档格式（`docs/site/builtin/{modules,features}/<名称>.md`）
 
 1. **固定七段页面骨架**：
-   - **标题与元信息卡**：``# `<name>` {#builtin-<slug>}``（slug 将分层名称中的斜杠写为连字符） + 1–2 句用户向定位导语 + `<BuiltinMeta kind="Module|Feature" scope="system|user" call='...' path="..." pkg="..." pkg-source="official|aur|archlinuxcn|none" [validate="..."] targets="..." />`（存在目标端落盘前校验时传入 `validate`，否则省略以自动展示「构建期校验」；`targets` 对应页面上的「受管文件」，**包括且仅包括**本单元修改或生成的文件，含 drop-in、生成的 systemd 单元文件与受管符号链接，不含目录、软件包自带的 systemd 单元、`action` 名称或运行期副作用文件，无受管文件时填 `"无"`）+ `> [!NOTE]`（说明本地模块用 `@/<name>` 引用，内置 feature 用 `builtin/<name>` 显式引用）。
+   - **标题与元信息卡**：``# `<name>` {#builtin-<slug>}``（slug 将分层名称中的斜杠写为连字符） + 1–2 句用户向定位导语 + `<BuiltinMeta kind="Module|Feature" scope="system|user" call='...' path="..." pkg="..." pkg-source="official|aur|archlinuxcn|none" [:modules="[...]"] [validate="..."] targets="..." />`（`pkg` 填写默认安装的软件包，`modules` 仅用于 feature，填写其调用的内置 module；存在目标端落盘前校验时传入 `validate`，否则省略以自动展示「构建期校验」；`targets` 对应页面上的「受管文件」，**包括且仅包括**本单元修改或生成的文件，含 drop-in、生成的 systemd 单元文件与受管符号链接，不含目录、软件包自带的 systemd 单元、`action` 名称或运行期副作用文件，无受管文件时填 `"无"`）。
    - **`## 快速示例`**：使用 VitePress `::: code-group` 展示「配置声明 / 生成结果」对照或多角色配置切页，按需附 `> [!TIP]` 或 `> [!IMPORTANT]`。
    - **`## 参数参考`**：直接写入 `<!--@include: <到 docs/spec 的相对路径>/<名称>.md#params-->`，不重复手写参数表。
    - **`## 受管资源与生效机制`**：固定包含 `### 受管资源`（`@include` `#resources`）、可选 `### 生成配置示例`（必要时用 `::: code-group` 展示典型产物）与 `### 校验与生效`（`@include` `#validation` + 用户文档交叉链接）。

@@ -13,8 +13,6 @@
   targets="/etc/xray/config.json"
 />
 
-> [!NOTE]
-> 用 `use_module "network/xray"` 启用内置模块。用 `use_module "@/network/xray"` 引用工作区里的同名模块。
 
 ## 快速示例
 

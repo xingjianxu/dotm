@@ -7,14 +7,12 @@
   scope="system"
   call='caddy.host "api.example.com", reverse_proxy: "127.0.0.1:3000"'
   path="builtin/modules/network/caddy/module.rb"
-  pkg="caddy，可选 caddy-cloudflare (AUR)"
+  pkg="caddy"
   pkg-source="official"
   validate="caddy validate --adapter caddyfile"
   targets="/etc/caddy/Caddyfile"
 />
 
-> [!NOTE]
-> `caddy.host` 自动引用内置的 `network/caddy`。工作区的同名模块通过 `use_module "@/network/caddy"` 引用。
 
 ## 快速示例
 

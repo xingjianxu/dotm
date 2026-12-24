@@ -12,8 +12,6 @@
   targets="无"
 />
 
-> [!NOTE]
-> 用 `use_module "ai/antigravity"` 启用内置模块。工作区同名模块用 `use_module "@/ai/antigravity"` 引用。
 
 ## 快速示例
 

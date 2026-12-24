@@ -7,14 +7,12 @@
   scope="system"
   call='use_module "network/fail2ban", sshd: { enabled: true }'
   path="builtin/modules/network/fail2ban/module.rb"
-  pkg="fail2ban，启用 SSH jail 时另装 nftables"
+  pkg="fail2ban"
   pkg-source="official"
   validate="fail2ban-client -t"
   targets="/etc/fail2ban/jail.d/50-dotm-sshd.local"
 />
 
-> [!NOTE]
-> 用 `use_module "network/fail2ban"` 引用内置模块，用 `use_module "@/network/fail2ban"` 引用工作区的同名模块。
 
 ## 快速示例
 
