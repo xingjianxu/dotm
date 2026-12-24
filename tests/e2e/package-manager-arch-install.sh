@@ -87,7 +87,7 @@ record 0 b-pacman-state-after-disabled pacman_state
 cmp "$out/b-pacman-state-before.stdout" "$out/b-pacman-state-after-disabled.stdout"
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "package-manager/arch", paru_repositories: { evine: nil },
+use_module "package-manager/arch",
   pacman_repositories: { archlinuxcn: "https://127.0.0.1:1/$arch" }
 RUBY
 append_aur_request
@@ -115,7 +115,7 @@ record 0 b-official-databases-after-failure official_databases
 cmp "$out/b-official-databases-before.stdout" "$out/b-official-databases-after-failure.stdout"
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "package-manager/arch", paru_repositories: { evine: nil }
+use_module "package-manager/arch"
 RUBY
 append_aur_request
 record 0 b-retry-plan on_a 'dotm plan --host lab --json'
@@ -194,15 +194,14 @@ GUEST
 fi
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "package-manager/arch", pacman_repositories: { archlinuxcn: nil }, paru_repositories: { evine: nil }
+use_module "package-manager/arch", pacman_repositories: { archlinuxcn: nil }
 RUBY
 record 0 b-existing-paru-no-source on_a 'dotm apply --host lab --json'
 record 0 b-repos-without-source remote b 'pacman-conf --repo-list'
 diff <(printf '%s\n' core extra) "$out/b-repos-without-source.stdout"
 
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "package-manager/arch", package: nil, pacman_repositories: { archlinuxcn: nil },
-  paru_repositories: { evine: nil }
+use_module "package-manager/arch", package: nil, pacman_repositories: { archlinuxcn: nil }
 RUBY
 record 0 b-nil-apply on_a 'dotm apply --host lab --json'
 jq -e '.hosts[0] | (.packages == null) and

@@ -26,7 +26,7 @@ use_module "package-manager/arch"
 | `provides:` | Boolean | `true` | 解析目标和缺失依赖的 AUR 提供者。 |
 | `devel_suffixes:` | String 或 Array&lt;String&gt; | `-git -cvs -svn -bzr -darcs -always -hg -fossil` | 一个后缀或非空列表。后缀以连字符开头，后接 ASCII 字母、数字、连字符或下划线，按首次出现顺序去重。 |
 | `search_order:` | Symbol | `:bottom_up` | `:bottom_up` 先显示 AUR 搜索结果，`:top_down` 先显示官方仓库结果。 |
-| `paru_repositories:` | Hash | 启用 `evine` | **`by_key`**。名称映射到 HTTPS Git URL。默认地址为 `https://gitee.com/evine/wechat-bin`。 |
+| `paru_repositories:` | Hash | `{}` | **`by_key`**。名称映射到 HTTPS Git URL。默认不启用额外的 paru 仓库。 |
 | `extra_config:` | nil、String 或 Array&lt;String&gt; | `nil` | 追加到 pacman 配置末尾的 `[options]`。接受空行、整行注释和 `VerbosePkgLists`。 |
 | `paru_extra_config:` | nil、String 或 Array&lt;String&gt; | `nil` | 追加到 paru 配置末尾的 `[options]`。接受空行、整行注释、`CleanAfter` 和 `NewsOnUpgrade`。 |
 

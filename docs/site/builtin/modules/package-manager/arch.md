@@ -1,6 +1,6 @@
 # `package-manager/arch` {#builtin-package-manager-arch}
 
-用一个模块管理 Arch 主机上的 pacman 与 paru 系统配置。模块启用官方稳定仓库、Arch Linux CN 和 evine。官方仓库与 Arch Linux CN 默认使用 TUNA 镜像。首次常规应用会先配置 Arch Linux CN 仓库，再通过 pacman 补装缺失的 `paru`。
+用一个模块管理 Arch 主机上的 pacman 与 paru 系统配置。模块启用官方稳定仓库和 Arch Linux CN，默认不添加额外的 paru 仓库。官方仓库与 Arch Linux CN 默认使用 TUNA 镜像。首次常规应用会先配置 Arch Linux CN 仓库，再通过 pacman 补装缺失的 `paru`。
 
 <BuiltinMeta
   kind="Module"

@@ -116,7 +116,7 @@ grep -Fxq Color <(pacman-conf --verbose Color)
 grep -Fxq 'SigLevel = PackageRequired' <(pacman-conf --verbose SigLevel)
 grep -Fxq 'SigLevel = PackageTrustedOnly' <(pacman-conf --verbose SigLevel)
 grep -Fxq 'https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/x86_64' <(pacman-conf -r archlinuxcn Server)
-grep -Fxq '[evine]' /etc/paru.conf
+if grep -Fqx '[evine]' /etc/paru.conf; then exit 1; fi
 if grep -Fqx SkipReview /etc/paru.conf; then exit 1; fi
 runuser -u runner -- env PARU_CONF=/etc/paru.conf paru --version
 GUEST
@@ -162,7 +162,7 @@ use_module "package-manager/arch", package: nil, multilib: true, extra_config: "
   paru_extra_config: ["NewsOnUpgrade", "CleanAfter"],
   official_mirrors: ["https://z.example/$repo/os/$arch", "https://a.example/$repo/$arch", "https://z.example/$repo/os/$arch"],
   pacman_repositories: { archlinuxcn: nil, fixture: "https://third-party.example/$repo/$arch" },
-  paru_repositories: { evine: nil, fixture: "https://pkgbuild.example/tools.git" }
+  paru_repositories: { evine: "https://gitee.com/evine/wechat-bin", fixture: "https://pkgbuild.example/tools.git" }
 RUBY
 record 0 a-custom-apply on_a 'dotm apply --json'
 record 0 b-custom-apply on_a 'dotm apply --host lab --json'
@@ -190,7 +190,8 @@ for repo in core extra multilib fixture; do
     printf '[%s]\n%s\n' "$repo" "$policy"
 done
 grep -Fxq VerbosePkgLists <(pacman-conf --verbose VerbosePkgLists)
-if grep -Fqx '[evine]' /etc/paru.conf; then exit 1; fi
+grep -Fxq '[evine]' /etc/paru.conf
+grep -Fxq 'Url = https://gitee.com/evine/wechat-bin' /etc/paru.conf
 grep -Fxq '[fixture]' /etc/paru.conf
 grep -Fxq 'Url = https://pkgbuild.example/tools.git' /etc/paru.conf
 grep -Fxq NewsOnUpgrade /etc/paru.conf
