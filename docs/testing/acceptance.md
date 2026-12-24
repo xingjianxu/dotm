@@ -91,7 +91,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 递归目录排除 | 用 [recursive-directory.sh](../../tests/e2e/recursive-directory.sh) 在 Arch A 提权导入，验证 CLI 与 Ruby 排除、子目录作用域、已有配套副本保留、跳过 FIFO 和未收录项缓存复用；在 A/B 的 `plan`、`apply` 中核对撤回候选、独立文件声明和目标实际内容。 |
 | Ruby 挂载单元与 tmpfiles | 用 [systemd-mount-tmpfiles.sh](../../tests/e2e/systemd-mount-tmpfiles.sh) 在双 Arch 目标核对带连字符路径的 `systemd.mount`/`systemd.automount` 转义命名、`apply` 自动挂载与按需触发、系统与用户（含自定义 XDG 目录）`systemd.tmpfiles` 在启动服务前自动执行 `systemd-tmpfiles --create`、重复应用幂等、撤回删除及旧包拒绝 `systemd_tmpfiles` 能力。 |
 | 普通导入 | 通过 `dotm import <本机路径> <目标.rb>` 导入四种标准入口、新建的拆分文件及两个 feature 共用的声明。导入本机文件 `lab:config` 后核对配套文件的字节，导入缺失的 `lab:/etc/example.conf` 应报告本机路径错误。两次均核对 SSH 调用次数为零。检查源路径、模式、相对链接和目录层级，重复导入只更新静态源文件。核对 ERB 和生成内容的跳过报告，验证条件歧义与同名冲突给出位置且保留声明和源文件，使用 `--as` 重试。 |
-| 本机与 SSH 反向同步 | 在本地模板派生的 Arch A/B 安装同一构建，从带 `jq` 的宿主机运行 [reverse-sync.sh](../../tests/e2e/reverse-sync.sh) 并传入本轮运行目录。A 持有测试仓库，B 不安装 Git。两端核对 `apply`、`diff`、`pull` 的实际输出和退出码，覆盖未变、仅工作区变更、仅目标变更、同改一致、冲突和未知基线。核对覆盖手工改动的警告、按路径选择、预演、实机状态摘要及 `git diff`。验收记录见 [#254](https://github.com/xingjianxu/dotm/issues/254)。 |
+| 本机与 SSH 反向同步 | 在本地模板派生的 Arch A/B 安装同一构建，从带 `jq` 的宿主机运行 [reverse-sync.sh](../../tests/e2e/reverse-sync.sh) 并传入本轮运行目录。A 持有测试仓库，B 不安装 Git。从 A 分别对本机和 SSH 目标运行 `dotm apply`、`dotm sync diff` 和 `dotm sync pull`，核对实际输出和退出码，覆盖未变、仅工作区变更、仅目标变更、同改一致、冲突和未知基线。核对覆盖手工改动的警告、按路径选择、预演、实机状态摘要及 `git diff`。验收记录见 [#254](https://github.com/xingjianxu/dotm/issues/254)。 |
 | 反向同步来源和授权 | 在同一用例核对此前接管的静态源、递归目录中的二进制修改、新增执行文件、排除与删除确认。共用来源写入前报告受影响的主机，确认后在另一台主机 `plan` 看到待部署。核对 ERB 和 Ruby 字面量的来源诊断，确认 `dev/git` 唯一映射可回写并通过 `build` 和 `plan`，歧义时保留声明。使用临时密钥和合成数据核对敏感正文隐藏，显式授权后仅修改整份文件对应的密文，通过 `secret decrypt` 回读原始字节。 |
 | 整目录导入和 Git 克隆 | 在 Arch A 导入本机目录，提交并全新克隆后，在 A 本机和 SSH 目标 B 预览、应用同一份配置。核对普通文件、链接、空目录、Ruby 权限例外和覆写顺序。空 `.keep` 仅保留目录，配套目录旁没有旧 JSON。来源权限漂移及缺项有报告，旧格式与冲突在写入前停止。 |
 | 敏感导入 | 在 Arch A 上以无权访问 socket 的账号执行 `import --secret` 导入受保护文件，核对权限错误及工作区内容。以 `dotm` 组成员执行同一命令，核对本机特权服务加密整份文件，发起账号将声明写入指定的 Ruby 文件（含拆分文件）。核对密文路径、声明的相对路径和文件属主，在 SSH 目标 B 核对部署结果，并检查路径冲突。 |
@@ -245,6 +245,10 @@ XRAY_PACKAGE="$xray_package" \
 <a id="livecd-acceptance"></a>
 
 ## Arch LiveCD 安装联合验收
+
+现行安装行为以安装规范为准，验收以本节为准。[安装规范](../spec/install.md)
+
+以下文档链接固定到清理前的提交，供历史追溯。[LiveCD 设计稿](https://github.com/xingjianxu/dotm/blob/a93cb8f5f56815313867c8d897a5a838bdc85bec/docs/superpowers/specs/2026-12-13-arch-livecd-install-design.md) · [LiveCD 实施计划](https://github.com/xingjianxu/dotm/blob/a93cb8f5f56815313867c8d897a5a838bdc85bec/docs/superpowers/plans/2026-12-13-arch-livecd-install.md)
 
 从仓库根目录运行，先准备本地 Arch LiveCD、VM-A 和同一提交的已验签发行包。环境参数、介质准备和客体隔离见 [LiveCD 联合验收环境](kvm.md#livecd-acceptance-environment)。产品结果以 [#215](https://github.com/xingjianxu/dotm/issues/215) 及其分场景记录为准。
 
