@@ -176,7 +176,8 @@ fn customizes_base_resources_and_deduplicates_keys_ports_and_users() {
         &format!(
             r#"default_user "someone"
 for_user "alice" do
-  use_feature "builtin/base", hostname: "wks-dev", timezone: "Europe/Berlin", locale: "de_DE.UTF-8",
+  use_feature "builtin/base", hostname: "wks-dev", timezone: "Europe/Berlin", lang: "de_DE.UTF-8",
+    locales: %w[en_US.UTF-8 de_DE.utf8 en_US.UTF-8],
     uid: 1001, home: "/srv/home/alice", groups: "wheel", as_login_shell: false,
     authorized_keys: ["{key}", "{second_key}", "{key}"], ssh_ports: [2223, 2222, 2222],
     ssh_extra_users: %w[operator alice operator]
@@ -198,7 +199,9 @@ end"#
     let zone = declaration(&built, "symlink", "/etc/localtime");
     assert_eq!(zone.attributes["to"], "/usr/share/zoneinfo/Europe/Berlin");
     assert!(file_text(&built, "/etc/locale.conf").ends_with("\nLANG=de_DE.UTF-8\n"));
-    assert!(file_text(&built, "/etc/locale.gen").ends_with("\nde_DE.UTF-8 UTF-8\n"));
+    assert!(
+        file_text(&built, "/etc/locale.gen").ends_with("\nde_DE.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n")
+    );
 
     let account = declaration(&built, "ensure_user", "alice");
     assert_eq!(
@@ -228,6 +231,26 @@ end"#
     assert!(config.contains("\nAuthenticationMethods publickey\n"));
     assert!(config.contains("\nPasswordAuthentication no\n"));
     assert!(config.ends_with("\nPermitRootLogin no\nAllowUsers alice operator\n"));
+}
+
+#[test]
+fn locales_default_to_lang_and_can_be_withdrawn() {
+    let (root, _) = workspace();
+    let root = root.path();
+    let built = bundle(
+        root,
+        &format!("default_user 'alice'\n{BASE}, lang: 'de_DE.UTF-8'"),
+    );
+    assert!(file_text(&built, "/etc/locale.gen").ends_with("\nde_DE.UTF-8 UTF-8\n"));
+
+    let built = bundle(
+        root,
+        &format!("default_user 'alice'\n{BASE}, lang: 'C.UTF-8', locales: nil"),
+    );
+    assert!(file_text(&built, "/etc/locale.conf").ends_with("\nLANG=C.UTF-8\n"));
+    assert!(!built.manifest.declarations.iter().any(|item| {
+        item.kind == "file" && item.arguments.first() == Some(&json!("/etc/locale.gen"))
+    }));
 }
 
 #[test]
@@ -435,6 +458,23 @@ fn rejects_missing_required_parameters_and_invalid_access_policy_inputs() {
     let (root, _) = workspace();
     let root = root.path();
     reject(root, BASE, "requires a target user");
+    for (options, diagnostic) in [
+        (
+            "lang: 'de_DE.UTF-8', locales: 'en_US.UTF-8'",
+            "locale_gen must include every configured locale: de_DE.UTF-8",
+        ),
+        ("locales: []", "locale_gen must not be empty"),
+        (
+            "locale: 'de_DE.UTF-8'",
+            "unknown feature parameter(s): locale",
+        ),
+    ] {
+        reject(
+            root,
+            &format!("default_user 'alice'\n{BASE}, {options}"),
+            diagnostic,
+        );
+    }
     for (code, diagnostic) in [
         (format!("default_user 'root'\n{BASE}"), "root"),
         (

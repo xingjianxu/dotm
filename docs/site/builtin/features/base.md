@@ -61,7 +61,7 @@ AllowUsers xingjian dotm-deploy
 
 ### 为另一台主机调整账号与语言
 
-为 `alice` 使用不同的家目录、语言和端口，只允许该账号通过 SSH 登录。目录 `/srv/home` 由目标机事先提供。
+为 `alice` 使用不同的家目录和端口，只允许该账号通过 SSH 登录。默认语言设为德语，同时生成美式英语 locale。目录 `/srv/home` 由目标机事先提供。
 
 ```ruby
 default_user "alice"
@@ -69,7 +69,8 @@ default_user "alice"
 use_feature "builtin/base",
             hostname: "wks-dev",
             timezone: "Europe/Berlin",
-            locale: "de_DE.UTF-8",
+            lang: "de_DE.UTF-8",
+            locales: %w[de_DE.UTF-8 en_US.UTF-8],
             uid: 1001,
             home: "/srv/home/alice",
             groups: "wheel",
