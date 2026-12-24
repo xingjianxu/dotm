@@ -64,6 +64,8 @@ pub(super) enum Command {
     /// 生成 Arch 安装器或构建、写入裸盘镜像
     #[command(subcommand)]
     Installer(install_cli::InstallerCommand),
+    /// 从 GitHub 下载并安装最新的 dotm Arch 包
+    Update,
     /// 查看或修改本地 dotm 设置
     Config(ConfigArgs),
     /// 预览目标机上的变更
@@ -299,6 +301,7 @@ fn grouped_help(command: &clap::Command) -> String {
         ),
         ("敏感配置与密钥", &["secret"]),
         ("磁盘与装机", &["disk", "installer"]),
+        ("软件包更新", &["update"]),
     ];
     let mut help = String::new();
     for (title, names) in sections {

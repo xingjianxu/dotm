@@ -94,7 +94,10 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build builtin check config disk doctor env import init installer plan ports repo secret status sync
+expect_candidates 'dotm ' apply build builtin check config disk doctor env import init installer plan ports repo secret status sync update
+expect_candidates 'dotm u' update
+expect_candidates 'dotm update --h' --help
+expect_candidates 'dotm up --h' --help
 expect_candidates 'dotm --' --color --help --icons --version --workspace
 expect_candidates 'dotm p' plan ports
 expect_candidates 'dotm p --'

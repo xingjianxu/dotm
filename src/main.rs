@@ -1,5 +1,6 @@
 use std::env;
 use std::io::{self, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -39,6 +40,9 @@ fn run() -> io::Result<u8> {
         Ok(cli) => cli,
         Err(error) => return cli::report_error(&arguments, error),
     };
+    if matches!(cli.command, Command::Update) {
+        return run_update();
+    }
     let internal = match &cli.command {
         Command::Target(_)
         | Command::Inspect { .. }
@@ -90,6 +94,7 @@ fn run() -> io::Result<u8> {
         Command::Ports(options) => ports_cli::run(options, &ctx),
         Command::Disk(command) => disk_cli::run(command, &ctx),
         Command::Installer(command) => install_cli::run(command, &ctx),
+        Command::Update => unreachable!("update runs without a workspace context"),
         Command::Config(options) => config_cli::run(options, &ctx),
         Command::Plan(options) => plan_cli::run_plan(&options, &ctx),
         Command::Apply(options) => plan_cli::run_apply(&options, &ctx),
@@ -113,6 +118,15 @@ fn run() -> io::Result<u8> {
         Command::InstallApply { .. } => plan_cli::install(),
         Command::ActionEnvExec(options) => options.run(true),
     }
+}
+
+fn run_update() -> io::Result<u8> {
+    let script = dotm::resources::root().join("scripts/release/channel.sh");
+    let status = std::process::Command::new("bash")
+        .arg(script)
+        .arg("install-latest")
+        .status()?;
+    Ok(status.code().unwrap_or(128 + status.signal().unwrap_or(0)) as u8)
 }
 
 fn initialize_state() -> io::Result<u8> {

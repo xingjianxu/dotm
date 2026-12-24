@@ -16,6 +16,7 @@ die() {
 usage() {
     die 'usage: channel.sh resolve <latest|stable|vX.Y.Z> [--require CAP] [--index-out FILE]
        channel.sh verify <latest|stable|vX.Y.Z> INDEX [--require CAP] [--package FILE]
+       channel.sh install-latest
        channel.sh publish-stable TAG
        channel.sh advance-latest REMOTE INDEX'
 }
@@ -32,8 +33,9 @@ require_tool() {
 }
 
 fetch() {
+    local max_filesize=${3:-4194304} max_time=${4:-120}
     curl --disable --fail --silent --show-error --location --proto '=https' \
-        --proto-redir '=https' --connect-timeout 15 --max-time 120 --max-filesize 4194304 \
+        --proto-redir '=https' --connect-timeout 15 --max-time "$max_time" --max-filesize "$max_filesize" \
         --output "$2" "$1"
 }
 
@@ -109,6 +111,32 @@ resolve_index() {
         fi
     fi
     printf '%s\n' "$data"
+}
+
+install_latest() {
+    [[ -x /usr/bin/pacman && $(uname -sm) == 'Linux x86_64' ]] ||
+        die 'dotm update requires an x86_64 Arch Linux host with /usr/bin/pacman'
+    local install_cmd=(/usr/bin/pacman)
+    if (( EUID != 0 )); then
+        [[ -x /usr/bin/sudo ]] || die 'missing /usr/bin/sudo'
+        install_cmd=(/usr/bin/sudo -- "${install_cmd[@]}")
+    fi
+    require_tool curl
+    require_tool jq
+    require_tool sha256sum
+
+    local data url
+    scratch=$(mktemp -d)
+    (
+        trap cleanup EXIT
+        data=$(resolve_index latest) || return 1
+        url=$(jq -er '.url' <<<"$data")
+        package=$scratch/${url##*/}
+        printf 'dotm release: downloading %s\n' "${url##*/}" >&2
+        fetch "$url" "$package" 268435456 600 || die 'could not download the Arch package'
+        verify_index latest "$scratch/index" >/dev/null
+        "${install_cmd[@]}" -U --needed -- "$package"
+    )
 }
 
 publish_stable() {
@@ -198,6 +226,7 @@ main() {
     local command=${1:-} selector='' index='' remote='' package='' index_out='' scratch='' ref_prefix=''
     local requirements=()
     case "$command" in
+        install-latest) [[ $# == 1 ]] || usage; install_latest; return ;;
         publish-stable) [[ $# == 2 ]] || usage; publish_stable "$2"; return ;;
         resolve) [[ $# -ge 2 ]] || usage; selector=$2; shift 2 ;;
         verify) [[ $# -ge 3 ]] || usage; selector=$2; index=$3; shift 3 ;;
