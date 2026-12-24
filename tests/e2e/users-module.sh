@@ -109,7 +109,7 @@ valid_password=
 write_manifest() {
     local label=$1 groups=$2 lock=${3-} shell=${4-$fish_shell}
     local password=${5-$valid_password} extra=${6-}
-    record 0 "$label-manifest" on_a 'tee hosts/lab.rb' <<RUBY
+    record 0 "$label-manifest" on_a 'cat > hosts/lab.rb' <<RUBY
 packages "fish"
 use_module "system/users", users: {
   "dotmunew" => {
@@ -209,6 +209,7 @@ test -x /usr/bin/bash && test -x /usr/bin/nologin
 GUEST
 done
 diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
+record 0 a-workspace on_a 'mkdir hosts'
 record 0 a-initiator on_a 'ruby --disable-gems -rerb -e "puts RUBY_VERSION" && /usr/bin/openssl version'
 record 0 a-to-b on_a 'ssh -T -o BatchMode=yes -o ConnectTimeout=5 lab cat /proc/sys/kernel/hostname'
 grep -Fxq dotm-target "$out/a-to-b.stdout"
