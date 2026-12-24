@@ -256,6 +256,15 @@ const builtinModules = [
     targets: '/etc/hostname · /etc/sysctl.d/60-dotm-system.conf · /etc/localtime · /etc/locale.conf · /etc/locale.gen · /etc/vconsole.conf · /etc/hosts · /etc/modules-load.d/60-dotm-system.conf',
   },
   {
+    name: 'system/shell',
+    link: '/builtin/modules/system/shell.html',
+    scope: 'system',
+    pkg: 'bind、btop、inetutils、iperf3、nmap、usbutils、wget',
+    pkgSource: 'official',
+    summary: '安装常用网络、硬件与系统监测工具。',
+    targets: '无',
+  },
+  {
     name: 'system/sudo',
     link: '/builtin/modules/system/sudo.html',
     scope: 'system',

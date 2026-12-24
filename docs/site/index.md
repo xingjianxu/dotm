@@ -74,6 +74,7 @@ dotm 能帮你统一管理：
 | [`shell`](./builtin/features/shell.md) | 为目标用户组合 Fish、ripgrep、fzf 和 zoxide 等命令行工具。 |
 | [`shell/fish`](./builtin/modules/shell/fish.md) | 管理用户的 Fish 启动环境、交互快捷命令、函数和命令补全。 |
 | [`system/base`](./builtin/modules/system/base.md) | 管理主机名、时区、locale、虚拟控制台、本地名称表和内核设置。 |
+| [`system/shell`](./builtin/modules/system/shell.md) | `scope :system`。安装常用网络、硬件与系统监测工具。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | 管理 `/etc/sudoers.d/50-<dropin>` 授权规则与默认项，落盘前由 `visudo -cf` 校验。 |
 | [`system/users`](./builtin/modules/system/users.md) | 创建和管理本地账号，设置附加组、登录 shell、linger、免密 sudo 与密码哈希。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | 管理系统日志的持久化、容量上限和保留期。 |

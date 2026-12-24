@@ -3087,6 +3087,42 @@
     },
     {
       "kind": "module",
+      "name": "system/shell",
+      "scope": "system",
+      "summary": "安装常用网络、硬件与系统监测工具。",
+      "packages": "bind、btop、inetutils、iperf3、nmap、usbutils、wget",
+      "package_source": "official",
+      "targets": [],
+      "ports": [],
+      "outputs": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": null,
+          "default_expr": "tools",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": "nil",
+          "values": [
+            "nil"
+          ],
+          "values_expr": "[nil]",
+          "merge": null
+        }
+      ],
+      "example": "use_module \"system/shell\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/system/shell.html"
+    },
+    {
+      "kind": "module",
       "name": "system/sudo",
       "scope": "system",
       "summary": "安装 Arch 官方 sudo 软件包，管理 /etc/sudoers.d/50-<dropin> 规则文件，落盘前通过 visudo -cf 校验。",
