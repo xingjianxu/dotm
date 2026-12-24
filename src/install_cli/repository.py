@@ -17,10 +17,12 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 
 LOCATION = "/etc/dotm"
 CURRENT = ".current"
+IDENTITY = "age.txt"
 ROOT_MODE = 0o771
 MIB = 1024**2
 MAX_ARCHIVE = 128 * MIB
@@ -479,15 +481,94 @@ def check_mounts(repo):
                 conflict("仓库内存在独立挂载")
 
 
-def verify_current(repo, info, device):
-    if not stat.S_ISDIR(info.st_mode):
-        conflict(f"{CURRENT!r} 不是安全目录")
-    fd = os.open(CURRENT, DIR_FLAGS, dir_fd=repo)
+@contextmanager
+def open_current(repo, device, *, required=True):
+    try:
+        fd = os.open(CURRENT, DIR_FLAGS, dir_fd=repo)
+    except FileNotFoundError:
+        if required:
+            conflict(f"缺少保留目录 {CURRENT!r}")
+        yield None
+        return
     try:
         check_mode(os.fstat(fd), 0, 0o755, device, CURRENT)
         check_attributes(fd, CURRENT)
+        yield fd
     finally:
         os.close(fd)
+
+
+def verify_current(repo, device):
+    with open_current(repo, device):
+        pass
+
+
+def verify_identity(current, device, identity):
+    try:
+        key = os.open(IDENTITY, os.O_PATH | os.O_NOFOLLOW, dir_fd=current)
+    except FileNotFoundError:
+        return False
+    try:
+        info = os.fstat(key)
+        reason = "目标系统工作区私钥不一致或权限不安全"
+        require(identity is not None and stat.S_ISREG(info.st_mode) and
+                (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), info.st_nlink,
+                 info.st_dev, info.st_size) == (0, 0, 0o600, 1, device, len(identity)), reason)
+        with open(f"/proc/self/fd/{key}", "rb") as source:
+            check_attributes(source.fileno(), IDENTITY)
+            require(source.read(len(identity) + 1) == identity, reason)
+    finally:
+        os.close(key)
+    return True
+
+
+def install_identity(current, identity):
+    with tempfile.NamedTemporaryFile(dir=f"/proc/self/fd/{current}", prefix=".dotm-",
+                                     delete=False) as pending:
+        name = os.path.basename(pending.name)
+        try:
+            clear_acl(pending.fileno())
+            os.fchown(pending.fileno(), 0, 0)
+            os.fchmod(pending.fileno(), 0o600)
+            pending.write(identity)
+            pending.flush()
+            os.fsync(pending.fileno())
+            publish(current, current, name, IDENTITY)
+            os.fsync(current)
+        finally:
+            try:
+                os.unlink(name, dir_fd=current)
+            except FileNotFoundError:
+                pass
+
+
+def target_identity(root, relative, gid, identity, required, write):
+    with target_parent(root, relative) as (parent, name):
+        try:
+            if parent is None:
+                raise FileNotFoundError
+            repo = os.open(name, DIR_FLAGS, dir_fd=parent)
+        except FileNotFoundError:
+            if required:
+                conflict("目标缺少已记录的仓库")
+            return
+        try:
+            if gid is None:
+                conflict("无法核对现有仓库的 dotm 组")
+            device = os.fstat(parent).st_dev
+            check_mode(os.fstat(repo), gid, ROOT_MODE, device, LOCATION)
+            check_attributes(repo, LOCATION)
+            check_mounts(repo)
+            with open_current(repo, device, required=required) as current:
+                if current is None:
+                    return
+                found = verify_identity(current, device, identity)
+                if write and identity is not None and not found:
+                    install_identity(current, identity)
+                    found = verify_identity(current, device, identity)
+                require(not required or identity is None or found, "目标系统缺少工作区私钥")
+        finally:
+            os.close(repo)
 
 
 def verify_tree(repo, entries, gid, device, current_required):
@@ -503,7 +584,7 @@ def verify_tree(repo, entries, gid, device, current_required):
         with os.scandir(parent) as iterator:
             for item in iterator:
                 if not parts and item.name == CURRENT:
-                    verify_current(parent, item.stat(follow_symlinks=False), device)
+                    verify_current(parent, device)
                     current = True
                     continue
                 relative = (*parts, item.name)
@@ -597,8 +678,7 @@ def ensure_current(parent, name):
         try:
             os.mkdir(CURRENT, mode=0o755, dir_fd=repo)
         except FileExistsError:
-            verify_current(repo, os.stat(CURRENT, dir_fd=repo, follow_symlinks=False),
-                           os.fstat(repo).st_dev)
+            verify_current(repo, os.fstat(repo).st_dev)
             return
         fd = os.open(CURRENT, DIR_FLAGS, dir_fd=repo)
         try:
@@ -698,6 +778,14 @@ def main():
         if operation == "preflight":
             command.add_argument("gid", type=int, nargs="?")
             command.add_argument("--required", action="store_true")
+    for operation in ("preflight-key", "verify-key", "install-key"):
+        command = operations.add_parser(operation)
+        command.add_argument("root", type=Path)
+        command.add_argument("identity", type=Path, nargs="?")
+        if operation == "preflight-key":
+            command.add_argument("--relative", required=True)
+            command.add_argument("--gid", type=int)
+            command.add_argument("--required", action="store_true")
     args = parser.parse_args()
     os.umask(0o022)
     if args.operation == "validate":
@@ -708,6 +796,12 @@ def main():
             print(gid)
     elif args.operation == "install":
         install(args.description, args.root)
+    elif args.operation.endswith("-key"):
+        preflight = args.operation == "preflight-key"
+        identity = args.identity.read_bytes() if args.identity is not None else None
+        target_identity(args.root, args.relative if preflight else LOCATION.lstrip("/"),
+                        args.gid if preflight else group_id(args.root, "etc/group"),
+                        identity, not preflight or args.required, args.operation == "install-key")
     else:
         archive_metadata(args.description)
         readonly = args.operation == "preflight"

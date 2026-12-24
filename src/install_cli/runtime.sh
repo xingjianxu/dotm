@@ -322,39 +322,30 @@ install_network_open() {
     INSTALL_NETWORK_WORK=$work
 }
 
-install_check_key_path() {
-    local path=$1 expect=${2:-0}
-    assert_safe_path "${path%/*}"
-    if [[ -e $path || -L $path ]]; then
-        [[ -n $INSTALL_IDENTITY && -f $path && ! -L $path && $(stat -c '%u:%g:%a:%h' -- "$path") == 0:0:600:1 ]] &&
-            cmp -s -- "$INSTALL_IDENTITY" "$path" ||
-            { install_error '目标系统工作区私钥不一致或权限不安全'; return 1; }
-    elif [[ $INSTALL_IDENTITY && $expect == 1 ]]; then
-        install_error '目标系统缺少工作区私钥'; return 1
-    fi
-}
-
 install_preflight_key() {
-    local logical=/etc/dotm/.current/age.txt row path expect=0
+    local logical=/etc/dotm row physical gid
+    local -a options=()
     row=$(reinstall_path_mount "$logical") || return
     if (( INSTALL_LEVEL >= 3 )); then
-        expect=1
+        options+=(--required)
     elif [[ ${REINSTALL_MOUNT_ACTION[row]} != keep ]]; then
         return 0
     fi
+    install_inspect_repository_group || return
+    gid=$INSTALL_REPO_GID
+    if [[ $gid ]]; then options+=(--gid "$gid"); fi
     reinstall_open_inspection "$row"
-    path=$(reinstall_mount_relative "$row" "$logical") || return
-    install_check_key_path "$path" "$expect" || return
+    physical=$(reinstall_mount_relative "$row" "$logical") || return
+    assert_safe_path "$CLEANUP_TEMP"
+    python3 -I "$INSTALL_DIR/repository.py" preflight-key "$CLEANUP_TEMP" \
+        ${INSTALL_IDENTITY:+"$INSTALL_IDENTITY"} --relative "${physical#"$CLEANUP_TEMP/"}" \
+        "${options[@]}" || return
     reinstall_close_inspection
 }
 
 install_key() {
-    local path="$INSTALL_ROOT/etc/dotm/.current/age.txt"
-    install_check_key_path "$path" || return
-    if [[ $INSTALL_IDENTITY && ! -e $path ]]; then
-        install_metadata write "$path" <"$INSTALL_IDENTITY" || return
-    fi
-    install_check_key_path "$path" 1
+    assert_safe_path "$INSTALL_ROOT"
+    python3 -I "$INSTALL_DIR/repository.py" "$1" "$INSTALL_ROOT" ${INSTALL_IDENTITY:+"$INSTALL_IDENTITY"}
 }
 
 install_open_repository_inspection() {
@@ -386,22 +377,27 @@ install_open_repository_inspection() {
     INSTALL_REPO_INSPECTION_SUBVOL=${M_SUBVOL[row]:+${M_SUBVOL[row]}/}
 }
 
-install_preflight_repository() {
-    local logical=/etc/dotm row group_row physical gid status
-    local -a options=()
-    row=$(reinstall_path_mount "$logical") || return
+install_inspect_repository_group() {
+    local group_row physical status
+    INSTALL_REPO_GID=''
     group_row=$(reinstall_path_mount /etc/group) || return
     if install_open_repository_inspection "$group_row"; then
         physical=$(reinstall_mount_relative "$group_row" /etc/group) || return
-        gid=$(python3 -I "$INSTALL_DIR/repository.py" group "$CLEANUP_TEMP" \
-            "$INSTALL_REPO_INSPECTION_SUBVOL${physical#"$CLEANUP_TEMP/"}") ||
-            return
+        INSTALL_REPO_GID=$(python3 -I "$INSTALL_DIR/repository.py" group "$CLEANUP_TEMP" \
+            "$INSTALL_REPO_INSPECTION_SUBVOL${physical#"$CLEANUP_TEMP/"}") || return
         reinstall_close_inspection
-        if [[ $gid ]]; then options+=("$gid"); fi
     else
         status=$?
         (( status == 1 )) || return "$status"
     fi
+}
+
+install_preflight_repository() {
+    local logical=/etc/dotm row physical status
+    local -a options=()
+    row=$(reinstall_path_mount "$logical") || return
+    install_inspect_repository_group || return
+    if [[ $INSTALL_REPO_GID ]]; then options+=("$INSTALL_REPO_GID"); fi
     if (( INSTALL_LEVEL >= 3 )); then options+=(--required); fi
     if install_open_repository_inspection "$row"; then
         physical=$(reinstall_mount_relative "$row" "$logical") || return
@@ -462,7 +458,7 @@ install_disk_binding() {
 
 install_configure() {
     local status=0 summary_status=0
-    install_key || return
+    install_key install-key || return
     install_target_state begin || return
     install_apply "$INSTALL_ROOT" "$INSTALL_ID" "$INSTALL_DIR/bundle.tar.zst" "$INSTALL_BUNDLE_SHA" \
         >"$INSTALL_DIR/configuration.raw" 2>"$INSTALL_DIR/configuration.err" || status=$?
@@ -748,7 +744,7 @@ install_run() {
     done
 
     if (( INSTALL_LEVEL >= 3 )); then
-        install_check_key_path "$INSTALL_ROOT/etc/dotm/.current/age.txt" 1 || return
+        install_key verify-key || return
     fi
     if [[ ! -f $INSTALL_BOOT_PLAN/bound.json ]]; then
         boot_bind "$INSTALL_ROOT" "$INSTALL_BOOT_PLAN" "${DEVICE_PATH[REINSTALL_SYSTEM_DISK]}" >/dev/null || return
@@ -789,7 +785,7 @@ install_run() {
     install_disk_binding verify || return
     install_metadata login-verify "$INSTALL_ROOT" "$INSTALL_LOGIN_ACCOUNT" || return
     python3 -I "$INSTALL_DIR/repository.py" verify "$INSTALL_DIR" "$INSTALL_ROOT" || return
-    install_check_key_path "$INSTALL_ROOT/etc/dotm/.current/age.txt" 1 || return
+    install_key verify-key || return
     boot_verify "$INSTALL_ROOT" "$INSTALL_BOOT_PLAN" >/dev/null || return
     install_sync_target || return
     INSTALL_STAGE=cleanup
