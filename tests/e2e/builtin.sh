@@ -129,11 +129,11 @@ step 0 hide-target-resources remote admin-b "sudo -n mv -T -- '$resources' '$b_b
 for role in a b; do
     step 0 "plan-text-$role" remote "admin-$role" 'cd / && sudo -n dotm __target --mode plan --verbose' < "$out/bundle.frame"
     grep -Fq 'builtin/modules/fixtures/sample/module.rb:3' "$out/plan-text-$role.stdout"
-    grep -Fq 'called at hosts/lab.rb:3' "$out/plan-text-$role.stdout"
+    grep -Fq '调用自 hosts/lab.rb:3' "$out/plan-text-$role.stdout"
     grep -Fq 'builtin/modules/system/base/module.rb:' "$out/plan-text-$role.stdout"
     grep -Fq 'builtin/modules/system/sudo/module.rb:' "$out/plan-text-$role.stdout"
     grep -F 'builtin/modules/fixtures/leaf/module.rb:1' "$out/plan-text-$role.stdout" |
-        grep -F 'called at hosts/lab.rb:3' >/dev/null
+        grep -F '调用自 hosts/lab.rb:3' >/dev/null
     step 0 "plan-$role" remote "admin-$role" 'cd / && sudo -n dotm __target --mode plan --json' < "$out/bundle.frame"
     [[ $(plan_digest "plan-$role") == "$initial" ]]
     jq -e '.hosts[0].changes | any(.[]; .change == "add")' "$out/plan-$role.stdout" >/dev/null
@@ -281,6 +281,7 @@ step 0 evaluator-restored build
 [[ $(digest evaluator-restored) == "$updated" ]]
 
 step 0 generator-host on_a 'cat > hosts/generator.rb' <<'RUBY'
+boot bootloader: :systemd_boot
 disks do
   disk :system, device: :runtime, preset: :gpt_btrfs
 end

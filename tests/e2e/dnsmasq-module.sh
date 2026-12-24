@@ -36,7 +36,8 @@ query() {
 lease() {
     local expected=$1 label=$2 ns=$3 client=$4
     shift 4
-    record "$expected" "$label" root_b "ip netns exec dm-$ns busybox $client -i eth0 -f -q -n -t 4 -T 1 -s '$fixture/lease.sh' $*"
+    # dnsmasq waits up to three seconds to probe a dynamic IPv4 candidate.
+    record "$expected" "$label" root_b "ip netns exec dm-$ns busybox $client -i eth0 -f -q -n -t 4 -T 4 -s '$fixture/lease.sh' $*"
 }
 ra() {
     local label=$1 ns=$2 prefix=$3 managed=$4 other=$5 autonomous=$6

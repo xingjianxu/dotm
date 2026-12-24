@@ -28,15 +28,15 @@ record() {
     fi
 }
 
-workspace=$(remote admin-a 'mktemp -d /var/tmp/dotm-journald.XXXXXXXX')
-on_a() { remote admin-a "cd '$workspace' && $1"; }
+workspace=$(remote a 'mktemp -d /var/tmp/dotm-journald.XXXXXXXX')
+on_a() { remote a "cd '$workspace' && $1"; }
 dropin=/etc/systemd/journald.conf.d/60-dotm-journald.conf
 baseline=/etc/systemd/journald.conf.d/55-dotm-journald-baseline.conf
 fixture=/var/tmp/dotm-journald-before
 tag="dotm-journald-${out##*.}"
 target_only='! command -v git && ! findmnt -rn -t 9p,virtiofs'
 
-record 0 a-version remote admin-a 'sha256sum /usr/bin/dotm && pacman -Q dotm systemd && uname -r && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
+record 0 a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm systemd && uname -r && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
 record 0 b-version remote admin-b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm systemd && uname -r"
 diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 on_a 'mkdir hosts'
