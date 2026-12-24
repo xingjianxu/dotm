@@ -113,7 +113,9 @@ fn reserves_rpc_and_claims_only_local_listener_ports() {
 fn module_uses_official_package_sensitive_config_and_restricted_service() {
     let root = TempDir::new().unwrap();
     let declarations = module(root.path(), "peers: 'tcp://example.com:11010'");
-    assert_eq!(declaration(&declarations, "easytier-core").kind, "packages");
+    let packages = declaration(&declarations, "easytier-core");
+    assert_eq!(packages.kind, "packages");
+    assert_eq!(packages.arguments, ["easytier-core", "easytier-cli"]);
     let file = declaration(&declarations, CONFIG);
     assert!(file.target_user.is_none());
     assert_eq!(
