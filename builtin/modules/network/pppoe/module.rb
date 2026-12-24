@@ -26,6 +26,7 @@ param :default_route, default: true
 param :route_metric, default: 600
 param :use_peer_dns, default: :none, values: [:none, :system, :file, false, true]
 param :ipv6, default: true
+param :dhcpv6_pd
 param :extra_config
 
 def pppoe_peer_name(value)
@@ -75,6 +76,96 @@ def pppoe_extra_lines(value, ipv6)
     seen[name] = true
     argument.nil? ? name : "#{name} #{argument}"
   end
+end
+
+def pppoe_pd_downstream(value, interface, ifname)
+  label = "dhcpv6_pd downstream"
+  downstream = validate.keyed_entries(value, label, case_insensitive: false)
+  raise "#{label} must not be empty" if downstream.empty?
+  raise "#{label} interface names must be strings" unless value.keys.all? { |name| String === name }
+
+  downstream.each do |name, index|
+    pppoe_interface_name(name, "#{label} interface")
+    raise "#{label} interface must differ from interface and ifname" if [interface, ifname].include?(name)
+
+    pppoe_integer(index, "#{label} subnet index for #{name}", 0..4_294_967_295)
+  end
+  raise "#{label} subnet indexes must be unique" unless downstream.values.uniq.size == downstream.size
+
+  downstream.sort.to_h
+end
+
+def pppoe_dhcpv6_pd(value, ipv6, interface, ifname, peer_name, peer_unit)
+  state_directory = "dotm-pppoe-#{peer_name}-pd"
+  unit = "#{state_directory}.service"
+  if value.nil?
+    # Keep this effective even when an earlier apply's files are retained.
+    systemd.disable unit
+    return
+  end
+
+  raise "dhcpv6_pd requires ipv6: true" unless ipv6
+
+  pd = validate.mapping(value, [:downstream, :package], "dhcpv6_pd", required: [:downstream])
+  package = pd.fetch(:package, "dhcpcd")
+  raise 'dhcpv6_pd package must be "dhcpcd" or nil' unless package.nil? || package == "dhcpcd"
+
+  downstream = pppoe_pd_downstream(pd.fetch(:downstream), interface, ifname)
+  interfaces = [ifname, *downstream.keys]
+  assignments = downstream.map { |name, index| "#{name}/#{index}/64/1" }
+  packages package if package
+
+  config = "/etc/ppp/dotm-#{peer_name}-pd.conf"
+  control = "/etc/ppp/dotm-#{peer_name}-pd.sh"
+  expire_hook = "/etc/ppp/dotm-#{peer_name}-pd-expire.sh"
+  unit_path = "/etc/systemd/system/#{unit}"
+  gate = "/etc/systemd/system/#{peer_unit}.wants/#{unit}"
+  up_hook = "/etc/ppp/ipv6-up.d/50-dotm-#{peer_name}-pd.sh"
+  down_hook = "/etc/ppp/ipv6-down.d/50-dotm-#{peer_name}-pd.sh"
+  ownership = {owner: "root", group: "root"}
+  shell_check = ["/usr/bin/sh", "-n", "%s"]
+  lines = ["# Managed by dotm (builtin/network/pppoe)", "ipv6only", "noipv6rs",
+           "noup", "nogateway", "fqdn disable", "timeout 0", "script #{expire_hook}",
+           "allowinterfaces #{interfaces.join(' ')}", "", "interface #{ifname}",
+           "ia_pd 1 #{assignments.join(' ')}"]
+  downstream.each_key { |name| lines.concat(["", "interface #{name}", "nodhcp6"]) }
+
+  file config, **ownership, mode: 0o644, content: "#{lines.join("\n")}\n",
+       validate: ["/usr/bin/sh", "-ec", resource_text("pd-validate.sh"), "sh", "%s", *interfaces]
+  file control, **ownership, mode: 0o644, validate: shell_check,
+       content: template("pd-control.sh.erb", unit: unit, gate: gate, peer_unit: peer_unit,
+                         ifname: ifname, interfaces: interfaces)
+  file expire_hook, **ownership, mode: 0o755, validate: shell_check,
+       content: template("pd-expire.sh.erb", unit: unit, gate: gate, ifname: ifname)
+  { up_hook => "up", down_hook => "down" }.each do |path, event|
+    file path, **ownership, mode: 0o755, validate: shell_check,
+         content: template("pd-hook.sh.erb", event: event, name: peer_name, ifname: ifname, control: control)
+  end
+
+  systemd.service unit do
+    description "DHCPv6 prefix delegation for PPPoE peer #{peer_name}"
+    unit "After" => peer_unit, "Requisite" => peer_unit, "PartOf" => peer_unit,
+         "StopWhenUnneeded" => "yes"
+    type "exec"
+    # A single explicit WAN activates only the configured SLA targets passively.
+    exec_start ["/usr/bin/dhcpcd", "-6", "-B", "-M", "-f", config, "--", ifname]
+    service "ExecCondition" => "/usr/bin/sh #{control} ready",
+            "ExecStartPre" => "/usr/bin/sh #{control} check",
+            "RuntimeDirectory" => state_directory,
+            "RuntimeDirectoryMode" => "0750",
+            "StateDirectory" => state_directory,
+            "StateDirectoryMode" => "0750",
+            "BindPaths" => ["/run/#{state_directory}:/run/dhcpcd",
+                            "/var/lib/#{state_directory}:/var/lib/dhcpcd"],
+            "KillMode" => "mixed",
+            "TimeoutStopSec" => "15s"
+    install "WantedBy" => peer_unit
+  end
+  # The native hook can activate this unit after IPv6CP; apply can also
+  # reconcile an already-connected line. Neither path needs to start pppd.
+  symlink gate, to: unit_path, **ownership
+  action "reconcile-pppoe-#{peer_name}-pd", watch: [config, control, unit_path, gate], on_install: :skip,
+         command: ["/usr/bin/sh", control, "reconcile"]
 end
 
 peer_name = pppoe_peer_name(params[:name])
@@ -193,3 +284,5 @@ if flags.fetch(:enabled)
 else
   systemd.disable unit_name
 end
+
+pppoe_dhcpv6_pd(params[:dhcpv6_pd], ipv6, interface, ifname, peer_name, unit_name)

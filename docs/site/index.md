@@ -64,8 +64,8 @@ dotm 能帮你统一管理：
 | [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | 使用 journald 和 nftables 保护 SSH，联动整机 `:sshd` 端口表。 |
 | [`network/imnulogin`](./builtin/modules/network/imnulogin.md) | 使用加密配置登录 IMNU 校园网，支持定时登录和普通用户手动触发。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | 用 NetworkManager 管理双栈以太网、Wi-Fi、Bond、VLAN 和网桥连接。 |
-| [`network/nftables`](./builtin/modules/network/nftables.md) | 管理主机入站防火墙、IPv4 转发策略、NAT 与 TCP MSS 钳制。 |
-| [`network/pppoe`](./builtin/modules/network/pppoe.md) | 复用 Arch `ppp` 原生配置与模板服务，管理单条 PPPoE 宽带线路。 |
+| [`network/nftables`](./builtin/modules/network/nftables.md) | 管理主机入站防火墙、独立的 IPv4 与 IPv6 转发策略、IPv4 NAT 与 TCP MSS 钳制。 |
+| [`network/pppoe`](./builtin/modules/network/pppoe.md) | 管理单条 PPPoE 宽带线路，支持显式启用 DHCPv6 前缀委派。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | 管理 Samba 认证共享、访客共享和可选的 WSD、NetBIOS 发现。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | 管理整机 OpenSSH 客户端配置及主机别名。 |
 | [`network/sshd`](./builtin/modules/network/sshd.md) | 管理整机 `/etc/ssh/sshd_config`、多端口监听、公钥或 CA 证书认证与安全重载。 |
