@@ -150,6 +150,7 @@ fn module_uses_official_package_and_sensitive_config_with_packaged_service() {
     assert!(toml.get("rpc_portal").is_none());
     assert!(toml.get("rpc_portal_whitelist").is_none());
     assert!(toml.get("ipv4").is_none());
+    assert!(toml.get("proxy_network").is_none());
     assert!(toml["listeners"].as_array().unwrap().is_empty());
     assert_eq!(
         toml["peer"][0]["uri"].as_str(),
@@ -240,6 +241,136 @@ fn renders_static_addresses_and_honors_inheritance_and_package_nil() {
     assert_eq!(toml["listeners"][1].as_str(), Some("udp://[::]:11010"));
     assert_eq!(toml["flags"]["latency_first"].as_bool(), Some(true));
     assert_eq!(toml["flags"]["mtu"].as_integer(), Some(1380));
+}
+
+#[test]
+fn renders_proxy_networks_as_a_deterministic_set() {
+    let root = TempDir::new().unwrap();
+    let options = "peers: 'tcp://peer.test:11010', extra_config: 'mtu = 1380'";
+    let single = config(&module(
+        root.path(),
+        &format!("{options}, proxy_networks: '192.168.1.0/24'"),
+    ));
+    let parsed = single.parse::<DocumentMut>().unwrap();
+    assert_eq!(
+        parsed["proxy_network"].as_array_of_tables().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        parsed["proxy_network"][0]["cidr"].as_str(),
+        Some("192.168.1.0/24")
+    );
+    assert_eq!(parsed["flags"]["mtu"].as_integer(), Some(1380));
+
+    let render = |networks| {
+        config(&module(
+            root.path(),
+            &format!("{options}, proxy_networks: {networks}"),
+        ))
+    };
+    let multiple = render("['192.168.2.10/32', '192.168.1.0/24', '192.168.2.10/32']");
+    assert_eq!(multiple, render("['192.168.1.0/24', '192.168.2.10/32']"));
+    let parsed = multiple.parse::<DocumentMut>().unwrap();
+    let networks: Vec<_> = parsed["proxy_network"]
+        .as_array_of_tables()
+        .unwrap()
+        .iter()
+        .map(|table| table["cidr"].as_str().unwrap())
+        .collect();
+    assert_eq!(networks, ["192.168.1.0/24", "192.168.2.10/32"]);
+}
+
+#[test]
+fn proxy_network_set_can_be_replaced_or_cleared_by_the_host() {
+    let root = TempDir::new().unwrap();
+    put(
+        root.path(),
+        "features/site/feature.rb",
+        format!(
+            "use_module 'network/easytier', {REQUIRED}, peers: 'tcp://peer.test:11010', proxy_networks: '192.168.1.0/24'\n"
+        ),
+    );
+    for (other, host, expected) in [
+        (
+            "['192.168.1.0/24', '192.168.1.0/24']",
+            "",
+            Some("192.168.1.0/24"),
+        ),
+        ("'192.168.1.0/24'", "", Some("192.168.1.0/24")),
+        (
+            "'192.168.2.0/24'",
+            "use_module 'network/easytier', proxy_networks: '192.168.3.0/24'",
+            Some("192.168.3.0/24"),
+        ),
+        (
+            "'192.168.2.0/24'",
+            "use_module 'network/easytier', proxy_networks: nil",
+            None,
+        ),
+        ("'192.168.2.0/24'", "", None),
+    ] {
+        put(
+            root.path(),
+            "features/other/feature.rb",
+            format!("use_module 'network/easytier', proxy_networks: {other}\n"),
+        );
+        put(
+            root.path(),
+            HOST,
+            format!("use_feature 'site'\nuse_feature 'other'\n{host}\n"),
+        );
+        let result = evaluate(root.path(), "lab");
+        if other == "'192.168.2.0/24'" && host.is_empty() {
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("conflicting parameter :proxy_networks"),
+                "{error}"
+            );
+        } else {
+            let result = result.unwrap();
+            assert!(result.inputs.reusable);
+            let parsed = config(&result.declarations).parse::<DocumentMut>().unwrap();
+            let entries = parsed
+                .get("proxy_network")
+                .and_then(|value| value.as_array_of_tables());
+            assert_eq!(entries.map(|tables| tables.len()), expected.map(|_| 1));
+            assert_eq!(
+                entries
+                    .and_then(|tables| tables.get(0))
+                    .and_then(|entry| entry["cidr"].as_str()),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_invalid_proxy_networks() {
+    let root = TempDir::new().unwrap();
+    for value in [
+        "[]",
+        ":all",
+        "['192.168.1.0/24', nil]",
+        "'192.168.1.0'",
+        "'999.168.1.0/24'",
+        "'2001:db8::/32'",
+        "'0.0.0.0/0'",
+        "'192.168.1.0/33'",
+        "'192.168.1.1/24'",
+        "'192.168.1.0/024'",
+        "'192.168.1.0/24->10.20.1.0/24'",
+        r#""192.168.1.0/24\n[flags]""#,
+    ] {
+        put(
+            root.path(),
+            HOST,
+            format!(
+                "use_module 'network/easytier', {REQUIRED}, peers: 'tcp://peer.test:11010', proxy_networks: {value}\n"
+            ),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains("proxy_networks"), "{value}: {error}");
+    }
 }
 
 #[test]

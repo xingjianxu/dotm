@@ -30,7 +30,14 @@ record() {
         return 1
     fi
 }
-trap 'on_a "rm -rf -- $workspace" || true' EXIT
+proxy_fixture_created=0
+cleanup() {
+    if (( proxy_fixture_created )); then
+        root_guest b 'ip netns del dotm-et-proxy' || true
+    fi
+    on_a "rm -rf -- $workspace" || true
+}
+trap cleanup EXIT
 
 target_only='! command -v git && ! findmnt -rn -t 9p,virtiofs'
 record 0 a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
@@ -250,6 +257,58 @@ record 0 b-empty-key-preserved root_guest b "$snapshot"
 cmp "$out/b-after-update.stdout" "$out/b-empty-key-preserved.stdout"
 printf '%s\r\n' "$key" | record 0 lab-reset-secret on_a 'dotm secret encrypt secrets/easytier.lab.age'
 
+# Only B can reach the namespace behind this isolated link.
+proxy_network=198.18.40.0/24
+proxy_host=198.18.40.2
+record 0 proxy-netns root_guest b 'ip netns add dotm-et-proxy'
+proxy_fixture_created=1
+record 0 proxy-link root_guest b "bash -s -- '$proxy_host'" <<'GUEST'
+set -euo pipefail
+ip link add dotm-et-lan type veth peer name dotm-et-host netns dotm-et-proxy
+ip addr add 198.18.40.1/24 dev dotm-et-lan
+ip link set dotm-et-lan up
+ip -n dotm-et-proxy addr add "$1/24" dev dotm-et-host
+ip -n dotm-et-proxy link set dotm-et-host up
+ping -n -w 3 -c 1 "$1"
+GUEST
+record 0 a-no-proxy-route remote a "test -z \"\$(ip -4 route show exact '$proxy_network')\""
+on_a "sed -i 's|extra_config:|proxy_networks: \"$proxy_network\", extra_config:|' hosts/lab.rb"
+record 0 proxy-build on_a 'dotm build --host lab --json'
+record 0 proxy-apply on_a 'dotm apply --host lab --json'
+record 0 b-proxy-config root_guest b "grep -Fxq '[[proxy_network]]' '$config' && grep -Fxq 'cidr = \"$proxy_network\"' '$config'"
+record 0 a-proxy-route-and-ping remote a "bash -s -- '$proxy_network' '$proxy_host'" <<'GUEST'
+set -euo pipefail
+for attempt in {1..45}; do
+    route=$(ip -4 route show exact "$1")
+    if [[ -n $route ]] && ping -n -c 1 -W 1 "$2"; then
+        printf '%s\n' "$route"
+        exit 0
+    fi
+    sleep 1
+done
+exit 1
+GUEST
+record 0 b-before-proxy-idempotent root_guest b "$snapshot"
+record 0 proxy-idempotent on_a 'dotm apply --host lab --json'
+record 0 b-after-proxy-idempotent root_guest b "$snapshot"
+cmp "$out/b-before-proxy-idempotent.stdout" "$out/b-after-proxy-idempotent.stdout"
+on_a "sed -i 's|proxy_networks: \"$proxy_network\"|proxy_networks: nil|' hosts/lab.rb"
+record 0 proxy-withdraw on_a 'dotm apply --host lab --json'
+record 0 b-no-proxy-config root_guest b "test \"\$(grep -Fxc '[[proxy_network]]' '$config')\" = 0"
+record 0 a-proxy-route-withdrawn remote a "bash -s -- '$proxy_network'" <<'GUEST'
+set -euo pipefail
+for attempt in {1..45}; do
+    route=$(ip -4 route show exact "$1")
+    [[ -n $route ]] || exit 0
+    sleep 1
+done
+printf '%s\n' "$route"
+exit 1
+GUEST
+record 0 a-to-b-after-proxy-withdraw ping_mesh a 10.0.0.22
+record 0 proxy-netns-cleanup root_guest b 'ip netns del dotm-et-proxy'
+proxy_fixture_created=0
+
 on_a "sed -i 's/ipv4: \"10.0.0.21\/24\",/dhcp: true,/' hosts/client.rb"
 record 0 client-dhcp-apply on_a 'dotm apply --json'
 record 0 a-dhcp-address remote a 'bash -s' <<'GUEST'
@@ -286,7 +345,7 @@ assert change["package_config_attributes_deferred"] is True, change
 for label in ("running-bad-apply", "empty-key-apply"):
     assert any(error.get("path") == config and "validation failed" in error["message"] and
                "redacted" in error["message"] for error in host(label)["errors"]), label
-for label in ("idempotent-lab", "idempotent-client"):
+for label in ("idempotent-lab", "idempotent-client", "proxy-idempotent"):
     assert all(change["change"] == "unchanged" for change in host(label)["changes"]), label
     assert not host(label)["actions"], label
 assert any(action["name"] == "try-restart easytier.service" and action["status"] == "succeeded"

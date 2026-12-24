@@ -58,6 +58,12 @@ use_module "network/easytier",
 
 ## 常见场景与协作
 
+### 让组网成员访问局域网
+
+在上面 `office` 节点的模块调用中加入 `proxy_networks: "192.168.1.0/24"`。多个网段可写成 `proxy_networks: ["192.168.1.0/24", "192.168.2.10/32"]`，其中 `/32` 只共享指定的主机地址。
+
+在 `office` 应用后，从 `laptop` 用 `ip route get 192.168.1.10` 检查是否经 EasyTier 路由，并访问该地址上已知可用的服务。
+
 ### 录入组网密钥
 
 [初始化工作区 age 密钥](../../../secrets.md)后，录入一份组网密钥供 `office` 与 `laptop` 引用。

@@ -6,6 +6,7 @@ param :ipv4
 param :dhcp
 param :peers
 param :listeners
+param :proxy_networks, merge: :set
 param :package, default: "easytier-core", values: ["easytier-core", nil]
 param :extra_config
 
@@ -60,6 +61,20 @@ listeners = params[:listeners].nil? ? [] : validate.list(params[:listeners], "li
   endpoint.call(value, label, true)
 end.sort
 raise "easytier requires at least one peer or listener" if peers.empty? && listeners.empty?
+
+proxy_networks = params[:proxy_networks] || []
+proxy_networks.each do |cidr|
+  label = "proxy_networks entry #{cidr.inspect}"
+  address, prefix = cidr.split("/", 2) if String === cidr && cidr.ascii_only?
+  unless prefix&.match?(/\A(?:[1-9]|[12][0-9]|3[0-2])\z/)
+    raise "#{label} must have a CIDR prefix in 1..32"
+  end
+
+  ip = IPAddr.new(validate.ip(address, label))
+  raise "#{label} must be IPv4" unless ip.ipv4?
+  raise "#{label} must use the network address" unless ip.mask(prefix.to_i) == ip
+end
+
 port(:easytier_rpc, reserve: 15888..15899)
 listener_ports = listeners.map { |uri| uri.rpartition(":").last.to_i }.uniq.sort
 unless listener_ports.empty?
@@ -94,6 +109,9 @@ lines << "ipv4 = \"#{ipv4}\"" if ipv4
 lines << "listeners = [#{listeners.map { |uri| "\"#{uri}\"" }.join(', ')}]"
 lines.concat ["", "[network_identity]", "network_name = \"#{network}\""]
 tail = peers.flat_map { |uri| ["", "[[peer]]", "uri = \"#{uri}\""] }
+proxy_networks.each do |cidr|
+  tail.concat ["", "[[proxy_network]]", "cidr = \"#{cidr}\""]
+end
 tail.concat [
   "", "[flags]", "enable_encryption = true", "private_mode = true",
   "relay_network_whitelist = \"#{network}\"", "enable_exit_node = false"
