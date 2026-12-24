@@ -34,7 +34,8 @@ check_pacman_sync() {
 }
 
 prepare() (
-    local dotm output password workspace repo pacman_sync=${3:-}
+    local dotm output password workspace repo payload_helper pacman_sync=${3:-}
+    payload_helper=$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/livecd-acceptance/offline/payload.py")
     dotm=$(realpath -e -- "$1")
     output=$(realpath -m -- "$2")
     require_arch_builder
@@ -93,7 +94,8 @@ RUBY
         bash -n -- "$output/install-lab.sh"
         bash "$output/install-lab.sh" plan --offline > "$workspace/offline-plan.log"
         grep -Eq '离线|offline' "$workspace/offline-plan.log"
-        build_fixture_bundle "$dotm" "$output/ordinary-bundle.tar.zst"
+        python3 "$payload_helper" extract "$output/install-lab.sh" \
+            bundle.tar.zst "$output/ordinary-bundle.tar.zst"
         if [[ $pacman_sync ]]; then
             sed -i 's/loglevel=4/loglevel=5/' hosts/lab.rb
             build_fixture_bundle "$dotm" "$output/updated-boot-bundle.tar.zst"

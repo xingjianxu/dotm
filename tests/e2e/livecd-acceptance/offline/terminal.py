@@ -58,8 +58,13 @@ def drive(command, turns, protected, log):
             pending = (pending + data)[-8192:]
             if turns and pending.endswith(turns[0][0]):
                 _, reply, secret = turns.pop(0)
-                if secret and termios.tcgetattr(terminal)[3] & termios.ECHO:
-                    raise RuntimeError("refusing to type a secret while terminal echo is enabled")
+                if secret:
+                    # The prompt can reach the PTY before the child disables echo.
+                    hide_deadline = min(deadline, time.monotonic() + 2)
+                    while termios.tcgetattr(terminal)[3] & termios.ECHO:
+                        if time.monotonic() >= hide_deadline:
+                            raise RuntimeError("refusing to type a secret while terminal echo is enabled")
+                        time.sleep(0.01)
                 os.write(terminal, reply + b"\n")
                 pending = b""
             elif pending.endswith(b"[y/N] "):

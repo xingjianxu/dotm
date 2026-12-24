@@ -258,7 +258,7 @@ sudo bash tests/e2e/install-repository-image.sh socket runner
 用 [`install-flow.sh`](../../tests/e2e/install-flow.sh) 专门验证装机容量拒绝、状态漂移、引导阶段中断后续装、续装磁盘标识变化，以及安装后更新内核参数并真实重启。使用独立的离线 UEFI 客体，挂接 `DOTM-SYSTEM`、`DOTM-DATA` 测试盘和只读输入介质。
 
 - 在 VM-A 分别运行 `prepare-capacity DOTM OUTPUT_DIR /usr` 和 `prepare-capacity DOTM OUTPUT_DIR /var`，生成介质的 `usr/` 和 `var/` 输入。两例的测试分区分别为 64 MiB 和 32 MiB。在独立 LiveCD 客体以 `exercise-capacity INPUT_MOUNT /usr` 或 `exercise-capacity INPUT_MOUNT /var` 验证空间不足时停止写入。
-- 在 VM-A 用 `prepare-native DOTM OUTPUT_DIR PACMAN_SYNC_DIR` 准备原生专项输入，从标准输入读取测试密码。在 LiveCD 客体运行 `exercise-native INPUT_MOUNT`，核对目标状态数据库、安装报告、磁盘标识、引导故障和续装后的安装 ID。
+- 在 VM-A 用 `prepare-native DOTM OUTPUT_DIR PACMAN_SYNC_DIR` 准备原生专项输入，从标准输入读取测试密码。复制脚本时保留 `livecd-acceptance/offline/payload.py` 的相对位置，以便取出安装器内嵌的配置包供首次启动后的普通预览使用。在 LiveCD 客体运行 `exercise-native INPUT_MOUNT`，核对目标状态数据库、安装报告、磁盘标识、引导故障和续装后的安装 ID。
 - 拔除输入介质，从已安装的盘冷启动。用 `python3 tests/e2e/install-flow/boot-login.py SERIAL_SOCKET verify-native < FIXTURE_PASSWORD_FILE` 登录、核验并应用引导参数更新。再次重启后以相同入口的 `verify-native-reboot` 核对生效值。
 
 以下脚本在从本地模板派生的独立 Arch VM 内以 root 运行。每例准备全新的目标根，并在 VM 和目标根安装同一个 dotm 包。复制脚本时保留 `tests/e2e/install-chroot/common.sh` 的相对位置。

@@ -328,7 +328,7 @@ install_preflight_key() {
     row=$(reinstall_path_mount "$logical") || return
     if (( INSTALL_LEVEL >= 3 )); then
         options+=(--required)
-    elif [[ ${REINSTALL_MOUNT_ACTION[row]} != keep ]]; then
+    elif (( ! REINSTALL_COMPLETE )) && [[ ${REINSTALL_MOUNT_ACTION[row]} != keep ]]; then
         return 0
     fi
     install_inspect_repository_group || return
@@ -719,13 +719,13 @@ install_run() {
     if ((!resume)); then install_record_state || return; fi
     reinstall_confirm
     install_preflight_repository || return
+    install_preflight_key || return
     install_preflight_state || return
     INSTALL_STATE_ACTIVE=1
 
     install_stage disks || return
     if ((!REINSTALL_COMPLETE)); then
         install_check_homes "$INSTALL_STATE/homes.json" || return
-        install_preflight_key || return
         install_recheck_boot || return
         if (( INSTALL_LEVEL < 2 )); then install_check_space || return; fi
         reinstall_apply || return
