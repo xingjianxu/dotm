@@ -1,0 +1,49 @@
+# Managed by dotm (builtin/network/pppoe)
+set -eu
+
+wan_ready() {
+  [ -e '<%= gate %>' ] || return 1
+  main_pid=$(/usr/bin/systemctl show --property=MainPID --value -- '<%= peer_unit %>') || return 1
+  [ "$main_pid" -gt 0 ] || return 1
+  [ -r '/run/pppd/<%= ifname %>.pid' ] || return 1
+  read -r ppp_pid < '/run/pppd/<%= ifname %>.pid' || return 1
+  [ "$ppp_pid" = "$main_pid" ] || return 1
+  [ "$(/usr/bin/cat '/sys/class/net/<%= ifname %>/type' 2>/dev/null)" = 512 ] || return 1
+  [ -n "$(/usr/bin/ip -o -6 address show dev '<%= ifname %>' scope link -tentative -dadfailed 2>/dev/null)" ]
+}
+
+check_client() {
+  state=$(/usr/bin/systemctl show --property=ActiveState --value -- "$1") || return 1
+  case "$state" in
+    inactive|failed) return 0 ;;
+  esac
+  printf 'dotm PPPoE DHCPv6-PD cannot start while %s is %s\n' "$1" "$state" >&2
+  return 1
+}
+
+case "$1" in
+  ready) wan_ready ;;
+  check)
+    check_client dhcpcd.service
+    for interface in <%= interfaces.join(' ') %>; do
+      client=$(/usr/bin/systemd-escape --template=dhcpcd@.service -- "$interface")
+      check_client "$client"
+    done
+    ;;
+  up)
+    if [ -e '<%= gate %>' ]; then
+      exec /usr/bin/systemctl start --no-block --job-mode=fail -- '<%= unit %>'
+    fi
+    ;;
+  down)
+    if [ -e '<%= gate %>' ]; then
+      exec /usr/bin/systemctl stop -- '<%= unit %>'
+    fi
+    ;;
+  reconcile)
+    if wan_ready; then
+      exec /usr/bin/systemctl restart -- '<%= unit %>'
+    fi
+    exec /usr/bin/systemctl stop -- '<%= unit %>'
+    ;;
+esac

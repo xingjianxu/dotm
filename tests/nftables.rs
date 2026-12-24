@@ -851,3 +851,130 @@ fn invalid_rules_are_rejected_during_evaluation() {
         );
     }
 }
+
+#[test]
+fn strict_ipv6_forwarding_keeps_ipv4_nat_and_matches_the_destination_and_port() {
+    let root = TempDir::new().unwrap();
+    let ipv4 = r#"
+use_module "network/nftables", role: :gateway, forward_policy: :drop,
+  source_nat: {wan: {in_interface: "eno3", out_interface: "ppp0", source: "10.0.0.0/24"}}
+"#;
+    let baseline = render_blob(&build(root.path(), ipv4), "file", CONFIG);
+    let unmanaged = render_blob(
+        &build(
+            root.path(),
+            &format!("{}, ipv6_forward_policy: :unmanaged", ipv4.trim_end()),
+        ),
+        "file",
+        CONFIG,
+    );
+    assert_eq!(unmanaged, baseline);
+
+    let strict = render_blob(
+        &build(
+            root.path(),
+            &format!(
+                r#"{},
+  ipv6_forward_policy: :drop, ipv6_forward: {{
+    lan_to_wan: {{in_interface: "eno3", out_interface: "ppp0"}},
+    public_https: {{in_interface: "ppp0", out_interface: "eno3",
+                    destination: "2001:db8:1234:5670::20", protocol: :tcp, ports: 443}}
+  }}"#,
+                ipv4.trim_end()
+            ),
+        ),
+        "file",
+        CONFIG,
+    );
+    let (_, strict_forward) = strict.split_once("  chain ipv6_forward {\n").unwrap();
+    let (forward, _) = strict_forward.split_once("  }\n").unwrap();
+    for rule in [
+        "meta nfproto ipv6 ct state { established, related } accept",
+        r#"meta nfproto ipv6 iifname "eno3" oifname "ppp0" ct state new accept"#,
+        r#"meta nfproto ipv6 iifname "ppp0" oifname "eno3" ip6 daddr 2001:db8:1234:5670::20 tcp dport 443 ct state new accept"#,
+    ] {
+        assert!(forward.lines().any(|line| line.trim() == rule), "{forward}");
+    }
+    assert_eq!(
+        forward.lines().last().unwrap().trim(),
+        "meta nfproto ipv6 drop"
+    );
+    assert_eq!(
+        strict.replace(&format!("  chain ipv6_forward {{\n{forward}  }}\n"), ""),
+        baseline,
+    );
+}
+
+#[test]
+fn ipv6_forwarding_rejects_invalid_or_inactive_rules() {
+    let root = TempDir::new().unwrap();
+    for (args, expected) in [
+        (
+            "role: :host, ipv6_forward_policy: :drop",
+            "ipv6_forward_policy",
+        ),
+        ("role: :host, ipv6_forward: nil", "ipv6_forward"),
+        (
+            "role: :gateway, ipv6_forward_policy: 'drop'",
+            "ipv6_forward_policy",
+        ),
+        (
+            "role: :gateway, ipv6_forward: {test: {in_interface: 'lan0', out_interface: 'ppp0'}}",
+            "ipv6_forward_policy",
+        ),
+    ] {
+        put(
+            root.path(),
+            "hosts/lab.rb",
+            format!("use_module 'network/nftables', {args}"),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains(expected), "{args}: {error}");
+    }
+    for (rule, expected) in [
+        (
+            "in_interface: 'ppp0', out_interface: 'lan*'",
+            "out_interface",
+        ),
+        ("in_interface: 'ppp0'", "out_interface"),
+        ("in_interface: 'ppp0', out_interface: 'ppp0'", "interface"),
+        (
+            "destination: '192.0.2.20', protocol: :tcp, ports: 443",
+            "destination",
+        ),
+        ("destination: '2001:db8:::20'", "destination"),
+        (
+            "destination: '::ffff:192.0.2.20', protocol: :tcp, ports: 443",
+            "destination",
+        ),
+        (
+            "destination: '2001:db8::20', protocol: 'tcp', ports: 443",
+            "protocol",
+        ),
+        ("destination: '2001:db8::20', ports: 443", "ports"),
+        (
+            "destination: '2001:db8::20', protocol: :tcp, ports: 0",
+            "ports",
+        ),
+        (
+            "destination: '2001:db8::20', protocol: :tcp, ports: 65536",
+            "ports",
+        ),
+        ("destinaton: '2001:db8::20'", "destinaton"),
+    ] {
+        let matches = if rule.starts_with("in_interface:") {
+            rule.to_owned()
+        } else {
+            format!("in_interface: 'ppp0', out_interface: 'lan0', {rule}")
+        };
+        put(
+            root.path(),
+            "hosts/lab.rb",
+            format!(
+                "use_module 'network/nftables', role: :gateway, ipv6_forward_policy: :drop, ipv6_forward: {{test: {{{matches}}}}}"
+            ),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains(expected), "{rule}: {error}");
+    }
+}

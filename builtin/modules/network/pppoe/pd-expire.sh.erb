@@ -1,0 +1,7 @@
+#!/usr/bin/sh
+# Managed by dotm (builtin/network/pppoe)
+# On expiry dhcpcd removes the delegated addresses but can keep a reject
+# route for the aggregate. A graceful exit withdraws the remaining route.
+if [ "${reason:-}" = EXPIRE6 ] && [ "${interface:-}" = '<%= ifname %>' ] && [ -e '<%= gate %>' ]; then
+    exec /usr/bin/systemctl try-restart --no-block --job-mode=fail -- '<%= unit %>'
+fi

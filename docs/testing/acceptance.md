@@ -145,6 +145,12 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 从本地角色模板启动一组新的 Arch A/B 覆盖盘，在 A 构建原生包并将同一包安装到 A、B。B 初始由 systemd-networkd 管理网络，须支持 `mac80211_hwsim`。运行 [networkmanager-module.sh](../../tests/e2e/networkmanager-module.sh)，传入 `/data/dotm/runs/<run-id>`。脚本为测试安装 dnsmasq、iw 和 hostapd，使用隔离网络及虚拟无线接入点。验收连接文件、冲突服务阻断、静态双栈与自动地址、Bond 主备切换、VLAN、网桥、无线认证、激活与重试、幂等、隐藏备份、坏配置保护和撤回恢复。证据在运行目录的 `networkmanager-module.*/`。LACP 协商需要另一个配置了链路聚合的对端。
 
+## PPPoE DHCPv6-PD 与 LAN 路由通告
+
+从本地角色模板启动新的 Arch VM-A，安装待测的原生 dotm 包以及 `ppp`、`rp-pppoe`、`dhcpcd`、`dnsmasq`、`nftables`、`iproute2`、`age` 和 Python。运行 [pppoe-pd-module.sh](../../tests/e2e/pppoe-pd-module.sh)，传入 `/data/dotm/runs/<run-id>`。上游 PPPoE 接入、DHCPv6 服务与 LAN 客户端都在客体的独立网络命名空间内运行。
+
+测试从实际 dotm 应用入口覆盖默认关闭、启用时已在线的拨号、仅申请 IA_PD、无可用前缀、/60 派生 /64、单个 /64、续租、重复应用、换号、到期、断线重连与保留撤回文件时关闭 PD。核对网关地址及路由、LAN 客户端的 SLAAC 地址和默认路由、旧前缀的 RA，以及 IPv6 转发白名单的目标、协议和端口。日志与退出状态保存在运行目录的 `pppoe-pd-module.*/`。
+
 ## nftables 内置模块
 
 从本地角色模板启动一组新的 Arch A/B 覆盖盘，按 [KVM 环境规程](kvm.md#local-vm-templates)在 A 构建原生包，并将同一包安装到 A、B。用 [nftables-module.sh](../../tests/e2e/nftables-module.sh) 传入 `/data/dotm/runs/<run-id>`。A 经 SSH 在 B 预览和应用，并重连管理入口。B 使用独立网络命名空间核对双栈入站、仅指定接口的 IPv4 转发、限定源或目标的源地址转换、入站端口转发、默认转发边界、重载、幂等、重启、撤回和备份恢复。脚本在对端核对转换后的源地址，保留未受管规则的对照，并检查非法配置无法替换文件。证据保存在运行目录的 `nftables-module.*/`。

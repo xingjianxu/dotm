@@ -438,3 +438,66 @@ use_module "system/sudo",
 首次向已运行的目标机应用时，先应用 LAN 连接及 sysctl，再启用 dae。核对 LAN 地址、`net.ipv4.ip_forward` 及 LAN 接口的 IPv6 转发状态，并关闭全局和 LAN 接口的 IPv4 ICMP 重定向（`send_redirects`）。dae 2.1.3 在绑定 LAN 时检查这些设置。
 
 从 LAN 客户端确认 DHCP 下发了网关和 DNS 地址。分别在客户端和网关本机用 TCP、UDP 查询本地及公网域名，并在 PPPoE 重拨后验证公网查询与出网转发恢复正常。
+
+
+## 场景 12：通过 PPPoE 向 LAN 委派 IPv6 前缀 {#gateway-ipv6-pd}
+
+这是一份 ros 风格的网关配置。将 `enp1s0` 换成实际 PPPoE 承载口。拨号接口为 `ppp0`，已由现有网络配置拉起的 LAN 接口为 `eno3`。LAN 须保留 IPv6 链路本地地址。若使用 NetworkManager，继续用它管理 LAN 链路和原有 IPv4 配置。将 PPP 虚拟接口交给 pppd，LAN 的现有 NetworkManager 连接可使用 `ipv6.method=ignore` 让 PD 客户端维护委派地址。 [NetworkManager IPv6 配置](https://networkmanager.dev/docs/api/latest/settings-ipv6.html)
+
+```ruby
+# hosts/ros.rb
+use_module "network/pppoe",
+  interface: "enp1s0", ifname: "ppp0",
+  username_secret: "@/secrets/pppoe-user.age",
+  password_secret: "@/secrets/pppoe-password.age",
+  ipv6: true,
+  dhcpv6_pd: { downstream: { "eno3" => 0 } }
+
+use_module "network/dnsmasq",
+  role: :router,
+  pools: {
+    lan: { interface: "eno3", ipv6: { prefix: :interface, mode: :ra_only } }
+  }
+
+use_module "network/nftables",
+  role: :gateway,
+  input_policy: :drop,
+  allow_input: {
+    pd_reply: { interface: "ppp0", source: "::/0", protocol: :udp, ports: 546 },
+    lan_dns: { interface: "eno3", protocol: :tcp_udp, ports: 53 }
+  },
+  ipv6_forward_policy: :drop,
+  ipv6_forward: {
+    lan_to_wan: { in_interface: "eno3", out_interface: "ppp0" }
+  }
+
+use_module "system/base",
+  sysctl: { "net.ipv6.conf.all.forwarding" => true },
+  extra_config: "-net/ipv6/conf/ppp0/accept_ra = 2"
+```
+
+`accept_ra = 2` 使内核在转发开启时仍从 `ppp0` 上的运营商 RA 学习 WAN 地址和默认路由。行首 `-` 允许首次在线应用时接口尚未出现，systemd 会在新接口出现时应用该设置。dhcpcd 向运营商请求前缀，取第 0 个 /64 并把其中的 `::1` 配给 `eno3`。当运营商委派的是单个 /64 时同一声明也有效。dnsmasq 根据 `eno3` 上的地址发送 RA，客户端通过 SLAAC 生成公网地址并学习默认路由。[Linux IPv6 参数](https://www.kernel.org/doc/html/latest/networking/ip-sysctl.html) · [systemd sysctl.d](https://man.archlinux.org/man/sysctl.d.5.en)
+
+接管现有网关时，将已有的 SSH 管理端口、DHCPv4 及其他入站服务规则保留在原 `allow_input:` 中。将本例的 IPv6 池设置并入原 LAN 池的 `ipv6:` 字段，并保留已有的 IPv4 池及 NAT 声明。先确认 IPv6 防火墙生效，再开启 IPv6 转发。若原规则由其他管理器加载，通过该管理器管理链并核对生效顺序。[PPPoE 网关 DHCP 与 DNS](#gateway-dns) · [nftables 迁移与撤回](./builtin/modules/network/nftables.md#安全边界、迁移与撤回)
+
+### 显式放行公网访问 LAN 服务
+
+上例只允许从 LAN 出网，以及已建立和关联的 IPv6 流量。要让公网访问 LAN 主机的 HTTPS，可用第二条模块声明补充规则，dotm 会按规则名合并到同一个 `ipv6_forward:` 映射。将示例地址换成服务器稳定使用的公网 IPv6 地址，并在服务器自己的防火墙允许该服务。前缀变化后按服务器的新地址更新规则。
+
+```ruby
+use_module "network/nftables", ipv6_forward: {
+  public_https: {
+    in_interface: "ppp0", out_interface: "eno3",
+    destination: "2001:db8:1234:5670::20", protocol: :tcp, ports: 443
+  }
+}
+```
+
+### 核对地址、路由和过滤
+
+1. 在网关上用 `ip -6 addr show dev eno3` 和 `ip -6 route show dev eno3` 核对 `::1/64` 和直连路由。用 `ip -6 route show default` 检查经 `ppp0` 学到的默认路由。
+2. 在 LAN 客户端确认经 SLAAC 获得该 /64 内的地址，并从网关的链路本地地址学习默认路由。从 LAN 发起 IPv6 连接。
+3. 从 WAN 发起新的连接，验证显式配置的目标和端口可达，其他目标或端口被拦截。入站到网关自身的 UDP 546 用于接收运营商 DHCPv6 回复。
+4. 若 LAN 前缀缺失，检查 PPP IPv6CP、WAN RA 及 PD 服务日志。若拨号后获得另一前缀，在网关上对照新地址和路由，并核对 LAN 客户端已开始使用新前缀。原客户端地址的弃用和移除按收到的 RA 与客户端计时器处理。
+
+[PPPoE 参数与日志](./builtin/modules/network/pppoe.md) · [dnsmasq 通告](./builtin/modules/network/dnsmasq.md) · [IPv6 转发白名单](./builtin/modules/network/nftables.md)

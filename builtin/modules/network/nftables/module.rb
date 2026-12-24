@@ -5,8 +5,10 @@ param :package, default: "nftables", values: ["nftables", nil]
 param :loader, default: :systemd, values: [:systemd, :external]
 param :input_policy, default: :unmanaged, values: [:unmanaged, :drop]
 param :forward_policy, default: :accept, values: [:accept, :drop, :unmanaged]
+param :ipv6_forward_policy, default: :unmanaged, values: [:unmanaged, :drop]
 param :allow_input, merge: :by_key, default: {}
 param :forward, merge: :by_key, default: {}
+param :ipv6_forward, merge: :by_key, default: {}
 param :source_nat, merge: :by_key, default: {}
 param :port_forward, merge: :by_key, default: {}
 param :local_redirect, merge: :by_key, default: {}
@@ -15,13 +17,15 @@ param :extra_config
 
 gateway = params[:role] == :gateway
 unless gateway
-  [:input_policy, :forward_policy, :forward, :source_nat, :port_forward, :local_redirect, :mss_clamp].each do |name|
+  [:input_policy, :forward_policy, :ipv6_forward_policy, :forward, :ipv6_forward,
+    :source_nat, :port_forward, :local_redirect, :mss_clamp].each do |name|
     raise "#{name}: requires role: :gateway" if param_provided?(name)
   end
 end
 filter_input = !gateway || params[:input_policy] == :drop
 filter_forward = gateway && params[:forward_policy] != :unmanaged
 restrict_forward = gateway && params[:forward_policy] == :drop
+restrict_ipv6_forward = gateway && params[:ipv6_forward_policy] == :drop
 
 entries = lambda do |name|
   validate.keyed_entries(params[name], name.to_s).sort_by(&:first).filter_map do |key, value|
@@ -50,6 +54,12 @@ protocols = lambda do |value, label|
   validate.enum(value, [:tcp, :udp, :tcp_udp], label)
   value == :tcp_udp ? [:tcp, :udp] : [value]
 end
+port_match = lambda do |value, label|
+  ports = validate.list(value, label, allow_single: true) do |item, item_label|
+    validate.port(item, item_label)
+  end.sort
+  ports.size == 1 ? ports.first : "{ #{ports.join(', ')} }"
+end
 address = lambda do |value, label, ipv4: false, cidr: false|
   unless String === value
     raise "#{label} must be a literal IP address"
@@ -76,10 +86,7 @@ input = entries.call(:allow_input).flat_map do |label, raw|
   raise "#{label}: requires input_policy: :drop in the gateway role" unless filter_input
 
   rule = validate.mapping(raw, [:protocol, :ports, :interface, :source], label, required: [:protocol, :ports])
-  ports = validate.list(rule[:ports], "#{label} ports", allow_single: true) do |value, item_label|
-    validate.port(value, item_label)
-  end.sort
-  port_match = ports.size == 1 ? ports.first : "{ #{ports.join(', ')} }"
+  ports = port_match.call(rule[:ports], "#{label} ports")
   matches = []
   matches << "iifname \"#{interface.call(rule[:interface], "#{label} interface")}\"" unless rule[:interface].nil?
   unless rule[:source].nil?
@@ -87,7 +94,7 @@ input = entries.call(:allow_input).flat_map do |label, raw|
     matches << address_match.call("saddr", source, rule[:source].include?("/"))
   end
   protocols.call(rule[:protocol], "#{label} protocol").map do |protocol|
-    [*matches, "#{protocol} dport #{port_match} accept"].join(" ")
+    [*matches, "#{protocol} dport #{ports} accept"].join(" ")
   end
 end
 
@@ -116,6 +123,32 @@ forward_pairs = entries.call(:forward).flat_map do |label, raw|
     ingress.product(egress)
   end
 end.uniq.sort
+
+ipv6_forward = entries.call(:ipv6_forward).flat_map do |label, raw|
+  raise "#{label}: requires ipv6_forward_policy: :drop" unless restrict_ipv6_forward
+
+  interfaces = [:in_interface, :out_interface]
+  restrictions = [:destination, :protocol, :ports]
+  rule = validate.mapping(raw, [*interfaces, *restrictions], label, required: interfaces)
+  ingress = interface.call(rule[:in_interface], "#{label} in_interface")
+  egress = interface.call(rule[:out_interface], "#{label} out_interface")
+  raise "#{label} requires different in_interface and out_interface values" if ingress == egress
+
+  match = "meta nfproto ipv6 #{interface_match.call(ingress, egress)}"
+  next ["#{match} ct state new accept"] unless rule.keys.intersect?(restrictions)
+
+  unless restrictions.all? { |key| rule.key?(key) }
+    raise "#{label} requires destination, protocol and ports together"
+  end
+  destination = address.call(rule[:destination], "#{label} destination")
+  raise "#{label} destination requires IPv6" unless destination.ipv6?
+  raise "#{label} destination cannot be an IPv4-mapped address" if destination.ipv4_mapped?
+
+  ports = port_match.call(rule[:ports], "#{label} ports")
+  protocols.call(rule[:protocol], "#{label} protocol").map do |protocol|
+    "#{match} ip6 daddr #{destination} #{protocol} dport #{ports} ct state new accept"
+  end
+end.uniq
 
 nat_network = lambda do |value, label|
   next if value.nil?
@@ -274,7 +307,7 @@ chain = lambda do |name, hook, extension, rules|
   lines << "  }"
 end
 
-if filter_input || filter_forward || !mss_clamp.empty?
+if filter_input || filter_forward || restrict_ipv6_forward || !mss_clamp.empty?
   lines << "table inet dotm_filter {"
   unless mss_clamp.empty?
     lines << "  chain forward_mangle {"
@@ -305,6 +338,15 @@ if filter_input || filter_forward || !mss_clamp.empty?
     ]
     rules << "meta nfproto ipv4 drop" if restrict_forward
     chain.call("forward", "type filter hook forward priority filter; policy accept;", "forward_extra", rules)
+  end
+  if restrict_ipv6_forward
+    lines << "  chain ipv6_forward {"
+    lines << "    type filter hook forward priority filter; policy accept;"
+    lines << "    meta nfproto ipv6 ct state invalid drop"
+    lines << "    meta nfproto ipv6 ct state { established, related } accept"
+    lines.concat(ipv6_forward.map { |rule| "    #{rule}" })
+    lines << "    meta nfproto ipv6 drop"
+    lines << "  }"
   end
   lines << "}"
 end

@@ -1,6 +1,6 @@
 # `network/nftables` {#builtin-network-nftables}
 
-管理 Arch 主机的入站端口白名单，或为网关独立配置 IPv4 转发策略和 NAT。网关也可配置本地端口重定向及 TCP MSS 钳制。
+管理 Arch 主机的入站端口白名单，或为网关独立配置 IPv4 和 IPv6 转发策略。网关还可配置 IPv4 NAT、本地端口重定向及 TCP MSS 钳制。
 
 <BuiltinMeta
   kind="Module"
@@ -49,9 +49,22 @@ use_module "network/nftables", role: :gateway,
   }
 ~~~
 
+~~~ruby [IPv6 网关白名单]
+use_module "system/base", sysctl: { "net.ipv6.conf.all.forwarding" => true }
+use_module "network/nftables", role: :gateway,
+  ipv6_forward_policy: :drop,
+  ipv6_forward: {
+    lan_to_wan: { in_interface: "eno3", out_interface: "ppp0" },
+    public_https: { in_interface: "ppp0", out_interface: "eno3",
+                    destination: "2001:db8:1234:5670::20", protocol: :tcp, ports: 443 }
+  }
+~~~
+
 :::
 
 把接口、地址和 SSH 端口换成实机值。网关默认放行接口间 IPv4 转发，实际可达性还取决于路由和外部防火墙。出网示例只转换从 `lan0`、`lan1` 或 `wg0` 经 `ppp0` 发出的 IPv4 流量。入站示例将来自 `wan0`、发往本机 TCP 8443 的新连接转给 `10.10.0.20:443`。
+
+IPv6 示例允许 `eno3` 经 `ppp0` 出网及接收回包。`ppp0` 发起的新连接只允许到达 `eno3` 上指定地址的 TCP 443。请把示例中的 IPv6 地址换成当前可路由的服务地址，分配前缀变化时同步更新该规则。
 
 普通应用首次在目标机接管主配置时，按[校验与生效](#校验与生效)中的首装步骤核对备份。
 
@@ -94,7 +107,7 @@ use_module "network/nftables", role: :gateway,
 
 ### 让既有防火墙管理转发
 
-已有转发白名单时，设置 `forward_policy: :unmanaged`，并在既有规则中放行所需的出网和 DNAT 流量。若主配置也由现有管理器持有，设置 `loader: :external`。按参数参考配置该管理器加载片段，并在应用后核对入站 DNAT 后的目的地址及端口。
+按地址族设置 `forward_policy: :unmanaged` 或 `ipv6_forward_policy: :unmanaged`，并在既有防火墙中放行所需的转发流量。若主配置也由现有管理器持有，设置 `loader: :external`。按参数参考配置该管理器加载片段，并在应用后核对所需的转发路径与入站 DNAT 后的目的地址及端口。
 
 ### 在网关上做本地端口重定向
 
@@ -138,7 +151,7 @@ use_module "network/nftables", role: :gateway,
 
 #### 在主机层撤回继承规则
 
-主机可以用 `forward: { management: nil }` 撤回继承的单向白名单，用 `source_nat: { lan_to_management: nil }` 撤回继承的管理访问规则，或用 `port_forward: { web: nil }` 撤回继承的端口转发规则。应用后，从对应的入接口一侧用新连接验证。
+主机可以用 `forward: { management: nil }` 或 `ipv6_forward: { public_https: nil }` 撤回继承的转发放行规则，用 `source_nat: { lan_to_management: nil }` 撤回继承的管理访问规则，或用 `port_forward: { web: nil }` 撤回继承的端口转发规则。应用后，从对应的入接口一侧用新连接验证。
 
 ## 相关页面
 

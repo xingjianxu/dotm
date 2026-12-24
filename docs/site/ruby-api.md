@@ -249,8 +249,8 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/fail2ban`](./builtin/modules/network/fail2ban.md) | `scope :system`。使用 `sshd: { enabled: true }` 启用 SSH jail，省略 `ports:` 时从 `port(:sshd, default: 22)` 读取。 |
 | [`network/imnulogin`](./builtin/modules/network/imnulogin.md) | `scope :system`。声明登录凭据和站点密文，管理手动登录、定时器和动态用户服务。 |
 | [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | `scope :system`。按名称管理以太网、Wi-Fi、Bond、VLAN 和网桥配置，支持静态双栈和按需激活。 |
-| [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单、IPv4 网关转发策略和 NAT，使用专用表并在落盘前校验。 |
-| [`network/pppoe`](./builtin/modules/network/pppoe.md) | `scope :system`。复用 Arch `ppp` 原生拨号配置与模板服务管理单条 PPPoE 线路，可通过 `name:` 定制拨号名（默认 `"pppoe"`），支持 `use_peer_dns:`（`:none` / `:system` / `:file`）、IPv6CP 开关与变更重拨。 |
+| [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单、独立的 IPv4 与 IPv6 网关转发策略和 IPv4 NAT，使用专用表并在落盘前校验。 |
+| [`network/pppoe`](./builtin/modules/network/pppoe.md) | `scope :system`。复用 Arch `ppp` 原生拨号配置与模板服务管理单条 PPPoE 线路，可通过 `name:` 定制拨号名（默认 `"pppoe"`），支持 `use_peer_dns:`（`:none` / `:system` / `:file`）、IPv6CP、可选的 DHCPv6 前缀委派与变更重拨。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。可通过 `listen_addresses:` 只在固定地址提供 SMB，或配合 `network/nftables` 按网卡与网段限制访问。主配置落盘前由 `testparm -s` 校验。 |
 | [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :system`。管理整机 SSH 客户端配置，按键合并 `hosts:`。文本 `extra_config:` 追加到系统配置片段。 |
 | [`network/sshd`](./builtin/modules/network/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |

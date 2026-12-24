@@ -691,3 +691,126 @@ fn packages_only_encrypted_credentials_and_registers_the_new_capability() {
         );
     }
 }
+
+#[test]
+fn explicitly_disabled_dhcpv6_pd_keeps_native_ppp_and_dns_resources() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    host(
+        root,
+        &format!("{REQUIRED}, ifname: 'ppp-test', use_peer_dns: :file"),
+    );
+    let omitted = lab(root);
+    host(
+        root,
+        &format!("{REQUIRED}, ifname: 'ppp-test', use_peer_dns: :file, dhcpv6_pd: nil"),
+    );
+    let disabled = lab(root);
+    assert_eq!(
+        serde_json::to_value(&disabled.declarations).unwrap(),
+        serde_json::to_value(&omitted.declarations).unwrap(),
+    );
+}
+
+#[test]
+fn rejects_invalid_dhcpv6_pd_parameters() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    for (options, expected) in [
+        ("dhcpv6_pd: true", "dhcpv6_pd"),
+        ("dhcpv6_pd: {}", "downstream"),
+        ("dhcpv6_pd: {downstream: {}}", "downstream"),
+        ("dhcpv6_pd: {downstream: ['lan0']}", "downstream"),
+        ("dhcpv6_pd: {downstream: {'lan*' => 0}}", "downstream"),
+        ("dhcpv6_pd: {downstream: {:lan0 => 0}}", "downstream"),
+        ("dhcpv6_pd: {downstream: {'ppp0' => 0}}", "downstream"),
+        ("dhcpv6_pd: {downstream: {'enp1s0' => 0}}", "downstream"),
+        ("dhcpv6_pd: {downstream: {'lan0' => -1}}", "downstream"),
+        ("dhcpv6_pd: {downstream: {'lan0' => '0'}}", "downstream"),
+        (
+            "dhcpv6_pd: {downstream: {'lan0' => 4294967296}}",
+            "downstream",
+        ),
+        (
+            "dhcpv6_pd: {downstream: {'lan0' => 0, 'lan1' => 0}}",
+            "downstream",
+        ),
+        (
+            "dhcpv6_pd: {downstream: {'lan0' => 0}, package: 'dhclient'}",
+            "package",
+        ),
+        (
+            "dhcpv6_pd: {downstream: {'lan0' => 0}, upstream: 'eth9'}",
+            "upstream",
+        ),
+        (
+            "ipv6: false, dhcpv6_pd: {downstream: {'lan0' => 0}}",
+            "ipv6",
+        ),
+    ] {
+        host(root, &format!("{REQUIRED}, {options}"));
+        reject(root, options, expected);
+    }
+}
+
+#[test]
+fn dhcpv6_pd_is_ia_pd_only_and_uses_the_selected_ppp_link_and_downstreams() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    let config = "/etc/ppp/dotm-branch-pd.conf";
+    let service = "dotm-pppoe-branch-pd.service";
+    let options = format!("{REQUIRED}, name: 'branch', ifname: 'ppp-test', use_peer_dns: :file");
+    host(
+        root,
+        &format!("{options}, dhcpv6_pd: {{downstream: {{'lan1' => 3, 'lan0' => 0}}}}"),
+    );
+    let standard = lab(root);
+    assert!(packages(&standard.declarations).contains("dhcpcd"));
+    let native = plain(declaration(&standard.declarations, "file", config));
+    assert_lines(
+        native,
+        &["interface ppp-test", "ia_pd 1 lan0/0/64/1 lan1/3/64/1"],
+    );
+    for directive in ["ia_na", "ia_ta"] {
+        assert!(
+            !native
+                .lines()
+                .any(|line| line.trim_start().starts_with(directive)),
+            "{native}"
+        );
+    }
+    declaration(&standard.declarations, "systemd_service", service);
+    for event in ["up", "down"] {
+        declaration(
+            &standard.declarations,
+            "file",
+            &format!("/etc/ppp/ipv6-{event}.d/50-dotm-branch-pd.sh"),
+        );
+    }
+    let (configured, _) = peer_at(&standard.declarations, "/etc/ppp/peers/branch");
+    assert_lines(
+        &configured,
+        &[
+            "+ipv6",
+            "ipparam branch",
+            "ifname ppp-test",
+            "usepeerdns",
+            "noresolvconf",
+        ],
+    );
+
+    host(
+        root,
+        &format!(
+            "{options}, dhcpv6_pd: {{package: nil, downstream: {{'lan0' => 0, 'lan1' => 3}}}}"
+        ),
+    );
+    let preinstalled = lab(root);
+    assert!(!packages(&preinstalled.declarations).contains("dhcpcd"));
+    assert!(packages(&preinstalled.declarations).contains("ppp"));
+    assert_eq!(
+        plain(declaration(&preinstalled.declarations, "file", config)),
+        native
+    );
+    declaration(&preinstalled.declarations, "systemd_service", service);
+}

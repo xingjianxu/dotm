@@ -1,0 +1,5 @@
+#!/usr/bin/sh
+# Managed by dotm (builtin/network/pppoe)
+if [ "${6:-}" = '<%= name %>' ] && [ "${1:-}" = '<%= ifname %>' ] && [ -r '<%= control %>' ]; then
+    exec /usr/bin/sh '<%= control %>' '<%= event %>'
+fi
