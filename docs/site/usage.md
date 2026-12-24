@@ -53,13 +53,13 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 
 ### 更新本机的 dotm {#update}
 
-在已安装 dotm 的 Arch Linux x86_64 主机上运行：
+在已安装 dotm 的 Arch Linux x86_64 主机上，更新命令可以从任意目录运行。
 
 ```bash
 dotm update
 ```
 
-本命令需要 `curl` 和 `jq`，可以在任意目录运行。它从官方 GitHub 的 `latest` 渠道下载最新发布的 `master` 包，核对 SHA-256，再执行本机的 `pacman -U --needed`。普通用户会在安装阶段通过 sudo 提权，请按 pacman 的提示确认。相同版本已经安装时，pacman 会跳过安装。
+本命令需要 `curl` 和 `jq`。它从官方 GitHub 的 `latest` 渠道下载最新发布的 `master` 包，核对 SHA-256，再执行本机的 `pacman -U --needed`。普通用户会在安装阶段通过 sudo 提权，请按 pacman 的提示确认。相同版本已经安装时，pacman 会跳过安装。
 
 ### 使用已发布的 Arch 包
 
