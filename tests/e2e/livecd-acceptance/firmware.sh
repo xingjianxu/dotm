@@ -18,7 +18,7 @@ case $scenario in
 esac
 
 prepare() (
-    local dotm output workspace bundle
+    local dotm output workspace
     [[ $EUID != 0 && -f /etc/arch-release && $(uname -m) == x86_64 ]]
     ruby --disable-gems -rerb -e 'abort "Ruby 3.4.x required" unless RUBY_VERSION.start_with?("3.4."); puts RUBY_VERSION'
     dotm=$(realpath -e -- "$1")
@@ -71,9 +71,8 @@ RUBY
     dirty_repository "$PWD"
     mkdir -- "$output"
     "$dotm" installer script --host "$host" --output "$output/install-$host.sh" --no-identities
-    "$dotm" build --json --host "$host" > "$workspace/build.json"
-    bundle=$(jq -er '.hosts[0].path' "$workspace/build.json")
-    install -m 0600 -- "$bundle" "$output/ordinary-bundle.tar.zst"
+    python3 "$here/offline/payload.py" extract "$output/install-$host.sh" \
+        bundle.tar.zst "$output/ordinary-bundle.tar.zst"
     (cd -- "$output" && sha256sum -- "install-$host.sh" ordinary-bundle.tar.zst)
 )
 

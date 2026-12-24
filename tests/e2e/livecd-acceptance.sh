@@ -114,10 +114,12 @@ prepare_release() {
 
 prepare_medium() {
     local reserved
+    local -a inputs=("$component.sh" "$component" repository.sh)
+    if [[ $case == online ]]; then inputs+=(offline/payload.py); fi
     remote="/var/tmp/dotm-livecd-$guest_id"
     timeout 30 "${ssh_a[@]}" "mkdir -m 700 -- '$remote'" >> "$private/prepare.log" 2>&1
     remote_owned=yes
-    tar -C "$tools" -cf - "$component.sh" "$component" repository.sh |
+    tar -C "$tools" -cf - "${inputs[@]}" |
         timeout 90 "${ssh_a[@]}" "umask 077 && tar -xf - -C '$remote'" >> "$private/prepare.log" 2>&1
     timeout 120 "${ssh_a[@]}" "umask 077 && cat > '$remote/dotm.pkg.tar.zst'" \
         < "$package" >> "$private/prepare.log" 2>&1
