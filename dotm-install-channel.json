@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "version": "0.1.0.r724.g7043ff812bef",
+  "version": "0.1.0.r729.g4ec9bdf45fed",
   "pkgrel": 5,
-  "git_sha": "7043ff812befcc9c61226c35476ce065d304906c",
-  "sha256": "bdb4e9268c3e8be44d4d908b971793207e59583f64648d3256b07690aef11169",
-  "tag": "arch-master-7043ff812befcc9c61226c35476ce065d304906c",
+  "git_sha": "4ec9bdf45fed74f247f3508589ad38fd0ccc8c38",
+  "sha256": "3b6e80145edfb305adcfb0659d874b741dc39783da46a5c3616df5b5a7e43764",
+  "tag": "arch-master-4ec9bdf45fed74f247f3508589ad38fd0ccc8c38",
   "arch": "x86_64",
   "capabilities": [
     "bundle-v1",
@@ -17,5 +17,5 @@
     "account_sudoers",
     "disks_fstab"
   ],
-  "url": "https://github.com/xingjianxu/dotm/releases/download/arch-master-7043ff812befcc9c61226c35476ce065d304906c/dotm-0.1.0.r724.g7043ff812bef-5-x86_64.pkg.tar.zst"
+  "url": "https://github.com/xingjianxu/dotm/releases/download/arch-master-4ec9bdf45fed74f247f3508589ad38fd0ccc8c38/dotm-0.1.0.r729.g4ec9bdf45fed-5-x86_64.pkg.tar.zst"
 }
