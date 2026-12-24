@@ -45,7 +45,6 @@
 | `shell` 内置 feature | [Fish 与命令行工具组合](docs/spec/shell.md) |
 | `shell/fish` 内置模块 | [Fish 用户启动配置、函数与补全](docs/spec/shell/fish.md) |
 | `system/base` 内置模块 | [主机名、时区、locale、虚拟控制台、本地名称表和内核设置](docs/spec/system/base.md) |
-| `system/shell` 内置模块 | [常用命令行工具](docs/spec/system/shell.md) |
 | `system/sudo` 内置模块 | [Sudo 授权规则](docs/spec/system/sudo.md) |
 | `system/users` 内置模块 | [本地账号、附加组、登录 shell 与密码状态](docs/spec/system/users.md) |
 | `systemd/journald` 内置模块 | [系统日志存储、容量与保留期](docs/spec/systemd/journald.md) |
