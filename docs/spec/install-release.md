@@ -42,9 +42,9 @@ Arch 构建固定使用 `/usr/share/dotm/` 作为资源根。普通 Cargo 开发
 
 ## 本机更新
 
-`dotm update` 在已安装 dotm 的 Arch Linux x86_64 主机上调用包内的 `scripts/release/channel.sh install-latest`，无需加载 dotm 工作区或设置。脚本使用 `curl` 和 `jq` 解析官方 GitHub `latest` 渠道一次，保存清单并通过 HTTPS 下载对应包到私有临时目录。索引和包的下载均限定超时和文件大小。包经同一份清单验证 SHA-256 后，脚本执行 `/usr/bin/pacman -U --needed -- <包路径>`。普通用户只在这一步通过 `/usr/bin/sudo` 提权。
+`dotm update` 在已安装 dotm 的 Arch Linux x86_64 主机上调用包内的 `scripts/release/channel.sh install-latest`，无需加载 dotm 工作区或设置。脚本使用 `curl` 和 `jq` 解析并校验官方 GitHub `latest` 清单一次，再通过 `pacman -Q dotm` 查询本机包版本。如果本机版本和清单中的 `version-pkgrel` 一致，命令提示已是最新版本并成功退出，只下载发行索引，无需提权。
 
-pacman 保留本机配置和确认交互，已安装的相同版本会被跳过。下载、校验或安装失败时命令以非零状态退出，下载用的临时目录随命令结束清理。
+版本不同时或无法查询本机版本时，脚本通过 HTTPS 下载清单指定的包到私有临时目录，使用同一份清单验证 SHA-256，再执行 `/usr/bin/pacman -U --needed -- <包路径>`。普通用户只在安装阶段通过 `/usr/bin/sudo` 提权。pacman 保留本机配置和确认交互，并可在事务阶段跳过同一版本。索引和包的下载均限定超时和文件大小。下载、校验或安装失败时命令以非零状态退出，临时目录随命令结束清理。
 
 ## 手工调用与离线验证
 

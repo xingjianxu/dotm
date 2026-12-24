@@ -43,7 +43,7 @@
 | [`dotm installer image build`](./cli/installer.md#image-build) | 构建可直接 `dd` 写入新硬盘、首次启动由 `systemd-repart` 扩容的裸盘镜像。 |
 | [`dotm installer image write`](./cli/installer.md#image-write) | 通过 SSH 预检或写入远端救援环境中的整盘。 |
 | [`dotm disk`](./cli/disk.md) | 重建本机硬盘、生成独立离线磁盘脚本或准备 Snapper 签名包集。 |
-| [`dotm update`](./usage.md#update) | 从 GitHub 下载并校验最新的 dotm Arch 包，再调用本机 pacman 安装。 |
+| [`dotm update`](./usage.md#update) | 检查 GitHub 上最新发布的 dotm Arch 包，已安装同一版本时跳过下载和安装。 |
 | [`dotm config`](./cli/config.md) | 查看或修改本机与当前用户的本地配置。 |
 | [`dotm sync diff`](./cli/sync.md#diff) | 比较上次成功部署、工作区和实机的文件内容。 |
 | [`dotm sync pull`](./cli/sync.md#pull) | 把受管文件的实机改动同步回工作区。 |

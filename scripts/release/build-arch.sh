@@ -124,6 +124,36 @@ verify_resources() (
     pacman -Qkk dotm
 )
 
+smoke_current_update() (
+    local manifest scratch index_url pacman_log
+    manifest=$(realpath -- "$1")
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    index_url=https://raw.githubusercontent.com/xingjianxu/dotm/install-release-index/dotm-install-channel.json
+    cat >"$scratch/curl" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+output=
+url=
+while (( $# )); do
+    case "$1" in
+        --output) output=$2; shift ;;
+        https://*) url=$1 ;;
+    esac
+    shift
+done
+printf '%s\n' "$url" >>"$DOTM_SMOKE_HTTP_LOG"
+[[ "$url" == "$DOTM_SMOKE_INDEX_URL" && -n "$output" ]]
+cp -- "$DOTM_SMOKE_MANIFEST" "$output"
+BASH
+    chmod +x "$scratch/curl"
+    pacman_log=$(sha256sum /var/log/pacman.log)
+    PATH="$scratch:$PATH" DOTM_SMOKE_MANIFEST="$manifest" DOTM_SMOKE_INDEX_URL="$index_url" \
+        DOTM_SMOKE_HTTP_LOG="$scratch/http.log" /usr/bin/dotm update </dev/null
+    [[ $(<"$scratch/http.log") == "$index_url" && $(sha256sum /var/log/pacman.log) == "$pacman_log" ]] ||
+        die 'same-version update must only fetch the index'
+)
+
 smoke() {
     local package=$1 manifest=$2 installed state=/var/lib/dotm/state/state.db pkgver version git_sha digest pkginfo dependency
     [[ $EUID == 0 ]] || die 'run the package smoke check as root in an isolated Arch guest or container'
@@ -157,6 +187,9 @@ smoke() {
         $(stat -c '%U:%G %a' "$state") == 'root:dotm 664' ]] || die 'sysusers, tmpfiles or state hook did not initialize expected paths'
     [[ $(sqlite3 -readonly -batch "$state" 'PRAGMA journal_mode; PRAGMA integrity_check; SELECT count(*) FROM host_binding; SELECT count(*) FROM apply_runs;') == $'delete\nok\n0\n0' ]] ||
         die 'initialized state database does not match an empty rollback-journal database'
+    if [[ $(jq -er .tag "$manifest") == "arch-master-$git_sha" ]]; then
+        smoke_current_update "$manifest"
+    fi
     printf '%s\n' "$installed"
     /usr/bin/dotm --version
     stat -c '%n %U:%G %a' /var/lib/dotm /var/lib/dotm/state /run/dotm /run/dotm/apply.lock "$state"
