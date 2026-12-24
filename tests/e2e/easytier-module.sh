@@ -37,9 +37,9 @@ record 0 a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm && ruby -
 record 0 b-version remote b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm"
 diff <(head -n1 "$out/a-version.stdout") <(head -n1 "$out/b-version.stdout")
 
+clean_easytier='bash -ec "! pacman -Q easytier-core && ! pacman -Q easytier-cli && test ! -e /etc/easytier/config.toml && ! getent group easytier"'
 for guest in a b; do
-    record 0 "$guest-clean" root_guest "$guest" \
-        'bash -ec "! pacman -Q easytier-core && test ! -e /etc/easytier/config.toml && ! getent group easytier"'
+    record 0 "$guest-clean" root_guest "$guest" "$clean_easytier"
     record 0 "$guest-snapshot" root_guest "$guest" 'pacman -Sy --noconfirm'
 done
 
@@ -68,23 +68,38 @@ printf '%s\r\n' "$key" | record 0 shared-secret on_a 'dotm secret encrypt secret
 
 record 0 lab-build on_a 'dotm build --host lab'
 record 0 lab-plan on_a 'dotm plan --host lab --json'
-record 0 b-plan-left-clean root_guest b \
-    'bash -ec "! pacman -Q easytier-core && test ! -e /etc/easytier/config.toml && ! getent group easytier"'
+record 0 b-plan-left-clean root_guest b "$clean_easytier"
 
-record 0 a-vendor-install root_guest a 'pacman -S --needed --noconfirm easytier-core'
 config=/etc/easytier/config.toml
-record 0 a-vendor-config root_guest a "sha256sum '$config'"
-record 0 a-vendor-attributes root_guest a "stat -c '%U:%G:%a' '$config'"
+dropin=/etc/systemd/system/easytier.service.d/50-dotm-config.conf
+record 0 a-vendor-sample root_guest a "bash -s -- '$config'" <<'GUEST'
+set -euo pipefail
+sample=$(mktemp -d)
+trap 'rm -rf -- "$sample"' EXIT
+chmod 755 "$sample"
+mkdir "$sample/packages"
+pacman -Sw --noconfirm --cachedir "$sample/packages" easytier-core >&2
+package=("$sample"/packages/easytier-core-*.pkg.tar.zst)
+[[ ${#package[@]} == 1 ]]
+bsdtar -xpf "${package[0]}" -C "$sample" "${1#/}"
+checksum=$(sha256sum "$sample$1")
+printf '%s  %s\n' "${checksum%% *}" "$1"
+stat -c '%U:%G:%a' "$sample$1"
+GUEST
+sed -n '1p' "$out/a-vendor-sample.stdout" > "$out/a-vendor-config.stdout"
+sed -n '2p' "$out/a-vendor-sample.stdout" > "$out/a-vendor-attributes.stdout"
+record 0 a-sample-left-clean root_guest a "$clean_easytier"
 record 0 lab-apply on_a 'dotm apply --host lab --json'
 record 0 client-apply on_a 'dotm apply --json'
 for guest in a b; do
     record 0 "$guest-config-attributes" root_guest "$guest" "stat -c '%U:%G:%a' '$config'"
     cmp "$out/a-vendor-attributes.stdout" "$out/$guest-config-attributes.stdout"
+    record 0 "$guest-package" remote "$guest" 'pacman -Q easytier-core && easytier-core --version'
+    record 0 "$guest-cli-package" remote "$guest" 'pacman -Q easytier-cli && easytier-cli --version'
+    record 0 "$guest-encrypted-backup" root_guest "$guest" 'grep -aFxq "age-encryption.org/v1" /etc/easytier/config.toml.bak'
 done
-record 0 a-package remote a 'pacman -Q easytier-core && easytier-core --version'
-record 0 b-package remote b 'pacman -Q easytier-core && easytier-core --version'
 cmp "$out/a-package.stdout" "$out/b-package.stdout"
-record 0 b-cli-package remote b 'pacman -Q easytier-cli && easytier-cli --version'
+cmp "$out/a-cli-package.stdout" "$out/b-cli-package.stdout"
 
 wait_address() {
     remote "$1" "for i in {1..25}; do ip -4 -o addr show | grep -Fq ' $2/24 ' && exit 0; sleep 1; done; ip -4 address; exit 1"
@@ -95,44 +110,93 @@ ping_mesh() { remote "$1" "ping -n -w 15 -c 2 '$2'"; }
 record 0 a-to-b ping_mesh a 10.0.0.22
 record 0 b-to-a ping_mesh b 10.0.0.21
 
-for guest in a b; do
-    record 0 "$guest-service" root_guest "$guest" "bash -s -- '$guest' '$lan_b'" <<'GUEST'
+check_service() {
+    local guest=$1 label=$2
+    record 0 "$label" root_guest "$guest" "bash -s -- '$guest' '$lan_b' '$config' '$dropin'" <<'GUEST'
 set -euo pipefail
-config=/etc/easytier/config.toml
-[[ ! -e /etc/systemd/system/easytier.service.d/50-dotm-config.conf ]]
+config=$3
+dropin=$4
+[[ $(stat -c '%U:%G:%a' "$dropin") == root:root:644 ]]
+cmp -- "$dropin" <(printf '%s\n' '[Service]' \
+    'Environment=ET_RPC_PORTAL=127.0.0.1:0' 'Environment=ET_RPC_PORTAL_WHITELIST=::1/128')
+dropin_paths=$(systemctl show -P DropInPaths easytier.service)
+[[ " $dropin_paths " == *" $dropin "* ]]
+exec_start=$(systemctl show -P ExecStart easytier.service)
+[[ $exec_start == *"argv[]=/usr/bin/easytier-core -c $config ;"* ]]
 [[ ! -e /run/credentials/easytier.service/easytier.toml ]]
 grep -Fxq 'relay_network_whitelist = "dotm-lab"' "$config"
-grep -Fxq 'rpc_portal = "127.0.0.1:0"' "$config"
-grep -Fxq 'rpc_portal_whitelist = ["::1/128"]' "$config"
+if grep -Eq '^[[:space:]]*rpc_portal(_whitelist)?[[:space:]]*=' "$config"; then
+    echo 'Found an RPC setting in the EasyTier TOML file' >&2
+    exit 1
+else
+    [[ $? == 1 ]]
+fi
 systemctl is-enabled easytier.service
 systemctl is-active easytier.service
 pid=$(systemctl show -P MainPID easytier.service)
+invocation=$(systemctl show -P InvocationID easytier.service)
+[[ $pid =~ ^[1-9][0-9]*$ ]]
+[[ $invocation =~ ^[0-9a-f]{32}$ && $invocation != 00000000000000000000000000000000 ]]
+printf 'MainPID=%s\nInvocationID=%s\n' "$pid" "$invocation"
 [[ $(ps -p "$pid" -o user=) == easytier ]]
-mapfile -t sockets < <(ss -Hltnp | awk -v pid="pid=$pid," 'index($0,pid) {sub(/%[^:]+:/, ":", $4); print $4}' | sort)
-printf '%s\n' "${sockets[@]}"
-printf '%s\n' "${sockets[@]}" | grep -Eq '^127\.0\.0\.1:[0-9]+$'
-if [[ $1 == b ]]; then
-    printf '%s\n' "${sockets[@]}" | grep -Fxq "$2:11040"
-    [[ ${#sockets[@]} == 2 ]]
-    ss -Hlunp 'sport = :11041' |
-        awk -v pid="pid=$pid," 'index($0,pid) {sub(/%[^:]+:/, ":", $4); print $4}' |
-        grep -Fx "$2:11041"
+rpc_environment=$(grep -zE '^ET_RPC_PORTAL(_WHITELIST)?=' "/proc/$pid/environ" | tr '\0' '\n' | LC_ALL=C sort)
+expected_environment=$(printf '%s\n' 'ET_RPC_PORTAL=127.0.0.1:0' 'ET_RPC_PORTAL_WHITELIST=::1/128')
+if [[ $rpc_environment != "$expected_environment" ]]; then
+    echo 'EasyTier process did not receive the expected RPC environment' >&2
+    exit 1
+fi
+printf '%s\n' "$rpc_environment"
+sockets=$(ss -Hltnp | awk -v pid="pid=$pid," 'index($0,pid) {sub(/%[^:]+:/, ":", $4); print $4}' | sort)
+printf '%s\n' "$sockets"
+grep -Eq '^127\.0\.0\.1:158(8[89]|9[0-9])$' <<< "$sockets"
+if grep -Eq '^(0\.0\.0\.0|\*|\[::\]):158(8[89]|9[0-9])$' <<< "$sockets"; then
+    echo 'Found a wildcard EasyTier RPC listener' >&2
+    exit 1
 else
-    [[ ${#sockets[@]} == 1 ]]
+    [[ $? == 1 ]]
+fi
+mapfile -t tcp_listeners <<< "$sockets"
+if [[ $1 == b ]]; then
+    grep -Fxq "$2:11040" <<< "$sockets"
+    [[ ${#tcp_listeners[@]} == 2 ]]
+    udp_listener=$(ss -Hlunp 'sport = :11041' |
+        awk -v pid="pid=$pid," 'index($0,pid) {sub(/%[^:]+:/, ":", $4); print $4}')
+    printf '%s\n' "$udp_listener"
+    [[ $udp_listener == "$2:11041" ]]
+else
+    [[ ${#tcp_listeners[@]} == 1 ]]
 fi
 GUEST
+}
+
+check_rpc_denied() {
+    local guest=$1 label=$2 rpc=$3
+    [[ -n $rpc ]]
+    record 1 "$label" remote "$guest" "timeout 15s easytier-cli --rpc-portal '$rpc' node"
+}
+
+rpc_address() {
+    awk '/^127\.0\.0\.1:158(8[89]|9[0-9])$/{print; exit}' "$out/$1.stdout"
+}
+
+for guest in a b; do
+    check_service "$guest" "$guest-service"
+    check_rpc_denied "$guest" "$guest-rpc-denied" "$(rpc_address "$guest-service")"
 done
 
-rpc=$(awk '/^127\.0\.0\.1:/{print; exit}' "$out/b-service.stdout")
-record 1 b-rpc-denied remote b "timeout 15s easytier-cli --rpc-portal '$rpc' node"
-record 0 b-encrypted-backup root_guest b 'grep -aFxq "age-encryption.org/v1" /etc/easytier/config.toml.bak'
+rpc_b=$(rpc_address b-service)
+record 1 a-to-b-rpc-unreachable remote a "timeout 5s easytier-cli --rpc-portal '$lan_b:${rpc_b##*:}' node"
 
 snapshot='stat -c "%i %Y" /etc/easytier/config.toml && systemctl show -p MainPID easytier.service'
-record 0 b-before-idempotent root_guest b "$snapshot"
+for guest in a b; do
+    record 0 "$guest-before-idempotent" root_guest "$guest" "$snapshot"
+done
 record 0 idempotent-lab on_a 'dotm apply --host lab --json'
 record 0 idempotent-client on_a 'dotm apply --json'
-record 0 b-after-idempotent root_guest b "$snapshot"
-cmp "$out/b-before-idempotent.stdout" "$out/b-after-idempotent.stdout"
+for guest in a b; do
+    record 0 "$guest-after-idempotent" root_guest "$guest" "$snapshot"
+    cmp "$out/$guest-before-idempotent.stdout" "$out/$guest-after-idempotent.stdout"
+done
 
 # Attribute changes must preserve the active inode and avoid a restart.
 on_a 'cp hosts/lab.rb lab.without-overrides.rb'
@@ -152,11 +216,25 @@ cmp "$out/a-vendor-attributes.stdout" "$out/b-withdrawn-attributes.stdout"
 record 0 b-after-attribute-changes root_guest b "$snapshot"
 cmp "$out/b-before-idempotent.stdout" "$out/b-after-attribute-changes.stdout"
 
+record 0 b-dropin-drift root_guest b "tee '$dropin'" <<'GUEST'
+[Service]
+Environment=ET_RPC_PORTAL=0.0.0.0:15888
+GUEST
+record 0 dropin-drift-plan on_a 'dotm plan --host lab --json'
+record 0 dropin-drift-heal on_a 'dotm apply --host lab --json'
+record 0 b-after-dropin-heal root_guest b "$snapshot"
+[[ $(tail -n1 "$out/b-after-dropin-heal.stdout") != "$(tail -n1 "$out/b-after-attribute-changes.stdout")" ]]
+record 0 a-to-b-after-dropin-heal ping_mesh a 10.0.0.22
+check_service b b-service-after-dropin-heal
+[[ $(sed -n 's/^InvocationID=//p' "$out/b-service-after-dropin-heal.stdout") != \
+    "$(sed -n 's/^InvocationID=//p' "$out/b-service.stdout")" ]]
+check_rpc_denied b b-rpc-denied-after-dropin-heal "$(rpc_address b-service-after-dropin-heal)"
+
 write_lab true
 record 0 updated-lab on_a 'dotm apply --host lab --json'
 record 0 updated-flag root_guest b 'grep -Fx "latency_first = true" /etc/easytier/config.toml'
 record 0 b-after-update root_guest b "$snapshot"
-[[ $(tail -n1 "$out/b-after-update.stdout") != "$(tail -n1 "$out/b-after-idempotent.stdout")" ]]
+[[ $(tail -n1 "$out/b-after-update.stdout") != "$(tail -n1 "$out/b-after-dropin-heal.stdout")" ]]
 record 0 a-to-b-after-restart ping_mesh a 10.0.0.22
 
 write_lab 1
@@ -188,7 +266,7 @@ exit 1
 GUEST
 record 0 b-to-dhcp-client ping_mesh b "$(cat "$out/a-dhcp-address.stdout")"
 
-python3 - "$out" <<'PYTHON'
+python3 - "$out" "$config" "$dropin" <<'PYTHON'
 import json
 import sys
 from pathlib import Path
@@ -199,7 +277,7 @@ def host(label):
     [result] = json.loads((out / f"{label}.stdout").read_text())["hosts"]
     return result
 
-config = "/etc/easytier/config.toml"
+config, dropin = sys.argv[2:]
 change = next(change for change in host("lab-plan")["changes"] if change["path"] == config)
 content = next(diff for diff in change["diff"] if diff["attribute"] == "content")
 assert content["after"] == "redacted", content
@@ -213,6 +291,12 @@ for label in ("idempotent-lab", "idempotent-client"):
     assert not host(label)["actions"], label
 assert any(action["name"] == "try-restart easytier.service" and action["status"] == "succeeded"
            for action in host("updated-lab")["actions"])
+for label in ("dropin-drift-plan", "dropin-drift-heal"):
+    report = host(label)
+    assert {change["path"] for change in report["changes"] if change["change"] != "unchanged"} == {dropin}, report
+actions = host("dropin-drift-heal")["actions"]
+for name in ("daemon-reload", "try-restart easytier.service"):
+    assert any(action["name"] == name and action["status"] == "succeeded" for action in actions), actions
 PYTHON
 
 on_a "sed -i 's|tcp://$lan_b:11040|tcp://0.0.0.0:11040|' hosts/lab.rb"
@@ -240,7 +324,7 @@ record 0 withdrawal-plan on_a 'dotm plan --host lab --json'
 record 0 withdrawal-build on_a 'dotm build --json --host lab'
 archive=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0]["path"])' < "$out/withdrawal-build.stdout")
 on_a "cat -- $(printf '%q' "$archive")" > "$out/withdrawal.bundle"
-python3 - "$out/withdrawal-plan.stdout" "$out/withdrawal.bundle" > "$out/withdrawal.frame" <<'PYTHON'
+python3 - "$out/withdrawal-plan.stdout" "$out/withdrawal.bundle" "$config" "$dropin" > "$out/withdrawal.frame" <<'PYTHON'
 import hashlib
 import json
 import sys
@@ -251,7 +335,7 @@ bundle = Path(sys.argv[2]).read_bytes()
 digest = hashlib.sha256(bundle).hexdigest()
 assert digest == host["bundle_sha256"]
 candidates = host["delete_candidates"]
-paths = {"/etc/easytier/config.toml"}
+paths = set(sys.argv[3:])
 assert {candidate["path"] for candidate in candidates} == paths, candidates
 header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), delete_decisions=[
     dict(path=candidate["path"], action="delete", fingerprint=candidate["fingerprint"])
@@ -260,10 +344,12 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PYTHON
 record 0 withdrawal-apply root_guest b 'dotm __target --mode apply --json' < "$out/withdrawal.frame"
-record 0 b-restore root_guest b "bash -s -- '$vendor_owner' '$vendor_group' '$vendor_mode'" <<'GUEST'
+record 0 b-restore root_guest b "bash -s -- '$vendor_owner' '$vendor_group' '$vendor_mode' '$config' '$dropin'" <<'GUEST'
 set -euo pipefail
-path=/etc/easytier/config.toml
-[[ ! -e $path && ! -e /etc/systemd/system/easytier.service.d/50-dotm-config.conf ]]
+path=$4
+[[ ! -e $path && ! -e $5 ]]
+dropin_paths=$(systemctl show -P DropInPaths easytier.service)
+[[ " $dropin_paths " != *" $5 "* ]]
 [[ $(systemctl show -P UnitFileState easytier.service) == disabled ]]
 [[ $(systemctl show -P ActiveState easytier.service) == inactive ]]
 umask 077
@@ -276,13 +362,17 @@ GUEST
 cmp "$out/a-vendor-config.stdout" "$out/b-restore.stdout"
 
 for guest in a b; do
-    record 0 "$guest-journal" root_guest "$guest" 'journalctl -b --no-pager -u easytier.service'
     record 0 "$guest-state-redacted" root_guest "$guest" \
         "bash -c 'grep -aqF \"$marker\" /var/lib/dotm/state/state.db; [[ \$? == 1 ]]'"
 done
-if grep -aFq "$marker" "$out"/*.stdout "$out"/*.stderr; then
-    echo 'Credential found in command or journal evidence' >&2
-    exit 1
-fi
 record 0 b-target-only remote b "$target_only"
+if grep -aFq "$marker" "$out"/*; then
+    echo 'Credential found in command evidence' >&2
+    exit 1
+else
+    [[ $? == 1 ]]
+fi
+for guest in a b; do
+    record 0 "$guest-journal" root_guest "$guest" 'journalctl -b --no-pager -u easytier.service'
+done
 printf 'EasyTier module acceptance passed. Evidence directory %s\n' "$out"

@@ -8,6 +8,8 @@ use toml_edit::DocumentMut;
 
 const HOST: &str = "hosts/lab.rb";
 const CONFIG: &str = "/etc/easytier/config.toml";
+const DROPIN_NAME: &str = "50-dotm-config.conf";
+const DROPIN_PATH: &str = "/etc/systemd/system/easytier.service.d/50-dotm-config.conf";
 const REQUIRED: &str = "network_name: 'lab-mesh', network_key_secret: '@/secrets/easytier.key.age'";
 
 fn put(root: &Path, name: &str, data: impl AsRef<[u8]>) {
@@ -145,8 +147,8 @@ fn module_uses_official_package_sensitive_config_and_restricted_service() {
     assert!(rendered.starts_with("# Managed by dotm (builtin/network/easytier)\n"));
     let toml = rendered.parse::<DocumentMut>().unwrap();
     assert_eq!(toml["dhcp"].as_bool(), Some(true));
-    assert_eq!(toml["rpc_portal"].as_str(), Some("127.0.0.1:0"));
-    assert_eq!(toml["rpc_portal_whitelist"][0].as_str(), Some("::1/128"));
+    assert!(toml.get("rpc_portal").is_none());
+    assert!(toml.get("rpc_portal_whitelist").is_none());
     assert!(toml.get("ipv4").is_none());
     assert!(toml["listeners"].as_array().unwrap().is_empty());
     assert_eq!(
@@ -165,12 +167,35 @@ fn module_uses_official_package_sensitive_config_and_restricted_service() {
         Some("lab-mesh")
     );
 
-    assert!(!declarations.iter().any(|d| d.kind == "systemd_service"));
+    let mut dropins = declarations.iter().filter(|d| d.kind == "systemd_service");
+    let dropin = dropins.next().expect("missing EasyTier RPC drop-in");
+    assert!(dropins.next().is_none());
+    assert_eq!(dropin.arguments, ["easytier.service", DROPIN_NAME]);
+    assert!(dropin.target_user.is_none());
+    let FileData::Plain { bytes } = &dropin.content.as_ref().unwrap().data else {
+        panic!("expected a plain drop-in");
+    };
+    let dropin_text = std::str::from_utf8(bytes).unwrap();
+    for directive in [
+        "ExecStart",
+        "ExecStartPre",
+        "LimitCORE",
+        "StandardOutput",
+        "StandardError",
+        "LoadCredential",
+    ] {
+        assert!(!dropin_text.contains(directive), "{directive}");
+    }
+    assert_eq!(
+        bytes,
+        b"[Service]\nEnvironment=ET_RPC_PORTAL=127.0.0.1:0\nEnvironment=ET_RPC_PORTAL_WHITELIST=::1/128\n"
+    );
+
     assert!(declarations.iter().any(|d| {
         d.kind == "systemd_unit"
             && d.arguments == ["easytier.service"]
             && d.attributes["enabled"] == true
-            && d.attributes["try_restart_on"] == serde_json::json!([CONFIG])
+            && d.attributes["try_restart_on"] == serde_json::json!([CONFIG, DROPIN_PATH])
     }));
     assert!(!declarations.iter().any(|d| d.kind == "action"));
 }
@@ -198,6 +223,9 @@ fn renders_static_addresses_and_honors_inheritance_and_package_nil() {
         let evaluated = evaluate(root.path(), "lab").unwrap();
         assert!(evaluated.inputs.reusable);
         assert!(evaluated.declarations.iter().all(|d| d.kind != "packages"));
+        assert!(evaluated.declarations.iter().any(|d| {
+            d.kind == "systemd_service" && d.arguments == ["easytier.service", DROPIN_NAME]
+        }));
         let rendered = config(&evaluated.declarations);
         if !prior.is_empty() {
             assert_eq!(rendered, prior);
