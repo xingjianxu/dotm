@@ -20,7 +20,8 @@ use_module "network/easytier",
 | --- | --- | --- | --- |
 | `network_name:` | `String` | **必填** | 组网名称。接受 1–64 个 ASCII 字母、数字、点、下划线或连字符，首字符须为字母或数字。 |
 | `network_key_secret:` | `String` | **必填** | 组网密钥的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。组网成员使用相同的密钥，由目标机解密为 TOML 的 `network_secret`。 |
-| `ipv4:` | `String \| nil` | `nil` | 虚拟网卡的静态 IPv4 地址，支持 `/1` 至 `/31`，省略前缀按 `/24`。 |
+| `interface:` | `String \| nil` | `nil` | 可选的虚拟 TUN 网卡名（1–15 个 ASCII 字母、数字、点、下划线或连字符，排除 `.`、`..` 和 `lo`），写入 `[flags]` 的 `dev_name`。设置后导出模块输出 `:interface`。 |
+| `ipv4:` | `String \| nil` | `nil` | 虚拟网卡的静态 IPv4 地址，支持 `/1` 至 `/31`，省略前缀按 `/24`。设置后导出模块输出 `:ipv4` 与 `:subnet`。 |
 | `dhcp:` | `Boolean` | 由 `ipv4:` 决定 | 省略静态地址时默认由 EasyTier 分配地址。显式传 `false` 时须提供静态地址。静态地址与 `true` 互斥。 |
 | `peers:` | `String \| Array<String> \| nil` | `nil` | 初始对等节点，按首见顺序去重。可用 `nil` 清空继承值。 |
 | `listeners:` | `String \| Array<String> \| nil` | `nil` | 模块配置的数据监听，去重后按地址字符串排序。可用 `nil` 清空继承值。 |

@@ -21,14 +21,14 @@ use_module "network/pppoe",
 | --- | --- | --- | --- |
 | `package:` | String / nil | `"ppp"` | Arch 官方包。默认同时安装 `ppp`、`iproute2` 和 `util-linux`。传 `nil` 跳过整组包声明，目标机须自行提供 PPP 拨号、系统服务和校验所用的工具。 |
 | `name:` | String | `"pppoe"` | 原生拨号配置名与 `ppp@<name>.service` 实例名，对应 `/etc/ppp/peers/<name>` 与 `ipparam <name>`。 |
-| `interface:` | String | **必填** | 承载 PPPoE 的已有以太网或 VLAN 接口，如 `"enp1s0"` 或 `"enp1s0.35"`。 |
-| `ifname:` | String | `"ppp0"` | PPP 虚拟接口名，不可与承载接口或已有接口重名。 |
+| `interface:` | String | **必填** | 承载 PPPoE 的已有以太网或 VLAN 接口，如 `"enp1s0"` 或 `"enp1s0.35"`。同时导出模块输出 `:interface`。 |
+| `ifname:` | String | `"ppp0"` | PPP 虚拟接口名，不可与承载接口或已有接口重名。同时导出模块输出 `:ifname`。 |
 | `username:` | String / nil | 与 `username_secret:` 二选一 | 运营商提供的账号，写入 `user` 指令。 |
 | `username_secret:` | String / nil | 与 `username:` 二选一 | 账号的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。 |
 | `password_secret:` | String | **必填** | 密码的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。解密后写入 `password` 指令。 |
 | `enabled:` | Boolean | `true` | 开机自动拨号并在普通应用时确保服务运行。设为 `false` 后停止服务并关闭自启，保留配置供手动启动。 |
 | `restart_on_change:` | Boolean | `false` | 拨号文件或实例 drop-in 内容变化时通过 `systemd.enable(..., try_restart_on:)` 自动执行 `systemctl try-restart` 重拨。默认由服务下次启动时读取配置。 |
-| `mtu:` / `mru:` | Integer | `1492` | PPP 发包上限和接收协商上限，范围 `128..1500`。启用 IPv6 时须至少为 1280。使用 1500 还需承载链路及运营商支持。 |
+| `mtu:` / `mru:` | Integer | `1492` | PPP 发包上限和接收协商上限，范围 `128..1500`。启用 IPv6 时须至少为 1280。使用 1500 还需承载链路及运营商支持。`mtu:` 同时导出模块输出 `:mtu`。 |
 | `auth:` | Symbol | `:auto` | 由接入端协商，或显式选用 `:pap`、`:chap`、`:mschap`、`:mschap_v2`。此处控制本机向接入端认证的协议。 |
 | `persist:` | Boolean | `true` | 连接失败或断开后由 pppd 重拨。 |
 | `holdoff:` | Integer | `10` | pppd 重拨等待时间，单位为秒。 |

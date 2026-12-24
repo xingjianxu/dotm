@@ -2,6 +2,7 @@ scope :system
 
 param :network_name, required: true
 param :network_key_secret, required: true
+param :interface
 param :ipv4
 param :dhcp
 param :peers
@@ -16,6 +17,15 @@ unless String === network && network.valid_encoding? && network.match?(/\A[A-Za-
 end
 key = secret(validate.secret_name(params[:network_key_secret], "network_key_secret"), format: :toml_string)
 
+dev_name = params[:interface]
+unless dev_name.nil?
+  unless String === dev_name && dev_name.ascii_only? &&
+      dev_name.match?(/\A[A-Za-z0-9_.-]{1,15}\z/) && !%w[. .. lo].include?(dev_name)
+    raise "interface must be a literal Linux interface name (1..15 ASCII chars, not lo)"
+  end
+  output :interface, dev_name
+end
+
 ipv4 = params[:ipv4]
 unless ipv4.nil?
   match = /\A([0-9.]+)(?:\/([0-9]+))?\z/.match(ipv4) if String === ipv4 && ipv4.valid_encoding?
@@ -27,6 +37,8 @@ unless ipv4.nil?
     raise "ipv4 prefix must be an integer in 1..31"
   end
   ipv4 = "#{address}/#{prefix}"
+  output :ipv4, address
+  output :subnet, "#{IPAddr.new(address).mask(prefix.to_i)}/#{prefix}"
 end
 
 dhcp = param_provided?(:dhcp) ? validate.bool(params[:dhcp], "dhcp") : ipv4.nil?
@@ -116,6 +128,7 @@ tail.concat [
   "", "[flags]", "enable_encryption = true", "private_mode = true",
   "relay_network_whitelist = \"#{network}\"", "enable_exit_node = false"
 ]
+tail << "dev_name = \"#{dev_name}\"" if dev_name
 tail.concat(extras)
 content = concat(lines.join("\n") + "\nnetwork_secret = ", key, "\n" + tail.join("\n") + "\n")
 

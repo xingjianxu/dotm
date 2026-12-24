@@ -68,13 +68,17 @@ if params[:role] == :router
   if pools.any? { |p| p[:interface].nil? }
     lines << "local-service=net"
   else
-    pools.map { |p| p[:interface] }.uniq.sort.each { |iface| lines << "interface=#{iface}" }
+    active_interfaces = pools.map { |p| p[:interface] }.uniq.sort
+    active_interfaces.each { |iface| lines << "interface=#{iface}" }
+    output :interfaces, active_interfaces
   end
   if validate.bool(params[:dhcp_authoritative], "dhcp_authoritative")
     lines << "dhcp-authoritative"
   end
   unless params[:domain].nil?
-    lines << "domain=#{dnsmasq_domain(params[:domain], "domain")}"
+    domain_name = dnsmasq_domain(params[:domain], "domain")
+    lines << "domain=#{domain_name}"
+    output :domain, domain_name
   end
   unless params[:domain_search].nil?
     names = validate.list(params[:domain_search], "domain_search", allow_single: true) do |name, label|
@@ -89,9 +93,11 @@ else
     raise "#{name}: requires role: :router" if param_provided?(name)
   end
   names = params[:interfaces].nil? ? "lo" : params[:interfaces]
-  validate.list(names, "interfaces", allow_single: true) { |v, l| interface_name(v, l) }.sort.each do |iface|
+  active_interfaces = validate.list(names, "interfaces", allow_single: true) { |v, l| interface_name(v, l) }.sort
+  active_interfaces.each do |iface|
     lines << "interface=#{iface}"
   end
+  output :interfaces, active_interfaces
 end
 
 if !params[:resolv_file].nil?

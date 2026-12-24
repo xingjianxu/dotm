@@ -104,6 +104,9 @@ module Dotm
           if (pppoe = @registry.resolve_pppoe(target))
             return [pppoe.ifname, nil, nil]
           end
+          if (et = @registry.easytiers[target])
+            return [et.interface, nil, et.all_subnets]
+          end
           network = @registry.networks.fetch(target)
           [network.interface, nil, @registry.target_subnets(target)]
         end

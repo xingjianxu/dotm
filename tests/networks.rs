@@ -31,7 +31,20 @@ fn file_text(evaluation: &build::Evaluation, path: &str) -> String {
     let content = decl.content.as_ref().expect("file declaration has content");
     match &content.data {
         FileData::Plain { bytes } => String::from_utf8(bytes.clone()).unwrap(),
-        other => panic!("unexpected content variant for {path}: {other:?}"),
+        FileData::Sensitive { fragments } => {
+            let mut out = String::new();
+            for fragment in fragments {
+                match fragment {
+                    build::FileFragment::Literal { bytes } => {
+                        out.push_str(&String::from_utf8(bytes.clone()).unwrap());
+                    }
+                    build::FileFragment::Secret { item, .. } => {
+                        out.push_str(&format!("<SECRET:{}>", item.name));
+                    }
+                }
+            }
+            out
+        }
     }
 }
 
@@ -1136,5 +1149,190 @@ end
 "#,
         &[],
         &["internet_via references undeclared network :missing"],
+    );
+}
+
+#[test]
+fn ros_full_router_with_easytier_remote_subnets_proxy_dae_and_custom_backend() {
+    let workspace = fixture(
+        r#"
+raise unless port(:dae) == 12345
+raise unless port(:easytier_rpc) == (15888..15899).to_a
+
+networks do
+  router
+
+  endpoint :onu, "192.168.1.1", via: :wan
+
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24", primary: true
+    dhcp 50..220, lease: "24h"
+    ra :stateless
+  end
+
+  wan :wan, interface: "enp1s0" do
+    ipv4 :manual
+    address "192.168.1.2/24"
+    ipv6 :disabled
+  end
+
+  pppoe :isp, over: :wan do
+    username_secret "isp/user.age"
+    password_secret "isp/pass.age"
+    delegate :lan, subnet_id: 0
+  end
+
+  easytier :pnet do
+    interface "et0"
+    address "10.144.144.1/24"
+    network_name "home-mesh"
+    network_key_secret "et/key.age"
+    peer "tcp://peer.example:11010"
+    listen "tcp://0.0.0.0:11010"
+    remote_subnet "10.200.0.0/16", "10.201.0.0/24"
+    proxy_network "192.168.10.0/24"
+  end
+
+  dns do
+    nameservers "127.0.0.1"
+    upstream :isp
+    domain "home.arpa"
+  end
+
+  firewall do
+    masquerade :lan, to: :isp
+    masquerade :lan, to: :onu
+    masquerade :lan, to: :pnet
+    forward :lan, to: :isp, ipv6: true
+  end
+
+  proxy :dae do
+    lan :lan
+    wan :auto, :isp
+    direct :pnet
+    dns :local
+  end
+
+  backend "@/custom_obs" do |ctx|
+    {
+      lan_iface: ctx.net(:lan).interface,
+      pnet_subnets: ctx.net(:pnet).subnets.join(",")
+    }
+  end
+end
+
+# Host supplies dae secrets while merging with compiler-generated network/dae.
+use_module "network/dae", node_secrets: "dae/node.age"
+
+raise unless net(:pnet).interface == "et0"
+raise unless net(:pnet).ipv4.address == "10.144.144.1"
+raise unless net(:pnet).remote_subnets == ["10.200.0.0/16", "10.201.0.0/24"]
+raise unless net(:pnet).subnets == ["10.144.144.0/24", "10.200.0.0/16", "10.201.0.0/24"]
+"#,
+        &[(
+            "modules/custom_obs.rb",
+            r##"scope :system
+param :lan_iface, required: true
+param :pnet_subnets, required: true
+file "/etc/custom-obs.txt", owner: "root", group: "root", mode: 0o644,
+  content: "#{params[:lan_iface]}|#{params[:pnet_subnets]}\n"
+"##,
+        )],
+    );
+    let eval = evaluate(&workspace);
+
+    let et = file_text(&eval, "/etc/easytier/config.toml");
+    assert!(et.contains("dev_name = \"et0\"\n"), "{et}");
+    assert!(et.contains("ipv4 = \"10.144.144.1/24\"\n"), "{et}");
+    assert!(et.contains("cidr = \"192.168.10.0/24\"\n"), "{et}");
+
+    // masquerade :lan, to: :pnet expanded across direct + 2 remote subnets.
+    let nft = file_text(&eval, "/etc/nftables.conf");
+    for subnet in ["10.144.144.0/24", "10.200.0.0/16", "10.201.0.0/24"] {
+        assert!(
+            nft.contains(&format!(
+                "iifname \"enp2s0\" oifname \"et0\" ip daddr {subnet} masquerade"
+            )),
+            "missing NAT for {subnet}:\n{nft}"
+        );
+    }
+
+    // proxy :dae configured lan, wan, direct.cidrs, dns :local, and merged host node_secrets.
+    let dae = file_text(&eval, "/etc/dae/config.dae");
+    assert!(dae.contains("lan_interface: 'enp2s0'\n"), "{dae}");
+    assert!(dae.contains("wan_interface: 'auto,ppp0'\n"), "{dae}");
+    assert!(
+        dae.contains("dip(10.144.144.0/24, 10.200.0.0/16, 10.201.0.0/24) -> direct\n"),
+        "{dae}"
+    );
+    assert!(dae.contains("local: 'udp://127.0.0.1:53'\n"), "{dae}");
+    assert!(dae.contains("fallback: local\n"), "{dae}");
+
+    // sysctl includes LAN IPv6 forwarding required by dae.
+    let sysctl = file_text(&eval, "/etc/sysctl.d/60-dotm-system.conf");
+    assert!(
+        sysctl.contains("net.ipv6.conf.enp2s0.forwarding = 1\n"),
+        "{sysctl}"
+    );
+    assert!(
+        sysctl.contains("net.ipv4.conf.enp2s0.send_redirects = 0\n"),
+        "{sysctl}"
+    );
+
+    // custom backend received resolved topology via BackendContext#net.
+    assert_eq!(
+        file_text(&eval, "/etc/custom-obs.txt"),
+        "enp2s0|10.144.144.0/24,10.200.0.0/16,10.201.0.0/24\n"
+    );
+}
+
+#[test]
+fn custom_proxy_module_and_easytier_validation() {
+    let workspace = fixture(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+  end
+  proxy :custom, module: "@/my_proxy" do
+    lan :lan
+    direct "10.99.0.0/16"
+  end
+end
+"#,
+        &[(
+            "modules/my_proxy.rb",
+            r##"scope :system
+param :lan_interfaces, required: true
+param :direct_cidrs, required: true
+file "/etc/my-proxy.txt", owner: "root", group: "root", mode: 0o644,
+  content: "#{params[:lan_interfaces].join(',')}|#{params[:direct_cidrs].join(',')}\n"
+"##,
+        )],
+    );
+    let eval = evaluate(&workspace);
+    assert_eq!(
+        file_text(&eval, "/etc/my-proxy.txt"),
+        "enp2s0|10.99.0.0/16\n"
+    );
+
+    // multiple easytier instances rejected
+    rejects(
+        r#"
+networks do
+  easytier :a do
+    network_name "a"
+    network_key_secret "a.age"
+    peer "tcp://1.2.3.4:11010"
+  end
+  easytier :b do
+    network_name "b"
+    network_key_secret "b.age"
+    peer "tcp://1.2.3.4:11011"
+  end
+end
+"#,
+        &[],
+        &["only one easytier network is supported per host"],
     );
 }

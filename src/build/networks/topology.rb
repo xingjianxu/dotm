@@ -10,6 +10,56 @@ module Dotm
     ForwardRule = Data.define(:from, :to, :ipv6, :destination, :protocol, :ports, :name, :site, :auto)
     AllowInputRule = Data.define(:name, :protocol, :ports, :interface, :source, :site)
     PortForwardRule = Data.define(:name, :from, :protocol, :port, :to_address, :to_port, :destination, :site)
+    CustomBackend = Data.define(:module_path, :options, :block, :site)
+
+    class EasyTier
+      attr_reader :name, :sites, :peers, :listeners, :remote_subnets, :proxy_networks
+      attr_accessor :interface, :interface_site,
+        :address, :address_site,
+        :dhcp, :dhcp_site,
+        :network_name, :network_name_site,
+        :network_key_secret, :network_key_secret_site,
+        :extra_config, :extra_config_site
+
+      def initialize(name, site)
+        @name = name
+        @sites = [site]
+        @peers = []
+        @listeners = []
+        @remote_subnets = []
+        @proxy_networks = []
+      end
+
+      def site = @sites.first
+
+      def all_subnets
+        list = []
+        list << @address.subnet if @address
+        list.concat(@remote_subnets)
+        list.uniq.freeze
+      end
+    end
+
+    class ProxyConfig
+      attr_reader :name, :sites, :lan, :wan, :direct, :options
+      attr_accessor :module_path, :module_path_site,
+        :dns, :dns_site,
+        :node_secrets, :node_secrets_site,
+        :subscription_secrets, :subscription_secrets_site
+
+      def initialize(name, site, module_path: nil)
+        @name = name
+        @sites = [site]
+        @module_path = module_path
+        @module_path_site = site if module_path
+        @lan = []
+        @wan = []
+        @direct = []
+        @options = {}
+      end
+
+      def site = @sites.first
+    end
 
     class FirewallConfig
       attr_reader :sites, :masquerades, :forwards, :allow_inputs, :port_forwards, :mss_clamp, :auto_mss_clamp

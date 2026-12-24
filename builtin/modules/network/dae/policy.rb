@@ -1,5 +1,5 @@
 def dae_routing_options(direct, proxy)
-  kinds = %i[domains geosite geoip]
+  kinds = %i[domains geosite geoip cidrs]
   routes = {direct: direct, proxy: proxy}.to_h do |outbound, value|
     options = validate.mapping(value, kinds, outbound.to_s)
     lists = kinds.to_h do |kind|
@@ -7,8 +7,11 @@ def dae_routing_options(direct, proxy)
       next [kind, []] if values.nil?
 
       names = validate.list(values, "#{outbound}.#{kind}", allow_single: true) do |item, label|
-        name = kind == :domains ? dae_domain(item, label) : dae_geo_category(item, label, kind)
-        name.downcase
+        case kind
+        when :domains then dae_domain(item, label).downcase
+        when :cidrs then dae_cidr(item, label)
+        else dae_geo_category(item, label, kind).downcase
+        end
       end
       [kind, names.sort]
     end
@@ -24,6 +27,24 @@ def dae_routing_options(direct, proxy)
   routes
 end
 
+def dae_cidr(value, label)
+  unless String === value && value.ascii_only? && (match = /\A([^\/]+)\/(\d{1,3})\z/.match(value))
+    raise "#{label} requires an IPv4 or IPv6 CIDR network"
+  end
+
+  ip_text, prefix_text = match.captures
+  ip = IPAddr.new(validate.ip(ip_text, label))
+  max_prefix = ip.ipv4? ? 32 : 128
+  prefix = prefix_text.to_i
+  unless prefix_text.match?(/\A(?:0|[1-9][0-9]{0,2})\z/) && prefix <= max_prefix
+    raise "#{label} prefix must be in 0..#{max_prefix}"
+  end
+  network = ip.mask(prefix)
+  raise "#{label} must use the network address" unless network == ip
+
+  "#{network}/#{prefix}"
+end
+
 def dae_structured_routing(routes, geo_files, check_geo_matchers: false, &record_geo_reference)
   domains = routes.filter_map do |outbound, options|
     names = options.fetch(:domains)
@@ -37,8 +58,15 @@ def dae_structured_routing(routes, geo_files, check_geo_matchers: false, &record
       options.fetch(kind).map { |category| "#{matcher}(#{kind}:#{category}) -> #{outbound}" }
     end
   end
+  cidr_rules = routes.filter_map do |outbound, options|
+    cidrs = options.fetch(:cidrs)
+    next if cidrs.empty?
+
+    arguments = cidrs.map { |cidr| cidr.include?(":") ? "'#{cidr}'" : cidr }.join(", ")
+    "dip(#{arguments}) -> #{outbound}"
+  end
   domains + dae_rules(geo_rules, "structured routing", %w[direct proxy], geo_files,
-                     check_geo_matchers: check_geo_matchers, &record_geo_reference)
+                     check_geo_matchers: check_geo_matchers, &record_geo_reference) + cidr_rules
 end
 
 def dae_domain(value, label)

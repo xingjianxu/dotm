@@ -1189,7 +1189,10 @@
       "ports": [
         "dnsmasq"
       ],
-      "outputs": [],
+      "outputs": [
+        "domain",
+        "interfaces"
+      ],
       "dependencies": [],
       "params": [
         {
@@ -1334,7 +1337,11 @@
         "easytier",
         "easytier_rpc"
       ],
-      "outputs": [],
+      "outputs": [
+        "interface",
+        "ipv4",
+        "subnet"
+      ],
       "dependencies": [],
       "params": [
         {
@@ -1349,6 +1356,15 @@
         {
           "name": "network_key_secret",
           "required": true,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
+          "name": "interface",
+          "required": false,
           "default": null,
           "default_expr": null,
           "values": null,
@@ -1596,7 +1612,9 @@
         "/etc/resolv.conf"
       ],
       "ports": [],
-      "outputs": [],
+      "outputs": [
+        "interfaces"
+      ],
       "dependencies": [],
       "params": [
         {
@@ -1822,7 +1840,10 @@
       ],
       "ports": [],
       "outputs": [
-        "dns_resolv_file"
+        "dns_resolv_file",
+        "ifname",
+        "interface",
+        "mtu"
       ],
       "dependencies": [],
       "params": [

@@ -573,6 +573,10 @@ module Dotm
         case identifier[1]
         when "router", "dhcp", "ra", "upstream", "domain", "search", "hosts", "forward_zones"
           precollect_unit_ports("use_module", "network/dnsmasq", seen)
+        when "easytier"
+          precollect_unit_ports("use_module", "network/easytier", seen)
+        when "proxy"
+          precollect_unit_ports("use_module", "network/dae", seen)
         end
       end
     end
