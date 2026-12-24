@@ -870,3 +870,271 @@ end
         &["must name a declared pppoe network"],
     );
 }
+
+#[test]
+fn firewall_masquerade_endpoint_forward_and_mss_clamp() {
+    let workspace = fixture(
+        r#"
+networks do
+  router
+
+  endpoint :onu, "192.168.1.1", via: :wan
+
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 50..150
+    ra :stateless
+  end
+
+  wan :wan, interface: "enp1s0" do
+    ipv4 :manual
+    address "192.168.1.2/24"
+    ipv6 :disabled
+  end
+
+  pppoe :isp, over: :wan do
+    username "alice"
+    password_secret "isp/pass.age"
+    delegate :lan, subnet_id: 0
+  end
+
+  firewall do
+    input_policy :drop
+    allow_input :ssh, protocol: :tcp, ports: 22, interface: :lan
+    masquerade :lan, to: :isp
+    masquerade :lan, to: :onu
+    forward :lan, to: :isp, ipv6: true
+    port_forward :web, from: :isp, protocol: :tcp, port: 8443, to_address: "192.168.10.50", to_port: 443
+  end
+end
+"#,
+        &[],
+    );
+    let eval = evaluate(&workspace);
+    let nft = file_text(&eval, "/etc/nftables.conf");
+    assert!(
+        nft.contains("iifname \"enp2s0\" oifname \"ppp0\" masquerade"),
+        "{nft}"
+    );
+    assert!(
+        nft.contains("iifname \"enp2s0\" oifname \"enp1s0\" ip daddr 192.168.1.1 masquerade"),
+        "{nft}"
+    );
+    assert!(
+        nft.contains("meta nfproto ipv6 iifname \"enp2s0\" oifname \"ppp0\" ct state new accept"),
+        "{nft}"
+    );
+    assert!(
+        nft.contains("iifname \"enp2s0\" tcp dport 22 accept"),
+        "{nft}"
+    );
+    assert!(nft.contains("tcp dport 8443"), "{nft}");
+    assert!(nft.contains("oifname \"ppp0\" tcp flags syn"), "{nft}");
+}
+
+#[test]
+fn internet_via_expands_nat_mss_clamp_dns_upstream_and_ipv6_forward() {
+    let workspace = fixture(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 50..200
+    ra :stateless
+    internet_via :internet
+  end
+
+  wan :internet, interface: "enp1s0" do
+    pppoe do
+      username "bob"
+      password_secret "isp/pass.age"
+      delegate :lan, subnet_id: 0
+    end
+  end
+end
+"#,
+        &[],
+    );
+    let eval = evaluate(&workspace);
+    let nft = file_text(&eval, "/etc/nftables.conf");
+    assert!(
+        nft.contains("iifname \"enp2s0\" oifname \"ppp0\" masquerade"),
+        "{nft}"
+    );
+    assert!(
+        nft.contains("meta nfproto ipv6 iifname \"enp2s0\" oifname \"ppp0\" ct state new accept"),
+        "{nft}"
+    );
+    assert!(nft.contains("oifname \"ppp0\" tcp flags syn"), "{nft}");
+
+    let dnsmasq = file_text(&eval, "/etc/dnsmasq.conf");
+    assert!(
+        dnsmasq.contains("resolv-file=/run/dotm-internet-dns.conf\n"),
+        "{dnsmasq}"
+    );
+}
+
+#[test]
+fn explicit_policy_authorization_and_host_nftables_override() {
+    // Declaring lan/wan without firewall or internet_via does NOT enable nftables forwarding.
+    let minimal = fixture(
+        r#"
+networks do
+  router
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 50..100
+  end
+  wan :wan, interface: "enp1s0" do
+    ipv4 :dhcp
+  end
+end
+"#,
+        &[],
+    );
+    let eval = evaluate(&minimal);
+    assert!(!has_file(&eval, "/etc/nftables.conf"));
+
+    // Host use_module "network/nftables" can disable generated mss_clamp or add source_nat.
+    let overridden = fixture(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    internet_via :internet
+  end
+  wan :internet, interface: "enp1s0" do
+    pppoe do
+      username "bob"
+      password_secret "isp/pass.age"
+    end
+  end
+end
+
+use_module "network/nftables", mss_clamp: nil
+"#,
+        &[],
+    );
+    let eval = evaluate(&overridden);
+    let nft = file_text(&eval, "/etc/nftables.conf");
+    assert!(!nft.contains("maxseg size set rt mtu"), "{nft}");
+    assert!(
+        nft.contains("iifname \"enp2s0\" oifname \"ppp0\" masquerade"),
+        "{nft}"
+    );
+}
+
+#[test]
+fn rejects_invalid_firewall_and_policy_conflicts() {
+    // same ingress and egress interface
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+  end
+  firewall do
+    masquerade :lan, to: :lan
+  end
+end
+"#,
+        &[],
+        &["same interface \"enp2s0\""],
+    );
+
+    // overlapping NAT rules on same interfaces
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+  end
+  wan :wan, interface: "enp1s0" do
+    ipv4 :dhcp
+  end
+  firewall do
+    masquerade :lan, to: :wan
+    masquerade :lan, to: :wan, source: "192.168.10.0/24"
+  end
+end
+"#,
+        &[],
+        &["masquerade overlaps"],
+    );
+
+    // IPv6 forward to PPPoE with ipv6: false
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+  end
+  wan :wan, interface: "enp1s0"
+  pppoe :isp, over: :wan do
+    username "a"
+    password_secret "a.age"
+    ipv6 false
+  end
+  firewall do
+    forward :lan, to: :isp, ipv6: true
+  end
+end
+"#,
+        &[],
+        &["requires pppoe ipv6: true"],
+    );
+
+    // masquerade to IPv6 endpoint
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+  end
+  wan :wan, interface: "enp1s0" do
+    ipv4 :dhcp
+  end
+  endpoint :v6ep, "2001:db8::1", via: :wan
+  firewall do
+    masquerade :lan, to: :v6ep
+  end
+end
+"#,
+        &[],
+        &["IPv6 endpoint :v6ep is not supported"],
+    );
+
+    // role :host cannot declare masquerade
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+  end
+  wan :wan, interface: "enp1s0" do
+    ipv4 :dhcp
+  end
+  firewall do
+    role :host
+    masquerade :lan, to: :wan
+  end
+end
+"#,
+        &[],
+        &["role :host cannot declare masquerade"],
+    );
+
+    // undeclared internet_via target
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    internet_via :missing
+  end
+end
+"#,
+        &[],
+        &["internet_via references undeclared network :missing"],
+    );
+}

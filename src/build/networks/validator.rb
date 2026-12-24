@@ -14,6 +14,7 @@ module Dotm
         validate_pppoes
         validate_dns
         validate_dhcp_pool_overlaps
+        validate_firewall
       end
 
       private
@@ -256,6 +257,108 @@ module Dotm
             raise EvaluationError, "#{loc(dns.nameservers_site)}: dns nameservers contains a loopback address while dnsmasq has no upstream; specify dns { upstream ... } to avoid a DNS loop"
           end
         end
+      end
+
+      def validate_firewall
+        fw = @registry.firewall
+        return unless fw
+
+        role = fw.effective_role(@registry)
+        if role == :host
+          if !fw.masquerades.empty? || !fw.forwards.empty? || !fw.port_forwards.empty? || !fw.mss_clamp.empty?
+            raise EvaluationError, "#{loc(fw.role_site || fw.site)}: firewall role :host cannot declare masquerade, forward, port_forward or mss_clamp"
+          end
+        end
+
+        if role == :gateway && fw.input_policy == :unmanaged && !fw.allow_inputs.empty?
+          raise EvaluationError, "#{loc(fw.allow_inputs.first.site)}: firewall allow_input requires input_policy: :drop in gateway role"
+        end
+
+        resolved_nat = []
+        fw.masquerades.each do |rule|
+          in_iface = require_interface_ref(rule.from, rule.site, "firewall masquerade from")
+          out_iface, dest = require_nat_target(rule.to, rule.site)
+          if in_iface == out_iface
+            raise EvaluationError, "#{loc(rule.site)}: firewall masquerade from #{rule.from.inspect} and to: #{rule.to.inspect} resolve to the same interface #{in_iface.inspect}"
+          end
+          dest = rule.destination || dest
+          subnets = @registry.target_subnets(rule.to)
+          if subnets && !subnets.empty? && rule.destination.nil?
+            subnets.each do |subnet|
+              resolved_nat << {rule: rule, in_iface: in_iface, out_iface: out_iface, source: rule.source, destination: subnet}
+            end
+          else
+            resolved_nat << {rule: rule, in_iface: in_iface, out_iface: out_iface, source: rule.source, destination: dest}
+          end
+        end
+
+        resolved_nat.group_by { |item| [item[:in_iface], item[:out_iface]] }.each_value do |items|
+          items.combination(2).each do |left, right|
+            if cidr_overlap?(left[:source], right[:source]) && cidr_overlap?(left[:destination], right[:destination])
+              raise EvaluationError, "#{loc(right[:rule].site)}: firewall masquerade overlaps with rule at #{loc(left[:rule].site)} on #{left[:in_iface]} -> #{left[:out_iface]}"
+            end
+          end
+        end
+
+        fw.forwards.each do |rule|
+          in_iface = require_interface_ref(rule.from, rule.site, "firewall forward from")
+          out_iface = require_interface_ref(rule.to, rule.site, "firewall forward to:", egress: true)
+          if in_iface == out_iface
+            raise EvaluationError, "#{loc(rule.site)}: firewall forward from #{rule.from.inspect} and to: #{rule.to.inspect} resolve to the same interface #{in_iface.inspect}"
+          end
+          if rule.ipv6
+            target_pppoe = @registry.resolve_pppoe(rule.to)
+            if target_pppoe && !target_pppoe.ipv6_enabled?
+              raise EvaluationError, "#{loc(rule.site)}: firewall ipv6 forward to #{rule.to.inspect} requires pppoe ipv6: true"
+            end
+            if (endpoint = @registry.endpoints[rule.to]) && endpoint.family != :ipv6
+              raise EvaluationError, "#{loc(rule.site)}: firewall ipv6 forward to IPv4 endpoint #{rule.to.inspect} is invalid"
+            end
+            if fw.ipv6_forward_policy == :unmanaged
+              raise EvaluationError, "#{loc(rule.site)}: firewall ipv6 forward requires ipv6_forward_policy: :drop"
+            end
+          elsif fw.forward_policy && fw.forward_policy != :drop
+            raise EvaluationError, "#{loc(rule.site)}: firewall forward requires forward_policy: :drop"
+          end
+        end
+
+        fw.allow_inputs.each do |rule|
+          require_interface_ref(rule.interface, rule.site, "firewall allow_input interface:") if Symbol === rule.interface
+        end
+
+        fw.port_forwards.each do |rule|
+          require_interface_ref(rule.from, rule.site, "firewall port_forward from:")
+        end
+
+        fw.mss_clamp.each do |item|
+          require_interface_ref(item, fw.site, "firewall mss_clamp") if Symbol === item
+        end
+      end
+
+      def require_interface_ref(name, site, label, egress: false)
+        iface = egress ? @registry.egress_interface_for(name) : @registry.interface_for(name)
+        unless iface
+          raise EvaluationError, "#{loc(site)}: #{label} references undeclared network #{name.inspect}"
+        end
+        iface
+      end
+
+      def require_nat_target(name, site)
+        if (endpoint = @registry.endpoints[name])
+          unless endpoint.family == :ipv4
+            raise EvaluationError, "#{loc(site)}: firewall masquerade to IPv6 endpoint #{name.inspect} is not supported"
+          end
+          return [@registry.interface_for(endpoint.via), endpoint.address]
+        end
+        [require_interface_ref(name, site, "firewall masquerade to:", egress: true), nil]
+      end
+
+      def cidr_overlap?(left, right)
+        return true if left.nil? || right.nil?
+
+        l = IPAddr.new(left)
+        r = IPAddr.new(right)
+        l.include?(r) || r.include?(l)
       end
 
       def loopback?(ip)
