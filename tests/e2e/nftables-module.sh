@@ -401,7 +401,7 @@ use_feature "routing"
 use_module "network/nftables", role: :gateway, forward_policy: :drop,
   forward: { invalid: { interfaces: ["ln-dotm", "ln*"] } }
 RUBY
-record 1 invalid-forward-build on_a 'dotm build --host lab'
+record 2 invalid-forward-build on_a 'dotm build --host lab'
 grep -F 'literal Linux interface name' "$out/invalid-forward-build.stderr"
 write_host <<'RUBY'
 use_feature "routing"
@@ -411,7 +411,7 @@ use_module "network/nftables", role: :gateway,
     narrow: { in_interface: "ln-dotm", out_interface: "wn-dotm", source: "10.201.0.2" }
   }
 RUBY
-record 1 overlapping-nat-build on_a 'dotm build --host lab'
+record 2 overlapping-nat-build on_a 'dotm build --host lab'
 grep -F 'overlapping source NAT matches' "$out/overlapping-nat-build.stderr"
 
 record 0 stop-and-disable root_b 'systemctl disable --now nftables.service && nft destroy table inet dotm_filter && nft destroy table ip dotm_nat'
