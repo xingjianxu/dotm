@@ -477,3 +477,396 @@ end
         &["up to three distinct nameservers"],
     );
 }
+
+#[test]
+fn router_full_stack_dhcp_ra_pppoe_pd_dns_upstream_and_sysctl() {
+    let workspace = fixture(
+        r#"
+include_file "pppoe.rb"
+
+networks do
+  router
+
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 50..220, lease: "24h" do
+      reservation "AA:BB:CC:DD:EE:01", 60, hostname: "nas"
+      reservation "aa:bb:cc:dd:ee:02", "192.168.10.61", hostname: "ap"
+    end
+    ra :stateless
+  end
+
+  wan :wan, interface: "enp1s0"
+
+  dns do
+    nameservers "127.0.0.1"
+    upstream :isp
+    domain "home.arpa"
+    search "home.arpa", "lab.arpa"
+    hosts "router.home.arpa" => "192.168.10.1"
+    forward_zones "corp.example" => "10.0.0.53"
+  end
+end
+"#,
+        &[(
+            "pppoe.rb",
+            r#"
+networks do
+  pppoe :isp, over: :wan do
+    username_secret "isp/user.age"
+    password_secret "isp/pass.age"
+    delegate :lan, subnet_id: 0
+  end
+end
+"#,
+        )],
+    );
+    let eval = evaluate(&workspace);
+
+    // Carrier WAN without addresses defaults to disabled in NM.
+    let wan = file_text(
+        &eval,
+        "/etc/NetworkManager/system-connections/50-dotm-wan.nmconnection",
+    );
+    assert!(wan.contains("[ipv4]\nmethod=disabled\n"), "{wan}");
+    assert!(wan.contains("[ipv6]\nmethod=disabled\n"), "{wan}");
+
+    // LAN keeps IPv6 :auto so link-local stays enabled for RA/PD.
+    let lan = file_text(
+        &eval,
+        "/etc/NetworkManager/system-connections/50-dotm-lan.nmconnection",
+    );
+    assert!(lan.contains("address1=192.168.10.1/24\n"), "{lan}");
+    assert!(lan.contains("[ipv6]\nmethod=auto\n"), "{lan}");
+
+    // PPPoE peer uses file DNS and delegates prefix to enp2s0.
+    let peer_decl = eval
+        .declarations
+        .iter()
+        .find(|d| {
+            d.kind == "file"
+                && d.arguments.first().and_then(|v| v.as_str()) == Some("/etc/ppp/peers/isp")
+        })
+        .expect("missing /etc/ppp/peers/isp");
+    match &peer_decl.content.as_ref().unwrap().data {
+        FileData::Sensitive { fragments } => {
+            let names: Vec<_> = fragments
+                .iter()
+                .filter_map(|f| match f {
+                    build::FileFragment::Secret { item, .. } => Some(item.name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(names, vec!["isp/user.age", "isp/pass.age"]);
+        }
+        other => panic!("expected sensitive pppoe peer file, got {other:?}"),
+    }
+    let pd = file_text(&eval, "/etc/ppp/dotm-isp-pd.conf");
+    assert!(pd.contains("ia_pd 1 enp2s0/0/64/1\n"), "{pd}");
+
+    // dnsmasq receives module_output(:dns_resolv_file), DHCP pool, reservations, RA and DNS rules.
+    let dnsmasq = file_text(&eval, "/etc/dnsmasq.conf");
+    assert!(dnsmasq.contains("interface=enp2s0\n"), "{dnsmasq}");
+    assert!(dnsmasq.contains("dhcp-authoritative\n"), "{dnsmasq}");
+    assert!(dnsmasq.contains("enable-ra\n"), "{dnsmasq}");
+    assert!(
+        dnsmasq.contains("dhcp-range=tag:enp2s0,192.168.10.50,192.168.10.220,255.255.255.0,24h\n"),
+        "{dnsmasq}"
+    );
+    assert!(
+        dnsmasq.contains("dhcp-host=tag:enp2s0,aa:bb:cc:dd:ee:01,192.168.10.60,nas\n"),
+        "{dnsmasq}"
+    );
+    assert!(
+        dnsmasq.contains("dhcp-host=tag:enp2s0,aa:bb:cc:dd:ee:02,192.168.10.61,ap\n"),
+        "{dnsmasq}"
+    );
+    assert!(dnsmasq.contains("ra-stateless,64\n"), "{dnsmasq}");
+    assert!(
+        dnsmasq.contains("resolv-file=/run/dotm-isp-dns.conf\n"),
+        "{dnsmasq}"
+    );
+    assert!(dnsmasq.contains("domain=home.arpa\n"), "{dnsmasq}");
+    assert!(
+        dnsmasq.contains("dhcp-option=option:domain-search,home.arpa,lab.arpa\n"),
+        "{dnsmasq}"
+    );
+    assert!(
+        dnsmasq.contains("host-record=router.home.arpa,192.168.10.1\n"),
+        "{dnsmasq}"
+    );
+    assert!(
+        dnsmasq.contains("server=/corp.example/10.0.0.53\n"),
+        "{dnsmasq}"
+    );
+
+    // sysctl enables IPv4/IPv6 forwarding, disables LAN redirects, and sets PPP accept_ra=2.
+    let sysctl = file_text(&eval, "/etc/sysctl.d/60-dotm-system.conf");
+    assert!(sysctl.contains("net.ipv4.ip_forward = 1\n"), "{sysctl}");
+    assert!(
+        sysctl.contains("net.ipv4.conf.all.send_redirects = 0\n"),
+        "{sysctl}"
+    );
+    assert!(
+        sysctl.contains("net.ipv4.conf.enp2s0.send_redirects = 0\n"),
+        "{sysctl}"
+    );
+    assert!(
+        sysctl.contains("net.ipv6.conf.all.forwarding = 1\n"),
+        "{sysctl}"
+    );
+    assert!(
+        sysctl.contains("net.ipv6.conf.ppp0.accept_ra = 2\n"),
+        "{sysctl}"
+    );
+}
+
+#[test]
+fn wan_nested_pppoe_matches_standalone_and_order_is_independent() {
+    let workspace = fixture(
+        r#"
+networks do
+  dns do
+    upstream :internet
+  end
+
+  lan :lan, interface: "enp2s0" do
+    address "192.168.20.1/24"
+    dhcp start: "192.168.20.100", end: "192.168.20.200",
+         gateway: "192.168.20.1", dns_servers: ["192.168.20.1"]
+    ra :only
+  end
+
+  wan :internet, interface: "enp1s0" do
+    pppoe do
+      username "alice"
+      password_secret "isp/pass.age"
+    end
+  end
+end
+
+raise unless net(:internet).interface == "enp1s0"
+raise unless net(:internet).ifname == "ppp0"
+raise unless net(:internet).pppoe.ifname == "ppp0"
+"#,
+        &[],
+    );
+    let eval = evaluate(&workspace);
+    let dnsmasq = file_text(&eval, "/etc/dnsmasq.conf");
+    assert!(
+        dnsmasq.contains("resolv-file=/run/dotm-internet-dns.conf\n"),
+        "{dnsmasq}"
+    );
+    assert!(
+        dnsmasq.contains("option:router,192.168.20.1\n"),
+        "{dnsmasq}"
+    );
+    assert!(
+        dnsmasq.contains("option:dns-server,192.168.20.1\n"),
+        "{dnsmasq}"
+    );
+    assert!(dnsmasq.contains("ra-only,64\n"), "{dnsmasq}");
+}
+
+#[test]
+fn host_use_module_dnsmasq_merges_and_precollects_port_before_networks() {
+    let workspace = fixture(
+        r#"
+raise unless port(:dnsmasq) == 53
+
+networks do
+  router
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 50..100
+  end
+  dns do
+    nameservers "223.5.5.5"
+  end
+end
+
+use_module "network/dnsmasq",
+  hosts: {"custom.home.arpa" => "192.168.10.99"}
+"#,
+        &[],
+    );
+    let eval = evaluate(&workspace);
+    let dnsmasq = file_text(&eval, "/etc/dnsmasq.conf");
+    assert!(dnsmasq.contains("server=223.5.5.5\n"), "{dnsmasq}");
+    assert!(
+        dnsmasq.contains("host-record=custom.home.arpa,192.168.10.99\n"),
+        "{dnsmasq}"
+    );
+}
+
+#[test]
+fn rejects_invalid_router_dhcp_pppoe_and_dns_configs() {
+    // DHCP range includes gateway
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 1..50
+  end
+end
+"#,
+        &[],
+        &["includes gateway address 192.168.10.1"],
+    );
+
+    // DHCP range includes broadcast
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 50..255
+  end
+end
+"#,
+        &[],
+        &["network or broadcast address"],
+    );
+
+    // DHCP without static IPv4
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    dhcp 50..100
+  end
+end
+"#,
+        &[],
+        &["requires a static IPv4 address"],
+    );
+
+    // Duplicate MAC reservation
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 50..100 do
+      reservation "aa:bb:cc:dd:ee:01", 10
+      reservation "AA:BB:CC:DD:EE:01", 11
+    end
+  end
+end
+"#,
+        &[],
+        &["repeats MAC reservation"],
+    );
+
+    // Overlapping DHCP subnets
+    rejects(
+        r#"
+networks do
+  lan :a, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 50..100
+  end
+  lan :b, interface: "enp3s0" do
+    address "192.168.10.2/24"
+    dhcp 110..150
+  end
+end
+"#,
+        &[],
+        &["overlapping DHCP subnets"],
+    );
+
+    // Two PPPoE networks on one host
+    rejects(
+        r#"
+networks do
+  wan :w1, interface: "enp1s0"
+  wan :w2, interface: "enp2s0"
+  pppoe :p1, over: :w1 do
+    username "a"
+    password_secret "a.age"
+  end
+  pppoe :p2, over: :w2 do
+    username "b"
+    password_secret "b.age"
+  end
+end
+"#,
+        &[],
+        &["only one pppoe network is supported per host"],
+    );
+
+    // PD requires ipv6: true
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+  end
+  wan :wan, interface: "enp1s0"
+  pppoe :isp, over: :wan do
+    username "a"
+    password_secret "a.age"
+    ipv6 false
+    delegate :lan, subnet_id: 0
+  end
+end
+"#,
+        &[],
+        &["delegate requires ipv6: true"],
+    );
+
+    // Duplicate PD subnet_id
+    rejects(
+        r#"
+networks do
+  lan :l1, interface: "enp2s0" do
+    address "192.168.10.1/24"
+  end
+  lan :l2, interface: "enp3s0" do
+    address "192.168.20.1/24"
+  end
+  wan :wan, interface: "enp1s0"
+  pppoe :isp, over: :wan do
+    username "a"
+    password_secret "a.age"
+    delegate :l1, subnet_id: 0
+    delegate :l2, subnet_id: 0
+  end
+end
+"#,
+        &[],
+        &["repeats delegate subnet_id 0"],
+    );
+
+    // Loopback DNS loop when dnsmasq has no upstream
+    rejects(
+        r#"
+networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 50..100
+  end
+  dns do
+    nameservers "127.0.0.1"
+  end
+end
+"#,
+        &[],
+        &["loopback address while dnsmasq has no upstream"],
+    );
+
+    // Undeclared DNS upstream network
+    rejects(
+        r#"
+networks do
+  dns do
+    upstream :missing
+  end
+end
+"#,
+        &[],
+        &["must name a declared pppoe network"],
+    );
+}

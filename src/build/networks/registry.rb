@@ -39,6 +39,21 @@ module Dotm
       end
     end
 
+    class PppoeView
+      def initialize(registry, pppoe, site)
+        @registry = registry
+        @pppoe = pppoe
+        @site = site
+        freeze
+      end
+
+      def name = @pppoe.name
+      def interface = @registry.record_read([:pppoe, @pppoe.name, :ifname], @pppoe.ifname.freeze, @site)
+      def ifname = interface
+      def over = @registry.record_read([:pppoe, @pppoe.name, :over], @pppoe.over, @site)
+      def ipv6? = @pppoe.ipv6_enabled?
+    end
+
     class NetView
       def initialize(registry, network, site)
         @registry = registry
@@ -57,6 +72,20 @@ module Dotm
         end
 
         @registry.record_read([:network, @network.name, :interface], value, @site)
+      end
+
+      def ifname
+        if @network.pppoe
+          return @registry.record_read([:pppoe, @network.pppoe.name, :ifname], @network.pppoe.ifname.freeze, @site)
+        end
+
+        interface
+      end
+
+      def pppoe
+        return nil unless @network.pppoe
+
+        PppoeView.new(@registry, @network.pppoe, @site)
       end
 
       def ipv4
@@ -102,24 +131,48 @@ module Dotm
     end
 
     class Registry
-      attr_reader :networks, :endpoints, :dns
+      attr_reader :networks, :pppoes, :endpoints, :dns, :router_site
 
       def initialize(evaluation)
         @evaluation = evaluation
         @networks = {}
+        @pppoes = {}
         @endpoints = {}
         @dns = DnsConfig.new
         @frozen_reads = {}
         @declared = false
+        @router = false
+        @router_site = nil
       end
 
-      def declared?
-        @declared
+      def declared? = @declared
+      def router? = @router
+
+      def router_mode?
+        @router || !@pppoes.empty? || @networks.values.any? { |net| net.dhcp || net.ra }
       end
 
-      def apply(site:, &block)
+      def ipv6_routing?
+        return false unless router_mode?
+
+        @pppoes.values.any?(&:ipv6_enabled?) ||
+          @networks.values.any? { |net| net.ra || !net.addresses_for(:ipv6).empty? }
+      end
+
+      def needs_dnsmasq?
+        @networks.values.any? { |net| net.dhcp || net.ra } ||
+          @dns.has_upstream? || !@dns.domain.nil? || !@dns.search.nil? ||
+          !@dns.hosts.empty? || !@dns.forward_zones.empty?
+      end
+
+      def enable_router!(site)
+        @router = true
+        @router_site ||= site
+      end
+
+      def apply(site:, secret_source: nil, secret_references: nil, &block)
         @declared = true
-        DSL.new(self, @evaluation, site).instance_eval(&block)
+        DSL.new(self, @evaluation, site, secret_source: secret_source || site, secret_references: secret_references).instance_eval(&block)
         nil
       end
 
@@ -128,6 +181,9 @@ module Dotm
         if @endpoints.key?(name)
           existing = @endpoints.fetch(name)
           raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as an endpoint at #{format_location(existing.site)}"
+        end
+        if (existing_pppoe = @pppoes[name]) && existing_pppoe.over != name
+          raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as a pppoe network at #{format_location(existing_pppoe.site)}"
         end
 
         existing = @networks[name]
@@ -142,12 +198,51 @@ module Dotm
         end
       end
 
+      def ensure_pppoe(name, site, nested_in: nil)
+        Networks.validate_name(name, "#{format_location(site)}: pppoe name")
+        if @endpoints.key?(name)
+          existing = @endpoints.fetch(name)
+          raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as an endpoint at #{format_location(existing.site)}"
+        end
+        if nested_in.nil? && @networks.key?(name) && @networks.fetch(name).pppoe&.name != name
+          existing = @networks.fetch(name)
+          raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as a #{existing.kind} network at #{format_location(existing.site)}"
+        end
+
+        existing = @pppoes[name]
+        if existing
+          existing.sites << site
+          existing
+        else
+          @pppoes[name] = Pppoe.new(name, site)
+        end
+      end
+
+      def resolve_pppoe(name)
+        @pppoes[name] || @networks[name]&.pppoe
+      end
+
+      def dns_upstream_points_to?(pppoe)
+        return false unless @dns.upstream_network
+
+        resolved = resolve_pppoe(@dns.upstream_network)
+        resolved&.equal?(pppoe) || false
+      end
+
+      def pppoe_carrier?(network)
+        @pppoes.values.any? { |pppoe| pppoe.over == network.name }
+      end
+
       def add_endpoint(name, address, family, via, site)
         Networks.validate_name(name, "#{format_location(site)}: endpoint name")
         Networks.validate_name(via, "#{format_location(site)}: endpoint #{name.inspect} via:")
         if @networks.key?(name)
           existing = @networks.fetch(name)
           raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as a #{existing.kind} network at #{format_location(existing.site)}"
+        end
+        if @pppoes.key?(name)
+          existing = @pppoes.fetch(name)
+          raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as a pppoe network at #{format_location(existing.site)}"
         end
         if (existing = @endpoints[name])
           if existing.address != address || existing.via != via
@@ -171,6 +266,8 @@ module Dotm
         Networks.validate_name(name, "#{format_location(site)}: net()")
         if (network = @networks[name])
           NetView.new(self, network, site)
+        elsif (pppoe = @pppoes[name])
+          PppoeView.new(self, pppoe, site)
         elsif (endpoint = @endpoints[name])
           EndpointView.new(self, endpoint, site)
         else
@@ -194,6 +291,18 @@ module Dotm
       def resolve!
         return unless @declared
 
+        @pppoes.each do |name, pppoe|
+          if pppoe.over
+            carrier = @networks[pppoe.over]
+            unless carrier
+              raise EvaluationError, "#{format_location(pppoe.over_site || pppoe.site)}: pppoe #{name.inspect} references undeclared carrier network over: #{pppoe.over.inspect}"
+            end
+            carrier.pppoe = pppoe
+          end
+          check_frozen!([:pppoe, name, :ifname], pppoe.ifname, pppoe.ifname_site || pppoe.site, "pppoe #{name.inspect} ifname")
+          check_frozen!([:pppoe, name, :over], pppoe.over, pppoe.over_site || pppoe.site, "pppoe #{name.inspect} over")
+        end
+
         @networks.each do |name, network|
           check_frozen!([:network, name, :interface], network.interface, network.interface_site || network.site, "network #{name.inspect} interface")
           check_frozen!([:network, name, :ipv4], network.primary_address(:ipv4), network.site, "network #{name.inspect} primary ipv4 address")
@@ -202,7 +311,7 @@ module Dotm
         end
 
         @endpoints.each do |name, endpoint|
-          unless @networks.key?(endpoint.via)
+          unless @networks.key?(endpoint.via) || @pppoes.key?(endpoint.via)
             raise EvaluationError, "#{format_location(endpoint.site)}: endpoint #{name.inspect} references undeclared network via: #{endpoint.via.inspect}"
           end
         end

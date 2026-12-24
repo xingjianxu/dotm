@@ -40,7 +40,8 @@ module Dotm
         def build_ip_section(network, family)
           method = network.public_send("#{family}_method")
           addrs = network.addresses_for(family)
-          effective_method = method || (addrs.empty? ? :auto : :manual)
+          carrier = @registry.pppoe_carrier?(network)
+          effective_method = method || (addrs.empty? ? (carrier ? :disabled : :auto) : :manual)
           return {method: :disabled} if effective_method == :disabled
 
           section = {method: effective_method}
